@@ -29,3 +29,10 @@ class K4
   include B if ARGV.empty?
 end
 p K4.cm
+
+# a top-level include under a condition (into Object), which runs here
+module Top
+  def self.included(base) = base.class_eval { def top_m = :top }
+end
+include Top if ARGV.empty?
+p Object.new.respond_to?(:top_m, true)

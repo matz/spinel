@@ -4331,25 +4331,25 @@ spinel: test/reject/mixin_feature_hook_def_under_condition.rb:10: an append_feat
 == test/reject/mixin_feature_hook_def_under_condition.rb [promote] rc=1
 spinel: test/reject/mixin_feature_hook_def_under_condition.rb:10: an append_features or prepend_features hook that defines a method, for a mixin under a condition only the run time decides: the method would be there whether the mixin ran or not
 == test/reject/mixin_hook_def_begin_rescue.rb [default] rc=1
-spinel: test/reject/mixin_hook_def_begin_rescue.rb:11: a mixin hook that defines a method, for a mixin that may not run (in a case arm, a loop, a begin body with a rescue, or another hook): the method would be there whether the mixin ran or not
+spinel: test/reject/mixin_hook_def_begin_rescue.rb:11: a mixin hook that defines a method, for a mixin that may not run, other than one under a plain `if` or `unless` of a class body or the top level (a case arm, a loop, a block, a begin body with a rescue, a value, or another hook): the method would be there whether the mixin ran or not
 == test/reject/mixin_hook_def_begin_rescue.rb [promote] rc=1
-spinel: test/reject/mixin_hook_def_begin_rescue.rb:11: a mixin hook that defines a method, for a mixin that may not run (in a case arm, a loop, a begin body with a rescue, or another hook): the method would be there whether the mixin ran or not
+spinel: test/reject/mixin_hook_def_begin_rescue.rb:11: a mixin hook that defines a method, for a mixin that may not run, other than one under a plain `if` or `unless` of a class body or the top level (a case arm, a loop, a block, a begin body with a rescue, a value, or another hook): the method would be there whether the mixin ran or not
 == test/reject/mixin_hook_def_builtin_reopen_unless.rb [default] rc=1
 spinel: test/reject/mixin_hook_def_builtin_reopen_unless.rb:8: a mixin hook that defines a method, for a mixin into a builtin class under a condition only the run time decides: the method would be there whether the mixin ran or not
 == test/reject/mixin_hook_def_builtin_reopen_unless.rb [promote] rc=1
 spinel: test/reject/mixin_hook_def_builtin_reopen_unless.rb:8: a mixin hook that defines a method, for a mixin into a builtin class under a condition only the run time decides: the method would be there whether the mixin ran or not
 == test/reject/mixin_hook_def_case_when.rb [default] rc=1
-spinel: test/reject/mixin_hook_def_case_when.rb:9: a mixin hook that defines a method, for a mixin that may not run (in a case arm, a loop, a begin body with a rescue, or another hook): the method would be there whether the mixin ran or not
+spinel: test/reject/mixin_hook_def_case_when.rb:9: a mixin hook that defines a method, for a mixin that may not run, other than one under a plain `if` or `unless` of a class body or the top level (a case arm, a loop, a block, a begin body with a rescue, a value, or another hook): the method would be there whether the mixin ran or not
 == test/reject/mixin_hook_def_case_when.rb [promote] rc=1
-spinel: test/reject/mixin_hook_def_case_when.rb:9: a mixin hook that defines a method, for a mixin that may not run (in a case arm, a loop, a begin body with a rescue, or another hook): the method would be there whether the mixin ran or not
+spinel: test/reject/mixin_hook_def_case_when.rb:9: a mixin hook that defines a method, for a mixin that may not run, other than one under a plain `if` or `unless` of a class body or the top level (a case arm, a loop, a block, a begin body with a rescue, a value, or another hook): the method would be there whether the mixin ran or not
 == test/reject/mixin_hook_def_in_block.rb [default] rc=1
 spinel: test/reject/mixin_hook_def_in_block.rb:8: a mixin hook that defines a method, for a mixin in a block that may not run it: the method would be there whether the mixin ran or not
 == test/reject/mixin_hook_def_in_block.rb [promote] rc=1
 spinel: test/reject/mixin_hook_def_in_block.rb:8: a mixin hook that defines a method, for a mixin in a block that may not run it: the method would be there whether the mixin ran or not
 == test/reject/mixin_hook_def_nested_hook.rb [default] rc=1
-spinel: test/reject/mixin_hook_def_nested_hook.rb:5: a mixin hook that defines a method, for a mixin that may not run (in a case arm, a loop, a begin body with a rescue, or another hook): the method would be there whether the mixin ran or not
+spinel: test/reject/mixin_hook_def_nested_hook.rb:5: a mixin hook that defines a method, for a mixin that may not run, other than one under a plain `if` or `unless` of a class body or the top level (a case arm, a loop, a block, a begin body with a rescue, a value, or another hook): the method would be there whether the mixin ran or not
 == test/reject/mixin_hook_def_nested_hook.rb [promote] rc=1
-spinel: test/reject/mixin_hook_def_nested_hook.rb:5: a mixin hook that defines a method, for a mixin that may not run (in a case arm, a loop, a begin body with a rescue, or another hook): the method would be there whether the mixin ran or not
+spinel: test/reject/mixin_hook_def_nested_hook.rb:5: a mixin hook that defines a method, for a mixin that may not run, other than one under a plain `if` or `unless` of a class body or the top level (a case arm, a loop, a block, a begin body with a rescue, a value, or another hook): the method would be there whether the mixin ran or not
 == test/reject/mixin_hook_sclass_assigns_param.rb [default] rc=1
 spinel: test/reject/mixin_hook_sclass_assigns_param.rb:11: a mixin hook that assigns to its parameter, for an include or prepend in a `class << self` body
 == test/reject/mixin_hook_sclass_assigns_param.rb [promote] rc=1

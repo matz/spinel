@@ -29725,7 +29725,8 @@ static int lr_splice_defines(const NodeTable *nt, int node) {
    under any other construct than `if`/`unless` (a case arm, a loop, a begin
    body with a rescue) or a copy made inside another hook's copy. Such a
    copy is refused there. */
-/* Does the path from mixin statement node up to its frame's body pass only
+/* Does the path from mixin statement node up to its frame's body (or the
+   file's top level) pass only
    through statement lists, `if`/`unless` arms and `begin` bodies with no
    rescue? Those are the conditions whose copies get cells. */
 static int lr_mixin_under_ifs_only(const NodeTable *nt, int node, int frame) {
@@ -29736,7 +29737,7 @@ static int lr_mixin_under_ifs_only(const NodeTable *nt, int node, int frame) {
         k == NK_ParenthesesNode)
       continue;
     if (k == NK_BeginNode && nt_ref(nt, p, "rescue_clause") < 0) continue;
-    if (nt_is_class_or_mod_kind(k)) return 1;
+    if (nt_is_class_or_mod_kind(k) || k == NK_ProgramNode) return 1;
     return 0;
   }
   return 1;
@@ -29760,8 +29761,9 @@ static void lr_splice_defs_need_run(Compiler *c, int node, int target_cls, int i
         : feat
         ? "an append_features or prepend_features hook that defines a method, for a mixin under a "
           "condition only the run time decides: the method would be there whether the mixin ran or not"
-        : "a mixin hook that defines a method, for a mixin that may not run (in a case arm, a loop, a "
-          "begin body with a rescue, or another hook): the method would be there whether the mixin ran or not");
+        : "a mixin hook that defines a method, for a mixin that may not run, other than one under a plain "
+          "`if` or `unless` of a class body or the top level (a case arm, a loop, a block, a begin body with a "
+          "rescue, a value, or another hook): the method would be there whether the mixin ran or not");
 }
 static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, LoadPoint p, LrSpans *out) {
   if (v->cls >= 0 && lr_in_kept_block(c, node, v->cls, p)) return 0;

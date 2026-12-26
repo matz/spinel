@@ -38331,8 +38331,7 @@ static int num_eq_asks_operand(const char *cls, int op, const char *nm) {
 }
 /* Integer#== and Float#== hand an operand that is no number to its own ==.
    Refuse a compare of a number (or of a numeric Array's or Hash's elements)
-   with a value of a builtin class, or an exception, whose == the program
-   defines: the compare would answer without asking it. */
+   with a value of a builtin class whose == the program defines: the compare would answer without asking it. */
 static void refuse_num_eq_operands(Compiler *c) {
   int any = an_user_defines_method(c, "=="), dcnt = 0;
   const int *ds = nt_nodes_of_kind(c->nt, NK_DefNode, &dcnt);
@@ -38363,12 +38362,8 @@ static void refuse_num_eq_operands(Compiler *c) {
     if (!sp_streq(nm, "===") && chk_defines_eq(c, id, et == TY_FLOAT ? "Float" : "Integer", 0)) continue;
     TyKind t = chk_type(c, v1[0]);
     const char *cls = NULL;
-    if (t == TY_EXCEPTION) {
-      /* (a compare written with the number asks the exception's own ==: emit_case_eq_call; a search does not) */
-      for (int k = 0; k < c->nclasses && !cls && !op; k++)
-        if ((class_is_exc_subclass(c, k) || class_is_exc_reopen(c, k)) && chk_exc_def(c, id, k, "==")) cls = "Exception";
-    }
-    else if (!ty_is_int_or_float(t) && t != TY_BIGINT && t != TY_RATIONAL && t != TY_COMPLEX) {
+    /* (an exception is asked at run time) */
+    if (t != TY_EXCEPTION && !ty_is_int_or_float(t) && t != TY_BIGINT && t != TY_RATIONAL && t != TY_COMPLEX) {
       cls = t == TY_PROC ? "Proc" : t == TY_METHOD ? "Method" : chk_class_of(t);
       NodeKind vk = nt_kind(nt, v1[0]);
       if (t == TY_BOOL && (vk == NK_FalseNode || (vk != NK_TrueNode && !chk_defines_eq(c, id, "TrueClass", 1)))) cls = "FalseClass";

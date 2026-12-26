@@ -325,6 +325,7 @@ int an_call_may_reach_instance(Compiler *c, int call, int k);
 /* Puts a call `name` (args, -1 for none) between call id and its receiver,
    carrying id's `&.` and receiver visibility; the new call, or -1. */
 int an_interpose_recv_call(Compiler *c, int id, const char *name, int args);
+void an_keep_written_name(NodeTable *nt, int call, int id);
 /* The calls below n0 named any of names (NULL-terminated), ascending, into
    *out, which the caller frees: their count. A pass that acts only on calls
    of those names, and renames no call it has not reached yet, walks these

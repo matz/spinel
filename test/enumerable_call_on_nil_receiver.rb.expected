@@ -1,0 +1,25 @@
+[]
+ok
+undefined method 'entries' for nil
+undefined method 'map' for nil
+undefined method 'sort' for nil
+undefined method 'first' for nil
+undefined method 'to_set' for nil
+nil
+ok
+undefined method 'each_slice' for nil
+undefined method 'include?' for nil
+undefined method 'inject' for nil
+[]
+ok
+[]
+ok
+0
+ok
+[]
+{}
+[1]
+[]
+undefined method 'map' for nil
+[1]
+["1"]

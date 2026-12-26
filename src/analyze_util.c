@@ -2552,6 +2552,14 @@ int an_name_reached(Compiler *c, const char *name, int except) {
   return elab_name_spelled(c, name, except, 1);
 }
 
+/* Call `call`, renamed onto a helper or put ahead of call `id`, is reported by the name `id` was written with
+   (cplan_call_name). */
+void an_keep_written_name(NodeTable *nt, int call, int id) {
+  const char *wn = nt_str(nt, id, "written_name");
+  if (!wn) wn = nt_str(nt, id, "orig_name");
+  if (!wn) wn = nt_str(nt, id, "name");
+  if (wn && strncmp(wn, "__", 2) != 0) nt_node_set_str(nt, call, "written_name", wn);
+}
 /* Interposes a call named `name` (with arguments args, -1 for none) between
    call id and its receiver (`r.m` becomes `r.name.m`): a desugar's
    materializing, converting or mapping step. The step is a call on the
@@ -2566,6 +2574,8 @@ int an_interpose_recv_call(Compiler *c, int id, const char *name, int args) {
   int wrap = nt_new_node(nt, "CallNode");
   if (wrap < 0) return -1;
   nt_node_set_str(nt, wrap, "name", name);
+  /* (a helper the program never names: nil answers, or raises for, the call as written) */
+  if (strncmp(name, "__enum_to_a", 11) == 0 || strncmp(name, "__to_enum#", 10) == 0) an_keep_written_name(nt, wrap, id);
   nt_node_set_ref(nt, wrap, "receiver", nt_ref(nt, id, "receiver"));
   nt_set_ignore_visibility(nt, wrap, nt_ignore_visibility(nt, id));
   nt_node_set_ref(nt, wrap, "arguments", args);

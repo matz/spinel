@@ -7134,9 +7134,13 @@ int cv_builtin_class_id(Compiler *c, const char *name) {
   return k >= 0 ? k : builtin_class_id(name);
 }
 /* Does a class-value switch give class k an arm: every class but a reopened
-   builtin that carries no class value id */
+   builtin that carries no class value id. A reopened exception class's
+   value carries the reopening's index (the constant's, and the one
+   sp_exc_user_cls_id gives a raised exception's class), so it has one. */
 int comp_cv_arm_class(Compiler *c, int k) {
-  return !is_builtin_reopen(c->classes[k].name) || cv_reopen_builtin_id(c, k) != 0;
+  const char *nm = c->classes[k].name;
+  return !is_builtin_reopen(nm) || cv_reopen_builtin_id(c, k) != 0 ||
+         (is_builtin_exception_name(nm) && !comp_class_is_module(c, &c->classes[k]));
 }
 /* Does `K[..]` on class k build an instance of it from the arguments: a
    Struct or Data class, an Array or Hash subclass (not a String or Time one) */

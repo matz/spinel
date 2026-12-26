@@ -1,0 +1,10 @@
+true
+1
+1
+false
+"no implicit conversion of true into Integer"
+"no implicit conversion of String into Integer"
+"no implicit conversion of String into Integer"
+"no implicit conversion of Symbol into Integer"
+2
+2

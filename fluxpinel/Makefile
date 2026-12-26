@@ -422,7 +422,7 @@ endif
 
 # spinel.rev records the spinel commit that the binary was built from. The
 # oracle compares it with the spinel tree it tests.
-$(BUILD)/native.flags: tools/native_link.rb $(wildcard $(SPINEL)/packages/*/*.rb) | $(RUBY_DEP)
+$(BUILD)/native.flags: tools/native_link.rb $(wildcard $(SPINEL)/packages/*/*.rb) $(BUILD)/spinel_path | $(RUBY_DEP)
 	mkdir -p $(BUILD)
 	$(RUBY) tools/native_link.rb $(SPINEL) $(THREADS) $(FFI) > $@
 
@@ -486,6 +486,14 @@ $(BUILD)/prefix_mode: FORCE
 	@mkdir -p $(BUILD)
 	@echo '$(PREFIX)' | cmp -s - $@ || echo '$(PREFIX)' > $@
 
+# spinel_path records the checkout of spinel the build reads (SPINEL): the
+# binary has its packages' paths in it, and native.flags its objects', so a
+# build from another checkout of the same source makes both again.
+SPINEL_PATH = $(abspath $(SPINEL))
+$(BUILD)/spinel_path: FORCE
+	@mkdir -p $(BUILD)
+	@echo '$(SPINEL_PATH)' | cmp -s - $@ || echo '$(SPINEL_PATH)' > $@
+
 # the Ruby files of the libraries, and of EMBED_EXTRA, as a table of C,
 # for EMBED=1. embed.args makes the table again for a new EMBED_EXTRA.
 EMBED_EXTRA_DIRS = $(foreach pair,$(EMBED_EXTRA),$(word 2,$(subst =, ,$(pair))))
@@ -511,7 +519,7 @@ $(PRISM_LIB): $(SPINEL_ID) $(wildcard $(PRISM_DIR)/src/*.c $(PRISM_DIR)/src/util
 
 $(BUILD)/fluxpinel: src/*.c src/*.h $(BUILD)/bop_gen_out.c $(BUILD)/off.flags $(BUILD)/prelude.inc $(BUILD)/responds.inc \
                     $(BUILD)/gem_dirs.h $(NATIVE_FLAGS) VERSION $(BUILD)/int_overflow $(BUILD)/embed_mode $(EMBED_INC) \
-                    $(BUILD)/prefix_mode $(PRISM_LIB)
+                    $(BUILD)/prefix_mode $(BUILD)/spinel_path $(PRISM_LIB)
 	$(CC) $(CFLAGS) $$(cat $(BUILD)/off.flags) -o $@ src/main.c $(if $(NATIVE_FLAGS),$$(cat $(NATIVE_FLAGS))) \
 	  $(LIBS)
 	$(if $(DIST_MARK),cp .fluxpinel-dist,git -C $(SPINEL) rev-parse HEAD >) $(BUILD)/spinel.rev

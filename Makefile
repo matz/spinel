@@ -1210,11 +1210,13 @@ tools: $(TOOL_BINS) bin/spin
 # it, with the Ruby libraries of IRB, and links it beside the compiler. No
 # other target builds it. The build needs a ruby and libffi, and the
 # libraries come from rubygems.org the first time (fluxpinel/README.md,
-# Build from a checkout).
+# Build from a checkout). SPINEL is Fluxpinel's name for this checkout and
+# this Makefile's for bin/spinel; with a SPINEL in the environment, make
+# passed it on with this Makefile's value, so it is given here.
 .PHONY: fluxpinel
 fluxpinel: all
-	+$(MAKE) -C fluxpinel libs
-	+$(MAKE) -C fluxpinel all
+	+$(MAKE) -C fluxpinel libs SPINEL=$(CURDIR)
+	+$(MAKE) -C fluxpinel all SPINEL=$(CURDIR)
 	ln -sf ../fluxpinel/build/fluxpinel bin/fluxpinel
 
 # spin: the project tool (self-hosted; see docs/spin.md). Stages the RBS

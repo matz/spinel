@@ -12216,18 +12216,15 @@ void sp_PolyArray_flatten_into(sp_PolyArray *dst, sp_RbVal v) { v = sp_arr_res(v
   sp_PolyArray_push(dst, v);
 }
 
-/* Did the walk below expand an Array? flatten! answers nil where none was. */
-static SP_TLS int sp_flatten_expanded;
-void sp_PolyArray_flatten_into_d(sp_PolyArray *out, sp_RbVal v, sp_int depth) { v = sp_arr_res(v);
+/* sp_PolyArray_flatten_into_d, answering whether v was an Array or converted to one (flatten! answers nil where
+   no element did) */
+static int sp_flatten_walk(sp_PolyArray *out, sp_RbVal v, sp_int depth) { v = sp_arr_res(v);
   /* an element answering #to_ary unwraps as that array (#5057) */
   if (depth != 0 && sp_poly_to_ary_cls(v) >= 0) {
-    int expanded = sp_flatten_expanded;   /* (the method may flatten another Array) */
     sp_RbVal a = sp_poly_ary_answer(v, sp_obj_to_ary_fn(v));
-    sp_flatten_expanded = expanded;
     if (a.tag == SP_TAG_OBJ && a.v.p && sp_poly_is_array_kind(a.cls_id)) { SP_GC_ROOT_RBVAL(a); v = a; }
   }
   if (depth != 0 && v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) {
-    sp_flatten_expanded = 1;
     /* Only the unlimited walk (a negative depth) can be trapped by a cycle. A
        counted one ends by counting down, and CRuby prints [[[...]]] for it
        rather than raising, so it carries no path. */
@@ -12237,12 +12234,14 @@ void sp_PolyArray_flatten_into_d(sp_PolyArray *out, sp_RbVal v, sp_int depth) { 
     int mark = depth < 0 ? sp_poly_recur_push(SP_POLY_RECUR_FLATTEN, v.v.p, NULL)
                          : sp_poly_recur_save();
     for (sp_int i = 0; i < in->len; i++)
-      sp_PolyArray_flatten_into_d(out, in->data[i], depth - 1);
+      sp_flatten_walk(out, in->data[i], depth - 1);
     sp_poly_recur_pop(mark);
-    return;
+    return 1;
   }
   sp_PolyArray_push(out, v);
+  return 0;
 }
+void sp_PolyArray_flatten_into_d(sp_PolyArray *out, sp_RbVal v, sp_int depth) { sp_flatten_walk(out, v, depth); }
 
 void sp_PolyArray_flatten_into_n(sp_PolyArray *dst, sp_RbVal v, sp_int depth) { v = sp_arr_res(v);
   if (depth == 0 || v.tag != SP_TAG_OBJ) { sp_PolyArray_push(dst, v); return; }
@@ -20410,8 +20409,9 @@ sp_PolyArray *sp_PolyArray_sort_by_first_ck(sp_PolyArray *a) {
   return sp_PolyArray_by_keys_ck(vals, keys);
 }
 
+static sp_PolyArray *sp_flatten_depth_told(sp_PolyArray *a, sp_int d, int *expanded);
 /* What flatten! has to do: 1 an element is an Array, 2 none is and one has a
-   to_ary, whose answer says whether anything changes (sp_flatten_expanded), 0 nothing */
+   to_ary, whose answer says whether anything changes (sp_flatten_walk), 0 nothing */
 static int sp_flatten_changes(sp_PolyArray *a) {
   int ch = 0;
   for (sp_int i = 0; i < a->len; i++) {
@@ -20429,9 +20429,9 @@ sp_RbVal sp_PolyArray_flatten_bangq_depth(sp_PolyArray *a, sp_int d) {sp_gc_wb((
   SP_GC_ROOT(a);
   int ch = sp_flatten_changes(a);
   if (!ch || d == 0) return sp_box_nil();
-  sp_flatten_expanded = 0;
-  sp_PolyArray *f = sp_PolyArray_flatten_depth(a, d); SP_GC_ROOT(f);
-  if (!sp_flatten_expanded) return sp_box_nil();
+  int expanded;
+  sp_PolyArray *f = sp_flatten_depth_told(a, d, &expanded); SP_GC_ROOT(f);
+  if (!expanded) return sp_box_nil();
   if (a->frozen) sp_raise_frozen_array_at(a, SP_BUILTIN_POLY_ARRAY);
   if (a->head > 0) { a->len = 0; SP_ARR_REBASE(a); }
   if (f->len > a->cap) sp_PolyArray_grow_to(a, f->len);
@@ -22593,14 +22593,20 @@ sp_int sp_flatten_level(sp_int n) {
   if ((long long)n < -2147483647LL - 1) sp_raise_cls("RangeError", sp_sprintf("integer %lld too small to convert to 'int'", (long long)n));
   return n;
 }
-sp_PolyArray *sp_PolyArray_flatten_depth(sp_PolyArray *a, sp_int d) {
+/* flatten(d); *expanded, whether some element was an Array or converted to one */
+static sp_PolyArray *sp_flatten_depth_told(sp_PolyArray *a, sp_int d, int *expanded) {
+  *expanded = 0;
   SP_GC_ROOT(a);
   sp_PolyArray *b = sp_PolyArray_new(); SP_GC_ROOT(b);
   if (SP_UNLIKELY(!a)) sp_nil_recv("flatten");
   int mark = d < 0 ? sp_poly_recur_push(SP_POLY_RECUR_FLATTEN, a, NULL) : sp_poly_recur_save();
-  for (sp_int i = 0; i < a->len; i++) sp_PolyArray_flatten_into_d(b, a->data[i], d);
+  for (sp_int i = 0; i < a->len; i++) *expanded |= sp_flatten_walk(b, a->data[i], d);
   sp_poly_recur_pop(mark);
   return b;
+}
+sp_PolyArray *sp_PolyArray_flatten_depth(sp_PolyArray *a, sp_int d) {
+  int expanded;
+  return sp_flatten_depth_told(a, d, &expanded);
 }
 sp_PolyArray *sp_PolyArray_flatten_bang(sp_PolyArray *a) {sp_gc_wb((void*)a); 
   if (SP_UNLIKELY(!a)) sp_nil_recv("flatten!");

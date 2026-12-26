@@ -39,3 +39,20 @@ p [[1], [2], [3]].inject { |m, x| m << "x"; [9] }
 # a fold that stores nothing keeps its Arrays of Integers
 p [[1, 2], [2, 3]].inject(:&)
 p [[1, 2], [2, 3]].inject { |m, x| m | x }
+def held_rows
+  a = [1]
+  [a, [2]]
+end
+p held_rows.inject { |x, y| x << y }
+def held_rows2
+  a = [3]
+  b = [4]
+  [a, b]
+end
+p held_rows2.inject(:<<)
+def held_rows3
+  a = [5]
+  r = [a, [6]]
+  r
+end
+p held_rows3.inject(:push)

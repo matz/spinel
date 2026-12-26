@@ -66168,8 +66168,14 @@ static void vt_freeze_marks(Compiler *c, int id) {
     else if (frt == TY_POLY && (sp_streq(fzn, "freeze") || fz_clone))
       /* a poly-receiver freeze can hit any class's instance, so every
          class must carry the GC-header frozen bit -- disqualify them all
-         from the by-value layout too, matching the single-class path */
+         from the by-value layout too, matching the single-class path.
+         Not a class the receiver cannot hold (its class facts, or the
+         classes a boxed receiver can be): a String-or-nil's freeze freezes
+         no object of the program's, and a class marked here has every ivar
+         write observe its inspect (FrozenError's message), which keeps an
+         ivar rank per ivar where the order is not proven */
       for (int q2 = 0; q2 < c->nclasses; q2++) {
+        if (cls_fact_excludes(c, frecv, q2) || !poly_recv_may_be(c, id, q2)) continue;
         c->classes[q2].is_value_type = 0;
         c->classes[q2].freeze_observed = 1;
       }

@@ -2465,9 +2465,12 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
   int bam_poly = bam_poly_wrapper(c, t2);
   /* A __bam_N wrapper whose parameter takes the string object's face
      reads its self as a sp_String *, so the self slot keeps that handle,
-     not the raw bytes pointer -- the `.method` capture's own arm above. */
-  int strbuf_self = !bam_poly && method_call_param_shift(c, x->id, t2) &&
-    repr_of_slot(c, scope_local(&c->scopes[t2], c->scopes[t2].pnames[0])).handle;
+     not the raw bytes pointer -- the `.method` capture's own arm above.
+     So does a String reopening's own method, whose self is that handle
+     (repr_self_handle): `bind("z")` kept the bytes, which it read as one. */
+  int strbuf_self = !bam_poly && (method_call_param_shift(c, x->id, t2) ?
+    repr_of_slot(c, scope_local(&c->scopes[t2], c->scopes[t2].pnames[0])).handle :
+    repr_self_handle(c, t2));
   /* A builtin value the self slot has no kind for (a bignum, a Rational, a Range, a Float, a Time), bound to a method
      that takes its self boxed (Object's, Numeric's): the Method keeps the whole box, as a boxed Float's is kept */
   int tc2 = c->scopes[t2].class_id;

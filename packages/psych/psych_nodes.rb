@@ -120,7 +120,7 @@ module Psych
       if (m = text.match(/\A%YAML\s+(\d+)\.(\d+)/))
         @version = [m[1].to_i, m[2].to_i]
       elsif (m = text.match(/\A%TAG\s+(\S+)\s+(\S+)/))
-        @tag_directives << [m[1], m[2]]
+        @tag_directives << [m[1], uri_decode(m[2])]
       end
       nil
     end
@@ -231,6 +231,13 @@ module Psych
 
     def claim_anchor(v) = nil
 
+    def empty_node(line, column, end_line, end_column)
+      n = SpNode.new(0, line, column)
+      n.el = end_line
+      n.ec = end_column
+      n
+    end
+
     # A node with properties starts at them.
     def mark_props(v, line, column)
       return v unless v
@@ -247,7 +254,7 @@ module Psych
 
     def apply_tag(tag, value)
       n = node_of(value)
-      n.tag = full_tag(tag)
+      n.tag = expand_tag(tag)
       if n.kind == 0
         # (libyaml: a scalar under the non-specific `!` is still plain_implicit)
         n.plain = tag == "!"
@@ -264,15 +271,6 @@ module Psych
       n = apply_tag(tag, n) if tag
       n.anchor = anchor if anchor
       n
-    end
-
-    # A tag as libyaml resolves it: by the document's %TAG handles, then the
-    # standard ones.
-    def full_tag(tag)
-      @tag_directives.each do |handle, prefix|
-        return prefix + tag[handle.length..] if tag.start_with?(handle) && handle != "!"
-      end
-      expand_tag(tag)
     end
 
     # The node a value of the grammar is: an empty one (a plain "") for none.

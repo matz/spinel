@@ -540,13 +540,15 @@ module Psych
     def parse_stream
       skip_to_content
       doc_start(@line, col)
+      @tag_handles = {}
       directives = false
       while byte == 37 && col == 0  # %YAML / %TAG directives
         start = @i
         @i += 1 until eof? || byte == 10 || byte == 13
-        text = slice_at(start, @i - start)
-        check_directive(text)
-        note_directive(text)
+        directive = slice_at(start, @i - start)
+        check_directive(directive)
+        declare_tag_handle(directive) if directive.start_with?("%TAG")
+        note_directive(directive)
         directives = true
         skip_to_content
       end
@@ -569,11 +571,28 @@ module Psych
     end
 
     def check_directive(text)
-      return if text.match?(/\A%TAG\s/)
+      return check_tag_directive(text) if text.match?(/\A%TAG\s/)
       unless text.match?(/\A%YAML\s/)
         error("found unknown directive name", "while scanning a directive", @line, 0)
       end
       error("found incompatible YAML document", nil, 0, 0) unless text.match?(/\A%YAML\s+1\.[12]\s*(#.*)?\z/)
+    end
+
+    # `%TAG handle prefix`: one declaration of a handle in a document.
+    def declare_tag_handle(text)
+      _, handle, prefix = text.split
+      error("found duplicate %TAG directive", nil, 0, 0) if @tag_handles.key?(handle)
+      @tag_handles[handle] = prefix
+    end
+
+    # A %TAG line's form, and the escapes of its prefix, which is a URI of
+    # its own: a suffix cannot complete one.
+    def check_tag_directive(text)
+      unless text =~ %r{\A%TAG[ \t]+!(?:[-\w]*!)?[ \t]+([-\w;/?:@&=+$,.!~*'()\[\]%]+)(?:[ \t]+(?:#.*)?)?\z}
+        error("did not find expected whitespace or line break", "while scanning a %TAG directive", @line, 0)
+      end
+      prefix = $1
+      check_tag_escapes(prefix, 0, "while parsing a %TAG directive") if prefix.include?("%")
     end
 
     # The next document of a stream, or [false, nil] at its end: the `...`
@@ -666,43 +685,52 @@ module Psych
 
     # `outer_anchor`, `outer_tag`: properties on a line above, which are the
     # node's too, or those of the mapping when this line has its first key.
-    def parse_properties(parent, block, indentless = !block, outer_anchor = nil, outer_tag = nil)
+    def parse_properties(parent, block, indentless = !block, outer_anchor = nil, outer_tag = nil, node_line = @line, node_col = col)
       pstart = @i
       pcol = col
-      pline = @line
       anchor = nil
       tag = nil
-      tag_first = false
+      node_tag = outer_tag
+      node_anchor = outer_anchor
       while byte == 38 || byte == 33
-        start = @i
-        skip_property(true)
-        word = slice_at(start, @i - start)
-        if word.start_with?("&")
-          @i = start
-          anchor = anchor_name("an anchor")
-        else
-          tag = word
-          tag_first = anchor.nil?
+        # one node has one anchor and one tag
+        if byte == 38 ? anchor : tag
+          block ? scan_key_line(pstart) : check_property(false)
+          check_handle(node_tag, node_line, node_col) if node_tag
+          # (in a collection the rest is an error, ahead of the tag's)
+          return finish_empty(node_line, node_col, node_anchor, parent < 0 ? node_tag : nil)
         end
+        if byte == 38
+          anchor = anchor_name("an anchor")
+          # an anchor after a second tag belongs to the next node,
+          node_anchor ||= anchor unless outer_tag && tag
+        else
+          tag = scan_tag(false)
+          # as a tag after a second anchor does.
+          node_tag ||= tag unless outer_anchor && anchor
+        end
+        property_end unless (anchor && outer_anchor) || (tag && outer_tag)
         skip_space
       end
+      if ((anchor && outer_anchor) || (tag && outer_tag)) && (eol? || !(mapping_key_here? || flow_key_here?))
+        scan_key_line(pstart)
+        @i = pstart
+        check_handle(node_tag, node_line, node_col) if node_tag
+        return finish_empty(node_line, node_col, node_anchor, parent < 0 ? node_tag : nil)
+      end
+      error("block sequence entries are not allowed in this context") if seq_entry?
       check_after_property(parent) if !eol? && (outer_anchor || outer_tag || byte == 42)
-      return second_properties(parent, anchor, tag) if byte == 42 && !(outer_anchor || outer_tag)
       if outer_anchor || outer_tag
         if !eol? && (mapping_key_here? || flow_key_here?)
           @i = pstart
           @early_anchor = same_collection_tag?(outer_tag) ? outer_anchor : nil
           return finish_node(parse_block_mapping(pcol), outer_anchor, outer_tag)
         end
-        if (anchor && outer_anchor) || (tag && outer_tag) || byte == 42
-          tag_first = true unless anchor && outer_anchor
-          # (a tag before the second anchor is still the first node's)
-          return second_properties(parent, outer_anchor, outer_tag || (tag_first ? tag : nil))
-        else
-          anchor ||= outer_anchor
-          tag ||= outer_tag
-        end
+        anchor ||= outer_anchor
+        tag ||= outer_tag
       end
+      check_handle(tag, node_line, node_col) if tag
+      return alias_after_property(parent, anchor, tag, node_line, node_col) if byte == 42
       # an untagged collection is its anchor's from the start, so an alias
       # inside it (`&1 [a, *1]`) is the collection itself, as in Psych
       @early_anchor = same_collection_tag?(tag) ? anchor : nil
@@ -710,9 +738,9 @@ module Psych
         if eol?
           skip_to_content
           if (byte == 38 || byte == 33) && !doc_marker? && col > parent
-            return parse_properties(parent, true, indentless, anchor, tag)
+            return parse_properties(parent, true, indentless, anchor, tag, node_line, node_col)
           end
-          return second_properties(parent, anchor, tag) if byte == 42 && parent < 0 && !mapping_key_here?
+          return alias_after_property(parent, anchor, tag, node_line, node_col) if byte == 42 && parent < 0 && !mapping_key_here?
           if tag && col > parent && !eof? && !doc_marker? && !seq_entry? && !mapping_key_here?
             error("did not find expected key", "while parsing a block mapping") if byte == 42
             parse_tagged(tag, parent, false)   # (a scalar is read by its tag)
@@ -720,10 +748,7 @@ module Psych
             block_node_or_nil(parent, indentless)
           end
         elsif block
-          c = col
-          if seq_entry?
-            parse_block_sequence(c)
-          elsif mapping_key_here?
+          if mapping_key_here?
             # properties on the line of an implicit key are the key's own
             # (`&a key: v`, `! '': v`): the mapping starts at them
             @i = pstart
@@ -743,7 +768,179 @@ module Psych
         else
           parse_tagged(tag, parent, true)
         end
-      mark_props(finish_node(value, anchor, tag), pline, pcol)
+      mark_props(finish_node(value, anchor, tag), node_line, node_col)
+    end
+
+    # The errors of what follows a second anchor or tag. The first property,
+    # at `first`, can begin an implicit key, so libyaml reads the tokens of
+    # its line, up to a `:` that makes it one, or up to the first token after
+    # the line.
+    def scan_key_line(first, mapping_line = -1, mapping_col = 0)
+      start = @i
+      line = @line
+      ls = @ls
+      depth = 0
+      counted = first
+      chars = 0
+      while @line == line
+        # The simple key limit counts characters, but the cursor counts bytes.
+        if @i - first > 1024
+          break if @i - first > 4096
+          chars += slice_at(counted, @i - counted).length
+          break if chars > 1024
+          counted = @i
+        end
+        if eol? || byte == 35
+          break if mapping_line >= 0
+          skip_to_content
+          # (an entry or a key can begin there)
+          scan_token(depth) unless eof? || doc_marker? || ((byte == 45 || byte == 63) && blank_at?(1))
+          break
+        end
+        if byte == 32 || byte == 9
+          skip_space
+        elsif byte == 58 && depth == 0 && blank_at?(1)
+          if mapping_line >= 0
+            error("did not find expected key", "while parsing a block mapping", mapping_line, mapping_col)
+          end
+          error("did not find expected key", "while parsing a block mapping", line, first - ls)
+        elsif depth == 0 && (byte == 44 || byte == 93 || byte == 125)
+          break   # (libyaml gives up the key at a `,`, `]` or `}`)
+        else
+          depth = scan_token(depth)
+        end
+      end
+      if mapping_line >= 0
+        error("could not find expected ':'", "while scanning a simple key", line, first - ls)
+      end
+      @i = start
+      @line = line
+      @ls = ls
+    end
+
+    # Moves past the token at the cursor and answers the depth of flow
+    # collections after it. A plain scalar takes the line break after it.
+    def scan_token(depth)
+      case byte
+      when 38 then anchor_name("an anchor")
+      when 42 then anchor_name("an alias")
+      when 33 then scan_tag(depth > 0)
+      when 34, 39 then parse_quoted(-1)
+      when 91, 123
+        @i += 1
+        return depth + 1
+      when 93, 125
+        @i += 1
+        return depth > 0 ? depth - 1 : 0
+      when 44 then @i += 1
+      else
+        scan_plain_or_indicator(depth)
+      end
+      depth
+    end
+
+    def scan_plain_or_indicator(depth)
+      b = byte
+      if depth == 0 && (b == 124 || b == 62)
+        parse_block_scalar(-1)
+        return
+      end
+      if b == 37 && col == 0
+        start = @i
+        @i += 1 until eof? || byte == 10 || byte == 13
+        check_directive(slice_at(start, @i - start))
+        return
+      end
+      check_plain_start(true)
+      if (b == 45 || b == 63) && blank_at?(1)
+        error(b == 45 ? "block sequence entries are not allowed in this context" : "mapping keys are not allowed in this context") if depth == 0
+        @i += 1
+        return
+      end
+      if b == 58 && depth > 0
+        @i += 1
+        return
+      end
+      if depth > 0
+        flow_scalar_text
+        return
+      end
+      until eof? || eol?
+        break if byte == 58 && blank_at?(1)
+        @i += 1
+      end
+      newline if byte == 10 || byte == 13
+    end
+
+    def scan_tag(flow)
+      start = @i
+      verbatim = byte(1) == 60
+      if verbatim
+        @i += 2
+        @i += 1 until blank_at?(0) || byte == 62
+        uri = slice_at(start + 2, @i - start - 2)
+        invalid = uri =~ %r{[^-\w;/?:@&=+$.!~*'()%,\[\]]}
+        if uri.empty? || invalid == 0
+          error("did not find expected tag URI", "while parsing a tag", @line, start - @ls)
+        end
+        if invalid || byte != 62
+          error("did not find the expected '>'", "while scanning a tag", @line, start - @ls)
+        end
+        @i += 1
+      else
+        @i += 1 until blank_at?(0) || flow_end_byte?(byte)
+      end
+      tag = slice_at(start, @i - start)
+      if tag.match?(/\A![-\w]*!\z/)
+        error("did not find expected tag URI", "while parsing a tag", @line, start - @ls)
+      end
+      check_tag_escapes(tag, start - @ls) if tag.include?("%")
+      if (blank_at?(0) || (flow && byte == 44)) && (verbatim || tag.match?(%r{\A![-\w;/?:@&=+$.!~*'()%]*\z}))
+        return tag
+      end
+      error("did not find expected whitespace or line break", "while scanning a tag", @line, start - @ls)
+    end
+
+    # libyaml looks at an octet's lead and continuation bits alone: an
+    # overlong form, a surrogate and a value above U+10FFFF pass, and the
+    # load that reads the tag refuses them (apply_tag).
+    def check_tag_escapes(tag, column, context = "while parsing a tag")
+      i = 0
+      remaining = 0
+      while i < tag.bytesize
+        if tag.getbyte(i) != 37 && remaining == 0
+          i += 1
+          next
+        end
+        escape = tag.byteslice(i, 3)
+        unless escape.match?(/\A%[0-9a-fA-F]{2}\z/)
+          error("did not find URI escaped octet", context, @line, column)
+        end
+        b = escape[1, 2].hex
+        if remaining > 0
+          if b < 0x80 || b > 0xBF
+            error("found an incorrect trailing UTF-8 octet", context, @line, column)
+          end
+          remaining -= 1
+        elsif b >= 0x80
+          if b < 0xC0 || b >= 0xF8
+            error("found an incorrect leading UTF-8 octet", context, @line, column)
+          end
+          remaining = b < 0xE0 ? 1 : (b < 0xF0 ? 2 : 3)
+        end
+        i += 3
+      end
+      error("did not find URI escaped octet", context, @line, column) if remaining > 0
+    end
+
+    def check_handle(tag, line, column)
+      if tag =~ /\A(![-\w]+!)/ && !@tag_handles.key?($1)
+        error("found undefined tag handle", "while parsing a node", line, column)
+      end
+    end
+
+    def flow_end_byte?(b)
+      b == 44 || b == 91 || b == 93 || b == 123 || b == 125
     end
 
     # Does the tag leave the collection it is on as it is (none, !!seq or
@@ -757,33 +954,33 @@ module Psych
       @early_sequence = %w[str int float bool null].any? { |name| t == "tag:yaml.org,2002:#{name}" }
     end
 
-    # The collection just begun takes the anchor its properties named
-    # (parse_properties), before its entries are read.
-    # Properties with a second anchor or tag, or with an alias, after them:
-    # they are an empty node's. The document's root ends there, and Psych
-    # reads no further; anywhere else the rest is an error.
-    def second_properties(parent, anchor, tag)
+    # An alias after properties remains unread for the next document.
+    def alias_after_property(parent, anchor, tag, line, column)
       error("did not find expected node content", "while parsing a block node") unless parent < 0
-      skip_to_content
-      check_token unless eof? || doc_marker?
-      finish_node(nil, anchor, tag)
+      check_property(false)
+      finish_empty(line, column, anchor, tag)
     end
 
-    # The token at the cursor, which Psych has read when it stops there.
-    def check_token
-      case byte
-      when 34, 39 then parse_flow_node(0)
-      when 38 then anchor_name("an anchor")
-      when 42 then anchor_name("an alias")
-      when 33
-        if byte(1) == 60
-          skip_property(true)
-          error("did not find the expected '>'", "while scanning a tag") unless peek(@i - 1) == 62
-        end
-      when 124, 62
-        error("did not find expected comment or line break", "while scanning a block scalar") unless block_header_here?
-      when 37, 64, 96 then error("found character that cannot start any token", "while scanning for the next token")
-      end
+    def property_end
+      @property_line = @line
+      @property_col = col
+    end
+
+    # The empty node of properties that a second one or an alias follows:
+    # it spans the properties it took.
+    def finish_empty(line, column, anchor, tag)
+      finish_node(empty_node(line, column, @property_line, @property_col), anchor, tag)
+    end
+
+    # Validate the next token without consuming it.
+    def check_property(flow)
+      start = @i
+      line = @line
+      ls = @ls
+      scan_token(flow ? 1 : 0)
+      @i = start
+      @line = line
+      @ls = ls
     end
 
     # Whether the `|` or `>` here has only its indicators and a comment after it.
@@ -828,11 +1025,11 @@ module Psych
       false
     end
 
-    # What cannot follow a property on its line: an entry, an alias, a character
+    # What cannot follow a property on its line: an alias, a character
     # that starts no token, a block scalar's `|` or `>` with text after it.
     # (An alias alone comes after the end of the document's root.)
     def check_after_property(parent)
-      bad = seq_entry? || (byte == 42 && (parent >= 0 || mapping_key_here?)) || byte == 64 || byte == 96 || (byte == 63 && blank_at?(1))
+      bad = (byte == 42 && (parent >= 0 || mapping_key_here?)) || byte == 64 || byte == 96 || (byte == 63 && blank_at?(1))
       bad = true if (byte == 124 || byte == 62) && !block_header_here?
       return unless bad
       error("did not find expected node content", "while parsing a block node")
@@ -859,25 +1056,25 @@ module Psych
       tagged_scalar(tag, parse_plain(parent, inline), false)
     end
 
-    # libyaml's tag handles: `!!x` is the YAML tag tag:yaml.org,2002:x and
-    # `!<x>` is x verbatim; any other tag stays as written.
+    # libyaml's tag handles: `!<x>` is x verbatim, a handle a %TAG declares
+    # stands for its prefix, and `!!x` is otherwise the YAML tag
+    # tag:yaml.org,2002:x; any other tag stays as written.
     def expand_tag(tag)
-      return "tag:yaml.org,2002:#{tag[2..]}" if tag.start_with?("!!")
-      return tag[2, tag.length - 3] if tag.start_with?("!<") && tag.end_with?(">")
-      tag
+      return uri_decode(tag[2, tag.length - 3]) if tag.start_with?("!<") && tag.end_with?(">")
+      if tag =~ /\A(![-\w]*!)(.+)\z/
+        handle = $1
+        suffix = $2
+        return uri_decode(@tag_handles[handle]) + uri_decode(suffix) if @tag_handles.key?(handle)
+        return "tag:yaml.org,2002:" + uri_decode(suffix) if handle == "!!"
+      end
+      return uri_decode(@tag_handles["!"]) + uri_decode(tag[1..]) if tag.length > 1 && @tag_handles.key?("!")
+      uri_decode(tag)
     end
 
-    # One `&anchor` or `!tag` property: a verbatim `!<...>` tag runs to its
-    # closing `>`, any other ends at a blank (in a flow also at `,`, `]`, `}`).
-    def skip_property(flow)
-      if byte == 33 && byte(1) == 60
-        @i += 1 until byte == 62 || eof?
-        @i += 1 unless eof?
-      elsif flow
-        @i += 1 until blank_at?(0) || byte == 44 || byte == 93 || byte == 125
-      else
-        @i += 1 until blank_at?(0)
-      end
+    # The percent escapes of one URI. A NUL ends it, as in libyaml.
+    def uri_decode(uri)
+      return uri unless uri.include?("%")
+      uri.b.gsub(/%[0-9a-fA-F]{2}/) { |e| e[1, 2].hex.chr }.split("\0".b, 2)[0].to_s.force_encoding("UTF-8")
     end
 
     def parse_alias
@@ -967,20 +1164,23 @@ module Psych
           key_tag = nil
           key_anchor = nil
           prop_line = @line
-          prop_col = col
+          property_col = col
           while byte == 33 || byte == 38
-            start = @i
-            skip_property(false)
-            word = slice_at(start, @i - start)
-            if word.start_with?("&")
-              @i = start
+            if byte == 38 ? key_anchor : key_tag
+              scan_key_line(@ls + property_col, start_line, start_col)
+            end
+            if byte == 38
               key_anchor = anchor_name("an anchor")
             else
-              key_tag = word
+              key_tag = scan_tag(false)
+              check_handle(key_tag, @line, property_col)
             end
             skip_space
           end
-          error("did not find expected key", "while parsing a block mapping", start_line, start_col) if byte == 42 && (key_tag || key_anchor)
+          if key_tag || key_anchor
+            error("did not find expected key", "while parsing a block mapping", start_line, start_col) if byte == 42
+            error("block sequence entries are not allowed in this context") if seq_entry?
+          end
           key_line = @line
           key_col = col
           key_is_text = byte == 34 || byte == 39
@@ -1013,7 +1213,7 @@ module Psych
           keyed = false
           key_is_text ||= !key_tag.nil?
           set_anchor(key_anchor, key)
-          mark_props(key, prop_line, prop_col) if key_tag || key_anchor
+          mark_props(key, prop_line, property_col) if key_tag || key_anchor
           skip_space
           error("could not find expected ':'", "while scanning a simple key", key_line, key_col) unless byte == 58
           @i += 1
@@ -1179,6 +1379,9 @@ module Psych
         if eof?
           error("found unexpected end of stream", "while scanning a quoted scalar", start_line, start_col)
         end
+        if @line != start_line && doc_marker?
+          error("found unexpected document indicator", "while scanning a quoted scalar", start_line, start_col)
+        end
         b = byte
         if q == 39 && b == 39
           if byte(1) == 39
@@ -1271,10 +1474,10 @@ module Psych
       explicit = 0
       2.times do
         b = byte
-        if b == 43
+        if b == 43 && chomp == 0
           chomp = 1
           @i += 1
-        elsif b == 45
+        elsif b == 45 && chomp == 0
           chomp = -1
           @i += 1
         elsif explicit > 0
@@ -1389,24 +1592,28 @@ module Psych
       if b == 38 || b == 33
         anchor = nil
         tag = nil
-        prop_line = @line
-        prop_col = col
-        while byte == 38 || byte == 33
-          start = @i
-          skip_property(true)
-          word = slice_at(start, @i - start)
-          if word.start_with?("&")
-            @i = start
+        node_line = @line
+        node_col = col
+        while byte == 38 || byte == 33 || byte == 42
+          if byte == 42 || (byte == 38 ? anchor : tag)
+            check_property(true)
+            return finish_empty(node_line, node_col, anchor, nil)
+          end
+          if byte == 38
             anchor = anchor_name("an anchor")
           else
-            tag = word
+            tag = scan_tag(true)
+            check_handle(tag, node_line, node_col)
           end
+          property_end
           flow_space
         end
         # (as in parse_properties: the collection takes the anchor at once)
         @early_anchor = same_collection_tag?(tag) ? anchor : nil
         v =
-          if tag.nil?
+          if seq_entry?
+            nil   # leave the entry for the enclosing flow collection to reject
+          elsif tag.nil?
             flow_node_end? ? nil : parse_flow_node(depth)
           elsif byte == 91 || byte == 123 || byte == 34 || byte == 39
             apply_tag(tag, parse_flow_node(depth))
@@ -1415,7 +1622,7 @@ module Psych
           end
         @early_anchor = nil
         set_anchor(anchor, v)
-        mark_props(v, prop_line, prop_col)
+        mark_props(v, node_line, node_col)
         return v
       end
       return parse_alias if b == 42
@@ -1426,8 +1633,10 @@ module Psych
     # A plain scalar in a flow collection, folded over its lines.
     def flow_scalar_text
       check_plain_start(true)
-      node_start(@line, col, 0)
-      text = flow_plain_line
+      line = @line
+      c = col
+      node_start(line, c, 0)
+      text = flow_plain_line(line, c)
       loop do
         break unless byte == 10 || byte == 13
         lead = break_text
@@ -1439,16 +1648,15 @@ module Psych
           newline
           skip_space
         end
-        part = byte == 35 ? "" : flow_plain_line
+        part = byte == 35 || doc_marker? ? "" : flow_plain_line(line, c)
         break if part.empty?
         text << fold_breaks(lead, trail) << part
       end
       text
     end
 
-    def flow_plain_line
+    def flow_plain_line(mark_line, mark_col)
       start = @i
-      start_col = col
       loop do
         b = byte
         break if b == 0 || b == 44 || b == 91 || b == 93 || b == 123 || b == 125 || b == 10 || b == 13
@@ -1456,7 +1664,7 @@ module Psych
           break if blank_at?(1)
           n = byte(1)
           if n == 44 || n == 63 || n == 91 || n == 93 || n == 123 || n == 125
-            error("found unexpected ':'", "while scanning a plain scalar", @line, start_col)
+            error("found unexpected ':'", "while scanning a plain scalar", mark_line, mark_col)
           end
         end
         break if b == 35 && @i > start && ws_byte?(peek(@i - 1))
@@ -1589,6 +1797,8 @@ module Psych
       @aliases = aliases
       @symbolize_names = symbolize_names
       @claimed = {}   # the object_id of a collection that has its anchor from its start
+      @property_line = 0
+      @property_col = 0
     end
 
     # Psych.load takes the first document and reads no further, so what
@@ -1612,6 +1822,7 @@ module Psych
     def map_end(h) = h
     def quoted_scalar(text) = text
     def mark_props(v, line, column) = v
+    def empty_node(line, column, end_line, end_column) = nil
 
     def alias_node(name)
       raise AliasesNotEnabled.new unless @aliases
@@ -1660,6 +1871,7 @@ module Psych
     # cannot build, raises NotImplementedError.
     def apply_tag(tag, value)
       tag = expand_tag(tag)
+      raise ArgumentError, "invalid byte sequence in UTF-8" unless tag.valid_encoding?
       if value.is_a?(Hash)
         return tagged_mapping(tag, value)
       end

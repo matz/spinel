@@ -1206,6 +1206,29 @@ static const char *warn_plain_category(const NodeTable *nt, int val) {
   return n && strlen(n) == nt_str_len(nt, val, "value") ? n : NULL;
 }
 
+/* Are the keywords (a KeywordHashNode) read at run time: a `**` among them,
+   or a keyword that warn lacks? */
+static int warn_opts_run_time(const NodeTable *nt, int kws) {
+  int en = 0; const int *elems = nt_arr(nt, kws, "elements", &en);
+  for (int e = 0; e < en; e++) {
+    if (nt_kind(nt, elems[e]) != NK_AssocNode) return 1;
+    const char *k = warn_plain_category(nt, nt_ref(nt, elems[e], "key"));
+    if (!k || (!sp_streq(k, "uplevel") && !sp_streq(k, "category"))) return 1;
+  }
+  return 0;
+}
+/* The prefix of warn call id for `uplevel: upn` (warn_upl where it is not 0) */
+static void emit_warn_upl_prefix(Compiler *c, int id, long long upn, Buf *out) {
+  const char *fp = nt_str(c->nt, id, "warn_path");
+  char lit[SP_OUT_PATH_MAX + 64], mapped[SP_OUT_PATH_MAX];
+  snprintf(lit, sizeof lit, "%s:%lld: warning: ", fp ? codegen_out_path(fp, mapped, sizeof mapped) : "-",
+           (long long)nt_int(c->nt, id, "warn_line", 0));
+  long long wu = nt_int(c->nt, id, "warn_upl", 0);
+  if (upn == 0) emit_str_literal(out, lit);
+  else if (wu == 2) emit_str_literal(out, "warning: ");
+  else if (wu == 3) emit_str_literal(out, nt_str(c->nt, id, "warn_upl_text"));
+  else buf_printf(out, "sp_upl_prefix(%lld)", nt_int(c->nt, id, "warn_upl_level", upn));
+}
 /* Kernel#warn's messages, evaluated in order into one new rooted Array: its temp */
 static int emit_warn_messages(Compiler *c, const int *argv, int argc, int kw_idx, Buf *b, int indent) {
   int wa = ++g_tmp;
@@ -1512,6 +1535,7 @@ else {
     int up0 = 0;                    /* uplevel: 0 -- the call's own location */
     long long upn = 0;              /* uplevel: n >= 1, where warn_upl is set */
     char bad_cat[64]; bad_cat[0] = 0;   /* literal unknown category: ArgumentError */
+    int opt_go = 0, opt_lv = 0;     /* options the run time reads: tmps holding whether to print, and the level */
     /* the text alone, for the write of $stderr's own object
        (desugar_std_stream_bare_warn): the messages are one Array, which runs
        ahead of the keywords. The options of a `**opts` would be passed
@@ -1529,6 +1553,34 @@ else {
       if (lk == NK_KeywordHashNode) {
         kw_idx = argc - 1;
         int en = 0; const int *elems = nt_arr(c->nt, last, "elements", &en);
+        /* a `**`, or a keyword warn lacks: the keywords go into one Hash,
+           after the messages, which sp_warn_opts reads. A caller's level is
+           known where it is written alone */
+        if (!to_text && warn_opts_run_time(c->nt, last)) {
+          for (int e = 0; e < en; e++) {
+            const char *k = nt_kind(c->nt, elems[e]) == NK_AssocNode ? warn_plain_category(c->nt, nt_ref(c->nt, elems[e], "key")) : NULL;
+            int val = nt_ref(c->nt, elems[e], "value");
+            if (k && sp_streq(k, "uplevel") && val >= 0 && nt_kind(c->nt, val) == NK_IntegerNode)
+              upn = nt_int(c->nt, val, "value", 0);
+          }
+          msgs_held = emit_warn_messages(c, argv, argc, kw_idx, b, indent);
+          Buf vb = {0, 0, 0}, pb = {0, 0, 0};
+          Buf *sv_pre = g_pre; g_pre = &pb;
+          emit_boxed(c, last, &vb);
+          g_pre = sv_pre;
+          if (pb.p && pb.len) buf_puts(b, pb.p);
+          int tk = ++g_tmp;
+          opt_go = ++g_tmp; opt_lv = ++g_tmp;
+          HolderRef vh;
+          int vnil = holder_gvar(c, "VERBOSE", &vh) && vh.r.as_ty == TY_POLY;
+          emit_indent(b, indent);
+          buf_printf(b, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", tk, vb.p ? vb.p : "sp_box_nil()", tk);
+          emit_indent(b, indent);
+          buf_printf(b, "sp_int _t%d = -1; int _t%d = sp_warn_opts(_t%d, %s_t%d->len > 0, &_t%d);\n", opt_lv, opt_go, tk,
+                     vnil ? "!sp_poly_nil_p(gv_VERBOSE) && " : "", msgs_held, opt_lv);
+          free(vb.p); free(pb.p);
+          en = 0;
+        }
         /* a category only the run time knows may raise, which CRuby does
            after the messages ran: they go into one Array ahead of it */
         for (int e = 0; e < en && !to_text && argc > 1 && !msgs_held; e++) {
@@ -1561,6 +1613,14 @@ else {
             if (!known) unsupported(c, elems[e], "warn with an unknown or a repeated keyword while $stderr can hold an object whose class has its own write");
           }
           if (kname && sp_streq(kname, "uplevel")) {
+            /* (of a repeated keyword the last value counts, whose frame
+               mark_warn_uplevel looked for) */
+            int later = 0;
+            for (int q = e + 1; q < en && !later; q++) {
+              const char *qk = nt_kind(c->nt, elems[q]) == NK_AssocNode ? warn_plain_category(c->nt, nt_ref(c->nt, elems[q], "key")) : NULL;
+              later = qk && sp_streq(qk, "uplevel");
+            }
+            if (later && val >= 0 && nt_kind(c->nt, val) == NK_IntegerNode) continue;
             if (val >= 0 && nt_kind(c->nt, val) == NK_IntegerNode && nt_int(c->nt, val, "value", -1) == 0)
               up0 = 1;
             else if (val >= 0 && nt_kind(c->nt, val) == NK_IntegerNode && nt_int(c->nt, id, "warn_upl", 0) > 0)
@@ -1631,10 +1691,13 @@ else {
     char guard[96]; guard[0] = 0;
     if (cat_guard) snprintf(guard, sizeof guard, "sp_warning_enabled(\"%s\")", cat_guard);
     else if (cat_dyn) snprintf(guard, sizeof guard, "(!_t%d || sp_warning_aref(_t%d))", cat_dyn, cat_dyn);
+    else if (opt_go) snprintf(guard, sizeof guard, "_t%d", opt_go);
     /* A nil `$VERBOSE` (ruby -W0) silences warn, whatever the category. Only
-       a program that can set it nil has the boxed slot to test. */
+       a program that can set it nil has the boxed slot to test.
+       (sp_warn_opts was given it, ahead of a level whose conversion may
+       change it) */
     HolderRef verb_h;
-    if (holder_gvar(c, "VERBOSE", &verb_h) && verb_h.r.as_ty == TY_POLY) {
+    if (!opt_go && holder_gvar(c, "VERBOSE", &verb_h) && verb_h.r.as_ty == TY_POLY) {
       size_t gl = strlen(guard);
       snprintf(guard + gl, sizeof guard - gl, "%s!sp_poly_nil_p(gv_VERBOSE)", gl ? " && " : "");
     }
@@ -1657,15 +1720,7 @@ else {
        raises leaves no prefix behind */
     int up_held = 0;
     if (up0 && !bad_cat[0]) {
-      const char *fp = nt_str(c->nt, id, "warn_path");
-      char lit[SP_OUT_PATH_MAX + 64], mapped[SP_OUT_PATH_MAX];
-      snprintf(lit, sizeof lit, "%s:%lld: warning: ", fp ? codegen_out_path(fp, mapped, sizeof mapped) : "-",
-               (long long)nt_int(c->nt, id, "warn_line", 0));
-      long long wu = nt_int(c->nt, id, "warn_upl", 0);
-      if (upn == 0) emit_str_literal(&up_pre, lit);
-      else if (wu == 2) emit_str_literal(&up_pre, "warning: ");
-      else if (wu == 3) emit_str_literal(&up_pre, nt_str(c->nt, id, "warn_upl_text"));
-      else buf_printf(&up_pre, "sp_upl_prefix(%lld)", nt_int(c->nt, id, "warn_upl_level", upn));
+      emit_warn_upl_prefix(c, id, upn, &up_pre);
       int first = -1;
       for (int k = 0; k < argc && first < 0; k++) if (k != kw_idx) first = argv[k];
       Repr fr = repr_of(c, first);
@@ -1694,6 +1749,20 @@ else {
       }
       free(up_pre.p);
       return 1;
+    }
+    if (opt_go) {
+      buf_printf(&up_pre, "(_t%d < 0 ? sp_str_empty : ", opt_lv);
+      if (nt_int(c->nt, id, "warn_line", 0) > 0) {
+        buf_printf(&up_pre, "_t%d == 0 ? ", opt_lv);
+        emit_warn_upl_prefix(c, id, 0, &up_pre);
+        buf_puts(&up_pre, " : ");
+      }
+      if (upn > 0 && nt_int(c->nt, id, "warn_upl", 0) > 0) {
+        buf_printf(&up_pre, "_t%d == %lld ? ", opt_lv, upn);
+        emit_warn_upl_prefix(c, id, upn, &up_pre);
+        buf_puts(&up_pre, " : ");
+      }
+      buf_puts(&up_pre, "sp_warn_upl_unknown())");
     }
     /* CRuby evaluates and renders every message before it writes any, to
        the $stderr there is then: where one after the first runs code, they

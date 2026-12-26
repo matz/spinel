@@ -24594,6 +24594,35 @@ const char *sp_warn_opt_cat_name(sp_RbVal v) {
   sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Symbol", sp_convert_src_name(v)));
   return NULL;
 }
+int sp_warn_opts(sp_RbVal kw, int prints, sp_int *level) {
+  SP_GC_ROOT_RBVAL(kw);
+  sp_PolyArray *keys = sp_poly_keys(kw);
+  SP_GC_ROOT(keys);
+  sp_RbVal up = sp_box_nil(), cat = sp_box_nil();
+  const char *unknown = sp_str_empty;
+  SP_GC_ROOT_STR(unknown);
+  sp_int cnt = 0;
+  *level = -1;
+  for (sp_int i = 0; i < keys->len; i++) {
+    sp_RbVal k = keys->data[i];
+    const char *n = k.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)k.v.i) : NULL;
+    if (n && sp_kw_key_names(n, "uplevel")) up = sp_poly_get_sym(kw, (sp_sym)k.v.i);
+    else if (n && sp_kw_key_names(n, "category")) cat = sp_poly_get_sym(kw, (sp_sym)k.v.i);
+    else unknown = sp_sprintf("%s%s%s", unknown, cnt++ ? ", " : "", sp_poly_inspect(k));
+  }
+  if (cnt) sp_raise_cls("ArgumentError", sp_sprintf("unknown keyword%s: %s", cnt > 1 ? "s" : "", unknown));
+  const char *cn = sp_warn_opt_cat_name(cat);
+  if ((cn && !sp_warning_aref(cn)) || !prints) return 0;
+  if (up.tag != SP_TAG_NIL) {
+    *level = sp_poly_arg_int(up);
+    if (*level < 0) sp_raise_cls("ArgumentError", sp_sprintf("negative level (%lld)", (long long)*level));
+  }
+  return !cn || sp_warning_aref(cn);   /* (the level's conversion may turn it off) */
+}
+const char *sp_warn_upl_unknown(void) {
+  sp_raise_cls("NotImplementedError", "warn(uplevel:) of a level that a ** operand gives, other than 0");
+  return NULL;
+}
 void sp_warning_str_cat(void) {
   sp_raise_cls("TypeError", SPL("wrong argument type String (expected Symbol)"));
 }

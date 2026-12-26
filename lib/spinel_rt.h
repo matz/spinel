@@ -9423,6 +9423,13 @@ const char *sp_warning_sym_name(sp_sym y);
 const char *sp_warning_cat_name(sp_RbVal v);
 /* The name warn's `category: v` gives: NULL for a nil, a String's own; a TypeError for another value */
 const char *sp_warn_opt_cat_name(sp_RbVal v);
+/* warn's options as a Hash (a `**` of the call), checked in CRuby's order: a
+   keyword it lacks and a category it refuses raise, and then, where warn has
+   a message to print (`prints`) and the category is on, a level does.
+   Answers whether it prints; *level is -1 for none. */
+int sp_warn_opts(sp_RbVal kw, int prints, sp_int *level);
+/* the prefix of a level whose frame no compiled call recorded: raises */
+const char *sp_warn_upl_unknown(void);
 /* The Warning module itself through a boxed receiver (`k = [Warning, "s"][0]`):
    its [] and []= read and set the runtime's category flags, as the call
    written on Warning does; a String category is CRuby's TypeError */

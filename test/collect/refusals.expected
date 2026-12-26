@@ -4342,6 +4342,10 @@ spinel: test/reject/mixin_hook_def_case_when.rb:9: a mixin hook that defines a m
 spinel: test/reject/mixin_hook_def_in_block.rb:8: a mixin hook that defines a method, for a mixin in a block that may not run it: the method would be there whether the mixin ran or not
 == test/reject/mixin_hook_def_in_block.rb [promote] rc=1
 spinel: test/reject/mixin_hook_def_in_block.rb:8: a mixin hook that defines a method, for a mixin in a block that may not run it: the method would be there whether the mixin ran or not
+== test/reject/mixin_hook_def_local_may_hold_base.rb [default] rc=1
+spinel: test/reject/mixin_hook_def_local_may_hold_base.rb:14: a mixin hook that defines a method, for a mixin in a block that may not run it: the method would be there whether the mixin ran or not
+== test/reject/mixin_hook_def_local_may_hold_base.rb [promote] rc=1
+spinel: test/reject/mixin_hook_def_local_may_hold_base.rb:14: a mixin hook that defines a method, for a mixin in a block that may not run it: the method would be there whether the mixin ran or not
 == test/reject/mixin_hook_def_nested_hook.rb [default] rc=1
 spinel: test/reject/mixin_hook_def_nested_hook.rb:5: a mixin hook that defines a method, for a mixin that may not run, other than one under a plain `if` or `unless` of a class body or the top level (a case arm, a loop, a block, a begin body with a rescue, a value, or another hook): the method would be there whether the mixin ran or not
 == test/reject/mixin_hook_def_nested_hook.rb [promote] rc=1

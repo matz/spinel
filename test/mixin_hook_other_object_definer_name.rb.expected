@@ -1,2 +1,3 @@
-[:event]
+[:event, :logged]
+true
 true

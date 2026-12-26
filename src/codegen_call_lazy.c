@@ -592,7 +592,7 @@ typedef struct {
   int lazy_src;
   int src_is_range, src_is_intarr, src_is_enum, src_is_poly, src_is_srange, src_is_arr;
   int excl, endless, right, left_n, src_range_literal, trange;
-  int tres, tn, tlo, thi, tsrc, tesrc, tloop, tv, tenum, tenum_fib;
+  int tres, tn, tlo, thi, tsrc, tesrc, src_bind, tloop, tv, tenum, tenum_fib;
   char vbuf[24];
   char cbuf[64];
   char source_pair[24];
@@ -809,7 +809,7 @@ static void lazy_pipe_emit_src_reads(LazyPipeCtx *P) {
     /* the boxed value: the walk reads its items at the loop head, after
        the counts ran (a count can change the source). A source read
        through a to_a the compiler made (a Hash, a Struct) is a copy of its
-       items, so it is read at the loop head. */
+       items: its receiver runs here, and the to_a runs at the loop head. */
     Buf sb = {0};
     if (P->src_is_srange) { Buf rb = expr_buf(c, P->lazy_src);
       buf_printf(&sb, "sp_box_srange(%s)", rb.p ? rb.p : "(sp_StrRange){0}"); free(rb.p); }
@@ -817,12 +817,26 @@ static void lazy_pipe_emit_src_reads(LazyPipeCtx *P) {
     P->tesrc = ++g_tmp; emit_indent(g_pre, g_indent);
     emit_root_rbvalf(g_pre, P->tesrc, "\n", "%s", sb.p ? sb.p : "sp_box_nil()"); free(sb.p);
   }
-  else if (P->src_is_intarr) { if (!made_copy) lazy_pipe_read_intarr(P); }
-  else if (!P->src_is_range && !P->src_is_arr) {
+  else if (P->src_is_intarr && !made_copy) lazy_pipe_read_intarr(P);
+  else if (!P->src_is_range && !P->src_is_arr && !P->src_is_intarr) {
     Buf sb = expr_buf(c, P->lazy_src);
     P->tesrc = ++g_tmp; emit_indent(g_pre, g_indent);
     emit_root_ptr(g_pre, "sp_Enumerator", P->tesrc, sb.p ? sb.p : "0", "\n");
     free(sb.p);
+  }
+  if (made_copy && nt_ref(P->nt, P->lazy_src, "receiver") >= 0) {
+    /* the receiver runs here, and the to_a reads its value at the loop head */
+    int r = nt_ref(P->nt, P->lazy_src, "receiver");
+    Buf rb = {0}, ub = {0}, tb = {0};
+    emit_boxed(c, r, &rb);
+    int t = ++g_tmp; emit_indent(g_pre, g_indent);
+    emit_root_rbvalf(g_pre, t, "\n", "%s", rb.p ? rb.p : "sp_box_nil()"); free(rb.p);
+    buf_printf(&tb, "_t%d", t);
+    Repr rr = repr_of(c, r);
+    if (rr.kind == RK_BOXED) buf_puts(&ub, tb.p);
+    else emit_unbox_text(c, rr.as_ty, tb.p, &ub);
+    P->src_bind = view_bind(r, "%s", ub.p);
+    free(tb.p); free(ub.p);
   }
 }
 
@@ -1021,6 +1035,7 @@ static const char *lazy_pipe_emit_loop_head(LazyPipeCtx *P) {
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "SP_GC_ROOT_RBVAL(_t%d);\n", P->tv);
   }
+  if (P->src_bind >= 0) view_unbind(P->src_bind);
   free(source_limit.p);
   free(lo_b.p);
 
@@ -1303,7 +1318,7 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
     .tname = nt_str(nt, id, "name"),
     .count_node = -1, .lazy_src = -1,
     .right = -1, .left_n = -1, .trange = -1,
-    .tn = -1, .tlo = -1, .thi = -1, .tsrc = -1, .tesrc = -1,
+    .tn = -1, .tlo = -1, .thi = -1, .tsrc = -1, .tesrc = -1, .src_bind = -1,
   };
   P.is_first = is_lazy_first(P.tname);
   P.is_toa = is_lazy_force(P.tname);

@@ -56,3 +56,12 @@ def lc_c2(x); puts "c#{x.inspect}"; x; end
 begin; (1..5).lazy.take(lc_c2(-1)).first(lc_c2(2)); rescue ArgumentError => e; p e.message; end
 begin; (1..5).lazy.drop(lc_c2(-1)).take(lc_c2(nil)).to_a; rescue ArgumentError => e; p e.message; end
 p (1..9).lazy.take(lc_c2(4)).drop(lc_c2(1)).to_a
+# A Hash or Struct source made by a call runs before the counts too
+LcS = Struct.new(:a, :b)
+begin; LcS.new((puts "mk"; 1)).lazy.first(-1); rescue ArgumentError => e; p e.message; end
+def lc_mh; puts "mh"; {a: 1}; end
+begin; lc_mh.lazy.take(lc_c2(-1)).to_a; rescue ArgumentError => e; p e.message; end
+p lc_mh.lazy.take(lc_c2(1)).to_a
+lc_h2 = {a: 1}; p lc_h2.lazy.take((lc_h2 = {z: 9}; 5)).to_a
+lc_s2 = LcS.new(1, 2); p lc_s2.lazy.map { |x| x * 2 }.first((lc_s2 = LcS.new(7, 8); 5))
+lc_a2 = [1, 2]; p lc_a2.lazy.take((lc_a2 = [9, 9]; 5)).to_a

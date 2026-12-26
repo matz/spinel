@@ -44,3 +44,14 @@ c-1
 c4
 c1
 [2, 3, 4]
+mk
+"attempt to take negative size"
+mh
+c-1
+"attempt to take negative size"
+mh
+c1
+[[:a, 1]]
+[[:a, 1]]
+[2, 4]
+[1, 2]

@@ -134,10 +134,13 @@ static long g_pa_trial_kept, g_pa_trial_dropped;
    which it answers with the TypeError a walk of one raises (without it the
    Range fell to the user-class switch's NoMethodError) */
 void emit_penum_kind_test(Compiler *c, int id, const char *name, Buf *b, int tv) {
-  buf_printf(b, "_t%d.tag == SP_TAG_OBJ && (sp_poly_is_array_kind(_t%d.cls_id) || sp_poly_is_hash_kind(_t%d.cls_id) || "
-                "_t%d.cls_id == SP_BUILTIN_RANGE || _t%d.cls_id == SP_BUILTIN_STR_RANGE || _t%d.cls_id == SP_BUILTIN_ENUMERATOR || "
+  buf_printf(b, "_t%d.tag == SP_TAG_OBJ && (sp_poly_is_array_kind(_t%d.cls_id) || sp_poly_is_hash_kind(_t%d.cls_id) || ", tv, tv, tv);
+  /* (an Integer Range, unless the program's Range has the method itself (`class Range; def each`): the dispatch's
+     Range arm takes it, as the key maps it to the reopening) */
+  if (an_builtin_reopen_owner(c, id, CORE_RANGE, name) < 0) buf_printf(b, "_t%d.cls_id == SP_BUILTIN_RANGE || ", tv);
+  buf_printf(b, "_t%d.cls_id == SP_BUILTIN_STR_RANGE || _t%d.cls_id == SP_BUILTIN_ENUMERATOR || "
                 "_t%d.cls_id == SP_BUILTIN_FLOAT_RANGE || _t%d.cls_id == SP_BUILTIN_OBJ_RANGE",
-             tv, tv, tv, tv, tv, tv, tv, tv);
+             tv, tv, tv, tv);
   /* an IO walks its lines for Enumerable's names, unless the program's
      reopening of IO or File has the method; it has no index */
   if ((!name || !sp_streq(name, "index")) && an_builtin_reopen_owner(c, id, CORE_IO, name) < 0 &&

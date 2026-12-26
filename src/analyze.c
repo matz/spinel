@@ -7078,6 +7078,23 @@ static int es_keep_if(NodeTable *nt, const char *acc, const char *op, int v_name
   out[n++] = es_if(nt, cmp, &take, 1);
   return n;
 }
+/* Does a subclass of builtin reopening ci (`class R3 < Range`) define an each of its own? A bare each a helper
+   synthesized on ci writes is then spelled on `self.`: the subclass's each is the run-time dispatch's on a self the
+   helper takes boxed, as a call a method of the reopening writes on self (its bare form cast that self to a pointer) */
+static int reopen_sub_each(Compiler *c, int ci) {
+  if (ci < 0 || ci >= c->nclasses || !c->classes[ci].name || !is_builtin_reopen(c->classes[ci].name)) return 0;
+  int nd = 0;
+  const int *ds = comp_descendants(c, ci, &nd);
+  for (int i = 0; i < nd; i++) {
+    int es = call_target(c, -1, ds[i], "each", CT_METHODS, NULL);
+    if (es >= 0 && c->scopes[es].class_id == ds[i]) return 1;
+  }
+  return 0;
+}
+static int self_each_call(Compiler *c, int ci, int call) {
+  if (reopen_sub_each(c, ci)) nt_set_self_receiver((NodeTable *)c->nt, call, nt_new_node((NodeTable *)c->nt, "SelfNode"));
+  return call;
+}
 static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int want, int want_fwd,
                               const RangeEachVersions *versions) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -7254,7 +7271,7 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int w
     int blk = nt_new_node(nt, "BlockNode");
     nt_node_set_ref(nt, blk, "parameters", es_block_params(nt, yarity, packed));
     nt_node_set_ref(nt, blk, "body", ast_stmts(nt, bst, nbst));
-    st[nst++] = cplan_range_each_call(c, versions, te_call(nt, -1, "each", fwd ? es_fwd_args(nt) : -1, blk));
+    st[nst++] = cplan_range_each_call(c, versions, self_each_call(c, ci, te_call(nt, -1, "each", fwd ? es_fwd_args(nt) : -1, blk)));
     if (kind == ES_EACH_SLICE) {
       int y = es_yield(nt, te_args1(nt, te_lvread(nt, "__enum_acc")));
       st[nst++] = es_if(nt, es_acc_size_is(nt, ">", nt_new_int(nt, 0)), &y, 1);
@@ -7510,6 +7527,7 @@ static void synth_enum_to_a(Compiler *c) {
       int eachcall = nt_new_node(nt, "CallNode");
       nt_node_set_str(nt, eachcall, "name", "each");
       nt_node_set_ref(nt, eachcall, "block", blk);
+      self_each_call(c, cls[k], eachcall);
       int def = eachdef[k];
       if (fwd) {
         nt_node_set_ref(nt, eachcall, "arguments", es_fwd_args(nt));
@@ -7734,6 +7752,7 @@ static void synth_to_enum_generators(Compiler *c) {
       if (clash) strcat(szp, "_");
     }
     int mcall = te_call(nt, -1, m, margs, inner_blk);
+    if (sp_streq(m, "each")) self_each_call(c, ci, mcall);
     if (range_walk) {
       RangeEachVersions versions;
       cplan_range_each_versions(c, ci, &versions);

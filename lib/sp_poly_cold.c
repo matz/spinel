@@ -8204,6 +8204,16 @@ static int sp_aseq_r_less(sp_RbVal a, sp_RbVal b) {
   sp_oint c = sp_poly_spaceship(a, b);
   return c.nil ? 2 : (c.v > 0) - (c.v < 0);
 }
+/* Numeric#step asks the sign of its step (`step > 0`): the error of one that is no number */
+static void sp_aseq_step_sign_raise(sp_RbVal s) {
+  sp_RbVal gt;
+  int cmp = sp_rbval_is_string(s) || s.tag == SP_TAG_SYM || (s.tag == SP_TAG_OBJ && s.cls_id == SP_BUILTIN_TIME);
+  SP_GC_ROOT_RBVAL(s);
+  /* (a value with no `>` fails the coerce CRuby's sign test falls back on) */
+  if (!cmp && !(sp_poly_is_user_obj(s) && sp_poly_user_cmp(">", s, sp_box_int(0), &gt)))
+    sp_raise_cls("TypeError", sp_sprintf("0 can't be coerced into %s", sp_poly_class_name(s)));
+  sp_raise_cls("ArgumentError", sp_sprintf("comparison of %s with 0 failed", sp_poly_class_name(s)));
+}
 /* the walk of a sequence whose step is no number. Numeric#step asks the step's sign first; a Range's
    is CRuby's generic one: the begin plus the step (the step's coerce, or the TypeError of one that
    fails, `String can't be coerced into Integer`), again, while the value stays on the begin's side of
@@ -8213,13 +8223,7 @@ static sp_EnumRunStep sp_aseq_pull_bad_step(sp_EnumDirect *d, sp_RbVal feed, sp_
   SP_GC_ROOT(q);
   (void)feed;
   sp_RbVal s = q->step;
-  if (!(q->form & SP_ASEQ_RANGE)) {
-    /* (an object of the program's with no `>` fails the coerce CRuby's sign test falls back on) */
-    sp_RbVal gt;
-    if (sp_poly_is_user_obj(s) && !sp_poly_user_cmp(">", s, sp_box_int(0), &gt))
-      sp_raise_cls("TypeError", sp_sprintf("0 can't be coerced into %s", sp_poly_class_name(s)));
-    sp_raise_cls("ArgumentError", sp_sprintf("comparison of %s with 0 failed", sp_poly_class_name(s)));
-  }
+  if (!(q->form & SP_ASEQ_RANGE)) sp_aseq_step_sign_raise(s);
   if (q->beg.tag == SP_TAG_NIL) {
     /* (nil, true and false are named by their inspect, as CRuby's coercion names them) */
     const char *sn = s.tag == SP_TAG_NIL || s.tag == SP_TAG_BOOL ? sp_poly_inspect(s) : sp_poly_class_name(s);
@@ -8256,6 +8260,12 @@ done:
   q->index = 3;
   *out = q->recv;
   return SP_ENUM_RUN_RETURN;
+}
+
+/* ...and its size asks the sign too, where a Range's step has none (nil). e's gen is sp_enum_direct_generate */
+void sp_aseq_bad_step_size_chk(sp_Enumerator *e) {
+  const sp_ArithSeq *q = (const sp_ArithSeq *)e->gen_cap;
+  if (q->direct.pull == sp_aseq_pull_bad_step && !(q->form & SP_ASEQ_RANGE)) sp_aseq_step_sign_raise(q->step);
 }
 
 sp_Enumerator *sp_aseq_new(sp_RbVal recv, sp_RbVal a0, sp_RbVal a1, int form) {

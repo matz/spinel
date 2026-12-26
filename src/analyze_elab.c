@@ -265,6 +265,9 @@ struct LoadRecord {
   unsigned char refl_method_query;      /* runtime-name method_defined? and its visibility variants */
   unsigned char refl_respond_query;     /* a runtime-name respond_to? on a value (lr_dynamic_respond_query): the
                                            instance side's cells, the class side's table as refl_any */
+  SpStrSet const_new;                   /* the constants some write makes with a `.new` of a named class, of the
+                                           const_seen nodes (lr_const_instance) */
+  int const_seen;
   unsigned char refl_cell_list;         /* ...a method list the version cells may answer, of any name (list_cells_shape's sides: 1 a class's class-side list, 2 its own instance methods'; 4 a chain's list, list_chain_shape: it answers a body's versions by their cells and the rest by the tables) */
   unsigned char names_any;              /* ...and one it defines by a name the record cannot read */
   /* ...split by its cause: a definition's (a define_method, alias_method or
@@ -5162,14 +5165,58 @@ static int lr_dynamic_method_query(const NodeTable *nt, int id, const char *name
   return argc > 0 && name && is_method_defined_query(name) && lr_refl_sides(nt, id, name) == 1 &&
          !vis_arg_name(nt, args[0]);
 }
-/* ...and a respond_to? of a runtime name on a receiver that is not self: its answer reads the cells of each name a
-   literal respond_to? of it would read, on the instance side and on a class value's side, so the histories it may
-   meet before their first version are late for it as for such a reader (lr_late_make): on a constant, the class
-   side of the classes on its chain; on any other value, either side of any class. */
-static int lr_dynamic_respond_query(const NodeTable *nt, int id, const char *name, int argc, const int *args) {
+/* May constant `name` hold an instance: is one of its writes a `.new` of a named class (`OBJ = Item.new`)?
+   Writes of the name in every scope count, and one is enough: a reader of an instance dates a superset of
+   what a class's reader does, so a class value that shares the name loses nothing. The writes are read once. */
+static int lr_const_instance(const NodeTable *nt, LoadRecord *r, const char *name) {
+  if (r->const_seen != nt->count) {
+    sp_strset_free_owned(&r->const_new);
+    for (int id = 0; id < nt->count; id++) {
+      const char *ty = nt_type(nt, id);
+      if (!ty || strncmp(ty, "Constant", 8)) continue;
+      NodeKind k = nt_kind(nt, id);
+      if (k == NK_ConstantReadNode || k == NK_ConstantPathNode) continue;
+      int path = k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode;
+      int v = path || k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode ? nt_ref(nt, id, "value") : -1;
+      int recv = v >= 0 && nt_kind(nt, v) == NK_CallNode && nt_name_is(nt, v, SYM_NEW) ? nt_ref(nt, v, "receiver") : -1;
+      const char *cn = recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
+      int made = cn && !sp_streq(cn, "Class") && !sp_streq(cn, "Module") && !sp_streq(cn, "Struct") && !sp_streq(cn, "Data");
+      const char *nm = made ? nt_str(nt, path ? nt_ref(nt, id, "target") : id, "name") : NULL;
+      if (nm) sp_strset_add_copy(&r->const_new, nm, 64);
+    }
+    r->const_seen = nt->count;
+  }
+  return name && sp_strset_has(&r->const_new, name);
+}
+/* Is reader id's receiver `self`, written or not, where self is a class: in a class or module method, or
+   a class body? Such a call asks the class value (desugar_respond_to), which no instance's date tells. */
+static int lr_respond_on_class_self(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
-  if (!name || !is_respond_to_name(name) || (argc != 1 && argc != 2) || nt_ref(nt, id, "block") >= 0 || recv < 0) return 0;
-  return nt_kind(nt, recv) != NK_SelfNode && nt_kind(nt, args[0]) != NK_SplatNode && !vis_arg_name(nt, args[0]);
+  if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return 0;
+  const int *par = comp_parent_map(c);
+  for (int p = par[id]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return 1;
+    if (k == NK_DefNode) return nt_ref(nt, p, "receiver") >= 0 || (par[p] >= 0 && par[par[p]] >= 0 &&
+                                                                  nt_kind(nt, par[par[p]]) == NK_SingletonClassNode);
+  }
+  return 0;
+}
+/* ...and a respond_to? of a runtime name, `self`'s too: its answer reads the cells of each name a literal
+   respond_to? of it would read, on the instance side and on a class value's side, so the histories it may meet
+   before their first version are late for it as for such a reader (lr_late_make): on a constant that may hold a
+   class, the class side of the classes on its chain; on any other value, either side of any class. */
+static int lr_dynamic_respond_query(Compiler *c, int id, const char *name, int argc, const int *args) {
+  const NodeTable *nt = c->nt;
+  if (!name || !is_respond_to_name(name) || (argc != 1 && argc != 2) || nt_ref(nt, id, "block") >= 0) return 0;
+  return nt_kind(nt, args[0]) != NK_SplatNode && !vis_arg_name(nt, args[0]) && !lr_respond_on_class_self(c, id);
+}
+/* Is such a reader's receiver a constant that may hold a class value? */
+static int lr_respond_on_class_const(const NodeTable *nt, LoadRecord *r, int id) {
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0 || !nt_is_const_ref_kind(nt_kind(nt, recv))) return 0;
+  return !lr_const_instance(nt, r, nt_str(nt, recv, "name"));
 }
 static void lr_refl_take(Compiler *c) {
   const NodeTable *nt = c->nt;
@@ -5228,7 +5275,7 @@ static void lr_refl_take(Compiler *c) {
       r->refl_method_query = 1;
       continue;
     }
-    if (!a && sp_streq(rn, nt_str(nt, n, "name")) && lr_dynamic_respond_query(nt, n, rn, ac, av)) {
+    if (!a && sp_streq(rn, nt_str(nt, n, "name")) && lr_dynamic_respond_query(c, n, rn, ac, av)) {
       r->refl_respond_query = 1;
       continue;
     }
@@ -14178,10 +14225,10 @@ static void lr_late_make(Compiler *c) {
     int ls = r->refl_cell_list ? list_cells_shape(c, id) : 0;
     if (!ls && (r->refl_cell_list & 1) && lr_value_sg_list(c->nt, id)) ls = 1;
     int ch = (r->refl_cell_list & 4) && (list_chain_shape(c->nt, id) || list_own_object_shape(c->nt, id));
-    int rq = !pa && r->refl_respond_query && lr_dynamic_respond_query(c->nt, id, pq, pac, pav);
+    int rq = !pa && r->refl_respond_query && lr_dynamic_respond_query(c, id, pq, pac, pav);
     int query = !pa && ((r->refl_method_query && lr_dynamic_method_query(c->nt, id, pq, pac, pav)) || rq);
     int all = query || (ls == 1 && (r->refl_cell_list & 1)) || (ls == 2 && (r->refl_cell_list & 2)) || ch;
-    int rconst = rq && nt_is_const_ref_kind(nt_kind(c->nt, nt_ref(c->nt, id, "receiver")));
+    int rconst = rq && lr_respond_on_class_const(c->nt, r, id);
     /* (a send of a run-time name, `r.public_send(n)`, may call any name its arms do (desugar_dynamic_send, made after
        the record: the program's literals and methods), or one of the few literals its name is made of, `f ? :a : :b`:
        it meets each such history still open where it runs, a def that may come after it) */
@@ -14208,7 +14255,7 @@ static void lr_late_make(Compiler *c) {
           if ((ls == 2 || ch || (query && !rq)) && (y->b || y->a < 0)) continue;
           /* (nor a method of a class the list does not name: a class's own list names its own, a chain's on a
              constant those of the classes of its chain and of a module) */
-          if (ls == 2 || ((ch || query) && nt_is_const_ref_kind(nt_kind(c->nt, nt_ref(c->nt, id, "receiver"))))) {
+          if (ls == 2 || (rq ? rconst : (ch || query) && nt_is_const_ref_kind(nt_kind(c->nt, nt_ref(c->nt, id, "receiver"))))) {
             int core, lk = lr_class_ref_at(c, nt_ref(c->nt, id, "receiver"), &core);
             if (ls == 2 ? lk >= LR_MAIN && lk != y->a : !lr_list_may_list(c, id, y->a)) continue;
           }
@@ -17869,7 +17916,7 @@ static int lr_vis_reader_ahead(Compiler *c, const LrHist *h, const LrHist *t, co
       if (ac < 1 || nt_kind(nt, id) != NK_CallNode || !sp_streq(nt_str(nt, id, "name"), readers[r])) continue;
       const char *qn = vis_arg_name(nt, av[0]);
       if ((qn ? sp_streq(qn, h->name)
-              : lr_dynamic_respond_query(nt, id, readers[r], ac, av) || lr_dynamic_method_query(nt, id, readers[r], ac, av)) &&
+              : lr_dynamic_respond_query(c, id, readers[r], ac, av) || lr_dynamic_method_query(nt, id, readers[r], ac, av)) &&
           lr_vis_call_ahead(c, h, t, v, pv, pw, id, unmapped))
         return 1;
     }
@@ -34189,6 +34236,7 @@ void elab_free(Compiler *c) {
   for (int i = 0; i < r->nnix; i++) free(r->nix[i].h);
   free(r->nix); free(r->nix_head);
   free(r->chains); free(r->chain_mark);
+  sp_strset_free_owned(&r->const_new);
   free(r->brings); free(r->mixwalk); free(r->hist); free(r->mixed); free(r->mby); free(r->mby_at); free(r->rclass); free(r->cref); free(r->sgm); free(r->sgchain); free(r->unset.key); free(r->unset.un); free(r->anc.at); free(r->anc.list); free(r->anc.seen); free(r->anc.up); free(r->clsmod); free(r->hhead); free(r->cls); free(r->vers); free(r->vers_head); free(r->valias); free(r->rdr); free(r->rdr_head); free(r->bform); free(r->pword); free(r->set);
   if (r->bnames) { lr_body_names_free(r->bnames); free(r->bnames); }
   for (int i = 0; i < r->nhdr; i++) free(r->hdr[i].leaf);

@@ -746,10 +746,30 @@ int desugar_json_state_to_json(Compiler *c) {
   return changed;
 }
 
-/* A bare `super` in a Data's or keyword_init Struct's `initialize(**kw)`
-   passes the keywords on, as CRuby's zsuper does: `super(**kw)`. The
-   member constructor reads keywords there, and the bare form handed it
-   nothing, so every member was nil. */
+/* Is block node b one where a bare `super` still passes the arguments of the method that holds it: the block of a
+   call that only a builtin method takes, `[1].each { super }`? Not the block of a call that may make it another
+   method's body or run it with another self (define_method, instance_eval, new, ...), and not one a method of the
+   program's may take (it may instance_exec the block): those keep the old rule. A lambda keeps it too, since it may
+   be handed on and run with another self. */
+static int zsuper_block_keeps_method(Compiler *c, const int *par, int b) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, b) != NK_BlockNode) return 0;
+  int call = par[b];
+  if (call < 0 || nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "block") != b) return 0;
+  static const char *const other[] = { "define_method", "define_singleton_method", "instance_eval", "instance_exec",
+                                       "class_eval", "class_exec", "module_eval", "module_exec", "new", NULL };
+  const char *nm = nt_str(nt, call, "name");
+  if (!nm || elab_program_may_take(c, nm)) return 0;
+  for (int i = 0; other[i]; i++) if (sp_streq(nm, other[i])) return 0;
+  return 1;
+}
+
+/* A bare `super` in a Data's or Struct's `initialize(**kw)` passes the
+   keywords on, as CRuby's zsuper does: `super(**kw)`. The member
+   constructor reads keywords there (a `keyword_init: false` Struct takes
+   them as one Hash), and the bare form handed it nothing, so every member
+   was nil. The same holds for a bare `super` in the block of a builtin call in
+   the method body (zsuper_block_keeps_method). */
 int desugar_kw_init_zsuper(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int nsup = 0; nt_nodes_of_kind(nt, NK_ForwardingSuperNode, &nsup);
@@ -760,7 +780,7 @@ int desugar_kw_init_zsuper(Compiler *c) {
     Scope *s = &c->scopes[mi];
     if (!s->name || !sp_streq(s->name, "initialize") || s->def_node < 0 || s->class_id < 0 || s->is_cmethod) continue;
     ClassInfo *ci = &c->classes[s->class_id];
-    if (!ci->is_data && !(ci->is_struct && comp_class_kw_init(c, s->class_id))) continue;
+    if (!ci->is_data && !ci->is_struct) continue;
     /* (a Data's `(*rest, **kw)` too: Data.new hands every value over by keyword, so rest is empty) */
     if (s->kwrest_idx < 0 || !(s->nparams == 1 || (ci->is_data && s->nparams == 2 && s->rest_idx >= 0))) continue;
     const char *kwn = s->pnames[s->kwrest_idx];
@@ -772,7 +792,7 @@ int desugar_kw_init_zsuper(Compiler *c) {
       for (; q >= 0; q = par[q]) {
         if (q == s->def_node) { own = 1; break; }
         NodeKind qk = nt_kind(nt, q);
-        if (nt_is_scope_owner_kind(qk) || nt_is_block_kind(qk)) break;
+        if (nt_is_scope_owner_kind(qk) || (nt_is_block_kind(qk) && !zsuper_block_keeps_method(c, par, q))) break;
       }
       if (!own) continue;
       /* (another initialize of the program's takes the rest as well) */

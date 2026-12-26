@@ -24866,10 +24866,26 @@ sp_RbVal sp_marshal_each_value(void *ctx, sp_RbVal v, int link, sp_RbVal *obj) {
   }
   return e->proc.tag == SP_TAG_NIL ? v : sp_poly_call_aref(e->proc, v);
 }
-/* Marshal.load's source, boxed: an IO's bytes, or a String */
-const char *sp_marshal_src(sp_RbVal v) {
-  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO) return sp_File_read((sp_File *)v.v.p);
-  return sp_poly_arg_str_chk(v);
+static sp_int sp_marshal_io_fill(void *io, char *out, sp_int n) {
+  sp_File *f = (sp_File *)io;
+  if (n == 1 && !SP_ATOMIC_LOAD(&f->timeout, __ATOMIC_ACQUIRE)) {   /* (the read below keeps the IO's timeout) */
+    sp_oint c = sp_File_getbyte(f);
+    if (c.nil) return 0;
+    *out = (char)c.v;
+    return 1;
+  }
+  const char *s = sp_File_read_n(f, n);
+  if (!s) return 0;
+  sp_int got = (sp_int)sp_str_byte_len(s);
+  memcpy(out, s, (size_t)got);
+  return got;
+}
+/* Marshal.load of a boxed source: the next value of an IO, or a String's */
+sp_RbVal sp_marshal_load_src(sp_RbVal v, sp_mar_each_fn each, void *ctx) {
+  SP_GC_ROOT_RBVAL(v);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO) return sp_marshal_load_io(v.v.p, sp_marshal_io_fill, each, ctx);
+  const char *s = sp_poly_arg_str_chk(v);
+  return sp_marshal_load_each(s, (sp_int)sp_str_byte_len(s), each, ctx);
 }
 /* The proc argument, checked: nil is none */
 void sp_marshal_proc_arg(sp_RbVal v) {

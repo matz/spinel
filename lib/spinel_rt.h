@@ -9660,7 +9660,7 @@ sp_RbVal sp_poly_call_aref_held(sp_RbVal v, sp_RbVal arg);
    unit's sp_str_uminus_val, whose table of frozen Strings sp_poly_cold.c has no copy of. */
 typedef struct { sp_RbVal proc; int freeze; const char *(*uminus)(const char *); } sp_marshal_each;
 sp_RbVal sp_marshal_each_value(void *ctx, sp_RbVal v, int link, sp_RbVal *obj);
-const char *sp_marshal_src(sp_RbVal v);
+sp_RbVal sp_marshal_load_src(sp_RbVal v, sp_mar_each_fn each, void *ctx);
 void sp_marshal_proc_arg(sp_RbVal v);
 /* `recv[k: v]` / `recv[**h]` with a boxed receiver: a Proc takes the Hash
    as its keywords; anything else indexes by it as `recv[h]` does. */

@@ -12230,6 +12230,42 @@ static int ct_cmethod_made_at(Compiler *c, int id, int ci, const char *nm, int t
   if (unknown) *unknown = !made && !absent;
   return absent ? -1 : t;
 }
+/* Is class method t of record class ci there wherever the class is, for a call that runs after them both: the write that
+   makes the class (`Row = Struct.new(:x)`) and the header t's def stands in (`class << Row`) are statements of one
+   list with nothing but such headers between, and what stands before the def in the headers can neither raise nor
+   leave the list (defs, and aliases of what every record class answers). The list may not have run (a branch's, an
+   iterator's block): the class is not there then either, and the call raises NameError. */
+static int record_def_comes_with_class(Compiler *c, int id, int ci, int t) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int made = c->classes[ci].def_node, def = c->scopes[t].def_node;
+  int hb = def >= 0 ? par[def] : -1, hdr = hb >= 0 ? par[hb] : -1, list = hdr >= 0 ? par[hdr] : -1;
+  if (made < 0 || nt_kind(nt, made) != NK_ConstantWriteNode || nt_kind(nt, def) != NK_DefNode || list < 0 ||
+      par[made] != list || nt_kind(nt, list) != NK_StatementsNode || par[list] < 0 ||
+      elab_program_may_take(c, "singleton_method_added") ||
+      elab_cmp(elab_point_done(c, hdr), elab_point_from(c, id)) != PROG_BEFORE) return 0;
+  int n = 0, i = 0, done = 0;
+  const int *st = nt_arr(nt, list, "body", &n);
+  while (i < n && st[i] != made) i++;
+  for (i++; i < n && !done; i++) {
+    NodeKind k = nt_kind(nt, st[i]);
+    int body = nt_ref(nt, st[i], "body"), bn = 0;
+    int on = k == NK_SingletonClassNode ? nt_ref(nt, st[i], "expression") : k == NK_ClassNode ? nt_ref(nt, st[i], "constant_path") : -1;
+    if (on < 0 || nt_kind(nt, on) != NK_ConstantReadNode || !sp_streq(nt_str(nt, on, "name"), nt_str(nt, made, "name")) ||
+        (k == NK_ClassNode && nt_ref(nt, st[i], "superclass") >= 0)) return 0;
+    if (body < 0) continue;
+    if (nt_kind(nt, body) != NK_StatementsNode) return 0;
+    const int *bs = nt_arr(nt, body, "body", &bn);
+    for (int j = 0; j < bn && !(done = bs[j] == def); j++) {
+      const char *gv = nt_kind(nt, bs[j]) == NK_GlobalVariableWriteNode ? nt_str(nt, bs[j], "name") : NULL;
+      if (nt_kind(nt, bs[j]) == NK_DefNode || (gv && !strncmp(gv, "$__sp", 5))) continue;   /* (a flag the compiler put behind the alias) */
+      const char *od = nt_kind(nt, bs[j]) == NK_AliasMethodNode && k == NK_SingletonClassNode
+                     ? nt_str(nt, nt_ref(nt, bs[j], "old_name"), "value") : NULL;
+      if (!od || !(sp_streq(od, "[]") || sp_streq(od, "new") || sp_streq(od, "members"))) return 0;
+    }
+  }
+  return done;
+}
 /* The program's `new` a call reaches on class ci (cplan_user_new): the one
    call_target finds, and on a record class also in *unplaced whether the
    record can tell neither that version nor the builtin constructor there:
@@ -12260,6 +12296,7 @@ static int user_new_at(Compiler *c, int id, int ci, int *unplaced) {
      takes no guess where it can tell neither */
   int unk = 0, m = ct_cmethod_made_at(c, id, ci, nm, t, &unk);
   if (!c->classes[ci].is_struct) return m;
+  if (unk && record_def_comes_with_class(c, id, ci, t)) return t;
   if (unplaced) *unplaced = unk;
   return unk ? -1 : m;
 }

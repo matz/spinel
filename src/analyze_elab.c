@@ -9945,6 +9945,8 @@ static int lr_record_capture_cond(Compiler *c, const LrDef *v) {
       continue;
     }
     if (k == NK_IfNode || k == NK_UnlessNode) { conds++; continue; }
+    /* (...or in a block an iterator may run no time, `a.each do class << R; alias saved []; end end`) */
+    if (sclass && (k == NK_BlockNode || k == NK_CallNode)) { conds += k == NK_BlockNode; continue; }
     if (k == NK_ProgramNode) return sclass && conds > 0;
     if (k != NK_StatementsNode) return 0;
   }
@@ -10074,7 +10076,7 @@ static int lr_builtin_cmethod_at(Compiler *c, int cls, const char *name, LoadPoi
 static int lr_record_capture(Compiler *c, int cls, const LrDef *v) {
   return cls >= 0 && v && v->kind == LR_ALIAS && v->target && is_aref_name(v->target) &&
          !v->unplaced && !v->body && (lr_record_capture_cond(c, v) || (!v->may && !elab_point_may(c, v->node))) &&
-         !elab_point_partial(c, v->node) &&
+         (lr_record_capture_cond(c, v) || !elab_point_partial(c, v->node)) &&
          elab_record_class_of(c, cls) == cls && lr_builtin_cmethod_at(c, cls, v->target, elab_point_of(c, v->node));
 }
 
@@ -15895,11 +15897,26 @@ static int lr_runs_again(Compiler *c, int node, LoadPoint p) {
         q.seq <= r->st[e].last) return 1;
   return 0;
 }
+/* Is class cls a Struct or Data class that each run of the repeated block around p makes anew ahead of p
+   (`a.each do Row = Struct.new(:x); class << Row; alias saved []; ... end end`): the write is a statement of the
+   block's own list, so nothing a run before put in the class is there at p */
+static int lr_made_each_run(Compiler *c, int cls, LoadPoint p) {
+  const NodeTable *nt = c->nt;
+  LoadRecord *r = c->lrec;
+  int w = cls >= 0 && cls < c->nclasses ? c->classes[cls].def_node : -1, e = r->st[p.seq].rep;
+  if (w < 0 || e < 0 || nt_kind(nt, w) != NK_ConstantWriteNode || !class_def_is_record_call(nt, nt_ref(nt, w, "value"))) return 0;
+  int blk = nt_kind(nt, r->st[e].node) == NK_CallNode ? nt_ref(nt, r->st[e].node, "block") : -1, n = 0;
+  int list = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1;
+  const int *st = list >= 0 && nt_kind(nt, list) == NK_StatementsNode ? nt_arr(nt, list, "body", &n) : NULL;
+  int in = 0;
+  for (int i = 0; i < n && !in; i++) in = st[i] == w;
+  return in && elab_cmp(elab_point_of(c, w), p) == PROG_BEFORE;
+}
 /* ...for an entry of history h (past its visibility versions with
    skip_vis) */
 static int lr_hist_runs_again(Compiler *c, const LrHist *h, LoadPoint p, int skip_vis) {
   for (int i = h ? h->n - 1 : -1; i >= 0; i--)
-    if (!(skip_vis && h->v[i].kind == LR_VIS) && lr_runs_again(c, h->v[i].node, p)) return 1;
+    if (!(skip_vis && h->v[i].kind == LR_VIS) && lr_runs_again(c, h->v[i].node, p)) return !lr_made_each_run(c, h->a, p);
   return 0;
 }
 

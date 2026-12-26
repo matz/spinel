@@ -52967,8 +52967,11 @@ static void rewrite_builtin_cm_alias_calls(Compiler *c) {
         }
         if (!cm_alias_mark_record(c, after, par, &record, flag, &entry)) continue;
         nt_node_set_int(nt, an, "record_index_alias", 1);
-        for (int q = par[an]; q >= 0 && !nt_is_class_or_mod_kind(nt_kind(nt, q)) && nt_kind(nt, q) != NK_SingletonClassNode; q = par[q])
-          if (nt_kind(nt, q) == NK_IfNode || nt_kind(nt, q) == NK_UnlessNode) { nt_node_set_int(nt, an, "record_alias_may", 1); break; }
+        for (int q = par[an]; q >= 0 && !nt_is_class_or_mod_kind(nt_kind(nt, q)); q = par[q])
+          if (nt_kind(nt, q) == NK_IfNode || nt_kind(nt, q) == NK_UnlessNode || (nt_kind(nt, q) == NK_BlockNode && elab_point_may(c, an))) {
+            nt_node_set_int(nt, an, "record_alias_may", 1);
+            break;
+          }
       }
       g_cm_alias_flagged[g_ncm_alias_flagged++] = entry;
     }

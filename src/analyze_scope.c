@@ -8476,7 +8476,7 @@ static int alias_replaced_later(const ElabEntry *a, int n, int i) {
    its name was no method at all. Bound as the plain alias is: the flag its
    statement sets (rewrite_builtin_cm_alias_calls) tells each call whether
    the run made it. Only the one alias of the name on the class side, with no
-   def of either name in the class. */
+   def of it in the class, nor one of `[]` before the alias. */
 static void alias_register_cond_record_index(Compiler *c, const ElabEntry *a, int n) {
   int nm = 0;
   ElabEntry *m = elab_entries(c, 1u << LR_ALIAS | ELAB_ENTRY_MAY, &nm);
@@ -8489,7 +8489,8 @@ static void alias_register_cond_record_index(Compiler *c, const ElabEntry *a, in
       seen = i != j && m[i].cls == e->cls && m[i].sg && sp_streq(m[i].name, e->name);
     ClassInfo *cls = &c->classes[e->cls];
     if (seen || !cls->name || !cls->is_struct) continue;
-    if (comp_cmethod_in_class(c, e->cls, e->name) >= 0 || comp_cmethod_in_class(c, e->cls, e->target) >= 0) continue;
+    if (comp_cmethod_in_class(c, e->cls, e->name) >= 0 ||
+        (comp_cmethod_in_class(c, e->cls, e->target) >= 0 && alias_target_defined_before(c, cls, e->cls, e->target, e->node, 1))) continue;
     if (elab_builtin_cmethod_at(c, e->cls, "[]", elab_point_of(c, e->node)))
       alias_register(c, cls, e->name, e->target, e->node, 1);
   }

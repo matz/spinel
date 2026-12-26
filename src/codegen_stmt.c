@@ -1265,6 +1265,12 @@ int emit_output_call(Compiler *c, int id, int recv, Buf *b, int indent) {
      or Object/main mixin (cplan_kernel_output_reaches) */
   if (!cplan_kernel_output_reaches(c, id, name, g_cg.self.ie_class_id, g_cg.self.emitting_class_id)) return 0;
   refuse_unredirected_output(c, id);
+  /* (`exit(1, 2)`: a count the function refuses raises after its operands, as in a value's place) */
+  { Buf gb; memset(&gb, 0, sizeof gb);
+    int refused = emit_builtin_arity_guard(c, id, &gb);
+    if (refused) { emit_indent(b, indent); buf_printf(b, "%s;\n", gb.p ? gb.p : ""); }
+    free(gb.p);
+    if (refused) return 1; }
   int args = nt_ref(nt, id, "arguments");
   int argc = 0;
   const int *argv = NULL;

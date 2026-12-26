@@ -7609,6 +7609,8 @@ int cplan_implied_target(Compiler *c, int site, int op, int cls, const char *nam
     *m = (MethodLookup){ .kind = ML_TABLE, .why = MLW_UNPLACED, .def_class = -1 };
     return -1;
   }
+  /* (Comparable's, ahead of a superclass's method of the name: none of the program's, as call_target answers) */
+  if (!(side & (CT_CMETHOD | CT_TOP | CT_OWN)) && comp_comparable_precedes(c, site, cls, name)) return -1;
   if (!planned) *m = (MethodLookup){ .kind = ML_TABLE, .why = MLW_UNASKED, .def_class = -1 };
   else vi = ct_implied_at(c, site, cls, name, sg, m);
   if (vi >= 0 && m->def_class < 0) m->def_class = c->scopes[vi].class_id;
@@ -13362,6 +13364,13 @@ int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, 
   if (r >= 0 && ((!(flags & CT_CMETHOD) && comp_module_undef_hides(c, cls, name, r)) || ct_removed_at(c, id, cls, name, flags) ||
                  ct_undef_proved_at(c, id, cls, name, flags))) {
     *ml = (MethodLookup){ .kind = ML_NONE, .why = MLW_RECORD, .def_class = dc0 };
+    r = -1;
+  }
+  /* (a superclass's method behind the Comparable the class includes: the call is Comparable's, as on a class with no
+     such method above it; a super asks from its own start, and a capture names the method it holds) */
+  else if ((r >= 0 || ml->kind == ML_ATTR) && !(flags & (CT_CMETHOD | CT_TOP | CT_OWN | CT_REACH | CT_CAPTURE)) &&
+           comp_comparable_precedes(c, id, cls, name) && (id < 0 || ct_calls(c, id, name))) {
+    *ml = (MethodLookup){ .kind = ML_NONE, .def_class = dc0 };
     r = -1;
   }
   /* (...and an accessor an undef or a remove_method has taken away there, `attr_accessor :a; remove_method :a=`:
@@ -27529,7 +27538,9 @@ int cplan_method_vis(Compiler *c, int id, int ci, const char *name, int flags, i
          declared visibility is the only one it ever has) */
       (!root || ctor || elab_method_versions(c, name) || elab_method_vis_varies(c, name) || elab_method_vis_unplaced(c, name)))
     mtab_table(c, id, NTI_NONE, ci, sg ? CT_CMETHOD : 0, name, MLW_VIS, MTO_AT);
-  return vis;
+  /* (the word of a superclass, behind the Comparable a class below it includes: the call reaches Comparable's public
+     method) */
+  return vis != SP_VIS_PUBLIC && !sg && comp_comparable_precedes(c, id, ci, name) ? SP_VIS_PUBLIC : vis;
 }
 
 /* See call_plan.h. */

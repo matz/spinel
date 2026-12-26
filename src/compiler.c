@@ -947,6 +947,7 @@ void comp_free(Compiler *c) {
     for (int i = 0; i < c->stmt_wr.cap; i++) free(c->stmt_wr.names[i]);
   free(c->stmt_wr.names); free(c->stmt_wr.state); free(c->stmt_wr.mark);
   comp_free_node_arrays(c);
+  free(c->cmp_reach);
   free(c->ctr_site_node); free(c->ctr_site_kind); free(c->ctr_site_kind_of);
   free(c->ctr_site_why_scope); free(c->ctr_site_why_node);
   free(c->oa_walked_node);
@@ -6042,8 +6043,11 @@ static int subclass_answers(Compiler *c, int class_id, const char *name, int bui
     int k = ds[i];
     if (built && !c->classes[k].ctor_reachable) continue;
     int mi = j != -2 ? chain_lookup_at(c, k, name, NULL, 0, j) : -1;
-    if (mi >= 0 && !comp_module_undef_hides(c, k, name, mi)) { IMEMO_DEP_SCOPE(mi); ans = 1; continue; }
-    if (j != -2 && accessor_chain_at(c, k, name, NULL, 0, j)) { ans = 1; continue; }
+    /* (a superclass's method the subclass finds behind Comparable is no answer of the subclass's) */
+    if (mi >= 0 && !comp_module_undef_hides(c, k, name, mi) && !comp_comparable_precedes(c, -1, k, name)) {
+      IMEMO_DEP_SCOPE(mi); ans = 1; continue;
+    }
+    if (j != -2 && accessor_chain_at(c, k, name, NULL, 0, j) && !comp_comparable_precedes(c, -1, k, name)) { ans = 1; continue; }
     if (wr && wj != -2 && accessor_chain_at(c, k, wbase, NULL, 1, wj) && comp_method_vis_in_chain(c, k, name) == SP_VIS_PUBLIC)
       ans = 1;
   }
@@ -6122,9 +6126,20 @@ static int mixin_reaches(Compiler *c, int k, int what, const char *name) {
   const ClassInfo *ci = &c->classes[k];
   /* a class with no includes answers by its own flags, with no set */
   if (!ci->nincluded_mods && (what != MX_ANSWERS || !ci->nprepended_mods)) return mixin_here(ci, what, name);
+  /* (Comparable is asked of a whole chain at each call of an operator: kept until an include is recorded) */
+  if (what == MX_CMP) {
+    if (c->cmp_reach_n != c->nclasses || c->cmp_reach_gen != c->mixin_gen) {
+      c->cmp_reach = sp_xrealloc(c->cmp_reach, (size_t)c->nclasses);
+      memset(c->cmp_reach, -1, (size_t)c->nclasses);
+      c->cmp_reach_n = c->nclasses;
+      c->cmp_reach_gen = c->mixin_gen;
+    }
+    if (c->cmp_reach[k] >= 0) return c->cmp_reach[k];
+  }
   unsigned char *seen = sp_xcalloc((size_t)c->nclasses, 1);
   int r = mixin_reaches_from(c, k, what, name, seen);
   free(seen);
+  if (what == MX_CMP) c->cmp_reach[k] = (signed char)r;
   return r;
 }
 static int mixin_level_walk_from(Compiler *c, int id, int k, const char *name, int own_enum, int comparable, unsigned char *seen) {
@@ -6217,6 +6232,59 @@ int comp_enum_answers_first(Compiler *c, int id, int cid, const char *name) {
 }
 int comp_comparable_answers_first(Compiler *c, int id, int cid, const char *name) {
   return mixin_answers_first(c, id, cid, name, 1);
+}
+/* Is class a a superclass of class k, k itself left out? */
+static int class_above(Compiler *c, int a, int k) {
+  for (int n = 0; k >= 0 && k < c->nclasses && n < c->nclasses && k != c->classes[k].parent; n++)
+    if ((k = c->classes[k].parent) == a) return a >= 0;
+  return 0;
+}
+/* See compiler.h. */
+int comp_comparable_precedes(Compiler *c, int id, int cid, const char *name) {
+  if (cid < 0 || cid >= c->nclasses || !is_comparable_module_method(name)) return 0;
+  if (id >= 0 && nt_kind(c->nt, id) == NK_CallNode && nt_ref(c->nt, id, "receiver") < 0) return 0;
+  /* the class whose method the tables find, and whose visibility word */
+  int def = -1, rd = -1, word = -1;
+  mtab_enter(c);
+  if (comp_method_in_chain(c, cid, name, &def) < 0) def = -1;
+  if (comp_reader_in_chain(c, cid, name, &rd) && (def < 0 || class_above(c, def, rd))) def = rd;
+  if (def >= 0 && comp_method_vis_declared(c, cid, name, &word) == SP_VIS_PUBLIC) word = -1;
+  mtab_leave(c);
+  if (def < 0) return 0;
+  /* the topmost class that brings Comparable: an include below it is a no-op */
+  int top = -1;
+  for (int k = cid, n = 0; k >= 0 && k < c->nclasses && n < c->nclasses; k = c->classes[k].parent, n++) {
+    if (c->classes[k].cmp_unplaced) return 0;
+    if (mixin_reaches(c, k, MX_CMP, NULL)) top = k;
+    if ((k == def && top < 0) || k == c->classes[k].parent) break;
+  }
+  if (top < 0) return 0;
+  static const int roots[] = { CORE_OBJECT, CORE_KERNEL };
+  for (int u = 0; u < 2; u++) {
+    int r = comp_core_class(c, roots[u]);
+    if (r >= 0 && r != top && comp_comparable_reaches(c, r)) return 0;
+  }
+  /* a method or word below top comes first, one above it (`private :between?` in a superclass) after; at top the
+     includes' order tells */
+  if (word >= 0 && !class_above(c, word, top)) return 0;
+  return def == top ? mixin_level_walk(c, id, top, name, 1, 1) == 2 : class_above(c, def, top);
+}
+/* See compiler.h. */
+int comp_comparable_closed(Compiler *c, int cid, const char *name) {
+  int top = -1, word = -1, vis;
+  for (int k = cid, n = 0; k >= 0 && k < c->nclasses && n < c->nclasses; k = c->classes[k].parent, n++) {
+    if (mixin_reaches(c, k, MX_CMP, NULL)) top = k;
+    if (k == c->classes[k].parent) break;
+  }
+  mtab_enter(c);
+  vis = comp_method_vis_declared(c, cid, name, &word);
+  mtab_leave(c);
+  for (int k = cid, n = 0; k >= 0 && k < c->nclasses && n < c->nclasses; k = c->classes[k].parent, n++) {
+    if (name_list_has(c->classes[k].undefs, c->classes[k].nundefs, name)) return SP_VIS_PUBLIC + 1;
+    if (vis != SP_VIS_PUBLIC && k == word) return vis + 1;
+    if (k == top || k == c->classes[k].parent) break;
+  }
+  return 0;
 }
 /* Enumerable reaches class cid through it or a superclass: a subclass of a
    class that includes it (Journey's Cat < Binary < Node) answers its

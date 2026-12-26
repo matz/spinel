@@ -1425,6 +1425,10 @@ int class_mixes_in(Compiler *c, int cid, int mod, int depth);
 int class_mixin_set(Compiler *c, int cid, int **out, int *cap);
 /* Is x one of v[0..n)? */
 int mixin_set_has(const int *v, int n, int x);
+/* The call id of name on recv, typed as object class rt, dispatched on the class recv has at run time: 1 where only a
+   subclass answers the name (cplan_subclass_dispatch); 0, with nothing written, where none does or it is dispatched so
+   already */
+int emit_subclass_dispatch(Compiler *c, int id, int recv, TyKind rt, const char *name, Buf *b);
 int class_is_comparable(Compiler *c, int cid);
 void emit_visible_cls_id(Compiler *c, int ci, const char *obj, const char *id, int masq, Buf *b);
 int obj_default_name(Compiler *c, int ci, const char *obj, char *name, size_t nn, char *arg, size_t na);

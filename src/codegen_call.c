@@ -23953,6 +23953,13 @@ static void emit_call_reboxed(Compiler *c, int id, int recv, Buf *b) {
   view_pop(c, vw);
   view_unbind(g_argov.n - 1);
 }
+/* See codegen_internal.h. */
+int emit_subclass_dispatch(Compiler *c, int id, int recv, TyKind rt, const char *name, Buf *b) {
+  if (comp_ty_value_obj(c, rt) || g_argov.n >= MAX_ARG_OVERRIDE || g_subdispatch_id == id ||
+      !cplan_subclass_dispatch(c, id, ty_object_class(rt), name)) return 0;
+  emit_call_reboxed(c, id, recv, b);
+  return 1;
+}
 /* merge!/update(h, ...) { } on a boxed receiver, recv (-1: self, boxed):
    the receiver, then each Hash, in Ruby's order, merged in turn through the
    block as a proc (a proc argument too), which resolves the keys both have.

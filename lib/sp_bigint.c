@@ -18,6 +18,14 @@ const char *sp_sprintf(const char *fmt, ...);  /* defined in the generated TU */
    rescue net rather than leaving through fprintf+exit */
 void sp_bigint_raise_zerodiv(const char *msg) { sp_raise_cls("ZeroDivisionError", msg); }
 
+/* A NULL Bignum is nil: the receiver's NoMethodError, else the operand's TypeError. */
+extern __attribute__((noreturn)) void sp_nil_recv(const char *meth);
+static __attribute__((noreturn, noinline, cold)) void sp_bigint_nil_opnd(const void *a, const char *op) {
+  if (!a) sp_nil_recv(op);
+  sp_raise_cls("TypeError", "nil can't be coerced into Integer");
+}
+#define BIG_OPNDS(a, b, op) do { if (__builtin_expect(!(a) || !(b), 0)) sp_bigint_nil_opnd((a), (op)); } while (0)
+
 #include "mruby_bigint.inc"
 
 /* ---- Spinel Bigint API ---- */
@@ -261,6 +269,7 @@ static sp_Bigint *sp_bigint_add_u128(sp_Bigint *a, sp_Bigint *b, int neg_b) {
 #endif
 
 sp_Bigint *sp_bigint_add(sp_Bigint *a, sp_Bigint *b) {
+  BIG_OPNDS(a, b, "+");
 #if defined(__SIZEOF_INT128__) && DIG_SIZE == 32
   if (a->mpz.sz <= 4 && b->mpz.sz <= 4) {
     sp_Bigint *r = sp_bigint_add_u128(a, b, 0);
@@ -274,6 +283,7 @@ sp_Bigint *sp_bigint_add(sp_Bigint *a, sp_Bigint *b) {
 }
 
 sp_Bigint *sp_bigint_sub(sp_Bigint *a, sp_Bigint *b) {
+  BIG_OPNDS(a, b, "-");
 #if defined(__SIZEOF_INT128__) && DIG_SIZE == 32
   if (a->mpz.sz <= 4 && b->mpz.sz <= 4) {
     sp_Bigint *r = sp_bigint_add_u128(a, b, 1);
@@ -287,6 +297,7 @@ sp_Bigint *sp_bigint_sub(sp_Bigint *a, sp_Bigint *b) {
 }
 
 sp_Bigint *sp_bigint_mul(sp_Bigint *a, sp_Bigint *b) {
+  BIG_OPNDS(a, b, "*");
   if (a->mpz.sn == 0 || b->mpz.sn == 0 || a->mpz.sz == 0 || b->mpz.sz == 0)
     return sp_bigint_alloc_inline(0);
 #if defined(__SIZEOF_INT128__) && DIG_SIZE == 32
@@ -339,6 +350,7 @@ sp_Bigint *sp_bigint_mul(sp_Bigint *a, sp_Bigint *b) {
 }
 
 sp_Bigint *sp_bigint_div(sp_Bigint *a, sp_Bigint *b) {
+  BIG_OPNDS(a, b, "/");
   /* Defensive zero check before mini-gmp: udiv()'s assertion at
      line 2856 fires for zero divisors that aren't single-limb,
      bypassing div_limb's mrb_raise path. Routing through
@@ -373,6 +385,7 @@ sp_Bigint *sp_bigint_div(sp_Bigint *a, sp_Bigint *b) {
 }
 
 sp_Bigint *sp_bigint_mod(sp_Bigint *a, sp_Bigint *b) {
+  BIG_OPNDS(a, b, "%");
   if (zero_p(&b->mpz) || uzero_p(&b->mpz)) sp_bigint_raise_zerodiv("divided by 0");
   if (zero_p(&a->mpz) || uzero_p(&a->mpz)) return sp_bigint_alloc_inline(0);
 #if defined(__SIZEOF_INT128__) && DIG_SIZE == 32
@@ -404,6 +417,7 @@ sp_Bigint *sp_bigint_mod(sp_Bigint *a, sp_Bigint *b) {
 /* Integer#remainder: truncated (toward zero) remainder, which carries the sign
    of the dividend -- unlike sp_bigint_mod (floored, sign of the divisor). */
 sp_Bigint *sp_bigint_remainder(sp_Bigint *a, sp_Bigint *b) {
+  BIG_OPNDS(a, b, "remainder");
   if (zero_p(&b->mpz) || uzero_p(&b->mpz)) sp_bigint_raise_zerodiv("divided by 0");
   if (zero_p(&a->mpz) || uzero_p(&a->mpz)) return sp_bigint_alloc_inline(0);
 #if defined(__SIZEOF_INT128__) && DIG_SIZE == 32
@@ -440,6 +454,8 @@ sp_Bigint *sp_bigint_remainder(sp_Bigint *a, sp_Bigint *b) {
    64-bit host and not on a 32-bit one, where a caller passing an int read a
    garbage upper half here (#4509's 32-bit lane). */
 static sp_Bigint *sp_bigint_powmod_core(sp_Bigint *base, intptr_t exp_i, sp_Bigint *exp_b, sp_Bigint *mod) {
+  if (!base) sp_nil_recv("pow");
+  if (!mod) sp_raise_cls("TypeError", "Integer#pow() 2nd argument not allowed unless all arguments are integers");
   if (exp_b ? (sp_bigint_sign(exp_b) < 0) : (exp_i < 0))
     sp_raise_cls("RangeError", "Integer#pow() 1st argument cannot be negative when 2nd argument specified");
   if (zero_p(&mod->mpz) || uzero_p(&mod->mpz)) sp_bigint_raise_zerodiv("divided by 0");
@@ -589,12 +605,8 @@ sp_Bigint *sp_bigint_round_prec(sp_Bigint *b, int64_t ndigits, int mode) {
 
 
 int64_t sp_bigint_to_int(sp_Bigint *b) {
-  /* Extract int64 from mpz - for small values.
-     Treat NULL as 0 -- a promote-mode method body whose tail is a
-     setter / void-shape statement returns NULL (the bigint default),
-     and the caller may unwrap with sp_bigint_to_int when its slot
-     wants mrb_int. */
-  if (b == NULL) return 0;
+  /* Extract int64 from mpz - for small values. */
+  if (b == NULL) sp_raise_cls("TypeError", "no implicit conversion from nil to integer");
   mpz_t *z = &b->mpz;
   if (z->sz == 0) return 0;
   /* Assemble in UNSIGNED. A limb is 32 bits and DIG_SIZE is 32, so the second
@@ -642,7 +654,7 @@ int sp_bigint_mag_u64(sp_Bigint *b, uint64_t *out) {
    value whose rounding a lower limb decides. Values too large for a double
    round to HUGE_VAL (Infinity), as in MRI. */
 double sp_bigint_to_double(sp_Bigint *b) {
-  if (b == NULL) return 0.0;
+  if (b == NULL) sp_raise_cls("TypeError", "can't convert nil into Float");
   mpz_t *z = &b->mpz;
   size_t sz = z->sz;
   while (sz > 0 && z->p[sz - 1] == 0) sz--;
@@ -705,6 +717,7 @@ static sp_Bigint *sp_bigint_bitwise_u128(sp_Bigint *a, sp_Bigint *b, int kind) {
 #endif
 
 sp_Bigint *sp_bigint_and(sp_Bigint *a, sp_Bigint *b) {
+  BIG_OPNDS(a, b, "&");
 #if defined(__SIZEOF_INT128__) && DIG_SIZE == 32
   if ((!a || a->mpz.sz <= 4) && (!b || b->mpz.sz <= 4)) {
     sp_Bigint *r = sp_bigint_bitwise_u128(a, b, 0);
@@ -715,6 +728,7 @@ sp_Bigint *sp_bigint_and(sp_Bigint *a, sp_Bigint *b) {
 }
 
 sp_Bigint *sp_bigint_or(sp_Bigint *a, sp_Bigint *b) {
+  BIG_OPNDS(a, b, "|");
 #if defined(__SIZEOF_INT128__) && DIG_SIZE == 32
   if ((!a || a->mpz.sz <= 4) && (!b || b->mpz.sz <= 4)) {
     sp_Bigint *r = sp_bigint_bitwise_u128(a, b, 1);
@@ -725,6 +739,7 @@ sp_Bigint *sp_bigint_or(sp_Bigint *a, sp_Bigint *b) {
 }
 
 sp_Bigint *sp_bigint_xor(sp_Bigint *a, sp_Bigint *b) {
+  BIG_OPNDS(a, b, "^");
 #if defined(__SIZEOF_INT128__) && DIG_SIZE == 32
   if ((!a || a->mpz.sz <= 4) && (!b || b->mpz.sz <= 4)) {
     sp_Bigint *r = sp_bigint_bitwise_u128(a, b, 2);
@@ -745,7 +760,8 @@ static int mpz_low_bits_set(const mpz_t *x, int64_t e) {
 }
 
 sp_Bigint *sp_bigint_shl(sp_Bigint *a, int64_t n) {
-  if (!a || zero_p(&a->mpz) || uzero_p(&a->mpz)) return sp_bigint_new_int(0);
+  if (!a) sp_nil_recv("<<");
+  if (zero_p(&a->mpz) || uzero_p(&a->mpz)) return sp_bigint_new_int(0);
   if (n == INT64_MIN) return sp_bigint_new_int(a->mpz.sn < 0 ? -1 : 0);
   if (n < 0) return sp_bigint_shr(a, -n);
   if (
@@ -766,7 +782,8 @@ sp_Bigint *sp_bigint_shl(sp_Bigint *a, int64_t n) {
 }
 
 sp_Bigint *sp_bigint_shr(sp_Bigint *a, int64_t n) {
-  if (!a || zero_p(&a->mpz) || uzero_p(&a->mpz)) return sp_bigint_new_int(0);
+  if (!a) sp_nil_recv(">>");
+  if (zero_p(&a->mpz) || uzero_p(&a->mpz)) return sp_bigint_new_int(0);
   if (n == INT64_MIN) sp_raise_cls("RangeError", "shift width too large");
   if (n < 0) return sp_bigint_shl(a, -n);
   if ((uint64_t)n / DIG_SIZE >= (uint64_t)a->mpz.sz)
@@ -1048,6 +1065,7 @@ sp_Bigint *sp_bigint_abs_v(sp_Bigint *b) {
 }
 
 sp_Bigint *sp_bigint_gcd(sp_Bigint *a, sp_Bigint *b) {
+  BIG_OPNDS(a, b, "gcd");
 #if defined(__SIZEOF_INT128__) && DIG_SIZE == 32
   if (a->mpz.sz <= 4 && b->mpz.sz <= 4) {
     sp_u128 ua = a->mpz.sn ? sp_mpz_load_u128(&a->mpz) : 0;
@@ -1069,6 +1087,7 @@ sp_Bigint *sp_bigint_gcd(sp_Bigint *a, sp_Bigint *b) {
 }
 
 sp_Bigint *sp_bigint_lcm(sp_Bigint *a, sp_Bigint *b) {
+  BIG_OPNDS(a, b, "lcm");
   /* lcm(a, b) = |a| / gcd(a, b) * |b|; 0 when either operand is 0, matching
      Ruby. Dividing before multiplying keeps the intermediate value smaller. */
   if (sp_bigint_sign(a) == 0 || sp_bigint_sign(b) == 0) return sp_bigint_new_int(0);
@@ -1079,6 +1098,7 @@ sp_Bigint *sp_bigint_lcm(sp_Bigint *a, sp_Bigint *b) {
 
 /* Integer.sqrt for a Bignum argument: exact integer square root via mpz (#2420) */
 sp_Bigint *sp_bigint_isqrt(sp_Bigint *a) {
+  if (!a) sp_raise_cls("TypeError", "can't convert nil into Integer");
   /* a negative one is CRuby's DomainError; mpz_sqrt asserted on it */
   if (sp_bigint_sign(a) < 0)
     sp_raise_cls("Math::DomainError", "Numerical argument is out of domain - \"isqrt\"");

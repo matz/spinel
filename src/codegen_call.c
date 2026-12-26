@@ -34810,7 +34810,8 @@ static int emit_main_object_entry_call(Compiler *c, int id, Buf *b) {
   int oc = comp_core_class(c, CORE_OBJECT);
   if (p.mi < 0 || oc < 0 || p.via != UC_REOPEN || p.dispatch != CP_DIRECT || p.owner_ci != oc) return 0;
   const Scope *m = &c->scopes[p.mi];
-  if (!m->entry || m->class_id != oc || m->is_cmethod || m->yields || !repr_self_boxed(c, p.mi) || !self_is_main_raw(c, id) ||
+  if (!m->entry || m->class_id != oc || m->is_cmethod || m->yields || (m->blk_param && m->blk_param[0]) ||
+      !repr_self_boxed(c, p.mi) || !self_is_main_raw(c, id) ||
       !cplan_root_reopen_call(c, id, &p)) return 0;
   if (g_plan_check) cplan_served("root-reopen");
   return emit_root_reopen_call(c, id, b, nt, -1, oc, p.mi);

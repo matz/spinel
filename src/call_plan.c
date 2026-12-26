@@ -13053,6 +13053,8 @@ static int ct_lookup_object_top(Compiler *c, int id, int cls, const char *name, 
   unsigned tf = CT_TOP;
   MethodLookup tl = { .def_class = -1 };
   int ti = ct_lookup(c, id, -1, name, &tf, &tl);
+  /* (not a def that takes a block, `&b`, or yields: the entry's call from an instance method fills no block slot) */
+  if (one && ti >= 0 && ((c->scopes[ti].blk_param && c->scopes[ti].blk_param[0]) || c->scopes[ti].yields)) return mi;
   return ti >= 0 && c->scopes[ti].class_id < 0 ? ti : mi;
 }
 /* The accessor an ask of CT_ATTR finds (ML_ATTR) as it stands at call id: the record holds the attr_* calls of a name

@@ -23153,6 +23153,8 @@ static const char *cplan_runtime_send_what(Compiler *c, int id) {
      computed name on a receiver of no known class is the one shape it
      does not cover. */
   { int dn = 0; nt_arr(nt, id, "dyn_send_arms", &dn);
+    /* (the shared top-level defs may all refuse the arguments: the function then only raises) */
+    if (dn == 0 && nt_int(nt, id, "dtb_inner", 0) && nt_int(nt, id, "dyn_send_complete", 0) > 0) return NULL;
     if (dn > 0 && (!an_send_computes_name(c, id, av[0]) || nt_int(nt, id, "dyn_send_complete", 0) > 0)) return NULL; }
   if (!cplan_written_out(c, id)) return NULL;
   /* user-defined: leave to normal dispatch */
@@ -30956,9 +30958,17 @@ CplanSendFallback cplan_send_fallback(Compiler *c, int id, CplanSendKind kind, i
   p.table = table != CP_SEND_NO_TABLE && recv >= 0 && !nt_int(nt, id, "dsend_splat_name", 0) &&
             nt_kind(nt, block) != NK_BlockNode &&
             !(table == CP_SEND_TABLE_WITH_MM && nt_name_is(nt, id, SYM_PUBLIC_SEND));
-  if (p.table) return p;
   int n;
   const int *arms = nt_arr(nt, id, "dyn_send_arms", &n);
+  if (n > 0 && nt_int(nt, arms[n - 1], "dsend_top", 0)) {
+    int argc;
+    const int *av = nt_call_args(nt, arms[n - 1], &argc);
+    p.top = 1;
+    p.arm = arms[n - 1];
+    if (argc > 1) p.name_arg = av[1];
+    return p;
+  }
+  if (p.table) return p;
   for (int i = 0; i < n; i++) {
     int arm = arms[i];
     if (!nt_int(nt, arm, "dsend_mm", 0)) continue;

@@ -19471,10 +19471,12 @@ static int desugar_nested_sends(Compiler *c) {
   free(at);
   return nat > 0;
 }
+static void dtop_shared_reset(void);
 int desugar_dynamic_send(Compiler *c) {
   int changed = dsend_drop_vis_block(c);
   changed |= desugar_nested_sends(c);
   dsn_memo_begin(c);
+  dtop_shared_reset();
   changed |= desugar_dynamic_send_inner(c);
   dsn_memo_end(c);
   return changed;
@@ -20013,7 +20015,7 @@ static int dsend_writer_drops_block(Compiler *c, int id, int recv, int blk, cons
    parameters are typed from the site's arms), keywords or `&.`, not one in
    a class below BasicObject alone (the helper is Object's), and not where
    the program defines one of the names where a builtin value finds it. */
-enum { DTB_AUTO_NAMES = 64 };
+enum { DTB_AUTO_NAMES = 64, DTB_TOP_ARGS = 8 };
 /* The same for a send of a computed name on a receiver of no known class, whose arms are every class's names: each
    such site held the whole program's (aasm's LiteralInvoker, six sites of 3,500 arms). Its helper is `__dtb send any`,
    whose own send is lowered as the site's would be (dtb_any), so it takes no list of names. A site whose receiver
@@ -20027,7 +20029,8 @@ static void dtb_mm_name(Compiler *c, int mi, const char *nm);
 static int cdef_local(NodeTable *nt, const char *ty, const char *nm);
 static int cdef_stmts(NodeTable *nt, int st);
 static int dsend_recv_unsettled(Compiler *c, int n);
-typedef struct { const char *cls; int pub; int scope, lowered, call, recv; char *name; ANameHash names; int *sites, nsites, csites; } DtbHelper;
+/* (top: the helper of the names only a top-level def answers, dtb_top_route) */
+typedef struct { const char *cls; int pub; int scope, lowered, call, recv, top; char *name; ANameHash names; int *sites, nsites, csites; } DtbHelper;
 static DtbHelper *g_dtb;
 static int g_ndtb, g_cdtb;
 static int dtb_helper(Compiler *c, const char *cls, const char *sn, int run, int site_recv) {
@@ -20263,6 +20266,214 @@ static int dsend_cmethod_arity_hidden(Compiler *c, int id, char **own, int n, in
     if (dsend_cmethod_named(c, id, own[k])) return 1;
   }
   return 0;
+}
+/* The names of the program's private top-level defs that nothing else
+   answers: no class's or module's method, attribute or alias, and no
+   builtin. (One a word makes public answers public_send by its receiver.)
+   Listed once for a run of the pass, while no scope or class is added. */
+static struct { int on, nscopes, nclasses; ANameHash names; } g_dtop;
+/* The computed sends of the program that have no arms yet, by the key of their argument types (dtb_top_key), made once
+   for the pass: n[i] calls of key i */
+static struct { int on, *n, cap; ANameHash keys; } g_dtopk;
+static void dtop_drop(ANameHash *h, const char *nm) {
+  if (nm && !anh_has(h, nm)) anh_add(h, sp_xstrdup(nm));
+}
+static const ANameHash *dtop_names(Compiler *c) {
+  if (g_dtop.on && g_dtop.nscopes == c->nscopes && g_dtop.nclasses == c->nclasses) return &g_dtop.names;
+  for (int i = 0; i < g_dtop.names.n; i++) free((char *)g_dtop.names.key[i]);
+  anh_free(&g_dtop.names);
+  memset(&g_dtop, 0, sizeof g_dtop);
+  g_dtop.on = 1; g_dtop.nscopes = c->nscopes; g_dtop.nclasses = c->nclasses;
+  ANameHash other = {0};
+  for (int s = 0; s < c->nscopes; s++)
+    if (c->scopes[s].class_id >= 0 || c->scopes[s].is_cmethod) {
+      dtop_drop(&other, c->scopes[s].name);
+      if (c->scopes[s].shadow) dtop_drop(&other, c->scopes[s].shadow_user);
+    }
+  for (int k = 0; k < c->nclasses; k++) {
+    const ClassInfo *ci = &c->classes[k];
+    for (int i = 0; i < ci->nreaders; i++) dtop_drop(&other, ci->readers[i]);
+    for (int i = 0; i < ci->nsg_readers; i++) dtop_drop(&other, ci->sg_readers[i]);
+    for (int i = 0; i < ci->nwriters; i++) { char *w = setter_name_of(ci->writers[i]); dtop_drop(&other, w); free(w); }
+    for (int i = 0; i < ci->nsg_writers; i++) { char *w = setter_name_of(ci->sg_writers[i]); dtop_drop(&other, w); free(w); }
+    for (int i = 0; i < ci->naliases; i++) dtop_drop(&other, ci->alias_new[i]);
+  }
+  for (int s = 0; s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    if (sc->class_id >= 0 || sc->is_cmethod || !sc->name || sc->shadow || sc->def_node < 0 ||
+        nt_int(c->nt, sc->def_node, "disp_made", 0) || anh_has(&g_dtop.names, sc->name) || anh_has(&other, sc->name)) continue;
+    if (name_is_synth_method(c, sc->name) || dsend_builtin_name(c, sc->name) || cplan_top_name_reads_class_self(c, sc->name) ||
+        !elab_main_always_private(c, sc->name)) continue;
+    anh_add(&g_dtop.names, sp_xstrdup(sc->name));
+  }
+  for (int i = 0; i < other.n; i++) free((char *)other.key[i]);
+  anh_free(&other);
+  return &g_dtop.names;
+}
+
+/* The helper of the names in g_dtop for sends of these argument types,
+     def `__dtb send top/2 <types>`(r, m, a0, a1) = r.__send__(m, a0, a1)
+   made at the first. */
+static int dtb_top_helper(Compiler *c, const char *key, int pub, int nrest, int run) {
+  for (int i = 0; i < g_ndtb; i++)
+    if (g_dtb[i].top && sp_streq(g_dtb[i].cls, key) && g_dtb[i].pub == pub) {
+      if (run && !c->scopes[g_dtb[i].scope].reachable) {
+        c->scopes[g_dtb[i].scope].reachable = 1;
+        comp_touch_scope(c->scopes[g_dtb[i].scope].idx);
+      }
+      return i;
+    }
+  NodeTable *nt = (NodeTable *)c->nt;
+  char hn[256], an[16];
+  snprintf(hn, sizeof hn, "__dtb %s %s", pub ? "public_send" : "send", key);
+  int def = nt_new_node(nt, "DefNode"), params = nt_new_node(nt, "ParametersNode"), call = nt_new_node(nt, "CallNode");
+  int args = nt_new_node(nt, "ArgumentsNode"), req[2 + DTB_TOP_ARGS], av[1 + DTB_TOP_ARGS];
+  req[0] = cdef_local(nt, "RequiredParameterNode", "__dtb_r");
+  req[1] = cdef_local(nt, "RequiredParameterNode", "__dtb_m");
+  av[0] = cdef_local(nt, "LocalVariableReadNode", "__dtb_m");
+  for (int k = 0; k < nrest; k++) {
+    snprintf(an, sizeof an, "__dtb_a%d", k);
+    req[k + 2] = cdef_local(nt, "RequiredParameterNode", an);
+    av[k + 1] = cdef_local(nt, "LocalVariableReadNode", an);
+  }
+  nt_node_set_int(nt, def, "disp_made", 1);
+  nt_node_set_arr(nt, params, "requireds", req, nrest + 2);
+  nt_node_set_arr(nt, args, "arguments", av, nrest + 1);
+  nt_node_set_ref(nt, call, "receiver", cdef_local(nt, "LocalVariableReadNode", "__dtb_r"));
+  nt_node_set_str(nt, call, "name", pub ? "public_send" : "__send__");
+  nt_node_set_ref(nt, call, "arguments", args);
+  nt_node_set_int(nt, call, "dtb_inner", 1);
+  nt_node_set_str(nt, def, "name", hn);
+  nt_node_set_ref(nt, def, "receiver", -1);
+  nt_node_set_ref(nt, def, "parameters", params);
+  nt_node_set_ref(nt, def, "body", cdef_stmts(nt, call));
+  /* (the program calls it from its first statement on: its calls meet the defs as those of a method written there) */
+  int n0 = 0, stmts = prog_root_stmts(c, 0);
+  const int *first = stmts >= 0 ? nt_arr(nt, stmts, "body", &n0) : NULL;
+  if (n0 > 0) nt_origin_set(nt, def, first[0], 'r', 0);
+  int scope = synth_def_scope(c, -1, hn, def, run);
+  SP_VEC_ENSURE(g_dtb, g_cdtb, g_ndtb + 1, 8);
+  g_dtb[g_ndtb] = (DtbHelper){ .cls = sp_xstrdup(key), .pub = pub, .scope = scope, .call = call, .top = 1, .name = sp_xstrdup(hn) };
+  return g_ndtb++;
+}
+
+/* The key of the helper a computed send may use, its argument types as text; 0 for a send of another form. */
+static int dtb_top_key(Compiler *c, int id, int recv, const char *sn, const int *argv, int argc, char *key, size_t cap) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (argc - 1 > DTB_TOP_ARGS || nt_safe_nav(nt, id) || nt_int(nt, id, "dtb_inner", 0) || nt_ref(nt, id, "block") >= 0 ||
+      nt_int(nt, id, "method_call", 0) || nt_int(nt, id, "reduce_send", 0)) return 0;
+  if (!(sp_streq(sn, "send") || sp_streq(sn, "__send__") || sp_streq(sn, "public_send"))) return 0;
+  const Scope *site = comp_scope_of(c, id);
+  if (!site || (site->class_id >= 0 && site->class_id < c->nclasses && class_is_blank_slate(c, site->class_id)) ||
+      (site->class_id < 0 && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode))) return 0;
+  TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_CLASS;
+  if (rt != TY_CLASS && !(ty_is_object(rt) && !class_is_blank_slate(c, ty_object_class(rt)))) return 0;
+  size_t len = (size_t)snprintf(key, cap, "top/%d%s", argc - 1, sp_streq(sn, "public_send") ? "p" : "");
+  for (int k = 0; k < argc; k++) {
+    NodeKind ak = nt_kind(nt, argv[k]);
+    if (nt_is_nonpos_arg_kind(ak) || ak == NK_ForwardingArgumentsNode) return 0;
+    TyKind at = infer_type(c, argv[k]);
+    int num = at == TY_INT || at == TY_FLOAT;
+    if (k > 0 && !num && (nt_is_str_or_sym_kind(ak) || nt_is_const_ref_kind(ak) || !(at == TY_STRING || at == TY_POLY || ty_is_object(at)))) return 0;
+    if (k == 0 && !(at == TY_STRING || at == TY_SYMBOL || at == TY_POLY || at == TY_UNKNOWN)) return 0;
+    if (k > 0) len += (size_t)snprintf(key + len, cap - len, " %d", (int)at);
+    if (len >= cap) return 0;
+  }
+  return 1;
+}
+/* Is there another such send without arms? One send alone keeps its own. */
+static int dtop_shared(Compiler *c, const char *key) {
+  if (!g_dtopk.on) {
+    static const char *const names[] = { "send", "__send__", "public_send", NULL };
+    const NodeTable *nt = c->nt;
+    int *calls, n = an_calls_named_any(c, names, nt->count, &calls);
+    g_dtopk.on = 1;
+    for (int i = 0; i < n; i++) {
+      char k[160];
+      int argc = 0, da = 0;
+      const int *argv = nt_call_args(nt, calls[i], &argc);
+      nt_arr(nt, calls[i], "dyn_send_arms", &da);
+      if (argc < 1 || da > 0 || nt_is_str_or_sym_kind(nt_kind(nt, argv[0])) || nt_int(nt, calls[i], "dyn_arm", 0) ||
+          !dtb_top_key(c, calls[i], nt_ref(nt, calls[i], "receiver"), nt_str(nt, calls[i], "name"), argv, argc, k, sizeof k)) continue;
+      int at = anh_find(&g_dtopk.keys, k);
+      if (at < 0) {
+        at = g_dtopk.keys.n;
+        anh_add(&g_dtopk.keys, sp_xstrdup(k));
+        SP_VEC_ENSURE(g_dtopk.n, g_dtopk.cap, at + 1, 8);
+        g_dtopk.n[at] = 0;
+      }
+      g_dtopk.n[at]++;
+    }
+    free(calls);
+  }
+  int at = anh_find(&g_dtopk.keys, key);
+  if (at >= 0 && g_dtopk.n[at] > 1) return 1;
+  for (int i = 0; i < g_ndtb; i++) if (g_dtb[i].top && sp_streq(g_dtb[i].cls, key)) return 1;
+  return 0;
+}
+static void dtop_shared_reset(void) {
+  for (int i = 0; i < g_dtopk.keys.n; i++) free((char *)g_dtopk.keys.key[i]);
+  anh_free(&g_dtopk.keys);
+  memset(&g_dtopk.keys, 0, sizeof g_dtopk.keys);
+  g_dtopk.on = 0;
+}
+/* A send on an object or a class of the program's reaches each top-level
+   def, a private method of Object's, and had an arm of each at its site: K
+   sends in a program of K defs made K * K. Those names (g_dtop) go to one
+   helper for the sends of the same argument types, and the site's switch
+   calls it in its default (dtb_top_arm). use[0..*nuse) is then rewritten
+   to a list, *kept, of the names the site keeps. The helper, or -1: under
+   DTB_AUTO_NAMES of them, a send with a block, a splat or keywords, an
+   argument written as a literal other than a number (an arm may read it),
+   or one of a type an arm reads by its form. */
+static int dtb_top_route(Compiler *c, int id, int recv, const char *sn, const int *argv, int argc, char ***use, int *nuse, char ***kept) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int mode = dsend_env_mode();
+  if (mode == 2 || (mode != 1 && *nuse < DTB_AUTO_NAMES) || argc - 1 > DTB_TOP_ARGS) return -1;
+  char key[160];
+  if (recv < 0 || !dtb_top_key(c, id, recv, sn, argv, argc, key, sizeof key)) return -1;
+  if (mode != 1 && !dtop_shared(c, key)) return -1;
+  const ANameHash *top = dtop_names(c);
+  int moved = 0;
+  for (int k = 0; k < *nuse; k++) moved += anh_has(top, (*use)[k]);
+  if (!moved || (mode != 1 && moved < DTB_AUTO_NAMES)) return -1;
+  int h = dtb_top_helper(c, key, sp_streq(sn, "public_send"), argc - 1, comp_scope_of(c, id)->reachable);
+  DtbHelper *d = &g_dtb[h];
+  char **left = sp_xmalloc(sizeof *left * (size_t)*nuse);
+  int nl = 0, grew = 0;
+  for (int k = 0; k < *nuse; k++) {
+    if (!anh_has(top, (*use)[k])) { left[nl++] = (*use)[k]; continue; }
+    if (anh_has(&d->names, (*use)[k])) continue;
+    anh_add(&d->names, sp_xstrdup((*use)[k]));
+    grew = 1;
+  }
+  if (grew && d->lowered) {
+    d->lowered = 0;
+    nt_node_set_arr(nt, d->call, "dyn_send_arms", NULL, 0);
+    nt_node_set_int(nt, d->call, "dyn_send_complete", 0);
+  }
+  *use = *kept = left; *nuse = nl;
+  return h;
+}
+/* The site's arm with no name for helper h: `<helper>(recv, name.to_sym, *rest)`, the switch's default. */
+static int dtb_top_arm(Compiler *c, int id, int recv, int h, const int *rest, int nrest) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int ts = nt_new_node(nt, "CallNode"), na = nt_new_node(nt, "ArgumentsNode"), call = nt_new_node(nt, "CallNode");
+  int n; const int *av = nt_call_args(nt, id, &n);
+  nt_node_set_str(nt, ts, "name", "to_sym");
+  nt_node_set_ref(nt, ts, "receiver", av[0]);
+  nt_node_set_int(nt, ts, "dsend_send", id + 1);
+  nt_node_set_int(nt, ts, "mm_split", 1);
+  int mv[2 + DTB_TOP_ARGS];
+  mv[0] = recv; mv[1] = ts;
+  for (int k = 0; k < nrest; k++) mv[k + 2] = rest[k];
+  nt_node_set_arr(nt, na, "arguments", mv, nrest + 2);
+  nt_node_set_ref(nt, call, "receiver", -1);
+  nt_node_set_str(nt, call, "name", g_dtb[h].name);
+  nt_node_set_ref(nt, call, "arguments", na);
+  nt_node_set_int(nt, call, "dsend_top", 1);
+  nt_set_ignore_visibility(nt, call, 1);
+  return call;
 }
 
 static int desugar_dynamic_send_inner(Compiler *c) {
@@ -20500,7 +20711,9 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       anh_free(&answers);
       use = picked; nuse = npick;
     }
-    if (computed) {
+    int inner = dtb_helper_of(c, id);
+    if (inner >= 0 && !g_dtb[inner].top) inner = -1;
+    if (computed && inner < 0) {
       TyKind rt = infer_type(c, recv);
       /* A receiver not typed yet (a block's parameter: `a.map(&name)` is
          `a.map { |x| x.send(name) }`) waits while the fixpoint has more to
@@ -20838,6 +21051,8 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       changed = 1;
       continue;
     }
+    char **kept = NULL;
+    int top_h = -1;
     if (sock_name) { use = &sock_name; nuse = 1; }
     int rest[64]; for (int k = 0; k < nrest; k++) rest[k] = argv[k + 1];  /* copy before realloc */
     /* the send's block goes to whichever method the name selects: a
@@ -20876,6 +21091,8 @@ static int desugar_dynamic_send_inner(Compiler *c) {
           call_target(c, id, k, METHOD_MISSING_NAME, CT_CMETHOD, NULL) >= 0)
         cmmk = k, mm_guard = 0;
     }
+    if (!sock && !sock_name && !fwd_name && splat_src < 0 && nmmk == 0 && cmmk < 0 && inner < 0)
+      top_h = dtb_top_route(c, id, recv, nm, argv, argc, &use, &nuse, &kept);
     int base = nt->count;
     if (splat_src >= 0) {
       int r0 = nt_clone_subtree(nt, splat_src); if (r0 < 0) continue;
@@ -21188,6 +21405,10 @@ static int desugar_dynamic_send_inner(Compiler *c) {
         nt_set_ignore_visibility(nt, mm, 1);
       }
     }
+    if (top_h >= 0) {
+      arms[narm++] = dtb_top_arm(c, id, recv, top_h, rest, nrest);
+      cplan_ver_pin(c, arms[narm - 1], g_dtb[top_h].scope);
+    }
     nt_node_set_arr(nt, id, "dyn_send_arms", arms, narm);
     /* (a kept arm keeps its names' way to the default, dsend_miss_defer, which marked it split) */
     if (!nreused)
@@ -21253,6 +21474,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
        other, as a computed one does (#9627) */
     if (computed || narm > 0) nt_node_set_int(nt, id, "dyn_send_complete", 1);
     free(arms);
+    free(kept);
     for (int k = 0; k < nown; k++) free(own[k]);
     free(own);
     comp_stamp_nodes_from(c, base, id);

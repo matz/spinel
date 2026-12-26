@@ -3627,6 +3627,7 @@ typedef struct {
   CplanSendKind kind;
   int table;
   int arm, name_arg, guard, mi;  /* missing arm, symbol operand, guard and shareable method, or -1 */
+  int top;   /* arm is the call of the top-level defs' helper: the default, the table's too (dtb_top_route) */
 } CplanSendFallback;
 typedef struct { int skip, predicate, hold; const char *cls; } CplanSendRoute;  /* hold: the write the predicate reads, or -1 */
 CplanSendKind cplan_send_kind(Compiler *c, int id);

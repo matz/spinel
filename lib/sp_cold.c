@@ -4499,10 +4499,8 @@ static void sp_file_read_refuse_dir(FILE *fp, const char *path) {
   fclose(fp);
   sp_raise_cls("Errno::EISDIR", sp_sprintf("Is a directory @ io_fread - %s", path));
 }
-const char *sp_file_read_len(const char *path, sp_int n) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
-  FILE *fp = sp_fopen_waits(path ? path : "", "rb");
-  if (!fp)
-    sp_file_raise_errno("rb_sysopen", path ? path : "");
+/* n bytes of the open fp, which is closed (the caller holds path) */
+static const char *sp_file_read_bytes(FILE *fp, const char *path, sp_int n) {
   if (n < 0) {
     fclose(fp);
     sp_raise_cls("ArgumentError", sp_sprintf("negative length %lld given", (long long)n));
@@ -4517,6 +4515,12 @@ const char *sp_file_read_len(const char *path, sp_int n) {SP_GC_ROOT_STR(path); 
   sp_str_set_len(r, got);
   sp_str_mark_binary(r);   /* a read with a length is bytes, as CRuby's */
   return r;
+}
+const char *sp_file_read_len(const char *path, sp_int n) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
+  FILE *fp = sp_fopen_waits(path ? path : "", "rb");
+  if (!fp)
+    sp_file_raise_errno("rb_sysopen", path ? path : "");
+  return sp_file_read_bytes(fp, path, n);
 }
 static FILE *sp_file_open_at(const char *path, sp_int off) { sp_file_path_nil(path);
   if (off < 0) sp_raise_cls("ArgumentError", sp_sprintf("negative offset %lld given", (long long)off));
@@ -4530,20 +4534,7 @@ static FILE *sp_file_open_at(const char *path, sp_int off) { sp_file_path_nil(pa
 }
 const char *sp_file_read_at(const char *path, sp_int n, sp_int off) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
   FILE *fp = sp_file_open_at(path, off);
-  if (n < 0) {
-    fclose(fp);
-    sp_raise_cls("ArgumentError", sp_sprintf("negative length %lld given", (long long)n));
-  }
-  sp_file_read_refuse_dir(fp, path);
-  char *r = sp_str_alloc(n);
-  size_t got = SP_SIG_BLOCKING(fread(r, 1, (size_t)n, fp));
-  fclose(fp);
-  /* a length read at the end answers nil, as IO#read(n) does there */
-  if (got == 0 && n > 0) return NULL;
-  r[got] = 0;
-  sp_str_set_len(r, got);
-  sp_str_mark_binary(r);   /* a read with a length is bytes, as CRuby's */
-  return r;
+  return sp_file_read_bytes(fp, path, n);
 }
 const char *sp_file_read_from(const char *path, sp_int off) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
   FILE *fp = sp_file_open_at(path, off);

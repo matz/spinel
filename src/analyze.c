@@ -16197,15 +16197,7 @@ static int desugar_std_stream_bare_output(Compiler *c) {
           nt_node_set_str(nt, strc, "name", "String");
           int pred = sbo_call(nt, sbo_putc_arg(nt, simple, argv[0], tn), "is_a?", &strc, 1, id);
           nt_mark_builtin_call(nt, pred);
-          int ys = nt_new_node(nt, "StatementsNode"), es = nt_new_node(nt, "StatementsNode");
-          int el = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
-          nt_node_set_arr(nt, ys, "body", &sch, 1);
-          nt_node_set_arr(nt, es, "body", &ich, 1);
-          nt_node_set_ref(nt, el, "statements", es);
-          nt_node_set_ref(nt, ifn, "predicate", pred);
-          nt_node_set_ref(nt, ifn, "statements", ys);
-          nt_node_set_ref(nt, ifn, "subsequent", el);
-          text = ifn;
+          text = disp_choose(nt, pred, sch, ich);
         }
         int wr = sbo_call(nt, sbo_stdout_read(c, id), "write", &text, 1, id);
         if (wr < 0) continue;
@@ -18083,6 +18075,11 @@ static int desugar_enum_named_call_rest(Compiler *c, int id, NodeTable *nt, cons
                     (cplan_method_vis(c, id, scid, nm, 0, NULL) == SP_VIS_PUBLIC ||
                      nt_kind(nt, hrc) == NK_SelfNode))) &&
                   comp_builtin_kind_reopen_mi(c, id, TY_POLY_POLY_HASH, "[]=") < 0;
+        /* (where a class of the program has a store of its own, a receiver
+           typed a Hash now may be widened by a later round to hold that
+           class too, and its method is no []=: the rename waits for the
+           settled types, the pass after the fixpoint) */
+        if (ty_is_hash(hrt) && !sub && an_user_defines_or_reads(c, "store")) return 1;
         if (ty_is_hash(hrt) || sub) {
           int own_aset = ty_is_hash(hrt) && comp_builtin_kind_reopen_mi(c, id, hrt, "[]=") >= 0;
           if (!nt_str(nt, id, "written_name")) nt_node_set_str(nt, id, "written_name", "store");   /* (cplan_call_name) */
@@ -18491,6 +18488,22 @@ static int *demr_candidates(Compiler *c, NodeTable *nt, ANameHash **eun_out, int
   cache.nscopes = c->nscopes;
   *n_out = cache.n;
   return cache.ids;
+}
+
+/* Can a subclass of class ci answer the name? A bare call in ci's methods may run on that subclass: when the
+   subclass defines the name, or mixes in a module (`prepend Enumerable` gives the builtin back), the undef
+   raise of the bare call does not take such a self. */
+static int enum_sub_defines(Compiler *c, int ci, const char *name) {
+  int nd = 0;
+  const int *ds = comp_descendants(c, ci, &nd);
+  for (int i = 0; i < nd; i++) {
+    if (c->classes[ds[i]].unreferenced) continue;
+    if (call_target(c, -1, ds[i], name, CT_OWN, NULL) >= 0) return 1;
+    int nm = 0; const LrMixin *mx = elab_class_mixins(c, ds[i], &nm);
+    for (int j = 0; j < nm; j++)
+      if (mx[j].kind == LR_INCLUDE || mx[j].kind == LR_PREPEND) return 1;
+  }
+  return 0;
 }
 
 /* A blockless each_slice(n) or each_cons(n), or find_index(value) or
@@ -19631,6 +19644,8 @@ static int desugar_enum_method_recv(Compiler *c) {
       /* (a class whose method_missing answers each, synth_enum_to_a: its each is that method_missing's) */
       if (sp_streq(nm, "each") && call_target(c, id, ocid, "each", CT_METHODS, NULL) < 0) continue;
       if (!comp_enum_answers_first(c, id, ocid, qn)) continue;   /* the class's own */
+      /* (an undef of the name that has run at the call: the call's NoMethodError, as for an explicit receiver) */
+      if (cplan_enum_undefined(c, id, ocid, qn) && !enum_sub_defines(c, ocid, qn)) { changed |= enum_unrename(nt, id); continue; }
       /* (one given arguments for #each takes self for its receiver, and the
          redirect below hands them on, as for an explicit receiver) */
       int ian = 0; call_args(nt, id, &ian);
@@ -20063,6 +20078,10 @@ static int desugar_enum_method_recv(Compiler *c) {
     /* (a super lowered onto the builtin, lower_builtin_supers, is Enumerable's past the class's own method) */
     int enum_super = nt_int(nt, id, "enum_super", 0) && cplan_builtin_call(c, id);
     if (!enum_super && !comp_enum_answers_first(c, id, cid, qn)) { changed |= enum_unrename(nt, id); continue; }   /* class defines it */
+    /* (an undef of the name on the class's chain that has run at the call: the call's NoMethodError, not the
+       element array's method; an undef of each still reaches the method, which raises at its each) */
+    if (!enum_super && cplan_enum_undefined(c, id, cid, qn) &&
+        !(nt_kind(nt, recv) == NK_SelfNode && enum_sub_defines(c, cid, qn))) { changed |= enum_unrename(nt, id); continue; }   /* (an explicit self can be a subclass, as for a bare call) */
     /* minmax only where Enumerable really is: a Struct, a Hash subclass, or a
        class that mixes it in, itself, through a superclass or through an included
        module (whose own minmax builtins/enumerable.rb also answers); a class with a
@@ -45177,7 +45196,8 @@ static void mark_nullable_int_locals(Compiler *c) {
       int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block"), win = id;
       if (!rn2 || recv < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
       /* ... and so does an iteration over the rows it hands on
-         (`a.each_cons(2).map { |w, x| }`) */
+         (`a.each_cons(2).map { |w, x| }`, `a.each_cons(2).with_index(1).map { |(w, x), i| }`) */
+      int via_wi = 0;
       if (strbuf_elem_first_iterator(rn2) && !sp_streq(rn2, "each_with_index") &&
           !sp_streq(rn2, "each_with_object") && nt_kind(nt, recv) == NK_CallNode &&
           nt_ref(nt, recv, "block") < 0 && nt_str(nt, recv, "name")) {
@@ -45185,16 +45205,25 @@ static void mark_nullable_int_locals(Compiler *c) {
         rn2 = nt_str(nt, win, "name");
         recv = nt_ref(nt, win, "receiver");
         if (recv < 0) continue;
+        if (sp_streq(rn2, "with_index") && nt_kind(nt, recv) == NK_CallNode &&
+            nt_ref(nt, recv, "block") < 0 && nt_str(nt, recv, "name")) {
+          via_wi = 1;
+          win = recv;
+          rn2 = nt_str(nt, win, "name");
+          recv = nt_ref(nt, win, "receiver");
+          if (recv < 0) continue;
+        }
       }
       int cons = sp_streq(rn2, "each_cons");
       if (!cons && !sp_streq(rn2, "each_slice")) continue;
       int ca = nt_ref(nt, win, "arguments");
       int an = 0; const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &an) : NULL;
       if (an != 1) continue;
-      int bp = nt_ref(nt, blk, "parameters");
-      int params = bp >= 0 ? nt_ref(nt, bp, "parameters") : -1;
-      int pn = 0; const int *reqs = params >= 0 ? nt_arr(nt, params, "requireds", &pn) : NULL;
-      if (!reqs || pn < 2) continue;
+      int multi = block_param_is_multi(c, blk, 0);
+      if (via_wi && !multi) continue;
+      int pn = multi ? block_param_multi_count(c, blk, 0) : 0;
+      if (!multi) while (block_param_name(c, blk, pn)) pn++;
+      if (pn < 2 && !multi) continue;
       long long n = nt_kind(nt, av[0]) == NK_IntegerNode ? nt_int(nt, av[0], "value", 0) : 0;
       int en = -1;
       if (nt_kind(nt, recv) == NK_ArrayNode) {
@@ -45205,7 +45234,7 @@ static void mark_nullable_int_locals(Compiler *c) {
       int full_rows = n > 0 && (cons || (en >= 0 && en % n == 0));
       Scope *bsc = comp_scope_of(c, blk);
       for (int pk = 0; pk < pn; pk++) {
-        const char *pnm = nt_str(nt, reqs[pk], "name");
+        const char *pnm = multi ? block_param_multi_leaf(c, blk, 0, pk) : block_param_name(c, blk, pk);
         LocalVar *plv = pnm && bsc ? scope_local(bsc, pnm) : NULL;
         if (!plv || (!ty_is_int_or_float(plv->type)) || plv->nullable_int) continue;
         int past_n = n > 0 ? pk >= n : pk > 0;   /* a size not written out may be 1 */
@@ -64221,14 +64250,23 @@ static void an_phase_proc_returns(Compiler *c) {
           if (recv < 0 || infer_type(c, recv) != TY_POLY_ARRAY) continue;
           Scope *bs = comp_scope_of(c, blk);
           if (!bs) continue;
+          if (slice_first && block_param_is_multi(c, blk, 0)) {
+            int lc = block_param_multi_count(c, blk, 0);
+            for (int li = 0; li < lc; li++) {
+              const char *ln = block_param_multi_leaf(c, blk, 0, li);
+              LocalVar *pv = ln ? scope_local(bs, ln) : NULL;
+              if (pv && (pv->type == TY_INT || pv->type == TY_FLOAT || pv->type == TY_STRING))
+                { lv_set_type(pv, TY_POLY); changed = 1; }
+            }
+          }
           for (int k = 0; k < 8; k++) {
             const char *pnm = block_param_name(c, blk, k);
             if (!pnm) break;
             if (idx_second && k == 1) continue;
             LocalVar *pv = scope_local(bs, pnm);
             if (!pv) continue;
-            if (slice_first && k == 0) {
-              if (PW_TYPED_ARR(pv->type)) { lv_set_type(pv, TY_POLY_ARRAY); changed = 1; }
+            if (slice_first && k == 0 && PW_TYPED_ARR(pv->type)) {
+              lv_set_type(pv, TY_POLY_ARRAY); changed = 1;
               continue;
             }
             if (pv->type == TY_INT || pv->type == TY_FLOAT || pv->type == TY_STRING)

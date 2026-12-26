@@ -5081,6 +5081,48 @@ static int str_bang_frozen_first(const char *n) {
                                    "delete_prefix!", "delete_suffix!", NULL };
   return n && str_in(n, N);
 }
+/* Does a bang of str_bang_frozen_first run its arguments ahead of its frozen test: has it one that runs code or may raise? */
+static int str_bang_args_staged(Compiler *c, int id) {
+  int argc = 0; const int *argv = nt_call_args(c->nt, id, &argc);
+  if (!str_bang_frozen_first(nt_str(c->nt, id, "name"))) return 0;
+  for (int a = 0; a < argc; a++) if (order_runs_code(c, argv[a]) || arg_may_raise(c, argv[a])) return 1;
+  return 0;
+}
+/* gsub! on the handle in _t<tsb>: CRuby evaluates its arguments, then raises for a nil receiver, then tests for
+   frozen, then converts them. Arguments that run code or may raise go to temps ahead of the tests, once: one a hoist around
+   the call ran whole (a keyword Hash) reads its temp. nil_due: the handle's read left the nil test to this.
+   Answers the override mark to unbind once the transform that reads them is emitted, -1 with none */
+int str_bang_args_then_freeze(Compiler *c, int id, int tsb, int nil_due, Buf *pre, int indent) {
+  int argc = 0; const int *argv = nt_call_args(c->nt, id, &argc);
+  const char *name = nt_str(c->nt, id, "name");
+  if (argc == 0 || !str_bang_frozen_first(name)) return -1;
+  int mark = -1;
+  if (str_bang_args_staged(c, id)) {
+    int nr = 0, *run = sp_xmalloc(sizeof *run * (size_t)argc);
+    for (int a = 0; a < argc; a++) if (!arg_ran_first(argv[a], 0)) run[nr++] = argv[a];
+    buf_puts(pre, " ");
+    mark = g_argov.n;
+    CgPre sv_pre = cg_pre_enter(pre, indent);
+    emit_args_run_raising(c, run, nr);
+    cg_pre_leave(sv_pre);
+    free(run);
+    /* (a call's answer can be nil where its type does not say so: a bang that changed nothing) */
+    int recv = nt_paren_single(c->nt, nt_ref(c->nt, id, "receiver"));
+    nil_due |= !recv_never_nil(c, recv) || nt_kind(c->nt, recv) == NK_CallNode;
+  }
+  if (nil_due) buf_printf(pre, " if (SP_UNLIKELY(!_t%d)) sp_nil_recv_raise(\"%s\");", tsb, name);
+  buf_printf(pre, " if (sp_String_is_immutable(_t%d)) sp_raise_frozen_str(_t%d->data);", tsb, tsb);
+  return mark;
+}
+/* The transform of a bang whose arguments may be held from `mark`: what it
+   puts ahead of itself (a Hash built of them) goes after their temps, in pre. */
+void emit_str_bang_transform(Compiler *c, int id, const char *bang, StrTransform *t, int mark, Buf *pre, int indent, Buf *b) {
+  if (mark < 0) { emit_str_transform(c, id, bang, t, 0, b); return; }
+  CgPre sv_pre = cg_pre_enter(pre, indent);
+  emit_str_transform(c, id, bang, t, 0, b);
+  cg_pre_leave(sv_pre);
+}
+
 static int emit_str_mut_writeback(Compiler *c, int recv, int lvw, int tn, int enc_wb, const char *rtext, Buf *b) {
   const char *set_fn = enc_wb ? "sp_String_set_bin_enc" : "sp_String_set_bin";
   /* Mutate the receiver captured before argument evaluation. An
@@ -5345,7 +5387,8 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
          alias/container observes it: recompute via the non-bang transform of
          the current contents, then replace the buffer (#3227). */
       { Buf srefB; memset(&srefB, 0, sizeof srefB);
-        int hrB = strbuf_recv_handle(c, id, recv, &srefB);
+        int nil_due = 0, staged = nt_ref(nt, id, "block") < 0 && str_bang_args_staged(c, id);
+        int hrB = strbuf_recv_handle_due(c, id, recv, staged ? &nil_due : NULL, &srefB);
         if (hrB) {
           /* a reader call answering the handle (`obj.name.strip!`, `name.strip!`
              inside the class) emits as the sp_String *, which the plain form
@@ -5391,12 +5434,11 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
             buf_printf(hb, "%sconst char *_t%d = sp_String_cstr(_t%d); SP_GC_ROOT_STR(_t%d); size_t _t%d = sp_str_byte_len(_t%d); (void)_t%d;%s",
                        (hb != b && sub_arg_code) ? "" : " ", tob, tsb, tob, tsm_l, tob, tob, hb != b ? "\n" : " ");
           }
-          else if (late) buf_puts(hb, " ");
           else {
-            /* a bang CRuby tests for frozen before it reads its arguments */
-            if (argc > 0 && str_bang_frozen_first(nt_str(nt, id, "name")))
-              buf_printf(hb, " if (sp_String_is_immutable(_t%d)) sp_raise_frozen_str(_t%d->data);", tsb, tsb);
-            buf_printf(hb, " const char *_t%d = sp_String_cstr(_t%d); (void)_t%d;%s", tob, tsb, tob, hb != b ? "\n" : " ");
+            /* a bang CRuby tests for frozen before it converts its arguments */
+            arg_mark = str_bang_args_then_freeze(c, id, tsb, nil_due, hb, hb != b ? g_indent : 0);
+            if (!late) buf_printf(hb, " const char *_t%d = sp_String_cstr(_t%d); (void)_t%d;", tob, tsb, tob);
+            buf_puts(hb, hb != b && !late ? "\n" : " ");
           }
           /* (the handle read held ahead is the receiver's, written back
              below, as the enclosing bang declares it in the statement) */
@@ -5418,7 +5460,7 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
             transform.bytes = tob;
             transform.length = tsm_l;
           }
-          emit_str_transform(c, id, name, &transform, 0, &nbB);
+          emit_str_bang_transform(c, id, name, &transform, sub_blk ? -1 : arg_mark, b, 0, &nbB);
           str_bang_match(&transform, 1, match, sizeof match);
           if (bind_recv) view_unbind(g_argov.n - 1);
           if (arg_mark >= 0) view_unbind(arg_mark);
@@ -13652,9 +13694,7 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
       } else if (recv >= 0) {
         buf_puts(b, "(void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "); ");
       }
-      for (int i = 0; i < argc; i++) {
-        buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[i], b); buf_puts(b, "); ");
-      }
+      emit_raise_operands(c, id, 0, 0, b);   /* the arguments, then any `&expr` */
       if (hold) {
         buf_printf(b, "if (!_u%d) ", ht);
         if (ret_ty == TY_STRING && argc == 0 && is_text_conversion(name))

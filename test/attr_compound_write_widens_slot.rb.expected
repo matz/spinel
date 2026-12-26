@@ -1,0 +1,15 @@
+:sym
+2.5
+"text"
+nil
+[1, "a"]
+2
+2.5
+(3/1)
+[:kid, :kid]
+:own
+#<struct Row k=7, n=0.5>
+["1"]
+[2]
+true
+4

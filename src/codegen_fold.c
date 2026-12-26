@@ -9240,6 +9240,10 @@ static int param_rebound_first(Compiler *c, Scope *m, const char *name) {
    call's value is used? The caller then holds the copy where it held its
    argument. A method whose values cannot all be named may. */
 static int param_answered(Compiler *c, Scope *m, const char *name, int provided) {
+  /* (a method whose value no route reads hands the copy to nobody: its last
+     statement walks the parameter, `names.each { }`, and the call may be the
+     last of another such method) */
+  if (m->ret_unheld) return 0;
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
   /* (from above the argument: one that is a call, `sb.items`, is not the

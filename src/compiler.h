@@ -676,6 +676,9 @@ typedef struct {
   /* nothing reads the method's value (an_unread_returns): compiled as a
      void C function whatever its body answers (method_is_void) */
   unsigned char ret_unread;
+  /* no code holds the method's value, though its C may answer it (a method
+     named as a core one, `take`): ret_unread's looser half */
+  unsigned char ret_unheld;
   enum { ENTRY_NONE, ENTRY_DISPATCH, ENTRY_TABLE, ENTRY_NAMED } entry;
   int version_n, main_n;
   unsigned char cand_bound; /* a call on a poly receiver bound its arguments

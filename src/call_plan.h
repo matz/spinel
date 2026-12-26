@@ -1867,6 +1867,7 @@ int *cplan_exc_block_targets(Compiler *c, int id, const char *name, int *n);
 /* May the super of s, a method of an exception class, reach a reopened builtin exception's method that takes a block? */
 int cplan_exc_super_takes_block(Compiler *c, const Scope *s);
 int cplan_exc_reopened(Compiler *c, const char *name, int skip);
+int cplan_exc_missing_name(Compiler *c, const char *name);
 int exc_subclass_defines(Compiler *c, const char *name);
 int exc_own_eq_name(Compiler *c, const char *name);
 int exc_own_object_call(Compiler *c, int id, const char *name);

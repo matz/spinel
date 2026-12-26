@@ -4965,6 +4965,8 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
     /* (a yielding initialize takes the block as `C.new` hands it) */
     if (emit_ctor_yield_inline(c, id, cid, rtid, b) || emit_ctor_new_with_proc(c, id, cid, rtid, b) ||
         emit_ctor_site_alloc(c, id, cid, nt_ref(nt, id, "arguments"), rtid, b)) return 1;
+    /* (an exception class with no initialize takes the message) */
+    if (cp.table_initm < 0 && cp.is_exc) { emit_exc_new_no_init(c, id, cid, argc, argv, b); return 1; }
     buf_printf(b, "sp_%s_new(", c->classes[cid].c_name);
     if (cp.table_initm >= 0) emit_ctor_new_args(c, id, cid, cp.table_initm, rtid, b);
     else {

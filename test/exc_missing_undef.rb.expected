@@ -1,0 +1,10 @@
+[:hooked, :zork, [2]]
+[:hooked, :foo, []]
+[NoMethodError, :zork, [2]]
+"undefined method 'foo' for an instance of Off"
+[NoMethodError, :zork, [2]]
+"undefined method 'foo' for an instance of Below"
+:foo
+:name
+[NoMethodError, :zork, [2]]
+[NoMethodError, :zork, [2]]

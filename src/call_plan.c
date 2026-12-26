@@ -1591,6 +1591,7 @@ int cplan_exc_object_method(Compiler *c, int call, const char *name) {
    (as call id's lookup finds it there: call_target on the class's own
    table): reflection on an exception then has to call it, not answer for it. */
 int exc_class_defines(Compiler *c, int id, const char *name) {
+  if (!comp_name_has_any_owner(c, name)) return 0;
   for (int k = 0; k < c->nclasses; k++)
     if (class_is_exc_subclass(c, k) && call_target(c, id, k, name, CT_OWN, NULL) >= 0) return 1;
   return 0;
@@ -1849,6 +1850,7 @@ CplanExcArm *cplan_exc_arms(Compiler *c, int id, const char *name, CplanExcUse u
    routing never sees such a definition and the builtin arms must stand
    down for it themselves. */
 int exc_subclass_defines(Compiler *c, const char *name) {
+  if (!comp_name_has_any_owner(c, name)) return 0;
   for (int k = 0; k < c->nclasses; k++)
     if (class_is_exc_subclass(c, k) && call_answers(c, -1, k, name, 0, NULL)) return 1;
   return 0;
@@ -2345,6 +2347,26 @@ static int exc_object_method_name(const char *name) {
 int exc_own_object_call(Compiler *c, int id, const char *name) {
   return exc_object_method_name(name) && (id < 0 || !cplan_builtin_call(c, id)) &&
          (exc_subclass_defines(c, name) || (!sp_streq(name, "respond_to?") && cplan_exc_reopened(c, name, -1)));   /* (a reopened respond_to? has cplan_exc_reopen) */
+}
+/* May an exception answer the program's method `name`? Not where only ordinary classes define it. */
+static int exc_may_answer_user(Compiler *c, const char *name) {
+  if (!an_user_defines_method(c, name) && !comp_name_has_any_owner(c, name)) return 0;   /* (an attribute has an owner alone) */
+  for (int k = 0; k < c->nclasses; k++) {
+    const char *kn = c->classes[k].name;
+    if (!comp_class_is_module(c, &c->classes[k]) && !class_is_exc_reopen(c, k) && !class_is_exc_subclass(c, k) &&
+        !(kn && (sp_streq(kn, "Object") || sp_streq(kn, "Kernel") || sp_streq(kn, "BasicObject") ||
+                 sp_streq(kn, "toplevel")))) continue;
+    if (call_answers(c, -1, k, name, 0, NULL)) return 1;
+  }
+  return 0;
+}
+/* Is `name` one no exception of the program's answers, while an exception
+   class of it, reopened or subclassed, has a method_missing? */
+int cplan_exc_missing_name(Compiler *c, const char *name) {
+  if (!name || sp_streq(name, "method_missing") || exc_surface_name(name) || is_object_method_name(name) ||
+      exc_may_answer_user(c, name) || exc_subclass_writes(c, name) || cplan_exc_reopened(c, name, -1)) return 0;
+  if (cplan_exc_reopened(c, "method_missing", -1)) return 1;
+  return exc_subclass_defines(c, "method_missing");
 }
 int exc_user_method_name(Compiler *c, int id, const char *name, int argc) {
   if (!name) return 0;

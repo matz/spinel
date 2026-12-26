@@ -1,0 +1,183 @@
+:zork
+"undefined method 'zork' for an instance of SystemExit"
+[]
+SystemExit
+:zork
+"undefined method 'zork' for an instance of SystemExit"
+[1, 2]
+SystemExit
+:zork
+"undefined method 'zork' for an instance of SystemExit"
+[{k: 1}]
+SystemExit
+:zork
+"undefined method 'zork' for an instance of SystemExit"
+[1]
+SystemExit
+:name
+"undefined method 'name' for an instance of SystemExit"
+[]
+SystemExit
+:key
+"undefined method 'key' for an instance of SystemExit"
+[]
+SystemExit
+:args
+"undefined method 'args' for an instance of SystemExit"
+[]
+SystemExit
+:path
+"undefined method 'path' for an instance of SystemExit"
+[]
+SystemExit
+:value
+"undefined method 'value' for an instance of SystemExit"
+[]
+SystemExit
+:zork
+"undefined method 'zork' for an instance of KeyError"
+[]
+KeyError
+:zork
+"undefined method 'zork' for an instance of KeyError"
+[1, 2]
+KeyError
+:zork
+"undefined method 'zork' for an instance of KeyError"
+[{k: 1}]
+KeyError
+:zork
+"undefined method 'zork' for an instance of KeyError"
+[1]
+KeyError
+:name
+"undefined method 'name' for an instance of KeyError"
+[]
+KeyError
+"no key is available"
+:args
+"undefined method 'args' for an instance of KeyError"
+[]
+KeyError
+:path
+"undefined method 'path' for an instance of KeyError"
+[]
+KeyError
+:value
+"undefined method 'value' for an instance of KeyError"
+[]
+KeyError
+:zork
+"undefined method 'zork' for an instance of RuntimeError"
+[]
+RuntimeError
+:zork
+"undefined method 'zork' for an instance of RuntimeError"
+[1, 2]
+RuntimeError
+:zork
+"undefined method 'zork' for an instance of RuntimeError"
+[{k: 1}]
+RuntimeError
+:zork
+"undefined method 'zork' for an instance of RuntimeError"
+[1]
+RuntimeError
+:name
+"undefined method 'name' for an instance of RuntimeError"
+[]
+RuntimeError
+:key
+"undefined method 'key' for an instance of RuntimeError"
+[]
+RuntimeError
+:args
+"undefined method 'args' for an instance of RuntimeError"
+[]
+RuntimeError
+:path
+"undefined method 'path' for an instance of RuntimeError"
+[]
+RuntimeError
+:value
+"undefined method 'value' for an instance of RuntimeError"
+[]
+RuntimeError
+:zork
+"undefined method 'zork' for an instance of FrozenError"
+[]
+FrozenError
+:zork
+"undefined method 'zork' for an instance of FrozenError"
+[1, 2]
+FrozenError
+:zork
+"undefined method 'zork' for an instance of FrozenError"
+[{k: 1}]
+FrozenError
+:zork
+"undefined method 'zork' for an instance of FrozenError"
+[1]
+FrozenError
+:name
+"undefined method 'name' for an instance of FrozenError"
+[]
+FrozenError
+:key
+"undefined method 'key' for an instance of FrozenError"
+[]
+FrozenError
+:args
+"undefined method 'args' for an instance of FrozenError"
+[]
+FrozenError
+:path
+"undefined method 'path' for an instance of FrozenError"
+[]
+FrozenError
+:value
+"undefined method 'value' for an instance of FrozenError"
+[]
+FrozenError
+[:e, :zork, []]
+[:e, :zork, [1, 2]]
+[:e, :zork, [{k: 1}]]
+[:e, :zork, [1]]
+[:e, :name, []]
+[:e, :key, []]
+[:e, :args, []]
+[:e, :path, []]
+[:e, :value, []]
+:zork
+[{a: 1}]
+:zork
+[1, {a: 1, b: 2}]
+:zork
+[]
+:zork
+[1]
+:zork
+[]
+:zork
+[{"s" => 1}]
+:zork
+[1, 2]
+:zork
+[0, 1, 2, {k: 3, a: 1}]
+:zork
+[]
+:zork
+[1]
+:zork
+[{k: 1}]
+:zork
+[{k: 1}]
+:name
+[{k: 1}]
+:zork
+[{k: 4}]
+:zork
+[5, {k: 6}]
+42
+42
+42

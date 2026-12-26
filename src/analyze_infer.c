@@ -11165,19 +11165,19 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
   }
   /* remove_instance_variable on a POLY receiver: the value the class that
      holds the ivar removed, boxed (emit_poly_ivar_remove) */
-  if (recv >= 0 && (rt == TY_POLY || (rt == TY_EXCEPTION && !exc_class_defines(c, id, name))) &&
-      is_ivar_remove_name(name) && argc == 1 && nt_ref(nt, id, "block") < 0 && nt_kind(nt, argv[0]) != NK_SplatNode)
+  if (recv >= 0 && is_ivar_remove_name(name) && argc == 1 &&
+      (rt == TY_POLY || (rt == TY_EXCEPTION && !exc_class_defines(c, id, name))) && nt_ref(nt, id, "block") < 0 && nt_kind(nt, argv[0]) != NK_SplatNode)
     { *out = TY_POLY; return 1; }
   /* instance_variable_defined? and instance_variables on a POLY receiver:
      answered per class, a bare Object from its own table */
-  if (recv >= 0 && (rt == TY_POLY || (rt == TY_EXCEPTION && !exc_class_defines(c, id, name))) &&
-      sp_streq(name, "instance_variable_defined?") && argc == 1) {
+  if (recv >= 0 && sp_streq(name, "instance_variable_defined?") && argc == 1 &&
+      (rt == TY_POLY || (rt == TY_EXCEPTION && !exc_class_defines(c, id, name)))) {
     /* a literal name, or a computed one (#8219); a class's own method of the
        name answers what it likes */
     { *out = poly_recv_defines(c, id, name) ? TY_POLY : TY_BOOL; return 1; }
   }
-  if (recv >= 0 && (rt == TY_POLY || (rt == TY_EXCEPTION && !exc_class_defines(c, id, name))) &&
-      sp_streq(name, "instance_variables") && argc == 0 &&
+  if (recv >= 0 && sp_streq(name, "instance_variables") && argc == 0 &&
+      (rt == TY_POLY || (rt == TY_EXCEPTION && !exc_class_defines(c, id, name))) &&
       nt_ref(nt, id, "block") < 0)
     { *out = poly_recv_defines(c, id, name) ? TY_POLY : TY_POLY_ARRAY; return 1; }
 
@@ -11210,8 +11210,8 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
   }
   /* instance_variable_set(:@x, v) on a POLY receiver answers v, boxed (the
      codegen twin stores it per class) */
-  if (recv >= 0 && (rt == TY_POLY || (rt == TY_EXCEPTION && !exc_class_defines(c, id, name))) &&
-      sp_streq(name, "instance_variable_set") && argc == 2) {
+  if (recv >= 0 && sp_streq(name, "instance_variable_set") && argc == 2 &&
+      (rt == TY_POLY || (rt == TY_EXCEPTION && !exc_class_defines(c, id, name)))) {
     *out = TY_POLY; return 1;   /* a literal name, or a computed one (#8219) */
   }
 
@@ -11875,7 +11875,7 @@ static int infer_enum_chain_call(Compiler *c, int id, const NodeTable *nt, const
    (exc_user_method_name), -1 outside it */
 static int g_exc_um_infer = -1;
 int an_exc_um_reentry(int id) { return id >= 0 && id == g_exc_um_infer; }
-static int infer_exception_call(Compiler *c, int id, const NodeTable *nt, const char *name, int recv, int argc, TyKind rt, TyKind *out) {
+static int infer_exception_call_as(Compiler *c, int id, const NodeTable *nt, const char *name, int recv, int argc, TyKind rt, TyKind *out) {
   /* Exception.to_tty? answers whether stderr is a terminal (#2757). */
   if (recv >= 0 && (nt_kind(nt, recv) == NK_ConstantReadNode ||
                      (nt_kind(nt, recv) == NK_ConstantPathNode &&
@@ -11885,6 +11885,7 @@ static int infer_exception_call(Compiler *c, int id, const NodeTable *nt, const 
     if (ecn && is_builtin_exception_name(ecn) && sp_streq(name, "to_tty?")) { *out = TY_BOOL; return 1; }
   }
 
+  if (recv >= 0 && sp_streq(name, EXC_HOOKED_CALL)) { *out = TY_BOOL; return 1; }
   /* exception receiver methods */
   /* A specialized rescue var is typed as the exception subclass object, but
      its exception-shaped queries still answer as on a base exception, unless
@@ -11999,6 +12000,12 @@ static int infer_exception_call(Compiler *c, int id, const NodeTable *nt, const 
       { *out = TY_BOOL; return 1; }
   }
   return 0;
+}
+/* The answer of a missing name's hook (desugar_exc_missing_calls) is boxed where it is a number: it may be nil. */
+static int infer_exception_call(Compiler *c, int id, const NodeTable *nt, const char *name, int recv, int argc, TyKind rt, TyKind *out) {
+  if (!infer_exception_call_as(c, id, nt, name, recv, argc, rt, out)) return 0;
+  if (ty_is_int_or_float(*out) && nt_int(nt, id, "exc_missed", 0)) *out = TY_POLY;
+  return 1;
 }
 
 /* A runtime value receiver, typed or boxed: Fiber, Thread, Queue, Mutex, a native object's protocol, Process::Tms and Status, OpenStruct, Enumerator (infer_call_inner's rules, in their order) */

@@ -1,0 +1,7 @@
+[:class_hook, :zork]
+[:class_hook, :zork, 1]
+[:below, :zork]
+1 2 3 [:class_hook, :zork, 1, 2, {k: 3}]
+4 33
+[:class_hook, :zork, "y"]
+[:below, :zork]

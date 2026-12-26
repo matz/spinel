@@ -23684,6 +23684,21 @@ static void walk_row_kept_add(int s, const char *nm, TyKind row, int local) {
   }
   walk_row_kept.v[walk_row_kept.n++] = (struct WalkRowKept){ s, local, row, nm };
 }
+/* May the value of n be the value of its parent p: the last of a statement list, a conditional's arm and not its test,
+   either side of a `||`, the right one of a `&&` (the left is its value only where it is nil or false)? */
+static int walk_row_value_of(const NodeTable *nt, int n, int p) {
+  switch (nt_kind(nt, p)) {
+  case NK_StatementsNode: {
+    int bn = 0;
+    const int *b = nt_arr(nt, p, "body", &bn);
+    return bn > 0 && b[bn - 1] == n;
+  }
+  case NK_IfNode: case NK_UnlessNode: return nt_ref(nt, p, "predicate") != n;
+  case NK_AndNode: return nt_ref(nt, p, "left") != n;
+  case NK_OrNode: case NK_ElseNode: case NK_ParenthesesNode: return 1;
+  default: return 0;
+  }
+}
 /* Do the locals the value of node n is written to keep it a typed row: written as it is (`x = row`), or as what a `||`,
    a conditional or parentheses may answer (`x = row || []`)? nm is the local n reads, if any; `local` as
    walk_row_param_kept takes it for a plain write, 1 for the others, whose slot is no typed row's. */
@@ -23698,10 +23713,8 @@ static int walk_row_written_kept(Compiler *c, int n, const char *nm, TyKind row,
       if (depth >= 4 || !walk_row_param_kept(c, c->nscope[w], wn, row, depth + 1, local)) return 0;
       walk_row_kept_add(c->nscope[w], wn, row, local);
     }
-    n = par && n < nt->count ? par[n] : -1;
-    NodeKind k = n >= 0 ? nt_kind(nt, n) : NK_NONE;
-    if (k != NK_OrNode && k != NK_AndNode && k != NK_IfNode && k != NK_UnlessNode && k != NK_ElseNode &&
-        k != NK_ParenthesesNode && k != NK_StatementsNode) break;
+    int p = par && n < nt->count ? par[n] : -1;
+    n = p >= 0 && walk_row_value_of(nt, n, p) ? p : -1;
   }
   return 1;
 }

@@ -227,3 +227,12 @@ four.length
 four.length
 p four.length
 p many
+# a row only looked at, or thrown away, on the way to a name's value
+seen = [[1, 2], [3]]
+gone = if on then seen[0]; [] else [] end
+gone << "gone"
+asked = if seen[0] then [] else [1.5] end
+asked << "asked"
+both = seen[1] && []
+both << "both"
+p seen, gone, asked, both

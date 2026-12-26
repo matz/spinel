@@ -3815,7 +3815,7 @@ static void ct_macro_drop(NodeTable *nt, CtBind *b, CtEnv *e, int **tid, int *tn
    that may run code of the program's on self (a call the walk did not
    run as a macro) leaves the state open: nothing not listed is known. */
 static CtIv *ct_ivs_at(CtIvs *s, const char *nm) {
-  for (int i = 0; i < s->n; i++) if (strcmp(s->iv[i].name, nm) == 0) return &s->iv[i];
+  for (int i = 0; i < s->n; i++) if (sp_streq(s->iv[i].name, nm)) return &s->iv[i];
   return NULL;
 }
 /* may v, or an object it holds, change in place? */
@@ -3851,9 +3851,10 @@ static void ct_ivs_open(CtIvs *s, int kept) {
 }
 static void ct_ivs_copy(CtIvs *to, const CtIvs *from) {
   memset(to, 0, sizeof *to);
-  for (int i = 0; i < from->n; i++) {
-    CtIv *x = ct_ivs_put(to, from->iv[i].name, from->iv[i].v, from->iv[i].known);
-    x->held = from->iv[i].held; x->shared = from->iv[i].shared;
+  SP_VEC_ENSURE(to->iv, to->cap, from->n, 8);
+  for (to->n = 0; to->n < from->n; to->n++) {
+    to->iv[to->n] = from->iv[to->n];
+    to->iv[to->n].name = sp_xstrdup(from->iv[to->n].name);
   }
   to->open = from->open; to->held = from->held; to->lent = from->lent;
 }
@@ -4932,7 +4933,7 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
     CtVal v; memset(&v, 0, sizeof v);
     if (st.iv[i].known) v.mv = st.iv[i].v;
     else v.mv.k = MV_UNDEF;
-    ct_env_ivar_set(&e, st.iv[i].name, v);
+    ct_env_ivar_seed(&e, st.iv[i].name, v);
   }
   e.ivar_open = st.open;
   int seeded = e.nivar;

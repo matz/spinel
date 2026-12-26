@@ -8306,6 +8306,7 @@ typedef struct {
   unsigned char recv_is_lv;
   unsigned char lv_flags;
   int lv_sc, lv_idx;
+  const char *sym;   /* a Method's call (`t.method(:push).call(x)`): the name the capture binds; NULL a written call */
 } IwcuEntry;
 
 static struct {
@@ -8522,6 +8523,75 @@ static int iwcu_fetch_recv_possible(NodeKind rk) {
          rk == NK_CallNode || rk == NK_ParenthesesNode || rk == NK_BeginNode || rk == NK_StatementsNode;
 }
 
+/* The store a call named nm makes with these arguments and block: one rule
+   for a written call and for a Method's call of a capture of nm
+   (`t.method(:push).call(x)` stores as `t.push(x)` does) */
+static unsigned char iwcu_call_kind(const NodeTable *nt, int id, const char *nm, int an, const int *argv, int blk) {
+  if ((sp_streq(nm, "push") || sp_streq(nm, "append")) && an >= 1) return IWCU_PUSH_ARGS;
+  else if (sp_streq(nm, "<<") && an == 1) return IWCU_PUSH_SHL;
+  else if (is_prepend_alias(nm) && an >= 1) return IWCU_PREPEND;
+  else if (sp_streq(nm, "insert") && an >= 2) return IWCU_INSERT;
+  else if (sp_streq(nm, "insert") && an == 1 && nt_kind(nt, argv[0]) == NK_SplatNode) return IWCU_INSERT_SPLAT;
+  else if (sp_streq(nm, "concat") && an >= 1) return IWCU_CONCAT;
+  else if (sp_streq(nm, "replace") && an == 1) return IWCU_REPLACE;
+  else if (sp_streq(nm, "default_proc=") && an == 1) return IWCU_DEFAULT_PROC;
+  else if (sp_streq(nm, "[]=") && an == 2) return IWCU_ASET2;
+  else if (sp_streq(nm, "store") && an == 2) return IWCU_STORE;
+  else if (is_hash_default_setter(nm) && an == 1 && nt_kind(nt, argv[0]) != NK_NilNode) return IWCU_DEFAULT_SET;
+  else if (is_hash_transform_bang(nm) && an == 0 && blk < 0) return IWCU_TRANSFORM_BANG;
+  else if (is_hash_merge_bang(nm) && an >= 1) return IWCU_MERGE_BANG;
+  else if (sp_streq(nm, "[]=") && an == 3) return IWCU_ASET3;
+  else if (sp_streq(nm, "fill") && an == 1 && nt_kind(nt, argv[0]) == NK_SplatNode && blk < 0) return IWCU_FILL_SPLAT;
+  else if (sp_streq(nm, "fill") && an >= 1 && an <= 3 && blk < 0) return IWCU_FILL_ARGS;
+  else if (((sp_streq(nm, "fill") && an <= 2) || (is_map_bang_alias(nm) && an == 0) ||
+           map_bang_with_index_array(nt, id) >= 0) &&
+          blk >= 0 && nt_kind(nt, blk) == NK_BlockNode)
+    return IWCU_FILL_MAP_BLOCK;
+  return IWCU_NONE;
+}
+
+/* Is nm a name a call stores into its receiver by (iwcu_call_kind, for some arguments)? */
+int an_store_call_name(const char *nm) {
+  return nm && (sp_streq(nm, "push") || sp_streq(nm, "append") || sp_streq(nm, "<<") || is_prepend_alias(nm) ||
+                sp_streq(nm, "insert") || sp_streq(nm, "concat") || sp_streq(nm, "replace") ||
+                sp_streq(nm, "default_proc=") || sp_streq(nm, "[]=") || sp_streq(nm, "store") ||
+                is_hash_default_setter(nm) || is_hash_transform_bang(nm) || is_hash_merge_bang(nm) ||
+                sp_streq(nm, "fill") || is_map_bang_alias(nm));
+}
+/* The names a Method is called by */
+static int iwcu_method_call_name(const char *nm) {
+  return sp_streq(nm, "call") || sp_streq(nm, "[]") || sp_streq(nm, "===") || sp_streq(nm, "yield");
+}
+/* The name capture mn binds as the program wrote it: a capture retargeted at its wrapper (`:__bam_N`) keeps
+   it as its symbol's bam_sym */
+static const char *iwcu_capture_name(Compiler *c, int mn) {
+  int an = 0;
+  const int *av = nt_call_args(c->nt, mn, &an);
+  const char *own = an == 1 ? nt_str(c->nt, av[0], "bam_sym") : NULL;
+  return own ? own : method_sym_arg(c, mn);
+}
+/* The `R.method(:sym)` captures (with a receiver R) the receiver of Method call id may be, where the call stores
+   into R as `R.sym(...)` with id's arguments and block does: their count, the nodes in a malloc'd *out */
+static int iwcu_method_sites(Compiler *c, int id, int an, const int *argv, int blk, int **out) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  *out = NULL;
+  if (method_expr_kind(c, recv) != MK_BOUND) return 0;
+  /* (a splatted argument reaches the capture's rest whole: its elements are no evidence of their own here) */
+  for (int i = 0; i < an; i++)
+    if (nt_kind(nt, argv[i]) == NK_SplatNode) return 0;
+  int *ms, n = method_recv_nodes(c, recv, &ms), kept = 0;
+  for (int i = 0; i < n; i++) {
+    int mn = ms[i];
+    const char *mk = nt_kind(nt, mn) == NK_CallNode ? nt_str(nt, mn, "name") : NULL;
+    const char *sym = mk && (sp_streq(mk, "method") || sp_streq(mk, "public_method")) ? iwcu_capture_name(c, mn) : NULL;
+    if (sym && nt_ref(nt, mn, "receiver") >= 0 && iwcu_call_kind(nt, id, sym, an, argv, blk) != IWCU_NONE) ms[kept++] = mn;
+  }
+  if (kept) *out = ms;
+  else free(ms);
+  return kept;
+}
+
 static void iwcu_cache_ensure(Compiler *c) {
   const NodeTable *nt = c->nt;
   unsigned long edits = an_nt_net_edits(nt);
@@ -8541,10 +8611,12 @@ static void iwcu_cache_ensure(Compiler *c) {
   unsigned char *lv_done = sp_xcalloc((size_t)(tot_lv > 0 ? tot_lv : 1), 1);
   unsigned char *lv_base = sp_xcalloc((size_t)(tot_lv > 0 ? tot_lv : 1), 1);
   g_iwcu_cache.n = 0;
+  int has_capture = an_calls_named_first(c, "method") >= 0 || an_calls_named_first(c, "public_method") >= 0;
   for (int id = 0; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
     if (k == NK_NONE) continue;
     unsigned char kind = IWCU_NONE, arysub_copy = 0;
+    int *caps = NULL, ncap = 0;
     if (k == NK_CallNode) {
       const char *nm = nt_str(nt, id, "name");
       int args = nt_ref(nt, id, "arguments"), an = 0;
@@ -8552,40 +8624,32 @@ static void iwcu_cache_ensure(Compiler *c) {
       int blk = nt_ref(nt, id, "block");
       if (c->has_arysub && (comp_arysub_answer(c, id, 1) & BOPF_COPY_CLASS)) arysub_copy = 1;
       if (nm) {
-        if ((sp_streq(nm, "push") || sp_streq(nm, "append")) && an >= 1) kind = IWCU_PUSH_ARGS;
-        else if (sp_streq(nm, "<<") && an == 1) kind = IWCU_PUSH_SHL;
-        else if (is_prepend_alias(nm) && an >= 1) kind = IWCU_PREPEND;
-        else if (sp_streq(nm, "insert") && an >= 2) kind = IWCU_INSERT;
-        else if (sp_streq(nm, "insert") && an == 1 && nt_kind(nt, argv[0]) == NK_SplatNode) kind = IWCU_INSERT_SPLAT;
-        else if (sp_streq(nm, "concat") && an >= 1) kind = IWCU_CONCAT;
-        else if (sp_streq(nm, "replace") && an == 1) kind = IWCU_REPLACE;
-        else if (sp_streq(nm, "default_proc=") && an == 1) kind = IWCU_DEFAULT_PROC;
-        else if (sp_streq(nm, "[]=") && an == 2) kind = IWCU_ASET2;
-        else if (sp_streq(nm, "store") && an == 2) kind = IWCU_STORE;
-        else if (is_hash_default_setter(nm) && an == 1 && nt_kind(nt, argv[0]) != NK_NilNode) kind = IWCU_DEFAULT_SET;
-        else if (is_hash_transform_bang(nm) && args < 0 && blk < 0) kind = IWCU_TRANSFORM_BANG;
-        else if (is_hash_merge_bang(nm) && an >= 1) kind = IWCU_MERGE_BANG;
-        else if (sp_streq(nm, "[]=") && an == 3) kind = IWCU_ASET3;
-        else if (sp_streq(nm, "fill") && an == 1 && nt_kind(nt, argv[0]) == NK_SplatNode && blk < 0) kind = IWCU_FILL_SPLAT;
-        else if (sp_streq(nm, "fill") && an >= 1 && an <= 3 && blk < 0) kind = IWCU_FILL_ARGS;
-        else if (((sp_streq(nm, "fill") && an <= 2) || (is_map_bang_alias(nm) && an == 0) ||
-                  map_bang_with_index_array(nt, id) >= 0) &&
-                 blk >= 0 && nt_kind(nt, blk) == NK_BlockNode)
-          kind = IWCU_FILL_MAP_BLOCK;
-        else if ((sp_streq(nm, "fetch") || (sp_streq(nm, "[]") && an == 1)) && an >= 1) {
+        kind = iwcu_call_kind(nt, id, nm, an, argv, blk);
+        if (kind == IWCU_NONE && (sp_streq(nm, "fetch") || (sp_streq(nm, "[]") && an == 1)) && an >= 1) {
           int rr = nt_ref(nt, id, "receiver");
           if (rr >= 0 && iwcu_fetch_recv_possible(nt_kind(nt, rr))) kind = IWCU_FETCH_AREF;
         }
       }
       if (kind == IWCU_NONE && arysub_copy) kind = IWCU_ARYSUB_ONLY;
+      /* a Method's call stores as its capture's call would, into the capture's receiver: one site per
+         `R.method(:sym)` the Method may be */
+      if (kind == IWCU_NONE && has_capture && nm && iwcu_method_call_name(nm) && nt_ref(nt, id, "receiver") >= 0)
+        ncap = iwcu_method_sites(c, id, an, argv, blk, &caps);
     }
     else if (k == NK_IndexOperatorWriteNode || k == NK_IndexOrWriteNode || k == NK_IndexAndWriteNode) {
       int an = 0;
       nt_call_args(nt, id, &an);
       if (an == 1) kind = IWCU_INDEX_OP;
     }
-    if (kind == IWCU_NONE) continue;
-    int raw_recv = nt_ref(nt, id, "receiver");
+    if (kind == IWCU_NONE && ncap == 0) continue;
+    for (int ci = kind == IWCU_NONE ? 0 : -1; ci < ncap; ci++) {
+    const char *sym = ci < 0 ? NULL : iwcu_capture_name(c, caps[ci]);
+    int raw_recv = ci < 0 ? nt_ref(nt, id, "receiver") : nt_ref(nt, caps[ci], "receiver");
+    if (ci >= 0) {
+      int an = 0, blk = nt_ref(nt, id, "block");
+      const int *argv = nt_call_args(nt, id, &an);
+      kind = iwcu_call_kind(nt, id, sym, an, argv, blk);
+    }
     unsigned char recv_is_lv = 0, lv_flags = 0;
     int lv_sc = -1, lv_idx = -1;
     if (kind != IWCU_ARYSUB_ONLY && raw_recv >= 0 && nt_kind(nt, raw_recv) == NK_LocalVariableReadNode) {
@@ -8611,8 +8675,10 @@ static void iwcu_cache_ensure(Compiler *c) {
     SP_VEC_ENSURE(g_iwcu_cache.entries, g_iwcu_cache.cap, g_iwcu_cache.n + 1, 256);
     g_iwcu_cache.entries[g_iwcu_cache.n++] = (IwcuEntry){
       .id = id, .raw_recv = raw_recv, .kind = kind, .arysub_copy = arysub_copy,
-      .recv_is_lv = recv_is_lv, .lv_flags = lv_flags, .lv_sc = lv_sc, .lv_idx = lv_idx
+      .recv_is_lv = recv_is_lv, .lv_flags = lv_flags, .lv_sc = lv_sc, .lv_idx = lv_idx, .sym = sym
     };
+    }
+    free(caps);
   }
   free(sc_off); free(lv_done); free(lv_base);
   g_iwcu_cache.nt = nt;
@@ -8942,7 +9008,7 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
       if (recv < 0) return 0;
       TyKind rt = infer_type(c, recv);
       if (ty_is_hash(rt) || (rt == TY_POLY && an_boxed_bang_enum(c, id))) {
-        const char *name = nt_str(nt, id, "name");
+        const char *name = ent->sym ? ent->sym : nt_str(nt, id, "name");
         int keys = name && sp_streq(name, "transform_keys!");
         *changed |= widen_hash_arg_for_store(c, recv, keys ? TY_POLY : TY_UNKNOWN, keys ? TY_UNKNOWN : TY_POLY);
       }
@@ -9011,7 +9077,7 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
       }
     }
     else if (ek == IWCU_FILL_MAP_BLOCK) {
-      const char *name = nt_str(nt, id, "name");
+      const char *name = ent->sym ? ent->sym : nt_str(nt, id, "name");
       int mwil = map_bang_with_index_local(c, id);
       if (!((sp_streq(name, "fill") && an <= 2) || (is_map_bang_alias(name) && an == 0) || mwil >= 0))
         return 0;
@@ -9104,7 +9170,7 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
             unsettled = 1;
         }
         if (!has_write) return 0;
-        if (g_infer_optimistic && unsettled && an_user_defines_method(c, nt_str(nt, id, "name"))) return 0;
+        if (g_infer_optimistic && unsettled && an_user_defines_method(c, ent->sym ? ent->sym : nt_str(nt, id, "name"))) return 0;
       }
       kt = infer_type(c, argv[0]);
       if (kt == TY_SYMBOL) { vt = TY_INT; /* dummy: sym hash val is always poly */ }
@@ -9164,6 +9230,34 @@ static int boxed_call_idx_widen(Compiler *c, int id, int recv, int is_push, int 
     return 0;
   TyKind el = splice_store_elem(is_splice, vt);
   return push_widens_arrays(c->nt, id, el) ? widen_boxed_array_sources(c, recv, el, 0) : 0;
+}
+
+/* The receiver parameter of the wrapper a Method capture binds is pinned to the type its receiver had when
+   the wrapper was made (desugar_builtin_method_obj). A store through the Method can widen that receiver
+   after: the pin follows it, an Array to the Array it widened to, a Hash to the Hash, or the wrapper took the
+   receiver as the container it no longer is. 1 when it moved. (desugar_builtin_method_obj asks it of each
+   wrapper every round.) */
+int an_bam_repin_capture(Compiler *c, int cap) {
+  const NodeTable *nt = c->nt;
+  int recv = cap >= 0 ? nt_ref(nt, cap, "receiver") : -1;
+  int mi = recv >= 0 ? method_obj_target_mi(c, cap) : -1;
+  if (mi < 0 || !bam_recv_wrapper(c, mi)) return 0;
+  TyKind rt = infer_type(c, recv);
+  int moved = 0;
+  /* (and the wrapper's proc-form clone, which the dispatch arms call with the same receiver) */
+  int pf = scope_proc_form_of(c, mi);
+  for (int k = 0; k < 2; k++) {
+    int si = k ? pf : mi;
+    LocalVar *plv = si >= 0 ? scope_local(&c->scopes[si], "__bam_r") : NULL;
+    if (!plv || !plv->rbs_seeded) continue;
+    TyKind pt = plv->type;
+    if (rt == pt || !((ty_is_array(rt) && ty_is_array(pt)) || (ty_is_hash(rt) && ty_is_hash(pt)))) continue;
+    /* (only to a wider one, the general one included: a narrower read of the receiver is a round's) */
+    if (ty_unify(pt, rt) != rt && rt != TY_POLY_POLY_HASH && rt != TY_POLY_ARRAY) continue;
+    lv_set_type(plv, rt);
+    moved = 1;
+  }
+  return moved;
 }
 
 static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb, int *fb, IvarWriteIndex ivw_ix) {
@@ -12730,6 +12824,8 @@ int *method_caps_boxed(Compiler *c, int *out_n) {
   return out;
 }
 
+static int kwh_brings_other_key(Compiler *c, int kwh);
+static int widen_kwrest_any_key(Compiler *c, Scope *m, int node);
 static int bind_call_args_shifted(Compiler *c, int call_id, int mi, int shift) {
   const NodeTable *nt = c->nt;
   Scope *m = &c->scopes[mi];
@@ -12743,6 +12839,10 @@ static int bind_call_args_shifted(Compiler *c, int call_id, int mi, int shift) {
     if (ty_is_nil_or_void(at)) at = TY_POLY;
     if (lv_widen(p, at)) changed = 1;
   }
+  /* (a keyword hash of a key that is no Symbol, `m.call("k" => 7)`, reaches the wrapper's `**` as a call's does) */
+  int kwh = argc > 0 ? nt_argv_kwh(nt, argv, argc) : -1;
+  if (kwh >= 0 && m->kwrest_idx >= 0 && kwh_brings_other_key(c, argv[argc - 1]))
+    changed |= widen_kwrest_any_key(c, m, argv[argc - 1]);
   return changed;
 }
 
@@ -26251,7 +26351,7 @@ static int bind_case_eqq_subjects(Compiler *c, int *changed, int *any) {
         if (!p && nt_is_const_ref_kind(ck)) {
           int ci = const_node_class_index(c, conds[j]);
           int mi = ci >= 0 ? class_own_cmethod_eqq(c, arms[w], conds[j], ci) : -1;
-          if (mi >= 0) p = scope_local(&c->scopes[mi], c->scopes[mi].pnames[0]);
+          if (mi >= 0) p = cmethod_eqq_value_local(c, mi);
         }
         if (!p) continue;
         ch |= widen_seeded_array_arg(c, p, pred);
@@ -27777,7 +27877,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
   for (int k = 0; k < c->nclasses; k++) {
     int emi = class_own_cmethod_eqq(c, -1, -1, k);
     if (emi < 0 || c->scopes[emi].nparams < 1) continue;
-    LocalVar *ep = scope_local(&c->scopes[emi], c->scopes[emi].pnames[0]);
+    LocalVar *ep = cmethod_eqq_value_local(c, emi);
     if (ep && !ep->rbs_seeded && lv_widen(ep, TY_POLY)) changed = 1;
   }
   /* So is the eql? of a class with a #hash of its own, the Hash key idiom: a
@@ -35935,6 +36035,16 @@ static int seed_proc_params(Compiler *c, int create, int check_forwarded) {
   return changed;
 }
 
+/* The parameter of an object's === (or ==) mi outside the shape a direct call passes (eqq_takes_one) that the
+   boxed call binds the one value to (arm_arg_param, the operator table's arm, emit_when_eqq_boxed), or NULL where
+   a rest takes it or no parameter does; a yielding one's proc-form clone's, which the table calls */
+static LocalVar *eqq_boxed_value_local(Compiler *c, int mi) {
+  if (c->scopes[mi].yields) mi = scope_proc_form_of(c, mi);
+  if (mi < 0) return NULL;
+  Scope *m = &c->scopes[mi];
+  int api = arm_arg_param(c, m);
+  return api >= 0 && api < m->nparams ? scope_local(m, m->pnames[api]) : NULL;
+}
 /* The parameter of the === an object `when` condition cond (of the when node wn) calls with the one value, in the
    shape the case emitter calls (eqq_takes_one, emit_when_user_eq), or NULL: the planned version's, or for a
    yielding one its proc-form clone's, which the emitter calls with no block (none made yet: NULL) */
@@ -35944,7 +36054,8 @@ LocalVar *when_eqq_param(Compiler *c, int wn, int cond) {
   /* (=== only: the #== Kernel#=== reaches keeps the type its operator calls give it, and the arm passes the
      subject in that form or steps aside) */
   int mi = cplan_eqq_method(c, wn, cond, ty_object_class(wt), NULL);
-  if (mi < 0 || !eqq_takes_one(c, mi)) return NULL;
+  if (mi < 0) return NULL;
+  if (!eqq_takes_one(c, mi)) return eqq_boxed_value_local(c, mi);
   if (c->scopes[mi].yields) mi = scope_proc_form_of(c, mi);
   return mi >= 0 ? scope_local(&c->scopes[mi], c->scopes[mi].pnames[0]) : NULL;
 }
@@ -35959,9 +36070,13 @@ static int when_eqq_params_widen(Compiler *c, int wn, int cond, int pred) {
   for (int k = cls_set_next(cs, -1); k >= 0 && k < c->nclasses; k = cls_set_next(cs, k)) {
     int mi = cplan_eqq_method(c, wn, cond, k, NULL);
     /* (a version entry's arms are bound where the entry is) */
-    if (mi < 0 || c->scopes[mi].entry || !eqq_takes_one(c, mi)) continue;
-    if (c->scopes[mi].yields) mi = scope_proc_form_of(c, mi);
-    LocalVar *plv = mi >= 0 ? scope_local(&c->scopes[mi], c->scopes[mi].pnames[0]) : NULL;
+    if (mi < 0 || c->scopes[mi].entry) continue;
+    LocalVar *plv;
+    if (!eqq_takes_one(c, mi)) plv = eqq_boxed_value_local(c, mi);
+    else {
+      if (c->scopes[mi].yields) mi = scope_proc_form_of(c, mi);
+      plv = mi >= 0 ? scope_local(&c->scopes[mi], c->scopes[mi].pnames[0]) : NULL;
+    }
     if (plv && !plv->rbs_seeded && lv_widen(plv, st)) changed = 1;
   }
   return changed;

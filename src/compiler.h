@@ -2046,6 +2046,7 @@ typedef struct {
   int uses_blk_conv;
   int chain_own_size;   /* a chain(*ops) in a program with a #size of its own */
   int md_array_own;
+  int io_array_own;      /* sp_io_array_own */
   /* the program calls try_convert and defines #to_regexp: the bridge carries the #to_regexp row (Regexp.try_convert). */
   int uses_re_conv;
   /* cplan_capture_never_made: the names the program gives, sorted; capt_state 0 unread, 1 closed, 2 open */
@@ -3360,6 +3361,8 @@ int        comp_cmethod_in_chain(Compiler *c, int class_id, const char *name, in
 int        allocate_super_reaches_class(Compiler *c, int id);   /* a super in an own allocate that reaches Class#allocate */
 int        class_any_cmethod_eqq(Compiler *c, int host, int op, int ci);
 int        eqq_takes_one(Compiler *c, int mi);
+int        eqq_takes_one_packed(Compiler *c, int mi);
+LocalVar  *cmethod_eqq_value_local(Compiler *c, int mi);
 int        class_own_cmethod_eqq(Compiler *c, int host, int op, int ci);
 int        class_eqq_answers_value(Compiler *c);
 /* The IO family: File, IO and the socket classes share the IO handle type.

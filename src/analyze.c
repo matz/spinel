@@ -4622,6 +4622,7 @@ static struct {
   ANameHash wnames;  int *wnode, *wown, nw;    /* the constant writes by name, each write's owner */
   ANameHash wkeys;                             /* the writes' keys (the name where none) */
   ANameHash natives;                           /* native_struct's "A::B::C" names */
+  ANameHash ntops;                             /* native_struct's top-level names ("StringScanner") */
   ANameHash opened;                            /* the builtins a body or library reopens (is_builtin_const) */
   char **keys;
 } qcr;
@@ -4666,10 +4667,11 @@ void qc_rule_prepare(Compiler *c, char **keys) {
     int an; const int *av = nt_call_args(nt, ns, &an);
     const char *cn = an > 0 && nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
     if (cn && strstr(cn, "::")) anh_add(&qcr.natives, cn);
+    else if (cn) anh_add(&qcr.ntops, cn);
   }
 }
 void qc_rule_release(void) {
-  anh_free(&qcr.leaves); anh_free(&qcr.wnames); anh_free(&qcr.wkeys); anh_free(&qcr.natives); anh_free(&qcr.opened);
+  anh_free(&qcr.leaves); anh_free(&qcr.wnames); anh_free(&qcr.wkeys); anh_free(&qcr.natives); anh_free(&qcr.ntops); anh_free(&qcr.opened);
   free(qcr.lcls); free(qcr.wnode); free(qcr.wown);
   memset(&qcr, 0, sizeof qcr);
 }
@@ -4726,7 +4728,10 @@ int qc_rule_qualifies(Compiler *c, int id, int k) {
                 /* a module of a builtin module's name (`M::Process`) beside a
                    top-level reopen of the builtin (the program's `module
                    Process`, or a library's): each is a class of its own */
-                (is_builtin_module_name(leaf) && anh_has(&qcr.opened, leaf));
+                (is_builtin_module_name(leaf) && anh_has(&qcr.opened, leaf)) ||
+                /* a top-level class a package declares native (strscan's StringScanner), whose class is made after
+                   the walk (register_ffi_decls): a nested class of its leaf is another */
+                anh_has(&qcr.ntops, leaf);
   /* the header's own path as the record keys a value constant of it */
   SP_NAME(qnn);
   { const char *rn = class_ruby_name(c, k); int head = 1;
@@ -11872,6 +11877,15 @@ static int bam_class_value_reflects(Compiler *c, int id, int recv) {
   return 0;
 }
 
+/* `v.method(:name)` on a Class value no static fact names (not a constant, self, or a one-class local or reader:
+   class_recv_static_ci), of a name some class of the program has a class method of */
+static int bam_dyn_class_cmethod(Compiler *c, int id, int recv) {
+  const char *sym = method_sym_arg(c, id);
+  if (!sym || !sym[0] || sym[0] == '_' || nt_is_const_ref_kind(nt_kind(c->nt, recv)) || nt_kind(c->nt, recv) == NK_SelfNode) return 0;
+  if (class_recv_static_ci(c, recv) >= 0) return 0;
+  return cplan_any_cmethod_at(c, -1, sym);
+}
+
 /* Does native class k bind instance method sym, and with arity its Method#arity: the fixed count where every binding
    of the name takes the same one and no rest, -1 otherwise */
 static int bam_native_arity(Compiler *c, int k, const char *sym, int *arity) {
@@ -11943,6 +11957,13 @@ static int bam_bool_def_unfit(Compiler *c, int recv, const char *sym, int rd) {
 static int ts_arg_may_nil(Compiler *c, int a);
 static int desugar_builtin_method_obj(Compiler *c) {
   int rebound = 0;
+  /* (a wrapper made in an earlier round takes its receiver as the type the receiver has now, where a store
+     through its Method widened it: an_bam_repin_capture) */
+  for (int s = 0; s < c->nscopes; s++) {
+    int dn = c->scopes[s].def_node, site = dn >= 0 ? (int)nt_int(c->nt, dn, "bam_site", 0) : 0;
+    if (site > 0 && bam_recv_wrapper(c, s) && an_store_call_name(nt_str(c->nt, dn, "bam_sym")))
+      rebound |= an_bam_repin_capture(c, site - 1);
+  }
   for (int id = an_calls_named_first(c, "bind"); id >= 0; id = an_calls_named_next(id))
     if (nt_kind(c->nt, id) == NK_CallNode && bam_priv_rebind(c, id)) rebound = 1;
   for (int id = an_calls_named_first(c, "bind_call"); id >= 0; id = an_calls_named_next(id))
@@ -11974,10 +11995,20 @@ static int desugar_builtin_method_obj(Compiler *c) {
     rt_of[q] = r >= 0 ? infer_type(c, r) : TY_UNKNOWN;
     if (r >= 0 && bam_local_mixes_containers(c, r, rt_of[q])) rt_of[q] = TY_POLY;
     if (r >= 0 && rt_of[q] != TY_POLY && !ty_is_nil_void_or_unknown(rt_of[q]) && !ty_is_object(rt_of[q]) && bam_local_partly_typed(c, r)) rt_of[q] = TY_POLY;
+    /* (a proc literal's parameter a capture stores through, `->(s) { s.method(:<<).call("!") }`: the store makes
+       its slot the boxed one, as a written `s << "!"` does, which holds what each call hands it) */
+    if (r >= 0 && (ty_is_array(rt_of[q]) || ty_is_hash(rt_of[q])) && nt_kind(nt, r) == NK_LocalVariableReadNode &&
+        an_store_call_name(method_sym_arg(c, id)) && comp_scope_of(c, r) &&
+        local_proc_literal_param_of(c, comp_scope_of(c, r), nt_str(nt, r, "name")) >= 0)
+      rt_of[q] = TY_POLY;
     if (r >= 0 && bam_block_param_rewritten(c, r)) rt_of[q] = TY_POLY;
     if (r >= 0 && ty_is_array(rt_of[q]) && bam_enum_yielder_read(c, r)) rt_of[q] = TY_POLY;
     if (r >= 0 && rt_of[q] == TY_CLASS && sp_streq(nt_str(nt, id, "name"), "method") &&
         (reader_of[q] = bam_class_value_reflects(c, id, r)))
+      rt_of[q] = TY_POLY;
+    /* (a Class value only the run time names, `y(P) { |v| v }.method(:read)`, of a class method the program defines:
+       the capture binds no target of its own, and takes the boxed receiver's wrapper, which dispatches on the class) */
+    else if (r >= 0 && rt_of[q] == TY_CLASS && sp_streq(nt_str(nt, id, "name"), "method") && bam_dyn_class_cmethod(c, id, r))
       rt_of[q] = TY_POLY;
     /* (and one of Object's own methods every class and module answers, `M.method(:equal?)`, where the program
        defines no method of the name: the boxed receiver's wrapper, which takes the sites' arguments) */
@@ -19328,12 +19359,15 @@ static int io_enum_consumed(NodeTable *nt, int id, const char *nm) {
   static const char *const lazy_steps[] = { "map", "collect", "select", "filter", "reject", "filter_map", "flat_map",
                                             "take_while", "drop_while", "take", "drop", "compact", "uniq", "zip",
                                             "with_index", "each_with_index", NULL };
+  static const char *const index_steps[] = { "with_index", "each_with_index", "with_object", NULL };
   const int *par = nt_parents(nt);
   for (int cur = id;;) {
     int p = par[cur];
     if (p < 0 || nt_kind(nt, p) != NK_CallNode || nt_ref(nt, p, "receiver") != cur) return 0;
     const char *pn = nt_str(nt, p, "name");
     if (pn && str_in(pn, walks)) return 1;
+    /* (`f.map.with_index(1)`: the index step answers what its block makes, or another Enumerator the chain reads on) */
+    if (pn && str_in(pn, index_steps)) { if (nt_ref(nt, p, "block") >= 0) return 1; cur = p; continue; }
     if (!sp_streq(nm, "lazy")) return nt_ref(nt, p, "block") >= 0;
     if (!pn || !str_in(pn, lazy_steps)) return 0;
     cur = p;
@@ -19465,6 +19499,8 @@ static int desugar_io_enum_via_each(Compiler *c) {
       if (each < 0) continue;
       nt_copy_loc(nt, each, recv);
       nt_node_set_str(nt, each, "io_enum_of", nm);
+      /* (`f&.map { }` asks a nil handle for no each: nil is what the outer `&.` tests) */
+      if (nt_safe_nav(nt, id)) nt_set_safe_nav(nt, each, 1);
       nt_node_set_ref(nt, id, "receiver", each);
       nt_node_set_int(nt, id, "io_enum_each", 1);
       comp_grow_node_arrays(c);
@@ -35838,7 +35874,9 @@ static void pf_implied_sites(Compiler *c, PfImpliedSites *st) {
 static int pf_implied_version_wanted(Compiler *c, int s, PfImpliedSites *st) {
   const Scope *src = &c->scopes[s];
   int cm = src->is_cmethod, pat = is_pattern_protocol_name(src->name);
-  if (pat ? cm : !eqq_takes_one(c, s) || (cm && !is_case_eq(src->name))) return 0;
+  /* (an object's === outside the shape a direct call passes is called through the operator table, which calls
+     the clone too: emit_when_eqq_boxed; a class's own in the wider shape it binds, eqq_takes_one_packed) */
+  if (pat ? cm : (cm && !(eqq_takes_one(c, s) || eqq_takes_one_packed(c, s))) || (cm && !is_case_eq(src->name))) return 0;
   pf_implied_sites(c, st);
   int nd = 0;
   const int *ds = comp_descendants(c, src->class_id, &nd);
@@ -47506,6 +47544,12 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
       nt_node_set_arr(nt, an, "arguments", args, m);
     }
     nt_node_set_ref(nt, cl, "arguments", an);
+    /* (transform_keys's arm of one argument takes the mapping as the load's lowering takes one written so: left
+       a call of the mapping, `t.transform_keys!(*a)` found no method for it) */
+    if (m == 1 && nt_ref(nt, cl, "block") < 0 && !nt_int(nt, cl, "dyn_arm", 0) &&
+        (sp_streq(cnm, "transform_keys") || sp_streq(cnm, "transform_keys!")) &&
+        lower_transform_keys_mapping(c, cl, 2) && sp_streq(cnm, "transform_keys!"))
+      transform_bang_splice(c, cl, 1);
     /* the block's arm is the call the site's copy of the Enumerable method
        serves (desugar_builtin_enum_calls ran before this) */
     if (vob && m == 0 && nt_int(nt, id, "enum_copy", -1) >= 0) {
@@ -50165,6 +50209,18 @@ static void psb_param_args(Compiler *c, int node, const char *vn, int elems, Psb
     s->spec_call = outer_call;
   }
   if (calls != cbuf) free(calls);
+  /* (a send by a name the run gives, `q.__send__(name, :reverse)`, may be a call of the method too: its literal
+     Symbol after the name, where no splat comes before it, is one the parameter may hold. Another value is not
+     followed: a Symbol made at run time would send by name everywhere the walk reaches) */
+  static const char *const sends[] = { "send", "__send__", "public_send" };
+  for (int w = 0; w < 3; w++)
+    for (int call = an_calls_named_first(c, sends[w]); call >= 0; call = an_calls_named_next(call)) {
+      if (nt_kind(nt, call) != NK_CallNode || !psb_runtime_named_send(nt, call)) continue;
+      int ac = 0; const int *av = call_args(nt, call, &ac);
+      int plain = !elems && pos + 1 < ac && nt_kind(nt, av[pos + 1]) == NK_SymbolNode;
+      for (int k = 0; k <= pos + 1 && plain; k++) plain = nt_kind(nt, av[k]) != NK_SplatNode;
+      if (plain) psb_collect(c, av[pos + 1], elems, s, depth + 1);
+    }
 }
 static void psb_mutations(Compiler *c, int recv_kind, const char *vn, int key, int by_class, PsbSyms *s, int depth) {
   const NodeTable *nt = c->nt;
@@ -66472,6 +66528,7 @@ static void an_phase_enum_late(Compiler *c) {
   refuse_deferred_splat_forwards(c);
   int any = AN_PASS("desugar_poly_to_h_block_late", desugar_poly_to_h_block_late(c));
   any |= AN_PASS("desugar_builtin_enum_calls_late", desugar_builtin_enum_calls(c));
+  any |= AN_PASS("undo_env_enum", undo_env_enum(c));   /* (on a variable the backstops widened since the first run) */
   any |= AN_PASS("desugar_env_call_recv_hold", desugar_env_call_recv_hold(c));   /* (ahead of the enumeration: the call it holds is then one on a variable) */
   any |= AN_PASS("desugar_env_enum_late", desugar_env_enum(c));   /* a variable holding ENV, its type settled */
   if (!any) { g_enum_late = 0; return; }
@@ -66500,6 +66557,7 @@ static void an_phase_enum_late(Compiler *c) {
       break;
     }
     int more = AN_STEP("desugar_builtin_enum_calls", desugar_builtin_enum_calls(c));
+    more |= AN_STEP("undo_env_enum", undo_env_enum(c));
     /* (and ENV's, on a local a held receiver made, typed now: desugar_env_call_recv_hold) */
     more |= AN_STEP("desugar_env_enum", desugar_env_enum(c));
     if (!more) break;
@@ -67162,6 +67220,7 @@ void analyze_program(Compiler *c) {
   refuse_bigint_values(c);   /* --no-bigint, on the settled types */
   refuse_conv_hook_sites(c);   /* (on the settled types) */
   refuse_reopened_to_s_writers(c);   /* (on the settled types) */
+  refuse_regexp_prepend_overrides(c);
   { char ex[80];
     snprintf(ex, sizeof ex, " rounds=%d%s total_rounds=%d", g_fixpoint_rounds,
              g_fixpoint_capped ? " capped=1" : "", g_fixpoint_total_rounds);

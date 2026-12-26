@@ -1557,7 +1557,9 @@ int emit_bsearch_expr(Compiler *c, int id, Buf *b) {
   }
   else {
     emit_indent(g_pre, g_indent + 1);
-    buf_printf(g_pre, "if (%s) { _t%d = sp_oint_of(_t%d); %s }\n", cb.p ? cb.p : "0", tres, tmid, left);
+    int leaves = fa_t == TY_UNKNOWN && block_tail_leaves(c, bb[bn - 1]);   /* (its C value may be a boxed nil) */
+    buf_printf(g_pre, "if (%s%s%s) { _t%d = sp_oint_of(_t%d); %s }\n", leaves ? "((void)(" : "", cb.p ? cb.p : "0",
+               leaves ? "), 0)" : "", tres, tmid, left);
     emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "else %s\n", right);
   }
   free(cb.p);
@@ -5391,8 +5393,7 @@ int emit_sortby_expr(Compiler *c, int id, Buf *b) {
   if (kt == TY_UNKNOWN && block_tail_is_unresolved(c, bb[bn - 1])) kt = TY_POLY;
   /* A tail that leaves the block (`break v`, `return v`) answers no key:
      the first element's block runs it, and the key is a nil never read */
-  NodeKind tk = nt_kind(nt, bb[bn - 1]);
-  if ((tk == NK_BreakNode || tk == NK_ReturnNode) && kt == TY_UNKNOWN) kt = TY_VOID;
+  if (kt == TY_UNKNOWN && block_tail_leaves(c, bb[bn - 1])) kt = TY_VOID;
   /* scalar, poly, symbol, or ARRAY key (the multi-key sort idiom
      `sort_by { [a, b] }` -- sp_poly_cmp orders boxed arrays element-wise) */
   /* A key whose value IS nil types VOID/NIL. It still boxes (emit_boxed_text
@@ -6072,6 +6073,7 @@ static void emit_block_value_into_inner(Compiler *c, int block, const char *dest
        whose value never comes (`(c and next 9; throw :t)`): a throw's C value
        is a boxed nil, which a typed `dest` does not take. */
     int is_cf = nt_is_jump(nt, tail) || (tk == NK_BeginNode && begin_diverges(c, tail)) ||
+                (repr_as_ty(c, tail) == TY_UNKNOWN && block_tail_leaves(c, tail)) ||
                 cplan_diverges(c, tail, g_cg.self.ie_class_id, g_cg.self.emitting_class_id);
     if (is_cf) emit_stmt(c, tail, g_pre, bi);
     else {
@@ -6628,6 +6630,7 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
        to_a's) */
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "const sp_int *_t%d = sp_poly_arr_len_ref(_t%d, &_t%d);\n", tarr2, trecv2, tn2);
+    PolyWalkRegion region2 = emit_poly_walk_open(c, g_pre, g_indent);
     emit_indent(g_pre, g_indent);
     /* (a walker's length is read every turn: it is the items its source
        has yielded so far, and one more while it has more) */
@@ -6799,6 +6802,7 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     buf_puts(g_pre, "}\n");
     emit_indent(g_pre, g_indent);
     buf_puts(g_pre, "}\n");
+    emit_poly_walk_close(c, &region2, trecv2, g_pre, g_indent);
     if (pair_view >= 0) view_pop(c, pair_view);
     view_pop(c, map_view);
     buf_printf(b, "_t%d", tres2);
@@ -8000,7 +8004,7 @@ int emit_find_index_poly_expr(Compiler *c, int id, Buf *b) {
   Repr bvr = repr_of(c, bb[bn - 1]);
   TyKind bvt = bvr.as_ty;
   emit_indent(g_pre, bi);
-  if (ty_is_nil_or_void(bvt))
+  if (ty_is_nil_or_void(bvt) || (bvt == TY_UNKNOWN && block_tail_leaves(c, bb[bn - 1])))
     buf_printf(g_pre, "(void)(%s);\n", cb.p ? cb.p : "0");
   else if (bvr.kind == RK_BOXED || bvt == TY_UNKNOWN)
     buf_printf(g_pre, "if (sp_poly_truthy(%s)) { _t%d = sp_oint_of(_t%d); break; }\n", cb.p ? cb.p : "0", tres, ti);

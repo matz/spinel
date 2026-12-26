@@ -8439,6 +8439,8 @@ sp_int sp_poly_arr_cmp(sp_RbVal a, sp_RbVal b, sp_bool *comparable);
    Array-typed arguments are passed through directly in codegen, so this runs
    for nil/scalars and for a poly value that may hold an array at run time. */
 /* Kernel#Array's TypeError for a to_ary or to_a (m) that answered a (no Array) */
+extern int sp_io_array_own;   /* the program's own to_ary or to_a, which Array() raises for ahead of
+                                 reading the value: 1 File's, 2 IO's, 4 Dir's */
 extern int sp_md_array_own;   /* Array() of a MatchData: 0 its captures, 1 raise (the program's own
                                  to_ary or to_a), 2 wrap it (the program may change either) */
 sp_PolyArray *sp_kernel_array(sp_RbVal x);
@@ -8967,8 +8969,13 @@ sp_RbVal sp_poly_pattern_chk(sp_RbVal v, int nil_ok);
    String its #to_str answers (CRuby's get_pat_quoted), or the TypeError
    naming the Regexp it wanted; any other value is left for the caller to
    take as a Regexp or a String or to refuse. */
+/* ... and so is a Rational or a Complex whose class the program gives a #to_str */
+static SP_INLINE SP_UNUSED int sp_poly_pattern_converts(sp_RbVal v) {
+  return v.tag == SP_TAG_OBJ && (v.cls_id >= 0 || (sp_root_conv_fn && (v.cls_id == SP_BUILTIN_RATIONAL ||
+                                 v.cls_id == SP_BUILTIN_BIG_RATIONAL || v.cls_id == SP_BUILTIN_COMPLEX)));
+}
 static SP_INLINE SP_UNUSED sp_RbVal sp_poly_pattern_conv(sp_RbVal v) {
-  if (v.tag == SP_TAG_OBJ && v.cls_id >= 0) return sp_poly_pattern_chk(v, 0);
+  if (sp_poly_pattern_converts(v)) return sp_poly_pattern_chk(v, 0);
   return v;
 }
 /* match? / match on a boxed operand, ahead of the poly match helpers,
@@ -9632,6 +9639,12 @@ sp_RbVal sp_poly_call_aref(sp_RbVal v, sp_RbVal arg);
    alone (a Range, a Time: a by-value struct): the box is held while the
    Proc runs */
 sp_RbVal sp_poly_call_aref_held(sp_RbVal v, sp_RbVal arg);
+/* Marshal.load(s, proc, freeze: b): what sp_marshal_load_each hands sp_marshal_each_value. uminus is the generated
+   unit's sp_str_uminus_val, whose table of frozen Strings sp_poly_cold.c has no copy of. */
+typedef struct { sp_RbVal proc; int freeze; const char *(*uminus)(const char *); } sp_marshal_each;
+sp_RbVal sp_marshal_each_value(void *ctx, sp_RbVal v, int link, sp_RbVal *obj);
+const char *sp_marshal_src(sp_RbVal v);
+void sp_marshal_proc_arg(sp_RbVal v);
 /* `recv[k: v]` / `recv[**h]` with a boxed receiver: a Proc takes the Hash
    as its keywords; anything else indexes by it as `recv[h]` does. */
 sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
@@ -9900,6 +9913,9 @@ static SP_INLINE sp_bool sp_poly_io_lines_p(sp_RbVal v) {
 static SP_INLINE sp_RbVal sp_poly_io_as_lines(sp_RbVal v) {
   return sp_poly_io_lines_p(v) ? sp_io_lines_enumerator((sp_File *)v.v.p) : v;
 }
+/* The to_a of a boxed File or IO (its lines from where it is), Dir (its names)
+   or ENV (its pairs); NULL for any other value */
+sp_PolyArray *sp_poly_handle_items(sp_RbVal v);
 /* the same, in place on a helper's receiver, rooted across the helper */
 #define SP_POLY_IO_AS_LINES(v) SP_GC_ROOT_RBVAL(v); (v) = sp_poly_io_as_lines(v)
 sp_RbVal sp_poly_iter_subject(sp_RbVal v);
@@ -14907,6 +14923,8 @@ sp_RbVal sp_poly_each_answer(sp_RbVal v);
 sp_RbVal sp_poly_each_walk_answer(sp_RbVal v, sp_RbVal walk);
 /* The answer of an each block over walk `w` (sp_poly_iter_walk): a
    generator's `y.yield` returns it when the walk resumes (#feed's slot). */
+/* The walk `w` is over: a generator's run is closed, which runs its body's ensure. */
+void sp_poly_walk_close(sp_RbVal w);
 static void sp_poly_walk_feed(sp_RbVal w, sp_RbVal v) SP_UNUSED;
 static SP_O0_INLINE void sp_poly_walk_feed(sp_RbVal w, sp_RbVal v) {
   if (!sp_enum_is_walker(w)) return;

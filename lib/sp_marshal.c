@@ -1562,7 +1562,7 @@ static void sp_mar_rd_done(sp_mar_rd *r) {
 static int sp_mar_is_src(const sp_mar_rd *r, sp_RbVal v, int *e) {
   if (v.tag != SP_TAG_OBJ || !v.v.p) return 0;
   for (int k = 0; k < r->nmk; k++)
-    if (r->mk_src[k] == v.v.p && r->mk_bx[k]) { *e = k; return 1; }
+    if (r->mk_src[k] == v.v.p && r->mk_bx[k] && r->mk_id[k] >= 0) { *e = k; return 1; }   /* (not one a Proc answered: no object of the load's) */
   return 0;
 }
 static sp_RbVal sp_mar_dst_box(const sp_mar_rd *r, int e) {

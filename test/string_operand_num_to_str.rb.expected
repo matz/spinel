@@ -1,0 +1,36 @@
+["a", "b", "c"]
+["a", "b", "c"]
+["a", "c"]
+["a", "cb"]
+"axc"
+"axcx"
+"abcb"
+true
+TypeError: wrong argument type Complex (expected Regexp)
+TypeError: wrong argument type Complex (expected Regexp)
+TypeError: wrong argument type Complex (expected Regexp)
+TypeError: no implicit conversion of Complex into String
+["a", "b", "cb"]
+["a", "cb"]
+"azcz"
+"aBcB"
+["b", "b"]
+true
+"abcbb"
+"azcz"
+TypeError: wrong argument type Complex (expected Regexp)
+TypeError: wrong argument type Complex (expected Regexp)
+TypeError: wrong argument type Complex (expected Regexp)
+TypeError: wrong argument type Complex (expected Regexp)
+TypeError: wrong argument type Complex (expected Regexp)
+TypeError: wrong argument type Complex (expected Regexp)
+TypeError: no implicit conversion of Complex into String
+TypeError: no implicit conversion of Complex into String
+["ab", "c", "b"]
+["ab", "b"]
+"abzb"
+"abCb"
+["c"]
+true
+"abcbc"
+"abzb"

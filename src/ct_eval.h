@@ -201,6 +201,7 @@ int ct_macro_call(const NodeTable *nt, CtEnv *e, int call);
 /* macro mode: self's instance variable `name` holds v before the call
    (an MV_UNDEF value: not known) */
 void ct_env_ivar_set(CtEnv *e, const char *name, CtVal v);
+void ct_env_ivar_seed(CtEnv *e, const char *name, CtVal v);   /* ... for a name the environment does not hold yet */
 /* forget the locals (a new block call), keeping the classes and effects */
 void ct_env_new_call(CtEnv *e);
 /* do a and b hold one String object? A copy of a value (a local's read,

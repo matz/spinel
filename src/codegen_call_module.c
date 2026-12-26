@@ -2051,7 +2051,7 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     enum { MAROP_DUMP2 = MOD_OP_BASE, MAROP_LOAD };
     static const ModArm k_marshal_arms[] = {
       {"dump", MOD_BOXED1, 1, 1, "sp_marshal_dump", 0}, {"dump", MAROP_DUMP2, 2, 2, NULL, 0},
-      {"load", MAROP_LOAD, 1, 1, NULL, 0},
+      {"load", MAROP_LOAD, 1, 3, NULL, 0},
     };
     const ModArm *arm = MOD_ARM_FIND(k_marshal_arms, name, argc);
     if (arm) {
@@ -2071,16 +2071,37 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
         }
         break;
       case MAROP_LOAD: {
-        int t = ++g_tmp;
-        buf_printf(b, "({ const char *_t%d = ", t);
+        /* (source, proc = nil, freeze: false) */
+        int kw = argc > 1 && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode ? argv[argc - 1] : -1, kn = 0;
+        int fz = kw >= 0 ? struct_kwarg_value(c, kw, "freeze") : -1, pr = argc - (kw >= 0) == 2 ? argv[1] : -1;
+        if (kw >= 0) nt_arr(nt, kw, "elements", &kn);
+        if (argc - (kw >= 0) > 2 || nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_FORWARDING) ||
+            (kw >= 0 && (fz < 0 || kn != 1))) break;
         /* Marshal.load takes either the bytes or an IO to read them from. The
            stream form used to reach emit_str_expr, which handed the sp_File*
-           over as though the handle itself were the bytes (#4112). */
-        if (repr_as_ty(c, argv[0]) == TY_IO) {
-          buf_puts(b, "sp_File_read("); emit_expr(c, argv[0], b); buf_puts(b, ")");
+           over as though the handle itself were the bytes (#4112). A value
+           that may be either is asked when it runs, and an IO beside other
+           arguments is read once they are evaluated. */
+        int t = ++g_tmp, io = repr_as_ty(c, argv[0]) == TY_IO, box = !io && repr_of(c, argv[0]).kind == RK_BOXED;
+        if (io || box) {
+          buf_printf(b, io ? "({ sp_File *_s%d = " : "({ sp_RbVal _s%d = ", t);
+          if (io) emit_expr(c, argv[0], b); else emit_boxed(c, argv[0], b);
+          buf_printf(b, "; %s(_s%d); const char *_t%d = NULL", io ? "SP_GC_ROOT" : "SP_GC_ROOT_RBVAL", t, t);
         }
-        else emit_str_expr(c, argv[0], b);
-        buf_printf(b, "; sp_marshal_load(_t%d, (sp_int)sp_str_byte_len(_t%d)); })", t, t);
+        else { buf_printf(b, "({ const char *_t%d = ", t); emit_str_expr(c, argv[0], b); }
+        buf_printf(b, "; SP_GC_ROOT_STR(_t%d);", t);
+        if (argc > 1) {
+          buf_printf(b, " sp_marshal_each _e%d = { sp_box_nil(), 0, sp_str_uminus_val }; SP_GC_ROOT_RBVAL(_e%d.proc);", t, t);
+          if (pr >= 0) { buf_printf(b, " _e%d.proc = ", t); emit_boxed(c, pr, b); buf_puts(b, ";"); }
+          if (fz >= 0) { buf_printf(b, " _e%d.freeze = ", t); emit_cond(c, fz, b); buf_puts(b, ";"); }
+          if (pr >= 0) buf_printf(b, " sp_marshal_proc_arg(_e%d.proc);", t);
+        }
+        if (io || box) buf_printf(b, " _t%d = %s(_s%d);", t, io ? "sp_File_read" : "sp_marshal_src", t);
+        if (argc > 1) {
+          buf_printf(b, " sp_marshal_load_each(_t%d, (sp_int)sp_str_byte_len(_t%d), sp_marshal_each_value, &_e%d); })", t, t, t);
+          return 1;
+        }
+        buf_printf(b, " sp_marshal_load(_t%d, (sp_int)sp_str_byte_len(_t%d)); })", t, t);
         return 1;
       }
       default: break;
@@ -2824,7 +2845,7 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
              the LAST arg is treated as opts only if it is a Hash literal.
              The opts hash is unpacked at the call site: for each known key
              (:in, :out, :err, :pgroup, :rlimit_cpu, :rlimit_as, :chdir,
-             :unsetenv_others, :close_others) we
+             :unsetenv_others, :close_others, :umask) we
              emit a sp_poly_hash_get_pair_val call, resolve the value to a
              primitive (Integer fd, true, Integer, String), and push it into
              a flat PolyArray. The runtime (sp_process_spawn) takes the
@@ -3004,6 +3025,9 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
             int found = ++g_tmp;
             buf_printf(b, " { sp_bool _t%d; sp_PolyArray_push(_t%d, sp_poly_hash_get_pair_val(_t%d, "
                           "sp_box_sym(sp_sym_intern(\"close_others\")), &_t%d)); }", found, topts, tlast, found);
+            /* Slot 12: umask, absent the same way. */
+            buf_printf(b, " { sp_bool _t%d; sp_PolyArray_push(_t%d, sp_poly_hash_get_pair_val(_t%d, "
+                          "sp_box_sym(sp_sym_intern(\"umask\")), &_t%d)); }", found, topts, tlast, found);
           }
           if (is_exec)   /* Kernel#exec: the process becomes the command, with the options applied to it, or raises its Errno */
             buf_printf(b, " sp_process_exec(_t%d, sp_box_poly_array(_t%d), sp_box_poly_array(_t%d)); sp_int _r = 0;", tcmd, targs, topts);

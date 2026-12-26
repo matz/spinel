@@ -1873,6 +1873,9 @@ void exc_order_note(Compiler *c);   /* reads the program as written, ahead of ea
 void exc_order_free(Compiler *c);
 void exc_responds_free(Compiler *c);
 int cplan_exc_object_reopened(Compiler *c, int id, int k, const char *name);
+/* Does an exception class of the program's, or a reopened builtin one, have a to_str? String#== then asks the
+   exception's ==. */
+int exc_has_to_str(Compiler *c);
 int exc_subclass_writes(Compiler *c, const char *name);
 int exc_attr_written(Compiler *c, const char *name, int argc);
 const int *exc_writer_classes(Compiler *c, const char *base, int *n);   /* the exception classes whose writer of attribute base a write on a rescued value reaches, ascending; the memo's */
@@ -4356,5 +4359,10 @@ int cplan_builtin_reopened_defines(Compiler *c, const char *nm);
    includes or prepends): the value form of `x[k] = v` then answers that
    method's value, not `v`. */
 int cplan_program_defines_builtin_aset(Compiler *c, int cn);
+
+/* Whether `recv` is a non-empty Array literal with no splat and at least one
+   non-static element (what CRuby's VM answers min/max of via opt_newarray_send
+   without building an array). */
+int cplan_array_lit_plain(Compiler *c, int recv);
 
 #endif

@@ -561,6 +561,8 @@ int sclass_value_call(Compiler *c, int id);   /* analyze_infer.c */
 int is_proc_create(Compiler *c, int id);
 int is_lambda_create(Compiler *c, int create);
 int local_proc_literal_param_of(Compiler *c, Scope *sc, const char *nm);
+int an_store_call_name(const char *nm);   /* a name a call stores into its receiver by */
+int an_bam_repin_capture(Compiler *c, int cap);   /* a wrapper's receiver pin follows a receiver its stores widened */
 int proc_literal_calls_in_sight(Compiler *c, int lit);
 int proc_literal_uncalled(Compiler *c, int lit);
 int proc_lit_carrier(Compiler *c, int v, int lit);
@@ -1602,6 +1604,7 @@ int exc_ctor_class(Compiler *c, int id, int ci);
 /* The class self is at call id, in a class method or a class body; else -1 */
 int exc_ctor_self_class(Compiler *c, int id);
 int desugar_env_enum(Compiler *c);
+int undo_env_enum(Compiler *c);   /* a call on ENV's snapshot back onto its variable, which widened after */
 /* Scan ENV constant reads once: sets *has_lit if any literal ENV read exists,
    *has_val if any expression other than a direct ENV receiver can hold TY_ENV,
    and (when lit_calls != NULL) collects direct parent CallNodes of literal ENV
@@ -2060,6 +2063,7 @@ void refuse_cond_core_mixins(Compiler *c);   /* analyze_desugar.c: a builtin mod
 void refuse_conv_hook_at(Compiler *c, int site, int val, const char *hook);   /* analyze_desugar.c: one site of it */
 void refuse_conv_hook_sites(Compiler *c);   /* analyze_desugar.c: an implicit conversion a reopening's hook would not answer */
 void refuse_reopened_to_s_writers(Compiler *c);   /* analyze_desugar.c: a puts, print or join argument a reopened builtin to_s would not convert */
+void refuse_regexp_prepend_overrides(Compiler *c);   /* analyze_desugar.c: a prepended inspect or === that p and case/when would pass over */
 /* Defined in codegen.c; the analyzer uses it to specialize/type a
    `rescue <UserExc> => e` binding (#1415). */
 int class_is_exc_subclass(Compiler *c, int ci);

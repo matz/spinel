@@ -2327,6 +2327,9 @@ int exc_own_eq_name(Compiler *c, const char *name) {
 }
 /* A call of it: the class the value has at run time picks the method, or
    Exception's comparison. */
+int exc_has_to_str(Compiler *c) {
+  return exc_subclass_defines(c, "to_str") || cplan_exc_reopened(c, "to_str", -1);
+}
 static int exc_own_eq_call(Compiler *c, int id, const char *name, int argc) {
   return argc == 1 && id >= 0 && nt_ref(c->nt, id, "block") < 0 && exc_own_eq_name(c, name) && !cplan_builtin_call(c, id);
 }
@@ -12527,6 +12530,18 @@ static int ct_member(Compiler *c, int cls, const char *name, unsigned flags, int
 }
 /* the table's answer for `name` on cls, as call_target asks it; *attr (when
    asked) is set where an attribute answers it (ct_member) */
+/* Is class-side scope si of class dc a copy of a superclass's def (an inherited method specialized for dc), not
+   a module's (an extend's or a prepend's)? */
+static int ct_superclass_def_copy(Compiler *c, int si, int dc) {
+  const Scope *s = &c->scopes[si];
+  if (s->origin_module_ci > 0 || s->alias_of || s->def_node < 0 || s->entry) return 0;
+  for (int j = an_scopes_named_first(c, s->name); j >= 0 && j < si; j = an_scopes_named_next(c, s->name, j)) {
+    int k = c->scopes[j].class_id;
+    if (c->scopes[j].def_node == s->def_node && k >= 0 && k != dc && c->scopes[j].is_cmethod &&
+        !comp_class_is_module(c, &c->classes[k]) && is_descendant(c, dc, k)) return 1;
+  }
+  return 0;
+}
 static int ct_table(Compiler *c, int cls, const char *name, unsigned flags, int *def_class, int *attr) {
   int none = 0;
   if (!attr) attr = &none;
@@ -12543,6 +12558,14 @@ static int ct_table(Compiler *c, int cls, const char *name, unsigned flags, int 
     /* (a class-side accessor of a class below the method's, `class << self; attr_reader :m` in a subclass, comes
        first on the chain: no method, the accessor's; not where the method is itself the accessor's, whose name the
        class's subclasses list as theirs) */
+    /* (so too where the method found is an ancestor's def copied to the class that has the accessor, a subclass's
+       specialized copy: the accessor its own `class << self` gave it comes first) */
+    if (mi >= 0 && dc >= 0 && !c->classes[dc].has_cm_undef_remove && comp_sg_accessor_own(c, dc, name) &&
+        ct_superclass_def_copy(c, mi, dc)) {
+      *attr = 1;
+      if (def_class) *def_class = dc;
+      return -1;
+    }
     int def = mi >= 0 && dc >= 0 && c->scopes[mi].def_node >= 0 && nt_kind(c->nt, c->scopes[mi].def_node) == NK_DefNode &&
               !comp_is_sg_reader(&c->classes[dc], name) && !comp_is_sg_writer(&c->classes[dc], name);
     for (int k = cls, g = 0; def && k >= 0 && k != dc && g <= c->nclasses; k = c->classes[k].parent, g++)
@@ -38750,4 +38773,22 @@ int cplan_clamp_arg_no_range(TyKind recv, TyKind arg) {
   /* (a number does not compare with the ends of these Ranges either: the boxed clamp says so) */
   if (num && (arg == TY_STR_RANGE || arg == TY_TIME_RANGE)) return 1;
   return !ty_is_range(arg);
+}
+
+int cplan_array_lit_plain(Compiler *c, int recv) {
+  if (!c || recv < 0 || nt_kind(c->nt, recv) != NK_ArrayNode) return 0;
+  const NodeTable *nt = c->nt;
+  int en = 0;
+  const int *el = nt_arr(nt, recv, "elements", &en);
+  int all_static = 1;
+  for (int e = 0; el && e < en; e++) {
+    NodeKind ek = nt_kind(nt, el[e]);
+    if (ek == NK_SplatNode) return 0;
+    if (ek != NK_IntegerNode && ek != NK_FloatNode && ek != NK_RationalNode &&
+        ek != NK_ImaginaryNode && ek != NK_NilNode && ek != NK_TrueNode &&
+        ek != NK_FalseNode && ek != NK_SymbolNode &&
+        ek != NK_RegularExpressionNode && ek != NK_StringNode)
+      all_static = 0;
+  }
+  return en > 0 && !all_static;
 }

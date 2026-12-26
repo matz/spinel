@@ -1,0 +1,14 @@
+5
+[10]
+"a-b"
+:deep
+-1
+NameError: uninitialized constant Integer::ONLY
+5
+["constant", nil]
+6
+5
+:first
+-1
+NameError: uninitialized constant Symbol::Q
+5

@@ -2653,10 +2653,9 @@ int nil_fact_block_value(Compiler *c, int id) {
 
 int nil_fact_ivar(const Compiler *c, int cid, const char *ivn) {
   if (cid < 0 || cid >= c->nclasses || !ivn) return 1;
-  const ClassInfo *ci = &c->classes[cid];
-  for (int i = 0; i < ci->n_ivar_obj_may_nil && i < ci->nivars; i++)
-    if (sp_streq(ci->ivars[i], ivn)) return ci->ivar_obj_may_nil[i];
-  return 1;
+  ClassInfo *ci = (ClassInfo *)&c->classes[cid];   /* (its index by name is a cache) */
+  int i = comp_ivar_index(ci, ivn);
+  return i < 0 || i >= ci->n_ivar_obj_may_nil || ci->ivar_obj_may_nil[i];
 }
 
 int nil_elem_fact_node(const Compiler *c, int node) {

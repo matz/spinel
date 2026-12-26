@@ -418,6 +418,8 @@ static int node_value_used_in_body(Compiler *c, const int *par, int v) {
     return !def_drops_value(c, p);
   case NK_DefinedNode:   /* defined?(x) asks about x and never runs it */
     return 0;
+  case NK_ProgramNode:   /* (the program's last value, which nothing reads) */
+    return 0;
   case NK_CallNode: {   /* ...nor does respond_to? run the probes it keeps (desugar_respond_to_probe) */
     int pn = 0;
     const int *pr = nt_arr(nt, p, "rt_probes", &pn);
@@ -12717,7 +12719,10 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
         /* (Proc's `call`, `[]`, `===` and `yield` take any count, so they
            are in no fixed-arity row) */
         (builtin_method_known(c->classes[ci].name, src->name) ||
-         (sp_streq(c->classes[ci].name, "Proc") && builtin_answers_ahead_of("Proc", src->name, "Object"))) &&
+         (sp_streq(c->classes[ci].name, "Proc") && builtin_answers_ahead_of("Proc", src->name, "Object")) ||
+         /* (Regexp's and MatchData's are in the self facts alone) */
+         ((ci == comp_core_class(c, CORE_REGEXP) || ci == comp_core_class(c, CORE_MATCHDATA)) &&
+          builtin_instance_method_known(c->classes[ci].name, src->name))) &&
         !module_aliases_name(&c->classes[mod_id], src->name) && !class_aliases_name(c, &c->classes[ci], src->name, NULL)) {
       if (!src->is_module_function) src->is_transplanted_source = 1;
       continue;
@@ -15631,6 +15636,71 @@ static int body_extend_ancestor_unguarded(Compiler *c, int ci, int mod) {
   return 0;
 }
 
+/* Does module m, or a module it includes, define name (a def, an accessor or an alias)? seen marks the modules
+   asked already (one byte per class), so a shared include is asked once. */
+static int module_tree_defines(Compiler *c, int m, const char *name, unsigned char *seen) {
+  if (m < 0 || m >= c->nclasses || seen[m]) return 0;
+  seen[m] = 1;
+  ClassInfo *k = &c->classes[m];
+  if (comp_method_in_class(c, m, name) >= 0 || comp_is_reader(k, name)) return 1;
+  for (int i = 0; i < k->naliases; i++)
+    if (!(k->alias_sg && k->alias_sg[i]) && sp_streq(k->alias_new[i], name)) return 1;
+  size_t n = strlen(name);
+  if (n > 1 && name[n - 1] == '=') {
+    char *base = sp_xstrdup(name);
+    base[n - 1] = '\0';
+    int w = comp_is_writer(k, base);
+    free(base);
+    if (w) return 1;
+  }
+  for (int i = 0; i < k->nincluded_mods; i++)
+    if (module_tree_defines(c, k->included_mods[i], name, seen)) return 1;
+  return 0;
+}
+/* Does class ci name a class method `name` with a singleton alias of its own (`class << self; alias name x; end`)? */
+static int class_sg_alias_own(Compiler *c, int ci, const char *name) {
+  ClassInfo *k = &c->classes[ci];
+  for (int i = 0; i < k->naliases; i++)
+    if (k->alias_sg && k->alias_sg[i] && sp_streq(k->alias_new[i], name)) return 1;
+  return 0;
+}
+/* Does module mod, or a module it includes, take away a name with `undef_method`, `undef` or `remove_method` in
+   its own body? A method-body extend copies the modules' methods into class ci, and its copies do not follow such a
+   removal: CRuby's lookup stops at the undef, or goes past the removed def. A name that ci answers with a singleton
+   method, accessor or alias of its own is not asked, because that method answers before any module ci extends.
+   A singleton prepend (prepend != 0) puts the module ahead of those methods, so there every such name is asked.
+   seen marks the modules walked already, so each module of the include graph is asked once. */
+static int body_extend_module_removes_in(Compiler *c, int ci, int mod, int prepend, unsigned char *seen) {
+  if (mod < 0 || mod >= c->nclasses || seen[mod]) return 0;
+  seen[mod] = 1;
+  ClassInfo *k = &c->classes[mod];
+  for (int pass = 0; pass < 2; pass++) {
+    char **names = pass ? k->removes : k->undefs;
+    int nn = pass ? k->nremoves : k->nundefs;
+    for (int i = 0; i < nn; i++) {
+      unsigned char *tseen = sp_xcalloc((size_t)c->nclasses, 1);
+      int defines = module_tree_defines(c, mod, names[i], tseen);
+      free(tseen);
+      if (!defines) continue;
+      if (prepend) return 1;
+      int own = comp_cmethod_in_class(c, ci, names[i]);
+      if (own >= 0 && !c->scopes[own].is_extend_copy) continue;
+      if (comp_sg_accessor_own(c, ci, names[i]) || class_sg_alias_own(c, ci, names[i])) continue;
+      return 1;
+    }
+  }
+  for (int j = 0; j < k->nincluded_mods; j++)
+    if (body_extend_module_removes_in(c, ci, k->included_mods[j], prepend, seen)) return 1;
+  return 0;
+}
+static int body_extend_module_removes(Compiler *c, int ci, int mod, int prepend) {
+  if (mod < 0 || mod >= c->nclasses) return 0;
+  unsigned char *seen = sp_xcalloc((size_t)c->nclasses, 1);
+  int r = body_extend_module_removes_in(c, ci, mod, prepend, seen);
+  free(seen);
+  return r;
+}
+
 /* Is constant reference `ref` (an argument of method-body `extend` call
    `call_id`, or a parent segment of one) either runtime-checked before
    activation or statically guaranteed present before the enclosing method
@@ -15925,7 +15995,12 @@ void register_extends(Compiler *c) {
           if (!has_stmt || mixin_body_late_stmt(c, ci, body) < 0 || !body_extend_args_ok(c, s))
             body_stmt_declined = 1;
           for (int q = j; q < n && mx[q].stmt == s && !body_stmt_declined; q++)
-            if (mx[q].mod >= 0 && body_extend_ancestor_unguarded(c, ci, mx[q].mod))
+            /* (a module an unconditional extend before it already brought is a repeat that copies nothing: its
+               undefs are in force already) */
+            if (mx[q].mod >= 0 && (body_extend_ancestor_unguarded(c, ci, mx[q].mod) ||
+                                   (body_extend_module_removes(c, ci, mx[q].mod, mx[q].kind == LR_SG_PREPEND) &&
+                                    !(mx[q].kind != LR_SG_PREPEND &&
+                                      mixin_already_brought(c, ci, mx[q].mod, LR_EXTEND, uncond_seen, nuncond, NULL, -1)))))
               body_stmt_declined = 1;
           if (body_stmt_declined)
             nt_node_set_int((NodeTable *)c->nt, s, "body_extend_declined", 1);
@@ -21803,16 +21878,19 @@ static int bc_anc(Bc *b, const char *k, const char *n, BcSet *seen, char **hit, 
   if (!is_module && !(m && (m->super || m->super_unknown)) && !sp_streq(k, "BasicObject"))
     r = bc_merge(r, bc_anc(b, "", n, seen, hit, depth + 1));
   /* a builtin class's own superclass chain is not walked above: a builtin
-     the program gives the name (`class Integer::Unit`) may sit on it. One
-     of k's ancestors in CRuby's tables is asked for the name; a class the
-     tables lack may have any of them above it */
-  if (builtin && !is_module && r != BC_FOUND && bc_has(&b->builtin_held, n)) {
-    int held = !builtin_ancestor_at(k, 0);
+     the program gives the name (`class Integer::Unit`), or mixes a module
+     that has it into, may sit on it. Each of k's ancestors in CRuby's tables
+     is asked for the name; a class the tables lack may have any of them
+     above it */
+  if (builtin && !is_module && r != BC_FOUND) {
+    int held = !builtin_ancestor_at(k, 0) && bc_has(&b->builtin_held, n);
     const char *a;
     for (int i = 0; !held && (a = builtin_ancestor_at(k, i)) != NULL; i++) {
-      char *fn = bc_join(a, n);
-      held = bc_has(&b->defs, fn);
-      free(fn);
+      held = bc_own_table(b, a, n, NULL) != 0;
+      BcMod *am = bc_mod(b, a, 0);
+      if (!am) continue;
+      held |= am->inc_unknown;
+      for (int g = 0; !held && g < am->ninc; g++) held = bc_anc(b, am->inc[g], n, seen, NULL, depth + 1) != 0;
     }
     if (held) r = bc_merge(r, BC_UNSURE);
   }

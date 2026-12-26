@@ -5371,9 +5371,7 @@ void emit_text_conversion(Compiler *c, int node, Repr source, Repr dest, int how
     int t = ++g_tmp;
     const char *ct = from == TY_INT_ARRAY ? "sp_IntArray *"
                    : from == TY_FLOAT_ARRAY ? "sp_FloatArray *" : "sp_StrArray *";
-    const char *fn = from == TY_INT_ARRAY ? "sp_PolyArray_from_int_array"
-                   : from == TY_FLOAT_ARRAY ? "sp_PolyArray_from_float_array"
-                                            : "sp_PolyArray_from_str_array";
+    const char *fn = repr_array_widen_fn(from);
     buf_printf(b, "({ %s _t%d = (%s); _t%d ? %s(_t%d) : NULL; })", ct, t, text, t, fn, t);
     RCCT(CF_ARRAY_WIDEN);
     return;

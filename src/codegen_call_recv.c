@@ -15468,10 +15468,6 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
         return 1;
       }
       if (arm->op == RNG_EACH && block < 0) {  /* external enumerator, or to_a materialize */
-        if (repr_as_ty(c, id) == TY_ENUMERATOR && range_lit_endless_each(c, recv)) {
-          emit_range_endless_step_enum(c, recv, 0, 0, NULL, b);
-          return 1;
-        }
         Buf rb = expr_buf(c, recv);
         if (repr_as_ty(c, id) == TY_ENUMERATOR) {
           buf_printf(b, "sp_Enumerator_new_from(sp_box_range(%s))", rb.p ? rb.p : "");

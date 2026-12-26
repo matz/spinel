@@ -2330,6 +2330,76 @@ static inline size_t sp_tr_squeeze_bytes(const char *s, size_t bl, const uint8_t
   *any |= found;
   return n;
 }
+/* The translation tables of an ASCII pair of sets, kept for the calls after
+   it: a call site passes the same pair each time, literal or not, and decoding
+   both sets and filling 256 entries costs more than translating a short
+   receiver. An ASCII set reads the same in a BINARY String as in a UTF-8 one,
+   so an entry serves both; it is built as for BINARY (all 256 bytes), and a
+   UTF-8 receiver of one-byte characters reads only the first 128. Keyed on the
+   sets' bytes, a few entries per thread. */
+#define SP_TR_KEPT_N 4
+#define SP_TR_KEPT_KEY 64
+typedef struct {
+  uint8_t used, has_to, flen, tlen;
+  char key[SP_TR_KEPT_KEY];
+  uint8_t hit[256], map[256];
+} sp_tr_kept;
+static SP_TLS sp_tr_kept sp_tr_kept_tab[SP_TR_KEPT_N];
+/* The kept tables of from and to, made now if need be; NULL for a pair that is
+   not ASCII, too long to keep, or whose set is invalid (the full path raises) */
+static const sp_tr_kept *sp_tr_kept_tables(const char *from, size_t fbl, const char *to, size_t tbl) {
+  if (fbl + tbl > SP_TR_KEPT_KEY || !sp_str_ascii_only(from) || !sp_str_ascii_only(to)) return NULL;
+  unsigned h = (unsigned)(fbl * 5 + tbl + (fbl ? (unsigned char)from[fbl - 1] : 0) + (tbl ? 3u * (unsigned char)to[tbl - 1] : 0));
+  sp_tr_kept *k = &sp_tr_kept_tab[h & (SP_TR_KEPT_N - 1)];
+  if (k->used && k->flen == fbl && k->tlen == tbl && !memcmp(k->key, from, fbl) && !memcmp(k->key + fbl, to, tbl))
+    return k;
+  int negate = (fbl > 1 && from[0] == '^');
+  uint32_t fstack[256], tstack[256], rep256[256];
+  size_t fn = 0, tn = 0, hi = 0;
+  int err = 0;
+  uint32_t *fcps = sp_charset_decode_buf(from + negate, fbl - (size_t)negate, 1, fstack, 256, &fn, &err);
+  if (err || !fcps) return NULL;
+  uint32_t *tcps = sp_charset_decode_buf(to, tbl, 1, tstack, 256, &tn, &err);
+  if (err || !tcps) {
+    if (fcps != fstack) free(fcps);
+    return NULL;
+  }
+  sp_tr_build_tables(fcps, fn, negate, tcps, tn, 1, 1, k->hit, rep256, k->map, &hi);
+  if (fcps != fstack) free(fcps);
+  if (tcps != tstack) free(tcps);
+  k->has_to = tn > 0;
+  k->flen = (uint8_t)fbl;
+  k->tlen = (uint8_t)tbl;
+  memcpy(k->key, from, fbl);
+  memcpy(k->key + fbl, to, tbl);
+  k->used = 1;
+  return k;
+}
+/* tr / tr_s of a receiver of one-byte characters whose every byte maps to one
+   byte (hit and map), `any` what the caller already counts as a change */
+static SP_INLINE const char *sp_tr_one_to_one(const char *s, size_t bl, const uint8_t hit[256], const uint8_t map[256],
+                                              int squeeze, int bin, int tobin, int any) {
+  char *r;
+  size_t n = bl;
+  if (!squeeze) {
+    r = sp_str_alloc(bl);
+    for (size_t i = 0; i < bl; i++) { r[i] = (char)map[(unsigned char)s[i]]; any |= hit[(unsigned char)s[i]]; }
+  } else if (bl <= 1024) {
+    char sb[1024];
+    n = sp_tr_squeeze_bytes(s, bl, hit, map, sb, &any);
+    r = sp_str_alloc(n);
+    if (n) memcpy(r, sb, n);
+  } else {
+    n = sp_tr_squeeze_bytes(s, bl, hit, map, NULL, &any);
+    r = sp_str_alloc(n);
+    sp_tr_squeeze_bytes(s, bl, hit, map, r, &any);
+  }
+  sp_str_tr_hit = any;
+  int rbin = tobin ? any : bin;
+  if (rbin) sp_str_mark_binary(r);
+  if (!rbin || n == 0) sp_str_mark_ascii7(r);
+  return r;
+}
 /* tr, and tr_s when `squeeze`: one body, inlined into each with the flag a
    constant, so that neither tests it per character. */
 static SP_INLINE const char *sp_str_tr_impl(const char *s, const char *from, const char *to, int squeeze) {
@@ -2348,6 +2418,19 @@ static SP_INLINE const char *sp_str_tr_impl(const char *s, const char *from, con
     sp_raise_cls("Encoding::CompatibilityError", "incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)");
   int bin = sbin || tobin;
   size_t fbl = sp_str_byte_len(from);
+  int s_a7 = bin ? sp_str_is_ascii7(s) : sp_str_check_ascii(s, bl);
+  int all_ascii = bin || s_a7;
+  /* an ASCII pair over one-byte characters: the kept tables (no BINARY
+     replacement then, so nothing counts as a change ahead) */
+  if (all_ascii && !tobin) {
+    const sp_tr_kept *k = sp_tr_kept_tables(from, fbl, to, sp_str_byte_len(to));
+    if (k && k->has_to) return sp_tr_one_to_one(s, bl, k->hit, k->map, squeeze, bin, 0, 0);
+    if (k) {
+      const char *r = sp_str_filter_bytes(s, bl, k->hit, bin, s_a7);
+      sp_str_tr_hit = sp_str_byte_len(r) != bl;
+      return r;
+    }
+  }
   int negate = (fbl > 1 && from[0] == '^');
   uint32_t fstack[256], tstack[256];
   size_t fn = 0, tn = 0;
@@ -2359,8 +2442,6 @@ static SP_INLINE const char *sp_str_tr_impl(const char *s, const char *from, con
     if (fcps != fstack) free(fcps);
     sp_tr_raise_bad();
   }
-  int s_a7 = bin ? sp_str_is_ascii7(s) : sp_str_check_ascii(s, bl);
-  int all_ascii = bin || s_a7;
   uint8_t hit[256], map[256];
   uint32_t rep256[256];
   size_t hi_from_count = 0;
@@ -2376,26 +2457,7 @@ static SP_INLINE const char *sp_str_tr_impl(const char *s, const char *from, con
   if (one_to_one) {
     if (fcps != fstack) free(fcps);
     if (tcps != tstack) free(tcps);
-    char *r;
-    size_t n = bl;
-    if (!squeeze) {
-      r = sp_str_alloc(bl);
-      for (size_t i = 0; i < bl; i++) { r[i] = (char)map[(unsigned char)s[i]]; any |= hit[(unsigned char)s[i]]; }
-    } else if (bl <= 1024) {
-      char sb[1024];
-      n = sp_tr_squeeze_bytes(s, bl, hit, map, sb, &any);
-      r = sp_str_alloc(n);
-      if (n) memcpy(r, sb, n);
-    } else {
-      n = sp_tr_squeeze_bytes(s, bl, hit, map, NULL, &any);
-      r = sp_str_alloc(n);
-      sp_tr_squeeze_bytes(s, bl, hit, map, r, &any);
-    }
-    sp_str_tr_hit = any;
-    int rbin = tobin ? any : bin;
-    if (rbin) sp_str_mark_binary(r);
-    if (!rbin || n == 0) sp_str_mark_ascii7(r);
-    return r;
+    return sp_tr_one_to_one(s, bl, hit, map, squeeze, bin, tobin, any);
   }
   if (tn == 0 && all_ascii) {
     if (fcps != fstack) free(fcps);

@@ -1931,6 +1931,10 @@ static int emit_respond_to_query(Compiler *c, int id, Buf *b, int recv, int argc
             /* a private or protected method, the program's own as much as a
                native one, answers only to a true include_all */
             int nonpublic = has && pr.vis != SP_VIS_PUBLIC;
+            /* (...and one of Object's public names the class defines itself, `def to_s` with a `private :to_s`: the
+               builtin surface below does not answer it for the class's values) */
+            if (nonpublic && uni_hid && !hid && pk != PR_ABSENT && pr.table && nhide < (int)(sizeof hide / sizeof hide[0]))
+              hide[nhide++] = k;
             /* an exception class with no method of its own for the name
                answers through a builtin reopening its runtime class is under */
             if (!has && (!xn || (!class_is_exc_subclass(c, k) && !class_is_exc_reopen(c, k)))) continue;

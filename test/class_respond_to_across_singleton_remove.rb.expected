@@ -1,0 +1,3 @@
+[true, [:lbl, :other], 1, true, true, [:m]]
+[true, [:other], :base, true, false, []]
+[false, NoMethodError]

@@ -612,6 +612,8 @@ int elab_history_open(Compiler *c, int cls, int sg, const char *name);
 /* ...does cls's own history of `name` hold a visibility word (`private :name`, a section), whose cell
    the run writes? */
 int elab_history_vis_word(Compiler *c, int cls, int sg, const char *name);
+/* Is main's def `name` private from each entry the record has of it, with no word elsewhere that may change it? */
+int elab_main_always_private(Compiler *c, const char *name);
 /* Does a placed visibility word for name's instance method stand in a class on cls's chains (cls, its superclasses,
    its descendants) or a module that may be mixed into one of them (onto an object too), past Object's and main's? */
 int elab_chain_vis_word(Compiler *c, int cls, const char *name);
@@ -1935,6 +1937,8 @@ int class_is_string_sub(Compiler *c, int k);   /* is class k below String (`clas
    written name. dedit_edit_call also checks possible argument values. */
 enum { DEDIT_UNDEF = 1, DEDIT_REMOVE, DEDIT_VIS, DEDIT_ALIAS, DEDIT_SDEF };
 int dedit_edit_call(Compiler *c, int id);
+/* The visibility names node v may hold, as bits 1 << BVIS_*; 0 when it may hold anything else. */
+int dedit_vis_values(Compiler *c, int v);
 int dedit_edit_used(Compiler *c);
 int dedit_shape(Compiler *c, int id, const char *name);
 int dedit_vis_any(Compiler *c);
@@ -1968,6 +1972,9 @@ int an_indexed_each_source(const NodeTable *nt, int recv);
    File.expand_path("...", __dir__) (malloc'd), or NULL. */
 char *an_library_read_path(Compiler *c, int nid);
 void an_node_dir(const NodeTable *nt, int id, char *dir, size_t cap);
+/* The builtin answer t of the call id on a boxed receiver, or TY_POLY where a
+   method of the name the receiver may reach answers another type. */
+TyKind an_poly_concrete(Compiler *c, int id, const char *name, TyKind t);
 
 /* Infer (and cache) the type of node `id`. Used during analysis; codegen
    reads the cached results via comp_ntype. */

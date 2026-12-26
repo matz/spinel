@@ -2328,6 +2328,10 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_text_remove_sibling_def.rb [promote] rc=1
 spinel: test/reject/class_macro_text_remove_sibling_def.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_method_missing_class_include_under_if.rb [default] rc=1
+spinel: test/reject/class_method_missing_class_include_under_if.rb:12: a class-side call of `x` with a class-side method_missing, where a private `x` of module Q, mixed into Class under a condition, may hide the public method
+== test/reject/class_method_missing_class_include_under_if.rb [promote] rc=1
+spinel: test/reject/class_method_missing_class_include_under_if.rb:12: a class-side call of `x` with a class-side method_missing, where a private `x` of module Q, mixed into Class under a condition, may hide the public method
 == test/reject/class_method_self_direct_word_barred.rb [default] rc=1
 spinel: test/reject/class_method_self_direct_word_barred.rb:8: undefined method 'private' for a Class: no class in the program defines a class method 'private' (NoMethodError)
 spinel: 1 refusal, nothing written
@@ -4441,12 +4445,6 @@ spinel: test/reject/pattern_binds_kwrest_bare_super.rb:10: a pattern that binds 
 spinel: 1 refusal, nothing written
 == test/reject/pattern_binds_kwrest_bare_super.rb [promote] rc=1
 spinel: test/reject/pattern_binds_kwrest_bare_super.rb:10: a pattern that binds a parameter to a value of another type, where a nested block or a bare super reads the parameter too; bind a local of another name
-spinel: 1 refusal, nothing written
-== test/reject/pattern_value_const_range.rb [default] rc=1
-spinel: test/reject/pattern_value_const_range.rb:7: unsupported value constant pattern other than an Integer, Float, String or Symbol: node N (ConstantPathNode)
-spinel: 1 refusal, nothing written
-== test/reject/pattern_value_const_range.rb [promote] rc=1
-spinel: test/reject/pattern_value_const_range.rb:7: unsupported value constant pattern other than an Integer, Float, String or Symbol: node N (ConstantPathNode)
 spinel: 1 refusal, nothing written
 == test/reject/platform_guard_match_state_logical_write.rb [default] rc=1
 spinel: test/reject/platform_guard_match_state_logical_write.rb:5: unsupported global variable or/and-write (unregistered global): node N (GlobalVariableOrWriteNode)

@@ -1855,6 +1855,7 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
   if (FX_IS("load") && argc == 2 && sp_poly_truthy(argv[1])) {
     const char *path = fx_load_path_file(sp_poly_arg_path(argv[0]));
     SP_GC_ROOT_STR(path);
+    if (strlen(path) != sp_str_byte_len(path)) sp_raise_cls("ArgumentError", "string contains null byte");
     size_t len;
     char *buf = fx_read_file(path, &len);
     if (!buf) sp_raise_load_error(path);
@@ -1874,6 +1875,7 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
   if (FX_IS("load") && (argc == 1 || (argc == 2 && !sp_poly_truthy(argv[1])))) {
     const char *path = fx_load_path_file(sp_poly_arg_path(argv[0]));
     SP_GC_ROOT_STR(path);
+    if (strlen(path) != sp_str_byte_len(path)) sp_raise_cls("ArgumentError", "string contains null byte");
     size_t len;
     char *buf = fx_read_file(path, &len);
     if (!buf) sp_raise_load_error(path);
@@ -1904,6 +1906,7 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
     sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String",
                                          argv[0].tag == SP_TAG_NIL ? "nil" : sp_poly_class_name(argv[0])));
   const char *arg = sp_poly_recv_s(argv[0], name);
+  if (strlen(arg) != sp_str_byte_len(arg)) sp_raise_cls("ArgumentError", "path name contains null byte");
   if (!rel && !(arg[0] == '/' || !strncmp(arg, "./", 2) || !strncmp(arg, "../", 3)))
     *out = fx_require_lib(arg);
   else

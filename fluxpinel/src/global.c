@@ -702,7 +702,7 @@ static int fx_io_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp
     }
   }
   if (FX_IS("reopen") && (argc == 1 || argc == 2) && !fx_is_io(argv[0])) {
-    const char *path = sp_poly_arg_path(argv[0]);
+    const char *path = fx_path_arg(argv[0]);
     SP_GC_ROOT_STR(path);
     const char *mode = argc == 2 && argv[1].tag != SP_TAG_NIL ? sp_poly_arg_str_chk(argv[1]) : NULL;
     SP_GC_ROOT_STR(mode);

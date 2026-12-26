@@ -3378,6 +3378,9 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
     ;
   else if (!rdef8 && (ret == TY_BOOL || ret == TY_POLY) && cplan_asks_respond_to_missing(c, id))
     buf_printf(b, " default: _t%d = %s; break;", tr, ret == TY_POLY ? "sp_box_bool(0)" : "0");
+  /* (the method_missing a call was split into, on a Class value with no hook: the miss of the call as written) */
+  else if (!rdef8 && cls_value_raise_name(nt, id, name) != name && !(kw && kw->kwh >= 0) && argc == an)
+    emit_poly_cls_miss_raise(c, id, name, argc, argv, atmp, atmp_ty, atmp_h, tv, b);
   else if (!rdef8) buf_printf(b, " default: %s; break;", rraise8);
   buf_puts(b, " } }\nelse ");
   free(ccls8); free(cmi8); free(cexp8);
@@ -5672,7 +5675,7 @@ static void emit_dyn_instance_method_miss(Compiler *c, int id, int t, Buf *b) {
 static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   int narm = 0; const int *arms = nt_arr(nt, id, "dyn_send_arms", &narm);
-  if (narm <= 0) return 0;
+  if (narm <= 0 && !(nt_int(nt, id, "dtb_inner", 0) && nt_int(nt, id, "dyn_send_complete", 0) > 0)) return 0;
   int argc; const int *argv = nt_call_args(nt, id, &argc);
   if (argc < 1 || !argv) return 0;
   /* a `&.` send answers nil for a nil receiver: its guard
@@ -6028,7 +6031,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     buf_puts(b, "default: ");
     if (dflt_label) buf_printf(b, "_sp_dflt%d: ; ", t);
   }
-  if (dt) {
+  if (dt && !fallback.top) {
     free(seen); free(mm_left);
     emit_dynamic_send_table_call(c, id, recv_held || !dsr ? recv : nt_ref(nt, arms[0], "receiver"), t, send_block, b);
     dsend_share(c, b, sw_at, t);
@@ -6058,6 +6061,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     arm_probe_end(c, &ap, mm_ok);
     view_unbind(sv_mm);
   }
+  if (fallback.top && !mm_ok) unsupported(c, id, "a send by a run-time name whose call of a top-level def cannot be compiled");
   if (miss_used && !mm_ok) unsupported(c, id, "a send by a run-time name whose method_missing call cannot be compiled");
   if (nmm_left) {
     /* the arms left to the default: one case that tests their predicate, or
@@ -14963,6 +14967,13 @@ static int elem_eq_bits(TyKind t) {
   TyKind e = ty_is_hash(t) ? ty_hash_val(t) : t == TY_INT_ARRAY ? TY_INT : t == TY_FLOAT_ARRAY ? TY_FLOAT : TY_POLY;
   return e == TY_INT ? 1 | 8 : e == TY_FLOAT ? 2 | 8 : e == TY_SYMBOL ? 4 | 8 : ty_is_string(e) ? 8 : ~0;
 }
+/* Is class k a Data or a Struct class, or below one: its builtin == compares the members (Struct#==, Data#==), not
+   BasicObject's identity */
+static int eq_chain_is_record(Compiler *c, int k) {
+  for (int g = 0; k >= 0 && k < c->nclasses && g <= c->nclasses; k = c->classes[k].parent, g++)
+    if (c->classes[k].is_struct || c->classes[k].is_data) return 1;
+  return 0;
+}
 static int eq_empty_hash_literal(const NodeTable *nt, int n) {
   if (nt_kind(nt, n) != NK_HashNode) return 0;
   int en = 0;
@@ -15721,7 +15732,8 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
   /* Object#equal? (and BasicObject#== builtin_only) pointer identity */
   if (argc == 1 && recv >= 0 && ty_is_object(rt) && !comp_ty_value_obj(c, rt) &&
       (is_equal_name(name) ? cplan_builtin_call(c, id) || !call_answers(c, -1, ty_object_class(rt), "equal?", 0, &ml)
-                           : nt_name_is(nt, id, SYM_EQ) && cplan_builtin_call(c, id) && !comp_chain_core_answers(c, ty_object_class(rt), name))) {
+                           : nt_name_is(nt, id, SYM_EQ) && cplan_builtin_call(c, id) && !comp_chain_core_answers(c, ty_object_class(rt), name) &&
+                             !eq_chain_is_record(c, ty_object_class(rt)))) {
     if (ty_is_object(a0) && !comp_ty_value_obj(c, a0)) {
       buf_puts(b, "((void *)("); emit_expr(c, recv, b); buf_puts(b, ") == (void *)(");
       emit_expr(c, argv[0], b); buf_puts(b, "))");
@@ -23421,13 +23433,19 @@ int emit_self_undef_raise(Compiler *c, int id, Buf *b) {
   emit_missing_raise(c, id, nt_vcall(c->nt, id) ? CM_NAMEERROR : CM_NOMETHOD_SELF, NULL, NULL, -1, -1, NULL, id, b);
   return 1;
 }
+/* The self text cplan_missing gave, for emit_missing_raise: NULL for a NameError with none, in an instance method,
+   whose self the run time describes */
+static const char *missing_self_text(int kind, int anon, const char *self) {
+  return kind == CM_NAMEERROR && anon < 0 && !self[0] ? NULL : self;
+}
 /* A call that finds no method where it runs (cplan_missing): its raise
    (emit_missing_raise) */
 static int emit_missing_call(Compiler *c, int id, Buf *b) {
   char self[160];
+  self[0] = '\0';
   int anon = -1, kind = cplan_missing(c, id, self, sizeof self, &anon);
   if (kind == CM_NONE) return 0;
-  emit_missing_raise(c, id, kind, NULL, self, -1, anon, NULL, id, b);
+  emit_missing_raise(c, id, kind, NULL, missing_self_text(kind, anon, self), -1, anon, NULL, id, b);
   return 1;
 }
 /* A constructor rejected at lookup still evaluates its operands. Its
@@ -23449,10 +23467,11 @@ static int emit_missing_in_operand(Compiler *c, int id, Buf *b) {
   int m = missing_call_raised(c, id);
   if (m < 0 || m == id) return 0;
   char self[160];
+  self[0] = '\0';
   int anon = -1, kind = cplan_missing(c, m, self, sizeof self, &anon);
   OrderRun run = { NULL, 0, 0 };
   missing_call_in_order(c, id, &run);
-  emit_missing_raise(c, m, kind, NULL, self, -1, anon, &run, id, b);
+  emit_missing_raise(c, m, kind, NULL, missing_self_text(kind, anon, self), -1, anon, &run, id, b);
   free(run.ids);
   return 1;
 }
@@ -25368,6 +25387,102 @@ int emit_guard_kind_test(const char *cn, const char *v, Buf *b) {
   }
   return 0;
 }
+
+/* Is emit_poly_isa_test's test for class cid no more than a comparison of the
+   value's cls_id with the ids of classes of the program? Marks them in ids,
+   one byte a class. 0, with none marked, where the test asks anything else: a
+   module, a reopened builtin, an exception, a subclass of Array or Hash. */
+int poly_isa_ids(Compiler *c, int cid, int exact, unsigned char *ids) {
+  if (cid < 0 || cid >= c->nclasses || class_is_builtin_class_reopen(c, cid) || comp_class_is_module(c, &c->classes[cid])) return 0;
+  int first = 1;
+  Buf exc = {0};
+  emit_exc_box_isa_arms(c, cid, "", exact, &first, &exc);
+  free(exc.p);
+  if (!first) return 0;
+  for (int pass = 0; pass < 2; pass++)
+    for (int k = 0; k < c->nclasses; k++) {
+      if (k != cid && !(exact ? visible_as_target(c, k, cid) : class_isa_user(c, k, cid))) continue;
+      if (c->classes[k].ary_root > 0) return 0;
+      if (pass) ids[k] = 1;
+    }
+  return 1;
+}
+
+/* `v.instance_of?(A) || v.is_a?(B) || ...` on one boxed local, as a dispatch
+   the compiler wrote asks it (enum_is_a_chain): a test of the value's class
+   against a set, where one `||` a class nested as deep as the program has
+   classes, and overflowed the C compiler's stack. A few runs of ids are
+   compared, more are looked up in a table. A test that asks more than the
+   class's id is or-ed after it. 0: id is no such chain, or a short one. */
+int emit_class_tests_or(Compiler *c, int id, Buf *b) {
+  enum { MIN_TESTS = 8, MAX_RUNS = 4 };
+  const NodeTable *nt = c->nt;
+  const char *var = NULL;
+  int n = 0, at = id, recv = -1;
+  for (;;) {
+    int more = nt_kind(nt, at) == NK_OrNode;
+    int t = more ? nt_ref(nt, at, "right") : at;
+    const char *nm = nt_kind(nt, t) == NK_CallNode ? nt_str(nt, t, "name") : NULL;
+    if (!nm || !is_kind_query(nm) || !nt_pass_flag(nt, t, NT_PF_BUILTIN_ONLY) || nt_int(nt, t, "iof_rebound", 0) ||
+        nt_ref(nt, t, "block") >= 0 || repr_of(c, t).kind == RK_BOXED || repr_as_ty(c, t) != TY_BOOL) return 0;
+    int argc; const int *argv = call_args(nt, t, &argc);
+    int rv = nt_ref(nt, t, "receiver");
+    const char *vn = rv >= 0 && nt_kind(nt, rv) == NK_LocalVariableReadNode ? nt_str(nt, rv, "name") : NULL;
+    if (argc != 1 || nt_kind(nt, argv[0]) != NK_ConstantReadNode || !nt_int(nt, argv[0], "class_test", 0) ||
+        !vn || (var && !sp_streq(var, vn)) || repr_of(c, rv).kind != RK_BOXED || repr_as_ty(c, rv) != TY_POLY ||
+        kind_query_to_dispatch(c, t, nm, TY_POLY)) return 0;
+    var = vn; recv = rv; n++;
+    if (!more) break;
+    at = nt_ref(nt, at, "left");
+  }
+  if (n < MIN_TESTS) return 0;
+  unsigned char *ids = calloc((size_t)c->nclasses + 1, 1);
+  if (!ids) return 0;
+  Buf rest = {0}, pre = {0};
+  at = id;
+  for (int k = 0; k < n; k++) {
+    int t = k < n - 1 ? nt_ref(nt, at, "right") : at;
+    if (k < n - 1) at = nt_ref(nt, at, "left");
+    int argc, cid = -1; const int *argv = call_args(nt, t, &argc);
+    char q[192];
+    if (isa_match_class(c, argv[0], q, sizeof q, &cid) &&
+        poly_isa_ids(c, cid, is_instance_of_query(nt_str(nt, t, "name")), ids)) continue;
+    buf_puts(&rest, " || ");
+    Buf *sv = g_pre; g_pre = &pre; emit_expr(c, t, &rest); g_pre = sv;
+  }
+  int runs = 0;
+  for (int k = 0; k < c->nclasses; k++) if (ids[k] && !(k && ids[k - 1])) runs++;
+  if (runs == 0 || (pre.p && pre.p[0])) { free(ids); free(rest.p); free(pre.p); return 0; }
+  int tv = ++g_tmp;
+  buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_expr(c, recv, b); buf_puts(b, "; ");
+  if (runs > MAX_RUNS) {
+    buf_printf(b, "static const unsigned char _cs%d[] = {", tv);
+    for (int k = 0; k < c->nclasses; k += 8) {
+      int bits = 0;
+      for (int j = 0; j < 8 && k + j < c->nclasses; j++) bits |= ids[k + j] << j;
+      buf_printf(b, "%s%d", k ? "," : "", bits);
+    }
+    buf_puts(b, "}; ");
+  }
+  buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && ", tv);
+  if (runs > MAX_RUNS)
+    buf_printf(b, "(unsigned)_t%d.cls_id < %du && (_cs%d[_t%d.cls_id >> 3] >> (_t%d.cls_id & 7) & 1)", tv, c->nclasses, tv, tv, tv);
+  else {
+    const char *sep = "(";
+    for (int k = 0; k < c->nclasses; k++) {
+      if (!ids[k] || (k && ids[k - 1])) continue;
+      int e = k; while (e + 1 < c->nclasses && ids[e + 1]) e++;
+      if (e == k) buf_printf(b, "%s_t%d.cls_id == %d", sep, tv, k);
+      else buf_printf(b, "%s(_t%d.cls_id >= %d && _t%d.cls_id <= %d)", sep, tv, k, tv, e);
+      sep = " || ";
+    }
+    buf_puts(b, ")");
+  }
+  buf_printf(b, ")%s; })", rest.p ? rest.p : "");
+  free(ids); free(rest.p); free(pre.p);
+  return 1;
+}
+
 /* The runtime test for `<poly value v> is_a? <class named cn>` (exact: the
    instance_of? form, no ancestry). Shared by is_a?/kind_of?/instance_of? and by
    `Klass === poly`, which used to carry its own shorter copy of the table and

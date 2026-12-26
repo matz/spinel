@@ -4636,6 +4636,7 @@ static SP_O0_INLINE SP_UNUSED sp_int sp_io_whence(sp_RbVal v) {
    class itself answers each of these names (rand, bytes, seed) from its
    default generator, as `Random.bytes(n)` written on the constant does. */
 sp_Random *sp_poly_random_recv(sp_RbVal v, const char *name);
+sp_Random *sp_poly_random_draws(sp_RbVal v, const char *name);
 /* The doubles in the order of their values, as int64 keys (CRuby's
    double_as_int64 / int64_as_double_to_num for Range#bsearch): a key one
    up is the next double up, and -Infinity / +Infinity are keys too. */
@@ -8321,6 +8322,12 @@ sp_float sp_poly_float_recv(sp_RbVal v, const char *m);
    of the owner's kind is its heap copy, read by value; anything else raises
    the NoMethodError the call would have raised. */
 sp_Range sp_poly_range_recv(sp_RbVal v, const char *m);
+/* first(n)'s beginless check on a Range a boxed value holds (Range's first(n) walk called on one): any other value
+   has no beginless bound to refuse */
+static inline SP_UNUSED void sp_poly_range_first_check(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p) sp_range_first_check(*(sp_Range *)v.v.p);
+}
+#define sp_range_first_check_any(r) _Generic((r), sp_RbVal: sp_poly_range_first_check, default: sp_range_first_check)(r)
 sp_FloatRange sp_poly_frange_recv(sp_RbVal v, const char *m);
 sp_TimeRange *sp_poly_trange_recv(sp_RbVal v, const char *m);
 sp_ObjRange *sp_poly_orange_recv(sp_RbVal v, const char *m);

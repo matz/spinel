@@ -1387,6 +1387,7 @@ const char *bridge_blk_arg(Compiler *c, int mi)          { return bridge_has_blk
 
 static void bridge_call_text(Compiler *c, int tmi, const char *self_arg, Buf *out);
 static int root_conv_arm_method(Compiler *c, int k, const char *conv);
+static int root_conv_class_arm(Compiler *c, int k, const char *conv, int *ifn);
 /* The direct call of conversion method `mi` on `self`, with no arguments:
    its receiver taken first (rooted when `root`, a pointer the defaults may
    outlive a collection of), then each default in declaration order
@@ -1707,7 +1708,8 @@ static int emit_obj_conv(Compiler *c, int node, const char *conv, TyKind want,
   /* none on the class's chain: the roots' (a top-level def, a reopened Object's), which the boxed object's bridge
      calls and judges (emit_root_conv_arms) */
   if (cplan_conv_root_method(c, ic_operand_host(c, node), cid, conv) >= 0) {
-    if (root_conv_arm_method(c, cid, conv) < 0) {
+    int ifn = -1;
+    if ((sp_streq(conv, "to_int") || sp_streq(conv, "to_path") ? root_conv_class_arm(c, cid, conv, &ifn) : root_conv_arm_method(c, cid, conv)) < 0) {
       char rmsg[256];
       snprintf(rmsg, sizeof rmsg, "an implicit conversion of an object other than main through the top-level #%s, "
                "which reads self, is not supported: it would run with main as self; define #%s in a class or in a "
@@ -2388,6 +2390,26 @@ int emitted_no_method(const char *txt) {
   return emitted_nomethod_token(txt) || (txt && strncmp(txt, "sp_raise_unrouted(", 18) == 0);
 }
 
+/* Past the C comment that starts at q, or NULL */
+static const char *c_past_comment(const char *q, const char *end) {
+  if (*q != '/' || q + 1 >= end) return NULL;
+  if (q[1] == '*') {
+    q += 2;
+    while (q + 1 < end && !(q[0] == '*' && q[1] == '/')) q++;
+    return (q + 1 < end) ? q + 2 : end;
+  }
+  if (q[1] != '/') return NULL;
+  while (q < end && *q != '\n') q++;
+  return q;
+}
+/* Past the C string or character literal that starts at q, or NULL */
+static const char *c_past_quoted(const char *q, const char *end) {
+  if (*q != '"' && *q != '\'') return NULL;
+  char qt = *q++;
+  while (q < end && *q != qt) q += (*q == '\\' && q + 1 < end) ? 2 : 1;
+  return q < end ? q + 1 : q;
+}
+
 /* Is C label `lbl[0..len-1]:` defined inside `[start, end)` at statement
    position (skipping strings, chars, comments, and `#line` directives)? */
 static int stmt_expr_has_label(const char *start, const char *end, const char *lbl, size_t len) {
@@ -2395,23 +2417,9 @@ static int stmt_expr_has_label(const char *start, const char *end, const char *l
   for (const char *q = start; q < end; ) {
     if (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r') { q++; continue; }
     if (*q == '#' && strncmp(q, "#line", 5) == 0) { while (q < end && *q != '\n') q++; continue; }
-    if (q[0] == '/' && q + 1 < end && q[1] == '*') {
-      q += 2;
-      while (q + 1 < end && !(q[0] == '*' && q[1] == '/')) q++;
-      q = (q + 1 < end) ? q + 2 : end;
-      continue;
-    }
-    if (q[0] == '/' && q + 1 < end && q[1] == '/') {
-      while (q < end && *q != '\n') q++;
-      continue;
-    }
-    if (*q == '"' || *q == '\'') {
-      char qt = *q++;
-      while (q < end && *q != qt) q += (*q == '\\' && q + 1 < end) ? 2 : 1;
-      if (q < end) q++;
-      prev = '"';
-      continue;
-    }
+    const char *past = c_past_comment(q, end);
+    if (past) { q = past; continue; }
+    if ((past = c_past_quoted(q, end))) { q = past; prev = '"'; continue; }
     if (isalpha((unsigned char)*q) || *q == '_') {
       const char *id = q;
       while (q < end && (isalnum((unsigned char)*q) || *q == '_')) q++;
@@ -2438,22 +2446,8 @@ static int stmt_expr_has_label(const char *start, const char *end, const char *l
    early-return label, even from inside a nested `({ ... })`). */
 static int stmt_expr_gotos_local(const char *start, const char *end) {
   for (const char *q = start; q < end; ) {
-    if (q[0] == '/' && q + 1 < end && q[1] == '*') {
-      q += 2;
-      while (q + 1 < end && !(q[0] == '*' && q[1] == '/')) q++;
-      q = (q + 1 < end) ? q + 2 : end;
-      continue;
-    }
-    if (q[0] == '/' && q + 1 < end && q[1] == '/') {
-      while (q < end && *q != '\n') q++;
-      continue;
-    }
-    if (*q == '"' || *q == '\'') {
-      char qt = *q++;
-      while (q < end && *q != qt) q += (*q == '\\' && q + 1 < end) ? 2 : 1;
-      if (q < end) q++;
-      continue;
-    }
+    const char *past = c_past_comment(q, end);
+    if (past || (past = c_past_quoted(q, end))) { q = past; continue; }
     if (q[0] == 'g' && (size_t)(end - q) >= 5 && strncmp(q, "goto", 4) == 0 &&
         (q == start || (!isalnum((unsigned char)q[-1]) && q[-1] != '_')) &&
         (q[4] == ' ' || q[4] == '\t' || q[4] == '\n')) {
@@ -17911,7 +17905,9 @@ static void emit_obj_each_a_dispatch(Compiler *c, Buf *b) {
 static int obj_each_gen_text(Compiler *c, int cid, const char *v, char *out, size_t cap) {
   if (enum_hook_skips(c, cid)) return 0;
   if (!comp_enum_reaches(c, cid)) return 0;
-  CplanClassHook h = cplan_enum_helper_hook(c, cid, "__to_enum#each");
+  /* (the one that knows the class's size, for each_slice's and each_cons's) */
+  CplanClassHook h = cplan_enum_helper_hook(c, cid, "__to_win_enum#each");
+  if (h.mi < 0) h = cplan_enum_helper_hook(c, cid, "__to_enum#each");
   if (h.mi < 0) return 0;
   int mi = h.mi, defc = h.def_class;
   TyKind mret = (TyKind)c->scopes[mi].ret;
@@ -18706,12 +18702,54 @@ static void conv_bridge_self(Compiler *c, int tmi, int callee, char *out, size_t
   if (repr_self_boxed(c, tmi)) snprintf(out, n, "sp_box_obj(p, cls_id)");
   else snprintf(out, n, "(sp_%s *)p", c->classes[callee].c_name);
 }
+/* The if node of top-level def rm's dispatcher, the one desugar_conditional_defs makes for a def under a condition:
+   its predicates ask whether an arm ran, its else arm raises NoMethodError. -1 for any other def. */
+static int root_conv_cond_disp_if(Compiler *c, int rm) {
+  const NodeTable *nt = c->nt;
+  int k = c->scopes[rm].class_id, dn = k < 0 || k == comp_core_class(c, CORE_OBJECT) ? c->scopes[rm].def_node : -1;
+  if (dn < 0 || !nt_int(nt, dn, "cond_raise_els", 0) || nt_int(nt, dn, "cond_first_arm", 0) <= 0) return -1;
+  int bd = nt_ref(nt, dn, "body"), n = 0;
+  const int *st = bd >= 0 && nt_kind(nt, bd) == NK_StatementsNode ? nt_arr(nt, bd, "body", &n) : NULL;
+  return n == 1 && nt_kind(nt, st[0]) == NK_IfNode ? st[0] : -1;
+}
+/* " (an arm of the dispatcher ran)", its if node's predicates */
+static void emit_cond_disp_live(Compiler *c, int ifn, Buf *b) {
+  buf_puts(b, "(");
+  for (int q = ifn, first = 1; q >= 0 && nt_kind(c->nt, q) == NK_IfNode; q = nt_ref(c->nt, q, "subsequent"), first = 0) {
+    if (!first) buf_puts(b, " || ");
+    buf_puts(b, "("); emit_cond(c, nt_ref(c->nt, q, "predicate"), b); buf_puts(b, ")");
+  }
+  buf_puts(b, ")");
+}
+/* Does an arm of dispatcher rm (root_conv_cond_disp_if) read self? */
+static int cond_disp_arm_reads_self(Compiler *c, int rm) {
+  for (int a = nt_int(c->nt, c->scopes[rm].def_node, "cond_first_arm", 0); a > 0; a = nt_int(c->nt, a, "cond_next_arm", 0)) {
+    const char *an = nt_str(c->nt, a, "name");
+    if (!an || cplan_top_name_reads_self(c, an)) return 1;
+  }
+  return 0;
+}
 /* The method a bridge's arm for class k (-1: a plain Object, main or Object.new) calls where k's chain has no `conv`:
    the roots' (cplan_conv_root_method). A top-level def that reads self is called on main alone: its lowering takes
    main's self */
 static int root_conv_arm_method(Compiler *c, int k, const char *conv) {
   int rm = cplan_conv_root_method(c, -1, k, conv);
   return rm >= 0 && c->scopes[rm].class_id < 0 && k >= 0 && cplan_top_name_reads_self(c, conv) ? -1 : rm;
+}
+/* root_conv_arm_method for the #to_int and #to_path bridges' class arms (emit_root_conv_arms), which also take a
+   top-level def under a condition whose arms read no self: called once one of them ran, the class's object having
+   none before, as CRuby's has not. *ifn: the dispatcher's if node (root_conv_cond_disp_if), whose test the arm
+   writes, or -1 */
+static int root_conv_class_arm(Compiler *c, int k, const char *conv, int *ifn) {
+  int rm = root_conv_arm_method(c, k, conv);
+  *ifn = -1;
+  if (rm < 0 && (rm = cplan_conv_root_method(c, -1, k, conv)) >= 0 &&
+      ((*ifn = root_conv_cond_disp_if(c, rm)) < 0 || cond_disp_arm_reads_self(c, rm))) {
+    *ifn = -1;
+    return -1;
+  }
+  if (rm >= 0 && *ifn < 0) *ifn = root_conv_cond_disp_if(c, rm);
+  return rm;
 }
 /* The body of that arm, up to its answer: rm called on the boxed object (cls_id `k`), or with no self for a
    top-level def, into a rooted `r` */
@@ -18727,9 +18765,13 @@ static void emit_root_conv_arms(Compiler *c, Buf *b, const char *mname, TyKind w
   for (int i = 0; i < c->nclasses; i++) {
     if (!class_has_obj_arm(c, i) || cplan_conv_bridge_hook(c, i, mname, want, want == TY_STRING ? 0 : 2, NULL).def_class >= 0)
       continue;
-    int rm = root_conv_arm_method(c, i, mname);
+    int ifn = -1, rm = root_conv_class_arm(c, i, mname, &ifn);
     if (rm < 0) continue;
     buf_printf(b, "    case %d: { ", i);
+    if (ifn >= 0) {
+      buf_puts(b, "if (!"); emit_cond_disp_live(c, ifn, b);
+      buf_puts(b, want == TY_INT ? ") { *ok = 0; return 0; } " : ") return NULL; ");
+    }
     emit_root_conv_call(c, rm, "cls_id", b);
     buf_puts(b, want == TY_INT ? "*ok = 1; return sp_obj_to_int_answer(cls_id, r); }\n" : "return sp_poly_unbox_s(r); }\n");
   }
@@ -18798,7 +18840,15 @@ static void emit_root_conv_fn(Compiler *c, Buf *b) {
     Buf gb = {0};
     if (emit_root_conv_guard(c, root_conv_names[w], &gb)) buf_printf(b, "if (!(%s)) break; ", gb.p);
     free(gb.p);
-    if (c->scopes[rm].class_id < 0 && cplan_top_name_reads_self(c, root_conv_names[w]))
+    int disp_ifn = root_conv_cond_disp_if(c, rm);
+    if (disp_ifn >= 0) {
+      /* (a top-level def under a condition: its dispatcher's else arm raises NoMethodError, which names main, where
+         CRuby's conversion finds no method of an object whose def has not run; asked of an object, the bridge calls
+         the dispatcher only once one of its arms ran, and the main-self guard is for an arm that reads self) */
+      buf_puts(b, "if (!"); emit_cond_disp_live(c, disp_ifn, b); buf_puts(b, ") break; ");
+      if (c->scopes[rm].class_id < 0 && cond_disp_arm_reads_self(c, rm)) buf_puts(b, "if (self.tag != SP_TAG_OBJ || self.v.p != sp_main_self().v.p) break; ");
+    }
+    else if (c->scopes[rm].class_id < 0 && cplan_top_name_reads_self(c, root_conv_names[w]))
       buf_puts(b, "if (self.tag != SP_TAG_OBJ || self.v.p != sp_main_self().v.p) break; ");
     buf_puts(b, "sp_RbVal r = ");
     emit_zero_arg_boxed_call(c, rm, c->scopes[rm].class_id < 0 ? NULL : "self", b);
@@ -25467,10 +25517,12 @@ static void emit_user_coerce_dispatch(Compiler *c, Buf *b) {
 }
 
 /* Can a hash table's call run this #hash: it answers a kind the table reads,
-   or it needs an argument (a parameter or a keyword with no default), where
-   the call raises whatever it answers? */
+   any other (true, a String: CRuby's TypeError of the answer,
+   sp_hash_answer_word), or it needs an argument (a parameter or a keyword
+   with no default), where the call raises whatever it answers? */
 static int hash_method_emits(const Scope *s) {
   if (s->ret == TY_INT || s->ret == TY_POLY || s->nrequired > 0) return 1;
+  if (s->ret != TY_UNKNOWN && !ty_is_nil_or_void(s->ret)) return 1;
   for (int i = 0; i < s->nparams; i++)
     if (i != s->rest_idx && i != s->kwrest_idx && (!s->pdefault || s->pdefault[i] < 0)) return 1;
   return 0;
@@ -25716,8 +25768,15 @@ static void emit_obj_hash_arm(Compiler *c, int k, int label, Buf *b) {
     buf_printf(b, "return sp_oint_arg(%s(%s%s));", mc_method(c, m), self, ha);
   else if (m->ret == TY_INT)
     buf_printf(b, "return (sp_int)%s(%s%s);", mc_method(c, m), self, ha);
-  else
+  else if (m->ret == TY_POLY)
     buf_printf(b, "return sp_hash_answer_word(%s(%s%s));", mc_method(c, m), self, ha);
+  else {
+    Buf callb = {0}, boxb = {0};
+    buf_printf(&callb, "%s(%s%s)", mc_method(c, m), self, ha);
+    emit_boxed_ret_call(c, m, callb.p, &boxb);
+    buf_printf(b, "return sp_hash_answer_word(%s);", boxb.p ? boxb.p : "sp_box_nil()");
+    free(callb.p); free(boxb.p);
+  }
   free(hargs.p);
   if (h_guarded) {
     buf_puts(b, " }");
@@ -32516,6 +32575,15 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
       if (!cn0 || !c->classes[i].name || sp_streq(cn0, c->classes[i].name) ||
           is_exc_name(c->classes[i].name) || is_builtin_class_name(c->classes[i].name)) continue;
       buf_printf(b, "  if(!strcmp(cls,\"%s\"))return ((sp_Class){%d});\n", c->classes[i].name, i);
+    }
+    /* (a reopened builtin exception class, `class IOError; def self.name`: its class value carries the
+       reopening's index, as the constant's does, so the class-value arms find its class methods) */
+    for (int i = 0; i < c->nclasses; i++) {
+      const char *nm = c->classes[i].name;
+      if (!nm || (any && class_is_exc_subclass(c, i)) || !is_builtin_reopen(nm) || !is_builtin_exception_name(nm) ||
+          comp_class_is_module(c, &c->classes[i]))
+        continue;
+      buf_printf(b, "  if(!strcmp(cls,\"%s\"))return ((sp_Class){%d});\n", nm, i);
     }
     buf_puts(b, "  return ((sp_Class){-1, cls});\n}\n");
     /* The modules each exception class includes, for the module-aware match.

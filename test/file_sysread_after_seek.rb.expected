@@ -1,0 +1,36 @@
+sysread 2: "AB"
+readpartial 2: "AB"
+sysread 9 buf: "ABC\n"
+sysread 9: "ABC\n"
+read: "ABC\n"
+sysread 10000 after rewind: 10000
+sysread 10000 after seek: 9995
+first: "one"
+after rewind: "two!"
+after seek: "3"
+sys: "abc"
+pos: 3
+sys2: 9000
+pos2: 9003
+read: "hijkl"
+pos3: 9008
+gets: "abcd"
+long: 9000
+pos4: 9000
+read4: "efghi"
+rest: 995
+eof: true
+err: EOFError
+long2: 6000
+pos5: 6006
+part: 10000
+same: true
+wrote: 8000
+syswrote: [8000, 8002, "aaa"]
+r: ["01234", "0123456", 7, "012345678", 109, "90", 111, "1", 112, "789", 10000, true, "0123", 24, "456789", 30]
+r+: ["01234", "0123456", 7, "012345678", 109, "90", 111, "1", 112, "789", 10000, true, "0123", 24, "456789", 30]
+after write: "0123"
+end: 10000
+a+: ["01234", "0123456", 7, "012345678", 109, "90", 111, "1", 112, "789", 10000, true, "0123", 24, "456789", 30]
+after write: "0123"
+end: 10004

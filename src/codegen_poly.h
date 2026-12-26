@@ -122,6 +122,8 @@ typedef struct {
   int kwh_tmp;          /* the keyword Hash a callable arm takes, declared ahead
                            of the pre-arms (emit_poly_callable_kwh_decl); 0 for none */
 } PolyTemps;
+void emit_poly_cls_miss_raise(Compiler *c, int id, const char *name, int argc, const int *argv, const int *atmp,
+                              const TyKind *atmp_ty, const unsigned char *atmp_h, int tv, Buf *b);
 void emit_poly_class_row(Compiler *c, const char *name, const PolyTemps *T, Buf *b);
 int  emit_poly_callable_kwh_decl(Compiler *c, const char *name, const PolySpecialsN *ps, const PolyTemps *T,
                                  const PolyKw *kw, Buf *b);

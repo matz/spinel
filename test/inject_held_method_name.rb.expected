@@ -1,0 +1,13 @@
+6
+6
+30
+103
+12
+1
+no implicit conversion of Array into Integer
+undefined method 'nope' for an instance of Integer
+3 is not a symbol nor a string
+nil is not a symbol nor a string
+3
+"ab"
+4.5

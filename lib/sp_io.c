@@ -1765,6 +1765,97 @@ static sp_int sp_sock_write(sp_File *f, const char *s, size_t n) { return sp_soc
    read/write switching hazard on the shared FILE*. A handle whose writes
    park (sp_io_write_parks) keeps sp_sock_write, which already writes
    straight to the descriptor. */
+/* A read(2) has moved the descriptor: stdio forgets the offset that a seek
+   left it, and asks the descriptor for the next ftello. */
+static int sp_io_mode_allows(sp_File *f, int writing);
+static void sp_io_offset_moved(FILE *fp) {
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__)
+  fp->_flags &= ~0x1000;   /* __SOFF */
+#elif defined(__GLIBC__)
+  fp->_offset = -1;   /* _IO_pos_BAD */
+#else
+  (void)fp;
+#endif
+}
+/* Drops what stdio holds to read, with its offset and its end-of-file flag: the
+   offset of the stream is that of the descriptor then. */
+static void sp_io_read_drop(FILE *fp) {
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+  fpurge(fp);
+#else
+  __fpurge(fp);   /* (Windows: win32/sp_win32.c) */
+#endif
+  sp_io_offset_moved(fp);
+  sp_io_clear_stale(fp);
+}
+/* Empties what stdio holds to read, and sets the descriptor to the offset of
+   the stream, as CRuby does before a write. Else BSD stdio writes where the
+   read of the buffer ended, and glibc crashes on a write while it reads what
+   ungetc put back. A pipe has no offset, and keeps its bytes. With more put
+   back than was read, the descriptor stays where it is. */
+void sp_io_read_settle(sp_File *f) {
+  /* (a use, as another thread can close the handle; the call that follows raises then) */
+  if (f->own_buf || !sp_io_mode_allows(f, 0) || !sp_io_try_use(f)) return;
+  if (sp_io_pending(f) || sp_io_in_backup(f->fp)) {
+    off_t held = (off_t)(sp_io_pending(f) + sp_io_behind_backup(f->fp));
+    if (lseek(fileno(f->fp), -held, SEEK_CUR) >= 0 || errno == EINVAL) sp_io_read_drop(f->fp);
+  }
+  sp_io_unuse(f);
+}
+static int sp_io_seek_used(sp_File *f, off_t off, int whence);
+/* A seek of the stream: CRuby drops its buffer there, where stdio can keep it
+   and leave a sysread after the seek short. Answers -1 with errno. */
+int sp_io_seek(sp_File *f, off_t off, int whence) {
+  sp_io_write_settle(f);
+  sp_io_use(f);
+  int r = sp_io_seek_used(f, off, whence), e = errno;
+  sp_io_unuse(f);
+  errno = e;
+  return r;
+}
+static int sp_io_seek_used(sp_File *f, off_t off, int whence) {
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__GLIBC__)
+  int fd = f->own_buf ? -1 : fileno(f->fp);
+  if (fd >= 0) {
+    if (whence == SEEK_CUR) sp_io_read_settle(f);   /* (counts from the offset of the stream) */
+    if (lseek(fd, off, whence) < 0) return -1;
+    sp_io_read_drop(f->fp);
+    return 0;
+  }
+#endif
+  if (fseeko(f->fp, off, whence) != 0) return -1;
+  sp_io_read_settle(f);
+  return 0;
+}
+static SP_NORETURN void sp_io_raise_write(sp_File *f, int e);
+/* What waits to be written goes out before a read or a seek of the file. */
+void sp_io_write_settle(sp_File *f) {
+  const char *base;
+  int e = 0;
+  /* (a stream that only reads has no output, and most reads end here) */
+  if (f->own_buf || !sp_io_mode_allows(f, 1) || !sp_io_try_use(f)) return;
+#if defined(__GLIBC__)
+  /* glibc stays in its mode for writing after a flush, and an ungetc in that
+     mode breaks its buffers: a seek to where it is ends the mode */
+  const int putting = (f->fp->_flags & 0x800) != 0;   /* _IO_CURRENTLY_PUTTING */
+#else
+  const int putting = 0;
+#endif
+  const int output = sp_io_output(f->fp, &base) > 0;
+  if ((output || putting) && !sp_io_parkable(f)) {   /* a pipe has no offset, and its flush can wait */
+    if (output && fflush(f->fp) != 0) {
+      e = errno;
+      clearerr(f->fp);
+      if (e == EBADF) e = 0;
+    }
+    if (!e) {
+      sp_io_offset_moved(f->fp);
+      if (putting) fseeko(f->fp, 0, SEEK_CUR);
+    }
+  }
+  sp_io_unuse(f);
+  if (e) sp_io_raise_write(f, e);
+}
 static sp_int sp_io_write_raw(sp_File *f, const char *s, size_t n) {
   FILE *fp = sp_io_enter(f);
   int fd = fileno(fp);
@@ -1791,6 +1882,7 @@ static sp_int sp_io_write_raw(sp_File *f, const char *s, size_t n) {
   if (pos >= 0 && fseeko(fp, pos, SEEK_SET) != 0) bad = 1;
   sp_io_leave(f);
   if (bad) sp_file_raise_errno("write", "file");
+  sp_io_read_settle(f);
   return (sp_int)n;
 }
 
@@ -1827,6 +1919,7 @@ void sp_io_check_writable(sp_File *f) {
   SP_IO_OPEN(f);
   if (!sp_io_mode_allows(f, 1))
     sp_raise_cls("IOError", (&("\xff" "not opened for writing")[1]));
+  sp_io_read_settle(f);
 }
 /* The descriptor, for a call made on it outside this file (File#stat,
    #chmod, #chown, #size): a use of the handle is taken, so a close on
@@ -1861,6 +1954,7 @@ void sp_io_check_readable(sp_File *f) {
   SP_IO_OPEN(f);
   if (!sp_io_mode_allows(f, 0))
     sp_raise_cls("IOError", (&("\xff" "not opened for reading")[1]));
+  sp_io_write_settle(f);
 }
 
 /* Do this handle's writes wait in the scheduler while the descriptor is
@@ -1901,8 +1995,11 @@ static sp_int sp_File_write_len(sp_File *f, const char *s, size_t n) {SP_GC_ROOT
   if (SP_UNLIKELY(put < n)) sp_io_write_stopped(f);
   return (sp_int)put;
 }
-/* Kernel#warn's line on $stderr's handle: the same write as IO#write */
+/* Kernel#warn's line on $stderr's handle: the same write as IO#write, whose
+   IOError a closed or read-only stream gives. CRuby writes to the process's
+   own stderr with stdio, whether or not STDERR is closed. */
 void sp_File_write_bytes(sp_File *f, const char *s, size_t n) {SP_GC_ROOT(f);SP_GC_ROOT_STR(s);
+  if (n && f != sp_io_stderr()) sp_io_check_writable(f);
   sp_File_write_len(f, s, n);
 }
 
@@ -6194,6 +6291,7 @@ const char *sp_File_readpartial_or_nil(sp_File *f, sp_int n) {SP_GC_ROOT(f);
        a read does not wait: nothing raises under the lock */
     do { got = read(fileno(fp), r, (size_t)n); } while (got < 0 && errno == EINTR);
     int e = errno;
+    sp_io_offset_moved(fp);
     funlockfile(fp);
     errno = e;
   }
@@ -6339,6 +6437,7 @@ const char *sp_File_readpartial_into(sp_File *f, sp_int n, sp_String *buf) {SP_G
        a read does not wait: nothing raises under the lock */
     do { got = read(fileno(fp), tmp, (size_t)n); } while (got < 0 && errno == EINTR);
     int e = errno;
+    sp_io_offset_moved(fp);
     funlockfile(fp);
     errno = e;
   }
@@ -7053,18 +7152,40 @@ sp_int sp_File_seek(sp_File *f, sp_int off, sp_int whence) {
      Errno read the -1 as a successful seek (#4623); so is a whence that
      names no position */
   if (w == -1) { errno = EINVAL; sp_file_raise_errno("rb_io_seek", f->path ? f->path : ""); }
-  if (fseeko(f->fp, (off_t)off, w) != 0) sp_file_raise_errno("rb_io_seek", f->path ? f->path : "");
+  if (sp_io_seek(f, (off_t)off, w) != 0) sp_file_raise_errno("rb_io_seek", f->path ? f->path : "");
   return 0;
 }
 
+static off_t sp_io_tell_used(sp_File *f) {
+  /* below 0 when ungetc put back more than was read, as in CRuby, where ftello has no answer */
+  if (!f->own_buf) {   /* (stdio can have an offset from before a syswrite or a read of the descriptor) */
+    /* what is read ahead goes back to the descriptor, so a sysread after it starts there */
+    const off_t held = (off_t)(sp_io_pending(f) + sp_io_behind_backup(f->fp));
+    off_t at = lseek(fileno(f->fp), -held, SEEK_CUR);
+    if (at >= 0) {
+      if (held || sp_io_in_backup(f->fp)) sp_io_read_drop(f->fp);
+      return at;
+    }
+    at = lseek(fileno(f->fp), 0, SEEK_CUR);
+    if (at >= 0) return at - held;
+  }
+  return ftello(f->fp);
+}
 sp_int sp_File_tell(sp_File *f) {
   SP_IO_OPEN(f);
-  return (sp_int)ftello(f->fp);
+  sp_io_write_settle(f);   /* (where a write in append mode goes is known once it is out) */
+  sp_io_use(f);
+  const off_t at = sp_io_tell_used(f);
+  sp_io_unuse(f);
+  return (sp_int)at;
 }
 
 sp_int sp_File_rewind(sp_File *f) {
   SP_IO_OPEN(f);
-  rewind(f->fp);
+  if (sp_io_seek(f, 0, SEEK_SET) != 0) {   /* (a pipe: no error, as rewind(3) has none) */
+    clearerr(sp_io_use(f));
+    sp_io_unuse(f);
+  }
   return 0;
 }
 

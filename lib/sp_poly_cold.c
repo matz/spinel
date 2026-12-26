@@ -12500,14 +12500,11 @@ sp_PolyArray *sp_poly_zip_n(sp_RbVal a, sp_PolyArray *ops) {
 void sp_poly_warn_line(sp_RbVal v, sp_File *f) { v = sp_arr_res(v);
   SP_GC_ROOT(f);
   if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) {
-    /* rooted while its elements render, as sp_poly_warn_text roots it */
-    SP_GC_ROOT_RBVAL(v);
-    /* an Array inside itself is "[...]", as in sp_File_puts_val */
-    if (sp_poly_recur_seen(SP_POLY_RECUR_PUTS, v.v.p, NULL)) { sp_File_write_bytes(f ? f : sp_io_stderr(), SPL("[...]\n"), 6); return; }
-    int pmark = sp_poly_recur_push(SP_POLY_RECUR_PUTS, v.v.p, NULL);
-    sp_int n = sp_poly_arr_len(v);
-    for (sp_int i = 0; i < n; i++) sp_poly_warn_line(sp_poly_each_elem(v, i), f);
-    sp_poly_recur_pop(pmark);
+    /* every element renders before any is written, and the lines are one
+       write, as CRuby's warn has them: a to_s that raises leaves nothing */
+    const char *t = sp_poly_warn_text(v); SP_GC_ROOT_STR(t);
+    size_t tn = sp_str_byte_len(t);
+    if (tn) sp_File_write_bytes(f ? f : sp_io_stderr(), t, tn);
     return;
   }
   const char *s = sp_poly_to_s(v);
@@ -12582,8 +12579,10 @@ const char *sp_upl_prefix(sp_int up) {
   sp_raise_cls("NotImplementedError", "warn(uplevel:) of a frame entered through a Method object or another call that records nothing");
 }
 
+/* (an empty text writes nothing, to a closed stream as well) */
 void sp_upl_warn_write(const char *t, sp_File *f) {
-  sp_File_write_bytes(f ? f : sp_io_stderr(), t, sp_str_byte_len(t));
+  size_t n = sp_str_byte_len(t);
+  if (n) sp_File_write_bytes(f ? f : sp_io_stderr(), t, n);
 }
 /* warn's prefix and messages, as one text; NULL for no messages, which
    writes nothing (an empty Array message writes the prefix alone) */
@@ -16188,18 +16187,28 @@ sp_PolyArray *sp_poly_zip_none(sp_RbVal a) {
   return r;
 }
 
+/* the lines of an Array message, nested ones in place, onto acc */
+static void sp_warn_text_into(sp_String *acc, sp_RbVal v) {
+  SP_GC_ROOT(acc);
+  v = sp_arr_res(v);
+  if (!(v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id))) {
+    sp_String_append_bin(acc, sp_poly_warn_text(v));
+    return;
+  }
+  SP_GC_ROOT_RBVAL(v);
+  /* an Array inside itself is "[...]", as in sp_File_puts_val */
+  if (sp_poly_recur_seen(SP_POLY_RECUR_PUTS, v.v.p, NULL)) { sp_String_append_bin(acc, SPL("[...]\n")); return; }
+  int pmark = sp_poly_recur_push(SP_POLY_RECUR_PUTS, v.v.p, NULL);
+  sp_int n = sp_poly_arr_len(v);
+  for (sp_int i = 0; i < n; i++) sp_warn_text_into(acc, sp_poly_each_elem(v, i));
+  sp_poly_recur_pop(pmark);
+}
 const char *sp_poly_warn_text(sp_RbVal v) { v = sp_arr_res(v);
   if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) {
     SP_GC_ROOT_RBVAL(v);
-    /* (as in sp_poly_warn_line) */
-    if (sp_poly_recur_seen(SP_POLY_RECUR_PUTS, v.v.p, NULL)) return SPL("[...]\n");
-    int pmark = sp_poly_recur_push(SP_POLY_RECUR_PUTS, v.v.p, NULL);
-    const char *acc = sp_str_empty;
-    SP_GC_ROOT_STR(acc);
-    sp_int n = sp_poly_arr_len(v);
-    for (sp_int i = 0; i < n; i++) acc = sp_str_concat(acc, sp_poly_warn_text(sp_poly_each_elem(v, i)));
-    sp_poly_recur_pop(pmark);
-    return acc;
+    sp_String *acc = sp_String_new(""); SP_GC_ROOT(acc);
+    sp_warn_text_into(acc, v);
+    return sp_strbuf_read_own(acc);
   }
   SP_GC_ROOT_RBVAL(v);
   const char *s = sp_poly_to_s(v);
@@ -16456,6 +16465,26 @@ static inline sp_int sp_sample_rand_below(sp_Random *g, sp_int bound) {
   return g ? sp_Random_rand_int(g, bound) : sp_krand_below(bound);
 }
 
+/* sample(n, random: g) of a program's own generator, up to 10 elements: every
+   index is drawn first, then each takes the element that many places into
+   what is left, as CRuby does, so the same draws pick the same elements. */
+#define SP_SAMPLE_DRAWN_MAX 10
+static sp_RbVal sp_poly_sample_drawn(sp_RbVal v, sp_int k, sp_int len, sp_Random *g) {
+  sp_int idx[SP_SAMPLE_DRAWN_MAX], sorted[SP_SAMPLE_DRAWN_MAX];
+  for (sp_int i = 0; i < k; i++) idx[i] = sp_Random_rand_int(g, len - i);
+  for (sp_int i = 0; i < k; i++) {
+    sp_int at = idx[i], j = 0;
+    for (; j < i && at >= sorted[j]; j++) at++;
+    memmove(&sorted[j + 1], &sorted[j], sizeof(sorted[0]) * (size_t)(i - j));
+    sorted[j] = idx[i] = at;
+  }
+  sp_PolyArray *r = sp_PolyArray_new();
+  SP_GC_ROOT(r);
+  /* (rand may have shortened the receiver: a place past its end is nil) */
+  for (sp_int i = 0; i < k; i++) sp_PolyArray_push(r, sp_poly_arr_get(v, idx[i]));
+  return sp_box_poly_array(r);
+}
+
 sp_RbVal sp_poly_sample_n_core(sp_RbVal v, sp_int k, sp_Random *g) { v = sp_arr_res(v);
   if (k < 0) sp_raise_cls("ArgumentError", "negative sample number");
   SP_GC_ROOT_RBVAL(v);
@@ -16465,6 +16494,7 @@ sp_RbVal sp_poly_sample_n_core(sp_RbVal v, sp_int k, sp_Random *g) { v = sp_arr_
   sp_int len = sp_poly_arr_len(v);
   if (k > len) k = len;
   if (k == 0 || len == 0) return sp_box_poly_array(sp_PolyArray_new());
+  if (g && g->draw && k <= SP_SAMPLE_DRAWN_MAX) return sp_poly_sample_drawn(v, k, len, g);
   if (k == 1) {
     sp_PolyArray *r = sp_PolyArray_new();
     len = sp_poly_arr_len(v);
@@ -16486,7 +16516,8 @@ sp_RbVal sp_poly_sample_n_core(sp_RbVal v, sp_int k, sp_Random *g) { v = sp_arr_
     r->len = 2;
     return sp_box_poly_array(r);
   }
-  if (k <= len / 3) {
+  /* (a program's generator runs Ruby: only the copy below keeps what it holds) */
+  if (!(g && g->draw) && k <= len / 3) {
     /* O(k) sparse Fisher-Yates (virtual swap map): exact uniform distribution,
        exact k RNG draws, zero full-array copy, bit-exact with partial FY. */
     sp_PolyArray *r = sp_PolyArray_new_cap(k); SP_GC_ROOT(r);
@@ -23381,6 +23412,11 @@ static void sp_reenum_gen(sp_Fiber *f) {
     return;
   }
 }
+/* the Enumerator that to_enum, enum_for or each made e over, at any level: e itself for another */
+sp_Enumerator *sp_enum_reenum_base(sp_Enumerator *e) {
+  while (e && e->gen == sp_reenum_gen) e = ((const sp_reenum_cap *)e->gen_cap)->src;
+  return e;
+}
 sp_Enumerator *sp_enum_reenum(sp_Enumerator *e) {
   SP_GC_ROOT(e);
   if (!e) return e;
@@ -23418,6 +23454,26 @@ void sp_enum_raise_size_ck(const sp_Enumerator *e) {
   const sp_enum_raise_cap *cap = (const sp_enum_raise_cap *)e->gen_cap;
   sp_raise_cls(cap->cls, cap->msg);
 }
+/* A Rational size given to Enumerator.new as its Integer; any other object as it is */
+sp_RbVal sp_enum_size_rat_int(sp_RbVal size);
+sp_RbVal sp_enum_size_rat_int(sp_RbVal size) {
+  return sp_poly_is_rational(size) || sp_poly_is_brat(size) ? sp_poly_truncate(size) : size;
+}
+/* sp_enum_window_count over a size Proc's Rational: its count of runs, or for slices its floor, whose count is the same;
+   nil for an object that is no number */
+sp_RbVal sp_enum_window_count_num(sp_RbVal z, sp_int n, sp_bool cons);
+sp_RbVal sp_enum_window_count_num(sp_RbVal z, sp_int n, sp_bool cons) {
+  if (!sp_poly_is_rational(z) && !sp_poly_is_brat(z)) return sp_box_nil();
+  if (!cons) return sp_poly_floor(z);
+  /* (over Bignums: sp_poly_add depends on the overflow mode, and this file is compiled once for all of them) */
+  SP_GC_ROOT_RBVAL(z);
+  sp_Bigint *num, *den;
+  sp_poly_to_brat(z, &num, &den); SP_GC_ROOT(num); SP_GC_ROOT(den);
+  sp_Bigint *m = sp_bigint_new_int(1 - n); SP_GC_ROOT(m);
+  m = sp_bigint_mul(m, den);
+  num = sp_bigint_add(num, m);
+  return sp_bigint_sign(num) < 0 ? sp_box_int(0) : sp_box_brat_norm(num, den);
+}
 sp_Enumerator *sp_enum_reenum_named(sp_Enumerator *e, const char *meth) {
   SP_GC_ROOT(e);
   if (!e) return e;
@@ -23427,8 +23483,9 @@ sp_Enumerator *sp_enum_reenum_named(sp_Enumerator *e, const char *meth) {
   sp_reenum_cap *cap = (sp_reenum_cap *)sp_gc_alloc(sizeof *cap, NULL, sp_reenum_cap_scan);
   SP_GC_ROOT(cap);
   cap->src = e; cap->sized = raises;
-  sp_Enumerator *w = sp_Enumerator_new_gen(sp_reenum_gen, cap, n);
+  sp_Enumerator *w = sp_Enumerator_new_gen(sp_reenum_gen, cap, sp_box_nil());
   SP_GC_ROOT(w);
+  w->size = n;   /* (as the size Proc answered it: the constructor's conversion is Enumerator.new's) */
   w->source = sp_box_obj(e, SP_BUILTIN_ENUMERATOR); w->has_src = TRUE; w->meth = meth;
   w->yields_pair = e->yields_pair;
   return w;
@@ -25971,6 +26028,19 @@ sp_Random *sp_poly_random_recv(sp_RbVal v, const char *name) {
     return sp_random_default_get();
   sp_raise_nomethod(sp_nomethod_msg(name, v));
   return NULL;
+}
+
+/* The `random:` builtins/random_draws.rb answers: a Random, or the Proc that
+   asks the program's generator for one index below n. */
+static sp_int sp_random_drawn_by(void *by, sp_int n) {
+  sp_int args[16] = {n};
+  _sp_proc_poly_args[0] = sp_box_int(n);
+  return sp_poly_to_i(sp_poly_callable_call(sp_box_proc((sp_Proc *)by), 1, args));
+}
+sp_Random *sp_poly_random_draws(sp_RbVal v, const char *name) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_PROC && v.v.p)
+    return sp_Random_new_drawn(sp_random_drawn_by, v.v.p);
+  return sp_poly_random_recv(v, name);
 }
 
 sp_float sp_frange_step_count(sp_FloatRange r, sp_float unit) {

@@ -4325,8 +4325,14 @@ sp_RbVal sp_File_ungetc(sp_File *f, sp_RbVal v) {
 }
 sp_int sp_File_sysseek(sp_File *f, sp_int off, sp_int whence) {
   SP_IO_OPEN(f);
-  fseek(f->fp, (long)off, whence == 1 ? SEEK_CUR : whence == 2 ? SEEK_END : SEEK_SET);
-  return (sp_int)ftell(f->fp);
+  int w = (whence == 0) ? SEEK_SET : (whence == 1) ? SEEK_CUR : (whence == 2) ? SEEK_END :
+#ifdef SEEK_DATA
+          (whence == 3) ? SEEK_DATA : (whence == 4) ? SEEK_HOLE :
+#endif
+          -1;
+  if (w == -1) { errno = EINVAL; sp_io_raise_path_errno(f, "rb_io_sysseek"); }
+  if (sp_io_seek(f, (off_t)off, w) != 0) sp_io_raise_path_errno(f, "rb_io_sysseek");
+  return sp_File_tell(f);   /* (with a use of the stream) */
 }
 /* A blocking flock may be waiting on another thread of this program,
    and that thread may need a GC before it can unlock. So we leave the
@@ -4493,10 +4499,8 @@ static void sp_file_read_refuse_dir(FILE *fp, const char *path) {
   fclose(fp);
   sp_raise_cls("Errno::EISDIR", sp_sprintf("Is a directory @ io_fread - %s", path));
 }
-const char *sp_file_read_len(const char *path, sp_int n) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
-  FILE *fp = sp_fopen_waits(path ? path : "", "rb");
-  if (!fp)
-    sp_file_raise_errno("rb_sysopen", path ? path : "");
+/* n bytes of the open fp, which is closed (the caller holds path) */
+static const char *sp_file_read_bytes(FILE *fp, const char *path, sp_int n) {
   if (n < 0) {
     fclose(fp);
     sp_raise_cls("ArgumentError", sp_sprintf("negative length %lld given", (long long)n));
@@ -4511,6 +4515,12 @@ const char *sp_file_read_len(const char *path, sp_int n) {SP_GC_ROOT_STR(path); 
   sp_str_set_len(r, got);
   sp_str_mark_binary(r);   /* a read with a length is bytes, as CRuby's */
   return r;
+}
+const char *sp_file_read_len(const char *path, sp_int n) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
+  FILE *fp = sp_fopen_waits(path ? path : "", "rb");
+  if (!fp)
+    sp_file_raise_errno("rb_sysopen", path ? path : "");
+  return sp_file_read_bytes(fp, path, n);
 }
 static FILE *sp_file_open_at(const char *path, sp_int off) { sp_file_path_nil(path);
   if (off < 0) sp_raise_cls("ArgumentError", sp_sprintf("negative offset %lld given", (long long)off));
@@ -4524,20 +4534,7 @@ static FILE *sp_file_open_at(const char *path, sp_int off) { sp_file_path_nil(pa
 }
 const char *sp_file_read_at(const char *path, sp_int n, sp_int off) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
   FILE *fp = sp_file_open_at(path, off);
-  if (n < 0) {
-    fclose(fp);
-    sp_raise_cls("ArgumentError", sp_sprintf("negative length %lld given", (long long)n));
-  }
-  sp_file_read_refuse_dir(fp, path);
-  char *r = sp_str_alloc(n);
-  size_t got = SP_SIG_BLOCKING(fread(r, 1, (size_t)n, fp));
-  fclose(fp);
-  /* a length read at the end answers nil, as IO#read(n) does there */
-  if (got == 0 && n > 0) return NULL;
-  r[got] = 0;
-  sp_str_set_len(r, got);
-  sp_str_mark_binary(r);   /* a read with a length is bytes, as CRuby's */
-  return r;
+  return sp_file_read_bytes(fp, path, n);
 }
 const char *sp_file_read_from(const char *path, sp_int off) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
   FILE *fp = sp_file_open_at(path, off);
@@ -6174,7 +6171,8 @@ static sp_Enumerator *sp_enum_derived(sp_Enumerator *e, sp_EnumRunStep (*pull)(s
   capture->arg = arg;
   capture->cons = cons;
   capture->memo = sp_box_nil();
-  sp_Enumerator *r = sp_Enumerator_new_direct(&capture->direct, size);
+  sp_Enumerator *r = sp_Enumerator_new_direct(&capture->direct, sp_box_nil());
+  r->size = size;   /* (e's own, which a size Proc may have answered: Enumerator.new's conversion is done) */
   r->source = e->source;
   sp_enum_inherit_size(r, e);
   if (r->size_own) { r->size_own = 0; r->size = sp_box_nil(); }   /* (asked of e when it is: sp_enum_derived_size) */
@@ -6318,26 +6316,56 @@ sp_Enumerator *sp_Enumerator_with_object_gen(sp_Enumerator *e, sp_RbVal memo) {
   return r;
 }
 
-/* The size of one made over a generator: the source's, asked when it is, as CRuby's size function does; each_slice's and
-   each_cons's is the count of their groups, and a cycle is endless unless there is nothing to repeat */
+static sp_RbVal sp_enum_count_box(sp_Bigint *b) {
+  return sp_bigint_bit_length(b) < (intptr_t)(sizeof(sp_int) * 8 - 1) ? sp_box_int((sp_int)sp_bigint_to_int(b)) : sp_box_bigint(b);
+}
+/* A Float with no fraction as an Integer: a Bignum past the word alone, which a build without Bignums refuses */
+static sp_RbVal sp_enum_float_count(sp_float f) {
+  sp_float lim = (sp_float)((uint64_t)1 << (sizeof(sp_int) * 8 - 1));
+  return f >= -lim && f < lim ? sp_box_int((sp_int)f) : sp_enum_count_box(sp_bigint_new_double(f));
+}
+sp_RbVal sp_enum_window_count_num(sp_RbVal z, sp_int n, sp_bool cons);   /* sp_poly_cold.c */
+sp_RbVal sp_enum_size_rat_int(sp_RbVal size);   /* sp_poly_cold.c */
+/* The windows of n over a source of size z, as CRuby counts them: (z + n - 1).div(n) slices, or z - n + 1 runs, none
+   where that is negative. nil and an infinite count of slices stay as they are. */
+static sp_RbVal sp_enum_window_count(sp_RbVal z, sp_int n, sp_bool cons) {
+  if (z.tag == SP_TAG_FLT) {
+    sp_float f = z.v.f;
+    if (cons && f != f) sp_raise_cls("ArgumentError", "comparison of Float with 0 failed");
+    if (cons) { f += (sp_float)(1 - n); return f < 0 ? sp_box_int(0) : sp_box_float(f); }
+    if (f != f) sp_raise_cls("FloatDomainError", "NaN");
+    if (f - f != 0) return z;
+    return sp_enum_float_count(__builtin_floor((f + (sp_float)(n - 1)) / (sp_float)n));
+  }
+  if (z.tag == SP_TAG_INT) {
+    sp_int len = z.v.i;
+    return sp_box_int(cons ? (len >= n ? len - n + 1 : 0) : len / n + (len % n > 0));
+  }
+  if (z.tag == SP_TAG_NIL) return z;
+  if (z.tag != SP_TAG_BIGINT) {
+    z = sp_enum_window_count_num(z, n, cons);
+    return cons || z.tag == SP_TAG_NIL ? z : sp_enum_window_count(z, n, cons);
+  }
+  sp_Bigint *b = (sp_Bigint *)z.v.p; SP_GC_ROOT(b);
+  sp_Bigint *m = sp_bigint_new_int(cons ? 1 - n : n - 1); SP_GC_ROOT(m);
+  b = sp_bigint_add(b, m);
+  if (cons) return sp_bigint_sign(b) < 0 ? sp_box_int(0) : sp_enum_count_box(b);
+  m = sp_bigint_new_int(n);
+  return sp_enum_count_box(sp_bigint_div(b, m));
+}
+/* The size of one made over a generator: the source's, asked when it is, as
+   CRuby's size function does; each_slice's and each_cons's is the count of
+   their windows, and a cycle is endless unless there is nothing to repeat. */
 static sp_RbVal sp_enum_derived_size(sp_Enumerator *e) {
   const sp_EnumDirect *direct = (const sp_EnumDirect *)e->gen_cap;
-  int groups = direct->pull == sp_enum_regroup_pull, cycle = direct->pull == sp_enum_cycle_pull;
-  if (!groups && !cycle && direct->pull != sp_enum_with_index_pull && direct->pull != sp_enum_entries_pull &&
+  int windows = direct->pull == sp_enum_regroup_pull, cycle = direct->pull == sp_enum_cycle_pull;
+  if (!windows && !cycle && direct->pull != sp_enum_with_index_pull && direct->pull != sp_enum_entries_pull &&
       direct->pull != sp_enum_with_object_pull) return sp_box_nil();
   SP_GC_ROOT(e);
   const sp_EnumDerivedRun *run = (const sp_EnumDerivedRun *)direct;
   sp_RbVal z = sp_Enumerator_size(run->source);
   if (cycle) return sp_enum_cycle_size(z, run->cons ? sp_box_int(run->arg) : sp_box_nil());
-  if (!groups) return z;
-  sp_int n = run->arg;
-  if (z.tag == SP_TAG_INT) return sp_box_int(run->cons ? (z.v.i >= n ? z.v.i - n + 1 : 0) : z.v.i / n + (z.v.i % n > 0));
-  if (z.tag != SP_TAG_BIGINT) return z.tag == SP_TAG_FLT && z.v.f == 1.0 / 0.0 ? z : sp_box_nil();
-  sp_Bigint *b = (sp_Bigint *)z.v.p; SP_GC_ROOT(b);
-  sp_Bigint *m = sp_bigint_new_int(run->cons ? 1 - n : n - 1); SP_GC_ROOT(m);
-  b = sp_bigint_add(b, m); SP_GC_ROOT(b);
-  if (!run->cons) b = sp_bigint_div(b, sp_bigint_new_int(n));
-  return sp_ary_cmb_mul(sp_box_bigint(b), 1, 1);
+  return windows ? sp_enum_window_count(z, run->arg, run->cons) : z;
 }
 
 sp_Enumerator *sp_Enumerator_regroup_gen(sp_Enumerator *e, sp_int n, sp_bool cons) {
@@ -6417,6 +6445,13 @@ sp_Enumerator *sp_Enumerator_with_index(sp_Enumerator *e, sp_int off) {
     r->yields_pair = TRUE; return sp_enum_inherit_size(r, e); }
 }
 sp_Enumerator *sp_Enumerator_new_gen(void (*gen)(sp_Fiber *), void *cap, sp_RbVal size) {SP_GC_ROOT_RBVAL(size);
+  /* (Enumerator.new keeps a Float size other than Infinity, and a Rational, as an Integer) */
+  if (SP_UNLIKELY(size.tag == SP_TAG_OBJ)) { SP_GC_ROOT(cap); size = sp_enum_size_rat_int(size); }
+  if (SP_UNLIKELY(size.tag == SP_TAG_FLT) && size.v.f != 1.0 / 0.0) {
+    if (size.v.f - size.v.f != 0) sp_raise_cls("FloatDomainError", size.v.f != size.v.f ? "NaN" : "-Infinity");
+    SP_GC_ROOT(cap);
+    size = sp_enum_float_count(__builtin_trunc(size.v.f));
+  }
   sp_Enumerator *e = (sp_Enumerator *)sp_gc_alloc(sizeof(sp_Enumerator), NULL, sp_Enumerator_scan);
   e->items = NULL; e->cursor = 0; e->gen = gen; e->gen_cap = cap; e->fib = NULL; e->peeked = FALSE; e->size = size; e->feed = sp_box_nil(); e->has_feed = FALSE; e->gen_result = sp_box_nil(); e->source = sp_box_nil(); e->meth = SPL("each");
   e->re_home = sp_fiber_re_home();
@@ -6496,6 +6531,37 @@ sp_Enumerator *sp_loop_enum(void) {
   e->meth = SPL("loop");
   e->size = sp_box_float(1.0 / 0.0);   /* loop.size is Infinity */
   return e;
+}
+/* What a StopIteration that reached a pull walk over `run` does: 0, it is the program's, to raise; 1, it ends the walk;
+   2, the walk goes on. One its own pull raised (`pulling`) ends it, but for one a program's generator raised in its
+   body. One the block raised, Kernel#loop rescues. A program's generator gets it where it yielded, as the block runs
+   there in CRuby: it can rescue it and finish, or yield again. */
+int sp_enum_walk_stopped(sp_Enumerator *walk, int pulling, const char *cls, const char *msg, void *obj) {
+  if (pulling) return !walk->gen || walk->gen == sp_enum_direct_generate || walk->gen_finished;
+  sp_Enumerator *run = walk;
+  sp_Fiber *fiber = walk->fib;
+  while (run && run->gen == sp_enum_direct_generate) {
+    const sp_EnumDerivedRun *d = (const sp_EnumDerivedRun *)run->gen_cap;
+    /* (each_slice yields the group it holds once more after its source ends, so there it is raised) */
+    if (d->direct.pull != sp_enum_with_index_pull && d->direct.pull != sp_enum_entries_pull &&
+        d->direct.pull != sp_enum_with_object_pull && !(d->direct.pull == sp_enum_regroup_pull && d->cons)) return 0;
+    fiber = d->fiber;
+    run = d->walk ? d->walk : d->source;
+  }
+  if (!run || !run->gen) return 0;
+  if (sp_enum_reenum_base(run)->gen == sp_loop_gen) return 1;
+  if (!fiber || !sp_Fiber_alive(fiber)) return 0;
+  SP_GC_ROOT(walk); SP_GC_ROOT(fiber);
+  sp_RbVal v = sp_Fiber_raise(fiber, cls, msg, obj);
+  SP_GC_ROOT_RBVAL(v);
+  sp_gc_wb(walk);
+  if (!sp_Fiber_alive(fiber)) {
+    if (run == walk) { walk->gen_finished = TRUE; walk->gen_result = v; }
+    return 1;
+  }
+  if (run != walk) return 0;
+  walk->peeked = TRUE; walk->peek_val = v;
+  return 2;
 }
 
 /* IO codepoints, bytes, chars and lines are read when the Enumerator is

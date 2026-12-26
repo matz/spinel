@@ -10998,6 +10998,13 @@ static void si_facts(Compiler *c) {
     int body = si_kept_body(c, f, id);
     if (body >= 0 && si_walk(c, f, -1, body, 0)) f->all = 1;
   }
+  /* a walk over an Enumerator raises its block's StopIteration where the generator yielded, inside any loop there */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int r = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
+    if (f->all) return;
+    if (r >= 0 && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && comp_ntype(c, r) == TY_ENUMERATOR &&
+        si_walk(c, f, -1, nt_ref(nt, blk, "body"), 0)) f->all = 1;
+  }
 }
 
 /* See analyze.h. */
@@ -13788,7 +13795,6 @@ int dedit_shape(Compiler *c, int id, const char *cn) {
   return kind;
 }
 
-static int dedit_vis_values(Compiler *c, int v);
 int dedit_edit_call(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (id < 0 || nt_kind(nt, id) != NK_CallNode) return 0;
@@ -13830,13 +13836,17 @@ static int dedit_vis_vp_special(VoWalk *w, const VpLeaf *leaf, int depth, void *
   return 0; /* VPK_NIL / VPK_GAVE_UP -> not a visibility name */
 }
 
+typedef struct { Compiler *c; int words; } DeditVisWalk;
 static VoAction dedit_vis_node(VoWalk *w, int n, int depth, void *ud) {
-  Compiler *c = ud;
+  DeditVisWalk *vw = ud;
+  Compiler *c = vw->c;
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, n);
   if (k == NK_SymbolNode || k == NK_StringNode) {
     const char *v = nt_str(nt, n, k == NK_SymbolNode ? "value" : "content");
-    return visibility_of_name(v) > BVIS_MODULE_FUNCTION ? VO_STOP_1 : VO_STOP_0;
+    int vis = visibility_of_name(v);
+    vw->words |= 1 << vis;
+    return vis > BVIS_MODULE_FUNCTION ? VO_STOP_1 : VO_STOP_0;
   }
   if (k == NK_LocalVariableReadNode) {
     const char *vn = nt_str(nt, n, "name");
@@ -13900,7 +13910,7 @@ static VoAction dedit_vis_node(VoWalk *w, int n, int depth, void *ud) {
   return VO_STOP_0;
 }
 
-static int dedit_vis_values(Compiler *c, int v) {
+int dedit_vis_values(Compiler *c, int v) {
   if (v < 0 || v >= c->nt->count) return 0;
   VoConfig cfg = {
     .flags = VO_FOLLOW_VP | VO_VP_FOLLOW_RETURN,
@@ -13912,7 +13922,8 @@ static int dedit_vis_values(Compiler *c, int v) {
     .on_node = dedit_vis_node,
     .on_vp_special = dedit_vis_vp_special
   };
-  return vo_walk_run(c, &cfg, v, c);
+  DeditVisWalk vw = { c, 0 };
+  return vo_walk_run(c, &cfg, v, &vw) ? vw.words : 0;
 }
 /* See analyze.h. */
 int dedit_vis_any(Compiler *c) {

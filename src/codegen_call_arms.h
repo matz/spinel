@@ -105,11 +105,13 @@ int emit_call_proc_literal_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
    for a visible sighting, REFL_ROW where a builtin row made it (a
    method present from the start, version 0, which the row answers) and
    REFL_OWN where the object's own singleton class made it (a method it has
-   from its own def, which no cell of the class at `at_cls` tells). at:
+   from its own def, which no cell of the class at `at_cls` tells), REFL_OBJ
+   where a reopened Object's own method made it on a chain that does not reach
+   Object's table (the plan asks Object, not `at_cls`, of it). at:
    the list call the names answer (its node + 1, 0 for a list no one site
    has), at_cls and at_side the receiver class and side it asks there
    (refl_at, cplan_list_omits). */
-enum { REFL_SHOWN = 1, REFL_ROW = 2, REFL_OWN = 4 };
+enum { REFL_SHOWN = 1, REFL_ROW = 2, REFL_OWN = 4, REFL_OBJ = 8 };
 typedef struct { char **v; unsigned char *show; int n, cap, at, at_cls, vis_mask; unsigned at_side; } ReflNames;
 /* The classes a `k.new(...)` switch gives an ArgumentError arm, grouped by
    message so each message is emitted once. */
@@ -119,6 +121,9 @@ void emit_bigint_operand(Compiler *c, int node, Buf *b);
 int cmp_operand_may_be_nil(Compiler *c, int id);
 int emit_guard_kind_test(const char *cn, const char *v, Buf *b);
 int emit_poly_isa_test(Compiler *c, const char *cn, int cid, const char *v, int exact, Buf *b);
+int kind_query_to_dispatch(Compiler *c, int id, const char *name, TyKind rt);
+int poly_isa_ids(Compiler *c, int cid, int exact, unsigned char *ids);
+int emit_class_tests_or(Compiler *c, int id, Buf *b);
 void emit_pre_root(Compiler *c, TyKind t, int tmp);
 int emit_scalar_class_test(Compiler *c, int node, TyKind t, const char *cn, int mod, int exact, Buf *b);
 int hoist_boxed_rooted(Compiler *c, int node);

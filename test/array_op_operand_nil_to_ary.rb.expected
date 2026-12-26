@@ -1,0 +1,29 @@
+TypeError: can't convert N to Array (N#to_ary gives NilClass)
+TypeError: can't convert V to Array (V#to_ary gives NilClass)
+TypeError: can't convert W to Array (W#to_ary gives NilClass)
+TypeError: can't convert N to Array (N#to_ary gives NilClass)
+TypeError: can't convert N to Array (N#to_ary gives NilClass)
+nil
+TypeError: can't convert V to Array (V#to_ary gives NilClass)
+TypeError: can't convert N to Array (N#to_ary gives NilClass)
+TypeError: can't convert W to Array (W#to_ary gives NilClass)
+TypeError: can't convert N to Array (N#to_ary gives NilClass)
+TypeError: wrong argument type N (must respond to :each)
+TypeError: can't convert N to Array (N#to_ary gives NilClass)
+[0, 5]
+[0, 4]
+TypeError: can't convert N to Array (N#to_ary gives NilClass)
+[0, 5]
+2
+TypeError: can't convert LateB to Array (LateB#to_ary gives NilClass)
+[0, 3]
+[0, 4]
+TypeError: can't convert Mb to Array (Mb#to_ary gives NilClass)
+TypeError: can't convert Mb to Array (Mb#to_ary gives NilClass)
+TypeError: can't convert Mb to Array (Mb#to_ary gives NilClass)
+TypeError: can't convert Mb to Array (Mb#to_ary gives NilClass)
+TypeError: can't convert Mb to Array (Mb#to_ary gives NilClass)
+nil
+TypeError: can't convert Mb to Array (Mb#to_ary gives NilClass)
+TypeError: wrong argument type Mb (must respond to :each)
+TypeError: can't convert Mb to Array (Mb#to_ary gives NilClass)

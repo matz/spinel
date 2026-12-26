@@ -29295,6 +29295,14 @@ static int lr_feat_write_runs_before_super(const NodeTable *nt, int node, const 
   if (node < 0) return 0;
   NodeKind k = nt_kind(nt, node);
   int ch;
+  if (k == NK_WhenNode) {
+    /* (a when's conditions run ahead of its body: `when (base = x); super`) */
+    int cn = 0;
+    const int *cv = nt_arr(nt, node, "conditions", &cn);
+    for (int i = 0; i < cn; i++)
+      if (lr_feat_write_runs_before_super(nt, cv[i], param, wrote)) return 1;
+    return lr_feat_write_runs_before_super(nt, nt_ref(nt, node, "statements"), param, wrote);
+  }
   if (!lr_feat_stops(k))
     for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
       if (lr_feat_write_runs_before_super(nt, ch, param, wrote)) return 1;
@@ -29327,6 +29335,9 @@ static int lr_feat_stmt_write_then_super(NodeTable *nt, int hb, const char *para
       int sw = 0;
       if (lr_feat_write_runs_before_super(nt, s, param, &sw)) return 1;   /* (`begin; base = x; super; end`) */
       if (wrote) return wrote;
+      /* (a write after the statement's super runs ahead of a later super: `begin; super; base = x; end; super`) */
+      if (sw) wrote = 1;
+      continue;
     }
     int w = s;
     if (k == NK_IfNode || k == NK_UnlessNode) {

@@ -8603,7 +8603,7 @@ int method_bound_copy(Compiler *c, int node, int mi) {
 }
 static int method_obj_lookup(Compiler *c, int node, int *cls, int *sg) {
   const NodeTable *nt = c->nt;
-  int k = -1, side = 0;
+  int k = -1, side = 0, copy = -1;
   if (cls) *cls = -1;
   if (sg) *sg = 0;
   /* <method>.super_method: the same-named method one step up the defining
@@ -8666,6 +8666,7 @@ static int method_obj_lookup(Compiler *c, int node, int *cls, int *sg) {
       int im = call_target(c, node, -1, sym, CT_INCLUDED, NULL);
       if (im >= 0) {
         k = c->scopes[im].origin_module_ci > 0 ? c->scopes[im].origin_module_ci - 1 : c->scopes[im].class_id, side = 0;
+        copy = im;
         if (k >= 0) goto found;
       }
       /* (Object's own entry the program's `class Object` reopening makes: bound on Object) */
@@ -8754,6 +8755,9 @@ found:
   if (cls) *cls = k;
   if (sg) *sg = side;
   int mi = call_target(c, node, k, sym, CT_CAPTURE | (side ? CT_CMETHOD : 0), NULL);
+  /* (the module's method where the module has no function of it, its copies in the modules that include it alone
+     made, `module B; include A; end; include B`: Object's copy, which main's call runs) */
+  if (mi >= 0 && copy >= 0 && comp_scope_copied_away(c, mi)) mi = copy;
   /* (a class's own method_missing entry, on its class side too: missing_cmethod_obj) */
   if (mi < 0) mi = cplan_capture_missing(c, node);
   /* (an object's capture of a top-level def, Object's private method at the chain's end, one that reads no self) */

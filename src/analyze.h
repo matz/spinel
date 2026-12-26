@@ -1347,6 +1347,10 @@ typedef struct { const LrDef *v; int hist, cell, n; } ElabVersion;
 /* the mixin statement where module version v becomes a class's method, a call able to run between: -1 none */
 int elab_version_mixed_at(Compiler *c, const ElabVersion *v);
 int elab_chain_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap);
+/* ...those a super in the def `node` may reach, cls the class it looks from: none past a class whose one def of the
+   name surely ran before node did, which hides them for good. A mixin's def hides nothing, as its include may come
+   later. */
+int elab_super_versions(Compiler *c, int cls, int sg, const char *name, int node, ElabVersion *out, int cap);
 /* Instance versions reachable at a capture from this point on. A
    builtin mixin already answering the name ends the search. For one
    that can run later, record its ancestry cell before the first

@@ -18600,6 +18600,20 @@ int elab_chain_versions(Compiler *c, int cls, int sg, const char *name, ElabVers
   LoadRecord *r = c->lrec;
   return r && r->recorded && name && cls >= LR_MAIN ? lr_chain_versions(c, cls, sg, name, out, cap) : -1;
 }
+int elab_super_versions(Compiler *c, int cls, int sg, const char *name, int node, ElabVersion *out, int cap) {
+  int n = elab_chain_versions(c, cls, sg, name, out, cap), near;
+  const LoadRecord *r = c->lrec;
+  const LrStmt *s = r ? lr_stmt_of(r, node) : NULL;   /* (the record as it stands, as the versions are read) */
+  for (int i = 0; s && i < n; i += near) {
+    const LrDef *d = out[i].v;
+    int k = r->hist[out[i].hist].a;
+    for (near = 1; i + near < n && out[i + near].cell == out[i].cell; near++) ;
+    if (near == 1 && k >= 0 && !comp_class_is_module(c, &c->classes[k]) && d->kind == LR_DEF && !d->body && !d->unplaced && !d->may &&
+        lr_stmt_dominates(r, d->node, (LoadPoint){ s->region, (int)(s - r->st), node }))
+      return i + 1;
+  }
+  return n;
+}
 int elab_capture_versions(Compiler *c, int cls, const char *name, LoadPoint from, ElabVersion *out, int cap,
                           ElabCaptureIncludes *includes) {
   LoadRecord *r = c->lrec;

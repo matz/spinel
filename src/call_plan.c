@@ -3114,6 +3114,14 @@ int cplan_super_target(Compiler *c, int id, const Scope *s0, MethodLookup *ml) {
     return -1;
   }
   int mi = cplan_super_chain_mi(c, id, s, par, uname, ml);
+  /* (a proc form's super looks its parent's proc form up, which is one version's: the entry over the versions, or the
+     entry's own proc form where it yields, runs whichever is live) */
+  if (mi >= 0 && id >= 0 && c->ver_built && s->is_proc_form && s->pf_source && !c->scopes[mi].entry) {
+    MethodLookup bl = { .def_class = -1 };
+    int bm = cplan_super_chain_mi(c, id, s, par, comp_scope_def_name(c, &c->scopes[s->pf_source - 1]), &bl);
+    if (bm >= 0 && c->scopes[bm].entry && c->scopes[bm].yields) bm = c->scopes[bm].pf_clone - 1;
+    if (bm >= 0 && (c->scopes[bm].entry || c->scopes[bm].is_proc_form)) { *ml = bl; mi = bm; }
+  }
   if (mi >= 0 && id >= 0 && !s->is_cmethod && super_mixin_first(c, s->class_id, par, uname)) {
     *ml = (MethodLookup){ .kind = ML_NONE, .def_class = -1, .from = par, .bowner = comp_super_bowner(c, s, uname) };
     return -1;
@@ -30798,6 +30806,8 @@ static int ver_entry_emit(Compiler *c, int rcls, int sg, const char *name, int a
                           const DispArm *arm, const int *to, const VerArmVis *avis, int na, int els_to, int els, int else_vis) {
   NodeTable *nt = (NodeTable *)c->nt;
   int pin = els < 0, like = c->scopes[els_to].def_node, ecell = -1;
+  for (int k = 0; blk && k < na; k++) if (to[k] >= 0 && c->scopes[to[k]].yields) c->scopes[to[k]].entry_yields = 1;
+  if (blk && pin && c->scopes[els_to].yields) c->scopes[els_to].entry_yields = 1;
   VerArmVis ev = { else_vis, 0, else_vis && !sg && cplan_mm_owner(c, -1, rcls, sg).hook < 0 && ver_descendant_has_mm(c, rcls, sg) ? 2 : 0 };
   int vc[VER_MAX_ARMS + 1][3], vv[VER_MAX_ARMS + 1][3], vn[VER_MAX_ARMS + 1] = { 0 };
   /* (the else arm raises as the last arm of its version does: avis, given
@@ -31276,11 +31286,26 @@ static int pos_entry(Compiler *c, const Scope *s, int t, int ar, int face) {
   ver_entry_add(c, name, (struct VerEntry){ NULL, VER_ENTRY_LAYER, cls, sg, ar, e, .finds = ver_else_finds(c, kind, cls, sg, name, SP_VIS_PUBLIC, -1), .from = t + 1, .end_arm = end_arm, .face = face });
   return e;
 }
+/* The versions of the name s's super looks up on the chain above s, added to the n methods in `to`: the entry over
+   them runs whichever is live. Their count. */
+static int super_version_runs(Compiler *c, const Scope *s, int *to, int n) {
+  const Scope *st = comp_super_site(c, s);
+  int p = cplan_super_start(c, st), dc;
+  const char *name = p >= 0 && !comp_super_shadow(c, st) ? comp_super_name(c, p, st) : NULL;
+  ElabVersion vs[VER_MAX_ARMS];
+  int nv = name && ct_version_named(c, name) ? elab_super_versions(c, p, st->is_cmethod, name, st->def_node, vs, VER_MAX_ARMS) : 0;
+  for (int i = 0; nv > 1 && i < nv && n < VER_MAX_ARMS; i++) {
+    int t = vs[i].v->kind == LR_REMOVE || vs[i].v->kind == LR_UNDEF ? -1 : ct_def_version(c, p, name, st->is_cmethod, vs[i].v, &dc), had = t < 0;
+    for (int k = 0; k < n && !had; k++) had = to[k] == t;
+    if (!had) to[n++] = t;
+  }
+  return n;
+}
 /* The methods a super in s may run, for the readers that ask before the
    entries are made, or for no call (the yields and block marking, a
    super's lifted block): the target cplan_super_target answers, or, where
-   that is a layer (pos_runs), every one the entry over it may run. How many,
-   0 for none. */
+   that is a layer (pos_runs), every one the entry over it may run, and each
+   version of the name above s. How many, 0 for none. */
 int cplan_super_runs(Compiler *c, Scope *s, int *to) {
   int layer = 0, t = cplan_super_target(c, -1, s, NULL), n = t >= 0 ? pos_runs(c, s, t, to, &layer) : 0;
   if (n && !layer && super_through_guard(c, t)) {
@@ -31289,6 +31314,7 @@ int cplan_super_runs(Compiler *c, Scope *s, int *to) {
     if (n > VER_MAX_ARMS) n = VER_MAX_ARMS;
     memcpy(to, tail, (size_t)n * sizeof *to);
   }
+  else if (!layer) n = super_version_runs(c, s, to, n);
   return n;
 }
 /* Does entry e's else arm, for no version run, run a builtin's method (VK_BUILTIN's call, pinned so, or Kernel's
@@ -31596,7 +31622,16 @@ int cplan_super_defined_arms(Compiler *c, int sup, int *out, int *tests) {
   if (t >= 0 && super_through_guard(c, t)) t = super_guard_entry(c, sup, t);
   for (int i = 0; t >= 0 && i < c->nver_entries; i++)
     if (c->ver_entries[i].scope == t && c->ver_entries[i].guard == VER_ENTRY_GUARD) return super_entry_arms(c, t, out, tests);
-  return 0;
+  /* (the versions of a class above, one of which undefines the name: under its cell the super finds none) */
+  if (t >= 0 && c->scopes[t].is_proc_form && c->scopes[t].pf_source) t = c->scopes[t].pf_source - 1;
+  if (t < 0 || c->scopes[t].entry != ENTRY_DISPATCH) return 0;
+  int n = super_entry_arms(c, t, out, tests), none = 0;
+  for (int k = 0; k < n; k++) {
+    if (out[k] != CPLAN_ARM_NONE) continue;
+    if (k == n - 1 && ver_else_runs_builtin(c, t)) out[k] = t;
+    else none = 1;
+  }
+  return none ? n : 0;
 }
 /* ...the entry over a layer a super of node id reaches, made for its
    arguments at the entries' build (ver_entries_build, by the position and

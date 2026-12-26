@@ -328,10 +328,11 @@ int cplan_super_method_next(Compiler *c, const int *tests, int n, int i);
 int cplan_super_method_arms(Compiler *c, int mi, int *out, int *tests, int *after_own);
 /* The arms a defined?(super) at node sup answers by where its super runs
    through a guard entry (a conditional mixin's copy, or an include's guarded
-   copy behind the class's own def): the entry's, in the order a lookup
+   copy behind the class's own def) or the entry over the versions of a class
+   above that undefines the name: the entry's, in the order a lookup
    takes them, each under the test of its cells, a CPLAN_ARM_NONE one where
    that arm finds no method. How many, into out (and tests, two for each); 0
-   where no guard decides the answer. */
+   where no cell decides the answer. */
 int cplan_super_defined_arms(Compiler *c, int sup, int *out, int *tests);
 /* A conversion performed by a helper, separately from the enclosing call. */
 CallPlan cplan_conversion(Compiler *c, int id, int op, int ci, const char *name);

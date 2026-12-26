@@ -33350,6 +33350,20 @@ int desugar_delegate_class_superclass(Compiler *c, HostStep *h) {
   return changed;
 }
 
+/* How many versions of `name` cls's chain holds, or where `skip` is a def, how many its super may reach; *gone: whether
+   one undefines or removes it. */
+static int fwd_chain_versions(FwdCtx *fx, int cls, const char *name, int skip, int *gone) {
+  ElabVersion vs[VER_MAX_ARMS];
+  int nv = skip < 0 ? elab_chain_versions(fx->c, cls, 0, name, vs, VER_MAX_ARMS)
+                    : elab_super_versions(fx->c, cls, 0, name, skip, vs, VER_MAX_ARMS), n = 0;
+  *gone = 0;
+  for (int k = 0; k < nv; k++) {
+    if (vs[k].v->node == skip) continue;
+    n++;
+    *gone |= vs[k].v->kind == LR_UNDEF || vs[k].v->kind == LR_REMOVE;
+  }
+  return n;
+}
 /* The shape of instance method `name` that class cls (the record's) reaches: its own def when own, else the first
    owner after cls's own def (the `super` of cls's def). The record's chain is read: cls's prepends, own, includes,
    then its superclass's, with the modules mixed in; a builtin's method or an owner the record cannot follow is
@@ -33364,6 +33378,14 @@ static int fwd_class_method_shape(FwdCtx *fx, int cls, int own, const char *name
       if (sh < 0 || (shape >= 0 && sh != shape)) { shape = -2; break; }
       shape = sh;
     }
+  /* (nothing answers after an undef or a removal, and the methods it took away ran until then: the shapes the name's
+     defs have, with both channels, as the entry over the versions takes them) */
+  if (bits == (1 << MX_NONE) && !opaque) {
+    int gone = 0;
+    (void)fwd_chain_versions(fx, cls, name, -1, &gone);
+    int sh = gone ? def_shape_union_by_name(fx, name) : -1;
+    if (sh >= 0) shape = sh | 3;
+  }
   free(reach);
   return shape;
 }
@@ -33373,6 +33395,11 @@ static int fwd_enclosing_class(const NodeTable *nt, int def) {
   for (int id = 0; id < def; id++)
     if (class_def_is_class(nt, id) && fwd_body_holds(nt, id, def)) return id;
   return -1;
+}
+/* Does the super of `def`, a method of a class, reach several versions of its name? */
+static int fwd_super_versioned(FwdCtx *fx, int def, const char *name) {
+  int cls = nt_ref(fx->nt, def, "receiver") < 0 ? fwd_enclosing_class(fx->nt, def) : -1, gone;
+  return cls >= 0 && fwd_chain_versions(fx, elab_header_class(fx->c, cls, NULL, NULL), name, def, &gone) > 1;
 }
 static int fwd_class_value_new(const NodeTable *nt, int call) {
   if (!nt_name_is(nt, call, SYM_NEW)) return 0;
@@ -36726,7 +36753,8 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
       /* A yielding target must still bind keywords itself. The positional
          __fwd_N slots would lose both unexpected keys and defaults.
          Callers of initialize can supply those keywords through new. */
-      if ((is_new || (is_super && !lead)) && !dyn_new && sh >= 0 && (sh & 4) &&
+      /* (A super into several versions goes to the entry over them, which takes the lists and the block.) */
+      if ((is_new || (is_super && !lead)) && !dyn_new && sh >= 0 && (sh & 4) && !(is_super && fwd_super_versioned(fx, def, dname)) &&
           !fwd_caller_channels(fx, dname, 2, 0) &&
           !(sp_streq(dname, "initialize") && fwd_caller_channels(fx, "new", 2, 0)) && fwd_any_def_yields(fx, cn)) {
         ok = 0; break;

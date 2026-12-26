@@ -29713,19 +29713,55 @@ static int lr_splice_defines(const NodeTable *nt, int node) {
     if (lr_splice_defines(nt, ch)) return 1;
   return 0;
 }
-/* A mixin hook's copy goes where the mixin is, and the conditional-def
-   lowering (desugar_conditional_defs) ran before the copy was made, so a
-   def the copy holds is defined whether the mixin ran or not. Where the
-   mixin's statement may not run (`include M if c`, a loop or an iterator's
-   block that may run no time), such a copy is refused. */
-static void lr_splice_defs_need_run(Compiler *c, int node, const int *ids, int n) {
+/* A mixin hook's copy goes where the mixin is. Where the mixin's statement
+   may not run, the walk gives the copy's defs version cells, so a reader
+   asks whether the mixin ran. Two places miss that, and a def the copy holds
+   answers as if the mixin had run: an iterator's block (`3.times { |i|
+   include M if i == 5 }`, whose copy's def is taken as the block's, which
+   runs), and an include or prepend into a reopened builtin class (`class
+   String; include M if c; end`, where a respond_to? in a condition answers
+   from the builtin's row). A feature hook's copy (`append_features` that
+   calls super, then defines) gets no cells at all, and neither does a copy
+   under any other construct than `if`/`unless` (a case arm, a loop, a begin
+   body with a rescue) or a copy made inside another hook's copy. Such a
+   copy is refused there. */
+/* Does the path from mixin statement node up to its frame's body pass only
+   through statement lists, `if`/`unless` arms and `begin` bodies with no
+   rescue? Those are the conditions whose copies get cells. */
+static int lr_mixin_under_ifs_only(const NodeTable *nt, int node, int frame) {
+  const int *par = nt_parents((NodeTable *)nt);
+  for (int p = par[node]; p >= 0 && p != frame; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_StatementsNode || k == NK_IfNode || k == NK_UnlessNode || k == NK_ElseNode ||
+        k == NK_ParenthesesNode)
+      continue;
+    if (k == NK_BeginNode && nt_ref(nt, p, "rescue_clause") < 0) continue;
+    if (nt_is_class_or_mod_kind(k)) return 1;
+    return 0;
+  }
+  return 1;
+}
+static void lr_splice_defs_need_run(Compiler *c, int node, int target_cls, int inst, int feat,
+                                    const int *ids, int n) {
   const LrStmt *st = lr_stmt_of(c->lrec, node);
   if (!st || !(st->fmay || st->fpartial || st->bmay)) return;
+  int builtin = inst && target_cls >= 0 && target_cls < c->nclasses && c->classes[target_cls].name &&
+                is_builtin_reopen(c->classes[target_cls].name);
+  if (!st->blk && !builtin && !feat && nt_int(c->nt, node, "mixin_hook_frame", -1) < 0 &&
+      lr_mixin_under_ifs_only(c->nt, node, st->frame >= 0 ? c->lrec->st[st->frame].node : -1)) return;
   for (int q = 0; q < n; q++)
     if (lr_splice_defines(c->nt, ids[q]))
-      unsupported_feature(c, node, "a mixin hook that defines a method, for a mixin that may not run "
-                                   "(under a condition, in a loop or in a block): the method would be there "
-                                   "whether the mixin ran or not");
+      unsupported_feature(c, node, st->blk
+        ? "a mixin hook that defines a method, for a mixin in a block that may not run it: the method "
+          "would be there whether the mixin ran or not"
+        : builtin
+        ? "a mixin hook that defines a method, for a mixin into a builtin class under a condition only "
+          "the run time decides: the method would be there whether the mixin ran or not"
+        : feat
+        ? "an append_features or prepend_features hook that defines a method, for a mixin under a "
+          "condition only the run time decides: the method would be there whether the mixin ran or not"
+        : "a mixin hook that defines a method, for a mixin that may not run (in a case arm, a loop, a "
+          "begin body with a rescue, or another hook): the method would be there whether the mixin ran or not");
 }
 static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, LoadPoint p, LrSpans *out) {
   if (v->cls >= 0 && lr_in_kept_block(c, node, v->cls, p)) return 0;
@@ -30036,7 +30072,7 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
     if (is_sclass) incl_give_sclass_self(nt, ids[q], sclass_of);
     else incl_give_self(c, nt, ids[q], target_cls);
   }
-  lr_splice_defs_need_run(c, node, ids, n);
+  lr_splice_defs_need_run(c, node, target_cls, v->mix - 1 == LR_INCLUDE || v->mix - 1 == LR_PREPEND, feat, ids, n);
   if (wrap_splice) {
     if (n <= 0) { free(ids); free(fr); return feat; }
     int is_mod = !main_inc && comp_class_is_module(c, &c->classes[v->cls]);

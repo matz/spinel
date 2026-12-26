@@ -14,3 +14,16 @@ class C
   def f = 1
 end
 p C.public_method_defined?(:f)
+# A later .call stays after a kept literal that does more than set a word.
+class D
+  @n = 1
+  z = [-> { @n *= 10; private }[], -> { @n += 1; private }.call]
+  p @n
+end
+# A kept literal's word after a stored lambda's call is the last word.
+class E
+  l = -> { private }
+  x = [l.call, -> { public }[]]
+  def f = 1
+end
+p E.public_method_defined?(:f)

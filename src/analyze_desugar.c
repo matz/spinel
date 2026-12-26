@@ -11206,19 +11206,42 @@ int desugar_called_class_lambda(Compiler *c) {
 }
 /* A called visibility literal inside the statement n, reached through nodes that evaluate every operand once and in
    order (a literal, a write, a call's receiver and arguments, parentheses): the call, with its parent in *par; else -1. */
+/* Is the body statement s of a literal a bare visibility word with no argument (`private`)? */
+static int cvb_bare_word_stmt(const NodeTable *nt, int s) {
+  if (nt_kind(nt, s) != NK_CallNode || nt_ref(nt, s, "receiver") >= 0 || nt_ref(nt, s, "block") >= 0 ||
+      nt_ref(nt, s, "arguments") >= 0) return 0;
+  int v = visibility_of_name(nt_str(nt, s, "name"));
+  return v && v != BVIS_MODULE_FUNCTION;
+}
+/* Count the statements of the literal blk's body, and in *words those that are bare visibility words. */
+static int cvb_body_words(const NodeTable *nt, int blk, int *words) {
+  int sb = nt_ref(nt, blk, "body"), sn = 0;
+  const int *ss = sb >= 0 && nt_kind(nt, sb) == NK_StatementsNode ? nt_arr(nt, sb, "body", &sn) : NULL;
+  *words = 0;
+  for (int k = 0; k < sn; k++) *words += cvb_bare_word_stmt(nt, ss[k]);
+  return sn;
+}
 /* The class-body statement cvb_find_nested searches from */
 static int g_cvb_top = -1;
+/* Set when cvb_find_nested went past a kept `[]` or `.yield` literal */
+static int g_cvb_kept = 0;
 static int cvb_find_nested(const NodeTable *nt, int n, int par, int *call_par) {
   if (n < 0) return -1;
-  int lam;
-  if (par >= 0 && cvb_called_block(nt, n, &lam) >= 0) {
-    /* (a nested `[]` or `.yield` counts only as a plain write's whole value; any other one stays as written and the
-       search goes on to the operands after it, `[-> { private }[], -> { private }.call]`) */
+  int lam, blk;
+  if (par >= 0 && (blk = cvb_called_block(nt, n, &lam)) >= 0) {
+    /* (a nested `[]` or `.yield` counts only as a plain write's whole value; any other one stays as written) */
     NodeKind pk = nt_kind(nt, par);
     if (sp_streq(nt_str(nt, n, "name"), "call") ||
         (par == g_cvb_top && (pk == NK_LocalVariableWriteNode || pk == NK_InstanceVariableWriteNode ||
                               pk == NK_GlobalVariableWriteNode || pk == NK_ClassVariableWriteNode ||
                               pk == NK_ConstantWriteNode))) { *call_par = par; return n; }
+    /* (the search goes on past a kept literal only when its body is bare words and nothing else, which a later
+       `.call`'s word then sets again: `[-> { private }[], -> { private }.call]`; past any other one, the later
+       `.call` would run ahead of it, `[-> { @n *= 10; private }[], -> { @n += 1; private }.call]`, so the
+       statement stays as written: -2) */
+    int words = 0, sn = cvb_body_words(nt, blk, &words);
+    if (sn == 0 || words != sn) return -2;
+    g_cvb_kept = 1;
     return -1;
   }
   switch (nt_kind(nt, n)) {
@@ -11229,7 +11252,7 @@ static int cvb_find_nested(const NodeTable *nt, int n, int par, int *call_par) {
          its block is no operand) */
       if (nt_ref(nt, n, "block") >= 0) {
         int f = cvb_find_nested(nt, nt_ref(nt, n, "receiver"), n, call_par);
-        return f >= 0 ? f : cvb_find_nested(nt, nt_ref(nt, n, "arguments"), n, call_par);
+        return f != -1 ? f : cvb_find_nested(nt, nt_ref(nt, n, "arguments"), n, call_par);
       }
       /* fallthrough */
     case NK_ArrayNode: case NK_HashNode: case NK_AssocNode: case NK_KeywordHashNode: case NK_ArgumentsNode:
@@ -11241,13 +11264,13 @@ static int cvb_find_nested(const NodeTable *nt, int n, int par, int *call_par) {
   }
   for (int j = 0, nr = nt_num_refs(nt, n); j < nr; j++) {
     int f = cvb_find_nested(nt, nt_ref_at(nt, n, j), n, call_par);
-    if (f >= 0) return f;
+    if (f != -1) return f;
   }
   for (int j = 0, na = nt_num_arrs(nt, n); j < na; j++) {
     int an = 0; const int *ids = nt_arr_at(nt, n, j, &an);
     for (int q = 0; q < an; q++) {
       int f = cvb_find_nested(nt, ids[q], n, call_par);
-      if (f >= 0) return f;
+      if (f != -1) return f;
     }
   }
   return -1;
@@ -11567,8 +11590,17 @@ int desugar_called_visibility_block(Compiler *c) {
       if (i < bn - 1 && (stk == NK_IfNode || stk == NK_UnlessNode) && cvb_branch_taps(nt, st, 0)) { changed = 1; continue; }
       int par = -1;
       g_cvb_top = st;
+      g_cvb_kept = 0;
       int call = cvb_find_nested(nt, st, -1, &par);
-      if (nt_subtree_has_kind(nt, st, NK_DefNode)) continue;
+      if (nt_subtree_has_kind(nt, st, NK_DefNode) || call == -2) continue;
+      /* (after a kept literal, only a later `.call` whose body surely runs a bare word sets the word again; else the
+         kept literal's word may be the last one, and the statement stays as written: `[l.call, -> { public }[]]`) */
+      if (g_cvb_kept) {
+        int words = 0, klam;
+        if (call < 0) continue;
+        cvb_body_words(nt, cvb_called_block(nt, call, &klam), &words);
+        if (!words) continue;
+      }
       if (call < 0) {
         /* (a literal called through a container or a variable stays, and its word follows the statement) */
         int w = i < bn - 1 ? cvb_stored_word(c, body, bb, i, st) : -1;

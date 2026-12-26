@@ -34528,13 +34528,47 @@ static struct {
   ANameHash lit;
   int *sup_sc; int nsup_sc, cap_sup_sc;
   unsigned char *memo; int cap;
+  /* by method name (so_written_calls): the calls that may run a method of
+     the name, a computed send's arms left out, and whether there are arms */
+  ANameHash names; struct SoCalls { int *v, n, arms; } *calls; int ccalls;
 } so_idx;
+/* The calls the program wrote that may run a method of scope m's name
+   (an_scope_call_candidates without the arms a computed send was lowered
+   to, one per name it may take), a list of the caller's own; *arms: does the
+   name have such an arm? Read once for a name while the index holds. */
+static int *so_written_calls(Compiler *c, Scope *m, int *n, int *arms) {
+  const NodeTable *nt = c->nt;
+  int at = anh_find(&so_idx.names, m->name);
+  if (at < 0) {
+    int cnt = 0, keep = 0, any = 0;
+    int *v = an_scope_call_candidates(c, m, &cnt);
+    const int *par = comp_parent_map(c);
+    for (int i = 0; i < cnt; i++) {
+      /* (the mark stays on an arm a later step puts in a statement list or copies) */
+      int u = v[i], pu = par && u >= 0 && u < nt->count ? par[u] : -1, dn = 0, mark = nt_int(nt, u, "dyn_arm", 0) != 0, arm = mark;
+      const int *da = !arm && pu >= 0 && nt_kind(nt, pu) == NK_CallNode ? nt_arr(nt, pu, "dyn_send_arms", &dn) : NULL;
+      for (int q = 0; q < dn && !arm; q++) arm = da[q] == u;
+      any |= mark;
+      if (!arm) v[keep++] = u;
+    }
+    at = so_idx.names.n;
+    SP_VEC_ENSURE(so_idx.calls, so_idx.ccalls, at + 1, 16);
+    so_idx.calls[at].v = v; so_idx.calls[at].n = keep; so_idx.calls[at].arms = any;
+    anh_add(&so_idx.names, sp_xstrdup(m->name));
+  }
+  *n = so_idx.calls[at].n; *arms = so_idx.calls[at].arms;
+  int *r = sp_xmalloc(sizeof(int) * (size_t)(*n + 1));
+  if (*n) memcpy(r, so_idx.calls[at].v, sizeof(int) * (size_t)*n);
+  return r;
+}
 int an_scope_send_only(Compiler *c, int mi) {
   const NodeTable *nt = c->nt;
   if (mi <= 0 || mi >= c->nscopes) return 0;
   if (so_idx.nt != nt || so_idx.count != nt->count || so_idx.edits != nt->edits ||
       so_idx.nscopes != c->nscopes || so_idx.gen != comp_table_gen || mi >= so_idx.cap) {
     anh_free(&so_idx.lit); free(so_idx.sup_sc); free(so_idx.memo);
+    for (int i = 0; i < so_idx.names.n; i++) { free((char *)so_idx.names.key[i]); free(so_idx.calls[i].v); }
+    anh_free(&so_idx.names); free(so_idx.calls);
     memset(&so_idx, 0, sizeof so_idx);
     so_idx.nt = nt; so_idx.count = nt->count; so_idx.edits = nt->edits;
     so_idx.nscopes = c->nscopes; so_idx.gen = comp_table_gen;
@@ -34579,9 +34613,8 @@ int an_scope_send_only(Compiler *c, int mi) {
        is that send's call and not one the program wrote) */
     Scope as = *s;
     if (pass) { if (nm == s->name) break; as.name = (char *)nm; }
-    int n = 0;
-    int *v = an_scope_call_candidates(c, &as, &n);
-    const int *par = comp_parent_map(c);
+    int n = 0, arms;
+    int *v = so_written_calls(c, &as, &n, &arms);
     /* Follow same-method forwarders back to an external call. An uncalled
        wrapper's receiver can be wide enough to reach the mixin itself. */
     int *work = sp_xmalloc(sizeof(int) * (size_t)(n + 1));
@@ -34589,10 +34622,7 @@ int an_scope_send_only(Compiler *c, int mi) {
     work[0] = mi;
     for (int j = 0; j < count && only; j++) {
       for (int i = 0; i < n && only; i++) {
-        int u = v[i], pu = par && u >= 0 && u < nt->count ? par[u] : -1, dn = 0, arm = 0;
-        const int *da = pu >= 0 && nt_kind(nt, pu) == NK_CallNode ? nt_arr(nt, pu, "dyn_send_arms", &dn) : NULL;
-        for (int q = 0; q < dn && !arm; q++) arm = da[q] == u;
-        if (arm) continue;
+        int u = v[i];
         if (pass) { only = 0; break; }
         if (!an_call_may_target_scope(c, u, work[j])) continue;
         if (s->shadow) { only = 0; break; }
@@ -34618,6 +34648,14 @@ int an_scope_send_only(Compiler *c, int mi) {
   }
   so_idx.memo[mi] = (unsigned char)(only + 1);
   return only;
+}
+/* Is call id, an eval or a bare binding, written in such a method, one a
+   send in the program has an arm for? */
+int an_late_code_site(Compiler *c, int id) {
+  int mi = id >= 0 && id < c->node_cap ? c->nscope[id] : -1, n = 0, arms = 0;
+  if (mi <= 0 || nt_int(c->nt, id, "dyn_arm", 0) || !an_scope_send_only(c, mi)) return 0;
+  free(so_written_calls(c, &c->scopes[mi], &n, &arms));
+  return arms;
 }
 
 const char *proc_param_name(Compiler *c, int create, int idx);

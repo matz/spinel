@@ -5315,6 +5315,12 @@ TyKind infer_call(Compiler *c, int id) {
   if (!an_builtin_only && !ty_is_untyped(t) &&
       (cplan_cls_value_arm(c, id) || poly_is_cls_reflect_name(nt_str(c->nt, id, "name"))))
     t = an_class_concrete(c, id, nt_str(c->nt, id, "name"), t);
+  /* (a call on a bare `binding` raises with it: cplan_late_code_why) */
+  if (t == TY_UNKNOWN) {
+    int r = nt_ref(c->nt, id, "receiver");
+    if (r >= 0 && nt_kind(c->nt, r) == NK_CallNode && nt_vcall(c->nt, r) && nt_str(c->nt, r, "name") &&
+        sp_streq(nt_str(c->nt, r, "name"), "binding") && an_scopes_named_first(c, "binding") < 0 && an_late_code_site(c, r)) return TY_POLY;
+  }
   if (t == TY_UNKNOWN && boxed_struct_aref_may_construct(c, id)) return TY_POLY;
   /* a boxed receiver's ancestors, included_modules or subclasses has the class value's arm beside the program's
      (poly_class_reflect_arm), an Array: an answer of another type, the program's Array subclass, is boxed with it */
@@ -10381,6 +10387,8 @@ static int infer_kernel_conv_recv(Compiler *c, int id, const NodeTable *nt, cons
      conversion names ever pay the receiver inference. */
   /* Kernel#Integer/#Float take `exception: false`; the keyword hash is not one
      of the value arguments, so it must not shift the arity (#3718) */
+  if (is_kernel_eval_name(name) && argc >= 1 && recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv)) &&
+      nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Kernel") && an_late_code_site(c, id)) { *out = TY_POLY; return 1; }
   int kw_argc = kernel_kw_argc(nt, argc, argv);
   if (recv >= 0 && (kw_argc == 1 || kw_argc == 2) && name[0] >= 'A' && name[0] <= 'Z' &&
       is_kernel_conversion_name(name)) {
@@ -10683,6 +10691,8 @@ static int infer_kernel_bare(Compiler *c, int id, const NodeTable *nt, const cha
     /* (a count above the row's is the emitter's, as emission has it; below, the row states no result) */
     if (kr && argc >= kr->argc_min && !(kr->flags & BOPF_INFERRED) && kr->result != TY_UNKNOWN && kr->result != TY_VOID &&
         (int)kr->result >= 0 && !cplan_kernel_owned_in_tree(c, id)) { *out = kr->result; return 1; } }
+  /* (an eval or a binding that raises where it runs answers no value: boxed) */
+  if ((is_kernel_eval_name(name) ? argc >= 1 : sp_streq(name, "binding") && argc == 0) && an_late_code_site(c, id)) { *out = TY_POLY; return 1; }
   /* ARGF's next line, or nil; readline's raises EOFError at the end */
   if (is_line_read(name) && argc == 0 && comp_bare_gets_is_argf(c, id, cplan_send_kernel_fn(c, id)))
     { *out = TY_STRING; return 1; }

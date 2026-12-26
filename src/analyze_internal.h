@@ -351,6 +351,8 @@ int *an_scope_call_candidates(Compiler *c, Scope *m, int *n);
 int an_protocol_method_name(const char *nm);
 /* Is method scope mi one that only a send of a computed name can call (analyze.c)? */
 int an_scope_send_only(Compiler *c, int mi);
+/* Is an eval of a run-time text, or a binding, one that raises where it runs (cplan_late_code_why)? */
+int an_late_code_site(Compiler *c, int id);
 int is_arith_op(const char *op);
 int node_is_empty_container(Compiler *c, int node);
 int empty_container_copy_recv(Compiler *c, int node, int *frozen_out);

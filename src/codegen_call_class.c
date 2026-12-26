@@ -265,8 +265,9 @@ static void rtr_lists_build(Compiler *c, int k, Buf *pb, Buf *vb) {
      include_all answers it (the builtin surface is not asked, _h) */
   /* ...and a builtin method a reopening of its builtin class makes private or protected with no def of its own
      (`class Integer; private :to_s; end`): its value answers it to include_all alone (the builtin surface below is
-     not asked, _h); an Object method is the loop's below */
-  if (c->classes[k].is_builtin_const) {
+     not asked, _h); an Object method is the loop's below. A program class below a builtin (`class PNE < NameError;
+     private :name; end`) is asked as well */
+  if (c->classes[k].is_builtin_const || refl_builtin_root(c, k)) {
     int ns = 0;
     const ElabSurface *sv = elab_class_surface(c, k, 0, &ns);
     for (int i = 0; i < ns; i++) {

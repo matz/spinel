@@ -8671,6 +8671,16 @@ static int method_obj_lookup(Compiler *c, int node, int *cls, int *sg) {
       /* (Object's own entry the program's `class Object` reopening makes: bound on Object) */
       if (mst == EMC_OWN) { k = comp_core_class(c, CORE_OBJECT), side = 0; if (k >= 0) goto found; }
     }
+    /* (a guarded include's copy in Object, behind the capture's test of the include, bam_main_guarded_capture: the
+       copy, the module's method) */
+    if (mi < 0 && (nt_int(nt, node, "bam_guard_done", 0) || nt_int(nt, node, "main_capture_absent", 0))) {
+      int oc = comp_core_class(c, CORE_OBJECT), gm = cplan_guarded_include_module(c, oc, sym);
+      int cp = gm >= 0 ? call_target(c, node, oc, sym, CT_OWN, NULL) : -1;
+      if (cp >= 0) {
+        if (cls) *cls = c->scopes[cp].origin_module_ci > 0 ? c->scopes[cp].origin_module_ci - 1 : gm;
+        return cp;
+      }
+    }
     if (mi < 0) return cplan_capture_missing(c, node);
     k = c->scopes[mi].class_id, side = k >= 0 && c->scopes[mi].is_cmethod;
     if (k < 0) {

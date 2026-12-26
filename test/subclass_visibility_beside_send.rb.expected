@@ -1,0 +1,59 @@
+private method 'x' called for class Base
+7
+7
+protected method 'x' called for class Prot
+8
+7
+private method 'x' called for class Shut
+private method 'x' called for class Twice
+7
+7
+7
+7
+[false, true, true, false, false, false]
+7
+7
+7
+7
+8
+7
+private method 'x' called for class Shut
+8
+private method 'y' called for class Closed
+8
+private method 'y' called for class Open
+private method 'y' called for class Closed
+private method 'y' called for class Same
+8
+private method 'y' called for class Closed
+8
+9
+private method 'z' called for class E2
+9
+9
+private method 'w' called for an instance of IBase
+10
+protected method 'w' called for an instance of IProt
+11
+private method 'w' called for an instance of IShut
+10
+["private method 'w' called for an instance of IBase", "private method 'w' called for an instance of IBase", false, 10]
+[10, 10, true, 10]
+["protected method 'w' called for an instance of IProt", "protected method 'w' called for an instance of IProt", false, 10]
+[11, 11, true, 11]
+["private method 'w' called for an instance of IShut", "private method 'w' called for an instance of IShut", false, 10]
+11
+private method 'v' called for an instance of I2
+11
+11
+12
+12
+private method 'r' called for class Reshut
+private method 'r' called for class Reshut
+13
+13
+13
+private method 'r' called for class Reshut
+private method 'r' called for class Reshut
+13
+13

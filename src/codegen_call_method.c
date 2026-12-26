@@ -4833,9 +4833,11 @@ static void emit_capture_miss(Compiler *c, int id, CplanCaptureGuard g, const ch
     buf_puts(b, " _miss = 1; } _miss; }))");
   }
   free(g.missing);
-  buf_puts(b, ") sp_raise_cls(\"NameError\", sp_nomethod_class_msg(");
+  buf_printf(b, ") { if (_t%d.tag == SP_TAG_CLASS && _t%d.cls_id != SP_CLASS_BY_NAME) "
+                "sp_exc_stage_recv(sp_box_class(strcmp(sp_poly_class_name(_t%d), \"Class\") == 0 ? (sp_Class){sp_sclass_id(_t%d.cls_id)} : sp_poly_class_val(_t%d))); "
+                "sp_raise_cls(\"NameError\", sp_nomethod_class_msg(", tv, tv, tv, tv, tv);
   emit_str_literal(b, sym);
-  buf_printf(b, ", _t%d)); ", tv);
+  buf_printf(b, ", _t%d)); } ", tv);
 }
 
 static void emit_capture_guard(Compiler *c, int id, int mi, const char *sym, int tv, Buf *b) {
@@ -4868,7 +4870,7 @@ static void emit_capture_guard(Compiler *c, int id, int mi, const char *sym, int
   /* a public_method of a class value whose class method of the name is
      there but not public (private_class_method) is CRuby's NameError for
      its visibility */
-  if (g.class_value || g.root_vis > SP_VIS_PUBLIC) {
+  if (g.class_value || g.class_private || g.root_vis > SP_VIS_PUBLIC) {
     CplanPresList l;
     cplan_class_value_presence_mask(c, id, sym, 1, &l);
     buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS && !(sp_poly_responds_builtin(_t%d, ", tv, tv);
@@ -5428,7 +5430,8 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
          receiver a later pass narrowed to its class, an instance of an anonymous class a local holds, is tested
          too, as the wrapper's plan says it may lack the name; left untested, `o.method(:foo)` of a foo nothing
          defines answered a Method) */
-      if (bsym && (repr_of(c, recv).kind == RK_BOXED || repr_as_ty(c, recv) == TY_EXCEPTION || ty_is_object(repr_as_ty(c, recv))))
+      if (bsym && (repr_of(c, recv).kind == RK_BOXED || repr_as_ty(c, recv) == TY_EXCEPTION ||
+                   ty_is_object(repr_as_ty(c, recv)) || (repr_as_ty(c, recv) == TY_CLASS && nt_int(nt, id, "public_capture", 0))))
         emit_capture_guard(c, id, mi, bsym, tbr, b);
       emit_int_nil_capture_guard(c, id, mi, bsym, tbr, b);
       desc = hold_method_desc(c, id, mi, bsym, tbr, b);

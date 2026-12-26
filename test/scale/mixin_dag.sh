@@ -200,3 +200,27 @@ measure_total "$tmp/cd24.rb" "$tmp/cd24.c" > /dev/null
 cda=$(wc -c < "$tmp/cd12.c")
 cdb=$(wc -c < "$tmp/cd24.c")
 check_ratio "all-conditional diamond C bytes" "$cda" "$cdb" 4.50
+
+# A class method's visibility asked through a class held in a parameter, where
+# the class extends the top of a diamond of modules that lack the name: each
+# module is asked once per question, not once per path.
+gen_vis() {
+  n=$1
+  printf 'module VA0; end\nmodule VB0; end\n'
+  i=1
+  while [ "$i" -le "$n" ]; do
+    prev=$((i - 1))
+    printf 'module VA%s; include VA%s; include VB%s; end\n' "$i" "$prev" "$prev"
+    printf 'module VB%s; include VA%s; include VB%s; end\n' "$i" "$prev" "$prev"
+    i=$((i + 1))
+  done
+  printf 'class VParent; def self.x = 1; private_class_method :x; end\n'
+  printf 'class VChild < VParent; extend VA%s; end\nclass VOther; def self.x = 2; end\n' "$n"
+  printf 'def vgo(k)\n  k.x\nrescue NoMethodError\n  0\nend\np vgo(VChild), vgo(VOther), vgo(VParent)\n'
+}
+
+gen_vis 12 > "$tmp/v12.rb"
+gen_vis 24 > "$tmp/v24.rb"
+va=$(measure_total "$tmp/v12.rb" "$tmp/v12.c")
+vb=$(measure_total "$tmp/v24.rb" "$tmp/v24.c")
+check_ratio "class-value visibility over a mixin DAG work" "$va" "$vb" 3.00

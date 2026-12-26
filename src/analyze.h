@@ -406,6 +406,8 @@ typedef struct {
   unsigned char multi;  /* a self-receiver definer in an inherited class method recorded on each class self may be: its cell write selects by self's class */
   unsigned char unread; /* an opaque entry's: it may define only for a definer whose name the record cannot read (lr_opaque_unread) */
   unsigned char inherited; /* LR_VIS repeating inherited visibility leaves no local forwarding entry */
+  unsigned char word_makes; /* a class-side LR_VIS ahead of any entry of its class: 1 it makes one, 2 it repeats what the class inherits, 3 not
+                               known, 0 not asked yet (lr_run_vis) */
   unsigned char ordered_remove; /* Readers can observe only a prefix of this removal. */
   unsigned char alias_snapshot; /* LR_ALIAS_PENDING until resolved, LR_ALIAS_CELL for a run-time copy. */
   int capture_scope;   /* Addressable accessor body for instance_method and super_method. */
@@ -1162,6 +1164,7 @@ int elab_version_on_singleton(Compiler *c, int cls, const char *name, int node);
    never where the program may keep a handler's Proc (at_exit's answer) and
    call it during the load. */
 typedef struct { LoadPoint from, to; unsigned char closed, wraps, never, post, after; } ElabWindow;
+typedef struct ClassValueVis { int may; ElabWindow w; } ClassValueVis;   /* cplan_class_value_vis */
 int elab_call_window(Compiler *c, int id, ElabWindow *w);
 /* is the def (a DefNode) made before call id can first run, in the order the load phase runs, so that every run of the call
    finds it? 0 where the record cannot say (a call in a closure that may run ahead of it, a def under a condition's window) */
@@ -1409,6 +1412,11 @@ int elab_main_object_one_entry(Compiler *c, const char *name);
    calls, which the arm reads of the version's visibility cell. Asked once
    per version (LrDef.arm_vis). */
 int elab_version_vis(Compiler *c, const ElabVersion *ev);
+/* The visibility method `name` (a class method when sg) has for call id on class cls by a word of a subclass
+   (`public :m`, `public_class_method :m`) that changed the one it inherits: the nearest class on cls's chain with an
+   entry of the name holds words alone, which surely run, ahead of the call. That class then has an entry of its own,
+   which no later word of the parent changes. -1 for any other. */
+int elab_class_word_vis(Compiler *c, int cls, int sg, const char *name, int id);
 int elab_physical_version_vis(Compiler *c, const ElabVersion *ev);
 /* ...and the visibility words that write that cell (`public :m`, in the
    version's history or the one that is one table entry with it), by the
@@ -1748,6 +1756,10 @@ int elab_main_def_live_at(Compiler *c, int node, const char *name);
    record places it: no method of the class's own of the name has been made there (an own method list leaves it out);
    0 where the record cannot tell */
 int elab_own_defs_all_after(Compiler *c, int cls, const char *name, int node);
+/* The visibility class method `name` has on cls over the whole of window w (elab_call_window): the last entry ahead of w
+   on the class's side of the chain, where a word equal to what its class inherits at the word makes none, as CRuby has
+   it; -1 where an entry inside w may change it, or the record cannot tell */
+int elab_cmethod_vis_over(Compiler *c, int cls, const char *name, const ElabWindow *w);
 /* ... when no change of it follows: elab_method_vis_at's answer at p, or -1
    where an entry of the name's histories along cls's superclass chain at or
    after p (one in another region too, whose order is not known, and an

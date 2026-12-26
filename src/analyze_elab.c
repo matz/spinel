@@ -31857,6 +31857,38 @@ int elab_method_vis_at(Compiler *c, int cls, const char *name, int sg, LoadPoint
   return !sg && d && lr_word_gated(c, d) && elab_method_vis_gated(c, name) ? -1 : v;
 }
 
+/* See analyze.h. */
+int elab_class_word_vis(Compiler *c, int cls, int sg, const char *name, int id) {
+  LoadRecord *r = c->lrec;
+  if (!r || !r->recorded || !name || id < 0 || id >= elab_fresh(c)->n) return -1;
+  for (int k = cls, d = 0; k >= 0 && k < c->nclasses && d <= lr_chain_bound(c); k = lr_super(c, k), d++) {
+    const LrHist *h = lr_hist(r, k, sg, name, 0);
+    const LrClass *kc = lr_class(r, k);
+    /* (a module mixed in may answer ahead of the word) */
+    for (int i = 0; kc && i < kc->nmix; i++)
+      if (kc->mix[i].kind == (sg ? LR_SG_PREPEND : LR_PREPEND) ||
+          (kc->mix[i].kind == (sg ? LR_EXTEND : LR_INCLUDE) && (!h || !h->n))) return -1;
+    if (!h || !h->n) continue;
+    for (int i = 0; i < h->n; i++) {
+      const LrDef *w = &h->v[i];
+      if (w->kind != LR_VIS || w->may || w->body || w->unplaced || w->absent || w->cut || w->gate ||
+          elab_point_partial(c, w->node)) return -1;
+    }
+    const LrDef *last = &h->v[h->n - 1];
+    LoadPoint pw = elab_point_of(c, h->v[0].node), pl = elab_point_of(c, last->node);
+    if (pw.region < 0 || pl.region < 0 || (elab_cmp(pl, elab_point_from(c, id)) != PROG_BEFORE && !elab_def_before_call(c, id, last->node))) return -1;
+    /* (one whose method an undef or a remove above may take away: the parent's version tells) */
+    for (int a = lr_super(c, k), e = d; a >= 0 && a < c->nclasses && e <= lr_chain_bound(c); a = lr_super(c, a), e++) {
+      const LrHist *ah = lr_hist(r, a, sg, name, 0);
+      for (int i = 0; ah && i < ah->n; i++) if (ah->v[i].kind == LR_UNDEF || ah->v[i].kind == LR_REMOVE) return -1;
+    }
+    /* (the first word makes the entry, which the later ones change) */
+    int was = lr_vis_at(c, k, name, sg, pw);
+    return was >= 0 && was != h->v[0].vis ? last->vis : -1;
+  }
+  return -1;
+}
+
 /* A visibility change to an inherited method is barred from the normal
    version list (lr_body_word_barred). It must not hide the inherited
    visibility before the call. For reflection after a known run we can
@@ -31974,6 +32006,129 @@ int elab_main_method_vis_at(Compiler *c, int node, const char *name) {
     if (later == 2) v = od->vis;
   }
   return core_bit_of_vis(v);
+}
+
+/* ---- the visibility a class value's call meets ----
+   One of a name's visibilities, or: */
+enum { LR_RV_UNKNOWN = -1, LR_RV_NONE = -2 };   /* the record cannot tell (an undef too); no entry of the name */
+/* Is entry v's place against window w known: 1 ahead of it, 0 past its end, -1 inside it, or not known */
+static int lr_rv_ahead(Compiler *c, const LrDef *v, const ElabWindow *w) {
+  LoadPoint p = elab_point_of(c, v->node);
+  if (p.region < 0 || v->may || v->body || v->unplaced || v->absent || v->cut || v->gate || elab_point_partial(c, v->node)) return -1;
+  if (elab_cmp(p, w->from) == PROG_BEFORE) return 1;
+  return w->closed && !w->post && p.region == w->to.region && p.seq >= w->to.seq ? 0 : -1;
+}
+/* name's visibility on side sg of k over the whole of window w. `seen` keeps the answer of each module for this name
+   and window (by class index, 3 past the answer; 0 not asked): modules that include one another in common are
+   walked once, not once per path */
+static int lr_run_vis(Compiler *c, int k, int sg, const char *name, const ElabWindow *w, int depth, int **seen);
+/* A module prepended to side sg of k sits ahead of k's own table: if it may define `name`, its visibility wins
+   (LR_RV_UNKNOWN where a prepend is conditional, not surely before w, or two prepends both hold the name). */
+static int lr_run_vis_prepend(Compiler *c, int k, int sg, const char *name, const ElabWindow *w, int depth, int **seen) {
+  LrClass *kc = lr_class(c->lrec, k);
+  int pkind = sg ? LR_SG_PREPEND : LR_PREPEND, found = LR_RV_NONE;
+  for (int i = 0; kc && i < kc->nmix; i++) {
+    LrMixin *m = &kc->mix[i];
+    if (m->kind != pkind) continue;
+    int mod = lr_mixin_class(c, m);
+    if (mod < 0) { if (lr_mixin_lacks(c, m, name)) continue; return LR_RV_UNKNOWN; }
+    int v = lr_run_vis(c, mod, 0, name, w, depth + 1, seen);
+    if (v == LR_RV_NONE) continue;
+    if (v < 0 || found != LR_RV_NONE || m->cond || m->unplaced || m->may ||
+        lr_mixed_before(c, m, w->from, 0, elab_mixin_may(c, m)) != ELAB_YES) return LR_RV_UNKNOWN;
+    found = v;
+  }
+  return found;
+}
+/* ...as k has it from the modules mixed in behind its own table, and from its superclass */
+static int lr_run_vis_above(Compiler *c, int k, int sg, const char *name, const ElabWindow *w, int depth, int **seen) {
+  LrClass *kc = lr_class(c->lrec, k);
+  int mkind = sg ? LR_EXTEND : LR_INCLUDE, found = LR_RV_NONE;
+  for (int i = 0; kc && i < kc->nmix; i++) {
+    LrMixin *m = &kc->mix[i];
+    if (m->kind != mkind) continue;
+    int mod = lr_mixin_class(c, m);
+    if (mod < 0) { if (lr_mixin_lacks(c, m, name)) continue; return LR_RV_UNKNOWN; }
+    int v = lr_run_vis(c, mod, 0, name, w, depth + 1, seen);
+    if (v == LR_RV_NONE) continue;
+    /* (one of two modules that have it, or a mixin that may not have run) */
+    if (v < 0 || found != LR_RV_NONE || m->cond || m->unplaced || m->may ||
+        lr_mixed_before(c, m, w->from, 0, elab_mixin_may(c, m)) != ELAB_YES) return LR_RV_UNKNOWN;
+    found = v;
+  }
+  if (found != LR_RV_NONE) return found;
+  int up = lr_super(c, k);
+  return up >= 0 ? lr_run_vis(c, up, sg, name, w, depth + 1, seen) : LR_RV_NONE;
+}
+static int lr_run_vis_walk(Compiler *c, int k, int sg, const char *name, const ElabWindow *w, int depth, int **seen) {
+  int prep = lr_run_vis_prepend(c, k, sg, name, w, depth, seen);
+  if (prep != LR_RV_NONE) return prep;
+  LrHist *h = lr_hist(c->lrec, k, sg, name, 0);
+  int own = LR_RV_NONE, later = 0, may_own = 0;
+  LoadPoint own_at = { -1, 0 };
+  for (int i = 0; h && i < h->n; i++) {
+    LrDef *v = &h->v[i];
+    int ahead = lr_rv_ahead(c, v, w);
+    if (!ahead) continue;
+    if (ahead < 0) {
+      if (v->kind == LR_UNDEF || v->kind == LR_REMOVE) return LR_RV_UNKNOWN;
+      later = 1;
+      may_own = 1;
+      continue;
+    }
+    if (v->kind == LR_UNDEF || v->kind == LR_REMOVE) return LR_RV_UNKNOWN;
+    if (v->kind == LR_VIS && own == LR_RV_NONE) {
+      if (may_own) return LR_RV_UNKNOWN;
+      /* A word that says what the class inherits there makes no entry: the class goes on with what it inherits */
+      if (!v->word_makes) {
+        LoadPoint at = elab_point_of(c, v->node);
+        ElabWindow here = { .from = at, .to = { at.region, at.seq + 1 }, .closed = 1 };
+        int *asked = NULL;   /* (another window) */
+        int was = lr_run_vis_above(c, k, sg, name, &here, depth, &asked);
+        free(asked);
+        v = &h->v[i];
+        v->word_makes = was < 0 ? 3 : was == v->vis ? 2 : 1;
+      }
+      if (v->word_makes == 3) return LR_RV_UNKNOWN;
+      if (v->word_makes == 2) continue;
+    }
+    LoadPoint pv = elab_point_of(c, v->node);
+    if (own_at.region >= 0 && elab_cmp(own_at, pv) != PROG_BEFORE) return LR_RV_UNKNOWN;
+    own = v->vis;
+    own_at = pv;
+  }
+  int vis = own != LR_RV_NONE ? own : lr_run_vis_above(c, k, sg, name, w, depth, seen);
+  for (int i = 0; later && vis >= 0 && i < h->n; i++) {
+    const LrDef *v = &h->v[i];
+    if (lr_rv_ahead(c, v, w) >= 0) continue;
+    if (own != LR_RV_NONE && own_at.region >= 0 && !v->body && !v->unplaced && !v->absent && !v->cut && !v->gate) {
+      LoadPoint pv = elab_point_of(c, v->node);
+      if (pv.region >= 0 && elab_cmp(pv, own_at) == PROG_BEFORE) continue;
+    }
+    if (v->kind == LR_UNDEF || v->kind == LR_REMOVE || v->vis != vis) return LR_RV_UNKNOWN;
+  }
+  return later && vis < 0 ? LR_RV_UNKNOWN : vis;
+}
+static int lr_run_vis(Compiler *c, int k, int sg, const char *name, const ElabWindow *w, int depth, int **seen) {
+  if (k < 0 || depth > lr_chain_bound(c)) return LR_RV_UNKNOWN;
+  if (!sg && *seen && (*seen)[k]) return (*seen)[k] - 3;
+  int v = lr_run_vis_walk(c, k, sg, name, w, depth, seen);
+  if (!sg) {   /* (a module's side, which any number of others may mix in) */
+    if (!*seen) {
+      *seen = sp_xmalloc(sizeof(int) * (size_t)c->nclasses);
+      memset(*seen, 0, sizeof(int) * (size_t)c->nclasses);
+    }
+    (*seen)[k] = v + 3;
+  }
+  return v;
+}
+/* See analyze.h. */
+int elab_cmethod_vis_over(Compiler *c, int cls, const char *name, const ElabWindow *w) {
+  if (!c->lrec || !c->lrec->recorded || w->never || cls < 0 || lr_chain_open(c, cls)) return -1;
+  int *seen = NULL;
+  int v = lr_run_vis(c, cls, 1, name, w, 0, &seen);
+  free(seen);
+  return v >= 0 ? v : -1;
 }
 
 /* See analyze.h. */

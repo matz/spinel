@@ -20606,6 +20606,27 @@ static int emit_srange_enum_wrap(Compiler *c, int id, Buf *b) {
       repr_of(c, id).kind == RK_BOXED) return 0;
   Buf nb; memset(&nb, 0, sizeof nb);
   emit_call_unwrapped(c, id, &nb);
+  /* (a window of a constant width over the members of an object's own each shows the object and the call, as
+     CRuby's does; the zero-argument names are labeled where they are made, emit_enum_hop_insp) */
+  int an = 0;
+  const int *av = nt_call_args(c->nt, id, &an);
+  int recv = nt_ref(c->nt, id, "receiver");
+  const char *nm = nt_str(c->nt, id, "name");
+  if (an == 1 && nm && is_each_window(nm) && nt_kind(c->nt, av[0]) == NK_IntegerNode && recv >= 0 &&
+      nt_kind(c->nt, recv) == NK_CallNode && nt_ref(c->nt, recv, "arguments") < 0 && nt_str(c->nt, recv, "name") &&
+      sp_streq(nt_str(c->nt, recv, "name"), "__enum_to_a")) {
+    int hr = nt_ref(c->nt, recv, "receiver");
+    NodeKind hk = hr >= 0 ? nt_kind(c->nt, hr) : NK_NONE;
+    if (hk == NK_LocalVariableReadNode || hk == NK_InstanceVariableReadNode || hk == NK_SelfNode) {
+      int te = ++g_tmp, ts = ++g_tmp;
+      buf_printf(b, "({ sp_Enumerator *_t%d = sp_enum_size_nil(%s); SP_GC_ROOT(_t%d); ", te, nb.p ? nb.p : "NULL", te);
+      emit_root_boxed_node(c, hr, ts, " ", b);
+      buf_printf(b, "sp_enum_set_insp(_t%d, _t%d, SPL(\"%s\"), 1, sp_box_int(%lldLL)); _t%d; })", te, ts, nm,
+                 (long long)nt_int(c->nt, av[0], "value", 0), te);
+      free(nb.p);
+      return 1;
+    }
+  }
   buf_printf(b, "sp_enum_size_nil(%s)", nb.p ? nb.p : "NULL");
   free(nb.p);
   return 1;
@@ -21407,6 +21428,16 @@ static void emit_enum_hop_insp(Compiler *c, int recv, int te, const char *name, 
   buf_puts(b, "{ "); emit_root_boxed_node(c, hr, ts, " ", b);
   buf_printf(b, "sp_enum_set_insp(_t%d, _t%d, SPL(\"%s\"), 0, sp_box_nil()); } ", te, ts, name);
 }
+/* The object whose own each an Enumerator walks, when the Enumerator is `obj.__to_enum#each` of an obj that is a
+   local, an ivar or self (what a blockless each_slice over a program class's each reads); else -1 */
+static int enum_own_each_src(Compiler *c, int e) {
+  const NodeTable *nt = c->nt;
+  const char *en = e >= 0 && nt_kind(nt, e) == NK_CallNode && nt_ref(nt, e, "arguments") < 0 &&
+                   nt_ref(nt, e, "block") < 0 ? nt_str(nt, e, "name") : NULL;
+  int er = en && sp_streq(en, "__to_enum#each") ? nt_ref(nt, e, "receiver") : -1;
+  NodeKind k = er >= 0 ? nt_kind(nt, er) : NK_NONE;
+  return k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || k == NK_SelfNode ? er : -1;
+}
 static void emit_user_nosize_mark(Compiler *c, int id, int tv, int te, int may, Buf *b) {
   buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0", tv, tv);
   for (int k = 0; k < c->nclasses; k++)
@@ -21686,6 +21717,19 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
     int te = ++g_tmp;
     Buf eb = expr_buf(c, nt_ref(nt, recv, "receiver"));
     Buf nb; memset(&nb, 0, sizeof nb); emit_int_expr(c, argv[0], &nb);
+    /* (over the walk of an object's own each, `obj.each_slice(2)`, the answer shows the object and the call, as
+       CRuby's does: enum_own_each_src) */
+    int wr = enum_own_each_src(c, nt_ref(nt, recv, "receiver"));
+    if (wr >= 0) {
+      int tn = ++g_tmp, tr = ++g_tmp, ts = ++g_tmp;
+      buf_printf(b, "({ sp_int _t%d = %s; sp_Enumerator *_t%d = %s; SP_GC_ROOT(_t%d); "
+                    "sp_Enumerator *_t%d = sp_Enumerator_regroup_enum(_t%d, _t%d, %d); SP_GC_ROOT(_t%d); ",
+                 tn, nb.p ? nb.p : "0", te, eb.p ? eb.p : "NULL", te, tr, te, tn, sp_streq(name, "each_cons"), tr);
+      emit_root_boxed_node(c, wr, ts, " ", b);
+      buf_printf(b, "sp_enum_set_insp(_t%d, _t%d, SPL(\"%s\"), 1, sp_box_int(_t%d)); _t%d; })", tr, ts, name, tn, tr);
+      free(eb.p); free(nb.p);
+      return 1;
+    }
     buf_printf(b, "({ sp_Enumerator *_t%d = %s; SP_GC_ROOT(_t%d); sp_Enumerator_regroup_enum(_t%d, %s, %d); })",
                te, eb.p ? eb.p : "NULL", te, te, nb.p ? nb.p : "0", sp_streq(name, "each_cons"));
     free(eb.p); free(nb.p);

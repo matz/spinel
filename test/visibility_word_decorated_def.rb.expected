@@ -1,0 +1,5 @@
+[1, 2, 3, 4, 6, 7, 9]
+[:b1, :b2, :b3, :b6, :b7, :b9, :k1, :x_b5]
+[:b4]
+[:b5, :b8, :go, :k2]
+private method 'b1' called for an instance of A

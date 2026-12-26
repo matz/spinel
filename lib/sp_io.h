@@ -189,6 +189,9 @@ void sp_File_put_char(sp_File *f, const char *s, size_t len);
 /* Access-mode checks retain closed-stream error precedence. */
 void sp_io_check_readable(sp_File *f);
 void sp_io_check_writable(sp_File *f);
+void sp_io_read_settle(sp_File *f);    /* before a write: nothing left of a buffered read */
+int sp_io_seek(sp_File *f, off_t off, int whence);   /* fseeko that leaves no buffer */
+void sp_io_write_settle(sp_File *f);   /* before a read or a seek: nothing left to write */
 int sp_io_fd_use(sp_File *f);         /* the descriptor, with a use of the handle held */
 void sp_io_fd_unuse(sp_File *f);      /* drop it; errno is kept */
 void sp_io_flush_for_size(sp_File *f); /* File#size's flush, raising as a write does */

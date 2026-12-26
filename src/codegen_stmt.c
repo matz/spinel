@@ -1695,6 +1695,19 @@ else {
       free(up_pre.p);
       return 1;
     }
+    /* CRuby evaluates and renders every message before it writes any, to
+       the $stderr there is then: where one after the first runs code, they
+       are written as below, with no prefix */
+    if (!up_pre.p && !bad_cat[0] && !to_text) {
+      int seen = 0;
+      for (int k = 0; k < argc && !msgs_held; k++) {
+        if (k == kw_idx) continue;
+        NodeKind mk = nt_kind(c->nt, argv[k]);
+        if (seen++ && mk != NK_StringNode && mk != NK_SymbolNode && mk != NK_IntegerNode && mk != NK_NilNode)
+          msgs_held = emit_warn_messages(c, argv, argc, kw_idx, b, indent);
+      }
+      if (msgs_held) buf_puts(&up_pre, "sp_str_empty");
+    }
     /* with a prefix: the messages, evaluated in order, go into one Array,
        and the prefix and their lines are one write, which another thread's
        write cannot split */
@@ -1713,18 +1726,15 @@ else {
       emit_indent(b, indent); buf_puts(b, "}\n");
       argc = 0;
     }
-    /* (held messages are written as the one Array they are in) */
-    int nmsg = msgs_held && argc > 0 ? 1 : argc;
-    for (int k = 0; k < nmsg; k++) {
-      if (!msgs_held && (k == kw_idx || to_text)) continue;
+    /* (here held messages have an unknown category, which raises below) */
+    for (int k = 0; k < argc && !msgs_held; k++) {
+      if (k == kw_idx || to_text) continue;
       if (bad_cat[0]) {
-        if (msgs_held) break;
         emit_indent(b, indent); buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[k], b); buf_puts(b, ");\n");
         continue;
       }
       Buf mb = {0, 0, 0};   /* the message, boxed */
-      if (msgs_held) buf_printf(&mb, "sp_box_poly_array(_t%d)", msgs_held);
-      else emit_boxed(c, argv[k], &mb);
+      emit_boxed(c, argv[k], &mb);
       if (redirect_boxed >= 0) {
         /* rendered as warn renders it, into the StringIO the slot holds, else
            onto the stream it holds (the standard one while never assigned) */
@@ -6030,6 +6040,43 @@ static int pm_pin_runs_code(Compiler *c, int v) {
   }
   return 0;
 }
+static int pm_eq_scalar(TyKind k);
+/* ... or may testing v's === do so another way: a Proc's body, a Range's <=>, the to_str a Regexp asks of the subject,
+   an Array's elements' ==? Any kind but one whose === only compares builtin values. */
+static int pm_value_runs_code(Compiler *c, int v) {
+  TyKind t = repr_of(c, v).ty;
+  if (pm_eq_scalar(t) || t == TY_NIL || t == TY_BOOL || t == TY_RANGE || t == TY_FLOAT_RANGE) return 0;
+  return !ty_is_object(t) || pm_pin_runs_code(c, v);
+}
+static int pm_value_const(Compiler *c, int pat, const char *cn);
+/* May testing element pattern `pat` run the program's code (a pin's or a
+   value constant's ===, a Proc's body)? Through a capture, an alternation
+   and parentheses. */
+static int pm_sub_runs_code(Compiler *c, int pat) {
+  const NodeTable *nt = c->nt;
+  if (pat < 0) return 0;
+  int v = pat, n = 0;
+  switch (nt_kind(nt, pat)) {
+  case NK_CapturePatternNode: return pm_sub_runs_code(c, nt_ref(nt, pat, "value"));
+  case NK_AlternationPatternNode:
+    return pm_sub_runs_code(c, nt_ref(nt, pat, "left")) || pm_sub_runs_code(c, nt_ref(nt, pat, "right"));
+  case NK_ParenthesesNode: return pm_sub_runs_code(c, nt_ref(nt, pat, "body"));
+  case NK_StatementsNode: {
+    const int *st = nt_arr(nt, pat, "body", &n);
+    return n == 1 && pm_sub_runs_code(c, st[0]);
+  }
+  case NK_PinnedVariableNode: case NK_PinnedExpressionNode: v = nt_ref(nt, pat, "expression"); break;
+  case NK_ConstantReadNode: case NK_ConstantPathNode: {
+    char kb[192];
+    const char *cn = nt_kind(nt, pat) == NK_ConstantReadNode ? const_key_at(c, pat) : isa_match_key(c, pat, kb, sizeof kb);
+    if (!cn || !pm_value_const(c, pat, cn)) return cplan_const_has_custom_eqq(c, pat);   /* (a class's own `self.===`) */
+    break;
+  }
+  default: return 0;
+  }
+  return v >= 0 && pm_value_runs_code(c, v);
+}
+static int pm_eq_scalar(TyKind k);
 /* Pin check: the pinned value ex's === with the subject in temp t, a program object's own (the pin's row), else ==;
    a pinned Regexp matches a String subject */
 static int emit_pm_range_test(Compiler *c, int pat, int t, TyKind pt, Buf *b);
@@ -6056,15 +6103,22 @@ static void emit_pm_pin_check(Compiler *c, PmCx *px, int ex, int t, TyKind pt, B
   /* a boxed pin (a Regexp or nil, `r = nil if c`), a class or a Proc matches
      by its own ===, which the value it holds answers at run time */
   TyKind et = repr_of(c, ex).as_ty;
-  int by_eqq = repr_of(c, ex).kind == RK_BOXED ? t != g_pm_sentinel_t : et == TY_CLASS || et == TY_PROC || et == TY_METHOD;
+  /* ... and so does a value of another kind than the subject's, or of one C cannot compare: only two numbers, two
+     Strings or Symbols, two objects or two Ranges have a native test (emit_pm_eq) */
+  int native = repr_of(c, ex).kind != RK_BOXED &&
+               ((ty_is_int_or_float(et) && ty_is_int_or_float(pt)) ||
+                (et == pt && (et == TY_STRING || et == TY_SYMBOL || et == TY_BOOL || ty_is_object(et) || ty_is_range(et))));
+  int by_eqq = !native && !(pt == TY_POLY && pm_eq_scalar(et));
   if (by_eqq) {
     char sv[24]; snprintf(sv, sizeof sv, "_t%d", t);
-    buf_puts(b, "sp_poly_case_eq_match(");
-    emit_boxed(c, ex, b);
-    buf_puts(b, ", ");
+    /* rooted: boxing the subject may allocate too (a Complex) */
+    int tx = ++g_tmp;
+    buf_puts(b, "({ ");
+    emit_root_boxed_node(c, ex, tx, " ", b);
+    buf_printf(b, "sp_poly_case_eq_match(_t%d, ", tx);
     if (t == g_pm_sentinel_t && oint_kind(pt)) buf_printf(b, "%s(_o%d)", oint_box(pt), t);
     else emit_boxed_text(c, pt, sv, b);
-    buf_puts(b, ")");
+    buf_puts(b, "); })");
     return;
   }
   emit_pm_eq(c, t, pt, ex, b);
@@ -6100,6 +6154,17 @@ static void emit_pm_eq_nonnil(Compiler *c, int t, TyKind pt, int valnode, Buf *b
   buf_puts(b, "("); emit_slot_truthy(pt, ref, b); buf_puts(b, " && ");
   emit_pm_eq(c, t, pt, valnode, b); buf_puts(b, ")");
 }
+/* emit_pm_pin_check of value v for pattern pat. One that runs the program's code leaves its answer in a temp of the
+   statement, which the failed match's message walk reads (pm_check_of) instead of calling it again */
+static void emit_pm_pin_check_once(Compiler *c, PmCx *px, int pat, int v, int t, TyKind pt, Buf *b) {
+  /* (a subject that may be a program object too: a Range asks its <=>, an Integer its ==) */
+  int code = pt == TY_POLY || ty_is_object(pt) || pm_value_runs_code(c, v), tr = code ? pm_check_of(px, pat).answer : 0;
+  if (tr && px->replay) { buf_printf(b, "_t%d", tr); return; }
+  tr = code && !px->replay ? pm_check_tmp_new(c, px, pat, PM_SAVE_PIN).answer : 0;
+  if (tr) buf_printf(b, "(_t%d = ", tr);
+  emit_pm_pin_check(c, px, v, t, pt, b);
+  if (tr) buf_puts(b, ")");
+}
 /* A constant in a pattern that holds a value, not a class or module: a
    program constant typed a value (`LIMIT = 3`), an ffi_const, or a builtin's
    value constant (`Float::INFINITY`). The same three checks as `when`. */
@@ -6127,16 +6192,14 @@ static int pm_eq_scalar(TyKind k) {
 /* `in LIMIT` for a value constant: LIMIT === subject. An Integer, Float,
    String or Symbol value compares by ==. A subject of another such kind is
    never equal (Integer and Float do compare). Any other value kind (a Regexp,
-   a Range, a Proc, an object with its own ===) is refused. */
-static void emit_pm_value_const(Compiler *c, int pat, int t, TyKind pt, Buf *b) {
+   a Range, a Proc, an object with its own ===) is tested as `in ^(LIMIT)` is. */
+static void emit_pm_value_const(Compiler *c, PmCx *px, int pat, int t, TyKind pt, Buf *b) {
   TyKind vt = repr_of(c, pat).as_ty;
-  if (!pm_eq_scalar(vt) || repr_of(c, pat).kind == RK_BOXED) {
-    unsupported(c, pat, "value constant pattern other than an Integer, Float, String or Symbol");
-  }
+  if (!pm_eq_scalar(vt) || repr_of(c, pat).kind == RK_BOXED || pt == TY_POLY) { emit_pm_pin_check_once(c, px, pat, pat, t, pt, b); return; }
   int num = (ty_is_int_or_float(vt)) && (ty_is_int_or_float(pt));
   if (pt == TY_POLY || pt == vt || num) { emit_pm_eq_nonnil(c, t, pt, pat, b); return; }
   if (pm_eq_scalar(pt) || pt == TY_NIL || pt == TY_BOOL) { buf_puts(b, "0"); return; }
-  unsupported(c, pat, "value constant pattern against this subject");
+  emit_pm_pin_check_once(c, px, pat, pat, t, pt, b);
 }
 /* A builtin kind that answers neither #deconstruct nor #deconstruct_keys
    itself (a Range, a Rational, a Bignum or a Complex neither): no array or
@@ -6269,7 +6332,7 @@ static int emit_pm_cond_value(Compiler *c, PmCx *px, int pat, int t, TyKind pt, 
                                                 : isa_match_key(c, pat, cq, sizeof cq);
     if (!cn2) unsupported(c, pat, "constant pattern with a computed scope");
     if (pm_value_const(c, pat, cn2)) {
-      emit_pm_value_const(c, pat, t, pt, b);
+      emit_pm_value_const(c, px, pat, t, pt, b);
       return 1;
     }
     /* a constant that names a class (`AK = K`, `M::AI = Integer`) tests
@@ -6361,14 +6424,7 @@ static int emit_pm_cond_value(Compiler *c, PmCx *px, int pat, int t, TyKind pt, 
   if (pk == NK_PinnedVariableNode || pk == NK_PinnedExpressionNode) {
     int ex = nt_ref(nt, pat, "expression");
     if (ex < 0) return 0;
-    /* a pin that runs the program's code leaves its answer in a temp of the statement, which the failed match's
-       message walk reads (pm_check_of) instead of calling it again */
-    int code = pm_pin_runs_code(c, ex), tr = code ? pm_check_of(px, pat).answer : 0;
-    if (tr && px->replay) { buf_printf(b, "_t%d", tr); return 1; }
-    tr = code && !px->replay ? pm_check_tmp_new(c, px, pat, PM_SAVE_PIN).answer : 0;
-    if (tr) buf_printf(b, "(_t%d = ", tr);
-    emit_pm_pin_check(c, px, ex, t, pt, b);
-    if (tr) buf_puts(b, ")");
+    emit_pm_pin_check_once(c, px, pat, ex, t, pt, b);
     return 1;
   }
   /* A Range pattern applies the same === as a when label. In particular,
@@ -6461,19 +6517,8 @@ static int emit_pm_cond_value(Compiler *c, PmCx *px, int pat, int t, TyKind pt, 
         return emit_pm_qualified(c, px, pat, qn, t, pt, subj, b); }
     /* From here the scrutinee is a typed (int/float/str) array pointer. A nested
        array element can never match one, since a typed array cannot hold a
-       sub-array, so such a pattern is a guaranteed non-match. */
-    int has_nested = 0;
-    for (int i = 0; i < apn && !has_nested; i++) {
-      const char *rty = nt_type(nt, reqs[i]);
-      NodeKind rk = nt_kind(nt, reqs[i]);
-      if (!rty) continue;
-      if (rk == NK_ArrayPatternNode) has_nested = 1;
-      else if (rk == NK_CapturePatternNode) {
-        int val = nt_ref(nt, reqs[i], "value");
-        if (val >= 0 && nt_kind(nt, val) == NK_ArrayPatternNode) has_nested = 1;
-      }
-    }
-    if (has_nested) { buf_puts(b, "0"); return 1; }
+       sub-array, so such a pattern is a guaranteed non-match: folded unless an
+       element ahead of it runs the program's code. */
     /* Length check, then each required literal element must equal its pattern
        (short-circuits after the length guard so element access is in-bounds). */
     int rest_nid = nt_ref(nt, pat, "rest");
@@ -6481,17 +6526,12 @@ static int emit_pm_cond_value(Compiler *c, PmCx *px, int pat, int t, TyKind pt, 
                                      nt_kind(nt, rest_nid) == NK_ImplicitRestNode);
     int npost = 0;
     const int *posts = nt_arr(nt, pat, "posts", &npost);
-    /* likewise a nested-array post can never sit inside a typed array. */
-    for (int i = 0; i < npost && !has_nested; i++) {
-      NodeKind rk = nt_kind(nt, posts[i]);
-      if (rk == NK_NONE) continue;
-      if (rk == NK_ArrayPatternNode) has_nested = 1;
-      else if (rk == NK_CapturePatternNode) {
-        int val = nt_ref(nt, posts[i], "value");
-        if (val >= 0 && nt_kind(nt, val) == NK_ArrayPatternNode) has_nested = 1;
-      }
+    for (int i = 0; i < apn + npost; i++) {
+      int el = i < apn ? reqs[i] : posts[i - apn], in = el;
+      if (nt_kind(nt, in) == NK_CapturePatternNode) in = nt_ref(nt, in, "value");
+      if (in >= 0 && nt_kind(nt, in) == NK_ArrayPatternNode) { buf_puts(b, "0"); return 1; }
+      if (subtree_has_side_effect(c, el) || pm_sub_runs_code(c, el)) break;
     }
-    if (has_nested) { buf_puts(b, "0"); return 1; }
     /* a `Class` / `Class => v` element check is fully static against a typed
        array's element type: a mismatching class can never match. A String
        element holds nil as NULL, and a numeric array nil in a gap, so NilClass can match them. */
@@ -6515,7 +6555,7 @@ static int emit_pm_cond_value(Compiler *c, PmCx *px, int pat, int t, TyKind pt, 
               !((et2 == TY_STRING || ty_is_int_or_float(et2)) && sp_streq(cn2, "NilClass") &&
                 ty_matches_class(c, TY_NIL, cn2, ck2, 0) == 1))
             class_mismatch = 1;
-        } else if (subtree_has_side_effect(c, pn2) || nt_subtree_has_kind(nt, pn2, NK_LambdaNode)) {
+        } else if (subtree_has_side_effect(c, pn2) || nt_subtree_has_kind(nt, pn2, NK_LambdaNode) || pm_sub_runs_code(c, pn2)) {
           prior_effect = 1;   /* (a lambda is called, and may raise for its arity alone) */
         }
       }

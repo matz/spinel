@@ -7602,7 +7602,8 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
     g_cgp.needs_proc_poly_argslot = 1;
   }
   emit_indent(g_pre, g_indent);
-  emit_root_ptrf(g_pre, "sp_Enumerator", te, "\n", "sp_enum_fresh_run(_t%d)", trecv);
+  /* (over what a to_enum was made of: a StopIteration of the block goes to its generator) */
+  emit_root_ptrf(g_pre, "sp_Enumerator", te, "\n", "sp_enum_fresh_run(sp_enum_reenum_base(_t%d))", trecv);
   emit_indent(g_pre, g_indent);
   /* take_while collects the passing prefix; find/detect keep one element;
      include?/member? answer whether the scan ever hit the sought value */
@@ -7625,7 +7626,10 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
   int eid = region ? ++g_tmp : 0;
   if (region) emit_walk_ensure_open(c, eid, g_pre, g_indent);
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "int _t%d = sp_gc_nroots; (void)_t%d;\n", tg, tg);
+  buf_printf(g_pre, "int _t%d = sp_gc_nroots; (void)_t%d; volatile int _tp%d = 0, _tw%d;\n", tg, tg, tg, tg);
+  /* (once more when a generator rescued the block's StopIteration and yielded again) */
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "do { _tw%d = 0;\n", tg);
   emit_indent(g_pre, g_indent);
   buf_puts(g_pre, "sp_exc_check_depth();\n");
   emit_indent(g_pre, g_indent);
@@ -7640,7 +7644,7 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
   buf_puts(g_pre, "for (;;) {\n");
   int din = g_indent + 2;
   emit_indent(g_pre, din);
-  buf_printf(g_pre, "_t%d = sp_enum_next_item(_t%d);\n", tv, te);
+  buf_printf(g_pre, "_tp%d = 1; _t%d = sp_enum_next_item(_t%d); _tp%d = 0;\n", tg, tv, te, tg);
   if (!take && !inc) {
     emit_indent(g_pre, din);
     buf_printf(g_pre, "_t%d = sp_enum_step_item(_t%d->yields_pair, _t%d);\n", tv, te, tv);
@@ -7743,9 +7747,12 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
   emit_indent(g_pre, g_indent + 1);
   buf_puts(g_pre, "if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();\n");
   emit_indent(g_pre, g_indent + 1);
-  buf_puts(g_pre, "if (!sp_exc_cls_matches((const char *)sp_last_exc_cls, \"StopIteration\")) { sp_pending_exc_obj = sp_exc_obj[sp_exc_top]; sp_bt_keep = 1; sp_raise_cls(sp_exc_cls[sp_exc_top], sp_exc_msg[sp_exc_top]); }\n");
+  /* (one the block, a `===` or a generator's body raises is the program's) */
+  buf_printf(g_pre, "if (!sp_exc_cls_matches((const char *)sp_last_exc_cls, \"StopIteration\") || !(_tw%d = sp_enum_walk_stopped(_t%d, _tp%d, sp_exc_cls[sp_exc_top], sp_exc_msg[sp_exc_top], sp_exc_obj[sp_exc_top])))"
+                    " { sp_pending_exc_obj = sp_exc_obj[sp_exc_top]; sp_bt_keep = 1; sp_raise_cls(sp_exc_cls[sp_exc_top], sp_exc_msg[sp_exc_top]); }\n",
+             tg, te, tg);
   emit_indent(g_pre, g_indent);
-  buf_puts(g_pre, "}\n");
+  buf_printf(g_pre, "} } while (_tw%d == 2);\n", tg);
   EnsureCtx completed;
   if (region) completed = emit_walk_ensure_cleanup(eid, g_pre, g_indent);
   emit_indent(g_pre, g_indent);

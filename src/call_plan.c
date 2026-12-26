@@ -22754,8 +22754,19 @@ static int call_in_class_new_block(const NodeTable *nt, int id) {
    instances are no class or module (`class Array; def add_first(x) =
    prepend(x); end`)? Its self is an Array or a String, whose own `prepend`
    or `include?` the call is, and no mixin: Object, BasicObject, Module and
-   Class are left out, since their instance methods may run on a class. */
+   Class are left out, since their instance methods may run on a class, and
+   so is a call in a block or a lambda. */
 static int call_in_builtin_instance_method(Compiler *c, int id) {
+  /* (only where the def's own statements hold the call: a block or a lambda in it may run with a class as
+     self, `Foo.class_eval { include M }`, and the lowering may move such a block's body into another call's
+     arguments) */
+  const int *par = nt_parents((NodeTable *)c->nt);
+  for (int p = par[id]; ; p = par[p]) {
+    if (p < 0) return 0;
+    NodeKind k = nt_kind(c->nt, p);
+    if (k == NK_DefNode) break;
+    if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_CallNode || nt_is_module_body_kind(k)) return 0;
+  }
   const Scope *s = comp_scope_of(c, id);
   if (!s || s->is_cmethod || s->class_id < 0 || s->class_id >= c->nclasses) return 0;
   const ClassInfo *ki = &c->classes[s->class_id];

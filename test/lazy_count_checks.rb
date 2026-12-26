@@ -43,3 +43,16 @@ lc_s = ["a", "b"]
 begin; (puts("arr"); lc_s).lazy.drop(-1).to_a; rescue ArgumentError => e; p e.message; end
 def lc_n; puts "n"; 2; end
 p (lc_lo..lc_hi).lazy.map { |x| x * 2 }.first(lc_n)
+
+# A count that changes the source: the walk reads the source after the counts
+lc_b = ["a", "b"]; p lc_b.lazy.map { |x| x * 2 }.take((lc_b << "c"; 5)).to_a
+lc_c = ["a", "b"]; p lc_c.lazy.drop((lc_c.clear; 0)).first(5)
+lc_h = {a: 1}; p lc_h.lazy.take((lc_h[:b] = 2; 5)).to_a
+lc_st = Struct.new(:a, :b).new(1, 2); p lc_st.lazy.first((lc_st.b = 9; 5))
+lc_q = [1, 2.5]; p lc_q.lazy.map { |x| x }.take((lc_q << 7; 5)).to_a
+lc_x = 3; p (1..lc_x).lazy.first((lc_x = 1; 5))
+# The stages read their counts in chain order, and a negative one stops the reads
+def lc_c2(x); puts "c#{x.inspect}"; x; end
+begin; (1..5).lazy.take(lc_c2(-1)).first(lc_c2(2)); rescue ArgumentError => e; p e.message; end
+begin; (1..5).lazy.drop(lc_c2(-1)).take(lc_c2(nil)).to_a; rescue ArgumentError => e; p e.message; end
+p (1..9).lazy.take(lc_c2(4)).drop(lc_c2(1)).to_a

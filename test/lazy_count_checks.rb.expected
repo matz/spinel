@@ -31,3 +31,16 @@ lo
 hi
 n
 [2, 4]
+["aa", "bb", "cc"]
+[]
+[[:a, 1], [:b, 2]]
+[1, 9]
+[1, 2.5, 7]
+[1, 2, 3]
+c-1
+"attempt to take negative size"
+c-1
+"attempt to drop negative size"
+c4
+c1
+[2, 3, 4]

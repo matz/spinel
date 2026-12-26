@@ -8251,9 +8251,18 @@ static int lr_callee_defines(Compiler *c, const char *name, int direct, int dept
     const LrSite *al = lr_name_range(r->als, r->nals, sizeof *r->als, nm, &nl);
     lr_name_range(r->accs, r->naccs, sizeof *r->accs, nm, &na);
     if (k > 0 && (!nn || (core[k] && (core_method_name_any(nm) || is_load_effect_call(nm))))) return LR_OPAQUE_DEFINES;
-    /* (a method made another way than by a def, an attr form or an alias
-       of a name the source spells, a define_method's, may run anything) */
-    if (nd + na + nl < nn) return LR_OPAQUE_DEFINES;
+    /* (a define_method's or a define_singleton_method's of the name, its body a block written there, does what the
+       block does, as a computed name's: lr_anon_defines) */
+    int ndm = 0, nb = 0;
+    const LrSite *dm = lr_name_range(r->dms, r->ndms, sizeof *r->dms, nm, &ndm);
+    for (int i = 0; i < ndm; i++) nb += nt_kind(c->nt, nt_ref(c->nt, dm[i].node, "block")) == NK_BlockNode;
+    /* (a method made another way than by a def, an attr form, an alias or such a block
+       of a name the source spells may run anything) */
+    if (nd + na + nl + nb < nn) return LR_OPAQUE_DEFINES;
+    for (int i = 0; i < ndm; i++) {
+      int b = nt_ref(c->nt, dm[i].node, "block");
+      if (nt_kind(c->nt, b) == NK_BlockNode && (o = lr_most(o, lr_body_defines(c, b, direct, depth + 1))) == LR_OPAQUE_DEFINES) return o;
+    }
     /* (an attr form's reader reads an instance variable and calls nothing;
        its writer writes one. Wherever the form is, and whether or not the
        walk has reached it: a call before it runs another method of the

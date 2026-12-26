@@ -753,6 +753,7 @@ void register_removes(Compiler *c);
 int is_c_ident(const char *s);
 int is_c_ident_u8(const char *s);
 void register_globals_consts(Compiler *c);
+void desugar_method_singleton_define(Compiler *c);
 int ffi_arg_int(const NodeTable *nt, int nid);
 TyKind ffi_spec_to_ty(const char *spec);
 void register_ffi_decls(Compiler *c);

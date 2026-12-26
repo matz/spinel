@@ -1,4 +1,4 @@
-# The class-body macro form declines: a block that calls a bare super.
+# The class-body macro form takes a block that calls a bare super, which raises where it runs.
 class Root
   def a = :root
 end

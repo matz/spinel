@@ -901,6 +901,47 @@ static const char *literal_value_class(NodeKind k) {
    remove_const anywhere): CRuby's TypeError, "wrong argument type Integer
    (expected Class or Module)", where the refine runs. The call becomes
    that raise, its block a nil node, ahead of the refinement passes. */
+/* `singleton_class.send(:define_method, name) { }` in a method is `singleton_class.define_method(name) { }`, a public
+   method: the class-body macros (ct_exec_call) and the run-time names read that form. With a literal name either is
+   define_singleton_method(:name) { }, outside a block. Left where the program defines one of the names itself. */
+void desugar_method_singleton_define(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const int *par = NULL;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int recv = nt_ref(nt, id, "receiver"), an = 0;
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !(is_send_family(nm) || is_define_method_name(nm)) || recv < 0 || nt_kind(nt, recv) != NK_CallNode || !nt_name_is(nt, recv, SYM_SINGLETON_CLASS) ||
+        nt_ref(nt, recv, "arguments") >= 0 || nt_ref(nt, recv, "block") >= 0) continue;
+    int rr = nt_ref(nt, recv, "receiver");
+    const int *av = nt_call_args(nt, id, &an);
+    int sent = is_send_family(nm);
+    const char *w = !sent ? nm : an >= 2 ? an_literal_name(nt, av[0]) : NULL;
+    if (!w || !is_define_method_name(w) || an <= sent || !(sent || an_literal_name(nt, av[0])) || (rr >= 0 && nt_kind(nt, rr) != NK_SelfNode)) continue;
+    if (!par) {
+      NT_FOREACH_KIND(nt, NK_DefNode, d) {
+        const char *dn = nt_str(nt, d, "name");
+        if (dn && (sp_streq(dn, "singleton_class") || is_define_method_name(dn) || is_define_singleton_method_name(dn) || is_send_family(dn))) return;
+      }
+      par = comp_parent_map(c);
+    }
+    int d = par[id], in_block = 0;
+    while (d >= 0 && nt_kind(nt, d) != NK_DefNode && !nt_is_class_or_mod_kind(nt_kind(nt, d)) && nt_kind(nt, d) != NK_SingletonClassNode) {
+      in_block |= nt_kind(nt, d) == NK_BlockNode || nt_kind(nt, d) == NK_LambdaNode;
+      d = par[d];
+    }
+    if (d < 0 || nt_kind(nt, d) != NK_DefNode) continue;
+    int literal = an_literal_name(nt, av[sent]) != NULL;
+    if (literal && in_block) continue;   /* (define_singleton_method in a block has refusals this form has not) */
+    if (sent) {
+      int *rest = sp_xmalloc(sizeof(int) * (size_t)an);
+      for (int i = 1; i < an; i++) rest[i - 1] = av[i];
+      nt_node_set_arr(nt, nt_ref(nt, id, "arguments"), "arguments", rest, an - 1);
+      free(rest);
+    }
+    nt_node_set_str(nt, id, "name", literal ? "define_singleton_method" : "define_method");
+    if (literal) { nt_node_set_ref(nt, id, "receiver", -1); nt_subtree_blank(nt, recv); }
+  }
+}
 void refine_literal_target_raises(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int any = 0;

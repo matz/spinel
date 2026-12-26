@@ -11883,538 +11883,461 @@ static void emit_struct_to_h_pair(Compiler *c, int block, int body, int key, int
   buf_printf(b, ", _t%d);", tv);
 }
 
-static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt, TyKind res, int *out) {
-  /* Struct instance methods (to_h / to_a / values / members / dig). */
-  if (!(recv >= 0 && ty_is_object(rt) && c->classes[ty_object_class(rt)].is_struct &&
-      /* A method written in the `Struct.new` / `Data.define` block overrides the
-         generated one of the same name, as it does in CRuby: `[]` defined there
-         has to run instead of the member lookup, which raised NameError for a
-         key that is not a member (#3794). A member accessor overrides it too:
-         Struct.new(:members) answers the member, not the member names. The
-         iterator this file synthesizes for a struct is a method and is served
-         by the object path below. */
-      !call_answers(c, -1, ty_object_class(rt), name, 0, NULL))) return 0;
-  ClassInfo *sc = &c->classes[ty_object_class(rt)];
-  /* #inspect / #to_s -> the generated (or user-overridden) struct/data stringifier */
-  if ((is_text_conversion(name)) && argc == 0) {
-    const char *cn = obj_str_cname(c, recv, ty_object_class(rt), is_inspect_name(name));
-    if (cn) {
-      int want_h = native_handle_wanted(c, id) || call_lifted_reads_bytes(c, id);
-      if (!want_h) buf_puts(b, "sp_strbuf_read(");
-      buf_printf(b, "%s((sp_%s *)", obj_str_fn(c, recv, ty_object_class(rt), is_inspect_name(name)), cn);
-      emit_expr(c, recv, b);
-      buf_puts(b, want_h ? ")" : "))");
-      { *out = 1; return 1; }
+/* Push struct/data member `idx` of temp `_t<tobj>` boxed into PolyArray `_t<tarr>`. */
+static void emit_struct_push_member(Compiler *c, ClassInfo *sc, int tobj, int tarr, int idx, Buf *b) {
+  char fb[300]; snprintf(fb, sizeof fb, "_t%d->iv_%s", tobj, iv_c(sc->ivars[idx] + 1));
+  buf_printf(b, " sp_PolyArray_push(_t%d, ", tarr);
+  emit_member_box(c, sc, idx, fb, b);
+  buf_puts(b, ");");
+}
+
+/* Set symbol key for member `idx` of temp `_t<tobj>` into SymPolyHash `_t<thash>`. */
+static void emit_struct_set_sym_member(Compiler *c, ClassInfo *sc, int tobj, int thash, int idx, Buf *b) {
+  char fb[300]; snprintf(fb, sizeof fb, "_t%d->iv_%s", tobj, iv_c(sc->ivars[idx] + 1));
+  buf_printf(b, " sp_SymPolyHash_set(_t%d, (sp_sym)%d, ", thash, comp_sym_intern(c, sc->ivars[idx] + 1));
+  emit_member_box(c, sc, idx, fb, b);
+  buf_puts(b, ");");
+}
+
+/* Emit a direct struct member read for `_t<tobj>->iv_<member>`, honoring String
+   handles and optional-int/float nilbits (`allow_box`: box oint if call site is boxed). */
+static void emit_struct_direct_member_read(Compiler *c, int id, ClassInfo *owner, int mi,
+                                           int tobj, int allow_box, Buf *b) {
+  char fld[300]; snprintf(fld, sizeof fld, "_t%d->iv_%s", tobj, iv_c(owner->ivars[mi] + 1));
+  TyKind mt = owner->ivar_types[mi];
+  int cid = (int)(owner - c->classes);
+  if (repr_storage_is_handle(mt)) emit_strbuf_node_read(c, id, fld, b);
+  else if (oint_kind(mt) && ivar_has_nilbit(c, cid, mi)) {
+    char objp[40]; snprintf(objp, sizeof objp, "_t%d->", tobj);
+    char bit[400]; ivar_nilbit_test(c, cid, mi, objp, bit, sizeof bit);
+    char ot[600]; snprintf(ot, sizeof ot, "((%s){ %s, (%s) != 0 })", oint_ctype(mt), fld, bit);
+    if (allow_box && repr_of(c, id).kind == RK_BOXED) buf_printf(b, "%s(%s)", oint_box(mt), ot);
+    else if (repr_opt_producer(c, id)) buf_puts(b, ot);
+    else buf_printf(b, "%s(%s)", oint_arg(mt), ot);
+  }
+  else buf_puts(b, fld);
+}
+
+/* Open a statement expression that evaluates `recv` for effect and each of
+   `argv[0..argc-1]` boxed for effect ahead of raising a runtime error. */
+static void emit_struct_raise_open(Compiler *c, int recv, int argc, const int *argv, Buf *b) {
+  buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "); ");
+  for (int a = 0; a < argc; a++) {
+    buf_puts(b, "(void)("); emit_boxed(c, argv[a], b); buf_puts(b, "); ");
+  }
+}
+
+/* Struct/Data `#to_a` / `#values` / `#deconstruct`. */
+static void emit_struct_to_a(Compiler *c, ClassInfo *sc, int recv, Buf *b) {
+  int t = ++g_tmp, rt2 = ++g_tmp;
+  Buf rb = expr_buf(c, recv);
+  buf_printf(b, "({ sp_%s *_t%d = %s;", sc->c_name, t, rb.p ? rb.p : "");
+  emit_struct_recv_root(c, recv, t, b);
+  buf_puts(b, " "); emit_root_new(b, "sp_PolyArray", rt2, "");
+  for (int i = 0; i < sc->nmembers; i++) emit_struct_push_member(c, sc, t, rt2, i, b);
+  buf_printf(b, " _t%d; })", rt2);
+  free(rb.p);
+}
+
+/* Struct/Data `#to_h` (with or without block). */
+static void emit_struct_to_h(Compiler *c, int id, ClassInfo *sc, int recv, Buf *b, const NodeTable *nt) {
+  int block = nt_ref(nt, id, "block");
+  int t = ++g_tmp, rh = ++g_tmp;
+  Buf rb = expr_buf(c, recv);
+  Repr hr = repr_of(c, id);
+  const char *hn = ty_hash_cname(hr.as_ty);
+  if (!hn) hn = "SymPoly";
+  buf_printf(b, "({ sp_%s *_t%d = %s; SP_GC_ROOT(_t%d); sp_%sHash *_t%d = sp_%sHash_new(); SP_GC_ROOT(_t%d);",
+             sc->c_name, t, rb.p ? rb.p : "", t, hn, rh, hn, rh);
+  free(rb.p);
+  if (block >= 0) {
+    /* to_h { |k, v| [nk, nv] }: per member, bind k/v then set hash[nk] = nv */
+    const char *kp = block_param_name(c, block, 0); if (kp) kp = rename_local(kp);
+    const char *vp = block_param_name(c, block, 1); if (vp) vp = rename_local(vp);
+    int bbody = nt_ref(nt, block, "body");
+    int bn = 0; const int *bb = bbody >= 0 ? nt_arr(nt, bbody, "body", &bn) : NULL;
+    int last = bn > 0 ? bb[bn - 1] : -1;
+    int ke = -1, ve = -1;
+    if (last >= 0 && nt_kind(nt, last) == NK_ArrayNode) {
+      int en = 0; const int *els = nt_arr(nt, last, "elements", &en);
+      if (en == 2) { ke = els[0]; ve = els[1]; }
+    }
+    for (int i = 0; i < sc->nmembers; i++) {
+      if (kp) buf_printf(b, " lv_%s = (sp_sym)%d;", kp, comp_sym_intern(c, sc->ivars[i] + 1));
+      char fb[300]; snprintf(fb, sizeof fb, "_t%d->iv_%s", t, iv_c(sc->ivars[i] + 1));
+      if (vp) { buf_printf(b, " lv_%s = ", vp); emit_member_box(c, sc, i, fb, b); buf_puts(b, ";"); }
+      emit_struct_to_h_rest_param(c, block, sc, i, fb, b);
+      if (ke >= 0 || last < 0) { emit_struct_to_h_pair(c, block, bbody, ke, ve, hr, hn, rh, b); continue; }
+      /* a block value no `[k, v]` literal: the pair it answers, taken
+         apart at run time (CRuby's TypeError for anything but a pair) */
+      int tp = ++g_tmp, tk = ++g_tmp, tv = ++g_tmp;
+      buf_printf(b, " sp_RbVal _t%d = ", tp); emit_blk_value_as(c, block, TY_POLY, 0, b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d, _t%d; sp_to_h_pair(_t%d, &_t%d, &_t%d);", tp, tk, tv, tp, tk, tv);
+      char ks[24], vs[24]; snprintf(ks, sizeof ks, "_t%d", tk); snprintf(vs, sizeof vs, "_t%d", tv);
+      buf_puts(b, " "); emit_elem_entry(b, 1, hr.as_ty, hn, "set", ""); buf_printf(b, "(_t%d, ", rh);
+      if (hr.key == TY_POLY) buf_puts(b, ks); else emit_unbox_text(c, hr.key, ks, b);
+      buf_puts(b, ", ");
+      if (hr.val == TY_POLY) buf_puts(b, vs); else emit_unbox_text(c, hr.val, vs, b);
+      buf_puts(b, ");");
     }
   }
-  int is_to_a = (sp_streq(name, "to_a") || sp_streq(name, "values") || sp_streq(name, "deconstruct"));
-  /* CRuby's Data has neither #to_a nor #values (Struct has both); only
-     #deconstruct answers its members, and asking for the others is a
-     NoMethodError rather than the member list. */
-  if (is_to_a && sc->is_data && !sp_streq(name, "deconstruct")) is_to_a = 0;
-  if (is_to_a && argc == 0) {
-    int t = ++g_tmp; int rt2 = ++g_tmp;
+  else {
+    for (int i = 0; i < sc->nmembers; i++) emit_struct_set_sym_member(c, sc, t, rh, i, b);
+  }
+  buf_printf(b, " _t%d; })", rh);
+}
+
+/* Struct `#values_at(i, j, ... / range)` (0-arg, literal fast path, or runtime). */
+static void emit_struct_values_at(Compiler *c, ClassInfo *sc, int recv,
+                                  int argc, const int *argv, Buf *b, const NodeTable *nt) {
+  if (argc == 0) {
+    buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), sp_PolyArray_new())");
+    return;
+  }
+  int tv4 = ++g_tmp, to4 = ++g_tmp;
+  Buf rb4 = expr_buf(c, recv);
+  /* built aside: a key the literal walk cannot resolve falls back to the
+     runtime form below without leaving an abandoned prefix in `b` */
+  Buf lit4 = {0};
+  Buf *b4 = &lit4;
+  buf_printf(b4, "({ sp_%s *_t%d = %s;", sc->c_name, tv4, rb4.p ? rb4.p : "");
+  emit_struct_recv_root(c, recv, tv4, b4);
+  buf_puts(b4, " "); emit_root_new(b4, "sp_PolyArray", to4, "");
+  int ok4 = 1;
+  for (int a4 = 0; a4 < argc && ok4; a4++) {
+    NodeKind aty4_k = nt_kind(nt, argv[a4]);
+    if (aty4_k == NK_IntegerNode) {
+      long long ix = nt_int(nt, argv[a4], "value", 0);
+      if (ix < 0) ix += sc->nmembers;
+      if (ix < 0 || ix >= sc->nmembers) { ok4 = 0; break; }
+      emit_struct_push_member(c, sc, tv4, to4, (int)ix, b4);
+    }
+    else if (aty4_k == NK_RangeNode) {
+      int rl4 = nt_ref(nt, argv[a4], "left"), rr4 = nt_ref(nt, argv[a4], "right");
+      if ((rl4 >= 0 && nt_kind(nt, rl4) != NK_IntegerNode) ||
+          (rr4 >= 0 && nt_kind(nt, rr4) != NK_IntegerNode) ||
+          (rl4 >= 0 && nt_int(nt, rl4, "value", 0) + sc->nmembers < 0)) { ok4 = 0; break; }
+      long long lo4 = rl4 >= 0 && nt_kind(nt, rl4) == NK_IntegerNode
+                        ? nt_int(nt, rl4, "value", 0) : 0;
+      long long hi4 = rr4 >= 0 && nt_kind(nt, rr4) == NK_IntegerNode
+                        ? nt_int(nt, rr4, "value", 0) : sc->nmembers - 1;
+      if (lo4 < 0) lo4 += sc->nmembers;
+      if (hi4 < 0) hi4 += sc->nmembers;
+      if (rr4 >= 0 && nt_range_excl(nt, argv[a4])) hi4--;
+      for (long long ix = lo4; ix <= hi4; ix++) {
+        if (ix < 0) continue;
+        if (ix >= sc->nmembers) { buf_printf(b4, " sp_PolyArray_push(_t%d, sp_box_nil());", to4); continue; }
+        char fb4[300]; snprintf(fb4, sizeof fb4, "_t%d->iv_%s", tv4, iv_c(sc->ivars[(int)ix] + 1));
+        buf_printf(b4, " sp_PolyArray_push(_t%d, ", to4);
+        emit_boxed_repr(c, repr_storage(c, sc->ivar_types[(int)ix]), fb4, b4);
+        buf_puts(b4, ");");
+      }
+    }
+    else ok4 = 0;
+  }
+  if (ok4) {
+    buf_printf(b4, " _t%d; })", to4);
+    buf_puts(b, lit4.p ? lit4.p : "");
+    free(lit4.p); free(rb4.p);
+    return;
+  }
+  free(lit4.p);
+  /* Runtime fallback (#3849): evaluate keys first (splats expanded), then pick members. */
+  int tv5 = ++g_tmp, tk5 = ++g_tmp, ta5 = ++g_tmp;
+  buf_printf(b, "({ sp_%s *_t%d = %s; SP_GC_ROOT(_t%d); sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);",
+             sc->c_name, tv5, rb4.p ? rb4.p : "", tv5, tk5, tk5);
+  free(rb4.p);
+  for (int a5 = 0; a5 < argc; a5++) {
+    if (nt_kind(nt, argv[a5]) == NK_SplatNode) {
+      int ts5 = ++g_tmp;
+      buf_printf(b, " { sp_PolyArray *_t%d = sp_poly_to_a_arr(", ts5);
+      emit_boxed(c, nt_ref(nt, argv[a5], "expression"), b);
+      buf_printf(b, "); SP_GC_ROOT(_t%d); for (sp_int _i = 0; _i < _t%d->len; _i++) sp_PolyArray_push(_t%d, _t%d->data[_i]); }",
+                 ts5, ts5, tk5, ts5);
+      continue;
+    }
+    buf_printf(b, " sp_PolyArray_push(_t%d, ", tk5);
+    emit_boxed(c, argv[a5], b);
+    buf_puts(b, ");");
+  }
+  buf_printf(b, " sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", ta5, ta5);
+  for (int i = 0; i < sc->nmembers; i++) emit_struct_push_member(c, sc, tv5, ta5, i, b);
+  buf_printf(b, " sp_struct_values_at(_t%d, _t%d); })", ta5, tk5);
+}
+
+/* Struct/Data `#hash` (recursive-cycle-aware member hash). */
+static void emit_struct_hash_method(Compiler *c, ClassInfo *sc, int recv, Buf *b) {
+  int tv5 = ++g_tmp, th5 = ++g_tmp, tm5 = ++g_tmp, tr5 = ++g_tmp;
+  Buf rb5 = expr_buf(c, recv);
+  buf_printf(b, "({ sp_%s *_t%d = %s; sp_int _t%d;"
+             " if (sp_poly_recur_seen(SP_POLY_RECUR_HASH, _t%d, NULL)) { sp_poly_recur_hash_cycles++; _t%d = SP_POLY_RECUR_HASH_VALUE; }"
+             " else { int _t%d = sp_poly_recur_push(SP_POLY_RECUR_HASH, _t%d, NULL); uint64_t _t%d = (1469598103934665603ULL ^ (uint64_t)sp_struct_hash_salt(_t%d->cls_id)) * 1099511628211ULL;",
+             sc->c_name, tv5, rb5.p ? rb5.p : "", tr5, tv5, tr5, tm5, tv5, th5, tv5);
+  free(rb5.p);
+  for (int i5 = 0; i5 < sc->nmembers; i5++) {
+    char fb5[300]; snprintf(fb5, sizeof fb5, "_t%d->iv_%s", tv5, iv_c(sc->ivars[i5] + 1));
+    buf_printf(b, " _t%d = (_t%d ^ (uint64_t)sp_rbval_hash_member(", th5, th5);
+    emit_member_box(c, sc, i5, fb5, b);
+    buf_puts(b, ")) * 1099511628211ULL;");
+  }
+  buf_printf(b, " sp_poly_recur_pop(_t%d); _t%d = (sp_int)(_t%d >> 1); } _t%d; })", tm5, tr5, th5, tr5);
+}
+
+/* Struct/Data `#deconstruct_keys(keys)` (1-arg). Returns 1 if emitted, 0 on splat. */
+static int emit_struct_deconstruct_keys(Compiler *c, int id, ClassInfo *sc, int recv,
+                                        const int *argv, Buf *b, const NodeTable *nt) {
+  int keyed[64]; int nkey = 0; int ok = 1;
+  NodeKind aty_k = nt_kind(nt, argv[0]);
+  if (aty_k == NK_NilNode) {
+    for (int i = 0; i < sc->nmembers && nkey < 64; i++) keyed[nkey++] = i;
+  }
+  else if (aty_k == NK_ArrayNode) {
+    int en = 0; const int *els = nt_arr(nt, argv[0], "elements", &en);
+    for (int e = 0; e < en && ok; e++)
+      if (nt_kind(nt, els[e]) != NK_SymbolNode) ok = 0;
+    /* as CRuby: more keys than members is {}, and the first key naming no
+       member ends the hash there -- it is not an error (#2974) */
+    for (int e = 0; ok && en <= sc->nmembers && e < en; e++) {
+      const char *ivn = ivar_name_of(nt_str(nt, els[e], "value"));
+      int mi2 = comp_member_index(sc, ivn);
+      if (nkey >= 64) { ok = 0; break; }
+      if (mi2 < 0) break;
+      keyed[nkey++] = mi2;
+    }
+  }
+  else ok = 0;
+  if (ok) {
+    int t = ++g_tmp, rh = ++g_tmp;
     Buf rb = expr_buf(c, recv);
     buf_printf(b, "({ sp_%s *_t%d = %s;", sc->c_name, t, rb.p ? rb.p : "");
     emit_struct_recv_root(c, recv, t, b);
-    buf_puts(b, " "); emit_root_new(b, "sp_PolyArray", rt2, "");
-    for (int i = 0; i < sc->nmembers; i++) {
-      buf_printf(b, " sp_PolyArray_push(_t%d, ", rt2);
-      Buf fb; memset(&fb, 0, sizeof fb); buf_printf(&fb, "_t%d->iv_%s", t, iv_c(sc->ivars[i] + 1));
-      emit_member_box(c, sc, i, fb.p ? fb.p : "", b); free(fb.p);
-      buf_puts(b, ");");
-    }
-    buf_printf(b, " _t%d; })", rt2);
+    buf_puts(b, " "); emit_root_new(b, "sp_SymPolyHash", rh, "");
     free(rb.p);
-    { *out = 1; return 1; }
-  }
-  if (sp_streq(name, "to_h") && argc == 0) {
-    int block = nt_ref(nt, id, "block");
-    int t = ++g_tmp, rh = ++g_tmp;
-    Buf rb = expr_buf(c, recv);
-    Repr hr = repr_of(c, id);
-    const char *hn = ty_hash_cname(hr.as_ty);
-    if (!hn) hn = "SymPoly";
-    buf_printf(b, "({ sp_%s *_t%d = %s; SP_GC_ROOT(_t%d); sp_%sHash *_t%d = sp_%sHash_new(); SP_GC_ROOT(_t%d);",
-               sc->c_name, t, rb.p ? rb.p : "", t, hn, rh, hn, rh);
-    free(rb.p);
-    if (block >= 0) {
-      /* to_h { |k, v| [nk, nv] }: per member, bind k/v then set hash[nk] = nv */
-      const char *kp = block_param_name(c, block, 0); if (kp) kp = rename_local(kp);
-      const char *vp = block_param_name(c, block, 1); if (vp) vp = rename_local(vp);
-      int bbody = nt_ref(nt, block, "body");
-      int bn = 0; const int *bb = bbody >= 0 ? nt_arr(nt, bbody, "body", &bn) : NULL;
-      int last = bn > 0 ? bb[bn - 1] : -1;
-      int ke = -1, ve = -1;
-      if (last >= 0 && nt_kind(nt, last) == NK_ArrayNode) {
-        int en = 0; const int *els = nt_arr(nt, last, "elements", &en);
-        if (en == 2) { ke = els[0]; ve = els[1]; }
-      }
-      for (int i = 0; i < sc->nmembers; i++) {
-        if (kp) buf_printf(b, " lv_%s = (sp_sym)%d;", kp, comp_sym_intern(c, sc->ivars[i] + 1));
-        char fb[300]; snprintf(fb, sizeof fb, "_t%d->iv_%s", t, iv_c(sc->ivars[i] + 1));
-        if (vp) { buf_printf(b, " lv_%s = ", vp); emit_member_box(c, sc, i, fb, b); buf_puts(b, ";"); }
-        emit_struct_to_h_rest_param(c, block, sc, i, fb, b);
-        if (ke >= 0 || last < 0) { emit_struct_to_h_pair(c, block, bbody, ke, ve, hr, hn, rh, b); continue; }
-        /* a block value no `[k, v]` literal: the pair it answers, taken
-           apart at run time (CRuby's TypeError for anything but a pair) */
-        int tp = ++g_tmp, tk = ++g_tmp, tv = ++g_tmp;
-        buf_printf(b, " sp_RbVal _t%d = ", tp); emit_blk_value_as(c, block, TY_POLY, 0, b);
-        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d, _t%d; sp_to_h_pair(_t%d, &_t%d, &_t%d);", tp, tk, tv, tp, tk, tv);
-        char ks[24], vs[24]; snprintf(ks, sizeof ks, "_t%d", tk); snprintf(vs, sizeof vs, "_t%d", tv);
-        buf_puts(b, " "); emit_elem_entry(b, 1, hr.as_ty, hn, "set", ""); buf_printf(b, "(_t%d, ", rh);
-        if (hr.key == TY_POLY) buf_puts(b, ks); else emit_unbox_text(c, hr.key, ks, b);
-        buf_puts(b, ", ");
-        if (hr.val == TY_POLY) buf_puts(b, vs); else emit_unbox_text(c, hr.val, vs, b);
-        buf_puts(b, ");");
-      }
-    }
-    else {
-      for (int i = 0; i < sc->nmembers; i++) {
-        buf_printf(b, " sp_SymPolyHash_set(_t%d, (sp_sym)%d, ", rh, comp_sym_intern(c, sc->ivars[i] + 1));
-        char fb[300]; snprintf(fb, sizeof fb, "_t%d->iv_%s", t, iv_c(sc->ivars[i] + 1));
-        emit_member_box(c, sc, i, fb, b);
-        buf_puts(b, ");");
-      }
-    }
+    for (int e = 0; e < nkey; e++) emit_struct_set_sym_member(c, sc, t, rh, keyed[e], b);
     buf_printf(b, " _t%d; })", rh);
-    { *out = 1; return 1; }
+    return 1;
   }
-  /* values_at with no keys selects nothing, as Array#values_at does */
-  if (sp_streq(name, "values_at") && argc == 0) {
-    buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), sp_PolyArray_new())");
-    { *out = 1; return 1; }
+  /* keys known only at run time (or written as Strings or indexes):
+     the boxed receiver's answer, as the boxed path computes it */
+  if (nt_kind(nt, argv[0]) != NK_SplatNode) {
+    Buf db = {0};
+    buf_puts(&db, "sp_poly_deconstruct_keys(");
+    emit_boxed(c, recv, &db);
+    buf_puts(&db, ", ");
+    emit_boxed(c, argv[0], &db);
+    buf_puts(&db, ")");
+    if (repr_as_ty(c, id) == TY_SYM_POLY_HASH)
+      buf_printf(b, "sp_poly_as_sym_poly_hash(sp_box_obj(%s, SP_BUILTIN_POLY_POLY_HASH))", db.p);
+    else buf_puts(b, db.p);
+    free(db.p);
+    return 1;
   }
-  /* values_at(i, j, ... / range): member values by index, boxed */
-  if (sp_streq(name, "values_at") && argc >= 1) {
-    int tv4 = ++g_tmp, to4 = ++g_tmp;
-    Buf rb4 = expr_buf(c, recv);
-    /* built aside: a key the literal walk cannot resolve falls back to the
-       runtime form below, and appending to the caller's buffer first would
-       leave the abandoned prefix in it */
-    Buf lit4; memset(&lit4, 0, sizeof lit4);
-    Buf *b4 = &lit4;
-    buf_printf(b4, "({ sp_%s *_t%d = %s;", sc->c_name, tv4, rb4.p ? rb4.p : "");
-    emit_struct_recv_root(c, recv, tv4, b4);
-    buf_puts(b4, " "); emit_root_new(b4, "sp_PolyArray", to4, "");
-    int ok4 = 1;
-    for (int a4 = 0; a4 < argc && ok4; a4++) {
-      NodeKind aty4_k = nt_kind(nt, argv[a4]);
-      if (aty4_k == NK_IntegerNode) {
-        long long ix = nt_int(nt, argv[a4], "value", 0);
-        if (ix < 0) ix += sc->nmembers;
-        if (ix < 0 || ix >= sc->nmembers) { ok4 = 0; break; }
-        char fb4[300]; snprintf(fb4, sizeof fb4, "_t%d->iv_%s", tv4, iv_c(sc->ivars[(int)ix] + 1));
-        buf_printf(b4, " sp_PolyArray_push(_t%d, ", to4);
-        emit_member_box(c, sc, (int)ix, fb4, b4);
-        buf_puts(b4, ");");
-      }
-      else if (aty4_k == NK_RangeNode) {
-        int rl4 = nt_ref(nt, argv[a4], "left"), rr4 = nt_ref(nt, argv[a4], "right");
-        /* an end read at run time, or a start before the first member
-           (CRuby's RangeError), is the runtime form's */
-        if ((rl4 >= 0 && nt_kind(nt, rl4) != NK_IntegerNode) ||
-            (rr4 >= 0 && nt_kind(nt, rr4) != NK_IntegerNode) ||
-            (rl4 >= 0 && nt_int(nt, rl4, "value", 0) + sc->nmembers < 0)) { ok4 = 0; break; }
-        long long lo4 = rl4 >= 0 && nt_kind(nt, rl4) == NK_IntegerNode
-                          ? nt_int(nt, rl4, "value", 0) : 0;
-        long long hi4 = rr4 >= 0 && nt_kind(nt, rr4) == NK_IntegerNode
-                          ? nt_int(nt, rr4, "value", 0) : sc->nmembers - 1;
-        /* a negative end counts from the last member before `...` drops
-           it, and an endless Range runs to the last either way */
-        if (lo4 < 0) lo4 += sc->nmembers;
-        if (hi4 < 0) hi4 += sc->nmembers;
-        if (rr4 >= 0 && nt_range_excl(nt, argv[a4])) hi4--;
-        /* a Range that runs past the last member pads with nil, the way
-           Array#values_at does; the walk used to stop at the last member */
-        for (long long ix = lo4; ix <= hi4; ix++) {
-          if (ix < 0) continue;
-          if (ix >= sc->nmembers) { buf_printf(b4, " sp_PolyArray_push(_t%d, sp_box_nil());", to4); continue; }
-          char fb4[300]; snprintf(fb4, sizeof fb4, "_t%d->iv_%s", tv4, iv_c(sc->ivars[(int)ix] + 1));
-          buf_printf(b4, " sp_PolyArray_push(_t%d, ", to4);
-          emit_boxed_repr(c, repr_storage(c, sc->ivar_types[(int)ix]), fb4, b4);
-          buf_puts(b4, ");");
-        }
-      }
-      else ok4 = 0;
-    }
-    if (ok4) {
-      buf_printf(b4, " _t%d; })", to4);
-      buf_puts(b, lit4.p ? lit4.p : "");
-      free(lit4.p); free(rb4.p);
-      { *out = 1; return 1; }
-    }
-    free(lit4.p);
-    /* A key the loop above could not resolve at compile time (a local, an
-       out-of-range offset, a name) resolves at run time instead of taking
-       the whole file down (#3849). The partial output above is discarded by
-       re-emitting from scratch. */
-    if (!ok4) {
-      /* the keys first, as CRuby evaluates the arguments (a splat's
-         elements each a key, a Range a run), then the members they pick */
-      int tv5 = ++g_tmp, tk5 = ++g_tmp, ta5 = ++g_tmp;
-      buf_printf(b, "({ sp_%s *_t%d = %s; SP_GC_ROOT(_t%d); sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);",
-                 sc->c_name, tv5, rb4.p ? rb4.p : "", tv5, tk5, tk5);
-      free(rb4.p);
-      for (int a5 = 0; a5 < argc; a5++) {
-        if (nt_kind(nt, argv[a5]) == NK_SplatNode) {
-          int ts5 = ++g_tmp;
-          buf_printf(b, " { sp_PolyArray *_t%d = sp_poly_to_a_arr(", ts5);
-          emit_boxed(c, nt_ref(nt, argv[a5], "expression"), b);
-          buf_printf(b, "); SP_GC_ROOT(_t%d); for (sp_int _i = 0; _i < _t%d->len; _i++) sp_PolyArray_push(_t%d, _t%d->data[_i]); }",
-                     ts5, ts5, tk5, ts5);
-          continue;
-        }
-        buf_printf(b, " sp_PolyArray_push(_t%d, ", tk5);
-        emit_boxed(c, argv[a5], b);
-        buf_puts(b, ");");
-      }
-      buf_printf(b, " sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", ta5, ta5);
-      for (int i = 0; i < sc->nmembers; i++) {
-        char fb5[300]; snprintf(fb5, sizeof fb5, "_t%d->iv_%s", tv5, iv_c(sc->ivars[i] + 1));
-        buf_printf(b, " sp_PolyArray_push(_t%d, ", ta5);
-        emit_member_box(c, sc, i, fb5, b);
-        buf_puts(b, ");");
-      }
-      buf_printf(b, " sp_struct_values_at(_t%d, _t%d); })", ta5, tk5);
-      { *out = 1; return 1; }
-    }
+  return 0;
+}
+
+/* `Data#with(**overrides)` copy-update. */
+static void emit_data_with(Compiler *c, int id, ClassInfo *sc, int recv, Buf *b, const NodeTable *nt) {
+  int wargc; const int *wargv = nt_call_args(nt, id, &wargc);
+  /* no arguments: CRuby answers the receiver itself, not a copy */
+  if (wargc == 0) { emit_expr(c, recv, b); return; }
+  int wkwh = nt_argv_kwh(nt, wargv, wargc);
+  /* Data#with takes keyword arguments only: positional args raise ArgumentError */
+  if (wkwh < 0 || wargc > 1) {
+    int npos = wkwh >= 0 ? wargc - 1 : wargc;
+    emit_struct_raise_open(c, recv, wargc, wargv, b);
+    buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected 0)\"); ", npos);
+    if (repr_of(c, id).kind == RK_BOXED) buf_puts(b, "sp_box_nil(); })");
+    else if (comp_ty_value_obj(c, repr_as_ty(c, id))) buf_printf(b, "(sp_%s){0}; })", sc->c_name);
+    else buf_printf(b, "(sp_%s *)NULL; })", sc->c_name);
+    return;
   }
-  /* #hash: combine the boxed member hashes so equal-valued structs agree.
-     A member literally named `hash` shadows this with its reader (#2975).
-     The struct is marked while its members hash, as the runtime's hook path
-     marks a boxed one (sp_rbval_hash_key), and a member whose walk met a
-     struct it was inside hashes as the fixed recursion value, wherever the
-     repeat was (sp_rbval_hash_member, as CRuby's rb_exec_recursive_outer):
-     `car.make = car; similar.make = car` hash alike, typed or boxed. */
-  if (is_hash_name(name) && argc == 0 && !holder_ivar_slot(c, sc->idx, "@hash", IVS_INST, NULL)) {
-    int tv5 = ++g_tmp, th5 = ++g_tmp, tm5 = ++g_tmp, tr5 = ++g_tmp;
-    Buf rb5 = expr_buf(c, recv);
-    buf_printf(b, "({ sp_%s *_t%d = %s; sp_int _t%d;"
-               " if (sp_poly_recur_seen(SP_POLY_RECUR_HASH, _t%d, NULL)) { sp_poly_recur_hash_cycles++; _t%d = SP_POLY_RECUR_HASH_VALUE; }"
-               " else { int _t%d = sp_poly_recur_push(SP_POLY_RECUR_HASH, _t%d, NULL); uint64_t _t%d = (1469598103934665603ULL ^ (uint64_t)sp_struct_hash_salt(_t%d->cls_id)) * 1099511628211ULL;",
-               sc->c_name, tv5, rb5.p ? rb5.p : "", tr5, tv5, tr5, tm5, tv5, th5, tv5);   /* the class salt, off the object: an inherited method's self is typed for the parent (emit_struct_hash_body) */
-    free(rb5.p);
-    for (int i5 = 0; i5 < sc->nmembers; i5++) {
-      char fb5[300]; snprintf(fb5, sizeof fb5, "_t%d->iv_%s", tv5, iv_c(sc->ivars[i5] + 1));
-      buf_printf(b, " _t%d = (_t%d ^ (uint64_t)sp_rbval_hash_member(", th5, th5);
-      emit_member_box(c, sc, i5, fb5, b);
-      buf_puts(b, ")) * 1099511628211ULL;");
-    }
-    buf_printf(b, " sp_poly_recur_pop(_t%d); _t%d = (sp_int)(_t%d >> 1); } _t%d; })", tm5, tr5, th5, tr5);
-    { *out = 1; return 1; }
+  int scid = (int)(sc - c->classes);
+  int wimi = cplan_hook_target(c, -1, scid, "initialize", NULL);
+  int simi = cplan_hook_target(c, id, scid, "initialize", NULL);
+  if (simi >= 0 && c->scopes[simi].reachable) {
+    int alloc = ctor_site_allocates(c, id, scid, simi) || ctor_needs_self_defaults(c, simi, 0);
+    if (c->scopes[simi].entry != ENTRY_NONE && !c->scopes[simi].yields &&
+        c->scopes[simi].rest_idx >= 0 && c->scopes[simi].kwrest_idx >= 0)
+      emit_data_with_entry(c, id, recv, sc, simi, wkwh, b);
+    else
+      emit_data_with_init(c, id, recv, sc, simi, wkwh, alloc, b);
+    return;
   }
-  if (is_len_alias(name) && argc == 0 && !sc->is_data) {
-    const char *szn = ivar_name_of(name);
-    if (!holder_ivar_slot(c, sc->idx, szn, IVS_INST, NULL)) {
-      Buf rb = expr_buf(c, recv);
-      buf_printf(b, "((void)(%s), %dLL)", rb.p ? rb.p : "0", sc->nmembers);
-      free(rb.p);
-      { *out = 1; return 1; }
-    }
-  }
-  /* deconstruct_keys([:a, :b]) / deconstruct_keys(nil): the requested
-     members (all for nil) as a symbol-keyed hash. */
-  if (sp_streq(name, "deconstruct_keys") && argc == 1) {
-    int keyed[64]; int nkey = 0; int ok = 1;
-    NodeKind aty_k = nt_kind(nt, argv[0]);
-    if (aty_k == NK_NilNode) {
-      for (int i = 0; i < sc->nmembers && nkey < 64; i++) keyed[nkey++] = i;
-    }
-    else if (aty_k == NK_ArrayNode) {
-      int en = 0; const int *els = nt_arr(nt, argv[0], "elements", &en);
-      for (int e = 0; e < en && ok; e++) {
-        NodeKind ek = nt_kind(nt, els[e]);
-        if (ek != NK_SymbolNode) ok = 0;
-      }
-      /* as CRuby: more keys than members is {}, and the first key naming no
-         member ends the hash there -- it is not an error (#2974) */
-      for (int e = 0; ok && en <= sc->nmembers && e < en; e++) {
-        const char *ivn = ivar_name_of(nt_str(nt, els[e], "value"));
-        int mi2 = comp_member_index(sc, ivn);
-        if (nkey >= 64) { ok = 0; break; }
-        if (mi2 < 0) break;
-        keyed[nkey++] = mi2;
-      }
-    }
-    else ok = 0;
-    if (ok) {
-      int t = ++g_tmp, rh = ++g_tmp;
-      Buf rb = expr_buf(c, recv);
-      buf_printf(b, "({ sp_%s *_t%d = %s;", sc->c_name, t, rb.p ? rb.p : "");
-      emit_struct_recv_root(c, recv, t, b);
-      buf_puts(b, " "); emit_root_new(b, "sp_SymPolyHash", rh, "");
-      free(rb.p);
-      for (int e = 0; e < nkey; e++) {
-        int i = keyed[e];
-        buf_printf(b, " sp_SymPolyHash_set(_t%d, (sp_sym)%d, ", rh, comp_sym_intern(c, sc->ivars[i] + 1));
-        char fb2[300]; snprintf(fb2, sizeof fb2, "_t%d->iv_%s", t, iv_c(sc->ivars[i] + 1));
-        emit_member_box(c, sc, i, fb2, b);
-        buf_puts(b, ");");
-      }
-      buf_printf(b, " _t%d; })", rh);
-      { *out = 1; return 1; }
-    }
-    /* keys known only at run time (or written as Strings or indexes):
-       the boxed receiver's answer, as the boxed path computes it */
-    if (nt_kind(nt, argv[0]) != NK_SplatNode) {
-      Buf db; memset(&db, 0, sizeof db);
-      buf_puts(&db, "sp_poly_deconstruct_keys(");
-      emit_boxed(c, recv, &db);
-      buf_puts(&db, ", ");
-      emit_boxed(c, argv[0], &db);
-      buf_puts(&db, ")");
-      if (repr_as_ty(c, id) == TY_SYM_POLY_HASH)
-        buf_printf(b, "sp_poly_as_sym_poly_hash(sp_box_obj(%s, SP_BUILTIN_POLY_POLY_HASH))", db.p);
-      else buf_puts(b, db.p);
-      free(db.p);
-      { *out = 1; return 1; }
-    }
-  }
-  if ((sp_streq(name, "members")) && argc == 0) {
-    emit_struct_conv(c, sc, "members", NULL, b);
-    { *out = 1; return 1; }
-  }
-  if (sp_streq(name, "with") && sc->is_data) {
-    /* Data#with copy-update: a new instance with the given members
-       overridden, the rest copied from the receiver. Members are passed to
-       the generated constructor in declaration order. */
-    int wargc; const int *wargv = nt_call_args(nt, id, &wargc);
-    /* no arguments: CRuby answers the receiver itself, not a copy */
-    if (wargc == 0) { emit_expr(c, recv, b); { *out = 1; return 1; } }
-    int wkwh = nt_argv_kwh(nt, wargv, wargc);
-    /* Data#with takes keyword arguments only: a positional argument (the only
-       arg, or one beside the keyword hash) is CRuby's ArgumentError counting
-       the positional ones, once the receiver and the arguments have run */
-    if (wkwh < 0 || wargc > 1) {
-      int npos = wkwh >= 0 ? wargc - 1 : wargc;
-      buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "); ");
-      for (int k = 0; k < wargc; k++) { buf_puts(b, "(void)("); emit_boxed(c, wargv[k], b); buf_puts(b, "); "); }
-      buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected 0)\"); ", npos);
-      if (repr_of(c, id).kind == RK_BOXED) buf_puts(b, "sp_box_nil(); })");
-      else if (comp_ty_value_obj(c, repr_as_ty(c, id))) buf_printf(b, "(sp_%s){0}; })", sc->c_name);
-      else buf_printf(b, "(sp_%s *)NULL; })", sc->c_name);
-      { *out = 1; return 1; }
-    }
-    int scid = (int)(sc - c->classes);
-    int wimi = cplan_hook_target(c, -1, scid, "initialize", NULL);
-    int simi = cplan_hook_target(c, id, scid, "initialize", NULL);
-    if (simi >= 0 && c->scopes[simi].reachable) {
-      int alloc = ctor_site_allocates(c, id, scid, simi) || ctor_needs_self_defaults(c, simi, 0);
-      if (c->scopes[simi].entry != ENTRY_NONE && !c->scopes[simi].yields &&
-          c->scopes[simi].rest_idx >= 0 && c->scopes[simi].kwrest_idx >= 0)
-        emit_data_with_entry(c, id, recv, sc, simi, wkwh, b);
-      else
-        emit_data_with_init(c, id, recv, sc, simi, wkwh, alloc, b);
-      { *out = 1; return 1; }
-    }
-    int raw_alloc = wimi >= 0 && c->scopes[wimi].reachable;
-    /* a String key, a key the run computes or a `**` operand: when no late
-       initialize overrides sp_<sc>_new, go through sp_poly_with_m; when a late
-       initialize exists (raw_alloc), run the plain-Data poly copy directly so
-       the late initialize is not called prematurely. */
-    if (wkwh >= 0 && data_with_kw_needs_poly(nt, wkwh)) {
-      if (raw_alloc) {
-        int tr = ++g_tmp;
-        Buf rb = expr_buf(c, recv);
-        buf_puts(b, "({ "); emit_root_ptr_kind(b, sc->c_name, "", tr, rb.p ? rb.p : "", ""); free(rb.p);
-        int th = emit_data_with_poly_hash(c, id, wkwh, b);
-        int res = ++g_tmp;
-        buf_printf(b, " sp_%s *_t%d = _t%d; if (sp_PolyPolyHash_length(_t%d) > 0) {", sc->c_name, res, tr, th);
-        char obj[32], ovs[64];
-        snprintf(obj, sizeof obj, "_t%d", tr);
-        snprintf(ovs, sizeof ovs, "sp_box_obj(_t%d, SP_BUILTIN_POLY_POLY_HASH)", th);
-        int tn = emit_data_with_plain_poly(c, scid, obj, ovs, 1, b);
-        buf_printf(b, " _t%d = _t%d; } _t%d; })", res, tn, res);
-      } else {
-        int tr = ++g_tmp;
-        buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tr, "", b);
-        int th = emit_data_with_poly_hash(c, id, wkwh, b);
-        buf_printf(b, " (sp_%s *)sp_poly_with_m(_t%d, sp_box_obj(_t%d, SP_BUILTIN_POLY_POLY_HASH)).v.p; })",
-                   sc->c_name, tr, th);
-      }
-      { *out = 1; return 1; }
-    }
-    if (wkwh >= 0) {
-      int en = 0; const int *els = nt_arr(nt, wkwh, "elements", &en);
-      /* an unknown member keyword (every key is a Symbol literal here) is a
-         runtime ArgumentError in CRuby (not a compile error): evaluate the
-         receiver, then raise, naming every key no member takes, once each,
-         as #inspect writes it (#2664) */
-      char unk[512] = ""; int nunk = 0;
-      for (int e = 0; e < en; e++) {
-        int key = nt_ref(nt, els[e], "key");
-        const char *kn = nt_str(nt, key, "value");
-        const char *ivn = NULL;
-        ivn = ivar_name_of(kn);
-        if (comp_member_index(sc, ivn) >= 0) continue;
-        int dup = 0;
-        for (int e2 = 0; e2 < e && !dup; e2++) dup = sp_streq(nt_str(nt, nt_ref(nt, els[e2], "key"), "value"), kn);
-        if (dup) continue;
-        char iv[300];
-        kw_key_inspect(kn, 1, iv, sizeof iv);
-        kw_names_add(unk, sizeof unk, &nunk, iv);
-      }
-      if (nunk) {
-        char km[600];
-        kw_error_message(km, sizeof km, "unknown", nunk, unk);
-        buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b);
-        buf_puts(b, "); sp_raise_cls(\"ArgumentError\", ");
-        emit_str_literal(b, km);
-        buf_printf(b, "); (sp_%s *)NULL; })", sc->c_name);
-        { *out = 1; return 1; }
-      }
-    }
-    int t = ++g_tmp;
-    Buf rb = expr_buf(c, recv);
-    buf_puts(b, "({ "); emit_root_ptr_kind(b, sc->c_name, "", t, rb.p ? rb.p : "", ""); free(rb.p);
-    /* a `**hash` carries member overrides only known at run time, so each
-       member looks itself up in each (#2972) */
-    if (wkwh >= 0) {
-      int en = 0; const int *els = nt_arr(nt, wkwh, "elements", &en);
-      if (data_with_kw_in_order(nt, els, en)) {
-        emit_data_with_in_order(c, id, sc, t, wkwh, raw_alloc, b);
-        { *out = 1; return 1; }
-      }
-    }
-    /* A member that can hold nil keeps it in the copy (#8508): a given
-       value's nil, read once into a temp ahead of the constructor, or the
-       receiver's for a member the call leaves as it was; the constructor
-       clears every nil byte, so they are set after it */
-    int *onil = (int *)sp_xcalloc((size_t)(sc->nmembers > 0 ? sc->nmembers : 1), sizeof(int));
-    for (int i = 0; i < sc->nmembers; i++) {
-      if (!ivar_has_nilbit(c, scid, i)) continue;
-      int val = wkwh >= 0 ? kwh_lookup(nt, wkwh, sc->ivars[i] + 1) : -1;
-      TyKind mt = sc->ivar_types[i];
-      if (val < 0 || (!ty_is_int_or_float(mt))) continue;
-      onil[i] = ++g_tmp;
-      buf_printf(b, " sp_o%s _t%d = ", mt == TY_INT ? "int" : "float", onil[i]);
-      emit_oint_expr(c, val, mt, b); buf_puts(b, ";");
-    }
-    int tn;
+  int raw_alloc = wimi >= 0 && c->scopes[wimi].reachable;
+  /* a String key, a key the run computes or a `**` operand: go through
+     sp_poly_with_m (or plain-Data poly copy directly when a late initialize
+     exists so it is not called prematurely). */
+  if (wkwh >= 0 && data_with_kw_needs_poly(nt, wkwh)) {
     if (raw_alloc) {
-      buf_puts(b, " ");
-      tn = ctor_alloc_decl(c, scid, NULL, b);
+      int tr = ++g_tmp;
+      Buf rb = expr_buf(c, recv);
+      buf_puts(b, "({ "); emit_root_ptr_kind(b, sc->c_name, "", tr, rb.p ? rb.p : "", ""); free(rb.p);
+      int th = emit_data_with_poly_hash(c, id, wkwh, b);
+      int res_t = ++g_tmp;
+      buf_printf(b, " sp_%s *_t%d = _t%d; if (sp_PolyPolyHash_length(_t%d) > 0) {", sc->c_name, res_t, tr, th);
+      char obj[32], ovs[64];
+      snprintf(obj, sizeof obj, "_t%d", tr);
+      snprintf(ovs, sizeof ovs, "sp_box_obj(_t%d, SP_BUILTIN_POLY_POLY_HASH)", th);
+      int tn = emit_data_with_plain_poly(c, scid, obj, ovs, 1, b);
+      buf_printf(b, " _t%d = _t%d; } _t%d; })", res_t, tn, res_t);
     } else {
-      tn = ++g_tmp;
-      buf_printf(b, " sp_%s *_t%d = sp_%s_new(", sc->c_name, tn, sc->c_name);
+      int tr = ++g_tmp;
+      buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tr, "", b);
+      int th = emit_data_with_poly_hash(c, id, wkwh, b);
+      buf_printf(b, " (sp_%s *)sp_poly_with_m(_t%d, sp_box_obj(_t%d, SP_BUILTIN_POLY_POLY_HASH)).v.p; })",
+                 sc->c_name, tr, th);
     }
-    for (int i = 0; i < sc->nmembers; i++) {
-      if (raw_alloc) buf_printf(b, " _t%d->iv_%s = ", tn, iv_c(sc->ivars[i] + 1));
-      else if (i) buf_puts(b, ", ");
-      int val = wkwh >= 0 ? kwh_lookup(nt, wkwh, sc->ivars[i] + 1) : -1;
-      if (onil[i]) { buf_printf(b, "_t%d.v%s", onil[i], raw_alloc ? ";" : ""); continue; }
-      if (val >= 0) {
-        TyKind mt = sc->ivar_types[i];
-        int mt_h = repr_storage_is_handle(mt);
-        int val_boxed = repr_of(c, val).kind == RK_BOXED;
-        if (mt == TY_POLY && !val_boxed) {
-          emit_boxed(c, val, b);  /* box a concrete value into a poly member */
-        }
-        else if (mt == TY_BIGINT && val_boxed) {
-          buf_puts(b, "sp_poly_as_bigint_or_nil("); emit_expr(c, val, b); buf_puts(b, ")");
-        }
-        else if (mt != TY_POLY && val_boxed) {
-          const char *mtn = c_type_name(mt);
-          if (mt_h) {
-            Buf ub = expr_buf(c, val);
-            emit_unbox_repr(c, repr_rendered(c, mt, 1), ub.p ? ub.p : "", b); free(ub.p);
-          }
-          else if (mt == TY_STRING) { buf_puts(b, "sp_poly_to_s("); emit_expr(c, val, b); buf_puts(b, ")"); }
-          else if (mt == TY_FLOAT) { buf_puts(b, "sp_poly_to_f("); emit_expr(c, val, b); buf_puts(b, ")"); }
-          else if (mt == TY_SYMBOL) { buf_puts(b, "(sp_sym)sp_poly_to_i("); emit_expr(c, val, b); buf_puts(b, ")"); }
-          else if (mt == TY_BOOL) { buf_puts(b, "sp_poly_truthy("); emit_expr(c, val, b); buf_puts(b, ")"); }
-          else if (mt == TY_INT) { buf_puts(b, "sp_poly_to_i("); emit_expr(c, val, b); buf_puts(b, ")"); }
-          else if (ty_is_object(mt) || (mtn && mtn[0] && mtn[strlen(mtn) - 1] == '*')) {
-            Buf ub = expr_buf(c, val);
-            emit_unbox_text(c, mt, ub.p ? ub.p : "", b); free(ub.p);
-          }
-          else emit_expr(c, val, b);
-        }
-        else if (mt_h) emit_strbuf_handle_of(c, val, b);
-        else if (mt == TY_BIGINT && ty_is_numeric(repr_as_ty(c, val))) emit_bigint_operand(c, val, b);
-        /* (an object of a class below the member's: the store spells the cast) */
-        else emit_expr_slot(c, val, mt, b);
-      }
-      else {
-        buf_printf(b, "_t%d->iv_%s", t, iv_c(sc->ivars[i] + 1));
-      }
-      if (raw_alloc) buf_puts(b, ";");
-    }
-    if (!raw_alloc) buf_puts(b, ");");
-    for (int i = 0; i < sc->nmembers; i++) {
-      if (!ivar_has_nilbit(c, scid, i)) continue;
-      char tobj[32], dst[SP_NAMES_BUF], src[SP_NAMES_BUF];
-      snprintf(tobj, sizeof tobj, "_t%d->", tn);
-      if (onil[i]) {
-        char nf[32]; snprintf(nf, sizeof nf, "_t%d.nil", onil[i]);
-        ivar_nilbit_assign(c, scid, i, tobj, nf, dst, sizeof dst);
-      }
-      else if (wkwh < 0 || kwh_lookup(nt, wkwh, sc->ivars[i] + 1) < 0) {
-        char robj[32]; snprintf(robj, sizeof robj, "_t%d->", t);
-        ivar_nilbit_test(c, scid, i, robj, src, sizeof src);
-        ivar_nilbit_assign(c, scid, i, tobj, src, dst, sizeof dst);
-      }
-      else continue;
-      buf_printf(b, " %s;", dst);
-    }
-    if (raw_alloc) buf_printf(b, " sp_gc_freeze(_t%d);", tn);
-    buf_printf(b, " _t%d; })", tn);
-    free(onil);
-    { *out = 1; return 1; }
+    return;
   }
-  /* CRuby's Data defines no #dig at all (Struct does), so digging into one
-     is a NoMethodError on a direct call and a TypeError through an
-     intermediate -- not a member read (#3919). */
+  if (wkwh >= 0) {
+    int en = 0; const int *els = nt_arr(nt, wkwh, "elements", &en);
+    /* unknown member keyword -> runtime ArgumentError naming each once (#2664) */
+    char unk[512] = ""; int nunk = 0;
+    for (int e = 0; e < en; e++) {
+      int key = nt_ref(nt, els[e], "key");
+      const char *kn = nt_str(nt, key, "value");
+      const char *ivn = ivar_name_of(kn);
+      if (comp_member_index(sc, ivn) >= 0) continue;
+      int dup = 0;
+      for (int e2 = 0; e2 < e && !dup; e2++) dup = sp_streq(nt_str(nt, nt_ref(nt, els[e2], "key"), "value"), kn);
+      if (dup) continue;
+      char iv[300];
+      kw_key_inspect(kn, 1, iv, sizeof iv);
+      kw_names_add(unk, sizeof unk, &nunk, iv);
+    }
+    if (nunk) {
+      char km[600];
+      kw_error_message(km, sizeof km, "unknown", nunk, unk);
+      buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b);
+      buf_puts(b, "); sp_raise_cls(\"ArgumentError\", ");
+      emit_str_literal(b, km);
+      buf_printf(b, "); (sp_%s *)NULL; })", sc->c_name);
+      return;
+    }
+  }
+  int t = ++g_tmp;
+  Buf rb = expr_buf(c, recv);
+  buf_puts(b, "({ "); emit_root_ptr_kind(b, sc->c_name, "", t, rb.p ? rb.p : "", ""); free(rb.p);
+  if (wkwh >= 0) {
+    int en = 0; const int *els = nt_arr(nt, wkwh, "elements", &en);
+    if (data_with_kw_in_order(nt, els, en)) {
+      emit_data_with_in_order(c, id, sc, t, wkwh, raw_alloc, b);
+      return;
+    }
+  }
+  /* A member that can hold nil keeps it in the copy (#8508) */
+  int *onil = (int *)sp_xcalloc((size_t)(sc->nmembers > 0 ? sc->nmembers : 1), sizeof(int));
+  for (int i = 0; i < sc->nmembers; i++) {
+    if (!ivar_has_nilbit(c, scid, i)) continue;
+    int val = wkwh >= 0 ? kwh_lookup(nt, wkwh, sc->ivars[i] + 1) : -1;
+    TyKind mt = sc->ivar_types[i];
+    if (val < 0 || !ty_is_int_or_float(mt)) continue;
+    onil[i] = ++g_tmp;
+    buf_printf(b, " sp_o%s _t%d = ", mt == TY_INT ? "int" : "float", onil[i]);
+    emit_oint_expr(c, val, mt, b); buf_puts(b, ";");
+  }
+  int tn;
+  if (raw_alloc) {
+    buf_puts(b, " ");
+    tn = ctor_alloc_decl(c, scid, NULL, b);
+  } else {
+    tn = ++g_tmp;
+    buf_printf(b, " sp_%s *_t%d = sp_%s_new(", sc->c_name, tn, sc->c_name);
+  }
+  for (int i = 0; i < sc->nmembers; i++) {
+    if (raw_alloc) buf_printf(b, " _t%d->iv_%s = ", tn, iv_c(sc->ivars[i] + 1));
+    else if (i) buf_puts(b, ", ");
+    int val = wkwh >= 0 ? kwh_lookup(nt, wkwh, sc->ivars[i] + 1) : -1;
+    if (onil[i]) { buf_printf(b, "_t%d.v%s", onil[i], raw_alloc ? ";" : ""); continue; }
+    if (val >= 0) {
+      TyKind mt = sc->ivar_types[i];
+      int mt_h = repr_storage_is_handle(mt);
+      int val_boxed = repr_of(c, val).kind == RK_BOXED;
+      if (mt == TY_POLY && !val_boxed) emit_boxed(c, val, b);
+      else if (mt == TY_BIGINT && val_boxed) {
+        buf_puts(b, "sp_poly_as_bigint_or_nil("); emit_expr(c, val, b); buf_puts(b, ")");
+      }
+      else if (mt != TY_POLY && val_boxed) {
+        const char *mtn = c_type_name(mt);
+        if (mt_h) {
+          Buf ub = expr_buf(c, val);
+          emit_unbox_repr(c, repr_rendered(c, mt, 1), ub.p ? ub.p : "", b); free(ub.p);
+        }
+        else if (mt == TY_STRING) { buf_puts(b, "sp_poly_to_s("); emit_expr(c, val, b); buf_puts(b, ")"); }
+        else if (mt == TY_FLOAT) { buf_puts(b, "sp_poly_to_f("); emit_expr(c, val, b); buf_puts(b, ")"); }
+        else if (mt == TY_SYMBOL) { buf_puts(b, "(sp_sym)sp_poly_to_i("); emit_expr(c, val, b); buf_puts(b, ")"); }
+        else if (mt == TY_BOOL) { buf_puts(b, "sp_poly_truthy("); emit_expr(c, val, b); buf_puts(b, ")"); }
+        else if (mt == TY_INT) { buf_puts(b, "sp_poly_to_i("); emit_expr(c, val, b); buf_puts(b, ")"); }
+        else if (ty_is_object(mt) || (mtn && mtn[0] && mtn[strlen(mtn) - 1] == '*')) {
+          Buf ub = expr_buf(c, val);
+          emit_unbox_text(c, mt, ub.p ? ub.p : "", b); free(ub.p);
+        }
+        else emit_expr(c, val, b);
+      }
+      else if (mt_h) emit_strbuf_handle_of(c, val, b);
+      else if (mt == TY_BIGINT && ty_is_numeric(repr_as_ty(c, val))) emit_bigint_operand(c, val, b);
+      else emit_expr_slot(c, val, mt, b);
+    }
+    else buf_printf(b, "_t%d->iv_%s", t, iv_c(sc->ivars[i] + 1));
+    if (raw_alloc) buf_puts(b, ";");
+  }
+  if (!raw_alloc) buf_puts(b, ");");
+  for (int i = 0; i < sc->nmembers; i++) {
+    if (!ivar_has_nilbit(c, scid, i)) continue;
+    char tobj[32], dst[SP_NAMES_BUF], src[SP_NAMES_BUF];
+    snprintf(tobj, sizeof tobj, "_t%d->", tn);
+    if (onil[i]) {
+      char nf[32]; snprintf(nf, sizeof nf, "_t%d.nil", onil[i]);
+      ivar_nilbit_assign(c, scid, i, tobj, nf, dst, sizeof dst);
+    }
+    else if (wkwh < 0 || kwh_lookup(nt, wkwh, sc->ivars[i] + 1) < 0) {
+      char robj[32]; snprintf(robj, sizeof robj, "_t%d->", t);
+      ivar_nilbit_test(c, scid, i, robj, src, sizeof src);
+      ivar_nilbit_assign(c, scid, i, tobj, src, dst, sizeof dst);
+    }
+    else continue;
+    buf_printf(b, " %s;", dst);
+  }
+  if (raw_alloc) buf_printf(b, " sp_gc_freeze(_t%d);", tn);
+  buf_printf(b, " _t%d; })", tn);
+  free(onil);
+}
+
+/* Data/Struct argument/type/NoMethodError guards for `dig`, `[]`, `[]=`, `deconstruct_keys`. */
+static int emit_struct_access_errors(Compiler *c, int id, ClassInfo *sc, const char *name,
+                                     int recv, int argc, const int *argv, TyKind rt, Buf *b) {
+  TyKind rty = repr_as_ty(c, id);
+  /* Data defines neither #dig (#3919) nor #[] / #[]=. */
   if (sp_streq(name, "dig") && sc->is_data) {
-    TyKind dgr = repr_as_ty(c, id);
-    const char *dgv = default_value_from_compiler(c, dgr);
-    buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b);
-    buf_printf(b, "); sp_raise_nomethod(sp_nomethod_msg(\"dig\", sp_box_obj((void *)0, %d))); %s; })",
+    const char *dgv = default_value_from_compiler(c, rty);
+    emit_struct_raise_open(c, recv, 0, NULL, b);
+    buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg(\"dig\", sp_box_obj((void *)0, %d))); %s; })",
                ty_object_class(rt), dgv ? dgv : "0");
-    { *out = 1; return 1; }
+    return 1;
   }
-  /* CRuby's Data defines no #[] either: a member is read by name only,
-     and indexing is a NoMethodError -- not Struct's member access. Nor
-     #[]= (a Data is frozen): the Struct's store wrote the member. */
   if (is_element_access(name) && (argc == 2 || !is_index_assign(name)) && sc->is_data) {
-    TyKind dar = repr_as_ty(c, id);
-    buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "); ");
-    for (int da = 0; da < argc; da++) {
-      buf_puts(b, "(void)("); emit_boxed(c, argv[da], b); buf_puts(b, "); ");
-    }
+    emit_struct_raise_open(c, recv, argc, argv, b);
     buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg(\"%s\", sp_box_obj((void *)0, %d))); %s; })",
-               name, ty_object_class(rt), raise_tail_c(c, id, dar));
-    { *out = 1; return 1; }
+               name, ty_object_class(rt), raise_tail_c(c, id, rty));
+    return 1;
   }
-  /* a Struct's [] / dig / deconstruct_keys validate like CRuby: a missing
-     argument is ArgumentError (dig says "1+"), a nil / bool index is the
-     Integer-conversion TypeError. Data keeps its own dispatch above. */
+  /* Struct [] / dig / deconstruct_keys arity & nil/bool index TypeError checks. */
   if (((!sc->is_data && (sp_streq(name, "[]") || sp_streq(name, "dig"))) ||
        sp_streq(name, "deconstruct_keys")) && argc == 0) {
-    TyKind z0 = repr_as_ty(c, id);
-    buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b);
-    buf_printf(b, "); sp_raise_cls(\"ArgumentError\","
-                  " \"wrong number of arguments (given 0, expected %s)\"); %s; })",
-               sp_streq(name, "dig") ? "1+" : "1",
-               raise_tail_c(c, id, z0));
-    { *out = 1; return 1; }
+    emit_struct_raise_open(c, recv, 0, NULL, b);
+    buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given 0, expected %s)\"); %s; })",
+               sp_streq(name, "dig") ? "1+" : "1", raise_tail_c(c, id, rty));
+    return 1;
   }
   if (!sc->is_data && sp_streq(name, "[]") && argc >= 2) {
-    TyKind za = repr_as_ty(c, id);
-    buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "); ");
-    for (int sa = 0; sa < argc; sa++) {
-      buf_puts(b, "(void)("); emit_boxed(c, argv[sa], b); buf_puts(b, "); ");
-    }
-    buf_printf(b, "sp_raise_cls(\"ArgumentError\","
-                  " \"wrong number of arguments (given %d, expected 1)\"); %s; })",
-               argc, raise_tail_c(c, id, za));
-    { *out = 1; return 1; }
+    emit_struct_raise_open(c, recv, argc, argv, b);
+    buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected 1)\"); %s; })",
+               argc, raise_tail_c(c, id, rty));
+    return 1;
   }
   if (!sc->is_data && (sp_streq(name, "[]") || sp_streq(name, "dig")) && argc >= 1 &&
       (repr_as_ty(c, argv[0]) == TY_NIL ||
        (repr_as_ty(c, argv[0]) == TY_BOOL && !prog_has_root_conv(c, "to_int")))) {
-    TyKind z1 = repr_as_ty(c, id);
     int zb = ++g_tmp;
     buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "); ");
     if (repr_as_ty(c, argv[0]) == TY_NIL) {
@@ -12432,233 +12355,234 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
       buf_printf(b, "sp_raise_cls(\"TypeError\", _t%d"
                     " ? \"no implicit conversion of true into Integer\""
                     " : \"no implicit conversion of false into Integer\");", zb);
-    buf_printf(b, " %s; })", raise_tail_c(c, id, z1));
-    { *out = 1; return 1; }
+    buf_printf(b, " %s; })", raise_tail_c(c, id, rty));
+    return 1;
   }
-  if (is_dig_name(name) && argc >= 1) {
-    if (nt_argv_has_splat(nt, argv, argc))
-      { *out = emit_dig_splat(c, recv, argc, argv, b); return 1; }
-    /* Hold the receiver once. A fully literal path uses the same member
-       read as a single key. Otherwise the remaining keys may run Ruby. */
-    int single, *path = argc == 1 ? &single : sp_xmalloc(sizeof *path * (size_t)argc);
-    ClassInfo *owner = sc;
-    int mi = struct_dig_member(c, &owner, argv, argc, path);
-    int direct = mi >= 0;
-    if (!direct) mi = struct_dig_member(c, &owner, argv, 1, NULL);
-    if (mi >= 0) {
-      int t = ++g_tmp;
-      buf_printf(b, "({ sp_%s *_t%d = ", sc->c_name, t);
-      if (direct) {
-        emit_expr(c, recv, b); buf_puts(b, "; ");
-        ClassInfo *cur = sc;
-        for (int i = 0; i + 1 < argc; i++) {
-          ClassInfo *next = &c->classes[ty_object_class(cur->ivar_types[path[i]])];
-          int child = ++g_tmp;
-          buf_printf(b, "sp_%s *_t%d = _t%d->iv_%s; ", next->c_name, child, t, iv_c(cur->ivars[path[i]] + 1));
-          cur = next;
-          t = child;
-        }
+  return 0;
+}
+
+/* Struct `#dig(k1, ...)` (splat, literal path, or runtime key resolution). */
+static int emit_struct_dig(Compiler *c, int id, ClassInfo *sc, int recv,
+                           int argc, const int *argv, TyKind rt, Buf *b, const NodeTable *nt, int *out) {
+  if (nt_argv_has_splat(nt, argv, argc))
+    { *out = emit_dig_splat(c, recv, argc, argv, b); return 1; }
+  /* Hold the receiver once. A fully literal path uses the same member
+     read as a single key. Otherwise the remaining keys may run Ruby. */
+  int single, *path = argc == 1 ? &single : sp_xmalloc(sizeof *path * (size_t)argc);
+  ClassInfo *owner = sc;
+  int mi = struct_dig_member(c, &owner, argv, argc, path);
+  int direct = mi >= 0;
+  if (!direct) mi = struct_dig_member(c, &owner, argv, 1, NULL);
+  if (mi >= 0) {
+    int t = ++g_tmp;
+    buf_printf(b, "({ sp_%s *_t%d = ", sc->c_name, t);
+    if (direct) {
+      emit_expr(c, recv, b); buf_puts(b, "; ");
+      ClassInfo *cur = sc;
+      for (int i = 0; i + 1 < argc; i++) {
+        ClassInfo *next = &c->classes[ty_object_class(cur->ivar_types[path[i]])];
+        int child = ++g_tmp;
+        buf_printf(b, "sp_%s *_t%d = _t%d->iv_%s; ", next->c_name, child, t, iv_c(cur->ivars[path[i]] + 1));
+        cur = next;
+        t = child;
       }
-      else emit_recv_rooted(c, recv, t, rt, b);
-      if (path != &single) free(path);
-      char fld[300]; snprintf(fld, sizeof fld, "_t%d->iv_%s", t, iv_c(owner->ivars[mi] + 1));
-      TyKind mt = owner->ivar_types[mi];
-      int cid = (int)(owner - c->classes);
-      if (direct && repr_storage_is_handle(mt)) emit_strbuf_node_read(c, id, fld, b);
-      else if (direct && oint_kind(mt) && ivar_has_nilbit(c, cid, mi)) {
-        char objp[40]; snprintf(objp, sizeof objp, "_t%d->", t);
-        char bit[400]; ivar_nilbit_test(c, cid, mi, objp, bit, sizeof bit);
-        if (!repr_opt_producer(c, id)) buf_printf(b, "%s(", oint_arg(mt));
-        buf_printf(b, "((%s){ %s, (%s) != 0 })", oint_ctype(mt), fld, bit);
-        if (!repr_opt_producer(c, id)) buf_puts(b, ")");
-      }
-      else if (direct) buf_puts(b, fld);
-      else if (ty_is_hash(mt) && argc == 2) {
-        const char *hn = ty_hash_cname(mt);
-        int oint = ty_hash_val(mt) == TY_INT;   /* a miss answers nil beside the value */
-        if (oint) oint_open(c, id, TY_INT, b);
-        buf_printf(b, "sp_%sHash_%s(%s, ", hn, oint ? "oget" : "get", fld);
-        emit_expr(c, argv[1], b); buf_puts(b, ")");
-        if (oint) oint_close(c, id, b);
-      }
-      else if (ty_is_array(mt) && argc == 2) {
-        /* array_kind has no name for a poly array (nor for the pointer-array
-           kinds), and the NULL went straight into the C symbol (#3574) */
-        const char *ak = (mt == TY_POLY_ARRAY) ? "Poly" : array_kind(mt);
-        if (ak) {
-          /* the index converts as Array#dig's does: a boxed key (one read
-             out of a mixed Array) is unboxed, a non-Integer raises */
-          /* (an Integer or Float element past the end is nil, beside the value) */
-          TyKind oe = mt == TY_INT_ARRAY ? TY_INT : mt == TY_FLOAT_ARRAY ? TY_FLOAT : TY_UNKNOWN;
-          if (oe != TY_UNKNOWN) {
-            oint_open(c, id, oe, b);
-            buf_printf(b, "sp_%sArray_oget(%s, ", ak, fld); emit_to_int_expr(c, argv[1], b); buf_puts(b, ")");
-            oint_close(c, id, b);
-          }
-          else { buf_printf(b, "sp_%sArray_get(%s, ", ak, fld); emit_to_int_expr(c, argv[1], b); buf_puts(b, ")"); }
-        }
-        else {
-          buf_puts(b, "sp_poly_dig_step_key(");
-          emit_boxed_repr(c, repr_storage(c, mt), fld, b);
-          buf_puts(b, ", "); emit_boxed(c, argv[1], b); buf_puts(b, ")");
-        }
-      }
-      else if (argc >= 2) {
-        /* every other remaining key walks at run time: the arms above cover
-           one step into a member, and the rest were silently dropped, which
-           emitted the member itself where a dug value was wanted (#3881) */
-        Buf vb = {0}; emit_boxed_repr(c, repr_storage(c, mt), fld, &vb);
-        emit_rooted_key_call(c, "sp_poly_dig_from", vb.p, argv + 1, argc - 1, b); free(vb.p);
-      }
-      else buf_puts(b, fld);
-      buf_puts(b, "; })");
-      { *out = 1; return 1; }
     }
+    else emit_recv_rooted(c, recv, t, rt, b);
     if (path != &single) free(path);
-    /* a key no literal member matches (a local, an offset, a name) resolves
-       at run time; each further key then digs from that value (#3849) */
-    if (sc->nmembers > 0) {
-      int td = ++g_tmp;
-      char rtxt[32]; snprintf(rtxt, sizeof rtxt, "_t%d", td);
-      /* the receiver is rooted across the keys, which may allocate */
-      buf_printf(b, "({ sp_%s *_t%d = ", sc->c_name, td);
-      emit_recv_rooted(c, recv, td, rt, b);
-      if (argc == 1) emit_struct_member_by_key(c, sc, rtxt, argv[0], 1, b);
+    char fld[300]; snprintf(fld, sizeof fld, "_t%d->iv_%s", t, iv_c(owner->ivars[mi] + 1));
+    TyKind mt = owner->ivar_types[mi];
+    if (direct) emit_struct_direct_member_read(c, id, owner, mi, t, 0, b);
+    else if (ty_is_hash(mt) && argc == 2) {
+      const char *hn = ty_hash_cname(mt);
+      int oint = ty_hash_val(mt) == TY_INT;   /* a miss answers nil beside the value */
+      if (oint) oint_open(c, id, TY_INT, b);
+      buf_printf(b, "sp_%sHash_%s(%s, ", hn, oint ? "oget" : "get", fld);
+      emit_expr(c, argv[1], b); buf_puts(b, ")");
+      if (oint) oint_close(c, id, b);
+    }
+    else if (ty_is_array(mt) && argc == 2) {
+      const char *ak = (mt == TY_POLY_ARRAY) ? "Poly" : array_kind(mt);
+      if (ak) {
+        TyKind oe = mt == TY_INT_ARRAY ? TY_INT : mt == TY_FLOAT_ARRAY ? TY_FLOAT : TY_UNKNOWN;
+        if (oe != TY_UNKNOWN) {
+          oint_open(c, id, oe, b);
+          buf_printf(b, "sp_%sArray_oget(%s, ", ak, fld); emit_to_int_expr(c, argv[1], b); buf_puts(b, ")");
+          oint_close(c, id, b);
+        }
+        else { buf_printf(b, "sp_%sArray_get(%s, ", ak, fld); emit_to_int_expr(c, argv[1], b); buf_puts(b, ")"); }
+      }
       else {
-        Buf vb = {0}; emit_struct_member_by_key(c, sc, rtxt, argv[0], 1, &vb);
-        emit_rooted_key_call(c, "sp_poly_dig_from", vb.p, argv + 1, argc - 1, b); free(vb.p);
+        buf_puts(b, "sp_poly_dig_step_key(");
+        emit_boxed_repr(c, repr_storage(c, mt), fld, b);
+        buf_puts(b, ", "); emit_boxed(c, argv[1], b); buf_puts(b, ")");
       }
-      buf_puts(b, "; })");
-      { *out = 1; return 1; }
     }
+    else if (argc >= 2) {
+      Buf vb = {0}; emit_boxed_repr(c, repr_storage(c, mt), fld, &vb);
+      emit_rooted_key_call(c, "sp_poly_dig_from", vb.p, argv + 1, argc - 1, b); free(vb.p);
+    }
+    else buf_puts(b, fld);
+    buf_puts(b, "; })");
+    *out = 1; return 1;
   }
-  /* struct[key] = v: the member the key names takes the value. Only an
-     in-range literal member name had an emitter, so a variable key, an
-     out-of-range offset or a missing name was refused outright (#3849). */
-  if (sp_streq(name, "[]=") && argc == 2) {
-    int tw = ++g_tmp, tk = ++g_tmp, tk0 = ++g_tmp, tv = ++g_tmp;
-    Buf rbw = expr_buf(c, recv);
-    buf_printf(b, "({ sp_%s *_t%d = %s; sp_RbVal _t%d = ", sc->c_name, tw, rbw.p ? rbw.p : "", tk);
-    free(rbw.p);
-    emit_boxed(c, argv[0], b);
-    buf_printf(b, "; sp_RbVal _t%d = _t%d;", tk0, tk);
-    /* A Float key is cut to an Integer only where every member takes a value
-       of the type stored: the store below unboxes the value as the member's
-       type, so another type would be written as garbage. A Float key is a
-       NameError otherwise, as it was. */
-    {
-      Repr fvtr = repr_of(c, argv[1]);
-      TyKind fvt = fvtr.as_ty;
-      int fok = fvtr.kind != RK_BOXED && fvt != TY_UNKNOWN;
-      for (int i = 0; i < sc->nmembers && fok; i++)
-        if (sc->ivar_types[i] != TY_POLY && sc->ivar_types[i] != fvt) fok = 0;
-      if (fok) emit_struct_float_offset(b, tk, tk0);
-    }
-    buf_printf(b, " if (_t%d.tag == SP_TAG_INT && _t%d.v.i < 0) _t%d = sp_box_int(_t%d.v.i + %d);",
-               tk, tk, tk, tk, sc->nmembers);
-    /* The assignment's own value is the right-hand side in ITS type -- that
-       is what the call site is typed for -- so keep it, and box a copy for
-       the per-member stores (#3897). A nil has no C value of its own (its
-       C type is void): it is the boxed nil, as an untyped value is. */
-    Repr vr = repr_of(c, argv[1]);
-    TyKind vt = vr.as_ty;
-    int tvraw = ++g_tmp;
-    if (vr.kind != RK_BOXED && vt != TY_UNKNOWN && vt != TY_NIL) {
-      buf_printf(b, " "); emit_ctype(c, vt, b);
-      buf_printf(b, " _t%d = ", tvraw); emit_expr_face(c, argv[1], vt, b); buf_puts(b, ";");
-      char rawtxt[32]; snprintf(rawtxt, sizeof rawtxt, "_t%d", tvraw);
-      buf_printf(b, " sp_RbVal _t%d = ", tv);
-      emit_boxed_text(c, vt, rawtxt, b);
-      buf_puts(b, ";");
-    }
+  if (path != &single) free(path);
+  /* a key no literal member matches resolves at run time (#3849) */
+  if (sc->nmembers > 0) {
+    int td = ++g_tmp;
+    char rtxt[32]; snprintf(rtxt, sizeof rtxt, "_t%d", td);
+    buf_printf(b, "({ sp_%s *_t%d = ", sc->c_name, td);
+    emit_recv_rooted(c, recv, td, rt, b);
+    if (argc == 1) emit_struct_member_by_key(c, sc, rtxt, argv[0], 1, b);
     else {
-      buf_printf(b, " sp_RbVal _t%d = ", tv); emit_boxed(c, argv[1], b); buf_puts(b, ";");
-      tvraw = tv;
+      Buf vb = {0}; emit_struct_member_by_key(c, sc, rtxt, argv[0], 1, &vb);
+      emit_rooted_key_call(c, "sp_poly_dig_from", vb.p, argv + 1, argc - 1, b); free(vb.p);
     }
-    char obj[32]; snprintf(obj, sizeof obj, "_t%d", tw);
-    emit_frozen_obj_guard(c, ty_object_class(rt), obj, b);
-    for (int i = 0; i < sc->nmembers; i++) {
-      buf_printf(b, " if(sp_rbval_eql_key(_t%d,sp_box_sym((sp_sym)%d))||sp_rbval_eql_key(_t%d,sp_box_int(%lldLL))"
-                    "||sp_str_eq_cstr(sp_rbval_string_bytes(_t%d),\"%s\")){ _t%d->iv_%s = ",
-                 tk, comp_sym_intern(c, sc->ivars[i] + 1), tk, (long long)i,
-                 tk, sc->ivars[i] + 1, tw, iv_c(sc->ivars[i] + 1));
-      char vtxt[32]; snprintf(vtxt, sizeof vtxt, "_t%d", tv);
-      int scid = ty_object_class(rt);
-      /* a member with a nil bit takes the nil into its bit */
-      if (oint_kind(sc->ivar_types[i]) && ivar_has_nilbit(c, scid, i)) {
-        char ot[64], pfx[48];
-        snprintf(ot, sizeof ot, "%s(_t%d)", oint_unbox(sc->ivar_types[i]), tv);
-        snprintf(pfx, sizeof pfx, "_t%d->", tw);
-        emit_ivar_text_nilbit(c, scid, i, pfx, ot, b);
-      }
-      else emit_struct_member_value(c, sc->ivar_types[i], vt, vtxt, b);
-      buf_puts(b, ";}\nelse");
-    }
-    /* The value is the right-hand side in its own type -- except where the
-       call site is typed boxed (the analyzer answers the store poly when
-       the member is; under --int-overflow=promote every int slot is), in
-       which case it is the boxed copy: the raw sp_int landed in an
-       sp_RbVal local otherwise (#4733). */
-    buf_printf(b, " { sp_struct_key_miss(_t%d, %d, 0); } _t%d; })", tk0, sc->nmembers,
-               (repr_of(c, id).kind == RK_BOXED && tvraw != tv) ? tv : tvraw);
-    { *out = 1; return 1; }
+    buf_puts(b, "; })");
+    *out = 1; return 1;
   }
-  if (sp_streq(name, "[]") && argc == 1) {
-    /* struct[:sym] or struct[int_literal]: return member value boxed to poly */
-    int mi = -1;
-    NodeKind kk = nt_kind(nt, argv[0]);
-    if (nt_is_str_or_sym_kind(kk)) {
-      const char *kv = kk == NK_SymbolNode ? nt_str(nt, argv[0], "value")
-                                                   : nt_str(nt, argv[0], "content");
-      if (kv) {
-        const char *ivn = ivar_name_of(kv);
-        mi = comp_member_index(sc, ivn);
-      }
+  return 0;
+}
+
+/* Struct `struct[key] = v` (#3849, #3897, #4733). */
+static void emit_struct_aset(Compiler *c, int id, ClassInfo *sc, int recv,
+                             const int *argv, TyKind rt, Buf *b) {
+  int tw = ++g_tmp, tk = ++g_tmp, tk0 = ++g_tmp, tv = ++g_tmp;
+  Buf rbw = expr_buf(c, recv);
+  buf_printf(b, "({ sp_%s *_t%d = %s; sp_RbVal _t%d = ", sc->c_name, tw, rbw.p ? rbw.p : "", tk);
+  free(rbw.p);
+  emit_boxed(c, argv[0], b);
+  buf_printf(b, "; sp_RbVal _t%d = _t%d;", tk0, tk);
+  {
+    Repr fvtr = repr_of(c, argv[1]);
+    TyKind fvt = fvtr.as_ty;
+    int fok = fvtr.kind != RK_BOXED && fvt != TY_UNKNOWN;
+    for (int i = 0; i < sc->nmembers && fok; i++)
+      if (sc->ivar_types[i] != TY_POLY && sc->ivar_types[i] != fvt) fok = 0;
+    if (fok) emit_struct_float_offset(b, tk, tk0);
+  }
+  buf_printf(b, " if (_t%d.tag == SP_TAG_INT && _t%d.v.i < 0) _t%d = sp_box_int(_t%d.v.i + %d);",
+             tk, tk, tk, tk, sc->nmembers);
+  Repr vr = repr_of(c, argv[1]);
+  TyKind vt = vr.as_ty;
+  int tvraw = ++g_tmp;
+  if (vr.kind != RK_BOXED && vt != TY_UNKNOWN && vt != TY_NIL) {
+    buf_printf(b, " "); emit_ctype(c, vt, b);
+    buf_printf(b, " _t%d = ", tvraw); emit_expr_face(c, argv[1], vt, b); buf_puts(b, ";");
+    char rawtxt[32]; snprintf(rawtxt, sizeof rawtxt, "_t%d", tvraw);
+    buf_printf(b, " sp_RbVal _t%d = ", tv);
+    emit_boxed_text(c, vt, rawtxt, b);
+    buf_puts(b, ";");
+  }
+  else {
+    buf_printf(b, " sp_RbVal _t%d = ", tv); emit_boxed(c, argv[1], b); buf_puts(b, ";");
+    tvraw = tv;
+  }
+  char obj[32]; snprintf(obj, sizeof obj, "_t%d", tw);
+  int scid = ty_object_class(rt);
+  emit_frozen_obj_guard(c, scid, obj, b);
+  for (int i = 0; i < sc->nmembers; i++) {
+    buf_printf(b, " if(sp_rbval_eql_key(_t%d,sp_box_sym((sp_sym)%d))||sp_rbval_eql_key(_t%d,sp_box_int(%lldLL))"
+                  "||sp_str_eq_cstr(sp_rbval_string_bytes(_t%d),\"%s\")){ _t%d->iv_%s = ",
+               tk, comp_sym_intern(c, sc->ivars[i] + 1), tk, (long long)i,
+               tk, sc->ivars[i] + 1, tw, iv_c(sc->ivars[i] + 1));
+    char vtxt[32]; snprintf(vtxt, sizeof vtxt, "_t%d", tv);
+    if (oint_kind(sc->ivar_types[i]) && ivar_has_nilbit(c, scid, i)) {
+      char ot[64], pfx[48];
+      snprintf(ot, sizeof ot, "%s(_t%d)", oint_unbox(sc->ivar_types[i]), tv);
+      snprintf(pfx, sizeof pfx, "_t%d->", tw);
+      emit_ivar_text_nilbit(c, scid, i, pfx, ot, b);
     }
-    else if (kk == NK_IntegerNode) {
-      long long v = (long long)nt_int(nt, argv[0], "value", 0);
-      if (v < 0) v += (long long)sc->nmembers;
-      if (v >= 0 && v < sc->nmembers) mi = (int)v;
-    }
-    if (mi >= 0) {
-      int t = ++g_tmp;
-      Buf rb = expr_buf(c, recv);
-      buf_printf(b, "({ sp_%s *_t%d = %s; ", sc->c_name, t, rb.p ? rb.p : ""); free(rb.p);
-      /* a String member that is a handle reads as its ivar does: the handle
-         where the caller asks for it, else the String */
-      if (repr_storage_is_handle(sc->ivar_types[mi])) {
-        char sref[300]; snprintf(sref, sizeof sref, "_t%d->iv_%s", t, iv_c(sc->ivars[mi] + 1));
-        emit_strbuf_node_read(c, id, sref, b);
-        buf_puts(b, "; })");
-      }
-      /* a number member with a nil bit reads with it: the oint where the
-         call's consumer takes one, else unwrapped (or boxed) */
-      else if (oint_kind(sc->ivar_types[mi]) && ivar_has_nilbit(c, (int)(sc - c->classes), mi)) {
-        char objp[40]; snprintf(objp, sizeof objp, "_t%d->", t);
-        char bit[400]; ivar_nilbit_test(c, (int)(sc - c->classes), mi, objp, bit, sizeof bit);
-        TyKind mt = sc->ivar_types[mi];
-        char ot[600]; snprintf(ot, sizeof ot, "((%s){ _t%d->iv_%s, (%s) != 0 })", oint_ctype(mt), t, iv_c(sc->ivars[mi] + 1), bit);
-        if (repr_of(c, id).kind == RK_BOXED) buf_printf(b, "%s(%s); })", oint_box(mt), ot);
-        else if (repr_opt_producer(c, id)) buf_printf(b, "%s; })", ot);
-        else buf_printf(b, "%s(%s); })", oint_arg(mt), ot);
-      }
-      else buf_printf(b, "_t%d->iv_%s; })", t, iv_c(sc->ivars[mi] + 1));
-      { *out = 1; return 1; }
-    }
-    /* general: the key resolves at run time against each member's offset
-       and name, a Symbol or a String, as #[]= and #dig resolve it; a miss
-       raises (IndexError for an offset, NameError for a name) */
-    if (sc->nmembers > 0) {
-      int t = ++g_tmp;
-      char rtxt[32]; snprintf(rtxt, sizeof rtxt, "_t%d", t);
-      Buf rb = expr_buf(c, recv);
-      buf_printf(b, "({ sp_%s *_t%d = %s; ", sc->c_name, t, rb.p ? rb.p : "");
-      free(rb.p);
-      emit_struct_member_by_key(c, sc, rtxt, argv[0], 0, b);
-      buf_puts(b, "; })");
-      { *out = 1; return 1; }
+    else emit_struct_member_value(c, sc->ivar_types[i], vt, vtxt, b);
+    buf_puts(b, ";}\nelse");
+  }
+  buf_printf(b, " { sp_struct_key_miss(_t%d, %d, 0); } _t%d; })", tk0, sc->nmembers,
+             (repr_of(c, id).kind == RK_BOXED && tvraw != tv) ? tv : tvraw);
+}
+
+/* Struct `struct[key]` (literal member or runtime key lookup). Returns 1 if emitted. */
+static int emit_struct_aref(Compiler *c, int id, ClassInfo *sc, int recv,
+                            const int *argv, Buf *b, const NodeTable *nt) {
+  int mi = -1;
+  NodeKind kk = nt_kind(nt, argv[0]);
+  if (nt_is_str_or_sym_kind(kk)) {
+    const char *kv = kk == NK_SymbolNode ? nt_str(nt, argv[0], "value")
+                                         : nt_str(nt, argv[0], "content");
+    if (kv) mi = comp_member_index(sc, ivar_name_of(kv));
+  }
+  else if (kk == NK_IntegerNode) {
+    long long v = (long long)nt_int(nt, argv[0], "value", 0);
+    if (v < 0) v += (long long)sc->nmembers;
+    if (v >= 0 && v < sc->nmembers) mi = (int)v;
+  }
+  if (mi >= 0) {
+    int t = ++g_tmp;
+    Buf rb = expr_buf(c, recv);
+    buf_printf(b, "({ sp_%s *_t%d = %s; ", sc->c_name, t, rb.p ? rb.p : ""); free(rb.p);
+    emit_struct_direct_member_read(c, id, sc, mi, t, 1, b);
+    buf_puts(b, "; })");
+    return 1;
+  }
+  if (sc->nmembers > 0) {
+    int t = ++g_tmp;
+    char rtxt[32]; snprintf(rtxt, sizeof rtxt, "_t%d", t);
+    Buf rb = expr_buf(c, recv);
+    buf_printf(b, "({ sp_%s *_t%d = %s; ", sc->c_name, t, rb.p ? rb.p : "");
+    free(rb.p);
+    emit_struct_member_by_key(c, sc, rtxt, argv[0], 0, b);
+    buf_puts(b, "; })");
+    return 1;
+  }
+  return 0;
+}
+
+static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt, TyKind res, int *out) {
+  (void)res;
+  /* Struct/Data instance methods (to_h / to_a / values / members / dig / with / [] / []=). */
+  if (!(recv >= 0 && ty_is_object(rt) && c->classes[ty_object_class(rt)].is_struct &&
+      !call_answers(c, -1, ty_object_class(rt), name, 0, NULL))) return 0;
+  ClassInfo *sc = &c->classes[ty_object_class(rt)];
+  if (is_text_conversion(name) && argc == 0) {
+    const char *cn = obj_str_cname(c, recv, ty_object_class(rt), is_inspect_name(name));
+    if (cn) {
+      int want_h = native_handle_wanted(c, id) || call_lifted_reads_bytes(c, id);
+      if (!want_h) buf_puts(b, "sp_strbuf_read(");
+      buf_printf(b, "%s((sp_%s *)", obj_str_fn(c, recv, ty_object_class(rt), is_inspect_name(name)), cn);
+      emit_expr(c, recv, b);
+      buf_puts(b, want_h ? ")" : "))");
+      *out = 1; return 1;
     }
   }
+  if (argc == 0 && (sp_streq(name, "deconstruct") ||
+                    (!sc->is_data && (sp_streq(name, "to_a") || sp_streq(name, "values"))))) {
+    emit_struct_to_a(c, sc, recv, b);
+    *out = 1; return 1;
+  }
+  if (sp_streq(name, "to_h") && argc == 0) { emit_struct_to_h(c, id, sc, recv, b, nt); *out = 1; return 1; }
+  if (sp_streq(name, "values_at")) { emit_struct_values_at(c, sc, recv, argc, argv, b, nt); *out = 1; return 1; }
+  if (is_hash_name(name) && argc == 0 && !holder_ivar_slot(c, sc->idx, "@hash", IVS_INST, NULL)) {
+    emit_struct_hash_method(c, sc, recv, b);
+    *out = 1; return 1;
+  }
+  if (is_len_alias(name) && argc == 0 && !sc->is_data &&
+      !holder_ivar_slot(c, sc->idx, ivar_name_of(name), IVS_INST, NULL)) {
+    Buf rb = expr_buf(c, recv);
+    buf_printf(b, "((void)(%s), %dLL)", rb.p ? rb.p : "0", sc->nmembers);
+    free(rb.p);
+    *out = 1; return 1;
+  }
+  if (sp_streq(name, "deconstruct_keys") && argc == 1 &&
+      emit_struct_deconstruct_keys(c, id, sc, recv, argv, b, nt)) {
+    *out = 1; return 1;
+  }
+  if (sp_streq(name, "members") && argc == 0) {
+    emit_struct_conv(c, sc, "members", NULL, b);
+    *out = 1; return 1;
+  }
+  if (sp_streq(name, "with") && sc->is_data) { emit_data_with(c, id, sc, recv, b, nt); *out = 1; return 1; }
+  if (emit_struct_access_errors(c, id, sc, name, recv, argc, argv, rt, b)) { *out = 1; return 1; }
+  if (is_dig_name(name) && argc >= 1 && emit_struct_dig(c, id, sc, recv, argc, argv, rt, b, nt, out)) return 1;
+  if (sp_streq(name, "[]=") && argc == 2) { emit_struct_aset(c, id, sc, recv, argv, rt, b); *out = 1; return 1; }
+  if (sp_streq(name, "[]") && argc == 1 && emit_struct_aref(c, id, sc, recv, argv, b, nt)) { *out = 1; return 1; }
   return 0;
 }
 

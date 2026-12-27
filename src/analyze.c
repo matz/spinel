@@ -42991,6 +42991,12 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
     Scope *ys = comp_scope_of(c, v);
     int ymi = ys ? (int)(ys - c->scopes) : -1;
     if (ymi < 0) return 0;
+    /* (a method whose block comes back to it, `front(n - 1) { yield }` where front hands its block on to the method:
+       the blocks being asked already are not asked again, and add nothing) */
+    static const struct YieldAsk { int mi; const struct YieldAsk *up; } *asked;
+    for (const struct YieldAsk *a = asked; a; a = a->up)
+      if (a->mi == ymi) { infer_memo_recursion_cut(); return 0; }
+    struct YieldAsk me = { ymi, asked };
     int few[64], *tails = few, null = 0;
     /* a block's `next v` is one of its values too */
     int sv_ybn = yield_block_tails_next; yield_block_tails_next = 1;
@@ -42998,7 +43004,9 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
     yield_block_tails_next = sv_ybn;
     /* no literal block in sight (an escaping &blk called through the proc ABI):
        its value arrives boxed, so nothing unboxed carries a nil */
+    asked = &me;
     for (int i = 0; i < n && !null; i++) null = nullable_int_value(c, tails[i]);
+    asked = me.up;
     if (tails != few) free(tails);
     return null;
   }
@@ -63991,9 +63999,11 @@ static void an_phase_post_fixpoint(Compiler *c) {
 
 /* The yielding methods that can call themselves through other yielding
    methods (`a` calls `b`, `b` calls `a`, each on implicit self): spliced,
-   each copy splices the next without end, as a call to itself does. Marked
-   in the returned array (ns entries, caller frees) from the calls cand
-   methods make on implicit or explicit self. */
+   each copy splices the next without end, as a call to itself does. One that
+   only hands its block on (`def a(&k) = b(&k)`) is spliced too, and is no
+   cand: the way may lead through it. Marked in the returned array (ns
+   entries, caller frees) from the calls the methods make on implicit or
+   explicit self. */
 static unsigned char *an_yield_call_cycles(Compiler *c, const unsigned char *cand) {
   const NodeTable *nt = c->nt;
   int ns = c->nscopes;
@@ -64005,7 +64015,7 @@ static unsigned char *an_yield_call_cycles(Compiler *c, const unsigned char *can
   int ne = 0, ce = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     int si = id < c->node_cap ? c->nscope[id] : -1;
-    if (si < 1 || si >= ns || !cand[si]) continue;
+    if (si < 1 || si >= ns || !(cand[si] || c->scopes[si].yields)) continue;
     const Scope *m = &c->scopes[si];
     int recv = nt_ref(nt, id, "receiver");
     const char *nm = nt_str(nt, id, "name");
@@ -64013,7 +64023,7 @@ static unsigned char *an_yield_call_cycles(Compiler *c, const unsigned char *can
     int to = m->class_id < 0 ? call_target(c, id, -1, nm, CT_TOP, NULL)
            : m->is_cmethod   ? call_target(c, id, m->class_id, nm, CT_CMETHOD, NULL)
                              : call_target(c, id, m->class_id, nm, CT_METHODS, NULL);
-    if (to < 1 || to >= ns || !cand[to]) continue;
+    if (to < 1 || to >= ns || !(cand[to] || c->scopes[to].yields)) continue;
     SP_VEC_ENSURE(e, ce, ne + 1, 16);
     e[ne] = (Edge){ to, ehead[si] };
     ehead[si] = ne++;

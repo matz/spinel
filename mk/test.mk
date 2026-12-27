@@ -1667,7 +1667,10 @@ link-names-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB)
 # A program that requires openssl and calls nothing of its libssl half
 # (packages/openssl/sp_openssl_ssl.c, OpenSSL::NativeTLS) links neither that
 # object nor libssl; one that makes a TLS context links both. Read off the
-# markers of the C, then off the built program's own library list.
+# markers of the C, then off the built program's own library list. An
+# OpenSSL linked in as archives (a static-only install, which the probe
+# accepts) is in no library list: there, a program with neither libssl nor
+# libcrypto among its libraries has its libssl half by the markers alone.
 .PHONY: openssl-link-test
 openssl-link-test: $(SPINEL) $(SP_RT_LIB) $(filter packages/openssl/%,$(BUNDLED_NATIVE_OBJS))
 ifeq ($(OPENSSL_AVAILABLE),yes)
@@ -1684,6 +1687,7 @@ ifeq ($(OPENSSL_AVAILABLE),yes)
 	  [ $$ssl = $$want ] && [ $$obj = $$want ] || { echo "openssl-link-test: FAIL ($$t: -lssl $$ssl, the libssl half $$obj, wanted $$want)"; ok=0; }; \
 	  if $(SPINEL) "$$t" -o "$$tmp/$$n" >"$$tmp/b.out" 2>&1 && "$$tmp/$$n" >"$$tmp/r.out" 2>&1 && cmp -s "$$tmp/r.out" "$$t.expected"; then \
 	    got=0; $$libs "$$tmp/$$n" | grep -q 'libssl' && got=1; \
+	    [ $$want = 1 ] && [ $$got = 0 ] && ! $$libs "$$tmp/$$n" | grep -q 'libcrypto' && got=1; \
 	    [ $$got = $$want ] || { echo "openssl-link-test: FAIL ($$t: the program's libraries have libssl $$got, wanted $$want)"; ok=0; }; \
 	  else echo "openssl-link-test: FAIL ($$t did not build or printed other output)"; sed -n 1,5p "$$tmp/b.out" "$$tmp/r.out"; ok=0; fi; \
 	done; \

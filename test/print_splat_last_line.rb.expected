@@ -4,4 +4,5 @@ last
 "file line\nxy\n"
 -
 blk
-[:recv, :args]
+[:recv, :args, :recv, :args]
+[nil, []]

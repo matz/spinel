@@ -43,4 +43,14 @@ puts to_file(["x", "y\n"]).inspect
 puts none(["z"])
 blk_line(["w"])
 picks.fetch((order << :recv; :io)).print(*(order << :args; []))
+rec = StringIO.new
+(order << :recv; rec).print(*(order << :args; []))
 p order
+
+# a nil receiver of &. skips the splat
+def nav(io, log)
+  $_ = "nav\n"
+  r = io&.print(*(log << :args; []))
+  [r, log]
+end
+p nav(nil, [])

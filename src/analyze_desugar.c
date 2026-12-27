@@ -25517,7 +25517,10 @@ static void print_splat_last_line(Compiler *c, int id, int recv, int splat, int 
   int els = fwd_new_node_like(nt, id, "ElseNode");
   nt_node_set_ref(nt, els, "statements", ast_stmts(nt, &id, 1));
   int ifn = fwd_new_node_like(nt, id, "IfNode");
-  nt_node_set_ref(nt, ifn, "predicate", ast_call(nt, an_temp_node(nt, sc, tn, -1), "empty?", -1));
+  /* (the builtin's empty?, whatever a reopening of Array gives the name) */
+  int none = ast_call(nt, an_temp_node(nt, sc, tn, -1), "empty?", -1);
+  nt_mark_builtin_call(nt, none);
+  nt_node_set_ref(nt, ifn, "predicate", none);
   nt_node_set_ref(nt, ifn, "statements", ast_stmts(nt, &empty_call, 1));
   nt_node_set_ref(nt, ifn, "subsequent", els);
   st[ns++] = ifn;
@@ -25544,7 +25547,9 @@ int desugar_print_last_line(Compiler *c) {
        one: desugar_std_stream_bare_output's sbo_splat_output, whose call it marks kernel_out. Asked of the writes
        themselves: std_stream_assigned answers from $stdout's type, which an early round has not settled.) */
     int std_written = nt_int(nt, id, "kernel_out", 0) || (nt_ref(nt, id, "receiver") < 0 && gvar_has_write(c, "stdout"));
-    if (argc == 1 && nt_kind(nt, argv[0]) == NK_SplatNode && !nt_int(nt, id, "lastline_splat", 0) && !std_written) {
+    /* (not `io&.print(*a)`: a nil receiver skips the splat and the print, which the rewrite would evaluate) */
+    if (argc == 1 && nt_kind(nt, argv[0]) == NK_SplatNode && !nt_int(nt, id, "lastline_splat", 0) && !std_written &&
+        !nt_safe_nav(nt, id)) {
       if (may_set < 0) may_set = program_may_set_lastline(c);
       if (may_set) splat = argv[0];
     }

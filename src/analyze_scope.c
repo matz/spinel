@@ -21407,6 +21407,7 @@ int infer_ivar_types(Compiler *c) {
       int keep = (k == NK_InstanceVariableReadNode || k == NK_InstanceVariableTargetNode ||
                   k == NK_InstanceVariableWriteNode || k == NK_InstanceVariableOrWriteNode ||
                   k == NK_InstanceVariableAndWriteNode || k == NK_InstanceVariableOperatorWriteNode ||
+                  k == NK_CallOrWriteNode || k == NK_CallAndWriteNode || k == NK_CallOperatorWriteNode ||
                   nt_is_super_kind(k));
       if (!keep && k == NK_CallNode) {
         const char *cn = nt_str(nt, id, "name");
@@ -21684,28 +21685,42 @@ int infer_ivar_types(Compiler *c) {
       }
       continue;
     }
-    else if (ty_k == NK_CallNode) {
-      if (nt_name_is(nt, id, SYM_INSTANCE_VARIABLE_SET)) {
+    else if (ty_k == NK_CallNode || ty_k == NK_CallOrWriteNode || ty_k == NK_CallAndWriteNode ||
+             ty_k == NK_CallOperatorWriteNode) {
+      int is_call = ty_k == NK_CallNode;
+      if (is_call && nt_name_is(nt, id, SYM_INSTANCE_VARIABLE_SET)) {
         if (infer_ivar_set_call(c, id, &nilw)) changed = 1;
         continue;
       }
-      if (is_store_alias(nt_str(nt, id, "name"))) {
+      if (is_call && is_store_alias(nt_str(nt, id, "name"))) {
         if (infer_hash_aset_call(c, id)) changed = 1;
         if (infer_struct_aset_call(c, id, &nilw, &aset)) changed = 1;
         continue;
       }
-      if (nt_name_is2(nt, id, SYM_MERGE_BANG, SYM_UPDATE) || sp_streq(nt_str(nt, id, "name"), "replace")) {
+      if (is_call && (nt_name_is2(nt, id, SYM_MERGE_BANG, SYM_UPDATE) || sp_streq(nt_str(nt, id, "name"), "replace"))) {
         if (infer_hash_aset_call(c, id)) changed = 1;
         continue;
       }
-      /* attr-writer assignment: obj.x = v  (CallNode "x=") */
-      const char *nm = nt_str(nt, id, "name");
+      /* attr-writer assignment: obj.x = v  (CallNode "x="), and `obj.x ||= v`, `&&=` and `op=`, which call it too */
+      const char *nm = nt_str(nt, id, is_call ? "name" : "write_name");
       int recv = nt_ref(nt, id, "receiver");
       const char *base = NULL;
       if (!nm || recv < 0 || !(base = setter_base(nm))) continue;
-      int an; const int *argv = nt_call_args(nt, id, &an);
-      if (an < 1) continue;
+      int an, wv = nt_ref(nt, id, "value");
+      const int *argv = is_call ? nt_call_args(nt, id, &an) : &wv;
+      if (is_call ? an < 1 : wv < 0) continue;
       TyKind vt = infer_type(c, argv[0]);
+      /* (`o.n += 1.5` on an Integer's slot: what the operator answers; any other operator's answer is left to the
+         write) */
+      if (ty_k == NK_CallOperatorWriteNode) {
+        const char *rn = nt_str(nt, id, "name");
+        TyKind crt = infer_type(c, recv);
+        int riv = rn && ty_is_object(crt) ? comp_attr_ivar_index(&c->classes[ty_object_class(crt)], rn) : -1;
+        TyKind st = riv >= 0 ? c->classes[ty_object_class(crt)].ivar_types[riv] : TY_UNKNOWN;
+        if (!ty_is_numeric(st) || !is_arith_op(nt_str(nt, id, "binary_operator")) ||
+            !(ty_is_numeric(vt) || vt == TY_POLY || op_assign_widens(nt, id, vt))) continue;
+        vt = infer_op_assign_type(c, st, id);
+      }
       const char *ivname = ivar_name_of(base);
       int sgc = sg_writer_class(c, id, recv);
       if (sgc >= 0 && comp_is_sg_writer(&c->classes[sgc], base)) {

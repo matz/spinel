@@ -3932,7 +3932,7 @@ if (!have && !comp_ty_value_obj(c, rt) && ivar_sub_declares(c, dcid, ivn))
    computed instance_variable_set may have put it (#8219) */
 if (!have && c->classes[dcid].computed_ivar_set && !comp_ty_value_obj(c, rt)) {
       buf_printf(b, "sp_bivar_defined_p((const void *)("); emit_expr(c, recv, b);
-      buf_printf(b, "), sp_sym_intern(\"%s\"))", ivn);
+      buf_printf(b, "), sp_sym_intern(\"%s\"))", c_lit_text(ivn));
       return 1;
     }
     buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_printf(b, "), %d)", have);
@@ -3966,7 +3966,7 @@ static void ivar_list_fill_impl(Compiler *c, int k, const char *obj, const char 
     const char *set = ranked ? NULL : ivar_set_test(c, k, ivc->ivars[ji], ex, tb, sizeof tb);
     if (ranked) buf_printf(b, "case %d:", jj);
     if (set) buf_printf(b, " if %s", set);
-    buf_printf(b, " sp_PolyArray_push(%s, sp_box_sym(sp_sym_intern(\"%s\")));", arr, ivc->ivars[ji]);
+    buf_printf(b, " sp_PolyArray_push(%s, sp_box_sym(sp_sym_intern(\"%s\")));", arr, c_lit_text(ivc->ivars[ji]));
     if (ranked) buf_puts(b, " break; ");
   }
   free(ord);
@@ -4095,7 +4095,7 @@ int emit_object_ivar_list(Compiler *c, int recv, int ivcid, Buf *b) {
     const char *set = any1 && !ranked ? ivar_set_test(c, ivcid, ivc->ivars[ji], ex, tb, sizeof tb) : NULL;
     if (ranked) buf_printf(b, "case %d: ", jj);
     if (set) buf_printf(b, "if %s ", set);
-    buf_printf(b, "sp_PolyArray_push(_t%d, sp_box_sym(sp_sym_intern(\"%s\"))); ", tia, ivc->ivars[ji]);
+    buf_printf(b, "sp_PolyArray_push(_t%d, sp_box_sym(sp_sym_intern(\"%s\"))); ", tia, c_lit_text(ivc->ivars[ji]));
     if (ranked) buf_puts(b, "break; ");
   }
   free(ord);
@@ -4484,7 +4484,7 @@ int emit_object_ivar_call(Compiler *c, int id, const char *name, int recv, TyKin
         buf_printf(b, "sp_RbVal %s = ", val); emit_boxed(c, argv[1], b);
         buf_printf(b, "; SP_GC_ROOT_RBVAL(%s); ", val);
         emit_ivar_set_id(c, id, b);
-        buf_printf(b, "sp_bivar_set(_t%d, sp_sym_intern(\"%s\"), %s); ", tr, sym, val);
+        buf_printf(b, "sp_bivar_set(_t%d, sp_sym_intern(\"%s\"), %s); ", tr, c_lit_text(sym), val);
         if (rp.kind == RK_BOXED || rp.kind == RK_NONE) buf_puts(b, val);
         else if (oint_kind(rp.as_ty)) { oint_open(c, id, rp.as_ty, b); buf_printf(b, "%s(%s)", oint_unbox(rp.as_ty), val); oint_close(c, id, b); }
         else emit_unbox_text(c, rp.as_ty, val, b);
@@ -4504,7 +4504,7 @@ if (recv >= 0 && !is_val && c->classes[cid].computed_ivar_set) {
       char pv[24], ivn[24]; snprintf(pv, sizeof pv, "_t%d", tg); snprintf(ivn, sizeof ivn, "_ivg%d", tg);
       buf_printf(b, "({ sp_%s *%s = ", c->classes[cid].c_name, pv); emit_expr(c, recv, b);
       buf_printf(b, "; sp_RbVal %s = sp_bivar_get(", ivn); emit_boxed_text(c, ty_object(cid), pv, b);
-      buf_printf(b, ", sp_sym_intern(\"%s\")); ", sym);
+      buf_printf(b, ", sp_sym_intern(\"%s\")); ", c_lit_text(sym));
       emit_ivar_reflect_answer(c, id, ivn, b);
       return 1;
     }

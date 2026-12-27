@@ -11837,18 +11837,6 @@ static void ds_operand_reads_temp(Compiler *c, int node, int tmp) {
   else view_bind_temp(node, tmp);
 }
 
-/* `s` as a C string literal: a key a message names (`"q\"z"`) may carry
-   what a C literal escapes. */
-static void emit_c_str(Buf *b, const char *s) {
-  buf_puts(b, "\"");
-  for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
-    if (*p == '"' || *p == '\\') buf_printf(b, "\\%c", *p);
-    else if (*p < 0x20 || *p == 0x7f) buf_printf(b, "\\%03o", *p);
-    else buf_printf(b, "%c", *p);
-  }
-  buf_puts(b, "\"");
-}
-
 /* Can `kwh` bring a key that is no Symbol: a literal String or computed
    key, or a `**` operand of a hash kind keyed by something else, or only
    known at run time? An anonymous `**` can when the rest it forwards takes
@@ -12082,7 +12070,7 @@ void emit_ds_kwarg_check(Compiler *c, Scope *m, int kwh, int ds_hash_tmp, TyKind
       int is_sym = nt_kind(nt, key) == NK_SymbolNode;
       char iv[300];
       kw_key_inspect(nt_str(nt, key, is_sym ? "value" : "content"), is_sym, iv, sizeof iv);
-      emit_c_str(g_pre, iv);
+      buf_printf(g_pre, "\"%s\"", c_lit_text(iv));
       buf_puts(g_pre, ", ");
     }
     buf_puts(g_pre, "0};\n");
@@ -12389,7 +12377,7 @@ int emit_kwrest_collect(Compiler *c, Scope *m, int kwh, int ds_hash_tmp,
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, any ? "sp_PolyPolyHash_set(_t%d, sp_box_sym(sp_sym_intern(\"%s\")), %s);\n"
                             : "sp_SymPolyHash_set(_t%d, sp_sym_intern(\"%s\"), %s);\n",
-                 krhash, kname3, vb3.p ? vb3.p : "sp_box_nil()");
+                 krhash, c_lit_text(kname3), vb3.p ? vb3.p : "sp_box_nil()");
       free(vb3.p);
     }
     /* Keys merged from a `**hash` that name an explicit keyword param are
@@ -12630,7 +12618,7 @@ static void args_raise(Compiler *c, const int *argv, int argc, const char *fmt, 
 static void emit_argument_error(const char *msg) {
   emit_indent(g_pre, g_indent);
   buf_puts(g_pre, "sp_raise_cls(\"ArgumentError\", ");
-  emit_c_str(g_pre, msg);
+  buf_printf(g_pre, "\"%s\"", c_lit_text(msg));
   buf_puts(g_pre, ");\n");
 }
 

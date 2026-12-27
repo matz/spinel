@@ -164,20 +164,10 @@ static void interp_add_literal_part(const NodeTable *nt, int pid, Buf *lits, Buf
                                     WPart *out, long *fixed_cap) {
   const char *content = nt_str(nt, pid, "content");
   int off = lits->len;
-  long blen = 0;
   /* Use the node's own byte length, not strlen, so embedded NULs are preserved. */
-  size_t clen = content ? nt_str_len(nt, pid, "content") : 0;
-  for (size_t ci = 0; ci < clen; ci++, blen++) {
-    unsigned char ch = (unsigned char)content[ci];
-    buf_putn(lits_raw, (const char *)&ch, 1);
-    if (ch == '\\') buf_puts(lits, "\\\\");
-    else if (ch == '"') buf_puts(lits, "\\\"");
-    else if (ch == '\n') buf_puts(lits, "\\n");
-    else if (ch == '\t') buf_puts(lits, "\\t");
-    else if (ch == '\r') buf_puts(lits, "\\r");
-    else if (ch >= 0x20 && ch < 0x7f) buf_printf(lits, "%c", ch);
-    else buf_printf(lits, "\\%03o", ch);
-  }
+  long blen = content ? (long)nt_str_len(nt, pid, "content") : 0;
+  if (blen) buf_putn(lits_raw, content, (size_t)blen);
+  emit_c_escaped_n(lits, content, (size_t)blen);
   *out = (WPart){
     .kind = WK_LIT, .tmp = -1, .plain = 0, .neutral = -1,
     .lit_off = off, .lit_esc_len = lits->len - off, .lit_len = blen
@@ -1639,12 +1629,9 @@ static void emit_orw_raise(Compiler *c, const char *name, const char *head, int 
 /* Missing and inaccessible accessors both raise at their call site. */
 static void emit_orw_access_error(Compiler *c, int vis, const char *nm, int cid, TyKind rt,
                                   const char *recv, int tval, Buf *b) {
-  Buf head = {0};
-  if (vis == SP_VIS_PUBLIC) buf_printf(&head, "undefined method '%s' for an instance of ", nm);
-  else buf_printf(&head, "%s method '%s' called for an instance of ",
-                  vis == SP_VIS_PRIVATE ? "private" : "protected", nm);
-  emit_orw_raise(c, nm, head.p, cid, rt, recv, tval, b);
-  free(head.p);
+  char *head = nomethod_instance_head(vis, nm);
+  emit_orw_raise(c, nm, head, cid, rt, recv, tval, b);
+  free(head);
 }
 
 /* Check self only when this half is actually called. Both checks use

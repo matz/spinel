@@ -1489,6 +1489,8 @@ const char *emit_ctor_rt_arg(Compiler *c, int ci, const char *rtid, Buf *b);   /
 const char *ctor_rt_id(const char *cls, char *out, size_t n);
 int class_has_ctor(const ClassInfo *ci);   /* does the class get a sp_X_new (an object of it may exist) */
 int anon_class_text(Compiler *c, int ci, const char *obj, const char *head, Buf *b);
+char *nomethod_instance_head(int vis, const char *name);   /* the head anon_class_text takes; the caller frees it */
+void emit_member_names(const ClassInfo *cls, Buf *b);   /* a Struct's or Data's member names, as a C array */
 void emit_missing_operand(Compiler *c, int op, int t, Buf *b);
 void emit_block_arg_operand(Compiler *c, int id, int fe, Buf *b);   /* the `&expr` ahead of a raise (codegen_call.c) */
 void emit_raise_operands(Compiler *c, int m, int staged, int t0, Buf *b);
@@ -1779,7 +1781,9 @@ int scope_missing_kw_message(Compiler *c, const Scope *m, char *out, size_t n);
    a Symbol's shows bare. */
 void kw_key_inspect(const char *kn, int is_sym, char *out, size_t n);
 void kw_key_inspect_n(const char *kn, size_t len, int is_sym, char *out, size_t n);
+void buf_kw_key(Buf *b, const char *kn, size_t len, int is_sym);
 int sym_name_plain(const char *s);
+int sym_ident(const char *s, int suffix);
 /* True when `m`'s `**kwrest` takes a key of any class (TY_POLY_POLY_HASH):
    some call may bring it one that is no Symbol (bind_call_params). */
 int kwrest_any_key(Compiler *c, const Scope *m);
@@ -2517,6 +2521,8 @@ int emit_late_mixin_limit(Compiler *c, int id, Buf *b);
 /* s as the text of a C string literal, escaped as emit_c_escaped escapes it:
    s itself when it needs no escape (see codegen_util.c) */
 const char *c_lit_text(const char *s);
+/* ...inside the format of a sp_sprintf the program runs: a `%` is doubled too */
+const char *c_fmt_text(const char *s);
 /* A poly RHS assigned into a scalar slot needs an unbox. The statement form
    (emit_assign) and the expression form (`x = v` in value position) share the
    rule; #3303 was the expression form missing it. Returns 1 when it emitted. */

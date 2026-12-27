@@ -18417,7 +18417,7 @@ static int attr_no_one_defines(Compiler *c, const char *attr) {
 static void emit_no_writer_raise(Compiler *c, int recv, int recv_tmp, const char *name, Buf *b) {
   Buf rb; memset(&rb, 0, sizeof rb);
   emit_node_or_tmp(c, recv, recv_tmp, &rb);
-  buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg(\"%s\", ", name);
+  buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg(\"%s\", ", c_lit_text(name));
   emit_boxed_text(c, repr_of(c, recv).as_ty, rb.p ? rb.p : "0", b);
   buf_puts(b, "));\n");
   free(rb.p);
@@ -18806,7 +18806,7 @@ static int masgn_store_h(Compiler *c, int id, const MasgnTmps *mt, int tgt, cons
           emit_indent(b, indent); buf_puts(b, "break; }");
         }
       }
-      buf_printf(b, " default: sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", nm, tv);
+      buf_printf(b, " default: sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", c_lit_text(nm), tv);
       buf_puts(b, " } }\n");
       return 1;
     }
@@ -19314,7 +19314,7 @@ static void emit_class_body_stmts(Compiler *c, int ci, int body, Buf *b, int ind
         const char *rn = ci >= 0 ? class_ruby_name(c, ci) : NULL;
         emit_indent(b, indent);
         buf_printf(b, "sp_raise_cls(\"NoMethodError\", \"undefined method '%s' for %s %s\");\n",
-                   cn, ci >= 0 && comp_class_is_module(c, &c->classes[ci]) ? "module" : "class", rn ? rn : "Object");
+                   c_lit_text(cn), ci >= 0 && comp_class_is_module(c, &c->classes[ci]) ? "module" : "class", rn ? rn : "Object");
         continue;
       }
       if (!executable) {
@@ -21095,7 +21095,7 @@ static int emit_call_stmt_attr_writer_sub(Compiler *c, int recv, TyKind rt, cons
   snprintf(objp, sizeof objp, "_t%d", tp);
   emit_boxed_writer_arms_h(c, base, nm, objp, src, at, 0, argv[0], -1, tval, 0, 0, -1, 0, -1, b);
   buf_printf(b, " default: sp_raise_nomethod(sp_nomethod_msg(\"%s\", sp_box_obj((void *)_t%d, _t%d->cls_id))); break; } }\n",
-             nm, tp, tp);
+             c_lit_text(nm), tp, tp);
   return 1;
 }
 
@@ -21174,7 +21174,7 @@ static int emit_call_stmt_attr_writer_poly(Compiler *c, int id, int recv, const 
     view_unbind(vb);
     emit_indent(b, indent); buf_puts(b, "break; }");
   } else {
-    buf_printf(b, " default: sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", nm, tv);
+    buf_printf(b, " default: sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", c_lit_text(nm), tv);
   }
   buf_puts(b, " } }\n");
   return 1;

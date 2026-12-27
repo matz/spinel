@@ -1294,10 +1294,7 @@ void emit_rbs_checked_text_nil(Compiler *c, TyKind slot, const char *slotname,
   else if (cls && ty_is_string(slot)) buf_printf(b, "SP_RBS_CHECK_CLS(sp_rbs_str_arg(%s), %s, \"", expr, cls);
   else if (cls) buf_printf(b, "SP_RBS_CHECK_CLS(%s, %s, \"", expr, cls);
   else buf_printf(b, "SP_RBS_CHECK_TAG(%s, %s, \"", expr, tag);
-  for (const char *p2 = slotname ? slotname : "?"; *p2; p2++) {
-    if (*p2 == '"' || *p2 == '\\') buf_puts(b, "\\");
-    buf_printf(b, "%c", *p2);
-  }
+  emit_c_escaped(b, slotname ? slotname : "?");
   buf_printf(b, "\", \"%s\")", want ? want : "?");
 }
 
@@ -15448,7 +15445,7 @@ int obj_str_undef(Compiler *c, int site, int cid, int want_inspect) {
    of nil is NilClass's own, which CRuby never raises. */
 /* The raise itself, on the rooted boxed temporary _t<tv> (an expression of dflt's type). */
 void emit_nomethod_raise_boxed(Buf *b, const char *name, int tv, const char *dflt) {
-  buf_printf(b, "((void)(sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d))), %s)", name, tv, dflt);
+  buf_printf(b, "((void)(sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d))), %s)", c_lit_text(name), tv, dflt);
 }
 static void nomethod_raise_expr(Compiler *c, int obj, int argc, const int *argv, const char *name, const char *dflt, const char *same, const char *nil_ans, Buf *b) {
   int tv = ++g_tmp, ta = same && argc > 0 ? ++g_tmp : -1;
@@ -16610,11 +16607,10 @@ static void emit_struct_default_inspect(Compiler *c, ClassInfo *ci, int cid, con
     /* CRuby shows a non-identifier member as a symbol: `:verbose?=` (a
        plain identifier stays bare, `name=`) (#3110) */
     const char *mnm = ci->ivars[i] + 1;
-    int simple = ((mnm[0] >= 'a' && mnm[0] <= 'z') || (mnm[0] >= 'A' && mnm[0] <= 'Z') || mnm[0] == '_');
-    for (const char *q = mnm; simple && *q; q++)
-      if (!((*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z') ||
-            (*q >= '0' && *q <= '9') || *q == '_')) simple = 0;
-    buf_printf(b, "  sp_String_append(s, \"%s%s%s=\");\n", i ? ", " : " ", simple ? "" : ":", mnm);
+    Buf shown = {0};
+    if (sym_ident(mnm, 0)) buf_puts(&shown, mnm); else buf_kw_key(&shown, mnm, strlen(mnm), 1);
+    buf_printf(b, "  sp_String_append(s, \"%s%s=\");\n", i ? ", " : " ", c_lit_text(shown.p));
+    free(shown.p);
     TyKind mt = ci->ivar_types[i];
     const char *mcn = ty_is_object(mt) ? obj_str_cname(c, -1, ty_object_class(mt), 1) : NULL;
     if (mcn) {
@@ -17860,7 +17856,7 @@ static void emit_cls_answers_dispatch(Compiler *c, Buf *b) {
     if (!cplan_struct_default_cmethod(c, i, "members")) continue;
     buf_printf(b, "    case %d:", i);
     for (int j = 0; j < ci->nmembers; j++)
-      buf_printf(b, " sp_PolyArray_push(a, sp_box_sym(sp_sym_intern(\"%s\")));", ci->ivars[j] + 1);
+      buf_printf(b, " sp_PolyArray_push(a, sp_box_sym(sp_sym_intern(\"%s\")));", c_lit_text(ci->ivars[j] + 1));
     buf_puts(b, " return a;\n");
   }
   buf_puts(b, "    default: break;\n  }\n"
@@ -17956,7 +17952,7 @@ static void emit_obj_to_h_dispatch(Compiler *c, Buf *b) {
     buf_puts(b, "      sp_SymPolyHash *h = sp_SymPolyHash_new(); SP_GC_ROOT(h);\n");
     for (int j = 0; j < ci->nmembers; j++) {
       const char *iv = ci->ivars[j] + 1;  /* member name, sans @ (sym key) */
-      buf_printf(b, "      sp_SymPolyHash_set(h, sp_sym_intern(\"%s\"), ", iv);
+      buf_printf(b, "      sp_SymPolyHash_set(h, sp_sym_intern(\"%s\"), ", c_lit_text(iv));
       emit_member_boxed(c, i, j, b);
       buf_puts(b, ");\n");
     }
@@ -18873,7 +18869,7 @@ static void emit_obj_with_dispatch(Compiler *c, Buf *b) {
         buf_printf(b, " || (sp_sym)_k.v.i == sp_sym_intern(\"%s\")", m->pnames[j]);
       for (int j = 0; j < ci->nmembers; j++)
         if (!callee_param_is_declared_kwarg(c, m, ci->ivars[j] + 1))
-          buf_printf(b, " || (sp_sym)_k.v.i == sp_sym_intern(\"%s\")", ci->ivars[j] + 1);
+          buf_printf(b, " || (sp_sym)_k.v.i == sp_sym_intern(\"%s\")", c_lit_text(ci->ivars[j] + 1));
       buf_puts(b, ");\n"
                   "          if (!_ok) { const char *_ks = sp_poly_inspect(_k); "
                   "int _w = snprintf(_ub + _ul, sizeof _ub - _ul, \"%s%s\", _uc ? \", \" : \"\", _ks); "
@@ -19591,7 +19587,7 @@ static int marshal_pool_name(MarRows *R, const char *name) {
   }
   int off = R->pool_len;
   R->pnames[R->npn] = name; R->poffs[R->npn++] = off;
-  buf_printf(&R->pool, "\"%s\\0\"\n", name);
+  buf_printf(&R->pool, "\"%s\\0\"\n", c_lit_text(name));
   R->pool_len += (int)strlen(name) + 1;
   return off;
 }
@@ -22142,23 +22138,22 @@ static void emit_struct_super_spread(Compiler *c, ClassInfo *cls, const int *arg
        Data#initialize names them; String and Symbol keys are both accepted. */
     if (cls->is_data) {
       Buf ml; memset(&ml, 0, sizeof ml);
-      for (int a = 0; a < cls->nmembers; a++) buf_printf(&ml, "%s\"%s\"", a ? ", " : "", cls->ivars[a] + 1);
-      if (cls->nmembers == 0) buf_puts(&ml, "\"\"");
+      emit_member_names(cls, &ml);
       if (kw) {
-        buf_printf(b, " if (_t%d.tag != SP_TAG_NIL) _t%d = sp_kw_splat_check(_t%d, (const char *const[]){%s}, %d, NULL, 1); "
+        buf_printf(b, " if (_t%d.tag != SP_TAG_NIL) _t%d = sp_kw_splat_check(_t%d, %s, %d, NULL, 1); "
                       "else (void)sp_kw_splat_check(sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH), "
-                      "(const char *const[]){%s}, %d, NULL, 1);", th, th, th, ml.p, cls->nmembers, ml.p, cls->nmembers);
+                      "%s, %d, NULL, 1);", th, th, th, ml.p, cls->nmembers, ml.p, cls->nmembers);
       } else if (cls->nmembers > 0) {
         buf_printf(b, " (void)sp_kw_splat_check(sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH), "
-                      "(const char *const[]){%s}, %d, NULL, 1);", ml.p, cls->nmembers);
+                      "%s, %d, NULL, 1);", ml.p, cls->nmembers);
       }
       free(ml.p);
     }
     /* a keyword Struct's key that names no member is CRuby's ArgumentError */
     else if (kwh >= 0 && cls->nmembers > 0) {
       Buf ml; memset(&ml, 0, sizeof ml);
-      for (int a = 0; a < cls->nmembers; a++) buf_printf(&ml, "%s\"%s\"", a ? ", " : "", cls->ivars[a] + 1);
-      buf_printf(b, " if (_t%d.tag != SP_TAG_NIL && sp_poly_length(_t%d) > 0) (void)sp_kw_splat_check(_t%d, (const char *const[]){%s}, %d, NULL, 0);",
+      emit_member_names(cls, &ml);
+      buf_printf(b, " if (_t%d.tag != SP_TAG_NIL && sp_poly_length(_t%d) > 0) (void)sp_kw_splat_check(_t%d, %s, %d, NULL, 0);",
                  th, th, th, ml.p, cls->nmembers);
       free(ml.p);
     }
@@ -22179,8 +22174,8 @@ static void emit_struct_super_spread(Compiler *c, ClassInfo *cls, const int *arg
          ArgumentError, `unknown keywords: z` */
       if (cls->nmembers > 0) {
         Buf ml; memset(&ml, 0, sizeof ml);
-        for (int a = 0; a < cls->nmembers; a++) buf_printf(&ml, "%s\"%s\"", a ? ", " : "", cls->ivars[a] + 1);
-        buf_printf(b, " if (_t%d) (void)sp_kw_splat_check(_t%d, (const char *const[]){%s}, %d, NULL, 0);", tk, th, ml.p, cls->nmembers);
+        emit_member_names(cls, &ml);
+        buf_printf(b, " if (_t%d) (void)sp_kw_splat_check(_t%d, %s, %d, NULL, 0);", tk, th, ml.p, cls->nmembers);
         free(ml.p);
       }
     }
@@ -22190,21 +22185,24 @@ static void emit_struct_super_spread(Compiler *c, ClassInfo *cls, const int *arg
   for (int a = 0; a < cls->nmembers; a++) {
     const char *mname = cls->ivars[a] + 1;
     Buf ev; memset(&ev, 0, sizeof ev);
+    Buf key = {0};   /* (as the message for one not given names it) */
+    if (cls->is_data) buf_kw_key(&key, mname, strlen(mname), 1);
     buf_printf(&ev, "(_t%d ? ", tk);
     if (kw) {
       if (cls->is_data) {
         /* sp_kw_splat_check above already verified every member is present;
            sp_kw_member_val uses CRuby's last-key-wins order across Symbol and
            String keys. */
-        buf_printf(&ev, "(_t%d.tag != SP_TAG_NIL ? sp_kw_member_val(_t%d, \"%s\") : (sp_raise_cls(\"ArgumentError\", \"missing keyword: :%s\"), sp_box_nil()))",
-                   th, th, mname, mname);
+        buf_printf(&ev, "(_t%d.tag != SP_TAG_NIL ? sp_kw_member_val(_t%d, \"%s\") : (sp_raise_cls(\"ArgumentError\", \"missing keyword: %s\"), sp_box_nil()))",
+                   th, th, c_lit_text(mname), c_lit_text(key.p));
       } else {
         buf_printf(&ev, "({ sp_bool _f; sp_RbVal _v = _t%d.tag != SP_TAG_NIL ? sp_poly_hash_probe(_t%d, sp_box_sym(sp_sym_intern(\"%s\")), &_f) : (_f = 0, sp_box_nil()); _f ? _v : sp_box_nil(); })",
-                   th, th, mname);
+                   th, th, c_lit_text(mname));
       }
     }
-    else if (cls->is_data) buf_printf(&ev, "(sp_raise_cls(\"ArgumentError\", \"missing keyword: :%s\"), sp_box_nil())", mname);
+    else if (cls->is_data) buf_printf(&ev, "(sp_raise_cls(\"ArgumentError\", \"missing keyword: %s\"), sp_box_nil())", c_lit_text(key.p));
     else buf_puts(&ev, "sp_box_nil()");
+    free(key.p);
     buf_printf(&ev, " : (%d < _t%d ? sp_PolyArray_get(_t%d, %d) : sp_box_nil()))", a, tl, ta, a);
     buf_printf(b, " %s->iv_%s = ", g_cg.self.self, iv_c(mname));
     if (cls->ivar_types[a] == TY_POLY) buf_puts(b, ev.p);
@@ -22331,7 +22329,9 @@ static void emit_struct_super_keyword_check(Compiler *c, ClassInfo *cls, int kwh
     int at = -1;
     for (int a = 0; a < cls->nmembers; a++) if (sp_streq(cls->ivars[a] + 1, kname)) at = a;
     if (at >= 0) { if (at < 64) lit[at] = 1; continue; }
-    char iv[300]; snprintf(iv, sizeof iv, cls->is_data ? ":%s" : "%s", kname);
+    char iv[300];
+    if (cls->is_data) kw_key_inspect(kname, 1, iv, sizeof iv);
+    else snprintf(iv, sizeof iv, "%s", kname);
     kw_names_add(ul, sizeof ul, &nu, iv);
   }
   if (nu) {
@@ -22345,13 +22345,11 @@ static void emit_struct_super_keyword_check(Compiler *c, ClassInfo *cls, int kwh
     int sv = nt_ref(c->nt, ke[e], "value");
     if (sv < 0 || nt_kind(c->nt, sv) != NK_LocalVariableReadNode) continue;
     Buf ml = {0}, lb = {0};
-    for (int a = 0; a < cls->nmembers; a++) {
-      buf_printf(&ml, "%s\"%s\"", a ? ", " : "", cls->ivars[a] + 1);
-      buf_printf(&lb, "%s%d", a ? ", " : "", lit[a]);
-    }
+    emit_member_names(cls, &ml);
+    for (int a = 0; a < cls->nmembers; a++) buf_printf(&lb, "%s%d", a ? ", " : "", lit[a]);
     int tsv = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", tsv); emit_boxed(c, sv, b);
-    buf_printf(b, "; if (_t%d.tag != SP_TAG_NIL && sp_poly_length(_t%d) > 0) (void)sp_kw_splat_check(_t%d, (const char *const[]){%s}, %d, (const unsigned char[]){%s}, %d); 0; }); ",
+    buf_printf(b, "; if (_t%d.tag != SP_TAG_NIL && sp_poly_length(_t%d) > 0) (void)sp_kw_splat_check(_t%d, %s, %d, (const unsigned char[]){%s}, %d); 0; }); ",
                tsv, tsv, tsv, ml.p, cls->nmembers, lb.p, cls->is_data);
     free(ml.p); free(lb.p);
   }
@@ -22417,7 +22415,7 @@ static void emit_super_struct_init(Compiler *c, int id, Scope *s, Buf *b) {
     char ml[512] = ""; int nm = 0;
     for (int a = 0; a < cls->nmembers; a++)
       if (struct_kwarg_value(c, kwh, cls->ivars[a] + 1) < 0) {
-        char iv[300]; snprintf(iv, sizeof iv, ":%s", cls->ivars[a] + 1);
+        char iv[300]; kw_key_inspect(cls->ivars[a] + 1, 1, iv, sizeof iv);
         kw_names_add(ml, sizeof ml, &nm, iv);
       }
     if (nm) kw_error_message(kmiss, sizeof kmiss, "missing", nm, ml);
@@ -22494,7 +22492,7 @@ static void emit_super_struct_init(Compiler *c, int id, Scope *s, Buf *b) {
          still type-checks against the member slot -- a value-type-object
          member is an inline struct, so `NULL` won't assign; give it the
          compound-literal zero instead. */
-      buf_printf(b, "(sp_raise_cls(\"ArgumentError\", \"%s\"), ", kmiss);
+      buf_printf(b, "(sp_raise_cls(\"ArgumentError\", \"%s\"), ", c_lit_text(kmiss));
       if (comp_ty_value_obj(c, ivt))
         buf_printf(b, "(sp_%s){0})", c->classes[ty_object_class(ivt)].c_name);
       else
@@ -23220,7 +23218,7 @@ static void emit_super_exception(Compiler *c, int id, Scope *s, const char *unam
     const char *scn = class_ruby_name(c, s->class_id);
     if (!scn) scn = c->classes[s->class_id].name;
     buf_printf(b, "if (_xi%d < 0) sp_raise_cls(\"NoMethodError\", \"super: no superclass method '%s' for an instance of %s\"); ",
-               pk, uname, scn);
+               pk, c_lit_text(uname), scn);
   }
   for (int q = 0; q < xn; q++) {
     int xm = xr[q].mi, pf = scope_proc_form_of(c, xm);
@@ -23932,7 +23930,7 @@ static void emit_super_class_method(Compiler *c, int id, Scope *s, const Scope *
     if (error != FSE_NONE) {
       buf_puts(b, "({ ");
       int args = zsuper_pack(c, s, zsuper_has_keywords(c, s), b);
-      buf_printf(b, "sp_raise_super_nomethod_args(%s, \"%s\", _t%d, %d); %s; })", rc, uname, args,
+      buf_printf(b, "sp_raise_super_nomethod_args(%s, \"%s\", _t%d, %d); %s; })", rc, c_lit_text(uname), args,
                  error == FSE_MISSING, tail);
     } else {
       /* (the arguments the super passes, where they are known: a method whose parameters are its `...` alone
@@ -23943,18 +23941,18 @@ static void emit_super_class_method(Compiler *c, int id, Scope *s, const Scope *
       Buf eb; memset(&eb, 0, sizeof eb);
       emit_super_blockarg_effect(c, id, &eb);
       if (args >= 0)
-        buf_printf(b, "(sp_raise_super_nomethod_args(%s, \"%s\", ({ %s%s_t%d; }), %d), %s)", rc, uname, ab.p, eb.p ? eb.p : "",
+        buf_printf(b, "(sp_raise_super_nomethod_args(%s, \"%s\", ({ %s%s_t%d; }), %d), %s)", rc, c_lit_text(uname), ab.p, eb.p ? eb.p : "",
                    args, def_takes_forwarding(c->nt, s->def_node) && def_lead_count(c, s->def_node) == 0, tail);
       else if (eb.p)
-        buf_printf(b, "(({ %s0; }), sp_raise_super_nomethod(%s, \"%s\"), %s)", eb.p, rc, uname, tail);
-      else buf_printf(b, "(sp_raise_super_nomethod(%s, \"%s\"), %s)", rc, uname, tail);
+        buf_printf(b, "(({ %s0; }), sp_raise_super_nomethod(%s, \"%s\"), %s)", eb.p, rc, c_lit_text(uname), tail);
+      else buf_printf(b, "(sp_raise_super_nomethod(%s, \"%s\"), %s)", rc, c_lit_text(uname), tail);
       free(ab.p); free(eb.p);
     }
     return;
   }
   const char *scn2 = class_ruby_name(c, s->class_id);
   if (!scn2) scn2 = c->classes[s->class_id].name;
-  buf_printf(b, "(sp_raise_cls(\"NoMethodError\", \"super: no superclass method '%s' for %s\"), %s)", uname, scn2, tail);
+  buf_printf(b, "(sp_raise_cls(\"NoMethodError\", \"super: no superclass method '%s' for %s\"), %s)", c_lit_text(uname), scn2, tail);
 }
 
 static void emit_super_value(Compiler *c, int id, Buf *b) {
@@ -24154,7 +24152,7 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
     if (args < 0) {
       free(ab.p);
       buf_printf(b, "(sp_raise_cls(\"NoMethodError\", \"super: no superclass method '%s' for an instance of %s\"), %s)",
-                 uname, scn, raise_tail_value_node(c, id));
+                 c_lit_text(uname), scn, raise_tail_value_node(c, id));
       return;
     }
     /* CRuby's NoMethodError carries the call: the method's name, the arguments the super passes, evaluated first,
@@ -24169,7 +24167,7 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
     emit_call_self_boxed(c, id, &sb);
     buf_printf(b, "sp_raise_nomethod_obj(\"%s'%s' for an instance of %s\", sp_box_sym(sp_sym_intern(\"%s\")), %s, _t%d); "
                   "(const char *)0; })), %s)",
-               fwd_only ? "undefined method " : "super: no superclass method ", uname, scn, uname, sb.p, args,
+               fwd_only ? "undefined method " : "super: no superclass method ", c_lit_text(uname), scn, c_lit_text(uname), sb.p, args,
                raise_tail_value_node(c, id));
     free(sb.p);
     return;
@@ -31347,7 +31345,7 @@ static int ext_name_taken(const char **names, int n, const char *name) {
 void emit_attr_ivar_thunk_body(Compiler *c, int ci, int w, const char *ivar, Buf *thunks) {
   buf_printf(thunks, "  %s *_self = ", class_ctype(c, ci));
   emit_unbox_text(c, ty_object(ci), "self", thunks);
-  buf_printf(thunks, ";\n  sp_sym _sy = sp_sym_intern(\"%s\");\n", ivar);
+  buf_printf(thunks, ";\n  sp_sym _sy = sp_sym_intern(\"%s\");\n", c_lit_text(ivar));
   if (w) {
     buf_puts(thunks, "  ");
     emit_frozen_obj_guard(c, ci, "_self", thunks);
@@ -34094,7 +34092,7 @@ static void emit_exc_new_argc_arm(Compiler *c, int xci, int im, int n, Buf *b) {
   char am[256];
   buf_printf(b, "case %d: ", n);
   if (ctor_arity_error(c, xci, im, n, am, sizeof am)) {
-    buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"%s\"); return NULL;\n", am);
+    buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"%s\"); return NULL;\n", c_lit_text(am));
     return;
   }
   Scope *is = &c->scopes[im];

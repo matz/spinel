@@ -1604,7 +1604,7 @@ int emit_call_openstruct_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         int tv = ++g_tmp;
         buf_printf(b, "({ sp_RbVal _v%d = ", tv); emit_boxed(c, argv[0], b);
         buf_printf(b, "; SP_GC_ROOT_RBVAL(_v%d); sp_OpenStruct_set(", tv); emit_expr(c, recv, b);
-        buf_printf(b, ", sp_sym_intern(\"%s\"), _v%d); _v%d; })", mem, tv, tv);
+        buf_printf(b, ", sp_sym_intern(\"%s\"), _v%d); _v%d; })", c_lit_text(mem), tv, tv);
         return 1;
       }
     }
@@ -1612,7 +1612,7 @@ int emit_call_openstruct_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
        a method of its own (ostruct_keeps_method) */
     if (argc == 0 && !ostruct_keeps_method(name)) {
       buf_puts(b, "sp_OpenStruct_get("); emit_expr(c, recv, b);
-      buf_printf(b, ", sp_sym_intern(\"%s\"))", name);
+      buf_printf(b, ", sp_sym_intern(\"%s\"))", c_lit_text(name));
       return 1;
     }
   }

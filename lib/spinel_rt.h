@@ -13335,7 +13335,7 @@ static SP_O0_INLINE void sp_throw(const char *tag, int kind, sp_RbVal val) {
   sp_exc_stage_val(val);
   if (kind) sp_raise_cls("UncaughtThrowError", "uncaught throw");
   sp_exc_stage_key(sp_box_sym(sp_sym_intern(tag)));
-  sp_raise_cls("UncaughtThrowError", sp_sprintf("uncaught throw :%s", tag));
+  sp_raise_cls("UncaughtThrowError", sp_sprintf("uncaught throw %s", sp_sym_inspect_name(tag)));
 }
 
 /* ---- valued `break` from a block (CRuby's TAG_BREAK) ----------------------

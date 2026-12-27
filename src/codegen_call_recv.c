@@ -16392,7 +16392,7 @@ static int emit_poly_str_upto(Compiler *c, int id, Buf *b) {
              th, tl, tl, !down, tl, !down, tl, tx);
   /* (a Bignum runs the program's own Integer method, which the dispatch
      has no arm for: the builtin does not stand in for it) */
-  if (call_target(c, -1, comp_core_class(c, CORE_INTEGER), nm, CT_METHODS, NULL) >= 0) {
+  if (cplan_has_method(c, -1, comp_core_class(c, CORE_INTEGER), nm, CT_METHODS)) {
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "else if (_t%d.tag == SP_TAG_BIGINT) sp_raise_cls(\"RangeError\", \"bignum too big to convert into 'long'\");\n", tr);
   }

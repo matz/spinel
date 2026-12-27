@@ -191,10 +191,7 @@ static void refl_object_methods_vis(Compiler *c, int cid, int pub, int prot, int
         CplanCells cs;
         if (!(o.show[i] & REFL_SHOWN) || !cplan_object_def_reaches(c, cid, o.v[i])) continue;
         int vm = r->vis_mask ? r->vis_mask : 3;
-        mtab_enter(c);
-        int mi = call_target(c, -1, k, o.v[i], CT_OWN, NULL);
-        mtab_leave(c);
-        int known = (mi >= 0 && elab_def_before_call(c, r->at - 1, c->scopes[mi].def_node)) ||
+        int known = cplan_own_def_before(c, k, o.v[i], r->at - 1) ||
                     (cplan_list_cells(c, r->at - 1, r->at_cls, r->at_side, o.v[i], vm, &cs) && cplan_cells_testable(c, &cs)) ||
                     (cplan_list_cells(c, r->at - 1, k, r->at_side, o.v[i], vm, &cs) && cplan_cells_testable(c, &cs));
         if (known && refl_note(r, o.v[i], 1)) r->show[r->n - 1] |= REFL_OBJ;

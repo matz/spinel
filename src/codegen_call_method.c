@@ -931,7 +931,7 @@ static int int_nil_facts(Compiler *c, int mi, const char *sym, const char **own,
    the Method is made. */
 static void emit_int_nil_capture_guard(Compiler *c, int id, int mi, const char *sym, int tv, Buf *b) {
   if (!sym || !int_nil_wrapper(c, mi) || poly_owner_of("NilClass", sym) || is_object_method_name(sym) ||
-      cplan_builtin_reopen_def(c, id, "NilClass", sym, NULL) != -1 || call_target(c, id, -1, sym, CT_TOP | CT_CAPTURE, NULL) >= 0) return;
+      cplan_builtin_reopen_def(c, id, "NilClass", sym, NULL) != -1 || cplan_has_method(c, id, -1, sym, CT_TOP | CT_CAPTURE)) return;
   buf_printf(b, "if (_t%d.tag == SP_TAG_NIL) sp_raise_cls(\"NameError\", sp_nomethod_class_msg(", tv);
   emit_str_literal(b, sym);
   buf_printf(b, ", _t%d)); ", tv);
@@ -5835,7 +5835,7 @@ int emit_call_method_obj_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     const Scope *sc = on_self ? comp_scope_of(c, id) : NULL;
     const char *sym = method_sym_arg(c, id);
     int k = sc && sc->is_cmethod && !sc->is_cmethod_copy ? sc->class_id : -1;
-    if (k >= 0 && sym && call_target(c, id, k, sym, CT_CMETHOD, NULL) < 0 && !builtin_object_method_known(sym) &&
+    if (k >= 0 && sym && !cplan_has_method(c, id, k, sym, CT_CMETHOD) && !builtin_object_method_known(sym) &&
         !is_kernel_module_function(sym) && !kernel_private_method(sym)) {
       int nd = 0, any = 0, t = ++g_tmp;
       const int *ds = comp_descendants(c, k, &nd);
@@ -5844,7 +5844,7 @@ int emit_call_method_obj_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       if (cmethod_takes_self_cls(c, sc)) buf_printf(b, "({ sp_Class _t%d = %s; if (!(0", t, cmethod_self_cls(c, (Scope *)sc));
       else buf_printf(b, "({ sp_Class _t%d = (sp_Class){%d, NULL}; if (!(0", t, k);
       for (int j = 0; j < nd; j++)
-        if (ds[j] != k && call_target(c, id, ds[j], sym, CT_CMETHOD, NULL) >= 0) { buf_printf(b, " || _t%d.cls_id == %d", t, ds[j]); any = 1; }
+        if (ds[j] != k && cplan_has_method(c, id, ds[j], sym, CT_CMETHOD)) { buf_printf(b, " || _t%d.cls_id == %d", t, ds[j]); any = 1; }
       buf_puts(b, ")) sp_raise_cls(\"NameError\", sp_nomethod_class_msg(");
       emit_str_literal(b, sym);
       buf_printf(b, ", sp_box_class(_t%d))); ", t);

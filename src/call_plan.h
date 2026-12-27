@@ -1349,6 +1349,8 @@ int cplan_hook_at(Compiler *c, int id, int cid, const char *name);
 int ver_plain_arity(Compiler *c, int s, int blk_ok);
 /* Is method mi the to_ary, or the `__missing to_str`, desugar_missing_to_ary makes of a class's method_missing? */
 int cplan_made_to_ary(const Compiler *c, int mi);
+/* Is a value of type `at` converted only by the synthesized `to_ary` of its class's method_missing? */
+int cplan_type_made_to_ary(Compiler *c, TyKind at);
 /* The #to_ary a call node id makes on its operand op, an instance of class
    cid (rb_check_array_type), as cplan_implied_target answers it: -1 for an
    Array subclass, which is an Array already and never calls its own. */
@@ -2592,8 +2594,9 @@ int cplan_nil_scalar_boxed(Compiler *c, int id, const char *name, int recv, TyKi
    cplan_nil_scalar_reach, without checking receiver nullability), or -1. */
 int cplan_nil_scalar_target(Compiler *c, int id, const char *name, TyKind rt);
 /* ...and the same for an == on an object (type rt) where NilClass's public == of the program has another type than
-   the object's own: both answers are boxed */
+   the object's own: both answers are boxed. The _target variant also returns the object's own == scope (or -1). */
 int cplan_nil_object_eq_boxed(Compiler *c, int id, const char *name, TyKind rt);
+int cplan_nil_object_eq_target(Compiler *c, int id, const char *name, TyKind rt, int *own_out);
 /* the most splats the boxed default arm spreads into Object's method */
 #define POLY_OBJ_SPREAD_MAX 8
 int cplan_nil_scalar_form_ok(Compiler *c, int id, const char *name);
@@ -4479,4 +4482,11 @@ typedef struct {
   unsigned char poly_big_log;
 } CplanMathCall;
 int cplan_math_op(Compiler *c, const char *name, int argc, const int *argv, CplanMathCall *out);
+
+/* Does class `cls` own an instance method `name` whose def runs before `call_node`? */
+int cplan_own_def_before(Compiler *c, int cls, const char *name, int call_node);
+
+/* Does self at bare call `call` (the operand of `defined?`) have method `name`
+   defined directly on a reopened Object (including private)? */
+int cplan_defined_object_method(Compiler *c, int call, const char *name);
 #endif

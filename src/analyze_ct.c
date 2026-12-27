@@ -3557,7 +3557,7 @@ static int ct_fx_answers(const NodeTable *nt, const CtEnv *e, const CtFx *f) {
 
 /* Is the method effect f, an alias_method, renames there for certain when it runs: one an earlier effect of the
    call makes, one the record places in class cls at p, or, where the program has none of the name, one every
-   object has? Written back without it, the alias would not raise its NameError. */
+   Object has (cls no BasicObject's)? Written back without it, the alias would not raise its NameError. */
 static int ct_alias_target_there(Compiler *c, const CtEnv *e, int f, int cls, LoadPoint p) {
   const char *old = e->fx[f].attrs[1];
   for (int i = 0; i < f; i++) if (!e->fx[i].sg && !ct_fx_each_name(&e->fx[i], ct_name_is, &old)) return 1;
@@ -3566,7 +3566,7 @@ static int ct_alias_target_there(Compiler *c, const CtEnv *e, int f, int cls, Lo
   /* (arm1: a conditional def's dispatcher) */
   if (at == ELAB_YES) return d && !d->may && !d->arm1 && d->node >= 0 && !elab_point_may(c, d->node);
   return at == ELAB_NO && !comp_class_is_module(c, &c->classes[cls]) && !elab_undef_stop_at(c, cls, old, p) &&
-         core_method_vis("Object", old, 1, NULL) > 0;
+         !class_is_blank_slate(c, cls) && core_method_vis("Object", old, 1, NULL) > 0;
 }
 
 /* A node of kind type, at the call's place */

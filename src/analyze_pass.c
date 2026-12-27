@@ -18831,6 +18831,19 @@ static Scope *scope_env_owner(Compiler *c, Scope *sc, const LocalVar *lv) {
     if (sc->env_names[i] && scope_local(h, sc->env_names[i]) == lv) return h;
   return sc;
 }
+/* Does builtin call v on a Hash answer a Hash of its receiver's kind: the receiver (`h.itself`, `h.merge!(x)`) or
+   a copy or part of it (`h.dup`, `h.merge(x)`, `h.select { }`)? It holds what the receiver's kind can. */
+static int hash_answers_receiver_kind(Compiler *c, int v) {
+  int r = nt_ref(c->nt, v, "receiver");
+  TyKind rt = r >= 0 ? infer_type(c, r) : TY_UNKNOWN;
+  if (!ty_is_hash(rt) || rt == TY_POLY_POLY_HASH) return 0;
+  int argc = 0;
+  nt_call_args(c->nt, v, &argc);
+  const BuiltinOp *op = bop_find(bop_family_of(rt), nt_str(c->nt, v, "name"), argc, nt_ref(c->nt, v, "block") >= 0);
+  /* (`h.transform_values { }` keeps the receiver's keys, and the general Hash's answers one) */
+  return op && (op->result == BOPR_SELF || (op->flags & (BOPF_SELF | BOPF_COPY_CLASS)) ||
+                sp_streq(nt_str(c->nt, v, "name"), "transform_values"));
+}
 static int hash_src_walk_body(Compiler *c, int v, int apply, SrcWalk *st, int depth) {
   const NodeTable *nt = c->nt;
   st->meth[depth] = -1;
@@ -18919,6 +18932,8 @@ static int hash_src_walk_body(Compiler *c, int v, int apply, SrcWalk *st, int de
     }
     return apply ? ch : 1;
   }
+  if (mi < 0 && hash_answers_receiver_kind(c, v))
+    return hash_src_walk(c, nt_ref(nt, v, "receiver"), apply, st, depth + 1);
   if (mi < 0) {
     int pg = src_walk_poly_call(c, v, cn, apply, st, depth);
     return pg >= 0 ? pg : 0;

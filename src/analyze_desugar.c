@@ -26331,6 +26331,7 @@ static void opw_spell_out(Compiler *c, NodeTable *nt, int id, int k) {
   nt_copy_loc(nt, rd, id);
   int bin = ast_call(nt, rd, op, ast_args(nt, &val, 1));
   nt_copy_loc(nt, bin, id);
+  nt_node_set_int(nt, bin, "op_write", 1);   /* (as desugar_var_op_write_user's: a nil x raises) */
   nt_node_set_type(nt, id, opw_vars[k].write);
   nt_node_set_ref(nt, id, "value", bin);
   comp_grow_node_arrays(c);

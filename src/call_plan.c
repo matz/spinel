@@ -6363,9 +6363,15 @@ static Scope *guard_body(Compiler *c, int scope) {
 /* The visibility of the method a guard's arm runs, where presence reader id (-1: none) asks it. A class method's is
    the plan's at that point (cplan_method_vis), which looks up the superclass chain: a parent's private_class_method
    hides an inherited one. */
+static int guard_behind_closed(Compiler *c, int cls, int sg, const char *name);
 static int guard_visibility_at(Compiler *c, int id, int scope) {
   Scope *s = guard_body(c, scope);
   if (s->super_behind && object_private_method_name(comp_scope_user_name(s))) return SP_VIS_PRIVATE;
+  /* (the builtin's method behind them all, where a class above closes it with a visibility word: that word's) */
+  if (s->super_behind && !s->is_cmethod && s->origin_module_ci <= 0) {
+    int cv = guard_behind_closed(c, s->class_id, 0, comp_scope_user_name(s));
+    if (cv >= 2) return cv - 2;
+  }
   int owner = s->origin_module_ci - 1;
   if (owner >= 0) return comp_method_vis(&c->classes[owner], comp_scope_user_name(s));
   if (s->class_id < 0) return SP_VIS_PUBLIC;
@@ -31917,6 +31923,51 @@ static int super_guard_entry(Compiler *c, int id, int t) {
                        comp_scope_user_name(m), ver_call_n(c, id, comp_scope_user_name(m)), guard_miss_face(c, id, t, to, n));
   return i >= 0 ? c->ver_entries[i].scope : -1;
 }
+/* (a builtin's class exists before the program's first reopening of it, so an object of cls, the guard's class, or of
+   a class below it may be made ahead of the reopening k's undef or word, `z = Z.new([1]); class Array; undef_method
+   :first; end`, which elab_closed_early does not ask of a reopening: 1 where one may) */
+static int guard_closed_late(Compiler *c, int cls, int k, const char *name) {
+  if (!builtin_class_id(c->classes[k].name)) return 0;
+  ElabVersion vs[VER_MAX_ARMS];
+  int nv = elab_chain_versions(c, k, 0, name, vs, VER_MAX_ARMS), nd = 0;
+  const int *ds = comp_descendants(c, cls, &nd);
+  if (nv < 0) return 1;
+  for (int i = 0; i < nv; i++) {
+    if (elab_version_owner(c, &vs[i]) != k || (vs[i].v->kind != LR_UNDEF && vs[i].v->kind != LR_VIS)) continue;
+    LoadPoint p = elab_point_of(c, vs[i].v->node);
+    if (p.region < 0 || elab_class_live_at(c, cls, 0, p)) return 1;
+    for (int d = 0; d < nd; d++) if (elab_class_live_at(c, ds[d], 0, p)) return 1;
+  }
+  return 0;
+}
+static int other_mixins_answer(Compiler *c, int k, int sg, const char *name, int certain);
+/* How a class on cls's instance-side chain (cls, then its superclasses) closes `name` to the method the hidden
+   method behind a guard's copies reaches where no program method of the name stands on the chain (a builtin's,
+   `class Array; undef_method :first; end` above `class Z < Array; include Impl if c; end`): 1 by an undef, 2 + the
+   visibility by a visibility word (`class String; private :upcase; end`), where each such word or undef of that class
+   surely runs ahead of every call on an object of it (elab_closed_early); 0 for none, or one that may run later.
+   A builtin module a class below the closing one mixes in answers ahead of it: 0 there too. */
+static int guard_behind_closed(Compiler *c, int cls, int sg, const char *name) {
+  if (sg || cls < 0 || cls >= c->nclasses || !name) return 0;
+  int r = 0;
+  mtab_enter(c);
+  for (int k = cls, n = 0; k >= 0 && k < c->nclasses && n < c->nclasses; k = c->classes[k].parent, n++) {
+    /* (the guard's own copies, its entry and the hidden method behind them stand ahead of what it reaches) */
+    int mi = comp_method_in_class(c, k, name);
+    const Scope *ms = mi >= 0 ? &c->scopes[mi] : NULL;
+    if (ms && !(ms->super_behind || ms->mixin_guarded || ms->entry != ENTRY_NONE)) break;
+    const ClassInfo *ki = &c->classes[k];
+    int undef = name_list_has(ki->undefs, ki->nundefs, name), vis = -1;
+    for (int i = 0; i < ki->nvis && !undef; i++) if (sp_streq(ki->vis_names[i], name)) vis = ki->vis_kinds[i];
+    if (undef || vis >= 0) {
+      r = vis == SP_VIS_PUBLIC || !elab_closed_early(c, k, name) || guard_closed_late(c, cls, k, name) ? 0 : undef ? 1 : 2 + vis;
+      break;
+    }
+    if (other_mixins_answer(c, k, 0, name, 1) || k == ki->parent) break;
+  }
+  mtab_leave(c);
+  return r;
+}
 /* Does the method a guard entry's else arm runs, behind (the hidden method
    behind a later include's copy, Scope.super_behind), find no method of
    `name` on cls's side sg: its super reaches no method of the program, and
@@ -31928,7 +31979,7 @@ static int super_guard_entry(Compiler *c, int id, int t) {
    the super does not reach it, as it reaches no module function. */
 static int guard_behind_finds_none(Compiler *c, int behind, int cls, int sg, const char *name) {
   if (!c->scopes[behind].super_behind || cplan_super_target(c, -1, &c->scopes[behind], NULL) >= 0 ||
-      cplan_other_answers(c, cls, sg, name, 1))
+      (guard_behind_closed(c, cls, sg, name) != 1 && cplan_other_answers(c, cls, sg, name, 1)))
     return 0;
   for (int s = sg ? -1 : an_scopes_named_first(c, name); s >= 0; s = an_scopes_named_next(c, name, s)) {
     const Scope *m = &c->scopes[s];

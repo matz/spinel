@@ -5029,6 +5029,16 @@ static const char *sce_alias_of(const SceIx *x, const NodeTable *nt, const char 
   int v = w >= 0 ? nt_ref(nt, w, "value") : -1;
   return v >= 0 && nt_is_const_ref_kind(nt_kind(nt, v)) ? nt_str(nt, v, "name") : NULL;
 }
+/* Has `sn` a class or module body that is not one of its constant writes (`class A` beside `A = HookBase`; a write
+   `X = Class.new` is its own body)? */
+static int sce_body_besides_writes(const SceIx *x, const char *sn) {
+  for (int i = anh_find(&x->defs.h, sn); i >= 0; i = x->defs.h.next[i]) {
+    int d = x->defs.node[i], own = 0;
+    for (int j = anh_find(&x->cwrites.h, sn); j >= 0 && !own; j = x->cwrites.h.next[j]) own = x->cwrites.node[j] == d;
+    if (!own) return 1;
+  }
+  return 0;
+}
 static int sce_class_reaches(SceIx *x, const NodeTable *nt, const SceScoped *sc, const char *hn, int depth);
 /* May a constant superclass `sn` that the program gives a value hold a class a hook in sc reaches? Its one write
    `X = Struct.new(:a)` or `X = Data.define(:a)` with no block makes a class below Struct or Data; `X =
@@ -5094,6 +5104,9 @@ static int sce_class_reaches(SceIx *x, const NodeTable *nt, const SceScoped *sc,
       sn = an;
     }
     if (sce_scoped_has(sc, sn) || (sc->n > 0 && sce_super_unseen(x, nt, sc, sn))) { hit = 1; break; }
+    /* (a name that is both a constant given a value and a class or module body, `module Q; A = HookBase; end` beside
+       `class A`: which one a header reads is the lexical lookup's, which this check does not do) */
+    if (sc->n > 0 && sn && sp_strset_has(&x->writes, sn) && sce_body_besides_writes(x, sn)) { hit = 1; break; }
     /* (a constant given another value, `X = Class.new(HookBase)`, may hold a class with a hook of its own too) */
     if (sc->n > 0 && sn && anh_find(&x->defs.h, sn) < 0 && sp_strset_has(&x->writes, sn) &&
         sce_value_may_reach(x, nt, sc, sn, depth)) { hit = 1; break; }

@@ -2866,6 +2866,14 @@ int header_becomes_raise(Compiler *c, int id, const char *cls, const char *msg) 
 /* The class or module body node n stands in, for a constant's lexical lookup: the nearest class, module or
    singleton class around it, not counting a class header whose superclass n is part of (the superclass is read
    outside the class); -1 at the top level */
+static int super_lex_owner(const NodeTable *nt, const int *par, int n);
+/* ...the class or module such a body makes, so two bodies of one module (`module Q` twice) are one scope; the body
+   node itself where registration did not place it; -1 for the top level */
+static int super_lex_scope(Compiler *c, int body) {
+  if (body < 0) return -1;
+  int k = elab_header_class(c, body, NULL, NULL);
+  return k >= 0 ? k : c->nclasses + body;
+}
 static int super_lex_owner(const NodeTable *nt, const int *par, int n) {
   int from = n;
   for (int a = par[n]; a >= 0; from = a, a = par[a]) {
@@ -2905,7 +2913,15 @@ static int super_ref_write(Compiler *c, int ref, int *n) {
     /* (`::T`: the top level's writes; `M::T`, M a bare name: the writes in the bodies of M) */
     int pp = nt_ref(nt, ref, "parent");
     const char *pn = pp >= 0 && nt_kind(nt, pp) == NK_ConstantReadNode ? nt_str(nt, pp, "name") : NULL;
-    if (pp >= 0 && !pn) { *n = 2; return -1; }
+    if (pp >= 0 && !pn) {
+      /* (`A::B::S`: a name the program never writes as a constant names its class) */
+      for (size_t k = 0; k < sizeof kinds / sizeof kinds[0]; k++)
+        NT_FOREACH_KIND(nt, kinds[k], w) {
+          const char *wn = nt_str(nt, w, "name");
+          if (wn && sp_streq(wn, nm)) { *n = 2; return -1; }
+        }
+      return -1;
+    }
     int cnt = 0;
     for (size_t k = 0; k < sizeof kinds / sizeof kinds[0]; k++)
       NT_FOREACH_KIND(nt, kinds[k], w) {
@@ -2920,11 +2936,11 @@ static int super_ref_write(Compiler *c, int ref, int *n) {
   }
   else
     for (int s = super_lex_owner(nt, par, ref); ; s = super_lex_owner(nt, par, s)) {
-      int cnt = 0, w1 = -1;
+      int cnt = 0, w1 = -1, sk = super_lex_scope(c, s);
       for (size_t k = 0; k < sizeof kinds / sizeof kinds[0]; k++)
         NT_FOREACH_KIND(nt, kinds[k], w) {
           const char *wn = nt_str(nt, w, "name");
-          if (!wn || !sp_streq(wn, nm) || super_lex_owner(nt, par, w) != s) continue;
+          if (!wn || !sp_streq(wn, nm) || super_lex_scope(c, super_lex_owner(nt, par, w)) != sk) continue;
           cnt++; w1 = w;
         }
       if (cnt > 0 || s < 0) { *n = cnt; one = cnt == 1 ? w1 : -1; break; }

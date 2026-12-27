@@ -686,6 +686,14 @@ dropped-file-ivar-set-test: $(SPINEL)
 
 test-run: dropped-file-ivar-set-test
 
+# A super's Object#inspect shows the ivars only of a class an inspect reaches:
+# one never inspected keeps no ivar rank. One of test-run's legs.
+.PHONY: inspect-super-reach-test
+inspect-super-reach-test: $(SPINEL)
+	@SPINEL="$(SPINEL)" sh tools/inspect_super_reach_test.sh
+
+test-run: inspect-super-reach-test
+
 # A boxed receiver's freeze marks only the classes it can hold: a
 # String-or-nil's leaves a class no ivar rank. One of test-run's legs.
 .PHONY: freeze-poly-bound-test

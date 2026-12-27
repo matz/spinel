@@ -2288,6 +2288,20 @@ typedef struct {
        analysis cannot bound (a boxed value it cannot trace, a computed
        send): every class a read of presence reached counts as listed */
     int list_any;
+    /* Object#inspect, through a `super` in an inspect of the program's with
+       no inspect of the program's above, or a version dispatcher's arm that
+       runs the builtin (sup_site, in class sup_own and method scope sup_sc);
+       the inspects of the program's an inspect of class reach_cls runs
+       (reach_sc; reach_tab where the record named no version, so a version
+       dispatcher may run first); and the inspects one hands a call on to
+       (edge_from to edge_to: a super into one above, or a dispatcher's arm,
+       edge_pin). A super shows the ivars only of an object whose inspect
+       runs its method (an_presence_supers). */
+    int *sup_site, *sup_own, *sup_sc, nsup, csup;
+    int *reach_cls, *reach_sc, nreach, creach;
+    unsigned char *reach_tab;
+    int *edge_from, *edge_to, nedge, cedge;
+    unsigned char *edge_pin;
     unsigned ivs_gen;
     struct KnIdx *kn_writes, *kn_callwrites;
   } pres;

@@ -66070,27 +66070,76 @@ static void an_presence_poly_ivar(Compiler *c, int site, int k, const char *ivn,
    super at node site, which the plan answers there); how is 0 for a
    read of presence alone, else OBS_INSPECT or
    OBS_DUMP, which reach the ivars' values as well. */
+/* An inspect of class d runs the program's inspect sc; tab: the record named
+   no version, so a version dispatcher may hand it on (an_presence_supers) */
+static int an_presence_reached(const Compiler *c, int d, int sc) {
+  for (int i = 0; i < c->pres.nreach; i++) if (c->pres.reach_cls[i] == d && c->pres.reach_sc[i] == sc) return 1;
+  return 0;
+}
+static int an_presence_reach(Compiler *c, int d, int sc, int tab) {
+  for (int i = 0; i < c->pres.nreach; i++)
+    if (c->pres.reach_cls[i] == d && c->pres.reach_sc[i] == sc) {
+      if (!tab || c->pres.reach_tab[i]) return 0;
+      c->pres.reach_tab[i] = 1;
+      return 1;
+    }
+  SP_VEC_ENSURE(c->pres.reach_cls, c->pres.creach, c->pres.nreach + 1, 8);
+  c->pres.reach_sc = sp_xrealloc(c->pres.reach_sc, sizeof(int) * (size_t)c->pres.creach);
+  c->pres.reach_tab = sp_xrealloc(c->pres.reach_tab, (size_t)c->pres.creach);
+  c->pres.reach_cls[c->pres.nreach] = d;
+  c->pres.reach_sc[c->pres.nreach] = sc;
+  c->pres.reach_tab[c->pres.nreach++] = (unsigned char)tab;
+  return 1;
+}
+/* The inspect from hands a call on to to: a super into one above, or a version dispatcher's arm (pin) */
+static void an_presence_edge(Compiler *c, int from, int to, int pin) {
+  for (int i = 0; i < c->pres.nedge; i++)
+    if (c->pres.edge_from[i] == from && c->pres.edge_to[i] == to) { c->pres.edge_pin[i] |= (unsigned char)pin; return; }
+  SP_VEC_ENSURE(c->pres.edge_from, c->pres.cedge, c->pres.nedge + 1, 8);
+  c->pres.edge_to = sp_xrealloc(c->pres.edge_to, sizeof(int) * (size_t)c->pres.cedge);
+  c->pres.edge_pin = sp_xrealloc(c->pres.edge_pin, (size_t)c->pres.cedge);
+  c->pres.edge_from[c->pres.nedge] = from;
+  c->pres.edge_to[c->pres.nedge] = to;
+  c->pres.edge_pin[c->pres.nedge++] = (unsigned char)pin;
+}
+/* Object#inspect on self, from method scope sc of class own (an_presence_supers) */
+static void an_presence_sup(Compiler *c, int site, int own, int sc) {
+  SP_VEC_ENSURE(c->pres.sup_site, c->pres.csup, c->pres.nsup + 1, 8);
+  c->pres.sup_own = sp_xrealloc(c->pres.sup_own, sizeof(int) * (size_t)c->pres.csup);
+  c->pres.sup_sc = sp_xrealloc(c->pres.sup_sc, sizeof(int) * (size_t)c->pres.csup);
+  c->pres.sup_site[c->pres.nsup] = site;
+  c->pres.sup_own[c->pres.nsup] = own;
+  c->pres.sup_sc[c->pres.nsup++] = sc;
+}
+/* Class d alone (an_presence_class takes the classes below too); depth -1 is
+   Object#inspect, which shows d's ivars whatever inspect d has */
+static void an_presence_one(Compiler *c, int site, int d, int how, int depth) {
+  ClassInfo *ci = &c->classes[d];
+  /* an inspect of the program's answers this class: it shows no ivar, and a
+     super in it hands on to Object#inspect only where it runs (reach) */
+  if (how == OBS_INSPECT && depth >= 0) {
+    MethodLookup ml = { 0 };
+    int mi = cplan_implied_target(c, site, -1, d, "inspect", 0, &ml);
+    if (mi >= 0) { an_presence_reach(c, d, mi, ml.kind != ML_METHOD && ml.kind != ML_ENTRY); return; }
+  }
+  /* an exception's inspect shows its class and message, no ivar */
+  if (how == OBS_INSPECT && class_is_exc_subclass(c, d)) return;
+  ci->presence_observed |= OBS_SEEN;
+  c->pres.seen = 1;
+  /* a listing of the names reaches no value */
+  if (how == OBS_LIST) { ci->presence_observed |= OBS_LIST; return; }
+  if (!how || (ci->presence_observed & how)) return;
+  ci->presence_observed |= how;
+  for (int j = 0; j < ci->nivars; j++) {
+    if (!comp_ivar_on(ci, j, IVS_INST)) continue;
+    if (ci->ivar_types[j] == TY_POLY) an_presence_poly_ivar(c, site, d, ci->ivars[j], how, depth + 1);
+    else an_presence_type(c, site, ci->ivar_types[j], how, depth + 1);
+  }
+}
 static void an_presence_class(Compiler *c, int site, int k, int how, int depth) {
   if (k < 0 || k >= c->nclasses) return;
-  for (int d = 0; d < c->nclasses; d++) {
-    if (d != k && !is_descendant(c, d, k)) continue;
-    ClassInfo *ci = &c->classes[d];
-    /* `super` in the program's inspect runs the default one (depth -1) */
-    if (how == OBS_INSPECT && depth >= 0 && cplan_implied_target(c, site, -1, d, "inspect", 0, NULL) >= 0) continue;
-    /* an exception's inspect shows its class and message, no ivar */
-    if (how == OBS_INSPECT && class_is_exc_subclass(c, d)) continue;
-    ci->presence_observed |= OBS_SEEN;
-    c->pres.seen = 1;
-    /* a listing of the names reaches no value */
-    if (how == OBS_LIST) { ci->presence_observed |= OBS_LIST; continue; }
-    if (!how || (ci->presence_observed & how)) continue;
-    ci->presence_observed |= how;
-    for (int j = 0; j < ci->nivars; j++) {
-      if (!comp_ivar_on(ci, j, IVS_INST)) continue;
-      if (ci->ivar_types[j] == TY_POLY) an_presence_poly_ivar(c, site, d, ci->ivars[j], how, depth + 1);
-      else an_presence_type(c, site, ci->ivar_types[j], how, depth + 1);
-    }
-  }
+  for (int d = 0; d < c->nclasses; d++)
+    if (d == k || is_descendant(c, d, k)) an_presence_one(c, site, d, how, depth);
 }
 static void an_presence_type(Compiler *c, int site, TyKind t, int how, int depth) {
   if (how && (t == TY_POLY || t == TY_POLY_ARRAY)) c->pres.list_any = 1;
@@ -66309,6 +66358,13 @@ static void an_format_shown(Compiler *c, int site, int v, int named, int list) {
   else if (ty_is_array(t) || ty_is_hash(t)) e = t;
   if (ty_is_array(e) || ty_is_hash(e)) an_presence_node(c, site, v, OBS_INSPECT);
 }
+/* The scope a version dispatcher pinned call id to (ver_pin; CT_PIN_BUILTIN, -2, the builtin's), or -3 for none */
+static int an_ver_pinned_scope(const Compiler *c, int id) {
+  if (id < 0 || !c->ver_pin_bits || id >= c->ver_pin_bits_cap || !(c->ver_pin_bits[id >> 3] & (1u << (id & 7)))) return -3;
+  int lo = 0, hi = c->nver_pins;
+  while (lo < hi) { int m = (lo + hi) >> 1; if (c->ver_pins[m].node < id) lo = m + 1; else hi = m; }
+  return lo < c->nver_pins && c->ver_pins[lo].node == id ? c->ver_pins[lo].scope : -3;
+}
 static void an_presence_observe(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, id);
@@ -66331,8 +66387,13 @@ static void an_presence_observe(Compiler *c, int id) {
   if (nt_is_super_kind(k)) {
     /* only where no inspect of the program's sits above: that one runs */
     const Scope *st = s ? comp_super_site(c, s) : NULL;
-    if (own >= 0 && s->name && is_inspect_name(st->name) && cplan_super_target(c, id, s, NULL) < 0)
-      an_presence_class(c, id, own, OBS_INSPECT, -1);
+    if (own >= 0 && s->name && st && is_inspect_name(st->name)) {
+      /* (a version entry's own super, its else arm's, is the entry's: comp_super_site names its farthest version;
+         one into an inspect of the program's above hands the call on to that one) */
+      int to = cplan_super_target(c, id, s, NULL), sc = (int)((is_inspect_name(s->name) ? s : st) - c->scopes);
+      if (to < 0) an_presence_sup(c, id, own, sc);
+      else an_presence_edge(c, sc, to, 0);
+    }
     return;
   }
   /* an interpolated Array or Hash is its inspect */
@@ -66349,6 +66410,14 @@ static void an_presence_observe(Compiler *c, int id) {
   int a = nt_ref(nt, id, "arguments"), ac = 0;
   const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
   if (!nm) return;
+  /* a version dispatcher's arm (ver_pin) or a super lowered to the builtin's call on self (lower_builtin_supers):
+     an inspect handed on, no site of its own. The call that reached the dispatcher is the site; an arm pinned to a
+     version of the program's hands on to it, one pinned to the builtin is Object#inspect, as a lowered super is */
+  if ((r < 0 || nt_kind(nt, r) == NK_SelfNode) && ac == 0 && is_inspect_name(nm) && s) {
+    int ps = an_ver_pinned_scope(c, id), sc = (int)(s - c->scopes);
+    if (ps >= 0 && ps < c->nscopes && is_inspect_name(c->scopes[ps].name)) { an_presence_edge(c, sc, ps, 1); return; }
+    if (own >= 0 && (ps == -2 || (s->super_lowered && cplan_builtin_call(c, id)))) { an_presence_sup(c, id, own, sc); return; }
+  }
   if (is_ivar_presence_read(nm)) {
     if (is_inspect_print(nm)) {
       if (r < 0) for (int i = 0; i < ac; i++) an_presence_node(c, id, av[i], OBS_INSPECT);
@@ -66392,6 +66461,43 @@ static void an_presence_observe(Compiler *c, int id) {
   }
   else if (ac >= 1 && r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode && is_marshal_dump(key_name(c, r), nm))
     an_presence_node(c, id, av[0], OBS_DUMP);
+}
+
+/* Object#inspect, through a `super` in an inspect of the program's with no
+   inspect of the program's above (or a version dispatcher's arm that runs the
+   builtin, or a super lowered to its call), shows the ivars of self: only of
+   an object an inspect runs that method for. Each inspect site notes the
+   inspect of the program's it runs (reach); a super into one above and a
+   dispatcher's arm hand the call on (edge); a site the record named no version
+   for may run the dispatcher whose arm hands on to the one it named. A super
+   applies to the classes whose inspect reaches its method, and where an
+   inspect's classes cannot be bounded (list_any), to the classes a read of
+   presence reached, as everywhere else (ivs_order_family). So the else arm of
+   a dispatcher for an inspect a reopening defines under a condition, or for a
+   call that may meet no version yet, observes nothing that no inspect reaches.
+   What a super shows (its ivars' values) may reach more: until none is new. */
+static void an_presence_supers(Compiler *c) {
+  for (int more = 1; more;) {
+    more = 0;
+    for (int e = 0; e < c->pres.nedge; e++)
+      for (int i = 0; i < c->pres.nreach; i++) {
+        if (c->pres.reach_sc[i] == c->pres.edge_from[e]) more |= an_presence_reach(c, c->pres.reach_cls[i], c->pres.edge_to[e], 0);
+        else if (c->pres.edge_pin[e] && c->pres.reach_tab[i] && c->pres.reach_sc[i] == c->pres.edge_to[e])
+          more |= an_presence_reach(c, c->pres.reach_cls[i], c->pres.edge_from[e], 0);
+      }
+    int any = c->pres.list_any;
+    for (int i = 0; i < c->pres.nsup; i++) {
+      int own = c->pres.sup_own[i];
+      for (int d = 0; d < c->nclasses; d++) {
+        if (d != own && !is_descendant(c, d, own)) continue;
+        if (c->classes[d].presence_observed & OBS_INSPECT) continue;
+        if (!an_presence_reached(c, d, c->pres.sup_sc[i]) && !(any && (c->classes[d].presence_observed & OBS_SEEN))) continue;
+        an_presence_one(c, c->pres.sup_site[i], d, OBS_INSPECT, -1);
+        more |= (c->classes[d].presence_observed & OBS_INSPECT) != 0;
+      }
+    }
+    more |= c->pres.list_any != any;
+  }
 }
 
 /* A boxed value of a class the facts know (`k.new` on a Class value that holds one class) is
@@ -66544,6 +66650,7 @@ static void an_phase_value_types(Compiler *c) {
     for (int q = 0; q < c->nclasses; q++) c->classes[q].freeze_observed = 1;
   for (int id = 0; id < c->nt->count; id++)
     if (nt_kind(c->nt, id) != NK_NONE) an_presence_observe(c, id);
+  an_presence_supers(c);
   for (int k = 0; c->pres.removes_unbounded && k < c->nclasses; k++)
     if (c->classes[k].nivars > 0) { c->classes[k].presence_observed |= OBS_SEEN; c->pres.seen = 1; }
   ivar_order_forget(c);

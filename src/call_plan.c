@@ -38306,8 +38306,7 @@ int rt_declares_plainly(Compiler *c) {
     free(seen);
     for (int n = 0; n < nt->count && answer; n++) {
       if (nt_kind(nt, n) != NK_CallNode || !rt_dynamic_call(nt, n)) continue;
-      const char *path = nt_file_path(nt, (int)nt_int(nt, n, "node_file", 0));
-      if (!path || !strstr(path, "/builtins/")) answer = 0;
+      if (!ext_def_in_builtins(nt, n)) answer = 0;
     }
   }
   return answer;

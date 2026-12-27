@@ -58602,7 +58602,8 @@ static int cb_body_defs(const NodeTable *nt, int body, const char *nm) {
    an inherited one. Another class's instance method of the name
    (activesupport's DeprecationProxy delegates instance_methods) is no
    answer of this class's. Without a class name (a Struct.new block), any
-   class method or singleton-class def of the name counts. */
+   class method or singleton-class def of the name counts, but a builtins/
+   file's (Gem::Specification.include?), which is that class's alone. */
 /* Module's own methods: a class reaches them on Module (or Class) before
    Object, Kernel and BasicObject, so a def of the name in a reopening of
    those three (activesupport's Kernel#class_eval, which takes a block) is
@@ -58620,12 +58621,12 @@ int cb_program_defines(const NodeTable *nt, const char *nm, const char *cname) {
   if (!cname) {
     NT_FOREACH_KIND(nt, NK_DefNode, d) {
       if (!nt_str(nt, d, "name") || !sp_streq(nt_str(nt, d, "name"), nm)) continue;
-      if (nt_ref(nt, d, "receiver") >= 0) return 1;
+      if (nt_ref(nt, d, "receiver") >= 0 && !ext_def_in_builtins(nt, d)) return 1;
     }
   }
   if (!cname) {
     NT_FOREACH_KIND(nt, NK_SingletonClassNode, sc)
-      if (cb_body_defs(nt, nt_ref(nt, sc, "body"), nm)) return 1;
+      if (!ext_def_in_builtins(nt, sc) && cb_body_defs(nt, nt_ref(nt, sc, "body"), nm)) return 1;
   }
   static const char *const roots[] = { "Module", "Class", "Object", "Kernel", "BasicObject", NULL };
   int nroots = cb_module_own_name(nm) ? 2 : 5;   /* (Module's own: a def below Module is not reached) */

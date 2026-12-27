@@ -11078,8 +11078,7 @@ static int si_kept_body(Compiler *c, SiFacts *f, int id) {
 }
 
 static int si_prelude_scope(Compiler *c, const Scope *sc) {
-  const char *path = nt_file_path(c->nt, (int)nt_int(c->nt, sc->def_node, "node_file", 0));
-  return path && strstr(path, "/builtins/") != NULL;
+  return ext_def_in_builtins(c->nt, sc->def_node);
 }
 
 /* Once per compile, at the first ask (emission: the types have settled). */
@@ -11649,8 +11648,7 @@ static int ext_class_listed(Compiler *c, int k) {
    ahead of a program that calls one of its methods: the compiler's, not the
    program's */
 int ext_def_in_builtins(const NodeTable *nt, int d) {
-  const char *fp = d >= 0 ? nt_file_path(nt, (int)nt_int(nt, d, "node_file", 0)) : NULL;
-  return fp && strstr(fp, "/builtins/") != NULL;
+  return d >= 0 && nt_file_tier(nt, (int)nt_int(nt, d, "node_file", 0)) == SP_LIB_BUILTIN;
 }
 
 /* Whether every definition of class ci is in a builtins/ file */

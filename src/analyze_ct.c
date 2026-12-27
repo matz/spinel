@@ -5209,6 +5209,11 @@ static int ct_may_define_computed(const NodeTable *nt) {
   NT_FOREACH_KIND(nt, NK_CallNode, n) if (nt_int(nt, n, "define_method_name", 0) == 1) return 1;
   return 0;
 }
+/* See analyze_internal.h. */
+void ct_note_computed_definer(Compiler *c) {
+  HostStep *h = elab_walk_host(c);
+  if (h && h->ct && h->ct->texts) h->ct->texts = 2;
+}
 int ct_macro_form(Compiler *c, int call, int list, int j) {
   int first = ct_macro_form_as(c, call, list, j, 0, 0);
   if (first >= 0) return first;

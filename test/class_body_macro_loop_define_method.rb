@@ -84,3 +84,26 @@ class Locals
 end
 l = Locals.new
 p l.a!, l.b!, l.c!, l.a?, l.b?, l.respond_to?(:c?)
+
+# a macro call ahead of the class method whose loop computes the name
+class Later
+  def self.show(*names) = names.each { |n| puts n }
+  show :early
+  def self.checks(*names)
+    names.each do |n|
+      key = "#{n}_ok?"
+      define_method(key) { n }
+    end
+  end
+  checks :disk, :net
+end
+p Later.new.disk_ok?, Later.new.net_ok?
+
+# a loop that makes singleton methods alone
+class Single
+  def self.singles(*names)
+    names.each { |n| define_singleton_method("#{n}?") { n } }
+  end
+  singles :one, :two
+end
+p Single.one?, Single.two?

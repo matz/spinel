@@ -35625,6 +35625,13 @@ static int infer_block_params_enum_arms(Compiler *c, const NodeTable *nt, int id
     }
     return changed | 2;
   }
+  /* enum.each_with_index.map { |(k, v), i| }: the pair reaches the block boxed, and what it is taken apart from is
+     its first value. Left untyped until the late widen, a `v.to_proc` in the block was not lowered */
+  if (rt == TY_ENUMERATOR && p0 && strncmp(p0, "__destr_", 8) == 0) {
+    Scope *ds = comp_scope_of(c, block);
+    LocalVar *dv = ds ? scope_local(ds, p0) : NULL;
+    if (dv && dv->type == TY_UNKNOWN && bp_widen(ds, p0, TY_POLY)) changed = 1;
+  }
   return changed;
 }
 

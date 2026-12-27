@@ -52149,6 +52149,43 @@ static int psb_ivar_untraced(Compiler *c, const char *vn, int cls) {
   return 0;
 }
 
+/* ...and a Struct's or a Data's member vn: what the calls that make one pass it and the member's writer stores, which no
+   write of the source spells */
+static void psb_collect_member(Compiler *c, const char *vn, int cls, int elems, PsbSyms *s, int depth) {
+  static const char *const makers[] = { "new", "[]", NULL };
+  const NodeTable *nt = c->nt;
+  int pos = 0;
+  char wr[128];
+  while (cls >= 0 && c->classes[cls].parent >= 0 && !c->classes[cls].is_struct) cls = c->classes[cls].parent;
+  if (cls < 0 || !c->classes[cls].is_struct || vn[0] != '@') return;
+  while (pos < c->classes[cls].nmembers && !sp_streq(c->classes[cls].ivars[pos], vn)) pos++;
+  if (pos == c->classes[cls].nmembers) return;
+  for (int m = 0; makers[m]; m++)
+    for (int call = an_calls_named_first(c, makers[m]); call >= 0; call = an_calls_named_next(call)) {
+      int rv = nt_kind(nt, call) == NK_CallNode ? nt_ref(nt, call, "receiver") : -1, ac = 0;
+      if (rv < 0 || (m > 0 && !nt_is_const_ref_kind(nt_kind(nt, rv))) || !psb_new_may_run(c, call, cls)) continue;
+      const int *av = call_args(nt, call, &ac);
+      int plain = pos < ac;
+      for (int k = 0; k <= pos && plain; k++) plain = !nt_is_nonpos_arg_kind(nt_kind(nt, av[k])) && nt_kind(nt, av[k]) != NK_SplatNode;
+      if (plain) psb_collect(c, av[pos], elems, s, depth + 1);
+      int kh = ac > 0 && nt_kind(nt, av[ac - 1]) == NK_KeywordHashNode ? av[ac - 1] : -1, en = 0;
+      const int *els = kh >= 0 ? nt_arr(nt, kh, "elements", &en) : NULL;
+      for (int e = 0; e < en; e++) {
+        int key = nt_kind(nt, els[e]) == NK_AssocNode ? nt_ref(nt, els[e], "key") : -1;
+        if (nt_kind(nt, key) == NK_SymbolNode && sp_streq(nt_str(nt, key, "value"), vn + 1)) psb_collect(c, nt_ref(nt, els[e], "value"), elems, s, depth + 1);
+      }
+    }
+  if ((size_t)snprintf(wr, sizeof wr, "%s=", vn + 1) >= sizeof wr) return;
+  for (int k = 0; k < 2; k++)
+    for (int call = an_calls_named_first(c, k ? "[]=" : wr); call >= 0; call = an_calls_named_next(call)) {
+      int rv = nt_kind(nt, call) == NK_CallNode ? nt_ref(nt, call, "receiver") : -1, ac = 0;
+      TyKind rt = rv >= 0 ? infer_type(c, rv) : TY_UNKNOWN;
+      if (!ty_is_object(rt) || !cr_class_is_ancestor(c, cls, ty_object_class(rt))) continue;
+      const int *av = call_args(nt, call, &ac);
+      if (ac > 0) psb_collect(c, av[ac - 1], elems, s, depth + 1);
+    }
+}
+
 /* The Symbols instance variable vn of class cls can hold: what the class's methods write to it (`@h = h` of an
    initialize, whose parameter is what `new` passes), and any Symbol where something else writes it */
 static void psb_collect_ivar(Compiler *c, const char *vn, int cls, int elems, PsbSyms *s, int depth) {
@@ -52156,6 +52193,7 @@ static void psb_collect_ivar(Compiler *c, const char *vn, int cls, int elems, Ps
   if (vo_seen(&s->memo, (VoKey){ VOK_IVAR, cls, psb_visit_mode(s, elems), vn }, depth)) return;
   if (!s->spec && !s->part && psb_ivar_untraced(c, vn, cls)) s->dyn = 1;
   psb_mutations(c, NK_InstanceVariableReadNode, vn, cls, 1, elems, s, depth);
+  psb_collect_member(c, vn, cls, elems, s, depth);
   int wbuf[16], *ws_arr = wbuf, nw = 0, wcap = 16;
   for (int r = ivw_shared_first(c, vn); r >= 0; r = ivw_shared_next(r)) {
     int w = ivw_shared_node(r);
@@ -52368,6 +52406,19 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
   const NodeTable *nt = c->nt;
   if (node < 0 || elems < 0 || depth > 8) return;
   if (vo_seen(&s->memo, vo_key_node_sub(node, psb_visit_mode(s, elems)), depth)) return;
+  /* a Struct's members, by its to_a, a splat and an index (its each and each_pair yield them) */
+  if (elems) {
+    TyKind t = infer_type(c, node);
+    int k = ty_is_object(t) ? ty_object_class(t) : -1, in = elems >> 4;
+    while (k >= 0 && k < c->nclasses && !c->classes[k].is_struct) k = c->classes[k].parent;
+    if (k >= 0 && k < c->nclasses) {
+      for (int i = 0; i < c->classes[k].nmembers; i++) {
+        psb_collect_ivar(c, c->classes[k].ivars[i], k, in, s, depth + 1);
+        if ((in & 15) == PS_AT0 + 1) psb_collect_ivar(c, c->classes[k].ivars[i], k, in >> 4, s, depth + 1);
+      }
+      return;
+    }
+  }
   switch (nt_kind(nt, node)) {
   case NK_SymbolNode:
     if (!elems || elems == PS_AT0) psb_add(s, nt_str(nt, node, "value"));   /* (what is no Array, taken apart, is the first part) */

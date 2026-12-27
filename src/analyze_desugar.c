@@ -64349,6 +64349,447 @@ static char **inh_qualified_names(const NodeTable *nt, const int *parent, int n0
   return qn;
 }
 
+/* The program's classes and modules by qualified name, and which of them descend from a builtin exception. The names
+   are found in the order the program runs them, a require's file at the require, each looked up among those before it
+   as Ruby does: the scopes around it, the ancestors of the innermost, the top level. */
+typedef struct {
+  ANameHash names, inner;   /* (inner: the last names of what is defined inside a class or module) */
+  int *of;                  /* by node: the definition's name, -1 for none */
+  int *seq, nseq, cseq;     /* the definitions, constant writes and mixins, in that order */
+  int *to, *sup, *at, *mix, *last;  /* by name: what an alias stands for or itself; the superclass; the node that
+                                       reads it; the first mixin and the last */
+  int *edge, nedge, cedge;  /* mixins: the module, the next one */
+  char *open;               /* by name: its ancestors are being listed */
+  int *pre, cpre;           /* by mixin: a prepend */
+  char *own;                /* by name: an exception class of the program's own, no builtin and no module */
+  char *exc, *twice;        /* by name: an exception class; written twice, so not known which holds */
+  int *work, cwork;
+  long left;                /* how many ancestors the searches may still walk: past it a name is not known */
+} ExrNames;
+enum { EXR_ABSENT = -1, EXR_OTHER = -2, EXR_BUILTIN = -3, EXR_UNKNOWN = -4 };   /* (OTHER: no class of the program's) */
+/* Collect them from node n down */
+static void exr_collect(ExrNames *x, const NodeTable *nt, int n, char *file) {
+  if (n < 0) return;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_LoadNode) {
+    int nc = 0, t = (int)nt_int(nt, n, "target_file", -1);
+    const int *cand = nt_load_cands(nt, n, &nc);
+    for (int i = -1; i < nc; i++) {
+      int f = i < 0 ? t : cand[i];
+      if (f < 0 || f >= nt_nroots(nt) || file[f]) continue;
+      file[f] = 1;
+      exr_collect(x, nt, nt_root(nt, f), file);
+    }
+  }
+  if (nt_is_class_or_mod_kind(k) || k == NK_ConstantWriteNode || k == NK_ConstantPathWriteNode ||
+      (k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && (nt_name_is(nt, n, SYM_INCLUDE) || nt_name_is(nt, n, SYM_PREPEND)))) {
+    SP_VEC_ENSURE(x->seq, x->cseq, x->nseq + 1, 64);
+    x->seq[x->nseq++] = n;
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); ) exr_collect(x, nt, ch, file);
+}
+static int exr_under(const ExrNames *x, int g, const char *p, int n) {
+  char t[1536];
+  snprintf(t, sizeof t, "%s::%.*s", x->names.key[g], n, p);
+  return anh_find(&x->names, t);
+}
+static void exr_later(ExrNames *x, int *n, int g) {
+  SP_VEC_ENSURE(x->work, x->cwork, *n + 1, 64);
+  x->work[(*n)++] = g;
+}
+/* Where g is in work[from..to), or -1 */
+static int exr_at(const ExrNames *x, int from, int to, int g) {
+  for (int i = from; i < to; i++) if (x->work[i] == g) return i;
+  return -1;
+}
+/* Append name g and the modules it mixes in, in the order Ruby searches them: a prepended module ahead of g, an included
+   one next after it, and one that is there already stays, the rest of its own list going after it */
+static void exr_ancestors(ExrNames *x, int g, int *n) {
+  int from = *n;
+  exr_later(x, n, g);
+  if (g < 0 || x->open[g]) return;
+  x->open[g] = 1;
+  for (int e = x->mix[g]; e >= 0 && x->left > 0; e = x->edge[2 * e + 1]) {
+    int own = *n, at = x->pre[e] ? from : exr_at(x, from, own, g) + 1;
+    if (x->edge[2 * e] == EXR_OTHER || x->edge[2 * e] == EXR_BUILTIN) continue;
+    exr_ancestors(x, x->edge[2 * e], n);
+    for (int i = own; i < *n; i++) {
+      int a = x->work[i], self = exr_at(x, from, own, g);
+      int k = x->pre[e] ? exr_at(x, from, self, a) : exr_at(x, self, own, a);   /* (on its side of g) */
+      x->left -= own - from + 1;
+      if (k >= 0) { at = k + 1; continue; }
+      memmove(x->work + at + 1, x->work + at, sizeof(int) * (size_t)(own - at));
+      own++;
+      x->work[at++] = a;
+    }
+    *n = own;
+  }
+  x->open[g] = 0;
+}
+/* Does a superclass of name g have module a, which an include in g then leaves there? (nw: the list in work) */
+static int exr_above(ExrNames *x, int g, int a, int nw) {
+  for (int s = x->sup[g]; s >= 0 && x->left-- > 0; s = x->sup[s]) {
+    int n = nw;
+    exr_ancestors(x, s, &n);
+    if (exr_at(x, nw, n, a) >= 0) return 1;
+  }
+  return 0;
+}
+/* The constant p (n bytes) of the ancestors of name g: its name, EXR_ABSENT, or EXR_UNKNOWN where one is not known */
+static int exr_inherited(ExrNames *x, int g, const char *p, int n) {
+  for (int s = g; s != EXR_ABSENT && s != EXR_OTHER && s != EXR_BUILTIN; s = x->sup[s]) {
+    if (s == EXR_UNKNOWN) return s;
+    int nw = 0;
+    exr_ancestors(x, s, &nw);
+    for (int i = 0; i < nw; i++) {
+      int a = x->work[i];
+      if (a == EXR_UNKNOWN || x->twice[a] || x->left-- <= 0) return EXR_UNKNOWN;
+      int r = exr_under(x, a, p, n);
+      if (r >= 0 && !(i > exr_at(x, 0, nw, s) && exr_above(x, s, a, nw))) return r;
+    }
+  }
+  return EXR_ABSENT;
+}
+static int exr_scope(const ExrNames *x, const NodeTable *nt, const int *par, int id) {
+  for (int a = inh_scope_of(nt, par, id); a >= 0; a = inh_scope_of(nt, par, a)) if (x->of[a] >= 0) return a;
+  return -1;
+}
+/* The class or module the path text p, written at node id, names among those known */
+static int exr_resolve_text(ExrNames *x, const NodeTable *nt, const int *par, int id, const char *p, int rooted) {
+  char t[512];
+  int s = rooted ? -1 : exr_scope(x, nt, par, id), n = (int)strcspn(p, ":"), g = -1;
+  const char *whole = p;
+  for (int a = s; a >= 0 && g < 0; a = exr_scope(x, nt, par, a)) g = exr_under(x, x->of[a], p, n);
+  snprintf(t, sizeof t, "%.*s", n, p);
+  if (g < 0 && s >= 0 && anh_has(&x->inner, t) && (g = exr_inherited(x, x->of[s], p, n)) == EXR_UNKNOWN) return g;
+  if (g < 0) g = anh_find(&x->names, t);
+  if (g < 0 && (g = anh_find(&x->names, whole)) >= 0) return x->twice[g] ? EXR_UNKNOWN : x->to[g];   /* (`class Math::E`) */
+  if (g < 0) return is_builtin_exception_name(whole) ? EXR_BUILTIN : EXR_OTHER;
+  for (p += n; *p; p += n) {
+    p += 2;
+    n = (int)strcspn(p, ":");
+    int in = x->twice[g] ? EXR_UNKNOWN : x->to[g];
+    if (in < 0) return in == EXR_UNKNOWN ? in : EXR_OTHER;
+    g = exr_under(x, in, p, n);   /* (its own comes ahead of a prepended module's in a path) */
+    if (g < 0) g = exr_inherited(x, in, p, n);
+    if (g == EXR_UNKNOWN) return g;
+    if (g < 0) {
+      snprintf(t, sizeof t, "%s::%.*s", x->names.key[in], n, p);
+      return is_builtin_exception_name(t) && !p[n] ? EXR_BUILTIN : EXR_OTHER;
+    }
+  }
+  return x->twice[g] ? EXR_UNKNOWN : x->to[g];
+}
+static int exr_path(const NodeTable *nt, int path, char *w, size_t cap, const char **p) {
+  int rooted = 0;
+  if (path < 0 || !cbs_path_text(nt, path, w, cap, &rooted)) return -1;
+  *p = strncmp(w, "Object::", 8) ? w : w + 8;
+  return rooted || *p != w;
+}
+/* ... that node v names, a constant or the record a Struct.new or Data.define makes; any other value is not known */
+static int exr_resolve(ExrNames *x, const NodeTable *nt, const int *par, int id, int v) {
+  char w[512];
+  const char *p;
+  if (nt_kind(nt, v) == NK_CallNode && class_def_is_record_call(nt, v)) return EXR_OTHER;
+  int rooted = nt_is_const_ref_kind(nt_kind(nt, v)) ? exr_path(nt, v, w, sizeof w, &p) : -1;
+  return rooted < 0 ? EXR_UNKNOWN : exr_resolve_text(x, nt, par, id, p, rooted);
+}
+/* The name a header or a constant write at node id gives: under the scope around it, or where its path leads */
+static int exr_define(ExrNames *x, const NodeTable *nt, const int *par, int id) {
+  char w[512], q[1536];
+  const char *p = w;
+  int rooted = 0, in = EXR_ABSENT;
+  if (nt_kind(nt, id) == NK_ConstantWriteNode) snprintf(w, sizeof w, "%s", nt_str(nt, id, "name"));
+  else if ((rooted = exr_path(nt, nt_ref(nt, id, nt_kind(nt, id) == NK_ConstantPathWriteNode ? "target" : "constant_path"), w, sizeof w, &p)) < 0) return -1;
+  char *leaf = strstr(w + (p - w), "::");   /* (p is in w) */
+  for (char *e; leaf && (e = strstr(leaf + 2, "::")); ) leaf = e;
+  if (leaf) {
+    *leaf = 0;
+    in = exr_resolve_text(x, nt, par, id, p, rooted);
+    if (in == EXR_UNKNOWN) return -1;
+    if (in >= 0) { p = leaf + 2; snprintf(q, sizeof q, "%s::%s", x->names.key[in], p); }
+    else { *leaf = ':'; snprintf(q, sizeof q, "%s", p); }
+  }
+  else {
+    int s = rooted ? -1 : exr_scope(x, nt, par, id);
+    snprintf(q, sizeof q, "%s%s%s", s >= 0 ? x->names.key[x->of[s]] : "", s >= 0 ? "::" : "", p);
+  }
+  int g = anh_find(&x->names, q);
+  if (g >= 0) return g;
+  g = x->names.n;
+  anh_add(&x->names, sp_xstrdup(q));
+  x->to[g] = g;
+  x->sup[g] = EXR_ABSENT;
+  x->at[g] = x->mix[g] = x->last[g] = -1;
+  return g;
+}
+/* The class a constant's value v is: `Class.new(S)` (its superclass), or another constant */
+static int exr_value_class(const NodeTable *nt, int v, int *alias) {
+  *alias = v >= 0 && nt_is_const_ref_kind(nt_kind(nt, v));
+  if (*alias) return v;
+  int an = 0, r = v >= 0 && nt_kind(nt, v) == NK_CallNode && nt_name_is(nt, v, SYM_NEW) ? nt_ref(nt, v, "receiver") : -1;
+  if (r < 0 || !nt_is_const_ref_kind(nt_kind(nt, r)) || !nt_str(nt, r, "name") || !sp_streq(nt_str(nt, r, "name"), "Class")) return -1;
+  const int *av = nt_call_args(nt, v, &an);
+  return an == 1 ? av[0] : -1;
+}
+static int exr_owner(const NodeTable *nt, const int *par, int list);
+/* The name of the definition whose body statement id is in, -1 for none */
+static int exr_body_name(const ExrNames *x, const NodeTable *nt, const int *par, int id) {
+  int d = par[id] >= 0 ? exr_owner(nt, par, par[id]) : -1;
+  return d >= 0 ? x->of[d] : -1;
+}
+/* What `edge` leads to from the exception classes on: their subclasses, or the modules they mix in */
+static void exr_spread(ExrNames *x, const int *head, const int *edge) {
+  int nw = 0;
+  for (int g = 0; g < x->names.n; g++) if (x->exc[g]) exr_later(x, &nw, g);
+  while (nw)
+    for (int e = head[x->work[--nw]]; e >= 0; e = edge[2 * e + 1]) {
+      int g = edge[2 * e];
+      if (g >= 0 && !x->exc[g] && !x->twice[g]) { x->exc[g] = 1; exr_later(x, &nw, g); }
+    }
+}
+static void exr_names_build(ExrNames *x, const NodeTable *nt, const int *par, int n0) {
+  memset(x, 0, sizeof *x);
+  inh_inner_names(&x->inner, nt, par, n0);
+  char *file = sp_xcalloc((size_t)nt_nroots(nt) + 1, 1);
+  for (int f = 0; f < nt_nroots(nt); f++) {
+    if (file[f]) continue;
+    file[f] = 1;
+    exr_collect(x, nt, nt_root(nt, f), file);
+  }
+  free(file);
+  size_t n = (size_t)x->nseq + 1;
+  x->of = sp_xmalloc(sizeof(int) * (size_t)(n0 + 1));
+  for (int i = 0; i <= n0; i++) x->of[i] = -1;
+  x->to = sp_xmalloc(sizeof(int) * n); x->sup = sp_xmalloc(sizeof(int) * n); x->at = sp_xmalloc(sizeof(int) * n);
+  x->mix = sp_xmalloc(sizeof(int) * n); x->last = sp_xmalloc(sizeof(int) * n); x->open = sp_xcalloc(n, 1);
+  x->exc = sp_xcalloc(n, 1); x->twice = sp_xcalloc(n, 1);
+  x->own = sp_xcalloc(n, 1);
+  x->left = 256 * (long)n;
+  for (int i = 0; i < x->nseq; i++) {
+    int id = x->seq[i];
+    if (nt_kind(nt, id) == NK_CallNode) {
+      int an = 0, g = exr_body_name(x, nt, par, id);
+      const int *av = nt_call_args(nt, id, &an);
+      for (int a = an - 1; g >= 0 && a >= 0; a--) {   /* (the first argument is searched first) */
+        SP_VEC_ENSURE(x->edge, x->cedge, 2 * x->nedge + 2, 32);
+        x->edge[2 * x->nedge] = exr_resolve(x, nt, par, id, av[a]);
+        x->edge[2 * x->nedge + 1] = -1;
+        SP_VEC_ENSURE(x->pre, x->cpre, x->nedge + 1, 16);
+        x->pre[x->nedge] = nt_name_is(nt, id, SYM_PREPEND);
+        *(x->last[g] < 0 ? &x->mix[g] : &x->edge[2 * x->last[g] + 1]) = x->nedge;
+        x->last[g] = x->nedge++;
+      }
+      continue;
+    }
+    int def = nt_is_class_or_mod_kind(nt_kind(nt, id)), alias = 0, known = x->names.n;
+    int v = def ? class_def_super(nt, id) : exr_value_class(nt, nt_ref(nt, id, "value"), &alias);
+    int sup = v >= 0 ? exr_resolve(x, nt, par, id, v) : EXR_ABSENT;
+    int g = exr_define(x, nt, par, id);
+    if (def && g >= 0 && !x->twice[g] && x->to[g] >= 0) g = x->to[g];   /* (`B = A; class B`: A reopened) */
+    x->of[id] = g;
+    if (g < 0) continue;
+    if (!def && g < known) { x->twice[g] = 1; continue; }
+    if (alias && (sup >= 0 || sup == EXR_BUILTIN)) { x->to[g] = sup; continue; }
+    if (v >= 0 && x->at[g] < 0 && x->to[g] == g) { x->at[g] = id; x->sup[g] = sup; }
+  }
+  /* A superclass not found among the names ahead of it (a file whose place is not known): among all */
+  int nn = x->names.n, *kid = sp_xmalloc(sizeof(int) * n), *edge = sp_xmalloc(sizeof(int) * 2 * n);
+  for (int g = 0; g < nn; g++) {
+    kid[g] = -1;
+    if (x->sup[g] != EXR_OTHER) continue;
+    int alias = 0, id = x->at[g];
+    int v = nt_is_class_or_mod_kind(nt_kind(nt, id)) ? class_def_super(nt, id) : exr_value_class(nt, nt_ref(nt, id, "value"), &alias);
+    x->sup[g] = exr_resolve(x, nt, par, id, v);
+  }
+  for (int g = 0; g < nn; g++) {
+    x->exc[g] = !x->twice[g] && (x->sup[g] == EXR_BUILTIN || is_builtin_exception_name(x->names.key[g]));
+    edge[2 * g] = g;
+    edge[2 * g + 1] = -1;
+    if (x->sup[g] >= 0) { edge[2 * g + 1] = kid[x->sup[g]]; kid[x->sup[g]] = g; }
+  }
+  exr_spread(x, kid, edge);
+  for (int g = 0; g < nn; g++) x->own[g] = x->exc[g] && !is_builtin_exception_name(x->names.key[g]);
+  exr_spread(x, x->mix, x->edge);
+  free(kid); free(edge);
+}
+static void exr_names_free(ExrNames *x) {
+  for (int k = 0; k < x->names.n; k++) free((char *)x->names.key[k]);
+  anh_free(&x->names); anh_free(&x->inner);
+  free(x->of); free(x->seq); free(x->to); free(x->sup); free(x->at); free(x->mix); free(x->last); free(x->pre); free(x->own); free(x->open); free(x->edge);
+  free(x->exc); free(x->twice); free(x->work);
+}
+/* The definition whose body statement list is: a class or module, or the write of `E = Class.new(S) do ... end` */
+static int exr_owner(const NodeTable *nt, const int *par, int list) {
+  int d = list >= 0 && nt_kind(nt, list) == NK_StatementsNode ? par[list] : -1;
+  if (d >= 0 && nt_kind(nt, d) == NK_BlockNode) d = par[d] >= 0 ? par[par[d]] : -1;
+  return d >= 0 && class_def_opens_frame(nt, d) && class_def_body(nt, d) == list ? d : -1;
+}
+static const char *const exr_own[] = { "message", "to_s", "inspect", "backtrace", "cause", "detailed_message", "full_message", NULL };
+/* Which of the names is s, its first n bytes: an index, or -1 */
+static int exr_name(const char *s, size_t n) {
+  for (int k = 0; s && exr_own[k]; k++) if (strlen(exr_own[k]) == n && !strncmp(s, exr_own[k], n)) return k;
+  return -1;
+}
+/* Does attribute word id, its names all literal, give one of the names? */
+static int exr_word_names(const NodeTable *nt, int id) {
+  int an = 0, hit = 0;
+  if (nt_ref(nt, id, "receiver") >= 0 || nt_ref(nt, id, "block") >= 0) return 0;
+  const int *av = nt_call_args(nt, id, &an);
+  for (int i = 0; i < an; i++) {
+    const char *v = sym_or_str_literal(nt, av[i]);
+    if (!v || strlen(v) > 200) return 0;
+    hit |= exr_name(v, strlen(v)) >= 0;
+  }
+  return hit;
+}
+/* The attribute word `word` of the n names in av, a node like `like` */
+static int exr_word(NodeTable *nt, int like, const char *word, const int *av, int n) {
+  int args = fwd_new_node_like(nt, like, "ArgumentsNode"), w = fwd_new_node_like(nt, like, "CallNode");
+  nt_node_set_arr(nt, args, "arguments", av, n);
+  nt_node_set_str(nt, w, "name", word);
+  nt_node_set_ref(nt, w, "receiver", -1);
+  nt_node_set_ref(nt, w, "arguments", args);
+  return w;
+}
+static int biv_attr_defs(NodeTable *nt, int call, int **defs, int *nd);
+/* What stands in word id's place, in the order it gives its names: a def for each reader of one of the names, and the
+   other names as they were. An accessor's writer stays an attribute, which a write on a rescued value finds, unless an
+   exception class writes that setter as a def (defs_setter): the attribute writers are then not found
+   (exc_writers_make). */
+static void exr_split_word(NodeTable *nt, int id, const char *defs_setter, int **out, int *n) {
+  const char *word = nt_str(nt, id, "name");
+  int an = 0, from = 0, writes = sp_streq(word, "attr_accessor");
+  const int *av0 = nt_call_args(nt, id, &an);
+  int *av = sp_xmalloc(sizeof(int) * (size_t)an);
+  memcpy(av, av0, sizeof(int) * (size_t)an);
+  for (int i = 0; i <= an; i++) {
+    const char *v = i < an ? nt_str(nt, av[i], "value") : NULL;
+    int k = v ? exr_name(v, strlen(v)) : -1;
+    if (i < an && k < 0) continue;
+    if (i > from) xc_push(out, n, exr_word(nt, id, word, av + from, i - from));
+    from = i + 1;
+    if (i == an) break;
+    biv_attr_defs(nt, exr_word(nt, id, writes && defs_setter[k] ? word : "attr_reader", av + i, 1), out, n);
+    if (writes && defs_setter[k]) {   /* (an attribute writer's parameter has no name) */
+      int rn = 0;
+      const int *rq = nt_arr(nt, nt_ref(nt, (*out)[*n - 1], "parameters"), "requireds", &rn);
+      if (rn) nt_node_set_int(nt, rq[0], "desugared_param", DPN_NAMELESS);
+    }
+    if (writes && !defs_setter[k]) xc_push(out, n, exr_word(nt, id, "attr_writer", av + i, 1));
+  }
+  free(av);
+}
+/* Does the text of string node id define a method named w (`class_eval "def self.attr_reader(n) = n"`)? */
+static int exr_text_defines(const NodeTable *nt, int id, const char *w) {
+  const char *t = nt_str(nt, id, "content");
+  if (!t) t = nt_str(nt, id, "unescaped");
+  for (const char *p = t; p && (p = strstr(p, w)); p += strlen(w)) {
+    const char *q = p, *e = p + strlen(w);
+    if (isalnum((unsigned char)*e) || (*e && strchr("_?!=", *e))) continue;
+    if (q > t && q[-1] == '.') for (q--; q > t && (isalnum((unsigned char)q[-1]) || strchr("_:", q[-1])); ) q--;
+    int sp = q > t && isspace((unsigned char)q[-1]);
+    while (q > t && isspace((unsigned char)q[-1])) q--;
+    if (sp && q - t >= 3 && !strncmp(q - 3, "def", 3)) return 1;
+  }
+  return 0;
+}
+/* May a bare call of attribute word w in a class body run a method of the program's, or none: the program defines,
+   aliases or undefines the word */
+static int exr_word_own(Compiler *c, const char *w) {
+  const NodeTable *nt = c->nt;
+  if (an_user_method_reaches(c, w, 1)) return 1;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int used = 0, an = 0;
+    const char *m = call_sent_name(nt, id, &used);
+    if (!m || !(sp_streq(m, "define_singleton_method") || sp_streq(m, "undef_method") || is_alias_method_name(m))) continue;
+    const int *av = nt_call_args(nt, id, &an);
+    if (!sp_streq(m, "undef_method") && an > used + 1) an = used + 1;   /* (an alias_method's other name is the old one) */
+    for (int i = used; i < an; i++) {
+      const char *v = vis_arg_name(nt, av[i]);   /* (NULL for a name that is no literal) */
+      if (v && sp_streq(v, w)) return 1;
+    }
+  }
+  NT_FOREACH_KIND(nt, NK_UndefNode, id) {
+    int n = 0;
+    const int *v = nt_arr(nt, id, "names", &n);
+    for (int i = 0; i < n; i++) {
+      const char *u = sym_or_str_literal(nt, v[i]);
+      if (u && sp_streq(u, w)) return 1;
+    }
+  }
+  NT_FOREACH_KIND(nt, NK_StringNode, id) if (exr_text_defines(nt, id, w)) return 1;
+  return 0;
+}
+/* `attr_reader :code, :message` in an exception class -> `attr_reader :code; def message = @message`: the runtime
+   answers these names for an exception itself, and only a def of the class's comes ahead of it. Not in a builtin
+   exception, nor in a module, which one may mix in: the def would answer for the builtins' own exceptions too */
+int desugar_exc_text_readers(Compiler *c) {
+  static const char *const words[] = { "attr_reader", "attr_accessor", "attr", NULL };
+  NodeTable *nt = (NodeTable *)c->nt;
+  int *hit = NULL, nhit = 0, cap = 0, m = 0;
+  for (int w = 0; words[w]; w++) {
+    int own = -1;
+    for (int id = an_calls_named_first(c, words[w]); id >= 0 && own <= 0; id = an_calls_named_next(id)) {
+      if (!exr_word_names(nt, id)) continue;
+      /* (a split accessor leaves an attr_writer) */
+      if (own < 0) own = exr_word_own(c, words[w]) || (w == 1 && exr_word_own(c, "attr_writer"));
+      if (own) break;
+      SP_VEC_ENSURE(hit, cap, nhit + 1, 8);
+      hit[nhit++] = id;
+    }
+  }
+  if (!nhit) return 0;
+  ExrNames x;
+  const int *par = comp_parent_map(c);
+  int n0 = nt->count;
+  exr_names_build(&x, nt, par, n0);
+  char setter[sizeof exr_own / sizeof *exr_own] = {0};
+  int *body = sp_xmalloc(sizeof(int) * (size_t)nhit);
+  char *read = sp_xcalloc((size_t)nhit, 1);   /* (a class body whose value, the names, is read; Class.new drops its block's) */
+  for (int h = 0; h < nhit; h++) {
+    int g = exr_body_name(&x, nt, par, hit[h]);
+    if (g < 0 || !x.own[g]) continue;
+    body[m] = par[hit[h]];
+    read[m] = nt_kind(nt, par[body[m]]) != NK_BlockNode && !ct_value_discarded(nt, par, hit[h]);
+    hit[m++] = hit[h];
+  }
+  if (m) NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *nm = nt_str(nt, d, "name");
+    size_t l = nm ? strlen(nm) : 0;
+    int k = l && nm[l - 1] == '=' && nt_ref(nt, d, "receiver") < 0 ? exr_name(nm, l - 1) : -1;
+    int g = k >= 0 ? exr_body_name(&x, nt, par, d) : -1;
+    if (g >= 0 && x.exc[g]) setter[k] = 1;
+  }
+  exr_names_free(&x);
+  for (int h = 0; h < m; h++) {
+    int id = hit[h], an = 0, bn = 0, nd = 0, nb = 0, *defs = NULL;
+    const int *av = nt_call_args(nt, id, &an);
+    for (int i = 0; i < an; i++) {   /* (`attr_reader "message"`) */
+      if (nt_kind(nt, av[i]) == NK_SymbolNode) continue;
+      const char *v = nt_name_hold(nt, sym_or_str_literal(nt, av[i]));
+      nt_node_reset_keep_loc(nt, av[i], "SymbolNode");
+      nt_node_set_str(nt, av[i], "value", v);
+    }
+    exr_split_word(nt, id, setter, &defs, &nd);
+    const int *bb = nt_arr(nt, body[h], "body", &bn);
+    int val = read[h] && bb[bn - 1] == id ? cvb_attr_names_node(nt, id, id) : -1;
+    bb = nt_arr(nt, body[h], "body", &bn);
+    int *to = sp_xmalloc(sizeof(int) * (size_t)(bn + nd + 1));
+    for (int i = 0; i < bn; i++) {
+      if (bb[i] != id) to[nb++] = bb[i];
+      for (int k = 0; bb[i] == id && k < nd; k++) to[nb++] = defs[k];
+    }
+    if (val >= 0) to[nb++] = val;
+    nt_node_set_arr(nt, body[h], "body", to, nb);
+    free(to); free(defs);
+  }
+  free(hit); free(body); free(read);
+  if (m) comp_grow_node_arrays(c);
+  return m > 0;
+}
+
 /* Is the superclass a path write's Class.new names (if any) a class the walk
    knows, or a core class? */
 static int pb_super_known(const NodeTable *nt, const int *parent, InhNames *r, char **qn, int id) {

@@ -60841,6 +60841,7 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_GUARDED_INCLUDE);            /* include M unless include?(M) -> include M */
   lower_run(c, &lc, LW_UNDEF_RESCUED);              /* undef_method :method_missing rescue nil -> undef_method */
   lower_run(c, &lc, LW_CONST_LOCAL_MIXIN);          /* m = M; include m -> m = M; include M */
+  AN_STEP_V("desugar_exc_text_readers", desugar_exc_text_readers(c));   /* attr_reader :message in an exception class -> def message = @message */
   AN_STEP_V("desugar_defined_sends", desugar_defined_sends(c));   /* defined?(x.send(:m)) -> defined?(x.itself(:m)), defined?(Class.new) -> defined?(Class.name) */
   lower_run(c, &lc, LW_CONST_SET_WRITE);            /* M.const_set(:N, v) -> M::N = v, a constant write to every pass */
   AN_STEP_V("desugar_table_loop_const_sets", desugar_table_loop_const_sets(c)); /* %w[A B].each { |n| const_set(n, Class.new(P)) } -> one copy per entry, ahead of the builder lowering */

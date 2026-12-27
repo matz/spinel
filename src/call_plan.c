@@ -2229,8 +2229,8 @@ static int exc_surface_name(const char *name) {
 /* The exception classes whose own writer `x.base = v` on a rescued value reaches, kept by base: those that have it for as
    long as an instance may exist and where no visibility word, undef or remove_method may change it (elab_name_restricted):
    any other write keeps its NoMethodError. None for a name an exception class of the program's has a method of too, whose
-   dispatch is the method's, nor a class with a reader of a name the runtime answers for an exception itself
-   (`attr_accessor :message`): that reader is the runtime's, which does not read what the writer stores. Nor one with a
+   dispatch is the method's, nor a class with an attribute reader of a name the runtime answers for an exception itself
+   (a def of it is the class's own): that reader is the runtime's, which does not read what the writer stores. Nor one with a
    private or protected reader, which an operator write would read unasked. The entries stand while the tree, the record,
    the scopes and the class tables do; cond lists the words that rule the name out by their receiver's type, which moves
    with none of these and is asked each time. */
@@ -2271,7 +2271,7 @@ static void exc_writers_make(Compiler *c, const char *base, ExcWriters *w) {
     if (some < 0 && (poly_exc_cand(c, setter) || (some = elab_name_restricted(c, setter, &w->cond, &w->ncond)) == ELAB_RESTRICTED)) break;
     if (!elab_instance_has(c, k, setter) || (some && elab_method_restricted(c, k, setter))) continue;
     if (call_answers(c, -1, k, base, 0, NULL)) {
-      if (exc_surface_name(base)) continue;
+      if (exc_surface_name(base) && call_target(c, -1, k, base, 0, NULL) < 0) continue;   /* (the nearest one's: an attribute may hide a def) */
       mtab_enter(c);   /* (the plan's own read: the reader's visibility in the table) */
       int vis = comp_method_vis_in_chain(c, k, base);
       mtab_leave(c);

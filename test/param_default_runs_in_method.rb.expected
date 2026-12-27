@@ -1,0 +1,22 @@
+:early
+[1, 2]
+:r
+[10, 10]
+[1, nil]
+[1, 2]
+[1, 1]
+[5, nil]
+[1, 7]
+false
+true
+:given
+5
+6
+true
+false
+4
+11
+[3, 3, 7, 8]
+true
+false
+65

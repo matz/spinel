@@ -34674,6 +34674,30 @@ static void emit_native_flag(void *ud, int load) {
   native_load_flag(q->c->nt, load, fl, sizeof fl);
   emit_native_flag_decl(q->b, fl);
 }
+/* Row of a library without a file, `path` as a require names it, in table
+   `t` (emit_required_table), once: its flag, declared in `b`, or none for
+   one that is loaded already. 1 where it was added. */
+static int emit_required_fileless(Buf *b, Buf *t, const char *path, int native) {
+  size_t len = strlen(path);
+  if (len > 3 && !strcmp(path + len - 3, ".rb")) len -= 3;
+  char *feat = strndup(path, len), flag[96];
+  if (!feat) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  Buf lit; memset(&lit, 0, sizeof lit);
+  emit_str_literal(&lit, feat);
+  char *key = sp_xmalloc(strlen(lit.p) + 16);
+  sprintf(key, "{NULL, %s,", lit.p);
+  int add = !t->p || !strstr(t->p, key);
+  if (add) {
+    int own = native && !is_native_lib_at_boot(feat);
+    if (own) {
+      native_path_flag(path, flag, sizeof flag);
+      buf_printf(b, "static int %s;\n", flag);
+    }
+    buf_printf(t, "{NULL, %s, %s%s, NULL}, ", lit.p, own ? "&" : "", own ? flag : "NULL");
+  }
+  free(key); free(lit.p); free(feat);
+  return add;
+}
 /* What a path computed when it runs and known to no set may name
    (sp_require_search): each file of the program with its flag and
    function, each native library with its flag, each feature loaded already
@@ -34701,25 +34725,14 @@ static void emit_required_table(Compiler *c, Buf *b, const unsigned char *has) {
   free(defines);
   NT_FOREACH_KIND(nt, NK_LoadNode, id) {
     const char *how = nt_str(nt, id, "how"), *path = nt_str(nt, id, "path");
-    if (!path || !(is_load_how_core(how) || is_load_how_native(how))) continue;
-    size_t len = strlen(path);
-    if (len > 3 && !strcmp(path + len - 3, ".rb")) len -= 3;
-    char *feat = strndup(path, len), flag[96];
-    if (!feat) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-    Buf lit; memset(&lit, 0, sizeof lit);
-    emit_str_literal(&lit, feat);
-    char *key = sp_xmalloc(strlen(lit.p) + 16);
-    sprintf(key, "{NULL, %s,", lit.p);
-    if (!t.p || !strstr(t.p, key)) {
-      int own = is_load_how_native(how) && !is_native_lib_at_boot(path);
-      if (own) {
-        native_load_flag(nt, id, flag, sizeof flag);
-        buf_printf(b, "static int %s;\n", flag);
-      }
-      buf_printf(&t, "{NULL, %s, %s%s, NULL}, ", lit.p, own ? "&" : "", own ? flag : "NULL");
-      count++;
+    if (path && (is_load_how_core(how) || is_load_how_native(how))) count += emit_required_fileless(b, &t, path, is_load_how_native(how));
+    /* (and the ones a computed path may name) */
+    for (const char *l = nt_str(nt, id, "fileless"), *e; l && *l && (e = strchr(l, '\n')); l = e + 1) {
+      char *name = strndup(l + 1, (size_t)(e - l - 1));
+      if (!name) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      count += emit_required_fileless(b, &t, name, *l == 'n');
+      free(name);
     }
-    free(key); free(lit.p); free(feat);
   }
   buf_printf(b, "static const sp_LoadCand sp_load_candidates[] = {%s{NULL, NULL, NULL, NULL} };\nstatic const int sp_nload_candidates = %d;\n",
              t.p ? t.p : "", count);

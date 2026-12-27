@@ -119,7 +119,16 @@ SPINEL = bin/spinel
 # $(SEC_FLAGS) the package's own rule compiles it with: on Windows they carry
 # lib/win32's POSIX headers, without which sp_sched.h's <poll.h> is not found
 # there and the package dropped out with OpenSSL installed.
-SP_OSSL_PROBE = $(shell d=$$(mktemp -d) && printf '\043include <openssl/ssl.h>\nint main(void){return TLS_client_method()!=0;}\n' > $$d/p.c 2>/dev/null && $(CC) $(1) $$d/p.c -lssl -lcrypto -o $$d/p >/dev/null 2>&1 && $(CC) $(1) $(SEC_FLAGS) -fsyntax-only -Ilib -Ipackages/openssl packages/openssl/sp_openssl.c >/dev/null 2>&1 && echo yes; rm -rf $$d)
+#
+# A static libcrypto (an OpenSSL built no-shared) brings its own needs to the
+# link, dlopen(3) and pthreads, which glibc before 2.34 keeps in libdl and
+# libpthread: without them on the probe's line a host whose only OpenSSL is
+# static answered "no", and the package dropped out. A shared libcrypto has
+# them recorded already, and the two cost nothing there. Not for a Windows
+# target, a cross-build from Linux included (CC=x86_64-w64-mingw32-gcc):
+# Windows has no libdl, and the probe would answer "no" there.
+SP_OSSL_PROBE_LIBS := $(if $(filter Windows_NT,$(OS))$(findstring -w64-mingw32-,$(CC)),,$(if $(filter Linux,$(shell uname -s)),-ldl -lpthread))
+SP_OSSL_PROBE = $(shell d=$$(mktemp -d) && printf '\043include <openssl/ssl.h>\nint main(void){return TLS_client_method()!=0;}\n' > $$d/p.c 2>/dev/null && $(CC) $(1) $$d/p.c -lssl -lcrypto $(SP_OSSL_PROBE_LIBS) -o $$d/p >/dev/null 2>&1 && $(CC) $(1) $(SEC_FLAGS) -fsyntax-only -Ilib -Ipackages/openssl packages/openssl/sp_openssl.c >/dev/null 2>&1 && echo yes; rm -rf $$d)
 OPENSSL_AVAILABLE := $(call SP_OSSL_PROBE,)
 ifneq ($(OPENSSL_AVAILABLE),yes)
 # `brew --prefix` first: it knows a non-default HOMEBREW_PREFIX, which the
@@ -2059,6 +2068,7 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extract
 	$(SPINEL) test/array_index_answer_never_nil_method_tail_return.rb --strict-rbs -c --no-line-map -o "$$tmp/aint.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (array_index_answer_never_nil_method_tail_return: a bit operation on a method's never-nil tail return boxed the index answers, refused under --strict-rbs)"; ok=0; }; \
 	{ $(SPINEL) test/array_index_answer_or_default.rb --strict-rbs -c --no-line-map -o "$$tmp/aino.c" >/dev/null 2>&1 && ! grep -q 'sp_poly_truthy(_t' "$$tmp/aino.c"; } || { echo "infer-test: FAIL (array_index_answer_or_default: an index answer whose nil an || replaces was boxed for a bit operation elsewhere)"; ok=0; }; \
 	{ $(SPINEL) test/array_index_answer_bitwise_or_nil.rb --strict-rbs -o "$$tmp/aion" >/dev/null 2>&1 && "$$tmp/aion" 2>/dev/null | cmp -s - test/array_index_answer_bitwise_or_nil.rb.expected; } || { echo "infer-test: FAIL (array_index_answer_bitwise_or_nil: under --strict-rbs, a nil beside an index answer's || default was not dispatched as nil by a bit operation)"; ok=0; }; \
+	{ $(SPINEL) test/param_default_rbs_pinned.rb --strict-rbs -o "$$tmp/pdrp" >/dev/null 2>&1 && "$$tmp/pdrp" >"$$tmp/pdrp.out" 2>/dev/null && cmp -s "$$tmp/pdrp.out" test/param_default_rbs_pinned.rb.expected; } || { echo "infer-test: FAIL (param_default_rbs_pinned: under --strict-rbs, a default of a method with an RBS signature was moved into its body and refused)"; ok=0; }; \
 	if $(SPINEL) test/array_index_answer_or_default_nilable.rb --strict-rbs -o "$$tmp/aionn" >/dev/null 2>"$$tmp/aionn.err"; then "$$tmp/aionn" 2>/dev/null | cmp -s - test/array_index_answer_or_default_nilable.rb.expected; else grep -q 'strict-rbs: inline RBS annotation contradicted: pick is declared' "$$tmp/aionn.err"; fi || { echo "infer-test: FAIL (array_index_answer_or_default_nilable: under --strict-rbs, a method declared Integer? was neither refused for its boxed answer nor was its nil dispatched as nil by a bit operation)"; ok=0; }; \
 	else echo "infer-test: renarrow_param_fed_return, renarrow_store_fed_site_floor skipped (no rbs parser)"; fi; \
 	for t in rbs_seed_param_shares_caller_array; do \

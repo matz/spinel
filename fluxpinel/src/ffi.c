@@ -27,6 +27,11 @@
 #include <dlfcn.h>
 #include <dirent.h>
 #include <glob.h>
+/* an older glibc (2.28) declares RTLD_DEFAULT only for _GNU_SOURCE, which
+   the TU does not ask for; glibc's value */
+#ifndef RTLD_DEFAULT
+#define RTLD_DEFAULT ((void *)0)
+#endif
 /* Prefer <ffi.h> when present (e.g. Linux or a Homebrew/custom prefix),
    and fall back to the macOS SDK's <ffi/ffi.h> when none is on the path. */
 #if defined(__has_include)
@@ -231,6 +236,12 @@ static void fx_ffi_open(const char *lib) {
       if (dlopen(sp_sprintf("lib%s.so.%d", lib, v), RTLD_NOW | RTLD_GLOBAL)) return;
 #endif
   }
+#ifdef FX_LINKED_LIBS
+  /* a library linked into the binary (LINK_STATIC in the Makefile): the
+     functions of its package are the binary's own, so a system without
+     the shared one still runs the package */
+  if (strstr(FX_LINKED_LIBS, sp_sprintf(" %s ", lib))) return;
+#endif
   sp_raise_cls("LoadError", sp_sprintf("could not open library '%s': %s", lib, dlerror()));
 }
 

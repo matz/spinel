@@ -87,8 +87,10 @@ File.write(main_c, <<~C)
 C
 offs = compile_fail.map { |id| "-DFX_BOP_OFF_#{id}" }
 # crypt(3) is in libSystem on macOS, with no libcrypt to name (the Makefile
-# leaves it out there too)
+# leaves it out there too). dladdr(3), which the runtime's backtraces call,
+# is libdl's on glibc before 2.34: without it the link failed there.
 crypt_libs = RUBY_PLATFORM.include?("darwin") ? [] : ["-lcrypt"]
+crypt_libs << "-ldl" if RUBY_PLATFORM.include?("linux")
 log, ok = run("cc", *CFLAGS, "-I#{dir}", *offs, "-o", File.join(dir, "link_test"), unit, main_c,
               RT_ARCHIVE, "-lm", *crypt_libs, *RT_LIBS)
 File.write(File.join(dir, "link.log"), log)

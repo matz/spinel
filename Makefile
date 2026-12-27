@@ -2086,6 +2086,9 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extract
 	$(SPINEL) test/while_tail_nil_object.rb -c --no-line-map -o "$$tmp/wto.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (while_tail_nil_object: -c)"; ok=0; }; \
 	grep -qE '^static inline sp_Hit \* sp_rb_scan\(sp_String \* lv_s, sp_String \* lv_ch\);$$' "$$tmp/wto.c" && grep -qE '^static inline sp_Mark \* sp_rb_mark\(sp_int lv_n\);$$' "$$tmp/wto.c" && \
 	grep -qE '^static inline sp_Cell \* sp_rb_cell\(sp_int lv_n\);$$' "$$tmp/wto.c" || { echo "infer-test: FAIL (while_tail_nil_object: a method that returns an object early and ends in a loop boxed its value or took it by value, losing the nil)"; ok=0; }; \
+	for t in cmethod_copy_folded_override_arms cmethod_copy_folded_tail_new cmethod_copy_fold_receiver_classes cmethod_copy_folded_ctor_types cmethod_copy_folded_local_new cmethod_copy_folded_self_value; do \
+	SPINEL_CM_FOLD=1 $(SPINEL) test/$$t.rb -o "$$tmp/cmf" >/dev/null 2>&1 && "$$tmp/cmf" 2>/dev/null | cmp -s - test/$$t.rb.expected || { echo "infer-test: FAIL ($$t: with every class-method copy that can fold folded, it answered another value)"; ok=0; }; \
+	done; \
 	$(SPINEL) test/file_open_block_value.rb -c --no-line-map -o "$$tmp/fob.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (file_open_block_value: -c)"; ok=0; }; \
 	grep -qE '^static (inline |[A-Z_]+ )*void sp_PredWriter_s_write_scalar\(.*\);$$' "$$tmp/fob.c" && grep -qE '^static (inline |[A-Z_]+ )*sp_int sp_line_count\(.*\);$$' "$$tmp/fob.c" && grep -qE '^static (inline |[A-Z_]+ )*sp_oint sp_maybe\(.*\);$$' "$$tmp/fob.c" || { echo "infer-test: FAIL (file_open_block_value: File.open with a block boxed its block's value)"; ok=0; }; \
 	rm -rf "$$tmp/rfsig" && mkdir -p "$$tmp/rfsig" && $(SPINEL) test/infer/rbs_seed_ivar_fresh_array.rb --emit-rbs -o "$$tmp/rfsig/rf.rbs" >/dev/null 2>&1 && \

@@ -6116,6 +6116,64 @@ static int cmf_decide(Compiler *c, int d, const unsigned char *loop_callees) {
   return h;
 }
 
+/* The nodes of node id's tree, counted up to cap */
+static int cmf_nodes(const NodeTable *nt, int id, int cap) {
+  if (id < 0 || cap < 1) return 0;
+  int n = 1, nr = nt_num_refs(nt, id), na = nt_num_arrs(nt, id);
+  for (int i = 0; i < nr && n < cap; i++) n += cmf_nodes(nt, nt_ref_at(nt, id, i), cap - n);
+  for (int i = 0; i < na && n < cap; i++) {
+    int m = 0;
+    const int *v = nt_arr_at(nt, id, i, &m);
+    for (int j = 0; j < m && n < cap; j++) n += cmf_nodes(nt, v[j], cap - n);
+  }
+  return n;
+}
+/* A folded copy costs the C compiler the function that calls the original and an arm of each call that differs, and
+   the compiler the C of both. Where the copies of an original are too short or too few to save more than that, they
+   keep their own, unless a longer copy that folds calls one. (Measured on the tests that fold: an arm is worth some 8
+   nodes of a body, and an original's copies of less than 120 in all built no faster folded.) */
+enum { CMF_LEAST_NODES = 16, CMF_ARM_NODES = 8, CMF_LEAST_SAVED = 120 };
+static void cmf_leave_short(Compiler *c) {
+  unsigned char *keep = sp_xcalloc((size_t)c->nscopes + 1, 1);
+  int *arms = sp_xcalloc((size_t)c->nscopes + 1, sizeof(int)), *saved = sp_xcalloc((size_t)c->nscopes + 1, sizeof(int));
+  for (int i = 0; i < g_cmf.narm; i++) arms[g_cmf.arm[i].copy] += g_cmf.arm[i].differ == 1 || g_cmf.arm[i].differ == 3;
+  for (int s = 1; s < c->nscopes; s++) {
+    if (g_cmf.host[s] < 0) continue;
+    int cost = CMF_ARM_NODES * arms[s], n = cmf_nodes(c->nt, c->scopes[s].body, cost + CMF_LEAST_SAVED) - cost;
+    keep[s] = n >= CMF_LEAST_NODES;
+    if (keep[s]) saved[g_cmf.host[s]] += n;
+  }
+  for (int s = 1; s < c->nscopes; s++)
+    if (keep[s] && saved[g_cmf.host[s]] < CMF_LEAST_SAVED) keep[s] = 0;
+  for (int grew = 1; grew; ) {
+    grew = 0;
+    for (int i = 0; i < g_cmf.narm; i++) {
+      const CmFoldArm *r = &g_cmf.arm[i];
+      if (r->differ == 2 && keep[r->copy] && g_cmf.host[r->target] >= 0 && !keep[r->target]) keep[r->target] = grew = 1;
+    }
+  }
+  memset(g_cmf.is_host, 0, (size_t)c->nscopes + 1);
+  for (int s = 1; s < c->nscopes; s++) {
+    if (!keep[s]) g_cmf.host[s] = -1;
+    else g_cmf.is_host[g_cmf.host[s]] = 1;
+  }
+  free(keep); free(arms); free(saved);
+}
+
+/* Do the copies of any one method have the nodes cmf_leave_short asks for? (else none is compared) */
+static int cmf_any_saves(Compiler *c) {
+  int *sum = NULL, any = 0;
+  for (int s = 1; s < c->nscopes && !any; s++) {
+    const Scope *o = &c->scopes[s];
+    if (!o->is_cmethod_copy || o->def_node < 0 || o->def_node >= c->nt->count) continue;
+    if (!sum) sum = sp_xcalloc((size_t)c->nt->count, sizeof(int));
+    int n = cmf_nodes(c->nt, o->body, CMF_LEAST_SAVED);
+    if (n >= CMF_LEAST_NODES) any = (sum[o->def_node] += n) >= CMF_LEAST_SAVED;
+  }
+  free(sum);
+  return any;
+}
+
 /* Settle which copies fold, before any method is emitted */
 static void cm_fold_plan(Compiler *c, const unsigned char *loop_callees) {
   free(g_cmf.host); free(g_cmf.is_host); free(g_cmf.arm);
@@ -6126,10 +6184,11 @@ static void cm_fold_plan(Compiler *c, const unsigned char *loop_callees) {
   const char *ck = getenv("SPINEL_CM_FOLD_CHECK");
   g_cmf.check = ck && ck[0] == '1';
   for (int s = 0; s < c->nscopes; s++) g_cmf.host[s] = -1;
-  /* (off: a copy whose override answers another class of object folded too, and a call on that answer had no arm for
-     it. SPINEL_CM_FOLD=1 turns it on.) */
+  /* (SPINEL_CM_FOLD=0 folds none, =1 one of any length) */
   const char *on = getenv("SPINEL_CM_FOLD");
-  if (!on || !on[0] || on[0] == '0') return;
+  if (on && on[0] == '0') return;
+  int all = on && on[0] == '1';
+  if (!all && !cmf_any_saves(c)) return;
   /* (again while one folds: a copy that calls a sibling's copy folds once that copy has, cmf_walk's differ 2) */
   for (int grew = 1, pass = 0; grew && pass < 8; pass++) {
     grew = 0;
@@ -6142,6 +6201,7 @@ static void cm_fold_plan(Compiler *c, const unsigned char *loop_callees) {
       grew = 1;
     }
   }
+  if (!all) cmf_leave_short(c);
   int any = 0;
   for (int s = 1; s < c->nscopes && !any; s++) any = g_cmf.is_host[s];
   if (any) {

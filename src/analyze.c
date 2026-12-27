@@ -7128,6 +7128,11 @@ static int an_builtin_sub_each(Compiler *c, int ci) {
 int an_builtin_root_enum_each(Compiler *c, int ci, const char *name) {
   return an_builtin_sub_each(c, ci) && an_builtin_root_enum(c, ci, name);
 }
+/* Is a super of name in Hash or Array subclass ci Enumerable's walk of the object itself: where the class has an #each
+   of the program's, and in any Hash subclass, whose object the builtin Hash's own forms of those names do not take? */
+int an_builtin_root_enum_super(Compiler *c, int ci, const char *name) {
+  return an_builtin_root_enum_each(c, ci, name) || (comp_ary_is_hash(c, ci) && an_builtin_root_enum(c, ci, name));
+}
 /* Is ci such a subclass, and does the builtin it stands on define name itself (Array#find_index, Hash#any?), which
    walks the elements, not the subclass's #each? A name the builtin's tables do not hold (a helper of a builtin
    body) is no such name. */
@@ -48607,6 +48612,8 @@ static int splat_disp_resolve(Compiler *c, int id, const int *argv, int argc,
     int bx_lvar = bx >= 0 && nt_kind(nt, bx) == NK_LocalVariableReadNode;
     if (!subst && bk == NK_BlockNode && nt_int(nt, blk, "fwd_yield", 0)) P->fwd_blk = 1;
     if (!subst && bk == NK_BlockArgumentNode && cplan_builtin_call(c, id)) P->fwd_blk = 1;
+    /* (a super into a builtin that takes no argument: one arm makes the call, which takes the block as written) */
+    if (!subst && bk == NK_BlockNode && range && P->hi == 0 && cplan_builtin_call(c, id)) P->fwd_blk = 1;
     if (!subst && bx_lvar &&
         (sp_streq(cnm, "[]") || sp_streq(cnm, "[]=") || sp_streq(cnm, "slice") || sp_streq(cnm, "fetch") ||
          none || P->del_blk ||
@@ -54759,6 +54766,18 @@ static int enum_super_counts(const char *name, int *lo, int *hi) {
   }
   return 0;
 }
+/* Does a super of name mname in an instance method of a subclass of Array, Hash or another builtin with Enumerable
+   behind it reach the program's own `module Enumerable` method? Its copy for this site is ecopy, and the builtin has no
+   method of the name ahead of Enumerable's. */
+static int super_reaches_enum_reopen(Compiler *c, const Scope *st, const char *mname, int ecopy) {
+  if (ecopy < 0 || ecopy >= c->nt->count || !mname || st->is_prepend_copy ||
+      (!nt_pass_flag(c->nt, ecopy, NT_PF_ENUM_PROG_DEF) && !nt_int(c->nt, ecopy, "enum_own_def", 0))) return 0;
+  const char *root = comp_super_builtin_root(c, st->class_id, NULL);
+  int slot = root ? builtin_core_class_slot(root) : -1;
+  if (slot != CORE_ARRAY && slot != CORE_HASH && slot != CORE_RANGE) return 0;
+  const char *owner = builtin_super_owner(root, mname, 0);
+  return !owner || sp_streq(owner, "Enumerable") || sp_streq(owner, "Kernel") || sp_streq(owner, "Object");
+}
 /* Is call n the lowered super's call of mn, by its name or the one mark_enum_super renamed (detect, now find)? */
 static int lbs_named(const NodeTable *nt, int n, const char *mn) {
   const char *nm = nt_str(nt, n, "name"), *on = nt_str(nt, n, "orig_name");
@@ -54791,7 +54810,7 @@ static void lower_builtin_supers(Compiler *c) {
     const char *mname = comp_scope_super_user_name(c, st);
     /* (a Hash or Array subclass with its own #each: a method the builtin has from Enumerable walks that #each, not
        the builtin's elements, so its super is Enumerable's) */
-    if (path == BSP_ARRAY && mname && !s->is_cmethod && an_builtin_root_enum_each(c, st->class_id, mname)) {
+    if (path == BSP_ARRAY && mname && !s->is_cmethod && an_builtin_root_enum_super(c, st->class_id, mname)) {
       unsigned esh = cplan_super_args_shape(c, id, s);
       int erange[2];
       if (!(esh & SAS_KW) && (!(esh & SAS_SPLAT) || enum_super_counts(mname, &erange[0], &erange[1]))) path = BSP_NONE;
@@ -54803,9 +54822,11 @@ static void lower_builtin_supers(Compiler *c) {
     if (path == BSP_KERNEL && sp.mi < 0 && !s->is_cmethod && mname && st->class_id >= 0 && comp_enum_reaches(c, st->class_id) &&
         core_method_vis("Enumerable", mname, 0, NULL) == 1)
       path = BSP_NONE;
+    int prog_enum = sp.mi < 0 && !s->is_cmethod && super_reaches_enum_reopen(c, st, mname, ecopy);
+    if (prog_enum) path = BSP_NONE;
     int relems = 0, reopen_enum = path == BSP_NONE && sp.mi < 0 && !s->is_cmethod && mname && reopen_enum_super(c, st, mname, &relems);
     int enum_super = path == BSP_NONE && sp.mi < 0 && !s->is_cmethod && mname &&
-                     (comp_enum_reaches(c, st->class_id) || reopen_enum || an_builtin_root_enum_each(c, st->class_id, mname)) &&
+                     (comp_enum_reaches(c, st->class_id) || prog_enum || reopen_enum || an_builtin_root_enum_super(c, st->class_id, mname)) &&
                      (ecopy >= 0 || core_method_vis("Enumerable", mname, 0, NULL) == 1);   /* (not is_array_enum_method's Array-only extras: join) */
     if (path == BSP_NONE && !enum_super) continue;
     int blk = nt_ref(nt, id, "block");
@@ -54859,6 +54880,8 @@ static void lower_builtin_supers(Compiler *c) {
        not take, is a switch on that length over the counts the plan gives, cplan_super_gathered) */
     int spread = enum_spread || ((path == BSP_OBJECT || path == BSP_ARRAY || path == BSP_PREPENDED) && (sh & SAS_SPLAT) &&
                                  cplan_super_gathered(c, id, &range[0], &range[1]));
+    /* (each_with_index and the like hand their arguments on to #each: an Array's takes none) */
+    if (!spread && path == BSP_ARRAY && (sh & SAS_SPLAT) && enum_each_args_name(mname)) range[0] = range[1] = 0, spread = 1;
     /* (Enumerable's methods carry no owner counts: the site's copy gives them) */
     if (!spread && path == BSP_PREPENDED && ecopy >= 0 && ((sh & SAS_SPLAT) || bare)) {
       int cpn = nt_ref(nt, ecopy, "parameters"), crn = 0, con = 0;

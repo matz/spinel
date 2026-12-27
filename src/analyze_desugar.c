@@ -26236,16 +26236,17 @@ static int ll_recv_may_widen(Compiler *c, int id, const char *name) {
      io.gets  ->  (t = io; t.is_a?(Src) ? t.gets : t.gets)
    The first is that def's call; id is the second, the builtin one, whose $_ the caller writes. Answers the
    statements that hold id now, or -1 where the call is left alone: no such class, one without a name to test, one
-   with its own gets and the builtin readline, which would set $_, or a call with a literal block.
-   A `io&.gets` goes to the first for a nil too, which answers nil and keeps $_, so one on any receiver is split. */
+   with its own gets and the builtin readline, which would set $_, or a call with a literal block that a def of the program's may run.
+   A `io&.gets` goes to the first for a nil too, which answers nil and keeps $_, so one on any receiver is split: for
+   the nil alone where the receiver is typed as an IO or a StringIO. */
 static int ll_split_by_owner(Compiler *c, int id, int recv, const char *nm, int par) {
   NodeTable *nt = (NodeTable *)c->nt;
   int blk = nt_ref(nt, id, "block");
-  int safe = nt_int(nt, id, "safe_nav", 0);
-  if ((!safe && infer_type(c, recv) != TY_POLY) || (blk >= 0 && nt_kind(nt, blk) != NK_BlockArgumentNode)) return -1;
+  int safe = nt_int(nt, id, "safe_nav", 0), poly = infer_type(c, recv) == TY_POLY;
+  if (!safe && !poly) return -1;
   int is_readline = sp_streq(nm, "readline"), n = 0, ok = 1;
   int *owners = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1));
-  for (int k = 0; k < c->nclasses && ok; k++) {
+  for (int k = 0; k < c->nclasses && ok && poly; k++) {
     int own = ll_own_def(c, id, k, nm);
     if (!own && is_readline && ll_own_def(c, id, k, "gets")) {
       if (comp_native_binding_class(c, k, nm) >= 0 || is_builtin_reopen(c->classes[k].name)) ok = 0;
@@ -26256,6 +26257,10 @@ static int ll_split_by_owner(Compiler *c, int id, int recv, const char *nm, int 
     if (p >= 0 && (ll_own_def(c, id, p, nm) || (is_readline && ll_own_def(c, id, p, "gets")))) continue;
     if (!class_ruby_name(c, k)) ok = 0;
     owners[n++] = k;
+  }
+  if (blk >= 0 && nt_kind(nt, blk) != NK_BlockArgumentNode) {
+    if (n) ok = 0;
+    else if (ok) nt_node_set_ref(nt, id, "block", -1);   /* (the builtin one calls none) */
   }
   char tn[64];
   snprintf(tn, sizeof tn, "__llr_%s", comp_node_tag(c, id));

@@ -5010,10 +5010,10 @@ static const char *sp_mload_name(sp_RbVal v) {
   SP_GC_ROOT_STR(s);
   return sp_str_from_bytes(s, (size_t)sp_str_byte_len(s));
 }
-/* (Marshal.load makes every Array it reads a boxed PolyArray) */
+/* (an Array of any kind: Marshal.load makes a PolyArray, but its proc may answer one of Strings alone) */
 static void sp_mload_array(sp_RbVal v) {
   extern const char *sp_poly_class_name(sp_RbVal v);
-  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_POLY_ARRAY && v.v.p) return;
+  if (v.tag == SP_TAG_OBJ && v.v.p && (v.cls_id == SP_BUILTIN_POLY_ARRAY || (sp_json_kind_fn && sp_json_kind_fn(v) == 1))) return;
   sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Array", v.tag == SP_TAG_NIL ? "nil" : sp_poly_class_name(v)));
 }
 sp_RbVal sp_addrinfo_mload(sp_RbVal d) {
@@ -5044,6 +5044,11 @@ sp_RbVal sp_addrinfo_mload(sp_RbVal d) {
     const char *host = sp_poly_arg_str_chk_slow(h);
     SP_GC_ROOT_STR(host);
     if (strlen(host) != sp_str_byte_len(host)) sp_raise_cls("ArgumentError", "string contains null byte");
+    if (p.tag != SP_TAG_INT && p.tag != SP_TAG_NIL && !sp_rbval_is_string(p)) {
+      /* (the program's to_str may change the host's String) */
+      host = sp_str_from_bytes(host, (size_t)sp_str_byte_len(host));
+      p = sp_box_str_new(sp_poly_arg_str_chk_slow(p));
+    }
     sp_net_addr_row row;
     /* (a number: the dump has no service's name, and CRuby's load looks none up) */
     if (sp_rbval_is_string(p)) {

@@ -560,6 +560,7 @@ module Psych
         doc_marker_at(@line)
         @i += 3
         skip_space
+        document_start(false)
         if eol?
           skip_to_content
           value = (eof? || doc_marker?) ? nil : parse_block_node(-1)
@@ -571,6 +572,7 @@ module Psych
       error("did not find expected <document start>", nil, 0, 0) if directives
       return [false, nil] if eof?
       error("did not find expected node content", "while parsing a block node") if doc_marker?
+      document_start(true)
       [true, finish_document(parse_block_node(-1), false)]
     end
 
@@ -656,6 +658,7 @@ module Psych
         start_line = @line
         start_col = col
         # an anchor on the line above is the mapping's, when this is its first key
+        return parse_block_mapping(start_col) if !inline && streaming_events? && flow_key_here?
         return parse_block_mapping(start_col) if !inline && @early_anchor && flow_key_here?
         v = parse_flow_node(0)
         skip_space
@@ -728,6 +731,7 @@ module Psych
         if !eol? && (mapping_key_here? || flow_key_here?)
           @i = pstart
           @early_anchor = same_collection_tag?(outer_tag) ? outer_anchor : nil
+          node_props(outer_anchor, outer_tag) if streaming_events?
           return finish_node(parse_block_mapping(pcol), outer_anchor, outer_tag)
         end
         anchor ||= outer_anchor
@@ -747,8 +751,10 @@ module Psych
           return alias_after_property(parent, anchor, tag, node_line, node_col) if byte == 42 && parent < 0 && !mapping_key_here?
           if tag && col > parent && !eof? && !doc_marker? && !seq_entry? && !mapping_key_here?
             error("did not find expected key", "while parsing a block mapping") if byte == 42
+            node_props(anchor, tag, node_line, node_col) if streaming_events? && (anchor || tag)
             parse_tagged(tag, parent, false)   # (a scalar is read by its tag)
           else
+            node_props(anchor, tag, node_line, node_col) if streaming_events? && (anchor || tag)
             block_node_or_nil(parent, indentless)
           end
         elsif block
@@ -760,6 +766,12 @@ module Psych
             return parse_block_mapping(pcol)
           elsif byte == 91 || byte == 123
             # so are those of a collection that is a key (`&a [1]: v`)
+            if streaming_events? && flow_key_here?
+              @i = pstart
+              @early_anchor = nil
+              return parse_block_mapping(pcol)
+            end
+            node_props(anchor, tag, node_line, node_col) if streaming_events? && (anchor || tag)
             line = @line
             v = parse_flow_node(0)
             skip_space
@@ -767,9 +779,11 @@ module Psych
             expect_line_end
             v
           else
+            node_props(anchor, tag, node_line, node_col) if streaming_events? && (anchor || tag)
             parse_tagged(tag, parent, false)
           end
         else
+          node_props(anchor, tag, node_line, node_col) if streaming_events? && (anchor || tag)
           parse_tagged(tag, parent, true)
         end
       mark_props(finish_node(value, anchor, tag), node_line, node_col)
@@ -1190,6 +1204,7 @@ module Psych
           key_is_text = byte == 34 || byte == 39
           key_is_node = keyed || byte == 91 || byte == 123 || byte == 42
           key_text = nil
+          node_props(key_anchor, key_tag, prop_line, property_col) if streaming_events? && (key_tag || key_anchor)
           if key_is_node
             unless keyed
               # (an alias in it to its own anchor is the key itself)
@@ -1255,7 +1270,7 @@ module Psych
     def parse_block_sequence(indent, indentless = false)
       start_line = @line
       start_col = col
-      seq_open(false, start_line, start_col)
+      seq_open(false, start_line, start_col, indentless)
       a = []
       seq_indentless if indentless
       claim_anchor(a)
@@ -1614,6 +1629,7 @@ module Psych
         end
         # (as in parse_properties: the collection takes the anchor at once)
         @early_anchor = same_collection_tag?(tag) ? anchor : nil
+        node_props(anchor, tag, node_line, node_col) if streaming_events? && (anchor || tag)
         v =
           if seq_entry?
             nil   # leave the entry for the enclosing flow collection to reject
@@ -1624,6 +1640,9 @@ module Psych
           else
             apply_tag(tag, tagged_scalar(tag, flow_scalar_text, false))
           end
+        if streaming_events? && v.nil? && (anchor || tag)
+          node_props(nil, nil)
+        end
         @early_anchor = nil
         set_anchor(anchor, v)
         mark_props(v, node_line, node_col)
@@ -1709,22 +1728,41 @@ module Psych
         end
         key_line = @line
         key_col = col
-        item = parse_flow_node(depth + 1)
-        flow_space
-        # (a key without `? ` is on one line, with its `:`)
-        # and one with it is a pair with no `:` too
-        if explicit || (byte == 58 && @line == key_line)
+        if streaming_events? && (explicit || flow_pair_ahead?)
+          # Tell the handler of the pair's mapping before its key's events,
+          # as the tree's walk does.
+          map_open(nil, key_line, key_col)   # (a pair: nil)
+          pair = {}
+          claim_anchor(pair)
+          item = parse_flow_node(depth + 1)
+          flow_space
           v = nil
           if byte == 58
             @i += 1
             flow_space
             v = parse_flow_node(depth + 1) unless byte == 44 || byte == 93
           end
-          map_open(nil, key_line, key_col)   # (a pair: nil)
-          pair = {}
           store(pair, item, v, true)
           item = map_end(pair)
           flow_space
+        else
+          item = parse_flow_node(depth + 1)
+          flow_space
+          # (a key without `? ` is on one line, with its `:`)
+          # and one with it is a pair with no `:` too
+          if explicit || (byte == 58 && @line == key_line)
+            v = nil
+            if byte == 58
+              @i += 1
+              flow_space
+              v = parse_flow_node(depth + 1) unless byte == 44 || byte == 93
+            end
+            map_open(nil, key_line, key_col)   # (a pair: nil)
+            pair = {}
+            store(pair, item, v, true)
+            item = map_end(pair)
+            flow_space
+          end
         end
         seq_push(a, item)
         if byte == 44
@@ -1816,8 +1854,12 @@ module Psych
     def note_directive(text) = nil
     def doc_start(line, column) = nil
     def doc_marker_at(line) = nil
+    def document_start(implicit) = nil
     def node_start(line, column, indicator) = nil
-    def seq_open(flow, line, column) = nil
+    def node_props(anchor, tag, line = nil, column = nil) = nil
+    def flow_pair_ahead? = false
+    def streaming_events? = false
+    def seq_open(flow, line, column, indentless = false) = nil
     def seq_indentless = nil
     def seq_push(a, v) = a << v
     def seq_end(a) = a

@@ -51812,7 +51812,15 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
     for (int i = 0; i < s.O; i++) scope_local_intern(bs, nt_str(nt, s.opt[i], "name"));
     for (int i = 0; i < s.Q; i++) scope_local_intern(bs, nt_str(nt, s.post[i], "name"));
     { const char *rn = s.rest >= 0 ? nt_str(nt, s.rest, "name") : NULL;
-      if (rn && *rn) scope_local_intern(bs, rn); }
+      if (rn && *rn) {
+        LocalVar *lv = scope_local_intern(bs, rn);
+        /* (a round before this one typed it as a block's rest, an Array whatever the body assigns it:
+           type_block_rest_params; its writes type it now) */
+        if (lv && lv->is_block_param && !lv->is_param && !lv->rbs_seeded) {
+          lv->is_block_param = 0;
+          lv_set_type(lv, TY_UNKNOWN);
+        }
+      } }
     changed = 1;
   }
   return changed;

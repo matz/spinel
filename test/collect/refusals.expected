@@ -180,6 +180,34 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/alias_guard_definer_caller_sent_in_method.rb:2: warning: define_singleton_method with a name known only at run time, or through send, is not supported (raises NotImplementedError when reached)
 spinel: test/reject/alias_guard_definer_caller_sent_in_method.rb:8: a def under a condition only the run time decides, of a name another method answers (a builtin's, another def's or an accessor's), is not supported: which one answers when the branch did not run is not known at compile time; see docs/limitations.md
 spinel: 1 refusal, nothing written
+== test/reject/alias_inherited_accessor_between.rb [default] rc=1
+spinel: test/reject/alias_inherited_accessor_between/sub.rb:2: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
+== test/reject/alias_inherited_accessor_between.rb [promote] rc=1
+spinel: test/reject/alias_inherited_accessor_between/sub.rb:2: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
+== test/reject/alias_inherited_def_after_helper_load.rb [default] rc=1
+spinel: test/reject/alias_inherited_def_after_helper_load/sub.rb:2: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
+== test/reject/alias_inherited_def_after_helper_load.rb [promote] rc=1
+spinel: test/reject/alias_inherited_def_after_helper_load/sub.rb:2: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
+== test/reject/alias_inherited_def_after_lambda_args.rb [default] rc=1
+spinel: test/reject/alias_inherited_def_after_lambda_args/sub.rb:2: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
+== test/reject/alias_inherited_def_after_lambda_args.rb [promote] rc=1
+spinel: test/reject/alias_inherited_def_after_lambda_args/sub.rb:2: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
+== test/reject/alias_inherited_def_after_other_hook.rb [default] rc=1
+spinel: test/reject/alias_inherited_def_after_other_hook/sub.rb:2: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
+== test/reject/alias_inherited_def_after_other_hook.rb [promote] rc=1
+spinel: test/reject/alias_inherited_def_after_other_hook/sub.rb:2: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
+== test/reject/alias_inherited_def_loaded_later.rb [default] rc=1
+spinel: test/reject/alias_inherited_def_loaded_later/sub.rb:2: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
+== test/reject/alias_inherited_def_loaded_later.rb [promote] rc=1
+spinel: test/reject/alias_inherited_def_loaded_later/sub.rb:2: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
+== test/reject/alias_inherited_def_undefined_below.rb [default] rc=1
+spinel: test/reject/alias_inherited_def_undefined_below/sub.rb:2: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
+== test/reject/alias_inherited_def_undefined_below.rb [promote] rc=1
+spinel: test/reject/alias_inherited_def_undefined_below/sub.rb:2: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
+== test/reject/alias_inherited_private_between.rb [default] rc=1
+spinel: test/reject/alias_inherited_private_between/sub.rb:3: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
+== test/reject/alias_inherited_private_between.rb [promote] rc=1
+spinel: test/reject/alias_inherited_private_between/sub.rb:3: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
 == test/reject/alias_kept_shadowed_by_prepend.rb [default] rc=1
 spinel: test/reject/alias_kept_shadowed_by_prepend.rb:11: saved singleton alias may capture a prepended method
 == test/reject/alias_kept_shadowed_by_prepend.rb [promote] rc=1

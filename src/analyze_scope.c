@@ -11781,13 +11781,81 @@ void register_rt_sites(Compiler *c) {
   anh_free(&defnames);
 }
 
-/* Does class p define method od before node `at` -- a class method for a
-   singleton alias (sg), an instance method otherwise? */
-static int inherited_alias_def_before(Compiler *c, int p, const char *od, int at, int sg) {
+/* Is node a statement of the one body class or module cls has, under a
+   header of kind k (in the body's `class << self` for sg), with nothing
+   before it that may load a file (a helper or an inherited hook included)?
+   A file that reads the constant has the statement run. */
+static int in_one_plain_body(Compiler *c, int cls, NodeKind k, int node, int sg) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int header = -1;
+  if (node < 0 || elab_class_opening_body(c, cls, 0, &header) < 0 || header < 0 || nt_kind(nt, header) != k ||
+      elab_class_opening_body(c, cls, 1, NULL) != -2) return 0;
+  int up = par[node];
+  if (up >= 0 && nt_kind(nt, up) == NK_StatementsNode) up = par[up];
+  if (sg && up >= 0 && nt_kind(nt, up) == NK_SingletonClassNode && (up = par[up]) >= 0) up = par[up];
+  return up == header && lr_may_load(c, header, node, cls, 0) == 2;
+}
+
+/* Is method od defined by one def alone among class ci and its ancestors, on
+   the side sg names, a statement of the one body its class has, or of the one
+   body of a module that body includes? An alias of it takes that one: there is
+   no other version, and the header of a class below names the class, so its
+   body has run. (Not where that body may load a file before the def, which may
+   hold the class below, nor for a def under a condition, `od#__cond1`, a name
+   an accessor below the def answers, a name the program undefines or removes,
+   or a def that is not public, whose visibility an alias bound by name does
+   not take.) */
+static int inherited_alias_lone_def(Compiler *c, int ci, const char *od, int sg) {
+  const NodeTable *nt = c->nt;
+  int lone = -1;
+  size_t odl = strlen(od);
+  if (elab_name_has_undef(c, od) || (!sg && comp_method_vis_in_chain(c, c->classes[ci].parent, od) != SP_VIS_PUBLIC)) return 0;
   for (int si = 1; si < c->nscopes; si++) {
     Scope *sc = &c->scopes[si];
-    if (sc->class_id == p && !sc->is_cmethod == !sg && sc->name && sp_streq(sc->name, od) &&
-        sc->def_node >= 0 && prog_cmp_run(c, sc->def_node, at, at, "the alias reading") < 0) return 1;
+    if (sc->class_id < 0 || !sc->is_cmethod != !sg || !sc->name || strncmp(sc->name, od, odl) != 0 ||
+        (sc->name[odl] && strncmp(sc->name + odl, "#__cond", 7) != 0)) continue;
+    int q = ci;
+    while (q >= 0 && q != sc->class_id) q = c->classes[q].parent;
+    if (q < 0) continue;
+    if (q == ci || lone >= 0 || sc->name[odl] || sc->def_node < 0 || nt_kind(nt, sc->def_node) != NK_DefNode ||
+        elab_removes_name(c, q, od)) return 0;
+    lone = si;
+  }
+  if (lone < 0) return 0;
+  const Scope *sc = &c->scopes[lone];
+  if (sg && comp_cmethod_vis_declared(c, c->classes[ci].parent, od, NULL) > SP_VIS_PUBLIC) return 0;
+  char base[256];
+  int setter = odl > 1 && odl <= sizeof base && od[odl - 1] == '=';
+  if (setter) { memcpy(base, od, odl - 1); base[odl - 1] = '\0'; }
+  for (int q = ci; q >= 0; q = c->classes[q].parent) {
+    ClassInfo *k = &c->classes[q];
+    if (sg ? comp_is_sg_reader(k, od) : comp_is_reader(k, od)) return 0;
+    if (setter && (sg ? comp_is_sg_writer(k, base) : comp_is_writer(k, base))) return 0;
+    if (q == sc->class_id) break;
+  }
+  if (!sc->is_include_copy && !sc->origin_module_ci) return in_one_plain_body(c, sc->class_id, NK_ClassNode, sc->def_node, sg);
+  int m = sc->origin_module_ci - 1, nmx = 0, inc = -1;
+  if (sg || m < 0 || !sc->is_include_copy || sc->is_prepend_copy || elab_removes_name(c, m, od) ||
+      !in_one_plain_body(c, m, NK_ModuleNode, sc->def_node, 0)) return 0;
+  for (int a = 0; a < c->classes[m].naliases; a++) if (sp_streq(c->classes[m].alias_new[a], od)) return 0;
+  const LrMixin *mx = elab_class_mixins(c, sc->class_id, &nmx);
+  for (int i = 0; i < nmx; i++) {
+    if (elab_mixin_module(c, &mx[i]) != m) continue;
+    if (inc >= 0 || mx[i].kind != LR_INCLUDE) return 0;
+    inc = mx[i].node;
+  }
+  return in_one_plain_body(c, sc->class_id, NK_ClassNode, inc, 0);
+}
+/* Does class p, an ancestor of ci, define method od before node `at`, an
+   alias in ci -- a class method for a singleton alias (sg), an instance
+   method otherwise? */
+static int inherited_alias_def_before(Compiler *c, int ci, int p, const char *od, int at, int sg) {
+  for (int si = 1; si < c->nscopes; si++) {
+    Scope *sc = &c->scopes[si];
+    if (sc->class_id != p || !sc->is_cmethod != !sg || !sc->name || !sp_streq(sc->name, od) || sc->def_node < 0) continue;
+    if (elab_order(c, sc->def_node, at) == PROG_UNKNOWN && inherited_alias_lone_def(c, ci, od, sg)) return 1;
+    if (prog_cmp_run(c, sc->def_node, at, at, "the alias reading") < 0) return 1;
   }
   return 0;
 }
@@ -11880,11 +11948,12 @@ void resolve_inherited_aliases(Compiler *c) {
          aliases too: an ancestor's class method is the body such an alias
          took. */
       for (int p = c->classes[ci].parent; p >= 0; p = c->classes[p].parent) {
-        int before = inherited_alias_def_before(c, p, od, cls->alias_node[a], cls->alias_sg && cls->alias_sg[a]);
+        int before = inherited_alias_def_before(c, ci, p, od, cls->alias_node[a], cls->alias_sg && cls->alias_sg[a]);
         if (!before && !(later && comp_method_in_class(c, p, od) >= 0) && comp_cmethod_in_class(c, p, od) < 0)
           continue;
         if (cls->alias_cls[a] != p) { cls->alias_cls[a] = p; comp_class_shape_changed(); }
-        if (before && !alias_original_placed(c, ci, a)) inherited_alias_refuse_later_def(c, ci, a, p);
+        if (before && !alias_original_placed(c, ci, a) && !inherited_alias_lone_def(c, ci, od, sg))
+          inherited_alias_refuse_later_def(c, ci, a, p);
         break;
       }
     }

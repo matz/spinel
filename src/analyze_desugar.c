@@ -82583,6 +82583,61 @@ int desugar_mixin_above(Compiler *c) {
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }
+/* Does module name's own body prepend the module mod, where no condition stands? */
+static int cmw_prepends(const CmwWord *v, int nv, const NodeTable *nt, const char *name, const char *mod, int before) {
+  for (int i = 0; i < nv; i++) {
+    const char *hn = nt_kind(nt, v[i].hdr) == NK_ModuleNode ? class_def_bare_name(nt, v[i].hdr) : NULL;
+    if (hn && !v[i].cond && v[i].word < before && sp_streq(v[i].how, "prepend") && sp_streq(v[i].name, mod) && sp_streq(hn, name)) return 1;
+  }
+  return 0;
+}
+/* `prepend A; prepend P` where P's body prepends A: P comes with A in front of it, and CRuby, which finds A in the
+   class's chain, puts P right behind it. That is the chain of `prepend P; prepend A`, so P's word moves ahead of A's,
+   past definitions and mixins alone. include and extend likewise, and the arguments of `include P, A`, which mix in
+   from the last, trade places. */
+int desugar_mixin_brought_order(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  static const char *const hows[] = { "include", "prepend", "extend", NULL };
+  static const NodeKind hdrs[] = { NK_ClassNode, NK_ModuleNode };
+  CmwWord *v = NULL;
+  int nv = 0, cap = 0, brings = 0, changed = 0;
+  for (int h = 0; h < 2; h++) NT_FOREACH_KIND(nt, hdrs[h], m) cmw_words(nt, class_def_body(nt, m), m, 0, &v, &nv, &cap);
+  for (int i = 0; i < nv; i++) brings |= !v[i].cond && nt_kind(nt, v[i].hdr) == NK_ModuleNode && sp_streq(v[i].how, "prepend");
+  for (int h = 0; brings && h < 2; h++) NT_FOREACH_KIND(nt, hdrs[h], m) {
+    int list = class_def_body(nt, m), bn = 0;
+    const int *b = list >= 0 && nt_kind(nt, list) == NK_StatementsNode ? nt_arr(nt, list, "body", &bn) : NULL;
+    for (int j = 0; j < bn; j++) {
+      const char *how = cmw_how(nt, b[j]);
+      if (!how) {   /* include P, A */
+        const char *nm = nt_kind(nt, b[j]) == NK_CallNode && nt_ref(nt, b[j], "receiver") < 0 && nt_ref(nt, b[j], "block") < 0 ? nt_str(nt, b[j], "name") : NULL;
+        int an = 0; const int *av = nm && str_in(nm, hows) ? nt_call_args(nt, b[j], &an) : NULL;
+        if (an != 2 || nt_kind(nt, av[0]) != NK_ConstantReadNode || nt_kind(nt, av[1]) != NK_ConstantReadNode) continue;
+        const char *p = nt_str(nt, av[0], "name"), *a = nt_str(nt, av[1], "name");
+        if (!cmw_prepends(v, nv, nt, p, a, b[j]) || !cmx_plain_module(nt, p) || !cmx_plain_module(nt, a)) continue;
+        int sw[2] = { av[1], av[0] };
+        nt_node_set_arr(nt, nt_ref(nt, b[j], "arguments"), "arguments", sw, 2);
+        changed = 1;
+        continue;
+      }
+      const char *p = cmx_named(nt, b[j]);
+      int to = -1;
+      for (int i = j - 1; i >= 0; i--) {
+        const char *hi = cmw_how(nt, b[i]);
+        if (hi ? sp_streq(hi, how) && cmw_prepends(v, nv, nt, p, cmx_named(nt, b[i]), b[j]) && cmx_plain_module(nt, cmx_named(nt, b[i])) : 0) to = i;
+        else if (!hi && nt_kind(nt, b[i]) != NK_DefNode) break;
+      }
+      if (to < 0 || !cmx_plain_module(nt, p)) continue;
+      int *nb = sp_xmalloc(sizeof(int) * (size_t)bn), n = 0;
+      for (int q = 0; q < bn; q++) { if (q == to) nb[n++] = b[j]; if (q != j) nb[n++] = b[q]; }
+      nt_node_set_arr(nt, list, "body", nb, bn);
+      free(nb);
+      b = nt_arr(nt, list, "body", &bn);
+      changed = 1;
+    }
+  }
+  free(v);
+  return changed;
+}
 /* A Math function a method of a `module Math` reopening makes private or public when it runs
    (`def self.hide = private_class_method(:cbrt)`), where no def of the program's has the name: the word sets a
    flag of the name (`$__spinel_mvis_cbrt`) and answers Math, and each `Math.cbrt(x)` raises CRuby's

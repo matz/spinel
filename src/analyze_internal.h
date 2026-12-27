@@ -1837,6 +1837,7 @@ int desugar_kernel_body_frames(Compiler *c);
 int desugar_object_kernel_def_supers(Compiler *c);
 int desugar_cond_mixin_chain(Compiler *c);
 int desugar_mixin_above(Compiler *c);
+int desugar_mixin_brought_order(Compiler *c);
 int desugar_set_subclass_compat(Compiler *c, HostStep *h);
 int desugar_binding_eval_backref(Compiler *c);
 int desugar_lazy_values(Compiler *c);

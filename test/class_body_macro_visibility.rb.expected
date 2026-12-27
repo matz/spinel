@@ -1,0 +1,24 @@
+["h_go", "h_stop"]
+private method 'go' called for an instance of Named
+private method 'stop' called for an instance of Named
+[:go, :stop]
+false
+[:go, 2]
+private method 'go' called for an instance of Wrapped
+4
+protected method 'size_raw' called for an instance of Guarded
+1
+2
+7
+private method 'n' called for an instance of Accessor
+private method 'n=' called for an instance of Accessor
+private method 'age' called for an instance of Accessor
+:open
+private method 'shut' called for an instance of Reopened
+3
+10
+12
+private method 'x' called for an instance of Base
+private method 'y' called for an instance of Sub
+1
+private method 'go' called for an instance of Later

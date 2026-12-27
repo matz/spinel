@@ -136,7 +136,11 @@ double sp_io_timeout_seconds(sp_File *f);
 const char *sp_File_read_timed(sp_File *f, sp_int n);
 sp_File *sp_io_wait_events(sp_File *f, double timeout, sp_int kind);
 int sp_io_readiness_fd(sp_File *f, int *buffered);
-#ifdef __APPLE__
+/* IO.copy_stream of a file range to a socket uses sendfile(2) here */
+#if defined(__APPLE__) || defined(__linux__)
+#define SP_IO_SENDFILE 1
+#endif
+#ifdef SP_IO_SENDFILE
 sp_int sp_io_sendfile(sp_File *src, sp_File *dst, sp_int offset, sp_int length);
 #endif
 FILE *sp_io_hold(sp_File *f);      /* a use of the stream, NULL once a close began */
@@ -569,6 +573,7 @@ sp_int sp_sock_shutdown(sp_File *f, sp_int how);
 sp_int sp_sock_const(const char *n);
 sp_int sp_sock_const_get(const char *name);
 sp_bool sp_sock_const_defined(const char *n);
+const char *sp_sock_const_at(size_t i, sp_int *v);
 const char *sp_sock_recv(sp_File *f, sp_int len);
 sp_PolyArray *sp_sock_recvfrom(sp_File *f, sp_int len);
 const char *sp_sock_recv_flags(sp_File *f, sp_int len, sp_int flags);
@@ -623,6 +628,9 @@ const char *sp_io_fd_mode(int fd);
 sp_bool sp_File_close_on_exec_p(sp_File *f);
 void sp_File_set_close_on_exec(sp_File *f, sp_bool on);
 sp_int sp_File_fcntl(sp_File *f, sp_int cmd, sp_int arg);
+void sp_io_set_nonblock(sp_File *f, int on);   /* O_NONBLOCK of the open file, its other flags left as they are */
+size_t sp_io_ioctl_len(sp_int req);   /* the bytes ioctl(2) may read or write at the argument of the request */
+int sp_io_ioctl(sp_File *f, sp_int req, sp_int n, char *buf);   /* ioctl(2) with buf, or with n where buf is NULL */
 sp_int sp_File_pwrite(sp_File *f, const char *s, sp_int off);
 sp_int sp_File_pwrite_bin(sp_File *f, const char *s, sp_int off);
 sp_int sp_File_pwrite_n(sp_File *f, const char *s, size_t n, sp_int off);

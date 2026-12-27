@@ -8,7 +8,8 @@
 #   make        build build/fluxpinel
 #   make test   run test/*.rb under CRuby and Fluxpinel and compare, once as is
 #               and once under the GC stress and verify modes of spinel, and
-#               run the cases of the command line (test/cli.rb), `spinel
+#               run the cases of the command line (test/cli.rb), a binary
+#               that moved with its files (test/relocate.rb), `spinel
 #               run` and `spinel irb` (test/spinel_run.rb), the sessions of
 #               IRB (test/irb.rb) and IRB on a pseudo terminal
 #               (test/irb_tty.rb)
@@ -205,6 +206,14 @@ else
 LIB_DIR_FLAGS = -DFX_PACKAGES_DIR='"$(SPINEL)/packages"' -DFX_BUILTINS_DIR='"$(SPINEL)/builtins"' \
          -DFX_LIB_DIR='"$(CURDIR)/lib"' -DFX_KIT_CONF='"$(KIT_CONF)"'
 EMBED_INC =
+# In the spinel checkout, the binary also has the path of the checkout and
+# its own path in it: a binary that moved with the files of the checkout
+# (copied, or unpacked from an archive on another machine) reads them from
+# the tree it is in (fx_relocated, src/load.c).
+ifneq ($(filter $(SPINEL)/%,$(CURDIR)),)
+FX_RELOCATABLE_BUILD = 1
+LIB_DIR_FLAGS += -DFX_ROOT='"$(SPINEL)"' -DFX_ROOT_EXE='"$(patsubst $(SPINEL)/%,%,$(CURDIR))/$(BUILD)/fluxpinel"'
+endif
 endif
 # The build kit: the files that `xpin build` needs to make a binary of the
 # interpreter with a native part (docs/design.md, the build kit). They are
@@ -535,6 +544,7 @@ test: $(BUILD)/fluxpinel $(NAMES) ensure-kit park-audit
 	ruby test/console.rb $(BUILD)/fluxpinel test/console
 	SPINEL_GC_STRESS=2 SPINEL_GC_VERIFY=1 ruby test/console.rb $(BUILD)/fluxpinel test/console
 	ruby test/cli.rb $(BUILD)/fluxpinel
+	$(if $(FX_RELOCATABLE_BUILD),ruby test/relocate.rb $(BUILD)/fluxpinel $(SPINEL))
 	ruby test/spinel_run.rb $(SPINEL)/bin/spinel $(BUILD)/fluxpinel
 	ruby test/irb.rb $(BUILD)/fluxpinel test/irb $(IRB_LIBS_DIR)
 	ruby test/ripper.rb $(BUILD)/fluxpinel test/ripper

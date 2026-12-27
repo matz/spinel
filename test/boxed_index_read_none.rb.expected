@@ -1,0 +1,90 @@
+NoMethodError: undefined method '[]' for an instance of Plain
+NoMethodError: undefined method '[]' for an instance of IO
+3
+1
+5
+"a"
+1
+NoMethodError: undefined method '[]' for nil
+NoMethodError: undefined method '[]' for an instance of Float
+NoMethodError: undefined method '[]' for an instance of Plain
+NoMethodError: undefined method '[]' for an instance of IO
+3
+1
+5
+"a"
+1
+NoMethodError: undefined method '[]' for nil
+NoMethodError: undefined method '[]' for an instance of Float
+NoMethodError: undefined method '[]' for an instance of Plain
+NoMethodError: undefined method '[]' for an instance of IO
+3
+TypeError: no implicit conversion of Symbol into Integer
+4
+TypeError: no implicit conversion of Symbol into Integer
+TypeError: no implicit conversion of Symbol into Integer
+NoMethodError: undefined method '[]' for nil
+NoMethodError: undefined method '[]' for an instance of Float
+NoMethodError: undefined method '[]' for an instance of Plain
+NoMethodError: undefined method '[]' for an instance of IO
+3
+TypeError: no implicit conversion of String into Integer
+nil
+nil
+TypeError: no implicit conversion of String into Integer
+NoMethodError: undefined method '[]' for nil
+NoMethodError: undefined method '[]' for an instance of Float
+NoMethodError: undefined method '[]' for an instance of Plain
+NoMethodError: undefined method '[]' for an instance of IO
+NoMethodError: undefined method '[]' for an instance of Plain
+NoMethodError: undefined method '[]' for an instance of IO
+:[]
+[0]
+:[]
+[0]
+[nil]
+[1.5]
+[[1]]
+["k"]
+[:k]
+[0]
+[1..2]
+[nil]
+[1.5]
+[[1]]
+["k"]
+[:k]
+[0]
+[1..2]
+["k"]
+["k"]
+[nil]
+[1.5]
+[[1]]
+["k"]
+[:k]
+[0]
+"undefined method '[]' for an instance of D"
+["k"]
+[:k]
+NoMethodError: undefined method 'each_pair' for an instance of Range
+NoMethodError: undefined method 'each_pair' for an instance of Range
+NoMethodError: undefined method 'each_pair' for an instance of Range
+NoMethodError: undefined method 'each_pair' for an instance of Enumerator
+[:a, 1]
+[:k, 9]
+NoMethodError: undefined method 'each_pair' for an instance of Array
+NoMethodError: undefined method 'each_key' for an instance of Range
+NoMethodError: undefined method 'each_key' for an instance of Range
+NoMethodError: undefined method 'each_key' for an instance of Range
+NoMethodError: undefined method 'each_key' for an instance of Enumerator
+:a
+NoMethodError: undefined method 'each_key' for an instance of S
+NoMethodError: undefined method 'each_key' for an instance of Array
+NoMethodError: undefined method 'each_value' for an instance of Range
+NoMethodError: undefined method 'each_value' for an instance of Range
+NoMethodError: undefined method 'each_value' for an instance of Range
+NoMethodError: undefined method 'each_value' for an instance of Enumerator
+1
+NoMethodError: undefined method 'each_value' for an instance of S
+NoMethodError: undefined method 'each_value' for an instance of Array

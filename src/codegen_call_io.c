@@ -1128,12 +1128,12 @@ static int boxed_io_library_call(Compiler *c, int id, const char *name) {
   return bop_io_library_row(op) || io_library_count_refused(c, id, op, name);
 }
 
-typedef enum { DESC_POS_SET, DESC_LINENO_SET, DESC_FLOCK, DESC_ADVISE, DESC_SYSSEEK, DESC_FCNTL } DescCtrlOp;
+typedef enum { DESC_POS_SET, DESC_LINENO_SET, DESC_FLOCK, DESC_ADVISE, DESC_SYSSEEK, DESC_FCNTL, DESC_IOCTL } DescCtrlOp;
 typedef struct { const char *name; DescCtrlOp op; } DescCtrlArm;
 static const DescCtrlArm *desc_ctrl_find(const char *name) {
   static const DescCtrlArm tbl[] = {
     { "pos=", DESC_POS_SET }, { "lineno=", DESC_LINENO_SET }, { "flock", DESC_FLOCK }, { "advise", DESC_ADVISE },
-    { "sysseek", DESC_SYSSEEK }, { "fcntl", DESC_FCNTL },
+    { "sysseek", DESC_SYSSEEK }, { "fcntl", DESC_FCNTL }, { "ioctl", DESC_IOCTL },
   };
   for (size_t i = 0; i < sizeof tbl / sizeof tbl[0]; i++)
     if (sp_streq(name, tbl[i].name)) return &tbl[i];
@@ -1231,6 +1231,7 @@ static const PolyIoArm *poly_io_arm_find(const char *name) {
   return NULL;
 }
 
+int poly_io_arm_name(const char *name) { return poly_io_arm_find(name) != NULL; }
 static int poly_io_arm_matches(Compiler *c, int id, const NodeTable *nt, const PolyIoArm *pa,
                                int argc, const int *argv) {
   if (!pa) return 0;
@@ -1361,6 +1362,23 @@ static void emit_poly_io_list_head(Compiler *c, int recv, const char *name,
   buf_printf(b, "sp_File *_t%d = sp_poly_as_io(_t%d, \"%s\"); ", tf, trv, name);
   *tpa_out = tpa;
   *tf_out = tf;
+}
+
+/* ioctl(*a): the arguments gathered, their count checked when it runs. The
+   receiver is rtext, or a boxed one read here (rtext NULL). */
+static int emit_io_ioctl_list(Compiler *c, int id, int recv, const char *rtext, Buf *b) {
+  int argc = 0, tpa, tf;
+  const int *argv = call_args(c->nt, id, &argc);
+  if (nt_argv_kwh(c->nt, argv, argc) >= 0) return 0;
+  if (rtext) {
+    tf = ++g_tmp; tpa = ++g_tmp;
+    buf_puts(b, "({ "); emit_root_ptr(b, "sp_File", tf, rtext, " ");
+    emit_root_new(b, "sp_PolyArray", tpa, " ");
+    emit_push_arg_list(c, argv, argc, tpa, b);
+  }
+  else emit_poly_io_list_head(c, recv, "ioctl", argv, argc, &tpa, &tf, b);
+  buf_printf(b, "sp_File_ioctl_args(_t%d, _t%d); })", tf, tpa);
+  return 1;
 }
 
 static void emit_poly_io_nil_tail(Compiler *c, int id, Buf *b) {
@@ -1506,7 +1524,7 @@ static int emit_poly_io_pre_unbox(Compiler *c, int id, Buf *b, const NodeTable *
 }
 
 /* Descriptor control arms on a boxed IO handle (`pos=`, `lineno=`, `flock`,
-   `advise`, `sysseek`, `fcntl`). */
+   `advise`, `sysseek`, `fcntl`, `ioctl`). */
 static void emit_poly_io_desc_ctrl(Compiler *c, int id, const NodeTable *nt, const DescCtrlArm *dc,
                                    const char *name, int recv, int argc, const int *argv, int tio2, Buf *b) {
   int first_int = dc->op == DESC_ADVISE ? 1 : 0, tadv = 0, offt = is_io_offset_move(name);
@@ -1522,7 +1540,7 @@ static void emit_poly_io_desc_ctrl(Compiler *c, int id, const NodeTable *nt, con
   for (int ai = first_int; ai < argc; ai++) {
     TyKind ak = repr_as_ty(c, argv[ai]);
     targ[ai] = ++g_tmp;
-    if (ty_is_int_or_float(ak)) {
+    if (ty_is_int_or_float(ak) && dc->op != DESC_IOCTL) {
       buf_printf(b, "sp_int _t%d = ", targ[ai]);
       if (ai == 0 && offt) emit_int_expr_offt(c, argv[ai], b);
       else emit_int_expr(c, argv[ai], b);
@@ -1537,7 +1555,7 @@ static void emit_poly_io_desc_ctrl(Compiler *c, int id, const NodeTable *nt, con
   if (dc->op == DESC_FLOCK)
     buf_printf(b, "if (strcmp(sp_io_kind_name(_t%d), \"File\") != 0) "
                   "sp_raise_poly_nomethod(\"flock\", _t%d); ", tio2, trv);
-  for (int ai = first_int; ai < argc; ai++)
+  for (int ai = first_int; ai < argc && dc->op != DESC_IOCTL; ai++)
     if (theld[ai] && ai == 0 && offt)
       buf_printf(b, "sp_int _t%d = sp_poly_arg_int_chk_w(_t%d, 2); ", targ[ai], theld[ai]);
     else if (theld[ai])
@@ -1573,6 +1591,11 @@ static void emit_poly_io_desc_ctrl(Compiler *c, int id, const NodeTable *nt, con
   case DESC_FCNTL:
     buf_printf(b, "sp_File_%s(_t%d, _t%d, ", name, tio2, targ[0]);
     if (argc >= 2) buf_printf(b, "_t%d", targ[1]); else buf_puts(b, "0");
+    buf_puts(b, "); })");
+    break;
+  case DESC_IOCTL:
+    buf_printf(b, "sp_File_ioctl(_t%d, _t%d, ", tio2, theld[0]);
+    if (argc >= 2) buf_printf(b, "_t%d", theld[1]); else buf_puts(b, "sp_box_nil()");
     buf_puts(b, "); })");
     break;
   }
@@ -1968,7 +1991,7 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         (is_printf_name(name) && boxed_printf_list_ok(c, argv, argc)) ||
         boxed_io_library_call(c, id, name) ||
         poly_io_codepoint_enum(c, id) ||
-        (boxed_desc_control_arity(name, argc) && !nt_argv_has_splat(nt, argv, argc) &&
+        (((boxed_desc_control_arity(name, argc) && !nt_argv_has_splat(nt, argv, argc)) || (dc && dc->op == DESC_IOCTL)) &&
          !(dc && dc->op == DESC_ADVISE && repr_as_ty(c, argv[0]) != TY_SYMBOL) &&
          !comp_name_answered(c, name, 1) && !attr_writer_named(c, id, -1, name)) ||
         (argc == 0 && boxed_stat_name(name) && !comp_name_answered(c, name, 1)) ||
@@ -1980,6 +2003,7 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
   char tio[32]; snprintf(tio, sizeof tio, "_t%d", tio2);
   const BuiltinOp *lop = cplan_builtin_op_row(c, id, TY_IO, name, 0, NULL);
   if (emit_poly_io_pre_unbox(c, id, b, nt, name, recv, argc, argv, pa, sa, lop, tio2)) return 1;
+  if (dc && dc->op == DESC_IOCTL && (!boxed_desc_control_arity(name, argc) || nt_argv_has_splat(nt, argv, argc))) return emit_io_ioctl_list(c, id, recv, NULL, b);
   if (boxed_desc_control_arity(name, argc) && dc) {
     emit_poly_io_desc_ctrl(c, id, nt, dc, name, recv, argc, argv, tio2, b);
     return 1;
@@ -3059,6 +3083,10 @@ static void emit_winsize_answer(Compiler *c, int id, int ta, int ta_boxed, int t
   snprintf(t, sizeof t, "_t%d", tf);
   if (result.kind == RK_BOXED) emit_boxed_text(c, TY_IO, t, b); else buf_puts(b, t);
 }
+int emit_op_io_ioctl_list(Compiler *c, const BopCtx *x, Buf *b) {
+  return emit_io_ioctl_list(c, x->id, x->recv, x->rtext, b);
+}
+
 /* IO#winsize= [rows, cols(, xpixel, ypixel)] (io/console): an Integer
    Array, or any other value, converted when it runs (sp_poly_winsize_arg).
    The receiver is read first, as Ruby does, so a size's to_int that changes

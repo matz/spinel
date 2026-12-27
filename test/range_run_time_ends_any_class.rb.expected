@@ -1,0 +1,93 @@
+3
+1...3
+[1, 2, 3]
+[1, 2]
+1
+2
+3
+1..3
+true
+true
+[1, 3, [1], 1..3]
+[1, 3]
+"321"
+[1, 2, 3]
+[1, 2, 3]
+1..3
+1..3
+nil
+"a"..."c"
+["a", "b", "c"]
+["a", "b"]
+"a"
+"b"
+"c"
+"a".."c"
+true
+true
+["a", "c", ["a"], "a".."c"]
+"cba"
+["a", "b", "c"]
+["a", "b", "c"]
+"a".."c"
+"a".."c"
+2
+1...2.5
+[1, 2]
+[1, 2]
+1
+2
+1..2.5
+true
+true
+[1, 2.5, [1], 1..2.5]
+"21"
+[1, 2]
+[1, 2]
+1..2.5
+1..2.5
+TypeError
+"can't iterate from NilClass"
+nil...nil
+TypeError
+"cannot determine inclusion in beginless/endless ranges"
+true
+nil..nil
+nil..nil
+TypeError
+"can't iterate from Float"
+1.5...2.5
+TypeError
+"can't iterate from Float"
+TypeError
+"can't iterate from Float"
+TypeError
+"can't iterate from Float"
+true
+true
+TypeError
+"can't iterate from Float"
+TypeError
+"can't iterate from Float"
+TypeError
+"can't iterate from Float"
+TypeError
+"can't iterate from Float"
+1.5..2.5
+1.5..2.5
+nil
+:a...:c
+[:a, :b, :c]
+[:a, :b]
+:a
+:b
+:c
+:a..:c
+true
+true
+[:a, :c, [:a], :a..:c]
+"cba"
+[:a, :b, :c]
+[:a, :b, :c]
+:a..:c
+:a..:c

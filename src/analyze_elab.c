@@ -5267,9 +5267,14 @@ static int lr_respond_on_class_self(Compiler *c, int id) {
 /* ...and a respond_to? of a runtime name, `self`'s too: its answer reads the cells of each name a literal
    respond_to? of it would read, on the instance side and on a class value's side, so the histories it may meet
    before their first version are late for it as for such a reader (lr_late_make): on a constant that may hold a
-   class, the class side of the classes on its chain; on any other value, either side of any class. */
+   class, the class side of the classes on its chain; on any other value, either side of any class. A Method of it,
+   `o.method(:respond_to?)`, is one too: a call of it, any time after it is made, gives the name. */
 static int lr_dynamic_respond_query(Compiler *c, int id, const char *name, int argc, const int *args) {
   const NodeTable *nt = c->nt;
+  if (name && argc == 1 && is_method_object_maker(name)) {
+    const char *held = nt_ref(nt, id, "block") < 0 ? vis_arg_name(nt, args[0]) : NULL;
+    return held && is_respond_to_name(held) && !lr_respond_on_class_self(c, id);
+  }
   if (!name || !is_respond_to_name(name) || (argc != 1 && argc != 2) || nt_ref(nt, id, "block") >= 0) return 0;
   return nt_kind(nt, args[0]) != NK_SplatNode && !vis_arg_name(nt, args[0]) && !lr_respond_on_class_self(c, id);
 }
@@ -5343,7 +5348,7 @@ static void lr_refl_take(Compiler *c) {
     }
     if (!a && sp_streq(rn, nt_str(nt, n, "name")) && lr_dynamic_respond_query(c, n, rn, ac, av)) {
       r->refl_respond_query = 1;
-      continue;
+      if (is_respond_to_name(rn)) continue;   /* (a Method's maker names the method it takes as well) */
     }
     if ((pq = is_method_presence_query(rn)))
       lr_refl_add(r, pq == 1 && a < ac ? vis_arg_name(nt, av[a]) : NULL,
@@ -7069,11 +7074,43 @@ static int lr_body_header_subclassed(Compiler *c, LrBodyNames *x, int d, const c
   if (dk) *dk = k;
   return x->anon || x->subany || (k ? anh_has(&x->subs, k) : x->subs.n > 0);
 }
+/* ...is the class or module of path sk one that no class method of the class of path dk runs on: a module, or a class
+   whose superclasses, as its headers spell them, end without dk? No where the tree does not fix one of them, and for
+   a core class's dk, which classes the tree has no header of may descend from */
+static int lr_body_key_apart(Compiler *c, LrBodyNames *x, const char *sk, const char *dk) {
+  const NodeTable *nt = c->nt;
+  if (is_builtin_class_name(dk) || is_builtin_module_const_name(dk)) return 0;
+  for (int depth = 0; depth < 64; depth++) {
+    if (!*sk) return 1;   /* (a core class) */
+    if (sp_streq(sk, dk)) return 0;
+    const char *leaf = strrchr(sk, ':'), *up = NULL;
+    leaf = leaf ? leaf + 1 : sk;
+    int found = 0;
+    for (int i = ani_first(&x->hkey, leaf); i < x->hkey.n && sp_streq(x->hkey.e[i].name, leaf); i++) {
+      int h = x->hkey.e[i].v;
+      const char *k = lr_body_key(c, x, h, 0);
+      if (!k) return 0;
+      if (!sp_streq(k, sk)) continue;
+      if (nt_kind(nt, h) != NK_ClassNode) return 1;
+      found = 1;
+      int sp = nt_ref(nt, h, "superclass");
+      if (sp < 0) continue;
+      const char *u = lr_body_ref_key(c, x, lr_leaf(nt, sp), 0);
+      if (!u || (up && !sp_streq(u, up))) return 0;
+      up = u;
+    }
+    if (!found) return 0;
+    if (!up) return 1;   /* (Object's) */
+    sk = up;
+  }
+  return 0;
+}
 /* ...may class method d of class cls run with a self other than cls? Not
    where no class of the program may have the class of d's header as its
    superclass (subs, subany, anon); else where the tree does not fix that
    class (lr_body_key), or where some call of d is not on a constant or in
-   a class body that is that class (a constant some other write may bind,
+   a class body that is that class or one d never runs on
+   (lr_body_key_apart; a constant some other write may bind,
    one of a name two classes have: lr_body_ref_key), or is one
    lr_body_names_read cannot place (unsure, dyn). All are facts of the
    tree, so the walk's first ask answers as the finished record would. A
@@ -7091,7 +7128,7 @@ static int lr_body_self_unsure(Compiler *c, LrBodyNames *x, int d, int cls) {
   for (int i = ani_first(&x->sites, dn); i < x->sites.n && sp_streq(x->sites.e[i].name, dn); i++) {
     int v = x->sites.e[i].v;
     const char *sk = nt_kind(nt, v) == NK_ClassNode ? lr_body_key(c, x, v, 0) : lr_body_ref_key(c, x, lr_leaf(nt, v), 0);
-    if (!sk || !sp_streq(sk, dk)) return 1;
+    if (!sk || (!sp_streq(sk, dk) && !lr_body_key_apart(c, x, sk, dk))) return 1;
   }
   return 0;
 }
@@ -14339,7 +14376,7 @@ static void lr_late_make(Compiler *c) {
       if (dyn && (!x->pend || !anh_has(&lits, x->name))) continue;
       for (int h = x ? x->first : -1; h >= 0 && x->pend; h = r->hist[h].nlink) {
         LrHist *y = &r->hist[h];
-        if (y->late != 1 && !(y->late == 4 && !all && k == mk && !lr_site_ahead_of_class(c, y->a, id))) continue;
+        if (y->late != 1 && !(y->late == 4 && (all ? mk >= 0 && sp_streq(x->name, nm[mk]) : k == mk) && !lr_site_ahead_of_class(c, y->a, id))) continue;
         if (all) {
           if (ls == 1 && !(y->a >= 0 && y->b && lr_list_may_list(c, id, y->a))) continue;
           /* (a respond_to? of a runtime name: on a constant, the class side of a class on its chain; on another
@@ -14843,6 +14880,17 @@ int elab_history_classes(Compiler *c, const char *name, int sg, int *out, int ca
     if (y->a >= 0 && (y->b != 0) == (sg != 0) && lr_first_version(y)) { if (n < cap) out[n] = y->a; n++; }
   }
   return n;
+}
+
+/* See analyze.h */
+int elab_alias_holder(Compiler *c, int cls, const char *name, const LrDef *d) {
+  LoadRecord *r = c->lrec;
+  if (!r || !r->recorded || !name) return -1;
+  for (int k = cls, n = 0; k >= 0 && k < c->nclasses && n < 64; k = c->classes[k].parent, n++) {
+    const LrHist *h = lr_hist(r, k, 1, name, 0);
+    for (int j = 0; h && j < h->n; j++) if (&h->v[j] == d || (h->v[j].kind == LR_ALIAS && h->v[j].node == d->node)) return k;
+  }
+  return -1;
 }
 
 int elab_method_holder(Compiler *c, const char *name, int i, int *cls, int *sg) {
@@ -18594,6 +18642,20 @@ int elab_stamp_same(ElabStamp a, ElabStamp b) {
 int elab_chain_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap) {
   LoadRecord *r = c->lrec;
   return r && r->recorded && name && cls >= LR_MAIN ? lr_chain_versions(c, cls, sg, name, out, cap) : -1;
+}
+int elab_super_versions(Compiler *c, int cls, int sg, const char *name, int node, ElabVersion *out, int cap) {
+  int n = elab_chain_versions(c, cls, sg, name, out, cap), near;
+  const LoadRecord *r = c->lrec;
+  const LrStmt *s = r ? lr_stmt_of(r, node) : NULL;   /* (the record as it stands, as the versions are read) */
+  for (int i = 0; s && i < n; i += near) {
+    const LrDef *d = out[i].v;
+    int k = r->hist[out[i].hist].a;
+    for (near = 1; i + near < n && out[i + near].cell == out[i].cell; near++) ;
+    if (near == 1 && k >= 0 && !comp_class_is_module(c, &c->classes[k]) && d->kind == LR_DEF && !d->body && !d->unplaced && !d->may &&
+        lr_stmt_dominates(r, d->node, (LoadPoint){ s->region, (int)(s - r->st), node }))
+      return i + 1;
+  }
+  return n;
 }
 int elab_capture_versions(Compiler *c, int cls, const char *name, LoadPoint from, ElabVersion *out, int cap,
                           ElabCaptureIncludes *includes) {
@@ -26190,16 +26252,57 @@ static int lr_top_call_of(Compiler *c, const int *par, int call, int recv, int n
   (void)nt_call_args(nt, call, &ac);
   return !ac && lr_top_stmt(nt, par, call) && elab_order(c, call, n) == PROG_BEFORE;
 }
+/* May a call of name reach a def of the program's on the class object cls,
+   or, for LR_ON_LITERAL, on an Array, a String or another literal (-1: on
+   what is not known)? A class method of a class cls does not descend from,
+   or an instance method of a class that is no builtin's reopening, does not
+   answer there. */
+enum { LR_ON_LITERAL = -2 };
+static int lr_own_def_may_answer(Compiler *c, const char *name, int cls) {
+  const NodeTable *nt = c->nt;
+  int kinds = an_user_method_kinds(c, name), lit = cls == LR_ON_LITERAL;
+  if (!kinds || (cls < 0 && !lit) || (kinds & UDM_ANY_SELF)) return kinds != 0;
+  /* (a define_method's or an attr_*'s is taken to answer) */
+  NT_FOREACH_KIND(nt, NK_CallNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (!dn || !(is_define_method_name(dn) || is_attr_name(dn))) continue;
+    int an; const int *av = nt_call_args(nt, d, &an);
+    for (int i = 0; i < an; i++) {
+      const char *v = nt_str(nt, av[i], nt_kind(nt, av[i]) == NK_StringNode ? "content" : "value");
+      if (v && sp_streq(v, name)) return 1;
+    }
+  }
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    if (!nt_str(nt, d, "name") || !sp_streq(nt_str(nt, d, "name"), name)) continue;
+    int s = 1;
+    while (s < c->nscopes && c->scopes[s].def_node != d) s++;
+    int k = s < c->nscopes ? c->scopes[s].class_id : -1;
+    if (k < 0 || comp_class_is_module(c, &c->classes[k])) return 1;
+    if (lit ? !c->scopes[s].is_cmethod && (!c->classes[k].name || is_builtin_reopen(c->classes[k].name))
+            : !c->scopes[s].is_cmethod || is_descendant(c, cls, k)) return 1;
+  }
+  return 0;
+}
+/* Is n a literal of a builtin class? */
+static int lr_plain_literal(const NodeTable *nt, int n) {
+  NodeKind k = nt_kind(nt, n);
+  return k == NK_ArrayNode || k == NK_HashNode || k == NK_StringNode || k == NK_SymbolNode || k == NK_RegularExpressionNode ||
+         k == NK_IntegerNode || k == NK_FloatNode;
+}
 /* May statement `id` of a file, up to node `stop` in it, load a file other
    than by being a plain require: a load of its own inside it, a call of a
    method of the program, whose body may hold one, or a hook of the
    program's that the form fires? 1, or 0, or 2 where it comes to `stop`
    first, which counts as come to only once what runs before it writes (an
-   assignment's value, a class's superclass) may not load. */
-static int lr_may_load(Compiler *c, int id, int stop, int depth) {
+   assignment's value, a class's superclass) may not load. cls: the class
+   whose header id is, where a method_added of a class it does not descend
+   from does not fire, or -1 for not known. */
+int lr_may_load(Compiler *c, int id, int stop, int cls, int depth) {
   static const char *const by_name[] = { "send", "__send__", "public_send", "call", "eval", "instance_eval", "class_eval",
                                          "module_eval", "instance_exec", "class_exec", "module_exec", "method", NULL };
-  static const char *const hooks[] = { "initialize", "inherited", "included", "extended", "prepended", NULL };
+  static const char *const made[] = { "initialize", "inherited", NULL };
+  static const char *const mixed[][3] = { { "include", "included", "append_features" }, { "extend", "extended", "extend_object" },
+                                          { "prepend", "prepended", "prepend_features" } };
   static const char *const adds[] = { "attr", "attr_reader", "attr_writer", "attr_accessor", "define_method",
                                       "define_singleton_method", "alias_method", NULL };
   const NodeTable *nt = c->nt;
@@ -26207,7 +26310,7 @@ static int lr_may_load(Compiler *c, int id, int stop, int depth) {
   NodeKind k = nt_kind(nt, id);
   if (id == stop) {
     int pre = k == NK_ConstantWriteNode ? nt_ref(nt, id, "value") : k == NK_ClassNode ? nt_ref(nt, id, "superclass") : -1;
-    return pre >= 0 && lr_may_load(c, pre, -1, depth + 1) ? 1 : 2;
+    return pre >= 0 && lr_may_load(c, pre, -1, -1, depth + 1) ? 1 : 2;
   }
   if (depth > 128) return 1;
   const char *nm = k == NK_CallNode ? nt_str(nt, id, "name") : NULL;
@@ -26215,20 +26318,30 @@ static int lr_may_load(Compiler *c, int id, int stop, int depth) {
   if (k == NK_DefNode || k == NK_AliasMethodNode || nm) {
     int added = k != NK_CallNode;
     for (int j = 0; nm && adds[j] && !added; j++) added = sp_streq(nm, adds[j]);
-    if (added && (an_user_method_kinds(c, "method_added") || an_user_method_kinds(c, "singleton_method_added"))) return 1;
+    /* (`def Other.m` and `Other.attr_reader` fire Other's) */
+    int on = k == NK_AliasMethodNode ? -1 : nt_ref(nt, id, "receiver"), hc = on < 0 || nt_kind(nt, on) == NK_SelfNode ? cls : -1;
+    if (added && (lr_own_def_may_answer(c, "method_added", hc) || lr_own_def_may_answer(c, "singleton_method_added", hc))) return 1;
   }
+  if (depth > 0 && nt_is_class_or_mod_kind(k)) cls = elab_header_class(c, id, NULL, NULL);
+  else if (k == NK_SingletonClassNode && nt_kind(nt, nt_ref(nt, id, "expression")) != NK_SelfNode) cls = -1;
   /* (of a def, only its receiver runs where it stands) */
-  if (k == NK_DefNode) return lr_may_load(c, nt_ref(nt, id, "receiver"), -1, depth + 1);
+  if (k == NK_DefNode) return lr_may_load(c, nt_ref(nt, id, "receiver"), -1, -1, depth + 1);
   if (k == NK_LambdaNode) return 0;
   if (k == NK_LoadNode) return 1;
-  if (k == NK_CallNode && (!nm || an_user_method_kinds(c, nm))) return 1;
+  if (k == NK_CallNode && (!nm || lr_own_def_may_answer(c, nm, lr_plain_literal(nt, nt_ref(nt, id, "receiver")) ? LR_ON_LITERAL : -1)))
+    return 1;
+  /* (a lambda's body, as ->'s, runs where it is called) */
+  if (nm && nt_ref(nt, id, "receiver") < 0 && nt_ref(nt, id, "arguments") < 0 && (sp_streq(nm, "lambda") || sp_streq(nm, "proc")) &&
+      nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode) return 0;
   for (int j = 0; nm && by_name[j]; j++) if (sp_streq(nm, by_name[j])) return 1;
-  /* (what a `new`, a mixin or a superclass calls) */
-  if ((nm && (sp_streq(nm, "new") || is_mixin_call(nm))) || (k == NK_ClassNode && nt_ref(nt, id, "superclass") >= 0))
-    for (int j = 0; hooks[j]; j++) if (an_user_method_kinds(c, hooks[j])) return 1;
+  /* (what a `new`, a mixin or a superclass calls: a `new` may be Class's, of a superclass) */
+  int makes = nm && sp_streq(nm, "new"), sub = k == NK_ClassNode && nt_ref(nt, id, "superclass") >= 0;
+  for (int j = makes ? 0 : 1; (makes || sub) && made[j]; j++) if (an_user_method_kinds(c, made[j])) return 1;
+  for (int j = 0; nm && j < 3; j++)
+    if (sp_streq(nm, mixed[j][0]) && (an_user_method_kinds(c, mixed[j][1]) || an_user_method_kinds(c, mixed[j][2]))) return 1;
   int ch, r;
   for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); )
-    if ((r = lr_may_load(c, ch, stop, depth + 1))) return r;
+    if ((r = lr_may_load(c, ch, stop, cls, depth + 1))) return r;
   return 0;
 }
 /* Does a run of file f come to node `to`, a statement of file `tf` or of
@@ -26244,7 +26357,7 @@ static int lr_load_reaches(Compiler *c, int f, int tf, int to, int own, unsigned
   for (int k = 0; k < n; k++) {
     int t = elab_static_req_target(nt, v[k]);
     r = t >= 0 ? lr_load_reaches(c, t, tf, to, own, seen)
-        : elab_stmt_has_top_return(nt, v[k], 0) ? 0 : (r = lr_may_load(c, v[k], f == tf ? to : -1, 0)) ? r - 1 : 2;
+        : elab_stmt_has_top_return(nt, v[k], 0) ? 0 : (r = lr_may_load(c, v[k], f == tf ? to : -1, -1, 0)) ? r - 1 : 2;
     if (r != 2) return r;
   }
   return 2;
@@ -32715,7 +32828,19 @@ int elab_class_word_vis(Compiler *c, int cls, int sg, const char *name, int id) 
     }
     /* (the first word makes the entry, which the later ones change) */
     int was = lr_vis_at(c, k, name, sg, pw);
-    return was >= 0 && was != h->v[0].vis ? last->vis : -1;
+    if (was >= 0) return was != h->v[0].vis ? last->vis : -1;
+    /* (what the method was then only the run tells: from the word on it has the word's visibility either way, by an
+       entry the word makes or by the parent's own, which nothing changes where every version and word above ran by then) */
+    for (int a = lr_super(c, k), e = d; a >= 0 && a < c->nclasses && e <= lr_chain_bound(c); a = lr_super(c, a), e++) {
+      const LrHist *ah = lr_hist(r, a, sg, name, 0);
+      const LrClass *ac = lr_class(r, a);
+      if (ac && ac->nmix) return -1;
+      for (int i = 0; ah && i < ah->n; i++) {
+        LoadPoint pa = elab_point_of(c, ah->v[i].node);
+        if (ah->v[i].body || ah->v[i].unplaced || pa.region < 0 || elab_cmp(pa, pw) != PROG_BEFORE) return -1;
+      }
+    }
+    return last->vis;
   }
   return -1;
 }

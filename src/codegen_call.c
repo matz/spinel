@@ -15310,6 +15310,71 @@ static int emit_eq_builtin_tail_arms(Compiler *c, int id, const NodeTable *nt, i
   return 0;
 }
 
+/* Negate the Ruby truthiness of the class dispatch for `==` on receiver `recv`
+   (class `ecid`, base method `eqm2`). A boolean answer is negated directly, a
+   boxed one (including Integer under --int-overflow=promote) goes through
+   sp_poly_truthy, nullable values test their nil form, and concrete values
+   that are never nil or false run for effects and yield false. */
+static void emit_negated_eq_dispatch(Compiler *c, int id, int recv, TyKind rt,
+                                     int ecid, int eqm2, Buf *b) {
+  const NodeTable *nt = c->nt;
+  Scope *m = &c->scopes[eqm2];
+  TyKind dret = dispatch_ret_over(c, ecid, "==", 0, eqm2, repr_method_ret_ty(m), -1);
+  int args = nt_ref(nt, id, "arguments");
+  Buf selfb = emit_cmp_self(c, recv, rt, NULL);
+  if (dret == TY_BOOL) {
+    buf_puts(b, "(!");
+    emit_delegated_dispatch(c, id, recv, ecid, "==", selfb.p, args, -1, b);
+    buf_puts(b, ")");
+  }
+  else if (dret == TY_POLY) {
+    buf_puts(b, "(!sp_poly_truthy(");
+    emit_delegated_dispatch(c, id, recv, ecid, "==", selfb.p, args, -1, b);
+    buf_puts(b, "))");
+  }
+  else if (dret == TY_NIL) {
+    buf_puts(b, "((void)(");
+    emit_delegated_dispatch(c, id, recv, ecid, "==", selfb.p, args, -1, b);
+    buf_puts(b, "), (sp_bool)1)");
+  }
+  else if (oint_kind(dret)) {
+    int root_oci = comp_core_class(c, CORE_OBJECT);
+    int has_base = !(ecid != root_oci && (m->class_id < 0 || m->class_id == root_oci));
+    int form = cplan_dispatch_form(c, cplan_builtin_call(c, id) ? -1 : id, ecid, "==", has_base);
+    if (form < CP_SWITCH && !m->yields && method_ret_is_oint(m)) {
+      buf_puts(b, "((");
+      emit_delegated_dispatch(c, id, recv, ecid, "==", selfb.p, args, -1, b);
+      buf_puts(b, ").nil)");
+    }
+    else {
+      buf_puts(b, "((void)(");
+      emit_delegated_dispatch(c, id, recv, ecid, "==", selfb.p, args, -1, b);
+      buf_puts(b, "), (sp_bool)0)");
+    }
+  }
+  else if (dret == TY_SYMBOL) {
+    buf_puts(b, "((");
+    emit_delegated_dispatch(c, id, recv, ecid, "==", selfb.p, args, -1, b);
+    buf_puts(b, ") == (sp_sym)-1)");
+  }
+  else if (dret == TY_CLASS) {
+    buf_puts(b, "(sp_class_nil_p(");
+    emit_delegated_dispatch(c, id, recv, ecid, "==", selfb.p, args, -1, b);
+    buf_puts(b, "))");
+  }
+  else if (cond_ty_null_is_nil(dret) && !comp_ty_value_obj(c, dret)) {
+    buf_puts(b, "((");
+    emit_delegated_dispatch(c, id, recv, ecid, "==", selfb.p, args, -1, b);
+    buf_puts(b, ") == 0)");
+  }
+  else {
+    buf_puts(b, "((void)(");
+    emit_delegated_dispatch(c, id, recv, ecid, "==", selfb.p, args, -1, b);
+    buf_puts(b, "), (sp_bool)0)");
+  }
+  free(selfb.p);
+}
+
 static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = view_call_name(c, id);
@@ -15458,11 +15523,7 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
       int eqm2 = cplan_implied_target(c, id, recv, ecid, "==", 0, NULL);
       if (eqm2 >= 0) {
         if (emit_eq_on_nil_slot(c, id, recv, argv[0], ecid, "==", eqm2, 0, b)) return 1;
-        Buf selfb = emit_cmp_self(c, recv, rt, NULL);
-        buf_puts(b, "(!");
-        emit_delegated_dispatch(c, id, recv, ecid, "==", selfb.p, nt_ref(nt, id, "arguments"), -1, b);
-        buf_puts(b, ")");
-        free(selfb.p);
+        emit_negated_eq_dispatch(c, id, recv, rt, ecid, eqm2, b);
         return 1;
       }
     }
@@ -15562,7 +15623,7 @@ int splice_to_ary_mi(Compiler *c, int op, TyKind rhs_ty) {
   int cid = ty_object_class(rhs_ty);
   if (c->classes[cid].is_value_type) return -1;
   int mi = cplan_to_ary_method(c, ic_operand_host(c, op), op, cid);
-  if (mi < 0) return -1;
+  if (mi < 0 || cplan_made_to_ary(c, mi)) return -1;
   return ty_is_array((TyKind)c->scopes[mi].ret) ? mi : -1;
 }
 
@@ -23923,7 +23984,7 @@ static int emit_unresolved_class_value(Compiler *c, int id, int recv, const char
   if (g_cg.fn.cls_tag_skip == id) return 0;
   if (rr.kind == RK_BOXED || rr.as_ty == TY_UNKNOWN) {
     CMethodArms arms = cplan_boxed_cmethods(c, id, nm, argc, argv);
-    if (arms.n) {
+    if (arms.n || arms.left_out) {   /* (none left: a Class raises, any other value takes the builtin's answer) */
       emit_boxed_cmethods(c, id, recv, nm, argc, argv, &arms, b);
       free(arms.arm);
       return 1;
@@ -28376,7 +28437,9 @@ int emit_late_mixin_limit(Compiler *c, int id, Buf *b) {
   const char *why = cplan_late_mixin_why(c, id, why_buf, sizeof why_buf);
   if (!why) return 0;
   const char *dm = nt_int(c->nt, id, "define_method_name", 0) ? nt_str(c->nt, id, "dm_name") : NULL;
-  snprintf(what, sizeof what, dm ? "%s in a method only a computed send or a call on an unknown receiver may reach,"
+  if (nt_int(c->nt, id, "dsm_on_value", 0))
+    snprintf(what, sizeof what, "define_singleton_method in an eval block of a value");
+  else snprintf(what, sizeof what, dm ? "%s in a method only a computed send or a call on an unknown receiver may reach,"
                                  : "%s in a method only a send of a computed name calls,", dm ? dm : nt_str(c->nt, id, "name"));
   warn_unrouted_call(c, id, what);
   TyKind ret = repr_of(c, id).as_ty;

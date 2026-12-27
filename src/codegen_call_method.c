@@ -160,6 +160,8 @@ static int scope_method_params(Compiler *c, int mi, MethodParam **out) {
     *out = v;
     return n;
   }
+  /* (the builtin's own list, not the &block of the def that stands in for it) */
+  if (dn >= 0 && nt_int(c->nt, dn, "kernel_standin", 0) == 2) { *out = v; return n; }
   if (rd >= 0) return scope_method_params(c, rd, out);
   if (rd == -2) return method_params_of(c, scope_params_node(c, mi), out);
   if (sym && (nt_int(c->nt, dn, "bam_accessor", 0) || nt_int(c->nt, dn, "bam_reader", 0))) {
@@ -600,7 +602,7 @@ static void method_desc_fact(Compiler *c, int mi, Buf *b, void *ud) {
     if (m->is_cmethod && om < 0) sep = '.';
   }
   Buf d; memset(&d, 0, sizeof d);
-  const char *nm = sym ? sym : (m->name ? m->name : "?"), *orig = method_def_name(c, mi);
+  const char *nm = sym ? sym : (m->name ? m->name : "?"), *orig = tpo_shown_name(method_def_name(c, mi));
   buf_printf(&d, "#<%s: ", unbound ? "UnboundMethod" : "Method");
   if (ah >= 0 && asg) {
     sep = '.';
@@ -5520,7 +5522,7 @@ static void emit_method_capture(Compiler *c, int id, Buf *b, const NodeTable *nt
                               &bop_argc, &bop_ret, &bop_is_adapter, &bop_thunk, bop_sig, b);
   else emit_method_undefined_fn(c, id, nt, recv, sym, priv, b);
   buf_puts(b, ", ");
-  const char *disp = bam_is_wrapper(c, mi) ? bam_builtin_sym(c, mi, sym) : sym;
+  const char *disp = bam_is_wrapper(c, mi) ? bam_builtin_sym(c, mi, sym) : tpo_shown_name(sym);
   const char *bal = mi >= 0 && c->scopes[mi].def_node >= 0 ? nt_str(nt, c->scopes[mi].def_node, "bam_alias") : NULL;
   char baldesc[256];
   if (bal) snprintf(baldesc, sizeof baldesc, "%s(%s)", bal, disp);
@@ -6717,14 +6719,14 @@ int emit_call_proc_literal_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         }
         /* a boxed one (the block argument's conversion, __blk_conv, of a
            value that may be no Proc): the Proc it holds, as it is, a
-           Method's or a curry's Proc (sp_poly_to_proc), and nil's
-           ArgumentError */
+           Method's, a curry's or a Hash's Proc (sp_poly_to_block), and
+           nil's ArgumentError */
         if (_fwd >= 0 && repr_of(c, _fwd).kind == RK_BOXED) {
           int tp = ++g_tmp;
           buf_printf(b, "({ sp_RbVal _t%d = ", tp); emit_boxed(c, _fwd, b);
           buf_printf(b, "; if (_t%d.tag == SP_TAG_NIL)"
                         " sp_raise_cls(\"ArgumentError\", \"tried to create Proc object without a block\");"
-                        " sp_poly_to_proc(_t%d); })", tp, tp);
+                        " sp_poly_to_block(_t%d); })", tp, tp);
           return 1;
         }
         if (g_cg.yield.block_id >= 0) { emit_proc_literal(c, g_cg.yield.block_id, b); return 1; }

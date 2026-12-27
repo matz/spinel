@@ -3170,6 +3170,30 @@ static int own_dsm_answers(Compiler *c, int scope_idx, int call, int cls, int cl
   return dsm_name_made_without_def(c);
 }
 
+/* Does the define_singleton_method call id, on self, stand in the block of an
+   eval form whose receiver is a value (`k.instance_eval { ... }`), and not
+   self or a class the program names? The method is that value's alone: filed
+   as the enclosing class's, no call on the value found it. */
+static int dsm_on_evaled_value(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv >= 0 && nt_kind(nt, nt_paren_single(nt, recv)) != NK_SelfNode) return 0;
+  const int *par = comp_parent_map(c);
+  for (int n = id, p = par[id]; p >= 0; n = p, p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return 0;
+    if (k != NK_CallNode || nt_kind(nt, n) != NK_BlockNode || nt_ref(nt, p, "block") != n) continue;
+    const char *nm = nt_str(nt, p, "name");
+    if (!nm || !is_self_rebinding_call(nm)) continue;
+    if (!is_eval_exec_family(nm)) return 0;
+    int r = nt_ref(nt, p, "receiver");
+    r = r >= 0 ? nt_paren_single(nt, r) : -1;
+    if (r < 0 || nt_kind(nt, r) == NK_SelfNode) continue;
+    return !nt_is_const_ref_kind(nt_kind(nt, r)) && !class_eval_on_body_self(c, p);
+  }
+  return 0;
+}
+
 /* Is node `recv` a read of a parameter of the method it stands in? A block
    parameter or block-local that shadows it was renamed before the walk, so a
    read of that name inside a block of the method is the method's too. */
@@ -4102,6 +4126,9 @@ __attribute__((noinline)) static int walk_scope_enter(Compiler *c, int id, WalkC
       dm_ok = dm_cls >= 0 || dm_cls == -2;
       int own_answers = dm_ok && own_dsm_answers(c, scope_idx, id, dm_cls, 1);
       if (own_answers) dm_ok = 0;
+      /* (refused where it runs, late_mixin_limit) */
+      int on_value = !own_answers && dsm_on_evaled_value(c, id);
+      if (on_value) nt_node_set_int((NodeTable *)c->nt, id, "dsm_on_value", 1);
       /* On main, at a file's top level outside any class body (no receiver
          or `self`): main's singleton method, as a top-level `def self.m`
          makes one, a class method of no class */
@@ -4109,6 +4136,7 @@ __attribute__((noinline)) static int walk_scope_enter(Compiler *c, int id, WalkC
           prog_is_top_scope(c, &c->scopes[scope_idx]) && !dsm_block_needs_def(c->nt, id) &&
           !an_own_dsm_on_main(c))   /* (nor where the program's own runs instead) */
         dm_ok = 1;
+      if (on_value) dm_ok = 0;
       if (dm_cls == -2) {
         singleton_reopen_mark(c, id, dm_recv, class_id);
         dm_cls = -1;
@@ -11753,13 +11781,81 @@ void register_rt_sites(Compiler *c) {
   anh_free(&defnames);
 }
 
-/* Does class p define method od before node `at` -- a class method for a
-   singleton alias (sg), an instance method otherwise? */
-static int inherited_alias_def_before(Compiler *c, int p, const char *od, int at, int sg) {
+/* Is node a statement of the one body class or module cls has, under a
+   header of kind k (in the body's `class << self` for sg), with nothing
+   before it that may load a file (a helper or an inherited hook included)?
+   A file that reads the constant has the statement run. */
+static int in_one_plain_body(Compiler *c, int cls, NodeKind k, int node, int sg) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int header = -1;
+  if (node < 0 || elab_class_opening_body(c, cls, 0, &header) < 0 || header < 0 || nt_kind(nt, header) != k ||
+      elab_class_opening_body(c, cls, 1, NULL) != -2) return 0;
+  int up = par[node];
+  if (up >= 0 && nt_kind(nt, up) == NK_StatementsNode) up = par[up];
+  if (sg && up >= 0 && nt_kind(nt, up) == NK_SingletonClassNode && (up = par[up]) >= 0) up = par[up];
+  return up == header && lr_may_load(c, header, node, cls, 0) == 2;
+}
+
+/* Is method od defined by one def alone among class ci and its ancestors, on
+   the side sg names, a statement of the one body its class has, or of the one
+   body of a module that body includes? An alias of it takes that one: there is
+   no other version, and the header of a class below names the class, so its
+   body has run. (Not where that body may load a file before the def, which may
+   hold the class below, nor for a def under a condition, `od#__cond1`, a name
+   an accessor below the def answers, a name the program undefines or removes,
+   or a def that is not public, whose visibility an alias bound by name does
+   not take.) */
+static int inherited_alias_lone_def(Compiler *c, int ci, const char *od, int sg) {
+  const NodeTable *nt = c->nt;
+  int lone = -1;
+  size_t odl = strlen(od);
+  if (elab_name_has_undef(c, od) || (!sg && comp_method_vis_in_chain(c, c->classes[ci].parent, od) != SP_VIS_PUBLIC)) return 0;
   for (int si = 1; si < c->nscopes; si++) {
     Scope *sc = &c->scopes[si];
-    if (sc->class_id == p && !sc->is_cmethod == !sg && sc->name && sp_streq(sc->name, od) &&
-        sc->def_node >= 0 && prog_cmp_run(c, sc->def_node, at, at, "the alias reading") < 0) return 1;
+    if (sc->class_id < 0 || !sc->is_cmethod != !sg || !sc->name || strncmp(sc->name, od, odl) != 0 ||
+        (sc->name[odl] && strncmp(sc->name + odl, "#__cond", 7) != 0)) continue;
+    int q = ci;
+    while (q >= 0 && q != sc->class_id) q = c->classes[q].parent;
+    if (q < 0) continue;
+    if (q == ci || lone >= 0 || sc->name[odl] || sc->def_node < 0 || nt_kind(nt, sc->def_node) != NK_DefNode ||
+        elab_removes_name(c, q, od)) return 0;
+    lone = si;
+  }
+  if (lone < 0) return 0;
+  const Scope *sc = &c->scopes[lone];
+  if (sg && comp_cmethod_vis_declared(c, c->classes[ci].parent, od, NULL) > SP_VIS_PUBLIC) return 0;
+  char base[256];
+  int setter = odl > 1 && odl <= sizeof base && od[odl - 1] == '=';
+  if (setter) { memcpy(base, od, odl - 1); base[odl - 1] = '\0'; }
+  for (int q = ci; q >= 0; q = c->classes[q].parent) {
+    ClassInfo *k = &c->classes[q];
+    if (sg ? comp_is_sg_reader(k, od) : comp_is_reader(k, od)) return 0;
+    if (setter && (sg ? comp_is_sg_writer(k, base) : comp_is_writer(k, base))) return 0;
+    if (q == sc->class_id) break;
+  }
+  if (!sc->is_include_copy && !sc->origin_module_ci) return in_one_plain_body(c, sc->class_id, NK_ClassNode, sc->def_node, sg);
+  int m = sc->origin_module_ci - 1, nmx = 0, inc = -1;
+  if (sg || m < 0 || !sc->is_include_copy || sc->is_prepend_copy || elab_removes_name(c, m, od) ||
+      !in_one_plain_body(c, m, NK_ModuleNode, sc->def_node, 0)) return 0;
+  for (int a = 0; a < c->classes[m].naliases; a++) if (sp_streq(c->classes[m].alias_new[a], od)) return 0;
+  const LrMixin *mx = elab_class_mixins(c, sc->class_id, &nmx);
+  for (int i = 0; i < nmx; i++) {
+    if (elab_mixin_module(c, &mx[i]) != m) continue;
+    if (inc >= 0 || mx[i].kind != LR_INCLUDE) return 0;
+    inc = mx[i].node;
+  }
+  return in_one_plain_body(c, sc->class_id, NK_ClassNode, inc, 0);
+}
+/* Does class p, an ancestor of ci, define method od before node `at`, an
+   alias in ci -- a class method for a singleton alias (sg), an instance
+   method otherwise? */
+static int inherited_alias_def_before(Compiler *c, int ci, int p, const char *od, int at, int sg) {
+  for (int si = 1; si < c->nscopes; si++) {
+    Scope *sc = &c->scopes[si];
+    if (sc->class_id != p || !sc->is_cmethod != !sg || !sc->name || !sp_streq(sc->name, od) || sc->def_node < 0) continue;
+    if (elab_order(c, sc->def_node, at) == PROG_UNKNOWN && inherited_alias_lone_def(c, ci, od, sg)) return 1;
+    if (prog_cmp_run(c, sc->def_node, at, at, "the alias reading") < 0) return 1;
   }
   return 0;
 }
@@ -11852,11 +11948,12 @@ void resolve_inherited_aliases(Compiler *c) {
          aliases too: an ancestor's class method is the body such an alias
          took. */
       for (int p = c->classes[ci].parent; p >= 0; p = c->classes[p].parent) {
-        int before = inherited_alias_def_before(c, p, od, cls->alias_node[a], cls->alias_sg && cls->alias_sg[a]);
+        int before = inherited_alias_def_before(c, ci, p, od, cls->alias_node[a], cls->alias_sg && cls->alias_sg[a]);
         if (!before && !(later && comp_method_in_class(c, p, od) >= 0) && comp_cmethod_in_class(c, p, od) < 0)
           continue;
         if (cls->alias_cls[a] != p) { cls->alias_cls[a] = p; comp_class_shape_changed(); }
-        if (before && !alias_original_placed(c, ci, a)) inherited_alias_refuse_later_def(c, ci, a, p);
+        if (before && !alias_original_placed(c, ci, a) && !inherited_alias_lone_def(c, ci, od, sg))
+          inherited_alias_refuse_later_def(c, ci, a, p);
         break;
       }
     }
@@ -12538,7 +12635,7 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
     }
     const char *dst_name = src->name;
     char inc_shadow[256];
-    int captured = 0;
+    int captured = 0, revis = 0;   /* (revis: the class's entry for the name's visibility is an earlier copy's) */
     /* a hidden copy the module holds (what its own include or prepend put
        behind one of its methods, which its chain names) comes over under a
        hidden name of this class's own, as the class's spelling of the same
@@ -12701,6 +12798,7 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
       src = &c->scopes[ms];
       if (reached) comp_prep_chain_add(cif, src->name, inc_shadow);
       if (guarded) behind = own;
+      else revis = c->scopes[own].copy_sets_vis;
       own = -1;
     }
     else if (guarded && own < 0) {
@@ -12803,9 +12901,13 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
     if (!src->is_module_function) src->is_transplanted_source = 1;
     /* the includer's copy of a module_function has the visibility the
        module leaves it (comp_modfn_inst_vis), unless the includer declares
-       the name's itself */
-    else if (!class_declares_vis(&c->classes[ci], dst_name))
-      comp_method_vis_set(&c->classes[ci], dst_name, comp_modfn_inst_vis(&c->classes[src->class_id], comp_scope_user_name(src)));
+       the name's itself; one an earlier include's copy set gives way */
+    dst->copy_sets_vis = revis || (src->is_module_function && !class_declares_vis(&c->classes[ci], dst_name));
+    if (dst->copy_sets_vis) {
+      ClassInfo *mk = &c->classes[src->class_id];
+      const char *un1 = comp_scope_user_name(src);
+      comp_method_vis_set(&c->classes[ci], dst_name, src->is_module_function ? comp_modfn_inst_vis(mk, un1) : comp_method_vis(mk, un1));
+    }
     src = &c->scopes[ms]; dst = &c->scopes[dst_idx];
     /* a copy a later include makes: a call reaches the method behind it
        until the include's statement has run (Scope.mixin_guarded), and the
@@ -20856,6 +20958,14 @@ static TyKind ivar_merge_with_write(TyKind slot, TyKind vt) {
   return m;
 }
 
+/* ...with a value v that a dispatch on the class of self writes boxed. The slot of each class takes the one box, and
+   the Array in it has to stay the one the program holds: a slot of another Array kind would take a copy. An `[]` is
+   boxed as the boxed ARRAY, and a slot no kind of its own fits holds the box. */
+static TyKind ivar_merge_with_boxed_write(Compiler *c, TyKind slot, TyKind vt, int v) {
+  if (is_empty_array_literal(c->nt, v, c->nt->count)) vt = TY_POLY_ARRAY;
+  if (ty_is_array(slot) && ty_is_array(vt) && slot != vt) return vt == TY_POLY_ARRAY ? TY_POLY_ARRAY : TY_POLY;
+  return ivar_merge_with_write(slot, vt);
+}
 static int infer_ivar_set_call(Compiler *c, int id, NilWrites *writes) {
   const NodeTable *nt = c->nt;
   int changed = 0;
@@ -20946,7 +21056,7 @@ static int infer_ivar_set_call(Compiler *c, int id, NilWrites *writes) {
             int miv = mk >= 0 ? comp_class_ivar_index(&c->classes[mk], sym) : -1;
             if (miv >= 0 && pvt == TY_NIL) nil_write_note(writes, mk, sym);
             else if (miv >= 0 && !class_ivar_pinned(&c->classes[mk], sym)) {
-              TyKind mm = ivar_merge_with_write(c->classes[mk].ivar_types[miv], pvt);
+              TyKind mm = ivar_merge_with_boxed_write(c, c->classes[mk].ivar_types[miv], pvt, sav[1]);
               if (mm != c->classes[mk].ivar_types[miv]) { ivar_set_type(&c->classes[mk], miv, mm); changed = 1; }
             }
             for (int k = 0; k < c->nclasses; k++) {
@@ -20978,7 +21088,7 @@ static int infer_ivar_set_call(Compiler *c, int id, NilWrites *writes) {
               if (piv < 0) continue;
               if (pvt == TY_NIL) nil_write_note(writes, k, sym);
               else if (!class_ivar_pinned(pk, sym)) {
-                TyKind pm = ivar_merge_with_write(pk->ivar_types[piv], pvt);
+                TyKind pm = ivar_merge_with_boxed_write(c, pk->ivar_types[piv], pvt, sav[1]);
                 if (pm != pk->ivar_types[piv]) { ivar_set_type(pk, piv, pm); changed = 1; }
               }
             }

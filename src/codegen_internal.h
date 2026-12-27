@@ -188,6 +188,8 @@ const char *ivar_set_mark(Compiler *c, int cid, const char *ivn, const char *obj
                           char *buf, size_t cap);
 const char *ivar_write_mark(Compiler *c, int w, char *buf, size_t cap);
 int civ_defined_probed(Compiler *c, const char *nm);
+int main_ivars_ordered(Compiler *c);
+int civ_slot_flagged(Compiler *c, int cid, const char *nm);
 const char *civ_set_mark(Compiler *c, int cid, const char *nm, char *buf, size_t cap);
 void emit_civ_slot_prelude(Buf *b);
 int civ_slot_per_builtin(Compiler *c, int cid);   /* a Class or Module reopening: its class-level ivars are a slot per builtin class */
@@ -1321,6 +1323,7 @@ int scope_cannot_collect(Compiler *c, int si);
 int call_cannot_collect(Compiler *c, int n);
 int poll_pure_loop(Compiler *c, int id);
 int poll_chunk_loop(Compiler *c, int id);
+int poll_chunk_body(Compiler *c, int body);
 int poll_pred_quiet(Compiler *c, int pred);
 /* the passes a chunked loop runs between two polls (poll_chunk_loop) */
 #define SP_SIG_CHUNK 1024
@@ -2084,6 +2087,15 @@ void emit_array_entry(Buf *b, const char *k, const char *op);
 void emit_hash_entry(Buf *b, TyKind hrt, const char *op);
 void emit_kind_push(Compiler *c, Buf *b, const char *k, int t, const char *text);
 void emit_array_push_call(Buf *b, ArrayPushPlan p, const char *recv, const char *value);
+typedef struct {
+  const char *recv_bytes;
+  const char *recv_handle;
+  const char *arr_cname;
+  const char *hash_cname;
+  const char *args[2];
+} BopPlainArgs;
+void bop_emit_plain_template(const BuiltinOp *row, const BopPlainArgs *a,
+                             int want_handle, Buf *b);
 void bop_emit_zero_template(const BuiltinOp *row, const char *recv_bytes,
                             const char *recv_handle, int want_handle, Buf *b);
 void emit_array_push_arg(Compiler *c, Buf *b, TyKind rt, const char *recv, int arg);
@@ -2446,12 +2458,8 @@ int cvar_may_be_unset(Compiler *c, const char *nm);
 int cvar_read_checked(Compiler *c, int id, const char *nm);   /* ...and does read id of it check? */
 int cvar_may_be_missing(Compiler *c, const char *nm);
 void emit_cvar_undeclared_raise(Compiler *c, int id, const HolderRef *h, Buf *b);   /* NameError for a read of an undeclared class variable, valued as the read's dead tail */
-int ivar_nil_recv_guard(Compiler *c, int id, int *recv_out);
-/* May a write of the program leave class cid's ivar ivn nil (a nil, a value that may be nil, instance_variable_set)? */
-int ivar_any_write_may_nil(Compiler *c, int cid, const char *ivn);
-int ivar_nil_guard_policy(Compiler *c, int id, int *recv_out);
-/* the same for any receiver the call guards: an ivar as above, or a param or
-   local that can hold nil (codegen_call.c) */
+/* Codegen wrapper around cplan_nil_recv_guard that skips calls already
+   guarded via g_cg.fn.ivar_nil_guarded_id (codegen_call_nil.c). */
 int nil_recv_guard(Compiler *c, int id, int *recv_out);
 int nil_guard_reads_once(const NodeTable *nt, int grecv);
 int emit_held_nil_guard(Compiler *c, int id, int th, Buf *b);
@@ -3805,6 +3813,7 @@ int emit_op_io_select(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_io_copy_stream(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_io_sysopen(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_class_new(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_io_ioctl_list(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_io_set_winsize(Compiler *c, const BopCtx *x, Buf *b);
 /* A typed array receiver of a compare (`ck` "cmp") or a blockless sum (`ck`
    "sum"), wrapped in the runtime's nil check where the array can hold nil

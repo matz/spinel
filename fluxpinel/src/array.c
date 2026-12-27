@@ -643,6 +643,7 @@ static sp_RbVal fx_hook_to_str_u(int cls_id, void *p, int *found) {
 }
 
 static sp_RbVal fx_hook_to_str(int cls_id, void *p, int *found) {
+  if (cls_id < 0) { *found = 1; return sp_box_nil(); }   /* (Array#join asks whether there can be one) */
   if (fx_kernel_cls(cls_id) && fx_kernel_hooks.to_str) return fx_kernel_hooks.to_str(cls_id, p, found);
   sp_RbVal r;
   FX_HOOKED(r = fx_hook_to_str_u(cls_id, p, found));

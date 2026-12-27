@@ -1,0 +1,14 @@
+[:pub, :pub, :pri, :pri, :pri, :pub, :pri, :pub]
+[:pro, :pub]
+1
+protected method 'a' called for an instance of A2
+[:pri, :pri, :pri, :pub]
+5
+:z
+[:pub]
+[:pub, :pub]
+[:pri, :pri, :pri, :pri]
+"private method 'a' called for an instance of A6"
+"private method 'b' called for an instance of A6"
+"private method 'c' called for an instance of A6"
+protected method 'f' called for an instance of A7

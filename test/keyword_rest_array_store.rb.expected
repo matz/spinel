@@ -12,3 +12,9 @@
 [1, "held"]
 [1, 2, 3]
 6
+[1, "inner"]
+[1, "inner"]
+[1, "kw"]
+[1, "inner"]
+[1, "joined"]
+{x: [1, "joined"], y: 2}

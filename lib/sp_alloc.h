@@ -178,6 +178,7 @@ extern int sp_gc_disabled;             /* GC.disable: no collection but one the 
 int  sp_gc_set_disabled(int off);       /* GC.disable / GC.enable: was it disabled before? */
 void sp_stw_collect(void);   /* lib/sp_sched.c: stop-the-world collect (threaded) */
 void sp_gc_collect_request(void);   /* explicit GC.start: same barrier, forced */
+void sp_gc_join_collection(void);   /* park for a collection another thread asked */
 
 /* SPINEL_ALLOC_REPORT counters (#1336): defined in sp_alloc.c. The `on` flag
    is set once by a constructor from the env var; the hot entry points guard

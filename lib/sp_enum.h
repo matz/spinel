@@ -139,6 +139,9 @@ typedef struct {
                                             out, which CRuby walks as bytes */
   sp_bool str_tail;                      /* allocated as an sp_EnumStr: a live one, a walk
                                             copy of one, or one over an Array */
+  sp_bool fed_end;                       /* a materialized one's #next run ended, at its last item or by a value
+                                            fed (a find's truthy one): gen_result is what the walk answered
+                                            (sp_enum_run_end, sp_enum_feed_taken) */
   sp_bool is_aseq;                       /* built by a blockless Numeric#step, Range#step or
                                             Range#%: gen_cap is its sp_ArithSeq (lib/sp_poly_cold.c),
                                             and #class reports Enumerator::ArithmeticSequence
@@ -151,7 +154,8 @@ typedef struct {
                                             an object with no each (`b.map`): #inspect shows the
                                             call, `#<Enumerator: #<B>:map>`, its receiver insp_src
                                             and its one argument insp_arg when insp_nargs is 1
-                                            (sp_enum_set_insp); NULL otherwise */
+                                            (sp_enum_set_insp), or an Array of them
+                                            when it is more; NULL otherwise */
   sp_RbVal insp_src, insp_arg;
   sp_int insp_nargs;
   sp_bool has_ifnone;                    /* find(ifnone)'s: each with a block answers the element
@@ -201,6 +205,17 @@ sp_Enumerator *sp_enum_reenum_base(sp_Enumerator *e);
 sp_Enumerator *sp_enum_collector_src(sp_Enumerator *e);
 int sp_enum_walk_stopped(sp_Enumerator *walk, int pulling, const char *cls, const char *msg, void *obj);
 
+/* Is a signal recorded, or (with threads) a safe point asked, as a raise aimed at main does: a pull looks (sp_enum_pull_signal) */
+extern volatile int sp_sig_pending_flag;   /* (lib/sp_alloc.c) */
+extern volatile int sp_safepoint_flag;     /* (lib/sp_sched.c) */
+static inline int sp_enum_poll_due(void) {
+#ifdef SP_THREADS
+  if (SP_ATOMIC_LOAD(&sp_safepoint_flag, __ATOMIC_RELAXED)) return 1;
+#endif
+  return SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_RELAXED);
+}
+void sp_enum_pull_signal(sp_Enumerator *source, sp_Fiber **fiber, sp_RbVal feed);
+
 /* Advance an independent run through a generator or a snapshot. The caller
    roots the source and its fiber slot. A return step carries the generator's
    final value in out. Keep the snapshot step inline for generated loops. */
@@ -213,6 +228,8 @@ static inline sp_EnumRunStep sp_enum_run_pull(sp_Enumerator *source, sp_Fiber **
   if (*cursor >= items->len) {
     if (!source->endless || !items->len) return SP_ENUM_RUN_DONE;
     *cursor = 0;
+    /* (a round of a cycle: the safe point sp_enum_run_resume is) */
+    if (SP_UNLIKELY(sp_enum_poll_due())) sp_enum_pull_signal(source, fiber, feed);
   }
   *out = items->data[(*cursor)++];
   return SP_ENUM_RUN_YIELD;

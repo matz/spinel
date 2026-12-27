@@ -1,0 +1,33 @@
+in Z: [:mine, {foo: 1}]
+::Time in Z: ArgumentError: unknown keyword: :foo
+at in Z: [:at, [0], {foo: 1}]
+in a class of Z: [:mine, {foo: 2}]
+in a class that includes Z: [:mine, {foo: 3}]
+in another class: ArgumentError: unknown keyword: :foo
+at in another class: ArgumentError: unknown keyword: :foo
+top now: ArgumentError: unknown keyword: :foo
+top at: ArgumentError: unknown keyword: :foo
+top new: ArgumentError: unknown keyword: :foo
+top new in: ArgumentError: unknown keyword: :foo
+top **: ArgumentError: unknown keyword: :foo
+empty **: Integer
+in: **: Integer
+bad **: ArgumentError: unknown keyword: :bar
+at **: "1970-01-01 00:00:00 UTC"
+in:, **empty: "3600"
+in:, **bad: ArgumentError: unknown keyword: :bar
+v0
+v1
+v2
+order: ArgumentError: unknown keywords: :foo, :bar
+String key: ArgumentError: unknown keyword: "foo"
+too many: ArgumentError: wrong number of arguments (given 1, expected 0)
+splat: ArgumentError: unknown keyword: :foo
+block: ArgumentError: unknown keyword: :foo
+&proc: ArgumentError: unknown keyword: :foo
+v1
+to_proc
+&object: ArgumentError: unknown keyword: :foo
+&bad: TypeError: no implicit conversion of Integer into Proc
+public_send: ArgumentError: unknown keyword: :foo
+a local: ArgumentError: unknown keyword: :foo

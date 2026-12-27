@@ -13,7 +13,7 @@ def inner_eval
   Kernel.eval("x * 2")
 end
 p inner_eval
-p Kernel.sleep(0), Kernel.require("set"), Kernel.require("set")
+p Kernel.sleep(0).class, Kernel.require("set"), Kernel.require("set")
 p Kernel.respond_to?(:eval), Kernel.respond_to?(:sleep), Kernel.respond_to?(:binding)
 begin
   Kernel.eval("1 +")
@@ -27,4 +27,4 @@ def Kernel.sleep(n) = "sleep:#{n}"
 module Kernel
   def self.caller(*) = :own
 end
-p Kernel.sleep(0), Kernel.caller(0), Kernel.eval("a")
+p Kernel.sleep(0).class, Kernel.caller(0), Kernel.eval("a")

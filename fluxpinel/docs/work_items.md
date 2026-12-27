@@ -49,6 +49,11 @@ check boxes.
 - A method that the interpreter side defines again reaches the compiled
   callers. This change makes the call indirect, so it costs speed. It
   is possible that this change is not made.
+- A class of the interpreter side has a compiled class as its
+  superclass, and calls the methods that it inherits. An app in the
+  form `class App < Framework::Base` in a file that the binary loads is
+  an example. `new` and each inherited method raise
+  `NotImplementedError`.
 - `$0` of an app that is compiled as a library is the name of the app.
   The output has an empty string as `$0`.
 

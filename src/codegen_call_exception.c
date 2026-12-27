@@ -971,6 +971,8 @@ static void raise_site_label(Compiler *c, int id, char *out, size_t cap) {
   if (ok == NK_DefNode) {
     const char *mn = nt_str(nt, owner, "name");
     if (!mn) mn = "";
+    int copied = strncmp(mn, "__main ", 7) == 0;   /* (a copy of a top-level def, main's or a class's: tpo_copies) */
+    if (copied) mn += 7;
     int rv = nt_ref(nt, owner, "receiver");
     NodeKind rk = rv >= 0 ? nt_kind(nt, rv) : NK_NONE;
     /* a singleton method: `def self.m`, or a def in `class << self` */
@@ -990,6 +992,7 @@ static void raise_site_label(Compiler *c, int id, char *out, size_t cap) {
       if (sc && sc->class_id >= 0 && sc->class_id < c->nclasses && c->classes[sc->class_id].name)
         snprintf(own, sizeof own, "%s", c->classes[sc->class_id].name);
     }
+    if (copied) snprintf(own, sizeof own, "Object"), rk = NK_NONE, rv = -1, single = 0;
     if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) {
       /* `def Foo.m`: the class the constant names */
       char nb[256];

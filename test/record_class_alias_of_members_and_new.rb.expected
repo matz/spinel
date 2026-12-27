@@ -1,0 +1,18 @@
+3
+[:x, :y]
+#<struct S x=3, y=4>
+private method 'mem' called for class S
+[:q]
+#<data D q=1>
+#<data D q=2>
+[:q]
+true
+[:q]
+struct size differs
+wrong number of arguments (given 1, expected 0)
+#<struct T x=1, y=2>
+[#<struct S x=5, y=5>, #<data D q=5>]
+[:a]
+2
+1
+[:k]

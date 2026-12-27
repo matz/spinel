@@ -9529,6 +9529,111 @@ static int obj_range_stop_walk(const NodeTable *nt, int id) {
   return !(g_enum_late && enum_sym_proc_block(nt, blk));
 }
 
+/* The open sides of recv, a Range literal or a local that only ever holds
+   one: 1 for no end, `(1..)` or `(1..nil)`, and 2 for no begin, `(..3)`; 0
+   for neither, or for another receiver */
+static int open_range_receiver(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  /* (a local of the same name in a scope that cannot reach it, a builtins/ file's too, says nothing of it) */
+  int rn = nt_paren_single(nt, recv);
+  if (nt_kind(nt, rn) != NK_RangeNode) rn = local_sole_range_scoped(c, rn);
+  if (rn < 0) return 0;
+  int lo = nt_ref(nt, rn, "left"), hi = nt_ref(nt, rn, "right");
+  int no_begin = lo < 0 || nt_kind(nt, lo) == NK_NilNode, no_end = hi < 0 || nt_kind(nt, hi) == NK_NilNode;
+  return no_begin * 2 + no_end;
+}
+
+/* Is call id, on a Range, the Enumerable method of its name over the Range's
+   native each: the program defines neither? */
+static int range_walk_is_builtin(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (an_reopen_owner(c, id, CORE_RANGE) >= 0 || an_enum_prog_method(c, nt_str(nt, id, "name"))) return 0;
+  int rg = comp_core_class(c, CORE_RANGE);
+  int mi = rg >= 0 ? comp_method_in_chain(c, rg, "each", NULL) : -1;
+  return !(mi >= 0 && mi < c->nscopes && c->scopes[mi].def_node >= 0 &&
+           !nt_int(nt, c->scopes[mi].def_node, "node_bi", 0));
+}
+
+/* a method that answers what its block picked or made of every member */
+static int enum_gathers(const char *n) {
+  static const char *const GATHER[] = {
+    "map", "collect", "select", "filter", "find_all", "reject", "sort_by", "uniq", NULL };
+  return str_in(n, GATHER);
+}
+
+/* The receiver a to_a an earlier rewrite put in reads, or n when it is none */
+static int past_made_to_a(const NodeTable *nt, int n) {
+  return n >= 0 && nt_kind(nt, n) == NK_CallNode && nt_int(nt, n, "made_to_a", 0) && nt_name_is(nt, n, SYM_TO_A)
+             ? nt_ref(nt, n, "receiver") : n;
+}
+
+/* Does the program (not a builtins/ file) define a hash or an eql? that uniq would call? (One written at the
+   top level is every object's.) */
+static int uniq_compares_by_program(Compiler *c) {
+  for (int i = 0; i < c->nscopes; i++) {
+    const Scope *s = &c->scopes[i];
+    if (s->name && (sp_streq(s->name, "hash") || sp_streq(s->name, "eql?")) && !comp_scope_is_prelude(c, i)) return 1;
+  }
+  return 0;
+}
+/* A walk of a Range literal with an open side, by a method that listed the
+   members first, which such a Range has not:
+   - (1..).map { } -> (1..).each { }, and so for select, reject and sort_by.
+     None of them ever answers what it gathers there: only the block ends the
+     walk (break, raise, throw), so it is the walk each makes.
+     `(1..).map.with_index { }` is each.with_index's. uniq also hashes and
+     compares the values of its block, which shows where the program has a hash
+     or an eql? of its own: it is left alone there.
+   - (1..).each_slice(2) { } -> (1..).each.each_slice(2) { }, and so for the
+     others below: the Enumerator is read as far as the method needs. One
+     with no begin raises each's TypeError. */
+int desugar_open_range_walk(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  static const char *const WALKS[] = {
+    "map", "collect", "select", "filter", "find_all", "reject", "sort_by", "uniq",
+    "with_index", "each_with_index", "any?", "all?", "none?", "one?", "zip",
+    "each_slice", "each_cons", "inject", "reduce", "sum", "find_index", NULL };
+  int changed = 0, n0 = nt->count;
+  int *calls, ncalls = an_calls_named_any(c, WALKS, n0, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q], an = 0;
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    const char *nm = nt_str(nt, id, "name");
+    int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
+    call_args(nt, id, &an);
+    if (!nm || recv < 0) continue;
+    int lit_blk = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode;
+    if (sp_streq(nm, "with_index") || sp_streq(nm, "each_with_index")) {
+      /* the blockless call the index counts for */
+      recv = past_made_to_a(nt, recv);
+      const char *in = recv >= 0 && nt_kind(nt, recv) == NK_CallNode ? nt_str(nt, recv, "name") : NULL;
+      int ian = 0;
+      if (!in || !lit_blk || nt_ref(nt, recv, "block") >= 0) continue;
+      call_args(nt, recv, &ian);
+      if (ian != 0 || !enum_gathers(in) || sp_streq(in, "uniq")) continue;
+      int src = past_made_to_a(nt, nt_ref(nt, recv, "receiver"));
+      if (src < 0 || !open_range_receiver(c, src) || !range_walk_is_builtin(c, recv)) continue;
+      nt_node_set_str(nt, recv, "name", "each");
+      nt_node_set_ref(nt, recv, "receiver", src);
+      nt_node_set_ref(nt, id, "receiver", recv);
+      changed = 1;
+      continue;
+    }
+    int gathers = enum_gathers(nm);
+    /* (the predicates and find_index with a block, and inject with no seed, walk each already) */
+    int asks = is_quantifier(nm) || sp_streq(nm, "find_index");
+    if (gathers ? an != 0 || !lit_blk : asks ? blk >= 0 : is_reduce_alias(nm) ? an == 0 : !lit_blk) continue;
+    int open = open_range_receiver(c, recv);
+    if (sp_streq(nm, "uniq") && (open & 1) && uniq_compares_by_program(c)) continue;
+    if (!open || !range_walk_is_builtin(c, id)) continue;
+    if (gathers && (open & 1)) nt_node_set_str(nt, id, "name", "each");
+    else if (an_interpose_recv_call(c, id, "each", -1) < 0) continue;
+    changed = 1;
+  }
+  free(calls);
+  return changed;
+}
+
 /* r.each { } / r.map { } / ... over a Range of the program's objects walk
    the members its to_a lists (sp_orange_to_a, by succ): the Enumerable
    surface is the Array's. The Range's own names (cover?, first, min, ...)

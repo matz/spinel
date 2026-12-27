@@ -448,17 +448,19 @@ static void emit_respond_cells(Compiler *c, int id, const char *name, int cls, v
   CplanCells pub, all;
   if ((g->ia != 1 && (!cplan_respond_runtime_cells(c, id, cls, name, 0, &pub) || !emit_cells_answer(c, &pub, NULL))) ||
       (g->ia != 0 && (!cplan_respond_runtime_cells(c, id, cls, name, 1, &all) || !emit_cells_answer(c, &all, NULL)))) return;
-  /* (Object's method: every value's whose class has none of the name ahead of Object's, a builtin's below Object
-     none, a program class's none of its own) */
-  if (cls == comp_core_class(c, CORE_OBJECT) && !builtin_name_below_object(name)) {
+  /* (Object's method: every value's whose class has none of the name ahead of Object's, a program class's none of its
+     own, and a builtin's none: `puts` of an IO, which a run-time test of the value tells) */
+  int root = cls == comp_core_class(c, CORE_OBJECT);
+  if (root) {
     buf_printf(g->b, "(!strcmp(_q%d, \"", g->tmp);
     emit_c_escaped(g->b, name);
     buf_puts(g->b, "\")");
     for (int k = 0; k < c->nclasses; k++)
       if (k != cls && cplan_class_answers_ahead_of_object(c, id, k, name)) buf_printf(g->b, " && _k%d != %d", g->tmp, k);
+    if (core_method_name_any(name)) buf_printf(g->b, " && !sp_poly_responds_builtin(_t%d, _q%d)", g->tmp, g->tmp);
     buf_puts(g->b, ") ? ");
   }
-  Buf *o = cls == comp_core_class(c, CORE_OBJECT) && !builtin_name_below_object(name) ? g->b : &g->arms[cls];
+  Buf *o = root ? g->b : &g->arms[cls];
   if (o != g->b) {
     buf_printf(o, " %sif (!strcmp(_q%d, \"", o->len ? "else " : "", g->tmp);
     emit_c_escaped(o, name);

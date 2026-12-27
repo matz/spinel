@@ -13119,6 +13119,8 @@ static int bam_synth_wrapper(Compiler *c, int id, const char *bsm, const char *w
   else if (p->have_arity) nt_node_set_int(nt, def, "bam_arity", p->sym_arity);
   if (p->bclasses) nt_node_set_str(nt, def, "bam_classes", p->bclasses);
   nt_node_set_int(nt, def, "bam_site", id + 1);
+  /* (a respond_to? answers for the methods defined by the time it is called, which is after its Method is made) */
+  if (sp_streq(sym, "respond_to?")) nt_node_set_int(nt, def, "runs_from", id + 1);
   if (p->unb_cand && !p->unreached) nt_node_set_int(nt, def, "bam_unb_late", 1);
   if (p->cmp_only) nt_node_set_int(nt, def, "bam_cmp", 1);
   if (p->int_nil && p->rt == TY_INT) nt_node_set_int(nt, def, "bam_int_nil", 1);

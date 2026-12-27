@@ -6104,6 +6104,12 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/unsupported_node_kind.rb:10: warning: regex literal in condition
 spinel: test/reject/unsupported_node_kind.rb:5: unsupported condition (non-bool): FlipFlopNode at test/reject/unsupported_node_kind.rb:5:8
 spinel: 1 refusal, nothing written
+== test/reject/visibility_word_in_begin_after_call.rb [default] rc=1
+spinel: test/reject/visibility_word_in_begin_after_call.rb:8: calling 'private_class_method' on a class is not supported in this form: CRuby's own method answers it
+spinel: 1 refusal, nothing written
+== test/reject/visibility_word_in_begin_after_call.rb [promote] rc=1
+spinel: test/reject/visibility_word_in_begin_after_call.rb:8: calling 'private_class_method' on a class is not supported in this form: CRuby's own method answers it
+spinel: 1 refusal, nothing written
 == test/reject/writer_hold_when_split_declines.rb [default] rc=1
 spinel: test/reject/writer_hold_when_split_declines.rb:75: a call of the class method 'title' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 1 refusal, nothing written

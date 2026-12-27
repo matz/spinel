@@ -82095,58 +82095,245 @@ static int crv_value_stmt(NodeTable *nt, int st, char **seen, const int *seen_mo
   }
   return 0;
 }
+/* The classes and modules the statements ahead define at the top level (crv_rewrite) */
+typedef struct { char **name; int *mod, n, cap; } CrvSeen;
+static void crv_see(CrvSeen *sn, const char *name, int mod) {
+  if (sn->n == sn->cap) {
+    sn->cap = sn->cap ? sn->cap * 2 : 16;
+    sn->name = sp_xrealloc(sn->name, sizeof(char *) * (size_t)sn->cap);
+    sn->mod = sp_xrealloc(sn->mod, sizeof(int) * (size_t)sn->cap);
+  }
+  sn->name[sn->n] = sp_xstrdup(name);
+  sn->mod[sn->n++] = mod;
+}
+/* May code of the program's have run between the def d and the word call n: a call written there, outside a method's
+   body, that is no word of a class body? A call made ahead of the word meets the def as the def left it, and a word
+   inside a `begin` is taken as if it stood ahead of every call. */
+static int crv_code_between(NodeTable *nt, int d, int n) {
+  static const char *const words[] = { "attr_reader", "attr_writer", "attr_accessor", "private", "public", "protected", "module_function",
+                                       "private_class_method", "public_class_method", "require", "require_relative", "include", "extend", NULL };
+  const int *par = nt_parents(nt);
+  if (!par) return 1;
+  for (int x = d + 1; x < n; x++) {
+    NodeKind k = nt_kind(nt, x);
+    if (k != NK_CallNode && k != NK_YieldNode && k != NK_SuperNode && k != NK_ForwardingSuperNode) continue;
+    if (nt_ref(nt, x, "receiver") < 0 && str_in(nt_str(nt, x, "name"), words)) continue;
+    int in_def = 0;
+    for (int q = par[x]; q >= 0 && !in_def; q = par[q]) in_def = q == n || nt_kind(nt, q) == NK_DefNode;
+    if (!in_def) return 1;
+  }
+  return 0;
+}
+/* Is it plain for each name the word call n gives (crv_rewrite's forms) whether the class n's constant names has it: a
+   def of a body of that class ahead of n, or a name nothing else in the program writes? A word of a class body passes
+   a name some other class's def or a later one has, where CRuby raises: a word a rescue stands around stays refused then. */
+static int crv_names_plain(NodeTable *nt, int n) {
+  int recv = nt_kind(nt, n) == NK_CallNode ? nt_ref(nt, n, "receiver") : -1, an = 0;
+  const char *kn = recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL, *nm = nt_str(nt, n, "name");
+  const int *av = nt_call_args(nt, n, &an);
+  int first = nm && (sp_streq(nm, "send") || sp_streq(nm, "__send__")), bm = 0;
+  const char *w = first && an ? vis_arg_name(nt, av[0]) : nm;
+  if (!kn || an <= first || bce_target(nt, recv, &bm) || !w || sp_streq(w, "private_constant") || sp_streq(w, "public_constant")) return 0;
+  int cm = !visibility_of_name(w);
+  for (int i = first; i < an; i++) {
+    const char *m = vis_arg_name(nt, av[i]);
+    int named = 0, own = 0;
+    if (!m) return 0;
+    NT_FOREACH_KIND(nt, NK_DefNode, d) {
+      if (!sp_streq(nt_str(nt, d, "name"), m)) continue;
+      int dr = nt_ref(nt, d, "receiver"), ct = fwd_lex_parent(nt, d);
+      named = 1;
+      own |= d < n && ct >= 0 && nt_is_class_or_mod_kind(nt_kind(nt, ct)) && nt_kind(nt, ct) != NK_SingletonClassNode &&
+             class_def_bare_name(nt, ct) && sp_streq(class_def_bare_name(nt, ct), kn) &&
+             (cm ? dr >= 0 && nt_kind(nt, dr) == NK_SelfNode : dr < 0) && !crv_code_between(nt, d, n);
+    }
+    if (own) continue;
+    NT_FOREACH_KIND(nt, NK_SymbolNode, y) named |= y != av[i] && sp_streq(nt_str(nt, y, "value"), m);
+    NT_FOREACH_KIND(nt, NK_StringNode, y) named |= y != av[i] && sp_streq(nt_str(nt, y, "content"), m);
+    if (named) return 0;
+  }
+  return 1;
+}
+/* The words of the statements of `stmts`: of a file's top level, or (nested) of a `begin` standing there, whose
+   statements run in place and whose rescue a NameError of the word reaches. */
+static int crv_stmts(Compiler *c, NodeTable *nt, int stmts, int nested, CrvSeen *sn) {
+  int bn = 0;
+  const int *bb0 = stmts >= 0 && nt_kind(nt, stmts) == NK_StatementsNode ? nt_arr(nt, stmts, "body", &bn) : NULL;
+  if (!bn) return 0;
+  int *bb = sp_xmalloc(sizeof(int) * (size_t)bn), *prev = sp_xmalloc(sizeof(int) * 3 * (size_t)bn);
+  int *nprev = sp_xcalloc((size_t)bn, sizeof(int)), any = 0, changed = 0;
+  memcpy(bb, bb0, sizeof(int) * (size_t)bn);
+  for (int i = 0; i < bn; i++) {
+    int st = bb[i];
+    NodeKind k = nt_kind(nt, st);
+    if (k == NK_ClassNode || k == NK_ModuleNode) {
+      int cp = nt_ref(nt, st, "constant_path");
+      const char *cn = cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode ? nt_str(nt, cp, "name") : NULL;
+      if (cn && !nested) crv_see(sn, cn, k == NK_ModuleNode);
+      continue;
+    }
+    /* (a Struct.new or Data.define class's constant too, a class the statement makes) */
+    if (k == NK_ConstantWriteNode && class_def_record(nt, st) >= 0) {
+      if (!nested) crv_see(sn, nt_str(nt, st, "name"), 0);
+      continue;
+    }
+    if (k == NK_BeginNode) { changed |= crv_stmts(c, nt, nt_ref(nt, st, "statements"), 1, sn); continue; }
+    int rn = nested && !crv_names_plain(nt, st) ? -1 : crv_rewrite(nt, st, sn->name, sn->mod, sn->n);
+    if (rn >= 0) { bb[i] = rn; any = 1; continue; }
+    int pre[3], npre = 0;
+    if (!nested && crv_value_stmt(nt, st, sn->name, sn->mod, sn->n, pre, &npre)) {
+      for (int j = 0; j < npre; j++) prev[3 * i + j] = pre[j];
+      nprev[i] = npre;
+      any = 1;
+      continue;
+    }
+    /* `K.private_class_method(:m) rescue v`, or a local's write of it: `(class K; ...; end; K) rescue v` */
+    int rm = k == NK_LocalVariableWriteNode ? nt_ref(nt, st, "value") : st;
+    if (rm >= 0 && nt_kind(nt, rm) == NK_ParenthesesNode) {
+      int pn = 0; const int *pb = nt_arr(nt, nt_ref(nt, rm, "body"), "body", &pn);
+      if (pn == 1) rm = pb[0];
+    }
+    int ex = rm >= 0 && nt_kind(nt, rm) == NK_RescueModifierNode ? nt_ref(nt, rm, "expression") : -1;
+    if (ex >= 0 && crv_names_plain(nt, ex) && crv_value_word(nt, ex, sn->name, sn->mod, sn->n, pre, &npre)) {
+      pre[npre++] = ex;
+      int pa = nt_new_node(nt, "ParenthesesNode");
+      nt_node_set_ref(nt, pa, "body", ast_stmts(nt, pre, npre));
+      nt_node_set_ref(nt, rm, "expression", pa);
+      changed = 1;
+    }
+  }
+  if (any) {
+    int *out = sp_xmalloc(sizeof(int) * 4 * (size_t)bn), no = 0;
+    for (int i = 0; i < bn; i++) {
+      for (int j = 0; j < nprev[i]; j++) out[no++] = prev[3 * i + j];
+      out[no++] = bb[i];
+    }
+    nt_node_set_arr(nt, stmts, "body", out, no);
+    free(out);
+    changed = 1;
+  }
+  free(bb); free(prev); free(nprev);
+  return changed;
+}
 int desugar_const_recv_vis_words(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_ProgramNode) continue;
-    int stmts = nt_ref(nt, id, "statements"), bn = 0;
-    const int *bb0 = stmts >= 0 && nt_kind(nt, stmts) == NK_StatementsNode ? nt_arr(nt, stmts, "body", &bn) : NULL;
-    if (!bn) continue;
-    int *bb = sp_xmalloc(sizeof(int) * (size_t)bn), *prev = sp_xmalloc(sizeof(int) * 3 * (size_t)bn);
-    int *nprev = sp_xcalloc((size_t)bn, sizeof(int));
-    memcpy(bb, bb0, sizeof(int) * (size_t)bn);
-    char **seen = sp_xmalloc(sizeof(char *) * (size_t)bn);
-    int *seen_mod = sp_xmalloc(sizeof(int) * (size_t)bn), nseen = 0, any = 0;
-    for (int i = 0; i < bn; i++) {
-      int st = bb[i];
-      NodeKind k = nt_kind(nt, st);
-      if (k == NK_ClassNode || k == NK_ModuleNode) {
-        int cp = nt_ref(nt, st, "constant_path");
-        const char *cn = cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode ? nt_str(nt, cp, "name") : NULL;
-        if (cn) { seen[nseen] = sp_xstrdup(cn); seen_mod[nseen++] = k == NK_ModuleNode; }
-        continue;
-      }
-      /* (a Struct.new or Data.define class's constant too, a class the statement makes) */
-      if (k == NK_ConstantWriteNode && class_def_record(nt, st) >= 0) {
-        seen[nseen] = sp_xstrdup(nt_str(nt, st, "name"));
-        seen_mod[nseen++] = 0;
-        continue;
-      }
-      int rn = crv_rewrite(nt, st, seen, seen_mod, nseen);
-      if (rn >= 0) { bb[i] = rn; any = 1; }
-      else {
-        int pre[3], npre = 0;
-        if (crv_value_stmt(nt, st, seen, seen_mod, nseen, pre, &npre)) {
-          for (int j = 0; j < npre; j++) prev[3 * i + j] = pre[j];
-          nprev[i] = npre;
-          any = 1;
-        }
-      }
-    }
-    if (any) {
-      int *out = sp_xmalloc(sizeof(int) * 4 * (size_t)bn), no = 0;
-      for (int i = 0; i < bn; i++) {
-        for (int j = 0; j < nprev[i]; j++) out[no++] = prev[3 * i + j];
-        out[no++] = bb[i];
-      }
-      nt_node_set_arr(nt, stmts, "body", out, no);
-      free(out);
-      changed = 1;
-    }
-    for (int i = 0; i < nseen; i++) free(seen[i]);
-    free(seen); free(seen_mod); free(bb); free(prev); free(nprev);
+    CrvSeen sn = { NULL, NULL, 0, 0 };
+    changed |= crv_stmts(c, nt, nt_ref(nt, id, "statements"), 0, &sn);
+    for (int i = 0; i < sn.n; i++) free(sn.name[i]);
+    free(sn.name); free(sn.mod);
   }
+  return changed;
+}
+/* `prepend P if c` in a class body, where P's own body has `prepend Q if d`: P brings Q along where both ran. A mixin
+   that may not have run copies its module's methods alone, so what P has mixed in by then is mixed in beside it, under a
+   global its word sets: `prepend P; prepend Q if $f`, and P's `prepend Q; $f = true`. The order gives CRuby's chain: a
+   module P prepends stands in front of P (mixed in after it), one it includes stands behind it (ahead of it). An
+   include of an include is followed as it is. */
+typedef struct { int list, word, module, cond; const char *name; } CmxWord;   /* (the StatementsNode, the word, the header it stands in) */
+static int cmx_word(const NodeTable *nt, int st, int *prep) {
+  const char *nm = nt_kind(nt, st) == NK_CallNode && nt_ref(nt, st, "receiver") < 0 && nt_ref(nt, st, "block") < 0 ? nt_str(nt, st, "name") : NULL;
+  if (!nm || !(sp_streq(nm, "prepend") || sp_streq(nm, "include"))) return 0;
+  int an = 0; const int *av = nt_call_args(nt, st, &an);
+  *prep = sp_streq(nm, "prepend");
+  return an == 1 && nt_kind(nt, av[0]) == NK_ConstantReadNode;
+}
+static const char *cmx_named(const NodeTable *nt, int st) {
+  int an = 0; const int *av = nt_call_args(nt, st, &an);
+  return nt_str(nt, av[0], "name");
+}
+static void cmx_words(const NodeTable *nt, int n, int hdr, int cond, CmxWord **v, int *nv, int *cap) {
+  NodeKind k = n >= 0 ? nt_kind(nt, n) : NK_NONE;
+  if (k == NK_IfNode || k == NK_UnlessNode) {
+    cmx_words(nt, nt_ref(nt, n, "statements"), hdr, 1, v, nv, cap);
+    cmx_words(nt, nt_ref(nt, n, k == NK_IfNode ? "subsequent" : "else_clause"), hdr, 1, v, nv, cap);
+  }
+  else if (k == NK_ElseNode) cmx_words(nt, nt_ref(nt, n, "statements"), hdr, 1, v, nv, cap);
+  else if (k == NK_StatementsNode) {
+    int bn = 0, prep; const int *b = nt_arr(nt, n, "body", &bn);
+    for (int i = 0; i < bn; i++) {
+      if (!cmx_word(nt, b[i], &prep)) { cmx_words(nt, b[i], hdr, cond, v, nv, cap); continue; }
+      SP_VEC_ENSURE(*v, *cap, *nv + 1, 8);
+      (*v)[(*nv)++] = (CmxWord){ n, b[i], hdr, cond, cmx_named(nt, b[i]) };
+    }
+  }
+}
+/* Is name a module of the program's opened at a file's top level alone, with no mixin hook of its own? */
+static int cmx_plain_module(NodeTable *nt, const char *name) {
+  static const char *const hooks[] = { "included", "prepended", "append_features", "prepend_features", NULL };
+  int any = 0;
+  NT_FOREACH_KIND(nt, NK_ClassNode, m) if (sp_streq(nt_str(nt, class_def_path(nt, m), "name"), name)) return 0;
+  NT_FOREACH_KIND(nt, NK_ModuleNode, m) {
+    if (!sp_streq(nt_str(nt, class_def_path(nt, m), "name"), name)) continue;
+    if (!class_def_bare_name(nt, m) || !mo_def_is_toplevel(nt, m)) return 0;
+    int bn = 0; const int *b = nt_arr(nt, class_def_body(nt, m), "body", &bn);
+    for (int i = 0; i < bn; i++) {
+      if (nt_kind(nt, b[i]) == NK_SingletonClassNode) return 0;
+      if (nt_kind(nt, b[i]) == NK_DefNode && nt_ref(nt, b[i], "receiver") >= 0 && str_in(nt_str(nt, b[i], "name"), hooks)) return 0;
+    }
+    any = 1;
+  }
+  return any;
+}
+/* st put into list, right after (or ahead of) the statement at */
+static void cmx_insert(NodeTable *nt, int list, int at, int after, int st) {
+  int bn = 0, n = 0; const int *b = nt_arr(nt, list, "body", &bn);
+  int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
+  for (int i = 0; i < bn; i++) {
+    if (b[i] == at && !after) nb[n++] = st;
+    nb[n++] = b[i];
+    if (b[i] == at && after) nb[n++] = st;
+  }
+  nt_node_set_arr(nt, list, "body", nb, n);
+  free(nb);
+}
+int desugar_cond_mixin_chain(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  for (int round = 0; round < 8; round++) {
+    CmxWord *v = NULL;
+    int nv = 0, cap = 0, conds = 0, made = 0;
+    static const NodeKind hdrs[] = { NK_ClassNode, NK_ModuleNode };
+    for (int h = 0; h < 2; h++) NT_FOREACH_KIND(nt, hdrs[h], m) cmx_words(nt, class_def_body(nt, m), m, 0, &v, &nv, &cap);
+    for (int i = 0; i < nv; i++) conds += v[i].cond;
+    for (int i = 0; conds > 1 && i < nv; i++) {
+      if (!v[i].cond || nt_int(nt, v[i].word, "cmx_done", 0)) continue;
+      nt_node_set_int(nt, v[i].word, "cmx_done", 1);
+      int kp = nt_name_is(nt, v[i].word, SYM_PREPEND), at = v[i].word;
+      for (int j = 0; j < nv; j++) {
+        const char *in = class_def_bare_name(nt, v[j].module), *kn = class_def_bare_name(nt, v[i].module);
+        int pp = nt_name_is(nt, v[j].word, SYM_PREPEND), twice = 0;
+        /* (P's word written ahead of the class's: one that runs later reaches the class another way) */
+        if (!v[j].cond || !in || !sp_streq(in, v[i].name) || (!kp && !pp) || v[j].word > v[i].word || nt_int(nt, v[i].word, "cmx_made", 0) > 6 ||
+            !cmx_plain_module(nt, in) || !cmx_plain_module(nt, v[j].name)) continue;
+        /* (nor one the class mixes in by a word of its own) */
+        for (int o = 0; o < nv && !twice; o++) twice = sp_streq(v[o].name, v[j].name) && kn && sp_streq(class_def_bare_name(nt, v[o].module), kn);
+        if (twice) continue;
+        char g[48];
+        snprintf(g, sizeof g, "$__spinel_cmx_%d", v[j].word);
+        if (!nt_int(nt, v[j].word, "cmx_flag", 0)) {
+          nt_node_set_int(nt, v[j].word, "cmx_flag", 1);
+          cmx_insert(nt, v[j].list, v[j].word, 1, ast_gvar_write(nt, g, nt_new_node(nt, "TrueNode")));
+        }
+        int w = nt_clone_subtree(nt, v[i].word), a = ast_const_read(nt, v[j].name), ifn = fwd_new_node_like(nt, v[i].word, "IfNode");
+        nt_node_set_int(nt, w, "cmx_done", 0);
+        nt_node_set_int(nt, w, "cmx_made", nt_int(nt, v[i].word, "cmx_made", 0) + 1);
+        nt_node_set_ref(nt, w, "arguments", ast_args(nt, &a, 1));
+        nt_node_set_ref(nt, ifn, "predicate", ast_gvar_read(nt, g));
+        nt_node_set_ref(nt, ifn, "statements", ast_stmts(nt, &w, 1));
+        /* prepend P: Q in front goes after it, Q behind ahead of it; include P (Q in front): after it */
+        if (kp && !pp) cmx_insert(nt, v[i].list, v[i].word, 0, ifn);
+        else { cmx_insert(nt, v[i].list, at, 1, ifn); at = ifn; }
+        made = 1;
+      }
+    }
+    free(v);
+    changed |= made;
+    if (!made) break;
+  }
+  if (changed) comp_grow_node_arrays(c);
   return changed;
 }
 /* A Math function a method of a `module Math` reopening makes private or public when it runs

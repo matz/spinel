@@ -63400,6 +63400,8 @@ int desugar_self_eval_block_args(Compiler *c) {
         unsupported_feature_collect(c, id, msg);
       }
     }
+    /* (ie_class: the call was a class_eval; a host's Proc is told, ie_bind_fn) */
+    if (cls) nt_node_set_int(nt, id, "ie_class", 1);
     if (cls) nt_node_set_str(nt, id, "name", is_class_exec_name(nm) ? "instance_exec" : "instance_eval");
     changed = 1;
   }
@@ -63603,6 +63605,7 @@ static void cvce_guard_ahead(Compiler *c, NodeTable *nt, int id, const char *to,
   int call = fwd_new_node_like(nt, id, "CallNode");
   fwd_move_call(c, id, call, "ParenthesesNode");
   nt_node_set_str(nt, call, "name", to);
+  nt_node_set_int(nt, call, "ie_class", 1);   /* (the call was a class_eval: ie_bind_fn) */
   if (!shared) nt_node_set_int(nt, call, "ie_on_module", 1);   /* (the test ahead of it: ie_untraced_site) */
   int body[CVCE_PRE + 2], nb = 0;
   for (int i = 0; i < npre; i++) body[nb++] = pre[i];
@@ -63629,6 +63632,7 @@ static int cvce_args_inert(const NodeTable *nt, int id) {
 static void cvce_rename(NodeTable *nt, int id, const char *to) {
   nt_node_set_str(nt, id, "cvce_name", nt_str(nt, id, "name"));
   nt_node_set_str(nt, id, "name", to);
+  nt_node_set_int(nt, id, "ie_class", 1);   /* (the call was a class_eval: ie_bind_fn) */
 }
 /* A receiver typed as a class value when its call was renamed may be boxed since (a parameter another call hands an
    Integer): the call takes its own name back, for the rewrite to put the Module test ahead of it. */

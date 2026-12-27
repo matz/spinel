@@ -15431,8 +15431,10 @@ SP_TLS sp_Proc *_sp_proc_blk;
 static SP_TLS void *_sp_ie_self;
 static SP_TLS sp_RbVal _sp_ie_rself;
 static SP_TLS sp_bool _sp_ie_rself_on;
+/* (set by sp_ie_bind_class below; any other binding clears it) */
+static SP_TLS sp_bool _sp_ie_class_on;
 static inline sp_Proc *sp_ie_bind(sp_Proc *p, sp_RbVal self) {
-  if (p->ie_cls == -1) { _sp_ie_rself = self; _sp_ie_rself_on = 1; }
+  if (p->ie_cls == -1) { _sp_ie_rself = self; _sp_ie_rself_on = 1; _sp_ie_class_on = 0; }
   /* (a literal that reads no self runs alike on any) */
   else if (p->ie_cls == -3) return p;
   /* a literal marked to run on one class reads its self as that class's
@@ -15443,6 +15445,22 @@ static inline sp_Proc *sp_ie_bind(sp_Proc *p, sp_RbVal self) {
     _sp_ie_self = self.v.p;
   else if (p->ie_cls) sp_raise_cls("NotImplementedError", "instance_exec of a proc whose self spinel cannot rebind");
   return p;
+}
+/* A Proc a class_eval, module_eval, class_exec or module_exec runs: bound
+   as sp_ie_bind binds. A compiled literal runs alike under either (its
+   defs are placed at compile time). The Proc of a host (ie_cls -1,
+   sp_proc_new) asks sp_ie_class_take as it enters, ahead of sp_ie_rself:
+   a def its block runs is then the class's own method, where under an
+   instance_eval it is the class's singleton's. */
+static inline sp_Proc *sp_ie_bind_class(sp_Proc *p, sp_RbVal self) {
+  sp_ie_bind(p, self);
+  if (p->ie_cls == -1) _sp_ie_class_on = 1;
+  return p;
+}
+static inline sp_bool sp_ie_class_take(void) {
+  sp_bool r = _sp_ie_rself_on && _sp_ie_class_on;
+  _sp_ie_class_on = 0;
+  return r;
 }
 /* A Proc a define_method runs as its body: bound as sp_ie_bind binds, and
    run as a lambda (strict count, no auto-splat, `return` leaves the body).

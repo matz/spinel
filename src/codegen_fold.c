@@ -949,9 +949,10 @@ static int emit_hash_reduce_scalar_expr(Compiler *c, int id, Buf *b) {
   int block = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
   if (block < 0) return 0;
   const char *name = nt_str(nt, id, "name");
-  int is_sum = sp_streq(name, "sum"), is_count = sp_streq(name, "count");
-  int is_all = sp_streq(name, "all?"), is_any = sp_streq(name, "any?");
-  int is_none = sp_streq(name, "none?"), is_one = sp_streq(name, "one?");
+  IterOp iop = iter_op_of_name(name);
+  int is_sum = iop == ITER_OP_SUM, is_count = iop == ITER_OP_COUNT;
+  int is_all = iop == ITER_OP_ALL, is_any = iop == ITER_OP_ANY;
+  int is_none = iop == ITER_OP_NONE_Q, is_one = iop == ITER_OP_ONE;
   if (!is_sum && !is_count && !is_all && !is_any && !is_none && !is_one) return 0;
   int argc = 0; { int ar = nt_ref(nt, id, "arguments"); if (ar >= 0) nt_arr(nt, ar, "arguments", &argc); }
   if (is_sum ? argc > 1 : argc != 0) return 0;
@@ -5076,10 +5077,11 @@ int emit_each_with_index_terminal(Compiler *c, int id, Buf *b) {
   int is_sel = shape == TY_ITER_SELECT;
   int is_rej = shape == TY_ITER_REJECT;
   int is_toa = is_to_array_alias(name);
-  int is_cnt = sp_streq(name, "count");
-  int is_any = sp_streq(name, "any?"), is_all = sp_streq(name, "all?"), is_none = sp_streq(name, "none?");
-  int is_each = sp_streq(name, "each");
-  int is_toh = sp_streq(name, "to_h");
+  IterOp iop = iter_op_of_name(name);
+  int is_cnt = iop == ITER_OP_COUNT;
+  int is_any = iop == ITER_OP_ANY, is_all = iop == ITER_OP_ALL, is_none = iop == ITER_OP_NONE_Q;
+  int is_each = iop == ITER_OP_EACH;
+  int is_toh = iop == ITER_OP_TO_H;
   if (!(is_map || is_sel || is_rej || is_toa || is_cnt || is_any || is_all || is_none || is_each || is_toh)) return 0;
 
   int arr = -1, off = -1;
@@ -7451,8 +7453,9 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
     tneedle = ++g_tmp;
     tneedle = hold_operand_pre(c, iargv[0], TY_POLY, 1, tneedle, 1);
   }
-  int q_all = quant && sp_streq(name, "all?"), q_none = quant && sp_streq(name, "none?");
-  int q_one = quant && sp_streq(name, "one?");
+  IterOp qop = quant ? iter_op_of_name(name) : ITER_OP_NONE;
+  int q_all = qop == ITER_OP_ALL, q_none = qop == ITER_OP_NONE_Q;
+  int q_one = qop == ITER_OP_ONE;
 
   int tres = ++g_tmp, tv = ++g_tmp, tg = ++g_tmp;
   int tfn = f_ifnone ? ++g_tmp : -1;
@@ -7927,9 +7930,9 @@ static void pred_fold_answer(Compiler *c, int id, int tacc, int is_all, int is_a
 int emit_predicate_expr(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
-  if (!name) return 0;
-  int is_all = sp_streq(name, "all?"), is_any = sp_streq(name, "any?"),
-      is_none = sp_streq(name, "none?"), is_one = sp_streq(name, "one?");
+  IterOp iop = iter_op_of_name(name);
+  int is_all = iop == ITER_OP_ALL, is_any = iop == ITER_OP_ANY,
+      is_none = iop == ITER_OP_NONE_Q, is_one = iop == ITER_OP_ONE;
   if (!(is_all || is_any || is_none || is_one)) return 0;
   int block = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
   if (block < 0) return 0;

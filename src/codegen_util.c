@@ -905,7 +905,7 @@ static NtWalkAction subtree_allocates_cb(const NodeTable *nt, int id, int depth,
      time it is read where --int-overflow=promote holds it boxed
      (sp_promote_rat_box): `x - 0.5r` left x's fresh Rational unrooted. */
   if (k == NK_RationalNode)
-    return (nt_int(nt, id, "rat_big", 0) != 0 || (g_promote_mode && an_rat_boxed(id)))
+    return (nt_int(nt, id, "rat_big", 0) != 0 || (g_promote_mode && an_rat_boxed(c, id)))
            ? NT_WALK_STOP : NT_WALK_SKIP;
   return NT_WALK_CONTINUE;
 }

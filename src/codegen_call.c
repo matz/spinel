@@ -4670,7 +4670,7 @@ static void emit_rat_kernel_arg(Compiler *c, int node, Buf *b) {
    sp_Rational raised RangeError. */
 static void emit_rat_kernel_div(Compiler *c, int id, const int *argv, Buf *b) {
   int t = ++g_tmp;
-  if (g_promote_mode && an_rat_boxed(id)) {
+  if (g_promote_mode && an_rat_boxed(c, id)) {
     for (int k = 0; k < 2; k++) {
       buf_printf(b, k ? "sp_RbVal _qb%d = " : "({ sp_RbVal _qa%d = ", t);
       if (repr_as_ty(c, argv[k]) == TY_COMPLEX) {

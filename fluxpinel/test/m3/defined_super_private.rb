@@ -87,6 +87,6 @@ class BasicObject
 end
 begin
   Object.new.__send__(:singleton_method_removed, :x)
-rescue NoMethodError => e
-  p e.class, e.name
+rescue NameError => e   # (CRuby 4.0.10 raises a NoMethodError, but now and then a plain NameError)
+  p e.name
 end

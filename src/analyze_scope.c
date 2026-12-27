@@ -21031,6 +21031,106 @@ static int sg_writer_class(Compiler *c, int id, int recv) {
   return -1;
 }
 
+/* Is `name`'s pin on class k an instance's declaration (`@x: T`) and not the
+   class object's own (a class method's seeded return, which is its ivar)? */
+static int ivar_pin_is_instances(Compiler *c, int k, const char *name) {
+  int inst = 0;
+  for (; k >= 0 && k < c->nclasses; k = c->classes[k].parent) {
+    ClassInfo *ci = &c->classes[k];
+    for (int i = 0; i < ci->n_rbs_orig_ivars; i++) {
+      if (!sp_streq(ci->rbs_orig_ivars[i], name)) continue;
+      if (ci->rbs_orig_ivar_cls[i]) return 0;
+      inst = 1;
+    }
+  }
+  return inst;
+}
+
+/* The class object of k reads its own ivar `name` (v -2), or writes value node
+   v to it (-1: a value with no node of its own, a multiple assignment's):
+   drop an instance's pin on the name unless the pinned form holds what the
+   class object's variable holds. A form with no nil does not, as the variable
+   reads nil until it is written; nor does a container, as what is put in it
+   later is not declared either. The pin goes from every class that shares the
+   slot's layout: a subclass takes its copy of the parent's late. */
+static int class_side_use_unpins(Compiler *c, int k, const char *name, int v) {
+  int top = -1;
+  for (int p = k; p >= 0 && p < c->nclasses; p = c->classes[p].parent)
+    if (class_ivar_pinned(&c->classes[p], name)) top = p;
+  if (top < 0 || !ivar_pin_is_instances(c, k, name)) return 0;
+  int iv = comp_ivar_index(&c->classes[top], name);
+  if (iv < 0) return 0;
+  TyKind slot = c->classes[top].ivar_types[iv];
+  if (nil_write_type(slot) == slot) {
+    TyKind vt = v >= 0 ? infer_type(c, v) : TY_POLY;
+    if (v == -2 || (vt == slot && !ty_is_array(slot) && !ty_is_hash(slot))) return 0;
+    if (vt == TY_NIL && class_ivar_pin_nilable(&c->classes[top], name)) return 0;
+  }
+  int nd = 0;
+  const int *ds = comp_descendants(c, top, &nd);
+  for (int q = -1; q < nd; q++) {
+    ClassInfo *ci = &c->classes[q < 0 ? top : ds[q]];
+    int at = comp_ivar_index(ci, name);
+    if (at < 0 || !class_ivar_pinned(ci, name)) continue;
+    class_unpin_ivar(ci, name);
+    ivar_set_type(ci, at, TY_UNKNOWN);
+  }
+  return 1;
+}
+
+/* `@x: T` in RBS declares the variable of an instance; the class object's own
+   of the name (a class method's or a class body's `@x`) is another variable,
+   declared `self.@x`. The two share the class's one type entry for the name,
+   so an instance's pin was held against the class object's writes: a right
+   annotation was refused, or a boxed value was forced into the pinned form.
+   A class-side use the pin does not fit drops it, on the settled types, and
+   the entry takes what the writes of both sides give it. 1 when one did. */
+int rbs_ivar_pins_drop_class_side(Compiler *c) {
+  int any = 0;
+  for (int k = 0; k < c->nclasses && !any; k++) any = c->classes[k].n_rbs_pin_ivars > 0;
+  if (!any) return 0;
+  const NodeTable *nt = c->nt;
+  int dropped = 0;
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (nt_is_ivar_kind(k)) {
+      const char *nm = nt_str(nt, id, "name");
+      int cid;
+      if (nm && holder_ivar_side(c, id, &cid) == IVS_CLASS)
+        dropped |= class_side_use_unpins(c, cid, nm, k == NK_InstanceVariableReadNode ? -2 : nt_ref(nt, id, "value"));
+      continue;
+    }
+    if (k != NK_CallNode) continue;
+    const char *nm = nt_str(nt, id, "name");
+    int recv = nt_ref(nt, id, "receiver"), an = 0;
+    int args = nt_ref(nt, id, "arguments");
+    const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+    size_t ln = nm ? strlen(nm) : 0;
+    if (!av || !ln) continue;
+    if (an == 2 && sp_streq(nm, "instance_variable_set")) {
+      const char *sym = nt_str(nt, av[0], nt_kind(nt, av[0]) == NK_SymbolNode ? "value" : "content");
+      int cid = -1;
+      if (!sym || sym[0] != '@') continue;
+      if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
+        if (holder_ivar_side(c, id, &cid) == IVS_CLASS) dropped |= class_side_use_unpins(c, cid, sym, av[1]);
+      }
+      else if ((cid = sg_writer_class(c, id, recv)) >= 0) dropped |= class_side_use_unpins(c, cid, sym, av[1]);
+      else if (infer_type(c, recv) == TY_CLASS) {
+        for (int q = 0; q < c->nclasses; q++)
+          if (comp_class_ivar_index(&c->classes[q], sym) >= 0) dropped |= class_side_use_unpins(c, q, sym, av[1]);
+      }
+    }
+    else if (an == 1 && recv >= 0 && ln > 1 && ln < 200 && nm[ln - 1] == '=') {
+      int cid = sg_writer_class(c, id, recv);
+      char base[208];
+      snprintf(base, sizeof base, "%.*s", (int)(ln - 1), nm);
+      if (cid >= 0 && comp_is_sg_writer(&c->classes[cid], base) && comp_is_sg_civ(&c->classes[cid], base))
+        dropped |= class_side_use_unpins(c, cid, ivar_name_of(base), av[0]);
+    }
+  }
+  return dropped;
+}
+
 /* Unify an ivar slot's type with a written value's, keeping a slot that only
    ever holds an Array an ARRAY.
 

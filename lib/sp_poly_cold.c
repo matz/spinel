@@ -12598,9 +12598,8 @@ void sp_poly_warn_line(sp_RbVal v, sp_File *f) { v = sp_arr_res(v);
     if (tn) sp_File_write_bytes(f ? f : sp_io_stderr(), t, tn);
     return;
   }
-  const char *s = sp_poly_to_s(v);
-  if (!s) s = sp_str_empty;
-  size_t n = sp_rbval_is_string(v) ? sp_str_byte_len(s) : strlen(s);
+  size_t n;
+  const char *s = sp_poly_to_s_bytes(v, &n);
   /* the text and its newline in one write, as IO#write writes it (f NULL:
      the standard stderr), which waits while a pipe is full */
   if (!f) f = sp_io_stderr();
@@ -16320,10 +16319,9 @@ const char *sp_poly_warn_text(sp_RbVal v) { v = sp_arr_res(v);
     return sp_strbuf_read_own(acc);
   }
   SP_GC_ROOT_RBVAL(v);
-  const char *s = sp_poly_to_s(v);
-  if (!s) s = sp_str_empty;
+  size_t n;
+  const char *s = sp_poly_to_s_bytes(v, &n);
   SP_GC_ROOT_STR(s);
-  size_t n = sp_rbval_is_string(v) ? sp_str_byte_len(s) : strlen(s);
   return (!n || s[n - 1] != '\n') ? sp_str_concat(s, "\n") : s;
 }
 

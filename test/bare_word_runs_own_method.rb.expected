@@ -1,0 +1,4 @@
+[3, :mf]
+[[:attr, :none], [:attr, 3], [:private, [:a, :b]], [:attr_reader, :name], [:module_function], [:extend, :mod], [:attr, :in_block]]
+:sub
+[[:attr, :sub]]

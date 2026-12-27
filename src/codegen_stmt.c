@@ -20821,6 +20821,26 @@ static void emit_stmt_capture_recv(Compiler *c, int recv, const char *open, int 
 
 /* Declarative-only calls emitted as no-ops (or their runtime NameError /
    TypeError / NoMethodError / visibility-cell write). */
+/* A bare `attr`, `private`, `include` and the other class-body words in an instance method's body, where self is
+   the object, are calls of the object's methods: one of the program's own of that name runs (CRuby's), the word
+   declares nothing. */
+static int bare_word_runs_own_def(Compiler *c, int id, const char *nm) {
+  const NodeTable *nt = c->nt;
+  const int *par = nt_parents((NodeTable *)nt);
+  int dn = -1;
+  for (int p = par[id]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_DefNode) { dn = p; break; }
+    if (nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return 0;
+  }
+  if (dn < 0 || nt_ref(nt, dn, "receiver") >= 0) return 0;
+  for (int s = 0; s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    if (sc->def_node != dn) continue;
+    return sc->class_id >= 0 && !sc->is_cmethod && call_target(c, id, sc->class_id, nm, 0, NULL) >= 0;
+  }
+  return 0;
+}
 static int emit_call_stmt_decl_noop(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt) {
   const char *nm = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
@@ -20847,6 +20867,7 @@ static int emit_call_stmt_decl_noop(Compiler *c, int id, Buf *b, int indent, con
       (is_include_name(nm) || is_prepend_name(nm) || is_extend_name(nm)) &&
       call_in_def_body(nt, id) && diagnose_unsupported_call(c, id)) return 1;
   if (!((recv < 0 || sc_attr) && nm && !nt_int(nt, id, "mixin_own_call", 0) && !nt_int(nt, id, "attr_own_call", 0) &&
+        !(recv < 0 && bare_word_runs_own_def(c, id, nm)) &&
         (sp_streq(nm, "include") || sp_streq(nm, "extend") || sp_streq(nm, "prepend") ||
          sp_streq(nm, "module_function") || sp_streq(nm, "private") || sp_streq(nm, "protected") ||
          sp_streq(nm, "public") || sp_streq(nm, "attr_reader") || sp_streq(nm, "attr_writer") ||

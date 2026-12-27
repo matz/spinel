@@ -13186,6 +13186,12 @@ static int bam_build_kfn_body(Compiler *c, int id, const char *bsm, const BamPla
   return ast_stmts(nt, &ifn, 1);
 }
 
+/* (a call the wrapper makes for itself, of the builtin whatever the program reopens) */
+static int bam_builtin_call(NodeTable *nt, int recv, const char *name, int args) {
+  int n = ast_call(nt, recv, name, args);
+  nt_mark_builtin_call(nt, n);
+  return n;
+}
 /* The body of the wrapper of a class value's instance method list (`K.method(:instance_methods)`), answered by its
    argument written as a literal, which the list of a class held in a value is told by:
    `__bam_a ? __bam_r[0].instance_methods : __bam_r[0].instance_methods(false)` */
@@ -13204,15 +13210,15 @@ static int bam_list_body(NodeTable *nt, const char *sym, int nfwd, int kw) {
     return ast_stmts(nt, &bad, 1);
   }
   /* (any count: `__bam_a` is the rest) */
-  int zero = ast_int(nt, 0), first = ast_call(nt, ast_lvar_read(nt, "__bam_a"), "[]", ast_args(nt, &zero, 1));
+  int zero = ast_int(nt, 0), first = bam_builtin_call(nt, ast_lvar_read(nt, "__bam_a"), "[]", ast_args(nt, &zero, 1));
   int orn = nt_new_node(nt, "OrNode");
-  nt_node_set_ref(nt, orn, "left", ast_call(nt, ast_lvar_read(nt, "__bam_a"), "empty?", -1));
+  nt_node_set_ref(nt, orn, "left", bam_builtin_call(nt, ast_lvar_read(nt, "__bam_a"), "empty?", -1));
   nt_node_set_ref(nt, orn, "right", first);
-  int one = ast_int(nt, 1), many = ast_call(nt, ast_call(nt, ast_lvar_read(nt, "__bam_a"), "size", -1), ">", ast_args(nt, &one, 1));
+  int one = ast_int(nt, 1), many = ast_call(nt, bam_builtin_call(nt, ast_lvar_read(nt, "__bam_a"), "size", -1), ">", ast_args(nt, &one, 1));
   int parts = nt_new_node(nt, "InterpolatedStringNode"), pv[3];
   pv[0] = nt_new_str_like(nt, -1, "wrong number of arguments (given ");
   pv[1] = nt_new_node(nt, "EmbeddedStatementsNode");
-  int given = ast_call(nt, ast_lvar_read(nt, "__bam_a"), "size", -1);
+  int given = bam_builtin_call(nt, ast_lvar_read(nt, "__bam_a"), "size", -1);
   nt_node_set_ref(nt, pv[1], "statements", ast_stmts(nt, &given, 1));
   pv[2] = nt_new_str_like(nt, -1, ", expected 0..1)");
   nt_node_set_arr(nt, parts, "parts", pv, 3);
@@ -13220,8 +13226,8 @@ static int bam_list_body(NodeTable *nt, const char *sym, int nfwd, int kw) {
   if (!kw) return ast_stmts(nt, st + 1, 2);
   /* (the list takes no keywords: those written are one more argument, a hash) */
   int kh = ast_lvar_read(nt, "__bam_k");
-  st[0] = bam_if(nt, ast_call(nt, ast_lvar_read(nt, "__bam_k"), "empty?", -1), nt_new_node(nt, "NilNode"),
-                 ast_call(nt, ast_lvar_read(nt, "__bam_a"), "push", ast_args(nt, &kh, 1)));
+  st[0] = bam_if(nt, bam_builtin_call(nt, ast_lvar_read(nt, "__bam_k"), "empty?", -1), nt_new_node(nt, "NilNode"),
+                 bam_builtin_call(nt, ast_lvar_read(nt, "__bam_a"), "push", ast_args(nt, &kh, 1)));
   return ast_stmts(nt, st, 3);
 }
 

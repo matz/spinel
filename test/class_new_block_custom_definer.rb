@@ -5,3 +5,8 @@ end
 prefix = "get"
 Class.new { Sink.define_method("#{prefix}_x") }
 Module.new { Sink.define_method("#{prefix}_y") }
+name = :define_method
+Named = Class.new do
+  define_method(name) { |arg| p(arg) }
+end
+Class.new { Named.new.define_method("#{prefix}_z") }

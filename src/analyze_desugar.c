@@ -60276,7 +60276,10 @@ static int cn_inline_literals(NodeTable *nt, const int *parent, int id, int par,
   for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); ) { SP_VEC_ENSURE(kids, cap, n + 1, 8); kids[n++] = ch; }
   for (int i = 0; i < n; i++) changed |= cn_inline_literals(nt, parent, id, node, kids[i], level + blk, nested || blk || loop, fold);
   free(kids);
-  if (fold && changed && k == NK_CallNode && nt_str(nt, node, "name") && is_define_method_name(nt_str(nt, node, "name"))) cn_fold_definer_name(nt, node);
+  /* (on self alone: on another receiver it may be a method of the program's own) */
+  int recv = k == NK_CallNode ? nt_ref(nt, node, "receiver") : -1;
+  if (fold && changed && k == NK_CallNode && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && nt_str(nt, node, "name") &&
+      is_define_method_name(nt_str(nt, node, "name"))) cn_fold_definer_name(nt, node);
   return changed;
 }
 /* `mod = Module.new do ... end` and right after it `include mod`, the one read of mod: the module is written where it is
@@ -60505,7 +60508,7 @@ int desugar_class_new_blocks(Compiler *c, HostStep *h) {
       }
     }
     if (!omitted && !cn_site_retried(nt, parent, id)) {
-      if (fold < 0) fold = !an_user_method_kinds(c, "define_method");   /* (once: a literal put in names no method) */
+      if (fold < 0) fold = !an_user_method_kinds(c, "define_method");   /* (once: asking reads the program) */
       changed |= cn_inline_literals(nt, parent, id, blk, body, 0, 0, fold);
     }
     /* a class body opens a scope of its own, a block does not: a body reading

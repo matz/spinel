@@ -44,6 +44,33 @@ end
 p Skipped2.new
 p Skipped.send(:new, 5)
 
+# (a call in a block or a def among the arguments of one that was refused runs later)
+class Late; end
+$later = nil
+def keep(&b) = ($later = b)
+begin
+  Late.new($later = -> { Late.new(1) })
+rescue NoMethodError => e
+  puts e.message
+end
+$first = $later
+begin
+  Late.new(keep { Late.new(Late.new(2)) })
+rescue NoMethodError => e
+  puts e.message
+end
+begin
+  $first.call
+rescue NoMethodError => e
+  puts e.message
+end
+if ARGV.empty?
+  class Late
+    public_class_method :new
+  end
+end
+p $first.call, $later.call
+
 class Object; end
 def make(a) = Object.new(a)
 begin

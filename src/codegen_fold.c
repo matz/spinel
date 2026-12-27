@@ -9913,7 +9913,7 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
   int pt_h = pr.handle;
   /* Omitted `*rest` -> empty Array; omitted `**kwrest` -> empty Hash */
   if (provided < 0 && idx == m->rest_idx && ty_is_array(pt) && !ty_is_obj_array(pt)) {
-    const char *k = (pt == TY_POLY_ARRAY) ? "Poly" : array_kind(pt);
+    const char *k = repr_array_cname(pt);
     if (k) { buf_printf(out, "sp_%sArray_new()", k); return; }
   }
   if (provided < 0 && idx == m->kwrest_idx && (ty_is_hash(pt) || pt == TY_POLY)) {

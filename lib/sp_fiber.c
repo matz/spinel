@@ -647,6 +647,7 @@ void (*sp_sig_null_raise_fn)(void) = 0;   /* (see sp_fiber_null_fault_here) */
 uintptr_t sp_fiber_text_marks[3];
 SP_TLS char *sp_thread_stack_lo = 0;
 SP_TLS char *sp_thread_stack_hi = 0;
+SP_TLS size_t sp_thread_stack_margin = 0;
 
 /* The running thread's stack bounds. A fault just below the low end is this
    stack growing past it -- the OS puts its own guard page there, which is
@@ -796,6 +797,7 @@ int sp_stack_headroom_low(void) {
   } else if (sp_thread_stack_lo && sp_thread_stack_hi) {
     lo = sp_thread_stack_lo;
     hi = sp_thread_stack_hi;
+    if (sp_thread_stack_margin) margin = sp_thread_stack_margin;
   } else {
     return 0;
   }

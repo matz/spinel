@@ -1258,7 +1258,7 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
   if (ty_is_array(res) && bk == NK_ArrayNode) {
     int bn = 0; nt_arr(nt, nd, "elements", &bn);
     if (bn == 0) {
-      const char *rk = (res == TY_POLY_ARRAY) ? "Poly" : array_kind(res);
+      const char *rk = repr_array_cname(res);
       buf_printf(b, "sp_%sArray_new()", rk ? rk : "Int");
       return;
     }

@@ -2539,33 +2539,6 @@ void emit_typed_elem_value(Compiler *c, int node, TyKind rt, Buf *b) {
   else emit_typed_elem_hold(c, node, rt, v.p ? v.p : "", b);
   free(v.p);
 }
-/* The element kind of typed container kind rt: an Array's element, a
-   Hash's value */
-TyKind typed_elem_kind(TyKind rt) {
-  return ty_is_hash(rt) ? ty_hash_val(rt) : ty_array_elem(rt);
-}
-/* The suffix of the element-store entries of typed container kind rt (the
-   elem_sfx column: a typed Array, a Hash of String values), or NULL for a
-   kind that has none */
-const char *typed_elem_sfx(TyKind rt) {
-  const TyTraits *tr = ty_traits_of(rt);
-  return tr ? tr->elem_sfx : NULL;
-}
-/* The kind typed container kind rt holds its element as (the elem_held
-   column): the element's own kind (TY_STRING for String containers, whose
-   C element is sp_String *); TY_UNKNOWN for a kind that has none */
-TyKind typed_elem_held(TyKind rt) {
-  const TyTraits *tr = ty_traits_of(rt);
-  return tr ? (TyKind)tr->elem_held : TY_UNKNOWN;
-}
-/* The typed Array kind whose element-kind name (array_kind) is k, or TY_UNKNOWN: the way back from the
-   names the emitters carry to the kind whose container row answers how its element is held */
-TyKind array_kind_ty(const char *k) {
-  static const TyKind arrs[] = { TY_INT_ARRAY, TY_FLOAT_ARRAY, TY_STR_ARRAY };
-  for (size_t i = 0; k && i < sizeof arrs / sizeof arrs[0]; i++)
-    if (sp_streq(k, array_kind(arrs[i]))) return arrs[i];
-  return TY_UNKNOWN;
-}
 /* The push entry's suffix for the Array kind rt (or element kind name k, where only the name is in hand)
    where nil_store_sfx chose sfx: the row's (typed_elem_store_sfx: `_e` for an Array that holds the handle)
    where the nil store chose none */
@@ -2596,7 +2569,7 @@ void emit_kind_push(Compiler *c, Buf *b, const char *k, int t, const char *text)
 /* Render only the physical store. Callers supply stable operands in Ruby
    order, including a String handle or a box for a checked store. */
 void emit_array_push_call(Buf *b, ArrayPushPlan p, const char *recv, const char *value) {
-  const char *k = p.array == TY_POLY_ARRAY ? "Poly" : array_kind(p.array);
+  const char *k = repr_array_cname(p.array);
   int opt = p.input == AP_OPTIONAL ||
             ((p.input == AP_CHECK || p.input == AP_UNRESOLVED) && ty_is_int_or_float(p.element));
   emit_elem_entry(b, 0, p.array, k, "push", opt ? "_nilable" : "");
@@ -2605,11 +2578,6 @@ void emit_array_push_call(Buf *b, ArrayPushPlan p, const char *recv, const char 
     buf_printf(b, "sp_poly_elem_%c(%s)", p.element == TY_INT ? 'i' : p.element == TY_FLOAT ? 'f' : 'e', value);
   else buf_puts(b, value);
   buf_puts(b, ")");
-}
-/* The element store's suffix for rt, "" where its entries take none */
-const char *typed_elem_store_sfx(TyKind rt) {
-  const char *s = typed_elem_sfx(rt);
-  return s ? s : "";
 }
 /* Can a value of an Integer-valued typed Hash (kind rt, receiver recv) be
    nil? Where analyze marked the Hash as able to hold one (hash_vals_nullable,
@@ -6284,34 +6252,6 @@ void emit_fresh_lift_recv(Compiler *c, int recv, Buf *b) {
   int tv = ++g_tmp, tp = ++g_tmp;
   buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tv, " ", b);
   buf_printf(b, "sp_PolyArray *_t%d = sp_poly_to_poly_array(_t%d); if (sp_poly_frozen(_t%d)) _t%d->frozen = 1; _t%d; })", tp, tv, tv, tp, tp);
-}
-const char *array_kind(TyKind t) {
-  switch (t) {
-    case TY_INT_ARRAY:   return "Int";
-    case TY_FLOAT_ARRAY: return "Float";
-    case TY_STR_ARRAY:   return "Str";
-    default:             return NULL;
-  }
-}
-/* Does sp_<k>Array have new_cap(n), an empty array its buffer sized for n? */
-int array_has_new_cap(const char *k) {
-  return k && (sp_streq(k, "Int") || sp_streq(k, "Float") || sp_streq(k, "Ptr") || sp_streq(k, "Poly"));
-}
-/* Storage prefix for a loop over the array itself. A nested numeric table is
-   an sp_PtrArray of row pointers, so the walk is sp_PtrArray_length / _get
-   (void* converts to the row pointer). Object arrays share that storage but
-   are not walked here. */
-const char *array_iter_kind(TyKind t) {
-  if (t == TY_POLY_ARRAY) return "Poly";
-  if (ty_is_ptr_array(t)) return "Ptr";   /* a numeric table's rows, or objects */
-  return array_kind(t);
-}
-const char *array_frozen_cls(TyKind rt) {
-  return rt == TY_POLY_ARRAY ? "SP_BUILTIN_POLY_ARRAY"
-       : rt == TY_INT_ARRAY ? "SP_BUILTIN_INT_ARRAY"
-       : rt == TY_FLOAT_ARRAY ? "SP_BUILTIN_FLT_ARRAY"
-       : rt == TY_STR_ARRAY ? "SP_BUILTIN_STR_ARRAY"
-       : ty_is_ptr_array(rt) ? "SP_BUILTIN_PTR_ARRAY" : NULL;
 }
 void emit_array_frozen_checked(Compiler *c, int recv, TyKind rt, Buf *b) {
   const char *cls = array_frozen_cls(rt);

@@ -16266,7 +16266,7 @@ static void emit_string_add_bytes(Compiler *c, int recv, int arg, Buf *b) {
 /* Array#* (join with String-like object, repeat with count, or TypeError). */
 static int emit_array_repeat_call(Compiler *c, int recv, int arg0, TyKind rt, TyKind a0, TyKind res, Buf *b) {
   if (ty_is_object(a0) && res == TY_STRING) {
-    const char *k = rt == TY_POLY_ARRAY ? "Poly" : array_kind(rt);
+    const char *k = repr_array_cname(rt);
     Buf rb;
     int ch = hold_recv_open(c, recv, rt, b, &rb);
     buf_printf(b, "sp_%sArray_join(%s, ", k ? k : "Str", rb.p); free(rb.p);
@@ -16275,7 +16275,7 @@ static int emit_array_repeat_call(Compiler *c, int recv, int arg0, TyKind rt, Ty
     return 1;
   }
   if (ty_is_int_or_float(a0) || a0 == TY_BIGINT || repr_of(c, arg0).kind == RK_BOXED || ty_is_object(a0)) {
-    const char *k = rt == TY_POLY_ARRAY ? "Poly" : array_kind(rt);
+    const char *k = repr_array_cname(rt);
     int ta = ++g_tmp, tn = ++g_tmp, tr = ++g_tmp, ti = ++g_tmp, tj = ++g_tmp;
     buf_puts(b, "({ ");
     if (rt == TY_POLY_ARRAY) emit_root_ptr_node(c, "sp_PolyArray", recv, ta, " ", b);

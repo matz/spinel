@@ -242,7 +242,8 @@ static int emit_op_template(Compiler *c, const BopCtx *x, Buf *b) {
       else emit_boxed(c, argv[k], &ab[k]);
     }
     const char *rs = rb.p ? rb.p : "";
-    const char *ak = pt.uses_arr ? (x->rt == TY_POLY_ARRAY ? "Poly" : (array_kind(x->rt) ? array_kind(x->rt) : "")) : NULL;
+    const char *ak_raw = pt.uses_arr ? repr_array_cname(x->rt) : NULL;
+    const char *ak = pt.uses_arr ? (ak_raw ? ak_raw : "") : NULL;
     const char *hk = pt.uses_hash ? ty_hash_cname(x->rt) : NULL;
     BopPlainArgs pa = {
       pt.uses_handle ? NULL : rs,
@@ -322,7 +323,7 @@ static int emit_op_template(Compiler *c, const BopCtx *x, Buf *b) {
       p++;
     }
     else if (p[0] == '$' && p[1] == 'A') {
-      const char *ak = x->rt == TY_POLY_ARRAY ? "Poly" : array_kind(x->rt);
+      const char *ak = repr_array_cname(x->rt);
       buf_puts(b, ak ? ak : "");
       p++;
     }
@@ -412,7 +413,7 @@ static int emit_op_template(Compiler *c, const BopCtx *x, Buf *b) {
    where the call's consumer wants it plain. */
 static int emit_op_array_first(Compiler *c, const BopCtx *x, Buf *b) {
   char *r = op_recv_text(c, x);
-  const char *ak = x->rt == TY_POLY_ARRAY ? "Poly" : array_kind(x->rt);
+  const char *ak = repr_array_cname(x->rt);
   TyKind et = ty_array_elem(x->rt);
   if (oint_kind(et)) {
     if (!repr_opt_producer(c, x->id)) buf_printf(b, "%s(", oint_arg(et));
@@ -436,7 +437,7 @@ static int emit_op_array_first(Compiler *c, const BopCtx *x, Buf *b) {
    boxed nil from the plain call for the other kinds. */
 static int emit_op_array_pop_shift(Compiler *c, const BopCtx *x, Buf *b) {
   char *r = op_recv_text(c, x);
-  const char *ak = x->rt == TY_POLY_ARRAY ? "Poly" : array_kind(x->rt);
+  const char *ak = repr_array_cname(x->rt);
   TyKind et = ty_array_elem(x->rt);
   if (oint_kind(et)) {
     if (!repr_opt_producer(c, x->id)) buf_printf(b, "%s(", oint_arg(et));

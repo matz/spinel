@@ -2072,12 +2072,8 @@ void emit_scope_local_ref(Compiler *c, Scope *s, const char *name, Buf *b);
 void emit_typed_elem_value(Compiler *c, int node, TyKind rt, Buf *b);
 void emit_typed_elem_hold(Compiler *c, int node, TyKind rt, const char *text, Buf *b);
 int emit_typed_elem_coerce(Compiler *c, int node, TyKind rt, const char *what, Buf *b);
-TyKind typed_elem_kind(TyKind rt);
-const char *typed_elem_sfx(TyKind rt);
 void emit_held_boxed_text(Compiler *c, TyKind held, const char *text, Buf *b);
 int hash_int_vals_nil(Compiler *c, int recv, TyKind rt);
-const char *typed_elem_store_sfx(TyKind rt);
-TyKind array_kind_ty(const char *k);
 const char *array_push_sfx(const char *k, const char *sfx);
 void emit_elem_entry(Buf *b, int hash, TyKind rt, const char *cname, const char *op, const char *nil_sfx);
 void emit_array_entry(Buf *b, const char *k, const char *op);
@@ -2096,11 +2092,6 @@ void bop_emit_plain_template(const BuiltinOp *row, const BopPlainArgs *a,
 void bop_emit_zero_template(const BuiltinOp *row, const char *recv_bytes,
                             const char *recv_handle, int want_handle, Buf *b);
 void emit_array_push_arg(Compiler *c, Buf *b, TyKind rt, const char *recv, int arg);
-TyKind typed_elem_held(TyKind rt);
-static inline int typed_elem_is_handle(TyKind rt) {
-  const TyTraits *tr = ty_traits_of(rt);
-  return tr && tr->elem_sfx && tr->elem_sfx[0] != '\0';
-}
 int typed_elem_hold_may_make(Compiler *c, int node, TyKind rt);
 int typed_elem_read_raw(TyKind rt, int id);
 int typed_elem_read_open(TyKind rt, int id, Buf *b);
@@ -2491,19 +2482,10 @@ void emit_repr_ctype(Compiler *c, Repr slot, Buf *b);
 void emit_storage_ctype(Compiler *c, TyKind t, Buf *b);
 const char *ptr_array_stamp(Compiler *c, TyKind t);   /* "SP_PTR_ELEM_x, cls" for sp_box_ptr_array_k (#4486) */
 const char *ptr_array_new_c(TyKind t);   /* the empty pointer array of kind t */
-/* "Int" / "Str" / "Float" for the sp_<K>Array_* runtime family. */
-const char *array_kind(TyKind t);
-int array_has_new_cap(const char *k);
-/* "Poly" / "Ptr" / array_kind, for a loop that walks the container. "Ptr" is
-   a nested numeric table (sp_PtrArray of row pointers). */
-const char *array_iter_kind(TyKind t);
 /* The receiver of an Array mutator, refused when frozen: CRuby's modify
    check runs before the mutator looks at its arguments, so a call that
    changes nothing still raises FrozenError. Answers the receiver. */
 void emit_array_frozen_checked(Compiler *c, int recv, TyKind rt, Buf *b);
-/* The class id sp_raise_frozen_array_at names for an Array of kind rt;
-   NULL for a type that is not an Array. */
-const char *array_frozen_cls(TyKind rt);
 /* An Array mutator's index or count as an sp_int, for a mutator CRuby
    converts it in only after its modify check (pop(n), shift(n), insert,
    slice!, []=). Anything but a plain Integer (nil, a String, a Float, an

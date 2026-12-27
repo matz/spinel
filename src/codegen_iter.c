@@ -4993,11 +4993,15 @@ int emit_iter_value_expr(Compiler *c, int id, Buf *b) {
   if (walked) emit_root_rbval(b, twres, NULL, " ");
   buf_puts(b, body.p ? body.p : "");
   free(body.p);
+  /* Iterators tagged foreach_nil_result (e.g. Dir.foreach / Dir.each_child /
+     Dir.glob) return nil rather than the underlying receiver when emitted as
+     a value without a live break. */
+  if (nt_int(nt, id, "foreach_nil_result", 0)) buf_puts(b, " sp_box_nil(); })");
   /* yield the original Enumerable receiver, not the intermediate member array:
      `obj` is already materialized inside the `obj.__enum_to_a` emission above
      (hoisted into a temp for GC when non-trivial, else a plain lvalue), so
      re-emitting it here references that same value rather than re-evaluating. */
-  if (tkeep) buf_printf(b, " _t%d; })", tkeep);
+  else if (tkeep) buf_printf(b, " _t%d; })", tkeep);
   else if (objn >= 0) { buf_puts(b, " "); emit_expr(c, objn, b); buf_puts(b, "; })"); }
   /* a boxed Enumerator's `each { }` answers its walk's result -- the
      collection an `each` Enumerator was made from -- not the Enumerator */

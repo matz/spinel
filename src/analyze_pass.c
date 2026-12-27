@@ -31756,6 +31756,440 @@ static struct {
   int *calls, ncalls, ccalls;
 } ds_cache;
 
+static const char *const ds_env_muts[6] = {
+  "clear", "delete_if", "keep_if", "update", "merge!", "replace"
+};
+
+static int ds_is_env_mutator(const char *nm) {
+  for (int i = 0; i < 6; i++)
+    if (sp_streq(nm, ds_env_muts[i])) return 1;
+  return 0;
+}
+
+/* Rewrite CallNode `id` into `(<expr>).itself`. */
+static void ds_wrap_itself(NodeTable *nt, int id, int expr) {
+  nt_set_itself_call(nt, id);
+  nt_node_set_ref(nt, id, "receiver", expr);
+  nt_node_set_ref(nt, id, "arguments", -1);
+  nt_node_set_ref(nt, id, "block", -1);
+}
+
+/* Create `<cls>.<meth>([arg])` marked as a builtin call (with optional
+   `chdir_label`). Returns the CallNode id, or -1 on allocation failure. */
+static int ds_new_const_call(NodeTable *nt, const char *cls, const char *meth,
+                             int arg, const char *chdir_label) {
+  int rc = nt_new_node(nt, "ConstantReadNode");
+  int cc = nt_new_node(nt, "CallNode");
+  int ca = arg >= 0 ? nt_new_node(nt, "ArgumentsNode") : -1;
+  if (rc < 0 || cc < 0 || (arg >= 0 && ca < 0)) return -1;
+  nt_node_set_str(nt, rc, "name", cls);
+  nt_node_set_str(nt, cc, "name", meth);
+  nt_mark_builtin_call(nt, cc);
+  if (chdir_label) nt_node_set_str(nt, cc, "chdir_label", chdir_label);
+  nt_node_set_ref(nt, cc, "receiver", rc);
+  if (arg >= 0) nt_node_set_arr(nt, ca, "arguments", &arg, 1);
+  nt_node_set_ref(nt, cc, "arguments", ca);
+  nt_node_set_ref(nt, cc, "block", -1);
+  return cc;
+}
+
+static void ds_rebuild_cache(Compiler *c, int n0, unsigned shape, unsigned cpgen) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int has_foreach_first = lower_row_spliced(nt, LR_FOREACH_FIRST);
+  int has_pipe_block = lower_row_spliced(nt, LR_PIPE_BLOCK);
+  int has_dir_reopen = 0;
+  for (int k = 0; k < c->nclasses; k++)
+    if (c->classes[k].name && sp_streq(c->classes[k].name, "Dir")) { has_dir_reopen = 1; break; }
+  ds_cache.has_dir_reopen = has_dir_reopen;
+  ds_cache.has_foreach_first = has_foreach_first;
+  ds_cache.has_pipe_block = has_pipe_block;
+  ds_cache.ncalls = 0;
+  /* All call names that can match any arm of desugar_dir_surface directly:
+     dir_enum_names[] (which includes "lazy" and "first"), plus Kernel#open,
+     IO/File/Dir surface methods, and dir_surface_alias(). */
+  static const char *const ds_extra[] = {
+    "open", "pipe", "read", "write", "binread", "binwrite", "readlines",
+    "foreach", "each_child", "glob", "chdir", "getwd", "delete", "unlink", "[]"
+  };
+  size_t n_enum = (sizeof dir_enum_names / sizeof dir_enum_names[0]) - 1;
+  size_t n_extra = sizeof ds_extra / sizeof ds_extra[0];
+  for (size_t ni = 0; ni < n_enum + n_extra; ni++) {
+    const char *dn = ni < n_enum ? dir_enum_names[ni] : ds_extra[ni - n_enum];
+    int is_dir_enum = ni < n_enum;
+    int is_lazy = sp_streq(dn, "lazy");
+    int is_open = sp_streq(dn, "open");
+    int is_first = sp_streq(dn, "first");
+    for (int id = an_calls_named_first(c, dn); id >= 0 && id < n0; id = an_calls_named_next(id)) {
+      if (nt_kind(nt, id) != NK_CallNode) continue;
+      int recv = nt_ref(nt, id, "receiver");
+      int keep = 0;
+      if (is_dir_enum && recv >= 0 && ds_maybe_dir_recv_kind(nt_kind(nt, recv), has_dir_reopen)) keep = 1;
+      else if (is_lazy && recv >= 0 && nt_ref(nt, id, "block") < 0) keep = 1;
+      else if (is_open && recv < 0 && nt_ref(nt, id, "arguments") >= 0) keep = 1;
+      else if (is_first && has_foreach_first && lower_row_nt(nt, id, LR_FOREACH_FIRST)) keep = 1;
+      else if (recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode) {
+        const char *rn = key_name(c, recv);
+        if (rn && (sp_streq(rn, "IO") || sp_streq(rn, "File") || sp_streq(rn, "Dir"))) keep = 1;
+      }
+      if (!keep) continue;
+      SP_VEC_ENSURE(ds_cache.calls, ds_cache.ccalls, ds_cache.ncalls + 1, 64);
+      ds_cache.calls[ds_cache.ncalls++] = id;
+    }
+  }
+  /* Calls chained onto an ENV mutator (`ENV.clear.x`): locate via the inner
+     ENV mutator's parent instead of scanning every CallNode. */
+  const int *par = NULL;
+  for (int ei = 0; ei < 6; ei++) {
+    for (int r = an_calls_named_first(c, ds_env_muts[ei]); r >= 0 && r < n0; r = an_calls_named_next(r)) {
+      if (nt_kind(nt, r) != NK_CallNode) continue;
+      int mrecv = nt_ref(nt, r, "receiver");
+      if (mrecv < 0 || nt_kind(nt, mrecv) != NK_ConstantReadNode) continue;
+      const char *mrn = key_name(c, mrecv);
+      if (!mrn || !sp_streq(mrn, "ENV")) continue;
+      if (!par) par = comp_parent_map(c);
+      int p = (par && r < nt->count) ? par[r] : -1;
+      if (p >= 0 && p < n0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == r) {
+        SP_VEC_ENSURE(ds_cache.calls, ds_cache.ccalls, ds_cache.ncalls + 1, 64);
+        ds_cache.calls[ds_cache.ncalls++] = p;
+      }
+    }
+  }
+  if (ds_cache.ncalls > 1) {
+    qsort(ds_cache.calls, (size_t)ds_cache.ncalls, sizeof(int), ds_int_cmp);
+    int out = 0;
+    for (int i = 0; i < ds_cache.ncalls; i++)
+      if (i == 0 || ds_cache.calls[i] != ds_cache.calls[i - 1])
+        ds_cache.calls[out++] = ds_cache.calls[i];
+    ds_cache.ncalls = out;
+  }
+  ds_cache.c = c; ds_cache.nt = nt; ds_cache.count = n0;
+  ds_cache.version = nt->version; ds_cache.edits = nt->edits;
+  ds_cache.nclasses = c->nclasses; ds_cache.shape = shape;
+  ds_cache.cpgen = cpgen;
+}
+
+/* (ENV.m1(a).m2(b)) -> (ENV.m1(a); ENV.m2(b)) (#2844). */
+static int ds_desugar_env_chain(Compiler *c, int id, const char *nm, int recv) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int mrecv = nt_ref(nt, recv, "receiver");
+  const char *mrn = (mrecv >= 0 && nt_kind(nt, mrecv) == NK_ConstantReadNode) ? key_name(c, mrecv) : NULL;
+  const char *mnm = nt_str(nt, recv, "name");
+  if (!mrn || !mnm || !sp_streq(mrn, "ENV") || !ds_is_env_mutator(mnm)) return 0;
+  int base = nt->count;
+  int envc = nt_new_node(nt, "ConstantReadNode");
+  int outer = nt_new_node(nt, "CallNode");
+  int estmts = nt_new_node(nt, "StatementsNode");
+  int eparen = nt_new_node(nt, "ParenthesesNode");
+  if (envc < 0 || outer < 0 || estmts < 0 || eparen < 0) return 0;
+  nt_node_set_str(nt, envc, "name", "ENV");
+  nt_node_set_str(nt, outer, "name", nm);
+  nt_node_set_ref(nt, outer, "receiver", envc);
+  nt_node_set_ref(nt, outer, "arguments", nt_ref(nt, id, "arguments"));
+  nt_node_set_ref(nt, outer, "block", nt_ref(nt, id, "block"));
+  int eitems[2] = { recv, outer };
+  nt_node_set_arr(nt, estmts, "body", eitems, 2);
+  nt_node_set_ref(nt, eparen, "body", estmts);
+  ds_wrap_itself(nt, id, eparen);
+  comp_stamp_scope_from(c, base, id);
+  return 1;
+}
+
+/* File.foreach(path, *rest){|l|} -> (File.open(path){|f| f.each_line(*rest){|l|}}; nil). */
+static int ds_desugar_file_foreach_stream(Compiler *c, int id, int recv) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int fblk = nt_ref(nt, id, "block");
+  int breaks = call_breaks(c, id);
+  int fac; const int *fav = nt_call_args(nt, id, &fac);
+  int base = nt->count;
+  char fnm[64]; snprintf(fnm, sizeof fnm, "__foreach_f_%s", comp_node_tag(c, id));
+  int oargs = nt_new_node(nt, "ArgumentsNode");
+  int rargs = fac > 1 ? nt_new_node(nt, "ArgumentsNode") : -1;
+  int fread = nt_new_node(nt, "LocalVariableReadNode");
+  int each = nt_new_node(nt, "CallNode");
+  int ebody = nt_new_node(nt, "StatementsNode");
+  int freq = nt_new_node(nt, "RequiredParameterNode");
+  int fparams = nt_new_node(nt, "ParametersNode");
+  int fbparams = nt_new_node(nt, "BlockParametersNode");
+  int oblk = nt_new_node(nt, "BlockNode");
+  int open = nt_new_node(nt, "CallNode");
+  int nil2 = nt_new_node(nt, "NilNode");
+  int fstmts = nt_new_node(nt, "StatementsNode");
+  int fparen = nt_new_node(nt, "ParenthesesNode");
+  if (oargs < 0 || (fac > 1 && rargs < 0) || fread < 0 || each < 0 || ebody < 0 || freq < 0 ||
+      fparams < 0 || fbparams < 0 || oblk < 0 || open < 0 || nil2 < 0 || fstmts < 0 || fparen < 0)
+    return 0;
+  /* Hoist path and non-literal args ahead of open when any trailing arg has effects. */
+  int hargs[4] = { fav[0], fac > 1 ? fav[1] : -1, fac > 2 ? fav[2] : -1, fac > 3 ? fav[3] : -1 };
+  int hitems[8 + 2]; int nhi = 0, hoist = 0;
+  for (int k = 1; k < fac; k++) {
+    if (nt_kind(nt, fav[k]) != NK_KeywordHashNode) { if (!foreach_arg_inert(nt, fav[k])) hoist = 1; continue; }
+    int en = 0; const int *ev = nt_arr(nt, fav[k], "elements", &en);
+    for (int j = 0; j < en; j++)
+      if (!foreach_arg_inert(nt, nt_ref(nt, ev[j], "value"))) hoist = 1;
+  }
+  if (hoist) {
+    int hk = 0, bad = 0;
+    for (int k = 0; k < fac && !bad; k++) {
+      int en = 1; const int *ev = NULL;
+      int is_kw = nt_kind(nt, fav[k]) == NK_KeywordHashNode;
+      if (is_kw) ev = nt_arr(nt, fav[k], "elements", &en);
+      for (int j = 0; j < en && !bad; j++) {
+        int v = is_kw ? nt_ref(nt, ev[j], "value") : fav[k];
+        if (foreach_arg_inert(nt, v) && nt_kind(nt, v) != NK_LocalVariableReadNode) continue;
+        if (hk >= 8) { bad = 1; break; }
+        char tnm[128]; snprintf(tnm, sizeof tnm, "__foreach_a%d_%s", hk++, comp_node_tag(c, id));
+        int w = nt_new_node(nt, "LocalVariableWriteNode");
+        int rd = nt_new_node(nt, "LocalVariableReadNode");
+        Scope *sc = comp_scope_of(c, id);
+        if (w < 0 || rd < 0 || !sc || !scope_local_intern(sc, tnm)) { bad = 1; break; }
+        nt_node_set_str(nt, w, "name", tnm);
+        nt_node_set_ref(nt, w, "value", v);
+        nt_node_set_str(nt, rd, "name", tnm);
+        hitems[nhi++] = w;
+        if (is_kw) nt_node_set_ref(nt, (int)ev[j], "value", rd);
+        else hargs[k] = rd;
+      }
+    }
+    if (bad) return 0;
+  }
+  nt_node_set_arr(nt, oargs, "arguments", hargs, 1);
+  if (rargs >= 0) nt_node_set_arr(nt, rargs, "arguments", hargs + 1, fac - 1);
+  nt_node_set_str(nt, fread, "name", fnm);
+  nt_node_set_str(nt, each, "name", "each_line");
+  nt_mark_builtin_call(nt, each);
+  nt_node_set_ref(nt, each, "receiver", fread);
+  nt_node_set_ref(nt, each, "arguments", rargs);
+  nt_node_set_ref(nt, each, "block", fblk);
+  if (breaks) nt_node_set_int(nt, each, "foreach_nil_result", 1);
+  nt_node_set_arr(nt, ebody, "body", &each, 1);
+  nt_node_set_str(nt, freq, "name", fnm);
+  nt_node_set_arr(nt, fparams, "requireds", &freq, 1);
+  nt_node_set_ref(nt, fbparams, "parameters", fparams);
+  nt_node_set_ref(nt, oblk, "parameters", fbparams);
+  nt_node_set_ref(nt, oblk, "body", ebody);
+  nt_node_set_str(nt, open, "name", "open");
+  nt_mark_builtin_call(nt, open);
+  nt_node_set_ref(nt, open, "receiver", recv);
+  nt_node_set_ref(nt, open, "arguments", oargs);
+  nt_node_set_ref(nt, open, "block", oblk);
+  hitems[nhi++] = open;
+  if (!breaks) hitems[nhi++] = nil2;
+  nt_node_set_arr(nt, fstmts, "body", hitems, nhi);
+  nt_node_set_ref(nt, fparen, "body", fstmts);
+  ds_wrap_itself(nt, id, fparen);
+  comp_stamp_scope_from(c, base, id);
+  Scope *sc = comp_scope_of(c, id);
+  LocalVar *lv = sc ? scope_local_intern(sc, fnm) : NULL;
+  if (lv) lv->is_block_param = 1;
+  return 1;
+}
+
+/* File.foreach(path){|l|} -> readlines.each (#2777, #2833). */
+static int ds_desugar_file_foreach_readlines(Compiler *c, int id, int recv) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int fblk = nt_ref(nt, id, "block");
+  if (fblk >= 0 && nt_kind(nt, fblk) != NK_BlockNode) return 0;
+  int breaks = call_breaks(c, id);
+  int base = nt->count;
+  int ic = nt_new_node(nt, "CallNode");
+  if (ic < 0) return 0;
+  nt_node_set_str(nt, ic, "name", "readlines");
+  nt_mark_builtin_call(nt, ic);
+  nt_node_set_ref(nt, ic, "receiver", recv);
+  nt_node_set_ref(nt, ic, "arguments", nt_ref(nt, id, "arguments"));
+  nt_node_set_ref(nt, ic, "block", -1);
+  if (fblk >= 0) {
+    int ec = nt_new_node(nt, "CallNode");
+    int nil2 = nt_new_node(nt, "NilNode");
+    int fstmts = nt_new_node(nt, "StatementsNode");
+    int fparen = nt_new_node(nt, "ParenthesesNode");
+    if (ec < 0 || nil2 < 0 || fstmts < 0 || fparen < 0) return 0;
+    nt_node_set_str(nt, ec, "name", "each");
+    nt_node_set_ref(nt, ec, "receiver", ic);
+    nt_node_set_ref(nt, ec, "arguments", -1);
+    nt_node_set_ref(nt, ec, "block", fblk);
+    if (breaks) nt_node_set_int(nt, ec, "foreach_nil_result", 1);
+    int items2[2] = { ec, nil2 };
+    nt_node_set_arr(nt, fstmts, "body", items2, breaks ? 1 : 2);
+    nt_node_set_ref(nt, fparen, "body", fstmts);
+    ds_wrap_itself(nt, id, fparen);
+  }
+  else {
+    nt_node_set_str(nt, id, "name", "each");
+    nt_node_set_ref(nt, id, "receiver", ic);
+    nt_node_set_ref(nt, id, "arguments", -1);
+    nt_node_set_ref(nt, id, "block", -1);
+  }
+  comp_stamp_scope_from(c, base, id);
+  return 1;
+}
+
+/* Dir.chdir(d) { body } -> save, switch, begin __val = (body) ensure Dir.chdir(__sav) end. */
+static int ds_desugar_dir_chdir_block(Compiler *c, int id, int args, int blk) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int body = nt_ref(nt, blk, "body");
+  if (body < 0 || nt_subtree_has_kind(nt, body, NK_DefNode)) return 0;
+  int bn = 0; const int *bb = nt_arr(nt, body, "body", &bn);
+  if (bn > 58) return 0;
+  char sav[64], valn[64], dirn[64];
+  snprintf(sav, sizeof sav, "__cd_sav_%s", comp_node_tag(c, id));
+  snprintf(valn, sizeof valn, "__cd_val_%s", comp_node_tag(c, id));
+  snprintf(dirn, sizeof dirn, "__cd_dir_%s", comp_node_tag(c, id));
+  Scope *es = comp_scope_of(c, id);
+  const char *cdp0 = block_param_name(c, blk, 0);
+  /* Intern every local before taking any LocalVar * (intern may realloc). */
+  if (es) {
+    scope_local_intern(es, sav); scope_local_intern(es, valn); scope_local_intern(es, dirn);
+    if (cdp0) scope_local_intern(es, cdp0);
+  }
+  LocalVar *slv = es ? scope_local(es, sav) : NULL;
+  LocalVar *vlv = es ? scope_local(es, valn) : NULL;
+  LocalVar *dlv = es ? scope_local(es, dirn) : NULL;
+  if (!slv || !vlv || !dlv) return 0;
+  lv_set_type(slv, TY_STRING); slv->rbs_seeded = 1;
+  LocalVar *plv = (cdp0 && es) ? scope_local(es, cdp0) : NULL;
+  int aan = 0; const int *aav = nt_arr(nt, args, "arguments", &aan);
+  if (aan < 1) return 0;
+  int base = nt->count;
+  int wdir = nt_new_node(nt, "LocalVariableWriteNode");
+  int rdir = nt_new_node(nt, "LocalVariableReadNode");
+  int rdir2 = plv ? nt_new_node(nt, "LocalVariableReadNode") : -1;
+  int wparam = plv ? nt_new_node(nt, "LocalVariableWriteNode") : -1;
+  int pwdc = ds_new_const_call(nt, "Dir", "pwd", -1, NULL);
+  int wsav = nt_new_node(nt, "LocalVariableWriteNode");
+  int cd1 = rdir >= 0 ? ds_new_const_call(nt, "Dir", "chdir", rdir, "dir_chdir0") : -1;
+  int pstmts = nt_new_node(nt, "StatementsNode");
+  int paren = nt_new_node(nt, "ParenthesesNode");
+  int wval = nt_new_node(nt, "LocalVariableWriteNode");
+  int rsav = nt_new_node(nt, "LocalVariableReadNode");
+  int cd2 = rsav >= 0 ? ds_new_const_call(nt, "Dir", "chdir", rsav, "dir_chdir0") : -1;
+  int rval = nt_new_node(nt, "LocalVariableReadNode");
+  int beg = nt_new_node(nt, "BeginNode");
+  int bstmts = nt_new_node(nt, "StatementsNode");
+  int ens = nt_new_node(nt, "EnsureNode");
+  int estmts = nt_new_node(nt, "StatementsNode");
+  int ostmts = nt_new_node(nt, "StatementsNode");
+  int oparen = nt_new_node(nt, "ParenthesesNode");
+  if (wdir < 0 || rdir < 0 || (plv && (rdir2 < 0 || wparam < 0)) || pwdc < 0 || wsav < 0 ||
+      cd1 < 0 || pstmts < 0 || paren < 0 || wval < 0 || rsav < 0 || cd2 < 0 || rval < 0 ||
+      beg < 0 || bstmts < 0 || ens < 0 || estmts < 0 || ostmts < 0 || oparen < 0)
+    return 0;
+  nt_node_set_str(nt, wdir, "name", dirn);
+  nt_node_set_ref(nt, wdir, "value", aav[0]);
+  nt_node_set_str(nt, rdir, "name", dirn);
+  if (plv) {
+    nt_node_set_str(nt, rdir2, "name", dirn);
+    nt_node_set_str(nt, wparam, "name", cdp0);
+    nt_decl_in(nt, wparam, blk);
+    nt_node_set_ref(nt, wparam, "value", rdir2);
+  }
+  nt_node_set_str(nt, wsav, "name", sav);
+  nt_node_set_ref(nt, wsav, "value", pwdc);
+  int cd_control = vp_first_jump(nt, body, elab_return_jumps(c) | VJ_BREAK) >= 0;
+  {
+    int items[64]; int ni = 0;
+    if (!cd_control) { int rs = splice_reset_marker(nt, blk, body); if (rs >= 0) items[ni++] = rs; }
+    if (plv) items[ni++] = wparam;
+    for (int k = 0; k < bn; k++) items[ni++] = bb[k];
+    nt_node_set_arr(nt, pstmts, "body", items, ni);
+  }
+  nt_node_set_ref(nt, paren, "body", pstmts);
+  nt_node_set_str(nt, wval, "name", valn);
+  int value = cd_control ? dir_chdir_control_call(nt, blk, pstmts) : paren;
+  if (value < 0) return 0;
+  nt_node_set_ref(nt, wval, "value", value);
+  nt_node_set_str(nt, rsav, "name", sav);
+  nt_node_set_str(nt, rval, "name", valn);
+  nt_node_set_arr(nt, bstmts, "body", &wval, 1);
+  nt_node_set_arr(nt, estmts, "body", &cd2, 1);
+  nt_node_set_ref(nt, ens, "statements", estmts);
+  nt_node_set_ref(nt, beg, "statements", bstmts);
+  nt_node_set_ref(nt, beg, "rescue_clause", -1);
+  nt_node_set_ref(nt, beg, "else_clause", -1);
+  nt_node_set_ref(nt, beg, "ensure_clause", ens);
+  int all[5] = { wdir, wsav, cd1, beg, rval };
+  nt_node_set_arr(nt, ostmts, "body", all, 5);
+  nt_node_set_ref(nt, oparen, "body", ostmts);
+  ds_wrap_itself(nt, id, oparen);
+  int encl = c->nscope[id];
+  comp_stamp_new_scope(c, base, encl);
+  rehome_block_body(c, body, encl);
+  return 1;
+}
+
+/* Dir.* class-method desugaring (aliases, bare chdir, foreach/each_child/glob blocks, chdir block). */
+static int ds_desugar_dir_call(Compiler *c, int id, const char *nm, int recv) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int blk = nt_ref(nt, id, "block");
+  int args = nt_ref(nt, id, "arguments");
+  int an = 0; nt_arr(nt, args >= 0 ? args : -1, "arguments", &an);
+
+  /* plain aliases */
+  const char *alias = dir_surface_alias(nm, 0);
+  if (alias) {
+    if (!nt_str(nt, id, "written_name")) nt_node_set_str(nt, id, "written_name", nm);
+    if (builtin_cmethod_block_use("Dir", nm, NULL, NULL) == BU_IGNORES && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode)
+      nt_node_set_ref(nt, id, "block", -1);
+    nt_node_set_str(nt, id, "name", alias);
+    if (is_aref_name(nm)) nt_pass_flag_set(nt, id, NT_PF_DIR_AREF);
+    nt_mark_builtin_call(nt, id);
+    return 1;
+  }
+
+  /* bare chdir goes home */
+  if (sp_streq(nm, "chdir") && an == 0 && blk < 0) {
+    int base = nt->count;
+    int hc = ds_new_const_call(nt, "Dir", "home", -1, NULL);
+    int na = nt_new_node(nt, "ArgumentsNode");
+    if (hc < 0 || na < 0) return 0;
+    nt_node_set_arr(nt, na, "arguments", &hc, 1);
+    nt_node_set_ref(nt, id, "arguments", na);
+    comp_stamp_scope_from(c, base, id);
+    return 1;
+  }
+
+  /* block forms: X(args) { } -> (X'(args).each { }; nil), or X'(args).each { }
+     with foreach_nil_result when the block breaks so `break value` is kept. */
+  const char *inner = NULL;
+  if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) {
+    if (sp_streq(nm, "foreach")) inner = "entries";
+    else if (sp_streq(nm, "each_child")) inner = "children";
+    else if (sp_streq(nm, "glob")) inner = "glob";
+  }
+  if (inner) {
+    int breaks = call_breaks(c, id);
+    int base = nt->count;
+    int ic = nt_new_node(nt, "CallNode");
+    int ec = nt_new_node(nt, "CallNode");
+    int nil2 = breaks ? -1 : nt_new_node(nt, "NilNode");
+    int st = nt_new_node(nt, "StatementsNode");
+    int pr = nt_new_node(nt, "ParenthesesNode");
+    if (ic < 0 || ec < 0 || (!breaks && nil2 < 0) || st < 0 || pr < 0) return 0;
+    nt_node_set_str(nt, ic, "name", inner);
+    nt_mark_builtin_call(nt, ic);
+    nt_node_set_ref(nt, ic, "receiver", recv);
+    nt_node_set_ref(nt, ic, "arguments", args);
+    nt_node_set_ref(nt, ic, "block", -1);
+    nt_node_set_str(nt, ec, "name", "each");
+    nt_mark_builtin_call(nt, ec);
+    nt_set_ignore_visibility(nt, ec, 1);
+    nt_node_set_ref(nt, ec, "receiver", ic);
+    nt_node_set_ref(nt, ec, "arguments", -1);
+    nt_node_set_ref(nt, ec, "block", blk);
+    if (breaks) nt_node_set_int(nt, ec, "foreach_nil_result", 1);
+    int body[2] = { ec, nil2 };
+    nt_node_set_arr(nt, st, "body", body, breaks ? 1 : 2);
+    nt_node_set_ref(nt, pr, "body", st);
+    ds_wrap_itself(nt, id, pr);
+    comp_stamp_scope_from(c, base, id);
+    return 1;
+  }
+
+  if (sp_streq(nm, "chdir") && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && an >= 1)
+    return ds_desugar_dir_chdir_block(c, id, args, blk);
+  return 0;
+}
+
 int desugar_dir_surface(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -31764,82 +32198,9 @@ int desugar_dir_surface(Compiler *c) {
   if (ds_cache.c != c || ds_cache.nt != nt || ds_cache.count != n0 ||
       ds_cache.version != nt->version || ds_cache.edits != nt->edits ||
       ds_cache.nclasses != c->nclasses || ds_cache.shape != shape ||
-      ds_cache.cpgen != cpgen) {
-    /* the parser spliced builtins/file_foreach_first.rb (File.foreach(..).first), builtins/io_pipe.rb (IO.pipe { }) */
-    int has_foreach_first = lower_row_spliced(nt, LR_FOREACH_FIRST);
-    int has_pipe_block = lower_row_spliced(nt, LR_PIPE_BLOCK);
-    int has_dir_reopen = 0;
-    for (int k = 0; k < c->nclasses; k++)
-      if (c->classes[k].name && sp_streq(c->classes[k].name, "Dir")) { has_dir_reopen = 1; break; }
-    ds_cache.has_dir_reopen = has_dir_reopen;
-    ds_cache.has_foreach_first = has_foreach_first;
-    ds_cache.has_pipe_block = has_pipe_block;
-    ds_cache.ncalls = 0;
-    /* All call names that can match any arm of desugar_dir_surface directly:
-       dir_enum_names[] (which includes "lazy" and "first"), plus Kernel#open,
-       IO/File/Dir surface methods, and dir_surface_alias(). */
-    static const char *const ds_extra[] = {
-      "open", "pipe", "read", "write", "binread", "binwrite", "readlines",
-      "foreach", "each_child", "glob", "chdir", "getwd", "delete", "unlink", "[]"
-    };
-    size_t n_enum = (sizeof dir_enum_names / sizeof dir_enum_names[0]) - 1;
-    size_t n_extra = sizeof ds_extra / sizeof ds_extra[0];
-    for (size_t ni = 0; ni < n_enum + n_extra; ni++) {
-      const char *dn = ni < n_enum ? dir_enum_names[ni] : ds_extra[ni - n_enum];
-      int is_dir_enum = ni < n_enum;
-      int is_lazy = sp_streq(dn, "lazy");
-      int is_open = sp_streq(dn, "open");
-      int is_first = sp_streq(dn, "first");
-      for (int id = an_calls_named_first(c, dn); id >= 0 && id < n0; id = an_calls_named_next(id)) {
-        if (nt_kind(nt, id) != NK_CallNode) continue;
-        int recv = nt_ref(nt, id, "receiver");
-        int keep = 0;
-        if (is_dir_enum && recv >= 0 && ds_maybe_dir_recv_kind(nt_kind(nt, recv), has_dir_reopen)) keep = 1;
-        else if (is_lazy && recv >= 0 && nt_ref(nt, id, "block") < 0) keep = 1;
-        else if (is_open && recv < 0 && nt_ref(nt, id, "arguments") >= 0) keep = 1;
-        else if (is_first && has_foreach_first && lower_row_nt(nt, id, LR_FOREACH_FIRST)) keep = 1;
-        else if (recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode) {
-          const char *rn = key_name(c, recv);
-          if (rn && (sp_streq(rn, "IO") || sp_streq(rn, "File") || sp_streq(rn, "Dir"))) keep = 1;
-        }
-        if (!keep) continue;
-        SP_VEC_ENSURE(ds_cache.calls, ds_cache.ccalls, ds_cache.ncalls + 1, 64);
-        ds_cache.calls[ds_cache.ncalls++] = id;
-      }
-    }
-    /* Calls chained onto an ENV mutator (`ENV.clear.x`): locate via the inner
-       ENV mutator's parent instead of scanning every CallNode. */
-    static const char *const env_muts[6] = {
-      "clear", "delete_if", "keep_if", "update", "merge!", "replace" };
-    const int *par = NULL;
-    for (int ei = 0; ei < 6; ei++) {
-      for (int r = an_calls_named_first(c, env_muts[ei]); r >= 0 && r < n0; r = an_calls_named_next(r)) {
-        if (nt_kind(nt, r) != NK_CallNode) continue;
-        int mrecv = nt_ref(nt, r, "receiver");
-        if (mrecv < 0 || nt_kind(nt, mrecv) != NK_ConstantReadNode) continue;
-        const char *mrn = key_name(c, mrecv);
-        if (!mrn || !sp_streq(mrn, "ENV")) continue;
-        if (!par) par = comp_parent_map(c);
-        int p = (par && r < nt->count) ? par[r] : -1;
-        if (p >= 0 && p < n0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == r) {
-          SP_VEC_ENSURE(ds_cache.calls, ds_cache.ccalls, ds_cache.ncalls + 1, 64);
-          ds_cache.calls[ds_cache.ncalls++] = p;
-        }
-      }
-    }
-    if (ds_cache.ncalls > 1) {
-      qsort(ds_cache.calls, (size_t)ds_cache.ncalls, sizeof(int), ds_int_cmp);
-      int out = 0;
-      for (int i = 0; i < ds_cache.ncalls; i++)
-        if (i == 0 || ds_cache.calls[i] != ds_cache.calls[i - 1])
-          ds_cache.calls[out++] = ds_cache.calls[i];
-      ds_cache.ncalls = out;
-    }
-    ds_cache.c = c; ds_cache.nt = nt; ds_cache.count = n0;
-    ds_cache.version = nt->version; ds_cache.edits = nt->edits;
-    ds_cache.nclasses = c->nclasses; ds_cache.shape = shape;
-    ds_cache.cpgen = cpgen;
-  }
+      ds_cache.cpgen != cpgen)
+    ds_rebuild_cache(c, n0, shape, cpgen);
+
   int has_foreach_first = ds_cache.has_foreach_first;
   int has_pipe_block = ds_cache.has_pipe_block;
   int has_dir_reopen = ds_cache.has_dir_reopen;
@@ -31863,92 +32224,43 @@ int desugar_dir_surface(Compiler *c) {
       if (maybe_dir && infer_type(c, recv) == TY_DIR) {
         int base = nt->count;
         if (an_interpose_recv_call(c, id, "entries", -1) >= 0) {
-          int encl = c->nscope[id];
-          for (int j = base; j < nt->count; j++) c->nscope[j] = encl;
+          comp_stamp_scope_from(c, base, id);
           changed = 1;
           continue;
         }
       }
     }
-    /* a call chained onto an ENV mutator's result must land on ENV itself,
-       not the detached snapshot: (ENV.m1(a).m2(b)) -> (ENV.m1(a); ENV.m2(b))
-       (#2844) */
-    if (nm && recv >= 0 && nt_kind(nt, recv) == NK_CallNode) {
-      const char *mrn = NULL;
-      {
-        int mrecv = nt_ref(nt, recv, "receiver");
-        if (mrecv >= 0 && nt_kind(nt, mrecv) == NK_ConstantReadNode)
-          mrn = key_name(c, mrecv);
-      }
-      const char *mnm = nt_str(nt, recv, "name");
-      if (mrn && mnm && sp_streq(mrn, "ENV") &&
-          (sp_streq(mnm, "clear") || sp_streq(mnm, "delete_if") ||
-           sp_streq(mnm, "keep_if") || sp_streq(mnm, "update") ||
-           sp_streq(mnm, "merge!") || sp_streq(mnm, "replace"))) {
-        int envc = nt_new_node(nt, "ConstantReadNode");
-        int outer = nt_new_node(nt, "CallNode");
-        int estmts = nt_new_node(nt, "StatementsNode");
-        int eparen = nt_new_node(nt, "ParenthesesNode");
-        if (envc < 0 || outer < 0 || estmts < 0 || eparen < 0) continue;
-        nt_node_set_str(nt, envc, "name", "ENV");
-        nt_node_set_str(nt, outer, "name", nm);
-        nt_node_set_ref(nt, outer, "receiver", envc);
-        nt_node_set_ref(nt, outer, "arguments", nt_ref(nt, id, "arguments"));
-        nt_node_set_ref(nt, outer, "block", nt_ref(nt, id, "block"));
-        { int eitems[2] = { recv, outer };
-          nt_node_set_arr(nt, estmts, "body", eitems, 2); }
-        nt_node_set_ref(nt, eparen, "body", estmts);
-        nt_set_itself_call(nt, id);
-        nt_node_set_ref(nt, id, "receiver", eparen);
-        nt_node_set_ref(nt, id, "arguments", -1);
-        nt_node_set_ref(nt, id, "block", -1);
-        comp_grow_node_arrays(c);
-        { int eencl = c->nscope[id];
-          c->nscope[envc] = eencl; c->nscope[outer] = eencl;
-          c->nscope[estmts] = eencl; c->nscope[eparen] = eencl; }
-        changed = 1;
-        continue;
-      }
+    if (nm && recv >= 0 && nt_kind(nt, recv) == NK_CallNode &&
+        ds_desugar_env_chain(c, id, nm, recv)) {
+      changed = 1; continue;
     }
-    /* hash.lazy enumerates [key, value] pairs: route through to_a so the
-       (working) array lazy chain serves it (#2845) */
-    if (nm && recv >= 0 && sp_streq(nm, "lazy") && nt_ref(nt, id, "block") < 0) {
-      TyKind hrt = infer_type(c, recv);
-      if (ty_is_hash(hrt)) {
-        int toa2 = an_interpose_recv_call(c, id, "to_a", -1);
-        if (toa2 >= 0) {
-          nt_node_set_int(nt, toa2, "made_to_a", 1);
-          changed = 1;
-          continue;
-        }
-      }
+    /* hash.lazy -> hash.to_a.lazy (#2845) */
+    if (nm && recv >= 0 && sp_streq(nm, "lazy") && nt_ref(nt, id, "block") < 0 &&
+        ty_is_hash(infer_type(c, recv))) {
+      int toa2 = an_interpose_recv_call(c, id, "to_a", -1);
+      if (toa2 >= 0) { nt_node_set_int(nt, toa2, "made_to_a", 1); changed = 1; continue; }
     }
-    /* Kernel#open(path, ...) is File.open when no user method shadows it (#2816) */
-    /* (the bare-call owner, cplan_bare_kernel: a module's own `open` called bare by a sibling is the module's, #4592) */
-    if (nm && recv < 0 && is_kernel_open_name(nm) && !cplan_top_self_held(c, id) && cplan_bare_kernel(c, id) && nt_ref(nt, id, "arguments") >= 0) {
+    /* Kernel#open(path, ...) -> File.open(path, ...) when unshadowed (#2816, #4592) */
+    if (nm && recv < 0 && is_kernel_open_name(nm) && !cplan_top_self_held(c, id) &&
+        cplan_bare_kernel(c, id) && nt_ref(nt, id, "arguments") >= 0) {
+      int base = nt->count;
       int fr2 = nt_new_node(nt, "ConstantReadNode");
       if (fr2 >= 0) {
         nt_node_set_str(nt, fr2, "name", "File");
         nt_node_set_ref(nt, id, "receiver", fr2);
         nt_mark_builtin_call(nt, id);
-        comp_grow_node_arrays(c);
-        c->nscope[fr2] = c->nscope[id];
+        comp_stamp_scope_from(c, base, id);
         changed = 1;
       }
       continue;
     }
-    /* File.foreach(path).first(n) -> File.__sp_foreach_first(path, n): the
-       first n lines read one at a time (builtins/file_foreach_first.rb), as
-       CRuby's lazy Enumerator reads them. The blockless foreach below
-       materializes every line: 85 ms for the first 20 lines of a 106 MB file,
-       against 0.07 ms in CRuby (an indexer that reads the first lines of
-       many files pays it on each). Only the one-argument foreach and an n
-       written as one plain argument (LR_FOREACH_FIRST's rows). */
+    /* File.foreach(path).first(n) -> File.__sp_foreach_first(path, n) */
     const LowerRow *ffr = has_foreach_first ? lower_row_nt(nt, id, LR_FOREACH_FIRST) : NULL;
     if (ffr) {
       int fan = 0, nan = 0;
       const int *fav = nt_call_args(nt, recv, &fan);
       const int *nav = nt_call_args(nt, id, &nan);
+      int base = nt->count;
       int an2 = nt_new_node(nt, "ArgumentsNode");
       int fc2 = nt_new_node(nt, "ConstantReadNode");
       if (an2 >= 0 && fc2 >= 0) {
@@ -31958,9 +32270,7 @@ int desugar_dir_surface(Compiler *c) {
         nt_node_set_str(nt, id, "name", ffr->target);
         nt_node_set_ref(nt, id, "receiver", fc2);
         nt_node_set_ref(nt, id, "arguments", an2);
-        comp_grow_node_arrays(c);
-        c->nscope[an2] = c->nscope[id];
-        c->nscope[fc2] = c->nscope[id];
+        comp_stamp_scope_from(c, base, id);
         changed = 1;
         continue;
       }
@@ -31968,394 +32278,32 @@ int desugar_dir_surface(Compiler *c) {
     if (!nm || recv < 0 || nt_kind(nt, recv) != NK_ConstantReadNode) continue;
     const char *rn = key_name(c, recv);
     if (!rn || (!sp_streq(rn, "IO") && !sp_streq(rn, "File") && !sp_streq(rn, "Dir"))) continue;
-    /* A resolved user singleton is not a builtin rewrite. */
     if (cplan_const_user(c, id, recv, 1).mi >= 0) continue;
-    /* IO.pipe { |r, w| ... } / IO.pipe(&b) -> IO.__sp_pipe: the pair yielded as one Array and both ends closed
-       when the block ends (builtins/io_pipe.rb, LR_PIPE_BLOCK's row) */
+    /* IO.pipe { |r, w| ... } / IO.pipe(&b) -> IO.__sp_pipe */
     const LowerRow *ppr = has_pipe_block && sp_streq(rn, "IO") ? lower_row_nt(nt, id, LR_PIPE_BLOCK) : NULL;
-    if (ppr) {
-      nt_node_set_str(nt, id, "name", ppr->target);
-      changed = 1;
-      continue;
-    }
-    /* IO.read/write/readlines/binread/foreach are the File forms (#2793) */
+    if (ppr) { nt_node_set_str(nt, id, "name", ppr->target); changed = 1; continue; }
+    /* IO.read/write/readlines/binread/foreach -> File.* (#2793); falls through for File.foreach */
     if (sp_streq(rn, "IO") &&
         (sp_streq(nm, "read") || sp_streq(nm, "write") || sp_streq(nm, "binread") ||
          sp_streq(nm, "binwrite") || sp_streq(nm, "readlines") || sp_streq(nm, "foreach"))) {
       nt_node_set_str(nt, recv, "name", "File");
-      /* (a receiver stamped with IO's class, a class value's arm, names File now too: the File
-         forms are dispatched by the class the node names) */
       if (recv < c->node_cap && c->node_class_epoch[recv] == UINT32_MAX)
         comp_node_set_class(c, recv, comp_class_ref_from_core(c, CORE_FILE));
       nt_mark_builtin_call(nt, id);
       rn = "File";
       changed = 1;
     }
-    /* File.foreach(path, *rest){|l|} -> (File.open(path){|f| f.each_line(*rest){|l|}}; nil),
-       or without the trailing nil when the block can break out of the call:
-       the file is read a line at a time and closed however the block leaves.
-       Only for arguments the IO's each_line takes as written -- positional
-       ones and chomp: -- the rest keep the readlines form below. */
-    if (sp_streq(rn, "File") && sp_streq(nm, "foreach") && file_foreach_streams(c, id)) {
-      int fblk = nt_ref(nt, id, "block");
-      int breaks = call_breaks(c, id);
-      int fac; const int *fav = nt_call_args(nt, id, &fac);
-      int base = nt->count;
-      char fnm[64]; snprintf(fnm, sizeof fnm, "__foreach_f_%s", comp_node_tag(c, id));
-      int oargs = nt_new_node(nt, "ArgumentsNode");
-      int rargs = fac > 1 ? nt_new_node(nt, "ArgumentsNode") : -1;
-      int fread = nt_new_node(nt, "LocalVariableReadNode");
-      int each = nt_new_node(nt, "CallNode");
-      int ebody = nt_new_node(nt, "StatementsNode");
-      int freq = nt_new_node(nt, "RequiredParameterNode");
-      int fparams = nt_new_node(nt, "ParametersNode");
-      int fbparams = nt_new_node(nt, "BlockParametersNode");
-      int oblk = nt_new_node(nt, "BlockNode");
-      int open = nt_new_node(nt, "CallNode");
-      int nil2 = nt_new_node(nt, "NilNode");
-      int fstmts = nt_new_node(nt, "StatementsNode");
-      int fparen = nt_new_node(nt, "ParenthesesNode");
-      if (oargs < 0 || (fac > 1 && rargs < 0) || fread < 0 || each < 0 || ebody < 0 || freq < 0 ||
-          fparams < 0 || fbparams < 0 || oblk < 0 || open < 0 || nil2 < 0 || fstmts < 0 || fparen < 0) continue;
-      /* The arguments after the path are read by each_line, after the file
-         is opened; CRuby evaluates them first, and not at all past a missing
-         file's raise. When one runs code, the path and each argument that
-         is not a literal are bound to temps ahead of the open, in order. */
-      int hargs[4] = { fav[0], fac > 1 ? fav[1] : -1, fac > 2 ? fav[2] : -1, fac > 3 ? fav[3] : -1 };
-      int hitems[8 + 2]; int nhi = 0, hoist = 0;
-      for (int k = 1; k < fac; k++) {
-        if (nt_kind(nt, fav[k]) != NK_KeywordHashNode) { if (!foreach_arg_inert(nt, fav[k])) hoist = 1; continue; }
-        int en = 0; const int *ev = nt_arr(nt, fav[k], "elements", &en);
-        for (int j = 0; j < en; j++)
-          if (!foreach_arg_inert(nt, nt_ref(nt, ev[j], "value"))) hoist = 1;
-      }
-      if (hoist) {
-        int hk = 0, bad = 0;
-        for (int k = 0; k < fac && !bad; k++) {
-          int en = 1; const int *ev = NULL;
-          int is_kw = nt_kind(nt, fav[k]) == NK_KeywordHashNode;
-          if (is_kw) ev = nt_arr(nt, fav[k], "elements", &en);
-          for (int j = 0; j < en && !bad; j++) {
-            int v = is_kw ? nt_ref(nt, ev[j], "value") : fav[k];
-            /* a local is bound as well: a later argument may assign it */
-            if (foreach_arg_inert(nt, v) && nt_kind(nt, v) != NK_LocalVariableReadNode) continue;
-            if (hk >= 8) { bad = 1; break; }
-            char tnm[128]; snprintf(tnm, sizeof tnm, "__foreach_a%d_%s", hk++, comp_node_tag(c, id));
-            int w = nt_new_node(nt, "LocalVariableWriteNode");
-            int rd = nt_new_node(nt, "LocalVariableReadNode");
-            Scope *sc = comp_scope_of(c, id);
-            if (w < 0 || rd < 0 || !sc || !scope_local_intern(sc, tnm)) { bad = 1; break; }
-            nt_node_set_str(nt, w, "name", tnm);
-            nt_node_set_ref(nt, w, "value", v);
-            nt_node_set_str(nt, rd, "name", tnm);
-            hitems[nhi++] = w;
-            if (is_kw) nt_node_set_ref(nt, (int)ev[j], "value", rd);
-            else hargs[k] = rd;
-          }
-        }
-        if (bad) continue;
-      }
-      nt_node_set_arr(nt, oargs, "arguments", hargs, 1);
-      if (rargs >= 0) nt_node_set_arr(nt, rargs, "arguments", hargs + 1, fac - 1);
-      nt_node_set_str(nt, fread, "name", fnm);
-      nt_node_set_str(nt, each, "name", "each_line");
-      nt_mark_builtin_call(nt, each);
-      nt_node_set_ref(nt, each, "receiver", fread);
-      nt_node_set_ref(nt, each, "arguments", rargs);
-      nt_node_set_ref(nt, each, "block", fblk);
-      /* A break's value is the answer, and nil when the lines run out
-         (emit_brk_wrapped_call). Not the nil_result marker: inference reads
-         that one as "this call answers nil", ahead of the break check that
-         types a breaking call poly, and the break value would be lost. */
-      if (breaks) nt_node_set_int(nt, each, "foreach_nil_result", 1);
-      nt_node_set_arr(nt, ebody, "body", &each, 1);
-      nt_node_set_str(nt, freq, "name", fnm);
-      nt_node_set_arr(nt, fparams, "requireds", &freq, 1);
-      nt_node_set_ref(nt, fbparams, "parameters", fparams);
-      nt_node_set_ref(nt, oblk, "parameters", fbparams);
-      nt_node_set_ref(nt, oblk, "body", ebody);
-      nt_node_set_str(nt, open, "name", "open");
-      nt_mark_builtin_call(nt, open);
-      nt_node_set_ref(nt, open, "receiver", recv);
-      nt_node_set_ref(nt, open, "arguments", oargs);
-      nt_node_set_ref(nt, open, "block", oblk);
-      hitems[nhi++] = open;
-      if (!breaks) hitems[nhi++] = nil2;
-      nt_node_set_arr(nt, fstmts, "body", hitems, nhi);
-      nt_node_set_ref(nt, fparen, "body", fstmts);
-      nt_set_itself_call(nt, id);
-      nt_node_set_ref(nt, id, "receiver", fparen);
-      nt_node_set_ref(nt, id, "arguments", -1);
-      nt_node_set_ref(nt, id, "block", -1);
-      comp_stamp_scope_from(c, base, id);
-      { Scope *sc = comp_scope_of(c, id);
-        LocalVar *lv = sc ? scope_local_intern(sc, fnm) : NULL;
-        if (lv) lv->is_block_param = 1; }
-      changed = 1;
-      continue;
-    }
-    /* File.foreach(path){|l|} -> readlines.each: preserve a break result,
-       otherwise answer nil; blockless calls enumerate (#2777, #2833). A
-       passed `&b` is made a literal block first (desugar_value_callable_forwards). */
     if (sp_streq(rn, "File") && sp_streq(nm, "foreach")) {
-      int fblk = nt_ref(nt, id, "block");
-      if (fblk >= 0 && nt_kind(nt, fblk) != NK_BlockNode) continue;
-      int breaks = call_breaks(c, id);
-      int ic = nt_new_node(nt, "CallNode");
-      if (ic < 0) continue;
-      nt_node_set_str(nt, ic, "name", "readlines");
-      nt_mark_builtin_call(nt, ic);
-      nt_node_set_ref(nt, ic, "receiver", recv);
-      nt_node_set_ref(nt, ic, "arguments", nt_ref(nt, id, "arguments"));
-      nt_node_set_ref(nt, ic, "block", -1);
-      if (fblk >= 0 && nt_kind(nt, fblk) == NK_BlockNode) {
-        int ec = nt_new_node(nt, "CallNode");
-        int nil2 = nt_new_node(nt, "NilNode");
-        int fstmts = nt_new_node(nt, "StatementsNode");
-        int fparen = nt_new_node(nt, "ParenthesesNode");
-        if (ec < 0 || nil2 < 0 || fstmts < 0 || fparen < 0) continue;
-        nt_node_set_str(nt, ec, "name", "each");
-        nt_node_set_ref(nt, ec, "receiver", ic);
-        nt_node_set_ref(nt, ec, "arguments", -1);
-        nt_node_set_ref(nt, ec, "block", fblk);
-        if (breaks) nt_node_set_int(nt, ec, "foreach_nil_result", 1);   /* as the streaming form */
-        { int items2[2] = { ec, nil2 };
-          nt_node_set_arr(nt, fstmts, "body", items2, breaks ? 1 : 2); }
-        nt_node_set_ref(nt, fparen, "body", fstmts);
-        nt_set_itself_call(nt, id);
-        nt_node_set_ref(nt, id, "receiver", fparen);
+      if (file_foreach_streams(c, id)) {
+        changed |= ds_desugar_file_foreach_stream(c, id, recv);
       }
       else {
-        /* no block: enumerate the lines array */
-        nt_node_set_str(nt, id, "name", "each");
-        nt_node_set_ref(nt, id, "receiver", ic);
+        changed |= ds_desugar_file_foreach_readlines(c, id, recv);
       }
-      nt_node_set_ref(nt, id, "arguments", -1);
-      nt_node_set_ref(nt, id, "block", -1);
-      comp_grow_node_arrays(c);
-      { int encl3 = c->nscope[id];
-        for (int j3 = ic; j3 < nt->count; j3++) c->nscope[j3] = encl3; }
-      changed = 1;
       continue;
     }
-    if (!sp_streq(rn, "Dir")) continue;
-    int blk = nt_ref(nt, id, "block");
-    int args = nt_ref(nt, id, "arguments");
-    int an = 0; nt_arr(nt, args >= 0 ? args : -1, "arguments", &an);
-
-    /* plain aliases */
-    const char *alias = dir_surface_alias(nm, 0);
-    if (alias) {
-      /* the call keeps the block fact of the method it was written as
-         (cplan_call_name): Dir[] ignores a block, where Dir.glob runs it,
-         so a literal one goes; an `&` one stays for the conversion CRuby
-         still makes of it (emit_ignored_block_arg) */
-      if (!nt_str(nt, id, "written_name")) nt_node_set_str(nt, id, "written_name", nm);
-      if (builtin_cmethod_block_use("Dir", nm, NULL, NULL) == BU_IGNORES && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode)
-        nt_node_set_ref(nt, id, "block", -1);
-      nt_node_set_str(nt, id, "name", alias);
-      /* Dir[] takes patterns only, where Dir.glob's second is its flags:
-         the emitter tells the two apart by this mark */
-      if (is_aref_name(nm)) nt_pass_flag_set(nt, id, NT_PF_DIR_AREF);
-      nt_mark_builtin_call(nt, id); changed = 1; continue;
-    }
-
-    /* bare chdir goes home */
-    if (sp_streq(nm, "chdir") && an == 0 && blk < 0) {
-      int hc = nt_new_node(nt, "CallNode");
-      int hr = nt_new_node(nt, "ConstantReadNode");
-      int na = nt_new_node(nt, "ArgumentsNode");
-      if (hc < 0 || hr < 0 || na < 0) continue;
-      nt_node_set_str(nt, hr, "name", "Dir");
-      nt_node_set_str(nt, hc, "name", "home");
-      nt_mark_builtin_call(nt, hc);
-      nt_node_set_ref(nt, hc, "receiver", hr);
-      nt_node_set_ref(nt, hc, "arguments", -1);
-      nt_node_set_ref(nt, hc, "block", -1);
-      nt_node_set_arr(nt, na, "arguments", &hc, 1);
-      nt_node_set_ref(nt, id, "arguments", na);
-      comp_grow_node_arrays(c);
-      int encl0 = c->nscope[id];
-      c->nscope[hc] = encl0; c->nscope[hr] = encl0; c->nscope[na] = encl0;
-      changed = 1; continue;
-    }
-
-    /* block forms: X(args) { } -> (X'(args).each { }; nil). Each answers
-       nil, as File.foreach's does: rewritten to the bare `each`, the call
-       answered the Array of entries, which `p Dir.foreach(d) { }` printed,
-       and a block changing an entry in place was refused as a String that
-       answer would name again. */
-    const char *inner = NULL;
-    if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) {
-      if (sp_streq(nm, "foreach")) inner = "entries";
-      else if (sp_streq(nm, "each_child")) inner = "children";
-      else if (sp_streq(nm, "glob")) inner = "glob";
-    }
-    if (inner) {
-      int base = nt->count;
-      int ic = nt_new_node(nt, "CallNode");
-      int ec = nt_new_node(nt, "CallNode");
-      int nil2 = nt_new_node(nt, "NilNode");
-      int st = nt_new_node(nt, "StatementsNode");
-      int pr = nt_new_node(nt, "ParenthesesNode");
-      if (ic < 0 || ec < 0 || nil2 < 0 || st < 0 || pr < 0) continue;
-      nt_node_set_str(nt, ic, "name", inner);
-      nt_mark_builtin_call(nt, ic);
-      nt_node_set_ref(nt, ic, "receiver", recv);
-      nt_node_set_ref(nt, ic, "arguments", args);
-      nt_node_set_ref(nt, ic, "block", -1);
-      nt_node_set_str(nt, ec, "name", "each");
-      nt_node_set_ref(nt, ec, "receiver", ic);
-      nt_node_set_ref(nt, ec, "arguments", -1);
-      nt_node_set_ref(nt, ec, "block", blk);
-      int body[2] = { ec, nil2 };
-      nt_node_set_arr(nt, st, "body", body, 2);
-      nt_node_set_ref(nt, pr, "body", st);
-      nt_set_itself_call(nt, id);
-      nt_node_set_ref(nt, id, "receiver", pr);
-      nt_node_set_ref(nt, id, "arguments", -1);
-      nt_node_set_ref(nt, id, "block", -1);
-      comp_stamp_scope_from(c, base, id);
-      changed = 1; continue;
-    }
-    /* chdir(d) { body }: save, switch, run, restore -- the paren splice; the
-       restore sits in an ensure so a body that raises (a failing filesystem
-       call is enough now that those raise) does not leave the process in d */
-    if (sp_streq(nm, "chdir") && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && an >= 1) {
-      int body = nt_ref(nt, blk, "body");
-      if (body < 0) continue;
-      if (nt_subtree_has_kind(nt, body, NK_DefNode)) continue;
-      int bn = 0; const int *bb = nt_arr(nt, body, "body", &bn);
-      if (bn > 58) continue;
-      char sav[64], valn[64], dirn[64];
-      snprintf(sav, sizeof sav, "__cd_sav_%s", comp_node_tag(c, id));
-      snprintf(valn, sizeof valn, "__cd_val_%s", comp_node_tag(c, id));
-      snprintf(dirn, sizeof dirn, "__cd_dir_%s", comp_node_tag(c, id));
-      Scope *es = comp_scope_of(c, id);
-      /* Dir.chdir yields the directory it switched to. The splice dropped
-         the block's parameters, so `chdir(d) { |p| ... }` read p as nil.
-         The argument goes into a temp, which the switch and the parameter
-         both read (evaluating the argument expression twice would run its
-         side effects twice). */
-      const char *cdp0 = block_param_name(c, blk, 0);
-      /* every local is interned before any pointer is taken: an intern can
-         grow (realloc) the scope's locals, and a LocalVar * from an earlier
-         one then points into the freed array -- a write through it
-         crashed the compiler on macOS (valgrind: invalid write) */
-      if (es) {
-        scope_local_intern(es, sav); scope_local_intern(es, valn); scope_local_intern(es, dirn);
-        if (cdp0) scope_local_intern(es, cdp0);
-      }
-      LocalVar *slv = es ? scope_local(es, sav) : NULL;
-      LocalVar *vlv = es ? scope_local(es, valn) : NULL;
-      LocalVar *dlv = es ? scope_local(es, dirn) : NULL;
-      if (!slv || !vlv || !dlv) continue;
-      lv_set_type(slv, TY_STRING); slv->rbs_seeded = 1;
-      LocalVar *plv = (cdp0 && es) ? scope_local(es, cdp0) : NULL;
-      int aan = 0; const int *aav = nt_arr(nt, args, "arguments", &aan);
-      if (aan < 1) continue;
-      int base = nt->count;
-      /* __dir = <arg> */
-      int wdir = nt_new_node(nt, "LocalVariableWriteNode");
-      int rdir = nt_new_node(nt, "LocalVariableReadNode");
-      int rdir2 = plv ? nt_new_node(nt, "LocalVariableReadNode") : -1;
-      int wparam = plv ? nt_new_node(nt, "LocalVariableWriteNode") : -1;
-      /* __sav = Dir.pwd */
-      int pwdc = nt_new_node(nt, "CallNode");
-      int pwdr = nt_new_node(nt, "ConstantReadNode");
-      int wsav = nt_new_node(nt, "LocalVariableWriteNode");
-      /* Dir.chdir(<arg>) */
-      int cd1 = nt_new_node(nt, "CallNode");
-      int cd1r = nt_new_node(nt, "ConstantReadNode");
-      int cd1a = nt_new_node(nt, "ArgumentsNode");
-      /* __val = (body...) */
-      int pstmts = nt_new_node(nt, "StatementsNode");
-      int paren = nt_new_node(nt, "ParenthesesNode");
-      int wval = nt_new_node(nt, "LocalVariableWriteNode");
-      /* Dir.chdir(__sav) */
-      int cd2 = nt_new_node(nt, "CallNode");
-      int cd2r = nt_new_node(nt, "ConstantReadNode");
-      int cd2a = nt_new_node(nt, "ArgumentsNode");
-      int rsav = nt_new_node(nt, "LocalVariableReadNode");
-      int rval = nt_new_node(nt, "LocalVariableReadNode");
-      /* begin __val = (body) ensure Dir.chdir(__sav) end */
-      int beg = nt_new_node(nt, "BeginNode");
-      int bstmts = nt_new_node(nt, "StatementsNode");
-      int ens = nt_new_node(nt, "EnsureNode");
-      int estmts = nt_new_node(nt, "StatementsNode");
-      int ostmts = nt_new_node(nt, "StatementsNode");
-      int oparen = nt_new_node(nt, "ParenthesesNode");
-      if (pwdc<0||pwdr<0||wsav<0||cd1<0||cd1r<0||cd1a<0||pstmts<0||paren<0||wval<0||
-          cd2<0||cd2r<0||cd2a<0||rsav<0||rval<0||beg<0||bstmts<0||ens<0||estmts<0||
-          ostmts<0||oparen<0||wdir<0||rdir<0||(plv && (rdir2<0||wparam<0))) continue;
-      nt_node_set_str(nt, wdir, "name", dirn);
-      nt_node_set_ref(nt, wdir, "value", aav[0]);
-      nt_node_set_str(nt, rdir, "name", dirn);
-      if (plv) {
-        nt_node_set_str(nt, rdir2, "name", dirn);
-        nt_node_set_str(nt, wparam, "name", cdp0);
-        nt_decl_in(nt, wparam, blk);   /* the block's parameter, a local of the block */
-        nt_node_set_ref(nt, wparam, "value", rdir2);
-      }
-      nt_node_set_str(nt, pwdr, "name", "Dir");
-      nt_node_set_str(nt, pwdc, "name", "pwd");
-      nt_mark_builtin_call(nt, pwdc);
-      nt_node_set_ref(nt, pwdc, "receiver", pwdr);
-      nt_node_set_ref(nt, pwdc, "arguments", -1);
-      nt_node_set_ref(nt, pwdc, "block", -1);
-      nt_node_set_str(nt, wsav, "name", sav);
-      nt_node_set_ref(nt, wsav, "value", pwdc);
-      nt_node_set_str(nt, cd1r, "name", "Dir");
-      nt_node_set_str(nt, cd1, "name", "chdir");
-      nt_mark_builtin_call(nt, cd1);
-      nt_node_set_str(nt, cd1, "chdir_label", "dir_chdir0");  /* CRuby's block-form label */
-      nt_node_set_ref(nt, cd1, "receiver", cd1r);
-      { int a0 = rdir; nt_node_set_arr(nt, cd1a, "arguments", &a0, 1); }
-      nt_node_set_ref(nt, cd1, "arguments", cd1a);
-      nt_node_set_ref(nt, cd1, "block", -1);
-      int cd_control = vp_first_jump(nt, body, elab_return_jumps(c) | VJ_BREAK) >= 0;
-      { int items[64]; int ni = 0;
-        if (!cd_control) { int rs = splice_reset_marker(nt, blk, body); if (rs >= 0) items[ni++] = rs; }
-        if (plv) items[ni++] = wparam;
-        for (int k = 0; k < bn; k++) items[ni++] = bb[k];
-        nt_node_set_arr(nt, pstmts, "body", items, ni); }
-      nt_node_set_ref(nt, paren, "body", pstmts);
-      nt_node_set_str(nt, wval, "name", valn);
-      int value = paren;
-      if (cd_control)
-        value = dir_chdir_control_call(nt, blk, pstmts);
-      if (value < 0) continue;
-      nt_node_set_ref(nt, wval, "value", value);
-      nt_node_set_str(nt, cd2r, "name", "Dir");
-      nt_node_set_str(nt, cd2, "name", "chdir");
-      nt_mark_builtin_call(nt, cd2);
-      nt_node_set_str(nt, cd2, "chdir_label", "dir_chdir0");
-      nt_node_set_ref(nt, cd2, "receiver", cd2r);
-      nt_node_set_str(nt, rsav, "name", sav);
-      { int rs = rsav; nt_node_set_arr(nt, cd2a, "arguments", &rs, 1); }
-      nt_node_set_ref(nt, cd2, "arguments", cd2a);
-      nt_node_set_ref(nt, cd2, "block", -1);
-      nt_node_set_str(nt, rval, "name", valn);
-      { int w = wval; nt_node_set_arr(nt, bstmts, "body", &w, 1); }
-      { int r2 = cd2; nt_node_set_arr(nt, estmts, "body", &r2, 1); }
-      nt_node_set_ref(nt, ens, "statements", estmts);
-      nt_node_set_ref(nt, beg, "statements", bstmts);
-      nt_node_set_ref(nt, beg, "rescue_clause", -1);
-      nt_node_set_ref(nt, beg, "else_clause", -1);
-      nt_node_set_ref(nt, beg, "ensure_clause", ens);
-      { int all[5] = { wdir, wsav, cd1, beg, rval };
-        nt_node_set_arr(nt, ostmts, "body", all, 5); }
-      nt_node_set_ref(nt, oparen, "body", ostmts);
-      nt_set_itself_call(nt, id);
-      nt_node_set_ref(nt, id, "receiver", oparen);
-      nt_node_set_ref(nt, id, "arguments", -1);
-      nt_node_set_ref(nt, id, "block", -1);
-      int encl = c->nscope[id];
-      comp_stamp_new_scope(c, base, encl);
-      /* re-home the block body into the enclosing scope */
-      rehome_block_body(c, body, encl);
-      changed = 1; continue;
-    }
+    if (sp_streq(rn, "Dir"))
+      changed |= ds_desugar_dir_call(c, id, nm, recv);
   }
   return changed;
 }

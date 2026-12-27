@@ -1035,6 +1035,26 @@ static const char fx_kit_conf_built[] = FX_KIT_CONF;
 #define FX_KIT_CONF fx_relocated(fx_kit_conf_built)
 #endif
 #endif
+/* dir followed by rel ("/thread_group.rb"): a path made once with malloc and
+   kept, so nothing the collector owns is held while more are made (a String
+   of sp_sprintf, freed by a collection between two comparisons). dir is
+   FX_LIB_DIR or another: kept for good (a literal, or fx_relocated's). */
+#include <pthread.h>
+static const char *fx_dir_path(const char *dir, const char *rel) {
+  static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+  static struct { const char *dir, *rel; char *path; } memo[64];
+  static int n;
+  pthread_mutex_lock(&lock);
+  for (int i = 0; i < n; i++)
+    if (!strcmp(memo[i].dir, dir) && !strcmp(memo[i].rel, rel)) { char *p = memo[i].path; pthread_mutex_unlock(&lock); return p; }
+  size_t len = strlen(dir) + strlen(rel) + 1;
+  char *p = malloc(len);
+  if (!p) { fprintf(stderr, "fluxpinel: out of memory\n"); exit(1); }
+  snprintf(p, len, "%s%s", dir, rel);
+  if (n < 64) { memo[n].dir = dir; memo[n].rel = rel; memo[n].path = p; n++; }
+  pthread_mutex_unlock(&lock);
+  return p;
+}
 static void fx_autoload_ran(const char *path);
 static int fx_autoload_provided(const char *path);
 static int fx_autoload_provided_quiet(const char *path);

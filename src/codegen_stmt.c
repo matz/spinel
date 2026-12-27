@@ -16782,8 +16782,8 @@ void emit_load_call(Compiler *c, int id, Buf *b) {
 /* The C name of the loaded flag of the native library a require names:
    its path, with the `.rb` it may carry off and every other character that
    is no letter or digit an underscore ("io/console": sp_loaded_native_io_console) */
-void native_load_flag(const NodeTable *nt, int id, char *buf, size_t n) {
-  const char *path = nt_str(nt, id, "path");
+void native_load_flag(const NodeTable *nt, int id, char *buf, size_t n) { native_path_flag(nt_str(nt, id, "path"), buf, n); }
+void native_path_flag(const char *path, char *buf, size_t n) {
   size_t len = path ? strlen(path) : 0, k = (size_t)snprintf(buf, n, "sp_loaded_native_");
   if (len > 3 && !strcmp(path + len - 3, ".rb")) len -= 3;
   for (size_t i = 0; i < len && k + 1 < n; i++) buf[k++] = isalnum((unsigned char)path[i]) ? path[i] : '_';

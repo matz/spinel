@@ -26558,12 +26558,34 @@ int desugar_index_op_write_user(Compiler *c) {
   return changed;
 }
 
+/* The classes an object in a box may have for whose sake `x op= v` is a call, by op: asked of every class once an op,
+   and not again at each op-write of a box */
+typedef struct { struct { char *op; int *cls, n; } *of; int n; } VowOps;
+static const int *vow_op_classes(Compiler *c, VowOps *vo, const char *op, int *n) {
+  int i = 0;
+  while (i < vo->n && !sp_streq(vo->of[i].op, op)) i++;
+  if (i == vo->n) {
+    vo->of = sp_xrealloc(vo->of, sizeof *vo->of * (size_t)(vo->n + 1));
+    int *cls = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1)), m = 0;
+    for (int k = 0; k < c->nclasses; k++) {
+      if (!c->classes[k].ctor_reachable || is_builtin_reopen(c->classes[k].name)) continue;
+      int mi = call_target(c, -1, k, op, CT_METHODS, NULL);
+      if (mi >= 0 ? c->scopes[mi].entry : call_target(c, -1, k, METHOD_MISSING_NAME, CT_METHODS, NULL) >= 0) cls[m++] = k;
+    }
+    vo->of[i].op = name_dup(op);
+    vo->of[i].cls = cls;
+    vo->of[i].n = m;
+    vo->n++;
+  }
+  *n = vo->of[i].n;
+  return vo->of[i].cls;
+}
 /* Is `x op= v` made a call where x holds a t? An object's is, where x stays an object with what op answers: one of its
    own class, or any (or nil) once types are settled. With another answer x is a box, whose op-write finds op by the
    value's class at run time, so only an op with versions needs the call, which runs the one live there, and a class
    without op that has a method_missing. An object of a known class without op runs that or raises, as the call does.
    A box holds no object of a class the facts leave out of op-write id's, which hold what its slot held too. */
-static int vow_user_op(Compiler *c, int id, TyKind t, const char *op) {
+static int vow_user_op(Compiler *c, int id, TyKind t, const char *op, VowOps *vo) {
   if (ty_is_object(t)) {
     int mi = call_target(c, -1, ty_object_class(t), op, CT_METHODS, NULL);
     if (mi < 0) return 1;
@@ -26571,23 +26593,21 @@ static int vow_user_op(Compiler *c, int id, TyKind t, const char *op) {
     if (r == t || (ty_is_object(r) && is_descendant(c, ty_object_class(r), ty_object_class(t)))) return 1;
     return !g_infer_optimistic && (ty_is_object(r) || ty_is_nil_void_or_unknown(r) || c->scopes[mi].entry);
   }
-  if (g_infer_optimistic) return 0;
-  for (int k = 0; t == TY_POLY && k < c->nclasses; k++) {
-    if (!c->classes[k].ctor_reachable || is_builtin_reopen(c->classes[k].name) || cls_fact_excludes(c, id, k)) continue;
-    int mi = call_target(c, -1, k, op, CT_METHODS, NULL);
-    if (mi >= 0 ? c->scopes[mi].entry : call_target(c, -1, k, METHOD_MISSING_NAME, CT_METHODS, NULL) >= 0) return 1;
-  }
+  if (g_infer_optimistic || t != TY_POLY) return 0;
+  int n;
+  const int *cls = vow_op_classes(c, vo, op, &n);
+  for (int i = 0; i < n; i++) if (!cls_fact_excludes(c, id, cls[i])) return 1;
   return 0;
 }
 /* ...the value the slot of op-write node id holds: for an instance variable under a boxed instance_eval receiver, in
    any class it can be */
-static int vow_slot_user_op(Compiler *c, int id, const char *op) {
+static int vow_slot_user_op(Compiler *c, int id, const char *op, VowOps *vo) {
   HolderRef h;
   int cl[64], side, poly = 0;
   int n = nt_kind(c->nt, id) == NK_InstanceVariableOperatorWriteNode ? ivar_node_classes(c, id, cl, 64, &side, &poly) : 0;
-  if (!poly) return holder_of_node(c, id, &h) && vow_user_op(c, id, h.r.as_ty, op);
+  if (!poly) return holder_of_node(c, id, &h) && vow_user_op(c, id, h.r.as_ty, op, vo);
   for (int i = 0; i < n; i++)
-    if (holder_ivar_named(c, cl[i], nt_str(c->nt, id, "name"), side, &h) && vow_user_op(c, id, h.r.as_ty, op)) return 1;
+    if (holder_ivar_named(c, cl[i], nt_str(c->nt, id, "name"), side, &h) && vow_user_op(c, id, h.r.as_ty, op, vo)) return 1;
   return 0;
 }
 /* `x op= v` on a local, an instance or class variable or a global -> `x = x op v`, where x may hold an object of a class
@@ -26602,6 +26622,7 @@ int desugar_var_op_write_user(Compiler *c) {
   };
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
+  VowOps vo = { NULL, 0 };
   MtabMark mt_pass = mtab_mark(c);
   for (size_t f = 0; f < sizeof forms / sizeof *forms; f++)
     NT_FOREACH_KIND(nt, forms[f].op, id) {
@@ -26609,7 +26630,7 @@ int desugar_var_op_write_user(Compiler *c) {
       int val = nt_ref(nt, id, "value");
       if (!op0 || !nm0 || val < 0 || defined_operand(nt, id)) continue;
       mtab_push_in(c, id);
-      if (!vow_slot_user_op(c, id, op0)) continue;
+      if (!vow_slot_user_op(c, id, op0, &vo)) continue;
       char *op = name_dup(op0), *nm = name_dup(nm0);   /* (a new node can move the table's strings) */
       int mark = nt->count, rd = fwd_new_node_like(nt, id, forms[f].read);
       nt_node_set_str(nt, rd, "name", nm);
@@ -26625,6 +26646,8 @@ int desugar_var_op_write_user(Compiler *c) {
       changed = 1;
     }
   mtab_pop(c, mt_pass);
+  for (int i = 0; i < vo.n; i++) { free(vo.of[i].op); free(vo.of[i].cls); }
+  free(vo.of);
   return changed;
 }
 

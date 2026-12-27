@@ -14,6 +14,7 @@ void refuse_unfused_lazy(Compiler *c, int id, TyKind rt) {
       nt_ref(nt, id, "arguments") >= 0 || diag_user_defines(c, id, "lazy")) return;
   if (!(ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_FLOAT_RANGE ||
         rt == TY_STR_RANGE || rt == TY_ENUMERATOR)) return;
+  if (!g_unsup.probe) lazy_retry_note(g_diag.n, nt_file_path(c->nt, (int)nt_int(c->nt, id, "node_file", 0)), (int)nt_int(c->nt, id, "node_line", 0));
   int made = 0;
   for (int up = id, d = 0; d < 16; d++) {
     int nx = an_lazy_next_call(nt, up);

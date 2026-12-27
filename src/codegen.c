@@ -29036,7 +29036,7 @@ static char *types_json_shared_places(Compiler *c) {
 static char *build_types_json(Compiler *c) {
   const NodeTable *nt = c->nt;
   Buf b; memset(&b, 0, sizeof b);
-  buf_puts(&b, "{\n  \"types\": [\n");
+  buf_puts(&b, g_lazy_values ? "{\n  \"lazy_values\": true,\n  \"types\": [\n" : "{\n  \"types\": [\n");
   int tn = 0;
   char *shared = types_json_shared_places(c);
   int obj_ci = rbs_object_ci(c);

@@ -2698,4 +2698,11 @@ int ie_forwards_block_tail(Compiler *c, int node);
 int an_user_method_kinds(Compiler *c, const char *name);
 const char *builtin_class_of_type(TyKind t);
 
+/* A Lazy held as a value: whether the program calls `lazy`; what tells the driver that a compile met a chain no loop
+   takes in, `refused` refusals after its start, whose `lazy` stands at file and line; and that the second compile
+   writes the one there as a Lazy (NULL: they are all told) */
+int lazy_program_calls(const NodeTable *nt);
+void lazy_retry_note(int refused, const char *file, int line);
+void lazy_retry_placed(const char *file, int line);
+
 #endif

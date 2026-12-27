@@ -8047,7 +8047,8 @@ static int sp_graph_boot(SpLoadGraph *g, const char *source_file, SpNames *facts
     int dyn = sp_names_has(facts, "dyn");
     for (int i = 0; i < nlib && ok; i++) {
       SpBootLib *b = &libs[i];
-      if (b->loaded || !sp_boot_lib_named(facts, b, dyn)) continue;
+      if (b->loaded) continue;
+      if (!strcmp(b->lib, "builtins/enumerator_lazy") ? !g_lazy_values : !sp_boot_lib_named(facts, b, dyn)) continue;
       if (sp_names_has(facts, "w:Ruby") && !strcmp(b->lib, "builtins/ruby_module")) continue;
       if (sp_names_has(facts, "x:original_message") && !strcmp(b->lib, "builtins/did_you_mean")) continue;
       b->loaded = changed = 1;

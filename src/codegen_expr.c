@@ -1485,6 +1485,7 @@ static void warn_undefined_constant_why(Compiler *c, int id, const char *nm, con
   static char seen[64][128];
   static int nseen = 0;
   if (!nm || !*nm || nt_int(c->nt, id, "au_guarded", 0)) return;
+  if (!why && lazy_constant_written(c, nt_str(c->nt, id, "name"))) lazy_retry_note(g_diag.n, NULL, 0);
   for (int i = 0; i < nseen; i++) if (sp_streq(seen[i], nm)) return;
   if (nseen < 64) { snprintf(seen[nseen], sizeof seen[0], "%s", nm); nseen++; }
   int ln = (int)nt_int(c->nt, id, "node_line", 0);

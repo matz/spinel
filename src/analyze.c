@@ -16554,7 +16554,8 @@ static int desugar_kernel_recv(Compiler *c) {
    (a plain read or literal is used twice, without the temporary). A name
    the program defines for itself (its own puts, on Kernel or Object, or on
    an instance_eval block's receiver) is left alone, as is
-   a print with no argument (it prints $_) and a puts / print with a splat.
+   a print with no argument (it prints $_). A puts or print with a splat
+   goes through $stdout with it (`puts(*a)` -> `$stdout.puts(*a)`).
    An object with a write but no puts stored into $stdout takes the lines
    through that write (sp_poly_puts_to). The shapes left over (pp, a
    splatted p) are refused by the emitter (refuse_unredirected_output).
@@ -16696,8 +16697,10 @@ static int desugar_std_stream_bare_output(Compiler *c) {
     /* putc takes one character, which $stdout.putc writes */
     if (is_putc && (argc != 1 || nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK))) continue;
     if ((is_print || is_printf) && argc == 0) continue;
-    /* a splat or block argument to puts / print is left to the emitter */
-    if ((is_puts || is_print) && nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK)) continue;
+    /* a block argument to puts / print is left to the emitter; a splat goes
+       through $stdout as the others do (`print(*parts)` -> `$stdout.print(*parts)`:
+       Kernel#print with no argument, an empty splat, prints $_ as IO#print does) */
+    if ((is_puts || is_print) && nt_argv_has(nt, argv, argc, NT_ARG_BLOCK)) continue;
     /* p hands back its argument (several: an Array of them); a splat is
        left to the emitter, which refuses it */
     if (is_p) {

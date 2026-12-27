@@ -17005,11 +17005,11 @@ static void emit_poly_str_array_call(Compiler *c, int id, int recv, const char *
   Buf eb; memset(&eb, 0, sizeof eb);
   buf_printf(&eb, "%s(sp_poly_recv_s(", fn); emit_expr(c, recv, &eb); buf_printf(&eb, ", \"%s\"))", name);
   /* (boxed as the general Array where a store of another kind reaches the box: box_lift_arr) */
-  const char *to_pa = repr_as_ty(c, id) == TY_POLY && id < c->node_cap && c->box_lift_arr && c->box_lift_arr[id]
-                      ? array_to_poly_fn(at) : NULL;
+  const char *to_pa = repr_as_ty(c, id) == TY_POLY && repr_array_box_lift(c, id, at)
+                      ? repr_array_to_poly_fn(at, 1) : NULL;
   if (to_pa) {
     Buf t; memset(&t, 0, sizeof t);
-    buf_printf(&t, "%s(%s)", at == TY_STR_ARRAY ? "sp_StrArray_to_poly_handles" : to_pa, eb.p);
+    buf_printf(&t, "%s(%s)", to_pa, eb.p);
     emit_boxed_text(c, TY_POLY_ARRAY, t.p, b);
     free(t.p);
   }

@@ -6089,7 +6089,7 @@ static void emit_block_value_into_inner(Compiler *c, int block, const char *dest
       TyKind tt = tr.as_ty;
       Buf vb; memset(&vb, 0, sizeof vb);
       /* a typed-array tail into the poly-array slot a `next` arm widened */
-      const char *apf = (g_cg.loop.next_ty == TY_POLY_ARRAY && tr.elem != TY_POLY) ? array_to_poly_fn(tt) : NULL;
+      const char *apf = (g_cg.loop.next_ty == TY_POLY_ARRAY && tr.elem != TY_POLY) ? repr_array_to_poly_fn(tt, 0) : NULL;
       if (want_poly && tr.kind != RK_BOXED) emit_boxed(c, tail, &vb);
       /* a `then` read as the shared handle (emit_tap_then_expr): the tail's */
       else if (dest_h) {

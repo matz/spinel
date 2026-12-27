@@ -302,7 +302,7 @@ LIBS = $(RT_ARCHIVE) $(PRISM_LIB) -lm $(CRYPT_LIBS) $(RT_LIBS) $(FFI_LIBS)
 # (kit.conf, native.flags) keeps the -l flags, for `xpin build` on the
 # machine that has the libraries.
 LINK_STATIC ?=
-FX_STATIC_NAMES := $(if $(LINK_STATIC),$(foreach l,ffi ssl crypto crypt,$(if $(wildcard $(LINK_STATIC)/lib$(l).a),$(l))))
+FX_STATIC_NAMES := $(strip $(if $(LINK_STATIC),$(foreach l,ffi ssl crypto crypt,$(if $(wildcard $(LINK_STATIC)/lib$(l).a),$(l)))))
 fx_static = $(foreach w,$(1),$(if $(filter $(addprefix -l,$(FX_STATIC_NAMES)),$(w)),$(LINK_STATIC)/lib$(patsubst -l%,%,$(w)).a,$(w)))
 fx_comma := ,
 fx_empty :=

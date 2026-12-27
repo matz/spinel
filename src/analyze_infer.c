@@ -7909,24 +7909,46 @@ static int an_poly_to_i_may_big(Compiler *c, int recv, const char *name, int arg
   return !g_promote_mode && recv >= 0 && argc == 0 && is_to_integer(name) &&
          an_program_makes_bigint(c) && cls_fact_may_hold_builtin(c, recv, CORE_INTEGER);
 }
+static int class_test_name(const char *s) {
+  return s && (sp_streq(s, "is_a?") || sp_streq(s, "kind_of?") || sp_streq(s, "instance_of?"));
+}
+/* Does the program define is_a?, kind_of? or instance_of? itself, on an
+   instance or a singleton: a def, an alias, or a define_method,
+   define_singleton_method or alias_method that names one or whose name is
+   not written out */
+static int program_defines_class_test(Compiler *c, const NodeTable *nt) {
+  if (an_user_defines_or_reads(c, "is_a?") || an_user_defines_or_reads(c, "kind_of?") ||
+      an_user_defines_or_reads(c, "instance_of?")) return 1;
+  NT_FOREACH_KIND(nt, NK_DefNode, id) if (class_test_name(nt_str(nt, id, "name"))) return 1;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, id) {
+    const char *a = an_literal_name(nt, nt_ref(nt, id, "new_name"));
+    if (!a || class_test_name(a)) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !(sp_streq(nm, "define_method") || sp_streq(nm, "define_singleton_method") ||
+                 sp_streq(nm, "alias_method"))) continue;
+    int ac = 0; const int *av = call_args(nt, id, &ac);
+    const char *a = ac >= 1 ? an_literal_name(nt, av[0]) : NULL;
+    if (!a || class_test_name(a)) return 1;
+  }
+  return 0;
+}
 /* x.is_a?(Complex) (kind_of?, instance_of?) holds only of a Complex made
    elsewhere, unless the program defines one of those names itself */
-static int complex_class_test(Compiler *c, const NodeTable *nt, int n) {
-  if (n < 0 || nt_kind(nt, n) != NK_CallNode) return 0;
-  const char *nm = nt_str(nt, n, "name");
-  if (!nm || !(sp_streq(nm, "is_a?") || sp_streq(nm, "kind_of?") || sp_streq(nm, "instance_of?")) ||
-      an_user_defines_or_reads(c, nm)) return 0;
+static int complex_class_test(const NodeTable *nt, int n) {
+  if (n < 0 || nt_kind(nt, n) != NK_CallNode || !class_test_name(nt_str(nt, n, "name"))) return 0;
   int ac = 0; const int *av = call_args(nt, n, &ac);
   const char *cn = ac == 1 && nt_kind(nt, av[0]) == NK_ConstantReadNode ? nt_str(nt, av[0], "name") : NULL;
   return cn && sp_streq(cn, "Complex");
 }
 /* A node in such a test's argument, or in the branch an if on it guards
    (Integer#fdiv's Complex arm), runs only once a Complex exists */
-static int under_complex_test(Compiler *c, const NodeTable *nt, const int *par, int id) {
+static int under_complex_test(const NodeTable *nt, const int *par, int id) {
   for (int ch = id, p = par[id], hops = 0; p >= 0 && hops < 100000; ch = p, p = par[p], hops++) {
-    if (complex_class_test(c, nt, p) && nt_ref(nt, p, "arguments") == ch) return 1;
+    if (complex_class_test(nt, p) && nt_ref(nt, p, "arguments") == ch) return 1;
     if (nt_kind(nt, p) == NK_IfNode && nt_ref(nt, p, "statements") == ch &&
-        complex_class_test(c, nt, nt_ref(nt, p, "predicate"))) return 1;
+        complex_class_test(nt, nt_ref(nt, p, "predicate"))) return 1;
   }
   return 0;
 }
@@ -7942,6 +7964,7 @@ int an_program_makes_complex(Compiler *c, const NodeTable *nt) {
   mc = 1;  /* an exponent's type that asks again meanwhile */
   int n = 0;
   const int *par = nt_parents((NodeTable *)nt);
+  int redef = -1;
   nt_nodes_of_kind(nt, NK_ImaginaryNode, &n);
   int r = n > 0;
   static const NodeKind kinds[] = { NK_ConstantReadNode, NK_ConstantPathNode, NK_CallNode };
@@ -7950,10 +7973,18 @@ int an_program_makes_complex(Compiler *c, const NodeTable *nt) {
     for (int i = 0; !r && i < n; i++) {
       const char *nm = nt_str(nt, ids[i], "name");
       r = nm && (sp_streq(nm, "Complex") || (kinds[k] == NK_CallNode && (sp_streq(nm, "to_c") || sp_streq(nm, "i"))));
-      if (r && par && sp_streq(nm, "Complex") && under_complex_test(c, nt, par, ids[i])) r = 0;
+      if (r && par && sp_streq(nm, "Complex") && under_complex_test(nt, par, ids[i])) {
+        if (redef < 0) redef = program_defines_class_test(c, nt);
+        r = redef;
+      }
       if (!r && nm && kinds[k] == NK_CallNode && (sp_streq(nm, "**") || sp_streq(nm, "pow"))) {
-        int ac = 0; const int *av = call_args(nt, ids[i], &ac);
-        r = ac == 1 && !pow_exponent_integer(c, nt, av[0]);
+        /* (a splat, ... or a keyword splat may leave the exponent alone) */
+        int ac = 0, spread = 0; const int *av = call_args(nt, ids[i], &ac);
+        for (int j = 0; j < ac; j++) {
+          NodeKind ak = nt_kind(nt, av[j]);
+          spread |= ak == NK_SplatNode || ak == NK_ForwardingArgumentsNode || ak == NK_KeywordHashNode;
+        }
+        r = spread || (ac == 1 && !pow_exponent_integer(c, nt, av[0]));
       }
     }
   }
@@ -16393,6 +16424,7 @@ static TyKind infer_empty_array_reopen(Compiler *c, int id) {
 static int hash_is_replacement(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const int *par = nt_parents((NodeTable *)nt);
+  int redef = -1;
   if (!par) return 0;
   int pa = par[id];
   while (pa >= 0 && (nt_kind(nt, pa) == NK_ParenthesesNode || nt_kind(nt, pa) == NK_StatementsNode)) {
@@ -16511,6 +16543,7 @@ static int range_elem_of_int_literal(Compiler *c, int n) {
 /* Is node n inside the subtree of node anc? */
 static int range_end_within(const NodeTable *nt, int n, int anc) {
   const int *par = nt_parents((NodeTable *)nt);
+  int redef = -1;
   for (int d = 0; par && n >= 0 && d < 4096; n = par[n], d++)
     if (n == anc) return 1;
   return 0;
@@ -16544,6 +16577,7 @@ static int range_end_prog_call_text(Compiler *c, int node) {
    -1 where it has no one element (a splat, a rest, no literal tuple) */
 static int range_end_masgn_value(const NodeTable *nt, int t) {
   const int *par = nt_parents((NodeTable *)nt);
+  int redef = -1;
   int m = par ? par[t] : -1;
   if (m < 0 || nt_kind(nt, m) != NK_MultiWriteNode) return -1;
   int ln = 0, rn = 0, en = 0;
@@ -17426,6 +17460,7 @@ static TyKind infer_hash_literal(Compiler *c, const NodeTable *nt, int id, NodeK
     /* an argument of a call whose receiver is boxed (`[l, 1][0].call({}, 2)`)
        goes to code the run time picks: the general Hash (not a writer `obj.map = {}`). */
     const int *par = nt_parents((NodeTable *)nt);
+  int redef = -1;
     int pa = par ? par[id] : -1, pc = pa >= 0 && nt_kind(nt, pa) == NK_ArgumentsNode ? par[pa] : -1;
     if (pc >= 0 && nt_kind(nt, pc) == NK_CallNode && nt_ref(nt, pc, "arguments") == pa &&
         !is_writer_name(nt_str(nt, pc, "name"))) {

@@ -4360,11 +4360,9 @@ int static_block_given_cond(Compiler *c, int pred) {
     if (comp_lvw_first_valued(c, (int)(ls - c->scopes), ln) >= 0) return -1;
   }
   else {
-    if (nt_kind(nt, pred) != NK_CallNode) return -1;
-    const char *nm = nt_str(nt, pred, "name");
-    if (!nm || !sp_streq(nm, "block_given?")) return -1;
-    int r = nt_ref(nt, pred, "receiver");
-    if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) return -1;
+    if (nt_ref(nt, pred, "block") >= 0 || nt_safe_nav(nt, pred)) return -1;
+    if (!cplan_kernel_block_given_plain(c, pred, g_cg.self.ie_class_id, g_cg.self.emitting_class_id))
+      return -1;
   }
   if (g_cg.yield.block_id >= 0) {
     /* the `{ |__fwd| yield __fwd }` a forwarded `&b` became stands for the
@@ -4420,8 +4418,10 @@ static int guard_discard_safe(Compiler *c, int n) {
       return guard_discard_safe(c, nt_ref(nt, n, "left")) && guard_discard_safe(c, nt_ref(nt, n, "right"));
     case NK_CallNode: {
       int rv = nt_ref(nt, n, "receiver");
-      /* (a receiverless block_given? reads the frame and runs nothing) */
-      if (rv < 0 && nt_ref(nt, n, "block") < 0 && sp_streq(nt_str(nt, n, "name"), "block_given?")) return 1;
+      /* (a plain receiverless Kernel#block_given? reads the frame and runs nothing) */
+      if (rv < 0 && nt_ref(nt, n, "block") < 0 &&
+          cplan_kernel_block_given_plain(c, n, g_cg.self.ie_class_id, g_cg.self.emitting_class_id))
+        return 1;
       if (rv < 0 || !guard_discard_safe(c, rv) || nt_ref(nt, n, "block") >= 0) return 0;
       int ac = 0; const int *av = call_args(nt, n, &ac);
       for (int k = 0; k < ac; k++) if (!guard_discard_safe(c, av[k])) return 0;

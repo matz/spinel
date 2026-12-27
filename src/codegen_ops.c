@@ -887,6 +887,7 @@ static int emit_builtin_op_ex(Compiler *c, int id, int recv, TyKind rt, const ch
 
 /* See codegen_internal.h. */
 int emit_kernel_fn(Compiler *c, int id, int recv, const char *name, int stage, Buf *b) {
+  if (sn_guard_pending(c, id)) return 0;
   int argc;
   call_args(c->nt, id, &argc);
   const BuiltinOp *op = bop_kernel_fn(name, argc, nt_ref(c->nt, id, "block") >= 0, stage);

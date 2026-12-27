@@ -3354,6 +3354,16 @@ int cplan_bare_kernel(Compiler *c, int id);
    A caller switches on the answer. */
 typedef enum { KF_NONE, KF_TOP, KF_MISS, KF_ALL, KF_SOME, KF_HELD } KernelFn;
 KernelFn cplan_kernel_fn(Compiler *c, int id, const char *name, int iec, int emc);
+
+/* Whether call `id` (`block_given?`, bare or `self.block_given?`, zero
+   arguments) unambiguously reaches builtin `Kernel#block_given?` for a
+   non-nil `self` across all possible selves in the current context (iec/emc):
+   not shadowed by a class, subclass, top-level, or Object/main mixin
+   definition, not undefined, not visibility-gated, not conditionally
+   Kernel-included (`KERN_CELL`), and not on a BasicObject blank slate lacking
+   Kernel. Callers that statically fold away the call must separately reject
+   safe navigation (`nt_safe_nav`) and block arguments. */
+int cplan_kernel_block_given_plain(Compiler *c, int id, int iec, int emc);
 /* Does a bare output call `id` (puts, print, p, pp, printf, warn, putc) reach
    Kernel rather than a method on self's chain, an undef, a top-level def, or
    an Object/main mixin? */

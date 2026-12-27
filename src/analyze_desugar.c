@@ -27465,6 +27465,7 @@ static int unpack_block_test(Compiler *c, int id, int blk, int *pred) {
     *pred = nt_new_node(nt, "CallNode");
     if (*pred < 0) return 0;
     nt_node_set_str(nt, *pred, "name", "block_given?");
+    nt_mark_builtin_call(nt, *pred);
     return 1;
   }
   NodeKind k = nt_kind(nt, ex);
@@ -29285,6 +29286,7 @@ static void fwd_branch_on_callable(Compiler *c, int id, int cx) {
     nt_node_set_ref(nt, pred, "receiver", -1);
     nt_node_set_ref(nt, pred, "arguments", -1);
     nt_node_set_ref(nt, pred, "block", -1);
+    nt_mark_builtin_call(nt, pred);
   }
   /* the call moves to a number of its own, the conditional takes `id`'s */
   int call = ifn;
@@ -46526,7 +46528,9 @@ static int spl_chain(Compiler *c, int id, int recv, const char *rest, int lo, in
       int without = spl_arm(nt, id, recv, kb, k, -1);
       if (tkeys) (void)lower_transform_keys_mapping(c, without, 1);
       an_blockless_arm_name(nt, without, id);
-      arm = disp_choose(nt, spl_call(nt, -1, "block_given?", NULL, 0, -1), with, without);
+      int bg = spl_call(nt, -1, "block_given?", NULL, 0, -1);
+      nt_mark_builtin_call(nt, bg);
+      arm = disp_choose(nt, bg, with, without);
     }
     int kn = hwi_new_int(nt, k);
     int sz2 = spl_call(nt, hwi_lread(nt, rest), "size", NULL, 0, -1);
@@ -47203,7 +47207,9 @@ int desugar_builtin_splat_forward(Compiler *c) {
     else {
       int with = spl_chain(c, id, recv, rest, blo, bhi, bhi, blo_exp, bhi_exp, tkw, blk, 0, -1);
       int without = spl_chain(c, id, recv, rest, lo, hi, walked ? SPL_MAX_ARITY : hi, lo_exp, hi_exp, tkw, -1, 0, -1);
-      tail = disp_choose(nt, spl_call(nt, -1, "block_given?", NULL, 0, -1), with, without);
+      int bg = spl_call(nt, -1, "block_given?", NULL, 0, -1);
+      nt_mark_builtin_call(nt, bg);
+      tail = disp_choose(nt, bg, with, without);
     }
     /* (an empty rest into a boxed receiver's any?, all?, none? or one? is
        the call as it was: it walks the value's own each, a generator's to
@@ -66422,6 +66428,7 @@ static void kyo_add_def(NodeTable *nt, int cls, const char *name, int blockless)
     int yes = fwd_new_node_like(nt, cls, "StatementsNode"), no = fwd_new_node_like(nt, cls, "StatementsNode");
     int els = fwd_new_node_like(nt, cls, "ElseNode"), cond = fwd_new_node_like(nt, cls, "IfNode");
     nt_node_set_str(nt, given, "name", "block_given?");
+    nt_mark_builtin_call(nt, given);
     nt_node_set_str(nt, sym, "value", name);
     nt_node_set_arr(nt, ea, "arguments", &sym, 1);
     nt_node_set_str(nt, enu, "name", "to_enum");

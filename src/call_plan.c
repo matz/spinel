@@ -763,7 +763,7 @@ int cplan_class_reader_overridden(Compiler *c, TyKind type, const char *name) {
 static int cplan_call_enforces_vis(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, id) != NK_CallNode) return 0;
-  unsigned short cf = nt->nodes[id].cflags;
+  unsigned short cf = nt_cflags(nt, id);
   if (cf & NT_CF_VIS_ENFORCE) return 1;
   const char *nm = nt_str(nt, id, "name");
   if (nm && is_public_send(nm)) return 1;
@@ -817,7 +817,7 @@ static unsigned char ct_enf_byte(Compiler *c, int id) {
   if (v) return v;
   unsigned enf = 0;
   if (cplan_call_enforces_vis(c, id)) {
-    if (nt->nodes[id].cflags & NT_CF_VIS_ENFORCE) enf = CT_PUBLIC | CT_PROTECTED;
+    if (nt_cflags(nt, id) & NT_CF_VIS_ENFORCE) enf = CT_PUBLIC | CT_PROTECTED;
     else {
       const char *nm = nt_str(nt, id, "name");
       enf = CT_PUBLIC | ((nm && is_public_send(nm)) || !object_protected_open(c, id) ? CT_PROTECTED : 0);
@@ -4281,7 +4281,7 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p, int flags) {
      not own itself */
   /* (with a literal block the def leaves unread: it neither yields nor names a block parameter) */
   int sblk = nt_ref(nt, id, "block");
-  if (recv >= 0 && (nt->nodes[id].cflags & NT_CF_SEND_BLIND) && (sblk < 0 || nt_kind(nt, sblk) == NK_BlockNode)) {
+  if (recv >= 0 && (nt_cflags(nt, id) & NT_CF_SEND_BLIND) && (sblk < 0 || nt_kind(nt, sblk) == NK_BlockNode)) {
     int smi = call_target(c, id, -1, name, CT_TOP, NULL);
     /* (main's singleton method, `def self.m` at the top level, is main's
        alone: another receiver's send of the name raises NoMethodError) */
@@ -4427,7 +4427,7 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p, int flags) {
     /* (a top-level def a send reaches on another receiver, `x.send(:flags)`, which a descendant of the receiver's
        class overrides (send_blind_recv_owns): the switch on the receiver's class, the def its default, as for
        Object's method below) */
-    if (mi < 0 && recv >= 0 && rk != NK_SelfNode && (nt->nodes[id].cflags & NT_CF_SEND_BLIND)) {
+    if (mi < 0 && recv >= 0 && rk != NK_SelfNode && (nt_cflags(nt, id) & NT_CF_SEND_BLIND)) {
       int tmi = call_target(c, id, -1, name, CT_TOP, NULL);
       if (tmi >= 0 && c->scopes[tmi].class_id < 0 && !c->scopes[tmi].is_cmethod && !c->scopes[tmi].yields &&
           !p->vis_cell && cplan_recv_root_override(c, id, cid, tmi)) {
@@ -4891,7 +4891,7 @@ void cplan_served_report(void) {
 }
 
 static int ct_send_shadow(Compiler *c, int id, const char *name) {
-  return id >= 0 && (c->nt->nodes[id].cflags & (NT_CF_SEND_BLIND | NT_CF_VIS_ENFORCE)) &&
+  return (nt_cflags(c->nt, id) & (NT_CF_SEND_BLIND | NT_CF_VIS_ENFORCE)) &&
          comp_name_is_shadow_copy(c, name, SHADOW_PREP);
 }
 
@@ -10007,13 +10007,13 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
 _Static_assert(sizeof(struct VerMemo) == 32, "VerMemo fits in half a cache line");
 
 /* Intern `name` for ver_memo without mutating nt->syms (preserving nt_sym_lookup
-   and seen_wk purity): fast-path matches nt->nodes[id].name_sym by pointer, then
+   and seen_wk purity): fast-path matches nt_name_sym(nt, id) by pointer, then
    read-only nt_sym_find_raw, falling back to ver_memo_extra with bit 31 set. */
 static SpSymId ver_memo_sym(Compiler *c, int id, const char *name) {
   if (!name) return SP_SYM_NONE;
   const NodeTable *nt = c->nt;
   if (id >= 0 && id < nt->count) {
-    SpSymId s = nt->nodes[id].name_sym;
+    SpSymId s = nt_name_sym(nt, id);
     if (s && nt_sym_cstr(nt, s) == name) return s;
   }
   SpSymId s = nt_sym_find_raw(nt, name, strlen(name));

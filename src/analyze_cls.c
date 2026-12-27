@@ -1548,7 +1548,7 @@ static inline int cf_v_pinned(const Compiler *c, int v) {
 }
 static inline int cf_fast_nonver(CF *f, int v, int versioned, int has_tl, int v_pinned) {
   return !versioned && !v_pinned &&
-         !(v >= 0 && (f->nt->nodes[v].cflags & (NT_CF_SEND_BLIND | NT_CF_VIS_ENFORCE))) &&
+         !(nt_cflags(f->nt, v) & (NT_CF_SEND_BLIND | NT_CF_VIS_ENFORCE)) &&
          !(nt_any_builtin_call(f->nt) && v >= 0 && cplan_builtin_call(f->c, v)) &&
          !(has_tl && v >= 0 && nt_int(f->nt, v, "main_split", 0) == MSPLIT_MAIN);
 }

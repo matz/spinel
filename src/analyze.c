@@ -55113,7 +55113,7 @@ static void lower_builtin_supers(Compiler *c) {
     /* (a module prepended into a builtin keeps its splat as it was: the length dispatch's poly arm for a boxed self
        calls the prepended method itself, which loses builtin_only: a stack overflow for Hash#fetch) */
     /* (the two arms of a split on block_given?, each spread on its own) */
-    if (spread && nt_kind(nt, id) != NK_CallNode && (path == BSP_PREPENDED || enum_super)) {
+    if (spread && nt_kind(nt, id) != NK_CallNode && (path == BSP_PREPENDED || enum_super || enum_each_args_name(mn))) {
       int m1 = nt->count;
       for (int n = pre; n < m0 && n < m1; n++)
         if (nt_kind(nt, n) == NK_CallNode && lbs_named(nt, n, mn) && cplan_builtin_call(c, n))

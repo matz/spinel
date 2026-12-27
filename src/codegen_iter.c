@@ -8870,8 +8870,10 @@ static int emit_range_redispatch(Compiler *c, const IterWalk *w, uint8_t op, Rep
   int ta = ++g_tmp, tr = ++g_tmp;
   Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, w->recv, &rb);
   emit_indent(b, indent);
-  buf_printf(b, "sp_IntArray *_t%d = ({ sp_Range _t%d = %s; sp_range_to_ia(_t%d); }); SP_GC_ROOT(_t%d);\n",
-             ta, tr, rb.p ? rb.p : "", tr, ta);
+  buf_printf(b, "sp_IntArray *_t%d = ({ sp_Range _t%d = %s; ", ta, tr, rb.p ? rb.p : "");
+  /* (reverse_each starts from the end, and there may be none) */
+  if (op == ITER_OP_REVERSE_EACH) buf_printf(b, "if (_t%d.noend) sp_raise_cls(\"TypeError\", \"can't iterate from NilClass\"); ", tr);
+  buf_printf(b, "sp_range_to_ia(_t%d); }); SP_GC_ROOT(_t%d);\n", tr, ta);
   free(rb.p);
   ViewMark v = view_bind_typed_temp(c, w->recv, ta, TY_INT_ARRAY);
   int done = emit_iteration_stmt(c, w->id, b, indent);

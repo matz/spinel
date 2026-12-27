@@ -63822,6 +63822,31 @@ static int e2a_wrap_widened(Compiler *c) {
   return 0;
 }
 
+/* The calls whose receiver is a call the fixpoint left without a type: which of them stand on an Enumerator once the
+   backstops have run (enum_recv_typed_late). */
+static int *untyped_recv_calls(Compiler *c, int *n) {
+  const NodeTable *nt = c->nt;
+  int *v = NULL, cap = 0;
+  *n = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int r = nt_ref(nt, id, "receiver");
+    const char *nm = nt_str(nt, id, "name");
+    if (r < 0 || !nm || !is_array_enum_method(nm) || nt_kind(nt, r) != NK_CallNode || nt_ref(nt, r, "block") >= 0 ||
+        infer_type(c, r) != TY_UNKNOWN) continue;
+    if (*n == cap) v = sp_xrealloc(v, sizeof(int) * (size_t)(cap = cap ? cap * 2 : 16));
+    v[(*n)++] = id;
+  }
+  return v;
+}
+/* Did the backstops alone give the receiver of one of these calls its type, an Enumerator (`n.children.each_slice(2)
+   .to_h { }`, the children an empty `[]` filled through a value known only at run time)? The rewrites of the rounds
+   (desugar_enum_method_recv) saw it untyped and left the call with no lowering: they are run again for it. */
+static int enum_recv_typed_late(Compiler *c, const int *v, int n) {
+  for (int k = 0; k < n; k++)
+    if (nt_kind(c->nt, v[k]) == NK_CallNode && infer_type(c, nt_ref(c->nt, v[k], "receiver")) == TY_ENUMERATOR) return 1;
+  return 0;
+}
+
 static void an_phase_post_fixpoint(Compiler *c) {
   /* Phase 1: Backstops, post-backstop propagation, hash-variant backprop,
      override family unification, and late RBS seed settlement.
@@ -63836,6 +63861,7 @@ static void an_phase_post_fixpoint(Compiler *c) {
      `@members = []` filled through another name, `out = []` as a method's value) */
   int backstop_rerun = 1;
   int e2a_asked = 0;   /* (asked once: the rounds it runs give the calls their receivers back) */
+  int nuntyped = 0, *untyped = untyped_recv_calls(c, &nuntyped);
   for (;;) {
     BackstopSnap snap;
     if (backstop_rerun) backstop_snap_take(c, &snap);
@@ -63886,7 +63912,8 @@ static void an_phase_post_fixpoint(Compiler *c) {
     an_phase_post_fixpoint_unify_overrides(c);
 
     if (!AN_PASS("an_settle_seed_boxes", an_settle_seed_boxes(c)) && !rerun_now &&
-        (e2a_asked++ || !AN_PASS("e2a_wrap_widened", e2a_wrap_widened(c))))
+        (e2a_asked++ || !(AN_PASS("e2a_wrap_widened", e2a_wrap_widened(c)) |
+                          AN_PASS("enum_recv_typed_late", enum_recv_typed_late(c, untyped, nuntyped)))))
       break;
     g_an_infer_only = rerun_now;
     do {
@@ -63894,6 +63921,7 @@ static void an_phase_post_fixpoint(Compiler *c) {
     } while (AN_PASS("cls_fact_join_settle", cls_fact_join_settle(c)));
     g_an_infer_only = 0;
   }
+  free(untyped);
 
   /* Phase 2: Occurrence-typing read-site narrowings (c->nilnarrow). Run once
      all backstops, late RBS seed drops, and any clones they created have

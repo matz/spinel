@@ -331,8 +331,10 @@ pkg_of = $(word 2,$(subst /, ,$(1)))
 PKG_TEST_TARGETS := $(foreach t,$(PKG_TESTS),$(TEST_RESULT_DIR)/pkg.$(call pkg_of,$(t)).$(notdir $(t:.rb=)).ok)
 PKG_ONDEMAND_TARGETS := $(foreach t,$(PKG_ONDEMAND_TESTS),$(TEST_RESULT_DIR)/pkg.$(call pkg_of,$(t)).$(notdir $(t:.rb=)).ok)
 pkg-ondemand-test: $(PKG_ONDEMAND_TARGETS)
-	@bad=$$(grep -L '^PASS$$' $(PKG_ONDEMAND_TARGETS)); \
-	if [ -n "$$bad" ]; then echo "pkg-ondemand-test: not passing: $$bad"; exit 1; fi; \
+	@bad=; for f in $(PKG_ONDEMAND_TARGETS); do \
+	  grep -qx PASS "$$f" 2>/dev/null || bad="$$bad $$f"; \
+	done; \
+	if [ -n "$$bad" ]; then echo "pkg-ondemand-test: not passing:$$bad"; exit 1; fi; \
 	echo "pkg-ondemand-test: $(words $(PKG_ONDEMAND_TARGETS)) pass ($(PKG_ONDEMAND))"
 .PHONY: pkg-ondemand-test
 

@@ -28188,8 +28188,10 @@ static int emit_call_builtin_split_arm(Compiler *c, int id, Buf *b) {
   else if (on_arm) emit_builtin_arm_value_raise(c, id, recv, b);
   else {
     const char *nm = nt_str(nt, id, "name");
-    buf_puts(b, alias ? "({ sp_raise_cls(\"NoMethodError\", \"undefined method '"
-                      : "({ sp_raise_cls(\"NotImplementedError\", \"spinel: ");
+    buf_puts(b, "({ ");
+    emit_raise_operands(c, id, 0, 0, b);
+    buf_puts(b, alias ? "sp_raise_cls(\"NoMethodError\", \"undefined method '"
+                      : "sp_raise_cls(\"NotImplementedError\", \"spinel: ");
     if (!alias) { emit_c_escaped(b, rn); buf_puts(b, "."); }
     emit_c_escaped(b, nm ? nm : "");
     if (alias) { buf_puts(b, "' for class "); emit_c_escaped(b, rn); }

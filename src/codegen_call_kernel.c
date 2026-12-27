@@ -1109,9 +1109,10 @@ int emit_op_kernel_process(Compiler *c, const BopCtx *x, Buf *b) {
     int xcls = xsc ? xsc->class_id : -1;
     if (xcls >= 0 && call_answers(c, id, xcls, name, 0, NULL)) return 0;
     /* exit raises a rescuable SystemExit (#2761); exit! terminates directly.
-       A boolean status maps true -> 0, false -> 1, as in CRuby. */
+       A boolean status maps true -> 0, false -> 1, as in CRuby; none is 0
+       for exit and 1 for exit!. */
     const char *xfn = op == KPROC_EXIT_BANG ? "exit" : "sp_exit_raise";
-    if (argc == 0) { buf_printf(b, "({ %s(0); (sp_int)0; })", xfn); return 1; }
+    if (argc == 0) { buf_printf(b, "({ %s(%d); (sp_int)0; })", xfn, op == KPROC_EXIT_BANG); return 1; }
     /* a poly status (e.g. a widened attr read or poly-hash get) must be
        unboxed -- (int)(sp_RbVal) is a struct cast, a cc error. */
     Repr xr = repr_of(c, argv[0]);

@@ -1450,10 +1450,12 @@ else {
 
   if (is_exit_name(name)) {
     /* exit raises a rescuable SystemExit (#2761); exit! terminates directly.
-       A boolean status maps true -> 0, false -> 1, as in CRuby. */
-    const char *xfn = sp_streq(name, "exit!") ? "exit" : "sp_exit_raise";
+       A boolean status maps true -> 0, false -> 1, as in CRuby; none is 0
+       for exit and 1 for exit!. */
+    int bang = sp_streq(name, "exit!");
+    const char *xfn = bang ? "exit" : "sp_exit_raise";
     emit_indent(b, indent);
-    if (argc == 0) buf_printf(b, "%s(0);\n", xfn);
+    if (argc == 0) buf_printf(b, "%s(%d);\n", xfn, bang);
     else {
       /* a poly status (e.g. a widened attr read or poly-hash get) must be
          unboxed -- (int)(sp_RbVal) is a struct cast, a cc error. */

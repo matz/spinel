@@ -2883,9 +2883,43 @@ static int super_lex_owner(const NodeTable *nt, const int *par, int n) {
   }
   return -1;
 }
+/* Does the program call const_set or remove_const anywhere, also through send, public_send, __send__ or method
+   (any of those whose first argument is not a literal Symbol or String of another name)? Scanned once per node
+   table and node count: each superclass question asks it. */
+static int super_reflect_writes(const NodeTable *nt) {
+  static const NodeTable *memo_nt;
+  static int memo_count = -1, memo_any;
+  if (memo_nt == nt && memo_count == nt->count) return memo_any;
+  int any = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, w) {
+    const char *cn = nt_str(nt, w, "name");
+    if (!cn) continue;
+    if (sp_streq(cn, "const_set") || sp_streq(cn, "remove_const")) { any = 1; break; }
+    if (!sp_streq(cn, "send") && !sp_streq(cn, "public_send") && !sp_streq(cn, "__send__") && !sp_streq(cn, "method"))
+      continue;
+    int ac = 0; const int *av = nt_call_args(nt, w, &ac);
+    NodeKind ak = ac > 0 ? nt_kind(nt, av[0]) : NK_CallNode;
+    const char *an = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+    if (!an || sp_streq(an, "const_set") || sp_streq(an, "remove_const")) { any = 1; break; }
+  }
+  memo_nt = nt; memo_count = nt->count; memo_any = any;
+  return any;
+}
+/* Does constant write w run each time its body runs: no if, unless, case, loop, rescue, `&&`/`||`, block or other
+   expression between it and the class or module body (or the top level) around it? `T = S if c` may not run. */
+static int super_write_sure(const NodeTable *nt, const int *par, int w) {
+  for (int a = par[w]; a >= 0; a = par[a]) {
+    NodeKind k = nt_kind(nt, a);
+    if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode || k == NK_ProgramNode) return 1;
+    if (k == NK_StatementsNode || k == NK_ParenthesesNode) continue;
+    if (k == NK_BeginNode && nt_ref(nt, a, "rescue_clause") < 0 && nt_ref(nt, a, "ensure_clause") < 0) continue;
+    return 0;
+  }
+  return 1;
+}
 /* The one write of the constant superclass reference ref reads, by its lexical lookup: in the nearest enclosing body
    that writes the name, else the next one out, else the top level. *n: how many writes that body has (0: none
-   anywhere). A path write of the name anywhere (`::T = U`, `M::T = U`), a const_set or remove_const anywhere, or
+   anywhere; a write that may not run, `T = S if c`, counts as two). A path write of the name anywhere (`::T = U`, `M::T = U`), a const_set or remove_const anywhere, or
    a read through a path (`M::T`) counts as more than one: the lookup here does not follow those. */
 static int super_ref_write(Compiler *c, int ref, int *n) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -2903,19 +2937,7 @@ static int super_ref_write(Compiler *c, int ref, int *n) {
       const char *wn = nt_str(nt, t >= 0 ? t : w, "name");
       if (wn && sp_streq(wn, nm)) any = 1;
     }
-  /* (a const_set or remove_const call, also one through send, public_send, __send__ or method: any of those whose
-     first argument is not a literal Symbol or String of another name) */
-  NT_FOREACH_KIND(nt, NK_CallNode, w) {
-    const char *cn = nt_str(nt, w, "name");
-    if (!cn) continue;
-    if (sp_streq(cn, "const_set") || sp_streq(cn, "remove_const")) { any = 1; continue; }
-    if (!sp_streq(cn, "send") && !sp_streq(cn, "public_send") && !sp_streq(cn, "__send__") && !sp_streq(cn, "method"))
-      continue;
-    int ac = 0; const int *av = nt_call_args(nt, w, &ac);
-    NodeKind ak = ac > 0 ? nt_kind(nt, av[0]) : NK_CallNode;
-    const char *an = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
-    if (!an || sp_streq(an, "const_set") || sp_streq(an, "remove_const")) any = 1;
-  }
+  if (super_reflect_writes(nt)) any = 1;
   const int *par = nt_parents(nt);
   int one = -1;
   if (nt_kind(nt, ref) == NK_ConstantPathNode) {
@@ -2938,7 +2960,7 @@ static int super_ref_write(Compiler *c, int ref, int *n) {
         if (!wn || !sp_streq(wn, nm)) continue;
         int o = super_lex_owner(nt, par, w);
         if (pp < 0 ? o >= 0 : (o < 0 || !class_def_name(nt, o) || !sp_streq(class_def_name(nt, o), pn))) continue;
-        cnt++; one = w;
+        cnt += super_write_sure(nt, par, w) ? 1 : 2; one = w;
       }
     *n = cnt;
     if (cnt != 1) one = -1;
@@ -2950,7 +2972,7 @@ static int super_ref_write(Compiler *c, int ref, int *n) {
         NT_FOREACH_KIND(nt, kinds[k], w) {
           const char *wn = nt_str(nt, w, "name");
           if (!wn || !sp_streq(wn, nm) || super_lex_scope(c, super_lex_owner(nt, par, w)) != sk) continue;
-          cnt++; w1 = w;
+          cnt += super_write_sure(nt, par, w) ? 1 : 2; w1 = w;
         }
       if (cnt > 0 || s < 0) { *n = cnt; one = cnt == 1 ? w1 : -1; break; }
     }

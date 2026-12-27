@@ -48128,6 +48128,14 @@ static int bec_call_declined(Compiler *c, NodeTable *nt, int id, int n0,
   return 0;
 }
 
+/* find(x) where x is no Proc: its #call answers a miss, which the pull loop of an Enumerator's find does not write */
+static int find_calls_value(Compiler *c, int id, const char *name) {
+  int argc = 0;
+  const int *argv = nt_call_args(c->nt, id, &argc);
+  if (argc != 1 || sp_streq(name, "take_while") || nt_argv_has(c->nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS)) return 0;
+  TyKind t = infer_type(c, argv[0]);
+  return t != TY_UNKNOWN && t != TY_PROC;
+}
 /* Decide whether `s->rt` is eligible for Enumerable copy rewriting (setting `s->cls_arm` for TY_POLY). */
 static int bec_recv_eligible(Compiler *c, NodeTable *nt, int id, BecSite *s, BecCmethodCache *cm,
                              MtabMark mt_pass, const int *calls, int ncalls, int q, int n0,
@@ -48137,7 +48145,7 @@ static int bec_recv_eligible(Compiler *c, NodeTable *nt, int id, BecSite *s, Bec
   int recv = s->recv;
   int ok = 0;
   s->cls_arm = 0;
-  int lazy_driven = rt == TY_ENUMERATOR && is_find_or_take_while(name);
+  int lazy_driven = rt == TY_ENUMERATOR && is_find_or_take_while(name) && !find_calls_value(c, id, name);
   if (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_FLOAT_RANGE ||
       rt == TY_STR_RANGE || (rt == TY_ENUMERATOR && !lazy_driven)) {
     ok = 1;

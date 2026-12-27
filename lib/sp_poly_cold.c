@@ -1343,6 +1343,21 @@ const char *sp_sym_inspect(sp_sym id)
 
 sp_RbVal sp_poly_puts_operand(sp_RbVal v) { return sp_poly_ary_operand(v); }
 
+/* What puts does with an object: one that answers to_ary with an Array prints
+   that Array's elements, *v is it now, and the answer is the mark to pop after
+   them. An object met again among its own elements is one "[...]" line, asked
+   nothing (SP_PUTS_AGAIN). A String is never asked, nor an Array (SP_PUTS_SELF). */
+enum { SP_PUTS_SELF = -1, SP_PUTS_AGAIN = -2 };
+static int sp_puts_ary_enter(sp_RbVal *v) {
+  if (v->tag != SP_TAG_OBJ || !v->v.p || sp_poly_is_array_kind(v->cls_id) || sp_rbval_is_string(*v)) return SP_PUTS_SELF;
+  if (sp_poly_recur_seen(SP_POLY_RECUR_PUTS, v->v.p, NULL)) return SP_PUTS_AGAIN;
+  sp_RbVal a = sp_poly_puts_operand(*v);
+  if (a.v.p == v->v.p) return SP_PUTS_SELF;
+  int mark = sp_poly_recur_push(SP_POLY_RECUR_PUTS, v->v.p, NULL);
+  *v = a;
+  return mark;
+}
+
 void sp_poly_puts(sp_RbVal v)
 { v = sp_arr_res(v);
   /* the program's reopened #to_s of a builtin; puts of an Array prints its elements */
@@ -1448,8 +1463,10 @@ void sp_poly_puts(sp_RbVal v)
            to_s for an object read from a collection (#3189). One that answers
            to_ary with an Array prints that Array's elements, as CRuby's does. */
         default: {
-          sp_RbVal a = sp_poly_puts_operand(v);
-          if (a.v.p != v.v.p) { sp_poly_puts(a); break; }
+          sp_RbVal a = v; SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(a);
+          int am = sp_puts_ary_enter(&a);
+          if (am == SP_PUTS_AGAIN) { puts("[...]"); break; }
+          if (am != SP_PUTS_SELF) { sp_poly_puts(a); sp_poly_recur_pop(am); break; }
           sp_puts_str_line(sp_poly_to_s(v)); break;
         }
       }
@@ -16099,6 +16116,12 @@ void sp_puts_elems(sp_RbVal a) {
   for (sp_int i = 0; i < n; i++) {
     sp_RbVal e = sp_poly_arr_get(a, i);
     if (e.tag == SP_TAG_OBJ && sp_poly_is_array_kind(e.cls_id)) { sp_puts_elems(e); continue; }
+    if (e.tag == SP_TAG_OBJ) {
+      sp_RbVal o = e; SP_GC_ROOT_RBVAL(o);
+      int om = sp_puts_ary_enter(&o);
+      if (om == SP_PUTS_AGAIN) { sp_io_stdout_check_frozen(); puts("[...]"); continue; }
+      if (om != SP_PUTS_SELF) { sp_puts_elems(o); sp_poly_recur_pop(om); continue; }
+    }
     const char *s = sp_rbval_string_bytes(e);
     /* checked after a to_s runs and before the write; an empty Array
        element writes nothing */
@@ -17395,7 +17418,10 @@ void sp_File_puts_val(sp_File *f, sp_RbVal v) { v = sp_arr_res(v);
      an element's to_s allocates; an object answering to_ary is its Array */
   SP_GC_ROOT(f);
   SP_GC_ROOT_RBVAL(v);
-  v = sp_poly_puts_operand(v);
+  sp_RbVal o = v; SP_GC_ROOT_RBVAL(o);
+  int om = sp_puts_ary_enter(&o);
+  if (om == SP_PUTS_AGAIN) { sp_File_puts_bin(f, SPL("[...]")); return; }
+  if (om != SP_PUTS_SELF) { sp_File_puts_val(f, o); sp_poly_recur_pop(om); return; }
   if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) {
     /* an Array inside itself is "[...]", as in sp_puts_elems */
     if (sp_poly_recur_seen(SP_POLY_RECUR_PUTS, v.v.p, NULL)) { sp_File_puts_bin(f, SPL("[...]")); return; }

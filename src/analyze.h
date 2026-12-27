@@ -621,13 +621,17 @@ int elab_own_method_bits_at(Compiler *c, int cls, const char *m, LoadPoint p);
 int elab_original_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
 /* Is the class's original singleton entry still unshadowed at p? */
 int elab_builtin_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
-/* Visibility of the original public constructor at p, or -1 if unresolved or replaced. */
-int elab_builtin_new_vis_at(Compiler *c, int cls, LoadPoint p);
+/* Visibility of the original public constructor at p, or -1 if unresolved or replaced. *at: the class whose word gave
+   it, untouched where none did. */
+int elab_builtin_new_vis_at(Compiler *c, int cls, LoadPoint p, int *at);
 /* The extension that supplies the initial constructor visibility, or -1. */
 int elab_builtin_new_vis_mixin(Compiler *c, int cell, int *vis);
 /* The visibility cell for a constructor with no singleton definition.
-   Returns -1 if this history cannot be tracked by visibility writes alone. */
-int elab_builtin_new_vis_cell(Compiler *c, int cls);
+   Returns -1 if this history cannot be tracked by visibility writes alone. *up: the class above it whose word is met
+   until one of this history runs, -1 for none. */
+int elab_builtin_new_vis_cell(Compiler *c, int cls, int *up);
+/* The class whose constructor history `cell` is. */
+int elab_new_vis_cell_class(Compiler *c, int cell);
 /* A first capture of the record constructor, optionally replacing one
    prior scope. An optional terminal undef is recorded in stop.
    Through last_word the history holds only repeats of the

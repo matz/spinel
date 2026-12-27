@@ -4259,6 +4259,9 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
         cnest[nc] = -1; ccls[nc] = builtin_class_id("Object"); ckey[nc] = topc->name; cty[nc] = topc->type; clv[nc] = topc; nc++;
         if (obj_k >= 0) { cnest[nc] = -1; ccls[nc] = obj_k; ckey[nc] = topc->name; cty[nc] = topc->type; clv[nc] = topc; nc++; }
       }
+      /* (the builtin of the parent's name, whose constant the default arm reads) */
+      TyKind bit = nc > 0 && !slot ? const_path_maybe_builtin_type(c, par_idc, nm) : TY_UNKNOWN;
+      if (bit != TY_UNKNOWN && (bit != ct || bit == TY_STRING)) uniform = 0, mixed = 1;
       /* Constants of different kinds (a holder's Float LIMIT beside a
          subclass's Integer one) are read as their box, each arm boxing its
          own, as the inference typed the read (TY_POLY, analyze_infer.c).
@@ -4329,7 +4332,20 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
         /* A class with no such constant is CRuby's NameError, not the
            leaf-named constant of some unrelated scope. */
         /* (Object's names the constant alone) */
-        buf_printf(b, " default: sp_raise_cls(\"NameError\", _t%d.cls_id == %d || _t%d.cls_id == %d ? \"uninitialized constant %s\" : sp_sprintf("
+        buf_puts(b, " default: ");
+        if (bit != TY_UNKNOWN) {
+          const char *pbn = nt_str(nt, par_idc, "name");
+          Buf v = {0};
+          if (!(sp_streq(pbn, "Math") && emit_math_const(nm, &v))) emit_builtin_scoped_const(c, -1, pbn, nm, &v);
+          buf_printf(b, "if (sp_class_eq(_t%d, ", tk);
+          emit_builtin_class_value(c, pbn, b);
+          buf_printf(b, ")) { _t%d = ", tr);
+          if (boxed) emit_boxed_repr(c, repr_rendered(c, bit, 0), v.p ? v.p : "", b);
+          else buf_puts(b, v.p ? v.p : "");
+          buf_puts(b, "; break; } ");
+          free(v.p);
+        }
+        buf_printf(b, "sp_raise_cls(\"NameError\", _t%d.cls_id == %d || _t%d.cls_id == %d ? \"uninitialized constant %s\" : sp_sprintf("
                       "\"uninitialized constant %%s::%s\", sp_class_to_s(_t%d))); break;",
                    tk, builtin_class_id("Object"), tk, obj_k >= 0 ? obj_k : builtin_class_id("Object"), nm, nm, tk);
         if (strbuf && !slot) {

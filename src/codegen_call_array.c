@@ -3435,7 +3435,7 @@ int emit_call_untyped_array_arms(Compiler *c, Buf *b, const NodeTable *nt, const
         const LocalVar *vis = cplan_builtin_new_guard(c, nt_paren_single(nt, recv), &cls);
         if (vis) {
           buf_puts(b, "({ ");
-          emit_builtin_new_vis_check(c, nt_paren_single(nt, recv), cls, vis, b);
+          emit_builtin_new_vis_check(c, nt_paren_single(nt, recv), cls, b);
         }
         if (arm->fn) buf_puts(b, arm->fn);
         else emit_builtin_class_value(c, "Array", b);

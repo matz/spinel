@@ -11627,6 +11627,7 @@ static int bam_make_kernel_wrapper(Compiler *c, int id, const char *ksym, int kc
     int krecv = ast_const_read(nt, c->classes[kcls].name);
     comp_node_set_class(c, krecv, kcls);
     nt_node_set_ref(nt, kcall, "receiver", krecv);
+    nt_set_ignore_visibility(nt, kcall, 1);   /* (Object#method takes a private one) */
   }
   else if (kcls >= 0 || kern) {
     nt_mark_builtin_call(nt, kcall);
@@ -12423,6 +12424,17 @@ static int bam_def_sees_block(const NodeTable *nt, int id, int depth) {
     if (bam_def_sees_block(nt, ch, depth + 1)) return 1;
   return 0;
 }
+/* A query only a class or module answers, which takes no block */
+static int bam_module_query(const char *n) {
+  static const char *const names[] = { "instance_methods", "public_instance_methods", "private_instance_methods",
+                                       "protected_instance_methods", "method_defined?", "public_method_defined?",
+                                       "private_method_defined?", "protected_method_defined?",
+                                       "constants", "const_get", "const_defined?", "class_variables",
+                                       "included_modules",
+                                       "allocate", NULL };
+  for (int i = 0; names[i]; i++) if (sp_streq(n, names[i])) return 1;
+  return 0;
+}
 static int bam_capture_name(const char *n) {
   return n && (is_method_object_name(n) || is_instance_method_name(n) || sp_streq(n, "singleton_method"));
 }
@@ -12435,7 +12447,8 @@ static int bam_capture_name(const char *n) {
    of the table and extended over the nodes added since.) */
 static int bam_blockless_capture(Compiler *c, const char *sym) {
   /* (and a class's readers take no block; a wrapper's block lane would type them boxed) */
-  if ((sp_streq(sym, "superclass") || sp_streq(sym, "ancestors")) && !an_user_defines_method(c, sym)) return 1;
+  if ((sp_streq(sym, "superclass") || sp_streq(sym, "ancestors") || bam_module_query(sym)) &&
+      !an_user_defines_method(c, sym) && !cplan_any_cmethod_at(c, -1, sym)) return 1;
   if (!bam_capture_name(sym)) return 0;
   static const NodeTable *fnt; static int fcount;
   static int nblk; static const char *blk[16];
@@ -12468,14 +12481,15 @@ static int bam_blockless_capture(Compiler *c, const char *sym) {
 
 enum { BAM_NREADERS = 9 };
 
-/* `K.method(:equal?)`: a Method of one of Object's methods, or of Module#===, taken on a class value, a name no class or module of
+/* `K.method(:equal?)`: a Method of one of Object's methods, or of Module's queries, taken on a class value, a name no class or module of
    the program defines (an instance's or a class's own; a class a constant names: that class), nor its own reflection of the class (bam_class_value_reflects) */
 static int bam_class_value_object_method(Compiler *c, int id) {
-  static const char *const names[] = { "===", "equal?", "eql?", "==", "!=", "!", "instance_of?", "is_a?", "kind_of?",
-                                       "nil?", "itself", "frozen?", "respond_to?", "instance_variable_get",
-                                       "instance_variable_defined?", "instance_variables", "singleton_methods", NULL };
+  static const char *const names[] = { "===", "equal?", "eql?", "==", "!=", "!", "instance_of?", "is_a?", "kind_of?", "nil?", "itself",
+                                       "frozen?", "respond_to?", "instance_variable_get", "instance_variable_defined?",
+                                       "instance_variables", "instance_variable_set", "singleton_methods",
+                                       "include?", "<", "<=", ">", ">=", "<=>", NULL };
   const char *sym = method_sym_arg(c, id);
-  int hit = 0;
+  int hit = sym && bam_module_query(sym);
   for (int i = 0; sym && names[i] && !hit; i++) hit = sp_streq(sym, names[i]);
   if (!hit) return 0;
   /* (a constant names the class: another class's method of the name is no answer of it) */
@@ -13290,6 +13304,51 @@ static int bam_build_kfn_body(Compiler *c, int id, const char *bsm, const BamPla
   return ast_stmts(nt, &ifn, 1);
 }
 
+/* (a call the wrapper makes for itself, of the builtin whatever the program reopens) */
+static int bam_builtin_call(NodeTable *nt, int recv, const char *name, int args) {
+  int n = ast_call(nt, recv, name, args);
+  nt_mark_builtin_call(nt, n);
+  return n;
+}
+/* The body of the wrapper of a class value's instance method list (`K.method(:instance_methods)`), answered by its
+   argument written as a literal, which the list of a class held in a value is told by:
+   `__bam_a ? __bam_r[0].instance_methods : __bam_r[0].instance_methods(false)` */
+static int bam_list_body(NodeTable *nt, const char *sym, int nfwd, int kw) {
+  int all = ast_call(nt, bam_recv_read(nt, 1), sym, -1);
+  if (nfwd == 0) return ast_stmts(nt, &all, 1);
+  int no = nt_new_node(nt, "FalseNode"), own = ast_call(nt, bam_recv_read(nt, 1), sym, ast_args(nt, &no, 1));
+  if (nfwd == 1) {
+    int one = bam_if(nt, ast_lvar_read(nt, "__bam_a"), all, own);
+    return ast_stmts(nt, &one, 1);
+  }
+  if (nfwd != BAM_VARIADIC) {   /* (a fixed count over the one the list takes) */
+    char msg[80];
+    snprintf(msg, sizeof msg, "wrong number of arguments (given %d, expected 0..1)", nfwd);
+    int bad = bam_raise(nt, "ArgumentError", nt_new_str_like(nt, -1, msg));
+    return ast_stmts(nt, &bad, 1);
+  }
+  /* (any count: `__bam_a` is the rest) */
+  int zero = ast_int(nt, 0), first = bam_builtin_call(nt, ast_lvar_read(nt, "__bam_a"), "[]", ast_args(nt, &zero, 1));
+  int orn = nt_new_node(nt, "OrNode");
+  nt_node_set_ref(nt, orn, "left", bam_builtin_call(nt, ast_lvar_read(nt, "__bam_a"), "empty?", -1));
+  nt_node_set_ref(nt, orn, "right", first);
+  int one = ast_int(nt, 1), many = ast_call(nt, bam_builtin_call(nt, ast_lvar_read(nt, "__bam_a"), "size", -1), ">", ast_args(nt, &one, 1));
+  int parts = nt_new_node(nt, "InterpolatedStringNode"), pv[3];
+  pv[0] = nt_new_str_like(nt, -1, "wrong number of arguments (given ");
+  pv[1] = nt_new_node(nt, "EmbeddedStatementsNode");
+  int given = bam_builtin_call(nt, ast_lvar_read(nt, "__bam_a"), "size", -1);
+  nt_node_set_ref(nt, pv[1], "statements", ast_stmts(nt, &given, 1));
+  pv[2] = nt_new_str_like(nt, -1, ", expected 0..1)");
+  nt_node_set_arr(nt, parts, "parts", pv, 3);
+  int st[3] = { -1, bam_if(nt, many, bam_raise(nt, "ArgumentError", parts), nt_new_node(nt, "NilNode")), bam_if(nt, orn, all, own) };
+  if (!kw) return ast_stmts(nt, st + 1, 2);
+  /* (the list takes no keywords: those written are one more argument, a hash) */
+  int kh = ast_lvar_read(nt, "__bam_k");
+  st[0] = bam_if(nt, bam_builtin_call(nt, ast_lvar_read(nt, "__bam_k"), "empty?", -1), nt_new_node(nt, "NilNode"),
+                 bam_builtin_call(nt, ast_lvar_read(nt, "__bam_a"), "push", ast_args(nt, &kh, 1)));
+  return ast_stmts(nt, st, 3);
+}
+
 /* Synthesize the `__bam_<id>` wrapper `DefNode`, register and walk its scope,
    pin its reopen target / class arms, and expand splats. Returns the `DefNode` id. */
 static int bam_synth_wrapper(Compiler *c, int id, const char *bsm, const char *wname, int reader_id, BamPlan *p) {
@@ -13370,6 +13429,8 @@ static int bam_synth_wrapper(Compiler *c, int id, const char *bsm, const char *w
   if (p->priv_wrap) body = bam_priv_body(nt, p->priv_owner, p->priv_cls, sym, p->poly_self, cargs);
   int kbody = bam_build_kfn_body(c, id, bsm, p, cargs, call, &kfn_else, &kfn_arm);
   if (kbody >= 0) body = kbody;
+  if (body < 0 && p->poly_self && !bsm && is_instance_method_list(sym) && bam_blockless_capture(c, sym))
+    body = bam_list_body(nt, sym, p->nfwd, p->sites_kw);
   if (p->unreached) { int nl = nt_new_node(nt, "NilNode"); body = ast_stmts(nt, &nl, 1); }
   int bcall = body < 0 && !reader_id && !bam_blockless_capture(c, sym) ? nt_clone_subtree(nt, call) : -1;
   if (bcall >= 0) {
@@ -55117,6 +55178,8 @@ static void rewrite_array_subclass_new(Compiler *c, int id) {
   /* (Range has no `[]` of its own class either) */
   if (rng && brackets) return;
   if (!brackets && !time_maker && cplan_hook_target(c, id, k, "initialize", NULL) >= 0) return;
+  /* (a private one raises as any class's does) */
+  if (sp_streq(nm, "new") && recv >= 0 && nt_kind(nt, recv) != NK_SelfNode && !cplan_cmethod_visible(c, id, k, nm)) return;
   int args = nt_ref(nt, id, "arguments"), blk = nt_ref(nt, id, "block");
   int an = 0;
   if (args >= 0) nt_arr(nt, args, "arguments", &an);
@@ -59670,6 +59733,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_cond_visibility_attrs", desugar_cond_visibility_attrs(c));   /* attr_reader :e; private :e if c -> def e = @e; private :e if c */
   AN_STEP_V("desugar_mixin_ternary_arg", desugar_mixin_ternary_arg(c));   /* include(x ? M : N) -> x ? include(M) : include(N) */
   AN_STEP_V("desugar_toplevel_cond_include", desugar_toplevel_cond_include(c));   /* include M if c (top level) -> class ::Object; include M; end if c */
+  AN_STEP_V("desugar_kernel_mixins", desugar_kernel_mixins(c));   /* module Kernel; prepend N; end -> + class ::Object; include N; end */
   AN_STEP_V("desugar_object_definers", desugar_object_definers(c));   /* define_singleton_method(:m) { } on an object's self -> raise where it runs */
   AN_STEP_V("desugar_guarded_mixins", desugar_guarded_mixins(c));   /* module M; end; module T; include M if defined?(M); end -> include M */
   AN_STEP_V("desugar_sclass_plain_begin", desugar_sclass_plain_begin(c));   /* class << K; begin include M end; end -> class << K; include M; end */
@@ -59685,6 +59749,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_eval_block_self_param", desugar_eval_block_self_param(c));
   AN_STEP_V("desugar_const_recv_vis_words", desugar_const_recv_vis_words(c));
   AN_STEP_V("desugar_math_runtime_vis", desugar_math_runtime_vis(c));
+  AN_STEP_V("desugar_inherited_new_words", desugar_inherited_new_words(c));  /* class Hash; public_class_method :new if c -> a flag each Hash.new asks */
   AN_STEP_V("desugar_builtin_class_eval", desugar_builtin_class_eval(c));
   AN_STEP_V("desugar_class_eval_block_stmts", desugar_class_eval_block_stmts(c));   /* K.class_eval do $g = 1 end -> class K; class_eval do $g = 1 end; end */
   /* `m(&nil)` is the blockless call */

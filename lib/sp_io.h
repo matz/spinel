@@ -573,6 +573,7 @@ sp_int sp_sock_shutdown(sp_File *f, sp_int how);
 sp_int sp_sock_const(const char *n);
 sp_int sp_sock_const_get(const char *name);
 sp_bool sp_sock_const_defined(const char *n);
+const char *sp_sock_const_at(size_t i, sp_int *v);
 const char *sp_sock_recv(sp_File *f, sp_int len);
 sp_PolyArray *sp_sock_recvfrom(sp_File *f, sp_int len);
 const char *sp_sock_recv_flags(sp_File *f, sp_int len, sp_int flags);

@@ -359,26 +359,13 @@ static int fx_addrinfo_core(sp_RbVal r, const char *name, int argc, sp_RbVal *ou
   return 0;
 }
 
-/* The constants of Socket are the system's: the runtime's table answers
-   each name it knows (sp_sock_const), and a name it does not know on this
-   platform stays undefined, as on CRuby. */
+/* The constants of Socket are the system's: the names and values of the
+   runtime's table, which holds those that this platform defines. */
 static void fx_sock_init(void) {
-  static const char *const names[] = {
-    "AF_INET", "AF_INET6", "AF_UNIX", "AF_UNSPEC", "PF_INET", "PF_INET6", "PF_UNIX", "PF_UNSPEC",
-    "SOCK_STREAM", "SOCK_DGRAM", "SOCK_RAW", "SOCK_SEQPACKET",
-    "SOL_SOCKET", "IPPROTO_IP", "IPPROTO_TCP", "IPPROTO_UDP", "IPPROTO_IPV6", "IPV6_V6ONLY", "IP_TTL",
-    "SO_REUSEADDR", "SO_REUSEPORT", "SO_KEEPALIVE", "SO_BROADCAST", "SO_RCVBUF", "SO_SNDBUF", "SO_ERROR",
-    "SO_LINGER", "SO_TYPE", "SO_RCVTIMEO", "SO_SNDTIMEO", "SO_RCVLOWAT", "SO_SNDLOWAT", "SO_OOBINLINE",
-    "SO_DONTROUTE", "SO_ACCEPTCONN",
-    "TCP_NODELAY", "TCP_KEEPIDLE", "TCP_KEEPALIVE", "TCP_KEEPINTVL", "TCP_KEEPCNT", "TCP_MAXSEG",
-    "MSG_PEEK", "MSG_WAITALL", "MSG_DONTROUTE", "MSG_OOB", "SOMAXCONN",
-    "SHUT_RD", "SHUT_WR", "SHUT_RDWR",
-    "AI_PASSIVE", "AI_CANONNAME", "AI_NUMERICHOST", "AI_NUMERICSERV", NULL };
   FxClass *sock = fx_builtin("Socket");
-  for (int i = 0; names[i]; i++) {
-    sp_int v = sp_sock_const(names[i]);
-    if (v >= 0) fx_const_set(sock, sp_sym_intern(names[i]), sp_box_int(v));
-  }
+  sp_int v;
+  const char *name;
+  for (size_t i = 0; (name = sp_sock_const_at(i, &v)); i++) fx_const_set(sock, sp_sym_intern(name), sp_box_int(v));
 }
 
 #undef FX_IS

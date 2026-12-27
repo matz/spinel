@@ -12966,6 +12966,13 @@ static int module_prepend_cell(int cell) {
   for (int i = 0; i < g_mod_prep_cells.n; i++) if (g_mod_prep_cells.v[i] == cell) return 1;
   return 0;
 }
+/* (the cells of the copies a repeat extend puts in front of an earlier one of the module: each with the earlier copy's
+   cell, as one of the two alone is live) */
+static struct { int *v, n, cap; } g_rep_cells;
+static int rep_cell_pair(int cell, int at) {
+  for (int i = 0; i < g_rep_cells.n; i += 2) if (g_rep_cells.v[i + at] == cell) return g_rep_cells.v[i + !at];
+  return 0;
+}
 static BodyMix *body_mixins(Compiler *c, int ci, int body, int only_stmt, unsigned kinds, int *n) {
   int nmx = 0, nb = 0, k = 0, cap = 0, open = -1;
   const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
@@ -15124,7 +15131,17 @@ static int extend_cells_set(Compiler *c, int ci, int mod, int list, int stmt, in
     memset(seen, 0, (size_t)(c->nclasses > 0 ? c->nclasses : 1));
     if (!mixin_brings(c, mod, dm, seen) || module_prepend_cell(k->mixin_guarded)) continue;
     set[k->mixin_guarded] = 1;
-    int g = prepend_cell_set_at(c, list, stmt, k->mixin_guarded, after);
+    /* (a module with a copy in front of an earlier one is on the chain by one of the two: the one in front goes live
+       only where the earlier has not) */
+    int early = rep_cell_pair(k->mixin_guarded, 0), g;
+    if (rep_cell_pair(k->mixin_guarded, 1)) continue;
+    if (early) {
+      char name[32], on[32];
+      ver_prepend_cell_name(k->mixin_guarded, name);
+      ver_prepend_cell_name(early, on);
+      cell_write_note(c, g = ver_cell_put_unless(c, name, on, list, stmt, 1));
+    }
+    else g = prepend_cell_set_at(c, list, stmt, k->mixin_guarded, after);
     if (first < 0) first = g;
   }
   free(seen); free(set);
@@ -16192,6 +16209,8 @@ void register_extends(Compiler *c) {
         for (int k = 0; k < c->nclasses; k++)
           if (fc[k]) {
             ver_prepend_cell_name(fc[k], name);
+            SP_VEC_ENSURE(g_rep_cells.v, g_rep_cells.cap, g_rep_cells.n + 2, 8);
+            g_rep_cells.v[g_rep_cells.n++] = fc[k], g_rep_cells.v[g_rep_cells.n++] = rep_cell;
             cell_write_note(c, ver_cell_put_unless(c, name, on, set_list, s, 1));
             prepend_cell_seed(c, s, fc[k]);
           }

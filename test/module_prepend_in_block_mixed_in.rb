@@ -84,3 +84,6 @@ class J1; extend Skipped; extend Over; end
 class J2; extend Ran; extend Over; end
 class J3; class << self; prepend Skipped; prepend Over; end; end
 puts J1.h, J2.h, J3.h
+class J4; extend Skipped; extend Over; extend Over; end
+class J5; extend Ran; extend Over; extend Over; end
+puts J4.h, J5.h

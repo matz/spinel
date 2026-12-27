@@ -4652,12 +4652,16 @@ static void emit_capture_miss(Compiler *c, int id, CplanCaptureGuard g, const ch
   buf_puts(b, "if (");
   /* (a class whose method of the name has cells: none where the run has made no version of it yet) */
   for (int i = 0; i < g.ncells; i++) {
-    buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d && !(", tv, tv, g.cell_cls[i]);
+    /* (a rescued exception has the builtin's box, so its class is told by name there) */
+    buf_printf(b, "(((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d)", tv, tv, g.cell_cls[i]);
+    if (class_is_exc_subclass(c, g.cell_cls[i])) {
+      buf_puts(b, " || ");
+      emit_exc_of_classes(c, &g.cell_cls[i], 1, tv, b);
+    }
+    buf_puts(b, ") && !(");
     emit_cells_answer(c, &g.cells[i], b);
     buf_puts(b, ")) || ");
   }
-  free(g.cell_cls);
-  free(g.cells);
   if (!g.n && !g.builtin && !cv) buf_puts(b, "0");
   if (cv) {
     CplanPresList l;
@@ -4671,7 +4675,9 @@ static void emit_capture_miss(Compiler *c, int id, CplanCaptureGuard g, const ch
     if (g.n || g.builtin) buf_puts(b, " || ");
   }
   if (g.builtin) {
-    if (g.nexc_has) buf_puts(b, "(");
+    int exc_cells = 0;
+    for (int i = 0; i < g.ncells; i++) exc_cells |= class_is_exc_subclass(c, g.cell_cls[i]);
+    if (g.nexc_has || exc_cells) buf_puts(b, "(");
     buf_printf(b, "%s(_t%d, ", g.builtin == CP_BAM_NEVER ? "sp_poly_lacks_never_made" : "sp_poly_lacks_builtin_method", tv);
     emit_str_literal(b, sym);
     buf_puts(b, ")");
@@ -4679,8 +4685,17 @@ static void emit_capture_miss(Compiler *c, int id, CplanCaptureGuard g, const ch
     if (g.nexc_has) {
       buf_puts(b, " && !");
       emit_exc_of_classes(c, g.exc_has, g.nexc_has, tv, b);
-      buf_puts(b, ")");
     }
+    /* (nor on one whose def of it sits under a condition that ran) */
+    for (int i = 0; i < g.ncells; i++) {
+      if (!class_is_exc_subclass(c, g.cell_cls[i])) continue;
+      buf_puts(b, " && !(");
+      emit_exc_of_classes(c, &g.cell_cls[i], 1, tv, b);
+      buf_puts(b, " && (");
+      emit_cells_answer(c, &g.cells[i], b);
+      buf_puts(b, "))");
+    }
+    if (g.nexc_has || exc_cells) buf_puts(b, ")");
     /* (an object of a program exception class that lacks the name, as its builtin surface does) */
     if (g.nexc_miss) {
       buf_puts(b, " || (");
@@ -4690,6 +4705,8 @@ static void emit_capture_miss(Compiler *c, int id, CplanCaptureGuard g, const ch
       buf_puts(b, "))");
     }
   }
+  free(g.cell_cls);
+  free(g.cells);
   free(g.exc_has);
   free(g.exc_miss);
   if (g.n) {

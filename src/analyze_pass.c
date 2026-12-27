@@ -20283,10 +20283,26 @@ static int widen_iter_elems_at(Compiler *c, int call, int r, const char *cn, int
   const NodeTable *nt = c->nt;
   if (r < 0 || !cn) return 0;
   if (is_reduce_alias(cn) && bi <= 1) return widen_fold_param_arrays(c, call, r, bi, elem, depth);
+  /* (a Hash's own pairs, as `h.reverse_each` is written out) */
+  while (nt_kind(nt, r) == NK_CallNode && nt_ref(nt, r, "receiver") >= 0 && nt_ref(nt, r, "arguments") < 0 &&
+         is_to_array_alias(nt_str(nt, r, "name")) && ty_is_hash(infer_type(c, nt_ref(nt, r, "receiver"))))
+    r = nt_ref(nt, r, "receiver");
   TyKind rt = infer_type(c, r), yt[2];
   int elem_at = -1, ny = 0;
-  if (ty_is_hash(rt))
-    elem_at = sp_streq(cn, "each_value") ? 0 : is_each_or_pair(cn) ? 1 : -1;
+  /* (an index beside the element of an iterator called without its block, `h.each_value.with_index { |v, i| }`) */
+  if ((is_with_index_alias(cn) || is_with_object_alias(cn)) && nt_kind(nt, r) == NK_CallNode && nt_ref(nt, r, "block") < 0 &&
+      nt_ref(nt, r, "receiver") >= 0 && bi == 0) {
+    int ir = nt_ref(nt, r, "receiver");
+    const char *in = nt_str(nt, r, "name");
+    TyKind it = infer_type(c, ir);
+    const IterRow *row = in ? iter_row(ty_is_hash(it) ? BOP_ANY_HASH : BOP_ANY_ARRAY, in, -1, 0) : NULL;
+    if (row && row->yield[0] == (ty_is_hash(it) ? YS_PAIR_VAL : YS_ELEM)) return widen_boxed_elem_sources(c, ir, elem, depth + 1);
+  }
+  if (ty_is_hash(rt)) {
+    const IterRow *hr = iter_row(BOP_ANY_HASH, cn, -1, 0);
+    if (hr && hr->nyield == 1 && hr->yield[0] == YS_PAIR) elem_at = 1;
+    else if (hr) for (int q = 0; q < hr->nyield && elem_at < 0; q++) if (hr->yield[q] == YS_PAIR_VAL) elem_at = q;
+  }
   else if ((ty_is_array(rt) || rt == TY_POLY) && (ny = ty_block_yield(TY_POLY_ARRAY, cn, yt, 2)) > 0) {
     /* not each_index, whose block takes an index */
     const IterRow *ir = iter_row(BOP_ANY_ARRAY, cn, -1, IRF_GAP_FWD);
@@ -20696,6 +20712,18 @@ static int widen_boxed_local_sources(Compiler *c, Scope *sc, const char *nm, Loc
       for (int i = 0; i < nf; i++)
         ch |= widen_boxed_elem_sources(c, nt_ref(nt, fs[i], "collection"), elem, depth + 1);
       if (fs != fbuf) free(fs);
+    }
+    /* (`for k, v in h` takes a pair, or a row, apart over its variables) */
+    NT_FOREACH_KIND(nt, NK_ForNode, f) {
+      int ix = nt_ref(nt, f, "index"), ln = 0;
+      if (ix < 0 || nt_kind(nt, ix) != NK_MultiTargetNode || comp_scope_of(c, f) != sc) continue;
+      const int *ls = nt_arr(nt, ix, "lefts", &ln);
+      int col = nt_ref(nt, f, "collection"), hash = ty_is_hash(infer_type(c, col));
+      for (int i = 0; i < ln; i++) {
+        if (nt_kind(nt, ls[i]) != NK_LocalVariableTargetNode || !sp_streq(nt_str(nt, ls[i], "name"), nm)) continue;
+        if (!hash) ch |= widen_boxed_sub_elem_sources(c, col, i, elem, depth + 1);
+        else if (i == 1) ch |= widen_boxed_elem_sources(c, col, elem, depth + 1);
+      }
     }
   }
   if (lv->is_block_param) return ch;

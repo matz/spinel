@@ -51772,8 +51772,26 @@ static int psb_any_class(Compiler *c, int cls) {
   return cls < 0 || comp_class_is_module(c, &c->classes[cls]) || c->classes[cls].core_slot >= 0 ||
          c->classes[cls].is_singleton_of;
 }
+/* ...and a def of module m of the program's, not reached through self? A module method runs for the module alone, an
+   instance method for what mixes the module in or is extended by it: `Pages.load(rel, :after)` calls neither JSON.load nor
+   JSON#load, whose `proc = nil` a Symbol passed there made a send of any name. */
+static int psb_module_def_reached(Compiler *c, int rv, const Scope *sc, int m) {
+  TyKind rt = infer_type(c, rv);
+  int own = nt_is_const_ref_kind(nt_kind(c->nt, rv)) ? const_node_class_index(c, rv) : -1;
+  if (sc->is_cmethod) return own >= 0 ? own == m : !ty_is_object(rt) && !cls_fact_excludes_class_value(c, rv, m);
+  for (int k = 0; k < c->nclasses; k++) {
+    const ClassInfo *ci = &c->classes[k];
+    for (int e = 0; e < ci->nextended_mods; e++)
+      if (comp_mixes_in(c, ci->extended_mods[e], m, 1) &&
+          (own >= 0 ? own == k || is_descendant(c, own, k) : !cls_fact_excludes_class_value(c, rv, k))) return 1;
+    if (own < 0 && k != m && comp_mixes_in(c, k, m, 1) && !cls_fact_excludes(c, rv, k)) return 1;
+  }
+  return 0;
+}
 static int psb_call_may_reach(Compiler *c, int call, const Scope *sc) {
   int cls = sc->class_id, rv = nt_ref(c->nt, call, "receiver"), k;
+  if (cls >= 0 && rv >= 0 && nt_kind(c->nt, rv) != NK_SelfNode && comp_class_is_module(c, &c->classes[cls]) &&
+      c->classes[cls].name && !is_builtin_reopen_name(c->classes[cls].name)) return psb_module_def_reached(c, rv, sc, cls);
   if (psb_any_class(c, cls)) return 1;
   /* A call on a class or module a constant names (`Views.configure(root)`) runs a method of that object, never an
      instance method of an ordinary class: JSON::State#configure's `opts` took what Views.configure was passed */

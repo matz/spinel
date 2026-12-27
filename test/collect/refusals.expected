@@ -5444,6 +5444,18 @@ spinel: 1 refusal, nothing written
 == test/reject/string_split_local_each_rescue_modifier_retry.rb [promote] rc=1
 spinel: test/reject/string_split_local_each_rescue_modifier_retry.rb:8: unsupported retry (outside rescue): node N (RetryNode)
 spinel: 1 refusal, nothing written
+== test/reject/string_subclass_case_when_alias_to_str_subject.rb [default] rc=1
+spinel: test/reject/string_subclass_case_when_alias_to_str_subject.rb:12: a String subclass value with its own == as a case matcher where the subject may have the program's to_str
+spinel: 1 refusal, nothing written
+== test/reject/string_subclass_case_when_alias_to_str_subject.rb [promote] rc=1
+spinel: test/reject/string_subclass_case_when_alias_to_str_subject.rb:12: a String subclass value with its own == as a case matcher where the subject may have the program's to_str
+spinel: 1 refusal, nothing written
+== test/reject/string_subclass_case_when_class_to_str_subject.rb [default] rc=1
+spinel: test/reject/string_subclass_case_when_class_to_str_subject.rb:11: a String subclass value with its own == as a case matcher where the subject may have the program's to_str
+spinel: 1 refusal, nothing written
+== test/reject/string_subclass_case_when_class_to_str_subject.rb [promote] rc=1
+spinel: test/reject/string_subclass_case_when_class_to_str_subject.rb:11: a String subclass value with its own == as a case matcher where the subject may have the program's to_str
+spinel: 1 refusal, nothing written
 == test/reject/string_subclass_case_when_to_str_subject.rb [default] rc=1
 spinel: test/reject/string_subclass_case_when_to_str_subject.rb:11: a String subclass value with its own == as a case matcher where the subject may have the program's to_str
 spinel: 1 refusal, nothing written

@@ -9061,10 +9061,29 @@ int program_builtin_may_to_str(Compiler *c) {
   }
   return 0;
 }
+/* Does the program name to_str as a Symbol: `alias to_str to_s`, `alias_method :to_str`, a method_missing that
+   answers :to_str? Such a to_str has no scope of that name. */
+static int program_names_to_str_symbol(Compiler *c) {
+  static const NodeTable *memo_nt;
+  static int memo_count = -1, memo_v;
+  const NodeTable *nt = c->nt;
+  if (memo_nt == nt && memo_count == nt->count) return memo_v;
+  int v = 0;
+  NT_FOREACH_KIND(nt, NK_SymbolNode, d) {
+    const char *n = nt_str(nt, d, "value");
+    if (n && sp_streq(n, "to_str") && !nt_int(nt, d, "node_bi", 0)) { v = 1; break; }
+  }
+  memo_nt = nt; memo_count = nt->count; memo_v = v;
+  return v;
+}
 static int when_subject_may_to_str(Compiler *c, int site, TyKind pt) {
+  /* (a to_str made by an alias or answered by method_missing: any subject that is not a String may have it) */
+  if (program_names_to_str_symbol(c)) return 1;
   if (an_scopes_named_first(c, "to_str") < 0) return 0;
   if (pt == TY_POLY || pt == TY_UNKNOWN) return 1;
   if (program_builtin_may_to_str(c)) return 1;
+  /* (a Class value: a class method to_str of the program's, `def self.to_str`, may answer) */
+  if (pt == TY_CLASS) return 1;
   if (!ty_is_object(pt)) return 0;
   int k = ty_object_class(pt);
   if (k < 0 || k >= c->nclasses) return 1;
@@ -9114,7 +9133,12 @@ static int emit_when_str_sub(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
                ta, t, ta, t, t);
   else if (pt == TY_NIL) buf_printf(b, "(void)_t%d, _t%d == NULL", t, ta);
   else if (ty_is_object(pt)) buf_printf(b, "_t%d == NULL && _t%d == NULL", ta, t);
-  else buf_printf(b, "(void)_t%d, 0", t);
+  else {
+    /* (an Integer or Float subject that can be nil carries its nil flag beside it: a nil s matches it there) */
+    char oref[24];
+    if (case_subject_oint(t, pt, oref, sizeof oref)) buf_printf(b, "(void)_t%d, _t%d == NULL && %s.nil", t, ta, oref);
+    else buf_printf(b, "(void)_t%d, 0", t);
+  }
   buf_puts(b, "; })");
   return 1;
 }

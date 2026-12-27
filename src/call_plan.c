@@ -39672,6 +39672,10 @@ int conv_takes_no_args(Compiler *c, int mi) {
         (s->pdefault[i] < 0 || conv_dflt_reads_local(c, s, i, s->pdefault[i]))) return 0;
   return 1;
 }
+int cplan_hash_conv_at_run(Compiler *c, int mi) {
+  TyKind ret = (TyKind)c->scopes[mi].ret;
+  return ret != TY_UNKNOWN && (!ty_is_hash(ret) || (c->scopes[mi].nparams != 0 && conv_takes_no_args(c, mi)));
+}
 
 /* Only a missing method permits a generated reader. Even a method
    the conversion cannot call takes precedence over an inherited reader. */
@@ -39738,8 +39742,8 @@ CplanClassHook cplan_conv_bridge_hook(Compiler *c, int i, const char *mname, TyK
   }
   if (ml.def_class < 0 || !c->scopes[tmi].reachable || !conv_takes_no_args(c, tmi)) return none;
   if (c->scopes[tmi].yields) {
-    /* (warn's #to_sym: by its clone that takes the block as a proc, none here) */
-    int pfi = sp_streq(mname, "to_sym") ? scope_proc_form_of(c, tmi) : -1;
+    /* (by its clone that takes the block as a proc, none here) */
+    int pfi = scope_proc_form_of(c, tmi);
     if (pfi < 0 || !conv_hook_callable(c, pfi)) return none;
     tmi = pfi;
   }

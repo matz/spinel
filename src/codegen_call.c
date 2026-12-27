@@ -4615,16 +4615,16 @@ void emit_upto_recv(Compiler *c, int recv, int lim, Buf *b) {
 static int rat_program_obj(Compiler *c, int node) {
   return repr_of(c, node).kind != RK_BOXED && an_rational_operand_own_conv(c, repr_as_ty(c, node));
 }
-/* Such an operand whose #to_r takes a block (block_given?, yield): it is
-   spliced where it is called and has no function of its own, so the
-   conversion bridge has no row for it, and the object read as one with no
-   #to_r. Refused. */
+/* Such an operand whose #to_r takes a block (block_given?, yield) and has
+   no clone that takes it as a proc: it is spliced where it is called and
+   has no function of its own, so the conversion bridge has no row for it,
+   and the object read as one with no #to_r. Refused. */
 static void rat_refuse_to_r_block(Compiler *c, int node) {
   if (!rat_program_obj(c, node)) return;
   int cid = ty_object_class(repr_as_ty(c, node));
   if (cid < 0 || cid >= c->nclasses) return;
   int mi = cplan_implied_target(c, ic_operand_host(c, node), node, cid, "to_r", 0, NULL);
-  if (mi >= 0 && c->scopes[mi].yields)
+  if (mi >= 0 && scope_unspliced_fn(c, mi) < 0)
     unsupported_feature(c, node, "Kernel#Rational of an object whose #to_r takes a block (block_given? or yield): "
                                  "the conversion has no function of it to call");
 }
@@ -7256,7 +7256,7 @@ static void cpx_refuse_unbridged_to_c(Compiler *c, int node) {
   int mi = cplan_implied_target(c, ic_operand_host(c, node), node, cid, "to_c", 0, NULL);
   const char *why = NULL;
   if (mi >= 0) {
-    if (c->scopes[mi].yields) why = "takes a block (block_given? or yield)";
+    if (scope_unspliced_fn(c, mi) < 0) why = "takes a block (block_given? or yield)";
     if (!why && !conv_takes_no_args(c, mi))
       why = "takes arguments, or a default the conversion cannot evaluate";
   } else {

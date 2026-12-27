@@ -8672,6 +8672,11 @@ static int emit_enum_stream_walk(Compiler *c, int id, int recv, int block, int e
       emit_indent(b, indent + 1);
       buf_printf(b, "else if (_t%d->is_aseq) _t%d = sp_aseq_receiver(_t%d);\n", te, tres, te);
     }
+    /* (Enumerator.product with a block answers nil) */
+    if (nt_int(c->nt, id, "foreach_nil_result", 0)) {
+      emit_indent(b, indent + 1);
+      buf_printf(b, "_t%d = sp_box_nil();\n", tres);
+    }
   }
   if (coll) { emit_indent(b, indent + 1); buf_puts(b, "}\n"); }
   emit_indent(b, indent);

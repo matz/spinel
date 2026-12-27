@@ -7274,7 +7274,7 @@ static const PolyCand *cc_subtree(Compiler *c, int root, const char *name, int *
   if (memo) {
     cc_refresh(c);
     for (e = pf_tab[b]; e; e = e->next)
-      if (e->sg && e->fi == fi && sp_streq(e->name, name)) break;
+      if (e->sg == 1 && e->fi == fi && sp_streq(e->name, name)) break;
   }
   if (!e) {
     e = sp_xcalloc(1, sizeof *e);
@@ -7317,7 +7317,7 @@ const PolyCand *comp_cmethod_candidates_at(Compiler *c, int id, const char *name
   if (memo) {
     unsigned b = (sp_strhash(name) * 31u + (unsigned)fi + 1u) % PC_BUCKETS;
     for (e = pf_tab[b]; e; e = e->next)
-      if (e->sg && e->fi == fi && sp_streq(e->name, name)) { *n = e->n; return e->cands; }
+      if (e->sg == 1 && e->fi == fi && sp_streq(e->name, name)) { *n = e->n; return e->cands; }
     e = sp_xcalloc(1, sizeof *e);
     e->name = sp_xstrdup(name);
     e->fi = fi;
@@ -7337,6 +7337,53 @@ const PolyCand *comp_cmethod_candidates_at(Compiler *c, int id, const char *name
       e->cands[e->n++] = p[i];
   }
   *n = e->n; return e->cands;
+}
+
+/* See compiler.h. Asked of nearly every call, so the answer is kept per call. shape sums the counters the candidates,
+   the class facts and the class shape are stamped with: each only grows, so any change of one moves the sum. key is
+   shape with the node table's edits, past which the call's name and facts are read again. */
+typedef struct { unsigned long key, shape; const char *name; int fi, left; } FactsLeft;
+static FactsLeft *fl_tab; static int fl_cap;
+static unsigned long fl_shape(const Compiler *c) {
+  return 1 + (unsigned long)sm_gen + comp_table_gen + comp_class_shape_gen() + comp_vis_gen + (unsigned long)c->cls_pool_gen +
+         ((unsigned long)c->nscopes << 32) + ((unsigned long)c->nclasses << 48);
+}
+int comp_facts_leave_name(Compiler *c, int id, int (*row)(const char *), int (*closed)(Compiler *, int, const char *)) {
+  if (!c->cls_fact || id < 0) return 0;
+  int memo = sm_frozen && !mv_n;
+  unsigned long shape = fl_shape(c), key = shape + c->nt->edits;
+  FactsLeft *e = memo && id < fl_cap ? &fl_tab[id] : NULL;
+  if (e && e->key == key) {
+    if (e->fi > 0) IMEMO_DEP_STRUCT();   /* (which classes have the name, not what their methods answer) */
+    return e->left;
+  }
+  const char *name = nt_kind(c->nt, id) == NK_CallNode ? nt_str(c->nt, id, "name") : NULL;
+  /* (a name outside the table is never left: nothing the answer depends on) */
+  if (e && e->fi < 0 && e->name == name) { e->key = key; return 0; }
+  int fi = !name ? 0 : row(name) < 0 ? -1 : cls_fact_idx(c, nt_ref(c->nt, id, "receiver")), left = 0;
+  if (fi > 0) { if (memo) IMEMO_DEP_STRUCT(); else IMEMO_DEP_GLOBAL(); }
+  if (fi > 0 && e && e->shape == shape && e->name == name && e->fi == fi) { e->key = key; return e->left; }
+  if (fi > 0) {
+    int on = imemo_dep_on, n = 0;
+    imemo_dep_on = 0;
+    comp_poly_candidates(c, name, &n);
+    if (n) {
+      comp_poly_candidates_at(c, id, name, &n);
+      if (!n) comp_cmethod_candidates_at(c, id, name, &n);
+      left = !n && !closed(c, id, name);
+    }
+    imemo_dep_on = on;
+  }
+  if (memo) {
+    if (id >= fl_cap) {
+      int cap = id + id / 4 + 1024;
+      fl_tab = sp_xrealloc(fl_tab, sizeof *fl_tab * (size_t)cap);
+      memset(fl_tab + fl_cap, 0, sizeof *fl_tab * (size_t)(cap - fl_cap));
+      fl_cap = cap;
+    }
+    fl_tab[id] = (FactsLeft){ key, shape, name, fi, left };
+  }
+  return left;
 }
 
 /* The same name memo also holds whether each class has a descendant with

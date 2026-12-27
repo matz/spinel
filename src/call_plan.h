@@ -1142,6 +1142,10 @@ extern int g_cplan_inferring;
    under a String bang during emission. Reads the node and active view
    without resolving types or methods. The plan of such a call is empty. */
 int cplan_builtin_call(const Compiler *c, int id);
+/* ... by its mark alone: what the class facts are built from, which may not ask them */
+int cplan_marked_builtin(const Compiler *c, int id);
+/* ...or is one the class facts alone leave the builtin's? */
+int cplan_facts_builtin(const Compiler *c, int id);
 /* Does a class of the program give `name` (at `argc`) an arm of a boxed
    receiver's dispatch, a def or a reader? Then a boxed call of it runs the
    dispatch, whose default arm keeps the builtin's answer for every other

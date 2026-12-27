@@ -14239,7 +14239,7 @@ static int infer_reopen_recv_call(Compiler *c, int id, int recv, int blk, TyKind
    or any candidate for poly enum/array block surfaces answers TY_POLY (#3399, #3409). */
 static int infer_poly_block_dispatch_call(Compiler *c, int id, int recv, int blk, TyKind rt,
                                           const char *name, int argc, TyKind *out) {
-  if (recv < 0 || rt != TY_POLY || blk < 0 || an_builtin_only) return 0;
+  if (recv < 0 || rt != TY_POLY || blk < 0 || an_builtin_only || cplan_facts_builtin(c, id)) return 0;
   int enum_op = poly_enum_op_for(name) != 0;
   int ary_def = poly_ary_blk_default_name(name, argc) != 0;
   int any_target = enum_op || ary_def;

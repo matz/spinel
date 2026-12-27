@@ -27354,7 +27354,7 @@ static void bind_boxed_receiver(Compiler *c, int id, int recv, const char *name,
   bind_param_candidates(c, id, name, CT_CMETHOD, NULL, targets, changed);
   c->range_unheld = 0;
   /* a send's name reaches a top-level def past the classes' own methods */
-  if (name && nt_str(nt, id, "send_blind")) *changed |= bind_call_params(c, id, plan_top_def_target(c, id));
+  if (name && nt_send_blind(nt, id)) *changed |= bind_call_params(c, id, plan_top_def_target(c, id));
 }
 
 /* The positional parameters of the write of an object a program's $stdout or
@@ -30495,7 +30495,7 @@ static int ie_subtree_self_calls_cls(Compiler *c, int root, const char *cls, int
        is reachable bare without a receiver (and public_send still checks
        visibility on the rebound self). */
     int top_obj = top_mi >= 0 && !(c->scopes[top_mi].is_cmethod && c->scopes[top_mi].class_id < 0);
-    int pub_send = nt_str(nt, root, "vis_enforce") != NULL;
+    int pub_send = nt_vis_enforce(nt, root);
     /* the receiver's own method binds ahead of a top-level def (a private
        Object method) or the Kernel one of that name */
     int is_cls_recv = rci >= -1;

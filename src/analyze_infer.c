@@ -823,7 +823,7 @@ static void spread_arm_facts(Compiler *c) {
    builtin form before sealing, as for the fixed-count spread entries. */
 static void prepare_kernel_spread(Compiler *c, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
-  if (!nt_str(nt, id, "send_blind") || nt_str(nt, id, "vis_enforce")) return;
+  if (!nt_send_blind(nt, id) || nt_vis_enforce(nt, id)) return;
   int argc, lo, hi;
   const int *av = nt_call_args(nt, id, &argc);
   if (argc != 1 || nt_kind(nt, av[0]) != NK_SplatNode) return;
@@ -13082,7 +13082,7 @@ static int infer_send_blind(Compiler *c, int id, int recv, const char *name, TyK
      yielding scopes, not just the builtin receiver and argument kinds. */
   /* (a literal block, `true.send(:m) { }`, the def leaves unread: it neither yields nor names a block parameter) */
   int blk = nt_ref(nt, id, "block");
-  if ((nt->nodes[id].cflags & NT_CF_SEND_BLIND) && recv >= 0 && (blk < 0 || nt_kind(nt, blk) == NK_BlockNode)) {
+  if (nt_send_blind(nt, id) && recv >= 0 && (blk < 0 || nt_kind(nt, blk) == NK_BlockNode)) {
     int smi = call_target(c, id, -1, name, CT_TOP, NULL);
     if (smi >= 0 && !(smi < c->nscopes && (c->scopes[smi].yields || (blk >= 0 && c->scopes[smi].blk_param)))) {
       TyKind srt = infer_type(c, recv);
@@ -13802,7 +13802,7 @@ static int an_bare_type(Compiler *c, int id, const char *name, TyKind *out) {
      emit_raise_placeholder's for a call with no type) */
   if (cplan_bare_raises_at(c, id, ie_class_of(c, id))) return *out = TY_POLY, 1;
   if (recv >= 0) return 0;
-  int vis = nt_str(nt, id, "vis_enforce") != NULL;
+  int vis = nt_vis_enforce(nt, id);
   if (vis || nt_ref(nt, id, "block") >= 0) return 0;
   int bmi = call_target(c, id, -1, name, CT_TOP | CT_INCLUDED, NULL);
   int bvia = bmi >= 0 && c->scopes[bmi].class_id >= 0 && !c->scopes[bmi].is_cmethod ? UC_INCLUDED : UC_TOP;
@@ -14674,7 +14674,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
     if (rt == TY_POLY) return TY_POLY;
     if ((rt == TY_BOOL || rt == TY_INT || rt == TY_FLOAT || rt == TY_SYMBOL) &&
         nt_kind(nt, argv[0]) != NK_SplatNode &&
-        (nt_ignore_visibility(nt, id) || nt_str(nt, id, "send_blind")))
+        (nt_ignore_visibility(nt, id) || nt_send_blind(nt, id)))
       return rt;
   }
   if (recv >= 0 && argc == 1) {

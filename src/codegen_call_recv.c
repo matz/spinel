@@ -12500,7 +12500,7 @@ static int emit_native_binding_call(Compiler *c, int id, int cid, const char *na
                                     int argc, const int *argv, Buf *b) {
   const NodeTable *nt = c->nt;
   /* a bound #initialize is private: `send` alone reaches it */
-  if (sp_streq(name, "initialize") && !nt_str(nt, id, "send_blind")) return 0;
+  if (sp_streq(name, "initialize") && !nt_send_blind(nt, id)) return 0;
   /* IO::Buffer fast path: get_value/set_value with a LITERAL type symbol
      lowers to the typed accessor (sp_IOBuffer_get_i and friends) --
      no symbol decode, and no boxing the typed slot can hold. The

@@ -6972,7 +6972,7 @@ static void emit_cls_value_vis_raise(Compiler *c, int id, int k, const char *nam
   const char *cn = class_ruby_name(c, k) ? class_ruby_name(c, k) : c->classes[k].name;
   /* (`o.public_method(:m).call`, made a public_send: the capture refuses it, by CRuby's NameError on the singleton
      class; desugar_method_call_runtime_name) */
-  if (nt_int(c->nt, id, "public_method_call", 0) && nt_str(c->nt, id, "vis_enforce")) {
+  if (nt_int(c->nt, id, "public_method_call", 0) && nt_vis_enforce(c->nt, id)) {
     buf_printf(b, "sp_exc_stage_recv(sp_box_class((sp_Class){sp_sclass_id(%d)})); sp_exc_stage_name(", k);
     emit_str_literal(b, name);
     buf_printf(b, "); sp_raise_cls(\"NameError\", (&(\"\\xff\" \"method '%s' for class '#<Class:%s>' is %s\")[1])); break;",

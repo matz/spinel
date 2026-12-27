@@ -732,7 +732,7 @@ int desugar_respond_to_missing(Compiler *c) {
     nt_node_set_ref(nt, mc, "arguments", ma);
     nt_node_set_ref(nt, mc, "block", -1);
     nt_set_ignore_visibility(nt, mc, 1);
-    nt_node_set_str(nt, mc, "send_blind", "1");
+    nt_set_send_blind(nt, mc, 1);
     int orn = nt_new_node(nt, "OrNode");
     nt_node_set_ref(nt, orn, "left", keep);
     int answer = rtm_bool_of(nt, mc), ks[RTM_OWN], nks = 0;

@@ -10126,7 +10126,7 @@ int desugar_enum_chain_shapes_at(Compiler *c, LowerCtx *lc, int id) {
 static void sym_proc_call_stamp(NodeTable *nt, int call, const char *name) {
   enum_send_copy_take(nt, call);
   if (is_send_family(name)) return;
-  nt_node_set_str(nt, call, "vis_enforce", "1");
+  nt_set_vis_enforce(nt, call, 1);
   nt_set_ignore_visibility(nt, call, 0);
 }
 static void sym_proc_lambda(Compiler *c, int id, const char *name, int name_arg) {
@@ -15740,7 +15740,7 @@ static void sv_block_local(NodeTable *nt, const int *parent, int id, const char 
 static int an_program_symbol_in_value(Compiler *c);
 static int sym_to_proc_poly_split(Compiler *c, int id, int ex, int **parentp) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int blind = nt_str(nt, id, "send_blind") != NULL;   /* (a send's: it reaches a private to_proc) */
+  int blind = nt_send_blind(nt, id);   /* (a send's: it reaches a private to_proc) */
   NodeKind ek = nt_kind(nt, ex);
   /* (an arm of a send by a run-time name is that send's: dyn_send_arms) */
   if (ek == NK_SymbolNode || nt_safe_nav(nt, id) || nt_int(nt, id, "stp_poly_else", 0) ||
@@ -15783,7 +15783,7 @@ static int sym_to_proc_poly_split(Compiler *c, int id, int ex, int **parentp) {
   sym_proc_lambda(c, lam, "public_send", rds[1]);
   int tp = te_call(nt, rds[2], "to_proc", -1, -1);
   nt_node_set_int(nt, tp, "stp_poly_else", 1);
-  if (blind) nt_node_set_str(nt, tp, "send_blind", "1");
+  if (blind) nt_set_send_blind(nt, tp, 1);
   int els = nt_new_node(nt, "ElseNode");
   nt_node_set_ref(nt, els, "statements", te_stmts1(nt, tp));
   int ifn = nt_new_node(nt, "IfNode");
@@ -16740,7 +16740,7 @@ static int desugar_fork_hook(Compiler *c) {
     if (!is_fork_name(nt_str(nt, id, "name")) || tf_call_argc(nt, id) != 0 || nt_int(nt, id, "rt_probe", 0)) continue;
     int recv = nt_ref(nt, id, "receiver");
     if (recv < 0) {
-      if (nt_str(nt, id, "vis_enforce") && !nt_int(nt, id, "kernel_mod_call", 0)) continue;
+      if (nt_vis_enforce(nt, id) && !nt_int(nt, id, "kernel_mod_call", 0)) continue;
       if (!nt_int(nt, id, "kernel_recv", 0) && cplan_kernel_owned_in_tree(c, id)) continue;
     } else {
       if (!nt_is_const_ref_kind(nt_kind(nt, recv))) continue;
@@ -16947,7 +16947,7 @@ static int desugar_std_stream_bare_input(Compiler *c) {
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0 || nt_ref(nt, id, "block") >= 0 || id >= c->node_cap) continue;
-    if (nt_str(nt, id, "vis_enforce") && !nt_int(nt, id, "kernel_mod_call", 0)) continue;
+    if (nt_vis_enforce(nt, id) && !nt_int(nt, id, "kernel_mod_call", 0)) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || (!sp_streq(nm, "gets") && !sp_streq(nm, "readline") && !sp_streq(nm, "readlines"))) continue;
     if (!nt_int(nt, id, "kernel_recv", 0) && std_stream_bare_call_own(c, id, nm)) continue;
@@ -17053,7 +17053,7 @@ static int desugar_std_stream_bare_output(Compiler *c) {
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0) continue;
-    if (nt_str(nt, id, "vis_enforce") && !nt_int(nt, id, "kernel_mod_call", 0)) continue;
+    if (nt_vis_enforce(nt, id) && !nt_int(nt, id, "kernel_mod_call", 0)) continue;
     if (nt_ref(nt, id, "block") >= 0) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;
@@ -48919,8 +48919,8 @@ static int splat_disp_new_call(Compiler *c, const SplatDispPlan *P, int copy_loc
   if (copy_loc) nt_copy_loc(nt, cl, id);
   nt_node_set_str(nt, cl, "name", P->cnm);
   if (copy_dyn && nt_str(nt, id, "orig_name")) nt_node_set_str(nt, cl, "orig_name", nt_str(nt, id, "orig_name"));
-  if (nt_str(nt, id, "send_blind")) nt_node_set_str(nt, cl, "send_blind", "1");
-  if (nt_str(nt, id, "vis_enforce")) nt_node_set_str(nt, cl, "vis_enforce", "1");
+  if (nt_send_blind(nt, id)) nt_set_send_blind(nt, cl, 1);
+  if (nt_vis_enforce(nt, id)) nt_set_vis_enforce(nt, cl, 1);
   if (nt_int(nt, id, "dyn_arm", 0) && nt_self_receiver_made(nt, id)) nt_node_set_int(nt, cl, "self_made", 1);
   if (copy_dyn) nt_node_set_int(nt, cl, "dyn_arm", nt_int(nt, id, "dyn_arm", 0));
   if (P->is_bcall) nt_mark_builtin_call(nt, cl);
@@ -49270,8 +49270,8 @@ static int quant_splat_block_split(Compiler *c, int id, const int *argv, int arg
     int cl = nt_new_node(nt, "CallNode");
     nt_node_set_str(nt, cl, "name", cnm);
     if (nt_str(nt, id, "orig_name")) nt_node_set_str(nt, cl, "orig_name", nt_str(nt, id, "orig_name"));
-    if (nt_str(nt, id, "send_blind")) nt_node_set_str(nt, cl, "send_blind", "1");
-    if (nt_str(nt, id, "vis_enforce")) nt_node_set_str(nt, cl, "vis_enforce", "1");
+    if (nt_send_blind(nt, id)) nt_set_send_blind(nt, cl, 1);
+    if (nt_vis_enforce(nt, id)) nt_set_vis_enforce(nt, cl, 1);
     nt_node_set_int(nt, cl, "dyn_arm", nt_int(nt, id, "dyn_arm", 0));
     nt_node_set_ref(nt, cl, "receiver", spl_recv_clone(c, nt, recv, frecv));
     nt_node_set_ref(nt, cl, "block", k == 0 ? blk : nt_clone_subtree(nt, blk));
@@ -53527,7 +53527,7 @@ static int cm_alias_access_arm(Compiler *c, int id, int ci, int an) {
   if (mask < 0) {
     /* Keep a denied public_send eligible for the class hook rewrite. */
     int recv = nt_ref(nt, id, "receiver");
-    if (nt_str(nt, id, "vis_enforce") && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode))
+    if (nt_vis_enforce(nt, id) && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode))
       cm_alias_set_receiver(c, id, ci);
     return -1;
   }
@@ -53882,7 +53882,7 @@ static int desugar_record_value_aliases(Compiler *c) {
   for (int i = 0; i < count; i++) {
     int id = calls[i], recv = nt_ref(nt, id, "receiver");
     if (recv < 0 || nt_is_const_ref_kind(nt_kind(nt, recv)) || nt_kind(nt, recv) == NK_SelfNode) {
-      if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode || nt_str(nt, id, "send_blind") || nt_str(nt, id, "vis_enforce"))
+      if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode || nt_send_blind(nt, id) || nt_vis_enforce(nt, id))
         changed |= cm_alias_record_send(c, id, recv);
     } else changed |= cm_alias_value_call(c, id, 1);
   }

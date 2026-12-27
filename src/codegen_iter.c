@@ -1011,7 +1011,7 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
 
   if (as_expr) buf_puts(b, "({\n");
   else { emit_indent(b, indent); buf_puts(b, "{\n"); }
-  if (nt_str(nt, id, "vis_enforce")) {
+  if (nt_vis_enforce(nt, id)) {
     CallPlan vpl = cplan_user(c, id);
     Buf vref_priv = {0}, vref_prot = {0};
     const LocalVar *vg = emit_vis_cell_guard_pair(c, id, &vpl, &vref_priv, &vref_prot);

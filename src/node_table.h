@@ -124,9 +124,8 @@ typedef struct {
   int harr_n;
   unsigned short ns, cs;
   unsigned short ni, ci;
-  /* packed Prism call/literal/desugar boolean int flags (bits 0..13, tracked
-     in cmask for nt_int default and nt_dump; bits 14..15 mirror presence of
-     "vis_enforce" and "send_blind" string fields). */
+  /* packed Prism call/literal/desugar boolean int flags (bits 0..15, tracked
+     in cmask for nt_int default and nt_dump). */
   unsigned short cflags, cmask;
   unsigned char nr, cr;
   unsigned char na, ca;
@@ -1006,15 +1005,10 @@ static inline const char *nt_type(const NodeTable *nt, int id) {
 #define NT_CF_STANDS_WRITTEN  (1u << 11)
 #define NT_CF_ALIAS_FORWARDER (1u << 12)
 #define NT_CF_IMPLICIT_IT     (1u << 13)
-#define NT_CF_COUNT           14
 #define NT_CF_VIS_ENFORCE     (1u << 14)
 #define NT_CF_SEND_BLIND      (1u << 15)
+#define NT_CF_COUNT           16
 extern const char *const NT_CFLAG_KEYS[NT_CF_COUNT];
-NT_INLINE unsigned short nt_str_cflag(const char *key) {
-  if (nt_key_eq(key, "vis_enforce")) return NT_CF_VIS_ENFORCE;
-  if (nt_key_eq(key, "send_blind")) return NT_CF_SEND_BLIND;
-  return 0;
-}
 NT_INLINE int nt_is_name_key(const char *key) {
   return nt_key_eq(key, "name");
 }
@@ -1031,8 +1025,6 @@ NT_INLINE const char *nt_str(const NodeTable *nt, int id, const char *key) {
     SpSymId sid = nd->name_sym;
     return sid ? nt->sym_cstr[sid] : NULL;
   }
-  unsigned short cf = nt_str_cflag(key);
-  if (cf && !(nd->cflags & cf)) return NULL;
   return nd->ns ? nt_str_cold(nd, key, sp_field_disc(key)) : NULL;
 }
 /* Overwrite an existing string field's value (no-op if the key is absent).
@@ -1050,8 +1042,6 @@ NT_INLINE size_t nt_str_len(const NodeTable *nt, int id, const char *key) {
     SpSymId sid = nd->name_sym;
     return sid ? nt->sym_len[sid] : 0;
   }
-  unsigned short cf = nt_str_cflag(key);
-  if (cf && !(nd->cflags & cf)) return 0;
   return nd->ns ? nt_str_len_cold(nd, key, sp_field_disc(key)) : 0;
 }
 /* Whether the string field `key` is `lit` over its whole stored length: a
@@ -1085,6 +1075,8 @@ NT_INLINE int nt_cflag_slot(const char *key) {
   if (nt_key_eq(key, "stands_written")) return 11;
   if (nt_key_eq(key, "alias_forwarder")) return 12;
   if (nt_key_eq(key, "implicit_it")) return 13;
+  if (nt_key_eq(key, "vis_enforce")) return 14;
+  if (nt_key_eq(key, "send_blind")) return 15;
   return -1;
 }
 NT_COLD long long nt_int_cold(const SpNode *nd, const char *key, unsigned d, long long dflt) {
@@ -1204,6 +1196,22 @@ static inline int nt_ignore_visibility(const NodeTable *nt, int id) {
 }
 static inline void nt_set_ignore_visibility(NodeTable *nt, int id, int on) {
   nt_node_set_int(nt, id, "ignore_visibility", on ? 1 : 0);
+}
+/* Visibility-enforcing rewrite (e.g., `recv.public_send(:m)`): enforces
+   public visibility even on implicit/explicit `self`. */
+static inline int nt_vis_enforce(const NodeTable *nt, int id) {
+  return nt_int(nt, id, "vis_enforce", 0) != 0;
+}
+static inline void nt_set_vis_enforce(NodeTable *nt, int id, int on) {
+  if (on || nt_vis_enforce(nt, id)) nt_node_set_int(nt, id, "vis_enforce", on ? 1 : 0);
+}
+/* Visibility-bypassing rewrite (e.g., `recv.send(:m)`): reaches private
+   methods on explicit receivers and routes through send-blind dispatch. */
+static inline int nt_send_blind(const NodeTable *nt, int id) {
+  return nt_int(nt, id, "send_blind", 0) != 0;
+}
+static inline void nt_set_send_blind(NodeTable *nt, int id, int on) {
+  if (on || nt_send_blind(nt, id)) nt_node_set_int(nt, id, "send_blind", on ? 1 : 0);
 }
 /* A synthesized implicit-self call spells its receiver explicitly while
    retaining the private-call permission of the receiverless form. An

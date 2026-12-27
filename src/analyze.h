@@ -1763,6 +1763,17 @@ void elab_builder_note(Compiler *c, int node, int kind, int site_def);
 /* nt_swap_nodes, and the record's entries of the two nodes trade places
    with their contents */
 void elab_swap_nodes(Compiler *c, int a, int b);
+/* Is `node` lexically inside a deferred method-defined guard (`defer_md_guard`
+   or `md_guard_elsif`) without an intervening def/lambda/block boundary? */
+static inline int an_in_md_guard(const NodeTable *nt, const int *par, int node) {
+  if (!par || node < 0 || node >= nt->count) return 0;
+  for (int p = par[node]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_DefNode || k == NK_LambdaNode || k == NK_BlockNode) return 0;
+    if (nt_is_cond_kind(k) && (nt_int(nt, p, "defer_md_guard", 0) || nt_int(nt, p, "md_guard_elsif", 0))) return 1;
+  }
+  return 0;
+}
 /* what constant reference ref (a ConstantReadNode or ConstantPathNode)
    names, read where statement `site` stands: ELAB_NO when it names no
    constant there and the record sees every write of the name there can

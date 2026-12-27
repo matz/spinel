@@ -81,7 +81,7 @@ static void nt_retire(NodeTable *nt, char *s) {
 const char *const NT_CFLAG_KEYS[NT_CF_COUNT] = {
   "ignore_visibility", "safe_nav", "attr_write", "vcall", "dyn_arm", "self_call",
   "fzl", "self_made", "made_to_a", "kernel_recv", "root_anchored", "stands_written",
-  "alias_forwarder", "implicit_it"
+  "alias_forwarder", "implicit_it", "vis_enforce", "send_blind"
 };
 
 /* Sorted node-type names; index i corresponds to enum value (i + 1) because
@@ -470,8 +470,6 @@ static void node_add_str(NodeTable *nt, SpNode *nd, const char *key, size_t klen
   nd->s[nd->ns].val = val;
   nd->s[nd->ns].val_len = vlen;
   nd->ns++;
-  if (klen == 11 && memcmp(key, "vis_enforce", 11) == 0) nd->cflags |= NT_CF_VIS_ENFORCE;
-  else if (klen == 10 && memcmp(key, "send_blind", 10) == 0) nd->cflags |= NT_CF_SEND_BLIND;
 }
 
 static void node_add_int(NodeTable *nt, SpNode *nd, const char *key, size_t klen, long long v) {
@@ -1953,8 +1951,6 @@ void nt_node_restore_str(NodeTable *nt, int id, const char *key, char *held) {
       /* the swap added the key: the node had none */
       memmove(&nd->s[j], &nd->s[j + 1], (size_t)(nd->ns - j - 1) * sizeof nd->s[0]);
       nd->ns--;
-      if (strcmp(key, "vis_enforce") == 0) nd->cflags &= (unsigned short)~NT_CF_VIS_ENFORCE;
-      else if (strcmp(key, "send_blind") == 0) nd->cflags &= (unsigned short)~NT_CF_SEND_BLIND;
       return;
     }
   if (held) {

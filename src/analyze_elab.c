@@ -18431,7 +18431,7 @@ static int lr_version_vis(Compiler *c, const LrHist *h, const LrDef *v, int *unm
   if (physical && lr_vis_cellable(c, h, t)) return -1;
   for (int id = an_calls_named_first(c, h->name); id >= 0; id = an_calls_named_next(id))
     if (nt_kind(nt, id) == NK_CallNode && sp_streq(nt_str(nt, id, "name"), h->name) &&
-        (nt_ref(nt, id, "receiver") >= 0 || nt_str(nt, id, "vis_enforce")) && lr_vis_call_ahead(c, h, t, v, pv, pw, id, unmapped))
+        (nt_ref(nt, id, "receiver") >= 0 || nt_vis_enforce(nt, id)) && lr_vis_call_ahead(c, h, t, v, pv, pw, id, unmapped))
       return lr_vis_cellable(c, h, t) ? -1 : v->vis;
   /* (and a send of the name by a literal Symbol, `x.public_send(:m)`, as
      lr_readers reads one, or of a name the record cannot read) */
@@ -18868,7 +18868,7 @@ static int lr_makes_unread(Compiler *c, int id) {
   const char *n = nt_str(nt, id, "name");
   int ac, recv = nt_ref(nt, id, "receiver");
   const int *av = nt_call_args(nt, id, &ac);
-  if (nt_str(nt, id, "send_blind") || nt_str(nt, id, "vis_enforce")) return 1;   /* (a send of a definer, made the call it sends) */
+  if (nt_send_blind(nt, id) || nt_vis_enforce(nt, id)) return 1;   /* (a send of a definer, made the call it sends) */
   if (is_send_family(n)) {
     const char *sent = call_sent_name(nt, id, NULL);
     return !sent || lr_makes_methods(sent);
@@ -39649,7 +39649,7 @@ int elab_explicit_vis_for_builtin_at(Compiler *c, int cls, const char *name, int
       if (v->kind == LR_DEF) {
         if (!v->unplaced && !v->body && !v->may &&
             !nt_int(c->nt, v->node, "cond_lone_disp", 0) &&
-            !nt_int(c->nt, v->node, "ver_in_md_guard", 0)) {
+            !an_in_md_guard(c->nt, comp_parent_map(c), v->node)) {
           LoadPoint vp = elab_point_of(c, v->node);
           if (vp.region >= 0 && (p.region < 0 || (elab_cmp(vp, p) == PROG_BEFORE && !lr_may_not_have_run(c, v, p))))
             return -1; /* unconditional program def supersedes ancestor LR_VIS */
@@ -39986,8 +39986,7 @@ int elab_fold_md_guard(Compiler *c, int id, int list, int j, int cls) {
   if (!ss || sn == 0) {
     int niln = nt_new_node(nt, "NilNode");
     nt_node_set_int(nt, niln, "node_line", nt_int(nt, id, "node_line", 0));
-    const char *nf = nt_str(nt, id, "node_file");
-    if (nf) nt_node_set_str(nt, niln, "node_file", nf);
+    nt_node_set_int(nt, niln, "node_file", nt_int(nt, id, "node_file", 0));
     comp_grow_node_arrays(c);
     bb = nt_arr(nt, list, "body", &bn);
     int *out = sp_xmalloc(sizeof(int) * (size_t)bn);

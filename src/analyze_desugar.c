@@ -29823,7 +29823,8 @@ static int fwd_step_own_block(Compiler *c, int id, int blk, int ex) {
   Scope *ms = comp_scope_of(c, id);
   if (!ms || !ms->name || !(ex < 0 || fwd_own_named_block(c, id, ex))) return 0;
   TyKind rt = infer_type(c, recv);
-  if (rt != TY_INT && rt != TY_FLOAT && rt != TY_BIGINT && rt != TY_RANGE && rt != TY_FLOAT_RANGE) return 0;
+  if (rt != TY_INT && rt != TY_FLOAT && rt != TY_BIGINT && rt != TY_RANGE && rt != TY_FLOAT_RANGE &&
+      !(ty_is_object(rt) && comp_ary_is_range(c, ty_object_class(rt)))) return 0;
   if (cplan_user(c, id).mi >= 0 || !fwd_method_called_blockless(c, ms)) return 0;
   nt_node_set_int(nt, blk, "step_blk_split", 1);
   fwd_branch_on_block_given(c, id);
@@ -30307,7 +30308,10 @@ static int fwd_yield_arity_and_types(Compiler *c, NodeTable *nt, int id, int blk
   if (arity < 1) {
     const char *exn = nt_kind(nt, ex) == NK_LocalVariableReadNode ? nt_str(nt, ex, "name") : NULL;
     int tproc = exn && (strncmp(exn, "__tproc_", 8) == 0 || strncmp(exn, "__tpconv_", 9) == 0);
-    if ((rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE || (rt == TY_RANGE && sp_streq(nt_str(nt, id, "name"), "bsearch"))) &&
+    /* (a Range subclass's own `def reverse_each(&b) = super(&b)` too) */
+    TyKind rrt = infer_type(c, recv);
+    int rsub = ty_is_object(rrt) && comp_ary_is_range(c, ty_object_class(rrt)) && sp_streq(name, "reverse_each");
+    if ((rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE || rsub || (rt == TY_RANGE && sp_streq(nt_str(nt, id, "name"), "bsearch"))) &&
             an_range_fwd_branch(c, id)) {
       *changed_io = 1;
       return -1;
@@ -63207,6 +63211,185 @@ static int kyo_program_defines(const NodeTable *nt, const char *name, int n0) {
   }
   return 0;
 }
+/* ---- Range#reverse_each of a subclass with an #each of its own ----
+ *
+ *   class Own < Range; def each = (yield 7; yield 8); end
+ *   Own.new("a", "c").reverse_each { }
+ *
+ * CRuby's walks the numbers back from an Integer end, and is Enumerable's, over #each, for any other. The builtin's walk
+ * reads the Range's members, so the class with that #each gets the method as a def of its own:
+ *
+ *   def reverse_each(&b)
+ *     return super(&b) if self.end.nil? || (self.end.is_a?(Integer) && (self.begin.nil? || self.begin.is_a?(Integer)))
+ *     unless b
+ *       return enum_for(:reverse_each) do
+ *         raise TypeError, "can't iterate from #{self.end.class}" unless self.begin.respond_to?(:succ)
+ *         self.begin.is_a?(Integer) ? Range.new(self.begin, self.end, exclude_end?).size : nil
+ *       end
+ *     end
+ *     to_a.reverse_each(&b)
+ *     self
+ *   end
+ */
+static int rre_call(NodeTable *nt, int cls, int recv, const char *name, const int *args, int n) {
+  int call = fwd_new_node_like(nt, cls, "CallNode");
+  nt_node_set_str(nt, call, "name", name);
+  if (recv >= 0) nt_node_set_ref(nt, call, "receiver", recv);
+  if (n > 0) {
+    int a = fwd_new_node_like(nt, cls, "ArgumentsNode");
+    nt_node_set_arr(nt, a, "arguments", args, n);
+    nt_node_set_ref(nt, call, "arguments", a);
+  }
+  return call;
+}
+static int rre_const(NodeTable *nt, int cls, const char *name) {
+  int k = fwd_new_node_like(nt, cls, "ConstantReadNode");
+  nt_node_set_str(nt, k, "name", name);
+  return k;
+}
+static int rre_end(NodeTable *nt, int cls, const char *which) {
+  return rre_call(nt, cls, fwd_new_node_like(nt, cls, "SelfNode"), which, NULL, 0);
+}
+static int rre_is_int(NodeTable *nt, int cls, const char *which) {
+  int k = rre_const(nt, cls, "Integer");
+  return rre_call(nt, cls, rre_end(nt, cls, which), "is_a?", &k, 1);
+}
+static int rre_bool(NodeTable *nt, int cls, const char *kind, int l, int r) {
+  int n = fwd_new_node_like(nt, cls, kind);
+  nt_node_set_ref(nt, n, "left", l);
+  nt_node_set_ref(nt, n, "right", r);
+  return n;
+}
+static int rre_stmts(NodeTable *nt, int cls, const int *st, int n) {
+  int s = fwd_new_node_like(nt, cls, "StatementsNode");
+  nt_node_set_arr(nt, s, "body", st, n);
+  return s;
+}
+static int rre_blk_read(NodeTable *nt, int cls) {
+  int r = fwd_new_node_like(nt, cls, "LocalVariableReadNode");
+  nt_node_set_str(nt, r, "name", "__rre_b");
+  return r;
+}
+static int rre_blk_arg(NodeTable *nt, int cls) {
+  int a = fwd_new_node_like(nt, cls, "BlockArgumentNode");
+  nt_node_set_ref(nt, a, "expression", rre_blk_read(nt, cls));
+  return a;
+}
+static int rre_return_if(NodeTable *nt, int cls, const char *kind, int pred, int value) {
+  int ret = fwd_new_node_like(nt, cls, "ReturnNode"), args = fwd_new_node_like(nt, cls, "ArgumentsNode");
+  int n = fwd_new_node_like(nt, cls, kind);
+  nt_node_set_arr(nt, args, "arguments", &value, 1);
+  nt_node_set_ref(nt, ret, "arguments", args);
+  nt_node_set_ref(nt, n, "predicate", pred);
+  nt_node_set_ref(nt, n, "statements", rre_stmts(nt, cls, &ret, 1));
+  return n;
+}
+static void rre_add_def(NodeTable *nt, int cls) {
+  int body = class_def_body(nt, cls), st[4];
+  int beg = rre_bool(nt, cls, "OrNode", rre_call(nt, cls, rre_end(nt, cls, "begin"), "nil?", NULL, 0), rre_is_int(nt, cls, "begin"));
+  int ints = rre_bool(nt, cls, "AndNode", rre_is_int(nt, cls, "end"), beg);
+  int sup = fwd_new_node_like(nt, cls, "SuperNode");
+  nt_node_set_ref(nt, sup, "block", rre_blk_arg(nt, cls));
+  st[0] = rre_return_if(nt, cls, "IfNode", rre_bool(nt, cls, "OrNode", rre_call(nt, cls, rre_end(nt, cls, "end"), "nil?", NULL, 0), ints), sup);
+  int ra[3] = { rre_end(nt, cls, "begin"), rre_end(nt, cls, "end"), rre_end(nt, cls, "exclude_end?") };
+  int size = rre_call(nt, cls, rre_call(nt, cls, rre_const(nt, cls, "Range"), "new", ra, 3), "size", NULL, 0);
+  /* (asked of an Integer begin alone: --int-overflow=promote reads a Range of boxed ends as an Integer one) */
+  int nosize = fwd_new_node_like(nt, cls, "NilNode"), other = fwd_new_node_like(nt, cls, "ElseNode"), pick = fwd_new_node_like(nt, cls, "IfNode");
+  nt_node_set_ref(nt, other, "statements", rre_stmts(nt, cls, &nosize, 1));
+  nt_node_set_ref(nt, pick, "predicate", rre_is_int(nt, cls, "begin"));
+  nt_node_set_ref(nt, pick, "statements", rre_stmts(nt, cls, &size, 1));
+  nt_node_set_ref(nt, pick, "subsequent", other);
+  int sym = fwd_new_node_like(nt, cls, "SymbolNode"), sb = fwd_new_node_like(nt, cls, "BlockNode");
+  nt_node_set_str(nt, sym, "value", "reverse_each");
+  int text = fwd_new_node_like(nt, cls, "StringNode"), succ = fwd_new_node_like(nt, cls, "SymbolNode");
+  nt_node_set_str(nt, text, "content", "can't iterate from ");
+  nt_node_set_str(nt, succ, "value", "succ");
+  int kind = rre_call(nt, cls, rre_call(nt, cls, rre_end(nt, cls, "end"), "class", NULL, 0), "to_s", NULL, 0);
+  int ea[2] = { rre_const(nt, cls, "TypeError"), rre_call(nt, cls, text, "+", &kind, 1) }, sz[2] = { -1, pick };
+  int fail = rre_call(nt, cls, -1, "raise", ea, 2);
+  sz[0] = fwd_new_node_like(nt, cls, "UnlessNode");
+  nt_node_set_ref(nt, sz[0], "predicate", rre_call(nt, cls, rre_end(nt, cls, "begin"), "respond_to?", &succ, 1));
+  nt_node_set_ref(nt, sz[0], "statements", rre_stmts(nt, cls, &fail, 1));
+  nt_node_set_ref(nt, sb, "body", rre_stmts(nt, cls, sz, 2));
+  int enu = rre_call(nt, cls, -1, "enum_for", &sym, 1);
+  nt_node_set_ref(nt, enu, "block", sb);
+  st[1] = rre_return_if(nt, cls, "UnlessNode", rre_blk_read(nt, cls), enu);
+  st[2] = rre_call(nt, cls, rre_call(nt, cls, -1, "to_a", NULL, 0), "reverse_each", NULL, 0);
+  nt_node_set_ref(nt, st[2], "block", rre_blk_arg(nt, cls));
+  st[3] = fwd_new_node_like(nt, cls, "SelfNode");
+  int d = fwd_new_node_like(nt, cls, "DefNode"), ps = fwd_new_node_like(nt, cls, "ParametersNode");
+  int bp = fwd_new_node_like(nt, cls, "BlockParameterNode");
+  nt_node_set_str(nt, bp, "name", "__rre_b");
+  nt_node_set_ref(nt, ps, "block", bp);
+  nt_node_set_str(nt, d, "name", "reverse_each");
+  nt_node_set_ref(nt, d, "parameters", ps);
+  nt_node_set_ref(nt, d, "body", rre_stmts(nt, cls, st, 4));
+  nt_node_set_int(nt, d, "kernel_standin", 2);   /* (no method a reflection lists; 2: nor a parameter of its) */
+  int bn = 0;
+  const int *bs = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+  int *out = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
+  out[0] = d;
+  if (bn) memcpy(out + 1, bs, sizeof(int) * (size_t)bn);
+  nt_node_set_arr(nt, body, "body", out, bn + 1);
+  free(out);
+}
+/* Does group g stand on the builtin Range? */
+static int rre_on_range(const NodeTable *nt, const int *parent, const ScgQual *q, int g) {
+  for (int i = 0; g >= 0 && i < 64; i++) {
+    int up = scg_qual_super(nt, parent, q, g);
+    if (up < 0 || sp_streq(q->qn[q->head[up]], "Range"))   /* (or the program's reopening of it) */
+      for (int x = q->head[g]; x >= 0; x = q->next[x]) {
+        int sup = class_def_is_class(nt, x) ? class_def_super(nt, x) : -1;
+        const char *sn = sup >= 0 ? nt_str(nt, sup, "name") : NULL;
+        if (sn && sp_streq(sn, "Range") && (nt_kind(nt, sup) == NK_ConstantReadNode || nt_ref(nt, sup, "parent") < 0)) return 1;
+      }
+    g = up;
+  }
+  return 0;
+}
+/* Does class body m write an #each, or mix in a module that does? */
+static int rre_body_each(const NodeTable *nt, const int *parent, const ScgQual *q, int m) {
+  if (kyo_body_def(nt, m, "each") >= 0) return 1;
+  int mods[16], n = scg_qual_includes(nt, parent, q, m, 1, mods, 16);
+  for (int k = 0; k < n; k++)
+    for (int x = mods[k] >= 0 ? q->head[mods[k]] : -1; x >= 0; x = q->next[x])
+      if (kyo_body_def(nt, x, "each") >= 0) return 1;
+  return 0;
+}
+int desugar_range_reverse_each(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, asked = 0, subs = 0, eaches = 0;
+  for (int id = 0; id < n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_CallNode) asked |= sp_streq(nt_str(nt, id, "name"), "reverse_each");
+    else if (k == NK_SymbolNode) asked |= sp_streq(nt_str(nt, id, "value"), "reverse_each");
+    else if (k == NK_DefNode) eaches |= sp_streq(nt_str(nt, id, "name"), "each");
+    else if (class_def_is_class(nt, id)) {
+      int sup = class_def_super(nt, id);
+      subs |= sup >= 0 && sp_streq(nt_str(nt, sup, "name"), "Range");
+    }
+  }
+  if (!asked || !subs || !eaches || kyo_program_defines(nt, "reverse_each", n0) || kyo_program_defines(nt, "to_a", n0)) return 0;
+  int *parent = an_parent_map(nt);
+  if (!parent) return 0;
+  ScgQual q; memset(&q, 0, sizeof q);
+  scg_qual_build(nt, parent, n0, &q);
+  char *done = sp_xcalloc((size_t)n0 + 1, 1);
+  int changed = 0;
+  for (int m = 0; m < n0; m++) {
+    if (!class_def_is_class(nt, m) || q.grp[m] < 0 || done[q.grp[m]] || !rre_body_each(nt, parent, &q, m) ||
+        !rre_on_range(nt, parent, &q, q.grp[m])) continue;
+    done[q.grp[m]] = 1;
+    rre_add_def(nt, m);
+    changed = 1;
+  }
+  free(done);
+  scg_qual_free(&q, n0);
+  free(parent);
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
 int desugar_kernel_yield_override(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   static const char *const names[] = { "tap", "then", "yield_self" };

@@ -18305,6 +18305,11 @@ const char *sp_enum_inspect(sp_Enumerator *e) {
   if (e->insp_meth) {
     const char *si = sp_poly_inspect(e->insp_src); SP_GC_ROOT_STR(si);
     if (e->insp_nargs == 1) return sp_sprintf("#<Enumerator: %s:%s(%s)>", si, e->insp_meth, sp_poly_inspect(e->insp_arg));
+    if (e->insp_nargs > 1 && sp_poly_length(e->insp_arg) > 0) {   /* (insp_arg is their Array) */
+      const char *as = sp_poly_inspect(e->insp_arg); SP_GC_ROOT_STR(as);
+      const char *in = sp_str_sub_range(as, 1, sp_str_length(as) - 2);
+      return sp_sprintf("#<Enumerator: %s:%s(%s)>", si, e->insp_meth, in);
+    }
     return sp_sprintf("#<Enumerator: %s:%s>", si, e->insp_meth);
   }
   /* a generator Enumerator whose creator recorded its receiver (a String
@@ -24111,9 +24116,12 @@ sp_Enumerator *sp_poly_blockless_enum(sp_RbVal v, const char *m, sp_bool hash_fi
      enumerated as an empty one); one with an #each is walked once, here */
   if (v.cls_id >= 0) {
     SP_GC_ROOT_RBVAL(v);
-    sp_Enumerator *e = sp_Enumerator_new_from(sp_box_poly_array(sp_poly_to_a_arr_as(v, m, 0)));
+    sp_RbVal a = sp_box_poly_array(sp_poly_to_a_arr_as(v, m, 0));
+    sp_Enumerator *e = strcmp(m, "reverse_each") == 0 ? sp_Enumerator_new_from_rev(a) : sp_Enumerator_new_from(a);
     return sp_enum_set_insp(e, v, m, 0, sp_box_nil());
   }
+  /* (reverse_each walks from the end) */
+  if (strcmp(m, "reverse_each") == 0) return sp_poly_each_enum(v, m);
   if (hash_filter && sp_poly_is_hash_kind(v.cls_id)) return sp_enum_pairs_new(v);
   return sp_Enumerator_new_from(v);
 }
@@ -25633,6 +25641,19 @@ sp_RbVal sp_poly_enum_proc_add(sp_RbVal recv, int op, sp_Proc *blk, sp_RbVal (*a
       op != SP_PENUM_SORT_BY_BANG && !(op >= SP_PENUM_SELECT_BANG && op <= SP_PENUM_FILTER_BANG)) {
     SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT(blk);
     recv = sp_box_poly_array(SP_ORANGE_WALK((sp_ObjRange *)recv.v.p));
+  }
+  /* an Integer Range open at an end walks back as it is run: an endless one has no end to start from, and a beginless
+     one walks down until the block leaves it */
+  if (op == SP_PENUM_REVERSE_EACH && recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_RANGE && recv.v.p) {
+    sp_Range r = *(sp_Range *)recv.v.p;
+    if (r.noend && !r.fe) sp_range_nil_begin_raise();
+    if (r.nobeg && !r.fe && (r.step == 0 || r.step == 1) && !(r.excl && r.last == INTPTR_MIN)) {
+      SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT(blk);
+      for (sp_int i = r.excl ? r.last - 1 : r.last;; i--) {
+        sp_penum_call1(blk, sp_box_int(i));
+        if (i == INTPTR_MIN) return recv;
+      }
+    }
   }
   if (op == SP_PENUM_MAP_BANG || op == SP_PENUM_SORT_BY_BANG) {
     if (!(recv.tag == SP_TAG_OBJ && recv.v.p && sp_poly_is_array_kind(recv.cls_id))) {

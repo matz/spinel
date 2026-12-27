@@ -17037,6 +17037,7 @@ static int ver_else_runs_builtin(Compiler *c, int e);
    else what a builtin's or an accessor's wrapper stands for (bam_owner:
    the builtin's class or module by name in *bname), else the module a
    copy came from or mi's class; *sg 1 for that class's singleton */
+static int scope_is_kernel_standin(Compiler *c, int mi);
 int cplan_method_owner(Compiler *c, int mn, int mi, int unbound, int *sg, const char **bname) {
   int h = mn >= 0 ? method_obj_alias_owner(c, mn, sg) : -1;
   *bname = NULL;
@@ -17051,6 +17052,12 @@ int cplan_method_owner(Compiler *c, int mn, int mi, int unbound, int *sg, const 
      instance copy installed on Object by desugar_kernel_reopen. */
   if (m->def_node >= 0 && nt_int(c->nt, m->def_node, "kernel_def", 0)) {
     *bname = "Kernel";
+    return -1;
+  }
+  /* (a def of the compiler's in the place of a builtin's method: that one's) */
+  if (scope_is_kernel_standin(c, mi)) {
+    const char *root = m->class_id >= 0 ? comp_super_builtin_root(c, m->class_id, NULL) : NULL;
+    *bname = root && !is_object_base_name(root) ? root : "Kernel";
     return -1;
   }
   /* (a Struct's or a Data class's new and [], the wrapper of bam_class_new: singleton methods the class's making
@@ -19078,7 +19085,8 @@ static int md_class_answer(Compiler *c, int id, int ci, const char *qm, int inhe
   CplanPresence pr;
   PresenceKind pk = presence_at(c, id, ci, side, qm, &pr);
   int found = pk != PR_ABSENT && pr.table;
-  if (pr.undef || name_is_synth_method(c, qm) || comp_method_is_private_helper(c, ci, qm)) *bits = 0;
+  if (pr.undef || name_is_synth_method(c, qm) || comp_method_is_private_helper(c, ci, qm) ||
+      (!inherit && scope_is_kernel_standin(c, call_target(c, id, ci, qm, CT_METHODS, NULL)))) *bits = 0;
   else if (is_initialize_hook_name(qm)) {
     /* A class inherits private initialization hooks, but need not define its own. */
     *bits = found ? core_bit_of_vis(cplan_program_method_vis(c, id, ci, qm, inherit))

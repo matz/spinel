@@ -1,0 +1,20 @@
+:append
+1
+"row 3"
+"center 9 ."
+"center 9 -"
+"insert [1, 2, 3]"
+7
+[1, 2, 3, 4]
+[1, :x, 2, 3, 4]
+"***str***"
+3
+"row 4"
+"row 5"
+"center 6 ="
+"row 7"
+"row 8"
+"row 9"
+["row 1", "row 2"]
+wrong number of arguments (given 0, expected 1)
+wrong number of arguments (given 1, expected 0)

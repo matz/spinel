@@ -1,0 +1,16 @@
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+one
+two
+ArgumentError: wrong number of arguments (given 2, expected 0)
+ArgumentError: wrong number of arguments (given 3, expected 0)
+hi
+hi
+ArgumentError: wrong number of arguments (given 1, expected 0)
+takes b
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+takes c
+ArgumentError: wrong number of arguments (given 1, expected 0)

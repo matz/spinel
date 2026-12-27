@@ -33774,8 +33774,12 @@ static int fwd_target_shape(FwdCtx *fx, int def, int call, int is_super) {
     return fwd_class_method_shape(fx, elab_header_class(fx->c, cls, NULL, NULL), 0, name);
   }
   if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
-    if (nt_ref(nt, def, "receiver") < 0 || cls < 0) return -1;
-    return fwd_class_method_shape(fx, elab_header_class(fx->c, cls, NULL, NULL), 1, "initialize");
+    if (nt_ref(nt, def, "receiver") < 0) cls = fwd_sclass_owner(nt, def);
+    if (cls < 0) return -1;
+    int sh = fwd_class_method_shape(fx, elab_header_class(fx->c, cls, NULL, NULL), 1, "initialize");
+    /* a class with no initialize takes the channels the callers use: the construction counts what they hold, or a
+       builtin's constructor takes it. The __fwd_N model binds it into slots it hands nowhere */
+    return sh == -1 ? 1 | fwd_caller_channels(fx, nt_str(nt, def, "name"), 6, 0) : sh;
   }
   if (nt_kind(nt, recv) == NK_ConstantReadNode || nt_kind(nt, recv) == NK_ConstantPathNode) {
     int sh = fwd_class_method_shape(fx, elab_class_ref_at(fx->c, recv, NULL), 1, "initialize");

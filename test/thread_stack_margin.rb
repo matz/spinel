@@ -1,3 +1,4 @@
+# spinel: not-cruby -- uses Spinel-only ffi_source and ffi_func
 # A host that runs Spinel code on stacks of its own (a coroutine scheduler's
 # 48 KB stacks, say) sets sp_thread_stack_lo/hi to the stack it switched to.
 # The allocator's slow paths keep SP_STACK_MARGIN (64 KB) above lo and raise

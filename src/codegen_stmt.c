@@ -21100,6 +21100,9 @@ static int emit_call_stmt_attr_writer_poly(Compiler *c, int id, int recv, const 
   int nil_rhs = ty_is_nil_or_void(at);
   int unk_rhs = at == TY_UNKNOWN;
   if (!nil_rhs && !unk_rhs && ty_is_int_or_float(at) && repr_opt_producer(c, argv[0])) unk_rhs = 1;
+  /* (a bare `[]` or `{}`, untyped until something is put in it, goes boxed: a builtin's writer beside the
+     program's attribute takes it, `h.default = []` with an `attr_accessor :default`) */
+  int boxed_rhs = unk_rhs && at == TY_UNKNOWN && an_bare_empty_container(c, argv[0]);
   int hs = at == TY_STRING && repr_of(c, argv[0]).strbuf_src == RS_HANDLE;
   TyKind at_eff = (nil_rhs || unk_rhs) ? TY_POLY : at;
   int at_eff_h = (nil_rhs || unk_rhs) ? 0 : hs;
@@ -21143,7 +21146,7 @@ static int emit_call_stmt_attr_writer_poly(Compiler *c, int id, int recv, const 
   }
   free(valb.p);
   Repr avr = repr_of(c, argv[0]);
-  int bi_arm = an == 1 && !nil_rhs && !unk_rhs && at_eff == avr.as_ty && at_eff_h == (avr.strbuf_src == RS_HANDLE) &&
+  int bi_arm = an == 1 && !nil_rhs && (boxed_rhs || (!unk_rhs && at_eff == avr.as_ty && at_eff_h == (avr.strbuf_src == RS_HANDLE))) &&
                ty_poly_face_owners(nm, 1, 0, 1, 1);
   if (bi_arm && !rooted && at_eff_h) { buf_puts(b, " "); emit_gc_root_tmp_h(c, at_eff, 1, tval, b); }
   else if (bi_arm && !rooted && ty_gc_holds_refs(c, at_eff)) { buf_puts(b, " "); emit_gc_root_tmp_refs(c, at_eff, tval, b); }
@@ -21156,7 +21159,8 @@ static int emit_call_stmt_attr_writer_poly(Compiler *c, int id, int recv, const 
   if (bi_arm) {
     buf_puts(b, " default: {\n");
     int vb = view_substitute_temp(recv, tv);
-    view_substitute_temp(argv[0], tval);
+    if (boxed_rhs) bind_poly_arg_temp(c, argv[0], TY_POLY, tval);
+    else view_substitute_temp(argv[0], tval);
     int va = view_push_arm(id, g_arm.prbd_skip, g_arm.builtin_arm);
     emit_effect_stmt(c, id, b, indent + 1);
     view_pop(c, va);

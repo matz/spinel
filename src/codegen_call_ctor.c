@@ -3829,7 +3829,7 @@ static void emit_struct_member_value(Compiler *c, ClassInfo *cls, int a, int vno
                  nt_kind(nt, vnode) == NK_ArrayNode;
   if (mt_empty) { int en3 = 0; nt_arr(nt, vnode, "elements", &en3); mt_empty = (en3 == 0); }
   if (mt_empty) {
-    const char *mk = (ivt == TY_POLY_ARRAY) ? "Poly" : array_kind(ivt);
+    const char *mk = repr_array_cname(ivt);
     if (mk) buf_printf(mv, "sp_%sArray_new()", mk);
     else emit_expr(c, vnode, mv);
   }

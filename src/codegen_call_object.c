@@ -2692,7 +2692,7 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         if (oint_kind(ret2)) buf_puts(b, oint_nil(ret2));
         else if (ret2 == TY_STRING && !ret2_h) buf_puts(b, "((const char *)NULL)");
         else if (ty_is_array(ret2)) {
-          const char *ak = (ret2 == TY_POLY_ARRAY) ? "Poly" : array_kind(ret2);
+          const char *ak = repr_array_cname(ret2);
           buf_printf(b, "((sp_%sArray *)NULL)", ak ? ak : "Poly");
         }
         else if (sn_gcptr) { buf_puts(b, "(("); emit_repr_ctype(c, repr_rendered(c, ret2, ret2_h), b); buf_puts(b, ")NULL)"); }

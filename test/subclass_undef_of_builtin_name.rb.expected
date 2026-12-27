@@ -1,0 +1,27 @@
+3
+"f1"
+4
+"undefined method 'puts' for an instance of A"
+"f1"
+"undefined local variable or method 'print' for an instance of A"
+"b"
+"f1"
+"undefined local variable or method 'print' for an instance of B"
+3
+"undefined method 'format' for an instance of C"
+4
+3
+"f1"
+4
+"mm puts 1"
+"f1"
+4
+"undefined method 'puts' for an instance of F"
+"f1"
+4
+false
+false
+true
+5
+undefined method 'require' for an instance of NoLoader
+undefined method 'require' for an instance of NoLoader

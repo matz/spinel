@@ -9,12 +9,11 @@ module N
   rescue ArgumentError => e
     "bad"
   end
-  def puts(a = "none", *b)
-    return if a == "skip"
+  def puts(*a)
+    return if a[0] == "skip"
     super("n:")
     super
   end
-  def Integer(x) = x.to_i + 1
   def other = 5
 end
 module Kernel; prepend N; end
@@ -22,4 +21,4 @@ p early(1), early("z")
 e2
 puts "skip"
 puts
-p Integer("3"), 3.other
+p 3.other

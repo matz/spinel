@@ -54484,14 +54484,20 @@ static int kmx_runs(const NodeTable *nt, int n) {
   return 0;
 }
 /* The `super` nodes below n, each made `Kernel.name(args)`; asks only, with `write` 0, whether all can be: not a bare
-   super of a def with parameters it cannot spell again, nor one that hands on a block it does not write */
+   super of a def with parameters it cannot spell again, nor one that hands on a block it does not write or a splat to a
+   function whose call on Kernel takes none */
 static int kmx_super_calls(NodeTable *nt, int n, int def, const char *name, int write) {
+  static const char *const spread[] = { "puts", "print", "p", "format", "sprintf", "warn", "Integer", "Float", NULL };
   NodeKind k = nt_kind(nt, n);
   int ch, blk = nt_ref(nt, n, "block");
   if (n != def && (nt_is_scope_owner_kind(k))) return !kmx_calls_super(nt, n);
   if (k == NK_SuperNode || k == NK_ForwardingSuperNode) {
     int args = nt_ref(nt, n, "arguments");
     if (nt_kind(nt, blk) != NK_BlockNode && (sp_streq(name, "loop") || sp_streq(name, "catch"))) return 0;
+    int an = 0, ps = nt_ref(nt, def, "parameters"), splat = k == NK_ForwardingSuperNode && ps >= 0 && nt_ref(nt, ps, "rest") >= 0;
+    const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+    for (int i = 0; i < an; i++) splat |= nt_kind(nt, av[i]) == NK_SplatNode;
+    if (splat && !str_in(name, spread)) return 0;
     if (k == NK_ForwardingSuperNode && (args = kmx_param_args(nt, def, write)) == -2) return 0;
     if (write) {
       if (args >= 0) kmx_super_calls(nt, args, def, name, 1);
@@ -54507,14 +54513,24 @@ static int kmx_super_calls(NodeTable *nt, int n, int def, const char *name, int 
   for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (!kmx_super_calls(nt, ch, def, name, write)) return 0;
   return 1;
 }
-/* Does the program name module `an` in its headers and one mixin word alone, and Kernel hold no def of `dn` of its own? */
+/* May a call of Kernel's function `name` run before the prepend, through def's parameters as it was written: a rest alone,
+   which takes any arguments the function does and adds no default, of a function a call finds on Object before its def? */
+static int kmx_early_ok(const NodeTable *nt, int def, const char *name) {
+  static const char *const fns[] = { "puts", "print", "p", "format", "sprintf", "warn", NULL };
+  static const char *const other[] = { "requireds", "optionals", "posts", "keywords" };
+  int ps = nt_ref(nt, def, "parameters"), n = 0, rest = ps >= 0 ? nt_ref(nt, ps, "rest") : -1;
+  for (int i = 0; i < 4 && rest >= 0; i++) if (nt_arr(nt, ps, other[i], &n), n) return 0;
+  return rest >= 0 && nt_str(nt, rest, "name") && nt_ref(nt, ps, "keyword_rest") < 0 && nt_ref(nt, ps, "block") < 0 && str_in(name, fns);
+}
+/* Does the program name module `an` in its headers and one mixin word alone, and does no other module (Kernel too) that
+   a prepend or an include may put beside it define `dn`? */
 static int kmx_alone(const NodeTable *nt, const char *an, const char *dn) {
   int hdr = 0, reads = 0;
   NT_FOREACH_KIND(nt, NK_ConstantReadNode, n) reads += sp_streq(nt_str(nt, n, "name"), an);
   NT_FOREACH_KIND(nt, NK_ModuleNode, m) {
     int cp = nt_ref(nt, m, "constant_path"), b = nt_ref(nt, m, "body"), bn = 0;
     hdr += sp_streq(nt_str(nt, cp, "name"), an);
-    const int *bs = b >= 0 && sp_streq(nt_str(nt, cp, "name"), "Kernel") ? nt_arr(nt, b, "body", &bn) : NULL;
+    const int *bs = b >= 0 && nt_kind(nt, b) == NK_StatementsNode && !sp_streq(nt_str(nt, cp, "name"), an) ? nt_arr(nt, b, "body", &bn) : NULL;
     for (int j = 0; j < bn; j++) {
       int d = nt_kind(nt, bs[j]) == NK_DefNode ? bs[j] : kr_worded_def(nt, bs[j]);
       if (d >= 0 && sp_streq(nt_str(nt, d, "name"), dn)) return 0;
@@ -54540,7 +54556,7 @@ static int kmx_plain_modules(NodeTable *nt, int st, int listed, const ANameHash 
         const char *dn = d >= 0 ? nt_str(nt, d, "name") : NULL;
         if (!dn || nt_ref(nt, d, "receiver") >= 0) return 0;
         if (kmx_function(dn) && !nt_name_is(nt, st, SYM_INCLUDE) && kmx_alone(nt, an, dn) && kmx_super_calls(nt, d, d, dn, 0) &&
-            !(early && (kmx_param_args(nt, d, 0) == -2 || sp_streq(dn, "loop") || sp_streq(dn, "catch")))) { defs++; continue; }
+            (!early || kmx_early_ok(nt, d, dn))) { defs++; continue; }
         if (kmx_calls_super(nt, d)) return 0;
         const char *own = object_private_method_name(dn) ? "Kernel" : builtin_method_known("Object", dn) ? builtin_method_owner("Object", dn) : NULL;
         if (own && !sp_streq(own, "BasicObject")) return 0;

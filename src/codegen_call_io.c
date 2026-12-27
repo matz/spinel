@@ -1965,7 +1965,7 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
   const DescCtrlArm *dc = desc_ctrl_find(name);
   /* (a bare puts in a top-level def is the program's own on Object, not the stream's, where that def runs first or
      itself tells what has run) */
-  if (pa && nt_kind(nt, recv) == NK_SelfNode) {
+  if ((pa || is_printf_name(name)) && nt_kind(nt, recv) == NK_SelfNode) {
     int mi = cplan_user(c, id).mi, d = mi >= 0 ? c->scopes[mi].def_node : -1;
     if (d >= 0 && (nt_int(nt, d, "kernel_fn_def", 0) || elab_def_before_call(c, id, d))) return 0;
   }

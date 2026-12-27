@@ -3036,7 +3036,7 @@ static int super_ref_text_same(const NodeTable *nt, int a, int b) {
    module header (name: its last name), a constant write or multiple-assignment target, a const_set or remove_const
    (name: the literal name, NULL for none), and an include, prepend or extend (name NULL: any name). Gathered once per node table while its count and version
    hold. */
-typedef struct { int id; const char *name; } SuperEvt;
+typedef struct { int id, kind, fid; const char *name; } SuperEvt;   /* kind: 0 a write or const_set, 1 a header, 2 a mixin */
 static const SuperEvt *super_events(const NodeTable *nt, int *out_n) {
   static const NodeTable *memo_nt;
   static NtStamp memo_st;
@@ -3047,14 +3047,17 @@ static const SuperEvt *super_events(const NodeTable *nt, int *out_n) {
     for (int id = 0; id < nt->count; id++) {
       NodeKind k = nt_kind(nt, id);
       const char *name = NULL;
+      int kind = 0;
       if (k == NK_ClassNode || k == NK_ModuleNode) {
         int cp = nt_ref(nt, id, "constant_path");
         name = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+        kind = 1;
       } else if (k == NK_CallNode) {
         const char *cn = nt_str(nt, id, "name"), *set = NULL;
         if (!cn) continue;
         if (an_const_set_call(nt, id, &set)) name = set;
-        else if (!(sp_streq(cn, "include") || sp_streq(cn, "prepend") || sp_streq(cn, "extend"))) continue;
+        else if (sp_streq(cn, "include") || sp_streq(cn, "prepend") || sp_streq(cn, "extend")) kind = 2;
+        else continue;
       } else if (k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode || k == NK_ConstantAndWriteNode ||
                  k == NK_ConstantOperatorWriteNode || k == NK_ConstantTargetNode || k == NK_ConstantPathTargetNode) {
         if (!(name = nt_str(nt, id, "name"))) continue;
@@ -3064,7 +3067,7 @@ static const SuperEvt *super_events(const NodeTable *nt, int *out_n) {
         if (!(name = t >= 0 ? nt_str(nt, t, "name") : NULL)) continue;
       } else continue;
       if (n == cap) { cap = cap ? 2 * cap : 256; ev = realloc(ev, (size_t)cap * sizeof *ev); if (!ev) { cap = n = 0; break; } }
-      ev[n].id = id; ev[n].name = name; n++;
+      ev[n].id = id; ev[n].kind = kind; ev[n].fid = (int)nt_int(nt, id, "node_file", 0); ev[n].name = name; n++;
     }
     memo_nt = nt; memo_st = nt_stamp(nt); memo_count = nt->count;
   }
@@ -3088,23 +3091,64 @@ static int super_refs_one_read(Compiler *c, int a, int b) {
   const int *par = nt_parents(nt);
   /* (the whole nesting, not only the nearest body: `module A; module M` and `module A::M` look up from different
      bodies) */
+  int same_nesting = 1;
   for (int oa = super_lex_owner(nt, par, a), ob = super_lex_owner(nt, par, b);; oa = super_lex_owner(nt, par, oa),
        ob = super_lex_owner(nt, par, ob)) {
-    if (super_lex_scope(c, oa) != super_lex_scope(c, ob)) return 0;
+    if (super_lex_scope(c, oa) != super_lex_scope(c, ob)) { same_nesting = 0; break; }
     if (oa < 0 || ob < 0) break;
   }
   const char *nm = nt_str(nt, a, "name");
   int lo = a < b ? a : b, hi = a < b ? b : a;
-  /* (a write of nm, a `class nm` or `module nm` header, an `include` / `prepend` / `extend` (a mixed-in module may hold nm), or a
-     const_set or remove_const of nm or of a name not in the text, between the two reads; the name of const_set as a
-     value anywhere) */
+  /* (the bodies the later read looks up from: a header of nm or a mixin there rebinds what it reads) */
+  int chain[64], nchain = 0;
+  const char *chain_nm[64];
+  for (int o = super_lex_owner(nt, par, hi); o >= 0 && nchain < 32; o = super_lex_owner(nt, par, o)) {
+    int cp = nt_kind(nt, o) == NK_SingletonClassNode ? -1 : nt_ref(nt, o, "constant_path");
+    chain_nm[nchain] = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+    chain[nchain++] = super_lex_scope(c, o);
+  }
+  /* (two nestings, `module A; module B` and `module A::B`: the reads are one only where no body of either holds nm,
+     and none gets a module mixed in, wherever in the program: both then read the top-level nm) */
+  if (!same_nesting) {
+    for (int o = super_lex_owner(nt, par, lo); o >= 0 && nchain < 64; o = super_lex_owner(nt, par, o)) {
+      int cp = nt_kind(nt, o) == NK_SingletonClassNode ? -1 : nt_ref(nt, o, "constant_path");
+      chain_nm[nchain] = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+      chain[nchain++] = super_lex_scope(c, o);
+    }
+  }
+  /* (a write of nm, a const_set or remove_const of nm or of a name not in the text, a `class nm` / `module nm` header
+     in one of those bodies, or an `include` / `prepend` / `extend` into one of them or into Object, between the two
+     reads; the name of const_set as a value anywhere. A read in another file than the other, or such a node in
+     another file, is not ordered by node id: it counts.) */
   if (super_reflect_any(nt, par)) return 0;
+  int fa = (int)nt_int(nt, a, "node_file", 0);
+  if ((int)nt_int(nt, b, "node_file", 0) != fa) return 0;
   int n = 0;
   const SuperEvt *ev = super_events(nt, &n);
-  int i = 0, j = n;
-  while (i < j) { int m = (i + j) / 2; if (ev[m].id <= lo) i = m + 1; else j = m; }
-  for (; i < n && ev[i].id < hi; i++)
-    if (!ev[i].name || sp_streq(ev[i].name, nm)) return 0;
+  int multi = nt->nfile_roots > 1 || !same_nesting, i = 0, j = n;
+  if (!multi) {
+    while (i < j) { int m = (i + j) / 2; if (ev[m].id <= lo) i = m + 1; else j = m; }
+  }
+  for (; i < n && (multi || ev[i].id < hi); i++) {
+    int between = ev[i].fid != fa || (ev[i].id > lo && ev[i].id < hi);
+    if (!between && same_nesting) continue;
+    int o = super_lex_owner(nt, par, ev[i].id), os = super_lex_scope(c, o), in = o < 0;
+    for (int q = 0; q < nchain && !in; q++) in = chain[q] == os;
+    /* (outside the two reads, only a definition in one of the bodies counts) */
+    if (!between && (o < 0 || !in)) { if (ev[i].kind != 2) continue; }
+    if (ev[i].kind == 0) { if ((!ev[i].name || sp_streq(ev[i].name, nm)) && (between || in)) return 0; continue; }
+    if (ev[i].kind == 1) { if (in && (!ev[i].name || sp_streq(ev[i].name, nm))) return 0; continue; }
+    /* (a mixin: receiverless or on self in one of the bodies, in a def (any self), on Object or Kernel, on a constant
+       naming one of the bodies, or on any other value) */
+    int r = nt_ref(nt, ev[i].id, "receiver"), in_def = 0;
+    for (int u = par[ev[i].id]; u >= 0 && u != o && !in_def; u = par[u])
+      in_def = nt_kind(nt, u) == NK_DefNode || nt_kind(nt, u) == NK_BlockNode || nt_kind(nt, u) == NK_LambdaNode;
+    if (r < 0 || nt_kind(nt, r) == NK_SelfNode) { if (in || in_def) return 0; continue; }
+    if (!nt_is_const_ref_kind(nt_kind(nt, r))) return 0;
+    const char *rn = nt_str(nt, r, "name");
+    if (!rn || sp_streq(rn, "Object") || sp_streq(rn, "Kernel")) return 0;
+    for (int q = 0; q < nchain; q++) if (chain_nm[q] && sp_streq(chain_nm[q], rn)) return 0;
+  }
   return 1;
 }
 /* Do superclass references a (of header h) and b name the same class? The load record answers each where it stands

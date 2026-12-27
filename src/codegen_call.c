@@ -5733,6 +5733,17 @@ static void emit_dyn_instance_method_miss(Compiler *c, int id, int t, Buf *b) {
   refl_free(&r);
 }
 
+/* the NotImplementedError a computed-name send of `name` raises: a word that changes a class (word), or a
+   writer of a constant compiled as bound once */
+static void emit_computed_send_refusal(Buf *b, int word, const char *name) {
+  if (word)
+    buf_printf(b, "sp_raise_cls(\"NotImplementedError\", \"spinel: %s sent by a name the run gives is not supported: "
+                  "a class's ancestors and methods are fixed at compile time\")", name);
+  else
+    buf_printf(b, "sp_raise_cls(\"NotImplementedError\", \"spinel: a constant compiled as bound once is changed through a "
+                  "computed-name send of %s\")", name);
+}
+
 /* Dynamic `recv.send(name, args)` over a runtime name: desugar_dynamic_send
    stashed one synthesized `recv.m(args)` arm per candidate method name. Emit a
    chain `name == :m1 ? recv.m1(args) : ... : raise NoMethodError`, boxing each
@@ -5899,13 +5910,22 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
      program's `def self.remove_const`), any other Class value is guarded
      ahead of the switch, as the arm would raise NoMethodError for it. */
   CplanSendArity arity = mo ? (CplanSendArity){0} : cplan_send_arity(c, id);
-  int dflt_label = 0, fin_n = 0, fin_sid[8], fin_any[8];
-  const char *fin_name[8];
+  int dflt_label = 0, fin_n = 0, fin_sid[16], fin_any[16], fin_word[16];
+  const char *fin_name[16];
   Buf fin_cls = {0, 0, 0};
-  if (!mo && elab_dsend_guards_consts(c)) {
-    static const struct { const char *name; int min, priv; } fin_writers[] = {
-      { "remove_const", 1, 1 }, { "const_set", 2, 0 }, { "eval", 1, 1 },
-      { "class_eval", 1, 0 }, { "module_eval", 1, 0 }, { "instance_eval", 1, 0 }, { NULL, 0, 0 } };
+  /* The same for a word that changes a class's ancestors or methods (include,
+     attr_accessor, define_method): a literal send of one is the reopening
+     (docs/limitations.md), a computed one is not, and `undefined method
+     'include'` would name the wrong thing. Asked only where the program
+     spells the word, and defines no method of the name. */
+  if (!mo) {
+    static const struct { const char *name; int min, priv, any, word; } fin_writers[] = {
+      { "remove_const", 1, 1, 0, 0 }, { "const_set", 2, 0, 0, 0 }, { "eval", 1, 1, 1, 0 },
+      { "class_eval", 1, 0, 0, 0 }, { "module_eval", 1, 0, 0, 0 }, { "instance_eval", 1, 0, 1, 0 },
+      { "include", 1, 0, 0, 1 }, { "prepend", 1, 0, 0, 1 }, { "extend", 1, 0, 0, 1 },
+      { "attr_reader", 1, 0, 0, 1 }, { "attr_writer", 1, 0, 0, 1 }, { "attr_accessor", 1, 0, 0, 1 },
+      { "define_method", 1, 0, 0, 1 }, { NULL, 0, 0, 0, 0 } };
+    int consts = elab_dsend_guards_consts(c);
     int rn = recv >= 0 ? recv : narm > 0 ? nt_ref(nt, arms[0], "receiver") : -1;
     TyKind gt = rn >= 0 ? repr_as_ty(c, rn) : TY_UNKNOWN;
     int mod_ok = rn < 0 || gt == TY_CLASS || gt == TY_POLY || ty_is_unknown_or_void(gt);
@@ -5919,7 +5939,16 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     for (int i = 0; fin_writers[i].name; i++) {
       const char *nm = fin_writers[i].name;
       if (po && fin_writers[i].priv) continue;
-      int any_recv = sp_streq(nm, "eval") || sp_streq(nm, "instance_eval");
+      int any_recv = fin_writers[i].any, word = fin_writers[i].word;
+      if (!word && !consts) continue;
+      /* (a `method(n).call` fused to a send keeps its NameError for a name the receiver lacks) */
+      if (word && nt_int(nt, id, "method_call", 0)) continue;
+      if (word) {
+        if (!elab_name_spelled(c, nm, -1, 0)) continue;
+        int defined = 0;
+        for (int k = 0; k < c->nscopes && !defined; k++) defined = c->scopes[k].name && sp_streq(c->scopes[k].name, nm);
+        if (defined) continue;
+      }
       if (!mod_ok && !any_recv) continue;
       if (sp_namelist_has(&arity.names, nm)) continue;
       if (!splat && argc - 1 < fin_writers[i].min) continue;
@@ -5938,10 +5967,13 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
           buf_printf(b, " && !(%s == %d || (_t%d.cls_id == SP_CLASS_BY_NAME && _t%d.v.s && strcmp(_t%d.v.s, \"%s\") == 0))",
                      class_value_key(c, -1, tvn, key, sizeof key), k, tv, tv, tv, crn);
         }
-        buf_printf(b, ") sp_raise_cls(\"NotImplementedError\", \"spinel: a constant compiled as bound once is changed through a "
-                      "computed-name send of %s\"); }", nm);
+        buf_puts(b, ") { ");
+        /* (CRuby evaluates the arguments ahead of the call) */
+        if (word) emit_dsend_miss_args(c, id, argv + 1, argc - 1, b);
+        emit_computed_send_refusal(b, word, nm);
+        buf_puts(b, "; } }");
       }
-      fin_sid[fin_n] = sid; fin_any[fin_n] = any_recv; fin_name[fin_n++] = nm;
+      fin_sid[fin_n] = sid; fin_any[fin_n] = any_recv; fin_word[fin_n] = word; fin_name[fin_n++] = nm;
     }
     /* (a Class value's own test only where the type is wider) */
     if (gt != TY_POLY) { free(fin_cls.p); memset(&fin_cls, 0, sizeof fin_cls); }
@@ -6092,8 +6124,9 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
       buf_printf(b, "if ((%s).tag != SP_TAG_CLASS) goto _sp_dflt%d; ", fin_cls.p, t);
       dflt_label = 1;
     }
-    buf_printf(b, "sp_raise_cls(\"NotImplementedError\", \"spinel: a constant compiled as bound once is changed through a "
-                  "computed-name send of %s\"); _r%d = sp_box_nil(); break; }\n", fin_name[i], t);
+    if (fin_word[i]) emit_dsend_miss_args(c, id, argv + 1, argc - 1, b);
+    emit_computed_send_refusal(b, fin_word[i], fin_name[i]);
+    buf_printf(b, "; _r%d = sp_box_nil(); break; }\n", t);
     seen = sp_xrealloc(seen, sizeof(int) * (size_t)(nseen + narm + 8));
     seen[nseen++] = fin_sid[i];
   }

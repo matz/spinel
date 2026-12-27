@@ -755,12 +755,15 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
         free(args.p); free(pre.p);
         return 1;
       }
-      if (sp_streq(c->scopes[hmi].name, "to_hash")) buf_printf(b, "sp_%s_to_hash(", c->classes[hdef].c_name);
-      else { buf_puts(b, mc_method(c, &c->scopes[hmi])); buf_puts(b, "("); }
+      int hfn = scope_unspliced_fn(c, hmi);   /* (a yielding one's clone, given no block) */
+      if (hfn < 0 || c->scopes[hfn].ret != c->scopes[hmi].ret) unsupported(c, id, "Hash() of an object whose #to_hash yields");
+      if (hfn == hmi && sp_streq(c->scopes[hmi].name, "to_hash")) buf_printf(b, "sp_%s_to_hash(", c->classes[hdef].c_name);
+      else { buf_puts(b, mc_method(c, &c->scopes[hfn])); buf_puts(b, "("); }
       Buf hs = {0}, hbox = {0};
       emit_expr(c, av[0], &hs);
-      if (emit_arm_self_boxed(c, hci, hdef, hs.p, 0, &hbox)) buf_printf(b, "%s)", hbox.p);
-      else buf_printf(b, "(sp_%s *)(%s))", c->classes[hdef].c_name, hs.p);
+      const char *blk = kconv_blk_arg(c, hfn);
+      if (emit_arm_self_boxed(c, hci, hdef, hs.p, 0, &hbox)) buf_printf(b, "%s%s)", hbox.p, blk);
+      else buf_printf(b, "(sp_%s *)(%s)%s)", c->classes[hdef].c_name, hs.p, blk);
       free(hs.p); free(hbox.p);
     }
     else if (at == TY_NIL || empty_arr_lit) {

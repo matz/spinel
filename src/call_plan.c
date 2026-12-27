@@ -39500,8 +39500,8 @@ CplanClassHook cplan_conv_bridge_hook(Compiler *c, int i, const char *mname, TyK
   }
   if (ml.def_class < 0 || !c->scopes[tmi].reachable || !conv_takes_no_args(c, tmi)) return none;
   if (c->scopes[tmi].yields) {
-    /* (warn's #to_sym: by its clone that takes the block as a proc, none here) */
-    int pfi = sp_streq(mname, "to_sym") ? scope_proc_form_of(c, tmi) : -1;
+    /* (by its clone that takes the block as a proc, none here) */
+    int pfi = scope_proc_form_of(c, tmi);
     if (pfi < 0 || !conv_hook_callable(c, pfi)) return none;
     tmi = pfi;
   }

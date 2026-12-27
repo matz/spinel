@@ -4608,12 +4608,6 @@ spinel: test/reject/range_reopened_time_range.rb:9: a method the program defines
 spinel: test/reject/rational_include_method.rb:9: unsupported a method of a module included or prepended into Rational or Complex (define it in the class body instead): node N (CallNode `desc`) recv=RationalNode/ty14 argc=0
 spinel: 1 refusal, nothing written
 == test/reject/rational_include_method.rb [promote] rc=0
-== test/reject/rational_to_r_takes_block.rb [default] rc=1
-spinel: test/reject/rational_to_r_takes_block.rb:6: Kernel#Rational of an object whose #to_r takes a block (block_given? or yield): the conversion has no function of it to call
-spinel: 1 refusal, nothing written
-== test/reject/rational_to_r_takes_block.rb [promote] rc=1
-spinel: test/reject/rational_to_r_takes_block.rb:6: Kernel#Rational of an object whose #to_r takes a block (block_given? or yield): the conversion has no function of it to call
-spinel: 1 refusal, nothing written
 == test/reject/readonly_global_masgn.rb [default] rc=1
 spinel: test/reject/readonly_global_masgn.rb:3: unsupported assignment to `$$` as the variable of a for or a rescue: it is a read-only variable (CRuby raises NameError)
 == test/reject/readonly_global_masgn.rb [promote] rc=1

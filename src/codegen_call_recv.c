@@ -642,7 +642,7 @@ static void emit_obj_conv_call_mi(Compiler *c, int cid, int def, int mi, int by_
 static void emit_obj_conv_call(Compiler *c, int op, int def, const char *conv, int by_value, const char *recv, Buf *b) {
   TyKind ot = repr_of(c, op).as_ty;
   int cid = ty_is_object(ot) ? ty_object_class(ot) : def;
-  int mi = cplan_implied_target(c, ic_operand_host(c, op), op, cid, conv, 0, NULL);
+  int mi = scope_unspliced_fn(c, cplan_implied_target(c, ic_operand_host(c, op), op, cid, conv, 0, NULL));
   if (mi < 0) {
     buf_puts(b, "(sp_raise_cls(\"TypeError\", \"no implicit conversion\"), NULL)");
     return;

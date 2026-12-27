@@ -22435,10 +22435,11 @@ sp_Enumerator *sp_Enumerator_with_object_enum(sp_Enumerator *e, sp_RbVal memo) {
   return sp_enum_pairs_ewo(sp_box_poly_array(pairs), sp_box_obj(e, SP_BUILTIN_ENUMERATOR), memo);
 }
 
-/* a cycle or cycle(n) over a Range with no end is read as it is pulled, its first round never over; NULL for another */
+/* a cycle or cycle(n) over a Range with no end is read as it is pulled, its first round never over, and so is one over
+   a Range with no begin, whose walk raises when a member is asked for; NULL for another */
 static sp_Enumerator *sp_range_cycle_gen(sp_RbVal v, sp_int n, sp_bool counted) {
   if (v.tag != SP_TAG_OBJ || !v.v.p) return NULL;
-  if (v.cls_id == SP_BUILTIN_RANGE ? !((sp_Range *)v.v.p)->noend || ((sp_Range *)v.v.p)->nobeg
+  if (v.cls_id == SP_BUILTIN_RANGE ? !((sp_Range *)v.v.p)->noend && !((sp_Range *)v.v.p)->nobeg
                                    : v.cls_id != SP_BUILTIN_STR_RANGE || sp_srange_value(v.v.p).last != NULL) return NULL;
   SP_GC_ROOT_RBVAL(v);
   sp_Enumerator *w = sp_Enumerator_new_from(v); SP_GC_ROOT(w);

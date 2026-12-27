@@ -1,0 +1,21 @@
+[1, 2, 3]
+[1, 2]
+[1, 2]
+[1, 2, 3]
+[]
+[Infinity, Infinity, 0]
+["#<Enumerator: 1..:cycle>", "#<Enumerator: 1..:cycle(2)>"]
+1
+[5, 6, 7]
+[5, 6, 7]
+[1, 2, 3]
+[1, 2, 1, 2, 1]
+beginless: can't iterate from NilClass
+beginless twice: can't iterate from NilClass
+beginless, never: [[], [], []]
+beginless, unread: [#<Enumerator: ..3:cycle(2)>, #<Enumerator: ..3:cycle(2)>, #<Enumerator: ..3:cycle>]
+negative: attempt to take negative size
+[1, 2, 1, 2, 1]
+[1, 2, 1, 2]
+7
+[]

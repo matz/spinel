@@ -85,3 +85,13 @@ p make(6)
 
 # (nested calls)
 p Taken.new(Taken.new(Taken.new(Taken.new(Taken.new(Taken.new(Taken.new(Taken.new(8))))))))
+
+# (the word's value is the class)
+class Asked
+  if public_class_method(:new)
+    puts "true"
+  else
+    puts "false"
+  end
+end
+p Asked.new.class

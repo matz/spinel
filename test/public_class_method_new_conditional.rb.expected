@@ -13,3 +13,5 @@ private method 'new' called for class Late
 private method 'new' called for class Object
 [:own, "Object", 6]
 [:own, "Taken", [:own, "Taken", [:own, "Taken", [:own, "Taken", [:own, "Taken", [:own, "Taken", [:own, "Taken", [:own, "Taken", 8]]]]]]]]
+true
+Array

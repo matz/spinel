@@ -79085,7 +79085,7 @@ int desugar_inherited_new_words(Compiler *c) {
     char g[160];
     if (ok && nw && (cond || late) && snprintf(g, sizeof g, "$__spinel_newvis_%s", k) < (int)sizeof g) {
       for (int i = 0; i < nw; i++) {
-        int st[2] = { ast_gvar_write(nt, g, nt_new_node(nt, "TrueNode")), nt_new_node(nt, "NilNode") };
+        int st[2] = { ast_gvar_write(nt, g, nt_new_node(nt, "TrueNode")), nt_new_node(nt, "SelfNode") };
         int body = ast_stmts(nt, st, 2);
         nt_node_reset_keep_loc(nt, words[i], "ParenthesesNode");
         nt_node_set_ref(nt, words[i], "body", body);

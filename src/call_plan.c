@@ -14220,6 +14220,19 @@ static int pr_undef_not_yet(Compiler *c, int id, int cls, const char *name) {
   }
   return 1;
 }
+/* Is name (or its reader, for a writer name) a member of a Struct or Data class on program class cls's chain? Such a
+   member is a method the record holds no def for. */
+static int pr_struct_member(Compiler *c, int cls, const char *name) {
+  size_t nl = strlen(name);
+  if (nl && name[nl - 1] == '=') nl--;
+  for (int k = cls; k >= 0 && k < c->nclasses; k = c->classes[k].parent) {
+    const ClassInfo *ci = &c->classes[k];
+    if (!ci->is_struct && !ci->is_data) continue;
+    for (int j = 0; j < ci->nmembers; j++)
+      if (ci->ivars[j] && strlen(ci->ivars[j] + 1) == nl && !strncmp(ci->ivars[j] + 1, name, nl)) return 1;
+  }
+  return 0;
+}
 /* See call_plan.h. */
 PresenceKind cplan_presence(Compiler *c, int id, int cls, unsigned side, const char *name, CplanPresence *out) {
   MethodLookup ml = { .def_class = -1 };
@@ -14238,8 +14251,8 @@ PresenceKind cplan_presence(Compiler *c, int id, int cls, unsigned side, const c
     if (ny == 2) out->table = 1;
     /* (no version of the program's is live at the call: the table's entry is a def that runs later, or the one a
        later undef takes away. The record's none, as below, with the table's answer kept: a builtin method may
-       answer, and a later def does not) */
-    if (ny == 1) return PR_ABSENT;
+       answer, and a later def does not. A Struct or Data member reads its cells, as below) */
+    if (ny == 1 && !pr_struct_member(c, cls, name)) return PR_ABSENT;
   }
   if (pr_in_untyped_block(c, id)) return PR_TABLE;
   unsigned qside = (side & CT_OWN) && !(side & (CT_CMETHOD | CT_TOP)) && elab_has_multi_own(c, cls, 0, name) ? (side & ~CT_OWN) : side;

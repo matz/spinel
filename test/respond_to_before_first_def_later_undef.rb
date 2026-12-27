@@ -29,3 +29,17 @@ class G; end
 p G.new.respond_to?(:instance_eval), G.public_method_defined?(:instance_eval)
 class G; def instance_eval = 2; undef_method :instance_eval; end
 p G.new.respond_to?(:instance_eval)
+
+# Struct and Data members answer before a later def and undef
+S = Struct.new(:x)
+p S.new(1).respond_to?(:x), S.new(1).respond_to?(:x=), S.method_defined?(:x)
+class S; def x = 2; undef_method :x; end
+p S.new(1).respond_to?(:x), S.new(1).respond_to?(:x=)
+DD = Data.define(:y)
+p DD.new(y: 1).respond_to?(:y), DD.method_defined?(:y)
+class DD; undef_method :y; end
+p DD.new(y: 1).respond_to?(:y)
+class SS < Struct.new(:z); end
+p SS.new(1).respond_to?(:z)
+class SS; undef_method :z; end
+p SS.new(1).respond_to?(:z)

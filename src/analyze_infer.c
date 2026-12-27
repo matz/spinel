@@ -7919,6 +7919,7 @@ static int an_recv_may_be_under(Compiler *c, int recv, int k) {
    it, or a Method taken by a run-time name off a receiver that may be of its class? Asked where the sends are calls by
    now: one of a run-time name is a call of each name it may have. */
 static int an_method_is_named(Compiler *c, const Scope *sc) {
+  if (sc->is_ext_entry || sc->is_ext_method) return 1;   /* (a host calls it) */
   const NodeTable *nt = c->nt;
   const char *un = comp_scope_user_name(sc);
   const char *names[2] = { sc->name, un && !sp_streq(un, sc->name) ? un : NULL };

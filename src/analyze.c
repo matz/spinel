@@ -50480,6 +50480,60 @@ static int bo_may_be_dropped(Compiler *c, int id, int be, ANameHash *names) {
   return 1;
 }
 
+/* Does the program give any class or class object a method of `name` (a class value's `k.inspect(&b)` may be one):
+   by a def, an alias, or a word that makes one? */
+static int bo_program_makes(const NodeTable *nt, const char *name) {
+  static const char *const words[] = { "define_method", "define_singleton_method", "alias_method", "attr", "attr_reader", "attr_accessor", NULL };
+  NT_FOREACH_KIND(nt, NK_DefNode, d) if (sp_streq(nt_str(nt, d, "name"), name)) return 1;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) if (sp_streq(nt_str(nt, nt_ref(nt, a, "new_name"), "value"), name)) return 1;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int n = 0; const int *av = str_in(nt_str(nt, id, "name"), words) ? nt_call_args(nt, id, &n) : NULL;
+    for (int i = 0; av && i < n; i++) if (sp_streq(nt_str(nt, av[i], nt_kind(nt, av[i]) == NK_StringNode ? "content" : "value"), name)) return 1;
+  }
+  return 0;
+}
+/* Is call id one of a builtin's method that leaves a block unused (`"a".upcase(&make)`, `1.+(2, &make)`,
+   `Math.sqrt(4, &make)`), given a block expression that acts, or a literal no block is made of? CRuby evaluates and
+   converts it all the same; the builtin's lowering has no place for it. No method of the program's may have the name. */
+static int bo_builtin_ignores(Compiler *c, int id, int be) {
+  const NodeTable *nt = c->nt;
+  const char *name = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver");
+  NodeKind bk = nt_kind(nt, be);
+  if (!name || be < 0 || nt_kind(nt, id) != NK_CallNode) return 0;
+  if (!bo_may_act(c, be) && bk != NK_IntegerNode && bk != NK_FloatNode && bk != NK_StringNode && bk != NK_TrueNode &&
+      bk != NK_FalseNode && bk != NK_ArrayNode && bk != NK_HashNode) return 0;
+  if (recv < 0) {   /* (a Kernel function: `Float("1.5", &make)`; the table has no block use for these) */
+    static const char *const kfn[] = { "Integer", "Float", "String", "Array", "Hash", "Rational", "Complex", "format",
+                                       "sprintf", "puts", "print", "p", "rand", "srand", "sleep", "putc", NULL };
+    if (!str_in(name, kfn)) return 0;
+  }
+  else if (nt_is_const_ref_kind(nt_kind(nt, recv))) {
+    BlockUse u = const_node_class_index(c, recv) >= 0 ? BU_UNPROVED
+                 : builtin_cmethod_block_use(nt_str(nt, recv, "name"), name, NULL, NULL);
+    if (u != BU_IGNORES && u != BU_IGNORES_WARNS) return 0;
+  }
+  /* (a Proc's binding is told by the shape of its call: the eval on it that is rewritten) */
+  else if (!builtin_name_ignores_block(name) || sp_streq(name, "binding")) return 0;
+  if (an_user_defines_or_reads(c, name) || an_user_defines_or_reads(c, METHOD_MISSING_NAME)) return 0;
+  if (bo_program_makes(nt, name) || bo_program_makes(nt, METHOD_MISSING_NAME)) return 0;
+  NT_FOREACH_KIND(nt, NK_DefinedNode, d) if (nt_subtree_contains(nt, d, id)) return 0;
+  return 1;
+}
+/* The conversion of a block operand no method takes: `proc(&e) unless e.nil?`, which raises the `&`'s TypeError */
+static int bo_convert(NodeTable *nt, int e) {
+  int ba = nt_new_node(nt, "BlockArgumentNode");
+  nt_node_set_ref(nt, ba, "expression", e);
+  int pr = ast_call(nt, -1, "proc", -1);
+  nt_node_set_ref(nt, pr, "block", ba);
+  nt_mark_builtin_call(nt, pr);
+  int un = nt_new_node(nt, "UnlessNode"), nn = ast_call(nt, nt_clone_subtree(nt, e), "nil?", -1);
+  nt_mark_builtin_call(nt, nn);
+  nt_node_set_ref(nt, un, "predicate", nn);
+  nt_node_set_ref(nt, un, "statements", ast_stmts(nt, &pr, 1));
+  return un;
+}
+
 /* `recv.m(args, &expr)`: Ruby evaluates the receiver, then the arguments, then
    the block expression. The emitted C passes the block as one more function
    argument (or hoists it ahead of a Class-value dispatch, #4992), and C leaves
@@ -50525,7 +50579,8 @@ static void desugar_block_arg_order(Compiler *c, int from, int count) {
        rebind it (`m((s = :downcase), &s)`): a block made from it keeps what
        it read, so s is read in its turn */
     int lread = nt_kind(nt, be) == NK_LocalVariableReadNode;
-    if (!seq && !lread && !bo_may_act(c, be)) continue;
+    int ign = !seq && !lread && !is_super && bo_builtin_ignores(c, id, be);
+    if (!seq && !lread && !ign && !bo_may_act(c, be)) continue;
     if (is_super && (seq || !lread || bo_may_act(c, be))) continue;
     int recv = nt_ref(nt, id, "receiver");
     int safe = recv >= 0 && nt_safe_nav(nt, id);
@@ -50567,13 +50622,13 @@ static void desugar_block_arg_order(Compiler *c, int from, int count) {
     /* An ordinary << can lower to a mutation that ignores the block, and
        a method that takes none leaves the operand out of its call.
        Evaluate its block operand even when nothing ahead of it acts. */
-    if (!plain || (!ahead && !seq && !rebound && !lookup && !push && !bo_may_be_dropped(c, id, effect, &names))) continue;
+    if (!plain || (!ahead && !seq && !rebound && !lookup && !push && !ign && !bo_may_be_dropped(c, id, effect, &names))) continue;
     Scope *sc = comp_scope_of(c, id);
     if (!sc) continue;
     int *av = an > 0 ? sp_xmalloc(sizeof(int) * (size_t)an) : NULL;
     if (an > 0 && !av) continue;
     for (int k = 0; k < an; k++) av[k] = av0[k];
-    int first = nt->count, nops = 3 + an + pn;
+    int first = nt->count, nops = 4 + an + pn;
     for (int k = 0; k < an; k++) {
       int en = 0;
       if (nt_kind(nt, av[k]) == NK_KeywordHashNode) nt_arr(nt, av[k], "elements", &en);
@@ -50631,6 +50686,10 @@ static void desugar_block_arg_order(Compiler *c, int from, int count) {
       }
     }
     int nbe = bo_hoist(&h, be, 0);
+    if (ign) {
+      h.stm[h.ns++] = bo_convert(nt, nbe);
+      nt_node_set_ref(nt, id, "block", -1);
+    }
     if (h.ns == 0) { free(h.stm); free(av); continue; }
     nt_node_set_ref(nt, blk, "expression", nbe);
     if (args >= 0) nt_node_set_arr(nt, args, "arguments", av, an);

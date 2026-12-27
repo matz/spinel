@@ -36,3 +36,21 @@ show("boxed count not one") { Time.at(0, n[2], units[0]) }
 show("boxed Float") { Time.at(0, n[1], units[0]) }
 args = [0, B, :millisecond]
 show("splat") { Time.at(*args) }
+# (past a word: a Bignum, and a Float that has no fraction)
+show("big") { Time.at(0, 2**64 + 1, :usec) }
+show("big neg") { Time.at(0, -(2**64 + 1), :usec) }
+show("big no unit") { Time.at(0, 2**64 + 1) }
+show("big nsec") { Time.at(0, 2**80 + 7, :nsec) }
+show("big in") { Time.at(0, 2**64 + 1, in: "UTC") }
+show("Float in") { Time.at(0, 1.5, in: "UTC") }
+show("Rational in") { Time.at(0, 3r / 2, in: "UTC") }
+show("Float ms") { Time.at(0, 2.0**63, :millisecond) }
+show("Float neg") { Time.at(0, -(2.0**63), :millisecond) }
+show("Float us") { Time.at(0, 2.0**70, :usec) }
+show("Float frac") { Time.at(0, 4503599627370497.5, :usec) }
+show("Float small") { Time.at(0, 1e-3, :usec) }
+u = [:usec, 1][0]
+show("unit big") { Time.at(0, 2**64 + 1, u) }
+show("unit Float") { Time.at(0, 2.0**70, u) }
+# (the lowest second a word holds, reached by the count's borrow)
+show("low edge") { Time.at(-9218760350836348420, -4611686018427387904, :millisecond) }

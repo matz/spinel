@@ -7445,6 +7445,9 @@ static void bx_resolve_for(Compiler *c, BoxedSt *bx, int recv) {
 static int boxed_store_of(Compiler *c, int v, int *fit) {
   if (g_infer_optimistic) return BOXED_STORE_NONE;
   int k = value_kind(c, v);
+  /* (under promote a boxed Integer may be one past the word, which an
+     Array of Integers has no room for) */
+  if (g_promote_mode && k >= 0 && (k & VK_BASE_MASK) == TY_INT && infer_type(c, v) == TY_POLY) return BOXED_STORE_NUMERIC;
   if (k >= 0 && (k & VK_BASE_MASK) != VK_EMPTY) { *fit = k; return BOXED_STORE_KIND; }
   if (k == VK_UNSETTLED) return BOXED_STORE_NONE;
   return BOXED_STORE_ANY;

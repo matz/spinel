@@ -1031,7 +1031,7 @@ extern CgFaceLive g_face_live;
    frame named by g_proc_return_home (a C expr reading the proc's capture). */
 int cmethod_takes_self_cls(Compiler *c, const Scope *s);
 int cmethod_needs_specialization(Compiler *c, int mi, int ci, int def_cls, int *has_new);   /* analyze_scope.c */
-int cmethod_copy_for_override_only(Compiler *c, int mi, int ci, int def_cls, int sibling_ok);             /* analyze_scope.c */
+int cmethod_copy_for_override_only(Compiler *c, int mi, int ci, int def_cls, int sibling_ok, int new_ok);            /* analyze_scope.c */
 int cmethod_copy_for_new_only(Compiler *c, int mi, int ci, int def_cls);                    /* analyze_scope.c */
 /* A copy of an inherited class method folded into the original it was made
    from (cm_fold_plan, codegen.c): the original takes the receiving class and,
@@ -1042,7 +1042,9 @@ int cm_fold_host_of(int si);   /* the original copy si folds into, -1 for none *
    How many it wrote */
 int cm_fold_emit_arms(Compiler *c, int id, Scope *encl, int smi, const char *key, Buf *b,
                       void (*emit_arm)(Compiler *, int, Scope *, int, int, Buf *));
-int cm_fold_marks_call(int id);   /* (SPINEL_CM_FOLD_CHECK) a call the check marks */
+int cm_fold_marks_call(int id);   /* a call the comparison of the two marks */
+/* The bare `new` at id of a fold host built class k in an arm of its switch on the receiving class */
+void cm_fold_new_arm(int id, int k);
 enum { CM_SELF_LIST = 2 };   /* (cmethod_takes_self_cls: for a bare list or query of the instance methods alone) */
 /* self, boxed, in method scope s of class s->class_id: a builtin's reopening holds it as the builtin's own value */
 void emit_reopen_self_boxed(Compiler *c, Scope *s, Buf *b);

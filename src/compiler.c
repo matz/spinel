@@ -2030,9 +2030,19 @@ static VoAction range_value_node(VoWalk *w, int node, int depth, void *ud) {
   case NK_CallNode: {
     const char *nm = nt_str(nt, node, "name");
     int recv = nt_ref(nt, node, "receiver"), mi = -1;
-    static const char *const elem_rd[] = { "[]", "at", "fetch", "first", "last", "sample", NULL };
-    if (recv >= 0 && nm && str_in(nm, elem_rd) && array_src_holds_range(w, c, recv, depth + 1))
+    static const char *const elem_rd[] = { "[]", "at", "fetch", "first", "last", "sample", "dig", "find", "detect", "pop",
+                                           "shift", "delete", "delete_at", NULL };
+    /* (an object whose class is under no builtin holds no elements: `@svc.find(1)` runs its own method, below) */
+    TyKind rt = recv >= 0 ? comp_ntype(c, recv) : TY_UNKNOWN;
+    int plain = ty_is_object(rt) && comp_ty_ary_root(c, rt) < 0;
+    if (recv >= 0 && nm && !plain && str_in(nm, elem_rd) && array_src_holds_range(w, c, recv, depth + 1))
       return VO_STOP_1;
+    /* (a send of a name only the run gives may be any of them) */
+    if (recv >= 0 && nm && !plain && is_send_family(nm)) {
+      int an = 0; const int *av = nt_call_args(nt, node, &an);
+      if (an && nt_kind(nt, av[0]) != NK_SymbolNode && nt_kind(nt, av[0]) != NK_StringNode &&
+          array_src_holds_range(w, c, recv, depth + 1)) return VO_STOP_1;
+    }
     if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) mi = comp_self_call_mi(c, node, nm);
     else if (ty_is_object(comp_ntype(c, recv))) {
       int k = ty_object_class(comp_ntype(c, recv));

@@ -155,7 +155,7 @@ static void mtab_note(Compiler *c, MtSite s) {
    public_method made a method), and the read is the call's as it was. */
 static void frame_call_names(Compiler *c, int fn, const char **own, const char **tgt) {
   const NodeTable *nt = c->nt;
-  const char *nm[2];
+  const char *nm[CALL_NAMES_MAX];
   int n = call_node_names(c, fn, nm);
   *own = n > 0 ? nm[0] : NULL;
   *tgt = n > 1 ? nm[1] : NULL;
@@ -260,7 +260,7 @@ static const char *why_name(int why) {
    shadow its scope reaches through the prepend chain, or the name its
    proc-form clone runs under? */
 static int super_reads_own_name(Compiler *c, int fn, const char *name) {
-  const char *own[2];
+  const char *own[CALL_NAMES_MAX];
   int n = call_node_names(c, fn, own);
   for (int i = 0; i < n; i++)
     if (own[i] && sp_streq(own[i], name)) return 1;
@@ -330,7 +330,7 @@ static const char *reader_family(Compiler *c, const MtSite *s) {
     return sym && sp_streq(sym, name) ? "send" : "implied";
   }
   if (k == NK_DefinedNode) return "presence";
-  const char *own[2];
+  const char *own[CALL_NAMES_MAX];
   int n = call_node_names(c, fn, own);
   for (int i = 0; i < n; i++)
     if (own[i] && sp_streq(own[i], name)) return "call";
@@ -340,7 +340,7 @@ static const char *reader_family(Compiler *c, const MtSite *s) {
   if (host != fn && ic_node_calls_name(c, host, name, s->side == MTS_CMETH)) return "implied";
   /* ...or the call's own, where the name is the host call's (the Range a `clamp` is given: its question of `clamp`) */
   if (host != fn) {
-    const char *hn[2];
+    const char *hn[CALL_NAMES_MAX];
     int nh = call_node_names(c, host, hn);
     for (int i = 0; i < nh; i++)
       if (hn[i] && sp_streq(hn[i], name)) return "call";

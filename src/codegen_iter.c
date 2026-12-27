@@ -343,6 +343,14 @@ int yield_target_push(int block, int saved_block, const char *owner, int nren,
   return 0;
 }
 int yield_target_cur(void) { return g_ytgt_cur; }
+/* Is `block`, which a splice makes current, the block current at its call
+   site (forwarded: `run(x, &b)`, a bare `super`) with an entry of its own?
+   The fallback already names its target then, with the proc and lowered
+   context its yields bind: they stay. Set to the block itself, its body's
+   `yield` found no block (LocalJumpError). */
+int yield_target_kept(int block, int saved_block) {
+  return block >= 0 && block == saved_block && g_ytgt_cur >= 0 && g_ytgt[g_ytgt_cur].blk == block;
+}
 void yield_target_pop(int pushed, int saved_cur) {
   if (pushed) g_nytgt--;
   g_ytgt_cur = saved_cur;
@@ -938,13 +946,8 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   char selfbuf[64];
   char cm_selfbuf[32];   /* the class token an inlined class method's self names */
   /* Nested `yield` inside the block body should chain to the block that was
-     active before this inline, not to the inner block. A forwarded block
-     (`def run2(x, &b) = run(x, &b)`) with a yield-target entry is the block
-     current here, and the fallback already names its own target, with the
-     proc and lowered context its yields bind: they stay. Set to the block
-     itself, its body's `yield` found no block (LocalJumpError). */
-  int fwd_kept = block >= 0 && block == saved_block && g_ytgt_cur >= 0 &&
-                 g_ytgt[g_ytgt_cur].blk == block;
+     active before this inline, not to the inner block. */
+  int fwd_kept = yield_target_kept(block, saved_block);
   /* the caller's block context, before the lines below switch to the
      callee's: the receiver and the arguments are emitted under it */
   InlineBlockCtx caller_bc;
@@ -992,7 +995,7 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
      call-site code at the depth BEFORE this inline's renames */
   g_cg.yield.block_nren = (block == saved_block) ? sv_yield.block_nren : saved_nren;
   /* ... and, the same way, the &block name of the scope that owns it */
-  g_cg.yield.block_owner_param_name = (block == saved_block) ? sv_yield.fallback_param_name : sv_yield.block_param_name;
+  if (!fwd_kept) g_cg.yield.block_owner_param_name = (block == saved_block) ? sv_yield.fallback_param_name : sv_yield.block_param_name;
   g_cg.yield.proc_ref = fwd_yield_proc;   /* NULL clears it for a normal inline */
   g_cg.yield.proc_expr = fwd_yield_proc ? fwd_value : -1;
   g_cg.yield.proc_expr_ref = fwd_yield_proc;

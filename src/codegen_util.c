@@ -1688,6 +1688,31 @@ static int untyped_call_held_boxed(const Compiler *c, int id) {
   return memo[id] == 1;
 }
 
+/* The block whose own tail is the value of the yield spliced here: the
+   yield's block, or, where that one ends in a yield again (`wrap { yield }`,
+   or the `{ |__fwd| yield __fwd }` a named &block forwards as), the block a
+   level further out that the splice runs (#4495). Each block passed on the
+   way can also leave with a `next v`: *next is the join of those, the
+   answering block's own included, and *carried whether the first block has
+   one (its splice then ends in a carrier). -1 with no block here. */
+int yield_answering_block(const Compiler *c, TyKind *next, int *carried) {
+  const NodeTable *nt = c->nt;
+  int blk = g_cg.yield.block_id;
+  *next = TY_UNKNOWN; *carried = 0;
+  for (int k = 1; blk >= 0; k++) {
+    int body = nt_ref(nt, blk, "body"), n = 0;
+    const int *st = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
+    TyKind nx = n > 0 ? block_next_value_ntype(c, body) : TY_UNKNOWN;
+    if (!ty_is_unknown_or_void(nx)) {
+      *next = *next == TY_UNKNOWN ? nx : ty_unify(*next, nx);
+      if (k == 1) *carried = 1;
+    }
+    if (n <= 0 || nt_kind(nt, st[n - 1]) != NK_YieldNode || yield_block_out(k) < 0) break;
+    blk = yield_block_out(k);
+  }
+  return blk;
+}
+
 int sp_yield_site_type(const Compiler *c, int id, TyKind *out) {
   /* an untyped call that is held boxed reads as the box: the emitters around
      it took an untyped value as it is, and the box went raw into a String
@@ -1737,25 +1762,19 @@ int sp_yield_site_type(const Compiler *c, int id, TyKind *out) {
   const int *bb = bbody >= 0 ? nt_arr(c->nt, bbody, "body", &bn) : NULL;
   if (bn <= 0 || !bb) return 0;
   int tail = bb[bn - 1];
-  /* A block whose tail is itself a yield (`wrap { yield }`, or the
-     `{ |__fwd| yield __fwd }` a named &block forwards as) answers what the
-     block one level out answers, the one the splice will run: the same
-     rule emit_boxed applies (#4495), so the two agree on the type of one
-     node, a level further out for each tail that is a yield again. That
-     tail's own cache is the union over every expansion. */
-  for (int k = 1; nt_kind(c->nt, tail) == NK_YieldNode &&
-                  yield_block_out(k) >= 0; k++) {
-    int fbody = nt_ref(c->nt, yield_block_out(k), "body");
-    int fn = 0; const int *fb = fbody >= 0 ? nt_arr(c->nt, fbody, "body", &fn) : NULL;
-    if (fn <= 0 || !fb) break;
-    tail = fb[fn - 1];
-  }
+  /* The answer is the tail of the block the splice runs last
+     (yield_answering_block, as emit_boxed reads it): a tail yield's own
+     cache is the union over every expansion. */
+  TyKind nx; int carried;
+  int ab = yield_answering_block(c, &nx, &carried);
+  int abody = nt_ref(c->nt, ab, "body"), an = 0;
+  const int *as = abody >= 0 ? nt_arr(c->nt, abody, "body", &an) : NULL;
+  if (an > 0) tail = as[an - 1];
   TyKind bt = comp_ntype_settled(c, tail);
   /* a `next v` leaves the block with v: the value is the tail OR any next
      (`{ |i| next 7 if i == 1; nil }` is 7 or nil, not nil). A void tail (a
      `raise`) beside a `next v` joins as nil, as yield_value_type's does:
      the site's value is v's, not another site's. */
-  TyKind nx = block_next_value_ntype(c, bbody);
   if (bt == TY_VOID && !ty_is_unknown_or_void(nx)) bt = TY_NIL;
   /* only a CONCRETE per-site answer overrides the cache; an unresolved tail
      leaves the node's own (unified) type in place */

@@ -6089,6 +6089,14 @@ static void yvt_first_join(TyKind *result, int *fixed, TyKind t) {
   if (!*fixed) { *result = t; *fixed = 1; return; }
   if (t != TY_UNKNOWN) *result = ty_unify(*result, t);
 }
+/* Is `cid` a call in method mi itself that is no site of its yield: one with
+   no literal block, which hands mi's own on or passes a proc? One with a
+   literal block is a site as any other (`r(n - 1) { "s" }` in r), unless
+   `first`: the type every site then takes is an outside caller's. */
+static int yvt_recursive_forward(Compiler *c, int cid, int mi, int first) {
+  if ((int)(comp_scope_of(c, cid) - c->scopes) != mi) return 0;
+  return first || nt_kind(c->nt, nt_ref(c->nt, cid, "block")) != NK_BlockNode;
+}
 TyKind yield_value_type(Compiler *c, int mi) {
   for (int i = 0; i < c->an.yvt_depth; i++) {
     if (c->an.yvt_mi[i] == mi) {
@@ -6116,15 +6124,17 @@ TyKind yield_value_type(Compiler *c, int mi) {
      sorting them all for each method's value was a third of a Rails
      program's fixpoint. */
   int nsite = 0, csite = 0, si = 0, *site = NULL;
+  /* does the first site that answers decide (a method spliced per site), or do all of them join (yvt_unify_all)? */
+  int first = (c->scopes[mi].yields || c->scopes[mi].is_lowered_yield) && !c->an.yvt_unify_all;
   int mi_init = is_initialize_name(c->scopes[mi].name ? c->scopes[mi].name : "") && c->scopes[mi].yields;
   int saved_init = c->an.yvt_mi_init, saved_init_mi = c->an.yvt_mi_init_mi;
   c->an.yvt_mi_init = mi_init; c->an.yvt_mi_init_mi = mi;
   for (int ii; (ii = yvt_it_next(&yit)) >= 0; ) {
     int cid = y->ids[ii];
     if (!yvt_may_reach(c, ii, mi)) continue;
-    /* skip calls that live inside method mi itself (recursive self-calls);
-       only external call sites provide a concrete block value type */
-    if ((int)(comp_scope_of(c, cid) - c->scopes) == mi) continue;
+    /* skip calls inside method mi itself that hand its own block on, and,
+       where the first site decides, those with a block of their own */
+    if (yvt_recursive_forward(c, cid, mi, first)) continue;
     if (!yvt_reaches(c, cid, mi)) {
       if (yvt_poly_recv_may_reach(c, cid, mi)) poly_site = 1;
       continue;
@@ -6134,8 +6144,6 @@ TyKind yield_value_type(Compiler *c, int mi) {
   }
   c->an.yvt_mi_init = saved_init; c->an.yvt_mi_init_mi = saved_init_mi;
   prog_sort(c, site, nsite, y->ids);
-  /* does the first site that answers decide (a method spliced per site), or do all of them join (yvt_unify_all)? */
-  int first = (c->scopes[mi].yields || c->scopes[mi].is_lowered_yield) && !c->an.yvt_unify_all;
   int fixed = 0;   /* (first: a site has decided; only the proc sites after it still join) */
   /* a site whose `next` values and tail give no one type keeps the yield typed by its first site alone */
   int as_before = 0;
@@ -6290,7 +6298,7 @@ int yield_block_tails(Compiler *c, int mi, int *out, int max) {
     int blk = nt_ref(nt, cid, "block");
     if (!yvt_may_reach(c, ii, mi)) continue;
     int fwd_args = y->fwd ? y->fwd[ii] : yvt_call_forwards_block(nt, cid);
-    if ((int)(comp_scope_of(c, cid) - c->scopes) == mi) continue;
+    if (yvt_recursive_forward(c, cid, mi, 0)) continue;
     if (!yvt_reaches(c, cid, mi)) continue;
     if (fwd_args || nt_call_has_block_arg(nt, cid)) {
       /* a proc value of the call's own: a literal's tail, as a literal
@@ -6487,6 +6495,15 @@ TyKind method_block_value(Compiler *c, int mi) {
   if (ty_is_int_or_float(t) && yield_value_diverges(c, mi)) return TY_POLY;
   return t;
 }
+static const YieldAsk *yield_ask_top;
+int yield_ask_enter(YieldAsk *a, int mi, YieldAskKind kind) {
+  for (const YieldAsk *f = yield_ask_top; f; f = f->up)
+    if (f->mi == mi && f->kind == kind) { infer_memo_recursion_cut(); return 0; }
+  *a = (YieldAsk){ mi, kind, yield_ask_top };
+  yield_ask_top = a;
+  return 1;
+}
+void yield_ask_leave(const YieldAsk *a) { yield_ask_top = a->up; }
 /* Every tail yield_block_tails finds, past the caller's buffer *out of max too: a full one may have left some out, so
    *out is then an array of its own, which the caller frees. Answers their count. */
 int yield_block_tails_all(Compiler *c, int mi, int **out, int max) {
@@ -6504,8 +6521,15 @@ int yield_block_tails_all(Compiler *c, int mi, int **out, int max) {
    accumulator that receives yield results must then hold a poly element (an
    sp_IntArray built from an object-returning block miscompiles, #2454). Reuses
    yield_value_type's site scan with the first-concrete break disabled. */
+static int yield_value_diverges_scan(Compiler *c, int mi);
 int yield_value_diverges(Compiler *c, int mi) {
-  if (mi < 0 || !c->scopes[mi].yields) return 0;
+  YieldAsk ask;
+  if (mi < 0 || !c->scopes[mi].yields || !yield_ask_enter(&ask, mi, YA_DIVERGES)) return 0;
+  int r = yield_value_diverges_scan(c, mi);
+  yield_ask_leave(&ask);
+  return r;
+}
+static int yield_value_diverges_scan(Compiler *c, int mi) {
   int sv = c->an.yvt_unify_all; c->an.yvt_unify_all = 1;
   TyKind t = yield_value_type(c, mi);
   c->an.yvt_unify_all = sv;
@@ -7544,7 +7568,7 @@ int an_fwd_block_callable_value(Compiler *c, int id) {
 
 TyKind dispatch_ret_over(Compiler *c, int cid, const char *name, int cmeth, int base_mi, TyKind r,
                          int call_id) {
-  int nd = 0;
+  int nd = 0, opw = call_id >= 0 && nt_int(c->nt, call_id, "op_write", 0);
   const int *ds = call_id >= 0 && cplan_pinned(c, call_id) ? NULL : comp_descendants(c, cid, &nd);
   for (int i = 0; i < nd; i++) {
     /* (a descendant no reached code names has no instance, and the dispatch
@@ -7554,8 +7578,10 @@ TyKind dispatch_ret_over(Compiler *c, int cid, const char *name, int cmeth, int 
     if (c->classes[ds[i]].unreferenced) continue;
     int kmi = call_target(c, call_id, ds[i], name, cmeth ? CT_CMETHOD : 0, NULL);
     if (kmi < 0 || kmi == base_mi) continue;
-    r = ty_unify(r, call_id >= 0 && c->scopes[kmi].yields ? method_call_ret(c, kmi, call_id)
-                                                          : (TyKind)c->scopes[kmi].ret);
+    TyKind kr = call_id >= 0 && c->scopes[kmi].yields ? method_call_ret(c, kmi, call_id) : (TyKind)c->scopes[kmi].ret;
+    /* (`x op= v` leaves x the class it has where an override answers an object of a class below it) */
+    if (opw && ty_is_object(r) && ty_is_object(kr) && is_descendant(c, ty_object_class(kr), ty_object_class(r))) continue;
+    r = ty_unify(r, kr);
   }
   return r;
 }

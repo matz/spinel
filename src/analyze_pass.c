@@ -21260,11 +21260,14 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
   if (vk == NK_YieldNode) {
     Scope *sc = comp_scope_of(c, v);
     if (!sc) return 0;
+    YieldAsk ask;
+    if (!yield_ask_enter(&ask, (int)(sc - c->scopes), YA_WIDEN)) return 0;
     int tl[32], saved = yield_block_tails_next, ch = 0;
     yield_block_tails_next = 1;
     int n = yield_block_tails(c, (int)(sc - c->scopes), tl, 32);
     yield_block_tails_next = saved;
     for (int i = 0; i < n; i++) ch |= widen_boxed_array_sources(c, tl[i], elem, depth + 1);
+    yield_ask_leave(&ask);
     return ch;
   }
   if (ty_is_array(vt) && !cond) {
@@ -39051,7 +39054,7 @@ static void cr_collect_name_versions(Compiler *c, int id, const char *nm, char *
   if (nm && ct_version_marked(c, nm)) ct_version_classes(c, id, nm, cr_mark_version, &m);
 }
 static void cr_collect_versions(Compiler *c, const NodeTable *nt, int id, char ***out, int *n, int *cap) {
-  const char *names[2];
+  const char *names[CALL_NAMES_MAX];
   CrMarks m = { out, n, cap };
   /* a copy of an object: the initialize_copy entry it runs where it may meet none (cplan_copy_hook_fn), which no call
      names */

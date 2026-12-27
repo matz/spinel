@@ -6256,6 +6256,8 @@ sp_RbVal sp_poly_arr_get_aon_cold(sp_RbVal a, sp_int i) { a = sp_arr_res(a);
 
 static void sp_poly_obj_aref_chk(sp_RbVal v, sp_RbVal key);   /* defined below */
 sp_RbVal sp_poly_arr_get_hash_cold(sp_RbVal a, sp_int i) {
+  /* an Array of one kind of element, the common one here (the general Array is the caller's) */
+  if (a.tag == SP_TAG_OBJ && a.v.p && sp_poly_is_array_kind(a.cls_id)) return sp_poly_arr_get(a, i);
   /* a bare Object.new or BasicObject.new has no #[]: the NoMethodError naming
      the index, where the read answered nil (here, out of the hot path, as the
      emitter's guard ahead of each read cost optcarrot's pixel loops) */
@@ -8933,6 +8935,8 @@ sp_PolyArray *sp_poly_transpose_rows(sp_PolyArray *a) {
 }
 
 sp_int sp_poly_size_n(sp_RbVal v, sp_bool *none) {
+  /* an Array or a Hash first: the common ones */
+  if (v.tag == SP_TAG_OBJ && v.v.p && (sp_poly_is_array_kind(v.cls_id) || sp_poly_is_hash_kind(v.cls_id))) return sp_poly_length(v);
   /* MatchData#size is its group count, 0 never: it had no arm */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_MATCHDATA && v.v.p) return sp_MatchData_length((sp_MatchData *)v.v.p);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) { sp_frange_iter_raise((*(sp_FloatRange *)v.v.p), 0); return 0; }  /* a Float range has no size (TypeError) */

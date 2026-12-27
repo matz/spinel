@@ -23882,6 +23882,8 @@ static int walk_row_store_fits(Compiler *c, int v, TyKind et) {
   return walk_row_value_fits(infer_type(c, v), et);
 }
 static int walk_row_param_kept(Compiler *c, int s, const char *nm, TyKind row, int depth, int local);
+static int walk_row_variable_kept(Compiler *c, int w, TyKind row, int depth);
+static int walk_row_answers_kept(Compiler *c, const char *mn, int any_args, TyKind row, int depth);
 /* A read r yielded by a method of the program (an Enumerable method a
    builtin defines in Ruby, `yield x, i` in each_with_index): the row goes
    to the block of each call of that method, whose parameter at the same
@@ -23997,7 +23999,9 @@ static int walk_row_yield_kept(Compiler *c, int s, int r, TyKind row, int depth)
   return 1;
 }
 /* The names one walk has found to keep the row (walk_row_param_kept answered 1), each walked once however many copies of
-   it there are. Emptied by each walk's first ask, as a round's types decide it. */
+   it there are. Emptied by each walk's first ask, as a round's types decide it. `local` is a local's flag, or tells a
+   method's name (its calls' answers) and the other variables (by the kind of their reads) apart. */
+enum { WALK_ROW_ANSWERS = 2, WALK_ROW_VARIABLE = 4 };
 static struct { int n, cap; struct WalkRowKept { int s, local; TyKind row; const char *nm; } *v; } walk_row_kept;
 static int walk_row_kept_has(int s, const char *nm, TyKind row, int local) {
   for (int i = 0; i < walk_row_kept.n; i++) {
@@ -24034,6 +24038,8 @@ static int walk_row_value_of(const NodeTable *nt, int n, int p) {
 static int walk_row_written_kept(Compiler *c, int n, const char *nm, TyKind row, int depth, int local) {
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
+  int ms = n >= 0 ? c->nscope[n] : -1, ln = 0, lv[16];
+  if (ms >= 0 && c->scopes[ms].def_node >= 0 && c->scopes[ms].name) ln = method_value_leaves(c, ms, lv, 16);
   for (; n >= 0; local = 1) {
     for (int w = comp_lwrite_of_value(c, n); w >= 0; w = comp_lwrite_next(c, w)) {
       const char *wn = nt_str(nt, w, "name");
@@ -24042,59 +24048,125 @@ static int walk_row_written_kept(Compiler *c, int n, const char *nm, TyKind row,
       if (depth >= 4 || !walk_row_param_kept(c, c->nscope[w], wn, row, depth + 1, local)) return 0;
       walk_row_kept_add(c->nscope[w], wn, row, local);
     }
+    /* a method's value: what its calls do with it */
+    for (int i = 0; i < ln; i++)
+      if (lv[i] == n && (depth >= 4 || !walk_row_answers_kept(c, c->scopes[ms].name, 1, row, depth))) return 0;
     int p = par && n < nt->count ? par[n] : -1;
+    if (p >= 0 && nt_ref(nt, p, "value") == n && !walk_row_variable_kept(c, p, row, depth)) return 0;
     n = p >= 0 && walk_row_value_of(nt, n, p) ? p : -1;
   }
   return 1;
 }
+static int walk_row_read_kept(Compiler *c, int r, const char *nm, TyKind row, int depth, int local);
 static int walk_row_param_kept(Compiler *c, int s, const char *nm, TyKind row, int depth, int local) {
   const NodeTable *nt = c->nt;
-  TyKind et = row == TY_INT_ARRAY ? TY_INT : TY_FLOAT;
   for (int e = comp_vsite_first(c, VS_READ, NK_LocalVariableReadNode, nm, s); e >= 0; e = comp_vsite_next(c, e)) {
     int r = comp_vsite_var(c, e);
     if (nt_kind(nt, r) != NK_LocalVariableReadNode || c->nscope[r] != s || !sp_streq(nt_str(nt, r, "name"), nm))
       continue;
-    /* the value of a local's write (`x = row`, or the program block's
-       parameter an inlined each_with_index binds): that local's reads
-       decide too */
-    if (!walk_row_written_kept(c, r, nm, row, depth, 1)) return 0;
-    int p = comp_recv_parent(c, r);
-    if (p < 0 && !walk_row_yield_kept(c, s, r, row, depth)) return 0;
-    const char *cn = p >= 0 && nt_kind(nt, p) == NK_CallNode ? nt_str(nt, p, "name") : NULL;
-    if (!cn) continue;
-    int blk = nt_ref(nt, p, "block");
-    int a = nt_ref(nt, p, "arguments"), an = 0;
-    const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
-    int first = -1;   /* the first argument stored, -1 for a call that stores none */
-    /* a push or `r[i] = 0.5` on the row itself is left to the typed row:
-       the emitter refuses it there, and a boxed row built typed
-       (`Array.new(n) { Array.new(m, 0) }`) would store it into a widened
-       copy. On a local the row was written to, the local widened to a copy
-       and the store was lost. */
-    if ((is_push_alias(cn) || sp_streq(cn, "[]=")) && !local) continue;
-    if (is_push_alias(cn) || sp_streq(cn, "unshift") || sp_streq(cn, "prepend")) first = 0;
-    else if (sp_streq(cn, "insert")) first = 1;
-    else if (sp_streq(cn, "[]=")) first = an - 1;
-    else if (sp_streq(cn, "fill")) first = blk >= 0 ? an : 0;
-    else if (sp_streq(cn, "concat") || sp_streq(cn, "replace")) {
-      /* another Array's elements: one of the row's own kind */
-      for (int k = 0; k < an; k++) {
-        TyKind at = nt_kind(nt, av[k]) == NK_SplatNode ? TY_UNKNOWN : infer_type(c, av[k]);
-        if (at != row && !ty_is_untyped(at)) return 0;
-      }
-      continue;
-    }
-    else if (sp_streq(cn, "map!") || sp_streq(cn, "collect!")) first = an;
-    else continue;
-    if (first < 0) continue;
-    for (int k = first; k < an; k++) {
-      if (nt_kind(nt, av[k]) == NK_SplatNode) return 0;
-      if (!walk_row_store_fits(c, av[k], et)) return 0;
-    }
-    /* a block's value is stored: map!, collect!, fill with a block */
-    if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && first == an &&
-        !walk_row_value_fits(infer_map_block_elem_ty(c, blk), et)) return 0;
+    if (!walk_row_read_kept(c, r, nm, row, depth, local)) return 0;
   }
+  return 1;
+}
+/* Is one of classes a and b the other, or above it? */
+static int walk_row_same_family(const Compiler *c, int a, int b) {
+  for (int k = a, n = 0; k >= 0 && n < c->nclasses; k = c->classes[k].parent, n++) if (k == b) return 1;
+  for (int k = b, n = 0; k >= 0 && n < c->nclasses; k = c->classes[k].parent, n++) if (k == a) return 1;
+  return a == b;
+}
+/* The calls of name mn (any_args: also ones with arguments), each of which may answer the row: what is done to the
+   answer decides */
+static int walk_row_answers_kept(Compiler *c, const char *mn, int any_args, TyKind row, int depth) {
+  const NodeTable *nt = c->nt;
+  int as = WALK_ROW_ANSWERS + any_args;
+  if (walk_row_kept_has(-1, mn, row, as)) return 1;
+  for (int id = an_calls_named_first(c, mn); id >= 0; id = an_calls_named_next(id)) {
+    int an = 0;
+    if (nt_kind(nt, id) != NK_CallNode || !sp_streq(nt_str(nt, id, "name"), mn)) continue;
+    nt_call_args(nt, id, &an);
+    if ((an == 0 || any_args) && !walk_row_read_kept(c, id, NULL, row, depth + 1, 1)) return 0;
+  }
+  walk_row_kept_add(-1, mn, row, as);
+  return 1;
+}
+/* Does the instance, class or global variable or the constant that write w gives the row keep it a typed one? Its
+   reads decide, as a local's do, and for an instance variable those in the subclasses and superclasses of its class,
+   and the calls of its name, which a reader answers (`o.row << "s"`). */
+static int walk_row_variable_kept(Compiler *c, int w, TyKind row, int depth) {
+  const NodeTable *nt = c->nt;
+  NodeKind rk;
+  switch (nt_kind(nt, w)) {
+  case NK_InstanceVariableWriteNode: case NK_InstanceVariableOrWriteNode: case NK_InstanceVariableAndWriteNode:
+    rk = NK_InstanceVariableReadNode; break;
+  case NK_GlobalVariableWriteNode: case NK_GlobalVariableOrWriteNode: case NK_GlobalVariableAndWriteNode:
+    rk = NK_GlobalVariableReadNode; break;
+  case NK_ClassVariableWriteNode: case NK_ClassVariableOrWriteNode: case NK_ClassVariableAndWriteNode:
+    rk = NK_ClassVariableReadNode; break;
+  case NK_ConstantWriteNode: case NK_ConstantOrWriteNode: rk = NK_ConstantReadNode; break;
+  default: return 1;
+  }
+  const char *wn = nt_str(nt, w, "name");
+  if (!wn) return 1;
+  int as = WALK_ROW_VARIABLE + (int)rk, own = rk == NK_InstanceVariableReadNode ? comp_ivar_owner(c, w) : -1;
+  if (walk_row_kept_has(own, wn, row, as)) return 1;
+  if (depth >= 4) return 0;
+  /* (a name alone is asked, whatever class or scope the read is in: a table kept general is only slower) */
+  for (int r = comp_kind_first(c, rk); r >= 0; r = comp_kind_next(c, r)) {
+    const char *rn = nt_kind(nt, r) == rk ? nt_str(nt, r, "name") : NULL;
+    if (!rn) continue;
+    int same = rk == NK_GlobalVariableReadNode && rn[0] == '$' && wn[0] == '$'
+                 ? sp_streq(comp_resolve_gvar(c, rn + 1), comp_resolve_gvar(c, wn + 1)) : sp_streq(rn, wn);
+    if (same && rk == NK_InstanceVariableReadNode) same = walk_row_same_family(c, own, comp_ivar_owner(c, r));
+    if (same && !walk_row_read_kept(c, r, NULL, row, depth + 1, 1)) return 0;
+  }
+  if (rk == NK_InstanceVariableReadNode && !walk_row_answers_kept(c, wn + 1, 0, row, depth)) return 0;
+  walk_row_kept_add(own, wn, row, as);
+  return 1;
+}
+/* One read r of a name of the row (nm: the local's, or NULL), as walk_row_param_kept and walk_row_variable_kept ask */
+static int walk_row_read_kept(Compiler *c, int r, const char *nm, TyKind row, int depth, int local) {
+  const NodeTable *nt = c->nt;
+  TyKind et = row == TY_INT_ARRAY ? TY_INT : TY_FLOAT;
+  /* the value of a local's write (`x = row`, or the program block's
+     parameter an inlined each_with_index binds): that local's reads
+     decide too */
+  if (!walk_row_written_kept(c, r, nm, row, depth, 1)) return 0;
+  int p = comp_recv_parent(c, r);
+  if (p < 0 && !walk_row_yield_kept(c, c->nscope[r], r, row, depth)) return 0;
+  const char *cn = p >= 0 && nt_kind(nt, p) == NK_CallNode ? nt_str(nt, p, "name") : NULL;
+  if (!cn) return 1;
+  int blk = nt_ref(nt, p, "block");
+  int a = nt_ref(nt, p, "arguments"), an = 0;
+  const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+  int first = -1;   /* the first argument stored, -1 for a call that stores none */
+  /* a push or `r[i] = 0.5` on the row itself is left to the typed row:
+     the emitter refuses it there, and a boxed row built typed
+     (`Array.new(n) { Array.new(m, 0) }`) would store it into a widened
+     copy. On a local the row was written to, the local widened to a copy
+     and the store was lost. */
+  if ((is_push_alias(cn) || sp_streq(cn, "[]=")) && !local) return 1;
+  if (is_push_alias(cn) || sp_streq(cn, "unshift") || sp_streq(cn, "prepend")) first = 0;
+  else if (sp_streq(cn, "insert")) first = 1;
+  else if (sp_streq(cn, "[]=")) first = an - 1;
+  else if (sp_streq(cn, "fill")) first = blk >= 0 ? an : 0;
+  else if (sp_streq(cn, "concat") || sp_streq(cn, "replace")) {
+    /* another Array's elements: one of the row's own kind */
+    for (int k = 0; k < an; k++) {
+      TyKind at = nt_kind(nt, av[k]) == NK_SplatNode ? TY_UNKNOWN : infer_type(c, av[k]);
+      if (at != row && !ty_is_untyped(at)) return 0;
+    }
+    return 1;
+  }
+  else if (sp_streq(cn, "map!") || sp_streq(cn, "collect!")) first = an;
+  else return 1;
+  if (first < 0) return 1;
+  for (int k = first; k < an; k++) {
+    if (nt_kind(nt, av[k]) == NK_SplatNode) return 0;
+    if (!walk_row_store_fits(c, av[k], et)) return 0;
+  }
+  /* a block's value is stored: map!, collect!, fill with a block */
+  if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && first == an &&
+      !walk_row_value_fits(infer_map_block_elem_ty(c, blk), et)) return 0;
   return 1;
 }
 /* narrow_object_arrays' arm for a walk on slot S that yields the row: each,

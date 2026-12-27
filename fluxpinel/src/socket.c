@@ -292,9 +292,12 @@ static int fx_sock_core(sp_File *f, const char *name, int argc, sp_RbVal *argv, 
     *out = fx_sockaddr_box(sp_sock_getname(f, FX_IS("getpeername")));
     return 1;
   }
+  if (FX_IS("setsockopt") && argc == 1) {   /* a Socket::Option */
+    *out = sp_box_int(sp_sock_setsockopt_option(f, argv[0]));
+    return 1;
+  }
   if (FX_IS("setsockopt") && argc == 3) {
-    sp_int v = argv[2].tag == SP_TAG_INT ? argv[2].v.i : sp_sock_optval(argv[2]);
-    *out = sp_box_int(sp_sock_setsockopt(f, sp_poly_arg_int_chk(argv[0]), sp_poly_arg_int_chk(argv[1]), v));
+    *out = sp_box_int(sp_sock_setsockopt_poly(f, sp_poly_arg_int_chk(argv[0]), sp_poly_arg_int_chk(argv[1]), argv[2]));
     return 1;
   }
   if (FX_IS("shutdown") && argc <= 1) {

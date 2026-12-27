@@ -1,0 +1,47 @@
+N1
+N1
+N1
+1
+1
+1
+1
+NN2
+2
+2
+2
+["N3", "N4"]
+3
+4
+[3, 4]
+N%03d[5]
+005
+ff
+S["%x", 255]
+N6
+6
+6
+1
+1
+["N1", "N1", 1, 1]
+N7
+9
+wrong number of arguments (given 2, expected 1)
+A1
+H1
+1nil
+N10
+10
+10
+10
+10
+Esaid
+said
+nil
+Iw
+Kw
+Kw
+3
+3
+3
+D3
+T4

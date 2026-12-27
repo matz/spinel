@@ -5656,6 +5656,10 @@ static int yvt_callee_index(Compiler *c, int cid) {
   if (infer_memo_edits(c) == yci_edits) { yci_ans[cid] = rmi; yci_stamp[cid] = yci_gen; }
   return rmi;
 }
+/* The class `self.class`, or a class body's `self`, names at compile time; -1 for any other receiver. */
+static int yvt_self_class_ci(Compiler *c, int recv) {
+  return nt_kind(c->nt, recv) == NK_SelfNode ? class_body_self_ci(c, recv) : self_class_static_ci(c, recv);
+}
 static int yvt_callee_index_scan(Compiler *c, int cid) {
   const NodeTable *nt = c->nt;
   const char *cn = nt_str(nt, cid, "name");
@@ -5717,6 +5721,10 @@ static int yvt_callee_index_scan(Compiler *c, int cid) {
     else if (cn) {
       const CallPlan p = cplan_user_fresh(c, cid);
       if (p.mi >= 0 && p.via == UC_REOPEN && c->scopes[p.mi].yields) rmi = p.mi;
+      /* `self.class.m { block }` in a class nothing is below, and a class
+         body's `self.m { block }`: the one class the plan answers it with */
+      else if ((p.mi < 0 || p.via != UC_REOPEN) && yvt_self_class_ci(c, crecv) >= 0)
+        rmi = call_target(c, cid, yvt_self_class_ci(c, crecv), cn, CT_CMETHOD, NULL);
     }
   }
   return rmi;

@@ -11005,6 +11005,8 @@ static int cvb_giver_names(const NodeTable *nt, int n, const char *nm) {
 static int cvb_gives_name(const NodeTable *nt, int n, const char *nm) {
   if (n < 0) return 0;
   NodeKind k = nt_kind(nt, n);
+  /* (a `class << self` body gives Proc singleton methods: `def call` there is Proc.call, not Proc#call) */
+  if (k == NK_SingletonClassNode) return 0;
   if (k == NK_DefNode && nt_ref(nt, n, "receiver") < 0) {
     const char *dn = nt_str(nt, n, "name");
     if (dn && sp_streq(dn, nm)) return 1;
@@ -11228,7 +11230,19 @@ static int cvb_own_maker_at(const NodeTable *nt, const char *mk, int depth);
 static int cvb_kernel_maker(const NodeTable *nt, const char *o, int depth) {
   return o && (sp_streq(o, "proc") || sp_streq(o, "lambda")) && depth < 2 && !cvb_own_maker_at(nt, o, depth + 1);
 }
-static int cvb_own_maker(const NodeTable *nt, const char *mk) { return cvb_own_maker_at(nt, mk, 0); }
+/* The answers of cvb_own_maker, worked out once in a pass for each name asked (proc, lambda, the visibility words) */
+static char g_cvb_maker_name[8][16];
+static int g_cvb_maker_ans[8], g_cvb_nmaker;
+static int cvb_own_maker(const NodeTable *nt, const char *mk) {
+  if (!mk) return cvb_own_maker_at(nt, mk, 0);
+  for (int i = 0; i < g_cvb_nmaker; i++) if (sp_streq(g_cvb_maker_name[i], mk)) return g_cvb_maker_ans[i];
+  int ans = cvb_own_maker_at(nt, mk, 0);
+  if (g_cvb_nmaker < 8 && strlen(mk) < sizeof g_cvb_maker_name[0]) {
+    strcpy(g_cvb_maker_name[g_cvb_nmaker], mk);
+    g_cvb_maker_ans[g_cvb_nmaker++] = ans;
+  }
+  return ans;
+}
 static int cvb_own_maker_at(const NodeTable *nt, const char *mk, int depth) {
   NT_FOREACH_KIND(nt, NK_DefNode, d)
     if (nt_str(nt, d, "name") && sp_streq(nt_str(nt, d, "name"), mk)) return 1;
@@ -11256,14 +11270,17 @@ static int cvb_own_maker_at(const NodeTable *nt, const char *mk, int depth) {
                                             "def_single_delegators" };
       int acc = 0;
       for (size_t q = 0; q < sizeof makers / sizeof *makers && !acc; q++) acc = sp_streq(cn, makers[q]);
-      /* (not a plain `attr_reader :proc` in a class body: it makes an instance method, which a class body's
-         self does not call) */
-      if (acc && cvb_instance_accessor(nt, cl)) continue;
-      for (int i = 0; acc && i < an; i++) {
+      int names = 0;
+      for (int i = 0; acc && i < an && !names; i++) {
         const char *sv = cvb_sym_or_str(nt, av[i]);
-        if (!sv || sp_streq(sv, mk)) return 1;
+        names = !sv || sp_streq(sv, mk);
       }
-      continue;
+      if (!names) continue;
+      /* (but not a plain `attr_reader :proc` in a class body: it makes an instance method, which a class body's
+         self does not call; a single delegator makes a method of the class itself) */
+      int single = sp_streq(cn, "def_single_delegator") || sp_streq(cn, "def_single_delegators");
+      if (!single && cvb_instance_accessor(nt, cl)) continue;
+      return 1;
     }
     const char *v = cvb_sym_or_str(nt, an > 0 ? av[0] : -1);
     if (v && sp_streq(cn, "alias_method") && sp_streq(v, mk)) {
@@ -11356,11 +11373,17 @@ int desugar_called_class_lambda(Compiler *c) {
   return changed;
 }
 /* Is the body statement s of a literal a bare visibility word with no argument (`private`)? */
+static int g_cvb_word_own;   /* bit 2v: worked out in this pass for the word v, bit 2v+1: the program has its own */
 static int cvb_bare_word_stmt(const NodeTable *nt, int s) {
   if (nt_kind(nt, s) != NK_CallNode || nt_ref(nt, s, "receiver") >= 0 || nt_ref(nt, s, "block") >= 0 ||
       nt_ref(nt, s, "arguments") >= 0) return 0;
-  int v = visibility_of_name(nt_str(nt, s, "name"));
-  return v && v != BVIS_MODULE_FUNCTION;
+  const char *nm = nt_str(nt, s, "name");
+  int v = visibility_of_name(nm);
+  if (!v || v == BVIS_MODULE_FUNCTION || v > 8) return 0;
+  /* (not where the program has its own method of the name, which runs code: `def self.private = (@n += 1)`) */
+  if (!(g_cvb_word_own & (1 << (2 * v))))
+    g_cvb_word_own |= (1 << (2 * v)) | (cvb_own_maker(nt, nm) << (2 * v + 1));
+  return !(g_cvb_word_own & (1 << (2 * v + 1)));
 }
 /* Count the statements of the literal blk's body, and in *words those that are bare visibility words. */
 static int cvb_body_words(const NodeTable *nt, int blk, int *words) {
@@ -11753,6 +11776,8 @@ static int cwl_body(Compiler *c, int body) {
 int desugar_called_visibility_block(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   g_cvb_proc_known = 0;
+  g_cvb_word_own = 0;
+  g_cvb_nmaker = 0;
   g_cvb_nalias = -1;
   int changed = 0, grown = 0;
   int n0 = nt->count;

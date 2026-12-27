@@ -13953,6 +13953,10 @@ static SP_O0_INLINE void sp_poly_print_to(sp_RbVal recv, sp_RbVal v) {
   SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(v);
   sp_poly_write_through(recv, "print", 1, &v);
 }
+/* print's $\ after its arguments, where one is set */
+static SP_O0_INLINE void sp_poly_print_ors_to(sp_RbVal recv) {
+  if (sp_ors) sp_poly_print_to(recv, sp_box_nullable_str(sp_ors));
+}
 /* File.fnmatch, by CRuby's rules; the flags are SP_FNM_* (sp_io.h) */
 sp_bool sp_file_fnmatch(const char *pat, const char *path, sp_int flags);
 const char *sp_file_dirname(const char *path);

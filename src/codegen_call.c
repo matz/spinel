@@ -10660,6 +10660,7 @@ int emit_poly_builtin_default(Compiler *c, int id, int recv, const char *name,
     buf_printf(b, "%s for (sp_int _i = 0; _i < _t%d->len; _i++) %s(_t%d, sp_PolyArray_get(_t%d, _i));", label ? " default:" : "",
                atmp[0], puts ? "sp_poly_puts_to" : "sp_poly_print_to", tv, atmp[0]);
     if (puts) buf_printf(b, " if (!_t%d->len) sp_poly_puts_nl_to(_t%d);", atmp[0], tv);
+    else if (g_cgp.uses_ors) buf_printf(b, " sp_poly_print_ors_to(_t%d);", tv);
     buf_printf(b, " _t%d = sp_box_nil(); break;", tr);
     return 1;
   }

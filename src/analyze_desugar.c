@@ -2871,6 +2871,22 @@ static void socket_const_get_or_written(Compiler *c, int id, const char *nm, int
   comp_grow_node_arrays(c);
   for (int j = base; j < nt->count; j++) { nt_copy_loc(nt, j, id); c->nscope[j] = c->nscope[id]; }
 }
+/* Does node ID define a method NAME without `def`: an alias, or define_singleton_method, define_method or alias_method
+   with a literal name? */
+static int defines_method_by_call(const NodeTable *nt, int id, const char *name) {
+  if (nt_kind(nt, id) == NK_AliasMethodNode) {
+    int nn = nt_ref(nt, id, "new_name");
+    const char *an = nn >= 0 ? vis_arg_name(nt, nn) : NULL;
+    return an && sp_streq(an, name);
+  }
+  if (nt_kind(nt, id) != NK_CallNode) return 0;
+  const char *cn = nt_str(nt, id, "name");
+  if (!cn || !(sp_streq(cn, "define_singleton_method") || sp_streq(cn, "define_method") || sp_streq(cn, "alias_method"))) return 0;
+  int ac = 0, args = nt_ref(nt, id, "arguments");
+  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &ac) : NULL;
+  const char *an = ac > 0 ? vis_arg_name(nt, av[0]) : NULL;
+  return an && sp_streq(an, name);
+}
 /* Does the program define a method NAME (const_get, const_defined?) that Socket.NAME calls? One of Socket's own, or of an ancestor of it
    or of its class; an instance method of a module counts, as an `extend` may give it to Socket. One of another
    class (an options object's) does not. */
@@ -2878,9 +2894,15 @@ static int user_def_answers_socket(NodeTable *nt, int n0, const char *name) {
   static const char *const over[] = { "Socket", "BasicSocket", "IO", "Object", "BasicObject", "Kernel", "Module", "Class", NULL };
   const int *par = NULL;
   for (int id = 0; id < n0; id++) {
-    if (nt_kind(nt, id) != NK_DefNode || !sp_streq(nt_str(nt, id, "name"), name)) continue;
+    int def = nt_kind(nt, id) == NK_DefNode;
+    if (def ? !sp_streq(nt_str(nt, id, "name"), name) : !defines_method_by_call(nt, id, name)) continue;
     if (!par) par = nt_parents(nt);
     int on = nt_ref(nt, id, "receiver"), up = par[id], single = on >= 0;
+    if (!def && nt_kind(nt, id) == NK_CallNode) {
+      if (sp_streq(nt_str(nt, id, "name"), "define_singleton_method")) single = 1;
+      else if (on >= 0 && nt_kind(nt, on) != NK_SelfNode) return 1;   /* (Socket.singleton_class, or a module it may be extended with) */
+      else single = 0, on = -1;
+    }
     while (up >= 0 && nt_kind(nt, up) != NK_ClassNode && nt_kind(nt, up) != NK_ModuleNode && nt_kind(nt, up) != NK_SingletonClassNode) up = par[up];
     if (on < 0 && up >= 0 && nt_kind(nt, up) == NK_SingletonClassNode) {
       on = nt_ref(nt, up, "expression");

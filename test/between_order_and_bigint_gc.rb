@@ -35,11 +35,48 @@ rescue
   20
 end)
 
-# Nullable hi must NOT raise TypeError when `self < lo`
-maybe_nil = (1 == 2) ? 5 : nil
-r6 = (10**25).between?(10**25 + 10, maybe_nil)
+# Nullable hi must evaluate its side effects when `self < lo`, without raising;
+# when `self >= lo`, nil raises ArgumentError
+def log_maybe_nil(tag, flag)
+  $log << tag
+  flag ? 5 : nil
+end
+r6 = (10**25).between?(10**25 + 10, log_maybe_nil("big_nil_hi", false))
+r7 = 5.between?(10, log_maybe_nil("int_nil_hi", false))
+r7b = begin
+  5.between?(1, log_maybe_nil("int_nil_hi_raise", false))
+rescue ArgumentError
+  "argerr"
+end
 
-puts "res=#{r1},#{r2},#{r3},#{r4},#{r5},#{r6}"
+# Safe-nav `&.between?` with nullable lo and begin..rescue recv/hi preserves order
+lo_opt = (1 == 1) ? 1 : nil
+r8 = (begin
+  $log << "sn_r"
+  5
+rescue
+  5
+end)&.between?(lo_opt, begin
+  $log << "sn_hi"
+  10
+rescue
+  10
+end)
+
+# Nullable nil receiver evaluates both bounds before raising NoMethodError
+nil_recv = (1 == 2) ? 5 : nil
+r9 = begin
+  nil_recv.between?(0, begin
+    $log << "nilr_hi"
+    10
+  rescue
+    20
+  end)
+rescue NoMethodError
+  "nme"
+end
+
+puts "res=#{r1},#{r2},#{r3},#{r4},#{r5},#{r6},#{r7},#{r7b},#{r8},#{r9}"
 puts "log=#{$log.join(',')}"
 
 class Box

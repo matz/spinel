@@ -205,31 +205,84 @@ int emit_main_text_call(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
-static void emit_between_bigint_val(Compiler *c, int arg, int big, int tmp, int root, Buf *b) {
-  Buf eb = {0};
-  Buf *saved_pre = g_pre;
-  g_pre = b;
-  if (big) emit_expr(c, arg, &eb);
-  else emit_int_expr(c, arg, &eb);
-  g_pre = saved_pre;
-  buf_printf(b, "sp_Bigint *_t%d = ", tmp);
-  if (big) buf_puts(b, eb.p ? eb.p : "NULL");
-  else buf_printf(b, "sp_bigint_new_int(%s)", eb.p ? eb.p : "0");
+typedef enum { BO_SCALAR, BO_OPT, BO_BIGINT, BO_BOXED } BetweenOpndKind;
+typedef struct { BetweenOpndKind kind; TyKind ty; int tmp; } BetweenOpnd;
+
+/* Evaluate one between? operand inside the caller's statement expression
+   (`g_pre = b`), preserving its raw representation (without raising on a nil
+   receiver or nil/non-int bound yet) and GC-rooting heap values. */
+static BetweenOpnd emit_between_bind_opnd(Compiler *c, int node, Repr r, TyKind t,
+                                          int allow_bigint, int root, Buf *b) {
+  BetweenOpnd o = { BO_BOXED, t, ++g_tmp };
+  Buf eb = {0}, pre = {0};
+  Buf *saved_pre = cg_pre_capture(&pre);
+  if (allow_bigint && r.big) {
+    o.kind = BO_BIGINT;
+    emit_expr(c, node, &eb);
+    cg_pre_restore(saved_pre);
+    buf_drain_to(&pre, b);
+    buf_printf(b, "sp_Bigint *_t%d = %s; ", o.tmp, eb.p ? eb.p : "NULL");
+    if (root) { emit_gc_root_tmp(c, TY_BIGINT, o.tmp, b); buf_puts(b, " "); }
+  } else if (oint_kind(t) && (r.kind == RK_OPT || cmp_operand_may_be_nil(c, node))) {
+    o.kind = BO_OPT;
+    emit_oint_expr(c, node, t, &eb);
+    cg_pre_restore(saved_pre);
+    buf_drain_to(&pre, b);
+    buf_printf(b, "%s _t%d = %s; ", oint_ctype(t), o.tmp, eb.p ? eb.p : oint_nil(t));
+  } else if (r.kind == RK_SCALAR && ty_is_int_or_float(t) && !r.big) {
+    o.kind = BO_SCALAR;
+    emit_scalar_operand(c, node, t == TY_FLOAT ? "SP_FLT(0.0)" : "0", &eb);
+    cg_pre_restore(saved_pre);
+    buf_drain_to(&pre, b);
+    emit_ctype(c, t, b);
+    buf_printf(b, " _t%d = %s; ", o.tmp, eb.p ? eb.p : "0");
+  } else {
+    emit_boxed(c, node, &eb);
+    cg_pre_restore(saved_pre);
+    buf_drain_to(&pre, b);
+    buf_printf(b, "sp_RbVal _t%d = %s; ", o.tmp, eb.p ? eb.p : "sp_box_nil()");
+    if (root) { emit_gc_root_tmp(c, TY_POLY, o.tmp, b); buf_puts(b, " "); }
+  }
   free(eb.p);
-  buf_puts(b, "; ");
-  if (root) { emit_gc_root_tmp(c, TY_BIGINT, tmp, b); buf_puts(b, " "); }
+  return o;
 }
 
-static void emit_between_scalar_val(Compiler *c, int arg, TyKind ty, int opt_op, int tmp, Buf *b) {
-  Buf eb = {0};
-  Buf *saved_pre = g_pre;
-  g_pre = b;
-  if (opt_op) emit_scalar_operand_op(c, arg, "between?", &eb);
-  else emit_expr(c, arg, &eb);
-  g_pre = saved_pre;
-  emit_ctype(c, ty, b);
-  buf_printf(b, " _t%d = %s; ", tmp, eb.p ? eb.p : "0");
-  free(eb.p);
+static void emit_between_cmp_bigint(Compiler *c, int tv, int arg, BetweenOpnd o, const char *op, Buf *b) {
+  if (o.kind == BO_BIGINT) {
+    if (!recv_never_nil(c, arg))
+      buf_printf(b, "(_t%d ? sp_bigint_cmp(_t%d, _t%d) %s 0"
+                    " : (sp_raise_cls(\"ArgumentError\", \"comparison of Integer with nil failed\"), FALSE))",
+                 o.tmp, tv, o.tmp, op);
+    else
+      buf_printf(b, "sp_bigint_cmp(_t%d, _t%d) %s 0", tv, o.tmp, op);
+  } else if (o.kind == BO_SCALAR && o.ty == TY_INT) {
+    buf_printf(b, "sp_bigint_cmp(_t%d, sp_bigint_new_int(_t%d)) %s 0", tv, o.tmp, op);
+  } else if (o.kind == BO_SCALAR && o.ty == TY_FLOAT) {
+    buf_printf(b, "sp_poly_cmp_ck(sp_box_bigint(_t%d), sp_box_float(_t%d)) %s 0", tv, o.tmp, op);
+  } else if (o.kind == BO_OPT && o.ty == TY_INT) {
+    buf_printf(b, "(_t%d.nil ? (sp_raise_cls(\"ArgumentError\", \"comparison of Integer with nil failed\"), FALSE)"
+                  " : sp_bigint_cmp(_t%d, sp_bigint_new_int(_t%d.v)) %s 0)",
+               o.tmp, tv, o.tmp, op);
+  } else if (o.kind == BO_OPT) {
+    buf_printf(b, "(_t%d.nil ? (sp_raise_cls(\"ArgumentError\", \"comparison of Integer with nil failed\"), FALSE)"
+                  " : sp_poly_cmp_ck(sp_box_bigint(_t%d), sp_box_float(_t%d.v)) %s 0)",
+               o.tmp, tv, o.tmp, op);
+  } else {
+    buf_printf(b, "sp_poly_cmp_ck(sp_box_bigint(_t%d), _t%d) %s 0", tv, o.tmp, op);
+  }
+}
+
+static void emit_between_cmp_scalar(int tv, TyKind rt, BetweenOpnd o, const char *op, Buf *b) {
+  if (o.kind == BO_SCALAR) {
+    buf_printf(b, "_t%d %s _t%d", tv, op, o.tmp);
+  } else if (o.kind == BO_OPT) {
+    buf_printf(b, "(_t%d.nil ? (sp_raise_cls(\"ArgumentError\", \"comparison of %s with nil failed\"), FALSE)"
+                  " : (_t%d %s _t%d.v))",
+               o.tmp, rt == TY_FLOAT ? "Float" : "Integer", tv, op, o.tmp);
+  } else {
+    buf_printf(b, "sp_poly_cmp_ck(%s(_t%d), _t%d) %s 0",
+               rt == TY_FLOAT ? "sp_box_float" : "sp_box_int", tv, o.tmp, op);
+  }
 }
 
 static void emit_between_pre_bind(Compiler *c, int node, TyKind rt, int boxed, int tmp) {
@@ -301,32 +354,35 @@ static int emit_between_arm(Compiler *c, int id, Buf *b, const char *name, int r
     buf_puts(b, "); })");
     return 1;
   }
-  /* Bignum receiver or Integer receiver with a Bignum bound: coerce receiver to
-     a GC-rooted sp_Bigint * and compare via sp_bigint_cmp (#2863, #2893). When
-     both bounds are guaranteed integer/bigint values, evaluate and root both up
-     front in Ruby order; otherwise keep `argv[1]`'s conversion inside `&&` so a
-     false `self >= lo` does not eagerly raise on a non-int/nil `hi`. */
+  /* Bignum receiver or Integer receiver with a Bignum bound: evaluate receiver
+     and both bounds up front in Ruby order (preserving nullable representations
+     and GC roots inside `({ ... })`), check a nullable receiver after both
+     bounds run, then convert and compare each bound lazily inside `&&`. */
   if (rt == TY_BIGINT || (rt == TY_INT && (r0.big || r1.big))) {
-    int tv = ++g_tmp;
-    int safe_bounds = (r0.big || (r0.kind == RK_SCALAR && t0 == TY_INT)) &&
-                      (r1.big || (r1.kind == RK_SCALAR && t1 == TY_INT));
+    Repr rr = repr_of(c, recv);
     buf_puts(b, "({ ");
-    emit_between_bigint_val(c, recv, rt == TY_BIGINT, tv, 1, b);
-    if (safe_bounds) {
-      int tlo = ++g_tmp, thi = ++g_tmp;
-      emit_between_bigint_val(c, argv[0], r0.big, tlo, 1, b);
-      emit_between_bigint_val(c, argv[1], r1.big, thi, 0, b);
-      buf_printf(b, "(sp_bigint_cmp(_t%d, _t%d) >= 0 && sp_bigint_cmp(_t%d, _t%d) <= 0); })",
-                 tv, tlo, tv, thi);
+    BetweenOpnd rv = emit_between_bind_opnd(c, recv, rr, rt, 1, 1, b);
+    BetweenOpnd lo = emit_between_bind_opnd(c, argv[0], r0, t0, 1, 1, b);
+    BetweenOpnd hi = emit_between_bind_opnd(c, argv[1], r1, t1, 1, 1, b);
+    int tv;
+    if (rv.kind == BO_BIGINT) {
+      if (!recv_never_nil(c, recv)) { nil_recv_check("between?", rv.tmp, b); buf_puts(b, " "); }
+      tv = rv.tmp;
+    } else if (rv.kind == BO_OPT) {
+      tv = ++g_tmp;
+      buf_printf(b, "sp_Bigint *_t%d = sp_bigint_new_int(%s(_t%d, \"between?\")); ",
+                 tv, oint_val(rt), rv.tmp);
+      emit_gc_root_tmp(c, TY_BIGINT, tv, b); buf_puts(b, " ");
     } else {
-      buf_printf(b, "(sp_bigint_cmp(_t%d, ", tv);
-      if (r0.big) emit_expr(c, argv[0], b);
-      else { buf_puts(b, "sp_bigint_new_int("); emit_int_expr(c, argv[0], b); buf_puts(b, ")"); }
-      buf_printf(b, ") >= 0 && sp_bigint_cmp(_t%d, ", tv);
-      if (r1.big) emit_expr(c, argv[1], b);
-      else { buf_puts(b, "sp_bigint_new_int("); emit_int_expr(c, argv[1], b); buf_puts(b, ")"); }
-      buf_puts(b, ") <= 0); })");
+      tv = ++g_tmp;
+      buf_printf(b, "sp_Bigint *_t%d = sp_bigint_new_int(_t%d); ", tv, rv.tmp);
+      emit_gc_root_tmp(c, TY_BIGINT, tv, b); buf_puts(b, " ");
     }
+    buf_puts(b, "(");
+    emit_between_cmp_bigint(c, tv, argv[0], lo, ">=", b);
+    buf_puts(b, " && ");
+    emit_between_cmp_bigint(c, tv, argv[1], hi, "<=", b);
+    buf_puts(b, "); })");
     return 1;
   }
   /* Integer/Float with Rational/poly bound, or Symbol with non-Symbol bound:
@@ -341,23 +397,25 @@ static int emit_between_arm(Compiler *c, int id, Buf *b, const char *name, int r
     return 1;
   }
   if (ty_is_numeric(rt)) {
-    int tv = ++g_tmp;
+    Repr rr = repr_of(c, recv);
     buf_puts(b, "({ ");
-    /* a nullable receiver has no between? when it is nil (#4567) */
-    emit_between_scalar_val(c, recv, rt, oint_kind(rt), tv, b);
-    /* Evaluate plain numeric bounds up front in Ruby order (with preludes
-       scoped inside this statement expression) so `hi` side effects still run
-       when `self < lo`. */
-    if (r0.kind == RK_SCALAR && ty_is_int_or_float(t0) && !r0.big &&
-        r1.kind == RK_SCALAR && ty_is_int_or_float(t1) && !r1.big) {
-      int tlo = ++g_tmp, thi = ++g_tmp;
-      emit_between_scalar_val(c, argv[0], t0, 0, tlo, b);
-      emit_between_scalar_val(c, argv[1], t1, 0, thi, b);
-      buf_printf(b, "(_t%d >= _t%d && _t%d <= _t%d); })", tv, tlo, tv, thi);
-    } else {
-      buf_printf(b, "(_t%d >= ", tv); emit_expr(c, argv[0], b);
-      buf_printf(b, " && _t%d <= ", tv); emit_expr(c, argv[1], b); buf_puts(b, "); })");
+    /* Evaluate receiver and both bounds up front in Ruby order inside `({ ... })`,
+       preserving nullable representations so a nil receiver raises only after
+       both bounds run and an unused nil upper bound never raises (#4567). */
+    BetweenOpnd rv = emit_between_bind_opnd(c, recv, rr, rt, 0, 1, b);
+    BetweenOpnd lo = emit_between_bind_opnd(c, argv[0], r0, t0, 0, 1, b);
+    BetweenOpnd hi = emit_between_bind_opnd(c, argv[1], r1, t1, 0, 1, b);
+    int tv = rv.tmp;
+    if (rv.kind == BO_OPT) {
+      tv = ++g_tmp;
+      emit_ctype(c, rt, b);
+      buf_printf(b, " _t%d = %s(_t%d, \"between?\"); ", tv, oint_val(rt), rv.tmp);
     }
+    buf_puts(b, "(");
+    emit_between_cmp_scalar(tv, rt, lo, ">=", b);
+    buf_puts(b, " && ");
+    emit_between_cmp_scalar(tv, rt, hi, "<=", b);
+    buf_puts(b, "); })");
     return 1;
   }
   /* Comparable#between? on a poly receiver (or Comparable Hash) (#3170). */

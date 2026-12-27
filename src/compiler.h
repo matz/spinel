@@ -38,6 +38,7 @@ int sp_feature_root_list(const char *const **out);
 
 /* Method visibility (see ClassInfo.vis_names). Default/absent is public. */
 enum { SP_VIS_PUBLIC = 0, SP_VIS_PRIVATE = 1, SP_VIS_PROTECTED = 2 };
+enum { SP_VIS_ABOVE = 3 };   /* (a visibility cell's: no word of the class has run, the one above it tells) */
 
 /* Where a slot's type degraded to untyped: the answer to "why did this
    widen", which --warn-widen prints as notes under the warning and
@@ -3816,6 +3817,7 @@ const char *const_get_io_const(Compiler *c, int recv, const int *argv, int argc,
 int        builtin_owners_of_const(Compiler *c, const char *nm, const char **owners, TyKind *tys, int max, TyKind *rt);   /* analyze_infer.c: the builtins whose own constant nm a Class value reads */
 const char *local_static_builtin(Compiler *c, int node);   /* analyze_util.c: the builtin every write of a local assigns (`x = Float`), or NULL */
 const char *builtin_scoped_const_name_at(int i);   /* the i-th name builtin_scoped_const_type knows, of any builtin; NULL past the last */
+TyKind     const_path_maybe_builtin_type(Compiler *c, int par, const char *nm);   /* analyze_infer.c: the builtin constant's where the parent may be the builtin of its name */
 int        builtin_io_par(Compiler *c, int par_id);   /* analyze_infer.c: the IO or File a constant reference has as its name is the builtin, -1 for the name alone */
 int        const_get_own_arg(Compiler *c, int recv, const int *argv, int argc, const char *nm, int rk);   /* analyze_infer.c: const_get(name, false), and nil for a program class, IO and File */
 int        builtin_io_const_own(Compiler *c, int recv, const char *nm);   /* analyze_infer.c: IO's SEEK_* and event masks, File's separators */

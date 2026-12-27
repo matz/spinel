@@ -1,0 +1,44 @@
+[:f, :g]
+[:f, :g]
+[:f, :g]
+[[:f, :g]]
+[:f, :g]
+[:f, :g]
+true
+false
+wrong number of arguments (given 2, expected 0..1)
+:instance_methods
+K
+Module
+-1
+#<Method: #<Class:K>(Module)
+[:h]
+[:f, :g]
+[:h]
+true
+[:mf]
+[:Y]
+[:f, :g]
+[:f, :g]
+[[:f, :g], [:h]]
+[:f, :g]
+[:h]
+[:f, :g]
+[:pf]
+[]
+[true, false, false]
+[:pf]
+[1]
+true
+[:@@b]
+[:X]
+true
+-1
+true
+[Kernel]
+1
+7
+7
+[:f, :g]
+[:@@b]
+wrong number of arguments (given 2, expected 0..1)

@@ -34284,23 +34284,23 @@ static int widen_mixed_key_hash_slots(Compiler *c) {
     /* The slot may already hold the literal's old variant, and two hash
        variants unify to a plain boxed value: move a typed-hash slot along
        with its literal. A local is re-typed every round. */
-    TyRef slot = NULL;
+    TyRef slot = TY_REF_NULL;
     if (hs.kind == 0) {
       ClassInfo *ci = &c->classes[hs.cls];
       int iv = comp_ivar_index(ci, hs.nm);
-      if (iv >= 0) slot = &ci->ivar_types[iv];
+      if (iv >= 0) slot = ty_ref_ivar(ci, iv);
     }
     else if (hs.kind == 1) {
       ClassInfo *ci = &c->classes[comp_cvar_owner(c, hs.cls, hs.nm)];
       int cv = comp_cvar_index(ci, hs.nm);
-      if (cv >= 0) slot = &ci->cvar_types[cv];
+      if (cv >= 0) slot = ty_ref_cvar(ci, cv);
     }
     else if (hs.kind == 2) {
       const char *rn = comp_resolve_gvar(c, hs.nm + 1);
       LocalVar *gv = rn ? comp_gvar(c, rn) : NULL;
-      if (gv) slot = &gv->type;
+      if (gv) slot = ty_ref_lv(gv);
     }
-    if (slot && ty_is_hash(*slot)) ty_ref_set(c, slot, TY_POLY_POLY_HASH);
+    if (ty_ref_valid(slot) && ty_is_hash(ty_ref_get(slot))) ty_ref_set(slot, TY_POLY_POLY_HASH);
   }
   free(cands);
   free(lits);
@@ -61449,15 +61449,38 @@ static uint64_t an_ts_mix_bytes(uint64_t h, const void *p, size_t n) {
   return h;
 }
 
+static uint64_t an_ts_mix_str(uint64_t h, const char *s) {
+  if (!s) return (h ^ 0xffu) * 0x100000001B3ull;
+  return an_ts_mix_bytes(h, s, strlen(s) + 1);
+}
+
 /* A digest of the whole state the inference passes read, for the re-narrow's
    periodic exit, which takes two equal digests for two equal states: the
    types an_type_state digests, and with them the notes the passes keep
    beside a type -- every per-node table but the memos (a memo computed or
    not is no difference of state) and the structural ones, each local's
-   whole record but its name and its trace (why: where its type came from,
-   with the round it happened on), each scope's return block and flags, and
-   each class's ivar and cvar tables and flags. The records are zeroed when
-   made, so their padding is no noise. */
+   whole record but its name, trace, scratch, memos and raw pointers (hashed
+   by value instead), each scope's return block and flags, and each class's
+   ivar and cvar tables and flags. The records are zeroed when made, so their
+   padding is no noise. */
+static uint64_t an_ls_mix_lv(uint64_t h, const LocalVar *lv) {
+#define AN_LS_LV_R(from, to) h = an_ts_mix_bytes(h, (const char *)(lv) + offsetof(LocalVar, from), offsetof(LocalVar, to) - offsetof(LocalVar, from))
+  AN_LS_LV_R(last_src, gc_root);             /* skip gc_root scratch */
+  AN_LS_LV_R(is_param, bounded_counter);     /* skip bounded_counter memo */
+  AN_LS_LV_R(poly_dispatch_widened, widen_from_name);
+  h = an_ts_mix_str(h, lv->widen_from_name);
+  AN_LS_LV_R(widen_from_scope, gvar_seeded); /* skip gvar_seeded memo */
+  AN_LS_LV_R(ver_cell, plain_int);           /* skip plain_int / hcp_int memos */
+  AN_LS_LV_R(body_write, ctr_sites);
+  h = (h ^ (uint64_t)(uint32_t)lv->nctr_sites) * 0x100000001B3ull;
+  if (lv->ctr_sites && lv->nctr_sites > 0)
+    h = an_ts_mix_bytes(h, lv->ctr_sites, (size_t)lv->nctr_sites * sizeof *lv->ctr_sites);
+  AN_LS_LV_R(ctr_join, gets_default_proc);
+  h = (h ^ (uint64_t)(uint32_t)lv->gets_default_proc) * 0x100000001B3ull;
+#undef AN_LS_LV_R
+  return h;
+}
+
 static uint64_t an_loop_state(Compiler *c) {
   uint64_t h = an_type_state(c);
   int n = c->nt->count < c->node_cap ? c->nt->count : c->node_cap;
@@ -61470,16 +61493,19 @@ static uint64_t an_loop_state(Compiler *c) {
       h = (h ^ u->via) * 0x100000001B3ull;
     }
 #define AN_LS_RANGE(p, T, from, to) h = an_ts_mix_bytes(h, (const char *)(p) + offsetof(T, from), offsetof(T, to) - offsetof(T, from))
-#define AN_LS_LV(lv) h = an_ts_mix_bytes(h, (const char *)(lv) + offsetof(LocalVar, last_src), sizeof(LocalVar) - offsetof(LocalVar, last_src))
   for (int s = 0; s < c->nscopes; s++) {
     Scope *sc = &c->scopes[s];
-    AN_LS_RANGE(sc, Scope, def_node, blk_param);
+    AN_LS_RANGE(sc, Scope, def_node, alias_of);
+    h = an_ts_mix_str(h, sc->alias_of);
+    AN_LS_RANGE(sc, Scope, init_value, def_module_ci); /* skip def_module_ci memo */
+    AN_LS_RANGE(sc, Scope, is_include_copy, shadow_user);
+    h = an_ts_mix_str(h, sc->shadow_user);
+    AN_LS_RANGE(sc, Scope, is_extend_copy, blk_param);
     AN_LS_RANGE(sc, Scope, ret_poly_ctr, locals);
-    for (int i = 0; i < sc->nlocals; i++) AN_LS_LV(&sc->locals[i]);
+    for (int i = 0; i < sc->nlocals; i++) h = an_ls_mix_lv(h, &sc->locals[i]);
   }
-  for (int i = 0; i < c->ngvars; i++) AN_LS_LV(&c->gvars[i]);
-  for (int i = 0; i < c->nconsts; i++) AN_LS_LV(&c->consts[i]);
-#undef AN_LS_LV
+  for (int i = 0; i < c->ngvars; i++) h = an_ls_mix_lv(h, &c->gvars[i]);
+  for (int i = 0; i < c->nconsts; i++) h = an_ls_mix_lv(h, &c->consts[i]);
   for (int k = 0; k < c->nclasses; k++) {
     ClassInfo *ci = &c->classes[k];
 #define AN_LS_TAB(a, cnt) do { if (ci->a) h = an_ts_mix_bytes(h, ci->a, (size_t)ci->cnt * sizeof *ci->a); } while (0)

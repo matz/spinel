@@ -2064,6 +2064,7 @@ int obj_arm_calls_own_inspect(Compiler *c, int cid);
 int pp_leaves_own_inspect(Compiler *c, const char *name);
 void emit_param_cell_publish(Compiler *c, int blk, const char *pname, Buf *b, int indent);
 void emit_param_cell_fresh(Compiler *c, int blk, const char *pname, Buf *b, int indent);
+void emit_symbol_bind_cell_fresh(Compiler *c, LocalVar *lv, const char *name, Buf *b, int indent);
 void nameset_add(NameSet *s, const char *nm);
 /* Emit the C lvalue for local `name` in the current emission context: a
    captured var inside a proc body -> the cell in _cap; a cell local in its

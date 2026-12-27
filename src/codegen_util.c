@@ -3214,6 +3214,15 @@ void emit_param_cell_fresh(Compiler *c, int blk, const char *pname, Buf *b, int 
   char pcell_buf[SP_NAMES_BUF];
   emit_fresh_cell(c, plv, cell_var_name(prn, pcell_buf, sizeof pcell_buf), b, indent);
 }
+/* The local a Symbol's to_proc or `&s` binds the Symbol to where it is
+   evaluated (__svs_N, __svq_N) is one per evaluation, not one per method: a
+   proc made at each pass of a while kept the cell the next pass wrote, and
+   every one sent the last Symbol. */
+void emit_symbol_bind_cell_fresh(Compiler *c, LocalVar *lv, const char *name, Buf *b, int indent) {
+  if (!lv || !lv->is_cell || !name || (strncmp(name, "__svs_", 6) != 0 && strncmp(name, "__svq_", 6) != 0)) return;
+  char cellv_buf[SP_NAMES_BUF];
+  emit_fresh_cell(c, lv, cell_var_name(rename_local(name), cellv_buf, sizeof cellv_buf), b, indent);
+}
 void emit_block_locals_reset(Compiler *c, int blk, Buf *b, int indent) {
   if (blk < 0) return;
   int nloc = 0;

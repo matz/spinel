@@ -653,7 +653,7 @@ static void method_desc_fact(Compiler *c, int mi, Buf *b, void *ud) {
     if (native || scope_of_accessor(m)) { buf_puts(&d, "_"); continue; }
     /* the name the program wrote, not the slot a rename gave a define_method's block parameter */
     const LocalVar *plv = scope_local(m, m->pnames[i]);
-    const char *wn = plv ? lv_wname(plv) : m->pnames[i];
+    const char *wn = plv ? lv_wname(c->nt, plv) : m->pnames[i];
     if (i == m->rest_idx) buf_printf(&d, "*%s", wn);
     else if (i == m->kwrest_idx) buf_printf(&d, "**%s", wn);
     else if (callee_param_is_declared_kwarg(c, m, m->pnames[i]))
@@ -667,7 +667,7 @@ static void method_desc_fact(Compiler *c, int mi, Buf *b, void *ud) {
   if (m->blk_param && !bam && !sp_streq(m->blk_param, "__pf_blk") && !sp_streq(m->blk_param, "__bam_b") &&
       !sp_streq(m->blk_param, "__sblk__")) {
     const LocalVar *blv = m->blk_param[0] ? scope_local(m, m->blk_param) : NULL;
-    buf_printf(&d, "%s&%s", m->nparams ? ", " : "", (blv ? lv_wname(blv) : m->blk_param));
+    buf_printf(&d, "%s&%s", m->nparams ? ", " : "", (blv ? lv_wname(c->nt, blv) : m->blk_param));
   }
   buf_puts(&d, ")");
   int ln = bo ? 0 : scope_def_line(c, m);

@@ -5924,7 +5924,7 @@ static int sg_single_new_write(Compiler *c, const char *name, int bk,
   /* $_ is a method frame's own (desugar_lastline_frame_local): a write in
      another frame is another variable's, and a `def $_.m` at the top level
      and one in a method each trace their own frame's one `new` */
-  int *ll_par = bk == SG_GVAR && (sp_streq(name, "$_") || sp_streq(name, "$LAST_READ_LINE")) ? an_parent_map(nt) : NULL;
+  const int *ll_par = bk == SG_GVAR && (sp_streq(name, "$_") || sp_streq(name, "$LAST_READ_LINE")) ? nt_parents_pin(nt) : NULL;
   int ll_frame = ll_par ? ll_frame_def(nt, ll_par, use) : -1;
   for (int kd = 0; kd < NK__COUNT; kd++) {
     NodeKind k = (NodeKind)kd;
@@ -5950,7 +5950,7 @@ static int sg_single_new_write(Compiler *c, const char *name, int bk,
       write = w;
     }
   }
-  free(ll_par);
+  if (ll_par) nt_parents_unpin(nt);
   if (count != 1) return -1;
   if (bk == SG_LOCAL && nt_kind(nt, write) != NK_LocalVariableWriteNode) return -1;
   if (bk == SG_IVAR && nt_kind(nt, write) != NK_InstanceVariableWriteNode) return -1;

@@ -19,7 +19,10 @@ static inline void nt_note_edited(NodeTable *nt, int id) {
   if (nt->watching) nt_watch_note(nt, id);
   if (nt->nedited && nt->edited[nt->nedited - 1] == id) return;
   if (nt->nedited == NT_EDITED_MAX) nt->edited_over = 1;
-  else nt->edited[nt->nedited++] = id;
+  else {
+    if (!nt->edited) nt->edited = (int *)sp_xmalloc(sizeof(int) * NT_EDITED_MAX);
+    nt->edited[nt->nedited++] = id;
+  }
 }
 void nt_version_bump_unnoted(NodeTable *nt) { nt->version++; nt->lit_str_ver++; nt->edited_over = 1; nt->watch_over = 1; }
 static inline int nt_is_lit_str_kind(NodeKind k) {
@@ -713,10 +716,11 @@ static void par_node(NodeTable *nt, int id) {
   for (int j = 0; j < nd->na; j++) for (int e = 0; e < nd->a[j].n; e++) par_link(nt, id, nd->a[j].ids[e]);
 }
 
-const int *nt_parents(NodeTable *nt) {
-  for (int i = 0; i < nt->npar_old; i++) free(nt->par_old[i]);
-  nt->npar_old = 0;
-  if (nt->par) return nt->par;
+static const int *nt_parents_build(NodeTable *nt) {
+  if (nt->par) {
+    par_cover(nt);
+    if (nt->par) return nt->par;
+  }
   int cap = nt->count;
   nt->par = sp_xmalloc(sizeof(int) * ((size_t)cap + 1));
   nt->par_nref = sp_xmalloc(sizeof(int) * ((size_t)cap + 1));
@@ -727,6 +731,34 @@ const int *nt_parents(NodeTable *nt) {
     par_node(nt, id);
   }
   return nt->par;
+}
+
+const int *nt_parents(NodeTable *nt) {
+  if (nt->par_live == 0) {
+    for (int i = 0; i < nt->npar_old; i++) free(nt->par_old[i]);
+    nt->npar_old = 0;
+  }
+  return nt_parents_build(nt);
+}
+
+const int *nt_parents_pin(const NodeTable *nt) {
+  NodeTable *w = (NodeTable *)nt;
+  w->par_live++;
+  return nt_parents_build(w);
+}
+
+void nt_parents_unpin(const NodeTable *nt) {
+  if (!nt) return;
+  NodeTable *w = (NodeTable *)nt;
+  if (w->par_live > 0) w->par_live--;
+}
+
+int *nt_parents_copy(const NodeTable *nt) {
+  int *parent = malloc(sizeof(int) * ((size_t)nt->count + 1));
+  if (!parent) return NULL;
+  const int *par = nt_parents_build((NodeTable *)nt);
+  if (nt->count > 0) memcpy(parent, par, sizeof(int) * (size_t)nt->count);
+  return parent;
 }
 
 static int par_int_cmp(const void *a, const void *b) { int x = *(const int *)a, y = *(const int *)b; return (x > y) - (x < y); }
@@ -979,11 +1011,28 @@ int nt_clone_source(const NodeTable *nt, int id) {
 /* See node_table.h. A held name of a long one: its first bytes, cut at a character's start, then "_h" and 12 hex
    digits of its FNV-1a hash; every one made is kept, the written text beside it, and a second text that comes to
    the same held name stops the compile. */
-typedef struct { char *held, *written; } NtBoundName;
-static NtBoundName *nt_bound_names;
-static size_t nt_bound_n, nt_bound_cap;
-const char *nt_name_bounded(const char *s, size_t len, size_t *olen) {
-  if (len <= NT_NAME_BOUND) { if (olen) *olen = len; return NULL; }
+static const char *nt_bound_register(NodeTable *nt, const char *held, const char *written, size_t len) {
+  for (size_t i = 0; i < nt->bound_n; i++) {
+    if (strcmp(nt->bound_names[i].held, held) != 0) continue;
+    if (strlen(nt->bound_names[i].written) != len || memcmp(nt->bound_names[i].written, written, len) != 0) {
+      fprintf(stderr, "spinel: internal error: the names `%.*s` and `%s` are both held as `%s`\n",
+              (int)len, written, nt->bound_names[i].written, held);
+      exit(1);
+    }
+    return nt->bound_names[i].held;
+  }
+  if (nt->bound_n == nt->bound_cap) {
+    nt->bound_cap = nt->bound_cap ? nt->bound_cap * 2 : 16;
+    nt->bound_names = sp_xrealloc(nt->bound_names, nt->bound_cap * sizeof *nt->bound_names);
+  }
+  char *w = sp_xmalloc(len + 1);
+  memcpy(w, written, len); w[len] = '\0';
+  nt->bound_names[nt->bound_n].held = sp_xstrdup(held);
+  nt->bound_names[nt->bound_n].written = w;
+  return nt->bound_names[nt->bound_n++].held;
+}
+const char *nt_name_bounded(NodeTable *nt, const char *s, size_t len, size_t *olen) {
+  if (!nt || len <= NT_NAME_BOUND) { if (olen) *olen = len; return NULL; }
   unsigned long long h = 1469598103934665603ULL;
   for (size_t i = 0; i < len; i++) { h ^= (unsigned char)s[i]; h *= 1099511628211ULL; }
   size_t keep = NT_NAME_BOUND - 16;
@@ -991,31 +1040,14 @@ const char *nt_name_bounded(const char *s, size_t len, size_t *olen) {
   char buf[NT_NAME_BOUND + 1];
   memcpy(buf, s, keep);
   snprintf(buf + keep, sizeof buf - keep, "_h%012llx", h & 0xFFFFFFFFFFFFULL);
-  for (size_t i = 0; i < nt_bound_n; i++) {
-    if (strcmp(nt_bound_names[i].held, buf) != 0) continue;
-    if (strlen(nt_bound_names[i].written) != len || memcmp(nt_bound_names[i].written, s, len) != 0) {
-      fprintf(stderr, "spinel: internal error: the names `%.*s` and `%s` are both held as `%s`\n",
-              (int)len, s, nt_bound_names[i].written, buf);
-      exit(1);
-    }
-    if (olen) *olen = strlen(buf);
-    return nt_bound_names[i].held;
-  }
-  if (nt_bound_n == nt_bound_cap) {
-    nt_bound_cap = nt_bound_cap ? nt_bound_cap * 2 : 16;
-    nt_bound_names = sp_xrealloc(nt_bound_names, nt_bound_cap * sizeof *nt_bound_names);
-  }
-  char *w = sp_xmalloc(len + 1);
-  memcpy(w, s, len); w[len] = '\0';
-  nt_bound_names[nt_bound_n].held = sp_xstrdup(buf);
-  nt_bound_names[nt_bound_n].written = w;
-  if (olen) *olen = strlen(buf);
-  return nt_bound_names[nt_bound_n++].held;
+  const char *held = nt_bound_register(nt, buf, s, len);
+  if (olen) *olen = strlen(held);
+  return held;
 }
-const char *nt_name_written(const char *held) {
-  if (!held || !nt_bound_n) return held;
-  for (size_t i = 0; i < nt_bound_n; i++)
-    if (strcmp(nt_bound_names[i].held, held) == 0) return nt_bound_names[i].written;
+const char *nt_name_written(const NodeTable *nt, const char *held) {
+  if (!nt || !held || !nt->bound_n) return held;
+  for (size_t i = 0; i < nt->bound_n; i++)
+    if (strcmp(nt->bound_names[i].held, held) == 0) return nt->bound_names[i].written;
   return held;
 }
 
@@ -1029,8 +1061,10 @@ NodeTable *nt_new_table(void) {
    below the mark an index was built to (low_mark). */
 static void nt_low_touch(NodeTable *nt, int id) {
   if (id < nt->low_mark && nt->low_edited_id != id && nt->low_edited_id != NT_LOW_REBUILD) {
-    if (nt->nlow_ids < NT_LOW_MAX) nt->low_ids[nt->nlow_ids++] = nt->low_edited_id = id;
-    else nt->low_edited_id = NT_LOW_REBUILD;
+    if (nt->nlow_ids < NT_LOW_MAX) {
+      if (!nt->low_ids) nt->low_ids = (int *)sp_xmalloc(sizeof(int) * NT_LOW_MAX);
+      nt->low_ids[nt->nlow_ids++] = nt->low_edited_id = id;
+    } else nt->low_edited_id = NT_LOW_REBUILD;
   }
   nt_elab_touch(nt, id);
 }
@@ -1071,8 +1105,10 @@ static void nt_sof_touch_str(NodeTable *nt, int id, const char *key) {
     if (nt_is_name_key(key)) nt->sof_touched = 1;
   } else if ((k == NK_SymbolNode && nt_key_eq(key, "value")) ||
              (k == NK_StringNode && nt_key_eq(key, "content"))) {
-    if (nt->nsof_lit < 16) nt->sof_lit[nt->nsof_lit++] = id;
-    else nt->sof_touched = 1;
+    if (nt->nsof_lit < NT_SOF_LIT_MAX) {
+      if (!nt->sof_lit) nt->sof_lit = (int *)sp_xmalloc(sizeof(int) * NT_SOF_LIT_MAX);
+      nt->sof_lit[nt->nsof_lit++] = id;
+    } else nt->sof_touched = 1;
   }
 }
 /* a CallNode below sof_mark renamed from `from` to `to`: noted for
@@ -1085,12 +1121,13 @@ static void nt_sof_touch_rename(NodeTable *nt, int id, SpSymId from, SpSymId to)
   }
   if (id < 0 || id >= nt->sof_mark || id >= nt->count || from == to) return;
   if ((NodeKind)nt->nodes[id].kind != NK_CallNode) return;
-  int cap = (int)(sizeof nt->sof_ren / sizeof nt->sof_ren[0]);
   /* (a pair noted already says nothing new: a re-entry renames its call and puts it back each time) */
   for (int i = 0; i < nt->nsof_ren; i++)
     if (nt->sof_ren[i].from == from && nt->sof_ren[i].to == to) return;
-  if (nt->nsof_ren < cap) { nt->sof_ren[nt->nsof_ren].from = from; nt->sof_ren[nt->nsof_ren].to = to; nt->nsof_ren++; }
-  else nt->sof_touched = 1;
+  if (nt->nsof_ren < NT_SOF_REN_MAX) {
+    if (!nt->sof_ren) nt->sof_ren = (NtSofRen *)sp_xmalloc(sizeof(NtSofRen) * NT_SOF_REN_MAX);
+    nt->sof_ren[nt->nsof_ren].from = from; nt->sof_ren[nt->nsof_ren].to = to; nt->nsof_ren++;
+  } else nt->sof_touched = 1;
 }
 static void nt_sof_touch_ref(NodeTable *nt, int id, int child) {
   nt_mdx_touch(nt, id);
@@ -1729,6 +1766,7 @@ int nt_stamp_holds(const NodeTable *nt, NtStamp s, int renames) {
 }
 int nt_renames_spare(const NodeTable *nt, NtStamp s, int (*reads)(const char *name)) {
   if (!nt_stamp_holds(nt, s, 1) || nt->rename_version - s.renames > NT_RENAME_LOG) return 0;
+  if (s.renames != nt->rename_version && !nt->rename_log) return 0;
   for (unsigned r = s.renames; r != nt->rename_version; r++) {
     const NtRename *e = &nt->rename_log[r % NT_RENAME_LOG];
     if (e->cut || reads(e->from) || reads(e->to)) return 0;
@@ -1889,6 +1927,7 @@ void nt_node_set_str(NodeTable *nt, int id, const char *key, const char *val) {
 
 /* rename_log's entry for the rename about to be counted */
 static void nt_rename_note(NodeTable *nt, const char *from, const char *to) {
+  if (!nt->rename_log) nt->rename_log = (NtRename *)sp_xcalloc(NT_RENAME_LOG, sizeof(NtRename));
   NtRename *e = &nt->rename_log[nt->rename_version % NT_RENAME_LOG];
   size_t fl = from ? strlen(from) : 0, tl = to ? strlen(to) : 0;
   e->cut = fl >= sizeof e->from || tl >= sizeof e->to;
@@ -1952,6 +1991,7 @@ char *nt_node_swap_str(NodeTable *nt, int id, const char *key, const char *val) 
     }
   }
   if (nt->nstr_swaps < NT_STR_SWAPS_MAX && nt->str_swap_overflow == 0) {
+    if (!nt->str_swaps) nt->str_swaps = (NtStrSwap *)sp_xmalloc(sizeof(NtStrSwap) * NT_STR_SWAPS_MAX);
     nt->str_swaps[nt->nstr_swaps++] = (NtStrSwap){
       id, skey, held, snew, old_len, old_sym, old_const_id, old_const_id_gen, old_pooled
     };
@@ -2331,6 +2371,12 @@ void nt_free(NodeTable *nt) {
   if (!nt) return;
   for (int k = 0; k < nt->count; k++) nt_free_node_fields(NULL, &nt->nodes[k]);
   free(nt->nodes);
+  free(nt->edited);
+  free(nt->rename_log);
+  free(nt->str_swaps);
+  free(nt->low_ids);
+  free(nt->sof_lit);
+  free(nt->sof_ren);
   free(nt->watched);
   free(nt->pass_flags);
   free(nt->const_id);
@@ -2369,6 +2415,8 @@ void nt_free(NodeTable *nt) {
   if (nt->block_params) { free(nt->block_params->mark); free(nt->block_params); }
   if (nt->builders) { free(nt->builders->call); free(nt->builders->module); free(nt->builders->stamp); free(nt->builders); }
   free(nt->ffi_libs);
+  for (size_t i = 0; i < nt->bound_n; i++) { free(nt->bound_names[i].held); free(nt->bound_names[i].written); }
+  free(nt->bound_names);
   free(nt);
 }
 
@@ -3344,6 +3392,10 @@ static int nt_import_rec(NodeTable *dst, const NodeTable *src, int root, int *ma
 int nt_import_subtree(NodeTable *dst, const NodeTable *src, int root) {
   if (!dst || !src || root < 0 || root >= src->count) return -1;
   dst->has_cext_decls |= src->has_cext_decls;
+  for (size_t i = 0; i < src->bound_n; i++) {
+    const NtBoundName *b = &src->bound_names[i];
+    nt_bound_register(dst, b->held, b->written, strlen(b->written));
+  }
   int *map = sp_xmalloc(sizeof(int) * (size_t)src->count);
   for (int i = 0; i < src->count; i++) map[i] = -1;
   int id = nt_import_rec(dst, src, root, map);

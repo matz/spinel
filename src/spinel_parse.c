@@ -743,7 +743,7 @@ static void sp_kw_names_scan(const pm_parser_t *p, const pm_node_t *root) {
 static const char *sp_local_held(const pm_parser_t *p, pm_constant_id_t cid) {
   const pm_constant_t *c = sp_pm_constant(p, cid);
   if (c->length <= NT_NAME_BOUND || sp_long_kw_name(c->start, c->length)) return NULL;
-  return nt_name_bounded((const char *)c->start, c->length, NULL);
+  return nt_name_bounded(out_nt, (const char *)c->start, c->length, NULL);
 }
 static void emit_local(int id, pm_constant_id_t name, int depth) {
   int d = nt_build_scope_at(out_nt, depth);

@@ -4978,15 +4978,16 @@ static int sce_def_plain_class_instance(const NodeTable *nt, const int *parent, 
 /* sce_program_defines for the class_eval family on a class constant, which
    also leaves out a plain class's instance method of the name */
 int sce_program_owns_class_eval(const Compiler *c, const NodeTable *nt) {
-  int hit = 0, *parent = NULL;
+  int hit = 0;
+  const int *parent = NULL;
   NtKindIter it = nt_kind_iter_begin(nt, NK_DefNode);
   while (!hit && nt_kind_iter_next(&it)) {
     if (!sce_name_eval_family(nt_str(nt, it.id, "name")) || sce_def_below_module(c, nt, it.id)) continue;
-    if (!parent && !(parent = an_parent_map(nt))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    if (!parent) parent = nt_parents_pin(nt);
     hit = !sce_def_plain_class_instance(nt, parent, it.id);
   }
   nt_kind_iter_close(&it);
-  free(parent);
+  if (parent) nt_parents_unpin(nt);
   return hit || sce_program_defines_nodefs(nt, sce_name_eval_family);
 }
 /* See analyze_internal.h. */

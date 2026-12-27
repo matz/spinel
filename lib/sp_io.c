@@ -4041,6 +4041,12 @@ sp_int sp_sock_const_get(const char *name) {
   if (!entry) sp_raise_cls("NameError", sp_sprintf("uninitialized constant Socket::%s", name));
   return entry->value;
 }
+/* The name of the constant at I of the table, its value into *V; NULL past the end. */
+const char *sp_sock_const_at(size_t i, sp_int *v) {
+  if (i >= sizeof sp_sock_constants / sizeof sp_sock_constants[0]) return NULL;
+  *v = sp_sock_constants[i].value;
+  return sp_sock_constants[i].name;
+}
 /* The name after PREFIX of the first constant with that prefix and value V
    ("KEEPALIVE" for "SO_", SO_KEEPALIVE), as CRuby's inspect names an option
    or level; NULL when no constant has them. */

@@ -8318,6 +8318,11 @@ static int lr_def_ahead(Compiler *c, int def, LoadPoint p) {
   const int *par = lr_par(c, 1);
   if (!par || def >= r->n || nt_kind(c->nt, def) != NK_DefNode || !(p.region < 0 || p.seq >= r->frontier)) return 0;
   int up = par[def];
+  /* (the argument of a visibility word, `private def m`: made where the word stands) */
+  int word = up >= 0 && up < r->n && nt_kind(c->nt, up) == NK_ArgumentsNode ? par[up] : -1;
+  const char *wn = word >= 0 && word < r->n && nt_kind(c->nt, word) == NK_CallNode && nt_ref(c->nt, word, "receiver") < 0 ?
+                   nt_str(c->nt, word, "name") : NULL;
+  if (wn && (visibility_of_name(wn) || class_method_vis_of_name(wn))) up = par[word];
   if (up < 0 || nt_kind(c->nt, up) != NK_StatementsNode) return 0;
   for (; up >= 0; up = up < r->n ? par[up] : -1) {
     NodeKind k = nt_kind(c->nt, up);
@@ -13629,8 +13634,10 @@ static int lr_def_no_definer(Compiler *c, int def) {
   return r->definer[def] - 1;
 }
 /* What may a call of `name` do that finds one of its versions or none: the
-   most its defs' bodies do; -1 where a version is not a def, an undef or a
-   removal, a def calls a definer, or the record holds none */
+   most its defs' bodies do; -1 where a version is not a def, an undef, a
+   removal or a visibility word (which gives a method the record holds, no
+   builtin's, another visibility), a def calls a definer, or the record holds
+   none */
 static int lr_defs_of_name_define(Compiler *c, const char *name, int *def) {
   LoadRecord *r = c->lrec;
   lr_vers_index(r);
@@ -13639,7 +13646,7 @@ static int lr_defs_of_name_define(Compiler *c, const char *name, int *def) {
   for (int h = x ? x->first : -1; h >= 0 && o != LR_OPAQUE_DEFINES; h = r->hist[h].nlink)
     for (int j = 0; j < r->hist[h].n; j++) {
       const LrDef *v = &r->hist[h].v[j];
-      if (v->kind == LR_UNDEF || v->kind == LR_REMOVE) continue;
+      if (v->kind == LR_UNDEF || v->kind == LR_REMOVE || (v->kind == LR_VIS && !core_method_name_any(name))) continue;
       if (v->kind != LR_DEF || !lr_def_no_definer(c, v->node)) return -1;
       seen = 1;
       o = lr_most(o, lr_body_defines(c, v->node, 0, 0));

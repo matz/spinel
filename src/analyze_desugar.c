@@ -11177,11 +11177,14 @@ static int cvb_proc_may_define(const NodeTable *nt, const char *nm) {
   g_cvb_proc_known |= (1u << (2 * slot)) | ((unsigned)ans << (2 * slot + 1));
   return ans;
 }
-/* Is the class named nm surely not Module, Class or a subclass of one, so that its instances are never a namespace
-   whose body could call their methods? Each `class nm` names no superclass, or one that is surely such a class
-   too. depth bounds the chain it follows. */
+/* Is the class named nm surely not Module or a subclass of it (Class, Refinement), so that its instances are never
+   a namespace whose body could call their methods? Each `class nm` names no superclass, or one that is surely such
+   a class too. depth bounds the chain it follows. */
 static int cvb_plain_class(const NodeTable *nt, const char *nm, int depth) {
-  if (!nm || depth > 4 || sp_streq(nm, "Module") || sp_streq(nm, "Class") || cvb_may_set_const(nt, nm)) return 0;
+  /* (the builtin subclasses of Module: Class, Refinement and Ruby::Box) */
+  if (!nm || depth > 4 || sp_streq(nm, "Module") || sp_streq(nm, "Class") || sp_streq(nm, "Refinement") ||
+      sp_streq(nm, "Box") || cvb_may_set_const(nt, nm))
+    return 0;
   NT_FOREACH_KIND(nt, NK_ClassNode, x) {
     int cp = nt_ref(nt, x, "constant_path");
     if (cp < 0 || !nt_str(nt, cp, "name") || !sp_streq(nt_str(nt, cp, "name"), nm)) continue;

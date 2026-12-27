@@ -12587,7 +12587,9 @@ static NtWalkAction arg_may_raise_cb(const NodeTable *nt, int id, int depth, voi
   Compiler *c = ud;
   NodeKind k = nt_kind(nt, id);
   if (k == NK_CallNode) return NT_WALK_STOP;
-  if (nt_is_const_ref_kind(k) && const_node_class_index(c, id) < 0 && (!comp_const_at(c, id) || comp_const_undefined(c, id))) return NT_WALK_STOP;
+  if (nt_is_const_ref_kind(k) && const_node_class_index(c, id) < 0 &&
+      (!holder_const_slot(c, id, const_key_at(c, id), NULL) || comp_const_undefined(c, id)))
+    return NT_WALK_STOP;
   return NT_WALK_CONTINUE;
 }
 int arg_may_raise(Compiler *c, int v) {

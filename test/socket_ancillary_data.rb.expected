@@ -31,6 +31,8 @@ SocketError: unknown protocol level: IP
 TypeError: no implicit conversion of String into Integer
 SocketError: unknown IP control message: MOO
 SocketError: unknown socket domain: MOO
+SocketError: unknown socket domain: INET
+SocketError: unknown socket domain: UNIX
 TypeError: no implicit conversion of Integer into String
 TypeError: size differ.  expected as sizeof(int)=4 but 0
 TypeError: timestamp ancillary data expected

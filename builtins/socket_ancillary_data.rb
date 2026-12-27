@@ -24,13 +24,13 @@ class Socket
     end
 
     def self.ip_pktinfo(addr, ifindex, spec_dst = nil)
-      new(Socket::AF_INET, Socket::IPPROTO_IP, Socket::IP_PKTINFO,
-          Socket.__sp_cmsg(["pack_ip", addr, ifindex, spec_dst]))
+      data = Socket.__sp_cmsg(["pack_ip", addr, ifindex, spec_dst])   # (first: IP_PKTINFO may not exist where this raises)
+      new(Socket::AF_INET, Socket::IPPROTO_IP, Socket::IP_PKTINFO, data)
     end
 
     def self.ipv6_pktinfo(addr, ifindex)
-      new(Socket::AF_INET6, Socket::IPPROTO_IPV6, Socket::IPV6_PKTINFO,
-          Socket.__sp_cmsg(["pack_ipv6", addr, ifindex]))
+      data = Socket.__sp_cmsg(["pack_ipv6", addr, ifindex])
+      new(Socket::AF_INET6, Socket::IPPROTO_IPV6, Socket::IPV6_PKTINFO, data)
     end
 
     def family = @__sp_parts[0]

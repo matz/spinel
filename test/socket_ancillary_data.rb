@@ -24,6 +24,7 @@ t { A.new(:UNIX, :IP, :TTL, "") }
 t { A.new(:INET, :IGMP, "1", "") }
 t { A.new(:INET, :IP, :MOO, "") }
 t { A.new(:MOO, :IP, :TTL, "") }
+["INET\0x", :"UNIX\0"].each { |f| t { A.new(f, :SOCKET, :RIGHTS, "") } }
 t { A.new(:INET, :IP, :TTL, 3) }
 t { a.int }
 t { a.timestamp }

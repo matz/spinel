@@ -6081,6 +6081,7 @@ sp_RbVal sp_sock_cmsg(sp_RbVal q) {
     if (v[0].tag == SP_TAG_INT) family = sp_sock_int_arg(v[0].v.i);
     else {
       const char *name = sp_sock_opt_name(v[0]);
+      if (name && sp_sock_opt_name_nul(name)) sp_raise_cls("SocketError", sp_sprintf("unknown socket domain: %s", name));
       family = name ? (int)sp_sock_named_const(name, 1) : sp_sock_int_arg(sp_sock_opt_int(v[0]));
     }
     sp_int ids[2];
@@ -7276,8 +7277,14 @@ sp_int sp_sock_sendmsg(sp_File *f, const char *data, sp_int flags, const char *s
   SP_GC_ROOT_STR(room);
   void *ctl = NULL;
   size_t clen = 0;
-  for (sp_int i = 0; ctls && i + 2 < ctls->len; i += 3)
-    clen += sp_net_cmsg_put(NULL, 0, 0, NULL, (size_t)sp_str_byte_len(sp_rbval_string_bytes(ctls->data[i + 2])));
+  /* (one String may be the data of many controls: the sum can pass a 32-bit size_t, and a String's limit) */
+  const size_t most = SP_IO_STR_MAX_LEN - 64;
+  for (sp_int i = 0; ctls && i + 2 < ctls->len; i += 3) {
+    size_t dl = (size_t)sp_str_byte_len(sp_rbval_string_bytes(ctls->data[i + 2]));
+    size_t one = dl < most - 64 ? sp_net_cmsg_put(NULL, 0, 0, NULL, dl) : most;
+    if (one >= most - clen) sp_raise_cls("ArgumentError", "control data too big");
+    clen += one;
+  }
   if (clen) {
     room = sp_str_alloc(clen + 16);
     ctl = (void *)(((uintptr_t)room + 15) & ~(uintptr_t)15);   /* aligned for a cmsghdr */

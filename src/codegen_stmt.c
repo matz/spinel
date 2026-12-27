@@ -22831,7 +22831,7 @@ static void emit_const_path_write_stmt(Compiler *c, int id, Buf *b, int indent, 
     buf_puts(b, cvt == TY_RANGE ? "(sp_Range){0}" : default_value_from_compiler(c, cvt));
   else if (cv->type == TY_NIL) { buf_puts(b, "((void)("); emit_expr(c, v, b); buf_puts(b, "), 0)"); }
   else if (ty_is_string(cvt)) { if (cvt_h) emit_strbuf_handle_of(c, v, b); else emit_str_expr(c, v, b); }
-  else if (!emit_named_slot_container(c, v, cv, b)) emit_expr(c, v, b);
+  else if (!emit_named_slot_container(c, v, cv, b)) emit_coerce_into(c, v, ch.r, CO_HOLD, "a constant write", b);
   buf_puts(b, ";\n");
   if (recv_t >= 0) {
     emit_cpath_recv_check(recv_t, b, indent);

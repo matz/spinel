@@ -45479,9 +45479,8 @@ static void widen_nullable_keyed_hash_literals(Compiler *c) {
   static const NodeKind cw[] = { NK_ConstantWriteNode, NK_ConstantPathWriteNode };   /* (`K::X = v` too) */
   for (int k = 0; k < 2; k++)
   NT_FOREACH_KIND(nt, cw[k], id) {
-    const char *cn = const_key_at(c, id);
-    int v = nt_ref(nt, id, "value");
-    LocalVar *cv = cn ? comp_const(c, cn) : NULL;
+    int v = nt_ref(nt, id, "value"), at = k == 1 ? nt_ref(nt, id, "target") : id;
+    LocalVar *cv = at >= 0 ? comp_const_at(c, at) : NULL;   /* (a path's by its target, as the slot's type is) */
     if (!cv || v < 0 || (!ty_is_int_or_float(cv->type))) continue;
     /* (under promote a path write's value may be boxed already) */
     if (!nullable_int_value(c, v) && !(k == 1 && infer_type(c, v) == TY_POLY)) continue;
@@ -45495,9 +45494,8 @@ static void widen_nullable_keyed_hash_literals(Compiler *c) {
     again = 0;
     for (int k = 0; k < 2; k++)
     NT_FOREACH_KIND(nt, cw[k], id) {
-      const char *cn = const_key_at(c, id);
-      int v = nt_paren_single(nt, nt_ref(nt, id, "value"));
-      LocalVar *cv = cn ? comp_const(c, cn) : NULL;
+      int v = nt_paren_single(nt, nt_ref(nt, id, "value")), at = k == 1 ? nt_ref(nt, id, "target") : id;
+      LocalVar *cv = at >= 0 ? comp_const_at(c, at) : NULL;
       if (!cv || v < 0 || (!ty_is_int_or_float(cv->type))) continue;
       NodeKind vk = nt_kind(nt, v);
       if (!nt_is_const_ref_kind(vk)) continue;

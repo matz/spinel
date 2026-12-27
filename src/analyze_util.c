@@ -9273,6 +9273,32 @@ int method_recv_node(Compiler *c, int recv) {
       }
     return seen ? found : -1;
   }
+  /* A local a define_method block reads from around it is a global of the compiler's (dmc_walk, `was_local`): the
+     same rules, over every write of it. */
+  if (rk == NK_GlobalVariableReadNode && nt_int(nt, recv, "was_local", 0) && depth < 32) {
+    const char *gn = nt_str(nt, recv, "name");
+    static const NodeKind other[4] = { NK_GlobalVariableOrWriteNode, NK_GlobalVariableAndWriteNode,
+                                       NK_GlobalVariableOperatorWriteNode, NK_GlobalVariableTargetNode };
+    for (int d = 0; d < depth; d++)
+      if (active_ckey[d] && gn && sp_streq(active_ckey[d], gn)) return -2;
+    for (int k = 0; k < 4; k++)
+      NT_FOREACH_KIND(nt, other[k], w)
+        if (nt_str(nt, w, "name") && gn && sp_streq(nt_str(nt, w, "name"), gn)) return -1;
+    int found = -1;
+    NT_FOREACH_KIND(nt, NK_GlobalVariableWriteNode, w) {
+      if (!gn || !nt_str(nt, w, "name") || !sp_streq(nt_str(nt, w, "name"), gn)) continue;
+      active_ckey[depth] = gn;
+      depth++;
+      int inner = method_recv_node(c, nt_ref(nt, w, "value"));
+      depth--;
+      active_ckey[depth] = NULL;
+      if (inner == -2) continue;
+      if (inner < 0) return -1;
+      if (found < 0) found = inner;
+      else if (inner != found && !method_nodes_same_target(c, found, inner)) return -1;
+    }
+    return found;
+  }
   if (rk == NK_LocalVariableReadNode && depth < 32) {
     const char *vn = nt_str(nt, recv, "name");
     Scope *sc = comp_scope_of(c, recv);

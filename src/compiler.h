@@ -2944,7 +2944,9 @@ extern const char *const dsend_miss_names_key[DSEND_MISS_MAX], *const dsend_miss
 extern int g_infer_round;    /* the fixpoint round in progress, for SlotWhy.round */
 LocalVar *scope_local_intern(Scope *s, const char *name);
 /* The name the program wrote for the slot lv, a parameter's (scope_add_param), a long one whole (nt_name_written) */
-static inline const char *lv_wname(const LocalVar *lv) { return nt_name_written(lv->wname ? lv->wname : lv->name); }
+static inline const char *lv_wname(const NodeTable *nt, const LocalVar *lv) {
+  return nt_name_written(nt, lv->wname ? lv->wname : lv->name);
+}
 void lv_set_wname(LocalVar *lv, const char *wname);
 const char *scope_local_wname(Compiler *c, int scope_idx, const LocalVar *lv);
 void local_names_check(Compiler *c);   /* --plan-check: slot-named nodes carry their written name */

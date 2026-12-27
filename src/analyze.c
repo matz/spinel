@@ -43631,11 +43631,11 @@ int mark_nullable_params_of_args(Compiler *c, const int *av, int an, int mi) {
     LocalVar *p = pk ? scope_local(m, pk) : NULL;
     if (!p || !callee_param_is_declared_kwarg(c, m, pk)) continue;
     if (ty_is_object(p->type)) {
-      if (!p->obj_nilable && obj_nil_arg(c, ie_kwhash_value(c, kwh, lv_wname(p)))) { p->obj_nilable = 1; changed = 1; }
+      if (!p->obj_nilable && obj_nil_arg(c, ie_kwhash_value(c, kwh, lv_wname(c->nt, p)))) { p->obj_nilable = 1; changed = 1; }
       continue;
     }
     if ((!ty_is_int_or_float(p->type)) || p->nullable_int) continue;
-    if (nullable_int_value(c, ie_kwhash_value(c, kwh, lv_wname(p)))) { p->nullable_int = 1; changed = 1; }
+    if (nullable_int_value(c, ie_kwhash_value(c, kwh, lv_wname(c->nt, p)))) { p->nullable_int = 1; changed = 1; }
   }
   arg_layout_free(&L);
   return changed;

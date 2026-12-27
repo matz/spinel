@@ -1445,7 +1445,7 @@ static void ct_idx_push(int **v, int *n, int *cap, int id) {
 }
 static CtConstIdx *ct_const_idx(const NodeTable *nt, int count) {
   CtConstIdx *x = sp_xcalloc(1, sizeof *x);
-  int *par = NULL;   /* the whole table's map, made at the first const_get */
+  const int *par = NULL;   /* the whole table's map, pinned at the first const_get */
   x->own_get = sce_const_get_defined(nt);
   x->cap = 64;
   while (x->cap < count / 2) x->cap *= 2;
@@ -1475,7 +1475,7 @@ static CtConstIdx *ct_const_idx(const NodeTable *nt, int count) {
       if (cn && ct_eq(call_sent_name(nt, id, &cu), "const_get")) {
         nt_call_args(nt, id, &cac);
         if (cac > cu || x->own_get) {
-          if (!par && !(par = an_parent_map(nt))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+          if (!par) par = nt_parents_pin(nt);
           if (x->own_get || sce_const_get_kept(nt, par, id)) ct_idx_push(&x->hand, &x->nhand, &x->chand, id);
           continue;
         }
@@ -1503,7 +1503,7 @@ static CtConstIdx *ct_const_idx(const NodeTable *nt, int count) {
     int k = ct_idx_slot(x, leaf, 1);
     ct_idx_push(&x->ids[k], &x->nid[k], &x->cid[k], id);
   }
-  free(par);
+  if (par) nt_parents_unpin(nt);
   return x;
 }
 static const int *ct_const_idx_ids(CtConstIdx *x, const char *leaf, int *n) {

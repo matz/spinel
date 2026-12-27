@@ -34592,7 +34592,7 @@ static int emit_required_fileless(Buf *b, Buf *t, const char *path, int native) 
   sprintf(key, "{NULL, %s,", lit.p);
   int add = !t->p || !strstr(t->p, key);
   if (add) {
-    int own = native && !is_native_lib_at_boot(path);
+    int own = native && !is_native_lib_at_boot(feat);
     if (own) {
       native_path_flag(path, flag, sizeof flag);
       buf_printf(b, "static int %s;\n", flag);

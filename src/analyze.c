@@ -57736,11 +57736,15 @@ static int send_decl_bindings(const NodeTable *nt, const char *nm) {
   }
   NT_FOREACH_KIND(nt, NK_CallNode, cl) {
     const char *cn = nt_str(nt, cl, "name");
+    int an = 0;
+    const int *av = nt_call_args(nt, cl, &an);
+    /* (a send of a binder by a literal name binds as the binder does: `__send__(:alias_method, :send, :__send__)`) */
+    if (cn && (sp_streq(cn, "send") || sp_streq(cn, "public_send") || sp_streq(cn, "__send__")) && an >= 1 &&
+        (nt_kind(nt, av[0]) == NK_SymbolNode || nt_kind(nt, av[0]) == NK_StringNode))
+      cn = nt_str(nt, av[0], nt_kind(nt, av[0]) == NK_SymbolNode ? "value" : "content"), av++, an--;
     int b = 0;
     for (int i = 0; cn && binders[i] && !b; i++) b = sp_streq(cn, binders[i]);
     if (!b) continue;
-    int an = 0;
-    const int *av = nt_call_args(nt, cl, &an);
     for (int i = 0; i < an; i++) {
       NodeKind ak = nt_kind(nt, av[i]);
       if ((ak != NK_SymbolNode && ak != NK_StringNode) || sp_streq(nt_str(nt, av[i], ak == NK_SymbolNode ? "value" : "content"), nm)) { n++; break; }
@@ -57761,13 +57765,17 @@ static int send_decl_send_family(const char *cn) {
    name such a call runs (its own name, and to_s, inspect, == as it reaches them) must have no binding in the
    program. */
 static int send_decl_quiet(const NodeTable *nt, int n, const char *rest, int depth) {
-  static const struct { const char *name, *runs[3]; int on_rest; } calls[] = {
-    { "puts", { "to_s", "inspect", "to_ary" }, 0 }, { "print", { "to_s", NULL, NULL }, 0 },
-    { "p", { "inspect", NULL, NULL }, 0 }, { "inspect", { "inspect", NULL, NULL }, 0 },
-    { "to_s", { "to_s", "inspect", NULL }, 0 }, { "==", { "==", NULL, NULL }, 0 }, { "!=", { "!=", "==", NULL }, 0 },
-    { "!", { "!", NULL, NULL }, 0 }, { "nil?", { "nil?", NULL, NULL }, 0 }, { "first", { NULL, NULL, NULL }, 1 },
-    { "last", { NULL, NULL, NULL }, 1 }, { "size", { NULL, NULL, NULL }, 1 }, { "length", { NULL, NULL, NULL }, 1 },
-    { "[]", { NULL, NULL, NULL }, 1 }, { NULL, { NULL, NULL, NULL }, 0 } };
+  /* (an output call also runs the stream's write, `$stdout` may be the program's object; an inspect may run to_s,
+     as Exception#inspect does) */
+  static const struct { const char *name, *runs[5]; int on_rest; } calls[] = {
+    { "puts", { "to_s", "inspect", "to_ary", "write", NULL }, 0 }, { "print", { "to_s", "write", NULL, NULL, NULL }, 0 },
+    { "p", { "inspect", "to_s", "write", NULL, NULL }, 0 }, { "inspect", { "inspect", "to_s", NULL, NULL, NULL }, 0 },
+    { "to_s", { "to_s", "inspect", NULL, NULL, NULL }, 0 }, { "==", { "==", NULL, NULL, NULL, NULL }, 0 },
+    { "!=", { "!=", "==", NULL, NULL, NULL }, 0 }, { "!", { "!", NULL, NULL, NULL, NULL }, 0 },
+    { "nil?", { "nil?", NULL, NULL, NULL, NULL }, 0 }, { "first", { NULL, NULL, NULL, NULL, NULL }, 1 },
+    { "last", { NULL, NULL, NULL, NULL, NULL }, 1 }, { "size", { NULL, NULL, NULL, NULL, NULL }, 1 },
+    { "length", { NULL, NULL, NULL, NULL, NULL }, 1 }, { "[]", { NULL, NULL, NULL, NULL, NULL }, 1 },
+    { NULL, { NULL, NULL, NULL, NULL, NULL }, 0 } };
   if (n < 0) return 1;
   if (depth > 64) return 0;
   switch (nt_kind(nt, n)) {
@@ -57788,7 +57796,7 @@ static int send_decl_quiet(const NodeTable *nt, int n, const char *rest, int dep
       int i = 0;
       while (cn && calls[i].name && !sp_streq(cn, calls[i].name)) i++;
       if (!cn || !calls[i].name || nt_ref(nt, n, "block") >= 0 || send_decl_bindings(nt, cn)) return 0;
-      for (int j = 0; j < 3; j++) if (calls[i].runs[j] && send_decl_bindings(nt, calls[i].runs[j])) return 0;
+      for (int j = 0; j < 5; j++) if (calls[i].runs[j] && send_decl_bindings(nt, calls[i].runs[j])) return 0;
       int rv = nt_ref(nt, n, "receiver");
       if (calls[i].on_rest && (!rest || rv < 0 || nt_kind(nt, rv) != NK_LocalVariableReadNode ||
                                !nt_str(nt, rv, "name") || !sp_streq(nt_str(nt, rv, "name"), rest))) return 0;
@@ -57919,12 +57927,14 @@ static int send_decl_root_has(const NodeTable *nt, const char *nm, int at, int i
       const int *bs = nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
       for (int j = 0; j < bn; j++) {
         int y = bs[j];
-        NodeKind yk = nt_kind(nt, y);
-        if (yk == NK_NextNode || yk == NK_BreakNode || yk == NK_ReturnNode) break;   /* (what follows never runs) */
         if (send_decl_gives(nt, y, nm, at)) return 1;
         if (nt_kind(nt, y) == NK_CallNode && nt_ref(nt, y, "receiver") < 0 && nt_str(nt, y, "name") &&
             sp_streq(nt_str(nt, y, "name"), "define_method") && !send_decl_bindings(nt, "define_method") && qc_written_before(nt, y, at) &&
             send_decl_define_method_gives(nt, y, nm)) return 1;
+        /* (count only defs that follow nothing but defs: another statement may leave the body early, `next if c`) */
+        NodeKind yk = nt_kind(nt, y);
+        if (yk != NK_DefNode && !(yk == NK_CallNode && nt_str(nt, y, "name") && sp_streq(nt_str(nt, y, "name"), "define_method") &&
+                                  nt_ref(nt, y, "receiver") < 0)) break;
       }
     }
     break;   /* (the main file only: a required file's order against the call is not known here) */

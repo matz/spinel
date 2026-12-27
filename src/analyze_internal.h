@@ -1297,6 +1297,7 @@ int desugar_class_eval_guard_jump(Compiler *c);
 int desugar_class_eval_value_tail(Compiler *c);
 int desugar_class_eval_value_hoist(Compiler *c);
 int desugar_iter_block_vis_words(Compiler *c);
+int desugar_inherited_new_words(Compiler *c);
 int desugar_kernel_reopen(Compiler *c);
 int desugar_top_public_object(Compiler *c);
 int desugar_object_new_block_ivars(Compiler *c);

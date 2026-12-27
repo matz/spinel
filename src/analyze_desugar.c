@@ -78578,6 +78578,149 @@ int desugar_math_runtime_vis(Compiler *c) {
   free(own.names); free(set.names); free(words);
   return changed;
 }
+/* `public_class_method :new` in a class body that may not run (under an `if`), or that a call in a method may run ahead
+   of, where the program's `class Class` has a private `new` every class inherits: the word sets a flag of the class
+   (`$__spinel_newvis_Hash`), and each `Hash.new(x)` is `flag ? Hash.__send__(:new, x) : Hash.new(x)`, the second private
+   as the inherited method is (CRuby's NoMethodError, or the class's method_missing). */
+/* Does the program's one `class Class` body hold a private `def new`, and no other word or def of the name? */
+static int nvis_class_new_private(const NodeTable *nt, int n0) {
+  int found = 0;
+  for (int id = 0; id < n0; id++) {
+    const char *cn = nt_kind(nt, id) == NK_ClassNode ? class_def_bare_name(nt, id) : NULL;
+    if (!cn || !sp_streq(cn, "Class")) continue;
+    int body = nt_ref(nt, id, "body"), bn = 0, sect = BVIS_PUBLIC;
+    const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+    for (int i = 0; i < bn; i++) {
+      int wd = kr_worded_def(nt, bb[i]), d = nt_kind(nt, bb[i]) == NK_DefNode ? bb[i] : wd, an = 0;
+      const char *nm = nt_str(nt, bb[i], "name");
+      int vis = nt_kind(nt, bb[i]) == NK_CallNode && nt_ref(nt, bb[i], "receiver") < 0 && nm ? visibility_of_name(nm) : 0;
+      if (d >= 0) {
+        if (nt_ref(nt, d, "receiver") >= 0 || !nt_name_is(nt, d, SYM_NEW)) continue;
+        if (found++ || (wd >= 0 ? vis : sect) != BVIS_PRIVATE) return 0;
+        continue;
+      }
+      if (!vis) return 0;
+      nt_call_args(nt, bb[i], &an);
+      if (an) return 0;
+      sect = vis;
+    }
+  }
+  return found == 1;
+}
+/* The class whose body holds statement n, K of a top-level `class K`, with *cond set where the statement may not run;
+   NULL for any other place */
+static const char *nvis_body_class(const NodeTable *nt, const int *par, int n, int *cond) {
+  const char *k = NULL;
+  for (int p = par[n]; p >= 0; p = par[p]) {
+    switch (nt_kind(nt, p)) {
+      case NK_StatementsNode: case NK_ProgramNode: case NK_BeginNode: break;
+      case NK_ClassNode:
+        if (k || !(k = class_def_bare_name(nt, p))) return NULL;
+        break;
+      case NK_IfNode: case NK_UnlessNode: case NK_ElseNode: case NK_CaseNode: case NK_WhenNode: *cond = 1; break;
+      default: return NULL;
+    }
+  }
+  return k;
+}
+static int nvis_names_new(const NodeTable *nt, int call) {
+  int an = 0; const int *av = nt_call_args(nt, call, &an);
+  for (int i = 0; i < an; i++) if (sp_streq(an_literal_name(nt, av[i]), "new")) return 1;
+  return 0;
+}
+/* Is K named by nothing but its own headers and calls on it, none of which asks after `new` otherwise, with no singleton
+   `new` and no subclass; *late where a call of its `new` stands in a def or a block */
+static int nvis_class_plain(const NodeTable *nt, const int *par, int n0, const char *k, int *late) {
+  for (int id = 0; id < n0; id++) {
+    NodeKind nk = nt_kind(nt, id);
+    const char *nm = nt_str(nt, id, "name");
+    if (nk == NK_DefNode && nt_ref(nt, id, "receiver") >= 0 && nt_name_is(nt, id, SYM_NEW)) return 0;
+    if (nk == NK_SingletonClassNode) return 0;
+    if (!nm || !sp_streq(nm, k)) continue;
+    if (nk != NK_ConstantReadNode) {
+      if (nt_kind_is_constant(nk) || nt_is_write_kind(nk)) return 0;
+      continue;
+    }
+    int p = par[id], cond = 0;
+    if (p >= 0 && nt_kind(nt, p) == NK_ClassNode && nt_ref(nt, p, "constant_path") == id) {
+      if (par[p] < 0 || !nvis_body_class(nt, par, nt_ref(nt, p, "body") >= 0 ? nt_ref(nt, p, "body") : id, &cond)) return 0;
+      continue;
+    }
+    if (p < 0 || nt_kind(nt, p) != NK_CallNode || nt_ref(nt, p, "receiver") != id || nt_safe_nav(nt, p)) return 0;
+    if (!nt_name_is(nt, p, SYM_NEW)) {
+      const char *cn = nt_str(nt, p, "name");
+      if (nvis_names_new(nt, p) && !(cn && (sp_streq(cn, "send") || sp_streq(cn, "__send__")))) return 0;
+      continue;
+    }
+    for (int q = par[p]; q >= 0; q = par[q])
+      if (nt_kind(nt, q) == NK_DefNode || nt_is_block_kind(nt_kind(nt, q))) *late = 1;
+  }
+  return 1;
+}
+int desugar_inherited_new_words(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0, *par = NULL;
+  if (!nvis_class_new_private(nt, n0)) return 0;
+  par = an_parent_map(nt);
+  MvisSet seen = { sp_xmalloc(sizeof(char *) * 64), 0 };
+  for (int w0 = 0; w0 < n0 && seen.n < 64; w0++) {
+    int cond = 0, late = 0, ok = 1;
+    const char *k = nt_kind(nt, w0) == NK_CallNode && sp_streq(nt_str(nt, w0, "name"), "public_class_method")
+                    ? nvis_body_class(nt, par, w0, &cond) : NULL;
+    /* (builtins that answer `new` by a singleton method of their own) */
+    static const char *const own_new[] = { "String", "Array", "Struct", "Proc", "Thread", "Ractor", "IO", "File", "TracePoint", NULL };
+    if (!k || str_in(k, own_new) || mvis_has(&seen, k)) continue;
+    k = seen.names[seen.n++] = sp_xstrdup(k);
+    ok = nvis_class_plain(nt, par, n0, k, &late);
+    /* the class's words on `new`: each a public_class_method of it alone */
+    int *words = sp_xmalloc(sizeof(int) * (size_t)n0), nw = 0;
+    for (int id = 0; id < n0 && ok; id++) {
+      const char *nm = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+      if (!nm || !crv_word_name(nm)) continue;
+      int cd = 0, an = 0;
+      const char *bk = nvis_body_class(nt, par, id, &cd);
+      const int *av = nt_call_args(nt, id, &an);
+      if (bk && !sp_streq(bk, k)) continue;
+      if (!nvis_names_new(nt, id) && crv_lits(nt, av, 0, an)) continue;
+      if (!bk || !sp_streq(nm, "public_class_method") || nt_ref(nt, id, "receiver") >= 0 || an != 1) { ok = 0; break; }
+      cond |= cd;
+      words[nw++] = id;
+    }
+    char g[160];
+    if (ok && nw && (cond || late) && snprintf(g, sizeof g, "$__spinel_newvis_%s", k) < (int)sizeof g) {
+      for (int i = 0; i < nw; i++) {
+        int st[2] = { ast_gvar_write(nt, g, nt_new_node(nt, "TrueNode")), nt_new_node(nt, "NilNode") };
+        int body = ast_stmts(nt, st, 2);
+        nt_node_reset_keep_loc(nt, words[i], "ParenthesesNode");
+        nt_node_set_ref(nt, words[i], "body", body);
+      }
+      /* (the clones too: a call among another's arguments) */
+      for (int id = 0; id < nt->count; id++) {
+        int r = nt_kind(nt, id) == NK_CallNode && nt_name_is(nt, id, SYM_NEW) && !nt_int(nt, id, "nvis_shut", 0)
+                ? nt_ref(nt, id, "receiver") : -1;
+        if (r < 0 || nt_kind(nt, r) != NK_ConstantReadNode || !sp_streq(nt_str(nt, r, "name"), k)) continue;
+        int open = nt_clone_subtree(nt, id), shut = nt_clone_subtree(nt, id), an = 0;
+        nt_node_set_int(nt, shut, "nvis_shut", 1);
+        const int *av = nt_call_args(nt, open, &an);
+        int *nv = sp_xmalloc(sizeof(int) * (size_t)(an + 1));
+        for (int i = 0; i < an; i++) nv[i + 1] = av[i];
+        nv[0] = ast_sym(nt, "new");
+        nt_node_set_str(nt, open, "name", "__send__");
+        nt_node_set_ref(nt, open, "arguments", ast_args(nt, nv, an + 1));
+        free(nv);
+        int pick = mvis_if(nt, ast_gvar_read(nt, g), open, shut);
+        int body = ast_stmts(nt, &pick, 1);
+        nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+        nt_node_set_ref(nt, id, "body", body);
+      }
+      changed = 1;
+    }
+    free(words);
+  }
+  for (int i = 0; i < seen.n; i++) free(seen.names[i]);
+  free(seen.names); free(par);
+  return changed;
+}
 /* `K.class_eval { |k| ... }` on a constant: the block's one parameter is the class, so the parameter goes and
    the block sets the local to K first (class_exec and module_exec,
    with no arguments, give it nil); the eval then takes the block as one with none. Not where the program

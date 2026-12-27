@@ -16932,6 +16932,12 @@ static int class_builtin_has_method(Compiler *c, int cid, const char *m) {
          ct_builtin_mixin_has(c, cid, m);
 }
 /* See call_plan.h. */
+/* See call_plan.h. */
+int cplan_main_word_name_absent(Compiler *c, const char *mn) {
+  if (builtin_method_answers("Object", mn, 1) || kernel_private_method(mn) || object_private_method_name(mn) ||
+      is_initialize_family(mn)) return 0;
+  return !an_prog_meta_by_value() && !elab_runs_unseen(c) && !elab_object_has_method(c, mn);
+}
 int cplan_word_elem_presence(Compiler *c, int id, int k, int vcid, const char *mn, int builtin, int decl, CplanPresArm *out) {
   const NodeTable *nt = c->nt;
   int skip = 0;

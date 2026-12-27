@@ -20784,7 +20784,7 @@ static int emit_alias_absent(Compiler *c, int id, Buf *b, int indent) {
 
 /* Is call id written in a `class << X` body, outside any def, block or class body nested in it (`class << K; if c
    then protected :m end; end`)? Its self is X's singleton class there, not main. */
-static int word_in_sclass_body(Compiler *c, int id) {
+int word_in_sclass_body(Compiler *c, int id) {
   const int *par = comp_parent_map(c);
   const NodeTable *nt = c->nt;
   for (int p = par ? par[id] : -1, d = 0; p >= 0 && d < 4096; p = par[p], d++) {

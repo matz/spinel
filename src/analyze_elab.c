@@ -5751,9 +5751,15 @@ int elab_mixin_has_method(Compiler *c, int cls, const char *name) {
   return c->lrec && c->lrec->recorded && name && lr_side_mixin_has_method(c, cls, 0, name);
 }
 
+/* (of Object and Kernel, and of main's defs and includes; mod: ...and of this module, -1 for none) */
+static int elab_object_has_method_m(Compiler *c, int mod, const char *nm);
 /* See analyze.h. */
 int elab_module_has_method(Compiler *c, int mod, const char *nm) {
   if (!c->lrec || !nm || mod < 0 || mod >= c->nclasses) return 0;
+  return elab_object_has_method_m(c, mod, nm) || builtin_id_has_instance_method(class_builtin_parent(c, mod), nm);
+}
+int elab_object_has_method(Compiler *c, const char *nm) { return !c->lrec || !c->lrec->recorded || elab_object_has_method_m(c, -1, nm); }
+static int elab_object_has_method_m(Compiler *c, int mod, const char *nm) {
   /* (the module's chain from its origin, then Object's from Object itself, its prepends too, depth 1: its
      reopening's and main's top-level includes, and Kernel's reopening) */
   LrModMemo seen;
@@ -5770,7 +5776,7 @@ int elab_module_has_method(Compiler *c, int mod, const char *nm) {
       if (km->mix[i].kind == LR_INCLUDE && lr_mixin_has_m(c, &km->mix[i], LR_MAIN, nm, 0, &seen)) { found = 1; break; }
   }
   lr_memo_free(&seen);
-  return found || builtin_id_has_instance_method(class_builtin_parent(c, mod), nm);
+  return found;
 }
 /* ...does the node run whenever the program does, each node on the way up to the main file's top level one of a
    straight-line form: a statement list, a class or module body or a `class << x` body, a `begin` with no rescue or

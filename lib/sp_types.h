@@ -54,6 +54,30 @@
 # define SP_TLS
 #endif
 
+/* The runtime's big zero-filled tables (the GC root stack and the
+   remembered and pinned sets, the exception and catch stacks, the
+   allocation statistics) go in a zero-fill section of their own, each
+   starting on a page. Left among the small globals, every page they shared
+   with one was dirtied by a write to that global: a program that never
+   used a table still had its first and last page in its footprint, and a
+   forked worker copied them. Apart, the small globals pack onto a few pages
+   and a table's untouched pages stay clean. Zero-fill, so the binary does
+   not grow. SP_TLS_BIG is the same for a table that is per-worker
+   (SP_TLS): thread-local storage has its own section, so it applies only
+   where SP_TLS is empty. */
+#if defined(__APPLE__) && defined(__MACH__)
+# define SP_BIG_BSS __attribute__((section("__DATA,__sp_big,zerofill"), aligned(16384)))
+#elif defined(__ELF__) && !defined(__wasi__) && !defined(__EMSCRIPTEN__)
+# define SP_BIG_BSS __attribute__((section(".bss.sp_big"), aligned(4096)))
+#else
+# define SP_BIG_BSS
+#endif
+#ifdef SP_THREADS
+# define SP_TLS_BIG SP_TLS
+#else
+# define SP_TLS_BIG SP_BIG_BSS
+#endif
+
 /* Worker identity, shared by the allocators (per-worker string/object heaps) and
    the scheduler that owns it. In the base header so sp_gc.h's SP_GC_HEAP_PUSH --
    included ahead of sp_alloc.h -- can index the per-worker object heap. */

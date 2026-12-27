@@ -635,7 +635,7 @@ typedef struct { void *key; void *site; unsigned long long count, bytes; } sp_Al
 #ifndef SP_ALLOC_STATS
 #define SP_ALLOC_STATS 8192
 #endif
-static sp_AllocStat sp_alloc_stats[SP_ALLOC_STATS];
+static SP_BIG_BSS sp_AllocStat sp_alloc_stats[SP_ALLOC_STATS];
 /* Type names live in their own table: one entry per scan fn, independent of
    how many sites allocate it. */
 typedef struct { void *key; const char *name; } sp_AllocName;

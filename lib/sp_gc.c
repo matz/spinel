@@ -23,7 +23,7 @@
 SP_TLS int sp_sig_fault_unsafe = 0;
 void sp_str_lcache_clear(void);   /* lib/sp_alloc.c: this thread's string-length cache */
 /* ---- Globals shared with the generated TU (declared extern in sp_gc.h) ---- */
-SP_TLS void **sp_gc_roots[SP_GC_STACK_MAX];   /* per-worker (SP_TLS); see sp_gc.h */
+SP_TLS_BIG void **sp_gc_roots[SP_GC_STACK_MAX];   /* per-worker (SP_TLS); see sp_gc.h */
 /* The overflow segment: roots SP_GC_STACK_MAX and up, grown on demand and
    kept for the worker's life. A push the array cannot take used to be dropped
    on the floor, and a deep enough recursion then had the collector free
@@ -791,10 +791,10 @@ int sp_gc_age_on = 0;
 size_t sp_gc_young_kept_bytes = 0;
 size_t sp_gc_npromoted = 0;
 unsigned sp_gc_verify_probe = 0;
-void *sp_gc_remembered[SP_GC_REMEMBERED_MAX];
+SP_BIG_BSS void *sp_gc_remembered[SP_GC_REMEMBERED_MAX];
 int sp_gc_nremembered = 0;
 int sp_gc_rem_overflow = 0;
-void *sp_gc_pinned[SP_GC_PINNED_MAX];
+SP_BIG_BSS void *sp_gc_pinned[SP_GC_PINNED_MAX];
 int sp_gc_npinned = 0;
 int sp_gc_pin_overflow = 0;
 

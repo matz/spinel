@@ -65,3 +65,36 @@ p lc_mh.lazy.take(lc_c2(1)).to_a
 lc_h2 = {a: 1}; p lc_h2.lazy.take((lc_h2 = {z: 9}; 5)).to_a
 lc_s2 = LcS.new(1, 2); p lc_s2.lazy.map { |x| x * 2 }.first((lc_s2 = LcS.new(7, 8); 5))
 lc_a2 = [1, 2]; p lc_a2.lazy.take((lc_a2 = [9, 9]; 5)).to_a
+
+# A nil lo turns into an Integer only on the walk, after the hi and the counts
+def lazy_lo_key = "z"
+lo = "abc".index(lazy_lo_key)
+begin; (lo..(puts "hi"; 3)).lazy.first(-1); rescue => e; p e.class; end
+begin; (lo..(puts "hi2"; 3)).lazy.first(2); rescue => e; p e.class; end
+lo2 = "abc".index("b")
+p (lo2..(puts "hi3"; 4)).lazy.map { |x| x * 2 }.first(2)
+
+# An Enumerator from a call reads its receiver's items after the counts
+h2 = {1 => 1}
+p h2.each_value.lazy.first((h2[2] = 2; 5))
+def lazy_mk_hash; puts "mk"; {1 => 1}; end
+begin; lazy_mk_hash.each_value.lazy.first(-1); rescue ArgumentError => e; p e.message; end
+
+# zip reads its arguments' items after the counts
+za = [4, 5]
+p (1..2).lazy.zip(za).drop((za.clear; 0)).to_a
+zb = [7, 8, 9]
+p (1..3).lazy.zip(zb).take((zb << 10; 3)).to_a
+lh = {1 => 1}
+p lh.lazy.map { |x| x }.first((lh = {9 => 9}; 5))
+la = [1, 2]
+p la.each_slice(1).lazy.first((la << 3; 5))
+p la.each_slice(1).lazy.first((la = [7]; 5))
+
+# A source call's own arguments and checks run before the counts
+la2 = [1, 2, 3]
+begin; la2.each_slice(0).lazy.first(-1); rescue => e; p e.message; end
+p la2.each_slice((puts "n"; 2)).lazy.first((puts "c"; 5))
+# zip checks its argument before a later count's check
+begin; (1..3).lazy.zip(5).first(-1); rescue => e; p e.class; end
+begin; (1..3).lazy.zip(5).drop(-1).to_a; rescue => e; p e.class; end

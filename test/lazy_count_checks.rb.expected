@@ -55,3 +55,23 @@ c1
 [[:a, 1]]
 [2, 4]
 [1, 2]
+hi
+ArgumentError
+hi2
+TypeError
+hi3
+[2, 4]
+[1, 2]
+mk
+"attempt to take negative size"
+[[1, nil], [2, nil]]
+[[1, 7], [2, 8], [3, 9]]
+[[1, 1]]
+[[1], [2], [3]]
+[[1], [2], [3]]
+"invalid slice size"
+n
+c
+[[1, 2], [3]]
+TypeError
+TypeError

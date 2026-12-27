@@ -21658,6 +21658,24 @@ slow:
     if (nt_paren_single(nt, nt_ref(nt, w, "value")) == lit) return local_rows_added(c, w);
   return 0;
 }
+/* The Arrays held by the containers a splat hands to a call that stores their elements (`h.merge!(*hashes)`,
+   `r.concat(*lists)`): those of each element the splatted Array's literals show. */
+static int widen_splat_operand_elems(Compiler *c, int r, TyKind elem, int depth) {
+  const NodeTable *nt = c->nt;
+  int ch = 0;
+  if (r < 0 || depth > 6) return 0;
+  ContainerLiterals lits = {0};
+  container_literals(c, r, &lits, 0);
+  for (int q = 0; q < lits.count; q++) {
+    int en = 0;
+    const int *ev = nt_kind(nt, lits.items[q]) == NK_ArrayNode ? nt_arr(nt, lits.items[q], "elements", &en) : NULL;
+    for (int e = 0; e < en; e++)
+      ch |= nt_kind(nt, ev[e]) == NK_SplatNode ? widen_splat_operand_elems(c, nt_ref(nt, ev[e], "expression"), elem, depth + 1)
+                                               : widen_boxed_elem_sources(c, ev[e], elem, depth + 1);
+  }
+  free_container_literals(&lits);
+  return ch;
+}
 /* The Array values a call on a container stores into it (`h[k] = v`, `r << v`), widened where they are built: each
    argument's own, or the elements of an argument whose elements it stores (`h.merge!(o)`, `r.concat(o)`). */
 static int widen_container_call_stores(Compiler *c, int call, TyKind elem, int depth) {
@@ -21669,11 +21687,12 @@ static int widen_container_call_stores(Compiler *c, int call, TyKind elem, int d
   int shape = is_store_alias(cn) ? ROWS_INDEX : is_hash_merge_bang(cn) ? ROWS_ELEMS : row_store_shape(cn);
   if (shape < 0 || shape == ROWS_NONE || (shape == ROWS_FILL && nt_ref(nt, call, "block") >= 0)) return 0;
   int from = shape == ROWS_FROM1 ? 1 : shape == ROWS_INDEX ? an - 1 : 0, to = shape == ROWS_FILL ? 1 : an;
-  /* (`r[i, n] = o` and `r[range] = o` store the elements of o) */
-  int each = shape == ROWS_ELEMS || (shape == ROWS_INDEX && (an > 2 || (an == 2 && value_may_be_range(c, av[0]))));
+  /* (`r[i, n] = o` and `r[range] = o` store the elements of o; a Hash takes a Range as a key) */
+  int recv = nt_ref(nt, call, "receiver"), hash = recv >= 0 && ty_is_hash(infer_type(c, recv));
+  int each = shape == ROWS_ELEMS || (shape == ROWS_INDEX && !hash && (an > 2 || (an == 2 && value_may_be_range(c, av[0]))));
   for (int i = from; i < to; i++) {
     int splat = nt_kind(nt, av[i]) == NK_SplatNode;
-    if (each && splat) continue;
+    if (each && splat) { ch |= widen_splat_operand_elems(c, nt_ref(nt, av[i], "expression"), elem, depth + 1); continue; }
     if (nt_kind(nt, av[i]) == NK_KeywordHashNode) {
       int en = 0;
       const int *el = nt_arr(nt, av[i], "elements", &en);
@@ -21699,12 +21718,14 @@ static int widen_hash_default_sources(Compiler *c, int v, TyKind elem, int depth
   const int *av = nt_call_args(nt, v, &an);
   if (an == 1 && nt_kind(nt, av[0]) != NK_KeywordHashNode) ch |= widen_boxed_array_sources(c, av[0], elem, depth + 1);
   if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return ch;
-  int lv[16], n = value_leaves_ex(c, nt_ref(nt, blk, "body"), lv, 0, 16, VL_NIL);
+  int cap = nt->count + 1, *lv = sp_xmalloc(sizeof *lv * (size_t)cap);
+  int n = value_leaves_ex(c, nt_ref(nt, blk, "body"), lv, 0, cap, VL_NIL);
   for (int i = 0; i < n; i++) {
     int l = value_node_or_self(nt, lv[i]);
     if (l >= 0 && nt_kind(nt, l) == NK_CallNode && is_store_alias(nt_str(nt, l, "name"))) ch |= widen_container_call_stores(c, l, elem, depth);
     else ch |= widen_boxed_array_sources(c, lv[i], elem, depth + 1);
   }
+  free(lv);
   return ch;
 }
 /* The same for the container the variable read `r` names, by any call in the program whose receiver names it, a `||=`

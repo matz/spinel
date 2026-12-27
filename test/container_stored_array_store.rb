@@ -88,3 +88,54 @@ spliced = [[2], [3]]
 spliced[0, 1] = [r]
 spliced[0] << "splice"
 p r, spliced
+
+# a Range is a Hash's key, not a slice of it
+ra = [1]
+rb = [2]
+ranges = {}
+ranges.store(1..2, ra)
+ranges[3..4] = rb
+ranges.fetch(1..2) << "range"
+ranges[3..4] << "range"
+p ra, rb
+
+# the Hashes and the Arrays a splat brings
+sa = [1]
+hashes = [{ x: sa }]
+merged = {}
+merged.merge!(*hashes)
+merged[:x] << "splat"
+sc = [1]
+lists = [[sc]]
+joined = [[0]]
+joined.concat(*lists)
+joined[1] << "splat"
+p sa, sc
+
+# a default block with many answers
+many = [1]
+by_key = Hash.new do |h, k|
+  case k
+  when 0 then [0]
+  when 1 then [1]
+  when 2 then [2]
+  when 3 then [3]
+  when 4 then [4]
+  when 5 then [5]
+  when 6 then [6]
+  when 7 then [7]
+  when 8 then [8]
+  when 9 then [9]
+  when 10 then [10]
+  when 11 then [11]
+  when 12 then [12]
+  when 13 then [13]
+  when 14 then [14]
+  when 15 then [15]
+  when 16 then [16]
+  when 17 then [17]
+  else many
+  end
+end
+by_key[50] << "leaf"
+p many

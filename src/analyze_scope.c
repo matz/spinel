@@ -2883,35 +2883,36 @@ static int super_lex_owner(const NodeTable *nt, const int *par, int n) {
   }
   return -1;
 }
-/* Does the program call const_set or remove_const anywhere, also through send, public_send, __send__ or method
-   (any of those whose first argument is not a literal Symbol or String of another name)? Scanned once per node
-   table and node count: each superclass question asks it. */
-static int super_reflect_writes(const NodeTable *nt) {
+/* Does the program set or remove a constant through reflection anywhere: a const_set or remove_const call, also one
+   through send, public_send or __send__ (an_const_set_call), the name as a value (`method(:const_set)`, an alias:
+   an_const_set_any), or a send-family or method call whose first argument is not a literal name? Kept for one node
+   table while its count and version hold: each superclass question asks it. */
+static int super_reflect_writes(const NodeTable *nt, const int *par) {
   static const NodeTable *memo_nt;
+  static NtStamp memo_st;
   static int memo_count = -1, memo_any;
-  if (memo_nt == nt && memo_count == nt->count) return memo_any;
-  int any = 0;
-  NT_FOREACH_KIND(nt, NK_CallNode, w) {
-    const char *cn = nt_str(nt, w, "name");
+  if (memo_nt == nt && memo_count == nt->count && nt_stamp_holds(nt, memo_st, 0)) return memo_any;
+  int any = an_const_set_any(nt, par, nt->count);
+  if (!any) NT_FOREACH_KIND(nt, NK_CallNode, w) {
+    const char *cn = nt_str(nt, w, "name"), *set;
     if (!cn) continue;
-    if (sp_streq(cn, "const_set") || sp_streq(cn, "remove_const")) { any = 1; break; }
-    if (!sp_streq(cn, "send") && !sp_streq(cn, "public_send") && !sp_streq(cn, "__send__") && !sp_streq(cn, "method"))
-      continue;
+    if (an_const_set_call(nt, w, &set)) { any = 1; break; }
+    if (!is_send_family(cn) && !sp_streq(cn, "method")) continue;
     int ac = 0; const int *av = nt_call_args(nt, w, &ac);
-    NodeKind ak = ac > 0 ? nt_kind(nt, av[0]) : NK_CallNode;
-    const char *an = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
-    if (!an || sp_streq(an, "const_set") || sp_streq(an, "remove_const")) { any = 1; break; }
+    if (ac == 0 || !an_literal_name(nt, av[0])) { any = 1; break; }
   }
-  memo_nt = nt; memo_count = nt->count; memo_any = any;
+  memo_nt = nt; memo_st = nt_stamp(nt); memo_count = nt->count; memo_any = any;
   return any;
 }
-/* Does constant write w run each time its body runs: no if, unless, case, loop, rescue, `&&`/`||`, block or other
-   expression between it and the class or module body (or the top level) around it? `T = S if c` may not run. */
+/* Does constant write w run once the program runs: no if, unless, case, loop, rescue, `&&`/`||`, block or other
+   expression between it and the top level, past each class or module body around it? `T = S if c`, and a module
+   body under an if, may not run. */
 static int super_write_sure(const NodeTable *nt, const int *par, int w) {
   for (int a = par[w]; a >= 0; a = par[a]) {
     NodeKind k = nt_kind(nt, a);
-    if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode || k == NK_ProgramNode) return 1;
+    if (k == NK_ProgramNode) return 1;
     if (k == NK_StatementsNode || k == NK_ParenthesesNode) continue;
+    if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) continue;
     if (k == NK_BeginNode && nt_ref(nt, a, "rescue_clause") < 0 && nt_ref(nt, a, "ensure_clause") < 0) continue;
     return 0;
   }
@@ -2937,8 +2938,8 @@ static int super_ref_write(Compiler *c, int ref, int *n) {
       const char *wn = nt_str(nt, t >= 0 ? t : w, "name");
       if (wn && sp_streq(wn, nm)) any = 1;
     }
-  if (super_reflect_writes(nt)) any = 1;
   const int *par = nt_parents(nt);
+  if (super_reflect_writes(nt, par)) any = 1;
   int one = -1;
   if (nt_kind(nt, ref) == NK_ConstantPathNode) {
     /* (`::T`: the top level's writes; `M::T`, M a bare name: the writes in the bodies of M) */

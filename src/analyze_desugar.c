@@ -66511,6 +66511,37 @@ static int mm_cmethod_hook_call(Compiler *c, int id, int k, const char *nm, cons
   }
   return 0;
 }
+/* Does an `extend` place module m on class or module k's class-object lookup path where call point p runs: an extend
+   of k, or for a class of a superclass, Object and BasicObject among them (a class's singleton class descends from
+   each superclass's): 1 where the record shows it has run at p, 2 where it may have (`extend Q if ...`), 0 where it
+   has not or there is none. A module's singleton class descends from Module, so only its own extends count there. */
+static int mm_extend_at(Compiler *c, int u, int m, LoadPoint p) {
+  const ClassInfo *ui = &c->classes[u];
+  for (int e = 0; e < ui->nextended_mods; e++)
+    if (comp_mixes_in(c, ui->extended_mods[e], m, 0)) {
+      int at = elab_mixed_at(c, u, 1, m, p);
+      return at == ELAB_YES ? 1 : at == ELAB_NO ? 0 : 2;
+    }
+  return 0;
+}
+static int mm_extend_on_class_path(Compiler *c, int k, int m, int module_recv, LoadPoint p) {
+  if (k < 0 || k >= c->nclasses) return 0;
+  int oc = comp_core_class(c, CORE_OBJECT), bc = comp_core_class(c, CORE_BASIC_OBJECT), seen_o = 0, seen_b = 0, r = 0;
+  for (int u = k, d = 0; u >= 0 && u < c->nclasses && d < c->nclasses && r != 1; u = c->classes[u].parent, d++) {
+    int a = mm_extend_at(c, u, m, p);
+    if (a > r || a == 1) r = a;
+    seen_o |= u == oc; seen_b |= u == bc;
+    if (module_recv || u == c->classes[u].parent) break;
+  }
+  if (module_recv || r == 1) return r;
+  for (int i = 0; i < 2 && r != 1; i++) {
+    int u = i ? bc : oc;
+    if ((i ? seen_b : seen_o) || u < 0 || u >= c->nclasses) continue;
+    int a = mm_extend_at(c, u, m, p);
+    if (a == 1 || a > r) r = a;
+  }
+  return r;
+}
 static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *nm, const int *parent) {
   const NodeTable *nt = c->nt;
   int pubsend = nt_vis_enforce(nt, id);
@@ -66575,12 +66606,20 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
        Object or Kernel mixes in, hides a public one behind it, Kernel's, so the call stays missing: where such a
        module holds the name so, the hook keeps the call, as before. A module only another builtin mixes in,
        String's, stands on no class object's path) */
-    int maybe = -1;
+    int maybe = -1, maybe_ext = 0;
     for (int m = 0; m < c->nclasses && !stop; m++) {
       if (!comp_class_is_module(c, &c->classes[m])) continue;
       /* (the path is not asked first: it reads every class of the program for each module, and few modules hold a
          name privately) */
       int mv = elab_method_vis_at(c, m, nm, 0, cp);
+      /* (a module an `extend` puts on the class object's own singleton path, ahead of Class, Module and Object, an
+         extend of the class or of a class above it, `class Object; extend Q; end` for every class: its method comes
+         first at any visibility. A private one sends the call to the hook; a public one answers itself, which this
+         rewrite does not lower, so the hook keeps the call there too, as before. Not where the record shows the extend has
+         not run at the call) */
+      int ext = mv >= 0 ? mm_extend_on_class_path(c, k, m, first, cp) : 0;
+      if (ext == 1) { stop = 1; break; }
+      if (ext == 2 && maybe < 0) { maybe = m; maybe_ext = 1; }
       if (mv != SP_VIS_PRIVATE && mv != SP_VIS_PROTECTED) continue;
       int on = module_on_class_object_path(c, m, ownd, first);
       if (on == 1) stop = 1;
@@ -66599,13 +66638,14 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
       cplan_cside_mm_note(k, nm);
     if (om == ELAB_YES) {
       /* (a private module that only a mixin into Class under a condition places on the path, `class Class; include
-         Q if ...; end`, hides the public method on the runs where the include ran and not on the others: the rewrite
+         Q if ...; end`, or a module of the name an extend under a condition places there, `class Object; extend Q if
+         ...; end`, hides the public method on the runs where the mixin ran and not on the others: the rewrite
          cannot follow both, so the call is refused) */
       if (maybe >= 0) {
         char msg[320];
-        snprintf(msg, sizeof msg, "a class-side call of `%s` with a class-side method_missing, where a private `%s` of "
-                 "module %s, mixed into Class under a condition, may hide the public method", nm, nm,
-                 c->classes[maybe].name ? c->classes[maybe].name : "?");
+        snprintf(msg, sizeof msg, "a class-side call of `%s` with a class-side method_missing, where %s `%s` of "
+                 "module %s, %s under a condition, may hide the public method", nm, maybe_ext ? "the" : "a private", nm,
+                 c->classes[maybe].name ? c->classes[maybe].name : "?", maybe_ext ? "extended" : "mixed into Class");
         unsupported_feature_collect(c, id, msg);
         return 1;
       }

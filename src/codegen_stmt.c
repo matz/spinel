@@ -21883,7 +21883,7 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
       }
     }
     else if (emit_array_op_assign(c, ref, vt, op, nt_ref(nt, id, "value"), b)) { }
-    else if (op && ty_is_object(vt)) unsupported(c, id, "ivar op= on an object whose method_missing would take it");
+    else if (op && ty_is_object(vt)) unsupported(c, id, "ivar op= on an object, whose slot does not keep the answer");
     else if (op && vt == TY_POLY) {
       if (emit_poly_op_assign(c, ref, op, nt_ref(nt, id, "value"), 1, b)) { }
       else {

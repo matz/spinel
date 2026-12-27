@@ -25103,13 +25103,13 @@ int desugar_index_op_write_user(Compiler *c) {
 
 /* Is `x op= v` made a call where x holds a t? An object's is, where x stays an object with what op answers: one of its
    own class, or any (or nil) once types are settled. With another answer x is a box, whose op-write finds op by the
-   value's class at run time, so only an op with versions needs the call, which runs the one live there. An object of a
-   known class with neither op nor a method_missing raises where the call runs. A box holds no object of a class the
-   facts leave out of op-write id's, which hold what its slot held too. */
+   value's class at run time, so only an op with versions needs the call, which runs the one live there, and a class
+   without op that has a method_missing. An object of a known class without op runs that or raises, as the call does.
+   A box holds no object of a class the facts leave out of op-write id's, which hold what its slot held too. */
 static int vow_user_op(Compiler *c, int id, TyKind t, const char *op) {
   if (ty_is_object(t)) {
     int mi = call_target(c, -1, ty_object_class(t), op, CT_METHODS, NULL);
-    if (mi < 0) return call_target(c, -1, ty_object_class(t), METHOD_MISSING_NAME, CT_METHODS, NULL) < 0;
+    if (mi < 0) return 1;
     TyKind r = c->scopes[mi].ret;
     if (r == t || (ty_is_object(r) && is_descendant(c, ty_object_class(r), ty_object_class(t)))) return 1;
     return !g_infer_optimistic && (ty_is_object(r) || ty_is_nil_void_or_unknown(r) || c->scopes[mi].entry);
@@ -25118,7 +25118,7 @@ static int vow_user_op(Compiler *c, int id, TyKind t, const char *op) {
   for (int k = 0; t == TY_POLY && k < c->nclasses; k++) {
     if (!c->classes[k].ctor_reachable || is_builtin_reopen(c->classes[k].name) || cls_fact_excludes(c, id, k)) continue;
     int mi = call_target(c, -1, k, op, CT_METHODS, NULL);
-    if (mi >= 0 && c->scopes[mi].entry) return 1;
+    if (mi >= 0 ? c->scopes[mi].entry : call_target(c, -1, k, METHOD_MISSING_NAME, CT_METHODS, NULL) >= 0) return 1;
   }
   return 0;
 }

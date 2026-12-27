@@ -30055,7 +30055,11 @@ int cplan_nil(Compiler *c, int id) {
   /* (an == on an object, which the program gives NilClass too: nil's is asked of an ivar that holds nil) */
   if (rk == NK_InstanceVariableReadNode && ty_is_object(rt) && sp_streq(nm, "==") &&
       cplan_core_method(c, id, CORE_NILCLASS, nm) >= 0) ivar_tested = 1;
-  if ((rk == NK_InstanceVariableReadNode && !conv && !ivar_tested) || rk == NK_ClassVariableReadNode) return CN_NONE;
+  /* (the call an op-write on an object is, `@v += 1`, is tested in either: its answer goes back in the slot, where a
+     nil passed on would be lost, and nothing else writes the slot. So is a global nothing has written yet, below, and
+     the local a method_missing split holds it in) */
+  int op_write = ty_is_object(rt) && nt_int(nt, id, "op_write", 0);
+  if (((rk == NK_InstanceVariableReadNode && !conv && !ivar_tested) || rk == NK_ClassVariableReadNode) && !op_write) return CN_NONE;
   /* a local or a global is tested in its slot, where a mutator writes
      back: a slot that holds the pointer, or a shared String's handle; one
      held another way (a box a read unboxes) is left as it is */
@@ -30096,7 +30100,8 @@ int cplan_nil(Compiler *c, int id) {
   NodeKind rlk = nt_kind(nt, rl);
   int reader_tested = ((rlk == NK_CallNode || rlk == NK_LocalVariableReadNode) && why == NFW_IVAR && (ty_is_array(rt) || ty_is_obj_array(rt))) ||
                       cplan_nil_unset_object(c, id, r, rt, nm);
-  if (!cplan_nil_written(why) && !conv && !ivar_tested && !reader_tested) return CN_NONE;
+  op_write = op_write && (rk == NK_GlobalVariableReadNode || rk == NK_LocalVariableReadNode);
+  if (!cplan_nil_written(why) && !conv && !ivar_tested && !reader_tested && !op_write) return CN_NONE;
   /* an element read the facts keep within its array reads an element: it is
      nil only where the array holds one (NFW_ELEM_NIL), not past the end */
   if (why == NFW_ELEM && !conv && !ivar_tested && an_elem_read_in_bounds(c, r)) return CN_NONE;

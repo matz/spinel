@@ -13,7 +13,7 @@ end
 
 module Mixed
   def wide_m=(n)
-    @w = n + 147573952589676412928
+    @w = 147573952589676412928
   end
 end
 
@@ -21,15 +21,15 @@ class Wide
   include Mixed
   attr_reader :w
   def wide_a=(n)
-    @w = n + 18446744073709551616
+    @w = 18446744073709551616
   end
 
   def wide_b=(n)
-    @w = n + 36893488147419103232
+    @w = 36893488147419103232
   end
 
   def wide_c=(n)
-    @w = n + 73786976294838206464
+    @w = 73786976294838206464
   end
   alias wide_d= wide_c=
 end

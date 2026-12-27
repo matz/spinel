@@ -14,7 +14,7 @@ end
 class Base
   attr_reader :w
   def wide_0=(n)
-    @w = n + 18446744073709551616
+    @w = 18446744073709551616
   end
 end
 

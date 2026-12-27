@@ -1,0 +1,26 @@
+noisy 1
+noisy 2
+made
+#<Enumerator: #<T>:pairs(1, 2)>
+[1, 2]
+1
+#<Enumerator: #<T>:one(4)>
+[4]
+#<Enumerator: #<T>:lst([1])>
+[[1, 9]]
+[5]
+#<Enumerator: #<T>:sp>
+#<Enumerator: #<T>:sp(1)>
+#<Enumerator: #<T>:sp(1, "b", :c)>
+[1, 2]
+#<Enumerator: #<T>:pairs(3, [4])>
+#<Enumerator: #<T>:one(3)>
+noisy 3
+noisy 4
+[3, 4]
+#<Enumerator: PP:foo>
+#<Enumerator: "a".."c":foo>
+5
+[1, 2]
+1
+#<Enumerator: [1]:foo>

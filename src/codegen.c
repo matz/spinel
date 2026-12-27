@@ -12511,7 +12511,7 @@ void emit_fiber_new(Compiler *c, int id, Buf *b, int as_gen, int size_node) {
   emit_fiber_new_here(c, id, b, as_gen, size_node);
   buf_printf(b, ", _t%d, ", src);
   emit_str_literal(b, im);
-  if (iarg >= 0) buf_printf(b, ", 1, _t%d); })", arg);
+  if (iarg >= 0) buf_printf(b, ", %d, _t%d); })", (int)nt_int(c->nt, id, "ene_insp_nargs", 1), arg);
   else buf_puts(b, ", 0, sp_box_nil()); })");
 }
 /* A Thread block's parameter typed from Thread.new's argument, an Integer or

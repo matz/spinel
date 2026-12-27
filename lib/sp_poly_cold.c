@@ -18124,6 +18124,11 @@ const char *sp_enum_inspect(sp_Enumerator *e) {
   if (e->insp_meth) {
     const char *si = sp_poly_inspect(e->insp_src); SP_GC_ROOT_STR(si);
     if (e->insp_nargs == 1) return sp_sprintf("#<Enumerator: %s:%s(%s)>", si, e->insp_meth, sp_poly_inspect(e->insp_arg));
+    if (e->insp_nargs > 1 && sp_poly_length(e->insp_arg) > 0) {   /* (insp_arg is their Array) */
+      const char *as = sp_poly_inspect(e->insp_arg); SP_GC_ROOT_STR(as);
+      const char *in = sp_str_sub_range(as, 1, sp_str_length(as) - 2);
+      return sp_sprintf("#<Enumerator: %s:%s(%s)>", si, e->insp_meth, in);
+    }
     return sp_sprintf("#<Enumerator: %s:%s>", si, e->insp_meth);
   }
   /* a generator Enumerator whose creator recorded its receiver (a String

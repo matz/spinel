@@ -6147,6 +6147,16 @@ static int ef_names_own_method(const NodeTable *nt, int node, const char *dname)
   return te_method_name_read(nt, av[0]);
 }
 
+/* The Enumerator that call `en` (an Enumerator.new) makes inspects as self's call of m with these arguments, one of
+   which may be a splat (emit_fiber_new) */
+static void te_enum_shows_call(NodeTable *nt, int en, const char *m, const int *args, int n) {
+  nt_node_set_str(nt, en, "ene_insp_meth", m);
+  nt_node_set_ref(nt, en, "ene_insp_src", nt_new_node(nt, "SelfNode"));
+  if (n < 1) return;
+  int one = n == 1 && nt_kind(nt, args[0]) != NK_SplatNode;
+  nt_node_set_ref(nt, en, "ene_insp_arg", one ? args[0] : ast_array(nt, args, n));
+  nt_node_set_int(nt, en, "ene_insp_nargs", one ? 1 : 2);
+}
 /* Collect the statements `return enum_for(...)` (ef_names_own_method) of
    `node`, outside any block or nested definition, each as its StatementsNode
    and index there. Nothing in the method runs after such a return. */
@@ -6249,6 +6259,14 @@ int desugar_enum_for_with_args_at(Compiler *c, LowerCtx *lc, int id) {
     nt_node_set_ref(nt, ef, "receiver", te_const(nt, "Enumerator"));
     nt_node_set_ref(nt, ef, "arguments", -1);
     nt_node_set_ref(nt, ef, "block", outer_blk);
+    /* (it inspects as the call: `#<Enumerator: obj:m(1, 2)>`) */
+    int kw = 0;
+    for (int j = 0; j < nfwd; j++) kw |= nt_kind(nt, fwd[j]) == NK_KeywordHashNode;
+    if (!kw) {
+      int shown[16];
+      for (int j = 0; j < nfwd; j++) shown[j] = nt_clone_subtree(nt, fwd[j]);
+      te_enum_shows_call(nt, ef, dname, shown, nfwd);
+    }
     if (snap >= 0) {   /* the copy goes just before the return */
       sbody = nt_arr(nt, stmts[k], "body", &sn);
       int *nb = sp_xmalloc(sizeof(int) * (size_t)(sn + 1));
@@ -8256,6 +8274,17 @@ static void synth_to_enum_generators(Compiler *c) {
     int size_arg = sized ? te_args1(nt, te_lvread(nt, szp)) : -1;
     if (range_walk || win) size_arg = an_range_size_args(nt, nt_new_node(nt, "SelfNode"));
     int enumnew = te_call(nt, te_const(nt, "Enumerator"), "new", size_arg, outer_blk);
+    /* (it inspects as the call: `#<Enumerator: obj:m(1, 2)>`) */
+    if (!range_walk && !win) {
+      int *shown = nreq > 0 ? sp_xmalloc(sizeof(int) * (size_t)nreq) : NULL;
+      for (int i = 0; i < nreq; i++) {
+        char *pn = sp_xstrdup(nt_str(nt, te_required_only_params(nt, source_def, &nreq)[i], "name"));
+        shown[i] = te_lvread(nt, pn);
+        free(pn);
+      }
+      te_enum_shows_call(nt, enumnew, m, shown, nreq);
+      free(shown);
+    }
     int mbody = te_stmts1(nt, enumnew);
 
     Scope *ms = comp_scope_new(c, hname, source_def);

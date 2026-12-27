@@ -2869,8 +2869,15 @@ static int header_superclass_mismatch(Compiler *c, int id) {
   if (pf < 0) return 0;
   int sc = nt_ref(nt, id, "superclass"), fs = nt_ref(nt, pf, "superclass");
   if (sc < 0 || fs < 0 || !nt_is_const_ref_kind(nt_kind(nt, sc)) || !nt_is_const_ref_kind(nt_kind(nt, fs))) return 0;
+  /* (CRuby compares the classes: `T = S` then `class C < T` over `class C < S` is the same superclass) */
+  int same = elab_super_refs_same(c, id, sc, fs);
+  if (same >= 0) return !same;
   const char *sn = key_name(c, sc), *fn = key_name(c, fs);
-  return sn && fn && !sp_streq(sn, fn);
+  if (!sn || !fn || sp_streq(sn, fn)) return 0;
+  /* (a constant given a value whose class the record does not know there, `X = c ? S : U`, may be the same class:
+     the declaration check refuses the program, check_class_redeclarations) */
+  if (cw_first(c, const_key_at(c, sc)) >= 0 || cw_first(c, const_key_at(c, fs)) >= 0) return 0;
+  return 1;
 }
 
 /* Is the constant leaf named by nothing but its write w and the header h, and are constants not read by a name the
@@ -11327,6 +11334,8 @@ static void check_class_redeclarations(Compiler *c) {
     if (!(nt_is_const_ref_kind(fk))) continue;
     const char *sn = key_name(c, sc), *fn = key_name(c, fs);
     if (!sn || !fn || sp_streq(sn, fn)) continue;
+    /* (two names of one class, `T = S`: the record resolves each where its header stands) */
+    if (elab_super_refs_same(c, id, sc, fs) == 1) continue;
     char msg[512];
     snprintf(msg, sizeof msg,
              "superclass mismatch for class %s (%s here, %s at line %d)",

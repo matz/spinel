@@ -4418,6 +4418,7 @@ typedef struct {
   int upto, cap;
   int *holder;          /* body node -> its class or module, else -1 */
   SceNamed defs, refs;
+  SceNamed cwrites;     /* constant name -> each node that gives it a value */
   SpStrSet writes;
   SpStrIntMap reach;    /* class name -> does a scoped hook reach it */
 } SceIx;
@@ -4456,6 +4457,7 @@ static void sce_ix_update(SceIx *x, const NodeTable *nt) {
       int target = nt_ref(nt, n, "target");
       const char *nm = nt_str(nt, target >= 0 ? target : n, "name");
       if (nm) sp_strset_add_ref(&x->writes, nm, 16);
+      sce_named_add(&x->cwrites, nm, n);
       stale = 1;
     }
   }
@@ -4468,6 +4470,8 @@ static void sce_ix_free(SceIx *x) {
   free(x->defs.node);
   anh_free(&x->refs.h);
   free(x->refs.node);
+  anh_free(&x->cwrites.h);
+  free(x->cwrites.node);
   sp_strset_free_refs(&x->writes);
   sp_strint_free_refs(&x->reach);
   memset(x, 0, sizeof *x);
@@ -5006,13 +5010,27 @@ static int sce_program_reflects_scoped(const Compiler *c, const NodeTable *nt, S
   /* the aliases, undefs and calls naming one, which place nothing */
   return sce_program_defines_nodefs(nt, sce_name_reflective);
 }
+/* The constant a superclass constant `sn` holds where the program gives sn one value, a plain write of a constant
+   (`Alias = HookBase`): that constant's name; NULL for any other (no write, two writes, another kind of value) */
+static const char *sce_alias_of(const SceIx *x, const NodeTable *nt, const char *sn) {
+  int w = -1;
+  for (int i = anh_find(&x->cwrites.h, sn); i >= 0; i = x->cwrites.h.next[i]) {
+    if (w >= 0) return NULL;
+    w = x->cwrites.node[i];
+  }
+  if (w < 0 || nt_kind(nt, w) != NK_ConstantWriteNode) return NULL;
+  int v = nt_ref(nt, w, "value");
+  return v >= 0 && nt_is_const_ref_kind(nt_kind(nt, v)) ? nt_str(nt, v, "name") : NULL;
+}
 /* May superclass `sn` be a class a module's hook reaches that no body of its
    name shows? ("*" in sc: a module's hook is among them.) Only a class written
    by name with a `class` statement is followed: a constant given a value
    (`Q = P`, `Q ||= P`, `X = Struct.new(:a)`) or a builtin may be any class. */
 static int sce_super_unseen(const SceIx *x, const NodeTable *nt, const SceScoped *sc, const char *sn) {
-  if (!sce_scoped_has(sc, "*")) return 0;
   if (!sn) return 1;
+  /* (a constant given a value, `Alias = HookBase`, may hold a class with a hook of its own too) */
+  if (sp_strset_has(&x->writes, sn)) return 1;
+  if (!sce_scoped_has(sc, "*")) return 0;
   if (sce_scoped_has(sc, "Object") || sce_scoped_has(sc, "BasicObject")) return 1;
   if (sp_streq(sn, "Object") || sp_streq(sn, "BasicObject")) return 0;
   if (builtin_class_known(sn) || sp_strset_has(&x->writes, sn)) return 1;
@@ -5036,6 +5054,13 @@ static int sce_class_reaches(SceIx *x, const NodeTable *nt, const SceScoped *sc,
     NodeKind sk = nt_kind(nt, sup);
     if (!nt_is_const_ref_kind(sk)) { hit = sc->n > 0; break; }
     const char *sn = nt_str(nt, sup, "name");
+    /* (a constant holding a class, `Alias = HookBase`, is that class) */
+    for (int d = 0; sn && d < 16; d++) {
+      if (sce_scoped_has(sc, sn)) break;
+      const char *an = sce_alias_of(x, nt, sn);
+      if (!an) break;
+      sn = an;
+    }
     if (sce_scoped_has(sc, sn) || (sc->n > 0 && sce_super_unseen(x, nt, sc, sn))) { hit = 1; break; }
     for (int j = anh_find(&x->defs.h, sn); sn && j >= 0 && !hit; j = x->defs.h.next[j])
       if (class_def_is_class(nt, x->defs.node[j])) {
@@ -6425,13 +6450,29 @@ static int bsc_new_on_class_value(const NodeTable *nt, int call, const char *cn)
   int ac = 0; (void)nt_call_args(nt, call, &ac);
   return (sp_streq(cn, "Array") || sp_streq(cn, "Hash") || sp_streq(cn, "Time") || sp_streq(cn, "Range") || (sp_streq(cn, "String") && !ac)) && nt_ref(nt, call, "block") < 0;
 }
+/* Does the program give constant `nm` a value (`S = String`, `M::S ||= String`)? */
+static int bsc_name_assigned(const NodeTable *nt, const char *nm) {
+  static const NodeKind kinds[] = { NK_ConstantWriteNode, NK_ConstantOrWriteNode, NK_ConstantAndWriteNode,
+                                    NK_ConstantOperatorWriteNode, NK_ConstantPathWriteNode, NK_ConstantPathOrWriteNode,
+                                    NK_ConstantPathAndWriteNode, NK_ConstantPathOperatorWriteNode, NK_ConstantTargetNode,
+                                    NK_ConstantPathTargetNode };
+  for (size_t k = 0; k < sizeof kinds / sizeof kinds[0]; k++)
+    NT_FOREACH_KIND(nt, kinds[k], w) {
+      int t = nt_ref(nt, w, "target");
+      const char *wn = nt_str(nt, t >= 0 ? t : w, "name");
+      if (wn && sp_streq(wn, nm)) return 1;
+    }
+  return 0;
+}
 static int bsc_subclassed(Compiler *c, const char *cn) {
   const NodeTable *nt = c->nt;
   if (!is_string_class_name(cn) && !sp_streq(cn, "Array") && !sp_streq(cn, "Hash") && !sp_streq(cn, "Time") && !sp_streq(cn, "Range")) return 0;
   for (int n = comp_kind_first(c, NK_ClassNode); n >= 0; n = comp_kind_next(c, n)) {
     int sup = nt_kind(nt, n) == NK_ClassNode ? class_def_super(nt, n) : -1;
-    const char *sn = sup >= 0 && nt_kind(nt, sup) == NK_ConstantReadNode ? nt_str(nt, sup, "name") : NULL;
+    const char *sn = sup >= 0 && nt_is_const_ref_kind(nt_kind(nt, sup)) ? nt_str(nt, sup, "name") : NULL;
     if (sn && sp_streq(sn, cn)) return 1;
+    /* (a constant given a value, `S = String` then `class MyS < S`, may hold cn) */
+    if (sn && bsc_name_assigned(nt, sn)) return 1;
   }
   return 0;
 }

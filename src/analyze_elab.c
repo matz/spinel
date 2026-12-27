@@ -26959,6 +26959,24 @@ int elab_header_prior_class(Compiler *c, int node) {
   return h->found;
 }
 /* See analyze_internal.h. */
+int elab_super_refs_same(Compiler *c, int header, int a, int b) {
+  LoadRecord *r = c->lrec;
+  if (!r || header < 0 || header >= r->n || r->at[header] < 0) return -1;
+  if (r->walk) {
+    /* (while the walk stands at the header: its own reference stands at the header's point, which the walk places
+       it at next) */
+    lr_fit(r, c->nt->count);
+    lr_place_ref(r, c->nt, a, r->at[header], 0);
+  }
+  else if (!lr_ready(c, elab_point_of(c, header))) return -1;
+  int ca = -1, cb = -1;
+  int ka = lr_class_ref_at(c, a, &ca), kb = lr_class_ref_at(c, b, &cb);
+  if (ka >= 0 && kb >= 0) return ka == kb;
+  /* (two builtins the record holds no class of: by their core class) */
+  if (ka == LR_UNKNOWN_CLASS && kb == LR_UNKNOWN_CLASS && ca >= 0 && cb >= 0) return ca == cb;
+  return -1;
+}
+/* See analyze_internal.h. */
 int elab_header_value_may(Compiler *c, int node) {
   LoadRecord *r = c->lrec;
   const NodeTable *nt = c->nt;

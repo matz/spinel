@@ -5724,6 +5724,10 @@ spinel: test/reject/superclass_from_maker_reopened.rb:12: unsupported superclass
 spinel: test/reject/superclass_lexical_cond_header.rb:11: class B__C__Foo < Foo: the superclass is a constant whose class is chosen at run time (a case, an if or a call); write the class it holds, or assign it a class constant
 == test/reject/superclass_lexical_cond_header.rb [promote] rc=1
 spinel: test/reject/superclass_lexical_cond_header.rb:11: class B__C__Foo < Foo: the superclass is a constant whose class is chosen at run time (a case, an if or a call); write the class it holds, or assign it a class constant
+== test/reject/superclass_mismatch_run_time_constant.rb [default] rc=1
+spinel: test/reject/superclass_mismatch_run_time_constant.rb:8: superclass mismatch for class E (X here, S at line 7)
+== test/reject/superclass_mismatch_run_time_constant.rb [promote] rc=1
+spinel: test/reject/superclass_mismatch_run_time_constant.rb:8: superclass mismatch for class E (X here, S at line 7)
 == test/reject/systemcallerror_subclass_errno_const.rb [default] rc=1
 spinel: test/reject/systemcallerror_subclass_errno_const.rb:5: an Errno constant defined in a subclass of SystemCallError (its errno is read from the Errno class above it)
 == test/reject/systemcallerror_subclass_errno_const.rb [promote] rc=1

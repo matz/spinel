@@ -26,8 +26,9 @@ RB
 }
 # the rank fields in Model's struct, from the generated C
 ranks() {
-  "$SPINEL" "$1" -c -o "$1.c" > "$1.log" 2>&1 || { tail -n 5 "$1.log" >&2; echo "inspect-super-reach-test: FAIL ($1 did not compile)"; exit 1; }
-  awk '/^struct sp_Model_s \{/ { on = 1 } on && /_sp_(set_|ord)/ { n++ } on && /^\}/ { exit } END { print n + 0 }' "$1.c"
+  "$SPINEL" "$1" -c -o "$1.c" > "$1.log" 2>&1 || { tail -n 5 "$1.log" >&2; echo "inspect-super-reach-test: FAIL ($1 did not compile)" >&2; exit 1; }
+  awk '/^struct sp_Model_s \{/ { on = 1; found = 1 } on && /_sp_(set_|ord)/ { n++ } on && /^\}/ { exit } END { if (!found) exit 1; print n + 0 }' "$1.c" ||
+    { echo "inspect-super-reach-test: FAIL ($1: no struct sp_Model_s in the generated C)" >&2; exit 1; }
 }
 check() {   # name, want (none | some), extra program text
   { model; printf '%s\n' "$3"; } > "$tmp/$1.rb"

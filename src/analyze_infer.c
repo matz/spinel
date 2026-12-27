@@ -7904,6 +7904,77 @@ int an_program_makes_bigint(Compiler *c) {
   for (int i = 0; !mb && i < n; i++) mb = comp_ntype(c, ids[i]) == TY_BIGINT;
   return mb;
 }
+/* Is sc's method a `name=`? (`[]=` is not: an index write calls it) */
+static int an_is_attribute_writer(const Scope *sc) {
+  const char *n = comp_scope_user_name(sc);
+  if (!n) n = sc->name;
+  return is_writer_name(n) && !sp_streq(n, "[]=");
+}
+/* May recv hold an instance of class k or of one under it? A module's includers are not looked for: it may. */
+static int an_recv_may_be_under(Compiler *c, int recv, int k) {
+  if (comp_class_is_module(c, &c->classes[k]) || !cls_fact_excludes(c, recv, k)) return 1;
+  int n = 0;
+  const int *ds = comp_descendants(c, k, &n);
+  for (int i = 0; i < n; i++)
+    if (!cls_fact_excludes(c, recv, ds[i])) return 1;
+  return 0;
+}
+/* Does some code but the def itself name the method of scope sc: a call of the name, one a send was turned into too, a
+   write through the attribute it sets (`x.n = 1` in a multiple assignment, `x.n += 1`), a Symbol or String that spells
+   it, or a Method taken by a run-time name off a receiver that may be of its class? Asked where the sends are calls by
+   now: one of a run-time name is a call of each name it may have. */
+static int an_method_is_named(Compiler *c, const Scope *sc) {
+  if (sc->is_ext_entry || sc->is_ext_method) return 1;   /* (a host calls it) */
+  const NodeTable *nt = c->nt;
+  const char *un = comp_scope_user_name(sc);
+  const char *names[2] = { sc->name, un && !sp_streq(un, sc->name) ? un : NULL };
+  static const NodeKind writes[] = { NK_CallTargetNode, NK_CallOperatorWriteNode, NK_CallOrWriteNode, NK_CallAndWriteNode };
+  for (int i = 0; i < 2 && names[i]; i++) {
+    if (an_calls_named_first(c, names[i]) >= 0 || elab_name_spelled(c, names[i], -1, 0) ||
+        an_aliases_name(c, names[i], NULL)) return 1;
+    size_t l = strlen(names[i]), b = l && names[i][l - 1] == '=' ? l - 1 : l;
+    for (int k = 0; k < 4; k++)
+      NT_FOREACH_KIND(nt, writes[k], id) {
+        static const char *const fields[] = { "name", "read_name", "write_name" };
+        for (int f = 0; f < 3; f++) {
+          const char *n = nt_str(nt, id, fields[f]);
+          if (n && strncmp(n, names[i], b) == 0 && (!n[b] || sp_streq(n + b, "="))) return 1;
+        }
+      }
+  }
+  static const char *const takers[] = { "method", "public_method", "singleton_method", "instance_method", "public_instance_method" };
+  for (int k = 0; k < 5; k++)
+    for (int id = an_calls_named_first(c, takers[k]); id >= 0; id = an_calls_named_next(id)) {
+      int n = 0, recv = nt_ref(nt, id, "receiver");
+      const int *av = nt_call_args(nt, id, &n);
+      if (n >= 1 && an_literal_name(nt, av[0])) continue;
+      if (k > 2 || recv < 0 || sc->is_cmethod || sc->class_id < 0 || an_recv_may_be_under(c, recv, sc->class_id)) return 1;
+    }
+  return 0;
+}
+/* The same, of code that may run: an attribute's writer nothing names runs none. openssl.rb adds 2**64 in
+   SSLContext#options=, which few programs that load it call. Only of a writer: Ruby calls other methods with no call
+   of the name, `initialize`, `to_s`, `<=>`, `method_missing`. */
+int an_named_code_makes_bigint(Compiler *c) {
+  static const Compiler *nb_c; static int nb_round = -1, nb;
+  if (nb_c == c && nb_round == g_infer_round) return nb;
+  nb_c = c; nb_round = g_infer_round; nb = 0;
+  const NodeTable *nt = c->nt;
+  static const NodeKind kinds[] = { NK_IntegerNode, NK_CallNode };
+  int unnamed = -1;   /* (the scope last found unnamed: its nodes stand together) */
+  for (int k = 0; k < 2 && !nb; k++) {
+    int n = 0;
+    const int *ids = nt_nodes_of_kind(nt, kinds[k], &n);
+    for (int i = 0; i < n && !nb; i++) {
+      if (k ? comp_ntype(c, ids[i]) != TY_BIGINT : nt_str(nt, ids[i], "bigval") == NULL) continue;
+      int si = ids[i] < c->node_cap ? c->nscope[ids[i]] : 0;
+      const Scope *sc = si > 0 && si < c->nscopes ? &c->scopes[si] : NULL;
+      if (sc && sc->def_node >= 0 && sc->name && (si == unnamed || (an_is_attribute_writer(sc) && !an_method_is_named(c, sc)))) { unnamed = si; continue; }
+      nb = 1;
+    }
+  }
+  return nb;
+}
 /* A boxed receiver's to_i or to_int in the default mode answers a Bignum it
    holds, itself (an_program_makes_bigint): the answer is boxed */
 static int an_poly_to_i_may_big(Compiler *c, int recv, const char *name, int argc) {

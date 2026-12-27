@@ -8190,7 +8190,11 @@ sp_RbVal sp_Enumerator_size(sp_Enumerator *e) {SP_GC_ROOT(e);
     (void)sp_proc_call((sp_Proc *)e->size.v.p, 0, NULL);
     return _sp_proc_poly_ret;
   }
-  if (e->size.tag == SP_TAG_NIL && e->gen == sp_enum_direct_generate) return sp_enum_derived_size(e);
+  if (e->size.tag == SP_TAG_NIL && e->gen == sp_enum_direct_generate) {
+    extern void sp_aseq_bad_step_size_chk(sp_Enumerator *e);   /* lib/sp_poly_cold.c */
+    sp_aseq_bad_step_size_chk(e);
+    return sp_enum_derived_size(e);
+  }
   return e->size;
 }
 sp_RbVal sp_Enumerator_size_p(void *e) { return sp_Enumerator_size((sp_Enumerator *)e); }

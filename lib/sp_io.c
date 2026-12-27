@@ -7482,15 +7482,26 @@ size_t sp_io_copy_seek(sp_File *f, int when, int took) {
       __fpurge(fp);
 #endif
     }
-    /* the fflush makes glibc forget its remembered offset, so the seek
-       reaches the descriptor */
-    if (fflush(fp) != 0) clearerr(fp);
-    if (fseeko(fp, at, SEEK_SET) != 0) {
-      e = errno;
-      clearerr(fp);
+#if defined(__FreeBSD__) || defined(__NetBSD__)
+    /* a seek of a read-only stream reads ahead here, and fflush leaves the
+       descriptor past what it read: move the descriptor without one */
+    if (!sp_io_mode_allows(f, 1)) {
+      sp_io_read_drop(fp);
+      if (lseek(fileno(fp), at, SEEK_SET) < 0) e = errno;
     }
-    /* BSD stdio's seek may read ahead: the descriptor goes back */
-    else if (fflush(fp) != 0) clearerr(fp);
+    else
+#endif
+    {
+      /* the fflush makes glibc forget its remembered offset, so the seek
+         reaches the descriptor */
+      if (fflush(fp) != 0) clearerr(fp);
+      if (fseeko(fp, at, SEEK_SET) != 0) {
+        e = errno;
+        clearerr(fp);
+      }
+      /* BSD stdio's seek may read ahead: the descriptor goes back */
+      else if (fflush(fp) != 0) clearerr(fp);
+    }
   }
   funlockfile(fp);
   sp_io_unuse(f);

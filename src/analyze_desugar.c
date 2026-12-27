@@ -32930,6 +32930,9 @@ int desugar_enumerable_via_to_a(Compiler *c) {
        `1..6:each_slice(2)`); routing it would answer the elements instead. A
        Hash has no such arm, so it routes either way. */
     if (how == 2 && rt == TY_RANGE && nt_ref(nt, id, "block") < 0) continue;
+    /* (but for cycle, whose Enumerator holds the Hash (emit_hash_live_enum) and whose block form is a Ruby definition,
+       which walks the Hash once its count is known) */
+    if (!sub && ty_is_hash(rt) && sp_streq(nm, "cycle")) continue;
     int base = nt->count;
     int toa = an_interpose_recv_call(c, id, "to_a", -1);
     if (toa < 0) continue;
@@ -60374,7 +60377,8 @@ static int cb_body_defs(const NodeTable *nt, int body, const char *nm) {
    an inherited one. Another class's instance method of the name
    (activesupport's DeprecationProxy delegates instance_methods) is no
    answer of this class's. Without a class name (a Struct.new block), any
-   class method or singleton-class def of the name counts. */
+   class method or singleton-class def of the name counts, but a builtins/
+   file's (Gem::Specification.include?), which is that class's alone. */
 /* Module's own methods: a class reaches them on Module (or Class) before
    Object, Kernel and BasicObject, so a def of the name in a reopening of
    those three (activesupport's Kernel#class_eval, which takes a block) is
@@ -60392,12 +60396,12 @@ int cb_program_defines(const NodeTable *nt, const char *nm, const char *cname) {
   if (!cname) {
     NT_FOREACH_KIND(nt, NK_DefNode, d) {
       if (!nt_str(nt, d, "name") || !sp_streq(nt_str(nt, d, "name"), nm)) continue;
-      if (nt_ref(nt, d, "receiver") >= 0) return 1;
+      if (nt_ref(nt, d, "receiver") >= 0 && !ext_def_in_builtins(nt, d)) return 1;
     }
   }
   if (!cname) {
     NT_FOREACH_KIND(nt, NK_SingletonClassNode, sc)
-      if (cb_body_defs(nt, nt_ref(nt, sc, "body"), nm)) return 1;
+      if (!ext_def_in_builtins(nt, sc) && cb_body_defs(nt, nt_ref(nt, sc, "body"), nm)) return 1;
   }
   static const char *const roots[] = { "Module", "Class", "Object", "Kernel", "BasicObject", NULL };
   int nroots = cb_module_own_name(nm) ? 2 : 5;   /* (Module's own: a def below Module is not reached) */
@@ -68029,7 +68033,7 @@ static int nil_count_may_be_nil(Compiler *c, int n) {
   return vo_walk_run(c, &cfg, n, c);
 }
 /* `a.flatten(n)`, `a.max(n)`, `a.min(n)`, `a.permutation(n)` and
-   `a.cycle(n)` on an Array (max and min on a Hash too) where n is nil: CRuby
+   `a.cycle(n)` on an Array (max, min and cycle on a Hash too, cycle on a Range) where n is nil: CRuby
    reads a nil there as the argument left out. A nil written out, or a
    variable that only holds nil, is dropped. An Integer the code may give a
    nil (nil_count_may_be_nil), or a value of no settled class, is asked
@@ -68049,8 +68053,8 @@ int desugar_nil_count_arg(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
     if (!nm || recv < 0 || nt_int(nt, id, "nil_count_kept", 0)) continue;
-    int minmax = sp_streq(nm, "max") || sp_streq(nm, "min");
-    if (nt_ref(nt, id, "block") >= 0 && !sp_streq(nm, "cycle")) continue;
+    int minmax = sp_streq(nm, "max") || sp_streq(nm, "min"), cyc = sp_streq(nm, "cycle");
+    if (nt_ref(nt, id, "block") >= 0 && !cyc) continue;
     int argc; const int *argv = nt_call_args(nt, id, &argc);
     if (argc != 1 || nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING)) continue;
     int arg = argv[0];
@@ -68070,10 +68074,11 @@ int desugar_nil_count_arg(Compiler *c) {
        a method of the program's of the name) */
     int boxed = minmax && !asked && ty_is_untyped(rt) && rt != TY_UNKNOWN && !value_may_be_range(c, recv) &&
                 !an_user_defines_method(c, nm);
-    if (!boxed && !(ty_is_array(rt) || (minmax && ty_is_hash(rt)))) continue;
+    if (!boxed && !(ty_is_array(rt) || ((minmax || cyc) && ty_is_hash(rt)) || (cyc && rt == TY_RANGE))) continue;
     if (cplan_user(c, id).mi >= 0 || comp_builtin_kind_reopen_mi(c, id, rt, nm) >= 0) continue;
     if (!asked) {
       nt_node_set_ref(nt, id, "arguments", -1);
+      if (cyc) nt_node_set_int(nt, id, "nil_count", 1);   /* (its Enumerator's inspect shows the nil) */
       changed = 1;
       continue;
     }
@@ -68086,6 +68091,9 @@ int desugar_nil_count_arg(Compiler *c) {
     NodeKind rk = nt_kind(nt, recv);
     int rheld = !nt_is_lvar_or_ivar_read_kind(rk) && rk != NK_SelfNode && rk != NK_ConstantReadNode;
     int aheld = ak != NK_LocalVariableReadNode;
+    /* (a variable read is the receiver before a count that assigns it: `h.cycle((h = x; nil))`) */
+    if (!rheld && aheld && rk != NK_SelfNode && rk != NK_ConstantReadNode)
+      rheld = rk != NK_LocalVariableReadNode || fwd_subtree_writes(nt, arg, nt_str(nt, recv, "name"), 0, 0);
     char rn[128], an[128];
     snprintf(rn, sizeof rn, "__nilcnt_recv_%s", comp_node_tag(c, id));
     snprintf(an, sizeof an, "__nilcnt_arg_%s", comp_node_tag(c, id));
@@ -68093,6 +68101,7 @@ int desugar_nil_count_arg(Compiler *c) {
     if (with < 0 || without < 0) break;
     nt_node_set_int(nt, with, "nil_count_kept", 1);
     nt_node_set_ref(nt, without, "arguments", -1);
+    if (cyc) nt_node_set_int(nt, without, "nil_count", 1);
     int body[3], nb = 0;
     if (rheld) {
       int w = ast_lvar_write(nt, rn, recv); nt_node_set_int(nt, w, "depth", 0);

@@ -825,6 +825,14 @@ void comp_free(Compiler *c) {
   free_str_vec(c->pres.names, c->pres.n);
   free(c->pres.flags); free(c->pres.dyn); free(c->pres.obs);
   c->pres.obs = NULL; c->pres.obs_n = 0;
+  free(c->pres.sup_site); free(c->pres.sup_own); free(c->pres.sup_sc);
+  free(c->pres.reach_cls); free(c->pres.reach_sc); free(c->pres.reach_tab);
+  free(c->pres.edge_from); free(c->pres.edge_to); free(c->pres.edge_pin);
+  c->pres.sup_site = c->pres.sup_own = c->pres.sup_sc = NULL;
+  c->pres.reach_cls = c->pres.reach_sc = NULL; c->pres.reach_tab = NULL;
+  c->pres.edge_from = c->pres.edge_to = NULL; c->pres.edge_pin = NULL;
+  c->pres.nsup = c->pres.csup = c->pres.nreach = c->pres.creach = 0;
+  c->pres.nedge = c->pres.cedge = 0;
   ivar_order_forget(c);
   ivs_index_free(c);
   free(c->splat_views); c->splat_views = NULL; c->nsplat_views = 0;

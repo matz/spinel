@@ -8306,6 +8306,16 @@ static int sp_aseq_r_less(sp_RbVal a, sp_RbVal b) {
   sp_oint c = sp_poly_spaceship(a, b);
   return c.nil ? 2 : (c.v > 0) - (c.v < 0);
 }
+/* Numeric#step asks the sign of its step (`step > 0`): the error of one that is no number */
+static void sp_aseq_step_sign_raise(sp_RbVal s) {
+  sp_RbVal gt;
+  int cmp = sp_rbval_is_string(s) || s.tag == SP_TAG_SYM || (s.tag == SP_TAG_OBJ && s.cls_id == SP_BUILTIN_TIME);
+  SP_GC_ROOT_RBVAL(s);
+  /* (a value with no `>` fails the coerce CRuby's sign test falls back on) */
+  if (!cmp && !(sp_poly_is_user_obj(s) && sp_poly_user_cmp(">", s, sp_box_int(0), &gt)))
+    sp_raise_cls("TypeError", sp_sprintf("0 can't be coerced into %s", sp_poly_class_name(s)));
+  sp_raise_cls("ArgumentError", sp_sprintf("comparison of %s with 0 failed", sp_poly_class_name(s)));
+}
 /* the walk of a sequence whose step is no number. Numeric#step asks the step's sign first; a Range's
    is CRuby's generic one: the begin plus the step (the step's coerce, or the TypeError of one that
    fails, `String can't be coerced into Integer`), again, while the value stays on the begin's side of
@@ -8315,13 +8325,7 @@ static sp_EnumRunStep sp_aseq_pull_bad_step(sp_EnumDirect *d, sp_RbVal feed, sp_
   SP_GC_ROOT(q);
   (void)feed;
   sp_RbVal s = q->step;
-  if (!(q->form & SP_ASEQ_RANGE)) {
-    /* (an object of the program's with no `>` fails the coerce CRuby's sign test falls back on) */
-    sp_RbVal gt;
-    if (sp_poly_is_user_obj(s) && !sp_poly_user_cmp(">", s, sp_box_int(0), &gt))
-      sp_raise_cls("TypeError", sp_sprintf("0 can't be coerced into %s", sp_poly_class_name(s)));
-    sp_raise_cls("ArgumentError", sp_sprintf("comparison of %s with 0 failed", sp_poly_class_name(s)));
-  }
+  if (!(q->form & SP_ASEQ_RANGE)) sp_aseq_step_sign_raise(s);
   if (q->beg.tag == SP_TAG_NIL) {
     /* (nil, true and false are named by their inspect, as CRuby's coercion names them) */
     const char *sn = s.tag == SP_TAG_NIL || s.tag == SP_TAG_BOOL ? sp_poly_inspect(s) : sp_poly_class_name(s);
@@ -8358,6 +8362,12 @@ done:
   q->index = 3;
   *out = q->recv;
   return SP_ENUM_RUN_RETURN;
+}
+
+/* ...and its size asks the sign too, where a Range's step has none (nil). e's gen is sp_enum_direct_generate */
+void sp_aseq_bad_step_size_chk(sp_Enumerator *e) {
+  const sp_ArithSeq *q = (const sp_ArithSeq *)e->gen_cap;
+  if (q->direct.pull == sp_aseq_pull_bad_step && !(q->form & SP_ASEQ_RANGE)) sp_aseq_step_sign_raise(q->step);
 }
 
 sp_Enumerator *sp_aseq_new(sp_RbVal recv, sp_RbVal a0, sp_RbVal a1, int form) {
@@ -9310,6 +9320,7 @@ sp_bool sp_poly_re_linear_time(sp_RbVal v) {
   return sp_re_src_linear_time(s);
 }
 
+static int sp_poly_cls_has_to_a(sp_RbVal v);
 sp_RbVal sp_splat_to_array(sp_RbVal v) { v = sp_arr_res(v);
   if (v.tag == SP_TAG_NIL) return sp_box_poly_array(sp_PolyArray_new());
   /* a Time splats as its to_a: a subclass's own, else the ten fields */
@@ -9356,9 +9367,10 @@ sp_RbVal sp_splat_to_array(sp_RbVal v) { v = sp_arr_res(v);
         cn, cn, sp_poly_class_name(a)));
     }
   }
-  /* a program object answers its own #to_a, through the generated hook; one
-     without it, or whose #to_a answers nil, wraps */
-  if (sp_poly_is_user_obj(v) && v.v.p && sp_obj_to_a_fn) {
+  /* a program object answers its own #to_a, through the generated hook, as an
+     instance of a String subclass does, boxed as a String; one without it, or
+     whose #to_a answers nil, wraps */
+  if (v.tag == SP_TAG_OBJ && v.v.p && sp_obj_to_a_fn && (sp_poly_is_user_obj(v) || sp_poly_cls_has_to_a(v))) {
     sp_RbVal a = sp_obj_to_a_fn(v);
     if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id)) return a;
     if (a.tag != SP_TAG_NIL) {
@@ -22260,7 +22272,19 @@ sp_Enumerator *sp_Enumerator_with_object_enum(sp_Enumerator *e, sp_RbVal memo) {
   return sp_enum_pairs_ewo(sp_box_poly_array(pairs), sp_box_obj(e, SP_BUILTIN_ENUMERATOR), memo);
 }
 
+/* a cycle or cycle(n) over a Range with no end is read as it is pulled, its first round never over; NULL for another */
+static sp_Enumerator *sp_range_cycle_gen(sp_RbVal v, sp_int n, sp_bool counted) {
+  if (v.tag != SP_TAG_OBJ || !v.v.p) return NULL;
+  if (v.cls_id == SP_BUILTIN_RANGE ? !((sp_Range *)v.v.p)->noend || ((sp_Range *)v.v.p)->nobeg
+                                   : v.cls_id != SP_BUILTIN_STR_RANGE || sp_srange_value(v.v.p).last != NULL) return NULL;
+  SP_GC_ROOT_RBVAL(v);
+  sp_Enumerator *w = sp_Enumerator_new_from(v); SP_GC_ROOT(w);
+  sp_Enumerator *g = counted ? sp_Enumerator_cycle_gen_n(w, n) : sp_Enumerator_cycle_gen(w); SP_GC_ROOT(g);
+  return sp_enum_with_src(g, v, counted ? sp_sprintf("cycle(%lld)", (long long)n) : SPL("cycle"));
+}
 sp_Enumerator *sp_Enumerator_new_cycle(sp_RbVal arr, sp_int n) {
+  sp_Enumerator *over = sp_range_cycle_gen(arr, n, TRUE);
+  if (over) return over;
   if (sp_enum_ary_recv(arr) || sp_enum_hash_recv(arr)) return sp_enum_ary_cycle(arr, n, FALSE);
   SP_GC_ROOT_RBVAL(arr);   /* published into the enumerator below, after several allocations */
   /* a cycle over a program object may be endless: it is read as it is pulled */
@@ -22667,7 +22691,7 @@ sp_PolyArray *sp_kernel_array(sp_RbVal x) { x = sp_arr_res(x);
      one object answered two different arrays depending on the route (#4187).
      A poly-array answer is returned as itself (identity, as CRuby returns
      to_ary's array); a typed one materializes, as the array cases above do. */
-  if (x.tag == SP_TAG_OBJ && x.v.p && (x.cls_id >= 0 || sp_poly_to_ary_cls(x) >= 0)) {
+  if (x.tag == SP_TAG_OBJ && x.v.p && (x.cls_id >= 0 || sp_poly_to_ary_cls(x) >= 0 || sp_poly_cls_has_to_a(x))) {
     sp_RbVal a = sp_box_nil();
     if (sp_obj_to_ary_fn) a = sp_obj_to_ary_fn(x);
     /* an answer that is no Array and not nil is the conversion's TypeError,
@@ -24407,7 +24431,9 @@ sp_RbVal sp_poly_to_a_self(const char *m, sp_RbVal v) { v = sp_arr_res(v);
   return sp_box_poly_array(sp_poly_to_a_call(v));
 }
 sp_Enumerator *sp_Enumerator_new_cycle_endless(sp_RbVal arr) {
-  if (sp_enum_ary_recv(arr)) return sp_enum_ary_cycle(arr, 0, TRUE);
+  sp_Enumerator *over = sp_range_cycle_gen(arr, 0, FALSE);
+  if (over) return over;
+  if (sp_enum_ary_recv(arr) || sp_enum_hash_recv(arr)) return sp_enum_ary_cycle(arr, 0, TRUE);
   SP_GC_ROOT_RBVAL(arr);
   sp_PolyArray *items = sp_enum_items_from(arr); SP_GC_ROOT(items);
   sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
@@ -24425,15 +24451,23 @@ void sp_poly_cycle_recv_chk(sp_RbVal v) { v = sp_arr_res(v);
   if (sp_poly_is_user_obj(v) && v.v.p && sp_poly_kind_of_builtin(v, "Enumerable")) return;
   sp_raise_nomethod(sp_nomethod_msg("cycle", v));
 }
-sp_int sp_poly_cycle_count(sp_RbVal v, sp_RbVal n) {
-  sp_poly_cycle_recv_chk(v);
-  if (n.tag == SP_TAG_BIGINT) sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
-  return sp_poly_arg_int_chk(n);
-}
 sp_Enumerator *sp_poly_cycle_n(sp_RbVal v, sp_int n) {
   SP_GC_ROOT_RBVAL(v);
   sp_poly_cycle_recv_chk(v);
   return sp_poly_is_user_obj(sp_arr_res(v)) ? sp_poly_cycle_obj(v, sp_box_int(n)) : sp_Enumerator_new_cycle(v, n);
+}
+/* ...with a count of any class, nil for none */
+sp_Enumerator *sp_poly_cycle_arg(sp_RbVal v, sp_RbVal n) {
+  SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(n);
+  if (n.tag == SP_TAG_NIL) {
+    sp_Enumerator *e = sp_poly_cycle(v);
+    e->meth = SPL("cycle(nil)");
+    if (e->insp_meth) e->insp_meth = e->meth;
+    return e;
+  }
+  sp_poly_cycle_recv_chk(v);
+  if (n.tag == SP_TAG_BIGINT) sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
+  return sp_poly_cycle_n(v, sp_poly_arg_int_chk(n));
 }
 /* A cycle's size, as CRuby's enum_cycle_size makes it of its receiver's: nil and 0 as they are, endless without a
    count, and the receiver's size times the count */

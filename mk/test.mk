@@ -686,6 +686,14 @@ dropped-file-ivar-set-test: $(SPINEL)
 
 test-run: dropped-file-ivar-set-test
 
+# A super's Object#inspect shows the ivars only of a class an inspect reaches:
+# one never inspected keeps no ivar rank. One of test-run's legs.
+.PHONY: inspect-super-reach-test
+inspect-super-reach-test: $(SPINEL)
+	@SPINEL="$(SPINEL)" sh tools/inspect_super_reach_test.sh
+
+test-run: inspect-super-reach-test
+
 # A boxed receiver's freeze marks only the classes it can hold: a
 # String-or-nil's leaves a class no ivar rank. One of test-run's legs.
 .PHONY: freeze-poly-bound-test
@@ -1479,6 +1487,9 @@ cli-opts-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	$(SPINEL) -I test/require_load_path test/require_load_path/main.rb -o "$$tmp/lp" >"$$tmp/lp.out" 2>&1 && \
 	  "$$tmp/lp" 2>&1 | cmp -s - test/require_load_path/main.rb.expected || \
 	  { echo "cli-opts-test: FAIL (a file reached by -I require and by require_relative loaded twice, or a require naming the .rb found nothing)"; ok=0; }; \
+	$(SPINEL) -I . test/include_guarded_hook_beside_gem.rb -o "$$tmp/ownbi" >"$$tmp/ownbi.out" 2>&1 && \
+	  "$$tmp/ownbi" >"$$tmp/ownbi.txt" && cmp -s "$$tmp/ownbi.txt" test/include_guarded_hook_beside_gem.rb.expected || \
+	  { echo "cli-opts-test: FAIL (the compiler's builtins/ files, found through an -I of its own directory, were taken for the program's)"; ok=0; }; \
 	mkdir -p "$$tmp/fpm/lib"; fr=$$(cd "$$tmp/fpm" && pwd -P); \
 	printf 'module FpmH\n  def self.mk = proc { |x| x * 2 }\n  def self.at = [__FILE__, __dir__]\n  def self.boom = raise(ArgumentError, "b")\n  def self.old = warn("w", uplevel: 0)\nend\n' > "$$fr/lib/fpm_h.rb"; \
 	printf 'require_relative "lib/fpm_h"\np FpmH.mk.call(2), FpmH.at.size, (FpmH.boom rescue 1)\nFpmH.old\nwarn("m", uplevel: 0)\n' > "$$fr/main.rb"; \

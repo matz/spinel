@@ -38510,8 +38510,7 @@ int rt_declares_plainly(Compiler *c) {
     free(seen);
     for (int n = 0; n < nt->count && answer; n++) {
       if (nt_kind(nt, n) != NK_CallNode || !rt_dynamic_call(nt, n)) continue;
-      const char *path = nt_file_path(nt, (int)nt_int(nt, n, "node_file", 0));
-      if (!path || !strstr(path, "/builtins/")) answer = 0;
+      if (!ext_def_in_builtins(nt, n)) answer = 0;
     }
   }
   return answer;
@@ -39790,6 +39789,42 @@ int cplan_to_a_method_missing(Compiler *c, int cid) {
   if (m->rest_idx == 1) {
     LocalVar *p1 = m->pnames[1] ? scope_local(m, m->pnames[1]) : NULL;
     if (!p1 || p1->type != TY_POLY_ARRAY) return -1;
+  }
+  return mi;
+}
+
+int cplan_to_a_respond_to_missing(Compiler *c, int cid, int *lo, int *hi) {
+  MethodLookup ml = { .def_class = -1 };
+  *lo = 1; *hi = 2;
+  mtab_enter(c);
+  int mi = call_target(c, -1, cid, RESPOND_TO_MISSING_NAME, CT_METHODS | CT_SHARED, &ml);
+  mtab_leave(c);
+  if (mi < 0) {   /* (a reopened Object's, or a top-level def) */
+    int oc = comp_core_class(c, CORE_OBJECT);
+    if (oc >= 0) mi = call_target(c, -1, oc, RESPOND_TO_MISSING_NAME, CT_OWN, NULL);
+    if (mi < 0) mi = call_target(c, -1, -1, RESPOND_TO_MISSING_NAME, CT_TOP, NULL);
+  }
+  else if (ml.def_class < 0 || c->classes[ml.def_class].is_value_type) return -1;
+  if (mi < 0) return -1;
+  Scope *m = &c->scopes[mi];
+  if (!scope_written(c, m) || m->is_cmethod) return -1;
+  int pn = m->def_node >= 0 ? nt_ref(c->nt, m->def_node, "parameters") : -1, nreq = 0, nopt = 0, npost = 0, nkw = 0;
+  if (pn >= 0) {
+    nt_arr(c->nt, pn, "requireds", &nreq);
+    nt_arr(c->nt, pn, "optionals", &nopt);
+    nt_arr(c->nt, pn, "posts", &npost);
+    nt_arr(c->nt, pn, "keywords", &nkw);
+  }
+  else nreq = m->rest_idx >= 0 ? m->rest_idx : m->nparams;   /* (a define_method's block has no parameters node) */
+  *lo = nreq + npost;
+  *hi = m->rest_idx >= 0 ? -1 : *lo + nopt;
+  if (*lo > 2 || (*hi >= 0 && *hi < 2)) return mi;   /* (the call raises: none of its parameters is passed) */
+  int fixed = nreq + nopt;
+  if (npost || nkw || m->kwrest_idx >= 0 || m->yields || scope_proc_form_of(c, mi) >= 0 || fixed > 2 ||
+      m->nparams != fixed + (m->rest_idx >= 0) || (m->rest_idx >= 0 && m->rest_idx != fixed)) return -2;
+  for (int i = 0; i < m->nparams; i++) {
+    LocalVar *p = m->pnames[i] ? scope_local(m, m->pnames[i]) : NULL;
+    if (!p || (i == m->rest_idx ? p->type != TY_POLY_ARRAY : p->type != TY_POLY && p->type != (i ? TY_BOOL : TY_SYMBOL))) return -2;
   }
   return mi;
 }

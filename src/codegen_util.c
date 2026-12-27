@@ -3489,22 +3489,46 @@ int civ_defined_probed(Compiler *c, const char *nm) {
   for (int i = 0; i < nnames; i++) if (sp_streq(names[i], nm)) return 1;
   return 0;
 }
+/* Does the program list or remove main's ivars (`instance_variables`, `remove_instance_variable`, on a receiver that
+   can be main)? Each of main's slots then carries the assigned flag, which counts the assignments: the list is in
+   their order. */
+int main_ivars_ordered(Compiler *c) {
+  static const NodeTable *seen_nt;
+  static int seen_count = -1, ans;
+  if (seen_nt == c->nt && seen_count == c->nt->count) return ans;
+  static const char *const names[] = { "instance_variables", "remove_instance_variable" };
+  ans = 0;
+  for (int i = 0; i < 2 && !ans; i++)
+    for (int id = an_calls_named_first(c, names[i]); id >= 0 && !ans; id = an_calls_named_next(id)) {
+      int r = nt_ref(c->nt, id, "receiver");
+      ans = r >= 0 && comp_ntype(c, r) == TY_POLY;
+    }
+  seen_nt = c->nt; seen_count = c->nt->count;
+  return ans;
+}
+/* Does class `cid`'s class-level slot for `nm` carry the assigned flag? */
+int civ_slot_flagged(Compiler *c, int cid, const char *nm) {
+  return civ_defined_probed(c, nm) || (cid >= 0 && cid == c->toplevel_class && main_ivars_ordered(c));
+}
 /* The C statement that marks class `cid`'s class-level ivar `nm` assigned
    (`civ_C_x__set = 1;`), for after a store into its civ_ slot; NULL when
    nothing asks (civ_defined_probed). */
 const char *civ_set_mark(Compiler *c, int cid, const char *nm, char *buf, size_t cap) {
   if (cid < 0 || cid >= c->nclasses || !nm || nm[0] != '@' || nm[1] == '@') return NULL;
-  if (!holder_ivar_slot(c, cid, nm, IVS_CLASS, NULL) || !civ_defined_probed(c, nm)) return NULL;
+  if (!holder_ivar_slot(c, cid, nm, IVS_CLASS, NULL) || !civ_slot_flagged(c, cid, nm)) return NULL;
   /* a long class name outgrows the caller's buffer: as ivar_set_mark, a
      mark that does not fit is made on the heap, whole */
   const char *cn = comp_class_sym(&c->classes[cid]), *iv = iv_c(nm + 1);
-  int need = snprintf(NULL, 0, "civ_%s_%s__set = 1;", cn, iv);
+  int ord = cid == c->toplevel_class && main_ivars_ordered(c);
+  int need = ord ? snprintf(NULL, 0, "civ_%s_%s__set = civ_%s_%s__set ? civ_%s_%s__set : ++sp_main_ivars_n;", cn, iv, cn, iv, cn, iv)
+                 : snprintf(NULL, 0, "civ_%s_%s__set = 1;", cn, iv);
   if (need < 0) return NULL;
   if ((size_t)need >= cap) {
     cap = (size_t)need + 1;
     buf = sp_xmalloc(cap);
   }
-  snprintf(buf, cap, "civ_%s_%s__set = 1;", cn, iv);
+  if (ord) snprintf(buf, cap, "civ_%s_%s__set = civ_%s_%s__set ? civ_%s_%s__set : ++sp_main_ivars_n;", cn, iv, cn, iv, cn, iv);
+  else snprintf(buf, cap, "civ_%s_%s__set = 1;", cn, iv);
   return buf;
 }
 /* The declaration of class `cid`'s civ_ slot for `nm` (C type `ctype`, or
@@ -3551,7 +3575,7 @@ void emit_civ_slot_decl(Compiler *c, int cid, const char *nm, const char *ctype,
   buf_puts(b, "static ");
   if (ctype) buf_puts(b, ctype); else emit_storage_ctype(c, t, b);
   buf_printf(b, " civ_%s_%s = %s;\n", comp_class_sym(&c->classes[cid]), iv_c(nm + 1), init);
-  if (civ_defined_probed(c, nm))
+  if (civ_slot_flagged(c, cid, nm))
     buf_printf(b, "static int civ_%s_%s__set = 0;\n", comp_class_sym(&c->classes[cid]), iv_c(nm + 1));
 }
 /* The statement that marks ivar write node `w`'s slot assigned after its

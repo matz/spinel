@@ -34831,7 +34831,7 @@ static void emit_singleton_slot(const ClassInfo *ci, const char *name, Buf *b, B
 
 static void emit_class_statics(Compiler *c, Buf *b, Buf *mk) {
   Buf name = {0};
-  int civ_prelude = 0;
+  int civ_prelude = 0, main_n = 0;
   for (int i = 0; i < c->nclasses; i++) {
     ClassInfo *ci = &c->classes[i];
     for (int j = 0; j < ci->ncvars; j++) {
@@ -34859,6 +34859,7 @@ static void emit_class_statics(Compiler *c, Buf *b, Buf *mk) {
       int table = civ_slot_per_builtin(c, i);
       if (table && !civ_prelude) { emit_civ_slot_prelude(b); civ_prelude = 1; }
       const char *iv = ci->ivars[j];
+      if (i == c->toplevel_class && !main_n && main_ivars_ordered(c)) { buf_puts(b, "static int sp_main_ivars_n = 0;\n"); main_n = 1; }
       emit_civ_slot_decl(c, i, iv, optional ? oint_ctype(t) : NULL, t, static_slot_init(t, optional), b);
       /* A reopening of Class can share Module's table, marked there. */
       if (table && holder_shared_module_ivar(c, i, iv) >= 0) continue;

@@ -16954,7 +16954,11 @@ int cplan_word_elem_presence(Compiler *c, int id, int k, int vcid, const char *m
   if (found && !mfw && mf < 0 && elab_word_elem_missing(c, id, vcid, cm, k)) return out->ans = PRA_NO;
   /* (a word that stands as a declaration of a class's body tests none of the names the table does not find that some code makes: the
      record cannot place the mixin or attribute, one under a condition or in a block, that may provide it) */
-  if (decl && !found && elab_names_method(c, mn)) out->ans = PRA_YES;
+  if (decl && !found && elab_names_method(c, mn) &&
+      /* (a def of the name on some class's singleton, or in a class the word's own does not reach, provides nothing here,
+         which the record proves) */
+      (cm || vcid < 0 || !class_ruby_name(c, vcid) || object_private_method_name(mn) || is_kernel_module_function(mn) ||
+       !cu_name_absent(c, id, class_ruby_name(c, vcid), vcid, mn, 0))) out->ans = PRA_YES;
   /* (nor a name of a builtin class's reopening or of a class below one, whose own methods no table here lists:
      `class Array; private :first; end`) */
   for (int k = vcid, g = 0; decl && !found && out->ans == PRA_NO && k >= 0 && g <= c->nclasses; k = c->classes[k].parent, g++)

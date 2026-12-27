@@ -1431,6 +1431,7 @@ int emit_poly_reopened_binop(Compiler *c, int id, const char *name, int recv, in
 void emit_poly_shl_call(Compiler *c, int id, const int *argv, int t, const char *arg, Buf *b);
 int ne_negates_reopened_eq(Compiler *c, int id, int recv, TyKind rt);
 const char *const_read_name(Compiler *c, int id, SpName *out);   /* the name CRuby shows for the constant node id reads */
+int program_builtin_may_to_str(Compiler *c);   /* a to_str of the program may answer for a builtin value */
 int class_is_builtin_reopen(Compiler *c, int ci);   /* is_builtin_reopen of class ci, kept per class table */
 int super_reaches_exc_text(Compiler *c, int id, int reopen);
 int exc_message_super_to_s(Compiler *c, int id, int *out, int cap);

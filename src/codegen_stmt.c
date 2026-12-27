@@ -9050,7 +9050,76 @@ static int emit_when_eqq_boxed(Compiler *c, int cond, int t, TyKind pt, Buf *b) 
   buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_case_eq(_t%d, _t%d); })", tc, tc, ts);
   return 1;
 }
+/* May a case subject of type pt be an object with a to_str of the program's? A boxed or unknown subject: where the
+   program defines any to_str. An object: where its class or one below it answers to_str. */
+/* Does a to_str of the program's maybe answer for a builtin value? A to_str of no program class, of a reopened
+   builtin or of a module does: `class Integer; def to_str`. */
+int program_builtin_may_to_str(Compiler *c) {
+  for (int s = an_scopes_named_first(c, "to_str"); s >= 0; s = an_scopes_named_next(c, "to_str", s)) {
+    int k = c->scopes[s].class_id;
+    if (k < 0 || k >= c->nclasses || class_is_builtin_reopen(c, k) || comp_class_is_module(c, &c->classes[k])) return 1;
+  }
+  return 0;
+}
+static int when_subject_may_to_str(Compiler *c, int site, TyKind pt) {
+  if (an_scopes_named_first(c, "to_str") < 0) return 0;
+  if (pt == TY_POLY || pt == TY_UNKNOWN) return 1;
+  if (program_builtin_may_to_str(c)) return 1;
+  if (!ty_is_object(pt)) return 0;
+  int k = ty_object_class(pt);
+  if (k < 0 || k >= c->nclasses) return 1;
+  int host = ic_operand_host(c, site);
+  for (int j = 0; j < c->nclasses; j++) {
+    if (j != k && !is_descendant(c, j, k)) continue;
+    MethodLookup m = { .def_class = -1 };
+    if (cplan_implied_target(c, host, site, j, "to_str", 0, &m) >= 0) return 1;
+  }
+  return 0;
+}
+/* `when s` or a pin of s, where s is an object of a String subclass with no === or == of its own that the
+   plan finds: String#=== runs. It compares the bytes of a String subject (a String subclass's too) and never calls
+   the subclass's own ==. A subject of another kind is not equal, unless it has a to_str (then String#=== asks the
+   subject's ==): refused where the program defines a to_str. A nil s (an unset variable) matches only nil. */
+static int emit_when_str_sub(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
+  TyKind wpt = repr_of(c, cond).as_ty;
+  if (!ty_is_object(wpt) || repr_of(c, cond).kind == RK_BOXED) return 0;
+  int wcid = ty_object_class(wpt);
+  if (wcid < 0 || wcid >= c->nclasses || !comp_ary_is_str(c, wcid)) return 0;
+  MethodLookup wml;
+  int via_eq = 0;
+  if (cplan_case_eqq_target(c, ic_operand_host(c, cond), cond, wcid, &wml, &via_eq) >= 0 || wml.why == MLW_RECORD) return 0;
+  int str_obj = ty_is_object(pt) && ty_object_class(pt) >= 0 && ty_object_class(pt) < c->nclasses &&
+                comp_ary_is_str(c, ty_object_class(pt));
+  /* (a subject that may have a to_str of the program's: String#=== asks the subject's ==. Where s's class has an
+     == of its own, the path below would call it, so refuse; else that path already answers as CRuby does) */
+  if (!str_obj && pt != TY_STRING && when_subject_may_to_str(c, cond, pt)) {
+    MethodLookup em = { .def_class = -1 };
+    if (cplan_implied_target(c, ic_operand_host(c, cond), cond, wcid, "==", 0, &em) < 0) return 0;
+    unsupported_feature(c, cond, "a String subclass value with its own == as a case matcher where the subject may have the program's to_str");
+    buf_puts(b, "0");
+    return 1;
+  }
+  if (pt == TY_UNKNOWN) return 0;
+  int ta = ++g_tmp;
+  buf_printf(b, "({ sp_String *_t%d = (sp_String *)(", ta);
+  emit_expr(c, cond, b);
+  buf_printf(b, "); SP_GC_ROOT(_t%d); ", ta);
+  /* (a nil s is NilClass#===: it matches a nil subject) */
+  if (pt == TY_STRING)
+    buf_printf(b, "_t%d ? _t%d && sp_str_eq(sp_strbuf_read_own(_t%d), _t%d) : _t%d == NULL", ta, t, ta, t, t);
+  else if (str_obj)
+    buf_printf(b, "_t%d ? _t%d && sp_str_eq(sp_strbuf_read_own(_t%d), sp_strbuf_read_own((sp_String *)_t%d)) : _t%d == NULL", ta, t, ta, t, t);
+  else if (pt == TY_POLY)
+    buf_printf(b, "_t%d ? sp_rbval_is_string(_t%d) && sp_str_eq(sp_strbuf_read_own(_t%d), sp_rbval_string_bytes(_t%d)) : _t%d.tag == SP_TAG_NIL",
+               ta, t, ta, t, t);
+  else if (pt == TY_NIL) buf_printf(b, "(void)_t%d, _t%d == NULL", t, ta);
+  else if (ty_is_object(pt)) buf_printf(b, "_t%d == NULL && _t%d == NULL", ta, t);
+  else buf_printf(b, "(void)_t%d, 0", t);
+  buf_puts(b, "; })");
+  return 1;
+}
 static int emit_when_user_eq(Compiler *c, int cond, int t, TyKind pt, TyKind ety, Buf *b) {
+  if (emit_when_str_sub(c, cond, t, pt, b)) return 1;
   TyKind wpt = repr_of(c, cond).as_ty;
   int wcid = ty_is_object(wpt) ? ty_object_class(wpt) : -1;
   if (wcid < 0) return 0;
@@ -9212,6 +9281,7 @@ static void emit_case_obj_eq(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
         emit_boxed_text(c, pt, sref2, b);
         buf_puts(b, ")");
       }
+      else if (ty_is_object(ct) && emit_when_str_sub(c, cond, t, pt, b)) { }
       else if (ty_is_object(pt) || ty_is_object(ct)) {
         /* (a Range subclass instance covers, as a Range does) */
         buf_puts(b, comp_ty_is_rangesub(c, ct) ? "sp_poly_case_eq(" : "sp_poly_eq(");

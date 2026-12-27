@@ -10098,12 +10098,18 @@ extern int (*sp_poly_is_a_hook_lib)(sp_RbVal, sp_Class);
 #endif
 /* a class method `===` of the program's own: 1 when the class has one, and
    its answer, boxed, in *out (set by sp_tu_init via SP_INSTALL_HOOK) */
+/* the program defines a to_str that a builtin value may have (`class Integer; def to_str`): set at start,
+   beside sp_builtin_to_str_lib for the runtime's own units */
 #ifdef SPINEL_EXT_HOST
 extern int (*sp_cmeth_eqq_hook_lib)(sp_RbVal, sp_Class, sp_RbVal *);
 #define sp_cmeth_eqq_hook sp_cmeth_eqq_hook_lib
+extern sp_bool sp_builtin_to_str_lib;
+#define sp_builtin_to_str sp_builtin_to_str_lib
 #else
 static int (*sp_cmeth_eqq_hook)(sp_RbVal, sp_Class, sp_RbVal *) = NULL;
 extern int (*sp_cmeth_eqq_hook_lib)(sp_RbVal, sp_Class, sp_RbVal *);
+static SP_UNUSED sp_bool sp_builtin_to_str = 0;
+extern sp_bool sp_builtin_to_str_lib;
 #endif
 sp_bool sp_poly_kind_of_builtin(sp_RbVal v, const char *cn);
 /* the gap test of a call no arm was written for (sp_poly_cold.c) */
@@ -13777,6 +13783,16 @@ static SP_O0_INLINE sp_bool sp_poly_case_eq(sp_RbVal pat, sp_RbVal e) {
     sp_bool h = FALSE;
     sp_RbVal r = sp_user_binop_hook("===", upat, e, &h);
     if (h) return sp_poly_truthy(r);
+  }
+  /* String#=== (a String subclass's too, past its own ===): two Strings compare their bytes, and the
+     pattern's own == does not run; a builtin value that is no String has no to_str, so it is not equal
+     (where the program gives a builtin a to_str, String#=== calls the pattern's ==, as the path below does) */
+  if (sp_rbval_is_string(pat)) {
+    if (sp_rbval_is_string(e)) {
+      const char *pb = sp_rbval_string_bytes(pat), *eb = sp_rbval_string_bytes(e);
+      return sp_str_eq(pb ? pb : sp_str_empty, eb ? eb : sp_str_empty);
+    }
+    if (!sp_builtin_to_str && !sp_poly_is_user_obj(sp_poly_bsub_obj(e))) return FALSE;
   }
   /* Equality reads String handles directly; a program's == keeps its
      original argument when Object#=== calls it. */

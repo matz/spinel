@@ -19676,6 +19676,36 @@ static int wbhs_stops_at_param(Compiler *c, int v) {
   wbhs_by_name_stops++;
   return 1;
 }
+/* `o.a = {}` with a boxed receiver: each class's attribute builds the Hash at its own kind and the call answers that
+   one, boxed (emit_boxed_writer_arms), so a store into the answer widens what the attributes hold and not the
+   literal, which typed on its own was stored in a typed attribute as a copy. */
+static int widen_boxed_writer_hashes(Compiler *c, int v, int *done) {
+  const NodeTable *nt = c->nt;
+  int an = 0, r = nt_ref(nt, v, "receiver");
+  if (nt_kind(nt, v) != NK_CallNode || r < 0 || !nt_attr_write(nt, v)) return 0;
+  const int *av = nt_call_args(nt, v, &an);
+  if (an != 1 || !an_bare_empty_container(c, av[0]) || infer_type(c, r) != TY_POLY) return 0;
+  char base[256];
+  const char *setter = nt_str(nt, v, "name");
+  size_t len = setter ? strlen(setter) : 0;
+  if (len < 2 || len >= sizeof base || setter[len - 1] != '=') return 0;
+  memcpy(base, setter, len - 1);
+  base[len - 1] = 0;
+  const char *ivn = ivar_name_of(base);
+  *done = 1;
+  int ch = 0;
+  for (int k = 0; ivn && k < c->nclasses; k++) {
+    ClassInfo *ck = &c->classes[k];
+    int iv = comp_ivar_index(ck, ivn);
+    if (iv < 0 || !ty_is_hash(ck->ivar_types[iv]) || ck->ivar_types[iv] == TY_POLY_POLY_HASH ||
+        class_ivar_pinned(ck, ivn) || !call_answers(c, -1, k, base, CT_WRITER, NULL)) continue;
+    SrcWalk st;
+    src_walk_init(&st, 1);
+    if (ivar_src_walk(c, v, k, ivn, 0, &st, 0)) ch |= ivar_src_walk(c, v, k, ivn, 1, &st, 0);
+    src_walk_free(&st);
+  }
+  return ch;
+}
 static int widen_boxed_slot_ways(Compiler *c, int v, const BoxedStoreKind *bk, int depth, int *done);
 static int widen_boxed_call_head(Compiler *c, int v, const BoxedStoreKind *bk, int depth, int *done);
 static int widen_boxed_call_tail(Compiler *c, int v, const BoxedStoreKind *bk, int depth);
@@ -19710,6 +19740,8 @@ static int widen_boxed_store_hash_sources_1(Compiler *c, int v, TyKind hk, TyKin
     return ch;
   }
   BoxedStoreKind bk = { 1, TY_UNKNOWN, hk, hv };
+  { int done = 0, ch = widen_boxed_writer_hashes(c, v, &done);
+    if (done) return ch; }
   /* (a constant, global, class variable or ivar, an attr_reader's read of one too: the Hashes its writes hold) */
   { int done = 0, ch = widen_boxed_slot_ways(c, v, &bk, depth, &done);
     if (done) return ch; }

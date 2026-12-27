@@ -31223,12 +31223,13 @@ static void ext_emit_method_thunk(Compiler *c, int ci, int s, Buf *b) {
   /* self: a singleton method's is the class value, which only a method
      dispatched on the subclass reads; an instance's box is checked against
      the class, and a method an ancestor defines takes the ancestor's
-     pointer */
+     pointer, or the box itself (Numeric's, repr_self_boxed) */
+  int boxed = repr_self_boxed(c, s);
   if (sc->is_cmethod) buf_puts(b, "  (void)self;\n");
   else {
     buf_printf(b, "  %s %s_self = ", class_ctype(c, ci), vt ? "" : "*");
     emit_unbox_text(c, st, "self", b);
-    buf_puts(b, ";\n");
+    buf_puts(b, boxed ? ";\n  (void)_self;\n" : ";\n");
   }
   /* a forwarder of a rest parameter (desugar_ext_forwarders): its last
      parameter is the Array of the arguments after the fixed ones */
@@ -31269,8 +31270,8 @@ static void ext_emit_method_thunk(Compiler *c, int ci, int s, Buf *b) {
     if (cmethod_takes_self_cls(c, sc)) { buf_puts(&call, "(sp_Class){ self.cls_id, 0 }"); sep = ", "; }
   }
   else {
-    if (def != ci && !vt) buf_printf(&call, "(%s *)", class_ctype(c, def));
-    buf_puts(&call, "_self");
+    if (def != ci && !vt && !boxed) buf_printf(&call, "(%s *)", class_ctype(c, def));
+    buf_puts(&call, boxed ? "self" : "_self");
     sep = ", ";
   }
   for (int p = 0; p < sc->nparams; p++) { buf_printf(&call, "%s_a%d", sep, p); sep = ", "; }

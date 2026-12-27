@@ -4340,6 +4340,10 @@ spinel: test/reject/mixin_feature_hook_assigns_param_after_super_then_super.rb:1
 spinel: test/reject/mixin_feature_hook_assigns_param_before_super.rb:14: a mixin hook that assigns to its parameter ahead of its super
 == test/reject/mixin_feature_hook_assigns_param_before_super.rb [promote] rc=1
 spinel: test/reject/mixin_feature_hook_assigns_param_before_super.rb:14: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_expr_write_then_trailing_write.rb [default] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_expr_write_then_trailing_write.rb:18: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_expr_write_then_trailing_write.rb [promote] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_expr_write_then_trailing_write.rb:18: a mixin hook that assigns to its parameter ahead of its super
 == test/reject/mixin_feature_hook_assigns_param_in_begin.rb [default] rc=1
 spinel: test/reject/mixin_feature_hook_assigns_param_in_begin.rb:14: a mixin hook that assigns to its parameter ahead of its super
 == test/reject/mixin_feature_hook_assigns_param_in_begin.rb [promote] rc=1
@@ -4356,6 +4360,10 @@ spinel: test/reject/mixin_feature_hook_assigns_param_in_if_else.rb:14: a mixin h
 spinel: test/reject/mixin_feature_hook_assigns_param_in_masgn.rb:14: a mixin hook that assigns to its parameter ahead of its super
 == test/reject/mixin_feature_hook_assigns_param_in_masgn.rb [promote] rc=1
 spinel: test/reject/mixin_feature_hook_assigns_param_in_masgn.rb:14: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_masgn_target_receiver.rb [default] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_masgn_target_receiver.rb:15: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_masgn_target_receiver.rb [promote] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_masgn_target_receiver.rb:15: a mixin hook that assigns to its parameter ahead of its super
 == test/reject/mixin_feature_hook_assigns_param_in_rescue_condition.rb [default] rc=1
 spinel: test/reject/mixin_feature_hook_assigns_param_in_rescue_condition.rb:12: a mixin hook that assigns to its parameter ahead of its super
 == test/reject/mixin_feature_hook_assigns_param_in_rescue_condition.rb [promote] rc=1

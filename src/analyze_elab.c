@@ -29301,10 +29301,28 @@ static int lr_feat_write_runs_before_super(const NodeTable *nt, int node, const 
   static const char *const case_ord[] = { "predicate", "@conditions", "else_clause", NULL };
   static const char *const in_ord[] = { "pattern", "statements", NULL };
   static const char *const rescue_ord[] = { "@exceptions", "reference", "statements", "subsequent", NULL };
-  static const char *const masgn_ord[] = { "value", "@lefts", "rest", "@rights", NULL };
   const char *const *ord = k == NK_WhenNode ? when_ord : k == NK_CaseNode || k == NK_CaseMatchNode ? case_ord :
-                           k == NK_InNode ? in_ord : k == NK_RescueNode ? rescue_ord :
-                           k == NK_MultiWriteNode ? masgn_ord : NULL;
+                           k == NK_InNode ? in_ord : k == NK_RescueNode ? rescue_ord : NULL;
+  if (k == NK_MultiWriteNode) {
+    /* (a target's receiver and arguments run ahead of the value, its local write after it:
+       `x, (base = y).slot = super` writes ahead of the super, `base, *rest = super` after it) */
+    static const char *const tg_ord[] = { "@lefts", "rest", "@rights", NULL };
+    for (int pass = 0; pass < 2; pass++) {
+      if (pass == 1 && lr_feat_write_runs_before_super(nt, nt_ref(nt, node, "value"), param, wrote)) return 1;
+      for (int o = 0; tg_ord[o]; o++) {
+        int an = 0, one = -1;
+        const int *av = tg_ord[o][0] == '@' ? nt_arr(nt, node, tg_ord[o] + 1, &an) : (one = nt_ref(nt, node, tg_ord[o]), an = one >= 0, &one);
+        for (int i = 0; i < an; i++) {
+          int t = av[i];
+          if (t >= 0 && nt_kind(nt, t) == NK_SplatNode) t = nt_ref(nt, t, "expression");
+          if (t < 0) continue;
+          int local = nt_is_lvar_kind(nt_kind(nt, t)) || nt_kind(nt, t) == NK_MultiTargetNode;
+          if (local == pass && lr_feat_write_runs_before_super(nt, t, param, wrote)) return 1;
+        }
+      }
+    }
+    return 0;
+  }
   if (ord) {
     for (int o = 0; ord[o]; o++) {
       if (ord[o][0] == '@') {
@@ -29341,16 +29359,19 @@ static int lr_feat_stmt_write_then_super(NodeTable *nt, int hb, const char *para
   int n = 0;
   const int *st = nt_kind(nt, hb) == NK_StatementsNode ? nt_arr(nt, hb, "body", &n) : &hb;
   if (nt_kind(nt, hb) != NK_StatementsNode) n = 1;
-  int wrote = 0;
+  int wrote = 0, two = 0;
   for (int i = 0; i < n; i++) {
     int s = st[i];
     NodeKind k = nt_kind(nt, s);
     if (lr_node_has_super(nt, s)) {
       int sw = 0;
       if (lr_feat_write_runs_before_super(nt, s, param, &sw)) return 1;   /* (`begin; base = x; super; end`) */
-      if (wrote) return wrote;
-      /* (a write after the statement's super runs ahead of a later super: `begin; super; base = x; end; super`) */
-      if (sw) wrote = 1;
+      if (wrote == 1) return 1;
+      if (wrote == 2) two = 1;
+      /* (a write after the statement's super runs ahead of a later super, `begin; super; base = x; end; super`,
+         also after an expression write: `c && (base = x); begin; super; base += x; end; super`) */
+      if (sw) { wrote = 1; continue; }
+      if (two) return 2;
       continue;
     }
     int w = s;
@@ -29368,7 +29389,7 @@ static int lr_feat_stmt_write_then_super(NodeTable *nt, int hb, const char *para
       wrote = k == NK_BeginNode || k == NK_IfNode || k == NK_UnlessNode || k == NK_CaseNode || k == NK_WhileNode ||
               k == NK_UntilNode || k == NK_MultiWriteNode ? 1 : 2;
   }
-  return 0;
+  return two ? 2 : 0;
 }
 /* Does node read the hook's parameter outside a super (whose arguments the mixin's copy replaces)? */
 static int lr_feat_param_read_outside_super(const NodeTable *nt, int node, const char *param) {

@@ -23027,6 +23027,32 @@ static int defined_protected_ask(Compiler *c, int ask, const char *tname, int re
   return either;
 }
 
+/* `defined?(x.public_send(:foo))` asks for public_send, and `defined?(Class.new)` for new: neither call is made. The
+   passes that read a send's name or lift the class a Class.new makes took them for the call of foo, or for the
+   constant. The ask is put to a method the same receivers have and no pass rewrites: itself for Kernel's sends,
+   __id__ for BasicObject's __send__, name for Class's and Module's new. A call inside the operand (`x.send(:a).b`) is
+   made, and stays. */
+int desugar_defined_sends(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  NT_FOREACH_KIND(nt, NK_DefinedNode, d) {
+    int v = nt_paren_single(nt, nt_ref(nt, d, "value"));
+    const char *nm = nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "name") : NULL;
+    int recv = nt_ref(nt, v, "receiver"), an = 0;
+    nt_call_args(nt, v, &an);
+    const char *to = NULL;
+    if (!nm) continue;
+    if (sp_streq(nm, "new")) {
+      const char *k = recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
+      if (k && (sp_streq(k, "Class") || sp_streq(k, "Module")) && nt_ref(nt, v, "block") < 0) to = "name";
+    }
+    else if (an > 0 && is_send_family(nm)) to = sp_streq(nm, "__send__") ? "__id__" : "itself";
+    if (!to || ct_method_defined(nt, nm) || ct_method_defined(nt, to)) continue;
+    nt_node_set_str(nt, v, "name", to);
+    changed = 1;
+  }
+  return changed;
+}
 /* `defined?(r.m(a))`: CRuby checks that r and a are defined, evaluates r,
    and answers "method" when its value has a public m. Each level of a chain
    `r.m1.m2` asks `respond_to?` of the value the level below produced, which a

@@ -2042,12 +2042,15 @@ static int yic_defines_block_given(const NodeTable *nt, int id) {
    that method's (emit_kernel_fn asks the self chain), so no closure's call
    is rewritten and each is left to codegen as before. */
 static int yic_program_defines_block_given(const NodeTable *nt) {
+  /* (nodes added later, a class_eval string's grafted defs, are read when
+     asked next: only the ones after the last count seen) */
   static const NodeTable *seen;
-  static int answer;
-  if (seen == nt) return answer;
-  seen = nt; answer = 0;
-  for (int id = 0; id < nt->count && !answer; id++)
+  static int seen_count, answer;
+  if (seen != nt) { seen = nt; seen_count = 0; answer = 0; }
+  if (seen_count > nt->count) seen_count = nt->count;
+  for (int id = seen_count; id < nt->count && !answer; id++)
     if (yic_defines_block_given(nt, id)) answer = 1;
+  if (nt->count > seen_count) seen_count = nt->count;
   return answer;
 }
 static int yic_is_block_given(const NodeTable *nt, int node) {
@@ -75756,16 +75759,62 @@ static int pdl_needs_frame(const NodeTable *nt, int def, int node, int depth) {
     if (pdl_needs_frame(nt, def, child, inner)) return 1;
   return 0;
 }
+/* What a default spelled at the call site cannot do, which the method's frame does: a `return` (out of the method,
+   or out of a lambda the default builds: either runs as well in the frame), `yield` and `block_given?` (the block
+   the call passes, not the caller's) */
+static int pdl_needs_callee(const NodeTable *nt, int node) {
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (nt_is_scope_owner_kind(k)) return 0;
+  if (k == NK_ReturnNode || k == NK_YieldNode) return 1;
+  /* (`block_given?` or `self.block_given?`, not where the program defines a method of the name, which the
+     call may reach) */
+  if (k == NK_CallNode && yic_is_block_given(nt, node)) return 1;
+  int child;
+  for (NtChildIter it = nt_children(nt, node); nt_child_next(nt, &it, &child); )
+    if (pdl_needs_callee(nt, child)) return 1;
+  return 0;
+}
+/* Does a default read a local an earlier default writes, one no parameter binds (`def n(a = (y = 10), b = y)`)?
+   Each default spelled at the call site declares its own locals, so b read nil there. */
+static int pdl_reads_earlier_default_local(const NodeTable *nt, const int *ps, int np) {
+  const char *names[64]; int nn = 0;
+  for (int i = 0; i < np; i++) {
+    NodeKind k = nt_kind(nt, ps[i]);
+    if (k != NK_OptionalParameterNode && k != NK_OptionalKeywordParameterNode) continue;
+    int v = nt_ref(nt, ps[i], "value");
+    if (v < 0) continue;
+    if (nn && pdl_body_reads(nt, v, names, nn)) return 1;
+    int n0 = nn;
+    pdl_collect_writes(nt, v, names, 64, &nn);
+    if (nn == 64) return 1;   /* the list is full: a later write may be missing */
+    for (int j = n0; j < nn; ) {
+      int is_param = 0;
+      for (int q = 0; q < np && !is_param; q++) {
+        const char *pq = nt_str(nt, ps[q], "name");
+        is_param = pq && sp_streq(pq, names[j]);
+      }
+      if (is_param) names[j] = names[--nn]; else j++;
+    }
+  }
+  return 0;
+}
 int desugar_param_default_assigns_local_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int def = id;
   int ps[256]; int np = rd_params(nt, def, ps, 256);
+  /* (an RBS signature, inline or from an --rbs file, can pin a parameter's type, so the Symbol that marks an
+     omitted argument would not fit it: under one, the defaults only a callee or an earlier default needs stay at
+     the call site, as before; the --rbs signatures are applied later, so any --rbs counts for every method) */
+  int pinned = nt_int(nt, def, "rbs_line", 0) != 0 || (g_opt_rbs_seed && *g_opt_rbs_seed);
   for (int i = 0; i < np; i++) {
     NodeKind k = nt_kind(nt, ps[i]);
     if ((k == NK_OptionalParameterNode || k == NK_OptionalKeywordParameterNode) &&
-        pdl_needs_frame(nt, def, nt_ref(nt, ps[i], "value"), 0))
+        (pdl_needs_frame(nt, def, nt_ref(nt, ps[i], "value"), 0) ||
+         (!pinned && pdl_needs_callee(nt, nt_ref(nt, ps[i], "value")))))
       return pdl_move_defaults(nt, def, NULL);
   }
+  if (!pinned && pdl_reads_earlier_default_local(nt, ps, np)) return pdl_move_defaults(nt, def, NULL);
   int pro[64]; int npro = 0;
   for (int i = 0; i < np && npro < 60; i++) {
     if (nt_kind(nt, ps[i]) != NK_OptionalParameterNode &&

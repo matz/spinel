@@ -3364,6 +3364,19 @@ static int ct_bind_self_name(const CtBind *b, int id) {
   return !ct_macro_core_changed(m->c, m->h, &ran, 1);
 }
 
+/* Is nm, called on self in a macro's residual, a reader the class has at the
+   call's point (`class << self; attr_reader :all; end`, `all[n] = 1`)? It
+   runs there as a def of the program's does (ct_macro_def). */
+static int ct_bind_self_reader(const CtBind *b, const char *nm) {
+  if (b->e->self_macro != ct_macro_def) return 0;
+  const CtMacroHost *m = b->e->host;
+  const LrDef *d = NULL;
+  if (m->past) return 0;   /* (a call the record does not follow may have made another one) */
+  return elab_method_at(m->c, m->cls, nm, 1, m->p, &d) == ELAB_YES && d->kind == LR_READER && !d->may &&
+         !elab_name_body_any(m->c, nm, m->cls) && !elab_name_body_held(m->c, nm, m->cls) &&
+         !ct_object_answers(m->c, m->cls, nm, m->p, d);
+}
+
 static int ct_bind(CtBind *b, int id, int lv, int par, int gpar) {
   NodeTable *nt = b->nt;
   if (id < 0) return 1;
@@ -3378,7 +3391,7 @@ static int ct_bind(CtBind *b, int id, int lv, int par, int gpar) {
   int self_call = b->residual && k == NK_CallNode && b->e->self_macro &&
                   (nt_ref(nt, id, "receiver") < 0 || nt_kind(nt, nt_ref(nt, id, "receiver")) == NK_SelfNode) &&
                   nt_ref(nt, id, "block") < 0 && nt_str(nt, id, "name") && !ct_body_word_name(nt_str(nt, id, "name")) &&
-                  b->e->self_macro(b->e->host, nt_str(nt, id, "name")) >= 0;
+                  (b->e->self_macro(b->e->host, nt_str(nt, id, "name")) >= 0 || ct_bind_self_reader(b, nt_str(nt, id, "name")));
   /* (the raise that ends the run, Kernel's: ct_raises) */
   int ends = id == b->root && b->fx && b->e->raised == b->fx->site + 1;
   if (b->residual && !self_call && !ends && !(k == NK_CallNode && ct_bind_self_name(b, id)) && !ct_residual_node(nt, id, k)) return 0;

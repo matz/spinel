@@ -1230,6 +1230,17 @@ A class method that calls `define_method` with its parameter as the name
 (`def loosen(name) = define_method(name) { ... }` in a module String extends)
 is refused the same way.
 
+#### Other statements of a class method that defines a method
+
+A class method that a class body calls with literal arguments, and that calls
+`define_method` with a name built from them, may hold other statements:
+they run as written where the call stands. A call on `self` in one of them
+must run a `def` of the program's, or a reader the class has at that point:
+its own (`class << self; attr_reader :all; end`, then `all[name] = help`), a
+superclass's, or that of a module it extends. The class's own built-in `name`,
+`to_s` and `inspect` work too. Any other call on `self` leaves the
+`define_method` refused.
+
 #### `Set::RecursionGuard`
 
 The Set package reaches the runtime's recursion path through bindings in a

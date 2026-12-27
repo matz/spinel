@@ -528,6 +528,16 @@ $(BUILD)/spinel_path: FORCE
 	@mkdir -p $(BUILD)
 	@echo '$(SPINEL_PATH)' | cmp -s - $@ || echo '$(SPINEL_PATH)' > $@
 
+# static_mode records what LINK_STATIC links in (its directory and the
+# archives found there), as prefix_mode does PREFIX: a build with another
+# LINK_STATIC, or none, links the binary again, and so does a changed
+# archive, which the binary also depends on.
+STATIC_MODE = $(if $(FX_STATIC_NAMES),$(abspath $(LINK_STATIC)) $(FX_STATIC_NAMES))
+FX_STATIC_ARCHIVES = $(foreach l,$(FX_STATIC_NAMES),$(LINK_STATIC)/lib$(l).a)
+$(BUILD)/static_mode: FORCE
+	@mkdir -p $(BUILD)
+	@echo '$(STATIC_MODE)' | cmp -s - $@ || echo '$(STATIC_MODE)' > $@
+
 # the Ruby files of the libraries, and of EMBED_EXTRA, as a table of C,
 # for EMBED=1. embed.args makes the table again for a new EMBED_EXTRA.
 EMBED_EXTRA_DIRS = $(foreach pair,$(EMBED_EXTRA),$(word 2,$(subst =, ,$(pair))))
@@ -553,7 +563,7 @@ $(PRISM_LIB): $(SPINEL_ID) $(wildcard $(PRISM_DIR)/src/*.c $(PRISM_DIR)/src/util
 
 $(BUILD)/fluxpinel: src/*.c src/*.h $(BUILD)/bop_gen_out.c $(BUILD)/off.flags $(BUILD)/prelude.inc $(BUILD)/responds.inc \
                     $(BUILD)/gem_dirs.h $(NATIVE_FLAGS) VERSION $(BUILD)/int_overflow $(BUILD)/embed_mode $(EMBED_INC) \
-                    $(BUILD)/prefix_mode $(BUILD)/spinel_path $(PRISM_LIB)
+                    $(BUILD)/prefix_mode $(BUILD)/spinel_path $(BUILD)/static_mode $(FX_STATIC_ARCHIVES) $(PRISM_LIB)
 	$(CC) $(CFLAGS) $(FX_STATIC_CFLAGS) $$(cat $(BUILD)/off.flags) -o $@ src/main.c \
 	  $(if $(NATIVE_FLAGS),$$($(FX_STATIC_SED) $(NATIVE_FLAGS))) $(FX_LINK_LIBS) $(FX_STATIC_LDFLAGS)
 	$(if $(DIST_MARK),cp .fluxpinel-dist,git -C $(SPINEL) rev-parse HEAD >) $(BUILD)/spinel.rev

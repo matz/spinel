@@ -1231,6 +1231,7 @@ static const PolyIoArm *poly_io_arm_find(const char *name) {
   return NULL;
 }
 
+int poly_io_arm_name(const char *name) { return poly_io_arm_find(name) != NULL; }
 static int poly_io_arm_matches(Compiler *c, int id, const NodeTable *nt, const PolyIoArm *pa,
                                int argc, const int *argv) {
   if (!pa) return 0;

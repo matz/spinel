@@ -5267,9 +5267,14 @@ static int lr_respond_on_class_self(Compiler *c, int id) {
 /* ...and a respond_to? of a runtime name, `self`'s too: its answer reads the cells of each name a literal
    respond_to? of it would read, on the instance side and on a class value's side, so the histories it may meet
    before their first version are late for it as for such a reader (lr_late_make): on a constant that may hold a
-   class, the class side of the classes on its chain; on any other value, either side of any class. */
+   class, the class side of the classes on its chain; on any other value, either side of any class. A Method of it,
+   `o.method(:respond_to?)`, is one too: a call of it, any time after it is made, gives the name. */
 static int lr_dynamic_respond_query(Compiler *c, int id, const char *name, int argc, const int *args) {
   const NodeTable *nt = c->nt;
+  if (name && argc == 1 && is_method_object_maker(name)) {
+    const char *held = nt_ref(nt, id, "block") < 0 ? vis_arg_name(nt, args[0]) : NULL;
+    return held && is_respond_to_name(held) && !lr_respond_on_class_self(c, id);
+  }
   if (!name || !is_respond_to_name(name) || (argc != 1 && argc != 2) || nt_ref(nt, id, "block") >= 0) return 0;
   return nt_kind(nt, args[0]) != NK_SplatNode && !vis_arg_name(nt, args[0]) && !lr_respond_on_class_self(c, id);
 }
@@ -5343,7 +5348,7 @@ static void lr_refl_take(Compiler *c) {
     }
     if (!a && sp_streq(rn, nt_str(nt, n, "name")) && lr_dynamic_respond_query(c, n, rn, ac, av)) {
       r->refl_respond_query = 1;
-      continue;
+      if (is_respond_to_name(rn)) continue;   /* (a Method's maker names the method it takes as well) */
     }
     if ((pq = is_method_presence_query(rn)))
       lr_refl_add(r, pq == 1 && a < ac ? vis_arg_name(nt, av[a]) : NULL,
@@ -14339,7 +14344,7 @@ static void lr_late_make(Compiler *c) {
       if (dyn && (!x->pend || !anh_has(&lits, x->name))) continue;
       for (int h = x ? x->first : -1; h >= 0 && x->pend; h = r->hist[h].nlink) {
         LrHist *y = &r->hist[h];
-        if (y->late != 1 && !(y->late == 4 && !all && k == mk && !lr_site_ahead_of_class(c, y->a, id))) continue;
+        if (y->late != 1 && !(y->late == 4 && (all ? mk >= 0 && sp_streq(x->name, nm[mk]) : k == mk) && !lr_site_ahead_of_class(c, y->a, id))) continue;
         if (all) {
           if (ls == 1 && !(y->a >= 0 && y->b && lr_list_may_list(c, id, y->a))) continue;
           /* (a respond_to? of a runtime name: on a constant, the class side of a class on its chain; on another

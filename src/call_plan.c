@@ -9626,6 +9626,14 @@ static int ct_layer_face(Compiler *c, int id, int cls, int sg, const char *name,
   int face = id >= 0 ? ct_call_face(c, id, cls, sg, name, ct_vis_flags(c, id, name, flags), 0) : VF_NONE;
   return ver_face_closes(face) ? face : VF_NONE;
 }
+/* The method whose reachability says whether a call at id may run: the one that holds it, or for a method a pass made
+   for a node (runs_from), a captured respond_to?'s wrapper, the one that holds the node: the pass made it after the
+   walk that marks the reachable ones */
+static const Scope *ask_scope(Compiler *c, int id) {
+  const Scope *in = comp_scope_of(c, id);
+  int from = in && in->def_node >= 0 ? (int)nt_int(c->nt, in->def_node, "runs_from", 0) - 1 : -1;
+  return from >= 0 && comp_scope_of(c, from) ? comp_scope_of(c, from) : in;
+}
 /* The version of `name` call id runs, when the method has more than one
    (#9898), or one the call may run before (elab_versions_late): a call at
    a load point gets the version live there; any other (a load point in a
@@ -9866,7 +9874,7 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
     if (ix < 0 && face) ix = ver_entry_ix(c, VER_ENTRY_CHAIN, 0, rcls, sg, name, ar, VF_NONE);   /* (no face entry made: the entry every arm of which runs) */
     int many = n >= 2 || n == ELAB_SPAN_ANY;
     int settled = at == ELAB_NO || elab_chain_settled(c, rcls, sg, name, w.from);
-    const Scope *in = comp_scope_of(c, wat);
+    const Scope *in = ask_scope(c, wat);
     /* (an entry only where the call takes it, in a body that may run; a
        Symbol conversion callback can also look up a late history. A body
        the fixpoint has not reached yet may be reached later: its answer is
@@ -10484,6 +10492,16 @@ static int respond_to_runtime_name(Compiler *c, int id) {
   const int *av = call_args(nt, id, &ac);
   return (ac == 1 || ac == 2) && nt_kind(nt, av[0]) != NK_SplatNode && !method_sym_arg(c, id);
 }
+/* ...or a Method taken of respond_to?, whose wrapper, made after the versions' entries are, asks as such a call does */
+static int respond_to_captured(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int ac = 0;
+  if (nt_kind(nt, id) != NK_CallNode || !is_method_object_maker(nt_str(nt, id, "name")) || nt_ref(nt, id, "block") >= 0) return 0;
+  const int *av = call_args(nt, id, &ac);
+  if (ac != 1) return 0;
+  const char *held = bam_wrapper_symbol(nt, av[0]) ? nt_str(nt, av[0], "bam_sym") : vis_arg_name(nt, av[0]);
+  return held && is_respond_to_name(held);
+}
 /* See call_plan.h. */
 int cplan_class_receiver(Compiler *c, int recv, unsigned reads) {
   NodeKind k = nt_kind(c->nt, recv);
@@ -10870,6 +10888,20 @@ static int md_query_one_class(Compiler *c, int id, int r) {
   int ci = cplan_site_self_class(c, id, &cm);
   return cm && (cplan_self_list_form(c, cm) & (CSL_DYN | CSL_SPLICE)) ? -1 : ci;
 }
+/* A def a reopened Object gives a name some builtin's instances answer (puts, size): no call of the name takes an entry
+   for one that has not run, as a call may be the builtin's, so its versions are not late (elab_method_late). A
+   respond_to? of a name only the run knows, which may run ahead of the def, reads its history's cells for it
+   (respond_root_cells); 1 where reader id does */
+static int respond_root_asks(Compiler *c, int id, const char *name) {
+  int oc = comp_core_class(c, CORE_OBJECT);
+  ElabVersion vs[VER_MAX_ARMS];
+  ElabWindow w;
+  if (oc < 0 || ct_version_read(c, name) || name_is_synth_method(c, name)) return 0;
+  int nv = elab_history_versions(c, oc, 0, name, vs, VER_MAX_ARMS);
+  if (nv < 1 || nv > VER_MAX_ARMS) return 0;
+  for (int i = 0; i < nv; i++) if (vs[i].v->kind != LR_DEF || vs[i].v->body || vs[i].v->unplaced) return 0;
+  return elab_call_window(c, id, &w) == ELAB_YES && !w.never && !elab_def_before_window(c, &w, vs[0].v->node);
+}
 static void presence_asks(Compiler *c, int id, CtClassFn fn, void *arg) {
   const NodeTable *nt = c->nt;
   if (presence_word(nt, id)) {
@@ -10912,8 +10944,11 @@ static void presence_asks(Compiler *c, int id, CtClassFn fn, void *arg) {
   /* a chain's list, or a respond_to? of a name only the run knows (of the classes no respond_to_missing? answers
      for, pres_ask_one: a list is not answered by them), asks the cells of each name the record holds versions of,
      as a literal respond_to? of it would */
-  if (list_chain_shape(nt, id) || list_own_object_shape(nt, id) || respond_to_runtime_name(c, id)) {
+  if (list_chain_shape(nt, id) || list_own_object_shape(nt, id) || respond_to_runtime_name(c, id) || respond_to_captured(c, id)) {
     if (self_list_reader(c, id, fn, arg)) return;
+    if (respond_to_runtime_name(c, id) || respond_to_captured(c, id))
+      for (int i = 0; elab_version_name(c, i); i++)
+        if (respond_root_asks(c, id, elab_version_name(c, i))) fn(c, id, elab_version_name(c, i), comp_core_class(c, CORE_OBJECT), 0, arg);
     int r = nt_ref(nt, id, "receiver");
     NodeKind rk = r >= 0 ? nt_kind(nt, r) : NK_NONE;
     if (!is_instance_method_list(rn) && r >= 0 && rk != NK_SelfNode && !nt_is_const_ref_kind(rk) &&
@@ -14157,6 +14192,10 @@ void cplan_respond_runtime_each(Compiler *c, int id, CplanRespondFn fn, void *ar
       e.stamp = ++stamp;
       reader_name_classes(c, id, elab_version_name(c, v), respond_each_ask, &e);
     }
+    else if (respond_root_asks(c, id, elab_version_name(c, v))) {
+      e.stamp = ++stamp;
+      respond_each_ask(c, id, elab_version_name(c, v), comp_core_class(c, CORE_OBJECT), 0, &e);
+    }
   /* (and each name a guard entry holds, once: the guarded copies of a mixin that may not run, cplan_guarded_presence) */
   for (int i = 0; i < c->nver_entries; i++) {
     const struct VerEntry *g = &c->ver_entries[i];
@@ -14194,8 +14233,17 @@ int cplan_respond_runtime_cside_arm(Compiler *c, int id, int cls, const char *na
   *out = (CplanPresArm){ cls, yes ? PRA_YES : PRA_NO, { 0 } };
   return 1;
 }
+/* ...the cells of Object's own history of a name such a reader asks (respond_root_asks), where no version has run what
+   Object's table holds (Kernel's private puts, for include_all) */
+static int respond_root_cells(Compiler *c, int id, int cls, const char *name, int all, CplanCells *out) {
+  if (cls < 0 || cls != comp_core_class(c, CORE_OBJECT) || !respond_root_asks(c, id, name)) return 0;
+  int bv = core_method_vis("Object", name, 1, NULL);
+  int finds = bv <= 0 ? VER_FINDS_NONE : bv & 1 ? VER_FINDS_PUBLIC : bv & 2 ? VER_FINDS_PROTECTED : VER_FINDS_PRIVATE;
+  return presence_cells_of(c, cls, 0, name, all ? 7 : 1, 0, finds, 0, out) && out->n > 0;
+}
 /* See call_plan.h. */
 int cplan_respond_runtime_cells(Compiler *c, int id, int cls, const char *name, int all, CplanCells *out) {
+  if (respond_to_runtime_name(c, id) && respond_root_cells(c, id, cls, name, all, out)) return 1;
   return respond_to_runtime_name(c, id) && (ct_version_read(c, name) || ver_guard_named(c, name, c->nver_entries)) &&
          reader_name_reaches(c, id, cls, name) && cplan_presence_cells(c, id, cls, 0, name, all ? 7 : 1, out) && out->n > 0;
 }
@@ -22728,9 +22776,9 @@ int cplan_poly_query_instance(Compiler *c, int id, const char *name, int argc) {
 
 int cplan_boxed_cmethod(Compiler *c, int id, const char *name) {
   int blk = nt_ref(c->nt, id, "block");
-  /* (a literal block goes to the arms that splice it, but for size and length: the builtins take none, and theirs
-     would answer for the class's own method) */
-  if (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockNode && !is_len_alias(name)) return 0;
+  /* (a literal block goes to the arms that splice it, but for size, length and an IO's read, write, ...: the builtins
+     take none, and theirs would answer for the class's own method) */
+  if (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockNode && !is_len_alias(name) && !poly_io_arm_name(name)) return 0;
   int ncc = 0;
   comp_cmethod_candidates(c, name, &ncc);
   int has_sg = cls_value_sg_accessor_any(c, name);
@@ -34371,10 +34419,15 @@ static void pres_target(Compiler *c, int id, const char *nm, int k, unsigned fla
     const char *rn = nt_str(c->nt, id, "name");
     const int *av = call_args(c->nt, id, &ac);
     presence_reader_side(c->nt, id, &mask, &list);
-    int asks = (list && !is_method_defined_query(rn)) || respond_to_runtime_name(c, id) ||
+    int asks = (list && !is_method_defined_query(rn)) || respond_to_runtime_name(c, id) || respond_to_captured(c, id) ||
                (rn && is_method_defined_query(rn) && ac > 0 && !vis_arg_name(c->nt, av[0]));
     struct VerDefer *df = asks ? ver_defer_find(c, k, 0, nm, 0) : NULL;
     if (df) df->taken = 1, *(int *)arg = 1;
+  }
+  if (!(flags & (CT_CMETHOD | CT_TOP)) && k >= 0 && k == comp_core_class(c, CORE_OBJECT) &&
+      (respond_to_runtime_name(c, id) || respond_to_captured(c, id)) && respond_root_asks(c, id, nm)) {
+    ver_need_history_guard(c, k, 0, nm);
+    return;
   }
   int e = call_target(c, id, k, nm, flags & CT_CMETHOD ? CT_CMETHOD | CT_CAPTURE : flags | CT_REACH, &ml);   /* (a class arm's: cplan_cmethod_presence) */
   /* (a class side's several unordered defs: each one's cell, presence_target_cells) */
@@ -35665,6 +35718,13 @@ static void ver_obj_presence_keep(Compiler *c, int id, const char *name, int cls
   }
   /* A computed flag can select either visibility mask for respond_to?
      or either lookup depth for method_defined?. Keep both answers. */
+  if (respond_to_runtime_name(c, id) || respond_to_captured(c, id))
+    for (int all = 0; all < 2; all++)
+      if (respond_root_cells(c, id, cls, name, all, &cs))
+        for (int i = 0; i < cs.n; i++) {
+          ver_cell_keep(c, cs.cell[i]);
+          if (cs.vis[i][0]) ver_cell_keep(c, cs.vis[i]);
+        }
   int query = list && is_method_defined_query(nt_str(c->nt, id, "name"));
   int both = (query || !list) && !respond_to_vis_mask(c->nt, id);
   for (int all = 0; all <= both; all++) {

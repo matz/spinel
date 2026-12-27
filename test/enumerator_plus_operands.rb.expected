@@ -1,0 +1,26 @@
+[1, 2, 9, 3, 4]
+Enumerator::Chain
+#<Enumerator::Chain: [#<Enumerator: [1, 2, 9]:each>, [3, 4]]>
+[1, 2, 9]
+[1, 2, 9, "x", nil]
+[1, 2, 9, 5, 6]
+[1, 2, 9, [:k, 1]]
+[1, 2, 9, 3, 4]
+[1, 2, 9, 3]
+Enumerator
+made
+run
+[1, 2]
+[1, 1, 1]
+1
+2
+9
+7
+[1, nil]
+[2, nil]
+[9, nil]
+[3, 4]
+made
+undefined method 'each' for an instance of Integer
+[1, "s"]
+3

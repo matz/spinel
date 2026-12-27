@@ -3262,6 +3262,7 @@ int an_lazy_sn_guard_src(Compiler *c, int id);      /* the node a `&.` lazy term
 int an_lazy_link_guarded_above(Compiler *c, int n); /* a lazy chain link whose terminal's guard tests the source */
 int poly_str_iter_enum(Compiler *c, int id);        /* boxed String iterator answers an Enumerator (analyze_infer_recv.c) */
 int string_line_args(Compiler *c, int argc, const int *argv);
+int poly_io_arm_name(const char *name);   /* a boxed call of the name has an IO's arm, whose methods take no block (codegen_call_io.c) */
 int poly_io_codepoint_enum(Compiler *c, int id);   /* boxed each_codepoint takes the IO arm (analyze_infer_recv.c) */
 int lazy_alias_chain(Compiler *c, int var_read);
 /* Is receiver recv a lazy chain, written there or held in a local? Boxed, it is still no other value: neither ENV, an

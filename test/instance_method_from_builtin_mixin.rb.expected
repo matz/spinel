@@ -1,0 +1,13 @@
+["a", "b"]
+["y", "z"]
+Enumerable
+:sort
+0
+["bb", "aa"]
+true
+Enumerable
+"c"
+2
+true
+Comparable
+true

@@ -4741,6 +4741,8 @@ TyKind an_class_concrete(Compiler *c, int id, const char *name, TyKind t) {
        (cplan_target_binds), `def self.split(s, keys, values, present)` */
     if (!cplan_target_binds(c, id, targets[i])) continue;
     TyKind r = (TyKind)s->ret;
+    /* (one that yields answers what the call's block gives it, which its own type does not say) */
+    if (s->yields && r == TY_UNKNOWN) return an_class_concrete_ret(c, id, t, TY_POLY);
     if (r == j || ty_is_unknown_or_void(r)) continue;
     if (r == TY_NIL && an_ty_holds_nil(j)) continue;
     /* two Arrays meet in the boxed Array, which holds either: a String's
@@ -12057,7 +12059,7 @@ static int infer_runtime_value_call(Compiler *c, int id, const NodeTable *nt, co
     if (infer_indexed_each_terminal(c, id, nt, name, recv, out)) return 1;
     const BuiltinOp *op = an_bop_find(c, id, rt, name, argc, nt_ref(nt, id, "block") >= 0);
     if (op && op->result != TY_UNKNOWN) { *out = an_bop_result(c, op, rt, id, argc, argv); return 1; }
-    if (sp_streq(name, "+") && argc == 1 && infer_type(c, argv[0]) == TY_ENUMERATOR) { *out = TY_ENUMERATOR; return 1; }  /* #2481 */
+    if (sp_streq(name, "+") && argc == 1 && infer_type(c, argv[0]) != TY_UNKNOWN) { *out = TY_ENUMERATOR; return 1; }
     /* Stored-enumerator block form returns the underlying each return (the
        boxed source). Immediate chains (arr.each.with_index { } and the
        map/select shapes) keep their own typed arms below -- skip a blockless

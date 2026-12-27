@@ -5619,7 +5619,7 @@ static SpGraphFile *sp_graph_rec(SpLoadGraph *g, int f) {
  * file of the program. */
 #define SP_REQ_MAX 16
 #define SP_REQ_WORDS 1024   /* ... and of what a call gives a wrapper (sp_req_wrap_call), each a path of its own */
-static int sp_paths_max = SP_REQ_MAX;
+static int sp_paths_max = SP_REQ_MAX, sp_paths_over;   /* over: some were left out (sp_req_values, sp_paths_add) */
 /* unsure: a local the path reads may not hold its one value where the path
    is read: it escapes or is changed (sp_local_scan), or its write is not a
    plain statement of its scope */
@@ -5632,7 +5632,7 @@ static void sp_paths_free(SpPaths *k) {
 }
 static void sp_paths_open(SpPaths *k) { sp_paths_free(k); k->open = 1; k->per_word = 0; }
 static void sp_paths_add(SpPaths *k, const char *s, size_t len) {
-  if (k->n == sp_paths_max) { sp_paths_open(k); return; }
+  if (k->n == sp_paths_max) { sp_paths_over = 1; sp_paths_open(k); return; }
   if (!(k->v[k->n] = strndup(s, len))) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
   k->n++;
 }
@@ -6748,7 +6748,8 @@ typedef struct {
   char **seen; int nseen, cseen;   /* the paths one value of a call has given it */
   int told;
 } SpReqWrap;
-enum { SP_REQ_WRAP_PATHS = 1024, SP_REQ_WRAP_LONGEST = 1023 };   /* (of a method that calls itself with another path each time) */
+/* (of a method that calls itself with another path each time; an argument may be longer than the path made of it) */
+enum { SP_REQ_WRAP_PATHS = 1024, SP_REQ_WRAP_LONGEST = 65536, SP_REQ_FILE_LONGEST = 1023 };
 static struct { SpReqWrap *v; int n, cap, fresh; unsigned char named[256]; } g_rw;
 
 static unsigned char sp_req_name_key(const char *s, size_t n) {
@@ -6835,7 +6836,10 @@ static void sp_req_values(const SpReqCtx *x, const pm_node_t *arg, int deep, SpP
   if (!arg || deep > 8) return;
   SpPaths kv = { { NULL }, 0, 0 };
   sp_req_paths(x, arg, &kv);
-  for (int i = 0; i < kv.n && !kv.open && out->n < sp_paths_max; i++) sp_paths_add(out, kv.v[i], strlen(kv.v[i]));
+  for (int i = 0; i < kv.n && !kv.open; i++) {
+    if (out->n == sp_paths_max) { sp_paths_over = 1; break; }
+    sp_paths_add(out, kv.v[i], strlen(kv.v[i]));
+  }
   int known = !kv.open;
   sp_paths_free(&kv);
   if (known) return;
@@ -6901,8 +6905,8 @@ static char *sp_req_dir(const SpLoadGraph *g, int f) {
 }
 
 /* `path` handed to each wrapper named `name` as its argument `pos`, on to the
-   requires at the end of their calls: a wrapper takes a path once, and none
-   longer than a file's may be */
+   requires at the end of their calls: a wrapper takes a path once. One too
+   many is told, where it is short enough to name a file */
 typedef struct { const char *name; int pos; char *path; } SpReqPass;
 static void sp_req_wrap_pass(SpLoadGraph *g, const char *name, int pos, const char *path) {
   SpReqPass *todo = NULL;
@@ -6919,7 +6923,8 @@ static void sp_req_wrap_pass(SpLoadGraph *g, const char *name, int pos, const ch
       for (int i = 0; i < q->nseen && !seen; i++) seen = strcmp(q->seen[i], t.path) == 0;
       if (seen) continue;
       if (q->nseen == SP_REQ_WRAP_PATHS) {
-        if (!q->told) fprintf(stderr, "spinel: warning: method '%s' passes more than %d paths on to a require; the files of the others are not part of the program\n",
+        if (q->told || strlen(t.path) > SP_REQ_FILE_LONGEST) continue;
+        fprintf(stderr, "spinel: warning: method '%s' passes more than %d paths on to a require; the files of the others are not part of the program\n",
                               q->name, SP_REQ_WRAP_PATHS);
         q->told = 1;
         continue;
@@ -6969,8 +6974,13 @@ static void sp_req_wrap_call(SpSiteWalk *w, const pm_call_node_t *n) {
     SpPaths kv = { { NULL }, 0, 0 };
     SpReqArms open = { { NULL }, 0 };
     sp_paths_max = SP_REQ_WORDS;
+    sp_paths_over = 0;
     sp_req_values(&x, args->nodes[pos], 0, &kv, &open);
     sp_paths_max = SP_REQ_MAX;
+    if (sp_paths_over && !g_rw.v[k].told) {
+      fprintf(stderr, "spinel: warning: a call of '%s' gives a require more than %d paths; the files of the others are not part of the program\n", name, SP_REQ_WORDS);
+      g_rw.v[k].told = 1;
+    }
     for (int i = 0; i < kv.n; i++) sp_req_wrap_pass(w->g, name, pos, kv.v[i]);
     for (int i = 0; i < open.n; i++) sp_req_wrap_note(&x, w->f, open.v[i], -1, name, pos);
     sp_paths_free(&kv);

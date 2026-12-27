@@ -1,0 +1,35 @@
+:numeric
+:numeric
+true
+:fresh
+:hidden
+private method 'hidden' called for an instance of Integer
+:rational
+:numeric
+false
+:fresh
+:hidden
+private method 'hidden' called for an instance of Rational
+:numeric
+:complex
+false
+:fresh
+:hidden
+private method 'hidden' called for an instance of Complex
+:numeric
+:numeric
+false
+:fresh
+:hidden
+private method 'hidden' called for an instance of Float
+:numeric
+:numeric
+true
+:fresh
+:hidden
+private method 'hidden' called for an instance of Integer
+:object
+false
+true
+false
+:fresh

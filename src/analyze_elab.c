@@ -8210,10 +8210,10 @@ static int lr_held_code_defines(Compiler *c, int direct, int depth) {
 
 /* Is def node `def`, at point p, one the walk has not reached (no point
    yet, or one past the frontier) at the top of the load: a statement of a
-   file's top level or of a class or module body, those bodies nested only
-   in statements of the same kind or the branches of an if or unless up to
-   the file (no method body, block, loop, begin, `class << x` or call around
-   it)? A branch runs at most once where it stands: the def it holds, if it
+   file's top level or of a class or module body, or one of a `class << K`
+   or `class << self`, those bodies nested only in statements of the same
+   kind or the branches of an if or unless up to the file (no method body,
+   block, loop, begin, `class << x` of another value or call around it)? A branch runs at most once where it stands: the def it holds, if it
    runs, makes the method of that body, and a call before then runs another
    method of the name, which the names hold too. */
 static int lr_ahead_branch(NodeKind k) {
@@ -8231,6 +8231,12 @@ static int lr_def_ahead(Compiler *c, int def, LoadPoint p) {
     /* (a begin with no rescue clause runs its statements once where it stands, as a branch does: no retry
        runs them again) */
     if (k == NK_BeginNode && nt_ref(c->nt, up, "rescue_clause") < 0) continue;
+    if (k == NK_SingletonClassNode) {
+      int x = nt_ref(c->nt, up, "expression");
+      NodeKind xk = x >= 0 ? nt_kind(c->nt, x) : NK_NilNode;
+      if (xk == NK_SelfNode || nt_is_const_ref_kind(xk)) continue;
+      return 0;
+    }
     if (k != NK_StatementsNode && k != NK_ClassNode && k != NK_ModuleNode && !lr_ahead_branch(k)) return 0;
   }
   return 0;

@@ -12,10 +12,25 @@
 #ifdef SP_THREADS
 #include <pthread.h>
 static pthread_mutex_t fx_ancestry_mutex = PTHREAD_MUTEX_INITIALIZER;
-#define FX_ANCESTRY_LOCK() pthread_mutex_lock(&fx_ancestry_mutex)
+/* A stack that runs out raises SystemStackError by a jump out of the frame
+   that faulted (sp_fiber_fault_handler), which would leave the lock held for
+   good. The frames under the lock are smaller than the room here, so an
+   overflow comes in the call that takes it. A change that allocates asks
+   fx_ancestry_room first, for the room that the allocator needs. */
+static __attribute__((noinline)) SP_NO_CANARY void fx_ancestry_lock(void) {
+  char room[3072];
+  __asm__ volatile("" : : "r"(room) : "memory");   /* (keeps the room in the frame) */
+  *(volatile char *)room = 0;   /* (its far end: a stack without the room faults here) */
+  pthread_mutex_lock(&fx_ancestry_mutex);
+}
+static void fx_ancestry_room(void) {
+  if (SP_UNLIKELY(sp_stack_headroom_low())) sp_stack_too_deep();
+}
+#define FX_ANCESTRY_LOCK() fx_ancestry_lock()
 #define FX_ANCESTRY_UNLOCK() pthread_mutex_unlock(&fx_ancestry_mutex)
 #else
 #define FX_ANCESTRY_LOCK() ((void)0)
+static void fx_ancestry_room(void) {}
 #define FX_ANCESTRY_UNLOCK() ((void)0)
 #endif
 
@@ -386,6 +401,7 @@ static sp_sym fx_method_name_arg(sp_RbVal v, const char *name) {
 
 static void fx_push_class(FxClass ***arr, int *n, int *cap, FxClass *c) {
   fx_methods_gen++;   /* an include or an extend changes the ancestors */
+  if (*n == *cap) fx_ancestry_room();
   FX_ANCESTRY_LOCK();
   if (*n == *cap) {
     *cap = *cap ? *cap * 2 : 8;
@@ -398,6 +414,16 @@ static void fx_push_class(FxClass ***arr, int *n, int *cap, FxClass *c) {
 static const char *fx_name_dup(const char *s);
 static void fx_class_set_name(FxClass *c, const char *name) {
   const char *old = c->name;
+  if (old && old != name) fx_ancestry_room();
+  /* a singleton class made before the name names the class by it now, as
+     CRuby's #<Class:B> does (first, as what can raise comes before the
+     change of c) */
+  if (c->meta && c->meta->name && old && old != name && strncmp(c->meta->name, "#<Class:", 8) == 0) {
+    size_t n = strlen(old);
+    const char *mn = c->meta->name + 8;
+    if (strncmp(mn, old, n) == 0 && mn[n] == '>' && mn[n + 1] == 0)
+      fx_class_set_name(c->meta, fx_name_dup(sp_sprintf("#<Class:%s>", name)));
+  }
   FX_ANCESTRY_LOCK();
   if (c->name && c->name != name) {
     const char **on = realloc(c->old_names, sizeof *on * (size_t)(c->nold_names + 1));
@@ -409,14 +435,6 @@ static void fx_class_set_name(FxClass *c, const char *name) {
   }
   c->name = name;
   FX_ANCESTRY_UNLOCK();
-  /* a singleton class made before the name names the class by it now, as
-     CRuby's #<Class:B> does */
-  if (c->meta && c->meta->name && old && old != name && strncmp(c->meta->name, "#<Class:", 8) == 0) {
-    size_t n = strlen(old);
-    const char *mn = c->meta->name + 8;
-    if (strncmp(mn, old, n) == 0 && mn[n] == '>' && mn[n + 1] == 0)
-      fx_class_set_name(c->meta, fx_name_dup(sp_sprintf("#<Class:%s>", name)));
-  }
 }
 
 static void fx_class_set_super(FxClass *c, FxClass *super) {
@@ -466,6 +484,12 @@ static FxClass *fx_class_alloc(sp_int cls_id, const char *name, int is_module,
     c->native_sub = super->native_sub;
   }
   c->chain = fx_entry_new(c, c);
+  /* (here, as fx_class_key is read under the lock of the ancestry) */
+  if (cls_id >= FX_CLS_BASE) {
+    char *k = c->mask_key;
+    *k++ = 1;
+    for (uintptr_t p = (uintptr_t)c; p; p >>= 4) *k++ = "0123456789abcdef"[p & 15];
+  }
   return c;
 }
 
@@ -533,8 +557,10 @@ static int fx_entries_add(FxEntry *klass, FxEntry *c, FxClass *module, int searc
      the module that is its origin */
   int nbare = 0, nheads = 0;
   for (const FxEntry *x = module->chain; x; x = x->next) nbare += x->bare;
-  FxEntry *heads[nbare + 1];
-  const FxEntry *origins[nbare + 1];
+  /* (on the heap: the caller holds the lock of the ancestry) */
+  FxEntry **heads = nbare ? malloc(sizeof *heads * (size_t)nbare) : NULL;
+  const FxEntry **origins = nbare ? malloc(sizeof *origins * (size_t)nbare) : NULL;
+  if (nbare && (!heads || !origins)) sp_oom_die();
   for (const FxEntry *x = module->chain; x; x = x->next) {
     int c_seen = klass == c, superclass_seen = 0, skip = 0;
     if (klass_origin != c || search_super) {
@@ -567,6 +593,8 @@ static int fx_entries_add(FxEntry *klass, FxEntry *c, FxClass *module, int searc
     }
     fx_entry_use(x->mod, n);
   }
+  free(heads);
+  free(origins);
   return 1;
 }
 
@@ -578,6 +606,7 @@ static int fx_entries_add(FxEntry *klass, FxEntry *c, FxClass *module, int searc
 static void fx_include_module(FxClass *k, FxClass *m) {
   if (fx_entry_cyclic(k->chain, m)) sp_raise_cls("ArgumentError", "cyclic include detected");
   fx_methods_gen++;   /* the new entries are after each lookup so far */
+  fx_ancestry_room();
   FX_ANCESTRY_LOCK();
   fx_entries_add(k->chain, k->chain->origin, m, 1, 0);
   for (int i = (k->is_module ? k->nuses : 0) - 1; i >= 0; i--) {
@@ -610,6 +639,7 @@ static int fx_entry_ensure_origin(FxClass *k) {
 static void fx_prepend_module(FxClass *k, FxClass *m) {
   if (fx_entry_cyclic(k->chain, m)) sp_raise_cls("ArgumentError", "cyclic prepend detected");
   fx_methods_gen++;   /* the new entries are after each lookup so far */
+  fx_ancestry_room();
   FX_ANCESTRY_LOCK();
   int had_no_origin = fx_entry_ensure_origin(k);
   fx_entries_add(k->chain, k->chain, m, 0, 0);
@@ -1109,11 +1139,6 @@ static FxClass *fx_class_named_any(const char *name) {
    does not share. */
 static const char *fx_class_key(const FxClass *c) {
   if (c->cls_id < FX_CLS_BASE) return c->name;
-  if (!c->mask_key) {
-    char buf[32];
-    snprintf(buf, sizeof buf, "\x01%p", (const void *)c);
-    ((FxClass *)c)->mask_key = strdup(buf);
-  }
   return c->mask_key;
 }
 
@@ -1959,9 +1984,9 @@ static void fx_name_under(FxClass *c, sp_sym name, FxClass *n, int reset) {
     fx_class_set_name(n, fx_name_dup(sp_sprintf("%s::%s", c->name, sp_sym_to_s(name))));
     n->tmpname = 1;
   } else {
-    n->anon = 0;
-    n->tmpname = 0;
     fx_class_set_name(n, c == L.object ? sp_sym_to_s(name) : fx_name_dup(sp_sprintf("%s::%s", c->name, sp_sym_to_s(name))));
+    n->anon = 0;   /* (after the name, which can raise) */
+    n->tmpname = 0;
   }
 }
 
@@ -5074,8 +5099,10 @@ static void fx_copy_vars(FxConst **to, int *n, int *cap, const FxConst *from, in
 static void fx_copy_chain(const FxClass *src, FxClass *dst) {
   int n = 0;
   for (const FxEntry *x = src->chain; x; x = x->next) n++;
-  const FxEntry *from[n];
-  FxEntry *to[n];
+  /* (on the heap: the caller holds the lock of the ancestry) */
+  const FxEntry **from = malloc(sizeof *from * (size_t)n);
+  FxEntry **to = malloc(sizeof *to * (size_t)n);
+  if (!from || !to) sp_oom_die();
   int i = 0;
   for (const FxEntry *x = src->chain; x; x = x->next, i++) {
     from[i] = x;
@@ -5090,6 +5117,8 @@ static void fx_copy_chain(const FxClass *src, FxClass *dst) {
     /* (a module keeps the list of its entries, for a later include into it) */
     if (i && from[i]->mod != src) fx_entry_use(from[i]->mod, to[i]);
   }
+  free(from);
+  free(to);
 }
 
 /* The method_added of the copy dv for each method of t, as CRuby calls it. */
@@ -5137,6 +5166,7 @@ static sp_RbVal fx_class_copy(sp_RbVal r, FxClass *k, int clone, sp_RbVal fz, sp
       memcpy(d->members, k->members, sizeof *d->members * (size_t)k->nmembers);
     }
   }
+  fx_ancestry_room();
   FX_ANCESTRY_LOCK();
   fx_copy_chain(k, d);
   FX_ANCESTRY_UNLOCK();
@@ -5147,6 +5177,7 @@ static sp_RbVal fx_class_copy(sp_RbVal r, FxClass *k, int clone, sp_RbVal fz, sp
   fx_copy_vars(&d->cvars, &d->ncvars, &d->cvars_cap, k->cvars, k->ncvars);
   if (k->meta) {
     FxClass *dm = fx_meta_of(d);
+    fx_ancestry_room();
     FX_ANCESTRY_LOCK();
     fx_copy_chain(k->meta, dm);
     FX_ANCESTRY_UNLOCK();

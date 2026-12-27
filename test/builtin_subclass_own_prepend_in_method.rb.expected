@@ -1,0 +1,9 @@
+[6, 5, 3, 4, 2, 1, 9]
+Stack
+[8, 7, 7]
+"ab"
+Text
+[1]
+[[:own_prepend, 1], [:own_include, 1], [:own_extend, 1]]
+[[:own_prepend, 2], [:own_include, 2]]
+undefined method 'include' for an instance of Plain

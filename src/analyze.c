@@ -61212,6 +61212,7 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_CONST_SET_WRITE);            /* M.const_set(:N, v) -> M::N = v, a constant write to every pass */
   AN_STEP_V("desugar_table_loop_const_sets", desugar_table_loop_const_sets(c)); /* %w[A B].each { |n| const_set(n, Class.new(P)) } -> one copy per entry, ahead of the builder lowering */
   lower_run(c, &lc, LW_CONST_SET_WRITE);            /* ...and the copies' const_set("A", v) -> A = v */
+  AN_STEP_V("desugar_value_path_write", desugar_value_path_write(c));   /* m::X = v, m a value -> a write of each class's X under m.equal? */
   lower_run(c, &lc, LW_TOP_CONST_PATH_WRITE);       /* ::N = v, Object::N = v at the top level -> N = v */
   lower_run(c, &lc, LW_CONST_PICKED_VALUE);         /* ...and their values: const_set(:N, (nil; v)) -> N = v, as N = (nil; v) */
   AN_STEP_V("desugar_builtin_class_alias_reads", desugar_builtin_class_alias_reads(c));   /* K = Range; K.new(1, 3) -> Range.new(1, 3) */

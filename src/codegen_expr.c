@@ -3836,10 +3836,10 @@ static int emit_scg_receiver_raise(Compiler *c, int id, const char *mn, Buf *b) 
   return in;
 }
 
-static void emit_const_uninit_msg_on_class(Buf *b, int tk, int oid, int obj_k, const char *nm) {
+static void emit_const_uninit_msg_on_class(Compiler *c, Buf *b, int tk, int oid, int obj_k, const char *nm) {
   buf_printf(b, "_t%d.cls_id == %d || _t%d.cls_id == %d ? \"uninitialized constant %s\" : sp_sprintf("
-                "\"uninitialized constant %%s::%s\", sp_class_to_s(_t%d))",
-             tk, oid, tk, obj_k >= 0 ? obj_k : oid, nm, nm, tk);
+                "\"uninitialized constant %%s::%s\", %s(_t%d))",
+             tk, oid, tk, obj_k >= 0 ? obj_k : oid, nm, nm, comp_class_base_display_fn(c), tk);
 }
 
 static int emit_const_read_bare(Compiler *c, int id, Buf *b, int slot) {
@@ -3882,6 +3882,31 @@ static int emit_const_read_bare(Compiler *c, int id, Buf *b, int slot) {
   return 1;
 }
 
+/* The constant NM a write through a value gave classes no slot is for (vpw_aside): the table of its value for each,
+   and the slot a read takes the value through */
+typedef struct { const LocalVar *lv, *of; } ConstAside;
+static ConstAside const_aside(Compiler *c, const char *nm) {
+  ConstAside a = { const_aside_slot(c, nm, ""), const_aside_slot(c, nm, "_sp_of") };
+  if (!a.of || a.of->type != TY_POLY_POLY_HASH) a.lv = NULL;
+  return a;
+}
+static void emit_const_aside_test(const ConstAside *a, int tk, Buf *b) {
+  buf_printf(b, "sp_PolyPolyHash_has_key(cst_%s, sp_box_class(_t%d))", a->of->name, tk);
+}
+/* the class's value into the slot */
+static void emit_const_aside_load(Compiler *c, const ConstAside *a, int tk, Buf *b) {
+  if (a->lv->type == TY_NIL || a->lv->type == TY_VOID) return;
+  char e[300];
+  snprintf(e, sizeof e, "sp_PolyPolyHash_get(cst_%s, sp_box_class(_t%d))", a->of->name, tk);
+  buf_printf(b, "cst_%s = ", a->lv->name);
+  if (a->lv->type == TY_POLY) buf_puts(b, e);
+  else {
+    Repr r = repr_of_slot(c, a->lv);
+    if (r.kind == RK_OPT) emit_unbox_nilable_repr(c, r, e, b);
+    else emit_unbox_repr(c, r, e, b);
+  }
+  buf_puts(b, "; ");
+}
 /* The value of constant lv as an arm of the switch below stores it */
 static void emit_switch_const_value(Compiler *c, const LocalVar *lv, int boxed, int slot, Buf *b) {
   if (!boxed) { buf_printf(b, "%scst_%s", slot ? "&" : "", lv->name); return; }
@@ -3933,9 +3958,11 @@ static int emit_const_path_class_switch(Compiler *c, int id, Buf *b, const NodeT
     cnest[nc] = -1; ccls[nc] = oid; ckey[nc] = topc->name; cty[nc] = topc->type; clv[nc] = topc; nc++;
     if (obj_k >= 0) { cnest[nc] = -1; ccls[nc] = obj_k; ckey[nc] = topc->name; cty[nc] = topc->type; clv[nc] = topc; nc++; }
   }
+  ConstAside aside = const_aside(c, nm);
   /* (the builtin of the parent's name, whose constant the default arm reads) */
   TyKind bit = nc > 0 && !slot ? const_path_maybe_builtin_type(c, par_idc, nm) : TY_UNKNOWN;
   if (bit != TY_UNKNOWN && (bit != ct || bit == TY_STRING)) uniform = 0, mixed = 1;
+  if (aside.lv && nc > 0 && (ct == TY_NIL || ct == TY_VOID)) mixed = 1;   /* (nil in each: no C type of its own) */
   int boxed = mixed && boxable && !slot;
   for (int i = 0; i < nc && slot; i++) if (cnest[i] >= 0) nc = 0;
   int strbuf = 0;
@@ -4018,8 +4045,17 @@ static int emit_const_path_class_switch(Compiler *c, int id, Buf *b, const NodeT
       buf_puts(b, "; break; } ");
       free(v.p);
     }
+    if (aside.lv) {
+      buf_puts(b, "if (");
+      emit_const_aside_test(&aside, tk, b);
+      buf_puts(b, ") { ");
+      emit_const_aside_load(c, &aside, tk, b);
+      buf_printf(b, "_t%d = ", tr);
+      emit_switch_const_value(c, aside.lv, boxed, slot, b);
+      buf_puts(b, "; break; } ");
+    }
     buf_puts(b, "sp_raise_cls(\"NameError\", ");
-    emit_const_uninit_msg_on_class(b, tk, oid, obj_k, nm);
+    emit_const_uninit_msg_on_class(c, b, tk, oid, obj_k, nm);
     buf_puts(b, "); break;");
     if (strbuf && !slot) {
       char sref[40]; snprintf(sref, sizeof sref, "_t%d", tr);
@@ -4085,7 +4121,7 @@ static int emit_const_path_dyn_builtin(Compiler *c, int id, Buf *b, const NodeTa
     snprintf(tkn, sizeof tkn, "_t%d", tk);
     emit_const_missing_arms(c, id, tkn, tr, b);
     buf_puts(b, " sp_raise_cls(\"NameError\", ");
-    emit_const_uninit_msg_on_class(b, tk, oid, obj_k, nm);
+    emit_const_uninit_msg_on_class(c, b, tk, oid, obj_k, nm);
     buf_printf(b, "); _t%d; })", tr);
     return 1;
   }
@@ -4094,7 +4130,7 @@ static int emit_const_path_dyn_builtin(Compiler *c, int id, Buf *b, const NodeTa
   if (par_r.kind == RK_BOXED) emit_boxed_path_parent(c, par_idc, b);
   else emit_expr(c, par_idc, b);
   buf_puts(b, "; ");
-  emit_const_uninit_msg_on_class(b, tk, oid, obj_k, nm);
+  emit_const_uninit_msg_on_class(c, b, tk, oid, obj_k, nm);
   buf_puts(b, "; })");
   const_raise_close(b);
   return 1;
@@ -4618,6 +4654,13 @@ static int defined_value_path(Compiler *c, int v, Buf *b) {
     /* (where this system has it) */
     int seek = io_const_mixed_bit(nm) & 3;
     if (seek) buf_printf(b, "!sp_File_seek_defined(%d) ? NULL : ", seek >> 1);
+    emit_defined_label(b, "constant"); buf_puts(b, ";");
+  }
+  ConstAside aside = const_aside(c, nm);
+  if (aside.lv) {
+    buf_printf(b, " if (");
+    emit_const_aside_test(&aside, tk, b);
+    buf_printf(b, ") _t%d_r = ", tk);
     emit_defined_label(b, "constant"); buf_puts(b, ";");
   }
   buf_printf(b, " break; } _t%d_r; })", tk);

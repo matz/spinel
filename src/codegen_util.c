@@ -10550,7 +10550,16 @@ static void cp_process_read_node(Compiler *c, const int *par, int id, CpLeafInde
     int dyn = par_id >= 0 && (!nt_is_const_ref_kind(nt_kind(nt, par_id)) ||
                               const_path_on_class_value(c, id, repr_as_ty(c, par_id)));
     if (dyn || (!hit && const_node_class_index(c, id) < 0))
-      cp_mark_leaf_live(lix, nt_str(nt, id, "name"), pruned, wl, wl_tail);
+    {
+      const char *leaf = nt_str(nt, id, "name");
+      cp_mark_leaf_live(lix, leaf, pruned, wl, wl_tail);
+      static const char *const tails[] = { "_sp_of", "_sp_on" };   /* (vpw_aside's) */
+      for (int i = 0; i < 2 && leaf; i++) {
+        char k[300];
+        snprintf(k, sizeof k, "%s%s", leaf, tails[i]);
+        cp_mark_leaf_live(lix, k, pruned, wl, wl_tail);
+      }
+    }
   }
   else if (!hit && const_node_class_index(c, id) < 0) {
     const char *nm = nt_str(nt, id, "name");

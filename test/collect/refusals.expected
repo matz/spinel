@@ -2998,10 +2998,6 @@ spinel: test/reject/const_path_call_parent_write.rb:9: a constant path through a
 spinel: test/reject/const_path_value_parent_middle_collides.rb:9: a constant path through a run-time value (`<value>::...::Foo`) is not supported when a middle name of the path and Foo each name classes or modules in more than one scope (see docs/limitations.md)
 == test/reject/const_path_value_parent_middle_collides.rb [promote] rc=1
 spinel: test/reject/const_path_value_parent_middle_collides.rb:9: a constant path through a run-time value (`<value>::...::Foo`) is not supported when a middle name of the path and Foo each name classes or modules in more than one scope (see docs/limitations.md)
-== test/reject/const_path_value_parent_write.rb [default] rc=1
-spinel: test/reject/const_path_value_parent_write.rb:10: a constant path through a run-time value (`<value>::Type`) in a class or module definition or as the target of a write, or through a call's answer in the target of a write or inside `defined?` of more than the path, is not supported when classes or modules in more than one scope are named Type (see docs/limitations.md)
-== test/reject/const_path_value_parent_write.rb [promote] rc=1
-spinel: test/reject/const_path_value_parent_write.rb:10: a constant path through a run-time value (`<value>::Type`) in a class or module definition or as the target of a write, or through a call's answer in the target of a write or inside `defined?` of more than the path, is not supported when classes or modules in more than one scope are named Type (see docs/limitations.md)
 == test/reject/const_pick_predicate_computed.rb [default] rc=1
 spinel: test/reject/const_pick_predicate_computed.rb:17: class K < Impl: the superclass is a constant whose class is chosen at run time (a case, an if or a call); write the class it holds, or assign it a class constant
 == test/reject/const_pick_predicate_computed.rb [promote] rc=1

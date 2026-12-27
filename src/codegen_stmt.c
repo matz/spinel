@@ -22078,14 +22078,32 @@ static int const_name_owner(Compiler *c, int tgt, int *owner) {
    (emit_class_const_name). A target whose namespace only the run time knows
    leaves the class as it was. Named by the leaf as written, not the C name a
    collision gave it. */
+/* A class given to a constant held aside (vpw_aside) is named after the class the constant is of */
+static int emit_const_aside_name(Compiler *c, int tgt, const char *nm, int poly, Buf *b, int indent) {
+  int owner, k = comp_class_at_ruby_path(c, "SpinelPathConst");
+  if (k < 0 || !const_name_owner(c, tgt, &owner) || owner != k) return 0;
+  const LocalVar *of = const_aside_slot(c, nt_str(c->nt, tgt, "name"), "_sp_on");
+  if (!of || !c->has_anonymous_classes || (of->type != TY_CLASS && of->type != TY_POLY)) return 1;   /* (of no class: not reached) */
+  emit_indent(b, indent);
+  if (poly) buf_printf(b, "if (cst_%s.tag == SP_TAG_CLASS) ", nm);
+  char v[440];
+  snprintf(v, sizeof v, poly ? "sp_unbox_class(cst_%s)" : "cst_%s", nm);
+  buf_printf(b, "if (sp_class_lacks_name(%s)) sp_class_assign_name(%s, sp_anon_text(sp_class_val_display(", v, v);
+  if (of->type == TY_CLASS) buf_printf(b, "sp_box_class(cst_%s)", of->name);
+  else buf_printf(b, "cst_%s", of->name);
+  buf_printf(b, "), \"::%s\"));\n", nt_str(c->nt, tgt, "name"));
+  return 1;
+}
 static void emit_const_target_class_name(Compiler *c, int tgt, const char *nm, Buf *b, int indent) {
   int owner;
+  if (emit_const_aside_name(c, tgt, nm, 0, b, indent)) return;
   if (!const_name_owner(c, tgt, &owner)) return;
   emit_class_const_name(c, nm, nt_str(c->nt, tgt, "name"), owner, b, indent);
 }
 /* (a target of no fixed kind: the class it holds, if it holds one) */
 static void emit_const_target_poly_class_name(Compiler *c, int tgt, const char *nm, Buf *b, int indent) {
   int owner;
+  if (emit_const_aside_name(c, tgt, nm, 1, b, indent)) return;
   if (!const_name_owner(c, tgt, &owner)) return;
   emit_poly_class_const_name(c, nm, nt_str(c->nt, tgt, "name"), owner, b, indent);
 }

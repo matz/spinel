@@ -2822,7 +2822,9 @@ void ivar_order_forget(Compiler *c);
 int ivs_in_flight(const Compiler *c);
 unsigned ivs_flush_gen(const Compiler *c);
 void ivs_index_free(Compiler *c);
-typedef enum { VS_READ, VS_WRITE, VS_MUT, VS_RECV, VS_STORE, VS_NKINDS } VsKind;
+typedef enum { VS_READ, VS_WRITE, VS_MUT, VS_RECV, VS_STORE, VS_FILL, VS_NKINDS } VsKind;
+/* May a call of this name store its arguments, or their elements, in its receiver (VS_FILL)? (analyze_pass.c) */
+int container_fill_name(const char *name);
 /* Variable-site chains (compiler.c, see vsite_build): the entries of one
    site kind of the variable named by read kind `kind`
    (NK_LocalVariableReadNode, NK_InstanceVariableReadNode,

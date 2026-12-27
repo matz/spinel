@@ -21784,6 +21784,10 @@ static int widen_splat_operand_elems(Compiler *c, int r, TyKind elem, int depth)
   free_container_literals(&lits);
   return ch;
 }
+/* See compiler.h. */
+int container_fill_name(const char *name) {
+  return name && (is_store_alias(name) || is_hash_merge_bang(name) || row_store_shape(name) >= 0);
+}
 /* The Array values a call on a container stores into it (`h[k] = v`, `r << v`), widened where they are built: each
    argument's own, or the elements of an argument whose elements it stores (`h.merge!(o)`, `r.concat(o)`). */
 static int widen_container_call_stores(Compiler *c, int call, TyKind elem, int depth) {
@@ -21840,19 +21844,19 @@ static int widen_hash_default_sources(Compiler *c, int v, TyKind elem, int depth
    of an element, and the default a Hash written to it was made with. */
 static int widen_stored_elem_sources(Compiler *c, int r, TyKind elem, int depth) {
   const NodeTable *nt = c->nt;
-  static const NodeKind iw[] = { NK_IndexOrWriteNode, NK_IndexAndWriteNode };
   int ch = 0;
   r = nt_paren_single(nt, r);
   if (r < 0 || depth > 6) return 0;
   ch |= widen_hash_default_sources(c, r, elem, depth);
-  for (int e = comp_vsite_first_of(c, VS_RECV, r); e >= 0; e = comp_vsite_next(c, e))
-    if (comp_same_variable(c, comp_vsite_var(c, e), r)) ch |= widen_container_call_stores(c, comp_vsite_node(c, e), elem, depth);
-  for (int e = comp_vsite_first_of(c, VS_STORE, r); e >= 0; e = comp_vsite_next(c, e))
-    if (comp_same_variable(c, comp_vsite_var(c, e), r)) ch |= widen_hash_default_sources(c, nt_ref(nt, comp_vsite_node(c, e), "value"), elem, depth);
-  for (int q = 0; q < 2; q++)
-    NT_FOREACH_KIND(nt, iw[q], w)
-      if (comp_same_variable(c, nt_paren_single(nt, nt_ref(nt, w, "receiver")), r))
-        ch |= widen_boxed_array_sources(c, nt_ref(nt, w, "value"), elem, depth + 1);
+  for (int e = comp_vsite_first_of(c, VS_FILL, r); e >= 0; e = comp_vsite_next(c, e)) {
+    if (!comp_same_variable(c, comp_vsite_var(c, e), r)) continue;
+    int w = comp_vsite_node(c, e);
+    NodeKind k = nt_kind(nt, w);
+    if (k == NK_CallNode) ch |= widen_container_call_stores(c, w, elem, depth);
+    else if (k == NK_IndexOrWriteNode || k == NK_IndexAndWriteNode)
+      ch |= widen_boxed_array_sources(c, nt_ref(nt, w, "value"), elem, depth + 1);
+    else ch |= widen_hash_default_sources(c, nt_ref(nt, w, "value"), elem, depth);
+  }
   return ch;
 }
 static int widen_boxed_elem_sources_1(Compiler *c, int r, TyKind elem, int depth) {

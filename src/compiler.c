@@ -7824,7 +7824,8 @@ static int vsite_new(Compiler *c, VsKind k, int site, int var, unsigned *b) {
    `=`, `||=` or `&&=`, a class variable's and a constant's too), call a String
    mutator on it (VS_MUT: the call, also through the calls that answer their
    receiver, `x.to_s << y`) or call any method on it (VS_RECV: the call whose
-   receiver it is), one entry per (kind, site), chained by (kind, variable)
+   receiver it is) or put elements in the container it holds (VS_FILL), one
+   entry per (kind, site), chained by (kind, variable)
    in node order. The refusals asked each of those by walking a
    node kind per candidate. Beside the chains, a per-node lookup the same
    walk fills: the call whose receiver a node is (comp_recv_parent). Chains
@@ -7849,6 +7850,10 @@ static void vsite_add_tail(Compiler *c, VsKind k, int site, int var) {
   if (c->vs.tail[b] >= 0) c->vs.next[c->vs.tail[b]] = e;
   else c->vs.head[b] = e;
   c->vs.tail[b] = e;
+}
+/* (a constant's and a class variable's reads are no VS_READ, but are receivers) */
+static int vsite_names_container(const NodeTable *nt, int n) {
+  return vsite_is_read(nt, n) || nt_kind(nt, n) == NK_ConstantReadNode || nt_kind(nt, n) == NK_ClassVariableReadNode;
 }
 static void vsite_build(Compiler *c, int toplevel) {
   const NodeTable *nt = c->nt;
@@ -7878,6 +7883,16 @@ static void vsite_build(Compiler *c, int toplevel) {
     /* every store into a variable, its `||=` and `&&=` and a class
        variable's included (VS_STORE) */
     if (vsite_is_store(k)) vsite_add(c, VS_STORE, u, u);
+    /* what puts elements in the container a variable holds (VS_FILL): a call that stores, `h[k] ||= v`, and the write
+       of a `Hash.new`, whose default it may answer */
+    if (vsite_is_store(k)) {
+      int nv = nt_paren_single(nt, nt_ref(nt, u, "value"));
+      if (nv >= 0 && nt_kind(nt, nv) == NK_CallNode && nt_name_is(nt, nv, SYM_NEW)) vsite_add(c, VS_FILL, u, u);
+    }
+    else if (k == NK_IndexOrWriteNode || k == NK_IndexAndWriteNode) {
+      int rv = nt_paren_single(nt, nt_ref(nt, u, "receiver"));
+      if (rv >= 0 && vsite_names_container(nt, rv)) vsite_add(c, VS_FILL, u, rv);
+    }
     if (k == NK_LocalVariableWriteNode) {
       int v = nt_ref(nt, u, "value");
       if (v >= 0 && v < n) { c->vs.wnext[u] = c->vs.whead[v]; c->vs.whead[v] = u; }
@@ -7891,9 +7906,10 @@ static void vsite_build(Compiler *c, int toplevel) {
       if (ru >= 0 && ru < n) c->vs.rparent[ru] = u;
       /* a constant or a class variable is a receiver here too: stores into its
          container share the receiver */
-      if (vsite_is_read(nt, ru) || nt_kind(nt, ru) == NK_ConstantReadNode ||
-          nt_kind(nt, ru) == NK_ClassVariableReadNode)
+      if (vsite_names_container(nt, ru)) {
         vsite_add(c, VS_RECV, u, ru);
+        if (container_fill_name(un)) vsite_add(c, VS_FILL, u, ru);
+      }
       if (un && sp_str_mutator(un, SP_MUT_LOCAL)) {
         while (str_self_call(nt, nt_paren_single(nt, r))) r = nt_ref(nt, nt_paren_single(nt, r), "receiver");
         int base = nt_paren_single(nt, r);

@@ -15497,6 +15497,7 @@ static int sym_to_proc_bind_recv(Compiler *c, int id, int ex) {
 static void proc_param_syms_intern(Compiler *c, int id);
 static int psb_may_be_symbol(Compiler *c, int node);
 static void sv_block_local(NodeTable *nt, const int *parent, int id, const char *vn);
+static int an_program_symbol_in_value(Compiler *c);
 static int sym_to_proc_poly_split(Compiler *c, int id, int ex, int **parentp) {
   NodeTable *nt = (NodeTable *)c->nt;
   NodeKind ek = nt_kind(nt, ex);
@@ -15504,6 +15505,8 @@ static int sym_to_proc_poly_split(Compiler *c, int id, int ex, int **parentp) {
   if (ek == NK_SymbolNode || nt_safe_nav(nt, id) || nt_int(nt, id, "stp_poly_else", 0) ||
       nt_int(nt, id, "dyn_arm", 0) || infer_type(c, ex) != TY_POLY) return 0;
   if (psb_parent_block_arg(nt, id) >= 0) return 0;   /* (`&expr.to_proc`: the block argument's) */
+  /* (what no local holds is desugar_poly_symbol_to_proc's, whose procs each keep their own Symbol) */
+  if (ek != NK_LocalVariableReadNode && an_program_symbol_in_value(c)) return 0;
   /* (only a value a Symbol can reach: a Yielder's or a Method's to_proc is
      its own, and a send of no name the program knows is refused) */
   int may_sym = psb_may_be_symbol(c, ex);
@@ -51366,6 +51369,16 @@ static struct PsbIndex *psb_mutation_calls(Compiler *c) {
       SP_VEC_ENSURE(ix->pmu, ix->pmu_cap, ix->pmu_n + 1, 256);
       ix->pmu[ix->pmu_n++] = (PsbMut){ (int)rk, rn, call };
     }
+  static const NodeKind ikinds[] = { NK_IndexOrWriteNode, NK_IndexAndWriteNode };
+  for (int k = 0; k < 2; k++)
+    NT_FOREACH_KIND(nt, ikinds[k], w) {
+      int rv = psb_recv_tail(nt, nt_ref(nt, w, "receiver"));
+      NodeKind rk = rv >= 0 ? nt_kind(nt, rv) : NK_NONE;
+      const char *rn = rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode ? nt_str(nt, rv, "name") : NULL;
+      if (!rn) continue;
+      SP_VEC_ENSURE(ix->pmu, ix->pmu_cap, ix->pmu_n + 1, 256);
+      ix->pmu[ix->pmu_n++] = (PsbMut){ (int)rk, rn, w };
+    }
   if (ix->pmu_n > 1) qsort(ix->pmu, (size_t)ix->pmu_n, sizeof *ix->pmu, psb_mut_cmp);
   return ix;
 }
@@ -51511,9 +51524,20 @@ static void psb_param_args(Compiler *c, int node, const char *vn, int elems, Psb
   if (!sc->name || sc->def_node < 0) return;
   int pn = nt_ref(nt, sc->def_node, "parameters");
   int rn = 0; const int *rq = pn >= 0 ? nt_arr(nt, pn, "requireds", &rn) : NULL;
-  int pos = -1;
+  int pos = -1, optional = 0;
   for (int k = 0; k < rn && pos < 0; k++)
     if (nt_kind(nt, rq[k]) == NK_RequiredParameterNode && sp_streq(nt_str(nt, rq[k], "name"), vn)) pos = k;
+  /* an optional one (`def m(by = :size)`): its default, and what the calls that reach it pass. With a required
+     parameter after it the position depends on the call's count, which is not read */
+  int on = 0, qn = 0; const int *op = pn >= 0 ? nt_arr(nt, pn, "optionals", &on) : NULL;
+  if (pn >= 0) nt_arr(nt, pn, "posts", &qn);
+  for (int k = 0; k < on && pos < 0; k++)
+    if (sp_streq(nt_str(nt, op[k], "name"), vn)) {
+      psb_collect(c, nt_ref(nt, op[k], "value"), elems, s, depth + 1);
+      if (qn > 0) return;
+      pos = rn + k;
+      optional = 1;
+    }
   if (pos < 0) {
     /* a keyword parameter takes what its calls pass, which is not read here */
     const char *arrs[1] = { "keywords" };
@@ -51582,15 +51606,18 @@ static void psb_param_args(Compiler *c, int node, const char *vn, int elems, Psb
                    !(is_new && new_recv_classes(c, rv, nk, 4) > 0);
     int plain = 1;
     for (int k = 0; k <= pos && plain; k++) plain = nt_kind(nt, av[k]) != NK_SplatNode;
-    if (!plain) { if (!s->spec && !(dyn_arm && on_guess)) s->dyn = 1; continue; }
+    /* (a splat may well stop short of an optional parameter) */
+    if (!plain) { if (!s->spec && !optional && !(dyn_arm && on_guess)) s->dyn = 1; continue; }
     /* Not a guess inside a guess: `opts[:as_json]` reached Flash#[], whose `@notice = value` took every `x[k] = v` of the program; a `new` stays, as `k.new(:abs)` of a local class is how the Symbol gets there */
     /* Not the call that opened the guess: `r[:upcase]` on a boxed `r` reaches its own Symbol through Outer#[]'s `v` */
     if (on_guess && s->spec && !is_new && call != s->spec_call) continue;
     int outer_call = s->spec_call;
     if (on_guess) s->spec_call = call;
-    s->spec += on_guess;
+    /* (what a call gives an optional parameter is a guess too: its Symbols count, and a value of no known source,
+       `load(io, @hook)` for a `load(source, proc = nil)`, is not one made at run time) */
+    s->spec += on_guess || optional;
     psb_collect(c, av[pos], elems, s, depth + 1);
-    s->spec -= on_guess;
+    s->spec -= on_guess || optional;
     s->spec_call = outer_call;
   }
   if (calls != cbuf) free(calls);
@@ -51634,6 +51661,8 @@ static void psb_mutations(Compiler *c, int recv_kind, const char *vn, int key, i
     if (!rn || !sp_streq(rn, vn)) continue;
     int cs = psb_node_scope(c, call);
     if (cs < 0 || cs >= c->nscopes || (by_class ? c->scopes[cs].class_id != key : cs != key)) continue;
+    /* `h[:a] ||= :upcase` */
+    if (nt_kind(nt, call) != NK_CallNode) { psb_collect(c, nt_ref(nt, call, "value"), 0, s, depth + 1); continue; }
     const char *nm = nt_str(nt, call, "name");
     if (!nm) continue;
     int ac = 0; const int *av = call_args(nt, call, &ac);
@@ -51687,7 +51716,6 @@ static void psb_collect_ivar(Compiler *c, const char *vn, int cls, int elems, Ps
   int wbuf[16], *ws_arr = wbuf, nw = 0, wcap = 16;
   for (int r = ivw_shared_first(c, vn); r >= 0; r = ivw_shared_next(r)) {
     int w = ivw_shared_node(r);
-    if (nt_kind(nt, w) != NK_InstanceVariableWriteNode) continue;
     const char *wn = nt_str(nt, w, "name");
     int ws = psb_node_scope(c, w);
     if (!wn || !sp_streq(wn, vn) || ws < 0 || ws >= c->nscopes || c->scopes[ws].class_id != cls) continue;
@@ -51697,6 +51725,60 @@ static void psb_collect_ivar(Compiler *c, const char *vn, int cls, int elems, Ps
   for (int i = 0; i < nw; i++)
     psb_collect(c, nt_ref(nt, ws_arr[i], "value"), elems, s, depth + 1);
   if (ws_arr != wbuf) free(ws_arr);
+}
+
+/* ...the local variable node reads (or writes with `||=`): what its writes, an iterator over a container of them and a
+   call's argument give it */
+static void psb_collect_local(Compiler *c, int node, int elems, PsbSyms *s, int depth) {
+  const NodeTable *nt = c->nt;
+  const char *vn = nt_str(nt, node, "name");
+  if (!vn) return;
+  int si = psb_node_scope(c, node);
+  if (si < 0 || si >= c->nscopes) return;
+  if (vo_seen(&s->memo, (VoKey){ VOK_LOCAL, si, psb_visit_mode(s, elems), vn }, depth)) return;
+  int wbuf[16], *ws_arr = wbuf, nw = 0, wcap = 16;
+  for (int w = comp_lvw_first_sc(c, si, vn); w >= 0; w = comp_lvw_next_sc(c, w)) {
+    NodeKind wk = nt_kind(nt, w);
+    if ((wk != NK_LocalVariableWriteNode && wk != NK_LocalVariableOrWriteNode && wk != NK_LocalVariableAndWriteNode) ||
+        psb_node_scope(c, w) != si) continue;
+    const char *wn = nt_str(nt, w, "name");
+    if (!wn || !sp_streq(wn, vn)) continue;
+    psb_vec_push(&ws_arr, &nw, &wcap, wbuf, w);
+  }
+  if (nw > 1) qsort(ws_arr, (size_t)nw, sizeof *ws_arr, psb_int_cmp);
+  for (int i = 0; i < nw; i++)
+    psb_collect(c, nt_ref(nt, ws_arr[i], "value"), elems, s, depth + 1);
+  if (ws_arr != wbuf) free(ws_arr);
+  /* the first parameter of an iterator's block holds an element of its
+     receiver: `syms.each { |s| m(&s) }` */
+  psb_mutations(c, NK_LocalVariableReadNode, vn, si, 0, s, depth);
+  { struct PsbIndex *ix = psb_idx(c);
+    int lo = 0, hi = ix->pip_n;
+    while (lo < hi) {
+      int mid = lo + (hi - lo) / 2;
+      if (ix->pip[mid].scope < si || (ix->pip[mid].scope == si && strcmp(ix->pip[mid].name, vn) < 0)) lo = mid + 1;
+      else hi = mid;
+    }
+    int np = 0;
+    while (lo + np < ix->pip_n && ix->pip[lo + np].scope == si && sp_streq(ix->pip[lo + np].name, vn)) np++;
+    if (np > 0) {
+      int rbuf[16];
+      int *recvs = np <= 16 ? rbuf : sp_xmalloc(sizeof(int) * (size_t)np);
+      for (int i = 0; i < np; i++) recvs[i] = ix->pip[lo + i].recv;
+      for (int i = 0; i < np; i++) psb_collect(c, recvs[i], 1, s, depth + 1);
+      if (recvs != rbuf) free(recvs);
+    } }
+  psb_param_args(c, node, vn, elems, s, depth);
+}
+/* ...the global or class variable `name`: what every write of the name gives it */
+static void psb_collect_named(Compiler *c, const char *name, int elems, PsbSyms *s, int depth) {
+  static const NodeKind kinds[] = { NK_GlobalVariableWriteNode, NK_GlobalVariableOrWriteNode, NK_GlobalVariableAndWriteNode,
+                                    NK_ClassVariableWriteNode, NK_ClassVariableOrWriteNode, NK_ClassVariableAndWriteNode };
+  const NodeTable *nt = c->nt;
+  if (!name || vo_seen(&s->memo, (VoKey){ VOK_CONST, 0, psb_visit_mode(s, elems), name }, depth)) return;
+  for (int k = name[0] == '$' ? 0 : 3, e = k + 3; k < e; k++)
+    NT_FOREACH_KIND(nt, kinds[k], w)
+      if (sp_streq(nt_str(nt, w, "name"), name)) psb_collect(c, nt_ref(nt, w, "value"), elems, s, depth + 1);
 }
 
 static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth) {
@@ -51711,6 +51793,22 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
   case NK_LocalVariableWriteNode: case NK_InstanceVariableWriteNode:
   case NK_GlobalVariableWriteNode: case NK_ClassVariableWriteNode: case NK_ConstantWriteNode:
     psb_collect(c, nt_ref(nt, node, "value"), elems, s, depth + 1);
+    return;
+  /* `(x ||= :upcase)`: that value, or what the variable held */
+  case NK_LocalVariableOrWriteNode: case NK_LocalVariableAndWriteNode:
+    psb_collect(c, nt_ref(nt, node, "value"), elems, s, depth + 1);
+    psb_collect_local(c, node, elems, s, depth);
+    return;
+  case NK_InstanceVariableOrWriteNode: case NK_InstanceVariableAndWriteNode: {
+    int si = psb_node_scope(c, node);
+    const char *vn = nt_str(nt, node, "name");
+    psb_collect(c, nt_ref(nt, node, "value"), elems, s, depth + 1);
+    if (vn && si >= 0 && si < c->nscopes) psb_collect_ivar(c, vn, c->scopes[si].class_id, elems, s, depth);
+    return;
+  }
+  case NK_GlobalVariableOrWriteNode: case NK_GlobalVariableAndWriteNode: case NK_GlobalVariableReadNode:
+  case NK_ClassVariableOrWriteNode: case NK_ClassVariableAndWriteNode: case NK_ClassVariableReadNode:
+    psb_collect_named(c, nt_str(nt, node, "name"), elems, s, depth);
     return;
   case NK_ArrayNode:
     if (elems) {
@@ -51810,45 +51908,9 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
     }
     return;
   }
-  case NK_LocalVariableReadNode: {
-    const char *vn = nt_str(nt, node, "name");
-    if (!vn) return;
-    int si = psb_node_scope(c, node);
-    if (si < 0 || si >= c->nscopes) return;
-    if (vo_seen(&s->memo, (VoKey){ VOK_LOCAL, si, psb_visit_mode(s, elems), vn }, depth)) return;
-    int wbuf[16], *ws_arr = wbuf, nw = 0, wcap = 16;
-    for (int w = comp_lvw_first_sc(c, si, vn); w >= 0; w = comp_lvw_next_sc(c, w)) {
-      if (nt_kind(nt, w) != NK_LocalVariableWriteNode || psb_node_scope(c, w) != si) continue;
-      const char *wn = nt_str(nt, w, "name");
-      if (!wn || !sp_streq(wn, vn)) continue;
-      psb_vec_push(&ws_arr, &nw, &wcap, wbuf, w);
-    }
-    if (nw > 1) qsort(ws_arr, (size_t)nw, sizeof *ws_arr, psb_int_cmp);
-    for (int i = 0; i < nw; i++)
-      psb_collect(c, nt_ref(nt, ws_arr[i], "value"), elems, s, depth + 1);
-    if (ws_arr != wbuf) free(ws_arr);
-    /* the first parameter of an iterator's block holds an element of its
-       receiver: `syms.each { |s| m(&s) }` */
-    psb_mutations(c, NK_LocalVariableReadNode, vn, si, 0, s, depth);
-    { struct PsbIndex *ix = psb_idx(c);
-      int lo = 0, hi = ix->pip_n;
-      while (lo < hi) {
-        int mid = lo + (hi - lo) / 2;
-        if (ix->pip[mid].scope < si || (ix->pip[mid].scope == si && strcmp(ix->pip[mid].name, vn) < 0)) lo = mid + 1;
-        else hi = mid;
-      }
-      int np = 0;
-      while (lo + np < ix->pip_n && ix->pip[lo + np].scope == si && sp_streq(ix->pip[lo + np].name, vn)) np++;
-      if (np > 0) {
-        int rbuf[16];
-        int *recvs = np <= 16 ? rbuf : sp_xmalloc(sizeof(int) * (size_t)np);
-        for (int i = 0; i < np; i++) recvs[i] = ix->pip[lo + i].recv;
-        for (int i = 0; i < np; i++) psb_collect(c, recvs[i], 1, s, depth + 1);
-        if (recvs != rbuf) free(recvs);
-      } }
-    psb_param_args(c, node, vn, elems, s, depth);
+  case NK_LocalVariableReadNode:
+    psb_collect_local(c, node, elems, s, depth);
     return;
-  }
   case NK_InstanceVariableReadNode: {
     /* an instance variable holds what the class's methods write to it (`@h = h` of an initialize, whose
        parameter is what `new` passes) */

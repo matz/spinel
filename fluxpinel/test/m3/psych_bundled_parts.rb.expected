@@ -1,0 +1,14 @@
+["constant", "constant", "constant", "constant"]
+["method", "method", "method"]
+[Psych::Nodes::Document, Psych::Nodes::Mapping, [Psych::Nodes::Scalar, Psych::Nodes::Scalar, Psych::Nodes::Scalar, Psych::Nodes::Sequence]]
+["name", "skill", "tags"]
+["one", "two"]
+[[:start_document, true], [:scalar, "k", true], [:scalar, "v", true], [:end_document, true]]
+[true, 42, 1.5, "text", Date, "2024-01-02"]
+{"a" => 1, "b" => ["two", 3]}
+---
+a:
+- 1
+- 2
+[false, false, false, true, false, false]
+["constant", "method", true]

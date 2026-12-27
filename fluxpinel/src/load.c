@@ -1732,6 +1732,18 @@ static sp_RbVal fx_require_lib_run(const char *name) {
     /* psych: load and dump objects of the program after the package loads;
        a require after one that raised in them runs them again */
     if (nl == 5 && !strncmp(name, "psych", 5) && fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/psych.rb")), NULL)) ran = 1;
+    /* psych: the node/event API and the scalar scanner are files of the
+       package beside psych.rb. The compiler chooses them by the names the
+       program writes (sp_bundled_parts in src/spinel_parse.c); the
+       interpreter has no compile-time names, so they ride require "psych"
+       as CRuby's Psych loads its own parts. A require after a part raised
+       runs it again, as psych.rb does. */
+    if (nl == 5 && !strncmp(name, "psych", 5)) {
+      char *part = fx_real_path(fx_dir_path(FX_PACKAGES_DIR, "/psych/psych_nodes.rb"));
+      if (part && fx_load_once(part, NULL)) ran = 1;
+      part = fx_real_path(fx_dir_path(FX_PACKAGES_DIR, "/psych/psych_scalar_scanner.rb"));
+      if (part && fx_load_once(part, NULL)) ran = 1;
+    }
     /* did_you_mean: DidYouMean::Correctable, which the package leaves out (lib/fluxpinel/did_you_mean.rb) */
     if (ran && nl == 12 && !strncmp(name, "did_you_mean", 12)) fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/did_you_mean.rb")), NULL);
     if (!ran || pre) return sp_box_bool(0);

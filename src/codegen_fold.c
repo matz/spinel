@@ -10330,7 +10330,7 @@ int scope_param_synthesized(Compiler *c, const Scope *m, int i) {
    `__...`? Not the builtin's parameters the method behind a guard's copies takes (Scope.super_behind), which are its
    callers' arguments (arity_unjudged). */
 static int arity_recv_slot(Compiler *c, const Scope *m);
-static int params_synthesized(Compiler *c, const Scope *m) {
+int params_synthesized(Compiler *c, const Scope *m) {
   /* (a def a run-time condition chooses is called through its dispatcher, whose `__cond0, ...` are the callers'
      positionals, passed on to whichever def the condition picked: disp_def_build) */
   if (m->def_node >= 0 && nt_int(c->nt, m->def_node, "cond_dispatch", 0)) return 0;

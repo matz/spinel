@@ -60237,9 +60237,21 @@ static void cn_fold_definer_name(NodeTable *nt, int call) {
   }
   if (!len) return;
   name[len] = 0;
+  if (is_define_method_name(name)) return;   /* (nor is a definer of the program's own made here) */
   int id = av[0];
   nt_node_reset_keep_loc(nt, id, "SymbolNode");
   nt_node_set_str(nt, id, "value", name);
+}
+/* Does a local hold the name define_method? `define_method(name) { }` defines a method of that name once the literal is
+   put in (cn_inline_literals), which no question asked ahead of it sees. */
+static int cn_local_names_definer(const NodeTable *nt) {
+  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
+    int v = nt_ref(nt, w, "value");
+    NodeKind vk = nt_kind(nt, v);
+    const char *t = vk == NK_StringNode ? nt_str(nt, v, "content") : vk == NK_SymbolNode ? nt_str(nt, v, "value") : NULL;
+    if (t && sp_streq(t, "define_method")) return 1;
+  }
+  return 0;
 }
 /* Does call `id` stand in a begin that a `retry` may run again? The class body its block would become runs once. */
 static int cn_site_retried(const NodeTable *nt, const int *parent, int id) {
@@ -60508,7 +60520,7 @@ int desugar_class_new_blocks(Compiler *c, HostStep *h) {
       }
     }
     if (!omitted && !cn_site_retried(nt, parent, id)) {
-      if (fold < 0) fold = !an_user_method_kinds(c, "define_method");   /* (once: asking reads the program) */
+      if (fold < 0) fold = !an_user_method_kinds(c, "define_method") && !cn_local_names_definer(nt);   /* (once: asking reads the program) */
       changed |= cn_inline_literals(nt, parent, id, blk, body, 0, 0, fold);
     }
     /* a class body opens a scope of its own, a block does not: a body reading

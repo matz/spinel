@@ -42044,6 +42044,53 @@ int desugar_mixin_stand_ins(Compiler *c) {
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }
+/* The def that a class body's statement `call` hands to a method of the program's as an argument (`memo def m`,
+   `private memo(def m)`), with only literals ahead of it, or -1; *args the list it stands in. A visibility word's own
+   def is that word's to read (`private def m`). */
+static int def_call_arg(Compiler *c, int call, int *args) {
+  const NodeTable *nt = c->nt;
+  for (;;) {
+    int rv = nt_ref(nt, call, "receiver"), ac = 0, i = 0;
+    const char *nm = nt_kind(nt, call) == NK_CallNode ? nt_str(nt, call, "name") : NULL;
+    if (!nm || (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) || nt_ref(nt, call, "block") >= 0) return -1;
+    const int *av = nt_call_args(nt, call, &ac);
+    while (i < ac && (nt_kind(nt, av[i]) == NK_SymbolNode || nt_kind(nt, av[i]) == NK_StringNode || nt_kind(nt, av[i]) == NK_IntegerNode)) i++;
+    if (i >= ac) return -1;
+    if (nt_kind(nt, av[i]) == NK_CallNode) { call = av[i]; continue; }
+    if (nt_kind(nt, av[i]) != NK_DefNode || visibility_of_name(nm) || class_method_vis_of_name(nm) || is_load_effect_call(nm) ||
+        !an_user_method_kinds(c, nm)) return -1;
+    *args = nt_ref(nt, call, "arguments");
+    return av[i];
+  }
+}
+/* `memo def m ... end` as a statement of a class or module body -> `def m ... end; memo :m`: Ruby runs the def first and
+   passes its name. The steps after this read a body's defs among its statements, and the call's argument is a literal. */
+int desugar_def_call_args(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0;
+  for (int m = 0; m < n0; m++) {
+    if (!class_def_opens_frame(nt, m)) continue;
+    int body = class_def_body(nt, m), bn = 0;
+    const int *b = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+    for (int i = 0; i < bn; i++) {
+      int args = -1, d = def_call_arg(c, b[i], &args);
+      if (d < 0) continue;
+      int sym = fwd_new_node_like(nt, d, "SymbolNode");
+      nt_node_set_str(nt, sym, "value", nt_str(nt, d, "name"));
+      nt_replace_child(nt, args, d, sym);
+      int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
+      memcpy(nb, b, sizeof(int) * (size_t)i);
+      nb[i] = d;
+      memcpy(nb + i + 1, b + i, sizeof(int) * (size_t)(bn - i));
+      nt_node_set_arr(nt, body, "body", nb, bn + 1);
+      free(nb);
+      b = nt_arr(nt, body, "body", &bn);   /* (the call again next: it may hold another def) */
+      changed = 1;
+    }
+  }
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
 /* `c && (def m ...)` as a statement of a class or module body whose value nothing reads (not the body's last) ->
    `if c; def m ...; end` (`||`: `unless c`), the branch the conditional defs below choose an arm from, as they do the
    if's: left as it was, the def was a version the run may make beside the arms of the others, and a module_function

@@ -21708,21 +21708,26 @@ void emit_plain_obj_miss_args(Compiler *c, int id, Buf *to, int indent) {
   int own = g_tmp;   /* (temps past it are the arguments' own, built ahead of the line) */
   Buf rb; memset(&rb, 0, sizeof rb);
   emit_expr(c, recv, &rb);
-  Buf ab; memset(&ab, 0, sizeof ab);
+  Buf ab, build; memset(&ab, 0, sizeof ab); memset(&build, 0, sizeof build);
+  /* (what an argument builds, an Array or Hash literal, is for the raise alone: inside the branch) */
+  Buf *pre = g_pre;
+  if (!to) g_pre = &build;
   for (int i = 0; i < argc; i++) {
     if (i) buf_puts(&ab, ", ");
     emit_boxed(c, argv[i], &ab);
   }
+  g_pre = pre;
   /* (a re-entered emitter reads the receiver or an argument from a temp or
      a frame slot it binds further in, which the prelude cannot read yet) */
-  if (!miss_text_reads_vars(rb.p, own) || !miss_text_reads_vars(ab.p, own)) { free(rb.p); free(ab.p); return; }
+  if (!miss_text_reads_vars(rb.p, own) || !miss_text_reads_vars(ab.p, own)) { free(rb.p); free(ab.p); free(build.p); return; }
   if (to) stmt_id = id;
   else last_id = id, last_pre = g_pre, last_off = g_pre->len;
   Buf *out = to ? to : g_pre;
   emit_indent(out, to ? indent : g_indent);
-  buf_printf(out, "if (SP_UNLIKELY(sp_poly_plain_obj_miss(%s, \"%s\"))) "
-                  "sp_poly_plain_obj_raise(\"%s\", %s, %d, (sp_RbVal[]){%s});\n",
-             rb.p, name, name, rb.p, argc, ab.p);
+  buf_printf(out, "if (SP_UNLIKELY(sp_poly_plain_obj_miss(%s, \"%s\"))) ", rb.p, name);
+  if (build.len) buf_printf(out, "{\n%s", build.p), emit_indent(out, to ? indent : g_indent);
+  buf_printf(out, "sp_poly_plain_obj_raise(\"%s\", %s, %d, (sp_RbVal[]){%s});%s\n", name, rb.p, argc, ab.p, build.len ? " }" : "");
+  free(build.p);
   free(rb.p);
   free(ab.p);
 }

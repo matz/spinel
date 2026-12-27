@@ -1864,8 +1864,10 @@ sp_RbVal sp_poly_slice(sp_RbVal a, sp_int start, sp_int len)
      from an in-range miss, and the program carried it forward. (The Integer
      arm above notes the same thing about nil: a missing method, not a bit
      field.) */
-  if (a.tag != SP_TAG_OBJ) sp_raise_poly_nomethod("[]", a);
-  sp_poly_index_chk(a);
+  if (a.tag != SP_TAG_OBJ || sp_poly_lacks_index(a)) {
+    sp_RbVal args[2] = { sp_box_int(start), sp_box_int(len) };
+    sp_raise_nomethod(sp_nomethod_msg_args("[]", a, 2, args));
+  }
   /* MatchData#[start, length]: an Array of groups, as the typed form
      answers; the default below answered nil */
   if (a.cls_id == SP_BUILTIN_MATCHDATA && a.v.p) {
@@ -6242,10 +6244,14 @@ sp_RbVal sp_poly_each_elem_slow(sp_RbVal a, sp_int i) { a = sp_arr_res(a);
   }
 }
 
+/* `x[key]` on a value whose class has no []: CRuby's NoMethodError, whose #args holds the key */
+SP_COLD static void sp_raise_lacks_index(sp_RbVal v, sp_RbVal key) {
+  sp_raise_nomethod(sp_nomethod_msg_args("[]", v, 1, &key));
+}
 sp_RbVal sp_poly_arr_get_aon_cold(sp_RbVal a, sp_int i) { a = sp_arr_res(a);
   /* the proof behind this read is "a poly array or nil", and nil's `[]` is
      NoMethodError, not a miss (#4485) */
-  sp_poly_index_chk(a);
+  if (sp_poly_lacks_index(a)) sp_raise_lacks_index(a, sp_box_int(i));
   if (a.tag != SP_TAG_OBJ || !a.v.p) return sp_box_nil();
   if (!sp_poly_is_array_kind(a.cls_id)) return sp_box_nil();
   sp_int n = sp_poly_arr_len(a);
@@ -6256,6 +6262,8 @@ sp_RbVal sp_poly_arr_get_aon_cold(sp_RbVal a, sp_int i) { a = sp_arr_res(a);
 
 static void sp_poly_obj_aref_chk(sp_RbVal v, sp_RbVal key);   /* defined below */
 sp_RbVal sp_poly_arr_get_hash_cold(sp_RbVal a, sp_int i) {
+  /* an Array of one kind of element, the common one here (the general Array is the caller's) */
+  if (a.tag == SP_TAG_OBJ && a.v.p && sp_poly_is_array_kind(a.cls_id)) return sp_poly_arr_get(a, i);
   /* a bare Object.new or BasicObject.new has no #[]: the NoMethodError naming
      the index, where the read answered nil (here, out of the hot path, as the
      emitter's guard ahead of each read cost optcarrot's pixel loops) */
@@ -6372,7 +6380,7 @@ sp_RbVal sp_poly_arr_get_hash_cold(sp_RbVal a, sp_int i) {
   }
   /* nil, a Float and a boolean have no `[]` at all; only the Integer and
      String arms above are scalar receivers with one (#4485) */
-  sp_poly_index_chk(a);
+  if (sp_poly_lacks_index(a)) sp_raise_lacks_index(a, sp_box_int(i));
   sp_poly_obj_aref_chk(a, sp_box_int(i));
   return sp_poly_arr_get(a, i);
 }
@@ -6547,6 +6555,7 @@ sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx) { recv = sp_arr_res(rec
   { sp_RbVal r; if (sp_poly_struct_member(recv, idx, 0, &r)) return r; }
   /* an IO has none either: raised here, where the key is still the call's own */
   sp_poly_obj_aref_chk(recv, idx);
+  if (recv.tag != SP_TAG_INT && recv.tag != SP_TAG_BIGINT && sp_poly_lacks_index(recv)) sp_raise_lacks_index(recv, idx);
   /* A shared String key reads as its live value. The callable, object and
      heterogeneous Hash arms above keep the original argument; the typed
      String-keyed arms below need its bytes. */
@@ -8933,6 +8942,8 @@ sp_PolyArray *sp_poly_transpose_rows(sp_PolyArray *a) {
 }
 
 sp_int sp_poly_size_n(sp_RbVal v, sp_bool *none) {
+  /* an Array or a Hash first: the common ones */
+  if (v.tag == SP_TAG_OBJ && v.v.p && (sp_poly_is_array_kind(v.cls_id) || sp_poly_is_hash_kind(v.cls_id))) return sp_poly_length(v);
   /* MatchData#size is its group count, 0 never: it had no arm */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_MATCHDATA && v.v.p) return sp_MatchData_length((sp_MatchData *)v.v.p);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) { sp_frange_iter_raise((*(sp_FloatRange *)v.v.p), 0); return 0; }  /* a Float range has no size (TypeError) */
@@ -9581,7 +9592,7 @@ sp_RbVal sp_poly_get_sym(sp_RbVal v, sp_sym key) { v = sp_arr_res(v);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_THREAD)
     return sp_Thread_tls_get((sp_thread *)v.v.p, key);
   if (sp_poly_is_call_aref(v)) return sp_poly_call_aref(v, sp_box_sym(key));
-  sp_poly_index_chk(v);
+  if (sp_poly_lacks_index(v)) sp_raise_lacks_index(v, sp_box_sym(key));
   if (v.tag != SP_TAG_OBJ) {
     /* A Symbol is no index of a String, nor of a Symbol, whose [] is its
        String's: CRuby's TypeError, where the read answered nil. */
@@ -9741,7 +9752,7 @@ sp_RbVal sp_poly_get_str(sp_RbVal v, const char *key) { v = sp_arr_res(v);
     SP_GC_ROOT_RBVAL(v);
     return sp_poly_call_aref(v, sp_box_str_new(key));
   }
-  sp_poly_index_chk(v);
+  if (sp_poly_lacks_index(v)) { SP_GC_ROOT_RBVAL(v); sp_raise_lacks_index(v, sp_box_str_new(key)); }
   if (v.tag != SP_TAG_OBJ) return sp_box_nil();
   switch (v.cls_id) {
     case SP_BUILTIN_CURRY: {

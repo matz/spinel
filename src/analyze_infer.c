@@ -7826,9 +7826,11 @@ static int rand_lit_range_float(Compiler *c, int arg) {
 
 /* Does the program make a Complex: an imaginary literal, the Complex
    constant, Kernel#Complex, a to_c, a Numeric#i, or a **, **= or pow whose
-   exponent is not an Integer literal (a negative real ** a fraction)? Asked
-   once per compile, for the boxed result of Math.sqrt, so a program with no
-   Complex keeps a Float one. */
+   exponent may not be an Integer (a negative real ** a fraction)? A real
+   ** an Integer is real, pow(b, m) is modular, and the branch a
+   x.is_a?(Complex) guards runs only once a Complex exists. Asked again each round,
+   as the exponents' types settle, for the boxed result of Math.sqrt, so a
+   program with no Complex keeps a Float one. */
 /* Can a boxed value hold a Bignum in the default mode: does the program
    write an Integer literal past sp_int, or a call that answers a Bignum
    (`2 ** 70`)? Asked again each round, as the calls' types settle. */
@@ -7851,22 +7853,51 @@ static int an_poly_to_i_may_big(Compiler *c, int recv, const char *name, int arg
   return !g_promote_mode && recv >= 0 && argc == 0 && is_to_integer(name) &&
          an_program_makes_bigint(c) && cls_fact_may_hold_builtin(c, recv, CORE_INTEGER);
 }
+/* x.is_a?(Complex) (kind_of?, instance_of?) holds only of a Complex made
+   elsewhere, unless the program defines one of those names itself */
+static int complex_class_test(Compiler *c, const NodeTable *nt, int n) {
+  if (n < 0 || nt_kind(nt, n) != NK_CallNode) return 0;
+  const char *nm = nt_str(nt, n, "name");
+  if (!nm || !(sp_streq(nm, "is_a?") || sp_streq(nm, "kind_of?") || sp_streq(nm, "instance_of?")) ||
+      an_user_defines_or_reads(c, nm)) return 0;
+  int ac = 0; const int *av = call_args(nt, n, &ac);
+  const char *cn = ac == 1 && nt_kind(nt, av[0]) == NK_ConstantReadNode ? nt_str(nt, av[0], "name") : NULL;
+  return cn && sp_streq(cn, "Complex");
+}
+/* A node in such a test's argument, or in the branch an if on it guards
+   (Integer#fdiv's Complex arm), runs only once a Complex exists */
+static int under_complex_test(Compiler *c, const NodeTable *nt, const int *par, int id) {
+  for (int ch = id, p = par[id], hops = 0; p >= 0 && hops < 100000; ch = p, p = par[p], hops++) {
+    if (complex_class_test(c, nt, p) && nt_ref(nt, p, "arguments") == ch) return 1;
+    if (nt_kind(nt, p) == NK_IfNode && nt_ref(nt, p, "statements") == ch &&
+        complex_class_test(c, nt, nt_ref(nt, p, "predicate"))) return 1;
+  }
+  return 0;
+}
+static int pow_exponent_integer(Compiler *c, const NodeTable *nt, int e) {
+  if (nt_kind(nt, e) == NK_IntegerNode) return 1;
+  TyKind t = infer_type(c, e);
+  return t == TY_INT || t == TY_BIGINT;
+}
 int an_program_makes_complex(Compiler *c, const NodeTable *nt) {
-  static const Compiler *mc_c; static int mc;
-  if (mc_c == c) return mc;
-  mc_c = c;
+  static const Compiler *mc_c; static int mc_round = -1, mc;
+  if (mc_c == c && mc_round == g_infer_round) return mc;
+  mc_c = c; mc_round = g_infer_round;
+  mc = 1;  /* an exponent's type that asks again meanwhile */
   int n = 0;
+  const int *par = nt_parents((NodeTable *)nt);
   nt_nodes_of_kind(nt, NK_ImaginaryNode, &n);
-  mc = n > 0;
+  int r = n > 0;
   static const NodeKind kinds[] = { NK_ConstantReadNode, NK_ConstantPathNode, NK_CallNode };
-  for (int k = 0; !mc && k < 3; k++) {
+  for (int k = 0; !r && k < 3; k++) {
     const int *ids = nt_nodes_of_kind(nt, kinds[k], &n);
-    for (int i = 0; !mc && i < n; i++) {
+    for (int i = 0; !r && i < n; i++) {
       const char *nm = nt_str(nt, ids[i], "name");
-      mc = nm && (sp_streq(nm, "Complex") || (kinds[k] == NK_CallNode && (sp_streq(nm, "to_c") || sp_streq(nm, "i"))));
-      if (!mc && nm && kinds[k] == NK_CallNode && (sp_streq(nm, "**") || sp_streq(nm, "pow"))) {
+      r = nm && (sp_streq(nm, "Complex") || (kinds[k] == NK_CallNode && (sp_streq(nm, "to_c") || sp_streq(nm, "i"))));
+      if (r && par && sp_streq(nm, "Complex") && under_complex_test(c, nt, par, ids[i])) r = 0;
+      if (!r && nm && kinds[k] == NK_CallNode && (sp_streq(nm, "**") || sp_streq(nm, "pow"))) {
         int ac = 0; const int *av = call_args(nt, ids[i], &ac);
-        mc = ac >= 1 && nt_kind(nt, av[0]) != NK_IntegerNode;
+        r = ac == 1 && !pow_exponent_integer(c, nt, av[0]);
       }
     }
   }
@@ -7874,15 +7905,15 @@ int an_program_makes_complex(Compiler *c, const NodeTable *nt) {
                                   NK_ClassVariableOperatorWriteNode, NK_GlobalVariableOperatorWriteNode,
                                   NK_IndexOperatorWriteNode, NK_CallOperatorWriteNode,
                                   NK_ConstantOperatorWriteNode, NK_ConstantPathOperatorWriteNode };
-  for (size_t q = 0; !mc && q < sizeof opw / sizeof opw[0]; q++) {
+  for (size_t q = 0; !r && q < sizeof opw / sizeof opw[0]; q++) {
     const int *ids = nt_nodes_of_kind(nt, opw[q], &n);
-    for (int i = 0; !mc && i < n; i++) {
+    for (int i = 0; !r && i < n; i++) {
       const char *op = nt_str(nt, ids[i], "binary_operator");
       int v = nt_ref(nt, ids[i], "value");
-      mc = op && sp_streq(op, "**") && v >= 0 && nt_kind(nt, v) != NK_IntegerNode;
+      r = op && sp_streq(op, "**") && v >= 0 && !pow_exponent_integer(c, nt, v);
     }
   }
-  return mc;
+  return mc = r;
 }
 /* The nodes that may make an endless or beginless Range, and whether the
    program writes an Enumerator of no fixed size: what the two questions

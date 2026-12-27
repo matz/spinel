@@ -5605,8 +5605,10 @@ static SpGraphFile *sp_graph_rec(SpLoadGraph *g, int f) {
  * A require whose path is not a literal: the values its expression can take,
  * read from the tree with the parse-side evaluator (prism_eval.c) over the
  * file's directory. The locals it reads are bound first: a local assigned
- * one expression in its scope takes that expression's value, and the block
- * parameter of `%w(a b).each` takes each word in turn. One value is that
+ * one expression in its scope takes that expression's value, the block
+ * parameter of `%w(a b).each` takes each word in turn, and a local of that
+ * block assigned one expression of the word (`f = word.downcase`) the value
+ * the word gives it. One value is that
  * literal require. Several, or (for a plain require) the literals a path
  * built on a constant joins (the Mr Bones layout, sp_join_visit), which name
  * files beside this one, are a closed set of files (SP_LOAD_SET, with
@@ -5616,7 +5618,7 @@ static SpGraphFile *sp_graph_rec(SpLoadGraph *g, int f) {
 /* unsure: a local the path reads may not hold its one value where the path
    is read: it escapes or is changed (sp_local_scan), or its write is not a
    plain statement of its scope */
-typedef struct { char *v[SP_REQ_MAX]; int n, open, unsure, per_word; } SpPaths;   /* per_word: a path for each word of the loop the innermost scope is (sp_req_paths, sp_req_beside) */
+typedef struct { char *v[SP_REQ_MAX]; int n, open, unsure, per_word, derived; } SpPaths;   /* per_word: a path for each word of the loop the innermost scope is (sp_req_paths, sp_req_beside); derived: the path reads a local made of the loop's word */
 typedef struct { const pm_parser_t *pp; const pm_node_t *const *stack; int depth; const char *dir; } SpReqCtx;
 
 static void sp_paths_free(SpPaths *k) {
@@ -5795,11 +5797,22 @@ static int sp_plain_stmt(const pm_node_t *body, const pm_node_t *w) {
   return 0;
 }
 
+/* Is `val`, the expression local of scope `si` is assigned, one of the word of the loop that scope is the block of
+   (sp_each_words) and of no other local, the word being assigned nowhere? */
+static int sp_req_of_word(const SpReqCtx *x, int si, const pm_node_t *val, const pm_node_list_t **words, pm_constant_id_t *wid) {
+  SpReads rs = { { NULL }, 0, 0 };
+  pm_visit_node(val, sp_reads_visit, &rs);
+  if (rs.bad || rs.n != 1 || rs.rd[0]->depth != 0 || !sp_each_words(x, si, rs.rd[0]->name, words, wid)) return 0;
+  SpLocalScan sc = { rs.rd[0]->name, 0, 0, 0, 0, NULL, NULL, NULL, NULL };
+  pm_visit_node(sp_scope_body(x->stack[si]), sp_local_scan, &sc);
+  return !sc.nwrite && !sc.other;
+}
 /* Local `rd` of the require at `x`: its value bound in `ev` (a local assigned
    one expression in its scope, that expression's), or the words of the loop
-   it is the parameter of. 0 when it is neither: any value. */
+   it is the parameter of, or those and in *of the expression of the word it
+   is assigned. 0 when it is none: any value. */
 static int sp_req_bind(const SpReqCtx *x, PevCtx *ev, const pm_local_variable_read_node_t *rd,
-                       const pm_node_list_t **words, pm_constant_id_t *wid, int *unsure) {
+                       const pm_node_list_t **words, pm_constant_id_t *wid, const pm_node_t **of, int *unsure) {
   int si = -1, hop = 0;
   for (int i = x->depth - 1; i >= 0 && si < 0; i--) {
     pm_node_type_t t = PM_NODE_TYPE(x->stack[i]);
@@ -5821,7 +5834,9 @@ static int sp_req_bind(const SpReqCtx *x, PevCtx *ev, const pm_local_variable_re
   *unsure |= sc.escapes;
   if (sc.other || (word ? sc.nwrite != 0 : sc.nwrite != 1)) return 0;
   if (word) { *wid = pid; return 1; }
-  *unsure |= !sp_plain_stmt(body, sc.write);
+  int plain = sp_plain_stmt(body, sc.write);
+  *unsure |= !plain;
+  if (plain && sp_req_of_word(x, si, sc.val, words, wid)) { *of = sc.val; return 1; }
   PevCtx sub;   /* (the expression's own locals are not looked into) */
   memset(&sub, 0, sizeof sub);
   sub.parser = x->pp;
@@ -5850,24 +5865,44 @@ static void sp_req_paths(const SpReqCtx *x, const pm_node_t *arg, SpPaths *out) 
   const pm_node_list_t *words = NULL;
   pm_constant_id_t wid = 0;
   int ok = !rs.bad, inner = 0;
+  struct { char *name; const pm_node_t *val; } made[8];   /* the locals made of the word */
+  int nmade = 0;
   for (int i = 0; ok && i < rs.n; i++) {
     const pm_node_list_t *w = NULL;
+    const pm_node_t *of = NULL;
     pm_constant_id_t id = 0;
-    ok = sp_req_bind(x, &ev, rs.rd[i], &w, &id, &out->unsure);
-    if (ok && w) { ok = !words; words = w; wid = id; inner = rs.rd[i]->depth == 0; }   /* (depth 0: the loop is the innermost scope) */
+    ok = sp_req_bind(x, &ev, rs.rd[i], &w, &id, &of, &out->unsure);
+    if (!ok || !w) continue;
+    ok = !words || words == w;
+    words = w; wid = id;
+    if (of) { made[nmade].name = sp_pool_str(x->pp, rs.rd[i]->name); made[nmade++].val = of; }
+    else inner = rs.rd[i]->depth == 0;   /* (depth 0: the loop is the innermost scope) */
   }
   char *wname = words ? sp_pool_str(x->pp, wid) : NULL;
   for (size_t k = 0; ok && k < (words ? words->size : 1); k++) {
     Mv v;
     if (words) {
       const pm_string_t *u = &((const pm_string_node_t *)words->nodes[k])->unescaped;
-      pev_bind(&ev, wname, mv_str((const char *)pm_string_source(u), pm_string_length(u), MV_STR));
+      Mv word = mv_str((const char *)pm_string_source(u), pm_string_length(u), MV_STR);
+      pev_bind(&ev, wname, word);
+      for (int m = 0; ok && m < nmade; m++) {
+        PevVar one[1];
+        PevCtx sub;
+        memset(&sub, 0, sizeof sub);
+        sub.parser = x->pp; sub.dir = x->dir; sub.loc = one; sub.loc_cap = 1;
+        pev_bind(&sub, wname, word);
+        ok = pev_eval(&sub, (pm_node_t *)made[m].val, &v) && (v.k == MV_STR || v.k == MV_SYM);
+        if (ok) pev_bind(&ev, made[m].name, v);
+        for (int i = 0; i < sub.nloc; i++) free(one[i].name);
+      }
+      if (!ok) break;
     }
     if (pev_eval(&ev, (pm_node_t *)arg, &v) && v.k == MV_STR) sp_paths_add(out, v.s, strlen(v.s));
     else ok = 0;
   }
   if (!ok) sp_paths_open(out);
-  else out->per_word = words && inner;
+  else { out->per_word = words && inner && !nmade; out->derived = nmade > 0; }
+  for (int m = 0; m < nmade; m++) free(made[m].name);
   free(wname);
   for (int i = 0; i < ev.nloc; i++) free(ev.loc[i].name);
 }
@@ -6734,7 +6769,7 @@ static int sp_graph_computed(SpSiteWalk *w, const pm_call_node_t *n, const char 
     if (!dup) to[nfile++] = f;
   }
   if (pre) { sp_graph_attach_parsed(g, -1, pre); pre = NULL; }
-  if (!bad && !(beside && !nfile) && !beside && kv.n == 1) {   /* one path is known: that literal */
+  if (!bad && !(beside && !nfile) && !beside && kv.n == 1 && (!kv.derived || (auto_load && !kv.unsure))) {   /* one path is known: that literal */
     e = sp_load_resolve(g, w->f, auto_load ? "require" : method, one, line, rel);
   }
   else {

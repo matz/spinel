@@ -6830,9 +6830,11 @@ static void sp_req_wrap_note(const SpReqCtx *x, int f, const pm_node_t *arg, int
 }
 
 /* The values `arg` may take: the paths sp_req_paths knows, or those of each
-   arm of a conditional; and the arms no value is known for (`open`) */
-typedef struct { const pm_node_t **v; int n, cap; } SpReqArms;
-static void sp_req_values(const SpReqCtx *x, const pm_node_t *arg, int hops, SpPaths *out, SpReqArms *open) {
+   arm of a conditional; and the arms no value is known for (`open`). The
+   value of a local is walked once, however many arms read it, and one
+   written from itself ends */
+typedef struct { const pm_node_t **v; int n, cap; const pm_node_t **local; int nlocal, clocal; } SpReqArms;
+static void sp_req_values(const SpReqCtx *x, const pm_node_t *arg, SpPaths *out, SpReqArms *open) {
   static SpPaths kv;   /* (empty again before an arm is walked) */
   if (!arg) return;
   memset(&kv, 0, sizeof kv);
@@ -6845,29 +6847,35 @@ static void sp_req_values(const SpReqCtx *x, const pm_node_t *arg, int hops, SpP
   sp_paths_free(&kv);
   if (known) return;
   const pm_node_t *v = sp_req_local_value(x, arg);
-  if (v != arg && hops < 8) { sp_req_values(x, v, hops + 1, out, open); return; }   /* (a local may be written from itself) */
+  if (v != arg) {
+    for (int i = 0; i < open->nlocal; i++) if (open->local[i] == v) return;
+    SP_VEC_ENSURE(open->local, open->clocal, open->nlocal + 1, 8);
+    open->local[open->nlocal++] = v;
+    sp_req_values(x, v, out, open);
+    return;
+  }
   switch (PM_NODE_TYPE(arg)) {
-    case PM_PARENTHESES_NODE: sp_req_values(x, ((const pm_parentheses_node_t *)arg)->body, hops, out, open); return;
+    case PM_PARENTHESES_NODE: sp_req_values(x, ((const pm_parentheses_node_t *)arg)->body, out, open); return;
     case PM_STATEMENTS_NODE: {
       const pm_node_list_t *l = &((const pm_statements_node_t *)arg)->body;
-      if (l->size) sp_req_values(x, l->nodes[l->size - 1], hops, out, open);
+      if (l->size) sp_req_values(x, l->nodes[l->size - 1], out, open);
       return;
     }
     case PM_IF_NODE:
-      sp_req_values(x, (const pm_node_t *)((const pm_if_node_t *)arg)->statements, hops, out, open);
-      sp_req_values(x, ((const pm_if_node_t *)arg)->subsequent, hops, out, open);
+      sp_req_values(x, (const pm_node_t *)((const pm_if_node_t *)arg)->statements, out, open);
+      sp_req_values(x, ((const pm_if_node_t *)arg)->subsequent, out, open);
       return;
     case PM_UNLESS_NODE:
-      sp_req_values(x, (const pm_node_t *)((const pm_unless_node_t *)arg)->statements, hops, out, open);
-      sp_req_values(x, (const pm_node_t *)((const pm_unless_node_t *)arg)->else_clause, hops, out, open);
+      sp_req_values(x, (const pm_node_t *)((const pm_unless_node_t *)arg)->statements, out, open);
+      sp_req_values(x, (const pm_node_t *)((const pm_unless_node_t *)arg)->else_clause, out, open);
       return;
-    case PM_ELSE_NODE: sp_req_values(x, (const pm_node_t *)((const pm_else_node_t *)arg)->statements, hops, out, open); return;
+    case PM_ELSE_NODE: sp_req_values(x, (const pm_node_t *)((const pm_else_node_t *)arg)->statements, out, open); return;
     case PM_CASE_NODE: {
       const pm_case_node_t *c = (const pm_case_node_t *)arg;
       for (size_t i = 0; i < c->conditions.size; i++)
         if (PM_NODE_TYPE(c->conditions.nodes[i]) == PM_WHEN_NODE)
-          sp_req_values(x, (const pm_node_t *)((const pm_when_node_t *)c->conditions.nodes[i])->statements, hops, out, open);
-      sp_req_values(x, (const pm_node_t *)c->else_clause, hops, out, open);
+          sp_req_values(x, (const pm_node_t *)((const pm_when_node_t *)c->conditions.nodes[i])->statements, out, open);
+      sp_req_values(x, (const pm_node_t *)c->else_clause, out, open);
       return;
     }
     default:
@@ -6877,11 +6885,13 @@ static void sp_req_values(const SpReqCtx *x, const pm_node_t *arg, int hops, SpP
   }
 }
 
-/* All the values of `arg`; what is left out is told, once for `told` */
+/* All the values of `arg`; what is left out is told, once for `told` (a
+   method's calls share one, a require written out has its own) */
 static void sp_req_all_values(const SpReqCtx *x, const pm_node_t *arg, SpPaths *out, SpReqArms *open, int *told) {
   sp_paths_max = SP_REQ_WORDS;
   sp_paths_over = 0;
-  sp_req_values(x, arg, 0, out, open);
+  sp_req_values(x, arg, out, open);
+  free(open->local);
   sp_paths_max = SP_REQ_MAX;
   if (!sp_paths_over || *told) return;
   *told = 1;
@@ -6995,7 +7005,7 @@ static void sp_req_wrap_call(SpSiteWalk *w, const pm_call_node_t *n) {
     if (!name) { name = cstr(n->name); dir = sp_req_dir(w->g, w->f); }
     SpReqCtx x = { g_parser, w->stack, w->depth, dir };
     SpPaths kv = { { NULL }, 0, 0 };
-    SpReqArms open = { NULL, 0, 0 };
+    SpReqArms open = { 0 };
     sp_req_all_values(&x, args->nodes[pos], &kv, &open, &g_rw.v[k].told);
     for (int i = 0; i < kv.n; i++) sp_req_wrap_pass(w->g, name, pos, kv.v[i]);
     for (int i = 0; i < open.n; i++) sp_req_wrap_note(&x, w->f, open.v[i], -1, name, pos);
@@ -7073,8 +7083,8 @@ static int sp_graph_computed(SpSiteWalk *w, const pm_call_node_t *n, const char 
     if (g->edge[e].open && !auto_load && !w->builtin) {   /* (the files its values name, or its method's callers do) */
       SpPaths may = { { NULL }, 0, 0 };
       x.dir = dir = sp_req_dir(g, w->f);
-      SpReqArms arms = { NULL, 0, 0 };
-      static int told;
+      SpReqArms arms = { 0 };
+      int told = 0;
       sp_req_all_values(&x, arg, &may, &arms, &told);
       for (int i = 0; i < may.n; i++) sp_req_file(g, e, may.v[i]);
       for (int i = 0; i < arms.n; i++) sp_req_wrap_note(&x, w->f, arms.v[i], e, NULL, -1);

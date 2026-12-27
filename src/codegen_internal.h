@@ -553,6 +553,12 @@ typedef struct {
   int sn_proc_node;
   int sn_skip;
   int one_elem_raw;
+  int cget_cls;          /* class temp a shared const_get arm names in its message, or -1 (emit_dynamic_const_get) */
+  int prot_guard_id;     /* call whose open protected form is being written, or -1 (codegen_call.c) */
+  int case_opts_node;    /* case mapping whose options have run, or -1 (codegen_call.c) */
+  int paren_raised_node; /* ParenthesesNode whose emission just ended in a raise helper, or -1 (emit_paren_value) */
+  const int *nil_sub_argv; /* arguments of a sub/gsub a nil receiver runs before raising (codegen_stmt.c) */
+  int nil_sub_argc;
 } CgCallArmState;
 
 typedef struct {
@@ -906,9 +912,6 @@ int scalar_op_runs_no_code(Compiler *c, int id);   /* ...whose operands run no c
 int scalar_op_may_raise(Compiler *c, int id);   /* ...that can raise (a zero divisor, an Integer power, a nil operand) */
 int operand_op_may_raise(Compiler *c, int id);   /* a subtree holding one (`f(1 / n)`, `[x % 0.0]`) */
 int sub_operand_may_raise(Compiler *c, int id);   /* ...as an argument of sub or gsub */
-/* The arguments of a sub or gsub a nil receiver runs before it raises, those that may raise among them */
-extern const int *g_nil_sub_argv;
-extern int g_nil_sub_argc;
 /* The operands a value runs before the call in it that finds no method
    where it runs (cplan_missing), each a whole subtree its caller runs for
    its effect; a growable list. */
@@ -1951,11 +1954,6 @@ void emit_sg_recv(Compiler *c, int at, int recv, Buf *b);
 void emit_sg_frozen_check(Compiler *c, int ci, int at, int recv, Buf *b);
 int subtree_has_param_named_pub(const Compiler *c, int id, const char *nm);
 const char *past_open_parens(const char *s);
-/* The ParenthesesNode whose emission just ended in a raise helper's call
-   (`(f; zz)`, emit_paren_value), or -1: its text leads with the first
-   statement, so the scalar slots' raise test (coerce_const_raise) asks by
-   node */
-extern int g_paren_raised_node;
 int text_diverges(const char *txt);
 int inlined_local_needs_volatile(Compiler *c, LocalVar *lv);
 void emit_inlined_local_decl(Compiler *c, LocalVar *lv, const char *rn, Buf *b, int din);
@@ -2166,10 +2164,6 @@ typedef struct { SpDiag *items; int n, cap; } CgDiagList;
 extern CgDiagList g_diag;
 void format_refusal_since(int first, char *msg, size_t cap);
 void discard_refusals(int first, int end);
-/* the refusals already reported, g_diags[lo, hi): one of them is not
-   printed again while a deferral tries its statement in a finer form
-   (defer_retry_finer) */
-extern int g_unsup_mute_lo, g_unsup_mute_hi;
 typedef struct {
   jmp_buf recover;     /* per-unit recovery point, armed by the driver */
   int armed;           /* nonzero while a recovery point is live */
@@ -2177,6 +2171,8 @@ typedef struct {
   int probe;           /* silent emittability probe (drop a dynamic-send arm) */
   int deferred_diags;  /* the refusals a deferral took (codegen_util.c) */
   int stmt_deferrals;  /* refusals emit_stmt_or_defer turned into a raise in place */
+  int mute_lo;         /* refusals g_diag.items[mute_lo, mute_hi) already reported during defer_retry_finer */
+  int mute_hi;
 } CgUnsupState;
 extern CgUnsupState g_unsup;
 int defer_refusals(void);
@@ -3142,7 +3138,6 @@ void emit_str_kind_test(Compiler *c, const char *name, StrOwnVis vis, Buf *b, co
 int emit_arysub_call(Compiler *c, int id, Buf *b);
 int emit_arysub_call_stmt(Compiler *c, int id, Buf *b, int indent);
 const char *class_builtin_superclass_name(Compiler *c, int i);   /* codegen.c */
-extern int g_cget_cls;   /* the class temp a shared const_get arm names in its message, or -1 (emit_dynamic_const_get) */
 int class_builtin_ancestor_public(Compiler *c, int k, const char *qm);   /* codegen_call.c */
 int class_builtin_parent(Compiler *c, int cid);      /* codegen.c */
 int class_chain_root(Compiler *c, int cid);   /* codegen.c: the topmost program class above cid */
@@ -4458,9 +4453,7 @@ void emit_obj_self_box(Compiler *c, int cid, const char *selfptr, Buf *b);
 /* codegen_call.c: the raise of a call open when self is an instance of a protected method's owner, under the run-time
    test of self, as a statement ahead of the open form a path ahead of emit_call writes; 1 when written */
 int emit_protected_self_closed_ahead(Compiler *c, int id, Buf *out, int indent);
-extern int g_prot_guard_id;   /* the call whose open form is being written (codegen_call.c) */
 void emit_call_self_boxed(Compiler *c, int id, Buf *b);   /* codegen_call_class.c: the self call id runs on, boxed */
-extern int g_case_opts_node;   /* codegen_call.c: the case mapping whose options have run */
 int runs_before_each_def(Compiler *c, int id, int ci, const char *name);
 int ie_arm_self_is_object(Compiler *c);   /* codegen_call_class.c */
 /* node as a plain scalar through its oint form: `sp_oint_val(<oint>, op)`

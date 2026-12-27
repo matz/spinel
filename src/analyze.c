@@ -57818,7 +57818,9 @@ static int send_decl_quiet(const NodeTable *nt, int n, const char *rest, int dep
 }
 /* Is the def or block with parameters ps and body bd surely quiet (send_decl_quiet)? */
 static int send_decl_quiet_body(const NodeTable *nt, int ps, int bd) {
-  if (send_decl_bindings(nt, "method_missing")) return 0;   /* (any call may reach a method_missing that hands on) */
+  /* (any call may reach a method_missing that hands on, and a probe such as Array#== asks respond_to?) */
+  if (send_decl_bindings(nt, "method_missing") || send_decl_bindings(nt, "respond_to?") ||
+      send_decl_bindings(nt, "respond_to_missing?")) return 0;
   int r = ps >= 0 ? nt_ref(nt, ps, "rest") : -1;
   const char *rest = r >= 0 && nt_kind(nt, r) == NK_RestParameterNode ? nt_str(nt, r, "name") : NULL;
   return send_decl_quiet(nt, ps, rest, 0) && send_decl_quiet(nt, bd, rest, 0);
@@ -57933,7 +57935,10 @@ static int send_decl_root_has(const NodeTable *nt, const char *nm, int at, int i
             send_decl_define_method_gives(nt, y, nm)) return 1;
         /* (count only defs that follow nothing but defs: another statement may leave the body early, `next if c`) */
         NodeKind yk = nt_kind(nt, y);
-        if (yk != NK_DefNode && !(yk == NK_CallNode && nt_str(nt, y, "name") && sp_streq(nt_str(nt, y, "name"), "define_method") &&
+        int yan = 0;
+        const int *yav = yk == NK_CallNode ? nt_call_args(nt, y, &yan) : NULL;
+        int lit = yk == NK_CallNode && yan == 1 && (nt_kind(nt, yav[0]) == NK_SymbolNode || nt_kind(nt, yav[0]) == NK_StringNode);
+        if (yk != NK_DefNode && !(lit && nt_str(nt, y, "name") && sp_streq(nt_str(nt, y, "name"), "define_method") &&
                                   nt_ref(nt, y, "receiver") < 0)) break;
       }
     }

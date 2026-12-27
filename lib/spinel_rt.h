@@ -15825,12 +15825,7 @@ extern volatile int sp_sig_pending_flag;
 extern volatile int sp_sig_default_pending[2];
 extern void (*sp_sig_default_raiser)(int);
 void sp_sig_poll_raise(void);   /* returns while sp_sig_default_pending[0] and sp_sig_default_pending[1] are 0, as after a collection a safe point was asked to run (sp_gc_poll_due) */
-static SP_O0_INLINE SP_UNUSED SP_NORETURN void sp_sig_default_raise(int no) {
-  sp_sig_async_ok = 0;
-  if (no == SIGINT) sp_raise_cls("Interrupt", sp_exc_no_msg);   /* the message is empty, as the interrupt CRuby raises for the signal */
-  sp_pending_exc_obj = sp_signal_exc_new(sp_box_int((sp_int)no));
-  sp_raise_cls("SignalException", "SIGTERM");
-}
+SP_NORETURN void sp_sig_default_raise(int no);   /* lib/sp_cold.c */
 /* Raised at once only inside a blocking call (SP_SIG_BLOCKING): anywhere
    else the program may be inside malloc, the collector or stdio, whose state
    a raise would leave half-updated (#9222), so the signal is recorded for

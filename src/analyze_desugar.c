@@ -24501,6 +24501,10 @@ static int cow_slot_operator_calls(Compiler *c, int id, int recv, TyKind rt, con
    Any other receiver (`reg.value |= bit` through a reader, `self.reg.x`,
    `regs[0].x`) is evaluated once into a fresh local first, as CRuby does,
    and both calls read that local; those were refused outright (#4826). */
+/* (set while spell_out_op_writes_for_missing runs it: the attributes whose value may be an object of a class with no
+   such operator, whose op-assign is the two calls whatever the slot) */
+static const ANameHash *g_cow_missing;
+static int opw_mm_misses(Compiler *c, int id, const char *op);
 int desugar_call_op_write(Compiler *c, int settled) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -24535,6 +24539,10 @@ int desugar_call_op_write(Compiler *c, int settled) {
     if (!has_def_writer &&
         (cow_half_differs_below(c, id, recv, attr) || cow_half_differs_below(c, id, recv, wname)))
       has_def_writer = 1;
+    if (g_cow_missing) {
+      if (!anh_has(g_cow_missing, attr) || !opw_mm_misses(c, id, op)) continue;
+      has_def_writer = 1;
+    }
     if (via_mm) {
       /* (under defined? the op-assign stays as written: "assignment") */
       int under_defined = 0;
@@ -24999,6 +25007,108 @@ static int ixw_user_class(Compiler *c, int id, int k) {
     return 1;
   if (!own_get && !own_set) return 0;
   return comp_ary_root(c, k) >= 0 && ixw_builtin_reaches(c, id, k, own_get ? "[]=" : "[]");
+}
+
+static const struct { NodeKind k, plain; const char *read, *write; } opw_vars[] = {
+  { NK_LocalVariableOperatorWriteNode, NK_LocalVariableWriteNode, "LocalVariableReadNode", "LocalVariableWriteNode" },
+  { NK_InstanceVariableOperatorWriteNode, NK_InstanceVariableWriteNode, "InstanceVariableReadNode", "InstanceVariableWriteNode" },
+  { NK_GlobalVariableOperatorWriteNode, NK_GlobalVariableWriteNode, "GlobalVariableReadNode", "GlobalVariableWriteNode" },
+  { NK_ClassVariableOperatorWriteNode, NK_ClassVariableWriteNode, "ClassVariableReadNode", "ClassVariableWriteNode" } };
+enum { OPW_NVARS = sizeof opw_vars / sizeof *opw_vars };
+/* `v op= x` -> `v = v op x`, at id, of variable kind k */
+static void opw_spell_out(Compiler *c, NodeTable *nt, int id, int k) {
+  char *name = name_dup(nt_str(nt, id, "name")), op[64];
+  snprintf(op, sizeof op, "%s", nt_str(nt, id, "binary_operator"));
+  int at = nt->count, val = nt_ref(nt, id, "value"), rd = nt_new_node(nt, opw_vars[k].read);
+  nt_node_set_str(nt, rd, "name", name);
+  if (nt_kind(nt, id) == NK_LocalVariableOperatorWriteNode) nt_node_set_int(nt, rd, "depth", nt_int(nt, id, "depth", 0));
+  nt_copy_loc(nt, rd, id);
+  int bin = ast_call(nt, rd, op, ast_args(nt, &val, 1));
+  nt_copy_loc(nt, bin, id);
+  nt_node_set_type(nt, id, opw_vars[k].write);
+  nt_node_set_ref(nt, id, "value", bin);
+  comp_grow_node_arrays(c);
+  comp_stamp_nodes_from(c, at, id);
+  free(name);
+}
+/* `w **= 2` on a variable that holds an object of a class with no such operator is `w = w ** 2`, whose call the
+   ordinary dispatch answers with CRuby's NoMethodError: the operator write has an arm for a method of the class only. */
+int desugar_var_op_write_missing(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  for (int v = 0; v < OPW_NVARS; v++)
+    NT_FOREACH_KIND(nt, opw_vars[v].k, id) {
+      const char *op = nt_str(nt, id, "binary_operator");
+      HolderRef h;
+      if (!op || !nt_str(nt, id, "name") || nt_ref(nt, id, "value") < 0 || !holder_of_node(c, id, &h) ||
+          !ty_is_object(h.r.as_ty)) continue;
+      int ci = ty_object_class(h.r.as_ty);
+      if (ci < 0 || ci >= c->nclasses || c->classes[ci].is_native_class || call_target(c, id, ci, op, 0, NULL) >= 0 ||
+          defined_operand(nt, id)) continue;
+      opw_spell_out(c, nt, id, v);
+      changed = 1;
+    }
+  return changed;
+}
+/* Has a class of the program's with a method_missing no `op` of its own? */
+static int opw_mm_misses(Compiler *c, int id, const char *op) {
+  for (int m = an_scopes_named_first(c, METHOD_MISSING_NAME); m >= 0; m = an_scopes_named_next(c, METHOD_MISSING_NAME, m))
+    if (!c->scopes[m].is_cmethod && c->scopes[m].class_id >= 0 && call_target(c, id, c->scopes[m].class_id, op, 0, NULL) < 0) return 1;
+  return 0;
+}
+/* Is v a value written out that is no object of the program's: a number, a String, a container or nil? */
+static int opw_plain_literal(const NodeTable *nt, int v) {
+  NodeKind k = nt_kind(nt, v);
+  return k == NK_IntegerNode || k == NK_FloatNode || k == NK_StringNode || k == NK_InterpolatedStringNode ||
+         k == NK_ArrayNode || k == NK_HashNode || k == NK_NilNode;
+}
+/* The same ahead of the class facts, where a method_missing of the program's may take the operator (its split asks what
+   the facts say the variable's read holds, desugar_missing_method_calls): each operator write of a variable that some
+   write gives a value other than a number, a String or a container literal. */
+void spell_out_op_writes_for_missing(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (an_scopes_named_first(c, METHOD_MISSING_NAME) < 0) return;
+  for (int v = 0; v < OPW_NVARS; v++) {
+    ANameHash held; memset(&held, 0, sizeof held);
+    int plain = 0;
+    NT_FOREACH_KIND(nt, opw_vars[v].k, id) { plain = 1; break; }
+    if (!plain) continue;
+    NT_FOREACH_KIND(nt, opw_vars[v].plain, w) {
+      const char *nm = nt_str(nt, w, "name");
+      if (!nm || opw_plain_literal(nt, nt_ref(nt, w, "value")) || anh_has(&held, nm)) continue;
+      anh_add(&held, name_keep(nm, strlen(nm)));
+    }
+    NT_FOREACH_KIND(nt, opw_vars[v].k, id) {
+      const char *nm = nt_str(nt, id, "name"), *op = nt_str(nt, id, "binary_operator");
+      if (!nm || !op || nt_ref(nt, id, "value") < 0) continue;
+      Scope *s = comp_scope_of(c, id);
+      LocalVar *lv = !v && s ? scope_local(s, nm) : NULL;
+      if (!anh_has(&held, nm) && !(lv && (lv->is_param || lv->is_block_param))) continue;
+      if (opw_mm_misses(c, id, op) && !defined_operand(nt, id)) opw_spell_out(c, nt, id, v);
+    }
+    anh_free(&held);
+  }
+  /* (and of an attribute, by the writes of its variable and of the attribute itself) */
+  if (comp_kind_first(c, NK_CallOperatorWriteNode) < 0) return;
+  ANameHash attrs; memset(&attrs, 0, sizeof attrs);
+  NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, w) {
+    const char *nm = nt_str(nt, w, "name");
+    if (nm && nm[0] == '@' && !opw_plain_literal(nt, nt_ref(nt, w, "value")) && !anh_has(&attrs, nm + 1)) anh_add(&attrs, name_keep(nm + 1, strlen(nm + 1)));
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, w) {
+    const char *nm = nt_int(nt, w, "attr_write", 0) ? nt_str(nt, w, "name") : NULL;
+    int an = 0; const int *av = nm ? call_args(nt, w, &an) : NULL;
+    char attr[256];
+    if (!nm || an != 1 || opw_plain_literal(nt, av[0]) || snprintf(attr, sizeof attr, "%s", nm) >= (int)sizeof attr) continue;
+    size_t n = strlen(attr);
+    if (n < 2 || attr[n - 1] != '=') continue;
+    attr[n - 1] = 0;
+    if (!anh_has(&attrs, attr)) anh_add(&attrs, name_keep(attr, strlen(attr)));
+  }
+  g_cow_missing = &attrs;
+  desugar_call_op_write(c, 0);
+  g_cow_missing = NULL;
+  anh_free(&attrs);
 }
 
 int desugar_index_op_write_user(Compiler *c) {

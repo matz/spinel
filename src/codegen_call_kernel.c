@@ -947,10 +947,12 @@ int emit_op_kernel_rand(Compiler *c, const BopCtx *x, Buf *b) {
     int tn = ++g_tmp;
     buf_printf(b, "({ sp_int _t%d = ", tn);
     emit_int_expr(c, av[0], b);
-    buf_printf(b, "; if (_t%d < 0) _t%d = -_t%d; _t%d > 0"
-                  " ? sp_box_int(sp_krand_below(_t%d))"
-                  " : sp_box_float(sp_krand_float()); })",
-               tn, tn, tn, tn, tn);
+    buf_printf(b, "; _t%d == INTPTR_MIN"
+                  " ? sp_rand_poly(sp_random_default_get(), sp_box_int(_t%d), 1)"
+                  " : (_t%d == 0"
+                  " ? sp_box_float(sp_krand_float())"
+                  " : sp_box_int(sp_krand_below(_t%d < 0 ? -_t%d : _t%d))); })",
+               tn, tn, tn, tn, tn, tn);
     return 1;
   }
   case KRAND_SRAND:

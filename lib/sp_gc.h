@@ -577,6 +577,7 @@ typedef struct { size_t freed_slots, slots, swept, kept_young, parked; } sp_slab
    at a full cycle, the old generation's unmarked); `die` runs a dead
    object's finalizer or recycler and answers 1 when the slot is freed, 0
    when the pool keeps the header */
+int   sp_slab_sweep_idle(int wid, int full);   /* a sweep of this worker's chunks would find nothing */
 void  sp_slab_sweep_worker(int wid, int full, int aging, int (*die)(void *hdr), sp_slab_sweep_stats *st);
 void  sp_slab_each_object(int young, int old, void (*fn)(void *hdr, void *arg), void *arg);
 void  sp_slab_release(void);
@@ -600,6 +601,7 @@ static inline void sp_slab_ptr_off(const void *p) { (void)p; }
 static inline void sp_slab_void_off(void) { }
 static inline void sp_slab_int_off(int i) { (void)i; }
 static inline void sp_slab_each_off(int young, int old, void (*fn)(void *hdr, void *arg), void *arg) { (void)young; (void)old; (void)fn; (void)arg; }
+static inline int sp_slab_sweep_idle_off(int wid, int full) { (void)wid; (void)full; return 0; }
 static inline void sp_slab_sweep_worker_off(int wid, int full, int aging, int (*die)(void *hdr), sp_slab_sweep_stats *st) {
   (void)wid; (void)full; (void)aging; (void)die; if (st) memset(st, 0, sizeof *st);
 }
@@ -634,6 +636,7 @@ static inline void *sp_slab_alloc_obj_off(size_t need, void (*fin)(void *), void
 }
 static inline void sp_slab_epoch_flip_off(void) { sp_slab_epoch = sp_slab_epoch + 1; }
 #define sp_slab_sweep_worker     sp_slab_sweep_worker_off
+#define sp_slab_sweep_idle       sp_slab_sweep_idle_off
 #define sp_slab_alloc_obj        sp_slab_alloc_obj_off
 #define sp_slab_zalloc_raw       sp_slab_alloc_off
 #define sp_slab_free_raw         sp_slab_free_off

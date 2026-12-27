@@ -9442,7 +9442,7 @@ const char *sp_warn_opt_cat_name(sp_RbVal v);
    keyword it lacks and a category it refuses raise, and then, where warn has
    a message to print (`prints`) and the category is on, a level does.
    Answers whether it prints; *level is -1 for none. */
-int sp_warn_opts(sp_RbVal kw, int prints, sp_int *level);
+int sp_warn_opts(sp_RbVal kw, int prints, const sp_RbVal *verbose, sp_int *level);
 /* the prefix of a level whose frame no compiled call recorded: raises */
 const char *sp_warn_upl_unknown(void);
 /* The Warning module itself through a boxed receiver (`k = [Warning, "s"][0]`):

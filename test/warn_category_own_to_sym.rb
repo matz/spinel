@@ -35,5 +35,27 @@ try("none") { warn(category: Cat.new(:experimental)) }
 o = { category: Cat.new(:experimental) }
 try("splat") { warn("m13", **o) }
 try("uplevel") { warn("m14", uplevel: 0, category: Cat.new(:deprecated)) }
+class Yields; def to_sym = (yield if block_given?; :experimental); end
+try("yields") { warn("m16", category: Yields.new) }
+class Opt; def to_sym(x = 1, *r, k: 2) = :experimental; end
+try("optional") { warn("m17", category: Opt.new) }
+class Req; def to_sym(x) = :experimental; end
+try("required") { warn("m18", category: Req.new) }
+class Late; end
+l = Late.new
+try("before its def") { warn("m19", category: l) }
+class Late; def to_sym = :experimental; end
+try("after its def") { warn("m20", category: l) }
+class Reader
+  attr_reader :to_sym
+  def initialize(s) = @to_sym = s
+end
+try("reader") { warn("m21", category: Reader.new(:experimental)) }
 $VERBOSE = nil
 try("VERBOSE nil") { warn("m15", category: Cat.new(:experimental)) }
+# (to_sym runs before $VERBOSE is read)
+class Loud; def to_sym = ($VERBOSE = false; :experimental); end
+try("VERBOSE set") { warn("m22", category: Loud.new) }
+$VERBOSE = nil
+o = { category: Loud.new }
+try("VERBOSE set, **") { warn("m23", **o) }

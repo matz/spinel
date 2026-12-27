@@ -37388,7 +37388,8 @@ int make_yield_proc_forms(Compiler *c) {
     /* so does the conversion Kernel#Array and a splat ask of a boxed object (emit_obj_to_a_dispatch,
        emit_obj_to_ary_dispatch): a `def to_a = super.reverse` yields, as its super passes the block on */
     int conv = src->class_id >= 0 && !src->is_cmethod && src->nparams == 0 &&
-               (sp_streq(src->name, "to_a") || sp_streq(src->name, "to_ary"));
+               (sp_streq(src->name, "to_a") || sp_streq(src->name, "to_ary") ||
+                (sp_streq(src->name, "to_sym") && warn_category_may_convert(c)));   /* (warn's category, by the bridge) */
     /* Class-valued Hash operands are converted without the merge block. */
     if (src->is_cmethod && sp_streq(src->name, "to_hash")) conv = 1;
     /* a reopened builtin exception's method runs by a dispatch on the exception's class, never spliced */

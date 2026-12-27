@@ -11852,8 +11852,9 @@ static int conv_versions_gone(Compiler *c, int ci, const char *name, ElabVersion
      guard if it precedes every possible instance, subclasses included. */
   if (sp_streq(name, "to_str"))
     return *nv != 1 || !elab_version_at_creation(c, ci, vs) || conv_vis_cell(c, name, vs);
-  /* (...and so can a pattern's deconstruct, which finds no method and does not match before its def has run) */
-  if (is_pattern_protocol_name(name)) return *nv != 1 || !elab_version_at_creation(c, ci, vs);
+  /* (...and so can a pattern's deconstruct, which finds no method and does not match before its def has run, and
+     the #to_sym of warn's category) */
+  if (is_pattern_protocol_name(name) || sp_streq(name, "to_sym")) return *nv != 1 || !elab_version_at_creation(c, ci, vs);
   for (int j = 0; j < *nv; j++)
     if (vs[j].v->kind == LR_UNDEF || vs[j].v->kind == LR_REMOVE) return 1;
   return 0;
@@ -39210,6 +39211,7 @@ int conv_takes_one_arg(Compiler *c, int mi) {
   return 1;
 }
 
+static int conv_hook_callable(Compiler *c, int mi);
 CplanClassHook cplan_conv_bridge_hook(Compiler *c, int i, const char *mname, TyKind want, int any_shape, CplanConvReader *reader) {
   if (reader) *reader = (CplanConvReader){ -1, NULL };
   CplanClassHook none = { -1, -1 };
@@ -39233,7 +39235,13 @@ CplanClassHook cplan_conv_bridge_hook(Compiler *c, int i, const char *mname, TyK
     if (hmi < 0 || hl.def_class < 0 || !c->scopes[hmi].reachable) return none;
     return (CplanClassHook){ hmi, hl.def_class };
   }
-  if (ml.def_class < 0 || !c->scopes[tmi].reachable || !conv_takes_no_args(c, tmi) || c->scopes[tmi].yields) return none;
+  if (ml.def_class < 0 || !c->scopes[tmi].reachable || !conv_takes_no_args(c, tmi)) return none;
+  if (c->scopes[tmi].yields) {
+    /* (warn's #to_sym: by its clone that takes the block as a proc, none here) */
+    int pfi = sp_streq(mname, "to_sym") ? scope_proc_form_of(c, tmi) : -1;
+    if (pfi < 0 || !conv_hook_callable(c, pfi)) return none;
+    tmi = pfi;
+  }
   if (!any_shape && c->scopes[tmi].ret != want && c->scopes[tmi].ret != TY_POLY) return none;
   int def = ml.def_class;
   return (CplanClassHook){ tmi, comp_class_is_module(c, &c->classes[def]) ? i : def };

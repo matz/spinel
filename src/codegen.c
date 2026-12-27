@@ -19293,6 +19293,18 @@ static void emit_kconv_row(Compiler *c, int i, int w, int *rows, Buf *b) {
       buf_puts(b, "*out = r; } return 1;\n");
       return;
     }
+    /* (warn's #to_sym that needs an argument is called, and raises) */
+    int am = !reader.name && w == 12 ? call_target(c, -1, i, kconv_name(w), CT_METHODS | CT_SHARED, NULL) : -1;
+    char msg[512];
+    if (am >= 0 && call_static_arity_error(c, &c->scopes[am], 0, NULL, msg, sizeof msg)) {
+      if ((*rows)++ == 0) buf_printf(b, "    case %d: switch (which) {\n", i);
+      buf_printf(b, "      case %d: ", w);
+      emit_conv_row_live(c, i, kconv_name(w), "return 0;", b);
+      buf_puts(b, "sp_raise_cls(\"ArgumentError\", ");
+      emit_str_literal(b, msg);
+      buf_puts(b, "); return 0;\n");
+      return;
+    }
     HolderRef field;
     if (!reader.name || !holder_ivar_attr(c, reader.owner, reader.name, &field)) return;
     if ((*rows)++ == 0) buf_printf(b, "    case %d: switch (which) {\n", i);

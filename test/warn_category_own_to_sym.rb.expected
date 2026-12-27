@@ -28,5 +28,19 @@ m13
 splat: nil
 to_sym
 uplevel: nil
+m16
+yields: nil
+m17
+optional: nil
+required: ArgumentError: wrong number of arguments (given 0, expected 1)
+before its def: TypeError: no implicit conversion of Late into Symbol
+m20
+after its def: nil
+m21
+reader: nil
 to_sym
 VERBOSE nil: nil
+m22
+VERBOSE set: nil
+m23
+VERBOSE set, **: nil

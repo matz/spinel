@@ -16897,7 +16897,8 @@ static int desugar_kernel_recv(Compiler *c) {
    (a plain read or literal is used twice, without the temporary). A name
    the program defines for itself (its own puts, on Kernel or Object, or on
    an instance_eval block's receiver) is left alone, as is
-   a print with no argument (it prints $_). One with a splat is sbo_splat_output's.
+   a print with no argument (it prints $_). One with a splat, or a print beside a
+   class with its own, is sbo_splat_output's.
    An object with a write but no puts stored into $stdout takes the lines
    through that write (sp_poly_puts_to). The shapes left over (pp, a
    splatted p) are refused by the emitter (refuse_unredirected_output).
@@ -17026,6 +17027,12 @@ static int sbo_native_write_own_print(Compiler *c) {
         call_target(c, -1, k, "write", 0, NULL) < 0) return 1;
   return 0;
 }
+/* Does a class of the program answer print itself? A bare print writes through such an object's write */
+static int sbo_own_print(Compiler *c) {
+  for (int k = 0; k < c->nclasses; k++)
+    if (call_target(c, -1, k, "print", 0, NULL) >= 0 || call_attr_target(c, -1, k, "print", CT_ATTR, NULL)) return 1;
+  return 0;
+}
 /* `puts(*a, b)` -> `(t = [*a, b]; $stdout.puts(*t))`: the arguments are evaluated before $stdout is read. A print
    that may be left with none prints $_: `(t = [*a]; t = t.empty? ? [$_] : t; $stdout.print(*t))`. The statements go
    in stm, which holds three; their count, 0 for none. */
@@ -17098,6 +17105,8 @@ static int desugar_std_stream_bare_output(Compiler *c) {
     if ((is_puts || is_print) && nt_argv_has(nt, argv, argc, NT_ARG_BLOCK)) continue;
     int splat = (is_puts || is_print) && nt_argv_has(nt, argv, argc, NT_ARG_SPLAT);
     if (splat && is_print && sbo_native_write_own_print(c)) continue;
+    /* (a print beside a class with one of its own takes the same way: its list goes to that object's write) */
+    int listed = splat || (is_print && sbo_own_print(c) && !sbo_native_write_own_print(c));
     /* (an empty **h is no argument, which the list cannot tell from {}) */
     if (splat) {
       int kwh = nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode ? argv[argc - 1] : -1;
@@ -17129,7 +17138,7 @@ static int desugar_std_stream_bare_output(Compiler *c) {
     /* a putc the program names for itself (an object stored into $stdout may
        answer it) is $stdout's putc */
     int putc_own = is_putc && !an_name_maker_free(c, "putc", 0);
-    if ((is_puts || is_print || putc_own) && !splat) {
+    if ((is_puts || is_print || putc_own) && !listed) {
       /* `puts k: 1` prints the Hash */
       for (int k = 0; k < argc; k++)
         if (nt_kind(nt, argv[k]) == NK_KeywordHashNode) nt_node_set_type(nt, argv[k], "HashNode");
@@ -17144,7 +17153,7 @@ static int desugar_std_stream_bare_output(Compiler *c) {
     else {
       /* the text to write, and what the call answers */
       int stm[64], ns = 0, ok = 1;
-      if (splat) {
+      if (listed) {
         ns = sbo_splat_output(c, id, nm, argv, argc, sc, stm);
         if (!ns) continue;
       }

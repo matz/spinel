@@ -13877,6 +13877,12 @@ sp_bool sp_range_cover_poly(sp_Range *r, sp_RbVal x) {
     }
     return 1;
   }
+  /* a Complex with no imaginary part compares as its real part, any other
+     with nothing */
+  if (x.tag == SP_TAG_OBJ && x.cls_id == SP_BUILTIN_COMPLEX && x.v.p) {
+    sp_Complex z = *(sp_Complex *)x.v.p;
+    return sp_complex_im_f(z) == 0 && sp_range_cover_poly(r, sp_complex_re_box(z));
+  }
   if (sp_poly_is_user_obj(x))
     return sp_num_range_cover_obj(r->nobeg ? sp_box_nil() : sp_box_int(r->first),
                                   r->fe ? sp_box_float(r->fend) : r->noend ? sp_box_nil() : sp_box_int(r->last),
@@ -19614,7 +19620,7 @@ sp_bool sp_frange_cover_poly(sp_FloatRange r, sp_RbVal v) {
     return sp_frange_cover(r, sp_poly_to_f(v));
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_COMPLEX && v.v.p) {
     sp_Complex z = *(sp_Complex *)v.v.p;
-    return sp_complex_im_f(z) == 0 && sp_frange_cover(r, sp_complex_re_f(z));
+    return sp_complex_im_f(z) == 0 && sp_frange_cover_poly(r, sp_complex_re_box(z));   /* exactly */
   }
   if (sp_poly_is_user_obj(v))
     return sp_num_range_cover_obj(sp_frange_begin_box(r), sp_frange_end_box(r), r.excl != 0, v);

@@ -13656,7 +13656,7 @@ static SP_O0_INLINE void sp_publish_worker_roots(void) {
      reaches it every cycle). Unpublished, a collection elsewhere frees it and
      the owning worker's next collection marks a freed pointer. */
   _sp_gc_root_push((void **)((uintptr_t)&_sp_proc_poly_ret | (uintptr_t)1));
-  for (int i = 0; i < 16; i++)
+  for (int i = 0; i < SP_PROC_ARG_SLOTS; i++)
     _sp_gc_root_push((void **)((uintptr_t)&_sp_proc_poly_args[i] | (uintptr_t)1));
   _sp_gc_root_push((void **)&_sp_proc_poly_wide);
 }

@@ -1730,7 +1730,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
   case KFLOW_CATCH: {
     /* catch(:tag) { ... [throw :tag, val] ... } as expression: a setjmp scope
        whose value is the block's last expression, or the thrown value. */
-    if (recv >= 0) return 0;
+    if (recv >= 0 || !cplan_bare_kernel(c, id)) return 0;
     int blk = nt_ref(nt, id, "block");
     if (blk < 0) return 0;
     TyKind bt = repr_of(c, id).as_ty;

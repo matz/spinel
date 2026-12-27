@@ -11,6 +11,10 @@
 
 #include <errno.h>
 #include <stdio.h>
+#ifdef __OpenBSD__
+#include <string.h>    /* memcmp, in sp_io_pushed_left */
+#include <unistd.h>    /* lseek and pread, there */
+#endif
 #if !defined(__APPLE__) && !defined(__GLIBC__) && !defined(__FreeBSD__) && !defined(__NetBSD__)
 #include <stdio_ext.h>  /* musl __freadahead: pending stdio read-buffer bytes */
 #endif
@@ -137,7 +141,7 @@ const char *sp_File_read_timed(sp_File *f, sp_int n);
 sp_File *sp_io_wait_events(sp_File *f, double timeout, sp_int kind);
 int sp_io_readiness_fd(sp_File *f, int *buffered);
 /* IO.copy_stream of a file range to a socket uses sendfile(2) here */
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__) || defined(__linux__) || defined(__FreeBSD__)
 #define SP_IO_SENDFILE 1
 #endif
 #ifdef SP_IO_SENDFILE
@@ -422,9 +426,28 @@ static inline int sp_io_pushed_left(FILE *fp, int took) {
 #if defined(__GLIBC__)
   (void)took;
   return (fp->_flags & 0x100) && fp->_IO_read_ptr < fp->_IO_read_end;
+#elif defined(__NetBSD__)
+  (void)took;
+  const struct __sbuf *ub = (const struct __sbuf *)fp->_ext._base;
+  return ub && ub->_base && fp->_r > 0;
 #elif defined(__APPLE__) || defined(__FreeBSD__)
   (void)took;
   return fp->_ub._base && fp->_r > 0;
+#elif defined(__OpenBSD__)
+  /* FILE is opaque: a byte pushed back that differs from the one read is
+     held next, and is not the file's at that offset */
+  (void)took;
+  size_t held = __freadahead(fp), n = 0;
+  if (!held) return 0;
+  const char *p = __freadptr(fp, &n);
+  off_t at = lseek(fileno(fp), 0, SEEK_CUR) - (off_t)held;
+  if (!p || at < 0) return 1;
+  char file[4096];
+  for (size_t i = 0, m; i < n; i += m) {
+    m = n - i < sizeof file ? n - i : sizeof file;
+    if (pread(fileno(fp), file, m, at + (off_t)i) != (ssize_t)m || memcmp(file, p + i, m) != 0) return 1;
+  }
+  return 0;
 #else
   (void)fp;
   return !took;
@@ -505,6 +528,8 @@ void    sp_File_set_autoclose(sp_File *f, sp_bool on);
 const char *sp_File_inspect(sp_File *f);
 const char *sp_io_kind_name(sp_File *f);
 sp_File *sp_sock_accept(sp_File *f);
+sp_int sp_sock_sysaccept(sp_File *f);
+sp_RbVal sp_sock_sysaccept_answer(sp_File *f);
 sp_File *sp_sock_accept_nb(sp_File *f, sp_bool exc);
 sp_RbVal sp_sock_accept_answer(sp_File *srv, sp_File *conn);
 const char *sp_sock_read_nb(sp_File *f, sp_int len, sp_bool exc, sp_bool is_recv, sp_bool *eof);
@@ -589,11 +614,13 @@ sp_RbVal sp_sock_recvmsg(sp_File *f, sp_int maxdata, sp_int flags, sp_int maxctl
                          sp_bool nonblock, sp_bool exc, sp_bool *wait);
 sp_int sp_sock_sendmsg(sp_File *f, const char *data, sp_int flags, const char *sa,
                        sp_bool nonblock, sp_bool exc, sp_bool *wait);
-sp_int sp_sock_optval(sp_RbVal v);
 sp_int sp_sock_level_arg(sp_RbVal v);
 sp_int sp_sock_shutdown_arg(sp_RbVal v);
 sp_int sp_sock_optname_arg(sp_int level, sp_RbVal v);
 sp_int sp_sock_setsockopt(sp_File *f, sp_int level, sp_int opt, sp_int value);
+sp_int sp_sock_setsockopt_poly(sp_File *f, sp_int level, sp_int opt, sp_RbVal v);
+sp_int sp_sock_setsockopt_option(sp_File *f, sp_RbVal v);
+const char *sp_sock_addr_arg(sp_RbVal v);
 sp_SockOpt *sp_sock_getsockopt(sp_File *f, sp_int level, sp_int opt);
 sp_int sp_sock_listen(sp_File *f, sp_int backlog);
 void sp_File_puts(sp_File *f, const char *s);

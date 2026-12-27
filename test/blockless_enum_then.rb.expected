@@ -1,0 +1,27 @@
+select: 3
+map: [[3, 0], [1, 1], [2, 2]]
+map each: [6, 2, 4]
+reject each: [1]
+with_index: [0, 1, 4]
+yield_self: 3
+3
+tap: Enumerator
+tap next: 1
+it: 3
+numbered: 3
+symbol: 3
+proc: 3
+instance_eval: 3
+feed: [:x, :y]
+sort_by: [1, 2, 3]
+map!: 1
+floats: 1.5
+strings: "a"
+mixed: [1, "a"]
+empty: 0
+range: 1
+1
+range tap: 3
+hash: [:a, 1]
+parameter: [7, "s"]
+chain: [1, 2]

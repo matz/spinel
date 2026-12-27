@@ -1,0 +1,14 @@
+["mine upcase \"a\" []"]
+"mine upcase \"z\" []"
+"mine upcase \"w\" []"
+"mine upcase \"z\" []"
+"mine upcase \"a\" []"
+"mine size \"a\" []"
+"mine upcase \"a\" []"
+"mine upcase \"a\" []"
+true
+["mine first [:a, 1] []"]
+["a", "bb"]
+"mine + \"mine + 1 [2]\" [3]"
+"mine succ 5 []"
+["mine first [1] []", "mine first [2] []"]

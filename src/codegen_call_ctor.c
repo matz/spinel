@@ -3118,7 +3118,7 @@ void dnew_share_reset(void) {
 }
 
 /* See codegen_call_arms.h. */
-void emit_class_value_new_switch(Compiler *c, int recv, int rt2, int kt, int boxed, SwitchRtId *sid, Buf *b) {
+void emit_class_value_new_switch(Compiler *c, int id, int recv, int rt2, int kt, int boxed, SwitchRtId *sid, Buf *b) {
   char kv[24]; snprintf(kv, sizeof kv, "_t%d", kt);
   size_t start = b->len;
   buf_printf(b, "sp_RbVal _t%d = sp_box_nil(); ", rt2);
@@ -3130,6 +3130,13 @@ void emit_class_value_new_switch(Compiler *c, int recv, int rt2, int kt, int box
       sid->text = sid->name;
       sid->tok = view_push_rt_switch(sid);
     }
+  }
+  for (int k = 0; k < c->nclasses; k++) {
+    const LocalVar *vis = cplan_new_vis_cell(c, id, k, 0);
+    if (!vis) continue;
+    buf_printf(b, boxed ? "if (_t%d.tag == SP_TAG_CLASS && " : "if (", kt); emit_class_value_key(c, recv, kv, b); buf_printf(b, " == %d) { ", k);
+    emit_builtin_new_vis_check(c, id, k, b);
+    buf_puts(b, "} ");
   }
   /* (a class boxed by its name, an object's #class read back out of a
      boxed slot, switches on the id of the program's class of that name) */
@@ -3362,7 +3369,7 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
   }
   CgCtorBlock sv_cbt = ctor_block_enter(c, id, b);
   cg_pre_leave(pre);
-  SwitchRtId sid; emit_class_value_new_switch(c, recv, rt2, kt, boxed, &sid, b);
+  SwitchRtId sid; emit_class_value_new_switch(c, id, recv, rt2, kt, boxed, &sid, b);
   const char *rtid = sid.text;
   int fwd_rest = -1;
   const ClsSet *record_classes = forwarded_record_new_classes(c, recv, argv, argc, &fwd_rest);
@@ -3829,7 +3836,7 @@ static void emit_struct_member_value(Compiler *c, ClassInfo *cls, int a, int vno
                  nt_kind(nt, vnode) == NK_ArrayNode;
   if (mt_empty) { int en3 = 0; nt_arr(nt, vnode, "elements", &en3); mt_empty = (en3 == 0); }
   if (mt_empty) {
-    const char *mk = (ivt == TY_POLY_ARRAY) ? "Poly" : array_kind(ivt);
+    const char *mk = repr_array_cname(ivt);
     if (mk) buf_printf(mv, "sp_%sArray_new()", mk);
     else emit_expr(c, vnode, mv);
   }

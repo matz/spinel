@@ -1067,6 +1067,8 @@ sp_bool sp_re_match_p_at(mrb_regexp_pattern *pat, const char *str, sp_int pos) {
   return sp_re_exec_ck(pat, str, slen, (sp_int)pos, NULL, 0, sp_str_is_binary(str)) > 0;
 }
 const char *sp_poly_class_name(sp_RbVal v);   /* lib/sp_poly_cold.c */
+extern sp_RbVal (*sp_class_user_to_str_fn)(sp_Class, int *);
+const char *sp_str_cmp_conv(sp_RbVal r, sp_RbVal obj);
 /* A boxed Regexp operand, as CRuby's reg_operand takes it: a String (or a
    shared String's bytes), a Symbol by its name, or a user object through its
    #to_str (the generated conversion bridge). nil is NULL, which every matcher
@@ -1080,6 +1082,19 @@ const char *sp_re_operand(sp_RbVal v, int strict) {SP_GC_ROOT_RBVAL(v);
   if (v.tag == SP_TAG_OBJ && v.cls_id >= 0 && v.v.p && sp_obj_to_str_fn) {
     const char *r = sp_String_cstr_nil(sp_obj_to_str_handle((int)v.cls_id, v.v.p));
     if (r) return r;
+  }
+  if (v.tag == SP_TAG_CLASS && v.cls_id != SP_CLASS_BY_NAME && sp_class_user_to_str_fn) {
+    int found = 0;
+    sp_RbVal r = sp_class_user_to_str_fn((sp_Class){v.v.i, NULL}, &found);
+    if (found) {
+      SP_GC_ROOT_RBVAL(r);
+      const char *s = sp_str_cmp_conv(r, v);
+      if (s) return s;
+      if (strict) {
+        const char *cn = sp_poly_class_name(v);
+        sp_raise_cls("TypeError", sp_sprintf("can't convert %s to String (%s#to_str gives NilClass)", cn, cn));
+      }
+    }
   }
   if (!strict) return NULL;
   if (v.tag == SP_TAG_BOOL)
@@ -1193,7 +1208,7 @@ sp_MatchData *sp_poly_match_data_at(sp_RbVal a, sp_RbVal b, sp_int pos) {SP_GC_R
   return sp_re_matchdata_at(p, s, pos);
 }
 sp_oint sp_poly_match_index(sp_RbVal a, sp_RbVal b) {SP_GC_ROOT_RBVAL(a);SP_GC_ROOT_RBVAL(b);
-  mrb_regexp_pattern *p; const char *s;
+  mrb_regexp_pattern *p; const char *s = NULL; SP_GC_ROOT_STR(s);
   /* the subject of `re =~ x` converts as reg_operand takes it */
   if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_REGEX) {
     p = a.v.p;

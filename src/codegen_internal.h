@@ -226,7 +226,7 @@ int masgn_value_changes(Compiler *c, int mw, int part);
 /* The kind of element i of multiple assignment mw's literal right side, a
    new typed Array its target holds as the general Array, which is built
    as one where it is made, so the target and the assignment's value hold
-   one Array: an Array its target's box keeps so (box_lift_marked), or one
+   one Array: an Array its target's box keeps so (repr_array_box_lift), or one
    a general Array target converts (CF_ARRAY_WIDEN). TY_UNKNOWN for any
    other element. */
 TyKind masgn_el_lift_from(Compiler *c, int mw, int i);
@@ -923,6 +923,8 @@ int brk_recv_is_read(Compiler *c, int recv);   /* codegen_call.c */
    that was active in the CALLER's context so nested `yield`s inside the
    passed block can chain back to the outermost caller's block. */
 int yield_block_out(int k);   /* codegen_iter.c */
+int yield_target_kept(int block, int saved_block);   /* codegen_iter.c */
+int yield_answering_block(const Compiler *c, TyKind *next, int *carried);   /* codegen_util.c */
 int yield_target_push(int block, int saved_block, const char *owner, int nren,
                       const char *brk, int brk_ebase);   /* codegen_iter.c */
 void yield_target_pop(int pushed, int saved_cur);
@@ -1540,6 +1542,7 @@ int ivar_slot_below(Compiler *c, int k, const char *nm);
 void emit_file_feature(const NodeTable *nt, int f, Buf *b);
 void emit_load_path_seed(Compiler *c, Buf *b);
 void native_load_flag(const NodeTable *nt, int id, char *buf, size_t n);
+void native_path_flag(const char *path, char *buf, size_t n);
 /* The statements of parentheses v that run before `tail`, the node their
    value comes from (through nested parentheses: vp_one's answer), into b,
    in order (codegen_fold.c). */
@@ -1837,11 +1840,7 @@ void emit_boxed_repr(Compiler *c, Repr source, const char *expr, Buf *b);
 /* The test that boxed value _t<tv> has a freeze of its own ahead of a reopened Object#freeze: the runtime's
    sp_poly_freeze_own_p, or an object of a program class under Module (codegen_poly_plan.c) */
 void emit_freeze_own_test(Compiler *c, int tv, Buf *b);
-/* Did the analysis mark `node`, a new Array of Integers, Floats or Strings
-   of kind t, one its holder keeps as the general Array (box_lift_arr: a
-   box, a Struct member's `super` argument, a general Array slot)? */
-int box_lift_marked(Compiler *c, int node, TyKind t);
-/* The new Array of kind t `node` builds (box_lift_marked's kinds), as the
+/* The new Array of kind t `node` builds (repr_array_box_lift's kinds), as the
    general Array; a nil (`s&.bytes`) stays NULL. */
 void emit_array_lifted(Compiler *c, int node, TyKind t, Buf *b);
 /* ...of the typed Array of kind t the plain text src (a temp) holds */
@@ -2075,12 +2074,8 @@ void emit_scope_local_ref(Compiler *c, Scope *s, const char *name, Buf *b);
 void emit_typed_elem_value(Compiler *c, int node, TyKind rt, Buf *b);
 void emit_typed_elem_hold(Compiler *c, int node, TyKind rt, const char *text, Buf *b);
 int emit_typed_elem_coerce(Compiler *c, int node, TyKind rt, const char *what, Buf *b);
-TyKind typed_elem_kind(TyKind rt);
-const char *typed_elem_sfx(TyKind rt);
 void emit_held_boxed_text(Compiler *c, TyKind held, const char *text, Buf *b);
 int hash_int_vals_nil(Compiler *c, int recv, TyKind rt);
-const char *typed_elem_store_sfx(TyKind rt);
-TyKind array_kind_ty(const char *k);
 const char *array_push_sfx(const char *k, const char *sfx);
 void emit_elem_entry(Buf *b, int hash, TyKind rt, const char *cname, const char *op, const char *nil_sfx);
 void emit_array_entry(Buf *b, const char *k, const char *op);
@@ -2099,11 +2094,6 @@ void bop_emit_plain_template(const BuiltinOp *row, const BopPlainArgs *a,
 void bop_emit_zero_template(const BuiltinOp *row, const char *recv_bytes,
                             const char *recv_handle, int want_handle, Buf *b);
 void emit_array_push_arg(Compiler *c, Buf *b, TyKind rt, const char *recv, int arg);
-TyKind typed_elem_held(TyKind rt);
-static inline int typed_elem_is_handle(TyKind rt) {
-  const TyTraits *tr = ty_traits_of(rt);
-  return tr && tr->elem_sfx && tr->elem_sfx[0] != '\0';
-}
 int typed_elem_hold_may_make(Compiler *c, int node, TyKind rt);
 int typed_elem_read_raw(TyKind rt, int id);
 int typed_elem_read_open(TyKind rt, int id, Buf *b);
@@ -2494,19 +2484,10 @@ void emit_repr_ctype(Compiler *c, Repr slot, Buf *b);
 void emit_storage_ctype(Compiler *c, TyKind t, Buf *b);
 const char *ptr_array_stamp(Compiler *c, TyKind t);   /* "SP_PTR_ELEM_x, cls" for sp_box_ptr_array_k (#4486) */
 const char *ptr_array_new_c(TyKind t);   /* the empty pointer array of kind t */
-/* "Int" / "Str" / "Float" for the sp_<K>Array_* runtime family. */
-const char *array_kind(TyKind t);
-int array_has_new_cap(const char *k);
-/* "Poly" / "Ptr" / array_kind, for a loop that walks the container. "Ptr" is
-   a nested numeric table (sp_PtrArray of row pointers). */
-const char *array_iter_kind(TyKind t);
 /* The receiver of an Array mutator, refused when frozen: CRuby's modify
    check runs before the mutator looks at its arguments, so a call that
    changes nothing still raises FrozenError. Answers the receiver. */
 void emit_array_frozen_checked(Compiler *c, int recv, TyKind rt, Buf *b);
-/* The class id sp_raise_frozen_array_at names for an Array of kind rt;
-   NULL for a type that is not an Array. */
-const char *array_frozen_cls(TyKind rt);
 /* An Array mutator's index or count as an sp_int, for a mutator CRuby
    converts it in only after its modify check (pop(n), shift(n), insert,
    slice!, []=). Anything but a plain Integer (nil, a String, a Float, an
@@ -2518,7 +2499,6 @@ void emit_index_after_frozen(Compiler *c, int arg, int t, TyKind rt, int always,
 /* Is arg an index that converts, and so may raise or run a #to_int: anything
    but a plain Integer (codegen_call.c) */
 int poly_index_converts(Compiler *c, int node);
-const char *array_to_poly_fn(TyKind t);
 void emit_fresh_lift_recv(Compiler *c, int recv, Buf *b);
 int call_unanswered_boxed(Compiler *c, int id);
 int call_never_returns(Compiler *c, int id);
@@ -3084,6 +3064,7 @@ int block_given_tail_then_last(Compiler *c, int last);
 int call_forwards_own_block(Compiler *c, int cid);
 int is_blk_param_call(Compiler *c, int node, int mi);
 int is_yield_or_blk_param_call(Compiler *c, int node);
+int nt_subtree_yields(const NodeTable *nt, int id, int in_blocks);
 int ie_block_body(Compiler *c, int blk);
 int sclass_value_call(Compiler *c, int id);
 void refuse_sclass_reflect_call(Compiler *c, int id);

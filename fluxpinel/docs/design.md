@@ -1320,9 +1320,10 @@ such method from the source, and runs it on the native object.
   instance variable through the table of the default `inspect`
   (section 5.1).
 - **A write of an instance variable.** The interpreter has no conversion
-  to the C type of the field. A write on a native object raises
-  `NotImplementedError`. A filled method that writes one is in the list
-  with a note.
+  to the C type of the field. A write of a variable that the native
+  class names raises `NotImplementedError`. A filled method that writes
+  one is in the list with a note. A variable that the native class does
+  not name has no field, and the interpreter keeps it (section 5.1).
 - **Two copies of a private method.** Native code calls the native
   copy. A filled method calls the copy of the interpreter. The source is
   the same.
@@ -2769,8 +2770,24 @@ owns the socket, and gives each line to the session.
     container kind takes the box from the C type of its field.
   - An ivar that the object has not set reads as nil, as in CRuby.
   - A class that defines its own `inspect` has no row, so its ivars are a
-    gap. A write of an ivar is a gap too: it needs a conversion to the
-    type of the field.
+    gap.
+  - A write of an ivar with a field raises `NotImplementedError`: it
+    needs a conversion to the type of the field.
+  - An ivar that the kernel does not name has no field. A script writes
+    such an ivar, for example `@user ||= find_user` in a method of a
+    loaded file. The ivar lives in the table of the object in the
+    runtime (`sp_bivar_set`), which the collector marks while the
+    object lives.
+  - For a script, `instance_variables` lists such an ivar after the
+    fields, and `dup` and `clone` keep it.
+  - AOT code does not see such an ivar, and gives no error. These
+    places of AOT code answer with no such ivar:
+    - `instance_variables`, `instance_variable_get` and
+      `instance_variable_defined?`
+    - `inspect`
+    - a copy by `dup` or `clone`, and a copy through Marshal
+  - AOT code of a kernel with a computed `instance_variable_set` of its
+    own reads the table, and sees such an ivar in each of these places.
 - **Redefinition.** A script replaces a method only through a method table.
   AOT code that calls a method directly keeps the old method.
 

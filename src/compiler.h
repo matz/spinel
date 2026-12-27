@@ -38,6 +38,7 @@ int sp_feature_root_list(const char *const **out);
 
 /* Method visibility (see ClassInfo.vis_names). Default/absent is public. */
 enum { SP_VIS_PUBLIC = 0, SP_VIS_PRIVATE = 1, SP_VIS_PROTECTED = 2 };
+enum { SP_VIS_ABOVE = 3 };   /* (a visibility cell's: no word of the class has run, the one above it tells) */
 
 /* Where a slot's type degraded to untyped: the answer to "why did this
    widen", which --warn-widen prints as notes under the warning and
@@ -780,6 +781,8 @@ typedef struct {
                         yield answers poly, so everything it feeds widens with
                         it and one body serves every call site (#3399). */
   int is_lowered_yield; /* self-recursive yield method lowered to &block (sp_Proc) form */
+  int entry_yields;     /* a yielding version an entry runs: spliced there once, its yield a call on the entry's block
+                           parameter for every caller's block */
   int ctor_cycle;       /* a yielding initialize on a cycle of `new` sites that
                            splice it, or a yielding method on such a cycle
                            (mark_ctor_cycles): its strongly connected
@@ -2035,6 +2038,7 @@ typedef struct {
   CextExtension *cext_extensions;
   int n_cext_extensions;
   int parsed_nodes;     /* the node count analyze_program starts with: a node below it is the program's own text */
+  int kernel_ahead_calls;   /* desugar_kernel_name_ahead split a call: its arms are nodes made after the parse */
   int block_arg_conv;   /* cplan_block_arg: 0 not asked, 1 only the builtins convert a `&` value, 2 the program defines a converter */
   CextClass *cext_classes;
   int n_cext_classes;
@@ -2290,6 +2294,20 @@ typedef struct {
        analysis cannot bound (a boxed value it cannot trace, a computed
        send): every class a read of presence reached counts as listed */
     int list_any;
+    /* Object#inspect, through a `super` in an inspect of the program's with
+       no inspect of the program's above, or a version dispatcher's arm that
+       runs the builtin (sup_site, in class sup_own and method scope sup_sc);
+       the inspects of the program's an inspect of class reach_cls runs
+       (reach_sc; reach_tab where the record named no version, so a version
+       dispatcher may run first); and the inspects one hands a call on to
+       (edge_from to edge_to: a super into one above, or a dispatcher's arm,
+       edge_pin). A super shows the ivars only of an object whose inspect
+       runs its method (an_presence_supers). */
+    int *sup_site, *sup_own, *sup_sc, nsup, csup;
+    int *reach_cls, *reach_sc, nreach, creach;
+    unsigned char *reach_tab;
+    int *edge_from, *edge_to, nedge, cedge;
+    unsigned char *edge_pin;
     unsigned ivs_gen;
     struct KnIdx *kn_writes, *kn_callwrites;
   } pres;
@@ -3814,6 +3832,7 @@ const char *const_get_io_const(Compiler *c, int recv, const int *argv, int argc,
 int        builtin_owners_of_const(Compiler *c, const char *nm, const char **owners, TyKind *tys, int max, TyKind *rt);   /* analyze_infer.c: the builtins whose own constant nm a Class value reads */
 const char *local_static_builtin(Compiler *c, int node);   /* analyze_util.c: the builtin every write of a local assigns (`x = Float`), or NULL */
 const char *builtin_scoped_const_name_at(int i);   /* the i-th name builtin_scoped_const_type knows, of any builtin; NULL past the last */
+TyKind     const_path_maybe_builtin_type(Compiler *c, int par, const char *nm);   /* analyze_infer.c: the builtin constant's where the parent may be the builtin of its name */
 int        builtin_io_par(Compiler *c, int par_id);   /* analyze_infer.c: the IO or File a constant reference has as its name is the builtin, -1 for the name alone */
 int        const_get_own_arg(Compiler *c, int recv, const int *argv, int argc, const char *nm, int rk);   /* analyze_infer.c: const_get(name, false), and nil for a program class, IO and File */
 int        builtin_io_const_own(Compiler *c, int recv, const char *nm);   /* analyze_infer.c: IO's SEEK_* and event masks, File's separators */

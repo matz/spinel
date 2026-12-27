@@ -175,7 +175,7 @@ typedef struct FxClass {
   int tmpname;                      /* anon, and set_temporary_name or a constant of an
                                        anonymous module gave it the name */
   int name_walk;                    /* the fx_name_nested walk that renamed it last */
-  const char *mask_key;             /* a class of the program's key of a
+  char mask_key[24];                /* a class of the program's key of a
                                        Thread.handle_interrupt mask (fx_class_key) */
   const char **old_names;           /* the names it had before name, which an exception
                                        built under one carries (fx_class_named_any) */
@@ -1009,6 +1009,52 @@ static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
 static void fx_comparable_eq(sp_RbVal r, sp_RbVal arg, sp_RbVal *out);
 /* The real path of this binary (fx_exe_path of main.c): RbConfig.ruby. */
 static const char *fx_exe_real;
+/* The libraries and the build kit. The Makefile names their paths
+   (FX_PACKAGES_DIR, FX_BUILTINS_DIR, FX_LIB_DIR, FX_KIT_CONF); a build in
+   a spinel checkout also names the checkout, FX_ROOT, and the path of the
+   binary in it, FX_ROOT_EXE. A binary that moved with the files of its
+   checkout (a copy, or an archive unpacked on another machine) reads the
+   files of the tree it is in: each of the four paths is then the path
+   under that tree when the file is there, else the path of the Makefile
+   (fx_relocated, load.c). */
+#if defined(FX_ROOT) && !defined(FX_EMBED)
+#define FX_RELOCATABLE 1
+static const char *fx_moved_root(void);
+static const char *fx_relocated(const char *path);
+static const char fx_packages_dir_built[] = FX_PACKAGES_DIR, fx_builtins_dir_built[] = FX_BUILTINS_DIR,
+                  fx_lib_dir_built[] = FX_LIB_DIR;
+#undef FX_PACKAGES_DIR
+#undef FX_BUILTINS_DIR
+#undef FX_LIB_DIR
+#define FX_PACKAGES_DIR fx_relocated(fx_packages_dir_built)
+#define FX_BUILTINS_DIR fx_relocated(fx_builtins_dir_built)
+#define FX_LIB_DIR fx_relocated(fx_lib_dir_built)
+#ifdef FX_KIT_CONF
+static const char fx_kit_conf_built[] = FX_KIT_CONF;
+#undef FX_KIT_CONF
+#define FX_KIT_CONF fx_relocated(fx_kit_conf_built)
+#endif
+#endif
+/* dir followed by rel ("/thread_group.rb"): a path made once with malloc and
+   kept, so nothing the collector owns is held while more are made (a String
+   of sp_sprintf, freed by a collection between two comparisons). dir is
+   FX_LIB_DIR or another: kept for good (a literal, or fx_relocated's). */
+#include <pthread.h>
+static const char *fx_dir_path(const char *dir, const char *rel) {
+  static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+  static struct { const char *dir, *rel; char *path; } memo[64];
+  static int n;
+  pthread_mutex_lock(&lock);
+  for (int i = 0; i < n; i++)
+    if (!strcmp(memo[i].dir, dir) && !strcmp(memo[i].rel, rel)) { char *p = memo[i].path; pthread_mutex_unlock(&lock); return p; }
+  size_t len = strlen(dir) + strlen(rel) + 1;
+  char *p = malloc(len);
+  if (!p) { fprintf(stderr, "fluxpinel: out of memory\n"); exit(1); }
+  snprintf(p, len, "%s%s", dir, rel);
+  if (n < 64) { memo[n].dir = dir; memo[n].rel = rel; memo[n].path = p; n++; }
+  pthread_mutex_unlock(&lock);
+  return p;
+}
 static void fx_autoload_ran(const char *path);
 static int fx_autoload_provided(const char *path);
 static int fx_autoload_provided_quiet(const char *path);

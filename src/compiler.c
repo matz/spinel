@@ -825,6 +825,14 @@ void comp_free(Compiler *c) {
   free_str_vec(c->pres.names, c->pres.n);
   free(c->pres.flags); free(c->pres.dyn); free(c->pres.obs);
   c->pres.obs = NULL; c->pres.obs_n = 0;
+  free(c->pres.sup_site); free(c->pres.sup_own); free(c->pres.sup_sc);
+  free(c->pres.reach_cls); free(c->pres.reach_sc); free(c->pres.reach_tab);
+  free(c->pres.edge_from); free(c->pres.edge_to); free(c->pres.edge_pin);
+  c->pres.sup_site = c->pres.sup_own = c->pres.sup_sc = NULL;
+  c->pres.reach_cls = c->pres.reach_sc = NULL; c->pres.reach_tab = NULL;
+  c->pres.edge_from = c->pres.edge_to = NULL; c->pres.edge_pin = NULL;
+  c->pres.nsup = c->pres.csup = c->pres.nreach = c->pres.creach = 0;
+  c->pres.nedge = c->pres.cedge = 0;
   ivar_order_forget(c);
   ivs_index_free(c);
   free(c->splat_views); c->splat_views = NULL; c->nsplat_views = 0;
@@ -3838,6 +3846,14 @@ static int chain_lookup_at(Compiler *c, int class_id, const char *name, int *def
     int m = sm_lookup(c, cid, rn, is_cm);
     if (m >= 0) { IMEMO_DEP_SCOPE(m); mi = m; dc = cid; break; }
     root = cid;
+    /* (the class a Struct or Data builder makes answers its builtins, members and keyword_init?, on its own
+       singleton, ahead of the classes above it: a `def self.members` of Object's is not S.members; a subclass's
+       chain goes on to that class) */
+    const ClassInfo *rk = &c->classes[cid];
+    int rp = rk->parent;
+    if (is_cm == 1 && (rk->is_struct || rk->is_data) && is_record_class_cmethod(rn, rk->is_data) &&
+        !(rp >= 0 && (c->classes[rp].is_struct || c->classes[rp].is_data)))
+      break;
   }
   /* (past the chain's root, the builtin classes and modules its builtin superclass descends from: the program's
      reopening of one, `class Exception; def m` above `class E < RuntimeError`, holds the instance methods it adds) */
@@ -4544,8 +4560,13 @@ static int arysub_call_flags(Compiler *c, int id, int hash, int args_builtin, co
   int blk = nt_ref(c->nt, id, "block") >= 0;
   /* and every Hash kind the Hash family's */
   TyKind fam = hash == 4 ? TY_RANGE : hash == 3 ? TY_TIME : hash == 2 ? TY_STRING : hash ? TY_POLY_POLY_HASH : TY_POLY_ARRAY;
-  return args_builtin ? bop_args_as_builtin(fam, n, argc, blk)
-                      : bop_answers_self(fam, n, argc, blk);
+  if (args_builtin) return bop_args_as_builtin(fam, n, argc, blk);
+  int r = bop_answers_self(fam, n, argc, blk);
+  /* (a splat may hold nothing: `reverse_each(*a) { }` answers as with no argument) */
+  int rest = 0;
+  const int *av = nt_call_args(c->nt, id, &argc);
+  for (int k = 0; k < argc; k++) rest += nt_kind(c->nt, av[k]) != NK_SplatNode;
+  return r || rest == argc ? r : bop_answers_self(fam, n, rest, blk);
 }
 int comp_arysub_answer(Compiler *c, int id, int hash) { return arysub_call_flags(c, id, hash, 0, nt_str(c->nt, id, "name")); }
 /* Array's answer to call `id` is its receiver -- always (BOPF_SELF) or when
@@ -9206,9 +9227,10 @@ const char *comp_super_name(Compiler *c, int parent, const Scope *s) {
   /* The nearest ancestor that defines the method decides: its own clone when
      it yields, else its plain method. Asking the chain for the clone found a
      grandparent's and skipped a parent that overrides without yielding
-     (CodeRabbit on #4996). */
+     (CodeRabbit on #4996). One lowered since to take its block as a proc is
+     a function of its own, which the super calls as any other call does. */
   int bm = call_target(c, -1, parent, base, CT_REACH | (s->is_cmethod ? CT_CMETHOD : 0), NULL);
-  return bm >= 0 && c->scopes[bm].pf_clone ? name : base;
+  return bm >= 0 && c->scopes[bm].pf_clone && c->scopes[bm].yields ? name : base;
 }
 
 /* The sp_poly_enum_proc op for a block-carrying Enumerable name, or NULL.

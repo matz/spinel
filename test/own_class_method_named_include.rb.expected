@@ -1,0 +1,5 @@
+[:own_include, 3]
+[:own_include, 4]
+[[:own_include, 5], [:own_prepend, 5]]
+[:own_include, 6]
+7

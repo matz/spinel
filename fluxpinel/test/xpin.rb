@@ -988,6 +988,24 @@ def section_select(checks, root, _prefix, _sources)
     checks << ["select: the rule leaves an include or a prepend with #{title}",
                st.success? && out.lines.last == "xpin: the interpreter runs all of the program: #{reason}\n", out + err]
   end
+  # bin/memo.rb: the file that the interpreter runs sets instance
+  # variables that the compiled class does not name, on a compiled object
+  want_memo, = Open3.capture2("ruby", "bin/memo.rb", chdir: dir)
+  _, err, st = run(XPIN, "compile", "--select", "bin/memo.rb", "-o", "memo", dir: dir)
+  head = "xpin: bin/memo.rb:19: the interpreter runs the load\nxpin: built memo with the interpreter for that place in "
+  checks << ["select: a program whose loaded file sets instance variables of a compiled object",
+             st.success? && err.start_with?(head), err]
+  out, err, st = run(File.join(dir, "memo"), dir: dir)
+  checks << ["select: the interpreter keeps an instance variable with no field, with the output of CRuby",
+             st.success? && out == want_memo && err.empty?, out + err]
+  out, err, st = Open3.capture3(ENV_OF_RUN.merge("SPINEL_GC_STRESS" => "2", "SPINEL_GC_VERIFY" => "1"),
+                                File.join(dir, "memo"), chdir: dir)
+  checks << ["select: the binary with those variables gives that output with the stress of the collector",
+             st.success? && out == want_memo && err.empty?, out + err]
+  out, err, st = run(File.join(dir, "memo"), "memo_field", dir: dir)
+  checks << ["select: a write of a variable that the compiled class names raises NotImplementedError",
+             st.success? && out == "200\nthe interpreter does not write @status of a native Request\n200\n" && err.empty?,
+             out + err]
   # bin/names.rb: the file that the interpreter runs reads constants of
   # the program and calls methods of its top level
   want_names, = Open3.capture2("ruby", "bin/names.rb", chdir: dir)

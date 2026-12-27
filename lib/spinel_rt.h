@@ -4591,6 +4591,13 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_range_new_box(sp_RbVal f, sp_RbVal l, 
                                          sp_poly_frange_bits(f, 1, 4) | sp_poly_frange_bits(l, 2, 8)));
   return sp_box_range(sp_range_new_pend(sp_range_lo_bound(f), l, x));
 }
+/* The same of a Range that is only walked (codegen's range_rat_walk): from an Integer begin a Rational end stops
+   the walk at the last Integer it admits, as sp_for_range has it (and one from nil raises its TypeError). */
+static SP_O0_INLINE SP_UNUSED sp_RbVal sp_range_walk_box(sp_RbVal f, sp_RbVal l, sp_int x) {
+  if ((sp_poly_is_rational(l) || sp_poly_is_brat(l)) && (f.tag == SP_TAG_INT || f.tag == SP_TAG_BIGINT || f.tag == SP_TAG_NIL))
+    return sp_box_range(sp_range_new_pend_walk(sp_range_lo_bound(f), l, x));
+  return sp_range_new_box(f, l, x);
+}
 /* Kernel#rand / Random#rand over a Range known only at run time (a parameter,
    a boxed value), as CRuby's: an open side is Errno::EDOM, an empty range nil
    for Kernel#rand and ArgumentError for Random#rand, an end written as a
@@ -6082,8 +6089,9 @@ static SP_O0_INLINE sp_RbVal sp_poly_int_pred(sp_RbVal v) {
 static SP_O0_INLINE sp_Bigint *sp_poly_int_operand(sp_RbVal v, const char *m) {
   if (v.tag == SP_TAG_INT) return sp_bigint_new_int(v.v.i);
   if (v.tag == SP_TAG_BIGINT) return (sp_Bigint *)v.v.p;
+  if (m[0] == 'g' || m[0] == 'l') sp_raise_cls("TypeError", "not an integer");   /* (gcd, lcm and gcdlcm convert nothing) */
   sp_raise_cls("TypeError", sp_sprintf("%s can't be coerced into Integer", sp_convert_src_name(v)));
-  (void)m; return NULL;
+  return NULL;
 }
 /* Integer#pow(e) on a boxed receiver: only an Integer has pow (a Float
    has `**` alone), so any other value is CRuby's NoMethodError, with the
@@ -6248,6 +6256,7 @@ static SP_O0_INLINE SP_UNUSED sp_int sp_poly_seed_arg(sp_RbVal v) {
   return sp_poly_to_int_arg(v);
 }
 sp_IntArray *sp_poly_int_digits(sp_RbVal v, sp_int base);
+sp_PolyArray *sp_poly_int_digits_v(sp_RbVal v, sp_RbVal base);
 static SP_O0_INLINE sp_int sp_poly_int_bit(sp_RbVal v, sp_int i) {
   if (v.tag == SP_TAG_INT) return sp_int_bit(v.v.i, i);
   if (v.tag != SP_TAG_BIGINT) sp_raise_poly_nomethod("[]", v);
@@ -10669,7 +10678,11 @@ static SP_O0_INLINE sp_PolyArray *sp_bivar_list(sp_RbVal o) {
   sp_ivtbl_tables_lock();
   sp_SymPolyHash *t = key ? (sp_SymPolyHash *)sp_ivtbl_get(key) : NULL;
   SP_GC_ROOT(t);
-  for (sp_int i = 0; t && i < SP_HLEN(t); i++) if (!sp_bivar_marker_p(t->order[i])) sp_PolyArray_push(a, sp_box_sym(t->order[i]));
+  for (sp_int i = 0; t && i < SP_HLEN(t); i++) {
+    if (sp_bivar_marker_p(t->order[i])) continue;
+    if (a->len == a->cap) sp_PolyArray_grow(a);
+    a->data[a->len++] = sp_box_sym(t->order[i]);
+  }
   sp_ivtbl_tables_unlock();
   return a;
 }
@@ -11692,6 +11705,8 @@ sp_PolyArray *sp_poly_hash_sum_arr(sp_RbVal v, sp_PolyArray *init);
 sp_SymPolyHash *sp_timev_deconstruct_all(sp_Time t);
 static sp_SymPolyHash *sp_time_deconstruct_all(const sp_Time *t) SP_UNUSED;
 static SP_O0_INLINE sp_SymPolyHash *sp_time_deconstruct_all(const sp_Time *t) { return sp_timev_deconstruct_all(*t); }
+sp_FloatArray *sp_tms_deconstruct(sp_Tms tms);
+sp_SymPolyHash *sp_tms_deconstruct_keys(sp_Tms tms);
 sp_RbVal sp_enum_first_boxed(sp_RbVal v);   /* fwd: an Enumerator's first item */
 sp_RbVal sp_poly_first(sp_RbVal v);
 sp_RbVal sp_poly_last(sp_RbVal v);
@@ -13957,6 +13972,10 @@ static SP_O0_INLINE void sp_poly_print_to(sp_RbVal recv, sp_RbVal v) {
   SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(v);
   sp_poly_write_through(recv, "print", 1, &v);
 }
+/* print's $\ after its arguments, where one is set */
+static SP_O0_INLINE void sp_poly_print_ors_to(sp_RbVal recv) {
+  if (sp_ors) sp_poly_print_to(recv, sp_box_nullable_str(sp_ors));
+}
 /* File.fnmatch, by CRuby's rules; the flags are SP_FNM_* (sp_io.h) */
 sp_bool sp_file_fnmatch(const char *pat, const char *path, sp_int flags);
 const char *sp_file_dirname(const char *path);
@@ -15007,7 +15026,7 @@ void sp_poly_cycle_recv_chk(sp_RbVal v);
    RangeError CRuby raises for a Bignum, which no count can be. The receiver
    is checked first: a receiver without cycle raises NoMethodError before
    its argument is converted, as in CRuby. */
-sp_int sp_poly_cycle_count(sp_RbVal v, sp_RbVal n);
+sp_Enumerator *sp_poly_cycle_arg(sp_RbVal v, sp_RbVal n);
 sp_Enumerator *sp_poly_cycle_n(sp_RbVal v, sp_int n);
 /* blockless cycle with no count on a boxed receiver: the endless
    Enumerator over the same items. */
@@ -15314,6 +15333,9 @@ sp_Enumerator *sp_enum_reenum(sp_Enumerator *e);   /* Enumerator#to_enum with no
 /* a blockless Enumerable call on an Enumerator (`e.select`): a new Enumerator over e's each, as long as e, named meth */
 sp_Enumerator *sp_enum_reenum_named(sp_Enumerator *e, const char *meth);
 sp_Enumerator *sp_poly_enum_named(sp_RbVal v, const char *m);
+sp_Enumerator *sp_poly_enum_find_or(sp_Enumerator *e, sp_RbVal v, const char *m, sp_RbVal call, sp_RbVal ifnone);
+sp_Enumerator *sp_poly_enum_renamed(sp_Enumerator *e, sp_RbVal v, const char *m);
+void sp_poly_walk_check(sp_RbVal v, const char *m);
 /* A walker over a generator or endless Enumerator: a fresh enumerator on
    the same source with a fiber and cursor of its own (the source's #next
    position is neither read nor moved), which pulls an item only when the

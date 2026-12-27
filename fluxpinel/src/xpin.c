@@ -127,9 +127,11 @@ static int fx_xpin(int *argcp, char ***argvp) {
 #ifdef FX_KIT_CONF
       char **with = malloc(sizeof *with * (size_t)(argc + 4));
       with[0] = argv[0];
-      with[1] = FX_LIB_DIR "/fluxpinel/xpin.rb";
+      size_t xl = strlen(FX_LIB_DIR) + sizeof "/fluxpinel/xpin.rb";
+      with[1] = malloc(xl);
+      snprintf(with[1], xl, "%s/fluxpinel/xpin.rb", FX_LIB_DIR);
       with[2] = (char *)prog;
-      with[3] = FX_KIT_CONF;
+      with[3] = (char *)FX_KIT_CONF;
       for (int k = 1; k <= argc; k++) with[k + 3] = argv[k];
       *argcp = argc + 3;
       *argvp = with;

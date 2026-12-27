@@ -294,6 +294,7 @@ static size_t mv_pat_at(const MvPat *pt, const char *s) {
 
 /* ---- the methods the evaluators run on a value ---- */
 
+enum { MV_SUB_LONGEST = 1 << 20 };   /* (each match may put in a String as long as the receiver: not known past it) */
 int mv_sub(Mv r, const MvPat *pt, const char *rep, int all, Mv *out) {
   if (r.k != MV_STR || !mv_ascii(r.s) || strchr(rep, '\\')) return 0;
   MvBuf b = {0};
@@ -302,6 +303,7 @@ int mv_sub(Mv r, const MvPat *pt, const char *rep, int all, Mv *out) {
     size_t m = (all || !did) ? mv_pat_at(pt, p) : 0;
     if (m) { mvb_puts(&b, rep); p += m; did = 1; }
     else mvb_putn(&b, p++, 1);
+    if (b.len > MV_SUB_LONGEST) { free(b.p); return 0; }
   }
   *out = mv_str(b.p ? b.p : "", b.len, MV_STR); free(b.p);
   return 1;

@@ -426,10 +426,6 @@ spinel: 2 refusals, nothing written
 spinel: test/reject/attr_macro_module_eval_by_method_object.rb:8: module_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: test/reject/attr_macro_module_eval_by_method_object.rb:18: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
 spinel: 2 refusals, nothing written
-== test/reject/attr_reader_in_extended_module_method_subclass_super.rb [default] rc=1
-spinel: test/reject/attr_reader_in_extended_module_method_subclass_super.rb:8: Module#attr_reader in a method body is not supported where a subclass's method of the name calls super: the method it defines would be found before that body runs (see docs/limitations.md)
-== test/reject/attr_reader_in_extended_module_method_subclass_super.rb [promote] rc=1
-spinel: test/reject/attr_reader_in_extended_module_method_subclass_super.rb:8: Module#attr_reader in a method body is not supported where a subclass's method of the name calls super: the method it defines would be found before that body runs (see docs/limitations.md)
 == test/reject/attr_splat_in_singleton_class.rb [default] rc=1
 spinel: test/reject/attr_splat_in_singleton_class.rb:5: attr_accessor with a splat of anything but a constant Array literal of Symbols or Strings (written once, ahead of the call, and never changed) is not supported; name the attributes (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -751,6 +747,12 @@ spinel: test/reject/body_include_computed_module.rb:6: include in a method body 
 spinel: 1 refusal, nothing written
 == test/reject/body_include_computed_module.rb [promote] rc=1
 spinel: test/reject/body_include_computed_module.rb:6: include in a method body of a module the run computes, a builtin module, or a module with a mixin hook (`included` or `append_features`) is not supported: the mixin takes effect only when the method runs, and the class's ancestry has no version for it. Write `include M` with a constant inside `class K ... end` instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/body_include_computed_module_beside_own_include.rb [default] rc=1
+spinel: test/reject/body_include_computed_module_beside_own_include.rb:7: include in a method body of a module the run computes, a builtin module, or a module with a mixin hook (`included` or `append_features`) is not supported: the mixin takes effect only when the method runs, and the class's ancestry has no version for it. Write `include M` with a constant inside `class K ... end` instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/body_include_computed_module_beside_own_include.rb [promote] rc=1
+spinel: test/reject/body_include_computed_module_beside_own_include.rb:7: include in a method body of a module the run computes, a builtin module, or a module with a mixin hook (`included` or `append_features`) is not supported: the mixin takes effect only when the method runs, and the class's ancestry has no version for it. Write `include M` with a constant inside `class K ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/body_include_hook_module.rb [default] rc=1
 spinel: test/reject/body_include_hook_module.rb:7: include in a method body of a module the run computes, a builtin module, or a module with a mixin hook (`included` or `append_features`) is not supported: the mixin takes effect only when the method runs, and the class's ancestry has no version for it. Write `include M` with a constant inside `class K ... end` instead (see docs/limitations.md)
@@ -2748,10 +2750,6 @@ spinel: 1 refusal, nothing written
 == test/reject/comparable_copy_alias_kernel_name.rb [promote] rc=1
 spinel: test/reject/comparable_copy_alias_kernel_name.rb:15: unsupported puts argument: node N (CallNode `qa`) recv=StringNode/ty6 argc=0
 spinel: 1 refusal, nothing written
-== test/reject/comparable_copy_alias_kernel_name_rational.rb [default] rc=1
-spinel: test/reject/comparable_copy_alias_kernel_name_rational.rb:11: unsupported puts argument: node N (CallNode `qa`) recv=CallNode/ty14 argc=0
-spinel: 1 refusal, nothing written
-== test/reject/comparable_copy_alias_kernel_name_rational.rb [promote] rc=0
 == test/reject/comparable_copy_alias_method_kernel_name_rational.rb [default] rc=1
 spinel: test/reject/comparable_copy_alias_method_kernel_name_rational.rb:11: unsupported puts argument: node N (CallNode `qa`) recv=CallNode/ty14 argc=0
 spinel: 1 refusal, nothing written
@@ -2761,12 +2759,6 @@ spinel: test/reject/comparable_copy_const_class_alias_kernel_name.rb:13: unsuppo
 spinel: 1 refusal, nothing written
 == test/reject/comparable_copy_const_class_alias_kernel_name.rb [promote] rc=1
 spinel: test/reject/comparable_copy_const_class_alias_kernel_name.rb:13: unsupported puts argument: node N (CallNode `qa`) recv=StringNode/ty6 argc=0
-spinel: 1 refusal, nothing written
-== test/reject/comparable_copy_own_kernel_name.rb [default] rc=1
-spinel: test/reject/comparable_copy_own_kernel_name.rb:12: unsupported puts argument: node N (CallNode `qa`) recv=StringNode/ty6 argc=0
-spinel: 1 refusal, nothing written
-== test/reject/comparable_copy_own_kernel_name.rb [promote] rc=1
-spinel: test/reject/comparable_copy_own_kernel_name.rb:12: unsupported puts argument: node N (CallNode `qa`) recv=StringNode/ty6 argc=0
 spinel: 1 refusal, nothing written
 == test/reject/comparable_copy_prepended_alias_kernel_name.rb [default] rc=1
 spinel: test/reject/comparable_copy_prepended_alias_kernel_name.rb:15: unsupported puts argument: node N (CallNode `qa`) recv=StringNode/ty6 argc=0
@@ -2910,10 +2902,6 @@ spinel: test/reject/concern_unexpanded_hook_block_aliased_catch.rb:41: a mixin h
 spinel: test/reject/concern_unexpanded_hook_block_aliased_loop.rb:41: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
 == test/reject/concern_unexpanded_hook_block_aliased_loop.rb [promote] rc=1
 spinel: test/reject/concern_unexpanded_hook_block_aliased_loop.rb:41: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
-== test/reject/concern_unexpanded_hook_block_defines.rb [default] rc=1
-spinel: test/reject/concern_unexpanded_hook_block_defines.rb:41: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
-== test/reject/concern_unexpanded_hook_block_defines.rb [promote] rc=1
-spinel: test/reject/concern_unexpanded_hook_block_defines.rb:41: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
 == test/reject/concern_unexpanded_hook_block_do_while.rb [default] rc=1
 spinel: test/reject/concern_unexpanded_hook_block_do_while.rb:42: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
 == test/reject/concern_unexpanded_hook_block_do_while.rb [promote] rc=1
@@ -2926,26 +2914,14 @@ spinel: test/reject/concern_unexpanded_hook_block_looped.rb:35: a mixin hook tha
 spinel: test/reject/concern_unexpanded_hook_block_nested.rb:42: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
 == test/reject/concern_unexpanded_hook_block_nested.rb [promote] rc=1
 spinel: test/reject/concern_unexpanded_hook_block_nested.rb:42: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
-== test/reject/concern_unexpanded_hook_block_reopened.rb [default] rc=1
-spinel: test/reject/concern_unexpanded_hook_block_reopened.rb:42: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
-== test/reject/concern_unexpanded_hook_block_reopened.rb [promote] rc=1
-spinel: test/reject/concern_unexpanded_hook_block_reopened.rb:42: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
 == test/reject/concern_unexpanded_hook_block_sent_tap.rb [default] rc=1
 spinel: test/reject/concern_unexpanded_hook_block_sent_tap.rb:40: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
 == test/reject/concern_unexpanded_hook_block_sent_tap.rb [promote] rc=1
 spinel: test/reject/concern_unexpanded_hook_block_sent_tap.rb:40: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
-== test/reject/concern_unexpanded_hook_dependency.rb [default] rc=1
-spinel: test/reject/concern_unexpanded_hook_dependency.rb:23: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
-== test/reject/concern_unexpanded_hook_dependency.rb [promote] rc=1
-spinel: test/reject/concern_unexpanded_hook_dependency.rb:23: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
 == test/reject/concern_unexpanded_hook_fifth_eval.rb [default] rc=1
 spinel: test/reject/concern_unexpanded_hook_fifth_eval.rb:44: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
 == test/reject/concern_unexpanded_hook_fifth_eval.rb [promote] rc=1
 spinel: test/reject/concern_unexpanded_hook_fifth_eval.rb:44: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
-== test/reject/concern_unexpanded_hook_include_on_its_line.rb [default] rc=1
-spinel: test/reject/concern_unexpanded_hook_include_on_its_line.rb:20: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
-== test/reject/concern_unexpanded_hook_include_on_its_line.rb [promote] rc=1
-spinel: test/reject/concern_unexpanded_hook_include_on_its_line.rb:20: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
 == test/reject/cond_builtin_reopen_block_def.rb [default] rc=1
 spinel: test/reject/cond_builtin_reopen_block_def.rb:6: a def under a condition only the run time decides, of a name another method answers (a builtin's, another def's or an accessor's), is not supported: which one answers when the branch did not run is not known at compile time; see docs/limitations.md
 spinel: 1 refusal, nothing written
@@ -3272,6 +3248,10 @@ spinel: 1 refusal, nothing written
 == test/reject/conversion_hook_trueclass_to_str.rb [promote] rc=1
 spinel: test/reject/conversion_hook_trueclass_to_str.rb:8: an implicit conversion of a value of class TrueClass through TrueClass#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/core_kernel_name_alias_and_def.rb [default] rc=1
+spinel: test/reject/core_kernel_name_alias_and_def.rb:5: a bare call of a Kernel function's name that one core class aliases to a builtin method and another definition names too is not supported
+== test/reject/core_kernel_name_alias_and_def.rb [promote] rc=1
+spinel: test/reject/core_kernel_name_alias_and_def.rb:5: a bare call of a Kernel function's name that one core class aliases to a builtin method and another definition names too is not supported
 == test/reject/data_define_runtime_member_name.rb [default] rc=1
 spinel: test/reject/data_define_runtime_member_name.rb:5: Data.define with a member name known only at run time (an argument the compiler cannot compute): write the names, or a constant of literal symbols
 == test/reject/data_define_runtime_member_name.rb [promote] rc=1
@@ -3500,18 +3480,6 @@ spinel: test/reject/define_singleton_method_sent_eval_block.rb:8: Object#define_
 spinel: test/reject/define_singleton_method_sent_eval_block.rb:9: Object#define_singleton_method is not supported by AOT compilation: a per-object method table would have to be consulted on every call, but each call site is a direct C call to a compiled body. Define the method in the class body instead (see docs/limitations.md)
 spinel: test/reject/define_singleton_method_sent_eval_block.rb:10: Object#define_singleton_method is not supported by AOT compilation: a per-object method table would have to be consulted on every call, but each call site is a direct C call to a compiled body. Define the method in the class body instead (see docs/limitations.md)
 spinel: 3 refusals, nothing written
-== test/reject/defined_class_method_guard_else_arm.rb [default] rc=1
-spinel: test/reject/defined_class_method_guard_else_arm.rb:14: a call of the class method 'root' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
-spinel: 1 refusal, nothing written
-== test/reject/defined_class_method_guard_else_arm.rb [promote] rc=1
-spinel: test/reject/defined_class_method_guard_else_arm.rb:14: a call of the class method 'root' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
-spinel: 1 refusal, nothing written
-== test/reject/defined_class_method_guard_respond_to_override.rb [default] rc=1
-spinel: test/reject/defined_class_method_guard_respond_to_override.rb:15: a call of the class method 'root' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
-spinel: 1 refusal, nothing written
-== test/reject/defined_class_method_guard_respond_to_override.rb [promote] rc=1
-spinel: test/reject/defined_class_method_guard_respond_to_override.rb:15: a call of the class method 'root' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
-spinel: 1 refusal, nothing written
 == test/reject/defined_super_builtin_singleton.rb [default] rc=1
 spinel: test/reject/defined_super_builtin_singleton.rb:6: unsupported defined?(super) where the method super reaches is not known at compile time: node N (DefinedNode)
 spinel: 1 refusal, nothing written
@@ -4066,6 +4034,10 @@ spinel: 1 refusal, nothing written
 == test/reject/kernel_class_eval_def_class_value_receiver.rb [promote] rc=1
 spinel: test/reject/kernel_class_eval_def_class_value_receiver.rb:16: unsupported call: node N (CallNode `class_eval`) recv=LocalVariableReadNode/ty48 argc=0
 spinel: 1 refusal, nothing written
+== test/reject/kernel_name_call_ahead_of_def.rb [default] rc=1
+spinel: test/reject/kernel_name_call_ahead_of_def.rb:5: a bare call of a Kernel function's name that may run ahead of the definition another core class has of it is not supported for this function
+== test/reject/kernel_name_call_ahead_of_def.rb [promote] rc=1
+spinel: test/reject/kernel_name_call_ahead_of_def.rb:5: a bare call of a Kernel function's name that may run ahead of the definition another core class has of it is not supported for this function
 == test/reject/lastline_singleton_uncalled_method_write.rb [default] rc=1
 spinel: test/reject/lastline_singleton_uncalled_method_write.rb:9: singleton method on a receiver spinel cannot trace to one `new` of a user class or Object (a String, an Array, a parameter, a value read out of a collection, a class held in a variable): no call on it would reach the method
 spinel: 1 refusal, nothing written
@@ -4095,6 +4067,12 @@ spinel: test/reject/lazy_each_slice_then_stage_endless.rb:4: unsupported a lazy 
 spinel: 1 refusal, nothing written
 == test/reject/lazy_each_slice_then_stage_endless.rb [promote] rc=1
 spinel: test/reject/lazy_each_slice_then_stage_endless.rb:4: unsupported a lazy stage after each_slice or each_cons over a source that may not end (an endless Range, an Enumerator) is not supported yet: put the stage ahead of each_slice, or take a finite part of the source first (see docs/limitations.md): node N (CallNode `each_slice`) recv=CallNode/ty0 argc=1 arg0ty3
+spinel: 1 refusal, nothing written
+== test/reject/lazy_with_index_float_offset.rb [default] rc=1
+spinel: test/reject/lazy_with_index_float_offset.rb:4: unsupported a lazy with_index offset that is a Float (CRuby pairs the first element with it as it is): node N (FloatNode)
+spinel: 1 refusal, nothing written
+== test/reject/lazy_with_index_float_offset.rb [promote] rc=1
+spinel: test/reject/lazy_with_index_float_offset.rb:4: unsupported a lazy with_index offset that is a Float (CRuby pairs the first element with it as it is): node N (FloatNode)
 spinel: 1 refusal, nothing written
 == test/reject/load_path_alias.rb [default] rc=1
 spinel: test/reject/load_path_alias.rb:4: unsupported alias of `$LOAD_PATH` to another global: it names the runtime's own Array here
@@ -4217,12 +4195,6 @@ spinel: test/reject/map_bang_with_index_untyped_proc.rb:6: map!.with_index with 
 spinel: 1 refusal, nothing written
 == test/reject/map_bang_with_index_untyped_proc.rb [promote] rc=1
 spinel: test/reject/map_bang_with_index_untyped_proc.rb:6: map!.with_index with a block whose value is untyped, on a typed Array
-spinel: 1 refusal, nothing written
-== test/reject/masgn_from_undefined_self_call.rb [default] rc=1
-spinel: test/reject/masgn_from_undefined_self_call.rb:3: unsupported call: node N (CallNode `expand_info`) recv=-/ty-1 argc=1 arg0ty6
-spinel: 1 refusal, nothing written
-== test/reject/masgn_from_undefined_self_call.rb [promote] rc=1
-spinel: test/reject/masgn_from_undefined_self_call.rb:3: unsupported call: node N (CallNode `expand_info`) recv=-/ty-1 argc=1 arg0ty6
 spinel: 1 refusal, nothing written
 == test/reject/merge_boxed_block_param_shapes.rb [default] rc=1
 spinel: test/reject/merge_boxed_block_param_shapes.rb:5: a merge! conflict block with a default, keyword, post-rest or fourth required parameter over a boxed Hash
@@ -4356,10 +4328,70 @@ spinel: 1 refusal, nothing written
 == test/reject/mixin_class_methods_block_override_module_eval.rb [promote] rc=1
 spinel: test/reject/mixin_class_methods_block_override_module_eval.rb:4: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
 spinel: 1 refusal, nothing written
+== test/reject/mixin_feature_hook_assigns_param_after_expr_write.rb [default] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_after_expr_write.rb:15: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_after_expr_write.rb [promote] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_after_expr_write.rb:15: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_after_super_then_super.rb [default] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_after_super_then_super.rb:17: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_after_super_then_super.rb [promote] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_after_super_then_super.rb:17: a mixin hook that assigns to its parameter ahead of its super
 == test/reject/mixin_feature_hook_assigns_param_before_super.rb [default] rc=1
 spinel: test/reject/mixin_feature_hook_assigns_param_before_super.rb:14: a mixin hook that assigns to its parameter ahead of its super
 == test/reject/mixin_feature_hook_assigns_param_before_super.rb [promote] rc=1
 spinel: test/reject/mixin_feature_hook_assigns_param_before_super.rb:14: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_compound_between_supers.rb [default] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_compound_between_supers.rb:14: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_compound_between_supers.rb [promote] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_compound_between_supers.rb:14: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_expr_write_then_compound.rb [default] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_expr_write_then_compound.rb:15: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_expr_write_then_compound.rb [promote] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_expr_write_then_compound.rb:15: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_expr_write_then_trailing_write.rb [default] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_expr_write_then_trailing_write.rb:18: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_expr_write_then_trailing_write.rb [promote] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_expr_write_then_trailing_write.rb:18: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_begin.rb [default] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_begin.rb:14: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_begin.rb [promote] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_begin.rb:14: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_case_else_super.rb [default] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_case_else_super.rb:15: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_case_else_super.rb [promote] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_case_else_super.rb:15: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_case_in.rb [default] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_case_in.rb:15: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_case_in.rb [promote] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_case_in.rb:15: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_if_else.rb [default] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_if_else.rb:14: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_if_else.rb [promote] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_if_else.rb:14: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_masgn.rb [default] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_masgn.rb:14: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_masgn.rb [promote] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_masgn.rb:14: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_masgn_target_receiver.rb [default] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_masgn_target_receiver.rb:15: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_masgn_target_receiver.rb [promote] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_masgn_target_receiver.rb:15: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_rescue_condition.rb [default] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_rescue_condition.rb:12: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_rescue_condition.rb [promote] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_rescue_condition.rb:12: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_super_arg.rb [default] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_super_arg.rb:12: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_super_arg.rb [promote] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_super_arg.rb:12: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_when_condition.rb [default] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_when_condition.rb:16: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_when_condition.rb [promote] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_when_condition.rb:16: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_with_super.rb [default] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_with_super.rb:13: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_with_super.rb [promote] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_with_super.rb:13: a mixin hook that assigns to its parameter ahead of its super
 == test/reject/mixin_feature_hook_def_under_condition.rb [default] rc=1
 spinel: test/reject/mixin_feature_hook_def_under_condition.rb:10: an append_features or prepend_features hook that defines a method, for a mixin under a condition only the run time decides: the method would be there whether the mixin ran or not
 == test/reject/mixin_feature_hook_def_under_condition.rb [promote] rc=1
@@ -4548,6 +4580,12 @@ spinel: 1 refusal, nothing written
 == test/reject/output_block_symbol_proc.rb [promote] rc=1
 spinel: test/reject/output_block_symbol_proc.rb:3: unsupported call: node N (CallNode `puts`) recv=-/ty-1 argc=1 arg0ty6
 spinel: 1 refusal, nothing written
+== test/reject/output_splat_beside_double_splat.rb [default] rc=1
+spinel: test/reject/output_splat_beside_double_splat.rb:3: unsupported puts while the program reassigns $stdout (puts, print and printf without a block argument or a ** beside a splat write through it, and p without a splat too; print of a splat only where no subclass of StringIO has a print of its own and no write): node N (CallNode `puts`) recv=-/ty-1 argc=2 arg0ty3
+spinel: 1 refusal, nothing written
+== test/reject/output_splat_beside_double_splat.rb [promote] rc=1
+spinel: test/reject/output_splat_beside_double_splat.rb:3: unsupported puts while the program reassigns $stdout (puts, print and printf without a block argument or a ** beside a splat write through it, and p without a splat too; print of a splat only where no subclass of StringIO has a print of its own and no write): node N (CallNode `puts`) recv=-/ty-1 argc=2 arg0ty3
+spinel: 1 refusal, nothing written
 == test/reject/own_include_class_method_super.rb [default] rc=1
 spinel: test/reject/own_include_class_method_super.rb:15: a class method `include` of the program that may call super or a builtin mixin is not supported by AOT compilation: the builtin mixin would add a module as the program runs, and a class's ancestors are fixed at compile time. Mix the module in with the builtin form, or define the method without it (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -4579,6 +4617,12 @@ spinel: test/reject/platform_guard_match_state_read.rb:5: unsupported eval of a 
 spinel: 1 refusal, nothing written
 == test/reject/platform_guard_match_state_read.rb [promote] rc=1
 spinel: test/reject/platform_guard_match_state_read.rb:5: unsupported eval of a runtime string is not supported by AOT compilation (define the code statically): node N (CallNode `eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/print_splat_stringio_subclass_own_print.rb [default] rc=1
+spinel: test/reject/print_splat_stringio_subclass_own_print.rb:6: unsupported print while the program reassigns $stdout (puts, print and printf without a block argument or a ** beside a splat write through it, and p without a splat too; print of a splat only where no subclass of StringIO has a print of its own and no write): node N (CallNode `print`) recv=-/ty-1 argc=1 arg0ty49
+spinel: 1 refusal, nothing written
+== test/reject/print_splat_stringio_subclass_own_print.rb [promote] rc=1
+spinel: test/reject/print_splat_stringio_subclass_own_print.rb:6: unsupported print while the program reassigns $stdout (puts, print and printf without a block argument or a ** beside a splat write through it, and p without a splat too; print of a splat only where no subclass of StringIO has a print of its own and no write): node N (CallNode `print`) recv=-/ty-1 argc=1 arg0ty49
 spinel: 1 refusal, nothing written
 == test/reject/public_method_runtime_name_own_public_send.rb [default] rc=1
 spinel: test/reject/public_method_runtime_name_own_public_send.rb:10: a public_method name only the run knows, called on a class value in a program where a class defines its own self.public_send
@@ -4636,12 +4680,6 @@ spinel: test/reject/range_reopened_time_range.rb:9: a method the program defines
 spinel: test/reject/rational_include_method.rb:9: unsupported a method of a module included or prepended into Rational or Complex (define it in the class body instead): node N (CallNode `desc`) recv=RationalNode/ty14 argc=0
 spinel: 1 refusal, nothing written
 == test/reject/rational_include_method.rb [promote] rc=0
-== test/reject/rational_to_r_takes_block.rb [default] rc=1
-spinel: test/reject/rational_to_r_takes_block.rb:6: Kernel#Rational of an object whose #to_r takes a block (block_given? or yield): the conversion has no function of it to call
-spinel: 1 refusal, nothing written
-== test/reject/rational_to_r_takes_block.rb [promote] rc=1
-spinel: test/reject/rational_to_r_takes_block.rb:6: Kernel#Rational of an object whose #to_r takes a block (block_given? or yield): the conversion has no function of it to call
-spinel: 1 refusal, nothing written
 == test/reject/readonly_global_masgn.rb [default] rc=1
 spinel: test/reject/readonly_global_masgn.rb:3: unsupported assignment to `$$` as the variable of a for or a rescue: it is a read-only variable (CRuby raises NameError)
 == test/reject/readonly_global_masgn.rb [promote] rc=1
@@ -4651,12 +4689,6 @@ spinel: test/reject/record_alias_visibility_super.rb:10: S.private_class_method:
 spinel: 1 refusal, nothing written
 == test/reject/record_alias_visibility_super.rb [promote] rc=1
 spinel: test/reject/record_alias_visibility_super.rb:10: S.private_class_method: super into a builtin class-method visibility operation is not supported
-spinel: 1 refusal, nothing written
-== test/reject/recursive_default_reads_block.rb [default] rc=1
-spinel: test/reject/recursive_default_reads_block.rb:5: unsupported default of `m`'s parameter `y` that calls `m` again with that argument omitted (one reading the caller's block or `super` cannot be moved into a method of its own): node N (ParenthesesNode)
-spinel: 1 refusal, nothing written
-== test/reject/recursive_default_reads_block.rb [promote] rc=1
-spinel: test/reject/recursive_default_reads_block.rb:5: unsupported default of `m`'s parameter `y` that calls `m` again with that argument omitted (one reading the caller's block or `super` cannot be moved into a method of its own): node N (ParenthesesNode)
 spinel: 1 refusal, nothing written
 == test/reject/recursive_mixin_extended_hook.rb [default] rc=1
 spinel: test/reject/recursive_mixin_extended_hook.rb:4: recursive mixin hook

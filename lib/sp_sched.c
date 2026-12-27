@@ -1303,7 +1303,7 @@ typedef struct { sp_thread *head, *tail;
                  sp_thread *woke;   /* the last of the woken threads at its front (SPINEL_WAKE_PREEMPT) */
                } __attribute__((aligned(64))) sp_runq;
 static sp_runq    g_grq;                 /* global run queue: spawned + woken threads */
-static sp_runq    g_lrq[SP_MAX_WORKERS]; /* per-worker local run queues (rerun locality) */
+static SP_BIG_BSS sp_runq g_lrq[SP_MAX_WORKERS]; /* per-worker local run queues (rerun locality) */
 /* The runnable count (threads sitting in any run queue right now) and the
    running count (workers executing a green thread): main's pump decides that nothing can
    wake it when both are zero. Every move raises the count it goes to before

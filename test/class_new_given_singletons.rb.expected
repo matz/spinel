@@ -1,0 +1,23 @@
+:a
+[:a, NilClass]
+[:b, NilClass]
+[1, 2, [], 3, :b]
+[1, 5, [6], 7, :b]
+[[:c, :base], NilClass]
+[:d, NilClass]
+[:d]
+[:e, NilClass]
+5
+[:f, NilClass]
+[:second, NilClass]
+[:h, NilClass]
+[:i, NilClass]
+:j
+"m"
+:base
+[:const, String]
+[:made, NilClass]
+:kind
+[:base, String]
+["base", NilClass]
+["base", NilClass]

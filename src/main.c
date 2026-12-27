@@ -130,7 +130,7 @@ static void bi_put_toks(Str *bi, const char *kind, const char *toks) {
    only when the program calls it: Darwin's and OpenBSD's libc have it,
    with no libcrypt, and elsewhere a linker without a default --as-needed
    (Fedora's) otherwise made libcrypt a dependency of every binary (#6674). */
-static void add_host_libs(Str *cmd, Str *bi, int uses_crypt) {
+static void add_host_libs(Str *cmd, Str *bi, int uses_crypt, int cross_win) {
 #if defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__)
   s_add(cmd, "-lexecinfo ");
   bi_put(bi, "lib", "-lexecinfo");
@@ -145,7 +145,18 @@ static void add_host_libs(Str *cmd, Str *bi, int uses_crypt) {
     bi_put(bi, "lib", "-lcrypt");
   }
 #endif
+#if defined(__GLIBC__)
+  /* dladdr(3), which the runtime's backtraces call, is libdl's on glibc
+     before 2.34 (RHEL 8, Debian 11, Ubuntu 20.04): every program failed to
+     link there. From 2.34 libdl is an empty stub, and the flag costs
+     nothing. Not for a cross compiler to Windows, which has no libdl. */
+  if (!cross_win) {
+    s_add(cmd, "-ldl ");
+    bi_put(bi, "lib", "-ldl");
+  }
+#endif
   (void)uses_crypt;
+  (void)cross_win;
 }
 
 #if defined(_WIN32)
@@ -1242,6 +1253,21 @@ static int cc_os_predefine(const char *line) {
          !strncmp(line, "#define _WIN32 ", 15) || !strncmp(line, "#define __wasi__ ", 17);
 }
 
+/* The null device for a probe's shell command line. popen hands that line
+   to cmd.exe on Windows, where it is NUL, unless SPINEL_SHELL names a
+   POSIX sh (the shim's own test, lib/win32/sp_win32.c): there NUL is a
+   plain file name, and the redirect leaves an empty NUL file behind in the
+   current directory, while /dev/null is the device. */
+static const char *probe_null_device(void) {
+#ifdef _WIN32
+  const char *sh = getenv("SPINEL_SHELL");
+  if (sh && *sh && access(sh, F_OK) == 0) return "/dev/null";
+  return "NUL";
+#else
+  return "/dev/null";
+#endif
+}
+
 /* Probe target pointer width, i386 flag, and RUBY_PLATFORM (matching
    lib/spinel_rt.h's SP_RUBY_ARCH "-" SP_RUBY_OS) before sp_parse_file runs. */
 static const char *probe_target_platform(const char *cc_cmd, int target_wasi,
@@ -1260,11 +1286,8 @@ static const char *probe_target_platform(const char *cc_cmd, int target_wasi,
     int x64 = 0, arm64 = 0, is_i386 = 0, arm = 0, wasm32 = 0;
     int wasi = 0, lin = 0, fbsd = 0, obsd = 0, nbsd = 0, win32 = 0;
     char ccq[1024];
-#ifdef _WIN32
-    snprintf(ccq, sizeof ccq, "%s -E -dM -x c NUL 2>NUL", cc_cmd);
-#else
-    snprintf(ccq, sizeof ccq, "%s -E -dM -x c /dev/null 2>/dev/null", cc_cmd);
-#endif
+    const char *nul = probe_null_device();
+    snprintf(ccq, sizeof ccq, "%s -E -dM -x c %s 2>%s", cc_cmd, nul, nul);
     FILE *fp = popen(ccq, "r");
     int probed = 0;
     if (fp) {
@@ -1798,11 +1821,7 @@ static int write_ext_artifacts(const char *c_path) {
 
 enum { CC_NEWLIB = 1, CC_NEWLIB_DIRENT = 2 };
 static int probe_newlib(const char *cc_cmd) {
-#ifdef _WIN32
-  const char *nul = "NUL";
-#else
-  const char *nul = "/dev/null";
-#endif
+  const char *nul = probe_null_device();
   char q[1024], line[512];
   snprintf(q, sizeof q, "%s -E -dM -include unistd.h -x c %s 2>%s", cc_cmd, nul, nul);
   FILE *fp = popen(q, "r");
@@ -2224,7 +2243,7 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
     /* --exceptions=abort leaves out the first, -lsetjmp */
     for (size_t wi = o->exc_abort ? 1 : 0; wi < sizeof wlibs / sizeof wlibs[0]; wi++) { s_add(cmd, wlibs[wi]); s_add(cmd, " "); bi_put(bi, "lib", wlibs[wi]); }
   }
-  else if (!cc_newlib) add_host_libs(cmd, bi, uses_crypt);
+  else if (!cc_newlib) add_host_libs(cmd, bi, uses_crypt, strstr(o->cc_cmd, "mingw") != NULL);
   for (int li = 0; li < o->n_link_extra; li++)
     if (strncmp(o->link_extra[li], "-l", 2) == 0) {
       s_add(cmd, o->link_extra[li]); s_add(cmd, " ");

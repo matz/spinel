@@ -1688,6 +1688,31 @@ static int untyped_call_held_boxed(const Compiler *c, int id) {
   return memo[id] == 1;
 }
 
+/* The block whose own tail is the value of the yield spliced here: the
+   yield's block, or, where that one ends in a yield again (`wrap { yield }`,
+   or the `{ |__fwd| yield __fwd }` a named &block forwards as), the block a
+   level further out that the splice runs (#4495). Each block passed on the
+   way can also leave with a `next v`: *next is the join of those, the
+   answering block's own included, and *carried whether the first block has
+   one (its splice then ends in a carrier). -1 with no block here. */
+int yield_answering_block(const Compiler *c, TyKind *next, int *carried) {
+  const NodeTable *nt = c->nt;
+  int blk = g_cg.yield.block_id;
+  *next = TY_UNKNOWN; *carried = 0;
+  for (int k = 1; blk >= 0; k++) {
+    int body = nt_ref(nt, blk, "body"), n = 0;
+    const int *st = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
+    TyKind nx = n > 0 ? block_next_value_ntype(c, body) : TY_UNKNOWN;
+    if (!ty_is_unknown_or_void(nx)) {
+      *next = *next == TY_UNKNOWN ? nx : ty_unify(*next, nx);
+      if (k == 1) *carried = 1;
+    }
+    if (n <= 0 || nt_kind(nt, st[n - 1]) != NK_YieldNode || yield_block_out(k) < 0) break;
+    blk = yield_block_out(k);
+  }
+  return blk;
+}
+
 int sp_yield_site_type(const Compiler *c, int id, TyKind *out) {
   /* an untyped call that is held boxed reads as the box: the emitters around
      it took an untyped value as it is, and the box went raw into a String
@@ -1737,25 +1762,19 @@ int sp_yield_site_type(const Compiler *c, int id, TyKind *out) {
   const int *bb = bbody >= 0 ? nt_arr(c->nt, bbody, "body", &bn) : NULL;
   if (bn <= 0 || !bb) return 0;
   int tail = bb[bn - 1];
-  /* A block whose tail is itself a yield (`wrap { yield }`, or the
-     `{ |__fwd| yield __fwd }` a named &block forwards as) answers what the
-     block one level out answers, the one the splice will run: the same
-     rule emit_boxed applies (#4495), so the two agree on the type of one
-     node, a level further out for each tail that is a yield again. That
-     tail's own cache is the union over every expansion. */
-  for (int k = 1; nt_kind(c->nt, tail) == NK_YieldNode &&
-                  yield_block_out(k) >= 0; k++) {
-    int fbody = nt_ref(c->nt, yield_block_out(k), "body");
-    int fn = 0; const int *fb = fbody >= 0 ? nt_arr(c->nt, fbody, "body", &fn) : NULL;
-    if (fn <= 0 || !fb) break;
-    tail = fb[fn - 1];
-  }
+  /* The answer is the tail of the block the splice runs last
+     (yield_answering_block, as emit_boxed reads it): a tail yield's own
+     cache is the union over every expansion. */
+  TyKind nx; int carried;
+  int ab = yield_answering_block(c, &nx, &carried);
+  int abody = nt_ref(c->nt, ab, "body"), an = 0;
+  const int *as = abody >= 0 ? nt_arr(c->nt, abody, "body", &an) : NULL;
+  if (an > 0) tail = as[an - 1];
   TyKind bt = comp_ntype_settled(c, tail);
   /* a `next v` leaves the block with v: the value is the tail OR any next
      (`{ |i| next 7 if i == 1; nil }` is 7 or nil, not nil). A void tail (a
      `raise`) beside a `next v` joins as nil, as yield_value_type's does:
      the site's value is v's, not another site's. */
-  TyKind nx = block_next_value_ntype(c, bbody);
   if (bt == TY_VOID && !ty_is_unknown_or_void(nx)) bt = TY_NIL;
   /* only a CONCRETE per-site answer overrides the cache; an unresolved tail
      leaves the node's own (unified) type in place */
@@ -2539,33 +2558,6 @@ void emit_typed_elem_value(Compiler *c, int node, TyKind rt, Buf *b) {
   else emit_typed_elem_hold(c, node, rt, v.p ? v.p : "", b);
   free(v.p);
 }
-/* The element kind of typed container kind rt: an Array's element, a
-   Hash's value */
-TyKind typed_elem_kind(TyKind rt) {
-  return ty_is_hash(rt) ? ty_hash_val(rt) : ty_array_elem(rt);
-}
-/* The suffix of the element-store entries of typed container kind rt (the
-   elem_sfx column: a typed Array, a Hash of String values), or NULL for a
-   kind that has none */
-const char *typed_elem_sfx(TyKind rt) {
-  const TyTraits *tr = ty_traits_of(rt);
-  return tr ? tr->elem_sfx : NULL;
-}
-/* The kind typed container kind rt holds its element as (the elem_held
-   column): the element's own kind (TY_STRING for String containers, whose
-   C element is sp_String *); TY_UNKNOWN for a kind that has none */
-TyKind typed_elem_held(TyKind rt) {
-  const TyTraits *tr = ty_traits_of(rt);
-  return tr ? (TyKind)tr->elem_held : TY_UNKNOWN;
-}
-/* The typed Array kind whose element-kind name (array_kind) is k, or TY_UNKNOWN: the way back from the
-   names the emitters carry to the kind whose container row answers how its element is held */
-TyKind array_kind_ty(const char *k) {
-  static const TyKind arrs[] = { TY_INT_ARRAY, TY_FLOAT_ARRAY, TY_STR_ARRAY };
-  for (size_t i = 0; k && i < sizeof arrs / sizeof arrs[0]; i++)
-    if (sp_streq(k, array_kind(arrs[i]))) return arrs[i];
-  return TY_UNKNOWN;
-}
 /* The push entry's suffix for the Array kind rt (or element kind name k, where only the name is in hand)
    where nil_store_sfx chose sfx: the row's (typed_elem_store_sfx: `_e` for an Array that holds the handle)
    where the nil store chose none */
@@ -2596,7 +2588,7 @@ void emit_kind_push(Compiler *c, Buf *b, const char *k, int t, const char *text)
 /* Render only the physical store. Callers supply stable operands in Ruby
    order, including a String handle or a box for a checked store. */
 void emit_array_push_call(Buf *b, ArrayPushPlan p, const char *recv, const char *value) {
-  const char *k = p.array == TY_POLY_ARRAY ? "Poly" : array_kind(p.array);
+  const char *k = repr_array_cname(p.array);
   int opt = p.input == AP_OPTIONAL ||
             ((p.input == AP_CHECK || p.input == AP_UNRESOLVED) && ty_is_int_or_float(p.element));
   emit_elem_entry(b, 0, p.array, k, "push", opt ? "_nilable" : "");
@@ -2605,11 +2597,6 @@ void emit_array_push_call(Buf *b, ArrayPushPlan p, const char *recv, const char 
     buf_printf(b, "sp_poly_elem_%c(%s)", p.element == TY_INT ? 'i' : p.element == TY_FLOAT ? 'f' : 'e', value);
   else buf_puts(b, value);
   buf_puts(b, ")");
-}
-/* The element store's suffix for rt, "" where its entries take none */
-const char *typed_elem_store_sfx(TyKind rt) {
-  const char *s = typed_elem_sfx(rt);
-  return s ? s : "";
 }
 /* Can a value of an Integer-valued typed Hash (kind rt, receiver recv) be
    nil? Where analyze marked the Hash as able to hold one (hash_vals_nullable,
@@ -5023,6 +5010,15 @@ void emit_const_slot_read(Compiler *c, int id, const LocalVar *lv, const char *k
   const NodeTable *nt = c->nt;
   int mod = (int)nt_int(nt, id, "cmx_mod", 0) - 1;
   int cls = (int)nt_int(nt, id, "cmx_cls", 0) - 1;
+  /* (the builtin of the name where the write has not run, cmx_bi with no module: the slot boxed or a Class) */
+  if (!slot && mod < 0 && lv && const_has_flag(lv) && nt_int(nt, id, "cmx_bi", 0) && (lv->type == TY_POLY || lv->type == TY_CLASS)) {
+    buf_printf(b, "(cst_%s__set ? (", lv->name);
+    emit_const_slot_value(c, id, lv, key, slot, own, b);
+    buf_puts(b, lv->type == TY_POLY ? ") : sp_box_class(" : ") : (");
+    emit_builtin_class_value(c, nt_str(nt, id, "name"), b);
+    buf_puts(b, "))");
+    return;
+  }
   if (!slot && mod >= 0 && cls >= 0 && mod < c->nclasses && cls < c->nclasses) {
     const LocalVar *alt = const_mixin_fallback_slot(c, id);
     /* (the builtin class of the name where the class does not hold the module, cmx_bi: the slot boxed or a Class) */
@@ -6275,44 +6271,6 @@ void emit_fresh_lift_recv(Compiler *c, int recv, Buf *b) {
   int tv = ++g_tmp, tp = ++g_tmp;
   buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tv, " ", b);
   buf_printf(b, "sp_PolyArray *_t%d = sp_poly_to_poly_array(_t%d); if (sp_poly_frozen(_t%d)) _t%d->frozen = 1; _t%d; })", tp, tv, tv, tp, tp);
-}
-/* The runtime conversion of a typed array to the poly array; NULL for a kind
-   that has none. */
-const char *array_to_poly_fn(TyKind t) {
-  switch (t) {
-    case TY_INT_ARRAY:   return "sp_IntArray_to_poly";
-    case TY_FLOAT_ARRAY: return "sp_FloatArray_to_poly";
-    case TY_STR_ARRAY:   return "sp_StrArray_to_poly_fmt";
-    default:             return NULL;
-  }
-}
-const char *array_kind(TyKind t) {
-  switch (t) {
-    case TY_INT_ARRAY:   return "Int";
-    case TY_FLOAT_ARRAY: return "Float";
-    case TY_STR_ARRAY:   return "Str";
-    default:             return NULL;
-  }
-}
-/* Does sp_<k>Array have new_cap(n), an empty array its buffer sized for n? */
-int array_has_new_cap(const char *k) {
-  return k && (sp_streq(k, "Int") || sp_streq(k, "Float") || sp_streq(k, "Ptr") || sp_streq(k, "Poly"));
-}
-/* Storage prefix for a loop over the array itself. A nested numeric table is
-   an sp_PtrArray of row pointers, so the walk is sp_PtrArray_length / _get
-   (void* converts to the row pointer). Object arrays share that storage but
-   are not walked here. */
-const char *array_iter_kind(TyKind t) {
-  if (t == TY_POLY_ARRAY) return "Poly";
-  if (ty_is_ptr_array(t)) return "Ptr";   /* a numeric table's rows, or objects */
-  return array_kind(t);
-}
-const char *array_frozen_cls(TyKind rt) {
-  return rt == TY_POLY_ARRAY ? "SP_BUILTIN_POLY_ARRAY"
-       : rt == TY_INT_ARRAY ? "SP_BUILTIN_INT_ARRAY"
-       : rt == TY_FLOAT_ARRAY ? "SP_BUILTIN_FLT_ARRAY"
-       : rt == TY_STR_ARRAY ? "SP_BUILTIN_STR_ARRAY"
-       : ty_is_ptr_array(rt) ? "SP_BUILTIN_PTR_ARRAY" : NULL;
 }
 void emit_array_frozen_checked(Compiler *c, int recv, TyKind rt, Buf *b) {
   const char *cls = array_frozen_cls(rt);

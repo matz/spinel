@@ -1,0 +1,11 @@
+l+1*2
+i+1<<2
+c-3
+m<<4
+undefined method '<<' for nil
+Plain
+undefined method '+' for nil
+undefined method '+' for nil
+g+1
+b+1
+4

@@ -1,0 +1,24 @@
+start
+a loads
+true
+"a"
+false
+b loads
+:one
+"b"
+:missing
+d loads
+true
+"d"
+nil
+e loads
+true
+"e"
+false
+c loads
+true
+false
+"c"
+"other wrapper_part_f"
+nil
+false

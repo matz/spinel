@@ -74,6 +74,12 @@
 # define SP_UNLIKELY(x) (x)
 # define SP_EXPECT(x, v) (x)
 #endif
+/* A function whose frame is room that nothing overruns: no canary in it. */
+#if SP_HAS_ATTRIBUTE(no_stack_protector)
+# define SP_NO_CANARY __attribute__((no_stack_protector))
+#else
+# define SP_NO_CANARY
+#endif
 
 #if SP_HAS_ATTRIBUTE(cold) || (!defined(SP_PORTABLE) && SP_GNUC_PREREQ(4, 3))
 # define SP_COLD __attribute__((cold))

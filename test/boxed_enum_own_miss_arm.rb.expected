@@ -1,0 +1,9 @@
+0: "rel 4"
+1: ArgumentError: wrong number of arguments (given 1, expected 2)
+2: Enumerator
+3: Enumerator
+4: Enumerator
+5: Enumerator
+6: Enumerator
+7: NoMethodError
+1

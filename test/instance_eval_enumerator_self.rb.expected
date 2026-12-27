@@ -1,0 +1,26 @@
+size: 3
+size(): 3
+map: [6, 4, 5]
+select: [3, 2]
+self.select: [3, 2]
+first: [3, [3, 1]]
+exec: 16
+param: 6
+next: [3, 1]
+rewind: 3
+local: 8
+next value: 3
+helper: [:helper, 3]
+undefined: NoMethodError: undefined method 'nothing' for an instance of Enumerator
+ivar: nil
+nested: 4
+times: [0, 1, 2]
+hash: [:a, 1]
+generator: [1]
+step: 3
+proc: [6, 1]
+lambda: [true, 1]
+method: [:upcase, "ab", "AB"]
+match: ["x", "y", ["b"], "b"]
+main: [:main_first, :main_arity]
+ivar receiver: [2, 1]

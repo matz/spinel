@@ -1,0 +1,22 @@
+p1: TypeError: can't convert P1 to Hash (P1#to_hash gives Integer)
+p2: TypeError: can't convert P2 into Hash
+p3: {a: 1}
+p4: TypeError: can't convert P4 to Hash (P4#to_hash gives Array)
+y1: TypeError: can't convert Y1 to Hash (Y1#to_hash gives Integer)
+y2: TypeError: can't convert Y2 into Hash
+y3: {a: 1}
+y4: TypeError: can't convert Y4 to Hash (Y4#to_hash gives Array)
+q1: TypeError: can't convert Q1 to Hash (Q1#to_hash gives Integer)
+q2: TypeError: can't convert Q2 into Hash
+q1: {a: 1}
+q2: {a: 1}
+r0: TypeError: can't convert R0 into Hash
+r1: TypeError: can't convert R1 to Hash (R1#to_hash gives Integer)
+r2: {b: 1}
+r3: ArgumentError: no
+r4: {}
+r5: TypeError: can't convert R5 to Hash (R5#to_hash gives Integer)
+r6: TypeError: can't convert R6 to Hash (R6#to_hash gives String)
+r7: 4
+k: TypeError: can't convert R1 to Hash (R1#to_hash gives Integer)
+nil: {}

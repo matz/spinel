@@ -1,0 +1,14 @@
+OnlyToA#to_a!
+[1]
+only: no match
+Qual#=== called
+qual: no match
+myarr: matched
+struct: matched
+data: matched
+strbase: no match
+strbase_q: no match
+strbase: dec,1
+strbase_q: dec,1
+hashbase: no match
+hashbase: hd,1

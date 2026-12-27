@@ -652,6 +652,12 @@ int desugar_respond_to_missing(Compiler *c) {
     if (!nm || !sp_streq(nm, "respond_to?") || nt_int(nt, id, "rtm_or", 0) ||
         nt_ref(nt, id, "block") >= 0) continue;
     if (own_rto && rtm_user_respond_to_runs(c, id)) continue;
+    /* (defined?'s ask of an object without Kernel, whose class has no respond_to_missing? of its own: none is run) */
+    if (nt_int(nt, id, "defined_ask", 0) && nt_ref(nt, id, "receiver") >= 0) {
+      TyKind dt = infer_type(c, nt_ref(nt, id, "receiver"));
+      int dk = ty_is_object(dt) ? ty_object_class(dt) : -1;
+      if (dk >= 0 && class_is_blank_slate(c, dk) && call_target(c, id, dk, RESPOND_TO_MISSING_NAME, CT_METHODS, NULL) < 0) continue;
+    }
     int argc; const int *argv = nt_call_args(nt, id, &argc);
     if (argc < 1 || argc > 2 || !argv) continue;
     NodeKind k0 = nt_kind(nt, argv[0]);

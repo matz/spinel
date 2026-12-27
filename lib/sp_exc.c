@@ -1929,7 +1929,7 @@ SP_NORETURN void sp_exc_abort_trap(void) {
    compiled into every program. Per worker (SP_TLS) in the threaded build. */
 #include "sp_alloc.h"   /* sp_str_empty */
 const int SP_EXC_DEPTHS_SYM(SP_EXC_STACK_MAX, SP_CATCH_STACK_MAX) = 1;
-SP_TLS jmp_buf sp_exc_stack[SP_EXC_STACK_MAX];
+SP_TLS_BIG jmp_buf sp_exc_stack[SP_EXC_STACK_MAX];
 SP_TLS const char *sp_exc_msg[SP_EXC_STACK_MAX];
 SP_TLS int sp_exc_rootmark[SP_EXC_STACK_MAX];
 #ifdef SP_CEXT
@@ -1963,10 +1963,10 @@ SP_TLS int sp_unwind_kind = SP_UNWIND_NONE;
 SP_TLS int sp_unwind_target = -1;
 SP_TLS int sp_unwind_exc_top = 0;
 SP_TLS struct sp_proc_home *sp_unwind_home = NULL;
-SP_TLS jmp_buf sp_catch_stack[SP_CATCH_STACK_MAX];
+SP_TLS_BIG jmp_buf sp_catch_stack[SP_CATCH_STACK_MAX];
 SP_TLS const char *sp_catch_tag[SP_CATCH_STACK_MAX];
 SP_TLS unsigned char sp_catch_tag_kind[SP_CATCH_STACK_MAX];
-SP_TLS sp_RbVal sp_catch_val[SP_CATCH_STACK_MAX];
+SP_TLS_BIG sp_RbVal sp_catch_val[SP_CATCH_STACK_MAX];
 SP_TLS int sp_catch_exc_top[SP_CATCH_STACK_MAX];
 SP_TLS int sp_catch_rootmark[SP_CATCH_STACK_MAX];
 SP_TLS int sp_catch_recur_mark[SP_CATCH_STACK_MAX];
@@ -2431,6 +2431,7 @@ void sp_exc_print_uncaught(const char *cls, const char *msg, sp_StrArray *bt) {
    so the caller's report stands and the process dies as before. */
 static void sp_raise_from_fault(const char *cls, const char *msg) {
   if (sp_exc_top <= 0) return;   /* nothing armed: let the handler report */
+  sp_ivtbl_tables_abandon();
   sp_exc_msg[sp_exc_top-1] = msg;
   sp_exc_cls[sp_exc_top-1] = cls;
   sp_exc_obj[sp_exc_top-1] = NULL;
@@ -2591,6 +2592,7 @@ SP_NORETURN SP_COLD void sp_raise_cls(const char *cls, const char *msg) {
   /* a raise leaves any region a signal may be raised in at once (#9222):
      what follows allocates */
   sp_sig_async_ok = 0;
+  sp_ivtbl_tables_abandon();
   /* Launder the message into a String object and root the copy before anything
      below allocates. `msg` is the caller's own pointer and comes in one of two
      shapes, neither of which survives a collection here. A raiser that formats

@@ -191,7 +191,9 @@ static const ANameHash *const_pairs_of(Compiler *c) {
 }
 /* Does the program make a handle of class Socket? A call on the constant
    Socket (or ::Socket) that answers one: new, pair, socketpair, for_fd,
-   tcp, unix and the server-socket makers. Asked once, of the program as
+   tcp, unix and the server-socket makers; or, in a program that names
+   Addrinfo or asks a socket for an address, a call of listen or bind,
+   which may be an Addrinfo's and answers a Socket. Asked once, of the program as
    written: the analysis and the emission must agree on it, and the nodes
    made later (a dispatch's speculative `K.new` arm per class, Socket among
    them) are not calls the program makes. */
@@ -203,9 +205,14 @@ int program_makes_socket_class(Compiler *c) {
                                         "tcp_server_sockets", "udp_server_sockets",
                                         "unix_server_socket", NULL };
   const NodeTable *nt = c->nt;
+  int address = 0, listens = 0;
+  NT_FOREACH_KIND(nt, NK_ConstantReadNode, i) if (sp_streq(nt_str(nt, i, "name"), "Addrinfo")) { address = 1; break; }
+  if (!address) NT_FOREACH_KIND(nt, NK_ConstantPathNode, i) if (sp_streq(nt_str(nt, i, "name"), "Addrinfo")) { address = 1; break; }
   NT_FOREACH_KIND(nt, NK_CallNode, i) {
     const char *nm = nt_str(nt, i, "name");
     int k = 0;
+    if (nm && (sp_streq(nm, "listen") || sp_streq(nm, "bind")) && nt_ref(nt, i, "receiver") >= 0) listens = 1;
+    if (nm && (sp_streq(nm, "local_address") || sp_streq(nm, "remote_address") || sp_streq(nm, "connect_address"))) address = 1;
     while (nm && makers[k] && strcmp(nm, makers[k]) != 0) k++;
     if (!nm || !makers[k]) continue;
     int r = nt_ref(nt, i, "receiver");
@@ -216,6 +223,7 @@ int program_makes_socket_class(Compiler *c) {
     const char *cn = nt_str(nt, r, "name");
     if (cn && strcmp(cn, "Socket") == 0) { c->sock_cls = 1; break; }
   }
+  if (address && listens) c->sock_cls = 1;
   return c->sock_cls;
 }
 /* Does the program write the constant nm into the class or module named pn:
@@ -1132,7 +1140,7 @@ int const_alias_reads_as_class(Compiler *c, int id) {
   if (id < 0 || !nt_is_const_ref_kind(nt_kind(nt, id))) return 0;
   /* A conditional mixin can supply a different class on each run.
      Keep the Class value in its slot until the ancestry is known. */
-  if (nt_int(nt, id, "cmx_mod", 0)) return 0;
+  if (nt_int(nt, id, "cmx_mod", 0) || nt_int(nt, id, "cmx_bi", 0)) return 0;
   const char *key = const_key_at(c, id);
   if (!key || comp_class_c_name_exists(c, key)) return 0;
   const char *real = resolve_class_alias(c, key);
@@ -5656,6 +5664,10 @@ static int yvt_callee_index(Compiler *c, int cid) {
   if (infer_memo_edits(c) == yci_edits) { yci_ans[cid] = rmi; yci_stamp[cid] = yci_gen; }
   return rmi;
 }
+/* The class `self.class`, or a class body's `self`, names at compile time; -1 for any other receiver. */
+static int yvt_self_class_ci(Compiler *c, int recv) {
+  return nt_kind(c->nt, recv) == NK_SelfNode ? class_body_self_ci(c, recv) : self_class_static_ci(c, recv);
+}
 static int yvt_callee_index_scan(Compiler *c, int cid) {
   const NodeTable *nt = c->nt;
   const char *cn = nt_str(nt, cid, "name");
@@ -5717,6 +5729,10 @@ static int yvt_callee_index_scan(Compiler *c, int cid) {
     else if (cn) {
       const CallPlan p = cplan_user_fresh(c, cid);
       if (p.mi >= 0 && p.via == UC_REOPEN && c->scopes[p.mi].yields) rmi = p.mi;
+      /* `self.class.m { block }` in a class nothing is below, and a class
+         body's `self.m { block }`: the one class the plan answers it with */
+      else if ((p.mi < 0 || p.via != UC_REOPEN) && yvt_self_class_ci(c, crecv) >= 0)
+        rmi = call_target(c, cid, yvt_self_class_ci(c, crecv), cn, CT_CMETHOD, NULL);
     }
   }
   return rmi;
@@ -6081,6 +6097,14 @@ static void yvt_first_join(TyKind *result, int *fixed, TyKind t) {
   if (!*fixed) { *result = t; *fixed = 1; return; }
   if (t != TY_UNKNOWN) *result = ty_unify(*result, t);
 }
+/* Is `cid` a call in method mi itself that is no site of its yield: one with
+   no literal block, which hands mi's own on or passes a proc? One with a
+   literal block is a site as any other (`r(n - 1) { "s" }` in r), unless
+   `first`: the type every site then takes is an outside caller's. */
+static int yvt_recursive_forward(Compiler *c, int cid, int mi, int first) {
+  if ((int)(comp_scope_of(c, cid) - c->scopes) != mi) return 0;
+  return first || nt_kind(c->nt, nt_ref(c->nt, cid, "block")) != NK_BlockNode;
+}
 TyKind yield_value_type(Compiler *c, int mi) {
   for (int i = 0; i < c->an.yvt_depth; i++) {
     if (c->an.yvt_mi[i] == mi) {
@@ -6108,15 +6132,17 @@ TyKind yield_value_type(Compiler *c, int mi) {
      sorting them all for each method's value was a third of a Rails
      program's fixpoint. */
   int nsite = 0, csite = 0, si = 0, *site = NULL;
+  /* does the first site that answers decide (a method spliced per site), or do all of them join (yvt_unify_all)? */
+  int first = (c->scopes[mi].yields || c->scopes[mi].is_lowered_yield) && !c->an.yvt_unify_all;
   int mi_init = is_initialize_name(c->scopes[mi].name ? c->scopes[mi].name : "") && c->scopes[mi].yields;
   int saved_init = c->an.yvt_mi_init, saved_init_mi = c->an.yvt_mi_init_mi;
   c->an.yvt_mi_init = mi_init; c->an.yvt_mi_init_mi = mi;
   for (int ii; (ii = yvt_it_next(&yit)) >= 0; ) {
     int cid = y->ids[ii];
     if (!yvt_may_reach(c, ii, mi)) continue;
-    /* skip calls that live inside method mi itself (recursive self-calls);
-       only external call sites provide a concrete block value type */
-    if ((int)(comp_scope_of(c, cid) - c->scopes) == mi) continue;
+    /* skip calls inside method mi itself that hand its own block on, and,
+       where the first site decides, those with a block of their own */
+    if (yvt_recursive_forward(c, cid, mi, first)) continue;
     if (!yvt_reaches(c, cid, mi)) {
       if (yvt_poly_recv_may_reach(c, cid, mi)) poly_site = 1;
       continue;
@@ -6126,8 +6152,6 @@ TyKind yield_value_type(Compiler *c, int mi) {
   }
   c->an.yvt_mi_init = saved_init; c->an.yvt_mi_init_mi = saved_init_mi;
   prog_sort(c, site, nsite, y->ids);
-  /* does the first site that answers decide (a method spliced per site), or do all of them join (yvt_unify_all)? */
-  int first = (c->scopes[mi].yields || c->scopes[mi].is_lowered_yield) && !c->an.yvt_unify_all;
   int fixed = 0;   /* (first: a site has decided; only the proc sites after it still join) */
   /* a site whose `next` values and tail give no one type keeps the yield typed by its first site alone */
   int as_before = 0;
@@ -6282,7 +6306,7 @@ int yield_block_tails(Compiler *c, int mi, int *out, int max) {
     int blk = nt_ref(nt, cid, "block");
     if (!yvt_may_reach(c, ii, mi)) continue;
     int fwd_args = y->fwd ? y->fwd[ii] : yvt_call_forwards_block(nt, cid);
-    if ((int)(comp_scope_of(c, cid) - c->scopes) == mi) continue;
+    if (yvt_recursive_forward(c, cid, mi, 0)) continue;
     if (!yvt_reaches(c, cid, mi)) continue;
     if (fwd_args || nt_call_has_block_arg(nt, cid)) {
       /* a proc value of the call's own: a literal's tail, as a literal
@@ -6479,6 +6503,15 @@ TyKind method_block_value(Compiler *c, int mi) {
   if (ty_is_int_or_float(t) && yield_value_diverges(c, mi)) return TY_POLY;
   return t;
 }
+static const YieldAsk *yield_ask_top;
+int yield_ask_enter(YieldAsk *a, int mi, YieldAskKind kind) {
+  for (const YieldAsk *f = yield_ask_top; f; f = f->up)
+    if (f->mi == mi && f->kind == kind) { infer_memo_recursion_cut(); return 0; }
+  *a = (YieldAsk){ mi, kind, yield_ask_top };
+  yield_ask_top = a;
+  return 1;
+}
+void yield_ask_leave(const YieldAsk *a) { yield_ask_top = a->up; }
 /* Every tail yield_block_tails finds, past the caller's buffer *out of max too: a full one may have left some out, so
    *out is then an array of its own, which the caller frees. Answers their count. */
 int yield_block_tails_all(Compiler *c, int mi, int **out, int max) {
@@ -6496,8 +6529,15 @@ int yield_block_tails_all(Compiler *c, int mi, int **out, int max) {
    accumulator that receives yield results must then hold a poly element (an
    sp_IntArray built from an object-returning block miscompiles, #2454). Reuses
    yield_value_type's site scan with the first-concrete break disabled. */
+static int yield_value_diverges_scan(Compiler *c, int mi);
 int yield_value_diverges(Compiler *c, int mi) {
-  if (mi < 0 || !c->scopes[mi].yields) return 0;
+  YieldAsk ask;
+  if (mi < 0 || !c->scopes[mi].yields || !yield_ask_enter(&ask, mi, YA_DIVERGES)) return 0;
+  int r = yield_value_diverges_scan(c, mi);
+  yield_ask_leave(&ask);
+  return r;
+}
+static int yield_value_diverges_scan(Compiler *c, int mi) {
   int sv = c->an.yvt_unify_all; c->an.yvt_unify_all = 1;
   TyKind t = yield_value_type(c, mi);
   c->an.yvt_unify_all = sv;
@@ -7536,7 +7576,7 @@ int an_fwd_block_callable_value(Compiler *c, int id) {
 
 TyKind dispatch_ret_over(Compiler *c, int cid, const char *name, int cmeth, int base_mi, TyKind r,
                          int call_id) {
-  int nd = 0;
+  int nd = 0, opw = call_id >= 0 && nt_int(c->nt, call_id, "op_write", 0);
   const int *ds = call_id >= 0 && cplan_pinned(c, call_id) ? NULL : comp_descendants(c, cid, &nd);
   for (int i = 0; i < nd; i++) {
     /* (a descendant no reached code names has no instance, and the dispatch
@@ -7546,8 +7586,10 @@ TyKind dispatch_ret_over(Compiler *c, int cid, const char *name, int cmeth, int 
     if (c->classes[ds[i]].unreferenced) continue;
     int kmi = call_target(c, call_id, ds[i], name, cmeth ? CT_CMETHOD : 0, NULL);
     if (kmi < 0 || kmi == base_mi) continue;
-    r = ty_unify(r, call_id >= 0 && c->scopes[kmi].yields ? method_call_ret(c, kmi, call_id)
-                                                          : (TyKind)c->scopes[kmi].ret);
+    TyKind kr = call_id >= 0 && c->scopes[kmi].yields ? method_call_ret(c, kmi, call_id) : (TyKind)c->scopes[kmi].ret;
+    /* (`x op= v` leaves x the class it has where an override answers an object of a class below it) */
+    if (opw && ty_is_object(r) && ty_is_object(kr) && is_descendant(c, ty_object_class(kr), ty_object_class(r))) continue;
+    r = ty_unify(r, kr);
   }
   return r;
 }
@@ -10161,6 +10203,7 @@ static VoAction send_name_is_computed_node(VoWalk *w, int node, int depth, void 
     int first_w = -1;
     for (int id = comp_lvw_first_sc(c, si, vn); id >= 0; id = comp_lvw_next_sc(c, id)) {
       if (nt_kind(nt, id) != NK_LocalVariableWriteNode || comp_scope_of(c, id) != sc) continue;
+      if (nt_int(nt, id, "feat_ck_conv", 0)) continue;
       const char *wn = nt_str(nt, id, "name");
       if (wn && sp_streq(wn, vn)) { first_w = id; break; }
     }
@@ -10172,6 +10215,7 @@ static VoAction send_name_is_computed_node(VoWalk *w, int node, int depth, void 
     int res = 0;
     for (int id = first_w; id >= 0 && !res; id = comp_lvw_next_sc(c, id)) {
       if (nt_kind(nt, id) != NK_LocalVariableWriteNode || comp_scope_of(c, id) != sc) continue;
+      if (nt_int(nt, id, "feat_ck_conv", 0)) continue;
       const char *wn = nt_str(nt, id, "name");
       if (!wn || !sp_streq(wn, vn)) continue;
       /* a local bound to an element (`step = PLAN[i]; send(step)`) or another
@@ -10709,7 +10753,7 @@ const char *nt_sym_proc_name(const NodeTable *nt, int id) {
     const char *nm = nt_str(nt, e, "name");
     if (recv >= 0 && nt_kind(nt, recv) == NK_SymbolNode &&
         nt_ref(nt, e, "arguments") < 0 && nt_ref(nt, e, "block") < 0 &&
-        nm && is_to_proc_name(nm))
+        nm && is_to_proc_name(nm) && !nt_int(nt, e, "own_to_proc", 0))
       e = recv;
   }
   if (e < 0 || nt_kind(nt, e) != NK_SymbolNode) return NULL;
@@ -11094,8 +11138,7 @@ static int si_kept_body(Compiler *c, SiFacts *f, int id) {
 }
 
 static int si_prelude_scope(Compiler *c, const Scope *sc) {
-  const char *path = nt_file_path(c->nt, (int)nt_int(c->nt, sc->def_node, "node_file", 0));
-  return path && strstr(path, "/builtins/") != NULL;
+  return ext_def_in_builtins(c->nt, sc->def_node);
 }
 
 /* Once per compile, at the first ask (emission: the types have settled). */
@@ -11665,8 +11708,7 @@ static int ext_class_listed(Compiler *c, int k) {
    ahead of a program that calls one of its methods: the compiler's, not the
    program's */
 int ext_def_in_builtins(const NodeTable *nt, int d) {
-  const char *fp = d >= 0 ? nt_file_path(nt, (int)nt_int(nt, d, "node_file", 0)) : NULL;
-  return fp && strstr(fp, "/builtins/") != NULL;
+  return d >= 0 && nt_file_tier(nt, (int)nt_int(nt, d, "node_file", 0)) == SP_LIB_BUILTIN;
 }
 
 /* Whether every definition of class ci is in a builtins/ file */

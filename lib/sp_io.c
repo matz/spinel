@@ -34,6 +34,8 @@
 #include <sys/socket.h> /* the Socket:: constants */
 #ifdef __linux__
 #include <sys/sendfile.h>
+#elif defined(__FreeBSD__)
+#include <sys/uio.h>   /* sendfile */
 #endif
 #include <netinet/in.h>
 #include <arpa/inet.h>   /* inet_pton: Addrinfo.tcp of a numeric address */
@@ -220,7 +222,7 @@ static double sp_io_deadline(sp_File *f) {
    autoclose:false path wraps a dup(2) instead and never pays it (#4208). */
 static void sp_File_fin(void *p) {
   sp_File *f = (sp_File *)p;
-  free(f->rbuf); f->rbuf = NULL;   /* freed here only: a reader takes rbuf without a use (sp_io_use) */
+  free(f->rbuf); f->rbuf = NULL;   /* still there only on a handle never closed (sp_io_rbuf_release) */
   if (!f->fp || f->closed) return;   /* closed: the FILE is the shared sentinel */
   if (f->no_autoclose && !f->fno_plus1) { fflush(f->fp); f->fp = NULL; return; }
   fclose(f->fp); f->fp = NULL;
@@ -663,10 +665,12 @@ static FILE *sp_io_use(sp_File *f) {
   if (!fp) sp_raise_cls("IOError", "stream closed in another thread");
   return fp;
 }
+static void sp_io_rbuf_release(sp_File *f);
 /* Release the FILE of a closed handle: from here on the handle carries the
    /dev/null sentinel (see sp_File.closed). */
 static int sp_io_retire(sp_File *f) {
   FILE *fp = SP_ATOMIC_LOAD(&f->fp, __ATOMIC_RELAXED);
+  sp_io_rbuf_release(f);
   /* a handle whose stream a failed freopen took already carries the
      sentinel (sp_File_reopen), released last by an accept parked on it:
      there is nothing left to release */
@@ -943,8 +947,12 @@ static int sp_io_park_named_fifo(sp_File *f, int fd) {
    bytes read from the descriptor and not yet taken. It starts at
    SP_IO_RBUF_MIN bytes, grows only for an ungetc in front of a full one, and
    shrinks back once it empties above SP_IO_RBUF_KEEP. */
+#ifndef SP_IO_RBUF_MIN
 #define SP_IO_RBUF_MIN  16384
+#endif
+#ifndef SP_IO_RBUF_KEEP
 #define SP_IO_RBUF_KEEP 65536
+#endif
 
 /* Two threads can read one handle at once, on two OS workers, as stdio let
    them: it locked the FILE for each call. rbuf's fields and bytes change only
@@ -964,6 +972,19 @@ static inline void sp_io_runlock(sp_File *f) { SP_ATOMIC_STORE(&f->rlock, 0, __A
 static inline void sp_io_rlock(sp_File *f) { (void)f; }
 static inline void sp_io_runlock(sp_File *f) { (void)f; }
 #endif
+
+/* Free rbuf with the handle's stream: the collector does not count it, so
+   left to the finalizer the buffers of closed handles pile up between
+   collections. Under rlock, and with nothing held: a reader takes rbuf
+   without a use (sp_io_use), but only when rpos and rlen say it has bytes. */
+static void sp_io_rbuf_release(sp_File *f) {
+  sp_io_rlock(f);
+  char *rb = f->rbuf;
+  f->rbuf = NULL;
+  f->rpos = f->rlen = f->rcap = 0;
+  sp_io_runlock(f);
+  free(rb);
+}
 
 /* Room for one more byte in front of the bytes held, for an ungetc on a full
    rbuf: under rlock. On failure the lock is let go before the raise. */
@@ -1644,6 +1665,21 @@ static sp_int sp_sendfile_call(int in, int out, sp_int offset, sp_int length, in
     else if (errno != EINTR) sent = 0;
   }
   return (sp_int)sent;
+#elif defined(__FreeBSD__)
+  /* A length of 0 would mean "to the end of the file": the caller never
+     passes one. `sent` counts the bytes that left, on a failure too. */
+  off_t sent = 0;
+  if (length > SP_SF_CHUNK) length = SP_SF_CHUNK;
+  if (sendfile(in, out, (off_t)offset, (size_t)length, NULL, &sent, 0) == 0) {
+    if (sent) *next = SP_SF_MORE;
+  }
+  else if (errno == EAGAIN || errno == EBUSY) *next = SP_SF_WAIT;
+  else if (sp_sendfile_failed(errno)) {
+    *next = SP_SF_FAIL;
+    /* sendfile sends no SIGPIPE here, where a send does */
+    if (errno == EPIPE) raise(SIGPIPE);
+  }
+  return (sp_int)sent;
 #else
   off_t at = (off_t)offset;
   if ((sp_int)at != offset) return 0;
@@ -1690,6 +1726,18 @@ sp_int sp_io_sendfile(sp_File *src, sp_File *dst, sp_int offset, sp_int length) 
   int reg = fstat(fileno(sp_io_use(src)), &st) == 0 && S_ISREG(st.st_mode);
   sp_io_unuse(src);
   if (!reg || offset >= st.st_size) return 0;
+#ifdef __FreeBSD__
+  /* a UNIX socket is the buffered loop's: sendfile answers ENOTCONN here once
+     the reader has closed, with no SIGPIPE, and can poll writable while it
+     takes nothing */
+  FILE *out = sp_io_try_use(dst);
+  if (!out) return 0;
+  struct sockaddr_storage ss;
+  socklen_t sl = sizeof ss;
+  int local = getsockname(fileno(out), (struct sockaddr *)&ss, &sl) != 0 || ss.ss_family == AF_UNIX;
+  sp_io_unuse(dst);
+  if (local) return 0;
+#endif
   /* as sp_sock_write_op: a bad IO#timeout raises before a byte goes out,
      and the deadline is renewed only by progress */
   double deadline = sp_io_deadline(dst);
@@ -5766,23 +5814,6 @@ sp_int sp_sock_shutdown(sp_File *f, sp_int how) {SP_GC_ROOT(f);
   if (rc != 0) sp_sock_raise_errno("shutdown(2)");
   return 0;
 }
-/* A setsockopt value as the int the option takes: an Integer, true/false as
-   1/0, or the option's packed bytes ([1].pack("i")), as CRuby accepts it. */
-sp_int sp_sock_optval(sp_RbVal v) {
-  if (v.tag == SP_TAG_INT) return v.v.i;
-  if (v.tag == SP_TAG_BOOL) return v.v.i != 0;
-  const char *bytes = sp_rbval_string_bytes(v);
-  if (bytes) {
-    int n = 0;
-    if (sp_str_byte_len(bytes) != sizeof n)
-      sp_raise_cls("ArgumentError", "only an int-sized packed option value is supported");
-    memcpy(&n, bytes, sizeof n);
-    return n;
-  }
-  sp_raise_cls("TypeError", "no implicit conversion into Integer");
-  return 0;
-}
-
 /* A setsockopt or getsockopt level or option name as the int it names: an
    Integer, or a Symbol or String with or without its prefix (:TCP and
    :IPPROTO_TCP, :NODELAY and :TCP_NODELAY), as CRuby's rsock_level_arg and
@@ -5858,13 +5889,46 @@ sp_int sp_sock_shutdown_arg(sp_RbVal v) {SP_GC_ROOT_RBVAL(v);
   return how;
 }
 
-sp_int sp_sock_setsockopt(sp_File *f, sp_int level, sp_int opt, sp_int value) {SP_GC_ROOT(f);
-  extern int sp_net_setsockopt_int(int fd, int level, int optname, int value);
+static sp_int sp_sock_setsockopt_bytes(sp_File *f, sp_int level, sp_int opt, const void *data, socklen_t len) {SP_GC_ROOT(f);
   sp_sock_require(f, "setsockopt");
-  int rc = sp_net_setsockopt_int(sp_io_fd_use(f), (int)level, (int)opt, (int)value);
+  int rc = setsockopt(sp_io_fd_use(f), (int)level, (int)opt, data, len);
+  int err = errno;
   sp_io_fd_unuse(f);
-  if (rc != 0) sp_sock_raise_errno("setsockopt(2)");
+  if (rc != 0) { errno = err; sp_sock_raise_errno("setsockopt(2)"); }
   return 0;
+}
+sp_int sp_sock_setsockopt(sp_File *f, sp_int level, sp_int opt, sp_int value) {SP_GC_ROOT(f);
+  int n = sp_sock_int_arg(value);
+  return sp_sock_setsockopt_bytes(f, level, opt, &n, (socklen_t)sizeof n);
+}
+/* The same with any value, as CRuby's bsock_setsockopt reads it: an Integer,
+   true and false as 1 and 0, and otherwise a String's bytes as they are, of
+   any length, which setsockopt(2) refuses where the option takes another. */
+sp_int sp_sock_setsockopt_poly(sp_File *f, sp_int level, sp_int opt, sp_RbVal v) {SP_GC_ROOT(f); SP_GC_ROOT_RBVAL(v);
+  if (v.tag == SP_TAG_INT) return sp_sock_setsockopt(f, level, opt, v.v.i);
+  if (v.tag == SP_TAG_BOOL) return sp_sock_setsockopt(f, level, opt, v.v.i != 0);
+  const char *bytes = sp_poly_arg_str_chk_slow(v);
+  SP_GC_ROOT_STR(bytes);
+  return sp_sock_setsockopt_bytes(f, level, opt, bytes, (socklen_t)sp_str_byte_len(bytes));
+}
+/* The packed sockaddr an address argument gives: an Addrinfo's, or a String
+   as it is, as CRuby's SockAddrStringValue takes it */
+const char *sp_sock_addr_arg(sp_RbVal v) {SP_GC_ROOT_RBVAL(v);
+  extern const char *sp_addrinfo_to_sockaddr(sp_Addrinfo *a);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ADDRINFO && v.v.p)
+    return sp_addrinfo_to_sockaddr((sp_Addrinfo *)v.v.p);
+  return sp_poly_arg_str_chk_slow(v);
+}
+/* setsockopt(option): the level, name and bytes of a Socket::Option */
+sp_int sp_sock_setsockopt_option(sp_File *f, sp_RbVal v) {SP_GC_ROOT(f); SP_GC_ROOT_RBVAL(v);
+  extern const char *sp_poly_class_name(sp_RbVal v);
+  if (v.tag != SP_TAG_OBJ || v.cls_id != SP_BUILTIN_SOCKOPT || !v.v.p)
+    sp_raise_cls("NoMethodError", v.tag == SP_TAG_NIL ? "undefined method 'level' for nil"
+                 : sp_sprintf("undefined method 'level' for an instance of %s", sp_poly_class_name(v)));
+  sp_SockOpt *o = (sp_SockOpt *)v.v.p;
+  const char *data = o->data;
+  SP_GC_ROOT_STR(data);
+  return sp_sock_setsockopt_bytes(f, o->level, o->optname, data, (socklen_t)sp_str_byte_len(data));
 }
 extern sp_SockOpt *sp_sockopt_new(sp_int family, sp_int level, sp_int optname, const char *data);
 sp_SockOpt *sp_sock_getsockopt(sp_File *f, sp_int level, sp_int opt) {SP_GC_ROOT(f);
@@ -6393,7 +6457,7 @@ static const char *sp_sock_accepted_kind(sp_File *f) {
 /* The peer of a connection a Socket accepted, as the Addrinfo CRuby's
    Socket#accept pairs it with: an IP address and port, or a UNIX path
    (empty for an unbound client), of the connection's socket type. */
-static sp_RbVal sp_sock_peer_addrinfo(sp_File *conn) {SP_GC_ROOT(conn);
+static sp_RbVal sp_sock_peer_addrinfo(int fd) {
   extern int sp_net_sock_name(int fd, int peer, void *out, int cap);
   extern int sp_net_unpack_sockaddr_in(const void *sa, int salen, char *ipbuf, int cap);
   extern int sp_net_unpack_sockaddr_un(const void *sa, int salen, char *pathbuf, int cap);
@@ -6403,10 +6467,8 @@ static sp_RbVal sp_sock_peer_addrinfo(sp_File *conn) {SP_GC_ROOT(conn);
   char buf[256];
   int st = 0;
   socklen_t sl = sizeof st;
-  int fd = sp_io_fd_use(conn);
   int n = sp_net_sock_name(fd, 1, &ss, (int)sizeof ss);
   if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &st, &sl) != 0) st = SOCK_STREAM;
-  sp_io_fd_unuse(conn);
   if (n <= 0) return sp_box_addrinfo(sp_addrinfo_empty(st));
   int port = sp_net_unpack_sockaddr_in(&ss, n, buf, (int)sizeof buf);
   if (port >= 0)
@@ -6424,7 +6486,8 @@ sp_RbVal sp_sock_accept_answer(sp_File *srv, sp_File *conn) {SP_GC_ROOT(srv); SP
   sp_RbVal io = sp_box_nullable_obj(conn, SP_BUILTIN_IO);
   if (!conn || !srv || strcmp(sp_io_kind_name(srv), "Socket") != 0) return io;
   SP_GC_ROOT_RBVAL(io);
-  sp_RbVal ai = sp_sock_peer_addrinfo(conn);
+  sp_RbVal ai = sp_sock_peer_addrinfo(sp_io_fd_use(conn));
+  sp_io_fd_unuse(conn);
   SP_GC_ROOT_RBVAL(ai);
   sp_PolyArray *pair = sp_PolyArray_new();
   SP_GC_ROOT(pair);
@@ -7223,24 +7286,24 @@ sp_oint sp_sock_connect_nb_sa(sp_File *f, const char *sa, sp_int salen, sp_bool 
   return sp_oint_of(-1);
 }
 
-/* TCPServer#accept: one accept(2) that does not wait first, as CRuby's does,
+/* The accept of TCPServer#accept and #sysaccept: one accept(2) that does not wait first, as CRuby's does,
    so a socket that is not listening raises at once (EINVAL, EOPNOTSUPP),
    where the readable park never ends on it. Without a pending connection,
    park cooperatively -- a blocking accept would stall the whole green-thread
-   scheduler -- then wrap the new descriptor. Only a socket handle answers
-   it. */
-sp_File *sp_sock_accept(sp_File *f) {SP_GC_ROOT(f);
+   scheduler -- then answer the new descriptor. Only a socket handle answers
+   the method. */
+static int sp_sock_accept_fd(sp_File *f, const char *method) {SP_GC_ROOT(f);
   extern int sp_net_accept_unless(int sfd, const unsigned char *cancel);
   if (!f || !f->is_sock)
     sp_raise_cls("NoMethodError",
-                 sp_sprintf("undefined method 'accept' for an instance of %s", sp_io_kind_name(f)));
+                 sp_sprintf("undefined method '%s' for an instance of %s", method, sp_io_kind_name(f)));
   SP_IO_OPEN(f);
   {
     int lfd = fileno(sp_io_use(f));
     int fd = sp_sock_try_accept(lfd);
     int e = errno;
     sp_io_unuse(f);
-    if (fd >= 0) return sp_io_fdopen_sock(fd, sp_sock_accepted_kind(f));
+    if (fd >= 0) return fd;
     errno = e;
     if (!sp_sock_would_block()) sp_sock_raise_errno("accept(2)");
   }
@@ -7258,7 +7321,36 @@ sp_File *sp_sock_accept(sp_File *f) {SP_GC_ROOT(f);
     sp_io_unuse(f); errno = e; }
   if (fd < 0 && SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED)) sp_raise_cls("IOError", "stream closed in another thread");
   if (fd < 0) sp_sock_raise_errno("accept(2)");
+  return fd;
+}
+sp_File *sp_sock_accept(sp_File *f) {SP_GC_ROOT(f);
+  int fd = sp_sock_accept_fd(f, "accept");
   return sp_io_fdopen_sock(fd, sp_sock_accepted_kind(f));
+}
+/* sysaccept: the connection's descriptor alone, which the caller owns, and
+   for a Socket the pair [descriptor, Addrinfo] */
+sp_int sp_sock_sysaccept(sp_File *f) {SP_GC_ROOT(f);
+  return sp_sock_accept_fd(f, "sysaccept");
+}
+typedef struct { int fd; sp_PolyArray *pair; } SpSysaccepted;
+static void sp_sock_sysaccept_pair(void *ctx) {
+  SpSysaccepted *r = ctx;
+  sp_PolyArray_push(r->pair, sp_box_int(r->fd));
+  sp_PolyArray_push(r->pair, sp_sock_peer_addrinfo(r->fd));
+}
+sp_RbVal sp_sock_sysaccept_answer(sp_File *f) {SP_GC_ROOT(f);
+  SpSysaccepted r = { -1, NULL };
+  SP_GC_ROOT(r.pair);
+  if (strcmp(sp_io_kind_name(f), "Socket") != 0) return sp_box_int(sp_sock_accept_fd(f, "sysaccept"));
+  r.pair = sp_PolyArray_new();
+  r.fd = sp_sock_accept_fd(f, "sysaccept");
+  /* (nothing owns the descriptor before the caller has the pair: a raise out of an allocation closes it) */
+  sp_exc_guard_state st;
+  if (sp_exc_call_guarded(sp_sock_sysaccept_pair, &r, &st)) {
+    close(r.fd);
+    sp_exc_replay(&st);
+  }
+  return sp_box_poly_array(r.pair);
 }
 
 /* `#<File:/etc/passwd>` for a path-backed handle, `#<IO:<STDOUT>>` for a
@@ -7636,15 +7728,26 @@ size_t sp_io_copy_seek(sp_File *f, int when, int took) {
       __fpurge(fp);
 #endif
     }
-    /* the fflush makes glibc forget its remembered offset, so the seek
-       reaches the descriptor */
-    if (fflush(fp) != 0) clearerr(fp);
-    if (fseeko(fp, at, SEEK_SET) != 0) {
-      e = errno;
-      clearerr(fp);
+#if defined(__FreeBSD__) || defined(__NetBSD__)
+    /* a seek of a read-only stream reads ahead here, and fflush leaves the
+       descriptor past what it read: move the descriptor without one */
+    if (!sp_io_mode_allows(f, 1)) {
+      sp_io_read_drop(fp);
+      if (lseek(fileno(fp), at, SEEK_SET) < 0) e = errno;
     }
-    /* BSD stdio's seek may read ahead: the descriptor goes back */
-    else if (fflush(fp) != 0) clearerr(fp);
+    else
+#endif
+    {
+      /* the fflush makes glibc forget its remembered offset, so the seek
+         reaches the descriptor */
+      if (fflush(fp) != 0) clearerr(fp);
+      if (fseeko(fp, at, SEEK_SET) != 0) {
+        e = errno;
+        clearerr(fp);
+      }
+      /* BSD stdio's seek may read ahead: the descriptor goes back */
+      else if (fflush(fp) != 0) clearerr(fp);
+    }
   }
   funlockfile(fp);
   sp_io_unuse(f);

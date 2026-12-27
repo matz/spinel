@@ -1,0 +1,4 @@
+before: NoMethodError
+nil
+false
+true

@@ -1417,6 +1417,8 @@ int obj_conv_method(Compiler *c, int op, TyKind t, const char *conv, TyKind want
   if (cid < 0 || cid >= c->nclasses) return -1;
   MethodLookup ml;
   int mi = cplan_implied_target(c, ic_operand_host(c, op), op, cid, conv, 0, &ml), def = ml.def_class;
+  /* (one that yields: its clone that takes the block as a proc, none here) */
+  if (mi >= 0) mi = scope_unspliced_fn(c, mi);
   if (mi < 0) return -1;
   Scope *um = &c->scopes[mi];
   /* only a no-parameter method whose static return IS the slot's type
@@ -1472,6 +1474,9 @@ TyKind obj_container_conv(Compiler *c, int op, TyKind t, const char *conv, int *
   if (mi < 0 && refuse_root_container_conv(c, op, cid, conv)) return TY_UNKNOWN;
   if (mi < 0 || !conv_takes_no_args(c, mi)) return TY_UNKNOWN;
   TyKind ret = c->scopes[mi].ret;
+  /* (one that yields, by its clone, whose own type may be another: the run time converts it then) */
+  int fn = scope_unspliced_fn(c, mi);
+  if (fn < 0 || c->scopes[fn].ret != ret) return TY_UNKNOWN;
   if (sp_streq(conv, "to_hash") ? !ty_is_hash(ret) : !ty_is_array(ret)) return TY_UNKNOWN;
   if (def) *def = d;
   return ret;
@@ -3085,9 +3090,14 @@ static int value_thrown_away(Compiler *c, int id) {
 }
 /* Node `node` emitted as the value of node `owner`, a call that answers it
    (`x.itself`, `x.freeze`, an identity `dup`): for its effect where owner's
-   value is thrown away (value_thrown_away), read otherwise. */
+   value is thrown away (value_thrown_away), read otherwise. A boxed owner
+   takes a yield, or a sequence that can end in one (`(...; yield).itself`,
+   as a literal's instance_eval is rewritten), boxed: it answers each call
+   site's own kind there. */
 void emit_expr_as_value_of(Compiler *c, int node, int owner, Buf *b) {
   if (value_thrown_away(c, owner)) emit_expr_for_effect(c, node, b);
+  else if (repr_of(c, owner).kind == RK_BOXED && nt_subtree_yields(c->nt, node, 0))
+    emit_boxed(c, node, b);
   else emit_expr(c, node, b);
 }
 
@@ -3323,16 +3333,6 @@ void emit_array_lifted(Compiler *c, int node, TyKind t, Buf *b) {
 void emit_array_lifted_text(TyKind t, const char *src, Buf *b) {
   buf_printf(b, "%s ? %s(%s) : NULL", src, repr_array_widen_fn(t), src);
 }
-/* See codegen_internal.h. */
-int box_lift_marked(Compiler *c, int node, TyKind t) {
-  node = nt_paren_single(c->nt, node);
-  if (!repr_array_widen_fn(t) || !c->box_lift_arr || node < 0 || node >= c->node_cap) return 0;
-  if (c->box_lift_arr[node]) return 1;
-  /* a sequence (`(f; s.bytes)`) whose value the analysis marked */
-  int v = -1;
-  return nt_kind(c->nt, node) == NK_ParenthesesNode && vp_one(c->nt, node, VPS_NONE, &v) == VP1_NODE &&
-         v >= 0 && v < c->node_cap && c->box_lift_arr[v];
-}
 static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
   /* Parentheses are transparent: box the inner expression directly so a
      wrapped yield (`out << (yield x)`) reaches the per-call-site yield boxing
@@ -3426,42 +3426,34 @@ static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
     /* A forwarding block (`wrap { yield }` handing its own block on) has a
        yield for its tail, and that node's cached type is one site's too:
        the value at THIS site is what the block one level out answers, the
-       one the splice will run (#4495), and a tail yield there answers what
-       the block a level further out does (yield_block_out). */
-    int tblk = g_cg.yield.block_id, plain = 0, ttail = -1, nx_carrier = 0;
-    TyKind bt = TY_NIL;
-    for (int depth = 0; tblk >= 0; depth++) {
-      int bbody = nt_ref(c->nt, tblk, "body");
-      int bn = 0; const int *bb = bbody >= 0 ? nt_arr(c->nt, bbody, "body", &bn) : NULL;
-      if (bn <= 0) { bt = TY_NIL; break; }
-      int tail = bb[bn - 1];
-      if (nt_kind(c->nt, tail) == NK_YieldNode &&
-          yield_block_out(depth + 1) >= 0) { tblk = yield_block_out(depth + 1); continue; }
-      bt = repr_as_ty(c, tail);
-      ttail = tail;
-      /* The tail is not the only value the block can produce: `next v` leaves
-         it early with one, and that value is as much this site's answer as
-         the tail is. Read from the tail alone, a block whose tail is `nil`
-         typed the whole splice TY_NIL, and the nil arm below throws the
-         splice's value away and hands back a constant -- so
-         `{ |i| next 7 if i == 1; nil }` answered nil for the 7 as well.
+       one the splice will run (yield_answering_block). */
+    int plain = 0, ttail = -1, nx_carrier = 0;
+    TyKind bt = TY_NIL, nx;
+    int tblk = yield_answering_block(c, &nx, &nx_carrier);
+    int bbody = tblk >= 0 ? nt_ref(c->nt, tblk, "body") : -1, bn = 0;
+    const int *bb = bbody >= 0 ? nt_arr(c->nt, bbody, "body", &bn) : NULL;
+    if (bn > 0) { ttail = bb[bn - 1]; bt = repr_as_ty(c, ttail); }
+    /* The tail is not the only value the block can produce: `next v` leaves
+       it early with one, and that value is as much this site's answer as
+       the tail is. Read from the tail alone, a block whose tail is `nil`
+       typed the whole splice TY_NIL, and the nil arm below throws the
+       splice's value away and hands back a constant -- so
+       `{ |i| next 7 if i == 1; nil }` answered nil for the 7 as well.
 
-         `next` only, through the very helper yield_value_type joins with the
-         tail for the analysis. A `break` leaves the ITERATOR rather than the
-         block, so its value belongs to the iterator call and not to this
-         splice; counting it widened blocks that carry one and put an sp_int
-         where the slot was an sp_RbVal.
+       `next` only, as yield_value_type joins it with the tail for the
+       analysis. A `break` leaves the ITERATOR rather than the block, so its
+       value belongs to the iterator call and not to this splice; counting it
+       widened blocks that carry one and put an sp_int where the slot was an
+       sp_RbVal.
 
-         A void tail (a `raise`) joins as nil, as yield_value_type's does:
-         joined as void it made the splice poly beside the yield's own
-         Integer, and the plain value went where a box was wanted. */
-      { TyKind nx = block_next_value_ty(c, bbody);
-        nx_carrier = depth == 0 && nx != TY_UNKNOWN;
-        if (nx != TY_UNKNOWN && bt == TY_VOID) bt = TY_NIL;
-        if (nx != TY_UNKNOWN) bt = (bt == TY_UNKNOWN) ? nx : ty_unify(bt, nx);
-        else plain = bt == TY_INT && int_value_plain(c, tail); }
-      break;
+       A void tail (a `raise`) joins as nil, as yield_value_type's does:
+       joined as void it made the splice poly beside the yield's own
+       Integer, and the plain value went where a box was wanted. */
+    if (nx != TY_UNKNOWN) {
+      if (bt == TY_VOID) bt = TY_NIL;
+      bt = bt == TY_UNKNOWN ? nx : ty_unify(bt, nx);
     }
+    else plain = bt == TY_INT && ttail >= 0 && int_value_plain(c, ttail);
     /* The inline block can publish its String directly in a box,
        including a nullable result or an early next. */
     /* (and so can an Integer tail that may be nil, where the yield's own
@@ -3795,7 +3787,7 @@ static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
                     : t == TY_OPENSTRUCT ? "SP_BUILTIN_OPENSTRUCT" : NULL;
     if (aid) {
       /* a new Array a push of another kind reaches (box_lift_arr) */
-      if (box_lift_marked(c, node, t)) {
+      if (repr_array_box_lift(c, node, t)) {
         buf_puts(b, "sp_box_nullable_obj((void *)(");
         emit_array_lifted(c, node, t, b);
         buf_puts(b, "), SP_BUILTIN_POLY_ARRAY)");
@@ -3884,8 +3876,7 @@ void emit_boxed(Compiler *c, int node, Buf *b) {
   if (node >= 0 && nt_kind(c->nt, node) == NK_NextNode && nt_ref(c->nt, node, "arguments") >= 0) {
     int na = 0;
     const int *av = nt_call_args(c->nt, node, &na);
-    TyKind at = na == 1 ? repr_as_ty(c, av[0]) : TY_UNKNOWN;
-    if (ty_is_string(at)) {
+    if (na == 1 && (ty_is_string(repr_as_ty(c, av[0])) || nt_subtree_yields(c->nt, av[0], 0))) {
       emit_boxed(c, av[0], b);
       return;
     }
@@ -4037,7 +4028,8 @@ static int is_catch_call(Compiler *c, int id) {
   const char *nm = nt_str(nt, id, "name");
   int args = nt_ref(nt, id, "arguments"), argc = 0;
   if (args >= 0) nt_arr(nt, args, "arguments", &argc);
-  return nm && is_catch_name(nm) && argc <= 1 && !cplan_kernel_owned(c, id, g_cg.self.ie_class_id, g_cg.self.emitting_class_id);
+  return nm && is_catch_name(nm) && argc <= 1 && !cplan_kernel_owned(c, id, g_cg.self.ie_class_id, g_cg.self.emitting_class_id) &&
+         cplan_bare_kernel(c, id);
 }
 
 /* A node that emits a setjmp around its own subtree: a begin, an
@@ -9485,6 +9477,7 @@ static int gc_frame_build_inner(Compiler *c, Buf *b, size_t ins, const char *sit
   size_t loop_open = (size_t)-1, once_open = (size_t)-1;   /* where the next loop body's (a once-run `do` body's) `{` is */
   size_t guard_open = (size_t)-1;   /* where the next setjmp-guarded arm's `{` is */
   inloop[1] = 0; every[1] = 1; guarded[1] = 0;
+  inloop[0] = every[0] = guarded[0] = 0;   /* (past the close of a function, where the text goes on with another) */
   FrameLineAt line_at = {0, 0, 0, 0};
   int *pslot = NULL, npslot = 0, cpslot = 0;
   size_t i = ins, raw = ins;
@@ -18032,6 +18025,42 @@ static void obj_to_a_mm_call(Compiler *c, int mm, const char *obj, Buf *b) {
            c->classes[m->class_id].c_name, obj, nm, m->rest_idx == 1 ? ", sp_PolyArray_new()" : "");
   emit_boxed_ret_call(c, m, callx, b);
 }
+/* The question CRuby asks first, `respond_to_missing?(:to_a, true)`, where class cid defines one
+   (cplan_to_a_respond_to_missing): a false answer is no to_a at all, and method_missing is not called */
+static void obj_to_a_mm_ask(Compiler *c, int cid, Buf *b) {
+  int lo, hi, q = cplan_to_a_respond_to_missing(c, cid, &lo, &hi);
+  if (q == -1) return;
+  if (q == -2) {
+    buf_puts(b, "      sp_raise_cls(\"NotImplementedError\", \"a conversion by to_a that asks a respond_to_missing? of this shape\");\n");
+    return;
+  }
+  if (lo > 2 || (hi >= 0 && hi < 2)) {
+    buf_printf(b, "      sp_arity_check(2, %d, %d, NULL);\n", lo, hi);
+    return;
+  }
+  Scope *m = &c->scopes[q];
+  int sym = comp_sym_intern(c, "to_a"), fixed = m->rest_idx >= 0 ? m->rest_idx : m->nparams;
+  Buf call; memset(&call, 0, sizeof call);
+  ScopeAbi abi = repr_scope_abi(c, q);
+  buf_printf(&call, "%s(", mc_method(c, m));
+  if (abi.takes_self && (m->class_id < 0 || repr_self_boxed(c, q))) buf_puts(&call, "v, ");
+  else if (abi.takes_self) buf_printf(&call, "(sp_%s *)v.v.p, ", c->classes[m->class_id].c_name);
+  if (fixed > 0) buf_printf(&call, scope_local(m, m->pnames[0])->type == TY_SYMBOL ? "((sp_sym)%d)" : "sp_box_sym((sp_sym)%d)", sym);
+  if (fixed > 1) buf_puts(&call, scope_local(m, m->pnames[1])->type == TY_BOOL ? ", 1" : ", sp_box_bool(1)");
+  if (m->rest_idx >= 0) {
+    buf_puts(b, "      sp_PolyArray *_qr = sp_PolyArray_new(); SP_GC_ROOT(_qr);");
+    if (fixed < 1) buf_printf(b, " sp_PolyArray_push(_qr, sp_box_sym((sp_sym)%d));", sym);
+    if (fixed < 2) buf_puts(b, " sp_PolyArray_push(_qr, sp_box_bool(1));");
+    buf_puts(b, "\n");
+    buf_puts(&call, fixed ? ", _qr" : "_qr");
+  }
+  if (abi.has_blk_param) buf_puts(&call, ", NULL");
+  buf_puts(&call, ")");
+  buf_puts(b, "      if (!sp_poly_truthy(");
+  emit_boxed_ret_call(c, m, call.p, b);
+  buf_puts(b, ")) return sp_box_nil();\n");
+  free(call.p);
+}
 /* The classes the element hooks below (sp_obj_to_a, sp_obj_each_a,
    sp_obj_each_gen) have no arm for: one with no instances, and a native class
    (its struct is the package's) unless its #each and Enumerable are Ruby code
@@ -18115,10 +18144,12 @@ static void emit_obj_to_a_dispatch(Compiler *c, Buf *b) {
              and a NoMethodError out of it (its `super`) is no to_a at all,
              as CRuby's rb_check_funcall swallows it: the value spreads as
              itself */
-          buf_printf(b, "    case %d: {\n      if (!v.v.p) return sp_box_bool(1);\n      sp_RbVal _r = v; SP_GC_ROOT_RBVAL(_r); sp_exc_guard_state _st;\n"
+          buf_printf(b, "    case %d: {\n      if (!v.v.p) return sp_box_bool(1);\n", i);
+          obj_to_a_mm_ask(c, i, b);
+          buf_printf(b, "      sp_RbVal _r = v; SP_GC_ROOT_RBVAL(_r); sp_exc_guard_state _st;\n"
                         "      if (sp_exc_call_guarded(sp_obj_to_a_mm_%d, &_r, &_st)) {\n"
                         "        if (!_st.stack_overflow && _st.uw_kind == SP_UNWIND_NONE && _st.cls && sp_exc_cls_matches(_st.cls, \"NoMethodError\")) return sp_box_nil();\n"
-                        "        sp_exc_replay(&_st);\n      }\n      return _r;\n    }\n", i, i);
+                        "        sp_exc_replay(&_st);\n      }\n      return _r;\n    }\n", i);
           continue;
         }
         if (j < 0) {
@@ -18627,8 +18658,11 @@ void emit_obj_deconstruct_call(Compiler *c, int mi, int dcls, const char *v, Buf
     return;
   }
   Buf call; memset(&call, 0, sizeof call);
-  buf_printf(&call, "%s(%s(sp_%s *)%s.v.p, sp_PolyArray_new()%s)", mc_method(c, &c->scopes[mi]),
-             comp_ty_value_obj(c, ty_object(dcls)) ? "*" : "", c->classes[dcls].c_name, v, bridge_blk_arg(c, mi));
+  if (repr_self_boxed(c, mi))
+    buf_printf(&call, "%s(%s, sp_PolyArray_new()%s)", mc_method(c, &c->scopes[mi]), v, bridge_blk_arg(c, mi));
+  else
+    buf_printf(&call, "%s(%s(sp_%s *)%s.v.p, sp_PolyArray_new()%s)", mc_method(c, &c->scopes[mi]),
+               comp_ty_value_obj(c, ty_object(dcls)) ? "*" : "", c->classes[dcls].c_name, v, bridge_blk_arg(c, mi));
   emit_boxed_ret_call(c, &c->scopes[mi], call.p, b);
   free(call.p);
 }
@@ -18644,7 +18678,7 @@ static void emit_obj_deconstruct_dispatch(Compiler *c, Buf *b) {
   if (!obj_deconstruct_any(c)) return;
   buf_puts(b, "static sp_RbVal sp_obj_deconstruct(sp_RbVal v) {\n");
   emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "v");
-  buf_puts(b, "  switch (v.cls_id) {\n");
+  emit_hook_cls_switch(c, b);
   for (int i = 0; i < c->nclasses; i++) {
     ClassInfo *ci = &c->classes[i];
     /* a class with its own #deconstruct answers with it (`in Pt[a, b]` on a
@@ -18677,7 +18711,9 @@ static void emit_obj_deconstruct_dispatch(Compiler *c, Buf *b) {
   buf_puts(b, "    default: return sp_obj_to_a_fn ? sp_obj_to_a_fn(v) : sp_box_nil();\n  }\n}\n");
   /* ...and an array pattern's: a class's own #deconstruct must answer an
      Array, CRuby's TypeError for anything else (pm_deconstructed) */
-  buf_puts(b, "static SP_UNUSED sp_RbVal sp_obj_deconstruct_pm(sp_RbVal v) {\n  switch (v.cls_id) {\n");
+  buf_puts(b, "static SP_UNUSED sp_RbVal sp_obj_deconstruct_pm(sp_RbVal v) {\n");
+  emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "v");
+  emit_hook_cls_switch(c, b);
   for (int i = 0; i < c->nclasses; i++) {
     int dcls = -1, dmi = user_deconstruct_scope(c, i, &dcls);
     if (dmi < 0) continue;
@@ -18687,7 +18723,7 @@ static void emit_obj_deconstruct_dispatch(Compiler *c, Buf *b) {
     emit_obj_deconstruct_call(c, dmi, dcls, "v", b);
     buf_puts(b, ");\n");
   }
-  buf_puts(b, "    default: return sp_obj_deconstruct(v);\n  }\n}\n");
+  buf_puts(b, "    default: return v.cls_id < 0 ? sp_box_nil() : sp_obj_deconstruct(v);\n  }\n}\n");
 }
 /* Does the program emit sp_obj_deconstruct_pm (emit_obj_deconstruct_dispatch)? */
 int comp_obj_deconstruct_pm(Compiler *c) {
@@ -21570,6 +21606,8 @@ static void emit_super_block_value(Compiler *c, int id, Scope *s, Buf *b) {
   /* (a `&blk` the body forwards, inlined into an entry's arm that was handed a real proc and no literal block: that proc) */
   const char *rp = forwarded_real_proc(blk0, blk);
   if (rp) { buf_puts(b, rp); return; }
+  /* (a named `&blk` that resolves to none is the inlined body's, whose caller passed no block) */
+  if (blk < 0 && blk0 >= 0 && nt_ref(c->nt, blk0, "expression") >= 0) { buf_puts(b, "NULL"); return; }
   if (blk < 0) blk = blk0;
   NodeKind bk = nt_kind(c->nt, blk);
   if (bk == NK_BlockNode) { emit_proc_literal(c, blk, b); return; }
@@ -21794,17 +21832,20 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   CgYieldState sv_yield = g_cg.yield;
   CgLoopState sv_loop = g_cg.loop;
 
-  g_cg.yield.fallback = sv_yield.block_id;
-  g_cg.yield.fallback_nren = sv_yield.block_nren;
   /* the &block names, as emit_inline_call_x keeps them: the super's literal
      block is the overriding method's own code, so a `b.call(..)` in it, b
      that method's &block, still expands as a yield to the block one level
      out. Unset, it read an undeclared C local (`def e(&b) = super { |v|
      b.call(v) }`). */
-  g_cg.yield.fallback_param_name = sv_yield.block_owner_param_name;
-  g_cg.yield.block_owner_param_name = (block == sv_yield.block_id) ? sv_yield.fallback_param_name : sv_yield.block_param_name;
-  g_cg.yield.blk_brk_fallback = sv_yield.block_brk_var;
-  g_cg.yield.blk_brk_efallback = sv_yield.block_brk_ebase;
+  if (!yield_target_kept(block, sv_yield.block_id)) {
+    g_cg.yield.fallback = sv_yield.block_id;
+    g_cg.yield.fallback_nren = sv_yield.block_nren;
+    g_cg.yield.fallback_param_name = sv_yield.block_owner_param_name;
+    g_cg.yield.blk_brk_fallback = sv_yield.block_brk_var;
+    g_cg.yield.blk_brk_efallback = sv_yield.block_brk_ebase;
+  }
+  if (!yield_target_kept(block, sv_yield.block_id))
+    g_cg.yield.block_owner_param_name = (block == sv_yield.block_id) ? sv_yield.fallback_param_name : sv_yield.block_param_name;
   /* the super's literal block yields to the block current here, as an
      inlined call's does: without the entry, a block that yields on from a
      super two levels down (`super { |v| yield v }` in C over the same in B)
@@ -22238,7 +22279,7 @@ static void emit_super_member_arg(Compiler *c, ClassInfo *cls, int a, int v, Buf
     else emit_unbox_nilable_repr(c, repr_rendered(c, ivt, ivt_h), ex.p ? ex.p : "", b);
     free(ex.p);
   }
-  else if (ivt == TY_POLY_ARRAY && box_lift_marked(c, v, vr.as_ty)) emit_array_lifted(c, v, vr.as_ty, b);
+  else if (ivt == TY_POLY_ARRAY && repr_array_box_lift(c, v, vr.as_ty)) emit_array_lifted(c, v, vr.as_ty, b);
   else emit_expr(c, v, b);
 }
 /* a key naming no member: a literal one is CRuby's ArgumentError where
@@ -23475,7 +23516,7 @@ static void emit_super_class_target(Compiler *c, int id, Scope *s, int mi, Buf *
   buf_printf(b, "%s(", mc_method(c, &c->scopes[mi]));
   if (takes_cls) {
     /* A method that takes no class can only run on its own (#5995). */
-    if (cmethod_takes_self_cls(c, s)) buf_puts(b, "_sp_cls");
+    if (cmethod_takes_self_cls(c, s)) buf_puts(b, cmethod_self_cls(c, s));
     else buf_printf(b, "((sp_Class){%d, NULL})", s->class_id);
   }
   emit_super_call_tail(c, id, s, mi, takes_cls, b);
@@ -23485,7 +23526,7 @@ static void emit_super_class_target(Compiler *c, int id, Scope *s, int mi, Buf *
    Kernel, cplan_super_chain_mi), which takes self boxed: the class or module the method runs on */
 static void emit_super_class_object_target(Compiler *c, int id, Scope *s, int mi, Buf *b) {
   buf_printf(b, "%s(sp_box_class(", mc_method(c, &c->scopes[mi]));
-  if (cmethod_takes_self_cls(c, s)) buf_puts(b, "_sp_cls");
+  if (cmethod_takes_self_cls(c, s)) buf_puts(b, cmethod_self_cls(c, s));
   else buf_printf(b, "((sp_Class){%d, NULL})", s->class_id);
   buf_puts(b, ")");
   emit_super_call_tail(c, id, s, mi, 1, b);
@@ -34640,6 +34681,30 @@ static void emit_native_flag(void *ud, int load) {
   native_load_flag(q->c->nt, load, fl, sizeof fl);
   emit_native_flag_decl(q->b, fl);
 }
+/* Row of a library without a file, `path` as a require names it, in table
+   `t` (emit_required_table), once: its flag, declared in `b`, or none for
+   one that is loaded already. 1 where it was added. */
+static int emit_required_fileless(Buf *b, Buf *t, const char *path, int native) {
+  size_t len = strlen(path);
+  if (len > 3 && !strcmp(path + len - 3, ".rb")) len -= 3;
+  char *feat = strndup(path, len), flag[96];
+  if (!feat) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  Buf lit; memset(&lit, 0, sizeof lit);
+  emit_str_literal(&lit, feat);
+  char *key = sp_xmalloc(strlen(lit.p) + 16);
+  sprintf(key, "{NULL, %s,", lit.p);
+  int add = !t->p || !strstr(t->p, key);
+  if (add) {
+    int own = native && !is_native_lib_at_boot(feat);
+    if (own) {
+      native_path_flag(path, flag, sizeof flag);
+      buf_printf(b, "static int %s;\n", flag);
+    }
+    buf_printf(t, "{NULL, %s, %s%s, NULL}, ", lit.p, own ? "&" : "", own ? flag : "NULL");
+  }
+  free(key); free(lit.p); free(feat);
+  return add;
+}
 /* What a path computed when it runs and known to no set may name
    (sp_require_search): each file of the program with its flag and
    function, each native library with its flag, each feature loaded already
@@ -34667,25 +34732,14 @@ static void emit_required_table(Compiler *c, Buf *b, const unsigned char *has) {
   free(defines);
   NT_FOREACH_KIND(nt, NK_LoadNode, id) {
     const char *how = nt_str(nt, id, "how"), *path = nt_str(nt, id, "path");
-    if (!path || !(is_load_how_core(how) || is_load_how_native(how))) continue;
-    size_t len = strlen(path);
-    if (len > 3 && !strcmp(path + len - 3, ".rb")) len -= 3;
-    char *feat = strndup(path, len), flag[96];
-    if (!feat) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-    Buf lit; memset(&lit, 0, sizeof lit);
-    emit_str_literal(&lit, feat);
-    char *key = sp_xmalloc(strlen(lit.p) + 16);
-    sprintf(key, "{NULL, %s,", lit.p);
-    if (!t.p || !strstr(t.p, key)) {
-      int own = is_load_how_native(how) && !is_native_lib_at_boot(path);
-      if (own) {
-        native_load_flag(nt, id, flag, sizeof flag);
-        buf_printf(b, "static int %s;\n", flag);
-      }
-      buf_printf(&t, "{NULL, %s, %s%s, NULL}, ", lit.p, own ? "&" : "", own ? flag : "NULL");
-      count++;
+    if (path && (is_load_how_core(how) || is_load_how_native(how))) count += emit_required_fileless(b, &t, path, is_load_how_native(how));
+    /* (and the ones a computed path may name) */
+    for (const char *l = nt_str(nt, id, "fileless"), *e; l && *l && (e = strchr(l, '\n')); l = e + 1) {
+      char *name = strndup(l + 1, (size_t)(e - l - 1));
+      if (!name) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      count += emit_required_fileless(b, &t, name, *l == 'n');
+      free(name);
     }
-    free(key); free(lit.p); free(feat);
   }
   buf_printf(b, "static const sp_LoadCand sp_load_candidates[] = {%s{NULL, NULL, NULL, NULL} };\nstatic const int sp_nload_candidates = %d;\n",
              t.p ? t.p : "", count);

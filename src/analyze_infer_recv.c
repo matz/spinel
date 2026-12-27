@@ -56,6 +56,9 @@ static int call_is_chain_receiver_with_block(Compiler *c, int id) {
        Enumerator's elements */
     { const char *cn = nt_str(nt, n, "name");
       if (cn && (sp_streq(cn, "each") || is_to_array_alias(cn) || is_with_object_alias(cn))) return 0;
+      /* then and tap hand the block the Enumerator itself, and an instance_eval
+         runs it on that: untyped, the block had nil for it */
+      if (cn && (is_tap_alias(cn) || is_instance_eval_family(cn))) return 0;
       /* an endless `cycle` is no chain emitter's: its map, select,
          take_while and the rest ask the Enumerator, which they walk a step
          at a time (desugar_enum_walk_calls, the streaming emitters).
@@ -2344,6 +2347,13 @@ static int infer_poly_udr_surface(PolyCallCtx *p, TyKind *out) {
   return infer_poly_match_op(p, out);
 }
 
+/* Is arg a Bignum, or a value that may be one? A digit in that base, or gcdlcm's lcm, may then be a Bignum too, which
+   no Array of words holds */
+int an_arg_may_be_bignum(Compiler *c, int arg) {
+  TyKind t = infer_type(c, arg);
+  return t == TY_BIGINT || t == TY_POLY;
+}
+
 /* Integer/Bignum, Enumerable, Array/String iterator, and empty? rules on TY_POLY. */
 static int infer_poly_enum_str_surface(PolyCallCtx *p, TyKind *out) {
   Compiler *c = p->c;
@@ -2351,6 +2361,9 @@ static int infer_poly_enum_str_surface(PolyCallCtx *p, TyKind *out) {
   const char *name = p->name;
   int id = p->id, recv = p->recv, argc = p->argc, blk = p->blk, has_blk = p->has_blk;
   const int *argv = p->argv;
+  if (!has_blk && argc == 1 && sp_streq(name, "digits") && !pctx_udr(p) && an_arg_may_be_bignum(c, argv[0])) {
+    *out = TY_POLY_ARRAY; return 1;
+  }
   if (!has_blk && !pctx_udr(p)) {
     static const AnPolyRule AN_POLY_INT_ENUM_RULES[] = {
       { "digits",     0, 1,          0, TY_INT_ARRAY  },

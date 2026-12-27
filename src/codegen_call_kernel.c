@@ -191,8 +191,12 @@ static int emit_kconv_obj_nil(Compiler *c, int arg, int ci, const char *m1, cons
   if (c->scopes[mi].nparams != 0 || kconv_cond_made(c, mi)) return 0;
   TyKind rt = (TyKind)c->scopes[mi].ret;
   /* Kernel#Array takes the method's answer only when it is typed an Array: any
-     other goes through sp_kernel_array, which raises for an answer that is none */
-  if (want_array && !ty_is_array(rt)) return 0;
+     other goes through sp_kernel_array, which raises for an answer that is none;
+     Kernel#Hash likewise, through sp_kernel_hash */
+  if (want_array ? !ty_is_array(rt) : !ty_is_hash(rt)) return 0;
+  /* (a yielding one's clone, given no block) */
+  mi = scope_unspliced_fn(c, mi);
+  if (mi < 0 || (TyKind)c->scopes[mi].ret != rt) return 0;
   char nil_c[64];
   if (!kconv_empty_c(rt, nil_c, sizeof nil_c)) return 0;
   const char *cn = c->classes[d].c_name;
@@ -733,34 +737,19 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
       int hci = ty_object_class(at);
       MethodLookup hml = { .def_class = -1 };
       int hmi = cplan_implied_target(c, id, av[0], hci, "to_hash", 0, &hml), hdef = hml.def_class;
-      /* (one whose parameters all have defaults: called with them, as the bridge calls it) */
-      if (c->scopes[hmi].nparams != 0 && conv_takes_no_args(c, hmi)) {
-        /* (a reopening of Numeric takes its self boxed) */
-        int boxed = repr_self_boxed(c, hmi);
-        const char *cn = c->classes[boxed ? hci : hdef].c_name;
-        int t = ++g_tmp;
-        Buf args, pre;
-        memset(&args, 0, sizeof args); memset(&pre, 0, sizeof pre);
-        char self[80];
-        if (boxed) snprintf(self, sizeof self, "sp_box_obj((void *)_t%d, _t%d->cls_id)", t, t);
-        else snprintf(self, sizeof self, "_t%d", t);
-        CgPre sv = cg_pre_enter(&pre, 0);
-        ArmDflt sv_arm = arm_dflt_enter(self, &c->scopes[hmi]);   /* (a default that reads the object) */
-        emit_args_filled(c, hmi, -1, ", ", &args);
-        arm_dflt_leave(sv_arm);
-        cg_pre_leave(sv);
-        buf_printf(b, "({ sp_%s *_t%d = (sp_%s *)(", cn, t, cn); emit_expr(c, av[0], b);
-        buf_printf(b, "); SP_GC_ROOT(_t%d); %s%s(%s%s%s); })", t, pre.p ? pre.p : "", mc_method(c, &c->scopes[hmi]), self,
-                   args.p ? args.p : "", kconv_blk_arg(c, hmi));
-        free(args.p); free(pre.p);
+      if (cplan_hash_conv_at_run(c, hmi)) {
+        buf_puts(b, "sp_kernel_hash("); emit_boxed(c, av[0], b); buf_puts(b, ")");
         return 1;
       }
-      if (sp_streq(c->scopes[hmi].name, "to_hash")) buf_printf(b, "sp_%s_to_hash(", c->classes[hdef].c_name);
-      else { buf_puts(b, mc_method(c, &c->scopes[hmi])); buf_puts(b, "("); }
+      int hfn = scope_unspliced_fn(c, hmi);   /* (a yielding one's clone, given no block) */
+      if (hfn < 0 || c->scopes[hfn].ret != c->scopes[hmi].ret) unsupported(c, id, "Hash() of an object whose #to_hash yields");
+      if (hfn == hmi && sp_streq(c->scopes[hmi].name, "to_hash")) buf_printf(b, "sp_%s_to_hash(", c->classes[hdef].c_name);
+      else { buf_puts(b, mc_method(c, &c->scopes[hfn])); buf_puts(b, "("); }
       Buf hs = {0}, hbox = {0};
       emit_expr(c, av[0], &hs);
-      if (emit_arm_self_boxed(c, hci, hdef, hs.p, 0, &hbox)) buf_printf(b, "%s)", hbox.p);
-      else buf_printf(b, "(sp_%s *)(%s))", c->classes[hdef].c_name, hs.p);
+      const char *blk = kconv_blk_arg(c, hfn);
+      if (emit_arm_self_boxed(c, hci, hdef, hs.p, 0, &hbox)) buf_printf(b, "%s%s)", hbox.p, blk);
+      else buf_printf(b, "(sp_%s *)(%s)%s)", c->classes[hdef].c_name, hs.p, blk);
       free(hs.p); free(hbox.p);
     }
     else if (at == TY_NIL || empty_arr_lit) {
@@ -923,14 +912,9 @@ int emit_op_kernel_rand(Compiler *c, const BopCtx *x, Buf *b) {
        casting garbage to an integer (#3049); evaluate into a double first so
        the finiteness check precedes the narrowing cast. */
     if (repr_as_ty(c, av[0]) == TY_FLOAT) {
-      int tf = ++g_tmp, tn = ++g_tmp;
-      buf_printf(b, "({ sp_float _t%d = ", tf); emit_float_expr(c, av[0], b);
-      buf_printf(b, "; if (!isfinite(_t%d)) sp_raise_cls(\"FloatDomainError\","
-                    " isnan(_t%d) ? \"NaN\" : _t%d < 0 ? \"-Infinity\" : \"Infinity\");", tf, tf, tf);
-      buf_printf(b, " sp_int _t%d = (sp_int)_t%d; if (_t%d < 0) _t%d = -_t%d;"
-                    " _t%d > 0 ? sp_box_int(sp_krand_below(_t%d))"
-                    " : sp_box_float(sp_krand_float()); })",
-                 tn, tf, tn, tn, tn, tn, tn);
+      buf_puts(b, "sp_rand_poly(sp_random_default_get(), sp_box_float(");
+      emit_float_expr(c, av[0], b);
+      buf_puts(b, "), 1)");
       return 1;
     }
     /* rand(Bignum bound): a uniform Bigint in [0, bound) off the shared
@@ -1071,7 +1055,15 @@ int emit_op_kernel_process(Compiler *c, const BopCtx *x, Buf *b) {
     else if (sr.kind == RK_BOXED) {   /* a boxed nil sleeps until #wakeup, as a literal nil does */
       int tn = ++g_tmp;
       buf_printf(b, "({ sp_RbVal _t%d = ", tn); emit_expr(c, argv[0], b);
-      buf_printf(b, "; _t%d.tag == SP_TAG_NIL ? (sp_sleep_forever(), SP_FLT(0.0)) : sp_poly_time_interval(_t%d); })", tn, tn);
+      buf_printf(b, "; _t%d.tag == SP_TAG_NIL ? (sp_sleep_forever(), SP_FLT(0.0))"
+                 " : _t%d.tag == SP_TAG_BIGINT ? (sp_raise_cls(\"RangeError\", \"bignum too big to convert into 'long'\"), SP_FLT(0.0))"
+                 " : sp_poly_time_interval(_t%d); })", tn, tn, tn);
+    }
+    else if (st == TY_BIGINT) {   /* (one of a small value is an Integer's) */
+      int tn = ++g_tmp;
+      buf_printf(b, "({ sp_float _t%d = ", tn); emit_float_expr(c, argv[0], b);
+      buf_printf(b, "; if (_t%d >= 9223372036854775808.0 || _t%d < -9223372036854775808.0)"
+                    " sp_raise_cls(\"RangeError\", \"bignum too big to convert into 'long'\"); _t%d; })", tn, tn, tn);
     }
     else if (st == TY_BOOL) {
       buf_puts(b, "({ sp_raise_cls(\"TypeError\", (");
@@ -1079,7 +1071,7 @@ int emit_op_kernel_process(Compiler *c, const BopCtx *x, Buf *b) {
       buf_puts(b, ") ? \"can't convert TrueClass into time interval\""
                   " : \"can't convert FalseClass into time interval\"); 0.0; })");
     }
-    else if (st != TY_FLOAT && st != TY_BIGINT && conv_cls_name_of(c, st)) {
+    else if (st != TY_FLOAT && conv_cls_name_of(c, st)) {
       /* rb_time_interval's wording, which names the class -- not the Float
          slot's ("can't convert String into time interval") */
       if (sr.kind == RK_PTR) {   /* a pointer slot holding nil sleeps until #wakeup */
@@ -1109,9 +1101,10 @@ int emit_op_kernel_process(Compiler *c, const BopCtx *x, Buf *b) {
     int xcls = xsc ? xsc->class_id : -1;
     if (xcls >= 0 && call_answers(c, id, xcls, name, 0, NULL)) return 0;
     /* exit raises a rescuable SystemExit (#2761); exit! terminates directly.
-       A boolean status maps true -> 0, false -> 1, as in CRuby. */
+       A boolean status maps true -> 0, false -> 1, as in CRuby; none is 0
+       for exit and 1 for exit!. */
     const char *xfn = op == KPROC_EXIT_BANG ? "exit" : "sp_exit_raise";
-    if (argc == 0) { buf_printf(b, "({ %s(0); (sp_int)0; })", xfn); return 1; }
+    if (argc == 0) { buf_printf(b, "({ %s(%d); (sp_int)0; })", xfn, op == KPROC_EXIT_BANG); return 1; }
     /* a poly status (e.g. a widened attr read or poly-hash get) must be
        unboxed -- (int)(sp_RbVal) is a struct cast, a cc error. */
     Repr xr = repr_of(c, argv[0]);
@@ -1730,7 +1723,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
   case KFLOW_CATCH: {
     /* catch(:tag) { ... [throw :tag, val] ... } as expression: a setjmp scope
        whose value is the block's last expression, or the thrown value. */
-    if (recv >= 0) return 0;
+    if (recv >= 0 || !cplan_bare_kernel(c, id)) return 0;
     int blk = nt_ref(nt, id, "block");
     if (blk < 0) return 0;
     TyKind bt = repr_of(c, id).as_ty;

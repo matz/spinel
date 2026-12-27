@@ -1,0 +1,6 @@
+[nil, nil, 20, nil, 5, 20]
+[nil, 7, nil, 11]
+[[true, nil, true, nil], [true, nil, true, nil], [false, 42, false, 3.5], [false, 42, false, 3.5]]
+[true, nil, [true, nil]]
+[2.5, [false, 2.5]]
+[true, nil, true, nil, [true, nil, true, nil]]

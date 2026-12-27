@@ -1,0 +1,21 @@
+get:@1:NameError
+set:@1:NameError
+def:@1:NameError
+get:bad:NameError
+set:bad:NameError
+def:bad:NameError
+get:no_at:NameError
+set:no_at:NameError
+def:no_at:NameError
+get:@1bad:NameError
+set:@1bad:NameError
+def:@1bad:NameError
+lit_get:NameError
+lit_set:NameError
+lit_def:NameError
+true
+[true, true, true, true]
+[true, true, true, true]
+[:@p]
+true
+false

@@ -134,6 +134,341 @@ static int node_has_oint_form_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
   return node >= 0 && (nt_kind(c->nt, node) == NK_NilNode || repr_of_ctx(c, node, ctx).kind == RK_OPT);
 }
 
+static int block_tail_is_oint(Compiler *c, const NodeTable *nt, int blk, ReprQueryCtx ctx) {
+  int bb = nt_ref(nt, blk, "body");
+  int bn = 0; const int *bs = bb >= 0 ? nt_arr(nt, bb, "body", &bn) : NULL;
+  return bn > 0 && (node_has_oint_form_ctx(c, bs[bn - 1], ctx) || nt_kind(nt, bs[bn - 1]) == NK_NilNode);
+}
+
+/* `o.x ||= v` / `o.x &&= v` optional-scalar form. */
+static int node_is_oint_call_op_write(Compiler *c, const NodeTable *nt, int node,
+                                      NodeKind k, ReprQueryCtx ctx) {
+  int r = nt_ref(nt, node, "receiver");
+  const char *nm = nt_str(nt, node, "name");
+  TyKind rt = r >= 0 ? comp_ntype(c, r) : TY_UNKNOWN;
+  if (r < 0 || !nm || !ty_is_object(rt)) return nullable_int_value(c, node);
+  int cid = ty_object_class(rt);
+  MethodLookup rml = { .def_class = -1 };
+  int rmi = call_target(c, node, cid, nm, 0, &rml);
+  if (k == NK_CallAndWriteNode && (rmi >= 0 || rml.kind == ML_ATTR)) {
+    int v = nt_ref(nt, node, "value");
+    if (v >= 0 && (nt_kind(nt, v) == NK_NilNode || node_has_oint_form_ctx(c, v, ctx))) return 1;
+  }
+  if (rmi >= 0 && k == NK_CallAndWriteNode && ty_is_nil_or_void(c->scopes[rmi].ret)) return 1;
+  if (rmi >= 0) return method_ret_is_oint(&c->scopes[rmi]);
+  if (rml.kind == ML_ATTR && k == NK_CallOrWriteNode) {
+    int v = nt_ref(nt, node, "value");
+    return v >= 0 && (nt_kind(nt, v) == NK_NilNode || node_has_oint_form_ctx(c, v, ctx));
+  }
+  if (rml.kind == ML_ATTR) return reader_ivar_has_nilbit(c, cid, nm);
+  return nullable_int_value(c, node);
+}
+
+/* Special CallNode forms decided before normal user-method lookup:
+   safe-nav, File::Stat, TrueClass/FalseClass sides, setter assign,
+   then/synchronize/File.open, typed `[]=`, tap/itself/+@, Proc#call,
+   and instance_eval/trampoline splices. Returns 1 if `*ans` is settled. */
+static int node_is_oint_call_special(Compiler *c, const NodeTable *nt, int node, const char *nm,
+                                     int r, TyKind rt, int blk, const int *av, int an,
+                                     CallPlan *kp, ReprQueryCtx ctx, int *ans) {
+  if (file_stat_nil_call(c, node)) { *ans = 1; return 1; }
+  { int btm, bfm;
+    if (r >= 0 && rt == TY_BOOL && cplan_bool_sides(c, node, &btm, &bfm) &&
+        ((btm >= 0 && method_ret_is_oint(&c->scopes[btm])) || (bfm >= 0 && method_ret_is_oint(&c->scopes[bfm]))))
+      { *ans = 1; return 1; } }
+  if (call_is_setter_assign(nt, node)) {
+    int snk = ty_is_object(rt) ? comp_native_answer_class(c, ty_object_class(rt), nm) : -1;
+    if (snk >= 0 && comp_native_method_find(c, snk, nm, 1, 0) >= 0) { *ans = 0; return 1; }
+    if (av && an >= 1) {
+      *ans = nt_kind(nt, av[an - 1]) == NK_NilNode || nullable_int_value(c, av[an - 1]);
+      return 1;
+    }
+  }
+  *kp = cplan_user(c, node);
+  int kernel = kp->mi < 0 && kp->dispatch == CP_NONE;
+  if (kernel && is_then_alias(nm) && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) {
+    int bb = nt_ref(nt, blk, "body");
+    *ans = block_tail_is_oint(c, nt, blk, ctx) || (bb >= 0 && block_jump_may_be_nil(c, bb, VJ_NEXT));
+    return 1;
+  }
+  if (sp_streq(nm, "synchronize") && r >= 0 && (rt == TY_MUTEX || rt == TY_POLY) &&
+      an == 0 && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) {
+    *ans = block_tail_is_oint(c, nt, blk, ctx); return 1;
+  }
+  if (file_open_answer_block(c, node) == blk && blk >= 0) {
+    *ans = block_tail_is_oint(c, nt, blk, ctx); return 1;
+  }
+  if (sp_streq(nm, "[]=") && r >= 0 && an >= 2 && av &&
+      (rt == TY_INT_ARRAY || rt == TY_FLOAT_ARRAY || rt == TY_STR_INT_HASH || rt == TY_INT_INT_HASH)) {
+    int lv = av[an - 1];
+    if (lv < 0) { *ans = 0; return 1; }
+    if (nt_kind(nt, lv) == NK_NilNode) { *ans = 1; return 1; }
+    ReprKind lk = (ReprKind)repr_of_ctx(c, lv, ctx).kind;
+    *ans = lk == RK_BOXED || lk == RK_OPT;
+    return 1;
+  }
+  if (kernel && is_tap_name(nm) && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && r >= 0 && oint_kind(rt)) {
+    *ans = node_is_oint_ctx(c, r, ctx); return 1;
+  }
+  /* (a yield is typed nil where this site's block answers nil) */
+  if (kernel && is_self_copy(nm) && an == 0 && blk < 0 && r >= 0 && repr_as_ty(c, r) == TY_NIL) { *ans = 1; return 1; }
+  if (kernel && is_self_copy(nm) && an == 0 && blk < 0 && r >= 0 && oint_kind(rt)) {
+    *ans = node_is_oint_ctx(c, r, ctx); return 1;
+  }
+  if (sp_streq(nm, "+@") && an == 0 && r >= 0 && oint_kind(rt)) {
+    *ans = node_is_oint_ctx(c, r, ctx); return 1;
+  }
+  if (is_call_or_yield(nm) && r >= 0 && rt == TY_PROC && cplan_core_method(c, node, CORE_PROC, nm) < 0) {
+    *ans = 1; return 1;
+  }
+  TyKind iert = rt;
+  if (r < 0) {
+    Scope *ies = comp_scope_of(c, node);
+    if (ies && ies->class_id >= 0 && !ies->is_cmethod) iert = ty_object(ies->class_id);
+  }
+  int ieb = blk >= 0 ? resolve_forwarded_block(c, blk) : -1;
+  if (is_instance_eval_family(nm) && ieb >= 0 && r >= 0 &&
+      (rt == TY_POLY || (rt != TY_UNKNOWN && !ty_is_object(rt))) && nt_kind(nt, ieb) == NK_BlockNode) {
+    int bb = nt_ref(nt, ieb, "body");
+    int bn = 0; const int *bs = bb >= 0 ? nt_arr(nt, bb, "body", &bn) : NULL;
+    *ans = bn > 0 && oint_kind(comp_ntype(c, bs[bn - 1]));
+    return 1;
+  }
+  if (ieb >= 0 && ty_is_object(iert) && nt_kind(nt, ieb) == NK_BlockNode &&
+      (is_instance_eval_family(nm)
+         ? call_target(c, node, ty_object_class(iert), nm, 0, NULL) < 0
+         : comp_trampoline_kind(c, call_target(c, node, ty_object_class(iert), nm, 0, NULL)) != 0)) {
+    int bb = nt_ref(nt, ieb, "body");
+    int bn = 0; const int *bs = bb >= 0 ? nt_arr(nt, bb, "body", &bn) : NULL;
+    ReprQueryCtx sub = ctx;
+    if (r >= 0 && is_instance_eval_family(nm) && sub.ie_nil_ivars != node + 1) sub.ie_nil_ivars = 0;
+    *ans = (bn > 0 && node_is_oint_ctx(c, bs[bn - 1], sub)) ||
+           (bb >= 0 && (block_jump_may_be_nil(c, bb, VJ_NEXT) || block_jump_may_be_nil(c, bb, VJ_BREAK)));
+    return 1;
+  }
+  return 0;
+}
+
+/* Program-defined method/attr/reopen/class-method target resolution for
+   CallNode optional-scalar form. Returns 1 if `*ans` is settled. */
+static int node_is_oint_call_user(Compiler *c, const NodeTable *nt, int node, const char *nm,
+                                  int r, TyKind rt, int reads_field, const CallPlan *kp,
+                                  ReprQueryCtx ctx, int *ans) {
+  int mi = -1;
+  int io_bi = (ctx.io_skip_node == node);
+  int src = r < 0 && !io_bi && reads_field ? implicit_self_reader_cid(c, node) : -1;
+  if (io_bi) ;
+  else if (src >= 0) { *ans = reader_ivar_has_nilbit(c, src, nm) || dispatch_answers_nil(c, node, src, nm, -1); return 1; }
+  else if (r < 0) mi = comp_self_call_mi(c, node, nm);
+  else if (ty_is_object(rt)) {
+    int cid = ty_object_class(rt);
+    MethodLookup ml = { .def_class = -1 };
+    mi = call_target(c, node, cid, nm, 0, &ml);
+    if (reads_field && mi < 0 && ml.kind == ML_ATTR) {
+      *ans = reader_ivar_has_nilbit(c, cid, nm) || dispatch_answers_nil(c, node, cid, nm, -1);
+      return 1;
+    }
+    if (mi < 0 && cplan_subclass_dispatch(c, node, cid, nm)) {
+      *ans = nullable_int_value(c, node);
+      return 1;
+    }
+  }
+  else if (nt_is_const_ref_kind(nt_kind(nt, r))) {
+    int rci = const_node_class_index(c, r);
+    if (rci >= 0) mi = call_target(c, node, rci, nm, CT_CMETHOD, NULL);
+    if (mi < 0) mi = class_reopen_cmethod(c, node, r, nm);
+  }
+  else if (nt_kind(nt, r) == NK_CallNode && nt_name_is(nt, r, SYM_CLASS) &&
+           nt_ref(nt, r, "arguments") < 0) {
+    int x = nt_ref(nt, r, "receiver");
+    TyKind xt = x >= 0 ? comp_ntype(c, x) : TY_UNKNOWN;
+    if (nullable_int_value(c, node)) { *ans = 1; return 1; }
+    if (ty_is_object(xt)) {
+      CplanClassSwitch p = cplan_class_switch(c, node, x, ty_object_class(xt), nm);
+      if (p.n) {
+        int any;
+        repr_class_switch_ret(c, &p, &any);
+        free(p.arms);
+        *ans = any;
+        return 1;
+      }
+      free(p.arms);
+    }
+  }
+  else if (rt == TY_CLASS && nullable_int_value(c, node)) { *ans = 1; return 1; }
+
+  if (mi < 0 && !io_bi && r >= 0 && !ty_is_untyped(rt) && !ty_is_object(rt))
+    mi = comp_builtin_kind_reopen_mi(c, node, rt, nm);
+  if (mi < 0 && !io_bi && r >= 0 && !cplan_builtin_call(c, node) &&
+      (rt == TY_TIME || rt == TY_RANGE || rt == TY_EXCEPTION)) {
+    int ci = comp_core_class(c, core_of_type(rt));
+    if (ci >= 0) mi = call_target(c, node, ci, nm, 0, NULL);
+  }
+  if (mi < 0 && !io_bi && r >= 0 && !ty_is_object(rt))
+    mi = cplan_reopen_target(c, *kp);
+  if (mi < 0 && !io_bi && r < 0 && self_is_main(c, node)) {
+    int em = call_target(c, node, -1, nm, CT_TOP | CT_INCLUDED, NULL);
+    if (em >= 0 && c->scopes[em].class_id >= 0 && comp_class_is_module(c, &c->classes[c->scopes[em].class_id]))
+      mi = em;
+  }
+  if (mi >= 0 && ty_is_untyped(c->scopes[mi].ret)) { *ans = nullable_int_value(c, node); return 1; }
+  if (mi >= 0) {
+    int dcid = -1;
+    if (r >= 0 && ty_is_object(rt)) dcid = ty_object_class(rt);
+    else if (r < 0) { Scope *self = comp_scope_of(c, node); if (self && !self->is_cmethod) dcid = self->class_id; }
+    if (dcid >= 0 && dispatch_answers_nil(c, node, dcid, nm, mi)) { *ans = 1; return 1; }
+  }
+  if (r < 0) {
+    Scope *self = comp_scope_of(c, node);
+    if (self && self->is_cmethod && self->class_id >= 0 && cmethod_sibling_answers_nil(c, node, self->class_id, nm)) {
+      *ans = 1; return 1;
+    }
+  }
+  if (mi >= 0) { *ans = method_ret_is_oint(&c->scopes[mi]); return 1; }
+  return 0;
+}
+
+/* Builtin / container / runtime CallNode rules for optional-scalar form. */
+static int node_is_oint_call_builtin(Compiler *c, const NodeTable *nt, int node, const char *nm,
+                                     int r, TyKind rt, int blk, const int *av, int an, ReprQueryCtx ctx) {
+  if (native_call_ret_plain_num(c, node)) return 0;
+  if (sp_streq(nm, "<=>") && an == 1) {
+    TyKind at = av ? comp_ntype(c, av[0]) : TY_UNKNOWN;
+    if (r >= 0 && !ty_is_untyped(rt) && !ty_is_object(rt) && !oint_kind(rt) &&
+        rt != TY_BIGINT && rt != TY_RATIONAL && rt != TY_STRING && rt != TY_SYMBOL && rt != TY_TIME &&
+        !ty_is_array(rt)) {
+      int oc = comp_core_class(c, CORE_OBJECT);
+      int omi = oc >= 0 ? call_target(c, node, oc, nm, 0, NULL) : -1;
+      if (omi >= 0) return method_ret_is_oint(&c->scopes[omi]);
+    }
+    int num_l = rt == TY_INT || rt == TY_FLOAT || rt == TY_BIGINT || rt == TY_RATIONAL;
+    int num_r = at == TY_INT || at == TY_FLOAT || at == TY_BIGINT || at == TY_RATIONAL;
+    int same = (num_l && num_r && rt != TY_FLOAT && at != TY_FLOAT) ||
+               (rt == TY_STRING && at == TY_STRING) || (rt == TY_SYMBOL && at == TY_SYMBOL) ||
+               (rt == TY_TIME && at == TY_TIME);
+    return same ? nullable_int_value(c, node) : 1;
+  }
+  if (r >= 0 && ty_is_object(rt) && ((sp_streq(nm, "[]") && an == 1) || (is_dig_name(nm) && an >= 1))) {
+    ClassInfo *owner = &c->classes[ty_object_class(rt)];
+    if (owner->is_struct || owner->is_data) {
+      ClassInfo *top = owner;
+      int m = struct_dig_member(c, &owner, av, an, NULL);
+      if (m >= 0) return ivar_has_nilbit(c, (int)(owner - c->classes), m);
+      owner = top;
+      if (is_dig_name(nm) && an == 2 && (m = struct_dig_member(c, &owner, av, 1, NULL)) >= 0 &&
+          (owner->ivar_types[m] == TY_INT_ARRAY || owner->ivar_types[m] == TY_FLOAT_ARRAY))
+        return 1;
+    }
+  }
+  if ((sp_streq(nm, "instance_variable_get") || sp_streq(nm, "remove_instance_variable")) &&
+      an == 1 && av && r >= 0 && ty_is_object(rt)) {
+    NodeKind ak = nt_kind(nt, av[0]);
+    const char *sn = ak == NK_SymbolNode ? nt_str(nt, av[0], "value")
+                   : ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+    if (sn) {
+      char ivb[300]; snprintf(ivb, sizeof ivb, "%s%s", sn[0] == '@' ? "" : "@", sn);
+      int cid = ty_object_class(rt);
+      int iv = comp_ivar_index(&c->classes[cid], ivb);
+      if (iv >= 0) return ivar_has_nilbit(c, cid, iv);
+    }
+  }
+  if (sp_streq(nm, "instance_variable_set") && an == 2 && r >= 0)
+    return av && (nt_kind(nt, av[1]) == NK_NilNode || node_has_oint_form_ctx(c, av[1], ctx));
+  if (ctx.sn_skip == node && rt == TY_POLY && an_poly_dispatch_nullable(c, node, nm)) return 1;
+  if ((rt == TY_POLY || (r < 0 && !ty_is_object(rt)) ||
+       (rt == TY_EXCEPTION && exc_attr_written((Compiler *)c, nm, an))) && ctx.sn_skip != node) {
+    if (nullable_int_value_for(c, node, ctx.pd_skip == node ? node : -1)) return 1;
+    if (ctx.pd_skip == node && ctx.root_split != node + 1) {
+      int omi = cplan_arm_object_target(c, node, ctx.arm_cls);
+      if (omi >= 0 && method_ret_is_oint(&c->scopes[omi])) return 1;
+    }
+  }
+  if (r < 0 && (sp_streq(nm, "Integer") || sp_streq(nm, "Float")) && an >= 2 && av &&
+      nt_argv_kwh(nt, av, an) >= 0)
+    return 1;
+  {
+    int sgc = -1;
+    if (r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r))) sgc = const_node_class_index(c, r);
+    else if (r < 0 || nt_kind(nt, r) == NK_SelfNode) {
+      Scope *ss = comp_scope_of(c, node);
+      if (ss && ss->is_cmethod) sgc = ss->class_id;
+    }
+    if (sgc >= 0 && an == 0 && call_target(c, node, sgc, nm, 0, NULL) < 0) {
+      ClassInfo *sgi = &c->classes[sgc];
+      const char *rn = comp_resolve_cm_alias_at(c, sgc, nm, NULL);
+      if (!rn) rn = nm;
+      if (comp_is_sg_reader(sgi, rn) && comp_is_sg_civ(sgi, rn)) {
+        int iv = comp_ivar_index(sgi, ivar_name_of(rn));
+        return iv >= 0 && civ_is_oint(c, sgc, iv);
+      }
+    }
+  }
+  if (r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) &&
+      !oint_kind(rt) && rt != TY_COMPLEX && rt != TY_RATIONAL && rt != TY_BIGINT &&
+      !ty_is_array(rt) && !ty_is_hash(rt) && rt != TY_RANGE && rt != TY_STRING &&
+      !(ty_is_obj_array(rt) && an == 1 && (sp_streq(nm, "index") || sp_streq(nm, "find_index"))) &&
+      !(rt == TY_STR_RANGE && an == 1 && blk < 0 && sp_streq(nm, "find_index")) &&
+      !sp_streq(nm, "world_readable?") && !sp_streq(nm, "world_writable?"))
+    return 0;
+  if ((sp_streq(nm, "bsearch") || sp_streq(nm, "bsearch_index")) && blk >= 0) return 1;
+  if ((sp_streq(nm, "nonzero?") && oint_kind(rt)) ||
+      (sp_streq(nm, "infinite?") && (rt == TY_FLOAT || rt == TY_INT || rt == TY_COMPLEX || rt == TY_RATIONAL || rt == TY_BIGINT)))
+    return 1;
+  if (r >= 0 && rt == TY_METHOD && is_method_invoke(nm)) {
+    int mn = method_recv_node(c, r);
+    int target = mn >= 0 ? method_obj_target_mi(c, mn) : -1;
+    return target >= 0 && method_ret_is_oint(&c->scopes[target]);
+  }
+  if (r >= 0 && is_bind_call(nm)) {
+    CallPlan bp = cplan_method_call(c, node);
+    if (bp.method_call && bp.dispatch != CP_SWITCH && bp.mi >= 0) return method_ret_is_oint(&c->scopes[bp.mi]);
+  }
+  if (rt == TY_STRING && an >= 1 && (sp_streq(nm, "index") || sp_streq(nm, "rindex") ||
+                                     sp_streq(nm, "byteindex") || sp_streq(nm, "byterindex"))) return 1;
+  if (sp_streq(nm, "getbyte") && r >= 0 && !oint_kind(rt)) return 1;
+  if (sp_streq(nm, "exitstatus") || sp_streq(nm, "termsig") || sp_streq(nm, "stopsig") ||
+      sp_streq(nm, "world_readable?") || sp_streq(nm, "world_writable?")) return 1;
+  if (sp_streq(nm, "pid") && an == 0 && r >= 0 && rt == TY_POLY) return 1;
+  if (r >= 0 && ty_is_array(rt) &&
+      (sp_streq(nm, "index") || sp_streq(nm, "rindex") || sp_streq(nm, "find_index") ||
+       sp_streq(nm, "delete_at") || sp_streq(nm, "delete") ||
+       ((sp_streq(nm, "pop") || sp_streq(nm, "shift")) && an == 0))) return 1;
+  if (r >= 0 && ty_is_hash(rt) && (sp_streq(nm, "delete") || sp_streq(nm, "find_index"))) return 1;
+  if (r >= 0 && ty_is_obj_array(rt) && (sp_streq(nm, "index") || sp_streq(nm, "find_index")) && an == 1) return 1;
+  if (r >= 0 && an_matchdata_opt_int(c, node, rt, nm, an)) return 1;
+  if (is_range_bound_reader(nm) && r >= 0 && (rt == TY_RANGE || rt == TY_FLOAT_RANGE)) return 1;
+  if (r >= 0 && ty_is_num_array(rt)) {
+    if (an == 0 && blk < 0 && (sp_streq(nm, "first") || sp_streq(nm, "last") || sp_streq(nm, "sample"))) return 1;
+    if (an == 0 && blk < 0 && is_minmax_query(nm))
+      return !array_literal_filled(nt, r) || nullable_int_value(c, node);
+    if ((sp_streq(nm, "slice!") && an == 1) || sp_streq(nm, "find_index")) return 1;
+    if (blk >= 0 && an == 0 && (is_reduce_alias(nm) || sp_streq(nm, "min") || sp_streq(nm, "max"))) return 1;
+    if (an == 1 && blk < 0 && sp_streq(nm, "sum") && av &&
+        oint_kind(comp_ntype(c, av[0])) && nullable_int_value(c, av[0])) return 1;
+  }
+  if (r >= 0 && (rt == TY_RANGE || rt == TY_FLOAT_RANGE) && an == 0 && blk < 0 &&
+      (sp_streq(nm, "min") || sp_streq(nm, "max"))) return 1;
+  if (r >= 0 && rt == TY_STR_RANGE &&
+      ((an == 1 && blk < 0 && sp_streq(nm, "find_index")) || (an == 0 && sp_streq(nm, "size")))) return 1;
+  if (r >= 0 && sp_streq(nm, "unpack1")) return 1;
+  if (r >= 0 && rt == TY_ENUMERATOR && (sp_streq(nm, "find_index") || sp_streq(nm, "index"))) return 1;
+  if (r >= 0 && ty_is_hash(rt) && sp_streq(nm, "dig") && an >= 1) return 1;
+  if (r >= 0 && (ty_is_array(rt) || ty_is_hash(rt)) && sp_streq(nm, "fetch") && an == 2 && av &&
+      (nt_kind(nt, av[1]) == NK_NilNode || node_is_oint_ctx(c, av[1], ctx))) return 1;
+  if (r >= 0 && sp_streq(nm, "sum") && nt_safe_nav(nt, node) && ctx.sn_skip == node && ty_is_num_array(rt)) return 0;
+  if (r >= 0 && sp_streq(nm, "sum") && blk < 0 && (rt == TY_RANGE || rt == TY_FLOAT_RANGE)) {
+    if (!(av && an == 1 && nullable_int_value(c, av[0]))) return 0;
+  }
+  if (r >= 0 && (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE) &&
+      (sp_streq(nm, "[]") || (sp_streq(nm, "slice") && an == 1) || sp_streq(nm, "at") ||
+       sp_streq(nm, "fetch") || sp_streq(nm, "dig") ||
+       sp_streq(nm, "first") || sp_streq(nm, "last") || sp_streq(nm, "min") || sp_streq(nm, "max") ||
+       sp_streq(nm, "sum") || sp_streq(nm, "sample") || sp_streq(nm, "find_index") ||
+       is_find_alias(nm) || is_reduce_alias(nm)))
+    return nullable_int_value(c, node);
+  return 0;
+}
+
 static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
   const NodeTable *nt = c->nt;
   if (node < 0) return 0;
@@ -143,48 +478,34 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
   if (!oint_kind(t)) return 0;
   switch (k) {
   case NK_LocalVariableReadNode: {
-    /* the slot's own oint, unless a nil guard narrowed this read */
     const char *ln = nt_str(nt, node, "name");
     Scope *s = ln ? comp_scope_of(c, node) : NULL;
     LocalVar *lv = s ? scope_local(s, ln) : NULL;
     return lv && slot_is_oint(lv) && nullable_int_value(c, node);
   }
   case NK_InstanceVariableReadNode: {
-    /* inside an instance_eval / instance_exec splice whose receiver's class
-       has no such ivar (or a receiver that is no object): the read is nil
-       there, whatever the analysis says of the name elsewhere -- short of
-       a nested block run on a receiver of its own class (ie_class_of) */
-    if (oint_kind(comp_ntype(c, node))) {
-      int iec = ie_class_of(c, node);
-      if (ctx.ie_nil_ivars && iec < 0) return 1;
-      Scope *ics = comp_scope_of(c, node);
-      if (iec < 0 && ics && ics->class_id < 0 && !ics->is_cmethod) iec = ctx.ie_class_id;
-      int icid, iiv;
-      if (iec >= 0 && !ivar_node_slot(c, node, &icid, &iiv)) return 1;
-    }
+    int iec = ie_class_of(c, node);
+    if (ctx.ie_nil_ivars && iec < 0) return 1;
+    Scope *ics = comp_scope_of(c, node);
+    if (iec < 0 && ics && ics->class_id < 0 && !ics->is_cmethod) iec = ctx.ie_class_id;
+    int icid, iiv;
+    if (iec >= 0 && !ivar_node_slot(c, node, &icid, &iiv)) return 1;
     return nullable_int_value(c, node);
   }
   case NK_ClassVariableReadNode:
   case NK_GlobalVariableReadNode:
+  case NK_IndexOrWriteNode:
+  case NK_IndexAndWriteNode:
     return nullable_int_value(c, node);
   case NK_LocalVariableAndWriteNode: {
-    /* `x &&= v` answers the slot: its oint where the slot holds its nil
-       (the untaken arm answers the nil the slot held) */
     const char *ln = nt_str(nt, node, "name");
     Scope *s = ln ? comp_scope_of(c, node) : NULL;
     LocalVar *lv = s ? scope_local(s, ln) : NULL;
     return lv && slot_is_oint(lv);
   }
   case NK_InstanceVariableWriteNode: {
-    /* `@x = v` as an expression answers the slot it wrote: its oint where
-       the field carries a nil bit (or the static is an oint), unless v is
-       a plain value, which clears the bit (emit_ivar_value_nilbit) and is
-       the answer; the `||=` / `&&=` / `op=` value forms answer by the
-       analysis (default) */
     int wcid, wiv, v = comp_ivar_write_value(nt, node);
     if (!ivar_read_slot_is_oint(c, node)) {
-      /* A small Integer stored in a wide or boxed slot returns the original
-         operand, including its nil flag. */
       HolderRef h;
       return t == TY_INT && holder_of_node_in(c, node, ctx.class_body_id, &h) &&
              (h.r.as_ty == TY_BIGINT || h.r.as_ty == TY_POLY) && node_has_oint_form_ctx(c, v, ctx);
@@ -197,7 +518,6 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
   case NK_GlobalVariableOrWriteNode:
   case NK_GlobalVariableAndWriteNode:
   case NK_GlobalVariableOperatorWriteNode: {
-    /* a global's write answers its static: the oint where that is one */
     const char *gn = nt_str(nt, node, "name");
     const char *grn = gn && gn[0] == '$' ? comp_resolve_gvar(c, gn + 1) : gn;
     LocalVar *g = grn ? comp_gvar(c, grn) : NULL;
@@ -208,499 +528,33 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
   case NK_ClassVariableAndWriteNode:
   case NK_ClassVariableOperatorWriteNode: {
     HolderRef h;
-    if (!holder_of_node_in(c, node, ctx.class_body_id, &h)) return 0;
-    return cvar_is_oint(c, h.cid, h.idx);
+    return holder_of_node_in(c, node, ctx.class_body_id, &h) && cvar_is_oint(c, h.cid, h.idx);
   }
-  case NK_IndexOrWriteNode:
-  case NK_IndexAndWriteNode:
-    /* `h[k] ||= v`: the slot read with its nil (the `&&=` arm keeps it) */
-    return nullable_int_value(c, node);
   case NK_ParenthesesNode: {
-    /* `(expr)` is its expression's form */
     int u = nt_paren_single(c->nt, node);
     return u != node && u >= 0 ? node_is_oint_ctx(c, u, ctx) : nullable_int_value(c, node);
   }
   case NK_CallOrWriteNode:
-  case NK_CallAndWriteNode: {
-    /* `o.x ||= v` / `o.x &&= v` answers what the reader answers on the arm
-       that does not assign: the reader's oint when the reader has one (a
-       method written out answering its nil, an attr reader over a nil bit) */
-    int r = nt_ref(nt, node, "receiver");
-    const char *nm = nt_str(nt, node, "name");
-    TyKind rt = r >= 0 ? comp_ntype(c, r) : TY_UNKNOWN;
-    if (r < 0 || !nm || !ty_is_object(rt)) return nullable_int_value(c, node);
-    int cid = ty_object_class(rt);
-    MethodLookup rml = { .def_class = -1 };
-    int rmi = call_target(c, node, cid, nm, 0, &rml);
-    /* `&&=` answers the value on the arm that assigns: nil where it can be,
-       whatever the reader answers (`o.count &&= nil` on an Integer reader) */
-    if (k == NK_CallAndWriteNode && (rmi >= 0 || rml.kind == ML_ATTR)) {
-      int v = nt_ref(nt, node, "value");
-      if (v >= 0 && (nt_kind(nt, v) == NK_NilNode || node_has_oint_form_ctx(c, v, ctx))) return 1;
-    }
-    /* a reader that only answers nil: `&&=` never assigns, and answers its nil */
-    if (rmi >= 0 && k == NK_CallAndWriteNode && (ty_is_nil_or_void(c->scopes[rmi].ret))) return 1;
-    if (rmi >= 0) return method_ret_is_oint(&c->scopes[rmi]);
-    /* an attr's `||=` stores a nil field's replacement and answers it: nil
-       only where the value can be */
-    if (rml.kind == ML_ATTR && k == NK_CallOrWriteNode) {
-      int v = nt_ref(nt, node, "value");
-      return v >= 0 && (nt_kind(nt, v) == NK_NilNode || node_has_oint_form_ctx(c, v, ctx));
-    }
-    if (rml.kind == ML_ATTR) return reader_ivar_has_nilbit(c, cid, nm);
-    return nullable_int_value(c, node);
-  }
+  case NK_CallAndWriteNode:
+    return node_is_oint_call_op_write(c, nt, node, k, ctx);
   case NK_CallNode: {
-    /* `r&.m`: nil when r is -- except on the safe-navigation emitter's
-       re-entry for the same node (g_sn_skip), which emits the plain call on
-       the guarded receiver and wraps it itself */
-    if (nt_safe_nav(nt, node) && ctx.sn_skip != node) {
-      /* nil when the receiver is -- only where a guard stands (a receiver
-         that cannot be nil, `3&.fdiv(2)`, has neither guard nor nil) */
-      if (sn_guard_pending(c, node)) return 1;
-    }
+    if (nt_safe_nav(nt, node) && ctx.sn_skip != node && sn_guard_pending(c, node)) return 1;
     const char *nm = view_call_name(c, node);
     if (!nm) return 0;
-    /* a File::Stat field and File.size?: the runtime answers the oint */
-    if (file_stat_nil_call(c, node)) return 1;
-    /* a call on true or false where TrueClass or FalseClass defines the
-       name: the oint where a side's method answers one (emit_call_bool_sides) */
-    { int br = nt_ref(nt, node, "receiver"), btm, bfm;
-      if (br >= 0 && comp_ntype(c, br) == TY_BOOL && cplan_bool_sides(c, node, &btm, &bfm) &&
-          ((btm >= 0 && method_ret_is_oint(&c->scopes[btm])) || (bfm >= 0 && method_ret_is_oint(&c->scopes[bfm]))))
-        return 1; }
-    /* `o.x = v` as a value answers v, whatever the writer returns */
-    if (call_is_setter_assign(nt, node)) {
-      /* ...except a native class's binding (StringScanner#pos=), which the
-         call emitter answers with the binding's own return, typed by its
-         spec (analyze_infer_recv): its Integer argument is converted
-         strictly, so a nil one raises before the binding answers */
-      int sr = nt_ref(nt, node, "receiver");
-      TyKind srt = sr >= 0 ? comp_ntype(c, sr) : TY_UNKNOWN;
-      int snk = ty_is_object(srt) ? comp_native_answer_class(c, ty_object_class(srt), nm) : -1;
-      if (snk >= 0 && comp_native_method_find(c, snk, nm, 1, 0) >= 0) return 0;
-      int sa = nt_ref(nt, node, "arguments"), san = 0;
-      const int *sav = sa >= 0 ? nt_arr(nt, sa, "arguments", &san) : NULL;
-      if (sav && san >= 1) return nt_kind(nt, sav[san - 1]) == NK_NilNode || nullable_int_value(c, sav[san - 1]);
-    }
     int blk = nt_ref(nt, node, "block");
     int r = nt_ref(nt, node, "receiver");
     TyKind rt = r >= 0 ? comp_ntype(c, r) : TY_UNKNOWN;
-    int a2 = nt_ref(nt, node, "arguments"), an2 = 0;
-    const int *av2 = a2 >= 0 ? nt_arr(nt, a2, "arguments", &an2) : NULL;
-    /* (a splat, keywords or `...` may hold nothing: an attr reader then reads
-       its field, as with no argument; a block is not run) */
-    int reads_field = an2 == 0 || nt_argv_has(nt, av2, an2, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_FORWARDING);
-    /* Kernel's then and tap, where the plan binds the call to no method of
-       the program's (an Object or a class method of the name answers in
-       its own form, below) */
-    CallPlan kp = cplan_user(c, node);
-    int kernel = kp.mi < 0 && kp.dispatch == CP_NONE;
-    /* `x.then { ... }` answers its block: a nil tail or a `next` that can
-       hand nil makes it nil */
-    if (kernel && is_then_alias(nm) && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) {
-      int bb = nt_ref(nt, blk, "body");
-      int bn = 0; const int *bs = bb >= 0 ? nt_arr(nt, bb, "body", &bn) : NULL;
-      if (bn > 0 && (node_has_oint_form_ctx(c, bs[bn - 1], ctx) || nt_kind(nt, bs[bn - 1]) == NK_NilNode)) return 1;
-      return bb >= 0 && block_jump_may_be_nil(c, bb, VJ_NEXT);
-    }
-    /* Mutex#synchronize { ... } answers its block's value as well: its oint
-       where the block's tail can be nil (`3 if c`, `c ? 3 : nil`) */
-    if (sp_streq(nm, "synchronize") && r >= 0 && (rt == TY_MUTEX || rt == TY_POLY) && an2 == 0 && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) {
-      int bb = nt_ref(nt, blk, "body");
-      int bn = 0; const int *bs = bb >= 0 ? nt_arr(nt, bb, "body", &bn) : NULL;
-      return bn > 0 && (node_has_oint_form_ctx(c, bs[bn - 1], ctx) || nt_kind(nt, bs[bn - 1]) == NK_NilNode);
-    }
-    /* so does File.open { } (file_open_answer_block) */
-    if (file_open_answer_block(c, node) == blk && blk >= 0) {
-      int bb = nt_ref(nt, blk, "body");
-      int bn = 0; const int *bs = bb >= 0 ? nt_arr(nt, bb, "body", &bn) : NULL;
-      return bn > 0 && (node_has_oint_form_ctx(c, bs[bn - 1], ctx) || nt_kind(nt, bs[bn - 1]) == NK_NilNode);
-    }
-    /* `a[i] = v` on an Integer / Float array answers v as it was stored:
-       with its nil (a nil, a boxed value, an oint) -- emit_array_call's
-       store; so does `h[k] = v` on an Integer-valued typed Hash, which
-       stores it through _oset (D3b-ii) */
-    if (sp_streq(nm, "[]=") && r >= 0 && an2 >= 2 &&
-        (rt == TY_INT_ARRAY || rt == TY_FLOAT_ARRAY || rt == TY_STR_INT_HASH || rt == TY_INT_INT_HASH)) {
-      int sa = nt_ref(nt, node, "arguments"), san = 0;
-      const int *sav = nt_arr(nt, sa, "arguments", &san);
-      int lv = sav[san - 1];
-      if (lv < 0) return 0;
-      if (nt_kind(nt, lv) == NK_NilNode) return 1;
-      ReprKind lk = (ReprKind)repr_of_ctx(c, lv, ctx).kind;
-      return lk == RK_BOXED || lk == RK_OPT;
-    }
-    /* `x.tap { ... }` answers its receiver, in the receiver's form */
-    if (kernel && is_tap_name(nm) && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && r >= 0 && oint_kind(rt)) return node_is_oint_ctx(c, r, ctx);
-    /* so do `x.itself` (a desugar wraps a splat call's arms in one) and
-       freeze / dup / clone, which answer an Integer or a Float and nil
-       alike as themselves */
-    if (kernel && is_self_copy(nm) && an2 == 0 && blk < 0 && r >= 0 && oint_kind(rt)) return node_is_oint_ctx(c, r, ctx);
-    /* unary `+` hands an Integer / Float its operand: the operand's form */
-    if (sp_streq(nm, "+@") && an2 == 0 && r >= 0 && oint_kind(rt)) return node_is_oint_ctx(c, r, ctx);
-    /* a proc's result comes back boxed and is unboxed with its nil */
-    if (is_call_or_yield(nm) && r >= 0 && rt == TY_PROC) {
-      /* (a method class Proc holds itself answers in that method's form) */
-      if (cplan_core_method(c, node, CORE_PROC, nm) < 0) return 1;
-    }
-    /* `o.instance_eval { ... }` spliced over an object answers its body's
-       last expression in that expression's form */
-    TyKind iert = rt;
-    if (r < 0) { Scope *ies = comp_scope_of(c, node); if (ies && ies->class_id >= 0 && !ies->is_cmethod) iert = ty_object(ies->class_id); }
-    /* over a boxed receiver the splice runs per class, and a receiver with no
-       such ivar (nil, a builtin, Object.new) reads it nil: an Integer / Float
-       tail can be nil -- so too over a typed receiver that is no object of
-       the program's (nil, a number, a String) */
-    /* (a block the method was given and passes on is, spliced, the block
-       its call site wrote: resolve_forwarded_block) */
-    int ieb = blk >= 0 ? resolve_forwarded_block(c, blk) : -1;
-    if (is_instance_eval_family(nm) && ieb >= 0 && r >= 0 &&
-        (rt == TY_POLY || (rt != TY_UNKNOWN && !ty_is_object(rt))) && nt_kind(nt, ieb) == NK_BlockNode) {
-      int bb = nt_ref(nt, ieb, "body");
-      int bn = 0; const int *bs = bb >= 0 ? nt_arr(nt, bb, "body", &bn) : NULL;
-      return bn > 0 && oint_kind(comp_ntype(c, bs[bn - 1]));
-    }
-    /* so does a trampoline method's call (`def go(&b) = instance_exec(&b)`)
-       with a block, spliced as that instance_exec (emit_call_instance_eval_arms) */
-    if (ieb >= 0 && ty_is_object(iert) && nt_kind(nt, ieb) == NK_BlockNode &&
-        (is_instance_eval_family(nm)
-           ? call_target(c, node, ty_object_class(iert), nm, 0, NULL) < 0
-           : comp_trampoline_kind(c, call_target(c, node, ty_object_class(iert), nm, 0, NULL)) != 0)) {
-      int bb = nt_ref(nt, ieb, "body");
-      int bn = 0; const int *bs = bb >= 0 ? nt_arr(nt, bb, "body", &bn) : NULL;
-      /* (a splice nested in a non-object one reads its own receiver's
-         ivars, as its emission does: emit_call_instance_eval_arms) */
-      ReprQueryCtx sub = ctx;
-      if (r >= 0 && is_instance_eval_family(nm) && sub.ie_nil_ivars != node + 1) sub.ie_nil_ivars = 0;
-      return (bn > 0 && node_is_oint_ctx(c, bs[bn - 1], sub)) ||
-             (bb >= 0 && (block_jump_may_be_nil(c, bb, VJ_NEXT) || block_jump_may_be_nil(c, bb, VJ_BREAK)));
-    }
-    /* Array's, Hash's or String's own method on an instance of a subclass
-       of one (comp_arysub_call, a `super` into it too): the rows below for
-       the container the instance holds, as the call's emitter reads it
-       (emit_arysub_call) */
-    { TyKind ak = TY_UNKNOWN;
-      if (r >= 0 && comp_arysub_call(c, node, rt, &ak) && (ty_is_array(ak) || ty_is_hash(ak) || ak == TY_STRING))
-        rt = ak; }
-    /* a method the program defines, resolved as the call emitter resolves
-       it: its C function answers an oint iff method_ret_is_oint */
-    int mi = -1;
-    /* the builtin a reopened IO class overrides, emitted as that builtin
-       (emit_io_builtin_call): the builtin's own rules below */
-    int io_bi = (ctx.io_skip_node == node);
-    int src = r < 0 && !io_bi && reads_field ? implicit_self_reader_cid(c, node) : -1;
-    if (io_bi) ;
-    /* a bare call of the class's own attr reader: the oint where the ivar
-       carries a nil bit or a subclass's override can answer nil (the read
-       dispatches, emit_reader_override_dispatch), the plain field
-       otherwise, as with an explicit receiver below */
-    else if (src >= 0) return reader_ivar_has_nilbit(c, src, nm) || dispatch_answers_nil(c, node, src, nm, -1);
-    else if (r < 0) mi = comp_self_call_mi(c, node, nm);
-    else if (ty_is_object(rt)) {
-      int cid = ty_object_class(rt);
-      MethodLookup ml = { .def_class = -1 };
-      mi = call_target(c, node, cid, nm, 0, &ml);
-      /* an attr reader is its ivar's read: the ivar's oint when the ivar
-         carries a nil bit, the plain field otherwise (whatever the reader's
-         own return mark says: the field has no other form) -- unless a
-         method written out nearer in the chain overrides the reader */
-      if (reads_field && mi < 0 && ml.kind == ML_ATTR)
-        return reader_ivar_has_nilbit(c, cid, nm) || dispatch_answers_nil(c, node, cid, nm, -1);
-      /* a class with no method of the name while classes below it have one
-         (#4023): the boxed dispatch's answer, whose nil the analysis marks
-         (nullable_int_value, poly_dispatch_nullable) */
-      if (mi < 0 && cplan_subclass_dispatch(c, node, cid, nm)) return nullable_int_value(c, node);
-    }
-    else if (nt_is_const_ref_kind(nt_kind(nt, r))) {
-      int rci = const_node_class_index(c, r);
-      if (rci >= 0) mi = call_target(c, node, rci, nm, CT_CMETHOD, NULL);
-      /* (a builtin class's constant: the method a Class or Module reopening gives it) */
-      if (mi < 0) mi = class_reopen_cmethod(c, node, r, nm);
-    }
-    /* `obj.class.m`: the switch over obj's class and the classes below it
-       (emit_call_class_method_arms) */
-    else if (nt_kind(nt, r) == NK_CallNode && nt_name_is(nt, r, SYM_CLASS) &&
-             nt_ref(nt, r, "arguments") < 0) {
-      int x = nt_ref(nt, r, "receiver");
-      TyKind xt = x >= 0 ? comp_ntype(c, x) : TY_UNKNOWN;
-      if (nullable_int_value(c, node)) return 1;
-      if (ty_is_object(xt)) {
-        CplanClassSwitch p = cplan_class_switch(c, node, x, ty_object_class(xt), nm);
-        if (p.n) {
-          int any;
-          repr_class_switch_ret(c, &p, &any);
-          free(p.arms);
-          return any;
-        }
-      }
-    }
-    /* a class or module value only the run time knows: the switch over the
-       classes with a class method of the name (#8985) */
-    else if (rt == TY_CLASS && nullable_int_value(c, node)) return 1;
-    /* a builtin value's method the program reopened its class with
-       (`class Symbol; def mark = ...`) */
-    if (mi < 0 && !io_bi && r >= 0 && !ty_is_untyped(rt) && !ty_is_object(rt))
-      mi = comp_builtin_kind_reopen_mi(c, node, rt, nm);
-    /* (a Time, a Range and an exception call the reopening's method too) */
-    if (mi < 0 && !io_bi && r >= 0 && !cplan_builtin_call(c, node) &&
-        (rt == TY_TIME || rt == TY_RANGE || rt == TY_EXCEPTION)) {
-      int ci = comp_core_class(c, core_of_type(rt));
-      if (ci >= 0) mi = call_target(c, node, ci, nm, 0, NULL);
-    }
-    /* ... or the one the plan binds to the call (a root class's, a poly
-       receiver's included): its return form is the call's */
-    if (mi < 0 && !io_bi && r >= 0 && !ty_is_object(rt))
-      mi = cplan_reopen_target(c, cplan_user(c, node));
-    /* (a bare call in top-level code of a method a module main extends holds, `extend M; g(x)`) */
-    if (mi < 0 && !io_bi && r < 0 && self_is_main(c, node)) {
-      int em = call_target(c, node, -1, nm, CT_TOP | CT_INCLUDED, NULL);
-      if (em >= 0 && c->scopes[em].class_id >= 0 && comp_class_is_module(c, &c->classes[c->scopes[em].class_id])) mi = em;
-    }
-    /* a method whose return widened past the call's (a yielding method
-       answering its block, typed per call site): the call's own analysis */
-    if (mi >= 0 && (ty_is_untyped(c->scopes[mi].ret))) return nullable_int_value(c, node);
-    /* the dispatch to a subclass's override, on an object receiver or on
-       an instance method's self */
-    if (mi >= 0 && oint_kind(comp_ntype(c, node))) {
-      int dcid = -1;
-      if (r >= 0 && ty_is_object(rt)) dcid = ty_object_class(rt);
-      else if (r < 0) { Scope *self = comp_scope_of(c, node); if (self && !self->is_cmethod) dcid = self->class_id; }
-      if (dcid >= 0 && dispatch_answers_nil(c, node, dcid, nm, mi)) return 1;
-    }
-    /* ...and a class method's call of a sibling: an inherited body runs for
-       its class and each subclass, each calling its own class's method of the
-       name, and one of them answering nil (`def self.dp = nil` in Base, 80 in
-       Sub) makes the site's Integer nil there */
-    if (r < 0 && oint_kind(comp_ntype(c, node))) {
-      Scope *self = comp_scope_of(c, node);
-      if (self && self->is_cmethod && self->class_id >= 0 && cmethod_sibling_answers_nil(c, node, self->class_id, nm)) return 1;
-    }
-    if (mi >= 0) return method_ret_is_oint(&c->scopes[mi]);
-    /* `<=>` answers nil for an incomparable operand: the analysis's answer
-       where both sides are of one comparable kind (numbers, Strings,
-       Symbols); any other pairing can answer nil at run time */
-    /* a native class's method declared to answer an Integer or a Float */
-    if (native_call_ret_plain_num(c, node)) return 0;
-    if (sp_streq(nm, "<=>") && an2 == 1) {
-      int a1 = nt_ref(nt, node, "arguments"), a1n = 0;
-      const int *a1a = a1 >= 0 ? nt_arr(nt, a1, "arguments", &a1n) : NULL;
-      TyKind at = a1a && a1n == 1 ? comp_ntype(c, a1a[0]) : TY_UNKNOWN;
-      /* a builtin receiver with no `<=>` of its own (a Regexp, a Proc, a
-         Queue, an exception) takes a reopened Object's: its answer's form */
-      if (r >= 0 && !ty_is_untyped(rt) && !ty_is_object(rt) && !oint_kind(rt) &&
-          rt != TY_BIGINT && rt != TY_RATIONAL && rt != TY_STRING && rt != TY_SYMBOL && rt != TY_TIME &&
-          !ty_is_array(rt)) {
-        int oc = comp_core_class(c, CORE_OBJECT);
-        int omi = oc >= 0 ? call_target(c, node, oc, nm, 0, NULL) : -1;
-        if (omi >= 0) return method_ret_is_oint(&c->scopes[omi]);
-      }
-      int num_l = rt == TY_INT || rt == TY_FLOAT || rt == TY_BIGINT || rt == TY_RATIONAL;
-      int num_r = at == TY_INT || at == TY_FLOAT || at == TY_BIGINT || at == TY_RATIONAL;
-      /* a Float side can be NaN; a non-literal String side can be nil */
-      int same = (num_l && num_r && rt != TY_FLOAT && at != TY_FLOAT) ||
-                 (rt == TY_STRING && at == TY_STRING) || (rt == TY_SYMBOL && at == TY_SYMBOL) ||
-                 (rt == TY_TIME && at == TY_TIME);
-      return same ? nullable_int_value(c, node) : 1;
-    }
-    /* A literal Struct path reads the nil bit on the final member. */
-    if (r >= 0 && ty_is_object(rt) && ((sp_streq(nm, "[]") && an2 == 1) ||
-                                       (is_dig_name(nm) && an2 >= 1))) {
-      ClassInfo *owner = &c->classes[ty_object_class(rt)];
-      if (owner->is_struct || owner->is_data) {
-        int nkeys = 0;
-        const int *keys = nt_call_args(nt, node, &nkeys);
-        ClassInfo *top = owner;
-        int m = struct_dig_member(c, &owner, keys, nkeys, NULL);
-        if (m >= 0) return ivar_has_nilbit(c, (int)(owner - c->classes), m);
-        /* (a member's Integer or Float Array dug by an index: an index past
-           its end is nil, the read's oint, as the emitter's sp_*Array_oget) */
-        owner = top;
-        if (is_dig_name(nm) && nkeys == 2 && (m = struct_dig_member(c, &owner, keys, 1, NULL)) >= 0 &&
-            (owner->ivar_types[m] == TY_INT_ARRAY || owner->ivar_types[m] == TY_FLOAT_ARRAY))
-          return 1;
-      }
-    }
-    /* `o.instance_variable_get(:@x)` on a typed object: the field's read,
-       with its nil where the field carries a nil bit (as an attr reader);
-       `o.remove_instance_variable(:@x)` answers the same read */
-    if ((sp_streq(nm, "instance_variable_get") || sp_streq(nm, "remove_instance_variable")) &&
-        an2 == 1 && r >= 0 && ty_is_object(rt)) {
-      int a1 = nt_ref(nt, node, "arguments"), a1n = 0;
-      const int *a1a = a1 >= 0 ? nt_arr(nt, a1, "arguments", &a1n) : NULL;
-      if (a1a && a1n == 1) {
-        NodeKind ak = nt_kind(nt, a1a[0]);
-        const char *sn = ak == NK_SymbolNode ? nt_str(nt, a1a[0], "value")
-                       : ak == NK_StringNode ? nt_str(nt, a1a[0], "content") : NULL;
-        if (sn) {
-          char ivb[300]; snprintf(ivb, sizeof ivb, "%s%s", sn[0] == '@' ? "" : "@", sn);
-          int cid = ty_object_class(rt);
-          int iv = comp_ivar_index(&c->classes[cid], ivb);
-          if (iv >= 0) return ivar_has_nilbit(c, cid, iv);
-        }
-      }
-    }
-    /* `o.instance_variable_set(:@x, v)` answers v: its form */
-    if (sp_streq(nm, "instance_variable_set") && an2 == 2 && r >= 0) {
-      int a1n; const int *a1a = nt_call_args(nt, node, &a1n);
-      return a1a && a1n == 2 && (nt_kind(nt, a1a[1]) == NK_NilNode || node_has_oint_form_ctx(c, a1a[1], ctx));
-    }
-    /* On the safe-navigation re-entry (g_sn_skip) the `&.`'s nil belongs to
-       the guard around the call; the inner poly dispatch's own arms can still
-       answer a nil (a reader over a nullable scalar field, a method returning
-       nil), and its result slot has to hold it. */
-    if (ctx.sn_skip == node && rt == TY_POLY && nm &&
-        an_poly_dispatch_nullable(c, node, nm)) return 1;
-    /* a receiver that stayed poly (or a rescued value, boxed for an attribute
-       of its class's): the dispatch answers an oint when a
-       target can answer nil (the analysis's dispatch set) -- except on the
-       safe-navigation re-entry (g_sn_skip), where the analysis mark belongs
-       to the `&.` as a whole and the inner emitter's own form decides */
-    if ((rt == TY_POLY || (r < 0 && !ty_is_object(rt)) ||
-         (rt == TY_EXCEPTION && exc_attr_written((Compiler *)c, nm, an2))) && ctx.sn_skip != node) {
-      /* in the call's own builtin arm (a dispatch re-entering it with
-         g_poly_builtin_arm) the program's methods of the name are no
-         targets: the builtin's own answer, which the arm lifts to the
-         dispatch's oint (emit_oint_expr) when it is plain */
-      int nn = nullable_int_value_for(c, node, ctx.pd_skip == node ? node : -1);
-      if (nn) return 1;
-      /* ... unless the arm's call reaches the program's Object method,
-         which answers in its own form (in a String's arm, a name String
-         answers is String's own: cplan_arm_object_target) */
-      if (ctx.pd_skip == node && ctx.root_split != node + 1) {
-        int omi = cplan_arm_object_target(c, node, ctx.arm_cls);
-        if (omi >= 0 && method_ret_is_oint(&c->scopes[omi])) return 1;
-      }
-    }
-    /* `Integer(x, exception: false)` / `Float(x, exception: false)`: nil on
-       a failed conversion */
-    if (r < 0 && (sp_streq(nm, "Integer") || sp_streq(nm, "Float")) && an2 >= 2) {
-      int a2n; const int *a2a = nt_call_args(nt, node, &a2n);
-      if (a2n >= 2 && nt_argv_kwh(nt, a2a, a2n) >= 0) return 1;
-    }
-    /* a class-level attribute reader over an oint static (`Cfg.level`, or
-       `level` in the class's own class method) answers the static */
-    {
-      int sgc = -1;
-      if (r >= 0 && (nt_kind(nt, r) == NK_ConstantReadNode || nt_kind(nt, r) == NK_ConstantPathNode))
-        sgc = const_node_class_index(c, r);
-      else if (r < 0 || nt_kind(nt, r) == NK_SelfNode) {
-        Scope *ss = comp_scope_of(c, node);
-        if (ss && ss->is_cmethod) sgc = ss->class_id;
-      }
-      if (sgc >= 0 && an2 == 0 && call_target(c, node, sgc, nm, 0, NULL) < 0) {
-        ClassInfo *sgi = &c->classes[sgc];
-        const char *rn = comp_resolve_cm_alias_at(c, sgc, nm, NULL);
-        if (!rn) rn = nm;
-        if (comp_is_sg_reader(sgi, rn) && comp_is_sg_civ(sgi, rn)) {
-          const char *ivb = ivar_name_of(rn);
-          int iv = comp_ivar_index(sgi, ivb);
-          return iv >= 0 && civ_is_oint(c, sgc, iv);
-        }
-      }
-    }
-    /* a class's own methods (File.delete, IO::Buffer.size_of) are no container's */
-    if (r >= 0 && (nt_is_const_ref_kind(nt_kind(nt, r))) &&
-        !oint_kind(rt) && rt != TY_COMPLEX && rt != TY_RATIONAL && rt != TY_BIGINT &&
-        !ty_is_array(rt) && !ty_is_hash(rt) && rt != TY_RANGE && rt != TY_STRING &&   /* a constant holding a number or a container (Float::INFINITY, FREE = []) is a value */
-        !(ty_is_obj_array(rt) && an2 == 1 && (sp_streq(nm, "index") || sp_streq(nm, "find_index"))) &&   /* PAIRS.index(x) on an object array: nil when missing */
-        !(rt == TY_STR_RANGE && an2 == 1 && blk < 0 && sp_streq(nm, "find_index")) &&   /* R.find_index(s) on a String Range: likewise */
-        !sp_streq(nm, "world_readable?") && !sp_streq(nm, "world_writable?"))   /* File.world_readable?(f): nil when it is not */
-      return 0;
-    /* the runtime functions that answer an sp_oint (RUNTIME-API.md) */
-    if ((sp_streq(nm, "bsearch") || sp_streq(nm, "bsearch_index")) && blk >= 0) return 1;
-    if ((sp_streq(nm, "nonzero?") && oint_kind(rt)) ||
-        (sp_streq(nm, "infinite?") && (rt == TY_FLOAT || rt == TY_INT || rt == TY_COMPLEX || rt == TY_RATIONAL || rt == TY_BIGINT)))
-      return 1;
-    /* a Method object's call runs its target: the target's own answer */
-    if (r >= 0 && rt == TY_METHOD && is_method_invoke(nm)) {
-      int mn = method_recv_node(c, r);
-      int target = mn >= 0 ? method_obj_target_mi(c, mn) : -1;
-      /* the direct arms (a self-less target called by name, a bound target
-         called through emit_bound_method_call) answer the target's own
-         form; the fn-cast arm answers the plain value */
-      /* every arm (a self-less target by name, emit_bound_method_call, the
-         fn cast) answers the target's own form */
-      if (target >= 0) return method_ret_is_oint(&c->scopes[target]);
-      return 0;
-    }
-    /* ...and so does `K.instance_method(:m).bind_call(obj, args)` the plan
-       binds to one method, called directly (its C function answers its oint) */
-    if (r >= 0 && is_bind_call(nm)) {
-      CallPlan bp = cplan_method_call(c, node);
-      if (bp.method_call && bp.dispatch != CP_SWITCH && bp.mi >= 0) return method_ret_is_oint(&c->scopes[bp.mi]);
-    }
-    /* a search with its needle; without one the call is an arity error, no nil */
-    if (rt == TY_STRING && an2 >= 1 && (sp_streq(nm, "index") || sp_streq(nm, "rindex") ||
-                                        sp_streq(nm, "byteindex") || sp_streq(nm, "byterindex"))) return 1;
-    /* String#getbyte past the end, IO#getbyte at end of file: nil */
-    if (sp_streq(nm, "getbyte") && r >= 0 && !oint_kind(rt)) return 1;
-    if (sp_streq(nm, "exitstatus") || sp_streq(nm, "termsig") || sp_streq(nm, "stopsig") ||
-        sp_streq(nm, "world_readable?") || sp_streq(nm, "world_writable?")) return 1;
-    /* (a boxed receiver's pid: an IO's, nil where no child runs on it) */
-    if (sp_streq(nm, "pid") && an2 == 0 && r >= 0 && rt == TY_POLY) return 1;
-    if (r >= 0 && ty_is_array(rt) &&
-        (sp_streq(nm, "index") || sp_streq(nm, "rindex") || sp_streq(nm, "find_index") || sp_streq(nm, "delete_at") || sp_streq(nm, "delete") ||
-         ((sp_streq(nm, "pop") || sp_streq(nm, "shift")) && an2 == 0))) return 1;
-    if (r >= 0 && ty_is_hash(rt) && (sp_streq(nm, "delete") || sp_streq(nm, "find_index"))) return 1;
-    if (r >= 0 && ty_is_obj_array(rt) && (sp_streq(nm, "index") || sp_streq(nm, "find_index")) && an2 == 1) return 1;
-    if (r >= 0 && an_matchdata_opt_int(c, node, rt, nm, an2)) return 1;
-    if (is_range_bound_reader(nm) && r >= 0 && (rt == TY_RANGE || rt == TY_FLOAT_RANGE)) return 1;
-    if (r >= 0 && (ty_is_num_array(rt))) {
-      /* an Integer / Float array's element answers: nil when empty or missing */
-      if (an2 == 0 && blk < 0 &&
-          (sp_streq(nm, "first") || sp_streq(nm, "last") || sp_streq(nm, "sample"))) return 1;
-      /* ... and so does its extreme, except on a literal that is never
-         empty, where only an element can be nil */
-      if (an2 == 0 && blk < 0 && is_minmax_query(nm))
-        return !array_literal_filled(nt, r) || nullable_int_value(c, node);
-      if (sp_streq(nm, "slice!") && an2 == 1) return 1;
-      if (sp_streq(nm, "find_index")) return 1;
-      /* a seedless fold, a comparator min / max: nil over an empty receiver */
-      if (blk >= 0 && an2 == 0 && (is_reduce_alias(nm) || sp_streq(nm, "min") || sp_streq(nm, "max"))) return 1;
-    }
-    if (r >= 0 && (rt == TY_RANGE || rt == TY_FLOAT_RANGE) && an2 == 0 && blk < 0 &&
-        (sp_streq(nm, "min") || sp_streq(nm, "max"))) return 1;
-    /* a typed Array's sum(seed) with a seed that may be nil answers it over
-       no elements (emit_poly_sum_seed, unboxed into the oint) */
-    if (r >= 0 && (ty_is_num_array(rt)) && an2 == 1 && blk < 0 && sp_streq(nm, "sum")) {
-      int sn; const int *sav = nt_call_args(nt, node, &sn);
-      if (sav && sn == 1 && oint_kind(comp_ntype(c, sav[0])) && nullable_int_value(c, sav[0])) return 1;
-    }
-    /* a String Range's find_index(v) row answers the position, nil on a miss */
-    if (r >= 0 && rt == TY_STR_RANGE && an2 == 1 && blk < 0 && sp_streq(nm, "find_index")) return 1;
-    /* `s.unpack1("q")` past the input's end is nil */
-    if (r >= 0 && sp_streq(nm, "unpack1")) return 1;
-    /* a String range has no size (nil); an Enumerator's find_index / index
-       answers nil on a miss */
-    if (r >= 0 && rt == TY_STR_RANGE && an2 == 0 && (sp_streq(nm, "size"))) return 1;
-    if (r >= 0 && rt == TY_ENUMERATOR && (sp_streq(nm, "find_index") || sp_streq(nm, "index"))) return 1;
-    if (r >= 0 && ty_is_hash(rt) && sp_streq(nm, "dig") && an2 >= 1) return 1;
-    /* fetch with a nil default answers that nil */
-    if (r >= 0 && (ty_is_array(rt) || ty_is_hash(rt)) && sp_streq(nm, "fetch") && an2 == 2) {
-      int fn; const int *fa = nt_call_args(nt, node, &fn);
-      if (fa && fn == 2 && (nt_kind(nt, fa[1]) == NK_NilNode || node_is_oint_ctx(c, fa[1], ctx))) return 1;
-    }
-    /* (a sum is never nil but for the seed above: a nil element raises,
-       and no elements answer the seed or 0. On the safe-navigation
-       emitter's re-entry the `&.`'s nil is the guard's, which wraps the
-       plain sum) */
-    if (r >= 0 && sp_streq(nm, "sum") && nt_safe_nav(nt, node) && ctx.sn_skip == node && ty_is_num_array(rt)) return 0;
-    /* (...nor is a blockless one of a Range, a value no guard stands before) */
-    if (r >= 0 && sp_streq(nm, "sum") && blk < 0 && (rt == TY_RANGE || rt == TY_FLOAT_RANGE)) {
-      int sn; const int *sav = nt_call_args(nt, node, &sn);
-      if (!(sav && sn == 1 && nullable_int_value(c, sav[0]))) return 0;
-    }
-    /* an element read that can miss, a fold or a search over a container
-       that can hold nil: the analysis's answer, for a container receiver */
-    if (r >= 0 && (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE) &&
-        (sp_streq(nm, "[]") || (sp_streq(nm, "slice") && an2 == 1) || sp_streq(nm, "at") ||
-         sp_streq(nm, "fetch") || sp_streq(nm, "dig") ||
-         sp_streq(nm, "first") || sp_streq(nm, "last") || sp_streq(nm, "min") || sp_streq(nm, "max") ||
-         sp_streq(nm, "sum") || sp_streq(nm, "sample") || sp_streq(nm, "find_index") ||
-         is_find_alias(nm) || is_reduce_alias(nm)))
-      return nullable_int_value(c, node);
-    return 0;
+    int an = 0;
+    const int *av = nt_call_args(nt, node, &an);
+    CallPlan kp = {0};
+    int ans = 0;
+    if (node_is_oint_call_special(c, nt, node, nm, r, rt, blk, av, an, &kp, ctx, &ans)) return ans;
+    TyKind ak = TY_UNKNOWN;
+    if (r >= 0 && comp_arysub_call(c, node, rt, &ak) && (ty_is_array(ak) || ty_is_hash(ak) || ak == TY_STRING))
+      rt = ak;
+    int reads_field = an == 0 || nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_FORWARDING);
+    if (node_is_oint_call_user(c, nt, node, nm, r, rt, reads_field, &kp, ctx, &ans)) return ans;
+    return node_is_oint_call_builtin(c, nt, node, nm, r, rt, blk, av, an, ctx);
   }
   default:
     return nullable_int_value(c, node);
@@ -1839,6 +1693,84 @@ const char *repr_array_widen_fn(TyKind from) {
   return from == TY_INT_ARRAY ? "sp_PolyArray_from_int_array"
        : from == TY_FLOAT_ARRAY ? "sp_PolyArray_from_float_array"
        : from == TY_STR_ARRAY ? "sp_PolyArray_from_str_array" : NULL;
+}
+
+int repr_array_box_lift(const Compiler *c, int node, TyKind t) {
+  if (!c || !c->nt || !repr_array_widen_fn(t) || !c->box_lift_arr)
+    return 0;
+  node = nt_paren_single(c->nt, node);
+  if (node < 0 || node >= c->node_cap) return 0;
+  if (c->box_lift_arr[node]) return 1;
+  /* a sequence (`(f; s.bytes)`) whose value the analysis marked */
+  int v = -1;
+  return nt_kind(c->nt, node) == NK_ParenthesesNode && vp_one(c->nt, node, VPS_NONE, &v) == VP1_NODE &&
+         v >= 0 && v < c->node_cap && c->box_lift_arr[v];
+}
+
+const char *repr_array_to_poly_fn(TyKind t, int str_handles) {
+  switch (t) {
+    case TY_INT_ARRAY:   return "sp_IntArray_to_poly";
+    case TY_FLOAT_ARRAY: return "sp_FloatArray_to_poly";
+    case TY_STR_ARRAY:   return str_handles ? "sp_StrArray_to_poly_handles" : "sp_StrArray_to_poly_fmt";
+    default:             return NULL;
+  }
+}
+
+const char *array_kind(TyKind t) {
+  switch (t) {
+    case TY_INT_ARRAY:   return "Int";
+    case TY_FLOAT_ARRAY: return "Float";
+    case TY_STR_ARRAY:   return "Str";
+    default:             return NULL;
+  }
+}
+
+const char *repr_array_cname(TyKind t) {
+  return t == TY_POLY_ARRAY ? "Poly" : array_kind(t);
+}
+
+const char *array_iter_kind(TyKind t) {
+  if (t == TY_POLY_ARRAY) return "Poly";
+  if (ty_is_ptr_array(t)) return "Ptr";
+  return array_kind(t);
+}
+
+int array_has_new_cap(const char *k) {
+  return k && (sp_streq(k, "Int") || sp_streq(k, "Float") || sp_streq(k, "Ptr") || sp_streq(k, "Poly"));
+}
+
+const char *array_frozen_cls(TyKind rt) {
+  return rt == TY_POLY_ARRAY ? "SP_BUILTIN_POLY_ARRAY"
+       : rt == TY_INT_ARRAY ? "SP_BUILTIN_INT_ARRAY"
+       : rt == TY_FLOAT_ARRAY ? "SP_BUILTIN_FLT_ARRAY"
+       : rt == TY_STR_ARRAY ? "SP_BUILTIN_STR_ARRAY"
+       : ty_is_ptr_array(rt) ? "SP_BUILTIN_PTR_ARRAY" : NULL;
+}
+
+TyKind array_kind_ty(const char *k) {
+  static const TyKind arrs[] = { TY_INT_ARRAY, TY_FLOAT_ARRAY, TY_STR_ARRAY };
+  for (size_t i = 0; k && i < sizeof arrs / sizeof arrs[0]; i++)
+    if (sp_streq(k, array_kind(arrs[i]))) return arrs[i];
+  return TY_UNKNOWN;
+}
+
+TyKind typed_elem_kind(TyKind rt) {
+  return ty_is_hash(rt) ? ty_hash_val(rt) : ty_array_elem(rt);
+}
+
+const char *typed_elem_sfx(TyKind rt) {
+  const TyTraits *tr = ty_traits_of(rt);
+  return tr ? tr->elem_sfx : NULL;
+}
+
+const char *typed_elem_store_sfx(TyKind rt) {
+  const char *s = typed_elem_sfx(rt);
+  return s ? s : "";
+}
+
+TyKind typed_elem_held(TyKind rt) {
+  const TyTraits *tr = ty_traits_of(rt);
+  return tr ? (TyKind)tr->elem_held : TY_UNKNOWN;
 }
 
 /* Can a typed Array widen into the general `PolyArray` slot? Like Hash

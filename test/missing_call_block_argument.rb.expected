@@ -1,0 +1,23 @@
+keyword: NoMethodError: undefined method 'nope' for an instance of B
+anonymous: NoMethodError: undefined method 'nope' for an instance of B
+no block: NoMethodError: undefined method 'nope' for an instance of B
+splat: NoMethodError: undefined method 'nope' for an instance of B
+order: NoMethodError: undefined method 'nope' for an instance of B
+no proc: TypeError: no implicit conversion of Integer into Proc
+all anonymous: NoMethodError: undefined method 'nope' for an instance of B
+forwarded: NoMethodError: undefined method 'nope' for an instance of B
+in an array: NoMethodError: undefined method 'nope' for an instance of B
+assigned: NoMethodError: undefined method 'nope' for an instance of B
+class method: NoMethodError: undefined method 'nope' for class B
+or: NoMethodError: undefined method 'nope' for an instance of B
+puts: NoMethodError: undefined method 'nope' for an instance of B
+receiver: NoMethodError: undefined method 'nope' for an instance of B
+in a block: NoMethodError: undefined method 'nope' for an instance of B
+[1, 2, 3, :proc, 5]
+module: NoMethodError: undefined method 'nope' for module Mo
+included: NoMethodError: undefined method 'nope' for an instance of K
+undefined method 'nope' for main
+:later
+[1]
+true
+11

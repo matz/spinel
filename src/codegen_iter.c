@@ -343,6 +343,14 @@ int yield_target_push(int block, int saved_block, const char *owner, int nren,
   return 0;
 }
 int yield_target_cur(void) { return g_ytgt_cur; }
+/* Is `block`, which a splice makes current, the block current at its call
+   site (forwarded: `run(x, &b)`, a bare `super`) with an entry of its own?
+   The fallback already names its target then, with the proc and lowered
+   context its yields bind: they stay. Set to the block itself, its body's
+   `yield` found no block (LocalJumpError). */
+int yield_target_kept(int block, int saved_block) {
+  return block >= 0 && block == saved_block && g_ytgt_cur >= 0 && g_ytgt[g_ytgt_cur].blk == block;
+}
 void yield_target_pop(int pushed, int saved_cur) {
   if (pushed) g_nytgt--;
   g_ytgt_cur = saved_cur;
@@ -938,13 +946,8 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   char selfbuf[64];
   char cm_selfbuf[32];   /* the class token an inlined class method's self names */
   /* Nested `yield` inside the block body should chain to the block that was
-     active before this inline, not to the inner block. A forwarded block
-     (`def run2(x, &b) = run(x, &b)`) with a yield-target entry is the block
-     current here, and the fallback already names its own target, with the
-     proc and lowered context its yields bind: they stay. Set to the block
-     itself, its body's `yield` found no block (LocalJumpError). */
-  int fwd_kept = block >= 0 && block == saved_block && g_ytgt_cur >= 0 &&
-                 g_ytgt[g_ytgt_cur].blk == block;
+     active before this inline, not to the inner block. */
+  int fwd_kept = yield_target_kept(block, saved_block);
   /* the caller's block context, before the lines below switch to the
      callee's: the receiver and the arguments are emitted under it */
   InlineBlockCtx caller_bc;
@@ -992,7 +995,7 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
      call-site code at the depth BEFORE this inline's renames */
   g_cg.yield.block_nren = (block == saved_block) ? sv_yield.block_nren : saved_nren;
   /* ... and, the same way, the &block name of the scope that owns it */
-  g_cg.yield.block_owner_param_name = (block == saved_block) ? sv_yield.fallback_param_name : sv_yield.block_param_name;
+  if (!fwd_kept) g_cg.yield.block_owner_param_name = (block == saved_block) ? sv_yield.fallback_param_name : sv_yield.block_param_name;
   g_cg.yield.proc_ref = fwd_yield_proc;   /* NULL clears it for a normal inline */
   g_cg.yield.proc_expr = fwd_yield_proc ? fwd_value : -1;
   g_cg.yield.proc_expr_ref = fwd_yield_proc;
@@ -2126,7 +2129,7 @@ static void emit_block_binds_close(Compiler *c, int blk, int ykw, Scope *bsc, in
 /* Read the stored element at a run-time index. A String Array already
    holds the handle that a block parameter or a box needs. */
 static void gathered_element(char *out, size_t size, TyKind at, int array, int index) {
-  const char *kind = at == TY_POLY_ARRAY ? "Poly" : array_kind(at);
+  const char *kind = repr_array_cname(at);
   snprintf(out, size, "sp_%sArray_get%s(_t%d, _t%d)", kind ? kind : "Int",
            typed_elem_store_sfx(at), array, index);
 }
@@ -3072,7 +3075,7 @@ static void emit_block_next_enter(Compiler *c, int bbody, const int *bd, int bn,
     buf_printf(b, "%s _t%d = %s; ", oint_ctype(bt), nx->tmp, oint_nil(bt));
   } else if (bt == TY_INT || bt == TY_BOOL || bt == TY_SYMBOL) {
     buf_printf(b, "sp_int _t%d = 0; ", nx->tmp);
-  } else if (proc_slot_is_ptr(bt)) {
+  } else if (proc_slot_is_ptr(bt) || bt == TY_PROC) {
     emit_repr_ctype(c, repr_rendered(c, bt, nx->h), b);
     buf_printf(b, " _t%d = %s; ", nx->tmp, comp_ty_value_obj(c, bt) ? res_zero(c, bt, 0) : "NULL");
     if (ty_is_array(bt) || ty_is_hash(bt)) { emit_gc_root_tmp(c, bt, nx->tmp, b); buf_puts(b, " "); }
@@ -4517,7 +4520,7 @@ int emit_tap_then_expr(Compiler *c, int id, Buf *b) {
     TyKind tailt = tailr.as_ty;
     BvDest bv = {
       .ty = hres ? TY_STRING
-          : (rett == TY_POLY_ARRAY && tailr.elem != TY_POLY && array_to_poly_fn(tailt)) ? rett : TY_UNKNOWN,
+          : (rett == TY_POLY_ARRAY && tailr.elem != TY_POLY && repr_array_to_poly_fn(tailt, 0)) ? rett : TY_UNKNOWN,
       .handle = hres,
       .oint = tres_o,
     };
@@ -4993,11 +4996,15 @@ int emit_iter_value_expr(Compiler *c, int id, Buf *b) {
   if (walked) emit_root_rbval(b, twres, NULL, " ");
   buf_puts(b, body.p ? body.p : "");
   free(body.p);
+  /* Iterators tagged foreach_nil_result (e.g. Dir.foreach / Dir.each_child /
+     Dir.glob) return nil rather than the underlying receiver when emitted as
+     a value without a live break. */
+  if (nt_int(nt, id, "foreach_nil_result", 0)) buf_puts(b, " sp_box_nil(); })");
   /* yield the original Enumerable receiver, not the intermediate member array:
      `obj` is already materialized inside the `obj.__enum_to_a` emission above
      (hoisted into a temp for GC when non-trivial, else a plain lvalue), so
      re-emitting it here references that same value rather than re-evaluating. */
-  if (tkeep) buf_printf(b, " _t%d; })", tkeep);
+  else if (tkeep) buf_printf(b, " _t%d; })", tkeep);
   else if (objn >= 0) { buf_puts(b, " "); emit_expr(c, objn, b); buf_puts(b, "; })"); }
   /* a boxed Enumerator's `each { }` answers its walk's result -- the
      collection an `each` Enumerator was made from -- not the Enumerator */
@@ -5327,7 +5334,7 @@ int emit_array_filter_loop(Compiler *c, int recv, int block, TyKind rt, const ch
   const NodeTable *nt = c->nt;
   /* (an object array, which narrow_object_arrays admits, is an sp_PtrArray
      of sp_X * elements) */
-  const char *kk = (rt == TY_POLY_ARRAY) ? "Poly" : ty_is_obj_array(rt) ? "Ptr" : array_kind(rt);
+  const char *kk = ty_is_obj_array(rt) ? "Ptr" : repr_array_cname(rt);
   int is_rej = iter_is_filter_reject(name);
   const char *bp0 = block_param_name(c, block, 0);
   const char *bp = bp0 ? rename_local(bp0) : NULL;
@@ -6005,7 +6012,7 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
     int args = nt_ref(nt, id, "arguments");
     int es_argc = 0; const int *es_argv = args >= 0 ? nt_arr(nt, args, "arguments", &es_argc) : NULL;
     if (es_argc != 1) return 0;
-    const char *k = (rt == TY_POLY_ARRAY) ? "Poly" : array_kind(rt);
+    const char *k = repr_array_cname(rt);
     if (!k) return 0;
     int np_es = 0; while (block_param_name(c, block, np_es)) np_es++;
     const int *es_opts = NULL;
@@ -6894,7 +6901,7 @@ static int iter_combination_cons_arms(Compiler *c, int id, Buf *b, int indent, c
   if (op == ITER_OP_EACH_CONS && ty_is_array(rt)) {
     int ec; const int *eav = nt_call_args(nt, id, &ec);
     if (ec != 1) return 0;
-    const char *k = (rt == TY_POLY_ARRAY) ? "Poly" : array_kind(rt);
+    const char *k = repr_array_cname(rt);
     if (!k) return 0;
     int np = 0; while (block_param_name(c, block, np)) np++;
     const int *ec_opts = NULL;

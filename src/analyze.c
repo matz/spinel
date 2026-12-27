@@ -11541,6 +11541,7 @@ static int bam_make_kernel_wrapper(Compiler *c, int id, const char *ksym, int kc
     int krecv = ast_const_read(nt, c->classes[kcls].name);
     comp_node_set_class(c, krecv, kcls);
     nt_node_set_ref(nt, kcall, "receiver", krecv);
+    nt_set_ignore_visibility(nt, kcall, 1);   /* (Object#method takes a private one) */
   }
   else if (kcls >= 0 || kern) {
     nt_mark_builtin_call(nt, kcall);
@@ -54784,6 +54785,8 @@ static void rewrite_array_subclass_new(Compiler *c, int id) {
   /* (Range has no `[]` of its own class either) */
   if (rng && brackets) return;
   if (!brackets && !time_maker && cplan_hook_target(c, id, k, "initialize", NULL) >= 0) return;
+  /* (a private one raises as any class's does) */
+  if (sp_streq(nm, "new") && recv >= 0 && nt_kind(nt, recv) != NK_SelfNode && !cplan_cmethod_visible(c, id, k, nm)) return;
   int args = nt_ref(nt, id, "arguments"), blk = nt_ref(nt, id, "block");
   int an = 0;
   if (args >= 0) nt_arr(nt, args, "arguments", &an);

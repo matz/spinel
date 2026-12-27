@@ -29099,17 +29099,29 @@ static int call_ret_narrow_cls(Compiler *c, int id) {
   if (r.kind != RK_PTR || !ty_is_object(r.as_ty) || fr.kind != RK_PTR || !ty_is_object(fr.as_ty) || fr.as_ty == r.as_ty) return -1;
   return ty_object_class(r.as_ty);
 }
-void emit_builtin_new_vis_check(Compiler *c, int id, int cls, const LocalVar *vis, Buf *b) {
+static void emit_new_vis_eq(Compiler *c, int id, int cls, int vis, Buf *b) {
+  const LocalVar *g = cplan_new_vis_cell(c, id, cls, 0), *up;
+  for (int k = 1; (up = cplan_new_vis_cell(c, id, cls, k)); k++, g = up) {
+    buf_puts(b, "(");
+    emit_vis_cell_eq(c, g, vis, b);
+    buf_puts(b, " || (");
+    emit_vis_cell_eq(c, g, SP_VIS_ABOVE, b);
+    buf_puts(b, " && ");
+  }
+  emit_vis_cell_eq(c, g, vis, b);
+  for (int k = 1; cplan_new_vis_cell(c, id, cls, k); k++) buf_puts(b, "))");
+}
+void emit_builtin_new_vis_check(Compiler *c, int id, int cls, Buf *b) {
   const char *name = class_ruby_name(c, cls);
   if (!name) name = c->classes[cls].name;
   buf_puts(b, "if (!(");
-  emit_vis_cell_eq(c, vis, SP_VIS_PUBLIC, b);
+  emit_new_vis_eq(c, id, cls, SP_VIS_PUBLIC, b);
   if (cplan_cmethod_protected_open(c, id, cls)) {
     buf_puts(b, " || ");
-    emit_vis_cell_eq(c, vis, SP_VIS_PROTECTED, b);
+    emit_new_vis_eq(c, id, cls, SP_VIS_PROTECTED, b);
   }
   buf_puts(b, ")) sp_raise_cls(\"NoMethodError\", ");
-  emit_vis_cell_eq(c, vis, SP_VIS_PRIVATE, b);
+  emit_new_vis_eq(c, id, cls, SP_VIS_PRIVATE, b);
   buf_printf(b, " ? \"private method 'new' called for class %s\" : \"protected method 'new' called for class %s\"); ", name, name);
 }
 
@@ -29151,7 +29163,7 @@ int emit_guarded_builtin_new(Compiler *c, int id, TyKind slot, Buf *b) {
     emit_args_run(c, all, argc);
     free(all);
   } else if (argc) emit_args_run(c, argv, argc);
-  emit_builtin_new_vis_check(c, id, cls, vis, &pre);
+  emit_builtin_new_vis_check(c, id, cls, &pre);
   int ok = 1;
   if (slot == TY_UNKNOWN) emit_reading_no_value(c, id, emit_call_inner, &val);
   else ok = emit_empty_container_at_slot(c, id, slot, &val);

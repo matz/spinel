@@ -1,0 +1,98 @@
+private method 'new' called for class L
+private method 'new' called for class K
+private method 'new' called for class L
+private method 'new' called for class M
+private method 'new' called for class N1
+private method 'new' called for class K
+private method 'new' called for class L
+private method 'new' called for class M
+private method 'new' called for class N1
+"L"
+private method 'new' called for class K
+"L"
+"M"
+"N1"
+private method 'new' called for class K
+"L"
+"M"
+"N1"
+private method 'new' called for class K
+"L"
+"M"
+protected method 'new' called for class N1
+private method 'new' called for class K
+"L"
+"M"
+protected method 'new' called for class N1
+protected method 'new' called for class N1
+"K"
+"L"
+private method 'new' called for class M
+protected method 'new' called for class N1
+"K"
+"L"
+private method 'new' called for class M
+protected method 'new' called for class N1
+private method 'new' called for class M
+"K"
+1
+private method 'new' called for class Z
+private method 'new' called for class Ka
+private method 'new' called for class La
+:o
+private method 'new' called for class Ka
+private method 'new' called for class La
+1
+2
+private method 'new' called for class Ka
+1
+2
+private method 'new' called for class La
+5
+private method 'new' called for class Ka
+private method 'new' called for class La
+private method 'new' called for class Ka
+[[], 0, nil]
+[[], 0, nil]
+:o
+[[1, 2], 0, nil]
+[[1, 2], 0, nil]
+1
+2
+[[1], 2, 3]
+1
+2
+[[1], 2, 3]
+5
+[[5], 0, nil]
+[[6], 0, 7]
+2
+[[], 0, nil]
+private method 'new' called for class La
+:o
+[[1, 2], 0, nil]
+private method 'new' called for class La
+1
+2
+[[1], 2, 3]
+1
+2
+private method 'new' called for class La
+5
+[[5], 0, nil]
+private method 'new' called for class La
+private method 'new' called for class La
+private method 'new' called for class P3
+1
+1
+4
+7
+7
+7
+private method 'new' called for class Later
+private method 'new' called for class Later
+[7]
+private method 'new' called for class Items
+3
+private method 'new' called for class Pt
+#<data Pt a=1, b=2>

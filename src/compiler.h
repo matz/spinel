@@ -38,6 +38,7 @@ int sp_feature_root_list(const char *const **out);
 
 /* Method visibility (see ClassInfo.vis_names). Default/absent is public. */
 enum { SP_VIS_PUBLIC = 0, SP_VIS_PRIVATE = 1, SP_VIS_PROTECTED = 2 };
+enum { SP_VIS_ABOVE = 3 };   /* (a visibility cell's: no word of the class has run, the one above it tells) */
 
 /* Where a slot's type degraded to untyped: the answer to "why did this
    widen", which --warn-widen prints as notes under the warning and

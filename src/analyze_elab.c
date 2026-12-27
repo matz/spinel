@@ -19171,22 +19171,41 @@ int elab_builtin_new_vis_mixin(Compiler *c, int cell, int *vis) {
   return -1;
 }
 
-int elab_builtin_new_vis_cell(Compiler *c, int cls) {
+/* A class of the program that takes `new` from Class reads a word of a superclass too: the history of `new` in the
+   nearest class of cls's chain that has one, whose class is *at; NULL where none has. */
+static const LrHist *lr_new_vis_hist(Compiler *c, int cls, int *at) {
+  for (int k = cls, d = 0; k >= 0 && k < c->nclasses && d < c->nclasses; k = an_class_parent(c, k), d++) {
+    const LrHist *h = lr_hist(c->lrec, k, 1, "new", 0);
+    if (h && h->n) { *at = k; return h; }
+  }
+  return NULL;
+}
+int elab_builtin_new_vis_cell(Compiler *c, int cls, int *up) {
   LoadRecord *r = c->lrec;
-  const LrHist *h = r && r->recorded ? lr_hist(r, cls, 1, "new", 0) : NULL;
-  if (!h || !h->n || lr_table_twin(c, h)) return -1;
+  int at = -1, above = -1;
+  const LrHist *h = r && r->recorded ? lr_new_vis_hist(c, cls, &at) : NULL;
+  if (!h || lr_table_twin(c, h)) return -1;
   for (int j = 0; j < h->n; j++)
     if (h->v[j].kind != LR_VIS || h->v[j].absent) return -1;
-  return lr_vis_cellable(c, h, NULL) ? (int)(h - r->hist) : -1;
+  if (!lr_vis_cellable(c, h, NULL)) return -1;
+  int p = an_class_parent(c, at);
+  if (p >= 0 && lr_new_vis_hist(c, p, &above) && elab_builtin_new_vis_cell(c, above, &p) < 0) return -1;
+  if (up) *up = above;
+  return (int)(h - r->hist);
 }
 
-int elab_builtin_new_vis_at(Compiler *c, int cls, LoadPoint p) {
-  if (!elab_builtin_cmethod_at(c, cls, "new", p)) return -1;
-  const LrHist *h = lr_hist(c->lrec, cls, 1, "new", 0);
-  const LrDef *v = NULL;
-  int o = lr_own(c, h, NULL, p, 0, 1, &v);
-  if (o == ELAB_NO && !v) return SP_VIS_PUBLIC;
-  return o == ELAB_YES && v && v->kind == LR_VIS && !lr_may_not_have_run(c, v, p) ? v->vis : -1;
+int elab_new_vis_cell_class(Compiler *c, int cell) { return c->lrec->hist[cell].a; }
+int elab_builtin_new_vis_at(Compiler *c, int cls, LoadPoint p, int *at) {
+  for (int k = cls, d = 0; k >= 0 && k < c->nclasses && d < c->nclasses; k = an_class_parent(c, k), d++) {
+    if (!elab_builtin_cmethod_at(c, k, "new", p)) return -1;
+    const LrDef *v = NULL;
+    int o = lr_own(c, lr_hist(c->lrec, k, 1, "new", 0), NULL, p, 0, 1, &v);
+    if (o == ELAB_NO && !v) continue;
+    if (o != ELAB_YES || !v || v->kind != LR_VIS || lr_may_not_have_run(c, v, p)) return -1;
+    *at = k;
+    return v->vis;
+  }
+  return SP_VIS_PUBLIC;
 }
 
 /* Repeating an alias of the same constructor keeps the existing entry,

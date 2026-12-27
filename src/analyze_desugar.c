@@ -60286,12 +60286,13 @@ static void cn_host_body(Compiler *c, HostStep *h, int cls, int body) {
   host_splice(c, h, cls, body, 0, bn, NULL, NULL);
 }
 /* Is the Class.new or Module.new call `id` evaluated more than once: in a
-   method, a block, a lambda or a loop? */
+   method, a block, a lambda, a loop, or a begin that a `retry` runs again? */
 static int cn_site_repeats(const NodeTable *nt, const int *parent, int id) {
   for (int p = parent[id]; p >= 0; p = parent[p]) {
     NodeKind pk = nt_kind(nt, p);
     if (nt_is_callable_kind(pk) ||
         nt_is_loop_kind(pk)) return 1;
+    if (pk == NK_BeginNode && nt_subtree_has_kind(nt, p, NK_RetryNode)) return 1;
   }
   return 0;
 }

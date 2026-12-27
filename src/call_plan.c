@@ -39559,6 +39559,7 @@ int cplan_to_a_respond_to_missing(Compiler *c, int cid, int *lo, int *hi) {
     nt_arr(c->nt, pn, "posts", &npost);
     nt_arr(c->nt, pn, "keywords", &nkw);
   }
+  else nreq = m->rest_idx >= 0 ? m->rest_idx : m->nparams;   /* (a define_method's block has no parameters node) */
   *lo = nreq + npost;
   *hi = m->rest_idx >= 0 ? -1 : *lo + nopt;
   if (*lo > 2 || (*hi >= 0 && *hi < 2)) return mi;   /* (the call raises: none of its parameters is passed) */

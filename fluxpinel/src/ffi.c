@@ -395,7 +395,8 @@ static char *fx_kit_value(const char *key) {
       p += ch[1] ? 2 : 1;
     }
     free(r);
-    r = b.p;
+    /* (an empty value, `cflags=`, stays an empty value: NULL is a kit without the name) */
+    r = b.p ? b.p : strdup("");
   }
 #endif
   return r;

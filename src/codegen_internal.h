@@ -2455,12 +2455,8 @@ int cvar_may_be_unset(Compiler *c, const char *nm);
 int cvar_read_checked(Compiler *c, int id, const char *nm);   /* ...and does read id of it check? */
 int cvar_may_be_missing(Compiler *c, const char *nm);
 void emit_cvar_undeclared_raise(Compiler *c, int id, const HolderRef *h, Buf *b);   /* NameError for a read of an undeclared class variable, valued as the read's dead tail */
-int ivar_nil_recv_guard(Compiler *c, int id, int *recv_out);
-/* May a write of the program leave class cid's ivar ivn nil (a nil, a value that may be nil, instance_variable_set)? */
-int ivar_any_write_may_nil(Compiler *c, int cid, const char *ivn);
-int ivar_nil_guard_policy(Compiler *c, int id, int *recv_out);
-/* the same for any receiver the call guards: an ivar as above, or a param or
-   local that can hold nil (codegen_call.c) */
+/* Codegen wrapper around cplan_nil_recv_guard that skips calls already
+   guarded via g_cg.fn.ivar_nil_guarded_id (codegen_call_nil.c). */
 int nil_recv_guard(Compiler *c, int id, int *recv_out);
 int nil_guard_reads_once(const NodeTable *nt, int grecv);
 int emit_held_nil_guard(Compiler *c, int id, int th, Buf *b);

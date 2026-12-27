@@ -14207,12 +14207,16 @@ static int pr_undef_not_yet(Compiler *c, int id, int cls, const char *name) {
   if (stop) return 0;
   if (o == ELAB_YES && d) return 2;
   if (o != ELAB_NO || (d && (d->kind == LR_UNDEF || d->body))) return 0;
-  /* (no program method there, so a builtin one answers: not where Object, Kernel or BasicObject undefs the name (a
-     remove_method there leaves the builtin method), which the record may not place, `module Kernel; undef_method :then; end`) */
+  /* (no program method there, so a builtin one answers: not where Object, Kernel or BasicObject undefs the name (or
+     Kernel or BasicObject removes it), which the record may not place, `module Kernel; undef_method :then; end`) */
   static const int roots[] = { CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT };
   for (int r = 0; r < 3; r++) {
     int rc = comp_core_class(c, roots[r]);
-    if (rc >= 0 && (cplan_undefined(c, rc, 0, name) || elab_own_has_undef_only(c, rc, name))) return 0;
+    if (rc < 0) continue;
+    /* (Object owns no builtin method, so a remove_method there leaves Kernel's; one in Kernel or BasicObject may take
+       the builtin away itself) */
+    if (cplan_undefined(c, rc, 0, name) ||
+        (roots[r] == CORE_OBJECT ? elab_own_has_undef_only(c, rc, name) : elab_own_has_undef(c, rc, name))) return 0;
   }
   return 1;
 }

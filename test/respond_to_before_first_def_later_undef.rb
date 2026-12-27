@@ -22,3 +22,10 @@ class F; end
 p F.public_method_defined?(:to_s), F.new.respond_to?(:to_s)
 class F; def to_s = "f"; undef_method :to_s; end
 p F.public_method_defined?(:to_s), F.new.respond_to?(:to_s)
+
+# a remove_method in BasicObject takes the builtin instance_eval away
+class BasicObject; def instance_eval(*) = 1; remove_method :instance_eval; end
+class G; end
+p G.new.respond_to?(:instance_eval), G.public_method_defined?(:instance_eval)
+class G; def instance_eval = 2; undef_method :instance_eval; end
+p G.new.respond_to?(:instance_eval)

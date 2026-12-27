@@ -31372,7 +31372,8 @@ static int subtree_proc_captures_name(Compiler *c, int root, const char *nm, int
     int lblk = nt_ref(nt, root, "block");
     if (lblk >= 0 && subtree_proc_captures_name(c, lblk, nm, 1, depth + 1)) return 1;
   }
-  int now_proc = in_proc || is_proc_create(c, root);
+  /* (`proc(&v)` makes its proc of v's value, read in the enclosing frame) */
+  int now_proc = in_proc || (is_proc_create(c, root) && nt_call_block_arg(nt, root) < 0);
   if (now_proc && nt_kind(nt, root) == NK_LocalVariableReadNode) {
     const char *rn = nt_str(nt, root, "name");
     if (rn && sp_streq(rn, nm)) return 1;

@@ -571,7 +571,7 @@ static void cx_answered(Cx *x, const char *name, int di, const char *owner) {
     }
     else if (k == NK_ForNode && sp_streq(name, "each")) cx_value(x, id);
     else if (cw || iw) {
-      const char *rn = iw ? "[]" : nt_str(nt, id, "read_name");
+      const char *rn = iw ? "[]" : nt_str(nt, id, "name");
       if (rn && !cx_alias_reaches(x, rn, name, 0)) continue;
       if (!rn || k == NK_CallOperatorWriteNode || k == NK_IndexOperatorWriteNode)
         cx_stop(x, id, "is answered by `%s`, the receiver of an operator assignment", name);

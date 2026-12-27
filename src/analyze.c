@@ -13944,21 +13944,23 @@ static int mm_capture_wrapper(Compiler *c, int id, int k, const char *sym, int s
 /* A capture on a value known only at run time of a name a class of the program answers through method_missing (a
    delegator beside the object it hands calls to): an instance of the class takes the class's wrapper, anything else
    the capture as written, `recv.instance_of?(K) ? recv.method(:m) [the wrapper] : recv.method(:m)`. The receiver is
-   read again, so one without a side effect only. 1 where id was rewritten. */
-static int missing_poly_method_obj(Compiler *c, int id, int recv, const char *sym, int sc) {
-  NodeTable *nt = (NodeTable *)c->nt;
+   read again, so one without a side effect only. The class whose wrapper it is, -1 where id stays as it is. */
+static int missing_poly_method_class(Compiler *c, int id, int recv, const char *sym) {
+  const NodeTable *nt = c->nt;
   if (recv < 0 || nt_int(nt, id, "mm_poly", 0) || nt_ref(nt, id, "block") >= 0 || subtree_has_side_effect(c, recv))
-    return 0;
-  int k = -1;
-  for (int i = 0; i < c->nclasses && k < 0; i++) {
+    return -1;
+  for (int i = 0; i < c->nclasses; i++) {
     const ClassInfo *ci = &c->classes[i];
     if (!ci->name || ci->is_native_class || ci->core_slot >= 0 || ci->is_singleton_of || comp_class_is_module(c, ci) ||
         is_builtin_reopen(ci->name) || cls_fact_excludes(c, recv, i))
       continue;
-    if (cplan_capture_misses(c, id, i, sym)) k = i;
+    if (cplan_capture_misses(c, id, i, sym)) return i;
   }
-
-  if (k < 0) return 0;
+  return -1;
+}
+/* The rewrite, for the class k missing_poly_method_class gave */
+static void missing_poly_method_obj(Compiler *c, int id, int recv, int k, const char *sym, int sc) {
+  NodeTable *nt = (NodeTable *)c->nt;
   int ws = mm_capture_wrapper(c, id, k, sym, sc);
   int base = nt->count;
   int cap = nt_clone_subtree(nt, id), orig = nt_clone_subtree(nt, id);
@@ -13985,18 +13987,25 @@ static int missing_poly_method_obj(Compiler *c, int id, int recv, const char *sy
   nt_node_set_ref(nt, id, "body", te_stmts1(nt, ifn));
   comp_stamp_scope_from(c, base, id);
   comp_grow_node_arrays(c);
-  return 1;
 }
 
+/* Every capture is asked about before the first is rewritten: the question reads the load record, which each rewrite
+   makes stale, and the next one asked would build it again. */
 static int desugar_missing_method_obj(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int changed = 0, n0 = nt->count;
+  int changed = 0, n0 = nt->count, nhits = 0;
   int *calls, ncalls = an_calls_named_if(c, is_bound_method_maker, n0, &calls);
+  struct { int id, recv, k, sc, poly; char *sym; } *hits = sp_xmalloc(sizeof *hits * (size_t)(ncalls + 1));
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode || !is_bound_method_maker(nt_str(nt, id, "name")) ||
         nt_int(nt, id, "mm_target", 0) || cplan_builtin_call(c, id)) continue;
-    if (missing_cmethod_obj(c, id)) { changed = 1; continue; }
+    if (missing_cmethod_obj(c, id)) changed = 1;   /* (id is no CallNode now) */
+  }
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    if (nt_kind(nt, id) != NK_CallNode || !is_bound_method_maker(nt_str(nt, id, "name")) ||
+        nt_int(nt, id, "mm_target", 0) || cplan_builtin_call(c, id)) continue;
     const char *sym = method_sym_arg(c, id);
     int recv = nt_ref(nt, id, "receiver"), k = -1, sc = c->nscope[id];
     TyKind rt = TY_UNKNOWN;
@@ -14007,7 +14016,12 @@ static int desugar_missing_method_obj(Compiler *c) {
     const int *av = call_args(nt, id, &an);
     const char *captured = an == 1 ? nt_str(nt, av[0], "bam_sym") : NULL;   /* (a Method wrapper's symbol names the builtin) */
     /* (a boxed receiver's: the builtin's wrapper, or the class's of the program that answers through method_missing) */
-    if (rt == TY_POLY && missing_poly_method_obj(c, id, recv, captured ? captured : sym, sc)) { changed = 1; continue; }
+    int pk = rt == TY_POLY ? missing_poly_method_class(c, id, recv, captured ? captured : sym) : -1;
+    if (pk >= 0) {
+      hits[nhits].id = id; hits[nhits].recv = recv; hits[nhits].k = pk; hits[nhits].sc = sc; hits[nhits].poly = 1;
+      hits[nhits++].sym = sp_xstrdup(captured ? captured : sym);
+      continue;
+    }
     if (captured) {
       sym = captured;
       if (!is_string_boxed_reader(sym)) continue;
@@ -14017,9 +14031,16 @@ static int desugar_missing_method_obj(Compiler *c) {
       if (cls >= 0 && !is_builtin_reopen(c->classes[cls].name)) k = cls;
     }
     if (k < 0 || !cplan_capture_misses(c, id, k, sym)) continue;
-    changed = 1;
-    nt_node_set_int(nt, id, "mm_target", mm_capture_wrapper(c, id, k, sym, sc) + 1);
+    hits[nhits].id = id; hits[nhits].recv = recv; hits[nhits].k = k; hits[nhits].sc = sc; hits[nhits].poly = 0;
+    hits[nhits++].sym = sp_xstrdup(sym);
   }
+  for (int q = 0; q < nhits; q++) {
+    if (hits[q].poly) missing_poly_method_obj(c, hits[q].id, hits[q].recv, hits[q].k, hits[q].sym, hits[q].sc);
+    else nt_node_set_int(nt, hits[q].id, "mm_target", mm_capture_wrapper(c, hits[q].id, hits[q].k, hits[q].sym, hits[q].sc) + 1);
+    free(hits[q].sym);
+    changed = 1;
+  }
+  free(hits);
   free(calls);
   return changed;
 }
@@ -34374,23 +34395,23 @@ static int widen_mixed_key_hash_slots(Compiler *c) {
     /* The slot may already hold the literal's old variant, and two hash
        variants unify to a plain boxed value: move a typed-hash slot along
        with its literal. A local is re-typed every round. */
-    TyRef slot = NULL;
+    TyRef slot = TY_REF_NULL;
     if (hs.kind == 0) {
       ClassInfo *ci = &c->classes[hs.cls];
       int iv = comp_ivar_index(ci, hs.nm);
-      if (iv >= 0) slot = &ci->ivar_types[iv];
+      if (iv >= 0) slot = ty_ref_ivar(ci, iv);
     }
     else if (hs.kind == 1) {
       ClassInfo *ci = &c->classes[comp_cvar_owner(c, hs.cls, hs.nm)];
       int cv = comp_cvar_index(ci, hs.nm);
-      if (cv >= 0) slot = &ci->cvar_types[cv];
+      if (cv >= 0) slot = ty_ref_cvar(ci, cv);
     }
     else if (hs.kind == 2) {
       const char *rn = comp_resolve_gvar(c, hs.nm + 1);
       LocalVar *gv = rn ? comp_gvar(c, rn) : NULL;
-      if (gv) slot = &gv->type;
+      if (gv) slot = ty_ref_lv(gv);
     }
-    if (slot && ty_is_hash(*slot)) ty_ref_set(c, slot, TY_POLY_POLY_HASH);
+    if (ty_ref_valid(slot) && ty_is_hash(ty_ref_get(slot))) ty_ref_set(slot, TY_POLY_POLY_HASH);
   }
   free(cands);
   free(lits);
@@ -55036,10 +55057,15 @@ static void lower_builtin_supers(Compiler *c) {
     if (!spread && path == BSP_ARRAY && (sh & SAS_SPLAT) && enum_each_args_name(mname)) range[0] = range[1] = 0, spread = 1;
     /* (Enumerable's methods carry no owner counts: the site's copy gives them) */
     if (!spread && path == BSP_PREPENDED && ecopy >= 0 && ((sh & SAS_SPLAT) || bare)) {
-      int cpn = nt_ref(nt, ecopy, "parameters"), crn = 0, con = 0;
-      if (cpn >= 0) { nt_arr(nt, cpn, "requireds", &crn); nt_arr(nt, cpn, "optionals", &con); }
-      if (cpn < 0 || (nt_ref(nt, cpn, "rest") < 0 && nt_ref(nt, cpn, "keywords") < 0)) {
-        range[0] = crn - 1; range[1] = crn - 1 + con; spread = 1;   /* (self is the copy's first parameter) */
+      int cpn = nt_ref(nt, ecopy, "parameters"), crn = 0, con = 0, ckn = 0, cpn_posts = 0;
+      if (cpn >= 0) {
+        nt_arr(nt, cpn, "requireds", &crn);
+        nt_arr(nt, cpn, "optionals", &con);
+        nt_arr(nt, cpn, "keywords", &ckn);
+        nt_arr(nt, cpn, "posts", &cpn_posts);
+      }
+      if (cpn >= 0 && crn > 0 && nt_ref(nt, cpn, "rest") < 0 && ckn == 0 && nt_ref(nt, cpn, "keyword_rest") < 0) {
+        range[0] = crn + cpn_posts - 1; range[1] = crn + cpn_posts - 1 + con; spread = 1;   /* (self is the copy's first parameter) */
       }
     }
     /* (an Object method that reads no block is handed none: the block a bare super passes reaches no one, and
@@ -61625,15 +61651,38 @@ static uint64_t an_ts_mix_bytes(uint64_t h, const void *p, size_t n) {
   return h;
 }
 
+static uint64_t an_ts_mix_str(uint64_t h, const char *s) {
+  if (!s) return (h ^ 0xffu) * 0x100000001B3ull;
+  return an_ts_mix_bytes(h, s, strlen(s) + 1);
+}
+
 /* A digest of the whole state the inference passes read, for the re-narrow's
    periodic exit, which takes two equal digests for two equal states: the
    types an_type_state digests, and with them the notes the passes keep
    beside a type -- every per-node table but the memos (a memo computed or
    not is no difference of state) and the structural ones, each local's
-   whole record but its name and its trace (why: where its type came from,
-   with the round it happened on), each scope's return block and flags, and
-   each class's ivar and cvar tables and flags. The records are zeroed when
-   made, so their padding is no noise. */
+   whole record but its name, trace, scratch, memos and raw pointers (hashed
+   by value instead), each scope's return block and flags, and each class's
+   ivar and cvar tables and flags. The records are zeroed when made, so their
+   padding is no noise. */
+static uint64_t an_ls_mix_lv(uint64_t h, const LocalVar *lv) {
+#define AN_LS_LV_R(from, to) h = an_ts_mix_bytes(h, (const char *)(lv) + offsetof(LocalVar, from), offsetof(LocalVar, to) - offsetof(LocalVar, from))
+  AN_LS_LV_R(last_src, gc_root);             /* skip gc_root scratch */
+  AN_LS_LV_R(is_param, bounded_counter);     /* skip bounded_counter memo */
+  AN_LS_LV_R(poly_dispatch_widened, widen_from_name);
+  h = an_ts_mix_str(h, lv->widen_from_name);
+  AN_LS_LV_R(widen_from_scope, gvar_seeded); /* skip gvar_seeded memo */
+  AN_LS_LV_R(ver_cell, plain_int);           /* skip plain_int / hcp_int memos */
+  AN_LS_LV_R(body_write, ctr_sites);
+  h = (h ^ (uint64_t)(uint32_t)lv->nctr_sites) * 0x100000001B3ull;
+  if (lv->ctr_sites && lv->nctr_sites > 0)
+    h = an_ts_mix_bytes(h, lv->ctr_sites, (size_t)lv->nctr_sites * sizeof *lv->ctr_sites);
+  AN_LS_LV_R(ctr_join, gets_default_proc);
+  h = (h ^ (uint64_t)(uint32_t)lv->gets_default_proc) * 0x100000001B3ull;
+#undef AN_LS_LV_R
+  return h;
+}
+
 static uint64_t an_loop_state(Compiler *c) {
   uint64_t h = an_type_state(c);
   int n = c->nt->count < c->node_cap ? c->nt->count : c->node_cap;
@@ -61646,16 +61695,19 @@ static uint64_t an_loop_state(Compiler *c) {
       h = (h ^ u->via) * 0x100000001B3ull;
     }
 #define AN_LS_RANGE(p, T, from, to) h = an_ts_mix_bytes(h, (const char *)(p) + offsetof(T, from), offsetof(T, to) - offsetof(T, from))
-#define AN_LS_LV(lv) h = an_ts_mix_bytes(h, (const char *)(lv) + offsetof(LocalVar, last_src), sizeof(LocalVar) - offsetof(LocalVar, last_src))
   for (int s = 0; s < c->nscopes; s++) {
     Scope *sc = &c->scopes[s];
-    AN_LS_RANGE(sc, Scope, def_node, blk_param);
+    AN_LS_RANGE(sc, Scope, def_node, alias_of);
+    h = an_ts_mix_str(h, sc->alias_of);
+    AN_LS_RANGE(sc, Scope, init_value, def_module_ci); /* skip def_module_ci memo */
+    AN_LS_RANGE(sc, Scope, is_include_copy, shadow_user);
+    h = an_ts_mix_str(h, sc->shadow_user);
+    AN_LS_RANGE(sc, Scope, is_extend_copy, blk_param);
     AN_LS_RANGE(sc, Scope, ret_poly_ctr, locals);
-    for (int i = 0; i < sc->nlocals; i++) AN_LS_LV(&sc->locals[i]);
+    for (int i = 0; i < sc->nlocals; i++) h = an_ls_mix_lv(h, &sc->locals[i]);
   }
-  for (int i = 0; i < c->ngvars; i++) AN_LS_LV(&c->gvars[i]);
-  for (int i = 0; i < c->nconsts; i++) AN_LS_LV(&c->consts[i]);
-#undef AN_LS_LV
+  for (int i = 0; i < c->ngvars; i++) h = an_ls_mix_lv(h, &c->gvars[i]);
+  for (int i = 0; i < c->nconsts; i++) h = an_ls_mix_lv(h, &c->consts[i]);
   for (int k = 0; k < c->nclasses; k++) {
     ClassInfo *ci = &c->classes[k];
 #define AN_LS_TAB(a, cnt) do { if (ci->a) h = an_ts_mix_bytes(h, ci->a, (size_t)ci->cnt * sizeof *ci->a); } while (0)
@@ -62214,7 +62266,7 @@ static int an_pass_leave(Compiler *c, const char *name, AnPassFrame *f, int ran,
    pass that rewrites or makes nodes, whose work the first rounds did and whose new nodes every later phase walks) */
 static int g_an_infer_only = 0;
 static int an_pass_makes_nodes(const char *nm) {
-  static const char *const pre[] = { "desugar_", "make_", "lower_", "rewrite_", "give_", "expand_", "pad_", NULL };
+  static const char *const pre[] = { "desugar_", "make_", "lower_", "rewrite_", "give_", "expand_", "pad_", "fold_", NULL };
   for (int i = 0; pre[i]; i++) if (!strncmp(nm, pre[i], strlen(pre[i]))) return 1;
   return 0;
 }
@@ -62503,13 +62555,14 @@ static int desugar_ewi_block_answer(Compiler *c);
 static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
   /* (ahead of the rebinding marks: a literal's stamped self is a self read
      of the block it is nested in, which an instance_exec may run) */
-  if (!c->an.pbs_ran || c->nt->version != c->an.pbs_nt_ver || c->nt->edits != c->an.pbs_nt_edits) {
+  if (!g_an_infer_only && (!c->an.pbs_ran || c->nt->version != c->an.pbs_nt_ver || c->nt->edits != c->an.pbs_nt_edits)) {
     AN_STEP_V("proc_binding_selves", proc_binding_selves(c));
     c->an.pbs_ran = 1;
     c->an.pbs_nt_ver = c->nt->version;
     c->an.pbs_nt_edits = c->nt->edits;
   }
-  AN_STEP_V("mark_ie_rebindable_literals", mark_ie_rebindable_literals(c));
+  if (!g_an_infer_only)
+    AN_STEP_V("mark_ie_rebindable_literals", mark_ie_rebindable_literals(c));
   /* Two rounds. The proc-form clones are made between them: knowing which
      methods a poly dispatch will name needs settled receiver types, and the
      clones' own bodies then need inferring like any other. The second round is
@@ -62847,7 +62900,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
         c->an.final_bind_pass = 0;
       }
       /* (then a Method of a receiver no round typed: its wrapper takes the boxed value) */
-      if (!ch && !bam_open_ran) {
+      if (!ch && !bam_open_ran && !g_an_infer_only) {
         bam_open_ran = 1;
         c->an.bam_open_recv_boxed = 1;
         ch = desugar_builtin_method_obj(c);

@@ -25676,7 +25676,8 @@ static CycleSize cycle_size_arm(Compiler *c, int k) {
   if (h.mi >= 0) return CYSZ_METHOD;
   if (call_target(c, -1, k, "size", CT_METHODS | CT_SHARED, NULL) >= 0) return CYSZ_REFUSED;
   if (attr) {
-    int ivx = rl.def_class >= 0 ? comp_ivar_index(&c->classes[rl.def_class], "@size") : -1;
+    HolderRef sh = {0};
+    int ivx = (rl.def_class >= 0 && holder_ivar_slot(c, rl.def_class, "@size", IVS_INST | IVS_CLASS, &sh)) ? sh.idx : -1;
     TyKind t = ivx >= 0 ? c->classes[rl.def_class].ivar_types[ivx] : TY_UNKNOWN;
     return t == TY_POLY || t == TY_INT || t == TY_FLOAT ? CYSZ_ATTR : CYSZ_REFUSED;
   }
@@ -25706,7 +25707,8 @@ static int emit_cycle_size_arm(Compiler *c, int k, CycleSize how, Buf *b) {
   else {
     MethodLookup rl = { .def_class = -1 };
     call_attr_target(c, -1, k, "size", CT_ATTR | CT_SHARED, &rl);
-    int d = rl.def_class, ivx = comp_ivar_index(&c->classes[d], "@size");
+    HolderRef sh = {0};
+    int d = rl.def_class, ivx = holder_ivar_slot(c, d, "@size", IVS_INST | IVS_CLASS, &sh) ? sh.idx : -1;
     char obj[200], fld[260], bit[400];
     snprintf(obj, sizeof obj, "((sp_%s *)v.v.p)->", c->classes[d].c_name);
     snprintf(fld, sizeof fld, "%siv_size", obj);

@@ -164,4 +164,9 @@ Repr repr_of_holder(const Compiler *c, const HolderRef *h);
    a constant or a class variable that holds the shared handle, are declared
    with Buf in codegen_internal.h) */
 
+/* Does the program list or remove main's ivars (`instance_variables`,
+   `remove_instance_variable` on a receiver that can be main)? Each of main's
+   class-level slots then carries the assigned flag counting assignments. */
+int main_ivars_ordered(Compiler *c);
+
 #endif

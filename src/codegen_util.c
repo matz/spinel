@@ -3476,23 +3476,6 @@ int civ_defined_probed(Compiler *c, const char *nm) {
   for (int i = 0; i < nnames; i++) if (sp_streq(names[i], nm)) return 1;
   return 0;
 }
-/* Does the program list or remove main's ivars (`instance_variables`, `remove_instance_variable`, on a receiver that
-   can be main)? Each of main's slots then carries the assigned flag, which counts the assignments: the list is in
-   their order. */
-int main_ivars_ordered(Compiler *c) {
-  static const NodeTable *seen_nt;
-  static int seen_count = -1, ans;
-  if (seen_nt == c->nt && seen_count == c->nt->count) return ans;
-  static const char *const names[] = { "instance_variables", "remove_instance_variable" };
-  ans = 0;
-  for (int i = 0; i < 2 && !ans; i++)
-    for (int id = an_calls_named_first(c, names[i]); id >= 0 && !ans; id = an_calls_named_next(id)) {
-      int r = nt_ref(c->nt, id, "receiver");
-      ans = r >= 0 && comp_ntype(c, r) == TY_POLY;
-    }
-  seen_nt = c->nt; seen_count = c->nt->count;
-  return ans;
-}
 /* Does class `cid`'s class-level slot for `nm` carry the assigned flag? */
 int civ_slot_flagged(Compiler *c, int cid, const char *nm) {
   return civ_defined_probed(c, nm) || (cid >= 0 && cid == c->toplevel_class && main_ivars_ordered(c));

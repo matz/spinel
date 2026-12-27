@@ -1,0 +1,6 @@
+equal_int=false,dm=false,sub_dm=true,log=recv,arg,recv2,arg2,sub_r,sub_a
+equal_self=true,equal_nil=false
+gc_set_bt_and_eq=ok
+poly_bt=frame_99_0
+poly_msg=custom:hi
+poly_exc=newmsg

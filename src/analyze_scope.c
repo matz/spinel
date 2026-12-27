@@ -2612,7 +2612,7 @@ static int method_never_named(Compiler *c, const char *name) {
   static const NodeKind opw[] = { NK_CallOperatorWriteNode, NK_CallOrWriteNode, NK_CallAndWriteNode };
   for (size_t i = 0; i < sizeof opw / sizeof *opw; i++)
     NT_FOREACH_KIND(nt, opw[i], k) {
-      const char *r = nt_str(nt, k, "read_name"), *w = nt_str(nt, k, "write_name");
+      const char *r = nt_str(nt, k, "name"), *w = nt_str(nt, k, "write_name");
       if ((r && sp_streq(r, name)) || (w && sp_streq(w, name))) return 0;
     }
   NT_FOREACH_KIND(nt, NK_SymbolNode, k) {

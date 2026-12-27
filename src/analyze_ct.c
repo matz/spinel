@@ -1938,9 +1938,9 @@ static void ct_touch_code(CtTouchWalk *w, int id, int own, int top, const char *
     ct_touch_name(w, "[]"); ct_touch_name(w, "[]=");
   }
   else if (k == NK_CallOperatorWriteNode || k == NK_CallOrWriteNode || k == NK_CallAndWriteNode || k == NK_CallTargetNode) {
-    const char *nm = nt_str(nt, id, "name"), *rn = nt_str(nt, id, "read_name"), *wn = nt_str(nt, id, "write_name");
-    if (!nm && !(rn && wn)) { w->s->any = 1; return; }
-    ct_touch_name(w, nm); ct_touch_name(w, rn); ct_touch_name(w, wn);
+    const char *nm = nt_str(nt, id, "name"), *wn = nt_str(nt, id, "write_name");
+    if (!nm && !wn) { w->s->any = 1; return; }
+    ct_touch_name(w, nm); ct_touch_name(w, wn);
     if (nm && !wn && !strchr(nm, '=')) {
       ct_touch_name(w, ct_tab_spell(w->t, "", nm, "="));
       if (own || !top) ct_touch_spelled(w, nm, 1);

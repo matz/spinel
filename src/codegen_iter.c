@@ -728,243 +728,115 @@ static int inline_target_plan(Compiler *c, int id, const char *name, int recv, i
   return 0;
 }
 
-int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
-  if (g_plan_check) ucall_emitted(id);
-  const NodeTable *nt = c->nt;
-  const char *name = nt_str(nt, id, "name");
-  int recv = nt_ref(nt, id, "receiver");
-  if (!name) return 0;
-  /* a `&.` call reaches its safe-navigation guard first, which re-enters
-     here on the non-nil receiver (g_sn_skip): spliced ahead of the guard,
-     the body ran on a nil receiver, where the call answers nil */
-  if (sn_guard_pending(c, id)) return 0;
-  InlineTarget it;
-  int served = inline_target_plan(c, id, name, recv, 0, &it);
-  if (g_plan_check && served) cplan_served("inline-call");
-  int mi = it.mi, recv_class = it.recv_class, cm_class = it.cm_class;
-  int cm_self_id = it.cm_self_id, implicit_self = it.implicit_self;
-  if (mi < 0) return 0;
-  /* `fwd(args) { block }` where fwd just forwards `target(...)`: a literal
-     block can't reach a real-function forwarder, so retarget to `target`
-     with this call's args + block (target then splices the block normally). */
-  {
-    int blk0 = nt_ref(nt, id, "block");
-    if (blk0 >= 0 && nt_kind(nt, blk0) == NK_BlockNode) {
-      int t = cplan_forwarded_yield_target(c, mi);
-      if (t >= 0) mi = t;
-    }
+typedef struct {
+  int block;
+  int fwd_blk;
+  int fwd_proc_expr;
+  int fwd_proc_tmp;
+  int fwd_value;
+  Buf yprocbuf;
+  const char *fwd_yield_proc;
+} InlineFwdBlock;
+
+static int inline_unwrap_fwd_target(Compiler *c, const NodeTable *nt, int id, int mi) {
+  int blk = nt_ref(nt, id, "block");
+  if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) {
+    int t = cplan_forwarded_yield_target(c, mi);
+    if (t >= 0) return t;
   }
-  Scope *m = &c->scopes[mi];
+  return mi;
+}
+
+static int inline_resolve_target(Compiler *c, const NodeTable *nt, int id, const char *name,
+                                 int recv, InlineTarget *it) {
+  int served = inline_target_plan(c, id, name, recv, 0, it);
+  if (g_plan_check && served) cplan_served("inline-call");
+  if (it->mi < 0) return 0;
+  it->mi = inline_unwrap_fwd_target(c, nt, id, it->mi);
+  Scope *m = &c->scopes[it->mi];
   if (!m->yields) return 0;
-  if (reopen_self_defaults(c, mi) && !repr_self_handle(c, mi)) return 0;
-  /* A block parameter a block of the body captures as a proc (`def m(&b) =
-     list.map { |x| b.call(x) }` where map runs a real proc) needs a cell the
-     splice has none of -- it names the caller's block only where it is
-     spliced: the call runs the proc form, which takes the block as a proc */
+  if (reopen_self_defaults(c, it->mi) && !repr_self_handle(c, it->mi)) return 0;
   if (m->blk_param) {
     LocalVar *bl = scope_local(m, m->blk_param);
-    int pf = bl && bl->is_cell ? scope_proc_form_of(c, mi) : -1;    if (pf >= 0 && proc_form_live(c, pf)) return 0;
+    int pf = bl && bl->is_cell ? scope_proc_form_of(c, it->mi) : -1;
+    if (pf >= 0 && proc_form_live(c, pf)) return 0;
   }
-  /* A subclass overriding the method takes its own arm of the cls_id switch;
-     splicing this body answered for every class with the base's method. The
-     switch reaches this one through its proc-form clone. A bare call counts
-     the overrides from the class whose method is being emitted, as the plain
-     call does (emit_call_class's dispatch_cid): a base method spliced into a
-     subclass's method runs with that subclass's self, whose descendants may
-     share one implementation where the base's do not. Counted from the base,
-     label_tag's `content_tag ..., &block` spliced into Label#render was left
-     to the plain call, which named the yielding content_tag's function --
-     one that is never emitted -- because another Base subclass takes
-     content_tag from a module included after it. */
-  int disp_cls = recv_class;
-  if (implicit_self) {
+  int disp_cls = it->recv_class;
+  if (it->implicit_self) {
     disp_cls = comp_scope_of(c, id)->class_id;
-    if (g_cg.self.emitting_class_id >= 0 && disp_cls >= 0 && is_descendant(c, g_cg.self.emitting_class_id, disp_cls) &&
+    if (g_cg.self.emitting_class_id >= 0 && disp_cls >= 0 &&
+        is_descendant(c, g_cg.self.emitting_class_id, disp_cls) &&
         g_cg.self.emitting_class_id != disp_cls) {
       disp_cls = g_cg.self.emitting_class_id;
-      /* self is that subclass here, whose own method of the name is the one
-         the call runs: the plan's target is the lookup from the class the
-         body is written in (`relay(&b) = keep(&b)` inherited by a Child
-         that overrides keep spliced the base's keep) */
       int own = cplan_method_target(c, id, disp_cls, name, 0, NULL);
-      /* (compared as mi was found: past a forwarder a literal block is handed through) */
-      int blk1 = nt_ref(nt, id, "block");
-      if (own >= 0 && blk1 >= 0 && nt_kind(nt, blk1) == NK_BlockNode) {
-        int t = cplan_forwarded_yield_target(c, own);
-        if (t >= 0) own = t;
-      }
-      if (own >= 0 && own != mi) {
+      if (own >= 0) own = inline_unwrap_fwd_target(c, nt, id, own);
+      if (own >= 0 && own != it->mi) {
         if (!c->scopes[own].yields) return 0;
-        mi = own;
-        m = &c->scopes[mi];
+        it->mi = own;
       }
     }
   }
-  if (takes_class_dispatch(c, id, mi, disp_cls, name)) return 0;
-  /* a private or protected method refuses an outside receiver before its body
-     is spliced in, as the plain call does */
-  {
-    Buf vb; memset(&vb, 0, sizeof vb);
-    if (emit_vis_refusal(c, id, &vb)) {
-      if (as_expr) buf_puts(b, vb.p);
-      else { emit_indent(b, indent); buf_puts(b, vb.p); buf_puts(b, ";\n"); }
-      free(vb.p);
-      return 1;
-    }
-    free(vb.p);
-    /* ... and a protected one whose owner is below the caller's class raises under the test of self, ahead of
-       the body */
-    if (as_expr ? g_pre != NULL : 1) emit_protected_self_closed_ahead(c, id, as_expr ? g_pre : b, as_expr ? g_indent : indent);
-  }
-  /* A `return` inside the yielding method used to bail here -- but a bailed
-     block call falls back to a plain function call against a symbol that is
-     never emitted (yielding methods have no standalone function), an
-     undefined-symbol link error (doom's PlayerPhysics#each_nearby_linedef:
-     an early `@map.linedefs.each { |ld| yield ld }; return` branch). Inline
-     anyway, funneling the method's own returns to a per-inline exit label;
-     the caller block spliced at yield sites is exempted by
-     emit_block_invoke, which restores the real function's funnel. */
-  int m_has_ret = scope_has_return(c, mi);
-  int block = nt_ref(nt, id, "block");   /* may be -1: no block passed */
-  /* the forwarded proc's C name: an enclosing proc form's parameter is as
-     long as its Ruby name */
-  Buf yprocbuf; memset(&yprocbuf, 0, sizeof yprocbuf);
-  const char *fwd_yield_proc = NULL;
-  int fwd_proc_expr = -1, fwd_proc_tmp = 0;
-  int fwd_value = -1;   /* the block argument's value, for g_yield_proc_expr */
-  /* `inner(&)` / `inner(&block)`: a BlockArgumentNode forwards the block
-     active at this (already-inlined) site, not a fresh literal. */
-  if (block >= 0 && nt_kind(nt, block) == NK_BlockArgumentNode) {
-    /* A forwarded `&blk` whose blk is a real (materialized) proc local -- e.g.
-       the enclosing method nil-checks its &block, so it can't be an inlined
-       literal block -- has no block body to splice; the inlined callee's
-       `yield` must call the proc instead. */
-    int fexpr = nt_ref(nt, block, "expression");
-    const char *pn = (fexpr >= 0 &&
-                      nt_kind(nt, fexpr) == NK_LocalVariableReadNode)
-                     ? nt_str(nt, fexpr, "name") : NULL;
-    Scope *encl = pn ? comp_scope_of(c, id) : NULL;
-    LocalVar *plv = encl ? scope_local(encl, pn) : NULL;
-    /* Only an anonymous `&` or the enclosing method's own block parameter
-       forwards the block this site runs under. Any other `&x` is a value --
-       a proc read out of a list, a local -- even inside an inline that has a
-       literal block: taken as a forward, `measure(&item)` inside Benchmark's
-       bmbm spliced the user's block given to bmbm and ran it with no
-       argument. */
-    int fwd_encl = fexpr < 0 || (pn && g_cg.yield.block_param_name && sp_streq(pn, g_cg.yield.block_param_name));
-    int no_encl = g_cg.yield.block_id < 0 || !fwd_encl;
-    /* `def outer(&b); inner(&b); end`: the name is the ENCLOSING inlined
-       method's own block parameter, which has no local of its own -- the
-       inliner skips it as a virtual slot. It is the proc reference this
-       inline is already running under, and reading it as a local named an
-       undeclared `lv_b`. */
-    if (g_cg.yield.block_id < 0 && pn && g_cg.yield.proc_ref &&
-        g_cg.yield.block_param_name && sp_streq(pn, g_cg.yield.block_param_name)) {
-      buf_puts(&yprocbuf, g_cg.yield.proc_ref);
-      fwd_yield_proc = yprocbuf.p;
-      if (g_cg.yield.proc_expr_ref == g_cg.yield.proc_ref) fwd_value = g_cg.yield.proc_expr;
-    }
-    /* The same forward at a site that has NO block and no proc either: the
-       enclosing method was called blockless, so the callee's `yield` has
-       nothing to run. Such a site is normally dead (`capture(&__blk) unless
-       __blk.nil?`) but is emitted all the same, and reading the virtual
-       parameter as a local named an undeclared lv_<blk> (#4477). */
-    else if (g_cg.yield.block_id < 0 && pn && !g_cg.yield.proc_ref &&
-             g_cg.yield.block_param_name && sp_streq(pn, g_cg.yield.block_param_name)) {
-      /* nothing to forward: fall through with block = -1 below */
-    }
-    else if (no_encl && plv && plv->type == TY_PROC && !plv->is_cell) {
-      buf_printf(&yprocbuf, "lv_%s", rename_local(pn));
-      fwd_yield_proc = yprocbuf.p;
-      fwd_value = fexpr;
-    }
-    /* Any other first-class callable passed with `&` -- a lambda literal, a
-       `method(:m)`, a Proc read out of a container -- is hoisted into a temp
-       and driven the same way; without this the splice found no block at all
-       and the call answered nil (#3688). */
-    else if (no_encl && fexpr >= 0 && !fwd_yield_proc) {
-      TyKind fkt = repr_as_ty(c, fexpr);
-      if (fkt == TY_PROC || fkt == TY_METHOD || fkt == TY_POLY) {
-        fwd_proc_expr = fexpr;
-        fwd_proc_tmp = ++g_tmp;
-        buf_printf(&yprocbuf, "_t%d", fwd_proc_tmp);
-        fwd_yield_proc = yprocbuf.p;
-        fwd_value = fexpr;
-      }
-    }
-    /* a proc value drives the yields; the site's own block is not this one */
-    block = !fwd_encl && (fwd_yield_proc || block_arg_typed_nil(c, id)) ? -1 : g_cg.yield.block_id;
-  }
-  /* (past the budget the call runs the method's proc form; where that clone is not written -- none was made, or no
-     call was found to run it (pf_settle_blk_cell_clones) -- the splice is the only code there is, and the table grows
-     to hold it) */
-  int pfm = scope_proc_form_of(c, mi);
-  if ((g_ren.n + m->nlocals >= MAX_RENAME || nt_int(nt, id, "no_splice", 0)) && pfm >= 0 && proc_form_live(c, pfm)) {
-    free(yprocbuf.p);
-    return 0;
-  }
-  /* Pre-check: every body local must have an emittable type. Bail BEFORE
-     writing anything (a mid-emit bail would leave an unbalanced `{`). */
-  for (int i = 0; i < m->nlocals; i++) {
-    LocalVar *lv = &m->locals[i];
-    if (m->blk_param && lv->name && sp_streq(lv->name, m->blk_param)) continue;
-    if (!is_scalar_ret(lv->type)) { free(yprocbuf.p); return 0; }
-  }
+  return !takes_class_dispatch(c, id, it->mi, disp_cls, name);
+}
 
-  int tag = ++g_tmp;
-  /* (the same call splicing the same method under the same block inside
-     its own copy splices the same copy again at each depth: two such calls
-     in a body made 2^depth copies before the depth bound. A yield to
-     another block nests. A call that forwards `&block` keeps the bound:
-     its proc-form call would name the splice's block parameter.) */
-  int reenters = g_inline_depth >= SP_INLINE_DEPTH_MAX;
-  int fwd_blk = nt_ref(nt, id, "block") >= 0 && nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockArgumentNode;
-  for (int k = 0; k < g_inline_depth && !reenters && !fwd_blk; k++)
-    reenters = g_inline_mi[k] == mi && g_inline_id[k] == id && g_inline_blk[k] == g_cg.yield.block_id;
-  /* (a re-entry that has a proc form calls it, as an uninlined call does) */
-  if (reenters && g_inline_depth < SP_INLINE_DEPTH_MAX && scope_proc_form_of(c, mi) >= 0) { free(yprocbuf.p); return 0; }
-  if (reenters)
-    unsupported_feature(c, id, "a method that uses its block (yield or block.call) and calls itself recursively (inlining cannot terminate; no standalone function to fall back to)");
-  g_inline_mi[g_inline_depth] = mi; g_inline_id[g_inline_depth] = id; g_inline_blk[g_inline_depth] = g_cg.yield.block_id;
-  /* --plan-check: the call is spliced from mi (observed at the call's own
-     depth, before the body's) */
-  if (g_plan_check) ucall_observe(c, id, mi, recv_class >= 0 ? recv_class : cm_class, 0);
-  g_inline_depth++;
-  /* this copy's own nodes start unbound (view_bind_park) */
-  int parked = view_bind_park(c, m, id);
-  int saved_nren = g_ren.n;
-  CgYieldState sv_yield = g_cg.yield;
-  CgSelfState sv_self = g_cg.self;
-  CgLoopState sv_loop = g_cg.loop;
-  int saved_block = sv_yield.block_id;
-  int saved_low = g_cg.fn.current_scope_is_lowered;
-  const char *saved_lbn = g_cg.fn.lowered_blk_name;
-  /* Stack-local, not static: emit_inline_call_x recurses (a yielded block can
-     call the same yielding method), and g_self points into this buffer. A
-     shared static would be clobbered by the nested inline, so the outer frame's
-     ensure/trailing-self would emit the inner receiver temp (undeclared here). */
-  char selfbuf[64];
-  char cm_selfbuf[32];   /* the class token an inlined class method's self names */
-  /* Nested `yield` inside the block body should chain to the block that was
-     active before this inline, not to the inner block. */
+static void inline_resolve_block_arg(Compiler *c, const NodeTable *nt, int id, InlineFwdBlock *fb) {
+  memset(fb, 0, sizeof *fb);
+  fb->block = nt_ref(nt, id, "block");
+  fb->fwd_proc_expr = -1;
+  fb->fwd_value = -1;
+  fb->fwd_blk = fb->block >= 0 && nt_kind(nt, fb->block) == NK_BlockArgumentNode;
+  if (!fb->fwd_blk) return;
+  int fexpr = nt_ref(nt, fb->block, "expression");
+  const char *pn = (fexpr >= 0 && nt_kind(nt, fexpr) == NK_LocalVariableReadNode)
+                   ? nt_str(nt, fexpr, "name") : NULL;
+  Scope *encl = pn ? comp_scope_of(c, id) : NULL;
+  LocalVar *plv = encl ? scope_local(encl, pn) : NULL;
+  int fwd_encl = fexpr < 0 || (pn && g_cg.yield.block_param_name && sp_streq(pn, g_cg.yield.block_param_name));
+  int no_encl = g_cg.yield.block_id < 0 || !fwd_encl;
+  if (g_cg.yield.block_id < 0 && pn && g_cg.yield.proc_ref &&
+      g_cg.yield.block_param_name && sp_streq(pn, g_cg.yield.block_param_name)) {
+    buf_puts(&fb->yprocbuf, g_cg.yield.proc_ref);
+    fb->fwd_yield_proc = fb->yprocbuf.p;
+    if (g_cg.yield.proc_expr_ref == g_cg.yield.proc_ref) fb->fwd_value = g_cg.yield.proc_expr;
+  } else if (g_cg.yield.block_id < 0 && pn && !g_cg.yield.proc_ref &&
+             g_cg.yield.block_param_name && sp_streq(pn, g_cg.yield.block_param_name)) {
+    /* blockless outer call forwarding its virtual &block parameter */
+  } else if (no_encl && plv && plv->type == TY_PROC && !plv->is_cell) {
+    buf_printf(&fb->yprocbuf, "lv_%s", rename_local(pn));
+    fb->fwd_yield_proc = fb->yprocbuf.p;
+    fb->fwd_value = fexpr;
+  } else if (no_encl && fexpr >= 0 && !fb->fwd_yield_proc) {
+    TyKind fkt = repr_as_ty(c, fexpr);
+    if (fkt == TY_PROC || fkt == TY_METHOD || fkt == TY_POLY) {
+      fb->fwd_proc_expr = fexpr;
+      fb->fwd_proc_tmp = ++g_tmp;
+      buf_printf(&fb->yprocbuf, "_t%d", fb->fwd_proc_tmp);
+      fb->fwd_yield_proc = fb->yprocbuf.p;
+      fb->fwd_value = fexpr;
+    }
+  }
+  fb->block = !fwd_encl && (fb->fwd_yield_proc || block_arg_typed_nil(c, id)) ? -1 : g_cg.yield.block_id;
+}
+
+static void inline_enter_yield_ctx(int block, int saved_block, int saved_nren,
+                                   const CgYieldState *sv_yield, const CgLoopState *sv_loop,
+                                   const InlineFwdBlock *fb, const Scope *m,
+                                   InlineBlockCtx *callee_bc, int *out_saved_ytgt_cur,
+                                   int *out_pushed_ytgt, BlockRetHome *out_saved_brh) {
   int fwd_kept = yield_target_kept(block, saved_block);
-  /* the caller's block context, before the lines below switch to the
-     callee's: the receiver and the arguments are emitted under it */
   InlineBlockCtx caller_bc;
   inline_block_ctx_save(&caller_bc);
   if (!fwd_kept) {
     g_cg.yield.fallback = saved_block;
-    g_cg.yield.fallback_nren = sv_yield.block_nren;
-    g_cg.yield.fallback_param_name = sv_yield.block_owner_param_name;
+    g_cg.yield.fallback_nren = sv_yield->block_nren;
+    g_cg.yield.fallback_param_name = sv_yield->block_owner_param_name;
   }
-  /* a literal block yields to the block current here (a forwarded one keeps
-     the target it was given where it was written) */
-  int saved_ytgt_cur = g_ytgt_cur;
-  int pushed_ytgt = yield_target_push(block, saved_block, sv_yield.block_param_name, saved_nren,
-                                      sv_loop.brk_ser_var, sv_loop.brk_ensure_base);
+  *out_saved_ytgt_cur = g_ytgt_cur;
+  *out_pushed_ytgt = yield_target_push(block, saved_block, sv_yield->block_param_name, saved_nren,
+                                       sv_loop->brk_ser_var, sv_loop->brk_ensure_base);
   if (!fwd_kept) {
-    g_cg.yield.blk_brk_fallback = sv_yield.block_brk_var;
-    g_cg.yield.blk_brk_efallback = sv_yield.block_brk_ebase;
+    g_cg.yield.blk_brk_fallback = sv_yield->block_brk_var;
+    g_cg.yield.blk_brk_efallback = sv_yield->block_brk_ebase;
     g_cg.yield.lowered_fallback = g_cg.fn.current_scope_is_lowered;
     g_cg.yield.lowered_blk_fallback = g_cg.fn.lowered_blk_name;
     g_cg.yield.proc_ref_fallback = g_cg.yield.proc_ref;
@@ -973,53 +845,44 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   }
   g_cg.fn.current_scope_is_lowered = 0;
   g_cg.fn.lowered_blk_name = NULL;
-  /* the block that was current keeps its own self one level out; a literal
-     block written here runs under the self of this call site */
   if (block != saved_block) {
-    g_cg.yield.self_fallback2 = sv_yield.self_fallback;
-    g_cg.yield.self_deref_fallback2 = sv_yield.self_deref_fallback;
-    g_cg.yield.emitting_class_fallback2 = sv_yield.emitting_class_fallback;
-    g_cg.yield.ie_class_fallback2 = sv_yield.ie_class_fallback;
+    g_cg.yield.self_fallback2 = sv_yield->self_fallback;
+    g_cg.yield.self_deref_fallback2 = sv_yield->self_deref_fallback;
+    g_cg.yield.emitting_class_fallback2 = sv_yield->emitting_class_fallback;
+    g_cg.yield.ie_class_fallback2 = sv_yield->ie_class_fallback;
     g_cg.yield.self_fallback = g_cg.self.self;
     g_cg.yield.self_deref_fallback = g_cg.self.self_deref;
-    /* captured here, BEFORE the receiver-context switch below, so it holds the
-       caller's class for the spliced (caller-code) block body */
     g_cg.yield.emitting_class_fallback = g_cg.self.emitting_class_id;
     g_cg.yield.ie_class_fallback = g_cg.self.ie_class_id;
-    g_cg.yield.proc_ref_fallback2 = sv_yield.proc_ref_fallback;
-    g_cg.yield.slot_ty_fallback2 = sv_yield.slot_ty_fallback;
-    g_cg.yield.slot_handle_fallback2 = sv_yield.slot_handle_fallback;
+    g_cg.yield.proc_ref_fallback2 = sv_yield->proc_ref_fallback;
+    g_cg.yield.slot_ty_fallback2 = sv_yield->slot_ty_fallback;
+    g_cg.yield.slot_handle_fallback2 = sv_yield->slot_handle_fallback;
   }
   g_cg.yield.block_id = block;
-  /* a forwarded outer block keeps ITS definition depth; a literal block is
-     call-site code at the depth BEFORE this inline's renames */
-  g_cg.yield.block_nren = (block == saved_block) ? sv_yield.block_nren : saved_nren;
-  /* ... and, the same way, the &block name of the scope that owns it */
-  if (!fwd_kept) g_cg.yield.block_owner_param_name = (block == saved_block) ? sv_yield.fallback_param_name : sv_yield.block_param_name;
-  g_cg.yield.proc_ref = fwd_yield_proc;   /* NULL clears it for a normal inline */
-  g_cg.yield.proc_expr = fwd_yield_proc ? fwd_value : -1;
-  g_cg.yield.proc_expr_ref = fwd_yield_proc;
-  g_cg.yield.slot_ty = TY_UNKNOWN; g_cg.yield.slot_handle = 0;  /* set to the inline's return type below */
-  /* the literal block binds to THIS call site's break scope; a forwarded
-     BlockArgumentNode block keeps its original definition-site scope */
+  g_cg.yield.block_nren = (block == saved_block) ? sv_yield->block_nren : saved_nren;
+  if (!fwd_kept) g_cg.yield.block_owner_param_name = (block == saved_block) ? sv_yield->fallback_param_name : sv_yield->block_param_name;
+  g_cg.yield.proc_ref = fb->fwd_yield_proc;
+  g_cg.yield.proc_expr = fb->fwd_yield_proc ? fb->fwd_value : -1;
+  g_cg.yield.proc_expr_ref = fb->fwd_yield_proc;
+  g_cg.yield.slot_ty = TY_UNKNOWN;
+  g_cg.yield.slot_handle = 0;
   inline_block_brk_bind(block == saved_block);
   g_cg.yield.block_param_name = m->blk_param;
-  BlockRetHome saved_brh = block_ret_home_enter(block, saved_block);
-  /* The receiver, the `&callable` and the arguments below are call-site
-     code, and run under the CALLER's block context, as they do under its
-     self and class (deferred the same way further down) */
-  InlineBlockCtx callee_bc;
-  inline_block_ctx_save(&callee_bc);
+  *out_saved_brh = block_ret_home_enter(block, saved_block);
+  inline_block_ctx_save(callee_bc);
   inline_block_ctx_restore(&caller_bc);
+}
 
-  if (as_expr) buf_puts(b, "({\n");
-  else { emit_indent(b, indent); buf_puts(b, "{\n"); }
+static void inline_emit_prologue(Compiler *c, const NodeTable *nt, int id, Scope *m,
+                                 const InlineTarget *it, const InlineFwdBlock *fb, int recv,
+                                 int tag, int saved_nren, int din, const InlineBlockCtx *callee_bc,
+                                 char *selfbuf, size_t selfcap, const char **out_recv_deref, Buf *b) {
   if (nt_str(nt, id, "vis_enforce")) {
     CallPlan vpl = cplan_user(c, id);
     Buf vref_priv = {0}, vref_prot = {0};
     const LocalVar *vg = emit_vis_cell_guard_pair(c, id, &vpl, &vref_priv, &vref_prot);
     if (vg) {
-      emit_indent(b, indent + 1);
+      emit_indent(b, din);
       buf_puts(b, "if ("); emit_vis_cell_eq(c, vg, SP_VIS_PRIVATE, b);
       buf_printf(b, ") { (void)(%s); } else if (", vref_priv.p);
       emit_vis_cell_eq(c, vg, SP_VIS_PROTECTED, b);
@@ -1027,211 +890,220 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
       free(vref_priv.p); free(vref_prot.p);
     }
   }
-  /* the `&callable` argument, evaluated once for the whole inlined body */
-  if (fwd_proc_expr >= 0) {
-    emit_indent(b, indent + 1);
-    buf_printf(b, "sp_Proc *_t%d = ", fwd_proc_tmp);
-    if (repr_as_ty(c, fwd_proc_expr) == TY_PROC) emit_expr(c, fwd_proc_expr, b);
-    /* nil here is "no block", not a TypeError: see sp_poly_to_block */
-    else { buf_puts(b, "sp_poly_to_block("); emit_boxed(c, fwd_proc_expr, b); buf_puts(b, ")"); }
-    buf_printf(b, "; SP_GC_ROOT(_t%d);\n", fwd_proc_tmp);
+  if (fb->fwd_proc_expr >= 0) {
+    emit_indent(b, din);
+    buf_printf(b, "sp_Proc *_t%d = ", fb->fwd_proc_tmp);
+    if (repr_as_ty(c, fb->fwd_proc_expr) == TY_PROC) emit_expr(c, fb->fwd_proc_expr, b);
+    else { buf_puts(b, "sp_poly_to_block("); emit_boxed(c, fb->fwd_proc_expr, b); buf_puts(b, ")"); }
+    buf_puts(b, "; "); emit_gc_root_tmp(c, TY_PROC, fb->fwd_proc_tmp, b); buf_puts(b, "\n");
   }
-  /* The receiver-context switch (g_self / g_self_deref / g_emitting_class_id)
-     is DEFERRED until after the argument binding below: those arg
-     expressions are call-site code and must resolve against the caller's
-     self and class. */
   const char *recv_self_deref = NULL;
-  if ((recv >= 0 || it.self_below) && recv_class >= 0) {
-    int self_is_val = c->classes[recv_class].is_value_type;
+  if ((recv >= 0 || it->self_below) && it->recv_class >= 0) {
+    int self_is_val = c->classes[it->recv_class].is_value_type;
     int st = ++g_tmp;
-    emit_indent(b, indent + 1);
-    buf_printf(b, "sp_%s %s_t%d = ", c->classes[recv_class].c_name, self_is_val ? "" : "*", st);
-    if (recv >= 0) emit_inline_receiver(c, mi, recv, b);
-    else buf_printf(b, "(sp_%s *)%s", c->classes[recv_class].c_name, g_cg.self.self ? g_cg.self.self : "self");   /* (self_below: the arm's test proves it) */
+    emit_indent(b, din);
+    buf_printf(b, "sp_%s %s_t%d = ", c->classes[it->recv_class].c_name, self_is_val ? "" : "*", st);
+    if (recv >= 0) emit_inline_receiver(c, it->mi, recv, b);
+    else buf_printf(b, "(sp_%s *)%s", c->classes[it->recv_class].c_name, g_cg.self.self ? g_cg.self.self : "self");
     g_cg.self.inline_recv_expr = NULL; g_cg.self.inline_recv_class = -1;
     buf_puts(b, ";");
-    /* Root it: for the whole inlined body this temp is the only handle on the
-       receiver, and every ivar read in the body goes through it. The body
-       allocates and so does the caller block spliced at each yield, so a
-       receiver nothing else holds -- `make_ledger.each { churn }`, `Set#each`
-       on a set the call itself built, or a local the block clears partway
-       through -- was collected while the body still ran, and the walk stopped
-       early: 25 of 200 turns on a plain release build, 1 of 200 under
-       SPINEL_GC_STRESS=1, with no error either way.
-       A value-type receiver is a struct copy that lives in the temp itself
-       rather than behind it, so it must not be rooted; emit_gc_root_tmp
-       declines it on its own account, and the test here is only so that the
-       separating space is not emitted when it does. */
-    if (!self_is_val) { buf_puts(b, " "); emit_gc_root_tmp(c, ty_object(recv_class), st, b); }
+    if (!self_is_val) { buf_puts(b, " "); emit_gc_root_tmp(c, ty_object(it->recv_class), st, b); }
     buf_puts(b, "\n");
-    snprintf(selfbuf, sizeof selfbuf, "_t%d", st);
+    snprintf(selfbuf, selfcap, "_t%d", st);
     recv_self_deref = self_is_val ? "." : "->";
   }
-  int din = indent + 1;
+  *out_recv_deref = recv_self_deref;
 
-  int args = nt_ref(nt, id, "arguments");
-  int argc = 0;
+  int args = nt_ref(nt, id, "arguments"), argc = 0;
   const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
   ArgLayout L;
-  {
-    int pargc = argc;
-    if (nt_argv_kwh(nt, argv, argc) >= 0) pargc = argc - 1;
-    arg_layout(c, m, argv, pargc, pargc < argc ? argv[pargc] : -1, 1, &L);
-  }
+  int pargc = nt_argv_kwh(nt, argv, argc) >= 0 ? argc - 1 : argc;
+  arg_layout(c, m, argv, pargc, pargc < argc ? argv[pargc] : -1, 1, &L);
 
-  InlineMatchFrame frame = emit_inlined_locals(c, m, tag, b, din, fwd_yield_proc ? -2 : block, fwd_blk, argv, argc);
-
+  InlineMatchFrame frame = emit_inlined_locals(c, m, tag, b, din, fb->fwd_yield_proc ? -2 : fb->block,
+                                               fb->fwd_blk, argv, argc);
   char dflt_cm_self[32];
   const char *dflt_self = recv_self_deref ? selfbuf : NULL, *dflt_deref = recv_self_deref;
-  if (!recv_self_deref && cm_class >= 0) {
-    snprintf(dflt_cm_self, sizeof dflt_cm_self, "((sp_Class){%d})", cm_self_id ? cm_self_id : cm_class);
+  if (!recv_self_deref && it->cm_class >= 0) {
+    snprintf(dflt_cm_self, sizeof dflt_cm_self, "((sp_Class){%d})", it->cm_self_id ? it->cm_self_id : it->cm_class);
     dflt_self = dflt_cm_self;
   }
   InlDflt sv_dflt = inl_dflt_enter(m, g_ren.n, dflt_self, dflt_deref,
-                                   recv_class >= 0 ? recv_class : cm_class);
+                                   it->recv_class >= 0 ? it->recv_class : it->cm_class);
   emit_inline_bind_params(c, m, id, argv, argc, &L, frame, saved_nren, din, b, NULL);
   arg_layout_free(&L);
   inl_dflt_leave(sv_dflt);
-  /* the call-site code is bound: the body runs under the callee's block context */
-  inline_block_ctx_restore(&callee_bc);
-  /* a run-time undef of the name, read as the method's own entry would (emit_dedit_entry) */
-  if (!dedit_on(c) || mi < 0) {}
-  else if (recv_self_deref && sp_streq(recv_self_deref, "->")) {
-    /* (and, a call from outside, the visibility an edit by a run-time name gave it: emit_dedit_inline_site) */
-    if (recv >= 0) emit_dedit_inline_site(c, id, selfbuf, b);
-    emit_dedit_entry(c, &c->scopes[mi], selfbuf, 1, b);
-  }
-  else if (!recv_self_deref && recv < 0 && cm_class < 0 && g_cg.self.self && g_cg.self.self_deref && sp_streq(g_cg.self.self_deref, "->") &&
-           comp_scope_of(c, id) && !comp_scope_of(c, id)->is_cmethod && comp_scope_of(c, id)->class_id >= 0)
-    emit_dedit_entry(c, &c->scopes[mi], g_cg.self.self, 1, b);
+  inline_block_ctx_restore(callee_bc);
 
-  /* Now switch into the RECEIVER's context for the method BODY. Both the
-     self binding and the emitting-class must move together, and only here
-     -- AFTER argument binding -- so that implicit-self references inside the
-     body (`to_a` in `def map; to_a.map { |x| yield x }; end`) resolve
-     against the receiver, while call-site arg expressions above stayed in
-     the caller's context (a caller's attr_reader interpolated into a
-     `fetch(key) { ... }` cache key must call the caller's method on the
-     caller's self, not the receiver temp). Mirrors how a normal method-
-     body emission sets g_self + g_emitting_class_id to its own object and
-     class (codegen.c). */
-  if (recv_self_deref) {
-    g_cg.self.self = selfbuf;
-    g_cg.self.self_deref = recv_self_deref;
+  if (dedit_on(c) && it->mi >= 0) {
+    if (recv_self_deref && sp_streq(recv_self_deref, "->")) {
+      if (recv >= 0) emit_dedit_inline_site(c, id, selfbuf, b);
+      emit_dedit_entry(c, m, selfbuf, 1, b);
+    } else if (!recv_self_deref && recv < 0 && it->cm_class < 0 && g_cg.self.self &&
+               g_cg.self.self_deref && sp_streq(g_cg.self.self_deref, "->") &&
+               comp_scope_of(c, id) && !comp_scope_of(c, id)->is_cmethod &&
+               comp_scope_of(c, id)->class_id >= 0) {
+      emit_dedit_entry(c, m, g_cg.self.self, 1, b);
+    }
   }
-  if (recv_class >= 0) g_cg.self.emitting_class_id = recv_class;
-  /* A class method's body inlined into another class's method: its bare `new`
-     asks g_emitting_class_id, which was still the HOST's. `Http.start { }`
-     from `Fetch#go` built a Fetch -- clang refused on the pointer type, and two
-     layout-compatible classes would have got the wrong object silently
-     (#4430). The instance branch above has always set this; the class-method
-     branch set only `mi`. */
-  else if (cm_class >= 0) {
-    g_cg.self.emitting_class_id = cm_class;
-    /* and `self` in that body is the CLASS, the way the method's own function
-       spells it -- not the host's instance. `yield self.new` from the same
-       shape was refused as `initializing 'sp_Class' with 'sp_Fetch *'`. */
-    snprintf(cm_selfbuf, sizeof cm_selfbuf, "((sp_Class){%d})", cm_self_id ? cm_self_id : cm_class);
-    g_cg.self.self = cm_selfbuf;
-    g_cg.self.self_deref = NULL;
-  }
+}
 
-  /* per-inline return funnel (stack storage: the inliner recurses, and the
-     saved outer label pointer must stay valid across a nested inline). */
+static void inline_emit_body_funnel(Compiler *c, Scope *m, int m_has_ret, int tag, int din,
+                                    int as_expr, const char *rvbuf, TyKind rt, int rt_h, int ro, Buf *b) {
   char inl_lbl[32];
   const char *sv_prl = g_cg.fn.method_pr_label, *sv_prv = g_cg.fn.method_pr_var;
   TyKind sv_prt = g_cg.fn.ret_type; int sv_prh = g_cg.fn.ret_handle;
   int sv_prexc = g_cg.fn.method_pr_exc_depth, sv_prrsc = g_cg.fn.method_pr_rescue_depth;
   int sv_prens = g_cg.fn.method_pr_ensure_depth;
-  if (as_expr) {
-    /* Use a result var so the tail uses assignment, not `return`, in the
-       GCC statement-expression ({ ... result_var; }) context. */
-    Repr rr = repr_of(c, id);
-    TyKind rt = rr.as_ty;
-    int rt_h = (rt == TY_STRING);
-    if (fwd_yield_proc) { g_cg.yield.slot_ty = rt; g_cg.yield.slot_handle = rt_h; }  /* value-position yield unboxes to this */
-    int rtag = ++g_tmp;
-    char rvbuf[32]; snprintf(rvbuf, sizeof rvbuf, "_t%d", rtag);
-    /* the callee's nullable Integer / Float answer is its oint */
-    Repr result = repr_result_slot(c, id, rt, rt_h, m);
-    /* (also where no route reads the method's value, an_unread_returns, and this site does all the same, as a
-       break's wrapper takes the no-break answer: the body's tail is what it is) */
-    if (result.kind != RK_OPT && oint_kind(rt) && m && m->ret_unread && m->ret_nullable_int && rt == m->ret) {
-      result.kind = RK_OPT; result.opt_producer = 1; result.may_nil = 1;
-    }
-    int ro = result.kind == RK_OPT;
-    emit_indent(b, din); emit_result_ctype(c, result, b);
-    /* a value-type object is a struct, whose zero is `{0}`, not NULL */
-    buf_printf(b, " _t%d = %s;\n", rtag, ro ? oint_nil(rt) : comp_ty_value_obj(c, rt) ? "{0}" : default_value_from_compiler(c, rt));
-    const char *sv_rv = g_cg.fn.res.var; g_cg.fn.res.var = rvbuf;
-    int sp = g_cg.fn.res.poly; g_cg.fn.res.poly = (rr.kind == RK_BOXED);
-    int sv_ro = g_cg.fn.res.oint; g_cg.fn.res.oint = ro;
-    int sv_rro = g_cg.fn.ret_oint;
-    /* g_result_ty is the slot type a tail statement reads to pick its own
-       nil (a bare `nil` feeding a nullable Integer/Float slot,
-       #4692-class): every OTHER place that sets g_result_var (begin/rescue)
-       keeps it in sync, and this inliner did not, so a body whose only
-       fall-through value was a literal `nil` (find_index's "not found" arm)
-       read whatever g_result_ty happened to hold from an outer, unrelated
-       context and picked that type's default instead of this call's. */
-    TyKind sv_rty = g_cg.fn.res.ty; int sv_rh = g_cg.fn.res.handle;
-    g_cg.fn.res.ty = rt; g_cg.fn.res.handle = rt_h;
-    if (m_has_ret) {
-      /* Only a new return target changes the return representation.
-         A yield-only inline still returns through its caller's slot. */
-      g_cg.fn.ret_oint = ro;
-      snprintf(inl_lbl, sizeof inl_lbl, "_yret%d", tag);
-      g_cg.fn.method_pr_label = inl_lbl; g_cg.fn.method_pr_var = rvbuf; g_cg.fn.ret_type = rt; g_cg.fn.ret_handle = rt_h;
-      g_cg.fn.method_pr_exc_depth = g_cg.fn.exc_frame_depth; g_cg.fn.method_pr_rescue_depth = g_cg.fn.rescue_save_depth;
-      g_cg.fn.method_pr_ensure_depth = g_cg.fn.ensure_depth;
-      /* body in its own scope: the funnel goto then EXITS the scopes of any
-         cleanup-attributed GC roots the body declares (legal, cleanups run)
-         instead of jumping over them in the same scope (a C error). */
-      emit_indent(b, din); buf_puts(b, "{\n");
-    }
-    emit_stmts_tail(c, m->body, b, m_has_ret ? din + 1 : din);
-    if (m_has_ret) {
-      g_cg.fn.method_pr_label = sv_prl; g_cg.fn.method_pr_var = sv_prv; g_cg.fn.ret_type = sv_prt; g_cg.fn.ret_handle = sv_prh;
-      g_cg.fn.method_pr_exc_depth = sv_prexc; g_cg.fn.method_pr_rescue_depth = sv_prrsc;
-      g_cg.fn.method_pr_ensure_depth = sv_prens;
-      emit_indent(b, din); buf_puts(b, "}\n");
-      emit_indent(b, din); buf_printf(b, "_yret%d: ;\n", tag);
-    }
-    g_cg.fn.res.var = sv_rv; g_cg.fn.res.poly = sp; g_cg.fn.res.ty = sv_rty; g_cg.fn.res.handle = sv_rh; g_cg.fn.res.oint = sv_ro; g_cg.fn.ret_oint = sv_rro;
-    /* the frame answers in the call's form (node_is_oint), whatever form
-       the callee's slot took */
-    int co = oint_kind(rt) && repr_opt_producer(c, id);
-    emit_indent(b, din);
-    /* (a value no route reads, which a break's wrapper takes all the same: its nil is no operand) */
-    if (ro && !co && m->ret_unread && rt == m->ret) buf_printf(b, "_t%d.v;\n", rtag);
-    else if (ro && !co) buf_printf(b, "%s(_t%d);\n", oint_arg(rt), rtag);
-    else if (!ro && co) buf_printf(b, "%s(_t%d);\n", oint_of(rt), rtag);
-    else if (rt_h && call_handle_read_as_bytes(c, id))
-      buf_printf(b, "sp_strbuf_read(_t%d);\n", rtag);
-    else buf_printf(b, "_t%d;\n", rtag);
+  if (m_has_ret) {
+    snprintf(inl_lbl, sizeof inl_lbl, "_yret%d", tag);
+    g_cg.fn.method_pr_label = inl_lbl;
+    g_cg.fn.method_pr_var = as_expr ? rvbuf : NULL;
+    if (as_expr) { g_cg.fn.ret_oint = ro; g_cg.fn.ret_type = rt; g_cg.fn.ret_handle = rt_h; }
+    g_cg.fn.method_pr_exc_depth = g_cg.fn.exc_frame_depth;
+    g_cg.fn.method_pr_rescue_depth = g_cg.fn.rescue_save_depth;
+    g_cg.fn.method_pr_ensure_depth = g_cg.fn.ensure_depth;
+    emit_indent(b, din); buf_puts(b, "{\n");
   }
-  else {
-    if (m_has_ret) {
-      snprintf(inl_lbl, sizeof inl_lbl, "_yret%d", tag);
-      g_cg.fn.method_pr_label = inl_lbl; g_cg.fn.method_pr_var = NULL;
-      g_cg.fn.method_pr_exc_depth = g_cg.fn.exc_frame_depth; g_cg.fn.method_pr_rescue_depth = g_cg.fn.rescue_save_depth;
-      g_cg.fn.method_pr_ensure_depth = g_cg.fn.ensure_depth;
-      emit_indent(b, din); buf_puts(b, "{\n");   /* see expr-path comment */
-    }
-    emit_stmts(c, m->body, b, m_has_ret ? din + 1 : din);
-    if (m_has_ret) {
-      g_cg.fn.method_pr_label = sv_prl; g_cg.fn.method_pr_var = sv_prv;
-      g_cg.fn.method_pr_exc_depth = sv_prexc; g_cg.fn.method_pr_rescue_depth = sv_prrsc;
-      g_cg.fn.method_pr_ensure_depth = sv_prens;
-      emit_indent(b, din); buf_puts(b, "}\n");
-      emit_indent(b, din); buf_printf(b, "_yret%d: ;\n", tag);
-    }
+  if (as_expr) emit_stmts_tail(c, m->body, b, m_has_ret ? din + 1 : din);
+  else emit_stmts(c, m->body, b, m_has_ret ? din + 1 : din);
+  if (m_has_ret) {
+    g_cg.fn.method_pr_label = sv_prl; g_cg.fn.method_pr_var = sv_prv;
+    if (as_expr) { g_cg.fn.ret_type = sv_prt; g_cg.fn.ret_handle = sv_prh; }
+    g_cg.fn.method_pr_exc_depth = sv_prexc; g_cg.fn.method_pr_rescue_depth = sv_prrsc;
+    g_cg.fn.method_pr_ensure_depth = sv_prens;
+    emit_indent(b, din); buf_puts(b, "}\n");
+    emit_indent(b, din); buf_printf(b, "_yret%d: ;\n", tag);
   }
+}
+
+static void inline_emit_expr_body(Compiler *c, int id, Scope *m, int m_has_ret, int tag,
+                                  int din, int has_fwd_proc, Buf *b) {
+  Repr rr = repr_of(c, id);
+  TyKind rt = rr.as_ty;
+  int rt_h = (rt == TY_STRING);
+  if (has_fwd_proc) { g_cg.yield.slot_ty = rt; g_cg.yield.slot_handle = rt_h; }
+  int rtag = ++g_tmp;
+  char rvbuf[32]; snprintf(rvbuf, sizeof rvbuf, "_t%d", rtag);
+  Repr result = repr_result_slot(c, id, rt, rt_h, m);
+  if (result.kind != RK_OPT && oint_kind(rt) && m && m->ret_unread && m->ret_nullable_int && rt == m->ret) {
+    result.kind = RK_OPT; result.opt_producer = 1; result.may_nil = 1;
+  }
+  int ro = result.kind == RK_OPT;
+  emit_indent(b, din); emit_result_ctype(c, result, b);
+  buf_printf(b, " _t%d = %s;\n", rtag,
+             ro ? oint_nil(rt) : comp_ty_value_obj(c, rt) ? "{0}" : default_value_from_compiler(c, rt));
+  const char *sv_rv = g_cg.fn.res.var; g_cg.fn.res.var = rvbuf;
+  int sp = g_cg.fn.res.poly; g_cg.fn.res.poly = (rr.kind == RK_BOXED);
+  int sv_ro = g_cg.fn.res.oint; g_cg.fn.res.oint = ro;
+  int sv_rro = g_cg.fn.ret_oint;
+  TyKind sv_rty = g_cg.fn.res.ty; int sv_rh = g_cg.fn.res.handle;
+  g_cg.fn.res.ty = rt; g_cg.fn.res.handle = rt_h;
+  inline_emit_body_funnel(c, m, m_has_ret, tag, din, 1, rvbuf, rt, rt_h, ro, b);
+  g_cg.fn.res.var = sv_rv; g_cg.fn.res.poly = sp; g_cg.fn.res.ty = sv_rty;
+  g_cg.fn.res.handle = sv_rh; g_cg.fn.res.oint = sv_ro; g_cg.fn.ret_oint = sv_rro;
+  int co = oint_kind(rt) && repr_opt_producer(c, id);
+  emit_indent(b, din);
+  if (ro && !co && m->ret_unread && rt == m->ret) buf_printf(b, "_t%d.v;\n", rtag);
+  else if (ro && !co) buf_printf(b, "%s(_t%d);\n", oint_arg(rt), rtag);
+  else if (!ro && co) buf_printf(b, "%s(_t%d);\n", oint_of(rt), rtag);
+  else if (rt_h && call_handle_read_as_bytes(c, id)) buf_printf(b, "sp_strbuf_read(_t%d);\n", rtag);
+  else buf_printf(b, "_t%d;\n", rtag);
+}
+
+int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
+  if (g_plan_check) ucall_emitted(id);
+  const NodeTable *nt = c->nt;
+  const char *name = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver");
+  if (!name || sn_guard_pending(c, id)) return 0;
+
+  InlineTarget it;
+  if (!inline_resolve_target(c, nt, id, name, recv, &it)) return 0;
+  Scope *m = &c->scopes[it.mi];
+
+  {
+    Buf vb = {0};
+    if (emit_vis_refusal(c, id, &vb)) {
+      if (as_expr) buf_puts(b, vb.p);
+      else { emit_indent(b, indent); buf_puts(b, vb.p); buf_puts(b, ";\n"); }
+      free(vb.p);
+      return 1;
+    }
+    free(vb.p);
+    if (!as_expr || g_pre != NULL)
+      emit_protected_self_closed_ahead(c, id, as_expr ? g_pre : b, as_expr ? g_indent : indent);
+  }
+
+  InlineFwdBlock fb;
+  inline_resolve_block_arg(c, nt, id, &fb);
+
+  int pfm = scope_proc_form_of(c, it.mi);
+  if ((g_ren.n + m->nlocals >= MAX_RENAME || nt_int(nt, id, "no_splice", 0)) && pfm >= 0 && proc_form_live(c, pfm)) {
+    free(fb.yprocbuf.p);
+    return 0;
+  }
+  for (int i = 0; i < m->nlocals; i++) {
+    LocalVar *lv = &m->locals[i];
+    if (m->blk_param && lv->name && sp_streq(lv->name, m->blk_param)) continue;
+    if (!is_scalar_ret(lv->type)) { free(fb.yprocbuf.p); return 0; }
+  }
+
+  int tag = ++g_tmp;
+  int reenters = g_inline_depth >= SP_INLINE_DEPTH_MAX;
+  for (int k = 0; k < g_inline_depth && !reenters && !fb.fwd_blk; k++)
+    reenters = g_inline_mi[k] == it.mi && g_inline_id[k] == id && g_inline_blk[k] == g_cg.yield.block_id;
+  if (reenters && g_inline_depth < SP_INLINE_DEPTH_MAX && pfm >= 0) { free(fb.yprocbuf.p); return 0; }
+  if (reenters)
+    unsupported_feature(c, id, "a method that uses its block (yield or block.call) and calls itself recursively (inlining cannot terminate; no standalone function to fall back to)");
+  g_inline_mi[g_inline_depth] = it.mi; g_inline_id[g_inline_depth] = id; g_inline_blk[g_inline_depth] = g_cg.yield.block_id;
+  if (g_plan_check) ucall_observe(c, id, it.mi, it.recv_class >= 0 ? it.recv_class : it.cm_class, 0);
+  g_inline_depth++;
+
+  int parked = view_bind_park(c, m, id);
+  int saved_nren = g_ren.n;
+  CgYieldState sv_yield = g_cg.yield;
+  CgSelfState sv_self = g_cg.self;
+  CgLoopState sv_loop = g_cg.loop;
+  int saved_block = sv_yield.block_id;
+  int saved_low = g_cg.fn.current_scope_is_lowered;
+  const char *saved_lbn = g_cg.fn.lowered_blk_name;
+  InlineBlockCtx callee_bc;
+  int saved_ytgt_cur = 0, pushed_ytgt = 0;
+  BlockRetHome saved_brh;
+  inline_enter_yield_ctx(fb.block, saved_block, saved_nren, &sv_yield, &sv_loop, &fb, m,
+                         &callee_bc, &saved_ytgt_cur, &pushed_ytgt, &saved_brh);
+
+  if (as_expr) buf_puts(b, "({\n");
+  else { emit_indent(b, indent); buf_puts(b, "{\n"); }
+
+  char selfbuf[64], cm_selfbuf[32];
+  const char *recv_self_deref = NULL;
+  int din = indent + 1;
+  inline_emit_prologue(c, nt, id, m, &it, &fb, recv, tag, saved_nren, din, &callee_bc,
+                       selfbuf, sizeof selfbuf, &recv_self_deref, b);
+
+  if (recv_self_deref) {
+    g_cg.self.self = selfbuf;
+    g_cg.self.self_deref = recv_self_deref;
+  }
+  if (it.recv_class >= 0) g_cg.self.emitting_class_id = it.recv_class;
+  else if (it.cm_class >= 0) {
+    g_cg.self.emitting_class_id = it.cm_class;
+    snprintf(cm_selfbuf, sizeof cm_selfbuf, "((sp_Class){%d})", it.cm_self_id ? it.cm_self_id : it.cm_class);
+    g_cg.self.self = cm_selfbuf;
+    g_cg.self.self_deref = NULL;
+  }
+
+  int m_has_ret = scope_has_return(c, it.mi);
+  if (as_expr) inline_emit_expr_body(c, id, m, m_has_ret, tag, din, fb.fwd_yield_proc != NULL, b);
+  else inline_emit_body_funnel(c, m, m_has_ret, tag, din, 0, NULL, TY_UNKNOWN, 0, 0, b);
+
   if (as_expr) { emit_indent(b, indent); buf_puts(b, "})"); }
   else { emit_indent(b, indent); buf_puts(b, "}\n"); }
 
   g_ren.n = saved_nren;
-  block_ret_home_leave(block, saved_brh);
+  block_ret_home_leave(fb.block, saved_brh);
   yield_target_pop(pushed_ytgt, saved_ytgt_cur);
   g_cg.yield = sv_yield;
   g_cg.self = sv_self;
@@ -1240,7 +1112,7 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   g_cg.fn.lowered_blk_name = saved_lbn;
   view_bind_unpark(c, parked);
   if (g_inline_depth > 0) g_inline_depth--;
-  free(yprocbuf.p);
+  free(fb.yprocbuf.p);
   return 1;
 }
 

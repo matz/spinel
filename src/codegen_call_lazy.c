@@ -322,6 +322,15 @@ static int lazy_src_hoist_write(Compiler *c, int src) {
   return -1;
 }
 
+/* Is src a Range literal with a begin, whose ends a chain reads where they
+   are written? One with none (`(..3)`, `(nil..3)`) is read as a Range held in
+   a variable is, and a walk of it raises. */
+static int lazy_range_literal(const NodeTable *nt, int src) {
+  if (nt_kind(nt, src) != NK_RangeNode) return 0;
+  int lo = nt_ref(nt, src, "left");
+  return lo >= 0 && nt_kind(nt, lo) != NK_NilNode;
+}
+
 /* `<source>.lazy.<ops>.size`: the source size propagated through the chain, no
    iteration. Size-preserving stages (map/collect) keep it; take(n)/drop(n)
    transform it (min / max(0,-)); any element-count-changing stage (select,
@@ -366,12 +375,13 @@ int emit_lazy_size_expr(Compiler *c, int id, Buf *b) {
   int src_is_arr = ty_is_array(st) ||
                    (nt_kind(nt, lazy_src) == NK_ArrayNode);
   if (!src_is_range && !src_is_arr) return 0;
-  /* any element-count-changing stage -> nil */
-  for (int i = 0; i < nops; i++) if (ops[i].kind == LK_KILL) { buf_puts(b, "sp_box_nil()"); return 1; }
+  int range_lit = src_is_range && lazy_range_literal(nt, lazy_src);
+  /* any element-count-changing stage -> nil (a Range that may have no begin is asked first, below) */
+  int kill = 0; for (int i = 0; i < nops; i++) if (ops[i].kind == LK_KILL) kill = 1;
+  if (kill && (!src_is_range || range_lit)) { buf_puts(b, "sp_box_nil()"); return 1; }
   int has_take = 0; for (int i = 0; i < nops; i++) if (ops[i].kind == LK_TAKE) has_take = 1;
-  int endless = 0, excl = 0, range_lit = 0, lo = -1, hi = -1, trange = -1;
+  int endless = 0, excl = 0, lo = -1, hi = -1, trange = -1;
   if (src_is_range) {
-    range_lit = nt_kind(nt, lazy_src) == NK_RangeNode;
     if (range_lit) {
       excl = nt_range_excl(nt, lazy_src);
       hi = nt_ref(nt, lazy_src, "right"); lo = nt_ref(nt, lazy_src, "left");
@@ -381,7 +391,7 @@ int emit_lazy_size_expr(Compiler *c, int id, Buf *b) {
       int one;
       switch (vp_one(nt, lazy_src, VPS_NONE | VP_PARENS_ONLY, &one)) {
       case VP1_NODE:
-        if (nt_kind(nt, one) == NK_RangeNode) endless = lazy_endpoint_is_infinite(c, nt_ref(nt, one, "right"));
+        if (lazy_range_literal(nt, one)) endless = lazy_endpoint_is_infinite(c, nt_ref(nt, one, "right"));
         break;
       case VP1_NIL: break;
       case VP1_MANY: break;
@@ -391,7 +401,7 @@ int emit_lazy_size_expr(Compiler *c, int id, Buf *b) {
     }
   }
   /* endless source with no bounding take -> Float::INFINITY */
-  if (endless && !has_take) { buf_puts(b, "(SP_FLT(1.0)/SP_FLT(0.0))"); return 1; }
+  if (endless && !has_take && !kill) { buf_puts(b, "(SP_FLT(1.0)/SP_FLT(0.0))"); return 1; }
   /* compute source length (INTPTR_MAX sentinel for an endless source; a take
      below reduces it to a finite value -- guaranteed here since has_take). */
   /* build the source-length expression into a local buffer first: an array
@@ -400,7 +410,7 @@ int emit_lazy_size_expr(Compiler *c, int id, Buf *b) {
   if (src_is_range) {
     if (endless) buf_puts(&lenb, "INTPTR_MAX");
     else if (range_lit) { buf_puts(&lenb, "("); emit_int_expr(c, hi, &lenb); buf_puts(&lenb, " - "); emit_int_expr(c, lo, &lenb); buf_printf(&lenb, " + %d)", 1 - excl); }
-    else buf_printf(&lenb, "(_t%d.noend ? (sp_int)INTPTR_MAX : _t%d.last - _t%d.first + 1 - (sp_int)_t%d.excl)", trange, trange, trange, trange);
+    else buf_printf(&lenb, "(_t%d.noend || _t%d.nobeg ? (sp_int)INTPTR_MAX : _t%d.last - _t%d.first + 1 - (sp_int)_t%d.excl)", trange, trange, trange, trange, trange);
   }
   else {
     buf_puts(&lenb, "sp_poly_length("); emit_boxed(c, lazy_src, &lenb); buf_puts(&lenb, ")");
@@ -412,7 +422,7 @@ int emit_lazy_size_expr(Compiler *c, int id, Buf *b) {
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "if (_t%d < 0) _t%d = 0;\n", tsz, tsz);
   /* apply take/drop source->terminal (ops were collected terminal-first) */
   for (int i = nops - 1; i >= 0; i--) {
-    if (ops[i].kind == LK_MAP) continue;
+    if (ops[i].kind == LK_MAP || ops[i].kind == LK_KILL) continue;
     emit_indent(g_pre, g_indent);
     if (ops[i].kind == LK_TAKE) {
       buf_puts(g_pre, "{ sp_int _n = "); emit_int_expr(c, ops[i].arg, g_pre);
@@ -423,6 +433,12 @@ int emit_lazy_size_expr(Compiler *c, int id, Buf *b) {
       buf_printf(g_pre, "; _t%d = _t%d > _n ? _t%d - _n : 0; }\n", tsz, tsz, tsz);
     }
   }
+  /* a Range with no begin has no size, which is known once the counts have run */
+  if (trange >= 0) {
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "if (_t%d.nobeg) sp_raise_cls(\"TypeError\", \"can't iterate from NilClass\");\n", trange);
+  }
+  if (kill) { buf_puts(b, "sp_box_nil()"); return 1; }
   /* (a Range value that may be endless answers Infinity when it is, boxed) */
   if (trange >= 0 && !has_take && repr_of(c, id).kind == RK_BOXED)
     buf_printf(b, "(_t%d.noend ? sp_box_float(SP_FLT(1.0)/SP_FLT(0.0)) : sp_box_int(_t%d))", trange, tsz);
@@ -729,7 +745,7 @@ static void lazy_pipe_bind_hoisted_src(LazyPipeCtx *P) {
   else emit_unbox_text(c, hr.as_ty, lr.p, &ub);
   /* (the pipeline walks an Integer Range literal's ends, which the kept Range's are; a String one, or a boxed
      one, whose kind the run decides, it streams whole: lazy_pipe_classify_src) */
-  if (hn == P->lazy_src && nt_kind(nt, P->lazy_src) == NK_RangeNode && hr.kind != RK_BOXED && hr.as_ty == TY_RANGE) {
+  if (hn == P->lazy_src && lazy_range_literal(nt, P->lazy_src) && hr.kind != RK_BOXED && hr.as_ty == TY_RANGE) {
     int rl = nt_ref(nt, P->lazy_src, "left"), rr = nt_ref(nt, P->lazy_src, "right");
     /* (an end the analysis boxed, a promoted Integer, reads boxed) */
     if (rl >= 0)
@@ -764,7 +780,7 @@ static int lazy_pipe_classify_src(LazyPipeCtx *P) {
                    (sr.untyped && nt_kind(nt, P->lazy_src) == NK_ArrayNode));
   if (!P->src_is_range && !P->src_is_intarr && !P->src_is_enum && !P->src_is_arr) return 0;
   if (P->src_is_range) {
-    P->src_range_literal = nt_kind(nt, P->lazy_src) == NK_RangeNode;
+    P->src_range_literal = lazy_range_literal(nt, P->lazy_src);
     if (P->src_range_literal) {
       P->excl = nt_range_excl(nt, P->lazy_src);
       P->right = nt_ref(nt, P->lazy_src, "right");
@@ -1042,6 +1058,11 @@ static const char *lazy_pipe_emit_loop_head(LazyPipeCtx *P) {
 
   if (P->src_is_range) {
     emit_indent(g_pre, g_indent);
+    /* (where nothing is read, as by first(0), a beginless Range is no error) */
+    if (P->trange >= 0) {
+      buf_printf(g_pre, "if (_t%d.nobeg%s) sp_raise_cls(\"TypeError\", \"can't iterate from NilClass\");\n", P->trange, limit);
+      emit_indent(g_pre, g_indent);
+    }
     if (P->endless)
       buf_printf(g_pre, "for (sp_int _t%d = %s; 1%s; _t%d++) {\n", P->tloop, lo_b.p ? lo_b.p : "0", limit, P->tloop);
     else if (P->src_range_literal)

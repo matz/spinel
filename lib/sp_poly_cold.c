@@ -9564,10 +9564,12 @@ sp_SymPolyHash *sp_md_deconstruct_keys(sp_MatchData *m, sp_RbVal keys) { keys = 
 
 /* `o[k]` on a boxed program object whose class has no `[]` (the call
    takes this helper only when no program class defines one) and that is
-   no Struct, whose members the read answers, and on an IO: CRuby's
-   NoMethodError, where the read answered nil. */
+   no Struct, whose members the read answers, on an IO, and on a class or a
+   module (Array, Hash and a class with a `[]` of its own were called ahead
+   of the read): CRuby's NoMethodError, where the read answered nil. */
 static int sp_poly_obj_no_aref(sp_RbVal v) {
-  return (sp_poly_is_user_obj(v) && sp_poly_struct_size(v) < 0) || (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO);
+  return (sp_poly_is_user_obj(v) && sp_poly_struct_size(v) < 0) || (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO) ||
+         (v.tag == SP_TAG_CLASS && !sp_poly_root_defines("[]"));
 }
 static void sp_poly_obj_aref_chk(sp_RbVal v, sp_RbVal key) {
   if (sp_poly_obj_no_aref(v)) sp_raise_nomethod(sp_nomethod_msg_args("[]", v, 1, &key));
@@ -9587,6 +9589,7 @@ sp_RbVal sp_poly_get_sym(sp_RbVal v, sp_sym key) { v = sp_arr_res(v);
        String's: CRuby's TypeError, where the read answered nil. */
     if (sp_rbval_is_string(v) || v.tag == SP_TAG_SYM)
       sp_raise_cls("TypeError", SPL("no implicit conversion of Symbol into Integer"));
+    sp_poly_obj_aref_chk(v, sp_box_sym(key));
     return sp_box_nil();
   }
   switch (v.cls_id) {
@@ -9742,7 +9745,10 @@ sp_RbVal sp_poly_get_str(sp_RbVal v, const char *key) { v = sp_arr_res(v);
     return sp_poly_call_aref(v, sp_box_str_new(key));
   }
   sp_poly_index_chk(v);
-  if (v.tag != SP_TAG_OBJ) return sp_box_nil();
+  if (v.tag != SP_TAG_OBJ) {
+    if (sp_poly_obj_no_aref(v)) sp_poly_obj_aref_chk(v, sp_box_str_new(key));
+    return sp_box_nil();
+  }
   switch (v.cls_id) {
     case SP_BUILTIN_CURRY: {
       SP_GC_ROOT_RBVAL(v);

@@ -917,11 +917,11 @@ int emit_op_kernel_rand(Compiler *c, const BopCtx *x, Buf *b) {
       buf_puts(b, "), 1)");
       return 1;
     }
-    /* rand(Bignum bound): a uniform Bigint in [0, bound) off the shared
+    /* rand(Bignum bound): a uniform Bigint in [0, |bound|) off the shared
        default stream (#3058) */
     if (repr_of(c, av[0]).big) {
-      buf_puts(b, "sp_bigint_rand(sp_random_default_get(), ");
-      emit_expr(c, av[0], b); buf_puts(b, ")");
+      buf_puts(b, "sp_bigint_rand(sp_random_default_get(), sp_bigint_abs_v(");
+      emit_expr(c, av[0], b); buf_puts(b, "))");
       return 1;
     }
     /* a boxed argument draws by its run-time kind: a Range or Float Range

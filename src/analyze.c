@@ -7871,7 +7871,7 @@ static void synth_enum_to_a(Compiler *c) {
         !(m->yields || (m->blk_param && m->blk_param[0]) ||
           /* a class that mixes Enumerable in still gets the materializer even
              when its #each never yields: the mixin is simply empty (#3755) */
-          an_class_includes_enumerable(c, m->class_id) ||
+          an_enum_reaches(c, m->class_id) == 1 ||
           (m->class_id == comp_core_class(c, CORE_RANGE) && !m->blk_param))) continue;
     if (call_target(c, -1, m->class_id, "__enum_to_a", CT_OWN | CT_SHARED, NULL) >= 0) continue;
     /* a module's methods are compiled into each class that includes it,
@@ -7901,8 +7901,23 @@ static void synth_enum_to_a(Compiler *c) {
     if (call_target(c, -1, ci, "__enum_to_a", CT_OWN | CT_SHARED, NULL) >= 0) continue;
     cls[ncls] = ci; eachdef[ncls] = -1; ncls++;
   }
+  /* A class that mixes Enumerable in and takes from a superclass an each that never yields, a superclass with no
+     materializer of its own: Enumerable's methods are the class's, over nothing. */
+  int nmm = ncls;
+  for (int ci = 0; ci < c->nclasses; ci++) {
+    const ClassInfo *k = &c->classes[ci];
+    if (!k->name || comp_class_is_module(c, k) || k->is_native_class || is_builtin_reopen(k->name) ||
+        ci == c->toplevel_class || comp_ary_root(c, ci) >= 0 || ncls >= c->nscopes) continue;
+    int each = call_target(c, -1, ci, "each", CT_METHODS | CT_SHARED, NULL), held = 0;
+    if (each < 0 || c->scopes[each].class_id < 0 || an_enum_reaches(c, ci) != 1) continue;
+    for (int at = ci, hops = 0; at >= 0 && !held && hops < c->nclasses; at = c->classes[at].parent, hops++)
+      for (int q = 0; q < ncls && !held; q++) held = cls[q] == at;
+    if (held ||
+        call_target(c, -1, ci, "__enum_to_a", CT_METHODS | CT_SHARED, NULL) >= 0) continue;
+    cls[ncls] = ci; eachdef[ncls] = c->scopes[each].def_node; ncls++;
+  }
   for (int k = 0; k < ncls; k++) {
-    int mm_each = k >= nown;
+    int mm_each = k >= nown && k < nmm;
     /* `each` may yield more than one value per element (`yield k, v`), and
        Enumerable packs those into one array element. The collector block takes
        as many parameters as the widest yield and pushes them as an array; with

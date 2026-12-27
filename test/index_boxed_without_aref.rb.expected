@@ -1,0 +1,58 @@
+"NoMethodError: undefined method '[]' for an instance of Box"
+1
+1
+"a"
+"NoMethodError: undefined method '[]' for nil"
+"s"
+"NoMethodError: undefined method '[]' for an instance of Range"
+"NoMethodError: undefined method '[]' for an instance of Float"
+nil
+"NoMethodError: undefined method '[]' for class Box"
+"NoMethodError: undefined method '[]' for true"
+"NoMethodError: undefined method '[]' for an instance of Box"
+"TypeError: no implicit conversion of String into Integer"
+"TypeError: no implicit conversion of String into Integer"
+"a"
+"NoMethodError: undefined method '[]' for nil"
+nil
+"NoMethodError: undefined method '[]' for an instance of Range"
+"NoMethodError: undefined method '[]' for an instance of Float"
+nil
+"NoMethodError: undefined method '[]' for class Box"
+"NoMethodError: undefined method '[]' for true"
+"NoMethodError: undefined method '[]' for an instance of Box"
+[1]
+1
+"a"
+"NoMethodError: undefined method '[]' for nil"
+"s"
+"NoMethodError: undefined method '[]' for an instance of Range"
+"NoMethodError: undefined method '[]' for an instance of Float"
+"ArgumentError: wrong number of arguments (given 2, expected 1)"
+"NoMethodError: undefined method '[]' for class Box"
+"NoMethodError: undefined method '[]' for true"
+"NoMethodError: undefined method '[]=' for an instance of Box"
+:set
+"NoMethodError: undefined method '[]=' for an instance of Integer"
+"TypeError: no implicit conversion of Integer into String"
+"NoMethodError: undefined method '[]=' for nil"
+"NoMethodError: undefined method '[]=' for an instance of Symbol"
+"NoMethodError: undefined method '[]=' for an instance of Range"
+"NoMethodError: undefined method '[]=' for an instance of Float"
+:set
+"NoMethodError: undefined method '[]=' for class Box"
+"NoMethodError: undefined method '[]=' for true"
+[:own, 0]
+[:own, 0]
+[0]
+"ArgumentError: odd number of arguments for Hash"
+[:[], [0]]
+3
+"NoMethodError: undefined method '[]' for an instance of Da"
+0
+5
+"NoMethodError: undefined method '[]' for module Comparable"
+"NoMethodError: undefined method '[]' for class Integer"
+"NoMethodError: undefined method '[]' for an instance of IO"
+"NoMethodError: undefined method '[]' for an instance of StandardError"
+"NoMethodError: undefined method '[]' for an instance of Time"

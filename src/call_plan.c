@@ -31938,6 +31938,18 @@ static int other_mixins_answer(Compiler *c, int k, int sg, const char *name, int
    visibility by a private word (`class String; private :upcase; end`), where each such word or undef of that class
    surely runs ahead of every call on an object of it (elab_closed_early); 0 for none, or one that may run later.
    A builtin module a class below the closing one mixes in answers ahead of it: 0 there too. */
+static int guard_accessor_at(Compiler *c, int k, const char *name) {
+  ClassInfo *ki = &c->classes[k];
+  if (comp_is_reader(ki, name) || name_list_has(ki->alias_new, ki->naliases, name)) return 1;
+  size_t n = strlen(name);
+  if (n > 1 && name[n - 1] == '=') {
+    char base[256];
+    if (n - 1 >= sizeof base) return 1;
+    memcpy(base, name, n - 1); base[n - 1] = 0;
+    if (comp_is_writer(ki, base)) return 1;
+  }
+  return 0;
+}
 static int guard_behind_closed(Compiler *c, int cls, int sg, const char *name) {
   if (sg || cls < 0 || cls >= c->nclasses || !name) return 0;
   int r = 0;
@@ -31952,6 +31964,9 @@ static int guard_behind_closed(Compiler *c, int cls, int sg, const char *name) {
        prepend Enumerable; end`, and one it includes may stand where the word does not reach; a remove_method takes the
        word's method away, `private :first; remove_method :first`: keep the plan's answer for each) */
     if (other_mixins_answer(c, k, 0, name, 1) || name_list_has(ki->removes, ki->nremoves, name)) break;
+    /* (an accessor or an alias of the name, the class's own or one a program module brings, `include Reader` with
+       `attr_reader :first`, has no method scope here and answers ahead of the word: keep the plan's answer) */
+    if (guard_accessor_at(c, k, name)) break;
     int undef = name_list_has(ki->undefs, ki->nundefs, name), vis = -1;
     for (int i = 0; i < ki->nvis && !undef; i++) if (sp_streq(ki->vis_names[i], name)) vis = ki->vis_kinds[i];
     if (undef || vis >= 0) {

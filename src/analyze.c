@@ -21737,34 +21737,54 @@ int desugar_socket_open_at(Compiler *c, LowerCtx *lc, int id) {
    CRuby's system is a spawn and a wait, and Process.spawn already takes the
    options, so a call with keyword arguments goes to builtins/system_spawn.rb,
    which the parser spliced for it (the shape is LR_SYSTEM_OPTIONS's row).
-   Only when that method is there and the program defines no `system` of
-   its own; any other system call keeps its direct path (and its refusals). */
+   Only when that method is there. Where the program defines a `system` of
+   its own, a bare call may be that one's and keeps its direct path (and its
+   refusals); `Kernel.system(...)`, as such a def wraps it, is the builtin
+   still, unless something may give Kernel itself another. */
+static int sysopt_in_kernel(const NodeTable *nt, int n, int kernel, const char *name) {
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_DefNode && kernel && sp_streq(nt_str(nt, n, "name"), name)) return 1;
+  if (k == NK_ModuleNode || k == NK_SingletonClassNode) {
+    int nr = nt_ref(nt, n, k == NK_ModuleNode ? "constant_path" : "expression");
+    kernel |= nr >= 0 && nt_is_const_ref_kind(nt_kind(nt, nr)) && nt_name_is(nt, nr, SYM_KERNEL);
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (sysopt_in_kernel(nt, ch, kernel, name)) return 1;
+  return 0;
+}
 int desugar_system_options_gate(Compiler *c, LowerCtx *lc) {
   const NodeTable *nt = c->nt;
   const LowerRow *row = lower_row_of(LR_SYSTEM_OPTIONS);
-  int helper = 0;
+  int helper = 0, own = 0;
   for (int id = 0; id < lc->n0; id++) {
-    if (nt_kind(nt, id) != NK_DefNode) continue;
+    int def = nt_kind(nt, id) == NK_DefNode, recv = def || nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
     const char *dn = nt_str(nt, id, "name");
-    if (!dn) continue;
-    int recv = nt_ref(nt, id, "receiver");
-    if (recv < 0) {
-      if (sp_streq(dn, row->name)) return 0;
-      if (sp_streq(dn, row->target)) helper = 1;
-    } else if (sp_streq(dn, row->name)) {
-      NodeKind rk = nt_kind(nt, recv);
-      const char *rn = (rk == NK_ConstantReadNode || (rk == NK_ConstantPathNode && nt_ref(nt, recv, "parent") < 0))
-                       ? nt_str(nt, recv, "name") : NULL;
-      if (rn && sp_streq(rn, "Kernel")) return 0;
+    if (!dn || (!def && recv < 0)) continue;
+    if (def && recv < 0) {
+      own |= sp_streq(dn, row->name);
+      helper |= sp_streq(dn, row->target);
+      continue;
     }
+    NodeKind rk = nt_kind(nt, recv);
+    if (def && rk == NK_SelfNode && sp_streq(dn, row->name)) own |= 4;   /* (Kernel's, in `module Kernel`) */
+    if (!(rk == NK_ConstantReadNode || (rk == NK_ConstantPathNode && nt_ref(nt, recv, "parent") < 0)) || !nt_name_is(nt, recv, SYM_KERNEL)) continue;
+    if (def ? sp_streq(dn, row->name) : sp_streq(dn, "define_singleton_method")) return 0;
+    if (!def && (sp_streq(dn, "extend") || sp_streq(dn, "singleton_class"))) own |= 2;
   }
+  if ((own & 3) == 3) return 0;
+  for (int r = 0, nr = nt_nroots(nt); own && helper && r < nr; r++) if (sysopt_in_kernel(nt, nt_root(nt, r), 0, row->name)) return 0;
+  lc->prog_memo[5] = own & 1;
   return helper;
 }
+static const LowerRow *sysopt_row(const Compiler *c, const LowerCtx *lc, int id) {
+  const LowerRow *r = lower_row_nt(c->nt, id, LR_SYSTEM_OPTIONS);
+  return r && (r->recv == LR_RECV_CONST || lc->prog_memo[5] != 1) ? r : NULL;
+}
 int desugar_system_options_left(Compiler *c, LowerCtx *lc, int id) {
-  return lower_row_nt(c->nt, id, LR_SYSTEM_OPTIONS) != NULL;
+  return sysopt_row(c, lc, id) != NULL;
 }
 int desugar_system_options_at(Compiler *c, LowerCtx *lc, int id) {
-  const LowerRow *r = lower_row_nt(c->nt, id, LR_SYSTEM_OPTIONS);
+  const LowerRow *r = sysopt_row(c, lc, id);
   if (!r) return 0;
   nt_node_set_str((NodeTable *)c->nt, id, "name", r->target);
   if (r->recv == LR_RECV_CONST) nt_node_set_ref((NodeTable *)c->nt, id, "receiver", -1);

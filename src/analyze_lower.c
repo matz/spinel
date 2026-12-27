@@ -331,7 +331,7 @@ static void lower_scratch_reset(LowerCtx *lc) {
   /* a span's row keeps what the step's first span made it ask of the whole
      program: the program's names and answers (lower_settle drops them) */
   if (!lc->span) {
-    for (int i = 0; i < 5; i++) lc->prog_memo[i] = -1;
+    for (int i = 0; i < 6; i++) lc->prog_memo[i] = -1;
     lc->send_defined[0] = lc->send_defined[1] = 0;
     lc->send_scanned[0] = lc->send_scanned[1] = 0;
   }

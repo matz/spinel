@@ -21911,6 +21911,17 @@ static int dsend_pick_computed_candidates(Compiler *c, NodeTable *nt, DsendSite 
     st->obj_recv = ty_object_class(rt);
     st->nown = dsend_receiver_names(c, st->obj_recv, 1, &st->own);
     dsend_add_mixed_names(c, st->obj_recv, &st->own, &st->nown);
+    /* (Object's `method` too where the program spells the name, as a boxed receiver's candidates have it; not
+       a name of dsend_receiver_names, whose every `x.method(name)` would capture `method` itself) */
+    for (int k = 0; k < ncand; k++) {
+      if (!sp_streq(cand[k], "method")) continue;
+      int have = 0;
+      for (int j = 0; j < st->nown && !have; j++) have = sp_streq(st->own[j], "method");
+      if (have) break;
+      st->own = (char **)sp_xrealloc(st->own, sizeof(char *) * (size_t)(st->nown + 1));
+      st->own[st->nown++] = sp_xstrdup("method");
+      break;
+    }
   }
   else if (ty_is_untyped(rt) || rt == TY_VOID) {
     int cap = 0; ANameHash seen = {0};

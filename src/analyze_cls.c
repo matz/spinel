@@ -148,6 +148,7 @@ typedef struct CF {
      An object such code may reach has its contents joined with rtc both
      ways: the code may store what it holds there, and read what is there. */
   int rt_obj, rtc;
+  signed char spells_maker;   /* cf_spells_method_maker's answer: 0 not asked, 1 no, 2 yes */
   int modfn_any;              /* some scope is a module_function (cf_modfn_bind) */
   int nanon;                  /* anonymous Struct/Data classes (cf_anon_struct_value) */
   int pr_built, pr_n[24], *pr_mi[24], *pr_disp[24];   /* cf_protocol_returns by name (cf_proto_ret_build) */
@@ -5580,6 +5581,17 @@ static void cf_nerr_names(CF *f) {
     }
   }
 }
+/* Does the program spell, as a Symbol or a String, a name that makes a
+   Method (method, public_method, ...), which a send of a computed name may
+   then call? */
+static int cf_spells_method_maker(CF *f) {
+  const NodeTable *nt = f->nt;
+  if (f->spells_maker) return f->spells_maker > 1;
+  f->spells_maker = 1;
+  NT_FOREACH_KIND(nt, NK_SymbolNode, y) if (is_method_object_maker(nt_str(nt, y, "value"))) { f->spells_maker = 2; return 1; }
+  NT_FOREACH_KIND(nt, NK_StringNode, y) if (is_method_object_maker(nt_str(nt, y, "content"))) { f->spells_maker = 2; return 1; }
+  return 0;
+}
 static void cf_opaque_answer(CF *f, int v, int r, const char *nm, const int *argv, int argc, int blk) {
   const NodeTable *nt = f->nt;
   static const char *const classes[] = { "superclass", "ancestors", "included_modules", "subclasses", "owner",
@@ -5707,6 +5719,9 @@ static void cf_opaque_answer(CF *f, int v, int r, const char *nm, const int *arg
     int e = ba >= 0 ? nt_ref(nt, ba, "expression") : -1;
     if (e >= 0 && nt_kind(nt, e) != NK_SymbolNode) { cf_proc_value_ready(f, e); cf_flow(f, e, v); return; }
   }
+  /* (every class is no Method, which a boxed `call` asks for) */
+  if (is_send_family(nm) && (argc >= 2 || (argc == 1 && nt_kind(nt, argv[0]) == NK_SplatNode)) && cf_spells_method_maker(f))
+    cf_add_set(f, v, cf_proc_set(f));
   cf_all(f, v);
 }
 static int cf_blk_call(CF *f, int v, int r, const char *nm, const int *argv, int argc);

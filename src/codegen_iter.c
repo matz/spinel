@@ -877,7 +877,7 @@ static void inline_emit_prologue(Compiler *c, const NodeTable *nt, int id, Scope
                                  const InlineTarget *it, const InlineFwdBlock *fb, int recv,
                                  int tag, int saved_nren, int din, const InlineBlockCtx *callee_bc,
                                  char *selfbuf, size_t selfcap, const char **out_recv_deref, Buf *b) {
-  if (nt_str(nt, id, "vis_enforce")) {
+  if (nt_vis_enforce(nt, id)) {
     CallPlan vpl = cplan_user(c, id);
     Buf vref_priv = {0}, vref_prot = {0};
     const LocalVar *vg = emit_vis_cell_guard_pair(c, id, &vpl, &vref_priv, &vref_prot);

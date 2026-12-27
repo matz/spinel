@@ -317,7 +317,7 @@ static int kernel_fn_reaches(Compiler *c, int id, int recv, const char *name) {
     }
   }
   /* (a public_send is held to the function's visibility: Kernel's are private) */
-  if (nt_str(nt, id, "vis_enforce")) return 0;
+  if (nt_vis_enforce(nt, id)) return 0;
   /* (nor a send's arm on self that its guard picks for the subclasses defining the name: the function is its
      other branch, dsend_kernel_else, desugar_dynamic_send) */
   if (nt_ref(nt, id, "dsend_kernel_guard") >= 0) return 0;
@@ -937,7 +937,7 @@ int emit_op_kernel_rand(Compiler *c, const BopCtx *x, Buf *b) {
       return 1;
     }
     ReprKind a0k = repr_of(c, av[0]).kind;
-    if (a0k == RK_BOXED || (a0k == RK_OPT && !nt_str(nt, id, "vis_enforce"))) {
+    if (a0k == RK_BOXED || (a0k == RK_OPT && !nt_vis_enforce(nt, id))) {
       buf_puts(b, "sp_rand_poly(sp_random_default_get(), "); emit_boxed(c, av[0], b); buf_puts(b, ", 1)");
       return 1;
     }

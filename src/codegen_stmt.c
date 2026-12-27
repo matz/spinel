@@ -1740,7 +1740,7 @@ static int emit_output_rand(Compiler *c, const NodeTable *nt, const int *argv, i
 int emit_output_call(Compiler *c, int id, int recv, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
-  if (!name || recv >= 0 || (nt_str(nt, id, "vis_enforce") && !nt_int(nt, id, "kernel_mod_call", 0))) return 0;
+  if (!name || recv >= 0 || (nt_vis_enforce(nt, id) && !nt_int(nt, id, "kernel_mod_call", 0))) return 0;
   refuse_prepass_at_emit(c, id);
   if (!cplan_kernel_output_reaches(c, id, name, g_cg.self.ie_class_id, g_cg.self.emitting_class_id)) return 0;
   refuse_unredirected_output(c, id);
@@ -23017,7 +23017,7 @@ static int definer_loop_runs(Compiler *c, int id) {
   int recv = nt_ref(nt, id, "receiver"), argc = 0; const int *argv = nt_call_args(nt, id, &argc);
   if (argc < 1 || definer_registered(c, id)) return 0;
   NodeKind k = nt_kind(nt, argv[0]);
-  if ((k == NK_SymbolNode || k == NK_StringNode) && !nt_str(nt, id, "send_blind") && !nt_str(nt, id, "vis_enforce")) return 0;
+  if ((k == NK_SymbolNode || k == NK_StringNode) && !nt_send_blind(nt, id) && !nt_vis_enforce(nt, id)) return 0;
   if (recv < 0 || (nt_kind(nt, recv) == NK_SelfNode && elab_def_scope_of(c, id) > 0))
     return g_cg.self.class_body_id >= 0 || definer_in_def(c, id);
   return nt_is_static_const_ref(nt, recv) && definer_in_def(c, id) && !an_user_method_reaches(c, "define_method", 1);
@@ -23030,7 +23030,7 @@ static int emit_definer_unrun(Compiler *c, int id, Buf *b, int indent) {
   int argc = 0; const int *argv = nt_call_args(nt, id, &argc);
   if (argc < 1) return 0;
   NodeKind k = nt_kind(nt, argv[0]);
-  if ((k == NK_SymbolNode || k == NK_StringNode) && !nt_str(nt, id, "send_blind") && !nt_str(nt, id, "vis_enforce")) return 0;
+  if ((k == NK_SymbolNode || k == NK_StringNode) && !nt_send_blind(nt, id) && !nt_vis_enforce(nt, id)) return 0;
   /* (one at the top level is main's, which has no define_method) */
   if (g_cg.self.class_body_id < 0 && !definer_in_def(c, id)) return 0;
   if (definer_registered(c, id)) return 0;

@@ -322,7 +322,7 @@ static void emit_method_call_plain(Compiler *c, int id, Buf *b, const CallPlan *
 
 void emit_method_call(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
-  if (nt_str(nt, id, "vis_enforce") && emit_vis_refusal(c, id, b)) return;
+  if (nt_vis_enforce(nt, id) && emit_vis_refusal(c, id, b)) return;
   /* the target is the call's plan (call_plan.c): a top-level def, reached
      bare, through a retargeted send, or on an explicit receiver it is open to.
      A plan of another kind does not serve this site; the fallback path emits

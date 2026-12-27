@@ -14058,13 +14058,13 @@ int an_recv_reads_self(const NodeTable *nt, int r) {
    send, a dispatch arm, or one the desugars let through? (A public_send,
    stamped vis_enforce, is asked by its callers on its own.) */
 int an_call_vis_exempt(const NodeTable *nt, int id, int recv) {
-  return an_recv_reads_self(nt, recv) || nt_int(nt, id, "self_call", 0) || nt_str(nt, id, "send_blind") ||
+  return an_recv_reads_self(nt, recv) || nt_int(nt, id, "self_call", 0) || nt_send_blind(nt, id) ||
          nt_int(nt, id, "dyn_arm", 0) || nt_ignore_visibility(nt, id);
 }
 
 /* See analyze.h. */
 int dedit_call_vis_exempt(const NodeTable *nt, int id) {
-  return !nt_str(nt, id, "vis_enforce") && an_call_vis_exempt(nt, id, nt_ref(nt, id, "receiver"));
+  return !nt_vis_enforce(nt, id) && an_call_vis_exempt(nt, id, nt_ref(nt, id, "receiver"));
 }
 
 /* Literal names belong to the load record. Only visibility accepts

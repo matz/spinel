@@ -10574,7 +10574,7 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
   /* (and a Kernel function's, where the call reaches a private one: a send's arm, `t.__send__(:Integer, *args)`
      beside a program class's own Integer, whose other receivers take Kernel's as the fixed-count call does. Its
      counts are the function's: the instance methods' table lists Integer as Object's, of any count) */
-  int kfn = !uni && !nt_str(nt, id, "vis_enforce") && nt_str(nt, id, "send_blind") &&
+  int kfn = !uni && !nt_vis_enforce(nt, id) && nt_send_blind(nt, id) &&
             builtin_kernel_fn_span(name, 0, &lo, &hi);
   /* (a Kernel function of any count, `t.__send__(:puts, *list)` beside a program class's own puts, the list longer
      than the arms per count: the bare function given the whole list, Kernel's on every receiver but an IO, which
@@ -21738,7 +21738,7 @@ static int emit_immediate_init_copy(Compiler *c, int id, TyKind grt, Buf *b) {
   const int *argv = nt_call_args(nt, id, &argc);
   if (recv < 0 || !nm || argc != 1 || !(grt == TY_BOOL || grt == TY_INT || grt == TY_FLOAT || grt == TY_SYMBOL) ||
       !(is_initialize_copy_name(nm) || sp_streq(nm, "initialize_dup") || sp_streq(nm, "initialize_clone")) ||
-      !(nt_ignore_visibility(nt, id) || nt_str(nt, id, "send_blind")) || nt_ref(nt, id, "block") >= 0 ||
+      !(nt_ignore_visibility(nt, id) || nt_send_blind(nt, id)) || nt_ref(nt, id, "block") >= 0 ||
       nt_kind(nt, argv[0]) == NK_SplatNode ||
       an_user_defines_method(c, "initialize_copy") || an_user_defines_method(c, nm))
     return 0;
@@ -22357,8 +22357,8 @@ void emit_setter_vis_precheck(Compiler *c, int id, int tv, TyKind at, int at_h, 
 void emit_poly_vis_precheck(Compiler *c, int id, int tv, const char *stage, Buf *b) {
   const NodeTable *nt = c->nt;
   int vrecv = nt_ref(nt, id, "receiver");
-  int stamped = nt_str(nt, id, "vis_enforce") != NULL;
-  int plain = !stamped && vrecv >= 0 && !nt_str(nt, id, "send_blind") &&
+  int stamped = nt_vis_enforce(nt, id);
+  int plain = !stamped && vrecv >= 0 && !nt_send_blind(nt, id) &&
               !nt_int(nt, id, "dyn_arm", 0) && !nt_ignore_visibility(nt, id);
   if (!stamped && !plain) return;
   const char *vnm = nt_str(nt, id, "name");
@@ -23077,7 +23077,7 @@ static void emit_missing_raise(Compiler *c, int m, int kind, const BareVisRaise 
     if (recv >= 0) emit_boxed(c, recv, b);
     else emit_call_self_boxed(c, m, b);
     int undef_self = kind == CM_NOMETHOD_SELF && (kernel_private_method(name) || kernel_fn_alias_name(name)) &&
-                     (!nt_str(nt, m, "vis_enforce") || cplan_bare_raises(c, m));
+                     (!nt_vis_enforce(nt, m) || cplan_bare_raises(c, m));
     if (kind == CM_NAMEERROR || vis || undef_self) {
       int td = ++g_tmp;
       const char *what = kind == CM_NAMEERROR ? "undefined local variable or method '%s' for"
@@ -24271,7 +24271,7 @@ static int emit_unresolved_self(Compiler *c, int id, int recv, const char *name,
   if (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode && !cplan_bare_raises_at(c, id, g_cg.self.ie_class_id)) return 0;
   /* (and is one of the operands emit_missing_raise writes) */
   if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode && !hash_self && g_gate_raise &&
-      !nt_argv_has(nt, argv, argc, NT_ARG_FORWARDING) && !nt_str(nt, id, "vis_enforce") && cplan_bare_raises(c, id)) {
+      !nt_argv_has(nt, argv, argc, NT_ARG_FORWARDING) && !nt_vis_enforce(nt, id) && cplan_bare_raises(c, id)) {
     emit_missing_raise(c, id, CM_NOMETHOD_SELF, NULL, NULL, -1, -1, NULL, id, b);
     return 1;
   }
@@ -27419,7 +27419,7 @@ static int bool_side_closed_vis(Compiler *c, int id, int recv, int mi) {
   const char *nm = c->scopes[mi].name;
   int ci = c->scopes[mi].class_id;
   if (!nm || ci < 0 || ci >= c->nclasses) return SP_VIS_PUBLIC;
-  if (nt_str(nt, id, "vis_enforce")) return cplan_method_vis(c, id, ci, nm, 0, NULL);
+  if (nt_vis_enforce(nt, id)) return cplan_method_vis(c, id, ci, nm, 0, NULL);
   if (an_call_vis_exempt(nt, id, recv) || cplan_has_method_missing(c, id, ci, 0)) return SP_VIS_PUBLIC;
   return method_vis_for_caller(c, id, ci, nm);
 }
@@ -29239,7 +29239,7 @@ static int builtin_reopen_call_closed(Compiler *c, int id) {
      answers nil */
   if (sn_guard_pending(c, id)) return 0;
   /* public_send refuses a closed method on self too */
-  if (!nt_str(nt, id, "vis_enforce") && an_call_vis_exempt(nt, id, recv)) return 0;
+  if (!nt_vis_enforce(nt, id) && an_call_vis_exempt(nt, id, recv)) return 0;
   int ci = cplan_builtin_reopen_vis_class(c, id, repr_as_ty(c, recv), nm);
   return ci >= 0 && !cplan_has_method_missing(c, id, ci, 0);
 }
@@ -29328,7 +29328,7 @@ static int emit_eval_text_sent(Compiler *c, int id, Buf *b) {
   if (argc > (kernel ? 4 : 3) || nt_safe_nav(nt, id) ||
       nt_argv_has(nt, av, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING)) return 0;
   if (eval_name_written(c, name)) return 0;
-  if (kernel ? nt_str(nt, id, "vis_enforce") || (nt_kind(nt, recv) != NK_SelfNode && !nt_str(nt, id, "send_blind")) || !recv_has_kernel(c, recv)
+  if (kernel ? nt_vis_enforce(nt, id) || (nt_kind(nt, recv) != NK_SelfNode && !nt_send_blind(nt, id)) || !recv_has_kernel(c, recv)
              : !nt_is_const_ref_kind(nt_kind(nt, recv)) || repr_of(c, recv).ty != TY_CLASS || const_node_class_ref(c, recv) == CLASS_REF_NONE)
     return 0;
   /* (each runs in turn, what it hoists with it: the receiver, then the arguments) */
@@ -34153,7 +34153,7 @@ static int emit_private_enum_index(Compiler *c, int id, Buf *b) {
   int recv = nt_ref(nt, id, "receiver");
   const char *name = view_call_name(c, id);
   if (recv < 0 || !name || (!sp_streq(name, "with_index") && !sp_streq(name, "each_with_index")) ||
-      nt_kind(nt, recv) == NK_SelfNode || nt_str(nt, id, "send_blind") || repr_as_ty(c, recv) != TY_ENUMERATOR ||
+      nt_kind(nt, recv) == NK_SelfNode || nt_send_blind(nt, id) || repr_as_ty(c, recv) != TY_ENUMERATOR ||
       g_handle_face_node == id || cplan_builtin_call(c, id))
     return 0;
   int ci = comp_core_class(c, CORE_ENUMERATOR);
@@ -34734,7 +34734,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
   if (emit_or_take_back(c, id, b, emit_nil_object_match)) return;
   if (emit_call_object_attr_reader(c, id, b)) return;
   if (emit_send_blind(c, id, b)) return;
-  if (nt_str(nt, id, "vis_enforce")) {
+  if (nt_vis_enforce(nt, id)) {
     int vr0 = nt_ref(nt, id, "receiver");
     if ((vr0 < 0 || (nt_kind(nt, vr0) == NK_SelfNode && !nt_pass_flag(nt, vr0, NT_PF_SCLASS_VALUE))) &&
         emit_bare_vis_raise(c, id, b)) return;

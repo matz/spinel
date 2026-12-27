@@ -81903,6 +81903,115 @@ int desugar_const_recv_vis_words(Compiler *c) {
   }
   return changed;
 }
+/* `prepend P if c` in a class body, where P's own body has `prepend Q if d`: P brings Q along where both ran. A mixin
+   that may not have run copies its module's methods alone, so what P has mixed in by then is mixed in beside it, under a
+   global its word sets: `prepend P; prepend Q if $f`, and P's `prepend Q; $f = true`. The order gives CRuby's chain: a
+   module P prepends stands in front of P (mixed in after it), one it includes stands behind it (ahead of it). An
+   include of an include is followed as it is. */
+typedef struct { int list, word, module, cond; const char *name; } CmxWord;   /* (the StatementsNode, the word, the header it stands in) */
+static int cmx_word(const NodeTable *nt, int st, int *prep) {
+  const char *nm = nt_kind(nt, st) == NK_CallNode && nt_ref(nt, st, "receiver") < 0 && nt_ref(nt, st, "block") < 0 ? nt_str(nt, st, "name") : NULL;
+  if (!nm || !(sp_streq(nm, "prepend") || sp_streq(nm, "include"))) return 0;
+  int an = 0; const int *av = nt_call_args(nt, st, &an);
+  *prep = sp_streq(nm, "prepend");
+  return an == 1 && nt_kind(nt, av[0]) == NK_ConstantReadNode;
+}
+static const char *cmx_named(const NodeTable *nt, int st) {
+  int an = 0; const int *av = nt_call_args(nt, st, &an);
+  return nt_str(nt, av[0], "name");
+}
+static void cmx_words(const NodeTable *nt, int n, int hdr, int cond, CmxWord **v, int *nv, int *cap) {
+  NodeKind k = n >= 0 ? nt_kind(nt, n) : NK_NONE;
+  if (k == NK_IfNode || k == NK_UnlessNode) {
+    cmx_words(nt, nt_ref(nt, n, "statements"), hdr, 1, v, nv, cap);
+    cmx_words(nt, nt_ref(nt, n, k == NK_IfNode ? "subsequent" : "else_clause"), hdr, 1, v, nv, cap);
+  }
+  else if (k == NK_ElseNode) cmx_words(nt, nt_ref(nt, n, "statements"), hdr, 1, v, nv, cap);
+  else if (k == NK_StatementsNode) {
+    int bn = 0, prep; const int *b = nt_arr(nt, n, "body", &bn);
+    for (int i = 0; i < bn; i++) {
+      if (!cmx_word(nt, b[i], &prep)) { cmx_words(nt, b[i], hdr, cond, v, nv, cap); continue; }
+      SP_VEC_ENSURE(*v, *cap, *nv + 1, 8);
+      (*v)[(*nv)++] = (CmxWord){ n, b[i], hdr, cond, cmx_named(nt, b[i]) };
+    }
+  }
+}
+/* Is name a module of the program's opened at a file's top level alone, with no mixin hook of its own? */
+static int cmx_plain_module(NodeTable *nt, const char *name) {
+  static const char *const hooks[] = { "included", "prepended", "append_features", "prepend_features", NULL };
+  int any = 0;
+  NT_FOREACH_KIND(nt, NK_ClassNode, m) if (sp_streq(nt_str(nt, class_def_path(nt, m), "name"), name)) return 0;
+  NT_FOREACH_KIND(nt, NK_ModuleNode, m) {
+    if (!sp_streq(nt_str(nt, class_def_path(nt, m), "name"), name)) continue;
+    if (!class_def_bare_name(nt, m) || !mo_def_is_toplevel(nt, m)) return 0;
+    int bn = 0; const int *b = nt_arr(nt, class_def_body(nt, m), "body", &bn);
+    for (int i = 0; i < bn; i++) {
+      if (nt_kind(nt, b[i]) == NK_SingletonClassNode) return 0;
+      if (nt_kind(nt, b[i]) == NK_DefNode && nt_ref(nt, b[i], "receiver") >= 0 && str_in(nt_str(nt, b[i], "name"), hooks)) return 0;
+    }
+    any = 1;
+  }
+  return any;
+}
+/* st put into list, right after (or ahead of) the statement at */
+static void cmx_insert(NodeTable *nt, int list, int at, int after, int st) {
+  int bn = 0, n = 0; const int *b = nt_arr(nt, list, "body", &bn);
+  int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
+  for (int i = 0; i < bn; i++) {
+    if (b[i] == at && !after) nb[n++] = st;
+    nb[n++] = b[i];
+    if (b[i] == at && after) nb[n++] = st;
+  }
+  nt_node_set_arr(nt, list, "body", nb, n);
+  free(nb);
+}
+int desugar_cond_mixin_chain(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  for (int round = 0; round < 8; round++) {
+    CmxWord *v = NULL;
+    int nv = 0, cap = 0, conds = 0, made = 0;
+    static const NodeKind hdrs[] = { NK_ClassNode, NK_ModuleNode };
+    for (int h = 0; h < 2; h++) NT_FOREACH_KIND(nt, hdrs[h], m) cmx_words(nt, class_def_body(nt, m), m, 0, &v, &nv, &cap);
+    for (int i = 0; i < nv; i++) conds += v[i].cond;
+    for (int i = 0; conds > 1 && i < nv; i++) {
+      if (!v[i].cond || nt_int(nt, v[i].word, "cmx_done", 0)) continue;
+      nt_node_set_int(nt, v[i].word, "cmx_done", 1);
+      int kp = nt_name_is(nt, v[i].word, SYM_PREPEND), at = v[i].word;
+      for (int j = 0; j < nv; j++) {
+        const char *in = class_def_bare_name(nt, v[j].module), *kn = class_def_bare_name(nt, v[i].module);
+        int pp = nt_name_is(nt, v[j].word, SYM_PREPEND), twice = 0;
+        /* (P's word written ahead of the class's: one that runs later reaches the class another way) */
+        if (!v[j].cond || !in || !sp_streq(in, v[i].name) || (!kp && !pp) || v[j].word > v[i].word || nt_int(nt, v[i].word, "cmx_made", 0) > 6 ||
+            !cmx_plain_module(nt, in) || !cmx_plain_module(nt, v[j].name)) continue;
+        /* (nor one the class mixes in by a word of its own) */
+        for (int o = 0; o < nv && !twice; o++) twice = sp_streq(v[o].name, v[j].name) && kn && sp_streq(class_def_bare_name(nt, v[o].module), kn);
+        if (twice) continue;
+        char g[48];
+        snprintf(g, sizeof g, "$__spinel_cmx_%d", v[j].word);
+        if (!nt_int(nt, v[j].word, "cmx_flag", 0)) {
+          nt_node_set_int(nt, v[j].word, "cmx_flag", 1);
+          cmx_insert(nt, v[j].list, v[j].word, 1, ast_gvar_write(nt, g, nt_new_node(nt, "TrueNode")));
+        }
+        int w = nt_clone_subtree(nt, v[i].word), a = ast_const_read(nt, v[j].name), ifn = fwd_new_node_like(nt, v[i].word, "IfNode");
+        nt_node_set_int(nt, w, "cmx_done", 0);
+        nt_node_set_int(nt, w, "cmx_made", nt_int(nt, v[i].word, "cmx_made", 0) + 1);
+        nt_node_set_ref(nt, w, "arguments", ast_args(nt, &a, 1));
+        nt_node_set_ref(nt, ifn, "predicate", ast_gvar_read(nt, g));
+        nt_node_set_ref(nt, ifn, "statements", ast_stmts(nt, &w, 1));
+        /* prepend P: Q in front goes after it, Q behind ahead of it; include P (Q in front): after it */
+        if (kp && !pp) cmx_insert(nt, v[i].list, v[i].word, 0, ifn);
+        else { cmx_insert(nt, v[i].list, at, 1, ifn); at = ifn; }
+        made = 1;
+      }
+    }
+    free(v);
+    changed |= made;
+    if (!made) break;
+  }
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
 /* A Math function a method of a `module Math` reopening makes private or public when it runs
    (`def self.hide = private_class_method(:cbrt)`), where no def of the program's has the name: the word sets a
    flag of the name (`$__spinel_mvis_cbrt`) and answers Math, and each `Math.cbrt(x)` raises CRuby's

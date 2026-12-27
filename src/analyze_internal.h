@@ -1831,6 +1831,7 @@ int desugar_toplevel_cond_include(Compiler *c);
 int desugar_kernel_name_ahead(Compiler *c);
 int desugar_kernel_mixins(Compiler *c);
 int desugar_object_kernel_def_supers(Compiler *c);
+int desugar_cond_mixin_chain(Compiler *c);
 int desugar_set_subclass_compat(Compiler *c, HostStep *h);
 int desugar_binding_eval_backref(Compiler *c);
 int desugar_step_kwargs(Compiler *c);

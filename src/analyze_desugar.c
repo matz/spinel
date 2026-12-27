@@ -5619,15 +5619,13 @@ static void tpo_drop_unrun(Compiler *c, const TpoCopies *w) {
   }
   const int *par = nt_parents(nt);
   for (int id = 0; id < nn; id++) {
-    const SpNode *nd = &nt->nodes[id];
     NodeKind k = nt_kind(nt, id);
-    if (!nd->kind || nt_is_lvar_kind(k) || nt_is_param_kind(k) || k == NK_BlockLocalVariableNode) continue;
+    if (k == NK_NONE || nt_is_lvar_kind(k) || nt_is_param_kind(k) || k == NK_BlockLocalVariableNode) continue;
     int r = k == NK_CallNode ? nt_ref(nt, id, "receiver") : -1, other = r >= 0 && nt_kind(nt, r) != NK_SelfNode;
-    if (nd->name_sym && k != NK_DefNode && !other) TPO_USE(nt->sym_cstr[nd->name_sym]);
-    for (int j = 0; j < nd->ns; j++) {
-      const char *key = nd->s[j].key;
+    for (int j = 0, nstr = nt_num_strs(nt, id); j < nstr; j++) {
+      const char *key = nt_str_key_at(nt, id, j);
       if (((k == NK_DefNode || other) && sp_streq(key, "name")) || sp_streq(key, "wname") || sp_streq(key, "locals")) continue;
-      TPO_USE(nd->s[j].val);
+      TPO_USE(nt_str_val_at(nt, id, j));
     }
     if (nt_implied_possible(nt, id)) {
       NtImplied im[16];
@@ -39349,31 +39347,6 @@ static int cdef_arity(const NodeTable *nt, int def) {
   for (int i = 0; i < rn; i++) if (nt_kind(nt, r[i]) != NK_RequiredParameterNode) return -1;
   return rn;
 }
-static int cdef_same(const NodeTable *nt, int a, int b) {
-  if (a < 0 || b < 0) return a == b;
-  const SpNode *x = &nt->nodes[a], *y = &nt->nodes[b];
-  int nra = nt_num_refs(nt, a), nrb = nt_num_refs(nt, b);
-  int naa = nt_num_arrs(nt, a), nab = nt_num_arrs(nt, b);
-  if (nt_kind(nt, a) != nt_kind(nt, b) || x->ns != y->ns || x->ni != y->ni || x->posmask != y->posmask || nra != nrb ||
-      naa != nab || x->name_sym != y->name_sym || x->cflags != y->cflags || x->cmask != y->cmask ||
-      x->himask != y->himask ||
-      ((x->himask & NT_HI_DECL) && x->decl != y->decl) ||
-      ((x->himask & NT_HI_DEPTH) && x->depth != y->depth) ||
-      ((x->himask & (NT_HI_VALUE | NT_HI_FLAGS)) && x->hval != y->hval)) return 0;
-  for (int j = 0; j < x->ns; j++)
-    if (strcmp(x->s[j].key, y->s[j].key) || x->s[j].val_len != y->s[j].val_len ||
-        memcmp(x->s[j].val, y->s[j].val, x->s[j].val_len)) return 0;
-  for (int j = 0; j < x->ni; j++)
-    if (strcmp(x->i[j].key, y->i[j].key) || (strncmp(x->i[j].key, "node_", 5) && x->i[j].val != y->i[j].val)) return 0;
-  for (int j = 0; j < nra; j++) if (strcmp(nt_ref_key_at(nt, a, j), nt_ref_key_at(nt, b, j)) || !cdef_same(nt, nt_ref_at(nt, a, j), nt_ref_at(nt, b, j))) return 0;
-  for (int j = 0; j < naa; j++) {
-    int xn = 0, yn = 0;
-    const int *xa = nt_arr_at(nt, a, j, &xn), *ya = nt_arr_at(nt, b, j, &yn);
-    if (xn != yn) return 0;
-    for (int k = 0; k < xn; k++) if (!cdef_same(nt, xa[k], ya[k])) return 0;
-  }
-  return 1;
-}
 static void cdef_insert_after(NodeTable *nt, int st, int after, int node) {
   int bn = 0; const int *b = nt_arr(nt, st, "body", &bn);
   int *nb = malloc(sizeof(int) * (size_t)(bn + 1)), m = 0;
@@ -41280,7 +41253,7 @@ static CdefGroup cdef_take_group(const NodeTable *nt, CondDef *v, int n, int i, 
     r.blk |= fwd_subtree_uses_yield_or_block(nt, v[j].def);
     r.bad |= !sp_streq(v[j].vis, v[i].vis);
     if (cdef_arity(nt, v[j].def) != r.ar) r.ar = -1;
-    r.same &= cdef_same(nt, v[j].def, d0);
+    r.same &= nt_nodes_equal(nt, v[j].def, d0);
     gi[r.ng] = j;
     g[r.ng++] = v[j];
     v[j].def = -1;
@@ -45943,16 +45916,9 @@ static int spl_kernel_raise(NodeTable *nt, int rz) {
    keeps what earlier passes marked on the site (the Ruby-defined builtin
    copy an Enumerable name was given) */
 static int spl_arm_on(NodeTable *nt, int id, int recv, const int *args, int argc, int blk) {
-  int call = nt_new_node(nt, "CallNode");
+  int call = nt_new_kind(nt, NK_CallNode);
   if (call < 0) return -1;
-  const SpNode *src = &nt->nodes[id];
-  for (int k = 0; k < 4; k++) if ((src->posmask >> k) & 1) nt_node_set_int(nt, call, NT_POS_KEYS[k], src->pos[k]);
-  for (int k = 0; k < NT_CF_COUNT; k++) if ((src->cmask >> k) & 1) nt_node_set_int(nt, call, NT_CFLAG_KEYS[k], (src->cflags >> k) & 1);
-  if (src->himask & NT_HI_DECL) nt_node_set_int(nt, call, "decl", src->decl);
-  if (src->himask & NT_HI_DEPTH) nt_node_set_int(nt, call, "depth", src->depth);
-  if (src->himask & NT_HI_VALUE) nt_node_set_int(nt, call, "value", src->hval);
-  if (src->himask & NT_HI_FLAGS) nt_node_set_int(nt, call, "flags", src->hval);
-  for (int i = 0; i < src->ni; i++) nt_node_set_int(nt, call, src->i[i].key, src->i[i].val);
+  nt_copy_ints(nt, call, id);
   nt_pass_flags_copy(nt, call, id);
   nt_node_set_str(nt, call, "name", nt_str(nt, id, "name"));
   nt_node_set_ref(nt, call, "receiver", recv);
@@ -76960,7 +76926,7 @@ static void mo_fold_defaults(Compiler *c, NodeTable *nt, int odef, const int *ov
       for (int q = 0; q < no; q++) {
         int m = 0;
         const int *iq = nt_arr(nt, nt_ref(nt, ovr[q], "parameters"), L[li], &m);
-        differs |= !cdef_same(nt, ov, nt_ref(nt, iq[j], "value"));
+        differs |= !nt_nodes_equal(nt, ov, nt_ref(nt, iq[j], "value"));
         /* (a constant the class defines for itself would be read as
            Object's once the default runs in Object's method) */
         int kc = mo_default_class_const(c, nt_ref(nt, iq[j], "value"), ocls[q]);
@@ -81535,9 +81501,8 @@ static int pum_collect(Compiler *c, ANameHash *named, ANameHash *defined, int *a
      defines (its defs, and every symbol or string it may define one by) */
   int arg_cb = 0;
   for (int id = 0; id < nt->count; id++) {
-    const SpNode *nd = &nt->nodes[id];
-    if (!nd->kind) continue;
     NodeKind k = nt_kind(nt, id);
+    if (k == NK_NONE) continue;
     /* (a builtin's def, spliced from builtins/, is the builtin's: a call
        to it is a builtin call, copied for its site where it is lowered) */
     if (k == NK_DefNode && !nt_int(nt, id, "node_bi", 0)) {
@@ -81547,18 +81512,11 @@ static int pum_collect(Compiler *c, ANameHash *named, ANameHash *defined, int *a
         if (pum_arg_callback(dn)) arg_cb = 1;
       }
     }
-    if (nd->name_sym && k != NK_DefNode) {
-      const char *nm = nt->sym_cstr[nd->name_sym];
-      if (!anh_has(named, nm)) anh_add(named, nm);
-      if (nt_is_str_or_sym_kind(k) && !anh_has(defined, nm)) {
-        anh_add(defined, nm);
-        if (pum_arg_callback(nm)) arg_cb = 1;
-      }
-    }
-    for (int j = 0; j < nd->ns; j++) {
-      const char *v = nd->s[j].val;
+    for (int j = 0, nstr = nt_num_strs(nt, id); j < nstr; j++) {
+      const char *key = nt_str_key_at(nt, id, j);
+      const char *v = nt_str_val_at(nt, id, j);
       /* (a def's own name, and the name a rename kept for a local: it binds one) */
-      if (!v || (k == NK_DefNode && sp_streq(nd->s[j].key, "name")) || sp_streq(nd->s[j].key, "wname")) continue;
+      if (!v || (k == NK_DefNode && sp_streq(key, "name")) || sp_streq(key, "wname")) continue;
       if (!anh_has(named, v)) anh_add(named, v);
       if ((nt_is_str_or_sym_kind(k)) && !anh_has(defined, v)) {
         anh_add(defined, v);
@@ -81631,18 +81589,18 @@ int name_mention_nodes(Compiler *c, const char *nm, int **out) {
   const NodeTable *nt = c->nt;
   int n = 0, cap = 0, *v = NULL;
   for (int id = 0; id < nt->count; id++) {
-    const SpNode *nd = &nt->nodes[id];
-    if (!nd->kind) continue;
     NodeKind k = nt_kind(nt, id);
+    if (k == NK_NONE) continue;
     if (nt_is_lvar_kind(k) || nt_is_param_kind(k) || k == NK_BlockLocalVariableNode) continue;
     /* (nor does the literal path of a require, `require_relative "load_all"` beside a file that defines load_all,
        nor the load it becomes) */
     if (k == NK_LoadNode || (k == NK_StringNode && nm_literal_load_path(c, id))) continue;
-    int hit = nd->name_sym && k != NK_DefNode && sp_streq(nt->sym_cstr[nd->name_sym], nm);
-    for (int j = 0; j < nd->ns && !hit; j++) {
-      const char *s = nd->s[j].val;
-      if (!s || (k == NK_DefNode && sp_streq(nd->s[j].key, "name")) || sp_streq(nd->s[j].key, "wname") ||
-          sp_streq(nd->s[j].key, "locals")) continue;
+    int hit = 0;
+    for (int j = 0, nstr = nt_num_strs(nt, id); j < nstr && !hit; j++) {
+      const char *key = nt_str_key_at(nt, id, j);
+      const char *s = nt_str_val_at(nt, id, j);
+      if (!s || (k == NK_DefNode && sp_streq(key, "name")) || sp_streq(key, "wname") ||
+          sp_streq(key, "locals")) continue;
       hit = sp_streq(s, nm);
     }
     if (!hit && nt_implied_possible(nt, id)) {

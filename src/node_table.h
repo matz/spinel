@@ -877,11 +877,15 @@ int nt_call_args_plain(const NodeTable *nt, int id);
    nt_new_node grows nt->count; like nt_clone_subtree, callers must resize the
    parallel per-node arrays (comp_grow_node_arrays) afterward. The set_* helpers
    overwrite a field of the same key if present, else append it. */
+int  nt_new_kind(NodeTable *nt, NodeKind kind);                    /* new id, -1 on OOM */
 int  nt_new_node(NodeTable *nt, const char *type);                 /* new id, -1 on OOM */
+void nt_node_set_kind(NodeTable *nt, int id, NodeKind kind);       /* retype in place */
 void nt_node_set_type(NodeTable *nt, int id, const char *type);    /* retype in place */
 /* Hide node id from its kind (a NilNode, its fields kept), its kind and flags kept in *kind and *flags; and back */
 void nt_node_park(NodeTable *nt, int id, unsigned char *kind, unsigned char *flags);
 void nt_node_unpark(NodeTable *nt, int id, unsigned char kind, unsigned char flags);
+void nt_node_reset_kind(NodeTable *nt, int id, NodeKind kind);
+void nt_node_reset_kind_keep_loc(NodeTable *nt, int id, NodeKind kind);
 void nt_node_reset(NodeTable *nt, int id, const char *type);
 void nt_node_reset_keep_loc(NodeTable *nt, int id, const char *type);
 void nt_node_set_str(NodeTable *nt, int id, const char *key, const char *val);
@@ -1020,6 +1024,9 @@ static inline const char *nt_type(const NodeTable *nt, int id) {
 #define NT_CF_SEND_BLIND      (1u << 15)
 #define NT_CF_COUNT           16
 extern const char *const NT_CFLAG_KEYS[NT_CF_COUNT];
+static inline unsigned short nt_cflags(const NodeTable *nt, int id) {
+  return (id >= 0 && id < nt->count) ? nt->nodes[id].cflags : 0;
+}
 NT_INLINE int nt_is_name_key(const char *key) {
   return nt_key_eq(key, "name");
 }
@@ -1691,6 +1698,35 @@ static inline int nt_kind_is_constant(NodeKind k) {
 }
 int nt_pred_const(const NodeTable *nt, int pred);   /* a predicate's constant truth: 1, 0, -1 not constant */
 const char *nt_content(const NodeTable *nt, int id);
+
+/* Generic string-field iteration (inline "name" first when set, then cold
+   string fields), matching nt_num_refs / nt_num_arrs. */
+static inline int nt_num_strs(const NodeTable *nt, int id) {
+  if (id < 0 || id >= nt->count) return 0;
+  const SpNode *nd = &nt->nodes[id];
+  return (nd->name_sym ? 1 : 0) + (int)nd->ns;
+}
+static inline const char *nt_str_key_at(const NodeTable *nt, int id, int i) {
+  if (id < 0 || id >= nt->count || i < 0) return NULL;
+  const SpNode *nd = &nt->nodes[id];
+  int has_name = nd->name_sym ? 1 : 0;
+  if (has_name && i == 0) return "name";
+  int j = i - has_name;
+  return j < (int)nd->ns ? nd->s[j].key : NULL;
+}
+static inline const char *nt_str_val_at(const NodeTable *nt, int id, int i) {
+  if (id < 0 || id >= nt->count || i < 0) return NULL;
+  const SpNode *nd = &nt->nodes[id];
+  int has_name = nd->name_sym ? 1 : 0;
+  if (has_name && i == 0) return nt->sym_cstr[nd->name_sym];
+  int j = i - has_name;
+  return j < (int)nd->ns ? nd->s[j].val : NULL;
+}
+void       nt_copy_strs(NodeTable *nt, int dst_id, int src_id);
+void       nt_copy_ints(NodeTable *nt, int dst_id, int src_id);
+/* Structural equality of two subtrees, ignoring source-location int values
+   (pos[] values and cold "node_*" int values). */
+int        nt_nodes_equal(const NodeTable *nt, int a, int b);
 
 /* Generic child iteration (for structural walks that don't know field
    names). Ref fields and array-field elements are the node's children. */

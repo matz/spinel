@@ -50549,22 +50549,12 @@ static int bo_reads_local(const NodeTable *nt, int e) {
    the load record (lr_unplaced), which places it there. */
 static int g_an_src_nodes;   /* (below: an_written_call) */
 int bo_shallow_copy(NodeTable *nt, int id) {
-  int nc = nt_new_node(nt, nt_kind(nt, id) == NK_SuperNode ? "SuperNode" : "CallNode");
+  int nc = nt_new_kind(nt, nt_kind(nt, id) == NK_SuperNode ? NK_SuperNode : NK_CallNode);
   if (nc < 0) return -1;
-  const SpNode *nd = &nt->nodes[id];
-  if (nd->name_sym) { nt_node_set_name_sym(nt, nc, nd->name_sym); nd = &nt->nodes[id]; }
-  for (int j = 0; j < nd->ns; j++) nt_node_set_str(nt, nc, nd->s[j].key, nd->s[j].val);
-  nd = &nt->nodes[id];
-  for (int k = 0; k < 4; k++) if ((nd->posmask >> k) & 1) nt_node_set_int(nt, nc, NT_POS_KEYS[k], nd->pos[k]);
-  for (int k = 0; k < NT_CF_COUNT; k++) if ((nd->cmask >> k) & 1) nt_node_set_int(nt, nc, NT_CFLAG_KEYS[k], (nd->cflags >> k) & 1);
-  if (nd->himask & NT_HI_DECL) nt_node_set_int(nt, nc, "decl", nd->decl);
-  if (nd->himask & NT_HI_DEPTH) nt_node_set_int(nt, nc, "depth", nd->depth);
-  if (nd->himask & NT_HI_VALUE) nt_node_set_int(nt, nc, "value", nd->hval);
-  if (nd->himask & NT_HI_FLAGS) nt_node_set_int(nt, nc, "flags", nd->hval);
-  for (int j = 0; j < nd->ni; j++) nt_node_set_int(nt, nc, nd->i[j].key, nd->i[j].val);
+  nt_copy_strs(nt, nc, id);
+  nt_copy_ints(nt, nc, id);
   nt_pass_flags_copy(nt, nc, id);
   nt_pass_flag_set(nt, nc, NT_PF_NODE_IN_PLACE);
-  nd = &nt->nodes[id];
   nt_copy_refs(nt, nc, id);
   nt_copy_arrs(nt, nc, id);
   /* (a copy of a call the program wrote stands for it: an_written_call) */

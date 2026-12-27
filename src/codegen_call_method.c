@@ -261,9 +261,10 @@ static int cond_dispatch_arms(Compiler *c, int mi, int *arms, int *preds, int ca
    dispatcher, whose own parameters are the compiler's, that of the def its tests pick where the Method is made */
 enum { COND_ARMS_MAX = 16 };
 typedef void (*DefFactFn)(Compiler *c, int mi, Buf *b, void *ud);
+static int g_rtab_local;   /* (emit_recv_table) */
 static void emit_def_fact(Compiler *c, int mi, DefFactFn f, void *ud, Buf *b) {
   int arms[COND_ARMS_MAX], preds[COND_ARMS_MAX], els, na = cond_dispatch_arms(c, mi, arms, preds, COND_ARMS_MAX, &els);
-  if (na) buf_puts(b, "(");
+  if (na) { g_rtab_local = 1; buf_puts(b, "("); }
   for (int k = 0; k < na; k++) {
     buf_puts(b, "(");
     emit_expr(c, preds[k], b);
@@ -720,8 +721,55 @@ int scope_dmp_gread(Compiler *c, int mi) {
   return kn == 1 && kr >= 0 && nt_kind(nt, kr) == NK_GlobalVariableReadNode &&
          (nt_kind(nt, kv[0]) == NK_SymbolNode || nt_kind(nt, kv[0]) == NK_StringNode) ? av[0] : -1;
 }
-/* That Proc, as an sp_Proc * */
+/* What a Method made on a boxed receiver says of itself (its text, parameters and owner), by the class the
+   receiver has at run time: a table of every class that answers the name, the same wherever such a Method is made.
+   Each distinct one is written once, as a function of the receiver. One that reads the program's own values (the test
+   that picks a def, a define_method's Proc) stays in the function that makes the Method. */
+typedef struct { char *text; unsigned h; int next; } RecvTable;
+static struct { RecvTable *v; int n, cap, head[1024]; Buf protos, defs; } g_rtab;   /* head: a place in v + 1 */
+static int g_rtab_local;   /* the table being written reads the program's own values */
+typedef void (*RecvTableFn)(Compiler *c, const void *ud, int tbr, Buf *b);
+static void emit_recv_table(Compiler *c, const char *ctype, RecvTableFn f, const void *ud, int tbr, Buf *b) {
+  if (g_incremental) { f(c, ud, tbr, b); return; }   /* (a unit is compiled alone) */
+  Buf t = {0};
+  int was = g_rtab_local;
+  g_rtab_local = 0;
+  f(c, ud, 0, &t);   /* (_t0 is no temp of a function: the first is _t1) */
+  int local = g_rtab_local || t.len < 256;
+  g_rtab_local = was || g_rtab_local;
+  for (const char *p = t.p; !local && (p = strstr(p, "_t")) != NULL; p += 2) local = p[2] >= '1' && p[2] <= '9';
+  if (local) { free(t.p); f(c, ud, tbr, b); return; }
+  unsigned h = 2166136261u;
+  for (const char *p = ctype; *p; p++) h = (h ^ (unsigned char)*p) * 16777619u;
+  for (const char *p = t.p; *p; p++) h = (h ^ (unsigned char)*p) * 16777619u;
+  int e = g_rtab.head[h % 1024];
+  while (e && !(g_rtab.v[e - 1].h == h && sp_streq(g_rtab.v[e - 1].text, t.p))) e = g_rtab.v[e - 1].next;
+  if (!e) {
+    SP_VEC_ENSURE(g_rtab.v, g_rtab.cap, g_rtab.n + 1, 64);
+    g_rtab.v[g_rtab.n] = (RecvTable){ t.p, h, g_rtab.head[h % 1024] };
+    e = g_rtab.head[h % 1024] = ++g_rtab.n;
+    buf_printf(&g_rtab.protos, "static %s _bmtab_%d(sp_RbVal _t0);\n", ctype, e);
+    buf_printf(&g_rtab.defs, "static %s _bmtab_%d(sp_RbVal _t0) {\n  return ", ctype, e);
+    buf_puts(&g_rtab.defs, t.p);
+    buf_puts(&g_rtab.defs, ";\n}\n");
+  }
+  else free(t.p);
+  buf_printf(b, "_bmtab_%d(_t%d)", e, tbr);
+}
+/* The tables written since the last call, to the program's other functions */
+void recv_tables_flush(void) {
+  if (g_rtab.protos.len) buf_drain_to(&g_rtab.protos, &g_pbuf.proc_protos);
+  if (g_rtab.defs.len) buf_drain_to(&g_rtab.defs, &g_pbuf.procs);
+}
+void recv_tables_reset(void) {
+  for (int i = 0; i < g_rtab.n; i++) free(g_rtab.v[i].text);
+  free(g_rtab.v); free(g_rtab.protos.p); free(g_rtab.defs.p);
+  memset(&g_rtab, 0, sizeof g_rtab);
+}
+
+/* That Proc (scope_dmp_gread), as an sp_Proc * */
 void emit_dmp_proc(Compiler *c, int g, Buf *b) {
+  g_rtab_local = 1;
   if (repr_as_ty(c, g) == TY_PROC && repr_of(c, g).kind != RK_BOXED) emit_expr(c, g, b);
   else { buf_puts(b, "sp_poly_to_proc("); emit_boxed(c, g, b); buf_puts(b, ")"); }
 }
@@ -792,6 +840,7 @@ static int emit_priv_recv_arms(Compiler *c, int site, const char *sym, int what,
    boxed, and its `== 1` emitted as a value is a boxed answer, which the
    `?:` the arms are chained by cannot test. */
 void emit_arm_cells_test(Compiler *c, const int *t, Buf *b) {
+  g_rtab_local = 1;
   for (int k = 0, first = 1; k < 2; k++)
     if (t[k] >= 0) { if (!first) buf_puts(b, " && "); emit_cond(c, t[k], b); first = 0; }
 }
@@ -942,7 +991,11 @@ static void emit_int_nil_capture_guard(Compiler *c, int id, int mi, const char *
    none, a writer's one unnamed), or a builtin's list the facts have. The
    wrapper's own list, its receiver and a rest, is the call's plumbing; it
    answers only for a class none of these tells. */
-static void emit_method_params_by_recv(Compiler *c, int mi, const char *sym, int tbr, Buf *b) {
+typedef struct { int mn, mi, unbound, site; const char *sym; } RecvTableArgs;
+static void method_params_table(Compiler *c, const void *ud, int tbr, Buf *b) {
+  const RecvTableArgs *x = ud;
+  int mi = x->mi;
+  const char *sym = x->sym;
   char *fallback = method_params_str(c, mi);
   const char *fb = fallback ? fallback : "";
   int dn = c->scopes[mi].def_node, site = dn >= 0 ? (int)nt_int(c->nt, dn, "bam_site", 0) - 1 : -1;
@@ -1010,6 +1063,9 @@ static void emit_method_params_by_recv(Compiler *c, int mi, const char *sym, int
   emit_str_literal(b, fb);
   buf_puts(b, ")");
   free(fallback);
+}
+static void emit_method_params_by_recv(Compiler *c, int mi, const char *sym, int tbr, Buf *b) {
+  emit_recv_table(c, "const char *", method_params_table, &(RecvTableArgs){ .mi = mi, .sym = sym }, tbr, b);
 }
 
 /* Method#owner of method mi as node mn makes the Method, the class value
@@ -1439,7 +1495,10 @@ static const char *class_value_builtin_owner(Compiler *c, int mi, const char *sy
    sym as a typed receiver's Method renders it, or a builtin's the facts
    have a list for. The wrapper's own rendering answers only for a class
    none of these tells. */
-static void emit_method_desc_by_recv(Compiler *c, int mn, int mi, const char *sym, int unbound, int tbr, Buf *b) {
+static void method_desc_table(Compiler *c, const void *ud, int tbr, Buf *b) {
+  const RecvTableArgs *a = ud;
+  int mn = a->mn, mi = a->mi, unbound = a->unbound;
+  const char *sym = a->sym;
   Buf fbb; memset(&fbb, 0, sizeof fbb);
   emit_method_desc_literal(c, mn, mi, -1, sym, unbound, &fbb);
   int dn = c->scopes[mi].def_node, site = dn >= 0 ? (int)nt_int(c->nt, dn, "bam_site", 0) - 1 : -1;
@@ -1526,6 +1585,9 @@ static void emit_method_desc_by_recv(Compiler *c, int mn, int mi, const char *sy
   free(fbb.p);
   buf_puts(b, ")");
 }
+static void emit_method_desc_by_recv(Compiler *c, int mn, int mi, const char *sym, int unbound, int tbr, Buf *b) {
+  emit_recv_table(c, "const char *", method_desc_table, &(RecvTableArgs){ .mn = mn, .mi = mi, .unbound = unbound, .sym = sym }, tbr, b);
+}
 
 /* A private builtin, or a class value's, can format the receiver's class name at run time.
    Keep the result across the remaining arguments and the allocation of
@@ -1554,7 +1616,10 @@ static const char *poly_owner_of(const char *cls, const char *sym) {
   if (own && !sp_streq(own, "Kernel") && !sp_streq(own, "BasicObject")) return own;
   return builtin_instance_method_known(cls, sym) ? cls : own;
 }
-static void emit_poly_owner_by_recv(Compiler *c, int mi, int site, const char *sym, int tbr, Buf *b) {
+static void method_owner_table(Compiler *c, const void *ud, int tbr, Buf *b) {
+  const RecvTableArgs *x = ud;
+  int mi = x->mi, site = x->site;
+  const char *sym = x->sym;
   /* (an Object's owner is the last arm's, and an arm of the same owner is left to it) */
   const char *fb = poly_owner_of("Object", sym);
   buf_puts(b, "(");
@@ -1612,6 +1677,9 @@ static void emit_poly_owner_by_recv(Compiler *c, int mi, int site, const char *s
   if (fb) emit_builtin_class_value(c, fb, b);
   else buf_puts(b, "SP_CLASS_NIL");
   buf_puts(b, ")");
+}
+static void emit_poly_owner_by_recv(Compiler *c, int mi, int site, const char *sym, int tbr, Buf *b) {
+  emit_recv_table(c, "sp_Class", method_owner_table, &(RecvTableArgs){ .mi = mi, .site = site, .sym = sym }, tbr, b);
 }
 
 typedef struct {

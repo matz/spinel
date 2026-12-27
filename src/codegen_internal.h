@@ -1199,6 +1199,8 @@ typedef struct {
   Buf pd_defs;
 } CgProcBufs;
 extern CgProcBufs g_pbuf;
+void recv_tables_flush(void);   /* the tables Methods on boxed receivers read, to g_pbuf (emit_recv_table) */
+void recv_tables_reset(void);
 void pd_emit_used(const char *const *texts, int ntexts, Buf *protos, Buf *defs);
 /* The unit a function being emitted belongs to: its temps restart at _t1
    (unit_begin resets g_tmp), and a file-scope symbol a method makes while it

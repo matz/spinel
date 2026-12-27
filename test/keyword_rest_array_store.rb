@@ -53,3 +53,26 @@ def same(**opts) = opts[:x] << 3
 m = [1, 2]
 same(x: m)
 p m, m.sum
+# through an anonymous **
+def relay(**) = inner(**)
+def relay_more(**) = relay(y: 1, **)
+def relay_keyword(**) = keywords(**)
+q = [1]
+relay(x: q)
+p q
+r = [1]
+relay_more(x: r)
+p r
+s = [1]
+relay_keyword(a: s)
+p s
+# through a **hash in a Hash
+t = [1]
+inside = {x: t}
+inner(**{**inside})
+p t
+u = [1]
+from = {x: u}
+joined = {**from, y: 2}
+joined[:x] << "joined"
+p u, joined

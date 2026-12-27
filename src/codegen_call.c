@@ -10804,6 +10804,7 @@ static int arm_raises_nomethod_for(const char *text, const char *name) {
 /* The builtin default's re-entered emission of call id with its receiver
    bound to _t<tv> (emit_poly_builtin_default_at): the arm's text into nb,
    what it hoists into *arm_pre. 0 when the probe declined. */
+static int poly_default_is_root(Compiler *c, int id, const char *name);
 static int poly_default_obj_spreads(Compiler *c, int id, const char *name);
 /* Does the typed emitter behind the boxed face spread this call's operands
    itself, in a row for the spread call alone (PF_SPREAD_ONLY: merge)? The
@@ -10913,7 +10914,8 @@ static int bi_default_probe(Compiler *c, int id, int recv, const char *name, int
      emitters take the call without one (the plan records the same form); the
      program's root method takes it */
   int dblk = nt_ref(nt, id, "block");
-  int drop_blk = root_mi >= 0 ? 0 : omit_block || (dblk >= 0 && nt_kind(nt, dblk) == NK_BlockArgumentNode && builtin_ignores_block_at(c, id, name));
+  int drop_blk = root_mi >= 0 ? 0 : omit_block || (dblk >= 0 && nt_kind(nt, dblk) == NK_BlockArgumentNode && builtin_ignores_block_at(c, id, name) &&
+                                                    !poly_default_is_root(c, id, name));
   if (drop_blk) nt_node_set_ref((NodeTable *)nt, id, "block", -1);
   /* Array#at, kept by name where a program class owns it */
   int as_at = at_index_view(c, id, name, argc, argv);
@@ -10926,6 +10928,11 @@ static int bi_default_probe(Compiler *c, int id, int recv, const char *name, int
   view_pop(c, va);
   view_unwind(mark);
   return ok;
+}
+/* Is the builtin default of call id's dispatch the program's method on Object, which no builtin class answers ahead
+   of (cplan_root_default leaves it to that default)? */
+static int poly_default_is_root(Compiler *c, int id, const char *name) {
+  return cplan_object_default(c, id, name) >= 0 && !builtin_object_method_known(name) && !cplan_builtin_row_ahead(c, id, name);
 }
 /* Does the re-entered emission of call id land on a method the program
    adds to Object itself, of a name no builtin has? That method's binder
@@ -10958,11 +10965,14 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
      class of the program's defines the name (exc_user_method_name). */
   int omit_block = 0;
   { int fb0 = nt_ref(nt, id, "block");
-    omit_block = fb0 >= 0 && (is_exception_message(name) ||
+    /* (Object's method of the program's, with no builtin ahead of it, takes the block whatever a builtin class of the
+       name, which this receiver is not, would do with one: `add` beside Set's) */
+    int root = fb0 >= 0 && poly_default_is_root(c, id, name);
+    omit_block = fb0 >= 0 && ((nt_kind(nt, fb0) == NK_BlockArgumentNode &&
+                 resolve_forwarded_block(c, fb0) < 0 && !forwarded_real_proc(fb0, -1)) || (!root &&
+                (is_exception_message(name) ||
                 sp_streq(name, "line") || sp_streq(name, "column") ||
                 (exc_um_reentered(id) && exc_gated_acc_fn(name)) ||
-                (nt_kind(nt, fb0) == NK_BlockArgumentNode &&
-                 resolve_forwarded_block(c, fb0) < 0 && !forwarded_real_proc(fb0, -1)) ||
                 /* (a reader that leaves any block unused, `x.first(&b)` with a block given or
                    `x.take(2) { }`: its arm is the blockless call, as bi_default_probe emits it) */
                 builtin_ignores_block_at(c, id, name) ||
@@ -10973,7 +10983,7 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
                 (argc > 0 && (sp_streq(name, "count") || sp_streq(name, "index") ||
                               sp_streq(name, "find_index") || sp_streq(name, "rindex") ||
                               /* (and the predicates' pattern: `x.none?(Array) { }`) */
-                              is_quantifier(name)))); }
+                              is_quantifier(name)))))); }
   /* a block call without arguments takes the builtin's arm only for the
      in-place mutators, which answer the receiver (or nil), and the Array
      iterators the analysis types boxed beside a class's method of the name

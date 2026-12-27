@@ -1678,7 +1678,12 @@ link-names-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB)
 # A program that requires openssl and calls nothing of its libssl half
 # (packages/openssl/sp_openssl_ssl.c, OpenSSL::NativeTLS) links neither that
 # object nor libssl; one that makes a TLS context links both. Read off the
-# markers of the C, then off the built program's own library list.
+# markers of the C, then off the built program's own library list. An
+# OpenSSL linked in as archives (a static-only install, which the probe
+# accepts) is in no library list: there, a program with neither libssl nor
+# libcrypto among its libraries has its libssl half by the markers alone.
+# A list that ldd or otool fails to make is a failure, not an empty list,
+# and a list without the C library in it is no list of libraries at all.
 .PHONY: openssl-link-test
 openssl-link-test: $(SPINEL) $(SP_RT_LIB) $(filter packages/openssl/%,$(BUNDLED_NATIVE_OBJS))
 ifeq ($(OPENSSL_AVAILABLE),yes)
@@ -1694,8 +1699,11 @@ ifeq ($(OPENSSL_AVAILABLE),yes)
 	  want=0; [ $$n = tls_context ] && want=1; \
 	  [ $$ssl = $$want ] && [ $$obj = $$want ] || { echo "openssl-link-test: FAIL ($$t: -lssl $$ssl, the libssl half $$obj, wanted $$want)"; ok=0; }; \
 	  if $(SPINEL) "$$t" -o "$$tmp/$$n" >"$$tmp/b.out" 2>&1 && "$$tmp/$$n" >"$$tmp/r.out" 2>&1 && cmp -s "$$tmp/r.out" "$$t.expected"; then \
-	    got=0; $$libs "$$tmp/$$n" | grep -q 'libssl' && got=1; \
-	    [ $$got = $$want ] || { echo "openssl-link-test: FAIL ($$t: the program's libraries have libssl $$got, wanted $$want)"; ok=0; }; \
+	    if $$libs "$$tmp/$$n" >"$$tmp/libs.out" 2>&1 && grep -q 'libc\.\|libSystem' "$$tmp/libs.out"; then \
+	      got=0; grep -q 'libssl' "$$tmp/libs.out" && got=1; \
+	      [ $$want = 1 ] && [ $$got = 0 ] && ! grep -q 'libcrypto' "$$tmp/libs.out" && got=1; \
+	      [ $$got = $$want ] || { echo "openssl-link-test: FAIL ($$t: the program's libraries have libssl $$got, wanted $$want)"; ok=0; }; \
+	    else echo "openssl-link-test: FAIL ($$t: $$libs did not list the program's libraries, or listed no C library)"; sed -n 1,5p "$$tmp/libs.out"; ok=0; fi; \
 	  else echo "openssl-link-test: FAIL ($$t did not build or printed other output)"; sed -n 1,5p "$$tmp/b.out" "$$tmp/r.out"; ok=0; fi; \
 	done; \
 	rm -rf "$$tmp"; \
@@ -1896,11 +1904,6 @@ reject-test: $(SPINEL)
 	  echo "reject-test: FAIL (a def_delegators the parser could not rewrite compiled)"; ok=0; \
 	else grep -q "def_delegators with arguments other than a literal symbol list" "$$tmp/dd.out" || \
 	  { echo "reject-test: FAIL (a def_delegators refused without saying why)"; sed -n 1,5p "$$tmp/dd.out"; ok=0; }; fi; \
-	t=test/reject/recursive_default_reads_block.rb; \
-	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/rd.c" >"$$tmp/rd.out" 2>&1; then \
-	  echo "reject-test: FAIL (a recursive default reading the block compiled)"; ok=0; \
-	else grep -q "calls \`m\` again with that argument omitted" "$$tmp/rd.out" || \
-	  { echo "reject-test: FAIL (a recursive default refused without saying why)"; sed -n 1,5p "$$tmp/rd.out"; ok=0; }; fi; \
 	t=test/reject/ffi_ptr_ruby_object.rb; \
 	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/fp.c" >"$$tmp/fp.out" 2>&1; then \
 	  echo "reject-test: FAIL (a Ruby object passed to an ffi pointer slot compiled)"; ok=0; \

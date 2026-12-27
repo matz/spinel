@@ -4710,12 +4710,6 @@ spinel: 1 refusal, nothing written
 == test/reject/record_alias_visibility_super.rb [promote] rc=1
 spinel: test/reject/record_alias_visibility_super.rb:10: S.private_class_method: super into a builtin class-method visibility operation is not supported
 spinel: 1 refusal, nothing written
-== test/reject/recursive_default_reads_block.rb [default] rc=1
-spinel: test/reject/recursive_default_reads_block.rb:5: unsupported default of `m`'s parameter `y` that calls `m` again with that argument omitted (one reading the caller's block or `super` cannot be moved into a method of its own): node N (ParenthesesNode)
-spinel: 1 refusal, nothing written
-== test/reject/recursive_default_reads_block.rb [promote] rc=1
-spinel: test/reject/recursive_default_reads_block.rb:5: unsupported default of `m`'s parameter `y` that calls `m` again with that argument omitted (one reading the caller's block or `super` cannot be moved into a method of its own): node N (ParenthesesNode)
-spinel: 1 refusal, nothing written
 == test/reject/recursive_mixin_extended_hook.rb [default] rc=1
 spinel: test/reject/recursive_mixin_extended_hook.rb:4: recursive mixin hook
 == test/reject/recursive_mixin_extended_hook.rb [promote] rc=1

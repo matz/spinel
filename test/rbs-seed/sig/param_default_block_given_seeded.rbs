@@ -1,0 +1,3 @@
+class PdBgSeed
+  def bg: (?bool) -> bool
+end

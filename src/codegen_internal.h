@@ -1540,6 +1540,7 @@ int ivar_slot_below(Compiler *c, int k, const char *nm);
 void emit_file_feature(const NodeTable *nt, int f, Buf *b);
 void emit_load_path_seed(Compiler *c, Buf *b);
 void native_load_flag(const NodeTable *nt, int id, char *buf, size_t n);
+void native_path_flag(const char *path, char *buf, size_t n);
 /* The statements of parentheses v that run before `tail`, the node their
    value comes from (through nested parentheses: vp_one's answer), into b,
    in order (codegen_fold.c). */

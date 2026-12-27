@@ -5050,7 +5050,10 @@ static void pm_deconstructed(Compiler *c, int pat, const char *v, int may_md, Bu
     /* (a version that yields runs its proc-form clone with no block, scope_unspliced_fn) */
     int fn = scope_unspliced_fn(c, mis[i]);
     if (!k->instantiated || k->is_native_class || fn < 0 || !comp_deconstruct_callable(c, fn)) continue;
-    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d && _t%d.v.p", t, t, ks[i], t);
+    if (k->ary_root > 0)
+      buf_printf(b, "if (sp_bsub_cls_of(_t%d) == %d", t, ks[i]);
+    else
+      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d && _t%d.v.p", t, t, ks[i], t);
     /* (where its def may not have run yet: the dispatcher's answer, which finds none there) */
     CplanCells dc;
     if (cplan_conv_live_cells(c, ks[i], "deconstruct", &dc)) { buf_puts(b, " && "); emit_cells_answer(c, &dc, b); }
@@ -5073,9 +5076,15 @@ static void pm_deconstructed(Compiler *c, int pat, const char *v, int may_md, Bu
       g_cgp.obj_deconstruct_pm_proto = 1;
       buf_puts(&g_pbuf.proc_protos, "static SP_UNUSED sp_RbVal sp_obj_deconstruct_pm(sp_RbVal v);\n");
     }
-    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0 && !sp_poly_is_array_kind(_t%d.cls_id))"
-                  " _t%d = sp_obj_deconstruct_pm(_t%d); _t%d; })",
-               t, t, t, t, t, t);
+    if (program_has_arysub(c))
+      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && !sp_poly_is_array_kind(_t%d.cls_id)"
+                    " && (_t%d.cls_id >= 0 || sp_bsub_cls_of(_t%d) >= 0))"
+                    " _t%d = sp_obj_deconstruct_pm(_t%d); _t%d; })",
+                 t, t, t, t, t, t, t);
+    else
+      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0 && !sp_poly_is_array_kind(_t%d.cls_id))"
+                    " _t%d = sp_obj_deconstruct_pm(_t%d); _t%d; })",
+                 t, t, t, t, t, t);
   }
   else
     buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0"
@@ -5239,7 +5248,10 @@ static void pm_keyed(Compiler *c, int pat, const char *v, Buf *b) {
       t = ++g_tmp;
       buf_puts(b, "({ "); emit_root_rbval(b, t, v, " ");
     }
-    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d && _t%d.v.p", t, t, ks[i], t);
+    if (k->ary_root > 0)
+      buf_printf(b, "if (sp_bsub_cls_of(_t%d) == %d", t, ks[i]);
+    else
+      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d && _t%d.v.p", t, t, ks[i], t);
     /* (where its def may not have run yet: the object as one with none, sp_poly_pat_keyed's) */
     CplanCells kc;
     if (cplan_conv_live_cells(c, ks[i], "deconstruct_keys", &kc)) { buf_puts(b, " && "); emit_cells_answer(c, &kc, b); }
@@ -5253,7 +5265,8 @@ static void pm_keyed(Compiler *c, int pat, const char *v, Buf *b) {
     int dc = m->class_id;
     Buf call = {0};
     Buf self = {0};
-    buf_printf(&self, "%s(sp_%s *)_t%d.v.p", comp_ty_value_obj(c, ty_object(dc)) ? "*" : "", c->classes[dc].c_name, t);
+    if (repr_self_boxed(c, fn)) buf_printf(&self, "_t%d", t);
+    else buf_printf(&self, "%s(sp_%s *)_t%d.v.p", comp_ty_value_obj(c, ty_object(dc)) ? "*" : "", c->classes[dc].c_name, t);
     emit_pm_keys_call(c, fn, pat, self.p, &call);
     free(self.p);
     buf_printf(b, "_t%d = sp_pm_check_deconstruct_keys(", t);
@@ -6567,7 +6580,7 @@ static int emit_pm_cond_array(Compiler *c, PmCx *px, const NodeTable *nt, int pa
       int *dec_subs = NULL, ndec_subs = 0;
       if (!own_dec) {
         int nd = 0;
-        const int *desc = c->classes[cid].ary_root > 0 ? NULL : comp_descendants(c, cid, &nd);
+        const int *desc = comp_descendants(c, cid, &nd);
         dec_subs = nd > 0 ? sp_xmalloc(sizeof(int) * (size_t)nd) : NULL;
         for (int i = 0; i < nd; i++) {
           int k = desc[i];
@@ -6600,7 +6613,10 @@ static int emit_pm_cond_array(Compiler *c, PmCx *px, const NodeTable *nt, int pa
         buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && (", tb);
         for (int k = 0; k < ndec_subs; k++) {
           if (k) buf_puts(b, " || ");
-          buf_printf(b, "_t%d.cls_id == %d", tb, dec_subs[k]);
+          if (c->classes[dec_subs[k]].ary_root > 0)
+            buf_printf(b, "sp_bsub_cls_of(_t%d) == %d", tb, dec_subs[k]);
+          else
+            buf_printf(b, "_t%d.cls_id == %d", tb, dec_subs[k]);
         }
         buf_puts(b, ")) && (");
         char bname[24]; snprintf(bname, sizeof bname, "_t%d", tb);
@@ -16812,8 +16828,8 @@ void emit_load_call(Compiler *c, int id, Buf *b) {
 /* The C name of the loaded flag of the native library a require names:
    its path, with the `.rb` it may carry off and every other character that
    is no letter or digit an underscore ("io/console": sp_loaded_native_io_console) */
-void native_load_flag(const NodeTable *nt, int id, char *buf, size_t n) {
-  const char *path = nt_str(nt, id, "path");
+void native_load_flag(const NodeTable *nt, int id, char *buf, size_t n) { native_path_flag(nt_str(nt, id, "path"), buf, n); }
+void native_path_flag(const char *path, char *buf, size_t n) {
   size_t len = path ? strlen(path) : 0, k = (size_t)snprintf(buf, n, "sp_loaded_native_");
   if (len > 3 && !strcmp(path + len - 3, ".rb")) len -= 3;
   for (size_t i = 0; i < len && k + 1 < n; i++) buf[k++] = isalnum((unsigned char)path[i]) ? path[i] : '_';

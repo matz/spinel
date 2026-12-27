@@ -16753,7 +16753,11 @@ static void emit_load_stmt(Compiler *c, int id, Buf *b, int indent) {
 
 static void emit_class_presence_store(Compiler *c, int id, Buf *b, int indent) {
   int flag = an_class_presence_write(c, id);
-  if (flag) { emit_indent(b, indent); buf_printf(b, "sp_class_present_%d = 1;\n", flag - 1); }
+  if (!flag) return;
+  emit_indent(b, indent);
+  if (g_cgp.subclass_order)
+    buf_printf(b, "if (!sp_class_present_%d) sp_class_present_%d = sp_class_order_next();\n", flag - 1, flag - 1);
+  else buf_printf(b, "sp_class_present_%d = 1;\n", flag - 1);
 }
 
 /* `private_constant :NAME` (or public_constant, deprecate_constant) in the

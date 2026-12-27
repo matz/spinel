@@ -1298,6 +1298,7 @@ typedef struct {
   int has_dyn_syms, obj_range_used, iter_collect_emitted, iter_collect_max_emitted, obj_deconstruct_pm_proto;
   int gen_obj_hash, gen_obj_to_json, gen_obj_to_h, gen_obj_struct_values;
   int gen_cls_answers, gen_obj_with, gen_obj_hashkey, gen_obj_valeq;
+  int subclass_order;   /* presence flags hold the order classes were made (prog_lists_subclasses) */
   int re_init_needed, exc_reinit_hook; /* exc_reinit_hook: builtin exc reopened with initialize (sp_user_exc_reinit) */
   unsigned char *pruned_consts, *pruned_const_nodes;
   int pruned_consts_n, pruned_const_nodes_n, pruned_const_any;

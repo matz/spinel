@@ -47069,6 +47069,17 @@ static int splat_fw_same_scope(const NodeTable *nt, const Scope *s) {
 static int splat_class_reader_entry(const Scope *s, const char *name) {
   return (s->entry == ENTRY_TABLE || s->entry == ENTRY_DISPATCH) && s->is_cmethod && s->class_id >= 0 && bop_class_answers(name, 0, 0);
 }
+/* Is `id` a call on Kernel itself, `Kernel.abort(*a)` (the Kernel arm of
+   `c.abort(*a)` where c may be the module)? It reaches a def of the name on
+   Kernel and no other class's: a Runner#abort(*a) left the splat whole on
+   that arm, and the C call took the Array for the message. */
+static int splat_call_on_kernel(const NodeTable *nt, int id) {
+  int r = nt_ref(nt, id, "receiver");
+  return r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode && nt_name_is(nt, r, SYM_KERNEL);
+}
+static int splat_scope_on_kernel(const Compiler *c, const Scope *s) {
+  return s->class_id >= 0 && sp_streq(c->classes[s->class_id].name, "Kernel");
+}
 /* Is the splat call `id` of `name` one a method of the program's own of
    the name may take with counts other than the builtin's l..h? Its splat
    call reaches such a method as before, rather than the builtin's arms. A
@@ -47079,9 +47090,11 @@ static int splat_class_reader_entry(const Scope *s, const char *name) {
    reaches, whose counts decide. */
 static int splat_program_def_owns(Compiler *c, int id, const char *name, int l, int h) {
   const NodeTable *nt = c->nt;
+  int on_kernel = splat_call_on_kernel(nt, id);
   for (int si = 0; si < c->nscopes; si++) {
     const Scope *s = &c->scopes[si];
     if (!s->name || !sp_streq(s->name, name) || splat_builtin_ctor_other_cnew(c, s, id)) continue;
+    if (on_kernel && !splat_scope_on_kernel(c, s)) continue;
     if (splat_fw_same_scope(nt, s)) continue;
     if (splat_class_reader_entry(s, name)) {
       int to[VER_MAX_ARMS + 1], n = ver_entry_targets(c, si, to, NULL), other = 0;
@@ -48595,9 +48608,11 @@ static int splat_disp_widen_user_scopes(Compiler *c, SplatDispPlan *P) {
       cplan_builtin_call(c, id) || splat_recv_is_builtin_subclass(c, id, cnm))
     return 1;
   size_t cl = strlen(cnm);
+  int on_kernel = splat_call_on_kernel(nt, id);
   for (int si = 0; si < c->nscopes; si++) {
     Scope *s = &c->scopes[si];
     if (!s->name || !sp_streq(s->name, cnm)) continue;
+    if (on_kernel && !splat_scope_on_kernel(c, s)) continue;
     if (recv >= 0 && !s->is_cmethod && class_is_string_sub(c, s->class_id) &&
         (infer_type(c, recv) == TY_STRING || splat_recv_is_to_str_of_self(nt, recv) ||
          (nt_int(nt, recv, "held_recv", 0) > 0 &&

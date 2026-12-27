@@ -1,0 +1,10 @@
+{go: "moves", stop: "halts"}
+"go(1,2)"
+"stop()"
+[["x", :a], ["x", :b]]
+:a
+:b
+[:one, :two]
+:one
+2.0
+3

@@ -75,7 +75,8 @@ typedef enum {
   CT_FX_INDEX_SET,   /* recv[key] = val, recv a constant */
   /* macro mode; frame: the macro frame (CtEnv.frames) the effect ran in */
   CT_FX_DEFINE_METHOD,  /* self's method name (sg: its singleton method), its body block (the call at site's) */
-  CT_FX_ATTR,        /* the attr_* method name, of self (sg: of its singleton class), for attrs[0..nattrs) */
+  CT_FX_ATTR,        /* the attr_* method name, of self (sg: of its singleton class), for attrs[0..nattrs);
+                        or the visibility word name, for the methods attrs name */
   CT_FX_LOCAL,       /* site wrote the frame's local name = val */
   CT_FX_RESIDUAL,    /* statement site, not followed: it runs as written */
   CT_FX_EVAL,        /* site, a class_eval / module_eval on self, runs text name as self's body's code (block: the call whose file and line it takes, or -1) */

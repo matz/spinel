@@ -18902,15 +18902,33 @@ CplanCaptureGuard cplan_capture_guard(Compiler *c, int id, int wrapper, const ch
   else if (!nt_int(c->nt, def, "bam_obj_may_lack", 0)) return g;
   if (builtin_object_method_known(sym) || object_instance_method_name(sym)) return g;
 
-  int n, cap = 0, at = 0;
+  int n, cap = 0, mcap = 0, hcap = 0, at = 0;
   CplanClassArm *arms = cplan_capture_class_arms(c, id, sym, &n);
   for (int k = 0; k < c->nclasses; k++) {
+    int has = 0;
+    if (g.builtin && class_is_exc_subclass(c, k)) {
+      mtab_enter(c);
+      has = comp_method_in_chain(c, k, sym, NULL) >= 0 || ct_accessor_class(c, k, sym) >= 0;
+      mtab_leave(c);
+      /* (a def the run may not have made is not surely there: the runtime's answer stands for it) */
+      CplanPresence pr;
+      if (has && presence_at(c, id, k, CT_REACH, sym, &pr) != PR_CELLS) {
+        SP_VEC_ENSURE(g.exc_has, hcap, g.nexc_has + 1, 4);
+        g.exc_has[g.nexc_has++] = k;
+      }
+    }
     if (at < n && arms[at].cls == k) { at++; continue; }
     const ClassInfo *ci = &c->classes[k];
     if (comp_class_is_module(c, ci) || ci->core_slot >= 0 || ci->rt_family || ci->is_struct ||
-        ci->is_data || ci->is_anon_struct || ci->is_builtin_const || class_is_exc_subclass(c, k)) continue;
+        ci->is_data || ci->is_anon_struct || ci->is_builtin_const) continue;
     if (capture_builtin_answers(c, k, sym) || capture_builtin_root_answers(c, k, sym) ||
         comp_chain_core_answers(c, k, sym)) continue;
+    if (class_is_exc_subclass(c, k)) {
+      if (has || !g.builtin) continue;
+      SP_VEC_ENSURE(g.exc_miss, mcap, g.nexc_miss + 1, 4);
+      g.exc_miss[g.nexc_miss++] = k;
+      continue;
+    }
     SP_VEC_ENSURE(g.missing, cap, g.n + 1, 4);
     g.missing[g.n++] = k;
   }
@@ -20698,11 +20716,25 @@ static int bare_all_raise_of(Compiler *c, int id, int report, const int *sel, in
   if (report && g_plan_check && n > 0) cplan_served("bare-arm");
   return n > 0 && !held;
 }
-/* (every self the call may run on: cplan_bare_selves', else, in a method of the roots, bare_root_list's) */
+/* (a name the core gives no method and nothing in the program makes one of, in a program with no method_missing: a call
+   of it misses on every object) */
+static int bare_name_unmade(Compiler *c, const char *nm) {
+  return nm && !core_method_name_any(nm) && !bop_core_name(nm) && !elab_method_versions(c, nm) && an_name_never_made(c, nm) &&
+         an_name_binder_free(c, nm) && an_name_binder_free(c, METHOD_MISSING_NAME);
+}
+/* (does call id, in a top-level method, which any object's method may call, miss on every object?) */
+static int bare_top_def_misses(Compiler *c, int id) {
+  const Scope *s = comp_scope_of(c, id);
+  return cplan_bare_site(c, id) && s && s->name && !prog_is_top_scope(c, s) && s->class_id < 0 && !s->is_cmethod &&
+         bare_name_unmade(c, nt_str(c->nt, id, "name"));
+}
+/* (every self the call may run on: cplan_bare_selves', else, in a method of the roots, bare_root_list's, else, in a
+   top-level method, any object) */
 static int bare_all_raise(Compiler *c, int id, int report) {
   if (bare_refusal_kept(c, id)) return 0;
   int sel[64], *root = NULL, rcap = 0, n = cplan_bare_selves(c, id, sel, 64);
   if (n < 0) n = bare_root_list(c, id, &root, &rcap, NULL);
+  if (n < 0 && bare_top_def_misses(c, id)) return 1;
   int r = bare_all_raise_of(c, id, report, root ? root : sel, n);
   free(root);
   return r;
@@ -20953,7 +20985,12 @@ int cplan_bare_raises(Compiler *c, int id) {
 /* See call_plan.h. */
 int cplan_bare_raises_at(Compiler *c, int id, int iec) {
   const NodeTable *nt = c->nt;
-  if (id < 0 || nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0) return 0;
+  if (id < 0 || nt_kind(nt, id) != NK_CallNode) return 0;
+  int recv = nt_ref(nt, id, "receiver");
+  /* (written on self, or put there where a top-level method is copied into a class) */
+  if (recv >= 0)
+    return nt_kind(nt, recv) == NK_SelfNode && nt_ref(nt, id, "block") < 0 && bare_name_unmade(c, nt_str(nt, id, "name")) &&
+           cplan_bare_raises(c, id);
   /* (in an instance_eval block: self's class has lost the name to an included module's undef, and no top-level method
      stands for it) */
   if (iec >= 0 && !nt_str(nt, id, "vis_enforce") && nt_ref(nt, id, "block") < 0) {
@@ -20963,7 +21000,10 @@ int cplan_bare_raises_at(Compiler *c, int id, int iec) {
         call_target(c, id, -1, nm, CT_TOP | CT_INCLUDED, NULL) < 0)
       return 1;
   }
-  if (!nt_str(nt, id, "vis_enforce")) return nt_ref(nt, id, "block") < 0 ? cplan_bare_raises(c, id) : bare_all_undef_raise(c, id);
+  /* (a `&b` runs ahead of the lookup, among the operands of the raise) */
+  int blk = nt_ref(nt, id, "block");
+  if (!nt_str(nt, id, "vis_enforce"))
+    return blk < 0 || nt_kind(nt, blk) == NK_BlockArgumentNode ? cplan_bare_raises(c, id) : bare_all_undef_raise(c, id);
   BareVisRaise v = cplan_bare_vis_raise(c, id, iec, 0);
   return v.inst || v.cls;
 }

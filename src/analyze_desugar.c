@@ -21914,6 +21914,17 @@ static int dsend_pick_computed_candidates(Compiler *c, NodeTable *nt, DsendSite 
     st->obj_recv = ty_object_class(rt);
     st->nown = dsend_receiver_names(c, st->obj_recv, 1, &st->own);
     dsend_add_mixed_names(c, st->obj_recv, &st->own, &st->nown);
+    /* (Object's `method` too where the program spells the name, as a boxed receiver's candidates have it; not
+       a name of dsend_receiver_names, whose every `x.method(name)` would capture `method` itself) */
+    for (int k = 0; k < ncand; k++) {
+      if (!sp_streq(cand[k], "method")) continue;
+      int have = 0;
+      for (int j = 0; j < st->nown && !have; j++) have = sp_streq(st->own[j], "method");
+      if (have) break;
+      st->own = (char **)sp_xrealloc(st->own, sizeof(char *) * (size_t)(st->nown + 1));
+      st->own[st->nown++] = sp_xstrdup("method");
+      break;
+    }
   }
   else if (ty_is_untyped(rt) || rt == TY_VOID) {
     int cap = 0; ANameHash seen = {0};
@@ -67434,6 +67445,49 @@ static int mm_value_may_be_nil(Compiler *c, int n) {
     .on_vp_special = mm_nil_vp_special
   };
   return vo_walk_run(c, &cfg, n, c);
+}
+/* mm_value_may_be_nil_node, with each method a call may run (an override of a subclass too) asked by its `return`s as
+   well as its last value */
+static VoAction mm_answer_may_be_nil_node(VoWalk *w, int n, int depth, void *ud) {
+  Compiler *c = ud;
+  const NodeTable *nt = c->nt;
+  const char *cn = nt_kind(nt, n) == NK_CallNode ? nt_str(nt, n, "name") : NULL;
+  int r = cn ? nt_ref(nt, n, "receiver") : -1, k = -1, mi = -1;
+  if (cn && (r < 0 || nt_kind(nt, r) == NK_SelfNode)) {
+    const Scope *s = comp_scope_of(c, n);
+    mi = comp_self_call_mi(c, n, cn);
+    k = s && !s->is_cmethod ? s->class_id : -1;
+  }
+  else if (cn && ty_is_object(infer_type(c, r))) {
+    k = ty_object_class(infer_type(c, r));
+    mi = call_target(c, n, k, cn, 0, NULL);
+  }
+  if (mi < 0 || c->scopes[mi].def_node < 0) return mm_value_may_be_nil_node(w, n, depth, ud);
+  if (mm_def_may_answer_nil(w, nt, c->scopes[mi].def_node, depth)) return VO_STOP_1;
+  int nd = 0;
+  const int *ds = k >= 0 ? comp_descendants(c, k, &nd) : NULL;
+  for (int i = 0; i < nd; i++) {
+    int kmi = call_target(c, n, ds[i], cn, 0, NULL);
+    if (kmi >= 0 && kmi != mi && c->scopes[kmi].def_node >= 0 &&
+        mm_def_may_answer_nil(w, nt, c->scopes[kmi].def_node, depth)) return VO_STOP_1;
+  }
+  return VO_STOP_0;
+}
+/* May call v answer nil, by what the methods it runs say? Asked while the types settle, ahead of the nil marks. */
+int call_answer_may_be_nil(Compiler *c, int v) {
+  if (v < 0 || nt_kind(c->nt, v) != NK_CallNode) return 0;
+  IMEMO_DEP_GLOBAL();
+  VoConfig cfg = {
+    .flags = VO_FOLLOW_VP | VO_VP_FOLLOW_RETURN | VO_FOLLOW_LOCALS | VO_LOCAL_PLAIN_ONLY,
+    .max_depth = 12,
+    .is_pred = 1,
+    .absorb = 1,
+    .capped_val = 0,
+    .cycle_val = 0,
+    .on_node = mm_answer_may_be_nil_node,
+    .on_vp_special = mm_nil_vp_special
+  };
+  return vo_walk_run(c, &cfg, v, c);
 }
 /* A method NilClass has, called on a value typed as one class of the
    program's that may also be nil (mm_value_may_be_nil): nil's answer is

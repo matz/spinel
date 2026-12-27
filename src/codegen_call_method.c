@@ -4494,6 +4494,17 @@ static void emit_bm_self_keep_close(Compiler *c, int recv, int set_cls, TyKind s
   buf_puts(b, ").cls_id)");
 }
 
+/* whether the boxed value in _t<tv> is an exception of one of the program's n classes in cls */
+static void emit_exc_of_classes(Compiler *c, const int *cls, int n, int tv, Buf *b) {
+  buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_EXCEPTION && (0", tv, tv);
+  for (int i = 0; i < n; i++) {
+    buf_printf(b, " || !strcmp(sp_poly_class_name(_t%d), ", tv);
+    emit_str_literal(b, class_ruby_name(c, cls[i]));
+    buf_puts(b, ")");
+  }
+  buf_puts(b, "))");
+}
+
 /* Does arm scope a take what dispatcher scope d takes, and answer as it does? */
 static int cond_arm_same_shape(Compiler *c, const Scope *d, const Scope *a) {
   if (a->nparams != d->nparams || a->rest_idx != d->rest_idx || a->kwrest_idx != d->kwrest_idx ||
@@ -4663,10 +4674,27 @@ static void emit_capture_miss(Compiler *c, int id, CplanCaptureGuard g, const ch
     if (g.n || g.builtin) buf_puts(b, " || ");
   }
   if (g.builtin) {
+    if (g.nexc_has) buf_puts(b, "(");
     buf_printf(b, "%s(_t%d, ", g.builtin == CP_BAM_NEVER ? "sp_poly_lacks_never_made" : "sp_poly_lacks_builtin_method", tv);
     emit_str_literal(b, sym);
     buf_puts(b, ")");
+    /* (a KeyError#key or the like the runtime calls missing, on a class that defines it) */
+    if (g.nexc_has) {
+      buf_puts(b, " && !");
+      emit_exc_of_classes(c, g.exc_has, g.nexc_has, tv, b);
+      buf_puts(b, ")");
+    }
+    /* (an object of a program exception class that lacks the name, as its builtin surface does) */
+    if (g.nexc_miss) {
+      buf_puts(b, " || (");
+      emit_exc_of_classes(c, g.exc_miss, g.nexc_miss, tv, b);
+      buf_printf(b, " && !sp_poly_responds_builtin(_t%d, ", tv);
+      emit_str_literal(b, sym);
+      buf_puts(b, "))");
+    }
   }
+  free(g.exc_has);
+  free(g.exc_miss);
   if (g.n) {
     if (g.builtin) buf_puts(b, " || ");
     buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && ({ int _miss = 0; switch (_t%d.cls_id) {", tv, tv);

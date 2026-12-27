@@ -9188,6 +9188,29 @@ static int lr_block_def(Compiler *c, int n, int *blocks, int any) {
   return -1;
 }
 
+/* Does def write its block parameter bp, named bn, in its body or its
+   parameters? Every ask of a block passed on in the def reads it, and it
+   walks the whole def, so the table keeps it (NtBlockParams) */
+static int lr_block_param_written(const NodeTable *nt, int def, int bp, const char *bn) {
+  struct NtBlockParams *b = nt->block_params;
+  if (!b) b = ((NodeTable *)nt)->block_params = sp_xcalloc(1, sizeof *b);
+  unsigned long edits = nt->edits - nt->int_edits;
+  if (!b->cur || b->ver != nt->version || b->edits != edits) {
+    if (++b->cur > UINT_MAX / 2) { memset(b->mark, 0, sizeof *b->mark * (size_t)b->cap); b->cur = 1; }
+    b->ver = nt->version; b->edits = edits;
+  }
+  if (bp >= b->cap) {
+    int cap = b->cap > 0 ? b->cap : 1024;
+    while (cap <= bp) cap *= 2;
+    b->mark = sp_xrealloc(b->mark, sizeof *b->mark * (size_t)cap);
+    memset(b->mark + b->cap, 0, sizeof *b->mark * (size_t)(cap - b->cap));
+    b->cap = cap;
+  }
+  if (b->mark[bp] / 2 != b->cur)
+    b->mark[bp] = b->cur * 2 + (lr_local_written(nt, nt_ref(nt, def, "body"), bn) || lr_local_written(nt, nt_ref(nt, def, "parameters"), bn));
+  return b->mark[bp] & 1;
+}
+
 /* Is block argument n (`&b`, `&`) the block its def was called with,
    passed on as it came: of the def's block parameter (lr_block_def), the
    anonymous one, or a named one the def never writes? That block is the
@@ -9206,7 +9229,7 @@ static int lr_block_passed_on(Compiler *c, int n, int any) {
   /* (read at the depth of the def's scope: a block between that declares
      the name holds its own) */
   return bn && nt_kind(nt, e) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, e, "name"), bn) &&
-         nt_int(nt, e, "depth", 0) == blocks && !lr_local_written(nt, nt_ref(nt, def, "body"), bn) && !lr_local_written(nt, pn, bn);
+         nt_int(nt, e, "depth", 0) == blocks && !lr_block_param_written(nt, def, bp, bn);
 }
 
 /* What may node n, run, do (lr_body_defines): 0 nothing, LR_OPAQUE_WRITES
@@ -32241,12 +32264,42 @@ int elab_source_const_opaque(Compiler *c, const char *name) {
 }
 
 static int lr_builtin_consts(Compiler *c, int cls);
+/* Does the program take a builtin module that has constants (Math, Process) as a value, `extend Math`,
+   `M = Math`? One that it only calls (`Math.sqrt(x)`) or reads a constant of (`Math::PI`) no class extends. */
+static int lr_const_module_handed(Compiler *c, const int *par) {
+  static const NodeKind kinds[] = { NK_ConstantReadNode, NK_ConstantPathNode };
+  const NodeTable *nt = c->nt;
+  for (int q = 0; q < 2; q++) {
+    int n = 0;
+    const int *v = nt_nodes_of_kind(nt, kinds[q], &n);
+    for (int i = 0; i < n; i++) {
+      const char *nm = lr_written_name(nt, v[i]);
+      if (!nm || !is_builtin_module_name(nm) || is_constless_builtin_name(nm)) continue;
+      int u = par[v[i]];
+      if (u < 0) continue;
+      NodeKind uk = nt_kind(nt, u);
+      if (uk == NK_ConstantPathNode || (uk == NK_CallNode && nt_ref(nt, u, "receiver") == v[i])) continue;
+      return 1;
+    }
+  }
+  return 0;
+}
+/* Is node s a `class << self` that stands in a class or module body itself (not in a method or a block)? */
+static int lr_sclass_of_body(const NodeTable *nt, const int *par, int s) {
+  if (nt_kind(nt, nt_ref(nt, s, "expression")) != NK_SelfNode) return 0;
+  int a = par[s];
+  while (a >= 0 && nt_kind(nt, a) == NK_StatementsNode) a = par[a];
+  return a >= 0 && nt_is_class_or_mod_kind(nt_kind(nt, a));
+}
 /* See analyze.h. */
 int elab_scopes_hold_builtin_consts(Compiler *c, int node) {
   const int *par = comp_parent_map(c);
   for (int a = node >= 0 ? par[node] : -1; a >= 0; a = par[a]) {
     NodeKind k = nt_kind(c->nt, a);
-    if (k == NK_SingletonClassNode) return 1;
+    if (k == NK_SingletonClassNode) {
+      if (!lr_sclass_of_body(c->nt, par, a) || lr_const_module_handed(c, par)) return 1;
+      continue;
+    }
     if (!nt_is_class_or_mod_kind(k)) continue;
     int ci = elab_header_class(c, a, NULL, NULL);
     if (ci < 0 || lr_builtin_consts(c, ci)) return 1;

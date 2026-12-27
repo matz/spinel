@@ -29312,6 +29312,8 @@ static TyKind bs_join_val(Compiler *c, TyKind a, int v, char *flags) {
      the parameter as the box's (Struct#each yielding a member left nil) */
   else if (g_promote_mode && (t == TY_POLY || t == TY_INT || t == TY_FLOAT) && promote_boxed_var_read(c, v))
     *flags |= BS_NIL;
+  /* ... and so is a method's Integer answer, once the types settle, too late for the parameter */
+  else if (g_promote_mode && t == TY_INT && call_answer_may_be_nil(c, v)) *flags |= BS_NIL;
   return bs_join(a, t);
 }
 
@@ -29442,6 +29444,7 @@ void block_site_types(Compiler *c, const BlockSig *s, const int *av, int ac,
     BlockKwPlace kw;
     block_kw_place(c, s, kwh, k, &kw);
     TyKind t = kw.vn >= 0 ? bs_value(c, kw.vn) : TY_UNKNOWN;
+    if (g_promote_mode && t == TY_INT && call_answer_may_be_nil(c, kw.vn)) t = TY_POLY;   /* (as bs_join_val's) */
     int en = 0, x; const int *els = kwh >= 0 ? nt_arr(nt, kwh, "elements", &en) : NULL;
     for (int e = 0; e < en; e++) {
       if (!block_kw_spread(nt, els[e], &x)) continue;
@@ -33740,12 +33743,23 @@ static void ple_build(Compiler *c) {
     int an = 0; const int *av = nt_arr(nt, ca, "arguments", &an);
     for (int k = 0; k < an; k++) ple_mark_escaped(c, av[k]);
   }
-  /* `f.to_proc`: a Proc's to_proc is the Proc itself, called from wherever the answer goes (`f.to_proc.call(x)` is no
-     `.call` site of the literal) */
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    const char *tn = nt_str(nt, id, "name");
-    if (tn && sp_streq(tn, "to_proc") && nt_ref(nt, id, "arguments") < 0) ple_mark_escaped(c, nt_ref(nt, id, "receiver"));
+  /* What a yield hands its block, a super its method, and a next or a break the call it leaves goes the same way: the
+     lambda is called through whatever holds it there */
+  static const NodeKind handing[] = { NK_YieldNode, NK_SuperNode, NK_NextNode, NK_BreakNode };
+  for (unsigned q = 0; q < sizeof handing / sizeof handing[0]; q++) {
+    NT_FOREACH_KIND(nt, handing[q], id) {
+      int an; const int *av = nt_call_args(nt, id, &an);
+      for (int k = 0; k < an; k++) ple_mark_escaped(c, av[k]);
+    }
   }
+  /* `f.to_proc` and the like answer the Proc itself or its copy, called from wherever the answer goes (`f.to_proc.call(x)`
+     is no `.call` site of the literal), and then and tap hand it to their block */
+  static const char *const itself_names[] = { "to_proc", "itself", "freeze", "dup", "clone", "then", "yield_self", "tap", NULL };
+  for (int q = 0; itself_names[q]; q++)
+    for (int id = an_calls_named_first(c, itself_names[q]); id >= 0; id = an_calls_named_next(id))
+      if (nt_kind(nt, id) == NK_CallNode) ple_mark_escaped(c, nt_ref(nt, id, "receiver"));
+  /* (no `.call` site finds the literal a class variable holds) */
+  NT_FOREACH_KIND(nt, NK_ClassVariableWriteNode, id) ple_mark_escaped(c, nt_ref(nt, id, "value"));
   /* `m(&callable)`: a block argument rides the block slot rather than the
      argument list, so this scan never saw it. Handed to a user method it is
      invoked through the type-erased ABI like any other escaping proc, and

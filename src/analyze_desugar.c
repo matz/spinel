@@ -11113,6 +11113,10 @@ static int cvb_names_other_ns(const NodeTable *nt, int n) {
    class that surely is not Object? */
 static int cvb_own_proc_class(const NodeTable *nt, int cl) {
   int cp = nt_ref(nt, cl, "constant_path");
+  /* (only a class named Proc, in a program that never sets a constant of that name: an alias such as
+     `P = ::Proc` or `Proc = ::Proc` in a module reopens Proc itself) */
+  if (cp < 0 || !nt_str(nt, cp, "name") || !sp_streq(nt_str(nt, cp, "name"), "Proc") || cvb_may_set_const(nt, "Proc"))
+    return 0;
   if (cp >= 0 && nt_kind(nt, cp) == NK_ConstantPathNode) return cvb_names_other_ns(nt, nt_ref(nt, cp, "parent"));
   if (cp < 0 || nt_kind(nt, cp) != NK_ConstantReadNode) return 0;
   static const NodeKind nks[] = { NK_ClassNode, NK_ModuleNode, NK_SingletonClassNode };
@@ -11151,7 +11155,7 @@ static int cvb_proc_may_define(const NodeTable *nt, const char *nm) {
 static const char *cvb_sym_or_str(const NodeTable *nt, int n) {
   NodeKind k = n >= 0 ? nt_kind(nt, n) : NK_NilNode;
   if (k != NK_SymbolNode && k != NK_StringNode) return NULL;
-  return nt_str(nt, n, k == NK_SymbolNode ? "value" : "unescaped");
+  return nt_str(nt, n, k == NK_SymbolNode ? "value" : "content");
 }
 /* Does the program define or alias a method named mk (the literal's `proc` or `lambda`) anywhere? depth bounds the
    alias chain it follows. */
@@ -11299,7 +11303,8 @@ static NtWalkAction cvb_count_runs_cb(const NodeTable *nt, int id, int depth, vo
           nt_name_is2(nt, id, SYM_PROC_M, SYM_LAMBDA) && !cvb_own_maker(nt, nt_str(nt, id, "name")))
         return NT_WALK_CONTINUE;
       break;
-    case NK_ArrayNode: case NK_HashNode: case NK_AssocNode: case NK_KeywordHashNode: case NK_ArgumentsNode:
+    /* (not a Hash, whose keys run hash and eql?: `{key => 1}`) */
+    case NK_ArrayNode: case NK_ArgumentsNode:
     case NK_LocalVariableWriteNode: case NK_InstanceVariableWriteNode: case NK_GlobalVariableWriteNode:
     case NK_ClassVariableWriteNode: case NK_ConstantWriteNode: case NK_ParenthesesNode: case NK_StatementsNode:
     case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode: case NK_IntegerNode: case NK_FloatNode:

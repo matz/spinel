@@ -54,3 +54,17 @@ class I
   x = [@n, -> { private }[], -> { @n = 5; private }.call]
   p x
 end
+# A Hash key's hash runs between a kept literal and a later .call.
+class HK
+  def hash
+    $seen = HK2.public_method_defined?(:g)
+    1
+  end
+end
+class HK2
+  private
+  key = HK.new
+  x = [-> { private }[], {key => 1}, -> { public }.call]
+  def g = 1
+end
+p $seen

@@ -9718,8 +9718,11 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
         int stp = nt_int(nt, bex, "stp_arity", 0);
         /* (a lambda keeps its arity check and its own `return` and `break`, and a `break` in a proc given to
            loop raises LocalJumpError, as a proc in a local does: the callable stays a value, called by the
-           block desugar_value_callable_forwards makes) */
-        if (lname && (is_proc_constructor(lname)) && (stp || !is_lambda_constructor(lname)) &&
+           block desugar_value_callable_forwards makes; and lambda takes a written block only, not a proc's) */
+        int via = 0;
+        const char *rcn = recv >= 0 ? key_name(c, recv) : NULL;
+        int to_lambda = is_lambda_constructor(call_sent_name(nt, id, &via)) && !stp && (recv < 0 || (rcn && sp_streq(rcn, "Kernel")));
+        if (!to_lambda && lname && (is_proc_constructor(lname)) && (stp || !is_lambda_constructor(lname)) &&
             nt_ref(nt, bex, "receiver") < 0 && lblk >= 0 &&
             nt_kind(nt, lblk) == NK_BlockNode &&
             !(recv < 0 && sp_streq(nm, "loop") && (stp || vp_first_jump(nt, lblk, VJ_BREAK) >= 0))) {

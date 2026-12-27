@@ -6698,6 +6698,54 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
   return 0;
 }
 
+/* The Proc of a `&x` handed to proc, lambda or Proc.new: the block is a forwarded proc, not a literal. Ruby returns
+   that proc as-is (preserving its lambda? flag), so the forwarded expression is emitted directly rather than wrapped
+   in a fresh non-lambda proc. 0 where no arm knows it. */
+static int emit_proc_of_block_arg(Compiler *c, int _blk, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int _fwd = nt_ref(nt, _blk, "expression");
+  /* forwarding the enclosing (inlined) method's block param
+     (`Proc.new(&b)` inside `def make(&b)`): the real block is the
+     one handed to the inline splice -- the literal, materialized
+     there, or the proc the caller passed (forwarded_real_proc) --
+     as the param's own name does not exist in the spliced context.
+     None is CRuby's ArgumentError (`as_proc()` of
+     `def as_proc(&b) = proc(&b)`) */
+  int _fb = _fwd >= 0 ? resolve_forwarded_block(c, _blk) : _blk;
+  if (_fb != _blk) {
+    if (_fb >= 0) { emit_proc_literal(c, _fb, b); return 1; }
+    const char *_rp = forwarded_real_proc(_blk, _fb);
+    int tp = ++g_tmp;
+    buf_printf(b, "({ sp_Proc *_t%d = %s; if (!_t%d)"
+                  " sp_raise_cls(\"ArgumentError\", \"tried to create Proc object without a block\");"
+                  " _t%d; })", tp, _rp ? _rp : "NULL", tp, tp);
+    return 1;
+  }
+  if (_fwd >= 0 && repr_as_ty(c, _fwd) == TY_PROC) { emit_expr(c, _fwd, b); return 1; }
+  /* a Method or a curry converts as `&m` does, to the lambda its
+     to_proc answers (a fresh literal here yielded to no block: nil) */
+  if (_fwd >= 0 && repr_as_ty(c, _fwd) == TY_METHOD) {
+    buf_puts(b, "sp_method_to_proc("); emit_expr(c, _fwd, b); buf_puts(b, ")"); return 1;
+  }
+  if (_fwd >= 0 && repr_as_ty(c, _fwd) == TY_CURRY) {
+    buf_puts(b, "sp_curry_to_proc("); emit_expr(c, _fwd, b); buf_puts(b, ")"); return 1;
+  }
+  /* a boxed one (the block argument's conversion, __blk_conv, of a
+     value that may be no Proc): the Proc it holds, as it is, a
+     Method's, a curry's or a Hash's Proc (sp_poly_to_block), and nil's
+     ArgumentError */
+  if (_fwd >= 0 && repr_of(c, _fwd).kind == RK_BOXED) {
+    int tp = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", tp); emit_boxed(c, _fwd, b);
+    buf_printf(b, "; if (_t%d.tag == SP_TAG_NIL)"
+                  " sp_raise_cls(\"ArgumentError\", \"tried to create Proc object without a block\");"
+                  " sp_poly_to_block(_t%d); })", tp, tp);
+    return 1;
+  }
+  if (g_cg.yield.block_id >= 0) { emit_proc_literal(c, g_cg.yield.block_id, b); return 1; }
+  return 0;
+}
+
 /* a proc { } / lambda { } / Proc.new { } literal: a first-class Proc value */
 int emit_call_proc_literal_arms(Compiler *c, int id, Buf *b, const NodeTable *nt) {
   /* proc {} / lambda {} / Proc.new {} literal -> a first-class Proc value.
@@ -6713,52 +6761,14 @@ int emit_call_proc_literal_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         is_proc_new(nt_str(nt, _pr_recv, "name"), _pr_nm))
       is_literal = 1;
     if (is_literal) {
-      /* proc(&x) / Proc.new(&x): the block is a forwarded proc, not a literal.
-         Ruby returns that proc as-is (preserving its lambda? flag), so emit the
-         forwarded expression directly rather than wrapping it in a fresh
-         non-lambda proc. */
       int _blk = nt_call_block_arg(nt, id);
       if (_blk >= 0) {
-        int _fwd = nt_ref(nt, _blk, "expression");
-        /* forwarding the enclosing (inlined) method's block param
-           (`Proc.new(&b)` inside `def make(&b)`): the real block is the
-           one handed to the inline splice -- the literal, materialized
-           there, or the proc the caller passed (forwarded_real_proc) --
-           as the param's own name does not exist in the spliced context.
-           None is CRuby's ArgumentError (`as_proc()` of
-           `def as_proc(&b) = proc(&b)`) */
-        int _fb = _fwd >= 0 ? resolve_forwarded_block(c, _blk) : _blk;
-        if (_fb != _blk) {
-          if (_fb >= 0) { emit_proc_literal(c, _fb, b); return 1; }
-          const char *_rp = forwarded_real_proc(_blk, _fb);
-          int tp = ++g_tmp;
-          buf_printf(b, "({ sp_Proc *_t%d = %s; if (!_t%d)"
-                        " sp_raise_cls(\"ArgumentError\", \"tried to create Proc object without a block\");"
-                        " _t%d; })", tp, _rp ? _rp : "NULL", tp, tp);
-          return 1;
-        }
-        if (_fwd >= 0 && repr_as_ty(c, _fwd) == TY_PROC) { emit_expr(c, _fwd, b); return 1; }
-        /* a Method or a curry converts as `&m` does, to the lambda its
-           to_proc answers (a fresh literal here yielded to no block: nil) */
-        if (_fwd >= 0 && repr_as_ty(c, _fwd) == TY_METHOD) {
-          buf_puts(b, "sp_method_to_proc("); emit_expr(c, _fwd, b); buf_puts(b, ")"); return 1;
-        }
-        if (_fwd >= 0 && repr_as_ty(c, _fwd) == TY_CURRY) {
-          buf_puts(b, "sp_curry_to_proc("); emit_expr(c, _fwd, b); buf_puts(b, ")"); return 1;
-        }
-        /* a boxed one (the block argument's conversion, __blk_conv, of a
-           value that may be no Proc): the Proc it holds, as it is, a
-           Method's, a curry's or a Hash's Proc (sp_poly_to_block), and
-           nil's ArgumentError */
-        if (_fwd >= 0 && repr_of(c, _fwd).kind == RK_BOXED) {
-          int tp = ++g_tmp;
-          buf_printf(b, "({ sp_RbVal _t%d = ", tp); emit_boxed(c, _fwd, b);
-          buf_printf(b, "; if (_t%d.tag == SP_TAG_NIL)"
-                        " sp_raise_cls(\"ArgumentError\", \"tried to create Proc object without a block\");"
-                        " sp_poly_to_block(_t%d); })", tp, tp);
-          return 1;
-        }
-        if (g_cg.yield.block_id >= 0) { emit_proc_literal(c, g_cg.yield.block_id, b); return 1; }
+        /* (lambda takes a block argument's Proc only where it is a lambda already) */
+        Buf pb; memset(&pb, 0, sizeof pb);
+        int done = emit_proc_of_block_arg(c, _blk, &pb), chk = done && is_lambda_constructor(_pr_nm);
+        if (done) buf_printf(b, chk ? "sp_lambda_of(%s)" : "%s", pb.p ? pb.p : "NULL");
+        free(pb.p);
+        if (done) return 1;
       }
       emit_proc_literal(c, id, b); return 1;
     }

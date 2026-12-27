@@ -1,0 +1,36 @@
+ArgumentError: the lambda method requires a literal block
+ArgumentError: the lambda method requires a literal block
+ArgumentError: the lambda method requires a literal block
+ArgumentError: the lambda method requires a literal block
+ArgumentError: the lambda method requires a literal block
+ArgumentError: the lambda method requires a literal block
+ArgumentError: the lambda method requires a literal block
+ArgumentError: the lambda method requires a literal block
+ArgumentError: the lambda method requires a literal block
+ArgumentError: the lambda method requires a literal block
+ArgumentError: tried to create Proc object without a block
+ArgumentError: the lambda method requires a literal block
+ArgumentError: the lambda method requires a literal block
+TypeError: no implicit conversion of Integer into Proc
+ArgumentError: the lambda method requires a literal block
+true
+8
+true
+10
+"A"
+3
+12
+14
+true
+true
+true
+1
+7
+ArgumentError: tried to create Proc object without a block
+ArgumentError: tried to create Proc object without a block
+ArgumentError: tried to create Proc object without a block
+ArgumentError: tried to create Proc object without a block
+ArgumentError: tried to create Proc object without a block
+ArgumentError: tried to create Proc object without a block
+ArgumentError: tried to create Proc object without a block
+ArgumentError: tried to create Proc object without a block

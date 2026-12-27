@@ -151,9 +151,13 @@ repository (no server) mapping names to repos and releases:
 <https://github.com/matz/spin-index>. Constraints are `"~> 1.2"`
 (pessimistic), `">= 1.2.3"`, an exact version, or `"*"`.
 
-Selection is MVS: `spin` picks the **lowest** release satisfying the
-constraint, so a build without a lockfile is still deterministic;
-`spin.lock` then pins the exact commit. `spin search [term]` lists index
+Selection is MVS: `spin` picks the **lowest** release satisfying each
+constraint the dependency graph puts on the package, so a build without a
+lockfile is still deterministic, whatever the order of the manifests;
+`spin.lock` then pins the exact commit. When the packages name different
+sources for one dependency (a path, a git URL or ref, the index), the source
+in the application's own `spin.toml` is used, and without one `spin` stops
+with an error. `spin search [term]` lists index
 entries. Set `SPIN_INDEX` to use another index (a `file://` URL works); each index
 URL is cached in its own clone under `~/.cache/spin/`.
 
@@ -242,8 +246,7 @@ down is what puts it in the report from then on.
 Index entries also carry **probe records** -- which compiler build a release
 passed or failed its tests under (`spin publish` records a pass for your
 build automatically; `spinel --version` prints the build revision). When
-you depend on a release with a recorded failure, resolution warns before
-fetching -- strongly when the failure was recorded against your exact
+you depend on a release with a recorded failure, resolution warns -- strongly when the failure was recorded against your exact
 compiler build -- but never blocks: your own build is the final answer.
 
 ### spin.lock

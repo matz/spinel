@@ -198,6 +198,29 @@ def spinel_rev
 end
 
 
+# A git URL as a manifest or SPIN_INDEX writes it, for git: the blanks at its
+# ends dropped, and a leading "~/" the home directory. The word is quoted, so
+# the shell does neither.
+def git_url(url)
+  u = url.strip
+  u.start_with?("~/") ? ENV["HOME"].to_s + u[1..-1].to_s : u
+end
+
+# A git URL as it is compared: what git_url gives, less a "file://" before a
+# path and the slashes at the end, which name the same repository.
+def git_source(url)
+  u = git_url(url)
+  u = u[7..-1].to_s if u.start_with?("file:///")
+  u = u[0..-2].to_s while u.length > 1 && u.end_with?("/")
+  # a remote address (a URL, or user@host:path) names one repository with
+  # and without ".git" on the usual hosts; a local path does not
+  colon = u.index(":")
+  slash = u.index("/")
+  remote = colon != nil && (slash == nil || colon < slash) && !u.start_with?("file:")
+  u = u[0..-5].to_s if remote && u.end_with?(".git")
+  u
+end
+
 # --- index (M3) ----------------------------------------------------------------
 # The index is a git repo, not a server (R5): packages/<name>.toml maps a name
 # its repo plus [[release]] version/ref entries. Selection is MVS: the LOWEST
@@ -231,15 +254,15 @@ def index_dir(offline)
   url = spin_index_url
   d = File.join(d, index_cache_name(url))
   if Dir.exist?(File.join(d, ".git"))
-    origin = sh_read("git -C " + d + " remote get-url origin")
-    return d if origin == url
+    origin = sh_read("git -C " + sh_word(d) + " remote get-url origin")
+    return d if origin == git_url(url)
     # Cloned from another index: before caches were per URL, "index" served
     # every SPIN_INDEX. It is only a cache, so it is replaced, never read.
     spin_die("--offline: the cached index is " + origin + ", not " + url + " (spin fetch online first)") if offline
-    system("rm -rf " + d)
+    system("rm -rf " + sh_word(d))
   end
   spin_die("--offline: no cached index (spin fetch first)") if offline
-  ok = system("git clone -q --depth 1 #{url} #{d}")
+  ok = system("git clone -q --depth 1 -- " + sh_word(git_url(url)) + " " + sh_word(d))
   spin_die("cannot clone the index: " + url) unless ok
   d
 end
@@ -247,7 +270,7 @@ end
 def index_refresh(offline)
   return if offline
   d = index_dir(false)
-  system("git -C #{d} pull -q --ff-only 2>/dev/null")  # offline-tolerant: stale is usable
+  system("git -C " + sh_word(d) + " pull -q --ff-only 2>/dev/null")  # offline-tolerant: stale is usable
 end
 
 # "1.2.3" <=> "1.10" as numeric components; missing parts are 0
@@ -288,14 +311,13 @@ def version_satisfies(v, cons)
   vcmp(v, c) == 0
 end
 
-# MVS pick from packages/<name>.toml: lowest release satisfying the constraint.
-# Returns "version\nrepo\nref" ("" when nothing matches).
-def index_select(dep, cons, offline)
-  gf = File.join(index_dir(offline), "packages", dep + ".toml")
-  spin_die("not in the index: " + dep + " (spin add " + dep + " --git URL is the escape hatch)") unless File.exist?(gf)
-  gdoc = TomlDoc.parse(File.read(gf))
-  repo = gdoc.get("", "repo")
-  spin_die("index entry for " + dep + " lacks a repo") if repo == ""
+def satisfies_each(v, cons)
+  cons.all? { |c| version_satisfies(v, c) }
+end
+
+# MVS pick from packages/<name>.toml: the lowest release satisfying each of
+# the constraints. Returns "version\nref" ("" when nothing matches).
+def index_select(gdoc, cons)
   n = gdoc.array_len("release")
   sel_v = ""
   sel_r = ""
@@ -304,7 +326,7 @@ def index_select(dep, cons, offline)
     t = "release." + i.to_s
     v = gdoc.get(t, "version")
     r = gdoc.get(t, "ref")
-    if v != "" && r != "" && version_satisfies(v, cons)
+    if v != "" && r != "" && satisfies_each(v, cons)
       if sel_v == "" || vcmp(v, sel_v) < 0
         sel_v = v
         sel_r = r
@@ -312,31 +334,20 @@ def index_select(dep, cons, offline)
     end
     i += 1
   end
-  spin_die("no release of " + dep + " satisfies " + (cons == "" ? "*" : cons)) if sel_v == ""
-  # R8: surface recorded probe results for the selected release. A fail
-  # recorded against THIS compiler build is a strong warning; the newest
-  # fail against any build still warns. Never an error -- the build tells.
-  myrev = spinel_rev
-  exact = ""
-  latest = ""
-  latest_detail = ""
-  pi = 0
-  while pi < gdoc.array_len("probe")
-    t2 = "probe." + pi.to_s
-    if gdoc.get(t2, "version") == sel_v
-      r2 = gdoc.get(t2, "result")
-      latest = r2
-      latest_detail = gdoc.get(t2, "detail")
-      exact = r2 if myrev != "" && gdoc.get(t2, "spinel") == myrev
-    end
-    pi += 1
+  sel_v == "" ? "" : sel_v + "\n" + sel_r
+end
+
+# the commit the index entry names for a version, "" when it names none
+def release_ref(gdoc, ver)
+  n = gdoc.array_len("release")
+  i = 0
+  while i < n
+    t = "release." + i.to_s
+    v = gdoc.get(t, "version")
+    return gdoc.get(t, "ref") if v != "" && vcmp(v, ver) == 0
+    i += 1
   end
-  if exact == "fail"
-    $stderr.puts "spin: warning: " + dep + " " + sel_v + " is recorded FAILING with this compiler build" + (latest_detail == "" ? "" : " (" + latest_detail + ")")
-  elsif exact == "" && latest == "fail"
-    $stderr.puts "spin: warning: " + dep + " " + sel_v + "'s newest probe is a fail" + (latest_detail == "" ? "" : " (" + latest_detail + ")")
-  end
-  sel_v + "\n" + repo + "\n" + sel_r
+  ""
 end
 
 # --- carried native C (M2) ----------------------------------------------------
@@ -1083,8 +1094,25 @@ def fetched_rev(dir)
   "-" + File.read(stamp).strip[0, 12].to_s
 end
 
-# Fetch (or reuse) a git source; returns "dir\nversion\nsha".
+# The text of `path`, which is removed; "" when there is none.
+def take_file(path)
+  return "" unless File.exist?(path)
+  text = File.read(path)
+  File.delete(path)
+  text
+end
+
+# Fetch (or reuse) a git source; returns "dir\nversion\nsha", or
+# "!message\x01git's own text" when the source cannot be had: the caller
+# decides whether that ends the run, so nothing of a failure is printed here.
 def git_fetch(name, url, ref, want_sha)
+  url = git_url(url)
+  ref = ref.strip
+  # url, ref and want_sha come from a manifest, the index or spin.lock: each
+  # is one quoted word to the shell, and none is an option to git
+  if url.start_with?("-") || ref.start_with?("-") || want_sha.start_with?("-")
+    return "!fetch failed: " + name + ": a git URL, ref or commit cannot begin with \"-\""
+  end
   pkgs = cache_packages_dir
   # a previously locked SHA that is already cached wins (offline path)
   if want_sha != ""
@@ -1104,7 +1132,8 @@ def git_fetch(name, url, ref, want_sha)
   # `$(shell ...)` in a Makefile turns into a silent build with no -I at all
   # (#4393).
   tmp = File.join(pkgs, ".fetch-" + name + "-" + Process.pid.to_s)
-  system("rm -rf " + tmp)
+  qtmp = sh_word(tmp)
+  system("rm -rf " + qtmp)
   cloned = false
   if want_sha != ""
     # materialize the exact pinned/selected commit: fetch it directly
@@ -1112,26 +1141,35 @@ def git_fetch(name, url, ref, want_sha)
     # back to the full clone + checkout below. The fetch needs a repository in
     # the commit's object format; a git before 2.29 has no --object-format.
     fmt = want_sha.length == 64 ? "sha256" : "sha1"
-    cloned = system("mkdir -p " + tmp) &&
-             (system("git -C " + tmp + " init -q --object-format=" + fmt + " 2>/dev/null") ||
-              system("git -C " + tmp + " init -q 2>/dev/null")) &&
-             system("git -C " + tmp + " fetch -q --depth 1 " + url + " " + want_sha + " 2>/dev/null") &&
-             system("git -C " + tmp + " checkout -q FETCH_HEAD 2>/dev/null")
-    system("rm -rf " + tmp) unless cloned
+    cloned = system("mkdir -p " + qtmp) &&
+             (system("git -C " + qtmp + " init -q --object-format=" + fmt + " 2>/dev/null") ||
+              system("git -C " + qtmp + " init -q 2>/dev/null")) &&
+             system("git -C " + qtmp + " fetch -q --depth 1 -- " + sh_word(url) + " " + sh_word(want_sha) + " 2>/dev/null") &&
+             system("git -C " + qtmp + " checkout -q FETCH_HEAD 2>/dev/null")
+    system("rm -rf " + qtmp) unless cloned
   end
   unless cloned
-    refarg = ref == "" ? "" : " --branch " + ref
+    said = tmp + ".err"   # git's stderr, held until the outcome is known
+    File.delete(said) if File.exist?(said)
+    refarg = ref == "" ? "" : " --branch " + sh_word(ref)
     depth = want_sha == "" ? " --depth 1" : ""
-    ok = system("git clone -q" + depth + refarg + " " + url + " " + tmp)
-    spin_die("fetch failed: git clone " + url) unless ok
-    if want_sha != ""
-      okc = system("git -C " + tmp + " checkout -q " + want_sha)
-      spin_die("fetch failed: " + name + " has no commit " + want_sha) unless okc
+    ok = system("git clone -q" + depth + refarg + " -- " + sh_word(url) + " " + qtmp + " 2>" + sh_word(said))
+    unless ok
+      system("rm -rf " + qtmp)
+      return "!fetch failed: git clone " + url + "\x01" + take_file(said)
     end
+    if want_sha != ""
+      okc = system("git -C " + qtmp + " checkout -q " + sh_word(want_sha) + " 2>>" + sh_word(said))
+      unless okc
+        system("rm -rf " + qtmp)
+        return "!fetch failed: " + name + " has no commit " + want_sha + "\x01" + take_file(said)
+      end
+    end
+    $stderr.print take_file(said)   # what git warns of in a fetch that worked
   end
-  sha = sh_read("git -C " + tmp + " rev-parse HEAD")
-  spin_die("fetch failed: no HEAD sha for " + url) if sha == ""
-  spin_die("fetch verify failed: wanted " + want_sha + ", got " + sha) if want_sha != "" && sha != want_sha
+  sha = sh_read("git -C " + qtmp + " rev-parse HEAD")
+  return "!fetch failed: no HEAD sha for " + url if sha == ""
+  return "!fetch verify failed: wanted " + want_sha + ", got " + sha if want_sha != "" && sha != want_sha
   ver = gem_version_of(tmp)
   final = File.join(pkgs, name + "-" + ver + "-" + sha[0, 12].to_s)
   stamp = File.join(final, ".spin-sha")
@@ -1140,10 +1178,10 @@ def git_fetch(name, url, ref, want_sha)
   # inside that directory, and `rm -rf` on it pulled the include path out from
   # under a build that was using it.
   if File.directory?(final) && File.exist?(stamp) && File.read(stamp).strip == sha
-    system("rm -rf " + tmp)
+    system("rm -rf " + qtmp)
     return final + "\n" + ver + "\n" + sha
   end
-  system("rm -rf " + File.join(tmp, ".git"))
+  system("rm -rf " + sh_word(File.join(tmp, ".git")))
   File.write(File.join(tmp, ".spin-sha"), sha + "\n")
   # rename(2) is atomic and REFUSES to nest into an existing directory, which
   # is what makes losing the race detectable rather than silent -- `mv` would
@@ -1154,14 +1192,14 @@ def git_fetch(name, url, ref, want_sha)
     ok2 = true
   rescue StandardError
     if File.exist?(stamp) && File.read(stamp).strip == sha
-      system("rm -rf " + tmp)          # they published what we wanted
+      system("rm -rf " + qtmp)          # they published what we wanted
       ok2 = true
     else
-      system("rm -rf " + final)        # a stale tree at another sha
-      ok2 = system("mv " + tmp + " " + final)
+      system("rm -rf " + sh_word(final))        # a stale tree at another sha
+      ok2 = system("mv " + qtmp + " " + sh_word(final))
     end
   end
-  spin_die("fetch failed: cannot place " + final) unless ok2
+  return "!fetch failed: cannot place " + final unless ok2
   final + "\n" + ver + "\n" + sha
 end
 
@@ -1176,118 +1214,444 @@ end
 # Resolve all [dependencies] of the manifest at `root` (recursively through
 # fetched gems), preferring SHAs recorded in spin.lock. Returns newline-packed
 # records "name\tdir\tversion\tgit\tsha_or_path" joined by \n.
-def resolve_deps(root, offline)
-  root0 = root
-  lf = File.join(root, "spin.lock")
-  lock = TomlDoc.parse("")
-  lock = TomlDoc.parse(File.read(lf)) if File.exist?(lf)
-  out = ""
-  seen = { "" => "" }
-  queue = [root]
-  qdirs = { root => "" }
-  while queue.length > 0
-    cur = queue.shift.to_s
-    mf = File.join(cur, "spin.toml")
-    next unless File.exist?(mf)
-    toml = TomlDoc.parse(File.read(mf))
-    toml.table_keys("dependencies").each do |dep|
-      next if seen.key?(dep)
-      seen[dep] = "1"
-      pth = toml.get_inline("dependencies", dep, "path")
-      url = toml.get_inline("dependencies", dep, "git")
-      ref = toml.get_inline("dependencies", dep, "ref")
-      if pth != ""
-        d2 = File.expand_path(pth, cur)
-        spin_die("dependency " + dep + ": path not found: " + pth) unless File.directory?(d2)
-        out += dep + "\t" + d2 + "\t" + gem_version_of(d2) + "\tpath\t" + pth + "\n"
-        queue.push(d2)
-      elsif url != ""
-        want = lock.get("lock." + dep, "ref")
-        # The pin is the commit the manifest asked for when it was locked. A
-        # manifest whose git URL or ref has changed since asks for another,
-        # so the pin is dropped and the dependency resolved again, as an index
-        # pin outside its constraint is reselected below: bumping `ref` from
-        # one tag to the next used to keep the old tag's commit until
-        # spin.lock was deleted. A lock written before `requested` was
-        # recorded keeps its pin unless the URL changed.
-        moved = false
-        if want != ""
-          lt = "lock." + dep
-          moved = lock.get(lt, "git") != url
-          moved = true if lock.table_keys(lt).include?("requested") && lock.get(lt, "requested") != ref
-          if moved
-            $stderr.puts "spin: spin.lock pins " + dep + " for another git source or ref; resolving it again"
-            want = ""
-          end
-        end
-        rec = ""
-        if offline
-          # Offline nothing can say which commit the new ref names, and the
-          # vendored copy is the old pin's: resolving it there would lock
-          # that copy under the new ref. So a moved pin is refused offline.
-          spin_die("--offline: " + dep + "'s git source or ref changed since spin.lock; resolve it online first (spin lock)") if moved
-          hit = ""
-          Dir.glob(cache_packages_dir + "/" + dep + "-*").each do |h|
-            st = File.join(h, ".spin-sha")
-            hit = h if want != "" && File.exist?(st) && File.read(st).strip == want
-          end
-          if hit == ""
-            Dir.glob(File.join(root0, "vendor/packages") + "/" + dep + "-*").each { |h| hit = h }
-          end
-          spin_die("--offline: " + dep + " not in cache or vendor (spin fetch/vendor first)") if hit == ""
-          rec = hit + "\n" + gem_version_of(hit) + "\n" + want.to_s
-        else
-          rec = git_fetch(dep, url, ref, want)
-        end
-        parts = rec.split("\n")
-        # want may be "" (no spin.lock yet): split drops the trailing empty
-        # field, so read the SHA defensively rather than trusting parts[2].
-        sha = parts.length > 2 ? parts[2] : ""
-        out += dep + "\t" + parts[0] + "\t" + parts[1] + "\tgit\t" + url + "\x01" + sha + "\x01" + ref + "\n"
-        queue.push(parts[0])
-      else
-        # a plain string value is an index constraint: foo = "~> 1.2" / "*";
-        # with per-dep features it moves inline: foo = { version = "*", features = [..] }
-        cons = toml.get("dependencies", dep)
-        cons = toml.get_inline("dependencies", dep, "version") if cons == ""
-        sel = index_select(dep, cons, offline).split("\n")
-        sel_v = sel[0]
-        repo = sel[1]
-        sel_r = sel.length > 2 ? sel[2] : ""
-        # verify-not-select: a lock ref that still satisfies the constraint
-        # pins the build; one that no longer does is reselected (spin lock
-        # rewrites the pin).
-        want = lock.get("lock." + dep, "ref")
-        lv = lock.get("lock." + dep, "version")
-        if want != "" && version_satisfies(lv, cons)
-          sel_r = want
-          sel_v = lv
-        elsif want != ""
-          $stderr.puts "spin: spin.lock pins " + dep + " " + lv + " outside " + cons + "; reselecting " + sel_v
-        end
-        rec = ""
-        if offline
-          hit = ""
-          Dir.glob(cache_packages_dir + "/" + dep + "-*").each do |h|
-            st = File.join(h, ".spin-sha")
-            hit = h if sel_r != "" && File.exist?(st) && File.read(st).strip == sel_r
-          end
-          if hit == ""
-            Dir.glob(File.join(root0, "vendor/packages") + "/" + dep + "-*").each { |h| hit = h }
-          end
-          spin_die("--offline: " + dep + " not in cache or vendor (spin fetch/vendor first)") if hit == ""
-          rec = hit + "\n" + gem_version_of(hit) + "\n" + sel_r
-        else
-          rec = git_fetch(dep, repo, "", sel_r)
-        end
-        parts = rec.split("\n")
-        sha = parts.length > 2 ? parts[2] : sel_r
-        out += dep + "\t" + parts[0] + "\t" + sel_v + "\tindex\t" + repo + "\x01" + sha + "\x01" + cons + "\n"
-        queue.push(parts[0])
+def resolve_deps(root, offline, writes)
+  DepResolver.new(root, offline, writes).resolve
+end
+
+# Resolution runs in rounds. A round walks the graph from the root and reads
+# each dependency's source and version from what the round before collected,
+# so the order of the manifests has no say. The first round that collects
+# what it started from is the answer, and it holds the constraints of the
+# chosen versions alone.
+#
+# A mention is "kind\x01source\x01spec\x01ref\x01from\x01root": kind is path,
+# git or index; spec is the path or URL as written, or the constraint.
+class DepResolver
+  def initialize(root, offline, writes)
+    @writes = writes   # this command writes spin.lock
+    @root = root
+    @offline = offline
+    lf = File.join(root, "spin.lock")
+    @lock = TomlDoc.parse("")
+    @lock = TomlDoc.parse(File.read(lf)) if File.exist?(lf)
+    @fetched = { "" => "" }
+    @index = ""   # index_dir, once: it asks git for the clone's origin
+    # read once, however many rounds ask: each manifest and index entry, each
+    # offline copy, and the compiler's revision (a process per question)
+    @manifests = { "" => TomlDoc.new }
+    @entries = { "" => TomlDoc.new }
+    @versions = { "" => "" }
+    @copies = { "" => "" }
+    @refs = { "" => "" }
+    @rev = ""
+    @rev_read = false
+    @known = { "" => "" }   # dep => mentions of the round before
+    @found = { "" => "" }   # dep => mentions of this round
+    @warnings = ""
+    @errors = { "" => "" }   # dep => why it has no record
+    @notes = { "" => "" }    # dep => what to print ahead of that error
+  end
+
+  def resolve
+    past = { "" => "" }
+    while true
+      out = walk
+      now = signature(@found)
+      break if now == signature(@known)
+      die_unsettled(now) if past.key?(now)
+      past[now] = "1"
+      @known = @found
+    end
+    failed = @errors.keys.sort
+    if failed.length > 1
+      dep = failed[1]   # ("" sorts first)
+      $stderr.print @notes[dep] if @notes.key?(dep)
+      spin_die(@errors[dep])
+    end
+    @warnings.split("\n").each { |w| $stderr.puts w }
+    out
+  end
+
+  def signature(mentions)
+    lines = ""
+    mentions.keys.each do |dep|
+      next if dep == ""
+      mentions[dep].split("\n").each { |m| lines += dep + "\x01" + m + "\n" }
+    end
+    lines.split("\n").sort.join("\n")
+  end
+
+  # The rounds have come back to `first`: once more around the cycle, to name
+  # each package whose mentions change in it.
+  def die_unsettled(first)
+    names = ""
+    while true
+      @known = @found
+      walk
+      (@known.keys + @found.keys).uniq.each do |dep|
+        a = @known.key?(dep) ? @known[dep] : ""
+        b = @found.key?(dep) ? @found[dep] : ""
+        names += dep + "\n" if a.split("\n").sort != b.split("\n").sort
+      end
+      break if signature(@found) == first
+    end
+    spin_die("dependency resolution does not settle: the choice of " + names.split("\n").uniq.sort.join(", ") + " keeps changing (name a version in spin.toml)")
+  end
+
+  def walk
+    @found = { "" => "" }
+    @warnings = ""
+    @errors = { "" => "" }
+    @notes = { "" => "" }
+    out = ""
+    seen = { "" => "" }
+    queue = [@root]
+    labels = { @root => "this project" }
+    while queue.length > 0
+      cur = queue.shift.to_s
+      toml = manifest_at(cur)
+      toml.table_keys("dependencies").each do |dep|
+        note(dep, toml, cur, labels[cur])
+        next if seen.key?(dep)
+        seen[dep] = "1"
+        next unless @known.key?(dep)
+        rec = choose(dep)
+        next if rec == ""
+        out += rec + "\n"
+        f = rec.split("\t")
+        labels[f[1]] = dep + " " + f[2]
+        queue.push(f[1])
       end
     end
+    out
   end
-  out
+
+  # the manifest in `dir`, empty when there is none
+  def manifest_at(dir)
+    unless @manifests.key?(dir)
+      mf = File.join(dir, "spin.toml")
+      @manifests[dir] = TomlDoc.parse(File.exist?(mf) ? File.read(mf) : "")
+    end
+    @manifests[dir]
+  end
+
+  def version_at(dir)
+    @versions[dir] = gem_version_of(dir) unless @versions.key?(dir)
+    @versions[dir]
+  end
+
+  def note(dep, toml, cur, from)
+    pth = toml.get_inline("dependencies", dep, "path")
+    url = toml.get_inline("dependencies", dep, "git")
+    ref = ""
+    if pth != ""
+      kind = "path"
+      src = File.expand_path(pth, cur)
+      spec = pth
+    elsif url != ""
+      kind = "git"
+      ref = toml.get_inline("dependencies", dep, "ref")
+      src = git_source(url) + " " + ref.strip
+      spec = url
+    else
+      # a plain string value is an index constraint: foo = "~> 1.2" / "*";
+      # with per-dep features it moves inline: foo = { version = "*", features = [..] }
+      kind = "index"
+      src = ""
+      spec = toml.get("dependencies", dep)
+      spec = toml.get_inline("dependencies", dep, "version") if spec == ""
+    end
+    m = kind + "\x01" + src + "\x01" + spec + "\x01" + ref + "\x01" + from + "\x01" + (cur == @root ? "root" : "dep")
+    @found[dep] = @found.key?(dep) ? @found[dep] + "\n" + m : m
+  end
+
+  def fail_dep(dep, message)
+    @errors[dep] = message
+    ""
+  end
+
+  # a fetch that failed: "!message\x01git's own text" (git_fetch)
+  def fail_fetch(dep, rec, note)
+    parts = rec[1..-1].to_s.split("\x01")
+    git = parts.length > 1 ? parts[1] : ""
+    text = (note == "" ? "" : note + "\n") + git
+    @notes[dep] = text if text != ""
+    fail_dep(dep, parts[0])
+  end
+
+  # The record of `dep` from the mentions of the round before, "" when there
+  # is none to give. The project's own spin.toml names the source; without it
+  # the packages have to agree.
+  def choose(dep)
+    met = @known[dep].split("\n")   # in walk order
+    mentions = met.sort
+    win = ""
+    mentions.each do |m|
+      win = m if m.split("\x01", -1)[5] == "root"
+    end
+    if win == ""
+      win = mentions[0]
+      w = win.split("\x01", -1)
+      mentions.each do |m|
+        f = m.split("\x01", -1)
+        next if f[0] == w[0] && f[1] == w[1]
+        return fail_dep(dep, "dependency " + dep + " has two sources: " + describe(w) + " and " + describe(f) + " (name one in this project's spin.toml)")
+      end
+      win = spelling(dep, met) if w[0] != "index"
+    end
+    w = win.split("\x01", -1)
+    return choose_path(dep, w[1], w[2]) if w[0] == "path"
+    return choose_git(dep, w[2], w[3]) if w[0] == "git"
+    cons = ""
+    named = ""
+    mentions.each do |m|
+      f = m.split("\x01", -1)
+      next unless f[0] == "index"
+      c = f[2] == "" ? "*" : f[2]
+      cons += c + "\n"
+      named += c + " (from " + f[4] + ")\n"
+    end
+    choose_index(dep, cons.split("\n").uniq, named.split("\n").uniq.join(", "))
+  end
+
+  # One source may be written several ways: the way spin.lock has, so that a
+  # lock holds whatever the order of the packages, else the first one met.
+  def spelling(dep, met)
+    url = @lock.get("lock." + dep, "git")
+    ref = @lock.get("lock." + dep, "requested")
+    met.each do |m|
+      f = m.split("\x01", -1)
+      return m if f[0] == "git" && f[2] == url && f[3] == ref
+    end
+    met[0]
+  end
+
+  def describe(f)
+    what = "the index"
+    what = "path " + f[2] if f[0] == "path"
+    what = "git " + f[2] + (f[3] == "" ? "" : " ref " + f[3]) if f[0] == "git"
+    what + " (from " + f[4] + ")"
+  end
+
+  def choose_path(dep, dir, written)
+    return fail_dep(dep, "dependency " + dep + ": path not found: " + written) unless File.directory?(dir)
+    dep + "\t" + dir + "\t" + version_at(dir) + "\tpath\t" + written
+  end
+
+  # the cached or vendored copy of the commit, "" when there is none
+  def offline_copy(dep, sha)
+    k = dep + "\x01" + sha
+    @copies[k] = find_copy(dep, sha) unless @copies.key?(k)
+    hit = @copies[k]
+    if hit != "" && sha != "" && !File.exist?(File.join(hit, ".spin-sha"))
+      @warnings += "spin: warning: vendor/packages/" + File.basename(hit) + " has no .spin-sha; using it unchecked\n"
+    end
+    hit
+  end
+
+  def find_copy(dep, sha)
+    hit = ""
+    Dir.glob(cache_packages_dir + "/" + dep + "-*").each do |h|
+      st = File.join(h, ".spin-sha")
+      hit = h if sha != "" && File.exist?(st) && File.read(st).strip == sha
+    end
+    if hit == ""
+      Dir.glob(File.join(@root, "vendor/packages") + "/" + dep + "-*").each do |h|
+        st = File.join(h, ".spin-sha")
+        next if !File.exist?(st) && hit != "" && File.exist?(File.join(hit, ".spin-sha"))
+        hit = h if sha == "" || !File.exist?(st) || File.read(st).strip == sha
+      end
+    end
+    hit
+  end
+
+  # git_fetch, once for one source and commit across the rounds
+  def fetch_once(dep, url, ref, sha)
+    k = dep + "\x01" + url + "\x01" + ref + "\x01" + sha
+    @fetched[k] = git_fetch(dep, url, ref, sha) unless @fetched.key?(k)
+    @fetched[k]
+  end
+
+  def choose_git(dep, url, ref)
+    want = @lock.get("lock." + dep, "ref")
+    # The pin is the commit the manifest asked for when it was locked. A
+    # manifest whose git URL or ref has changed since asks for another,
+    # so the pin is dropped and the dependency resolved again, as an index
+    # pin outside its constraint is reselected below: bumping `ref` from
+    # one tag to the next used to keep the old tag's commit until
+    # spin.lock was deleted. A lock written before `requested` was
+    # recorded keeps its pin unless the URL changed.
+    state = want == "" ? "" : pin_state(dep, url, ref, want)
+    moved = state == "moved"
+    if moved
+      @warnings += "spin: spin.lock pins " + dep + " for another git source or ref; resolving it again\n"
+      want = ""
+    end
+    rec = ""
+    if @offline
+      # Offline nothing can say which commit the new ref names, and the
+      # vendored copy is the old pin's: resolving it there would lock
+      # that copy under the new ref. So a moved pin is refused offline.
+      return fail_dep(dep, "--offline: " + dep + "'s git source or ref changed since spin.lock; resolve it online first (spin lock)") if moved
+      hit = offline_copy(dep, want)
+      return fail_dep(dep, "--offline: " + dep + " not in cache or vendor (spin fetch/vendor first)") if hit == ""
+      # with no pin, the copy's own stamp names the commit
+      st = File.join(hit, ".spin-sha")
+      want = File.read(st).strip if want == "" && File.exist?(st)
+      rec = hit + "\n" + version_at(hit) + "\n" + want.to_s
+    else
+      rec = fetch_once(dep, url, ref, want)
+      return fail_fetch(dep, rec, "") if rec.start_with?("!")
+    end
+    parts = rec.split("\n")
+    # want may be "" (no spin.lock yet): split drops the trailing empty
+    # field, so read the SHA defensively rather than trusting parts[2].
+    sha = parts.length > 2 ? parts[2] : ""
+    out = dep + "\t" + parts[0] + "\t" + parts[1] + "\tgit\t" + url + "\x01" + sha + "\x01" + ref
+    state == "unchecked" ? out + "\x01?" : out
+  end
+
+  # What spin.lock's pin of commit `want` is to a git source: "" it holds,
+  # "moved" it is another source's or ref's, "unchecked" it is held and nobody
+  # could say whether the ref names it.
+  #
+  # A record with no `requested` is an index pin, or a git pin older than the
+  # key. Its URL is compared as written. A tag has to name the pinned commit; a
+  # branch may have advanced, so it keeps the pin.
+  def pin_state(dep, url, ref, want)
+    lt = "lock." + dep
+    if @lock.table_keys(lt).include?("requested")
+      same = git_source(@lock.get(lt, "git")) == git_source(url) && @lock.get(lt, "requested").strip == ref.strip
+      return same ? "" : "moved"
+    end
+    return "moved" if @lock.get(lt, "git") != url
+    return "" if ref.strip == ""
+    r = ref.strip
+    return "" if hex?(r) && want.start_with?(r)
+    # only a command that writes spin.lock asks the repository; the others
+    # take the pin as it is, as before
+    return "unchecked" if @offline || !@writes || (hex?(r) && (r.length == 40 || r.length == 64))
+    k = url + "\x01" + ref.strip
+    @refs[k] = ref_commit(url, ref.strip) unless @refs.key?(k)
+    named = @refs[k]
+    return "unchecked" if named == ""
+    return "" if named == "branch" || named == want
+    # no branch and no tag of that name: a name that is gone, or a commit,
+    # which a clone cannot be asked for, so another one is left unrecorded
+    return want.start_with?(ref.strip) || !hex?(ref.strip) ? "" : "unchecked" if named == "none"
+    "moved"
+  end
+
+  def hex?(s)
+    s.length >= 4 && s.each_char.all? { |c| "0123456789abcdef".include?(c) }
+  end
+
+  # What `ref` is in the repository at `url`, as git clone --branch takes it:
+  # "branch", the commit a tag names, "none" when there is neither, "" when
+  # the repository cannot be asked
+  def ref_commit(url, ref)
+    names = ["HEAD", "refs/heads/" + ref, "refs/tags/" + ref + "^{}", "refs/tags/" + ref]
+    said = sh_read("GIT_TERMINAL_PROMPT=0 git ls-remote -- " + sh_word(git_url(url)) + names.map { |n| " " + sh_word(n) }.join)
+    return "" if said == ""
+    found = { "" => "" }
+    said.split("\n").each do |line|
+      f = line.split("\t")
+      found[f[1]] = f[0] if f.length > 1
+    end
+    return "branch" if found.key?(names[1])
+    return found[names[2]] if found.key?(names[2])
+    found.key?(names[3]) ? found[names[3]] : "none"
+  end
+
+  def choose_index(dep, cons, named)
+    @index = index_dir(@offline) if @index == ""
+    unless @entries.key?(dep)
+      gf = File.join(@index, "packages", dep + ".toml")
+      return fail_dep(dep, "not in the index: " + dep + " (spin add " + dep + " --git URL is the escape hatch)") unless File.exist?(gf)
+      @entries[dep] = TomlDoc.parse(File.read(gf))
+    end
+    gdoc = @entries[dep]
+    repo = gdoc.get("", "repo")
+    return fail_dep(dep, "index entry for " + dep + " lacks a repo") if repo == ""
+    # verify-not-select: a lock ref that still satisfies the constraints
+    # pins the build; one that no longer does is reselected (spin lock
+    # rewrites the pin).
+    want = @lock.get("lock." + dep, "ref")
+    lv = @lock.get("lock." + dep, "version")
+    # A pin locked from another address holds when the index names that commit
+    # for the locked version (a moved or renamed repository, a mirror). One it
+    # does not name, as a former git source's, is dropped; offline it is
+    # what there is, and spin.lock keeps its address for an online run to see.
+    lg = @lock.get("lock." + dep, "git")
+    former = ""   # the commit of `lg` that the index does not name
+    if want != "" && lg != "" && git_source(lg) != git_source(repo)
+      named_ref = release_ref(gdoc, lv)
+      former = want if named_ref != want
+      if former != "" && !@offline
+        @warnings += "spin: spin.lock pins " + dep + " for another git source or ref; resolving it again\n"
+        want = ""
+      end
+    end
+    if want != "" && satisfies_each(lv, cons)
+      sel_v = lv
+      sel_r = want
+    else
+      sel = index_select(gdoc, cons)
+      return fail_dep(dep, "no release of " + dep + " satisfies " + named) if sel == ""
+      parts = sel.split("\n")
+      sel_v = parts[0]
+      sel_r = parts[1]
+      @warnings += "spin: spin.lock pins " + dep + " " + lv + " outside " + cons.sort.join(", ") + "; reselecting " + sel_v + "\n" if want != ""
+    end
+    note = probe_note(dep, sel_v, gdoc)
+    rec = ""
+    if @offline
+      hit = offline_copy(dep, sel_r)
+      return fail_dep(dep, "--offline: " + dep + " not in cache or vendor (spin fetch/vendor first)") if hit == ""
+      rec = hit + "\n" + version_at(hit) + "\n" + sel_r
+    else
+      rec = fetch_once(dep, repo, "", sel_r)
+      return fail_fetch(dep, rec, note) if rec.start_with?("!")
+    end
+    @warnings += note + "\n" if note != ""
+    parts = rec.split("\n")
+    sha = parts.length > 2 ? parts[2] : sel_r
+    from = former != "" && sha == former ? lg : repo
+    dep + "\t" + parts[0] + "\t" + sel_v + "\tindex\t" + from + "\x01" + sha
+  end
+
+  # R8: surface recorded probe results for the selected release. A fail
+  # recorded against THIS compiler build is a strong warning; the newest
+  # fail against any build still warns. Never an error -- the build tells.
+  # "" when there is nothing to warn about.
+  def probe_note(dep, ver, gdoc)
+    return "" if gdoc.array_len("probe") == 0
+    unless @rev_read
+      @rev = spinel_rev
+      @rev_read = true
+    end
+    myrev = @rev
+    exact = ""
+    latest = ""
+    latest_detail = ""
+    pi = 0
+    while pi < gdoc.array_len("probe")
+      t2 = "probe." + pi.to_s
+      if gdoc.get(t2, "version") == ver
+        r2 = gdoc.get(t2, "result")
+        latest = r2
+        latest_detail = gdoc.get(t2, "detail")
+        exact = r2 if myrev != "" && gdoc.get(t2, "spinel") == myrev
+      end
+      pi += 1
+    end
+    if exact == "fail"
+      return "spin: warning: " + dep + " " + ver + " is recorded FAILING with this compiler build" + (latest_detail == "" ? "" : " (" + latest_detail + ")")
+    elsif exact == "" && latest == "fail"
+      return "spin: warning: " + dep + " " + ver + "'s newest probe is a fail" + (latest_detail == "" ? "" : " (" + latest_detail + ")")
+    end
+    ""
+  end
 end
 
 # --- manifest ----------------------------------------------------------------
@@ -1328,7 +1692,7 @@ end
 class Project
   attr_reader :root, :name, :dep_paths, :allocator
 
-  def initialize(root)
+  def initialize(root, writes = false)
     @root = root
     toml = TomlDoc.parse(File.read(File.join(root, "spin.toml")))
     warn_unread_manifest_keys(toml)
@@ -1363,7 +1727,7 @@ class Project
       @dep_features[dep] = f if f != ""
     end
     @dep_paths = []
-    @dep_records = resolve_deps(root, ENV["SPIN_OFFLINE"].to_s.length > 0)
+    @dep_records = resolve_deps(root, ENV["SPIN_OFFLINE"].to_s.length > 0, writes)
     # tab-packed name\tdir\tversion records (an array of tuples would go
     # poly and poison the string params downstream)
     @dep_srcs = @name + "\t" + root + "\t" + gem_version_of(root)
@@ -1371,11 +1735,28 @@ class Project
       next if rec == ""
       f = rec.split("\t")
       # prefer a vendored copy when present
-      vd = File.join(root, "vendor/packages", f[0] + "-" + f[2])
-      d = File.directory?(vd) ? vd : f[1]
+      d = vendored_dir(root, f)
       @dep_paths.push(d)
       @dep_srcs += "\n" + f[0] + "\t" + d + "\t" + f[2]
     end
+  end
+
+  # The directory a build reads for the record `f`: the vendored copy when
+  # there is one, unless it is stamped with another commit than the resolved.
+  def vendored_dir(root, f)
+    vd = File.join(root, "vendor/packages", f[0] + "-" + f[2])
+    return f[1] unless File.directory?(vd)
+    sha = ""
+    if f[3] != "path"
+      us = f[4].split("\x01")
+      sha = us.length > 1 ? us[1] : ""
+    end
+    return vd if sha == ""
+    st = File.join(vd, ".spin-sha")
+    return File.read(st).strip == sha ? vd : f[1] if File.exist?(st)
+    # (the resolver has said it for a copy it took itself)
+    $stderr.puts "spin: warning: vendor/packages/" + File.basename(vd) + " has no .spin-sha; using it unchecked" if vd != f[1]
+    vd
   end
 
   # The source a carried-C object was compiled from, or "" when there is no
@@ -2592,10 +2973,12 @@ def lock_from_records(prj)
     lines.push("\n[lock." + f[0] + "]\nversion = \"" + f[2] + "\"\n")
     if f[3] == "git" || f[3] == "index"
       us = f[4].split("\x01")
-      lines.push("git = \"" + us[0] + "\"\nref = \"" + us[1] + "\"\n")
+      sha = us.length > 1 ? us[1] : ""
+      spin_die("cannot lock " + f[0] + ": its vendored copy has no .spin-sha to name a commit (run spin lock online)") if sha == ""
+      lines.push("git = \"" + us[0] + "\"\nref = \"" + sha + "\"\n")
       # the manifest's ref the pin answers, "" for the default branch; split
       # drops a trailing empty field, so it is read defensively
-      lines.push("requested = \"" + (us.length > 2 ? us[2] : "") + "\"\n") if f[3] == "git"
+      lines.push("requested = \"" + (us.length > 2 ? us[2] : "") + "\"\n") if f[3] == "git" && us.length < 4
     else
       lines.push("path = \"" + f[4] + "\"\n")
     end
@@ -2720,7 +3103,7 @@ def cmd_add(root, name, url, ref, pth, cons, feats)
     text += "\n[dependencies]\n" + line
   end
   File.write(mf, text)
-  prj = Project.new(root)
+  prj = Project.new(root, true)
   lock_from_records(prj)
   puts "added " + name
 end
@@ -2753,7 +3136,7 @@ def cmd_remove(root, name)
     out += l + "\n" unless l.strip.start_with?(name + " ") || l.strip.start_with?(name + "=")
   end
   File.write(mf, out)
-  prj = Project.new(root)
+  prj = Project.new(root, true)
   lock_from_records(prj)
   puts "removed " + name
 end
@@ -2768,7 +3151,7 @@ end
 
 def publish_repo_url(root, override)
   u = override
-  u = sh_read("git -C " + root + " remote get-url origin") if u == ""
+  u = sh_read("git -C " + sh_word(root) + " remote get-url origin") if u == ""
   spin_die("publish: no git remote (set one or pass --repo URL)") if u == ""
   # normalize the GitHub ssh form; consumers clone anonymously
   if u.start_with?("git@github.com:")
@@ -2825,18 +3208,19 @@ def cmd_publish(root, repo_override, ref_override, direct)
   spin_die("publish makes identity mandatory: set [package] name and version in spin.toml") if name == "" || version == ""
   repo = publish_repo_url(root, repo_override)
 
-  dirty = sh_read("git -C " + root + " status --porcelain")
+  dirty = sh_read("git -C " + sh_word(root) + " status --porcelain")
   spin_die("publish: uncommitted changes (commit and push first)") if dirty != "" && ref_override == ""
-  ref = ref_override == "" ? sh_read("git -C " + root + " rev-parse HEAD") : ref_override
+  ref = ref_override == "" ? sh_read("git -C " + sh_word(root) + " rev-parse HEAD") : ref_override
   spin_die("publish: cannot resolve HEAD (is this a git repo?)") if ref == ""
+  spin_die("publish: a commit cannot begin with \"-\"") if ref.start_with?("-")
 
   # the commit must be reachable by consumers: some remote branch contains it
-  reach = sh_read("git -C " + root + " branch -r --contains " + ref)
+  reach = sh_read("git -C " + sh_word(root) + " branch -r --contains " + sh_word(ref))
   spin_die("publish: commit " + ref[0..11].to_s + " is not on any remote branch (git push first)") if reach == ""
 
   # the tree at the release ref must carry the version being published
   tv = ""
-  sh_read("git -C " + root + " show " + ref + ":spin.toml").split("\n").each do |l|
+  sh_read("git -C " + sh_word(root) + " show " + sh_word(ref + ":spin.toml")).split("\n").each do |l|
     tv = TomlDoc.parse(l + "\n").get("", "version") if l.strip.start_with?("version")
   end
   spin_die("publish: spin.toml at " + ref[0..11].to_s + " says version \"" + tv + "\", manifest says \"" + version + "\"") if tv != version
@@ -2882,9 +3266,9 @@ def cmd_publish(root, repo_override, ref_override, direct)
 
   if direct
     File.write(gf, entry)
-    ok = system("git -C " + idir + " add packages/" + name + ".toml") &&
-         system("git -C " + idir + " -c user.email=spin@publish -c user.name=spin commit -qm \"" + name + " " + version + "\"") &&
-         system("git -C " + idir + " push -q origin HEAD")
+    ok = system("git -C " + sh_word(idir) + " add " + sh_word("packages/" + name + ".toml")) &&
+         system("git -C " + sh_word(idir) + " -c user.email=spin@publish -c user.name=spin commit -qm " + sh_word(name + " " + version)) &&
+         system("git -C " + sh_word(idir) + " push -q origin HEAD")
     spin_die("publish --direct: push to the index failed (no write access?)") unless ok
     puts "published " + name + " " + version + " (direct)"
     return
@@ -2893,17 +3277,17 @@ def cmd_publish(root, repo_override, ref_override, direct)
   if system("gh --version > /dev/null 2>&1")
     # work in a scratch clone so the cache index stays on main
     tmp = File.join(File.dirname(idir), ".publish-" + name)
-    system("rm -rf " + tmp)
-    spin_die("publish: cannot clone the index") unless system("git clone -q " + idir + " " + tmp)
+    system("rm -rf " + sh_word(tmp))
+    spin_die("publish: cannot clone the index") unless system("git clone -q -- " + sh_word(idir) + " " + sh_word(tmp))
     File.write(File.join(tmp, "packages", name + ".toml"), entry)
     br = "publish-" + name + "-" + version.gsub(".", "-")
     login = sh_read("gh api user -q .login")
     spin_die("publish: gh is installed but not authenticated (gh auth login)") if login == ""
     system("gh repo fork " + spin_index_url + " --clone=false > /dev/null 2>&1")
-    ok = system("git -C " + tmp + " checkout -qb " + br) &&
-         system("git -C " + tmp + " add packages/" + name + ".toml") &&
-         system("git -C " + tmp + " -c user.email=spin@publish -c user.name=spin commit -qm \"" + name + " " + version + "\"") &&
-         system("git -C " + tmp + " push -q https://github.com/" + login + "/spin-index.git " + br + ":" + br)
+    ok = system("git -C " + sh_word(tmp) + " checkout -qb " + sh_word(br)) &&
+         system("git -C " + sh_word(tmp) + " add " + sh_word("packages/" + name + ".toml")) &&
+         system("git -C " + sh_word(tmp) + " -c user.email=spin@publish -c user.name=spin commit -qm " + sh_word(name + " " + version)) &&
+         system("git -C " + sh_word(tmp) + " push -q " + sh_word("https://github.com/" + login + "/spin-index.git") + " " + sh_word(br + ":" + br))
     spin_die("publish: pushing the fork branch failed") unless ok
     body = "spin publish: " + name + " " + version + "%0A%0Arepo: " + repo + "%0Aref: " + ref + "%0Atests: pass (spin test gate)"
     body = body.gsub("%0A", "\n")
@@ -3079,7 +3463,7 @@ Gem::Specification.new do |s|
 end
 RB
   File.write(File.join(name, ".gitignore"), "/build/\n/ext/#{name}/*.o\n/ext/#{name}/Makefile\n")
-  system("git -C #{name} init -q")
+  system("git -C " + sh_word(name) + " init -q")
   puts "created #{name}/ (extension gem; edit lib/#{name}/kernel.rb, then `spin ext build`)"
 end
 
@@ -3172,7 +3556,7 @@ def cmd_new(name, lib)
     File.write(File.join(name, "bin/#{name}.rb"), "puts \"Hello from #{name}\"\n")
   end
   File.write(File.join(name, ".gitignore"), "/build/\n")
-  system("git -C #{name} init -q")
+  system("git -C " + sh_word(name) + " init -q")
   puts "created #{name}/#{lib ? " (library)" : ""}"
 end
 
@@ -3250,7 +3634,7 @@ when "remove"
 when "lock", "fetch", "vendor"
   root = find_root(Dir.pwd)
   spin_die("no spin.toml found") if root == ""
-  prj = Project.new(root)
+  prj = Project.new(root, cmd == "lock")
   lock_from_records(prj) if cmd == "lock"
   puts "fetched " + prj.dep_paths.length.to_s + " package(s)" if cmd == "fetch"
   cmd_vendor(prj) if cmd == "vendor"

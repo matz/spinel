@@ -53585,7 +53585,6 @@ int desugar_computed_record_const(Compiler *c) {
 int desugar_sclass_cond_builtin_aliases(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
-  const int *par = NULL;
   sca_nmade = 0;
   for (int m = 0; m < n0; m++) {
     if (nt_kind(nt, m) != NK_SingletonClassNode) continue;
@@ -53600,7 +53599,7 @@ int desugar_sclass_cond_builtin_aliases(Compiler *c) {
       rec = is_struct ? nm : NULL;
     }
     else if (nt_kind(nt, ex) == NK_SelfNode) {
-      if (!par) par = nt_parents(nt);
+      const int *par = nt_parents(nt);   /* (read again for each body: a forwarder sca_list makes frees the last one) */
       int p = par[m];
       if (p >= 0 && nt_kind(nt, p) == NK_StatementsNode) p = par[p];
       is_class = p >= 0 && nt_kind(nt, p) == NK_ClassNode;
@@ -80908,7 +80907,6 @@ static int cevh_first(const NodeTable *nt, int st, int call) {
 int desugar_class_eval_value_hoist(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
-  const int *par = NULL;
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id) || !is_class_eval_family(nt_str(nt, id, "name"))) continue;
     int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block"), an = 0;
@@ -80922,7 +80920,7 @@ int desugar_class_eval_value_hoist(Compiler *c) {
        takes any, desugar_class_eval_block_stmts) */
     int last = bb[bn - 1];
     if (nt_kind(nt, last) != NK_DefNode || nt_ref(nt, last, "receiver") >= 0 || !nt_str(nt, last, "name")) continue;
-    if (!par) par = nt_parents(nt);
+    const int *par = nt_parents(nt);
     if (!par) break;
     /* (the statement it stands in, of a class or module body, or the top level's) */
     int st = id, list = -1;
@@ -82475,7 +82473,6 @@ static NtWalkAction cia_unsafe_cb(const NodeTable *nt, int id, int depth, void *
 int desugar_cond_include_aliases(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, n0 = nt->count;
-  const int *par = NULL;
   for (int d = 0; d < n0; d++) {
     if (nt_kind(nt, d) != NK_ModuleNode) continue;
     const char *mn = class_def_bare_name(nt, d);
@@ -82485,7 +82482,7 @@ int desugar_cond_include_aliases(Compiler *c) {
     const char *anw, *aod;
     for (int i = 0; i < bn && !has_alias; i++) has_alias = cia_alias(nt, bb[i], &anw, &aod);
     if (!has_alias) continue;
-    if (!par) par = nt_parents(nt);
+    const int *par = nt_parents(nt);
     if (!par || !cia_conditional_include_of(nt, par, mn)) continue;
     for (int i = 0; i < bn; i++) {
       int al = bb[i];

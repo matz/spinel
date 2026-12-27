@@ -1,0 +1,17 @@
+undefined method 'odd' for class 'Kid'
+private method 'helper' called for an instance of Kid
+private method 'shared' called for an instance of Kid
+private method 'late' called for an instance of Kid
+private method 'cond' called for an instance of Kid
+:class_side
+:class_shared
+1
+4
+5
+undefined method 'go' for module 'Fns'
+undefined method 'on' for module 'Fns'
+:on
+1
+2
+undefined method 'x' for class 'Top'
+1

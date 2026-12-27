@@ -2389,602 +2389,521 @@ static int emit_poly_array_call(Compiler *c, int id, Buf *b, const NodeTable *nt
   return 0;
 }
 
-/* A kind-named typed Array's block iterators and folds: an index query with a block, find and detect, map!, the in-place filters, the quantifiers, count, sum (emit_kind_array_call's arms, in their order) */
-static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt, const char *k, int block, int *out) {
-  if (is_index_query(name) && block >= 0 && argc == 0 &&
-      emit_array_block_index(c, id, recv, rt, k, name, block, b))
-    { *out = 1; return 1; }
-  /* find(ifnone) { |x| cond } on a typed array: the element (boxed) or
-     the ifnone proc's value on no-match; the result rides poly since the
-     proc can return anything. A non-proc ifnone stays a loud reject. */
-  /* (a boxed ifnone, the arm of a rest's splat, is asked when nothing
-     matched: nil answers nil, a Proc, Method or curried Proc is called) */
-  if ((is_find_alias(name)) && block >= 0 &&
-      argc == 1 && (repr_as_ty(c, argv[0]) == TY_PROC || repr_as_ty(c, argv[0]) == TY_POLY) &&
-      nt_kind(nt, argv[0]) != NK_SplatNode) {
-    int fpoly = repr_as_ty(c, argv[0]) == TY_POLY;
-    const char *bp = block_param_name(c, block, 0); if (bp) bp = rename_local(bp);
-    int body = nt_ref(nt, block, "body");
-    int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
-    if (bn >= 1) {
-      TyKind et = ty_array_elem(rt);
-      int trecv = ++g_tmp, ti = ++g_tmp, tres = ++g_tmp, tfn = ++g_tmp;
-      Buf rb = expr_buf(c, recv);
-      emit_indent(g_pre, g_indent); emit_ctype(c, rt, g_pre);
-      /* root the receiver: the block body and the ifnone proc run arbitrary
-         Ruby that can trigger GC while this array is live (as the poly-array
-         find(ifnone) path already does) */
-      buf_printf(g_pre, " _t%d = %s; SP_GC_ROOT(_t%d);\n", trecv, rb.p ? rb.p : "", trecv); free(rb.p);
-      { Buf nb = expr_buf(c, argv[0]);
-        emit_indent(g_pre, g_indent);
-        if (fpoly)
-          buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); int _tf%d = 0;\n",
-                     tfn, nb.p ? nb.p : "sp_box_nil()", tfn, tfn);
-        else
-          buf_printf(g_pre, "sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); int _tf%d = 0;\n",
-                     tfn, nb.p ? nb.p : "NULL", tfn, tfn);
-        free(nb.p); }
-      emit_indent(g_pre, g_indent);
-      emit_root_rbval(g_pre, tres, NULL, "\n");
-      emit_find_loop_head(c, id, k, ti, trecv);
-      int tkeep = bp ? emit_find_elem_decl(c, block, block_param_name(c, block, 0), bp, rt, k, et, trecv, ti) : 0;
-      emit_iter_step_lead(c, body, bn - 1, g_pre, g_indent + 1);
-      int sv = g_indent; g_indent++;
-      /* a boxed parameter's block value is tested by Ruby's truth rules: the
-         tail as written is a test only for a typed one (a boxed value is a
-         struct) */
-      Buf cb;
-      /* (so is a block value of another kind than true or false: a boxed
-         one, the value of a forwarded block, is no C condition) */
-      TyKind tlt = repr_as_ty(c, bb[bn - 1]);
-      if ((bp && find_param_is_boxed(c, block, block_param_name(c, block, 0), et)) ||
-          (tlt != TY_BOOL && tlt != TY_UNKNOWN)) {
-        memset(&cb, 0, sizeof cb); emit_cond(c, bb[bn - 1], &cb);
-      }
-      else cb = expr_buf(c, bb[bn - 1]);
-      g_indent = sv;
-      emit_indent(g_pre, g_indent + 1);
-      buf_printf(g_pre, "if (%s) { _t%d = ", cb.p ? cb.p : "0", tres);
-      { Buf eltxt; memset(&eltxt, 0, sizeof eltxt);
-        /* a boxed parameter answers the element it was handed, kept before
-           the block ran (emit_find_elem_decl) */
-        if (tkeep) buf_printf(&eltxt, "_t%d", tkeep);
-        else if (bp) buf_printf(&eltxt, "lv_%s", bp);
-        else { char rd[96]; typed_elem_getf(rd, sizeof rd, rt, k, "_t%d, _t%d", trecv, ti); buf_puts(&eltxt, rd); }
-        if (tkeep && oint_kind(et))   /* (keeps a nil element nil) */
-          buf_printf(g_pre, "%s(%s)", oint_box(et), eltxt.p);
-        else if (!tkeep && bp && find_param_is_oint(c, block, block_param_name(c, block, 0), et))
-          buf_printf(g_pre, "%s(%s)", oint_box(et), eltxt.p);
-        else {
-          Scope *fms = comp_scope_of(c, block);
-          const char *bp0 = block_param_name(c, block, 0);
-          LocalVar *fmlv = fms && bp0 ? scope_local(fms, bp0) : NULL;
-          int el_h = !tkeep && bp && fmlv && repr_of_slot(c, fmlv).handle;
-          emit_boxed_repr(c, repr_rendered(c, et, el_h), eltxt.p, g_pre);
-        }
-        free(eltxt.p); }
-      buf_printf(g_pre, "; _tf%d = 1; break; }\n", tfn);
-      free(cb.p);
-      emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
-      emit_indent(g_pre, g_indent);
-      if (fpoly)
-        buf_printf(g_pre, "if (!_tf%d && !sp_poly_nil_p(_t%d)) _t%d = ((void)sp_proc_call(sp_poly_to_proc(_t%d), 0, (sp_int[16]){0}), _sp_proc_poly_ret);\n",
-                   tfn, tfn, tres, tfn);
-      else
-        buf_printf(g_pre, "if (!_tf%d) _t%d = ((void)sp_proc_call(_t%d, 0, (sp_int[16]){0}), _sp_proc_poly_ret);\n",
-                   tfn, tres, tfn);
-      buf_printf(b, "_t%d", tres);
-      { *out = 1; return 1; }
+enum { KQO_NONE = 0, KQO_ALL, KQO_ANY, KQO_NONE_P, KQO_ONE, KQO_COUNT, KQO_SUM };
+
+static int kai_method_op(const char *s) {
+  static const struct { const char *name; int op; } rows[] = {
+    { "all?",  KQO_ALL },
+    { "any?",  KQO_ANY },
+    { "none?", KQO_NONE_P },
+    { "one?",  KQO_ONE },
+    { "count", KQO_COUNT },
+    { "sum",   KQO_SUM },
+  };
+  if (!s) return KQO_NONE;
+  for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++)
+    if (sp_streq(s, rows[i].name)) return rows[i].op;
+  return KQO_NONE;
+}
+
+static int emit_hoist_rooted_recv(Compiler *c, int recv, TyKind rt) {
+  int trecv = ++g_tmp;
+  Buf rb = expr_buf(c, recv);
+  emit_indent(g_pre, g_indent); emit_ctype(c, rt, g_pre);
+  buf_printf(g_pre, " _t%d = %s; ", trecv, rb.p ? rb.p : ""); free(rb.p);
+  emit_gc_root_tmp(c, rt, trecv, g_pre); buf_puts(g_pre, "\n");
+  return trecv;
+}
+
+static void emit_quant_count_tail(int qop, const char *k, int ta, int tc, Buf *b) {
+  switch (qop) {
+  case KQO_ALL:    buf_printf(b, " _t%d == sp_%sArray_length(_t%d); })", tc, k, ta); break;
+  case KQO_ANY:    buf_printf(b, " _t%d > 0; })", tc); break;
+  case KQO_NONE_P: buf_printf(b, " _t%d == 0; })", tc); break;
+  case KQO_ONE:    buf_printf(b, " _t%d == 1; })", tc); break;
+  default:         buf_printf(b, " _t%d; })", tc); break;
+  }
+}
+
+/* find(ifnone) { |x| cond } on a typed array: the element (boxed) or
+   the ifnone proc's value on no-match; the result rides poly since the
+   proc can return anything. */
+static int emit_kind_array_find_ifnone(Compiler *c, int id, Buf *b, const NodeTable *nt,
+                                       int recv, const int *argv, TyKind rt, const char *k, int block) {
+  TyKind a0t = repr_as_ty(c, argv[0]);
+  if ((a0t != TY_PROC && a0t != TY_POLY) || nt_kind(nt, argv[0]) == NK_SplatNode) return 0;
+  int fpoly = a0t == TY_POLY;
+  const char *bp0 = block_param_name(c, block, 0);
+  const char *bp = bp0 ? rename_local(bp0) : NULL;
+  int body = nt_ref(nt, block, "body");
+  int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+  if (bn < 1) return 0;
+
+  TyKind et = ty_array_elem(rt);
+  int trecv = emit_hoist_rooted_recv(c, recv, rt);
+  int ti = ++g_tmp, tres = ++g_tmp, tfn = ++g_tmp;
+  { Buf nb = expr_buf(c, argv[0]);
+    emit_indent(g_pre, g_indent);
+    if (fpoly) buf_printf(g_pre, "sp_RbVal _t%d = %s; ", tfn, nb.p ? nb.p : "sp_box_nil()");
+    else       buf_printf(g_pre, "sp_Proc *_t%d = %s; ", tfn, nb.p ? nb.p : "NULL");
+    emit_gc_root_tmp(c, fpoly ? TY_POLY : TY_PROC, tfn, g_pre);
+    buf_printf(g_pre, " int _tf%d = 0;\n", tfn);
+    free(nb.p); }
+  emit_indent(g_pre, g_indent);
+  emit_root_rbval(g_pre, tres, NULL, "\n");
+  emit_find_loop_head(c, id, k, ti, trecv);
+  int tkeep = bp ? emit_find_elem_decl(c, block, bp0, bp, rt, k, et, trecv, ti) : 0;
+  emit_iter_step_lead(c, body, bn - 1, g_pre, g_indent + 1);
+  int sv = g_indent; g_indent++;
+  Buf cb;
+  TyKind tlt = repr_as_ty(c, bb[bn - 1]);
+  if ((bp && find_param_is_boxed(c, block, bp0, et)) || (tlt != TY_BOOL && tlt != TY_UNKNOWN)) {
+    memset(&cb, 0, sizeof cb); emit_cond(c, bb[bn - 1], &cb);
+  } else {
+    cb = expr_buf(c, bb[bn - 1]);
+  }
+  g_indent = sv;
+  emit_indent(g_pre, g_indent + 1);
+  buf_printf(g_pre, "if (%s) { _t%d = ", cb.p ? cb.p : "0", tres);
+  { Buf eltxt = {0};
+    if (tkeep) buf_printf(&eltxt, "_t%d", tkeep);
+    else if (bp) buf_printf(&eltxt, "lv_%s", bp);
+    else { char rd[96]; typed_elem_getf(rd, sizeof rd, rt, k, "_t%d, _t%d", trecv, ti); buf_puts(&eltxt, rd); }
+    if ((tkeep && oint_kind(et)) || (!tkeep && bp && find_param_is_oint(c, block, bp0, et)))
+      buf_printf(g_pre, "%s(%s)", oint_box(et), eltxt.p);
+    else {
+      Scope *fms = comp_scope_of(c, block);
+      LocalVar *fmlv = fms && bp0 ? scope_local(fms, bp0) : NULL;
+      int el_h = !tkeep && bp && fmlv && repr_of_slot(c, fmlv).handle;
+      emit_boxed_repr(c, repr_rendered(c, et, el_h), eltxt.p, g_pre);
+    }
+    free(eltxt.p); }
+  buf_printf(g_pre, "; _tf%d = 1; break; }\n", tfn);
+  free(cb.p);
+  emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
+  emit_indent(g_pre, g_indent);
+  if (fpoly)
+    buf_printf(g_pre, "if (!_tf%d && !sp_poly_nil_p(_t%d)) _t%d = ((void)sp_proc_call(sp_poly_to_proc(_t%d), 0, (sp_int[16]){0}), _sp_proc_poly_ret);\n",
+               tfn, tfn, tres, tfn);
+  else
+    buf_printf(g_pre, "if (!_tf%d) _t%d = ((void)sp_proc_call(_t%d, 0, (sp_int[16]){0}), _sp_proc_poly_ret);\n",
+               tfn, tres, tfn);
+  buf_printf(b, "_t%d", tres);
+  return 1;
+}
+
+/* find / detect { |x| cond } - returns element or nil. */
+static int emit_kind_array_find(Compiler *c, int id, Buf *b, const NodeTable *nt,
+                                int recv, TyKind rt, const char *k, int block) {
+  const char *bp0 = block_param_name(c, block, 0);
+  const char *bp = bp0 ? rename_local(bp0) : NULL;
+  int body = nt_ref(nt, block, "body");
+  int bn = 0; const int *tb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+  if (bn < 1) return 0;
+
+  TyKind et = ty_array_elem(rt);
+  int trecv = emit_hoist_rooted_recv(c, recv, rt);
+  int ti = ++g_tmp, tres = ++g_tmp;
+  emit_indent(g_pre, g_indent);
+  if (oint_kind(et)) buf_printf(g_pre, "%s _t%d = %s;\n", oint_ctype(et), tres, oint_nil(et));
+  else {
+    emit_ctype(c, et, g_pre);
+    buf_printf(g_pre, et == TY_STRING ? " _t%d = NULL;\n" : " _t%d = 0;\n", tres);
+    if (bp && find_param_is_boxed(c, block, bp0, et)) {
+      char an[24]; snprintf(an, sizeof an, "_t%d", tres);
+      emit_indent(g_pre, g_indent); emit_gc_root_var(c, et, an, g_pre); buf_puts(g_pre, "\n");
     }
   }
-  /* find / detect { |x| cond } - returns element or nil */
-  if ((is_find_alias(name)) && block >= 0 && argc == 0) {
-    const char *bp = block_param_name(c, block, 0); if (bp) bp = rename_local(bp);
-    int body = nt_ref(nt, block, "body");
-    int bn = 0; if (body >= 0) nt_arr(nt, body, "body", &bn);
-    if (bn >= 1) {
-      TyKind et = ty_array_elem(rt);
-      int trecv = ++g_tmp, ti = ++g_tmp, tres = ++g_tmp;
-      Buf rb = expr_buf(c, recv);
-      emit_indent(g_pre, g_indent); emit_ctype(c, rt, g_pre);
-      buf_printf(g_pre, " _t%d = %s; ", trecv, rb.p ? rb.p : ""); free(rb.p);
-      /* rooted, as the find(ifnone) arm above and the poly-array find
-         already are: same loop, same per-turn reads, same allocating block */
-      emit_gc_root_tmp(c, rt, trecv, g_pre); buf_puts(g_pre, "\n");
-      emit_indent(g_pre, g_indent);
-      /* an Integer / Float answer is nil when nothing matches: an oint */
-      if (oint_kind(et)) buf_printf(g_pre, "%s _t%d = %s;\n", oint_ctype(et), tres, oint_nil(et));
-      else {
-        emit_ctype(c, et, g_pre);
-        if (et == TY_STRING) buf_printf(g_pre, " _t%d = NULL;\n", tres);
-        else buf_printf(g_pre, " _t%d = 0;\n", tres);
-        /* the element a boxed parameter was handed may be held by the
-           answer alone once the block replaced its entry */
-        if (bp && find_param_is_boxed(c, block, block_param_name(c, block, 0), et)) {
-          char an[24]; snprintf(an, sizeof an, "_t%d", tres);
-          emit_indent(g_pre, g_indent); emit_gc_root_var(c, et, an, g_pre); buf_puts(g_pre, "\n");
-        }
-      }
-      emit_find_loop_head(c, id, k, ti, trecv);
-      /* Declare the block param in the loop body (not a bare assignment) so
-         the find is self-contained: when this call is a parameter default
-         hoisted to the call site, the enclosing function has no top-level
-         declaration for the block local. Shadows the method-scope slot in
-         the ordinary in-body case, which is harmless. */
-      int tkeep = bp ? emit_find_elem_decl(c, block, block_param_name(c, block, 0), bp, rt, k, et, trecv, ti) : 0;
-      /* a boxed parameter's block value is tested by Ruby's truth rules
-         (emit_cond), not read as the test itself, and find answers the
-         element it was handed, kept before the block ran, in the answer
-         slot's type */
-      int bpbox = tkeep > 0;
-      /* (so is a block value of another kind than true or false: a boxed
-         one, the value of a forwarded block, is no C condition) */
-      int tn = 0; const int *tb = nt_arr(nt, body, "body", &tn);
-      TyKind tt = tn > 0 ? repr_as_ty(c, tb[tn - 1]) : TY_UNKNOWN;
-      int truth = bpbox || (tt != TY_BOOL && tt != TY_UNKNOWN);
-      Buf cb; memset(&cb, 0, sizeof cb);
-      { IterStep st; emit_iter_step_open(c, block, 1, g_indent + 1, &st);
-        int sv = g_indent; g_indent++;
-        emit_iter_step_cond(c, &st, !truth, &cb); g_indent = sv; }
-      emit_indent(g_pre, g_indent + 1);
-      if (bpbox) buf_printf(g_pre, "if (%s) { _t%d = _t%d; break; }\n", cb.p ? cb.p : "0", tres, tkeep);
-      else if (bp && find_param_is_oint(c, block, block_param_name(c, block, 0), et))
-        buf_printf(g_pre, "if (%s) { _t%d = lv_%s; break; }\n", cb.p ? cb.p : "0", tres, bp);
-      else if (bp && oint_kind(et)) buf_printf(g_pre, "if (%s) { _t%d = %s(lv_%s); break; }\n", cb.p ? cb.p : "0", tres, oint_of(et), bp);
-      else if (bp && et == TY_STRING) {
-        Scope *ms = comp_scope_of(c, block);
-        const char *bp0 = block_param_name(c, block, 0);
-        LocalVar *mlv = ms && bp0 ? scope_local(ms, bp0) : NULL;
-        int bp_h = mlv && repr_of_slot(c, mlv).handle;
-        buf_printf(g_pre, bp_h ? "if (%s) { _t%d = sp_strbuf_read(lv_%s); break; }\n"
-                               : "if (%s) { _t%d = lv_%s; break; }\n",
-                   cb.p ? cb.p : "0", tres, bp);
-      }
-      else if (bp) buf_printf(g_pre, "if (%s) { _t%d = lv_%s; break; }\n", cb.p ? cb.p : "0", tres, bp);
-      else if (oint_kind(et)) buf_printf(g_pre, "if (%s) { _t%d = sp_%sArray_oget(_t%d, _t%d); break; }\n",
-                      cb.p ? cb.p : "0", tres, k, trecv, ti);
-      else {
-        char rd[96]; typed_elem_getf(rd, sizeof rd, rt, k, "_t%d, _t%d", trecv, ti);
-        buf_printf(g_pre, "if (%s) { _t%d = %s; break; }\n", cb.p ? cb.p : "0", tres, rd);
-      }
-      free(cb.p);
-      emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
-      if (oint_kind(et)) { oint_open(c, id, et, b); buf_printf(b, "_t%d", tres); oint_close(c, id, b); }
-      else buf_printf(b, "_t%d", tres);
-      { *out = 1; return 1; }
-    }
+  emit_find_loop_head(c, id, k, ti, trecv);
+  int tkeep = bp ? emit_find_elem_decl(c, block, bp0, bp, rt, k, et, trecv, ti) : 0;
+  int bpbox = tkeep > 0;
+  TyKind tt = repr_as_ty(c, tb[bn - 1]);
+  int truth = bpbox || (tt != TY_BOOL && tt != TY_UNKNOWN);
+  Buf cb = {0};
+  { IterStep st; emit_iter_step_open(c, block, 1, g_indent + 1, &st);
+    int sv = g_indent; g_indent++;
+    emit_iter_step_cond(c, &st, !truth, &cb); g_indent = sv; }
+  emit_indent(g_pre, g_indent + 1);
+  if (bpbox) buf_printf(g_pre, "if (%s) { _t%d = _t%d; break; }\n", cb.p ? cb.p : "0", tres, tkeep);
+  else if (bp && find_param_is_oint(c, block, bp0, et))
+    buf_printf(g_pre, "if (%s) { _t%d = lv_%s; break; }\n", cb.p ? cb.p : "0", tres, bp);
+  else if (bp && oint_kind(et))
+    buf_printf(g_pre, "if (%s) { _t%d = %s(lv_%s); break; }\n", cb.p ? cb.p : "0", tres, oint_of(et), bp);
+  else if (bp && et == TY_STRING) {
+    Scope *ms = comp_scope_of(c, block);
+    LocalVar *mlv = ms && bp0 ? scope_local(ms, bp0) : NULL;
+    int bp_h = mlv && repr_of_slot(c, mlv).handle;
+    buf_printf(g_pre, bp_h ? "if (%s) { _t%d = sp_strbuf_read(lv_%s); break; }\n"
+                           : "if (%s) { _t%d = lv_%s; break; }\n",
+               cb.p ? cb.p : "0", tres, bp);
   }
-  /* map! / collect! { |x| body } - in-place transform, returns receiver */
-  if ((is_map_bang_alias(name)) && block >= 0) {
-    const char *bp0 = block_param_name(c, block, 0);
-    const char *bp = bp0 ? rename_local(bp0) : NULL;
-    int body = nt_ref(nt, block, "body");
-    int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
-    if (bn >= 1) {
-      int trecv = ++g_tmp, ti = ++g_tmp;
-      Buf rb = expr_buf(c, recv);
-      emit_indent(g_pre, g_indent); emit_ctype(c, rt, g_pre);
-      buf_printf(g_pre, " _t%d = %s; ", trecv, rb.p ? rb.p : ""); free(rb.p);
-      /* rooted, as the TY_POLY map!/collect! near the top of this file
-         already roots its own hoist: this loop WRITES the block value back
-         into the receiver on every turn, so an unrooted hoist is a store
-         into freed memory and not only a short walk */
-      emit_gc_root_tmp(c, rt, trecv, g_pre); buf_puts(g_pre, "\n");
-      /* a frozen receiver raises before the block runs, an empty one too */
-      if (array_frozen_cls(rt)) {
-        emit_indent(g_pre, g_indent);
-        buf_printf(g_pre, "if (_t%d && _t%d->frozen) sp_raise_frozen_array_at(_t%d, %s);\n", trecv, trecv, trecv, array_frozen_cls(rt));
-      }
-      emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_%sArray_length(_t%d); _t%d++) {\n",
-                 ti, ti, k, trecv, ti);
-      ArmBinding binding = element_binding(c, block, recv);
-      TyKind et = binding.type[0];
-      LocalVar *mlv = binding.slot[0];
-      int bt_h = (et == TY_STRING);
-      int view = view_push_binding(c, block, &binding, bb, bn);
-      /* a parameter slot that holds its nil reads the element with it */
-      if (bp && mlv && slot_is_oint(mlv)) {
-        emit_indent(g_pre, g_indent + 1);
-        buf_printf(g_pre, "%s lv_%s = sp_%sArray_oget(_t%d, _t%d);\n", oint_ctype(et), bp, k, trecv, ti);
-      }
-      else if (bp) {
-        emit_indent(g_pre, g_indent + 1); emit_repr_ctype(c, repr_rendered(c, et, bt_h), g_pre);
-        if (sp_streq(k, "Str")) buf_printf(g_pre, " lv_%s = %ssp_StrArray_get_e(_t%d, _t%d)%s;\n", bp, str_handle_face_open(bt_h), trecv, ti, str_handle_face_close(bt_h));
-        else
-        buf_printf(g_pre, " lv_%s = sp_%sArray_get(_t%d, _t%d);\n", bp, k, trecv, ti);
-      }
-      IterStep st; emit_iter_step_open(c, block, 0, g_indent + 1, &st);
-      /* a `next` of a boxed value beside the typed tail (a promoted
-         Integer) leaves every answer boxed in the step's slot: stored as a
-         boxed element is, checked against the element's kind */
-      int bstep = st.slot && st.slot_ty == TY_POLY && (et == TY_INT || et == TY_FLOAT);
-      const char *msfx = nil_store_sfx(c, k, bstep ? NIL_STORE_BOXED : bb[bn - 1]);
-      int sv = g_indent; g_indent++;
-      { /* the value first: what it hoists lands in g_pre ahead of the store */
-        Buf sv2; memset(&sv2, 0, sizeof sv2);
-        /* the _nilable store takes the block value with its nil */
-        if (bstep) buf_printf(&sv2, "sp_poly_elem_%s(_t%d)", et == TY_FLOAT ? "f" : "i", st.slot);
-        else if (msfx[0]) {
-          if (!emit_iter_step_tail_o(c, &st, et, &sv2)) emit_oint_expr(c, bb[bn - 1], et, &sv2);
-        }
-        else if (bt_h) {
-          /* (one representation: the element stored is the handle the block
-             answers, its own parameter's for a bang, a new one over bytes) */
-          emit_iter_step_tail_handle(c, &st, &sv2);
-        }
-        else {
-          Buf vb; memset(&vb, 0, sizeof vb);
-          /* a framed body whose `next` value is boxed (`next -q` under
-             promote) answers its step slot boxed: checked against the
-             element's kind, as fill's is */
-          if (emit_iter_step_tail(c, &st, &vb) == TY_POLY && (et == TY_INT || et == TY_FLOAT)) {
-            buf_printf(&sv2, "sp_poly_elem_%s(%s)", et == TY_FLOAT ? "f" : "i", vb.p ? vb.p : "sp_box_nil()");
-            msfx = "_nilable";
-          }
-          else emit_typed_sink_text(c, bb[bn - 1], et, vb.p ? vb.p : "0", &sv2);
-          free(vb.p);
-        }
-        g_indent = sv;
-        emit_indent(g_pre, g_indent + 1);
-        /* (a handle is stored as the element itself, the _e form) */
-        emit_elem_entry(g_pre, 0, rt, k, "set", msfx);
-        buf_printf(g_pre, "(_t%d, _t%d, %s);\n", trecv, ti, sv2.p ? sv2.p : "0");
-        free(sv2.p);
-        /* the block's answer is stored over the element it was bound to: the bytes
-           that answer reads and rebuilds of its parameter are written back (a
-           read of the parameter elsewhere in the block is its own) */
- }
-      emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
-      if (view >= 0) view_pop(c, view);
-      buf_printf(b, "_t%d", trecv); { *out = 1; return 1; }
-    }
+  else if (bp) buf_printf(g_pre, "if (%s) { _t%d = lv_%s; break; }\n", cb.p ? cb.p : "0", tres, bp);
+  else if (oint_kind(et))
+    buf_printf(g_pre, "if (%s) { _t%d = sp_%sArray_oget(_t%d, _t%d); break; }\n",
+               cb.p ? cb.p : "0", tres, k, trecv, ti);
+  else {
+    char rd[96]; typed_elem_getf(rd, sizeof rd, rt, k, "_t%d, _t%d", trecv, ti);
+    buf_printf(g_pre, "if (%s) { _t%d = %s; break; }\n", cb.p ? cb.p : "0", tres, rd);
   }
-  /* select! / filter! / keep_if / reject! / delete_if { |x| cond }: the
-     in-place filter, on a typed or a poly array (emit_array_filter_loop) */
-  if (is_select_bang(name) && block >= 0) {
-    const char *kk = (rt == TY_POLY_ARRAY) ? "Poly" : k;
-    int trecv, torig, twp;
-    if (kk && emit_array_filter_loop(c, recv, block, rt, name, g_pre, g_indent, &trecv, &torig, &twp)) {
-      char box[64]; snprintf(box, sizeof box, "%s(_t%d)", array_box_fn(kk), trecv);
-      emit_filter_bang_result(name, trecv, torig, twp, box, b);
-      { *out = 1; return 1; }
-    }
+  free(cb.p);
+  emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
+  if (oint_kind(et)) { oint_open(c, id, et, b); buf_printf(b, "_t%d", tres); oint_close(c, id, b); }
+  else buf_printf(b, "_t%d", tres);
+  return 1;
+}
+
+/* map! / collect! { |x| body } - in-place transform, returns receiver. */
+static int emit_kind_array_map_bang(Compiler *c, Buf *b, const NodeTable *nt,
+                                    int recv, TyKind rt, const char *k, int block) {
+  const char *bp0 = block_param_name(c, block, 0);
+  const char *bp = bp0 ? rename_local(bp0) : NULL;
+  int body = nt_ref(nt, block, "body");
+  int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+  if (bn < 1) return 0;
+
+  int trecv = emit_hoist_rooted_recv(c, recv, rt);
+  int ti = ++g_tmp;
+  if (array_frozen_cls(rt)) {
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "if (_t%d && _t%d->frozen) sp_raise_frozen_array_at(_t%d, %s);\n", trecv, trecv, trecv, array_frozen_cls(rt));
   }
-  /* array.none?(a..b) / any?/all?/one? with a Range pattern -- membership
-     test (===) over an integer array. */
-  if (is_quantifier(name) &&
-      argc == 1 && nt_ref(nt, id, "block") < 0 &&
-      rt == TY_INT_ARRAY && repr_as_ty(c, argv[0]) == TY_RANGE) {
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_%sArray_length(_t%d); _t%d++) {\n",
+             ti, ti, k, trecv, ti);
+  ArmBinding binding = element_binding(c, block, recv);
+  TyKind et = binding.type[0];
+  LocalVar *mlv = binding.slot[0];
+  int bt_h = (et == TY_STRING);
+  int view = view_push_binding(c, block, &binding, bb, bn);
+  if (bp && mlv && slot_is_oint(mlv)) {
+    emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "%s lv_%s = sp_%sArray_oget(_t%d, _t%d);\n", oint_ctype(et), bp, k, trecv, ti);
+  } else if (bp) {
+    emit_indent(g_pre, g_indent + 1); emit_repr_ctype(c, repr_rendered(c, et, bt_h), g_pre);
+    if (sp_streq(k, "Str"))
+      buf_printf(g_pre, " lv_%s = %ssp_StrArray_get_e(_t%d, _t%d)%s;\n", bp, str_handle_face_open(bt_h), trecv, ti, str_handle_face_close(bt_h));
+    else
+      buf_printf(g_pre, " lv_%s = sp_%sArray_get(_t%d, _t%d);\n", bp, k, trecv, ti);
+  }
+  IterStep st; emit_iter_step_open(c, block, 0, g_indent + 1, &st);
+  int bstep = st.slot && st.slot_ty == TY_POLY && (et == TY_INT || et == TY_FLOAT);
+  const char *msfx = nil_store_sfx(c, k, bstep ? NIL_STORE_BOXED : bb[bn - 1]);
+  int sv = g_indent; g_indent++;
+  { Buf sv2 = {0};
+    if (bstep) buf_printf(&sv2, "sp_poly_elem_%s(_t%d)", et == TY_FLOAT ? "f" : "i", st.slot);
+    else if (msfx[0]) {
+      if (!emit_iter_step_tail_o(c, &st, et, &sv2)) emit_oint_expr(c, bb[bn - 1], et, &sv2);
+    } else if (bt_h) {
+      emit_iter_step_tail_handle(c, &st, &sv2);
+    } else {
+      Buf vb = {0};
+      if (emit_iter_step_tail(c, &st, &vb) == TY_POLY && (et == TY_INT || et == TY_FLOAT)) {
+        buf_printf(&sv2, "sp_poly_elem_%s(%s)", et == TY_FLOAT ? "f" : "i", vb.p ? vb.p : "sp_box_nil()");
+        msfx = "_nilable";
+      } else {
+        emit_typed_sink_text(c, bb[bn - 1], et, vb.p ? vb.p : "0", &sv2);
+      }
+      free(vb.p);
+    }
+    g_indent = sv;
+    emit_indent(g_pre, g_indent + 1);
+    emit_elem_entry(g_pre, 0, rt, k, "set", msfx);
+    buf_printf(g_pre, "(_t%d, _t%d, %s);\n", trecv, ti, sv2.p ? sv2.p : "0");
+    free(sv2.p); }
+  emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
+  if (view >= 0) view_pop(c, view);
+  buf_printf(b, "_t%d", trecv);
+  return 1;
+}
+
+/* 1-arg blockless all?/any?/none?/one?/count(arg) over a typed array. */
+static int emit_kind_array_quant_arg(Compiler *c, int id, Buf *b, const NodeTable *nt,
+                                     const char *name, int qop, int recv, int arg0,
+                                     TyKind rt, const char *k, int *out) {
+  int is_quant = qop != KQO_COUNT;
+  Repr a0r = repr_of(c, arg0);
+  TyKind a0t = a0r.as_ty;
+
+  /* Range pattern over an integer array. */
+  if (is_quant && rt == TY_INT_ARRAY && a0t == TY_RANGE) {
     int ta = ++g_tmp, tv = ++g_tmp, tc = ++g_tmp, ti = ++g_tmp;
     Buf ra = expr_buf(c, recv);
     buf_printf(b, "({ sp_IntArray *_t%d = %s;", ta, ra.p ? ra.p : "NULL"); free(ra.p);
-    buf_printf(b, " sp_Range _t%d = ", tv); emit_expr(c, argv[0], b); buf_puts(b, ";");
+    buf_printf(b, " sp_Range _t%d = ", tv); emit_expr(c, arg0, b); buf_puts(b, ";");
     buf_printf(b, " sp_int _t%d = 0;", tc);
     buf_printf(b, " for (sp_int _t%d = 0; _t%d < sp_IntArray_length(_t%d); _t%d++)", ti, ti, ta, ti);
     buf_printf(b, " if (sp_range_include(&_t%d, sp_IntArray_get(_t%d, _t%d))) _t%d++;", tv, ta, ti, tc);
-    if (sp_streq(name, "all?"))       buf_printf(b, " _t%d == sp_IntArray_length(_t%d); })", tc, ta);
-    else if (sp_streq(name, "any?"))  buf_printf(b, " _t%d > 0; })", tc);
-    else if (sp_streq(name, "none?")) buf_printf(b, " _t%d == 0; })", tc);
-    else                              buf_printf(b, " _t%d == 1; })", tc);
-    { *out = 1; return 1; }
+    emit_quant_count_tail(qop, "Int", ta, tc, b);
+    *out = 1; return 1;
   }
-  /* array.none?(/re/) / any?/all?/one? with a Regexp pattern over strings. */
-  if (is_quantifier(name) &&
-      argc == 1 && nt_ref(nt, id, "block") < 0 &&
-      rt == TY_STR_ARRAY && re_lit_index(c, argv[0]) >= 0) {
-    int rei = re_lit_index(c, argv[0]);
-    int ta = ++g_tmp, tc = ++g_tmp, ti = ++g_tmp;
-    Buf ra = expr_buf(c, recv);
-    buf_printf(b, "({ sp_StrArray *_t%d = %s;", ta, ra.p ? ra.p : "NULL"); free(ra.p);
-    buf_printf(b, " sp_int _t%d = 0;", tc);
-    buf_printf(b, " for (sp_int _t%d = 0; _t%d < sp_StrArray_length(_t%d); _t%d++)", ti, ti, ta, ti);
-    Buf t = {0};
-    buf_printf(&t, "sp_re_match(%s, sp_strbuf_read(sp_StrArray_get_e(_t%d, _t%d))) >= 0", re_pat_name(rei), ta, ti);
-    emit_quantifier_test(name, t.p, tc, b);
-    emit_quantifier_answer(name, tc, b);
-    free(t.p);
-    { *out = 1; return 1; }
+  /* Regexp literal pattern over a string array. */
+  if (is_quant && rt == TY_STR_ARRAY) {
+    int rei = re_lit_index(c, arg0);
+    if (rei >= 0) {
+      int ta = ++g_tmp, tc = ++g_tmp, ti = ++g_tmp;
+      Buf ra = expr_buf(c, recv);
+      buf_printf(b, "({ sp_StrArray *_t%d = %s;", ta, ra.p ? ra.p : "NULL"); free(ra.p);
+      buf_printf(b, " sp_int _t%d = 0;", tc);
+      buf_printf(b, " for (sp_int _t%d = 0; _t%d < sp_StrArray_length(_t%d); _t%d++)", ti, ti, ta, ti);
+      Buf t = {0};
+      buf_printf(&t, "sp_re_match(%s, sp_strbuf_read(sp_StrArray_get_e(_t%d, _t%d))) >= 0", re_pat_name(rei), ta, ti);
+      emit_quantifier_test(name, t.p, tc, b);
+      emit_quantifier_answer(name, tc, b);
+      free(t.p);
+      *out = 1; return 1;
+    }
   }
-  if (is_quantifier_or_count(name) &&
-      argc == 1 && nt_ref(nt, id, "block") < 0 &&
-      repr_as_ty(c, argv[0]) == TY_CLASS) {
-    /* A class argument on a TYPED array: the predicates ask `Class === e`,
-       which for an int/float/string array is decided by the element type
-       alone, and #count asks `e == Class`, which no element of one can
-       satisfy. Emitting the class into the element slot did not even
-       compile (#3817). */
-    int cls_all = 0;
-    { const char *cn2 = isa_const_name(nt, argv[0]);
-      const char *want = rt == TY_INT_ARRAY ? "Integer" : rt == TY_FLOAT_ARRAY ? "Float"
-                       : rt == TY_STR_ARRAY ? "String" : NULL;
-      cls_all = (cn2 && want && (sp_streq(cn2, want) || sp_streq(cn2, "Object") ||
-                                 sp_streq(cn2, "Comparable") ||
-                                 (sp_streq(cn2, "Numeric") &&
-                                  (ty_is_num_array(rt))))); }
+  /* Class argument on a typed array (#3817). */
+  if (a0t == TY_CLASS) {
+    const char *cn2 = isa_const_name(nt, arg0);
+    const char *want = rt == TY_INT_ARRAY ? "Integer" : rt == TY_FLOAT_ARRAY ? "Float"
+                     : rt == TY_STR_ARRAY ? "String" : NULL;
+    int cls_all = (cn2 && want && (sp_streq(cn2, want) || sp_streq(cn2, "Object") ||
+                                   sp_streq(cn2, "Comparable") ||
+                                   (sp_streq(cn2, "Numeric") && ty_is_num_array(rt))));
     int tlen = ++g_tmp;
     buf_printf(b, "({ sp_int _t%d = sp_%sArray_length(", tlen, k);
     emit_expr(c, recv, b); buf_puts(b, ");");
-    if (sp_streq(name, "count")) buf_printf(b, " (void)_t%d; (sp_int)0; })", tlen);
-    else if (sp_streq(name, "all?"))
-      buf_printf(b, cls_all ? " (void)_t%d; TRUE; })" : " _t%d == 0; })", tlen);
-    else if (sp_streq(name, "any?"))
-      buf_printf(b, cls_all ? " _t%d > 0; })" : " (void)_t%d; FALSE; })", tlen);
-    else if (sp_streq(name, "none?"))
-      buf_printf(b, cls_all ? " _t%d == 0; })" : " (void)_t%d; TRUE; })", tlen);
-    else
-      buf_printf(b, cls_all ? " _t%d == 1; })" : " (void)_t%d; FALSE; })", tlen);
-    { *out = 1; return 1; }
+    switch (qop) {
+    case KQO_COUNT:  buf_printf(b, " (void)_t%d; (sp_int)0; })", tlen); break;
+    case KQO_ALL:    buf_printf(b, cls_all ? " (void)_t%d; TRUE; })" : " _t%d == 0; })", tlen); break;
+    case KQO_ANY:    buf_printf(b, cls_all ? " _t%d > 0; })" : " (void)_t%d; FALSE; })", tlen); break;
+    case KQO_NONE_P: buf_printf(b, cls_all ? " _t%d == 0; })" : " (void)_t%d; TRUE; })", tlen); break;
+    default:         buf_printf(b, cls_all ? " _t%d == 1; })" : " (void)_t%d; FALSE; })", tlen); break;
+    }
+    *out = 1; return 1;
   }
-  if (is_quantifier_or_count(name) &&
-      argc == 1 && nt_ref(nt, id, "block") < 0) {
-    /* array.all?(v)/any?(v)/none?(v)/one?(v)/count(v) -- compare by == */
-    int ta = ++g_tmp, tv = ++g_tmp, tc = ++g_tmp, ti = ++g_tmp;
-    /* the hoisted receiver is rooted across the value, which may allocate */
-    buf_printf(b, "({ sp_%sArray *_t%d = ", k, ta);
-    emit_recv_rooted(c, recv, ta, rt, b);
-    emit_indent(g_pre, 0);
-    /* a user object whose class compares (==, ===, Comparable's <=>) goes
-       boxed into Ruby's comparison, which calls its method: count asks
-       `element == value` (Integer#== hands it to the object's ==, String#==
-       only where the object has to_str), the quantifiers `value ===
-       element`. Not where the program redefines the element class's own
-       ==, which the boxed compare does not ask. */
-    int obj_cmp = value_obj_compares(c, argv[0]);
-    if (obj_cmp && program_defines_elem_eq(c, id, rt)) {
-      unsupported_feature(c, id, "a user object defining == compared against a typed Array's elements");
-      { *out = 0; return 1; }
-    }
-    int own_eqq = !sp_streq(name, "count") && kind_has_own_eqq(repr_as_ty(c, argv[0]));
-    if (!obj_cmp && !own_eqq && needle_misses(c, recv, rt, argv[0])) {
-      /* a value no element can equal: only an empty array is all? of it */
-      buf_puts(b, " (void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, ");");
-      if (sp_streq(name, "all?"))       buf_printf(b, " sp_%sArray_length(_t%d) == 0; })", k, ta);
-      else if (sp_streq(name, "none?")) buf_puts(b, " 1; })");
-      else                              buf_puts(b, " 0; })");
-      { *out = 1; return 1; }
-    }
-    /* A boxed value is compared as Ruby's ==, element boxed: unboxing it
-       to the element type raised for a value of another kind, and put an
-       sp_RbVal into an sp_int for an Integer array (#4835). */
-    Repr catr = repr_of(c, argv[0]);
-    TyKind cat = catr.as_ty;
-    /* (and so is a number of another kind than an Integer array's element, which
-       its sp_int slot would truncate: `[1, 2].count(1.5)`) */
-    int cboxed = (catr.kind == RK_BOXED || cat == TY_NIL || obj_cmp || own_eqq ||
-                  int_needle_other_num(c, rt, argv[0]) || needle_compares_boxed(c, argv[0], ty_array_elem(rt)) ||
-                  /* (or a Float array's: a Rational, a Bignum, a Complex) */
-                  (rt == TY_FLOAT_ARRAY && (cat == TY_RATIONAL || cat == TY_BIGINT || catr.big || cat == TY_COMPLEX)));
-    /* an Integer or Float needle is read as its oint: a nil one counts the
-       nil elements */
-    int cscalar = !cboxed && elem_nil_sentinel(c, recv, rt);
-    /* (rooted where it is boxed for its ===, which may allocate) */
-    if (own_eqq) { buf_puts(b, " "); emit_root_boxed_node(c, argv[0], tv, "", b); }
-    else if (cboxed) { buf_printf(b, " sp_RbVal _t%d = ", tv); emit_boxed(c, argv[0], b); buf_puts(b, ";"); }
-    else if (cscalar) { buf_printf(b, " %s _t%d = ", oint_ctype(ty_array_elem(rt)), tv); emit_elem_needle(c, rt, argv[0], b); buf_puts(b, ";"); }
-    else { emit_ctype(c, ty_array_elem(rt), b);
-           buf_printf(b, " _t%d = ", tv);
-           /* (a String subclass instance, its bytes) */
-           if (rt == TY_STR_ARRAY && ty_is_object(cat) && comp_ary_is_str(c, ty_object_class(cat))) emit_str_expr(c, argv[0], b);
-           else emit_expr(c, argv[0], b);
-           buf_puts(b, ";"); }
-    buf_printf(b, " sp_int _t%d = 0;", tc);
-    if (cboxed) {
-      char idx[24], arr[24];
-      snprintf(idx, sizeof idx, "_t%d", ti);
-      snprintf(arr, sizeof arr, "_t%d", ta);
-      /* a literal nil is only there where the array ever held one */
-      int nil_guard = cat == TY_NIL && elem_nil_sentinel(c, recv, rt);
-      if (nil_guard) buf_printf(b, " if (sp_%sArray_may_nil(_t%d)) {", k, ta);
-      buf_printf(b, " for (sp_int _t%d = 0; _t%d < sp_%sArray_length(_t%d); _t%d++)", ti, ti, k, ta, ti);
-      if (sp_streq(name, "count")) {
-        buf_puts(b, " if (sp_poly_rb_equal(");
-        emit_elem_boxed_text(c, recv, rt, arr, idx, b);
-        buf_printf(b, ", _t%d)) _t%d++;", tv, tc);
-        if (nil_guard) buf_puts(b, " }");
-      }
-      else {
-        /* the quantifiers ask `pattern === element`: a boxed Class, Range
-           or Regexp matches by kind, by cover, by match (count asks ==).
-           Each stops where CRuby's does, once its answer is decided, as a
-           program's === may raise or count its calls: any? and none? at
-           the first match, one? at the second, all? at the first miss
-           (counted as misses, so an === that empties the array still
-           answers true) */
-        int all = sp_streq(name, "all?"), one = sp_streq(name, "one?");
-        /* (a Regexp's match sets $~, as the literal's arm does) */
-        buf_printf(b, " if (%s%s(_t%d, ", all ? "!" : "", cat == TY_REGEX ? "sp_poly_case_eq_match" : cat == TY_POLY ? pattern_eqq_fn() : "sp_poly_case_eq", tv);
-        emit_elem_boxed_text(c, recv, rt, arr, idx, b);
-        if (one) buf_printf(b, ") && ++_t%d > 1) break;", tc);
-        else     buf_printf(b, ")) { _t%d++; break; }", tc);
-        /* (an array that never held nil: nil === matches none of its
-           elements, so all? misses on any element) */
-        if (nil_guard) buf_puts(b, " }");
-        if (nil_guard && all) buf_printf(b, " else _t%d = sp_%sArray_length(_t%d) > 0;", tc, k, ta);
-        buf_printf(b, " _t%d %s; })", tc, all || sp_streq(name, "none?") ? "== 0" : one ? "== 1" : "> 0");
-        { *out = 1; return 1; }
-      }
-    }
-    else if (cscalar)
-      buf_printf(b, " _t%d = sp_%sArray_count_o(_t%d, _t%d);", tc, k, ta, tv);
-    else if (rt == TY_STR_ARRAY)
-      buf_printf(b, " for (sp_int _t%d = 0; _t%d < sp_%sArray_length(_t%d); _t%d++)"
-                    " if (sp_str_eq(sp_strbuf_read(sp_%sArray_get%s(_t%d, _t%d)), _t%d)) _t%d++;",
-                 ti, ti, k, ta, ti, k, typed_elem_store_sfx(rt), ta, ti, tv, tc);
-    else
-      buf_printf(b, " for (sp_int _t%d = 0; _t%d < sp_%sArray_length(_t%d); _t%d++)"
-                    " if (sp_%sArray_get(_t%d, _t%d) == _t%d) _t%d++;", ti, ti, k, ta, ti, k, ta, ti, tv, tc);
-    if (sp_streq(name, "all?"))        buf_printf(b, " _t%d == sp_%sArray_length(_t%d); })", tc, k, ta);
-    else if (sp_streq(name, "any?"))   buf_printf(b, " _t%d > 0; })", tc);
-    else if (sp_streq(name, "none?"))  buf_printf(b, " _t%d == 0; })", tc);
-    else if (sp_streq(name, "one?"))   buf_printf(b, " _t%d == 1; })", tc);
-    else                              buf_printf(b, " _t%d; })", tc);
-    { *out = 1; return 1; }
+
+  /* General 1-arg all?/any?/none?/one?/count(v) -- compare by == or ===. */
+  int ta = ++g_tmp, tv = ++g_tmp, tc = ++g_tmp, ti = ++g_tmp;
+  buf_printf(b, "({ sp_%sArray *_t%d = ", k, ta);
+  emit_recv_rooted(c, recv, ta, rt, b);
+  emit_indent(g_pre, 0);
+  int obj_cmp = value_obj_compares(c, arg0);
+  if (obj_cmp && program_defines_elem_eq(c, id, rt)) {
+    unsupported_feature(c, id, "a user object defining == compared against a typed Array's elements");
+    *out = 0; return 1;
   }
-  if (sp_streq(name, "count") && argc == 0 && nt_ref(nt, id, "block") >= 0) {
-    /* count { |x| cond } -- loop and count truthy block results */
-    int blk = nt_ref(nt, id, "block");
-    const char *bp = block_param_name(c, blk, 0); if (bp) bp = rename_local(bp);
-    int body2 = nt_ref(nt, blk, "body");
-    int bn2 = 0; const int *bb2 = body2 >= 0 ? nt_arr(nt, body2, "body", &bn2) : NULL;
-    if (bn2 > 0) {
-      int trecv = ++g_tmp, tcnt = ++g_tmp, ti = ++g_tmp;
-      Buf rb2 = expr_buf(c, recv);
-      emit_indent(g_pre, g_indent); emit_ctype(c, rt, g_pre);
-      buf_printf(g_pre, " _t%d = %s; ", trecv, rb2.p ? rb2.p : ""); free(rb2.p);
-      /* rooted, as the find(ifnone) arm above already is: the same walk
-         over the same hoist, differing only in what it does with the
-         predicate */
-      emit_gc_root_tmp(c, rt, trecv, g_pre); buf_puts(g_pre, "\n");
-      emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_int _t%d = 0;\n", tcnt);
-      emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_%sArray_length(_t%d); _t%d++) {\n",
-                 ti, ti, k, trecv, ti);
-      if (bp && sp_streq(k, "Str")) {
-        Scope *bsc = comp_scope_of(c, blk);
-        LocalVar *blv = bsc ? scope_local(bsc, block_param_name(c, blk, 0)) : NULL;
-        emit_indent(g_pre, g_indent + 1);
-        int blh = repr_of_slot(c, blv).handle;
-        buf_printf(g_pre, "lv_%s = %ssp_StrArray_get_e(_t%d, _t%d)%s;\n", bp,
-                   str_handle_face_open(blh), trecv, ti, str_handle_face_close(blh));
-      }
-      else if (bp && (sp_streq(k, "Int") || sp_streq(k, "Float"))) {
-        /* (emit_iter_param_assign: a param that holds its nil beside the
-           value reads the element with its nil bit) */
-        char src[64]; snprintf(src, sizeof src, "sp_%sArray_get(_t%d, _t%d)", k, trecv, ti);
-        emit_iter_param_assign(c, blk, block_param_name(c, blk, 0), bp, ty_array_elem(rt), src, g_pre, g_indent + 1);
-      }
-      else if (bp) { emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "lv_%s = sp_%sArray_get(_t%d, _t%d);\n", bp, k, trecv, ti); }
-      /* The block value is a condition: route through emit_cond so a poly /
-         nil / scalar predicate becomes a valid C truthiness test (e.g.
-         `count(&:alive)` where the element method is poly-dispatched would
-         otherwise emit `if (sp_RbVal)` -- a struct in scalar position). */
-      Buf vb2 = block_cond_buf(c, blk, bb2, bn2);
-      emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "if (%s) _t%d++;\n", vb2.p ? vb2.p : "0", tcnt);
-      free(vb2.p);
-      emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
-      buf_printf(b, "_t%d", tcnt);
-      { *out = 1; return 1; }
-    }
+  int own_eqq = is_quant && kind_has_own_eqq(a0t);
+  if (!obj_cmp && !own_eqq && needle_misses(c, recv, rt, arg0)) {
+    buf_puts(b, " (void)("); emit_expr_for_effect(c, arg0, b); buf_puts(b, ");");
+    if (qop == KQO_ALL)         buf_printf(b, " sp_%sArray_length(_t%d) == 0; })", k, ta);
+    else if (qop == KQO_NONE_P) buf_puts(b, " 1; })");
+    else                        buf_puts(b, " 0; })");
+    *out = 1; return 1;
   }
-  if (sp_streq(name, "sum") && argc == 1 && nt_ref(nt, id, "block") < 0) {
-    TyKind init_t = fold_seed_ntype(c, argv[0]);
-    /* promote typed the sum poly: the total can leave the word */
-    if (rt == TY_INT_ARRAY && init_t == TY_INT && repr_of(c, id).kind == RK_BOXED) {
-      int tf = ++g_tmp;
-      buf_puts(b, "({ "); emit_root_boxed_node(c, argv[0], tf, " ", b);
-      buf_puts(b, "sp_IntArray_fold_v("); emit_expr(c, recv, b);
-      buf_printf(b, ", _t%d, 0); })", tf);
-      { *out = 1; return 1; }
-    }
-    /* a String initial value concatenates (["a","b"].sum("") == "ab") */
-    if (rt == TY_STR_ARRAY && init_t == TY_STRING) {
-      emit_poly_sum_seed(c, recv, argv[0], b);
-      { *out = 1; return 1; }
-    }
-    /* a float initial value promotes an integer-array sum to Float: add the
-       float init to the integer total in floating point (sp_IntArray_sum
-       returns sp_int, so accumulating the init through it would truncate). */
-    if (rt == TY_INT_ARRAY && init_t == TY_FLOAT &&
-        !(oint_kind(repr_as_ty(c, id)) && cmp_operand_may_be_nil(c, argv[0]))) {   /* (the nullable-seed arm's below) */
-      int tr = ++g_tmp, ts = ++g_tmp;
-      buf_puts(b, "({ ");
-      tr = hold_operand(c, recv, TY_INT_ARRAY, 0, tr, 1, " ", b);
-      ts = hold_operand(c, argv[0], TY_FLOAT, 0, ts, 1, " ", b);
-      char rn[32]; snprintf(rn, sizeof rn, "_t%d", tr);
-      Buf ck; memset(&ck, 0, sizeof ck);
-      const char *ar = nil_sum_ck_text(c, recv, rt, 1, rn, &ck);
-      /* The empty sum keeps signed zero. An exact prefix may need a Bignum
-         before conversion to Float, just as an Integer-seeded sum does. */
-      buf_printf(b, "sp_IntArray_length(_t%d) == 0 ? _t%d : _t%d + ", tr, ts, ts);
-      if (g_promote_mode)
-        buf_printf(b, "sp_poly_to_f(sp_IntArray_sum_promote(%s, 0))", ar);
-      else buf_printf(b, "(sp_float)sp_IntArray_sum(%s, 0)", ar);
-      free(ck.p);
-      buf_puts(b, "; })");
-      { *out = 1; return 1; }
-    }
-    /* Any other seed keeps its OWN class for the whole fold: CRuby's
-       accumulator is the seed object and every step is Ruby's `+` on it. A
-       Rational seed therefore answers a Rational total, a Bignum one stops
-       wrapping into an sp_int, and nil / a String / an Array reach the raise
-       that operator itself produces -- worded for the ELEMENT's class, which
-       the hard-coded String-seed raise that used to stand here could only
-       get right over Integers. sp_poly_sum_seed runs CRuby's own phases. */
-    if (rt == TY_STR_ARRAY || fold_sum_type(init_t, ty_array_elem(rt), g_promote_mode) == TY_POLY) {
-      emit_poly_sum_seed(c, recv, argv[0], b);
-      { *out = 1; return 1; }
-    }
-    /* ... and so does an Integer or Float seed that may be nil: over
-       elements, nil's own `+` raises (NoMethodError); over none, the fold
-       answers the nil seed, which the call's oint carries */
-    if (oint_kind(init_t) && oint_kind(repr_as_ty(c, id)) && cmp_operand_may_be_nil(c, argv[0])) {
-      TyKind st = repr_as_ty(c, id);
-      /* a seed that is no nil takes the typed fold, as one that cannot be
-         nil does; only a nil one folds boxed, to answer as nil's `+` */
-      /* (a Float seed over Integers adds the Integer total to it, as the
-         promoting arm above does for a seed that cannot be nil) */
-      int promote_f = rt == TY_INT_ARRAY && init_t == TY_FLOAT && st == TY_FLOAT;
-      int fast = (rt == TY_INT_ARRAY && init_t == TY_INT && st == TY_INT && !g_promote_mode) ||
-                 (rt == TY_FLOAT_ARRAY && st == TY_FLOAT && (ty_is_int_or_float(init_t))) || promote_f;
-      if (!fast) {
-        Buf sb; memset(&sb, 0, sizeof sb);
-        emit_poly_sum_seed(c, recv, argv[0], &sb);
-        oint_open(c, id, st, b); buf_printf(b, "%s(%s)", oint_unbox(st), sb.p ? sb.p : "sp_box_nil()"); oint_close(c, id, b);
-        free(sb.p);
-        { *out = 1; return 1; }
-      }
-      int ta = ++g_tmp, ts = ++g_tmp;
-      buf_puts(b, "({ ");
-      ta = hold_operand(c, recv, rt, 0, ta, 1, " ", b);
-      buf_printf(b, "%s _t%d = ", oint_ctype(init_t), ts); emit_oint_expr(c, argv[0], init_t, b); buf_puts(b, "; ");
-      char an[32]; snprintf(an, sizeof an, "_t%d", ta);
-      Buf ck; memset(&ck, 0, sizeof ck);
-      const char *ar = nil_sum_ck_text(c, recv, rt, init_t == TY_FLOAT, an, &ck);
-      Buf bx; memset(&bx, 0, sizeof bx); emit_boxed_text(c, rt, an, &bx);
-      /* the nil arm answers the oint (nil over no elements), the other the
-         plain sum; the call's form wraps the one that is not it */
-      Buf nilv = {0}, fastv = {0};
-      buf_printf(&nilv, "%s(sp_poly_sum_seed(%s, sp_box_nil()))", oint_unbox(st), bx.p ? bx.p : "sp_box_nil()");
-      if (promote_f) {
-        buf_printf(&fastv, "(sp_IntArray_length(%s) == 0 ? _t%d.v : _t%d.v + ", an, ts, ts);
-        if (g_promote_mode) buf_printf(&fastv, "sp_poly_to_f(sp_IntArray_sum_promote(%s, 0)))", ar);
-        else buf_printf(&fastv, "(sp_float)sp_IntArray_sum(%s, 0))", ar);
-      } else
-        buf_printf(&fastv, "sp_%sArray_sum(%s, %s_t%d.v)", rt == TY_FLOAT_ARRAY ? "Float" : "Int", ar,
-                   rt == TY_FLOAT_ARRAY && init_t == TY_INT ? "(sp_float)" : "", ts);
-      if (repr_opt_producer(c, id)) buf_printf(b, "_t%d.nil ? %s : %s(%s); })", ts, nilv.p, oint_of(st), fastv.p);
-      else buf_printf(b, "_t%d.nil ? %s(%s) : %s; })", ts, oint_arg(st), nilv.p, fastv.p);
-      free(nilv.p); free(fastv.p); free(ck.p); free(bx.p);
-      { *out = 1; return 1; }
-    }
-    /* A FLOAT seed over Floats compensates from the first element, as Ruby
-       4.0.7 does: `[0.1, 0.2, 0.3].sum(0.0)` is 0.6, like `.sum(0)`. The
-       boxed fold draws the same line; the two paths must not disagree. */
-    if (rt == TY_FLOAT_ARRAY && init_t == TY_FLOAT) {
-      Buf rb; int ch = hold_recv_open(c, recv, rt, b, &rb);
-      Buf ckb; memset(&ckb, 0, sizeof ckb);
-      buf_printf(b, "sp_FloatArray_sum(%s, ", nil_sum_ck_text(c, recv, rt, 1, rb.p, &ckb)); free(rb.p); free(ckb.p);
-      emit_expr(c, argv[0], b); buf_puts(b, ")");
-      if (ch) buf_puts(b, "; })");
-      { *out = 1; return 1; }
-    }
-    /* the seed may allocate (a method call); the receiver is held across it */
-    Buf rsm;
-    int csm = hold_recv_open(c, recv, rt, b, &rsm);
-    Buf ckm; memset(&ckm, 0, sizeof ckm);
-    buf_printf(b, "sp_%sArray_sum(%s, ", k, nil_sum_ck_text(c, recv, rt, 0, rsm.p, &ckm)); free(ckm.p);
-    if (rt == TY_FLOAT_ARRAY && init_t == TY_INT) {
-      buf_puts(b, "(sp_float)("); emit_expr(c, argv[0], b); buf_puts(b, ")");
-    }
-    else {
-      emit_expr(c, argv[0], b);
-    }
-    buf_puts(b, ")");
-    free(rsm.p);
-    if (csm) buf_puts(b, "; })");
-    { *out = 1; return 1; }
+  int cboxed = (a0r.kind == RK_BOXED || a0t == TY_NIL || obj_cmp || own_eqq ||
+                int_needle_other_num(c, rt, arg0) || needle_compares_boxed(c, arg0, ty_array_elem(rt)) ||
+                (rt == TY_FLOAT_ARRAY && (a0t == TY_RATIONAL || a0t == TY_BIGINT || a0r.big || a0t == TY_COMPLEX)));
+  int cscalar = !cboxed && elem_nil_sentinel(c, recv, rt);
+  if (own_eqq) { buf_puts(b, " "); emit_root_boxed_node(c, arg0, tv, "", b); }
+  else if (cboxed) { buf_printf(b, " sp_RbVal _t%d = ", tv); emit_boxed(c, arg0, b); buf_puts(b, ";"); }
+  else if (cscalar) { buf_printf(b, " %s _t%d = ", oint_ctype(ty_array_elem(rt)), tv); emit_elem_needle(c, rt, arg0, b); buf_puts(b, ";"); }
+  else {
+    emit_ctype(c, ty_array_elem(rt), b);
+    buf_printf(b, " _t%d = ", tv);
+    if (rt == TY_STR_ARRAY && ty_is_object(a0t) && comp_ary_is_str(c, ty_object_class(a0t))) emit_str_expr(c, arg0, b);
+    else emit_expr(c, arg0, b);
+    buf_puts(b, ";");
   }
+  buf_printf(b, " sp_int _t%d = 0;", tc);
+  if (cboxed) {
+    char idx[24], arr[24];
+    snprintf(idx, sizeof idx, "_t%d", ti);
+    snprintf(arr, sizeof arr, "_t%d", ta);
+    int nil_guard = a0t == TY_NIL && elem_nil_sentinel(c, recv, rt);
+    if (nil_guard) buf_printf(b, " if (sp_%sArray_may_nil(_t%d)) {", k, ta);
+    buf_printf(b, " for (sp_int _t%d = 0; _t%d < sp_%sArray_length(_t%d); _t%d++)", ti, ti, k, ta, ti);
+    if (qop == KQO_COUNT) {
+      buf_puts(b, " if (sp_poly_rb_equal(");
+      emit_elem_boxed_text(c, recv, rt, arr, idx, b);
+      buf_printf(b, ", _t%d)) _t%d++;", tv, tc);
+      if (nil_guard) buf_puts(b, " }");
+    } else {
+      int all = qop == KQO_ALL, one = qop == KQO_ONE;
+      buf_printf(b, " if (%s%s(_t%d, ", all ? "!" : "",
+                 a0t == TY_REGEX ? "sp_poly_case_eq_match" : a0t == TY_POLY ? pattern_eqq_fn() : "sp_poly_case_eq", tv);
+      emit_elem_boxed_text(c, recv, rt, arr, idx, b);
+      if (one) buf_printf(b, ") && ++_t%d > 1) break;", tc);
+      else     buf_printf(b, ")) { _t%d++; break; }", tc);
+      if (nil_guard) buf_puts(b, " }");
+      if (nil_guard && all) buf_printf(b, " else _t%d = sp_%sArray_length(_t%d) > 0;", tc, k, ta);
+      buf_printf(b, " _t%d %s; })", tc, all || qop == KQO_NONE_P ? "== 0" : one ? "== 1" : "> 0");
+      *out = 1; return 1;
+    }
+  } else if (cscalar) {
+    buf_printf(b, " _t%d = sp_%sArray_count_o(_t%d, _t%d);", tc, k, ta, tv);
+  } else if (rt == TY_STR_ARRAY) {
+    buf_printf(b, " for (sp_int _t%d = 0; _t%d < sp_%sArray_length(_t%d); _t%d++)"
+                  " if (sp_str_eq(sp_strbuf_read(sp_%sArray_get%s(_t%d, _t%d)), _t%d)) _t%d++;",
+               ti, ti, k, ta, ti, k, typed_elem_store_sfx(rt), ta, ti, tv, tc);
+  } else {
+    buf_printf(b, " for (sp_int _t%d = 0; _t%d < sp_%sArray_length(_t%d); _t%d++)"
+                  " if (sp_%sArray_get(_t%d, _t%d) == _t%d) _t%d++;", ti, ti, k, ta, ti, k, ta, ti, tv, tc);
+  }
+  emit_quant_count_tail(qop, k, ta, tc, b);
+  *out = 1; return 1;
+}
+
+/* count { |x| cond } -- loop and count truthy block results. */
+static int emit_kind_array_count_block(Compiler *c, Buf *b, const NodeTable *nt,
+                                       int recv, TyKind rt, const char *k, int blk) {
+  const char *bp0 = block_param_name(c, blk, 0);
+  const char *bp = bp0 ? rename_local(bp0) : NULL;
+  int body2 = nt_ref(nt, blk, "body");
+  int bn2 = 0; const int *bb2 = body2 >= 0 ? nt_arr(nt, body2, "body", &bn2) : NULL;
+  if (bn2 <= 0) return 0;
+
+  int trecv = emit_hoist_rooted_recv(c, recv, rt);
+  int tcnt = ++g_tmp, ti = ++g_tmp;
+  emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_int _t%d = 0;\n", tcnt);
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_%sArray_length(_t%d); _t%d++) {\n",
+             ti, ti, k, trecv, ti);
+  if (bp && sp_streq(k, "Str")) {
+    Scope *bsc = comp_scope_of(c, blk);
+    LocalVar *blv = bsc ? scope_local(bsc, bp0) : NULL;
+    emit_indent(g_pre, g_indent + 1);
+    int blh = repr_of_slot(c, blv).handle;
+    buf_printf(g_pre, "lv_%s = %ssp_StrArray_get_e(_t%d, _t%d)%s;\n", bp,
+               str_handle_face_open(blh), trecv, ti, str_handle_face_close(blh));
+  } else if (bp && (sp_streq(k, "Int") || sp_streq(k, "Float"))) {
+    char src[64]; snprintf(src, sizeof src, "sp_%sArray_get(_t%d, _t%d)", k, trecv, ti);
+    emit_iter_param_assign(c, blk, bp0, bp, ty_array_elem(rt), src, g_pre, g_indent + 1);
+  } else if (bp) {
+    emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "lv_%s = sp_%sArray_get(_t%d, _t%d);\n", bp, k, trecv, ti);
+  }
+  Buf vb2 = block_cond_buf(c, blk, bb2, bn2);
+  emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "if (%s) _t%d++;\n", vb2.p ? vb2.p : "0", tcnt);
+  free(vb2.p);
+  emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
+  buf_printf(b, "_t%d", tcnt);
+  return 1;
+}
+
+/* sum(init) with no block on a typed array. */
+static int emit_kind_array_sum(Compiler *c, int id, Buf *b, int recv, int arg0, TyKind rt, const char *k) {
+  TyKind init_t = fold_seed_ntype(c, arg0);
+  Repr idr = repr_of(c, id);
+  TyKind idt = idr.as_ty;
+  if (rt == TY_INT_ARRAY && init_t == TY_INT && idr.kind == RK_BOXED) {
+    int tf = ++g_tmp;
+    buf_puts(b, "({ "); emit_root_boxed_node(c, arg0, tf, " ", b);
+    buf_puts(b, "sp_IntArray_fold_v("); emit_expr(c, recv, b);
+    buf_printf(b, ", _t%d, 0); })", tf);
+    return 1;
+  }
+  if (rt == TY_STR_ARRAY && init_t == TY_STRING) {
+    emit_poly_sum_seed(c, recv, arg0, b);
+    return 1;
+  }
+  if (rt == TY_INT_ARRAY && init_t == TY_FLOAT &&
+      !(oint_kind(idt) && cmp_operand_may_be_nil(c, arg0))) {
+    int tr = ++g_tmp, ts = ++g_tmp;
+    buf_puts(b, "({ ");
+    tr = hold_operand(c, recv, TY_INT_ARRAY, 0, tr, 1, " ", b);
+    ts = hold_operand(c, arg0, TY_FLOAT, 0, ts, 1, " ", b);
+    char rn[32]; snprintf(rn, sizeof rn, "_t%d", tr);
+    Buf ck = {0};
+    const char *ar = nil_sum_ck_text(c, recv, rt, 1, rn, &ck);
+    buf_printf(b, "sp_IntArray_length(_t%d) == 0 ? _t%d : _t%d + ", tr, ts, ts);
+    if (g_promote_mode) buf_printf(b, "sp_poly_to_f(sp_IntArray_sum_promote(%s, 0))", ar);
+    else buf_printf(b, "(sp_float)sp_IntArray_sum(%s, 0)", ar);
+    free(ck.p);
+    buf_puts(b, "; })");
+    return 1;
+  }
+  if (rt == TY_STR_ARRAY || fold_sum_type(init_t, ty_array_elem(rt), g_promote_mode) == TY_POLY) {
+    emit_poly_sum_seed(c, recv, arg0, b);
+    return 1;
+  }
+  if (oint_kind(init_t) && oint_kind(idt) && cmp_operand_may_be_nil(c, arg0)) {
+    int promote_f = rt == TY_INT_ARRAY && init_t == TY_FLOAT && idt == TY_FLOAT;
+    int fast = (rt == TY_INT_ARRAY && init_t == TY_INT && idt == TY_INT && !g_promote_mode) ||
+               (rt == TY_FLOAT_ARRAY && idt == TY_FLOAT && ty_is_int_or_float(init_t)) || promote_f;
+    if (!fast) {
+      Buf sb = {0};
+      emit_poly_sum_seed(c, recv, arg0, &sb);
+      oint_open(c, id, idt, b); buf_printf(b, "%s(%s)", oint_unbox(idt), sb.p ? sb.p : "sp_box_nil()"); oint_close(c, id, b);
+      free(sb.p);
+      return 1;
+    }
+    int ta = ++g_tmp, ts = ++g_tmp;
+    buf_puts(b, "({ ");
+    ta = hold_operand(c, recv, rt, 0, ta, 1, " ", b);
+    buf_printf(b, "%s _t%d = ", oint_ctype(init_t), ts); emit_oint_expr(c, arg0, init_t, b); buf_puts(b, "; ");
+    char an[32]; snprintf(an, sizeof an, "_t%d", ta);
+    Buf ck = {0}, bx = {0};
+    const char *ar = nil_sum_ck_text(c, recv, rt, init_t == TY_FLOAT, an, &ck);
+    emit_boxed_text(c, rt, an, &bx);
+    Buf nilv = {0}, fastv = {0};
+    buf_printf(&nilv, "%s(sp_poly_sum_seed(%s, sp_box_nil()))", oint_unbox(idt), bx.p ? bx.p : "sp_box_nil()");
+    if (promote_f) {
+      buf_printf(&fastv, "(sp_IntArray_length(%s) == 0 ? _t%d.v : _t%d.v + ", an, ts, ts);
+      if (g_promote_mode) buf_printf(&fastv, "sp_poly_to_f(sp_IntArray_sum_promote(%s, 0)))", ar);
+      else buf_printf(&fastv, "(sp_float)sp_IntArray_sum(%s, 0))", ar);
+    } else {
+      buf_printf(&fastv, "sp_%sArray_sum(%s, %s_t%d.v)", rt == TY_FLOAT_ARRAY ? "Float" : "Int", ar,
+                 rt == TY_FLOAT_ARRAY && init_t == TY_INT ? "(sp_float)" : "", ts);
+    }
+    if (repr_opt_producer(c, id)) buf_printf(b, "_t%d.nil ? %s : %s(%s); })", ts, nilv.p, oint_of(idt), fastv.p);
+    else buf_printf(b, "_t%d.nil ? %s(%s) : %s; })", ts, oint_arg(idt), nilv.p, fastv.p);
+    free(nilv.p); free(fastv.p); free(ck.p); free(bx.p);
+    return 1;
+  }
+  if (rt == TY_FLOAT_ARRAY && init_t == TY_FLOAT) {
+    Buf rb, ckb = {0};
+    int ch = hold_recv_open(c, recv, rt, b, &rb);
+    buf_printf(b, "sp_FloatArray_sum(%s, ", nil_sum_ck_text(c, recv, rt, 1, rb.p, &ckb)); free(rb.p); free(ckb.p);
+    emit_expr(c, arg0, b); buf_puts(b, ")");
+    if (ch) buf_puts(b, "; })");
+    return 1;
+  }
+  Buf rsm, ckm = {0};
+  int csm = hold_recv_open(c, recv, rt, b, &rsm);
+  buf_printf(b, "sp_%sArray_sum(%s, ", k, nil_sum_ck_text(c, recv, rt, 0, rsm.p, &ckm)); free(ckm.p);
+  if (rt == TY_FLOAT_ARRAY && init_t == TY_INT) {
+    buf_puts(b, "(sp_float)("); emit_expr(c, arg0, b); buf_puts(b, ")");
+  } else {
+    emit_expr(c, arg0, b);
+  }
+  buf_puts(b, ")");
+  free(rsm.p);
+  if (csm) buf_puts(b, "; })");
+  return 1;
+}
+
+/* A kind-named typed Array's block iterators and folds: an index query with a block, find and detect, map!, the in-place filters, the quantifiers, count, sum (emit_kind_array_call's arms, in their order) */
+static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt, const char *k, int block, int *out) {
+  if (block >= 0) {
+    if (is_index_query(name) && argc == 0 && emit_array_block_index(c, id, recv, rt, k, name, block, b))
+      { *out = 1; return 1; }
+    if (is_find_alias(name) && argc == 1 && emit_kind_array_find_ifnone(c, id, b, nt, recv, argv, rt, k, block))
+      { *out = 1; return 1; }
+    if (is_find_alias(name) && argc == 0 && emit_kind_array_find(c, id, b, nt, recv, rt, k, block))
+      { *out = 1; return 1; }
+    if (is_map_bang_alias(name) && emit_kind_array_map_bang(c, b, nt, recv, rt, k, block))
+      { *out = 1; return 1; }
+    if (is_select_bang(name)) {
+      const char *kk = (rt == TY_POLY_ARRAY) ? "Poly" : k;
+      int trecv, torig, twp;
+      if (kk && emit_array_filter_loop(c, recv, block, rt, name, g_pre, g_indent, &trecv, &torig, &twp)) {
+        char box[64]; snprintf(box, sizeof box, "%s(_t%d)", array_box_fn(kk), trecv);
+        emit_filter_bang_result(name, trecv, torig, twp, box, b);
+        *out = 1; return 1;
+      }
+    }
+    if (argc == 0 && kai_method_op(name) == KQO_COUNT && emit_kind_array_count_block(c, b, nt, recv, rt, k, block))
+      { *out = 1; return 1; }
+    return 0;
+  }
+  if (argc != 1) return 0;
+  int qop = kai_method_op(name);
+  if (qop == KQO_SUM) {
+    if (emit_kind_array_sum(c, id, b, recv, argv[0], rt, k)) { *out = 1; return 1; }
+    return 0;
+  }
+  if (qop != KQO_NONE) return emit_kind_array_quant_arg(c, id, b, nt, name, qop, recv, argv[0], rt, k, out);
   return 0;
 }
 

@@ -2679,7 +2679,10 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
             buf_printf(b, " sp_RbVal lv_%s = sp_box_str_new(_t%d); SP_GC_ROOT_RBVAL(lv_%s);", bpn, lt, bpn);
           else if (bpn) emit_line_param_decl(c, id, bpn, lt, b);
           emit_io_loop_body(c, blk, bp, bbn, b);
-          buf_printf(b, " } (sp_File *)_t%d; })", rf);
+          if (nt_int(nt, id, "foreach_nil_result", 0))
+            buf_puts(b, " } sp_box_nil(); })");
+          else
+            buf_printf(b, " } (sp_File *)_t%d; })", rf);
           return 1;
         }
         break;

@@ -923,14 +923,9 @@ int emit_op_kernel_rand(Compiler *c, const BopCtx *x, Buf *b) {
        casting garbage to an integer (#3049); evaluate into a double first so
        the finiteness check precedes the narrowing cast. */
     if (repr_as_ty(c, av[0]) == TY_FLOAT) {
-      int tf = ++g_tmp, tn = ++g_tmp;
-      buf_printf(b, "({ sp_float _t%d = ", tf); emit_float_expr(c, av[0], b);
-      buf_printf(b, "; if (!isfinite(_t%d)) sp_raise_cls(\"FloatDomainError\","
-                    " isnan(_t%d) ? \"NaN\" : _t%d < 0 ? \"-Infinity\" : \"Infinity\");", tf, tf, tf);
-      buf_printf(b, " sp_int _t%d = (sp_int)_t%d; if (_t%d < 0) _t%d = -_t%d;"
-                    " _t%d > 0 ? sp_box_int(sp_krand_below(_t%d))"
-                    " : sp_box_float(sp_krand_float()); })",
-                 tn, tf, tn, tn, tn, tn, tn);
+      buf_puts(b, "sp_rand_poly(sp_random_default_get(), sp_box_float(");
+      emit_float_expr(c, av[0], b);
+      buf_puts(b, "), 1)");
       return 1;
     }
     /* rand(Bignum bound): a uniform Bigint in [0, bound) off the shared

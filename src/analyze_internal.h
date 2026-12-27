@@ -986,7 +986,7 @@ TyKind ivar_value_ty(ClassInfo *ci, int iv);
 int infer_range_call(Compiler *c, int id, TyKind rt, TyKind *out);
 int range_object_face(const char *name);  /* Object's face of a Float / String range */
 int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out);
-int an_digits_base_boxed(Compiler *c, int arg);
+int an_arg_may_be_bignum(Compiler *c, int arg);
 int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out);
 int infer_arysub_call(Compiler *c, int id, TyKind *out);
 TyKind infer_op_assign_type(Compiler *c, TyKind lhs, int write);

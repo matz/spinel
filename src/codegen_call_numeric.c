@@ -426,7 +426,7 @@ int emit_op_int_remainder(Compiler *c, const BopCtx *x, Buf *b) {
                tb, r, tb, r, tb);
   } else if (a0 == TY_RATIONAL) {
     buf_printf(b, "sp_int_rat_rem(%s, ", r); emit_expr(c, argv[0], b); buf_puts(b, ")");
-  } else if (repr_of(c, argv[0]).kind == RK_BOXED) {
+  } else if (repr_of(c, argv[0]).kind == RK_BOXED || repr_of(c, argv[0]).big) {
     emit_int_boxed_divisor(c, r, argv[0], "sp_iremainder", "sp_poly_remainder", "remainder", b);
   } else {
     buf_printf(b, "sp_iremainder(%s, ", r); emit_int_expr(c, argv[0], b); buf_puts(b, ")");
@@ -595,7 +595,7 @@ int emit_op_int_ceildiv(Compiler *c, const BopCtx *x, Buf *b) {
   const char *r = x->rtext;
   if (repr_as_ty(c, argv[0]) == TY_FLOAT) {
     buf_printf(b, "((sp_int)ceil((sp_float)(%s) / (", r); emit_expr(c, argv[0], b); buf_puts(b, ")))");
-  } else if (repr_of(c, argv[0]).kind == RK_BOXED) {
+  } else if (repr_of(c, argv[0]).kind == RK_BOXED || repr_of(c, argv[0]).big) {
     emit_int_boxed_divisor(c, r, argv[0], "sp_ceildiv", "sp_poly_int_ceildiv", "ceildiv", b);
   } else {
     buf_printf(b, "sp_ceildiv(%s, ", r); emit_int_expr(c, argv[0], b); buf_puts(b, ")");

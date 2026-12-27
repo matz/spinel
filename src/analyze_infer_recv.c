@@ -2344,8 +2344,9 @@ static int infer_poly_udr_surface(PolyCallCtx *p, TyKind *out) {
   return infer_poly_match_op(p, out);
 }
 
-/* Is digits' base a Bignum, or a value that may be one? A digit may then be a Bignum too, which no Array of words holds */
-int an_digits_base_boxed(Compiler *c, int arg) {
+/* Is arg a Bignum, or a value that may be one? A digit in that base, or gcdlcm's lcm, may then be a Bignum too, which
+   no Array of words holds */
+int an_arg_may_be_bignum(Compiler *c, int arg) {
   TyKind t = infer_type(c, arg);
   return t == TY_BIGINT || t == TY_POLY;
 }
@@ -2357,7 +2358,7 @@ static int infer_poly_enum_str_surface(PolyCallCtx *p, TyKind *out) {
   const char *name = p->name;
   int id = p->id, recv = p->recv, argc = p->argc, blk = p->blk, has_blk = p->has_blk;
   const int *argv = p->argv;
-  if (!has_blk && argc == 1 && sp_streq(name, "digits") && !pctx_udr(p) && an_digits_base_boxed(c, argv[0])) {
+  if (!has_blk && argc == 1 && sp_streq(name, "digits") && !pctx_udr(p) && an_arg_may_be_bignum(c, argv[0])) {
     *out = TY_POLY_ARRAY; return 1;
   }
   if (!has_blk && !pctx_udr(p)) {

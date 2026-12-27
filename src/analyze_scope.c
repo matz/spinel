@@ -20856,6 +20856,14 @@ static TyKind ivar_merge_with_write(TyKind slot, TyKind vt) {
   return m;
 }
 
+/* ...with a value v that a dispatch on the class of self writes boxed. The slot of each class takes the one box, and
+   the Array in it has to stay the one the program holds: a slot of another Array kind would take a copy. An `[]` is
+   boxed as the boxed ARRAY, and a slot no kind of its own fits holds the box. */
+static TyKind ivar_merge_with_boxed_write(Compiler *c, TyKind slot, TyKind vt, int v) {
+  if (is_empty_array_literal(c->nt, v, c->nt->count)) vt = TY_POLY_ARRAY;
+  if (ty_is_array(slot) && ty_is_array(vt) && slot != vt) return vt == TY_POLY_ARRAY ? TY_POLY_ARRAY : TY_POLY;
+  return ivar_merge_with_write(slot, vt);
+}
 static int infer_ivar_set_call(Compiler *c, int id, NilWrites *writes) {
   const NodeTable *nt = c->nt;
   int changed = 0;
@@ -20946,7 +20954,7 @@ static int infer_ivar_set_call(Compiler *c, int id, NilWrites *writes) {
             int miv = mk >= 0 ? comp_class_ivar_index(&c->classes[mk], sym) : -1;
             if (miv >= 0 && pvt == TY_NIL) nil_write_note(writes, mk, sym);
             else if (miv >= 0 && !class_ivar_pinned(&c->classes[mk], sym)) {
-              TyKind mm = ivar_merge_with_write(c->classes[mk].ivar_types[miv], pvt);
+              TyKind mm = ivar_merge_with_boxed_write(c, c->classes[mk].ivar_types[miv], pvt, sav[1]);
               if (mm != c->classes[mk].ivar_types[miv]) { ivar_set_type(&c->classes[mk], miv, mm); changed = 1; }
             }
             for (int k = 0; k < c->nclasses; k++) {
@@ -20978,7 +20986,7 @@ static int infer_ivar_set_call(Compiler *c, int id, NilWrites *writes) {
               if (piv < 0) continue;
               if (pvt == TY_NIL) nil_write_note(writes, k, sym);
               else if (!class_ivar_pinned(pk, sym)) {
-                TyKind pm = ivar_merge_with_write(pk->ivar_types[piv], pvt);
+                TyKind pm = ivar_merge_with_boxed_write(c, pk->ivar_types[piv], pvt, sav[1]);
                 if (pm != pk->ivar_types[piv]) { ivar_set_type(pk, piv, pm); changed = 1; }
               }
             }

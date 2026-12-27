@@ -2,6 +2,10 @@
 #undef NDEBUG
 #include <assert.h>
 
+/* The compiler's objects are linked without main.o, which has these. */
+void lazy_retry_note(int refused, const char *file, int line) { (void)refused; (void)file; (void)line; }
+void lazy_retry_placed(const char *file, int line) { (void)file; (void)line; }
+
 int main(void) {
   enum { N = 65536 };
   NodeTable *nt = nt_new_table();

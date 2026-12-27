@@ -6746,7 +6746,7 @@ typedef struct {
   char *name, *param, *to;      /* the method's name, and the parameter `arg` reads */
   int pos;                      /* ... which is this one of the required ones */
   char **seen; int nseen, cseen;   /* the paths one value of a call has given it */
-  int told;
+  int told, told_long;
 } SpReqWrap;
 /* (of a method that calls itself with another path each time; an argument may be longer than the path made of it) */
 enum { SP_REQ_WRAP_PATHS = 1024, SP_REQ_WRAP_LONGEST = 65536, SP_REQ_FILE_LONGEST = 1023 };
@@ -6824,17 +6824,18 @@ static void sp_req_wrap_note(const SpReqCtx *x, int f, const pm_node_t *arg, int
   SP_VEC_ENSURE(g_rw.v, g_rw.cap, g_rw.n + 1, 8);
   SpReqWrap *q = &g_rw.v[g_rw.n++];
   *q = (SpReqWrap){ f, 0, edge, to_pos, x->pp, arg, sp_pool_str(x->pp, d->name), sp_pool_str(x->pp, rs.rd[0]->name),
-                    edge < 0 ? sp_xstrdup(to) : NULL, pos, NULL, 0, 0, 0 };
+                    edge < 0 ? sp_xstrdup(to) : NULL, pos, NULL, 0, 0, 0, 0 };
   g_rw.named[sp_req_name_key(q->name, strlen(q->name))] = 1;
   g_rw.fresh = 1;
 }
 
 /* The values `arg` may take: the paths sp_req_paths knows, or those of each
    arm of a conditional; and the arms no value is known for (`open`) */
-typedef struct { const pm_node_t *v[SP_REQ_MAX]; int n; } SpReqArms;
-static void sp_req_values(const SpReqCtx *x, const pm_node_t *arg, int deep, SpPaths *out, SpReqArms *open) {
-  if (!arg || deep > 8) return;
-  SpPaths kv = { { NULL }, 0, 0 };
+typedef struct { const pm_node_t **v; int n, cap; } SpReqArms;
+static void sp_req_values(const SpReqCtx *x, const pm_node_t *arg, int hops, SpPaths *out, SpReqArms *open) {
+  static SpPaths kv;   /* (empty again before an arm is walked) */
+  if (!arg) return;
+  memset(&kv, 0, sizeof kv);
   sp_req_paths(x, arg, &kv);
   for (int i = 0; i < kv.n && !kv.open; i++) {
     if (out->n == sp_paths_max) { sp_paths_over = 1; break; }
@@ -6844,33 +6845,47 @@ static void sp_req_values(const SpReqCtx *x, const pm_node_t *arg, int deep, SpP
   sp_paths_free(&kv);
   if (known) return;
   const pm_node_t *v = sp_req_local_value(x, arg);
-  if (v != arg) { sp_req_values(x, v, deep + 1, out, open); return; }
+  if (v != arg && hops < 8) { sp_req_values(x, v, hops + 1, out, open); return; }   /* (a local may be written from itself) */
   switch (PM_NODE_TYPE(arg)) {
-    case PM_PARENTHESES_NODE: sp_req_values(x, ((const pm_parentheses_node_t *)arg)->body, deep + 1, out, open); return;
+    case PM_PARENTHESES_NODE: sp_req_values(x, ((const pm_parentheses_node_t *)arg)->body, hops, out, open); return;
     case PM_STATEMENTS_NODE: {
       const pm_node_list_t *l = &((const pm_statements_node_t *)arg)->body;
-      if (l->size) sp_req_values(x, l->nodes[l->size - 1], deep + 1, out, open);
+      if (l->size) sp_req_values(x, l->nodes[l->size - 1], hops, out, open);
       return;
     }
     case PM_IF_NODE:
-      sp_req_values(x, (const pm_node_t *)((const pm_if_node_t *)arg)->statements, deep + 1, out, open);
-      sp_req_values(x, ((const pm_if_node_t *)arg)->subsequent, deep + 1, out, open);
+      sp_req_values(x, (const pm_node_t *)((const pm_if_node_t *)arg)->statements, hops, out, open);
+      sp_req_values(x, ((const pm_if_node_t *)arg)->subsequent, hops, out, open);
       return;
     case PM_UNLESS_NODE:
-      sp_req_values(x, (const pm_node_t *)((const pm_unless_node_t *)arg)->statements, deep + 1, out, open);
-      sp_req_values(x, (const pm_node_t *)((const pm_unless_node_t *)arg)->else_clause, deep + 1, out, open);
+      sp_req_values(x, (const pm_node_t *)((const pm_unless_node_t *)arg)->statements, hops, out, open);
+      sp_req_values(x, (const pm_node_t *)((const pm_unless_node_t *)arg)->else_clause, hops, out, open);
       return;
-    case PM_ELSE_NODE: sp_req_values(x, (const pm_node_t *)((const pm_else_node_t *)arg)->statements, deep + 1, out, open); return;
+    case PM_ELSE_NODE: sp_req_values(x, (const pm_node_t *)((const pm_else_node_t *)arg)->statements, hops, out, open); return;
     case PM_CASE_NODE: {
       const pm_case_node_t *c = (const pm_case_node_t *)arg;
       for (size_t i = 0; i < c->conditions.size; i++)
         if (PM_NODE_TYPE(c->conditions.nodes[i]) == PM_WHEN_NODE)
-          sp_req_values(x, (const pm_node_t *)((const pm_when_node_t *)c->conditions.nodes[i])->statements, deep + 1, out, open);
-      sp_req_values(x, (const pm_node_t *)c->else_clause, deep + 1, out, open);
+          sp_req_values(x, (const pm_node_t *)((const pm_when_node_t *)c->conditions.nodes[i])->statements, hops, out, open);
+      sp_req_values(x, (const pm_node_t *)c->else_clause, hops, out, open);
       return;
     }
-    default: if (open->n < SP_REQ_MAX) open->v[open->n++] = arg; return;
+    default:
+      SP_VEC_ENSURE(open->v, open->cap, open->n + 1, 8);
+      open->v[open->n++] = arg;
+      return;
   }
+}
+
+/* All the values of `arg`; what is left out is told, once for `told` */
+static void sp_req_all_values(const SpReqCtx *x, const pm_node_t *arg, SpPaths *out, SpReqArms *open, int *told) {
+  sp_paths_max = SP_REQ_WORDS;
+  sp_paths_over = 0;
+  sp_req_values(x, arg, 0, out, open);
+  sp_paths_max = SP_REQ_MAX;
+  if (!sp_paths_over || *told) return;
+  *told = 1;
+  fprintf(stderr, "spinel: warning: a require is given more than %d paths at one place; the files of the others are not part of the program\n", SP_REQ_WORDS);
 }
 
 /* The file the open require of edge `e` loads for `path`, made a file of the
@@ -6907,23 +6922,31 @@ static char *sp_req_dir(const SpLoadGraph *g, int f) {
 /* `path` handed to each wrapper named `name` as its argument `pos`, on to the
    requires at the end of their calls: a wrapper takes a path once. One too
    many is told, where it is short enough to name a file */
-typedef struct { const char *name; int pos; char *path; } SpReqPass;
+typedef struct { const char *name; int pos; char *path; int written; } SpReqPass;
 static void sp_req_wrap_pass(SpLoadGraph *g, const char *name, int pos, const char *path) {
   SpReqPass *todo = NULL;
   int n = 0, cap = 0, nw = g_rw.n;
   sp_req_wrap_unsee();
   SP_VEC_ENSURE(todo, cap, 1, 8);
-  todo[n++] = (SpReqPass){ name, pos, sp_xstrdup(path) };
+  todo[n++] = (SpReqPass){ name, pos, sp_xstrdup(path), 1 };
   while (n) {
     SpReqPass t = todo[--n];
-    for (int k = 0; k < nw && strlen(t.path) <= SP_REQ_WRAP_LONGEST; k++) {
+    size_t len = strlen(t.path);
+    for (int k = 0; k < nw; k++) {
       SpReqWrap *q = &g_rw.v[k];
       if (q->dead || q->pos != t.pos || strcmp(q->name, t.name) != 0) continue;
+      if (len > SP_REQ_WRAP_LONGEST) {
+        /* (one the program writes: a method may make a long one of its own without an end) */
+        if (!q->told_long && t.written) fprintf(stderr, "spinel: warning: method '%s' is given a String of more than %d bytes for a require; the file it names is not part of the program\n",
+                                                q->name, SP_REQ_WRAP_LONGEST);
+        q->told_long |= t.written;
+        continue;
+      }
       int seen = 0;
       for (int i = 0; i < q->nseen && !seen; i++) seen = strcmp(q->seen[i], t.path) == 0;
       if (seen) continue;
       if (q->nseen == SP_REQ_WRAP_PATHS) {
-        if (q->told || strlen(t.path) > SP_REQ_FILE_LONGEST) continue;
+        if (q->told || len > SP_REQ_FILE_LONGEST) continue;
         fprintf(stderr, "spinel: warning: method '%s' passes more than %d paths on to a require; the files of the others are not part of the program\n",
                               q->name, SP_REQ_WRAP_PATHS);
         q->told = 1;
@@ -6943,7 +6966,7 @@ static void sp_req_wrap_pass(SpLoadGraph *g, const char *name, int pos, const ch
       free(dir);
       if (to && q->edge < 0) {
         SP_VEC_ENSURE(todo, cap, n + 1, 8);
-        todo[n++] = (SpReqPass){ q->to, q->to_pos, to };
+        todo[n++] = (SpReqPass){ q->to, q->to_pos, to, 0 };
         continue;
       }
       if (to) sp_req_file(g, q->edge, to);
@@ -6972,17 +6995,11 @@ static void sp_req_wrap_call(SpSiteWalk *w, const pm_call_node_t *n) {
     if (!name) { name = cstr(n->name); dir = sp_req_dir(w->g, w->f); }
     SpReqCtx x = { g_parser, w->stack, w->depth, dir };
     SpPaths kv = { { NULL }, 0, 0 };
-    SpReqArms open = { { NULL }, 0 };
-    sp_paths_max = SP_REQ_WORDS;
-    sp_paths_over = 0;
-    sp_req_values(&x, args->nodes[pos], 0, &kv, &open);
-    sp_paths_max = SP_REQ_MAX;
-    if (sp_paths_over && !g_rw.v[k].told) {
-      fprintf(stderr, "spinel: warning: a call of '%s' gives a require more than %d paths; the files of the others are not part of the program\n", name, SP_REQ_WORDS);
-      g_rw.v[k].told = 1;
-    }
+    SpReqArms open = { NULL, 0, 0 };
+    sp_req_all_values(&x, args->nodes[pos], &kv, &open, &g_rw.v[k].told);
     for (int i = 0; i < kv.n; i++) sp_req_wrap_pass(w->g, name, pos, kv.v[i]);
     for (int i = 0; i < open.n; i++) sp_req_wrap_note(&x, w->f, open.v[i], -1, name, pos);
+    free(open.v);
     sp_paths_free(&kv);
   }
   free(name);
@@ -7056,10 +7073,12 @@ static int sp_graph_computed(SpSiteWalk *w, const pm_call_node_t *n, const char 
     if (g->edge[e].open && !auto_load && !w->builtin) {   /* (the files its values name, or its method's callers do) */
       SpPaths may = { { NULL }, 0, 0 };
       x.dir = dir = sp_req_dir(g, w->f);
-      SpReqArms arms = { { NULL }, 0 };
-      sp_req_values(&x, arg, 0, &may, &arms);
+      SpReqArms arms = { NULL, 0, 0 };
+      static int told;
+      sp_req_all_values(&x, arg, &may, &arms, &told);
       for (int i = 0; i < may.n; i++) sp_req_file(g, e, may.v[i]);
       for (int i = 0; i < arms.n; i++) sp_req_wrap_note(&x, w->f, arms.v[i], e, NULL, -1);
+      free(arms.v);
       sp_paths_free(&may);
       free(dir);
     }

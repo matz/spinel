@@ -1688,11 +1688,11 @@ ifeq ($(OPENSSL_AVAILABLE),yes)
 	  want=0; [ $$n = tls_context ] && want=1; \
 	  [ $$ssl = $$want ] && [ $$obj = $$want ] || { echo "openssl-link-test: FAIL ($$t: -lssl $$ssl, the libssl half $$obj, wanted $$want)"; ok=0; }; \
 	  if $(SPINEL) "$$t" -o "$$tmp/$$n" >"$$tmp/b.out" 2>&1 && "$$tmp/$$n" >"$$tmp/r.out" 2>&1 && cmp -s "$$tmp/r.out" "$$t.expected"; then \
-	    if $$libs "$$tmp/$$n" >"$$tmp/libs.out" 2>&1; then \
+	    if $$libs "$$tmp/$$n" >"$$tmp/libs.out" 2>&1 && grep -q 'libc\.\|libSystem' "$$tmp/libs.out"; then \
 	      got=0; grep -q 'libssl' "$$tmp/libs.out" && got=1; \
-	      [ $$want = 1 ] && [ $$got = 0 ] && ! grep -q 'libcrypto' "$$tmp/libs.out" && grep -q 'libc\.\|libSystem' "$$tmp/libs.out" && got=1; \
+	      [ $$want = 1 ] && [ $$got = 0 ] && ! grep -q 'libcrypto' "$$tmp/libs.out" && got=1; \
 	      [ $$got = $$want ] || { echo "openssl-link-test: FAIL ($$t: the program's libraries have libssl $$got, wanted $$want)"; ok=0; }; \
-	    else echo "openssl-link-test: FAIL ($$t: $$libs could not list the program's libraries)"; sed -n 1,5p "$$tmp/libs.out"; ok=0; fi; \
+	    else echo "openssl-link-test: FAIL ($$t: $$libs did not list the program's libraries, or listed no C library)"; sed -n 1,5p "$$tmp/libs.out"; ok=0; fi; \
 	  else echo "openssl-link-test: FAIL ($$t did not build or printed other output)"; sed -n 1,5p "$$tmp/b.out" "$$tmp/r.out"; ok=0; fi; \
 	done; \
 	rm -rf "$$tmp"; \

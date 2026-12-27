@@ -3333,281 +3333,329 @@ void emit_array_lifted(Compiler *c, int node, TyKind t, Buf *b) {
 void emit_array_lifted_text(TyKind t, const char *src, Buf *b) {
   buf_printf(b, "%s ? %s(%s) : NULL", src, repr_array_widen_fn(t), src);
 }
-static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
-  /* Parentheses are transparent: box the inner expression directly so a
-     wrapped yield (`out << (yield x)`) reaches the per-call-site yield boxing
-     below rather than being boxed by the shared node type (#2454). Not a
-     call argument that already ran into a temp (the g_argov overrides name
-     the parenthesized node): unwrapped, the inner expression ran again,
-     `m(**(lg(h)))` beside keywords that run ahead running lg twice, and
-     `m(x, (x = lg(2)))` into a boxed parameter printing twice. */
-  {
-    NodeKind pk = nt_kind(c->nt, node);
-    if (pk == NK_ParenthesesNode && !arg_ran_first(node, 0)) {
-      int pbody = nt_ref(c->nt, node, "body"); int pbn = 0;
-      const int *pbd = pbody >= 0 ? nt_arr(c->nt, pbody, "body", &pbn) : NULL;
-      if (pbn == 1) { emit_boxed(c, pbd[0], b); return; }
-    }
-  }
-  Repr tr = repr_of(c, node);
-  {
-    NodeKind bty0_k = nt_kind(c->nt, node);
-    /* `*x` in a boxed value position (break *x / next *x): Ruby's
-       splat-to-array (nil -> [], array -> itself, scalar -> [v]). */
-    if (bty0_k == NK_SplatNode) {
-      int inner0 = nt_ref(c->nt, node, "expression");
-      buf_puts(b, "sp_splat_to_array(");
-      if (inner0 >= 0) emit_boxed(c, inner0, b); else buf_puts(b, "sp_box_nil()");
-      buf_puts(b, ")");
-      RC(RF_SPECIAL, RW_LITERAL);
-      return;
-    }
-  }
-  TyKind t = tr.as_ty;
-  /* A yield that already ran into a temp (an argument the call sequenced or
-     rooted ahead of its binding, arg_ran_first) is that temp, boxed below by
-     the representation the temp was given. The arms here answer the block's
-     value where they stand: they call the proc or splice the block, and for
-     a temp ran it a second time (`C.str(yield)` into a boxed parameter). */
-  int yield_runs = nt_kind(c->nt, node) == NK_YieldNode && !arg_ran_first(node, 0);
-  /* Lowered self-recursive yield in a boxed value position (a `{ yield }` block
-     whose value rides the universal proc slot): the enclosing method's block is
-     the runtime __yblk__ proc, which publishes its boxed result into
-     _sp_proc_poly_ret. Call it for effect and take the boxed slot -- do NOT
-     fall through to the no-block raise below (a lowered scope has g_block_id
-     == -1 but is not a missing-block case). Checked before the raise because
-     emit_boxed, unlike the expr-position YieldNode emitter, is now reached for
-     a lowered yield tail once every proc returns through the boxed channel. */
+/* Box a YieldNode (lowered yield, proc_ref yield, missing-block raise,
+   open poly-array view, or per-call-site inline block tail/next). */
+static int emit_boxed_yield(Compiler *c, int node, TyKind t, const Repr *tr, Buf *b) {
+  /* A yield already hoisted into a temp must not be re-invoked here. */
+  int yield_runs = !arg_ran_first(node, 0);
   if (yield_runs && g_cg.fn.current_scope_is_lowered) {
     buf_puts(b, "((void)");
     emit_lowered_yield(c, node, b);
     buf_puts(b, ", _sp_proc_poly_ret)");
     RC(RF_YIELD, RW_YIELD);
-    return;
+    return 1;
   }
-  /* An inlined yield's value type is per-CALL-SITE: the method AST has ONE
-     YieldNode but each call site supplies its own block, so the node's cached
-     type is whichever site inference visited (a string-block site poisoned an
-     int-block site into a String box with an Integer payload). Box by the CURRENT
-     block's inferred result instead. */
-  /* A proc-form body has no inline block by construction -- the block arrives
-     as an sp_Proc * parameter -- so the yield lowers to a call on it, not to
-     the no-block raise (#3399). */
+  /* A proc-form body receives its block via proc_ref, not an inline block (#3399). */
   if (g_cg.yield.proc_ref && yield_runs) {
-    /* This helper's callers want a BOXED value, so ask for the poly form. */
     emit_yield_proc_call(c, node, TY_POLY, b, 0, 1);
     RC(RF_YIELD, RW_YIELD);
-    return;
+    return 1;
   }
   if (yield_runs && g_cg.yield.block_id < 0) {
-    /* An unguarded yield with no block raises LocalJumpError. A guarded yield
-       folds its guard to a compile-time false and sits inside an `if (0)`, so
-       the raise never executes there; the boxed nil keeps the comma expression
-       well-typed for the value position. */
     refuse_yield_lost_block(c, node);
     buf_puts(b, "(");
     emit_yield_no_block_key(c, node, b);
     buf_puts(b, ", sp_raise_cls(\"LocalJumpError\", \"no block given (yield)\"), sp_box_nil())");
     RC(RF_SPECIAL, RW_YIELD);
-    return;
+    return 1;
   }
-  /* A yield under an open type view (a redispatched receiver, whose value is
-     bound to a temp of the view's kind) is boxed as that kind, not by the
-     spliced block's own tail: that tail answers a different site's value. */
-  { TyKind vt;
-    if (nt_kind(c->nt, node) == NK_YieldNode &&
-        view_type_top(node, &vt) && vt == TY_POLY_ARRAY) {
-      buf_puts(b, "sp_box_nullable_obj((void *)("); emit_expr(c, node, b);
-      buf_puts(b, "), SP_BUILTIN_POLY_ARRAY)");
-      RC(RF_NULLABLE, RW_NONE);
-      return;
-    } }
-  if (g_cg.yield.block_id >= 0 && yield_runs) {
-    /* A forwarding block (`wrap { yield }` handing its own block on) has a
-       yield for its tail, and that node's cached type is one site's too:
-       the value at THIS site is what the block one level out answers, the
-       one the splice will run (yield_answering_block). */
-    int plain = 0, ttail = -1, nx_carrier = 0;
-    TyKind bt = TY_NIL, nx;
-    int tblk = yield_answering_block(c, &nx, &nx_carrier);
-    int bbody = tblk >= 0 ? nt_ref(c->nt, tblk, "body") : -1, bn = 0;
-    const int *bb = bbody >= 0 ? nt_arr(c->nt, bbody, "body", &bn) : NULL;
-    if (bn > 0) { ttail = bb[bn - 1]; bt = repr_as_ty(c, ttail); }
-    /* The tail is not the only value the block can produce: `next v` leaves
-       it early with one, and that value is as much this site's answer as
-       the tail is. Read from the tail alone, a block whose tail is `nil`
-       typed the whole splice TY_NIL, and the nil arm below throws the
-       splice's value away and hands back a constant -- so
-       `{ |i| next 7 if i == 1; nil }` answered nil for the 7 as well.
+  TyKind vt;
+  if (view_type_top(node, &vt) && vt == TY_POLY_ARRAY) {
+    buf_puts(b, "sp_box_nullable_obj((void *)("); emit_expr(c, node, b);
+    buf_puts(b, "), SP_BUILTIN_POLY_ARRAY)");
+    RC(RF_NULLABLE, RW_NONE);
+    return 1;
+  }
+  if (g_cg.yield.block_id < 0 || !yield_runs) return 0;
 
-       `next` only, as yield_value_type joins it with the tail for the
-       analysis. A `break` leaves the ITERATOR rather than the block, so its
-       value belongs to the iterator call and not to this splice; counting it
-       widened blocks that carry one and put an sp_int where the slot was an
-       sp_RbVal.
+  /* An inlined yield's value type is per-call-site; unify tail with any `next v`
+     type (distinct from `break`, which exits the enclosing call, not yield). */
+  int plain = 0, ttail = -1, nx_carrier = 0;
+  TyKind bt = TY_NIL, nx;
+  int tblk = yield_answering_block(c, &nx, &nx_carrier);
+  int bbody = tblk >= 0 ? nt_ref(c->nt, tblk, "body") : -1, bn = 0;
+  const int *bb = bbody >= 0 ? nt_arr(c->nt, bbody, "body", &bn) : NULL;
+  if (bn > 0) { ttail = bb[bn - 1]; bt = repr_as_ty(c, ttail); }
+  if (nx != TY_UNKNOWN) {
+    if (bt == TY_VOID) bt = TY_NIL;
+    bt = bt == TY_UNKNOWN ? nx : ty_unify(bt, nx);
+  } else {
+    plain = bt == TY_INT && ttail >= 0 && int_value_plain(c, ttail);
+  }
+  if (ty_is_string(bt) || (oint_kind(bt) && ttail >= 0 && repr_opt_producer(c, ttail) && !repr_opt_producer(c, node))) {
+    emit_block_invoke(c, node, b, 0, 1, TY_POLY);
+    RC(RF_YIELD, RW_YIELD);
+    return 1;
+  }
+  if ((bt != t || plain) && bt != TY_UNKNOWN) {
+    if (bt == TY_POLY) { emit_expr(c, node, b); RC(RF_PASS, RW_YIELD); return 1; }
+    Buf yb = {0};
+    emit_expr(c, node, &yb);
+    const char *yt = yb.p ? yb.p : "0";
+    /* The invoke emitter already boxes object tails (#3329) and `next`-carried
+       numbers into a poly slot when the yield itself has RK_BOXED. */
+    int pre_boxed = (tr->kind == RK_BOXED && ty_is_object(bt)) ||
+                    (tr->kind == RK_BOXED && nx_carrier && oint_kind(bt));
+    if (ty_is_nil_or_void(bt)) {
+      buf_printf(b, "({ %s; sp_box_nil(); })", yt);
+      RC(RF_NIL_EFFECT, RW_YIELD);
+    } else if (pre_boxed) {
+      buf_puts(b, yt);
+      RC(RF_PASS, RW_YIELD);
+    } else if (plain) {
+      buf_printf(b, "sp_box_int_nn(%s)", yt);
+      RC(RF_INT, RW_YIELD);
+    } else {
+      emit_boxed_text(c, bt, yt, b);
+      RC_TEXT(RW_YIELD);
+    }
+    free(yb.p);
+    return 1;
+  }
+  return 0;
+}
 
-       A void tail (a `raise`) joins as nil, as yield_value_type's does:
-       joined as void it made the splice poly beside the yield's own
-       Integer, and the plain value went where a box was wanted. */
-    if (nx != TY_UNKNOWN) {
-      if (bt == TY_VOID) bt = TY_NIL;
-      bt = bt == TY_UNKNOWN ? nx : ty_unify(bt, nx);
-    }
-    else plain = bt == TY_INT && ttail >= 0 && int_value_plain(c, ttail);
-    /* The inline block can publish its String directly in a box,
-       including a nullable result or an early next. */
-    /* (and so can an Integer tail that may be nil, where the yield's own
-       slot, another site's, holds no nil: `{ |x| n += x if x > 5 }`) */
-    if (ty_is_string(bt) || (oint_kind(bt) && ttail >= 0 && repr_opt_producer(c, ttail) && !repr_opt_producer(c, node))) {
-      emit_block_invoke(c, node, b, 0, 1, TY_POLY);
-      RC(RF_YIELD, RW_YIELD);
-      return;
-    }
-    /* The same Integer type can still differ in whether INTPTR_MIN is nil. */
-    if ((bt != t || plain) && bt != TY_UNKNOWN) {
-      if (bt == TY_POLY) { emit_expr(c, node, b); RC(RF_PASS, RW_YIELD); return; }
-      Buf yb; memset(&yb, 0, sizeof yb);
-      emit_expr(c, node, &yb);
-      const char *yt = yb.p ? yb.p : "0";
-      /* The invoke emitter boxes an object tail into a poly slot, so for that
-         shape the splice above already yielded an sp_RbVal -- re-boxing would
-         cast a struct through (void *) (#3329). */
-      int pre_boxed = (tr.kind == RK_BOXED && ty_is_object(bt));
-      /* (so does a number a `next` carries into a boxed yield: the splice's
-         carrier is boxed then, emit_block_invoke_spliced, whatever the tail) */
-      if (tr.kind == RK_BOXED && nx_carrier && oint_kind(bt)) pre_boxed = 1;
-      if (ty_is_nil_or_void(bt)) {
-        buf_printf(b, "({ %s; sp_box_nil(); })", yt);
-        RC(RF_NIL_EFFECT, RW_YIELD);
-      }
-      else if (pre_boxed) {
-        buf_puts(b, yt);
-        RC(RF_PASS, RW_YIELD);
-      }
-      else if (plain) {
-        buf_printf(b, "sp_box_int_nn(%s)", yt);
-        RC(RF_INT, RW_YIELD);
-      }
-      else {
-        emit_boxed_text(c, bt, yt, b);
-        RC_TEXT(RW_YIELD);
-      }
-      free(yb.p);
-      return;
-    }
+/* Box a module-transplanted @ivar read using the concrete field type on the
+   emitting class. */
+static int emit_boxed_transplant_ivar(Compiler *c, int node, Buf *b) {
+  if (g_cg.self.emitting_class_id < 0 || ie_nil_ivar_read(c, node)) return 0;
+  Scope *sc0 = comp_scope_of(c, node);
+  if (sc0 && sc0->class_id == g_cg.self.emitting_class_id) return 0;
+  const char *nm0 = nt_str(c->nt, node, "name");
+  HolderRef h0;
+  holder_ivar_named(c, g_cg.self.emitting_class_id, nm0, IVS_INST | IVS_CLASS, &h0);
+  TyKind ft0 = h0.r.as_ty;
+  if (ty_is_untyped(ft0)) return 0;
+  int ft0_h = h0.r.handle;
+  Buf ib = {0};
+  if (ft0_h && strbuf_slot_text(c, node, &ib)) {
+    emit_boxed_repr(c, repr_rendered(c, ft0, 1), ib.p, b);
+  } else {
+    emit_expr(c, node, &ib);
+    emit_boxed_repr(c, repr_rendered(c, ft0, ft0_h), ib.p ? ib.p : "0", b);
   }
-  /* An instance-variable read whose node type came from a different class
-     than the one whose struct it reads: a module method transplanted into an
-     including class types `@x` in the module's own scope (there poly/unknown)
-     while the emitted field lives on the including class. Box the concrete
-     field so the two agree -- `sp_poly_add(self->iv_x, ...)` fed sp_int to an
-     sp_RbVal parameter and did not compile. */
-  if (tr.kind == RK_BOXED && g_cg.self.emitting_class_id >= 0 &&
-      nt_kind(c->nt, node) == NK_InstanceVariableReadNode &&
-      !ie_nil_ivar_read(c, node)) {
-    Scope *sc0 = comp_scope_of(c, node);
-    if (!sc0 || sc0->class_id != g_cg.self.emitting_class_id) {
-      const char *nm0 = nt_str(c->nt, node, "name");
-      HolderRef h0;
-      holder_ivar_named(c, g_cg.self.emitting_class_id, nm0, IVS_INST | IVS_CLASS, &h0);
-      TyKind ft0 = h0.r.as_ty;
-      if (!ty_is_untyped(ft0)) {
-        int ft0_h = h0.r.handle;
-        Buf ib; memset(&ib, 0, sizeof ib);
-        if (ft0_h && strbuf_slot_text(c, node, &ib)) {
-          emit_boxed_repr(c, repr_rendered(c, ft0, 1), ib.p, b);
-        }
-        else {
-          emit_expr(c, node, &ib);
-          emit_boxed_repr(c, repr_rendered(c, ft0, ft0_h), ib.p ? ib.p : "0", b);
-        }
-        RC_TEXT(RW_TRANSPLANT);
-        free(ib.p);
-        return;
-      }
-    }
+  RC_TEXT(RW_TRANSPLANT);
+  free(ib.p);
+  return 1;
+}
+
+/* Box untyped/unspecialized empty containers: [], Array.new, {}, {}.freeze,
+   guarded builtin new, and Hash.new([default]). */
+static int emit_boxed_untyped_container(Compiler *c, int node, NodeKind nk, TyKind t,
+                                        const Repr *tr, Buf *b) {
+  if (tr->untyped && nk == NK_ArrayNode) {
+    int ne = 0; nt_arr(c->nt, node, "elements", &ne);
+    if (ne == 0) { buf_puts(b, "sp_box_poly_array(sp_PolyArray_new())"); RC(RF_SPECIAL, RW_LITERAL); return 1; }
   }
-  /* an empty array literal [] has TY_UNKNOWN; box it as an empty PolyArray so
-     it can hold any element type when stored into a poly slot */
-  if (tr.untyped && nt_kind(c->nt, node) == NK_ArrayNode) {
-    int _ne = 0; nt_arr(c->nt, node, "elements", &_ne);
-    if (_ne == 0) { buf_puts(b, "sp_box_poly_array(sp_PolyArray_new())"); RC(RF_SPECIAL, RW_LITERAL); return; }
-  }
-  /* a bare `Array.new` is TY_UNKNOWN like an empty `[]` (so push-promotion can
-     narrow it), and its handler emits a sp_PolyArray *. When it is never pushed
-     and lands in a poly slot, box that array -- otherwise the fallback below
-     evaluates it for side effect and yields nil, dropping the array. */
-  if ((tr.untyped || tr.as_ty == TY_POLY_ARRAY) && nt_kind(c->nt, node) == NK_CallNode &&
+  if ((tr->untyped || t == TY_POLY_ARRAY) && nk == NK_CallNode &&
       node_is_empty_container(c, node) && an_empty_container_kind(c, node) == 1) {
-    buf_puts(b, "sp_box_poly_array("); emit_expr(c, node, b); buf_puts(b, ")"); RC(RF_SPECIAL, RW_LITERAL); return;
+    buf_puts(b, "sp_box_poly_array("); emit_expr(c, node, b); buf_puts(b, ")");
+    RC(RF_SPECIAL, RW_LITERAL);
+    return 1;
   }
-  /* an empty hash literal {} has TY_UNKNOWN; box it as an empty PolyPolyHash */
-  if (tr.untyped && nt_kind(c->nt, node) == NK_HashNode) {
-    int _ne = 0; nt_arr(c->nt, node, "elements", &_ne);
-    if (_ne == 0) { buf_puts(b, "sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH)"); RC(RF_SPECIAL, RW_LITERAL); return; }
+  if (tr->untyped && nk == NK_HashNode) {
+    int ne = 0; nt_arr(c->nt, node, "elements", &ne);
+    if (ne == 0) {
+      buf_puts(b, "sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH)");
+      RC(RF_SPECIAL, RW_LITERAL);
+      return 1;
+    }
   }
-  /* ...and so is a frozen one no key usage narrowed (`@h = {}.freeze`
-     in a module body, read through `@h.dup`): the String-keyed default
-     the call answers raised on the copy's first Symbol key */
-  if (nt_kind(c->nt, node) == NK_CallNode && nt_ref(c->nt, node, "arguments") < 0 &&
+  if (nk == NK_CallNode && nt_ref(c->nt, node, "arguments") < 0 &&
       nt_ref(c->nt, node, "block") < 0 && nt_name_is(c->nt, node, SYM_FREEZE)) {
-    int hl = nt_ref(c->nt, node, "receiver"), _ne = -1;
-    if (hl >= 0 && nt_kind(c->nt, hl) == NK_HashNode) nt_arr(c->nt, hl, "elements", &_ne);
-    if (_ne == 0 && !(c->hash_want && hl < c->node_cap && ty_is_hash(c->hash_want[hl]))) {
+    int hl = nt_ref(c->nt, node, "receiver"), ne = -1;
+    if (hl >= 0 && nt_kind(c->nt, hl) == NK_HashNode) nt_arr(c->nt, hl, "elements", &ne);
+    if (ne == 0 && !(c->hash_want && hl < c->node_cap && ty_is_hash(c->hash_want[hl]))) {
       int th = ++g_tmp;
       buf_printf(b, "({ sp_PolyPolyHash *_t%d = sp_PolyPolyHash_new(); sp_gc_freeze((void *)_t%d); "
                     "sp_box_obj(_t%d, SP_BUILTIN_POLY_POLY_HASH); })", th, th, th);
       RC(RF_SPECIAL, RW_LITERAL);
-      return;
+      return 1;
     }
   }
-  /* Hash.new / Hash.new(default) whose variant no key usage ever narrowed:
-     box an empty PolyPolyHash carrying the default (it used to fall to the
-     constant path and raise "uninitialized constant Hash"). */
-  if (tr.untyped && nt_kind(c->nt, node) == NK_CallNode) {
+  if (tr->untyped && nk == NK_CallNode) {
     Buf h = {0};
     if (emit_guarded_builtin_new(c, node, TY_POLY_POLY_HASH, &h)) {
       buf_printf(b, "sp_box_obj(%s, SP_BUILTIN_POLY_POLY_HASH)", h.p);
       free(h.p);
       RC(RF_SPECIAL, RW_LITERAL);
-      return;
+      return 1;
     }
   }
-  if (tr.untyped && cplan_plain_hash_new(c, node, 0)) {
+  if (tr->untyped && cplan_plain_hash_new(c, node, 0)) {
     int han;
     const int *hav = nt_call_args(c->nt, node, &han);
     if (han <= 1) {
-      /* a `new` the plan refuses (an initialize the builtin construction does not run) is refused here as where
-         the call is emitted for its effect */
       refuse_from_plan(c, node, CRF_LIMIT, "refuse-limit");
-      /* an unknown keyword is CRuby's ArgumentError, not the default */
-      if (emit_hash_new_capacity_wrap(c, node, b, 1)) { RC(RF_SPECIAL, RW_LITERAL); return; }
-      if (emit_hash_new_arg_guard_boxed(c, node, b)) { RC(RF_SPECIAL, RW_LITERAL); return; }
+      if (emit_hash_new_capacity_wrap(c, node, b, 1)) { RC(RF_SPECIAL, RW_LITERAL); return 1; }
+      if (emit_hash_new_arg_guard_boxed(c, node, b)) { RC(RF_SPECIAL, RW_LITERAL); return 1; }
       if (han == 1 && hav) {
         buf_puts(b, "sp_box_obj(sp_PolyPolyHash_new_with_default(");
         emit_boxed(c, hav[0], b);
         buf_puts(b, "), SP_BUILTIN_POLY_POLY_HASH)");
+      } else {
+        buf_puts(b, "sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH)");
       }
-      else buf_puts(b, "sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH)");
       RC(RF_SPECIAL, RW_LITERAL);
-      return;
+      return 1;
     }
   }
-  /* The rest dispatches on the value's representation (repr.h), the one
-     place the flags beside its type are read: whether a scalar holds its
-     nil beside the value, where a shared String's handle comes from, whether
-     an object reads its class id from itself. */
+  return 0;
+}
+
+/* Box a pointer-represented expression (RK_PTR): strbufs, nullable builtins,
+   ENV, user objects, hashes, bigints, strings, and typed/pointer arrays. */
+static void emit_boxed_ptr_repr(Compiler *c, int node, TyKind t, const Repr *tr, Buf *b) {
+  if (repr_is_strbuf(*tr)) {
+    emit_boxed_strbuf(c, node, t, tr, b);
+    return;
+  }
+  if (t == TY_STRING && strbuf_narrowed_box_mutator(c, node)) {
+    emit_narrowed_box_mutator(c, node, b);
+    RC(RF_PASS, RW_HANDLE_ROUTE);
+    return;
+  }
+  if (t == TY_STRING && strbuf_poly_to_s(c, node)) {
+    int r = nt_ref(c->nt, node, "receiver");
+    Buf hr = {0};
+    int sn = nt_safe_nav(c->nt, node) && g_cg.arm.sn_skip != node;
+    if (strbuf_var_handle(c, r, &hr)) {
+      if (sn) {
+        buf_printf(b, "(%s ? ", hr.p);
+        str_box_handle(b, hr.p);
+        buf_puts(b, " : sp_box_nil())");
+      } else {
+        buf_printf(b, "sp_strbuf_to_s_box(%s)", hr.p);
+      }
+      free(hr.p);
+    } else if (sn) {
+      int t2 = ++g_tmp;
+      buf_printf(b, "({ sp_RbVal _t%d = ", t2);
+      emit_boxed(c, r, b);
+      buf_printf(b, "; _t%d.tag == SP_TAG_NIL ? _t%d : sp_poly_to_s_box(_t%d); })", t2, t2, t2);
+    } else {
+      buf_puts(b, "sp_poly_to_s_box(");
+      emit_boxed(c, r, b);
+      buf_puts(b, ")");
+    }
+    RC(RF_PASS, RW_HANDLE_ROUTE);
+    return;
+  }
+  const char *nbid = ty_nullable_builtin_id(t);
+  if (nbid) {
+    buf_puts(b, "sp_box_nullable_obj((void *)("); emit_expr(c, node, b);
+    buf_printf(b, "), %s)", nbid);
+    RC(RF_NULLABLE, RW_NONE);
+    return;
+  }
+  if (t == TY_ENV) {
+    buf_puts(b, "sp_box_env("); emit_expr(c, node, b); buf_puts(b, ")");
+    RC(RF_NULLABLE, RW_NONE);
+    return;
+  }
+  if (ty_is_object(t)) {
+    /* Reference-type objects are nilable C pointers; tr->dyn_cls reads the
+       runtime class id so subclass instances do not dispatch as the parent
+       (#3773), while exceptions keep their static id when exc_own_box applies. */
+    if (!tr->dyn_cls && exc_own_box_applies(c, t)) {
+      Buf ex = {0};
+      emit_expr(c, node, &ex);
+      emit_exc_own_box(c, t, ex.p ? ex.p : "NULL", b);
+      free(ex.p);
+      RC(RF_NULLABLE, RW_NONE);
+      return;
+    }
+    buf_puts(b, tr->dyn_cls ? "sp_box_nullable_obj_dyn((void *)(" : "sp_box_nullable_obj((void *)(");
+    emit_expr(c, node, b);
+    buf_puts(b, "), ");
+    arysub_box_id(c, t, b);
+    buf_puts(b, ")");
+    RC(tr->dyn_cls ? RF_NULLABLE_DYN : RF_NULLABLE, RW_NONE);
+    return;
+  }
+  if (ty_is_hash(t)) {
+    /* Nullable C pointer, kept in step with emit_boxed_text (#4134). */
+    const char *hid = hash_box_cls(t);
+    if (hid) {
+      buf_puts(b, "sp_box_nullable_obj((void *)(");
+      emit_expr(c, node, b);
+      buf_printf(b, "), %s)", hid);
+      RC(RF_NULLABLE, RW_NONE);
+      return;
+    }
+    unsupported(c, node, "boxing value into poly"); RC(RF_SPECIAL, RW_NONE); return;
+  }
+  if (tr->big) {
+    /* NULL is a bigint slot's nil; check unconditionally (#4800). */
+    buf_printf(b, "%s(", ty_box_nil_fn(TY_BIGINT)); emit_expr(c, node, b); buf_puts(b, ")");
+    RC(RF_BIGINT, RW_NONE);
+    return;
+  }
+  if (t == TY_STRING) {
+    emit_str_box_rooted(c, node, b);
+    RC(RF_STR, RW_NONE);
+    return;
+  }
+  /* Array slots are nilable C pointers (#3275); lift when a mixed push reaches it. */
+  const char *aid = tr->elem == TY_INT ? "SP_BUILTIN_INT_ARRAY" : tr->elem == TY_FLOAT ? "SP_BUILTIN_FLT_ARRAY"
+                  : tr->elem == TY_STRING ? "SP_BUILTIN_STR_ARRAY" : tr->elem == TY_POLY ? "SP_BUILTIN_POLY_ARRAY"
+                  : t == TY_OPENSTRUCT ? "SP_BUILTIN_OPENSTRUCT" : NULL;
+  if (aid) {
+    if (repr_array_box_lift(c, node, t)) {
+      buf_puts(b, "sp_box_nullable_obj((void *)(");
+      emit_array_lifted(c, node, t, b);
+      buf_puts(b, "), SP_BUILTIN_POLY_ARRAY)");
+      RC(RF_NULLABLE, RW_NONE);
+      return;
+    }
+    buf_puts(b, "sp_box_nullable_obj((void *)("); emit_expr(c, node, b);
+    buf_printf(b, "), %s)", aid);
+    RC(RF_NULLABLE, RW_NONE);
+    return;
+  }
+  if (ty_is_ptr_array(t)) {
+    /* Nested table or object array boxed by reference with element stamp (#4486). */
+    if (ty_is_obj_array(t)) g_cgp.tu_poly_values = 1;
+    buf_puts(b, "sp_box_ptr_array_k((void *)("); emit_expr(c, node, b);
+    buf_printf(b, "), %s)", ptr_array_stamp(c, t));
+    RC(RF_PTR_ARRAY, RW_NONE);
+    return;
+  }
+  buf_puts(b, "("); emit_expr_for_effect(c, node, b); buf_puts(b, ", sp_box_nil())");
+  RC(RF_NIL_EFFECT, RW_NONE);
+}
+
+static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
+  NodeKind nk = nt_kind(c->nt, node);
+  /* Parentheses are transparent unless already hoisted into a temp (#2454). */
+  if (nk == NK_ParenthesesNode && !arg_ran_first(node, 0)) {
+    int pbody = nt_ref(c->nt, node, "body"), pbn = 0;
+    const int *pbd = pbody >= 0 ? nt_arr(c->nt, pbody, "body", &pbn) : NULL;
+    if (pbn == 1) { emit_boxed(c, pbd[0], b); return; }
+  }
+  Repr tr = repr_of(c, node);
+  if (nk == NK_SplatNode) {
+    int inner0 = nt_ref(c->nt, node, "expression");
+    buf_puts(b, "sp_splat_to_array(");
+    if (inner0 >= 0) emit_boxed(c, inner0, b); else buf_puts(b, "sp_box_nil()");
+    buf_puts(b, ")");
+    RC(RF_SPECIAL, RW_LITERAL);
+    return;
+  }
+  TyKind t = tr.as_ty;
+  if (nk == NK_YieldNode && emit_boxed_yield(c, node, t, &tr, b)) return;
+  if (tr.kind == RK_BOXED && nk == NK_InstanceVariableReadNode &&
+      emit_boxed_transplant_ivar(c, node, b))
+    return;
+  if (emit_boxed_untyped_container(c, node, nk, t, &tr, b)) return;
+
   switch ((ReprKind)tr.kind) {
   case RK_BOXED:
     emit_expr(c, node, b);
     RC(RF_PASS, RW_NONE);
     return;
   case RK_OPT:
-    /* The Integer or Float has an sp_oint form of its own (repr_nil_scalar:
-       a nilable builtin's answer, a read of a slot that holds its nil, a
-       parameter bound from one), so boxing it reads that nil (#3493,
-       #5085). Elsewhere a plain number is boxed plainly, the hot path
-       (every Integer into a poly slot). */
+    /* Integer or Float with an out-of-band nil flag (#3493, #5085). */
     buf_printf(b, "%s(", oint_box(t == TY_FLOAT ? TY_FLOAT : TY_INT));
     emit_oint_expr(c, node, t == TY_FLOAT ? TY_FLOAT : TY_INT, b);
     buf_puts(b, ")");
@@ -3615,10 +3663,7 @@ static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
     return;
   case RK_SCALAR: {
     if (t == TY_NIL) {
-      NodeKind nk = nt_kind(c->nt, node);
       if (nk == NK_NilNode) { buf_puts(b, "sp_box_nil()"); RC(RF_NIL_EFFECT, RW_NONE); return; }
-      /* a nil-typed expression can still have side effects (e.g. a void-valued
-         block call): evaluate it for effect, then yield nil */
       buf_puts(b, "("); emit_expr_for_effect(c, node, b); buf_puts(b, ", sp_box_nil())");
       RC(RF_NIL_EFFECT, RW_NONE);
       return;
@@ -3641,177 +3686,22 @@ static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
     return;
   }
   case RK_VOBJ:
-    /* a value-type object is never NULL and is not a pointer, but for the self
-       of its initialize */
     buf_printf(b, "sp_box_vobj_%s(", c->classes[ty_object_class(t)].c_name);
-    if (nt_kind(c->nt, node) == NK_SelfNode && self_is_vptr(c, ty_object_class(t), g_cg.self.self)) buf_printf(b, "*%s", g_cg.self.self);
+    if (nk == NK_SelfNode && self_is_vptr(c, ty_object_class(t), g_cg.self.self)) buf_printf(b, "*%s", g_cg.self.self);
     else emit_expr(c, node, b);
     buf_puts(b, ")");
     RC(RF_VOBJ, RW_NONE);
     return;
   case RK_PTR:
-    if (repr_is_strbuf(tr)) {
-      emit_boxed_strbuf(c, node, t, &tr, b);
-      return;
-    }
-    /* a mutator on a narrowed box (`a << x` where an
-       is_a? guard narrows a boxed a) answers that box, read as one */
-    if (t == TY_STRING && strbuf_narrowed_box_mutator(c, node)) {
-      emit_narrowed_box_mutator(c, node, b);
-      RC(RF_PASS, RW_HANDLE_ROUTE);
-      return;
-    }
-    /* a box's to_s is the box's own String
-       (sp_poly_to_s_box) */
-    if (t == TY_STRING && strbuf_poly_to_s(c, node)) {
-      int r = nt_ref(c->nt, node, "receiver");
-      Buf hr; memset(&hr, 0, sizeof hr);
-      /* `s&.to_s` answers nil for a nil s, where `s.to_s` answers "". */
-      int sn = nt_safe_nav(c->nt, node) && g_cg.arm.sn_skip != node;
-      if (strbuf_var_handle(c, r, &hr)) {
-        if (sn) {
-          buf_printf(b, "(%s ? ", hr.p);
-          str_box_handle(b, hr.p);
-          buf_puts(b, " : sp_box_nil())");
-        }
-        else buf_printf(b, "sp_strbuf_to_s_box(%s)", hr.p);
-        free(hr.p);
-      }
-      else if (sn) {
-        int t2 = ++g_tmp;
-        buf_printf(b, "({ sp_RbVal _t%d = ", t2);
-        emit_boxed(c, r, b);
-        buf_printf(b, "; _t%d.tag == SP_TAG_NIL ? _t%d : sp_poly_to_s_box(_t%d); })", t2, t2, t2);
-      }
-      else {
-        buf_puts(b, "sp_poly_to_s_box(");
-        emit_boxed(c, r, b);
-        buf_puts(b, ")");
-      }
-      RC(RF_PASS, RW_HANDLE_ROUTE);
-      return;
-    }
-    break;
+    emit_boxed_ptr_repr(c, node, t, &tr, b);
+    return;
   case RK_NONE:
   default:
-    /* a call of no type whose other arm raises, behind the nil arm the plan
-       serves (cplan_nil: CN_PROGRAM): the nil arm's answer, boxed by its
-       emitter, not a nil after it */
-    if (nt_kind(c->nt, node) == NK_CallNode && cplan_nil(c, node) == CN_PROGRAM) { emit_expr(c, node, b); RC(RF_NIL_EFFECT, RW_NONE); return; }
-    /* TY_UNKNOWN (e.g. unrecognized stdlib class .new): evaluate for side-effects, yield nil */
-    buf_puts(b, "("); emit_expr_for_effect(c, node, b); buf_puts(b, ", sp_box_nil())"); RC(RF_NIL_EFFECT, RW_NONE); return;
-  }
-  /* A pointer: NULL is nil. Reference-backed builtins (IO/Fiber/Thread/
-     Queue/Mutex/ConditionVariable/Enumerator/Exception/Proc/Method/Regexp/
-     Random/ARGF) box NULL as nil via sp_box_nullable_obj, not a truthy
-     SP_TAG_OBJ over NULL. */
-  { const char *nbid = ty_nullable_builtin_id(t);
-    if (nbid) {
-      buf_puts(b, "sp_box_nullable_obj((void *)("); emit_expr(c, node, b);
-      buf_printf(b, "), %s)", nbid);
-      RC(RF_NULLABLE, RW_NONE);
-      return;
-    } }
-  /* ENV: its box function (sp_box_env, the environment's snapshot for now) */
-  if (t == TY_ENV) {
-    buf_puts(b, "sp_box_env("); emit_expr(c, node, b); buf_puts(b, ")");
-    RC(RF_NULLABLE, RW_NONE);
+    if (nk == NK_CallNode && cplan_nil(c, node) == CN_PROGRAM) { emit_expr(c, node, b); RC(RF_NIL_EFFECT, RW_NONE); return; }
+    buf_puts(b, "("); emit_expr_for_effect(c, node, b); buf_puts(b, ", sp_box_nil())");
+    RC(RF_NIL_EFFECT, RW_NONE);
     return;
   }
-  if (ty_is_object(t)) {
-    /* A reference-type object is a nilable C pointer (a hash/cache lookup or a
-       method that can `return nil`, e.g. doom's TextureManager#[] boxing
-       build_composite's nullable result). Box via sp_box_nullable_obj so a
-       NULL pointer becomes SP_TAG_NIL rather than a truthy SP_TAG_OBJ over a
-       NULL v.p (which passes `unless x` then segfaults on the first field
-       read). A class with subclasses is only the STATIC type here: an
-       inherited method boxing `self` would stamp the defining class, and the
-       boxed value then dispatched as the parent (#3773), so the box reads the
-       id the object carries (dyn_cls; an exception, whose object starts with
-       its class name, keeps the static id: repr_dyn_cls). */
-    /* (an exception keeps its static id there; one of a class with subclasses
-       is boxed by the class its name names, so a class test reads its own) */
-    if (!tr.dyn_cls && exc_own_box_applies(c, t)) {
-      Buf ex; memset(&ex, 0, sizeof ex);
-      emit_expr(c, node, &ex);
-      emit_exc_own_box(c, t, ex.p ? ex.p : "NULL", b);
-      free(ex.p);
-      RC(RF_NULLABLE, RW_NONE);
-      return;
-    }
-    buf_puts(b, tr.dyn_cls ? "sp_box_nullable_obj_dyn((void *)(" : "sp_box_nullable_obj((void *)(");
-    emit_expr(c, node, b);
-    buf_puts(b, "), ");
-    arysub_box_id(c, t, b);
-    buf_puts(b, ")");
-    RC(tr.dyn_cls ? RF_NULLABLE_DYN : RF_NULLABLE, RW_NONE);
-    return;
-  }
-  if (ty_is_hash(t)) {
-    /* Nullable, for the same reason the object arm just above is: a hash slot
-       holding nil is a NULL pointer, and sp_box_obj wrapped that in a truthy
-       SP_TAG_OBJ -- so `h.nil?` answered false and the first read of it
-       dereferenced NULL (#4134). Kept in step with emit_boxed_text. */
-    const char *hid = hash_box_cls(t);
-    if (hid) {
-      buf_puts(b, "sp_box_nullable_obj((void *)(");
-      emit_expr(c, node, b);
-      buf_printf(b, "), %s)", hid);
-      RC(RF_NULLABLE, RW_NONE);
-      return;
-    }
-    unsupported(c, node, "boxing value into poly"); RC(RF_SPECIAL, RW_NONE); return;
-  }
-  /* NULL is a bigint slot's nil (nil_value), and boxing it as a Bignum made
-     a truthy Integer that printed 0 (#4800). Unconditional: a live Bignum is
-     never the NULL pointer, so the test costs one compare on a path that
-     already allocates, and no analysis has to prove nilability. */
-  if (tr.big) {
-    buf_printf(b, "%s(", ty_box_nil_fn(TY_BIGINT)); emit_expr(c, node, b); buf_puts(b, ")");
-    RC(RF_BIGINT, RW_NONE);
-    return;
-  }
-  if (t == TY_STRING) {
-    emit_str_box_rooted(c, node, b);
-    RC(RF_STR, RW_NONE);
-    return;
-  }
-  /* Array slots are nilable C pointers: a nil-defaulting param, a nullable
-     ivar, or `[x] if cond` in value position is NULL. Box NULL as a proper
-     nil, not a truthy OBJ wrapping NULL that passes `if x`/`unless x` and
-     then segfaults on the first access (#3275). A non-nil array is never
-     NULL, so the guard's untaken branch is free on the hot path. Matches
-     emit_boxed_text's array cases. */
-  { const char *aid = tr.elem == TY_INT ? "SP_BUILTIN_INT_ARRAY" : tr.elem == TY_FLOAT ? "SP_BUILTIN_FLT_ARRAY"
-                    : tr.elem == TY_STRING ? "SP_BUILTIN_STR_ARRAY" : tr.elem == TY_POLY ? "SP_BUILTIN_POLY_ARRAY"
-                    : t == TY_OPENSTRUCT ? "SP_BUILTIN_OPENSTRUCT" : NULL;
-    if (aid) {
-      /* a new Array a push of another kind reaches (box_lift_arr) */
-      if (repr_array_box_lift(c, node, t)) {
-        buf_puts(b, "sp_box_nullable_obj((void *)(");
-        emit_array_lifted(c, node, t, b);
-        buf_puts(b, "), SP_BUILTIN_POLY_ARRAY)");
-        RC(RF_NULLABLE, RW_NONE);
-        return;
-      }
-      /* (an Integer / Float array's nils are its own bitmap, which the box
-         keeps: a boxed sum tells nil from any number without a mark) */
-      buf_puts(b, "sp_box_nullable_obj((void *)("); emit_expr(c, node, b);
-      buf_printf(b, "), %s)", aid);
-      RC(RF_NULLABLE, RW_NONE);
-      return;
-    } }
-  /* a nested table or an object array boxes by reference, stamped with what
-     its elements are, where it used to be refused (#4486) */
-  if (ty_is_ptr_array(t)) {
-    if (ty_is_obj_array(t)) g_cgp.tu_poly_values = 1;
-    buf_puts(b, "sp_box_ptr_array_k((void *)("); emit_expr(c, node, b);
-    buf_printf(b, "), %s)", ptr_array_stamp(c, t));
-    RC(RF_PTR_ARRAY, RW_NONE);
-    return;
-  }
-  /* a pointer kind with no box: evaluate for side-effects, yield nil */
-  buf_puts(b, "("); emit_expr_for_effect(c, node, b); buf_puts(b, ", sp_box_nil())"); RC(RF_NIL_EFFECT, RW_NONE);
 }
 /* emit_boxed: the boxing of node `node`'s value (emit_boxed_impl); under
    --repr-check it keeps the nesting the recorder reads */

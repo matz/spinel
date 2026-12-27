@@ -726,6 +726,16 @@ def section_compile_gems(checks, root, _prefix, _sources)
   out, err, st = run(File.join(dir, "auto"), "you", dir: dir)
   checks << ["gems: that binary reads a constant of an autoload, with the output of CRuby",
              st.success? && out == auto && auto == "hello, you\nBYE\n!\n" && err.empty?, out + err]
+  # a gem with an autoload of a literal path, and a file that a
+  # require_relative reads before the autoload fires: the gem that reads
+  # its own place keeps the interpreter, and the gems in the table
+  autoload, = Open3.capture2("ruby", "-I", File.join(home, "gems", "autoloadgem-1.0.0", "lib"), *libs,
+                             "bin/autoload.rb", chdir: dir)
+  _, err, st = Open3.capture3(env, XPIN, "compile", "bin/autoload.rb", "-o", "autoload", chdir: dir)
+  checks << ["gems: compile keeps a gem whose literal autoload file a require_relative reads first",
+             st.success? && err.include?("datagem.rb:6: the gem reads its own place on the disk (__dir__)\n") &&
+             err.lines.last.start_with?("xpin: built autoload with the interpreter in "), err]
+  FileUtils.mv(File.join(dir, "autoload"), away) if File.file?(File.join(dir, "autoload"))
   # The table of the methods has all classes, so spinel also compiles a
   # public method that the program does not call. With no rule for its
   # refusal, the choice ends, and the command tells the classes around
@@ -792,6 +802,9 @@ def section_compile_gems(checks, root, _prefix, _sources)
              st.success? && out == plug && plug == "twice: 6\ntrue\n42\n" && err.empty?, out + err]
   # the binaries run with no file of the gems on the machine
   FileUtils.rm_rf(dir)
+  out, err, st = run(File.join(away, "autoload"), dir: away)
+  checks << ["gems: the binary reads the autoload file of the table before the autoload fires",
+             st.success? && out == autoload && autoload == "1\n" && err.empty?, out + err]
   out, err, st = run(File.join(away, "report"), dir: away)
   checks << ["gems: the binary reads each file of the gems from its table, with the output of CRuby",
              st.success? && out == want && want == "[\"alpha\", \"beta\", 42, [\"one\", \"two\", \"three\"], [\"alpha.rb\", \"beta.rb\"]]\n" && err.empty?,

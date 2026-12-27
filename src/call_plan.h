@@ -4345,6 +4345,10 @@ CplanClassHook cplan_to_a_hook(Compiler *c, int host, int op, int cid, char *err
 /* The program's method_missing a class with no to_a answers a to_a call by,
    callable with the name alone (`(name)` or `(name, *args)`, no block); -1 for none. */
 int cplan_to_a_method_missing(Compiler *c, int cid);
+/* The program's respond_to_missing? that CRuby asks about to_a before that
+   method_missing, in a shape the hook can call: `(name)` or `(name, all)`.
+   -1 for none (Object's own, which does not stop the call). */
+int cplan_to_a_respond_to_missing(Compiler *c, int cid);
 CplanClassHook cplan_enum_helper_hook(Compiler *c, int cid, const char *helper_name);
 CplanClassHook cplan_dig_hook(Compiler *c, int cid, int *out_nfixed);
 void cplan_to_str_probe(Compiler *c, int ci, CplanCells *out);

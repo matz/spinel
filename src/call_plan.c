@@ -39537,6 +39537,22 @@ int cplan_to_a_method_missing(Compiler *c, int cid) {
   return mi;
 }
 
+int cplan_to_a_respond_to_missing(Compiler *c, int cid) {
+  MethodLookup ml = { .def_class = -1 };
+  mtab_enter(c);
+  int mi = call_target(c, -1, cid, RESPOND_TO_MISSING_NAME, CT_METHODS | CT_SHARED, &ml);
+  mtab_leave(c);
+  if (mi < 0 || ml.def_class < 0 || c->classes[ml.def_class].is_value_type) return -1;
+  Scope *m = &c->scopes[mi];
+  if (!scope_written(c, m) || m->is_cmethod || (m->blk_param && m->blk_param[0]) || m->yields ||
+      scope_proc_form_of(c, mi) >= 0 || m->kwrest_idx >= 0 || m->rest_idx >= 0 || m->nparams < 1 || m->nparams > 2) return -1;
+  for (int i = 0; i < m->nparams; i++) {
+    LocalVar *p = m->pnames[i] ? scope_local(m, m->pnames[i]) : NULL;
+    if (!p || (p->type != TY_POLY && p->type != (i ? TY_BOOL : TY_SYMBOL))) return -1;
+  }
+  return mi;
+}
+
 static int dig_nfixed(Compiler *c, const Scope *s) {
   int pn = s->def_node >= 0 ? nt_ref(c->nt, s->def_node, "parameters") : -1, nreq = 0, nopt = 0;
   if (pn < 0) return -1;

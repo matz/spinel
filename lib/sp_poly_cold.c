@@ -736,7 +736,10 @@ static const char *sp_poly_bsub_display(sp_RbVal v, int inspect) {
   if (sp_bsub_cls_fn(v) < 0) return NULL;
   sp_RbVal result;
   if (!sp_user_display_box(v, inspect, &result)) return NULL;
-  return inspect ? sp_poly_to_s(result) : sp_strface_b_box(result);
+  if (inspect) return sp_poly_to_s(result);
+  /* (a to_s that gives no String: CRuby prints the object as #<T:0x...>) */
+  const char *s = sp_strface_b_box(result);
+  return s ? s : sp_obj_to_s_fallback(v);
 }
 
 static const char *sp_poly_time_display(sp_RbVal v, int inspect, size_t *length) {

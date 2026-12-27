@@ -39,3 +39,13 @@ puts "#{y}"
 pp [A3.new([5]), H1.new, S1.new("v")]
 
 p [S3.new("w")]
+
+# a to_s that gives no String: the object prints as #<T:0x...>
+class H5 < Hash; def to_s = nil; def inspect = :sym; end
+class H6 < Hash; def to_s = 5; end
+h5 = [H5.new, 1].first
+h6 = [H6.new, 1].first
+puts format("%s", h5).sub(/0x\h+/, "X")
+puts [h5, 2].join(",").sub(/0x\h+/, "X")
+puts "#{h5}".sub(/0x\h+/, "X")
+p h5

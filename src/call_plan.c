@@ -4962,6 +4962,11 @@ void cplan_check_missing(Compiler *c, int id, int mi, int ci, const char *name, 
   NodeKind k = nt_kind(c->nt, id);
   /* (a super an undef stops: the plan records that it has no method, cplan_resolve_super) */
   if (!cmeth && nt_is_super_kind(k) && cplan_user(c, id).absent) return;
+  /* (a super that Comparable or Enumerable answers ahead of the superclass's method) */
+  if (!cmeth && nt_is_super_kind(k)) {
+    Scope *sc = comp_scope_of(c, id);
+    if (sc && super_mixin_first(c, sc->class_id, ci, name)) return;
+  }
   if (cmeth && (nt_is_super_kind(k))) {
     Scope *sc = comp_scope_of(c, id);
     if (sc && !comp_super_shadow(c, comp_super_site(c, sc))) own = cplan_super_chain_mi(c, id, sc, ci, name, NULL);

@@ -1841,6 +1841,63 @@ const char *repr_array_widen_fn(TyKind from) {
        : from == TY_STR_ARRAY ? "sp_PolyArray_from_str_array" : NULL;
 }
 
+const char *array_kind(TyKind t) {
+  switch (t) {
+    case TY_INT_ARRAY:   return "Int";
+    case TY_FLOAT_ARRAY: return "Float";
+    case TY_STR_ARRAY:   return "Str";
+    default:             return NULL;
+  }
+}
+
+const char *repr_array_cname(TyKind t) {
+  return t == TY_POLY_ARRAY ? "Poly" : array_kind(t);
+}
+
+const char *array_iter_kind(TyKind t) {
+  if (t == TY_POLY_ARRAY) return "Poly";
+  if (ty_is_ptr_array(t)) return "Ptr";
+  return array_kind(t);
+}
+
+int array_has_new_cap(const char *k) {
+  return k && (sp_streq(k, "Int") || sp_streq(k, "Float") || sp_streq(k, "Ptr") || sp_streq(k, "Poly"));
+}
+
+const char *array_frozen_cls(TyKind rt) {
+  return rt == TY_POLY_ARRAY ? "SP_BUILTIN_POLY_ARRAY"
+       : rt == TY_INT_ARRAY ? "SP_BUILTIN_INT_ARRAY"
+       : rt == TY_FLOAT_ARRAY ? "SP_BUILTIN_FLT_ARRAY"
+       : rt == TY_STR_ARRAY ? "SP_BUILTIN_STR_ARRAY"
+       : ty_is_ptr_array(rt) ? "SP_BUILTIN_PTR_ARRAY" : NULL;
+}
+
+TyKind array_kind_ty(const char *k) {
+  static const TyKind arrs[] = { TY_INT_ARRAY, TY_FLOAT_ARRAY, TY_STR_ARRAY };
+  for (size_t i = 0; k && i < sizeof arrs / sizeof arrs[0]; i++)
+    if (sp_streq(k, array_kind(arrs[i]))) return arrs[i];
+  return TY_UNKNOWN;
+}
+
+TyKind typed_elem_kind(TyKind rt) {
+  return ty_is_hash(rt) ? ty_hash_val(rt) : ty_array_elem(rt);
+}
+
+const char *typed_elem_sfx(TyKind rt) {
+  const TyTraits *tr = ty_traits_of(rt);
+  return tr ? tr->elem_sfx : NULL;
+}
+
+const char *typed_elem_store_sfx(TyKind rt) {
+  const char *s = typed_elem_sfx(rt);
+  return s ? s : "";
+}
+
+TyKind typed_elem_held(TyKind rt) {
+  const TyTraits *tr = ty_traits_of(rt);
+  return tr ? (TyKind)tr->elem_held : TY_UNKNOWN;
+}
+
 /* Can a typed Array widen into the general `PolyArray` slot? Like Hash
    widening, the runtime converter copies elements into a new Array, so only
    provably fresh (unaliased) Array values may convert here. */

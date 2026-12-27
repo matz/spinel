@@ -2843,7 +2843,7 @@ static const char *poly_array_rhs_conv(TyKind vt) {
 int emit_array_op_assign(Compiler *c, const char *lval, TyKind t,
                          const char *op, int v, Buf *b) {
   if (!op || !(ty_is_array(t) || t == TY_POLY_ARRAY)) return 0;
-  const char *k = (t == TY_POLY_ARRAY) ? "Poly" : array_kind(t);
+  const char *k = repr_array_cname(t);
   if (!k) return 0;
   Repr vr = repr_of(c, v);
   TyKind vt = vr.as_ty;
@@ -3785,7 +3785,7 @@ static void emit_op_assign_lv(Compiler *c, int id, Buf *b, int indent,
      (which the binary path promotes to a poly array via element boxing) is
      left to fall through -- it isn't in the corpus. */
   if (ty_is_array(t) && sp_streq(op, "+")) {
-    const char *k = (t == TY_POLY_ARRAY) ? "Poly" : array_kind(t);
+    const char *k = repr_array_cname(t);
     TyKind vt = repr_of(c, v).as_ty;
     NodeKind vk = nt_kind(nt, v);
     int rhs_empty_lit = 0;
@@ -18626,7 +18626,7 @@ static int masgn_store_h(Compiler *c, int id, const MasgnTmps *mt, int tgt, cons
       return 1;
     }
     if (ty_is_array(rt)) {
-      const char *k = rt == TY_POLY_ARRAY ? "Poly" : array_kind(rt);
+      const char *k = repr_array_cname(rt);
       if (!k || repr_of(c, argv[0]).as_ty == TY_RANGE) { unsupported(c, id, "multiple assignment array index target"); return 1; }
       masgn_recv_guard(c, recv, recv_tmp, "[]=", indent, b);
       emit_indent(b, indent);
@@ -19561,7 +19561,7 @@ static void masgn_emit_scalar_rhs(const MasgnScalarCtx *M, TyKind st) {
     LocalVar *rlv0 = M->rest_var ? scope_local(comp_scope_of(c, M->id), M->rest_var) : M->rest_glv;
     TyKind rst0 = rlv0 ? rlv0->type : masgn_slot_type(c, M->id, M->rest_tgt);
     TyKind rat0 = ty_is_array(rst0) ? rst0 : TY_POLY_ARRAY;
-    const char *rk0 = (rat0 == TY_POLY_ARRAY) ? "Poly" : array_kind(rat0);
+    const char *rk0 = repr_array_cname(rat0);
     if (!rk0) rk0 = "Poly";
     int tr0 = ++g_tmp;
     emit_indent(b, M->indent);
@@ -19834,7 +19834,7 @@ static void masgn_emit_typed_array_rhs(const MasgnScalarCtx *M, TyKind st) {
     TyKind rslot = rlv ? rlv->type : M->rest_tgt >= 0 ? masgn_slot_type(c, M->id, M->rest_tgt) : st;
     if (M->rest_tgt >= 0 && rslot == TY_UNKNOWN) rslot = st;
     TyKind rest_arr_t = ty_is_array(rslot) ? rslot : st;
-    const char *rk = (rest_arr_t == TY_POLY_ARRAY) ? "Poly" : array_kind(rest_arr_t);
+    const char *rk = repr_array_cname(rest_arr_t);
     if (!rk) rk = k;
     int tr = ++g_tmp;
     emit_indent(b, M->indent);
@@ -20440,7 +20440,7 @@ static void emit_multi_write_rest(Compiler *c, const MasgnCtx *mx, int rn,
     rest_arr_t = ty_array_of(et);
   }
   else if (!ty_is_array(rest_arr_t)) rest_arr_t = TY_INT_ARRAY;
-  const char *k = (rest_arr_t == TY_POLY_ARRAY) ? "Poly" : array_kind(rest_arr_t);
+  const char *k = repr_array_cname(rest_arr_t);
   if (!k) k = "Int";
   int tr = ++g_tmp;
   emit_indent(b, mx->indent);
@@ -26611,7 +26611,7 @@ static int emit_array_mutate_stmt_body(Compiler *c, int id, Buf *b, int indent) 
   }
 
   if (!ty_is_array(rt)) return 0;
-  const char *k = rt == TY_POLY_ARRAY ? "Poly" : array_kind(rt);
+  const char *k = repr_array_cname(rt);
   if (!k) return 0;
 
   /* An index that is not one raises a TypeError, which the expression form
@@ -26796,7 +26796,7 @@ static int emit_array_mutate_stmt_body(Compiler *c, int id, Buf *b, int indent) 
       if (aty_k == NK_SplatNode) {
         int inner = nt_ref(nt, argv[a], "expression");
         TyKind at = inner >= 0 ? repr_of(c, inner).as_ty : TY_UNKNOWN;
-        const char *ak = (at == TY_POLY_ARRAY) ? "Poly" : (array_kind(at) ? array_kind(at) : NULL);
+        const char *ak = repr_array_cname(at);
         int tsrc = ++g_tmp, tn = ++g_tmp, ti = ++g_tmp;
         emit_indent(b, indent + 1);
         if (ak && ty_is_array(at)) {
@@ -27311,7 +27311,7 @@ void emit_index_op_write(Compiler *c, int id, Buf *b, int indent, const char *va
   }
 
   if (ty_is_array(rt)) {
-    const char *k = (rt == TY_POLY_ARRAY) ? "Poly" : array_kind(rt);
+    const char *k = repr_array_cname(rt);
     if (!k) unsupported(c, id, "index operator assignment (array)");
     Repr vr = repr_of(c, v);
     TyKind vt = vr.as_ty;
@@ -27689,7 +27689,7 @@ void emit_index_and_or_write(Compiler *c, int id, Buf *b, int indent, int is_or)
   }
 
   if (ty_is_array(rt)) {
-    const char *k = (rt == TY_POLY_ARRAY) ? "Poly" : array_kind(rt);
+    const char *k = repr_array_cname(rt);
     if (!k) { unsupported(c, id, "index and/or write (array kind)"); return; }
     emit_indent(b, indent);
     buf_puts(b, "{ ");

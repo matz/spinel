@@ -1022,7 +1022,7 @@ static void emit_zip_args(Compiler *c, int id, const int *argv, int nargs, const
       TyKind zk = obj_container_conv(c, argv[j], at[j], "to_ary", &zdef);
       /* (nil from it leaves the object, so one with an #each converts at run time, which walks that next) */
       if (zk != TY_UNKNOWN && cplan_implied_target(c, id, argv[j], ty_object_class(at[j]), "each", 0, NULL) < 0) {
-        const char *kz = zk == TY_POLY_ARRAY ? "Poly" : array_kind(zk);
+        const char *kz = repr_array_cname(zk);
         buf_printf(b, " sp_%sArray *_t%d = ", kz ? kz : "Poly", tb[j]);
         /* (nil is the TypeError only where there is no #each to walk) */
         if (cplan_implied_target(c, id, argv[j], ty_object_class(at[j]), "each", 0, NULL) < 0)
@@ -1100,7 +1100,8 @@ static void emit_zip_args(Compiler *c, int id, const int *argv, int nargs, const
       at[j] = TY_POLY_ARRAY;
       continue;
     }
-    const char *kj = (at[j] == TY_POLY_ARRAY) ? "Poly" : (array_kind(at[j]) ? array_kind(at[j]) : "Poly");
+    const char *kj = repr_array_cname(at[j]);
+    if (!kj) kj = "Poly";
     int pv = kj[0] == 'P' ? empty_array_poly_view(c, argv[j]) : -1;
     buf_printf(b, " sp_%sArray *_t%d = ", kj, tb[j]); emit_expr(c, argv[j], b); buf_puts(b, ";");
     if (pv >= 0) view_pop(c, pv);
@@ -1651,7 +1652,7 @@ int emit_array_splat_mutator(Compiler *c, int id, Buf *b) {
              nt_kind(nt, recv) == NK_ArrayNode;
   if (lift) rt = TY_POLY_ARRAY;
   else if (!poly && ir.elem != TY_UNKNOWN && ir.elem != rr.elem) return 0;
-  const char *k = rt == TY_POLY_ARRAY ? "Poly" : array_kind(rt);
+  const char *k = repr_array_cname(rt);
   if (!k && !poly) return 0;
   if (is_insert && rt == TY_FLOAT_ARRAY) return 0;
   for (int a = 0; a < argc; a++) {
@@ -3428,7 +3429,8 @@ static int emit_kind_array_zip_product(Compiler *c, int id, Buf *b, const NodeTa
                      ty_is_array(at);
     Buf ra = {0}; emit_expr(c, recv, &ra);
     Buf rb2 = {0}; at = emit_product_operand(c, argv[0], at, &rb2);
-    const char *kb = (at == TY_POLY_ARRAY) ? "Poly" : (array_kind(at) ? array_kind(at) : "Poly");
+    const char *kb = repr_array_cname(at);
+    if (!kb) kb = "Poly";
     const char *fp0 = block_param_name(c, blk, 0);
     int ta = ++g_tmp, tb = ++g_tmp, ti = ++g_tmp, tj = ++g_tmp, tpair = ++g_tmp;
     buf_printf(b, "({ sp_%sArray *_t%d = %s; SP_GC_ROOT(_t%d); sp_%sArray *_t%d = %s; SP_GC_ROOT(_t%d);",
@@ -3482,7 +3484,8 @@ static int emit_kind_array_zip_product(Compiler *c, int id, Buf *b, const NodeTa
   TyKind at = repr_as_ty(c, argv[0]);
   Buf ra = {0}; emit_expr(c, recv, &ra);
   Buf rb2 = {0}; at = emit_product_operand(c, argv[0], at, &rb2);
-  const char *kb = (at == TY_POLY_ARRAY) ? "Poly" : (array_kind(at) ? array_kind(at) : "Poly");
+  const char *kb = repr_array_cname(at);
+  if (!kb) kb = "Poly";
   int ta = ++g_tmp, tb = ++g_tmp, tr = ++g_tmp, ti = ++g_tmp, tj = ++g_tmp, tpair = ++g_tmp;
   buf_printf(b, "({ sp_%sArray *_t%d = %s; SP_GC_ROOT(_t%d); sp_%sArray *_t%d = %s; SP_GC_ROOT(_t%d);",
              k, ta, ra.p ? ra.p : "NULL", ta, kb, tb, rb2.p ? rb2.p : "NULL", tb);
@@ -3962,7 +3965,7 @@ int emit_op_array_each_index(Compiler *c, const BopCtx *x, Buf *b) {
   int id = x->id, recv = x->recv;
   int ei_blk = nt_ref(nt, id, "block");
   TyKind rt = x->rt;
-  const char *ek = rt == TY_POLY_ARRAY ? "Poly" : array_kind(rt);
+  const char *ek = repr_array_cname(rt);
   if (!ek || ei_blk < 0) return 0;
   const char *ip0 = block_param_name(c, ei_blk, 0);
   const char *ip = ip0 ? rename_local(ip0) : NULL;
@@ -4511,7 +4514,7 @@ int emit_op_array_fill(Compiler *c, const BopCtx *x, Buf *b) {
      rebuild into the wider result representation here. */
   int widen = x->rt != TY_POLY_ARRAY && repr_of(c, x->id).elem == TY_POLY;
   TyKind result = widen ? TY_POLY_ARRAY : x->rt;
-  const char *kind = result == TY_POLY_ARRAY ? "Poly" : array_kind(result);
+  const char *kind = repr_array_cname(result);
   if (!kind) return 0;
   for (int i = first; i < argc; i++) {
     const char *bad = fill_offset_error(repr_as_ty(c, argv[i]), argc == first + 1);
@@ -4581,7 +4584,7 @@ int emit_op_array_values_at(Compiler *c, const BopCtx *x, Buf *b) {
   int argc, recv = x->recv;
   const int *argv = call_args(nt, x->id, &argc);
   TyKind rt = x->rt;
-  const char *an = rt == TY_POLY_ARRAY ? "Poly" : array_kind(rt);
+  const char *an = repr_array_cname(rt);
   if (!an) return 0;
   /* an index past the end reads nil, the receiver's own nils come
      along: an Integer or Float element is read as its oint */
@@ -4681,7 +4684,7 @@ int emit_op_array_fetch_values(Compiler *c, const BopCtx *x, Buf *b) {
   int argc, recv = x->recv;
   const int *argv = call_args(nt, x->id, &argc);
   TyKind rt = x->rt;
-  const char *an = rt == TY_POLY_ARRAY ? "Poly" : array_kind(rt);
+  const char *an = repr_array_cname(rt);
   if (!an) return 0;
   int fblk = nt_ref(nt, x->id, "block");
   int fvarg = fblk >= 0 && nt_kind(nt, fblk) == NK_BlockArgumentNode;
@@ -12104,7 +12107,7 @@ static int emit_struct_dig(Compiler *c, int id, ClassInfo *sc, int recv,
       if (oint) oint_close(c, id, b);
     }
     else if (ty_is_array(mt) && argc == 2) {
-      const char *ak = (mt == TY_POLY_ARRAY) ? "Poly" : array_kind(mt);
+      const char *ak = repr_array_cname(mt);
       if (ak) {
         TyKind oe = mt == TY_INT_ARRAY ? TY_INT : mt == TY_FLOAT_ARRAY ? TY_FLOAT : TY_UNKNOWN;
         if (oe != TY_UNKNOWN) {

@@ -9609,7 +9609,7 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
      a dispatch arm that calls with no arguments (the boxed `call` switch)
      fills every parameter through here. */
   if (provided < 0 && idx == m->rest_idx && ty_is_array(pt) && !ty_is_obj_array(pt)) {
-    const char *k = (pt == TY_POLY_ARRAY) ? "Poly" : array_kind(pt);
+    const char *k = repr_array_cname(pt);
     if (k) { buf_printf(out, "sp_%sArray_new()", k); return; }
   }
   /* ...and an omitted `**kwrest` an empty Hash: the same arm handed it

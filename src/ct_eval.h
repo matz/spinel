@@ -111,7 +111,7 @@ typedef struct {
   /* a residual or a local write: the frame's locals as they stood when
      it ran, in the frame's order (names not owned) */
   CtLocal *snap; int nsnap;
-  /* a define_method in the blocks of `loops` loops: the locals there */
+  /* a define_method, or a statement left as written, in the blocks of `loops` loops: the locals there */
   CtRound *round; int nround, loops;
   int looped;   /* it ran in a loop, of this frame or of one that called it (CtEnv.more) */
 } CtFx;

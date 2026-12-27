@@ -1148,6 +1148,7 @@ static int ct_const_name(Mv n) {
 }
 
 static int ct_exec_one(const NodeTable *nt, CtEnv *e, int n);
+static int ct_leave_stmt(const NodeTable *nt, CtEnv *e, int stmt, int nfx);
 /* class_variable_set call `call` on self, under cond */
 static int ct_cvar_set(const NodeTable *nt, CtEnv *e, int call, CtCvarCond cond) {
   int argc = 0;
@@ -1302,7 +1303,11 @@ static int ct_more_stmt(const NodeTable *nt, CtEnv *e, int call, const char *nam
         if (!ct_env_set(e, own[k], v)) return 0;
       }
       e->dead = 0;
-      for (int j = 0; j < sn && !e->returning && !e->leaves; j++) if (!ct_exec_one(nt, e, body[j]) || e->dead || e->raised) { e->dead = 1; return 0; }
+      for (int j = 0; j < sn && !e->returning && !e->leaves; j++) {
+        int nfx = e->nfx;
+        if (ct_exec_one(nt, e, body[j]) && !e->dead && !e->raised) continue;
+        if (!ct_leave_stmt(nt, e, body[j], nfx)) { e->dead = 1; return 0; }
+      }
       e->dead = 1;
       int stop = e->leaves == 2;
       e->leaves = 0;
@@ -1314,7 +1319,7 @@ static int ct_more_stmt(const NodeTable *nt, CtEnv *e, int call, const char *nam
       if (stop) break;
     }
     e->blk--;
-    for (int i = nfx0; i < e->nfx; i++) if (e->fx[i].k == CT_FX_RESIDUAL) return 0; else e->fx[i].looped = 1;
+    for (int i = nfx0; i < e->nfx; i++) e->fx[i].looped = 1;
     ct_drop_locals(e, nloc0);
     for (int k = 0; k < rn && arr.n; k++) if (had[k]) *ct_local(e, own[k]) = sv[k];
     e->dead = 0;
@@ -2211,6 +2216,34 @@ static int ct_raises(const NodeTable *nt, CtEnv *e, int n) {
   return raises && !e->raise_plain;
 }
 
+/* In a macro's frame, a statement not followed runs as written where the
+   call stands, if the caller can let it: what it did (the effects from nfx
+   on) is undone. One in a loop's block does so in each round, and reads the
+   round's locals (ct_fx_round); a raise there ends the run. */
+static int ct_leave_stmt(const NodeTable *nt, CtEnv *e, int stmt, int nfx) {
+  if (e->dead || (e->more && e->nfx > nfx)) { e->dead = 1; return 0; }
+  if (!e->self_macro || nt_kind(nt, stmt) == NK_ReturnNode) return 0;   /* (a return is the frame's, not the class body's) */
+  while (e->nfx > nfx) ct_fx_clear(&e->fx[--e->nfx]);
+  if (e->blk && (e->raised || nt_kind(nt, stmt) != NK_CallNode)) { e->dead = 1; return 0; }
+  e->raised = 0;
+  CtFx *f = ct_fx(e, CT_FX_RESIDUAL, stmt);
+  ct_fx_snap(e, f);
+  if (e->blk) ct_fx_round(e, f);
+  if (ct_raises(nt, e, stmt)) {
+    if (e->blk) { e->dead = 1; return 0; }
+    e->raised = stmt + 1; e->raise_at = stmt; e->raise_unsure = 0;
+    return 1;
+  }
+  ct_residual_forgets(nt, e, stmt, nt_kind(nt, stmt) == NK_InstanceVariableWriteNode);
+  ct_cvars_forget(e);
+  if (nt_kind(nt, stmt) == NK_InstanceVariableWriteNode &&
+      nt_kind(nt, nt_ref(nt, stmt, "value")) == NK_LocalVariableReadNode)
+    ; /* ct_exec_one already updated e->ivar and ct_residual_forgets handled escapes; no calls to scan */
+  else if (e->self_sends_computed && e->self_sends_computed(e->host, stmt)) ct_residual_opaque(e);
+  else ct_residual_touches(e, stmt);
+  return 1;
+}
+
 int ct_exec(const NodeTable *nt, CtEnv *e, int stmts) {
   if (stmts < 0) return 1;
   if (nt_kind(nt, stmts) != NK_StatementsNode) return 0;
@@ -2219,21 +2252,7 @@ int ct_exec(const NodeTable *nt, CtEnv *e, int stmts) {
   for (int i = 0; i < n && !e->returning && !e->leaves && !e->raised; i++) {
     int nfx = e->nfx;
     if (ct_exec_one(nt, e, b[i]) && !e->dead) continue;
-    if (e->dead || (e->more && (e->blk || e->nfx > nfx))) { e->dead = 1; return 0; }
-    if (!e->self_macro || nt_kind(nt, b[i]) == NK_ReturnNode) return 0;   /* (a return is the frame's, not the class body's) */
-    /* in a macro's frame, a statement not followed runs as written where
-       the call stands, if the caller can let it: what it did here is undone */
-    while (e->nfx > nfx) ct_fx_clear(&e->fx[--e->nfx]);
-    e->raised = 0;
-    ct_fx_snap(e, ct_fx(e, CT_FX_RESIDUAL, b[i]));
-    if (ct_raises(nt, e, b[i])) { e->raised = b[i] + 1; e->raise_at = b[i]; e->raise_unsure = 0; break; }
-    ct_residual_forgets(nt, e, b[i], nt_kind(nt, b[i]) == NK_InstanceVariableWriteNode);
-    ct_cvars_forget(e);
-    if (nt_kind(nt, b[i]) == NK_InstanceVariableWriteNode &&
-        nt_kind(nt, nt_ref(nt, b[i], "value")) == NK_LocalVariableReadNode)
-      ; /* ct_exec_one already updated e->ivar and ct_residual_forgets handled escapes; no calls to scan */
-    else if (e->self_sends_computed && e->self_sends_computed(e->host, b[i])) ct_residual_opaque(e);
-    else ct_residual_touches(e, b[i]);
+    if (!ct_leave_stmt(nt, e, b[i], nfx)) return 0;
   }
   return 1;
 }

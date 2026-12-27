@@ -383,6 +383,7 @@ void sp_re_switch_in(sp_re_switch *s);
 /* a Fiber's own registers while another fiber runs (sp_re.c) */
 void *sp_re_slot_new(void);
 void sp_re_slot_free(void *p);
+int sp_re_slot_needed(void);
 void sp_re_slot_save(void *p);
 void sp_re_slot_load(const void *p);
 void sp_re_slot_mark(const void *p);

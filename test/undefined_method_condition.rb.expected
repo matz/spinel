@@ -1,0 +1,31 @@
+ternary: undefined method 'nosuch' for an instance of Array
+if: undefined method 'nosuch' for an instance of String
+elsif: undefined method 'nosuch' for an instance of Integer
+unless: undefined method 'nosuch' for an instance of Symbol
+while: undefined method 'nosuch' for an instance of Float
+until: undefined method 'nosuch' for an instance of Hash
+do while: undefined method 'nosuch' for an instance of Array
+parentheses: undefined method 'nosuch' for an instance of Range
+and: undefined method 'nosuch' for an instance of Array
+or: undefined method 'nosuch' for an instance of Array
+not: undefined method 'nosuch' for an instance of Array
+local: undefined method 'nosuch?' for an instance of Array
+runs first
+argument: undefined method 'nosuch' for an instance of Array
+runs first
+receiver: undefined method 'nosuch' for an instance of Array
+block: undefined method 'nosuch' for an instance of Array
+chain: undefined method 'nosuch' for an instance of Array
+safe navigation: undefined method 'nosuch' for an instance of Array
+in a walk: undefined method 'nosuch' for an instance of Integer
+not reached: 2
+true: undefined method 'nosuch' for true
+comparison: undefined method 'nosuch' for false
+Enumerator: undefined method 'nosuch' for an instance of Enumerator
+Proc: undefined method 'nosuch' for an instance of Proc
+Method: undefined method 'nosuch' for an instance of Method
+Rational: undefined method 'nosuch' for an instance of Rational
+Complex: undefined method 'nosuch' for an instance of Complex
+Regexp: undefined method 'nosuch' for an instance of Regexp
+Time: undefined method 'nosuch' for an instance of Time
+2

@@ -4139,6 +4139,24 @@ char *nomethod_instance_head(int vis, const char *name) {
   return h.p;
 }
 
+/* Does CRuby define no method m on a value of type t, one of the types here? An Enumerator may be a lazy one or an
+   arithmetic sequence, which have methods of their own. No for a method of Comparable or Enumerable, which an include
+   at the top level or in the reopened class gives the value. */
+static int builtin_value_lacks_method(TyKind t, const char *m) {
+  if (builtin_method_answers("Comparable", m, 0) || builtin_method_answers("Enumerable", m, 0)) return 0;
+  switch (t) {
+  case TY_BOOL:
+    return !builtin_method_answers("TrueClass", m, 0) && !builtin_method_answers("FalseClass", m, 0);
+  case TY_ENUMERATOR:
+    return !builtin_method_answers("Enumerator", m, 0) && !builtin_method_answers("Enumerator::Lazy", m, 0) &&
+           !builtin_method_answers("Enumerator::ArithmeticSequence", m, 0);
+  case TY_METHOD:   /* (an UnboundMethod is of this type too) */
+    return !builtin_method_answers("Method", m, 0) && !builtin_method_answers("UnboundMethod", m, 0);
+  case TY_PROC: case TY_REGEX: case TY_MATCHDATA: case TY_RATIONAL: case TY_COMPLEX:
+    return !builtin_method_answers(bop_spec_class(t), m, 0);
+  default: return 0;
+  }
+}
 /* The words `unsupported` refuses node id in, into msg; answers what the
    refusal says the call is (CplanRefuse). self_ci is the class whose body
    is being emitted (a bare name's NameError names it). Pure: the call plan
@@ -4188,6 +4206,11 @@ int unsup_message(Compiler *c, int id, const char *what, int self_ci, char *msg,
             !name_is_enumerable_module_method(mname) &&
             !an_user_defines_method(c, mname)) {
           snprintf(msg, cap, "undefined method '%s' for an instance of %s (NoMethodError)", mname, bcn);
+          return CR_NOMETHOD;
+        }
+        if (!bcn && builtin_value_lacks_method(rvt, mname) && !an_user_defines_method(c, mname)) {
+          if (rvt == TY_BOOL) snprintf(msg, cap, "undefined method '%s' for true or false (NoMethodError)", mname);
+          else snprintf(msg, cap, "undefined method '%s' for an instance of %s (NoMethodError)", mname, bop_spec_class(rvt));
           return CR_NOMETHOD;
         }
       }

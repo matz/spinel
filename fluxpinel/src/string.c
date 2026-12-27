@@ -120,13 +120,109 @@ static int fx_string_class(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
   return 1;
 }
 
-/* String#encode(dst = nil, src = nil, invalid:, undef:, replace:), as
+const char *sp_encoding_canon_name(const char *n);   /* lib/sp_cold.c */
+/* The mode of an encoding that encode is given (a String or an Encoding), -1
+   for one that the runtime does not have */
+static int fx_str_encode_mode(sp_RbVal e) {
+  const sp_RbVal known = fx_is_string(e) && !sp_encoding_canon_name(sp_poly_to_s(e)) ? sp_box_nil() : e;
+  return known.tag == SP_TAG_NIL ? -1 : sp_force_encoding_mode(known);
+}
+
+/* What the fallback: of an encode gives for the character c, as CRuby asks
+   it: the value of a Hash (its own [], also in a subclass), the call of a
+   Proc or a Method, or the [] of another object. */
+static sp_RbVal fx_str_encode_ask(sp_RbVal fallback, sp_RbVal c) {
+  sp_RbVal v = sp_box_nil();
+  SP_GC_ROOT_RBVAL(c);
+  if (fx_is_hash(fallback)) {
+    const FxMethod *own = fx_find_method(fx_lookup_class(fallback), sp_sym_intern("[]"));
+    if (own && own->kind == FX_M_DEF) { fx_hash_core(fallback, "[]", 1, &c, NULL, &v); return v; }
+  }
+  else if (fx_is_rt_proc(fallback) || fx_is_method_value(fallback)) return fx_send(fallback, "call", 1, &c);
+  return fx_send(fallback, "[]", 1, &c);
+}
+
+/* Whether encode asks v: CRuby takes no notice of a fallback: with no [] */
+static int fx_str_encode_asks(sp_RbVal v) {
+  if (v.tag == SP_TAG_NIL || v.tag == SP_TAG_BOOL) return 0;
+  return fx_is_hash(v) || fx_is_rt_proc(v) || fx_is_method_value(v) ||
+         sp_poly_truthy(fx_respond_to(v, sp_box_sym(sp_sym_intern("[]")), sp_box_bool(0)));
+}
+
+/* n bytes at p of a String in the encoding mode, as a String */
+static const char *fx_str_encode_part(const char *p, size_t n, int mode) {
+  return sp_str_apply_encoding(sp_str_from_bytes(p, n), mode);
+}
+
+/* The result of an encode with a fallback: as it is built, n bytes of cap */
+typedef struct { const char *p; size_t n, cap; } FxStrOut;
+static void fx_str_out_add(FxStrOut *o, const char *p, size_t n) {
+  if (o->n + n + 1 > o->cap) {
+    SP_GC_ROOT_STR(p);
+    const size_t cap = (o->n + n + 1) * 2;
+    char *q = sp_str_alloc_raw(cap);
+    memcpy(q, o->p, o->n);
+    o->p = q;
+    o->cap = cap;
+  }
+  memcpy((char *)o->p + o->n, p, n);
+  o->n += n;
+}
+
+/* The encode of r from one encoding of the runtime to another, where
+   fallback gives the text for each character that the destination lacks.
+   opt holds dst, src, invalid:, undef: and replace: for sp_str_encode, which
+   makes the replacement of an invalid byte and raises each error. */
+static sp_RbVal fx_str_encode_ask_each(sp_RbVal r, const char *name, const sp_RbVal *opt, int from, int to,
+                                       sp_RbVal fallback) {
+  SP_GC_SAVE();
+#define FX_ENCODE_REST(s) sp_str_encode(s, 2, opt[0], opt[1], opt[2], opt[3], opt[4])
+  const char *s = sp_poly_recv_s(r, name);
+  const size_t len = sp_str_byte_len(s);
+  s = sp_str_from_bytes(s, len);   /* (the fallback may change r) */
+  SP_GC_ROOT_STR(s);
+  const int replaces = from == SP_STR_UTF8 && sp_poly_truthy(opt[2]);
+  const char *bad = FX_ENCODE_REST(replaces ? SPL("\xFF") : SPL(""));   /* (raises for a wrong option, ahead of the fallback) */
+  SP_GC_ROOT_STR(bad);
+  FxStrOut out = { NULL, 0, len + 1 };
+  SP_GC_ROOT_STR(out.p);
+  out.p = sp_str_alloc_raw(out.cap);
+  sp_RbVal v = sp_box_nil();
+  SP_GC_ROOT_RBVAL(v);
+  sp_int nbad = 0, at = from == SP_STR_UTF8 ? sp_str_scrub_bad(s, (sp_int)len, 0, &nbad) : (sp_int)len;
+  for (size_t i = 0, w; i < len; i += w) {
+    for (w = 0; i + w < len && (unsigned char)s[i + w] < 0x80;) w++;
+    if (w) { fx_str_out_add(&out, s + i, w); continue; }
+    if ((sp_int)i == at) {
+      w = (size_t)nbad;
+      if (!replaces) FX_ENCODE_REST(fx_str_encode_part(s + i, i + w < len ? w + 1 : w, from));   /* (raises, and names the next byte) */
+      fx_str_out_add(&out, bad, sp_str_byte_len(bad));
+      at = sp_str_scrub_bad(s, (sp_int)len, (sp_int)(i + w), &nbad);
+      continue;
+    }
+    w = from == SP_STR_UTF8 ? (size_t)sp_utf8_advance(s + i) : 1;
+    v = fx_str_encode_ask(fallback, sp_box_str_new(fx_str_encode_part(s + i, w, from)));
+    if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+    if (sp_str_byte_len(sp_poly_recv_s(r, name)) != len) sp_raise_cls("RuntimeError", "string modified");
+    if (v.tag == SP_TAG_NIL) FX_ENCODE_REST(fx_str_encode_part(s + i, w, from));   /* (raises) */
+    const char *t = sp_poly_arg_str_chk(v);
+    if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+    const size_t n = sp_str_byte_len(t);
+    if (sp_str_encoding_mode_of(t) != to && !sp_bytes_all_ascii(t, n)) sp_raise_cls("ArgumentError", "too big fallback string");
+    fx_str_out_add(&out, t, n);
+  }
+#undef FX_ENCODE_REST
+  return sp_box_str_new(fx_str_encode_part(out.p, out.n, to));
+}
+
+/* String#encode(dst = nil, src = nil, invalid:, undef:, replace:, fallback:), as
    codegen passes them to sp_str_encode: the destination and the source
    encodings, and the keywords that put a replacement in for a bad byte or
-   an unmappable character. Another keyword (xml:, fallback:, a newline
-   option) is a gap. Answers a new String. */
+   an unmappable character. fallback: gives the text for such a character
+   (fx_str_encode_ask_each). Another keyword (xml:, a newline option) is a
+   gap. Answers a new String. */
 static sp_RbVal fx_str_encode(sp_RbVal r, const char *name, int argc, sp_RbVal *argv) {
-  sp_RbVal nil = sp_box_nil(), invalid = nil, undef = nil, replace = nil;
+  sp_RbVal nil = sp_box_nil(), invalid = nil, undef = nil, replace = nil, fallback = nil;
   if (argc > 0 && fx_is_hash(argv[argc - 1]) && argv[argc - 1].v.p == L.kwhash) {
     sp_PolyPolyHash *kw = sp_poly_as_poly_poly_hash(argv[--argc]);
     SP_GC_ROOT(kw);
@@ -137,6 +233,7 @@ static sp_RbVal fx_str_encode(sp_RbVal r, const char *name, int argc, sp_RbVal *
       if (!strcmp(kn, "invalid")) invalid = v;
       else if (!strcmp(kn, "undef")) undef = v;
       else if (!strcmp(kn, "replace")) replace = v;
+      else if (!strcmp(kn, "fallback")) fallback = v;
       else fx_gap(sp_sprintf("String#encode with the keyword %s", kn));
     }
   }
@@ -145,7 +242,26 @@ static sp_RbVal fx_str_encode(sp_RbVal r, const char *name, int argc, sp_RbVal *
   SP_GC_ROOT_RBVAL(invalid);
   SP_GC_ROOT_RBVAL(undef);
   SP_GC_ROOT_RBVAL(replace);
+  SP_GC_ROOT_RBVAL(fallback);
   const char *s = sp_poly_recv_s(r, name);
+  /* undef: :replace, and a replace: with no invalid: :replace, win over a fallback: */
+  if (argc > 0 && sp_poly_truthy(argv[0]) && !sp_poly_truthy(undef) && (replace.tag == SP_TAG_NIL || sp_poly_truthy(invalid)) &&
+      !sp_bytes_all_ascii(s, sp_str_byte_len(s)) && fx_str_encode_asks(fallback)) {
+    sp_RbVal opt[5] = { argv[0], argc > 1 ? argv[1] : nil, invalid, undef, replace };
+    SP_GC_ROOT_RBVAL(opt[0]);
+    SP_GC_ROOT_RBVAL(opt[1]);
+    for (int i = 0; i < 2; i++)
+      if (opt[i].tag != SP_TAG_NIL && opt[i].tag != SP_TAG_ENCODING && !fx_is_string(opt[i]))
+        opt[i] = sp_box_str_new(sp_poly_arg_str_chk(opt[i]));   /* (its to_str runs once) */
+    s = sp_poly_recv_s(r, name);
+    if (opt[1].tag == SP_TAG_NIL)
+      opt[1] = sp_box_str_new(sp_str_is_binary(s) ? SPL("ASCII-8BIT") : sp_str_ascii_name(s) ? SPL("US-ASCII") : SPL("UTF-8"));
+    const int to = fx_str_encode_mode(opt[0]), from = fx_str_encode_mode(opt[1]);
+    /* (each high byte of US-ASCII is invalid, so it has no character to ask for) */
+    if (from >= 0 && to >= 0 && from != to && from != SP_STR_US_ASCII)
+      return fx_str_encode_ask_each(r, name, opt, from, to, fallback);
+    return sp_box_str_new(sp_str_encode(s, 2, opt[0], opt[1], invalid, undef, replace));
+  }
   return sp_box_str_new(sp_str_encode(s, argc, argc > 0 ? argv[0] : nil, argc > 1 ? argv[1] : nil,
                                       invalid, undef, replace));
 }
@@ -305,7 +421,9 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
   if (FX_IS("encode!")) {
     fx_str_mut(r, name);
     sp_RbVal t = fx_str_encode(r, name, argc, argv);
+    if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
     SP_GC_ROOT_RBVAL(t);
+    fx_str_mut(r, name);   /* (a fallback: may freeze it) */
     sp_poly_str_become(r, sp_poly_to_s(t));
     *out = r;
     return 1;

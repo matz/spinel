@@ -1,0 +1,19 @@
+[M, :f, [true, true, false, true]]
+[M, :g, [false, false, true, false]]
+[M, :h, [true, true, false, true]]
+[M, :nope, [false, false, false, false]]
+[C, :f, [true, true, false, false]]
+[C, :g, [false, false, true, false]]
+[C, :h, [true, true, false, false]]
+[C, :nope, [false, false, false, false]]
+[D, :f, [false, false, false, false]]
+[D, :g, [false, false, false, false]]
+[D, :h, [false, false, false, false]]
+[D, :nope, [false, false, false, false]]
+1
+2
+1
+[false, true]
+[false, true]
+[false, true]
+4

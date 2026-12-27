@@ -273,6 +273,7 @@ sp_IntArray *sp_IntArray_shuffle(sp_IntArray *a);
 sp_oint sp_IntArray_sample_o(sp_IntArray *a);
 sp_oint sp_IntArray_min_o(sp_IntArray *a);
 sp_oint sp_IntArray_max_o(sp_IntArray *a);
+int sp_StrArray_has_nil(sp_StrArray *a);
 sp_strelem sp_StrArray_min_e(sp_StrArray *a);
 sp_strelem sp_StrArray_max_e(sp_StrArray *a);
 static inline const char *sp_StrArray_min(sp_StrArray *a){sp_strelem e=sp_StrArray_min_e(a);return SP_SEB(e);}

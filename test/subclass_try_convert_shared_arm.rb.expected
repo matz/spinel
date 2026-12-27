@@ -1,0 +1,56 @@
+"a"
+nil
+nil
+nil
+"a"
+nil
+nil
+nil
+nil
+[1]
+nil
+nil
+nil
+nil
+{a: 1}
+nil
+[:own, "a"]
+[:own, [1]]
+[:own, {a: 1}]
+[:own, 1]
+[:own, "a"]
+[:own, [1]]
+[:own, {a: 1}]
+[:own, 1]
+"a"
+nil
+nil
+nil
+nil
+[1]
+nil
+nil
+nil
+nil
+{a: 1}
+nil
+:plo
+:plo
+:plo
+:plo
+undefined method 'try_convert' for class Pl
+undefined method 'try_convert' for an instance of Integer
+undefined method 'try_convert' for nil
+undefined method 'try_convert' for an instance of String
+"z"
+nil
+[:own, "z"]
+"a"
+nil
+{a: 1}
+nil
+[4]
+"b"
+nil
+"c"
+["m", "m"]

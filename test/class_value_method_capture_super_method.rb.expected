@@ -1,0 +1,67 @@
+#<Method: Parent.read(x) test/class_value_method_capture_super_method.rb:10>
+1
+[[:req, :x]]
+:read
+Parent
+"Parent 1"
+#<Method: Parent(Root).read(a, b=...) test/class_value_method_capture_super_method.rb:6>
+"Root 2"
+#<Method: Kid(Parent).read(x) test/class_value_method_capture_super_method.rb:10>
+1
+[[:req, :x]]
+:read
+Kid
+"Parent 1"
+#<Method: Kid(Root).read(a, b=...) test/class_value_method_capture_super_method.rb:6>
+"Root 2"
+#<Method: Root.read(a, b=...) test/class_value_method_capture_super_method.rb:6>
+-2
+[[:req, :a], [:opt, :b]]
+:read
+Root
+"Root 1"
+nil
+nil
+#<Method: Parent.read(x) test/class_value_method_capture_super_method.rb:10>
+1
+Parent
+"Parent 3"
+#<Method: Parent(Root).read(a, b=...) test/class_value_method_capture_super_method.rb:6>
+-2
+"Root 4"
+#<Method: Kid(Parent).read(x) test/class_value_method_capture_super_method.rb:10>
+1
+Kid
+"Parent 3"
+#<Method: Kid(Root).read(a, b=...) test/class_value_method_capture_super_method.rb:6>
+-2
+"Root 4"
+#<Method: Root.read(a, b=...) test/class_value_method_capture_super_method.rb:6>
+-2
+Root
+"Root 3"
+nil
+nil
+nil
+"Root 5"
+1
+"Root 6"
+"Root 6"
+"Root 6"
+"Root 6"
+"Root 6"
+"Root 6"
+"Root 6"
+"Root 6"
+"Root 6"
+"Root 6"
+"Root 7"
+"Root 8"
+"alone"
+nil
+"listing"
+nil
+2
+"heir 2"
+"giver 3"
+["shelf", "Rack"]

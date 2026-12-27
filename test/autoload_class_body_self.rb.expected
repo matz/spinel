@@ -1,0 +1,7 @@
+1
+:after
+1
+:after
+[:prepend, :append]
+"names cannot include spaces"
+[[:hook, "Reached::First"], [:added, "Reached::Second"], [:super, "Reached::Third"]]

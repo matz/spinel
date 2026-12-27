@@ -1,0 +1,42 @@
+7
+true
+[1, 2]
+6
+"ab"
+6
+-1
+6
+:none
+7
+7
+[true, false, Proc]
+[true, false, Proc]
+[true, false, Proc]
+[false, true, NilClass]
+[true, -2]
+[true, -2]
+[true, -2]
+2
+6
+"A"
+2
+12
+6
+6
+7
+"A"
+7
+7
+12
+[7, :other]
+[6, :other]
+ArgumentError: wrong number of arguments (given 0, expected 1)
+ArgumentError: wrong number of arguments (given 0, expected 1)
+ArgumentError: wrong number of arguments (given 2, expected 1)
+ArgumentError: wrong number of arguments (given 0, expected 1)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+NoMethodError: undefined method 'zork' for an instance of Integer
+[true, true]
+NoMethodError: undefined method 'zork' for an instance of Integer
+"at 1 2 3"
+set 1 2 3 4

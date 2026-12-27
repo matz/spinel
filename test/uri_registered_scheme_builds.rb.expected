@@ -1,0 +1,7 @@
+URI::HTTP "http" "a.b" "/c" "d=e" http://a.b:81/c?d=e#f
+URI::MailTo "mailto" nil nil nil mailto:a@b.c
+URI::Chat "chat" "h" "/r" nil chat://h/r
+URI::Generic "foo" nil nil nil foo:bar
+URI::Generic nil nil "/rel" "q" /rel?q
+URI::FTP "ftp" "f" "x" nil ftp://f/x;type=a
+http://a/d

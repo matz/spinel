@@ -178,7 +178,7 @@ static void bn_trait_init(void) {
   BN_ADD(BN_MODULE_HOOK_NAME,
     "inherited", "included", "extended", "prepended", "method_added", "method_removed", "method_undefined",
     "const_added");
-  BN_ADD(BN_BIVAR_KEYED_CLASS, "Array", "Hash", "Random", "String");
+  BN_ADD(BN_BIVAR_KEYED_CLASS, "Array", "Hash", "Proc", "Random", "String");
   BN_ADD(BN_FROZEN_VALUE_CLASS, "Integer", "Float", "Symbol", "NilClass", "TrueClass", "FalseClass", "Range");
   BN_ADD(BN_IVAR_REFLECTION_NAME,
     "instance_variable_get", "instance_variable_set", "instance_variable_defined?", "instance_variables",
@@ -215,8 +215,10 @@ static void bn_trait_init(void) {
     "define_method", "define_singleton_method", "alias_method", "remove_method", "undef_method", "attr",
     "attr_accessor", "attr_reader", "attr_writer");
   BN_ADD(BN_CODEGEN_INTRINSIC_NAME,
-    "__exc_class", "__rself_bound", "__ie_bind", "__enum_chain", "__enum_chain_of", "__aseq_step", "__enum_pairs",
-    "__enum_count_int", "__enum_named", "__enum_sizeless", "__enum_each_answer");
+    "__exc_class", "__rself_bound", "__cext_share_new_array", "__ie_bind", "__enum_chain", "__enum_chain_of", "__aseq_step",
+    "__enum_pairs", "__enum_item",
+    "__enum_count_int", "__enum_named", "__enum_sizeless", "__enum_each_answer",
+    "__enum_as_call");
   BN_ADD(BN_CLASS_ONLY_METHOD, "new", "allocate", "attached_object", "subclasses", "superclass");
   BN_ADD(BN_FRESH_ARRAY_BUILTIN_NAME,
     "map", "collect", "flat_map", "collect_concat", "filter_map", "select", "filter", "reject", "sort",
@@ -326,14 +328,18 @@ static void bn_trait_init(void) {
     "prepended", "private", "protected", "public", "remove_const", "using");
   BN_ADD(BN_CLASS_OBJ_PRIV_MODULE,
     "append_features", "extend_object", "module_function", "prepend_features", "refine");
-  BN_ADD(BN_OBJ_OWNER_BASIC, "equal?", "__send__", "==", "!=", "!");
+  BN_ADD(BN_OBJ_OWNER_BASIC, "equal?", "__send__", "__id__", "==", "!=", "!");
   BN_ADD(BN_OBJ_OWNER_KERN,
     "class", "clone", "dup", "display", "enum_for", "eql?",
     "extend", "freeze", "frozen?", "hash", "inspect", "instance_of?",
     "instance_variable_get", "instance_variable_set", "instance_variables",
     "is_a?", "itself", "kind_of?", "method", "methods", "nil?",
     "object_id", "public_send", "respond_to?", "send",
-    "tap", "then", "to_s", "yield_self", "===");
+    "tap", "then", "to_s", "yield_self", "===",
+    /* (and Kernel's other public ones every object answers, CRuby's Kernel.public_instance_methods(false), but
+       those spinel refuses: define_singleton_method, singleton_class, singleton_method, remove_instance_variable) */
+    "!~", "<=>", "to_enum", "instance_variable_defined?", "public_method", "public_methods", "private_methods",
+    "protected_methods", "singleton_methods");
   BN_ADD(BN_OBJECT_METHOD_NAME,
     "!", "!=", "!~", "<=>", "==", "===", "__callee__", "__dir__", "__id__", "__method__",
     "__send__", "`", "class", "clone", "define_singleton_method", "display", "dup", "enum_for",
@@ -420,7 +426,8 @@ static void bn_trait_init(void) {
   BN_ADD(BN_P_IS_COUNT_ALIAS, "length", "size", "count");
   BN_ADD(BN_P_IS_EACH_WALK, "each", "each_entry", "reverse_each");
   BN_ADD(BN_P_IS_ELEMENT_PICK, "first", "last", "sample");
-  BN_ADD(BN_P_IS_ENUM_HELPER_NAME, "__enum_pairs", "__enum_count_int", "__enum_named", "__enum_sizeless", "__enum_each_answer");
+  BN_ADD(BN_P_IS_ENUM_HELPER_NAME, "__enum_pairs", "__enum_count_int", "__enum_named", "__enum_sizeless", "__enum_each_answer",
+    "__enum_as_call");
   BN_ADD(BN_P_IS_EQUALITY_NAME, "equal?", "eql?", "==");
   BN_ADD(BN_P_IS_EXTREMA_FAMILY, "min", "max", "minmax");
   BN_ADD(BN_P_IS_FALLBACK_BLOCK_CALL, "fetch", "delete", "fetch_values");
@@ -502,6 +509,12 @@ int is_data_class_builder(const char *recv, const char *meth) {
 int is_record_class_cmethod(const char *n, int data) {
   if (!n) return 0;
   return bn_has(n, BN_RECORD_CLASS_CMETHOD) || (!data && sp_streq(n, "keyword_init?"));
+}
+
+/* See builtin_names.h. */
+const char *record_class_cmethod_name(int i, int data) {
+  static const char *const names[] = { "[]", "members", "keyword_init?", NULL };
+  return i < 0 || i > 2 || (data && i == 2) ? NULL : names[i];
 }
 
 /* Class.new: the builder of an anonymous class */
@@ -838,6 +851,7 @@ int definition_form_hooks(const char *form, int sg, const char **out) {
 const char METHOD_MISSING_NAME[] = "method_missing";
 int is_method_missing_method(const char *n) { return n && sp_streq(n, METHOD_MISSING_NAME); }
 const char RESPOND_TO_MISSING_NAME[] = "respond_to_missing?";
+const char MISSING_TO_STR_NAME[] = "__missing to_str";
 int is_respond_to_missing_method(const char *n) { return n && sp_streq(n, RESPOND_TO_MISSING_NAME); }
 int is_method_missing_name(const char *n) {
   return n && (sp_streq(n, METHOD_MISSING_NAME) || sp_streq(n, RESPOND_TO_MISSING_NAME));
@@ -1104,7 +1118,7 @@ int builtin_comparable_owns(const char *cls, const char *m) {
    CRuby 4.0 lists them (Enumerable.public_instance_methods(false),
    instance_method(m).arity), less the ones a Method's wrapper does not
    serve yet, whose capture stays the NameError it was: the wrapper's body
-   call found no method (chunk, grep, grep_v, tally, and a Hash's
+   call found no method (chunk, and a Hash's
    collect_concat, drop_while, minmax_by and take_while), did not compile
    (each_with_object) or was refused (lazy), and cycle's raises
    NoMethodError. */
@@ -1118,6 +1132,7 @@ static const struct { const char *m; int a; } sp_enumerable_arity_tbl[] = {
   { "reverse_each", -1 }, { "select", 0 }, { "slice_after", -1 }, { "slice_before", -1 }, { "sort", 0 },
   { "sort_by", 0 }, { "sum", -1 }, { "take", 1 }, { "to_a", -1 }, { "to_h", -1 }, { "to_set", -1 }, { "uniq", 0 }, { "zip", -1 },
   { "chunk_while", 0 }, { "slice_when", 0 }, { "each_with_object", 1 },
+  { "tally", -1 }, { "grep", 1 }, { "grep_v", 1 },
   { NULL, 0 } };
 
 /* Method#arity of one of Enumerable's own methods */
@@ -1586,6 +1601,14 @@ int core_class_value_answers(const char *cls, const char *m) {
   return bsearch(&key, rows, N, sizeof rows[0], csm_cmp) != NULL;
 }
 /* See builtin_names.h. */
+const char *core_class_value_name_next(const char *cls, int *it) {
+  while (cls && core_singleton_methods[*it].cls) {
+    const CoreSingletonRow *r = &core_singleton_methods[(*it)++];
+    if (sp_streq(r->cls, cls)) return r->m;
+  }
+  return NULL;
+}
+/* See builtin_names.h. */
 static SpStrSet csm_mname_set;
 static int csm_mname_ready;
 int core_class_value_name_any(const char *m) {
@@ -1714,6 +1737,14 @@ static void bmt_tables_init(void) {
   bmt_ht_built = 1;
 }
 
+static const BuiltinMethodTable *bmt_find(const char *name);
+int builtin_class_below(const char *cls, const char *anc) {
+  const BuiltinMethodTable *t = bmt_find(cls);
+  if (!t) return 1;
+  for (int i = 0; i < t->nanc; i++)
+    if (sp_streq(t->ancestors[i], anc)) return 1;
+  return 0;
+}
 static const BuiltinMethodTable *bmt_find(const char *name) {
   if (!name) return NULL;
   if (!bmt_ht_built) bmt_tables_init();
@@ -2008,6 +2039,18 @@ int builtin_some_class_answers_ahead_of(const char *m, const char *root) {
   return ans;
 }
 /* See builtin_names.h. */
+int builtin_alias_answers_differ(const char *m, int lazy) {
+  size_t n = sizeof BUILTIN_METHOD_TABLES / sizeof *BUILTIN_METHOD_TABLES;
+  for (size_t i = 0; i < n; i++) {
+    const BuiltinMethodTable *t = &BUILTIN_METHOD_TABLES[i];
+    if (t->module || !strcmp(t->name, "Array") || (!lazy && !strcmp(t->name, "Enumerator::Lazy"))) continue;
+    int en = 0;
+    for (int j = 0; j < t->nanc && !en; j++) en = !strcmp(t->ancestors[j], "Enumerable");
+    if (builtin_answers_ahead_of(t->name, m, en ? "Enumerable" : "Object")) return 1;
+  }
+  return 0;
+}
+/* See builtin_names.h. */
 int builtin_answering_classes_under(const char *m, const char *root, const char *base) {
   if (!bmt_ht_built) bmt_tables_init();
   size_t n = sizeof BUILTIN_METHOD_TABLES / sizeof *BUILTIN_METHOD_TABLES;
@@ -2069,6 +2112,9 @@ BownKind builtin_owner_kind(const char *owner) {
   return BOWN_OTHER;
 }
 /* Does CRuby's method tables hold class or module name, in a library the program has? */
+int builtin_methods_named(const char *cls) {
+  return cls && (bmt_find(cls) || builtin_core_class_slot(cls) >= 0 || is_builtin_reopen_name(cls));
+}
 int builtin_table_known(const char *name) {
   const BuiltinMethodTable *t = bmt_find(name);
   return t && (t->flags & bmt_loaded());
@@ -2698,6 +2744,63 @@ sp_builtin_cmeth_arity_spec_tbl[] = {
 #undef BALK
 #undef BAP
 
+/* BAB: what an instance method does with a block, where the probe proved it (builtin_arity.inc) */
+#define BAI(...)
+#define BAM(...)
+#define BAS(...)
+#define BAC(...)
+#define BAK(...)
+#define BACK(...)
+#define BAKT(...)
+#define BAP(...)
+#define BAL(...)
+#define BALC(...)
+#define BALK(...)
+#define BAB(c, m, u, ny, yc) {c, m, u, ny, yc},
+static const struct { const char *cls, *m; BlockUse use; int nyield; const char *ycls; } sp_builtin_bab_tbl[] = {
+#include "builtin_arity.inc"
+  {NULL, NULL, BU_UNPROVED, 0, NULL}
+};
+#undef BAI
+#undef BAM
+#undef BAS
+#undef BAC
+#undef BAK
+#undef BACK
+#undef BAKT
+#undef BAP
+#undef BAL
+#undef BALC
+#undef BALK
+#undef BAB
+
+BlockUse builtin_method_block_use(const char *cls, const char *m, int *nyield, const char **ycls) {
+  BlockUse u = BU_UNPROVED;
+  int i = 0;
+  for (; cls && m && sp_builtin_bab_tbl[i].cls; i++)
+    if (sp_streq(sp_builtin_bab_tbl[i].m, m) && sp_streq(sp_builtin_bab_tbl[i].cls, cls)) { u = sp_builtin_bab_tbl[i].use; break; }
+  if (nyield) *nyield = u == BU_RUNS ? sp_builtin_bab_tbl[i].nyield : 0;
+  if (ycls) *ycls = u == BU_RUNS ? sp_builtin_bab_tbl[i].ycls : NULL;
+  return u;
+}
+
+/* The names some builtin class's instance method of leaves a block unused (BU_IGNORES, BU_IGNORES_WARNS) and
+   none of them runs or keeps it */
+static SpStrSet bab_ign_set, bab_use_set;
+static int bab_ready = 0;
+int builtin_name_ignores_block(const char *m) {
+  if (!m) return 0;
+  if (!bab_ready) {
+    for (int i = 0; sp_builtin_bab_tbl[i].cls; i++) {
+      BlockUse u = sp_builtin_bab_tbl[i].use;
+      if (u == BU_IGNORES || u == BU_IGNORES_WARNS) sp_strset_add_ref(&bab_ign_set, sp_builtin_bab_tbl[i].m, 512);
+      else if (u != BU_UNPROVED) sp_strset_add_ref(&bab_use_set, sp_builtin_bab_tbl[i].m, 512);
+    }
+    bab_ready = 1;
+  }
+  return sp_strset_has(&bab_ign_set, m) && !sp_strset_has(&bab_use_set, m);
+}
+
 /* O(1) hash tables over sp_builtin_arity_tbl, built once on first lookup. */
 static int *bi_arity_ht = NULL;
 static unsigned bi_arity_mask = 0;
@@ -2950,6 +3053,12 @@ const SpAritySpec *builtin_arity_spec_find(const char *cls, const char *name, in
   return NULL;
 }
 
+/* CRuby's message for `given` arguments where exp, a row's text, is taken */
+void arity_exp_message(char *out, size_t n, int given, const char *exp) {
+  if (sp_streq(exp, ARITY_EXP_BOTH)) snprintf(out, n, "both pattern and block are given");
+  else snprintf(out, n, "wrong number of arguments (given %d, expected %s)", given, exp);
+}
+
 /* That row read for the bare or the block-carrying call. Answers whether
    the table has the row; exp receives CRuby's wording when argc falls
    outside the accepted counts. */
@@ -2957,6 +3066,8 @@ int builtin_arity_spec_row(const char *cls, const char *name, int cside,
                            int with_block, int argc, char *exp, size_t n) {
   const SpAritySpec *r = builtin_arity_spec_find(cls, name, cside, 0);
   if (!r) return 0;
+  /* (slice_after takes a pattern or a block, and names no count when given both) */
+  if (with_block && argc > 0 && sp_streq(name, "slice_after")) { snprintf(exp, n, "%s", ARITY_EXP_BOTH); return 1; }
   int mn = with_block ? r->blk_min : r->min;
   int mx = with_block ? r->blk_max : r->max;
   const char *lo = with_block ? r->blk_lo_exp : r->lo_exp;
@@ -3144,6 +3255,26 @@ int builtin_kernel_fn_span(const char *name, int with_block, int *lo, int *hi) {
   *hi = with_block ? r->blk_max : r->max;
   return *lo >= 0;
 }
+/* The Kernel functions CRuby declares with a rest (`exit(*args)`, arity
+   -1) that take few arguments all the same, which the class methods'
+   table does not hold: a splat call of one dispatches on its length as a
+   row's does, where the C call took the Array for the status. */
+int kernel_fn_few_counts(const char *name, int *lo, int *hi) {
+  static const struct { const char *name; int lo, hi; } tab[] = {
+    { "exit", 0, 1 }, { "exit!", 0, 1 }, { "abort", 0, 1 }, { "sleep", 0, 1 }, { "putc", 1, 1 }, { NULL, 0, 0 }
+  };
+  for (int i = 0; tab[i].name; i++)
+    if (sp_streq(name, tab[i].name)) { *lo = tab[i].lo; *hi = tab[i].hi; return 1; }
+  return 0;
+}
+/* Does one of them refuse argc arguments: then exp is the count CRuby's ArgumentError says it expects */
+int kernel_fn_few_refuses(const char *name, int argc, char *exp, size_t n) {
+  int lo, hi;
+  if (!kernel_fn_few_counts(name, &lo, &hi) || (argc >= lo && argc <= hi)) return 0;
+  if (lo == hi) snprintf(exp, n, "%d", lo);
+  else snprintf(exp, n, "%d..%d", lo, hi);
+  return 1;
+}
 int builtin_cmethod_known(const char *cls, const char *name) {
   if (!cls || !name) return 0;
   /* Kernel module functions also occur in the instance method table. */
@@ -3172,6 +3303,11 @@ int builtin_cmethod_name_any(const char *name) {
   if (!name) return 0;
   if (!bi_spec_ready) bi_spec_init();
   return sp_strset_has(&bi_cspec_all_mset, name);
+}
+/* See builtin_names.h. */
+int builtin_name_answered_any(const char *name) {
+  return name && (builtin_instance_name_known(name) || builtin_object_method_known(name) || builtin_module_method_known(name) ||
+                  builtin_cmethod_name_any(name));
 }
 void builtin_cmethod_each(const char *cls, void (*fn)(void *, const char *), void *ud) {
   if (!cls || !fn) return;
@@ -3399,6 +3535,10 @@ static const LowerRow lower_rows[] = {
   /* IO.pipe { |r, w| ... }: the pair yielded, both ends closed after */
   { LR_PIPE_BLOCK, "pipe", LR_RECV_CONST, "IO", NULL, NULL, 0, 0, LR_BLOCK, 0, 0, 0,
     "__sp_pipe", "builtins/io_pipe" },
+  /* (...and on a value that may be IO, `k.pipe { }`: the library is there for the call the class value's split
+     makes IO's, which desugar_dir_surface lowers by the class it names) */
+  { LR_PIPE_BLOCK, "pipe", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_BLOCK, 0, 0, 0,
+    "__sp_pipe", "builtins/io_pipe" },
   /* TCPSocket.open(host, port) { |s| ... }: the socket yielded, closed after */
   { LR_SOCKET_OPEN_BLOCK, "open", LR_RECV_CONST, "Socket", NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
     "__sp_socket_open", "builtins/socket_open" },
@@ -3571,6 +3711,17 @@ static const LowerRow lower_rows[] = {
     "__enumw_sort_by", "builtins/enumerator" },
   { LR_ENUM_WALK, "zip", LR_RECV_SOME, NULL, NULL, NULL, 1, 1, LR_BLOCK_LITERAL | LR_BREAKS, 0, 0, 0,
     "__enumw_zip1", "builtins/enumerator" },
+  /* Enumerator.produce(size: n) / produce(init, size: n): a size not written as a literal is converted as
+     CRuby does (nil, a callable and Float::INFINITY kept, any other to_int) */
+  { LR_PRODUCE_SIZE, "produce", LR_RECV_CONST, "Enumerator", NULL, NULL, 1, 2, LR_KWHASH, 0, 0, 0,
+    "__sp_produce_size", "builtins/enumerator_produce_size" },
+  /* sample(random: g), shuffle(random: g): the draws of a generator that is no Random */
+  { LR_RANDOM_DRAWS, "sample", LR_RECV_ANY, NULL, NULL, NULL, 1, 2, LR_NO_BLOCK | LR_KWHASH, 0, 0, 0,
+    "__sp_random_draws", "builtins/random_draws" },
+  { LR_RANDOM_DRAWS, "shuffle", LR_RECV_ANY, NULL, NULL, NULL, 1, 1, LR_NO_BLOCK | LR_KWHASH, 0, 0, 0,
+    "__sp_random_draws", "builtins/random_draws" },
+  { LR_RANDOM_DRAWS, "shuffle!", LR_RECV_ANY, NULL, NULL, NULL, 1, 1, LR_NO_BLOCK | LR_KWHASH, 0, 0, 0,
+    "__sp_random_draws", "builtins/random_draws" },
 };
 #define LOWER_ROW_N ((int)(sizeof lower_rows / sizeof lower_rows[0]))
 
@@ -3691,7 +3842,8 @@ int builtin_boxed_by_tag(int slot) {
 int core_reopen_calls_proc_form(int core) {
   return core == CORE_STRING || core == CORE_INTEGER || core == CORE_FLOAT || core == CORE_SYMBOL ||
          core == CORE_RANDOM || core == CORE_FIBER || core == CORE_THREAD || core == CORE_RANGE ||
-         core == CORE_TIME || core == CORE_MATCHDATA;
+         core == CORE_TIME || core == CORE_MATCHDATA || core == CORE_PROC || core == CORE_ENUMERATOR ||
+         core == CORE_REGEXP;
 }
 /* The core class of a receiver kind; each reader keeps its own kind filter. */
 int core_of_type(TyKind t) {
@@ -3746,6 +3898,12 @@ int is_native_class_name(const char *n) {
 int is_plain_builtin_superclass(int id) {
   const BuiltinClass *r = builtin_class_by_id(id);
   return r && (r->flags & (BC_PLAIN | BC_EXCEPTION)) != 0;
+}
+
+/* Has the builtin class of cls_id `id` a method m of its own? */
+int builtin_class_id_has(int id, const char *m) {
+  const BuiltinClass *r = builtin_class_by_id(id);
+  return r && builtin_method_known(r->name, m);
 }
 
 /* The reflection calls (is_method_name_reflection) whose name argument is
@@ -3834,6 +3992,12 @@ int synth_stands_for(const char *name, int i, const char **proto) {
   static const char *const noarg_to_s[] = { "to_s" };
   static const char *const noarg_inspect[] = { "inspect" };
   static const char *const enum_to_a[] = { "each", "to_a", "deconstruct" };
+  /* a conversion method_missing answers (desugar_conv_method_missing): as live as the conversion */
+  static const char *const mmc_to_int[] = { "to_int" }, *const mmc_to_i[] = { "to_i" }, *const mmc_to_f[] = { "to_f" },
+                           *const mmc_to_str[] = { "to_str" }, *const mmc_to_hash[] = { "to_hash" },
+                           *const mmc_to_r[] = { "to_r" }, *const mmc_to_c[] = { "to_c" },
+                           *const mmc_to_sym[] = { "to_sym" };
+  static const char *const missing_to_str[] = { "to_ary" };
   static const char *const to_enum_each[] = {
     "first", "take", "include?", "member?", "lazy",
     "each_slice", "each_cons", "each_with_index", "find_index",
@@ -3842,7 +4006,18 @@ int synth_stands_for(const char *name, int i, const char **proto) {
     { "__noarg to_s",    noarg_to_s,    (int)(sizeof noarg_to_s / sizeof noarg_to_s[0]) },
     { "__noarg inspect", noarg_inspect, (int)(sizeof noarg_inspect / sizeof noarg_inspect[0]) },
     { "__enum_to_a",     enum_to_a,     (int)(sizeof enum_to_a / sizeof enum_to_a[0]) },
+    { "__missing to_str", missing_to_str, 1 },
     { "__to_enum#each",  to_enum_each,  (int)(sizeof to_enum_each / sizeof to_enum_each[0]) },
+    { "__mmc to_int",    mmc_to_int,    1 },
+    { "__mmc to_i",      mmc_to_i,      1 },
+    { "__mmc to_f",      mmc_to_f,      1 },
+    { "__mmc to_str",    mmc_to_str,    1 },
+    { "__mmc to_hash",   mmc_to_hash,   1 },
+    { "__mmc to_r",      mmc_to_r,      1 },
+    { "__mmc to_r?",     mmc_to_r,      1 },
+    { "__mmc to_c",      mmc_to_c,      1 },
+    { "__mmc to_sym",    mmc_to_sym,    1 },
+    { "__to_win_enum#each",  to_enum_each,  (int)(sizeof to_enum_each / sizeof to_enum_each[0]) },
   };
   if (!name || i < 0) return 0;
   for (size_t k = 0; k < sizeof tbl / sizeof tbl[0]; k++) {
@@ -3918,10 +4093,23 @@ static const struct { const char *name; int min; const char *expected; } kernel_
   {"Integer", 1, "1..2"}, {"Float", 1, "1"}, {"String", 1, "1"}, {"Array", 1, "1"}, {"Hash", 1, "1"},
   {"Rational", 1, "1..2"}, {"Complex", 1, "1..2"}, {"throw", 1, "1..2"}, {"open", 1, "1..3"},
   {"trap", 1, "1..2"}, {"test", 2, "2..3"}, {"eval", 1, "1..4"},
+  {"exit", 0, "0..1"}, {"exit!", 0, "0..1"}, {"abort", 0, "0..1"}, {"fork", 0, "0"},
 };
 const char *kernel_fn_too_few(const char *m, int argc) {
   for (size_t i = 0; m && i < sizeof kernel_fn_counts / sizeof kernel_fn_counts[0]; i++)
     if (sp_streq(m, kernel_fn_counts[i].name)) return argc < kernel_fn_counts[i].min ? kernel_fn_counts[i].expected : NULL;
+  return NULL;
+}
+/* ...or where argc is not a count it takes, too many as well: the last number of `expected` ("1..4", "1") is the
+   most, and none ("1+") no limit */
+const char *kernel_fn_miscounted(const char *m, int argc) {
+  const char *few = kernel_fn_too_few(m, argc);
+  if (few) return few;
+  for (size_t i = 0; m && i < sizeof kernel_fn_counts / sizeof kernel_fn_counts[0]; i++) {
+    if (!sp_streq(m, kernel_fn_counts[i].name)) continue;
+    const char *e = kernel_fn_counts[i].expected, *dots = strstr(e, "..");
+    return !strchr(e, '+') && argc > atoi(dots ? dots + 2 : e) ? e : NULL;
+  }
   return NULL;
 }
 /* The i-th name kernel_fn_too_few holds, NULL past the last */
@@ -4327,5 +4515,55 @@ int enum_call_blockless_enumerator(const NodeTable *nt, int id) {
   if (sp_streq(name, "each_with_object")) return 1;
   if (sp_streq(name, "each_slice") || sp_streq(name, "each_cons"))
     return nt_kind(nt, av[0]) == NK_IntegerNode && nt_int(nt, av[0], "value", 0) > 0;
+  return 0;
+}
+
+/* The constants CRuby 4.0 holds under a builtin class or module (`constants(false)`, recursively, with etc,
+   stringio, strscan, socket, io/console, fcntl and digest required, Linux's File::Constants and GMP_VERSION), in byte order;
+   Errno's and the encodings' which encoding_const_name has are left out, and the platform families are matched by their prefix below */
+static const char *const cruby_scoped_consts[] = {
+  "AFTER_OUTPUT", "ALT_SEPARATOR", "APPEND", "AbstractSyntaxTree", "AccessError", "AllocationError", "AncillaryData",
+  "ArithmeticSequence", "BIG5_HKSCS_2008", "BIG_ENDIAN", "BINARY", "Backtrace", "Base", "BasicObject",
+  "Big5_HKSCS_2008", "Box", "Buffer", "COPYRIGHT", "CREAT", "CRLF_NEWLINE_DECORATOR", "CR_NEWLINE_DECORATOR", "Chain",
+  "Class", "ClosedError", "CompatibilityError", "ConditionVariable", "ConsoleMode", "Constants", "Converter",
+  "ConverterNotFoundError", "CoreSet", "CsWindows31J", "DEFAULT_PARAMS", "DEFAULT_SIZE", "DESCRIPTION", "DIG", "DIRECT",
+  "DSYNC", "Default", "DomainError", "E", "EAGAINWaitReadable", "EAGAINWaitWritable", "EINPROGRESSWaitReadable",
+  "EINPROGRESSWaitWritable", "ENGINE", "ENGINE_VERSION", "EPSILON", "EWOULDBLOCKWaitReadable",
+  "EWOULDBLOCKWaitWritable", "EXCL", "EXTENDED", "EXTERNAL", "Entry", "Error", "EucCN", "EucJP", "EucJP_ms", "EucKR",
+  "EucTW", "FIXEDENCODING", "FNM_CASEFOLD", "FNM_DOTMATCH", "FNM_EXTGLOB", "FNM_NOESCAPE", "FNM_PATHNAME",
+  "FNM_SHORTNAME", "FNM_SYSCASE", "Formatter", "GID", "GMP_VERSION", "Generator", "Group", "HOST_ENDIAN", "I",
+  "IFNAMSIZ", "IF_NAMESIZE", "IGNORECASE", "INET6_ADDRSTRLEN", "INET_ADDRSTRLEN", "INFINITY", "INSTRUCTION_NAMES",
+  "INTERNAL", "INTERNAL_CONSTANTS", "INVALID_MASK", "INVALID_REPLACE", "Id", "Ifaddr", "Instance",
+  "InstructionSequence", "InvalidByteSequenceError", "InvalidatedError", "IsolationError", "LF_NEWLINE_DECORATOR",
+  "LITTLE_ENDIAN", "LOCAL_PEERCRED", "LOCKED", "Lazy", "Loader", "Location", "LockedError", "MAJOR_VERSION", "MANT_DIG",
+  "MAPPED", "MAX", "MAX_10_EXP", "MAX_EXP", "MAX_LENGTH", "MCAST_BLOCK_SOURCE", "MCAST_EXCLUDE", "MCAST_INCLUDE",
+  "MCAST_JOIN_GROUP", "MCAST_JOIN_SOURCE_GROUP", "MCAST_LEAVE_GROUP", "MCAST_LEAVE_SOURCE_GROUP",
+  "MCAST_UNBLOCK_SOURCE", "MIN", "MINOR_VERSION", "MIN_10_EXP", "MIN_EXP", "MULTILINE", "MacCentEuro", "MacCroatian",
+  "MacCyrillic", "MacGreek", "MacIceland", "MacRoman", "MacRomania", "MacThai", "MacTurkish", "MacUkraine", "MaskError",
+  "MovedError", "MovedObject", "Mutex", "NAN", "NETWORK_ENDIAN", "NOATIME", "NOCTTY", "NOENCODING", "NOFOLLOW",
+  "NONBLOCK", "NULL", "Node", "OPTS", "Option", "PAGE_SIZE", "PARTIAL_INPUT", "PATCHLEVEL", "PATH_SEPARATOR", "PI",
+  "PLATFORM", "PRIORITY", "PRIVATE", "Passwd", "Port", "Producer", "Product", "Profiler", "Queue", "RADIX", "RDONLY",
+  "RDWR", "READABLE", "READONLY", "RELEASE_DATE", "REQUIRE_MUTEX", "REVISION", "RSYNC", "RemoteError",
+  "ResolutionError", "SEPARATOR", "SEPARATOR_PAT", "SHARED", "SHARE_DELETE", "SOMAXCONN", "SYNC", "Separator",
+  "SizedQueue", "Stat", "Stateless_ISO_2022_JP", "Stateless_ISO_2022_JP_KDDI", "Status", "Sys", "TMPFILE", "TRUNC",
+  "TimeoutError", "Tms", "UDPSource", "UID", "UNDEF_HEX_CHARREF", "UNDEF_MASK", "UNDEF_REPLACE", "UNICODE_VERSION",
+  "UNIVERSAL_NEWLINE_DECORATOR", "UndefinedConversionError", "UnsafeError", "VERSION", "Version", "WNOHANG", "WRITABLE",
+  "WRONLY", "WUNTRACED", "WaitReadable", "WaitWritable", "Waiter", "WeakKeyMap", "WeakMap",
+  "XML_ATTR_CONTENT_DECORATOR", "XML_ATTR_QUOTE_DECORATOR", "XML_TEXT_DECORATOR", "YJIT", "Yielder", "ZJIT",
+};
+int is_cruby_scoped_const(const char *nm) {
+  static const char *const families[] = { "AF", "PF", "SO", "SOL", "IP", "IPV6", "IPPROTO", "IPPORT", "TCP", "UDP",
+    "MSG", "SOCK", "SCM", "INADDR", "IN6ADDR", "SHUT", "AI", "NI", "EAI", "IFF", "LOCK", "SEEK", "O", "F", "FD",
+    "CLOCK", "RLIMIT", "RLIM", "PRIO", "SC", "PC", "CS", "LOG", NULL };
+  const char *us = strchr(nm, '_');
+  for (int i = 0; us && families[i]; i++)
+    if (strlen(families[i]) == (size_t)(us - nm) && !strncmp(nm, families[i], (size_t)(us - nm))) return 1;
+  int lo = 0, hi = (int)(sizeof cruby_scoped_consts / sizeof *cruby_scoped_consts) - 1;
+  while (lo <= hi) {
+    int mid = (lo + hi) / 2, d = strcmp(nm, cruby_scoped_consts[mid]);
+    if (!d) return 1;
+    if (d < 0) hi = mid - 1;
+    else lo = mid + 1;
+  }
   return 0;
 }

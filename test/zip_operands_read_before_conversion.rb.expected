@@ -1,0 +1,17 @@
+[[0, 3, 10]]
+[[0, 3, "x", 10]]
+y0
+y1
+[[0, 7, 0], [1, 8, 1], [2, nil, nil]]
+y0
+y1
+[[0, 7, 0], [1, 8, 1], [2, nil, nil]]
+[[0, 5], [1, 6]]
+[[0, 5], [1, 6]]
+"wrong argument type Sd (must respond to :each)"
+[[0, 3, 5], [1, 4, 6]]
+[[0, 1], [1, 2]]
+[99]
+"wrong argument type NilA (must respond to :each)"
+[99]
+"wrong argument type OnlyA (must respond to :each)"

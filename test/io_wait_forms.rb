@@ -80,9 +80,7 @@ r.gets
 w.close
 try { r.wait(R, 0) }
 try { r.wait(0) }
-r2, w2 = IO.pipe
-r2.close
-try { w2.wait(0, :w) }
+# (a writer whose reader has gone is writable on Linux, not on macOS)
 
 puts "-- closed"
 r.close

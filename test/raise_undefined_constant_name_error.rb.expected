@@ -1,0 +1,4 @@
+[NameError, "uninitialized constant Ex"]
+"uninitialized constant Foo::Ex2"
+"uninitialized constant Foo::Ex3"
+[ArgumentError, "known"]

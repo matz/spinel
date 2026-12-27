@@ -410,6 +410,7 @@ static int ie_class_runner_target(Compiler *c, int id, int sci, MethodLookup *ml
 }
 static int ie_class_value_target(Compiler *c, int id, int recv, TyKind rt, int blk, int *rb, int *cls_ie_out);
 static int ie_forward_hops;
+static int ie_forward_object;   /* the trace went through a method of Object's */
 
 /* Not re-walked per call: a poly receiver re-walks every class's method at every hop, exponential in the hop depth. */
 static struct { int mi, key, val; } *ie_forward_memo;
@@ -543,6 +544,39 @@ static int ie_forward_find(Compiler *c, int node, const Scope *s, int self_cls, 
   return obj >= 0 ? obj : cls_t != -1 ? cls_t : poly;
 }
 
+/* Has a class below cls a method of the name? Read once for a class and a
+   name, and kept while the tables of classes and methods stand. */
+static int ie_answered_below(Compiler *c, int cls, const char *name) {
+  static ANameHash yes, no;
+  static const Compiler *of;
+  static unsigned tgen, sgen, shape;
+  static int ncls, nscp;
+  if (of != c || tgen != comp_table_gen || sgen != comp_scope_index_gen() || shape != comp_class_shape_gen() ||
+      ncls != c->nclasses || nscp != c->nscopes) {
+    ANameHash *sets[2] = { &yes, &no };
+    for (int k = 0; k < 2; k++) {
+      for (int i = 0; i < sets[k]->n; i++) free((char *)sets[k]->key[i]);
+      anh_free(sets[k]); memset(sets[k], 0, sizeof *sets[k]);
+    }
+    of = c; tgen = comp_table_gen; sgen = comp_scope_index_gen(); shape = comp_class_shape_gen();
+    ncls = c->nclasses; nscp = c->nscopes;
+  }
+  char num[16]; snprintf(num, sizeof num, "%d ", cls);
+  size_t nl = strlen(num), l = strlen(name);
+  char *key = sp_xmalloc(nl + l + 1);
+  memcpy(key, num, nl); memcpy(key + nl, name, l + 1);
+  if (anh_has(&yes, key) || anh_has(&no, key)) { int r = anh_has(&yes, key); free(key); return r; }
+  int n = 0, below = 0;
+  const int *r = comp_name_responders_nodep(c, name, 0, &n);
+  if (n >= 0) for (int i = 0; i < n && !below; i++) below = r[2 * i] != cls && is_descendant(c, r[2 * i], cls);
+  else {
+    int nd = 0; const int *ds = comp_descendants(c, cls, &nd);
+    for (int i = 0; i < nd && !below; i++) below = comp_method_in_chain(c, ds[i], name, NULL) >= 0;
+  }
+  anh_add(below ? &yes : &no, key);
+  return below;
+}
+
 static int ie_forward_method(Compiler *c, int call, int cls, int cm, const char *name, int receiverless) {
   if (!name) return -1;
   int mi = cls < 0 ? -1 : call_target(c, call, cls, name, cm ? CT_CMETHOD : 0, NULL);
@@ -551,14 +585,34 @@ static int ie_forward_method(Compiler *c, int call, int cls, int cm, const char 
     mi = call_target(c, call, -1, name, CT_TOP, NULL);
     if (mi >= 0 && c->scopes[mi].class_id >= 0) mi = -1;
   }
+  /* (an object of the program's runs Object's own method last; one of a
+     class below may run its own there, so no one method takes the block) */
+  if (mi < 0 && !cm && cls >= 0 && (mi = an_object_method_reached(c, call, name)) >= 0) {
+    if (ie_answered_below(c, cls, name)) mi = -1;
+    else ie_forward_object = 1;
+  }
   return mi;
 }
 
+/* Has the tree at n a call with no receiver and a block of its own to a
+   method of Object's class t (-1: not known) has none of? Run on t, the
+   call is refused. */
+static int ie_calls_object_block(Compiler *c, int n, int t) {
+  const NodeTable *nt = c->nt;
+  if (n < 0) return 0;
+  if (nt_kind(nt, n) == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && nt_kind(nt, nt_ref(nt, n, "block")) == NK_BlockNode) {
+    const char *nm = nt_str(nt, n, "name");
+    if (nm && !is_instance_eval_family(nm) && (t < 0 || call_target(c, n, t, nm, 0, NULL) < 0) && an_object_method_reached(c, n, nm) >= 0) return 1;
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); ) if (ie_calls_object_block(c, ch, t)) return 1;
+  return 0;
+}
 /* A method on `cls` that hands its own block to `X.instance_eval/exec(&blk)`
    runs a call site's literal block with self = X: the class of X, or -1.
    `name` is what call `call` runs on `cls`. *rb is set when X is not the
    method's own self, or a hop on the way hands the block to another. */
-static int ie_forward_target(Compiler *c, int call, int cls, int cm, const char *name, int receiverless, int *rb) {
+static int ie_forward_target_at(Compiler *c, int call, int cls, int cm, const char *name, int receiverless, int *rb) {
   int mi = ie_forward_method(c, call, cls, cm, name, receiverless);
   if (mi < 0) return -1;
   const Scope *s = &c->scopes[mi];
@@ -566,15 +620,38 @@ static int ie_forward_target(Compiler *c, int call, int cls, int cm, const char 
   /* (memoized as the target and the rebind together, 2 * t + other) */
   int *memo = ie_forward_memo_slot(mi, (cls + 1) * 16 + ie_forward_hops);
   if (memo && *memo != INT_MIN) {
-    if (*memo >= 0) *rb |= *memo & 1;
-    return *memo < 0 ? *memo : *memo >> 1;
+    int val = *memo, *by = ie_forward_memo_slot(mi, -1 - ((cls + 1) * 16 + ie_forward_hops));
+    if (by && *by == 1) ie_forward_object = 1;
+    if (val >= 0) *rb |= val & 1;
+    return val < 0 ? val : val >> 1;
   }
-  int other = 0;
+  int other = 0, object = ie_forward_object;
+  ie_forward_object = 0;
   int t = ie_forward_find(c, s->body, s, cls, 0, &other, NULL);
   if (t == IE_FWD_AMBIG) t = -1;
+  memo = ie_forward_object ? ie_forward_memo_slot(mi, -1 - ((cls + 1) * 16 + ie_forward_hops)) : NULL;
+  if (memo) *memo = 1;
+  ie_forward_object |= object;
   memo = ie_forward_memo_slot(mi, (cls + 1) * 16 + ie_forward_hops);
   if (memo) *memo = t < 0 ? t : 2 * t + other;
   if (t >= 0) *rb |= other;
+  return t;
+}
+/* ...as the block of call `call` takes it. A block a method of Object's
+   leaves on the receiver of a call that names one runs there untraced, its
+   self boxed; so does one that ie_calls_object_block tells of. */
+static int ie_forward_target(Compiler *c, int call, int cls, int cm, const char *name, int receiverless, int *rb) {
+  if (ie_forward_hops > 0) return ie_forward_target_at(c, call, cls, cm, name, receiverless, rb);
+  int other = 0;
+  ie_forward_object = 0;
+  int t = ie_forward_target_at(c, call, cls, cm, name, receiverless, &other);
+  if (t != -1 && ie_forward_object) {
+    int recv = nt_ref(c->nt, call, "receiver"), blk = nt_ref(c->nt, call, "block");
+    int rebound = t >= 0 ? other : ((t <= IE_FWD_POLY ? IE_FWD_POLY : IE_FWD_CLASS) - t) & 1;
+    if (recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode && !rebound) return -1;
+    if (blk >= 0 && ie_calls_object_block(c, ie_block_body(c, blk), t)) return -1;
+  }
+  *rb |= other;
   return t;
 }
 
@@ -1812,6 +1889,7 @@ static void ie_rself_give_self(Compiler *c, int n, int bound) {
 static int ie_rself_op_write(NodeKind k) {
   return k == NK_InstanceVariableOperatorWriteNode || k == NK_InstanceVariableOrWriteNode || k == NK_InstanceVariableAndWriteNode;
 }
+static int ie_new_takes_block(Compiler *c, int id, int recv);
 /* Is call's block one that runs on the self of the code around it, as an
    iterator's does: no instance_eval or instance_exec, no lambda or proc
    literal, and no method of the name that takes a block, which may keep it
@@ -1819,6 +1897,10 @@ static int ie_rself_op_write(NodeKind k) {
 static int ie_rself_plain_block_call(Compiler *c, int call) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, call, "name");
+  /* (`Array.new(n) { }` runs its block at once, where no initialize or self.new of the program's takes it) */
+  int r = nt_ref(nt, call, "receiver");
+  if (r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode && is_array_new(nt_str(nt, r, "name"), nm) &&
+      ie_new_takes_block(c, call, r) <= 0) return 1;
   if (!nm || is_instance_eval_family(nm) || sp_streq(nm, "lambda") || sp_streq(nm, "proc") || sp_streq(nm, "new") ||
       sp_streq(nm, "define_method") || sp_streq(nm, "define_singleton_method") || sp_streq(nm, "method_missing") ||
       sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send"))
@@ -1840,6 +1922,8 @@ static int ie_rself_use(Compiler *c, int n, int nested) {
   /* A proven inline iterator can read self and call its methods directly.
      Its ivars still follow the nested-block rewrite, including defined?. */
   int direct = nested == IE_DIRECT || nested == IE_INLINE_ITERATOR;
+  /* (in a block the code around it runs, `self` is the holder's: ie_rself_nested_uses) */
+  if (k == NK_SelfNode && nested == IE_IN_ITERATOR) { nt_node_set_int((NodeTable *)nt, n, "ie_nested_self", 1); return IE_ITER_IVAR; }
   if (k == NK_SelfNode) return nested == IE_IN_LAMBDA ? IE_SELF_NESTED : direct ? 1 : 2;
   /* An ivar read or plain write is the rebound self's, through
      instance_variable_get / _set (ie_rself_ivars); so is `@x op= v`, `@x
@@ -1849,6 +1933,16 @@ static int ie_rself_use(Compiler *c, int n, int nested) {
   if (k == NK_DefinedNode && nested) {
     int ur = ie_rself_use(c, nt_ref(nt, n, "value"), nested);
     return ur & IE_ITER_IVAR ? ur | 2 : ur;
+  }
+  /* (a class body's block: its `@x` is the class's accessor already, and is
+     written back as the ivar where the literal takes a self of its own) */
+  int acc = cbi_rewritten_access(nt, n);
+  if (acc >= 0) {
+    int read = acc != 1;
+    if (nested == IE_IN_LAMBDA) return read ? IE_SELF_NESTED : 2;
+    int own = nested == IE_IN_BLOCK ? 2 : nested == IE_DIRECT ? 1 : IE_ITER_IVAR;
+    if (acc == 2) return own & IE_ITER_IVAR ? own | 2 : own;
+    return read ? own : own | ie_rself_use(c, nt_ref(nt, n, "arguments"), nested);
   }
   if (k == NK_InstanceVariableReadNode || k == NK_InstanceVariableWriteNode || ie_rself_op_write(k)) {
     if (nested == IE_IN_LAMBDA) return k == NK_InstanceVariableReadNode ? IE_SELF_NESTED : 2;
@@ -1887,8 +1981,10 @@ static int ie_rself_use(Compiler *c, int n, int nested) {
              nt_kind(nt, nt_ref(nt, n, "receiver")) != NK_SelfNode && nt_str(nt, n, "name") &&
              elab_method_may_be_protected(c, nt_str(nt, n, "name"));
   /* A method of the rebound object called in an iterator's block goes through the holder too. (`binding` is the
-     block's own and takes no receiver; a name a top-level def answers too asks the object first, ie_rself_nested_ask) */
-  int held = selfish && nested == IE_IN_ITERATOR && !ie_rself_cmethod_call(c, n) && !nt_int(nt, n, "rself_maker", 0) &&
+     block's own and takes no receiver; a name a top-level def answers too asks the object first, ie_rself_nested_ask;
+     one that only class methods have is not held, one that a class method has beside an object's is) */
+  int held = selfish && nested == IE_IN_ITERATOR && !nt_int(nt, n, "rself_maker", 0) &&
+             (!ie_rself_cmethod_call(c, n) || (nt_ref(nt, n, "receiver") < 0 && ie_rself_name_selfish(c, nt_str(nt, n, "name")))) &&
              !sp_streq(nt_str(nt, n, "name"), "binding");
   int held_top = held && ie_rself_top_only(c, n);
   if (held_top && (ie_rself_name_hidden(c, nt_str(nt, n, "name")) || ie_rself_has_block(nt, n))) held = 0;
@@ -1902,14 +1998,19 @@ static int ie_rself_use(Compiler *c, int n, int nested) {
   else if (k == NK_BlockNode && nested == IE_DIRECT && !ie_rself_iterator(c, n)) in = IE_IN_BLOCK;
   /* (a call's block: as the call runs it, ahead of the walk below that reads it as any child) */
   int cblk = k == NK_CallNode ? nt_ref(nt, n, "block") : -1;
-  /* (a selfish call's own block is left as it was: ie_rself_nested_uses passes it by too) */
-  if (cblk >= 0 && nt_kind(nt, cblk) == NK_BlockNode && selfish) nt_node_set_int((NodeTable *)nt, n, "ie_rself_skipblk", 1);
+  /* (a selfish call's own block that a method of the name may keep is left as it was, and ie_rself_nested_uses passes
+     it by too: it may be run on another self, as the block of a `describe` in a `describe` is. One that every method
+     of the name only runs is an iterator's, unless something in it has no way through the holder: a call that a
+     top-level def of the name takes on any self, as that `describe` is) */
+  if (cblk >= 0 && nt_kind(nt, cblk) == NK_BlockNode && selfish && !nt_int(nt, n, "ie_runs_block", 0)) nt_node_set_int((NodeTable *)nt, n, "ie_rself_skipblk", 1);
   else if (cblk >= 0 && nt_kind(nt, cblk) == NK_BlockNode) {
     int scope = IE_IN_BLOCK;
     if (ie_rself_iterator(c, cblk)) scope = direct ? IE_INLINE_ITERATOR : nested;
     else if ((direct || nested == IE_IN_ITERATOR) && ie_rself_plain_block_call(c, n))
       scope = IE_IN_ITERATOR;
-    r |= ie_rself_use(c, cblk, scope);
+    int in_blk = ie_rself_use(c, cblk, scope), left = selfish && (in_blk & 2);
+    if (selfish) nt_node_set_int((NodeTable *)nt, n, "ie_rself_skipblk", left);
+    if (!left) r |= in_blk;
   }
   for (int i = 0, nr = nt_num_refs(nt, n); i < nr; i++) {
     int ch = nt_ref_at(nt, n, i);
@@ -2002,6 +2103,26 @@ static void ie_rself_ivar_call(Compiler *c, int n, int presence) {
   nt_mark_builtin_call(nt, n);
   nt_node_set_int(nt, n, "ie_ivar", 1);
   free(name);
+}
+
+/* The accessors a class body's `@x` was made of, back as the ivar, in what
+   ie_rself_use read of a literal: a lambda inside is a literal of its own.
+   1 when there was one. */
+static int ie_rself_restore_ivars(Compiler *c, int n) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_LambdaNode || nt_is_class_mod_def_kind(k)) return 0;
+  int had = cbi_rewritten_access(nt, n) >= 0;
+  int skip = k == NK_CallNode && nt_int(nt, n, "ie_rself_skipblk", 0) ? nt_ref(nt, n, "block") : -1;
+  for (int i = 0, nr = nt_num_refs(nt, n); i < nr; i++)
+    if (nt_ref_at(nt, n, i) != skip) had |= ie_rself_restore_ivars(c, nt_ref_at(nt, n, i));
+  for (int i = 0, na = nt_num_arrs(nt, n); i < na; i++) {
+    int m = 0; const int *ids = nt_arr_at(nt, n, i, &m);
+    for (int j = 0; j < m; j++) { had |= ie_rself_restore_ivars(c, ids[j]); ids = nt_arr_at(nt, n, i, &m); }
+  }
+  cbi_restore_access(nt, n);
+  return had;
 }
 
 static void ie_rself_ivars(Compiler *c, int n) {
@@ -2105,6 +2226,13 @@ static void ie_rself_nested_uses(Compiler *c, int n, int in_nested, const char *
     nt_set_vcall(nt, n, 0);
     return;
   }
+  if (in_nested && k == NK_SelfNode && nt_int(nt, n, "ie_nested_self", 0)) {
+    nt_node_reset_keep_loc(nt, n, "LocalVariableReadNode");
+    nt_node_set_str(nt, n, "name", holder);
+    nt_node_set_int(nt, n, "depth", 0);
+    nt_node_set_int(nt, n, "ie_rself_holder", 1);
+    return;
+  }
   if (!in_nested || (k != NK_InstanceVariableReadNode && k != NK_InstanceVariableWriteNode)) return;
   const char *iv = nt_str(nt, n, "name");
   if (!iv) return;
@@ -2155,6 +2283,7 @@ static void ie_rself_literal(Compiler *c, int lit) {
   /* (an op-write as its read and write: the nodes it adds are the body's
      scope's) */
   int n0 = nt->count;
+  if (ie_rself_restore_ivars(c, params) | ie_rself_restore_ivars(c, body)) nt_node_set_int(nt, body, "ie_body_ivars", 1);
   cbi_lower_op_writes(nt, params); cbi_lower_op_writes(nt, body);
   if (nt->count != n0) {
     comp_grow_node_arrays(c);
@@ -2343,11 +2472,18 @@ static int ie_scope_answers(const Compiler *c, int s, const char *nm) {
         sp_streq(ci->alias_old[i], sc->name) && !!(ci->alias_sg && ci->alias_sg[i]) == !!sc->is_cmethod) return 1;
   return 0;
 }
-/* Does a method of the program take a block under the name? */
+/* Does a method of the program take a block under the name: by a `&block` parameter, or by yielding to it? One that
+   only yields keeps nothing of it, but for a `super` that hands it on: 0 where a method of the name may. */
 static int ie_blk_user_named(Compiler *c, const char *nm) {
-  for (int s = 0; s < c->nscopes; s++)
-    if (c->scopes[s].blk_param && ie_scope_answers(c, s, nm)) return 1;
-  return 0;
+  int named = 0;
+  for (int s = 0; s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    if ((!sc->blk_param && !sc->yields) || !ie_scope_answers(c, s, nm)) continue;
+    if (!sc->blk_param && (nt_subtree_has_kind(c->nt, sc->body, NK_ForwardingSuperNode) ||
+                           nt_subtree_has_kind(c->nt, sc->body, NK_SuperNode))) return 0;
+    named = 1;
+  }
+  return named;
 }
 /* The uses of method si's `&block` parameter in node n (parent p, its
    parent gp): 1 where it may leave as a value -- kept, returned, handed to
@@ -2949,6 +3085,9 @@ void build_ie_map(Compiler *c) {
       for (int t = 0; t < tn; t++) {
         int tb = traced[t];
         if (tb < 0) continue;
+        /* (a class body's block that names an ivar: the class's own where
+           the block is called, so it reads its self at run time) */
+        if (nt_int(nt, id, "ie_usite", 0) && nt_int(nt, tb, "ie_body_ivars", 0)) continue;
         pend[tb] = pend[tb] == -1 || pend[tb] == cls ? cls : -2 - id;
         mark_ie_own(c, tb, pend[tb]);
         if (cls_ie >= -1) {
@@ -3334,6 +3473,8 @@ int attr_decl_call(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (id < 0 || nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0) return 0;
   if (nt_ref(nt, id, "block") >= 0) return 0;
+  /* (the program's own class method runs there: nothing is declared) */
+  if (nt_int(nt, id, "attr_own_call", 0)) return 0;
   const char *nm = nt_str(nt, id, "name");
   if (!nm || (!sp_streq(nm, "attr_reader") && !sp_streq(nm, "attr_writer") &&
               !sp_streq(nm, "attr_accessor") && !sp_streq(nm, "attr")))

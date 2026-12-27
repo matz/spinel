@@ -1,0 +1,9 @@
+[:kmm, :pw, []]
+"undefined method 'pw' for an instance of L"
+"undefined method 'pw' for an instance of L"
+"undefined method 'pw' for an instance of Integer"
+[:kmm, :pw, [2]]
+"private method 'pw' called for an instance of L"
+"private method 'pw' called for an instance of L"
+"private method 'pw' called for an instance of Integer"
+"undefined method 'other' for an instance of L"

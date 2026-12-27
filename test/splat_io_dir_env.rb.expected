@@ -1,0 +1,37 @@
+"a\n"
+"b\n"
+["a\n", "b\n"]
+[]
+[]
+["b\n"]
+[]
+[".", ".."]
+[".", ".."]
+[".", ".."]
+true
+true
+true
+["a\n", "b\n"]
+[3]
+[3]
+[0, "x\n", "y"]
+[".", ".."]
+1
+1
+["a\n", "b\n"]
+["a\n", "b\n"]
+:miss
+"closed stream"
+"closed stream"
+[1, "a\n", "b\n"]
+a
+b
+"a\n|b\n"
+"a\n"
+["b\n"]
+["a\n", "b\n"]
+[".", ".."]
+[]
+[]
+Array
+true

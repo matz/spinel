@@ -1,0 +1,8 @@
+["xa", true, 0, ["x", "y"], "bnn", "1a2", true, 0, "aac", "qa"]
+["xz", false, nil, ["xay"], "banana", "1z2", false, -1, "azc", "qz"]
+"xa"
+"xa"
+["xb", true, 1, ["xay"], "anana", "1b2", false, -1, "abc", "qb"]
+["xz", false, nil, ["xay"], "banana", "1z2", false, -1, "azc", "qz"]
+"xb"
+"xb"

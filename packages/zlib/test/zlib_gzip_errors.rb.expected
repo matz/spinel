@@ -1,0 +1,53 @@
+whole: 110
+crc: Zlib::GzipFile::CRCError: invalid compressed data -- crc error
+length: Zlib::GzipFile::LengthError: invalid compressed data -- length error
+method: Zlib::GzipFile::Error: unsupported compression method 3
+junk: Zlib::GzipFile::Error: not in gzip format
+first 0: Zlib::GzipFile::Error: unexpected end of string
+first 9: Zlib::GzipFile::Error: unexpected end of string
+first 10: Zlib::GzipFile::Error: unexpected end of file
+first 14: Zlib::GzipFile::Error: unexpected end of file
+without 1: Zlib::GzipFile::Error: unexpected end of string
+without 5: Zlib::GzipFile::Error: unexpected end of string
+without 8: Zlib::GzipFile::NoFooter: footer is not found
+without 9: Zlib::GzipFile::Error: unexpected end of file
+reader 0: Zlib::GzipFile::Error: not in gzip format
+reader 9: Zlib::GzipFile::Error: not in gzip format
+reader 10: Zlib::GzipFile::Error: unexpected end of file
+[Zlib::GzipFile::Error]
+Zlib::Error
+crc 31 Zlib::DataError: incorrect data check
+crc 47 Zlib::DataError: incorrect data check
+crc gunzip Zlib::GzipFile::CRCError: invalid compressed data -- crc error
+crc wrap Zlib::GzipFile::CRCError: invalid compressed data -- crc error
+crc zcat Zlib::GzipFile::CRCError: invalid compressed data -- crc error
+length 31 Zlib::DataError: incorrect length check
+length 47 Zlib::DataError: incorrect length check
+length gunzip Zlib::GzipFile::LengthError: invalid compressed data -- length error
+length wrap Zlib::GzipFile::LengthError: invalid compressed data -- length error
+length zcat Zlib::GzipFile::LengthError: invalid compressed data -- length error
+footer 31 Zlib::BufError: buffer error
+footer 47 Zlib::BufError: buffer error
+footer gunzip Zlib::GzipFile::NoFooter: footer is not found
+footer wrap Zlib::GzipFile::NoFooter: footer is not found
+footer zcat Zlib::GzipFile::NoFooter: footer is not found
+cut 31 Zlib::BufError: buffer error
+cut 47 Zlib::BufError: buffer error
+cut gunzip Zlib::GzipFile::Error: unexpected end of string
+cut wrap Zlib::GzipFile::NoFooter: footer is not found
+cut zcat Zlib::GzipFile::NoFooter: footer is not found
+body 31 Zlib::BufError: buffer error
+body 47 Zlib::BufError: buffer error
+body gunzip Zlib::GzipFile::Error: unexpected end of file
+body wrap Zlib::GzipFile::Error: unexpected end of file
+body zcat Zlib::GzipFile::Error: unexpected end of file
+magic 31 Zlib::DataError: incorrect header check
+magic 47 Zlib::DataError: incorrect header check
+magic gunzip Zlib::GzipFile::Error: not in gzip format
+magic wrap Zlib::GzipFile::Error: not in gzip format
+magic zcat Zlib::GzipFile::Error: not in gzip format
+method 31 Zlib::DataError: unknown compression method
+method 47 Zlib::DataError: unknown compression method
+method gunzip Zlib::GzipFile::Error: unsupported compression method 9
+method wrap Zlib::GzipFile::Error: unsupported compression method 9
+method zcat Zlib::GzipFile::Error: unsupported compression method 9

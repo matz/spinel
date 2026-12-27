@@ -551,6 +551,8 @@ The walker evaluates the prism AST directly (`src/walk.c`).
   - `packages/<first>/<name>.rb` of spinel is the package. The first
     segment of the name selects the package. The file runs once, and its
     `<name>.share.rb` follows it when that file exists.
+    After loading the Psych package, Fluxpinel loads
+    `lib/fluxpinel/psych.rb` to read and write Ruby objects as YAML.
   - A feature of the runtime (`socket`, `ostruct`, `monitor`, `time`,
     `io/console`) and a core capability (`thread`, `fiber`, `rbconfig`,
     ...) load nothing. The require answers false. `io/console` turns on
@@ -1394,10 +1396,18 @@ option `--select`.
   goes in the binary.
   - The sign of a refused place is a line `spinel: FILE:LINE: ...` on
     the stderr of spinel. The count that spinel writes after the places
-    is not the sign: spinel stops with no count at some places, such as
-    `binding` as an object.
+    is not the sign: spinel stops with no count at some places.
   - A line `spinel: FILE:LINE: warning: ...` is a warning of spinel and
-    not a refused place.
+    not a refused place, with one exception.
+  - The exception is the warning `NAME is not supported (raises
+    NotImplementedError when reached)` for one of these names: `eval`,
+    `instance_eval`, `class_eval`, `module_eval`, `binding`,
+    `Kernel#binding`. spinel
+    compiles such a place to a raise. The command counts the place as a
+    refused place. With `--select`, the interpreter then runs all of the
+    program.
+  - The same warning with another name stays a warning. spinel tells it
+    for a place that the program can pass by.
   - A place that ends with `(SyntaxError)` is a syntax error that spinel
     finds after the parse. CRuby does not run such a program, so the
     command fails.
@@ -1643,6 +1653,8 @@ spinel refuses. spinel compiles the rest of the program. With no
     `NoMethodError`, or goes to `method_missing`, and so does a `send`.
     `respond_to?` answers false, and `instance_methods` does not list
     the method.
+  - When the class has a compiled method with that name, a call in the
+    compiled part runs the compiled method, with no error.
   - The command tells that limit on the line of the place.
   - A `send` of the class or the module around the `define_method` asks
     the interpreter first (`select/sends.rb`). spinel refuses no such
@@ -1685,6 +1697,46 @@ spinel refuses. spinel compiles the rest of the program. With no
     and the compiled part defines a method that the interpreter does
     not see. A file that the program loads then gets `NoMethodError`
     for it.
+- **The rule of `include` and `prepend`.** spinel refuses such a call
+  in a method body when the run gives the module. It also refuses a
+  builtin module and a module with a mixin hook there. Its
+  `docs/limitations.md` has no row for the call in a method body. The
+  nearest row is the mutation of a class through a receiver
+  (`Klass.include(M)`), in the fundamental limits.
+  - The rule is `select/rules/mixin.rb`. It takes an `include` or a
+    `prepend` with arguments and with no receiver or with `self`.
+  - The rule gives the call to the interpreter with `eval_with.rb`.
+    The limits of `eval_with.rb` apply.
+  - The interpreter alone has the module among the ancestors of the
+    class. The code that the interpreter runs finds the methods of the
+    module, and the compiled part does not.
+  - The compiled part gives these answers, and most of them come with
+    no error:
+    - A call of a method that the module alone has raises
+      `NoMethodError`.
+    - A call of a method that the class has too runs the method of the
+      class. The method of an included or a prepended module does not
+      run.
+    - `is_a?`, `include?`, `respond_to?`, `ancestors`, `case` with
+      `when` and `Class < Module` answer with no module.
+  - The command tells that limit on the line of the place.
+  - The module can be one of the compiled part or one of a file that
+    the program loads.
+  - The rule leaves a call with a constant as an argument, such as
+    `include(Comparable)`. spinel refuses that call for a builtin
+    module or for a mixin hook. The interpreter does not give a builtin
+    module to a class of the compiled part.
+  - The rule does not see a builtin module that comes through a
+    parameter. The methods of such a module then work on neither side.
+  - The rule leaves a call in a `def` of the top level.
+  - A program with no `load` and no `autoload` for the interpreter has
+    no file that finds the module. The interpreter runs all of such a
+    program.
+  - A compiled `included` hook runs at the call of the interpreter. A
+    hook with `base.extend(...)` or `base.class_eval do ... end` then
+    raises an error at the `include`.
+  - The rule has no `extend`. spinel refuses an `extend` with another
+    text.
 - **The rule of `autoload`.** spinel compiles an `autoload` whose path
   the program makes when it runs. The binary of spinel then fails at a
   read of the constant: native code runs no Ruby file. spinel refuses
@@ -2056,7 +2108,7 @@ Fluxpinel gives walker classes their own object kind (`src/object.c`):
   a node see the refinement, as in CRuby. `Symbol#to_proc` does not. A
   refinement is a Class, not a Refinement; `Module#refinements` and
   `import_methods` are not defined.
-- **Gaps.** A semantics that Fluxpinel does not model stops the program as an
+- **Gaps.** A semantics that Fluxpinel does not model raises as an
   unsupported node does (`fx_gap`): an instance of a subclass of a
   builtin class other than Object, Exception, Struct, Data, Array, Hash
   and Numeric, an ivar on a builtin value that the runtime keeps no
@@ -2389,6 +2441,36 @@ functions (`src/host.c`), and a kernel does `require_relative` of it:
 - `Fluxpinel.session` and `Fluxpinel.feed(session, line)` run a console
   session (section 5.1).
 
+A Proc or a block of a script can end a run of `load`, `eval`, `call`
+or `eval_with` with a jump: a `return` from the method of the script
+that made it, or a `break` from the call that passed the block. The
+frames of the kernel are between the run and the place where the jump
+ends.
+
+- Each call of a method of the kernel from a script runs in a break
+  scope of the runtime (`fx_extm_invoke_landed`, `src/host.c`). The
+  call has a landing (`FxLand`): the depth of the frame stack of the
+  walker, and the jump that breaks to the scope. The value of the scope
+  has a mark with the address of the landing.
+- At the end of the run, the function of the API gives the jump to the
+  innermost landing and breaks to its scope (`fx_api_jump`). The
+  `ensure` clauses of the kernel run, and the code of the kernel after
+  the call does not. The walker goes on with the jump at the call.
+- An `ensure` clause of the kernel can end the jump (a `return`, a
+  raise), and it can run a script with a jump of its own. The break
+  writes its value over the mark, so a second jump to the same call
+  finds no landing while the first is on its way. Such a jump raises
+  `LocalJumpError`.
+- A `throw` out of a method of the kernel leaves the scope of its call.
+  The landing of `catch` drops it (`fx_catch`, `src/walk.c`).
+- The break is safe only when no frame of the walker is between the
+  scope and the run. The depth in the landing tells this. An entry and a
+  Proc of the kernel start the kernel with no such scope. When the
+  depths differ, or when no scope has the mark, the call raises
+  `LocalJumpError`.
+- A Proc of a script that the kernel calls directly does not use the
+  scope: its `return` raises `LocalJumpError` (section 3.6.3).
+
 Fluxpinel starts after the top level of the kernel. A call of one of these
 functions from the top level or from a class body of the kernel starts
 Fluxpinel at that call (`fx_start`, `src/main.c`). Threads of the kernel can
@@ -2463,11 +2545,11 @@ Classes beyond the table above: `fx_only` (spinel refuses the program,
 Fluxpinel gives the CRuby answer), `fx_unsupported`, `fx_missing` and
 `fx_crash`.
 
-A syntax or a call that Fluxpinel does not have stops the program with
-status 2 (`fx_unsupported`, `fx_gap`), which the oracle reads. A process
-with a session of a user is different: `--irb`, `--irb-port` and
-`Fluxpinel::Session` make both raise `NotImplementedError`. A line of the
-session then shows the error, and the program runs on.
+A syntax or a call that Fluxpinel does not have raises
+`NotImplementedError` (`fx_unsupported`, `fx_gap`), which the program can
+rescue. An uncaught one ends the program with status 1, and the oracle
+reads its message. A line of a session shows the error, and the program
+runs on.
 
 Most of the time of the oracle goes to the compile of each test by spinel
 and the C compiler. `make agree` and `make regress` skip this part:

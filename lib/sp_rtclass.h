@@ -25,12 +25,17 @@ typedef struct {
   const char *name;     /* NULL until a constant names it */
   const char *key;      /* "#<Class:0x...>": its identity key, and its display until named */
   unsigned char frozen;
+  unsigned char tmpname; /* name is set_temporary_name's, which a constant replaces */
 } sp_RtClass;
 
 /* chunks of SP_RTCLASS_CHUNK records, never moved, so a reader takes no lock */
 extern sp_RtClass *sp_rtclass_chunks[SP_RTCLASS_CHUNKS];
 
 sp_Class sp_rtclass_new(sp_int site, int is_module);
+/* The first evaluation of a class maker whose site has one class for all of
+   them (`v.new(:a, keyword_init: true)` on a value that holds Struct), by
+   the site's key: a later one raises NotImplementedError */
+void sp_class_site_once(sp_int key);
 /* how many records there are: their ids run from SP_RTCLASS_BASE, oldest
    first (Class#subclasses walks them) */
 sp_int sp_rtclass_made(void);
@@ -45,7 +50,14 @@ const char *sp_rtclass_display(sp_int id);
 /* a record's frozen flag, for Class#freeze and #frozen? (sp_class_freeze_id):
    set by the first record made, so a program that makes none links none */
 extern unsigned char *(*sp_rtclass_frozen_fn)(sp_int id);
+/* held over a class's name and whether it is temporary; nothing without SP_THREADS */
+void sp_class_name_lock(void);
+void sp_class_name_unlock(void);
 void sp_rtclass_assign_name(sp_int id, const char *name);
+/* Module#set_temporary_name: 0 for a record a constant has named */
+int sp_rtclass_set_temporary_name(sp_int id, const char *name);
+/* ...the name it keeps: a copy of `name`, checked as CRuby checks it; NULL stays NULL */
+const char *sp_temporary_name(const char *name);
 /* The class made at run time a boxed instance of a site class was built
    for, -1 for any other value: the generated unit's, installed by a program
    that has a site class (sp_poly_class_val and the default renderings ask it) */

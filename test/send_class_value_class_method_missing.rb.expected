@@ -1,0 +1,4 @@
+[:other, :saved, [1]]
+[:other, :saved, [2]]
+[:custom, :saved, [2]]
+"undefined method 'saved' for class Plain"

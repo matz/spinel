@@ -1,0 +1,16 @@
+v5
+v3
+v3
+v3
+true
+false
+[v1, v5]
+v5
+5
+v4
+"own"
+"own"
+7
+"top"
+min argument must be less than or equal to max argument
+private method 'clamp' called for an instance of Patch

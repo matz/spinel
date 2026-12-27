@@ -1,0 +1,11 @@
+:top
+:gone
+:gone_in_block
+:gone_in_lambda
+:nm
+6
+arg
+:gone
+NameError
+:baz
+:main_singleton

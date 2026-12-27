@@ -131,6 +131,11 @@ TEST_SKIP += test/platform_case_host_os.rb test/platform_guard_match_state.rb
 TEST_SKIP += test/platform_guard_match_state_def_first.rb test/platform_guard_match_state_param_default.rb
 # Winsock does not expose the POSIX interface flags (IFF_UP, IFF_BROADCAST, ...).
 TEST_SKIP += test/socket_platform_constants.rb
+# no SEEK_DATA or SEEK_HOLE: CRuby's IO has neither there
+TEST_SKIP += test/reopened_builtin_constant_scopes.rb test/reopened_builtin_system_constant.rb
+TEST_SKIP += test/reopened_builtin_seek_constants.rb test/reopened_builtin_seek_const_get.rb
+TEST_SKIP += test/reopened_builtin_io_owned_constants.rb test/reopened_builtin_seek_prepended.rb
+TEST_SKIP += test/reopened_builtin_seek_compound_write.rb
 # winsock accepts a whole non-blocking send while its buffer has room
 TEST_SKIP += test/sp_net_write_partial.rb
 # tools/cident.sh, a POSIX shell tool: its forks run past the 10 s limit under MSYS2

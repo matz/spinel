@@ -1,0 +1,25 @@
+3
+"1--3"
+true
+3
+[3, nil, 1]
+[1, nil, 3]
+false
+[1, 3]
+1
+1
+[:a]
+true
+[[:a, 1]]
+false
+1
+3
+"ABC"
+"cba"
+true
+false
+true
+2
+2
+4
+5

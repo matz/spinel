@@ -1,0 +1,12 @@
+"exception class/object expected"
+nil
+"exception class/object expected"
+nil
+["made", {data: 42, changed: 1}]
+{data: 42}
+["made", {data: 1, changed: 1}, "why"]
+[:data, :cause]
+[RuntimeError, "oops"]
+"own dflt"
+[1]
+["made", {z: 1, changed: 1}, "fib"]

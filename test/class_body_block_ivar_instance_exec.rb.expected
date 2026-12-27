@@ -1,0 +1,21 @@
+read "ann"
+again "bob" 2
+"instance-variable"
+nil
+in each bob 1
+in each bob 2
+5
+nil
+read "ann"
+["user \"ann\"", "ann!"]
+["user \"class user\"", "class user!"]
+"ann!"
+"class user!"
+l "ann"
+p "ann"
+s "ann"
+2
+[1, 2]
+[3, 4]
+[4, 5]
+["a ann", "b ann b"]

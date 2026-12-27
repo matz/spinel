@@ -1,12 +1,6 @@
 # OpenSSL::Digest and OpenSSL::HMAC over the runtime's own crypto. Every hash
 # below is diffed against CRuby's, which is the point: these must be the same
 # bytes, not merely the same shape.
-#
-# The HMAC-MD5 case is a subset boundary rather than a diff: CRuby carries it
-# and the runtime's crypto does not (its MD5 is the digest alone), so it
-# raises where CRuby answers. It raises the class CRuby raises for an
-# algorithm it does not have, so a program that rescues
-# OpenSSL::Digest::DigestError catches the same thing.
 require "openssl"
 
 p OpenSSL::Digest::SHA256.hexdigest("hi")
@@ -27,9 +21,11 @@ p OpenSSL::Digest::DigestError.ancestors.take(3).map(&:to_s)
 p OpenSSL::SSL::SSLError.ancestors.take(3).map(&:to_s)
 
 begin
-  OpenSSL::HMAC.hexdigest("MD5", "k", "m")
+  puts OpenSSL::HMAC.hexdigest("MD5", "k", "m")
+  OpenSSL::HMAC.hexdigest("NOPE", "k", "m")
 rescue OpenSSL::OpenSSLError => e
-  puts "#{e.class}: #{e.message}"
+  # (the rest of the message is the text of the libcrypto)
+  puts "#{e.class}: #{e.message.include?("NOPE")}"
 end
 
 # HMAC's raw half. The bytes are the same bytes the hex spelling names, which
@@ -44,7 +40,8 @@ p OpenSSL::HMAC.digest("SHA1", "key", "msg").unpack1("H*") ==
 p OpenSSL::HMAC.digest("SHA256", "\x0b" * 20, "Hi There").unpack1("H*")
 
 begin
-  OpenSSL::HMAC.digest("MD5", "k", "m")
+  p OpenSSL::HMAC.digest("MD5", "k", "m").bytesize
+  OpenSSL::HMAC.digest("NOPE", "k", "m")
 rescue OpenSSL::OpenSSLError => e
-  puts "#{e.class}: #{e.message}"
+  puts "#{e.class}: #{e.message.include?("NOPE")}"
 end

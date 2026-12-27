@@ -1,0 +1,3 @@
+["have_plugin.rb"]
+Gem.find_files("g*/*_plugin.rb"): the glob must be a literal with one *, in its last part
+Gem.find_files("gfl/*.rb"): the glob must be a literal with one *, in its last part

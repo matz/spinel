@@ -114,6 +114,13 @@ grep -q "cannot load such file" "$tmp/rescue_runs_main.c.out" &&
 grep -q "load_error_uncaught_main.rb:5: cannot load such file -- load_error_uncaught_no_such_lib" "$tmp/load_error_uncaught_main.c.out" ||
   fail "a require of no file did not warn"
 
+# Gem.find_files does not find a plugin the program does not require: the
+# compiler names it, and says nothing where every match is in the program
+grep -q 'gem_find_files_left_out.rb:[0-9]*: Gem.find_files("gfl/\*_plugin.rb") does not find what the program does not require: gfl/one_plugin.rb, gfl/two_plugin.rb$' "$tmp/gem_find_files_left_out.c.out" ||
+  fail "the plugins Gem.find_files leaves out are not named"
+grep -q "Gem.find_files" "$tmp/gem_find_files_plugins.c.out" &&
+  fail "Gem.find_files warned of plugins the program has"
+
 # ---- the load record: a test/load_graph program with a .load-record dumps
 # those points (--dump-load-record, analyze_elab.c) ----
 for e in test/load_graph/*.rb.load-record; do
@@ -606,8 +613,11 @@ printf 'autoload ARGV.first || :Lib, File.join(__dir__, "lib")\np Lib\n' > "$tmp
 prints autoload 'loaded|Lib|'
 # A feature name with no directory is looked up on the load path, not beside
 # the file, and a path the compiler does not read names no file of the
-# program: the require raises LoadError where the autoload runs.
-for form in 'autoload :Lib, "lib"' 'autoload :Lib, ARGV.first.to_s' \
+# program: a use of the constant raises the LoadError for a path written out,
+# and the require where the autoload runs for one the run computes.
+printf 'begin\n  autoload :Lib, "lib"\nrescue LoadError\n  puts "load error"\nend\nbegin\n  Lib\nrescue LoadError\n  puts "at use"\nend\n' > "$tmp/autoload/main.rb"
+prints autoload 'at use|'
+for form in 'autoload :Lib, ARGV.first.to_s' \
             'path = File.join(__dir__, "lib"); path.replace(File.join(__dir__, "other")); autoload :Lib, path' \
             'path = File.join(__dir__, "lib"); other = path; other.replace(File.join(__dir__, "x")); autoload :Lib, path'; do
   printf 'begin\n  %s\nrescue LoadError\n  puts "load error"\nend\n' "$form" > "$tmp/autoload/main.rb"
@@ -838,6 +848,19 @@ if "$SPINEL" -S --no-line-map "$tmp/defsonly/main.rb" > "$tmp/defsonly/out.c" 2>
 else
   fail "defsonly with a call did not compile"
 fi
+
+# A class whose body only declares has no object between its defs, whatever a
+# `k.new` of an unknown class ran before it: no version cell. A hook the
+# program adds by a computed name may make one there: the cell stays.
+for t in plain_decl_beside_sends:0 plain_decl_computed_hook:1; do
+  if "$SPINEL" -S --no-line-map "test/${t%:*}.rb" > "$tmp/plain_decl.c" 2>/dev/null; then
+    n=0
+    if grep -q '__spinel_ver' "$tmp/plain_decl.c"; then n=1; fi
+    [ "$n" = "${t#*:}" ] || fail "${t%:*}: version cells $n, expected ${t#*:}"
+  else
+    fail "${t%:*} did not compile"
+  fi
+done
 
 # The load record reports whether the program may load an unread file.
 # The load, autoload and load-path nodes of the trees set this flag, as

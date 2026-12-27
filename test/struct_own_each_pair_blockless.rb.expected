@@ -1,0 +1,25 @@
+fixed: 5
+fixed block: 5
+guarded: [[:only, 1]]
+guarded size: 7
+yields: LocalJumpError: no block given (yield)
+sub: [:base, 1]
+mixed: [:mixed, 1]
+prepend: [:mixed, 1]
+plain: [[:a, 1], [:b, 2]]
+plain next: [:a, 1]
+plain size: 2
+plain sub: [[:a, 1], [:b, 2]]
+map: [[1, :a], [2, :b]]
+boxed: [5, [[:a, 1], [:b, 2]], [[:q, 1]]]
+singleton: 9
+send: 5
+[:a, 1]
+[:b, 2]
+own each, each_pair: true
+own each, each_pair enum: [[:a, 1], [:b, 2]]
+[:a, 1]
+[:b, 2]
+super each, each_pair: #<struct Sup a=1, b=2>
+reader: :read
+reader each_with_index: [1, :index]

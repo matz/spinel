@@ -1,0 +1,14 @@
+[Row, "text"]
+[Bag, [nil, nil]]
+[Bag, [1, 2]]
+[Tbl, 0]
+[Tbl, {1 => 2}]
+[Span, 2..4]
+1..3
+1970
+Stamp
+1970
+[Row, "ab"]
+[Bag, [3, 4]]
+[Span, 1..4]
+:new

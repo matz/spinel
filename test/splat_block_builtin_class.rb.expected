@@ -1,0 +1,12 @@
+[:open, [1, 2], 2]
+[:open, [1, 2], nil]
+File
+File
+true
+File
+File
+["/a", "b"]
+["/a", "b"]
+["/a", "b"]
+[:split, [1], 1]
+["a", "b"]

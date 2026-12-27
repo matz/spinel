@@ -1,0 +1,17 @@
+6
+48
+6
+2
+60
+[1, 2]
+[1, 2]
+{a: 1, b: 2}
+{a: 1, b: 2}
+-1
+false
+true
+3
+21
+nil
+7
+undefined method 'nope' for an instance of Integer

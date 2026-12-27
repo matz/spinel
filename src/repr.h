@@ -131,6 +131,10 @@ int repr_elem_nil_reach(const Compiler *c, int node);
 int repr_ivar_elem_nil_reach(const Compiler *c, int cid, int iv);
 /* Is the node an Integer Range held by value (an sp_Range)? */
 int repr_range_value(const Compiler *c, int v);
+/* Is the node a Class held by value (an sp_Class)? */
+int repr_class_value(const Compiler *c, int v);
+/* Is the node a typed Proc value (not boxed)? */
+int repr_proc_value(const Compiler *c, int v);
 int repr_self_handle(const Compiler *c, int scope);
 /* Self is an object whose leading payload is the embedded String handle. */
 int repr_self_string_object(const Compiler *c, int scope);
@@ -211,6 +215,7 @@ typedef enum {
   SA_SELF_BOOL,      /* `int self` (TrueClass / FalseClass) */
   SA_SELF_RANGE,     /* `sp_Range self` (by-value Range) */
   SA_SELF_TIME,      /* `sp_Time *self` */
+  SA_SELF_REGEX,     /* `mrb_regexp_pattern *self` */
   SA_SELF_THREAD,    /* `sp_thread *self` */
   SA_SELF_FIBER,     /* `sp_Fiber *self` */
   SA_SELF_RANDOM,    /* `sp_Random *self` (class c_name is u_Random) */
@@ -388,6 +393,9 @@ int repr_plan_store(Compiler *c, int node, Repr dest, int how, TyKind *from_out)
 int repr_coerce_text_form(Compiler *c, int node, TyKind from, TyKind slot, int how);
 int repr_text_conversion(Compiler *c, int node, Repr source, Repr dest, int how);
 const char *repr_coerce_form_name(int form);
+/* Runtime helper converting a fresh primitive typed Array (TY_INT_ARRAY /
+   TY_FLOAT_ARRAY / TY_STR_ARRAY) to sp_PolyArray *, or NULL for other kinds. */
+const char *repr_array_widen_fn(TyKind from);
 
 /* Can this local hold a String, directly or through a container, box or
    native binding? Check repr_of_slot(...).handle for the slot ABI. */

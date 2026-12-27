@@ -1,0 +1,25 @@
+true
+false
+true
+true
+false
+true
+true
+true
+true
+Pair
+Range
+Range
+Enumerator
+[true, false, true, Pair]
+[false, true, true, Range]
+[false, true, true, Range]
+[false, false, true, Enumerator]
+[[4, 0], [5, 1]]
+[[[4, 0]], [[5, 1]]]
+[4, 5]
+[[[:a, 1], 0]]
+[[4, 1], [5, 2]]
+[[4, 0]]
+[4, 5]
+[[:a, 1]]

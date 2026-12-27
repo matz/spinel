@@ -1,0 +1,10 @@
+a[C3][A9][FF]z
+"a[C3]\xA9\xFFz"
+a[C3][A9][FF]z
+a1twoz
+"a1\xA9\xFFz"
+a...z
+111
+"[C3]\xA9"
+aez
+aez

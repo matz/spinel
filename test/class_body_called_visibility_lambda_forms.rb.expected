@@ -1,0 +1,16 @@
+[:a, NoMethodError]
+[:b, NoMethodError]
+[:c, NoMethodError]
+[:d, NoMethodError]
+[:e, NoMethodError]
+[:e2, 2]
+[:f, NoMethodError]
+[:g, NoMethodError]
+[:h, NoMethodError]
+[:i, 1]
+[:j, 1]
+5
+:s
+l1
+l2
+10

@@ -1,0 +1,38 @@
+TypeError: wrong argument type Complex (expected Regexp)
+TypeError: wrong argument type Rational (expected Regexp)
+["abc"]
+TypeError: wrong argument type Rational (expected Regexp)
+TypeError: wrong argument type Integer (expected Regexp)
+TypeError: wrong argument type nil (expected Regexp)
+TypeError: wrong argument type Range (expected Regexp)
+TypeError: wrong argument type Hash (expected Regexp)
+TypeError: wrong argument type Complex (expected Regexp)
+TypeError: wrong argument type Symbol (expected Regexp)
+TypeError: wrong argument type Integer (expected Regexp)
+TypeError: wrong argument type Rational (expected Regexp)
+TypeError: wrong argument type Complex (expected Regexp)
+TypeError: wrong argument type Float (expected Regexp)
+TypeError: wrong argument type Integer (expected Regexp)
+TypeError: wrong argument type Rational (expected Regexp)
+TypeError: wrong argument type Integer (expected Regexp)
+TypeError: wrong argument type Rational (expected Regexp)
+TypeError: wrong argument type Array (expected Regexp)
+TypeError: no implicit conversion of Rational into String
+TypeError: no implicit conversion of Complex into String
+TypeError: no implicit conversion of Rational into String
+TypeError: no implicit conversion of Complex into String
+TypeError: no implicit conversion of Rational into String
+TypeError: no implicit conversion of Rational into String
+TypeError: no implicit conversion of Rational into String
+TypeError: no implicit conversion of Rational into String
+TypeError: no implicit conversion of Rational into String
+TypeError: no implicit conversion of Rational into String
+TypeError: no implicit conversion of Rational into String
+pattern
+replacement
+TypeError: wrong argument type Rational (expected Regexp)
+["a", "b", "c"]
+["a", "b", "c"]
+"axc"
+["b"]
+["a", "c"]

@@ -1,0 +1,28 @@
+"x"
+nil
+nil
+"conv"
+[1]
+nil
+[7]
+{a: 1}
+nil
+{z: 1}
+Text
+String
+"sent"
+nil
+wrong number of arguments (given 0, expected 1)
+[Text, ["s", nil, nil, nil, nil, nil, "conv"]]
+[Deep, ["s", nil, nil, nil, nil, nil, "conv"]]
+[List, [nil, [1], nil, nil, nil, nil, [7]]]
+[Map, [nil, nil, {a: 1}, nil, nil, nil, {z: 1}]]
+[String, ["s", nil, nil, nil, nil, nil, "conv"]]
+[Array, [nil, [1], nil, nil, nil, nil, [7]]]
+[Hash, [nil, nil, {a: 1}, nil, nil, nil, {z: 1}]]
+"i"
+nil
+["m", nil]
+undefined method 'try_convert' for class Plain
+{b: 2}
+"g"

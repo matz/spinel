@@ -1,0 +1,18 @@
+1
+"A"
+[:a]
+5
+undefined method 'first' for an instance of Array
+undefined method 'upcase' for an instance of String
+undefined method 'keys' for an instance of Hash
+undefined method 'abs' for an instance of Integer
+6
+undefined method 'first' for an instance of Array
+[1]
+8
+8
+undefined method 'last' for an instance of Array
+:mine
+1
+undefined method 'each' for an instance of Array
+[2, 4]

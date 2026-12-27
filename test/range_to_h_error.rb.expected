@@ -1,0 +1,19 @@
+TypeError: wrong element type Integer (expected array)
+{}
+TypeError: wrong element type Integer (expected array)
+TypeError: can't iterate from NilClass
+TypeError: wrong element type Integer (expected array)
+TypeError: wrong element type Integer (expected array)
+TypeError: wrong element type String (expected array)
+TypeError: wrong element type Integer (expected array)
+TypeError: wrong element type Integer (expected array)
+TypeError: wrong element type Symbol (expected array)
+TypeError: wrong element type nil (expected array)
+ArgumentError: element has wrong array length (expected 2, was 3)
+TypeError: wrong element type Integer at 0 (expected array)
+ArgumentError: wrong array length at 0 (expected 2, was 3)
+TypeError: wrong element type Integer at 0 (expected array)
+TypeError: wrong element type Integer (expected array)
+{1 => 0, 2 => 1}
+{1 => 2, 3 => 4}
+{1 => 2, 2 => 4}

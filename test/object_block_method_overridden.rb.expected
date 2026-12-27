@@ -1,0 +1,82 @@
+object
+1
+object
+2
+3
+7
+sub
+10
+sub
+2
+3
+13
+2
+20
+:done
+1
+5
+2
+20
+:sub
+5
+object
+object
+"OBJECT"
+sub
+sub
+"SUB"
+"object!"
+"none-object"
+"none-object"
+"sub!"
+"none-sub"
+"none-sub"
+"object!"
+"none-object"
+"none-object"
+object
+nil
+"no yield"
+leaf
+"no yield"
+["x", 3, {z: 4}, "x"]
+[2.5, 3, [], 2.5]
+2
+"s1"
+[3]
+["s2"]
+nil
+nil
+1
+2
+[1, 2]
+3
+[3]
+2
+6
+1
+:in
+[3, 4, 5, 6]
+x
+[1, 2, nil, nil]
+ens
+x
+1
+2
+2
+21
+2
+31
+object
+sub
+object
+sub
+object
+sub
+object
+sub
+sub
+sub
+[:object, 6]
+[:object, 7]
+1

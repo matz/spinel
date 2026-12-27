@@ -1,0 +1,5 @@
+["a", 3]
+{"name" => :string, "age" => :integer}
+["x", "xy"]
+#<Plain:0x>
+0

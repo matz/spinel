@@ -70,7 +70,6 @@ NoMethodError: undefined method 'wait' for an instance of Integer
 -- other end closed
 1
 io
-io
 -- closed
 IOError: closed stream
 IOError: closed stream

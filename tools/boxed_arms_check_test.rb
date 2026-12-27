@@ -42,12 +42,12 @@ check.("each listed name is probed on its list's receiver",
        probes == [["iom", "getc", "pipe"], ["iom", "<<", "pipe"], ["statm", "size", "stat"]])
 _, st = Open3.capture2e(RbConfig.ruby, "-c", stdin_data: BoxedArmsCheck.program(probes, "/nonexistent"))
 check.("the probe program is valid Ruby", st.success?)
-bad = %(static const char *const udpm[] = { "send", NULL };\n)
+bad = %(static const char *const serverm[] = { "send", NULL };\n)
 begin
   BoxedArmsCheck.probes(bad)
   check.("a list with names and no receiver raises", false)
 rescue RuntimeError => e
-  check.("a list with names and no receiver raises", e.message.include?("udpm"))
+  check.("a list with names and no receiver raises", e.message.include?("serverm"))
 end
 
 # run_lines: the deadline and the process-group kill, on a child that

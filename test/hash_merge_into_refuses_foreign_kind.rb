@@ -1,4 +1,4 @@
-# spinel: not-cruby -- CRuby's Hash takes every key; a hash Spinel typed narrower raises instead of dropping the entry
+# spinel: not-cruby -- CRuby's Hash takes every key: an object's to_hash widens a typed Hash as CRuby's merge does, a boxed Hash a typed one was not widened for raises instead of dropping the entry
 def try(label)
   yield
 rescue TypeError => e

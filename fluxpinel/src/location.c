@@ -56,11 +56,10 @@ static const char *fx_bt_base_label(const FxTrace *t) {
   switch (t->kind) {
     case FX_TR_METHOD:
     case FX_TR_BLOCK:
-      return sp_sprintf("%s", t->method ? sp_sym_to_s(t->method->name)
-                                        : t->kind == FX_TR_BLOCK && t->cls ? t->cls : "<main>");
-    case FX_TR_CLASS: return sp_sprintf("<class:%s>", t->cls);
-    case FX_TR_MODULE: return sp_sprintf("<module:%s>", t->cls);
-    case FX_TR_SCLASS: return sp_sprintf("singleton class");
+      return t->method ? sp_sprintf("%s", sp_sym_to_s(t->method->name)) : fx_bt_scope(t);
+    case FX_TR_CLASS:
+    case FX_TR_MODULE:
+    case FX_TR_SCLASS: return fx_bt_scope(t);
     case FX_TR_BUILTIN: return sp_sprintf("%s", t->bname);
     default: return sp_sprintf(t->kind == FX_TR_TOP && t->levels ? "<top (required)>" : "<main>");
   }

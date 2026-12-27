@@ -1,4 +1,4 @@
-load record: 26 points, 1 regions
+load record: 29 points, 1 regions
 r0 #0 f0 ProgramNode line 6
 r0 #1 f0 PreExecutionNode line 7
   r0 #2 f0 CallNode puts line 7
@@ -20,12 +20,16 @@ r0 #9 f0 ClassNode Shape line 9
   r0 #18 f0 DefNode odd line 13
   r0 #19 f0 ConstantWriteNode KEEP line 15
   r0 #20 f0 DefNode area line 16
-r0 #21 f0 DefNode helper line 18
-r0 #22 f0 CallNode helper line 21
-  r0 #23 may f0 CallNode puts line 21
-r0 #24 f0 CallNode puts line 22
-r0 #25 f0 CallNode puts line 23
+  r0 #21 f0 ConstantWriteNode SIZES line 17
+  r0 #22 f0 CallNode times line 18
+    r0 #23 f0 CallNode << line 18
+r0 #24 f0 DefNode helper line 20
+r0 #25 f0 CallNode helper line 23
+  r0 #26 may f0 CallNode puts line 23
+r0 #27 f0 CallNode puts line 24
+r0 #28 f0 CallNode puts line 25
 block proc line 15: later
+block times line 18: now
 block define_method line 11: later
 block define_method line 11: later
 class Shape: body#6 body#9
@@ -41,14 +45,16 @@ $__cond_def1: write#16 may
 Shape#odd: def#18 end=yes
 const Shape::KEEP: write#19
 Shape#area: def#20 end=yes
-main#helper: def#21 private end=yes
-post: after #25
+const Shape::SIZES: write#21
+main#helper: def#24 private end=yes
+post: after #28
 extent def odd#__cond1 line 13: from=never sure=never count=zero kept=no
 extent block proc line 15: from=never sure=never count=zero kept=yes
-extent def area line 16: from=#24 sure=never count=many kept=no
-extent def helper line 18: from=#22 sure=#22 count=once kept=no
-extent block helper line 21: from=#22 sure=never count=many kept=yes
-extent def initialize line 2: from=#24 sure=never count=many kept=no
+extent def area line 16: from=#27 sure=never count=many kept=no
+extent block times line 18: from=#22 sure=#22 count=many kept=no
+extent def helper line 20: from=#25 sure=#25 count=once kept=no
+extent block helper line 23: from=#25 sure=never count=many kept=yes
+extent def initialize line 2: from=#27 sure=never count=many kept=no
 extent def odd line 13: from=never sure=never count=zero kept=no
 extent block define_method line 11: from=never sure=never count=zero kept=yes
-extent block define_method line 11: from=#25 sure=never count=many kept=yes
+extent block define_method line 11: from=#28 sure=never count=many kept=yes

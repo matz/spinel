@@ -1,0 +1,12 @@
+false
+true
+Stack#head
+Foo#top
+Foo#pick
+1
+[:first, :pick, :top]
+1
+head
+top
+true
+true

@@ -1,0 +1,44 @@
+"RuntimeError: can't add a new key into hash during iteration"
+"RuntimeError: can't add a new key into hash during iteration"
+"RuntimeError: can't add a new key into hash during iteration"
+{1 => 7, 2 => 2, 3 => 3, 4 => 4}
+"RuntimeError: boom"
+"RuntimeError: boom"
+"RuntimeError: boom"
+{1 => 7, 2 => 2, 3 => 3, 4 => 4}
+:thrown
+:thrown
+:thrown
+{1 => 7, 2 => 2, 3 => 3, 4 => 4}
+true
+false
+3
+{1 => 7, 2 => 5, 3 => 3, 4 => 4}
+true
+false
+3
+{2 => 5, 3 => 3, 4 => 4}
+"RuntimeError: can't add a new key into hash during iteration"
+"RuntimeError: can't add a new key into hash during iteration"
+{a: 7, b: 2, c: 3, d: 4}
+"RuntimeError: boom"
+"RuntimeError: boom"
+{a: 7, b: 2, c: 3, d: 4}
+:thrown
+:thrown
+{a: 7, b: 2, c: 3, d: 4}
+true
+:c
+{b: 2, c: 3, d: 4}
+"RuntimeError: can't add a new key into hash during iteration"
+"RuntimeError: can't add a new key into hash during iteration"
+{1 => 7, "k" => "s", 3 => 3, "d" => "e"}
+"RuntimeError: boom"
+"RuntimeError: boom"
+{1 => 7, "k" => "s", 3 => 3, "d" => "e"}
+:thrown
+:thrown
+{1 => 7, "k" => "s", 3 => 3, "d" => "e"}
+true
+3
+{"k" => "s", 3 => 3, "d" => "e"}

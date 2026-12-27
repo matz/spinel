@@ -75,7 +75,7 @@ int lazy_endpoint_is_infinite(Compiler *c, int right) {
    name its op kind; `adj_only` marks a stage that only works adjacent to the
    terminal (ops collect terminal-first, so that is nops == 0). */
 enum { OP_MAP, OP_FILTER, OP_TAKEWHILE, OP_DROPWHILE, OP_FILTERMAP, OP_FLATMAP,
-       OP_TAKE, OP_DROP, OP_EACHSLICE, OP_EACHCONS, OP_WITHINDEX };
+       OP_TAKE, OP_DROP, OP_EACHSLICE, OP_EACHCONS, OP_WITHINDEX, OP_COMPACT, OP_UNIQ, OP_ZIP };
 static const struct { const char *nm; int kind; int negate; int adj_only; }
 LAZY_BLOCK_STAGE[] = {
   { "map",            OP_MAP,       0, 0 }, { "collect",        OP_MAP,       0, 0 },
@@ -553,335 +553,390 @@ int emit_lazy_pipeline_expr(Compiler *c, int id, Buf *b) {
   view_unbind(mark);
   return r;
 }
-static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
-  const NodeTable *nt = c->nt;
-  /* `first(n)` / `to_a` / `force` force the lazy chain; `take(n)` stays lazy in
-     CRuby (returns another Lazy) so it is not a forcing terminal here. */
-  /* ...and `each { }` runs its block on each item the stages pass */
-  int is_each = an_lazy_each_fuses(c, id);
-  if (!an_lazy_terminal_fuses(nt, id) && !is_each) return 0;
-  int each_blk = is_each ? nt_ref(nt, id, "block") : -1;
-  const char *tname = nt_str(nt, id, "name");
-  int is_first = is_lazy_first(tname);
-  int is_toa = is_lazy_force(tname);
-  int recv = nt_ref(nt, id, "receiver");
-  /* the chain may be held in a variable (`p = src.lazy.select{}; p.first(n)`);
-     resolve the alias to its lazy chain and fuse it inline (#2932) */
-  int recv0 = recv;
-  recv = lazy_resolve_chain(c, recv);
-  /* a chain held in a local built outside the instance_eval block this
-     terminal is in reads the self it was built under; the count is the
-     block's own, unless the terminal is outside the block too (ie_self_outside) */
-  CgSelfState ie_in = g_cg.self, ie_out, ie_tout;
-  int ie_sw = recv != recv0 ? ie_self_outside(c, recv, &ie_out) : 0, ie_mv = 0;
-  int ie_cnt = ie_sw && !ie_self_outside(c, id, &ie_tout);
-  if (ie_sw) { g_cg.self = ie_out; ie_frame_scope(c, ie_sw, 1, &ie_mv); }
+typedef struct { int kind; int block; int negate; int arg; int cnt; int lim; } LazyOp;
 
-  /* bare `first` is first(1) unwrapped to the single element (#2994) */
-  int has_count = is_first, count_node = -1;
-  if (is_first) {
-    int ar = nt_ref(nt, id, "arguments");
-    int ac = 0; const int *av = ar >= 0 ? nt_arr(nt, ar, "arguments", &ac) : NULL;
-    if (ac == 1) count_node = av[0];
+typedef struct {
+  Compiler *c;
+  const NodeTable *nt;
+  int id;
+  int is_each, each_blk, is_first, is_toa, has_count, count_node;
+  const char *tname;
+  LazyOp ops[16];
+  int nops;
+  int lazy_src;
+  int src_is_range, src_is_intarr, src_is_enum, src_is_poly, src_is_srange, src_is_arr;
+  int excl, endless, right, left_n, src_range_literal, trange;
+  int tres, tn, thi, tsrc, tloop, tv, tenum, tenum_fib;
+  char vbuf[24];
+  char cbuf[64];
+  char source_pair[24];
+} LazyPipeCtx;
+/* Does each pass of the chain only compute on scalars, so that a poll once per SP_SIG_CHUNK passes is soon enough? */
+static int lazy_pipe_chunks(const LazyPipeCtx *P) {
+  if (P->each_blk >= 0 && P->is_each) return 0;
+  for (int i = 0; i < P->nops; i++) {
+    const LazyOp *op = &P->ops[i];
+    if (op->kind == OP_TAKE || op->kind == OP_DROP) continue;
+    if (op->block < 0 || !poll_chunk_body(P->c, nt_ref(P->nt, op->block, "body"))) return 0;
   }
+  return 1;
+}
 
-  /* arg/cnt/lim are used only by the blockless counter stages (take/drop):
-     arg is the count AST node, lim a prelude temp holding its value, cnt a
-     prelude counter initialised to 0. */
-  struct { int kind; int block; int negate; int arg; int cnt; int lim; } ops[16];
-  int nops = 0, cur = recv, lazy_src = -1;
+/* Walk a lazy call chain backward from recv, populating P->ops (terminal-first)
+   and P->lazy_src. Returns 1 if the chain can fuse, 0 otherwise. */
+static int lazy_pipe_collect_ops(LazyPipeCtx *P, int recv) {
+  Compiler *c = P->c;
+  const NodeTable *nt = P->nt;
   /* each_with_index { } is each { } after a with_index stage */
-  if (is_each && sp_streq(tname, "each_with_index")) {
-    ops[0].kind = OP_WITHINDEX; ops[0].block = -1; ops[0].negate = 0;
-    ops[0].arg = -1; ops[0].cnt = -1; ops[0].lim = -1;
-    nops = 1;
-  }
+  if (P->is_each && sp_streq(P->tname, "each_with_index"))
+    P->ops[P->nops++] = (LazyOp){ .kind = OP_WITHINDEX, .block = -1, .arg = -1, .cnt = -1, .lim = -1 };
   /* The chain may be held in a variable (`b = arr.lazy.map { }; b.first(2)`).
      Resolve a single-plain-write local back to the chain it was assigned so
      the pipeline fuses the same way the inline form does (#3012). */
-  cur = lazy_resolve_chain(c, cur);
+  int cur = lazy_resolve_chain(c, recv);
   while (cur >= 0 && nt_kind(nt, cur) == NK_CallNode) {
     const char *nm = nt_str(nt, cur, "name");
     if (!nm) return 0;
     if (sp_streq(nm, "lazy") && nt_ref(nt, cur, "block") < 0) {
-      int lrcv = nt_paren_single(c->nt, nt_ref(nt, cur, "receiver"));
+      int lrcv = nt_paren_single(nt, nt_ref(nt, cur, "receiver"));
       /* re-lazy on an already-lazy chain (`...lazy.each_cons(2).lazy.select`)
          is transparent: keep walking the underlying chain (#3318) */
       if (chain_is_lazy_valued(c, lrcv)) { cur = lrcv; continue; }
-      lazy_src = lrcv;
+      P->lazy_src = lrcv;
       break;
     }
-    /* Blockless counter stages: `take(n)` limits the stream to n elements
-       (break once reached), `drop(n)` skips the first n. Both stay lazy in
-       CRuby, fusing straight into the loop. */
+    LazyOp op = { .block = -1, .arg = -1, .cnt = -1, .lim = -1 };
+    int matched = 0;
     /* with_index / each_with_index with no block pairs each element with a
        running counter. As a fused stage it indexes a chain over an endless
        source, which materializing cannot do (#3840). */
-    if ((is_with_index_alias(nm)) &&
-        nt_ref(nt, cur, "block") < 0) {
+    if (is_with_index_alias(nm) && nt_ref(nt, cur, "block") < 0) {
       int ar = nt_ref(nt, cur, "arguments");
       int ac = 0; const int *av = ar >= 0 ? nt_arr(nt, ar, "arguments", &ac) : NULL;
-      if (ac > 1 || nops >= 16) return 0;
+      if (ac > 1 || P->nops >= 16) return 0;
       if (ac == 1 && !sp_streq(nm, "with_index")) return 0;   /* no offset form */
-      ops[nops].kind = OP_WITHINDEX;
-      ops[nops].block = -1; ops[nops].negate = 0;
-      ops[nops].arg = (ac == 1 && av) ? av[0] : -1;
-      ops[nops].cnt = -1; ops[nops].lim = -1;
-      nops++;
-      cur = nt_ref(nt, cur, "receiver");
-      cur = lazy_resolve_chain(c, cur);
-      continue;
+      op.kind = OP_WITHINDEX;
+      op.arg = (ac == 1 && av) ? av[0] : -1;
+      matched = 1;
     }
-    int cs = -1;
-    for (int i = 0; LAZY_COUNTER_STAGE[i].nm; i++)
-      if (sp_streq(nm, LAZY_COUNTER_STAGE[i].nm) &&
-          (!LAZY_COUNTER_STAGE[i].adj_only || nops == 0)) { cs = i; break; }
-    if (cs >= 0 && nt_ref(nt, cur, "block") < 0) {
-      int ac; const int *av = nt_call_args(nt, cur, &ac);
-      if (ac != 1 || !av || nops >= 16) return 0;
-      ops[nops].kind = LAZY_COUNTER_STAGE[cs].kind;
-      ops[nops].block = -1; ops[nops].negate = 0; ops[nops].arg = av[0];
-      ops[nops].cnt = -1; ops[nops].lim = -1;
-      nops++;
-      cur = nt_ref(nt, cur, "receiver");
-      /* the rest of the chain may be held in a variable
-         (`s = src.lazy.select{}; s.each_cons(2).first(2)`) */
-      cur = lazy_resolve_chain(c, cur);
-      continue;
+    /* compact drops nil; uniq passes an element whose key (the element, or
+       its block's answer) it has not passed before; zip pairs each element
+       with the next of each argument's own walk (arg: the call, its
+       arguments read at the emission) */
+    else if ((sp_streq(nm, "compact") || sp_streq(nm, "uniq") || sp_streq(nm, "zip")) &&
+             (sp_streq(nm, "uniq") || nt_ref(nt, cur, "block") < 0)) {
+      int zc; const int *zv = nt_call_args(nt, cur, &zc);
+      if (P->nops >= 16 || (!sp_streq(nm, "zip") && zc > 0)) return 0;
+      for (int k = 0; k < zc; k++)
+        if (!zv || nt_kind(nt, zv[k]) == NK_SplatNode || nt_kind(nt, zv[k]) == NK_BlockArgumentNode) return 0;
+      int ub = nt_ref(nt, cur, "block");
+      if (ub >= 0 && nt_kind(nt, ub) != NK_BlockNode) return 0;
+      op.kind = sp_streq(nm, "compact") ? OP_COMPACT : sp_streq(nm, "uniq") ? OP_UNIQ : OP_ZIP;
+      op.block = ub;
+      op.arg = op.kind == OP_ZIP ? cur : -1;
+      matched = 1;
     }
-    int blk = nt_ref(nt, cur, "block");
-    if (blk < 0 || nops >= 16) return 0;
-    int bs = -1;
-    for (int i = 0; LAZY_BLOCK_STAGE[i].nm; i++)
-      if (sp_streq(nm, LAZY_BLOCK_STAGE[i].nm) &&
-          (!LAZY_BLOCK_STAGE[i].adj_only || nops == 0)) { bs = i; break; }
-    if (bs < 0) return 0;
-    ops[nops].kind = LAZY_BLOCK_STAGE[bs].kind;
-    ops[nops].negate = LAZY_BLOCK_STAGE[bs].negate;
-    ops[nops].block = blk;
-    ops[nops].arg = -1; ops[nops].cnt = -1; ops[nops].lim = -1;
-    nops++;
-    cur = nt_ref(nt, cur, "receiver");
-    cur = lazy_resolve_chain(c, cur);
+    if (!matched) {
+      int cs = -1;
+      for (int i = 0; LAZY_COUNTER_STAGE[i].nm; i++)
+        if (sp_streq(nm, LAZY_COUNTER_STAGE[i].nm) &&
+            (!LAZY_COUNTER_STAGE[i].adj_only || P->nops == 0)) { cs = i; break; }
+      if (cs >= 0 && nt_ref(nt, cur, "block") < 0) {
+        int ac; const int *av = nt_call_args(nt, cur, &ac);
+        if (ac != 1 || !av || P->nops >= 16) return 0;
+        op.kind = LAZY_COUNTER_STAGE[cs].kind;
+        op.arg = av[0];
+        matched = 1;
+      }
+    }
+    if (!matched) {
+      int blk = nt_ref(nt, cur, "block");
+      if (blk < 0 || P->nops >= 16) return 0;
+      int bs = -1;
+      for (int i = 0; LAZY_BLOCK_STAGE[i].nm; i++)
+        if (sp_streq(nm, LAZY_BLOCK_STAGE[i].nm) &&
+            (!LAZY_BLOCK_STAGE[i].adj_only || P->nops == 0)) { bs = i; break; }
+      if (bs < 0) return 0;
+      op.kind = LAZY_BLOCK_STAGE[bs].kind;
+      op.negate = LAZY_BLOCK_STAGE[bs].negate;
+      op.block = blk;
+    }
+    P->ops[P->nops++] = op;
+    /* the rest of the chain may be held in a variable
+       (`s = src.lazy.select{}; s.each_cons(2).first(2)`) */
+    cur = lazy_resolve_chain(c, nt_ref(nt, cur, "receiver"));
   }
   /* An ENDLESS range is its own lazy source: there is no array to materialize,
      so `(1..).each_cons(2).first(2)` has nowhere else to go and raised rather
      than answering the leading windows (#3840). A bounded range keeps the
      eager path, which the redispatch already serves. */
-  if (lazy_src < 0 && nops > 0 && cur >= 0) {
-    int rr = nt_paren_single(c->nt, cur);
+  if (P->lazy_src < 0 && P->nops > 0 && cur >= 0) {
+    int rr = nt_paren_single(nt, cur);
     if (rr >= 0 && nt_kind(nt, rr) == NK_RangeNode &&
         nt_ref(nt, rr, "right") < 0 && nt_ref(nt, rr, "left") >= 0)
-      lazy_src = rr;
+      P->lazy_src = rr;
   }
-  if (lazy_src < 0) return 0;
+  if (P->lazy_src < 0) return 0;
   /* An each_slice or each_cons on a Lazy is Enumerable's, whose
      Enumerator's each answers the Lazy: no fused each answers that */
-  if (is_each) {
-    if (nops == 0) return 0;
-    for (int oi = 0; oi < nops; oi++)
-      if (ops[oi].kind == OP_EACHSLICE || ops[oi].kind == OP_EACHCONS) return 0;
+  if (P->is_each) {
+    if (P->nops == 0) return 0;
+    for (int oi = 0; oi < P->nops; oi++)
+      if (P->ops[oi].kind == OP_EACHSLICE || P->ops[oi].kind == OP_EACHCONS) return 0;
   }
-  /* a source evaluated where the chain's local is written: read off the local */
-  int hw = lazy_src_hoist_write(c, lazy_src);
-  if (hw >= 0) {
-    /* (the source, or the receiver of the view the source is) */
-    int hn = lazy_alias_src_hoist(c, hw);
-    Buf lr = {0}, ub = {0};
-    emit_local_ref(c, hw, nt_str(nt, hw, "name"), &lr);
-    Repr hr = repr_of(c, hn);
-    TyKind ht = hr.as_ty;
-    if (hr.kind == RK_BOXED) buf_puts(&ub, lr.p);
-    else emit_unbox_text(c, ht, lr.p, &ub);
-    /* (the pipeline walks a Range literal's ends, which the kept Range's are) */
-    if (hn == lazy_src && nt_kind(nt, lazy_src) == NK_RangeNode) {
-      int rl = nt_ref(nt, lazy_src, "left"), rr = nt_ref(nt, lazy_src, "right");
-      /* (an end the analysis boxed, a promoted Integer, reads boxed) */
-      if (rl >= 0)
-        view_bind(rl, repr_of(c, rl).kind == RK_BOXED ? "sp_box_int((%s).first)" : "(%s).first", ub.p);
-      if (rr >= 0 && !lazy_endpoint_is_infinite(c, rr))
-        view_bind(rr, repr_of(c, rr).kind == RK_BOXED ? "sp_box_int((%s).last)" : "(%s).last", ub.p);
-    }
-    else view_bind(hn, "%s", ub.p);
-    free(lr.p); free(ub.p);
-  }
+  return 1;
+}
 
-  Repr sr = repr_of(c, lazy_src);
+/* Bind a hoisted source (evaluated where the chain's local was written) to its
+   local read for the duration of pipeline emission. */
+static void lazy_pipe_bind_hoisted_src(LazyPipeCtx *P) {
+  Compiler *c = P->c;
+  const NodeTable *nt = P->nt;
+  int hw = lazy_src_hoist_write(c, P->lazy_src);
+  if (hw < 0) return;
+  /* (the source, or the receiver of the view the source is) */
+  int hn = lazy_alias_src_hoist(c, hw);
+  Buf lr = {0}, ub = {0};
+  emit_local_ref(c, hw, nt_str(nt, hw, "name"), &lr);
+  Repr hr = repr_of(c, hn);
+  if (hr.kind == RK_BOXED) buf_puts(&ub, lr.p);
+  else emit_unbox_text(c, hr.as_ty, lr.p, &ub);
+  /* (the pipeline walks a Range literal's ends, which the kept Range's are) */
+  if (hn == P->lazy_src && nt_kind(nt, P->lazy_src) == NK_RangeNode) {
+    int rl = nt_ref(nt, P->lazy_src, "left"), rr = nt_ref(nt, P->lazy_src, "right");
+    /* (an end the analysis boxed, a promoted Integer, reads boxed) */
+    if (rl >= 0)
+      view_bind(rl, repr_of(c, rl).kind == RK_BOXED ? "sp_box_int((%s).first)" : "(%s).first", ub.p);
+    if (rr >= 0 && !lazy_endpoint_is_infinite(c, rr))
+      view_bind(rr, repr_of(c, rr).kind == RK_BOXED ? "sp_box_int((%s).last)" : "(%s).last", ub.p);
+  }
+  else view_bind(hn, "%s", ub.p);
+  free(lr.p); free(ub.p);
+}
+
+/* Classify P->lazy_src, materialize non-literal sp_Range values, and reject
+   unbounded to_a/force over an endless range. Returns 1 if fusible. */
+static int lazy_pipe_classify_src(LazyPipeCtx *P) {
+  Compiler *c = P->c;
+  const NodeTable *nt = P->nt;
+  Repr sr = repr_of(c, P->lazy_src);
   TyKind st = sr.as_ty;
-  int src_is_range = (sr.range == TY_INT), src_is_intarr = (sr.elem == TY_INT);
-  int src_is_enum = (st == TY_ENUMERATOR);
+  P->src_is_range = (sr.range == TY_INT);
+  P->src_is_intarr = (sr.elem == TY_INT);
+  P->src_is_enum = (st == TY_ENUMERATOR);
   /* a boxed source streams as an Enumerator over it (sp_poly_lazy_src) */
-  int src_is_poly = (st == TY_POLY && !diag_user_defines(c, id, "lazy"));
-  if (src_is_poly) src_is_enum = 1;
+  P->src_is_poly = (st == TY_POLY && !(diag_user_defines(c, P->id, "lazy") && an_lazy_user_live(c)));
+  if (P->src_is_poly) P->src_is_enum = 1;
   /* a String Range streams the same way once boxed, an endless one by succ */
-  int src_is_srange = (st == TY_STR_RANGE);
-  if (src_is_srange) src_is_enum = 1;
+  P->src_is_srange = (st == TY_STR_RANGE);
+  if (P->src_is_srange) P->src_is_enum = 1;
   /* other array kinds iterate a boxed-element snapshot. An empty `[]` literal
      has no element type and so infers UNKNOWN, but it is still an array and
      the pipeline over it yields [] (#2996). */
-  int src_is_arr = (sr.elem == TY_POLY || sr.elem == TY_STRING || sr.elem == TY_FLOAT ||
-                    (sr.untyped &&
-                     nt_kind(nt, lazy_src) == NK_ArrayNode));
-  if (!src_is_range && !src_is_intarr && !src_is_enum && !src_is_arr) return 0;
-  int excl = 0, endless = 0, right = -1, left_n = -1;
-  int src_range_literal = 0, trange = -1;
-  if (src_is_range) {
-    src_range_literal = nt_kind(nt, lazy_src) == NK_RangeNode;
-    if (src_range_literal) {
-      excl = nt_range_excl(nt, lazy_src);
-      right = nt_ref(nt, lazy_src, "right");
-      endless = lazy_endpoint_is_infinite(c, right);
-      left_n = nt_ref(nt, lazy_src, "left");
+  P->src_is_arr = (sr.elem == TY_POLY || sr.elem == TY_STRING || sr.elem == TY_FLOAT ||
+                   (sr.untyped && nt_kind(nt, P->lazy_src) == NK_ArrayNode));
+  if (!P->src_is_range && !P->src_is_intarr && !P->src_is_enum && !P->src_is_arr) return 0;
+  if (P->src_is_range) {
+    P->src_range_literal = nt_kind(nt, P->lazy_src) == NK_RangeNode;
+    if (P->src_range_literal) {
+      P->excl = nt_range_excl(nt, P->lazy_src);
+      P->right = nt_ref(nt, P->lazy_src, "right");
+      P->endless = lazy_endpoint_is_infinite(c, P->right);
+      P->left_n = nt_ref(nt, P->lazy_src, "left");
     }
     else {
       /* a range held in a variable or returned from a method: materialize it
          once and read the bounds from the runtime sp_Range value. */
-      Buf sb = expr_buf(c, lazy_src);
-      trange = ++g_tmp; emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "sp_Range _t%d = %s;\n", trange, sb.p ? sb.p : "(sp_Range){0}"); free(sb.p);
+      Buf sb = expr_buf(c, P->lazy_src);
+      P->trange = ++g_tmp; emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "sp_Range _t%d = %s;\n", P->trange, sb.p ? sb.p : "(sp_Range){0}"); free(sb.p);
     }
   }
-  if (is_toa && (src_is_range && endless)) {
+  if (P->is_toa && P->src_is_range && P->endless) {
     /* an endless source terminates only through a bounding stage */
     int bounded = 0;
-    for (int oi = 0; oi < nops; oi++)
-      if (ops[oi].kind == OP_TAKE || ops[oi].kind == OP_TAKEWHILE) bounded = 1;
+    for (int oi = 0; oi < P->nops; oi++)
+      if (P->ops[oi].kind == OP_TAKE || P->ops[oi].kind == OP_TAKEWHILE) bounded = 1;
     if (!bounded) return 0;
   }
+  return 1;
+}
 
+/* Emit prelude temporaries: result PolyArray, per-stage counters/sets/zip
+   walks, terminal count limit, range high bound, and array source snapshot. */
+static void lazy_pipe_emit_stage_inits(LazyPipeCtx *P, int ie_cnt, int ie_sw,
+                                       const CgSelfState *ie_in, const CgSelfState *ie_out, int *ie_mv) {
+  Compiler *c = P->c;
+  const NodeTable *nt = P->nt;
   /* prelude temps. The pipeline is poly-typed: lazy block params infer poly, so
      each stage carries a boxed value and collects into a PolyArray. */
-  int tres = ++g_tmp;
-  if (!is_each) {
+  P->tres = ++g_tmp;
+  if (!P->is_each) {
     emit_indent(g_pre, g_indent);
-    emit_root_new(g_pre, "sp_PolyArray", tres, "\n");
+    emit_root_new(g_pre, "sp_PolyArray", P->tres, "\n");
   }
   /* Per-stage state for the blockless counter stages: evaluate the count once
      into a limit temp and start a zeroed counter, both before the loop. */
-  for (int oi = 0; oi < nops; oi++) {
-    if (ops[oi].kind == OP_DROPWHILE) {
+  for (int oi = 0; oi < P->nops; oi++) {
+    LazyOp *op = &P->ops[oi];
+    if (op->kind == OP_DROPWHILE) {
       /* 1 while still dropping; cleared at the first false predicate */
-      ops[oi].cnt = ++g_tmp; emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "int _t%d = 1;\n", ops[oi].cnt);
-      continue;
+      op->cnt = ++g_tmp; emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "int _t%d = 1;\n", op->cnt);
     }
-    if (ops[oi].kind == OP_WITHINDEX) {
-      ops[oi].cnt = ++g_tmp; emit_indent(g_pre, g_indent);
-      Buf ob; memset(&ob, 0, sizeof ob);
-      if (ops[oi].arg >= 0) { Buf t = lazy_count_buf(c, ops[oi].arg); buf_puts(&ob, t.p ? t.p : "0"); free(t.p); }
-      buf_printf(g_pre, "sp_int _t%d = %s;\n", ops[oi].cnt, ob.p ? ob.p : "0");
+    else if (op->kind == OP_UNIQ) {
+      op->cnt = ++g_tmp; emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "sp_EqlSet _t%d = { NULL }; SP_GC_ROOT(_t%d.vals); SP_GC_ROOT(_t%d.tbl); sp_eqlset_init(&_t%d);\n",
+                 op->cnt, op->cnt, op->cnt, op->cnt);
+    }
+    else if (op->kind == OP_ZIP) {
+      /* each argument walked as it is read, from a run of its own (an
+         endless one too): the walks are temps lim .. lim + 3 * n - 1, an
+         Enumerator, its fiber and its cursor for each, cnt a bit per
+         argument whose walk has ended */
+      int zc; const int *zv = nt_call_args(nt, op->arg, &zc);
+      op->lim = g_tmp + 1; g_tmp += 3 * zc;
+      op->cnt = ++g_tmp;
+      for (int k = 0; k < zc; k++) {
+        int te = op->lim + 3 * k, tf = te + 1, ti = te + 2;
+        Buf ab = {0}; emit_boxed(c, zv[k], &ab);
+        emit_indent(g_pre, g_indent);
+        emit_root_ptrf(g_pre, "sp_Enumerator", te, "\n", "sp_lazy_zip_src(%s)", ab.p ? ab.p : "sp_box_nil()");
+        free(ab.p);
+        emit_indent(g_pre, g_indent);
+        buf_printf(g_pre, "_t%d = sp_enum_prepare_run(_t%d); sp_Fiber *_t%d = sp_enum_run_fiber(_t%d); SP_GC_ROOT(_t%d); sp_int _t%d = 0;\n",
+                   te, te, tf, te, tf, ti);
+      }
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "unsigned char _t%d[%d] = {0}; (void)_t%d;\n", op->cnt, zc > 0 ? zc : 1, op->cnt);
+    }
+    else if (op->kind == OP_WITHINDEX) {
+      op->cnt = ++g_tmp; emit_indent(g_pre, g_indent);
+      Buf ob = op->arg >= 0 ? lazy_count_buf(c, op->arg) : (Buf){0};
+      buf_printf(g_pre, "sp_int _t%d = %s;\n", op->cnt, ob.p ? ob.p : "0");
       free(ob.p);
-      continue;
     }
-    if (ops[oi].kind == OP_EACHSLICE || ops[oi].kind == OP_EACHCONS) {
-      Buf ab = lazy_count_buf(c, ops[oi].arg);
-      ops[oi].lim = ++g_tmp; emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "sp_int _t%d = %s;\n", ops[oi].lim, ab.p ? ab.p : "0"); free(ab.p);
-      ops[oi].cnt = ++g_tmp; emit_indent(g_pre, g_indent);
-      emit_root_new(g_pre, "sp_PolyArray", ops[oi].cnt, "\n");
-      continue;
+    else if (op->kind == OP_EACHSLICE || op->kind == OP_EACHCONS ||
+             op->kind == OP_TAKE || op->kind == OP_DROP) {
+      Buf ab = lazy_count_buf(c, op->arg);
+      op->lim = ++g_tmp; emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "sp_int _t%d = %s;\n", op->lim, ab.p ? ab.p : "0"); free(ab.p);
+      op->cnt = ++g_tmp; emit_indent(g_pre, g_indent);
+      if (op->kind == OP_EACHSLICE || op->kind == OP_EACHCONS)
+        emit_root_new(g_pre, "sp_PolyArray", op->cnt, "\n");
+      else
+        buf_printf(g_pre, "sp_int _t%d = 0;\n", op->cnt);
     }
-    if (ops[oi].kind != OP_TAKE && ops[oi].kind != OP_DROP) continue;
-    Buf ab = lazy_count_buf(c, ops[oi].arg);
-    ops[oi].lim = ++g_tmp; emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "sp_int _t%d = %s;\n", ops[oi].lim, ab.p ? ab.p : "0"); free(ab.p);
-    ops[oi].cnt = ++g_tmp; emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "sp_int _t%d = 0;\n", ops[oi].cnt);
   }
-  int tn = -1;
-  if (has_count) {
-    tn = ++g_tmp; emit_indent(g_pre, g_indent);
-    if (count_node >= 0) {
-      if (ie_cnt) { g_cg.self = ie_in; ie_frame_scope(c, ie_sw, 0, &ie_mv); }
-      Buf nb = lazy_count_buf(c, count_node);
-      if (ie_cnt) { g_cg.self = ie_out; ie_frame_scope(c, ie_sw, 1, &ie_mv); }
-      buf_printf(g_pre, "sp_int _t%d = %s;\n", tn, nb.p ? nb.p : "0"); free(nb.p);
+  if (P->has_count) {
+    P->tn = ++g_tmp; emit_indent(g_pre, g_indent);
+    if (P->count_node >= 0) {
+      if (ie_cnt) { g_cg.self = *ie_in; ie_frame_scope(c, ie_sw, 0, ie_mv); }
+      Buf nb = lazy_count_buf(c, P->count_node);
+      if (ie_cnt) { g_cg.self = *ie_out; ie_frame_scope(c, ie_sw, 1, ie_mv); }
+      buf_printf(g_pre, "sp_int _t%d = %s;\n", P->tn, nb.p ? nb.p : "0"); free(nb.p);
     }
-    else buf_printf(g_pre, "sp_int _t%d = 1;\n", tn);   /* bare first */
+    else buf_printf(g_pre, "sp_int _t%d = 1;\n", P->tn);   /* bare first */
   }
-  int thi = -1, tsrc = -1;
-  if (src_is_range && !endless) {
-    thi = ++g_tmp; emit_indent(g_pre, g_indent);
-    if (src_range_literal) { Buf hb; memset(&hb, 0, sizeof hb); emit_int_expr(c, right, &hb);
-      buf_printf(g_pre, "sp_int _t%d = %s;\n", thi, hb.p ? hb.p : "0"); free(hb.p); }
-    else buf_printf(g_pre, "sp_int _t%d = _t%d.last;\n", thi, trange);
+  if (P->src_is_range && !P->endless) {
+    P->thi = ++g_tmp; emit_indent(g_pre, g_indent);
+    if (P->src_range_literal) {
+      Buf hb = {0}; emit_int_expr(c, P->right, &hb);
+      buf_printf(g_pre, "sp_int _t%d = %s;\n", P->thi, hb.p ? hb.p : "0"); free(hb.p);
+    }
+    else buf_printf(g_pre, "sp_int _t%d = _t%d.last;\n", P->thi, P->trange);
   }
-  if (src_is_intarr) {
-    Buf sb = expr_buf(c, lazy_src);
-    tsrc = ++g_tmp; emit_indent(g_pre, g_indent);
-    emit_root_ptr(g_pre, "sp_IntArray", tsrc, sb.p ? sb.p : "0", "\n"); free(sb.p);
+  if (P->src_is_intarr) {
+    Buf sb = expr_buf(c, P->lazy_src);
+    P->tsrc = ++g_tmp; emit_indent(g_pre, g_indent);
+    emit_root_ptr(g_pre, "sp_IntArray", P->tsrc, sb.p ? sb.p : "0", "\n"); free(sb.p);
   }
-  if (src_is_arr) {
+  if (P->src_is_arr) {
     /* snapshot the source's elements boxed (shared element walker) */
     Buf sb = {0};
-    emit_boxed(c, lazy_src, &sb);
-    tsrc = ++g_tmp; emit_indent(g_pre, g_indent);
-    emit_root_ptrf(g_pre, "sp_PolyArray", tsrc, "\n", "sp_enum_items_from(%s)", sb.p ? sb.p : "0"); free(sb.p);
+    emit_boxed(c, P->lazy_src, &sb);
+    P->tsrc = ++g_tmp; emit_indent(g_pre, g_indent);
+    emit_root_ptrf(g_pre, "sp_PolyArray", P->tsrc, "\n", "sp_enum_items_from(%s)", sb.p ? sb.p : "0"); free(sb.p);
   }
+}
 
-  int tloop = ++g_tmp, tv = ++g_tmp;
-  Buf lo_b; memset(&lo_b, 0, sizeof lo_b);
+/* Emit the source loop header, item binding into _t<P->tv>, and (for
+   Enumerator sources) pair-projection state. Returns the initial pair expr. */
+static const char *lazy_pipe_emit_loop_head(LazyPipeCtx *P) {
+  Compiler *c = P->c;
+  P->tloop = ++g_tmp; P->tv = ++g_tmp;
+  Buf lo_b = {0};
   /* the bounds are C ints: a poly endpoint (a lazy block param) unboxes (#3583) */
-  if (src_is_range) { if (src_range_literal) emit_int_expr(c, left_n, &lo_b); else buf_printf(&lo_b, "_t%d.first", trange); }
-  char cbuf[64]; cbuf[0] = 0;
-  if (has_count) snprintf(cbuf, sizeof cbuf, " && sp_PolyArray_length(_t%d) < _t%d", tres, tn);
+  if (P->src_is_range) {
+    if (P->src_range_literal) emit_int_expr(c, P->left_n, &lo_b);
+    else buf_printf(&lo_b, "_t%d.first", P->trange);
+  }
+  P->cbuf[0] = 0;
+  if (P->has_count) snprintf(P->cbuf, sizeof P->cbuf, " && sp_PolyArray_length(_t%d) < _t%d", P->tres, P->tn);
   /* The last accepted item still passes through downstream stages and
      the tail flush. Only the next read depends on all take limits. */
   Buf source_limit = {0};
-  buf_puts(&source_limit, cbuf);
-  for (int oi = 0; oi < nops; oi++)
-    if (ops[oi].kind == OP_TAKE)
-      buf_printf(&source_limit, " && _t%d < _t%d", ops[oi].cnt, ops[oi].lim);
+  buf_puts(&source_limit, P->cbuf);
+  for (int oi = 0; oi < P->nops; oi++)
+    if (P->ops[oi].kind == OP_TAKE)
+      buf_printf(&source_limit, " && _t%d < _t%d", P->ops[oi].cnt, P->ops[oi].lim);
   const char *limit = source_limit.p ? source_limit.p : "";
-  int tenum = 0, tenum_fib = 0;
-  if (src_is_range) {
+
+  if (P->src_is_range) {
     emit_indent(g_pre, g_indent);
-    if (endless)
-      buf_printf(g_pre, "for (sp_int _t%d = %s; 1%s; _t%d++) {\n", tloop, lo_b.p ? lo_b.p : "0", limit, tloop);
-    else if (src_range_literal)
+    if (P->endless)
+      buf_printf(g_pre, "for (sp_int _t%d = %s; 1%s; _t%d++) {\n", P->tloop, lo_b.p ? lo_b.p : "0", limit, P->tloop);
+    else if (P->src_range_literal)
       buf_printf(g_pre, "for (sp_int _t%d = %s; _t%d %s _t%d%s; _t%d++) {\n",
-                 tloop, lo_b.p ? lo_b.p : "0", tloop, excl ? "<" : "<=", thi, limit, tloop);
+                 P->tloop, lo_b.p ? lo_b.p : "0", P->tloop, P->excl ? "<" : "<=", P->thi, limit, P->tloop);
     else
       buf_printf(g_pre, "for (sp_int _t%d = %s; _t%d <= _t%d - _t%d.excl%s; _t%d++) {\n",
-                 tloop, lo_b.p ? lo_b.p : "0", tloop, thi, trange, limit, tloop);
+                 P->tloop, lo_b.p ? lo_b.p : "0", P->tloop, P->thi, P->trange, limit, P->tloop);
+    /* a loop that may not end takes the polls `loop` takes */
+    if (P->endless) {
+      int chunk = lazy_pipe_chunks(P);
+      if (chunk) { emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "if ((_t%d & %d) == 0) {\n", P->tloop, SP_SIG_CHUNK - 1); }
+      emit_loop_polls(c, -1, g_pre, g_indent + 1 + chunk, 1, g_loop_poll.poll_nest + 1, 0);
+      if (chunk) { emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "}\n"); }
+    }
     emit_indent(g_pre, g_indent + 1);
-    buf_printf(g_pre, "sp_RbVal _t%d = sp_box_int(_t%d);", tv, tloop);
-    for (int oi = 0; oi < nops; oi++) {
-      int kind = ops[oi].kind;
+    buf_printf(g_pre, "sp_RbVal _t%d = sp_box_int(_t%d);", P->tv, P->tloop);
+    for (int oi = 0; oi < P->nops; oi++) {
+      int kind = P->ops[oi].kind;
       if (kind == OP_MAP || kind == OP_FILTERMAP || kind == OP_WITHINDEX || kind == OP_EACHCONS) {
-        buf_printf(g_pre, " SP_GC_ROOT_RBVAL(_t%d);", tv);
+        buf_printf(g_pre, " SP_GC_ROOT_RBVAL(_t%d);", P->tv);
         break;
       }
     }
     buf_puts(g_pre, "\n");
   }
-  else if (src_is_intarr) {
+  else if (P->src_is_intarr) {
     /* a nil element of a nil-carrying Integer array streams as nil, read
        with its nil bit (oget) */
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_IntArray_length(_t%d)%s; _t%d++) {\n",
-               tloop, tloop, tsrc, limit, tloop);
+               P->tloop, P->tloop, P->tsrc, limit, P->tloop);
     emit_indent(g_pre, g_indent + 1);
-    emit_root_rbvalf(g_pre, tv, "\n", "sp_box_oint(sp_IntArray_oget(_t%d, _t%d))", tsrc, tloop);
+    emit_root_rbvalf(g_pre, P->tv, "\n", "sp_box_oint(sp_IntArray_oget(_t%d, _t%d))", P->tsrc, P->tloop);
   }
-  else if (src_is_arr) {
+  else if (P->src_is_arr) {
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < _t%d->len%s; _t%d++) {\n",
-               tloop, tloop, tsrc, limit, tloop);
+               P->tloop, P->tloop, P->tsrc, limit, P->tloop);
     emit_indent(g_pre, g_indent + 1);
-    emit_root_rbvalf(g_pre, tv, "\n", "_t%d->data[_t%d]", tsrc, tloop);
+    emit_root_rbvalf(g_pre, P->tv, "\n", "_t%d->data[_t%d]", P->tsrc, P->tloop);
   }
   else {
     /* Enumerator source: drive a fresh run one value at a time -- a generator
        via its fiber, a materialized enumerator via a local cursor -- so an
        infinite generator streams through first(n) without materializing. */
     int te = ++g_tmp, tf = ++g_tmp, tidx = ++g_tmp;
-    tenum = te; tenum_fib = tf;
-    Buf sb = expr_buf(c, lazy_src);
+    P->tenum = te; P->tenum_fib = tf;
+    Buf sb = expr_buf(c, P->lazy_src);
     emit_indent(g_pre, g_indent);
-    if (src_is_srange)
+    if (P->src_is_srange)
       emit_root_ptrf(g_pre, "sp_Enumerator", te, "\n", "sp_poly_lazy_src(sp_box_srange(%s))", sb.p ? sb.p : "(sp_StrRange){0}");
-    else if (src_is_poly)
+    else if (P->src_is_poly)
       emit_root_ptrf(g_pre, "sp_Enumerator", te, "\n", "sp_poly_lazy_src(%s)", sb.p ? sb.p : "sp_box_nil()");
     else
       emit_root_ptr(g_pre, "sp_Enumerator", te, sb.p ? sb.p : "0", "\n");
@@ -905,232 +960,342 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
     if (*limit) buf_printf(g_pre, "for (; 1%s;) {\n", limit);
     else buf_puts(g_pre, "for (;;) {\n");
     emit_indent(g_pre, g_indent + 1);
-    buf_printf(g_pre, "sp_RbVal _t%d;\n", tv);
+    buf_printf(g_pre, "sp_RbVal _t%d;\n", P->tv);
     emit_indent(g_pre, g_indent + 1);
     /* A bytewise walk reads the String's byte at its cursor. */
     if (live_walk) {
       buf_printf(g_pre, "if (SP_UNLIKELY(_t%d)) { if (!sp_enum_str_byte_at(_t%d, _t%d, &_t%d)) break; _t%d++; }\n",
-                 tbw, te, tidx, tv, tidx);
+                 tbw, te, tidx, P->tv, tidx);
       emit_indent(g_pre, g_indent + 1);
       buf_puts(g_pre, "else ");
     }
     buf_printf(g_pre, "if (sp_enum_run_pull(_t%d, &_t%d, &_t%d, sp_box_nil(), &_t%d) != SP_ENUM_RUN_YIELD) break;\n",
-               te, tf, tidx, tv);
+               te, tf, tidx, P->tv);
     emit_indent(g_pre, g_indent + 1);
-    buf_printf(g_pre, "SP_GC_ROOT_RBVAL(_t%d);\n", tv);
+    buf_printf(g_pre, "SP_GC_ROOT_RBVAL(_t%d);\n", P->tv);
   }
   free(source_limit.p);
   free(lo_b.p);
 
-  char vbuf[24]; snprintf(vbuf, sizeof vbuf, "_t%d", tv);
-  char source_pair[24];
-  const char *pair = "0";
-  if (tenum) {
-    snprintf(source_pair, sizeof source_pair, "_t%d", ++g_tmp);
-    pair = source_pair;
-    /* Predicates and the terminal use the same projected Array. Keep
-       spread separately so a later bind observes any changes to it. A
-       zero-value yield projects to nil and binds as one argument here. */
+  snprintf(P->vbuf, sizeof P->vbuf, "_t%d", P->tv);
+  if (!P->tenum) return "0";
+  snprintf(P->source_pair, sizeof P->source_pair, "_t%d", ++g_tmp);
+  /* Predicates and the terminal use the same projected Array. Keep
+     spread separately so a later bind observes any changes to it. A
+     zero-value yield projects to nil and binds as one argument here. */
+  emit_indent(g_pre, g_indent + 1);
+  buf_printf(g_pre, "int %s = sp_yielded_packed(_t%d->yields_pair, %s) && "
+                    "!sp_poly_is_empty_step(%s) ? SP_PAIR_EACH : 0;\n",
+             P->source_pair, P->tenum, P->vbuf, P->vbuf);
+  emit_indent(g_pre, g_indent + 1);
+  buf_printf(g_pre, "%s = sp_enum_step_item(_t%d->yields_pair, %s);\n", P->vbuf, P->tenum, P->vbuf);
+  return P->source_pair;
+}
+
+/* Emit a block stage's leading statements (with next-carrier wrapper if the
+   block uses `next`). Returns the carrier temp id (0 if none). */
+static int lazy_pipe_run_stage_lead(Compiler *c, int blk, int indent, int *out_bn, const int **out_bb) {
+  const NodeTable *nt = c->nt;
+  int bbody = nt_ref(nt, blk, "body");
+  int bn = 0;
+  const int *bb = bbody >= 0 ? nt_arr(nt, bbody, "body", &bn) : NULL;
+  int carrier = bn >= 1 && vp_first_jump(nt, blk, VJ_NEXT) >= 0 ? ++g_tmp : 0;
+  if (carrier) emit_lazy_next_carrier(c, bbody, carrier, indent);
+  else emit_iter_step_lead(c, bbody, bn - 1, g_pre, indent);
+  *out_bn = bn;
+  *out_bb = bb;
+  return carrier;
+}
+
+/* Emit one fused pipeline stage inside the source loop. Updates *pair when a
+   stage replaces the running item with a single value or with_index pair. */
+static void lazy_pipe_emit_stage_body(LazyPipeCtx *P, const LazyOp *op, const char **pair) {
+  Compiler *c = P->c;
+  const NodeTable *nt = P->nt;
+  /* Blockless counter/transform stages have no block to bind. */
+  if (op->kind == OP_TAKE) {
     emit_indent(g_pre, g_indent + 1);
-    buf_printf(g_pre, "int %s = sp_yielded_packed(_t%d->yields_pair, %s) && "
-                      "!sp_poly_is_empty_step(%s) ? SP_PAIR_EACH : 0;\n", pair, tenum, vbuf, vbuf);
-    emit_indent(g_pre, g_indent + 1);
-    buf_printf(g_pre, "%s = sp_enum_step_item(_t%d->yields_pair, %s);\n", vbuf, tenum, vbuf);
+    buf_printf(g_pre, "_t%d++;\n", op->cnt);
+    return;
   }
+  if (op->kind == OP_DROP) {
+    emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "if (_t%d < _t%d) { _t%d++; continue; }\n", op->cnt, op->lim, op->cnt);
+    return;
+  }
+  if (op->kind == OP_EACHSLICE) {
+    /* group the stream into boxed n-element chunks; only ever the
+       terminal-adjacent stage (oi == 0), so it owns the result push */
+    emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "sp_PolyArray_push(_t%d, %s);\n", op->cnt, P->vbuf);
+    emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "if (sp_PolyArray_length(_t%d) >= _t%d) {\n", op->cnt, op->lim);
+    emit_indent(g_pre, g_indent + 2);
+    buf_printf(g_pre, "sp_PolyArray_push(_t%d, sp_box_poly_array(_t%d));\n", P->tres, op->cnt);
+    emit_indent(g_pre, g_indent + 2);
+    buf_printf(g_pre, "_t%d = sp_PolyArray_new();\n", op->cnt);
+    emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "}\n");
+    emit_indent(g_pre, g_indent + 1);
+    buf_puts(g_pre, "continue;\n");
+    return;
+  }
+  if (op->kind == OP_COMPACT) {
+    emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "if (sp_poly_nil_p(%s)) continue;\n", P->vbuf);
+    return;
+  }
+  if (op->kind == OP_UNIQ && op->block < 0) {
+    emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "if (!sp_eqlset_insert(&_t%d, %s)) continue;\n", op->cnt, P->vbuf);
+    return;
+  }
+  if (op->kind == OP_ZIP) {
+    int zc; nt_call_args(nt, op->arg, &zc);
+    emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "{ sp_PolyArray *_w = sp_PolyArray_new(); SP_GC_ROOT(_w); sp_PolyArray_push(_w, %s);\n", P->vbuf);
+    for (int k = 0; k < zc; k++) {
+      int te = op->lim + 3 * k, tf = te + 1, ti = te + 2;
+      emit_indent(g_pre, g_indent + 2);
+      buf_puts(g_pre, "{ sp_RbVal _z = sp_box_nil(); SP_GC_ROOT_RBVAL(_z);\n");
+      emit_indent(g_pre, g_indent + 3);
+      buf_printf(g_pre, "if (!_t%d[%d]) { if (sp_enum_run_pull(_t%d, &_t%d, &_t%d, sp_box_nil(), &_z) != SP_ENUM_RUN_YIELD) { _t%d[%d] = 1; _z = sp_box_nil(); } "
+                        "else _z = sp_enum_step_item(_t%d->yields_pair, _z); }\n",
+                 op->cnt, k, te, tf, ti, op->cnt, k, te);
+      emit_indent(g_pre, g_indent + 3);
+      buf_puts(g_pre, "sp_PolyArray_push(_w, _z); }\n");
+    }
+    emit_indent(g_pre, g_indent + 2);
+    buf_printf(g_pre, "%s = sp_box_poly_array(_w); }\n", P->vbuf);
+    *pair = "0";
+    return;
+  }
+  if (op->kind == OP_WITHINDEX) {
+    emit_indent(g_pre, g_indent + 1);
+    buf_puts(g_pre, "{ sp_PolyArray *_w = sp_PolyArray_new(); SP_GC_ROOT(_w);\n");
+    emit_indent(g_pre, g_indent + 2);
+    buf_printf(g_pre, "sp_PolyArray_push(_w, %s); sp_PolyArray_push(_w, sp_box_int(_t%d++));\n", P->vbuf, op->cnt);
+    emit_indent(g_pre, g_indent + 2);
+    buf_printf(g_pre, "%s = sp_box_poly_array(_w); }\n", P->vbuf);
+    *pair = "SP_PAIR_EACH";
+    return;
+  }
+  if (op->kind == OP_EACHCONS) {
+    /* sliding n-window of the stream: keep the last n elements rolling;
+       an incomplete window skips this element, a full one becomes the
+       running value (a boxed COPY -- the window keeps rolling) for the
+       later stages / the terminal push. */
+    emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "sp_PolyArray_push(_t%d, %s);\n", op->cnt, P->vbuf);
+    emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "if (sp_PolyArray_length(_t%d) > _t%d) sp_PolyArray_shift(_t%d);\n", op->cnt, op->lim, op->cnt);
+    emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "if (sp_PolyArray_length(_t%d) < _t%d) continue;\n", op->cnt, op->lim);
+    emit_indent(g_pre, g_indent + 1);
+    buf_puts(g_pre, "{ sp_PolyArray *_w = sp_PolyArray_new(); SP_GC_ROOT(_w);\n");
+    emit_indent(g_pre, g_indent + 2);
+    buf_printf(g_pre, "for (sp_int _k = 0; _k < _t%d; _k++) sp_PolyArray_push(_w, sp_PolyArray_get(_t%d, _k));\n",
+               op->lim, op->cnt);
+    emit_indent(g_pre, g_indent + 2);
+    buf_printf(g_pre, "%s = sp_box_poly_array(_w); }\n", P->vbuf);
+    *pair = "0";
+    return;
+  }
+
+  int blk = op->block;
+  g_cg.loop.ljump_block = blk;
+  if (op->kind == OP_DROPWHILE) {
+    /* Bind and run the predicate until it first accepts an item. */
+    emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "if (_t%d) {\n", op->cnt);
+    emit_lazy_item_binds(c, blk, P->vbuf, *pair, g_indent + 2);
+    int dwn = 0; const int *dwv = NULL;
+    int dwc = lazy_pipe_run_stage_lead(c, blk, g_indent + 2, &dwn, &dwv);
+    if (dwn >= 1) {
+      Buf cb = {0};
+      lazy_stage_cond(c, dwv[dwn - 1], dwc, g_indent + 2, &cb);
+      emit_indent(g_pre, g_indent + 2);
+      buf_printf(g_pre, "if (%s) continue;\n", cb.p ? cb.p : "0");
+      free(cb.p);
+    }
+    emit_indent(g_pre, g_indent + 2);
+    buf_printf(g_pre, "_t%d = 0;\n", op->cnt);
+    emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "}\n");
+    return;
+  }
+
+  emit_lazy_item_binds(c, blk, P->vbuf, op->kind == OP_FILTER ? "0" : *pair, g_indent + 1);
+  int bn = 0; const int *bb = NULL;
+  int carrier = lazy_pipe_run_stage_lead(c, blk, g_indent + 1, &bn, &bb);
+  if (bn < 1) return;
+
+  if (op->kind == OP_UNIQ) {
+    /* the block's answer is the key; the element passes on as it was */
+    Buf eb = {0};
+    lazy_stage_value(c, bb[bn - 1], carrier, g_indent + 1, &eb);
+    emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "if (!sp_eqlset_insert(&_t%d, %s)) continue;\n", op->cnt, eb.p ? eb.p : "sp_box_nil()");
+    free(eb.p);
+  }
+  else if (op->kind == OP_MAP || op->kind == OP_FILTERMAP) {
+    Buf eb = {0};
+    lazy_stage_value(c, bb[bn - 1], carrier, g_indent + 1, &eb);
+    emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "%s = %s;\n", P->vbuf, eb.p ? eb.p : "sp_box_nil()");
+    free(eb.p);
+    *pair = "0";
+    if (op->kind == OP_FILTERMAP) {
+      /* map, then drop a falsy result */
+      emit_indent(g_pre, g_indent + 1);
+      buf_printf(g_pre, "if (!sp_poly_truthy(%s)) continue;\n", P->vbuf);
+    }
+  }
+  else if (op->kind == OP_FLATMAP) {
+    /* splice an array result element-wise into the result (a non-array
+       result pushes as itself), honoring the terminal count, then skip the
+       shared tail push. Only ever the last-applied stage (oi == 0). */
+    Buf eb = {0};
+    lazy_stage_value(c, bb[bn - 1], carrier, g_indent + 1, &eb);
+    int tfm = ++g_tmp, tfj = ++g_tmp;
+    emit_indent(g_pre, g_indent + 1);
+    emit_root_rbval(g_pre, tfm, eb.p, "\n"); free(eb.p);
+    /* a program object answering #to_ary splices as that Array, and one
+       whose to_ary gives a non-Array is CRuby's TypeError (the eager
+       flat_map's rule) */
+    emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "_t%d = sp_poly_ary_operand(_t%d);\n", tfm, tfm);
+    emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "if (_t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id)) {\n", tfm, tfm);
+    emit_indent(g_pre, g_indent + 2);
+    buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_poly_length(_t%d)%s; _t%d++)\n", tfj, tfj, tfm, P->cbuf, tfj);
+    if (P->is_each) {
+      char item[64]; snprintf(item, sizeof item, "sp_poly_arr_get(_t%d, _t%d)", tfm, tfj);
+      emit_lazy_each_step(c, P->each_blk, item, "0", g_indent + 3);
+    }
+    else {
+      emit_indent(g_pre, g_indent + 3);
+      buf_printf(g_pre, "sp_PolyArray_push(_t%d, sp_poly_arr_get(_t%d, _t%d));\n", P->tres, tfm, tfj);
+    }
+    emit_indent(g_pre, g_indent + 1);
+    buf_puts(g_pre, "}\n");
+    emit_indent(g_pre, g_indent + 1);
+    buf_puts(g_pre, "else ");
+    if (P->is_each) {
+      char item[24]; snprintf(item, sizeof item, "_t%d", tfm);
+      buf_puts(g_pre, "\n");
+      emit_lazy_each_step(c, P->each_blk, item, "0", g_indent + 2);
+    }
+    else buf_printf(g_pre, "sp_PolyArray_push(_t%d, _t%d);\n", P->tres, tfm);
+    emit_indent(g_pre, g_indent + 1);
+    buf_puts(g_pre, "continue;\n");
+  }
+  else {
+    Buf cb = {0};
+    lazy_stage_cond(c, bb[bn - 1], carrier, g_indent + 1, &cb);
+    emit_indent(g_pre, g_indent + 1);
+    if (op->kind == OP_TAKEWHILE)
+      buf_printf(g_pre, "if (!(%s)) break;\n", cb.p ? cb.p : "0");
+    else if (op->negate)
+      buf_printf(g_pre, "if (%s) continue;\n", cb.p ? cb.p : "0");
+    else
+      buf_printf(g_pre, "if (!(%s)) continue;\n", cb.p ? cb.p : "0");
+    free(cb.p);
+  }
+}
+
+/* Emit the terminal step, close the loop and any Enumerator/zip runs, flush
+   any trailing each_slice chunk, and write the result expression into b. */
+static void lazy_pipe_emit_epilogue(const LazyPipeCtx *P, Buf *b) {
+  /* (each's block takes the item as the Lazy hands it, a with_index pair
+     packed in one value; each_with_index's yields the pair as two values,
+     a lone |x| taking the item) */
+  if (P->is_each)
+    emit_lazy_each_step(P->c, P->each_blk, P->vbuf, sp_streq(P->tname, "each_with_index") ? "SP_PAIR_EACH" : "0", g_indent + 1);
+  else {
+    emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "sp_PolyArray_push(_t%d, %s);\n", P->tres, P->vbuf);
+  }
+  emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
+  if (P->tenum) {
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "sp_enum_run_close(_t%d, _t%d);\n", P->tenum, P->tenum_fib);
+  }
+  for (int oi = 0; oi < P->nops; oi++) {
+    if (P->ops[oi].kind != OP_ZIP) continue;
+    int zc; nt_call_args(P->nt, P->ops[oi].arg, &zc);
+    for (int k = 0; k < zc; k++) {
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "sp_enum_run_close(_t%d, _t%d);\n", P->ops[oi].lim + 3 * k, P->ops[oi].lim + 3 * k + 1);
+    }
+  }
+  for (int oi = 0; oi < P->nops; oi++) {
+    if (P->ops[oi].kind != OP_EACHSLICE) continue;
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "if (sp_PolyArray_length(_t%d) > 0%s) sp_PolyArray_push(_t%d, sp_box_poly_array(_t%d));\n",
+               P->ops[oi].cnt, P->cbuf, P->tres, P->ops[oi].cnt);
+  }
+  /* each answers nil */
+  if (P->is_each) buf_puts(b, "sp_box_nil()");
+  /* bare `first` yields the element itself, nil when the chain ran dry */
+  else if (P->is_first && P->count_node < 0)
+    buf_printf(b, "(sp_PolyArray_length(_t%d) ? sp_PolyArray_get(_t%d, 0) : sp_box_nil())", P->tres, P->tres);
+  else buf_printf(b, "_t%d", P->tres);
+}
+
+static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  /* `first(n)` / `to_a` / `force` force the lazy chain; `take(n)` stays lazy in
+     CRuby (returns another Lazy) so it is not a forcing terminal here. */
+  /* ...and `each { }` runs its block on each item the stages pass */
+  int is_each = an_lazy_each_fuses(c, id);
+  if (!an_lazy_terminal_fuses(nt, id) && !is_each) return 0;
+
+  LazyPipeCtx P = {
+    .c = c, .nt = nt, .id = id,
+    .is_each = is_each,
+    .each_blk = is_each ? nt_ref(nt, id, "block") : -1,
+    .tname = nt_str(nt, id, "name"),
+    .count_node = -1, .lazy_src = -1,
+    .right = -1, .left_n = -1, .trange = -1,
+    .tn = -1, .thi = -1, .tsrc = -1,
+  };
+  P.is_first = is_lazy_first(P.tname);
+  P.is_toa = is_lazy_force(P.tname);
+  P.has_count = P.is_first;
+
+  int recv0 = nt_ref(nt, id, "receiver");
+  /* the chain may be held in a variable (`p = src.lazy.select{}; p.first(n)`);
+     resolve the alias to its lazy chain and fuse it inline (#2932) */
+  int recv = lazy_resolve_chain(c, recv0);
+  /* a chain held in a local built outside the instance_eval block this
+     terminal is in reads the self it was built under; the count is the
+     block's own, unless the terminal is outside the block too (ie_self_outside) */
+  CgSelfState ie_in = g_cg.self, ie_out = {0}, ie_tout = {0};
+  int ie_sw = recv != recv0 ? ie_self_outside(c, recv, &ie_out) : 0, ie_mv = 0;
+  int ie_cnt = ie_sw && !ie_self_outside(c, id, &ie_tout);
+  if (ie_sw) { g_cg.self = ie_out; ie_frame_scope(c, ie_sw, 1, &ie_mv); }
+
+  /* bare `first` is first(1) unwrapped to the single element (#2994) */
+  if (P.is_first) {
+    int ar = nt_ref(nt, id, "arguments");
+    int ac = 0; const int *av = ar >= 0 ? nt_arr(nt, ar, "arguments", &ac) : NULL;
+    if (ac == 1) P.count_node = av[0];
+  }
+
+  if (!lazy_pipe_collect_ops(&P, recv)) return 0;
+  lazy_pipe_bind_hoisted_src(&P);
+  if (!lazy_pipe_classify_src(&P)) return 0;
+  lazy_pipe_emit_stage_inits(&P, ie_cnt, ie_sw, &ie_in, &ie_out, &ie_mv);
+
+  const char *pair = lazy_pipe_emit_loop_head(&P);
   /* A stage's block runs when the chain is forced, after the call that
      took it returned: its `break` is CRuby's LocalJumpError wherever the
      chain is, not a C break out of the pipeline's loop. */
   int sv_ljump = g_cg.loop.ljump_block;
   /* ops are collected terminal-first; apply them source-first. */
-  for (int oi = nops - 1; oi >= 0; oi--) {
-    /* Blockless counter stages have no block to bind -- apply and skip the
-       block machinery. take counts accepted items against the source loop's
-       limit. drop consumes (skips) the first n elements. */
-    if (ops[oi].kind == OP_TAKE) {
-      emit_indent(g_pre, g_indent + 1);
-      buf_printf(g_pre, "_t%d++;\n", ops[oi].cnt);
-      continue;
-    }
-    if (ops[oi].kind == OP_DROP) {
-      emit_indent(g_pre, g_indent + 1);
-      buf_printf(g_pre, "if (_t%d < _t%d) { _t%d++; continue; }\n", ops[oi].cnt, ops[oi].lim, ops[oi].cnt);
-      continue;
-    }
-    if (ops[oi].kind == OP_EACHSLICE) {
-      /* group the stream into boxed n-element chunks; only ever the
-         terminal-adjacent stage (oi == 0), so it owns the result push */
-      emit_indent(g_pre, g_indent + 1);
-      buf_printf(g_pre, "sp_PolyArray_push(_t%d, %s);\n", ops[oi].cnt, vbuf);
-      emit_indent(g_pre, g_indent + 1);
-      buf_printf(g_pre, "if (sp_PolyArray_length(_t%d) >= _t%d) {\n", ops[oi].cnt, ops[oi].lim);
-      emit_indent(g_pre, g_indent + 2);
-      buf_printf(g_pre, "sp_PolyArray_push(_t%d, sp_box_poly_array(_t%d));\n", tres, ops[oi].cnt);
-      emit_indent(g_pre, g_indent + 2);
-      buf_printf(g_pre, "_t%d = sp_PolyArray_new();\n", ops[oi].cnt);
-      emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "}\n");
-      emit_indent(g_pre, g_indent + 1);
-      buf_puts(g_pre, "continue;\n");
-      continue;
-    }
-    if (ops[oi].kind == OP_WITHINDEX) {
-      emit_indent(g_pre, g_indent + 1);
-      buf_puts(g_pre, "{ sp_PolyArray *_w = sp_PolyArray_new(); SP_GC_ROOT(_w);\n");
-      emit_indent(g_pre, g_indent + 2);
-      buf_printf(g_pre, "sp_PolyArray_push(_w, %s); sp_PolyArray_push(_w, sp_box_int(_t%d++));\n",
-                 vbuf, ops[oi].cnt);
-      emit_indent(g_pre, g_indent + 2);
-      buf_printf(g_pre, "%s = sp_box_poly_array(_w); }\n", vbuf);
-      pair = "SP_PAIR_EACH";
-      continue;
-    }
-    if (ops[oi].kind == OP_EACHCONS) {
-      /* sliding n-window of the stream: keep the last n elements rolling;
-         an incomplete window skips this element, a full one becomes the
-         running value (a boxed COPY -- the window keeps rolling) for the
-         later stages / the terminal push. */
-      emit_indent(g_pre, g_indent + 1);
-      buf_printf(g_pre, "sp_PolyArray_push(_t%d, %s);\n", ops[oi].cnt, vbuf);
-      emit_indent(g_pre, g_indent + 1);
-      buf_printf(g_pre, "if (sp_PolyArray_length(_t%d) > _t%d) sp_PolyArray_shift(_t%d);\n",
-                 ops[oi].cnt, ops[oi].lim, ops[oi].cnt);
-      emit_indent(g_pre, g_indent + 1);
-      buf_printf(g_pre, "if (sp_PolyArray_length(_t%d) < _t%d) continue;\n",
-                 ops[oi].cnt, ops[oi].lim);
-      emit_indent(g_pre, g_indent + 1);
-      buf_printf(g_pre, "{ sp_PolyArray *_w = sp_PolyArray_new(); SP_GC_ROOT(_w);\n");
-      emit_indent(g_pre, g_indent + 2);
-      buf_printf(g_pre, "for (sp_int _k = 0; _k < _t%d; _k++) sp_PolyArray_push(_w, sp_PolyArray_get(_t%d, _k));\n",
-                 ops[oi].lim, ops[oi].cnt);
-      emit_indent(g_pre, g_indent + 2);
-      buf_printf(g_pre, "%s = sp_box_poly_array(_w); }\n", vbuf);
-      pair = "0";
-      continue;
-    }
-    int blk = ops[oi].block;
-    g_cg.loop.ljump_block = blk;
-    if (ops[oi].kind == OP_DROPWHILE) {
-      /* Bind and run the predicate until it first accepts an item. */
-      emit_indent(g_pre, g_indent + 1);
-      buf_printf(g_pre, "if (_t%d) {\n", ops[oi].cnt);
-      emit_lazy_item_binds(c, blk, vbuf, pair, g_indent + 2);
-      int dwb = nt_ref(nt, blk, "body");
-      int dwn = 0; const int *dwv = dwb >= 0 ? nt_arr(nt, dwb, "body", &dwn) : NULL;
-      int dwc = dwn >= 1 && vp_first_jump(nt, blk, VJ_NEXT) >= 0 ? ++g_tmp : 0;
-      if (dwc) emit_lazy_next_carrier(c, dwb, dwc, g_indent + 2);
-      else emit_iter_step_lead(c, dwb, dwn - 1, g_pre, g_indent + 2);
-      if (dwn >= 1) {
-        Buf cb; memset(&cb, 0, sizeof cb);
-        lazy_stage_cond(c, dwv[dwn - 1], dwc, g_indent + 2, &cb);
-        emit_indent(g_pre, g_indent + 2);
-        buf_printf(g_pre, "if (%s) continue;\n", cb.p ? cb.p : "0");
-        free(cb.p);
-      }
-      emit_indent(g_pre, g_indent + 2);
-      buf_printf(g_pre, "_t%d = 0;\n", ops[oi].cnt);
-      emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "}\n");
-      continue;
-    }
-    emit_lazy_item_binds(c, blk, vbuf, ops[oi].kind == OP_FILTER ? "0" : pair, g_indent + 1);
-    int bbody = nt_ref(nt, blk, "body");
-    int bn = 0; const int *bb = bbody >= 0 ? nt_arr(nt, bbody, "body", &bn) : NULL;
-    int carrier = bn >= 1 && vp_first_jump(nt, blk, VJ_NEXT) >= 0 ? ++g_tmp : 0;
-    if (carrier) emit_lazy_next_carrier(c, bbody, carrier, g_indent + 1);
-    else emit_iter_step_lead(c, bbody, bn - 1, g_pre, g_indent + 1);
-    if (bn < 1) continue;
-    if (ops[oi].kind == OP_MAP) {
-      Buf eb; memset(&eb, 0, sizeof eb);
-      lazy_stage_value(c, bb[bn - 1], carrier, g_indent + 1, &eb);
-      emit_indent(g_pre, g_indent + 1);
-      buf_printf(g_pre, "%s = %s;\n", vbuf, eb.p ? eb.p : "sp_box_nil()"); free(eb.p);
-      pair = "0";
-    }
-    else if (ops[oi].kind == OP_FILTERMAP) {
-      /* map, then drop a falsy result */
-      Buf eb; memset(&eb, 0, sizeof eb);
-      lazy_stage_value(c, bb[bn - 1], carrier, g_indent + 1, &eb);
-      emit_indent(g_pre, g_indent + 1);
-      buf_printf(g_pre, "%s = %s;\n", vbuf, eb.p ? eb.p : "sp_box_nil()"); free(eb.p);
-      pair = "0";
-      emit_indent(g_pre, g_indent + 1);
-      buf_printf(g_pre, "if (!sp_poly_truthy(%s)) continue;\n", vbuf);
-    }
-    else if (ops[oi].kind == OP_FLATMAP) {
-      /* splice an array result element-wise into the result (a non-array
-         result pushes as itself), honoring the terminal count, then skip the
-         shared tail push. Only ever the last-applied stage (oi == 0). */
-      Buf eb; memset(&eb, 0, sizeof eb);
-      lazy_stage_value(c, bb[bn - 1], carrier, g_indent + 1, &eb);
-      int tfm = ++g_tmp, tfj = ++g_tmp;
-      emit_indent(g_pre, g_indent + 1);
-      emit_root_rbval(g_pre, tfm, eb.p, "\n"); free(eb.p);
-      /* a program object answering #to_ary splices as that Array, and one
-         whose to_ary gives a non-Array is CRuby's TypeError (the eager
-         flat_map's rule) */
-      emit_indent(g_pre, g_indent + 1);
-      buf_printf(g_pre, "_t%d = sp_poly_ary_operand(_t%d);\n", tfm, tfm);
-      emit_indent(g_pre, g_indent + 1);
-      buf_printf(g_pre, "if (_t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id)) {\n", tfm, tfm);
-      emit_indent(g_pre, g_indent + 2);
-      buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_poly_length(_t%d)%s; _t%d++)\n", tfj, tfj, tfm, cbuf, tfj);
-      if (is_each) {
-        char item[64]; snprintf(item, sizeof item, "sp_poly_arr_get(_t%d, _t%d)", tfm, tfj);
-        emit_lazy_each_step(c, each_blk, item, "0", g_indent + 3);
-      }
-      else {
-        emit_indent(g_pre, g_indent + 3);
-        buf_printf(g_pre, "sp_PolyArray_push(_t%d, sp_poly_arr_get(_t%d, _t%d));\n", tres, tfm, tfj);
-      }
-      emit_indent(g_pre, g_indent + 1);
-      buf_puts(g_pre, "}\n");
-      emit_indent(g_pre, g_indent + 1);
-      buf_puts(g_pre, "else ");
-      if (is_each) {
-        char item[24]; snprintf(item, sizeof item, "_t%d", tfm);
-        buf_puts(g_pre, "\n");
-        emit_lazy_each_step(c, each_blk, item, "0", g_indent + 2);
-      }
-      else buf_printf(g_pre, "sp_PolyArray_push(_t%d, _t%d);\n", tres, tfm);
-      emit_indent(g_pre, g_indent + 1);
-      buf_puts(g_pre, "continue;\n");
-    }
-    else {
-      Buf cb; memset(&cb, 0, sizeof cb);
-      lazy_stage_cond(c, bb[bn - 1], carrier, g_indent + 1, &cb);
-      emit_indent(g_pre, g_indent + 1);
-      if (ops[oi].kind == OP_TAKEWHILE)
-        buf_printf(g_pre, "if (!(%s)) break;\n", cb.p ? cb.p : "0");
-      else if (ops[oi].negate)
-        buf_printf(g_pre, "if (%s) continue;\n", cb.p ? cb.p : "0");
-      else
-        buf_printf(g_pre, "if (!(%s)) continue;\n", cb.p ? cb.p : "0");
-      free(cb.p);
-    }
-  }
+  for (int oi = P.nops - 1; oi >= 0; oi--)
+    lazy_pipe_emit_stage_body(&P, &P.ops[oi], &pair);
   g_cg.loop.ljump_block = sv_ljump;
-  /* (each's block takes the item as the Lazy hands it, a with_index pair
-     packed in one value; each_with_index's yields the pair as two values,
-     a lone |x| taking the item) */
-  if (is_each) emit_lazy_each_step(c, each_blk, vbuf, sp_streq(tname, "each_with_index") ? "SP_PAIR_EACH" : "0", g_indent + 1);
-  else {
-    emit_indent(g_pre, g_indent + 1);
-    buf_printf(g_pre, "sp_PolyArray_push(_t%d, %s);\n", tres, vbuf);
-  }
-  emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
-  if (tenum) {
-    emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "sp_enum_run_close(_t%d, _t%d);\n", tenum, tenum_fib);
-  }
-  for (int oi = 0; oi < nops; oi++) {
-    if (ops[oi].kind != OP_EACHSLICE) continue;
-    emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "if (sp_PolyArray_length(_t%d) > 0%s) sp_PolyArray_push(_t%d, sp_box_poly_array(_t%d));\n",
-               ops[oi].cnt, cbuf, tres, ops[oi].cnt);
-  }
-  /* each answers nil */
-  if (is_each) buf_puts(b, "sp_box_nil()");
-  /* bare `first` yields the element itself, nil when the chain ran dry */
-  else if (is_first && count_node < 0)
-    buf_printf(b, "(sp_PolyArray_length(_t%d) ? sp_PolyArray_get(_t%d, 0) : sp_box_nil())", tres, tres);
-  else buf_printf(b, "_t%d", tres);
+
+  lazy_pipe_emit_epilogue(&P, b);
   return 1;
 }

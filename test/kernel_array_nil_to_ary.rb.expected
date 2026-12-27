@@ -1,0 +1,10 @@
+[:x]
+[1, 2, 3]
+[:h]
+[[1, 2]]
+[:s]
+["a"]
+10
+[:m]
+TypeError: can't convert B to Array (B#to_ary gives Integer)
+[:y]

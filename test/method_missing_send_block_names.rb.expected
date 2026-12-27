@@ -1,0 +1,15 @@
+[1, false]
+2
+60
+:no_block
+1
+2
+:done
+[4, nil]
+[5, :called]
+[6, nil]
+"a"
+"B"
+[7, false]
+18
+[9, false]

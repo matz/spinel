@@ -1,0 +1,6 @@
+own send [:private]
+1
+own send [:private]
+2
+own private []
+1

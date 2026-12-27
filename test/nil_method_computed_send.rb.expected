@@ -1,0 +1,10 @@
+4
+:nil_succ
+false
+:nil_empty
+1
+["q", "y"]
+[3, 1.5]
+"n2"
+TypeError
+"String can't be coerced into Float"

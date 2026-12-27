@@ -1,0 +1,9 @@
+[true, false, nil, [:@n], false]
+[true, true, 0, [:@n], false]
+2
+ArgumentError
+[true, true, 0, [:@hidden], true]
+1
+[1, 2]
+false
+:x

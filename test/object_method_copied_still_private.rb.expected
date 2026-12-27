@@ -1,0 +1,9 @@
+1
+2
+6
+8
+private method 'bump' called for an instance of Y
+private method 'bump' called for an instance of K
+private method 'bump' called for nil
+private method 'bump' called for an instance of Integer
+6

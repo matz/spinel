@@ -1,0 +1,7 @@
+spinel: Time.now: rebinding a builtin singleton method captured by an alias is not supported
+Time
+Time
+spinel: Dir.exist?: rebinding a builtin singleton method captured by an alias is not supported
+true
+private of a method whose name is known only at run time (use a literal Symbol or String)
+"a\\.b"

@@ -266,8 +266,8 @@ static inline sp_IntArray *sp_range_to_ia_first(sp_Range r, sp_int n){
 static inline sp_int sp_flt_range_bound(sp_float f, int up){
   if(f!=f)return up?INTPTR_MIN+1:INTPTR_MAX-1;
   f=up?floor(f):ceil(f);
-  if(f>=9.2233720368547758e18)return INTPTR_MAX;
-  if(f<=-9.2233720368547758e18)return INTPTR_MIN+1;
+  if(f>=-(sp_float)INTPTR_MIN)return INTPTR_MAX;
+  if(f<=(sp_float)INTPTR_MIN)return INTPTR_MIN+1;
   return (sp_int)f;
 }
 /* Last enumerated element (== first for an empty range), and the min/max of the

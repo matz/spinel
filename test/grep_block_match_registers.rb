@@ -25,3 +25,10 @@ p $~
 "zz9" =~ /(9)/
 p ["k1", "zz"].grep(r) { $1 }
 p $1
+# a block handed on leaves the caller's $~ alone
+def relay(a, r, &b) = a.grep(r, &b)
+"zz9" =~ /z(\d)/
+p relay(["k3", "k4"], /k(\d)/) { |x| x.upcase }
+p $1
+def each_g(a) = a.grep(/k(\d)/) { |x| [x, $1] }
+p each_g(["k3", "q"])

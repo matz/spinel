@@ -1,0 +1,18 @@
+true
+true
+1
+4
+5
+3
+:nil_eq
+:nil_eq
+[1]
+"nil abs"
+:nil_succ
+1
+1
+0
+0
+[:n, 2]
+[:n, 600]
+[:n, -1]

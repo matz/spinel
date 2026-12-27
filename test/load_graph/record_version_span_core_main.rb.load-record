@@ -36,8 +36,8 @@ entity Chime: owner main leaf Chime
 entity Fizz: owner main leaf Fizz
 const Chime: write#1
 Chime#ring: def#2 runs=#12 end=yes
-ZeroDivisionError#ring: def#4 runs=#12 def#20 runs=#12 end=yes
-Integer#ring: def#6 runs=#12 def#22 runs=#12 end=yes
+ZeroDivisionError#ring: def#4 runs=#12 def#20 runs=#20 end=yes
+Integer#ring: def#6 runs=#12 def#22 runs=#22 end=yes
 const Fizz: write#7
 Fizz#ring: def#8 runs=#25 def#24 runs=#25 end=yes
 main#divide: def#9 private end=yes
@@ -54,8 +54,8 @@ extent def ring line 12: from=#12 sure=never count=many kept=no
 extent def ring line 16: from=#12 sure=never count=many kept=no
 extent def ring line 20: from=#25 sure=never count=many kept=no
 extent def divide line 23: from=#11 sure=never count=many kept=no
-extent def ring line 44: from=#12 sure=never count=many kept=no
-extent def ring line 48: from=#12 sure=never count=many kept=no
+extent def ring line 44: from=#20 sure=never count=many kept=no
+extent def ring line 48: from=#22 sure=never count=many kept=no
 extent def ring line 52: from=#25 sure=never count=many kept=no
 extent def __int_ring__0 line 16: from=never sure=never count=zero kept=no
 extent def __int_ring__1 line 48: from=never sure=never count=zero kept=no

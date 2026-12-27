@@ -1,0 +1,33 @@
+[1]
+[1, 2, 3]
+[2, 3]
+receiver expression NoMethodError: undefined method 'each' for an instance of Range
+nil
+first(1) NoMethodError: undefined method 'each' for an instance of Range
+first 1
+last 3
+map NoMethodError: undefined method 'each' for an instance of Range
+select NoMethodError: undefined method 'each' for an instance of Range
+sort NoMethodError: undefined method 'each' for an instance of Range
+min 1
+reduce NoMethodError: undefined method 'each' for an instance of Range
+inject NoMethodError: undefined method 'each' for an instance of Range
+entries NoMethodError: undefined method 'each' for an instance of Range
+first(1) [4]
+first 4
+last 5
+map [4, 5]
+select [4, 5]
+sort [4, 5]
+min 4
+reduce 9
+inject 9
+entries [4, 5]
+arg
+sum(1) 7
+arg
+sum(0.5) NoMethodError: undefined method 'each' for an instance of Range
+arg
+sum(1) 7
+arg
+sum(0.5) 6.5

@@ -1,8 +1,8 @@
 class DroppedTypes
-meth c - -
-meth d - -
-meth e - -
+meth c -void -
+meth d -void -
+meth e -void -
 meth f - int,string
-meth g - -
-meth h - -
+meth g -void -
+meth h -void -
 meth kept int int

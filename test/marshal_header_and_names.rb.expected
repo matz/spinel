@@ -1,0 +1,17 @@
+TypeError: incompatible marshal file format (can't be read)
+	format version 4.8 required; 98.97 given
+TypeError: incompatible marshal file format (can't be read)
+	format version 4.8 required; 4.9 given
+TypeError: incompatible marshal file format (can't be read)
+	format version 4.8 required; 5.8 given
+1
+ArgumentError: marshal data too short
+[4, 8]
+TypeError: no _dump_data is defined for class Proc
+TypeError: can't dump anonymous class #<Class:0x>
+#<struct K2 b=3>
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+#<data D a=5, b=2>
+#<data D a=1, b=2>
+ArgumentError: wrong number of arguments (given 1, expected 0)

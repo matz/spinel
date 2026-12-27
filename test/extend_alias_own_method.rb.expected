@@ -1,0 +1,19 @@
+own module x Base
+module x Base
+module y Base
+other
+module x Other
+module x Plain
+module x Sub
+sub own module x Sub
+A-B
+a,z
+true
+"module m Base"
+chained parent
+child chained parent
+hook own inner
+own hook own inner
+got 1,2
+true
+"own"

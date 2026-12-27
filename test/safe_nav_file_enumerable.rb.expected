@@ -1,0 +1,14 @@
+nil
+[2, 2]
+nil
+"a\n"
+nil
+nil
+["b\n"]
+nil
+[["a\n", 0], ["b\n", 1]]
+nil
+"a\nb\n"
+nil
+true
+NoMethodError

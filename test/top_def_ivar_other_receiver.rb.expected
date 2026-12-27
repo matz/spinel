@@ -1,0 +1,22 @@
+1
+nil
+2
+nil
+nil
+nil
+nil
+nil
+FrozenError
+"can't modify frozen Integer: 5"
+true
+3
+3
+2
+2
+nil
+3
+3
+[:@k, :@seen]
+1
+[1, 7]
+nil

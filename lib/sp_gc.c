@@ -89,6 +89,8 @@ sp_RbVal (*sp_obj_each_a_fn)(sp_RbVal) = NULL;
 sp_RbVal (*sp_obj_each_gen_fn)(sp_RbVal) = NULL;
 int (*sp_obj_yields_pair_fn)(sp_RbVal) = NULL;
 sp_RbVal (*sp_obj_to_ary_fn)(sp_RbVal) = NULL;
+int (*sp_obj_has_to_ary_fn)(sp_RbVal) = NULL;
+sp_RbVal (*sp_obj_missing_to_str_fn)(sp_RbVal) = NULL;
 sp_RbVal (*sp_obj_dig_fn)(sp_RbVal, sp_int, const sp_RbVal *, int *) = NULL;
 sp_RbVal (*sp_obj_deconstruct_fn)(sp_RbVal) = NULL;
 int (*sp_obj_is_data_fn)(int) = NULL;
@@ -98,6 +100,8 @@ sp_RbVal (*sp_obj_to_s_fn)(int cls_id, void *p, int *found) = NULL;
 sp_RbVal (*sp_builtin_display_fn)(sp_RbVal v, int inspect, int *found) = NULL;
 sp_int (*sp_obj_to_int_fn)(int cls_id, void *p, int *ok) = NULL;
 sp_RbVal (*sp_obj_to_str_fn)(int cls_id, void *p, int *found) = NULL;
+sp_RbVal (*sp_join_asked_fn)(int cls_id, void *p, int *found) = NULL;
+int sp_join_has_to_str = 0;
 const char *(*sp_bm_desc_fn)(void *bm) = NULL;
 const char *(*sp_obj_to_path_fn)(int cls_id, void *p) = NULL;
 sp_RbVal (*sp_root_conv_fn)(int which, sp_RbVal self, int *found) = NULL;
@@ -107,6 +111,7 @@ int (*sp_bsub_cls_fn)(sp_RbVal v) = NULL;
 int (*sp_builtin_cmp_fn)(sp_RbVal a, sp_RbVal b, sp_int *c, sp_bool *ok) = NULL;
 sp_bool (*sp_time_hash_fn)(sp_RbVal v, sp_int *h) = NULL;
 void (*sp_time_cmp_check_fn)(sp_RbVal a, sp_RbVal b) = NULL;
+sp_bool (*sp_time_user_eq_fn)(void *a, void *b) = NULL;
 int (*sp_blank_slate_fn)(int cls_id, const char *m) = NULL;
 int (*sp_cls_visible_fn)(int cls_id) = NULL;
 int (*sp_cls_reopen_fn)(int bid) = NULL;
@@ -114,6 +119,7 @@ int (*sp_class_le_id_fn)(int sub, int super) = NULL;
 sp_RbVal (*sp_class_cmp_fn)(sp_RbVal a, sp_RbVal b) = NULL;
 int (*sp_class_kind_of_name_fn)(int cls, const char *name) = NULL;
 int (*sp_class_is_module_fn)(sp_Class c) = NULL;
+int (*sp_class_eq_fn)(sp_RbVal a, sp_RbVal b, sp_bool *eq) = NULL;
 SP_TLS int sp_poly_bsub_ran = 0;
 sp_marshal_vt sp_marshal_v = {0};   /* filled by the generated TU (sp_tu_init) */
 
@@ -650,6 +656,7 @@ void sp_gc_mark(void *obj) {
     unsigned *w=sp_gc_hdr_flags(h);unsigned o=SP_ATOMIC_LOAD(w,__ATOMIC_RELAXED);
     if((o&SP_GC_FL_MARK_MASK)==sp_gc_mark_gen)return;
     if(sp_gc_minor&&(o&SP_GC_FL_OLD))return;
+    if(SP_UNLIKELY(sp_gc_hdr_is_static(h)))return;
     is_slab=sp_slab_owns(h);
     for(;;){
       unsigned nw=(o&~SP_GC_FL_MARK_MASK)|sp_gc_mark_gen;
@@ -662,7 +669,7 @@ void sp_gc_mark(void *obj) {
   }
   else
 #endif
-  {if(h->marked==sp_gc_mark_gen)return;if(sp_gc_minor&&h->old)return;h->marked=sp_gc_mark_gen;sp_gc_mkl_marked++;sp_gc_mkl_bytes+=h->size;is_slab=sp_slab_owns(h);if(!h->old){sp_gc_mkl_young+=h->size;was_young=1;if(sp_gc_conc_promote||is_slab)h->old=1;/* promoted here, under the barrier: concurrent sweep and slab sweeps never write this bit */}}
+  {if(h->marked==sp_gc_mark_gen)return;if(sp_gc_minor&&h->old)return;if(SP_UNLIKELY(sp_gc_hdr_is_static(h)))return;h->marked=sp_gc_mark_gen;sp_gc_mkl_marked++;sp_gc_mkl_bytes+=h->size;is_slab=sp_slab_owns(h);if(!h->old){sp_gc_mkl_young+=h->size;was_young=1;if(sp_gc_conc_promote||is_slab)h->old=1;/* promoted here, under the barrier: concurrent sweep and slab sweeps never write this bit */}}
   /* A slab object: its generation is a bit in its chunk, and the mark is what
      promotes it -- the sweep reads the bitmaps and never this header. The
      header's `old` bit was already set above along with the mark stamp. */
@@ -1354,7 +1361,9 @@ void sp_fin_set_runner(void (*f)(int64_t)) {
    (an immediate or a borrowed byte view) is matched by its bits and
    keeps its finalizer until exit, which is when its storage goes too. */
 static void sp_fin_ident(sp_RbVal obj, void **p, int *tag, uint64_t *bits) {
-  *p = (obj.tag == SP_TAG_OBJ) ? obj.v.p : NULL;
+  int header = obj.tag == SP_TAG_OBJ && obj.cls_id != SP_BUILTIN_FOREIGN_PTR && obj.cls_id != SP_BUILTIN_REGEX &&
+               obj.cls_id != SP_BUILTIN_ARGF && obj.cls_id != SP_BUILTIN_ENV;   /* (as sp_mark_rbval has it) */
+  *p = header ? obj.v.p : NULL;
   *tag = (int)obj.tag;
   *bits = 0;
   memcpy(bits, &obj.v, sizeof obj.v < sizeof *bits ? sizeof obj.v : sizeof *bits);
@@ -1399,15 +1408,12 @@ sp_int sp_fin_unregister_one(sp_RbVal obj) {
 
 /* After the mark, before any sweep: which watched objects does this cycle
    free? A full cycle frees anything unmarked; a minor one only the young. */
+static int sp_ivt_key_live(const void *obj, int full);   /* below */
 static void sp_fin_after_mark(int full) {
   int keep = 0;
   for (int i = 0; i < sp_fin_n; i++) {
     void *p = sp_fin_tab[i].obj;
-    int live = 1;
-    if (p) {
-      sp_gc_hdr *h = (sp_gc_hdr *)p - 1;
-      live = full ? (h->marked == sp_gc_mark_gen) : (h->old || h->marked == sp_gc_mark_gen);
-    }
+    int live = !p || sp_ivt_key_live(p, full);   /* (the main thread and its first Fiber are static) */
     if (live) sp_fin_tab[keep++] = sp_fin_tab[i];
     else sp_fin_push_pending(sp_fin_tab[i].idx);
   }
@@ -1563,6 +1569,7 @@ static int sp_ivt_key_live(const void *obj, int full) {
   unsigned char pm = ((const unsigned char *)obj)[-1];
   if (pm == SP_STR_MARKER_STATIC || pm == SP_STR_MARKER_PAYLOAD || pm == SP_STR_MARKER_RETIRED || pm == SP_STR_MARKER_FROZEN || pm == SP_STR_MARKER_STATIC_HDR) return 1;
   const sp_gc_hdr *h = (const sp_gc_hdr *)obj - 1;
+  if (sp_gc_hdr_is_static(h)) return 1;   /* a static literal: never stamped, never freed */
   return full ? h->marked == sp_gc_mark_gen : (h->old || h->marked == sp_gc_mark_gen);
 }
 
@@ -1626,15 +1633,24 @@ static sp_fd_retired_t sp_fd_retired[1];
 #define SP_FD_RETIRED_LISTS 1
 #endif
 static int sp_fd_nretired;   /* any list non-empty since the last full sweep */
-/* The bytes the lists hold. Past SP_FD_RETIRED_BUDGET a full cycle is due:
-   no minor one frees a retired block, and the growth that made it moved the
-   live count by the difference alone (sp_fd_grow), so the blocks of a
-   String grown and dropped once per request piled up to the next scheduled
-   full cycle, gigabytes at a large live heap. The count is pushed past the
-   trigger once, so the cycle comes where nothing else allocates too. */
+/* The bytes the lists hold. Past a budget a full cycle is due: no minor one
+   frees a retired block, and the growth that made it moved the live count by
+   the difference alone (sp_fd_grow), so the blocks of a String grown and
+   dropped once per request piled up to the next scheduled full cycle,
+   gigabytes at a large live heap. The count is pushed past the trigger once,
+   so the cycle comes where nothing else allocates too.
+   The budget is twice what the old generation held live at the last full
+   cycle (a full cycle's cost grows with what it marks), and at least
+   SP_FD_RETIRED_BUDGET or the object heap's trigger, whichever is smaller.
+   The floor was SP_FD_RETIRED_BUDGET alone: a program with a few MB live,
+   building each page by appending, held 16 MB of retired blocks on top of its
+   trigger between two full cycles, uncounted, and on a heap that small a
+   full cycle costs little more than a minor one. A larger heap keeps the
+   budget it had. */
 #define SP_FD_RETIRED_BUDGET ((size_t)16 << 20)
 static size_t sp_fd_retired_bytes;
 static int sp_fd_retired_kicked;
+size_t sp_fd_retired_held(void) { return SP_GC_CTR_GET(sp_fd_retired_bytes); }
 void sp_fd_retire(char *base, size_t bytes) {
   sp_str_hdr *fh = (sp_str_hdr *)base;
   sp_str_hash_word_store(fh, 0);
@@ -1657,9 +1673,9 @@ void sp_fd_retire(char *base, size_t bytes) {
   if (!sp_fd_nretired) sp_fd_nretired = 1;
   SP_GC_CTR_ADD(sp_fd_retired_bytes, bytes);
   size_t total = SP_GC_CTR_GET(sp_fd_retired_bytes);
-  /* (as much again as the old generation held live at the last full cycle,
-     where that is more: a full cycle's cost grows with what it marks) */
-  size_t budget = 2 * sp_gc_old_live > SP_FD_RETIRED_BUDGET ? 2 * sp_gc_old_live : SP_FD_RETIRED_BUDGET;
+  size_t trigger = SP_GC_CTR_GET(sp_gc_threshold);
+  size_t floor = trigger < SP_FD_RETIRED_BUDGET ? trigger : SP_FD_RETIRED_BUDGET;
+  size_t budget = 2 * sp_gc_old_live > floor ? 2 * sp_gc_old_live : floor;
   /* (workers retire at once: one of them takes the latch and adds the bytes) */
   if (total > budget && !SP_ATOMIC_LOAD(&sp_fd_retired_kicked, __ATOMIC_RELAXED) &&
       !SP_ATOMIC_EXCHANGE(&sp_fd_retired_kicked, 1, __ATOMIC_RELAXED)) {
@@ -1677,9 +1693,22 @@ static void sp_fd_retired_sweep(void) {
     for (int i = 0; i < r->n; i++) {
       sp_str_hdr *fh = (sp_str_hdr *)r->v[i];
       if (fh->hash == (uint64_t)sp_gc_mark_gen) { r->sz[keep] = r->sz[i]; r->v[keep++] = r->v[i]; }
+#ifdef SP_BIG_MAP_MIN
+      else if (r->sz[i] < SP_BIG_MAP_MIN || !sp_big_unmap(r->v[i])) free(r->v[i]);   /* (sp_fd_free) */
+#else
       else free(r->v[i]);
+#endif
     }
     r->n = keep;
+    /* (a burst doubled the list; give the room back once it is mostly empty) */
+    if (r->cap > 64 && r->n < r->cap / 4) {
+      int nc = r->n * 2 > 64 ? r->n * 2 : 64;
+      char **nv = (char **)realloc(r->v, sizeof(char *) * (size_t)nc);
+      if (nv) r->v = nv;
+      size_t *ns = (size_t *)realloc(r->sz, sizeof(size_t) * (size_t)nc);
+      if (ns) r->sz = ns;
+      r->cap = nc;   /* (a shrink that fails leaves the larger block: room for nc either way) */
+    }
   }
   /* (what a view still reaches is kept, and counts toward the next budget) */
   size_t held = 0;
@@ -1797,8 +1826,8 @@ static void sp_gc_collect_body(void){
   { int keep = 0;
     for (int pi = 0; pi < sp_gc_npinned; pi++) {
       sp_gc_hdr *ph = (sp_gc_hdr *)sp_gc_pinned[pi] - 1;
-      int live = full ? (ph->marked == sp_gc_mark_gen)
-                      : (ph->old || ph->marked == sp_gc_mark_gen);
+      int live = sp_gc_hdr_is_static(ph) || (full ? (ph->marked == sp_gc_mark_gen)
+                                                 : (ph->old || ph->marked == sp_gc_mark_gen));
       if (live) sp_gc_pinned[keep++] = sp_gc_pinned[pi];
       else ph->pinned = 0;
     }
@@ -2098,6 +2127,9 @@ static void sp_gc_collect_body(void){
     /* the object heap's own chunks first: what the slab hands back here is
        what malloc_trim used to find in the arena */
     sp_slab_release();
+#ifdef SP_BIG_MAP_MIN
+    sp_big_release();
+#endif
     sp_gc_trim_request();
   }
   SP_GC_PH(sp_gc_ph_trim);

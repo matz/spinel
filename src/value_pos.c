@@ -513,6 +513,11 @@ VpUpKind vp_climb(const NodeTable *nt, const int *par, int node, unsigned flags,
   }
 }
 
+int vp_dropped(const NodeTable *nt, const int *par, int node) {
+  VpUp up;
+  return vp_climb(nt, par, node, VPS_ALL, &up) == VPU_DROPPED;
+}
+
 int vp_up_def(const NodeTable *nt, const VpUp *up) {
   return up->kind == VPU_ENDED && nt_kind(nt, up->parent) == NK_DefNode && nt_ref(nt, up->parent, "body") == up->node
          ? up->parent : -1;

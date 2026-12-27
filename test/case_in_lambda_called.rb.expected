@@ -1,0 +1,18 @@
+:s
+:f
+:two
+:a
+:big_or_nil
+:big_or_nil
+[:in_array, 5]
+:other
+:in_hash
+:other
+:other
+5
+false
+true
+no match
+:nil
+:nil
+arity

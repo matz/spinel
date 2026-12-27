@@ -1,0 +1,11 @@
+TypeError: wrong argument type Object (must respond to :each)
+TypeError: wrong argument type Object (must respond to :each)
+TypeError: wrong argument type Object (must respond to :each)
+TypeError: wrong argument type Object (must respond to :each)
+[[1, 7], [2, 8]]
+TypeError: can't do binary search for String
+TypeError: can't do binary search for String
+IndexError: index -5 out of string
+IndexError: index 3 out of string
+65
+"Abc"

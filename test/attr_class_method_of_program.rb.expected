@@ -1,0 +1,31 @@
+accessor color
+accessor size
+reader shape
+42
+accessor tone
+attr [:left, :right]
+false
+false
+false
+false
+true
+nil
+false
+[]
+reader q
+2
+nil
+1
+true
+3
+note [:n]
+defined [:w]
+audit 7
+false
+false
+false
+1
+true
+3
+chain far
+false

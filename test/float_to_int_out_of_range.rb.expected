@@ -47,7 +47,7 @@ poly inf floor: FloatDomainError: Infinity
 -3
 1200
 "s"
-boxed bignum to_i: RangeError
+18446744073709551615
 kw: float out of Integer range (Bignum promotion pending)
 kwdyn: float out of Integer range (Bignum promotion pending)
 kwstr: float out of Integer range (Bignum promotion pending)

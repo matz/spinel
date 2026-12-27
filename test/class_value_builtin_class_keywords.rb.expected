@@ -1,0 +1,12 @@
+"Regexp"
+ArgumentError: unknown keyword: :zork
+value
+ArgumentError: unknown keywords: :zork, :blah
+ArgumentError: unknown keyword: :zork
+ArgumentError: unknown keyword: :zork
+TypeError: no implicit conversion of Integer into Hash
+NameError: uninitialized class variable @@missing in Held
+NameError: uninitialized class variable @@missing in Held
+Thread
+7
+"ab"

@@ -56,7 +56,8 @@ class VisibilityMissingOwnChild < VisibilityMissingParent
 end
 p VisibilityMissingOwnChild.new.run
 
-# New target checks also preserve master for an explicit receiver.
+# A private writer as a multiple assignment's target runs method_missing,
+# as CRuby does: the ivar keeps its value.
 class MissingMasgnLocal
   attr_reader :v
   private attr_writer :v

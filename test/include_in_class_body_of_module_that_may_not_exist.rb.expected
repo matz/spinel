@@ -1,0 +1,4 @@
+"uninitialized constant Baz::Dyn"
+"uninitialized constant Pre::Dyn"
+"uninitialized constant Ext::Dyn"
+:d2

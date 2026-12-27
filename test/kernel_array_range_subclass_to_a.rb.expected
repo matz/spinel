@@ -1,0 +1,11 @@
+[:x]
+[:y]
+TypeError: can't convert B to Array (B#to_a gives Integer)
+[1, 2, 3]
+[1, 2]
+["a", "b", "c"]
+[:y]
+[[:a, 1]]
+[:x]
+[:y]
+TypeError: can't convert B to Array (B#to_a gives Integer)

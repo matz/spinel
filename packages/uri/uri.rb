@@ -28,6 +28,14 @@ module URI
   end
 
   class Generic
+    include URI
+
+    # What URI.for calls on a scheme's class. `klass.new` there could be any class's, and
+    # every initialize in the program would take these arguments' types.
+    def self.__build(scheme, userinfo, host, port, registry, path, opaque, query, fragment, parser)
+      new(scheme, userinfo, host, port, registry, path, opaque, query, fragment, parser)
+    end
+
     attr_reader :scheme, :userinfo, :host, :port, :path, :query, :fragment
     # What follows the scheme of a URI with no hierarchy ("isbn:1" in
     # "urn:isbn:1"); nil for every other URI.
@@ -254,7 +262,7 @@ module URI
     DEFAULT_PORT = nil
 
     def self.default_port
-      nil
+      self::DEFAULT_PORT
     end
 
     def default_port
@@ -392,6 +400,17 @@ module URI
     # directory, "." and ".." segments removed. The query and fragment come
     # from the reference. Raises BadURIError when both URIs are relative.
     def merge(oth)
+      merge_reference(oth)
+    end
+
+    # The same: a scheme's own #merge does not change it.
+    def +(oth)
+      merge_reference(oth)
+    end
+
+    private
+
+    def merge_reference(oth)
       rel = URI.for_merge(oth)
       return rel if rel.absolute?
       raise BadURIError, "both URI are relative" unless absolute?
@@ -421,11 +440,6 @@ module URI
       base.set_fragment(rel.fragment) unless rel.fragment.nil?
       base
     end
-    def +(oth)
-      merge(oth)
-    end
-
-    private
 
     # The path of #merge for a relative-path reference: +rel+ appended to
     # the directory of +base+, then its "." and ".." segments resolved; a
@@ -772,10 +786,6 @@ module URI
   class HTTP < Generic
     DEFAULT_PORT = 80
 
-    def self.default_port
-      80
-    end
-
     COMPONENT = [:scheme, :userinfo, :host, :port, :path, :query, :fragment].freeze
 
     def self.component
@@ -818,10 +828,6 @@ module URI
 
   class HTTPS < HTTP
     DEFAULT_PORT = 443
-
-    def self.default_port
-      443
-    end
   end
 
   # An FTP URI's path is relative to the login directory: it is kept
@@ -834,10 +840,6 @@ module URI
     TYPECODE = ["a", "i", "d"].freeze
     TYPECODE_PREFIX = ";type="
     DEFAULT_PORT = 21
-
-    def self.default_port
-      21
-    end
 
     COMPONENT = [:scheme, :userinfo, :host, :port, :path, :typecode].freeze
 
@@ -989,10 +991,6 @@ module URI
   class WS < Generic
     DEFAULT_PORT = 80
 
-    def self.default_port
-      80
-    end
-
     COMPONENT = [:scheme, :userinfo, :host, :port, :path, :query].freeze
 
     def self.component
@@ -1015,10 +1013,6 @@ module URI
 
   class WSS < WS
     DEFAULT_PORT = 443
-
-    def self.default_port
-      443
-    end
   end
 
   # `mailto:to?hname=hvalue&...`: the addresses before the "?", and the
@@ -1178,10 +1172,6 @@ module URI
 
     DEFAULT_PORT = 389
 
-    def self.default_port
-      389
-    end
-
     COMPONENT = [:scheme, :host, :port, :dn, :attributes, :scope, :filter, :extensions].freeze
 
     def self.component
@@ -1284,10 +1274,6 @@ module URI
 
   class LDAPS < LDAP
     DEFAULT_PORT = 636
-
-    def self.default_port
-      636
-    end
   end
 
   # The scheme registry URI.parse and URI.for pick a class from: the
@@ -1340,7 +1326,7 @@ module URI
       pn = port.to_i
     end
     path = "" if path.nil? && opaque.nil?
-    u = klass.new(s, userinfo, host, pn, nil, path, opaque, query, fragment, parser)
+    u = klass.__build(s, userinfo, host, pn, nil, path, opaque, query, fragment, parser)
     u.check_mailto! if u.is_a?(MailTo)
     u
   end

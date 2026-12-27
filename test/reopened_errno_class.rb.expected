@@ -1,0 +1,35 @@
+"No such file or directory"
+2
+Errno::ENOENT
+"No such file or directory - g"
+[:b, "No such file or directory - h"]
+[:b, "No such file or directory @ rb_sysopen - /nonex/x"]
+2
+[:b, "No such file or directory - r"]
+Errno::ENOENT
+[:b, "No such file or directory - f"]
+"No such file or directory"
+2
+F
+"No such file or directory - z"
+[:b, "No such file or directory"]
+Errno::ENOENT
+"mine"
+"mine"
+2
+SystemCallError
+"Errno::ENOENT"
+true
+true
+Errno::ENOENT
+G
+"No such file or directory - mk"
+Errno::ENOENT
+Errno::ENOENT
+Errno::ENOENT
+"No such file or directory - s"
+"No such file or directory"
+"No such file or directory - t"
+[Errno::ENOENT, SystemCallError, StandardError]
+SystemCallError
+undefined method 'nope' for class Errno::ENOENT

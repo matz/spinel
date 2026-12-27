@@ -14,6 +14,10 @@
 # FFI 0 leaves out the packages that need libffi (ffi, fiddle). A package
 # whose object is not built is left out with a warning.
 
+# The packages of spinel have UTF-8 text: read them so under any locale
+# (a shell with no LANG reads files as US-ASCII).
+Encoding.default_external = Encoding::UTF_8
+
 spinel, threads, ffi = ARGV
 abort "usage: ruby native_link.rb SPINEL THREADS FFI" unless ffi
 

@@ -257,20 +257,6 @@ static int rf_quiet_refine(const NodeTable *nt, int id) {
   for (int i = 0; i < n; i++) if (nt_kind(nt, ss[i]) != NK_DefNode || nt_ref(nt, ss[i], "receiver") >= 0) return 0;
   return 1;
 }
-/* the name of constant node `id` written or opened, NULL for another node */
-static const char *rf_const_leaf(const NodeTable *nt, int id) {
-  switch (nt_kind(nt, id)) {
-  case NK_ConstantWriteNode: case NK_ConstantOrWriteNode: case NK_ConstantAndWriteNode: case NK_ConstantOperatorWriteNode:
-  case NK_ConstantTargetNode: case NK_ConstantPathTargetNode:
-    return nt_str(nt, id, "name");
-  case NK_ConstantPathWriteNode: case NK_ConstantPathOrWriteNode: case NK_ConstantPathAndWriteNode:
-  case NK_ConstantPathOperatorWriteNode: {
-    int t = nt_ref(nt, id, "target");
-    return t >= 0 ? nt_str(nt, t, "name") : NULL;
-  }
-  default: return NULL;
-  }
-}
 /* how many class or module bodies open a constant of leaf name nm, and
    whether any other write gives one a value (-1): a constant write, or a
    `const_set` of the name */
@@ -284,7 +270,7 @@ static int rf_openings(const NodeTable *nt, const char *nm) {
       if (cn && sp_streq(cn, nm)) n++;
       continue;
     }
-    const char *wn = rf_const_leaf(nt, id);
+    const char *wn = nt_const_write_name(nt, id);
     if (wn && sp_streq(wn, nm)) return -1;
     /* (`const_set(:X, ..)`: a computed name's keeps the pass off altogether) */
     if (k == NK_CallNode && sp_streq(nt_str(nt, id, "name"), "const_set")) {
@@ -434,6 +420,98 @@ void rf_drop_unactivated(Compiler *c) {
     nt_subtree_blank(nt, id);
     par = comp_parent_map(c);
   }
+}
+
+/* The module a `refine` call runs on where it is a statement of a module's body that may not run, the body of an
+   if, unless or case in it (or of one around the module): that ModuleNode, or -1 for a refine that surely runs, or
+   that stands anywhere else (a class, main, a block, a method). */
+static int rf_may_not_run(const NodeTable *nt, const int *par, int id) {
+  int owner = -1, cond = 0;
+  for (int from = id, q = par[id], g = 0; q >= 0 && g < 100000; from = q, q = par[q], g++)
+    switch (nt_kind(nt, q)) {
+    case NK_StatementsNode: case NK_ElseNode: case NK_ProgramNode: case NK_BeginNode: case NK_RescueNode: case NK_EnsureNode: break;
+    case NK_ModuleNode: case NK_ClassNode:
+      if (nt_ref(nt, q, "body") != from) return -1;
+      if (owner < 0) { if (nt_kind(nt, q) != NK_ModuleNode) return -1; owner = q; }
+      break;
+    case NK_IfNode: case NK_UnlessNode:
+      if (nt_ref(nt, q, "predicate") == from) return -1;
+      cond = 1;
+      break;
+    case NK_WhenNode: cond = 1; break;
+    case NK_CaseNode:
+      if (nt_ref(nt, q, "predicate") == from) return -1;
+      break;
+    default: return -1;
+    }
+  return cond ? owner : -1;
+}
+/* Is every opening of a constant of leaf name nm a `module`, and no other write one? */
+static int rf_only_modules(const NodeTable *nt, const char *nm) {
+  if (rf_openings(nt, nm) < 1) return 0;
+  NT_FOREACH_KIND(nt, NK_ClassNode, id) {
+    int cp = nt_ref(nt, id, "constant_path");
+    if (cp >= 0 && sp_streq(nt_str(nt, cp, "name"), nm)) return 0;
+  }
+  return 1;
+}
+/* A library refines a class for a Ruby that lacks a method (`unless [].respond_to?(:tally)`), in a branch the
+   program may never run. Where each `refine` of the program is such a statement (rf_may_not_run), it raises
+   NotImplementedError where it runs, and no refinement is ever made, so a `using M` that is a statement, M a
+   module of the program's, activates none: it is a read of M (its value, self, after it). A program with any
+   other refine is left as written, and refused. */
+void rf_raise_conditional(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int any = 0, n0 = nt->count;
+  const int *par = comp_parent_map(c);
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (nm && sp_streq(nm, "import_methods")) return;
+    if (nm && rf_is_using(nt, id)) any = 1;   /* (one of a module whose refine a fold dropped with its branch) */
+    if (!nm || !is_refine_name(nm)) continue;
+    if (!rf_is_refine(nt, id) || rf_may_not_run(nt, par, id) < 0) return;
+    any = 1;
+  }
+  if (!any) return;
+  static const NodeKind LIT[] = { NK_SymbolNode, NK_StringNode };
+  for (int q = 0; q < 2; q++)
+    NT_FOREACH_KIND(nt, LIT[q], id) {
+      const char *v = nt_str(nt, id, q ? "content" : "value");
+      if (v && (sp_streq(v, "refine") || sp_streq(v, "using"))) return;   /* (sent, or defined by the program) */
+    }
+  NT_FOREACH_KIND(nt, NK_DefNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (nm && (is_refine_name(nm) || is_using_name(nm))) return;
+  }
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    if (rf_is_refine(nt, id)) {
+      long long ln = nt_int(nt, id, "node_line", 0), fl = nt_int(nt, id, "node_file", 0);
+      nt_subtree_blank(nt, nt_ref(nt, id, "block"));
+      nt_node_set_ref(nt, id, "block", -1);
+      nt_subtree_blank(nt, nt_ref(nt, id, "arguments"));
+      exc_raise_node(nt, id, "NotImplementedError", "Refinements are not supported by AOT compilation", NULL, ln, fl);
+      continue;
+    }
+    if (!rf_is_using(nt, id)) continue;
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    int m = av[0], st = par[id];
+    if (!nt_is_const_ref_kind(nt_kind(nt, m)) || !rf_only_modules(nt, nt_str(nt, m, "name")) ||
+        st < 0 || nt_kind(nt, st) != NK_StatementsNode || rf_in_def(nt, par, id)) continue;
+    int sn = 0; const int *ss = nt_arr(nt, st, "body", &sn);
+    int *nb = sp_xmalloc(sizeof(int) * (size_t)(sn + 1)), k = 0;
+    for (int i = 0; i < sn; i++) nb[k++] = ss[i] == id ? m : ss[i];
+    if (sn && ss[sn - 1] == id) {
+      nb[k++] = nt_new_node(nt, "SelfNode");
+      nt_node_set_int(nt, nb[k - 1], "node_line", nt_int(nt, id, "node_line", 0));
+      nt_node_set_int(nt, nb[k - 1], "node_file", nt_int(nt, id, "node_file", 0));
+    }
+    nt_node_set_arr(nt, st, "body", nb, k);
+    free(nb);
+    nt_node_set_ref(nt, id, "arguments", -1);
+    nt_subtree_blank(nt, id);
+  }
+  comp_grow_node_arrays(c);
 }
 
 void rf_stamp(Compiler *c) {

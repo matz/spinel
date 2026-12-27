@@ -45,11 +45,11 @@ entity Pod: owner main leaf Pod
 const Chime: write#1
 Chime#ring: def#2 runs=#12 end=yes
 const Bell: write#3
-Bell#ring: def#4 runs=#12 def#24 runs=#12 end=yes
+Bell#ring: def#4 runs=#12 def#24 runs=#24 end=yes
 const Drum: write#5
 Drum#ring: def#6 runs=post def#26 runs=post end=yes
 const Gong: write#7
-Gong#ring: def#8 runs=#14 def#28 runs=#14 end=yes
+Gong#ring: def#8 runs=#14 def#28 runs=#28 end=yes
 Gong.make: def#9 end=yes
 const Pod: write#10
 Pod#ring: def#11 runs=#31 def#30 runs=#31 end=yes
@@ -68,7 +68,7 @@ extent def make line 22: from=#14 sure=never count=many kept=no
 extent def ring line 26: from=#31 sure=never count=many kept=no
 extent lambda line 29: from=#31 sure=never count=once kept=yes
 extent block at_exit line 30: from=post sure=never count=once kept=yes
-extent def ring line 50: from=#12 sure=never count=many kept=no
+extent def ring line 50: from=#24 sure=never count=many kept=no
 extent def ring line 54: from=post sure=never count=many kept=no
-extent def ring line 58: from=#14 sure=never count=many kept=no
+extent def ring line 58: from=#28 sure=never count=many kept=no
 extent def ring line 62: from=#31 sure=never count=many kept=no

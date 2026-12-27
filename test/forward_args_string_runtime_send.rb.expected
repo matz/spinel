@@ -1,0 +1,4 @@
+"a"
+"b"
+[TypeError, "no implicit conversion of Hash into String"]
+[TypeError, "no implicit conversion of Hash into String"]

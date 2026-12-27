@@ -1,0 +1,9 @@
+"c"
+"f"
+"c"
+"b"
+"c"
+TypeError
+"no implicit conversion of Symbol into Integer"
+Errno::EINVAL
+"Invalid argument @ rb_io_seek - f"

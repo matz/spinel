@@ -1,0 +1,23 @@
+2
+"undefined method 'm' for an instance of Plain"
+:rescued
+10
+:child
+:parent
+:own
+:module
+1
+[:missing, :m, []]
+1
+NameError
+undefined local variable or method 's' for class Side
+3
+4
+"undefined method 'm' for an instance of Reader"
+"undefined method 'm=' for an instance of Reader"
+3
+"undefined method 'm' for an instance of Undefined"
+"A!"
+"undefined method 'shout' for an instance of String"
+2
+"undefined method 'm' for an instance of Block"

@@ -1,0 +1,49 @@
+wrong number of arguments (given 1, expected 2)
+4
+4
+7
+wrong number of arguments (given 1, expected 0)
+4
+[]
+wrong number of arguments (given 1, expected 2+)
+1
+0
+4
+4
+5
+4
+5
+4
+pt
+4
+2
+4
+3
+made
+wrong number of arguments (given 1, expected 2)
+made
+9
+wrong number of arguments (given 1, expected 2)
+4
+0
+4
+nil
+missing keyword: :b
+wrong number of arguments (given 1, expected 2)
+Pt
+wrong number of arguments (given 1, expected 2)
+wrong number of arguments (given 1, expected 2)
+#<RuntimeError: boom>
+true
+wrong number of arguments (given 1, expected 2)
+1
+2
+7
+8
+wrong number of arguments (given 0, expected 1)
+wrong number of arguments (given 0, expected 1)
+wrong number of arguments (given 1, expected 2)
+wrong number of arguments (given 1, expected 2)
+wrong number of arguments (given 1, expected 2)
+4
+nil

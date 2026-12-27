@@ -1,0 +1,9 @@
+#<Method: Child(Base).make(value) test/super_method_class_value_new.rb:5>
+[Child, "child"]
+[Child, "child"]
+[Other, "x"]
+nil
+[Child, Other]
+["child", "z"]
+:override
+"b"

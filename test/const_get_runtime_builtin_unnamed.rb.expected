@@ -1,0 +1,5 @@
+NotImplementedError: const_get of String, a builtin constant the program does not name, is not supported
+NotImplementedError: const_get of Comparable, a builtin constant the program does not name, is not supported
+NameError: uninitialized constant NoSuch
+Known
+NotImplementedError: const_get of Struct, a builtin constant the program does not name, is not supported

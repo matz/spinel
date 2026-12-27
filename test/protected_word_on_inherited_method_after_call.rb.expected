@@ -1,0 +1,14 @@
+1
+1
+[1, 1, :err]
+:err
+1
+1
+[:err, 1, :err]
+:err
+1
+:err
+1
+2
+"protected method 'go' called for an instance of E"
+2

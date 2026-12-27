@@ -1,0 +1,9 @@
+"hello 1"
+5
+"t"
+4
+"t"
+9
+[:erb_template, ["x"]]
+NoMethodError
+NoMethodError

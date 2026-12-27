@@ -1,0 +1,8 @@
+private method 'x' called for class F
+1
+true
+method 'x' not defined in #<Class:F>
+method 'y' not defined in #<Class:G>
+2
+3
+private method 'z' called for class H

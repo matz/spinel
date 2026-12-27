@@ -15,13 +15,10 @@
    asked for the allocation -- captured here, symbolised only at dump time, so
    nothing allocates on the counted path. execinfo is optional; without it the
    report stays per-type. */
-#if defined(__has_include)
-#  if __has_include(<execinfo.h>)
-#    include <execinfo.h>
-#    define SP_ALLOC_SITE_AVAILABLE 1
-#  endif
-#endif
-#ifndef SP_ALLOC_SITE_AVAILABLE
+#include "sp_execinfo.h"
+#ifdef HAVE_EXECINFO_H
+#  define SP_ALLOC_SITE_AVAILABLE 1
+#else
 #  define SP_ALLOC_SITE_AVAILABLE 0
 #endif
 
@@ -36,6 +33,10 @@ int sp_gc_obj_budget_fixed = 0;
    that survived a collection. 0, the default, leaves it at twice the
    survivors. Scaled by the worker pool as the floor is. */
 static size_t sp_gc_headroom = 0;
+/* SPINEL_GC_GROWTH_PCT: what the adaptive threshold adds to the bytes that
+   survived a collection, as a percentage of them. 100, the default, is the
+   doubling. Unitless, so not scaled by the worker pool. */
+static size_t sp_gc_growth_pct = 100;
 
 const char sp_str_empty_data[] = "\xff";
 /* nil.to_s, true.to_s and false.to_s answer FROZEN Strings in CRuby: a
@@ -128,6 +129,9 @@ void sp_alloc_floors_from_env(void) {
   { const char *h = getenv("SPINEL_GC_HEADROOM_KB");
     long v = (h && *h) ? atol(h) : 0;
     sp_gc_headroom = v > 0 ? (size_t)v * 1024 : 0; }
+  { const char *g = getenv("SPINEL_GC_GROWTH_PCT");
+    long v = (g && *g) ? atol(g) : 0;
+    sp_gc_growth_pct = v > 0 ? (size_t)v : 100; }
   /* Level 2 overrides either floor and the allocator's one-shot check. */
   { const char *st = getenv("SPINEL_GC_STRESS");
     if (st && atoi(st) >= 2) {
@@ -302,7 +306,19 @@ void sp_gc_retune_object(size_t before) {
      count that had itself wrapped. */
   size_t freed = before > live ? before - live : 0;
 
-  size_t next = sp_gc_sat_mul(freed < before / 4 ? before : live, 2);
+  /* The survivors plus SPINEL_GC_GROWTH_PCT of them (twice them by default).
+     A sweep that freed little (a minor cycle that found the old generation
+     full of garbage) counts from the bytes before it. "Little" is less than
+     half of what the factor lets pile up: at the doubling half the heap is
+     garbage when the trigger fires, so a quarter; at 25% a fifth is, so a
+     tenth. (A fixed quarter would call every sweep at 25% unproductive and
+     ratchet the threshold by the factor on each one.) */
+  size_t pct = sp_gc_growth_pct;
+  size_t little = pct == 100 ? before / 4 : before / (100 + pct) * pct / 2;
+  size_t base = freed < little ? before : live;
+  size_t next = pct == 100 ? sp_gc_sat_mul(base, 2)
+              : base + sp_gc_sat_mul(base / 100, pct) + base % 100 * pct / 100;
+  if (next < base) next = (size_t)-1;   /* (saturate, as sp_gc_sat_mul does) */
   /* Twice the survivors is headroom equal to the live set: a program that
      holds 600 MB collects at 1.2 GB however little it allocates between
      collections. With SPINEL_GC_HEADROOM_KB set, the threshold is the
@@ -346,6 +362,10 @@ SP_WEAK void (*sp_gc_collect_fn)(void) = sp_gc_collect;
    (sp_gc_collect clears it). Here, not in sp_gc.c, so the --gc=none archive
    that names no collector still links GC.start. */
 int sp_gc_full_next = 0;
+/* GC.disable. An allocation then collects only when the heap has no room for it (sp_gc_alloc_or_collect); GC.start
+   collects as ever, as CRuby's does. */
+int sp_gc_disabled = 0;
+int sp_gc_set_disabled(int off) { return SP_ATOMIC_EXCHANGE(&sp_gc_disabled, off, __ATOMIC_RELAXED); }
 static int sp_gc_collect_installed(void) {
   if (sp_gc_collect_fn) return 1;
   SP_GC_CTR_SET(sp_gc_threshold, (size_t)-1 / 4);
@@ -368,7 +388,7 @@ int sp_gc_collection_wanted(void) {
      is set, and this is only called with it clear, under the same lock
      that publishes it. A stale read at worst skips one redundant
      collection. */
-  return SP_GC_CTR_GET(sp_gc_bytes) > SP_GC_CTR_GET(sp_gc_threshold);
+  return SP_GC_CTR_GET(sp_gc_bytes) > SP_GC_CTR_GET(sp_gc_threshold) && !SP_ATOMIC_LOAD(&sp_gc_disabled, __ATOMIC_RELAXED);
 }
 
 /* sp_gc_alloc lives in lib/sp_slab.c: the allocation fast path is one
@@ -402,7 +422,7 @@ void *sp_gc_alloc_nogc(size_t sz, void (*fin)(void *), void (*scn)(void *)) {
      the program has, a loop's back-edge or a method's entry: a loop whose
      only allocations come this way (`s = (s * 75 + 74) % m`) otherwise never
      collected, and its memory grew with its round count (#11106). */
-  if (SP_EXPECT(SP_GC_CTR_GET(sp_gc_bytes) > SP_GC_CTR_GET(sp_gc_threshold) && !sp_gc_poll_due, 0)) {
+  if (SP_EXPECT(SP_GC_CTR_GET(sp_gc_bytes) > SP_GC_CTR_GET(sp_gc_threshold) && !sp_gc_poll_due, 0) && sp_gc_collection_wanted()) {
     sp_gc_poll_due = 1;
     SP_ATOMIC_STORE(&sp_sig_pending_flag, 1, __ATOMIC_RELEASE);
   }
@@ -414,9 +434,9 @@ void *sp_gc_alloc_nogc(size_t sz, void (*fin)(void *), void (*scn)(void *)) {
 void sp_gc_poll_collect(void) {
 #ifndef SP_GC_NONE
 #ifdef SP_THREADS
-  if (SP_GC_CTR_GET(sp_gc_bytes) > SP_GC_CTR_GET(sp_gc_threshold)) sp_stw_collect();
+  if (sp_gc_collection_wanted()) sp_stw_collect();
 #else
-  if (SP_GC_CTR_GET(sp_gc_bytes) > SP_GC_CTR_GET(sp_gc_threshold)) sp_gc_collect_retune();
+  if (sp_gc_collection_wanted()) sp_gc_collect_retune();
 #endif
 #endif
 }

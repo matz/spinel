@@ -1,0 +1,29 @@
+#<Method: Object#bump(i) test/object_method_copy_as_method.rb:2>
+:bump
+1
+"main"
+2
+[[:req, :i]]
+"#<Method: Object#bump(i) test/object_method_copy_as_method.rb:2>"
+"#<Method: Object#bump(i) test/object_method_copy_as_method.rb:2>"
+#<Method: Object#pair(a, b=..., *r, k: ..., &bl) test/object_method_copy_as_method.rb:3>
+:pair
+[[:req, :a], [:opt, :b], [:rest, :r], [:key, :k], [:block, :bl]]
+[1, 2, [], 5]
+[1, 2, [], 1]
+5
+:bump
+4
+5
+8
+12
+13
+14
+15
+true
+18
+wrong number of arguments (given 0, expected 1)
+wrong number of arguments (given 0, expected 1)
+38
+true
+21

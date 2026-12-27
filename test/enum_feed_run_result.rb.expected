@@ -1,0 +1,76 @@
+[:a, :b]
+[nil, nil]
+[:a, :b]
+[nil, nil]
+[nil, nil]
+1
+nil
+2
+[nil, nil]
+[5, nil]
+[:m]
+2
+[7, 8, 3]
+{"a" => [1], "ab" => [2]}
+[true, true]
+false
+{"a" => [1], "ab" => [2]}
+[true, true]
+false
+{"a" => [1], "ab" => [2]}
+[true, true]
+false
+[true, true]
+1
+false
+[1, 2]
+2
+[true, true]
+1
+false
+[1, 2]
+2
+[true, true]
+[:a, 1]
+false
+[[:a, 1]]
+1
+[true, true]
+[:a, 1]
+false
+[[:a, 1]]
+1
+[true, true]
+1
+false
+[1, 2]
+2
+[true, true]
+1
+true
+[1, 2]
+2
+[true, true]
+[1, []]
+true
+[[1, []], [2, []]]
+2
+[true, true]
+[1, 0]
+false
+[[1, 0], [2, 1]]
+2
+[true, true]
+1
+false
+[1]
+1
+[1, 2, 3]
+[2, 4]
+[[1, 0], [2, 1]]
+"#<Enumerator: [1, 2]:map>"
+#<Enumerator: [1, 2]:each_with_object([5, 1, 2])>
+[5, 1, 2]
+[1, 2]
+3
+Pair

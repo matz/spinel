@@ -55,15 +55,15 @@ Chime#ring: def#2 runs=#7 end=yes
 const Point: write#3
 Point#twice: def#4 end=yes
 const Fault: write#5
-Fault#ring: def#6 runs=#7 def#28 runs=#7 end=yes
+Fault#ring: def#6 runs=#7 def#28 runs=#28 end=yes
 const Fault::FIRST: write#7
 const Raised: write#9
-Raised#ring: def#10 runs=#12 def#30 runs=#12 end=yes
+Raised#ring: def#10 runs=#12 def#30 runs=#30 end=yes
 const Raised::FIRST: write#11
 const Called: write#15
-Called#ring: def#16 runs=#17 def#32 runs=#17 end=yes
+Called#ring: def#16 runs=#17 def#32 runs=#32 end=yes
 const Called::FIRST: write#17
-Point#ring: def#20 runs=#21 def#34 runs=#21 end=yes
+Point#ring: def#20 runs=#21 def#34 runs=#34 end=yes
 const POINT: write#21
 const Bell: write#24
 Bell#ring: def#25 runs=#37 def#36 runs=#37 end=yes
@@ -81,8 +81,8 @@ extent def ring line 24: from=#12 sure=never count=many kept=no
 extent def ring line 34: from=#17 sure=never count=many kept=no
 extent def ring line 40: from=#21 sure=never count=many kept=no
 extent def ring line 50: from=#37 sure=never count=many kept=no
-extent def ring line 55: from=#7 sure=never count=many kept=no
-extent def ring line 59: from=#12 sure=never count=many kept=no
-extent def ring line 63: from=#17 sure=never count=many kept=no
-extent def ring line 67: from=#21 sure=never count=many kept=no
+extent def ring line 55: from=#28 sure=never count=many kept=no
+extent def ring line 59: from=#30 sure=never count=many kept=no
+extent def ring line 63: from=#32 sure=never count=many kept=no
+extent def ring line 67: from=#34 sure=never count=many kept=no
 extent def ring line 71: from=#37 sure=never count=many kept=no

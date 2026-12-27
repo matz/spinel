@@ -1,0 +1,24 @@
+true
+5
+"nil"
+"1"
+true
+3
+NilClass
+Integer
+[]
+true
+true
+["1", ""]
+[Integer, NilClass]
+[-1, 0]
+[false, true]
+[2, 3]
+10
+hit
+NameError: undefined method 'abs' for class 'NilClass'
+true
+7
+5
+true
+true

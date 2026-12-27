@@ -1,0 +1,19 @@
+json 1
+yaml 1
+text 1
+json 2
+yaml 3
+json 4
+6
+10
+no such thing
+text 6
+a text's 6
+plain 6
+json 6
+undefined method 'parse' for module Json
+json 7
+text 7
+NoMethodError
+[[:on], [[:on], [:on, 2]]]
+[[:up], [[:up], [:up, 2]]]

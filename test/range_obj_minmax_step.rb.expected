@@ -1,0 +1,12 @@
+[s1, s6]
+[s1, s6]
+[s5, s1]
+[s1, s6]
+[s5, s1]
+[s1, s6]
+[s5, s1]
+[nil, nil]
+[s1, s5]
+[nil, nil]
+[s1, s5]
+"cannot get the maximum of endless range"

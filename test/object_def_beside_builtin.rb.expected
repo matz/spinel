@@ -1,0 +1,14 @@
+:int
+private method 'zz' called for an instance of String
+private method 'zz' called for an instance of Array
+private method 'zz' called for nil
+private method 'zz' called for true
+:int
+private method 'zz' called for an instance of String
+private method 'zz' called for an instance of Array
+private method 'zz' called for nil
+private method 'zz' called for an instance of Float
+5
+6
+10
+[:missing, :other]

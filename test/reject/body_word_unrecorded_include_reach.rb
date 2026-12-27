@@ -1,4 +1,4 @@
-# spinel: reject-subclass: no class in the program defines a class method 'nm'
+# spinel: reject-subclass: no class is seen to define it at compile time
 # A module_function in a method body names a method an include gives the module, the include is recorded after another class's
 # body has read the name, and the module_function's reach stops short of it until then. The program is refused as before, not
 # aborted by the record's own check: the walk keeps the word barred while an include it has not recorded may give the name a method.

@@ -34,6 +34,8 @@ module BoxedArmsCheck
     "basicm" => "tcpserver", "basicm_b" => "tcpserver",
     "ipm" => "tcpserver", "ipm_b" => "tcpserver",
     "unixm" => "unix", "unixm_b" => "unix",
+    "udpm" => "udp", "udpm_b" => "udp",
+    "socketm" => "socket", "socketm_b" => "socket",
   }.freeze
   # each name is called with 0, 1 and 2 arguments of 0 (a wait_readable
   # timeout of 0 returns at once), each with and without a block: a name
@@ -85,6 +87,8 @@ module BoxedArmsCheck
         when "file" then [File.open(#{path.dump}, "r+"), 1][0]
         when "tcpserver" then [TCPServer.new("127.0.0.1", 0), 1][0]
         when "unix" then [UNIXSocket.pair[0], 1][0]
+        when "udp" then [UDPSocket.new, 1][0]
+        when "socket" then [Socket.new(:INET, :DGRAM), 1][0]
         else
           r, w = IO.pipe
           w.write "ab\\ncd\\n"

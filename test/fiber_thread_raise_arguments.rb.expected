@@ -1,0 +1,27 @@
+none: RuntimeError: 
+str: RuntimeError: boom
+cls: CE: CE
+clsmsg: CE: msg
+int: TypeError: exception class/object expected
+bad: TypeError: exception class/object expected
+kw: {data: 42}
+unborn: FiberError: cannot raise exception on unborn fiber
+rescued: [:in, "y"]
+m_none: RuntimeError: 
+m_cls: CE: CE
+m_msg: CE: m
+m_int: TypeError: exception class/object expected
+other: [1]
+spl0: RuntimeError: 
+spl2: CE: m
+th1: CE: CE
+th2: CE: tm
+thint: TypeError: exception class/object expected
+cause: "why"
+{data: 42}
+#<RuntimeError: why>
+{data: 42}
+nil
+#<RuntimeError: m>
+#<RuntimeError: why>
+nil

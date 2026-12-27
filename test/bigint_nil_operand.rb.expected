@@ -1,0 +1,106 @@
+-- 0
+==: [false, true, false, true, true, false]
+eql?: [false, true, true, false]
+is_a?: [false, true, true, false]
+<=>: [nil, nil, 0]
+to_i: [0, "", "nil"]
++: NoMethodError: undefined method '+' for nil
+rhs +: TypeError: nil can't be coerced into Integer
+rhs big *: TypeError: nil can't be coerced into Integer
+rhs float: TypeError: nil can't be coerced into Float
+<: NoMethodError: undefined method '<' for nil
+rhs <: ArgumentError: comparison of Integer with nil failed
+-@: NoMethodError: undefined method '-@' for nil
+~: NoMethodError: undefined method '~' for nil
+<<: NoMethodError: undefined method '<<' for nil
+>>: NoMethodError: undefined method '>>' for nil
+abs: NoMethodError: undefined method 'abs' for nil
+even?: NoMethodError: undefined method 'even?' for nil
+floor: NoMethodError: undefined method 'floor' for nil
+size: NoMethodError: undefined method 'bit_length' for nil
+integer?: NoMethodError: undefined method 'integer?' for nil
+coerce: NoMethodError: undefined method 'coerce' for nil
+[]: NoMethodError: undefined method '[]' for nil
+-- 1
+==: [false, true, true, false, false, false]
+eql?: [true, false, false, true]
+is_a?: [true, false, false, true]
+<=>: [0, 0, 0]
+to_i: [1, "1", "1"]
++: 2
+rhs +: 2
+rhs big *: 1180591620717411303424
+rhs float: 3.5
+<: true
+rhs <: false
+-@: -1
+~: -2
+<<: 2
+>>: 0
+abs: 1
+even?: false
+floor: 1
+size: 1
+integer?: true
+coerce: [1, 1]
+[]: 1
+-- 2
+==: [false, true, false, false, false, true]
+eql?: [false, false, false, true]
+is_a?: [true, false, false, true]
+<=>: [1, -1, 0]
+to_i: [1180591620717411303424, "1180591620717411303424", "1180591620717411303424"]
++: 1180591620717411303425
+rhs +: 1180591620717411303425
+rhs big *: 1393796574908163946345982392040522594123776
+rhs float: 1.1805916207174113e+21
+<: false
+rhs <: true
+-@: -1180591620717411303424
+~: -1180591620717411303425
+<<: 2361183241434822606848
+>>: 590295810358705651712
+abs: 1180591620717411303424
+even?: true
+floor: 1180591620717411303424
+size: 71
+integer?: true
+coerce: [1, 1180591620717411303424]
+[]: 0
+index: TypeError: no implicit conversion from nil to integer
+to_s(2): ArgumentError: wrong number of arguments (given 1, expected 0)
+[false, false, false, false]
+[true, true, false, false]
+true
+false
+1180591620717411303424
+false
+false
+false
+true
+left
+right
+order: TypeError: nil can't be coerced into Integer
+rebound: [4, 1180591620717411303427]
+rebound nil: TypeError: nil can't be coerced into Integer
+argument
+args first: NoMethodError: undefined method '+' for nil
+args raise: ArgumentError: invalid value for Integer(): "x"
+left
+right
+lambda arg: TypeError: nil can't be coerced into Integer
+left
+right
+lambda arg: 1180591620717411303425
+ZeroDivisionError
+first
+ZeroDivisionError
+leaf
+9444732965739290427393
+nil
+nil
+1
+-1
+nil
+nil
+1

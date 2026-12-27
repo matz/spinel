@@ -1,0 +1,9 @@
+true
+true
+ok
+FrozenError: can't modify frozen Class: B
+FrozenError: can't modify frozen Class: C
+FrozenError: can't modify frozen Class: D
+FrozenError: can't modify frozen Class: E
+FrozenError: can't modify frozen Class: A
+FrozenError: can't modify frozen Class: F

@@ -1,0 +1,7 @@
+6
+6
+#<Method: W#size(*)>
+3
+W
+NameError
+undefined method 'upcase' for class 'W'

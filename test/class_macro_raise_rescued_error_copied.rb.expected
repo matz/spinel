@@ -1,0 +1,13 @@
+no type :float
+:string
+[:name]
+false
+plain :float
+[:kind]
+no type :int
+[:label]
+no type :float
+1
+[:title]
+false
+:none

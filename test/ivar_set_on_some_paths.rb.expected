@@ -1,0 +1,64 @@
+nil
+nil
+nil
+nil
+nil
+true
+true
+false
+(1/1)
+1..2
+1.5..2.5
+(3/1)
+(0+2i)
+true
+3
+(4/1)
+nil
+0..3
+nil
+nil
+nil
+1..1
+4..9
+false
+1..5
+nil
+1..5
+false
+1..2
+false
+true
+1..2
+true
+nil
+nil
+nil
+nil
+nil
+invalid value for Integer(): "bad"
+[1]
+1..1
+nil
+nil
+nil
+[1]
+true
+nil
+nil
+[1]
+true
+2..3
+false
+nil
+[2]
+[1]
+true
+[nil, nil, nil, nil]
+[1..2, nil, nil, nil]
+[1..2, (2/1), nil, nil]
+[1..2, (3/1), true, nil]
+[1..2, (3/1), false, 4..9]
+nil
+2..2
+1..1

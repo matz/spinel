@@ -26,8 +26,8 @@ bind: [Socket, "127.0.0.1", true]
 bind udp: [Socket, true]
 unix: [Socket, true]
 refused: Errno::ECONNREFUSED: Connection refused - connect(2) for 127.0.0.1:1
-listen udp: Errno::ENOTSUP: Operation not supported - listen(2)
-bind elsewhere: Errno::EADDRNOTAVAIL: Cannot assign requested address - bind(2) for 192.0.2.1
+listen udp: true
+bind elsewhere: [Errno::EADDRNOTAVAIL, " - bind(2) for 192.0.2.1"]
 no address: ArgumentError: no address specified
 mismatch: ArgumentError: Addrinfo type mismatch
 one argument: ArgumentError: IP address needs host and port but 1 arguments given

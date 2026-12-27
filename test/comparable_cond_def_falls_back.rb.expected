@@ -1,0 +1,12 @@
+true
+false
+false
+true
+false
+true
+"comparison of V with 3 failed"
+"comparison of V with nil failed"
+3
+1
+true
+true

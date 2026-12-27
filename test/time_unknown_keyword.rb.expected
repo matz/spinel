@@ -1,0 +1,63 @@
+ArgumentError: unknown keyword: :foo
+ArgumentError: unknown keyword: :foo
+ArgumentError: unknown keyword: :foo
+ArgumentError: unknown keyword: :foo
+ArgumentError: unknown keyword: :foo
+ArgumentError: unknown keywords: :foo, :bar
+ArgumentError: unknown keyword: :foo
+ArgumentError: unknown keyword: "in"
+ArgumentError: unknown keyword: :foo
+1970-01-01 00:00:00 UTC
+1970-01-01 00:00:00.000005 UTC
+ArgumentError: unknown keyword: :foo
+ArgumentError: unknown keyword: :foo
+ArgumentError: invalid value for Integer(): "z"
+ArgumentError: invalid value for Integer(): "z"
+ArgumentError: unknown keyword: :foo
+ArgumentError: unknown keyword: :foo
+v 0
+v "UTC"
+v 1
+ArgumentError: unknown keyword: :foo
+v 0
+v 1
+v "bad"
+ArgumentError: unknown keyword: :foo
+v 2000
+v 2
+v 1
+v 3
+ArgumentError: unknown keyword: :foo
+ArgumentError: unknown keyword: :foo
+ArgumentError: unknown keyword: :foo
+ArgumentError: unknown keyword: :foo
+ArgumentError: unknown keyword: :"a b"
+ArgumentError: unknown keyword: 5
+ArgumentError: unknown keyword: :foo
+ArgumentError: unknown keyword: :foo
+ArgumentError: wrong number of arguments (given 0, expected 1..3)
+v 1
+blk
+ArgumentError: unknown keyword: :foo
+blk
+ArgumentError: unknown keyword: :foo
+blk
+ArgumentError: unknown keyword: :foo
+blk
+ArgumentError: unknown keyword: :foo
+ArgumentError: unknown keyword: :foo
+ArgumentError: unknown keyword: :foo
+ArgumentError: invalid value for Integer(): "z"
+to_proc
+ArgumentError: unknown keyword: :foo
+TypeError: can't convert NotProc to Proc (NotProc#to_proc gives Integer)
+TypeError: no implicit conversion of Object into Proc
+TypeError: no implicit conversion of Integer into Proc
+ArgumentError: unknown keyword: :foo
+ArgumentError: unknown keyword: :foo
+ArgumentError: unknown keyword: :foo
+1970-01-01 00:00:00 UTC
+5000
+2000-01-01 00:00:00 UTC
+123000000
+true

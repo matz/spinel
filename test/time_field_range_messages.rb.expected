@@ -1,0 +1,115 @@
+-1
+ArgumentError: argument out of range
+ArgumentError: argument out of range
+ArgumentError: argument out of range
+ArgumentError: argument out of range
+ArgumentError: argument out of range
+ArgumentError: argument out of range
+0
+ArgumentError: mon out of range
+ArgumentError: mday out of range
+2000-01-01 00:00:00 UTC
+2000-01-01 00:00:00 UTC
+2000-01-01 00:00:00 UTC
+ArgumentError: mday out of range
+13
+ArgumentError: mon out of range
+2000-01-13 00:00:00 UTC
+2000-01-01 13:00:00 UTC
+2000-01-01 00:13:00 UTC
+2000-01-01 00:00:13 UTC
+2000-01-13 00:00:00 UTC
+15
+ArgumentError: mon out of range
+2000-01-15 00:00:00 UTC
+2000-01-01 15:00:00 UTC
+2000-01-01 00:15:00 UTC
+2000-01-01 00:00:15 UTC
+2000-01-15 00:00:00 UTC
+16
+ArgumentError: argument out of range
+2000-01-16 00:00:00 UTC
+2000-01-01 16:00:00 UTC
+2000-01-01 00:16:00 UTC
+2000-01-01 00:00:16 UTC
+2000-01-16 00:00:00 UTC
+25
+ArgumentError: argument out of range
+2000-01-25 00:00:00 UTC
+ArgumentError: hour out of range
+2000-01-01 00:25:00 UTC
+2000-01-01 00:00:25 UTC
+2000-01-25 00:00:00 UTC
+31
+ArgumentError: argument out of range
+2000-01-31 00:00:00 UTC
+ArgumentError: hour out of range
+2000-01-01 00:31:00 UTC
+2000-01-01 00:00:31 UTC
+2000-01-31 00:00:00 UTC
+32
+ArgumentError: argument out of range
+ArgumentError: argument out of range
+ArgumentError: argument out of range
+2000-01-01 00:32:00 UTC
+2000-01-01 00:00:32 UTC
+ArgumentError: argument out of range
+60
+ArgumentError: argument out of range
+ArgumentError: argument out of range
+ArgumentError: argument out of range
+ArgumentError: min out of range
+2000-01-01 00:01:00 UTC
+ArgumentError: argument out of range
+61
+ArgumentError: argument out of range
+ArgumentError: argument out of range
+ArgumentError: argument out of range
+ArgumentError: min out of range
+ArgumentError: sec out of range
+ArgumentError: argument out of range
+63
+ArgumentError: argument out of range
+ArgumentError: argument out of range
+ArgumentError: argument out of range
+ArgumentError: min out of range
+ArgumentError: sec out of range
+ArgumentError: argument out of range
+64
+ArgumentError: argument out of range
+ArgumentError: argument out of range
+ArgumentError: argument out of range
+ArgumentError: argument out of range
+ArgumentError: argument out of range
+ArgumentError: argument out of range
+1099511627776
+RangeError: integer 1099511627776 too big to convert to 'int'
+RangeError: integer 1099511627776 too big to convert to 'int'
+RangeError: integer 1099511627776 too big to convert to 'int'
+RangeError: integer 1099511627776 too big to convert to 'int'
+RangeError: integer 1099511627776 too big to convert to 'int'
+RangeError: integer 1099511627776 too big to convert to 'int'
+-1099511627776
+RangeError: integer -1099511627776 too small to convert to 'int'
+RangeError: integer -1099511627776 too small to convert to 'int'
+RangeError: integer -1099511627776 too small to convert to 'int'
+RangeError: integer -1099511627776 too small to convert to 'int'
+RangeError: integer -1099511627776 too small to convert to 'int'
+RangeError: integer -1099511627776 too small to convert to 'int'
+ArgumentError: argument out of range
+ArgumentError: argument out of range
+ArgumentError: mon out of range
+2000-01-02 00:00:00 UTC
+ArgumentError: min out of range
+ArgumentError: sec out of range
+ArgumentError: mday out of range
+ArgumentError: mon out of range
+ArgumentError: min out of range
+ArgumentError: hour out of range
+ArgumentError: min out of range
+ArgumentError: mday out of range
+ArgumentError: mday out of range
+ArgumentError: mon out of range
+ArgumentError: mday out of range
+ArgumentError: mday out of range
+ArgumentError: mon out of range

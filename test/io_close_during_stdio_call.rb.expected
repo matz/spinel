@@ -1,0 +1,21 @@
+gets: {IOError => 60}
+gets limit: {IOError => 60}
+gets separator: {IOError => 60}
+gets paragraph: {IOError => 60}
+read: {IOError => 60}
+read length: {IOError => 60}
+getc: {IOError => 60}
+getbyte: {IOError => 60}
+ungetbyte: {IOError => 60}
+eof?: {IOError => 60}
+readlines: {IOError => 60}
+write: {IOError => 60}
+syswrite: {IOError => 60}
+flush: {IOError => 60}
+fsync: {IOError => 60}
+sync=: {IOError => 60}
+pwrite: {IOError => 60}
+truncate: {IOError => 60}
+fileno: {IOError => 60}
+tty?: {IOError => 60}
+dup: {IOError => 60}

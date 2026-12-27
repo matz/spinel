@@ -420,6 +420,9 @@ SPINEL_OBJ  += build/csrc/analyze_desugar_respond_to.o
 # The operand-order record (order_plan.c; --dump-order).
 SPINEL_HDRS += src/order_plan.h
 SPINEL_OBJ  += build/csrc/order_plan.o
+# Call-graph cycle, pure-region, chunked-loop, and no-collection plans.
+SPINEL_HDRS += src/poll_plan.h
+SPINEL_OBJ  += build/csrc/poll_plan.o
 # FFI callback emission.
 SPINEL_OBJ  += build/csrc/codegen_call_ffi.o
 # --incremental: the hashes that name a unit and key its cached object.

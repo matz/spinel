@@ -66631,6 +66631,9 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
       int undef = cplan_undef_before(c, id, m, nm);
       if (mv < 0 && !undef) continue;
       int ext = mm_extend_on_class_path(c, k, m, first, cp, cfrom);
+      /* (a call in a body asks the holder as of the load's end: where the module held the name otherwise at the point
+         that makes the body, a later def, word, undef or include of the module, the call may run on either side) */
+      if (ext == 1 && cp.region < 0 && (undef || cfrom.region < 0 || elab_method_vis_at(c, m, nm, 0, cfrom) != mv)) ext = 2;
       if (ext == 2 && maybe < 0) { maybe = m; maybe_ext = 1; }
       /* (a public holder an extend under a condition places ahead may answer first on the runs where it ran) */
       if (ext == 2 && !undef && (mv == SP_VIS_PUBLIC || blind) && ext_first < 0) { ext_first = m; ext_first_maybe = 1; }

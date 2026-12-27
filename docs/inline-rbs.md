@@ -162,6 +162,11 @@ body, and the other parameter and return types apply.
   including in statementless (annotation-only) class and module bodies.
   A following method, attribute, or constant consumes an adjacent block
   without an ivar pin. Separate the ivar block with a blank source line.
+  It declares the instances' variable. The class object's own of the same
+  name (a class method's or the class body's `@x`) is not declared by it: a
+  use there that the declared type does not fit drops the pin, and the slot
+  takes its type from the writes. `--strict-rbs` refuses that program, as the
+  pin is widened, and an instance's write that contradicts the declaration.
 - A `# @rbs type name = T` alias applies at the top level or directly inside
   a static `class` or `module` body (whether standalone or immediately above
   another declaration). Generic type aliases (`# @rbs type box[T] = ...`),

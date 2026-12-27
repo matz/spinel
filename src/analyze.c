@@ -61894,8 +61894,11 @@ static int infer_param_types_opt(Compiler *c) {
    more on the settled types, where a box which may still be another form
    drops the seed. 1 when one did: the program then derives again without
    it. Only a parameter's drop clears local pins (below): a return's or an
-   ivar's leaves them, as narrowing under one is not a case we have seen. */
+   ivar's leaves them, as narrowing under one is not a case we have seen.
+   An instance's ivar pin the class object's own writes do not fit drops
+   first (rbs_ivar_pins_drop_class_side). */
 static int an_settle_seed_boxes(Compiler *c) {
+  if (rbs_ivar_pins_drop_class_side(c)) return 1;
   int held = 0;
   for (int s = 0; s < c->nscopes; s++) {
     held |= c->scopes[s].ret_rbs_box_held;

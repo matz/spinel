@@ -66521,9 +66521,26 @@ static int mm_cmethod_hook_call(Compiler *c, int id, int k, const char *nm, cons
 /* (an extend of a class body under a condition, `class Object; extend Q if c; end`, is a branch the program may never
    take: where every extend that mixes m into u is so, each raises NotImplementedError where it runs, mm_ext_raise, and
    none counts for the call) */
-static int mm_extend_cond_only(Compiler *c, int u, int m) {
+static const int *mm_cur_parent;
+static int mm_saw_soft, mm_saw_hard;
+/* (a rescue around the extend, in its body, could catch the raise and run on as if the extend had not been made) */
+static int mm_extend_rescued(Compiler *c, int n) {
   const NodeTable *nt = c->nt;
-  int nmx = 0, any = 0;
+  const int *par = mm_cur_parent;
+  if (!par) return 1;
+  for (int x = par[n], d = 0; x >= 0 && d < 4096; x = par[x], d++) {
+    int k = nt_kind(nt, x);
+    if (k == NK_RescueModifierNode || (k == NK_BeginNode && nt_ref(nt, x, "rescue_clause") >= 0)) return 1;
+    if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode || k == NK_DefNode) break;
+  }
+  return 0;
+}
+/* 0 where some extend that mixes m into u is not one of a class body under a condition with no rescue around it; 2
+   where each such extend is marked to raise (mm_ext_raise) or raises already (mm_ext_done); else 1, and with mark set,
+   each is marked */
+static int mm_extend_cond_only(Compiler *c, int u, int m, int mark) {
+  const NodeTable *nt = c->nt;
+  int nmx = 0, any = 0, open = 0;
   const LrMixin *mx = elab_class_mixins(c, u, &nmx);
   for (int i = 0; i < nmx; i++) {
     if (mx[i].kind != LR_EXTEND) continue;
@@ -66533,16 +66550,16 @@ static int mm_extend_cond_only(Compiler *c, int u, int m) {
       continue;
     }
     int n = mx[i].node, recv = n >= 0 ? nt_ref(nt, n, "receiver") : -2;
-    /* (one an earlier round has made raise already) */
-    if (n >= 0 && nt_int(nt, n, "mm_ext_done", 0)) { any = 1; continue; }
+    if (n >= 0 && (nt_int(nt, n, "mm_ext_done", 0) || nt_int(nt, n, "mm_ext_raise", 0))) { any = 1; continue; }
     if (!mx[i].cond || mx[i].body > 0 || mx[i].unplaced || mx[i].may || n < 0 || nt_kind(nt, n) != NK_CallNode ||
         !nt_name_is(nt, n, SYM_EXTEND) || (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) ||
-        elab_mixin_block_run(c, &mx[i]) != ELAB_MIXBLK_NONE)
+        elab_mixin_block_run(c, &mx[i]) != ELAB_MIXBLK_NONE || mm_extend_rescued(c, n))
       return 0;
-    any = 1;
+    any = open = 1;
   }
   if (!any) return 0;
-  for (int i = 0; i < nmx; i++) {
+  if (!open) return 2;
+  for (int i = 0; mark && i < nmx; i++) {
     if (mx[i].kind != LR_EXTEND) continue;
     int mod = elab_mixin_module(c, &mx[i]);
     if (comp_mixes_in(c, mod, m, 0) && !nt_int(nt, mx[i].node, "mm_ext_raise", 0) && !nt_int(nt, mx[i].node, "mm_ext_done", 0))
@@ -66550,9 +66567,19 @@ static int mm_extend_cond_only(Compiler *c, int u, int m) {
   }
   return 1;
 }
+static int mm_extend_at_1(Compiler *c, int u, int m, LoadPoint p, LoadPoint from);
 static int mm_extend_at(Compiler *c, int u, int m, LoadPoint p, LoadPoint from) {
   const ClassInfo *ui = &c->classes[u];
-  if (mm_extend_cond_only(c, u, m)) return 0;
+  /* (an extend that a refusal below made raise counts for no call; one that may yet be made so counts as one that may
+     have run, mm_saw_soft) */
+  int co = mm_extend_cond_only(c, u, m, 0);
+  if (co == 2) return 0;
+  int r = mm_extend_at_1(c, u, m, p, from);
+  if (r == 2) { if (co == 1) mm_saw_soft = 1; else mm_saw_hard = 1; }
+  return r;
+}
+static int mm_extend_at_1(Compiler *c, int u, int m, LoadPoint p, LoadPoint from) {
+  const ClassInfo *ui = &c->classes[u];
   for (int e = 0; e < ui->nextended_mods; e++)
     if (comp_mixes_in(c, ui->extended_mods[e], m, 0)) {
       if (p.region < 0) {
@@ -66600,8 +66627,24 @@ static int mm_extend_on_class_path(Compiler *c, int k, int m, int module_recv, L
   }
   return r;
 }
+/* Mark to raise each extend under a condition that puts module m on class or module k's class-object path
+   (mm_extend_cond_only): 1 where one was marked */
+static int mm_mark_cond_extends(Compiler *c, int k, int m, int module_recv) {
+  int oc = comp_core_class(c, CORE_OBJECT), bc = comp_core_class(c, CORE_BASIC_OBJECT), any = 0;
+  for (int u = k, d = 0; u >= 0 && u < c->nclasses && d < c->nclasses; u = c->classes[u].parent, d++) {
+    any |= mm_extend_cond_only(c, u, m, 1) == 1;
+    if (module_recv || u == c->classes[u].parent) break;
+  }
+  if (!module_recv)
+    for (int i = 0; i < 2; i++) {
+      int u = i ? bc : oc;
+      if (u >= 0 && u < c->nclasses) any |= mm_extend_cond_only(c, u, m, 1) == 1;
+    }
+  return any;
+}
 static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *nm, const int *parent) {
   const NodeTable *nt = c->nt;
+  mm_cur_parent = parent;
   int pubsend = nt_vis_enforce(nt, id);
   int outside = (r >= 0 && nt_kind(nt, r) != NK_SelfNode) || pubsend;
   if (r >= 0 && nt_kind(nt, r) == NK_SelfNode && !pubsend) {
@@ -66671,7 +66714,7 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
        answers the call itself, and so does a private one for a send, which ignores visibility: this rewrite lowers
        neither, so the call is refused (ext_first). An extend the record shows has not run at the call does not count;
        one that may have run makes the call refused below (maybe)) */
-    int blind = nt_str(nt, id, "send_blind") != NULL, ext_hides = 0, ext_first_maybe = 0;
+    int blind = nt_str(nt, id, "send_blind") != NULL, ext_hides = 0, ext_first_maybe = 0, ext_first_soft = 0, maybe_soft = 0;
     LoadPoint cfrom = cp.region < 0 ? elab_point_from(c, id) : cp;
     for (int m = 0; m < c->nclasses && !stop; m++) {
       if (!comp_class_is_module(c, &c->classes[m])) continue;
@@ -66679,7 +66722,9 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
       /* (an undef in force where the call runs, not one a later reopening of the module writes) */
       int undef = cplan_undef_before(c, id, m, nm);
       if (mv < 0 && !undef) continue;
+      mm_saw_soft = mm_saw_hard = 0;
       int ext = mm_extend_on_class_path(c, k, m, first, cp, cfrom);
+      int soft = ext == 2 && mm_saw_soft && !mm_saw_hard;
       /* (a call in a body asks the holder as of the load's end: where the module held the name otherwise at the point
          that makes the body, a later def, word, undef or include of the module, the call may run on either side) */
       if (ext == 1 && cp.region < 0 && (undef || cfrom.region < 0 || elab_method_vis_at(c, m, nm, 0, cfrom) != mv ||
@@ -66690,9 +66735,9 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
       /* (a protected holder answers a caller whose self is kind of the module, which this rewrite cannot read) */
       int prot = !undef && mv == SP_VIS_PROTECTED;
       if (prot && ext >= 1 && ext_first < 0) { ext_first = m; ext_first_maybe = 2; }
-      if (ext == 2 && maybe < 0) { maybe = m; maybe_ext = 1; }
+      if (ext == 2 && maybe < 0) { maybe = m; maybe_ext = 1; maybe_soft = soft; }
       /* (a public holder an extend under a condition places ahead may answer first on the runs where it ran) */
-      if (ext == 2 && !undef && (mv == SP_VIS_PUBLIC || blind) && ext_first < 0) { ext_first = m; ext_first_maybe = 1; }
+      if (ext == 2 && !undef && (mv == SP_VIS_PUBLIC || blind) && ext_first < 0) { ext_first = m; ext_first_maybe = 1; ext_first_soft = soft; }
       if (ext != 1) continue;
       if (!undef && (mv == SP_VIS_PUBLIC || blind)) { if (ext_first < 0) ext_first = m; }
       else ext_hides = 1;
@@ -66702,6 +66747,10 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
        one that a private module ahead of it hides, `module Q; include Z; private def blorp; end`: a refusal, not a
        wrong result) */
     if (ext_first < 0 && ext_hides) stop = 1;
+    /* (an extend under a condition the call would be refused for, `class Object; extend Q if c; end`, is a branch the
+       program may never take: it raises NotImplementedError where it runs instead, and the call is asked again) */
+    if (ext_first >= 0 && ext_first_maybe == 1 && ext_first_soft && mm_mark_cond_extends(c, k, ext_first, first))
+      return mm_class_call_missing(c, id, r, k, nm, parent);
     if (ext_first >= 0) {
       char msg[320];
       snprintf(msg, sizeof msg, "a class-side call of `%s` with a class-side method_missing, where the %s`%s` of module %s, "
@@ -66739,6 +66788,8 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
          Q if ...; end`, or a module of the name an extend under a condition places there, `class Object; extend Q if
          ...; end`, hides the public method on the runs where the mixin ran and not on the others: the rewrite
          cannot follow both, so the call is refused) */
+      if (maybe >= 0 && maybe_ext && maybe_soft && mm_mark_cond_extends(c, k, maybe, first))
+        return mm_class_call_missing(c, id, r, k, nm, parent);
       if (maybe >= 0) {
         char msg[320];
         snprintf(msg, sizeof msg, "a class-side call of `%s` with a class-side method_missing, where %s `%s` of "

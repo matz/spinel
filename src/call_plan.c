@@ -5413,10 +5413,12 @@ static int ct_def_version(Compiler *c, int rcls, const char *name, int sg, const
       return comp_method_version(c, rcls, name, sg, c->scopes[d->scope].def_node, dc);
     if (d->kind != LR_ALIAS || !d->target) return -1;
     int at = d->node;
+    const char *alias = name;
     name = d->target;
     LoadPoint p = elab_point_of(c, at);
     if (p.region < 0) return -1;
-    cls = c->node_cbody[at];
+    /* (a `class << K` outside K's body is no class's: K, which holds the alias) */
+    if ((cls = c->node_cbody[at]) < 0 && sg) cls = elab_alias_holder(c, rcls, alias, d);
     if (elab_method_at(c, cls, name, sg, p, &d) != ELAB_YES || !d ||
         (d->kind != LR_DEF && d->kind != LR_ALIAS && d->kind != LR_COPY)) return -1;
     int mi = call_target(c, at, cls, name, CT_CAPTURE | (cls < 0 ? CT_TOP : sg ? CT_CMETHOD : 0), NULL);

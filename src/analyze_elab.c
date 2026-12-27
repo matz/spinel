@@ -14850,6 +14850,17 @@ int elab_history_classes(Compiler *c, const char *name, int sg, int *out, int ca
   return n;
 }
 
+/* See analyze.h */
+int elab_alias_holder(Compiler *c, int cls, const char *name, const LrDef *d) {
+  LoadRecord *r = c->lrec;
+  if (!r || !r->recorded || !name) return -1;
+  for (int k = cls, n = 0; k >= 0 && k < c->nclasses && n < 64; k = c->classes[k].parent, n++) {
+    const LrHist *h = lr_hist(r, k, 1, name, 0);
+    for (int j = 0; h && j < h->n; j++) if (&h->v[j] == d || (h->v[j].kind == LR_ALIAS && h->v[j].node == d->node)) return k;
+  }
+  return -1;
+}
+
 int elab_method_holder(Compiler *c, const char *name, int i, int *cls, int *sg) {
   LoadRecord *r = c->lrec;
   if (!r || !r->recorded) return -1;

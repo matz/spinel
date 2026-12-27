@@ -1316,20 +1316,9 @@ static inline const char *sig_poll_stmt(void) {
   return g_cgp.uses_traps ? "if (SP_UNLIKELY(SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_RELAXED))) sp_sig_run_pending()"
                       : "if (SP_UNLIKELY(SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_RELAXED))) sp_sig_poll_raise()";
 }
-int poll_scope_on_cycle(Compiler *c, int si);
-int poll_is_method_name(Compiler *c, const char *nm);
-int poll_pure_method(Compiler *c, int si);
-/* Can method si, or call n with its operands, never run a collection: no
-   allocation and no safe point on the way (codegen.c)? */
-int scope_cannot_collect(Compiler *c, int si);
-int call_cannot_collect(Compiler *c, int n);
-int poll_pure_loop(Compiler *c, int id);
-int poll_chunk_loop(Compiler *c, int id);
-int poll_chunk_body(Compiler *c, int body);
-int poll_pred_quiet(Compiler *c, int pred);
+#include "poll_plan.h"
 /* the passes a chunked loop runs between two polls (poll_chunk_loop) */
 #define SP_SIG_CHUNK 1024
-int poll_pure_iter(Compiler *c, int id);
 typedef struct {
   int quiet;          /* next emit_loop_body leaves polls to an enclosing loop */
   int polls_in_cond;  /* next emit_loop_body leaves polls to loop condition */

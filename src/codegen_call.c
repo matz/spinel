@@ -7266,377 +7266,321 @@ static void cpx_refuse_unbridged_to_c(Compiler *c, int node) {
   }
 }
 
-/* Kernel#Complex and Kernel#Rational (BOPE_KERNEL_NUMERIC, stage 3) */
-int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
+/* If argc == 2 and argv[1] is a hash containing only `:exception => val`,
+   strip the keyword argument (argc -> 1), record *exception_node, and return 1. */
+static int extract_exception_kw_arg(const NodeTable *nt, int *argc, const int *argv,
+                                    int *exception_node) {
+  if (*argc != 2 || !nt_type(nt, argv[1]) || !nt_is_hash_kind(nt_kind(nt, argv[1])))
+    return 0;
+  int kn = 0;
+  const int *els = nt_arr(nt, argv[1], "elements", &kn);
+  if (kn <= 0 || !els) return 0;
+  int exc = -1;
+  for (int e = 0; e < kn; e++) {
+    int key = nt_ref(nt, els[e], "key");
+    const char *knm = nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
+    if (!knm || !sp_streq(knm, "exception")) return 0;
+    exc = nt_ref(nt, els[e], "value");
+  }
+  *argc = 1;
+  *exception_node = exc;
+  return 1;
+}
+
+/* Evaluate argv[0..argc) for side effects and raise TypeError for nil into
+   Complex/Rational. */
+static void emit_numeric_nil_raise(Compiler *c, int argc, const int *argv,
+                                   const char *cls_name, const char *fallback_expr, Buf *b) {
+  buf_puts(b, "({ ");
+  for (int a = 0; a < argc; a++) {
+    buf_puts(b, "(void)(");
+    emit_expr_for_effect(c, argv[a], b);
+    buf_puts(b, "); ");
+  }
+  buf_printf(b, "sp_raise_cls(\"TypeError\", \"can't convert nil into %s\"); %s; })",
+             cls_name, fallback_expr);
+}
+
+/* Emit Complex(str, exception: false) / Rational(str, exception: false) (#3893). */
+static void emit_soft_str_numeric_convert(Compiler *c, int arg, int is_rat, Buf *b) {
+  /* Evaluate the text first: a conversion it runs is not this call's to soften. */
+  int ts = ++g_tmp;
+  buf_printf(b, "({ const char *_t%d = ", ts);
+  emit_expr(c, arg, b);
+  buf_puts(b, "; ");
+  emit_gc_root_tmp(c, TY_STRING, ts, b);
+  buf_puts(b, " sp_convert_soft = 1; sp_convert_failed = 0; ");
+  if (!is_rat) {
+    buf_printf(b, "sp_Complex _r%d = sp_str_to_c_strict(_t%d); sp_convert_soft = 0; "
+                  "sp_convert_failed ? sp_box_nil() : sp_box_complex(_r%d); })", ts, ts, ts);
+  } else if (g_promote_mode) {
+    buf_printf(b, "sp_RbVal _r%d = sp_str_to_r_strict_v(_t%d); sp_convert_soft = 0; "
+                  "sp_convert_failed ? sp_box_nil() : _r%d; })", ts, ts, ts);
+  } else {
+    buf_printf(b, "sp_Rational _r%d = sp_str_to_r_strict(_t%d); sp_convert_soft = 0; "
+                  "sp_convert_failed ? sp_box_nil() : sp_box_rational(_r%d); })", ts, ts, ts);
+  }
+}
+
+/* Convert one already-hoisted Complex argument temp (_t<tmp>) to sp_Complex
+   and record whether it was already Complex in _t<flag_tmp>. */
+static void emit_complex_part_from_tmp(Compiler *c, int arg, TyKind ty, int is_poly,
+                                       int tmp, int flag_tmp, int single_arg, Buf *b) {
+  if (is_poly)
+    buf_printf(b, "sp_poly_complex_arg(_t%d, &_t%d, %d)", tmp, flag_tmp, single_arg);
+  else if (ty == TY_COMPLEX)
+    buf_printf(b, "_t%d; _t%d = 1", tmp, flag_tmp);
+  else if (ty == TY_RATIONAL)
+    buf_printf(b, "sp_complex_from_q(_t%d)", tmp);
+  else {
+    char tn[24];
+    snprintf(tn, sizeof tn, "_t%d", tmp);
+    buf_puts(b, "sp_complex_new((sp_float)(");
+    emit_coerce_text(c, arg, ty, TY_FLOAT, CO_HOLD, tn, "a Complex component", b);
+    buf_printf(b, "), 0, %s)", ty == TY_FLOAT ? "SP_CPLX_RE_F" : "0");
+  }
+}
+
+/* Kernel#Complex(re[, im]) */
+static int emit_op_kernel_complex(Compiler *c, int id, int argc, const int *argv, Buf *b) {
   const NodeTable *nt = c->nt;
-  int id = x->id, recv = x->recv, argc = x->argc;
-  const char *name = x->name;
-  const int *argv = call_args(nt, id, &argc);
-  /* Kernel#Complex(re[, im]): a Float argument marks its component
-     Float-classed so rendering and abs/abs2 keep CRuby's classes. */
-  /* Complex takes 1..2 arguments: 0 or >2 raises ArgumentError (#2576, #2574) */
-  if (recv < 0 && sp_streq(name, "Complex") && (argc == 0 || argc > 2)) {
+  /* Complex takes 1..2 arguments: 0 or >2 raises ArgumentError (#2576, #2574). */
+  if (argc == 0 || argc > 2) {
     buf_puts(b, "({ ");
-    for (int a = 0; a < argc; a++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[a], b); buf_puts(b, "); "); }
+    for (int a = 0; a < argc; a++) {
+      buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[a], b); buf_puts(b, "); ");
+    }
     buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected 1..2)\");"
                   " sp_complex_new(0, 0, 0); })", argc);
     return 1;
   }
-  if (recv < 0 && sp_streq(name, "Complex") && argc >= 1) {
-    int soft_convert = 0, exception_node = -1;
-    if (argc == 1 || nt_kind(nt, argv[1]) == NK_KeywordHashNode) cpx_refuse_unbridged_to_c(c, argv[0]);
-    /* The exception keyword is not an imaginary component (#3869).
-       String parsing and nullable conversion handle it below. */
-    if (argc == 2 && nt_type(nt, argv[1]) &&
-        (nt_is_hash_kind(nt_kind(nt, argv[1])))) {
-      int kn = 0; nt_arr(nt, argv[1], "elements", &kn);
-      int only_exc = kn > 0;
-      for (int e = 0; e < kn && only_exc; e++) {
-        const int *els = nt_arr(nt, argv[1], "elements", &kn);
-        int key = els ? nt_ref(nt, els[e], "key") : -1;
-        NodeKind kk = nt_kind(nt, key);
-        const char *knm = (kk == NK_SymbolNode) ? nt_str(nt, key, "value") : NULL;
-        if (!knm || !sp_streq(knm, "exception")) only_exc = 0;
-        else exception_node = nt_ref(nt, els[e], "value");
-      }
-      if (only_exc) { argc = 1; soft_convert = 1; }
-    }
-    if (soft_convert && emit_nullable_numeric_convert(c, id, argv, exception_node, "Complex", b)) return 1;
-    /* Complex(str, exception: false): nil rather than a raise when the string
-       does not parse (#3893) */
-    if (soft_convert && argc == 1 && repr_as_ty(c, argv[0]) == TY_STRING) {
-      /* (the text first: a conversion it runs is not this call's to soften) */
-      int tc9 = ++g_tmp;
-      buf_printf(b, "({ const char *_a%d = ", tc9);
-      emit_expr(c, argv[0], b);
-      buf_printf(b, "; SP_GC_ROOT_STR(_a%d); sp_convert_soft = 1; sp_convert_failed = 0;"
-                    " sp_Complex _t%d = sp_str_to_c_strict(_a%d); sp_convert_soft = 0;"
-                    " sp_convert_failed ? sp_box_nil() : sp_box_complex(_t%d); })", tc9, tc9, tc9, tc9);
-      return 1;
-    }
-    /* Complex("2+3i"): the WHOLE string must parse, unlike String#to_c */
-    if (argc == 1 && repr_as_ty(c, argv[0]) == TY_STRING) {
-      Buf sb = expr_buf(c, argv[0]);
-      buf_printf(b, "sp_str_to_c_strict(%s)", sb.p ? sb.p : "\"\"");
-      free(sb.p);
-      return 1;
-    }
-    /* a nil component can't be converted to Complex (CRuby raises TypeError);
-       the general float construction below would silently read it as 0.0 */
-    if (repr_as_ty(c, argv[0]) == TY_NIL ||
-        (argc >= 2 && repr_as_ty(c, argv[1]) == TY_NIL)) {
-      buf_puts(b, "({ ");
-      for (int a = 0; a < argc; a++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[a], b); buf_puts(b, "); "); }
-      buf_puts(b, "sp_raise_cls(\"TypeError\", \"can't convert nil into Complex\");"
-                  " sp_complex_new(0, 0, 0); })");
-      return 1;
-    }
-    if (!soft_convert && emit_complex_bool_reject(c, argc, argv, b)) return 1;
-    /* A Complex component combines: CRuby's Complex(a, b) is a + b*i when
-       either is not real, Complex(a.real, b.real) when both are, and
-       Complex(a) is a itself. Which part comes out a Float follows CRuby's
-       Integer shortcuts, so the runtime computes it (sp_complex_convert2).
-       The (sp_float) casts below met the struct and the C did not build. */
-    { TyKind k0 = repr_as_ty(c, argv[0]), k1 = argc >= 2 ? repr_as_ty(c, argv[1]) : TY_INT;
-      int real0 = k0 == TY_INT || k0 == TY_FLOAT || k0 == TY_RATIONAL || k0 == TY_COMPLEX;
-      int real1 = k1 == TY_INT || k1 == TY_FLOAT || k1 == TY_RATIONAL || k1 == TY_COMPLEX;
-      if ((k0 == TY_COMPLEX || k1 == TY_COMPLEX) && real0 && real1) {
-        if (argc == 1) { emit_expr(c, argv[0], b); return 1; }
-        int ta = ++g_tmp, tb = ++g_tmp;
-        buf_printf(b, "({ sp_Complex _t%d = ", ta); emit_complex_coerce(c, argv[0], b);
-        buf_printf(b, "; sp_Complex _t%d = ", tb); emit_complex_coerce(c, argv[1], b);
-        buf_printf(b, "; sp_complex_convert2(_t%d, %d, _t%d, %d); })",
-                   ta, k0 == TY_COMPLEX, tb, k1 == TY_COMPLEX);
-        return 1;
-      } }
-    int re_rat = repr_as_ty(c, argv[0]) == TY_RATIONAL;
-    int im_rat = argc >= 2 && repr_as_ty(c, argv[1]) == TY_RATIONAL;
-    int fl = (repr_as_ty(c, argv[0]) == TY_FLOAT || re_rat ? 1 : 0) |
-             (argc >= 2 && (repr_as_ty(c, argv[1]) == TY_FLOAT || im_rat) ? 2 : 0);
-    /* a boxed component reads through sp_poly_to_f: `(sp_float)` on an
-       sp_RbVal is not a conversion, it is a C error, and a parameter with
-       no evidence is poly (a Method captured with method(:Complex) has
-       exactly that shape) */
-    int re_poly = repr_of(c, argv[0]).kind == RK_BOXED;
-    int im_poly = argc >= 2 && repr_of(c, argv[1]).kind == RK_BOXED;
-    /* an operand that is no number (a Symbol, an Array, ...) goes boxed to
-       the runtime, whose TypeError names it as the lone argument and is
-       "not a real" as one of two; the float construction read a Symbol as
-       its id and refused an Array */
-    if (an_complex_operand_no_number(c, repr_as_ty(c, argv[0])) ||
-        an_complex_operand_object(c, repr_as_ty(c, argv[0]))) re_poly = 1;
-    if (argc >= 2 && (an_complex_operand_no_number(c, repr_as_ty(c, argv[1])) ||
-                      an_complex_operand_object(c, repr_as_ty(c, argv[1])))) im_poly = 1;
-    if (re_poly || im_poly) {
-      /* A boxed component carries its class at RUN time, and the flag says
-         which components render as Float. Read off the static type it is
-         clear for a boxed one, so `Complex([3.0, nil][0])` came out
-         Integer-classed -- (3+0i), with #real answering an Integer -- while
-         the same literal written plainly is (3.0+0i). Hold each component in
-         a temp, take the flag from its tag, and convert that same temp.
+  int exception_node = -1;
+  if (argc == 1 || nt_kind(nt, argv[1]) == NK_KeywordHashNode) cpx_refuse_unbridged_to_c(c, argv[0]);
+  int soft_convert = extract_exception_kw_arg(nt, &argc, argv, &exception_node);
+  if (soft_convert && emit_nullable_numeric_convert(c, id, argv, exception_node, "Complex", b)) return 1;
 
-         Both operands are held, in source order, whether or not they are
-         boxed: Ruby evaluates the real one first, and emitting only the
-         boxed one into a temp put the imaginary operand's side effects (and
-         its exceptions) ahead of the real one's wherever the surrounding
-         order rewrite could not bind them. */
-      int tre = ++g_tmp, tim = ++g_tmp;
-      TyKind ret0 = repr_as_ty(c, argv[0]);
-      TyKind imt0 = argc >= 2 ? repr_as_ty(c, argv[1]) : TY_INT;
-      buf_puts(b, "({ ");
-      if (re_poly) buf_puts(b, "sp_RbVal ");
-      else emit_ctype(c, ret0, b), buf_puts(b, " ");
-      buf_printf(b, "_t%d = ", tre);
-      if (re_poly) emit_boxed(c, argv[0], b);
-      else emit_expr(c, argv[0], b);
-      buf_puts(b, "; ");
-      if (argc >= 2) {
-        if (im_poly) buf_puts(b, "sp_RbVal ");
-        else emit_ctype(c, imt0, b), buf_puts(b, " ");
-        buf_printf(b, "_t%d = ", tim);
-        if (im_poly) emit_boxed(c, argv[1], b);
-        else emit_expr(c, argv[1], b);
-        buf_puts(b, "; ");
-      }
-      /* Each component as a Complex, with whether it is one: a boxed one by
-         its class at run time (sp_poly_complex_arg), so that a boxed Complex
-         combines as a + b*i -- read through sp_poly_to_f it was 0.0, and
-         Complex([Complex(1, 2)][0], 1) answered (0+1i). */
-      int tca = ++g_tmp, tcb = ++g_tmp, tfa = ++g_tmp, tfb = ++g_tmp;
-      buf_printf(b, "int _t%d = 0, _t%d = 0; sp_Complex _t%d = ", tfa, tfb, tca);
-      if (re_poly) buf_printf(b, "sp_poly_complex_arg(_t%d, &_t%d, %d)", tre, tfa, argc < 2);
-      else if (ret0 == TY_COMPLEX) buf_printf(b, "_t%d; _t%d = 1", tre, tfa);
-      else if (re_rat) buf_printf(b, "sp_complex_from_q(_t%d)", tre);
-      else {
-        char tn[24]; snprintf(tn, sizeof tn, "_t%d", tre);
-        buf_puts(b, "sp_complex_new((sp_float)(");
-        emit_coerce_text(c, argv[0], ret0, TY_FLOAT, CO_HOLD, tn, "a Complex component", b);
-        buf_printf(b, "), 0, %s)", ret0 == TY_FLOAT ? "SP_CPLX_RE_F" : "0");
-      }
-      buf_printf(b, "; sp_Complex _t%d = ", tcb);
-      if (argc < 2) buf_puts(b, "sp_complex_ii(0, 0)");
-      else if (im_poly) buf_printf(b, "sp_poly_complex_arg(_t%d, &_t%d, 0)", tim, tfb);
-      else if (imt0 == TY_COMPLEX) buf_printf(b, "_t%d; _t%d = 1", tim, tfb);
-      else if (im_rat) buf_printf(b, "sp_complex_from_q(_t%d)", tim);
-      else {
-        char tn[24]; snprintf(tn, sizeof tn, "_t%d", tim);
-        buf_puts(b, "sp_complex_new((sp_float)(");
-        emit_coerce_text(c, argv[1], imt0, TY_FLOAT, CO_HOLD, tn, "a Complex component", b);
-        buf_printf(b, "), 0, %s)", imt0 == TY_FLOAT ? "SP_CPLX_RE_F" : "0");
-      }
-      buf_printf(b, "; sp_complex_convert2(_t%d, _t%d, _t%d, _t%d); })", tca, tfa, tcb, tfb);
-      return 1;
-    }
-    /* each part as its kind, the real one evaluated first */
-    (void)fl;
-    emit_complex_pair(c, argv[0], argc >= 2 ? argv[1] : -1, b);
+  Repr r0 = repr_of(c, argv[0]), r1 = {0};
+  TyKind t0 = r0.as_ty, t1 = TY_INT;
+  if (argc >= 2) { r1 = repr_of(c, argv[1]); t1 = r1.as_ty; }
+
+  /* Complex(str[, exception: false]): the whole string must parse (#3893). */
+  if (argc == 1 && t0 == TY_STRING) {
+    if (soft_convert) { emit_soft_str_numeric_convert(c, argv[0], 0, b); return 1; }
+    Buf sb = expr_buf(c, argv[0]);
+    buf_printf(b, "sp_str_to_c_strict(%s)", sb.p ? sb.p : "\"\"");
+    free(sb.p);
     return 1;
   }
-  if (recv < 0 && sp_streq(name, "Rational")) {
-    for (int k = 0; k < argc && k < 2; k++) rat_refuse_to_r_block(c, argv[k]);
-    int soft_convert_r = 0, exception_node = -1;
-    /* The exception keyword is not a denominator (#3869).
-       String parsing and nullable conversion handle it below. */
-    if (argc == 2 && nt_type(nt, argv[1]) &&
-        (nt_is_hash_kind(nt_kind(nt, argv[1])))) {
-      int kn = 0; const int *els = nt_arr(nt, argv[1], "elements", &kn);
-      int only_exc = kn > 0;
-      for (int e = 0; e < kn && only_exc; e++) {
-        int key = els ? nt_ref(nt, els[e], "key") : -1;
-        NodeKind kk = nt_kind(nt, key);
-        const char *knm = (kk == NK_SymbolNode) ? nt_str(nt, key, "value") : NULL;
-        if (!knm || !sp_streq(knm, "exception")) only_exc = 0;
-        else exception_node = nt_ref(nt, els[e], "value");
+  if (t0 == TY_NIL || (argc >= 2 && t1 == TY_NIL)) {
+    emit_numeric_nil_raise(c, argc, argv, "Complex", "sp_complex_new(0, 0, 0)", b);
+    return 1;
+  }
+  if (!soft_convert && emit_complex_bool_reject(c, argc, argv, b)) return 1;
+
+  /* A Complex component combines via sp_complex_convert2. */
+  int real0 = t0 == TY_INT || t0 == TY_FLOAT || t0 == TY_RATIONAL || t0 == TY_COMPLEX;
+  int real1 = t1 == TY_INT || t1 == TY_FLOAT || t1 == TY_RATIONAL || t1 == TY_COMPLEX;
+  if ((t0 == TY_COMPLEX || t1 == TY_COMPLEX) && real0 && real1) {
+    if (argc == 1) { emit_expr(c, argv[0], b); return 1; }
+    int ta = ++g_tmp, tb = ++g_tmp;
+    buf_printf(b, "({ sp_Complex _t%d = ", ta); emit_complex_coerce(c, argv[0], b);
+    buf_printf(b, "; sp_Complex _t%d = ", tb); emit_complex_coerce(c, argv[1], b);
+    buf_printf(b, "; sp_complex_convert2(_t%d, %d, _t%d, %d); })",
+               ta, t0 == TY_COMPLEX, tb, t1 == TY_COMPLEX);
+    return 1;
+  }
+
+  /* Boxed or non-numeric components go through sp_poly_complex_arg so runtime
+     tags preserve Float/Complex classes and raise CRuby's TypeError. Hold both
+     operands in source order and GC-root boxed/heap temps across later evals. */
+  int re_poly = r0.kind == RK_BOXED || an_complex_operand_no_number(c, t0) || an_complex_operand_object(c, t0);
+  int im_poly = argc >= 2 && (r1.kind == RK_BOXED || an_complex_operand_no_number(c, t1) || an_complex_operand_object(c, t1));
+  if (re_poly || im_poly) {
+    int tre = ++g_tmp, tim = ++g_tmp;
+    buf_puts(b, "({ ");
+    if (re_poly) emit_root_boxed_node(c, argv[0], tre, " ", b);
+    else {
+      emit_ctype(c, t0, b); buf_printf(b, " _t%d = ", tre); emit_expr(c, argv[0], b); buf_puts(b, "; ");
+      if (ty_gc_rootable(c, t0)) { emit_gc_root_tmp(c, t0, tre, b); buf_puts(b, " "); }
+    }
+    if (argc >= 2) {
+      if (im_poly) emit_root_boxed_node(c, argv[1], tim, " ", b);
+      else {
+        emit_ctype(c, t1, b); buf_printf(b, " _t%d = ", tim); emit_expr(c, argv[1], b); buf_puts(b, "; ");
+        if (ty_gc_rootable(c, t1)) { emit_gc_root_tmp(c, t1, tim, b); buf_puts(b, " "); }
       }
-      if (only_exc) { argc = 1; soft_convert_r = 1; }
     }
-    if (soft_convert_r && emit_nullable_numeric_convert(c, id, argv, exception_node, "Rational", b)) return 1;
-    /* Rational(str, exception: false): nil rather than a raise (#3893) */
-    if (soft_convert_r && argc == 1 && repr_as_ty(c, argv[0]) == TY_STRING) {
-      /* (the text first: a conversion it runs is not this call's to soften) */
-      int tr9 = ++g_tmp;
-      buf_printf(b, "({ const char *_a%d = ", tr9);
-      emit_expr(c, argv[0], b);
-      /* (under promote, a value past an sp_int is the big Rational
-         sp_str_to_r_strict_v reads, as the strict call's is) */
-      if (g_promote_mode)
-        buf_printf(b, "; SP_GC_ROOT_STR(_a%d); sp_convert_soft = 1; sp_convert_failed = 0;"
-                      " sp_RbVal _t%d = sp_str_to_r_strict_v(_a%d); sp_convert_soft = 0;"
-                      " sp_convert_failed ? sp_box_nil() : _t%d; })", tr9, tr9, tr9, tr9);
-      else
-        buf_printf(b, "; SP_GC_ROOT_STR(_a%d); sp_convert_soft = 1; sp_convert_failed = 0;"
-                      " sp_Rational _t%d = sp_str_to_r_strict(_a%d); sp_convert_soft = 0;"
-                      " sp_convert_failed ? sp_box_nil() : sp_box_rational(_t%d); })", tr9, tr9, tr9, tr9);
-      return 1;
-    }
-    /* Two operands, one of them an object of the program's classes, whose
-       conversion runs its own code: both are taken first, boxed and held,
-       in source order (a conversion may change what the later argument
-       reads), and the runtime's reader (sp_poly_kernel_rational_v) then
-       converts them as CRuby does, a String's text read before an object's
-       #to_r runs, and an operand that is no number raising "not an integer"
-       unless the program may convert it itself (strict, as the branch below). Not beside a Complex of known type, which has its own
-       arm, nor with an exception: keyword. */
-    if (!soft_convert_r && argc == 2 && (rat_program_obj(c, argv[0]) || rat_program_obj(c, argv[1])) &&
-        repr_as_ty(c, argv[0]) != TY_COMPLEX && repr_as_ty(c, argv[1]) != TY_COMPLEX) {
-      int ta = ++g_tmp, tb = ++g_tmp, boxed = repr_of(c, id).kind == RK_BOXED;
-      buf_puts(b, "({ "); emit_root_boxed_node(c, argv[0], ta, " ", b);
-      emit_root_boxed_node(c, argv[1], tb, " ", b);
-      buf_printf(b, "%ssp_poly_kernel_rational_v(_t%d, _t%d, 2, %d)%s; })", boxed ? "" : "sp_poly_kernel_rational(", ta, tb, rat_boxed_strict(c), boxed ? "" : ")");
-      return 1;
-    }
-    /* A boxed argument, which may hold a Bignum or a big Rational, answers
-       the boxed Rational (infer types the call poly), big when it has to be:
-       an sp_Rational cannot hold a Bignum's value. */
-    if (!soft_convert_r && (argc == 1 || argc == 2) && repr_of(c, id).kind == RK_BOXED &&
-        (repr_of(c, argv[0]).kind == RK_BOXED || (argc == 2 && repr_of(c, argv[1]).kind == RK_BOXED))) {
-      buf_puts(b, "sp_poly_kernel_rational_v(");
-      for (int k = 0; k < 2; k++) {
-        if (k) buf_puts(b, ", ");
-        if (k >= argc) { buf_puts(b, "sp_box_nil()"); break; }
-        TyKind tk = repr_as_ty(c, argv[k]);
-        if (repr_of(c, argv[k]).kind != RK_BOXED && tk == TY_STRING) {
-          buf_puts(b, "sp_box_rational(sp_str_to_r_strict("); emit_str_expr(c, argv[k], b); buf_puts(b, "))");
-        }
-        else emit_boxed(c, argv[k], b);
+    int tca = ++g_tmp, tcb = ++g_tmp, tfa = ++g_tmp, tfb = ++g_tmp;
+    buf_printf(b, "int _t%d = 0, _t%d = 0; sp_Complex _t%d = ", tfa, tfb, tca);
+    emit_complex_part_from_tmp(c, argv[0], t0, re_poly, tre, tfa, argc < 2, b);
+    buf_printf(b, "; sp_Complex _t%d = ", tcb);
+    if (argc < 2) buf_puts(b, "sp_complex_ii(0, 0)");
+    else emit_complex_part_from_tmp(c, argv[1], t1, im_poly, tim, tfb, 0, b);
+    buf_printf(b, "; sp_complex_convert2(_t%d, _t%d, _t%d, _t%d); })", tca, tfa, tcb, tfb);
+    return 1;
+  }
+  emit_complex_pair(c, argv[0], argc >= 2 ? argv[1] : -1, b);
+  return 1;
+}
+
+/* Emit a 2-arg Rational call through sp_poly_kernel_rational_v, holding and
+   rooting both operands in source order. */
+static void emit_rat_two_boxed_v(Compiler *c, int id, const int *argv, int strict, Buf *b) {
+  int ta = ++g_tmp, tb = ++g_tmp, boxed = repr_of(c, id).kind == RK_BOXED;
+  buf_puts(b, "({ ");
+  emit_root_boxed_node(c, argv[0], ta, " ", b);
+  emit_root_boxed_node(c, argv[1], tb, " ", b);
+  buf_printf(b, "%ssp_poly_kernel_rational_v(_t%d, _t%d, 2, %d)%s; })",
+             boxed ? "" : "sp_poly_kernel_rational(", ta, tb, strict, boxed ? "" : ")");
+}
+
+/* Format one Rational(n, d) integer/boxed operand as an sp_int expression. */
+static void emit_rat_int_arg(Compiler *c, int arg, int is_boxed, Buf *out) {
+  Buf t = expr_buf(c, arg);
+  if (is_boxed) {
+    buf_printf(out, "sp_poly_arg_i_msg(%s, \"can't convert nil into Rational\")",
+               t.p ? t.p : "sp_box_nil()");
+  } else {
+    buf_printf(out, "(sp_int)(%s)", t.p ? t.p : "0");
+  }
+  free(t.p);
+}
+
+/* Kernel#Rational(n[, d]) */
+static int emit_op_kernel_rational(Compiler *c, int id, int argc, const int *argv, Buf *b) {
+  const NodeTable *nt = c->nt;
+  for (int k = 0; k < argc && k < 2; k++) rat_refuse_to_r_block(c, argv[k]);
+  int exception_node = -1;
+  int soft_convert_r = extract_exception_kw_arg(nt, &argc, argv, &exception_node);
+  if (soft_convert_r && emit_nullable_numeric_convert(c, id, argv, exception_node, "Rational", b)) return 1;
+
+  Repr r0 = {0}, r1 = {0};
+  TyKind t0 = TY_UNKNOWN, t1 = TY_UNKNOWN;
+  if (argc >= 1) { r0 = repr_of(c, argv[0]); t0 = r0.as_ty; }
+  if (argc >= 2) { r1 = repr_of(c, argv[1]); t1 = r1.as_ty; }
+  int id_boxed = repr_of(c, id).kind == RK_BOXED;
+
+  /* Rational(str, exception: false): nil rather than a raise (#3893). */
+  if (soft_convert_r && argc == 1 && t0 == TY_STRING) {
+    emit_soft_str_numeric_convert(c, argv[0], 1, b);
+    return 1;
+  }
+  /* Two operands with a program object: hold/root both in source order. */
+  if (!soft_convert_r && argc == 2 && (rat_program_obj(c, argv[0]) || rat_program_obj(c, argv[1])) &&
+      t0 != TY_COMPLEX && t1 != TY_COMPLEX) {
+    emit_rat_two_boxed_v(c, id, argv, rat_boxed_strict(c), b);
+    return 1;
+  }
+  /* A boxed argument, which may hold a Bignum or a big Rational, answers the
+     boxed Rational (infer types the call poly). */
+  if (!soft_convert_r && (argc == 1 || argc == 2) && id_boxed &&
+      (r0.kind == RK_BOXED || (argc == 2 && r1.kind == RK_BOXED))) {
+    buf_puts(b, "sp_poly_kernel_rational_v(");
+    for (int k = 0; k < 2; k++) {
+      if (k) buf_puts(b, ", ");
+      if (k >= argc) { buf_puts(b, "sp_box_nil()"); break; }
+      Repr rk = k ? r1 : r0;
+      TyKind tk = k ? t1 : t0;
+      if (rk.kind != RK_BOXED && tk == TY_STRING) {
+        buf_puts(b, "sp_box_rational(sp_str_to_r_strict("); emit_str_expr(c, argv[k], b); buf_puts(b, "))");
+      } else {
+        emit_boxed(c, argv[k], b);
       }
-      buf_printf(b, ", %d, %d)", argc, rat_boxed_strict(c));
-      return 1;
     }
-    /* Two operands, one of which is boxed or is no number Rational takes:
-       both go boxed to the runtime's reader (sp_poly_kernel_rational_v),
-       which raises CRuby's TypeError "not an integer" for such a one after
-       nil and a String have been read. A Symbol read as the integer 0 (a
-       ZeroDivisionError as the denominator), an Array as its address, and a
-       Range did not compile. Each operand is held, in source order. Not
-       beside a Complex of known type, which has its own arm, nor in a
-       program that may convert such an operand itself. */
-    if (!soft_convert_r && argc == 2 && !an_rational_conv_maybe(c) &&
-        repr_as_ty(c, argv[0]) != TY_COMPLEX && repr_as_ty(c, argv[1]) != TY_COMPLEX &&
-        (rat_operand_no_number(c, argv[0]) || rat_operand_no_number(c, argv[1]) ||
-         repr_of(c, argv[0]).kind == RK_BOXED || repr_of(c, argv[1]).kind == RK_BOXED)) {
-      int ta = ++g_tmp, tb = ++g_tmp, boxed = repr_of(c, id).kind == RK_BOXED;
-      buf_puts(b, "({ "); emit_root_boxed_node(c, argv[0], ta, " ", b);
-      emit_root_boxed_node(c, argv[1], tb, " ", b);
-      buf_printf(b, "%ssp_poly_kernel_rational_v(_t%d, _t%d, 2, 1)%s; })", boxed ? "" : "sp_poly_kernel_rational(", ta, tb, boxed ? "" : ")");
-      return 1;
-    }
-    /* Rational(String): parse "n", "n/d", or "n.d" like String#to_r rather than
-       reading the string pointer as an integer. */
-    if (argc == 1 && repr_as_ty(c, argv[0]) == TY_STRING) {
-      Buf sb = expr_buf(c, argv[0]);
-      buf_printf(b, "sp_str_to_r_strict(%s)", sb.p ? sb.p : "\"\"");
-      free(sb.p);
-      return 1;
-    }
-    /* A String argument beside another is its parsed value, and the answer
-       the quotient of the two (#3720), whatever the other one is. Beside a
-       Bignum the quotient is the boxed one. */
-    int str_arg = argc == 2 &&
-      (repr_as_ty(c, argv[0]) == TY_STRING || repr_as_ty(c, argv[1]) == TY_STRING);
-    if (str_arg && (repr_of(c, argv[0]).big || repr_of(c, argv[1]).big)) {
-      /* (each read into a temporary in turn, as emit_rat_kernel_div) */
-      int t = ++g_tmp;
-      for (int k = 0; k < 2; k++) {
-        buf_printf(b, k ? "sp_RbVal _qb%d = " : "({ sp_RbVal _qa%d = ", t);
-        TyKind tk = repr_as_ty(c, argv[k]);
-        if (tk == TY_STRING) {
-          /* (a big Rational's reader is promote's) */
-          buf_puts(b, g_promote_mode ? "sp_str_to_r_strict_v(" : "sp_box_rational(sp_str_to_r_strict(");
-          emit_str_expr(c, argv[k], b);
-          buf_puts(b, g_promote_mode ? ")" : "))");
-        }
-        else emit_boxed(c, argv[k], b);
-        buf_printf(b, "; SP_GC_ROOT_RBVAL(_q%c%d); ", k ? 'b' : 'a', t);
+    buf_printf(b, ", %d, %d)", argc, rat_boxed_strict(c));
+    return 1;
+  }
+  /* Two operands, one boxed or non-numeric (no program conversions): raise
+     CRuby's TypeError "not an integer" after reading nil/String. */
+  if (!soft_convert_r && argc == 2 && !an_rational_conv_maybe(c) &&
+      t0 != TY_COMPLEX && t1 != TY_COMPLEX &&
+      (rat_operand_no_number(c, argv[0]) || rat_operand_no_number(c, argv[1]) ||
+       r0.kind == RK_BOXED || r1.kind == RK_BOXED)) {
+    emit_rat_two_boxed_v(c, id, argv, 1, b);
+    return 1;
+  }
+  /* Rational(String): parse "n", "n/d", or "n.d" strictly. */
+  if (argc == 1 && t0 == TY_STRING) {
+    Buf sb = expr_buf(c, argv[0]);
+    buf_printf(b, "sp_str_to_r_strict(%s)", sb.p ? sb.p : "\"\"");
+    free(sb.p);
+    return 1;
+  }
+  /* A String argument beside another is its parsed quotient (#3720). */
+  int str_arg = argc == 2 && (t0 == TY_STRING || t1 == TY_STRING);
+  if (str_arg && (r0.big || r1.big)) {
+    int qa = ++g_tmp, qb = ++g_tmp;
+    buf_puts(b, "({ ");
+    for (int k = 0; k < 2; k++) {
+      int qt = k ? qb : qa;
+      TyKind tk = k ? t1 : t0;
+      buf_printf(b, "sp_RbVal _t%d = ", qt);
+      if (tk == TY_STRING) {
+        buf_puts(b, g_promote_mode ? "sp_str_to_r_strict_v(" : "sp_box_rational(sp_str_to_r_strict(");
+        emit_str_expr(c, argv[k], b);
+        buf_puts(b, g_promote_mode ? ")" : "))");
+      } else {
+        emit_boxed(c, argv[k], b);
       }
-      buf_printf(b, "sp_poly_quo(_qa%d, _qb%d); })", t, t);
-      return 1;
+      buf_puts(b, "; ");
+      emit_gc_root_tmp(c, TY_POLY, qt, b);
+      buf_puts(b, " ");
     }
-    if (str_arg && repr_as_ty(c, argv[0]) != TY_NIL && repr_as_ty(c, argv[1]) != TY_NIL &&
-        repr_as_ty(c, argv[0]) != TY_COMPLEX && repr_as_ty(c, argv[1]) != TY_COMPLEX) {
-      emit_rat_kernel_div(c, id, argv, b);
-      return 1;
+    buf_printf(b, "sp_poly_quo(_t%d, _t%d); })", qa, qb);
+    return 1;
+  }
+  if (str_arg && t0 != TY_NIL && t1 != TY_NIL && t0 != TY_COMPLEX && t1 != TY_COMPLEX) {
+    emit_rat_kernel_div(c, id, argv, b);
+    return 1;
+  }
+  if (t0 == TY_NIL || (argc == 2 && t1 == TY_NIL)) {
+    emit_numeric_nil_raise(c, argc, argv, "Rational",
+                           id_boxed ? "sp_box_nil()" : "sp_rational_new(0, 1)", b);
+    return 1;
+  }
+  if (argc == 1 && t0 == TY_COMPLEX) {
+    buf_puts(b, "sp_complex_to_r("); emit_expr(c, argv[0], b); buf_puts(b, ")");
+    return 1;
+  }
+  if (argc == 2 && (t0 == TY_COMPLEX || t1 == TY_COMPLEX)) {
+    for (int k = 0; k < 2; k++) {
+      if ((k ? t1 : t0) != TY_COMPLEX) continue;
+      int cn; const int *cv = nt_call_args(nt, argv[k], &cn);
+      const char *cnm = nt_kind(nt, argv[k]) == NK_CallNode ? nt_str(nt, argv[k], "name") : NULL;
+      int exact = cnm && sp_streq(cnm, "Complex") && nt_ref(nt, argv[k], "receiver") < 0 &&
+                  (cn == 1 || (cn == 2 && cv && nt_kind(nt, cv[1]) == NK_IntegerNode &&
+                               nt_int(nt, cv[1], "value", 1) == 0));
+      if (!exact)
+        unsupported_feature(c, id, "Rational(a, b) with a Complex argument that may have an imaginary part (the answer is a Complex)");
     }
-    /* Neither component has a rational reading when it is statically nil
-       (#3720). Evaluate both arguments before conversion raises. */
-    if (repr_as_ty(c, argv[0]) == TY_NIL ||
-        (argc == 2 && repr_as_ty(c, argv[1]) == TY_NIL)) {
-      buf_puts(b, "({ ");
-      for (int a = 0; a < argc; a++) {
-        buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[a], b); buf_puts(b, "); ");
-      }
-      buf_puts(b, "sp_raise_cls(\"TypeError\", \"can't convert nil into Rational\"); ");
-      buf_puts(b, repr_of(c, id).kind == RK_BOXED ? "sp_box_nil(); })" : "sp_rational_new(0, 1); })");
-      return 1;
-    }
-    /* Rational(Complex) is Complex#to_r: the real part, exactly, when the
-       imaginary part is zero, else RangeError. With two arguments CRuby
-       answers a / b, which is a Complex unless each Complex argument reduces
-       to its real part -- known here only for a Complex(x) or Complex(x, 0)
-       written in place; any other is refused, as the Rational this call is
-       typed cannot hold the Complex. */
-    if (argc == 1 && repr_as_ty(c, argv[0]) == TY_COMPLEX) {
-      buf_puts(b, "sp_complex_to_r("); emit_expr(c, argv[0], b); buf_puts(b, ")");
-      return 1;
-    }
-    if (argc == 2 && (repr_as_ty(c, argv[0]) == TY_COMPLEX || repr_as_ty(c, argv[1]) == TY_COMPLEX)) {
-      for (int k = 0; k < 2; k++) {
-        if (repr_as_ty(c, argv[k]) != TY_COMPLEX) continue;
-        int cn; const int *cv = nt_call_args(nt, argv[k], &cn);
-        const char *cnm = nt_kind(nt, argv[k]) == NK_CallNode ? nt_str(nt, argv[k], "name") : NULL;
-        int exact = cnm && sp_streq(cnm, "Complex") && nt_ref(nt, argv[k], "receiver") < 0 &&
-                    (cn == 1 || (cn == 2 && cv && nt_kind(nt, cv[1]) == NK_IntegerNode &&
-                                 nt_int(nt, cv[1], "value", 1) == 0));
-        if (!exact)
-          unsupported_feature(c, id, "Rational(a, b) with a Complex argument that may have an imaginary part (the answer is a Complex)");
-      }
-      emit_rat_kernel_div(c, id, argv, b);
-      return 1;
-    }
-    /* Rational(Float) is the exact value of the double (5/2 for 2.5), not the
-       truncating int cast; a Rational passes through unchanged. */
-    if (argc == 1 && repr_as_ty(c, argv[0]) == TY_FLOAT) {
-      Buf sb = expr_buf(c, argv[0]);
-      buf_printf(b, "sp_float_to_rational(%s)", sb.p ? sb.p : "0");
-      free(sb.p);
-      return 1;
-    }
-    if (argc == 1 && repr_as_ty(c, argv[0]) == TY_RATIONAL) {
-      emit_expr(c, argv[0], b);
-      return 1;
-    }
-    /* Rational(Time) is its exact value, Time#to_r's (emit_rat_coerce) */
-    if (argc == 1 && repr_as_ty(c, argv[0]) == TY_TIME && repr_of(c, argv[0]).kind != RK_BOXED) {
-      emit_rat_coerce(c, argv[0], b);
-      return 1;
-    }
-    /* One argument that has no conversion to Rational (sp_poly_no_rational),
-       typed or boxed: the TypeError CRuby raises, where a typed one was cast
-       to an integer. Not in a program that may answer to_r or to_int itself
-       (an_rational_conv_maybe), which CRuby would call, nor with an exception:
-       keyword -- but an object of the program's classes takes this path
-       there too, converting through its own #to_r or #to_int first
-       (sp_kernel_rational_obj). */
-    /* One object of the program's classes whose conversion may answer more
-       than an sp_Rational holds (the call is typed boxed): the boxed reader,
-       a Bignum's answer its big Rational */
-    if (argc == 1 && !soft_convert_r && rat_program_obj(c, argv[0]) && repr_of(c, id).kind == RK_BOXED) {
+    emit_rat_kernel_div(c, id, argv, b);
+    return 1;
+  }
+  if (argc == 1 && t0 == TY_FLOAT) {
+    Buf sb = expr_buf(c, argv[0]);
+    buf_printf(b, "sp_float_to_rational(%s)", sb.p ? sb.p : "0");
+    free(sb.p);
+    return 1;
+  }
+  if (argc == 1 && t0 == TY_RATIONAL) {
+    emit_expr(c, argv[0], b);
+    return 1;
+  }
+  if (argc == 1 && t0 == TY_TIME && r0.kind != RK_BOXED) {
+    emit_rat_coerce(c, argv[0], b);
+    return 1;
+  }
+  /* Single-argument non-numeric / program-object conversion arms. */
+  if (argc == 1) {
+    int prog_obj = rat_program_obj(c, argv[0]);
+    int conv_maybe = an_rational_conv_maybe(c);
+    if (!soft_convert_r && prog_obj && id_boxed) {
       buf_puts(b, "sp_kernel_rational1_obj_v("); emit_boxed(c, argv[0], b); buf_puts(b, ", 0)");
       return 1;
     }
-    /* One that is no number and that none of the program's own #to_r or
-       #to_int reaches (an_rational_operand_conv_free): as in a program
-       with none, the TypeError, or a String subclass's text parsed, where
-       it read as its address. With exception: false a TypeError is nil, as
-       is a text that does not parse. */
-    if (argc == 1 && repr_of(c, argv[0]).kind != RK_BOXED && an_rational_conv_maybe(c) &&
-        an_rational_operand_conv_free(c, repr_as_ty(c, argv[0]))) {
-      /* (a String's text strictly, as Rational(String) reads it) */
+    if (r0.kind != RK_BOXED && conv_maybe && an_rational_operand_conv_free(c, t0)) {
       int tv = ++g_tmp;
       buf_puts(b, "({ "); emit_root_boxed_node(c, argv[0], tv, " ", b);
-      /* (with exception: false, a nil the operand may hold is nil, and a
-         String's text is read as Rational(String, exception: false) reads
-         it, a big Rational under promote) */
       if (soft_convert_r) {
         buf_printf(b, "(_t%d.tag == SP_TAG_NIL || sp_poly_no_rational(_t%d)) ? sp_box_nil() :"
                       " ({ sp_convert_soft = 1; sp_convert_failed = 0; sp_RbVal _r%d = sp_rbval_is_string(_t%d) ?"
@@ -7649,109 +7593,75 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
                     "sp_rbval_string_bytes(_t%d) : \"\") : sp_poly_kernel_rational1(_t%d); })", tv, tv, tv, tv);
       return 1;
     }
-    /* One that is no number, in a program with a #to_r or #to_int (or
-       method_missing) of its own, but boxed as a builtin -- a reopened
-       builtin's value, or an Array or Hash subclass's object: a method of
-       the program's that answers for it was called ahead of the call
-       (desugar_kernel_conv_builtin_owned), so it has none, and it is the
-       TypeError, where it read as its address. */
-    if (argc == 1 && repr_of(c, argv[0]).kind != RK_BOXED && an_rational_conv_maybe(c) &&
-        !rat_program_obj(c, argv[0])) {
-      TyKind t0 = repr_as_ty(c, argv[0]);
-      if (!ty_is_untyped(t0) && !ty_is_nil_or_void(t0) && !ty_is_numeric(t0) && t0 != TY_STRING &&
-          t0 != TY_RATIONAL && t0 != TY_COMPLEX && t0 != TY_TIME && !repr_of(c, argv[0]).big) {
-        /* (with exception: false, nil) */
-        if (soft_convert_r && repr_of(c, id).kind == RK_BOXED) {
-          buf_puts(b, "({ (void)("); emit_boxed(c, argv[0], b); buf_puts(b, "); sp_box_nil(); })");
-          return 1;
-        }
-        if (soft_convert_r)
-          unsupported_feature(c, argv[0], "Kernel#Rational of a builtin's value with exception: false where the call is typed a Rational");
-        else {
-          buf_puts(b, "sp_poly_kernel_rational1("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
-          return 1;
-        }
+    if (r0.kind != RK_BOXED && conv_maybe && !prog_obj &&
+        !ty_is_untyped(t0) && !ty_is_nil_or_void(t0) && !ty_is_numeric(t0) && t0 != TY_STRING &&
+        t0 != TY_RATIONAL && t0 != TY_COMPLEX && t0 != TY_TIME && !r0.big) {
+      if (soft_convert_r && id_boxed) {
+        buf_puts(b, "({ (void)("); emit_boxed(c, argv[0], b); buf_puts(b, "); sp_box_nil(); })");
+        return 1;
       }
-    }
-    if (argc == 1 && !soft_convert_r && (!an_rational_conv_maybe(c) || rat_program_obj(c, argv[0]))) {
-      TyKind t0 = repr_as_ty(c, argv[0]);
-      if (repr_of(c, argv[0]).kind == RK_BOXED || rat_empty_container(c, argv[0]) ||
-          (t0 != TY_INT && t0 != TY_BIGINT && t0 != TY_FLOAT && t0 != TY_RATIONAL && t0 != TY_COMPLEX &&
-           t0 != TY_STRING && t0 != TY_NIL && t0 != TY_POLY && t0 != TY_UNKNOWN &&
-           t0 != TY_TIME && !repr_of(c, argv[0]).big)) {
+      if (soft_convert_r)
+        unsupported_feature(c, argv[0], "Kernel#Rational of a builtin's value with exception: false where the call is typed a Rational");
+      else {
         buf_puts(b, "sp_poly_kernel_rational1("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
         return 1;
       }
     }
-    /* (in such a program: a program's object through its own conversions,
-       any other value as before) */
-    if (argc == 1 && repr_of(c, argv[0]).kind == RK_BOXED) {
+    if (!soft_convert_r && (!conv_maybe || prog_obj) &&
+        (r0.kind == RK_BOXED || rat_empty_container(c, argv[0]) ||
+         (t0 != TY_INT && t0 != TY_BIGINT && t0 != TY_FLOAT && t0 != TY_RATIONAL && t0 != TY_COMPLEX &&
+          t0 != TY_STRING && t0 != TY_NIL && t0 != TY_POLY && t0 != TY_UNKNOWN &&
+          t0 != TY_TIME && !r0.big))) {
+      buf_puts(b, "sp_poly_kernel_rational1("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+      return 1;
+    }
+    if (r0.kind == RK_BOXED) {
       buf_puts(b, "sp_poly_kernel_rational1_conv("); emit_expr(c, argv[0], b); buf_puts(b, ")");
       return 1;
     }
-    /* An object of the program's classes with `exception: false`: nil where
-       its conversion fails, raises or is missing, as CRuby answers (the call
-       is typed boxed, conv_arg_can_answer_nil) */
-    if (argc == 1 && soft_convert_r && rat_program_obj(c, argv[0]) && repr_of(c, id).kind == RK_BOXED) {
+    if (soft_convert_r && prog_obj && id_boxed) {
       buf_puts(b, "sp_kernel_rational1_obj_v("); emit_boxed(c, argv[0], b); buf_puts(b, ", 2)");
       return 1;
     }
-    /* Rational(a, b) with a Float or Rational operand: the exact quotient of
-       the two values (sp_rational_div raises ZeroDivisionError at b == 0). */
-    if (argc == 2 && (repr_as_ty(c, argv[0]) == TY_FLOAT || repr_as_ty(c, argv[1]) == TY_FLOAT ||
-                      repr_as_ty(c, argv[0]) == TY_RATIONAL || repr_as_ty(c, argv[1]) == TY_RATIONAL ||
-                      repr_as_ty(c, argv[0]) == TY_POLY || repr_as_ty(c, argv[1]) == TY_POLY ||
-                      /* (a Time, through its exact value: emit_rat_coerce) */
-                      repr_as_ty(c, argv[0]) == TY_TIME || repr_as_ty(c, argv[1]) == TY_TIME ||
-                      /* (a program's object, through its #to_r or #to_int: emit_rat_kernel_arg) */
-                      rat_program_obj(c, argv[0]) || rat_program_obj(c, argv[1]))) {
-      /* (the two converted in order, the first before the second, which a
-         call's arguments do not promise: an object's conversion runs its own
-         code, and a non-finite Float raises before the other is read) */
-      emit_rat_kernel_div(c, id, argv, b);
-      return 1;
-    }
-    /* A bignum operand cannot ride the sp_int pair: the (sp_int) cast below
-       reinterprets the sp_Bigint POINTER as the numerator, so Rational(10**30,
-       3) came out a different garbage value on every run. Build the big
-       Rational instead; sp_box_brat normalizes the sign and reduces. */
-    if ((argc == 1 || argc == 2) &&
-        (repr_of(c, argv[0]).big ||
-         (argc == 2 && repr_of(c, argv[1]).big))) {
-      emit_bigint_call_held(c, "sp_box_brat(", (int[]){ argv[0], argc == 2 ? argv[1] : -1 }, 2,
-                            emit_brat_operand, 0, ")", b);
-      return 1;
-    }
-    if (argc == 2) {
-      /* a zero denominator raises ZeroDivisionError (CRuby), not (n/0). Both
-         arguments are evaluated first, in order. Render each into a local Buf so
-         a complex argument's prelude is hoisted whole to g_pre, not spliced into
-         this line when b is g_pre. */
-      int tn = ++g_tmp, td = ++g_tmp;
-      /* Each numerator/denominator must reach an sp_int. A poly argument (e.g.
-         `n / g` where n was destructured to poly) is a tagged sp_RbVal struct,
-         which cannot be C-cast to an integer -- unbox it with sp_poly_to_i
-         (#3184). */
-      Buf nb; memset(&nb, 0, sizeof nb);
-      if (repr_of(c, argv[0]).kind == RK_BOXED) { buf_puts(&nb, "sp_poly_arg_i_msg("); Buf t0 = expr_buf(c, argv[0]); buf_puts(&nb, t0.p ? t0.p : "sp_box_nil()"); buf_puts(&nb, ", \"can't convert nil into Rational\")"); free(t0.p); }
-      else { buf_puts(&nb, "(sp_int)("); Buf t0 = expr_buf(c, argv[0]); buf_puts(&nb, t0.p ? t0.p : "0"); buf_puts(&nb, ")"); free(t0.p); }
-      Buf db; memset(&db, 0, sizeof db);
-      if (repr_of(c, argv[1]).kind == RK_BOXED) { buf_puts(&db, "sp_poly_arg_i_msg("); Buf t1 = expr_buf(c, argv[1]); buf_puts(&db, t1.p ? t1.p : "sp_box_nil()"); buf_puts(&db, ", \"can't convert nil into Rational\")"); free(t1.p); }
-      else { buf_puts(&db, "(sp_int)("); Buf t1 = expr_buf(c, argv[1]); buf_puts(&db, t1.p ? t1.p : "0"); buf_puts(&db, ")"); free(t1.p); }
-      buf_printf(b, "({ sp_int _t%d = %s; sp_int _t%d = %s;"
-                    " if (_t%d == 0) sp_raise_cls(\"ZeroDivisionError\", \"divided by 0\");"
-                    " sp_rational_new(_t%d, _t%d); })",
-                 tn, nb.p ? nb.p : "0", td, db.p ? db.p : "0", td, tn, td);
-      free(nb.p); free(db.p);
-      return 1;
-    }
-    {
-      Buf sb = expr_buf(c, argv[0]);
-      buf_printf(b, "sp_rational_new((sp_int)(%s), (sp_int)(1))", sb.p ? sb.p : "0");
-      free(sb.p);
-      return 1;
-    }
   }
+  /* Rational(a, b) with Float/Rational/poly/Time/program-object operand. */
+  if (argc == 2 && (t0 == TY_FLOAT || t1 == TY_FLOAT || t0 == TY_RATIONAL || t1 == TY_RATIONAL ||
+                    t0 == TY_POLY || t1 == TY_POLY || t0 == TY_TIME || t1 == TY_TIME ||
+                    rat_program_obj(c, argv[0]) || rat_program_obj(c, argv[1]))) {
+    emit_rat_kernel_div(c, id, argv, b);
+    return 1;
+  }
+  /* A bignum operand builds a big Rational via sp_box_brat. */
+  if ((argc == 1 || argc == 2) && (r0.big || (argc == 2 && r1.big))) {
+    emit_bigint_call_held(c, "sp_box_brat(", (int[]){ argv[0], argc == 2 ? argv[1] : -1 }, 2,
+                          emit_brat_operand, 0, ")", b);
+    return 1;
+  }
+  if (argc == 2) {
+    int tn = ++g_tmp, td = ++g_tmp;
+    Buf nb = {0}, db = {0};
+    emit_rat_int_arg(c, argv[0], r0.kind == RK_BOXED, &nb);
+    emit_rat_int_arg(c, argv[1], r1.kind == RK_BOXED, &db);
+    buf_printf(b, "({ sp_int _t%d = %s; sp_int _t%d = %s;"
+                  " if (_t%d == 0) sp_raise_cls(\"ZeroDivisionError\", \"divided by 0\");"
+                  " sp_rational_new(_t%d, _t%d); })",
+               tn, nb.p ? nb.p : "0", td, db.p ? db.p : "0", td, tn, td);
+    free(nb.p); free(db.p);
+    return 1;
+  }
+  Buf sb = expr_buf(c, argv[0]);
+  buf_printf(b, "sp_rational_new((sp_int)(%s), (sp_int)(1))", sb.p ? sb.p : "0");
+  free(sb.p);
+  return 1;
+}
+
+/* Kernel#Complex and Kernel#Rational (BOPE_KERNEL_NUMERIC, stage 3) */
+int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
+  if (x->recv >= 0) return 0;
+  int argc = x->argc;
+  const int *argv = call_args(c->nt, x->id, &argc);
+  if (sp_streq(x->name, "Complex")) return emit_op_kernel_complex(c, x->id, argc, argv, b);
+  if (sp_streq(x->name, "Rational")) return emit_op_kernel_rational(c, x->id, argc, argv, b);
   return 0;
 }
 

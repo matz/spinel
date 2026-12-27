@@ -1,0 +1,36 @@
+["s", {a: true, b: nil, "x" => 1, c: true}]
+[nil, {a: true, b: nil, 5 => :s}]
+["t", {a: true, b: nil}]
+{a: true, b: nil}
+{a: true, b: nil, "x" => 1, 5 => :s}
+{a: true, b: nil}
+{a: true, b: nil, "x" => 1, 5 => :s}
+{a: true, b: nil}
+{a: true, b: nil, c: 1, "x" => 1, 5 => :s}
+{a: true, b: nil}
+{a: true, "x" => 1, 5 => :s}
+{a: true, b: nil}
+{b: nil, "x" => 1, 5 => :s}
+{a: true, b: nil}
+{a: true, "x" => 1, 5 => :s}
+{a: true, b: nil}
+{a: true, "x" => 1, 5 => :s}
+{a: true, b: nil}
+{b: nil, "x" => 1, 5 => :s}
+{a: true, b: nil}
+{a: true, b: nil, "x" => 1, 5 => :s}
+{a: true, b: nil}
+{a: true, b: nil}
+{a: true, b: nil}
+{a: 2, "x" => 1, 5 => :s}
+{"k" => "v", "x" => 1, 5 => :s}
+{1 => 2, "x" => 1, 5 => :s}
+true
+{a: 1, b: 2, "x" => 1, 5 => :s}
+7
+{a: 1, "x" => 1, 5 => :s}
+{a: 1}
+true
+FrozenError
+{a: 1, "x" => 1, 5 => :s}
+{a: 1}

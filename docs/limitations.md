@@ -1560,8 +1560,9 @@ A typed Hash is handled the same way. A parameter the method stores keys or
 values of another kind into, by `[]=`, `store`, a `merge!`, `update` or
 `replace` of another of its parameters, or a conflict block's value beside
 one, widens a hash literal the call passes, or one it follows back to through
-locals and method values; a typed Hash it cannot follow back to one, such as
-a getter's, is refused:
+locals, method values and the builtin calls that answer a Hash of their
+receiver's kind (`h.dup`, `h.merge(x)`, `h.slice(:a)`); a typed Hash it cannot
+follow back to one, such as a getter's, is refused:
 
 ```ruby
 class Holder

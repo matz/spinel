@@ -17020,7 +17020,7 @@ static TyKind super_builtin_type(Compiler *c, int id, Scope *s, const char *unam
   case BSUP_COMP_BETWEEN: case BSUP_COMP_OP: return TY_BOOL;
   case BSUP_COMP_CLAMP: return TY_POLY;
   case BSUP_SUBCLASSES: case BSUP_ANCESTORS: case BSUP_INSTANCE_METHODS: case BSUP_INCLUDED_MODULES: return TY_POLY_ARRAY;
-  case BSUP_STRUCT_CONV: return sp_streq(uname, "to_h") ? TY_SYM_POLY_HASH : TY_POLY_ARRAY;
+  case BSUP_STRUCT_CONV: return is_len_alias(uname) ? TY_INT : sp_streq(uname, "to_h") ? TY_SYM_POLY_HASH : TY_POLY_ARRAY;
   case BSUP_STRUCT_AREF: case BSUP_STRUCT_ASET: return TY_POLY;
   case BSUP_STRUCT_EQ: case BSUP_STRUCT_EQL: return TY_BOOL;
   case BSUP_SUPERCLASS: return TY_CLASS;

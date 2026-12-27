@@ -60120,6 +60120,8 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_send_aliases", desugar_send_aliases(c));                 /* alias send_action send -> def send_action(*a, **k, &b) = __send__(*a, **k, &b) */
   AN_STEP_V("desugar_define_method_block_given", desugar_define_method_block_given(c));   /* a define_method block asks of its own frame */
   AN_STEP_V("desugar_comparable_eql_aliases", desugar_comparable_eql_aliases(c));  /* alias eql? == of Comparable's -> def eql?(o) = equal?(o) || (self <=> o) == 0 */
+  AN_STEP_V("desugar_record_instance_aliases", desugar_record_instance_aliases(c));   /* class S (a Struct); alias old to_a; def to_a ... -> def old = super, into to_a */
+  AN_STEP_V("desugar_record_class_aliases", desugar_record_class_aliases(c));   /* class << S (a Struct); alias mem members; def members ... -> def mem = [:x] */
   AN_STEP_V("desugar_object_method_aliases", desugar_object_method_aliases(c));
   AN_STEP_V("desugar_sclass_cond_builtin_aliases", desugar_sclass_cond_builtin_aliases(c)); /* class << R; alias mk new if c -> def mk(*a, **k, &b) = new(*a, **k, &b) if c */  /* alias orig respond_to? -> def orig(a0, &b) = respond_to?(a0, &b) */
   lower_run(c, &lc, LW_BODY_INHERITED_ALIAS);      /* alias_method :next, :builtin_m on a chain rooted at Array, Hash or String -> a forwarding def */

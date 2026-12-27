@@ -3589,7 +3589,7 @@ static int struct_conv_to_h_taken(Compiler *c, int id, int owner) {
    on its caller's block, which Struct#to_h would run, so it is taken only where no block can reach this to_h. */
 static int cplan_struct_conv_super(Compiler *c, int id, const Scope *s, const char *uname, int is_data) {
   int conv = sp_streq(uname, "to_h") || sp_streq(uname, "members") || sp_streq(uname, "deconstruct") ||
-             (!is_data && (sp_streq(uname, "to_a") || sp_streq(uname, "values")));
+             (!is_data && (sp_streq(uname, "to_a") || sp_streq(uname, "values") || is_len_alias(uname)));
   if (!conv || cplan_super_argc(c, id, s) != 0) return 0;
   if (!super_forwards_caller_block(c, id)) return 0;
   return !sp_streq(uname, "to_h") || struct_conv_to_h_taken(c, id, s->class_id);

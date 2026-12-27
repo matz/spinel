@@ -54385,6 +54385,284 @@ int desugar_superclass_races(Compiler *c) {
   }
   return made;
 }
+
+/* `alias old to_a` in a body of a Struct or Data class, of the builtin's own method, where the program defines to_a
+   after it: a call of old found that def by its name, which calls old again. It becomes `def old = super` whose super
+   looks up the name the alias took (super_target), from behind the class's own methods: the builtin the alias binds */
+static int ria_arity(const char *od, int data) {
+  static const struct { const char *n; int argc, data; } t[] = {
+    {"to_a", 0, 0}, {"values", 0, 0}, {"size", 0, 0}, {"length", 0, 0}, {"deconstruct", 0, 0}, {"members", 0, 1}, {"to_h", 0, 1},
+    {"inspect", 0, 1}, {"to_s", 0, 1}, {"[]", 1, 0}, {"[]=", 2, 0}, {"==", 1, 1}, {"eql?", 1, 1} };
+  for (size_t i = 0; od && i < sizeof t / sizeof t[0]; i++)
+    if (sp_streq(od, t[i].n) && (t[i].data || !data)) return t[i].argc;
+  return -1;
+}
+enum { RIA_CHAIN = 16 };
+/* The name a class's definition writes, a record's write (`S = Struct.new(:x)`) among them */
+static const char *ria_key(const Compiler *c, int m) {
+  return class_def_record(c->nt, m) >= 0 ? nt_str(c->nt, m, "name") : class_def_key(c, m);
+}
+/* Is the class of key a record class, by one of its definitions or one of a class above it: 1 a Struct, 2 a Data, 0
+   neither; the keys of the chain's named classes, its own first, in up[], and the call that makes it in *made */
+static int ria_record(Compiler *c, const char *key, int n0, char **up, int *nup, int *made) {
+  const NodeTable *nt = c->nt;
+  if (!key || *nup == RIA_CHAIN) return 0;
+  up[(*nup)++] = sp_xstrdup(key);
+  key = up[*nup - 1];
+  for (int m = 0; m < n0; m++) {
+    int rec = class_def_record(nt, m);
+    if (rec < 0 && !class_def_is_class(nt, m)) continue;
+    const char *k = ria_key(c, m);
+    if (!k || !sp_streq(k, key)) continue;
+    int sc = rec < 0 ? class_def_super(nt, m) : -1;
+    if (rec < 0 && class_def_is_record_call(nt, sc)) rec = sc;
+    if (rec >= 0) { *made = rec; return class_def_record_is_data(nt, rec) ? 2 : 1; }
+    if (sc < 0) continue;   /* (a reopening) */
+    const char *sn = nt_kind(nt, sc) == NK_ConstantReadNode ? nt_str(nt, sc, "name") : NULL;
+    int at = -1;
+    for (int j = 0; j < n0 && sn; j++) {   /* (the one class of the name) */
+      if (class_def_record(nt, j) < 0 && !class_def_is_class(nt, j)) continue;
+      const char *bn = ria_key(c, j);
+      if (!bn || !sp_streq(bn, sn)) continue;
+      const char *jk = ria_key(c, j);
+      if (at < 0) { at = j; continue; }
+      char *was = sp_xstrdup(jk ? jk : "");
+      const char *ak = ria_key(c, at);
+      int same = ak && sp_streq(ak, was);
+      free(was);
+      if (!same) return 0;
+    }
+    return at >= 0 ? ria_record(c, ria_key(c, at), n0, up, nup, made) : 0;
+  }
+  return 0;
+}
+/* Does node a stand ahead of node b in the statements that hold both: 1, 0, or -1 where they are in no list together */
+static int ria_ahead(const NodeTable *nt, const int *par, int a, int b) {
+  for (int pa = par[a], ca = a; pa >= 0; ca = pa, pa = par[pa])
+    for (int pb = par[b], cb = b; pb >= 0; cb = pb, pb = par[pb]) {
+      if (pa != pb) continue;
+      int n = 0; const int *st = nt_kind(nt, pa) == NK_StatementsNode ? nt_arr(nt, pa, "body", &n) : NULL;
+      for (int i = 0; i < n; i++) if (st[i] == ca || st[i] == cb) return ca == cb ? -1 : st[i] == ca;
+      return -1;
+    }
+  return -1;
+}
+/* Does statement or call id make an instance method nm (a def, an alias, an attr_* or a define_method)? */
+static int ria_makes(const NodeTable *nt, int id, const char *nm) {
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_DefNode) return nt_ref(nt, id, "receiver") < 0 && sp_streq(nt_str(nt, id, "name"), nm);
+  const char *cn = k == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  if (k == NK_AliasMethodNode || (cn && sp_streq(cn, "alias_method"))) {
+    const char *a = NULL, *b = NULL;
+    alias_pair_names(nt, id, &a, &b);
+    return a && sp_streq(a, nm);
+  }
+  if (!cn || !(sp_streq(cn, "define_method") || !strncmp(cn, "attr", 4))) return 0;
+  int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+  for (int i = 0; i < ac; i++) {
+    const char *v = sym_or_str_literal(nt, av[i]);
+    if (v && (sp_streq(v, nm) || (sp_streq(cn, "attr_writer") + sp_streq(cn, "attr_accessor") && strlen(nm) == strlen(v) + 1 &&
+                                  !strncmp(nm, v, strlen(v)) && nm[strlen(v)] == '='))) return 1;
+  }
+  return 0;
+}
+/* Does the alias s of od in the record class up[0] bind the builtin while a method of the program's takes the name
+   after it? Not where one may be there ahead of it, in the class, one above it or a module it mixes in */
+static int ria_taken_after(Compiler *c, int s, const char *od, char **up, int nup, int n0) {
+  const NodeTable *nt = c->nt;
+  const int *par = nt_parents((NodeTable *)nt);
+  int after = 0, by_module = 0;
+  for (int id = 0; id < n0; id++) {
+    if (id == s || !ria_makes(nt, id, od)) continue;
+    int p = par[id], sing = 0;
+    while (p >= 0 && !class_def_opens_frame(nt, p) && class_def_record(nt, p) < 0) { sing |= nt_kind(nt, p) == NK_SingletonClassNode; p = par[p]; }
+    if (p < 0 || sing) continue;   /* (Object's own is behind the builtin) */
+    if (class_def_is_module(nt, p)) { after = by_module = 1; continue; }
+    const char *k = ria_key(c, p);
+    if (!k || sp_streq(k, "Struct") || sp_streq(k, "Data")) return 0;
+    int at = 0;
+    while (at < nup && !sp_streq(up[at], k)) at++;
+    if (at > 0 && at < nup) return 0;
+    if (at == 0 && ria_ahead(nt, par, s, id) != 1) return 0;
+    after = 1;
+  }
+  for (int id = 0; id < n0 && by_module; id++) {
+    const char *cn = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+    if (cn && (sp_streq(cn, "include") || sp_streq(cn, "prepend")) && ria_ahead(nt, par, s, id) != 1) return 0;
+  }
+  return after;
+}
+static int ria_forwarder(NodeTable *nt, int s, const char *nw, const char *od, int argc) {
+  static const char *const pn[] = { "__ra0", "__ra1" };
+  const char *nwc = nt_name_hold(nt, nw), *odc = nt_name_hold(nt, od);
+  int fd = fwd_new_node_like(nt, s, "DefNode"), ps = argc ? fwd_new_node_like(nt, s, "ParametersNode") : -1, rq[2];
+  int sup = fwd_new_node_like(nt, s, "ForwardingSuperNode"), bd = fwd_new_node_like(nt, s, "StatementsNode");
+  for (int i = 0; i < argc; i++) {
+    rq[i] = fwd_new_node_like(nt, s, "RequiredParameterNode");
+    nt_node_set_str(nt, rq[i], "name", pn[i]);
+  }
+  if (argc) nt_node_set_arr(nt, ps, "requireds", rq, argc);
+  nt_node_set_arr(nt, bd, "body", &sup, 1);
+  nt_node_set_str(nt, fd, "name", nwc);
+  nt_node_set_str(nt, fd, "super_target", odc);
+  nt_node_set_str(nt, fd, "fwd_orig_name", odc);
+  nt_node_set_ref(nt, fd, "parameters", ps);
+  nt_node_set_ref(nt, fd, "body", bd);
+  nt_node_set_ref(nt, fd, "receiver", -1);
+  nt_node_set_int(nt, fd, "alias_forwarder", 1);
+  return fd;
+}
+/* What a record class made by call rec answers to its own `members` or `keyword_init?`, as an expression; -1 where the
+   call does not spell it */
+static int ria_class_answer(NodeTable *nt, int rec, const char *od, int like) {
+  int ac = 0, n = 0, bad = 0, kw = -1;
+  const int *av0 = nt_call_args(nt, rec, &ac);
+  int *av = sp_xmalloc(sizeof(int) * (size_t)(ac + 1)), *el = sp_xmalloc(sizeof(int) * (size_t)(ac + 1)), r = -1;
+  if (ac) memcpy(av, av0, sizeof(int) * (size_t)ac);
+  for (int i = 0; i < ac && !bad; i++) {
+    NodeKind k = nt_kind(nt, av[i]);
+    if (k == NK_KeywordHashNode && i == ac - 1) kw = av[i];
+    else if (k == NK_SymbolNode) el[n++] = nt_clone_subtree(nt, av[i]);
+    else bad = 1;   /* (`Struct.new("Name", :x)`, a splat) */
+  }
+  if (!bad && sp_streq(od, "members")) {
+    r = fwd_new_node_like(nt, like, "ArrayNode");
+    nt_node_set_arr(nt, r, "elements", el, n);
+  }
+  else if (!bad && kw < 0) r = fwd_new_node_like(nt, like, "NilNode");
+  else if (!bad) {
+    int en = 0; const int *es = nt_arr(nt, kw, "elements", &en);
+    const char *kn = en == 1 && nt_kind(nt, es[0]) == NK_AssocNode ? sym_or_str_literal(nt, nt_ref(nt, es[0], "key")) : NULL;
+    NodeKind vk = kn && sp_streq(kn, "keyword_init") ? nt_kind(nt, nt_ref(nt, es[0], "value")) : NK_NONE;
+    if (vk == NK_TrueNode || vk == NK_FalseNode || vk == NK_NilNode)
+      r = fwd_new_node_like(nt, like, vk == NK_TrueNode ? "TrueNode" : vk == NK_FalseNode ? "FalseNode" : "NilNode");
+  }
+  free(av); free(el);
+  return r;
+}
+/* The class whose singleton body m is, `class << S` or `class << self` in a body of S; NULL for another object's */
+static const char *ria_singleton_key(Compiler *c, const int *par, int m) {
+  const NodeTable *nt = c->nt;
+  int ex = nt_ref(nt, m, "expression"), p = par[m];
+  if (nt_kind(nt, ex) == NK_ConstantReadNode) return nt_str(nt, ex, "name");
+  while (p >= 0 && !class_def_opens_frame(nt, p) && class_def_record(nt, p) < 0) p = par[p];
+  return nt_kind(nt, ex) == NK_SelfNode && p >= 0 ? ria_key(c, p) : NULL;
+}
+/* Is each singleton method nm of the class up[0] made after statement s, and is there one, of it or of a class outside
+   its chain (one below it)? Not where a class above has one */
+static int ria_singleton_after(Compiler *c, int s, const char *nm, char **up, int nup, int n0) {
+  const NodeTable *nt = c->nt;
+  const int *par = nt_parents((NodeTable *)nt);
+  int after = 0;
+  for (int id = 0; id < n0; id++) {
+    int r = nt_kind(nt, id) == NK_DefNode ? nt_ref(nt, id, "receiver") : -1;
+    int own = r >= 0 && sp_streq(nt_str(nt, id, "name"), nm);
+    if (id == s || (!own && !ria_makes(nt, id, nm))) continue;
+    int p = par[id];
+    while (p >= 0 && nt_kind(nt, p) != NK_SingletonClassNode && !class_def_opens_frame(nt, p) && class_def_record(nt, p) < 0) p = par[p];
+    if (!own && (p < 0 || nt_kind(nt, p) != NK_SingletonClassNode)) continue;
+    const char *k = !own ? ria_singleton_key(c, par, p) : nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name")
+                  : p >= 0 && nt_kind(nt, p) != NK_SingletonClassNode ? ria_key(c, p) : NULL;
+    int at = 0;
+    while (k && at < nup && !sp_streq(up[at], k)) at++;
+    if (k && at > 0 && at < nup) return 0;
+    if (k && at == 0 && ria_ahead(nt, par, s, id) != 1) return 0;
+    after |= k != NULL;
+  }
+  return after;
+}
+/* The same alias in a record class's singleton body, `class << S; alias mem members; def members = ...`: the class
+   answers the builtin's from its definition alone, so it becomes `def mem = [:x]` */
+int desugar_record_class_aliases(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0;
+  for (int m = 0; m < n0; m++) {
+    int body = nt_kind(nt, m) == NK_SingletonClassNode ? nt_ref(nt, m, "body") : -1, n = 0;
+    const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+    for (int k = 0; k < n; k++) {
+      const char *nw = NULL, *od = NULL;
+      alias_pair_names(nt, st[k], &nw, &od);
+      if (!nw || !od || sp_streq(nw, od) || strchr(nw, '#') || !(sp_streq(od, "members") || sp_streq(od, "keyword_init?")) ||
+          sca_name_taken(nt, od, n0)) continue;
+      int vis = 0;
+      for (int j = 0; j < k && vis >= 0; j++) { int stp = 0; vis = sca_word_vis(nt, st[j], od, vis, &stp); }
+      if (vis) continue;
+      const int *par = nt_parents(nt);
+      int made = -1, nup = 0, s = st[k];
+      char *up[RIA_CHAIN];
+      int kind = ria_record(c, ria_singleton_key(c, par, m), n0, up, &nup, &made);
+      if (kind && !ria_singleton_after(c, s, od, up, nup, n0)) kind = 0;
+      for (int i = 0; i < nup; i++) free(up[i]);
+      int ans = kind == 1 || (kind == 2 && sp_streq(od, "members")) ? ria_class_answer(nt, made, od, s) : -1;
+      if (ans < 0) continue;
+      const char *odc = nt_name_hold(nt, od);
+      int fd = fwd_new_node_like(nt, s, "DefNode"), bd = fwd_new_node_like(nt, s, "StatementsNode");
+      nt_node_set_arr(nt, bd, "body", &ans, 1);
+      nt_node_set_str(nt, fd, "name", nt_name_hold(nt, nw));
+      nt_node_set_str(nt, fd, "fwd_orig_name", odc);
+      nt_node_set_ref(nt, fd, "parameters", -1);
+      nt_node_set_ref(nt, fd, "body", bd);
+      nt_node_set_ref(nt, fd, "receiver", -1);
+      st = nt_arr(nt, body, "body", &n);
+      int *out = sp_xmalloc(sizeof(int) * (size_t)n);
+      memcpy(out, st, sizeof(int) * (size_t)n);
+      out[k] = fd;
+      nt_node_set_arr(nt, body, "body", out, n);
+      free(out);
+      nt_node_reset_keep_loc(nt, s, "NilNode");
+      st = nt_arr(nt, body, "body", &n);
+      changed = 1;
+    }
+  }
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+int desugar_record_instance_aliases(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0;
+  for (int m = 0; m < n0; m++) {
+    if (!class_def_is_class(nt, m) && class_def_record(nt, m) < 0) continue;
+    int body = class_def_body(nt, m), n = 0, kind = -1, nup = 0, made = -1;
+    char *up[RIA_CHAIN];
+    const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+    for (int k = 0; k < n; k++) {
+      const char *nw = NULL, *od = NULL;
+      alias_pair_names(nt, st[k], &nw, &od);
+      if (!nw || !od || sp_streq(nw, od) || strchr(nw, '#') || ria_arity(od, 0) < 0) continue;
+      if (kind < 0) kind = ria_record(c, ria_key(c, m), n0, up, &nup, &made);
+      int argc = kind ? ria_arity(od, kind == 2) : -1, bare = 0, named = 0;
+      if (argc < 0 || !ria_taken_after(c, st[k], od, up, nup, n0) || sca_name_taken(nt, od, n0)) continue;
+      for (int j = 0; j < k; j++) {
+        const char *w = nt_kind(nt, st[j]) == NK_CallNode && nt_ref(nt, st[j], "receiver") < 0 ? nt_str(nt, st[j], "name") : NULL;
+        if (!w || !visibility_of_name(w)) continue;
+        int ac = 0; const int *av = nt_call_args(nt, st[j], &ac);
+        if (!ac) bare = 1;
+        for (int i = 0; i < ac; i++) { const char *v = sym_or_str_literal(nt, av[i]); named |= !v || sp_streq(v, od); }
+      }
+      if (named) continue;
+      int s = st[k], out2[2] = { ria_forwarder(nt, s, nw, od, argc), -1 };
+      if (bare) {   /* (a bare `private` ahead is not the alias's: it has the visibility of the method it names) */
+        int sym = fwd_new_node_like(nt, s, "SymbolNode");
+        nt_node_set_str(nt, sym, "value", nt_str(nt, out2[0], "name"));
+        out2[1] = ast_call(nt, -1, "public", ast_args(nt, &sym, 1));
+      }
+      st = nt_arr(nt, body, "body", &n);
+      int *out = sp_xmalloc(sizeof(int) * (size_t)(n + 1)), no = 0;
+      for (int i = 0; i < n; i++) {
+        out[no++] = i == k ? out2[0] : st[i];
+        if (i == k && bare) out[no++] = out2[1];
+      }
+      nt_node_set_arr(nt, body, "body", out, no);
+      free(out);
+      nt_node_reset_keep_loc(nt, s, "NilNode");
+      st = nt_arr(nt, body, "body", &n);
+      changed = 1;
+    }
+    for (int i = 0; i < nup; i++) free(up[i]);
+  }
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
 int desugar_sclass_cond_builtin_aliases(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;

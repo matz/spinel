@@ -345,6 +345,23 @@ static char *fx_kit_value(const char *key) {
   }
   free(line);
   fclose(f);
+#ifdef FX_RELOCATABLE
+  /* the kit of a binary that moved with its tree: its paths under FX_ROOT
+     are the same paths under that tree */
+  const char *root = fx_moved_root();
+  size_t from = strlen(FX_ROOT "/");
+  if (r && root) {
+    FxBuf b = { 0 };
+    const char *p = r, *at;
+    while ((at = strstr(p, FX_ROOT "/"))) {
+      fx_buf_add(&b, sp_sprintf("%.*s%s/", (int)(at - p), p, root));
+      p = at + from;
+    }
+    fx_buf_add(&b, p);
+    free(r);
+    r = b.p;
+  }
+#endif
   return r;
 }
 #endif

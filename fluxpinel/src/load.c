@@ -17,13 +17,13 @@
 
 /* the bundled packages of spinel (set, json, ...), from the Makefile */
 #ifndef FX_PACKAGES_DIR
-#define FX_PACKAGES_DIR "packages"
+#define sp_sprintf("%spackages", FX_PACKAGES_DIR)
 #endif
 #ifndef FX_BUILTINS_DIR
-#define FX_BUILTINS_DIR "builtins"
+#define sp_sprintf("%sbuiltins", FX_BUILTINS_DIR)
 #endif
 #ifndef FX_LIB_DIR
-#define FX_LIB_DIR "lib"
+#define sp_sprintf("%slib", FX_LIB_DIR)
 #endif
 
 #define FX_IS(s) (!strcmp(name, (s)))
@@ -128,6 +128,56 @@ static char *fx_real_path(const char *path) {
   const char *clean = fx_path_clean(path);
   return fx_embed_find(clean) >= 0 ? strdup(clean) : NULL;
 }
+
+#ifdef FX_RELOCATABLE
+/* The tree this binary is in, when that is not FX_ROOT: the real path of
+   the binary less FX_ROOT_EXE. NULL for the binary of FX_ROOT itself, and
+   for a binary that is not at FX_ROOT_EXE of a tree. */
+static const char *fx_moved_root(void) {
+  static int done;
+  static char *root;
+  if (done || !fx_exe_real) return root;
+  done = 1;
+  const char *tail = "/" FX_ROOT_EXE;
+  size_t n = strlen(fx_exe_real), k = strlen(tail);
+  if (n <= k || strcmp(fx_exe_real + n - k, tail)) return NULL;
+  root = strndup(fx_exe_real, n - k);
+  char *built = realpath(FX_ROOT, NULL);
+  if (built && !strcmp(built, root)) {
+    free(root);
+    root = NULL;
+  }
+  free(built);
+  return root;
+}
+
+/* path, a path of the Makefile, as the same path under the tree of a
+   binary that moved, when the file is there; else path. Answers the same
+   string for the same path. */
+static const char *fx_relocated(const char *path) {
+  static const char *from[4], *to[4];
+  for (int i = 0; i < 4 && from[i]; i++)
+    if (from[i] == path) return to[i];
+  const char *r = path, *root = fx_moved_root();
+  size_t n = strlen(FX_ROOT);
+  if (root && !strncmp(path, FX_ROOT, n) && path[n] == '/') {
+    size_t len = strlen(root) + strlen(path + n) + 1;
+    char *moved = malloc(len);
+    struct stat st;
+    snprintf(moved, len, "%s%s", root, path + n);
+    if (!stat(moved, &st)) r = moved;
+    else free(moved);
+  }
+  if (!fx_exe_real) return r;   /* (before main names the binary: not kept) */
+  for (int i = 0; i < 4; i++)
+    if (!from[i] || from[i] == path) {
+      to[i] = r;
+      from[i] = path;
+      break;
+    }
+  return r;
+}
+#endif
 
 /* The bytes of a file, or NULL when it cannot be read. */
 static char *fx_read_file(const char *path, size_t *len) {
@@ -1665,25 +1715,25 @@ static sp_RbVal fx_require_lib_run(const char *name) {
     int ran = fx_load_once_as(real, NULL, has_extra ? extra : NULL, name);
     /* pty: PTY.open and the block form of PTY.spawn, which the package
        leaves out for the typing of a compiled program (lib/fluxpinel/pty.rb) */
-    if (ran && !strcmp(name, "pty")) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/pty.rb"), NULL);
+    if (ran && !strcmp(name, "pty")) fx_load_once(strdup(sp_sprintf("%s/fluxpinel/pty.rb", FX_LIB_DIR)), NULL);
     /* etc: Etc.nprocessors, which the package does not have (lib/fluxpinel/etc.rb) */
-    if (ran && !strcmp(name, "etc")) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/etc.rb"), NULL);
+    if (ran && !strcmp(name, "etc")) fx_load_once(strdup(sp_sprintf("%s/fluxpinel/etc.rb", FX_LIB_DIR)), NULL);
     /* pp: #pretty_print on the core classes and Object (lib/fluxpinel/pp.rb) */
-    if (ran && nl == 2 && !strncmp(name, "pp", 2)) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/pp.rb"), NULL);
+    if (ran && nl == 2 && !strncmp(name, "pp", 2)) fx_load_once(strdup(sp_sprintf("%s/fluxpinel/pp.rb", FX_LIB_DIR)), NULL);
     /* strscan: StringScanner::Version and Id (lib/fluxpinel/strscan.rb) */
-    if (ran && !strcmp(name, "strscan")) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/strscan.rb"), NULL);
+    if (ran && !strcmp(name, "strscan")) fx_load_once(strdup(sp_sprintf("%s/fluxpinel/strscan.rb", FX_LIB_DIR)), NULL);
     /* openssl: OpenSSL::KDF.pbkdf2_hmac with its loop in C (lib/fluxpinel/openssl.rb) */
-    if (ran && !strcmp(name, "openssl")) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/openssl.rb"), NULL);
+    if (ran && !strcmp(name, "openssl")) fx_load_once(strdup(sp_sprintf("%s/fluxpinel/openssl.rb", FX_LIB_DIR)), NULL);
     /* json, strscan: the error classes the runtime raises by name, as constants of the package's module */
     if (ran && nl == 4 && !strncmp(name, "json", 4)) fx_pkg_exc_consts("JSON", (const char *const[]){ "JSONError", "ParserError", "GeneratorError", "NestingError", NULL });
     if (ran && nl == 7 && !strncmp(name, "strscan", 7)) fx_pkg_exc_consts("StringScanner", (const char *const[]){ "Error", NULL });
     /* json: #to_json on the core classes and Object, which AOT rewrites to the walk (lib/fluxpinel/json.rb) */
-    if (ran && nl == 4 && !strncmp(name, "json", 4)) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/json.rb"), NULL);
+    if (ran && nl == 4 && !strncmp(name, "json", 4)) fx_load_once(strdup(sp_sprintf("%s/fluxpinel/json.rb", FX_LIB_DIR)), NULL);
     /* psych: load and dump objects of the program after the package loads;
        a require after one that raised in them runs them again */
-    if (nl == 5 && !strncmp(name, "psych", 5) && fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/psych.rb"), NULL)) ran = 1;
+    if (nl == 5 && !strncmp(name, "psych", 5) && fx_load_once(strdup(sp_sprintf("%s/fluxpinel/psych.rb", FX_LIB_DIR)), NULL)) ran = 1;
     /* did_you_mean: DidYouMean::Correctable, which the package leaves out (lib/fluxpinel/did_you_mean.rb) */
-    if (ran && nl == 12 && !strncmp(name, "did_you_mean", 12)) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/did_you_mean.rb"), NULL);
+    if (ran && nl == 12 && !strncmp(name, "did_you_mean", 12)) fx_load_once(strdup(sp_sprintf("%s/fluxpinel/did_you_mean.rb", FX_LIB_DIR)), NULL);
     if (!ran || pre) return sp_box_bool(0);
     return L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
   }
@@ -1700,15 +1750,15 @@ static sp_RbVal fx_require_lib_run(const char *name) {
        RbConfig.ruby is this binary after the load, as after the autoload
        (fx_autoload_ran, which fx_const_load calls). */
     if (!fx_gems && (!strcmp(name, "rbconfig") || !strcmp(name, "rubygems"))) {
-      char *real = fx_real_path(FX_BUILTINS_DIR "/rbconfig.rb");
+      char *real = fx_real_path(sp_sprintf("%s/rbconfig.rb", FX_BUILTINS_DIR));
       if (!real) sp_raise_load_error(name);
       int ran = fx_load_once(real, NULL);
-      if (ran) fx_autoload_ran(FX_BUILTINS_DIR "/rbconfig.rb");
+      if (ran) fx_autoload_ran(sp_sprintf("%s/rbconfig.rb", FX_BUILTINS_DIR));
       if (name[1] == 'u') {
-        real = fx_real_path(FX_BUILTINS_DIR "/gem.rb");
+        real = fx_real_path(sp_sprintf("%s/gem.rb", FX_BUILTINS_DIR));
         if (!real) sp_raise_load_error(name);
         ran = fx_load_once(real, NULL);
-        if (ran) fx_autoload_ran(FX_BUILTINS_DIR "/gem.rb");
+        if (ran) fx_autoload_ran(sp_sprintf("%s/gem.rb", FX_BUILTINS_DIR));
       }
       if (!ran) return sp_box_bool(0);
       return L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
@@ -1812,22 +1862,22 @@ static void fx_autoload_ran(const char *path) {
   /* ObjectSpace::WeakMap is a file of the builtins of spinel, and
      ObjectSpace::WeakKeyMap a file of Fluxpinel; each loads at its first read.
      each_object is in a file of Fluxpinel too, as spinel has none */
-  if (!strcmp(path, FX_BUILTINS_DIR "/object_space.rb")) {
+  if (!strcmp(path, sp_sprintf("%s/object_space.rb", FX_BUILTINS_DIR))) {
     sp_RbVal os;
     FxClass *k = fx_const_lookup(L.object, sp_sym_intern("ObjectSpace"), &os) ? fx_class_value(os) : NULL;
     if (k) {
-      fx_autoload_builtin(k, sp_sym_intern("WeakMap"), FX_BUILTINS_DIR "/weak_map.rb");
-      fx_autoload_builtin(k, sp_sym_intern("WeakKeyMap"), FX_LIB_DIR "/fluxpinel/weak_key_map.rb");
-      fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/object_space.rb"), NULL);
+      fx_autoload_builtin(k, sp_sym_intern("WeakMap"), sp_sprintf("%s/weak_map.rb", FX_BUILTINS_DIR));
+      fx_autoload_builtin(k, sp_sym_intern("WeakKeyMap"), sp_sprintf("%s/fluxpinel/weak_key_map.rb", FX_LIB_DIR));
+      fx_load_once(strdup(sp_sprintf("%s/fluxpinel/object_space.rb", FX_LIB_DIR)), NULL);
     }
     return;
   }
   /* Gem.find_files over the gems on the disk (lib/fluxpinel/gem.rb) */
-  if (!strcmp(path, FX_BUILTINS_DIR "/gem.rb")) {
-    fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/gem.rb"), NULL);
+  if (!strcmp(path, sp_sprintf("%s/gem.rb", FX_BUILTINS_DIR))) {
+    fx_load_once(strdup(sp_sprintf("%s/fluxpinel/gem.rb", FX_LIB_DIR)), NULL);
     return;
   }
-  if (!strcmp(path, FX_LIB_DIR "/fluxpinel/warning.rb")) {
+  if (!strcmp(path, sp_sprintf("%s/fluxpinel/warning.rb", FX_LIB_DIR))) {
     sp_RbVal w;
     if (!fx_const_lookup(L.object, sp_sym_intern("Warning"), &w)) return;
     for (int i = 0; i < FX_WARN_N; i++)
@@ -1835,7 +1885,7 @@ static void fx_autoload_ran(const char *path) {
         fx_send(w, "[]=", 2, (sp_RbVal[]){ sp_box_sym(sp_sym_intern(fx_warn_names[i])), sp_box_bool(fx_warn_cats[i]) });
     return;
   }
-  if (strcmp(path, FX_BUILTINS_DIR "/rbconfig.rb") || !fx_exe_real) return;
+  if (strcmp(path, sp_sprintf("%s/rbconfig.rb", FX_BUILTINS_DIR)) || !fx_exe_real) return;
   sp_RbVal mod;
   if (!fx_const_lookup(L.object, sp_sym_intern("RbConfig"), &mod) || !fx_class_value(mod)) return;
   /* the path as a literal: \, " and # escaped */
@@ -1954,7 +2004,13 @@ static void fx_require_exact(const char *path) {
 
 /* Whether n is code of a package of spinel or of lib/ of Fluxpinel. */
 static int fx_library_code(const pm_node_t *n) {
-  static const char *const dirs[] = { FX_PACKAGES_DIR "/", FX_BUILTINS_DIR "/", FX_LIB_DIR "/" };
+  /* (the directories as this binary reads them, made once: a moved binary's are under its tree, fx_relocated) */
+  static char *dirs[3];
+  if (!dirs[0]) {
+    dirs[0] = strdup(sp_sprintf("%s/", FX_PACKAGES_DIR));
+    dirs[1] = strdup(sp_sprintf("%s/", FX_BUILTINS_DIR));
+    dirs[2] = strdup(sp_sprintf("%s/", FX_LIB_DIR));
+  }
   const char *path = fx_source_of(n)->real;
   for (int d = 0; path && d < 3; d++)
     if (!strncmp(path, dirs[d], strlen(dirs[d]))) return 1;

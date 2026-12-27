@@ -205,6 +205,13 @@ else
 LIB_DIR_FLAGS = -DFX_PACKAGES_DIR='"$(SPINEL)/packages"' -DFX_BUILTINS_DIR='"$(SPINEL)/builtins"' \
          -DFX_LIB_DIR='"$(CURDIR)/lib"' -DFX_KIT_CONF='"$(KIT_CONF)"'
 EMBED_INC =
+# In the spinel checkout, the binary also has the path of the checkout and
+# its own path in it: a binary that moved with the files of the checkout
+# (copied, or unpacked from an archive on another machine) reads them from
+# the tree it is in (fx_relocated, src/load.c).
+ifneq ($(filter $(SPINEL)/%,$(CURDIR)),)
+LIB_DIR_FLAGS += -DFX_ROOT='"$(SPINEL)"' -DFX_ROOT_EXE='"$(patsubst $(SPINEL)/%,%,$(CURDIR))/$(BUILD)/fluxpinel"'
+endif
 endif
 # The build kit: the files that `xpin build` needs to make a binary of the
 # interpreter with a native part (docs/design.md, the build kit). They are

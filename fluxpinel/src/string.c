@@ -340,7 +340,7 @@ static int fx_str_unicode_normalize(sp_RbVal r, const char *name, int argc, sp_R
   SP_GC_ROOT_RBVAL(form);
   L.kwhash = NULL;
   if (!fx_unicode_normalize_mod) {
-    fx_require_exact(FX_PACKAGES_DIR "/unicode_normalize/unicode_normalize/normalize.rb");
+    fx_require_exact(sp_sprintf("%s/unicode_normalize/unicode_normalize/normalize.rb", FX_PACKAGES_DIR));
     FxConst *k = fx_const_own(L.object, sp_sym_intern("UnicodeNormalize"));
     FxClass *mod = k ? fx_class_value(k->value) : NULL;
     if (!mod) sp_raise_cls("LoadError", "UnicodeNormalize not defined");

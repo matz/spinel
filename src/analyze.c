@@ -18100,7 +18100,7 @@ static int demr_rewrite_each_fuse(Compiler *c, NodeTable *nt, int id, DemrRecvTy
   }
   if (!wo_poly && !wo_enum && !ewi_obj && demr_recv_ty(c, rty) != TY_ENUMERATOR) return 0;
   const char *ern = wrn;
-  if (!ern || sp_streq(ern, "lazy")) return 0;
+  if (!ern || sp_streq(ern, "lazy") || sp_streq(ern, "+")) return 0;   /* (nor does Enumerator#+ run a block) */
   /* (slice_before(pat) and slice_after(pat) take a pattern or a
      block, never both: the block is the groups' each's) */
   if ((sp_streq(ern, "slice_before") || sp_streq(ern, "slice_after")) && nt_ref(nt, er, "arguments") >= 0)

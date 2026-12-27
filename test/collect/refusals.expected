@@ -5742,6 +5742,10 @@ spinel: test/reject/superclass_mismatch_class_between_reads.rb:8: superclass mis
 spinel: test/reject/superclass_mismatch_conditional_alias.rb:11: superclass mismatch for class C (T here, S at line 10)
 == test/reject/superclass_mismatch_conditional_alias.rb [promote] rc=1
 spinel: test/reject/superclass_mismatch_conditional_alias.rb:11: superclass mismatch for class C (T here, S at line 10)
+== test/reject/superclass_mismatch_header_in_superclass_between.rb [default] rc=1
+spinel: test/reject/superclass_mismatch_header_in_superclass_between.rb:14: superclass mismatch for class C (Base__T here, T at line 8)
+== test/reject/superclass_mismatch_header_in_superclass_between.rb [promote] rc=1
+spinel: test/reject/superclass_mismatch_header_in_superclass_between.rb:14: superclass mismatch for class C (Base__T here, T at line 8)
 == test/reject/superclass_mismatch_path_header_const_set_between.rb [default] rc=1
 spinel: test/reject/superclass_mismatch_path_header_const_set_between.rb:9: superclass mismatch for class E: the superclass is a constant whose class only the run picks (written more than once, or given a value that is not a class)
 == test/reject/superclass_mismatch_path_header_const_set_between.rb [promote] rc=1

@@ -3117,7 +3117,7 @@ static int super_refs_one_read(Compiler *c, int a, int b) {
     }
   }
   /* (a write of nm, a const_set or remove_const of nm or of a name not in the text, a `class nm` / `module nm` header
-     in one of those bodies, or an `include` / `prepend` / `extend` into one of them or into Object, between the two
+     between the reads or in one of those bodies, or an `include` / `prepend` / `extend` into one of them or into Object, between the two
      reads; the name of const_set as a value anywhere. A read in another file than the other, or such a node in
      another file, is not ordered by node id: it counts.) */
   if (super_reflect_any(nt, par)) return 0;
@@ -3137,7 +3137,9 @@ static int super_refs_one_read(Compiler *c, int a, int b) {
     /* (outside the two reads, only a definition in one of the bodies counts) */
     if (!between && (o < 0 || !in)) { if (ev[i].kind != 2) continue; }
     if (ev[i].kind == 0) { if ((!ev[i].name || sp_streq(ev[i].name, nm)) && (between || in)) return 0; continue; }
-    if (ev[i].kind == 1) { if (in && (!ev[i].name || sp_streq(ev[i].name, nm))) return 0; continue; }
+    /* (a header of nm between the reads anywhere: one in a superclass or a mixed-in module of a body the later read
+       looks up from rebinds what it reads too) */
+    if (ev[i].kind == 1) { if (!ev[i].name || sp_streq(ev[i].name, nm)) return 0; continue; }
     /* (a mixin: receiverless or on self in one of the bodies, in a def (any self), on Object or Kernel, on a constant
        naming one of the bodies, or on any other value) */
     int r = nt_ref(nt, ev[i].id, "receiver"), in_def = 0;

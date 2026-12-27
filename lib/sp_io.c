@@ -4931,7 +4931,7 @@ sp_PolyArray *sp_addrinfo_mdump(sp_Addrinfo *a) {
   }
   sp_mdump_push(r, "PF_", a->pfamily, "protocol family");
   if (a->socktype) sp_mdump_push(r, "SOCK_", a->socktype, "socktype"); else sp_PolyArray_push(r, sp_box_int(0));
-  if (a->protocol && (a->pfamily == PF_INET || a->pfamily == PF_INET6))
+  if (a->protocol && a->afamily != AF_UNIX)
     sp_mdump_push(r, "IPPROTO_", a->protocol, "IP protocol");
   else sp_PolyArray_push(r, sp_box_int(a->protocol));
   sp_PolyArray_push(r, a->canonname ? sp_box_str_new(a->canonname) : sp_box_nil());
@@ -4968,7 +4968,7 @@ sp_RbVal sp_addrinfo_mload(sp_RbVal d) {
   sp_int af = sp_mload_const(e[0], "AF_", "address family", 0), pf = sp_mload_const(e[2], "PF_", "protocol family", 0);
   sp_int st = sp_mload_const(e[3], "SOCK_", "socktype", 1);
   /* (only an IP protocol has a name: sp_addrinfo_mdump) */
-  sp_int pr = pf != PF_INET && pf != PF_INET6 && e[4].tag == SP_TAG_INT ? e[4].v.i : sp_mload_const(e[4], "IPPROTO_", "protocol", 1);
+  sp_int pr = af != AF_INET && af != AF_INET6 && e[4].tag == SP_TAG_INT ? e[4].v.i : sp_mload_const(e[4], "IPPROTO_", "protocol", 1);
   sp_Addrinfo *a;
   if (af == AF_UNIX) {
     if (!sp_rbval_is_string(e[1])) sp_raise_cls("TypeError", "no implicit conversion into String");

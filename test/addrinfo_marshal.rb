@@ -61,3 +61,7 @@ host = +"2001"
 p Addrinfo.tcp(host, (host << ":db8:1:2:3:4:5:6"; "80")).ip_address
 host = +"2001"
 p Addrinfo.udp(host, (host << ":db8:1:2:3:4:5:6"; 80)).ip_address
+# the protocol is a name for an IP address, whatever the protocol family
+a = Addrinfo.new(Socket.sockaddr_in(80, "127.0.0.1"), nil, Socket::SOCK_STREAM, Socket::IPPROTO_TCP)
+p a.marshal_dump, Marshal.load(Marshal.dump(a)).protocol == Socket::IPPROTO_TCP
+t { Marshal.load(fields(2, "PF_UNSPEC")).pfamily }

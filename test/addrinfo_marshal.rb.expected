@@ -79,3 +79,6 @@ ArgumentError: string contains null byte
 "a\x00b"
 "2001:db8:1:2:3:4:5:6"
 "2001:db8:1:2:3:4:5:6"
+["AF_INET", ["127.0.0.1", "80"], "PF_UNSPEC", "SOCK_STREAM", "IPPROTO_TCP", nil, nil]
+true
+0

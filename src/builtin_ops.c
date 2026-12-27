@@ -3724,18 +3724,56 @@ static int bop_sort_cmp(const void *a, const void *b) {
   return i - j;
 }
 
-int bop_is_zero_template(const BuiltinOp *row, int *uses_handle_out) {
-  if (!row || row->emit != BOPE_TEMPLATE || !row->arg || row->argc_min != 0) return 0;
-  int uses_r = 0, uses_S = 0;
+int bop_is_plain_template(const BuiltinOp *row, BopPlainTmpl *out) {
+  if (!row || row->emit != BOPE_TEMPLATE || !row->arg) return 0;
+  int uses_r = 0, uses_S = 0, uses_arr = 0, uses_hash = 0, nargs = 0;
+  char ak[2] = { 0, 0 };
   for (const char *p = row->arg; *p; p++) {
     if (*p != '$') continue;
-    if (p[1] == 'r') { uses_r++; p++; }
-    else if (p[1] == 'S') { uses_S++; p++; }
-    else return 0;
+    char c1 = p[1];
+    if (c1 == 'r') { uses_r++; p++; }
+    else if (c1 == 'S') {
+      if (nargs > 0 || row->recv != TY_STRING) return 0;
+      uses_S++; p++;
+    }
+    else if (c1 == 'A') {
+      if (row->recv != BOP_ANY_ARRAY && !ty_is_array(row->recv)) return 0;
+      uses_arr = 1; p++;
+    }
+    else if (c1 == 'H') {
+      if (row->recv != BOP_ANY_HASH && !ty_is_hash(row->recv)) return 0;
+      uses_hash = 1; p++;
+    }
+    else if ((c1 == 'i' || c1 == 's' || c1 == 'f' || c1 == 'b') &&
+             (p[2] == '0' || p[2] == '1')) {
+      int idx = p[2] - '0';
+      if ((uses_r == 0 && uses_S == 0) || idx != nargs) return 0;
+      ak[nargs++] = c1;
+      p += 2;
+    }
+    else {
+      return 0;
+    }
   }
   if ((uses_r == 0) == (uses_S == 0)) return 0;
-  if (uses_S && (row->recv != TY_STRING || uses_S > 1)) return 0;
-  if (uses_handle_out) *uses_handle_out = (uses_S > 0);
+  if (uses_S > 1 || nargs > row->argc_max) return 0;
+  if (out) {
+    out->uses_handle = (unsigned char)(uses_S > 0);
+    out->uses_arr = (unsigned char)uses_arr;
+    out->uses_hash = (unsigned char)uses_hash;
+    out->nargs = (unsigned char)nargs;
+    out->arg_kind[0] = ak[0];
+    out->arg_kind[1] = ak[1];
+  }
+  return 1;
+}
+
+int bop_is_zero_template(const BuiltinOp *row, int *uses_handle_out) {
+  BopPlainTmpl pt;
+  if (!row || row->argc_min != 0 || !bop_is_plain_template(row, &pt) ||
+      pt.nargs != 0 || pt.uses_arr || pt.uses_hash)
+    return 0;
+  if (uses_handle_out) *uses_handle_out = pt.uses_handle;
   return 1;
 }
 

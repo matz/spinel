@@ -115,7 +115,7 @@ static const char fx_irb_src[] =
 static void fx_load_path_add(const char *list, int at) {
   if (!list) return;
   for (const char *p = list; *p;) {
-    const char *end = strchr(p, ':');
+    const char *end = strchr(p, FX_PATH_SEP);
     size_t n = end ? (size_t)(end - p) : strlen(p);
     if (n) {
       const char *dir = sp_str_dup(sp_sprintf("%.*s", (int)n, p));
@@ -454,7 +454,7 @@ static char *fx_read_stream(FILE *fp, size_t *len) {
 static const char *fx_opt_dir(const char *dir) {
   const char *home = getenv("HOME");
   if (home && dir[0] == '~' && (!dir[1] || dir[1] == '/')) return fx_path_clean(sp_sprintf("%s%s", home, dir + 1));
-  if (dir[0] == '/') return fx_path_clean(dir);
+  if (fx_path_abs(dir)) return fx_path_clean(dir);
   char *cwd = getcwd(NULL, 0);
   const char *abs = fx_path_clean(sp_sprintf("%s/%s", cwd ? cwd : ".", dir));
   free(cwd);
@@ -521,7 +521,7 @@ static void fx_run_main(void) {
     buf = fx_read_stream(stdin, &len);
   } else {
     buf = fx_read_file(L.path, &len);
-    if (!buf) fx_opt_fail("No such file or directory -- ", L.path, "LoadError");
+    if (!buf) fx_opt_fail(errno == EISDIR ? "Is a directory -- " : "No such file or directory -- ", L.path, "LoadError");
     char *r = realpath(L.path, NULL);
     if (r) real = r;
     file = 1;

@@ -228,6 +228,43 @@ typedef struct {
 #define FX_IVAR_GONE 1
 static inline int fx_ivar_gone(sp_RbVal v) { return v.tag == SP_TAG_NIL && v.cls_id == FX_IVAR_GONE; }
 
+/* a separator of the segments of a path: "\" too on Windows */
+#ifdef _WIN32
+#define FX_IS_DIR_SEP(c) ((c) == '/' || (c) == '\\')
+#else
+#define FX_IS_DIR_SEP(c) ((c) == '/')
+#endif
+
+/* The length of the root of an absolute path: 1 for "/", and on Windows 1
+   for "\" (the root of the current drive) and 3 for a drive ("C:/"); 0 for
+   a relative path. */
+static inline size_t fx_path_root_len(const char *p) {
+  if (FX_IS_DIR_SEP(p[0])) return 1;
+#ifdef _WIN32
+  if ((p[0] | 32) >= 'a' && (p[0] | 32) <= 'z' && p[1] == ':' && FX_IS_DIR_SEP(p[2])) return 3;
+#endif
+  return 0;
+}
+#define fx_path_abs(p) (fx_path_root_len(p) > 0)
+
+/* "./x" or "../x": a path from the working directory, which a require
+   does not look for in $LOAD_PATH. ".\x" and "..\x" too on Windows, as in
+   CRuby. */
+static inline int fx_path_explicit_rel(const char *p) {
+  return p[0] == '.' && (FX_IS_DIR_SEP(p[1]) || (p[1] == '.' && FX_IS_DIR_SEP(p[2])));
+}
+
+/* The separator of a list of paths (RUBYLIB, GEM_PATH, PATH and the lists
+   of the build): File::PATH_SEPARATOR, ";" on Windows, where ":" is in a
+   drive path. */
+#ifdef _WIN32
+#define FX_PATH_SEP ';'
+#define FX_PATH_SEP_S ";"
+#else
+#define FX_PATH_SEP ':'
+#define FX_PATH_SEP_S ":"
+#endif
+
 struct FxFrame;
 
 /* The frames of one fiber that are live, outermost first, by serial. Each

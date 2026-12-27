@@ -342,7 +342,7 @@ module Fluxpinel
       # a gem finds its file in the table.
       def gem_path
         return [] unless @gems.any?
-        ["-DFX_XPIN_LOAD_PATH=#{@gems.load_path.join(':').inspect}".shellescape]
+        ["-DFX_XPIN_LOAD_PATH=#{@gems.load_path.join(File::PATH_SEPARATOR).inspect}".shellescape]
       end
 
       # --select: the choice of the places that the interpreter runs

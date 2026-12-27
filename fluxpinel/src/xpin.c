@@ -29,20 +29,30 @@ static int fx_invoked_as(const char *argv0) {
   return FX_AS_FLUXPINEL;
 }
 
+/* the endings of an executable file: Windows runs "cc" as cc.exe, and its
+   access(X_OK) takes only these */
+#ifdef _WIN32
+static const char *const fx_xpin_exts[] = { "", ".exe", ".com", ".bat", ".cmd" };
+#else
+static const char *const fx_xpin_exts[] = { "" };
+#endif
+
 /* 1 when PATH has an executable file with this name */
 static int fx_xpin_on_path(const char *name) {
   const char *path = getenv("PATH");
   if (!path) return 0;
   size_t len = strlen(name);
   while (*path) {
-    const char *end = strchr(path, ':');
+    const char *end = strchr(path, FX_PATH_SEP);
     size_t n = end ? (size_t)(end - path) : strlen(path);
     char file[4096];
-    if (n > 0 && n + 1 + len < sizeof file) {
+    if (n > 0 && n + 1 + len + 4 < sizeof file) {   /* + 4: the longest ending */
       memcpy(file, path, n);
       file[n] = '/';
-      memcpy(file + n + 1, name, len + 1);
-      if (access(file, X_OK) == 0) return 1;
+      for (size_t i = 0; i < sizeof fx_xpin_exts / sizeof *fx_xpin_exts; i++) {
+        snprintf(file + n + 1, sizeof file - n - 1, "%s%s", name, fx_xpin_exts[i]);
+        if (access(file, X_OK) == 0) return 1;
+      }
     }
     if (!end) break;
     path = end + 1;

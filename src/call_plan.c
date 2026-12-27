@@ -12362,6 +12362,13 @@ static void mask_presence_cells(CplanCells *out, int mask) {
     else out->ans[k] = (out->ans[k] & mask) != 0;
   out->els = (out->els & mask) != 0, out->mask = mask;
 }
+/* (a subclass's own word, `public :m` below the class that defines m, settles the visibility of whichever version is
+   live for a reader after it: elab_class_word_vis, as ct_call_face has it for a call) */
+static void word_presence_cells(Compiler *c, int id, int cls, int sg, const char *name, CplanCells *out) {
+  int word = elab_class_word_vis(c, cls, sg, name, id);
+  for (int k = 0; word >= 0 && k < out->n; k++)
+    out->vis[k][0] = 0, out->ans[k] = (core_bit_of_vis(word) & out->mask) != 0;
+}
 /* ...those of entry e: with none live, what the call runs is the entry's
    else arm, the visibility of the method it finds; a visibility only the
    run knows is read from its cell, which the entry writes for a reader
@@ -12405,7 +12412,9 @@ static int presence_cells(Compiler *c, int id, int e, int cls, int sg, const cha
   }
   if (finds < 0) return 0;
   if (own_bmm && !bmm_decl) finds = VER_FINDS_NONE;
-  return presence_cells_of(c, cls, sg, name, mask, own, finds, ver_entry_vis(c, e), out);
+  if (!presence_cells_of(c, cls, sg, name, mask, own, finds, ver_entry_vis(c, e), out)) return 0;
+  if (!own) word_presence_cells(c, id, cls, sg, name, out);
+  return 1;
 }
 static int ver_first_stmt(const NodeTable *nt, int stmts);
 
@@ -13553,7 +13562,7 @@ int cplan_object_query_bits(Compiler *c, int id, int ci, const char *name) {
 }
 /* See call_plan.h. */
 int cplan_method_query_local(Compiler *c, int ci, const char *m) {
-  return !elab_only_inherited_words(c, ci, m) &&
+  return !elab_only_inherited_words(c, ci, 0, m) &&
          cplan_object_query_bits(c, -1, ci, m) != 0;
 }
 /* See call_plan.h. */
@@ -30888,6 +30897,7 @@ int cplan_method_vis(Compiler *c, int id, int ci, const char *name, int flags, i
   }
   mtab_enter(c);   /* (the question's own reads: the tables', the record's and the binding's) */
   int vis = sg ? comp_cmethod_vis_declared(c, ci, name, at) : comp_method_vis_declared(c, ci, name, at);
+  const LrDef *none = NULL;
   /* (a name of one def whose visibility a later word changes, `private :m` in
      a reopening, is asked too where every entry of it runs whenever the
      program does: a call the record places before the word meets the def as
@@ -30921,7 +30931,9 @@ int cplan_method_vis(Compiler *c, int id, int ci, const char *name, int flags, i
   /* (a name whose visibility the record may tell apart, which it did not: the declared one is the table's last word) */
   if (asked && g_method_table_check && !one_visibility_on_chain(c, ci, sg, name) &&
       /* (a name the program gives no method and no word, `nil?` on Object: the
-         declared visibility is the only one it ever has) */
+         declared visibility is the only one it ever has; nor one the record proves no method of there: public, as
+         the tables have it) */
+      (vis != SP_VIS_PUBLIC || elab_method_at(c, ci, name, sg, elab_point_of(c, id), &none) != ELAB_NO) &&
       (!root || ctor || elab_method_versions(c, name) || elab_method_vis_varies(c, name) || elab_method_vis_unplaced(c, name)))
     mtab_table(c, id, NTI_NONE, ci, sg ? CT_CMETHOD : 0, name, MLW_VIS, MTO_AT);
   /* (the word of a superclass, behind the Comparable a class below it includes: the call reaches Comparable's public

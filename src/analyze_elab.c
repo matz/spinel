@@ -13285,6 +13285,7 @@ void elab_program(Compiler *c, struct HostStep *h) {
     int j = t->vis0;
     if (h && j < h->n && h->v[j].node == t->node) lr_word_entry(c, h, j);
   }
+  comp_vis_gen++;   /* (the declared visibility passes over the words that made no entry, elab_only_inherited_words) */
   for (int i = 0; i < r->nhist; i++) lr_forwarding_words(c, &r->hist[i]);
   nt_work_step("elab_mixin_dups", mw);
   lr_settle_singleton_entries(c);
@@ -18555,7 +18556,8 @@ int elab_main_object_one_entry(Compiler *c, const char *name) {
    runs only before the def, or at a point where the record knows the live
    version (it takes that version, with its visibility there), or first
    after the word (elab_point_from: a call in a method body from its def's
-   statement). A call made since the record's map (a dynamic send's arm,
+   statement); nor a call in a body where no statement from the def through
+   the word may run code of the program's (lr_runs_in). A call made since the record's map (a dynamic send's arm,
    made in the fixpoint and asked while the plan holds the map) has no
    point yet: it may, and *unmapped says so. */
 static int lr_vis_call_ahead(Compiler *c, const LrHist *h, const LrHist *t, const LrDef *v, LoadPoint pv, LoadPoint pw, int id, int *unmapped) {
@@ -18564,7 +18566,11 @@ static int lr_vis_call_ahead(Compiler *c, const LrHist *h, const LrHist *t, cons
   const LrDef *at = NULL;
   if (q.region >= 0 && ((elab_cmp(q, pv) == PROG_BEFORE && !lr_runs_again(c, v->node, q)) || lr_own(c, h, t, q, 0, 0, &at) == ELAB_YES))
     return 0;
-  return elab_cmp(pw, elab_point_from(c, id)) != PROG_BEFORE;
+  if (elab_cmp(pw, elab_point_from(c, id)) == PROG_BEFORE) return 0;
+  if (q.region >= 0 || pv.region != pw.region) return 1;
+  if (c->lrec->ext_building) return *unmapped = 1;   /* (nothing reads a run point yet) */
+  lr_run_points(c);
+  return lr_runs_in(c->lrec, pv.seq, pw.seq + 1) > 0;
 }
 /* ...and may a presence reader of the name, a respond_to? or a method_defined? of it by a literal Symbol or of a
    name only the run knows, ask v's visibility before the word at pw runs? It answers by the visibility there, as a
@@ -18857,9 +18863,9 @@ int elab_vis_word_after(Compiler *c, int cls, int sg, const char *name, const El
 
 /* A name whose entire local history consists of no-op visibility words
    stays inherited even for a query that can run at more than one point. */
-int elab_only_inherited_words(Compiler *c, int cls, const char *name) {
+int elab_only_inherited_words(Compiler *c, int cls, int sg, const char *name) {
   LoadRecord *r = c->lrec;
-  const LrHist *h = r && r->recorded && name ? lr_hist(r, cls, 0, name, 0) : NULL;
+  const LrHist *h = r && r->recorded && name ? lr_hist(r, cls, sg, name, 0) : NULL;
   if (!h || !h->n) return 0;
   for (int j = 0; j < h->n; j++)
     if (h->v[j].inherited != ELAB_YES) return 0;
@@ -35733,6 +35739,11 @@ int elab_method_vis_at(Compiler *c, int cls, const char *name, int sg, LoadPoint
     }
   }
   int v = lr_vis_last(c, cls, name, sg, p, &d);
+  /* (a word that repeats the inherited visibility makes no entry: what stands above it answers, a later change too) */
+  if (d && d->kind == LR_VIS && d->inherited == ELAB_YES) {
+    const LrDef *up = NULL;
+    if (lr_search(c, cls, sg, name, -1, p, p.region < 0, LR_ENTRY_VIS, &up, 0) == ELAB_YES && up) d = up, v = up->vis;
+  }
   /* (an alias of an original whose visibility the run tells takes the original's as it runs: its cell's) */
   if (!sg && d && d->kind == LR_ALIAS) {
     const LrHist *ah = lr_hist(c->lrec, cls, 0, name, 0), *oh = NULL;
@@ -39347,6 +39358,8 @@ static int lr_bv_own(void *ud, int cls, int sg) {
   }
   if (o == ELAB_NO) return 0;
   if (o == ELAB_YES && d) {
+    /* (a word that may not have run, or that raised for want of the method, `begin; private :m; rescue; end`) */
+    if (d->kind == LR_VIS && (d->may || d->cut)) b->unsure = 1;
     b->vis = d->vis;
     b->owner = cls;
   }
@@ -39372,6 +39385,11 @@ static int lr_bv_builtin(void *ud, int cls, int sg) {   /* a class whose chain g
       struct_member_accessor(c, class_def_super(c->nt, c->classes[cls].def_node), b->name))
     return lr_bv_answer(b, 1);
   if (!bsup && !core) bsup = lr_builtin_super(c, cls);
+  if (sg && (core || bsup)) {   /* (the builtin's own class methods, Thread.fork, ahead of what Class, Object and Kernel give) */
+    BuiltinSingleton bs = builtin_singleton(core ? core : bsup, b->name, BSG_CHAIN);
+    if (bs.undefines) return LR_W_STOP;
+    if (bs.owner && !sp_streq(bs.owner, "Class") && !sp_streq(bs.owner, "Module") && !lr_tail_core_name(bs.owner)) return lr_bv_answer(b, 1);
+  }
   if ((core || bsup) && !sg) return (v = core_method_vis(core ? core : bsup, b->name, 1, NULL)) > 0 ? lr_bv_answer(b, v) : LR_W_STOP;
   LrClass *k = lr_class(c->lrec, cls);
   return !core && !bsup && k && k->has_sup && lr_later(c, &k->sup, k->sup_ref) < LR_MAIN ? LR_W_STOP : 0;   /* a superclass the record does not know */
@@ -39551,17 +39569,16 @@ static int lr_core_words_before(Compiler *c, const char *name, LoadPoint p) {
   }
   return 1;
 }
-static int lr_defined_vis_at(Compiler *c, int cls, const char *name, LoadPoint p) {
-  if (cls < 0 || cls >= c->nclasses || p.region < 0 || !lr_ready(c, p)) return -2;
-  LrBVis b = { c, name, p, -1, -1, c->nclasses, 0, -1 };
-  if (lr_bv_walk_from(c, &b, cls, 0) < 0) return -2;
+/* The visibility of name on class cls at p, given what the walk b from there found. The walk reads a builtin superclass's
+   whole ancestry from the core table, so a visibility word or an undef in the program's reopening of a core class or
+   module above it, `class Exception; private :message; end` under `class E < RuntimeError`, is not seen: this reads
+   them. -1 for no method, -2 where a reopening's own entries for the name change the table's answer in a way the record
+   cannot tell, -3 where a module mixed into one holds the name. */
+static int lr_vis_past_core_words(Compiler *c, int cls, const LrBVis *b, const char *name, LoadPoint p) {
   int over = -1, gone = 0, others = 0;
   const LrHist *oh = NULL;
   const char *ow = NULL, *from = builtin_class_name_of_id(class_builtin_parent(c, cls));
   core_method_vis(from ? from : "Object", name, 1, &ow);
-  /* (the walk reads a builtin superclass's whole ancestry from the core table, so a visibility word or an undef in the
-     program's reopening of a core class or module above it, `class Exception; private :message; end` under
-     `class E < RuntimeError`, is not seen: where a reopening's own entries for the name change the table's answer, the record cannot say) */
   for (int k = 0; k < c->nclasses; k++) {
     if (k == cls || !lr_core_reopening(c, k)) continue;
     /* (nor a module that the reopening includes or prepends, `module Enumerable; prepend Hide; end` with a private
@@ -39590,7 +39607,7 @@ static int lr_defined_vis_at(Compiler *c, int cls, const char *name, LoadPoint p
        walk's builtin answer is the reopening's entry at p. A word whose run the record cannot place, or one in a
        reopening that does not own the method, is not read) */
     if (at == want) continue;
-    if (owns && at >= 0 && ((b.owner == k && b.vis == at) || (b.owner < 0 && b.vis == want))) {
+    if (owns && at >= 0 && ((b->owner == k && b->vis == at) || (b->owner < 0 && b->vis == want))) {
       over = at;
       oh = h;
       continue;
@@ -39599,8 +39616,8 @@ static int lr_defined_vis_at(Compiler *c, int cls, const char *name, LoadPoint p
        away: no method) */
     const LrDef *ud = NULL;
     int uo = owns && at < 0 ? lr_own(c, h, lr_table_twin(c, h), p, 0, 1, &ud) : ELAB_UNKNOWN;
-    if (uo == LR_STOP && ud && ud->kind == LR_UNDEF && !ud->may && !ud->body && !ud->unplaced && b.owner < 0 &&
-        (b.vis == want || b.vis < 0)) {
+    if (uo == LR_STOP && ud && ud->kind == LR_UNDEF && !ud->may && !ud->body && !ud->unplaced && b->owner < 0 &&
+        (b->vis == want || b->vis < 0)) {
       gone = 1;
       oh = h;
       continue;
@@ -39608,7 +39625,12 @@ static int lr_defined_vis_at(Compiler *c, int cls, const char *name, LoadPoint p
     return -2;
   }
   if ((gone || over >= 0) && (others || !lr_core_words_plain(c) || !oh || !lr_core_entries_plain(c, oh, p) || lr_core_name_written(c, name) || !lr_core_words_before(c, name, p))) return -2;
-  return gone ? -1 : over >= 0 ? over : b.vis;
+  return gone ? -1 : over >= 0 ? over : b->vis;
+}
+static int lr_defined_vis_at(Compiler *c, int cls, const char *name, LoadPoint p) {
+  if (cls < 0 || cls >= c->nclasses || p.region < 0 || !lr_ready(c, p)) return -2;
+  LrBVis b = { c, name, p, -1, -1, c->nclasses, 0, -1 };
+  return lr_bv_walk_from(c, &b, cls, 0) < 0 ? -2 : lr_vis_past_core_words(c, cls, &b, name, p);
 }
 /* The inherited visibility, -1 for an existing local method, or -2 if
    the load record cannot determine the method the word reaches. */
@@ -39619,6 +39641,8 @@ static int lr_word_inherited_vis_side(Compiler *c, LrHist *h, int node, int *own
   if (call >= 0 && struct_member_accessor(c, call, h->name)) return -1;
   LrBVis b = { c, h->name, elab_point_of(c, node), -1, -1, h->a, 0, -1 };
   if (b.p.region < 0 || lr_bv_walk_from(c, &b, h->a, sg) < 0 || b.vis < 0) return -2;
+  /* (no owner: the core table answered) */
+  if (b.owner < 0 && !sg && lr_vis_past_core_words(c, h->a, &b, h->name, b.p) != b.vis) return -2;
   if (owner) *owner = b.owner;
   return b.vis;
 }

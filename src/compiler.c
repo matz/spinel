@@ -4853,7 +4853,9 @@ void comp_cmethod_extend_vis_set(ClassInfo *ci, const char *name, int kind) {
 
 /* On each class, the class body's entry comes before an extend copy's. The
    walk stops at the nearest class that defines the method: a parent's entry
-   does not reach past a subclass's own `def self.name`. */
+   does not reach past a subclass's own `def self.name`. A class whose words
+   all repeat what it inherits has no entry of its own, so it is passed over
+   (elab_only_inherited_words): a later change of the parent's reaches it. */
 int comp_cmethod_vis_declared(Compiler *c, int class_id, const char *name, int *at) {
   if (!name) return SP_VIS_PUBLIC;
   int sid = class_id >= 0 && class_id < c->nclasses ? cmc_slot(c, name, 6) : -1;
@@ -4868,6 +4870,7 @@ int comp_cmethod_vis_declared(Compiler *c, int class_id, const char *name, int *
   int v = SP_VIS_PUBLIC, dc = -1;
   for (int cid = class_id; cid >= 0; cid = c->classes[cid].parent) {
     ClassInfo *ci = &c->classes[cid];
+    if (elab_only_inherited_words(c, cid, 1, name)) continue;
     for (int i = 0; i < ci->ncm_vis; i++)
       if (sp_streq(ci->cm_vis_names[i], name)) { dc = cid; v = ci->cm_vis_kinds[i]; goto done; }
     int x = vis_ix_find(ci->xcm_vis_names, ci->xcm_vis_ix, ci->xcm_vis_ix_cap, name);
@@ -4906,7 +4909,7 @@ static int vis_declared_in_chain(Compiler *c, int class_id, const char *name, in
   for (int cid = class_id; cid >= 0; cid = c->classes[cid].parent) {
     ClassInfo *ci = &c->classes[cid];
     int i = vis_find(ci, name);
-    if (i >= 0) { if (at) *at = cid; return ci->vis_kinds[i]; }
+    if (i >= 0 && !elab_only_inherited_words(c, cid, 0, name)) { if (at) *at = cid; return ci->vis_kinds[i]; }
     root = cid;
   }
   /* (and the reopenings of the builtins above the chain's builtin superclass, chain_lookup_core_above) */

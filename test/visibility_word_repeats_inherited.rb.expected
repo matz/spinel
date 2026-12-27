@@ -1,0 +1,18 @@
+"NoMethodError: private method 'again' called for an instance of Repeats"
+"NoMethodError: private method 'redone' called for an instance of Repeats"
+18
+"NoMethodError: private method 'kept' called for an instance of Top"
+"NoMethodError: private method 'cagain' called for class Repeats"
+"NoMethodError: private method 'credone' called for class Repeats"
+14
+17
+19
+"NoMethodError: private method 'kept' called for an instance of Top"
+24
+27
+34
+37
+34
+37
+Array
+"NoMethodError: private method 'methods' called for an instance of String"

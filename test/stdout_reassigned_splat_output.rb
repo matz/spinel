@@ -11,5 +11,9 @@ print(*parts)
 puts(*parts)
 puts(*[])
 out = $stdout.string
+# The splat is evaluated before $stdout is read, as for the bare call.
+other = StringIO.new
+puts(*($stdout = other; ["c"]))
 $stdout = old
 p out
+p other.string

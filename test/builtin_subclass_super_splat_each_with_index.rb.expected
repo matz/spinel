@@ -1,0 +1,11 @@
+[5, 0]
+[6, 1]
+[5, 6]
+6
+5
+[5, 6]
+[6, 7]
+"wrong number of arguments (given 1, expected 0)"
+[0, 7]
+M
+[7]

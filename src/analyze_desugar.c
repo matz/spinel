@@ -46278,8 +46278,11 @@ static int bec_recv_eligible(Compiler *c, NodeTable *nt, int id, BecSite *s, Bec
         cplan_enum_may_undef(c, ci, qn, 1) && enum_call_runs_each_first(nt, id) &&
         cplan_enum_missing_each(c, id, ci))
       ok = 0;
+    /* (a lowered super's call: of Enumerable's own method, or of the one a reopening of Enumerable has) */
+    int sc = (int)nt_int(nt, id, "enum_copy", -1);
     if (!ok && nt_int(nt, id, "enum_super", 0) && cplan_builtin_call(c, id) &&
-        (comp_enum_reaches(c, ci) || an_builtin_root_enum_each(c, ci, qn)))
+        (comp_enum_reaches(c, ci) || an_builtin_root_enum_super(c, ci, qn) ||
+         (sc >= 0 && sc < nt->count && (nt_pass_flag(nt, sc, NT_PF_ENUM_PROG_DEF) || nt_int(nt, sc, "enum_own_def", 0)))))
       ok = 1;
     if (!ok && enum_unrename(nt, id)) *changed = 1;
   } else if (rt == TY_POLY) {

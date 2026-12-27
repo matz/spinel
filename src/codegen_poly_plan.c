@@ -3129,19 +3129,13 @@ void poly_specials_n(Compiler *c, int id, const char *name, int argc, const int 
        itself (#9269) */
     int nk = comp_native_binding_class(c, k, name);
     if (nk >= 0) {
+      /* a splat goes to a binding that is all :rest, as the plan's arm and
+         its emission take it (`io.print(*parts)` on a boxed StringIO) */
       if (has_splat_arg) ncand += kwh < 0 && c->classes[k].instantiated && cplan_native_all_rest(c, nk, name) != NULL;
       else if (c->classes[k].instantiated) {
         for (int n = kw_pos ? pos_argc : argc; n <= argc; n++) {
           int nmi = comp_native_method_find(c, nk, name, n, 0);
           if (nmi >= 0 && native_takes(&c->native_methods[nmi], n)) { ncand++; break; }
-        }
-      }
-      /* a lone splat goes whole to a binding that is all :rest, as the plan's
-         arm and its emission take it (`io.print(*parts)` on a boxed StringIO) */
-      else if (kw_pos && kwh < 0 && argc == 1 && nt_kind(nt, argv[0]) == NK_SplatNode && c->classes[k].instantiated) {
-        for (int i = 0; i < c->n_native_methods; i++) {
-          const NativeMethod *m = &c->native_methods[i];
-          if (m->class_id == nk && m->kind == 0 && m->rest && m->nargs == 0 && sp_streq(m->name, name)) { ncand++; break; }
         }
       }
       continue;

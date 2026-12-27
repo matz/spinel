@@ -3053,10 +3053,11 @@ static int super_guard_entry(Compiler *c, int id, int t);
 static int super_through_guard(Compiler *c, int t);
 /* Does Comparable or Enumerable, which class cls includes, answer the super from cls's own method uname ahead of a
    method of the program above cls? The include stands between cls and its superclass par, where no class above has
-   the module already (else the include is a no-op); above cls the lookup's own order says (comp_enum_answers_first) */
+   the module already (else the include is a no-op); above cls the lookup's own order says (comp_enum_answers_first).
+   (Enumerable calls each and has none of its own: a super from each goes on to the class above.) */
 static int super_mixin_first(Compiler *c, int cls, int par, const char *uname) {
   int cmp = is_comparable_module_method(uname);
-  if ((!cmp && !name_is_enumerable_module_method(uname)) || cls < 0 || par < 0 || comp_class_is_module(c, &c->classes[cls])) return 0;
+  if ((!cmp && (!name_is_enumerable_module_method(uname) || sp_streq(uname, "each"))) || cls < 0 || par < 0 || comp_class_is_module(c, &c->classes[cls])) return 0;
   int above = 0, n = 0;
   for (int k = par; !above && k >= 0 && k < c->nclasses && n < c->nclasses; k = c->classes[k].parent, n++) {
     above = cmp ? comp_comparable_reaches(c, k) : comp_enum_reaches(c, k);

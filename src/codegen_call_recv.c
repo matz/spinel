@@ -14804,6 +14804,11 @@ static int emit_range_rev_each_blk(Compiler *c, const NodeTable *nt, int recv, i
   return 1;
 }
 
+/* The Range recv, evaluated for what its ends do where the answer or the raise reads neither: `(nil..f).size` calls f. */
+static void emit_range_lit_ends(Compiler *c, int recv, Buf *b) {
+  buf_puts(b, "(void)("); emit_expr(c, recv, b); buf_puts(b, "); ");
+}
+
 /* Range literal special cases: beginless/endless bounds, Float begin raises,
    and String-endpoint range accessors. */
 static int emit_range_lit_specials(Compiler *c, int id, const NodeTable *nt, int recv,
@@ -14811,9 +14816,14 @@ static int emit_range_lit_specials(Compiler *c, int id, const NodeTable *nt, int
   int rn = range_lit_node(c, recv);
   if (rn < 0) return 0;
   int lo = nt_ref(nt, rn, "left"), hi = nt_ref(nt, rn, "right");
+  /* (a side written as nil is as one left out) */
+  if (lo >= 0 && nt_kind(nt, lo) == NK_NilNode) lo = -1;
+  if (hi >= 0 && nt_kind(nt, hi) == NK_NilNode) hi = -1;
+  const char *none = repr_of(c, id).kind == RK_BOXED ? "sp_box_nil()" : repr_as_ty(c, id) == TY_FLOAT ? "(sp_float)0" : "(sp_int)0";   /* the value after a raise */
   if (lo < 0 && arm->op == RNG_SIZE && argc == 0) {
     /* beginless: CRuby cannot iterate from nil */
-    buf_puts(b, "({ sp_raise_cls(\"TypeError\", \"can't iterate from NilClass\"); (sp_int)0; })");
+    buf_puts(b, "({ "); emit_range_lit_ends(c, recv, b);
+    buf_printf(b, "sp_raise_cls(\"TypeError\", \"can't iterate from NilClass\"); %s; })", none);
     return 1;
   }
   /* a Float begin cannot iterate: the enumerating forms raise like
@@ -14864,23 +14874,27 @@ static int emit_range_lit_specials(Compiler *c, int id, const NodeTable *nt, int
     /* (Float::INFINITY is no endless end: its max is that Float) */
     int endless = (hi < 0 || (lazy_endpoint_is_infinite(c, hi) && nt_kind(nt, hi) != NK_ConstantPathNode));
     if (endless && lo >= 0 && arm->op == RNG_MAX) {
-      buf_puts(b, "({ sp_raise_cls(\"RangeError\", \"cannot get the maximum of endless range\"); (sp_int)0; })");
+      buf_puts(b, "({ "); emit_range_lit_ends(c, recv, b);
+      buf_printf(b, "sp_raise_cls(\"RangeError\", \"cannot get the maximum of endless range\"); %s; })", none);
       return 1;
     }
     if (lo < 0 && arm->op == RNG_MIN) {
-      buf_puts(b, "({ sp_raise_cls(\"RangeError\", \"cannot get the minimum of beginless range\"); (sp_int)0; })");
+      buf_puts(b, "({ "); emit_range_lit_ends(c, recv, b);
+      buf_printf(b, "sp_raise_cls(\"RangeError\", \"cannot get the minimum of beginless range\"); %s; })", none);
       return 1;
     }
   }
   /* a beginless one's #count is Infinity as well, as CRuby 4.0 counts it */
-  if ((lo < 0 || nt_kind(nt, lo) == NK_NilNode) && arm->op == RNG_COUNT && argc == 0 && block < 0) {
-    buf_puts(b, repr_of(c, id).kind == RK_BOXED ? "sp_box_float(HUGE_VAL)" : "(HUGE_VAL)");
+  if (lo < 0 && arm->op == RNG_COUNT && argc == 0 && block < 0) {
+    buf_puts(b, "({ "); emit_range_lit_ends(c, recv, b);
+    buf_puts(b, repr_of(c, id).kind == RK_BOXED ? "sp_box_float(HUGE_VAL); })" : "HUGE_VAL; })");
     return 1;
   }
   if ((hi < 0 || lazy_endpoint_is_infinite(c, hi)) && lo >= 0) {
     /* #count enumerates forever on an endless range, so like #size it answers Infinity (#3668) */
     if ((arm->op == RNG_SIZE || arm->op == RNG_COUNT) && argc == 0 && block < 0) {
-      buf_puts(b, repr_of(c, id).kind == RK_BOXED ? "sp_box_float(HUGE_VAL)" : "(HUGE_VAL)");
+      buf_puts(b, "({ "); emit_range_lit_ends(c, recv, b);
+      buf_puts(b, repr_of(c, id).kind == RK_BOXED ? "sp_box_float(HUGE_VAL); })" : "HUGE_VAL; })");
       return 1;
     }
     if ((arm->op == RNG_FIRST || arm->op == RNG_TAKE) && argc == 1) {

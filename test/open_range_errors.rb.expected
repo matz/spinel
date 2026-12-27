@@ -1,0 +1,43 @@
+first: RangeError: cannot get the first element of beginless range
+first(0): RangeError: cannot get the first element of beginless range
+first of a local: RangeError: cannot get the first element of beginless range
+take: TypeError: can't iterate from NilClass
+take(0): []
+take of a local: TypeError: can't iterate from NilClass
+size: TypeError: can't iterate from NilClass
+size of nil..nil: TypeError: can't iterate from NilClass
+size of a local: TypeError: can't iterate from NilClass
+size of a parameter: TypeError: can't iterate from NilClass
+min: RangeError: cannot get the minimum of beginless range
+max: RangeError: cannot get the maximum of endless range
+count: Infinity
+nil..3 size: TypeError: can't iterate from NilClass
+nil..3 first: RangeError: cannot get the first element of beginless range
+nil..3 minmax: RangeError: cannot get the minimum of beginless range
+nil..3 max: 3
+1..nil size: Infinity
+1..nil count: Infinity
+1..nil first: [1, 2]
+1..nil take: [1, 2]
+1..nil min: 1
+1..nil max: RangeError: cannot get the maximum of endless range
+1..nil minmax: RangeError: cannot get the maximum of endless range
+end
+size, end: TypeError: can't iterate from NilClass
+end
+size, left out: TypeError: can't iterate from NilClass
+end
+min, end: RangeError: cannot get the minimum of beginless range
+end
+max, begin: RangeError: cannot get the maximum of endless range
+end
+count, end: Infinity
+end
+first, end: RangeError: cannot get the first element of beginless range
+end
+size, begin: Infinity
+size.nan?: TypeError: can't iterate from NilClass
+size.finite?: TypeError: can't iterate from NilClass
+size.infinite?: 1
+size + 1.5: TypeError: can't iterate from NilClass
+left out: TypeError: can't iterate from NilClass

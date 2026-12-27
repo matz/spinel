@@ -21537,7 +21537,15 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
   return ch | widen_boxed_call_tail(c, v, &bk, depth);
 }
 /* The Arrays the boxed value v may be, built as the general Array where they are made. Returns 1 on a change. */
-int widen_boxed_arrays_of(Compiler *c, int v) { return widen_boxed_array_sources(c, v, TY_POLY, 0); }
+/* (asked by a pass that shares no generation: the walks this one ask makes share one, as infer_param_types' do) */
+int widen_boxed_arrays_of(Compiler *c, int v) {
+  if (wbas_shared) return widen_boxed_array_sources(c, v, TY_POLY, 0);
+  int step = 0, any = 0;
+  wbas_share_begin(&step, &any);
+  int ch = widen_boxed_array_sources(c, v, TY_POLY, 0);
+  wbas_share_end();
+  return ch;
+}
 
 /* The nodes whose values the call `r` to a method of the program answers, appended to out at n: each value the method
    answers, a parameter it reads unassigned being this call's argument for it, and a value that is itself such a call

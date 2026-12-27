@@ -7130,16 +7130,25 @@ sp_File *sp_sock_accept(sp_File *f) {SP_GC_ROOT(f);
 sp_int sp_sock_sysaccept(sp_File *f) {SP_GC_ROOT(f);
   return sp_sock_accept_fd(f, "sysaccept");
 }
+typedef struct { int fd; sp_PolyArray *pair; } SpSysaccepted;
+static void sp_sock_sysaccept_pair(void *ctx) {
+  SpSysaccepted *r = ctx;
+  sp_PolyArray_push(r->pair, sp_box_int(r->fd));
+  sp_PolyArray_push(r->pair, sp_sock_peer_addrinfo(r->fd));
+}
 sp_RbVal sp_sock_sysaccept_answer(sp_File *f) {SP_GC_ROOT(f);
-  int fd = sp_sock_accept_fd(f, "sysaccept");
-  if (strcmp(sp_io_kind_name(f), "Socket") != 0) return sp_box_int(fd);
-  sp_RbVal ai = sp_sock_peer_addrinfo(fd);
-  SP_GC_ROOT_RBVAL(ai);
-  sp_PolyArray *pair = sp_PolyArray_new();
-  SP_GC_ROOT(pair);
-  sp_PolyArray_push(pair, sp_box_int(fd));
-  sp_PolyArray_push(pair, ai);
-  return sp_box_poly_array(pair);
+  SpSysaccepted r = { -1, NULL };
+  SP_GC_ROOT(r.pair);
+  if (strcmp(sp_io_kind_name(f), "Socket") != 0) return sp_box_int(sp_sock_accept_fd(f, "sysaccept"));
+  r.pair = sp_PolyArray_new();
+  r.fd = sp_sock_accept_fd(f, "sysaccept");
+  /* (nothing owns the descriptor before the caller has the pair: a raise out of an allocation closes it) */
+  sp_exc_guard_state st;
+  if (sp_exc_call_guarded(sp_sock_sysaccept_pair, &r, &st)) {
+    close(r.fd);
+    sp_exc_replay(&st);
+  }
+  return sp_box_poly_array(r.pair);
 }
 
 /* `#<File:/etc/passwd>` for a path-backed handle, `#<IO:<STDOUT>>` for a

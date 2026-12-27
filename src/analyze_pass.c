@@ -28437,7 +28437,7 @@ int infer_catch_block_params(Compiler *c) {
   for (int id = an_calls_named_first(c, "catch"); id >= 0; id = an_calls_named_next(id)) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
-    if (!nm || !sp_streq(nm, "catch") || nt_ref(nt, id, "receiver") >= 0) continue;
+    if (!nm || !sp_streq(nm, "catch") || nt_ref(nt, id, "receiver") >= 0 || !cplan_bare_kernel(c, id)) continue;
     int an; const int *av = nt_call_args(nt, id, &an);
     if (an > 1) continue;
     int blk = nt_ref(nt, id, "block");

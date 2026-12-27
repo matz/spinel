@@ -66531,6 +66531,14 @@ static int mm_extend_at(Compiler *c, int u, int m, LoadPoint p, LoadPoint from) 
     }
   return 0;
 }
+static int mm_core_mixes_in(Compiler *c, int m) {
+  static const int cores[] = { CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT, CORE_MODULE, CORE_CLASS };
+  for (int i = 0; i < 5; i++) {
+    int u = comp_core_class(c, cores[i]);
+    if (u >= 0 && u < c->nclasses && u != m && comp_mixes_in(c, u, m, 0)) return 1;
+  }
+  return 0;
+}
 static int mm_extend_on_class_path(Compiler *c, int k, int m, int module_recv, LoadPoint p, LoadPoint from) {
   if (k < 0 || k >= c->nclasses) return 0;
   int oc = comp_core_class(c, CORE_OBJECT), bc = comp_core_class(c, CORE_BASIC_OBJECT), seen_o = 0, seen_b = 0, r = 0;
@@ -66633,7 +66641,14 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
       int ext = mm_extend_on_class_path(c, k, m, first, cp, cfrom);
       /* (a call in a body asks the holder as of the load's end: where the module held the name otherwise at the point
          that makes the body, a later def, word, undef or include of the module, the call may run on either side) */
-      if (ext == 1 && cp.region < 0 && (undef || cfrom.region < 0 || elab_method_vis_at(c, m, nm, 0, cfrom) != mv)) ext = 2;
+      if (ext == 1 && cp.region < 0 && (undef || cfrom.region < 0 || elab_method_vis_at(c, m, nm, 0, cfrom) != mv ||
+                                        elab_own_changes_after(c, m, nm, cfrom))) ext = 2;
+      /* (a module that Object, Kernel, BasicObject, Module or Class already mixes in stands behind them on the class
+         object's path, and CRuby's extend of it is then a no-op: the record does not say which came first) */
+      if (ext == 1 && mm_core_mixes_in(c, m)) ext = 2;
+      /* (a protected holder answers a caller whose self is kind of the module, which this rewrite cannot read) */
+      int prot = !undef && mv == SP_VIS_PROTECTED;
+      if (prot && ext >= 1 && ext_first < 0) { ext_first = m; ext_first_maybe = 2; }
       if (ext == 2 && maybe < 0) { maybe = m; maybe_ext = 1; }
       /* (a public holder an extend under a condition places ahead may answer first on the runs where it ran) */
       if (ext == 2 && !undef && (mv == SP_VIS_PUBLIC || blind) && ext_first < 0) { ext_first = m; ext_first_maybe = 1; }
@@ -66648,10 +66663,11 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
     if (ext_first < 0 && ext_hides) stop = 1;
     if (ext_first >= 0) {
       char msg[320];
-      snprintf(msg, sizeof msg, "a class-side call of `%s` with a class-side method_missing, where the `%s` of module %s, "
-               "which an extend%s places on the class object's lookup path, %s first", nm, nm,
+      snprintf(msg, sizeof msg, "a class-side call of `%s` with a class-side method_missing, where the %s`%s` of module %s, "
+               "which an extend%s places on the class object's lookup path, %s first", nm,
+               ext_first_maybe == 2 ? "protected " : "", nm,
                c->classes[ext_first].name ? c->classes[ext_first].name : "?",
-               ext_first_maybe ? " that may not have run at the call" : "", ext_first_maybe ? "may answer" : "answers");
+               ext_first_maybe == 1 ? " that may not have run at the call" : "", ext_first_maybe ? "may answer" : "answers");
       unsupported_feature_collect(c, id, msg);
       return 1;
     }

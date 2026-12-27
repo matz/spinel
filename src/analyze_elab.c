@@ -37811,6 +37811,18 @@ static int lr_mixed_at_creation(Compiler *c, int k, int mod, const LrDef *v) {
   }
   return 0;
 }
+/* See analyze.h. */
+int elab_own_changes_after(Compiler *c, int cls, const char *name, LoadPoint from) {
+  LoadRecord *r = c->lrec;
+  if (!r || !r->recorded || !name || cls < 0 || cls >= c->nclasses || from.region < 0) return 1;
+  const LrHist *h = lr_hist(r, cls, 0, name, 0);
+  for (int j = 0; h && j < h->n; j++) {
+    const LrDef *v = &h->v[j];
+    if (v->unplaced || v->body || v->may) return 1;
+    if (elab_cmp(elab_point_of(c, v->node), from) != PROG_BEFORE) return 1;
+  }
+  return 0;
+}
 /* An aliased constructor can create an object before the first
    construction lr_rta recognizes. Use the statements' run counts as
    well, including any inherited hook on the header itself. */

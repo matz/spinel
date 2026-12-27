@@ -2514,6 +2514,18 @@ spinel: test/reject/class_method_missing_object_extend_body_later_def.rb:7: a cl
 spinel: test/reject/class_method_missing_object_extend_body_later_include.rb:9: a class-side call of `blorp` with a class-side method_missing, where the `blorp` of module Q, extended by an extend that may not have run at the call, may hide the public method
 == test/reject/class_method_missing_object_extend_body_later_include.rb [promote] rc=1
 spinel: test/reject/class_method_missing_object_extend_body_later_include.rb:9: a class-side call of `blorp` with a class-side method_missing, where the `blorp` of module Q, extended by an extend that may not have run at the call, may hide the public method
+== test/reject/class_method_missing_object_extend_body_removed.rb [default] rc=1
+spinel: test/reject/class_method_missing_object_extend_body_removed.rb:7: a class-side call of `x` with a class-side method_missing, where the `x` of module Q, extended by an extend that may not have run at the call, may hide the public method
+== test/reject/class_method_missing_object_extend_body_removed.rb [promote] rc=1
+spinel: test/reject/class_method_missing_object_extend_body_removed.rb:7: a class-side call of `x` with a class-side method_missing, where the `x` of module Q, extended by an extend that may not have run at the call, may hide the public method
+== test/reject/class_method_missing_object_extend_included_first.rb [default] rc=1
+spinel: test/reject/class_method_missing_object_extend_included_first.rb:8: a class-side call of `x` with a class-side method_missing, where the `x` of module Q, extended by an extend that may not have run at the call, may hide the public method
+== test/reject/class_method_missing_object_extend_included_first.rb [promote] rc=1
+spinel: test/reject/class_method_missing_object_extend_included_first.rb:8: a class-side call of `x` with a class-side method_missing, where the `x` of module Q, extended by an extend that may not have run at the call, may hide the public method
+== test/reject/class_method_missing_object_extend_protected.rb [default] rc=1
+spinel: test/reject/class_method_missing_object_extend_protected.rb:8: a class-side call of `blorp` with a class-side method_missing, where the protected `blorp` of module Q, which an extend places on the class object's lookup path, may answer first
+== test/reject/class_method_missing_object_extend_protected.rb [promote] rc=1
+spinel: test/reject/class_method_missing_object_extend_protected.rb:8: a class-side call of `blorp` with a class-side method_missing, where the protected `blorp` of module Q, which an extend places on the class object's lookup path, may answer first
 == test/reject/class_method_missing_object_extend_public.rb [default] rc=1
 spinel: test/reject/class_method_missing_object_extend_public.rb:10: a class-side call of `x` with a class-side method_missing, where the `x` of module Q, which an extend places on the class object's lookup path, answers first
 == test/reject/class_method_missing_object_extend_public.rb [promote] rc=1

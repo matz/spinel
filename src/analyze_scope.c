@@ -4846,17 +4846,41 @@ static int builder_call_as(const NodeTable *nt, int def_node, int *module, int k
   if (nt_kind(nt, def_node) == NK_ConstantPathWriteNode && !nt_str(nt, def_node, "ns_defined_before")) return -1;
   return val;
 }
-/* The builder call of a constant or constant path write (-1: none), and in
-   *module whether it is Module.new. The loops over class_def_kinds ask
-   every such write, per question, so the answer is found once per write
-   while the table holds (NtBuilders); -1 for any other node. */
+/* The class builder call each constant write holds (class_def_builder) and
+   its kind, kept in NT_CACHE_BUILDERS on the table it was asked of: call[id]
+   (-1: none) and module[id] (Module.new) are the answer when stamp[id] is cur,
+   and an entry counts only while the table's count, version and edits are the
+   ones it saw (ver, edits, cnt), so an edit clears nothing. Freed with the
+   table. */
+typedef struct {
+  int *call;
+  unsigned char *module;
+  unsigned *stamp;
+  int cap;
+  unsigned cur;
+  unsigned ver;
+  unsigned long edits;
+  int cnt;
+} ClassBuildersCache;
+
+static void class_builders_free(void *p) {
+  ClassBuildersCache *b = (ClassBuildersCache *)p;
+  free(b->call);
+  free(b->module);
+  free(b->stamp);
+  free(b);
+}
+
 static int builder_call(const NodeTable *nt, int def_node, int *module) {
   *module = 0;
   NodeKind k = def_node >= 0 ? nt_kind(nt, def_node) : NK_NONE;
   if (k != NK_ConstantWriteNode && k != NK_ConstantPathWriteNode) return -1;
-  NodeTable *m = (NodeTable *)nt;   /* the index is the table's own */
-  struct NtBuilders *b = m->builders;
-  if (!b) b = m->builders = sp_xcalloc(1, sizeof *b);
+  ClassBuildersCache *b = (ClassBuildersCache *)nt_cache_get(nt, NT_CACHE_BUILDERS);
+  if (!b) {
+    b = sp_xcalloc(1, sizeof *b);
+    b->cnt = -1;
+    nt_cache_set((NodeTable *)nt, NT_CACHE_BUILDERS, b, class_builders_free);
+  }
   if (b->ver != nt->version || b->edits != (unsigned long)nt->edits || b->cnt != nt->count) {
     if (nt->count > b->cap) {
       int cap = b->cap > 0 ? b->cap : 1024;
@@ -4881,7 +4905,7 @@ static int builder_call(const NodeTable *nt, int def_node, int *module) {
     if (b->call[def_node] < 0) { *module = 0; return -1; }
     is_mod = 0;
     int call = builder_call_as(nt, def_node, &is_mod, 1);
-    b = m->builders;
+    b = (ClassBuildersCache *)nt_cache_get(nt, NT_CACHE_BUILDERS);
     b->call[def_node] = call;
     b->module[def_node] = (unsigned char)(b->call[def_node] >= 0 && is_mod);
     b->stamp[def_node] = b->cur;

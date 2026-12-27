@@ -2402,7 +2402,8 @@ void nt_free(NodeTable *nt) {
   free(nt->par); free(nt->par_nref);
   for (int i = 0; i < nt->npar_old; i++) free(nt->par_old[i]);
   free(nt->par_old);
-  if (nt->holders) { free(nt->holders->par); free(nt->holders->stamp); free(nt->holders); }
+  for (int i = 0; i < NT_CACHE_COUNT; i++)
+    if (nt->caches[i].ptr && nt->caches[i].free_fn) nt->caches[i].free_fn(nt->caches[i].ptr);
   for (int i = 0; i < nt->nsplits; i++) { free(nt->splits[i].buf); free(nt->splits[i].names); }
   free(nt->splits); free(nt->split_at);
   free(nt->build_scope);
@@ -2412,9 +2413,6 @@ void nt_free(NodeTable *nt) {
   }
   free(nt->pm_sym_map);
   nt_sym_free(nt->syms);
-  if (nt->block_params) { free(nt->block_params->mark); free(nt->block_params); }
-  if (nt->builders) { free(nt->builders->call); free(nt->builders->module); free(nt->builders->stamp); free(nt->builders); }
-  free(nt->ffi_libs);
   for (size_t i = 0; i < nt->bound_n; i++) { free(nt->bound_names[i].held); free(nt->bound_names[i].written); }
   free(nt->bound_names);
   free(nt);

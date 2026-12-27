@@ -1188,6 +1188,7 @@ static void ct_drop_locals(CtEnv *e, int n) {
 }
 /* The statements CtEnv.more adds. A loop is followed whole, or the run ends
    (dead). -1 for another statement. */
+enum { CT_TUPLE_MAX = 8 };
 static int ct_more_stmt(const NodeTable *nt, CtEnv *e, int call, const char *name, int rv, int argc, const int *av, int blk) {
   int self = rv < 0 || nt_kind(nt, rv) == NK_SelfNode;
   if (self && argc == 2 && blk < 0 && !strcmp(name, "class_variable_set")) return ct_cvar_set(nt, e, call, CT_CV_ALWAYS);
@@ -1232,8 +1233,8 @@ static int ct_more_stmt(const NodeTable *nt, CtEnv *e, int call, const char *nam
     ct_fx_snap(e, f);
     return ct_env_write(e, nm, v, call);
   }
-  if ((!strcmp(name, "each") || !strcmp(name, "each_with_index")) && argc == 0 && rv >= 0 && nt_kind(nt, blk) == NK_BlockNode) {
-    int wi = name[4] != 0, bp = nt_ref(nt, blk, "parameters"), ps = bp >= 0 ? nt_ref(nt, bp, "parameters") : -1;
+  if ((!strcmp(name, "each") || !strcmp(name, "each_with_index") || !strcmp(name, "each_pair")) && argc == 0 && rv >= 0 && nt_kind(nt, blk) == NK_BlockNode) {
+    int wi = !strcmp(name, "each_with_index"), pairs = !strcmp(name, "each_pair"), bp = nt_ref(nt, blk, "parameters"), ps = bp >= 0 ? nt_ref(nt, bp, "parameters") : -1;
     int rn = 0, sn = 0, bb = nt_ref(nt, blk, "body"), other = 0;
     const int *req = ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL;
     const int *body = bb >= 0 && nt_kind(nt, bb) == NK_StatementsNode ? nt_arr(nt, bb, "body", &sn) : NULL;
@@ -1242,18 +1243,22 @@ static int ct_more_stmt(const NodeTable *nt, CtEnv *e, int call, const char *nam
     if (bp >= 0) { int n = 0; nt_arr(nt, bp, "locals", &n); other |= n; }
     CtVal arrv;
     e->dead = 1;   /* (until the loop is done) */
-    if (rn != 1 + wi || other || (bb >= 0 && !body) || nt_ref(nt, ps, "rest") >= 0 || nt_ref(nt, ps, "block") >= 0 ||
+    if (rn < 1 + wi || rn > (wi ? 2 : CT_TUPLE_MAX) || other || (bb >= 0 && !body) || nt_ref(nt, ps, "rest") >= 0 || nt_ref(nt, ps, "block") >= 0 ||
         nt_ref(nt, ps, "keyword_rest") >= 0 || ct_decides_on_rstr(nt, e, rv) || !ct_eval(nt, e, rv, &arrv) ||
-        arrv.k != CT_VALUE || arrv.mv.k != MV_ARR || arrv.mv.n > 64) return 0;
+        arrv.k != CT_VALUE || (arrv.mv.k != MV_ARR && arrv.mv.k != MV_HASH) || arrv.mv.n > 64) return 0;
     Mv arr = arrv.mv;
+    /* (a Hash's round takes a key and its value) */
+    int hash = arr.k == MV_HASH, cells = hash ? 2 * arr.n : arr.n;
+    if (hash ? rn != 2 || wi : pairs) return 0;
     int arr_shared = arrv.shared || arrv.tmp != 0;
-    ct_env_ran(e, "Array", "each");
-    if (wi) ct_env_ran(e, "Array", name);
-    int nloc0 = e->nloc, nfx0 = e->nfx, had[2] = { 0, 0 };
-    CtLocal sv[2];
+    ct_env_ran(e, hash ? "Hash" : "Array", "each");
+    if (wi || pairs) ct_env_ran(e, hash ? "Hash" : "Array", name);
+    int nloc0 = e->nloc, nfx0 = e->nfx, had[CT_TUPLE_MAX] = { 0 };
+    CtLocal sv[CT_TUPLE_MAX];
+    const char *own[CT_TUPLE_MAX];
     for (int k = 0; k < rn; k++) {
-      if (nt_kind(nt, req[k]) != NK_RequiredParameterNode || !nt_str(nt, req[k], "name")) return 0;
-      CtLocal *o = ct_local(e, nt_str(nt, req[k], "name"));
+      if (nt_kind(nt, req[k]) != NK_RequiredParameterNode || !(own[k] = nt_str(nt, req[k], "name"))) return 0;
+      CtLocal *o = ct_local(e, own[k]);
       if (o) { sv[k] = *o; had[k] = 1; }
     }
     e->blk++;
@@ -1261,25 +1266,33 @@ static int ct_more_stmt(const NodeTable *nt, CtEnv *e, int call, const char *nam
       if (!ct_step(e)) return 0;
       /* (the block's own locals start anew each round) */
       ct_drop_locals(e, nloc0);
-      CtVal v; memset(&v, 0, sizeof v);
-      v.mv = arr.a[i];
-      v.shared = arr_shared && (v.mv.k == MV_ARR || v.mv.k == MV_HASH || (v.mv.k == MV_STR && !v.mv.frozen));
-      if (!ct_env_set(e, nt_str(nt, req[0], "name"), v)) return 0;
-      if (wi) { memset(&v, 0, sizeof v); v.mv = mv_nil(); v.mv.k = MV_INT; v.mv.i = i; if (!ct_env_set(e, nt_str(nt, req[1], "name"), v)) return 0; }
+      for (int k = 0; k < rn; k++) {
+        /* (several parameters take an Array's elements apart) */
+        Mv x = hash ? arr.a[2 * i + k] : arr.a[i];
+        int apart = !hash && !wi && rn > 1;
+        if (apart) x = x.k == MV_ARR ? (k < x.n ? x.a[k] : mv_nil()) : k ? mv_nil() : x;
+        if (wi && k) { x = mv_nil(); x.k = MV_INT; x.i = i; }
+        CtVal v; memset(&v, 0, sizeof v);
+        v.mv = x;
+        v.shared = (arr_shared || hash || apart) && (x.k == MV_ARR || x.k == MV_HASH || (x.k == MV_STR && !x.frozen));
+        if (!ct_env_set(e, own[k], v)) return 0;
+      }
       e->dead = 0;
-      for (int j = 0; j < sn && !e->returning; j++) if (!ct_exec_one(nt, e, body[j]) || e->dead || e->raised) { e->dead = 1; return 0; }
+      for (int j = 0; j < sn && !e->returning && !e->leaves; j++) if (!ct_exec_one(nt, e, body[j]) || e->dead || e->raised) { e->dead = 1; return 0; }
       e->dead = 1;
-      const char *own[2] = { nt_str(nt, req[0], "name"), wi ? nt_str(nt, req[1], "name") : NULL };
+      int stop = e->leaves == 2;
+      e->leaves = 0;
       ct_round_over(e, nfx0, nloc0, own, rn);
       /* (a round that changes the list the loop walks) */
       Mv now;
-      if (!e->returning && (!ct_value(nt, e, rv, &now) || now.k != MV_ARR || now.n != arr.n)) return 0;
-      for (int q = 0; !e->returning && q < arr.n; q++) if (!mv_eq(now.a[q], arr.a[q])) return 0;
+      if (!e->returning && (!ct_value(nt, e, rv, &now) || now.k != arr.k || now.n != arr.n)) return 0;
+      for (int q = 0; !e->returning && q < cells; q++) if (!mv_eq(now.a[q], arr.a[q])) return 0;
+      if (stop) break;
     }
     e->blk--;
-    for (int i = nfx0; i < e->nfx; i++) if (e->fx[i].k == CT_FX_RESIDUAL) return 0;
+    for (int i = nfx0; i < e->nfx; i++) if (e->fx[i].k == CT_FX_RESIDUAL) return 0; else e->fx[i].looped = 1;
     ct_drop_locals(e, nloc0);
-    for (int k = 0; k < rn && arr.n; k++) if (had[k]) *ct_local(e, nt_str(nt, req[k], "name")) = sv[k];
+    for (int k = 0; k < rn && arr.n; k++) if (had[k]) *ct_local(e, own[k]) = sv[k];
     e->dead = 0;
     return 1;
   }
@@ -1639,6 +1652,10 @@ static int ct_exec_one(const NodeTable *nt, CtEnv *e, int n) {
     ct_env_ivar_set(e, nt_str(nt, n, "name"), v);
     return 0;
   }
+  case NK_NextNode: case NK_BreakNode:   /* of a loop's block the run is in */
+    if (!e->more || !e->blk || nt_ref(nt, n, "arguments") >= 0) return 0;
+    e->leaves = nt_kind(nt, n) == NK_NextNode ? 1 : 2;
+    return 1;
   case NK_ReturnNode: {   /* a macro's frame's: it answers the frame's value */
     if (!e->self_macro) return 0;
     int an; const int *av = nt_call_args(nt, n, &an);
@@ -2163,7 +2180,7 @@ int ct_exec(const NodeTable *nt, CtEnv *e, int stmts) {
   if (nt_kind(nt, stmts) != NK_StatementsNode) return 0;
   int n = 0;
   const int *b = nt_arr(nt, stmts, "body", &n);
-  for (int i = 0; i < n && !e->returning && !e->raised; i++) {
+  for (int i = 0; i < n && !e->returning && !e->leaves && !e->raised; i++) {
     int nfx = e->nfx;
     if (ct_exec_one(nt, e, b[i]) && !e->dead) continue;
     if (e->dead || (e->more && (e->blk || e->nfx > nfx))) { e->dead = 1; return 0; }

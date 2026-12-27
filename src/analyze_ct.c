@@ -57,6 +57,7 @@
    only, since each place's node is a new object (ct_objects_written_once).
    Anything else leaves the loop as written. */
 #include "sp_strtab.h"
+#include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -2409,6 +2410,38 @@ int ct_value_discarded(const NodeTable *nt, const int *parent, int id) {
     }
   }
 }
+/* Is `id` the value of a def alone, which no call that may run before the
+   point `at` reads: the program has one def of the name, spells the name only
+   to call it, and drops the answer of each such call (`names`, `NAMES.each
+   { .. }` as a macro's last statement)? */
+static int ct_answer_unread(const NodeTable *nt, const int *parent, int count, int id, const CtLoopAt *at) {
+  int d = parent[id];
+  for (; d >= 0 && nt_kind(nt, d) != NK_DefNode; d = parent[d])
+    switch (nt_kind(nt, d)) {
+    case NK_StatementsNode: case NK_IfNode: case NK_UnlessNode: case NK_ElseNode: case NK_ParenthesesNode: break;
+    case NK_BeginNode: break;
+    default: return 0;
+    }
+  const char *nm = at && d >= 0 ? nt_str(nt, d, "name") : NULL;
+  /* (a conversion, an operator and these run without a call that names them) */
+  if (!nm || !strncmp(nm, "to_", 3) || !(isalpha((unsigned char)nm[0]) || nm[0] == '_') || sp_streq(nm, "coerce") ||
+      sp_streq(nm, "method_missing") || sp_streq(nm, "each")) return 0;
+  for (int n = 0; n < count; n++) {
+    NodeKind k = nt_kind(nt, n);
+    if (k == NK_DefNode) { if (n != d && ct_eq(nt_str(nt, n, "name"), nm)) return 0; continue; }
+    if (k == NK_SymbolNode || k == NK_StringNode) {
+      if (ct_eq(nt_str(nt, n, k == NK_SymbolNode ? "value" : "content"), nm)) return 0;
+      continue;
+    }
+    const char *cn = k == NK_CallNode ? nt_str(nt, n, "name") : NULL;
+    if (!cn || (!sp_streq(cn, nm) && !is_send_or_method(cn)) || ct_runs_after(nt, parent, at, n)) continue;
+    if (sp_streq(cn, nm)) { if (!ct_value_discarded(nt, parent, n)) return 0; continue; }
+    int an = 0;
+    const int *av = nt_call_args(nt, n, &an);
+    if (an < 1 || (nt_kind(nt, av[0]) != NK_SymbolNode && nt_kind(nt, av[0]) != NK_StringNode)) return 0;
+  }
+  return 1;
+}
 /* Use `id` of the constant named leaf `name` (a node of the facts' map):
    1 a write of it, 0 a use that cannot change the object the constant
    holds, -1 one that may. A read may be the receiver of a method whose
@@ -2425,7 +2458,7 @@ int ct_value_discarded(const NodeTable *nt, const int *parent, int id) {
    ..`), whatever its name (ct_core_method_changed over the table's nodes
    [0, count)). */
 static int ct_const_use(const NodeTable *nt, const int *parent, int count, int id, const char *name, const char *cls,
-                        int containers, int str) {
+                        int containers, int str, const CtLoopAt *at) {
   switch (nt_kind(nt, id)) {
   case NK_ConstantWriteNode: case NK_ConstantOrWriteNode: case NK_ConstantAndWriteNode:
   case NK_ConstantOperatorWriteNode:
@@ -2448,7 +2481,7 @@ static int ct_const_use(const NodeTable *nt, const int *parent, int count, int i
     if (str && (sp_streq(m, "to_s") || sp_streq(m, "to_str"))) return stmt ? 0 : -1;   /* (`S.to_s.replace(..)`) */
     if (ct_const_scalar_call(m) && nt_ref(nt, p, "block") < 0) return 0;
     if (containers || !ct_const_element_call(m)) return -1;
-    if (ct_const_self_answer(m) && !stmt) return -1;
+    if (ct_const_self_answer(m) && !stmt && !ct_answer_unread(nt, parent, count, p, at)) return -1;
     return 0;
   }
   default: return 0;
@@ -2471,7 +2504,9 @@ static int ct_const_only_read(const NodeTable *nt, const int *parent, int count,
   const int *ids = ct_const_idx_ids(at->idx, name, &m);
   for (int k = 0; k < m; k++) {
     if (ct_runs_after(nt, parent, at, ids[k])) continue;
-    int u = ct_const_use(nt, parent, count, ids[k], name, cls, containers, str);
+    int u = ct_const_use(nt, parent, count, ids[k], name, cls, containers, str, at);
+    /* (no reader of a frozen object that holds none but such changes it) */
+    if (u < 0 && !mutable && (nt_kind(nt, ids[k]) == NK_ConstantReadNode || nt_kind(nt, ids[k]) == NK_ConstantPathNode)) u = 0;
     if (u < 0) return 0;
     if (u > 0) { writes++; mine |= ids[k] == w; }
   }
@@ -5236,9 +5271,16 @@ static int ct_may_write_text(const NodeTable *nt) {
   return 0;
 }
 /* Does the program make a method by a name it computes, in a method (define_method_name 1: refused unless a run of
-   the macro takes it)? */
+   the macro takes it), or an accessor by a block's variable? */
 static int ct_may_define_computed(const NodeTable *nt) {
-  NT_FOREACH_KIND(nt, NK_CallNode, n) if (nt_int(nt, n, "define_method_name", 0) == 1) return 1;
+  NT_FOREACH_KIND(nt, NK_CallNode, n) {
+    if (nt_int(nt, n, "define_method_name", 0) == 1) return 1;
+    const char *nm = nt_str(nt, n, "name");
+    if (!nm || strncmp(nm, "attr", 4)) continue;
+    int an = 0;
+    const int *av = nt_call_args(nt, n, &an);
+    if (an > 0 && nt_kind(nt, av[0]) == NK_LocalVariableReadNode) return 1;
+  }
   return 0;
 }
 /* See analyze_internal.h. */
@@ -5260,10 +5302,11 @@ int ct_macro_form(Compiler *c, int call, int list, int j) {
 }
 /* Does the run that CtEnv.more widened do what the call cannot do when the
    program runs: a text, a class variable by a computed name, or a method
-   made in a loop by one? Another call stays as it is without the second try. */
+   or an accessor made in a loop by one? Another call stays as it is without the second try. */
 static int ct_more_needed(const CtEnv *e) {
   for (int f = 0; f < e->nfx; f++)
-    if (e->fx[f].k == CT_FX_EVAL || e->fx[f].k == CT_FX_CVAR_SET || (e->fx[f].k == CT_FX_DEFINE_METHOD && e->fx[f].loops)) return 1;
+    if (e->fx[f].k == CT_FX_EVAL || e->fx[f].k == CT_FX_CVAR_SET ||
+        ((e->fx[f].k == CT_FX_DEFINE_METHOD || e->fx[f].k == CT_FX_ATTR) && e->fx[f].looped)) return 1;
   return 0;
 }
 /* ...with raise_plain, a raise the run reaches does not end it (CtEnv);

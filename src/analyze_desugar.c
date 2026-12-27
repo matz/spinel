@@ -13760,6 +13760,11 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
     if (armk[i] < 0 && sp_streq(arms[i], "Thread") && (sp_streq(nm, "start") || sp_streq(nm, "fork")))
       lower_row_visit_at(c, LW_THREAD_START, arm);
     if (armk[i] < 0 && sp_streq(arms[i], "Socket") && sp_streq(nm, "open")) lower_row_visit_at(c, LW_SOCKET_OPEN, arm);
+    /* (and IO.pipe with a block, the library's method from the start: typed as the pair the blockless form answers,
+       the arm kept that type once desugar_dir_surface renamed it) */
+    const LowerRow *ppr = armk[i] < 0 && sp_streq(arms[i], "IO") && nt_ref(nt, arm, "block") >= 0 && lower_row_spliced(nt, LR_PIPE_BLOCK)
+                              ? lower_row_nt(nt, arm, LR_PIPE_BLOCK) : NULL;
+    if (ppr) nt_node_set_str(nt, arm, "name", ppr->target);
     /* (and the one that makes `Module.nesting` the lexical list, once the arm stands where the call did) */
     if (armk[i] < 0 && sp_streq(arms[i], "Module") && sp_streq(nm, "nesting") && nnest < 4) nest[nnest++] = arm;
     /* (and Enumerator.produce's, which the lowering stage made a generator of where it was written so) */

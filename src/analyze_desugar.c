@@ -43048,7 +43048,8 @@ static void bi_self_to_local_walk(NodeTable *nt, BiRoots *br, int id, const char
   }
   else if (kind == NK_CallNode && nt_ref(nt, id, "receiver") < 0) {
     const char *nm = nt_str(nt, id, "name");
-    if (!nm || an_builtin_enum_item_call(nt, id) || bi_keeps_receiverless(nt, br, cls, own, nm)) return;
+    if (!nm || nt_int(nt, id, "kernel_recv", 0) || an_builtin_enum_item_call(nt, id) ||
+        bi_keeps_receiverless(nt, br, cls, own, nm)) return;
     if (in_rebound && object_public_method_name(nm)) return;
     int rd = nt_new_node(nt, "LocalVariableReadNode");
     if (rd < 0) return;
@@ -49481,7 +49482,7 @@ static int bx_subtree_self_free(Compiler *c, int copy, int depth) {
       while (cn && self_free[k] && !sp_streq(cn, self_free[k])) k++;
       /* the program's own String#p (or Object#format) answers in CRuby,
          not Kernel's */
-      if (!cn || ((!self_free[k] || bx_kernel_name_own(c, cn)) && !bx_toplevel_call_self_free(c, cn, depth))) ok = 0;
+      if (!cn || ((!self_free[k] || (!nt_int(nt, id, "kernel_recv", 0) && bx_kernel_name_own(c, cn))) && !bx_toplevel_call_self_free(c, cn, depth))) ok = 0;
       break;
     }
     default: break;
@@ -71956,6 +71957,155 @@ void mark_written_proc_calls(Compiler *c) {
     const char *sent = ac > 0 ? an_literal_name(nt, av[0]) : NULL;   /* (`x.send(:call, 1)` becomes `x.call(1)`) */
     if (is_proc_invoke(sent ? sent : nm)) nt_node_set_int(nt, id, "wr_call", 1);
   }
+}
+/* The core class or module whose body at the top level holds statement d (a def of an instance method, an alias, a
+   definer's call), or NULL */
+static const char *ckn_owner(Compiler *c, NodeTable *nt, int d) {
+  int ct = nt_kind(nt, d) != NK_DefNode || nt_ref(nt, d, "receiver") < 0 ? fwd_lex_parent(nt, d) : -1;
+  if (ct < 0 || (nt_kind(nt, ct) != NK_ClassNode && nt_kind(nt, ct) != NK_ModuleNode) || !mo_def_is_toplevel(nt, ct)) return NULL;
+  const char *cn = class_def_bare_name(nt, ct);
+  return cn && core_class_ancestors(cn) && !mo_program_owns(c, nt, nt->count, cn) ? cn : NULL;
+}
+/* Is owner another core class than x that x's instances (up) or some of x's instances (!up) are of? */
+static int ckn_related(const char *owner, const char *x, int up) {
+  if (sp_streq(owner, x)) return 0;
+  return up ? core_ancestry_contains(core_class_ancestors(x), owner) : core_ancestry_contains(core_class_ancestors(owner), x);
+}
+static int ckn_kernel_name(const char *n) { return n && (is_kernel_module_function(n) || kernel_private_method(n)); }
+/* A method the program gives a Kernel function's name: its node, the core class it is on (NULL: none), and for an
+   alias of a builtin method (`alias p div`) that method's name */
+typedef struct { int node; const char *name, *owner, *old; } CknDef;
+typedef struct { CknDef *v; int n, cap; } CknDefs;
+static void ckn_add(CknDefs *ds, int node, const char *name, const char *owner, const char *old) {
+  SP_VEC_ENSURE(ds->v, ds->cap, ds->n + 1, 8);
+  ds->v[ds->n++] = (CknDef){ node, name, owner, old };
+}
+static CknDefs ckn_defs(Compiler *c, NodeTable *nt) {
+  CknDefs ds = { NULL, 0, 0 };
+  NT_FOREACH_KIND(nt, NK_DefNode, d)
+    if (!nt_int(nt, d, "node_bi", 0) && ckn_kernel_name(nt_str(nt, d, "name"))) ckn_add(&ds, d, nt_str(nt, d, "name"), ckn_owner(c, nt, d), NULL);
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, d) {
+    int nn = nt_ref(nt, d, "new_name"), on = nt_ref(nt, d, "old_name");
+    const char *name = nn >= 0 ? vis_arg_name(nt, nn) : NULL, *old = on >= 0 ? vis_arg_name(nt, on) : NULL;
+    const char *o = ckn_kernel_name(name) && old && !nt_int(nt, d, "node_bi", 0) ? ckn_owner(c, nt, d) : NULL;
+    if (o) ckn_add(&ds, d, name, o, program_defines_name(nt, nt->count, old) ? NULL : old);
+  }
+  static const char *const definers[] = { "alias_method", "define_method", NULL };
+  NT_FOREACH_KIND(nt, NK_CallNode, d) {
+    if (nt_ref(nt, d, "receiver") >= 0 || nt_int(nt, d, "node_bi", 0) || !str_in(nt_str(nt, d, "name"), definers)) continue;
+    int an = 0; const int *av = nt_call_args(nt, d, &an);
+    const char *name = an ? vis_arg_name(nt, av[0]) : NULL, *o = ckn_kernel_name(name) ? ckn_owner(c, nt, d) : NULL;
+    const char *old = an == 2 && sp_streq(nt_str(nt, d, "name"), definers[0]) ? vis_arg_name(nt, av[1]) : NULL;
+    if (o) ckn_add(&ds, d, name, o, old && !program_defines_name(nt, nt->count, old) ? old : NULL);
+  }
+  return ds;
+}
+/* the call id on self, by the builtin method `old` its name is an alias of */
+static void ckn_on_self(NodeTable *nt, int id, const char *old) {
+  if (old) nt_node_set_str(nt, id, "name", old);
+  nt_set_self_receiver(nt, id, fwd_new_node_like(nt, id, "SelfNode"));
+}
+/* `p(1)` in a method the program adds to a core class or module x, where it defines `p` on another core class: the
+   lookup CRuby makes on self finds that def ahead of Kernel's function. On a class above x, below Object
+   (`class Numeric; def p` read in `class Integer`), it answers for every self: `self.p(1)`. On classes below x
+   (`class Numeric; def p` read in `module Comparable`), for theirs alone: `(self.is_a?(Numeric) ? self.p(1) : p(1))`,
+   or for every self where Object or Kernel defines it too. Where x itself defines the name the call finds it as it
+   stands, except by an alias of a builtin method. */
+int desugar_core_kernel_name_split(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n = 0, changed = 0, nc = 0, on_core = 0;
+  int *calls = NULL;
+  CknDefs ds = ckn_defs(c, nt);
+  for (int k = 0; k < ds.n; k++) on_core |= ds.v[k].owner != NULL;
+  if (!on_core) { free(ds.v); return 0; }
+  const int *par = nt_parents(nt), *ids = nt_nodes_of_kind(nt, NK_CallNode, &n);
+  for (int i = 0; par && i < n; i++) {
+    const char *nm = nt_ref(nt, ids[i], "receiver") < 0 && !nt_int(nt, ids[i], "node_bi", 0) ? nt_str(nt, ids[i], "name") : NULL;
+    int named = 0;
+    for (int k = 0; nm && k < ds.n && !named; k++) named = ds.v[k].owner && sp_streq(ds.v[k].name, nm);
+    if (!named) continue;
+    calls = sp_xrealloc(calls, sizeof *calls * (size_t)(nc + 1));
+    calls[nc++] = ids[i];
+  }
+  /* the core class whose method holds each, NULL where another self may run it (`7.instance_eval { p 1 }`) or defined?
+     asks of it */
+  const char **xs = sp_xmalloc(sizeof *xs * (size_t)(nc + 1));
+  for (int i = 0; i < nc; i++) {
+    int q = par[calls[i]];
+    for (; q >= 0 && nt_kind(nt, q) != NK_DefNode; q = par[q])
+      if (class_def_opens_frame(nt, q) || nt_kind(nt, q) == NK_DefinedNode ||
+          (nt_is_block_kind(nt_kind(nt, q)) && par[q] >= 0 && bi_is_rebind_call(nt_str(nt, par[q], "name")))) { q = -1; break; }
+    xs[i] = q >= 0 ? ckn_owner(c, nt, q) : NULL;
+  }
+  /* (the inner call of `p(p(1))` first: the outer one's arms are copies of it) */
+  for (int i = nc - 1; i >= 0; i--) {
+    int id = calls[i], every = 0, own = 0, others = 0, all = 0, below = 0, aliases = 0, own_def = 0, guard = -1;
+    const char *nm = nt_str(nt, id, "name"), *x = xs[i], *old = NULL;
+    if (!x) continue;
+    for (int k = 0; k < ds.n; k++) {
+      const char *o = ds.v[k].owner;
+      if (!sp_streq(ds.v[k].name, nm)) continue;
+      int root = o && (sp_streq(o, "Object") || sp_streq(o, "Kernel") || sp_streq(o, "BasicObject"));
+      if (!o || root) others = 1;
+      if (!o) continue;
+      int self_own = sp_streq(o, x), up = !self_own && !root && ckn_related(o, x, 1), down = !root && ckn_related(o, x, 0);
+      own |= self_own; own_def |= self_own && !ds.v[k].old; every |= up; below |= down; all |= root;
+      if ((self_own || up || down) && ds.v[k].old) { old = ds.v[k].old; aliases++; }
+      else if (self_own || up || down || root) aliases += 2;
+    }
+    if (own_def) continue;
+    if (old && aliases > 1) {   /* (one alias alone is the call of its builtin method) */
+      unsupported_feature_collect(c, id, "a bare call of a Kernel function's name that one core class aliases to a "
+                                         "builtin method and another definition names too is not supported");
+      continue;
+    }
+    if (every || own || (all && below)) {
+      ckn_on_self(nt, id, old);
+      changed = 1;
+      continue;
+    }
+    for (int k = 0; k < ds.n; k++) {
+      const char *o = ds.v[k].owner;
+      if (!o || !sp_streq(ds.v[k].name, nm) || !ckn_related(o, x, 0)) continue;
+      int dup = 0;
+      for (int j = 0; j < k && !dup; j++) dup = ds.v[j].owner && sp_streq(ds.v[j].owner, o) && sp_streq(ds.v[j].name, nm);
+      if (dup) continue;
+      int kp = fwd_new_node_like(nt, id, "ConstantReadNode");
+      nt_node_set_str(nt, kp, "name", o);
+      int test = fwd_new_call(nt, fwd_new_node_like(nt, id, "SelfNode"), "is_a?", kp);
+      nt_mark_builtin_call(nt, test);
+      if (guard < 0) { guard = test; continue; }
+      int or = fwd_new_node_like(nt, id, "OrNode");
+      nt_node_set_ref(nt, or, "left", guard);
+      nt_node_set_ref(nt, or, "right", test);
+      guard = or;
+    }
+    if (guard < 0) continue;
+    long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+    int on = nt_clone_subtree(nt, id), off = nt_clone_subtree(nt, id);
+    ckn_on_self(nt, on, old);
+    if (!others) {
+      nt_node_set_int(nt, off, "kernel_recv", 1);
+      nt_mark_builtin_call(nt, off);
+    }
+    int ys = fwd_new_node_like(nt, id, "StatementsNode"), no = fwd_new_node_like(nt, id, "StatementsNode");
+    int el = fwd_new_node_like(nt, id, "ElseNode"), ifn = fwd_new_node_like(nt, id, "IfNode");
+    int body = fwd_new_node_like(nt, id, "StatementsNode");
+    nt_node_set_arr(nt, ys, "body", &on, 1);
+    nt_node_set_arr(nt, no, "body", &off, 1);
+    nt_node_set_ref(nt, el, "statements", no);
+    nt_node_set_ref(nt, ifn, "predicate", guard);
+    nt_node_set_ref(nt, ifn, "statements", ys);
+    nt_node_set_ref(nt, ifn, "subsequent", el);
+    nt_node_set_arr(nt, body, "body", &ifn, 1);
+    sd_reset_keeping_arm(nt, id, "ParenthesesNode", 0);
+    nt_node_set_ref(nt, id, "body", body);
+    nt_node_set_int(nt, id, "node_line", line);
+    nt_node_set_int(nt, id, "node_file", file);
+    changed = 1;
+  }
+  free(ds.v); free(calls); free(xs);
+  return changed;
 }
 int desugar_builtin_reopen_methods(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;

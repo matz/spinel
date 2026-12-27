@@ -60213,6 +60213,7 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_BUILTIN_IVARS);  /* class Array; def m = @x -> self.__bivar_get(:@x) (and spliced defs) */
   AN_STEP_V("desugar_builtin_ivars_subclasses", desugar_builtin_ivars_subclasses(c)); /* subclasses sharing builtin ivar table */
   AN_STEP_V("desugar_struct_member_ivars", desugar_struct_member_ivars(c));  /* Struct.new(:x) { def m = @x } -> instance_variable_get(:@x) */
+  AN_STEP_V("desugar_core_kernel_name_split", desugar_core_kernel_name_split(c));   /* class Numeric; def p; module Comparable; def m = p(1) -> (self.is_a?(Numeric) ? self.p(1) : p(1)) */
   AN_STEP_V("desugar_object_method_builtin_overrides", desugar_object_method_builtin_overrides(c)); /* Hash#m + Object#m -> Object#m branching on self */
   AN_STEP_V("desugar_builtin_reopen_methods", desugar_builtin_reopen_methods(c));     /* class Hash; def m -> Object#m guarded by is_a?(Hash) */
   lower_run(c, &lc, LW_BODY_SELF_IVAR_ACCESS);      /* instance_variable_set(:@x, v) on self in a class body -> @x = v */

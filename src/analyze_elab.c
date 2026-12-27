@@ -2055,13 +2055,16 @@ static int elab_req_before(Compiler *c, const LoadRecord *r, int ea, int eb) {
 /* Is `eb`'s file, which no load places, run only by loads that stand in the
    main region after `ea`? A load in a method body runs no earlier than the
    method's def (`def start = require "jobs"`, the def after `ea`), so `ea`
-   runs before every statement of the file. */
+   runs before every statement of the file. Not a statement of a BEGIN or an
+   END block, which runs at another time than its place (as elab_req_before). */
 static int elab_loaded_after(Compiler *c, const LoadRecord *r, int ea, int eb) {
   int fb = r->st[eb].file, nr = nt_nroots(c->nt);
   if (fb <= 0 || fb >= nr || r->st[ea].region != 0 || r->st[eb].region == 0) return 0;
   elab_req_cache_ensure(c, r);
   int first = g_req_cache.first_site[fb];
-  return first >= 0 && first != INT_MAX && ea < first;
+  if (first < 0 || first == INT_MAX || ea >= first) return 0;
+  const int *par = comp_parent_map(c);
+  return !elab_in_pre_or_post_exec(c->nt, par, r->st[ea].node) && !elab_in_pre_or_post_exec(c->nt, par, r->st[eb].node);
 }
 
 /* The record's order of two nodes: by the points of their statements
@@ -8376,6 +8379,11 @@ static int lr_node_dispatches(const NodeTable *nt, int n) {
   }
 }
 
+/* Is call n the one that activates the gem of a require's feature (gem_activation_of), the compiler's own? It adds to
+   a list of names and defines nothing. */
+static int lr_gem_activation(const NodeTable *nt, int n) {
+  return nt_ref(nt, n, "receiver") < 0 && sp_streq(nt_str(nt, n, "name"), "__sp_gem_of_feature");
+}
 /* Is k a write of a class variable or an instance variable? Neither calls
    back into the program (a global's setter may: $stdout= asks the value
    respond_to?, $0= asks it to_str). */
@@ -9247,6 +9255,7 @@ static int lr_node_defines_at(Compiler *c, int n, int direct, int depth) {
   int nc = 0, o = lr_variable_write(k) ? LR_OPAQUE_WRITES : 0;
   const NodeKind *ck = elab_const_write_kinds(&nc);
   int tree = direct == LR_DEFINES_TREE;
+  if (k == NK_CallNode && lr_gem_activation(nt, n)) return o;
   /* (a write of a global: one the run time owns has a setter that may call back, `$stdout = obj` asks obj's
      respond_to?, `$0 = obj` its to_str; the program's own global only writes, as an instance variable does) */
   if (lr_gvar_write_kind(k)) {
@@ -9556,6 +9565,7 @@ static const char *lr_unreopened_builtin_mixin_ref(Compiler *c, int ref);
 static int lr_opaque_call(Compiler *c, int node, int cls, int sg) {
   const NodeTable *nt = c->nt;
   if (nt_pass_flag(nt, node, NT_PF_EVENT_HOOK)) return 0;   /* (the call of a hook the record fires: it asked for it) */
+  if (lr_gem_activation(nt, node)) return 0;
   const char *nm = nt_str(nt, node, "name");
   int recv = nt_ref(nt, node, "receiver");
   LoadPoint p = elab_point_of(c, node);
@@ -19853,13 +19863,18 @@ static const char *lr_quiet_call(Compiler *c, int id, int depth) {
   if (!cmp && !op && !fz && !up) return NULL;
   const char *core = lr_quiet_value(c, recv, depth + 1);
   if (!core || core_method_vis(core, nm, 1, NULL) <= 0 || lr_core_reopened(c, core, nm)) return NULL;
+  /* (a comparison answers "TrueClass" for either) */
+  if (sp_streq(core, "TrueClass") && lr_core_reopened(c, "FalseClass", nm)) return NULL;
   if (fz) return core;
   if (up) return sp_streq(core, "Hash") && (nt_kind(nt, av[0]) == NK_HashNode || nt_kind(nt, av[0]) == NK_KeywordHashNode) ? core : NULL;
   if (sp_streq(core, "String") && !ac && (sp_streq(nm, "+@") || sp_streq(nm, "-@"))) return core;
   if (!lr_quiet_number(core) || ac > 1) return NULL;
   const char *arg = ac ? lr_quiet_value(c, av[0], depth + 1) : core;
   if (!lr_quiet_number(arg)) return NULL;
-  return cmp ? "TrueClass" : sp_streq(core, "Float") || sp_streq(arg, "Float") ? "Float" : "Integer";
+  if (cmp) return "TrueClass";
+  /* (a shift answers an Integer by a Float too: `1 << 1.0`) */
+  int shift = sp_streq(nm, "<<") || sp_streq(nm, ">>");
+  return !shift && (sp_streq(core, "Float") || sp_streq(arg, "Float")) ? "Float" : "Integer";
 }
 /* Is call id, whose name the program defines no method by, a declaration
    that calls nothing: a native binding's (native_func, ffi_func), read as
@@ -32265,6 +32280,31 @@ static int lr_in_uncalled_def(Compiler *c, int id, SpStrIntMap *spelled, int *bu
   }
   return *built == 1 && !sp_strint_get(spelled, dn, 0);
 }
+/* Does computed send `id`, whose first forwarded argument is `a0`, run where no constant can be written by it: in an
+   instance method written in a class body (`send(@dispatcher[el.type], el, indent)`), with a name for a constant
+   that no literal spells? The dispatch has no arm for const_set or autoload of such a name: both raise when it runs.
+   (A class method may be a macro, whose run in a class body the walk follows, and a method of a module or of a
+   Module subclass may run on a class.) */
+static int lr_send_writes_no_const(Compiler *c, int id, int a0) {
+  const NodeTable *nt = c->nt;
+  if (vis_arg_name(nt, a0)) return 0;
+  const int *par = comp_parent_map(c);
+  int d = par[id];
+  while (d >= 0 && nt_kind(nt, d) != NK_DefNode) {
+    if (nt_is_class_or_mod_kind(nt_kind(nt, d)) || nt_kind(nt, d) == NK_SingletonClassNode) return 0;
+    d = par[d];
+  }
+  if (d < 0 || nt_ref(nt, d, "receiver") >= 0) return 0;
+  int k = par[d];
+  if (k >= 0 && nt_kind(nt, k) == NK_StatementsNode) k = par[k];
+  if (k < 0 || nt_kind(nt, k) != NK_ClassNode) return 0;
+  int sup = nt_ref(nt, k, "superclass");
+  const char *own = lr_const_written(nt, k), *sn = sup >= 0 ? lr_written_name(nt, sup) : "Object";
+  if (!own || !sn || !nt_is_const_ref_kind(sup >= 0 ? nt_kind(nt, sup) : NK_ConstantReadNode)) return 0;
+  static const char *const on_class[] = { "Object", "BasicObject", "Module", "Class", NULL };
+  for (int i = 0; on_class[i]; i++) if (sp_streq(own, on_class[i]) || (i >= 2 && sp_streq(sn, on_class[i]))) return 0;
+  return 1;
+}
 /* ...with `arms` 0, a computed send's arms (dyn_arm) left out: the calls
    desugar_dynamic_send makes, after the record may have been asked */
 static int lr_consts_by_value(Compiler *c, int unheld, int arms) {
@@ -32287,7 +32327,7 @@ static int lr_consts_by_value(Compiler *c, int unheld, int arms) {
         NodeKind k = nt_kind(nt, av[j]);
         splat = k == NK_SplatNode || k == NK_ForwardingArgumentsNode;
       }
-      hit = splat || an - u >= 2;
+      hit = splat || (an - u >= 2 && !lr_send_writes_no_const(c, v[i], av[u]));
     } else if (is_const_set_name(m) || (unheld && is_autoload_name(m))) {
       hit = lr_call_const_name(nt, v[i], unheld) == NULL;
     } else if (is_code_eval_name(m) && !sp_streq(m, "eval") && !sp_streq(m, "instance_eval")) {

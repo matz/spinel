@@ -330,6 +330,10 @@ int ctor_run_allocates(Compiler *c, int id, CtorRun run);
 int ctor_site_allocates(Compiler *c, int id, int ci, int initm);
 int emit_ctor_site_alloc(Compiler *c, int id, int ci, int argsn, const char *rtid, Buf *b);
 void emit_ctor_new_args(Compiler *c, int id, int ci, int initm, const char *rtid, Buf *b);
+/* The ArgumentError a construction `new` (call id of class ci) raises for a
+   count its initialize does not take, written into pre once the arguments
+   have run; 0 where none is raised. */
+int emit_new_arity_check(Compiler *c, int id, int ci, int argc, const int *argv, Buf *pre);
 void ctor_arity_add(CtorArityArms *g, int ci, const char *msg);
 void ctor_arity_emit(CtorArityArms *g, Buf *b);
 int ctor_arity_error(Compiler *c, int ci, int initm, int argc, char *msg, size_t n);
@@ -436,6 +440,8 @@ ViewMark hoist_dispatch_args(Compiler *c, int argsN, int hoist_plain);
    answer it through the scalar kinds' rows ahead of the NoMethodError. */
 typedef struct { int open, arms; ViewMark mark; } PolyKindArms;
 int poly_kind_arms_open(Compiler *c, int id, PolyKindArms *pa, Buf *b);
+int poly_kind_arms_wanted(Compiler *c, int id);
+int poly_reentry_arm(Compiler *c, int id, TyKind kind, int tv, Buf *b);
 void poly_kind_arms_close(PolyKindArms *pa, Buf *b);
 void refl_class_singleton_methods(Compiler *c, int ci, int all, ReflNames *r);
 void refl_class_private_methods(Compiler *c, int ci, ReflNames *r);

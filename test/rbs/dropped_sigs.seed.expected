@@ -1,6 +1,6 @@
 class DroppedSigs
-meth opt - string
-meth rest - -
-meth trailing - int,string,int
-meth restkw - -
+meth opt -void string
+meth rest -void -
+meth trailing -void int,string,int
+meth restkw -void -
 meth kept int int

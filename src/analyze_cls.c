@@ -2202,7 +2202,8 @@ static int cf_masgn_target(CF *f, int v) {
   while (p >= 0 && (nt_kind(nt, p) == NK_MultiTargetNode || nt_kind(nt, p) == NK_SplatNode)) p = f->par[p];
   return p >= 0 && nt_kind(nt, p) == NK_MultiWriteNode;
 }
-static void cf_all_block_params_at(CF *f, int blk, int line) {
+static void cf_src_block_params(CF *f, int blk, int src);
+static void cf_all_block_params_from(CF *f, int blk, int src, int line) {
   const char *names[64];
   int n = cf_all_param_names(f, blk, names, 64, NULL);
   int body = nt_ref(f->nt, blk, "body");
@@ -2210,8 +2211,12 @@ static void cf_all_block_params_at(CF *f, int blk, int line) {
   int poss[64]; unsigned char splats[64];
   n = cf_destructured_params(f, blk, names, poss, splats, 64);
   for (int i = 0; i < n; i++) cf_all(f, cf_lv(f, body >= 0 ? body : blk, names[i]));
+  /* (directed) ...and the very containers src holds, those the block may be
+     handed: a store into a parameter fills them */
+  if (f->directed && src >= 0) cf_src_block_params(f, blk, src);
 }
-#define cf_all_block_params(f, blk) cf_all_block_params_at((f), (blk), __LINE__)
+/* (any a call the walk cannot bind hands on, dynarg) */
+#define cf_all_block_params(f, blk) cf_all_block_params_from((f), (blk), (f)->dynarg, __LINE__)
 
 /* `proc { }` and `lambda { }`: the value is a Proc, and the block's
    parameters take what the Proc's calls pass: anything, but for the one
@@ -2226,7 +2231,6 @@ static void cf_proc_constructor(CF *f, int v, int blk) {
    `l[x]`, `l === x`, a yield of a method it is given to, a builtin it is
    handed to). A rest, keyword or block parameter is a container the
    runtime builds around those values. */
-static void cf_src_block_params(CF *f, int blk, int src);
 static void cf_dyn_block_params(CF *f, int blk) {
   if (!CF_CLOSED(f) || f->dynarg < 0) { cf_all_block_params(f, blk); return; }
   cf_src_block_params(f, blk, f->dynarg);
@@ -2653,6 +2657,17 @@ static void cf_rest_takes(CF *f, int re, int x) {
   if (f->directed) cf_edge(f, x, cf_el_cont(f, re));
   else cf_store(f, re, x);
 }
+/* what mi yields goes to parameters that take anything (a proc's, a block's
+   the walk does not bind): each such value is one a call hands on. In the
+   unified walk, which has no element for those, it is anything too, for a
+   store into the parameter may fill it. */
+static void cf_yields_handed_on(CF *f, int mi) {
+  for (int y = 0; y < CF_YARGS; y++) {
+    int ye = cf_yarg_el(f, mi, y);
+    if (!f->directed) cf_all(f, ye);
+    else if (f->dynarg >= 0) cf_edge(f, ye, f->dynarg);
+  }
+}
 static void cf_bind_block(CF *f, int mi, int blk) {
   const NodeTable *nt = f->nt;
   Compiler *c = f->c;
@@ -2683,8 +2698,7 @@ static void cf_bind_block(CF *f, int mi, int blk) {
     else {
       cf_proc_value_ready(f, e);
       cf_unite(f, f->yval_el[mi], e);
-      /* (directed) the proc's parameters take what mi yields (cf_dyn_block_params) */
-      if (CF_CLOSED(f) && f->dynarg >= 0) for (int y = 0; y < CF_YARGS; y++) cf_edge(f, cf_yarg_el(f, mi, y), f->dynarg);
+      cf_yields_handed_on(f, mi);   /* (the proc's parameters take what mi yields) */
     }
     return;
   }
@@ -2705,13 +2719,12 @@ static void cf_bind_block(CF *f, int mi, int blk) {
       for (int y = n; y < CF_YARGS; y++) cf_rest_takes(f, re, cf_yarg_el(f, mi, y));
     }
   }
-  if (!plain) { cf_all_block_params(f, blk); return; }
-  if (m->blk_param && m->blk_param[0] && !(f->blk_local && f->blk_local[mi])) {
-    cf_all_block_params(f, blk); return;
+  if (!plain || (m->blk_param && m->blk_param[0] && !(f->blk_local && f->blk_local[mi])) || f->has_super[mi] ||
+      m->is_proc_form || m->is_lowered_yield) {
+    cf_all_block_params(f, blk);
+    cf_yields_handed_on(f, mi);
+    return;
   }
-  if (f->has_super[mi]) { cf_all_block_params(f, blk); return; }
-  if (m->is_proc_form) { cf_all_block_params(f, blk); return; }
-  if (m->is_lowered_yield) { cf_all_block_params(f, blk); return; }
   for (int i = 0; i < n; i++) if (names[i]) cf_flow(f, cf_yarg_el(f, mi, i), cf_lv(f, body >= 0 ? body : blk, names[i]));
   /* `yield [a, b]` to `|x, y|`: one yielded Array is spread over the
      parameters, so each takes an element of the first yield argument too */
@@ -2933,6 +2946,21 @@ static int cf_element_answer(const char *nm) {
     "dig", "at", NULL };
   for (int i = 0; nm && names[i]; i++) if (sp_streq(nm, names[i])) return 1;
   return 0;
+}
+/* What may a container's builtin of the name, or Object's, answer: 0,
+   nothing it was handed (or it has no share row); 1, an element of the
+   receiver; 2, the receiver too, or a new container of its elements,
+   which the walk reads as the receiver. */
+static int cf_answers_held(const char *nm, int argc) {
+  static const TyKind fams[] = { BOP_ANY_ARRAY, BOP_ANY_HASH, BOP_ANY_RECV };
+  int held = 0;
+  for (int i = 0; i < 3; i++) {
+    int s = bop_share_named(fams[i], nm);
+    if (!s || s == BSH_PURE) continue;
+    if (s == BSH_FETCH || s == BSH_ITER_FIND || (s == BSH_ELEM_N && !argc) || (s == BSH_ELEM && argc < 2)) held |= 1;
+    else return 2;
+  }
+  return held;
 }
 /* The block of a builtin iterating over an object whose class has an each
    of its own (Enumerable's any?, count, map over it) takes what that each
@@ -3259,7 +3287,8 @@ static void cf_blk_local_to_builtin(CF *f, int e, int recv_el, const int *argv, 
   if (om < 0 || !en || !f->c->scopes[om].blk_param || !sp_streq(en, f->c->scopes[om].blk_param)) return;
   if ((f->blk_local && f->blk_local[om]) || recv_el < 0) {
     for (int y = 0; y < CF_YARGS; y++) cf_all(f, cf_yarg_el(f, om, y));
-    return;
+    /* (directed: and the very containers it yields, which a store in the block fills) */
+    if (!f->directed || recv_el < 0) return;
   }
   for (int y = 0; y < CF_YARGS; y++) {
     int ye = cf_yarg_el(f, om, y);
@@ -3274,11 +3303,21 @@ static void cf_blk_local_to_builtin(CF *f, int e, int recv_el, const int *argv, 
     }
   }
 }
-/* (directed) a proc handed to a builtin as its block (`a.map(&pr)`,
-   `Hash.new(&pr)`): the builtin calls it with its receiver or the
-   receiver's elements, its arguments, or a value the runtime holds */
-static void cf_builtin_proc_args(CF *f, int recv_el, const int *argv, int argc) {
-  if (!CF_CLOSED(f) || f->dynarg < 0) return;
+/* a proc handed to a builtin as its block (`a.map(&pr)`, `Hash.new(&pr)`):
+   the builtin calls it with its receiver or the receiver's elements, its
+   arguments, a memo the proc e answered, or a value the runtime holds. In
+   the unified walk each of those is anything, for a store into the proc's
+   parameter may fill it. */
+static void cf_builtin_proc_args(CF *f, int e, int recv_el, const int *argv, int argc) {
+  if (!f->directed) {
+    if (recv_el >= 0) cf_all(f, recv_el);
+    for (int i = 0; i < argc; i++)
+      if (nt_kind(f->nt, argv[i]) != NK_BlockArgumentNode)
+        cf_all(f, nt_kind(f->nt, argv[i]) == NK_SplatNode ? nt_ref(f->nt, argv[i], "expression") : argv[i]);
+    return;
+  }
+  if (f->dynarg < 0) return;
+  cf_edge(f, e, f->dynarg);
   if (recv_el >= 0) { cf_edge(f, recv_el, f->dynarg); cf_load(f, recv_el, f->dynarg); }
   for (int i = 0; i < argc; i++) {
     NodeKind k = nt_kind(f->nt, argv[i]);
@@ -3626,7 +3665,7 @@ static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc
         if (!sym || sp_streq(sym, "new") || sp_streq(sym, "allocate") || cf_opaque_name(sym)) cf_all(f, v);
         else { CFByName *b = cf_byname(f, sym); for (int q = 0; q < b->n; q++) { cf_flow(f, f->ret_el[b->mi[q]], v); cf_store(f, v, f->ret_el[b->mi[q]]); } }
       }
-      else { cf_proc_value_ready(f, e); cf_unite(f, v, e); cf_builtin_proc_args(f, recv_el, argv, argc); }
+      else { cf_proc_value_ready(f, e); cf_unite(f, v, e); cf_builtin_proc_args(f, e, recv_el, argv, argc); }
       continue;
     }
     if (k == NK_SymbolNode) {
@@ -3749,7 +3788,7 @@ static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc
       if (!sym || sp_streq(sym, "new") || sp_streq(sym, "allocate") || cf_opaque_name(sym)) cf_all(f, v);
       else { CFByName *b = cf_byname(f, sym); for (int q = 0; q < b->n; q++) { cf_flow(f, f->ret_el[b->mi[q]], v); cf_store(f, v, f->ret_el[b->mi[q]]); } }
     }
-    else { cf_proc_value_ready(f, e); cf_unite(f, v, e); cf_builtin_proc_args(f, recv_el, argv, argc); cf_blk_local_to_builtin(f, e, recv_el, argv, argc); }
+    else { cf_proc_value_ready(f, e); cf_unite(f, v, e); cf_builtin_proc_args(f, e, recv_el, argv, argc); cf_blk_local_to_builtin(f, e, recv_el, argv, argc); }
   }
   (void)nm;
 }
@@ -5029,9 +5068,24 @@ static void cf_call_any_at(CF *f, int v, const char *nm, const int *argv, int ar
   if (is_index_assign(nm) && argc > 0)
     for (int k = 0; k < c->nclasses; k++)
       if (c->classes[k].is_struct && comp_method_in_chain(c, k, "[]=", NULL) < 0) cf_struct_aset(f, k, argv, argc);
-  /* the block's parameters and the arguments may go anywhere */
+  /* the block's parameters and the arguments may go anywhere; of the
+     containers, a builtin hands the block its receiver, its arguments and
+     what they hold (a program method's yields are bound above) */
   if (blk >= 0 && nt_kind(f->nt, blk) == NK_BlockNode) {
-    cf_all_block_params(f, blk);
+    int r = nt_kind(f->nt, v) == NK_CallNode ? nt_ref(f->nt, v, "receiver") : -1, src = f->dynarg;
+    if (f->directed && r >= 0) {
+      src = cf_entry(f, -(v + 2), "#cb");
+      cf_flow(f, r, src);
+      cf_load(f, r, src);
+      for (int a = 0; a < argc; a++) {
+        NodeKind k = nt_kind(f->nt, argv[a]);
+        if (k == NK_BlockArgumentNode || k == NK_SymbolNode) continue;
+        int an = k == NK_SplatNode ? nt_ref(f->nt, argv[a], "expression") : argv[a];
+        cf_flow(f, an, src);
+        cf_load(f, an, src);
+      }
+    }
+    cf_all_block_params_from(f, blk, src, __LINE__);
     cf_flow(f, blk, v);
   }
   for (int a = 0; a < argc; a++) {
@@ -5762,7 +5816,12 @@ static int cf_call(CF *f, int v) {
              sp_streq(nm, "const_get") || sp_streq(nm, "instance_variable_get");
     }
     cf_all(f, v);
-    for (int i = 0; i < argc; i++) cf_all(f, argv[i]);
+    for (int i = 0; i < argc; i++) {
+      cf_all(f, argv[i]);
+      if (!f->directed || f->dynarg < 0 || nt_kind(nt, argv[i]) == NK_BlockArgumentNode) continue;
+      if (nt_kind(nt, argv[i]) == NK_SplatNode) cf_load(f, nt_ref(nt, argv[i], "expression"), f->dynarg);
+      else cf_edge(f, argv[i], f->dynarg);
+    }
     if (sp_streq(nm, "instance_variable_set") && argc == 2 && cf_ivar_lit(f, v)) cf_ivar_write_any(f, cf_ivar_lit(f, v), argv[1]);
     if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) { cf_all_block_params(f, blk); cf_all(f, blk); }
     if (dyn_send) {
@@ -6137,7 +6196,14 @@ static int cf_call(CF *f, int v) {
         if (ak == NK_BlockArgumentNode || ak == NK_SymbolNode) continue;
         int an = ak == NK_SplatNode ? nt_ref(nt, argv[a], "expression") : argv[a];
         cf_store(f, recv_el, an);
+        /* (and its elements, through the answer's own container: `concat`, `merge!`, `replace`) */
+        if (v >= 0) { int o = cf_el_obj(f, v); cf_load(f, an, f->obj_cont[o]); cf_store(f, recv_el, f->obj_cont[o]); }
       }
+    /* ...or a builtin's that answers its receiver or an element of it: the
+       very container, which a store into the answer fills */
+    int held = f->directed && v >= 0 && !(nf & CF_NF_SCALAR) ? cf_answers_held(nm, argc) : 0;
+    if (held) cf_load(f, recv_el, v);
+    if (held == 2) cf_flow(f, recv_el, v);
     cf_call_any(f, v, nm, argv, argc, blk);
     return args_dyn;
   }

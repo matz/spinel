@@ -69,6 +69,7 @@ sp_Time sp_timev_now(void);
 sp_Time sp_timev_at_int(int64_t sec);
 sp_Time sp_timev_norm(sp_Time t);   /* carry a whole second out of tv_nsec */
 sp_Time sp_timev_add_nsec(sp_Time t, int64_t ns);
+sp_Time sp_timev_add_split(sp_Time t, int64_t sec, int64_t ns);   /* sec seconds and ns nanoseconds, under a second */
 sp_Time sp_timev_add_units(sp_Time t, int64_t n, int64_t ns);   /* n units of ns nanoseconds */
 int64_t sp_time_zone_arg_off(const char *z, int *is_utc_out);
 sp_Time sp_timev_in_zone_i(sp_Time t, int64_t off);

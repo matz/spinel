@@ -12928,13 +12928,23 @@ sp_Time sp_timev_add_sub_unit(sp_Time t, sp_RbVal sub, int64_t per) {
   /* past what the exact terms hold: whole seconds and the rest apart (the
      rest's bits below the nanosecond are dropped) */
   double f = sp_poly_to_d_with_rational(sub);
-  if (SP_UNLIKELY(!isfinite(f))) sp_raise_cls("FloatDomainError", isnan(f) ? "NaN" : f > 0 ? "Infinity" : "-Infinity");
+  if (SP_UNLIKELY(!isfinite(f)) && sub.tag != SP_TAG_BIGINT)   /* (a Bignum past a Float's range is judged below) */
+    sp_raise_cls("FloatDomainError", isnan(f) ? "NaN" : f > 0 ? "Infinity" : "-Infinity");
+  /* a Bignum, or a Float too large to have a fraction: divided as an Integer */
+  if (sub.tag == SP_TAG_BIGINT || (sub.tag == SP_TAG_FLT && fabs(f) >= 4503599627370496.0)) {
+    sp_Bigint *n = sub.tag == SP_TAG_BIGINT ? (sp_Bigint *)sub.v.p : sp_bigint_new_double(f);
+    SP_GC_ROOT(n);
+    sp_Bigint *d = sp_bigint_new_int(per);
+    SP_GC_ROOT(d);
+    int64_t rest = sp_bigint_to_int(sp_bigint_mod(n, d));
+    sp_Bigint *sec = sp_bigint_div(n, d);
+    if (sp_bigint_bit_length(sec) > 63) sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
+    return sp_timev_add_split(t, sp_bigint_to_int(sec), rest * (1000000000 / per));
+  }
   double m = fmod(f, (double)per), q = (f - m) / (double)per;
   if (SP_UNLIKELY(q >= 9223372036854775808.0 || q < -9223372036854775808.0))
     sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
-  if (SP_UNLIKELY(__builtin_add_overflow(t.tv_sec, (int64_t)q, &t.tv_sec)))
-    sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
-  return sp_timev_add_nsec(t, (int64_t)floor(m * (double)(1000000000 / per)));
+  return sp_timev_add_split(t, (int64_t)q, (int64_t)floor(m * (double)(1000000000 / per)));
 }
 /* Time.utc / Time.local's seventh argument, a count of microseconds of any
    real kind: an Integer as it is, a Float or a Rational exactly */
@@ -18982,16 +18992,21 @@ sp_RbVal sp_poly_iter_subject(sp_RbVal v) {
   return v;
 }
 
+/* reverse_each starts from the end: a Range with none raises */
+static void sp_rev_end_check(sp_RbVal v) {
+  if (v.tag != SP_TAG_OBJ || !v.v.p) return;
+  if (v.cls_id == SP_BUILTIN_RANGE ? ((sp_Range *)v.v.p)->noend && !((sp_Range *)v.v.p)->fe
+      : v.cls_id == SP_BUILTIN_STR_RANGE ? !sp_srange_value(v.v.p).last
+      : v.cls_id == SP_BUILTIN_OBJ_RANGE && ((sp_ObjRange *)v.v.p)->last.tag == SP_TAG_NIL)
+    sp_range_nil_begin_raise();
+}
 void sp_poly_iter_check(sp_RbVal v, const char *m) { v = sp_arr_res(v);
   /* a Float range cannot be enumerated (from Float, or from NilClass when it
      is beginless), and neither can a beginless Integer one: CRuby's
      TypeError, where the walk below started at the stored extreme */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p)
-    sp_frange_iter_raise(*(sp_FloatRange *)v.v.p, 0);
-  /* reverse_each starts at the end: an endless Integer Range has none */
-  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p && ((sp_Range *)v.v.p)->noend &&
-      !((sp_Range *)v.v.p)->fe && strcmp(m, "reverse_each") == 0)
-    sp_range_nil_begin_raise();
+    sp_frange_iter_raise(*(sp_FloatRange *)v.v.p, strcmp(m, "reverse_each") == 0 ? 2 : 0);
+  if (strcmp(m, "reverse_each") == 0) sp_rev_end_check(v);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p &&
       ((sp_Range *)v.v.p)->nobeg && sp_range_step(*(sp_Range *)v.v.p) > 0)
     sp_range_nil_begin_raise();
@@ -24017,6 +24032,7 @@ sp_Enumerator *sp_Enumerator_new_indices(sp_RbVal arr) {
 }
 sp_RbVal sp_poly_hop_recv(sp_RbVal v, const char *m) {
   if (v.tag != SP_TAG_OBJ && !sp_rbval_is_string(v)) sp_raise_poly_nomethod(m, v);
+  if (strcmp(m, "reverse_each") == 0) sp_rev_end_check(v);
   return v;
 }
 sp_PolyArray *sp_poly_to_a_yielded(sp_RbVal v, sp_bool as_args) {
@@ -24851,10 +24867,19 @@ const char *sp_warn_opt_cat_name(sp_RbVal v) {
   if (v.tag == SP_TAG_NIL) return NULL;
   if (v.tag == SP_TAG_SYM) return sp_warning_sym_name((sp_sym)v.v.i);
   if (sp_rbval_is_string(v)) return sp_warning_sym_name(sp_thread_local_key_bytes(sp_rbval_string_bytes(v)));
+  if (sp_poly_is_user_obj(v) && v.v.p && sp_obj_conv_fn) {
+    sp_RbVal a = sp_box_nil();
+    SP_GC_ROOT_RBVAL(v);
+    if (sp_obj_conv_fn((int)v.cls_id, v.v.p, 12, &a)) {
+      if (a.tag == SP_TAG_SYM) return sp_warning_sym_name((sp_sym)a.v.i);
+      const char *cn = sp_poly_class_name(v);
+      sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Symbol (%s#to_sym gives %s)", cn, cn, sp_poly_class_name(a)));
+    }
+  }
   sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Symbol", sp_convert_src_name(v)));
   return NULL;
 }
-int sp_warn_opts(sp_RbVal kw, int prints, sp_int *level) {
+int sp_warn_opts(sp_RbVal kw, int prints, const sp_RbVal *verbose, sp_int *level) {
   SP_GC_ROOT_RBVAL(kw);
   sp_PolyArray *keys = sp_poly_keys(kw);
   SP_GC_ROOT(keys);
@@ -24872,7 +24897,7 @@ int sp_warn_opts(sp_RbVal kw, int prints, sp_int *level) {
   }
   if (cnt) sp_raise_cls("ArgumentError", sp_sprintf("unknown keyword%s: %s", cnt > 1 ? "s" : "", unknown));
   const char *cn = sp_warn_opt_cat_name(cat);
-  if ((cn && !sp_warning_aref(cn)) || !prints) return 0;
+  if ((cn && !sp_warning_aref(cn)) || !prints || (verbose && sp_poly_nil_p(*verbose))) return 0;
   if (up.tag != SP_TAG_NIL) {
     *level = sp_poly_arg_int(up);
     if (*level < 0) sp_raise_cls("ArgumentError", sp_sprintf("negative level (%lld)", (long long)*level));

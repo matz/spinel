@@ -1,0 +1,5 @@
+true
+can't modify frozen Point: #<Point:0x @x=1, @y=2>
+[:@x, :@t, :@y]
+[:@x, :@y, :@t]
+false

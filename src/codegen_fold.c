@@ -6513,7 +6513,7 @@ static int emit_collect_poly_expr(Compiler *c, int id, int recv, int block, cons
   else emit_root_new_kind(g_pre, rk2, "Array", tres2, "\n");
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "const sp_int *_t%d = sp_poly_arr_len_ref(_t%d, &_t%d);\n", tarr2, trecv2, tn2);
-  PolyWalkRegion region2 = emit_poly_walk_open(c, g_pre, g_indent);
+  PolyWalkRegion region2 = emit_poly_walk_open(c, recv, g_pre, g_indent);
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < (sp_enum_is_walker(_t%d) ? sp_poly_arr_len_ex(_t%d) : *_t%d); _t%d++) {\n",
              ti2, ti2, trecv2, trecv2, tarr2, ti2);
@@ -9241,6 +9241,10 @@ static int param_rebound_first(Compiler *c, Scope *m, const char *name) {
    call's value is used? The caller then holds the copy where it held its
    argument. A method whose values cannot all be named may. */
 static int param_answered(Compiler *c, Scope *m, const char *name, int provided) {
+  /* (a method whose value no route reads hands the copy to nobody: its last
+     statement walks the parameter, `names.each { }`, and the call may be the
+     last of another such method) */
+  if (m->ret_unheld) return 0;
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
   /* (from above the argument: one that is a call, `sb.items`, is not the
@@ -9253,6 +9257,13 @@ static int param_answered(Compiler *c, Scope *m, const char *name, int provided)
      receiver that may be nil) */
   if (call >= 0 && vp_dropped(nt, par, call)) return 0;
   if (call >= 0 && !an_def_value_used(nt, par, call)) return 0;
+  /* (...nor is one that ends a method declared `void`: what the walk above
+     cannot follow, in a program that calls methods by computed names, the
+     declaration says) */
+  VpUp up;
+  int def = call >= 0 && vp_climb(nt, par, call, VPS_ALL, &up) == VPU_ENDED ? vp_up_def(nt, &up) : -1;
+  for (int s = 1; def >= 0 && s < c->nscopes; s++)
+    if (c->scopes[s].def_node == def && c->scopes[s].ret_rbs_void) return 0;
   int lv[256];
   int n = method_value_leaves_or_nil(c, (int)(m - c->scopes), lv, 256);
   if (n < 0) return 1;
@@ -15799,11 +15810,10 @@ static int reopen_takes_boxed_self(Compiler *c, int cid) {
   return cn && (sp_streq(cn, "Object") || sp_streq(cn, "Array") ||
                 sp_streq(cn, "Hash") || sp_streq(cn, "Numeric"));
 }
-/* Is selfptr the pointer a value type's initialize holds self through (g_self_deref "->"), where method m takes the
-   value: only an initialize does (a version entry's arm of one: scope_takes_self_by_value) */
-static int arm_self_vptr(Compiler *c, int cid, const Scope *m, const char *selfptr) {
+/* Is selfptr the pointer a value type's initialize holds self through (g_self_deref "->")? */
+int self_is_vptr(Compiler *c, int cid, const char *selfptr) {
   return comp_ty_value_obj(c, ty_object(cid)) && g_cg.self.self && sp_streq(selfptr, g_cg.self.self) &&
-         g_cg.self.self_deref && sp_streq(g_cg.self.self_deref, "->") && scope_takes_self_by_value(c, m);
+         g_cg.self.self_deref && sp_streq(g_cg.self.self_deref, "->");
 }
 /* Self of class cid, boxed for a method of class defcls that takes it so (Object's, Numeric's, Array's or Hash's
    reopening), into b; 0 where defcls's take no boxed self, or selfptr holds it boxed already. An Array or Hash
@@ -16131,7 +16141,7 @@ static void disp_eval_param_slot(Compiler *c, const DispParamCtx *P, int k, Disp
     }
   }
   /* (a method that takes self boxed reads it so in its defaults too) */
-  if (pm && emit_arm_self_boxed(c, P->cid, pm->class_id, P->selfptr, arm_self_vptr(c, P->cid, pm, P->selfptr), &dself_b)) dself = dself_b.p;
+  if (pm && emit_arm_self_boxed(c, P->cid, pm->class_id, P->selfptr, self_is_vptr(c, P->cid, P->selfptr), &dself_b)) dself = dself_b.p;
   if (pm && pm->kwrest_idx >= 0 && k == pm->kwrest_idx) {
     RenHide kr_h;
     ren_hide(&kr_h, P->pd_ren_base);
@@ -16315,13 +16325,18 @@ static void disp_emit_direct(Compiler *c, int cid, Scope *m, int mi, int defcls,
   int wrap_o = pf_d < 0 && slot.kind == RK_OPT && m && !method_ret_is_oint(m);
   int wrap_v = pf_d < 0 && result_id >= 0 && m && method_is_void(m) && cplan_private_face(c, (int)(m - c->scopes));
   if ((pf_d >= 0 || wrap_o || wrap_v) && !ret_is_void) b = &pf_call;
+  /* a method that answers nil is a void C function, but the call can be typed by another class's method of the name: a
+     yielding method's `yield(v)`, spliced for a subclass whose own `v` answers nil. Run it, then read nil. */
+  TyKind nil_as = pf_d < 0 && ret_is_void && result_id >= 0 && m && method_is_void(m) ? repr_as_ty(c, result_id) : TY_UNKNOWN;
+  int nil_read = !ty_is_unknown_or_void(nil_as) && nil_as != TY_NIL && is_scalar_ret(nil_as);
+  if (nil_read) buf_puts(b, "({ ");
   int lift_o = pf_d < 0 && !wrap_o && !ret_is_void && oint_kind(ret) && m && !method_ret_is_oint(m) &&
                (TyKind)m->ret == ret && g_nd.call_id >= 0 && repr_opt_producer(c, g_nd.call_id);
   if (lift_o) buf_printf(b, "%s(", oint_of(ret));
   if (comp_ty_value_obj(c, ty_object(cid)) || reopen_takes_boxed_self(c, defcls)) {
-    int vptr = arm_self_vptr(c, cid, callee, selfptr);
+    int held = self_is_vptr(c, cid, selfptr), vptr = held && scope_takes_self_by_value(c, callee);
     Buf xself = {0};
-    if (emit_arm_self_boxed(c, cid, defcls, selfptr, vptr, &xself)) buf_printf(b, "%s(%s", mc_method(c, callee), xself.p);
+    if (emit_arm_self_boxed(c, cid, defcls, selfptr, held, &xself)) buf_printf(b, "%s(%s", mc_method(c, callee), xself.p);
     else buf_printf(b, vptr ? "%s((*%s)" : "%s(%s", mc_method(c, callee), selfptr);
     free(xself.p);
   } else {
@@ -16337,6 +16352,10 @@ static void disp_emit_direct(Compiler *c, int cid, Scope *m, int mi, int defcls,
     else buf_puts(b, ", NULL");
   }
   buf_puts(b, lift_o ? "))" : ")");
+  if (nil_read)
+    buf_printf(b, "; %s; })", nil_as == TY_POLY ? "sp_box_nil()"
+               : oint_kind(nil_as) && repr_opt_producer(c, result_id) ? oint_nil(nil_as)
+               : default_value_from_compiler(c, nil_as));
   if (b == &pf_call) {
     b = direct_b;
     int rt = ++g_tmp;

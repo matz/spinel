@@ -4232,8 +4232,10 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_frange_count_v(sp_FloatRange r) {
   sp_frange_iter_raise(r, 0);
   return sp_box_nil();
 }
+/* to_a: 1 for to_a, 2 for reverse_each, which starts from the end */
 static SP_O0_INLINE SP_NOINLINE SP_COLD SP_UNUSED void sp_frange_iter_raise(sp_FloatRange r, int to_a) {
-  if (r.omitted & SP_FRANGE_NO_BEGIN) sp_raise_cls("TypeError", "can't iterate from NilClass");
+  if ((r.omitted & SP_FRANGE_NO_BEGIN) || (to_a == 2 && (r.omitted & SP_FRANGE_NO_END)))
+    sp_raise_cls("TypeError", "can't iterate from NilClass");
   if (to_a && (r.omitted & SP_FRANGE_NO_END)) sp_raise_cls("RangeError", "cannot convert endless range to an array");
   sp_raise_cls("TypeError", "can't iterate from Float");
 }
@@ -9435,13 +9437,14 @@ const char *sp_warning_sym_name(sp_sym y);
 /* The category name of a boxed Warning[] / Warning[]= argument: a Symbol's
    name, or CRuby's TypeError for another value */
 const char *sp_warning_cat_name(sp_RbVal v);
-/* The name warn's `category: v` gives: NULL for a nil, a String's own; a TypeError for another value */
+/* The name warn's `category: v` gives: NULL for a nil, a String's own, that of an object's #to_sym (the bridge's row 12);
+   a TypeError for another value */
 const char *sp_warn_opt_cat_name(sp_RbVal v);
 /* warn's options as a Hash (a `**` of the call), checked in CRuby's order: a
    keyword it lacks and a category it refuses raise, and then, where warn has
    a message to print (`prints`) and the category is on, a level does.
    Answers whether it prints; *level is -1 for none. */
-int sp_warn_opts(sp_RbVal kw, int prints, sp_int *level);
+int sp_warn_opts(sp_RbVal kw, int prints, const sp_RbVal *verbose, sp_int *level);
 /* the prefix of a level whose frame no compiled call recorded: raises */
 const char *sp_warn_upl_unknown(void);
 /* The Warning module itself through a boxed receiver (`k = [Warning, "s"][0]`):

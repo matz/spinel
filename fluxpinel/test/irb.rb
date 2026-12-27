@@ -7,7 +7,8 @@
 # LIBS/irb/exe/irb with the lib directories of irb, reline, rdoc and
 # did_you_mean of LIBS before its own, so the two sides run the same
 # files. prism on its side is the gem of the version that Fluxpinel runs
-# (test/irb_prism.rb).
+# (test/irb_prism.rb). The other default gems are those of its release
+# (test/default_gems.rb).
 #
 # A session is a file DIR/NAME.txt: the lines that IRB reads from stdin,
 # with no terminal. A session passes when the two outputs (stdout, then
@@ -29,8 +30,10 @@ abort "usage: ruby test/irb.rb FLUXPINEL DIR LIBS" unless libs
 fluxpinel = File.expand_path(fluxpinel)
 libs = File.expand_path(libs)
 abort "irb.rb: no #{libs}/irb: run `make libs`" unless File.directory?(File.join(libs, "irb"))
-CRUBY_IRB = ["ruby", *%w[irb reline rdoc did_you_mean].flat_map { |n| ["-I", File.join(libs, n, "lib")] },
-             "-r", File.join(__dir__, "irb_prism.rb"), File.join(libs, "irb/exe/irb")].freeze
+CRUBY_IRB = ["ruby", *%w[error_highlight did_you_mean syntax_suggest].map { |f| "--disable-#{f}" },
+             *%w[irb reline rdoc did_you_mean].flat_map { |n| ["-I", File.join(libs, n, "lib")] },
+             "-r", File.join(__dir__, "irb_prism.rb"), "-r", File.join(__dir__, "default_gems.rb"),
+             File.join(libs, "irb/exe/irb")].freeze
 
 # The version of the prism of LIBS, which make libs wrote in its stamp.
 # CRuby runs the gem of that version (test/irb_prism.rb), which make gems

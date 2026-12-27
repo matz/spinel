@@ -1064,6 +1064,15 @@ static const char *method_wrapper_ident(Compiler *c, int mn, int mi, int unbound
     if (home >= 0 && name && (size_t)snprintf(buf, n, "@attr%d.%d#%s", home, m->is_cmethod, name) < n) return buf;
     return NULL;
   }
+  /* A reopened Integer method's unbound-capture wrapper (bam_reopen_poly):
+     each capture makes its own wrapper, so two captures of one def share the
+     owner and name identity, as the direct capture's function does. */
+  if (m && m->def_node >= 0 && nt_int(c->nt, m->def_node, "bam_reopen_poly", 0)) {
+    const char *bown = NULL;
+    bam_owner(c, mi, &bown);
+    if (sym && bown && (size_t)snprintf(buf, n, "%s#%s", bown, sym) < n) return buf;
+    return NULL;
+  }
   /* (Class#new on a class of the program, bam_class_new's wrapper: one method, whichever class's Method it is) */
   if (bam_ctor_class(c, mi) >= 0) { snprintf(buf, n, "Class#new"); return buf; }
   if (!sym || cplan_method_owner(c, mn, mi, unbound, &(int){0}, &bn) >= 0 || !bn) return NULL;
@@ -1674,7 +1683,8 @@ static void emit_method_desc_args(Compiler *c, int mn, int mi, int from, const c
     emit_def_fact(c, mi, source_line_fact, NULL, b);
     return;
   }
-  if (bam_poly_wrapper(c, mi) || method_source_pos(c, mi, &file, &line) <= 0) {
+  if ((bam_poly_wrapper(c, mi) && !(c->scopes[mi].def_node >= 0 && nt_int(c->nt, c->scopes[mi].def_node, "bam_reopen_poly", 0))) ||
+      method_source_pos(c, mi, &file, &line) <= 0) {
     buf_puts(b, ", NULL, (sp_int)0");
     return;
   }
@@ -5753,6 +5763,15 @@ static int emit_call_method_obj_arms_one(Compiler *c, int id, Buf *b, const Node
    (method_obj_self_family), each binding its own method; any other receiver
    takes the capture as its static class makes it. */
 int emit_call_method_obj_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
+  /* (main's NameError where Object has not had the guarded include, bam_main_guarded_capture) */
+  if (nt_int(nt, id, "main_capture_absent", 0)) {
+    buf_puts(b, "({ ");
+    emit_main_capture_absent_raise(c, id, b);
+    buf_puts(b, " ");
+    emit_unread_value(c, id, b);
+    buf_puts(b, "; })");
+    return 1;
+  }
   int *fc = NULL, *fm = NULL, nf = method_obj_self_family(c, id, &fc, &fm);
   int on_self = recv < 0 || nt_kind(nt, recv) == NK_SelfNode;
   /* (a variable's object is read by its pointer: a boxed one keeps the capture's own path) */

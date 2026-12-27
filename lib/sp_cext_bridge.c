@@ -731,7 +731,7 @@ static sp_String *cext_str_alloc(const char *s,long len,long cap_hint,int binary
         sp_fd_publish(str);
         return str;
     }
-    char *raw=(char *)malloc(SP_FD_OVH+(size_t)cap);
+    char *raw=sp_fd_alloc(SP_FD_OVH+(size_t)cap);
     if(!raw)rb_raise(rb_eNoMemError,"string allocation failed");
     char *data=sp_fd_setup(raw);
     if(len) {

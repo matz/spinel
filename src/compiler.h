@@ -677,6 +677,9 @@ typedef struct {
   /* nothing reads the method's value (an_unread_returns): compiled as a
      void C function whatever its body answers (method_is_void) */
   unsigned char ret_unread;
+  /* no code holds the method's value, though its C may answer it (a method
+     named as a core one, `take`): ret_unread's looser half */
+  unsigned char ret_unheld;
   enum { ENTRY_NONE, ENTRY_DISPATCH, ENTRY_TABLE, ENTRY_NAMED } entry;
   int version_n, main_n;
   unsigned char cand_bound; /* a call on a poly receiver bound its arguments
@@ -896,6 +899,8 @@ typedef struct {
   int ret_rbs_box_held; /* a box reached that container seed while the
                           fixpoint ran and the seed held: the settled types
                           decide (ret_seed_holds, an_settle_seed_boxes) */
+  unsigned char ret_rbs_void; /* declared `void`: the value is inferred, and
+                                 nobody is to use it (param_answered) */
   unsigned char ret_rbs_cont; /* a container return seed (RBS_CONT_HASH, a
                           Hash; RBS_CONT_ARRAY, an Array) gave way to the box
                           the body answers (ret_seed_holds): the slot stays
@@ -2076,6 +2081,9 @@ typedef struct {
   /* Kernel#Complex converts a lone program object through its #to_c (row 9
      of the bridge): the program calls Complex and defines a to_c */
   int uses_c_conv;
+  /* a warn of the program may be given a category that is no Symbol, and the program has a #to_sym (or a
+     method_missing): the bridge carries the #to_sym row (12, sp_warn_opt_cat_name) */
+  int uses_sym_conv;
   /* desugar_conv_method_missing made a method for a conversion: without one no class is asked for it */
   int has_conv_mm;
   /* the methods CRuby calls that the program does not name, as the last
@@ -3754,6 +3762,14 @@ int        comp_is_own_reader(ClassInfo *ci, const char *name);
 /* id: the call whose name is asked of cid (-1: none) */
 int        comp_enum_answers_first(Compiler *c, int id, int cid, const char *name);
 int        comp_comparable_answers_first(Compiler *c, int id, int cid, const char *name);
+/* Does call id of `name`, a method an instance of class cid has from Enumerable or Comparable, raise by the word that
+   makes it private or protected there? */
+int        comp_mixin_call_refused(Compiler *c, int id, int cid, const char *name);
+/* Does call id, of any name, run before the class includes the Enumerable or Comparable that would give an instance of
+   class cid its `name`, and nothing else gives it one there? */
+int        comp_mixin_call_missing(Compiler *c, int id, int cid, const char *name);
+/* ...asked at node id, of any kind (a splat, which calls to_a) */
+int        comp_mixin_name_missing(Compiler *c, int id, int cid, const char *name);
 /* Is `name` one of Comparable's methods that class cid's lookup finds in Comparable ahead of the program's method
    (`Kid < Base`, Kid includes Comparable, Base defines `<`)? By the include order alone, with no question of
    call_target, which asks it. 0 where a method of the class or of a module it includes later comes first, where the

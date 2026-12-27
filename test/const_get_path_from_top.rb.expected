@@ -1,0 +1,17 @@
+CgpKit::Paint::Oil
+"oil"
+CgpKit::Paint::Oil
+CgpKit
+3
+"NameError: uninitialized constant CgpOil"
+"NameError: wrong constant name oil"
+"NameError: wrong constant name ::::CgpKit"
+"NameError: wrong constant name ::CgpKit::"
+"NameError: wrong constant name ::"
+true
+true
+false
+CgpKit
+CgpKit
+CgpKit::Paint
+"NameError: wrong constant name ::CgpKit"

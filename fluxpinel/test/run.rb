@@ -14,8 +14,10 @@ require "fileutils"
 
 args = ARGV.dup
 # CRuby runs with frozen string literals, the default of Fluxpinel and of
-# spinel.
-ruby = ["ruby", "--enable-frozen-string-literal"]
+# spinel, and with the default gems of its release (test/default_gems.rb).
+ruby = ["ruby", "--enable-frozen-string-literal",
+        *%w[error_highlight did_you_mean syntax_suggest].map { |f| "--disable-#{f}" },
+        "-r", File.join(__dir__, "default_gems.rb")]
 ruby += ["-r", File.expand_path(args.shift(2).last)] while args.first == "--require"
 fluxpinel, *dirs = args
 # The objects that ffi_source compiles (test/m3/ffi_source.rb) go in a

@@ -2624,6 +2624,9 @@ int an_interpose_recv_call(Compiler *c, int id, const char *name, int args) {
   nt_node_set_ref(nt, wrap, "block", -1);
   if (nt_safe_nav(nt, id)) nt_set_safe_nav(nt, wrap, 1);
   nt_node_set_ref(nt, id, "receiver", wrap);
+  /* (reverse_each starts from the end: a String Range with none raises its
+     error, not to_a's) */
+  if (sp_streq(name, "to_a") && sp_streq(nt_str(nt, id, "name"), "reverse_each")) nt_node_set_int(nt, wrap, "reverse_hop", 1);
   comp_grow_node_arrays(c);
   c->nscope[wrap] = c->nscope[id];
   return wrap;
@@ -8603,7 +8606,7 @@ int method_bound_copy(Compiler *c, int node, int mi) {
 }
 static int method_obj_lookup(Compiler *c, int node, int *cls, int *sg) {
   const NodeTable *nt = c->nt;
-  int k = -1, side = 0;
+  int k = -1, side = 0, copy = -1;
   if (cls) *cls = -1;
   if (sg) *sg = 0;
   /* <method>.super_method: the same-named method one step up the defining
@@ -8666,10 +8669,21 @@ static int method_obj_lookup(Compiler *c, int node, int *cls, int *sg) {
       int im = call_target(c, node, -1, sym, CT_INCLUDED, NULL);
       if (im >= 0) {
         k = c->scopes[im].origin_module_ci > 0 ? c->scopes[im].origin_module_ci - 1 : c->scopes[im].class_id, side = 0;
+        copy = im;
         if (k >= 0) goto found;
       }
       /* (Object's own entry the program's `class Object` reopening makes: bound on Object) */
       if (mst == EMC_OWN) { k = comp_core_class(c, CORE_OBJECT), side = 0; if (k >= 0) goto found; }
+    }
+    /* (a guarded include's copy in Object, behind the capture's test of the include, bam_main_guarded_capture: the
+       copy, the module's method) */
+    if (mi < 0 && (nt_int(nt, node, "bam_guard_done", 0) || nt_int(nt, node, "main_capture_absent", 0))) {
+      int oc = comp_core_class(c, CORE_OBJECT), gm = cplan_guarded_include_module(c, oc, sym);
+      int cp = gm >= 0 ? call_target(c, node, oc, sym, CT_OWN, NULL) : -1;
+      if (cp >= 0) {
+        if (cls) *cls = c->scopes[cp].origin_module_ci > 0 ? c->scopes[cp].origin_module_ci - 1 : gm;
+        return cp;
+      }
     }
     if (mi < 0) return cplan_capture_missing(c, node);
     k = c->scopes[mi].class_id, side = k >= 0 && c->scopes[mi].is_cmethod;
@@ -8744,6 +8758,9 @@ found:
   if (cls) *cls = k;
   if (sg) *sg = side;
   int mi = call_target(c, node, k, sym, CT_CAPTURE | (side ? CT_CMETHOD : 0), NULL);
+  /* (the module's method where the module has no function of it, its copies in the modules that include it alone
+     made, `module B; include A; end; include B`: Object's copy, which main's call runs) */
+  if (mi >= 0 && copy >= 0 && comp_scope_copied_away(c, mi)) mi = copy;
   /* (a class's own method_missing entry, on its class side too: missing_cmethod_obj) */
   if (mi < 0) mi = cplan_capture_missing(c, node);
   /* (an object's capture of a top-level def, Object's private method at the chain's end, one that reads no self) */

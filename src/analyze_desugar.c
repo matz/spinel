@@ -8782,6 +8782,9 @@ int desugar_obj_range_via_a(Compiler *c) {
     int toa = an_interpose_recv_call(c, id, "to_a", -1);
     if (toa < 0) continue;
     nt_node_set_int(nt, toa, "made_to_a", 1);
+    /* reverse_each, each_with_index, each_slice, ... with a block answer the
+       Range, not the members they walked */
+    if (blk && (is_each_walk_or_with_index(nm) || is_each_window(nm))) nt_node_set_str(nt, toa, "enum_recv", "1");
     /* an Enumerator the blockless call answers has no size, as the Range's
        own is nil (emit_srange_enum_wrap) */
     if (!blk) nt_node_set_int(nt, id, "range_enum_nosize", 1);
@@ -11405,6 +11408,12 @@ static int cvb_value_builtins(Compiler *c, int *bval, int cap) {
     int r = nt_ref(nt, u, "receiver");
     if (r >= 0 && r < nt->count) recv_of[r] = 1;
   }
+  /* (`Process::CLOCK_MONOTONIC`, `File::NULL`: the prefix of a constant path
+     resolves a constant inside the module without reading it as a value) */
+  for (int u = comp_kind_first(c, NK_ConstantPathNode); u >= 0; u = comp_kind_next(c, u)) {
+    int p = nt_ref(nt, u, "parent");
+    if (p >= 0 && p < nt->count) recv_of[p] = 1;
+  }
   int nb = 0;
   /* (`::Regexp` stays a path where a class body of the program defines a Regexp) */
   for (int path = 0; path < 2; path++)
@@ -12316,10 +12325,15 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
       if (bc >= 0) kref = comp_class_ref_from_core(c, bc);
     }
     if (kref != CLASS_REF_NONE) comp_node_set_class(c, kc, kref);
+    /* (a class test: a value is never a class whose header has not run, and the arm runs only where it is the class) */
+    nt_node_set_int(nt, kc, "class_test", 1);
     int kc2 = nt_clone_subtree(nt, kc);
     if (kref != CLASS_REF_NONE) comp_node_set_class(c, kc2, kref);
     int arm;
-    if (kernel_count && armk[i] < 0 && sp_streq(arms[i], "Kernel"))
+    if (kernel_count && armk[i] < 0 &&
+        (sp_streq(arms[i], "Kernel") ||
+         (sp_streq(arms[i], "Process") &&
+          (sp_streq(nm, "fork") || sp_streq(nm, "exit") || sp_streq(nm, "exit!") || sp_streq(nm, "abort")))))
       arm = arm_after_args(c, nt_ref(nt, id, "arguments"), cvb_argument_error(c, argc, kernel_count));
     else if (kwh >= 0 && armk[i] < 0 && cvb_keywords_unsupported(nt, arms[i], nm, kwh, cls_typed)) {
       char msg[160];
@@ -12348,9 +12362,11 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
       arm = nt_clone_subtree(nt, id);
       nt_node_set_ref(nt, arm, "receiver", kc2);
       nt_node_set_int(nt, arm, "cvb_split", 1);
-      /* (a boxed value's arm is there on the chance: one the emitter has no form for, Encoding.find's of
-         `rows.find { |r| .. }` with no name, raises where it runs, emit_call_builtin_split_arm) */
-      if (armk[i] < 0 && !cls_typed) nt_node_set_int(nt, arm, "cvb_chance", 1);
+      /* (an arm that is there on the chance, a boxed value's or one beside another receiver that can answer the
+         call: one the emitter has no form for, Encoding.find's of `rows.find { |r| .. }` with no name or GC.config,
+         raises where it runs, emit_call_builtin_split_arm) */
+      if (armk[i] < 0 && (!cls_typed || (armk[i] == -1 && (beside || answered || nsub > 0 || na > 1))))
+        nt_node_set_int(nt, arm, "cvb_chance", 1);
       if (nt_int(nt, id, "dyn_arm", 0)) nt_node_set_int(nt, arm, "cvb_send_arm", 1);
       if (spl_arms) spl_arms[nspl++] = arm;
     }
@@ -25928,7 +25944,8 @@ static int splat_ask_call(Compiler *c, const char *tn, const char *name, int nar
 static int splat_has_to_a(Compiler *c, int id, int val, int cid) {
   for (int k = cid; k >= 0; k = c->classes[k].parent)
     if (c->classes[k].is_struct) return 1;
-  return class_answers_own(c, id, val, cid, "to_a") || an_enum_reaches(c, cid) == 1;
+  return class_answers_own(c, id, val, cid, "to_a") ||
+         (an_enum_reaches(c, cid) == 1 && !comp_mixin_name_missing(c, id, cid, "to_a"));
 }
 
 static int splat_sequence(NodeTable *nt, int bind, int result) {
@@ -26026,6 +26043,25 @@ static int splat_conv_via_missing(Compiler *c, int id, int val, int cid, int sou
   comp_stamp_scope_from(c, base, id);
   lv_set_type(scope_local_intern(comp_scope_of(c, id), tn), ty_object(cid));
   cls_fact_same(c, crecv, source);
+  return par;
+}
+
+/* `[*x]` ahead of the include that gives x's class its to_a: x itself, `(t = x; t.nil? ? [] : [t])` */
+static int splat_conv_itself(Compiler *c, int id, int val, int cid) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int base = nt->count;
+  char tn[64];
+  snprintf(tn, sizeof tn, "__si_%s", comp_node_tag(c, id));
+  int bind = ast_lvar_write(nt, tn, val), one = nt_new_node(nt, "ArrayNode"), elt = ast_lvar_read(nt, tn);
+  nt_node_set_arr(nt, one, "elements", &elt, 1);
+  int els = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
+  nt_node_set_ref(nt, els, "statements", cdef_stmts(nt, one));
+  nt_node_set_ref(nt, ifn, "predicate", fwd_nil_test(nt, ast_lvar_read(nt, tn)));
+  nt_node_set_ref(nt, ifn, "statements", cdef_stmts(nt, nt_new_node(nt, "ArrayNode")));
+  nt_node_set_ref(nt, ifn, "subsequent", els);
+  int par = splat_sequence(nt, bind, ifn);
+  comp_stamp_scope_from(c, base, id);
+  lv_set_type(scope_local_intern(comp_scope_of(c, id), tn), ty_object(cid));
   return par;
 }
 
@@ -26137,6 +26173,7 @@ int desugar_splat_to_a(Compiler *c) {
       if (cid < 0) continue;
       if (!splat_has_to_a(c, id, val, cid)) {
         int conv = splat_conv_via_missing(c, id, val, cid, val);
+        if (conv < 0 && comp_mixin_name_missing(c, id, cid, "to_a")) conv = splat_conv_itself(c, id, val, cid);
         if (conv >= 0) {
           nt_node_set_ref(nt, id, "expression", conv);
           changed = 1;
@@ -33740,8 +33777,12 @@ static int fwd_target_shape(FwdCtx *fx, int def, int call, int is_super) {
     return fwd_class_method_shape(fx, elab_header_class(fx->c, cls, NULL, NULL), 0, name);
   }
   if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
-    if (nt_ref(nt, def, "receiver") < 0 || cls < 0) return -1;
-    return fwd_class_method_shape(fx, elab_header_class(fx->c, cls, NULL, NULL), 1, "initialize");
+    if (nt_ref(nt, def, "receiver") < 0) cls = fwd_sclass_owner(nt, def);
+    if (cls < 0) return -1;
+    int sh = fwd_class_method_shape(fx, elab_header_class(fx->c, cls, NULL, NULL), 1, "initialize");
+    /* a class with no initialize takes the channels the callers use: the construction counts what they hold, or a
+       builtin's constructor takes it. The __fwd_N model binds it into slots it hands nowhere */
+    return sh == -1 ? 1 | fwd_caller_channels(fx, nt_str(nt, def, "name"), 6, 0) : sh;
   }
   if (nt_kind(nt, recv) == NK_ConstantReadNode || nt_kind(nt, recv) == NK_ConstantPathNode) {
     int sh = fwd_class_method_shape(fx, elab_class_ref_at(fx->c, recv, NULL), 1, "initialize");
@@ -46934,6 +46975,41 @@ static int bx_closure_settled(Compiler *c, BxAnchor *A, int cl, int gd) {
   }
   return any;
 }
+/* A private helper clone of an instance def `def_node` whose self is the
+   leading `__self` parameter, with its self reads and receiverless calls
+   rewritten onto that local (as desugar_builtin_scalar_defs makes its
+   per-call copies). Used by an unbound capture of a reopened Integer
+   method, whose wrapper takes a receiver that may be a fixnum or a boxed
+   Bignum. -1 on failure. */
+int bam_boxed_reopen_clone(Compiler *c, int def_node, const char *name) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  BiRoots br = { .n = 0 };
+  int copy = nt_clone_subtree(nt, def_node);
+  if (copy < 0) return -1;
+  bi_self_to_local(nt, &br, copy, "Integer", 1);
+  int pn = nt_ref(nt, copy, "parameters");
+  if (pn < 0) {
+    pn = nt_new_node(nt, "ParametersNode");
+    if (pn < 0) { bi_roots_free(&br); return -1; }
+    nt_node_set_ref(nt, copy, "parameters", pn);
+  }
+  int spself = nt_new_node(nt, "RequiredParameterNode");
+  if (spself < 0) { bi_roots_free(&br); return -1; }
+  nt_node_set_str(nt, spself, "name", "__self");
+  int rn = 0;
+  const int *reqs = nt_arr(nt, pn, "requireds", &rn);
+  int *nr = (int *)malloc(sizeof(int) * (size_t)(rn + 1));
+  if (!nr) { bi_roots_free(&br); return -1; }
+  nr[0] = spself;
+  for (int j = 0; j < rn; j++) nr[j + 1] = reqs[j];
+  nt_node_set_arr(nt, pn, "requireds", nr, rn + 1);
+  free(nr);
+  nt_node_set_str(nt, copy, "name", name);
+  nt_pass_flag_set(nt, copy, NT_PF_PRIVATE_HELPER);
+  bi_roots_free(&br);
+  return copy;
+}
+
 int desugar_builtin_scalar_defs(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   BiRoots br = { .n = 0 };
@@ -63378,7 +63454,7 @@ int mm_answers(Compiler *c, int id, int k, const char *nm, int roots_none) {
   if (call_target(c, id, k, nm, 0, &ml) >= 0 || ml.kind == ML_ATTR) return vis == SP_VIS_PUBLIC;
   /* (a core module's method of a class that includes it, Comparable's >, or Enumerable's, public ahead of Kernel's
      private one of the name, select) */
-  if (mm_core_mixin_answers(c, k, nm)) return 1;
+  if (mm_core_mixin_answers(c, k, nm)) return !comp_mixin_call_refused(c, id, k, nm);
   /* (a writer of an attr_writer or attr_accessor on the chain, at the same visibility) */
   const char *base = NULL;
   if ((base = setter_base(nm)) != NULL && call_attr_target(c, id, k, base, CT_ATTR | CT_WRITER, NULL) &&
@@ -65226,6 +65302,12 @@ static int mm_class_value_misses(Compiler *c, int id, int r, const char *nm, int
   if (rt != TY_CLASS && !ty_is_untyped(rt)) return 0;
   const ClsSet *rs = cls_fact_node(c, r);
   if (!rs || rs->all) return 0;
+  /* (the hooks are not asked for first: the split needs a class with a class method of the name, `own` below, and most
+     names have none, while a local may hold any of an app's classes. Not so for a name an instance method has:
+     mm_class_call_missing may refuse the call there, split or not) */
+  int nown = -1;
+  comp_name_responders_nodep(c, nm, 1, &nown);
+  if (nown == 0 && !ct_version_named(c, nm) && !an_user_defines_method(c, nm)) return 0;
   int n = 0, ncls = c->cls_fact_ncls;
   for (int k = 0; k < ncls && k < c->nclasses; k++) {
     if (!cls_set_has(rs, k + ncls)) continue;

@@ -686,6 +686,14 @@ dropped-file-ivar-set-test: $(SPINEL)
 
 test-run: dropped-file-ivar-set-test
 
+# A boxed receiver's freeze marks only the classes it can hold: a
+# String-or-nil's leaves a class no ivar rank. One of test-run's legs.
+.PHONY: freeze-poly-bound-test
+freeze-poly-bound-test: $(SPINEL)
+	@SPINEL="$(SPINEL)" sh tools/freeze_poly_bound_test.sh
+
+test-run: freeze-poly-bound-test
+
 # A Hash[untyped, untyped] seed takes a String-keyed Hash the program keeps
 # filling. One of test-run's legs.
 .PHONY: rbs-untyped-hash-alias-test

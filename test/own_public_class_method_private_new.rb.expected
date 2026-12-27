@@ -1,2 +1,4 @@
 false
 private method 'new' called for class K
+false
+private method 'new' called for class L

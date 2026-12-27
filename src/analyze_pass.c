@@ -23255,6 +23255,61 @@ static int widen_kwrest_arg_arrays(Compiler *c, Scope *m, int kwh) {
   }
   return ch;
 }
+/* The stores recorded on the boxed parameter p widen the containers that argument anode, of type at, hands it:
+   for a positional argument and a keyword's value alike. src_misfit: another argument of the call is stored too,
+   and does not fit. */
+static void widen_boxed_param_arg(Compiler *c, LocalVar *p, int anode, TyKind at, int src_misfit, int *changed, int *any_changed) {
+  /* A BOXED parameter hides the container from its callee, so the element
+     writes through it are checked here, against each caller's own. An
+     array the binding cannot widen, where a store of a known kind cannot
+     fit it, is marked for codegen, which refuses it: the store would
+     promote a copy the caller never sees. A boxed store is left to run
+     time, where it may well fit. */
+  if (p->type == TY_POLY && ty_is_array(at) && at != TY_POLY_ARRAY &&
+      ((p->boxed_push_elem != TY_UNKNOWN && p->boxed_push_elem != ty_array_elem(at)) || src_misfit)) {
+    int w = widen_arg_array(c, anode);
+    /* a new Array a builtin answers (`f([1].map { ... })`, through a
+       sequence or the arms of a conditional) is held by the parameter's
+       box alone: boxed as the general Array (box_lift_arr) */
+    int lift = nt_paren_single(c->nt, anode);
+    if (!w && !g_infer_optimistic && lift >= 0 && lift < c->node_cap && row_fresh(c, anode, RF_NIL | RF_LIFT)) {
+      if (!c->box_lift_arr[lift]) { c->box_lift_arr[lift] = 1; *changed = 1; }
+      w = -1;
+    }
+    *changed |= w > 0;
+    if (!w && (src_misfit || p->boxed_push_elem != TY_POLY) && c->store_misfit_arg && anode < c->node_cap)
+      c->store_misfit_arg[anode] = 1;
+  }
+  /* A boxed argument hides its arrays the same way, one step further:
+     they are followed back to where they are built, and each one the
+     store cannot fit widens there (widen_boxed_array_sources). */
+  if (p->type == TY_POLY && at == TY_POLY && p->boxed_known_elem != TY_UNKNOWN) {
+    wbas_share_step(changed, any_changed);
+    *changed |= widen_boxed_array_sources(c, anode, p->boxed_known_elem, 0);
+  }
+  if (p->type == TY_POLY && ty_is_hash(at) && at != TY_POLY_POLY_HASH &&
+      (p->boxed_store_key != TY_UNKNOWN || p->boxed_store_val != TY_UNKNOWN || src_misfit)) {
+    /* (a side nothing stored into, the kept side of a transform_keys! or
+       transform_values!, is the Hash's own) */
+    TyKind folded = at;
+    TyKind sk = p->boxed_store_key != TY_UNKNOWN ? p->boxed_store_key : ty_hash_key(at);
+    TyKind sv = p->boxed_store_val != TY_UNKNOWN ? p->boxed_store_val : ty_hash_val(at);
+    int fits = (p->boxed_store_key == TY_UNKNOWN && p->boxed_store_val == TY_UNKNOWN) ||
+               fold_evidence(&folded, 0, 0, sk, sv);
+    if (src_misfit || !fits || folded != at) *changed |= widen_arg_hash(c, anode);
+  }
+  /* ...and a boxed parameter of the caller handed on as it came holds
+     those Hashes too: the stores are recorded on it, for its own callers */
+  if (p->type == TY_POLY && at == TY_POLY &&
+      (p->boxed_store_key != TY_UNKNOWN || p->boxed_store_val != TY_UNKNOWN)) {
+    wbas_share_step(changed, any_changed);
+    *changed |= widen_hash_arg_for_store(c, anode, p->boxed_store_key, p->boxed_store_val);
+  }
+  /* a `replace` through it may store a default block: the caller's Hashes
+     are the general one */
+  if (p->type == TY_POLY && p->boxed_dproc_store && anode >= 0 && (ty_is_hash(at) || at == TY_POLY))
+    *changed |= widen_boxed_hash_sources(c, anode, 0);
+}
 static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, int argc) {
   if (mi < 0) return 0;
   const NodeTable *nt = c->nt;
@@ -23549,34 +23604,7 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
     }
     if (p->push_widened && p->type == TY_POLY_POLY_HASH && ty_is_hash(at))
       changed |= widen_arg_hash(c, anode);
-    /* A BOXED parameter hides the container from its callee, so the element
-       writes through it are checked here, against each caller's own. An
-       array the binding cannot widen, where a store of a known kind cannot
-       fit it, is marked for codegen, which refuses it: the store would
-       promote a copy the caller never sees. A boxed store is left to run
-       time, where it may well fit. */
-    if (p->type == TY_POLY && ty_is_array(at) && at != TY_POLY_ARRAY &&
-        ((p->boxed_push_elem != TY_UNKNOWN && p->boxed_push_elem != ty_array_elem(at)) || src_misfit)) {
-      int w = widen_arg_array(c, anode);
-      /* a new Array a builtin answers (`f([1].map { ... })`, through a
-         sequence or the arms of a conditional) is held by the parameter's
-         box alone: boxed as the general Array (box_lift_arr) */
-      int lift = nt_paren_single(c->nt, anode);
-      if (!w && !g_infer_optimistic && lift >= 0 && lift < c->node_cap && row_fresh(c, anode, RF_NIL | RF_LIFT)) {
-        if (!c->box_lift_arr[lift]) { c->box_lift_arr[lift] = 1; changed = 1; }
-        w = -1;
-      }
-      changed |= w > 0;
-      if (!w && (src_misfit || p->boxed_push_elem != TY_POLY) && c->store_misfit_arg && anode < c->node_cap)
-        c->store_misfit_arg[anode] = 1;
-    }
-    /* A boxed argument hides its arrays the same way, one step further:
-       they are followed back to where they are built, and each one the
-       store cannot fit widens there (widen_boxed_array_sources). */
-    if (p->type == TY_POLY && at == TY_POLY && p->boxed_known_elem != TY_UNKNOWN) {
-      wbas_share_step(&changed, &any_changed);
-      changed |= widen_boxed_array_sources(c, anode, p->boxed_known_elem, 0);
-    }
+    widen_boxed_param_arg(c, p, anode, at, src_misfit, &changed, &any_changed);
     /* ...and so do the values it takes from the method's other parameters */
     if (p->type == TY_POLY && at == TY_POLY)
       widen_boxed_arg_by_sources(c, m, p, argv, argc, &L, anode, &changed, &any_changed);
@@ -23595,28 +23623,6 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
         changed |= widen_boxed_array_sources(c, anode, e, 0);
       }
     }
-    if (p->type == TY_POLY && ty_is_hash(at) && at != TY_POLY_POLY_HASH &&
-        (p->boxed_store_key != TY_UNKNOWN || p->boxed_store_val != TY_UNKNOWN || src_misfit)) {
-      /* (a side nothing stored into, the kept side of a transform_keys! or
-         transform_values!, is the Hash's own) */
-      TyKind folded = at;
-      TyKind sk = p->boxed_store_key != TY_UNKNOWN ? p->boxed_store_key : ty_hash_key(at);
-      TyKind sv = p->boxed_store_val != TY_UNKNOWN ? p->boxed_store_val : ty_hash_val(at);
-      int fits = (p->boxed_store_key == TY_UNKNOWN && p->boxed_store_val == TY_UNKNOWN) ||
-                 fold_evidence(&folded, 0, 0, sk, sv);
-      if (src_misfit || !fits || folded != at) changed |= widen_arg_hash(c, anode);
-    }
-    /* ...and a boxed parameter of the caller handed on as it came holds
-       those Hashes too: the stores are recorded on it, for its own callers */
-    if (p->type == TY_POLY && at == TY_POLY &&
-        (p->boxed_store_key != TY_UNKNOWN || p->boxed_store_val != TY_UNKNOWN)) {
-      wbas_share_step(&changed, &any_changed);
-      changed |= widen_hash_arg_for_store(c, anode, p->boxed_store_key, p->boxed_store_val);
-    }
-    /* a `replace` through it may store a default block: the caller's Hashes
-       are the general one */
-    if (p->type == TY_POLY && p->boxed_dproc_store && anode >= 0 && (ty_is_hash(at) || at == TY_POLY))
-      changed |= widen_boxed_hash_sources(c, anode, 0);
     if (merged == TY_PROC) {
       /* every call's proc: the parameter answers what any of them returns
          (each call overwriting it flipped the slot round after round) */
@@ -23748,10 +23754,12 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
            on the caller's typed one) */
         if (p->push_widened && p->type == TY_POLY_ARRAY && ty_is_array(at)) at = TY_POLY_ARRAY;
         if (p->push_widened && p->type == TY_POLY_POLY_HASH && ty_is_hash(at)) at = TY_POLY_POLY_HASH;
-        if (!param_seed_holds_arg(c, p, val, at)) changed |= slot_take(c, p, at, val);
+        int held = param_seed_holds_arg(c, p, val, at);
+        if (!held) changed |= slot_take(c, p, at, val);
         changed |= bind_empty_hash_arg(c, p->type, val);
         if (p->push_widened && p->type == TY_POLY_ARRAY && at == TY_POLY_ARRAY) changed |= widen_arg_array(c, val);
         if (p->push_widened && p->type == TY_POLY_POLY_HASH && at == TY_POLY_POLY_HASH) changed |= widen_arg_hash(c, val);
+        if (!held) widen_boxed_param_arg(c, p, val, at, 0, &changed, &any_changed);
       }
     }
   }

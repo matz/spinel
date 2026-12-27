@@ -18314,6 +18314,25 @@ int cplan_missing_instance_class(Compiler *c, int id) {
   return ci >= 0 && instance_removed(c, id, ci, sym) ? ci : -1;
 }
 
+/* The classes whose method of the name the run may not have made where capture call id runs, and the version
+   cells that answer for each: the capture guard tests them (cplan_capture_guard), so ver_cells_settle keeps them */
+static void capture_presence_cells(Compiler *c, int id, const char *sym, CplanCaptureGuard *g) {
+  const char *mk = nt_str(c->nt, id, "name");
+  int mask = mk && sp_streq(mk, "public_method") ? core_bit_of_vis(SP_VIS_PUBLIC) : 7, ccap = 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    CplanPresence pr;
+    CplanCells cs;
+    if (presence_at(c, id, k, CT_REACH, sym, &pr) != PR_CELLS || !cplan_presence_cells(c, id, k, CT_REACH, sym, mask, &cs)) continue;
+    if (g->ncells == ccap) {
+      ccap = ccap ? 2 * ccap : 4;
+      g->cell_cls = sp_xrealloc(g->cell_cls, sizeof *g->cell_cls * (size_t)ccap);
+      g->cells = sp_xrealloc(g->cells, sizeof *g->cells * (size_t)ccap);
+    }
+    g->cell_cls[g->ncells] = k;
+    g->cells[g->ncells++] = cs;
+  }
+}
+
 /* See call_plan.h. */
 int cplan_missing_method(Compiler *c, int id, int cls) {
   int nd = 0, argc;
@@ -18784,22 +18803,7 @@ static void capture_root_visibility(Compiler *c, int id, const char *sym, CplanC
 CplanCaptureGuard cplan_capture_guard(Compiler *c, int id, int wrapper, const char *sym) {
   CplanCaptureGuard g = { .root_vis = -1 };
   capture_root_visibility(c, id, sym, &g);
-  /* (a class whose method of the name the run may not have made where the capture runs: its cells answer, as a
-     respond_to? of the name on the boxed value reads them, cplan_presence_list's PRL_BOXED) */
-  const char *mk = nt_str(c->nt, id, "name");
-  int mask = mk && sp_streq(mk, "public_method") ? core_bit_of_vis(SP_VIS_PUBLIC) : 7, ccap = 0;
-  for (int k = 0; k < c->nclasses; k++) {
-    CplanPresence pr;
-    CplanCells cs;
-    if (presence_at(c, id, k, CT_REACH, sym, &pr) != PR_CELLS || !cplan_presence_cells(c, id, k, CT_REACH, sym, mask, &cs)) continue;
-    if (g.ncells == ccap) {
-      ccap = ccap ? 2 * ccap : 4;
-      g.cell_cls = sp_xrealloc(g.cell_cls, sizeof *g.cell_cls * (size_t)ccap);
-      g.cells = sp_xrealloc(g.cells, sizeof *g.cells * (size_t)ccap);
-    }
-    g.cell_cls[g.ncells] = k;
-    g.cells[g.ncells++] = cs;
-  }
+  capture_presence_cells(c, id, sym, &g);
   int priv_cls = class_object_private_method(sym, 0) || class_object_private_method(sym, 1);
   g.class_value = !builtin_object_method_known(sym) && !object_instance_method_name(sym) &&
                   !priv_cls &&
@@ -18827,6 +18831,7 @@ CplanCaptureGuard cplan_capture_guard(Compiler *c, int id, int wrapper, const ch
   free(arms);
   return g;
 }
+
 
 /* See call_plan.h. */
 int cplan_capture_uses_default_missing(Compiler *c, int k) {
@@ -36315,6 +36320,28 @@ static void ver_settle_hook(Compiler *c, struct VerGuard *g) {
   }
 }
 
+/* (a Method's capture tests the version cells of the name on a boxed receiver: keep them as a respond_to?'s) */
+static void ver_capture_cells_keep(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  for (int m = 0; method_object_maker_names[m]; m++)
+    for (int id = an_calls_named_first(c, method_object_maker_names[m]); id >= 0; id = an_calls_named_next(id)) {
+      if (!scope_written(c, comp_scope_of(c, id))) continue;
+      int mi = cplan_method_call(c, id).mi;
+      int wd = mi >= 0 ? c->scopes[mi].def_node : -1;
+      const char *bs = wd >= 0 ? nt_str(nt, wd, "bam_sym") : NULL;
+      if (!bs) continue;
+      CplanCaptureGuard g = { .root_vis = -1 };
+      capture_presence_cells(c, id, bs, &g);
+      for (int k = 0; k < g.ncells; k++)
+        for (int i = 0; i < g.cells[k].n; i++) {
+          ver_cell_keep(c, g.cells[k].cell[i]);
+          if (g.cells[k].vis[i][0]) ver_cell_keep(c, g.cells[k].vis[i]);
+        }
+      free(g.cell_cls);
+      free(g.cells);
+    }
+}
+
 static void ver_forwarding_cells(Compiler *c, int keep);
 void ver_cells_settle(Compiler *c) {
   const NodeTable *nt = c->nt;
@@ -36384,6 +36411,7 @@ void ver_cells_settle(Compiler *c) {
   for (int id = any ? an_calls_named_first(c, SINGLETON_METHODS_NAME) : -1; id >= 0; id = an_calls_named_next(id))
     if (scope_written(c, comp_scope_of(c, id))) list_asks(c, id, ver_presence_keep, NULL);
   if (any) presence_readers(c, 1, ver_obj_presence_keep, NULL);
+  if (any) ver_capture_cells_keep(c);
   if (any && c->n_prepend_cells) guard_presence_cells_keep(c);
   /* (a conditional mixin's ancestry cell, which the ancestors walk tests: mixin_ancestry_cells) */
   for (int ci = 0; any && c->n_prepend_cells && ci < c->nclasses; ci++) {

@@ -12313,6 +12313,8 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
       if (bc >= 0) kref = comp_class_ref_from_core(c, bc);
     }
     if (kref != CLASS_REF_NONE) comp_node_set_class(c, kc, kref);
+    /* (a class test: a value is never a class whose header has not run, and the arm runs only where it is the class) */
+    nt_node_set_int(nt, kc, "class_test", 1);
     int kc2 = nt_clone_subtree(nt, kc);
     if (kref != CLASS_REF_NONE) comp_node_set_class(c, kc2, kref);
     int arm;

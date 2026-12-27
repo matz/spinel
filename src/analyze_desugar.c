@@ -60241,14 +60241,23 @@ static void cn_fold_definer_name(NodeTable *nt, int call) {
   nt_node_reset_keep_loc(nt, id, "SymbolNode");
   nt_node_set_str(nt, id, "value", name);
 }
+/* Does call `id` stand in a begin that a `retry` may run again? The class body its block would become runs once. */
+static int cn_site_retried(const NodeTable *nt, const int *parent, int id) {
+  for (int p = parent[id]; p >= 0; p = parent[p])
+    if (nt_kind(nt, p) == NK_BeginNode && nt_subtree_has_kind(nt, p, NK_RetryNode)) return 1;
+  return 0;
+}
 /* A Class.new or Module.new block's read of an outer local that holds a literal reads the literal: the class body the
    block becomes sees no local. A number, Symbol, true, false or nil has no identity to lose, nor has a String that is only
    interpolated; an Array, Hash or other String is put there only for the one read the program has of it, which runs once
    for each write. */
-static int cn_inline_literals(NodeTable *nt, const int *parent, int id, int par, int node, int level, int nested) {
+static int cn_inline_literals(Compiler *c, const int *parent, int id, int par, int node, int level, int nested) {
+  NodeTable *nt = (NodeTable *)c->nt;
   if (node < 0) return 0;
   NodeKind k = nt_kind(nt, node);
   if (k == NK_DefNode || nt_is_module_body_kind(k)) return 0;
+  /* (`defined?(x)` of the local answers "local-variable", which no literal does) */
+  if (k == NK_DefinedNode && nt_kind(nt, nt_paren_single(nt, nt_ref(nt, node, "value"))) == NK_LocalVariableReadNode) return 0;
   int changed = 0, once = 0;
   if (k == NK_LocalVariableReadNode && nt_int(nt, node, "depth", 0) > level) {
     CnLocalUse u;
@@ -60266,9 +60275,10 @@ static int cn_inline_literals(NodeTable *nt, const int *parent, int id, int par,
   int blk = nt_is_block_kind(k), loop = k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode, n = 0, ch;
   int *kids = NULL, cap = 0;
   for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); ) { SP_VEC_ENSURE(kids, cap, n + 1, 8); kids[n++] = ch; }
-  for (int i = 0; i < n; i++) changed |= cn_inline_literals(nt, parent, id, node, kids[i], level + blk, nested || blk || loop);
+  for (int i = 0; i < n; i++) changed |= cn_inline_literals(c, parent, id, node, kids[i], level + blk, nested || blk || loop);
   free(kids);
-  if (changed && k == NK_CallNode && nt_str(nt, node, "name") && is_define_method_name(nt_str(nt, node, "name"))) cn_fold_definer_name(nt, node);
+  if (changed && k == NK_CallNode && nt_str(nt, node, "name") && is_define_method_name(nt_str(nt, node, "name")) &&
+      !an_user_method_kinds(c, "define_method")) cn_fold_definer_name(nt, node);   /* (a program's own is given the String) */
   return changed;
 }
 /* `mod = Module.new do ... end` and right after it `include mod`, the one read of mod: the module is written where it is
@@ -60496,7 +60506,7 @@ int desugar_class_new_blocks(Compiler *c, HostStep *h) {
         }
       }
     }
-    if (!omitted) changed |= cn_inline_literals(nt, parent, id, blk, body, 0, 0);
+    if (!omitted && !cn_site_retried(nt, parent, id)) changed |= cn_inline_literals(c, parent, id, blk, body, 0, 0);
     /* a class body opens a scope of its own, a block does not: a body reading
        the surrounding locals stays a block */
     int reads_outer = cn_reads_outer_local(nt, body, 0) ||

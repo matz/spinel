@@ -527,6 +527,8 @@ Array, a Hash or another String must have that one read, not inside a nested
 block or loop (`names.each { |n| define_method(n) { n } }` reads `names`
 outside the `each` block), and no block or loop may stand between the write
 and the `Class.new`, which would then build several classes from one object.
+A local under `defined?`, and a `Class.new` in a `begin` whose rescue may
+`retry`, are refused as before.
 
 A non-constant superclass expression is refused in reachable code, with or
 without a block and regardless of the assignment target. Pruned scopes are

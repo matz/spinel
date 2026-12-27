@@ -112,7 +112,8 @@ int emit_call_proc_literal_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
    has), at_cls and at_side the receiver class and side it asks there
    (refl_at, cplan_list_omits). */
 enum { REFL_SHOWN = 1, REFL_ROW = 2, REFL_OWN = 4, REFL_OBJ = 8 };
-typedef struct { char **v; unsigned char *show; int n, cap, at, at_cls, vis_mask; unsigned at_side; } ReflNames;
+/* slot: v by name, open-addressed (refl_find), once the list is long */
+typedef struct { char **v; unsigned char *show; int n, cap, at, at_cls, vis_mask; unsigned at_side; int *slot, nslot; } ReflNames;
 /* The classes a `k.new(...)` switch gives an ArgumentError arm, grouped by
    message so each message is emitted once. */
 typedef struct { char msg[256]; int *cis; int ncis; } CtorArityArm;
@@ -466,6 +467,7 @@ void refl_free(ReflNames *r);
    not known ahead of time. */
 int emit_super_instance_method_list(Compiler *c, int id, const Scope *s, const char *name, const char *cls,
                                     const char *inherit, Buf *b);
+int refl_find(const ReflNames *r, const char *m);   /* where r holds m, -1 for none */
 int refl_note(ReflNames *r, const char *m, int show);   /* r holds m once (1 when it was new) */
 void refl_own_instance_methods(Compiler *c, int ci, int pub, int prot, int priv, int with_modules, ReflNames *r);
 int emit_ctor_new_with_proc(Compiler *c, int id, int ci, const char *rtid, Buf *b);

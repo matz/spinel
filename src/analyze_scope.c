@@ -13019,7 +13019,7 @@ static BodyMix *body_mixins(Compiler *c, int ci, int body, int only_stmt, unsign
       if (actual >= 0 && (string_prepend || (body >= 0 && actual != body && par_list_in_body(c, actual, body)))) list = actual;
     }
     if (mod < 0) mod = -1;
-    if (mx[i].kind != LR_PREPEND) np = module_prepend_list(c, mod, pre, 64);
+    np = module_prepend_list(c, mod, pre, 64);
     if (k + 1 + np > cap) {
       cap = (k + 1 + np) * 2;
       v = sp_xrealloc(v, sizeof *v * (size_t)cap);

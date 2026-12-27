@@ -251,3 +251,23 @@ This rule applies only when you give `--ext-class`.
 - Example: in the `spinatra` example, the Hash of the headers has
   String keys and String values. A loaded file stores
   `headers["x-posts"] = "3"`. With the Integer `3`, it gets `TypeError`.
+
+### 3.13 Call a method of a module of the run time in code that the interpreter runs
+
+- **Rule.** When a method body includes or prepends a module that its
+  caller gives, call the methods of that module only in a file that the
+  app loads.
+- **Reason.** The build gives such an `include` or `prepend` to the
+  interpreter, and the interpreter alone has the module among the
+  ancestors of the class. The compiled part does not find its methods,
+  and a call there raises `NoMethodError`.
+- **No error tells these cases.** In the compiled part, a method of the
+  class runs in place of a method of the module with the same name. A
+  prepended method does not run there. `is_a?`, `include?`,
+  `respond_to?`, `ancestors` and `case` with `when` answer with no
+  module there.
+- Do not pass a builtin module such as `Comparable` in this way. Write
+  `include Comparable` in the class body.
+- Example: `def self.helpers(*mods) = include(*mods)` in the compiled
+  part, and `Page.helpers(Emphasis)` in a file that the app loads. A
+  route in that file calls a method of `Emphasis`.

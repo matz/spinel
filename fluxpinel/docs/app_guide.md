@@ -271,3 +271,28 @@ This rule applies only when you give `--ext-class`.
 - Example: `def self.helpers(*mods) = include(*mods)` in the compiled
   part, and `Page.helpers(Emphasis)` in a file that the app loads. A
   route in that file calls a method of `Emphasis`.
+
+### 3.14 Give a loaded file its own instance variables
+
+- **Rule.** In a file that the app loads, write only the instance
+  variables that the compiled class does not name. Change a variable of
+  the compiled class with a method of that class.
+- **Reason.** A variable that the compiled class names is a field of a
+  C type in the object. The interpreter has no conversion to that type,
+  and a write raises `NotImplementedError`. The interpreter keeps a
+  variable with any other name on the object.
+- **No error tells these cases.** The compiled part does not see a
+  variable that a loaded file has set. These places of the compiled
+  part answer with no such variable:
+  - `instance_variables`, `instance_variable_get` and
+    `instance_variable_defined?`
+  - `inspect`
+  - a copy of the object by `dup`, by `clone` or through Marshal
+- In a loaded file, `instance_variables` lists the variable, and `dup`
+  and `clone` keep it.
+- Do not copy the object in the compiled part after a loaded file has
+  set a variable. An app that makes a copy of itself for each request
+  (`dup.call(env)`) loses the variables of the copy.
+- Example: in the `spinatra` example, a helper of the app has a memo,
+  `def user = @user ||= find_user`. The compiled class has `@status`,
+  so the app calls `status 404` and does not write `@status = 404`.

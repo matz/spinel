@@ -123,9 +123,10 @@ alone has the methods of the settings and of the helpers.
   `settings.title`.
 - Call a method of a helper in the app only. The compiled part does not
   see the module.
-- Do not write an instance variable in the app. A helper with a memo,
-  such as `def user = @user ||= find_user`, raises
-  `NotImplementedError`.
+- Do not write an instance variable of the framework in the app. A
+  write of `@status` raises `NotImplementedError`. Call `status 404`.
+  A variable of the app alone works, such as the memo of a helper:
+  `def user = @user ||= find_user`.
 - Give a String as the value of a header: `headers["x-posts"] = "3"`.
   The Hash of the headers is one of the compiled part, with String keys
   and String values. `headers "x-posts" => 3` takes each kind of value.

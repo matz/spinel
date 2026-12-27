@@ -13939,6 +13939,11 @@ static int desugar_missing_method_obj(Compiler *c) {
 /* The conversions a run-time conversion makes through the bridge (sp_obj_conv_sw, emit_conv_bridge) that a
    method_missing of the program may answer, as CRuby's rb_check_funcall calls it */
 static const char *const conv_mm_names[] = { "to_int", "to_i", "to_f", "to_str", "to_hash", "to_r", "to_c", "to_sym", NULL };
+/* Is it the name of a conversion a builtin makes of an object, by a method's function and with no block? */
+static int name_is_implicit_conv(const char *nm) {
+  for (int i = 0; conv_mm_names[i]; i++) if (sp_streq(nm, conv_mm_names[i])) return 1;
+  return sp_streq(nm, "to_proc") || sp_streq(nm, "to_regexp") || sp_streq(nm, "to_path");
+}
 /* Does the program convert a value anywhere through the bridge, or call a conversion by its name? As the reachability
    pass reads the program for the bridge's rows (uses_kconv and the flags after it): without one no row calls a
    method_missing, and no class needs a method for it. Asked once for the program, not for each class. */
@@ -37314,7 +37319,8 @@ static int pf_alias_wanted(Compiler *c, const Scope *src) {
     const ClassInfo *cls = &c->classes[k];
     for (int i = 0; i < cls->naliases; i++)
       if (cls->alias_old[i] && cls->alias_new[i] && sp_streq(cls->alias_old[i], src->name) &&
-          !(cls->alias_sg && cls->alias_sg[i]) == !src->is_cmethod && pf_wanted(c, cls->alias_new[i], src)) return 1;
+          !(cls->alias_sg && cls->alias_sg[i]) == !src->is_cmethod &&
+          (pf_wanted(c, cls->alias_new[i], src) || (!src->is_cmethod && name_is_implicit_conv(cls->alias_new[i])))) return 1;
   }
   return 0;
 }
@@ -38023,9 +38029,9 @@ int make_yield_proc_forms(Compiler *c) {
                   (sp_streq(src->name, "to_s") || sp_streq(src->name, "inspect"));
     /* so does the conversion Kernel#Array and a splat ask of a boxed object (emit_obj_to_a_dispatch,
        emit_obj_to_ary_dispatch): a `def to_a = super.reverse` yields, as its super passes the block on */
-    int conv = src->class_id >= 0 && !src->is_cmethod && src->nparams == 0 &&
-               (sp_streq(src->name, "to_a") || sp_streq(src->name, "to_ary") ||
-                (sp_streq(src->name, "to_sym") && warn_category_may_convert(c)));   /* (warn's category, by the bridge) */
+    int conv = src->class_id >= 0 && !src->is_cmethod &&
+               ((src->nparams == 0 && (sp_streq(src->name, "to_a") || sp_streq(src->name, "to_ary"))) ||
+                name_is_implicit_conv(src->name));   /* (a builtin's implicit conversion, by a bridge) */
     /* Class-valued Hash operands are converted without the merge block. */
     if (src->is_cmethod && sp_streq(src->name, "to_hash")) conv = 1;
     /* a reopened builtin exception's method runs by a dispatch on the exception's class, never spliced */

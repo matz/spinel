@@ -1,0 +1,34 @@
+Integer: 2
+Array#[]: 3
+Array.new: [0, 0]
+Float: 2.5
+String: "as"
+File.join: "a/s"
+**: {a: 1}
+Hash: {a: 1}
+merge: {b: 2, a: 1}
+&: 5
+Rational: (3/1)
+Complex: (0+3i)
+path: "s"
+boxed: 2
+boxed **: {a: 1}
+{b: 2, a: 1}
+{a: 1}
+[0, 1, 2]
+1
+2
+2
+3
+"ami"
+3
+7
+:blk
+4
+4
+"4"
+"abcabcabcabc"
+5
+5
+(2/1)
+{a: 1}

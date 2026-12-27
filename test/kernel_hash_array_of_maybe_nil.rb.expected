@@ -1,0 +1,29 @@
+s: TypeError: can't convert Bs to Hash (Bs#to_hash gives String)
+i: TypeError: can't convert Bi to Hash (Bi#to_hash gives Integer)
+n: TypeError: can't convert Bn into Hash
+h: {a: 1}
+y: TypeError: can't convert By to Hash (By#to_hash gives String)
+g: {a: 1}
+s: {}
+i: {}
+n: {}
+h: {}
+y: {}
+g: {}
+as: TypeError: can't convert As to Array (As#to_a gives String)
+ai: TypeError: can't convert Ai to Array (Ai#to_a gives Integer)
+an: [An]
+ah: [1]
+ay: TypeError: can't convert Ay to Array (Ay#to_a gives String)
+ag: [1]
+as: []
+ai: []
+an: []
+ah: []
+ay: []
+ag: []
+{b: 1, c: 2}
+{}
+{b: 1, c: 2}
+{}
+{z: :z}

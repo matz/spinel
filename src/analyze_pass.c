@@ -21305,6 +21305,11 @@ static int widen_bam_call_elem_sources(Compiler *c, int v, TyKind elem, int dept
   }
   return ch;
 }
+/* What a builtin call on an Array or a Hash hands on of its receiver's elements (a Hash's: its values): one of them
+   (`dig(k)`, `shift`), a new container of them (`select`, `merge`, a Hash's pair), a list of a Hash's pairs (`to_a`),
+   whose own elements they are, or none. */
+enum { HO_NONE, HO_ELEM, HO_SAME, HO_NESTED };
+static int elem_hand_on(Compiler *c, int v);
 static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int depth) {
   const NodeTable *nt = c->nt;
   /* Only once the optimistic rounds have settled: a slot is boxed for a
@@ -21426,6 +21431,8 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
     return ch | widen_boxed_elem_sources_at(c, r, elem_read_index(c, v), elem, depth + 1) |
            widen_call_value_elem_sources(c, r, elem_read_index(c, v), elem, depth + 1);
   }
+  /* (`h.dig(k)`, `rows.shift`: an element too) */
+  if (elem_hand_on(c, v) == HO_ELEM) return widen_boxed_elem_sources(c, r, elem, depth + 1);
   int bcall = cplan_builtin_call(c, v);
   int mi = bcall ? -1 : backprop_call_target(c, v);
   TyKind crt = r >= 0 ? infer_type(c, r) : TY_UNKNOWN;
@@ -21625,11 +21632,12 @@ static int widen_param_elem_sources(Compiler *c, int r, int ix, TyKind elem, int
    (widen_param_elem_sources). (Kept by the element read's own record,
    wbas_seen's arrays one.) */
 static int widen_block_row_sources(Compiler *c, int r, TyKind elem, int depth);
+static int widen_handed_on_elem_sources(Compiler *c, int r, TyKind elem, int depth);
 static int widen_boxed_elem_sources_at(Compiler *c, int r, int ix, TyKind elem, int depth) {
   if (ix == ELEM_ANY) return widen_boxed_elem_sources(c, r, elem, depth);
   if (depth > 6) return 0;
   return widen_param_elem_sources(c, r, ix, elem, depth) | widen_elem_literal_sources(c, r, elem, depth) |
-         widen_block_row_sources(c, r, elem, depth);
+         widen_block_row_sources(c, r, elem, depth) | widen_handed_on_elem_sources(c, r, elem, depth);
 }
 
 /* The same for the arrays that are elements of the container `r` (the
@@ -21691,9 +21699,84 @@ slow:
     if (nt_paren_single(nt, nt_ref(nt, w, "value")) == lit) return local_rows_added(c, w);
   return 0;
 }
+enum { HO_ARRAY = 1, HO_HASH = 2, HO_BLOCK = 4, HO_PLAIN = 8 };
+static const struct { const char *name; int on, min, max, what; } elem_hand_ons[] = {
+  { "dig", HO_ARRAY | HO_HASH, 1, 1, HO_ELEM }, { "delete", HO_HASH, 1, 1, HO_ELEM },
+  { "delete_at", HO_ARRAY, 1, 1, HO_ELEM }, { "at", HO_ARRAY, 1, 1, HO_ELEM },
+  { "shift", HO_ARRAY, 0, 0, HO_ELEM }, { "pop", HO_ARRAY, 0, 0, HO_ELEM }, { "sample", HO_ARRAY, 0, 0, HO_ELEM },
+  { "values", HO_HASH, 0, 0, HO_SAME }, { "values_at", HO_ARRAY | HO_HASH, 0, 127, HO_SAME },
+  { "fetch_values", HO_ARRAY | HO_HASH, 0, 127, HO_SAME }, { "slice", HO_HASH, 0, 127, HO_SAME },
+  { "except", HO_HASH, 0, 127, HO_SAME }, { "merge", HO_HASH, 0, 127, HO_SAME },
+  { "to_h", HO_HASH | HO_PLAIN, 0, 0, HO_SAME }, { "transform_keys", HO_HASH, 0, 1, HO_SAME },
+  { "select", HO_ARRAY | HO_HASH | HO_BLOCK, 0, 0, HO_SAME }, { "filter", HO_ARRAY | HO_HASH | HO_BLOCK, 0, 0, HO_SAME },
+  { "reject", HO_ARRAY | HO_HASH | HO_BLOCK, 0, 0, HO_SAME }, { "find_all", HO_ARRAY | HO_BLOCK, 0, 0, HO_SAME },
+  { "sort_by", HO_ARRAY | HO_BLOCK, 0, 0, HO_SAME }, { "compact", HO_ARRAY | HO_HASH, 0, 0, HO_SAME },
+  { "first", HO_ARRAY, 1, 1, HO_SAME }, { "last", HO_ARRAY, 1, 1, HO_SAME }, { "shift", HO_ARRAY, 1, 1, HO_SAME },
+  { "pop", HO_ARRAY, 1, 1, HO_SAME }, { "sample", HO_ARRAY, 1, 1, HO_SAME }, { "take", HO_ARRAY, 1, 1, HO_SAME },
+  { "drop", HO_ARRAY, 1, 1, HO_SAME }, { "slice", HO_ARRAY, 2, 2, HO_SAME }, { "[]", HO_ARRAY, 2, 2, HO_SAME },
+  { "reverse", HO_ARRAY, 0, 0, HO_SAME }, { "rotate", HO_ARRAY, 0, 1, HO_SAME }, { "shuffle", HO_ARRAY, 0, 1, HO_SAME },
+  { "sort", HO_ARRAY, 0, 0, HO_SAME }, { "uniq", HO_ARRAY, 0, 0, HO_SAME }, { "to_a", HO_ARRAY, 0, 0, HO_SAME },
+  { "entries", HO_ARRAY, 0, 0, HO_SAME }, { "+", HO_ARRAY, 1, 1, HO_SAME }, { "|", HO_ARRAY, 1, 1, HO_SAME },
+  { "shift", HO_HASH, 0, 0, HO_SAME }, { "first", HO_HASH, 0, 0, HO_SAME },
+  { "to_a", HO_HASH, 0, 0, HO_NESTED }, { "entries", HO_HASH, 0, 0, HO_NESTED }, { "sort", HO_HASH, 0, 0, HO_NESTED },
+  { "first", HO_HASH, 1, 1, HO_NESTED }, { "sort_by", HO_HASH | HO_BLOCK, 0, 0, HO_NESTED },
+};
+/* (which: elem_hand_ons's row for the receiver's kind, the arguments and the block) */
+static int elem_hand_on(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  const char *nm = v >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "name") : NULL;
+  int r = nm ? nt_ref(nt, v, "receiver") : -1, an = 0;
+  if (r < 0) return HO_NONE;
+  nt_call_args(nt, v, &an);
+  int blk = nt_ref(nt, v, "block") >= 0, what = HO_NONE;
+  TyKind rt = infer_type(c, r);
+  int on = ty_is_array(rt) ? HO_ARRAY : ty_is_hash(rt) ? HO_HASH : 0;
+  for (size_t i = 0; on && i < sizeof elem_hand_ons / sizeof elem_hand_ons[0] && !what; i++)
+    if ((elem_hand_ons[i].on & on) && an >= elem_hand_ons[i].min && an <= elem_hand_ons[i].max &&
+        !((elem_hand_ons[i].on & HO_BLOCK) && !blk) && !((elem_hand_ons[i].on & HO_PLAIN) && blk) &&
+        sp_streq(elem_hand_ons[i].name, nm))
+      what = elem_hand_ons[i].what;
+  /* (a method the program defines on the builtin's class answers what it answers) */
+  if (what && !cplan_builtin_call(c, v) && (backprop_call_target(c, v) >= 0 || cplan_user_fresh(c, v).mi >= 0)) return HO_NONE;
+  return what;
+}
+/* The arrays that are elements of the container `r` where r, or a value the local r reads is written, is a call that
+   hands on another container's elements (elem_hand_on). */
+static int widen_handed_on_elem_sources(Compiler *c, int r, TyKind elem, int depth) {
+  const NodeTable *nt = c->nt;
+  int ch = 0;
+  r = nt_paren_single(nt, r);
+  if (r < 0 || depth > 6) return 0;
+  if (nt_kind(nt, r) == NK_LocalVariableReadNode) {
+    const char *nm = nt_str(nt, r, "name");
+    Scope *sc = nm ? comp_scope_of(c, r) : NULL;
+    int si = sc ? (int)(sc - c->scopes) : -1;
+    for (int w = sc ? comp_lvw_first_valued(c, si, nm) : -1; w >= 0; w = comp_lvw_next_valued(c, w, si, nm)) {
+      int v = nt_paren_single(nt, nt_ref(nt, w, "value"));
+      if (v >= 0 && nt_kind(nt, v) == NK_CallNode) ch |= widen_handed_on_elem_sources(c, v, elem, depth + 1);
+    }
+    return ch;
+  }
+  if (nt_kind(nt, r) != NK_CallNode) return 0;
+  if (elem_hand_on(c, r) == HO_SAME) {
+    ch = widen_boxed_elem_sources(c, nt_ref(nt, r, "receiver"), elem, depth + 1);
+    /* (the other operand's too) */
+    const char *nm = nt_str(nt, r, "name");
+    if (sp_streq(nm, "merge") || sp_streq(nm, "+") || sp_streq(nm, "|")) {
+      int an = 0;
+      const int *av = nt_call_args(nt, r, &an);
+      for (int i = 0; i < an; i++) ch |= widen_boxed_elem_sources(c, av[i], elem, depth + 1);
+    }
+    return ch;
+  }
+  /* (`h.to_a[0]`) */
+  int in = elem_read_call(nt, r) ? nt_paren_single(nt, nt_ref(nt, r, "receiver")) : -1;
+  if (in >= 0 && elem_hand_on(c, in) == HO_NESTED) ch = widen_boxed_elem_sources(c, nt_ref(nt, in, "receiver"), elem, depth + 1);
+  return ch;
+}
 static int widen_boxed_elem_sources_1(Compiler *c, int r, TyKind elem, int depth) {
   return widen_param_elem_sources(c, r, ELEM_ANY, elem, depth) | widen_elem_literal_sources(c, r, elem, depth) |
-         widen_block_row_sources(c, r, elem, depth);
+         widen_block_row_sources(c, r, elem, depth) | widen_handed_on_elem_sources(c, r, elem, depth);
 }
 /* The rows a builder's block answers, of the builders `r` can be
    (`Array.new(2) { Box.new(Array.new(2, 0)).v }`, a map's): each widened

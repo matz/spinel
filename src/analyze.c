@@ -47985,8 +47985,9 @@ static int kwt_time_singleton_def(Compiler *c, LowerCtx *lc, int d) {
    keyword emitters read the written names alone, and h was never evaluated.
    `any`: a list with no `**`, or with a key that is no Symbol, too, whose
    call raises: a `&blk` runs and converts after the values, as in CRuby,
-   and the block, which nothing calls, goes. */
-static void kwt_gather_keywords(Compiler *c, int id, int any) {
+   and the block, which nothing calls, goes. `sc`: the call's scope, after the
+   lowering ran (NULL in it). */
+static void kwt_gather_keywords(Compiler *c, int id, int any, Scope *sc) {
   NodeTable *nt = (NodeTable *)c->nt;
   int an = nt_ref(nt, id, "arguments"), n = 0, en = 0, splats = 0;
   const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
@@ -48012,7 +48013,7 @@ static void kwt_gather_keywords(Compiler *c, int id, int any) {
     snprintf(tn, sizeof tn, "__kwtb%d", nt->count);
     be = sd_bcall(nt, "__blk_conv", -1, &be, 1);
     c->uses_blk_conv = 1;
-    int st[3] = { kwb_lv(nt, NULL, tn, hash), be, kwb_lv(nt, NULL, tn, -1) };
+    int st[3] = { kwb_lv(nt, sc, tn, hash), be, kwb_lv(nt, sc, tn, -1) };
     hash = kwb_seq(nt, st, 3);
   }
   if (blk >= 0) nt_node_set_ref(nt, id, "block", -1);
@@ -48061,7 +48062,7 @@ static int kwt_row(Compiler *c, LowerCtx *lc, int id) {
   int unknown = kwt_unknown_key(nt, row, id);
   if (unknown && kwt_time_taken(c, lc, nm)) return -1;
   int first = nt->count;
-  kwt_gather_keywords(c, id, unknown);
+  kwt_gather_keywords(c, id, unknown, NULL);
   comp_grow_node_arrays(c);
   for (int j = first; j < nt->count; j++) {
     c->nscope[j] = c->nscope[id];
@@ -48100,11 +48101,18 @@ static int kwt_arm_row(Compiler *c, int id, const char *cnm) {
 int an_time_kwsplat_split(Compiler *c, int call) {
   NodeTable *nt = (NodeTable *)c->nt;
   const char *nm = nt_str(nt, call, "name");
-  if (!kwt_is_time_const(nt, nt_ref(nt, call, "receiver")) || nt_ref(nt, call, "block") >= 0 ||
-      c->nscope[call] < 0 || !kwt_leaf_args(nt, call)) return 0;
+  if (!kwt_is_time_const(nt, nt_ref(nt, call, "receiver")) || c->nscope[call] < 0) return 0;
   int row = kwt_arm_row(c, call, nm);
   if (row < 0) return 0;
+  int unknown = kwt_unknown_key(nt, row, call);   /* (raises: its block goes, as nothing calls it) */
+  if (!unknown && nt_ref(nt, call, "block") >= 0) return 0;
   int base = nt->count;
+  /* (keywords the lowering left as written, as a `Time` of the program's might take them: a key that the core
+     class does not take, or one beside a `**h`) */
+  kwt_gather_keywords(c, call, unknown, comp_scope_of(c, call));
+  comp_grow_node_arrays(c);
+  for (int j = base; j < nt->count; j++) c->nscope[j] = c->nscope[call];
+  if (!kwt_leaf_args(nt, call)) return 0;
   long long line = nt_int(nt, call, "node_line", 0), file = nt_int(nt, call, "node_file", 0);
   int orphan = kwb_optional_split(c, call, kwt_rows[row], &kwt_arity[row], comp_scope_of(c, call));
   if (orphan < 0) return 0;

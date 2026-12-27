@@ -701,8 +701,9 @@ static void lazy_pipe_bind_hoisted_src(LazyPipeCtx *P) {
   Repr hr = repr_of(c, hn);
   if (hr.kind == RK_BOXED) buf_puts(&ub, lr.p);
   else emit_unbox_text(c, hr.as_ty, lr.p, &ub);
-  /* (the pipeline walks a Range literal's ends, which the kept Range's are) */
-  if (hn == P->lazy_src && nt_kind(nt, P->lazy_src) == NK_RangeNode) {
+  /* (the pipeline walks a Range literal's ends, which the kept Range's are; a boxed one, whose kind the run
+     decides, it streams whole: lazy_pipe_classify_src) */
+  if (hn == P->lazy_src && nt_kind(nt, P->lazy_src) == NK_RangeNode && hr.kind != RK_BOXED) {
     int rl = nt_ref(nt, P->lazy_src, "left"), rr = nt_ref(nt, P->lazy_src, "right");
     /* (an end the analysis boxed, a promoted Integer, reads boxed) */
     if (rl >= 0)

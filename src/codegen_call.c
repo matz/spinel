@@ -2115,7 +2115,7 @@ void emit_io_responds(Compiler *c, int tv, const CplanIOArms *io, const char *al
 static void emit_io_vis_msg(int vis, const char *name, const char *handle, Buf *b) {
   buf_printf(b, "sp_str_concat3((&(\"\\xff\" \"%s method '%s' called for an instance of \")[1]), "
                 "sp_io_kind_name(%s), NULL)",
-             vis == SP_VIS_PRIVATE ? "private" : "protected", name, handle);
+             vis == SP_VIS_PRIVATE ? "private" : "protected", c_lit_text(name), handle);
 }
 /* The builtin's own emission of typed IO call `id` on the handle in _r<tv>,
    with the reopenings out of sight, or NULL when it does not fit the call's
@@ -3261,7 +3261,7 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
                        !nt_argv_has(nt, argv, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING);
       buf_printf(b, " case %d: sp_raise_cls(\"NoMethodError\", %s((&(\"\\xff\" \"%s method '%s' called for %s %s\")[1]), _t%d",
                  ccls8[i], stage_args ? "sp_stage_recv_args_msg" : "sp_stage_recv_msg",
-                 vis == SP_VIS_PRIVATE ? "private" : "protected", name,
+                 vis == SP_VIS_PRIVATE ? "private" : "protected", c_lit_text(name),
                  comp_class_is_module(c, vk) ? "module" : "class", cn ? cn : "?", tv);
       if (stage_args) {
         buf_printf(b, ", %d, (sp_RbVal[]){", argc);
@@ -5335,7 +5335,7 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
     const int *av = aa >= 0 ? nt_arr(nt, aa, "arguments", &an) : NULL;
     emit_dsend_miss_args(c, arm, av, an, &ab);
     buf_printf(b, "case %d: { %ssp_raise_nomethod(sp_nomethod_msg(\"%s\", %s)); _r%d = sp_box_nil(); break; }\n",
-               comp_sym_intern(c, nm), ab.p ? ab.p : "", nm, sb.p ? sb.p : "sp_box_nil()", t);
+               comp_sym_intern(c, nm), ab.p ? ab.p : "", c_lit_text(nm), sb.p ? sb.p : "sp_box_nil()", t);
     free(sb.p); free(ab.p);
     seen[(*nseen)++] = comp_sym_intern(c, nm);
     return;
@@ -10678,7 +10678,7 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
   buf_puts(b, arms.p);
   if (uni && !pspan)
     buf_printf(b, " sp_raise_cls(\"ArgumentError\", sp_sprintf(\"wrong number of arguments (given %%lld) for %s\","
-                  " (long long)_t%d->len)); break;", name, atmp[0]);
+                  " (long long)_t%d->len)); break;", c_fmt_text(name), atmp[0]);
   /* (CRuby's message for a count outside the counts the builtins take) */
   else buf_printf(b, " sp_raise_arity(_t%d->len, %d, %d, 0); break;", atmp[0], lo, hi);
   free(arms.p);
@@ -12168,12 +12168,7 @@ TyKind poly_arg_temp_ty(Compiler *c, const char *name, int pos_argc, int v) {
 /* `sp_raise_cls("ArgumentError", msg);` with msg a C string literal: a
    keyword's #inspect in it (`unknown keyword: "s"`) carries quotes. */
 void emit_poly_arity_raise(Buf *b, const char *msg) {
-  buf_puts(b, "sp_raise_cls(\"ArgumentError\", \"");
-  for (const char *q = msg; q && *q; q++) {
-    if (*q == '"' || *q == '\\') buf_puts(b, "\\");
-    buf_printf(b, "%c", *q);
-  }
-  buf_puts(b, "\");");
+  buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"%s\");", msg ? c_lit_text(msg) : "");
 }
 
 /* How a poly-dispatch arm takes the call's argument count: 1 binds it, -1
@@ -20241,30 +20236,39 @@ static int emit_hash_new_arg_guard_impl(Compiler *c, int id, Buf *b, int boxed) 
   if (!cplan_hash_new(c, id, 0)) return 0;
   int argc; const int *argv = nt_call_args(nt, id, &argc);
   int npos = argc;
-  char msg[256]; msg[0] = 0;
+  Buf msg = {0};
   if (nt_argv_kwh(nt, argv, argc) >= 0) {
     npos = argc - 1;
     int en = 0; const int *el = nt_arr(nt, argv[argc - 1], "elements", &en);
-    char keys[200]; keys[0] = 0;
+    Buf keys = {0};
     int nbad = 0;
     for (int e = 0; e < en; e++) {
       int key = nt_kind(nt, el[e]) == NK_AssocNode ? nt_ref(nt, el[e], "key") : -1;
-      const char *kn = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
-      if (!kn) return 0;   /* a `**h` or a computed key: the run time's to judge */
-      if (sp_streq(kn, "capacity")) continue;
-      size_t kl = strlen(keys);
-      snprintf(keys + kl, sizeof keys - kl, "%s:%s", nbad ? ", " : "", kn);
-      nbad++;
+      int is_sym = key >= 0 && nt_kind(nt, key) == NK_SymbolNode;
+      const char *at = is_sym ? "value" : "content";
+      const char *kn = is_sym || (key >= 0 && nt_kind(nt, key) == NK_StringNode) ? nt_str(nt, key, at) : NULL;
+      if (!kn) { free(keys.p); return 0; }   /* a `**h` or a computed key: the run time's to judge */
+      if (is_sym && sp_streq(kn, "capacity")) continue;
+      size_t kl = nt_str_len(nt, key, at);
+      int again = 0;   /* (a key given twice is one) */
+      for (int p = 0; p < e && !again; p++) {
+        int pk = nt_ref(nt, el[p], "key");
+        again = nt_kind(nt, pk) == nt_kind(nt, key) && nt_str_len(nt, pk, at) == kl && !memcmp(nt_str(nt, pk, at), kn, kl);
+      }
+      if (again) continue;
+      if (nbad++) buf_puts(&keys, ", ");
+      buf_kw_key(&keys, kn, kl, is_sym);
     }
-    if (nbad) snprintf(msg, sizeof msg, "unknown keyword%s: %s", nbad > 1 ? "s" : "", keys);
+    if (nbad) buf_printf(&msg, "unknown keyword%s: %s", nbad > 1 ? "s" : "", keys.p);
+    free(keys.p);
   }
   int arity_err = 0;
-  if (!msg[0] && npos >= 1 && nt_ref(nt, id, "block") >= 0 &&
+  if (!msg.len && npos >= 1 && nt_ref(nt, id, "block") >= 0 &&
       nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode) {
-    snprintf(msg, sizeof msg, "wrong number of arguments (given %d, expected 0)", npos);
+    buf_printf(&msg, "wrong number of arguments (given %d, expected 0)", npos);
     arity_err = 1;
   }
-  if (!msg[0]) return 0;
+  if (!msg.len) return 0;
   int hcap = arity_err ? nt_ref(nt, id, "hash_capacity") : -1;
   Repr rtyr = repr_of(c, id);
   TyKind rty = rtyr.as_ty;
@@ -20272,17 +20276,11 @@ static int emit_hash_new_arg_guard_impl(Compiler *c, int id, Buf *b, int boxed) 
   buf_puts(b, "({ ");
   emit_raise_operands(c, id, 0, 0, b);
   if (hcap >= 0) emit_hash_new_capacity_check(c, hcap, b);
-  buf_puts(b, "sp_raise_cls(\"ArgumentError\", \"");
-  for (const char *q = msg; *q; q++) {
-    if (*q == '"' || *q == '\\') buf_printf(b, "\\%c", *q);
-    else if ((unsigned char)*q < 0x20) buf_printf(b, "\\%03o", (unsigned char)*q);
-    else buf_printf(b, "%c", *q);
-  }
-  buf_puts(b, "\"); ");
+  buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"%s\"); ", c_lit_text(msg.p));
+  free(msg.p);
   if (boxed) buf_puts(b, "sp_box_nil(); })");
   else if (hn) buf_printf(b, "sp_%sHash_new(); })", hn);
-  else if (rty == TY_UNKNOWN) buf_puts(b, "(void *)0; })");
-  else if (rtyr.kind == RK_BOXED || !dv) buf_puts(b, "sp_box_nil(); })");
+  else if (rtyr.kind == RK_BOXED || rty == TY_UNKNOWN || !dv) buf_puts(b, "sp_box_nil(); })");
   else buf_printf(b, "%s; })", dv);
   return 1;
 }
@@ -21579,7 +21577,7 @@ static int emit_cmethod_vis_refusal(Compiler *c, int id, const CplanVisRefusal *
   int tv = emit_vis_operands(c, id, vr->vrecv, &args, b);
   buf_puts(b, args.len ? "sp_stage_recv_args_msg(" : "sp_stage_recv_msg(");
   buf_printf(b, "(&(\"\\xff\" \"%s method '%s' called for %s %s\")[1]), _t%d",
-             vis == SP_VIS_PRIVATE ? "private" : "protected", vnm, is_mod ? "module" : "class", vrn, tv);
+             vis == SP_VIS_PRIVATE ? "private" : "protected", c_lit_text(vnm), is_mod ? "module" : "class", vrn, tv);
   if (args.len) buf_printf(b, ", %s", args.p);
   free(args.p);
   buf_puts(b, "); }))");
@@ -21600,7 +21598,7 @@ void emit_vis_raise_boxed(int vis, const char *vnm, int tv, Buf *b) {
   int td = ++g_tmp;
   buf_printf(b, "({ const char *_t%d = sp_nomethod_recv_desc(_t%d); SP_GC_ROOT_STR(_t%d); sp_exc_stage_recv(_t%d); "
                 "sp_raise_cls(\"NoMethodError\", sp_sprintf(\"%%s method '%%s' called for %%s\", \"%s\", \"%s\", _t%d)); })",
-             td, tv, td, tv, vis == SP_VIS_PRIVATE ? "private" : "protected", vnm, td);
+             td, tv, td, tv, vis == SP_VIS_PRIVATE ? "private" : "protected", c_lit_text(vnm), td);
 }
 /* ...its message alone, for a raise around it (sp_raise_cls copies it
    before it allocates), with the arguments staged for #args when args gives
@@ -21610,7 +21608,7 @@ static void emit_vis_msg_boxed(int vis, const char *vnm, int tv, const char *arg
   int td = ++g_tmp, tm = ++g_tmp;
   buf_printf(b, "({ const char *_t%d = sp_nomethod_recv_desc(_t%d); SP_GC_ROOT_STR(_t%d); sp_exc_stage_recv(_t%d); "
                 "const char *_t%d = sp_sprintf(\"%%s method '%%s' called for %%s\", \"%s\", \"%s\", _t%d); ",
-             td, tv, td, tv, tm, vis == SP_VIS_PRIVATE ? "private" : "protected", vnm, td);
+             td, tv, td, tv, tm, vis == SP_VIS_PRIVATE ? "private" : "protected", c_lit_text(vnm), td);
   if (args) buf_printf(b, "SP_GC_ROOT_STR(_t%d); sp_stage_args_msg(_t%d, %s); })", tm, tm, args);
   else buf_printf(b, "_t%d; })", tm);
 }
@@ -21663,12 +21661,11 @@ static void emit_root_vis_refusal(Compiler *c, int id, const CplanVisRefusal *vr
       buf_puts(b, ") ? ");
     }
     emit_vis_msg_boxed(vis, vnm, tv, args.p, b);
-    if ((any_class || live_g) && staged) buf_printf(b, " : sp_nomethod_msg_args(\"%s\", _t%d, %s)", vnm, tv, args.p);
-    else if (any_class || live_g) buf_printf(b, " : sp_nomethod_msg(\"%s\", _t%d)", vnm, tv);
+    if ((any_class || live_g) && staged) buf_printf(b, " : sp_nomethod_msg_args(\"%s\", _t%d, %s)", c_lit_text(vnm), tv, args.p);
+    else if (any_class || live_g) buf_printf(b, " : sp_nomethod_msg(\"%s\", _t%d)", c_lit_text(vnm), tv);
   }
   else {
-    char head[200]; snprintf(head, sizeof head, "%s method '%s' called for an instance of ", kind, vnm);
-    char uhead[200]; snprintf(uhead, sizeof uhead, "undefined method '%s' for an instance of ", vnm);
+    char *head = nomethod_instance_head(vis, vnm), *uhead = nomethod_instance_head(SP_VIS_PUBLIC, vnm);
     buf_puts(b, staged ? "sp_stage_recv_args_msg(" : "sp_stage_recv_msg(");
     if (live_g) {
       buf_puts(b, "(");
@@ -21676,18 +21673,19 @@ static void emit_root_vis_refusal(Compiler *c, int id, const CplanVisRefusal *vr
       buf_puts(b, " ? ");
     }
     if (named)
-      buf_printf(b, "(&(\"\\xff\" \"%s method '%s' called for %s\")[1])", kind, vnm, cname);
+      buf_printf(b, "(&(\"\\xff\" \"%s method '%s' called for %s\")[1])", kind, c_lit_text(vnm), cname);
     else if (!(vcid >= 0 && anon_class_text(c, vcid, NULL, head, b)))
-      buf_printf(b, "(&(\"\\xff\" \"%s method '%s' called for an instance of %s\")[1])", kind, vnm, cname);
+      buf_printf(b, "(&(\"\\xff\" \"%s method '%s' called for an instance of %s\")[1])", kind, c_lit_text(vnm), cname);
     if (live_g) {
       buf_puts(b, " : ");
       if (named)
-        buf_printf(b, "(&(\"\\xff\" \"undefined method '%s' for %s\")[1])", vnm, cname);
+        buf_printf(b, "(&(\"\\xff\" \"undefined method '%s' for %s\")[1])", c_lit_text(vnm), cname);
       else if (!(vcid >= 0 && anon_class_text(c, vcid, NULL, uhead, b)))
-        buf_printf(b, "(&(\"\\xff\" \"undefined method '%s' for an instance of %s\")[1])", vnm, cname);
+        buf_printf(b, "(&(\"\\xff\" \"undefined method '%s' for an instance of %s\")[1])", c_lit_text(vnm), cname);
       buf_puts(b, ")");
     }
     buf_printf(b, ", _t%d%s%s)", tv, staged ? ", " : "", staged ? args.p : "");
+    free(head); free(uhead);
   }
   free(args.p);
   buf_puts(b, "; }))");
@@ -21866,8 +21864,7 @@ static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard, int vis_ov
     TyKind vrt = repr_as_ty(c, id);
     CplanTopLive lv;
     int live_g = !guard && at_main && vis == SP_VIS_PRIVATE && cplan_top_def_live(c, id, vnm, &lv);
-    char head[200]; snprintf(head, sizeof head, "%s method '%s' called for an instance of ",
-                             vis == SP_VIS_PRIVATE ? "private" : "protected", vnm);
+    char *head = nomethod_instance_head(vis, vnm);
     buf_puts(b, "sp_raise_cls(\"NoMethodError\", ");
     /* nil is named as nil, as CRuby names it */
     int for_nil = !at_main && vcid == comp_core_class(c, CORE_NILCLASS);
@@ -21877,7 +21874,7 @@ static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard, int vis_ov
       buf_puts(b, " ? ");
       buf_printf(b, "(&(\"\\xff\" \"private method '%s' called for main\")[1]) : "
                     "(&(\"\\xff\" \"undefined method '%s' for main\")[1])))",
-                 vnm, vnm);
+                 c_lit_text(vnm), c_lit_text(vnm));
     }
     /* an object with a singleton class is named as itself, `#<K:0x...>`,
        read from the receiver staged above */
@@ -21907,7 +21904,7 @@ static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard, int vis_ov
           if (g) { buf_puts(&gone, " && "); emit_vis_cell_eq(c, g, n, &gone); }
           buf_puts(&gone, ")");
         }
-      if (gone.len) buf_printf(b, "(%s) ? sp_nomethod_msg(\"%s\", sp_pending_exc_recv) : ", gone.p, vnm);
+      if (gone.len) buf_printf(b, "(%s) ? sp_nomethod_msg(\"%s\", sp_pending_exc_recv) : ", gone.p, c_lit_text(vnm));
       free(gone.p);
       /* (the name is the format's argument, not its text: a `%` in it,
          `private def %`, is no conversion) */
@@ -21916,8 +21913,9 @@ static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard, int vis_ov
       buf_puts(b, ", sp_nomethod_recv_desc(sp_pending_exc_recv)))");
     }
     else buf_printf(b, "(&(\"\\xff\" \"%s method '%s' called for %s%s\")[1]))",
-                    vis == SP_VIS_PRIVATE ? "private" : "protected", vnm, at_main || for_nil ? "" : "an instance of ",
+                    vis == SP_VIS_PRIVATE ? "private" : "protected", c_lit_text(vnm), at_main || for_nil ? "" : "an instance of ",
                     for_nil ? "nil" : vrn);
+    free(head);
     /* the dead value in the call's form (its oint where it answers one) */
     buf_printf(b, ", %s)", oint_kind(vrt) && repr_opt_producer(c, id) ? oint_nil(vrt) : default_value_from_compiler(c, vrt));
     if (stmts) buf_puts(b, "; })");
@@ -22414,7 +22412,7 @@ void emit_poly_vis_precheck(Compiler *c, int id, int tv, const char *stage, Buf 
       }
       if (undeffed) {
         buf_puts(b, "if ("); vis_precheck_key(c, k, tv, b);
-        buf_printf(b, ") { sp_exc_stage_recv(_t%d); %ssp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); } ", tv, stage, vnm, tv);
+        buf_printf(b, ") { sp_exc_stage_recv(_t%d); %ssp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); } ", tv, stage, c_lit_text(vnm), tv);
         arms++;
         continue;
       }
@@ -22437,12 +22435,12 @@ void emit_poly_vis_precheck(Compiler *c, int id, int tv, const char *stage, Buf 
       for (int pv = 0; pv < 2; pv++) {
         const char *fc = pv ? fpcond : fcond;
         if (!fc[0]) continue;
-        char head[200]; snprintf(head, sizeof head, "%s method '%s' called for an instance of ",
-                                 pv ? "protected" : "private", vnm);
+        char *head = nomethod_instance_head(pv ? SP_VIS_PROTECTED : SP_VIS_PRIVATE, vnm);
         buf_puts(b, "if ("); vis_precheck_key(c, k, tv, b);
         buf_printf(b, " && %s) { sp_exc_stage_recv(_t%d); sp_raise_cls(\"NoMethodError\", ", fc, tv);
         char tvp[32]; snprintf(tvp, sizeof tvp, "_t%d.v.p", tv);
         if (!anon_class_text(c, k, tvp, head, b)) buf_printf(b, "(&(\"\\xff\" \"%s%s\")[1])", head, vrn);
+        free(head);
         buf_puts(b, "); } ");
       }
       continue;
@@ -22457,7 +22455,7 @@ void emit_poly_vis_precheck(Compiler *c, int id, int tv, const char *stage, Buf 
       buf_puts(b, ") "); emit_vis_raise_boxed(SP_VIS_PRIVATE, vnm, tv, b);
       buf_puts(b, "; ");
       if (fopen) { buf_puts(b, "if (!"); emit_selector_test(c, sel, NULL, -1, b); buf_puts(b, ") "); }
-      buf_printf(b, "{ sp_exc_stage_recv(_t%d); sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); } } ", tv, vnm, tv);
+      buf_printf(b, "{ sp_exc_stage_recv(_t%d); sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); } } ", tv, c_lit_text(vnm), tv);
       continue;
     }
     int behind = 0, always = 0, un = cplan_entry_face_uncalled(c, id, k, vnm, &behind, &always);
@@ -22469,15 +22467,14 @@ void emit_poly_vis_precheck(Compiler *c, int id, int tv, const char *stage, Buf 
       if (!behind) buf_printf(b, "if (%s) ", live.p);
       emit_vis_raise_boxed(SP_VIS_PRIVATE, vnm, tv, b);
       buf_puts(b, "; ");
-      if (!behind) buf_printf(b, "sp_exc_stage_recv(_t%d); sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); ", tv, vnm, tv);
+      if (!behind) buf_printf(b, "sp_exc_stage_recv(_t%d); sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); ", tv, c_lit_text(vnm), tv);
       buf_puts(b, "} ");
     }
     free(live.p);
     free(open.p);
     if (vis == SP_VIS_PUBLIC || cplan_guarded_call_visibility(c, id, k, vnm)) continue;
     {
-      char head[200]; snprintf(head, sizeof head, "%s method '%s' called for an instance of ",
-                               vis == SP_VIS_PRIVATE ? "private" : "protected", vnm);
+      char *head = nomethod_instance_head(vis, vnm);
       buf_puts(b, "if ("); vis_precheck_key(c, k, tv, b);
       /* a protected method's owner below the caller's class: the caller's self may be an instance of it (a
          superclass's method run on a subclass's object), which the run time tells */
@@ -22487,6 +22484,7 @@ void emit_poly_vis_precheck(Compiler *c, int id, int tv, const char *stage, Buf 
       buf_printf(b, ") { sp_exc_stage_recv(_t%d); %ssp_raise_cls(\"NoMethodError\", ", tv, stage);
       char tvp[32]; snprintf(tvp, sizeof tvp, "_t%d.v.p", tv);
       if (!anon_class_text(c, k, tvp, head, b)) buf_printf(b, "(&(\"\\xff\" \"%s%s\")[1])", head, vrn);
+      free(head);
       buf_puts(b, "); } ");
     }
   }
@@ -23034,7 +23032,6 @@ static int dsend_method_call_arm(Compiler *c, int m) {
 }
 static void emit_missing_raise(Compiler *c, int m, int kind, const BareVisRaise *vr, const char *self, int self_cls,
                                int anon, const OrderRun *run, int holder, Buf *b) {
-  char head[240];
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, m, "name");
   int recv = nt_ref(nt, m, "receiver");
@@ -23074,8 +23071,9 @@ static void emit_missing_raise(Compiler *c, int m, int kind, const BareVisRaise 
   buf_puts(b, kind == CM_NAMEERROR ? "(sp_raise_cls(\"NameError\", " : "(sp_raise_cls(\"NoMethodError\", ");
   if (body) { buf_puts(b, "({ "); buf_puts(b, ops.p); }
   free(ops.p);
-  snprintf(head, sizeof head, "%s '%s' for %s", kind == CM_NAMEERROR ? "undefined local variable or method" : "undefined method",
-           name, !self ? "an instance of " : anon >= 0 && comp_class_is_module(c, &c->classes[anon]) ? "module " : "class ");
+  Buf head = {0};
+  buf_printf(&head, "%s '%s' for %s", kind == CM_NAMEERROR ? "undefined local variable or method" : "undefined method",
+             c_lit_text(name), !self ? "an instance of " : anon >= 0 && comp_class_is_module(c, &c->classes[anon]) ? "module " : "class ");
   /* (an object self, CM_NOMETHOD_SELF, a visibility raise or a NameError with no self text: the run time
      describes it, in a heap String rooted while the staging allocates) */
   int ts = -1, tm = -1;
@@ -23109,13 +23107,14 @@ static void emit_missing_raise(Compiler *c, int m, int kind, const BareVisRaise 
     }
     else
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); const char *_t%d = sp_nomethod_msg(\"%s\", _t%d); SP_GC_ROOT_STR(_t%d); ",
-                 ts, tm, name, ts, tm);
+                 ts, tm, c_lit_text(name), ts, tm);
   }
   buf_puts(b, staged ? "sp_stage_recv_args_msg(" : "sp_stage_recv_msg(");
   if (tm >= 0) buf_printf(b, "_t%d", tm);
-  else if (anon >= 0) anon_class_text(c, anon, NULL, head, b);
-  else if (kind == CM_NAMEERROR) buf_printf(b, "\"undefined local variable or method '%s' for %s\"", name, self);
-  else buf_printf(b, "(&(\"\\xff\" \"undefined method '%s' for %s\")[1])", name, self);
+  else if (anon >= 0) anon_class_text(c, anon, NULL, head.p, b);
+  else if (kind == CM_NAMEERROR) buf_printf(b, "\"undefined local variable or method '%s' for %s\"", c_lit_text(name), self);
+  else buf_printf(b, "(&(\"\\xff\" \"undefined method '%s' for %s\")[1])", c_lit_text(name), self);
+  free(head.p);
   buf_puts(b, ", ");
   /* (an anonymous class's instance with no self text: self as it runs) */
   int si = recv < 0 && ts < 0 ? self_cls >= 0 ? self_cls : self_cls == BARE_SELF_MAIN ? -1 : !self && anon >= 0 ? -3
@@ -23790,7 +23789,7 @@ static void emit_boxed_cmethod_arm(Compiler *c, int id, const char *nm, const CM
     const char *vrn = class_ruby_name(c, a->cls) ? class_ruby_name(c, a->cls) : c->classes[a->cls].name;
     int is_mod = comp_class_is_module(c, &c->classes[a->cls]);
     buf_printf(b, "(sp_raise_cls(\"NoMethodError\", (&(\"\\xff\" \"%s method '%s' called for %s %s\")[1])), sp_box_nil()) : ",
-               a->vis == SP_VIS_PRIVATE ? "private" : "protected", nm, is_mod ? "module" : "class", vrn);
+               a->vis == SP_VIS_PRIVATE ? "private" : "protected", c_lit_text(nm), is_mod ? "module" : "class", vrn);
     return;
   }
   Buf cb; memset(&cb, 0, sizeof cb);
@@ -23942,7 +23941,7 @@ static void cls_dispatch_miss(Compiler *c, int id, int tv, const char *nm, int a
      after the name. Read the already hoisted values. */
   int n = written != nm && argc > 1 && !nt_argv_has(c->nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)
             ? argc - 1 : 0;
-  buf_printf(out, "sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", _t%d, %d, (sp_RbVal[]){", written, tv, n);
+  buf_printf(out, "sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", _t%d, %d, (sp_RbVal[]){", c_lit_text(written), tv, n);
   if (!n) buf_puts(out, "sp_box_nil()");
   for (int i = 1; i <= n; i++) {
     if (i > 1) buf_puts(out, ", ");
@@ -24250,10 +24249,11 @@ static void emit_self_miss_text(Compiler *c, int id, const char *name, int argc,
   TyKind uret = repr_as_ty(c, id);
   buf_puts(b, "(");
   emit_raise_arg_effects(c, argc, argv, b);
-  char head[200]; snprintf(head, sizeof head, "undefined method '%s' for an instance of ", name);
+  char *head = nomethod_instance_head(SP_VIS_PUBLIC, name);
   buf_puts(b, "sp_raise_cls(\"NoMethodError\", ");
   if (!st && anon_class_text(c, sci, g_cg.self.self, head, b)) buf_puts(b, ")");
-  else buf_printf(b, "(&(\"\\xff\" \"undefined method '%s' for %s\")[1]))", name, st ? st : "main");
+  else buf_printf(b, "(&(\"\\xff\" \"undefined method '%s' for %s\")[1]))", c_lit_text(name), st ? st : "main");
+  free(head);
   buf_printf(b, ", %s)", raise_slot_value(c, id, uret));
 }
 
@@ -25035,7 +25035,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tr, ta); emit_boxed(c, argv[0], b);
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); _t%d.tag == SP_TAG_NIL ? (sp_bool)(%s) : "
                     "(sp_raise_nomethod(sp_stage_recv_args_msg(sp_nomethod_msg(\"%s\", _t%d), _t%d, 1, (sp_RbVal[]){_t%d})), (sp_bool)0); })",
-                 ta, tr, op, name, tr, tr, ta);
+                 ta, tr, op, c_lit_text(name), tr, tr, ta);
       return 1;
     }
     if (cr.kind == RK_BOXED || ty_is_untyped(cr.as_ty)) {
@@ -25047,7 +25047,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tr, ta); emit_boxed(c, argv[0], b);
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); _t%d.tag == SP_TAG_NIL ? sp_box_bool(%s) : "
                     "(sp_raise_nomethod(sp_stage_recv_args_msg(sp_nomethod_msg(\"%s\", _t%d), _t%d, 1, (sp_RbVal[]){_t%d})), sp_box_nil()); })",
-                 ta, tr, op, name, tr, tr, ta);
+                 ta, tr, op, c_lit_text(name), tr, tr, ta);
       return 1;
     }
   }
@@ -27461,7 +27461,7 @@ static void emit_bool_side(Compiler *c, int id, int recv, int tb, int mi, int bo
     buf_printf(b, "(sp_exc_stage_recv(sp_box_bool(_t%d)), ", tb);
     for (int k = 0; k < vac; k++) { buf_puts(b, "(void)("); emit_expr(c, vav[k], b); buf_puts(b, "), "); }
     buf_printf(b, "sp_raise_cls(\"NoMethodError\", (&(\"\\xff\" \"%s method '%s' called for %s\")[1])), ",
-               cvis == SP_VIS_PRIVATE ? "private" : "protected", c->scopes[mi].name,
+               cvis == SP_VIS_PRIVATE ? "private" : "protected", c_lit_text(c->scopes[mi].name),
                cn && sp_streq(cn, "FalseClass") ? "false" : "true");
     TyKind dt = c->scopes[mi].ret;
     if (boxed) buf_puts(b, "sp_box_nil())");
@@ -27523,7 +27523,7 @@ static void emit_bool_side(Compiler *c, int id, int recv, int tb, int mi, int bo
     int vac; const int *vav = call_args(c->nt, id, &vac);
     buf_puts(b, "(");
     for (int k = 0; k < vac; k++) { buf_puts(b, "(void)("); emit_expr(c, vav[k], b); buf_puts(b, "), "); }
-    buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", sp_box_bool(_t%d), 0, NULL)), ", nm, tb);
+    buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", sp_box_bool(_t%d), 0, NULL)), ", c_lit_text(nm), tb);
     if (boxed) buf_puts(b, "sp_box_nil())");
     else if (ow) buf_printf(b, "%s)", oint_nil(repr_as_ty(c, id)));
     else buf_printf(b, "%s)", default_value_from_compiler(c, repr_as_ty(c, id)));

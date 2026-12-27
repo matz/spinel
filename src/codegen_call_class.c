@@ -807,7 +807,7 @@ static int emit_method_query_operands(Compiler *c, Buf *b, int recv, const char 
     else buf_puts(b, "int _md_inherit = 1; ");
   }
   if (recv >= 0) {
-    buf_printf(b, "if (_t%d.tag != SP_TAG_CLASS) sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", _t%d, ", r, name, r);
+    buf_printf(b, "if (_t%d.tag != SP_TAG_CLASS) sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", _t%d, ", r, c_lit_text(name), r);
     if (gather) buf_printf(b, "_t%d->len, _t%d->data", t, t);
     else {
       buf_printf(b, "%d, (sp_RbVal[]){_t%d", argc, t);
@@ -1350,16 +1350,32 @@ static int emit_class_value_const_defined_top(Compiler *c, int recv, const char 
   const_defined_presence_free(&top_cdp);
   return 1;
 }
+/* NameError#name of a "wrong constant name" raise: a Symbol, or for
+   const_set (as_given) the String a `"zz"` argument is, as CRuby gives it */
+static void emit_const_wrong_name_stage(Compiler *c, int arg, const char *nm, int as_given, Buf *b) {
+  buf_puts(b, as_given && nt_kind(c->nt, arg) == NK_StringNode ? "sp_exc_stage_name_str(" : "sp_exc_stage_name(");
+  emit_str_literal(b, nm);
+  buf_puts(b, ")");
+}
+
 /* `B.const_get(:N, false)` where N is not B's own: CRuby's NameError,
    qualified by the receiver's name, with the receiver staged (#3762) */
-static void emit_const_get_own_miss(Compiler *c, int recv, const char *qm, Buf *b) {
+static void emit_const_get_own_miss(Compiler *c, int recv, int arg, const char *qm, Buf *b) {
   buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);
   buf_puts(b, "), sp_exc_stage_recv("); emit_boxed(c, recv, b);
-  buf_puts(b, "), sp_raise_cls(\"NameError\", ");
-  const char *rnm = nt_str(c->nt, recv, "name");
-  char qb[192];
-  snprintf(qb, sizeof qb, "uninitialized constant %s::%s", rnm ? rnm : "", qm);
-  emit_str_literal(b, qb);
+  buf_puts(b, "), ");
+  Buf msg = {0};
+  if (const_name_is_wrong(qm)) {
+    emit_const_wrong_name_stage(c, arg, qm, 0, b); buf_puts(b, ", ");
+    buf_printf(&msg, "wrong constant name %s", qm);
+  }
+  else {
+    const char *rnm = nt_str(c->nt, recv, "name");
+    buf_printf(&msg, "uninitialized constant %s::%s", rnm ? rnm : "", qm);
+  }
+  buf_puts(b, "sp_raise_cls(\"NameError\", ");
+  emit_str_literal(b, msg.p);
+  free(msg.p);
   buf_puts(b, "), sp_box_nil())");
 }
 /* A reopened method answers only below its defining class. A program's own
@@ -2185,12 +2201,19 @@ static int emit_method_defined_query(Compiler *c, int id, Buf *b, const char *na
   return 0;
 }
 
-/* NameError#name of a "wrong constant name" raise: a Symbol, or for
-   const_set (as_given) the String a `"zz"` argument is, as CRuby gives it */
-static void emit_const_wrong_name_stage(Compiler *c, int arg, const char *nm, int as_given, Buf *b) {
-  buf_puts(b, as_given && nt_kind(c->nt, arg) == NK_StringNode ? "sp_exc_stage_name_str(" : "sp_exc_stage_name(");
-  emit_str_literal(b, nm);
-  buf_puts(b, ")");
+/* The segment of literal NM no constant can have: NM itself, or the last of a
+   path whose scope class CLS has (`"D::z"`); NULL for a possible name. */
+static const char *const_get_wrong_segment(Compiler *c, int cls, const char *nm) {
+  if (!const_initial_ok(nm) || const_name_is_wrong(nm)) return nm;
+  const char *last = NULL;
+  for (const char *p = strstr(nm, "::"); p; p = strstr(p + 2, "::")) last = p;
+  if (!last || last == nm || !last[2] || !const_name_is_wrong(last + 2)) return NULL;
+  char *scope = sp_xmalloc((size_t)(last - nm) + 1);
+  memcpy(scope, nm, (size_t)(last - nm));
+  scope[last - nm] = 0;
+  int has = const_defined_from(c, cls, scope);
+  free(scope);
+  return has ? last + 2 : NULL;
 }
 
 static int emit_const_set_call(Compiler *c, int id, Buf *b, int recv, int argc, const int *argv) {
@@ -2349,7 +2372,7 @@ static int emit_sclass_const_reflect(Compiler *c, int id, Buf *b, int recv, int 
   int t = ++g_tmp;
   buf_printf(b, "({ sp_Class _sx%d = ", t);
   emit_expr(c, x, b);
-  buf_printf(b, "; sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant #<Class:%%s>::%s\", sp_class_to_s(_sx%d))); ", qm, t);
+  buf_printf(b, "; sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant #<Class:%%s>::%s\", sp_class_to_s(_sx%d))); ", c_fmt_text(qm), t);
   TyKind rt = repr_as_ty(c, id);
   if (rt == TY_POLY) buf_puts(b, "sp_box_nil(); })");
   else buf_printf(b, "(%s){0}; })", c_type_name(rt));
@@ -2382,7 +2405,7 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
        truthy one the inherited lookup, written as the one-argument call */
     if (cg_own_miss && argc == 2 && !const_flag_literal(nt_kind(nt, argv[1]))) {
       buf_puts(b, "({ if (!("); emit_cond(c, argv[1], b); buf_puts(b, ")) (void)");
-      emit_const_get_own_miss(c, recv, cg_qm, b);
+      emit_const_get_own_miss(c, recv, argv[0], cg_qm, b);
       buf_puts(b, "; ");
       emit_const_get_call(c, id, b, recv, 1, argv);
       buf_puts(b, "; })");
@@ -2436,7 +2459,7 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
                           "strcmp(_cn%d, \"BasicObject\") == 0) "
                           "sp_raise_cls(\"NameError\", \"uninitialized constant %s\"); "
                           "else sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant %%s::%s\", _cn%d)); } ",
-                       t, t, t, t, t, t, t, cg_qm, cg_qm, t);
+                       t, t, t, t, t, t, t, c_lit_text(cg_qm), c_fmt_text(cg_qm), t);
           }
           if (boxed) buf_printf(b, "sp_box_class((sp_Class){_ck%d}); })", t);
           else buf_printf(b, "(sp_Class){_ck%d}; })", t);
@@ -2483,7 +2506,7 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
             const char *cgq = cg_rk >= 0 && !is_object_root(c->classes[cg_rk].name) ? class_ruby_name(c, cg_rk) : NULL;
             if (g_cget_cls >= 0)
               buf_printf(b, "((cst_%s__set ? (void)0 : sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant %%s::%s\", sp_class_val_name(sp_box_class(_t%d))))), ",
-                         cg_key, cg_qm, g_cget_cls);
+                         cg_key, c_fmt_text(cg_qm), g_cget_cls);
             else
               buf_printf(b, "((cst_%s__set ? (void)0 : sp_raise_cls(\"NameError\", \"uninitialized constant %s%s%s\")), ",
                          cg_key, cgq ? cgq : "", cgq ? "::" : "", cg_qm);
@@ -2558,9 +2581,10 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
       if (g_cget_cls >= 0) buf_printf(b, "sp_box_class(_t%d)", g_cget_cls);
       else emit_boxed(c, recv, b);
       buf_puts(b, "), ");
-      if (!const_initial_ok(cg_qm)) { emit_const_wrong_name_stage(c, argv[0], cg_qm, 0, b); buf_puts(b, ", "); }
+      const char *cg_wrong = const_get_wrong_segment(c, cg_rk, cg_qm);
+      if (cg_wrong) { emit_const_wrong_name_stage(c, argv[0], cg_wrong, 0, b); buf_puts(b, ", "); }
       buf_puts(b, "sp_raise_cls(\"NameError\", ");
-      if (const_initial_ok(cg_qm)) {
+      if (!cg_wrong) {
         /* Qualify by the receiver's full Ruby name when it resolves to a known
            class/module (M, or nested M::N); a builtin like Object resolves to no
            user-class index and stays unqualified, matching CRuby. */
@@ -2576,16 +2600,16 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
         /* a reopened Object is a class of the program, but its constants are
            the top-level ones, named unqualified (#9468) */
         if (g_cget_cls >= 0)
-          buf_printf(b, "sp_sprintf(\"uninitialized constant %%s::%s\", sp_class_val_name(sp_box_class(_t%d)))", cg_qm, g_cget_cls);
+          buf_printf(b, "sp_sprintf(\"uninitialized constant %%s::%s\", sp_class_val_name(sp_box_class(_t%d)))", c_fmt_text(cg_qm), g_cget_cls);
         else if (qn && !sp_streq(qn, "Object")) {
-          buf_printf(b, "\"uninitialized constant %s::%s\"", qn, cg_qm);
+          buf_printf(b, "\"uninitialized constant %s::%s\"", qn, c_lit_text(cg_qm));
         }
         else {
-          buf_printf(b, "\"uninitialized constant %s\"", cg_qm);
+          buf_printf(b, "\"uninitialized constant %s\"", c_lit_text(cg_qm));
         }
       }
       else {
-        buf_printf(b, "\"wrong constant name %s\"", cg_qm);
+        buf_printf(b, "\"wrong constant name %s\"", c_lit_text(cg_wrong));
       }
       buf_puts(b, "), sp_box_nil())");
       return 1;
@@ -2593,7 +2617,7 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
     if (cg_own) {
       /* the name exists, but not on the receiver itself, and the search was
          asked not to climb (#3762) */
-      emit_const_get_own_miss(c, recv, cg_qm, b);
+      emit_const_get_own_miss(c, recv, argv[0], cg_qm, b);
       return 1;
     }
     unsupported(c, id, "const_get (needs a compile-time-known constant name)");
@@ -5122,7 +5146,7 @@ int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *kte
       const char *cn = class_ruby_name(c, k) ? class_ruby_name(c, k) : cls->name;
       const char *ck = comp_class_is_module(c, cls) ? "module" : "class";
       buf_printf(b, "sp_raise_cls(\"NoMethodError\", (&(\"\\xff\" \"%s method '%s' called for %s %s\")[1])); } ",
-                 vis == SP_VIS_PRIVATE ? "private" : "protected", name, ck, cn ? cn : "?");
+                 vis == SP_VIS_PRIVATE ? "private" : "protected", c_lit_text(name), ck, cn ? cn : "?");
       continue;
     }
     if (argc != expected) {
@@ -5228,7 +5252,7 @@ void emit_boxed_cls_sg_first_arms(Compiler *c, int id, const char *name, int arg
       int vis = cplan_method_vis(c, id, k, name, CPV_CMETHOD, NULL);
       const char *ck = comp_class_is_module(c, cls) ? "module" : "class";
       buf_printf(b, "sp_raise_cls(\"NoMethodError\", (&(\"\\xff\" \"%s method '%s' called for %s %s\")[1])); sp_box_nil(); }) : ",
-                 vis == SP_VIS_PRIVATE ? "private" : "protected", name, ck, crn ? crn : "?");
+                 vis == SP_VIS_PRIVATE ? "private" : "protected", c_lit_text(name), ck, crn ? crn : "?");
       continue;
     }
     if (argc != expected) {
@@ -5271,7 +5295,7 @@ void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int
     const char *cn = class_ruby_name(c, k) ? class_ruby_name(c, k) : cls->name;
     const char *ck = comp_class_is_module(c, cls) ? "module" : "class";
     buf_printf(b, "sp_raise_cls(\"NoMethodError\", (&(\"\\xff\" \"%s method '%s' called for %s %s\")[1])); break;",
-               vis == SP_VIS_PRIVATE ? "private" : "protected", name, ck, cn ? cn : "?");
+               vis == SP_VIS_PRIVATE ? "private" : "protected", c_lit_text(name), ck, cn ? cn : "?");
     return;
   }
   if (argc != expected) {
@@ -6976,7 +7000,7 @@ static void emit_cls_value_vis_raise(Compiler *c, int id, int k, const char *nam
     buf_printf(b, "sp_exc_stage_recv(sp_box_class((sp_Class){sp_sclass_id(%d)})); sp_exc_stage_name(", k);
     emit_str_literal(b, name);
     buf_printf(b, "); sp_raise_cls(\"NameError\", (&(\"\\xff\" \"method '%s' for class '#<Class:%s>' is %s\")[1])); break;",
-               name, cn ? cn : "?",
+               c_lit_text(name), cn ? cn : "?",
                vis == SP_VIS_PRIVATE ? "private" : "protected");
     return;
   }
@@ -6985,13 +7009,13 @@ static void emit_cls_value_vis_raise(Compiler *c, int id, int k, const char *nam
     buf_puts(b, "{ ");
     emit_gather_call_args(c, argv, argc, ta, b);
     buf_printf(b, " sp_raise_cls(\"NoMethodError\", sp_stage_recv_args_msg((&(\"\\xff\" \"%s method '%s' called for %s %s\")[1]), sp_box_class(_t%d), _t%d->len, _t%d->data)); } break;",
-               vis == SP_VIS_PRIVATE ? "private" : "protected", name,
+               vis == SP_VIS_PRIVATE ? "private" : "protected", c_lit_text(name),
                comp_class_is_module(c, &c->classes[k]) ? "module" : "class", cn ? cn : "?", tk, ta, ta);
     return;
   }
   buf_printf(b, "sp_raise_cls(\"NoMethodError\", %s((&(\"\\xff\" \"%s method '%s' called for %s %s\")[1]), sp_box_class(_t%d)",
              !bad ? "sp_stage_recv_args_msg" : "sp_stage_recv_msg",
-             vis == SP_VIS_PRIVATE ? "private" : "protected", name,
+             vis == SP_VIS_PRIVATE ? "private" : "protected", c_lit_text(name),
              comp_class_is_module(c, &c->classes[k]) ? "module" : "class", cn ? cn : "?", tk);
   if (!bad) {
     buf_printf(b, ", %d, (sp_RbVal[]){", argc);
@@ -7515,7 +7539,8 @@ static int emit_cls_value_cmethod_switch(Compiler *c, int id, const NodeTable *n
       buf_drain_to(&hp9, b);
       int onil9 = oint_kind(slot9) && repr_opt_producer(c, id);
       emit_cls_switch_slot_open(c, recv, tk9, tr9, slot9, slot9_h, onil9, b);
-      char rcls9[24], rraise9[1024];
+      char rcls9[24];
+      Buf rraise9 = {0};
       snprintf(rcls9, sizeof rcls9, "_t%d", tk9);
       const char *wn9 = cls_value_raise_name(nt, id, name);
       Buf wl9 = {0};
@@ -7524,13 +7549,13 @@ static int emit_cls_value_cmethod_switch(Compiler *c, int id, const NodeTable *n
         for (int i = 1; i < argc; i++) { if (i > 1) buf_puts(&wl9, ", "); emit_boxed(c, argv[i], &wl9); }
         buf_puts(&wl9, "}");
       }
-      if (wl9.p && wl9.len < 700)
-        snprintf(rraise9, sizeof rraise9, "sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", sp_box_class(_t%d), %s))", wn9, tk9, wl9.p);
+      if (!strncmp(name, "__spinel_cdn_", 13)) buf_puts(&rraise9, "(void)0");
+      else if (!strncmp(name, "__spinel_cgn_", 13))
+        buf_printf(&rraise9, "(sp_exc_stage_recv(sp_box_class(_t%d)), sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant %%s::%s\", sp_class_to_s(_t%d))))", tk9, c_fmt_text(name + 13), tk9);
+      else if (wl9.p)
+        buf_printf(&rraise9, "sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", sp_box_class(_t%d), %s))", c_lit_text(wn9), tk9, wl9.p);
       else
-        snprintf(rraise9, sizeof rraise9, "sp_raise_nomethod(sp_sprintf(\"undefined method '%s' for %%s\", sp_nomethod_recv_desc(sp_box_class(_t%d))))", wn9, tk9);
-      if (!strncmp(name, "__spinel_cdn_", 13)) snprintf(rraise9, sizeof rraise9, "(void)0");
-      if (!strncmp(name, "__spinel_cgn_", 13))
-        snprintf(rraise9, sizeof rraise9, "(sp_exc_stage_recv(sp_box_class(_t%d)), sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant %%s::%s\", sp_class_to_s(_t%d))))", tk9, name + 13, tk9);
+        buf_printf(&rraise9, "sp_raise_nomethod(sp_sprintf(\"undefined method '%s' for %%s\", sp_nomethod_recv_desc(sp_box_class(_t%d))))", c_fmt_text(wn9), tk9);
       free(wl9.p);
       int rdef9 = 0;
       ClassValueVis vis9;
@@ -7539,7 +7564,7 @@ static int emit_cls_value_cmethod_switch(Compiler *c, int id, const NodeTable *n
         int k = arm_k9[ai9], kmi = arm_mi9[ai9];
         if (!c->scopes[kmi].reachable) continue;
         if (comp_name_is_shadow_copy(c, c->scopes[kmi].name, SHADOW_INC) && !comp_scope_may_run(c, kmi)) continue;
-        int rarm9 = emit_reopen_arm_test(c, kmi, name, rcls9, rraise9, b);
+        int rarm9 = emit_reopen_arm_test(c, kmi, name, rcls9, rraise9.p, b);
         if (!rarm9) buf_printf(b, " case %d: ", k);
         rdef9 |= rarm9 == 1;
         /* a private or protected class method the call may not reach from here raises, as the boxed value's arm
@@ -7595,7 +7620,7 @@ static int emit_cls_value_cmethod_switch(Compiler *c, int id, const NodeTable *n
         if (fallback.mi >= 0) {
           emit_cls_value_struct_record_cases(c, id, name, arm_k9, narm9, tk9, tr9, slot9, b);
           if (!cls_value_object_default(c, fallback, name, argc, argv, splat9, argsN9, tk9, tr9, slot9, slot9_h, onil9, b))
-            buf_printf(b, " default: %s; break;", rraise9);
+            buf_printf(b, " default: %s; break;", rraise9.p);
         }
         else if (name[0] == 'm')
           buf_printf(b, " default: _t%d = %ssp_cls_members(sp_box_class(_t%d))%s; break;", tr9,
@@ -7615,7 +7640,8 @@ static int emit_cls_value_cmethod_switch(Compiler *c, int id, const NodeTable *n
       }
       else if (!rdef9 && fallback.kind == CF_NONE && (slot9 == TY_BOOL || slot9 == TY_POLY) && cplan_asks_respond_to_missing(c, id))
         buf_printf(b, " default: _t%d = %s; break;", tr9, slot9 == TY_POLY ? "sp_box_bool(0)" : "0");
-      else if (!rdef9) buf_printf(b, " default: %s; break;", rraise9);
+      else if (!rdef9) buf_printf(b, " default: %s; break;", rraise9.p);
+      free(rraise9.p);
       emit_cls_switch_slot_close(c, id, tr9, slot9_h, b);
       view_unwind(args_mark);
       free(arm_k9); free(arm_mi9);
@@ -7662,7 +7688,7 @@ static int emit_cls_value_record_fallback(Compiler *c, int id, const NodeTable *
     emit_cls_switch_slot_open(c, recv, tk_r9, tr_r9, slot_r9, slot_r9_h, onil_r9, b);
     if (ie_rci9 < 0) emit_cls_value_struct_record_cases(c, id, name, NULL, 0, tk_r9, tr_r9, slot_r9, b);
     if (!cls_value_object_default(c, record_fallback, name, argc, argv, 0, nt_ref(nt, id, "arguments"), tk_r9, tr_r9, slot_r9, slot_r9_h, onil_r9, b))
-      buf_printf(b, " default: sp_raise_nomethod(sp_sprintf(\"undefined method '%s' for %%s\", sp_nomethod_recv_desc(sp_box_class(_t%d)))); break;", name, tk_r9);
+      buf_printf(b, " default: sp_raise_nomethod(sp_sprintf(\"undefined method '%s' for %%s\", sp_nomethod_recv_desc(sp_box_class(_t%d)))); break;", c_fmt_text(name), tk_r9);
     emit_cls_switch_slot_close(c, id, tr_r9, slot_r9_h, b);
     return 1;
   }

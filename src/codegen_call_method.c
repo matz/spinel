@@ -4786,7 +4786,7 @@ static MethodObjOp lookup_method_obj_op(const char *s) {
 void emit_instance_lookup_nomethod(Compiler *c, int id, int tv, Buf *b) {
   const char *name = nt_str(c->nt, id, "name");
   if (!name) name = "instance_method";
-  buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", _t%d, 1, (sp_RbVal[]){", name, tv);
+  buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", _t%d, 1, (sp_RbVal[]){", c_lit_text(name), tv);
   emit_boxed(c, nt_call_args(c->nt, id, &(int){0})[0], b);
   buf_puts(b, "})); ");
 }
@@ -5354,7 +5354,7 @@ static void emit_method_undefined_fn(Compiler *c, int id, const NodeTable *nt, i
     if (!sing && nt_int(nt, id, "public_capture", 0) && builtin_private_object_method(sym)) {
       buf_puts(b, "sp_exc_stage_name(");
       emit_str_literal(b, sym);
-      buf_printf(b, "), sp_raise_cls(\"NameError\", sp_sprintf(\"method '%s' for class '%%s' is private\", ", sym);
+      buf_printf(b, "), sp_raise_cls(\"NameError\", sp_sprintf(\"method '%s' for class '%%s' is private\", ", c_fmt_text(sym));
       if (nrt == TY_BOOL) { buf_puts(b, "("); emit_expr(c, recv, b); buf_puts(b, ") ? \"TrueClass\" : \"FalseClass\""); }
       else buf_printf(b, "\"%s\"", shown);
       buf_puts(b, ")), 0)");

@@ -3229,6 +3229,12 @@ static const char *sp_kw_key_name_data(sp_RbVal k) {
   return n ? n : sp_poly_check_str(k);
 }
 
+/* Appends member `name`, as its Symbol inspects, to the missing keywords listed in buf; answers the list's new length */
+static size_t sp_kw_missing_add(char *buf, size_t cap, size_t len, const char *name) {
+  if (len >= cap) return len;
+  return len + (size_t)snprintf(buf + len, cap - len, "%s%s", len ? ", " : "", sp_sym_inspect(sp_sym_intern(name)));
+}
+
 sp_RbVal sp_kw_splat_check(sp_RbVal h, const char *const *mem, int n, const unsigned char *lit, int is_data)
 {
   SP_GC_ROOT_RBVAL(h);
@@ -3265,7 +3271,7 @@ sp_RbVal sp_kw_splat_check(sp_RbVal h, const char *const *mem, int n, const unsi
         f = sp_kw_key_names(nm.tag == SP_TAG_NIL ? sp_kw_key_name(k) : sp_rbval_string_bytes(nm), mem[i]);
       }
       if (f) continue;
-      if (len < sizeof buf) len += (size_t)snprintf(buf + len, sizeof buf - len, "%s:%s", cnt ? ", " : "", mem[i]);
+      len = sp_kw_missing_add(buf, sizeof buf, len, mem[i]);
       cnt++;
     }
     if (cnt) sp_raise_kw_error("missing", cnt, buf);
@@ -17020,7 +17026,7 @@ void sp_data_new_check(sp_int npos, sp_RbVal kw, const char *const *mem, int n) 
   char buf[1024]; size_t len = 0;
   buf[0] = 0;
   for (int i = (int)npos; i < n; i++)
-    if (len < sizeof buf) len += (size_t)snprintf(buf + len, sizeof buf - len, "%s:%s", i > npos ? ", " : "", mem[i]);
+    len = sp_kw_missing_add(buf, sizeof buf, len, mem[i]);
   sp_raise_kw_error("missing", n - npos, buf);
 }
 

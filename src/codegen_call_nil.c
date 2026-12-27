@@ -1117,7 +1117,7 @@ static int emit_nil_program_call(Compiler *c, int id, Buf *b, int stmt) {
     if (nops.len) buf_printf(&nb, "({ %s%s; }), ", nops.p, nstage.p);
     else if (nstage.len) buf_printf(&nb, "%s, ", nstage.p);
     buf_printf(&nb, "sp_exc_stage_recv(sp_box_nil()), sp_raise_cls(\"NoMethodError\", \"%s method '%s' called for nil\"), %s)",
-               cvis == SP_VIS_PROTECTED ? "protected" : "private", nt_str(nt, id, "name"), pv.p);
+               cvis == SP_VIS_PROTECTED ? "protected" : "private", c_lit_text(nt_str(nt, id, "name")), pv.p);
     free(pv.p);
   }
   if (stmt) buf_printf(&nv, "(void)(%s)", nb.p ? nb.p : "0");

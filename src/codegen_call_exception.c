@@ -1017,15 +1017,6 @@ static void raise_site_label(Compiler *c, int id, char *out, size_t cap) {
   else if (blocks > 1) snprintf(out, cap, "block (%d levels) in %s", blocks, frame);
   else snprintf(out, cap, "%s", frame);
 }
-static void raise_site_cstr(Buf *b, const char *s) {
-  buf_puts(b, "\"");
-  for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
-    if (*p == '"' || *p == '\\') buf_printf(b, "\\%c", *p);
-    else if (*p < 0x20 || *p >= 0x7f || *p == '?') buf_printf(b, "\\%03o", *p);
-    else buf_printf(b, "%c", *p);
-  }
-  buf_puts(b, "\"");
-}
 /* The raise point's frame for node id, as `SP_RS(file, line, label)`: label
    is the builtin method's that raises (`Integer#/`), or NULL for the frame the
    code runs in. Answers 0, writing nothing, where none is kept: a --debug
@@ -1058,11 +1049,7 @@ int emit_source_site(Compiler *c, int id, const char *label, Buf *b) {
   char lab[512];
   if (label) snprintf(lab, sizeof lab, "%s", label);
   else raise_site_label(c, id, lab, sizeof lab);
-  buf_puts(b, "SP_RS(");
-  raise_site_cstr(b, path);
-  buf_printf(b, ", %d, ", ln);
-  raise_site_cstr(b, lab);
-  buf_puts(b, ")");
+  buf_printf(b, "SP_RS(\"%s\", %d, \"%s\")", c_lit_text(path), ln, c_lit_text(lab));
   return 1;
 }
 /* The opening of Hash#fetch's KeyError raise for the fetch at node id:

@@ -4117,6 +4117,16 @@ int anon_class_text(Compiler *c, int ci, const char *obj, const char *head, Buf 
   return 1;
 }
 
+/* A NoMethodError's words up to the class of the instance `name` was called
+   on, vis what refused the call (public: no such method), as C literal text
+   for anon_class_text. The caller frees it. */
+char *nomethod_instance_head(int vis, const char *name) {
+  Buf h = {0};
+  if (vis == SP_VIS_PUBLIC) buf_printf(&h, "undefined method '%s' for an instance of ", c_lit_text(name));
+  else buf_printf(&h, "%s method '%s' called for an instance of ", vis == SP_VIS_PRIVATE ? "private" : "protected", c_lit_text(name));
+  return h.p;
+}
+
 /* The words `unsupported` refuses node id in, into msg; answers what the
    refusal says the call is (CplanRefuse). self_ci is the class whose body
    is being emitted (a bare name's NameError names it). Pure: the call plan
@@ -6286,22 +6296,34 @@ void emit_c_escaped_n(Buf *b, const char *s, size_t len) {
 void emit_c_escaped(Buf *b, const char *s) {
   if (s) emit_c_escaped_n(b, s, strlen(s));
 }
+/* b's text as a name kept for the compile, one copy per distinct text */
+static const char *buf_keep(Buf *b) {
+  const char *kept = sp_name_keep(b->p);
+  free(b->p);
+  return kept;
+}
 /* A name written into a printf'd literal, `"\"%s\""`: a method name from
-   define_method or a Symbol passed to send may hold a quote or a backslash.
-   Each escaped text is kept for the compile, one per distinct name. */
+   define_method or a Symbol passed to send may hold a quote or a backslash. */
 const char *c_lit_text(const char *s) {
-  static char **kept;
-  static int nkept;
   if (!s) return s;
   const unsigned char *p = (const unsigned char *)s;
   while (*p && *p != '\\' && *p != '"' && *p >= 0x20 && *p < 0x7f) p++;
   if (!*p) return s;
-  Buf b; memset(&b, 0, sizeof b);
+  Buf b = {0};
   emit_c_escaped(&b, s);
-  for (int i = 0; i < nkept; i++)
-    if (!strcmp(kept[i], b.p)) { free(b.p); return kept[i]; }
-  kept = sp_xrealloc(kept, sizeof *kept * (size_t)(nkept + 1));
-  return kept[nkept++] = b.p;
+  return buf_keep(&b);
+}
+/* The same for a name inside the format of a sp_sprintf the program runs:
+   a `%` of the name (the method `%`, a name from define_method) is doubled,
+   or the run read arguments that are not there. */
+const char *c_fmt_text(const char *s) {
+  if (!s || !strchr(s, '%')) return c_lit_text(s);
+  Buf b = {0};
+  for (const char *p = s; *p; p++) {
+    if (*p == '%') buf_puts(&b, "%");
+    emit_c_escaped_n(&b, p, 1);
+  }
+  return buf_keep(&b);
 }
 /* Marker byte before string-literal data: 0xff is an immutable rodata literal
    (frozen? false, value semantics); `frozen` -- set from the node's `fzl` flag
@@ -8945,7 +8967,7 @@ void kw_names_add(char *list, size_t n, int *count, const char *inspected) {
 /* An identifier as a Symbol names one: a letter, `_` or a byte of a
    non-ASCII character first, then those or digits, and with `suffix` one
    trailing `?`, `!` or `=`. */
-static int sym_ident(const char *s, int suffix) {
+int sym_ident(const char *s, int suffix) {
   unsigned char ch = (unsigned char)*s;
   if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_' || ch >= 0x80)) return 0;
   for (s++; (ch = (unsigned char)*s) != 0; s++)
@@ -8985,6 +9007,8 @@ void kw_key_inspect_n(const char *kn, size_t len, int is_sym, char *out, size_t 
   int quote = !is_sym || strlen(kn) != len || !sym_name_plain(kn);
   o += (size_t)snprintf(out + o, n - o, "%s%s", is_sym ? ":" : "", quote ? "\"" : "");
   const unsigned char *end = (const unsigned char *)kn + len;
+  int unicode = !is_sym;
+  for (size_t i = 0; i < len && !unicode; i++) unicode = (unsigned char)kn[i] >= 0x80;
   for (const unsigned char *p = (const unsigned char *)kn; p < end && o < n; p++) {
     const char *esc = NULL; char hx[8];
     switch (*p) {
@@ -8999,14 +9023,23 @@ void kw_key_inspect_n(const char *kn, size_t len, int is_sym, char *out, size_t 
       case '\a': esc = "\\a"; break;
       case 0x1b: esc = "\\e"; break;
       case '#': esc = (p[1] == '{' || p[1] == '$' || p[1] == '@') ? "\\#" : NULL; break;
-      default:
-        if (*p < 0x20 || *p == 0x7f) { snprintf(hx, sizeof hx, "\\x%02X", *p); esc = hx; }
+      default:   /* (an all-ASCII Symbol is US-ASCII, a String or any other Symbol Unicode) */
+        if (*p < 0x20 || *p == 0x7f) { snprintf(hx, sizeof hx, unicode ? "\\u%04X" : "\\x%02X", *p); esc = hx; }
     }
     if (esc) o += (size_t)snprintf(out + o, n - o, "%s", esc);
     else out[o++] = (char)*p;
   }
   if (o < n) snprintf(out + o, n - o, "%s", quote ? "\"" : "");
   else out[n - 1] = 0;
+}
+
+/* ...appended to b, whatever its length */
+void buf_kw_key(Buf *b, const char *kn, size_t len, int is_sym) {
+  size_t n = len * 6 + 4;   /* (every byte escaped, `:`, the quotes, the NUL) */
+  char *t = sp_xmalloc(n);
+  kw_key_inspect_n(kn, len, is_sym, t, n);
+  buf_puts(b, t);
+  free(t);
 }
 
 static size_t pre_line_start(const Buf *pre) {

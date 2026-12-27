@@ -16344,6 +16344,13 @@ static int lr_forced_ans;
 static int lr_mixed_before(Compiler *c, const LrMixin *m, LoadPoint p, int late, int may) {
   const LoadRecord *r = c->lrec;
   int o = late == 1 ? (elab_point_of(c, m->node).region == 0 ? PROG_BEFORE : PROG_UNKNOWN) : elab_cmp(elab_point_of(c, m->node), p);
+  /* (in a file whose place the record does not know, a point the mixin's file is loaded before, or after, all the
+     same: as a constant's write there, lr_version_order) */
+  LoadPoint q = elab_point_of(c, m->node);
+  if (!late && q.region >= 0 && p.region >= 0 && q.region != p.region) {
+    if (elab_req_before(c, r, q.seq, p.seq) || elab_loaded_after(c, r, q.seq, p.seq)) o = PROG_BEFORE;
+    else if (elab_req_before(c, r, p.seq, q.seq) || elab_loaded_after(c, r, p.seq, q.seq)) o = PROG_AFTER;
+  }
   if (o == PROG_SAME && !m->unplaced && p.node != m->node && p.node >= 0 && p.node < r->n && r->at[p.node] == p.seq) {   /* (asked at its own call: not yet, as before) */
     int np = 0;
     const int *par = elab_node_parents(c, &np);

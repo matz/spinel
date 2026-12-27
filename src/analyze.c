@@ -12457,6 +12457,8 @@ static int bam_bool_def_unfit(Compiler *c, int recv, const char *sym, int rd) {
 typedef struct {
   TyKind rt;
   int imcap, poly_self, int_nil;
+  int imcap_reopen_int;   /* (an Integer reopen's def captured unbound: its wrapper calls a boxed-self clone) */
+  const char *imcap_reopen_owner;
   int binop, unop, own_def, aset;
   int accessor, attr_decl, owner_ci, native_ci;
   int main_sg, bown, cmp_only, num_only;
@@ -12642,10 +12644,34 @@ static int bam_resolve_imcap(Compiler *c, int id, int recv, BamPlan *p) {
     return 1;
   }
   if (k < 0 || k >= c->nclasses || !c->classes[k].is_builtin_const) return 0;
-  if (call_target(c, id, k, sym, CT_CAPTURE, NULL) >= 0) return 0;
+  { int rdcap = call_target(c, id, k, sym, CT_CAPTURE, NULL);
+    /* a reopened Integer method is still a method of Integer's values:
+       a fixnum or a boxed Bignum. Its wrapper takes the receiver boxed
+       and calls a clone of the def whose self is that boxed value. */
+    if (rdcap >= 0) {
+      if (!sp_streq(c->classes[k].name, "Integer")) return 0;
+      /* (a conditional include's copy may not be included at the capture:
+         leave it to the guarded-copy path, not a boxed reopen clone) */
+      if (cplan_guarded_include_module(c, c->scopes[rdcap].class_id, sym) >= 0) return 0;
+      int osg = 0;
+      const char *ob = NULL;
+      int oci = cplan_method_owner(c, -1, rdcap, 1, &osg, &ob);
+      /* (a method a module mixed into Integer defines keeps its direct
+         capture: it is not a def of Integer's own, and its owner is the
+         module) */
+      if (oci >= 0 && oci != k) return 0;
+      p->imcap_reopen_int = rdcap;
+      p->imcap_reopen_owner = oci >= 0 && oci < c->nclasses && c->classes[oci].name ? c->classes[oci].name : ob;
+    } }
   int bid = builtin_class_id(c->classes[k].name);
-  if (!bid || !builtin_id_has_instance_method(bid, sym)) return 0;
+  if (p->imcap_reopen_int < 0 && (!bid || !builtin_id_has_instance_method(bid, sym))) return 0;
   p->rt = infer_builtin_self(c, k);
+  /* Integer has two representations: an immediate fixnum (TY_INT) and a
+     boxed Bignum (TY_BIGINT). A method captured unbound must take
+     either as its receiver, so its wrapper takes the receiver boxed
+     (poly self), as an Object or Numeric reopen's does: a TY_INT self
+     slot read a bound Bignum's pointer as a machine integer. */
+  if (p->rt == TY_INT) p->rt = TY_POLY;
   if (p->rt == ty_object(k)) p->rt = sp_streq(c->classes[k].name, "Regexp") ? TY_REGEX : TY_POLY;
   if (is_builtin_module_name(c->classes[k].name)) p->rt = TY_POLY;
   p->sub_bcls = c->classes[k].name;
@@ -12919,6 +12945,10 @@ static int bam_resolve_builtin_meta(Compiler *c, int id, int recv, const char *b
   /* (a guarded include's copy is its module's) */
   if (p->reopen_def && p->owner_ci < 0) p->owner_ci = bam_guarded_copy_module(c, p->reopen_scope, sym);
   if (!p->owner_name && p->sub_bcls) p->owner_name = builtin_super_owner(bcls, sym, 0);
+  /* (a reopened Integer method captured unbound: the owner is the class
+     or module its def belongs to, Integer itself or a mixed-in module) */
+  if (!p->owner_name && p->imcap_reopen_int >= 0)
+    p->owner_name = p->imcap_reopen_owner ? p->imcap_reopen_owner : "Integer";
   const char *pcls = bcls ? bcls : rt == TY_REGEX ? "Regexp" : rt == TY_EXCEPTION ? bam_exc_new_class(nt, recv) : NULL;
   if (!pcls && rt == TY_EXCEPTION && recv >= 0) {
     pcls = bam_exc_new_class(nt, local_sole_write(c, recv));
@@ -13084,19 +13114,70 @@ static int bam_synth_wrapper(Compiler *c, int id, const char *bsm, const char *w
   int params, cargs, wbase = nt->count;
   bam_wrapper_params_kw(nt, "__bam_r", p->nfwd, !reader_id, p->sites_kw, &params, &cargs);
   int rread = bam_recv_read(nt, p->poly_self);
+  /* A reopened Integer method captured unbound: the wrapper calls a private
+     clone of that def whose self is the boxed receiver, so a fixnum and a
+     Bignum both run (the def's own scope takes a machine Integer only). */
+  int hcall = 0, hdef_src = -1;
+  char hname[48] = "";
+  if (p->imcap_reopen_int >= 0) {
+    int hdef0 = c->scopes[p->imcap_reopen_int].def_node;
+    hdef_src = hdef0;
+    snprintf(hname, sizeof hname, "__bam_s_%s", comp_node_tag(c, id));
+    int hdef = hdef0 >= 0 ? bam_boxed_reopen_clone(c, hdef0, hname) : -1;
+    if (hdef >= 0) {
+      int hbody = nt_ref(nt, hdef, "body");
+      Scope *hs = comp_scope_new(c, hname, hdef);
+      elab_names_add(c, hname);
+      hs->class_id = -1; comp_touch_scope_shape(c, hs->idx);
+      hs->body = hbody; comp_touch_scope(hs->idx);
+      int hidx = c->nscopes - 1;
+      collect_def_params(c, hdef, hs);
+      comp_grow_node_arrays(c);
+      walk_scope(c, hbody, hidx, -1);
+      /* (the block-aware mark ran before this wrapper existed: a clone
+         whose body yields, or asks block_given?, yields too) */
+      { int root = hbody, hn = 0, hy = 0;
+        int *hids = nt_subtree_ids(nt, &root, 1, &hn);
+        for (int j = 0; hids && j < hn && !hy; j++) {
+          NodeKind hk = nt_kind(nt, hids[j]);
+          if (hk == NK_YieldNode) hy = 1;
+          else if (hk == NK_CallNode && nt_ref(nt, hids[j], "receiver") < 0) {
+            const char *hm = nt_str(nt, hids[j], "name");
+            if (hm && (sp_streq(hm, "block_given?") || sp_streq(hm, "iterator?"))) hy = 1;
+          }
+        }
+        free(hids);
+        if (hy) { c->scopes[hidx].yields = 1; comp_touch_scope(hidx); } }
+      hcall = 1;
+    }
+  }
   int call = nt_new_node(nt, "CallNode");
   int slice_alias = p->nfwd == BAM_VARIADIC && sp_streq(sym, "slice") && !p->poly_self && p->slice_recv;
   /* (an Enumerator's with_object is its each_with_object, which builtins/enumerable.rb serves: bam_block_lanes) */
   int wo_alias = p->rt == TY_ENUMERATOR && sp_streq(sym, "with_object");
-  nt_node_set_str(nt, call, "name", slice_alias ? "[]" : wo_alias ? "each_with_object"
+  nt_node_set_str(nt, call, "name", hcall ? hname : slice_alias ? "[]" : wo_alias ? "each_with_object"
                                     /* (a Proc's ===, [] and yield are its call, which takes any count, where === on a value takes one) */
                                     : p->rt == TY_PROC ? "call" : sym);
-  nt_node_set_ref(nt, call, "receiver", rread);
+  nt_node_set_ref(nt, call, "receiver", hcall ? -1 : rread);
   if (name_is_plain_setter(sym)) nt_set_attr_write(nt, call, 1);
   nt_set_ignore_visibility(nt, call, 1);
-  if (p->main_sg || bsm) nt_mark_builtin_call(nt, call);
-  if (nt_int(nt, id, "dyn_of", -1) >= 0) nt_node_set_int(nt, call, "dyn_arm", 1);
-  if (cargs >= 0) nt_node_set_ref(nt, call, "arguments", cargs);
+  if (hcall) {
+    /* the boxed receiver becomes the clone's leading `__self` argument */
+    int an = 0; const int *av = cargs >= 0 ? nt_arr(nt, cargs, "arguments", &an) : NULL;
+    int *na = (int *)malloc(sizeof(int) * (size_t)(an + 1));
+    if (na) {
+      na[0] = rread;
+      for (int j = 0; j < an; j++) na[j + 1] = av[j];
+      int hargs = nt_new_node(nt, "ArgumentsNode");
+      if (hargs >= 0) { nt_node_set_arr(nt, hargs, "arguments", na, an + 1); nt_node_set_ref(nt, call, "arguments", hargs); }
+      free(na);
+    }
+  }
+  else {
+    if (p->main_sg || bsm) nt_mark_builtin_call(nt, call);
+    if (nt_int(nt, id, "dyn_of", -1) >= 0) nt_node_set_int(nt, call, "dyn_arm", 1);
+    if (cargs >= 0) nt_node_set_ref(nt, call, "arguments", cargs);
+  }
   if (p->poly_self && core_method_vis("Enumerable", sym, 0, NULL) == 1) nt_node_set_int(nt, call, "stands_written", 1);
   if (!p->priv_wrap && p->poly_self && p->rt == TY_POLY && !p->binop && builtin_private_method("Object", sym) &&
       !an_user_defines_method(c, sym))
@@ -13128,6 +13209,8 @@ static int bam_synth_wrapper(Compiler *c, int id, const char *bsm, const char *w
   if (p->alias_nm) nt_node_set_str(nt, def, "bam_alias", p->alias_nm);
   if (p->accessor) nt_node_set_int(nt, def, "bam_accessor", 1);
   if (p->attr_decl >= 0) nt_node_set_int(nt, def, "bam_src", p->attr_decl);
+  if (hcall && hdef_src >= 0) nt_node_set_int(nt, def, "bam_src", hdef_src);
+  if (hcall) nt_node_set_int(nt, def, "bam_reopen_poly", 1);
   if (p->owner_ci >= 0) nt_node_set_int(nt, def, "bam_owner_ci", p->owner_ci + 1);
   else if (p->owner_name) nt_node_set_str(nt, def, "bam_owner", p->owner_name);
   if (reader_id) nt_node_set_int(nt, def, "bam_reader", 1);
@@ -13158,15 +13241,15 @@ static int bam_synth_wrapper(Compiler *c, int id, const char *bsm, const char *w
   int brt = cplan_bam_reopen_target(c, ws_idx);
   if (brt >= 0) {
     int bci = c->scopes[brt].class_id;
-    if (bci >= 0 && !comp_class_is_module(c, &c->classes[bci])) {
+    if (!hcall && bci >= 0 && !comp_class_is_module(c, &c->classes[bci])) {
       cplan_ver_pin(c, call, brt);
       if (bcall >= 0) cplan_ver_pin(c, bcall, brt);
     }
-  } else if (brt == -1 && !p->accessor && nt_str(nt, def, "bam_classes")) {
+  } else if (brt == -1 && !hcall && !p->accessor && nt_str(nt, def, "bam_classes")) {
     nt_mark_builtin_call(nt, call);
     if (bcall >= 0) nt_mark_builtin_call(nt, bcall);
   }
-  if (p->poly_self && brt == -1 && !p->accessor) bam_pin_class_arms(c, id, sym, call, bcall);
+  if (p->poly_self && brt == -1 && !hcall && !p->accessor) bam_pin_class_arms(c, id, sym, call, bcall);
   comp_grow_node_arrays(c);
   walk_scope(c, body, ws_idx, -1);
   if (bcall >= 0 && is_minmax_query(sym) && nt_ref(nt, bcall, "arguments") >= 0) {
@@ -13286,7 +13369,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
     if (!bsm && !imcap && bam_split_user_method(c, id, recv, sym, rt_of[q])) { changed = 1; continue; }
     int kfn = !bsm && !imcap ? bam_recv_kernel_fn(c, id, recv, sym) : 0;
     if (kfn) { changed |= kfn > 0; continue; }
-    BamPlan p = { .imcap = imcap, .attr_decl = -1, .owner_ci = -1, .native_ci = -1, .reopen_scope = -1, .sym = sym };
+    BamPlan p = { .imcap = imcap, .imcap_reopen_int = -1, .attr_decl = -1, .owner_ci = -1, .native_ci = -1, .reopen_scope = -1, .sym = sym };
     if (!bam_classify_sym(c, id, recv, rt_of[q], &p)) continue;
     if (imcap) { if (!bam_resolve_imcap(c, id, recv, &p)) continue; }
     else p.rt = rt_of[q];
@@ -66293,8 +66376,14 @@ static void vt_freeze_marks(Compiler *c, int id) {
     else if (frt == TY_POLY && (sp_streq(fzn, "freeze") || fz_clone))
       /* a poly-receiver freeze can hit any class's instance, so every
          class must carry the GC-header frozen bit -- disqualify them all
-         from the by-value layout too, matching the single-class path */
+         from the by-value layout too, matching the single-class path.
+         Not a class the receiver cannot hold (its class facts, or the
+         classes a boxed receiver can be): a String-or-nil's freeze freezes
+         no object of the program's, and a class marked here has every ivar
+         write observe its inspect (FrozenError's message), which keeps an
+         ivar rank per ivar where the order is not proven */
       for (int q2 = 0; q2 < c->nclasses; q2++) {
+        if (cls_fact_excludes(c, frecv, q2) || !poly_recv_may_be(c, id, q2)) continue;
         c->classes[q2].is_value_type = 0;
         c->classes[q2].freeze_observed = 1;
       }

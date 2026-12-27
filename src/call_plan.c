@@ -99,7 +99,7 @@ struct CplanMemo {
      generation and the node count read, the answer + 1),
      kept under rtr_key: it reads the tables alone, and a walk of every descendant at every inference pass grew as
      the classes times the call sites */
-  struct RecvRo { int scls, mi, nodes; unsigned long hg; unsigned char ans; } *recv_ro;
+  struct RecvRo { int scls, mi, nodes; unsigned long hg; unsigned pool; unsigned char ans; } *recv_ro;
   int crecv_ro;
   struct SelKey root_key;
   int root_ok, root_nmm, root_rep[2];
@@ -341,11 +341,16 @@ static int call_in_block(Compiler *c, int id) {
   }
   return 0;
 }
+/* Does the switch on the receiver's class (root_override_arms) hand a block to its arms, with rm, the method above
+   them, as its default? Not for a name every object answers (`tap`, `freeze`), whose own emitters come first. */
+static int root_block_arms(const Scope *rm, const char *name) {
+  return rm->class_id >= 0 && !object_instance_method_name(name);
+}
 /* The part of cplan_self_root_override and cplan_recv_root_override that
    does not depend on how the call names its receiver: an instance of class
    scls (no module, no native class) whose chain reaches root_mi, a
-   non-yielding top-level def or Object's method, and a descendant of scls
-   with a method of its own of the name. */
+   top-level def or Object's method, and a descendant of scls with a method
+   of its own of the name. */
 static int root_override_arms(Compiler *c, int id, int scls, int root_mi, const char *name, int explicit_recv) {
   ClassInfo *ci = &c->classes[scls];
   if (comp_class_is_module(c, ci) || ci->is_native_class) return 0;
@@ -353,7 +358,10 @@ static int root_override_arms(Compiler *c, int id, int scls, int root_mi, const 
      captures self, proc_body_uses_self) */
   Scope *rm = &c->scopes[root_mi];
   int oci = comp_core_class(c, CORE_OBJECT);
-  if (rm->yields || rm->is_cmethod || (rm->class_id >= 0 && rm->class_id != oci) || scls == oci) return 0;
+  if (rm->is_cmethod || (rm->class_id >= 0 && rm->class_id != oci) || scls == oci) return 0;
+  /* (a block goes to an arm's proc form, which a top-level def has none of) */
+  int no_block = !root_block_arms(rm, name);
+  if (no_block && (rm->yields || nt_ref(c->nt, id, "block") >= 0)) return 0;
   /* the chain of scls itself answers first */
   MethodLookup oml = { .def_class = -1 };
   int own = call_target(c, id, scls, name, 0, &oml);
@@ -370,11 +378,11 @@ static int root_override_arms(Compiler *c, int id, int scls, int root_mi, const 
   const int *ds = comp_descendants(c, scls, &nd);
   for (int i = 0; i < nd; i++) {
     int k = ds[i];
-    if (k == scls) continue;
+    if (k == scls || c->classes[k].unreferenced) continue;   /* (one with no instance has no arm: dispatch_impl_count) */
     if (call_attr_target(c, -1, k, name, CT_ATTR, NULL)) return 0;
     int kmi = call_target(c, id, k, name, 0, NULL);
     if (kmi < 0 || kmi == root_mi) continue;
-    if (c->scopes[kmi].yields) return 0;
+    if (no_block && c->scopes[kmi].yields) return 0;
     /* (on another receiver a private or protected override raises
        NoMethodError, which the switch's arms do not check: the old path.
        With no word for the name outside Object and main, refused above, an
@@ -398,7 +406,7 @@ int cplan_self_root_override(Compiler *c, int id, int scls, int root_mi) {
   const NodeTable *nt = c->nt;
   if (id < 0 || scls < 0 || scls >= c->nclasses || root_mi < 0 || root_mi >= c->nscopes) return 0;
   int recv = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
-  if (nt_kind(nt, id) != NK_CallNode || (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) || nt_ref(nt, id, "block") >= 0) return 0;
+  if (nt_kind(nt, id) != NK_CallNode || (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode)) return 0;
   const char *name = nt_str(nt, id, "name");
   if (!name || cplan_builtin_call(c, id) || nt_int(nt, id, "kernel_recv", 0)) return 0;
   Scope *self = comp_scope_of(c, id);
@@ -408,7 +416,7 @@ int cplan_self_root_override(Compiler *c, int id, int scls, int root_mi) {
 int cplan_recv_root_override(Compiler *c, int id, int scls, int root_mi) {
   const NodeTable *nt = c->nt;
   if (id < 0 || scls < 0 || scls >= c->nclasses || root_mi < 0 || root_mi >= c->nscopes) return 0;
-  if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0) return 0;
+  if (nt_kind(nt, id) != NK_CallNode) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) return 0;
   const char *name = nt_str(nt, id, "name");
@@ -423,11 +431,13 @@ int cplan_recv_root_override(Compiler *c, int id, int scls, int root_mi) {
     m->crecv_ro = nc;
   }
   /* (the record's histories and the program's nodes, which the visibility
-     words are read from, are of the answer too: elab_hist_gen, nt->count) */
+     words are read from, are of the answer too: elab_hist_gen, nt->count;
+     so are the classes with no instance: cls_pool_gen) */
   struct RecvRo *e = &m->recv_ro[id];
   unsigned long hg = elab_hist_gen(c);
-  if (!e->ans || e->scls != scls || e->mi != root_mi || e->hg != hg || e->nodes != nt->count)
-    *e = (struct RecvRo){ scls, root_mi, nt->count, hg, (unsigned char)(root_override_arms(c, id, scls, root_mi, name, 1) + 1) };
+  if (!e->ans || e->scls != scls || e->mi != root_mi || e->hg != hg || e->nodes != nt->count ||
+      e->pool != c->cls_pool_gen)
+    *e = (struct RecvRo){ scls, root_mi, nt->count, hg, c->cls_pool_gen, (unsigned char)(root_override_arms(c, id, scls, root_mi, name, 1) + 1) };
   return e->ans - 1;
 }
 
@@ -4416,9 +4426,10 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p, int flags) {
       }
     }
     /* (Object's method that yields, ahead of the class's own def: called as on any receiver, through its proc form,
-       which takes self boxed) */
+       which takes self boxed. Not where a subclass has its own: that dispatches below) */
     int oc = mi >= 0 && c->scopes[mi].yields ? comp_core_class(c, CORE_OBJECT) : -1;
-    if (oc >= 0 && oc != cid && c->scopes[mi].class_id == oc) {
+    if (oc >= 0 && oc != cid && c->scopes[mi].class_id == oc &&
+        (!root_block_arms(&c->scopes[mi], name) || cplan_dispatch_form(c, id, cid, name, 1) == CP_DIRECT)) {
       cplan_set(p, mi, oc, UC_REOPEN, CP_DIRECT);
       return;
     }

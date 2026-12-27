@@ -46931,6 +46931,41 @@ static int bx_closure_settled(Compiler *c, BxAnchor *A, int cl, int gd) {
   }
   return any;
 }
+/* A private helper clone of an instance def `def_node` whose self is the
+   leading `__self` parameter, with its self reads and receiverless calls
+   rewritten onto that local (as desugar_builtin_scalar_defs makes its
+   per-call copies). Used by an unbound capture of a reopened Integer
+   method, whose wrapper takes a receiver that may be a fixnum or a boxed
+   Bignum. -1 on failure. */
+int bam_boxed_reopen_clone(Compiler *c, int def_node, const char *name) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  BiRoots br = { .n = 0 };
+  int copy = nt_clone_subtree(nt, def_node);
+  if (copy < 0) return -1;
+  bi_self_to_local(nt, &br, copy, "Integer", 1);
+  int pn = nt_ref(nt, copy, "parameters");
+  if (pn < 0) {
+    pn = nt_new_node(nt, "ParametersNode");
+    if (pn < 0) { bi_roots_free(&br); return -1; }
+    nt_node_set_ref(nt, copy, "parameters", pn);
+  }
+  int spself = nt_new_node(nt, "RequiredParameterNode");
+  if (spself < 0) { bi_roots_free(&br); return -1; }
+  nt_node_set_str(nt, spself, "name", "__self");
+  int rn = 0;
+  const int *reqs = nt_arr(nt, pn, "requireds", &rn);
+  int *nr = (int *)malloc(sizeof(int) * (size_t)(rn + 1));
+  if (!nr) { bi_roots_free(&br); return -1; }
+  nr[0] = spself;
+  for (int j = 0; j < rn; j++) nr[j + 1] = reqs[j];
+  nt_node_set_arr(nt, pn, "requireds", nr, rn + 1);
+  free(nr);
+  nt_node_set_str(nt, copy, "name", name);
+  nt_pass_flag_set(nt, copy, NT_PF_PRIVATE_HELPER);
+  bi_roots_free(&br);
+  return copy;
+}
+
 int desugar_builtin_scalar_defs(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   BiRoots br = { .n = 0 };

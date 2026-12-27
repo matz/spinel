@@ -15690,6 +15690,7 @@ static void sv_block_local(NodeTable *nt, const int *parent, int id, const char 
 static int an_program_symbol_in_value(Compiler *c);
 static int sym_to_proc_poly_split(Compiler *c, int id, int ex, int **parentp) {
   NodeTable *nt = (NodeTable *)c->nt;
+  int blind = nt_str(nt, id, "send_blind") != NULL;   /* (a send's: it reaches a private to_proc) */
   NodeKind ek = nt_kind(nt, ex);
   /* (an arm of a send by a run-time name is that send's: dyn_send_arms) */
   if (ek == NK_SymbolNode || nt_safe_nav(nt, id) || nt_int(nt, id, "stp_poly_else", 0) ||
@@ -15732,6 +15733,7 @@ static int sym_to_proc_poly_split(Compiler *c, int id, int ex, int **parentp) {
   sym_proc_lambda(c, lam, "public_send", rds[1]);
   int tp = te_call(nt, rds[2], "to_proc", -1, -1);
   nt_node_set_int(nt, tp, "stp_poly_else", 1);
+  if (blind) nt_node_set_str(nt, tp, "send_blind", "1");
   int els = nt_new_node(nt, "ElseNode");
   nt_node_set_ref(nt, els, "statements", te_stmts1(nt, tp));
   int ifn = nt_new_node(nt, "IfNode");

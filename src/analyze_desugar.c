@@ -27178,6 +27178,7 @@ static int hoist_block_arg_temp(Compiler *c, int id, int blk, const char *prefix
 
 static int fwd_cmp_raise(NodeTable *nt, const char *k, const char *pre, const char *tn, const char *mid, const char *un, const char *post);
 static int fwd_if(NodeTable *nt, int pred, int yes, int no);
+static int fwd_cmp_isa(NodeTable *nt, const char *tn, const char *k);
 static int fwd_new_call(NodeTable *nt, int recv, const char *name, int arg);
 /* Convert an explicit & operand at its evaluation point, even when
    the target never invokes the block. */
@@ -27232,12 +27233,40 @@ static int to_proc_gives_no_proc(Compiler *c) {
   free(calls);
   return changed;
 }
+/* Has a class or a module of the program a to_proc of its own side? */
+static int any_class_to_proc(Compiler *c) {
+  for (int k = 0; k < c->nclasses; k++)
+    if (call_target(c, -1, k, "to_proc", CT_CMETHOD, NULL) >= 0) return 1;
+  return 0;
+}
+/* The conversion conv of a boxed local vn, which a class or a module held in it makes through its own to_proc:
+   `vn.is_a?(Module) && vn.respond_to?(:to_proc, true) ? (u = vn.to_proc; u.is_a?(Proc) ? u : raise ...) : conv` */
+static int boxed_class_conversion(Compiler *c, int id, const char *vn, int conv) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  Scope *sc = comp_scope_of(c, id);
+  int both = nt_new_node(nt, "AndNode");
+  if (!vn || !sc || both < 0) return -1;
+  char un[128];
+  snprintf(un, sizeof un, "__tpown_%s", comp_node_tag(c, id));
+  scope_local_intern(sc, un);
+  int ask[2] = { ast_sym(nt, "to_proc"), nt_new_node(nt, "TrueNode") };   /* (a private one converts too) */
+  nt_node_set_ref(nt, both, "left", fwd_cmp_isa(nt, vn, "Module"));
+  nt_node_set_ref(nt, both, "right", ast_call_args(nt, ast_lvar_read(nt, vn), "respond_to?", ask, 2));
+  int got = ast_lvar_read(nt, un), own = fwd_new_call(nt, ast_lvar_read(nt, vn), "to_proc", -1);
+  nt_node_set_str(nt, own, "send_blind", "1");
+  nt_node_set_int(nt, own, "stp_poly_else", 1);   /* (no Symbol: vn holds a class) */
+  int bad = fwd_cmp_raise(nt, "TypeError", "can't convert ", vn, " to Proc (", un, ")");
+  int st[2] = { ast_lvar_write(nt, un, own),
+                fwd_if(nt, fwd_cmp_isa(nt, un, "Proc"), ast_stmts(nt, &got, 1), ast_stmts(nt, &bad, 1)) };
+  return fwd_if(nt, both, ast_stmts(nt, st, 2), ast_stmts(nt, &conv, 1));
+}
 
 int desugar_to_proc_block_arg(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = to_proc_gives_no_proc(c);
   int n0 = nt->count;
   int *calls, ncalls = an_calls_with_block_arg(c, n0, &calls);
+  int class_conv = ncalls > 0 && any_class_to_proc(c);
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
@@ -27254,7 +27283,7 @@ int desugar_to_proc_block_arg(Compiler *c) {
        #to_proc: converted once, at run time, as CRuby converts `&x`
        (__blk_conv: a Proc, a Method, a Symbol or nil as it is, an object
        through its #to_proc). The held conversion is not converted again. */
-    if (ct == TY_POLY && an_user_defines_method(c, "to_proc") &&
+    if (ct == TY_POLY && (an_user_defines_method(c, "to_proc") || class_conv) &&
         !(exk == NK_LocalVariableReadNode && nt_str(nt, ex, "name") &&
           strncmp(nt_str(nt, ex, "name"), "__tpconv_", 9) == 0)) {
       int base = nt->count;
@@ -27262,6 +27291,10 @@ int desugar_to_proc_block_arg(Compiler *c) {
       if (exclone < 0) continue;
       int conv = block_conversion_call(nt, exclone);
       if (conv < 0) continue;
+      if (exk == NK_LocalVariableReadNode && class_conv) {
+        conv = boxed_class_conversion(c, id, nt_str(nt, ex, "name"), conv);
+        if (conv < 0) continue;
+      }
       if (hoist_block_arg_temp(c, id, blk, "__tpconv", conv, base, TY_POLY, 1)) {
         c->uses_blk_conv = 1;
         changed = 1;
@@ -27292,8 +27325,7 @@ int desugar_to_proc_block_arg(Compiler *c) {
          respond_to? is asked first, below) */
       if (ct == TY_CLASS && (nt_kind_is_constant(exk) || exk == NK_LocalVariableReadNode)) {
         int kc = nt_kind_is_constant(exk) ? const_node_class_index(c, ex) : -1;
-        for (int k = kc >= 0 ? kc : 0; !own && k < (kc >= 0 ? kc + 1 : c->nclasses); k++)
-          own = call_target(c, -1, k, "to_proc", CT_CMETHOD, NULL) >= 0;
+        own = kc >= 0 ? call_target(c, -1, kc, "to_proc", CT_CMETHOD, NULL) >= 0 : exk == NK_LocalVariableReadNode && class_conv;
       }
       if (!own &&
           comp_builtin_kind_reopen_mi(c, id, ct, "to_proc") < 0 &&

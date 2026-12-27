@@ -13284,6 +13284,45 @@ static void sp_orange_beginless_min_chk(sp_RbVal v, const char *m) {
       (strcmp(m, "min") == 0 || strcmp(m, "minmax") == 0))
     sp_raise_cls("RangeError", "cannot get the minimum of beginless range");
 }
+/* The open ends of a boxed Range of any kind: 1 no begin, 2 no end, 3 both, 0 neither; -1 for another value */
+static int sp_poly_range_open_sides(sp_RbVal v) {
+  if (v.tag != SP_TAG_OBJ || !v.v.p) return -1;
+  int nobeg, noend;
+  switch (v.cls_id) {
+  case SP_BUILTIN_RANGE: { sp_Range *r = (sp_Range *)v.v.p; nobeg = r->nobeg != 0; noend = !r->fe && r->noend; break; }
+  case SP_BUILTIN_FLOAT_RANGE: {
+    sp_FloatRange *r = (sp_FloatRange *)v.v.p;
+    nobeg = (r->omitted & SP_FRANGE_NO_BEGIN) != 0; noend = (r->omitted & SP_FRANGE_NO_END) != 0;
+    break;
+  }
+  case SP_BUILTIN_STR_RANGE: { sp_StrRange r = sp_srange_value(v.v.p); nobeg = !r.first; noend = !r.last; break; }
+  case SP_BUILTIN_TIME_RANGE: { sp_TimeRange *r = (sp_TimeRange *)v.v.p; nobeg = !r->first; noend = !r->last; break; }
+  case SP_BUILTIN_OBJ_RANGE: {
+    sp_ObjRange *r = (sp_ObjRange *)v.v.p;
+    nobeg = r->first.tag == SP_TAG_NIL; noend = r->last.tag == SP_TAG_NIL;
+    break;
+  }
+  default: return -1;
+  }
+  return nobeg | noend << 1;
+}
+/* What a boxed Range's min and max refuse by an open end, ahead of the count and of any member (CRuby's range_min
+   and range_max); with a block (cmp) the end a walk would start from is refused too. 1 for a Range, 0 for another
+   value */
+static int sp_poly_range_minmax_chk(sp_RbVal v, int want_max, int cmp) {
+  int open = sp_poly_range_open_sides(v);
+  if (open < 0) return 0;
+  if (want_max && (open & 2)) sp_raise_cls("RangeError", "cannot get the maximum of endless range");
+  if (!want_max && (open & 1)) sp_raise_cls("RangeError", "cannot get the minimum of beginless range");
+  if (cmp && open)
+    sp_raise_cls("RangeError", want_max ? "cannot get the maximum of beginless range with custom comparison method"
+                                        : "cannot get the minimum of endless range with custom comparison method");
+  return 1;
+}
+sp_PolyArray *sp_poly_minmax_to_a(sp_RbVal v, const char *m) {
+  if (sp_poly_range_minmax_chk(v, strcmp(m, "max") == 0, 1) && v.cls_id == SP_BUILTIN_TIME_RANGE) sp_trange_iterate_raise();
+  return sp_poly_to_a_call(sp_poly_enum_chk(v, m));
+}
 sp_RbVal sp_poly_enum_chk(sp_RbVal v, const char *m) {
   /* a blockless each, each_entry or reverse_each passes the IO itself to
      its lazy Enumerator (sp_Enumerator_new_from) */
@@ -13307,12 +13346,9 @@ sp_RbVal sp_poly_enum_chk(sp_RbVal v, const char *m) {
   /* an Integer Range's last(n) reads its members from the end
      (sp_range_last_n), a beginless one's too */
   if (!strcmp(m, "last") && v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p) return v;
-  /* a Range's min(n) / max(n) read from the bounded end
-     (sp_poly_arr_min_max_n), so an open one is no iteration failure here;
-     the comparator form's members are sp_poly_minmax_to_a's to refuse */
-  if ((!strcmp(m, "min") || !strcmp(m, "max")) && v.tag == SP_TAG_OBJ && v.v.p &&
-      (v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_FLOAT_RANGE ||
-       v.cls_id == SP_BUILTIN_STR_RANGE)) return v;
+  /* ...and any Range's min(n) and max(n) too, by its ends (sp_poly_arr_min_max_n), or given a block, the members
+     sp_poly_minmax_to_a reads */
+  if ((!strcmp(m, "min") || !strcmp(m, "max")) && sp_poly_range_open_sides(v) >= 0) return v;
   sp_poly_iter_check(v, m);
   /* first(n) and take(n) run a user object's #each only n far, through the
      Enumerator over it, which the caller reads that far */
@@ -13322,9 +13358,7 @@ sp_RbVal sp_poly_enum_chk(sp_RbVal v, const char *m) {
   if (v.tag == SP_TAG_OBJ && v.cls_id >= 0) return sp_box_poly_array(sp_poly_to_a_arr_as(v, m, 0));
   /* first(n) walks only n members (sp_poly_arr_take), so an endless one answers */
   sp_orange_beginless_min_chk(v, m);
-  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p && strcmp(m, "first") != 0 && strcmp(m, "take") != 0 &&
-      /* (min(n) of an endless one reads its start: sp_poly_arr_min_max_n) */
-      !(strcmp(m, "min") == 0 && ((sp_ObjRange *)v.v.p)->last.tag == SP_TAG_NIL)) return sp_box_poly_array(SP_ORANGE_WALK((sp_ObjRange *)v.v.p));
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p && strcmp(m, "first") != 0 && strcmp(m, "take") != 0) return sp_box_poly_array(SP_ORANGE_WALK((sp_ObjRange *)v.v.p));
   return v;
 }
 
@@ -17370,6 +17404,8 @@ sp_bool sp_orange_include(const sp_ObjRange *r, sp_RbVal v) {
 
 sp_PolyArray *sp_poly_enum_recv_arr(sp_RbVal v, const char *nm) { v = sp_arr_res(v);
   SP_GC_ROOT_RBVAL(v);
+  /* (a min or max here has a block: the blockless ones read a Range's ends) */
+  if ((!strcmp(nm, "min") || !strcmp(nm, "max")) && sp_poly_range_open_sides(v) >= 0) return sp_poly_minmax_to_a(v, nm);
   sp_orange_beginless_min_chk(v, nm);
   if (v.tag != SP_TAG_OBJ) sp_raise_nomethod(sp_nomethod_msg(nm, v));
   if (!(sp_poly_is_array_kind(v.cls_id) || sp_poly_is_hash_kind(v.cls_id) ||
@@ -19342,34 +19378,6 @@ sp_PolyArray *sp_poly_to_a_call(sp_RbVal v) {
   sp_PolyArray_push(a, sp_box_bool(sp_timev_isdst(t) != 0));
   sp_PolyArray_push(a, sp_box_str_new(sp_timev_zone(t)));
   return a;
-}
-
-sp_PolyArray *sp_poly_minmax_to_a(sp_RbVal v, const char *m) {
-  if (v.tag == SP_TAG_OBJ && v.v.p &&
-      (v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_FLOAT_RANGE ||
-       v.cls_id == SP_BUILTIN_STR_RANGE)) {
-    int nobeg = 0, noend = 0;
-    if (v.cls_id == SP_BUILTIN_RANGE) {
-      sp_Range *r = (sp_Range *)v.v.p; nobeg = r->nobeg; noend = r->noend;
-    } else if (v.cls_id == SP_BUILTIN_FLOAT_RANGE) {
-      sp_FloatRange *f = (sp_FloatRange *)v.v.p;
-      nobeg = (f->omitted & SP_FRANGE_NO_BEGIN) != 0;
-      noend = (f->omitted & SP_FRANGE_NO_END) != 0;
-    } else {
-      sp_StrRange r = sp_srange_value(v.v.p);
-      nobeg = sp_srange_first(r) == NULL; noend = sp_srange_last(r) == NULL;
-    }
-    int want_max = strcmp(m, "max") == 0;
-    if (want_max && noend)
-      sp_raise_cls("RangeError", "cannot get the maximum of endless range");
-    if (!want_max && nobeg)
-      sp_raise_cls("RangeError", "cannot get the minimum of beginless range");
-    if (want_max && nobeg)
-      sp_raise_cls("RangeError", "cannot get the maximum of beginless range with custom comparison method");
-    if (!want_max && noend)
-      sp_raise_cls("RangeError", "cannot get the minimum of endless range with custom comparison method");
-  }
-  return sp_poly_to_a_call(sp_poly_enum_chk(v, m));
 }
 
 sp_Enumerator *sp_Enumerator_new_slices(sp_RbVal arr, sp_int n) {
@@ -21832,80 +21840,19 @@ sp_RbVal sp_poly_pat_keyed(sp_RbVal v) {
 }
 
 sp_RbVal sp_poly_arr_min_max_n(sp_RbVal v, sp_int n, int want_max) {
-  /* A Range answers min(n) / max(n) from the bounded end, as the typed
-     receiver does: materializing it first raised "can't iterate from
-     NilClass" for a beginless one (whose largest n CRuby walks down from
-     the end) and "cannot convert endless range to an array" for an endless
-     one (whose least n walks up from the start). The open side's RangeError
-     comes before the count is judged, and a Range's negative count is the
-     "negative array size" ArgumentError, not Enumerable's "negative size". */
-  if (v.tag == SP_TAG_OBJ && v.v.p &&
-      (v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_FLOAT_RANGE ||
-       v.cls_id == SP_BUILTIN_STR_RANGE)) {
-    int nobeg = 0, noend = 0;
-    if (v.cls_id == SP_BUILTIN_RANGE) {
-      sp_Range *r = (sp_Range *)v.v.p; nobeg = r->nobeg; noend = r->noend;
-    } else if (v.cls_id == SP_BUILTIN_FLOAT_RANGE) {
-      sp_FloatRange *f = (sp_FloatRange *)v.v.p;
-      nobeg = (f->omitted & SP_FRANGE_NO_BEGIN) != 0;
-      noend = (f->omitted & SP_FRANGE_NO_END) != 0;
-    } else {
-      sp_StrRange r = sp_srange_value(v.v.p);
-      nobeg = sp_srange_first(r) == NULL; noend = sp_srange_last(r) == NULL;
-    }
-    if (want_max && noend)
-      sp_raise_cls("RangeError", "cannot get the maximum of endless range");
-    if (!want_max && nobeg)
-      sp_raise_cls("RangeError", "cannot get the minimum of beginless range");
+  if (sp_poly_range_minmax_chk(v, want_max, 0)) {
     if (n < 0) sp_raise_cls("ArgumentError", "negative array size (or size too big)");
-    if (n > SP_ARY_MAX_SIZE) sp_ary_size_too_big();
-    /* a Float Range cannot iterate, from NilClass when it has no begin */
-    if (v.cls_id == SP_BUILTIN_FLOAT_RANGE)
-      sp_frange_iter_raise(*(sp_FloatRange *)v.v.p, 0);
-    if (v.cls_id == SP_BUILTIN_RANGE && (nobeg || noend)) {
-      sp_Range r = *(sp_Range *)v.v.p;
-      /* a beginless Float end cannot iterate, as the typed receiver raises */
-      if (want_max && r.fe && r.nobeg)
-        sp_raise_cls("TypeError", "can't iterate from NilClass");
-      sp_IntArray *a = sp_IntArray_new_cap(n);
-      SP_GC_ROOT(a);
-      if (want_max) {
-        sp_int hi = sp_range_walk_lim(r, 1);
-        for (sp_int i = 0; i < n; i++) {
-          sp_int x = hi < INTPTR_MIN + i ? INTPTR_MIN : hi - i;
-          sp_IntArray_push(a, x);
-        }
-      } else {
-        for (sp_int i = 0; i < n; i++) {
-          sp_int x = r.first > INTPTR_MAX - i ? INTPTR_MAX : r.first + i;
-          sp_IntArray_push(a, x);
-        }
-      }
-      return sp_box_poly_array(sp_IntArray_to_poly(a));
-    }
-    if (v.cls_id == SP_BUILTIN_STR_RANGE && noend && !want_max) {
-      /* an endless String range's least n walk up by succ from its start */
-      sp_StrRange r = sp_srange_value(v.v.p);
-      const char *s = sp_srange_first(r);
-      sp_PolyArray *a = sp_PolyArray_new_cap(n);
-      SP_GC_ROOT(a); SP_GC_ROOT_STR(s);
-      for (sp_int i = 0; i < n; i++) {
-        sp_PolyArray_push(a, sp_box_str_new(s));
-        s = sp_str_succ(s);
-      }
-      return sp_box_poly_array(a);
-    }
+    sp_range_first_n_capa(n);
+    /* (an endless Range has its least n at its start, as CRuby's range_min reads them; a Range of Floats or Times has
+       no members, which the same read raises) */
+    if ((!want_max && (sp_poly_range_open_sides(v) & 2)) || v.cls_id == SP_BUILTIN_FLOAT_RANGE || v.cls_id == SP_BUILTIN_TIME_RANGE)
+      return sp_poly_arr_take_m(v, n, 0);
   }
   if (n < 0) sp_raise_cls("ArgumentError", sp_sprintf("negative size (%lld)", (long long)n));
-  /* (an endless Range of objects has its least n at its start, as CRuby's range_min) */
-  if (!want_max && v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p &&
-      ((sp_ObjRange *)v.v.p)->first.tag != SP_TAG_NIL && ((sp_ObjRange *)v.v.p)->last.tag == SP_TAG_NIL)
-    return sp_box_poly_array(sp_orange_first_n((sp_ObjRange *)v.v.p, n));
   /* (a beginless Integer Range has its greatest n at its end, as the typed max(n) reads them) */
   if (want_max && v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p &&
       ((sp_Range *)v.v.p)->nobeg && !((sp_Range *)v.v.p)->fe) {
     sp_Range r = *(sp_Range *)v.v.p;
-    if (r.noend) sp_raise_cls("RangeError", "cannot get the maximum of endless range");
     sp_int top = sp_range_walk_lim(r, 1);
     sp_PolyArray *a = sp_PolyArray_new();
     SP_GC_ROOT(a);

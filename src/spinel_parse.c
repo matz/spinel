@@ -4072,7 +4072,8 @@ typedef struct {
   int node;               /* its LoadNode, once flattened (-1 before) */
   int begin_block;        /* ... and 1 when its statement is a `BEGIN { }`, which runs ahead of the file's others */
   int ncand, *cand;       /* SP_LOAD_SET: the files a path computed when it runs may name, ... */
-  int open;               /* ... or (open) any file of the program */
+  int open;               /* ... or (open) any file of the program, the candidates being
+                             those only this require is known to name (sp_req_file) */
   char *pat_pre, *pat_suf; /* ... a plain require's literal head and tail around what
                              only the run time knows (`"x/#{v}/n"`): open narrows to the
                              program's files a path of that shape can name */
@@ -6717,6 +6718,189 @@ static int sp_gem_glob_pattern(const SpReqCtx *x, const pm_local_variable_read_n
   return 1;
 }
 
+/* ---- a require in a method that takes the path ----
+ *
+ * `def load_it(name) = require(name)`: the path is what a caller passes. The
+ * require stays open (it may name any file of the program), and the files the
+ * program's calls name are made files of it: each call of the method's name,
+ * whatever its receiver, is one of the wrapper's, and the paths its argument
+ * takes (sp_req_values) go through the require's own expression, resolved as
+ * that require would. A caller that passes its own parameter on is a wrapper
+ * in turn. A call the walk met before the wrapper is met again, as a new
+ * wrapper has the files walked once more (sp_parse_graph). */
+typedef struct {
+  int f, edge, next, dead;      /* the file; the require's edge, or (edge -1) the wrapper its method calls */
+  const pm_parser_t *pp;
+  const pm_node_t *def, *arg;   /* the method, and the argument it hands on */
+  char *name, *param;           /* the method's name, and the parameter `arg` reads */
+  int pos;                      /* ... which is this one of the required ones */
+} SpReqWrap;
+static struct { SpReqWrap *v; int n, cap, fresh; } g_rw;
+
+static void sp_req_wrap_reset(void) {
+  for (int i = 0; i < g_rw.n; i++) { free(g_rw.v[i].name); free(g_rw.v[i].param); }
+  free(g_rw.v);
+  memset(&g_rw, 0, sizeof g_rw);
+}
+/* file f's tree is freed, to be read again */
+static void sp_req_wrap_forget(int f) {
+  for (int i = 0; i < g_rw.n; i++) if (g_rw.v[i].f == f) g_rw.v[i].dead = 1;
+}
+
+/* The scope local `rd` of a node at `x` belongs to, or NULL */
+static const pm_node_t *sp_req_scope(const SpReqCtx *x, const pm_local_variable_read_node_t *rd) {
+  int hop = 0;
+  for (int i = x->depth - 1; i >= 0; i--) {
+    pm_node_type_t t = PM_NODE_TYPE(x->stack[i]);
+    if (!sp_scope_node(t)) continue;
+    if (hop++ == (int)rd->depth) return x->stack[i];
+    if (t != PM_BLOCK_NODE && t != PM_LAMBDA_NODE) return NULL;
+  }
+  return NULL;
+}
+/* The one expression local `arg` is assigned in its scope, when `arg` is such
+   a read of the innermost scope; else `arg` */
+static const pm_node_t *sp_req_local_value(const SpReqCtx *x, const pm_node_t *arg) {
+  if (PM_NODE_TYPE(arg) != PM_LOCAL_VARIABLE_READ_NODE) return arg;
+  const pm_local_variable_read_node_t *rd = (const pm_local_variable_read_node_t *)arg;
+  const pm_node_t *s = rd->depth == 0 ? sp_req_scope(x, rd) : NULL, *body = s ? sp_scope_body(s) : NULL;
+  if (!body) return arg;
+  SpParamScan ps = { rd->name, 0 };
+  if (sp_scope_params(s)) pm_visit_node(sp_scope_params(s), sp_param_binds, &ps);
+  SpLocalScan sc = { rd->name, 0, 0, 0, 0, NULL, NULL, NULL, NULL };
+  pm_visit_node(body, sp_local_scan, &sc);
+  return !ps.found && !sc.other && sc.nwrite == 1 && sc.val ? sc.val : arg;
+}
+
+/* Notes the method around `x` as a wrapper, where `arg` reads one local and
+   that is a required parameter the method assigns nowhere */
+static void sp_req_wrap_note(const SpReqCtx *x, int f, const pm_node_t *arg, int edge, int next) {
+  SpReads rs = { { NULL }, 0, 0 };
+  arg = sp_req_local_value(x, arg);
+  pm_visit_node(arg, sp_reads_visit, &rs);
+  if (rs.bad || rs.n != 1) return;
+  const pm_node_t *s = sp_req_scope(x, rs.rd[0]);
+  if (!s || PM_NODE_TYPE(s) != PM_DEF_NODE) return;
+  const pm_def_node_t *d = (const pm_def_node_t *)s;
+  int pos = -1;
+  for (size_t i = 0; d->parameters && i < d->parameters->requireds.size; i++) {
+    const pm_node_t *p = d->parameters->requireds.nodes[i];
+    if (PM_NODE_TYPE(p) == PM_REQUIRED_PARAMETER_NODE && ((const pm_required_parameter_node_t *)p)->name == rs.rd[0]->name) pos = (int)i;
+  }
+  if (pos < 0) return;
+  SpLocalScan sc = { rs.rd[0]->name, 0, 0, 0, 0, NULL, NULL, NULL, NULL };
+  if (d->body) pm_visit_node(d->body, sp_local_scan, &sc);
+  if (sc.nwrite || sc.other) return;
+  for (int k = next; k >= 0; k = g_rw.v[k].next) if (g_rw.v[k].def == s) return;   /* (a method that calls itself) */
+  for (int k = 0; k < g_rw.n; k++)
+    if (!g_rw.v[k].dead && g_rw.v[k].arg == arg && g_rw.v[k].next == next && g_rw.v[k].edge == edge) return;
+  SP_VEC_ENSURE(g_rw.v, g_rw.cap, g_rw.n + 1, 8);
+  g_rw.v[g_rw.n++] = (SpReqWrap){ f, edge, next, 0, x->pp, s, arg, sp_pool_str(x->pp, d->name), sp_pool_str(x->pp, rs.rd[0]->name), pos };
+  g_rw.fresh = 1;
+}
+
+/* The values `arg` may take: the paths sp_req_paths knows, or those of each
+   arm of a conditional */
+static void sp_req_values(const SpReqCtx *x, const pm_node_t *arg, int deep, SpPaths *out) {
+  if (!arg || deep > 8) return;
+  SpPaths kv = { { NULL }, 0, 0 };
+  sp_req_paths(x, arg, &kv);
+  for (int i = 0; i < kv.n && !kv.open && out->n < SP_REQ_MAX; i++) sp_paths_add(out, kv.v[i], strlen(kv.v[i]));
+  int known = !kv.open;
+  sp_paths_free(&kv);
+  if (known) return;
+  const pm_node_t *v = sp_req_local_value(x, arg);
+  if (v != arg) { sp_req_values(x, v, deep + 1, out); return; }
+  switch (PM_NODE_TYPE(arg)) {
+    case PM_PARENTHESES_NODE: sp_req_values(x, ((const pm_parentheses_node_t *)arg)->body, deep + 1, out); return;
+    case PM_STATEMENTS_NODE: {
+      const pm_node_list_t *l = &((const pm_statements_node_t *)arg)->body;
+      if (l->size) sp_req_values(x, l->nodes[l->size - 1], deep + 1, out);
+      return;
+    }
+    case PM_IF_NODE:
+      sp_req_values(x, (const pm_node_t *)((const pm_if_node_t *)arg)->statements, deep + 1, out);
+      sp_req_values(x, ((const pm_if_node_t *)arg)->subsequent, deep + 1, out);
+      return;
+    case PM_UNLESS_NODE:
+      sp_req_values(x, (const pm_node_t *)((const pm_unless_node_t *)arg)->statements, deep + 1, out);
+      sp_req_values(x, (const pm_node_t *)((const pm_unless_node_t *)arg)->else_clause, deep + 1, out);
+      return;
+    case PM_ELSE_NODE: sp_req_values(x, (const pm_node_t *)((const pm_else_node_t *)arg)->statements, deep + 1, out); return;
+    case PM_CASE_NODE: {
+      const pm_case_node_t *c = (const pm_case_node_t *)arg;
+      for (size_t i = 0; i < c->conditions.size; i++)
+        if (PM_NODE_TYPE(c->conditions.nodes[i]) == PM_WHEN_NODE)
+          sp_req_values(x, (const pm_node_t *)((const pm_when_node_t *)c->conditions.nodes[i])->statements, deep + 1, out);
+      sp_req_values(x, (const pm_node_t *)c->else_clause, deep + 1, out);
+      return;
+    }
+    default: return;
+  }
+}
+
+/* The file the open require of edge `e` loads for `path`, made a file of the
+   program and one the require is known to name: no other may name it */
+static void sp_req_file(SpLoadGraph *g, int e, const char *path) {
+  int to = -1, f = g->edge[e].from, rel = !g->edge[e].plain || path[0] == '/';
+  if (!path[0] || (rel && !sp_beside_file(g, f, path)) || sp_load_target(g, f, rel, path, &to) != SP_LOAD_FILE || to <= 0) return;
+  SpLoadEdge *q = &g->edge[e];
+  for (int i = 0; i < q->ncand; i++) if (q->cand[i] == to) return;
+  q->cand = sp_xrealloc(q->cand, sizeof(int) * (size_t)(q->ncand + 1));
+  q->cand[q->ncand++] = to;
+}
+
+/* The directory of file `f`, as sp_req_paths takes it */
+static char *sp_req_dir(const SpLoadGraph *g, int f) {
+  char *dir = sp_xstrdup(g->file[f]), *sl = strrchr(dir, '/');
+  if (sl) *sl = 0;
+  return dir;
+}
+
+/* `path` handed to wrapper k, on to the require at the end of its calls */
+static void sp_req_wrap_pass(SpLoadGraph *g, int k, const char *path) {
+  char *at = sp_xstrdup(path);
+  for (; at; k = g_rw.v[k].next) {
+    const SpReqWrap *q = &g_rw.v[k];
+    if (q->dead) break;
+    PevVar one[1];
+    PevCtx ev;
+    memset(&ev, 0, sizeof ev);
+    char *dir = sp_req_dir(g, q->f);
+    ev.parser = q->pp; ev.dir = dir; ev.loc = one; ev.loc_cap = 1;
+    pev_bind(&ev, q->param, mv_str(at, strlen(at), MV_STR));
+    Mv v;
+    char *to = pev_eval(&ev, (pm_node_t *)q->arg, &v) && v.k == MV_STR ? sp_xstrdup(v.s) : NULL;
+    for (int i = 0; i < ev.nloc; i++) free(one[i].name);
+    free(dir);
+    free(at);
+    at = to;
+    if (at && q->next < 0) { sp_req_file(g, q->edge, at); break; }
+  }
+  free(at);
+}
+
+/* Call `n` of the walk: the paths it hands to each wrapper of its name */
+static void sp_req_wrap_call(SpSiteWalk *w, const pm_call_node_t *n) {
+  if (!g_rw.n || !n->arguments) return;
+  const pm_node_list_t *args = &n->arguments->arguments;
+  int nw = g_rw.n;   /* (the ones this call adds are walked for again) */
+  for (int k = 0; k < nw; k++) {
+    if (g_rw.v[k].dead || !sp_pm_name_is(g_parser, n->name, g_rw.v[k].name) || (size_t)g_rw.v[k].pos >= args->size) continue;
+    int pos = g_rw.v[k].pos, splat = 0;
+    for (int i = 0; i <= pos; i++) splat |= PM_NODE_TYPE(args->nodes[i]) == PM_SPLAT_NODE;
+    if (splat) continue;
+    char *dir = sp_req_dir(w->g, w->f);
+    SpReqCtx x = { g_parser, w->stack, w->depth, dir };
+    SpPaths kv = { { NULL }, 0, 0 };
+    sp_req_values(&x, args->nodes[pos], 0, &kv);
+    for (int i = 0; i < kv.n; i++) sp_req_wrap_pass(w->g, k, kv.v[i]);
+    if (!kv.n) sp_req_wrap_note(&x, w->f, args->nodes[pos], -1, k);
+    sp_paths_free(&kv);
+    free(dir);
+  }
+}
+
 static int sp_graph_computed(SpSiteWalk *w, const pm_call_node_t *n, const char *method, int line) {
   SpLoadGraph *g = w->g;
   char *dir = strdup(g->file[w->f]), *sl = dir ? strrchr(dir, '/') : NULL;
@@ -6781,6 +6965,15 @@ static int sp_graph_computed(SpSiteWalk *w, const pm_call_node_t *n, const char 
     g->edge[e].cand = g->edge[e].ncand ? sp_xmalloc(sizeof(int) * (size_t)nfile) : NULL;
     for (int k = 0; k < g->edge[e].ncand; k++) g->edge[e].cand[k] = to[k];
     g->edge[e].per_word = !g->edge[e].open && !auto_load && kv.per_word && every;
+    if (g->edge[e].open && !auto_load && !w->builtin) {   /* (the files its values name, or its method's callers do) */
+      SpPaths may = { { NULL }, 0, 0 };
+      x.dir = dir = sp_req_dir(g, w->f);
+      sp_req_values(&x, arg, 0, &may);
+      for (int i = 0; i < may.n; i++) sp_req_file(g, e, may.v[i]);
+      if (!may.n) sp_req_wrap_note(&x, w->f, arg, e, -1);
+      sp_paths_free(&may);
+      free(dir);
+    }
   }
   if (auto_load) {
     SpPaths names = { { NULL }, 0, 0 };
@@ -6865,6 +7058,8 @@ static bool sp_graph_site_visit(const pm_node_t *node, void *data) {
       g_au.call[g_au.ncall++] = (SpAuCall){ w->f, node, sp_au_call_self(w->stack, w->depth, n), AU_OUT_REG };
     }
   }
+  if (PM_NODE_TYPE(node) == PM_CALL_NODE && !w->builtin && !sp_load_call((const pm_call_node_t *)node))
+    sp_req_wrap_call(w, (const pm_call_node_t *)node);
   if (PM_NODE_TYPE(node) == PM_CALL_NODE && sp_load_call((const pm_call_node_t *)node)) {
     SpGraphFile *rf = sp_graph_rec(w->g, w->f);
     for (int si = 0; si < rf->nsite; si++)
@@ -7159,6 +7354,7 @@ static int sp_graph_read(SpLoadGraph *g, int f, const char *source_file, SpNames
   int tier = sp_load_tier(g, f);
   if (!r->read || (r->read_tier < SP_LIB_BUILTIN && tier >= SP_LIB_BUILTIN)) {
     if (r->read) {
+      sp_req_wrap_forget(f);
       sp_src_file_free(&r->src);
       free(r->text);
       free(r->owned_path);
@@ -9331,6 +9527,7 @@ static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
   node_counter = 0;
   sp_au_reset();
   sp_au_place_reset();
+  sp_req_wrap_reset();
   sp_load_file(&g, source_file);
   g.niroots = sp_feature_roots_n;
   g.iroots = malloc(sizeof *g.iroots * (size_t)(g.niroots + 1));
@@ -9344,22 +9541,24 @@ static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
      asks of the trees is known before any file becomes nodes */
   for (int read_to = 0; ok; ) {
     while (read_to < g.nfile && ok) ok = sp_graph_read(&g, read_to++, source_file, &facts);
-    if (!ok || !g.pre_tightened) break;
-    g.pre_tightened = 0;
+    if (!ok || (!g.pre_tightened && !g_rw.fresh)) break;
+    int wrap = g_rw.fresh;   /* (a method that hands a path to a require: its callers' files) */
+    g.pre_tightened = g_rw.fresh = 0;
     for (int f = 0; f < read_to; f++)
-      if (g.gf[f]->had_pre_fold)
+      if (g.gf[f]->had_pre_fold || (wrap && !(*sp_load_flags(&g, f) & SP_FILE_BUILTIN)))
         sp_graph_scan_sites(&g, f, f ? g.file[f] : source_file, &facts, &g.pre_inherit);
   }
   sp_roots_set(&g, NULL, 0);   /* (the libraries CRuby has at boot are found as the program starts) */
   if (ok) ok = sp_graph_boot(&g, source_file, &facts);
-  if (ok && g.pre_tightened) {
+  if (ok && (g.pre_tightened || g_rw.fresh)) {
     for (int read_to = g.nfile; ok; ) {
-      g.pre_tightened = 0;
+      int wrap = g_rw.fresh;
+      g.pre_tightened = g_rw.fresh = 0;
       for (int f = 0; f < read_to; f++)
-        if (g.gf[f]->had_pre_fold)
+        if (g.gf[f]->had_pre_fold || (wrap && !(*sp_load_flags(&g, f) & SP_FILE_BUILTIN)))
           sp_graph_scan_sites(&g, f, f ? g.file[f] : source_file, &facts, &g.pre_inherit);
       while (read_to < g.nfile && ok) ok = sp_graph_read(&g, read_to++, source_file, &facts);
-      if (!g.pre_tightened) break;
+      if (!g.pre_tightened && !g_rw.fresh) break;
     }
   }
   sp_names_free(&facts);

@@ -14431,6 +14431,8 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   /* Range of Times / objects answers from its rows, unless Range reopens include? / === */
   if (recv >= 0) {
     TyKind rrt = infer_type(c, recv);
+    /* (`private :sort`, then `bag.sort`: a raise, whose value no builtin's type tells) */
+    if (ty_is_object(rrt) && comp_mixin_call_refused(c, id, ty_object_class(rrt), name)) return TY_POLY;
     if ((rrt == TY_TIME_RANGE || rrt == TY_OBJ_RANGE) &&
         !(g_range_self_boxed && ty_range_boxed_kind(rrt) && (sp_streq(name, "include?") || sp_streq(name, "===")) &&
           cplan_range_boxed_runs(c, id, name, rrt))) {

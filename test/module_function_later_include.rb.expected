@@ -1,0 +1,22 @@
+[A, true, false, true]
+[B, false, true, false]
+[C, true, false, true]
+[D, false, true, false]
+[E, false, true, false]
+[F, false, true, false]
+[G, true, false, true]
+[H, true, false, true]
+true
+false
+true
+false
+false
+"plain"
+"fn"
+"fnpub"
+"fn"
+"plain"
+"hidden"
+"plain"
+"fnpub"
+NoMethodError

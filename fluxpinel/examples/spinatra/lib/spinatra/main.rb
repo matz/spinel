@@ -9,6 +9,13 @@
 # `xpin compile --select` gives it to the interpreter, and the interpreter
 # alone has the method. The code that reads a setting is thus code that
 # the interpreter runs: a file of the app that the program loads.
+#
+#   helpers Format
+#
+# `helpers` gives the methods of its modules to each block of the app, in
+# the way of Sinatra: an include in a class method. Spinel does not
+# compile that call either, and the interpreter alone has the modules
+# among the ancestors of the app. A block of the app calls their methods.
 
 require_relative "../spinatra"
 
@@ -25,6 +32,11 @@ module Spinatra
     def self.enable(option) = set(option, true)
     def self.disable(option) = set(option, false)
 
+    def self.helpers(*extensions)
+      include(*extensions) if extensions.any?
+      self
+    end
+
     # the app of the request, which has the settings
     def settings = self.class
   end
@@ -36,6 +48,7 @@ end
 def set(option, value) = Spinatra::Application.set(option, value)
 def enable(option) = Spinatra::Application.enable(option)
 def disable(option) = Spinatra::Application.disable(option)
+def helpers(*extensions) = Spinatra::Application.helpers(*extensions)
 def get(path, &block) = Spinatra::Application.get(path, &block)
 def post(path, &block) = Spinatra::Application.post(path, &block)
 def put(path, &block) = Spinatra::Application.put(path, &block)

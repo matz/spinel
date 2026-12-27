@@ -551,6 +551,8 @@ int elab_own_undef_at(Compiler *c, int cls, const char *name, LoadPoint p);
 /* Does cls's own instance history of name hold an undef or a removal, at any point (1 where the record is not made
    yet)? */
 int elab_own_has_undef(Compiler *c, int cls, const char *name);
+/* ...an undef only, not a removal (1 where the record is not made yet)? */
+int elab_own_has_undef_only(Compiler *c, int cls, const char *name);
 /* May any class's or module's own history of name hold an undef or a removal (elab_own_has_undef of some class; 1
    where the record is not made yet)? */
 int elab_name_may_be_gone(Compiler *c, const char *name);
@@ -621,13 +623,17 @@ int elab_own_method_bits_at(Compiler *c, int cls, const char *m, LoadPoint p);
 int elab_original_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
 /* Is the class's original singleton entry still unshadowed at p? */
 int elab_builtin_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
-/* Visibility of the original public constructor at p, or -1 if unresolved or replaced. */
-int elab_builtin_new_vis_at(Compiler *c, int cls, LoadPoint p);
+/* Visibility of the original public constructor at p, or -1 if unresolved or replaced. *at: the class whose word gave
+   it, untouched where none did. */
+int elab_builtin_new_vis_at(Compiler *c, int cls, LoadPoint p, int *at);
 /* The extension that supplies the initial constructor visibility, or -1. */
 int elab_builtin_new_vis_mixin(Compiler *c, int cell, int *vis);
 /* The visibility cell for a constructor with no singleton definition.
-   Returns -1 if this history cannot be tracked by visibility writes alone. */
-int elab_builtin_new_vis_cell(Compiler *c, int cls);
+   Returns -1 if this history cannot be tracked by visibility writes alone. *up: the class above it whose word is met
+   until one of this history runs, -1 for none. */
+int elab_builtin_new_vis_cell(Compiler *c, int cls, int *up);
+/* The class whose constructor history `cell` is. */
+int elab_new_vis_cell_class(Compiler *c, int cell);
 /* A first capture of the record constructor, optionally replacing one
    prior scope. An optional terminal undef is recorded in stop.
    Through last_word the history holds only repeats of the
@@ -967,6 +973,8 @@ int elab_lists_class_value(Compiler *c);
 int elab_reopen_answers(Compiler *c, const char *cls, const char *name);
 int elab_main_answers(Compiler *c, const char *name);
 int elab_core_class_unrecorded(Compiler *c, int slot);
+/* The class of cls's chain whose class-side history holds alias version d of name, -1 for none. */
+int elab_alias_holder(Compiler *c, int cls, const char *name, const LrDef *d);
 /* The record's histories of method `name`, one class and side at a time:
    the first with i -1, then the one after i; -1 past the last. *cls the
    class (-1 main's), *sg 1 for its singleton side. */
@@ -1347,6 +1355,10 @@ typedef struct { const LrDef *v; int hist, cell, n; } ElabVersion;
 /* the mixin statement where module version v becomes a class's method, a call able to run between: -1 none */
 int elab_version_mixed_at(Compiler *c, const ElabVersion *v);
 int elab_chain_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap);
+/* ...those a super in the def `node` may reach, cls the class it looks from: none past a class whose one def of the
+   name surely ran before node did, which hides them for good. A mixin's def hides nothing, as its include may come
+   later. */
+int elab_super_versions(Compiler *c, int cls, int sg, const char *name, int node, ElabVersion *out, int cap);
 /* Instance versions reachable at a capture from this point on. A
    builtin mixin already answering the name ends the search. For one
    that can run later, record its ancestry cell before the first
@@ -1628,7 +1640,9 @@ int elab_dsend_guards_consts(Compiler *c);
 /* May a class or module whose body holds node (lexically), or an ancestor
    of one, hold a builtin's own constants (Math's PI, Process's Status),
    which neither the record nor elab_const_written_only_by sees? Also 1
-   for a singleton class's body or a header the record does not place. */
+   for a header the record does not place, and for a singleton class's body
+   but a class body's own `class << self`, where the program hands no such
+   builtin on that the class could extend. */
 int elab_scopes_hold_builtin_consts(Compiler *c, int node);
 /* Whether a definite write of flat name completes before p: ELAB_YES;
    no possible earlier write: ELAB_NO; an uncertain one: ELAB_UNKNOWN. */
@@ -2417,6 +2431,7 @@ int an_blockless_bang_enum_name(const char *nm);   /* map!, select!, ... whose b
 int an_boxed_bang_enum(Compiler *c, int id);   /* boxed receiver uses the builtin Enumerator */
 int an_program_makes_io(Compiler *c);   /* a boxed value may be an IO (a syntactic test) */
 int an_program_makes_bigint(Compiler *c);   /* a boxed value may be a Bignum in the default mode */
+int an_named_code_makes_bigint(Compiler *c);   /* the same, but for methods nothing names */
 int an_program_makes_complex(Compiler *c, const NodeTable *nt);   /* the program builds a Complex */
 int an_range_lit_may_open(Compiler *c, int rn);   /* a Range literal with a side that may be absent, nil or an infinite Float */
 int an_program_makes_open_range(Compiler *c);   /* the program may build an endless or beginless Integer Range */
@@ -2648,6 +2663,9 @@ int arm_arg_param(Compiler *c, Scope *m);
 LocalVar *arm_arg_local(Compiler *c, Scope *m, int *index);
 /* May source `s` of a gathered call (argument s, or at pos_argc the hash
    the gather carries by gather_kwh) land in parameter i (analyze_pass.c)? */
+/* Is m's parameter list the compiler's plumbing (the slots of `...` among
+   them), which no splat of an unknown count binds? */
+int params_synthesized(Compiler *c, const Scope *m);
 int gather_reaches(Compiler *c, Scope *m, const int *argv, int pos_argc, int gather_kwh, int s, int i);
 /* Does a bare `super` from `s` into `pm` pass `s`'s keywords as one more
    positional Hash? It does when `pm` takes no keyword at all (no keyword

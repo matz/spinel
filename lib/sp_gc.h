@@ -785,6 +785,11 @@ void sp_oom_die(void);
 void *sp_ivtbl_get(const void *obj);
 /* the lock of the tables' contents: around every read and write of a table (lib/sp_gc.c) */
 void sp_ivtbl_tables_lock(void);
+#ifdef SP_THREADS
+void sp_ivtbl_tables_abandon(void);   /* a raise: unlocks where this thread holds the lock */
+#else
+#define sp_ivtbl_tables_abandon() ((void)0)
+#endif
 void sp_ivtbl_tables_unlock(void);
 void sp_ivtbl_put(const void *obj, void *tbl);
 /* The module a Hash or an Array is extended with, by the number the compiler gave it (0: none), in the same
@@ -921,6 +926,9 @@ extern int (*sp_obj_yields_pair_fn)(sp_RbVal);   /* a program Enumerable whose e
    answers here (#4187). */
 extern sp_RbVal (*sp_obj_to_ary_fn)(sp_RbVal);
 extern int (*sp_obj_has_to_ary_fn)(sp_RbVal);   /* has its class a public #to_ary? calls nothing */
+/* What #to_str gives by method_missing for an object whose #to_ary comes the same way, nil for none: Array#join
+   asks it ahead of the #to_ary. */
+extern sp_RbVal (*sp_obj_missing_to_str_fn)(sp_RbVal);
 /* A program object's own #dig, which a dig walk that lands on it hands the
    keys left, as CRuby's rb_obj_dig calls it: (object, key count, keys,
    *found set where its class has one). */
@@ -951,6 +959,9 @@ extern sp_RbVal (*sp_builtin_display_fn)(sp_RbVal v, int inspect, int *found);
    String subclass and distinguishing a missing conversion from nil. */
 extern sp_int (*sp_obj_to_int_fn)(int cls_id, void *p, int *ok);
 extern sp_RbVal (*sp_obj_to_str_fn)(int cls_id, void *p, int *found);
+/* The dispatcher that Array#join last asked whether the program has a #to_str, and its answer (sp_join_may_ask) */
+extern sp_RbVal (*sp_join_asked_fn)(int cls_id, void *p, int *found);
+extern int sp_join_has_to_str;
 /* Fluxpinel: renders a Method whose desc is unset, each time it is asked */
 extern const char *(*sp_bm_desc_fn)(void *bm);
 /* #to_path, which File/Dir/IO's path slots ask before #to_str (CRuby's

@@ -1,0 +1,41 @@
+0
+5
+5
+[0, 0, 0, 0]
+true
+0
+#<Encoding:BINARY (ASCII-8BIT)>
+5
+true
+5
+300
+122
+0
+"abcdefgh"
+5
+FrozenError: can't modify frozen String: "abcd"
+FrozenError: can't modify frozen String: "lit"
+"abcd"
+TypeError: no implicit conversion of Symbol into Integer
+TypeError: no implicit conversion of String into Integer
+TypeError: no implicit conversion of nil into Integer
+Errno::EFAULT: Bad address
+Errno::EFAULT: Bad address
+Errno::EFAULT: Bad address
+Errno::EFAULT: Bad address
+Errno::EFAULT: Bad address
+0
+"hello"
+:wait_readable
+0
+"ok"
+Errno::ENOTTY: Inappropriate ioctl for device
+true
+Errno::ENOTTY: Inappropriate ioctl for device
+2
+2
+10
+3
+IOError: closed stream
+true
+false

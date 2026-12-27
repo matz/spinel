@@ -396,6 +396,36 @@ const char *repr_coerce_form_name(int form);
 /* Runtime helper converting a fresh primitive typed Array (TY_INT_ARRAY /
    TY_FLOAT_ARRAY / TY_STR_ARRAY) to sp_PolyArray *, or NULL for other kinds. */
 const char *repr_array_widen_fn(TyKind from);
+/* Did the analysis mark `node`, a fresh typed Array of kind `t`
+   (`TY_INT_ARRAY` / `TY_FLOAT_ARRAY` / `TY_STR_ARRAY`), as one its holder
+   keeps widened to the general `PolyArray` (`box_lift_arr`)? */
+int repr_array_box_lift(const Compiler *c, int node, TyKind t);
+/* Runtime conversion helper from a typed Array (`Int`/`Float`/`Str`) to a
+   general `PolyArray` (NULL for other kinds). When `str_handles` is nonzero,
+   `TY_STR_ARRAY` uses `sp_StrArray_to_poly_handles`; otherwise
+   `sp_StrArray_to_poly_fmt`. */
+const char *repr_array_to_poly_fn(TyKind t, int str_handles);
+/* "Int" / "Str" / "Float" for the sp_<K>Array_* runtime family, or NULL. */
+const char *array_kind(TyKind t);
+/* "Poly" or array_kind(t) for sp_<K>Array_* operations (NULL for Ptr/non-Array). */
+const char *repr_array_cname(TyKind t);
+/* "Poly" / "Ptr" / array_kind(t) for loops and storage-family dispatch. */
+const char *array_iter_kind(TyKind t);
+/* Does sp_<k>Array have new_cap(n)? */
+int array_has_new_cap(const char *k);
+/* The class id sp_raise_frozen_array_at names for Array kind rt, or NULL. */
+const char *array_frozen_cls(TyKind rt);
+/* Inverse of array_kind: "Int"/"Float"/"Str" -> TY_*_ARRAY, or TY_UNKNOWN. */
+TyKind array_kind_ty(const char *k);
+/* Element/value kind, store entry suffix, and held kind for typed containers. */
+TyKind typed_elem_kind(TyKind rt);
+const char *typed_elem_sfx(TyKind rt);
+const char *typed_elem_store_sfx(TyKind rt);
+TyKind typed_elem_held(TyKind rt);
+static inline int typed_elem_is_handle(TyKind rt) {
+  const TyTraits *tr = ty_traits_of(rt);
+  return tr && tr->elem_sfx && tr->elem_sfx[0] != '\0';
+}
 
 /* Can this local hold a String, directly or through a container, box or
    native binding? Check repr_of_slot(...).handle for the slot ABI. */

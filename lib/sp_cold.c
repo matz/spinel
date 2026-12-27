@@ -31,6 +31,7 @@
 #include <spawn.h>
 #endif
 #include <fnmatch.h>
+#include <sys/ioctl.h>   /* IO#ioctl, and FIONREAD for the FIFO open */
 #include <sys/stat.h>
 #include <sys/types.h>
 #if defined(__linux__)
@@ -50,9 +51,6 @@
 #include "sp_format.h" /* sp_float_to_rational for sp_float_denominator/numerator */
 #include <sys/select.h>  /* IO.select and the IO#wait_* readiness family */
 #include <poll.h>        /* POLLIN/POLLOUT for the scheduler park behind them */
-#if defined(__NetBSD__)
-#include <sys/ioctl.h>   /* FIONREAD for the FIFO open */
-#endif
 #include <sys/socket.h> /* SOCK_STREAM / SOCK_DGRAM for Addrinfo */
 
 /* lib/sp_gc.c. Declared here rather than in sp_gc.h: that header is included
@@ -3626,7 +3624,7 @@ static pthread_mutex_t sp_bt_line_lock = PTHREAD_MUTEX_INITIALIZER;
    full; what does not fit is asked each time, as before. */
 #define SP_BT_LINE_CACHE 4096   /* a power of two */
 typedef struct { void *addr; int line; char *file; } sp_bt_line_ent;
-static sp_bt_line_ent sp_bt_line_cache[SP_BT_LINE_CACHE];
+static SP_BIG_BSS sp_bt_line_ent sp_bt_line_cache[SP_BT_LINE_CACHE];
 static int sp_bt_line_cached = 0;
 
 static sp_bt_line_ent *sp_bt_line_slot(void *addr) {   /* under the lock */
@@ -4381,6 +4379,57 @@ sp_RbVal sp_File_flock(sp_File *f, sp_int op) {
   /* a LOCK_NB request on a held lock answers false, as CRuby's does */
   if ((op & LOCK_NB) && (errno == EWOULDBLOCK || errno == EAGAIN)) return sp_box_bool(0);
   sp_file_raise_errno("rb_file_flock", f->path);
+}
+/* The length CRuby takes for a request: the one that the request encodes. The old requests of Linux (TIOCGWINSZ is
+   0x5413) encode none, and a driver may write more than it says, so 256 is the least there. */
+size_t sp_io_ioctl_len(sp_int req) {
+#if defined(IOCPARM_LEN)
+  return IOCPARM_LEN((unsigned long)req);
+#elif defined(_IOC_SIZE)
+  size_t n = ((unsigned long)req & 0xffff0000UL) ? _IOC_SIZE((unsigned int)req) : 0;
+  return n < 256 ? 256 : n;
+#else
+  (void)req;
+  return 256;
+#endif
+}
+/* the request as the kernel compares it: Linux takes its low 32 bits */
+#if defined(__linux__)
+typedef unsigned int sp_ioctl_req;
+#else
+typedef unsigned long sp_ioctl_req;
+#endif
+/* IO#ioctl's call; -1 with errno for a failed one */
+int sp_io_ioctl(sp_File *f, sp_int req, sp_int n, char *buf) {
+  SP_GC_ROOT(f);
+  SP_IO_OPEN(f);
+#if defined(FIONBIO) && defined(F_GETFL) && !defined(_WIN32) && !defined(__wasi__)
+  /* FIONBIO sets the flag that F_SETFL sets, with what the handles keep about it */
+  if (buf && (sp_ioctl_req)req == (sp_ioctl_req)FIONBIO) {
+    int on;
+    memcpy(&on, buf, sizeof on);
+    sp_io_set_nonblock(f, on);
+    return 0;
+  }
+#endif
+#if defined(_WIN32)
+  /* lib/win32's ioctl reads or writes at the argument of these, where a kernel checks the address */
+  if (!buf && ((sp_ioctl_req)req == (sp_ioctl_req)FIONREAD || (sp_ioctl_req)req == (sp_ioctl_req)FIONBIO ||
+               (sp_ioctl_req)req == (sp_ioctl_req)TIOCGWINSZ)) {
+    errno = EFAULT;
+    return -1;
+  }
+#endif
+  int fd = sp_io_fd_use(f);
+  /* a request may wait (TIOCDRAIN), so a GC goes on without this thread, as in flock */
+  int others = sp_sched_other_threads_live();
+  if (others) sp_native_enter();
+  int r = buf ? ioctl(fd, (unsigned long)req, buf) : ioctl(fd, (unsigned long)req, (long)n);
+  int e = errno;
+  if (others) sp_native_leave();
+  sp_io_fd_unuse(f);
+  errno = e;
+  return r;
 }
 sp_int sp_File_fsync(sp_File *f) {
   SP_IO_OPEN(f);
@@ -5853,6 +5902,7 @@ sp_Enumerator *sp_enum_fresh_direct_run(sp_Enumerator *source) {
 }
 
 sp_EnumRunStep sp_enum_run_resume(sp_Enumerator *source, sp_Fiber **fiber, sp_RbVal feed, sp_RbVal *out) {
+  if (SP_UNLIKELY(sp_enum_poll_due())) sp_enum_pull_signal(source, fiber, feed);
   if (source->gen == sp_enum_direct_generate) {
     sp_EnumDirect *run = (sp_EnumDirect *)source->gen_cap;
     return sp_enum_direct_pull(run, feed, out);
@@ -7256,7 +7306,7 @@ static sp_RbVal sp_enum_bsearch_next(sp_Enumerator *e) {
 /* What a materialized Enumerator's each returns, StopIteration#result at
    its end: its source, or a blockless each_with_object's memo */
 sp_RbVal sp_enum_value_walk_stop(sp_Enumerator *e, int *ok);   /* sp_poly_cold.c */
-sp_bool sp_enum_feed_taken(sp_Enumerator *e, sp_int at, sp_RbVal item);
+sp_bool sp_enum_feed_taken(sp_Enumerator *e, sp_PolyArray *items, sp_int at);
 sp_Enumerator *sp_enum_fed_source(sp_Enumerator *e, sp_Enumerator *src);
 static sp_RbVal sp_enum_each_value(sp_Enumerator *e);
 /* The end of a materialized e's #next run: what the walk answered is made once and kept, the result of every StopIteration until #rewind */
@@ -7270,10 +7320,10 @@ static void sp_enum_run_end(sp_Enumerator *e) {
   }
   sp_raise_stop_iteration(e->gen_result);
 }
-/* The value fed for the step taken last, at the start of the next one: one that ends the walk raises its end */
+/* The end of the step taken last, at the start of the next one, by the value fed for it: one that ends the walk raises its end */
 static void sp_enum_take_feed(sp_Enumerator *e) {
-  if (e->cursor <= 0 || !e->has_feed) return;
-  if (sp_enum_feed_taken(e, e->cursor - 1, e->items && e->cursor <= e->items->len ? e->items->data[e->cursor - 1] : sp_box_nil()))
+  if (e->cursor <= 0 || (!e->has_feed && e->gen_result.tag == SP_TAG_NIL)) return;
+  if (sp_enum_feed_taken(e, e->items, e->items && e->cursor <= e->items->len ? e->cursor - 1 : -1))
     sp_enum_run_end(e);
 }
 static sp_RbVal sp_enum_each_value(sp_Enumerator *e) {
@@ -7362,8 +7412,8 @@ sp_Enumerator *sp_Enumerator_rewind(sp_Enumerator *e) { sp_gc_wb((void*)e);
   if (e->gen == sp_io_codepoint_gen) sp_io_codepoint_rewind(e);
   if (e->gen) { e->fib = NULL; e->gen_finished = FALSE; e->peeked = FALSE; e->gen_result = sp_box_nil(); }
   else {
-    e->cursor = 0; e->gen_finished = FALSE; e->peeked = FALSE; e->fed_end = FALSE;
-    if (e->meth && strcmp(e->meth, "each_with_object") != 0) e->gen_result = sp_box_nil();   /* (the fed answers) */
+    e->cursor = 0; e->gen_finished = FALSE; e->peeked = FALSE;
+    sp_enum_run_clear(e);
     if (SP_UNLIKELY(e->live)) sp_enum_live_rewind(e);
   }
   if (e->is_bsearch) { e->bsearch_lo = 0; e->bsearch_hi = e->bsearch_src ? e->bsearch_src->len - 1 : -1; e->bsearch_mid = -1; e->bsearch_waiting = FALSE; e->bsearch_result = sp_box_nil(); e->peeked = FALSE; }
@@ -8140,7 +8190,11 @@ sp_RbVal sp_Enumerator_size(sp_Enumerator *e) {SP_GC_ROOT(e);
     (void)sp_proc_call((sp_Proc *)e->size.v.p, 0, NULL);
     return _sp_proc_poly_ret;
   }
-  if (e->size.tag == SP_TAG_NIL && e->gen == sp_enum_direct_generate) return sp_enum_derived_size(e);
+  if (e->size.tag == SP_TAG_NIL && e->gen == sp_enum_direct_generate) {
+    extern void sp_aseq_bad_step_size_chk(sp_Enumerator *e);   /* lib/sp_poly_cold.c */
+    sp_aseq_bad_step_size_chk(e);
+    return sp_enum_derived_size(e);
+  }
   return e->size;
 }
 sp_RbVal sp_Enumerator_size_p(void *e) { return sp_Enumerator_size((sp_Enumerator *)e); }
@@ -10892,11 +10946,16 @@ sp_int sp_io_sysopen(const char *path, sp_int flags, sp_int perm) {SP_GC_ROOT_ST
 /* Kernel#sleep with sub-second precision. Argument is seconds as a
    double so `sleep(0.5)` actually waits 500ms; the legacy `sleep((unsigned)0.5)`
    cast truncated to 0 and returned immediately. POSIX uses
-   nanosleep(); Windows uses Sleep() (milliseconds). Negative or NaN
-   inputs no-op. A zero one gives the other threads a turn, as CRuby's does:
+   nanosleep(); Windows uses Sleep() (milliseconds). A negative input, NaN
+   and one past CRuby's time range raise as rb_time_interval does. A zero
+   one gives the other threads a turn, as CRuby's does:
    it returned at once, and threads that meet by `sleep 0` ran one after
    another on one worker. */
 void sp_sleep(sp_float s) {
+  if (isnan(s)) sp_raise_cls("RangeError", "NaN out of Time range");
+  if (s < 0.0) sp_raise_cls("ArgumentError", "time interval must not be negative");
+  if (isinf(s)) sp_raise_cls("RangeError", "Inf out of Time range");
+  if ((double)s >= 9223372036854775808.0) sp_raise_cls("RangeError", sp_sprintf("%f out of Time range", (double)s));
   if (!(s > 0.0)) {
 #ifdef SP_THREADS
     if (s == 0.0) {
@@ -12173,7 +12232,11 @@ static inline int sp_dsym_find(sp_DsymTab *t, const char *s, size_t n, uint32_t 
    The index grows before the entry is stored, so a failed growth leaves no
    entry the index cannot find. */
 #ifdef SP_THREADS
+extern int (*sp_stack_headroom_low_fn)(void);   /* lib/sp_slab.c, set by sp_fiber_fault_arm */
+extern void (*sp_stack_too_deep_fn)(void);
 static SP_NOINLINE int sp_dsym_add(sp_DsymTab *t, const char *s, size_t n, uint32_t h) {
+  /* (raised here, ahead of the lock and of a growth's malloc) */
+  if (SP_UNLIKELY(sp_stack_headroom_low_fn && sp_stack_headroom_low_fn())) sp_stack_too_deep_fn();
   char *e = sp_str_alloc_nogc(n);
   if (n) memcpy(e, s, n);
   sp_mutex_rt_lock(&t->mu);

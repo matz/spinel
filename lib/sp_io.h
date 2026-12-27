@@ -11,6 +11,10 @@
 
 #include <errno.h>
 #include <stdio.h>
+#ifdef __OpenBSD__
+#include <string.h>    /* memcmp, in sp_io_pushed_left */
+#include <unistd.h>    /* lseek and pread, there */
+#endif
 #if !defined(__APPLE__) && !defined(__GLIBC__) && !defined(__FreeBSD__) && !defined(__NetBSD__)
 #include <stdio_ext.h>  /* musl __freadahead: pending stdio read-buffer bytes */
 #endif
@@ -137,7 +141,7 @@ const char *sp_File_read_timed(sp_File *f, sp_int n);
 sp_File *sp_io_wait_events(sp_File *f, double timeout, sp_int kind);
 int sp_io_readiness_fd(sp_File *f, int *buffered);
 /* IO.copy_stream of a file range to a socket uses sendfile(2) here */
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__) || defined(__linux__) || defined(__FreeBSD__)
 #define SP_IO_SENDFILE 1
 #endif
 #ifdef SP_IO_SENDFILE
@@ -422,9 +426,28 @@ static inline int sp_io_pushed_left(FILE *fp, int took) {
 #if defined(__GLIBC__)
   (void)took;
   return (fp->_flags & 0x100) && fp->_IO_read_ptr < fp->_IO_read_end;
+#elif defined(__NetBSD__)
+  (void)took;
+  const struct __sbuf *ub = (const struct __sbuf *)fp->_ext._base;
+  return ub && ub->_base && fp->_r > 0;
 #elif defined(__APPLE__) || defined(__FreeBSD__)
   (void)took;
   return fp->_ub._base && fp->_r > 0;
+#elif defined(__OpenBSD__)
+  /* FILE is opaque: a byte pushed back that differs from the one read is
+     held next, and is not the file's at that offset */
+  (void)took;
+  size_t held = __freadahead(fp), n = 0;
+  if (!held) return 0;
+  const char *p = __freadptr(fp, &n);
+  off_t at = lseek(fileno(fp), 0, SEEK_CUR) - (off_t)held;
+  if (!p || at < 0) return 1;
+  char file[4096];
+  for (size_t i = 0, m; i < n; i += m) {
+    m = n - i < sizeof file ? n - i : sizeof file;
+    if (pread(fileno(fp), file, m, at + (off_t)i) != (ssize_t)m || memcmp(file, p + i, m) != 0) return 1;
+  }
+  return 0;
 #else
   (void)fp;
   return !took;
@@ -628,6 +651,9 @@ const char *sp_io_fd_mode(int fd);
 sp_bool sp_File_close_on_exec_p(sp_File *f);
 void sp_File_set_close_on_exec(sp_File *f, sp_bool on);
 sp_int sp_File_fcntl(sp_File *f, sp_int cmd, sp_int arg);
+void sp_io_set_nonblock(sp_File *f, int on);   /* O_NONBLOCK of the open file, its other flags left as they are */
+size_t sp_io_ioctl_len(sp_int req);   /* the bytes ioctl(2) may read or write at the argument of the request */
+int sp_io_ioctl(sp_File *f, sp_int req, sp_int n, char *buf);   /* ioctl(2) with buf, or with n where buf is NULL */
 sp_int sp_File_pwrite(sp_File *f, const char *s, sp_int off);
 sp_int sp_File_pwrite_bin(sp_File *f, const char *s, sp_int off);
 sp_int sp_File_pwrite_n(sp_File *f, const char *s, size_t n, sp_int off);

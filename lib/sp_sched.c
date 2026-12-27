@@ -1139,6 +1139,17 @@ void sp_safepoint(void) {
 #endif
 }
 
+/* The part of a safe point an allocation has too: park for a collection another thread asked, and nothing else. No
+   thread of the program runs meanwhile. The caller's values are rooted, as at an allocation. */
+void sp_gc_join_collection(void) {
+#ifdef SP_THREADS
+  if (!SP_ATOMIC_LOAD(&g_stw_active, __ATOMIC_ACQUIRE)) return;
+  SCHED_LOCK();
+  if (g_stw_active) sp_stw_park_locked();
+  SCHED_UNLOCK();
+#endif
+}
+
 /* Stop the world and collect (design 6.2). Called by sp_gc_alloc once over the
    threshold, with the heap lock released. Either become the collector -- set the
    barrier, wait for every other worker to park, then mark+sweep with exclusive
@@ -1292,7 +1303,7 @@ typedef struct { sp_thread *head, *tail;
                  sp_thread *woke;   /* the last of the woken threads at its front (SPINEL_WAKE_PREEMPT) */
                } __attribute__((aligned(64))) sp_runq;
 static sp_runq    g_grq;                 /* global run queue: spawned + woken threads */
-static sp_runq    g_lrq[SP_MAX_WORKERS]; /* per-worker local run queues (rerun locality) */
+static SP_BIG_BSS sp_runq g_lrq[SP_MAX_WORKERS]; /* per-worker local run queues (rerun locality) */
 /* The runnable count (threads sitting in any run queue right now) and the
    running count (workers executing a green thread): main's pump decides that nothing can
    wake it when both are zero. Every move raises the count it goes to before

@@ -1571,6 +1571,10 @@ static struct CtMacroFacts *ct_macro_facts(Compiler *c, HostStep *h) {
   return f;
 }
 
+/* See analyze_internal.h. */
+int ct_macro_made(const HostStep *h, const char *name) {
+  return h && h->ct && elab_made_has(&h->ct->made, name);
+}
 static int ct_ran_changed(Compiler *c, struct CtMacroFacts *f, const CtRan *ran, int n) {
   for (int i = 0; i < n; i++) {
     if (elab_made_has(&f->made, ran[i].meth)) return 1;
@@ -5173,13 +5177,15 @@ static int ct_may_write_text(const NodeTable *nt) {
 }
 int ct_macro_form(Compiler *c, int call, int list, int j) {
   int first = ct_macro_form_as(c, call, list, j, 0, 0);
+  if (first == -2) return -1;
   if (first >= 0) return first;
   /* (no facts: the run did not get as far as making them, nor would the second) */
   HostStep *h = elab_walk_host(c);
   struct CtMacroFacts *f = h ? h->ct : NULL;
   if (f && !f->texts) f->texts = ct_may_write_text(c->nt) ? 2 : 1;
   if (f && f->texts == 1) return first;
-  return ct_macro_form_as(c, call, list, j, 0, 1);
+  int second = ct_macro_form_as(c, call, list, j, 0, 1);
+  return second < 0 ? -1 : second;
 }
 /* Does the run that CtEnv.more widened do what the call cannot do when the
    program runs: a text, or a class variable by a computed name? Another
@@ -5212,6 +5218,12 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
   /* run it: self the class, the parameters the call's values; the macros
      it calls in turn run in frames of their own */
   CtMacroHost mh = { c, cls, p, h, 0, more, opaque_writes > 1 };
+  if (ct_macro_def(&mh, name) < 0) {
+    /* (the second try follows an alias to its def; -2: no macro to run on either try) */
+    CtMacroHost wide = mh;
+    wide.more = 1;
+    return !more && ct_macro_def(&wide, name) >= 0 ? -1 : -2;
+  }
   CtEnv e; memset(&e, 0, sizeof e);
   e.more = more;
   e.self_name = class_ruby_name(c, cls); e.self_core = ct_macro_core; e.self_macro = ct_macro_def; e.self_responds = ct_macro_responds; e.self_const = ct_macro_const;
@@ -5246,7 +5258,7 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
     CtFxKind k = e.fx[f].k;
     tn[f] = k != CT_FX_EVAL;
     if (k == CT_FX_EVAL) ok = ct_text_stmts(c, h, frame, cls, p, &e, tid, tn, f, &tid[f], &tn[f]);
-    defs += k == CT_FX_DEFINE_METHOD || k == CT_FX_ATTR || (k == CT_FX_EVAL && tn[f] > 0) || k == CT_FX_CONST_SET || k == CT_FX_CVAR_SET;
+    defs += k == CT_FX_DEFINE_METHOD || (k == CT_FX_ATTR && !visibility_of_name(e.fx[f].name)) || (k == CT_FX_EVAL && tn[f] > 0) || k == CT_FX_CONST_SET || k == CT_FX_CVAR_SET;
     ok = ok && ((k == CT_FX_CVAR_SET && class_def_opens_cref(nt, frame) && !nt_int(nt, frame, "block_made_body", 0)) ||
                 (k == CT_FX_CODE && ct_code_expr(nt, &e.fx[f]) >= 0) || k == CT_FX_DEFINE_METHOD || k == CT_FX_ATTR || k == CT_FX_LOCAL || k == CT_FX_RESIDUAL || k == CT_FX_EVAL ||
                 (k == CT_FX_CONST_SET && ct_macro_const_set_ok(c, &e, f, cls, p)));

@@ -222,6 +222,11 @@ typedef struct {
      it (mdx_touched) */
   int mdx_mark;
   unsigned char mdx_touched;
+  /* The count the feature-hook scan (analyze_elab.c, lr_feat_scan_sync) last
+     covered (feat_mark, set by nt_feat_watch), and whether a mutation below
+     it touched any node kind the scan reads (excluding feat_ck tags). */
+  int feat_mark;
+  unsigned char feat_touched;
   unsigned char has_nul_str;      /* 1 if any string/symbol value with an embedded NUL was stored */
   int sof_lit[16];
   int nsof_lit;
@@ -303,6 +308,7 @@ typedef struct {
   /* the class builder each constant write holds (class_def_builder), asked
      node by node; NULL until the first */
   struct NtBuilders *builders;
+  struct NtBlockParams *block_params;
   /* the names of the FFI library modules (ffi_library_module); NULL until the first ask */
   struct NtFfiLibs *ffi_libs;
   /* the names of each scope's `locals`, split once (nt_scope_locals): node
@@ -391,6 +397,19 @@ struct NtBuilders {
   unsigned ver;
   unsigned long edits;
   int cnt;
+};
+
+/* Does a def write its own named block parameter (lr_block_param_written)?
+   mark[id] of the parameter's node is cur * 2, plus 1 where it does, and
+   counts only while the table's version and edits are the ones it saw (ver,
+   edits: those of an int field left out, which the answer does not read).
+   Freed with the table. */
+struct NtBlockParams {
+  unsigned *mark;
+  int cap;
+  unsigned cur;
+  unsigned ver;
+  unsigned long edits;
 };
 
 /* A scope node's `locals` split into names, kept on the table it was asked
@@ -918,6 +937,8 @@ void nt_low_watch(NodeTable *nt);
 void nt_sof_watch(NodeTable *nt);
 /* ...and for the index of the names the program may define (mdx_mark). */
 void nt_mdx_watch(NodeTable *nt);
+/* ...and for the feature-hook scan (feat_mark). */
+void nt_feat_watch(NodeTable *nt, int mark);
 /* Start watching the nodes below the count for the load record (elab_mark). */
 void nt_elab_watch(NodeTable *nt);
 /* Reset elab_low_edit after an incremental lr_points_extend. */

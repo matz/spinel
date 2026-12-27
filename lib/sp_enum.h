@@ -154,7 +154,8 @@ typedef struct {
                                             an object with no each (`b.map`): #inspect shows the
                                             call, `#<Enumerator: #<B>:map>`, its receiver insp_src
                                             and its one argument insp_arg when insp_nargs is 1
-                                            (sp_enum_set_insp); NULL otherwise */
+                                            (sp_enum_set_insp), or an Array of them
+                                            when it is more; NULL otherwise */
   sp_RbVal insp_src, insp_arg;
   sp_int insp_nargs;
   sp_bool has_ifnone;                    /* find(ifnone)'s: each with a block answers the element
@@ -162,6 +163,14 @@ typedef struct {
                                             (SP_ENUM_FIND_IFNONE_OP) */
   sp_RbVal ifnone;
 } sp_Enumerator;
+
+/* What a materialized e's #next run was fed or answered, forgotten: its next run starts over (a blockless
+   each_with_object keeps its memo there) */
+static inline void sp_enum_run_clear(sp_Enumerator *e) {
+  if (e->gen) return;
+  e->fed_end = FALSE;
+  if (e->meth && strcmp(e->meth, "each_with_object") != 0) e->gen_result = sp_box_nil();
+}
 
 /* A fresh generator fiber with the Enumerator's captures, or NULL for an
    item-backed Enumerator. The caller owns and roots the returned fiber. */
@@ -204,6 +213,17 @@ sp_Enumerator *sp_enum_reenum_base(sp_Enumerator *e);
 sp_Enumerator *sp_enum_collector_src(sp_Enumerator *e);
 int sp_enum_walk_stopped(sp_Enumerator *walk, int pulling, const char *cls, const char *msg, void *obj);
 
+/* Is a signal recorded, or (with threads) a safe point asked, as a raise aimed at main does: a pull looks (sp_enum_pull_signal) */
+extern volatile int sp_sig_pending_flag;   /* (lib/sp_alloc.c) */
+extern volatile int sp_safepoint_flag;     /* (lib/sp_sched.c) */
+static inline int sp_enum_poll_due(void) {
+#ifdef SP_THREADS
+  if (SP_ATOMIC_LOAD(&sp_safepoint_flag, __ATOMIC_RELAXED)) return 1;
+#endif
+  return SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_RELAXED);
+}
+void sp_enum_pull_signal(sp_Enumerator *source, sp_Fiber **fiber, sp_RbVal feed);
+
 /* Advance an independent run through a generator or a snapshot. The caller
    roots the source and its fiber slot. A return step carries the generator's
    final value in out. Keep the snapshot step inline for generated loops. */
@@ -216,6 +236,8 @@ static inline sp_EnumRunStep sp_enum_run_pull(sp_Enumerator *source, sp_Fiber **
   if (*cursor >= items->len) {
     if (!source->endless || !items->len) return SP_ENUM_RUN_DONE;
     *cursor = 0;
+    /* (a round of a cycle: the safe point sp_enum_run_resume is) */
+    if (SP_UNLIKELY(sp_enum_poll_due())) sp_enum_pull_signal(source, fiber, feed);
   }
   *out = items->data[(*cursor)++];
   return SP_ENUM_RUN_YIELD;

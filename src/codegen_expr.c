@@ -1258,7 +1258,7 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
   if (ty_is_array(res) && bk == NK_ArrayNode) {
     int bn = 0; nt_arr(nt, nd, "elements", &bn);
     if (bn == 0) {
-      const char *rk = (res == TY_POLY_ARRAY) ? "Poly" : array_kind(res);
+      const char *rk = repr_array_cname(res);
       buf_printf(b, "sp_%sArray_new()", rk ? rk : "Int");
       return;
     }
@@ -4007,156 +4007,383 @@ static int emit_scg_receiver_raise(Compiler *c, int id, const char *mn, Buf *b) 
   return 1;
 }
 
-/* A constant read: ConstantReadNode and ConstantPathNode (A::B) (emit_expr_node's arms, in their order).
-   `checks` holds the parents' presence checks of a path: the raise of an
-   undefined path takes them and empties the buffer, any other form leaves
-   them to the caller. */
-static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const NodeTable *nt, NodeKind ty_k, int slot) {
-  if (ty_k == NK_ConstantReadNode) {
-    const char *nm = const_key_at(c, id);
-    HolderRef ch;
-    LocalVar *raw_cv = holder_of_node(c, id, &ch) ? ch.lv : NULL;
-    LocalVar *cv = raw_cv;
-    if (cv && const_alias_reads_as_class(c, id)) cv = NULL;
-    if (cv && cv->type != TY_UNKNOWN) {
-      emit_const_slot_read(c, id, cv, nm, slot, 1, b);
-      return 1;
-    }
-    /* `include Math` exposes the module's bare constants (#2600) */
-    if (c->has_include_math && !raw_cv && emit_math_const(nm, b)) return 1;
-    if (emit_builtin_bare_const(c, nm, b)) return 1;
-    if (nm && is_env_const(nm) && repr_as_ty(c, id) == TY_ENV) { buf_puts(b, "(&sp_env_obj)"); return 1; }
-    if (nm) {
-      int _cidx = const_node_class_index(c, id);
-      emit_const_read_open(c, id, NULL, b);
-      if (_cidx >= 0) {
-        buf_printf(b, "((sp_Class){%d})", _cidx);  /* user class as value: TY_CLASS unboxed */
-      }
-      else {
-        const char *bn = const_node_builtin_name(c, id);
-        const char *cnm = bn ? bn : nm;
-        int _bcid = builtin_class_id(cnm);
-        if (_bcid != 0)
-          buf_printf(b, "((sp_Class){%d})", _bcid);  /* builtin class as value */
-        else if (is_builtin_exception_name(cnm) || is_builtin_class_name(cnm) ||
-                 is_builtin_module_name(cnm)) {
-          /* a builtin class, module or exception class with no cls_id of its
-             own (SystemCallError, LoadError, Process, GC, Method, Random,
-             OpenStruct): a name-backed Class value -- sp_class_eq and the
-             boxed form both compare by name, and an instance's #class
-             answers the same (`Random.new.class`) */
-          emit_builtin_class_value(c, cnm, b);
-        }
-        else {
-          /* A constant defined NOWHERE in the program: spinel is closed-world
-             and `const_set` only stores into a constant the program already
-             defines, so no definition can arrive later. Say so at build time --
-             a dropped `require` otherwise reads as an engine bug, since the
-             build succeeds and the first request crashes (#3976). It stays a
-             warning, not an error: referencing a missing constant to test the
-             NameError is legal Ruby, and ruby/spec does exactly that. */
-          if (!const_ref_is_rescued(c, id) && !const_ref_is_guarded(c, id))
-            warn_undefined_constant(c, id, nm);
-          char mname[512];
-          const char *mn = const_missing_name(c, id, nm, mname, sizeof mname);
-          if (!emit_scg_receiver_raise(c, id, mn, b)) emit_const_undefined_raise(c, b, NULL, mn);
-        }
-      }
-      emit_const_read_close(c, id, NULL, b);
-    }
-    else unsupported(c, id, "constant read");
+static void emit_const_uninit_msg_on_class(Buf *b, int tk, int oid, int obj_k, const char *nm) {
+  buf_printf(b, "_t%d.cls_id == %d || _t%d.cls_id == %d ? \"uninitialized constant %s\" : sp_sprintf("
+                "\"uninitialized constant %%s::%s\", sp_class_to_s(_t%d))",
+             tk, oid, tk, obj_k >= 0 ? obj_k : oid, nm, nm, tk);
+}
+
+static int emit_const_read_bare(Compiler *c, int id, Buf *b, int slot) {
+  const char *nm = const_key_at(c, id);
+  HolderRef ch;
+  LocalVar *raw_cv = holder_of_node(c, id, &ch) ? ch.lv : NULL;
+  LocalVar *cv = raw_cv;
+  if (cv && const_alias_reads_as_class(c, id)) cv = NULL;
+  if (cv && cv->type != TY_UNKNOWN) {
+    emit_const_slot_read(c, id, cv, nm, slot, 1, b);
     return 1;
   }
-  if (ty_k == NK_ConstantPathNode) {
-    /* a parent whose value is no class or module (`S::Y` with S = "a"): CRuby's TypeError */
-    {
-      int par = nt_ref(nt, id, "parent");
-      TyKind pt = par >= 0 ? repr_as_ty(c, par) : TY_UNKNOWN;
-      if (!ty_is_untyped(pt) && pt != TY_CLASS && pt != TY_VOID) {
-        if (nt_int(nt, par, "held_get", 0)) {
-          buf_puts(b, "((void)");
-          emit_boxed_path_parent(c, par, b);
-          buf_printf(b, ", %s)", slot ? "NULL" : default_value_from_compiler(c, repr_as_ty(c, id)));
-          return 1;
-        }
-        buf_puts(b, "(sp_raise_cls(\"TypeError\", sp_sprintf(\"%s is not a class/module\", sp_poly_inspect(");
-        emit_boxed(c, par, b);
-        buf_printf(b, "))), %s)", slot ? "NULL" : default_value_from_compiler(c, repr_as_ty(c, id)));
-        return 1;
-      }
+  /* `include Math` exposes the module's bare constants (#2600) */
+  if (c->has_include_math && !raw_cv && emit_math_const(nm, b)) return 1;
+  if (emit_builtin_bare_const(c, nm, b)) return 1;
+  if (nm && is_env_const(nm) && repr_as_ty(c, id) == TY_ENV) { buf_puts(b, "(&sp_env_obj)"); return 1; }
+  if (!nm) { unsupported(c, id, "constant read"); return 1; }
+  int cidx = const_node_class_index(c, id);
+  emit_const_read_open(c, id, NULL, b);
+  if (cidx >= 0) {
+    buf_printf(b, "((sp_Class){%d})", cidx);  /* user class as value: TY_CLASS unboxed */
+  } else {
+    const char *bn = const_node_builtin_name(c, id);
+    const char *cnm = bn ? bn : nm;
+    int bcid = builtin_class_id(cnm);
+    if (bcid != 0)
+      buf_printf(b, "((sp_Class){%d})", bcid);  /* builtin class as value */
+    else if (is_builtin_exception_name(cnm) || is_builtin_class_name(cnm) ||
+             is_builtin_module_name(cnm)) {
+      emit_builtin_class_value(c, cnm, b);
+    } else {
+      if (!const_ref_is_rescued(c, id) && !const_ref_is_guarded(c, id))
+        warn_undefined_constant(c, id, nm);
+      char mname[512];
+      const char *mn = const_missing_name(c, id, nm, mname, sizeof mname);
+      if (!emit_scg_receiver_raise(c, id, mn, b)) emit_const_undefined_raise(c, b, NULL, mn);
     }
-    /* a private constant read through its scope: CRuby's NameError */
-    {
+  }
+  emit_const_read_close(c, id, NULL, b);
+  return 1;
+}
+
+static int emit_const_path_class_switch(Compiler *c, int id, Buf *b, const NodeTable *nt,
+                                        int par_idc, Repr par_r, const char *nm, int slot) {
+  int *ccls = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 2));
+  const char **ckey = sp_xmalloc(sizeof(char *) * (size_t)(c->nclasses + 2));
+  TyKind *cty = sp_xmalloc(sizeof(TyKind) * (size_t)(c->nclasses + 2));
+  const LocalVar **clv = sp_xmalloc(sizeof(const LocalVar *) * (size_t)(c->nclasses + 2));
+  int *cnest = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 2));
+  int nc = 0;
+  TyKind ct = TY_UNKNOWN;
+  int uniform = 1, mixed = 0, boxable = 1;
+  int *cands, ncands = comp_const_tail_cands(c, nm, &cands);
+  int obj_k = comp_core_class(c, CORE_OBJECT);
+  int through = const_written_through_value(c, nm), nval = 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (k == obj_k) continue;
+    int is_cls = 0;
+    int ci2 = through ? comp_class_owned_const(c, k, nm, cands, ncands)
+                      : const_path_value_or_class(c, k, nm, cands, ncands, &is_cls);
+    if (ci2 < 0) continue;
+    const char *found = is_cls ? NULL : c->consts[ci2].name;
+    TyKind ft = is_cls ? TY_CLASS : c->consts[ci2].type;
+    nval += !is_cls;
+    if (nc == 0) ct = ft;
+    else if (ft != ct) uniform = 0, mixed = 1;
+    if (!ty_boxable(ft)) boxable = 0;
+    cnest[nc] = is_cls ? ci2 : -1;
+    ccls[nc] = k; ckey[nc] = found; cty[nc] = ft; clv[nc] = is_cls ? NULL : &c->consts[ci2]; nc++;
+  }
+  if (!nval) nc = 0, ct = TY_UNKNOWN, uniform = 1, mixed = 0, boxable = 1;
+  free(cands);
+  /* `self::NM` in the body of the one class that holds NM, no descendant
+     writing it as its own: read plainly below, not a 1-arm switch (#10787) */
+  if (nc == 1 && par_idc >= 0 && nt_kind(nt, par_idc) == NK_SelfNode && self_class_body(c, par_idc) == ccls[0] &&
+      !elab_const_descendant_writes(c, ccls[0], nm)) nc = 0;
+  const LocalVar *topc = through ? NULL : const_value_path_top(c, nm);
+  int oid = builtin_class_id("Object");
+  if (topc) {
+    if (nc == 0) ct = topc->type;
+    else if (topc->type != ct) uniform = 0, mixed = 1;
+    if (!ty_boxable(topc->type)) boxable = 0;
+    cnest[nc] = -1; ccls[nc] = oid; ckey[nc] = topc->name; cty[nc] = topc->type; clv[nc] = topc; nc++;
+    if (obj_k >= 0) { cnest[nc] = -1; ccls[nc] = obj_k; ckey[nc] = topc->name; cty[nc] = topc->type; clv[nc] = topc; nc++; }
+  }
+  /* (the builtin of the parent's name, whose constant the default arm reads) */
+  TyKind bit = nc > 0 && !slot ? const_path_maybe_builtin_type(c, par_idc, nm) : TY_UNKNOWN;
+  if (bit != TY_UNKNOWN && (bit != ct || bit == TY_STRING)) uniform = 0, mixed = 1;
+  int boxed = mixed && boxable && !slot;
+  for (int i = 0; i < nc && slot; i++) if (cnest[i] >= 0) nc = 0;
+  int strbuf = 0;
+  for (int i = 0; i < nc && !boxed; i++) {
+    int sb = clv[i] ? repr_of_slot(c, clv[i]).handle : 0;
+    if (i == 0) strbuf = sb;
+    else if (sb != strbuf) uniform = 0;
+  }
+  int emitted = 0;
+  if (nc > 0 && ((uniform && ct != TY_UNKNOWN) || boxed)) {
+    int tk = ++g_tmp, tr = ++g_tmp;
+    buf_printf(b, "({ sp_Class _t%d = ", tk);
+    if (par_r.kind == RK_BOXED) emit_boxed_path_parent(c, par_idc, b);
+    else emit_expr(c, par_idc, b);
+    buf_puts(b, "; ");
+    if (boxed) buf_puts(b, "sp_RbVal");
+    else if (strbuf) buf_puts(b, "sp_String");
+    else emit_ctype(c, ct, b);
+    char tkn[24]; snprintf(tkn, sizeof tkn, "_t%d", tk);
+    buf_printf(b, " %s%s_t%d = %s; switch (", strbuf ? "*" : "", slot ? "*" : "", tr,
+               boxed ? default_value_from_compiler(c, TY_POLY) : slot || strbuf ? "NULL" : default_value_from_compiler(c, ct));
+    emit_class_value_key(c, par_idc, tkn, b); buf_puts(b, ") {");
+    for (int i = 0; i < nc; i++) {
       char pmsg[512];
-      if (const_path_private(c, id, pmsg, sizeof pmsg)) {
-        const_raise_open(b);
-        buf_puts(b, "\"");
+      if (ccls[i] >= 0 && ccls[i] < c->nclasses && const_class_private_at(c, ccls[i], nm, id, pmsg, sizeof pmsg)) {
+        buf_printf(b, " case %d: sp_raise_cls(\"NameError\", \"", ccls[i]);
         emit_c_escaped_n(b, pmsg, strlen(pmsg));
-        buf_puts(b, "\"");
-        const_raise_close(b);
+        buf_puts(b, "\"); break;");
+        continue;
+      }
+      Buf rhs = {0};
+      if (cnest[i] >= 0) {
+        buf_printf(&rhs, boxed ? "sp_box_class(((sp_Class){%d}))" : "((sp_Class){%d})", cnest[i]);
+        buf_printf(b, " case %d: _t%d = %s; break;", ccls[i], tr, rhs.p);
+        free(rhs.p);
+        continue;
+      }
+      if (boxed) {
+        Buf ref = {0};
+        buf_printf(&ref, "cst_%s", ckey[i]);
+        emit_boxed_repr(c, repr_rendered(c, cty[i], repr_of_slot(c, clv[i]).handle), ref.p, &rhs);
+        free(ref.p);
+      }
+      else buf_printf(&rhs, "%scst_%s", slot ? "&" : "", ckey[i]);
+      if (const_has_flag(clv[i]) && topc && i >= nc - (obj_k >= 0 ? 2 : 1))
+        buf_printf(b, " case %d: if (!cst_%s__set) sp_raise_cls(\"NameError\", \"uninitialized constant %s\");"
+                      " _t%d = %s; break;", ccls[i], ckey[i], nm, tr, rhs.p);
+      else if (const_has_flag(clv[i]))
+        buf_printf(b, " case %d: if (!cst_%s__set) sp_raise_cls(\"NameError\", sp_sprintf("
+                      "\"uninitialized constant %%s::%s\", %s(_t%d)));"
+                      " _t%d = %s; break;", ccls[i], ckey[i], nm, comp_class_display_fn(c), tk, tr, rhs.p);
+      else
+        buf_printf(b, " case %d: _t%d = %s; break;", ccls[i], tr, rhs.p);
+      free(rhs.p);
+    }
+    buf_puts(b, " default: ");
+    if (bit != TY_UNKNOWN) {
+      const char *pbn = nt_str(nt, par_idc, "name");
+      Buf v = {0};
+      if (!(sp_streq(pbn, "Math") && emit_math_const(nm, &v))) emit_builtin_scoped_const(c, -1, pbn, nm, &v);
+      buf_printf(b, "if (sp_class_eq(_t%d, ", tk);
+      emit_builtin_class_value(c, pbn, b);
+      buf_printf(b, ")) { _t%d = ", tr);
+      if (boxed) emit_boxed_repr(c, repr_rendered(c, bit, 0), v.p ? v.p : "", b);
+      else buf_puts(b, v.p ? v.p : "");
+      buf_puts(b, "; break; } ");
+      free(v.p);
+    }
+    buf_puts(b, "sp_raise_cls(\"NameError\", ");
+    emit_const_uninit_msg_on_class(b, tk, oid, obj_k, nm);
+    buf_puts(b, "); break;");
+    if (strbuf && !slot) {
+      char sref[40]; snprintf(sref, sizeof sref, "_t%d", tr);
+      buf_puts(b, " } ");
+      emit_strbuf_slot_read(0, sref, b);
+      buf_puts(b, "; })");
+    }
+    else buf_printf(b, " } _t%d; })", tr);
+    emitted = 1;
+  }
+  free(ccls); free(ckey); free(cty); free(clv); free(cnest);
+  return emitted;
+}
+
+static int emit_const_path_dyn_builtin(Compiler *c, int id, Buf *b, const NodeTable *nt,
+                                       int par_idc, Repr par_r, TyKind par_t, const char *nm) {
+  if (par_t != TY_CLASS && par_t != TY_POLY) return 0;
+  int tk = ++g_tmp, obj_k = comp_core_class(c, CORE_OBJECT), oid = builtin_class_id("Object");
+  const char *ow[16]; TyKind ot[16], bt;
+  int no = builtin_owners_of_const(c, nm, ow, ot, 16, &bt);
+  const char *sb = no > 0 ? local_static_builtin(c, par_idc) : NULL;
+  int cm = 0;
+  nt_arr(nt, id, "cm_arms", &cm);
+  if (cm > 0) bt = TY_POLY;
+  for (int i = 0; sb && i < no; i++) {
+    if (!sp_streq(ow[i], sb)) continue;
+    char qn[192];
+    snprintf(qn, sizeof qn, "%s::%s", ow[i], nm);
+    if (ot[i] != TY_CLASS && sp_streq(ow[i], "Math") && emit_math_const(nm, b)) return 1;
+    if (emit_builtin_scoped_const(c, -1, ow[i], nm, b)) return 1;
+    const char *ecn = errno_canonical_name(qn);
+    emit_builtin_class_value(c, ecn ? ecn : qn, b);
+    return 1;
+  }
+  if (no > 0 || cm > 0) {
+    int tr = ++g_tmp;
+    buf_printf(b, "({ sp_Class _t%d = ", tk);
+    if (par_r.kind == RK_BOXED) emit_boxed_path_parent(c, par_idc, b);
+    else emit_expr(c, par_idc, b);
+    buf_puts(b, "; ");
+    emit_ctype(c, bt, b);
+    buf_printf(b, " _t%d = %s;", tr, default_value_from_compiler(c, bt));
+    for (int i = 0; i < no; i++) {
+      Buf v = {0};
+      char qn[192];
+      snprintf(qn, sizeof qn, "%s::%s", ow[i], nm);
+      if (ot[i] == TY_CLASS && !emit_builtin_scoped_const(c, -1, ow[i], nm, &v)) {
+        const char *ecn = errno_canonical_name(qn);
+        emit_builtin_class_value(c, ecn ? ecn : qn, &v);
+      }
+      else if (ot[i] != TY_CLASS && !(sp_streq(ow[i], "Math") && emit_math_const(nm, &v)))
+        emit_builtin_scoped_const(c, -1, ow[i], nm, &v);
+      buf_printf(b, " %sif (sp_class_eq(_t%d, ", i ? "else " : "", tk);
+      emit_builtin_class_value(c, ow[i], b);
+      buf_printf(b, ")) _t%d = ", tr);
+      if (bt == TY_POLY) emit_boxed_repr(c, repr_rendered(c, ot[i], 0), v.p ? v.p : "", b);
+      else buf_puts(b, v.p ? v.p : "");
+      buf_puts(b, ";");
+      free(v.p);
+    }
+    if (no > 0) buf_puts(b, " else");
+    char tkn[24];
+    snprintf(tkn, sizeof tkn, "_t%d", tk);
+    emit_const_missing_arms(c, id, tkn, tr, b);
+    buf_puts(b, " sp_raise_cls(\"NameError\", ");
+    emit_const_uninit_msg_on_class(b, tk, oid, obj_k, nm);
+    buf_printf(b, "); _t%d; })", tr);
+    return 1;
+  }
+  const_raise_open(b);
+  buf_printf(b, "({ sp_Class _t%d = ", tk);
+  if (par_r.kind == RK_BOXED) emit_boxed_path_parent(c, par_idc, b);
+  else emit_expr(c, par_idc, b);
+  buf_puts(b, "; ");
+  emit_const_uninit_msg_on_class(b, tk, oid, obj_k, nm);
+  buf_puts(b, "; })");
+  const_raise_close(b);
+  return 1;
+}
+
+static void emit_const_path_undefined(Compiler *c, int id, Buf *b, Buf *checks, const NodeTable *nt,
+                                      int par_idc, NodeKind par_tyc_k, Repr par_r, TyKind par_t,
+                                      const char *par_nmc, const char *nm, int slot) {
+  char fullname[512];
+  const_path_written(nt, id, fullname, sizeof fullname);
+  if (!fullname[0]) {
+    if (par_nmc && nm && !sp_streq(par_nmc, "Object"))
+      snprintf(fullname, sizeof fullname, "%s::%s", par_nmc, nm);
+    else if (nm) snprintf(fullname, sizeof fullname, "%s", nm);
+    else snprintf(fullname, sizeof fullname, "?");
+  }
+  if (is_builtin_class_name(fullname) || is_builtin_module_name(fullname)) {
+    emit_builtin_class_value(c, fullname, b);
+    return;
+  }
+  if (par_idc >= 0 && nm) {
+    int pk = nt_kind_is_constant(par_tyc_k) ? const_node_class_index(c, par_idc) : -1;
+    char rbuf[256];
+    if (pk >= 0 && !c->classes[pk].is_builtin_const && !holder_const(c, -1, nm, NULL) && class_lacks_const(c, pk, nm) &&
+        class_reaches_runtime_exc_named(c, pk, nm, rbuf, sizeof rbuf)) {
+      emit_builtin_class_value(c, rbuf, b);
+      return;
+    }
+    const char *pbn = const_node_builtin_name(c, par_idc);
+    if (pbn) {
+      char cbuf[160];
+      snprintf(cbuf, sizeof cbuf, "%s::%s", pbn, nm);
+      if (is_builtin_class_name(cbuf) || is_builtin_module_name(cbuf)) {
+        emit_builtin_class_value(c, cbuf, b);
+        return;
+      }
+    }
+    if (nt_kind_is_constant(par_tyc_k) && !holder_const_slot(c, id, nm, NULL)) {
+      int oc = pk >= 0 && pk < c->nclasses && const_leaf_on_class_table(c, pk, nm)
+               ? comp_class_owned_const(c, pk, nm, NULL, 0) : -1;
+      if (oc >= 0 && c->consts[oc].type != TY_UNKNOWN) {
+        LocalVar *ov = &c->consts[oc];
+        emit_const_slot_read(c, id, ov, ov->name, slot, 1, b);
+        return;
+      }
+    }
+  }
+  int pbi = par_idc >= 0 && par_tyc_k == NK_ConstantReadNode && nt_int(nt, par_idc, "cmx_bi", 0);
+  if (!pbi && !const_ref_is_rescued(c, id) && !const_ref_is_guarded(c, id))
+    warn_undefined_constant(c, id, fullname);
+  if (nm && par_idc >= 0 && ((!par_nmc && !nt_kind_is_constant(par_tyc_k)) || pbi) &&
+      emit_const_path_dyn_builtin(c, id, b, nt, par_idc, par_r, par_t, nm))
+    return;
+  /* CRuby resolves the path left to right and names the first missing segment */
+  int segs[32], ns = 0;
+  for (int s = par_idc; s >= 0 && ns < 32 && nt_kind_is_constant(nt_kind(nt, s));
+       s = nt_kind(nt, s) == NK_ConstantPathNode ? nt_ref(nt, s, "parent") : -1)
+    segs[ns++] = s;
+  int named = 0;
+  for (int i = ns - 1; i >= 0 && !named; i--) {
+    if (const_path_scope_lacks(c, segs[i], fullname, sizeof fullname)) named = 1;
+    else if (!const_seg_resolves(c, segs[i])) {
+      char miss[512];
+      const_path_written(nt, segs[i], miss, sizeof miss);
+      char mname[600];
+      if (miss[0]) snprintf(fullname, sizeof fullname, "%s",
+                            nt_kind(nt, segs[i]) == NK_ConstantReadNode ? const_missing_name(c, segs[i], miss, mname, sizeof mname) : miss);
+      named = 1;
+    }
+  }
+  if (!named && !const_path_scope_lacks(c, id, fullname, sizeof fullname)) {
+    int pk = ns > 0 ? const_node_class_index(c, segs[0]) : -1;
+    const char *rn = pk >= 0 && pk < c->nclasses ? class_ruby_name(c, pk) : NULL;
+    const char *wn = nt_str(nt, id, "written_name");
+    const char *ln = wn ? wn : nt_str(nt, id, "name");
+    if (rn && ln && !is_object_root(rn)) snprintf(fullname, sizeof fullname, "%s::%s", rn, ln);
+  }
+  if (!(!(checks->p && checks->p[0]) && const_node_class_index(c, par_idc) >= 0 && emit_scg_receiver_raise(c, id, fullname, b)))
+    emit_const_undefined_raise(c, b, checks->p, fullname);
+  checks->len = 0;
+}
+
+static int emit_const_path_value(Compiler *c, int id, Buf *b, Buf *checks, const NodeTable *nt, int slot) {
+  int par_idc = nt_ref(nt, id, "parent");
+  Repr par_r = par_idc >= 0 ? repr_of(c, par_idc) : (Repr){ .as_ty = TY_UNKNOWN };
+  TyKind par_t = par_r.as_ty;
+  /* a parent whose value is no class or module (`S::Y` with S = "a"): CRuby's TypeError */
+  if (!ty_is_untyped(par_t) && par_t != TY_CLASS && par_t != TY_VOID) {
+    if (nt_int(nt, par_idc, "held_get", 0)) {
+      buf_puts(b, "((void)"); emit_boxed_path_parent(c, par_idc, b);
+    } else {
+      buf_puts(b, "(sp_raise_cls(\"TypeError\", sp_sprintf(\"%s is not a class/module\", sp_poly_inspect(");
+      emit_boxed(c, par_idc, b);
+      buf_puts(b, ")))");
+    }
+    buf_printf(b, ", %s)", slot ? "NULL" : default_value_from_compiler(c, repr_as_ty(c, id)));
+    return 1;
+  }
+  /* a private constant read through its scope: CRuby's NameError */
+  {
+    char pmsg[512];
+    if (const_path_private(c, id, pmsg, sizeof pmsg)) {
+      const_raise_open(b);
+      buf_puts(b, "\"");
+      emit_c_escaped_n(b, pmsg, strlen(pmsg));
+      buf_puts(b, "\"");
+      const_raise_close(b);
+      return 1;
+    }
+  }
+  const char *nm = const_key_at(c, id);
+  NodeKind par_tyc_k = nt_kind(nt, par_idc);
+  const char *par_nmc = nt_is_const_ref_kind(par_tyc_k) ? nt_str(nt, par_idc, "name") : NULL;
+  if (par_nmc && par_tyc_k == NK_ConstantReadNode && an_const_read_is_value(c, par_idc))
+    par_nmc = NULL;
+  /* parent-qualified ffi_const takes priority over leaf-keyed constants */
+  if (par_nmc && nm) {
+    for (int fci = 0; fci < c->n_ffi_consts; fci++) {
+      if (sp_streq(c->ffi_consts[fci].mod, par_nmc) && sp_streq(c->ffi_consts[fci].name, nm)) {
+        buf_printf(b, "((sp_int)%d)", c->ffi_consts[fci].val);
         return 1;
       }
     }
-    /* M::CONST -> the flat constant named by the final path component */
-    const char *nm = const_key_at(c, id);
-    int par_idc = nt_ref(nt, id, "parent");
-    NodeKind par_tyc_k = nt_kind(nt, par_idc);
-    /* the parent's LEAF name also qualifies through a nested path
-       (Outer::CSql::TEXT) -- the ffi decl registers under its module's
-       unqualified name */
-    const char *par_nmc = ((nt_is_const_ref_kind(par_tyc_k)))
-                          ? nt_str(nt, par_idc, "name") : NULL;
-    /* A constant naming a CLASS is a written path (Probe::Block::CODE). A
-       constant HOLDING one (BLOCK = Probe::Block; BLOCK::CODE) is a receiver
-       whose class only the value knows, so it takes the run-time read below --
-       treating it as a path looked the leaf up and answered a top-level
-       constant of that name (#4259). */
-    if (par_nmc && par_tyc_k == NK_ConstantReadNode && an_const_read_is_value(c, par_idc))
-      par_nmc = NULL;
-    /* An ffi_const is parent-qualified; resolve it BEFORE the leaf-keyed
-       plain-constant table, or a same-leaf plain constant in another module
-       silently claims the reference (and its type). */
-    if (par_nmc && nm) {
-      for (int fci = 0; fci < c->n_ffi_consts; fci++) {
-        if (sp_streq(c->ffi_consts[fci].mod, par_nmc) &&
-            sp_streq(c->ffi_consts[fci].name, nm)) {
-          buf_printf(b, "((sp_int)%d)", c->ffi_consts[fci].val);
-          return 1;
-        }
-      }
+  }
+  /* Errno::ENOENT::Errno and dynamic `klass::Errno` (#4560) */
+  if (nm && sp_streq(nm, "Errno") && par_idc >= 0) {
+    char pq[160];
+    const char *pqn = const_node_builtin_name(c, par_idc);
+    if (!pqn) pqn = isa_const_qualname(nt, par_idc, pq, sizeof pq);
+    if (pqn && !strncmp(pqn, "Errno::", 7) && is_builtin_exception_name(pqn)) {
+      buf_printf(b, "sp_errno_num(\"%s\")", pqn);
+      return 1;
     }
-    /* Errno::ENOENT::Errno: the class's number, from the runtime table
-       (the numbers differ by platform) (#4560). Checked before the ::-scoped
-       builtin class path below, which would otherwise match `Errno::*::*` as
-       an Errno exception class value. */
-    if (nm && sp_streq(nm, "Errno") && par_idc >= 0) {
-      char pq[160];
-      const char *pqn = const_node_builtin_name(c, par_idc);
-      if (!pqn) pqn = isa_const_qualname(nt, par_idc, pq, sizeof pq);
-      if (pqn && !strncmp(pqn, "Errno::", 7) && is_builtin_exception_name(pqn)) {
-        buf_printf(b, "sp_errno_num(\"%s\")", pqn);
-        return 1;
-      }
-    }
-    /* `klass::Errno` on a Class VALUE: the number of the Errno class the
-       value is or descends from, which only the run knows; off the family
-       NameError, as CRuby's. Read as the leaf alone it answered the
-       top-level module Errno for every receiver, so `x = Errno::EINVAL;
-       x::Errno` was the module, and SystemCallError.new("m", x::Errno)
-       a TypeError. (A constant Errno of the program's keeps the keyed
-       read below.) */
-    if (nm && sp_streq(nm, "Errno") && par_idc >= 0 && !par_nmc && !nt_kind_is_constant(par_tyc_k) &&
-        !const_written_through_value(c, nm)) {
+    if (!par_nmc && !nt_kind_is_constant(par_tyc_k) && !const_written_through_value(c, nm)) {
       int *ecands = NULL, nec = comp_const_tail_cands(c, nm, &ecands);
       free(ecands);
-      Repr dr = repr_of(c, par_idc);
-      /* (a poly slot carries the class boxed, as the keyed read below unwraps it) */
-      if (nec == 0 && (dr.as_ty == TY_CLASS || (dr.as_ty == TY_POLY && dr.kind == RK_BOXED))) {
+      if (nec == 0 && (par_t == TY_CLASS || (par_t == TY_POLY && par_r.kind == RK_BOXED))) {
         buf_puts(b, "sp_class_errno_const(");
-        if (dr.kind == RK_BOXED) { buf_puts(b, "sp_unbox_class("); emit_boxed(c, par_idc, b); buf_puts(b, ")"); }
+        if (par_r.kind == RK_BOXED) { buf_puts(b, "sp_unbox_class("); emit_boxed(c, par_idc, b); buf_puts(b, ")"); }
         else emit_expr(c, par_idc, b);
-        /* the program's classes named into Errno that are no exceptions,
-           whose names alone would pass for Errno classes' */
         buf_puts(b, ", sp_class_to_s, (const int[]){");
         for (int i = 0; i < c->nclasses; i++) {
           const char *rn = class_ruby_name(c, i);
@@ -4166,407 +4393,85 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
         return 1;
       }
     }
-    /* a ::-scoped BUILTIN class is a first-class Class value (#2840) */
-    {
-      const char *pbn = par_idc >= 0 ? const_node_builtin_name(c, par_idc) : NULL;
-      const char *qpar = pbn ? pbn : par_nmc;
-      if (qpar && nm) {
-        SP_NAME(qbufn);
-        const char *qbuf = sp_namef(&qbufn, "%s::%s", qpar, nm);
-        int qid = builtin_class_id(qbuf);
-        /* App::IO::WaitReadable and App::Errno::ENOENT resolve to the program's
-           class (const_path_program_member) */
-        int pcore = const_node_core_class(c, par_idc);
-        int pslot = builtin_core_class_slot(qpar);
-        /* Errno exceptions are name-backed classes without numeric ids.
-           An explicit alias (Foo::Thread = ::Thread) already resolved
-           the parent. Otherwise its spelling alone is insufficient. */
-        int builtin = qid != 0 || is_builtin_exception_name(qbuf);
-        if (builtin && !const_path_program_member(c, id, par_idc, qpar, nm) &&
-            !const_path_program_const(c, par_idc, nm) &&
-            !(pcore >= 0 && pslot >= 0 && pcore != pslot) && (pbn || builtin_path_has_scope(c, par_idc))) {
-          emit_builtin_class_value(c, qbuf, b);
-          return 1;
-        }
-      }
-    }
-    int cptr = view_const_slot(c, id);
-    /* `klass::CODE` where the receiver is a VALUE rather than a written path:
-       which constant it names is a run-time question, and answering it with
-       the leaf-named one made two different receivers answer the same thing --
-       the top-level CODE for both Probe::Block and Probe::Region (#4257). The
-       constants themselves are already stored per owner (cst_Probe__Block__CODE
-       and cst_Probe__Region__CODE both exist), so switch on the class the
-       value carries and read the one that class owns. */
-    { Repr prtr = repr_of(c, par_idc >= 0 ? par_idc : -1);
-      TyKind prt = par_idc >= 0 ? prtr.as_ty : TY_UNKNOWN;
-    /* (a slot emit_const_recv_wrap already holds is read below: the switch
-       ran there, and the receiver runs once) */
-    /* (nor is a leaf bound to one member's slot, const_leaf_bound: that
-       constant is read below) */
-    if (!cptr && const_path_on_class_value(c, id, prt)) {
-      /* A constant is stored under its OWNER's qualified spelling
-         (Probe__Block__CODE) while the class's c_name is its leaf (Block), so
-         the owner is found by asking each class whether a constant keyed
-         "<...>__<c_name>__<nm>" or "<c_name>__<nm>" exists. */
-      /* every class that owns one: a fixed 64 left the rest to the default
-         arm, which raised NameError for a class that defines the constant */
-      /* Each class answers the constant its own chain holds: the class, the
-         modules it includes, its superclass (const_path_value_const), so a
-         subclass or an includer reads its ancestor's and a class with none
-         is CRuby's NameError. Object alone reads a top-level one. */
-      int *ccls = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 2));
-      const char **ckey = sp_xmalloc(sizeof(char *) * (size_t)(c->nclasses + 2));
-      TyKind *cty = sp_xmalloc(sizeof(TyKind) * (size_t)(c->nclasses + 2));
-      const LocalVar **clv = sp_xmalloc(sizeof(const LocalVar *) * (size_t)(c->nclasses + 2));
-      int nc = 0;
-      TyKind ct = TY_UNKNOWN; int uniform = 1, mixed = 0, boxable = 1;
-      int *cands, ncands = comp_const_tail_cands(c, nm, &cands);
-      int obj_k = comp_core_class(c, CORE_OBJECT);
-      /* (a constant a value's path writes is read as before: by the classes
-         that hold it themselves, then by its name) */
-      int through = const_written_through_value(c, nm), nval = 0;
-      int *cnest = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 2));
-      for (int k = 0; k < c->nclasses; k++) {
-        if (k == obj_k) continue;
-        int is_cls = 0;
-        int ci2 = through ? comp_class_owned_const(c, k, nm, cands, ncands)
-                          : const_path_value_or_class(c, k, nm, cands, ncands, &is_cls);
-        if (ci2 < 0) continue;
-        /* (a class nested under NM in the chain: that class, as analyze_infer.c types it) */
-        const char *found = is_cls ? NULL : c->consts[ci2].name;
-        TyKind ft = is_cls ? TY_CLASS : c->consts[ci2].type;
-        nval += !is_cls;
-        if (nc == 0) ct = ft;
-        else if (ft != ct) uniform = 0, mixed = 1;
-        if (!ty_boxable(ft)) boxable = 0;
-        cnest[nc] = is_cls ? ci2 : -1;
-        ccls[nc] = k; ckey[nc] = found; cty[nc] = ft; clv[nc] = is_cls ? NULL : &c->consts[ci2]; nc++;
-      }
-      if (!nval) nc = 0, ct = TY_UNKNOWN, uniform = 1, mixed = 0, boxable = 1;
-      free(cands);
-      /* `self::NM` in the body of the one class that holds NM, no descendant
-         writing it as its own: self is that class, and the read is the plain
-         one below, not a switch of one arm (#10787) */
-      if (nc == 1 && par_idc >= 0 && nt_kind(nt, par_idc) == NK_SelfNode && self_class_body(c, par_idc) == ccls[0] &&
-          !elab_const_descendant_writes(c, ccls[0], nm)) nc = 0;
-      const LocalVar *topc = through ? NULL : const_value_path_top(c, nm);
-      if (topc) {
-        if (nc == 0) ct = topc->type;
-        else if (topc->type != ct) uniform = 0, mixed = 1;
-        if (!ty_boxable(topc->type)) boxable = 0;
-        /* (Object's class value: the builtin's, or the program's reopening) */
-        cnest[nc] = -1; ccls[nc] = builtin_class_id("Object"); ckey[nc] = topc->name; cty[nc] = topc->type; clv[nc] = topc; nc++;
-        if (obj_k >= 0) { cnest[nc] = -1; ccls[nc] = obj_k; ckey[nc] = topc->name; cty[nc] = topc->type; clv[nc] = topc; nc++; }
-      }
-      /* Constants of different kinds (a holder's Float LIMIT beside a
-         subclass's Integer one) are read as their box, each arm boxing its
-         own, as the inference typed the read (TY_POLY, analyze_infer.c).
-         (A read of the slot itself has no box to give.) */
-      int boxed = mixed && boxable && !slot;
-      /* (a nested class's arm has no slot to give) */
-      for (int i = 0; i < nc && slot; i++) if (cnest[i] >= 0) nc = 0;
-      /* String slots that hold the handle (one String mode) are read through
-         it after the switch, as a plain read of one is (emit_strbuf_slot_read) */
-      int strbuf = 0;
-      for (int i = 0; i < nc && !boxed; i++) {
-        int sb = clv[i] ? repr_of_slot(c, clv[i]).handle : 0;
-        if (i == 0) strbuf = sb;
-        else if (sb != strbuf) uniform = 0;
-      }
-      if (nc > 0 && ((uniform && ct != TY_UNKNOWN) || boxed)) {
-        int tk = ++g_tmp, tr = ++g_tmp;
-        buf_printf(b, "({ sp_Class _t%d = ", tk);
-        /* a poly slot carries the class boxed; unwrap it to the same key */
-        if (prtr.kind == RK_BOXED) emit_boxed_path_parent(c, par_idc, b);
-        else emit_expr(c, par_idc, b);
-        buf_puts(b, "; ");
-        if (boxed) buf_puts(b, "sp_RbVal");
-        else if (strbuf) buf_puts(b, "sp_String");
-        else emit_ctype(c, ct, b);
-        char tkn[24]; snprintf(tkn, sizeof tkn, "_t%d", tk);
-        buf_printf(b, " %s%s_t%d = %s; switch (", strbuf ? "*" : "", slot ? "*" : "", tr,
-                   boxed ? default_value_from_compiler(c, TY_POLY) : slot || strbuf ? "NULL" : default_value_from_compiler(c, ct));
-        emit_class_value_key(c, par_idc, tkn, b); buf_puts(b, ") {");
-        for (int i = 0; i < nc; i++) {
-          /* a class whose chain holds the name privately: the read is
-             through a scope, CRuby's NameError */
-          char pmsg[512];
-          if (ccls[i] >= 0 && ccls[i] < c->nclasses && const_class_private_at(c, ccls[i], nm, id, pmsg, sizeof pmsg)) {
-            buf_printf(b, " case %d: sp_raise_cls(\"NameError\", \"", ccls[i]);
-            emit_c_escaped_n(b, pmsg, strlen(pmsg));
-            buf_puts(b, "\"); break;");
-            continue;
-          }
-          /* the arm's value: the slot, its address, or its box */
-          Buf rhs; memset(&rhs, 0, sizeof rhs);
-          if (cnest[i] >= 0) {
-            buf_printf(&rhs, boxed ? "sp_box_class(((sp_Class){%d}))" : "((sp_Class){%d})", cnest[i]);
-            buf_printf(b, " case %d: _t%d = %s; break;", ccls[i], tr, rhs.p);
-            free(rhs.p);
-            continue;
-          }
-          if (boxed) {
-            Buf ref = {0};
-            buf_printf(&ref, "cst_%s", ckey[i]);
-            emit_boxed_repr(c, repr_rendered(c, cty[i], repr_of_slot(c, clv[i]).handle), ref.p, &rhs);
-            free(ref.p);
-          }
-          else buf_printf(&rhs, "%scst_%s", slot ? "&" : "", ckey[i]);
-          /* a constant not assigned yet is as missing as one the class lacks */
-          if (const_has_flag(clv[i]) && topc && i >= nc - (obj_k >= 0 ? 2 : 1))
-            /* (Object's own: CRuby's message names the constant alone) */
-            buf_printf(b, " case %d: if (!cst_%s__set) sp_raise_cls(\"NameError\", \"uninitialized constant %s\");"
-                          " _t%d = %s; break;", ccls[i], ckey[i], nm, tr, rhs.p);
-          else if (const_has_flag(clv[i]))
-            buf_printf(b, " case %d: if (!cst_%s__set) sp_raise_cls(\"NameError\", sp_sprintf("
-                          "\"uninitialized constant %%s::%s\", %s(_t%d)));"
-                          " _t%d = %s; break;", ccls[i], ckey[i], nm, comp_class_display_fn(c), tk, tr, rhs.p);
-          else
-            buf_printf(b, " case %d: _t%d = %s; break;", ccls[i], tr, rhs.p);
-          free(rhs.p);
-        }
-        /* A class with no such constant is CRuby's NameError, not the
-           leaf-named constant of some unrelated scope. */
-        /* (Object's names the constant alone) */
-        buf_printf(b, " default: sp_raise_cls(\"NameError\", _t%d.cls_id == %d || _t%d.cls_id == %d ? \"uninitialized constant %s\" : sp_sprintf("
-                      "\"uninitialized constant %%s::%s\", sp_class_to_s(_t%d))); break;",
-                   tk, builtin_class_id("Object"), tk, obj_k >= 0 ? obj_k : builtin_class_id("Object"), nm, nm, tk);
-        if (strbuf && !slot) {
-          char sref[40]; snprintf(sref, sizeof sref, "_t%d", tr);
-          buf_puts(b, " } ");
-          emit_strbuf_slot_read(0, sref, b);
-          buf_puts(b, "; })");
-        }
-        else buf_printf(b, " } _t%d; })", tr);
-        free(ccls); free(ckey); free(cty); free(clv); free(cnest);
-        return 1;
-      }
-      free(ccls); free(ckey); free(cty); free(clv); free(cnest);
-    } }
-    HolderRef cph;
-    LocalVar *cpcv = holder_const(c, id, nm, &cph) ? cph.lv : NULL;
-    if (cpcv && !const_path_reaches_leaf_const(c, id)) cpcv = NULL;
-    if (cpcv && const_alias_reads_as_class(c, id)) cpcv = NULL;
-    /* the slot of a flagged constant already read through its receiver (emit_const_recv_wrap) */
-    if (cptr && (cpcv || const_path_on_class_value(c, id, par_idc >= 0 ? repr_as_ty(c, par_idc) : TY_UNKNOWN))) {
-      char sref[40]; snprintf(sref, sizeof sref, "(*_p%d)", cptr);
-      if (slot) buf_printf(b, "_p%d", cptr);
-      else if (cpcv ? cph.r.handle : repr_is_strbuf(repr_of(c, id))) emit_strbuf_slot_read(0, sref, b);
-      else buf_puts(b, sref);
-      return 1;
-    }
-    if (cpcv && cpcv->type != TY_UNKNOWN) { emit_const_slot_read(c, id, cpcv, nm, slot, 1, b); return 1; }
-    if (nm && sp_streq(nm, "ARGV")) { buf_puts(b, c->argv_type == TY_POLY_ARRAY ? "sp_get_ARGV_poly()" : "sp_get_ARGV()"); return 1; }
-    if (nm && sp_streq(nm, "ARGF")) { buf_puts(b, "(&sp_argf_obj)"); return 1; }
-    if (nm && is_env_const(nm) && repr_as_ty(c, id) == TY_ENV) { buf_puts(b, "(&sp_env_obj)"); return 1; }
-    /* well-known module constants */
-    if (emit_builtin_scoped_const(c, par_idc, par_nmc, nm, b)) return 1;
-    if (par_nmc && sp_streq(par_nmc, "Integer") && nm &&
-        (sp_streq(nm, "MAX") || sp_streq(nm, "MIN"))) {
-      /* Integer::MAX/MIN do not exist in Ruby -- raise NameError at runtime */
-      buf_printf(b, "(sp_raise_cls(\"NameError\", \"uninitialized constant Integer::%s\"), 0)", nm);
-      return 1;
-    }
-    /* Socket::<CONST>: the value is platform-dependent, so the runtime (where
-       the system headers are in scope) resolves it by name. */
-    if (par_nmc && nm && sp_streq(par_nmc, "Socket") && sp_feature_required("socket") &&
-        !is_socket_option_const(c->nt, id) && const_node_class_index(c, id) < 0) {
-      buf_printf(b, "sp_sock_const_get(\"%s\")", nm);
-      return 1;
-    }
-    /* class/module constant as value: one its parent holds (a top-level
-       class is no member of another class or module, #10577) */
-    if (nm) {
-      int _cpidx = const_node_class_index(c, id);
-      /* (a parent that is an expression, `own(x)::Inner`, runs first) */
-      int runs = par_idc >= 0 && !nt_kind_is_constant(par_tyc_k) && par_tyc_k != NK_SelfNode;
-      if (_cpidx >= 0) {
-        if (runs) { buf_puts(b, "("); emit_path_root_effect(c, par_idc, b); buf_puts(b, ", "); }
-        emit_const_read_open(c, id, NULL, b);
-        buf_printf(b, "((sp_Class){%d})", _cpidx);
-        emit_const_read_close(c, id, NULL, b);
-        if (runs) buf_puts(b, ")");
-        return 1;
-      }
-      int _bcpid = builtin_class_id(nm);
-      /* A builtin leaf cannot hide an unresolved parent. Let the path
-         diagnostic below name the first missing segment. */
-      if (_bcpid != 0 && builtin_path_has_scope(c, id)) {
-        if (runs) { buf_puts(b, "("); emit_path_root_effect(c, par_idc, b); buf_puts(b, ", "); }
-        buf_printf(b, "((sp_Class){%d})", _bcpid);
-        if (runs) buf_puts(b, ")");
+  }
+  /* a ::-scoped BUILTIN class is a first-class Class value (#2840) */
+  {
+    const char *pbn = par_idc >= 0 ? const_node_builtin_name(c, par_idc) : NULL;
+    const char *qpar = pbn ? pbn : par_nmc;
+    if (qpar && nm) {
+      SP_NAME(qbufn);
+      const char *qbuf = sp_namef(&qbufn, "%s::%s", qpar, nm);
+      int qid = builtin_class_id(qbuf);
+      int pcore = const_node_core_class(c, par_idc);
+      int pslot = builtin_core_class_slot(qpar);
+      int builtin = qid != 0 || is_builtin_exception_name(qbuf);
+      if (builtin && !const_path_program_member(c, id, par_idc, qpar, nm) &&
+          !const_path_program_const(c, par_idc, nm) &&
+          !(pcore >= 0 && pslot >= 0 && pcore != pslot) && (pbn || builtin_path_has_scope(c, par_idc))) {
+        emit_builtin_class_value(c, qbuf, b);
         return 1;
       }
     }
-    /* A qualified constant defined nowhere: the same build-time answer as the
-       bare form above (#3976). */
-    {
-      char fullname[512];
-      /* CRuby qualifies the name by a NAMED module (`M::Missing`) but not by
-         Object, whose constants are the top-level ones (#3976). The written
-         path is what goes in the message; see const_path_written. */
-      const_path_written(nt, id, fullname, sizeof fullname);
-      if (!fullname[0]) {
-        if (par_nmc && nm && !sp_streq(par_nmc, "Object"))
-          snprintf(fullname, sizeof fullname, "%s::%s", par_nmc, nm);
-        else if (nm) snprintf(fullname, sizeof fullname, "%s", nm);
-        else snprintf(fullname, sizeof fullname, "?");
-      }
-      /* a builtin class with no cls_id that only a path names
-         (Enumerator::Chain): the name-backed value the bare form above
-         gives Random or Process */
-      if (is_builtin_class_name(fullname) || is_builtin_module_name(fullname)) {
-        emit_builtin_class_value(c, fullname, b);
-        return 1;
-      }
-      if (par_idc >= 0 && nm) {
-        /* (a module of the program that includes Errno or Math: the runtime's
-           exception class it reaches, Errno::ENOENT for MyErrno::ENOENT) */
-        int pk = nt_kind_is_constant(nt_kind(nt, par_idc)) ? const_node_class_index(c, par_idc) : -1;
-        char rbuf[256];
-        if (pk >= 0 && !c->classes[pk].is_builtin_const && !holder_const(c, -1, nm, NULL) && class_lacks_const(c, pk, nm) &&
-            class_reaches_runtime_exc_named(c, pk, nm, rbuf, sizeof rbuf)) {
-          emit_builtin_class_value(c, rbuf, b);
-          return 1;
-        }
-        const char *pbn = const_node_builtin_name(c, par_idc);
-        if (pbn) {
-          char cbuf[160];
-          snprintf(cbuf, sizeof cbuf, "%s::%s", pbn, nm);
-          if (is_builtin_class_name(cbuf) || is_builtin_module_name(cbuf)) {
-            emit_builtin_class_value(c, cbuf, b);
-            return 1;
-          }
-        }
-      }
-      /* (a parent of the program's that owns NM under its whole path, which the read's key missed: `Tools::FLAG`
-         in Own, whose `module Tools` stands under an if beside another class's Tools) */
-      if (par_idc >= 0 && nm && nt_kind_is_constant(par_tyc_k) && !holder_const_slot(c, id, const_key_at(c, id), NULL)) {
-        int pk = const_node_class_index(c, par_idc);
-        /* (the parent must write the leaf into its own body: a constant of its singleton class shares the key) */
-        int oc = pk >= 0 && pk < c->nclasses && nm && const_leaf_on_class_table(c, pk, nm) ? comp_class_owned_const(c, pk, nm, NULL, 0) : -1;
-        if (oc >= 0 && c->consts[oc].type != TY_UNKNOWN) {
-          LocalVar *ov = &c->consts[oc];
-          emit_const_slot_read(c, id, ov, ov->name, slot, 1, b);
-          return 1;
-        }
-      }
-      /* (a parent a conditional include may answer, or else a builtin: cmx_bi, read as a value) */
-      int pbi = par_idc >= 0 && par_tyc_k == NK_ConstantReadNode && nt_int(nt, par_idc, "cmx_bi", 0);
-      if (!pbi && !const_ref_is_rescued(c, id) && !const_ref_is_guarded(c, id))
-        warn_undefined_constant(c, id, fullname);
-      /* `klass::NM` on a Class value no class's NM answers: the value's class
-         names it, Object's the constant alone, as the switch's default does.
-         The value is read in the message operand, so the raise leads the
-         text as it does for a read defined nowhere (const_raise_open). */
-      if (nm && par_idc >= 0 && ((!par_nmc && !nt_kind_is_constant(par_tyc_k)) || pbi)) {
-        Repr dr = repr_of(c, par_idc);
-        if (dr.as_ty == TY_CLASS || dr.as_ty == TY_POLY) {
-          int tk = ++g_tmp, obj_k = comp_core_class(c, CORE_OBJECT), oid = builtin_class_id("Object");
-          /* (a builtin that holds NM: a value that is that builtin answers its constant, `v = Float; v::INFINITY`,
-             each boxed where their types differ, builtin_owners_of_const) */
-          const char *ow[16]; TyKind ot[16], bt;
-          int no = builtin_owners_of_const(c, nm, ow, ot, 16, &bt);
-          /* (a local every write of which assigns the one builtin, `x = Float`: its constant, at compile time) */
-          const char *sb = no > 0 ? local_static_builtin(c, par_idc) : NULL;
-          int cm = 0;
-          nt_arr(nt, id, "cm_arms", &cm);
-          if (cm > 0) bt = TY_POLY;
-          for (int i = 0; sb && i < no; i++) {
-            if (!sp_streq(ow[i], sb)) continue;
-            char qn[192];
-            snprintf(qn, sizeof qn, "%s::%s", ow[i], nm);
-            if (ot[i] != TY_CLASS && sp_streq(ow[i], "Math") && emit_math_const(nm, b)) return 1;
-            if (emit_builtin_scoped_const(c, -1, ow[i], nm, b)) return 1;
-            const char *ecn = errno_canonical_name(qn);
-            emit_builtin_class_value(c, ecn ? ecn : qn, b);
-            return 1;
-          }
-          if (no > 0 || cm > 0) {
-            int tr = ++g_tmp;
-            buf_printf(b, "({ sp_Class _t%d = ", tk);
-            if (dr.kind == RK_BOXED) emit_boxed_path_parent(c, par_idc, b);
-            else emit_expr(c, par_idc, b);
-            buf_puts(b, "; ");
-            emit_ctype(c, bt, b);
-            buf_printf(b, " _t%d = %s;", tr, default_value_from_compiler(c, bt));
-            for (int i = 0; i < no; i++) {
-              Buf v = {0};
-              char qn[192];
-              snprintf(qn, sizeof qn, "%s::%s", ow[i], nm);
-              if (ot[i] == TY_CLASS && !emit_builtin_scoped_const(c, -1, ow[i], nm, &v)) {
-                /* (Errno::EWOULDBLOCK is Errno::EAGAIN where the two share a number) */
-                const char *ecn = errno_canonical_name(qn);
-                emit_builtin_class_value(c, ecn ? ecn : qn, &v);
-              }
-              else if (ot[i] != TY_CLASS && !(sp_streq(ow[i], "Math") && emit_math_const(nm, &v)))
-                emit_builtin_scoped_const(c, -1, ow[i], nm, &v);
-              buf_printf(b, " %sif (sp_class_eq(_t%d, ", i ? "else " : "", tk);
-              emit_builtin_class_value(c, ow[i], b);
-              buf_printf(b, ")) _t%d = ", tr);
-              if (bt == TY_POLY) emit_boxed_repr(c, repr_rendered(c, ot[i], 0), v.p ? v.p : "", b);
-              else buf_puts(b, v.p ? v.p : "");
-              buf_puts(b, ";");
-              free(v.p);
-            }
-            if (no > 0) buf_puts(b, " else");
-            char tkn[24];
-            snprintf(tkn, sizeof tkn, "_t%d", tk);
-            emit_const_missing_arms(c, id, tkn, tr, b);
-            buf_printf(b, " sp_raise_cls(\"NameError\", _t%d.cls_id == %d || _t%d.cls_id == %d ? \"uninitialized constant %s\" : sp_sprintf("
-                          "\"uninitialized constant %%s::%s\", sp_class_to_s(_t%d))); _t%d; })",
-                       tk, oid, tk, obj_k >= 0 ? obj_k : oid, nm, nm, tk, tr);
-            return 1;
-          }
-          const_raise_open(b);
-          buf_printf(b, "({ sp_Class _t%d = ", tk);
-          if (dr.kind == RK_BOXED) emit_boxed_path_parent(c, par_idc, b);
-          else emit_expr(c, par_idc, b);
-          buf_printf(b, "; _t%d.cls_id == %d || _t%d.cls_id == %d ? \"uninitialized constant %s\" : sp_sprintf("
-                        "\"uninitialized constant %%s::%s\", sp_class_to_s(_t%d)); })",
-                     tk, oid, tk, obj_k >= 0 ? obj_k : oid, nm, nm, tk);
-          const_raise_close(b);
-          return 1;
-        }
-      }
-      /* CRuby resolves the path left to right and names the first segment
-         it does not find: `Mylib::VERSION` with no Mylib raises
-         "uninitialized constant Mylib" */
-      { int segs[32], ns = 0;
-        for (int s = nt_ref(nt, id, "parent"); s >= 0 && ns < 32 &&
-             (nt_kind_is_constant(nt_kind(nt, s)));
-             s = nt_kind(nt, s) == NK_ConstantPathNode ? nt_ref(nt, s, "parent") : -1)
-          segs[ns++] = s;
-        int named = 0;
-        for (int i = ns - 1; i >= 0 && !named; i--) {
-          if (const_path_scope_lacks(c, segs[i], fullname, sizeof fullname)) named = 1;
-          else if (!const_seg_resolves(c, segs[i])) {
-            char miss[512];
-            const_path_written(nt, segs[i], miss, sizeof miss);
-            /* (the path's head is a bare read, under its lexical scope) */
-            char mname[600];
-            if (miss[0]) snprintf(fullname, sizeof fullname, "%s",
-                                  nt_kind(nt, segs[i]) == NK_ConstantReadNode ? const_missing_name(c, segs[i], miss, mname, sizeof mname) : miss);
-            named = 1;
-          }
-        }
-        if (!named && !const_path_scope_lacks(c, id, fullname, sizeof fullname)) {
-          /* (a scope the record has no answer for, a class made under a condition: named by the parent's Ruby
-             name all the same, `Other::Holder::Part`) */
-          int pk = ns > 0 ? const_node_class_index(c, segs[0]) : -1;
-          const char *rn = pk >= 0 && pk < c->nclasses ? class_ruby_name(c, pk) : NULL;
-          const char *ln = nt_str(nt, id, "written_name") ? nt_str(nt, id, "written_name") : nt_str(nt, id, "name");
-          if (rn && ln && !is_object_root(rn)) snprintf(fullname, sizeof fullname, "%s::%s", rn, ln);
-        } }
-      /* (`self::X`'s reader of a name only the top level binds reads it by the class's own path, which misses:
-         the message names the class the call runs on, desugar_self_const_get) */
-      if (!(!(checks->p && checks->p[0]) && const_node_class_index(c, par_idc) >= 0 && emit_scg_receiver_raise(c, id, fullname, b)))
-        emit_const_undefined_raise(c, b, checks->p, fullname);
-      checks->len = 0;
-    }
+  }
+  int cptr = view_const_slot(c, id);
+  if (!cptr && const_path_on_class_value(c, id, par_t) &&
+      emit_const_path_class_switch(c, id, b, nt, par_idc, par_r, nm, slot))
+    return 1;
+  HolderRef cph;
+  LocalVar *cpcv = holder_const(c, id, nm, &cph) ? cph.lv : NULL;
+  if (cpcv && !const_path_reaches_leaf_const(c, id)) cpcv = NULL;
+  if (cpcv && const_alias_reads_as_class(c, id)) cpcv = NULL;
+  if (cptr && (cpcv || const_path_on_class_value(c, id, par_t))) {
+    char sref[40]; snprintf(sref, sizeof sref, "(*_p%d)", cptr);
+    if (slot) buf_printf(b, "_p%d", cptr);
+    else if (cpcv ? cph.r.handle : repr_is_strbuf(repr_of(c, id))) emit_strbuf_slot_read(0, sref, b);
+    else buf_puts(b, sref);
     return 1;
   }
+  if (cpcv && cpcv->type != TY_UNKNOWN) { emit_const_slot_read(c, id, cpcv, nm, slot, 1, b); return 1; }
+  if (nm && sp_streq(nm, "ARGV")) { buf_puts(b, c->argv_type == TY_POLY_ARRAY ? "sp_get_ARGV_poly()" : "sp_get_ARGV()"); return 1; }
+  if (nm && sp_streq(nm, "ARGF")) { buf_puts(b, "(&sp_argf_obj)"); return 1; }
+  if (nm && is_env_const(nm) && repr_as_ty(c, id) == TY_ENV) { buf_puts(b, "(&sp_env_obj)"); return 1; }
+  if (emit_builtin_scoped_const(c, par_idc, par_nmc, nm, b)) return 1;
+  if (par_nmc && sp_streq(par_nmc, "Integer") && nm && (sp_streq(nm, "MAX") || sp_streq(nm, "MIN"))) {
+    buf_printf(b, "(sp_raise_cls(\"NameError\", \"uninitialized constant Integer::%s\"), 0)", nm);
+    return 1;
+  }
+  if (par_nmc && nm && sp_streq(par_nmc, "Socket") && sp_feature_required("socket") &&
+      !is_socket_option_const(c->nt, id) && const_node_class_index(c, id) < 0) {
+    buf_printf(b, "sp_sock_const_get(\"%s\")", nm);
+    return 1;
+  }
+  if (nm) {
+    int cpidx = const_node_class_index(c, id);
+    int runs = par_idc >= 0 && !nt_kind_is_constant(par_tyc_k) && par_tyc_k != NK_SelfNode;
+    if (cpidx >= 0) {
+      if (runs) { buf_puts(b, "("); emit_path_root_effect(c, par_idc, b); buf_puts(b, ", "); }
+      emit_const_read_open(c, id, NULL, b);
+      buf_printf(b, "((sp_Class){%d})", cpidx);
+      emit_const_read_close(c, id, NULL, b);
+      if (runs) buf_puts(b, ")");
+      return 1;
+    }
+    int bcpid = builtin_class_id(nm);
+    if (bcpid != 0 && builtin_path_has_scope(c, id)) {
+      if (runs) { buf_puts(b, "("); emit_path_root_effect(c, par_idc, b); buf_puts(b, ", "); }
+      buf_printf(b, "((sp_Class){%d})", bcpid);
+      if (runs) buf_puts(b, ")");
+      return 1;
+    }
+  }
+  emit_const_path_undefined(c, id, b, checks, nt, par_idc, par_tyc_k, par_r, par_t, par_nmc, nm, slot);
+  return 1;
+}
+
+/* A constant read: ConstantReadNode and ConstantPathNode (A::B) (emit_expr_node's arms, in their order).
+   `checks` holds the parents' presence checks of a path: the raise of an
+   undefined path takes them and empties the buffer, any other form leaves
+   them to the caller. */
+static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const NodeTable *nt, NodeKind ty_k, int slot) {
+  if (ty_k == NK_ConstantReadNode) return emit_const_read_bare(c, id, b, slot);
+  if (ty_k == NK_ConstantPathNode) return emit_const_path_value(c, id, b, checks, nt, slot);
   return 0;
 }
 
@@ -5106,8 +5011,7 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
       buf_printf(b, "({ const char *_dv%d = NULL; ", t);
       if (boxed) buf_printf(b, "sp_RbVal _dr%d; ", t);
       buf_printf(b, "int _dk%d = 0; ", t);
-      buf_printf(b, "sp_exc_check_depth(); sp_exc_rootmark[sp_exc_top] = sp_gc_nroots; sp_rescue_mark[sp_exc_top] = sp_rescue_sp; "
-                    "sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++; "
+      buf_printf(b, "sp_exc_enter(); "
                     "if (setjmp(sp_exc_stack[sp_exc_top-1]) == 0) { ");
       if (boxed) { buf_printf(b, "_dr%d = ", t); emit_boxed(c, root, b); buf_printf(b, "; _dk%d = _dr%d.tag == SP_TAG_CLASS; ", t, t); }
       else { buf_puts(b, "(void)("); emit_expr_for_effect(c, root, b); buf_printf(b, "); _dk%d = 1; ", t); }
@@ -5687,9 +5591,11 @@ static int emit_array_hash_literal_expr(Compiler *c, int id, Buf *b, const NodeT
                splice one level if it is an array, drop nil, else push as-is
                (CRuby splat semantics). A Hash, a Range (a Float one raises, as its to_a does) and an Enumerator go
                through sp_splat_to_array for their pairs, members or items, and
-               so does a program object when a class defines #to_a. */
+               so does a program object, or a String subclass's instance, when a
+               class defines #to_a. */
             buf_printf(g_pre, "{ sp_RbVal _sv = %s; if (_sv.tag == SP_TAG_OBJ && (sp_poly_is_hash_kind(_sv.cls_id) || _sv.cls_id == SP_BUILTIN_RANGE || _sv.cls_id == SP_BUILTIN_STR_RANGE || _sv.cls_id == SP_BUILTIN_FLOAT_RANGE || _sv.cls_id == SP_BUILTIN_OBJ_RANGE || _sv.cls_id == SP_BUILTIN_ENUMERATOR || _sv.cls_id == SP_BUILTIN_MATCHDATA || _sv.cls_id == SP_BUILTIN_TIME || _sv.cls_id == SP_BUILTIN_IO || _sv.cls_id == SP_BUILTIN_DIR || _sv.cls_id == SP_BUILTIN_ENV%s || ((_sv.cls_id == SP_BUILTIN_OBJECT || _sv.cls_id == SP_BUILTIN_BASIC_OBJECT) && _sv.v.p && ((sp_Object *)_sv.v.p)->singleton_to_a))) _sv = sp_splat_to_array(_sv); if (!sp_poly_nil_p(_sv)) sp_PolyArray_flatten_into_n(_t%d, _sv, 1); }\n",
-                       ep, obj_to_a_any(c, els[j], inner) ? " || _sv.cls_id >= 0" : "", t);
+                       ep, !obj_to_a_any(c, els[j], inner) ? ""
+                           : program_has_arysub(c) ? " || _sv.cls_id >= 0 || sp_poly_is_str_subclass(_sv)" : " || _sv.cls_id >= 0", t);
           /* (not pushed whole: `*md` is md.to_a, its match and its groups) */
           else if (it == TY_MATCHDATA) {
             Buf bx; memset(&bx, 0, sizeof bx); emit_boxed(c, inner, &bx);
@@ -6829,7 +6735,7 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
     int t = ++g_tmp;
     buf_puts(b, "({ ");
     emit_res_ctype(c, rt, res_o, b);
-    buf_printf(b, " _t%d = %s; sp_exc_check_depth(); sp_exc_rootmark[sp_exc_top] = sp_gc_nroots; sp_rescue_mark[sp_exc_top] = sp_rescue_sp; sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++;\n", t, res_o ? oint_nil(rt) : slot_zero(c, rt));
+    buf_printf(b, " _t%d = %s; sp_exc_enter();\n", t, res_o ? oint_nil(rt) : slot_zero(c, rt));
     buf_puts(b, "if (setjmp(sp_exc_stack[sp_exc_top-1]) == 0) {\n");
     /* expression arm -- assign result to temp (skip diverging exprs like raise) */
     Repr er = repr_of(c, e);
@@ -6875,27 +6781,13 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
     /* restore the handled-exception depth too: a body that exits by raising
        out of its own rescue leaves its push behind, and `$!` would keep
        reading it long after the handler is gone (#3726) */
-    buf_puts(b, " SP_EXC_POP(1);\n}\nelse {\n  sp_exc_top--;\n  sp_gc_nroots = sp_exc_rootmark[sp_exc_top];\n  "
-                "sp_rescue_sp = sp_rescue_mark[sp_exc_top];\n  "
-                "if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();\n  "
-                /* a bare rescue catches StandardError and its descendants only:
-                   this arm caught everything, so a subclass of Exception was
-                   swallowed (#3725) */
-                "if (!sp_exc_is_standard_error((const char *)sp_last_exc_cls)) {\n    "
-                "  sp_pending_exc_obj = sp_exc_obj[sp_exc_top]; sp_bt_keep = 1;\n    "
-                "  sp_raise_cls((const char *)sp_last_exc_cls, sp_exc_msg[sp_exc_top]);\n  "
-                "}\n  ");
-    /* materialize the handled exception and push it so `$!` (and #cause
-       threading for a nested raise) see it inside the fallback, exactly like
-       a full rescue arm; popped when the arm value settles. */
-    int tce = ++g_tmp;
-    buf_printf(b, "sp_Exception *_t%d = sp_exc_obj[sp_exc_top] ? (sp_Exception *)sp_exc_obj[sp_exc_top]"
-                  " : sp_exc_new_for_catch(sp_exc_cls[sp_exc_top], sp_exc_msg[sp_exc_top]);\n  ", tce);
-    /* an exception never loses a cause it already carries, as in
-       emit_rescue (#3745); an explicit `cause:` was set by the raise */
-    buf_printf(b, "if (!_t%d->cause) { sp_gc_wb((void *)_t%d); _t%d->cause = (sp_Exception *)sp_pending_cause; } sp_pending_cause = NULL;\n  ", tce, tce, tce);
-    buf_printf(b, "sp_rescue_push((void *)_t%d);\n  ", tce);
-    buf_printf(b, "sp_exc_take_backtrace(_t%d);\n  ", tce);
+    buf_puts(b, " SP_EXC_POP(1);\n}\nelse {\n  if (!sp_exc_landed()) sp_unwind_resume();\n  "
+                /* a bare rescue catches StandardError and its descendants only
+                   (NULL; #3725). The exception is made and pushed so `$!` (and
+                   #cause threading for a nested raise) see it inside the
+                   fallback, exactly like a full rescue arm; popped when the
+                   arm value settles. */
+                "(void)sp_exc_rescue(NULL, 1);\n  ");
     /* rescue arm: its preludes (e.g. a hoisted `$!` read) must land INSIDE
        this else block, after the push -- swap g_pre to a local buffer. */
     if (r >= 0) {
@@ -7137,7 +7029,8 @@ static int emit_range_literal(Compiler *c, int id, Buf *b, const NodeTable *nt) 
   }
   /* ends decided at run time (`a[0]..a[1]` over a mixed Array) */
   if (r.kind == RK_BOXED || r.range == TY_STRING) {
-    emit_range_boxed_ends(c, r.kind == RK_BOXED ? "sp_range_new_box" : "sp_srange_new_box", left, right, excl, b);
+    emit_range_boxed_ends(c, r.kind != RK_BOXED ? "sp_srange_new_box" : range_rat_walk(c, id) ? "sp_range_walk_box" : "sp_range_new_box",
+                          left, right, excl, b);
     return 1;
   }
   /* (1.0..3.0): the distinct float range, endpoints kept as sp_float.

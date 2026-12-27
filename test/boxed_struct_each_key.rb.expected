@@ -1,0 +1,2 @@
+4 NoMethodError: undefined method 'each_key' for an instance of B
+:q

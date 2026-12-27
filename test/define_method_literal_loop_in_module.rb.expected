@@ -1,0 +1,14 @@
+"v=x"
+"v=y"
+"v=x"
+"v=y"
+[:a, :a, [[1, :a]], "local-variable"]
+[:b, 3, [[1, :b]], "local-variable"]
+[:b, :b, [[1, :b]], "local-variable"]
+11
+12
+22
+"one up"
+"one down"
+"two up"
+"two down"

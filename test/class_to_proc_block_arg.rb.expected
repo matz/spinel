@@ -1,0 +1,19 @@
+["A:1"]
+["B:2"]
+once
+["1", "2", "3"]
+[4]
+once
+["7"]
+"can't convert Class to Proc (Class#to_proc gives Integer)"
+[10]
+10
+nil
+[2, 4]
+[3, 6]
+"no implicit conversion of Class into Proc"
+"no implicit conversion of Class into Proc"
+4
+[1, 2]
+8
+"can't convert Module to Proc (Module#to_proc gives NilClass)"

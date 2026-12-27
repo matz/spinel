@@ -160,6 +160,8 @@ static int scope_method_params(Compiler *c, int mi, MethodParam **out) {
     *out = v;
     return n;
   }
+  /* (the builtin's own list, not the &block of the def that stands in for it) */
+  if (dn >= 0 && nt_int(c->nt, dn, "kernel_standin", 0) == 2) { *out = v; return n; }
   if (rd >= 0) return scope_method_params(c, rd, out);
   if (rd == -2) return method_params_of(c, scope_params_node(c, mi), out);
   if (sym && (nt_int(c->nt, dn, "bam_accessor", 0) || nt_int(c->nt, dn, "bam_reader", 0))) {
@@ -1418,7 +1420,8 @@ static const char *class_value_method_owner(const char *sym) {
   if (!sym) return NULL;
   for (int i = 0; of_class[i]; i++) if (sp_streq(sym, of_class[i])) return "Class";
   for (int i = 0; of_module[i]; i++) if (sp_streq(sym, of_module[i])) return "Module";
-  return builtin_method_owner("Class", sym);
+  const char *own = builtin_method_owner("Class", sym);
+  return own ? own : builtin_id_has_instance_method(builtin_class_id("Module"), sym) ? "Module" : NULL;
 }
 /* ...and is a class value's method of wrapper mi that builtin, whatever class the value is: no class method of the name,
    nor a def of it a reopening of Class or Module gives? */
@@ -6762,14 +6765,14 @@ int emit_call_proc_literal_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         }
         /* a boxed one (the block argument's conversion, __blk_conv, of a
            value that may be no Proc): the Proc it holds, as it is, a
-           Method's or a curry's Proc (sp_poly_to_proc), and nil's
-           ArgumentError */
+           Method's, a curry's or a Hash's Proc (sp_poly_to_block), and
+           nil's ArgumentError */
         if (_fwd >= 0 && repr_of(c, _fwd).kind == RK_BOXED) {
           int tp = ++g_tmp;
           buf_printf(b, "({ sp_RbVal _t%d = ", tp); emit_boxed(c, _fwd, b);
           buf_printf(b, "; if (_t%d.tag == SP_TAG_NIL)"
                         " sp_raise_cls(\"ArgumentError\", \"tried to create Proc object without a block\");"
-                        " sp_poly_to_proc(_t%d); })", tp, tp);
+                        " sp_poly_to_block(_t%d); })", tp, tp);
           return 1;
         }
         if (g_cg.yield.block_id >= 0) { emit_proc_literal(c, g_cg.yield.block_id, b); return 1; }

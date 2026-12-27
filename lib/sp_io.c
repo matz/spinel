@@ -34,6 +34,8 @@
 #include <sys/socket.h> /* the Socket:: constants */
 #ifdef __linux__
 #include <sys/sendfile.h>
+#elif defined(__FreeBSD__)
+#include <sys/uio.h>   /* sendfile */
 #endif
 #include <netinet/in.h>
 #include <arpa/inet.h>   /* inet_pton: Addrinfo.tcp of a numeric address */
@@ -220,7 +222,7 @@ static double sp_io_deadline(sp_File *f) {
    autoclose:false path wraps a dup(2) instead and never pays it (#4208). */
 static void sp_File_fin(void *p) {
   sp_File *f = (sp_File *)p;
-  free(f->rbuf); f->rbuf = NULL;   /* freed here only: a reader takes rbuf without a use (sp_io_use) */
+  free(f->rbuf); f->rbuf = NULL;   /* still there only on a handle never closed (sp_io_rbuf_release) */
   if (!f->fp || f->closed) return;   /* closed: the FILE is the shared sentinel */
   if (f->no_autoclose && !f->fno_plus1) { fflush(f->fp); f->fp = NULL; return; }
   fclose(f->fp); f->fp = NULL;
@@ -663,10 +665,12 @@ static FILE *sp_io_use(sp_File *f) {
   if (!fp) sp_raise_cls("IOError", "stream closed in another thread");
   return fp;
 }
+static void sp_io_rbuf_release(sp_File *f);
 /* Release the FILE of a closed handle: from here on the handle carries the
    /dev/null sentinel (see sp_File.closed). */
 static int sp_io_retire(sp_File *f) {
   FILE *fp = SP_ATOMIC_LOAD(&f->fp, __ATOMIC_RELAXED);
+  sp_io_rbuf_release(f);
   /* a handle whose stream a failed freopen took already carries the
      sentinel (sp_File_reopen), released last by an accept parked on it:
      there is nothing left to release */
@@ -943,8 +947,12 @@ static int sp_io_park_named_fifo(sp_File *f, int fd) {
    bytes read from the descriptor and not yet taken. It starts at
    SP_IO_RBUF_MIN bytes, grows only for an ungetc in front of a full one, and
    shrinks back once it empties above SP_IO_RBUF_KEEP. */
+#ifndef SP_IO_RBUF_MIN
 #define SP_IO_RBUF_MIN  16384
+#endif
+#ifndef SP_IO_RBUF_KEEP
 #define SP_IO_RBUF_KEEP 65536
+#endif
 
 /* Two threads can read one handle at once, on two OS workers, as stdio let
    them: it locked the FILE for each call. rbuf's fields and bytes change only
@@ -964,6 +972,19 @@ static inline void sp_io_runlock(sp_File *f) { SP_ATOMIC_STORE(&f->rlock, 0, __A
 static inline void sp_io_rlock(sp_File *f) { (void)f; }
 static inline void sp_io_runlock(sp_File *f) { (void)f; }
 #endif
+
+/* Free rbuf with the handle's stream: the collector does not count it, so
+   left to the finalizer the buffers of closed handles pile up between
+   collections. Under rlock, and with nothing held: a reader takes rbuf
+   without a use (sp_io_use), but only when rpos and rlen say it has bytes. */
+static void sp_io_rbuf_release(sp_File *f) {
+  sp_io_rlock(f);
+  char *rb = f->rbuf;
+  f->rbuf = NULL;
+  f->rpos = f->rlen = f->rcap = 0;
+  sp_io_runlock(f);
+  free(rb);
+}
 
 /* Room for one more byte in front of the bytes held, for an ungetc on a full
    rbuf: under rlock. On failure the lock is let go before the raise. */
@@ -1644,6 +1665,21 @@ static sp_int sp_sendfile_call(int in, int out, sp_int offset, sp_int length, in
     else if (errno != EINTR) sent = 0;
   }
   return (sp_int)sent;
+#elif defined(__FreeBSD__)
+  /* A length of 0 would mean "to the end of the file": the caller never
+     passes one. `sent` counts the bytes that left, on a failure too. */
+  off_t sent = 0;
+  if (length > SP_SF_CHUNK) length = SP_SF_CHUNK;
+  if (sendfile(in, out, (off_t)offset, (size_t)length, NULL, &sent, 0) == 0) {
+    if (sent) *next = SP_SF_MORE;
+  }
+  else if (errno == EAGAIN || errno == EBUSY) *next = SP_SF_WAIT;
+  else if (sp_sendfile_failed(errno)) {
+    *next = SP_SF_FAIL;
+    /* sendfile sends no SIGPIPE here, where a send does */
+    if (errno == EPIPE) raise(SIGPIPE);
+  }
+  return (sp_int)sent;
 #else
   off_t at = (off_t)offset;
   if ((sp_int)at != offset) return 0;
@@ -1690,6 +1726,18 @@ sp_int sp_io_sendfile(sp_File *src, sp_File *dst, sp_int offset, sp_int length) 
   int reg = fstat(fileno(sp_io_use(src)), &st) == 0 && S_ISREG(st.st_mode);
   sp_io_unuse(src);
   if (!reg || offset >= st.st_size) return 0;
+#ifdef __FreeBSD__
+  /* a UNIX socket is the buffered loop's: sendfile answers ENOTCONN here once
+     the reader has closed, with no SIGPIPE, and can poll writable while it
+     takes nothing */
+  FILE *out = sp_io_try_use(dst);
+  if (!out) return 0;
+  struct sockaddr_storage ss;
+  socklen_t sl = sizeof ss;
+  int local = getsockname(fileno(out), (struct sockaddr *)&ss, &sl) != 0 || ss.ss_family == AF_UNIX;
+  sp_io_unuse(dst);
+  if (local) return 0;
+#endif
   /* as sp_sock_write_op: a bad IO#timeout raises before a byte goes out,
      and the deadline is renewed only by progress */
   double deadline = sp_io_deadline(dst);
@@ -7482,15 +7530,26 @@ size_t sp_io_copy_seek(sp_File *f, int when, int took) {
       __fpurge(fp);
 #endif
     }
-    /* the fflush makes glibc forget its remembered offset, so the seek
-       reaches the descriptor */
-    if (fflush(fp) != 0) clearerr(fp);
-    if (fseeko(fp, at, SEEK_SET) != 0) {
-      e = errno;
-      clearerr(fp);
+#if defined(__FreeBSD__) || defined(__NetBSD__)
+    /* a seek of a read-only stream reads ahead here, and fflush leaves the
+       descriptor past what it read: move the descriptor without one */
+    if (!sp_io_mode_allows(f, 1)) {
+      sp_io_read_drop(fp);
+      if (lseek(fileno(fp), at, SEEK_SET) < 0) e = errno;
     }
-    /* BSD stdio's seek may read ahead: the descriptor goes back */
-    else if (fflush(fp) != 0) clearerr(fp);
+    else
+#endif
+    {
+      /* the fflush makes glibc forget its remembered offset, so the seek
+         reaches the descriptor */
+      if (fflush(fp) != 0) clearerr(fp);
+      if (fseeko(fp, at, SEEK_SET) != 0) {
+        e = errno;
+        clearerr(fp);
+      }
+      /* BSD stdio's seek may read ahead: the descriptor goes back */
+      else if (fflush(fp) != 0) clearerr(fp);
+    }
   }
   funlockfile(fp);
   sp_io_unuse(f);
@@ -8018,8 +8077,8 @@ void sp_File_set_close_on_exec(sp_File *f, sp_bool on) {
   if (fl >= 0) fcntl(fd, F_SETFD, on ? (fl | FD_CLOEXEC) : (fl & ~FD_CLOEXEC));
   sp_io_fd_unuse(f);
 }
-/* IO#fcntl(cmd, arg=0): the raw descriptor command. */
-sp_int sp_File_fcntl(sp_File *f, sp_int cmd, sp_int arg) {SP_GC_ROOT(f);
+/* fcntl(cmd, arg); or, for nb 0 or 1, F_SETFL of the open file's own flags with O_NONBLOCK cleared or set */
+static sp_int sp_io_fcntl_nb(sp_File *f, sp_int cmd, sp_int arg, int nb) {SP_GC_ROOT(f);
   SP_IO_OPEN(f);
   /* O_NONBLOCK set on the file stdout is on: the bytes in stdio's buffer
      are written first, and a full pipe is waited for in the scheduler, so
@@ -8047,7 +8106,12 @@ sp_int sp_File_fcntl(sp_File *f, sp_int cmd, sp_int arg) {SP_GC_ROOT(f);
      blocked, and the other end's reader could be that same thread */
   int fd = sp_io_fd_use(f);
   if (cmd == F_SETFL) sp_io_nb_lock();
-  int r = fcntl(fd, (int)cmd, (long)arg);
+  int r = 0;
+  if (nb >= 0) {
+    r = fcntl(fd, F_GETFL);
+    arg = nb ? (r | O_NONBLOCK) : (r & ~O_NONBLOCK);
+  }
+  if (r >= 0) r = fcntl(fd, (int)cmd, (long)arg);
   int fe = errno;
   unsigned int clear_gen = 0;
   if (clear && r >= 0) {
@@ -8078,6 +8142,9 @@ sp_int sp_File_fcntl(sp_File *f, sp_int cmd, sp_int arg) {SP_GC_ROOT(f);
   }
   return (sp_int)r;
 }
+/* IO#fcntl(cmd, arg=0): the raw descriptor command. */
+sp_int sp_File_fcntl(sp_File *f, sp_int cmd, sp_int arg) { return sp_io_fcntl_nb(f, cmd, arg, -1); }
+void sp_io_set_nonblock(sp_File *f, int on) { sp_io_fcntl_nb(f, F_SETFL, on ? O_NONBLOCK : 0, on != 0); }
 /* IO#pwrite(str, offset): write without moving the file position. */
 sp_int sp_File_pwrite_n(sp_File *f, const char *s, size_t n, sp_int off) {
   SP_GC_ROOT(f); SP_GC_ROOT_STR(s);

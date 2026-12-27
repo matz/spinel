@@ -2126,7 +2126,7 @@ static void emit_block_binds_close(Compiler *c, int blk, int ykw, Scope *bsc, in
 /* Read the stored element at a run-time index. A String Array already
    holds the handle that a block parameter or a box needs. */
 static void gathered_element(char *out, size_t size, TyKind at, int array, int index) {
-  const char *kind = at == TY_POLY_ARRAY ? "Poly" : array_kind(at);
+  const char *kind = repr_array_cname(at);
   snprintf(out, size, "sp_%sArray_get%s(_t%d, _t%d)", kind ? kind : "Int",
            typed_elem_store_sfx(at), array, index);
 }
@@ -3072,7 +3072,7 @@ static void emit_block_next_enter(Compiler *c, int bbody, const int *bd, int bn,
     buf_printf(b, "%s _t%d = %s; ", oint_ctype(bt), nx->tmp, oint_nil(bt));
   } else if (bt == TY_INT || bt == TY_BOOL || bt == TY_SYMBOL) {
     buf_printf(b, "sp_int _t%d = 0; ", nx->tmp);
-  } else if (proc_slot_is_ptr(bt)) {
+  } else if (proc_slot_is_ptr(bt) || bt == TY_PROC) {
     emit_repr_ctype(c, repr_rendered(c, bt, nx->h), b);
     buf_printf(b, " _t%d = %s; ", nx->tmp, comp_ty_value_obj(c, bt) ? res_zero(c, bt, 0) : "NULL");
     if (ty_is_array(bt) || ty_is_hash(bt)) { emit_gc_root_tmp(c, bt, nx->tmp, b); buf_puts(b, " "); }
@@ -4517,7 +4517,7 @@ int emit_tap_then_expr(Compiler *c, int id, Buf *b) {
     TyKind tailt = tailr.as_ty;
     BvDest bv = {
       .ty = hres ? TY_STRING
-          : (rett == TY_POLY_ARRAY && tailr.elem != TY_POLY && array_to_poly_fn(tailt)) ? rett : TY_UNKNOWN,
+          : (rett == TY_POLY_ARRAY && tailr.elem != TY_POLY && repr_array_to_poly_fn(tailt, 0)) ? rett : TY_UNKNOWN,
       .handle = hres,
       .oint = tres_o,
     };
@@ -4993,11 +4993,15 @@ int emit_iter_value_expr(Compiler *c, int id, Buf *b) {
   if (walked) emit_root_rbval(b, twres, NULL, " ");
   buf_puts(b, body.p ? body.p : "");
   free(body.p);
+  /* Iterators tagged foreach_nil_result (e.g. Dir.foreach / Dir.each_child /
+     Dir.glob) return nil rather than the underlying receiver when emitted as
+     a value without a live break. */
+  if (nt_int(nt, id, "foreach_nil_result", 0)) buf_puts(b, " sp_box_nil(); })");
   /* yield the original Enumerable receiver, not the intermediate member array:
      `obj` is already materialized inside the `obj.__enum_to_a` emission above
      (hoisted into a temp for GC when non-trivial, else a plain lvalue), so
      re-emitting it here references that same value rather than re-evaluating. */
-  if (tkeep) buf_printf(b, " _t%d; })", tkeep);
+  else if (tkeep) buf_printf(b, " _t%d; })", tkeep);
   else if (objn >= 0) { buf_puts(b, " "); emit_expr(c, objn, b); buf_puts(b, "; })"); }
   /* a boxed Enumerator's `each { }` answers its walk's result -- the
      collection an `each` Enumerator was made from -- not the Enumerator */
@@ -5077,9 +5081,7 @@ void emit_walk_ensure_open(Compiler *c, int eid, Buf *b, int indent) {
   emit_indent(b, indent); buf_printf(b, "const char *_exccls%d = NULL;\n", eid);
   emit_indent(b, indent); buf_printf(b, "void *_excobj%d = NULL; SP_GC_ROOT(_excobj%d);\n", eid, eid);
   emit_ensure_push(c, eid, ensure_region_has_retval(), b, indent);
-  emit_indent(b, indent); buf_puts(b, "sp_exc_check_depth();\n");
-  emit_indent(b, indent); buf_puts(b, "sp_exc_rootmark[sp_exc_top] = sp_gc_nroots; sp_rescue_mark[sp_exc_top] = sp_rescue_sp;\n");
-  emit_indent(b, indent); buf_puts(b, "sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++;\n");
+  emit_indent(b, indent); buf_puts(b, "sp_exc_enter();\n");
   emit_indent(b, indent); buf_puts(b, "if (setjmp(sp_exc_stack[sp_exc_top-1]) == 0) {\n");
   g_cg.fn.exc_frame_depth++;
 }
@@ -5329,7 +5331,7 @@ int emit_array_filter_loop(Compiler *c, int recv, int block, TyKind rt, const ch
   const NodeTable *nt = c->nt;
   /* (an object array, which narrow_object_arrays admits, is an sp_PtrArray
      of sp_X * elements) */
-  const char *kk = (rt == TY_POLY_ARRAY) ? "Poly" : ty_is_obj_array(rt) ? "Ptr" : array_kind(rt);
+  const char *kk = ty_is_obj_array(rt) ? "Ptr" : repr_array_cname(rt);
   int is_rej = iter_is_filter_reject(name);
   const char *bp0 = block_param_name(c, block, 0);
   const char *bp = bp0 ? rename_local(bp0) : NULL;
@@ -6007,7 +6009,7 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
     int args = nt_ref(nt, id, "arguments");
     int es_argc = 0; const int *es_argv = args >= 0 ? nt_arr(nt, args, "arguments", &es_argc) : NULL;
     if (es_argc != 1) return 0;
-    const char *k = (rt == TY_POLY_ARRAY) ? "Poly" : array_kind(rt);
+    const char *k = repr_array_cname(rt);
     if (!k) return 0;
     int np_es = 0; while (block_param_name(c, block, np_es)) np_es++;
     const int *es_opts = NULL;
@@ -6896,7 +6898,7 @@ static int iter_combination_cons_arms(Compiler *c, int id, Buf *b, int indent, c
   if (op == ITER_OP_EACH_CONS && ty_is_array(rt)) {
     int ec; const int *eav = nt_call_args(nt, id, &ec);
     if (ec != 1) return 0;
-    const char *k = (rt == TY_POLY_ARRAY) ? "Poly" : array_kind(rt);
+    const char *k = repr_array_cname(rt);
     if (!k) return 0;
     int np = 0; while (block_param_name(c, block, np)) np++;
     const int *ec_opts = NULL;

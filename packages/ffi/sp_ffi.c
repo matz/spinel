@@ -12,6 +12,11 @@
  * stays with whoever the Ruby side says owns it (see MemoryPointer in ffi.rb,
  * whose bytes live in a GC string so the collector frees them).
  */
+/* RTLD_DEFAULT and RTLD_NEXT: an older glibc (2.28) declares them only for
+   _GNU_SOURCE, and the package dropped out of the build there */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include "spinel/runtime.h"
 #include "sp_sched.h"   /* sp_native_enter / sp_native_leave: no-ops without threads */
 #include <dlfcn.h>

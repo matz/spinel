@@ -1,0 +1,8 @@
+C
+[A, B, C]
+protected method 'new' called for class C
+C3
+C3
+protected method 'new' called for class C3
+C3
+protected method 'new' called for class C4

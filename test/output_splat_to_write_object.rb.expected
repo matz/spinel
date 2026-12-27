@@ -1,0 +1,17 @@
+[nil, nil, nil]
+"a\n1\nb\n\n\nc2\n"
+a
+1
+b
+
+
+c2
+[nil, nil, nil]
+A
+1
+B
+
+
+C2
+[nil, nil, nil]
+private method 'print' called for an instance of Wr

@@ -1,0 +1,48 @@
+1
+RuntimeError
+"x"
+2
+ArgumentError
+"own"
+3
+IOError
+"IOError"
+4
+TypeError
+"exception class/object expected"
+5
+SystemExit
+"exit"
+6
+SystemExit
+"exit"
+7
+SystemExit
+"exit"
+8
+ArgumentError
+"wrong number of arguments (given 2, expected 0..1)"
+0
+10
+ArgumentError
+"time interval must not be negative"
+5
+12
+UncaughtThrowError
+"uncaught throw :none"
+0
+15
+ArgumentError
+"wrong number of arguments (given 4, expected 0..3)"
+20
+RuntimeError
+"d"
+21
+SystemExit
+"exit"
+22
+RuntimeError
+"m"
+23
+IOError
+"sub"

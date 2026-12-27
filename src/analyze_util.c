@@ -1132,7 +1132,7 @@ int const_alias_reads_as_class(Compiler *c, int id) {
   if (id < 0 || !nt_is_const_ref_kind(nt_kind(nt, id))) return 0;
   /* A conditional mixin can supply a different class on each run.
      Keep the Class value in its slot until the ancestry is known. */
-  if (nt_int(nt, id, "cmx_mod", 0)) return 0;
+  if (nt_int(nt, id, "cmx_mod", 0) || nt_int(nt, id, "cmx_bi", 0)) return 0;
   const char *key = const_key_at(c, id);
   if (!key || comp_class_c_name_exists(c, key)) return 0;
   const char *real = resolve_class_alias(c, key);
@@ -5656,6 +5656,10 @@ static int yvt_callee_index(Compiler *c, int cid) {
   if (infer_memo_edits(c) == yci_edits) { yci_ans[cid] = rmi; yci_stamp[cid] = yci_gen; }
   return rmi;
 }
+/* The class `self.class`, or a class body's `self`, names at compile time; -1 for any other receiver. */
+static int yvt_self_class_ci(Compiler *c, int recv) {
+  return nt_kind(c->nt, recv) == NK_SelfNode ? class_body_self_ci(c, recv) : self_class_static_ci(c, recv);
+}
 static int yvt_callee_index_scan(Compiler *c, int cid) {
   const NodeTable *nt = c->nt;
   const char *cn = nt_str(nt, cid, "name");
@@ -5717,6 +5721,10 @@ static int yvt_callee_index_scan(Compiler *c, int cid) {
     else if (cn) {
       const CallPlan p = cplan_user_fresh(c, cid);
       if (p.mi >= 0 && p.via == UC_REOPEN && c->scopes[p.mi].yields) rmi = p.mi;
+      /* `self.class.m { block }` in a class nothing is below, and a class
+         body's `self.m { block }`: the one class the plan answers it with */
+      else if ((p.mi < 0 || p.via != UC_REOPEN) && yvt_self_class_ci(c, crecv) >= 0)
+        rmi = call_target(c, cid, yvt_self_class_ci(c, crecv), cn, CT_CMETHOD, NULL);
     }
   }
   return rmi;
@@ -8221,6 +8229,11 @@ int comp_name_is_private_helper(Compiler *c, const char *m) {
    helper on one class (ThreadGroup's `__remove`) and a program's method on
    another, so the answer is the resolved method's, not the name's. */
 int comp_method_is_private_helper(Compiler *c, int cid, const char *m) {
+  /* (or the to_ary desugar_missing_to_ary makes, which the conversions reach as any other) */
+  if (m && cid >= 0 && sp_streq(m, "to_ary")) {
+    int ami = call_target(c, -1, cid, m, 0, NULL), d = ami >= 0 ? c->scopes[ami].def_node : -1;
+    return d >= 0 && nt_int(c->nt, d, "missing_to_ary", 0);
+  }
   if (!m || m[0] != '_' || m[1] != '_') return 0;
   /* the member an instance reaches: a reader the program declares nearer
      than the helper is its own (call_target) */
@@ -8285,6 +8298,8 @@ int name_is_synth_method(Compiler *c, const char *m) {
       if (dm_names_scope(c, si, m)) return 0;
   if (comp_name_is_private_helper(c, m)) return 1;
   if (sp_streq(m, "__enum_to_a")) return 1;
+  /* (spaced as the names below are) */
+  if (sp_streq(m, MISSING_TO_STR_NAME)) return 1;
   /* a class's copy of its initialize as a method, for its own calls of it
      (desugar_explicit_initialize_calls) */
   if (sp_streq(m, "__spinel_reinit")) return 1;
@@ -10154,6 +10169,7 @@ static VoAction send_name_is_computed_node(VoWalk *w, int node, int depth, void 
     int first_w = -1;
     for (int id = comp_lvw_first_sc(c, si, vn); id >= 0; id = comp_lvw_next_sc(c, id)) {
       if (nt_kind(nt, id) != NK_LocalVariableWriteNode || comp_scope_of(c, id) != sc) continue;
+      if (nt_int(nt, id, "feat_ck_conv", 0)) continue;
       const char *wn = nt_str(nt, id, "name");
       if (wn && sp_streq(wn, vn)) { first_w = id; break; }
     }
@@ -10165,6 +10181,7 @@ static VoAction send_name_is_computed_node(VoWalk *w, int node, int depth, void 
     int res = 0;
     for (int id = first_w; id >= 0 && !res; id = comp_lvw_next_sc(c, id)) {
       if (nt_kind(nt, id) != NK_LocalVariableWriteNode || comp_scope_of(c, id) != sc) continue;
+      if (nt_int(nt, id, "feat_ck_conv", 0)) continue;
       const char *wn = nt_str(nt, id, "name");
       if (!wn || !sp_streq(wn, vn)) continue;
       /* a local bound to an element (`step = PLAN[i]; send(step)`) or another
@@ -10702,7 +10719,7 @@ const char *nt_sym_proc_name(const NodeTable *nt, int id) {
     const char *nm = nt_str(nt, e, "name");
     if (recv >= 0 && nt_kind(nt, recv) == NK_SymbolNode &&
         nt_ref(nt, e, "arguments") < 0 && nt_ref(nt, e, "block") < 0 &&
-        nm && is_to_proc_name(nm))
+        nm && is_to_proc_name(nm) && !nt_int(nt, e, "own_to_proc", 0))
       e = recv;
   }
   if (e < 0 || nt_kind(nt, e) != NK_SymbolNode) return NULL;
@@ -11087,8 +11104,7 @@ static int si_kept_body(Compiler *c, SiFacts *f, int id) {
 }
 
 static int si_prelude_scope(Compiler *c, const Scope *sc) {
-  const char *path = nt_file_path(c->nt, (int)nt_int(c->nt, sc->def_node, "node_file", 0));
-  return path && strstr(path, "/builtins/") != NULL;
+  return ext_def_in_builtins(c->nt, sc->def_node);
 }
 
 /* Once per compile, at the first ask (emission: the types have settled). */
@@ -11658,8 +11674,7 @@ static int ext_class_listed(Compiler *c, int k) {
    ahead of a program that calls one of its methods: the compiler's, not the
    program's */
 int ext_def_in_builtins(const NodeTable *nt, int d) {
-  const char *fp = d >= 0 ? nt_file_path(nt, (int)nt_int(nt, d, "node_file", 0)) : NULL;
-  return fp && strstr(fp, "/builtins/") != NULL;
+  return d >= 0 && nt_file_tier(nt, (int)nt_int(nt, d, "node_file", 0)) == SP_LIB_BUILTIN;
 }
 
 /* Whether every definition of class ci is in a builtins/ file */

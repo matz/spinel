@@ -1,0 +1,45 @@
+[12]
+[0, 32]
+[18446744073709551616]
+[0, 256]
+22
+[2, 1]
+22
+[2, 1]
+[12]
+2
+[12]
+[12]
+2
+[12]
+[0, 32]
+[12]
+[12]
+4
+Math::DomainError: out of domain
+Math::DomainError: out of domain
+ArgumentError: negative radix
+ArgumentError: negative radix
+ArgumentError: invalid radix 1
+[0, 1, 1]
+TypeError: no implicit conversion of nil into Integer
+[12]
+[12]
+[18446744073709551616]
+[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]
+[:own, 1]
+[:own, 1]
+Math::DomainError
+Math::DomainError
+[12]
+[18446744073709551616]
+[:own, 1]
+Math::DomainError
+1
+33
+32
+true
+[0, 1180591620717411303424]
+[18446744073709551616]
+true
+Integer

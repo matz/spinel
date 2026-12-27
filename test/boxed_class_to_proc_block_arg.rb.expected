@@ -1,0 +1,31 @@
+[10]
+[15]
+[10, 12]
+[15, 18]
+"no implicit conversion of Class into Proc"
+[105, 106]
+"can't convert Class to Proc (Class#to_proc gives Integer)"
+"can't convert Module to Proc (Module#to_proc gives NilClass)"
+[6, 7]
+Enumerator
+"no implicit conversion of Class into Proc"
+"no implicit conversion of Integer into Proc"
+[4, 5]
+4
+102
+:a
+[2, 4]
+:b
+[3, 6]
+2
+[3, 4]
+3
+[3, 4]
+"no implicit conversion of Class into Proc"
+"no implicit conversion of Class into Proc"
+"no implicit conversion of Module into Proc"
+"no implicit conversion of Class into Proc"
+"no implicit conversion of Module into Proc"
+"no implicit conversion of Class into Proc"
+[4]
+[3]

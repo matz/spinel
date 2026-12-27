@@ -1745,6 +1745,8 @@ typedef struct {
   int in_pattern;
   int in_bo;
   int nest_depth;
+  unsigned char *def_guarded_call;   /* guarded by a predicate that makes a call */
+  int in_cli_def_dead_call;
 } SpPreScan;
 
 static void sp_pre_scan_note_const(SpPreScan *s, const char *nm, size_t len, int is_class_or_mod) {
@@ -1756,7 +1758,10 @@ static void sp_pre_scan_note_const(SpPreScan *s, const char *nm, size_t len, int
   if (len == 8 && memcmp(nm, "RbConfig", 8) == 0) s->ctx->allow_rbconfig = 0;
   int di = sp_pre_define_index(nm, len);
   if (di >= 0 && di < s->ctx->ndefs) {
-    if (s->in_cli_def_dead) s->def_guarded[di] = 1;
+    if (s->in_cli_def_dead) {
+      s->def_guarded[di] = 1;
+      if (s->in_cli_def_dead_call) s->def_guarded_call[di] = 1;
+    }
     else s->ctx->def_shadowed[di] = 1;
   }
 }
@@ -1784,6 +1789,27 @@ static int sp_pre_pm_sent_name(const pm_parser_t *p, const pm_call_node_t *c,
   return 1;
 }
 
+/* Does deciding `pred` make a call: anything but defined?, and, or and
+   parentheses around them? `defined?(NAME)` dispatches no method, so a
+   reopened core operator cannot change what it answers. */
+static int sp_pre_pm_pred_calls(const pm_node_t *pred) {
+  if (!pred) return 0;
+  switch (PM_NODE_TYPE(pred)) {
+    case PM_DEFINED_NODE: return 0;
+    case PM_AND_NODE: return sp_pre_pm_pred_calls(((const pm_and_node_t *)pred)->left) ||
+                             sp_pre_pm_pred_calls(((const pm_and_node_t *)pred)->right);
+    case PM_OR_NODE: return sp_pre_pm_pred_calls(((const pm_or_node_t *)pred)->left) ||
+                            sp_pre_pm_pred_calls(((const pm_or_node_t *)pred)->right);
+    case PM_PARENTHESES_NODE: {
+      const pm_node_t *b = ((const pm_parentheses_node_t *)pred)->body;
+      if (b && PM_NODE_TYPE(b) == PM_STATEMENTS_NODE && ((const pm_statements_node_t *)b)->body.size == 1)
+        return sp_pre_pm_pred_calls(((const pm_statements_node_t *)b)->body.nodes[0]);
+      return 1;
+    }
+    default: return 1;
+  }
+}
+
 static bool sp_pre_scan_visit(const pm_node_t *node, void *data) {
   SpPreScan *s = data;
   pm_node_type_t t = PM_NODE_TYPE(node);
@@ -1798,10 +1824,18 @@ static bool sp_pre_scan_visit(const pm_node_t *node, void *data) {
     SpPreFileCtx dctx = { 1, 0, 0, 0, s->ctx->allow_object, 0, 0, 1, s->all_shad, s->ctx->ndefs };
     int tr = sp_pre_pm_truth(s->p, cond.pred, &dctx, !s->in_bo, 0);
     if (tr >= 0) {
-      int take_body = tr != cond.is_unless;
+      int take_body = tr != cond.is_unless, calls = sp_pre_pm_pred_calls(cond.pred);
       pm_visit_node(cond.pred, sp_pre_scan_visit, s);
-      if (cond.body) { s->in_cli_def_dead += !take_body; pm_visit_node(cond.body, sp_pre_scan_visit, s); s->in_cli_def_dead -= !take_body; }
-      if (cond.other) { s->in_cli_def_dead += take_body; pm_visit_node(cond.other, sp_pre_scan_visit, s); s->in_cli_def_dead -= take_body; }
+      if (cond.body) {
+        s->in_cli_def_dead += !take_body; s->in_cli_def_dead_call += !take_body && calls;
+        pm_visit_node(cond.body, sp_pre_scan_visit, s);
+        s->in_cli_def_dead -= !take_body; s->in_cli_def_dead_call -= !take_body && calls;
+      }
+      if (cond.other) {
+        s->in_cli_def_dead += take_body; s->in_cli_def_dead_call += take_body && calls;
+        pm_visit_node(cond.other, sp_pre_scan_visit, s);
+        s->in_cli_def_dead -= take_body; s->in_cli_def_dead_call -= take_body && calls;
+      }
       return false;
     }
   }
@@ -1973,16 +2007,21 @@ static void sp_pre_scan_file(const pm_parser_t *p, const pm_node_t *root,
   }
   if (!root) return;
   unsigned char *guarded = nd > 0 ? calloc((size_t)nd, 1) : NULL;
+  unsigned char *guarded_call = nd > 0 ? calloc((size_t)nd, 1) : NULL;
   unsigned char *all_shad = nd > 0 ? malloc((size_t)nd) : NULL;
-  if (nd > 0 && (!guarded || !all_shad)) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
+  if (nd > 0 && (!guarded || !guarded_call || !all_shad)) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
   if (all_shad) memset(all_shad, 1, (size_t)nd);
-  SpPreScan s = { p, out, guarded, all_shad, 0, 0, 0, 0 };
+  SpPreScan s = { p, out, guarded, all_shad, 0, 0, 0, 0, guarded_call, 0 };
   pm_visit_node(root, sp_pre_scan_visit, &s);
   sp_pre_note_frame(p, out, root);
+  /* The guards were decided as if no core operator were reopened: one that
+     made a call (Object.const_defined?(:NAME)) is not trusted once one is */
   if (out->has_remove_const || out->core_ops_reopened || !out->allow_object) {
-    for (int i = 0; i < nd; i++) if (guarded[i]) out->def_shadowed[i] = 1;
+    for (int i = 0; i < nd; i++)
+      if (guarded[i] && (out->has_remove_const || !out->allow_object || guarded_call[i])) out->def_shadowed[i] = 1;
   }
   free(guarded);
+  free(guarded_call);
   free(all_shad);
 }
 
@@ -4072,7 +4111,8 @@ typedef struct {
   int node;               /* its LoadNode, once flattened (-1 before) */
   int begin_block;        /* ... and 1 when its statement is a `BEGIN { }`, which runs ahead of the file's others */
   int ncand, *cand;       /* SP_LOAD_SET: the files a path computed when it runs may name, ... */
-  int open;               /* ... or (open) any file of the program */
+  int open;               /* ... or (open) any file of the program, the candidates being
+                             those only this require is known to name (sp_req_file) */
   char *pat_pre, *pat_suf; /* ... a plain require's literal head and tail around what
                              only the run time knows (`"x/#{v}/n"`): open narrows to the
                              program's files a path of that shape can name */
@@ -4082,6 +4122,7 @@ typedef struct {
                              Strings the call stands in directly, every word naming one
                              (SpPaths.per_word) */
   int gem_glob;           /* the require of a plugin RubyGems finds (sp_gem_glob_pattern) */
+  char *fileless;         /* the features without a file an open one may name (sp_req_file): a line each, 'n'ative or 'c'ore ahead */
 } SpLoadEdge;
 
 /* a require of a file's tree: its edge, the call node it
@@ -4121,6 +4162,7 @@ struct SpLoadGraph {
   /* the files */
   SpGraphFile **gf; int gfcap;              /* [file], each where it was made: a
                                                parser is not moved once it has parsed */
+  struct { int to; const char *rides; } *addon; int naddon, addoncap;   /* the file that a require of `rides` loads (sp_graph_addon_load) */
   int *boot; int nboot, bootcap;            /* the edges of the libraries loaded at the
                                                program's start (sp_graph_boot) */
   int *entered;                             /* [file] where it runs in load order (--dump-load-graph) */
@@ -4218,6 +4260,28 @@ static int sp_package_file(const char *lib_dir, const char *pkg, const char *fea
   return sp_lib_file(out);
 }
 
+/* The compiler's own builtins/ file of the name `lib_name` ("builtins/<x>"), beside lib/ or one level up, into
+   out: 0 when there is none */
+static int sp_builtin_file(const char *lib_dir, const char *lib_name, char *out, size_t n) {
+  if (strncmp(lib_name, "builtins/", 9) != 0) return 0;
+  int base_len = (int)strlen(lib_dir);
+  if (base_len >= 4 && strcmp(lib_dir + base_len - 4, "/lib") == 0) base_len -= 4;
+  snprintf(out, n, "%.*s/%s.rb", base_len, lib_dir, lib_name);
+  if (sp_lib_file(out)) return 1;
+  snprintf(out, n, "%.*s/../%s.rb", base_len, lib_dir, lib_name);
+  return sp_lib_file(out);
+}
+/* The tier of file `found`, which an `-I` root answered lib_name with: the root's, but the compiler's own
+   builtins/ file keeps its own where the root is the compiler's directory */
+static int sp_root_file_tier(const char *lib_dir, const char *lib_name, const char *found) {
+  char own[1200];
+  if (!sp_builtin_file(lib_dir, lib_name, own, sizeof own)) return SP_LIB_ROOT;
+  char *a = sp_canonical_path(own), *b = sp_canonical_path(found);
+  int same = a && b && strcmp(a, b) == 0;
+  free(a); free(b);
+  return same ? SP_LIB_BUILTIN : SP_LIB_ROOT;
+}
+
 static int sp_lib_lookup(const char *lib_dir, const char *lib_name, char *out, size_t n) {
   snprintf(out, n, "%s/%s.rb", lib_dir, lib_name);
   if (sp_lib_file(out)) return SP_LIB_LIB;
@@ -4235,22 +4299,15 @@ static int sp_lib_lookup(const char *lib_dir, const char *lib_name, char *out, s
   last = last ? last + 1 : lib_name;
   for (int ri = 0; ri < sp_feature_roots_n; ri++) {
     snprintf(out, n, "%s/%s.rb", sp_feature_roots[ri], lib_name);
-    if (sp_lib_file(out)) return SP_LIB_ROOT;
+    if (sp_lib_file(out)) return sp_root_file_tier(lib_dir, lib_name, out);
   }
   for (int ri = 0; ri < sp_feature_roots_n; ri++) {
     snprintf(out, n, "%s/%s/%s.rb", sp_feature_roots[ri], lib_name, last);
     if (sp_lib_file(out)) return SP_LIB_ROOT;
   }
-  int base_len = (int)strlen(lib_dir);
-  if (base_len >= 4 && strcmp(lib_dir + base_len - 4, "/lib") == 0) base_len -= 4;
   /* builtins/: the core methods written in Ruby, `require "builtins/<x>"`
      is <root>/builtins/<x>.rb */
-  if (strncmp(lib_name, "builtins/", 9) == 0) {
-    snprintf(out, n, "%.*s/%s.rb", base_len, lib_dir, lib_name);
-    if (sp_lib_file(out)) return SP_LIB_BUILTIN;
-    snprintf(out, n, "%.*s/../%s.rb", base_len, lib_dir, lib_name);
-    if (sp_lib_file(out)) return SP_LIB_BUILTIN;
-  }
+  if (sp_builtin_file(lib_dir, lib_name, out, n)) return SP_LIB_BUILTIN;
   /* pre-installed packages (the carved-out stdlib), beside lib/: the package
      root is the require root, so `require "erb/util"` is
      packages/erb/erb/util.rb */
@@ -4375,7 +4432,7 @@ static void sp_load_graph_free(SpLoadGraph *g) {
     free(r);
   }
   if (g->has_pre_inherit) sp_pre_ctx_free(&g->pre_inherit);
-  free(g->gf); free(g->boot); free(g->entered);
+  free(g->gf); free(g->boot); free(g->addon); free(g->entered);
   for (int i = 0; i < g->niroots; i++) free(g->iroots[i]);
   free(g->iroots);
   for (int i = 0; i < g->nfile; i++) { free(g->file[i]); free(g->found[i]); }
@@ -4383,7 +4440,7 @@ static void sp_load_graph_free(SpLoadGraph *g) {
     free(g->edge[i].name);
     for (int k = 0; k < g->edge[i].nauto; k++) { free(g->edge[i].autoload[k]); free(g->edge[i].auto_path[k]); }
     free(g->edge[i].autoload); free(g->edge[i].auto_path); free(g->edge[i].auto_file);
-    free(g->edge[i].cand);
+    free(g->edge[i].cand); free(g->edge[i].fileless);
     free(g->edge[i].pat_pre); free(g->edge[i].pat_suf);
   }
   free(g->file); free(g->found); free(g->flags); free(g->edge);
@@ -5617,10 +5674,12 @@ static SpGraphFile *sp_graph_rec(SpLoadGraph *g, int f) {
  * candidates). A path not known is a set too, an open one: it may name any
  * file of the program. */
 #define SP_REQ_MAX 16
+#define SP_REQ_WORDS 1024   /* ... and of what a call gives a wrapper (sp_req_wrap_call), each a path of its own */
+static int sp_paths_max = SP_REQ_MAX, sp_paths_over;   /* over: some were left out (sp_req_values, sp_paths_add) */
 /* unsure: a local the path reads may not hold its one value where the path
    is read: it escapes or is changed (sp_local_scan), or its write is not a
    plain statement of its scope */
-typedef struct { char *v[SP_REQ_MAX]; int n, open, unsure, per_word, derived; } SpPaths;   /* per_word: a path for each word of the loop the innermost scope is (sp_req_paths, sp_req_beside); derived: the path reads a local made of the loop's word */
+typedef struct { char *v[SP_REQ_WORDS]; int n, open, unsure, per_word, derived; } SpPaths;   /* per_word: a path for each word of the loop the innermost scope is (sp_req_paths, sp_req_beside); derived: the path reads a local made of the loop's word */
 typedef struct { const pm_parser_t *pp; const pm_node_t *const *stack; int depth; const char *dir; } SpReqCtx;
 
 static void sp_paths_free(SpPaths *k) {
@@ -5629,7 +5688,7 @@ static void sp_paths_free(SpPaths *k) {
 }
 static void sp_paths_open(SpPaths *k) { sp_paths_free(k); k->open = 1; k->per_word = 0; }
 static void sp_paths_add(SpPaths *k, const char *s, size_t len) {
-  if (k->n == SP_REQ_MAX) { sp_paths_open(k); return; }
+  if (k->n == sp_paths_max) { sp_paths_over = 1; sp_paths_open(k); return; }
   if (!(k->v[k->n] = strndup(s, len))) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
   k->n++;
 }
@@ -6008,10 +6067,14 @@ static char *sp_bare_features(SpLoadGraph *g, int f) {
       if (tier == SP_LIB_NONE || tier == SP_LIB_ROOT) continue;
       int same = (canon = sp_canonical_path(found)) && strcmp(canon, g->file[f]) == 0;
       free(canon);
+      for (int i = 0; i < g->naddon && same; i++) same = g->addon[i].to == f || strcmp(g->addon[i].rides, t + 1) != 0;
       if (!same) continue;
       sp_append_line(&list, &ll, &lcap, t + 1, strlen(t + 1));
     }
   }
+  /* (and the library that `f` is an add-on of, whose own file has the name no more) */
+  for (int i = 0; i < g->naddon; i++)
+    if (g->addon[i].to == f) sp_append_line(&list, &ll, &lcap, g->addon[i].rides, strlen(g->addon[i].rides));
   free(a);
   return list;
 }
@@ -6719,6 +6782,296 @@ static int sp_gem_glob_pattern(const SpReqCtx *x, const pm_local_variable_read_n
   return 1;
 }
 
+/* ---- a require in a method that takes the path ----
+ *
+ * `def load_it(name) = require(name)`: the path is what a caller passes. The
+ * require stays open (it may name any file of the program), and the files the
+ * program's calls name are made files of it: each call of the method's name,
+ * whatever its receiver, is one of the wrapper's, and the paths its argument
+ * takes (sp_req_values) go through the require's own expression, resolved as
+ * that require would. A caller that passes its own parameter on is a wrapper
+ * in turn, noted once for each such call, and a path goes from one to the
+ * next by the called name (sp_req_wrap_pass). A call the walk met before the
+ * wrapper is met again, as a new wrapper has the files walked once more
+ * (sp_parse_graph). */
+typedef struct {
+  int f, dead;                  /* the file; its tree was freed */
+  int edge, to_pos;             /* the require's edge, or (-1) an argument of a call of method `to` */
+  const pm_parser_t *pp;
+  const pm_node_t *arg;         /* what the method hands on */
+  char *name, *param, *to;      /* the method's name, and the parameter `arg` reads */
+  int pos;                      /* ... which is this one of the required ones */
+  char **seen; int nseen, cseen;   /* the paths one value of a call has given it */
+  int told, told_long;
+} SpReqWrap;
+/* (of a method that calls itself with another path each time; an argument may be longer than the path made of it) */
+enum { SP_REQ_WRAP_PATHS = 1024, SP_REQ_WRAP_LONGEST = 65536, SP_REQ_FILE_LONGEST = 1023 };
+static struct { SpReqWrap *v; int n, cap, fresh; unsigned char named[256]; } g_rw;
+
+static unsigned char sp_req_name_key(const char *s, size_t n) {
+  return (unsigned char)(n * 31 + (n ? (unsigned char)s[0] * 7 + (unsigned char)s[n - 1] : 0));
+}
+/* (the next value gives each wrapper its paths anew: the load path may be another one) */
+static void sp_req_wrap_unsee(void) {
+  for (int i = 0; i < g_rw.n; i++) {
+    for (int k = 0; k < g_rw.v[i].nseen; k++) free(g_rw.v[i].seen[k]);
+    g_rw.v[i].nseen = 0;
+  }
+}
+static void sp_req_wrap_reset(void) {
+  sp_req_wrap_unsee();
+  for (int i = 0; i < g_rw.n; i++) { free(g_rw.v[i].name); free(g_rw.v[i].param); free(g_rw.v[i].to); free(g_rw.v[i].seen); }
+  free(g_rw.v);
+  memset(&g_rw, 0, sizeof g_rw);
+}
+/* file f's tree is freed, to be read again */
+static void sp_req_wrap_forget(int f) {
+  for (int i = 0; i < g_rw.n; i++) if (g_rw.v[i].f == f) g_rw.v[i].dead = 1;
+}
+
+/* The scope local `rd` of a node at `x` belongs to, or NULL */
+static const pm_node_t *sp_req_scope(const SpReqCtx *x, const pm_local_variable_read_node_t *rd) {
+  int hop = 0;
+  for (int i = x->depth - 1; i >= 0; i--) {
+    pm_node_type_t t = PM_NODE_TYPE(x->stack[i]);
+    if (!sp_scope_node(t)) continue;
+    if (hop++ == (int)rd->depth) return x->stack[i];
+    if (t != PM_BLOCK_NODE && t != PM_LAMBDA_NODE) return NULL;
+  }
+  return NULL;
+}
+/* The one expression local `arg` is assigned in its scope, when `arg` is such
+   a read of the innermost scope; else `arg` */
+static const pm_node_t *sp_req_local_value(const SpReqCtx *x, const pm_node_t *arg) {
+  if (PM_NODE_TYPE(arg) != PM_LOCAL_VARIABLE_READ_NODE) return arg;
+  const pm_local_variable_read_node_t *rd = (const pm_local_variable_read_node_t *)arg;
+  const pm_node_t *s = rd->depth == 0 ? sp_req_scope(x, rd) : NULL, *body = s ? sp_scope_body(s) : NULL;
+  if (!body) return arg;
+  SpParamScan ps = { rd->name, 0 };
+  if (sp_scope_params(s)) pm_visit_node(sp_scope_params(s), sp_param_binds, &ps);
+  SpLocalScan sc = { rd->name, 0, 0, 0, 0, NULL, NULL, NULL, NULL };
+  pm_visit_node(body, sp_local_scan, &sc);
+  return !ps.found && !sc.other && sc.nwrite == 1 && sc.val ? sc.val : arg;
+}
+
+/* Notes the method around `x` as a wrapper, where `arg` reads one local and
+   that is a required parameter the method assigns nowhere: of the require of
+   edge `edge`, or (-1) of method `to`, given `arg` as its argument to_pos */
+static void sp_req_wrap_note(const SpReqCtx *x, int f, const pm_node_t *arg, int edge, const char *to, int to_pos) {
+  SpReads rs = { { NULL }, 0, 0 };
+  pm_visit_node(arg, sp_reads_visit, &rs);
+  if (rs.bad || rs.n != 1) return;
+  const pm_node_t *s = sp_req_scope(x, rs.rd[0]);
+  if (!s || PM_NODE_TYPE(s) != PM_DEF_NODE) return;
+  const pm_def_node_t *d = (const pm_def_node_t *)s;
+  int pos = -1;
+  for (size_t i = 0; d->parameters && i < d->parameters->requireds.size; i++) {
+    const pm_node_t *p = d->parameters->requireds.nodes[i];
+    if (PM_NODE_TYPE(p) == PM_REQUIRED_PARAMETER_NODE && ((const pm_required_parameter_node_t *)p)->name == rs.rd[0]->name) pos = (int)i;
+  }
+  if (pos < 0) return;
+  SpLocalScan sc = { rs.rd[0]->name, 0, 0, 0, 0, NULL, NULL, NULL, NULL };
+  if (d->body) pm_visit_node(d->body, sp_local_scan, &sc);
+  if (sc.nwrite || sc.other) return;
+  for (int k = 0; k < g_rw.n; k++) {
+    const SpReqWrap *q = &g_rw.v[k];
+    if (!q->dead && q->arg == arg && q->edge == edge && q->to_pos == to_pos && (edge >= 0 || strcmp(q->to, to) == 0)) return;
+  }
+  SP_VEC_ENSURE(g_rw.v, g_rw.cap, g_rw.n + 1, 8);
+  SpReqWrap *q = &g_rw.v[g_rw.n++];
+  *q = (SpReqWrap){ f, 0, edge, to_pos, x->pp, arg, sp_pool_str(x->pp, d->name), sp_pool_str(x->pp, rs.rd[0]->name),
+                    edge < 0 ? sp_xstrdup(to) : NULL, pos, NULL, 0, 0, 0, 0 };
+  g_rw.named[sp_req_name_key(q->name, strlen(q->name))] = 1;
+  g_rw.fresh = 1;
+}
+
+/* The values `arg` may take: the paths sp_req_paths knows, or those of each
+   arm of a conditional; and the arms no value is known for (`open`). The
+   value of a local is walked once, however many arms read it, and one
+   written from itself ends */
+typedef struct { const pm_node_t **v; int n, cap; const pm_node_t **local; int nlocal, clocal; } SpReqArms;
+static void sp_req_values(const SpReqCtx *x, const pm_node_t *arg, SpPaths *out, SpReqArms *open) {
+  static SpPaths kv;   /* (empty again before an arm is walked) */
+  if (!arg) return;
+  memset(&kv, 0, sizeof kv);
+  sp_req_paths(x, arg, &kv);
+  for (int i = 0; i < kv.n && !kv.open; i++) {
+    if (out->n == sp_paths_max) { sp_paths_over = 1; break; }
+    sp_paths_add(out, kv.v[i], strlen(kv.v[i]));
+  }
+  int known = !kv.open;
+  sp_paths_free(&kv);
+  if (known) return;
+  const pm_node_t *v = sp_req_local_value(x, arg);
+  if (v != arg) {
+    for (int i = 0; i < open->nlocal; i++) if (open->local[i] == v) return;
+    SP_VEC_ENSURE(open->local, open->clocal, open->nlocal + 1, 8);
+    open->local[open->nlocal++] = v;
+    sp_req_values(x, v, out, open);
+    return;
+  }
+  switch (PM_NODE_TYPE(arg)) {
+    case PM_PARENTHESES_NODE: sp_req_values(x, ((const pm_parentheses_node_t *)arg)->body, out, open); return;
+    case PM_STATEMENTS_NODE: {
+      const pm_node_list_t *l = &((const pm_statements_node_t *)arg)->body;
+      if (l->size) sp_req_values(x, l->nodes[l->size - 1], out, open);
+      return;
+    }
+    case PM_IF_NODE:
+      sp_req_values(x, (const pm_node_t *)((const pm_if_node_t *)arg)->statements, out, open);
+      sp_req_values(x, ((const pm_if_node_t *)arg)->subsequent, out, open);
+      return;
+    case PM_UNLESS_NODE:
+      sp_req_values(x, (const pm_node_t *)((const pm_unless_node_t *)arg)->statements, out, open);
+      sp_req_values(x, (const pm_node_t *)((const pm_unless_node_t *)arg)->else_clause, out, open);
+      return;
+    case PM_ELSE_NODE: sp_req_values(x, (const pm_node_t *)((const pm_else_node_t *)arg)->statements, out, open); return;
+    case PM_CASE_NODE: {
+      const pm_case_node_t *c = (const pm_case_node_t *)arg;
+      for (size_t i = 0; i < c->conditions.size; i++)
+        if (PM_NODE_TYPE(c->conditions.nodes[i]) == PM_WHEN_NODE)
+          sp_req_values(x, (const pm_node_t *)((const pm_when_node_t *)c->conditions.nodes[i])->statements, out, open);
+      sp_req_values(x, (const pm_node_t *)c->else_clause, out, open);
+      return;
+    }
+    default:
+      SP_VEC_ENSURE(open->v, open->cap, open->n + 1, 8);
+      open->v[open->n++] = arg;
+      return;
+  }
+}
+
+/* All the values of `arg`; what is left out is told, once for `told` (a
+   method's calls share one, a require written out has its own) */
+static void sp_req_all_values(const SpReqCtx *x, const pm_node_t *arg, SpPaths *out, SpReqArms *open, int *told) {
+  sp_paths_max = SP_REQ_WORDS;
+  sp_paths_over = 0;
+  sp_req_values(x, arg, out, open);
+  free(open->local);
+  sp_paths_max = SP_REQ_MAX;
+  if (!sp_paths_over || *told) return;
+  *told = 1;
+  fprintf(stderr, "spinel: warning: a require is given more than %d paths at one place; the files of the others are not part of the program\n", SP_REQ_WORDS);
+}
+
+/* The file the open require of edge `e` loads for `path`, made a file of the
+   program and one the require is known to name: no other may name it. Of a
+   library without a file, the name */
+static void sp_req_file(SpLoadGraph *g, int e, const char *path) {
+  int to = -1, f = g->edge[e].from, rel = !g->edge[e].plain || path[0] == '/';
+  if (!path[0] || (rel && !sp_beside_file(g, f, path))) return;
+  int how = sp_load_target(g, f, rel, path, &to);
+  SpLoadEdge *q = &g->edge[e];
+  if (how == SP_LOAD_NATIVE || how == SP_LOAD_CORE) {
+    size_t n = q->fileless ? strlen(q->fileless) : 0, m = strlen(path) + 3;
+    char *line = sp_xmalloc(m);
+    snprintf(line, m, "%c%s\n", how == SP_LOAD_NATIVE ? 'n' : 'c', path);
+    if (!strchr(path, '\n') && !(n && strstr(q->fileless, line))) {
+      q->fileless = sp_xrealloc(q->fileless, n + m);
+      memcpy(q->fileless + n, line, m);
+    }
+    free(line);
+  }
+  if (how != SP_LOAD_FILE || to <= 0) return;
+  for (int i = 0; i < q->ncand; i++) if (q->cand[i] == to) return;
+  q->cand = sp_xrealloc(q->cand, sizeof(int) * (size_t)(q->ncand + 1));
+  q->cand[q->ncand++] = to;
+}
+
+/* The directory of file `f`, as sp_req_paths takes it */
+static char *sp_req_dir(const SpLoadGraph *g, int f) {
+  char *dir = sp_xstrdup(g->file[f]), *sl = strrchr(dir, '/');
+  if (sl) *sl = 0;
+  return dir;
+}
+
+/* `path` handed to each wrapper named `name` as its argument `pos`, on to the
+   requires at the end of their calls: a wrapper takes a path once. One too
+   many is told, where it is short enough to name a file */
+typedef struct { const char *name; int pos; char *path; int written; } SpReqPass;
+static void sp_req_wrap_pass(SpLoadGraph *g, const char *name, int pos, const char *path) {
+  SpReqPass *todo = NULL;
+  int n = 0, cap = 0, nw = g_rw.n;
+  sp_req_wrap_unsee();
+  SP_VEC_ENSURE(todo, cap, 1, 8);
+  todo[n++] = (SpReqPass){ name, pos, sp_xstrdup(path), 1 };
+  while (n) {
+    SpReqPass t = todo[--n];
+    size_t len = strlen(t.path);
+    for (int k = 0; k < nw; k++) {
+      SpReqWrap *q = &g_rw.v[k];
+      if (q->dead || q->pos != t.pos || strcmp(q->name, t.name) != 0) continue;
+      if (len > SP_REQ_WRAP_LONGEST) {
+        /* (one the program writes: a method may make a long one of its own without an end) */
+        if (!q->told_long && t.written) fprintf(stderr, "spinel: warning: method '%s' is given a String of more than %d bytes for a require; the file it names is not part of the program\n",
+                                                q->name, SP_REQ_WRAP_LONGEST);
+        q->told_long |= t.written;
+        continue;
+      }
+      int seen = 0;
+      for (int i = 0; i < q->nseen && !seen; i++) seen = strcmp(q->seen[i], t.path) == 0;
+      if (seen) continue;
+      if (q->nseen == SP_REQ_WRAP_PATHS) {
+        if (q->told || len > SP_REQ_FILE_LONGEST) continue;
+        fprintf(stderr, "spinel: warning: method '%s' passes more than %d paths on to a require; the files of the others are not part of the program\n",
+                              q->name, SP_REQ_WRAP_PATHS);
+        q->told = 1;
+        continue;
+      }
+      SP_VEC_ENSURE(q->seen, q->cseen, q->nseen + 1, 4);
+      char *at = q->seen[q->nseen++] = sp_xstrdup(t.path);
+      PevVar one[1];
+      PevCtx ev;
+      memset(&ev, 0, sizeof ev);
+      char *dir = sp_req_dir(g, q->f);
+      ev.parser = q->pp; ev.dir = dir; ev.loc = one; ev.loc_cap = 1;
+      pev_bind(&ev, q->param, mv_str(at, strlen(at), MV_STR));
+      Mv v;
+      char *to = pev_eval(&ev, (pm_node_t *)q->arg, &v) && v.k == MV_STR ? sp_xstrdup(v.s) : NULL;
+      for (int i = 0; i < ev.nloc; i++) free(one[i].name);
+      free(dir);
+      if (to && q->edge < 0) {
+        SP_VEC_ENSURE(todo, cap, n + 1, 8);
+        todo[n++] = (SpReqPass){ q->to, q->to_pos, to, 0 };
+        continue;
+      }
+      if (to) sp_req_file(g, q->edge, to);
+      free(to);
+    }
+    free(t.path);
+  }
+  free(todo);
+}
+
+/* Call `n` of the walk: the paths it hands to the wrappers of its name */
+static void sp_req_wrap_call(SpSiteWalk *w, const pm_call_node_t *n) {
+  if (!g_rw.n || !n->arguments) return;
+  const pm_constant_t *nm = sp_pm_constant(g_parser, n->name);
+  if (!g_rw.named[sp_req_name_key((const char *)nm->start, nm->length)]) return;
+  const pm_node_list_t *args = &n->arguments->arguments;
+  char *name = NULL, *dir = NULL;
+  int nw = g_rw.n;   /* (the ones this call adds are walked for again) */
+  for (int k = 0; k < nw; k++) {
+    int pos = g_rw.v[k].pos, skip = 0;
+    if (g_rw.v[k].dead || !sp_pm_name_is(g_parser, n->name, g_rw.v[k].name) || (size_t)pos >= args->size) continue;
+    for (int i = 0; i < k && !skip; i++)   /* (the paths of an argument go to every wrapper that takes it) */
+      skip = !g_rw.v[i].dead && g_rw.v[i].pos == pos && strcmp(g_rw.v[i].name, g_rw.v[k].name) == 0;
+    for (int i = 0; i <= pos; i++) skip |= PM_NODE_TYPE(args->nodes[i]) == PM_SPLAT_NODE;
+    if (skip) continue;
+    if (!name) { name = cstr(n->name); dir = sp_req_dir(w->g, w->f); }
+    SpReqCtx x = { g_parser, w->stack, w->depth, dir };
+    SpPaths kv = { { NULL }, 0, 0 };
+    SpReqArms open = { 0 };
+    sp_req_all_values(&x, args->nodes[pos], &kv, &open, &g_rw.v[k].told);
+    for (int i = 0; i < kv.n; i++) sp_req_wrap_pass(w->g, name, pos, kv.v[i]);
+    for (int i = 0; i < open.n; i++) sp_req_wrap_note(&x, w->f, open.v[i], -1, name, pos);
+    free(open.v);
+    sp_paths_free(&kv);
+  }
+  free(name);
+  free(dir);
+}
+
 static int sp_graph_computed(SpSiteWalk *w, const pm_call_node_t *n, const char *method, int line) {
   SpLoadGraph *g = w->g;
   char *dir = strdup(g->file[w->f]), *sl = dir ? strrchr(dir, '/') : NULL;
@@ -6783,6 +7136,18 @@ static int sp_graph_computed(SpSiteWalk *w, const pm_call_node_t *n, const char 
     g->edge[e].cand = g->edge[e].ncand ? sp_xmalloc(sizeof(int) * (size_t)nfile) : NULL;
     for (int k = 0; k < g->edge[e].ncand; k++) g->edge[e].cand[k] = to[k];
     g->edge[e].per_word = !g->edge[e].open && !auto_load && kv.per_word && every;
+    if (g->edge[e].open && !auto_load && !w->builtin) {   /* (the files its values name, or its method's callers do) */
+      SpPaths may = { { NULL }, 0, 0 };
+      x.dir = dir = sp_req_dir(g, w->f);
+      SpReqArms arms = { 0 };
+      int told = 0;
+      sp_req_all_values(&x, arg, &may, &arms, &told);
+      for (int i = 0; i < may.n; i++) sp_req_file(g, e, may.v[i]);
+      for (int i = 0; i < arms.n; i++) sp_req_wrap_note(&x, w->f, arms.v[i], e, NULL, -1);
+      free(arms.v);
+      sp_paths_free(&may);
+      free(dir);
+    }
   }
   if (auto_load) {
     SpPaths names = { { NULL }, 0, 0 };
@@ -6867,6 +7232,8 @@ static bool sp_graph_site_visit(const pm_node_t *node, void *data) {
       g_au.call[g_au.ncall++] = (SpAuCall){ w->f, node, sp_au_call_self(w->stack, w->depth, n), AU_OUT_REG };
     }
   }
+  if (PM_NODE_TYPE(node) == PM_CALL_NODE && !w->builtin && !sp_load_call((const pm_call_node_t *)node))
+    sp_req_wrap_call(w, (const pm_call_node_t *)node);
   if (PM_NODE_TYPE(node) == PM_CALL_NODE && sp_load_call((const pm_call_node_t *)node)) {
     SpGraphFile *rf = sp_graph_rec(w->g, w->f);
     for (int si = 0; si < rf->nsite; si++)
@@ -7161,6 +7528,7 @@ static int sp_graph_read(SpLoadGraph *g, int f, const char *source_file, SpNames
   int tier = sp_load_tier(g, f);
   if (!r->read || (r->read_tier < SP_LIB_BUILTIN && tier >= SP_LIB_BUILTIN)) {
     if (r->read) {
+      sp_req_wrap_forget(f);
       sp_src_file_free(&r->src);
       free(r->text);
       free(r->owned_path);
@@ -7230,7 +7598,8 @@ static int sp_graph_site_take(int id, const pm_node_t *call) {
     /* a set: the files it may name (prog_load_cand), or any (open) */
     /* (a plugin loader's: not with a Gem of the program's own, and never the entry or a builtins/ file, which
        Gem.find_files does not answer: desugar_gem_find_files) */
-    if (e->how == SP_LOAD_SET && e->open && e->pat_pre && !(e->gem_glob && sp_gem_own)) {
+    /* (nor one that may name a library without a file, which only the run's table has) */
+    if (e->how == SP_LOAD_SET && e->open && e->pat_pre && !e->fileless && !(e->gem_glob && sp_gem_own)) {
       SpLoadGraph *g = g_flat_sites.g;
       free(e->cand);
       e->cand = malloc(sizeof(int) * (size_t)(g->nfile + 1));
@@ -7250,6 +7619,7 @@ static int sp_graph_site_take(int id, const pm_node_t *call) {
       emit_str(id, "dir", dir);
       free(dir);
       if (e->ncand > 0) nt_add_load_cands(out_nt, id, e->cand, e->ncand);
+      if (e->fileless) emit_str(id, "fileless", e->fileless);
     }
     /* one that names no file: the feature its LoadError names, the path
        as written for a require, from the file's directory for a
@@ -7421,6 +7791,8 @@ static void sp_graph_boot_node(SpLoadGraph *g, int e, int at) {
 /* Is edge `e` a require of `feature` the runtime answers natively? */
 static int sp_edge_native_require(const SpLoadEdge *e, const char *feature) {
   size_t fl = strlen(feature);
+  for (const char *l = e->fileless; l && *l; l = strchr(l, '\n') + 1)   /* (or may name it: sp_req_file) */
+    if (*l == 'n' && strncmp(l + 1, feature, fl) == 0 && (l[1 + fl] == '\n' || strncmp(l + 1 + fl, ".rb\n", 4) == 0)) return 1;
   return e->how == SP_LOAD_NATIVE && strncmp(e->name, feature, fl) == 0 &&
          (!e->name[fl] || strcmp(e->name + fl, ".rb") == 0);
 }
@@ -7429,6 +7801,12 @@ static int sp_edge_native_require(const SpLoadEdge *e, const char *feature) {
    file answers ("psych")? Its file, or -1. */
 static int sp_edge_package_require(SpLoadGraph *g, const SpLoadEdge *e, const char *feature) {
   size_t fl = strlen(feature);
+  for (int i = 0; e->how == SP_LOAD_SET && e->open && i < e->ncand; i++) {
+    const char *p = g->file[e->cand[i]];
+    size_t pl = strlen(p);
+    if (sp_load_tier(g, e->cand[i]) == SP_LIB_PACKAGE && pl > fl + 4 && p[pl - fl - 4] == '/' &&
+        strncmp(p + pl - fl - 3, feature, fl) == 0 && strcmp(p + pl - 3, ".rb") == 0) return e->cand[i];
+  }
   if (e->how != SP_LOAD_FILE || !e->plain || e->to < 0 || strncmp(e->name, feature, fl) != 0 ||
       (e->name[fl] && strcmp(e->name + fl, ".rb") != 0) || sp_load_tier(g, e->to) != SP_LIB_PACKAGE)
     return -1;
@@ -7454,8 +7832,26 @@ static void sp_graph_addon_load(SpLoadGraph *g, const SpBootLib *b) {
   }
   int to = sp_load_file(g, b->path);
   sp_load_set_tier(g, to, b->tier);
+  /* (a path only the run knows names it by the feature: sp_bare_features) */
+  int k = 0;
+  while (k < g->naddon && strcmp(g->addon[k].rides, b->rides) != 0) k++;
+  SP_VEC_ENSURE(g->addon, g->addoncap, k + 1, 4);
+  g->addon[k].to = to;
+  g->addon[k].rides = b->rides;
+  if (k == g->naddon) g->naddon++;
   for (int i = 0; i < g->nedge; i++)
-    if (sp_edge_native_require(&g->edge[i], b->rides) ||
+    if (g->edge[i].how == SP_LOAD_SET) {
+      SpLoadEdge *q = &g->edge[i];
+      int may = sp_edge_native_require(q, b->rides);
+      for (int j = 0; j < q->ncand; j++) {
+        may |= ridden >= 0 && q->cand[j] == ridden;
+        if (q->cand[j] == to) { may = 0; break; }
+      }
+      if (!may) continue;
+      q->cand = sp_xrealloc(q->cand, sizeof(int) * (size_t)(q->ncand + 1));
+      q->cand[q->ncand++] = to;
+    }
+    else if (sp_edge_native_require(&g->edge[i], b->rides) ||
         (ridden >= 0 && g->edge[i].how == SP_LOAD_FILE && g->edge[i].to == ridden)) {
       g->edge[i].how = SP_LOAD_FILE;
       g->edge[i].to = to;
@@ -8947,6 +9343,34 @@ static unsigned char *sp_au_place_cycles(const SpLoadGraph *g, const SpGraphFile
     for (int b = a; b < n; b++) m[a * n + b] = m[b * n + a] = m[a * n + b] && m[b * n + a];
   return m;
 }
+/* Where the load of a name registered at `call` goes to run ahead of the load placed at pq, after it in the same file:
+   there, or, where pq's list runs under a condition the call does not stand under, ahead of the statement that holds
+   it, in the innermost list that holds both. */
+typedef struct { const pm_node_t *call; const pm_statements_node_t *to, *in; int cond; } SpAuAhead;
+static int sp_au_holds(const pm_node_t *n, const pm_node_t *in) {
+  return n->location.start <= in->location.start && in->location.end <= n->location.end;
+}
+static bool sp_au_ahead_visit(const pm_node_t *n, void *data) {
+  SpAuAhead *w = data;
+  if (!sp_au_holds(n, (const pm_node_t *)w->to)) return false;
+  if (n == (const pm_node_t *)w->to || PM_NODE_TYPE_P(n, PM_STATEMENTS_NODE)) {
+    if (sp_au_holds(n, w->call)) { w->in = (const pm_statements_node_t *)n; w->cond = 0; }
+    return n != (const pm_node_t *)w->to;
+  }
+  if (!sp_au_container(n)) w->cond = 1;
+  return true;
+}
+static void sp_au_place_ahead(const pm_node_t *root, const pm_node_t *call, const SpAuPlace *pq, SpAuPlace *mv) {
+  SpAuAhead w = { call, pq->list, NULL, 0 };
+  pm_visit_node(root, sp_au_ahead_visit, &w);
+  mv->list = pq->list; mv->before = pq->before;
+  if (!w.in || !w.cond) return;
+  for (size_t j = 0; j < w.in->body.size; j++)
+    if (sp_au_holds(w.in->body.nodes[j], (const pm_node_t *)pq->list)) {
+      if (!sp_au_holds(w.in->body.nodes[j], call)) { mv->list = w.in; mv->before = (int)j; }
+      return;
+    }
+}
 static void sp_au_place_sites(SpLoadGraph *g) {
   const pm_parser_t *saved = g_parser;
   /* the names registered at file level */
@@ -9029,7 +9453,7 @@ static void sp_au_place_sites(SpLoadGraph *g) {
       g_aur.place[g_aur.nplace++] = (SpAuPlace){ list, before, f, i };
     }
     /* a load whose file's top level reaches a name registered before it and
-       loaded after it: that name's load moves ahead of it, under its flag
+       loaded after it: that name's load moves ahead of it, under its flag where its call stands under a condition
        (of two that need each other, sp_au_place_cycles, the one the other's class is under, or the one registered
        first) */
     int nsw = g_aur.nplace - first, *swsite = sp_xmalloc(sizeof(int) * (size_t)(nsw + 1));
@@ -9061,8 +9485,8 @@ static void sp_au_place_sites(SpLoadGraph *g) {
             if (xq || (!qx && sx->call->location.start > sq->call->location.start)) continue;
           }
           /* (x > q here, or it stood later: it goes just ahead of q) */
-          SpAuPlace mv = { pq->list, pq->before, px->file, px->site };
-          if (posx > posq) sx->au_place = 2;
+          SpAuPlace mv = { NULL, 0, px->file, px->site };
+          sp_au_place_ahead(root, sx->call, pq, &mv);
           if (x > q) { memmove(&g_aur.place[q + 1], &g_aur.place[q], sizeof mv * (size_t)(x - q)); g_aur.place[q] = mv; }
           else { memmove(&g_aur.place[x], &g_aur.place[x + 1], sizeof mv * (size_t)(q - 1 - x)); g_aur.place[q - 1] = mv; }
           moved = 1;
@@ -9333,6 +9757,7 @@ static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
   node_counter = 0;
   sp_au_reset();
   sp_au_place_reset();
+  sp_req_wrap_reset();
   sp_load_file(&g, source_file);
   g.niroots = sp_feature_roots_n;
   g.iroots = malloc(sizeof *g.iroots * (size_t)(g.niroots + 1));
@@ -9346,22 +9771,24 @@ static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
      asks of the trees is known before any file becomes nodes */
   for (int read_to = 0; ok; ) {
     while (read_to < g.nfile && ok) ok = sp_graph_read(&g, read_to++, source_file, &facts);
-    if (!ok || !g.pre_tightened) break;
-    g.pre_tightened = 0;
+    if (!ok || (!g.pre_tightened && !g_rw.fresh)) break;
+    int wrap = g_rw.fresh;   /* (a method that hands a path to a require: its callers' files) */
+    g.pre_tightened = g_rw.fresh = 0;
     for (int f = 0; f < read_to; f++)
-      if (g.gf[f]->had_pre_fold)
+      if (g.gf[f]->had_pre_fold || (wrap && !(*sp_load_flags(&g, f) & SP_FILE_BUILTIN)))
         sp_graph_scan_sites(&g, f, f ? g.file[f] : source_file, &facts, &g.pre_inherit);
   }
   sp_roots_set(&g, NULL, 0);   /* (the libraries CRuby has at boot are found as the program starts) */
   if (ok) ok = sp_graph_boot(&g, source_file, &facts);
-  if (ok && g.pre_tightened) {
+  if (ok && (g.pre_tightened || g_rw.fresh)) {
     for (int read_to = g.nfile; ok; ) {
-      g.pre_tightened = 0;
+      int wrap = g_rw.fresh;
+      g.pre_tightened = g_rw.fresh = 0;
       for (int f = 0; f < read_to; f++)
-        if (g.gf[f]->had_pre_fold)
+        if (g.gf[f]->had_pre_fold || (wrap && !(*sp_load_flags(&g, f) & SP_FILE_BUILTIN)))
           sp_graph_scan_sites(&g, f, f ? g.file[f] : source_file, &facts, &g.pre_inherit);
       while (read_to < g.nfile && ok) ok = sp_graph_read(&g, read_to++, source_file, &facts);
-      if (!g.pre_tightened) break;
+      if (!g.pre_tightened && !g_rw.fresh) break;
     }
   }
   sp_names_free(&facts);

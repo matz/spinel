@@ -1,0 +1,15 @@
+1
+"many [1, 2]"
+"opts 3 4"
+6
+7
+"many [7, 8]"
+"opts 9 2"
+"proc 10"
+"Concern"
+:forward
+"keyed 2 3"
+"keyed 4 5"
+"one 1"
+:to_s
+"two 3 4"

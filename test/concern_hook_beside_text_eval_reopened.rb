@@ -1,4 +1,4 @@
-# The refusal of concern_unexpanded_hook_block_defines.rb, where a later opening of the module holds the
+# concern_hook_beside_text_eval.rb, where a later opening of the module holds the
 # included block.
 class Module
   def attr_reader_text(*syms)

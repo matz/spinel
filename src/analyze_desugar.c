@@ -19274,11 +19274,21 @@ static int dsend_writes_local(Compiler *c, int id, int scope, const char *vn) {
    (dsend_name_same_shape), the first. */
 static int dsend_name_source(Compiler *c, int arg) {
   const NodeTable *nt = c->nt;
-  if (nt_kind(nt, arg) != NK_LocalVariableReadNode) return arg;
-  const char *vn = nt_str(nt, arg, "name");
+  /* (the check beside an expanded hook holds the name the call was given in a local of its own, `__featnK`,
+     read last in the parentheses that stand for the name: the source is the source of that name) */
+  int at = arg;
+  if (nt_kind(nt, at) == NK_ParenthesesNode) {
+    int body = nt_ref(nt, at, "body"), n = 0;
+    const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+    if (n > 0) at = st[n - 1];
+  }
+  if (nt_kind(nt, at) != NK_LocalVariableReadNode) return arg;
+  const char *vn = nt_str(nt, at, "name");
+  int held = vn && !strncmp(vn, "__featn", 7);
+  if (at != arg && !held) return arg;
   int src = -1, nw = 0, same = 1;
   if (!vn) return arg;
-  Scope *sc = comp_scope_of(c, arg);
+  Scope *sc = comp_scope_of(c, at);
   if (!sc || dsend_external_name(c, sc, vn)) return arg;
   int scope = sc->idx;
   /* Not a program's own local written twice: it can be changed through another name or by a method it is passed to,
@@ -19288,6 +19298,7 @@ static int dsend_name_source(Compiler *c, int arg) {
      whole table was scanned for them per send asked about */
   for (int id = comp_lvw_first_sc(c, scope, vn); id >= 0; id = comp_lvw_next_sc(c, id)) {
     if (!dsend_writes_local(c, id, scope, vn)) continue;
+    if (nt_int(nt, id, "feat_ck_conv", 0)) continue;
     nw++;
     if (!nt_int(nt, id, "us_name", 0)) own_name = 0;
     if (nt_kind(nt, id) != NK_LocalVariableWriteNode) { same = 0; continue; }
@@ -19295,7 +19306,8 @@ static int dsend_name_source(Compiler *c, int arg) {
     if (src < 0) src = v;
     else if (!dsend_name_same_shape(nt, src, v)) same = 0;
   }
-  return src >= 0 && (nw == 1 || (same && own_name)) ? src : arg;
+  if (src < 0 || !(nw == 1 || (same && own_name))) return arg;
+  return held ? dsend_name_source(c, src) : src;
 }
 
 /* Which names can the literal ends of a computed name spell? A
@@ -21853,7 +21865,7 @@ static void dsend_pick_literal_candidates(Compiler *c, NodeTable *nt, DsendSite 
     int first = (int)nt_int(nt, st->id, "dsend_first_type", 0);
     TyKind rt = first ? (TyKind)(first - 1) : infer_type(c, st->recv);
     ANameHash answers = {0};
-    dsend_param_literals(c, st->splat_src >= 0 ? st->splat_src : dsend_name_local(c, arg0), st->splat_src >= 0, &answers);
+    dsend_param_literals(c, st->splat_src >= 0 ? dsend_name_local(c, st->splat_src) : dsend_name_local(c, arg0), st->splat_src >= 0, &answers);
     int bl = nt_ref(nt, st->id, "block");
     if (bl < 0 || (nt_kind(nt, bl) == NK_BlockNode && nt_ref(nt, bl, "parameters") < 0))
       dsend_expr_literals(nt, arg0, &answers, 0);
@@ -83637,4 +83649,350 @@ int desugar_const_vis_word_locals(Compiler *c) {
     }
   if (changed) comp_grow_node_arrays(c);
   return changed;
+}
+
+/* The first call of `name` under node replaced by node `with`: 1 when found. The placeholder left behind is
+   made a nil: the table is scanned whole for a def's receiverless calls, and one would mark it as reading self */
+static int feat_ck_fill(NodeTable *nt, int node, const char *name, int with) {
+  for (int i = 0, n = nt_num_refs(nt, node); i < n; i++) {
+    int ch = nt_ref_at(nt, node, i);
+    if (ch < 0) continue;
+    if (nt_kind(nt, ch) == NK_CallNode && nt_str(nt, ch, "name") && sp_streq(nt_str(nt, ch, "name"), name)) {
+      nt_node_set_ref(nt, node, nt_ref_key_at(nt, node, i), with);
+      nt_node_set_type(nt, ch, "NilNode");
+      return 1;
+    }
+    if (feat_ck_fill(nt, ch, name, with)) return 1;
+  }
+  for (int i = 0, n = nt_num_arrs(nt, node); i < n; i++) {
+    int m = 0;
+    const int *ids = nt_arr_at(nt, node, i, &m);
+    for (int j = 0; j < m; j++) {
+      if (nt_kind(nt, ids[j]) == NK_CallNode && nt_str(nt, ids[j], "name") && sp_streq(nt_str(nt, ids[j], "name"), name)) {
+        int *nb = sp_xmalloc(sizeof(int) * (size_t)m);
+        memcpy(nb, ids, sizeof(int) * (size_t)m);
+        int ph = nb[j];
+        nb[j] = with;
+        nt_node_set_type(nt, ph, "NilNode");
+        nt_node_set_arr(nt, node, nt_arr_key_at(nt, node, i), nb, m);
+        free(nb);
+        return 1;
+      }
+      if (feat_ck_fill(nt, ids[j], name, with)) return 1;
+      ids = nt_arr_at(nt, node, i, &m);
+    }
+  }
+  return 0;
+}
+/* Node id's place in its parent up taken by node with */
+static void feat_ck_place(NodeTable *nt, int up, int id, int with) {
+  for (int i = 0, n = nt_num_refs(nt, up); i < n; i++)
+    if (nt_ref_at(nt, up, i) == id) { nt_node_set_ref(nt, up, nt_ref_key_at(nt, up, i), with); return; }
+  for (int i = 0, n = nt_num_arrs(nt, up); i < n; i++) {
+    int m = 0;
+    const int *ids = nt_arr_at(nt, up, i, &m);
+    for (int j = 0; j < m; j++) {
+      if (ids[j] != id) continue;
+      int *nb = sp_xmalloc(sizeof(int) * (size_t)m);
+      memcpy(nb, ids, sizeof(int) * (size_t)m);
+      nb[j] = with;
+      nt_node_set_arr(nt, up, nt_arr_key_at(nt, up, i), nb, m);
+      free(nb);
+      return;
+    }
+  }
+}
+/* A `...` in def d, which a check reads the first argument of, as named
+   rest, keyword and block parameters */
+static void feat_ck_name_forward(Compiler *c, int d) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int pn = nt_ref(nt, d, "parameters");
+  if (pn < 0 || nt_kind(nt, nt_ref(nt, pn, "keyword_rest")) != NK_ForwardingParameterNode) return;
+  int base = nt->count, *sub = NULL, n = 0, cap = 0;
+  SP_VEC_ENSURE(sub, cap, 1, 16);
+  sub[n++] = nt_ref(nt, d, "body");
+  for (int i = 0; i < n; i++) {
+    int ch;
+    for (NtChildIter ci = nt_children(nt, sub[i]); sub[i] >= 0 && nt_child_next(nt, &ci, &ch); ) {
+      NodeKind ck = nt_kind(nt, ch);
+      if (ck == NK_DefNode || nt_is_class_or_mod_kind(ck) || ck == NK_SingletonClassNode) continue;
+      SP_VEC_ENSURE(sub, cap, n + 1, 16);
+      sub[n++] = ch;
+    }
+  }
+  const char *src = "def m(*__feat_fr, **__feat_fk, &__feat_fb)\nm(*__feat_fr, **__feat_fk, &__feat_fb)\nend\n";
+  for (int i = -1; i < n; i++) {   /* (-1: the parameters) */
+    int ac = 0, an = i >= 0 && sub[i] >= 0 ? nt_ref(nt, sub[i], "arguments") : -1;
+    const int *av = an >= 0 && nt_kind(nt, an) == NK_ArgumentsNode ? nt_arr(nt, an, "arguments", &ac) : NULL;
+    if (i >= 0 && (ac < 1 || nt_kind(nt, av[ac - 1]) != NK_ForwardingArgumentsNode)) continue;
+    SnipFrame sf = { .line = 1 };
+    NodeTable *tmp = sp_parse_snippet_in(src, &sf);
+    if (!tmp) unsupported_feature(c, d, "a computed method name beside an expanded mixin hook");
+    int tn = 0;
+    const int *ts = nt_arr(tmp, nt_ref(tmp, tmp->root_id, "statements"), "body", &tn);
+    int def = comp_import_subtree(c, tmp, ts[0]);
+    nt_free(tmp);
+    if (i < 0) {
+      int np = nt_ref(nt, def, "parameters");
+      static const char *const part[] = { "rest", "keyword_rest", "block" };
+      for (int j = 0; j < 3; j++) nt_node_set_ref(nt, pn, part[j], nt_ref(nt, np, part[j]));
+      continue;
+    }
+    int call = nt_arr(nt, nt_ref(nt, def, "body"), "body", &tn)[0], nn = 0;
+    const int *nv = nt_arr(nt, nt_ref(nt, call, "arguments"), "arguments", &nn);
+    av = nt_arr(nt, an, "arguments", &ac);
+    int *all = sp_xmalloc(sizeof(int) * (size_t)(ac + nn));
+    memcpy(all, av, sizeof(int) * (size_t)(ac - 1));
+    memcpy(all + ac - 1, nv, sizeof(int) * (size_t)nn);
+    nt_node_set_arr(nt, an, "arguments", all, ac - 1 + nn);
+    free(all);
+    nt_node_set_ref(nt, sub[i], "block", nt_ref(nt, call, "block"));
+  }
+  free(sub);
+  comp_grow_node_arrays(c);
+  comp_stamp_scope_from(c, base, nt_ref(nt, d, "body"));
+  for (int i = base; i < nt->count; i++) nt_copy_loc(nt, i, d);
+}
+static int feat_ck_in_tree(const NodeTable *nt, const int *par, int id) {
+  if (id < 0 || !par) return 0;
+  int q = id;
+  while (par[q] >= 0) q = par[q];
+  return nt_kind(nt, q) == NK_ProgramNode;
+}
+/* Is node r `K.new`, an object that is no class or module? It needs no check, and stays the receiver the
+   call is typed by */
+static int feat_ck_instance(const NodeTable *nt, int r) {
+  if (r < 0 || nt_kind(nt, r) != NK_CallNode || !nt_str(nt, r, "name") || !sp_streq(nt_str(nt, r, "name"), "new")) return 0;
+  int k = nt_ref(nt, r, "receiver");
+  const char *kn = k >= 0 && nt_kind(nt, k) == NK_ConstantReadNode ? nt_str(nt, k, "name") : NULL;
+  return kn && !sp_streq(kn, "Module") && !sp_streq(kn, "Class") && !sp_streq(kn, "Struct");
+}
+/* May evaluating argument a run code or read what a name's to_str changes? */
+/* Is the local name written under node? */
+static int feat_ck_writes(const NodeTable *nt, int node, const char *name) {
+  if (nt_is_lvar_write_kind(nt_kind(nt, node)) && nt_str(nt, node, "name") && sp_streq(nt_str(nt, node, "name"), name))
+    return 1;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (ch >= 0 && !nt_is_class_mod_def_kind(nt_kind(nt, ch)) && feat_ck_writes(nt, ch, name)) return 1;
+  return 0;
+}
+/* Does a block or lambda under node write the local name? */
+static int feat_ck_closure_writes(const NodeTable *nt, int node, const char *name, int inner) {
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (inner && nt_is_lvar_write_kind(k) && nt_str(nt, node, "name") && sp_streq(nt_str(nt, node, "name"), name) &&
+      nt_int(nt, node, "depth", 0) > 0) return 1;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (!nt_is_class_mod_def_kind(nt_kind(nt, ch)) && feat_ck_closure_writes(nt, ch, name, inner || nt_is_block_kind(k))) return 1;
+  return 0;
+}
+/* A local that neither the call's arguments nor any block or lambda writes: nothing between its read and the
+   call can rebind it, so it is read where the call reads it, and the call resolves as it was written. */
+static int feat_ck_local_fixed(const NodeTable *nt, const int *par, int call, int at) {
+  if (nt_kind(nt, at) != NK_LocalVariableReadNode || !nt_str(nt, at, "name")) return 0;
+  int args = nt_ref(nt, call, "arguments");
+  if (args >= 0 && feat_ck_writes(nt, args, nt_str(nt, at, "name"))) return 0;
+  int d = at;
+  while (par[d] >= 0 && !nt_is_class_mod_def_kind(nt_kind(nt, d))) d = par[d];
+  return !feat_ck_closure_writes(nt, d, nt_str(nt, at, "name"), 0);
+}
+static int feat_ck_arg_stages(const NodeTable *nt, int a) {
+  NodeKind k = nt_kind(nt, a);
+  return !(k == NK_IntegerNode || k == NK_FloatNode || k == NK_StringNode || k == NK_SymbolNode || k == NK_NilNode ||
+           k == NK_TrueNode || k == NK_FalseNode || k == NK_SelfNode);
+}
+/* Is the name asked for the n bytes at w? Written back to front: a literal of the name itself would be
+   one more name the program's computed sends could be asking for. No method of the converted name is
+   called: a String subclass may override them */
+static void feat_ck_name_is(Buf *t, const char *w, int n, int k) {
+  buf_puts(t, "\"");
+  while (n > 0) buf_printf(t, "%c", w[--n]);
+  buf_printf(t, "\".reverse.eql?(__feats%d)", k);
+}
+/* Is w one of the space-separated words of list? */
+static int feat_ck_word(const char *list, const char *w) {
+  size_t n = strlen(w);
+  for (const char *q = list; q && (q = strstr(q, w)); q += n)
+    if ((q == list || q[-1] == ' ') && (!q[n] || q[n] == ' ')) return 1;
+  return 0;
+}
+/* A top-level module with its own `def self.<name>` for a name of cks is called as usual by that name; a
+   module whose hook was expanded (hosts) is not: its method is the hook */
+static void feat_ck_own_defs(Compiler *c, Buf *t, const char *cks, const char *hosts, const char *self, int k) {
+  const NodeTable *nt = c->nt;
+  int tn = 0;
+  const int *top = nt_arr(nt, nt_ref(nt, nt->root_id, "statements"), "body", &tn);
+  for (int m = 0; m < tn; m++) {
+    if (nt_kind(nt, top[m]) != NK_ModuleNode) continue;
+    int cp = nt_ref(nt, top[m], "constant_path"), body = nt_ref(nt, top[m], "body"), n = 0;
+    const char *mn = cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode ? nt_str(nt, cp, "name") : NULL;
+    if (!mn || body < 0 || nt_kind(nt, body) != NK_StatementsNode || feat_ck_word(hosts, mn)) continue;
+    const int *st = nt_arr(nt, body, "body", &n);
+    for (int i = 0; i < n; i++) {
+      const char *dn = nt_kind(nt, st[i]) == NK_DefNode ? nt_str(nt, st[i], "name") : NULL;
+      int r = dn ? nt_ref(nt, st[i], "receiver") : -1;
+      if (r < 0 || nt_kind(nt, r) != NK_SelfNode || !feat_ck_word(cks, dn)) continue;
+      buf_printf(t, " && !(%s.equal?(::%s) && ", self, mn);
+      feat_ck_name_is(t, dn, (int)strlen(dn), k);
+      buf_puts(t, ")");
+    }
+  }
+}
+/* The computed names of the calls that could reach an ivar or a method an
+   expanded mixin hook relies on (feat_ck, lr_feat_commit_checks), each in a
+   check that raises NotImplementedError where it does:
+   `o.instance_variable_set((n = name; if Module === o; raise .. if ..; end; n), v)`,
+   and `(if Module === o; n = [*args][0]; ..; end; o.send(*args))` */
+int desugar_feat_name_checks(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int made = 0;
+  const int *par = NULL;
+  for (int id = 0, n0 = nt->count; id < n0; id++) {
+    int ac = 0;
+    if (nt_kind(nt, id) != NK_CallNode || !nt_str(nt, id, "feat_ck")) continue;
+    const int *av = nt_call_args(nt, id, &ac);
+    if (ac < 1 || nt_kind(nt, av[0]) != NK_ForwardingArgumentsNode) continue;
+    int d = id;
+    if (!par) par = comp_parent_map(c);
+    if (!feat_ck_in_tree(nt, par, id)) continue;
+    while (d >= 0 && nt_kind(nt, d) != NK_DefNode) d = par[d];
+    if (d >= 0) { feat_ck_name_forward(c, d); par = NULL; }
+  }
+  for (int id = 0, n0 = nt->count; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    const char *cks = nt_str(nt, id, "feat_ck"), *cn = nt_str(nt, id, "name");
+    if (!cks || !cn) continue;
+    if (!feat_ck_in_tree(nt, comp_parent_map(c), id)) continue;
+    int ac = 0, rc = nt_ref(nt, id, "receiver");
+    const int *av = nt_call_args(nt, id, &ac);
+    if (ac < 1) continue;
+    if (feat_ck_instance(nt, rc)) continue;
+    NodeKind rk = rc >= 0 ? nt_kind(nt, rc) : NK_SelfNode;
+    int fixed = rc >= 0 && feat_ck_local_fixed(nt, comp_parent_map(c), id, rc);
+    int plain = rk == NK_SelfNode || rk == NK_ConstantReadNode || fixed;
+    int splat = nt_kind(nt, av[0]) == NK_SplatNode ? av[0] : -1;
+    int name = splat >= 0 ? nt_ref(nt, splat, "expression") : av[0], base = nt->count, k = made++;
+    char self[32], val_[32], conv_[32];
+    if (plain) snprintf(self, sizeof self, "__feat_self"); else snprintf(self, sizeof self, "__featr%d", k);
+    snprintf(val_, sizeof val_, "__feat%c%d", splat >= 0 ? 'l' : 'n', k);
+    snprintf(conv_, sizeof conv_, "__feat%c%d", splat >= 0 ? 'a' : 's', k);
+    Buf t; memset(&t, 0, sizeof t);
+    /* (stored, then read: a computed call on an assignment's value finds no class method) */
+    if (!plain && splat < 0)
+      buf_printf(&t, sp_streq(cn, "instance_variable_set") ? "(%s = __feat_recv)\n" : "(%s = __feat_recv\n%s)\n", self, self);
+    buf_puts(&t, "(");
+    if (!plain && splat >= 0) buf_printf(&t, "%s = __feat_recv\n", self);
+    buf_printf(&t, "%s = __feat_name\n", val_);
+    /* (the other arguments are evaluated ahead of the name's conversion, as CRuby does) */
+    int later = 1, staged[8] = { 0 };
+    while (splat < 0 && later < ac && later < 8) {
+      NodeKind ak = nt_kind(nt, av[later]);
+      if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode) break;
+      staged[later] = feat_ck_arg_stages(nt, av[later]) && !feat_ck_local_fixed(nt, comp_parent_map(c), id, av[later]);
+      if (staged[later]) buf_printf(&t, "__featg%d_%d = __feat_arg%d\n", k, later, later);
+      later++;
+    }
+    buf_printf(&t, "if ::Module === %s\n", self);
+    if (splat >= 0) buf_printf(&t, "__feata%d = [*%s]\n%s = __feata%d\n__featn%d = __feata%d[0]\n", k, val_, val_, k, k, k);
+    buf_printf(&t, "if ::Symbol === __featn%d\n__feats%d = __featn%d.name\n"
+                   "elsif ::String === __featn%d\n__feats%d = __featn%d\n"
+                   "else\n__feats%d = ::String.try_convert(__featn%d)\n",
+               k, k, k, k, k, k, k, k);
+    /* (a to_str that gives nil is not asked again by the call) */
+    buf_printf(&t, "raise ::TypeError, \"#{__featn%d.inspect} is not a symbol nor a string\" "
+                   "if !__feats%d && __featn%d.respond_to?(:to_str, true)\n", k, k, k);
+    if (splat >= 0) buf_printf(&t, "__feata%d[0] = __feats%d if __feats%d\n", k, k, k);
+    else buf_printf(&t, "%s = __feats%d if __feats%d\n", val_, k, k);
+    buf_puts(&t, "end\nif (");
+    for (const char *p = cks, *e; *p; p = *e ? e + 1 : e) {
+      e = strchr(p, ' ');
+      if (!e) e = p + strlen(p);
+      buf_puts(&t, p == cks ? "" : " || ");
+      feat_ck_name_is(&t, p, (int)(e - p), k);
+    }
+buf_puts(&t, ")");
+    /* (only a module whose hook was expanded, or one that extends it, holds what the hook relies on) */
+    const char *hosts = nt_str(nt, nt->root_id, "feat_ck_hosts");
+    if (hosts && !strchr(hosts, '?')) {
+      for (const char *p = hosts, *e; *p; p = *e ? e + 1 : e) {
+        e = strchr(p, ' ');
+        if (!e) e = p + strlen(p);
+        buf_printf(&t, "%s::%.*s === %s || %s.equal?(::%.*s)", p == hosts ? " && (" : " || ",
+                   (int)(e - p), p, self, self, (int)(e - p), p);
+      }
+      buf_puts(&t, ")");
+      feat_ck_own_defs(c, &t, cks, hosts, self, k);
+    }
+    buf_printf(&t, "\nraise ::NotImplementedError, \"%s of #{__feats%d} on #{%s}, whose mixin hook is expanded "
+                   "when the program is compiled, is not supported\"\nend\nend\n%s)\n", cn, k, self,
+               splat >= 0 ? "__feat_call" : val_);
+    if (splat >= 0) buf_printf(&t, "%s\n%s\n", plain ? "nil" : self, val_);   /* (the call's receiver and list) */
+    SnipFrame sf = { .line = 1 };
+    NodeTable *tmp = sp_parse_snippet_in(t.p, &sf);
+    free(t.p);
+    if (!tmp) unsupported_feature(c, id, "a computed name beside an expanded mixin hook");
+    int st = nt_ref(tmp, tmp->root_id, "statements"), tn = 0, got[3] = { -1, -1, -1 };
+    const int *ts = nt_arr(tmp, st, "body", &tn);
+    for (int i = 0; i < tn && i < 3; i++) got[i] = comp_import_subtree(c, tmp, ts[i]);
+    nt_free(tmp);
+    int val = splat >= 0 ? got[0] : got[tn - 1];
+    if (!plain) feat_ck_fill(nt, got[0], "__feat_recv", rc);
+    else for (;;) {
+      int s = rk == NK_SelfNode ? nt_new_node(nt, "SelfNode") : nt_clone_subtree(nt, rc);
+      if (!feat_ck_fill(nt, val, "__feat_self", s)) break;
+    }
+    if (!plain) nt_node_set_ref(nt, id, "receiver", splat >= 0 ? got[1] : got[0]);
+    feat_ck_fill(nt, val, "__feat_name", name);
+    if (splat >= 0) {
+      nt_node_set_ref(nt, splat, "expression", got[2]);
+      int up = comp_parent_map(c)[id];
+      feat_ck_fill(nt, val, "__feat_call", id);
+      feat_ck_place(nt, up, id, val);
+    }
+    else {
+      int an = nt_ref(nt, id, "arguments");
+      av = nt_arr(nt, an, "arguments", &ac);
+      int *nb = sp_xmalloc(sizeof(int) * (size_t)ac);
+      memcpy(nb, av, sizeof(int) * (size_t)ac);
+      nb[0] = val;
+      for (int i = 1; i < later; i++) {
+        if (!staged[i]) continue;
+        char tmp_[32], hole[32];
+        snprintf(tmp_, sizeof tmp_, "__featg%d_%d", k, i);
+        snprintf(hole, sizeof hole, "__feat_arg%d", i);
+        int rd = nt_new_node(nt, "LocalVariableReadNode");
+        nt_node_set_str(nt, rd, "name", tmp_);
+        feat_ck_fill(nt, val, hole, nb[i]);
+        nb[i] = rd;
+      }
+      nt_node_set_arr(nt, an, "arguments", nb, ac);
+      free(nb);
+    }
+    comp_grow_node_arrays(c);
+    comp_stamp_scope_from(c, base, id);
+    for (int i = base; i < nt->count; i++) {
+      /* (the check's own calls: a program's `String#reverse` or `self.equal?` does not answer them) */
+      if (nt_kind(nt, i) == NK_CallNode && nt_str(nt, i, "name") && !sp_streq(nt_str(nt, i, "name"), "inspect"))
+        nt_mark_builtin_call(nt, i);
+      if (nt_kind(nt, i) == NK_ConstantPathNode && nt_ref(nt, i, "parent") < 0) {
+        nt_node_set_type(nt, i, "ConstantReadNode");
+        nt_node_set_int(nt, i, "root_anchored", 1);
+      }
+      /* Mark the secondary to_str conversion write (`__featnK = __featsK` or
+         `__featlK = __feataK`) so computed-send narrowing still traces the
+         original name expression. */
+      if (nt_kind(nt, i) == NK_LocalVariableWriteNode && nt_str(nt, i, "name") &&
+          sp_streq(nt_str(nt, i, "name"), val_)) {
+        int v = nt_ref(nt, i, "value");
+        if (v >= 0 && nt_kind(nt, v) == NK_LocalVariableReadNode && nt_str(nt, v, "name") &&
+            sp_streq(nt_str(nt, v, "name"), conv_))
+          nt_node_set_int(nt, i, "feat_ck_conv", 1);
+      }
+      nt_copy_loc(nt, i, id);
+      if (c->node_cbody && i < c->node_cap) c->node_cbody[i] = c->node_cbody[id];
+    }
+  }
+  return made > 0;
 }

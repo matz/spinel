@@ -1317,7 +1317,11 @@ static int collect_dm_each_unroll(Compiler *c, int id, const WalkCtx *w) {
   memcpy(el, elems, sizeof(int) * (size_t)en);
   char *bv_copy = sp_xstrdup(bv);
   int *kblks = sp_xmalloc(sizeof(int) * (size_t)en);
-  kblks[0] = dblk;
+  /* (a loop in a block, a concern's `included do`, is copied where the block runs: its own block keeps `v`) */
+  int held = 0;
+  const int *par = comp_parent_map(c);
+  for (int p = par[id]; p >= 0 && !nt_is_class_or_mod_kind(nt_kind(nt, p)); p = par[p]) held |= nt_kind(nt, p) == NK_BlockNode;
+  kblks[0] = held ? nt_clone_subtree((NodeTable *)nt, dblk) : dblk;
   for (int k = 1; k < en; k++) kblks[k] = nt_clone_subtree((NodeTable *)nt, dblk);
   for (int k = 0; k < en; k++) dm_subst_var((NodeTable *)nt, kblks[k], bv_copy, el[k]);
   comp_grow_node_arrays(c);

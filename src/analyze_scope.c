@@ -685,7 +685,7 @@ void refuse_initialize_call_value(Compiler *c) {
    forward out from the synthesized params, `super(__fwd_0, .., k: k)`, so it
    sets the members as the same explicit super would. A Data's bare `super` with positional parameters is
    spelled out too: a sole Hash among them is the keywords (emit_struct_super_spread). */
-static void expand_data_zsuper(Compiler *c, int id, int **par) {
+static void expand_data_zsuper(Compiler *c, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int si = id < c->node_cap ? c->nscope[id] : -1;
   if (si <= 0 || si >= c->nscopes) return;
@@ -707,8 +707,9 @@ static void expand_data_zsuper(Compiler *c, int id, int **par) {
   char cp[300];
   const char *rn = NULL;
   if (rest) {
-    if (!*par) *par = an_parent_map(nt);
-    rn = zsuper_rest_local(c, *par, id, s->pnames[s->rest_idx], cp, sizeof cp);
+    const int *par = nt_parents_pin(nt);
+    rn = zsuper_rest_local(c, par, id, s->pnames[s->rest_idx], cp, sizeof cp);
+    nt_parents_unpin(nt);
   }
   int first = nt->count;
   int *na = sp_xmalloc(sizeof(int) * (size_t)(s->nparams + 1)), *kels = sp_xmalloc(sizeof(int) * (size_t)(s->nparams + 1));
@@ -752,9 +753,9 @@ static void expand_data_zsuper(Compiler *c, int id, int **par) {
 }
 void expand_struct_forwarding_super(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int n0 = nt->count, *par = NULL;
+  int n0 = nt->count;
   for (int id = 0; id < n0; id++) {
-    if (nt_kind(nt, id) == NK_ForwardingSuperNode) { expand_data_zsuper(c, id, &par); continue; }
+    if (nt_kind(nt, id) == NK_ForwardingSuperNode) { expand_data_zsuper(c, id); continue; }
     if (nt_kind(nt, id) != NK_SuperNode) continue;
     int args = nt_ref(nt, id, "arguments");
     int an = 0;
@@ -799,7 +800,6 @@ void expand_struct_forwarding_super(Compiler *c) {
     free(na); free(kels);
     comp_stamp_new_scope(c, first, si);
   }
-  free(par);
 }
 
 

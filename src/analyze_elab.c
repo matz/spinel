@@ -29446,26 +29446,91 @@ static void lr_feat_param_span(const NodeTable *nt, int node, const char *param,
   int ch;
   for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); ) lr_feat_param_span(nt, ch, param, first_w, last_s);
 }
+/* Does a write of the parameter run ahead of a super in node, in the order Ruby runs them? A write's value and a
+   super's arguments run before the write and the super themselves: `base = super` writes after its super, and
+   `super(base = x)` before it. (wrote kept across the walk; a loop is read once) */
+static int lr_feat_write_runs_before_super(const NodeTable *nt, int node, const char *param, int *wrote) {
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  int ch;
+  /* (these run their parts in an order the child walk does not keep: a when's or a rescue's conditions run
+     ahead of its body, a case's whens ahead of its else, a multiple assignment's value ahead of its targets) */
+  static const char *const when_ord[] = { "@conditions", "statements", NULL };
+  static const char *const case_ord[] = { "predicate", "@conditions", "else_clause", NULL };
+  static const char *const in_ord[] = { "pattern", "statements", NULL };
+  static const char *const rescue_ord[] = { "@exceptions", "reference", "statements", "subsequent", NULL };
+  const char *const *ord = k == NK_WhenNode ? when_ord : k == NK_CaseNode || k == NK_CaseMatchNode ? case_ord :
+                           k == NK_InNode ? in_ord : k == NK_RescueNode ? rescue_ord : NULL;
+  if (k == NK_MultiWriteNode) {
+    /* (a target's receiver and arguments run ahead of the value, its local write after it:
+       `x, (base = y).slot = super` writes ahead of the super, `base, *rest = super` after it) */
+    static const char *const tg_ord[] = { "@lefts", "rest", "@rights", NULL };
+    for (int pass = 0; pass < 2; pass++) {
+      if (pass == 1 && lr_feat_write_runs_before_super(nt, nt_ref(nt, node, "value"), param, wrote)) return 1;
+      for (int o = 0; tg_ord[o]; o++) {
+        int an = 0, one = -1;
+        const int *av = tg_ord[o][0] == '@' ? nt_arr(nt, node, tg_ord[o] + 1, &an) : (one = nt_ref(nt, node, tg_ord[o]), an = one >= 0, &one);
+        for (int i = 0; i < an; i++) {
+          int t = av[i];
+          if (t >= 0 && nt_kind(nt, t) == NK_SplatNode) t = nt_ref(nt, t, "expression");
+          if (t < 0) continue;
+          int local = nt_is_lvar_kind(nt_kind(nt, t)) || nt_kind(nt, t) == NK_MultiTargetNode;
+          if (local == pass && lr_feat_write_runs_before_super(nt, t, param, wrote)) return 1;
+        }
+      }
+    }
+    return 0;
+  }
+  if (ord) {
+    for (int o = 0; ord[o]; o++) {
+      if (ord[o][0] == '@') {
+        int an = 0;
+        const int *av = nt_arr(nt, node, ord[o] + 1, &an);
+        for (int i = 0; i < an; i++)
+          if (lr_feat_write_runs_before_super(nt, av[i], param, wrote)) return 1;
+      }
+      else if (lr_feat_write_runs_before_super(nt, nt_ref(nt, node, ord[o]), param, wrote)) return 1;
+    }
+    return 0;
+  }
+  if (!lr_feat_stops(k))
+    for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+      if (lr_feat_write_runs_before_super(nt, ch, param, wrote)) return 1;
+  if (nt_is_super_kind(k) && *wrote) return 1;
+  if (nt_is_lvar_kind(k) && k != NK_LocalVariableReadNode && nt_str(nt, node, "name") &&
+      sp_streq(nt_str(nt, node, "name"), param) && !lr_feat_self_write(nt, node, param)) *wrote = 1;
+  return 0;
+}
 /* Does the hook write its parameter only after every super it has (`super; base = x if c; base.class_eval(..)`)?
    The supers then mix in where the parameter is still the includer, and what follows reads the local the splice
    makes of it (incl_subst), as an included hook's body does. */
 static int lr_feat_writes_after_supers(const NodeTable *nt, int hb, const char *param) {
-  long long first_w = LLONG_MAX, last_s = -1;
-  lr_feat_param_span(nt, hb, param, &first_w, &last_s);
-  return first_w != LLONG_MAX && last_s < first_w;
+  /* (in the order Ruby runs them: `super(base = x)` writes ahead of its super) */
+  int wrote = 0;
+  return !lr_feat_write_runs_before_super(nt, hb, param, &wrote) && wrote;
 }
 /* Is a statement of the hook's body a write of its parameter, alone or under a modifier's condition (`base = x`,
    `base = x if c`), with a statement holding a super after it: 1; one that holds a write of it elsewhere and no
-   super (`c && (base = x)`): 2 */
+   super (`c && (base = x)`): 2; a write in a begin, an if/else, a case or case/in, a loop or a multiple assignment,
+   a compound write (`base ||= x`), or a write in the statement of a super ahead of it, is read as the first */
 static int lr_feat_stmt_write_then_super(NodeTable *nt, int hb, const char *param) {
   int n = 0;
   const int *st = nt_kind(nt, hb) == NK_StatementsNode ? nt_arr(nt, hb, "body", &n) : &hb;
   if (nt_kind(nt, hb) != NK_StatementsNode) n = 1;
-  int wrote = 0;
+  int wrote = 0, two = 0;
   for (int i = 0; i < n; i++) {
     int s = st[i];
     NodeKind k = nt_kind(nt, s);
-    if (wrote && lr_node_has_super(nt, s)) return wrote;
+    if (lr_node_has_super(nt, s)) {
+      int sw = 0;
+      if (lr_feat_write_runs_before_super(nt, s, param, &sw)) return 1;   /* (`begin; base = x; super; end`) */
+      if (wrote == 1) return 1;
+      if (wrote == 2) two = 1;
+      /* (a write after the statement's super runs ahead of a later super, `begin; super; base = x; end; super`,
+         also after an expression write: `c && (base = x); begin; super; base += x; end; super`) */
+      if (sw) wrote = 1;
+      continue;
+    }
     int w = s;
     if (k == NK_IfNode || k == NK_UnlessNode) {
       int b = nt_ref(nt, s, "statements"), bn = 0;
@@ -29475,9 +29540,15 @@ static int lr_feat_stmt_write_then_super(NodeTable *nt, int hb, const char *para
     long long first_w = LLONG_MAX, last_s = -1;
     if (w >= 0 && nt_kind(nt, w) == NK_LocalVariableWriteNode && sp_streq(nt_str(nt, w, "name"), param) &&
         !lr_feat_self_write(nt, w, param)) wrote = 1;
-    else if (!wrote && (lr_feat_param_span(nt, s, param, &first_w, &last_s), first_w != LLONG_MAX && last_s < 0)) wrote = 2;
+    else if (wrote != 1 && (lr_feat_param_span(nt, s, param, &first_w, &last_s), first_w != LLONG_MAX && last_s < 0))
+      /* (a statement that runs the write as one of its own statements, `begin; base = x; end`, an if/else, a case,
+         a loop, a multiple assignment, or a compound write of the parameter, is read as a plain write) */
+      wrote = k == NK_BeginNode || k == NK_IfNode || k == NK_UnlessNode || k == NK_CaseNode || k == NK_CaseMatchNode ||
+              k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode || k == NK_MultiWriteNode ||
+              k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode ||
+              k == NK_LocalVariableOperatorWriteNode ? 1 : 2;
   }
-  return 0;
+  return two ? 2 : 0;
 }
 /* Does node read the hook's parameter outside a super (whose arguments the mixin's copy replaces)? */
 static int lr_feat_param_read_outside_super(const NodeTable *nt, int node, const char *param) {

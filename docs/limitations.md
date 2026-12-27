@@ -520,6 +520,12 @@ still refused. With `--defer-refusals`,
 it retains the runtime `NotImplementedError` instead. Locals defined inside
 the class-building block are not outer captures.
 
+A local that the scope writes once, before the block, with a literal is no
+capture: the block reads the literal. A number, Symbol, true, false or nil may
+be read anywhere in the block, and a String wherever it is interpolated. An
+Array, a Hash or another String must have that one read, not inside a nested
+block (`names.each { |n| define_method(n) { n } }`).
+
 A non-constant superclass expression is refused in reachable code, with or
 without a block and regardless of the assignment target. Pruned scopes are
 not refused. Even `base = Base`

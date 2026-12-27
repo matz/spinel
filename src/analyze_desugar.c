@@ -4736,6 +4736,37 @@ static const char *tpo_called_name(Compiler *c, int id) {
   const char *sent = is_bound_method_maker(nm) ? method_sym_arg(c, id) : is_send_family(nm) ? call_sent_name(c->nt, id, NULL) : NULL;
   return sent ? sent : nm;
 }
+/* Does bare call id of `name`, in a class that includes Enumerable or Comparable or stands below one that does, run
+   that module's method, which comes ahead of Object's? */
+static int tpo_call_of_mixin(const NodeTable *nt, const int *par, int id, const char *name) {
+  const char *mod = name_is_enumerable_module_method(name) ? "Enumerable" : is_comparable_module_method(name) ? "Comparable" : NULL;
+  if (!mod) return 0;
+  int k = par[id], defs = 0;
+  for (; k >= 0 && nt_kind(nt, k) != NK_ClassNode && nt_kind(nt, k) != NK_ModuleNode; k = par[k]) {
+    if (nt_kind(nt, k) == NK_SingletonClassNode || (nt_kind(nt, k) == NK_DefNode && nt_ref(nt, k, "receiver") >= 0)) return 0;
+    defs |= nt_kind(nt, k) == NK_DefNode;
+  }
+  if (!defs) return 0;   /* (the body's own call: self is the class) */
+  for (int hops = 0; k >= 0 && hops < 16; hops++) {
+    const char *cn = nt_str(nt, nt_ref(nt, k, "constant_path"), "name"), *sup = NULL;
+    /* (every body of the class) */
+    NT_FOREACH_KIND(nt, nt_kind(nt, k), o) {
+      if (!sp_streq(nt_str(nt, nt_ref(nt, o, "constant_path"), "name"), cn)) continue;
+      int body = nt_ref(nt, o, "body"), n = 0;
+      const int *bs = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+      for (int i = 0; i < n; i++) {
+        if (nt_kind(nt, bs[i]) != NK_CallNode || nt_ref(nt, bs[i], "receiver") >= 0 || !sp_streq(nt_str(nt, bs[i], "name"), "include")) continue;
+        int ac = 0; const int *av = nt_call_args(nt, bs[i], &ac);
+        for (int a = 0; a < ac; a++) if (sp_streq(nt_str(nt, av[a], "name"), mod)) return 1;
+      }
+      if (nt_kind(nt, k) == NK_ClassNode && nt_ref(nt, o, "superclass") >= 0) sup = nt_str(nt, nt_ref(nt, o, "superclass"), "name");
+    }
+    int up = -1;
+    if (sup) NT_FOREACH_KIND(nt, NK_ClassNode, o) if (sp_streq(nt_str(nt, nt_ref(nt, o, "constant_path"), "name"), sup)) up = o;
+    k = up;
+  }
+  return 0;
+}
 static void tpo_mark_foreign_calls(Compiler *c, TpoEntry *ents, int nent) {
   const NodeTable *nt = c->nt;
   const int *par = nt_parents((NodeTable *)nt);
@@ -4793,6 +4824,7 @@ static void tpo_mark_foreign_calls(Compiler *c, TpoEntry *ents, int nent) {
       if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) continue;
       int ei = tpo_find(ents, nent, tpo_called_name(c, id));
       if (ei < 0 || ents[ei].foreign_called || !ents[ei].self_via) continue;
+      if (recv < 0 && ents[ei].uses_ivar && tpo_call_of_mixin(nt, par, id, ents[ei].name)) continue;
       if (tpo_call_foreign(nt, par, id, ents, nent)) { ents[ei].foreign_called = 1; more = 1; }
     }
   }
@@ -4933,15 +4965,15 @@ static int tpo_rewrite_stmts(Compiler *c, int stmts, int *sect, int in_top_body,
   return changed;
 }
 
-/* ---- main's own copy of a def that goes to Object for its ivars ----
+/* ---- the copies of a def that goes to Object for its ivars ----
  *
  *   def bump = @n += 1
- *   class K; def go = bump; end
- *   n.times { bump }              # -> `__main bump`
+ *   class K; def go = bump; end   # -> `__main bump`, K's own
+ *   n.times { bump }              # -> `__main bump`, the top level's
  *
- * Object's method finds the slot of @n by the class of its self at each run. A call of main's needs none of that: the
- * def as it was, whose @n is the top level's slot, stays beside it under a spaced name, and the calls that main makes
- * after it run that one. */
+ * Object's method finds the slot of @n by the class of its self at each run. A call whose self is known needs none of
+ * that: the def as it was stays beside it under a spaced name, once at the top level, whose @n is main's, and once in
+ * each class whose methods call it, whose @n is the class's. The calls that run after the def go to those. */
 static int tpo_rebinds_block(const NodeTable *nt, int call) {
   const char *cn = nt_str(nt, call, "name");
   int r = nt_ref(nt, call, "receiver");
@@ -4949,32 +4981,400 @@ static int tpo_rebinds_block(const NodeTable *nt, int call) {
                 sp_streq(cn, "define_singleton_method") || sp_streq(cn, "define") ||
                 (sp_streq(cn, "new") && r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r))));
 }
-typedef struct { const TpoEntry *ents; int nent; const char *name, *to; int blocks_ok, n; } TpoMainCalls;
-/* Count main's calls of w->name in subtree id, and with w->to give them that name */
-static void tpo_main_calls(NodeTable *nt, int id, TpoMainCalls *w) {
+/* One def the calls may leave Object's for: its statement i of root r; `inst` where a class's methods may too */
+typedef struct { int def, root, i; char inst; int ncls, first; char to[320]; } TpoCopied;   /* first: of its copies, in TpoCopies.cv */
+enum { TPO_CLASS_COPIES = 256 };   /* the classes one def is copied into; the calls of the others keep Object's */
+/* A copy made: of dv[d], in statements `at` (a class body's, or a root's for main) */
+typedef struct { int d, at, node, next; char side; char *cls; } TpoCopy;
+typedef struct {
+  NodeTable *nt;
+  const TpoEntry *ents; int nent;
+  TpoCopied *dv; int nd;
+  ANameHash names;   /* dv's, each at its index */
+  TpoCopy *cv; int nc, ccap;
+  struct TpoNames *t;
+  const int *par; int nn0;   /* the parents of the nodes the program came with */
+  int method_told;   /* the program asks a Method what tells the copy from the def, or binds it again */
+  int blocks_ok, hooks;   /* hooks: a class's making or a mixin runs a method of the program's */
+  /* where the calls being walked stand: root, the statement they run in or after, the class (NULL: main), its body */
+  int root, i; char *cls; int at;
+  char side;   /* 1: self is the class itself, in its body or a class method */
+} TpoCopies;
+static void tpo_copy_calls(TpoCopies *w, int id);
+static int tpo_class_may_name(struct TpoNames *t, const char *cls, const char *name);
+
+/* Does top-level or class body statement st run no code of the program's that could call a method: a def, a write of a
+   value no call makes, a class or module of such statements and declarations? */
+static int tpo_quiet_stmt(const NodeTable *nt, int st, int in_class) {
+  static const char *const words[] = { "attr", "attr_reader", "attr_writer", "attr_accessor", "private", "public", "protected",
+                                       "include", "extend", "private_constant", "private_class_method", "require", NULL };
+  NodeKind k = nt_kind(nt, st);
+  if (k == NK_DefNode || k == NK_AliasMethodNode || k == NK_SymbolNode || k == NK_StringNode || k == NK_IntegerNode ||
+      k == NK_FloatNode || k == NK_NilNode || k == NK_TrueNode || k == NK_FalseNode || nt_is_const_ref_kind(k)) return 1;
+  if (k == NK_ConstantWriteNode || k == NK_LocalVariableWriteNode || k == NK_InstanceVariableWriteNode || k == NK_GlobalVariableWriteNode)
+    return tpo_quiet_stmt(nt, nt_ref(nt, st, "value"), 0);
+  if (k == NK_ArrayNode) {
+    int n = 0; const int *es = nt_arr(nt, st, "elements", &n);
+    for (int i = 0; i < n; i++) if (!tpo_quiet_stmt(nt, es[i], 0)) return 0;
+    return 1;
+  }
+  if (k == NK_CallNode && in_class && nt_ref(nt, st, "receiver") < 0 && nt_ref(nt, st, "block") < 0 && str_in(nt_str(nt, st, "name"), words)) {
+    int n = 0; const int *av = nt_call_args(nt, st, &n);
+    for (int i = 0; i < n; i++) if (nt_kind(nt, av[i]) != NK_SelfNode && !tpo_quiet_stmt(nt, av[i], 0)) return 0;
+    return 1;
+  }
+  if (k != NK_ClassNode && k != NK_ModuleNode && k != NK_SingletonClassNode) return 0;
+  int sup = k == NK_ClassNode ? nt_ref(nt, st, "superclass") : -1, body = nt_ref(nt, st, "body"), n = 0;
+  if (sup >= 0 && !nt_is_const_ref_kind(nt_kind(nt, sup))) return 0;
+  if (body >= 0 && nt_kind(nt, body) != NK_StatementsNode) return 0;
+  const int *bs = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
+  for (int i = 0; i < n; i++) if (!tpo_quiet_stmt(nt, bs[i], 1)) return 0;
+  return 1;
+}
+/* Has def b run wherever a method def a of the same root, or one that statement a makes, can be called: written ahead
+   of it, or with nothing between the two that calls a method? */
+static int tpo_ran_by(const TpoCopies *w, int root, int a, int b) {
+  if (b <= a) return 1;
+  if (w->hooks) return 0;
+  int bn = 0; const int *bs = nt_arr(w->nt, nt_ref(w->nt, nt_root(w->nt, root), "statements"), "body", &bn);
+  for (int k = a; k < b; k++) if (k >= bn || !tpo_quiet_stmt(w->nt, bs[k], 0)) return 0;
+  return 1;
+}
+/* The hidden name call `name` runs by from here, its copy made where there is none; NULL to leave the call */
+static const char *tpo_copy_for(TpoCopies *w, const char *name) {
+  int d = name ? anh_find(&w->names, name) : -1;
+  if (d < 0 || w->dv[d].root != w->root || (w->cls && !w->dv[d].inst) || !tpo_ran_by(w, w->root, w->i, w->dv[d].i)) return NULL;
+  for (int k = w->dv[d].first; k >= 0; k = w->cv[k].next)
+    if ((w->cls ? w->cv[k].cls && w->cv[k].side == w->side && sp_streq(w->cv[k].cls, w->cls) : !w->cv[k].cls)) return w->dv[d].to;
+  if (w->cls && (w->dv[d].ncls >= TPO_CLASS_COPIES || tpo_class_may_name(w->t, w->cls, name))) return NULL;
+  if (w->cls) w->dv[d].ncls++;
+  int cp = nt_clone_subtree(w->nt, w->dv[d].def);
+  SP_VEC_ENSURE(w->cv, w->ccap, w->nc + 1, 8);
+  w->cv[w->nc++] = (TpoCopy){ d, w->at, cp, w->dv[d].first, w->side, w->cls ? sp_xstrdup(w->cls) : NULL };
+  w->dv[d].first = w->nc - 1;
+  nt_node_set_str(w->nt, cp, "name", w->dv[d].to);
+  if (w->cls && w->side) nt_node_set_ref(w->nt, cp, "receiver", fwd_new_node_like(w->nt, cp, "SelfNode"));
+  /* (its own calls, on the same self, from where the def stands) */
+  int i = w->i;
+  w->i = w->dv[d].i;
+  tpo_copy_calls(w, nt_ref(w->nt, cp, "parameters"));
+  tpo_copy_calls(w, nt_ref(w->nt, cp, "body"));
+  w->i = i;
+  return w->dv[d].to;
+}
+/* Is local variable write id's value a Method only ever called: each read of the name in the program its receiver, or
+   the block of a call? */
+static int tpo_method_only_called(const NodeTable *nt, const int *par, int nn0, int id) {
+  static const char *const calls[] = { "call", "()", "[]", "===", "yield", NULL };
+  const char *name = nt_str(nt, id, "name");
+  NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, r) {
+    if (!sp_streq(nt_str(nt, r, "name"), name)) continue;
+    int p = r < nn0 ? par[r] : -1;
+    if (p >= 0 && nt_kind(nt, p) == NK_BlockArgumentNode) continue;
+    if (p < 0 || nt_kind(nt, p) != NK_CallNode || nt_ref(nt, p, "receiver") != r || !str_in(nt_str(nt, p, "name"), calls)) return 0;
+  }
+  return 1;
+}
+/* The calls on this self in subtree id */
+static void tpo_copy_calls(TpoCopies *w, int id) {
+  NodeTable *nt = w->nt;
   if (id < 0) return;
   NodeKind k = nt_kind(nt, id);
-  if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode || k == NK_DefinedNode) return;
+  if (nt_is_scope_owner_kind(k) || k == NK_DefinedNode) return;
   if (!w->blocks_ok && (k == NK_BlockNode || k == NK_LambdaNode)) return;
-  if (k == NK_DefNode && nt_ref(nt, id, "receiver") < 0) {
-    int ei = tpo_find(w->ents, w->nent, nt_str(nt, id, "name"));
-    if (ei < 0 || w->ents[ei].foreign_called || tpo_should_promote(&w->ents[ei])) return;
-  }
-  else if (k == NK_DefNode && nt_kind(nt, nt_def_receiver(nt, nt_ref(nt, id, "receiver"))) != NK_SelfNode) return;
   int skip = -1;
   if (k == NK_CallNode) {
-    if (nt_ref(nt, id, "receiver") < 0 && sp_streq(nt_str(nt, id, "name"), w->name)) {
-      w->n++;
-      if (w->to) nt_node_set_str(nt, id, "name", w->to);
+    if (nt_ref(nt, id, "receiver") < 0) {
+      const char *to = tpo_copy_for(w, nt_str(nt, id, "name"));
+      if (to) nt_node_set_str(nt, id, "name", to);
     }
     if (tpo_rebinds_block(nt, id)) skip = nt_ref(nt, id, "block");
+    int r = nt_ref(nt, id, "receiver"), sn = 0;
+    if ((r < 0 || nt_kind(nt, r) == NK_SelfNode) && is_send_family(nt_str(nt, id, "name")) && !sp_streq(nt_str(nt, id, "name"), "public_send")) {
+      const int *sv = nt_call_args(nt, id, &sn);
+      const char *to = sn > 0 && nt_kind(nt, sv[0]) == NK_SymbolNode ? tpo_copy_for(w, nt_str(nt, sv[0], "value")) : NULL;
+      if (to) nt_node_set_str(nt, sv[0], "value", to);
+    }
   }
-  for (int i = 0; i < nt_num_refs(nt, id); i++) if (nt_ref_at(nt, id, i) != skip) tpo_main_calls(nt, nt_ref_at(nt, id, i), w);
+  /* (`&method(:m)`, or a local that is only called: all that is seen of the Method is its call. Any other is the
+     copy's too where the program asks none for what tells it from the def's.) */
+  int mc = k == NK_BlockArgumentNode ? nt_ref(nt, id, "expression") : -1, mn = 0;
+  if (k == NK_LocalVariableWriteNode && id < w->nn0) mc = nt_ref(nt, id, "value");
+  if (k == NK_CallNode && !w->method_told) mc = id;
+  if (mc >= 0 && nt_kind(nt, mc) == NK_CallNode && nt_ref(nt, mc, "receiver") < 0 && nt_name_is(nt, mc, SYM_METHOD) &&
+      (k != NK_LocalVariableWriteNode || tpo_method_only_called(nt, w->par, w->nn0, id))) {
+    const int *mv = nt_call_args(nt, mc, &mn);
+    const char *to = mn == 1 && nt_kind(nt, mv[0]) == NK_SymbolNode ? tpo_copy_for(w, nt_str(nt, mv[0], "value")) : NULL;
+    if (to) nt_node_set_str(nt, mv[0], "value", to);
+  }
+  for (int i = 0; i < nt_num_refs(nt, id); i++) if (nt_ref_at(nt, id, i) != skip) tpo_copy_calls(w, nt_ref_at(nt, id, i));
   for (int i = 0; i < nt_num_arrs(nt, id); i++)
-    for (int j = 0, n = 0; nt_arr_at(nt, id, i, &n) && j < n; j++) tpo_main_calls(nt, nt_arr_at(nt, id, i, &n)[j], w);
+    for (int j = 0, n = 0; nt_arr_at(nt, id, i, &n) && j < n; j++) tpo_copy_calls(w, nt_arr_at(nt, id, i, &n)[j]);
 }
-/* Does the subtree of a def hold what tells it from its copy: its self, its name, its frame, or a state of its own? */
-static int tpo_body_shows_copy(const NodeTable *nt, int id) {
+/* Does a statement of class or module body `body` make its later defs module functions, whose copies the module keeps
+   apart from what they call? */
+static int tpo_module_functions(const NodeTable *nt, int body) {
+  int n = 0; const int *bs = nt_arr(nt, body, "body", &n);
+  for (int i = 0; i < n; i++) if (nt_kind(nt, bs[i]) == NK_CallNode && nt_name_is(nt, bs[i], SYM_MODULE_FUNCTION)) return 1;
+  return 0;
+}
+/* The code of main's and of the classes' methods in subtree id. cls: the class or module id stands in, by its path
+   (NULL: main), `at` its body where it may take copies, or -1, and sclass: in its `class << self` */
+static void tpo_copy_code(TpoCopies *w, int id, const char *cls, int at, int sclass) {
+  NodeTable *nt = w->nt;
+  if (id < 0) return;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_SingletonClassNode) {
+    int body = nt_ref(nt, id, "body");
+    if (!cls || sclass || nt_kind(nt, nt_ref(nt, id, "expression")) != NK_SelfNode || body < 0) return;
+    for (int j = 0, n = 0; nt_kind(nt, body) == NK_StatementsNode && nt_arr(nt, body, "body", &n) && j < n; j++)
+      tpo_copy_code(w, nt_arr(nt, body, "body", &n)[j], cls, at, 1);
+    return;
+  }
+  if (k == NK_ClassNode || k == NK_ModuleNode) {
+    int cp = nt_ref(nt, id, "constant_path"), body = nt_ref(nt, id, "body");
+    const char *cn = nt_str(nt, cp, "name");
+    if (sclass || !cn || body < 0 || nt_kind(nt, body) != NK_StatementsNode) return;
+    char path[512];
+    if (snprintf(path, sizeof path, "%s::%s", cls ? cls : "", cn) >= (int)sizeof path) return;
+    int takes = nt_kind(nt, cp) == NK_ConstantReadNode && (cls || !(builtin_class_known(cn) || is_builtin_module_mixin_name(cn))) &&
+                !tpo_module_functions(nt, body);
+    for (int j = 0, n = 0; nt_arr(nt, body, "body", &n) && j < n; j++) tpo_copy_code(w, nt_arr(nt, body, "body", &n)[j], path, takes ? body : -1, 0);
+    return;
+  }
+  if (k == NK_DefNode) {
+    int rv = nt_ref(nt, id, "receiver");
+    if (rv >= 0 && nt_kind(nt, nt_def_receiver(nt, rv)) != NK_SelfNode) return;
+    if (cls) {
+      if (at < 0 || (sclass && rv >= 0)) return;
+      w->cls = (char *)cls, w->at = at, w->side = sclass || rv >= 0;
+    }
+    else {
+      int ei = rv < 0 ? tpo_find(w->ents, w->nent, nt_str(nt, id, "name")) : -1;
+      if (rv < 0 && (ei < 0 || w->ents[ei].foreign_called || tpo_should_promote(&w->ents[ei]))) return;
+      w->cls = NULL, w->at = -1, w->side = 0;
+    }
+    tpo_copy_calls(w, nt_ref(nt, id, "parameters"));
+    tpo_copy_calls(w, nt_ref(nt, id, "body"));
+    return;
+  }
+  /* (the code of the statement itself: main's, or the class's, which is self there) */
+  if (!cls || (at >= 0 && !sclass)) {
+    w->cls = (char *)cls, w->at = at, w->side = cls != NULL;
+    /* (a body runs as it stands: the def is ahead of the class, not only ahead of what calls its methods) */
+    int hooks = w->hooks;
+    w->hooks = 1;
+    tpo_copy_calls(w, id);
+    w->hooks = hooks;
+  }
+  /* the defs a word is given (`private def m`), and the classes and defs of a condition's arms */
+  if (cls && k == NK_CallNode && nt_ref(nt, id, "receiver") < 0) {
+    for (int i = 0, n = 0; nt_call_args(nt, id, &n) && i < n; i++) {
+      int a = nt_call_args(nt, id, &n)[i];
+      if (nt_kind(nt, a) == NK_DefNode) tpo_copy_code(w, a, cls, at, sclass);
+    }
+  }
+}
+/* The names of the program, read once for all the defs that may be copied */
+typedef struct TpoNames {
+  ANameHash top_defs, main_other;   /* the top-level defs' names; those main may find another method by */
+  ANameHash consts, nested_consts;  /* the constants the top level makes, and those a class or module does */
+  int main_any, any_made;           /* a name read at run time makes one, main's or a class's: any name may be so */
+  /* The classes and modules by the last part of their names, joined (up) with those that may share a chain with them:
+     a superclass, a mixin, another name of the same. Node 0 stands for any the source does not tell. */
+  ANameHash kin; int *up; char *any, *known; int nkin, kcap;   /* any: a method of a name read at run time; known: a class or module by itself */
+  struct { int kin; const char *name; } *bi; int nbi, bicap;    /* the builtins among them */
+  /* The names a class or module makes a method by, each with its first maker, chained */
+  ANameHash made; int *mfirst; int mcap;
+  struct { int kin, next; } *mk; int nmk, mkcap;
+} TpoNames;
+static int tpo_kin_top(TpoNames *t, int k) {
+  while (t->up[k] != k) { t->up[k] = t->up[t->up[k]]; k = t->up[k]; }
+  return k;
+}
+static int tpo_kin(TpoNames *t, const char *name) {
+  int k = name ? anh_find(&t->kin, name) : 0;
+  if (k >= 0) return k;
+  if (t->nkin >= t->kcap) {
+    t->kcap = t->kcap * 2;
+    t->up = sp_xrealloc(t->up, sizeof(int) * (size_t)t->kcap);
+    t->any = sp_xrealloc(t->any, (size_t)t->kcap);
+    t->known = sp_xrealloc(t->known, (size_t)t->kcap);
+  }
+  k = t->nkin++;
+  t->up[k] = k; t->any[k] = 0;
+  t->known[k] = builtin_class_known(name) || is_builtin_module_mixin_name(name);
+  if (t->known[k]) {
+    SP_VEC_ENSURE(t->bi, t->bicap, t->nbi + 1, 8);
+    t->bi[t->nbi].kin = k; t->bi[t->nbi++].name = name;
+  }
+  anh_add(&t->kin, name);
+  return k;
+}
+static void tpo_kin_join(TpoNames *t, int a, int b) { t->up[tpo_kin_top(t, a)] = tpo_kin_top(t, b); }
+/* Class k has a method of `name` (NULL: of any) */
+static void tpo_kin_makes(TpoNames *t, int k, const char *name) {
+  if (!name) { t->any[k] = 1; return; }
+  int m = anh_find(&t->made, name);
+  if (m < 0) {
+    m = t->made.n;
+    SP_VEC_ENSURE(t->mfirst, t->mcap, m + 1, 16);
+    t->mfirst[m] = -1;
+    anh_add(&t->made, name);
+  }
+  SP_VEC_ENSURE(t->mk, t->mkcap, t->nmk + 1, 16);
+  t->mk[t->nmk].kin = k; t->mk[t->nmk].next = t->mfirst[m];
+  t->mfirst[m] = t->nmk++;
+}
+/* The class whose self node id runs on, or whose method it is in: its kin node; 0 where a block may run on another;
+   -1 at the top level */
+static int tpo_kin_at(TpoNames *t, const NodeTable *nt, const int *par, int id) {
+  static const char *const walks[] = { "each", "each_with_index", "each_pair", "each_key", "each_value", "each_with_object", "each_slice",
+                                       "each_cons", "each_char", "map", "times", "upto", "downto", "step", "loop", "tap", "then", "zip", NULL };
+  for (int p = par[id]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_LambdaNode || (k == NK_BlockNode && !str_in(nt_str(nt, par[p], "name"), walks))) return 0;
+    if (k == NK_SingletonClassNode && nt_kind(nt, nt_ref(nt, p, "expression")) != NK_SelfNode) return 0;
+    if (k == NK_DefNode && nt_ref(nt, p, "receiver") >= 0 && nt_kind(nt, nt_def_receiver(nt, nt_ref(nt, p, "receiver"))) != NK_SelfNode) return 0;
+    if (k == NK_ClassNode || k == NK_ModuleNode) return tpo_kin(t, nt_str(nt, nt_ref(nt, p, "constant_path"), "name"));
+  }
+  return -1;
+}
+/* ...or that call id's receiver names */
+static int tpo_kin_of_call(TpoNames *t, const NodeTable *nt, const int *par, int id) {
+  int r = nt_ref(nt, id, "receiver");
+  if (r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r))) return tpo_kin(t, nt_str(nt, r, "name"));
+  if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) return 0;
+  int k = tpo_kin_at(t, nt, par, id);
+  return k < 0 ? 0 : k;
+}
+/* Join class k with what expression e names it to share a chain with */
+static void tpo_kin_join_expr(TpoNames *t, const NodeTable *nt, int k, int e) {
+  if (nt_kind(nt, e) == NK_SelfNode) return;
+  const char *n = nt_is_const_ref_kind(nt_kind(nt, e)) ? nt_str(nt, e, "name") : NULL;
+  if (n && sp_streq(n, "BasicObject")) t->any[k] = 1;   /* (Object's method is none of its) */
+  else if (n && is_object_base_name(n)) return;
+  else tpo_kin_join(t, k, n ? tpo_kin(t, n) : 0);
+}
+static void tpo_kin_read(TpoNames *t, const NodeTable *nt, const int *par) {
+  static const char *const mixes[] = { "include", "extend", "prepend", NULL };
+  static const NodeKind owners[] = { NK_ClassNode, NK_ModuleNode };
+  t->kcap = 16;
+  t->up = sp_xmalloc(sizeof(int) * 16); t->any = sp_xmalloc(16); t->known = sp_xmalloc(16);
+  t->up[0] = 0; t->any[0] = 0; t->known[0] = 1; t->nkin = 1;
+  anh_add(&t->kin, "");
+  for (int m = 0; m < 2; m++)
+    NT_FOREACH_KIND(nt, owners[m], id) {
+      int k = tpo_kin(t, nt_str(nt, nt_ref(nt, id, "constant_path"), "name")), sup = nt_ref(nt, id, "superclass");
+      t->known[k] = 1;
+      if (m == 0 && sup >= 0) tpo_kin_join_expr(t, nt, k, sup);
+    }
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, id) {
+    int v = nt_ref(nt, id, "value"), vk = nt_kind(nt, v);
+    if (!nt_is_const_ref_kind(vk)) continue;
+    int k = tpo_kin(t, nt_str(nt, id, "name"));
+    t->known[k] = 1;
+    tpo_kin_join_expr(t, nt, k, v);
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int ac = 0, from = 0; const int *av = nt_call_args(nt, id, &ac);
+    const char *nm = nt_str(nt, id, "name");
+    if (is_send_family(nm) && ac > 0 && nt_kind(nt, av[0]) == NK_SymbolNode) { nm = nt_str(nt, av[0], "value"); from = 1; }
+    if (!str_in(nm, mixes)) continue;
+    int k = tpo_kin_of_call(t, nt, par, id);
+    for (int i = from; i < ac; i++) tpo_kin_join_expr(t, nt, k, av[i]);
+  }
+  /* (a name that is neither a class of the source's nor a builtin's: what it holds is not told) */
+  for (int k = 1; k < t->nkin; k++) if (!t->known[k]) tpo_kin_join(t, k, 0);
+}
+static void tpo_name_put(ANameHash *h, const char *name) { if (name && !anh_has(h, name)) anh_add(h, name); }
+static void tpo_names_free(TpoNames *t) {
+  anh_free(&t->top_defs); anh_free(&t->main_other); anh_free(&t->consts); anh_free(&t->nested_consts);
+  anh_free(&t->kin); anh_free(&t->made);
+  free(t->up); free(t->any); free(t->known); free(t->mfirst); free(t->mk); free(t->bi);
+}
+static void tpo_names_read(const NodeTable *nt, const int *par, TpoNames *t) {
+  static const char *const changes[] = { "alias_method", "undef_method", "remove_method", NULL };
+  static const char *const makes[] = { "attr", "attr_reader", "attr_writer", "attr_accessor", "define_method", "define_singleton_method",
+                                       "def_delegator", "def_delegators", "def_instance_delegator", "def_instance_delegators",
+                                       "delegate", "instance_delegate", "class_eval", "module_eval", "instance_eval", "eval",
+                                       "const_set", NULL };
+  static const char *const records[] = { "Struct", "Data", NULL };
+  static const NodeKind cmakes[] = { NK_ClassNode, NK_ModuleNode, NK_ConstantWriteNode };
+  tpo_kin_read(t, nt, par);
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *name = nt_str(nt, d, "name");
+    int p = par[d];
+    while (p >= 0 && !nt_is_scope_owner_kind(nt_kind(nt, p))) p = par[p];
+    /* (`class << self`: the class's own) */
+    if (p >= 0 && nt_kind(nt, p) == NK_SingletonClassNode && nt_kind(nt, nt_ref(nt, p, "expression")) == NK_SelfNode) {
+      p = par[p];
+      while (p >= 0 && !nt_is_scope_owner_kind(nt_kind(nt, p))) p = par[p];
+    }
+    int cls = p >= 0 && (nt_kind(nt, p) == NK_ClassNode || nt_kind(nt, p) == NK_ModuleNode) &&
+              !is_object_base_name(nt_str(nt, nt_ref(nt, p, "constant_path"), "name"));
+    if (cls) tpo_kin_makes(t, tpo_kin_at(t, nt, par, d), name);
+    else if (p < 0 && nt_ref(nt, d, "receiver") < 0 && !anh_has(&t->top_defs, name)) tpo_name_put(&t->top_defs, name);
+    else tpo_name_put(&t->main_other, name);
+  }
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) tpo_name_put(&t->main_other, nt_str(nt, nt_ref(nt, a, "new_name"), "value"));
+  NT_FOREACH_KIND(nt, NK_UndefNode, u) {
+    int n = 0; const int *us = nt_arr(nt, u, "names", &n);
+    for (int i = 0; i < n; i++) tpo_name_put(&t->main_other, nt_str(nt, us[i], "value"));
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    int r = nt_ref(nt, id, "receiver"), ac = 0, change = str_in(nm, changes);
+    if (!change && !str_in(nm, makes) && !(r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode && str_in(nt_str(nt, r, "name"), records))) continue;
+    const int *av = nt_call_args(nt, id, &ac);
+    /* (a record's members are of a class no name tells) */
+    int kin = change || ac == 0 ? 0 : str_in(nm, makes) ? tpo_kin_of_call(t, nt, par, id) : 0;
+    for (int i = 0; i < ac; i++) {
+      NodeKind k = nt_kind(nt, av[i]);
+      if (k == NK_KeywordHashNode || (i > 0 && nt_name_is(nt, id, SYM_DEFINE_METHOD))) continue;
+      const char *sym = k == NK_SymbolNode ? nt_str(nt, av[i], "value") : NULL;
+      if (!change) tpo_kin_makes(t, kin, sym);
+      else if (sym) tpo_name_put(&t->main_other, sym);
+      else t->main_any = 1;
+    }
+  }
+  for (int k = 0; k < t->nkin; k++) if (t->any[k]) t->any_made = t->any[tpo_kin_top(t, k)] = 1;
+  for (int m = 0; m < 3; m++)
+    NT_FOREACH_KIND(nt, cmakes[m], id) {
+      int cp = m < 2 ? nt_ref(nt, id, "constant_path") : id, p = par[id];
+      while (p >= 0 && !nt_is_scope_owner_kind(nt_kind(nt, p))) p = par[p];
+      tpo_name_put(p >= 0 || nt_kind(nt, cp) == NK_ConstantPathNode ? &t->nested_consts : &t->consts, nt_str(nt, cp, "name"));
+    }
+}
+/* Is `name` the same constant read from the top level and from any class: a builtin class's or one the top level
+   makes, and no class or module makes one of the name? */
+static int tpo_const_is_top(const TpoNames *t, const char *name) {
+  return name && (builtin_class_known(name) || anh_has(&t->consts, name)) && !anh_has(&t->nested_consts, name);
+}
+/* May self in a method of class `cls`, a path, have a method of `name` ahead of Object's: one the program gives a class
+   or module of its chain or below it, or a builtin's? */
+static int tpo_class_may_name(TpoNames *t, const char *cls, const char *name) {
+  const char *last = cls;
+  for (const char *q; (q = strstr(last, "::")); ) last = q + 2;
+  int k = tpo_kin_top(t, tpo_kin(t, last)), odd = tpo_kin_top(t, 0) == k, m = anh_find(&t->made, name), builtin = odd;
+  if (builtin_instance_method_known("Module", name) || builtin_instance_method_known("Class", name)) return 1;
+  for (int j = m >= 0 ? t->mfirst[m] : -1; j >= 0; j = t->mk[j].next) {
+    int o = tpo_kin_top(t, t->mk[j].kin);
+    if (odd || o == k || o == tpo_kin_top(t, 0)) return 1;
+  }
+  if (t->any[k] || t->any[tpo_kin_top(t, 0)] || (odd && t->any_made)) return 1;
+  for (int j = 0; j < t->nbi; j++) {
+    if (tpo_kin_top(t, t->bi[j].kin) != k) continue;
+    builtin = 1;
+    if (builtin_instance_method_known(t->bi[j].name, name)) return 1;
+  }
+  return builtin && (name_is_enumerable_module_method(name) || is_comparable_module_method(name) ||
+                     builtin_instance_method_known("Struct", name) || builtin_instance_method_known("Data", name) ||
+                     builtin_instance_method_known("Exception", name));
+}
+/* Does the subtree of a def hold what tells it from its copy: its name, its frame, or a state of its own (1), or what
+   it looks up from where it is written (2, no copy for a class)? */
+static int tpo_body_shows_copy(const NodeTable *nt, const TpoNames *t, int id) {
   static const char *const names[] = {
     "__method__", "__callee__", "binding", "eval", "caller", "caller_locations", "enum_for", "to_enum", "method", "methods",
     "define_method", "define_singleton_method", "singleton_class", "extend", "freeze", "instance_eval", "instance_exec",
@@ -4982,20 +5382,32 @@ static int tpo_body_shows_copy(const NodeTable *nt, int id) {
     "remove_instance_variable", "require", "require_relative", "load", NULL };
   if (id < 0) return 0;
   NodeKind k = nt_kind(nt, id);
-  if (nt_is_scope_owner_kind(k) || k == NK_SelfNode || k == NK_SuperNode || k == NK_ForwardingSuperNode ||
+  if (nt_is_scope_owner_kind(k) || k == NK_SuperNode || k == NK_ForwardingSuperNode ||
       k == NK_AliasMethodNode || k == NK_UndefNode || k == NK_InterpolatedRegularExpressionNode || k == NK_FlipFlopNode) return 1;
+  /* (a constant or a class variable is looked up from where the def is written, not from the copy's class) */
+  const char *vn = nt_str(nt, id, "name");
+  if ((k == NK_ConstantReadNode && !tpo_const_is_top(t, vn)) || (vn && vn[0] == '@' && vn[1] == '@') || k == NK_ConstantWriteNode) return 2;
   if (k == NK_CallNode && nt_ref(nt, id, "receiver") < 0 && str_in(nt_str(nt, id, "name"), names)) return 1;
-  for (int i = 0, nr = nt_num_refs(nt, id); i < nr; i++) if (tpo_body_shows_copy(nt, nt_ref_at(nt, id, i))) return 1;
+  int worst = 0;
+  for (int i = 0, nr = nt_num_refs(nt, id); i < nr; i++) {
+    int s = tpo_body_shows_copy(nt, t, nt_ref_at(nt, id, i));
+    if (s == 1) return 1;
+    worst |= s;
+  }
   for (int i = 0, na = nt_num_arrs(nt, id); i < na; i++) {
     int n = 0; const int *a = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++) if (tpo_body_shows_copy(nt, a[j])) return 1;
+    for (int j = 0; j < n; j++) {
+      int s = tpo_body_shows_copy(nt, t, a[j]);
+      if (s == 1) return 1;
+      worst |= s;
+    }
   }
-  return 0;
+  return worst;
 }
 /* May a call of main's find another method than the program's one top-level def of the name: does the program change
    methods by a name read at run time, watch them, or give main a module or a method of its own? */
 static int tpo_main_methods_change(const NodeTable *nt, const int *par, int *blocks_ok) {
-  static const char *const changes[] = { "alias_method", "undef_method", "remove_method", "refine", "using", NULL };
+  static const char *const changes[] = { "refine", "using", NULL };
   static const char *const hooks[] = { "method_added", "singleton_method_added", "method_undefined", "method_removed", NULL };
   NT_FOREACH_KIND(nt, NK_DefNode, d) if (str_in(nt_str(nt, d, "name"), hooks)) return 1;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
@@ -5016,58 +5428,147 @@ static int tpo_main_methods_change(const NodeTable *nt, const int *par, int *blo
   }
   return 0;
 }
-/* Is top-level def d the one method of its name main can find? */
-static int tpo_main_only_def(const NodeTable *nt, const int *par, int d) {
-  const char *name = nt_str(nt, d, "name");
-  NT_FOREACH_KIND(nt, NK_DefNode, o) {
-    if (o == d || !sp_streq(nt_str(nt, o, "name"), name)) continue;
-    int p = par[o];
-    while (p >= 0 && !nt_is_scope_owner_kind(nt_kind(nt, p))) p = par[p];
-    if (p < 0 || (nt_kind(nt, p) != NK_ClassNode && nt_kind(nt, p) != NK_ModuleNode)) return 0;
-    if (is_object_base_name(nt_str(nt, nt_ref(nt, p, "constant_path"), "name"))) return 0;
+static void tpo_mark_owned(const NodeTable *nt, int id, int d, int *own) {
+  if (id < 0) return;
+  own[id] = d + 1;
+  for (int i = 0; i < nt_num_refs(nt, id); i++) tpo_mark_owned(nt, nt_ref_at(nt, id, i), d, own);
+  for (int i = 0, na = nt_num_arrs(nt, id); i < na; i++) {
+    int n = 0; const int *a = nt_arr_at(nt, id, i, &n);
+    for (int j = 0; j < n; j++) tpo_mark_owned(nt, a[j], d, own);
   }
-  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a)
-    if (sp_streq(nt_str(nt, nt_ref(nt, a, "new_name"), "value"), name)) return 0;
-  NT_FOREACH_KIND(nt, NK_UndefNode, u) {
-    int n = 0; const int *us = nt_arr(nt, u, "names", &n);
-    for (int i = 0; i < n; i++) if (sp_streq(nt_str(nt, us[i], "value"), name)) return 0;
-  }
-  return 1;
 }
-static void tpo_main_copies(NodeTable *nt, const int *par, const TpoEntry *ents, int nent) {
-  int blocks_ok = 1, ready = 0;
+/* Object's method is private: once its bare calls have gone to the copies, one that only calls on another receiver name
+   (`z.bump`, a class's own bump) can never run. Its body goes, whose reads and writes of the ivar by the class of self
+   would widen main's; the method stays, for what such a call raises. */
+static void tpo_drop_unrun(Compiler *c, const TpoCopies *w) {
+  NodeTable *nt = w->nt;
+  if (g_dump_load_record || g_opt_warn_widen || g_opt_emit_rbs || g_opt_emit_types) return;
+  ANameHash named = {0};
+  int ok = program_called_names(c, &named);
+  anh_free(&named);
+  if (!ok) return;
+  int nn = nt->count, *own = sp_xcalloc((size_t)nn, sizeof *own), *work = sp_xmalloc(sizeof(int) * (size_t)(w->nd + 1)), nw = 0;
+  char *live = sp_xcalloc((size_t)w->nd + 1, 1);
+  struct { int from, to; } *ev = NULL; int ne = 0, ecap = 0;
+#define TPO_USE(nm) do { \
+    const char *n_ = (nm); int d_ = n_ ? anh_find(&w->names, n_) : -1; \
+    if (d_ >= 0 && own[id] && own[id] - 1 != d_) { SP_VEC_ENSURE(ev, ecap, ne + 1, 16); ev[ne].from = own[id] - 1; ev[ne++].to = d_; } \
+    else if (d_ >= 0 && !own[id] && !live[d_]) { live[d_] = 1; work[nw++] = d_; } } while (0)
+  for (int d = 0; d < w->nd; d++) {
+    const TpoEntry *e = &w->ents[tpo_find(w->ents, w->nent, nt_str(nt, w->dv[d].def, "name"))];
+    if (e->is_public || e->sub_public || e->captured || pum_name_is_callback(e->name) ||
+        tpo_subtree_uses_ivar(nt, nt_ref(nt, w->dv[d].def, "parameters"))) { live[d] = 1; work[nw++] = d; }
+    tpo_mark_owned(nt, nt_ref(nt, w->dv[d].def, "body"), d, own);
+  }
+  const int *par = nt_parents(nt);
+  for (int id = 0; id < nn; id++) {
+    const SpNode *nd = &nt->nodes[id];
+    NodeKind k = nt_kind(nt, id);
+    if (!nd->kind || nt_is_lvar_kind(k) || nt_is_param_kind(k) || k == NK_BlockLocalVariableNode) continue;
+    int r = k == NK_CallNode ? nt_ref(nt, id, "receiver") : -1, other = r >= 0 && nt_kind(nt, r) != NK_SelfNode;
+    if (nd->name_sym && k != NK_DefNode && !other) TPO_USE(nt->sym_cstr[nd->name_sym]);
+    for (int j = 0; j < nd->ns; j++) {
+      const char *key = nd->s[j].key;
+      if (((k == NK_DefNode || other) && sp_streq(key, "name")) || sp_streq(key, "wname") || sp_streq(key, "locals")) continue;
+      TPO_USE(nd->s[j].val);
+    }
+    if (nt_implied_possible(nt, id)) {
+      NtImplied im[16];
+      int ni = nt_implied_calls(nt, id, im, 16);
+      for (int j = 0; j < ni && j < 16; j++) TPO_USE(im[j].name);
+    }
+    if (k == NK_SuperNode || k == NK_ForwardingSuperNode)
+      for (int p = par[id]; p >= 0; p = par[p]) if (nt_kind(nt, p) == NK_DefNode) { TPO_USE(nt_str(nt, p, "name")); break; }
+  }
+#undef TPO_USE
+  while (nw > 0) {
+    int d = work[--nw];
+    for (int j = 0; j < ne; j++) if (ev[j].from == d && !live[ev[j].to]) { live[ev[j].to] = 1; work[nw++] = ev[j].to; }
+  }
+  for (int d = 0; d < w->nd; d++) {
+    int body = nt_ref(nt, w->dv[d].def, "body"), n = 0;
+    if (live[d] || body < 0 || nt_kind(nt, body) != NK_StatementsNode || w->dv[d].first < 0) continue;
+    const int *bs = nt_arr(nt, body, "body", &n);
+    int *old = sp_xmalloc(sizeof(int) * (size_t)(n + 1));
+    memcpy(old, bs, sizeof(int) * (size_t)n);
+    int nil = fwd_new_node_like(nt, w->dv[d].def, "NilNode");
+    nt_node_set_arr(nt, body, "body", &nil, 1);
+    for (int j = 0; j < n; j++) nt_subtree_blank(nt, old[j]);
+    free(old);
+  }
+  free(own); free(work); free(live); free(ev);
+}
+static void tpo_copies(Compiler *c, const int *par, const TpoEntry *ents, int nent) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  TpoCopies w = { .nt = nt, .ents = ents, .nent = nent, .blocks_ok = 1 };
+  int cap = 0, ready = 0;
+  TpoNames names; memset(&names, 0, sizeof names);
+  w.t = &names; w.par = par; w.nn0 = nt->count;
+  static const char *const hooks[] = { "inherited", "included", "extended", "append_features", "extend_object", "const_added", NULL };
+  NT_FOREACH_KIND(nt, NK_DefNode, d) if (str_in(nt_str(nt, d, "name"), hooks)) w.hooks = 1;
+  static const char *const tells[] = { "unbind", "owner", "super_method", "hash", "eql?", "equal?", NULL };
+  NT_FOREACH_KIND(nt, NK_SymbolNode, y) if (str_in(nt_str(nt, y, "value"), tells)) w.method_told = 1;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int n = 0;
+    if (str_in(nt_str(nt, id, "name"), tells)) w.method_told = 1;
+    else if (str_in(nt_str(nt, id, "name"), (const char *const[]){ "define_method", "define_singleton_method", NULL }) && nt_call_args(nt, id, &n) && n > 1) w.method_told = 1;
+  }
   for (int r = 0; r < nt_nroots(nt); r++) {
     int stmts = nt_ref(nt, nt_root(nt, r), "statements"), bn = 0;
-    if (stmts < 0 || nt_kind(nt, stmts) != NK_StatementsNode) continue;
-    for (int i = 0; nt_arr(nt, stmts, "body", &bn) && i < bn; i++) {
-      int d = nt_arr(nt, stmts, "body", &bn)[i];
+    const int *bs = stmts >= 0 && nt_kind(nt, stmts) == NK_StatementsNode ? nt_arr(nt, stmts, "body", &bn) : NULL;
+    for (int i = 0; i < bn; i++) {
+      int d = bs[i];
       if (nt_kind(nt, d) != NK_DefNode || nt_ref(nt, d, "receiver") >= 0 || nt_int(nt, d, "kernel_def", 0)) continue;
       int ei = tpo_find(ents, nent, nt_str(nt, d, "name"));
       if (ei < 0 || !ents[ei].uses_ivar || ents[ei].has_def != 1 || !tpo_should_promote(&ents[ei])) continue;
-      if (!ready && tpo_main_methods_change(nt, par, &blocks_ok)) return;
+      if (!ready && tpo_main_methods_change(nt, par, &w.blocks_ok)) return;
+      if (!ready) tpo_names_read(nt, par, &names);
       ready = 1;
-      if (d >= nt->count || tpo_body_shows_copy(nt, nt_ref(nt, d, "body")) || tpo_body_shows_copy(nt, nt_ref(nt, d, "parameters")) ||
-          !tpo_main_only_def(nt, par, d)) continue;
-      char to[320];
-      if (snprintf(to, sizeof to, "__main %s", ents[ei].name) >= (int)sizeof to) continue;
-      TpoMainCalls w = { ents, nent, ents[ei].name, NULL, blocks_ok, 0 };
-      for (int j = i + 1; j < bn; j++) tpo_main_calls(nt, nt_arr(nt, stmts, "body", &bn)[j], &w);
-      if (!w.n) continue;
-      w.to = to;
-      for (int j = i + 1; j < bn; j++) tpo_main_calls(nt, nt_arr(nt, stmts, "body", &bn)[j], &w);
-      int cp = nt_clone_subtree(nt, d);
-      nt_node_set_str(nt, cp, "name", to);
-      tpo_main_calls(nt, nt_ref(nt, cp, "body"), &w);   /* (a def that calls itself) */
-      const int *bs = nt_arr(nt, stmts, "body", &bn);
-      int *out = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
-      memcpy(out, bs, sizeof(int) * (size_t)i);
-      out[i] = cp;
-      memcpy(out + i + 1, bs + i, sizeof(int) * (size_t)(bn - i));
-      nt_node_set_arr(nt, stmts, "body", out, bn + 1);
-      free(out);
-      i++;
+      const char *name = ents[ei].name;
+      if (names.main_any || anh_has(&names.main_other, name)) continue;
+      int b = tpo_body_shows_copy(nt, &names, nt_ref(nt, d, "body")), p = tpo_body_shows_copy(nt, &names, nt_ref(nt, d, "parameters"));
+      if (b == 1 || p == 1) continue;
+      SP_VEC_ENSURE(w.dv, cap, w.nd + 1, 8);
+      TpoCopied *e = &w.dv[w.nd];
+      *e = (TpoCopied){ d, r, i, !b && !p, 0, -1, "" };
+      if (snprintf(e->to, sizeof e->to, "__main %s", ents[ei].name) < (int)sizeof e->to) { w.nd++; anh_add(&w.names, name); }
     }
   }
+  for (int r = 0; w.nd && r < nt_nroots(nt); r++) {
+    int stmts = nt_ref(nt, nt_root(nt, r), "statements");
+    if (stmts < 0 || nt_kind(nt, stmts) != NK_StatementsNode) continue;
+    for (int i = 0, bn = 0; nt_arr(nt, stmts, "body", &bn) && i < bn; i++) {
+      w.root = r, w.i = i;
+      tpo_copy_code(&w, nt_arr(nt, stmts, "body", &bn)[i], NULL, -1, 0);
+    }
+  }
+  /* put the copies in: main's just ahead of the def (from the last, whose place the others do not move), a class's
+     at the head of its body */
+  for (int k = 0; k < w.nc; k++) {
+    if (!w.cv[k].cls) continue;
+    int bn = 0; const int *bs = nt_arr(nt, w.cv[k].at, "body", &bn);
+    int *out = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
+    out[0] = w.cv[k].node;
+    memcpy(out + 1, bs, sizeof(int) * (size_t)bn);
+    nt_node_set_arr(nt, w.cv[k].at, "body", out, bn + 1);
+    free(out);
+  }
+  for (int d = w.nd - 1; d >= 0; d--)
+    for (int k = w.dv[d].first; k >= 0; k = w.cv[k].next) {
+      if (w.cv[k].cls) continue;
+      int stmts = nt_ref(nt, nt_root(nt, w.dv[d].root), "statements"), bn = 0, at = w.dv[d].i;
+      const int *bs = nt_arr(nt, stmts, "body", &bn);
+      int *out = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
+      memcpy(out, bs, sizeof(int) * (size_t)at);
+      out[at] = w.cv[k].node;
+      memcpy(out + at + 1, bs + at, sizeof(int) * (size_t)(bn - at));
+      nt_node_set_arr(nt, stmts, "body", out, bn + 1);
+      free(out);
+    }
+  if (w.nc) tpo_drop_unrun(c, &w);
+  for (int k = 0; k < w.nc; k++) free(w.cv[k].cls);
+  free(w.cv); free(w.dv);
+  anh_free(&w.names); tpo_names_free(&names);
 }
 int desugar_top_public_object(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -5155,7 +5656,7 @@ int desugar_top_public_object(Compiler *c) {
   for (int i = 0; i < nent && !any; i++) any = tpo_should_promote(&ents[i]);
   if (!any) { free(ents); tpo_names_clear(); return 0; }
   int n0 = nt->count;
-  tpo_main_copies(nt, par, ents, nent);
+  tpo_copies(c, par, ents, nent);
   int changed = nt->count != n0;
   for (int r = 0; r < nt_nroots(nt); r++) {
     int sect = BVIS_PRIVATE;

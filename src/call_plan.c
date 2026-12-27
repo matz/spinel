@@ -36966,6 +36966,29 @@ static int ver_twin_reads_only(Compiler *c, const struct VerEntry *e) {
   }
   return 0;
 }
+/* The versions the copies guard entry e's arms run hold, each of its module's own history (guard_version_vis), where
+   the record cannot tell the class's chain (a mixin whose module it does not resolve): the arms read the cells of
+   those. A face's arm that raises names no copy: the entries of the same method on the class tell it. How many. */
+static int guard_arm_versions(Compiler *c, const struct VerEntry *e, ElabVersion *out) {
+  int n = 0;
+  for (int i = 0; i < c->nver_entries; i++) {
+    const struct VerEntry *o = &c->ver_entries[i];
+    if (o->scope < 0 || o->guard != VER_ENTRY_GUARD || o->cls != e->cls || o->sg != e->sg || !sp_streq(o->name, e->name)) continue;
+    int arms[VER_MAX_ARMS + 1], tests[VER_MAX_ARMS + 1], na = ver_entry_targets(c, o->scope, arms, tests);
+    for (int k = 0; k < na; k++) {
+      if (arms[k] < 0) continue;
+      const Scope *s = guard_body(c, arms[k]);
+      ElabVersion vs[VER_MAX_ARMS];
+      int nv = s->origin_module_ci > 0 ? elab_history_versions(c, s->origin_module_ci - 1, s->is_extend_copy ? 0 : s->is_cmethod, e->name, vs, VER_MAX_ARMS) : 0;
+      for (int j = 0; j < nv && n < VER_MAX_ARMS; j++) {
+        int seen = 0;
+        for (int q = 0; q < n && !seen; q++) seen = out[q].cell == vs[j].cell;
+        if (!seen) out[n++] = vs[j];
+      }
+    }
+  }
+  return n;
+}
 static int ver_cells_put(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   ElabVersion vs[VER_MAX_ARMS];
@@ -37028,6 +37051,7 @@ static int ver_cells_put(Compiler *c) {
     int mod = e->guard == VER_ENTRY_LAYER ? !lm->mixin_guarded : e->from && e->guard != VER_ENTRY_GUARD;
     int nv = e->guard == VER_ENTRY_HISTORY ? elab_history_versions(c, e->cls, e->sg, e->name, vs, VER_MAX_ARMS)
                            : elab_chain_versions(c, mod ? (lm ? lm->origin_module_ci : e->from) - 1 : e->cls, mod ? 0 : e->sg, e->name, vs, VER_MAX_ARMS);
+    if (nv < 0 && e->guard == VER_ENTRY_GUARD) nv = guard_arm_versions(c, e, vs);
     /* (a face's arm of a version whose visibility only the run tells reads
        its cell's visibility cell: written beside each version's write,
        with its def's visibility, and after each visibility word of the

@@ -30946,162 +30946,372 @@ const char *emit_method_dsend_entry_cls(Compiler *c, int mi, int cls, int *out_m
   if (out_max) *out_max = g_dt_cls[ix].tmax;
   return g_dt_cls[ix].name;
 }
+/* Read parameter k's storage slot, type, and String-handle flag. */
+static LocalVar *tramp_param_slot(Compiler *c, Scope *tm, int k, TyKind *pt, int *pt_h) {
+  LocalVar *pp = tm->pnames[k] ? scope_local(tm, tm->pnames[k]) : NULL;
+  if (!pp) { *pt = TY_INT; *pt_h = 0; return NULL; }
+  Repr pr = repr_of_slot(c, pp);
+  *pt = pr.as_ty;
+  *pt_h = pr.handle;
+  return pp;
+}
+
+/* Unbox or cast one positional trampoline argument from `slot` (boxed channel/argv)
+   or `args[idx]` (unboxed proc slot) to parameter `pp`'s C type. */
+static void tramp_emit_pos_arg(Compiler *c, LocalVar *pp, TyKind pt, int pt_h, int boxed_src,
+                               const char *slot, const char *idx, Buf *pb) {
+  if (bm_param_nil_ok(pp, pt)) emit_bm_param_nil_ok(pt, slot, idx, boxed_src, pb);
+  else if (boxed_src) emit_thunk_unbox(c, pt, pt_h, slot, pb);
+  else if (pt == TY_POLY) buf_puts(pb, slot);
+  else if (pt == TY_FLOAT) buf_printf(pb, "sp_poly_to_f(%s)", slot);
+  else if (pt == TY_SYMBOL) buf_printf(pb, "(sp_sym)args[%s]", idx);
+  /* a handle parameter (#6179) takes the caller's handle off the box;
+     the sp_int slot holds bytes */
+  else if (pt_h) buf_printf(pb, "sp_poly_as_strbuf(%s)", slot);
+  else if (proc_slot_is_ptr(pt)) { buf_puts(pb, "("); emit_ctype(c, pt, pb); buf_printf(pb, ")(uintptr_t)args[%s]", idx); }
+  else if (pt == TY_PROC) buf_printf(pb, "(sp_Proc *)(uintptr_t)args[%s]", idx);
+  else if (proc_slot_via_poly(c, pt)) emit_unbox_text(c, pt, slot, pb);
+  else buf_printf(pb, "args[%s]", idx);
+}
+
+/* Emit the keyword extraction, `**nil` refusal, positional arity check, and
+   `sp_kwargs_verify` prelude for a binding trampoline. */
+static void tramp_emit_kw_header(Compiler *c, Scope *tm, int shift, int np, int nreq, int nfixed,
+                                 int has_any_kw, const TrampSrc *src, Buf *pb) {
+  char last[64]; snprintf(last, sizeof last, src->wide_fmt, "argc-1");
+  if (has_any_kw) {
+    buf_printf(pb, "  sp_int _sp_haskw = argc > 0"
+                   " && (_sp_kwpos == 2 || (_sp_kwpos == 0 && argc > %d))"
+                   " && %s.tag == SP_TAG_OBJ"
+                   " && sp_poly_is_hash_kind(%s.cls_id);\n"
+                   "  sp_RbVal _sp_kwh = _sp_haskw ? %s : sp_box_nil(); ",
+               nreq, last, last, last);
+    emit_gc_root_var(c, TY_POLY, "_sp_kwh", pb);
+    buf_puts(pb, "\n  argc -= _sp_haskw;\n");
+  }
+  else if (scope_refuses_keywords(c, tm))
+    buf_printf(pb, "  if (_sp_kwpos == 2 && argc > 0 && sp_poly_length(%s) > 0)"
+                   " sp_raise_cls(\"ArgumentError\", \"no keywords accepted\");\n", last);
+  if (nreq > 0 || tm->rest_idx < 0) {
+    char kw[256];
+    scope_arity_kw_suffix(c, tm, kw, sizeof kw);
+    buf_puts(pb, "  ");
+    emit_arity_check(pb, "argc", nreq, tm->rest_idx >= 0 ? -1 : nfixed, kw);
+    buf_puts(pb, ";\n");
+  }
+  if (has_any_kw) {
+    buf_puts(pb, "  { static const char *const _pkw[] = {");
+    for (int k = shift; k < np; k++)
+      if (tm->pnames[k] && callee_param_is_declared_kwarg(c, tm, tm->pnames[k]))
+        buf_printf(pb, "\"%s\", ", tm->pnames[k]);
+    buf_puts(pb, "0}, *const _pkr[] = {");
+    for (int k = shift; k < np; k++)
+      if (tm->pnames[k] && callee_param_is_declared_kwarg(c, tm, tm->pnames[k]) &&
+          !(tm->pdefault && tm->pdefault[k] >= 0))
+        buf_printf(pb, "\"%s\", ", tm->pnames[k]);
+    buf_printf(pb, "0}, *const _pkn[] = {0};\n"
+                   "    sp_kwargs_verify(_sp_kwh, _pkw, _pkr, _pkn, %d); }\n", tm->kwrest_idx < 0);
+  }
+}
+
+/* Capture default-argument prelude and expression for parameter `k` in a
+   trampoline frame, binding `self` to the Method's receiver and forwarding
+   the saved block for class-method defaults. */
+static void tramp_emit_default_expr(Compiler *c, Scope *tm, const ScopeAbi *tm_abi, int k,
+                                    int takes_blk, const TrampSrc *src, const Buf *clsarg,
+                                    Buf *dpre, Buf *dexpr) {
+  CgPre sv_pre = cg_pre_enter(dpre, g_indent);
+  CgSelfBind sv_sb = { g_cg.self.self, g_cg.self.self_deref, g_cg.self.emitting_class_id };
+  /* The default's statements and value are spliced mid-line (after
+     `else { ` / `= `), so a `#line` directive from the emitter would
+     be a stray `#` token. */
+  int sv_lm = g_line_map; g_line_map = 0;
+  char sb[96];
+  if (tm_abi->takes_self) {
+    if (tm_abi->self_kind == SA_SELF_BOXED) snprintf(sb, sizeof sb, "%s", src->self_boxed);
+    else {
+      Buf st = {0};
+      emit_method_self_ctype(c, tm, &st);
+      size_t sl = st.p ? strlen(st.p) : 0;
+      while (sl > 0 && st.p[sl - 1] == ' ') sl--;
+      if (sl > 0 && st.p[sl - 1] == '*') snprintf(sb, sizeof sb, "((%.*s)%s)", (int)sl, st.p, src->self_raw);
+      else snprintf(sb, sizeof sb, "((sp_%s *)%s)", c->classes[tm->class_id].c_name, src->self_raw);
+      free(st.p);
+    }
+    (void)cg_self_bind(sb, tm_abi->self_deref, tm->class_id);
+  }
+  ArmDflt saved = takes_blk && tm->is_cmethod
+    ? arm_dflt_proc_enter(clsarg->p ? clsarg->p : "", tm, "_blk") : g_arm_dflt;
+  emit_arg_or_default(c, tm, k, -1, dexpr);
+  arm_dflt_leave(saved);
+  cg_pre_leave(sv_pre);
+  cg_self_unbind(sv_sb);
+  g_line_map = sv_lm;
+}
+
+/* Emit the `else { ... _a<j> = <default>; }` fallback for a missing keyword or
+   optional positional parameter. */
+static void tramp_emit_default_fallback(Compiler *c, LocalVar *pp, TyKind pt, int pt_h,
+                                        int hasdef, const Buf *dpre, const Buf *dexpr,
+                                        int j, Buf *pb) {
+  buf_puts(pb, ";\n  else { ");
+  if (hasdef && dpre->p) buf_puts(pb, dpre->p);
+  buf_printf(pb, "_a%d = ", j);
+  if (hasdef)
+    buf_puts(pb, dexpr->p ? dexpr->p : pt_h ? "NULL" : default_value_from_compiler(c, pt));
+  else
+    buf_puts(pb, bm_param_nil_ok(pp, pt) ? oint_nil(pt)
+               : pt == TY_RANGE ? "(sp_Range){0}"
+               : pt_h ? "NULL"
+               : default_value_from_compiler(c, pt));
+  buf_puts(pb, "; }\n");
+}
+
+/* Bind all parameters of a binding trampoline (`*rest`, `**kwrest`, declared
+   keywords, and positionals with defaults), rooting each bound value across
+   later defaults and clearing the poly arg channel afterwards. */
+static void tramp_emit_bound_params(Compiler *c, Scope *tm, const ScopeAbi *tm_abi, int shift,
+                                    int np, int boxed_src, int takes_blk, int has_any_kw,
+                                    int needs_slot, const TrampSrc *src, const Buf *clsarg, Buf *pb) {
+  int pd_base = g_ren.n;
+  for (int k = shift; k < np; k++) {
+    int j = k - shift;
+    char idx[64]; snprintf(idx, sizeof idx, "%d", j);
+    int npost = 0, need = j;
+    if (!shift) {
+      need = gathered_param_index(c, tm, k, "argc", idx, sizeof idx, &npost);
+      if (need < 0) need = strchr(idx, '-') ? -1 : j;
+    }
+    if (k == tm->rest_idx) {
+      char tail[32] = "";
+      if (npost > 0) snprintf(tail, sizeof tail, " - %d", npost);
+      char ith[32]; snprintf(ith, sizeof ith, src->wide_fmt, "_i");
+      buf_printf(pb, "  sp_PolyArray *_a%d = sp_PolyArray_new(); ", j);
+      emit_named_root(c, TY_POLY_ARRAY, "_a", j, pb);
+      buf_printf(pb, " for (sp_int _i = %d; _i < argc%s; _i++) sp_PolyArray_push(_a%d, %s);\n",
+                 j, tail, j, ith);
+      if (tm->pnames[k]) {
+        buf_printf(pb, "  sp_PolyArray *lv__a%d = _a%d;\n", j, j);
+        ren_push(tm->pnames[k], "_a%d", j);
+      }
+      continue;
+    }
+    TyKind pt; int pt_h;
+    LocalVar *pp = tramp_param_slot(c, tm, k, &pt, &pt_h);
+    if (k == tm->kwrest_idx) {
+      int any = kwrest_any_key(c, tm);
+      const char *hk = any ? "sp_PolyPolyHash" : "sp_SymPolyHash";
+      buf_printf(pb, "  %s *_a%d = %s_new(); ", hk, j, hk);
+      emit_named_root(c, any ? TY_POLY_POLY_HASH : TY_SYM_POLY_HASH, "_a", j, pb);
+      buf_printf(pb, " if (_sp_haskw) %s(_a%d, _sp_kwh);",
+                 any ? "sp_kw_merge_any" : "sp_kwrest_merge_poly", j);
+      for (int q = shift; q < np; q++)
+        if (tm->pnames[q] && callee_param_is_declared_kwarg(c, tm, tm->pnames[q]))
+          buf_printf(pb, any ? " sp_PolyPolyHash_delete(_a%d, sp_box_sym((sp_sym)%d));"
+                             : " sp_SymPolyHash_delete(_a%d, (sp_sym)%d);", j, comp_sym_intern(c, tm->pnames[q]));
+      buf_puts(pb, "\n");
+      if (tm->pnames[k]) {
+        buf_printf(pb, "  %s *lv__a%d = _a%d;\n", hk, j, j);
+        ren_push(tm->pnames[k], "_a%d", j);
+      }
+      continue;
+    }
+    char slot[96];
+    char *ie = NULL;
+    long ic = strtol(idx, &ie, 10);
+    if (!src->channel) snprintf(slot, sizeof slot, src->wide_fmt, idx);
+    else if (ie && !*ie && ic < SP_PROC_ARG_SLOTS) snprintf(slot, sizeof slot, src->slot_fmt, idx);
+    else if (ie && !*ie) proc_arg_ref((int)ic, slot, sizeof slot);
+    else if (tm->rest_idx >= 0 || np - shift > SP_PROC_ARG_SLOTS) snprintf(slot, sizeof slot, src->wide_fmt, idx);
+    else snprintf(slot, sizeof slot, src->slot_fmt, idx);
+
+    int is_kw = tm->pnames[k] && callee_param_is_declared_kwarg(c, tm, tm->pnames[k]);
+    Buf dpre = {0}, dexpr = {0};
+    int hasdef = tm->pdefault && tm->pdefault[k] >= 0;
+    if (hasdef) tramp_emit_default_expr(c, tm, tm_abi, k, takes_blk, src, clsarg, &dpre, &dexpr);
+
+    buf_puts(pb, "  ");
+    if (bm_param_nil_ok(pp, pt)) buf_puts(pb, oint_ctype(pt)); else emit_repr_ctype(c, repr_rendered(c, pt, pt_h), pb);
+    if (is_kw) {
+      char kv[96];
+      int ksym = comp_sym_intern(c, tm->pnames[k]);
+      snprintf(kv, sizeof kv, "sp_poly_index_poly(_sp_kwh, sp_box_sym((sp_sym)%d))", ksym);
+      buf_printf(pb, " _a%d;\n  if (_sp_haskw && sp_poly_has_key(_sp_kwh, sp_box_sym((sp_sym)%d))) _a%d = ",
+                 j, ksym, j);
+      if (bm_param_nil_ok(pp, pt)) emit_bm_param_nil_ok(pt, kv, NULL, 1, pb);
+      else if (thunk_param_ok(c, pt)) emit_thunk_unbox(c, pt, pt_h, kv, pb);
+      else emit_unbox_repr(c, repr_rendered(c, pt, pt_h), kv, pb);
+      tramp_emit_default_fallback(c, pp, pt, pt_h, hasdef, &dpre, &dexpr, j, pb);
+    } else {
+      if (need >= 0) buf_printf(pb, " _a%d;\n  if (argc > %d) _a%d = ", j, need, j);
+      else buf_printf(pb, " _a%d = ", j);
+      tramp_emit_pos_arg(c, pp, pt, pt_h, boxed_src, slot, idx, pb);
+      if (need < 0) buf_puts(pb, ";\n");
+      else tramp_emit_default_fallback(c, pp, pt, pt_h, hasdef, &dpre, &dexpr, j, pb);
+    }
+    free(dpre.p); free(dexpr.p);
+    /* Keep this bound parameter (including String Range ends and value-object
+       String fields) rooted across later defaults evaluated in this frame. */
+    if (ty_gc_holds_refs(c, pt)) {
+      char aname[24]; snprintf(aname, sizeof aname, "_a%d", j);
+      buf_puts(pb, "  ");
+      emit_gc_root_var_refs_h(c, pt, pt_h, aname, pb);
+      buf_puts(pb, "\n");
+    }
+    if (tm->pnames[k]) {
+      buf_puts(pb, "  ");
+      if (bm_param_nil_ok(pp, pt)) buf_puts(pb, oint_ctype(pt)); else emit_repr_ctype(c, repr_rendered(c, pt, pt_h), pb);
+      buf_printf(pb, " lv__a%d = _a%d;\n", j, j);
+      ren_push(tm->pnames[k], "_a%d", j);
+      if (pp && pp->is_cell) {
+        char crn[32]; snprintf(crn, sizeof crn, "_a%d", j);
+        emit_inlined_local_decl(c, pp, crn, pb, 1);
+        buf_printf(pb, "  (*_cell_%s) = _a%d;\n", crn, j);
+      }
+    }
+  }
+  g_ren.n = pd_base;
+  if (needs_slot)
+    buf_printf(pb, "  for (sp_int _i = 0; _i < argc%s && _i < %d; _i++) _sp_proc_poly_args[_i] = sp_box_nil();\n",
+               has_any_kw ? " + _sp_haskw" : "", SP_PROC_ARG_SLOTS);
+}
+
+/* Emit an indirect function-pointer call to the target (`with_self` selects
+   the self-passing ABI vs the self-less/class-method ABI). */
+static void tramp_emit_call_expr(Compiler *c, Scope *tm, int shift, int np, int takes_blk,
+                                 int scalar_ret, const TrampSrc *src, const Buf *clsarg,
+                                 const char *clslead, const char *args_text, int with_self, Buf *out) {
+  int has_args = np > shift || takes_blk;
+  buf_puts(out, "((");
+  if (scalar_ret) emit_method_ret_ctype(c, tm, out);
+  else buf_puts(out, "void");
+  buf_puts(out, " (*)(");
+  const char *sct = with_self ? bm_self_ctype(c, tm, shift) : NULL;
+  int has_lead = 0;
+  if (with_self) {
+    buf_puts(out, sct);
+    has_lead = 1;
+  } else if (clsarg->len) {
+    buf_puts(out, "sp_Class");
+    has_lead = 1;
+  }
+  if (has_args) {
+    for (int k = shift; k < np; k++) {
+      if (has_lead || k > shift) buf_puts(out, ", ");
+      LocalVar *pp = scope_local(tm, tm->pnames[k]);
+      if (pp && pp->type != TY_UNKNOWN) emit_slot_ctype(c, pp, out);
+      else emit_ctype(c, pp ? pp->type : TY_INT, out);
+    }
+    if (takes_blk) buf_puts(out, (has_lead || np > shift) ? ", sp_Proc *" : "sp_Proc *");
+  } else if (!has_lead) {
+    buf_puts(out, "void");
+  }
+  buf_printf(out, "))(uintptr_t)%s)(", src->fn);
+  if (with_self) {
+    if (src->bm) emit_bm_self_arg(sct, src->bm, out);
+    else if (strcmp(sct, "sp_RbVal") == 0) buf_puts(out, src->self_boxed);
+    else buf_printf(out, "(%s)(uintptr_t)%s", sct, src->self_raw);
+    if (has_args) buf_puts(out, ", ");
+  } else if (clsarg->len) {
+    buf_puts(out, clsarg->p);
+    if (has_args) buf_puts(out, clslead);
+  }
+  buf_puts(out, args_text);
+  buf_puts(out, ")");
+}
+
 static int tramp_emit(Compiler *c, Scope *tm, int shift, const char *fname, int boxed_src,
                       const TrampSrc *src, int self_cls, int *out_min, int *out_max) {
   const NodeTable *nt = c->nt;
   int np = tm->nparams;
-  ScopeAbi tm_abi = repr_scope_abi(c, (int)(tm - c->scopes));
-  /* (a target whose C function answers nothing, `initialize`, is called as
-     one: the direct-send entry may name it where a Method does not) */
+  int mi = (int)(tm - c->scopes);
+  ScopeAbi tm_abi = repr_scope_abi(c, mi);
   int scalar_ret = src->channel ? is_scalar_ret(repr_method_ret_ty(tm)) : !tm_abi.ret_void;
   if (out_min) *out_min = 0;
   if (out_max) *out_max = 0;
-  /* A proc call hands over whatever count its site has, so the binding is
-     a lambda body's: the count checked in CRuby's words, and each positional
-     laid out over the arguments by the count they are, as a gathered call
-     lays them out (gathered_param_index) -- an omitted optional filled from
-     its default, a rest given the surplus as one array read from the boxed
-     side-channel every proc call publishes, a post from the end. Bound one C
-     argument per slot, `m.to_proc.call(1, 2)` on `def r(*v)` read the
-     Integer as the array and crashed, `def o(a, b = 2)` called with one
-     answered from an unset b, and a wrong count went through unchecked. A
-     declared keyword parameter binds from the call's keyword hash, or takes
-     its default, and a `**kwrest` takes the keys none of them names. A
-     bound builtin's wrapper of a fixed count keeps the plain positional
-     binding. An argument past the channel's slots is read from the call's
-     wide store (sp_proc_arg), so any count binds. */
-  /* A bound builtin's wrapper of a fixed count is the thunk's to bind
-     as well (a boxed Method with String capture arms carrying its
-     original wrapper for a different receiver among them): its parameters are what the builtin takes, each converted
-     from its box and checked, and its C return (an Integer that may be nil,
-     a Float) may be one neither ABI stamp can carry. With no thunk,
-     `[a.method(:[])][0].call(0)` on an Integer Array, whose read answers
-     nil past the end, declined with NoMethodError. A boxed receiver's
-     wrapper (its receiver held in __bam_r[0]) is bound the same way: a
-     call of another count is the thunk's ArgumentError, where it declined
-     (`[1.method(:+)][0].call(2, 3)` under promote, where the Integer
-     receiver is boxed). */
+
   int fixed_boxed_wrapper = boxed_src && bam_is_wrapper(c, tm->idx) && tm->rest_idx < 0;
   int bind = !tm->cs_synth && (!bam_is_wrapper(c, tm->idx) || tm->rest_idx >= 0 || fixed_boxed_wrapper);
   int nreq = 0, nfixed = 0;
   for (int k = shift; k < np && bind; k++) {
     if (k == tm->rest_idx || k == tm->kwrest_idx) continue;
-    /* A hidden slot is not a Ruby argument. A lowered destructuring
-       parameter has an internal spelling too, but the parameter list
-       still binds it and its neighboring defaults still need binding. */
     const char *name = tm->pnames[k];
     if (!name || (!fixed_boxed_wrapper && name[0] == '_' && name[1] == '_' &&
                   !nt_param_binds(nt, nt_ref(nt, tm->def_node, "parameters"), name))) {
       bind = 0;
       break;
     }
-    if (callee_has_kwarg(c, tm, tm->pnames[k])) {
-      /* A declared keyword param is not positional: it binds from the
-         call's keyword hash and does not count against the positional
-         range. A parameter whose name merely collides with a keyword
-         (ambiguous positional binding) declines. */
-      if (callee_param_is_declared_kwarg(c, tm, tm->pnames[k])) continue;
-      bind = 0; break;
+    if (callee_has_kwarg(c, tm, name)) {
+      if (callee_param_is_declared_kwarg(c, tm, name)) continue;
+      bind = 0;
+      break;
     }
     nfixed++;
     if (!tm->pdefault || tm->pdefault[k] < 0) nreq++;
   }
-  /* Whether the target declares any keyword parameter, and whether one of
-     them is required. The binding trampoline takes the call's trailing
-     keyword hash off the positionals (see _sp_proc_kwpos) and binds each
-     keyword from it; the positional-only arm below cannot, so a required
-     keyword declines there. */
   int has_any_kw = tm->kwrest_idx >= 0, has_req_kw = 0;
   for (int k = shift; k < np; k++) {
     if (!tm->pnames[k] || !callee_param_is_declared_kwarg(c, tm, tm->pnames[k])) continue;
     has_any_kw = 1;
     if (!(tm->pdefault && tm->pdefault[k] >= 0)) has_req_kw = 1;
   }
-  /* a float/poly parameter, or the rest's surplus, reads back from the
-     boxed side-channel the call site publishes */
+  int tramp_declines = (!bind && tm->rest_idx >= 0) ||
+                       (!bind && (tm->kwrest_idx >= 0 || has_req_kw)) ||
+                       default_writes_body_local(c, tm);
+  if (boxed_src) {
+    for (int k = shift; k < np && !tramp_declines; k++) {
+      if (k == tm->rest_idx) continue;
+      LocalVar *pp = tm->pnames[k] ? scope_local(tm, tm->pnames[k]) : NULL;
+      if (!thunk_param_ok(c, pp ? pp->type : TY_INT)) tramp_declines = 1;
+    }
+    if (!bind && !bam_is_wrapper(c, tm->idx)) tramp_declines = 1;
+  }
+  int binds = (bind || (boxed_src && bam_is_wrapper(c, tm->idx))) && !tramp_declines;
+  /* A boxed thunk that would only raise is discarded; return early before
+     emitting prototypes, literals, or a body. */
+  if (boxed_src && !binds) return 0;
+
   int needs_slot = boxed_src || (bind && has_any_kw);
-  for (int k = shift; k < np; k++) {
+  for (int k = shift; k < np && !needs_slot; k++) {
     LocalVar *pp = scope_local(tm, tm->pnames[k]);
     TyKind pt = pp ? pp->type : TY_INT;
     if (pt == TY_POLY || pt == TY_FLOAT || (bind && (k == tm->rest_idx || proc_slot_via_poly(c, pt))))
       needs_slot = 1;
   }
-  if (!src->channel) needs_slot = 0;   /* (the arguments are argv's) */
+  if (!src->channel) needs_slot = 0;
   if (needs_slot && !g_cgp.needs_proc_poly_argslot) {
     g_cgp.needs_proc_poly_argslot = 1;
     buf_puts(&g_pbuf.proc_protos, "extern SP_TLS sp_RbVal _sp_proc_poly_args[SP_PROC_ARG_SLOTS];\n");
   }
-  /* The plain positional binding reads each parameter's slot from
-     `args[]` as if no rest were there, so a rest, a `**kwrest` or a
-     required keyword it would have to skip cannot ride it: handed the
-     keyword hash pointer (or an uninitialized register) as an Array, the
-     callee's prologue rooted it -- a SIGSEGV. Decline them. */
-  int mtp_rest_drops_tail = !bind && tm->rest_idx >= 0;
-  /* Build the trampoline into a LOCAL buffer, not directly into g_pbuf.procs.
-     A default with an inlined `proc { ... }` literal re-enters the proc
-     emitter while we are mid-emission; writing both straight into g_pbuf.procs
-     spliced the proc's function definition inside _mtp (an illegal C
-     nested function). The local buffer lets the nested proc append its
-     complete definition to g_pbuf.procs first; we append the trampoline after
-     it (both at file scope -- the same reason emit_fiber_new and the proc
-     literal emitter keep their bodies local). */
+
+  /* Build the trampoline into a LOCAL buffer so nested procs emitted from
+     defaults land in g_pbuf.procs ahead of this function. */
   int literals = fzl_mark();
-  Buf mtp_body; memset(&mtp_body, 0, sizeof mtp_body);
+  Buf mtp_body = {0};
   Buf *pb = &mtp_body;
   buf_printf(pb, src->sig, fname);
-  /* the class the call passes first, named before any default is spelled: a default of the method that reads
-     its receiving class (`v = new`) spells the class this names (cmethod_cls_token) */
   CgClassArg saved_arg = class_arg_enter();
   Buf clsarg = {0};
-  int mi = (int)(tm - c->scopes);
   const char *clslead = src->bm && self_cls >= 0
     ? emit_bound_cmethod_cls_arg(c, mi, self_cls, src->bm, &clsarg)
     : emit_cmethod_self_cls_arg(c, mi, self_cls, NULL, &clsarg);
   if (bind && tm->rest_idx >= 0) buf_puts(pb, "  SP_GC_SAVE();\n");
   buf_puts(pb, src->preamble);
-  /* (what a builtin matches as a Method's proc is no `$~` of the caller's: scope_match_is_callers) */
   if (strncmp(fname, "_mtp_", 5) == 0 && scope_match_is_callers(c, tm))
     buf_puts(pb, "  sp_re_frame _sp_rf SP_CLEANUP(sp_re_frame_pop); sp_re_frame_push(&_sp_rf);\n");
-  /* the block a `.call { }` or `.call(&b)` gave this call (_sp_proc_blk),
-     for a target that keeps a `&blk` parameter: passed on, or NULL -- left
-     out, the callee read an unset register as its block and crashed calling
-     it. Read first, before a default or the arity raise below can enter
-     another proc and set the channel for that call. */
   int takes_blk = tm_abi.has_blk_param;
   if (takes_blk) {
     if (src->channel) buf_printf(pb, "  sp_Proc *_blk = %s; %s = NULL;\n", src->blk, src->blk);
     else buf_printf(pb, "  sp_Proc *_blk = %s;\n", src->blk);
   }
-  /* A default (and any block it inlines) binds its names through the
-     METHOD scope's locals (`lv_<p>`), which the method prologue would
-     have declared. This separate function has no prologue, so declare
-     them here. */
   emit_callee_local_decls(c, tm, pb);
-  /* The call's keyword flag (_sp_proc_kwpos) and, for a target without a
-     `&blk`, its block channel are consumed here, first thing, whatever this
-     trampoline goes on to do: a count or `**nil` refusal below raises, and a
-     flag or block still set then belonged to the next body entered without
-     one -- a `2` made a Method called with a trailing Hash bind it as
-     keywords, a block reached the next `&b` proc. */
   if (src->channel) {
     buf_printf(pb, "  int _sp_kwpos = %s; %s = 0; (void)_sp_kwpos;\n", src->kwpos, src->kwpos);
     if (!takes_blk) buf_printf(pb, "  %s = NULL;\n", src->blk);
-  }
-  else {
+  } else {
     buf_printf(pb, "  int _sp_kwpos = %s; (void)_sp_kwpos;\n", src->kwpos);
     if (!takes_blk) buf_printf(pb, "  (void)%s;\n", src->blk);
   }
-  /* The wrapper of a bound builtin keeps the plain positional binding
-     (bind == 0), but a BINOP wrapper (`__bam_r <op> __bam_a`) has a real
-     operand parameter, so a zero-argument proc call read the padding as
-     the operand (`arr.method(:[]).to_proc.call()` answered `arr[0]` where
-     CRuby raises ArgumentError), as the direct `.call` route refuses it;
-     a unary wrapper has none (its own args pass through unlisted) and is
-     not judged. */
-  /* A boxed [] wrapper has one operand slot even when its receiver
-     accepts a start and length. Check the bound receiver before the
-     wrapper ABI, and send the slice through the same helper as a
-     directly called Method. Hash#[] still takes exactly one key. */
   if (src->channel && bam_binop_wrapper(c, mi) && bam_poly_wrapper(c, mi) &&
       sp_streq(bam_builtin_sym(c, mi, ""), "[]")) {
     buf_puts(pb, "  if (argc != 1) {\n"
@@ -31114,408 +31324,75 @@ static int tramp_emit(Compiler *c, Scope *tm, int shift, const char *fname, int 
                  "    if (recv.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(recv.cls_id)) sp_raise_arity(argc, 1, 1, NULL);\n"
                  "    if (argc < 1) sp_raise_arity(argc, 1, 2, NULL);\n"
                  "  }\n");
-  }
-  else if (bam_binop_wrapper(c, tm->idx)) {
+  } else if (bam_binop_wrapper(c, tm->idx)) {
     buf_puts(pb, "  if (argc < 1) ");
     emit_arity_raise(pb, "argc", 1, 2, NULL);
     buf_puts(pb, ";\n");
   }
-  /* The per-site trampoline binds one C argument per parameter, reading
-     `args[k - shift]` and, for a boxed one, the channel and past its slots
-     the call's wide store: every proc call hands over slots for each of its
-     arguments, so a signature of any width binds, and a rest takes every
-     argument past the others. */
-  if (takes_blk) buf_puts(pb, "  SP_GC_ROOT(_blk);\n");
-  /* A default that writes a method-scope local the body reads cannot be
-     answered from this trampoline frame either: the body reads its own
-     slot, so the trampoline's write never lands. Decline it as the rest
-     shapes above are declined. */
-  /* A `**kwrest` target cannot ride the fixed positional cast at all: the
-     bind==0 arm below reads the kwrest slot straight from `args[]`, which
-     no proc call fills, so a bare
-     `m.to_proc.call(1)` read an uninitialized register as the
-     sp_SymPolyHash* and the callee dereferenced it -- a SIGSEGV. Decline
-     it as the rest-tail shapes above are declined. */
-  int tramp_declines = mtp_rest_drops_tail || (!bind && (tm->kwrest_idx >= 0 || has_req_kw)) ||
-                       default_writes_body_local(c, tm);
-  if (boxed_src) {
-    /* the thunk converts every parameter from a boxed value; a kind it
-       cannot check declines the whole thunk (see thunk_param_ok) */
-    for (int k = shift; k < np && !tramp_declines; k++) {
-      if (k == tm->rest_idx) continue;
-      LocalVar *pp = tm->pnames[k] ? scope_local(tm, tm->pnames[k]) : NULL;
-      if (!thunk_param_ok(c, pp ? pp->type : TY_INT)) tramp_declines = 1;
-    }
-    /* a bound builtin's wrapper rides the plain positional arm on the boxed
-       call as it does on a direct one: its self is _m->self and each
-       forwarded argument a slot in the channel, which is all the arm reads */
-    if (!bind && !bam_is_wrapper(c, tm->idx)) tramp_declines = 1;
-  }
+  if (takes_blk) { buf_puts(pb, "  "); emit_gc_root_var(c, TY_PROC, "_blk", pb); buf_puts(pb, "\n"); }
+
   if (tramp_declines) {
     buf_puts(pb, "  sp_raise_cls(\"NoMethodError\", \"undefined method 'call' for an instance of Method\");\n");
     buf_puts(pb, src->channel ? "  return 0;\n}\n" : "  return sp_box_nil();\n}\n");
-  }
-  else {
-  /* the plain positional arm binds `args[k]` to the parameter after self:
-     a bound builtin's wrapper of a fixed count has nothing else to take,
-     so a call of another count is CRuby's ArgumentError at it */
-  if (!bind && bam_is_wrapper(c, tm->idx)) {
-    nreq = nfixed = np - shift;
-    if (nreq > 0 || tm->rest_idx < 0) {
-      buf_puts(pb, "  ");
-      emit_arity_check(pb, "argc", nreq, nfixed, NULL);
-      buf_puts(pb, ";\n");
+  } else {
+    if (!bind && bam_is_wrapper(c, tm->idx)) {
+      nreq = nfixed = np - shift;
+      if (nreq > 0 || tm->rest_idx < 0) {
+        buf_puts(pb, "  ");
+        emit_arity_check(pb, "argc", nreq, nfixed, NULL);
+        buf_puts(pb, ";\n");
+      }
     }
-  }
-  if (bind) {
-    /* The trailing argument is keywords when the call site passed it as
-       keywords (_sp_proc_kwpos); a caller that does not say has a trailing
-       Hash past the required positionals taken as keywords, as a proc
-       prologue does. */
-    char last[64]; snprintf(last, sizeof last, src->wide_fmt, "argc-1");
-    if (has_any_kw)
-      buf_printf(pb, "  sp_int _sp_haskw = argc > 0"
-                     " && (_sp_kwpos == 2 || (_sp_kwpos == 0 && argc > %d))"
-                     " && %s.tag == SP_TAG_OBJ"
-                     " && sp_poly_is_hash_kind(%s.cls_id);\n"
-                     "  sp_RbVal _sp_kwh = _sp_haskw ? %s : sp_box_nil();"
-                     " SP_GC_ROOT_RBVAL(_sp_kwh);\n"
-                     "  argc -= _sp_haskw;\n", nreq, last, last, last);
-    /* a `**nil` target refuses keywords the call passes as keywords */
-    else if (scope_refuses_keywords(c, tm))
-      buf_printf(pb, "  if (_sp_kwpos == 2 && argc > 0 && sp_poly_length(%s) > 0)"
-                     " sp_raise_cls(\"ArgumentError\", \"no keywords accepted\");\n", last);
-    /* CRuby names the required keywords in a positional-count error */
-    if (nreq > 0 || tm->rest_idx < 0) {
-      char kw[256];
-      scope_arity_kw_suffix(c, tm, kw, sizeof kw);
-      buf_puts(pb, "  ");
-      emit_arity_check(pb, "argc", nreq, tm->rest_idx >= 0 ? -1 : nfixed, kw);
-      buf_puts(pb, ";\n");
+    if (bind) {
+      tramp_emit_kw_header(c, tm, shift, np, nreq, nfixed, has_any_kw, src, pb);
+      tramp_emit_bound_params(c, tm, &tm_abi, shift, np, boxed_src, takes_blk, has_any_kw, needs_slot, src, &clsarg, pb);
     }
-    /* a required keyword the hash lacks is CRuby's `missing keyword`, and
-       with no **kwrest to take them, a key naming no keyword is its
-       `unknown keyword`, both before any default runs */
-    if (has_any_kw) {
-      buf_puts(pb, "  { static const char *const _pkw[] = {");
-      for (int k = shift; k < np; k++)
-        if (tm->pnames[k] && callee_param_is_declared_kwarg(c, tm, tm->pnames[k]))
-          buf_printf(pb, "\"%s\", ", tm->pnames[k]);
-      buf_puts(pb, "0}, *const _pkr[] = {");
-      for (int k = shift; k < np; k++)
-        if (tm->pnames[k] && callee_param_is_declared_kwarg(c, tm, tm->pnames[k]) &&
-            !(tm->pdefault && tm->pdefault[k] >= 0))
-          buf_printf(pb, "\"%s\", ", tm->pnames[k]);
-      buf_printf(pb, "0}, *const _pkn[] = {0};\n"
-                     "    sp_kwargs_verify(_sp_kwh, _pkw, _pkr, _pkn, %d); }\n", tm->kwrest_idx < 0);
-    }
-    int _pd_base = g_ren.n;
+    Buf args = {0};
     for (int k = shift; k < np; k++) {
-      int j = k - shift;
-      /* the argument index by the count the call passes: a post from the
-         end, a required after a leading optional ahead of it; a wrapper's
-         arguments are its parameters after the receiver */
-      char idx[64]; snprintf(idx, sizeof idx, "%d", j);
-      int npost = 0, need = j;
-      if (!shift) {
-        need = gathered_param_index(c, tm, k, "argc", idx, sizeof idx, &npost);
-        if (need < 0) need = strchr(idx, '-') ? -1 : j;
-      }
-      if (k == tm->rest_idx) {
-        char tail[32] = "";
-        if (npost > 0) snprintf(tail, sizeof tail, " - %d", npost);
-        char ith[32]; snprintf(ith, sizeof ith, src->wide_fmt, "_i");
-        buf_printf(pb, "  sp_PolyArray *_a%d = sp_PolyArray_new(); SP_GC_ROOT(_a%d);"
-                       " for (sp_int _i = %d; _i < argc%s; _i++)"
-                       " sp_PolyArray_push(_a%d, %s);\n", j, j, j, tail, j, ith);
-        if (tm->pnames[k]) {
-          buf_printf(pb, "  sp_PolyArray *lv__a%d = _a%d;\n", j, j);
-          ren_push(tm->pnames[k], "_a%d", j);
-        }
-        continue;
-      }
-      LocalVar *pp = scope_local(tm, tm->pnames[k]);
-      Repr pr = pp ? repr_of_slot(c, pp) : (Repr){ .as_ty = TY_INT };
-      TyKind pt = pr.as_ty;
-      int pt_h = pr.handle;
-      if (k == tm->kwrest_idx) {
-        /* the keys no declared keyword takes, in the hash the rest is: of
-           any key when some call may bring one that is no Symbol */
-        int any = kwrest_any_key(c, tm);
-        const char *hk = any ? "sp_PolyPolyHash" : "sp_SymPolyHash";
-        buf_printf(pb, "  %s *_a%d = %s_new(); SP_GC_ROOT(_a%d);"
-                       " if (_sp_haskw) %s(_a%d, _sp_kwh);", hk, j, hk, j,
-                   any ? "sp_kw_merge_any" : "sp_kwrest_merge_poly", j);
-        for (int q = shift; q < np; q++)
-          if (tm->pnames[q] && callee_param_is_declared_kwarg(c, tm, tm->pnames[q]))
-            buf_printf(pb, any ? " sp_PolyPolyHash_delete(_a%d, sp_box_sym((sp_sym)%d));"
-                               : " sp_SymPolyHash_delete(_a%d, (sp_sym)%d);", j, comp_sym_intern(c, tm->pnames[q]));
-        buf_puts(pb, "\n");
-        if (tm->pnames[k]) {
-          buf_printf(pb, "  %s *lv__a%d = _a%d;\n", hk, j, j);
-          ren_push(tm->pnames[k], "_a%d", j);
-        }
-        continue;
-      }
-      /* (an index past the channel's slots, or one counted from the end of
-         a call of any count, reads the call's wide store past them) */
-      char slot[96];
-      char *ie = NULL;
-      long ic = strtol(idx, &ie, 10);
-      if (!src->channel) snprintf(slot, sizeof slot, src->wide_fmt, idx);
-      else if (ie && !*ie && ic < SP_PROC_ARG_SLOTS) snprintf(slot, sizeof slot, src->slot_fmt, idx);
-      else if (ie && !*ie) proc_arg_ref((int)ic, slot, sizeof slot);
-      else if (tm->rest_idx >= 0 || np - shift > SP_PROC_ARG_SLOTS) snprintf(slot, sizeof slot, src->wide_fmt, idx);
-      else snprintf(slot, sizeof slot, src->slot_fmt, idx);
-      /* A declared keyword parameter binds from the keyword hash, never
-         from a positional slot, which may belong to a rest array
-         (`def m(a, *r, c: 3)` called `call(1, 2, 9)`). */
-      int is_kw = tm->pnames[k] && callee_param_is_declared_kwarg(c, tm, tm->pnames[k]);
-      /* A non-literal default is evaluated in this generated frame too: its
-         helper statements are captured so the `if (argc > j)` else-branch
-         runs them (inside the function body, where the roots live), and
-         `self` is the Method's receiver so an ivar/implicit-self default
-         reads the right object. Earlier parameters are aliased to `_a%d`
-         below, so a default reading one resolves. */
-      Buf dpre = {0}, dexpr = {0};
-      int hasdef = tm->pdefault && tm->pdefault[k] >= 0;
-      if (hasdef) {
-        CgPre sv_pre2 = cg_pre_enter(&dpre, g_indent);
-        CgSelfBind sv_sb2 = { g_cg.self.self, g_cg.self.self_deref, g_cg.self.emitting_class_id };
-        /* The default's statements and value are spliced mid-line (after
-           `else { ` / `= `), so a `#line` directive from the emitter would
-           be a stray `#` token -- the same reason codegen_fold.c disables
-           the line map inside its statement-expression splices. */
-        int sv_lm2 = g_line_map; g_line_map = 0;
-        char sb[96];
-        /* Key off the TARGET being an object-bound instance method, not
-           the syntactic receiver: a bare `method(:m)` in an instance
-           method names no receiver but binds the enclosing self, so its
-           ivar-reading default still has to read `_m->self`. A class
-           method and a top-level def have no self to read. */
-        if (tm_abi.takes_self) {
-          if (tm_abi.self_kind == SA_SELF_BOXED) snprintf(sb, sizeof sb, "%s", src->self_boxed);
-          else {
-            /* (self as the method's signature types it: a reopened
-               builtin's is the builtin's own pointer, sp_Random for
-               Random, whose class's C name names no type) */
-            Buf st = {0};
-            emit_method_self_ctype(c, tm, &st);
-            size_t sl = st.p ? strlen(st.p) : 0;
-            while (sl > 0 && st.p[sl - 1] == ' ') sl--;
-            if (sl > 0 && st.p[sl - 1] == '*') snprintf(sb, sizeof sb, "((%.*s)%s)", (int)sl, st.p, src->self_raw);
-            else snprintf(sb, sizeof sb, "((sp_%s *)%s)", c->classes[tm->class_id].c_name, src->self_raw);
-            free(st.p);
-          }
-          (void)cg_self_bind(sb, tm_abi.self_deref, tm->class_id);
-        }
-        /* A default in the trampoline sees the saved block. The
-           proc form's own block parameter lives in another function. */
-        ArmDflt saved = takes_blk && tm->is_cmethod
-          ? arm_dflt_proc_enter(clsarg.p ? clsarg.p : "", tm, "_blk") : g_arm_dflt;
-        emit_arg_or_default(c, tm, k, -1, &dexpr);
-        arm_dflt_leave(saved);
-        cg_pre_leave(sv_pre2);
-        cg_self_unbind(sv_sb2);
-        g_line_map = sv_lm2;
-      }
-      buf_puts(pb, "  ");
-      /* a parameter that takes nil is declared as the oint it binds */
-      if (bm_param_nil_ok(pp, pt)) buf_puts(pb, oint_ctype(pt)); else emit_repr_ctype(c, repr_rendered(c, pt, pt_h), pb);
-      if (is_kw) {
-        char kv[96];
-        int ksym = comp_sym_intern(c, tm->pnames[k]);
-        snprintf(kv, sizeof kv, "sp_poly_index_poly(_sp_kwh, sp_box_sym((sp_sym)%d))", ksym);
-        buf_printf(pb, " _a%d;\n  if (_sp_haskw && sp_poly_has_key(_sp_kwh, sp_box_sym((sp_sym)%d))) _a%d = ",
-                   j, ksym, j);
-        if (bm_param_nil_ok(pp, pt)) emit_bm_param_nil_ok(pt, kv, NULL, 1, pb);
-        else if (thunk_param_ok(c, pt)) emit_thunk_unbox(c, pt, pt_h, kv, pb);
-        else emit_unbox_repr(c, repr_rendered(c, pt, pt_h), kv, pb);
-        buf_puts(pb, ";\n  else { ");
-        if (hasdef) {
-          if (dpre.p) buf_puts(pb, dpre.p);
-          buf_printf(pb, "_a%d = %s; }\n", j, dexpr.p ? dexpr.p : pt_h ? "NULL" : default_value_from_compiler(c, pt));
-        }
-        else buf_printf(pb, "_a%d = %s; }\n", j, bm_param_nil_ok(pp, pt) ? oint_nil(pt) : pt == TY_RANGE ? "(sp_Range){0}" : pt_h ? "NULL" : default_value_from_compiler(c, pt));
-      }
+      if (k > shift) buf_puts(&args, ", ");
+      TyKind pt; int pt_h;
+      LocalVar *pp = tramp_param_slot(c, tm, k, &pt, &pt_h);
+      if (bind && k == tm->kwrest_idx && pt == TY_POLY)
+        buf_printf(&args, "sp_box_obj(_a%d, %s)", k - shift,
+                   kwrest_any_key(c, tm) ? "SP_BUILTIN_POLY_POLY_HASH" : "SP_BUILTIN_SYM_POLY_HASH");
+      else if (bind)
+        buf_printf(&args, "_a%d", k - shift);
       else {
-        /* a post, read from the end, is there once the count is judged */
-        if (need >= 0) buf_printf(pb, " _a%d;\n  if (argc > %d) _a%d = ", j, need, j);
-        else buf_printf(pb, " _a%d = ", j);
-        if (bm_param_nil_ok(pp, pt)) emit_bm_param_nil_ok(pt, slot, idx, boxed_src, pb);
-        else if (boxed_src) emit_thunk_unbox(c, pt, pt_h, slot, pb);   /* the boxed value, checked */
-        else if (pt == TY_POLY) buf_puts(pb, slot);
-        else if (pt == TY_FLOAT) buf_printf(pb, "sp_poly_to_f(%s)", slot);
-        else if (pt == TY_SYMBOL) buf_printf(pb, "(sp_sym)args[%s]", idx);
-        /* a handle parameter (#6179) takes the caller's handle off the box;
-           the sp_int slot holds bytes */
-        else if (pt_h) buf_printf(pb, "sp_poly_as_strbuf(%s)", slot);
-        else if (proc_slot_is_ptr(pt)) { buf_puts(pb, "("); emit_ctype(c, pt, pb); buf_printf(pb, ")(uintptr_t)args[%s]", idx); }
-        else if (pt == TY_PROC) buf_printf(pb, "(sp_Proc *)(uintptr_t)args[%s]", idx);
-        else if (proc_slot_via_poly(c, pt)) emit_unbox_text(c, pt, slot, pb);
-        else buf_printf(pb, "args[%s]", idx);
-        if (need < 0) buf_puts(pb, ";\n");
-        else {
-          buf_puts(pb, ";\n  else { ");
-          if (dpre.p) buf_puts(pb, dpre.p);
-          buf_printf(pb, "_a%d = ", j);
-          if (hasdef) buf_puts(pb, dexpr.p ? dexpr.p : pt_h ? "NULL" : default_value_from_compiler(c, pt));
-          else buf_puts(pb, bm_param_nil_ok(pp, pt) ? oint_nil(pt) : pt == TY_RANGE ? "(sp_Range){0}" : pt_h ? "NULL" : default_value_from_compiler(c, pt));
-          buf_puts(pb, "; }\n");
-        }
-      }
-      free(dpre.p); free(dexpr.p);
-      /* Keep this default (and any earlier one) alive across the LATER
-         parameters' defaults: each is evaluated in this same frame and
-         may allocate, and the destination `_a%d` is otherwise reachable
-         from nothing. The transient `dpre` temp is rooted only until the
-         `else` block above ends, which is too short a life. */
-      if (needs_root(pt) && !comp_ty_value_obj(c, pt)) {
-        buf_puts(pb, "  ");
-        emit_named_root_h(c, pt, pt_h, "_a", j, pb);
-        buf_puts(pb, "\n");
-      }
-      if (tm->pnames[k]) {
-        buf_puts(pb, "  ");
-        if (bm_param_nil_ok(pp, pt)) buf_puts(pb, oint_ctype(pt)); else emit_repr_ctype(c, repr_rendered(c, pt, pt_h), pb);
-        buf_printf(pb, " lv__a%d = _a%d;\n", j, j);
-        ren_push(tm->pnames[k], "_a%d", j);
-        /* A parameter a later default's nested proc closes over is read
-           through a heap cell named for the RENAMED parameter; allocate
-           it here and seed it from the alias, as the method prologue's
-           emit_cell_decl does from the C parameter. */
-        if (pp && pp->is_cell) {
-          char crn[32]; snprintf(crn, sizeof crn, "_a%d", j);
-          emit_inlined_local_decl(c, pp, crn, pb, 1);
-          buf_printf(pb, "  (*_cell_%s) = _a%d;\n", crn, j);
-        }
+        char sl[48], ix[16];
+        proc_arg_ref(k - shift, sl, sizeof sl);
+        snprintf(ix, sizeof ix, "%d", k - shift);
+        tramp_emit_pos_arg(c, pp, pt, pt_h, 0, sl, ix, &args);
       }
     }
-    g_ren.n = _pd_base;
-    /* the channel is consumed, as a lambda body leaves it */
-    if (needs_slot)   /* (never with argv: see needs_slot) */
-      buf_printf(pb, "  for (sp_int _i = 0; _i < argc%s && _i < 16; _i++) _sp_proc_poly_args[_i] = sp_box_nil();\n",
-                 bind && has_any_kw ? " + _sp_haskw" : "");
-  }
-  /* The call expression. The syntactic presence of a receiver does not
-     say whether the Method bound a self: `Klass.method(:cm)` names a
-     receiver but binds NULL (a class method's C ABI is self-less, like a
-     top-level def), while a bare `method(:im)` has no receiver but IS
-     bound to the enclosing instance. Pick the self-ful/self-less arm from
-     the persisted `recv_bound` flag, exactly as the `.call` path does, so
-     a class-method `.to_proc` does not pass NULL as argument 0 (shifting
-     every parameter) and a bare instance-method one does not drop self.
-     The unused arm still has to compile: both are generic fn casts, as in
-     `.call`. */
-  Buf args = {0};
-  for (int k = shift; k < np; k++) {
-    if (k > shift) buf_puts(&args, ", ");
-    LocalVar *pp = scope_local(tm, tm->pnames[k]);
-    Repr pr = pp ? repr_of_slot(c, pp) : (Repr){ .as_ty = TY_INT };
-    TyKind pt = pr.as_ty;
-    int pt_h = pr.handle;
-    if (bind && k == tm->kwrest_idx && pt == TY_POLY)
-      buf_printf(&args, "sp_box_obj(_a%d, %s)", k - shift,
-                 kwrest_any_key(c, tm) ? "SP_BUILTIN_POLY_POLY_HASH" : "SP_BUILTIN_SYM_POLY_HASH");
-    else if (bind) buf_printf(&args, "_a%d", k - shift);
-    else if (pt == TY_POLY) { char ref[48]; buf_puts(&args, proc_arg_ref(k - shift, ref, sizeof ref)); }
-    else if (bm_param_nil_ok(pp, pt)) {
-      char sl[48], ix[16];
-      proc_arg_ref(k - shift, sl, sizeof sl);
-      snprintf(ix, sizeof ix, "%d", k - shift);
-      emit_bm_param_nil_ok(pt, sl, ix, 0, &args);
+    if (takes_blk) buf_puts(&args, np > shift ? ", _blk" : "_blk");
+    const char *at = args.p ? args.p : "";
+    Buf cb = {0};
+    if (src->recv_bound) {
+      Buf selfc = {0}, selfless = {0};
+      tramp_emit_call_expr(c, tm, shift, np, takes_blk, scalar_ret, src, &clsarg, clslead, at, 1, &selfc);
+      tramp_emit_call_expr(c, tm, shift, np, takes_blk, scalar_ret, src, &clsarg, clslead, at, 0, &selfless);
+      buf_printf(&cb, "%s ? %s : %s", src->recv_bound, selfc.p, selfless.p);
+      free(selfc.p); free(selfless.p);
+    } else {
+      tramp_emit_call_expr(c, tm, shift, np, takes_blk, scalar_ret, src, &clsarg, clslead, at, src->recv_bound_static, &cb);
     }
-    else if (pt == TY_FLOAT) { char ref[48]; buf_printf(&args, "sp_poly_to_f(%s)", proc_arg_ref(k - shift, ref, sizeof ref)); }
-    else if (pt == TY_SYMBOL) buf_printf(&args, "(sp_sym)args[%d]", k - shift);
-    else if (pt_h) { char ref[48]; buf_printf(&args, "sp_poly_as_strbuf(%s)", proc_arg_ref(k - shift, ref, sizeof ref)); }
-    else if (proc_slot_is_ptr(pt)) {
-      buf_puts(&args, "(");
-      emit_ctype(c, pt, &args);
-      buf_printf(&args, ")(uintptr_t)args[%d]", k - shift);
+    free(args.p);
+    if (scalar_ret) {
+      buf_puts(pb, "  ");
+      emit_method_ret_ctype(c, tm, pb);
+      buf_printf(pb, " _r = %s;\n", cb.p ? cb.p : "");
+      buf_printf(pb, "  %s", src->ret_sink);
+      emit_boxed_ret_call(c, tm, "_r", pb);
+      buf_puts(pb, ";\n");
+    } else {
+      buf_printf(pb, "  %s;\n", cb.p ? cb.p : "");
+      buf_printf(pb, "  %ssp_box_nil();\n", src->ret_sink);
     }
-    else if (pt == TY_PROC) buf_printf(&args, "(sp_Proc *)(uintptr_t)args[%d]", k - shift);
-    else buf_printf(&args, "args[%d]", k - shift);
+    buf_printf(pb, "%s}\n", src->ret_tail);
+    free(cb.p);
   }
-  if (takes_blk) buf_puts(&args, np > shift ? ", _blk" : "_blk");
-  Buf selfc = {0}, selfless = {0};
-  buf_puts(&selfc, "((");
-  if (scalar_ret) emit_method_ret_ctype(c, tm, &selfc);
-  else buf_puts(&selfc, "void");
-  { const char *sct = bm_self_ctype(c, tm, shift);
-    buf_printf(&selfc, " (*)(%s", sct);
-    for (int k = shift; k < np; k++) {
-      buf_puts(&selfc, ", ");
-      LocalVar *pp = scope_local(tm, tm->pnames[k]);
-      /* the target's own C parameter type: an oint slot included */
-      if (pp && pp->type != TY_UNKNOWN) emit_slot_ctype(c, pp, &selfc); else emit_ctype(c, pp ? pp->type : TY_INT, &selfc);
-    }
-    if (takes_blk) buf_puts(&selfc, ", sp_Proc *");
-    buf_printf(&selfc, "))(uintptr_t)%s)(", src->fn);
-    if (src->bm) emit_bm_self_arg(sct, src->bm, &selfc);
-    else if (strcmp(sct, "sp_RbVal") == 0) buf_puts(&selfc, src->self_boxed);
-    else buf_printf(&selfc, "(%s)(uintptr_t)%s", sct, src->self_raw); }
-  if (np > shift || takes_blk) buf_puts(&selfc, ", ");
-  buf_puts(&selfc, args.p ? args.p : "");
-  buf_puts(&selfc, ")");
-  buf_puts(&selfless, "((");
-  if (scalar_ret) emit_method_ret_ctype(c, tm, &selfless);
-  else buf_puts(&selfless, "void");
-  buf_puts(&selfless, " (*)(");
-  /* an inherited class method reading its class runs on the one the
-     Method was taken from (`Sub.method(:make).to_proc`): passed first, where
-     it had been left out and every argument read one slot off */
-  if (clsarg.len) buf_puts(&selfless, np > shift || takes_blk ? "sp_Class, " : "sp_Class");
-  if (np > shift || takes_blk) {
-    for (int k = shift; k < np; k++) {
-      if (k > shift) buf_puts(&selfless, ", ");
-      LocalVar *pp = scope_local(tm, tm->pnames[k]);
-      /* the target's own C parameter type: an oint slot included */
-      if (pp && pp->type != TY_UNKNOWN) emit_slot_ctype(c, pp, &selfless); else emit_ctype(c, pp ? pp->type : TY_INT, &selfless);
-    }
-    if (takes_blk) buf_puts(&selfless, np > shift ? ", sp_Proc *" : "sp_Proc *");
-  }
-  else if (!clsarg.len) buf_puts(&selfless, "void");
-  buf_printf(&selfless, "))(uintptr_t)%s)(", src->fn);
-  if (clsarg.len) {
-    buf_puts(&selfless, clsarg.p);
-    if (np > shift || takes_blk) buf_puts(&selfless, clslead);
-  }
-  buf_puts(&selfless, args.p ? args.p : "");
-  buf_puts(&selfless, ")");
-  Buf cb = {0};
-  if (src->recv_bound) buf_printf(&cb, "%s ? %s : %s", src->recv_bound, selfc.p, selfless.p);
-  else buf_puts(&cb, src->recv_bound_static ? selfc.p : selfless.p);
-  free(args.p); free(selfc.p); free(selfless.p);
-  if (scalar_ret) {
-    buf_puts(pb, "  ");
-    emit_method_ret_ctype(c, tm, pb);
-    buf_printf(pb, " _r = %s;\n", cb.p ? cb.p : "");
-    buf_printf(pb, "  %s", src->ret_sink);
-    emit_boxed_ret_call(c, tm, "_r", pb);
-    buf_puts(pb, ";\n");
-  }
-  else {
-    buf_printf(pb, "  %s;\n", cb.p ? cb.p : "");
-    buf_printf(pb, "  %ssp_box_nil();\n", src->ret_sink);
-  }
-  buf_printf(pb, "%s}\n", src->ret_tail);
-  free(cb.p);
-  }
-  /* A declined trampoline also prepared the receiving class.
-     Restore the enclosing call before either publishing or dropping it. */
   free(clsarg.p);
   class_arg_leave(saved_arg);
-  /* The completed trampoline goes to g_pbuf.procs after any nested proc
-     definition emitted while building it (see mtp_body above). A thunk that
-     would only raise is worth nothing: drop it. */
-  int binds = (bind || (boxed_src && bam_is_wrapper(c, tm->idx))) && !tramp_declines;
-  if (boxed_src && !binds) {
-    fzl_unwind(literals);
-    free(mtp_body.p);
-    return 0;
-  }
-  /* The thunk and its defaults survive an enclosing call trial. A
-     later Method cache hit will not emit their operands again. */
   fzl_publish(literals);
   buf_puts(&g_pbuf.procs, mtp_body.p ? mtp_body.p : "");
   free(mtp_body.p);

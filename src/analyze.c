@@ -16816,8 +16816,8 @@ static int desugar_std_stream_bare_output(Compiler *c) {
     /* putc takes one character, which $stdout.putc writes */
     if (is_putc && (argc != 1 || nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK))) continue;
     if ((is_print || is_printf) && argc == 0) continue;
-    /* a splat or block argument to puts / print is left to the emitter */
-    if ((is_puts || is_print) && nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK)) continue;
+    /* a block argument to puts / print is left to the emitter */
+    if ((is_puts || is_print) && nt_argv_has(nt, argv, argc, NT_ARG_BLOCK)) continue;
     /* p hands back its argument (several: an Array of them); a splat is
        left to the emitter, which refuses it */
     if (is_p) {

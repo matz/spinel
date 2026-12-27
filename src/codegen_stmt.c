@@ -1163,8 +1163,8 @@ void refuse_unredirected_output(Compiler *c, int id) {
   if (!prints || !std_stream_assigned(c, "$stdout")) return;
   if (cplan_kernel_owned(c, id, g_cg.self.ie_class_id, g_cg.self.emitting_class_id) || std_stream_bare_call_own(c, id, name)) return;
   char msg[200];
-  snprintf(msg, sizeof msg, "%s%s while the program reassigns $stdout (puts, print, printf and p"
-           " without a splat or block argument write through it)", name,
+  snprintf(msg, sizeof msg, "%s%s while the program reassigns $stdout (puts, print and printf without"
+           " a block argument write through it, and p without a splat too)", name,
            sp_streq(name, "print") && argc == 0 ? " with no argument" : "");
   unsupported(c, id, msg);
 }

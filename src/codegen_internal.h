@@ -1321,6 +1321,7 @@ int scope_cannot_collect(Compiler *c, int si);
 int call_cannot_collect(Compiler *c, int n);
 int poll_pure_loop(Compiler *c, int id);
 int poll_chunk_loop(Compiler *c, int id);
+int poll_chunk_body(Compiler *c, int body);
 int poll_pred_quiet(Compiler *c, int pred);
 /* the passes a chunked loop runs between two polls (poll_chunk_loop) */
 #define SP_SIG_CHUNK 1024

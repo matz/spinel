@@ -520,6 +520,12 @@ int poll_chunk_loop(Compiler *c, int id) {
   if (nt_loop_post(nt, id) || poll_has_loop(nt, pred) || poll_has_loop(nt, body)) return 0;
   return poll_pure_node(c, pred, 0, 1) && (body < 0 || poll_pure_node(c, body, 0, 1));
 }
+/* May a loop that runs `body`, a block's, poll once per SP_SIG_CHUNK passes: a body as poll_chunk_loop asks for? */
+int poll_chunk_body(Compiler *c, int body) {
+  if (g_promote_mode || !sig_polls() || g_cgp.uses_threads || g_cgp.uses_finalizers) return 0;
+  (void)poll_pure_method(c, 0);
+  return body < 0 || (!poll_has_loop(c->nt, body) && poll_pure_node(c, body, 0, 1));
+}
 /* ---- methods that cannot collect ----
    A method whose body only reads and writes Integers, Floats, booleans and
    pointers to the program's objects (locals, instance variables, attribute

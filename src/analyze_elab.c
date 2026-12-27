@@ -18647,6 +18647,12 @@ int elab_own_removed_at(Compiler *c, int cls, const char *name, LoadPoint p) {
 int elab_own_undef_at(Compiler *c, int cls, const char *name, LoadPoint p) {
   return lr_own_gone_at(c, cls, name, p, LR_UNDEF);
 }
+int elab_own_has_undef_only(Compiler *c, int cls, const char *name) {
+  if (!c->lrec || !name) return 1;
+  const LrHist *h = lr_hist(c->lrec, cls, 0, name, 0);
+  for (int i = 0; h && i < h->n; i++) if (h->v[i].kind == LR_UNDEF) return 1;
+  return 0;
+}
 int elab_name_may_be_gone(Compiler *c, const char *name) {
   return !c->lrec || !name || anh_has(&c->lrec->gone_names, name);
 }

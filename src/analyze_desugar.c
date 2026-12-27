@@ -43150,27 +43150,26 @@ static int bi_receivers_all_answer(const char *cls, const char *nm) {
       (!builtin_instance_method_known("String", nm) || !builtin_instance_method_known("Symbol", nm))) return 0;
   return any;
 }
-/* What bi_root_defines answered for the names a pass asked: one answer per
+/* What bi_root_defs answered for the names a pass asked: one answer per
    name while the pass's node table stands (the program's defs are all there
    before the copies are made). Held by the pass that asks. */
 typedef struct { char *name[64]; unsigned char ans[64]; int n; } BiRoots;
 static void bi_roots_free(BiRoots *br) { for (int i = 0; i < br->n; i++) free(br->name[i]); }
+enum { BI_ROOT_DEF = 1, BI_ROOT_OPEN = 2 };   /* a def of the name; one of them in a body of Object or Kernel */
 
 /* does the program define nm at the top level, or in a body of Object or
    Kernel? CRuby's lookup reaches such a def after the receiver's class and
    the mixed-in module, ahead of Object's and Kernel's builtin method */
 static int def_at_top_level(const NodeTable *nt, int n0, int def);
-static int bi_root_defines(const NodeTable *nt, BiRoots *br, const char *nm) {
+static int bi_root_defs(const NodeTable *nt, BiRoots *br, const char *nm) {
   for (int i = 0; i < br->n; i++) if (sp_streq(br->name[i], nm)) return br->ans[i];
-  int o = 0;
+  BiSeen seen = { NULL, 0 };
+  int o = bi_body_defines(nt, "", "Object", nm, &seen) || bi_body_defines(nt, "", "Kernel", nm, &seen)
+        ? BI_ROOT_DEF | BI_ROOT_OPEN : 0;
+  bi_seen_free(&seen);
   for (int id = 0; id < nt->count && !o; id++)
     if (nt_kind(nt, id) == NK_DefNode && nt_ref(nt, id, "receiver") < 0 && nt_str(nt, id, "name") &&
-        sp_streq(nt_str(nt, id, "name"), nm) && def_at_top_level(nt, nt->count, id)) o = 1;
-  if (!o) {
-    BiSeen seen = { NULL, 0 };
-    o = bi_body_defines(nt, "", "Object", nm, &seen) || bi_body_defines(nt, "", "Kernel", nm, &seen);
-    bi_seen_free(&seen);
-  }
+        sp_streq(nt_str(nt, id, "name"), nm) && def_at_top_level(nt, nt->count, id)) o = BI_ROOT_DEF;
   /* a copy: the node a name came from may be renamed later in the pass */
   if (br->n < 64 && (br->name[br->n] = sp_xstrdup(nm))) br->ans[br->n++] = o;
   return o;
@@ -43191,6 +43190,8 @@ int an_builtin_enum_item_call(const NodeTable *nt, int id) {
 
 static int bi_keeps_receiverless(const NodeTable *nt, BiRoots *br, const char *cls, int own, const char *nm) {
   if (is_enum_helper_name(nm)) return 1;
+  /* A def in a body of Kernel or Object is a method of the receiver, whose self it reads */
+  if (own && (bi_root_defs(nt, br, nm) & BI_ROOT_OPEN)) return 0;
   /* In a copy of the program's own method, a top-level def answers a
      receiverless call the receiver's class has no method for -- it is a
      private method of Object, which an Integer inherits -- so the call
@@ -43206,7 +43207,7 @@ static int bi_keeps_receiverless(const NodeTable *nt, BiRoots *br, const char *c
      (a receiver class with no builtin method of the name): such a call
      stays as it was */
   if (object_public_method_name(nm))
-    return !own || (!bi_receivers_all_answer(cls, nm) && bi_root_defines(nt, br, nm) && !own_chain_defines(nt, cls, nm));
+    return !own || (!bi_receivers_all_answer(cls, nm) && bi_root_defs(nt, br, nm) && !own_chain_defines(nt, cls, nm));
   if (own && own_chain_defines(nt, cls, nm)) return 0;
   return !bi_receiver_answers(cls, nm);
 }

@@ -5160,22 +5160,20 @@ static SP_O0_INLINE SP_UNUSED int sp_poly_root_defines(const char *m) {
 }
 /* `[]` on a boxed value: nil, a number but an Integer, a boolean, a Range,
    a class, and a builtin with no #size but a Thread, a Proc or a Method have
-   none, and CRuby raises NoMethodError, where the reads answered nil. */
-static SP_O0_INLINE sp_RbVal sp_poly_index_chk(sp_RbVal v) {
-  sp_poly_coll_chk(v, "[]");
-  if ((v.tag != SP_TAG_OBJ && v.tag != SP_TAG_CLASS) || sp_poly_root_defines("[]")) return v;
+   none: CRuby raises NoMethodError. */
+static SP_O0_INLINE SP_UNUSED int sp_poly_lacks_index(sp_RbVal v) {
+  if (v.tag == SP_TAG_NIL || v.tag == SP_TAG_INT || v.tag == SP_TAG_FLT || v.tag == SP_TAG_BIGINT || v.tag == SP_TAG_BOOL) return 1;
+  if ((v.tag != SP_TAG_OBJ && v.tag != SP_TAG_CLASS) || sp_poly_root_defines("[]")) return 0;
   /* (the dispatch has the arms of the classes with a `[]` of their own) */
-  if (v.tag == SP_TAG_CLASS) { sp_raise_poly_nomethod("[]", v); return v; }
+  if (v.tag == SP_TAG_CLASS) return 1;
   switch (v.cls_id) {
     case SP_BUILTIN_THREAD: case SP_BUILTIN_PROC: case SP_BUILTIN_CURRY: case SP_BUILTIN_METHOD:
-      return v;
+      return 0;
     case SP_BUILTIN_RANGE: case SP_BUILTIN_FLOAT_RANGE: case SP_BUILTIN_STR_RANGE:
     case SP_BUILTIN_TIME_RANGE: case SP_BUILTIN_OBJ_RANGE: case SP_BUILTIN_IO:
-      sp_raise_poly_nomethod("[]", v);
-      return v;
+      return 1;
     default:
-      if (sp_poly_sizeless_builtin(v)) sp_raise_poly_nomethod("[]", v);
-      return v;
+      return sp_poly_sizeless_builtin(v);
   }
 }
 /* 1 when a reopened Enumerator or Enumerable defines m (or a method_missing

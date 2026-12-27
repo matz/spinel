@@ -28,3 +28,25 @@ module P
 end
 p f([1, 1..3].last)
 p P::R.new.to_a
+# a constant written in `class << self` is the singleton class's
+module S
+  class << self
+    R = Range
+  end
+end
+class S::R
+  def to_a = [:s]
+end
+p f([1, 1..3].last)
+p S::R.new.to_a
+# a relative path in an alias's value is read from the alias's namespace
+module N; X = ::Range; end
+module Q
+  module N; class X; end; end
+  R = N::X
+end
+class Q::R
+  def to_a = [:q]
+end
+p f([1, 1..3].last)
+p Q::R.new.to_a

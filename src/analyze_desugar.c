@@ -41444,6 +41444,7 @@ static int chk_n, chk_cap, chk_dcap;
    bodies collects them. */
 typedef struct { char to[128]; char from[128]; char lex[128]; int node; } CdefConstAlias;
 static CdefConstAlias *cca_v;
+static const NodeTable *cca_nt;
 static int cca_n, cca_cap;
 static char (*cca_opened)[128];
 static int cca_no, cca_ocap;
@@ -41463,7 +41464,8 @@ static void cca_written(const NodeTable *nt, int cp, const char *lex, char *out,
 static void cca_walk(const NodeTable *nt, int id, const char *lex) {
   if (id < 0) return;
   NodeKind k = nt_kind(nt, id);
-  if (k == NK_DefNode) return;
+  /* (a constant written in `class << self` is the singleton class's) */
+  if (k == NK_DefNode || k == NK_SingletonClassNode) return;
   if (k == NK_ClassNode || k == NK_ModuleNode) {
     char in[128];
     cca_written(nt, nt_ref(nt, id, "constant_path"), lex, in, sizeof in);
@@ -41483,6 +41485,7 @@ static void cca_walk(const NodeTable *nt, int id, const char *lex) {
         if (n) { if (lex[0]) snprintf(to, sizeof to, "%s::%s", lex, n); else snprintf(to, sizeof to, "%s", n); }
       } else cca_written(nt, nt_ref(nt, id, "target"), lex, to, sizeof to);
       /* (the value as written; a bare name is looked up from lex outward when asked) */
+      int vroot = vk == NK_ConstantPathNode && nt_ref(nt, v, "parent") < 0;
       if (vk == NK_ConstantReadNode) snprintf(from, sizeof from, "%s", nt_str(nt, v, "name") ? nt_str(nt, v, "name") : "");
       else cca_written(nt, v, "", from, sizeof from);
       if (to[0] && from[0]) {
@@ -41490,7 +41493,7 @@ static void cca_walk(const NodeTable *nt, int id, const char *lex) {
         CdefConstAlias *e = &cca_v[cca_n++];
         snprintf(e->to, sizeof e->to, "%s", to);
         snprintf(e->from, sizeof e->from, "%s", from);
-        snprintf(e->lex, sizeof e->lex, "%s", vk == NK_ConstantReadNode ? lex : "");
+        snprintf(e->lex, sizeof e->lex, "%s", vroot ? "" : lex);
         e->node = id;
       }
     }
@@ -41507,16 +41510,21 @@ static int cca_names(const char *p) {
 }
 /* The path a bare constant name read in namespace lex reaches: the
    innermost `lex::name` the program defines, else the top level's name */
-static void cca_lookup(const char *lex, const char *name, char *out, size_t cap) {
+static void cca_lookup(const char *lex, const char *path, char *out, size_t cap) {
+  /* (a path `N::X` is looked up by its first segment, N) */
+  char name[128];
+  snprintf(name, sizeof name, "%s", path);
+  const char *rest = strstr(path, "::");
+  if (rest) name[rest - path] = '\0';
   char ns[128];
   snprintf(ns, sizeof ns, "%s", lex);
   while (ns[0]) {
     snprintf(out, cap, "%s::%s", ns, name);
-    if (cca_names(out)) return;
+    if (cca_names(out)) { if (rest) snprintf(out, cap, "%s::%s", ns, path); return; }
     char *cut = strrchr(ns, ':');
     if (cut && cut > ns + 1) cut[-1] = '\0'; else ns[0] = '\0';
   }
-  snprintf(out, cap, "%s", name);
+  snprintf(out, cap, "%s", path);
 }
 /* The builtin class or module that def d's class or module node reopens
    through a constant alias of it (`Rng = Range; class Rng`, `M::Range =
@@ -41537,7 +41545,12 @@ static const char *cdef_alias_builtin(const CondDef *d) {
   int before = d->cls;
   for (int d2 = 0; d2 <= cca_n; d2++) {
     int hit = -1;
-    for (int i = 0; i < cca_n && hit < 0; i++) if (sp_streq(cca_v[i].to, path) && cca_v[i].node < before) hit = i;
+    /* (node order is run order inside one file only: an alias in another
+       file, one a require may load first, counts wherever it is) */
+    for (int i = 0; i < cca_n && hit < 0; i++)
+      if (sp_streq(cca_v[i].to, path) &&
+          (cca_v[i].node < before || nt_int(cca_nt, cca_v[i].node, "node_file", 0) != nt_int(cca_nt, before, "node_file", 0)))
+        hit = i;
     if (hit < 0) return NULL;
     char from[128];
     if (cca_v[hit].lex[0]) cca_lookup(cca_v[hit].lex, cca_v[hit].from, from, sizeof from);
@@ -41556,6 +41569,7 @@ static const char *cdef_alias_builtin(const CondDef *d) {
 static void cdef_note_conv_hooks(Compiler *c, NodeTable *nt, const CondDef *v, int n) {
   chk_n = 0;
   cca_n = cca_no = 0;
+  cca_nt = nt;
   for (int r = 0; r < nt_nroots(nt); r++) cca_walk(nt, nt_root(nt, r), "");
   for (int i = 0; i < n; i++) {
     /* (a top-level def is Object's) */

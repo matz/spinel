@@ -916,6 +916,7 @@ int missing_call_raised(Compiler *c, int v);
 /* Whether the subtree at `id` assigns the local `nm`: a write, an op-write
    or a multiple-assignment target by that name. */
 int iter_recv_bind_once(Compiler *c, int node);
+int brk_recv_is_read(Compiler *c, int recv);   /* codegen_call.c */
 /* When a yielding method is inlined, g_yield_block_fallback holds the block
    that was active in the CALLER's context so nested `yield`s inside the
    passed block can chain back to the outermost caller's block. */

@@ -4232,8 +4232,10 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_frange_count_v(sp_FloatRange r) {
   sp_frange_iter_raise(r, 0);
   return sp_box_nil();
 }
+/* to_a: 1 for to_a, 2 for reverse_each, which starts from the end */
 static SP_O0_INLINE SP_NOINLINE SP_COLD SP_UNUSED void sp_frange_iter_raise(sp_FloatRange r, int to_a) {
-  if (r.omitted & SP_FRANGE_NO_BEGIN) sp_raise_cls("TypeError", "can't iterate from NilClass");
+  if ((r.omitted & SP_FRANGE_NO_BEGIN) || (to_a == 2 && (r.omitted & SP_FRANGE_NO_END)))
+    sp_raise_cls("TypeError", "can't iterate from NilClass");
   if (to_a && (r.omitted & SP_FRANGE_NO_END)) sp_raise_cls("RangeError", "cannot convert endless range to an array");
   sp_raise_cls("TypeError", "can't iterate from Float");
 }

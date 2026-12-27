@@ -2624,6 +2624,9 @@ int an_interpose_recv_call(Compiler *c, int id, const char *name, int args) {
   nt_node_set_ref(nt, wrap, "block", -1);
   if (nt_safe_nav(nt, id)) nt_set_safe_nav(nt, wrap, 1);
   nt_node_set_ref(nt, id, "receiver", wrap);
+  /* (reverse_each starts from the end: a String Range with none raises its
+     error, not to_a's) */
+  if (sp_streq(name, "to_a") && sp_streq(nt_str(nt, id, "name"), "reverse_each")) nt_node_set_int(nt, wrap, "reverse_hop", 1);
   comp_grow_node_arrays(c);
   c->nscope[wrap] = c->nscope[id];
   return wrap;

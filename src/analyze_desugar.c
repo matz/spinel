@@ -8779,6 +8779,9 @@ int desugar_obj_range_via_a(Compiler *c) {
     int toa = an_interpose_recv_call(c, id, "to_a", -1);
     if (toa < 0) continue;
     nt_node_set_int(nt, toa, "made_to_a", 1);
+    /* reverse_each, each_with_index, each_slice, ... with a block answer the
+       Range, not the members they walked */
+    if (blk && (is_each_walk_or_with_index(nm) || is_each_window(nm))) nt_node_set_str(nt, toa, "enum_recv", "1");
     /* an Enumerator the blockless call answers has no size, as the Range's
        own is nil (emit_srange_enum_wrap) */
     if (!blk) nt_node_set_int(nt, id, "range_enum_nosize", 1);

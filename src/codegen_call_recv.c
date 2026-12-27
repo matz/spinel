@@ -14845,38 +14845,34 @@ static int emit_range_endless_find(Compiler *c, int id, const NodeTable *nt,
   return 1;
 }
 
-/* reverse_each { } over a BEGINLESS Range counts down from the bounded end
-   (#3914); an ENDLESS one has no end to start from and raises TypeError. */
+/* reverse_each { } counts down from the Range's end to its begin, where it
+   has one (a beginless one ends at the block's `break`), and answers the
+   Range. One with no end, or beginless with a Float's, raises CRuby's
+   TypeError. The bounds are read where it runs: `(nil..n)` spells its nil,
+   and a Float end starts at its floor. */
 static int emit_range_rev_each_blk(Compiler *c, const NodeTable *nt, int recv, int block, Buf *b) {
-  if (nt_kind(nt, block) == NK_BlockNode && range_lit_beginless(c, recv)) {
-    const char *bp = block_param_name(c, block, 0);
-    int body = nt_ref(nt, block, "body");
-    int bn = 0;
-    if (body >= 0) nt_arr(nt, body, "body", &bn);
-    if (bp && bn >= 1) {
-      int tr = emit_range_pre(c, recv), ti = ++g_tmp;
-      emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "for (sp_int _t%d = _t%d.last - (_t%d.excl ? 1 : 0); ; _t%d--) {\n",
-                 ti, tr, tr, ti);
-      emit_range_loop_bind(c, block, bp, ti);
-      /* a real C loop, so a `break` in the body lowers to a C break */
-      CgLoopState sv_loop = cg_loop_enter();
-      emit_iter_step_lead(c, body, bn, g_pre, g_indent + 1);
-      cg_loop_leave(sv_loop);
-      emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
-      /* #reverse_each answers its receiver */
-      buf_printf(b, "_t%d", tr);
-      return 1;
-    }
-  }
-  int re = range_lit_node(c, recv);
-  if (re >= 0 && nt_ref(nt, re, "left") >= 0 && nt_ref(nt, re, "right") < 0) {
-    int tr = ++g_tmp;
-    buf_printf(b, "({ sp_Range _t%d = ", tr); emit_expr(c, recv, b);
-    buf_printf(b, "; sp_raise_cls(\"TypeError\", \"can't iterate from NilClass\"); _t%d; })", tr);
-    return 1;
-  }
-  return 0;
+  Repr rr = repr_of(c, recv);
+  if (nt_kind(nt, block) != NK_BlockNode || rr.kind == RK_BOXED || rr.as_ty != TY_RANGE || range_float_begin(c, recv) ||
+      block_param_name(c, block, 1)) return 0;
+  const char *bp = block_param_name(c, block, 0);
+  if (!bp && nt_ref(nt, block, "parameters") >= 0) return 0;
+  int body = nt_ref(nt, block, "body"), bn = 0;
+  if (body >= 0) nt_arr(nt, body, "body", &bn);
+  int tr = emit_range_pre(c, recv), ti = ++g_tmp;
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "if (_t%d.noend || (_t%d.nobeg && _t%d.fe)) sp_raise_cls(\"TypeError\", \"can't iterate from NilClass\");\n", tr, tr, tr);
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "for (sp_int _t%d = _t%d.fe ? (sp_int)floor(_t%d.fend) - ((_t%d.excl && floor(_t%d.fend) == _t%d.fend) ? 1 : 0) "
+                    ": _t%d.last - (_t%d.excl ? 1 : 0); _t%d.nobeg || _t%d >= _t%d.first; _t%d--) {\n",
+             ti, tr, tr, tr, tr, tr, tr, tr, tr, ti, tr, ti);
+  if (bp) emit_range_loop_bind(c, block, bp, ti);
+  /* a real C loop, so a `break` in the body lowers to a C break */
+  CgLoopState sv_loop = cg_loop_enter();
+  if (bn > 0) emit_iter_step_lead(c, body, bn, g_pre, g_indent + 1);
+  cg_loop_leave(sv_loop);
+  emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
+  buf_printf(b, "_t%d", tr);
+  return 1;
 }
 
 /* Range literal special cases: beginless/endless bounds, Float begin raises,

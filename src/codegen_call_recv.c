@@ -20675,15 +20675,15 @@ static int emit_poly_face_call(Compiler *c, int id, const NodeTable *nt, const c
      receiver takes the face as before. The argument is read in either
      branch, so only one without effects. */
   /* A blockless step(limit), step(limit, by) or `% n` on a boxed receiver,
-     read as itself (not by a step_values_consumer): a number, or an Integer
-     or Float Range, answers the Enumerator::ArithmeticSequence
+     a number, or an Integer or Float Range, answers the Enumerator::ArithmeticSequence
      (sp_aseq_boxed_step), asked at run time ahead of the face; any other
      receiver takes the face as before. The receiver and the arguments are
      read once, into the prelude, in the order written. Not a call the plan
-     gives a method of the program's. */
+     gives a method of the program's, but for the builtin's arm of the
+     dispatch over the program's classes (pd_skip). */
   if (kinds && step_arm && (argc == 1 || argc == 2) && !has_blk &&
-      g_aseq_step_node != id && !nt_int(nt, id, "step_vals", 0) && nt_argv_kwh(nt, argv, argc) < 0 &&
-      cplan_user(c, id).dispatch == CP_NONE &&
+      g_aseq_step_node != id && nt_argv_kwh(nt, argv, argc) < 0 &&
+      (cplan_user(c, id).dispatch == CP_NONE || g_arm.pd_skip == id) &&
       nt_kind(nt, argv[0]) != NK_SplatNode && (argc < 2 || nt_kind(nt, argv[1]) != NK_SplatNode) &&
       repr_of(c, id).kind == RK_BOXED) {
     int tv = ++g_tmp, tr = ++g_tmp;
@@ -20704,8 +20704,11 @@ static int emit_poly_face_call(Compiler *c, int id, const NodeTable *nt, const c
     if (argc > 1) emit_boxed(c, argv[1], &ab); else buf_puts(&ab, "sp_box_nil()");
     view_unbind(slot);
     if (ok) {
-      buf_printf(b, "({ sp_RbVal _t%d; if (!sp_aseq_boxed_step(_t%d, %s, %d, &_t%d)) _t%d = %s; _t%d; })",
-                 tr, tv, ab.p ? ab.p : "", form, tr, tr, fb.p ? fb.p : "sp_box_nil()", tr);
+      buf_printf(b, "({ sp_RbVal _t%d; if (", tr);
+      /* (one read by a step_values_consumer is a Bignum's alone, which the face has no arm for) */
+      if (nt_int(nt, id, "step_vals", 0)) buf_printf(b, "_t%d.tag != SP_TAG_BIGINT || ", tv);
+      buf_printf(b, "!sp_aseq_boxed_step(_t%d, %s, %d, &_t%d)) _t%d = %s; _t%d; })",
+                 tv, ab.p ? ab.p : "", form, tr, tr, fb.p ? fb.p : "sp_box_nil()", tr);
       free(fb.p); free(ab.p);
       return 1;
     }

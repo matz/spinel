@@ -41442,15 +41442,20 @@ static int chk_n, chk_cap, chk_dcap;
    namespace it is written in, and its write node; and the paths of the
    classes and modules the program opens. A walk of the class and module
    bodies collects them. */
-typedef struct { char to[128]; char from[128]; char lex[256]; int node; } CdefConstAlias;
+/* sure: the write runs whenever the statements around it run (no condition, block, loop or rescue around it in
+   its body); one that is not may run or not, so a later write does not hide the ones before it */
+typedef struct { char to[128]; char from[128]; char lex[256]; int node; int sure; } CdefConstAlias;
 static CdefConstAlias *cca_v;
 static const NodeTable *cca_nt;
 static int cca_n, cca_cap;
-static char (*cca_opened)[128];
+typedef struct { char path[128]; int node; } CdefOpened;
+static CdefOpened *cca_opened;
 static int cca_no, cca_ocap;
-/* Is constant path cp rooted at the top level (`::N::X`): its first segment has no parent? */
+/* Is constant path cp rooted at the top level (`::N::X`, `Object::N`): its first segment has no parent, or is
+   Object? */
 static int cca_rooted(const NodeTable *nt, int cp) {
   while (cp >= 0 && nt_kind(nt, cp) == NK_ConstantPathNode && nt_ref(nt, cp, "parent") >= 0) cp = nt_ref(nt, cp, "parent");
+  if (cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode) return sp_streq(nt_str(nt, cp, "name"), "Object");
   return cp >= 0 && nt_kind(nt, cp) == NK_ConstantPathNode;
 }
 /* The innermost namespace of lexical frames lex ("M;M::N"), "" at the top level */
@@ -41461,70 +41466,116 @@ static const char *cca_cur(const char *lex) {
 static void cca_written(const NodeTable *nt, int cp, const char *cur, char *out, size_t cap) {
   char w[128] = "";
   NodeKind k = cp >= 0 ? nt_kind(nt, cp) : NK_NONE;
-  if (k == NK_ConstantReadNode) snprintf(w, sizeof w, "%s", nt_str(nt, cp, "name") ? nt_str(nt, cp, "name") : "");
-  else if (k == NK_ConstantPathNode) const_path_written(nt, cp, w, sizeof w);
-  /* (`::Range`, `::N::X` are the top level's; another path is read from where it is written) */
-  int root = k == NK_ConstantPathNode && cca_rooted(nt, cp);
+  if (k == NK_ConstantReadNode || k == NK_ConstantTargetNode)
+    snprintf(w, sizeof w, "%s", nt_str(nt, cp, "name") ? nt_str(nt, cp, "name") : "");
+  else if (k == NK_ConstantPathNode || k == NK_ConstantPathTargetNode) const_path_written(nt, cp, w, sizeof w);
+  /* (`::Range`, `::N::X`, `Object::Range` are the top level's; another path is read from where it is written) */
+  int root = (k == NK_ConstantPathNode || k == NK_ConstantPathTargetNode) && cca_rooted(nt, cp);
   if (!w[0]) { out[0] = '\0'; return; }
   const char *t = strncmp(w, "::", 2) == 0 ? w + 2 : w;
   while (strncmp(t, "Object::", 8) == 0) t += 8;
   if (root || !cur[0]) snprintf(out, cap, "%s", t);
   else snprintf(out, cap, "%s::%s", cur, t);
 }
+/* The constant value v reads, through parentheses, or -1 */
+static int cca_const_value(const NodeTable *nt, int v) {
+  while (v >= 0 && nt_kind(nt, v) == NK_ParenthesesNode) {
+    int b = nt_ref(nt, v, "body"), n = 0;
+    const int *st = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &n) : NULL;
+    v = st && n == 1 ? st[0] : -1;
+  }
+  NodeKind vk = v >= 0 ? nt_kind(nt, v) : NK_NONE;
+  return vk == NK_ConstantReadNode || vk == NK_ConstantPathNode ? v : -1;
+}
+static void cca_add(const NodeTable *nt, const char *to, int v, const char *lex, int node, int sure) {
+  char from[128] = "";
+  if (!to[0] || v < 0) return;
+  /* (the value as written; a bare name, or a path's first segment, is looked up in lex's frames when asked) */
+  int vroot = nt_kind(nt, v) == NK_ConstantPathNode && cca_rooted(nt, v);
+  if (nt_kind(nt, v) == NK_ConstantReadNode) snprintf(from, sizeof from, "%s", nt_str(nt, v, "name") ? nt_str(nt, v, "name") : "");
+  else cca_written(nt, v, "", from, sizeof from);
+  if (!from[0]) return;
+  SP_VEC_ENSURE(cca_v, cca_cap, cca_n + 1, 8);
+  CdefConstAlias *e = &cca_v[cca_n++];
+  snprintf(e->to, sizeof e->to, "%s", to);
+  snprintf(e->from, sizeof e->from, "%s", from);
+  snprintf(e->lex, sizeof e->lex, "%s", vroot ? "" : lex);
+  e->node = node;
+  e->sure = sure;
+}
 /* lex: the lexical frames around id, outermost first, ';' between them (`module M; module N` gives "M;M::N",
    `module M::N` gives "M::N" alone: a qualified header opens one frame) */
-static void cca_walk(const NodeTable *nt, int id, const char *lex) {
+static void cca_walk(const NodeTable *nt, int id, const char *lex, int sure) {
   if (id < 0) return;
   NodeKind k = nt_kind(nt, id);
   /* (a constant written in `class << self` is the singleton class's) */
   if (k == NK_DefNode || k == NK_SingletonClassNode) return;
+  const char *cur = cca_cur(lex);
   if (k == NK_ClassNode || k == NK_ModuleNode) {
     char in[128], inner[256];
-    cca_written(nt, nt_ref(nt, id, "constant_path"), cca_cur(lex), in, sizeof in);
+    cca_written(nt, nt_ref(nt, id, "constant_path"), cur, in, sizeof in);
     if (!in[0]) return;
     SP_VEC_ENSURE(cca_opened, cca_ocap, cca_no + 1, 8);
-    snprintf(cca_opened[cca_no++], 128, "%s", in);
+    snprintf(cca_opened[cca_no].path, 128, "%s", in);
+    cca_opened[cca_no++].node = id;
     if (lex[0]) snprintf(inner, sizeof inner, "%s;%s", lex, in); else snprintf(inner, sizeof inner, "%s", in);
-    cca_walk(nt, nt_ref(nt, id, "body"), inner);
+    cca_walk(nt, nt_ref(nt, id, "body"), inner, sure);
     return;
   }
-  if (k == NK_ConstantWriteNode || k == NK_ConstantPathWriteNode) {
-    int v = nt_ref(nt, id, "value");
-    NodeKind vk = v >= 0 ? nt_kind(nt, v) : NK_NONE;
-    if (vk == NK_ConstantReadNode || vk == NK_ConstantPathNode) {
-      const char *cur = cca_cur(lex);
-      char to[128] = "", from[128] = "";
-      if (k == NK_ConstantWriteNode) {
-        const char *n = nt_str(nt, id, "name");
-        if (n) { if (cur[0]) snprintf(to, sizeof to, "%s::%s", cur, n); else snprintf(to, sizeof to, "%s", n); }
-      } else cca_written(nt, nt_ref(nt, id, "target"), cur, to, sizeof to);
-      /* (the value as written; a bare name, or a path's first segment, is looked up in lex's frames when asked) */
-      int vroot = vk == NK_ConstantPathNode && cca_rooted(nt, v);
-      if (vk == NK_ConstantReadNode) snprintf(from, sizeof from, "%s", nt_str(nt, v, "name") ? nt_str(nt, v, "name") : "");
-      else cca_written(nt, v, "", from, sizeof from);
-      if (to[0] && from[0]) {
-        SP_VEC_ENSURE(cca_v, cca_cap, cca_n + 1, 8);
-        CdefConstAlias *e = &cca_v[cca_n++];
-        snprintf(e->to, sizeof e->to, "%s", to);
-        snprintf(e->from, sizeof e->from, "%s", from);
-        snprintf(e->lex, sizeof e->lex, "%s", vroot ? "" : lex);
-        e->node = id;
-      }
+  char to[128] = "";
+  if (k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode) {
+    const char *n = nt_str(nt, id, "name");
+    if (n) { if (cur[0]) snprintf(to, sizeof to, "%s::%s", cur, n); else snprintf(to, sizeof to, "%s", n); }
+    /* (`R ||= Range` may write or not) */
+    cca_add(nt, to, cca_const_value(nt, nt_ref(nt, id, "value")), lex, id, sure && k == NK_ConstantWriteNode);
+  }
+  else if (k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode) {
+    cca_written(nt, nt_ref(nt, id, "target"), cur, to, sizeof to);
+    cca_add(nt, to, cca_const_value(nt, nt_ref(nt, id, "value")), lex, id, sure && k == NK_ConstantPathWriteNode);
+  }
+  else if (k == NK_MultiWriteNode) {
+    /* (`R, S = Range, 1`: each constant target and the element at its place) */
+    int ln = 0, en = 0, val = nt_ref(nt, id, "value");
+    const int *lv = nt_arr(nt, id, "lefts", &ln);
+    const int *ev = val >= 0 && nt_kind(nt, val) == NK_ArrayNode ? nt_arr(nt, val, "elements", &en) : NULL;
+    for (int i = 0; lv && ev && i < ln && i < en; i++) {
+      NodeKind tk = nt_kind(nt, lv[i]);
+      if (tk != NK_ConstantTargetNode && tk != NK_ConstantPathTargetNode) continue;
+      cca_written(nt, lv[i], cur, to, sizeof to);
+      cca_add(nt, to, cca_const_value(nt, ev[i]), lex, id, sure);
     }
   }
+  else if (k == NK_CallNode && sp_streq(nt_str(nt, id, "name"), "const_set")) {
+    /* (`const_set(:R, Range)`, `Object.const_set(:R, Range)`: the namespace's constant, or the top level's) */
+    int rv = nt_ref(nt, id, "receiver"), an = 0;
+    const int *av = nt_call_args(nt, id, &an);
+    const char *nm = an == 2 && nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") :
+                     an == 2 && nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+    int top = rv >= 0 && nt_kind(nt, rv) == NK_ConstantReadNode && sp_streq(nt_str(nt, rv, "name"), "Object");
+    if (nm && (rv < 0 || nt_kind(nt, rv) == NK_SelfNode || top)) {
+      if (cur[0] && !top) snprintf(to, sizeof to, "%s::%s", cur, nm); else snprintf(to, sizeof to, "%s", nm);
+      cca_add(nt, to, cca_const_value(nt, av[1]), lex, id, 0);
+    }
+  }
+  /* (a statement list, the program, a class or module body run their statements in turn; anything else may run
+     what it holds once, more than once or not at all) */
+  int keep = sure && (k == NK_StatementsNode || k == NK_ProgramNode);
   int ch;
-  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch);) cca_walk(nt, ch, lex);
+  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch);) cca_walk(nt, ch, lex, keep);
 }
-/* Does the program open a class or module at Ruby path p, or write a
-   constant from a constant there? */
-static int cca_names(const char *p) {
-  for (int i = 0; i < cca_no; i++) if (sp_streq(cca_opened[i], p)) return 1;
-  for (int i = 0; i < cca_n; i++) if (sp_streq(cca_v[i].to, p)) return 1;
+/* Does the program open a class or module at Ruby path p, or write a constant from a constant there, before
+   node at runs (in the same file: ahead of it; in another file: anywhere)? */
+static int cca_names(const char *p, int at) {
+  int f = nt_int(cca_nt, at, "node_file", 0);
+  for (int i = 0; i < cca_no; i++)
+    if (sp_streq(cca_opened[i].path, p) && (cca_opened[i].node < at || nt_int(cca_nt, cca_opened[i].node, "node_file", 0) != f)) return 1;
+  for (int i = 0; i < cca_n; i++)
+    if (sp_streq(cca_v[i].to, p) && (cca_v[i].node < at || nt_int(cca_nt, cca_v[i].node, "node_file", 0) != f)) return 1;
   return 0;
 }
-/* The path a constant path read in lexical frames lex reaches: its first segment is looked up in each frame,
-   innermost first (`frame::name` the program defines), else at the top level */
-static void cca_lookup(const char *lex, const char *path, char *out, size_t cap) {
+/* The path a constant path read in lexical frames lex at node at reaches: its first segment is looked up in each
+   frame, innermost first (`frame::name` the program defines by then), else at the top level */
+static void cca_lookup(const char *lex, const char *path, int at, char *out, size_t cap) {
   char name[128];
   snprintf(name, sizeof name, "%s", path);
   const char *rest = strstr(path, "::");
@@ -41535,30 +41586,47 @@ static void cca_lookup(const char *lex, const char *path, char *out, size_t cap)
     char *semi = strrchr(fr, ';');
     const char *ns = semi ? semi + 1 : fr;
     snprintf(out, cap, "%s::%s", ns, name);
-    if (cca_names(out)) { snprintf(out, cap, "%s::%s", ns, path); return; }
+    if (cca_names(out, at)) { snprintf(out, cap, "%s::%s", ns, path); return; }
     if (semi) *semi = '\0'; else fr[0] = '\0';
   }
   snprintf(out, cap, "%s", path);
 }
-/* The alias that binds constant path `path` when node `at` runs: the last one written before it in the same file
-   (node order is run order inside one file only: an alias in another file, which a require may load first, counts
-   wherever it is, the last such one), or -1 */
-static int cca_binding(const char *path, int at) {
-  int same = -1, other = -1, f = nt_int(cca_nt, at, "node_file", 0);
+/* The builtin that constant path `path` may hold when node `at` runs, through the aliases that may bind it then,
+   or NULL. The candidates: in the same file, the writes ahead of at from the last sure one on (a sure write hides
+   the ones before it); in another file, which a require may load first, every write. Each candidate's value is
+   read with the bindings where that write runs. A top-level builtin name that no alias binds is the builtin. */
+static const char *cca_reach(const char *path, int at, int depth, int via) {
+  static char real[128];
+  if (depth > 16) return NULL;
+  int f = nt_int(cca_nt, at, "node_file", 0), from_sure = -1, any = 0;
+  for (int i = 0; i < cca_n; i++)
+    if (sp_streq(cca_v[i].to, path) && cca_v[i].sure && cca_v[i].node < at &&
+        nt_int(cca_nt, cca_v[i].node, "node_file", 0) == f && (from_sure < 0 || cca_v[i].node > from_sure))
+      from_sure = cca_v[i].node;
   for (int i = 0; i < cca_n; i++) {
     if (!sp_streq(cca_v[i].to, path)) continue;
-    if (nt_int(cca_nt, cca_v[i].node, "node_file", 0) != f) other = i;
-    else if (cca_v[i].node < at && (same < 0 || cca_v[i].node > cca_v[same].node)) same = i;
+    int same = nt_int(cca_nt, cca_v[i].node, "node_file", 0) == f;
+    if (same && (cca_v[i].node >= at || cca_v[i].node < from_sure)) continue;
+    any = 1;
+    char from[128];
+    if (cca_v[i].lex[0]) cca_lookup(cca_v[i].lex, cca_v[i].from, cca_v[i].node, from, sizeof from);
+    else snprintf(from, sizeof from, "%s", cca_v[i].from);
+    const char *r = cca_reach(from, cca_v[i].node, depth + 1, 1);
+    if (r) return r;
   }
-  return same >= 0 ? same : other;
+  /* (the header itself names a builtin only through an alias, so at least one step; a sure write hides the
+     builtin the name held before) */
+  if (via && !(any && from_sure >= 0) && !strstr(path, "::") &&
+      (is_builtin_class_name(path) || is_builtin_module_name(path) || is_object_base_name(path))) {
+    snprintf(real, sizeof real, "%s", path);
+    return real;
+  }
+  return NULL;
 }
 /* The builtin class or module that def d's class or module node reopens
    through a constant alias of it (`Rng = Range; class Rng`, `M::Range =
    ::Range; class M::Range`, a chain of them), or NULL. The header's path is
-   d's path up to the class (`/M/Range` is `M::Range`). Each step reads the
-   binding in force where the step runs: the header's alias as the header
-   runs, the value of an alias as that alias's write runs. One written after
-   it rebinds the constant later, when the class is already the program's own. */
+   d's path up to the class (`/M/Range` is `M::Range`). */
 static const char *cdef_alias_builtin(const CondDef *d) {
   const char *p = d->path;
   if (!p || p[0] != '/' || !cca_n) return NULL;
@@ -41569,33 +41637,13 @@ static const char *cdef_alias_builtin(const CondDef *d) {
     else path[n++] = *q;
   }
   path[n] = '\0';
-  int at = d->cls, steps = 0;
-  for (int d2 = 0; d2 <= cca_n; d2++) {
-    int hit = cca_binding(path, at);
-    if (hit < 0) {
-      /* (a top-level name of a builtin no alias rebinds is the builtin: a top-level `class Range` reopens it.
-         The header itself names a builtin only through an alias, so at least one step) */
-      if (steps && !strstr(path, "::") && (is_builtin_class_name(path) || is_builtin_module_name(path) || is_object_base_name(path))) {
-        static char real[128];
-        snprintf(real, sizeof real, "%s", path);
-        return real;
-      }
-      return NULL;
-    }
-    char from[128];
-    if (cca_v[hit].lex[0]) cca_lookup(cca_v[hit].lex, cca_v[hit].from, from, sizeof from);
-    else snprintf(from, sizeof from, "%s", cca_v[hit].from);
-    snprintf(path, sizeof path, "%s", from);
-    at = cca_v[hit].node;
-    steps++;
-  }
-  return NULL;
+  return cca_reach(path, d->cls, 0, 0);
 }
 static void cdef_note_conv_hooks(Compiler *c, NodeTable *nt, const CondDef *v, int n) {
   chk_n = 0;
   cca_n = cca_no = 0;
   cca_nt = nt;
-  for (int r = 0; r < nt_nroots(nt); r++) cca_walk(nt, nt_root(nt, r), "");
+  for (int r = 0; r < nt_nroots(nt); r++) cca_walk(nt, nt_root(nt, r), "", 1);
   for (int i = 0; i < n; i++) {
     /* (a top-level def is Object's) */
     if (v[i].def < 0 || v[i].cls < -1 || v[i].cm) continue;

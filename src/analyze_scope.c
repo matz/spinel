@@ -3167,9 +3167,25 @@ static int super_refs_same(Compiler *c, int h, int a, int b) {
   /* (two names that are no constants the program writes: by their names) */
   if (!fa && !fb) return sp_streq(sn, fn);
   int named = sp_streq(sn, fn), same = elab_super_refs_same(c, h, a, b);
-  /* (the two lookups must agree that the classes are the same: the record's, and the chain of writes by name) */
-  if (named) return same == 0 ? -1 : 1;
-  return same == 1 ? -1 : 0;
+  /* (the two lookups must agree that the classes are the same: the record's, and the chain of writes by name. The
+     record that knows they differ wins: the header raises at run time. Where the record does not know, the chain
+     alone does not tell (it does not see a constant an ancestor of the body holds, `include Z if c`): the texts
+     decide, as they did before) */
+  if (named && same == 1) return 1;
+  /* (where a module of either name exists, the reference may be that module: CRuby raises a different error, which
+     this does not model) */
+  if (same == 0) {
+    const char *na = nt_str(c->nt, a, "name"), *nb = nt_str(c->nt, b, "name");
+    NT_FOREACH_KIND(c->nt, NK_ModuleNode, m) {
+      int mc = nt_ref(c->nt, m, "constant_path");
+      const char *mn = mc >= 0 ? nt_str(c->nt, mc, "name") : NULL;
+      if (mn && ((na && sp_streq(mn, na)) || (nb && sp_streq(mn, nb)))) return -1;
+    }
+    return 0;
+  }
+  if (!named && same == 1) return -1;
+  const char *ka = key_name(c, a), *kb = key_name(c, b);
+  return ka && kb && sp_streq(ka, kb);
 }
 static int header_superclass_mismatch(Compiler *c, int id) {
   const NodeTable *nt = c->nt;

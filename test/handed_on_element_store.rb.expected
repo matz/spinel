@@ -1,0 +1,94 @@
+[1, "dig"]
+{x: [1, "dig"], y: [2, 3]}
+[1, "values_at"]
+{x: [1, "values_at"], y: [2, 3]}
+[1, "fetch_values"]
+{x: [1, "fetch_values"], y: [2, 3]}
+[1, "select"]
+{x: [1, "select"], y: [2, 3]}
+[1, "reject"]
+{x: [1, "reject"], y: [2, 3]}
+[1, "slice"]
+{x: [1, "slice"], y: [2, 3]}
+[1, "except"]
+{x: [1, "except"], y: [2, 3]}
+[1, "to_h"]
+{x: [1, "to_h"], y: [2, 3]}
+[1, "compact"]
+{x: [1, "compact"], y: [2, 3]}
+[1, "transform_keys"]
+{x: [1, "transform_keys"], y: [2, 3]}
+[1, "first"]
+{x: [1, "first"], y: [2, 3]}
+[1, "to_a"]
+{x: [1, "to_a"], y: [2, 3]}
+[1, "sort_by"]
+{x: [1, "sort_by"], y: [2, 3]}
+[1, "delete"]
+{y: [2, 3]}
+[1, "shift"]
+{y: [2, 3]}
+[1, "first"]
+{x: [1, "first"], y: [2, 3]}
+[1, "sort"]
+{x: [1, "sort"], y: [2, 3]}
+[1, "entries"]
+{x: [1, "entries"], y: [2, 3]}
+[1, "dig"]
+[[1, "dig"], [2, 3]]
+[1, "values_at"]
+[[1, "values_at"], [2, 3]]
+[1, "select"]
+[[1, "select"], [2, 3]]
+[1, "reject"]
+[[1, "reject"], [2, 3]]
+[1, "sort_by"]
+[[1, "sort_by"], [2, 3]]
+[1, "first"]
+[[1, "first"], [2, 3]]
+[1, "last"]
+[[1, "last"], [2, 3]]
+[1, "take"]
+[[1, "take"], [2, 3]]
+[1, "drop"]
+[[1, "drop"], [2, 3]]
+[1, "slice"]
+[[1, "slice"], [2, 3]]
+[1, "[]"]
+[[1, "[]"], [2, 3]]
+[1, "reverse"]
+[[1, "reverse"], [2, 3]]
+[1, "rotate"]
+[[1, "rotate"], [2, 3]]
+[1, "compact"]
+[[1, "compact"], [2, 3]]
+[1, "uniq"]
+[[1, "uniq"], [2, 3]]
+[1, "to_a"]
+[[1, "to_a"], [2, 3]]
+[1, "entries"]
+[[1, "entries"], [2, 3]]
+[1, "reverse"]
+[[1, "reverse"], [2, 3]]
+[1, "shift"]
+[[2, 3]]
+[1, "shift"]
+[[2, 3]]
+[1, "delete_at"]
+[[2, 3]]
+[1, "pop"]
+[]
+[1, "pop", "sample"]
+[1, "left"]
+[2, "right"]
+{x: [1, "left"], y: [2, "right"]}
+[1, "left"]
+[2, "right"]
+[[1, "left"], [2, "right"]]
+[1, "local"]
+[[1, "local"]]
+[1, "ivar"]
+[1, "each"]
+[[1], [2, 3, 4]]
+[[2, 3, 4]]
+9

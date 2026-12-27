@@ -2863,19 +2863,106 @@ int header_becomes_raise(Compiler *c, int id, const char *cls, const char *msg) 
 /* Does class header id name another superclass than the earlier header that
    surely made its class? Both written as constants, compared by name, as
    check_class_redeclarations compares them. */
-/* Do superclass references a (of header h) and b name the same class (elab_super_refs_same)? -1 also where either
-   is a constant the program writes more than once (`if c then T = S else T = U end`, a write in a loop after the
-   header): one header may then see more than one class. */
-static int super_refs_same(Compiler *c, int h, int a, int b) {
-  const NodeTable *nt = c->nt;
-  const int r[2] = { a, b };
-  for (int i = 0; i < 2; i++) {
-    const char *key = const_key_at(c, r[i]);
-    int n = 0;
-    for (int w = key ? const_writes_head(c, key) : -1; w >= 0 && n < 2; w = const_writes_next(c, w)) n++;
-    if (n > 1) return -1;
+/* The class or module body node n stands in, for a constant's lexical lookup: the nearest class, module or
+   singleton class around it, not counting a class header whose superclass n is part of (the superclass is read
+   outside the class); -1 at the top level */
+static int super_lex_owner(const NodeTable *nt, const int *par, int n) {
+  int from = n;
+  for (int a = par[n]; a >= 0; from = a, a = par[a]) {
+    NodeKind k = nt_kind(nt, a);
+    if (k == NK_ClassNode && nt_ref(nt, a, "superclass") == from) continue;
+    if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return a;
   }
-  return elab_super_refs_same(c, h, a, b);
+  return -1;
+}
+/* The one write of the constant superclass reference ref reads, by its lexical lookup: in the nearest enclosing body
+   that writes the name, else the next one out, else the top level. *n: how many writes that body has (0: none
+   anywhere). A path write of the name anywhere (`::T = U`, `M::T = U`), a const_set or remove_const anywhere, or
+   a read through a path (`M::T`) counts as more than one: the lookup here does not follow those. */
+static int super_ref_write(Compiler *c, int ref, int *n) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  static const NodeKind kinds[] = { NK_ConstantWriteNode, NK_ConstantOrWriteNode, NK_ConstantAndWriteNode,
+                                    NK_ConstantOperatorWriteNode, NK_ConstantTargetNode };
+  static const NodeKind paths[] = { NK_ConstantPathWriteNode, NK_ConstantPathOrWriteNode, NK_ConstantPathAndWriteNode,
+                                    NK_ConstantPathOperatorWriteNode, NK_ConstantPathTargetNode };
+  *n = 0;
+  const char *nm = nt_str(nt, ref, "name");
+  if (!nm) { *n = 2; return -1; }
+  int any = 0;
+  for (size_t k = 0; k < sizeof paths / sizeof paths[0]; k++)
+    NT_FOREACH_KIND(nt, paths[k], w) {
+      int t = nt_ref(nt, w, "target");
+      const char *wn = nt_str(nt, t >= 0 ? t : w, "name");
+      if (wn && sp_streq(wn, nm)) any = 1;
+    }
+  NT_FOREACH_KIND(nt, NK_CallNode, w) {
+    const char *cn = nt_str(nt, w, "name");
+    if (cn && (sp_streq(cn, "const_set") || sp_streq(cn, "remove_const"))) any = 1;
+  }
+  const int *par = nt_parents(nt);
+  int one = -1;
+  if (nt_kind(nt, ref) == NK_ConstantPathNode) {
+    /* (`::T`: the top level's writes; `M::T`, M a bare name: the writes in the bodies of M) */
+    int pp = nt_ref(nt, ref, "parent");
+    const char *pn = pp >= 0 && nt_kind(nt, pp) == NK_ConstantReadNode ? nt_str(nt, pp, "name") : NULL;
+    if (pp >= 0 && !pn) { *n = 2; return -1; }
+    int cnt = 0;
+    for (size_t k = 0; k < sizeof kinds / sizeof kinds[0]; k++)
+      NT_FOREACH_KIND(nt, kinds[k], w) {
+        const char *wn = nt_str(nt, w, "name");
+        if (!wn || !sp_streq(wn, nm)) continue;
+        int o = super_lex_owner(nt, par, w);
+        if (pp < 0 ? o >= 0 : (o < 0 || !class_def_name(nt, o) || !sp_streq(class_def_name(nt, o), pn))) continue;
+        cnt++; one = w;
+      }
+    *n = cnt;
+    if (cnt != 1) one = -1;
+  }
+  else
+    for (int s = super_lex_owner(nt, par, ref); ; s = super_lex_owner(nt, par, s)) {
+      int cnt = 0, w1 = -1;
+      for (size_t k = 0; k < sizeof kinds / sizeof kinds[0]; k++)
+        NT_FOREACH_KIND(nt, kinds[k], w) {
+          const char *wn = nt_str(nt, w, "name");
+          if (!wn || !sp_streq(wn, nm) || super_lex_owner(nt, par, w) != s) continue;
+          cnt++; w1 = w;
+        }
+      if (cnt > 0 || s < 0) { *n = cnt; one = cnt == 1 ? w1 : -1; break; }
+    }
+  if (any) { *n = 2; return -1; }
+  return one;
+}
+/* ...and the reference a chain of such constants ends at (`W = T`, `T = S`: the read of S); *alias says whether the
+   chain ends at a constant given another value, or written more than once */
+static int super_ref_target(Compiler *c, int ref, int *alias) {
+  const NodeTable *nt = c->nt;
+  *alias = 0;
+  for (int d = 0; d < 16; d++) {
+    int n = 0, w = super_ref_write(c, ref, &n);
+    if (n == 0) return ref;
+    int v = w >= 0 && nt_kind(nt, w) == NK_ConstantWriteNode ? nt_ref(nt, w, "value") : -1;
+    /* (a constant whose one write makes a class, `St = Struct.new(:a)`, names that class) */
+    if (v >= 0 && (class_def_is_record_call(nt, v) || class_def_builder(nt, w) >= 0)) return ref;
+    if (v < 0 || !nt_is_const_ref_kind(nt_kind(nt, v))) { *alias = 1; return ref; }
+    ref = v;
+  }
+  *alias = 1;
+  return ref;
+}
+/* Do superclass references a (of header h) and b name the same class? The load record answers each where it stands
+   (elab_super_refs_same); where it does not know, each is followed through the constants that hold it, and two
+   class names are compared. 1 the same, 0 different, -1 where a constant whose class only the run picks may hold
+   either. */
+static int super_refs_same(Compiler *c, int h, int a, int b) {
+  int aa = 0, ab = 0;
+  int ta = super_ref_target(c, a, &aa), tb = super_ref_target(c, b, &ab);
+  if (aa || ab) return -1;
+  const char *sn = key_name(c, ta), *fn = key_name(c, tb);
+  if (!sn || !fn) return -1;
+  int named = sp_streq(sn, fn), same = elab_super_refs_same(c, h, a, b);
+  /* (the two lookups must agree that the classes are the same: the record's, and the chain of writes by name) */
+  if (named) return same == 0 ? -1 : 1;
+  return same == 1 ? -1 : 0;
 }
 static int header_superclass_mismatch(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
@@ -2884,14 +2971,9 @@ static int header_superclass_mismatch(Compiler *c, int id) {
   int sc = nt_ref(nt, id, "superclass"), fs = nt_ref(nt, pf, "superclass");
   if (sc < 0 || fs < 0 || !nt_is_const_ref_kind(nt_kind(nt, sc)) || !nt_is_const_ref_kind(nt_kind(nt, fs))) return 0;
   /* (CRuby compares the classes: `T = S` then `class C < T` over `class C < S` is the same superclass) */
-  int same = super_refs_same(c, id, sc, fs);
-  if (same >= 0) return !same;
-  const char *sn = key_name(c, sc), *fn = key_name(c, fs);
-  if (!sn || !fn || sp_streq(sn, fn)) return 0;
-  /* (a constant given a value whose class the record does not know there, `X = c ? S : U`, may be the same class:
-     the declaration check refuses the program, check_class_redeclarations) */
-  if (const_writes_head(c, const_key_at(c, sc)) >= 0 || const_writes_head(c, const_key_at(c, fs)) >= 0) return 0;
-  return 1;
+  /* (-1, a constant whose class only the run picks, `X = c ? S : U`: the declaration check refuses the program,
+     check_class_redeclarations) */
+  return super_refs_same(c, id, sc, fs) == 0;
 }
 
 /* Is the constant leaf named by nothing but its write w and the header h, and are constants not read by a name the

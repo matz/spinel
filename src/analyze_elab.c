@@ -26972,8 +26972,11 @@ int elab_super_refs_same(Compiler *c, int header, int a, int b) {
   int ca = -1, cb = -1;
   int ka = lr_class_ref_at(c, a, &ca), kb = lr_class_ref_at(c, b, &cb);
   if (ka >= 0 && kb >= 0) return ka == kb;
-  /* (two builtins the record holds no class of: by their core class) */
+  /* (a builtin the record holds no class of, by its core class: two of them, or one beside a class the program
+     made, which is never a builtin) */
   if (ka == LR_UNKNOWN_CLASS && kb == LR_UNKNOWN_CLASS && ca >= 0 && cb >= 0) return ca == cb;
+  if ((ka >= 0 && kb == LR_UNKNOWN_CLASS && cb >= 0 && !is_builtin_reopen(c->classes[ka].name)) ||
+      (kb >= 0 && ka == LR_UNKNOWN_CLASS && ca >= 0 && !is_builtin_reopen(c->classes[kb].name))) return 0;
   return -1;
 }
 /* See analyze_internal.h. */

@@ -1842,49 +1842,53 @@ static void emit_boxed_clone_freeze(Compiler *c, int id, int recv, int fval, int
   free(pre.p); free(kw.p);
 }
 
-int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc) {
-  enum {
-    FDM_NONE = 0,
-    FDM_FREEZE,
-    FDM_FROZEN_P,
-    FDM_DUP,
-    FDM_CLONE,
-    FDM_TO_H,
-    FDM_NIL_P,
-  };
-  static const ObjNameOp fd_ops[] = {
-    {"freeze",  FDM_FREEZE},
-    {"frozen?", FDM_FROZEN_P},
-    {"dup",     FDM_DUP},
-    {"clone",   FDM_CLONE},
-    {"to_h",    FDM_TO_H},
-    {"nil?",    FDM_NIL_P},
-  };
-  uint8_t fdm = OBJ_NAME_OP(fd_ops, name);
+enum {
+  FDM_NONE = 0,
+  FDM_FREEZE,
+  FDM_FROZEN_P,
+  FDM_DUP,
+  FDM_CLONE,
+  FDM_ITSELF,
+  FDM_TO_H,
+  FDM_NIL_P,
+  FDM_THEN,
+};
+
+static int fd_is_self_copy_op(uint8_t fdm) {
+  return fdm == FDM_FREEZE || fdm == FDM_DUP || fdm == FDM_CLONE || fdm == FDM_ITSELF;
+}
+
+static int fd_obj_owns_method(Compiler *c, int id, TyKind rt, const char *name) {
   MethodLookup ml = { .def_class = -1 };
+  return !cplan_builtin_call(c, id) && ty_is_object(rt) &&
+         call_answers(c, -1, ty_object_class(rt), name, 0, &ml);
+}
+
+/* Stage-1 builtin-op rows (Range, Regexp, Array, Hash) plus oint self-copy /
+   frozen?, empty array/hash literal freeze, and Hash[h] shallow copy. */
+static int emit_fd_stage1_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
+                               const char *name, int recv, int argc, uint8_t fdm,
+                               Repr rr, TyKind rt) {
   /* an Integer or Float receiver that may be nil, where the plan binds no
      method of the program's: freeze / dup / clone answer it, nil included
      (the call's oint, node_is_oint), and frozen? is true of both */
-  if (recv >= 0 && argc == 0 && nt_ref(nt, id, "block") < 0 && oint_kind(repr_as_ty(c, recv)) &&
-      repr_opt_producer(c, recv) && (is_self_copy(name) || fdm == FDM_FROZEN_P)) {
+  if (argc == 0 && nt_ref(nt, id, "block") < 0 && oint_kind(rt) &&
+      repr_opt_producer(c, recv) && (fd_is_self_copy_op(fdm) || fdm == FDM_FROZEN_P)) {
     CallPlan kp = cplan_user(c, id);
     if (kp.mi < 0 && kp.dispatch == CP_NONE) {
       if (fdm == FDM_FROZEN_P) {
-        buf_puts(b, "((void)("); emit_oint_expr(c, recv, repr_as_ty(c, recv), b); buf_puts(b, "), 1)");
+        buf_puts(b, "((void)("); emit_oint_expr(c, recv, rt, b); buf_puts(b, "), 1)");
       }
-      else emit_oint_expr(c, recv, repr_as_ty(c, recv), b);
+      else emit_oint_expr(c, recv, rt, b);
       return 1;
     }
   }
-  if (recv >= 0 && (repr_as_ty(c, recv) == TY_RANGE || repr_as_ty(c, recv) == TY_FLOAT_RANGE ||
-                   repr_as_ty(c, recv) == TY_STR_RANGE || repr_as_ty(c, recv) == TY_REGEX) &&
-      emit_builtin_op_stage(c, id, recv, repr_as_ty(c, recv), name, 1, b)) return 1;
+  if ((rt == TY_RANGE || rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE || rt == TY_REGEX) &&
+      emit_builtin_op_stage(c, id, recv, rt, name, 1, b)) return 1;
   /* freeze / frozen? on an array set/read the struct's frozen flag: builtin-op
      rows of the same stage (builtin_ops.c) */
-  if (recv >= 0 && repr_of(c, recv).kind != RK_BOXED) {
-    Repr cr = repr_of(c, recv);
-    TyKind crt = cr.as_ty;
-    TyKind ak = (cr.elem == TY_POLY || array_kind(crt)) ? crt : TY_UNKNOWN;
+  if (rr.kind != RK_BOXED) {
+    TyKind ak = (rr.elem == TY_POLY || array_kind(rt)) ? rt : TY_UNKNOWN;
     /* An empty array literal infers TY_UNKNOWN and emits as sp_IntArray_new(),
        so it reads them as an Integer array; without this `[].freeze` dropped
        the call and `[].freeze.frozen?` answered false (#3828). */
@@ -1893,10 +1897,9 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     /* An empty hash literal is typed by context too, and its freeze fell
        through every arm the same way (#3828). Its frozen bit lives in the GC
        header, so the emitted pointer keeps its own type. */
-    if (ak == TY_UNKNOWN && argc == 0 && is_freeze_name(name)) {
-      NodeKind hvk = nt_kind(nt, recv);
+    if (ak == TY_UNKNOWN && argc == 0 && fdm == FDM_FREEZE) {
       int hen = 0;
-      if ((nt_is_hash_kind(hvk)) &&
+      if (nt_is_hash_kind(nt_kind(nt, recv)) &&
           (nt_arr(nt, recv, "elements", &hen), hen == 0)) {
         int ht = ++g_tmp;
         buf_printf(b, "({ __auto_type _t%d = ", ht);
@@ -1906,34 +1909,40 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       }
     }
   }
-
   /* Hash[h] of one Hash: a new Hash of its pairs, where h.to_h (the
      rewrite) answers h itself; the copy takes no default, as CRuby's */
-  if (recv >= 0 && fdm == FDM_TO_H && argc == 0 && nt_ref(nt, id, "block") < 0 &&
-      nt_pass_flag(nt, id, NT_PF_HASH_BRACKETS) && ty_is_hash(repr_as_ty(c, recv)) &&
-      ty_hash_cname(repr_as_ty(c, recv)) && repr_as_ty(c, id) == repr_as_ty(c, recv)) {
-    const char *hn = ty_hash_cname(repr_as_ty(c, recv));
+  if (fdm == FDM_TO_H && argc == 0 && nt_ref(nt, id, "block") < 0 &&
+      nt_pass_flag(nt, id, NT_PF_HASH_BRACKETS) && ty_is_hash(rt) &&
+      ty_hash_cname(rt) && repr_as_ty(c, id) == rt) {
+    const char *hn = ty_hash_cname(rt);
     int t = ++g_tmp;
-    buf_printf(b, "({ sp_%sHash *_t%d = sp_%sHash_new(); SP_GC_ROOT(_t%d); sp_%sHash_replace(_t%d, ",
-               hn, t, hn, t, hn, t);
+    char init[64];
+    snprintf(init, sizeof init, "sp_%sHash_new()", hn);
+    buf_puts(b, "({ ");
+    emit_root_ptr_kind(b, hn, "Hash", t, init, " ");
+    buf_printf(b, "sp_%sHash_replace(_t%d, ", hn, t);
     emit_expr(c, recv, b); buf_puts(b, "); })");
     return 1;
   }
   /* freeze / frozen? on hashes use the GC-header frozen bit, and to_h is the
      hash itself: builtin-op rows of the same stage */
-  if (recv >= 0 && ty_is_hash(repr_as_ty(c, recv)) &&
-      emit_builtin_op_stage(c, id, recv, repr_as_ty(c, recv), name, 1, b)) return 1;
+  if (ty_is_hash(rt) && emit_builtin_op_stage(c, id, recv, rt, name, 1, b)) return 1;
+  return 0;
+}
 
-  /* frozen? on numeric/symbol scalars: always frozen in Ruby semantics.
+/* frozen? on immutable scalars, String handles, and boxed receivers; String#freeze. */
+static int emit_fd_freeze_frozen_arms(Compiler *c, int recv, int argc, uint8_t fdm,
+                                      Repr rr, TyKind rt, Buf *b) {
+  if (argc != 0) return 0;
+  /* frozen? on immutable value types is always true in Ruby semantics.
      TY_STRING uses a runtime check because dup/String.new produce unfrozen strings. */
-  if (recv >= 0 && argc == 0 && fdm == FDM_FROZEN_P) {
-    Repr frr = repr_of(c, recv);
-    TyKind frt = frr.as_ty;
-    if (frt == TY_INT || frt == TY_FLOAT || frt == TY_SYMBOL || frt == TY_BOOL || frt == TY_NIL) {
+  if (fdm == FDM_FROZEN_P) {
+    if (rt == TY_INT || rt == TY_FLOAT || rt == TY_SYMBOL || rt == TY_BOOL ||
+        rt == TY_NIL || rt == TY_COMPLEX || rt == TY_RATIONAL || rt == TY_BIGINT) {
       buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), 1)");
       return 1;
     }
-    if (ty_is_string(frt)) {
+    if (ty_is_string(rt)) {
       buf_puts(b, "sp_String_is_frozen(");
       emit_str_form_handle(c, recv, b);
       buf_puts(b, ")");
@@ -1941,544 +1950,561 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     }
     /* a class of the program's own `frozen?` answers for its objects: the
        boxed dispatch reaches it, and the builtin's for the rest */
-    if (frr.kind == RK_BOXED && !an_user_defines_method(c, "frozen?")) {
+    if (rr.kind == RK_BOXED && !an_user_defines_method(c, "frozen?")) {
       buf_puts(b, "sp_poly_frozen("); emit_expr(c, recv, b); buf_puts(b, ")");
       return 1;
     }
   }
-
-  if (recv >= 0 && argc == 0 && is_freeze_name(name)) {
-    TyKind ty = repr_as_ty(c, recv);
-    if (ty_is_string(ty)) {
-      int t = ++g_tmp;
-      buf_printf(b, "({ sp_String *_t%d = ", t);
-      emit_str_form_handle(c, recv, b);
-      buf_printf(b, "; SP_GC_ROOT(_t%d); sp_String_freeze(_t%d); sp_str_freeze_val(sp_strbuf_read(_t%d)); })",
-                 t, t, t);
-      return 1;
-    }
+  if (fdm == FDM_FREEZE && ty_is_string(rt)) {
+    int t = ++g_tmp;
+    buf_printf(b, "({ sp_String *_t%d = ", t);
+    emit_str_form_handle(c, recv, b);
+    buf_puts(b, "; "); emit_gc_root_tmp_h(c, TY_STRING, 1, t, b);
+    buf_printf(b, " sp_String_freeze(_t%d); sp_str_freeze_val(sp_strbuf_read(_t%d)); })", t, t);
+    return 1;
   }
+  return 0;
+}
 
-  /* dup/clone of a user (pointer) object: allocate a fresh instance, shallow-copy
-     the struct (cls_id + all ivars), then -- if the class defines initialize_copy
-     -- run it with the original so deep-copy hooks fire. Without this, dup/clone
-     fell through to the identity shortcut below and aliased the original.
-     Value-type objects copy by value already; exception subclasses use distinct
-     allocation, so both stay on the identity path. */
-  if (recv >= 0 && is_object_copy(name) &&
-      /* a generated READER of the name owns it, as in CRuby (#4190), and so
-         does a method the class defines itself: Nokogiri's Node#dup is a deep
-         copy, and the built-in shallow copy took its place (#5450). Not for
-         a call an alias captured the builtin for (builtin_only). */
-      !(!cplan_builtin_call(c, id) && ty_is_object(repr_as_ty(c, recv)) &&
-        (call_answers(c, -1, ty_object_class(repr_as_ty(c, recv)), name, 0, &ml))) &&
-      !(repr_as_ty(c, recv) == TY_POLY && an_user_defines_method(c, name))) {
-    int dargc; const int *dargv = nt_call_args(nt, id, &dargc);
-    Repr drr = repr_of(c, recv);
-    TyKind drt = drr.as_ty;
-    /* a StringIO that carries singleton methods: the binding's copy has the native part only */
-    if (ty_is_object(drt) && drr.kind != RK_VOBJ && c->classes[ty_object_class(drt)].is_singleton_of &&
-        c->classes[ty_object_class(drt)].nsub_root > 0 &&
-        sp_streq(c->classes[c->classes[ty_object_class(drt)].nsub_root - 1].name, "StringIO"))
-      unsupported_feature(c, id, "dup or clone of an instance of a native class that has singleton methods");
-    /* clone(freeze: true/false): -1 = not given (copy the receiver's state),
-       0 = false, 1 = true. Only a single `freeze:` keyword arg is accepted. */
-    int freeze_mode = -1, dkw_ok = (dargc == 0);
-    if (dargc == 1 && dargv && fdm == FDM_CLONE &&
-        nt_kind(nt, dargv[0]) == NK_KeywordHashNode) {
-      int kn = 0; const int *kel = nt_arr(nt, dargv[0], "elements", &kn);
-      if (kn == 1 && nt_kind(nt, kel[0]) == NK_AssocNode) {
-        int kk = nt_ref(nt, kel[0], "key"), kv = nt_ref(nt, kel[0], "value");
-        if (kk >= 0 && nt_kind(nt, kk) == NK_SymbolNode &&
-            nt_str(nt, kk, "value") && sp_streq(nt_str(nt, kk, "value"), "freeze") && kv >= 0) {
-          NodeKind kvk = nt_kind(nt, kv);
-          if (kvk == NK_TrueNode)  { freeze_mode = 1; dkw_ok = 1; }
-          else if (kvk == NK_FalseNode) { freeze_mode = 0; dkw_ok = 1; }
-        }
-      }
-    }
-    if (dkw_ok && comp_ty_ary_root(c, drt) >= 0) {
-      /* an Array subclass instance: its class's own copy (sp_X__dup), by the
-         class it carries when a subclass's instance can be behind it (#7449) */
-      int cid = ty_object_class(drt), t = ++g_tmp, d = ++g_tmp;
-      const char *cn = c->classes[cid].c_name;
-      int defcls = -1;
-      const char *hook = fdm == FDM_DUP ? "initialize_dup" : "initialize_clone";
-      int ic = cplan_copy_hook_fn(c, id, cid, hook, &defcls);
-      int staged = ic >= 0 && (comp_ary_is_array_proper(c, cid) || comp_ary_is_hash(c, cid));
-      int mode = staged ? -1 : fdm == FDM_DUP ? 0 : freeze_mode < 0 ? 1 : freeze_mode ? 3 : 2;
-      buf_printf(b, "({ sp_%s *_t%d = ", cn, t);
-      emit_expr(c, recv, b);
-      buf_printf(b, "; SP_GC_ROOT(_t%d); sp_%s *_t%d = !_t%d ? NULL : ", t, cn, d, t);
-      for (int k = 0; k < c->nclasses; k++)
-        if (k != cid && is_descendant(c, k, cid) && c->classes[k].instantiated)
-          buf_printf(b, "_t%d->cls_id == %d ? (sp_%s *)sp_%s__dup(_t%d, %d) : ",
-                     t, k, cn, c->classes[k].c_name, t, mode);
-      buf_printf(b, "(sp_%s *)sp_%s__dup(_t%d, %d); SP_GC_ROOT(_t%d); ", cn, cn, t, mode, d);
-      /* the original handed as the parameter's class, or boxed -- as its
-         Array or Hash, its class read back off its scan -- to a parameter
-         the program also hands other values; the other parameters take
-         their defaults (emit_init_copy_call) */
-      Scope *m = ic >= 0 ? &c->scopes[ic] : NULL;
-      int pi;
-      LocalVar *original = arm_arg_local(c, m, &pi);
-      TyKind ictp = original ? original->type : TY_UNKNOWN;
-      if (ic >= 0 && !ty_is_object(ictp) && ictp != TY_POLY)
-        unsupported_feature(c, id, "an initialize_copy of an Array or Hash subclass whose parameter "
-                                   "is not typed as the class is not supported yet");
-      else if (ic >= 0) {
-        char copyself[64];
-        snprintf(copyself, sizeof copyself, "((sp_%s *)_t%d)", c->classes[defcls].c_name, d);
-        Buf a0; memset(&a0, 0, sizeof a0);
-        if (ictp == TY_POLY) {
-          buf_printf(&a0, "sp_box_obj(_t%d, ", t);
-          arysub_box_id(c, drt, &a0);
-          buf_puts(&a0, ")");
-        }
-        else buf_printf(&a0, "(sp_%s *)_t%d", c->classes[ty_object_class(ictp)].c_name, t);
-        buf_printf(b, "if (_t%d) ", d);
-        emit_init_copy_call(c, id, m, copyself, pi, a0.p, fdm == FDM_CLONE ? freeze_mode : -1, NULL, b);
-        free(a0.p);
-      }
-      if (staged && fdm == FDM_CLONE && freeze_mode != 0) {
-        int hash = comp_ary_is_hash(c, cid);
-        buf_printf(b, "if (_t%d", d);
-        if (freeze_mode < 0) buf_printf(b, hash ? " && sp_gc_is_frozen(_t%d)" : " && _t%d->ary.frozen", t);
-        buf_printf(b, hash ? ") sp_gc_freeze(_t%d); " : ") _t%d->ary.frozen = 1; ", d);
-      }
-      buf_printf(b, "_t%d; })", d);
-      return 1;
-    }
-    /* clone of a native-bound object: the copy its binding makes, frozen as
-       the receiver is or as `freeze:` says, as CRuby's clone */
-    if (dkw_ok && fdm == FDM_CLONE && ty_is_object(drt) && drr.kind != RK_VOBJ &&
-        c->classes[ty_object_class(drt)].is_native_class && c->classes[ty_object_class(drt)].nsub_root <= 0) {
-      int ncid = ty_object_class(drt);
-      int nm = comp_native_method_find(c, ncid, name, 0, 0);
-      if (nm >= 0 && sp_streq(c->native_methods[nm].ret, "self")) {
-        int to = ++g_tmp, td = ++g_tmp;
-        buf_puts(b, "({ "); emit_ctype(c, drt, b); buf_printf(b, " _t%d = ", to);
-        emit_expr(c, recv, b);
-        buf_printf(b, "; SP_GC_ROOT(_t%d); ", to);
-        /* (nil's clone is nil, and clone(freeze: false) of it CRuby's ArgumentError) */
-        int nil_arm = drr.may_nil && !view_nil_tested(c, recv);
-        if (nil_arm && freeze_mode == 0)
-          buf_printf(b, "if (SP_UNLIKELY(_t%d == NULL)) sp_raise_cls(\"ArgumentError\", \"can't unfreeze NilClass\"); ", to);
-        emit_ctype(c, drt, b);
-        if (nil_arm) buf_printf(b, " _t%d = _t%d ? %s(_t%d) : NULL; ", td, to, c->native_methods[nm].csym, to);
-        else buf_printf(b, " _t%d = %s(_t%d); ", td, c->native_methods[nm].csym, to);
-        if (freeze_mode == 1) buf_printf(b, "sp_gc_freeze(_t%d); ", td);
-        else if (freeze_mode < 0) buf_printf(b, "if (sp_gc_is_frozen(_t%d)) sp_gc_freeze(_t%d); ", to, td);
-        buf_printf(b, "_t%d; })", td);
-        return 1;
-      }
-    }
-    if (dkw_ok && ty_is_object(drt) && drr.kind != RK_VOBJ) {
-      int cid = ty_object_class(drt);
-      /* native-bound classes have no generated pool/struct copy; their dup
-         dispatches to a declared native_method instead */
-      if (!class_is_exc_subclass(c, cid) && !c->classes[cid].is_native_class && c->classes[cid].nsub_root <= 0) {
-        /* #dup drops the singleton methods, so the copy is an instance of the
-           class Ruby sees (#3739). It keeps the singleton struct, whose
-           layout is a superset of that class's: an instance variable only
-           the singleton's methods (or instance_variable_set) wrote is the
-           object's too. The copy carries the visible class's id, as the
-           object did before its `def obj.m` ran, and the singleton's methods
-           check for it on entry. */
-        if (c->classes[cid].cext_extension) return emit_cext_copy(c, recv, cid, freeze_mode, name, drr, "sp_cext_duplicate", b);
-        /* self in a module's method (the module included into Object): the
-           copy below allocated the module's own struct, which has no pool
-           (`sp_M_pool_recycle` undeclared) and whose layout drops the
-           includer's instance variables */
-        if (comp_class_is_module(c, &c->classes[cid])) return emit_cext_copy(c, recv, cid, freeze_mode, name, drr, "sp_poly_dup", b);
-        int dup_desingleton = fdm == FDM_DUP && c->classes[cid].is_singleton_of;
-        int dup_cls = dup_desingleton ? singleton_visible_ci(c, cid) : cid;
-        ClassInfo *dci = &c->classes[cid];
-        const char *cn = dci->c_name;
-        int defcls = -1;
-        const char *hook = fdm == FDM_DUP ? "initialize_dup" : "initialize_clone";
-        int ic = cplan_copy_hook_fn(c, id, dup_cls, hook, &defcls);
-        int to = ++g_tmp, td = ++g_tmp;
-        /* A receiver that may be nil is NULL then, and nil's dup and clone
-           answer nil itself: the struct copy read through NULL (SIGSEGV).
-           clone(freeze: false) is CRuby's ArgumentError for nil, which
-           cannot be unfrozen. The copy and its hook run only for an
-           object. */
-        int nil_arm = drr.may_nil && !view_nil_tested(c, recv);
-        emit_pool_fwd(c, cid);
-        buf_printf(b, "({ sp_%s *_t%d = ", cn, to);
-        emit_expr(c, recv, b);
-        buf_printf(b, "; SP_GC_ROOT(_t%d); ", to);
-        if (nil_arm) {
-          emit_root_ptr_kind(b, cn, "", td, NULL, " ");
-          if (freeze_mode == 0)
-            buf_printf(b, "if (SP_UNLIKELY(_t%d == NULL)) sp_raise_cls(\"ArgumentError\", \"can't unfreeze NilClass\"); ", to);
-          buf_printf(b, "if (SP_LIKELY(_t%d != NULL)) { ", to);
-          emit_obj_struct_copy(c, cid, to, td, b);
-        }
-        else {
-          buf_printf(b, "sp_%s *_t%d = NULL; ", cn, td);
-          emit_obj_struct_copy(c, cid, to, td, b);
-          buf_printf(b, "SP_GC_ROOT(_t%d); ", td);
-        }
-        /* The struct copy carries the ORIGINAL's cls_id, which for a singleton
-           receiver is the synthesized subclass: the copy then answered that
-           class's methods at run time (#4043). #dup drops them, so the copy
-           is an instance of the class Ruby sees. */
-        if (dup_desingleton) buf_printf(b, "_t%d->cls_id = %d; ", td, dup_cls);
-        /* the names a computed instance_variable_set put in the original's
-           table come along, as its declared ivars do (#8219) */
-        if (dci->computed_ivar_set || c->classes[ty_object_class(drt)].computed_ivar_set)
-          buf_printf(b, "sp_bivar_copy_obj((const void *)_t%d, (const void *)_t%d); ", to, td);
-        emit_copy_hooks(c, id, hook, dup_cls, ic, defcls, to, td, fdm == FDM_CLONE ? freeze_mode : -1, b);
-        /* clone copies the receiver's frozen state (dup never does); an
-           explicit `freeze:` overrides (#2625, #2626). A Data instance is
-           frozen by construction and stays so through EVERY copy -- CRuby's
-           Data#dup and clone(freeze: false) both return a frozen value
-           (#2716). */
-        if (dci->is_data) buf_printf(b, "sp_gc_freeze(_t%d); ", td);
-        else if (fdm == FDM_CLONE) {
-          if (freeze_mode == 1) buf_printf(b, "sp_gc_freeze(_t%d); ", td);
-          else if (freeze_mode < 0) buf_printf(b, "if (sp_gc_is_frozen(_t%d)) sp_gc_freeze(_t%d); ", to, td);
-        }
-        if (nil_arm) buf_puts(b, "} ");
-        buf_printf(b, "_t%d; })", td);
-        return 1;
+/* Parse optional literal `freeze: true/false` keyword on clone.
+   Sets *freeze_mode to -1 (not given), 0 (false), or 1 (true). */
+static int fd_parse_clone_freeze_kw(const NodeTable *nt, int id, uint8_t fdm, int *freeze_mode) {
+  int dargc; const int *dargv = nt_call_args(nt, id, &dargc);
+  *freeze_mode = -1;
+  if (dargc == 0) return 1;
+  if (dargc == 1 && dargv && fdm == FDM_CLONE &&
+      nt_kind(nt, dargv[0]) == NK_KeywordHashNode) {
+    int kn = 0; const int *kel = nt_arr(nt, dargv[0], "elements", &kn);
+    if (kn == 1 && nt_kind(nt, kel[0]) == NK_AssocNode) {
+      int kk = nt_ref(nt, kel[0], "key"), kv = nt_ref(nt, kel[0], "value");
+      if (kk >= 0 && nt_kind(nt, kk) == NK_SymbolNode &&
+          nt_str(nt, kk, "value") && sp_streq(nt_str(nt, kk, "value"), "freeze") && kv >= 0) {
+        NodeKind kvk = nt_kind(nt, kv);
+        if (kvk == NK_TrueNode)  { *freeze_mode = 1; return 1; }
+        if (kvk == NK_FalseNode) { *freeze_mode = 0; return 1; }
       }
     }
   }
+  return 0;
+}
+
+/* dup/clone of an Array or Hash subclass instance (sp_X__dup + initialize_copy hook). */
+static void emit_fd_arysub_copy(Compiler *c, int id, int recv, uint8_t fdm,
+                                TyKind rt, int freeze_mode, Buf *b) {
+  int cid = ty_object_class(rt), t = ++g_tmp, d = ++g_tmp;
+  const char *cn = c->classes[cid].c_name;
+  int defcls = -1;
+  const char *hook = fdm == FDM_DUP ? "initialize_dup" : "initialize_clone";
+  int ic = cplan_copy_hook_fn(c, id, cid, hook, &defcls);
+  int staged = ic >= 0 && (comp_ary_is_array_proper(c, cid) || comp_ary_is_hash(c, cid));
+  int mode = staged ? -1 : fdm == FDM_DUP ? 0 : freeze_mode < 0 ? 1 : freeze_mode ? 3 : 2;
+  buf_printf(b, "({ sp_%s *_t%d = ", cn, t);
+  emit_expr(c, recv, b);
+  buf_puts(b, "; "); emit_gc_root_tmp(c, rt, t, b);
+  buf_printf(b, " sp_%s *_t%d = !_t%d ? NULL : ", cn, d, t);
+  for (int k = 0; k < c->nclasses; k++)
+    if (k != cid && is_descendant(c, k, cid) && c->classes[k].instantiated)
+      buf_printf(b, "_t%d->cls_id == %d ? (sp_%s *)sp_%s__dup(_t%d, %d) : ",
+                 t, k, cn, c->classes[k].c_name, t, mode);
+  buf_printf(b, "(sp_%s *)sp_%s__dup(_t%d, %d); ", cn, cn, t, mode);
+  emit_gc_root_tmp(c, rt, d, b); buf_puts(b, " ");
+  /* the original handed as the parameter's class, or boxed -- as its
+     Array or Hash, its class read back off its scan -- to a parameter
+     the program also hands other values; the other parameters take
+     their defaults (emit_init_copy_call) */
+  Scope *m = ic >= 0 ? &c->scopes[ic] : NULL;
+  int pi;
+  LocalVar *original = arm_arg_local(c, m, &pi);
+  TyKind ictp = original ? original->type : TY_UNKNOWN;
+  if (ic >= 0 && !ty_is_object(ictp) && ictp != TY_POLY)
+    unsupported_feature(c, id, "an initialize_copy of an Array or Hash subclass whose parameter "
+                               "is not typed as the class is not supported yet");
+  else if (ic >= 0) {
+    char copyself[64];
+    snprintf(copyself, sizeof copyself, "((sp_%s *)_t%d)", c->classes[defcls].c_name, d);
+    Buf a0; memset(&a0, 0, sizeof a0);
+    if (ictp == TY_POLY) {
+      buf_printf(&a0, "sp_box_obj(_t%d, ", t);
+      arysub_box_id(c, rt, &a0);
+      buf_puts(&a0, ")");
+    }
+    else buf_printf(&a0, "(sp_%s *)_t%d", c->classes[ty_object_class(ictp)].c_name, t);
+    buf_printf(b, "if (_t%d) ", d);
+    emit_init_copy_call(c, id, m, copyself, pi, a0.p, fdm == FDM_CLONE ? freeze_mode : -1, NULL, b);
+    free(a0.p);
+  }
+  if (staged && fdm == FDM_CLONE && freeze_mode != 0) {
+    int hash = comp_ary_is_hash(c, cid);
+    buf_printf(b, "if (_t%d", d);
+    if (freeze_mode < 0) buf_printf(b, hash ? " && sp_gc_is_frozen(_t%d)" : " && _t%d->ary.frozen", t);
+    buf_printf(b, hash ? ") sp_gc_freeze(_t%d); " : ") _t%d->ary.frozen = 1; ", d);
+  }
+  buf_printf(b, "_t%d; })", d);
+}
+
+/* clone of a native-bound object: the copy its binding makes, frozen as
+   the receiver is or as `freeze:` says, as CRuby's clone. */
+static int emit_fd_native_clone(Compiler *c, int recv, const char *name,
+                                Repr rr, TyKind rt, int freeze_mode, Buf *b) {
+  int ncid = ty_object_class(rt);
+  int nm = comp_native_method_find(c, ncid, name, 0, 0);
+  if (nm < 0 || !sp_streq(c->native_methods[nm].ret, "self")) return 0;
+  int to = ++g_tmp, td = ++g_tmp;
+  buf_puts(b, "({ "); emit_ctype(c, rt, b); buf_printf(b, " _t%d = ", to);
+  emit_expr(c, recv, b);
+  buf_puts(b, "; "); emit_gc_root_tmp(c, rt, to, b); buf_puts(b, " ");
+  /* (nil's clone is nil, and clone(freeze: false) of it CRuby's ArgumentError) */
+  int nil_arm = rr.may_nil && !view_nil_tested(c, recv);
+  if (nil_arm && freeze_mode == 0)
+    buf_printf(b, "if (SP_UNLIKELY(_t%d == NULL)) sp_raise_cls(\"ArgumentError\", \"can't unfreeze NilClass\"); ", to);
+  emit_ctype(c, rt, b);
+  if (nil_arm) buf_printf(b, " _t%d = _t%d ? %s(_t%d) : NULL; ", td, to, c->native_methods[nm].csym, to);
+  else buf_printf(b, " _t%d = %s(_t%d); ", td, c->native_methods[nm].csym, to);
+  if (freeze_mode == 1) buf_printf(b, "sp_gc_freeze(_t%d); ", td);
+  else if (freeze_mode < 0) buf_printf(b, "if (sp_gc_is_frozen(_t%d)) sp_gc_freeze(_t%d); ", to, td);
+  buf_printf(b, "_t%d; })", td);
+  return 1;
+}
+
+/* dup/clone of a user (pointer) object: allocate a fresh instance, shallow-copy
+   the struct (cls_id + all ivars), run initialize_copy / dup / clone hooks,
+   and propagate frozen state. */
+static int emit_fd_user_obj_copy(Compiler *c, int id, int recv, const char *name,
+                                 uint8_t fdm, Repr rr, TyKind rt, int freeze_mode, Buf *b) {
+  int cid = ty_object_class(rt);
+  /* native-bound classes have no generated pool/struct copy; their dup
+     dispatches to a declared native_method instead */
+  if (class_is_exc_subclass(c, cid) || c->classes[cid].is_native_class || c->classes[cid].nsub_root > 0)
+    return 0;
+  if (c->classes[cid].cext_extension)
+    return emit_cext_copy(c, recv, cid, freeze_mode, name, rr, "sp_cext_duplicate", b);
+  /* self in a module's method (the module included into Object): the
+     copy below allocated the module's own struct, which has no pool
+     (`sp_M_pool_recycle` undeclared) and whose layout drops the
+     includer's instance variables */
+  if (comp_class_is_module(c, &c->classes[cid]))
+    return emit_cext_copy(c, recv, cid, freeze_mode, name, rr, "sp_poly_dup", b);
+
+  /* #dup drops the singleton methods, so the copy is an instance of the
+     class Ruby sees (#3739). It keeps the singleton struct, whose
+     layout is a superset of that class's: an instance variable only
+     the singleton's methods (or instance_variable_set) wrote is the
+     object's too. */
+  int dup_desingleton = fdm == FDM_DUP && c->classes[cid].is_singleton_of;
+  int dup_cls = dup_desingleton ? singleton_visible_ci(c, cid) : cid;
+  ClassInfo *dci = &c->classes[cid];
+  const char *cn = dci->c_name;
+  int defcls = -1;
+  const char *hook = fdm == FDM_DUP ? "initialize_dup" : "initialize_clone";
+  int ic = cplan_copy_hook_fn(c, id, dup_cls, hook, &defcls);
+  int to = ++g_tmp, td = ++g_tmp;
+  /* A receiver that may be nil is NULL then, and nil's dup and clone
+     answer nil itself: the struct copy read through NULL (SIGSEGV).
+     clone(freeze: false) is CRuby's ArgumentError for nil, which
+     cannot be unfrozen. The copy and its hook run only for an object. */
+  int nil_arm = rr.may_nil && !view_nil_tested(c, recv);
+  emit_pool_fwd(c, cid);
+  buf_printf(b, "({ sp_%s *_t%d = ", cn, to);
+  emit_expr(c, recv, b);
+  buf_puts(b, "; "); emit_gc_root_tmp(c, rt, to, b); buf_puts(b, " ");
+  if (nil_arm) {
+    emit_root_ptr_kind(b, cn, "", td, NULL, " ");
+    if (freeze_mode == 0)
+      buf_printf(b, "if (SP_UNLIKELY(_t%d == NULL)) sp_raise_cls(\"ArgumentError\", \"can't unfreeze NilClass\"); ", to);
+    buf_printf(b, "if (SP_LIKELY(_t%d != NULL)) { ", to);
+    emit_obj_struct_copy(c, cid, to, td, b);
+  }
+  else {
+    buf_printf(b, "sp_%s *_t%d = NULL; ", cn, td);
+    emit_obj_struct_copy(c, cid, to, td, b);
+    emit_gc_root_tmp(c, rt, td, b); buf_puts(b, " ");
+  }
+  /* The struct copy carries the ORIGINAL's cls_id, which for a singleton
+     receiver is the synthesized subclass: the copy then answered that
+     class's methods at run time (#4043). #dup drops them, so the copy
+     is an instance of the class Ruby sees. */
+  if (dup_desingleton) buf_printf(b, "_t%d->cls_id = %d; ", td, dup_cls);
+  /* the names a computed instance_variable_set put in the original's
+     table come along, as its declared ivars do (#8219) */
+  if (dci->computed_ivar_set)
+    buf_printf(b, "sp_bivar_copy_obj((const void *)_t%d, (const void *)_t%d); ", to, td);
+  emit_copy_hooks(c, id, hook, dup_cls, ic, defcls, to, td, fdm == FDM_CLONE ? freeze_mode : -1, b);
+  /* clone copies the receiver's frozen state (dup never does); an
+     explicit `freeze:` overrides (#2625, #2626). A Data instance is
+     frozen by construction and stays so through EVERY copy -- CRuby's
+     Data#dup and clone(freeze: false) both return a frozen value (#2716). */
+  if (dci->is_data) buf_printf(b, "sp_gc_freeze(_t%d); ", td);
+  else if (fdm == FDM_CLONE) {
+    if (freeze_mode == 1) buf_printf(b, "sp_gc_freeze(_t%d); ", td);
+    else if (freeze_mode < 0) buf_printf(b, "if (sp_gc_is_frozen(_t%d)) sp_gc_freeze(_t%d); ", to, td);
+  }
+  if (nil_arm) buf_puts(b, "} ");
+  buf_printf(b, "_t%d; })", td);
+  return 1;
+}
+
+/* dup/clone of Array/Hash subclasses, native-bound objects, and user objects. */
+static int emit_fd_object_copy(Compiler *c, int id, Buf *b, const NodeTable *nt,
+                               const char *name, int recv, uint8_t fdm,
+                               Repr rr, TyKind rt) {
+  if (fdm != FDM_DUP && fdm != FDM_CLONE) return 0;
+  /* a generated READER of the name owns it, as in CRuby (#4190), and so
+     does a method the class defines itself: Nokogiri's Node#dup is a deep
+     copy, and the built-in shallow copy took its place (#5450). Not for
+     a call an alias captured the builtin for (builtin_only). */
+  if (fd_obj_owns_method(c, id, rt, name)) return 0;
+  if (rt == TY_POLY && an_user_defines_method(c, name)) return 0;
+  /* a StringIO that carries singleton methods: the binding's copy has the native part only */
+  if (ty_is_object(rt) && rr.kind != RK_VOBJ && c->classes[ty_object_class(rt)].is_singleton_of &&
+      c->classes[ty_object_class(rt)].nsub_root > 0 &&
+      sp_streq(c->classes[c->classes[ty_object_class(rt)].nsub_root - 1].name, "StringIO"))
+    unsupported_feature(c, id, "dup or clone of an instance of a native class that has singleton methods");
+  int freeze_mode = -1;
+  if (!fd_parse_clone_freeze_kw(nt, id, fdm, &freeze_mode)) return 0;
+  if (comp_ty_ary_root(c, rt) >= 0) {
+    emit_fd_arysub_copy(c, id, recv, fdm, rt, freeze_mode, b);
+    return 1;
+  }
+  if (fdm == FDM_CLONE && ty_is_object(rt) && rr.kind != RK_VOBJ &&
+      c->classes[ty_object_class(rt)].is_native_class && c->classes[ty_object_class(rt)].nsub_root <= 0 &&
+      emit_fd_native_clone(c, recv, name, rr, rt, freeze_mode, b))
+    return 1;
+  if (ty_is_object(rt) && rr.kind != RK_VOBJ &&
+      emit_fd_user_obj_copy(c, id, recv, name, fdm, rr, rt, freeze_mode, b))
+    return 1;
+  return 0;
+}
+
+/* Time#dup / Time#clone (with optional keyword arguments). */
+static void emit_fd_time_copy(Compiler *c, int id, const NodeTable *nt,
+                              int recv, uint8_t fdm, Buf *b) {
+  int kn = 0, kv = -1; const int *kav = nt_call_args(nt, id, &kn);
+  if (kn == 1 && fdm == FDM_CLONE && nt_kind(nt, kav[0]) == NK_KeywordHashNode) {
+    int en = 0; (void)nt_arr(nt, kav[0], "elements", &en);
+    if (en == 1) kv = kwh_lookup(nt, kav[0], "freeze");
+  }
+  if (kv >= 0) {
+    int t = ++g_tmp;
+    buf_printf(b, "({ SP_TIME_TMP(_t%d) = ", t); emit_expr(c, recv, b);
+    buf_printf(b, "; sp_time_clone_freeze(_t%d, ", t); emit_boxed(c, kv, b); buf_puts(b, "); })");
+    return;
+  }
+  if (kn == 1 && fdm == FDM_CLONE && nt_kind(nt, kav[0]) == NK_KeywordHashNode) {
+    int t = ++g_tmp;
+    buf_printf(b, "({ SP_TIME_TMP(_t%d) = ", t); emit_expr(c, recv, b);
+    buf_printf(b, "; sp_time_clone_kw(_t%d, ", t); emit_boxed(c, kav[0], b);
+    buf_puts(b, "); })");
+    return;
+  }
+  buf_puts(b, fdm == FDM_CLONE ? "sp_time_clone(" : "sp_time_dup(");
+  emit_expr(c, recv, b); buf_puts(b, ")");
+}
+
+/* 0-arg dup/clone of a boxed receiver, honoring Data freeze and site-local copy hooks. */
+static void emit_fd_boxed_dup(Compiler *c, int id, int recv, int is_clone, Buf *b) {
+  /* (a Data's copy is frozen, as CRuby's: the program's Data classes by their class ids) */
+  int nd = 0;
+  for (int k = 0; k < c->nclasses; k++) nd += c->classes[k].is_data;
+  /* (a class whose copy hook the call has not met yet, a reopening further down defining it: its copy here runs
+     none, the run's hook set aside across it) */
+  int noff = 0;
+  for (int k = 0; k < c->nclasses; k++) noff += user_init_copy_off_at(c, id, k, is_clone);
+  int td = nd ? ++g_tmp : -1;
+  if (nd) buf_printf(b, "({ sp_RbVal _t%d = ", td);
+  if (noff) {
+    int tv = ++g_tmp, th = ++g_tmp, tr = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", tv);
+    emit_expr(c, recv, b);
+    buf_puts(b, "; "); emit_gc_root_tmp(c, TY_POLY, tv, b);
+    buf_printf(b, " void (*_t%d)(sp_RbVal, sp_RbVal, int) = sp_user_init_copy_hook_lib; "
+                  "if (_t%d.tag == SP_TAG_OBJ && (0", th, tv);
+    for (int k = 0; k < c->nclasses; k++)
+      if (user_init_copy_off_at(c, id, k, is_clone)) buf_printf(b, " || _t%d.cls_id == %d", tv, k);
+    buf_puts(b, ")) sp_user_init_copy_hook_lib = NULL; ");
+    emit_root_rbvalf(b, tr, " ", "sp_poly_dup(_t%d, %d)", tv, is_clone);
+    buf_printf(b, "sp_user_init_copy_hook_lib = _t%d; ", th);
+    /* (and the hook the call has in its place: the entry over the versions, which reads the cells) */
+    char cp[32], ob[24], op[32];
+    snprintf(cp, sizeof cp, "_t%d.v.p", tr); snprintf(ob, sizeof ob, "_t%d", tv); snprintf(op, sizeof op, "_t%d.v.p", tv);
+    for (int k = 0; k < c->nclasses; k++) {
+      if (!user_init_copy_off_at(c, id, k, is_clone)) continue;
+      Buf call; memset(&call, 0, sizeof call);
+      if (emit_user_init_copy_at(c, id, k, is_clone, cp, ob, op, &call))
+        buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d) { %s } ", tr, tr, k, call.p);
+      free(call.p);
+    }
+    buf_printf(b, "_t%d; })", tr);
+  }
+  else {
+    buf_puts(b, "sp_poly_dup(");
+    emit_expr(c, recv, b);
+    buf_printf(b, ", %d)", is_clone);
+  }
+  if (nd) {
+    buf_printf(b, "; if (_t%d.tag == SP_TAG_OBJ && _t%d.v.p && (0", td, td);
+    for (int k = 0; k < c->nclasses; k++) if (c->classes[k].is_data) buf_printf(b, " || _t%d.cls_id == %d", td, k);
+    buf_printf(b, ")) sp_gc_freeze(_t%d.v.p); _t%d; })", td, td);
+  }
+}
+
+/* Whether freeze on a value of type rt modifies real GC-header / object state
+   and therefore must not take the identity shortcut. */
+static int fd_freeze_stateful(TyKind rt) {
+  if (ty_is_object(rt)) return 1;
+  switch (rt) {
+  case TY_POLY:
+  case TY_MUTEX:     case TY_QUEUE:      case TY_CONDVAR:
+  case TY_FIBER:     case TY_THREAD:     case TY_RANDOM:
+  case TY_DIR:       case TY_ADDRINFO:   case TY_IO:
+  case TY_ENUMERATOR: case TY_METHOD:    case TY_OPENSTRUCT:
+  case TY_CURRY:     case TY_MATCHDATA:  case TY_EXCEPTION:
+  case TY_TIME:
+    return 1;
+  default:
+    return 0;
+  }
+}
+
+/* Identity / self-copy methods (freeze, dup, clone, itself) on values that are
+   not claimed by a user override or earlier object-copy arm. */
+static int emit_fd_self_copy_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
+                                  const char *name, int recv, int argc, uint8_t fdm,
+                                  Repr rr, TyKind rt) {
+  if (!fd_is_self_copy_op(fdm)) return 0;
+  /* a generated READER or user method on the class owns it (#4190, #5450);
+     not for a call an alias captured the builtin for (builtin_only).
+     A boxed receiver of a name the program defines takes the per-class
+     dispatch (except itself while a method of the name calls super). */
+  if (fd_obj_owns_method(c, id, rt, name)) return 0;
+  /* (a class known where the call is -- a constant, or self for freeze, dup and clone -- whose own class
+     method of the name answers; a class body's `itself` is still taken for the class) */
+  if (!cplan_builtin_call(c, id) && rt == TY_CLASS &&
+      (fdm != FDM_ITSELF || nt_is_const_ref_kind(nt_kind(nt, recv))) &&
+      class_recv_user_cmethod(c, id, recv, name) >= 0) return 0;
+  if (!cplan_builtin_call(c, id) && argc == 0 && rr.kind == RK_BOXED && user_defines_or_reads(c, name) &&
+      (fdm != FDM_ITSELF || !user_defines_calls_super(c, name))) return 0;
+  /* (a boxed receiver that may hold a class with a class method of the name, `def self.dup`, beside a class
+     whose instance method of it is never made: the class-method dispatch's) */
+  if (!cplan_builtin_call(c, id) && nt_kind(nt, recv) != NK_SelfNode && rr.kind == RK_BOXED &&
+      !g_arm.builtin_arm && g_cg.fn.cls_tag_skip != id && cplan_boxed_cmethod(c, id, name)) return 0;
+  /* main is an Object: a method Object's chain holds (a module
+     `Object.include` gave it, `Mine#clone`) answers ahead of Kernel's */
+  if (!cplan_builtin_call(c, id) && nt_kind(nt, recv) == NK_SelfNode && self_is_main_raw(c, recv) &&
+      cplan_core_method(c, id, CORE_OBJECT, name) >= 0) return 0;
+
+  int is_dup_clone = fdm == FDM_DUP || fdm == FDM_CLONE;
+  int recv_native = ty_is_object(rt) &&
+                    (c->classes[ty_object_class(rt)].is_native_class ||
+                     c->classes[ty_object_class(rt)].nsub_root > 0);   /* #9269 */
+  int freeze_stateful = fdm == FDM_FREEZE && fd_freeze_stateful(rt);
+
+  /* itself is pure identity for every receiver, hashes included; the
+     hash exclusion below is for freeze/dup/clone, which need real
+     handling on the reference types */
+  if (argc == 0 && fdm == FDM_ITSELF) { emit_expr_as_value_of(c, recv, id, b); return 1; }
+  /* a Class or Module's dup and clone are a new anonymous class or module
+     with the receiver's methods, which a compiled program cannot make */
+  if (is_dup_clone && rt == TY_CLASS && rr.kind != RK_BOXED)
+    unsupported_feature(c, id, "dup or clone of a Class or Module (a new anonymous copy of it)");
+  /* a Time is a reference: dup and clone answer a new Time, which a later
+     localtime / utc changes apart from the receiver */
+  if (is_dup_clone && rt == TY_TIME && rr.kind != RK_BOXED) {
+    emit_fd_time_copy(c, id, nt, recv, fdm, b);
+    return 1;
+  }
+  /* clone(freeze: _) on an immutable value is the value itself; the
+     keyword can't unfreeze what has no mutable state (#2379) */
+  if (argc == 1 && fdm == FDM_CLONE &&
+      (rt == TY_INT || rt == TY_FLOAT || rt == TY_BOOL ||
+       rt == TY_NIL || rt == TY_SYMBOL ||
+       rt == TY_RATIONAL || rt == TY_COMPLEX || rt == TY_BIGINT)) {
+    int dn2; const int *dv2 = nt_call_args(nt, id, &dn2);
+    if (dn2 == 1 && nt_kind(nt, dv2[0]) == NK_KeywordHashNode) {
+      /* clone(freeze: false) on an always-frozen immediate can't produce an
+         unfrozen copy: CRuby raises ArgumentError. freeze: true / nil (and a
+         non-immediate like Range) return the value. (#2597) */
+      int fval = kwh_lookup(nt, dv2[0], "freeze");
+      NodeKind fk = fval >= 0 ? nt_kind(nt, fval) : NK_NONE;
+      const char *icn = rt == TY_FLOAT ? "Float" : rt == TY_SYMBOL ? "Symbol"
+                      : rt == TY_NIL ? "NilClass"
+                      : (rt == TY_INT || rt == TY_BIGINT) ? "Integer" : NULL;
+      if (fk == NK_FalseNode && icn) {
+        buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);
+        buf_printf(b, "), (sp_raise_cls(\"ArgumentError\", \"can't unfreeze %s\"), %s))",
+                   icn, default_value_from_compiler(c, rt));
+        return 1;
+      }
+      emit_expr_as_value_of(c, recv, id, b); return 1;
+    }
+  }
+  /* dup/clone of a boxed plain object copies (Object.new included); the
+     identity shortcut would alias the original and o.dup == o would
+     misreport true */
+  if (argc == 0 && is_dup_clone && rr.kind == RK_BOXED) {
+    emit_fd_boxed_dup(c, id, recv, fdm == FDM_CLONE ? 1 : 0, b);
+    return 1;
+  }
+  /* clone(freeze: <literal>) on a poly receiver: the immutability of the
+     runtime value decides whether `freeze: false` raises, so dispatch on the
+     tag at runtime (#3033) */
+  if (argc == 1 && fdm == FDM_CLONE && rr.kind == RK_BOXED && g_clone_dispatch_id != id) {
+    int cn; const int *cv = nt_call_args(nt, id, &cn);
+    if (cn == 1 && cv && nt_kind(nt, cv[0]) == NK_KeywordHashNode) {
+      int fval = kwh_lookup(nt, cv[0], "freeze");
+      NodeKind fk = fval >= 0 ? nt_kind(nt, fval) : NK_NONE;
+      /* (a value known only at run time, where a program's clone keeps the call from being split over its
+         values: true, false or nil, checked as it runs) */
+      int lit = fk == NK_FalseNode || fk == NK_TrueNode || fk == NK_NilNode;
+      if (lit || fval >= 0) {
+        emit_boxed_clone_freeze(c, id, recv, lit ? -1 : fval,
+                                fk == NK_FalseNode ? 0 : fk == NK_TrueNode ? 1 : -1, b);
+        return 1;
+      }
+    }
+  }
+  if (argc != 0) return 0;
+  /* IO#dup/#clone: a new handle on its own dup(2) of the descriptor */
+  if (is_dup_clone && rt == TY_IO) {
+    buf_puts(b, "sp_File_dup("); emit_expr(c, recv, b); buf_printf(b, ", %d)", fdm == FDM_CLONE ? 1 : 0);
+    return 1;
+  }
+  /* an Array of a class's instances, kept as pointers (narrow_object_arrays) */
+  if (fdm == FDM_DUP && ty_is_obj_array(rt) && rr.kind != RK_BOXED) {
+    buf_puts(b, "sp_PtrArray_dup("); emit_expr(c, recv, b); buf_puts(b, ")");
+    return 1;
+  }
+  /* Dir#dup allocates a distinct, closed object with no path. */
+  if (fdm == FDM_DUP && rt == TY_DIR) {
+    buf_puts(b, "sp_dir_dup_handle("); emit_expr(c, recv, b); buf_puts(b, ")");
+    return 1;
+  }
+  /* Proc#dup/#clone: a distinct shallow copy (#3048) */
+  if (is_dup_clone && rt == TY_PROC) {
+    buf_puts(b, "sp_proc_dup("); emit_expr(c, recv, b); buf_printf(b, ", %d)", fdm == FDM_CLONE ? 1 : 0);
+    return 1;
+  }
+  if (!freeze_stateful && !ty_is_hash(rt) &&
+      !(is_dup_clone && (rt == TY_STRING || ty_is_array(rt) || recv_native))) {
+    emit_expr_as_value_of(c, recv, id, b); return 1;
+  }
+  if (rt == TY_STRING && is_dup_clone) {
+    /* clone preserves the frozen state; dup always returns an unfrozen copy.
+       sp_str_dup, not dup_external: byte_len-aware, carries embedded NULs.
+       A shared String handle keeps its frozen flag on the handle, and reads
+       back as a fresh copy that never carries it: clone asks the handle,
+       as frozen? does, or the clone of a frozen String came back unfrozen. */
+    Buf clref; memset(&clref, 0, sizeof clref);
+    if (fdm == FDM_CLONE && strbuf_slot_text(c, recv, &clref)) {
+      int th = ++g_tmp;
+      buf_printf(b, "({ sp_String *_t%d = %s; !_t%d ? (const char *)NULL :"
+                    " sp_String_is_frozen(_t%d) ? sp_str_frozen_copy(sp_String_cstr(_t%d)) : sp_str_dup(sp_String_cstr(_t%d)); })",
+                 th, clref.p, th, th, th, th);
+      free(clref.p);
+      return 1;
+    }
+    free(clref.p);
+    buf_printf(b, "%s(", fdm == FDM_CLONE ? "sp_str_clone_val" : "sp_str_dup");
+    emit_expr(c, recv, b);
+    buf_puts(b, ")");
+    return 1;
+  }
+  return 0;
+}
+
+/* then / yield_self: pass receiver to block, return block result (or a
+   1-element Enumerator when called with no block and no arguments). */
+static int emit_fd_then(Compiler *c, int id, Buf *b, const NodeTable *nt,
+                        const char *name, int recv, TyKind rt) {
+  if (ty_is_object(rt) && cplan_has_method(c, id, ty_object_class(rt), name, 0)) return 0;
+  if (rt == TY_POLY && !g_arm.builtin_arm && user_defines_or_reads(c, name)) return 0;
+  int blk = nt_ref(nt, id, "block");
+  /* with NO block, an enumerator of one element -- the receiver (#4028),
+     named `then` for either name, as CRuby's yield_self is then's alias */
+  if (blk < 0 && nt_ref(nt, id, "arguments") < 0) {
+    buf_puts(b, "sp_enum_of_one(");
+    emit_boxed(c, recv, b);
+    buf_puts(b, ", SPL(\"then\"))");
+    return 1;
+  }
+  if (blk < 0) return 0;
+  const char *bp0 = block_param_name(c, blk, 0); if (bp0) bp0 = rename_local(bp0);
+  int blk_body = nt_ref(nt, blk, "body");
+  int then_bn = 0; const int *then_bb = blk_body >= 0 ? nt_arr(nt, blk_body, "body", &then_bn) : NULL;
+  if (then_bn < 1) return 0;
+  Scope *tsc = bp0 ? comp_scope_of(c, blk) : NULL;
+  LocalVar *tlv0 = (tsc && bp0) ? scope_local(tsc, bp0) : NULL;
+  Repr tlvr = tlv0 ? repr_of_slot(c, tlv0) : (Repr){ .kind = RK_NONE, .as_ty = TY_UNKNOWN };
+  int recv_h = (rt == TY_STRING);
+  int use_shadow_th = tlv0 && (tlvr.as_ty != rt || tlvr.handle != recv_h) && rt != TY_UNKNOWN;
+  int then_view = use_shadow_th ? view_push_iteration(c, blk, rt, -1) : -1;
+  /* the tail's type as the arm typed it (the fact just applied), or
+     as the analysis settled it */
+  TyKind body_ty = repr_as_ty(c, then_bb[then_bn - 1]);
+  int tr = ++g_tmp, tres = ++g_tmp;
+  Buf rb; memset(&rb, 0, sizeof rb);
+  /* (a receiver with no type, one that raises before it has a value (`(p x.missing).then { }`),
+     is held boxed: its C type is no slot's) */
+  int recv_untyped = rt == TY_UNKNOWN;
+  if (recv_h) emit_strbuf_handle_of(c, recv, &rb);
+  else if (recv_untyped) emit_boxed(c, recv, &rb);
+  else rb = expr_buf(c, recv);
+  emit_indent(g_pre, g_indent); emit_repr_ctype(c, repr_rendered(c, recv_untyped ? TY_POLY : rt, recv_h), g_pre);
+  buf_printf(g_pre, " _t%d = %s;", tr, rb.p ? rb.p : ""); free(rb.p);
+  if (recv_h) { buf_puts(g_pre, " "); emit_gc_root_tmp_h(c, TY_STRING, 1, tr, g_pre); }
+  buf_puts(g_pre, "\n");
+  /* Declare tres at outer scope so it is visible after any shadow block */
+  emit_indent(g_pre, g_indent); emit_ctype(c, body_ty, g_pre);
+  buf_printf(g_pre, " _t%d;\n", tres);
+  int bodyIndent = g_indent;
+  if (use_shadow_th) {
+    emit_indent(g_pre, g_indent); buf_puts(g_pre, "{\n");
+    bodyIndent = g_indent + 1;
+    emit_indent(g_pre, bodyIndent); emit_repr_ctype(c, repr_rendered(c, rt, recv_h), g_pre);
+    buf_printf(g_pre, " lv_%s = _t%d;\n", bp0, tr);
+  }
+  else if (bp0) {
+    emit_indent(g_pre, g_indent); buf_printf(g_pre, "lv_%s = _t%d;\n", bp0, tr);
+  }
+  for (int j = 0; j < then_bn - 1; j++) emit_stmt(c, then_bb[j], g_pre, bodyIndent);
+  int save_ind = g_indent; g_indent = bodyIndent;
+  Buf vb = expr_buf(c, then_bb[then_bn - 1]);
+  g_indent = save_ind;
+  emit_indent(g_pre, bodyIndent); buf_printf(g_pre, "_t%d = %s;\n", tres, vb.p ? vb.p : "0"); free(vb.p);
+  if (use_shadow_th) { emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n"); }
+  if (then_view >= 0) view_pop(c, then_view);
+  buf_printf(b, "_t%d", tres);
+  return 1;
+}
+
+int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc) {
+  if (recv < 0) return 0;
+  static const ObjNameOp fd_ops[] = {
+    {"freeze",     FDM_FREEZE},
+    {"frozen?",    FDM_FROZEN_P},
+    {"dup",        FDM_DUP},
+    {"clone",      FDM_CLONE},
+    {"itself",     FDM_ITSELF},
+    {"to_h",       FDM_TO_H},
+    {"nil?",       FDM_NIL_P},
+    {"then",       FDM_THEN},
+    {"yield_self", FDM_THEN},
+  };
+  uint8_t fdm = OBJ_NAME_OP(fd_ops, name);
+  Repr rr = repr_of(c, recv);
+  TyKind rt = rr.as_ty;
+
+  if (emit_fd_stage1_arms(c, id, b, nt, name, recv, argc, fdm, rr, rt)) return 1;
+  if (emit_fd_freeze_frozen_arms(c, recv, argc, fdm, rr, rt, b)) return 1;
+  if (emit_fd_object_copy(c, id, b, nt, name, recv, fdm, rr, rt)) return 1;
 
   /* nil? on a pointer-backed Enumerator: NULL encodes nil, as elsewhere */
-  if (recv >= 0 && argc == 0 && fdm == FDM_NIL_P &&
-      repr_as_ty(c, recv) == TY_ENUMERATOR) {
+  if (argc == 0 && fdm == FDM_NIL_P && rt == TY_ENUMERATOR) {
     buf_puts(b, "("); emit_expr(c, recv, b); buf_puts(b, " == NULL)");
     return 1;
   }
 
-  /* frozen? on an immutable value type is constantly true (CRuby freezes
-     Integer/Float/Symbol/booleans/nil/Complex/Rational values) */
-  if (recv >= 0 && argc == 0 && fdm == FDM_FROZEN_P) {
-    TyKind fvt = repr_as_ty(c, recv);
-    if (fvt == TY_NIL) { buf_puts(b, "1"); return 1; }
-    if (fvt == TY_INT || fvt == TY_FLOAT || fvt == TY_SYMBOL || fvt == TY_BOOL ||
-        fvt == TY_COMPLEX || fvt == TY_RATIONAL ||
-        fvt == TY_BIGINT) {
-      buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), 1)");
-      return 1;
-    }
-  }
-
-  /* identity methods -> the receiver itself */
-  if (recv >= 0 &&
-      is_self_copy(name) &&
-      /* a generated READER of the name owns it, as in CRuby (#4190), and so
-         does a method the class defines itself: Nokogiri's Node#dup is a deep
-         copy, and the built-in shallow copy took its place (#5450). Not for
-         a call an alias captured the builtin for (builtin_only). A boxed
-         receiver of a name the program defines (`class Integer; def itself
-         = :ii`) takes the per-class dispatch: itself too, which answered
-         the value itself for every element of `[1, "s"].map(&:itself)`.
-         Not while a method of the name calls super (user_defines_calls_super):
-         a reopened builtin's super does not reach the builtin method yet. */
-      !(!cplan_builtin_call(c, id) && ty_is_object(repr_as_ty(c, recv)) &&
-        (call_answers(c, -1, ty_object_class(repr_as_ty(c, recv)), name, 0, &ml))) &&
-      /* (a class known where the call is -- a constant, or self for freeze, dup and clone -- whose own class
-         method of the name answers; a class body's `itself` is still taken for the class) */
-      !(!cplan_builtin_call(c, id) && repr_as_ty(c, recv) == TY_CLASS &&
-        (!is_itself_name(name) || nt_is_const_ref_kind(nt_kind(nt, recv))) &&
-        class_recv_user_cmethod(c, id, recv, name) >= 0) &&
-      !(!cplan_builtin_call(c, id) && argc == 0 && repr_of(c, recv).kind == RK_BOXED && user_defines_or_reads(c, name) &&
-        (!is_itself_name(name) || !user_defines_calls_super(c, name))) &&
-      /* (a boxed receiver that may hold a class with a class method of the name, `def self.dup`, beside a class
-         whose instance method of it is never made: the class-method dispatch's) */
-      !(!cplan_builtin_call(c, id) && recv >= 0 && nt_kind(nt, recv) != NK_SelfNode && repr_of(c, recv).kind == RK_BOXED && !g_arm.builtin_arm &&
-        g_cg.fn.cls_tag_skip != id && cplan_boxed_cmethod(c, id, name)) &&
-      /* main is an Object: a method Object's chain holds (a module
-         `Object.include` gave it, `Mine#clone`) answers ahead of Kernel's */
-      !(!cplan_builtin_call(c, id) && nt_kind(nt, recv) == NK_SelfNode && self_is_main_raw(c, recv) &&
-        cplan_core_method(c, id, CORE_OBJECT, name) >= 0)) {
-    int args = nt_ref(nt, id, "arguments");
-    int argc0 = 0; if (args >= 0) nt_arr(nt, args, "arguments", &argc0);
-    /* hash, string, array, and native-bound object dup/clone require real
-       copies (mutable reference types; a native class declares its own dup) --
-       skip the identity shortcut for them so the dedicated copy paths run.
-       freeze/itself on any value stay identity. */
-    Repr recv_tr = repr_of(c, recv >= 0 ? recv : -1);
-    TyKind recv_t = recv >= 0 ? recv_tr.as_ty : TY_UNKNOWN;
-    int is_dup_clone = is_object_copy(name);
-    int recv_native = ty_is_object(recv_t) &&
-                      (c->classes[ty_object_class(recv_t)].is_native_class ||
-                       c->classes[ty_object_class(recv_t)].nsub_root > 0);   /* #9269 */
-    /* freeze on a user instance or a boxed value has real state (the GC
-       header bit / string marker) -- served by the receiver arms, not the
-       identity shortcut. A concurrency handle is a heap instance too, so its
-       freeze is equally stateful; taking the shortcut here made `freeze` a
-       no-op and left `frozen?` answering false right after it (#3483). The
-       same holds for every other GC-allocated handle -- Random, Dir, Addrinfo,
-       IO, Enumerator, Method, OpenStruct, a curried Proc -- whose frozen?
-       reads the header bit (emit_native_object_protocol). */
-    int freeze_stateful = fdm == FDM_FREEZE &&
-                          (ty_is_object(recv_t) || recv_t == TY_POLY ||
-                           recv_t == TY_MUTEX || recv_t == TY_QUEUE ||
-                           recv_t == TY_CONDVAR || recv_t == TY_FIBER ||
-                           recv_t == TY_THREAD || recv_t == TY_RANDOM ||
-                           recv_t == TY_DIR || recv_t == TY_ADDRINFO ||
-                           recv_t == TY_IO || recv_t == TY_ENUMERATOR ||
-                           recv_t == TY_METHOD || recv_t == TY_OPENSTRUCT ||
-                           recv_t == TY_CURRY || recv_t == TY_MATCHDATA ||
-                           recv_t == TY_EXCEPTION || recv_t == TY_TIME);
-    /* itself is pure identity for every receiver, hashes included; the
-       hash exclusion below is for freeze/dup/clone, which need real
-       handling on the reference types */
-    if (argc0 == 0 && is_itself_name(name)) { emit_expr_as_value_of(c, recv, id, b); return 1; }
-    /* a Class or Module's dup and clone are a new anonymous class or module
-       with the receiver's methods, which a compiled program cannot make */
-    if (is_dup_clone && recv_t == TY_CLASS && recv_tr.kind != RK_BOXED)
-      unsupported_feature(c, id, "dup or clone of a Class or Module (a new anonymous copy of it)");
-    /* a Time is a reference: dup and clone answer a new Time, which a later
-       localtime / utc changes apart from the receiver */
-    if (is_dup_clone && recv_t == TY_TIME && recv_tr.kind != RK_BOXED) {
-      int kn = 0, kv = -1; const int *kav = nt_call_args(nt, id, &kn);
-      if (kn == 1 && fdm == FDM_CLONE && nt_kind(nt, kav[0]) == NK_KeywordHashNode) {
-        int en = 0; (void)nt_arr(nt, kav[0], "elements", &en);
-        if (en == 1) kv = kwh_lookup(nt, kav[0], "freeze");
-      }
-      if (kv >= 0) {
-        int t = ++g_tmp;
-        buf_printf(b, "({ SP_TIME_TMP(_t%d) = ", t); emit_expr(c, recv, b);
-        buf_printf(b, "; sp_time_clone_freeze(_t%d, ", t); emit_boxed(c, kv, b); buf_puts(b, "); })");
-        return 1;
-      }
-      if (kn == 1 && fdm == FDM_CLONE && nt_kind(nt, kav[0]) == NK_KeywordHashNode) {
-        int t = ++g_tmp;
-        buf_printf(b, "({ SP_TIME_TMP(_t%d) = ", t); emit_expr(c, recv, b);
-        buf_printf(b, "; sp_time_clone_kw(_t%d, ", t); emit_boxed(c, kav[0], b);
-        buf_puts(b, "); })");
-        return 1;
-      }
-      buf_puts(b, fdm == FDM_CLONE ? "sp_time_clone(" : "sp_time_dup(");
-      emit_expr(c, recv, b); buf_puts(b, ")");
-      return 1;
-    }
-    /* clone(freeze: _) on an immutable value is the value itself; the
-       keyword can't unfreeze what has no mutable state (#2379) */
-    if (argc0 == 1 && fdm == FDM_CLONE &&
-        (recv_t == TY_INT || recv_t == TY_FLOAT || recv_t == TY_BOOL ||
-         recv_t == TY_NIL || recv_t == TY_SYMBOL ||
-         recv_t == TY_RATIONAL || recv_t == TY_COMPLEX || recv_t == TY_BIGINT)) {
-      int dn2; const int *dv2 = nt_call_args(nt, id, &dn2);
-      if (dn2 == 1 && nt_kind(nt, dv2[0]) == NK_KeywordHashNode) {
-        /* clone(freeze: false) on an always-frozen immediate can't produce an
-           unfrozen copy: CRuby raises ArgumentError. freeze: true / nil (and a
-           non-immediate like Range) return the value. (#2597) */
-        int fval = kwh_lookup(nt, dv2[0], "freeze");
-        NodeKind fk = fval >= 0 ? nt_kind(nt, fval) : NK_NONE;
-        const char *icn = recv_t == TY_FLOAT ? "Float" : recv_t == TY_SYMBOL ? "Symbol"
-                        : recv_t == TY_NIL ? "NilClass"
-                        : (recv_t == TY_INT || recv_t == TY_BIGINT) ? "Integer" : NULL;
-        if (fk == NK_FalseNode && icn) {
-          buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);
-          buf_printf(b, "), (sp_raise_cls(\"ArgumentError\", \"can't unfreeze %s\"), %s))",
-                     icn, default_value_from_compiler(c, recv_t));
-          return 1;
-        }
-        emit_expr_as_value_of(c, recv, id, b); return 1;
-      }
-    }
-    /* dup/clone of a boxed plain object copies (Object.new included); the
-       identity shortcut would alias the original and o.dup == o would
-       misreport true */
-    if (argc0 == 0 && is_dup_clone && recv_tr.kind == RK_BOXED) {
-      /* (a Data's copy is frozen, as CRuby's: the program's Data classes by
-         their class ids) */
-      int nd = 0;
-      for (int k = 0; k < c->nclasses; k++) nd += c->classes[k].is_data;
-      /* (a class whose copy hook the call has not met yet, a reopening further down defining it: its copy here runs
-         none, the run's hook set aside across it) */
-      int noff = 0;
-      for (int k = 0; k < c->nclasses; k++) noff += user_init_copy_off_at(c, id, k, fdm == FDM_CLONE);
-      int td = nd ? ++g_tmp : -1;
-      if (nd) buf_printf(b, "({ sp_RbVal _t%d = ", td);
-      if (noff) {
-        int tv = ++g_tmp, th = ++g_tmp;
-        buf_printf(b, "({ sp_RbVal _t%d = ", tv);
-        emit_expr(c, recv, b);
-        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); void (*_t%d)(sp_RbVal, sp_RbVal, int) = sp_user_init_copy_hook_lib; "
-                      "if (_t%d.tag == SP_TAG_OBJ && (0", tv, th, tv);
-        for (int k = 0; k < c->nclasses; k++)
-          if (user_init_copy_off_at(c, id, k, fdm == FDM_CLONE)) buf_printf(b, " || _t%d.cls_id == %d", tv, k);
-        buf_printf(b, ")) sp_user_init_copy_hook_lib = NULL; sp_RbVal _t%d_r = sp_poly_dup(_t%d, %d); "
-                      "SP_GC_ROOT_RBVAL(_t%d_r); sp_user_init_copy_hook_lib = _t%d; ", tv, tv, fdm == FDM_CLONE ? 1 : 0, tv, th);
-        /* (and the hook the call has in its place: the entry over the versions, which reads the cells) */
-        char cp[32], ob[24], op[32];
-        snprintf(cp, sizeof cp, "_t%d_r.v.p", tv); snprintf(ob, sizeof ob, "_t%d", tv); snprintf(op, sizeof op, "_t%d.v.p", tv);
-        for (int k = 0; k < c->nclasses; k++) {
-          if (!user_init_copy_off_at(c, id, k, fdm == FDM_CLONE)) continue;
-          Buf call; memset(&call, 0, sizeof call);
-          if (emit_user_init_copy_at(c, id, k, fdm == FDM_CLONE, cp, ob, op, &call))
-            buf_printf(b, "if (_t%d_r.tag == SP_TAG_OBJ && _t%d_r.cls_id == %d) { %s } ", tv, tv, k, call.p);
-          free(call.p);
-        }
-        buf_printf(b, "_t%d_r; })", tv);
-      }
-      else {
-        buf_printf(b, "sp_poly_dup(");
-        emit_expr(c, recv, b);
-        buf_printf(b, ", %d)", fdm == FDM_CLONE ? 1 : 0);
-      }
-      if (nd) {
-        buf_printf(b, "; if (_t%d.tag == SP_TAG_OBJ && _t%d.v.p && (0", td, td);
-        for (int k = 0; k < c->nclasses; k++) if (c->classes[k].is_data) buf_printf(b, " || _t%d.cls_id == %d", td, k);
-        buf_printf(b, ")) sp_gc_freeze(_t%d.v.p); _t%d; })", td, td);
-      }
-      return 1;
-    }
-    /* clone(freeze: <literal>) on a poly receiver: the immutability of the
-       runtime value decides whether `freeze: false` raises, so dispatch on the
-       tag at runtime (#3033) */
-    if (argc0 == 1 && fdm == FDM_CLONE && recv_tr.kind == RK_BOXED && g_clone_dispatch_id != id) {
-      int cn; const int *cv = nt_call_args(nt, id, &cn);
-      if (cn == 1 && cv && nt_kind(nt, cv[0]) == NK_KeywordHashNode) {
-        int fval = kwh_lookup(nt, cv[0], "freeze");
-        NodeKind fk = fval >= 0 ? nt_kind(nt, fval) : NK_NONE;
-        /* (a value known only at run time, where a program's clone keeps the call from being split over its
-           values: true, false or nil, checked as it runs) */
-        int lit = fk == NK_FalseNode || fk == NK_TrueNode || fk == NK_NilNode;
-        if (lit || fval >= 0) {
-          emit_boxed_clone_freeze(c, id, recv, lit ? -1 : fval,
-                                  fk == NK_FalseNode ? 0 : fk == NK_TrueNode ? 1 : -1, b);
-          return 1;
-        }
-      }
-    }
-    /* IO#dup/#clone: a new handle on its own dup(2) of the descriptor, not
-       the identity shortcut below, which handed back the same handle -- a
-       `$stdout.dup` kept to put stdout back after a #reopen followed it, and
-       closing it closed stdout */
-    if (argc0 == 0 && is_dup_clone && recv_t == TY_IO) {
-      buf_printf(b, "sp_File_dup(");
-      emit_expr(c, recv, b);
-      buf_printf(b, ", %d)", fdm == FDM_CLONE ? 1 : 0);
-      return 1;
-    }
-    /* an Array of a class's instances, kept as pointers
-       (narrow_object_arrays): dup is a new array of the same elements */
-    if (argc0 == 0 && sp_streq(name, "dup") && ty_is_obj_array(recv_t) && recv_tr.kind != RK_BOXED) {
-      buf_puts(b, "sp_PtrArray_dup(");
-      emit_expr(c, recv, b);
-      buf_puts(b, ")");
-      return 1;
-    }
-    /* Dir#dup allocates a distinct, closed object with no path. */
-    if (argc0 == 0 && fdm == FDM_DUP && recv_t == TY_DIR) {
-      buf_puts(b, "sp_dir_dup_handle(");
-      emit_expr(c, recv, b);
-      buf_puts(b, ")");
-      return 1;
-    }
-    /* Proc#dup/#clone: a distinct shallow copy, not the identity shortcut
-       below (d.equal?(pr) must be false) (#3048) */
-    if (argc0 == 0 && is_dup_clone && recv_t == TY_PROC) {
-      buf_printf(b, "sp_proc_dup(");
-      emit_expr(c, recv, b);
-      buf_printf(b, ", %d)", fdm == FDM_CLONE ? 1 : 0);
-      return 1;
-    }
-    if (argc0 == 0 && !freeze_stateful && !ty_is_hash(recv_t) &&
-        !(is_dup_clone && (recv_t == TY_STRING || ty_is_array(recv_t) || recv_native))) {
-      emit_expr_as_value_of(c, recv, id, b); return 1;
-    }
-    if (argc0 == 0 && recv_t == TY_STRING && is_dup_clone) {
-      /* clone preserves the frozen state; dup always returns an unfrozen copy. */
-      /* sp_str_dup, not dup_external: byte_len-aware, carries embedded NULs. */
-      /* A shared String handle keeps its frozen flag on the handle, and reads
-         back as a fresh copy that never carries it: clone asks the handle,
-         as frozen? does, or the clone of a frozen String came back unfrozen. */
-      Buf clref; memset(&clref, 0, sizeof clref);
-      if (fdm == FDM_CLONE && strbuf_slot_text(c, recv, &clref)) {
-        int th = ++g_tmp;
-        buf_printf(b, "({ sp_String *_t%d = %s; !_t%d ? (const char *)NULL :"
-                      " sp_String_is_frozen(_t%d) ? sp_str_frozen_copy(sp_String_cstr(_t%d)) : sp_str_dup(sp_String_cstr(_t%d)); })",
-                   th, clref.p, th, th, th, th);
-        free(clref.p);
-        return 1;
-      }
-      buf_printf(b, "%s(", fdm == FDM_CLONE ? "sp_str_clone_val" : "sp_str_dup");
-      emit_expr(c, recv, b);
-      buf_puts(b, ")");
-      return 1;
-    }
-  }
-
-  /* then / yield_self: pass receiver to block, return block result -- but
-     an object whose class writes its own is called, and a boxed receiver
-     that may be one goes through the dispatch, whose builtin arm comes back
-     here */
-  if (recv >= 0 && (is_then_alias(name)) &&
-      !(ty_is_object(repr_as_ty(c, recv)) &&
-        cplan_has_method(c, id, ty_object_class(repr_as_ty(c, recv)), name, 0)) &&
-      !(repr_as_ty(c, recv) == TY_POLY && !g_arm.builtin_arm && user_defines_or_reads(c, name))) {
-    int blk = nt_ref(nt, id, "block");
-    /* with NO block, an enumerator of one element -- the receiver (#4028),
-       named `then` for either name, as CRuby's yield_self is then's alias */
-    if (blk < 0 && nt_ref(nt, id, "arguments") < 0) {
-      buf_puts(b, "sp_enum_of_one(");
-      emit_boxed(c, recv, b);
-      buf_puts(b, ", SPL(\"then\"))");
-      return 1;
-    }
-    if (blk >= 0) {
-      TyKind rtype = repr_as_ty(c, recv);
-      const char *bp0 = block_param_name(c, blk, 0); if (bp0) bp0 = rename_local(bp0);
-      int blk_body = nt_ref(nt, blk, "body");
-      int then_bn = 0; const int *then_bb = blk_body >= 0 ? nt_arr(nt, blk_body, "body", &then_bn) : NULL;
-      if (then_bn >= 1) {
-        Scope *tsc = bp0 ? comp_scope_of(c, blk) : NULL;
-        LocalVar *tlv0 = (tsc && bp0) ? scope_local(tsc, bp0) : NULL;
-        Repr tlvr = tlv0 ? repr_of_slot(c, tlv0) : (Repr){ .kind = RK_NONE, .as_ty = TY_UNKNOWN };
-        int recv_h = (rtype == TY_STRING);
-        int use_shadow_th = tlv0 && (tlvr.as_ty != rtype || tlvr.handle != recv_h) && rtype != TY_UNKNOWN;
-        int then_view = use_shadow_th ? view_push_iteration(c, blk, rtype, -1) : -1;
-        /* the tail's type as the arm typed it (the fact just applied), or
-           as the analysis settled it */
-        TyKind body_ty = repr_as_ty(c, then_bb[then_bn - 1]);
-        int tr = ++g_tmp, tres = ++g_tmp;
-        Buf rb; memset(&rb, 0, sizeof rb);
-        /* (a receiver with no type, one that raises before it has a value (`(p x.missing).then { }`),
-           is held boxed: its C type is no slot's) */
-        int recv_untyped = rtype == TY_UNKNOWN;
-        if (recv_h) emit_strbuf_handle_of(c, recv, &rb);
-        else if (recv_untyped) emit_boxed(c, recv, &rb);
-        else rb = expr_buf(c, recv);
-        emit_indent(g_pre, g_indent); emit_repr_ctype(c, repr_rendered(c, recv_untyped ? TY_POLY : rtype, recv_h), g_pre);
-        buf_printf(g_pre, " _t%d = %s;", tr, rb.p ? rb.p : ""); free(rb.p);
-        if (recv_h) buf_printf(g_pre, " SP_GC_ROOT(_t%d);", tr);
-        buf_puts(g_pre, "\n");
-        /* Declare tres at outer scope so it is visible after any shadow block */
-        emit_indent(g_pre, g_indent); emit_ctype(c, body_ty, g_pre);
-        buf_printf(g_pre, " _t%d;\n", tres);
-        int bodyIndent = g_indent;
-        if (use_shadow_th) {
-          emit_indent(g_pre, g_indent); buf_puts(g_pre, "{\n");
-          bodyIndent = g_indent + 1;
-          emit_indent(g_pre, bodyIndent); emit_repr_ctype(c, repr_rendered(c, rtype, recv_h), g_pre);
-          buf_printf(g_pre, " lv_%s = _t%d;\n", bp0, tr);
-        }
-        else if (bp0) {
-          emit_indent(g_pre, g_indent); buf_printf(g_pre, "lv_%s = _t%d;\n", bp0, tr);
-        }
-        for (int j = 0; j < then_bn - 1; j++) emit_stmt(c, then_bb[j], g_pre, bodyIndent);
-        int save_ind = g_indent; g_indent = bodyIndent;
-        Buf vb = expr_buf(c, then_bb[then_bn - 1]);
-        g_indent = save_ind;
-        emit_indent(g_pre, bodyIndent); buf_printf(g_pre, "_t%d = %s;\n", tres, vb.p ? vb.p : "0"); free(vb.p);
-        if (use_shadow_th) { emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n"); }
-        if (then_view >= 0) view_pop(c, then_view);
-        buf_printf(b, "_t%d", tres);
-        return 1;
-      }
-    }
-  }
+  if (emit_fd_self_copy_arms(c, id, b, nt, name, recv, argc, fdm, rr, rt)) return 1;
+  if (fdm == FDM_THEN && emit_fd_then(c, id, b, nt, name, recv, rt)) return 1;
   return 0;
 }
 

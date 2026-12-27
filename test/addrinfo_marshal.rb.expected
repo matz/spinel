@@ -68,6 +68,7 @@ TypeError: no implicit conversion of String into Array
 "#<Addrinfo: 127.0.0.1:80 TCP>"
 TypeError: unexpected socktype
 TypeError: no implicit conversion of Symbol into String
+Socket::ResolutionError: getaddrinfo: Name or service not known
 ArgumentError: string contains null byte
 ArgumentError: string contains null byte
 80

@@ -3907,8 +3907,19 @@ static void bct_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *
   if (sp_feature_required("socket")) {
     Buf kv = {0, 0, 0};
     emit_builtin_class_value(c, "Socket", &kv);
-    buf_printf(def, " if (sp_class_eq(k, %s)) {\n  sp_int v = 0;\n  if (!sp_sock_const_lookup(n, def, &v)) return 0;\n"
-                    "  if (!def) *out = sp_box_int(v);\n  return 1;\n }\n", kv.p);
+    buf_printf(def, " if (sp_class_eq(k, %s)) {\n", kv.p);
+    /* (one the program writes on Socket itself is the program's: the caller's arms have it) */
+    static const NodeKind writes[] = { NK_ConstantWriteNode, NK_ConstantOrWriteNode, NK_ConstantAndWriteNode, NK_ConstantOperatorWriteNode,
+                                       NK_ConstantTargetNode, NK_ConstantPathTargetNode, NK_ConstantPathWriteNode, NK_ConstantPathOrWriteNode,
+                                       NK_ConstantPathAndWriteNode, NK_ConstantPathOperatorWriteNode };
+    for (size_t i = 0; i < sizeof writes / sizeof *writes; i++)
+      NT_FOREACH_KIND(c->nt, writes[i], w) {
+        int t = nt_ref(c->nt, w, "target");
+        const char *wn = nt_str(c->nt, t >= 0 ? t : w, "name");
+        if (wn && program_writes_const_in(c, "Socket", wn)) buf_printf(def, "  if (!strcmp(n, \"%s\")) return 0;\n", wn);
+      }
+    buf_printf(def, "  sp_int v = 0;\n  if (!sp_sock_const_lookup(n, def, &v)) return 0;\n"
+                    "  if (!def) *out = sp_box_int(v);\n  return 1;\n }\n");
     free(kv.p);
   }
   buf_puts(def, "  return 0;\n}\n");

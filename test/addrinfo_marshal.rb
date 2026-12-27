@@ -44,7 +44,7 @@ def fields(i, v)
   "\x04\bU:\rAddrinfo" + Marshal.dump(a)[2..]
 end
 [[0, "AF_INET\0B"], [2, "PF_INET\0B"], [3, "SOCK_STREAM\0B"], [4, "IPPROTO_TCP\0B"], [1, ["127.0.0.1", "80\0B"]], [1, ["127.0.0.1\0x", "80"]],
- [0, 2], [2, 0], [3, 1], [4, 6], [4, 0], [0, nil], [1, "x"], [1, ["127.0.0.1", 80]], [3, "AF_UNIX"], [0, :AF_INET]].each do |i, v|
+ [0, 2], [2, 0], [3, 1], [4, 6], [4, 0], [0, nil], [1, "x"], [1, ["127.0.0.1", 80]], [3, "AF_UNIX"], [0, :AF_INET], [1, ["127.0.0.1", "http"]]].each do |i, v|
   t { Marshal.load(fields(i, v)).inspect }
 end
 class PortName

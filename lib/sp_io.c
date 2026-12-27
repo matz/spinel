@@ -4963,6 +4963,7 @@ static void sp_mload_array(sp_RbVal v) {
 }
 sp_RbVal sp_addrinfo_mload(sp_RbVal d) {
   extern sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
+  extern SP_NORETURN void sp_raise_resolution_error(int code, const char *msg);
   extern sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
   SP_GC_ROOT_RBVAL(d);
   sp_mload_array(d);
@@ -4984,6 +4985,12 @@ sp_RbVal sp_addrinfo_mload(sp_RbVal d) {
     SP_GC_ROOT_STR(host);
     if (strlen(host) != sp_str_byte_len(host)) sp_raise_cls("ArgumentError", "string contains null byte");
     sp_net_addr_row row;
+    /* (a number: the dump has no service's name, and CRuby's load looks none up) */
+    if (sp_rbval_is_string(p)) {
+      const char *digits = sp_rbval_string_bytes(p);
+      if (strlen(digits) == sp_str_byte_len(digits) && digits[strspn(digits, "0123456789")])
+        sp_raise_resolution_error(EAI_NONAME, sp_sprintf("getaddrinfo: %s", gai_strerror(EAI_NONAME)));
+    }
     int port = (int)sp_sock_port_arg_st(p, 0);
     if (sp_net_getaddrinfo_hints(host, port, (int)pf, (int)st, (int)pr, AI_NUMERICHOST, &row, 1) <= 0) {
       sp_sock_raise_if_unresolved("getaddrinfo");

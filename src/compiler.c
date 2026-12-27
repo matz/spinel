@@ -4544,8 +4544,13 @@ static int arysub_call_flags(Compiler *c, int id, int hash, int args_builtin, co
   int blk = nt_ref(c->nt, id, "block") >= 0;
   /* and every Hash kind the Hash family's */
   TyKind fam = hash == 4 ? TY_RANGE : hash == 3 ? TY_TIME : hash == 2 ? TY_STRING : hash ? TY_POLY_POLY_HASH : TY_POLY_ARRAY;
-  return args_builtin ? bop_args_as_builtin(fam, n, argc, blk)
-                      : bop_answers_self(fam, n, argc, blk);
+  if (args_builtin) return bop_args_as_builtin(fam, n, argc, blk);
+  int r = bop_answers_self(fam, n, argc, blk);
+  /* (a splat may hold nothing: `reverse_each(*a) { }` answers as with no argument) */
+  int rest = 0;
+  const int *av = nt_call_args(c->nt, id, &argc);
+  for (int k = 0; k < argc; k++) rest += nt_kind(c->nt, av[k]) != NK_SplatNode;
+  return r || rest == argc ? r : bop_answers_self(fam, n, rest, blk);
 }
 int comp_arysub_answer(Compiler *c, int id, int hash) { return arysub_call_flags(c, id, hash, 0, nt_str(c->nt, id, "name")); }
 /* Array's answer to call `id` is its receiver -- always (BOPF_SELF) or when

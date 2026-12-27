@@ -211,6 +211,7 @@ EMBED_INC =
 # (copied, or unpacked from an archive on another machine) reads them from
 # the tree it is in (fx_relocated, src/load.c).
 ifneq ($(filter $(SPINEL)/%,$(CURDIR)),)
+FX_RELOCATABLE_BUILD = 1
 LIB_DIR_FLAGS += -DFX_ROOT='"$(SPINEL)"' -DFX_ROOT_EXE='"$(patsubst $(SPINEL)/%,%,$(CURDIR))/$(BUILD)/fluxpinel"'
 endif
 endif
@@ -543,7 +544,7 @@ test: $(BUILD)/fluxpinel $(NAMES) ensure-kit park-audit
 	ruby test/console.rb $(BUILD)/fluxpinel test/console
 	SPINEL_GC_STRESS=2 SPINEL_GC_VERIFY=1 ruby test/console.rb $(BUILD)/fluxpinel test/console
 	ruby test/cli.rb $(BUILD)/fluxpinel
-	ruby test/relocate.rb $(BUILD)/fluxpinel $(SPINEL)
+	$(if $(FX_RELOCATABLE_BUILD),ruby test/relocate.rb $(BUILD)/fluxpinel $(SPINEL))
 	ruby test/spinel_run.rb $(SPINEL)/bin/spinel $(BUILD)/fluxpinel
 	ruby test/irb.rb $(BUILD)/fluxpinel test/irb $(IRB_LIBS_DIR)
 	ruby test/ripper.rb $(BUILD)/fluxpinel test/ripper

@@ -1,0 +1,58 @@
+# fcntl, sysseek, flock and advise of an IO found at run time, in a program
+# where a class has a method of that name too (its own, or Tempfile's).
+class Wrap
+  def fcntl(cmd, arg = 0) = "fcntl #{cmd} #{arg}"
+  def sysseek(off, whence = 0) = "sysseek #{off} #{whence}"
+  def flock(op) = "flock #{op}"
+  def advise(kind, off = 0, len = 0) = "advise #{kind} #{off} #{len}"
+end
+
+def try
+  p yield
+rescue NoMethodError, ArgumentError, TypeError => e
+  puts "#{e.class}: #{e.message}"
+end
+
+F_GETFD = 1
+F_SETFD = 2
+r, w = IO.pipe
+f = File.open(__FILE__)
+[f, Wrap.new].each do |io|
+  try { io.fcntl(F_GETFD) }
+  try { io.fcntl(F_SETFD, 0) }
+  try { io.fcntl(F_GETFD, 0) }
+  try { io.sysseek(5) }
+  try { io.sysseek(2, IO::SEEK_CUR) }
+  try { io.flock(File::LOCK_SH) }
+  try { io.flock(File::LOCK_UN) }
+  try { io.advise(:normal) }
+  try { io.advise(:sequential, 0, 10) }
+end
+
+# a splat, a count that does not fit, and an argument of another kind
+one = [F_GETFD]
+two = [1, IO::SEEK_SET]
+[f, Wrap.new].each do |io|
+  try { io.fcntl(*one) }
+  try { io.sysseek(*two) }
+  try { io.flock(*two) }
+  try { io.fcntl("x") }
+end
+try { [f, Wrap.new][0].advise("normal") }
+
+# a pipe has no flock, and a value of another class none of them
+[r, 3, nil, "s"].each { |x| try { x.flock(8) } }
+[3, nil].each { |x| try { x.fcntl(1) } }
+
+# as statements
+[r, w, Wrap.new].each { |io| io.fcntl(F_SETFD, io.fcntl(F_GETFD).to_i) }
+p r.fcntl(F_GETFD), w.fcntl(F_GETFD)
+
+# a held lock answers false where the program's own answers an Integer
+class Count
+  def flock(op) = op
+end
+g = File.open(__FILE__)
+f.flock(File::LOCK_EX)
+[g, Count.new].each { |io| p io.flock(File::LOCK_EX | File::LOCK_NB) }
+f.flock(File::LOCK_UN)

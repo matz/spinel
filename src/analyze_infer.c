@@ -7118,7 +7118,8 @@ static int infer_poly_io_fallback(Compiler *c, int id, const NodeTable *nt,
     if (sp_streq(name, "lineno=")) memcpy(wbase, "lineno", 7);
     int nr = -1, ncr = -1;
     const int *resp = NULL, *cresp = NULL;
-    if (!c->nver_pins && !elab_method_versions(c, name) && !an_native_defines_method(c, name)) {
+    if (an_builtin_only) nr = ncr = 0;   /* (the IO's own answer is asked for, which a method of the program's joins) */
+    else if (!c->nver_pins && !elab_method_versions(c, name) && !an_native_defines_method(c, name)) {
       resp = comp_name_responders_nodep(c, name, 0, &nr);
       if (nr >= 0) cresp = comp_name_responders_nodep(c, name, 1, &ncr);
     }
@@ -7133,10 +7134,10 @@ static int infer_poly_io_fallback(Compiler *c, int id, const NodeTable *nt,
         if (comp_poly_arm_defines(c, resp[2 * i], name)) owned = 1;
       for (int i = 0; i < ncr && !owned; i++)
         if (call_target(c, id, cresp[2 * i], name, CT_CMETHOD, NULL) >= 0) owned = 1;
-      if (!owned && (comp_name_reader_any(c, name) || an_alias_first(c, name) >= 0))
+      if (!owned && !an_builtin_only && (comp_name_reader_any(c, name) || an_alias_first(c, name) >= 0))
         for (int k = 0; k < c->nclasses && !owned; k++)
           if (!c->classes[k].is_native_class && comp_is_reader(&c->classes[k], name)) owned = 1;
-      if (!owned && wbase[0] && comp_name_writer_any(c, wbase))
+      if (!owned && !an_builtin_only && wbase[0] && comp_name_writer_any(c, wbase))
         for (int k = 0; k < c->nclasses && !owned; k++)
           if (call_attr_target(c, id, k, wbase, CT_ATTR | CT_WRITER, NULL)) owned = 1;
     }

@@ -21093,6 +21093,30 @@ sp_int sp_File_ioctl_args(sp_File *f, sp_PolyArray *a) {
   return sp_File_ioctl(f, a->data[0], a->len > 1 ? a->data[1] : sp_box_nil());
 }
 
+/* fcntl, sysseek, flock or advise (`name`) of a boxed handle with its
+   arguments gathered in `a`: the IO's arm beside a program's own method of
+   the name. A File::Stat has none of them, and flock is File's alone. */
+sp_RbVal sp_File_desc_args(sp_File *f, const char *name, sp_PolyArray *a) {
+  SP_GC_ROOT(f); SP_GC_ROOT(a);
+  int lock = strcmp(name, "flock") == 0, adv = strcmp(name, "advise") == 0;
+  if ((f->mode && (strcmp(f->mode, "stat") == 0 || strcmp(f->mode, "lstat") == 0)) ||
+      (lock && strcmp(sp_io_kind_name(f), "File") != 0))
+    sp_raise_poly_nomethod(name, sp_box_obj(f, SP_BUILTIN_IO));
+  sp_arity_check(a->len, 1, lock ? 1 : adv ? 3 : 2, NULL);
+  sp_RbVal first = sp_PolyArray_get(a, 0);
+  if (adv) {
+    if (first.tag != SP_TAG_SYM) sp_raise_cls("TypeError", "advice must be a Symbol");
+    sp_int off = a->len > 1 ? sp_poly_arg_int_chk(sp_PolyArray_get(a, 1)) : 0;
+    sp_int len = a->len > 2 ? sp_poly_arg_int_chk(sp_PolyArray_get(a, 2)) : 0;
+    sp_File_advise(f, sp_sym_to_s((sp_sym)first.v.i), off, len);
+    return sp_box_nil();
+  }
+  sp_int n = sp_poly_arg_int_chk(first);
+  if (lock) return sp_File_flock(f, n);
+  sp_int m = a->len > 1 ? sp_poly_arg_int_chk(sp_PolyArray_get(a, 1)) : 0;
+  return sp_box_int(name[0] == 'f' ? sp_File_fcntl(f, n, m) : sp_File_sysseek(f, n, m));
+}
+
 /* recvfrom_nonblock with its positional arguments gathered in `a` (a splat's
    among them) and its `exception:` value: converted in the order CRuby
    converts them, the flags ahead of the length */

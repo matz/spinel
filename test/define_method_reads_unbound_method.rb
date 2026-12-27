@@ -77,3 +77,21 @@ class Two
   define_method(:run) { |v| g.bind_call(self, v) }
 end
 p Two.new.run(1)
+
+# a module's method that calls super, bound before the block and in it
+module Added
+  def f(x) = super(x) + 10
+end
+class Base
+  def f(x) = x * 2
+end
+class Host < Base
+  include Added
+end
+class Runner
+  plain = Added.instance_method(:f)
+  saved = plain.bind(Host.new)
+  define_method(:run) { |x| saved.call(x) }
+  define_method(:bound_here) { |x| plain.bind_call(Host.new, x) }
+end
+p Runner.new.run(3), Runner.new.bound_here(4)

@@ -8661,18 +8661,23 @@ static int method_bound_object(Compiler *c, int node) {
   }
   return -1;
 }
+/* Is method mi a module's own instance method whose body calls super? */
+static int method_is_module_super(Compiler *c, int mi) {
+  if (mi < 0) return 0;
+  const Scope *m = &c->scopes[mi];
+  return !m->is_cmethod && m->class_id >= 0 && m->def_node >= 0 && comp_class_is_module(c, &c->classes[m->class_id]) &&
+         (nt_subtree_has_kind(c->nt, m->def_node, NK_SuperNode) || nt_subtree_has_kind(c->nt, m->def_node, NK_ForwardingSuperNode));
+}
 /* A module's method that calls super runs, bound to an object of a class the module is mixed into, as that
    class's copy: the module's own body has no superclass to reach */
 int method_bound_copy(Compiler *c, int node, int mi) {
-  const NodeTable *nt = c->nt;
   if (mi < 0) return mi;
   const Scope *m = &c->scopes[mi];
-  if (m->is_cmethod || m->class_id < 0 || m->def_node < 0 || !comp_class_is_module(c, &c->classes[m->class_id])) return mi;
+  if (!method_is_module_super(c, mi)) return mi;
   int obj = method_bound_object(c, node);
   if (obj < 0) return mi;
   TyKind t = infer_type(c, obj);
-  if (!ty_is_object(t) || !(nt_subtree_has_kind(nt, m->def_node, NK_SuperNode) ||
-                            nt_subtree_has_kind(nt, m->def_node, NK_ForwardingSuperNode))) return mi;
+  if (!ty_is_object(t)) return mi;
   /* (a module that defines the name again leaves the capture's version with no copy to tell it by) */
   for (int i = 0; i < c->nscopes; i++)
     if (i != mi && c->scopes[i].class_id == m->class_id && !c->scopes[i].is_cmethod && sp_streq(c->scopes[i].name, m->name)) return mi;
@@ -9299,6 +9304,9 @@ int method_recv_node(Compiler *c, int recv) {
       active_ckey[depth] = NULL;
       if (inner == -2) continue;
       if (inner < 0) return -1;
+      /* (bound to an object, a module's method that calls super runs as the copy of the object's class, which the
+         Method knows and this lookup does not: only the unbound one, as `instance_method` gives it, is known) */
+      if (inner != nt_paren_single(nt, nt_ref(nt, w, "value")) && method_is_module_super(c, method_obj_target_mi(c, inner))) return -1;
       if (found < 0) found = inner;
       else if (inner != found && !method_nodes_same_target(c, found, inner)) return -1;
     }

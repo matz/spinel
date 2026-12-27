@@ -667,8 +667,9 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
         sp_mar_w(b, mk_int(q[0])); sp_mar_w(b, mk_int(q[1]));
       }
       else if (v.cls_id == SP_BUILTIN_ADDRINFO && sp_marshal_v.addrinfo_dump) {
-        if (sp_mar_seen(b, v.v.p)) break;
-        sp_RbVal d = sp_marshal_v.addrinfo_dump(v); SP_GC_ROOT_RBVAL(d);
+        if (sp_mar_seen_obj(b, v)) break;
+        /* (made for this dump: the link table has its Array and Strings by address) */
+        sp_RbVal d = sp_marshal_v.addrinfo_dump(v); sp_mar_keep(b, d);
         sp_mar_b(b, 'U'); sp_mar_sym(b, "Addrinfo");
         sp_mar_w(b, d);
       }

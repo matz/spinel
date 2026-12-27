@@ -26,3 +26,14 @@ p Socket.const_get(:SOCK_STREAM) == Socket::SOCK_STREAM, Socket.const_get("AF_IN
 %i[SOL_SOCKET].each { |n| p Socket.const_get(n, false) == Socket::SOL_SOCKET }
 t { Socket.const_get(:SOCK_NONE) }
 %w[SOCK_NONE].each { |n| t { Socket.const_get(n) } }
+# a canonical name and an inspected name are nil or a String
+["i\x11\"\x06n", "\"\x06ci\x11", "\"\x06c\"\x06n"].each do |names|
+  t { Marshal.load("\x04\bU:\rAddrinfo[\f\"\fAF_INET[\a\"\x0E127.0.0.1\"\a80\"\fPF_INET\"\x10SOCK_STREAM\"\x10IPPROTO_TCP" + names).canonname }
+end
+# many in one dump: each payload is its own object
+many = Array.new(3000) { |i| Addrinfo.tcp("10.0.#{i / 250}.#{i % 250}", 1000 + i) }
+back = Marshal.load(Marshal.dump(many))
+p back.size, back.each_with_index.all? { |a, i| a.ip_address == "10.0.#{i / 250}.#{i % 250}" && a.ip_port == 1000 + i }
+# Socket::Constants has the same constants, and a NUL is in no name
+["Constants::AF_INET", "Constants::SOCK_NONE"].each { |n| t { Socket.const_get(n) == Socket::AF_INET } }
+["AF_INET\0BAD"].each { |n| begin; p Socket.const_get(n); rescue NameError => e; p e.message.b; end }

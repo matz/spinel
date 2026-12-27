@@ -44,3 +44,11 @@ true
 true
 NameError: uninitialized constant Socket::SOCK_NONE
 NameError: uninitialized constant Socket::SOCK_NONE
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of Integer into String
+"c"
+3000
+true
+true
+NameError: uninitialized constant Socket::Constants::SOCK_NONE
+"wrong constant name AF_INET\x00BAD"

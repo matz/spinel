@@ -4122,6 +4122,19 @@ static void sp_sock_wrong_name(const char *s) {
   const char *msg = sp_exc_cat(2, SPL("wrong constant name "), s);
   sp_raise_cls("NameError", sp_exc_msg_given(msg));
 }
+/* Socket.const_get of a name known at run time (const_defined? with DEFINED):
+   1 with the constant's value in *V, 0 for a name the table does not have.
+   Socket::Constants has the same constants, so "Constants::AF_INET" is
+   AF_INET, and its miss is named by that module. A NUL makes a name wrong. */
+int sp_sock_const_lookup(const char *name, int defined, sp_int *v) {
+  if (strlen(name) != sp_str_byte_len(name)) sp_sock_wrong_name(name);
+  int path = strncmp(name, "Constants::", 11) == 0;
+  const SpSockConst *entry = sp_sock_const_find(path ? name + 11 : name);
+  if (entry) *v = entry->value;
+  else if (path && !defined && name[11] >= 'A' && name[11] <= 'Z' && !strchr(name + 11, ':'))
+    sp_raise_cls("NameError", sp_sprintf("uninitialized constant Socket::%s", name));
+  return entry != NULL;
+}
 
 /* A Symbol names one constant. A String may walk from Object (::Socket)
    or from Socket, where only the first lookup can inherit Object's Socket.
@@ -4896,6 +4909,7 @@ static void sp_mdump_push(sp_PolyArray *r, const char *prefix, sp_int v, const c
   sp_PolyArray_push(r, sp_box_str_new(sp_sprintf("%s%s", prefix, n)));
 }
 static sp_RbVal sp_mdump_bytes(const char *s) {
+  SP_GC_ROOT_STR(s);
   char *b = (char *)sp_str_from_bytes(s, (size_t)sp_str_byte_len(s));
   sp_str_mark_binary(b);
   return sp_box_str_new(b);
@@ -4964,12 +4978,13 @@ sp_RbVal sp_addrinfo_mload(sp_RbVal d) {
   }
   SP_GC_ROOT(a);
   a->pfamily = pf; a->protocol = pr;
-  if (sp_rbval_is_string(e[5])) {
-    const char *s = sp_sprintf("%s", sp_rbval_string_bytes(e[5]));
+  /* (nil, or a String: another value is the conversion's TypeError) */
+  if (e[5].tag != SP_TAG_NIL) {
+    const char *s = sp_sprintf("%s", sp_poly_arg_str_chk_slow(e[5]));
     sp_gc_wb((void *)a); a->canonname = sp_str_retained(s);
   }
-  if (sp_rbval_is_string(e[6])) {
-    const char *s = sp_sprintf("%s", sp_rbval_string_bytes(e[6]));
+  if (e[6].tag != SP_TAG_NIL) {
+    const char *s = sp_sprintf("%s", sp_poly_arg_str_chk_slow(e[6]));
     sp_gc_wb((void *)a); a->canon = sp_str_retained(s);
   }
   return sp_box_addrinfo(a);

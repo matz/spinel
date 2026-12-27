@@ -3907,8 +3907,8 @@ static void bct_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *
   if (sp_feature_required("socket")) {
     Buf kv = {0, 0, 0};
     emit_builtin_class_value(c, "Socket", &kv);
-    buf_printf(def, " if (sp_class_eq(k, %s)) {\n  if (!sp_sock_const_defined(n)) return 0;\n"
-                    "  if (!def) *out = sp_box_int(sp_sock_const_get(n));\n  return 1;\n }\n", kv.p);
+    buf_printf(def, " if (sp_class_eq(k, %s)) {\n  sp_int v = 0;\n  if (!sp_sock_const_lookup(n, def, &v)) return 0;\n"
+                    "  if (!def) *out = sp_box_int(v);\n  return 1;\n }\n", kv.p);
     free(kv.p);
   }
   buf_puts(def, "  return 0;\n}\n");

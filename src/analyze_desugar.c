@@ -2808,6 +2808,97 @@ static int ied_block_defs(const NodeTable *nt, int id, const int **stmts, int *n
   }
   return defs ? !others : -1;
 }
+/* The constant node ID writes, by any form (X = 1, X ||= 1, A::X = 1, X, y = 1, 2): its last name, NULL for another node. */
+static const char *written_const_name(const NodeTable *nt, int id) {
+  switch (nt_kind(nt, id)) {
+  case NK_ConstantWriteNode: case NK_ConstantOrWriteNode: case NK_ConstantAndWriteNode:
+  case NK_ConstantOperatorWriteNode: case NK_ConstantTargetNode: case NK_ConstantPathTargetNode:
+    return nt_str(nt, id, "name");
+  case NK_ConstantPathWriteNode: case NK_ConstantPathOrWriteNode: case NK_ConstantPathAndWriteNode:
+  case NK_ConstantPathOperatorWriteNode: {
+    int t = nt_ref(nt, id, "target");
+    return t >= 0 ? nt_str(nt, t, "name") : NULL;
+  }
+  default: return NULL;
+  }
+}
+/* Whose constant does node ID write (written_const_name)? 0 a class's or module's that Socket does not inherit from,
+   1 Object's (at the top level, in `class Object`, or as Object::X or ::X), 2 any other's: a path, or a body that
+   may be one of Socket's ancestors. */
+static int const_write_owner(NodeTable *nt, int id) {
+  static const char *const over[] = { "BasicSocket", "IO", "BasicObject", "Kernel", NULL };
+  NodeKind k = nt_kind(nt, id);
+  int path = k == NK_ConstantPathTargetNode ? id : nt_ref(nt, id, "target");
+  if (k == NK_ConstantPathTargetNode || k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode ||
+      k == NK_ConstantPathAndWriteNode || k == NK_ConstantPathOperatorWriteNode) {
+    int in = path >= 0 ? nt_ref(nt, path, "parent") : -1;
+    if (path < 0) return 2;
+    return in < 0 || (nt_kind(nt, in) == NK_ConstantReadNode && sp_streq(nt_str(nt, in, "name"), "Object")) ? 1 : 2;
+  }
+  const int *par = nt_parents(nt);
+  int up = par[id];
+  while (up >= 0 && nt_kind(nt, up) != NK_ClassNode && nt_kind(nt, up) != NK_ModuleNode && nt_kind(nt, up) != NK_SingletonClassNode) up = par[up];
+  if (up < 0) return 1;
+  const char *own = nt_kind(nt, up) == NK_SingletonClassNode ? NULL : class_def_name(nt, up);
+  if (!own) return 2;
+  for (int i = 0; over[i]; i++) if (sp_streq(own, over[i])) return 2;
+  return sp_streq(own, "Object") ? 1 : 0;
+}
+/* Call ID, `Socket.const_get(:NM)`, of a name the program gives Object: Socket's own constant comes first, and only the
+   run time's table knows whether it has one, so (Socket.const_defined?(:NM, false) ? Socket::NM : ::NM) */
+static void socket_const_get_or_object(Compiler *c, int id, const char *nm) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int par = nt_parents(nt)[id], base = nt->count;
+  char *own = sp_xstrdup(nm);
+  int av[2] = { nt_new_node(nt, "SymbolNode"), nt_new_node(nt, "FalseNode") };
+  nt_node_set_str(nt, av[0], "value", own);
+  int has = ast_call(nt, nt_new_const_read(nt, "Socket"), "const_defined?", ast_args(nt, av, 2));
+  int mine = nt_new_const_path(nt, id, own, nt_new_const_read(nt, "Socket"));
+  int top = nt_new_const_read(nt, own);
+  nt_node_set_int(nt, top, "root_anchored", 1);
+  free(own);
+  int els = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
+  nt_node_set_ref(nt, els, "statements", ast_stmts(nt, &top, 1));
+  nt_node_set_ref(nt, ifn, "predicate", has);
+  nt_node_set_ref(nt, ifn, "statements", ast_stmts(nt, &mine, 1));
+  nt_node_set_ref(nt, ifn, "subsequent", els);
+  int paren = ast_paren(nt, ast_stmts(nt, &ifn, 1));
+  nt_replace_child(nt, par, id, paren);
+  comp_grow_node_arrays(c);
+  for (int j = base; j < nt->count; j++) { nt_copy_loc(nt, j, id); c->nscope[j] = c->nscope[id]; }
+}
+/* Does the program define a const_get that Socket.const_get calls? One of Socket's own, or of an ancestor of it
+   or of its class; an instance method of a module counts, as an `extend` may give it to Socket. One of another
+   class (an options object's) does not. */
+static int user_const_get_answers_socket(NodeTable *nt, int n0) {
+  static const char *const over[] = { "Socket", "BasicSocket", "IO", "Object", "BasicObject", "Kernel", "Module", "Class", NULL };
+  const int *par = NULL;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_DefNode || !sp_streq(nt_str(nt, id, "name"), "const_get")) continue;
+    if (!par) par = nt_parents(nt);
+    int on = nt_ref(nt, id, "receiver"), up = par[id], single = on >= 0;
+    while (up >= 0 && nt_kind(nt, up) != NK_ClassNode && nt_kind(nt, up) != NK_ModuleNode && nt_kind(nt, up) != NK_SingletonClassNode) up = par[up];
+    if (on < 0 && up >= 0 && nt_kind(nt, up) == NK_SingletonClassNode) {
+      on = nt_ref(nt, up, "expression");
+      single = 1;
+      up = par[up];
+      while (up >= 0 && nt_kind(nt, up) != NK_ClassNode && nt_kind(nt, up) != NK_ModuleNode) up = par[up];
+    }
+    const char *own;
+    if (single && on >= 0 && nt_kind(nt, on) != NK_SelfNode) {
+      if (nt_kind(nt, on) != NK_ConstantReadNode && nt_kind(nt, on) != NK_ConstantPathNode) return 1;
+      own = nt_str(nt, on, "name");
+    }
+    else if (up < 0) {
+      if (single) continue;   /* (main's own) */
+      return 1;
+    }
+    else if (!single && nt_kind(nt, up) == NK_ModuleNode) return 1;
+    else own = class_def_name(nt, up);
+    for (int i = 0; own && over[i]; i++) if (sp_streq(own, over[i])) return 1;
+  }
+  return 0;
+}
 /* `Klass.instance_eval { def m ... end }` defines m on Klass's singleton
    class, a class method, where `Klass.class_eval { def m }` defines an
    instance method. With a constant receiver the program defines (or a
@@ -2844,16 +2935,7 @@ int desugar_socket_constants(Compiler *c) {
      (not .name or .inspect, which differ), unless the program binds a constant Socket or Constants by any
      write, which may make the path another module */
   for (int id = 0; id < n0; id++) {
-    NodeKind k = nt_kind(nt, id);
-    const char *wn = NULL;
-    if (k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode || k == NK_ConstantAndWriteNode ||
-        k == NK_ConstantOperatorWriteNode)
-      wn = nt_str(nt, id, "name");
-    else if (k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode || k == NK_ConstantPathAndWriteNode ||
-             k == NK_ConstantPathOperatorWriteNode) {
-      int t = nt_ref(nt, id, "target");
-      wn = t >= 0 ? nt_str(nt, t, "name") : NULL;
-    }
+    const char *wn = written_const_name(nt, id);
     if (wn && (sp_streq(wn, "Socket") || sp_streq(wn, "Constants"))) return changed;
   }
   for (int id = 0; id < n0; id++) {
@@ -2869,8 +2951,10 @@ int desugar_socket_constants(Compiler *c) {
     nt_node_set_ref(nt, id, "receiver", root);
     changed = 1;
   }
-  /* and `Socket.const_get(:SOCK_STREAM)` is the read `Socket::SOCK_STREAM`. A name that may be Object's (a
-     constant the program writes, RUBY_VERSION) stays the call, which looks there too */
+  /* and `Socket.const_get(:SOCK_STREAM)` is the read `Socket::SOCK_STREAM`. One the program gives
+     Object is that where Socket has none. A name written elsewhere in a way that may reach Socket, or Ruby's own
+     (RUBY_VERSION), stays the call, and every name does where the program's own const_get answers for Socket */
+  if (user_const_get_answers_socket(nt, n0)) return changed;
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0) continue;
     const char *cname = nt_str(nt, id, "name");
@@ -2885,12 +2969,13 @@ int desugar_socket_constants(Compiler *c) {
         strncmp(nm, "RUBY_", 5) == 0 || sp_streq(nm, "TOPLEVEL_BINDING"))
       continue;
     int written = 0;
-    for (int w = 0; w < n0 && !written; w++) {
-      const char *wn = nt_kind(nt, w) == NK_ConstantWriteNode || nt_kind(nt, w) == NK_ConstantOrWriteNode ||
-                       nt_kind(nt, w) == NK_ConstantTargetNode ? nt_str(nt, w, "name") : NULL;
-      written = wn && sp_streq(wn, nm);
+    for (int w = 0; w < n0 && written < 2; w++) {
+      const char *wn = written_const_name(nt, w);
+      int owner = wn && sp_streq(wn, nm) ? const_write_owner(nt, w) : 0;
+      if (owner > written) written = owner;
     }
-    if (written) continue;
+    if (written == 2) continue;
+    if (written) { socket_const_get_or_object(c, id, nm); changed = 1; continue; }
     char *own = sp_xstrdup(nm);
     nt_node_set_type(nt, id, "ConstantPathNode");
     nt_node_set_ref(nt, id, "parent", recv);

@@ -1,0 +1,17 @@
+:plain
+6
+[:a, 3]
+5
+5
+"$9"
+[1, 2]
+5
+[:by_send, 1]
+:by_var
+5
+:by_missing
+[:plain, 2]
+[:a, 3]
+true
+false
+:nothing

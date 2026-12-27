@@ -10191,12 +10191,14 @@ static VoAction send_name_is_computed_node(VoWalk *w, int node, int depth, void 
 }
 
 /* See analyze.h */
-int an_missing_name_param(Compiler *c, int arg) {
+static int missing_name_param_of(Compiler *c, int arg, int pf) {
   const NodeTable *nt = c->nt;
   if (arg < 0 || arg >= nt->count || nt_kind(nt, arg) != NK_LocalVariableReadNode) return 0;
   const char *vn = nt_str(nt, arg, "name");
   Scope *sc = vn ? comp_scope_of(c, arg) : NULL;
-  if (!sc || !sc->name || !sp_streq(sc->name, "method_missing") || sc->def_node < 0 || sc->is_cmethod) return 0;
+  if (!sc || !sc->name || sc->def_node < 0 || sc->is_cmethod ||
+      !(sp_streq(sc->name, "method_missing") || (pf && !strncmp(sc->name, "method_missing#", 15))))
+    return 0;
   int pn = nt_ref(nt, sc->def_node, "parameters"), nreq = 0;
   const int *req = pn >= 0 ? nt_arr(nt, pn, "requireds", &nreq) : NULL;
   if (nreq < 1 || !req) return 0;
@@ -10214,6 +10216,9 @@ int an_missing_name_param(Compiler *c, int arg) {
   }
   return 1;
 }
+
+int an_missing_name_param(Compiler *c, int arg) { return missing_name_param_of(c, arg, 0); }
+int an_missing_name_param_any(Compiler *c, int arg) { return missing_name_param_of(c, arg, 1); }
 
 int an_send_name_is_computed(Compiler *c, int arg) {
   const NodeTable *nt = c->nt;

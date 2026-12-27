@@ -1376,7 +1376,9 @@ static void sp_slab_avail_push(sp_slab_chunk *ch) {
 /* An explicit free, from anywhere: a payload its container dropped, a pooled
    header over the pool's cap, a malloc'd block. The slot leaves every
    generation and loses its marks; the chunk goes back on the owner's list. */
+#ifndef SP_TLS_GROUP
 SP_TLS unsigned long sp_slab_frees = 0;   /* this thread's explicit frees, counted (sp_gc_die_cb reads it around a recycler) */
+#endif
 #ifdef SP_BIG_MAP_MIN
 #define SP_SLAB_FREE_OUTSIDE(p) do { if (!sp_big_unmap(p)) free(p); } while (0)
 #else

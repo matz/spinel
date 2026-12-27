@@ -136,7 +136,9 @@ void sp_exc_ctx_mark(void *p);   /* GC: a suspended fiber's carried exc objects 
 
 /* The stacks the two helpers below read, declared (and documented) with the
    rest in spinel_rt.h and defined in lib/sp_exc.c */
+#ifndef SP_TLS_GROUP
 extern SP_TLS volatile int sp_exc_top;
+#endif
 /* A nil faults by a signal, which gcc does not know of, so it moves plain stores across the faulting access and
    across the volatile pop of a rescue frame, and the fault lands in the wrong rescue or after a later store.
    SP_EXC_POP leaves n frames at the end of a protected body, by falling off it or by a return, next or break,
@@ -162,10 +164,12 @@ extern SP_TLS volatile int sp_exc_top;
 #define SP_FENCED(...) (__VA_ARGS__)
 #define SP_FENCED_VOID(...) (__VA_ARGS__)
 #endif
+#ifndef SP_TLS_GROUP
 extern SP_TLS int sp_poly_recur_mark[SP_EXC_STACK_MAX];
 extern SP_TLS void *sp_exc_handling[SP_EXC_STACK_MAX];
 extern SP_TLS int sp_rescue_sp;
 extern SP_TLS int sp_at_exit_inherited;
+#endif
 /* Why the running code last called a method_missing for a call that found
    no method, as CRuby's execution context keeps it (method_missing_reason):
    0 none was found, 1 a variable-like call's (`f`), 2 a super's, with 4
@@ -179,11 +183,15 @@ extern SP_TLS int sp_exc_mm_why;
    sp_re_frame, opaque here) and what pops the ones a raise or a throw jumps
    over, installed by the first frame a thread pushes: defined in lib/sp_exc.c, so a
    program without a Regexp links no regexp code for them. */
+#ifndef SP_TLS_GROUP
 extern SP_TLS void *sp_re_frame_top;
 extern SP_TLS void (*sp_re_unwind_hook)(int to_catch, int idx);
+#endif
 /* ...and what pops them down to a given one, for a break or a proc's return:
    their landings record the frame live where they were armed */
+#ifndef SP_TLS_GROUP
 extern SP_TLS void (*sp_re_unwind_to_hook)(void *top);
+#endif
 static inline void sp_re_unwind_to(void *top) {
   if (sp_re_frame_top != top) sp_re_unwind_to_hook(top);
 }

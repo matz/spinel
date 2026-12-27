@@ -57760,10 +57760,11 @@ static int send_decl_send_family(const char *cn) {
 /* Is the method body or parameter list n (of a def or block whose rest parameter is named rest) surely quiet: it
    can't hand the call on to Kernel's send or run a declaration? Only a short list of shapes counts, since Ruby also
    calls methods that are not written out (`===` for a when, `to_s` for an interpolation, `each` for a for loop,
-   `initialize` for new): literals, locals, self, ivars, if/unless/and/or, an interpolated string, and calls to
-   puts, print, p, inspect, to_s, ==, !=, !, nil?, and first, last, size, length or [] on the rest parameter. A
-   name such a call runs (its own name, and to_s, inspect, ==, exception as it reaches them) must have no binding in the
-   program. */
+   `initialize` for new): literals, locals, self, if/unless/and/or, an interpolated string, and calls to puts,
+   print, p, inspect, to_s, ==, !=, !, nil?, and first, last, size, length or [] on the rest parameter. No ivar
+   or global read counts, so the values the body reaches are only literals, self, the call's arguments and what
+   these calls give. A name such a call runs (its own name, and to_s, inspect, ==, exception as it reaches them)
+   must have no binding in the program, and send_decl_quiet_body also checks the hooks a builtin may run. */
 static int send_decl_quiet(const NodeTable *nt, int n, const char *rest, int depth) {
   /* (an output call also runs the stream's write, `$stdout` may be the program's object; an inspect may run to_s,
      as Exception#inspect does; Exception#== asks the other value for exception, message and backtrace) */
@@ -57781,7 +57782,7 @@ static int send_decl_quiet(const NodeTable *nt, int n, const char *rest, int dep
     case NK_OptionalParameterNode: case NK_RestParameterNode: case NK_LocalVariableReadNode: case NK_NilNode:
     case NK_TrueNode: case NK_FalseNode: case NK_IntegerNode: case NK_SymbolNode: case NK_StringNode:
     case NK_ArrayNode: case NK_ArgumentsNode: case NK_SelfNode: case NK_IfNode: case NK_UnlessNode: case NK_ElseNode:
-    case NK_AndNode: case NK_OrNode: case NK_InstanceVariableReadNode: case NK_InstanceVariableWriteNode:
+    case NK_AndNode: case NK_OrNode:
       break;
     case NK_LocalVariableWriteNode:
       if (rest && nt_str(nt, n, "name") && sp_streq(nt_str(nt, n, "name"), rest)) return 0;
@@ -57816,9 +57817,12 @@ static int send_decl_quiet(const NodeTable *nt, int n, const char *rest, int dep
 }
 /* Is the def or block with parameters ps and body bd surely quiet (send_decl_quiet)? */
 static int send_decl_quiet_body(const NodeTable *nt, int ps, int bd) {
-  /* (any call may reach a method_missing that hands on, and a probe such as Array#== asks respond_to?) */
-  if (send_decl_bindings(nt, "method_missing") || send_decl_bindings(nt, "respond_to?") ||
-      send_decl_bindings(nt, "respond_to_missing?")) return 0;
+  /* (any call may reach a method_missing that hands on, and a probe such as Array#== asks respond_to?; a builtin
+     method may run one of these hooks on any value it reaches, such as Hash#== on its keys or Array#to_s on its
+     elements) */
+  static const char *const hooks[] = { "method_missing", "respond_to?", "respond_to_missing?", "to_s", "inspect",
+    "==", "eql?", "hash", "<=>", "exception", "message", "backtrace", "write", "to_ary", "to_str", "to_int", NULL };
+  for (int i = 0; hooks[i]; i++) if (send_decl_bindings(nt, hooks[i])) return 0;
   int r = ps >= 0 ? nt_ref(nt, ps, "rest") : -1;
   const char *rest = r >= 0 && nt_kind(nt, r) == NK_RestParameterNode ? nt_str(nt, r, "name") : NULL;
   return send_decl_quiet(nt, ps, rest, 0) && send_decl_quiet(nt, bd, rest, 0);

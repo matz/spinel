@@ -2331,14 +2331,14 @@ static int infer_case_pattern_locals(Compiler *c) {
             const char *rnm = nt_str(nt, inner, "name");
             LocalVar *lv = rnm ? scope_local(ms, rnm) : NULL;
             if (lv && !lv->is_block_param) {
-              /* A poly/untyped VALUE scrutinee deconstructs to a boxed (poly)
-                 array, so its rest slice is a poly array -- not an int array.
-                 TY_INT_ARRAY reinterpreted sp_poly_slice's boxed poly array and
-                 rendered garbage. Object scrutinees keep the legacy default. */
+              /* A poly/untyped or unknown-deconstruct scrutinee deconstructs to
+                 a boxed (poly) array, so its rest slice is a poly array -- not
+                 an int array. TY_INT_ARRAY reinterpreted sp_poly_slice's boxed
+                 poly array and rendered garbage. */
               TyKind darr2 = pm_object_deconstruct_array(c, array_pat, array_scrutinee);
               TyKind rest_arr = ty_is_array(array_scrutinee) ? array_scrutinee
                               : (darr2 != TY_UNKNOWN) ? darr2
-                              : ty_is_object(array_scrutinee) ? TY_INT_ARRAY : TY_POLY_ARRAY;
+                              : TY_POLY_ARRAY;
               changed |= pm_local_take(c, ms, lv, rest_arr, scrutinee_t != TY_UNKNOWN, inner);
             }
           }

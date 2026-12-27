@@ -91,6 +91,8 @@ typedef struct {
   int *k_mi;              /* !versioned: per class k: scope >=0, -1 none, -2 ML_ATTR, -3 fallback to call_target */
   int *k_cm;              /* !versioned && !elab_method_versions: per class k: cmethod scope >=0, -1 none */
   int *open_cls; int *open_mi; int nopen_cls;
+  int *ro_k; int nro;     /* the builtin classes the program reopens and the modules that define the name, one per method */
+  unsigned char ro_top;   /* a def outside every class does */
 } CFByName;
 
 enum {
@@ -869,9 +871,12 @@ static void cf_drain(CF *f) {
         }
       } else {
         unsigned long long dmask = f->pts_mask[dst];
-        for (int j = 0; j < nps; j++) {
+        for (int j = 0, at = 0; j < nps; j++) {
           int o = f->pts[src][j];
           if (o < 64 && (dmask & (1ULL << o))) continue;
+          /* (both are in order: most of what a hub sends on, dst has) */
+          while (at < f->npts[dst] && f->pts[dst][at] < o) at++;
+          if (at < f->npts[dst] && f->pts[dst][at] == o) continue;
           if (f->summ[dst] && f->obj_gsum[o]) continue;
           cf_pts_add(f, dst, o);
           dmask = f->pts_mask[dst];
@@ -1526,6 +1531,15 @@ static CFByName *cf_byname(CF *f, const char *name) {
       e->mi[e->n++] = tl;
     }
   }
+  /* (kept, not asked per call: a call of a name many classes define read the class of each) */
+  int rocap = 0;
+  for (int i = 0; i < e->n; i++) {
+    int k = c->scopes[e->mi[i]].class_id;
+    if (k < 0 || k >= c->nclasses) { e->ro_top = 1; continue; }
+    if (!is_builtin_reopen_name(c->classes[k].name) && !comp_class_is_module(c, &c->classes[k])) continue;
+    SP_VEC_ENSURE(e->ro_k, rocap, e->nro + 1, 4);
+    e->ro_k[e->nro++] = k;
+  }
   return e;
 }
 static inline int cf_v_pinned(const Compiler *c, int v) {
@@ -2028,6 +2042,7 @@ static int cf_open_answers(CF *f, int v, const char *nm) {
 
 static void cf_call_known(CF *f, int v, int pidx, int recv_el, const char *nm, const int *argv, int argc, int blk);
 static void cf_call_any_at(CF *f, int v, const char *nm, const int *argv, int argc, int blk, int line);
+static void cf_any_fills(CF *f, int v, int recv_el, const char *nm, const int *argv, int argc, int blk);
 static void cf_target_write(CF *f, int t, int val) {
   const NodeTable *nt = f->nt;
   int r = nt_ref(nt, t, "receiver");
@@ -2052,7 +2067,7 @@ static void cf_target_write(CF *f, int t, int val) {
   }
   argv[argc++] = e;
   int pidx = cf_set_of(f, r);
-  if (pidx == CF_ALL) cf_call_any_at(f, t, nm, argv, argc, -1, __LINE__);
+  if (pidx == CF_ALL) { cf_any_fills(f, t, r, nm, argv, argc, -1); cf_call_any_at(f, t, nm, argv, argc, -1, __LINE__); }
   else cf_call_known(f, t, pidx, r, nm, argv, argc, -1);
 }
 static int cf_in_exec_block(CF *f, int v);
@@ -2963,6 +2978,49 @@ static int cf_answers_held(const char *nm, int argc) {
   }
   return held;
 }
+/* Does the program define nm on a builtin class it reopens, or in a module one may include? */
+static int cf_open_named(CF *f, const char *nm) {
+  const CFByName *b = cf_byname(f, nm);
+  return b->nro > 0 || b->ro_top;
+}
+/* (directed) A method nm of a reopened builtin class or a module, run on recv_el: its self is what recv_el holds, so a
+   store into self fills that. Where self is of known classes, only what the two hold is joined. */
+static void cf_open_self_takes(CF *f, int v, int recv_el, const char *nm) {
+  const CFByName *b = cf_byname(f, nm);
+  for (int i = 0; f->directed && i < b->nro; i++) {
+    int se = f->self_el[b->ro_k[i]];
+    if (cf_set_of(f, se) == CF_ALL) { cf_edge(f, recv_el, se); continue; }
+    int t = cf_entry(f, -(v + 2), "#os");
+    cf_el_obj(f, se);
+    cf_load(f, se, t); cf_store(f, recv_el, t);
+    cf_load(f, recv_el, t); cf_store(f, se, t);
+  }
+}
+/* Is a builtin container of the name neither filled nor handed on by its call nm? */
+static int cf_name_leaves_container(CF *f, const char *nm) {
+  static const TyKind fams[] = { BOP_ANY_ARRAY, BOP_ANY_HASH, BOP_ANY_RECV };
+  int rows = 0;
+  for (int i = 0; i < 3; i++) {
+    int s = bop_share_named(fams[i], nm);
+    if (s && s != BSH_PURE) return 0;
+    rows |= s != 0;
+  }
+  return (rows || !core_method_name_any(nm)) && !cf_open_named(f, nm);
+}
+/* May the value of call v, a container something else holds, be filled or handed on? Not where it is dropped, nor as
+   the receiver of a call that does neither. */
+static int cf_kept_container(CF *f, int v) {
+  const NodeTable *nt = f->nt;
+  int p = v < f->nnodes && f->par ? f->par[v] : -1;
+  if (p < 0) return 1;
+  if (nt_kind(nt, p) == NK_StatementsNode) {
+    int n = 0; const int *b = nt_arr(nt, p, "body", &n);
+    return !n || b[n - 1] == v;
+  }
+  if (nt_kind(nt, p) != NK_CallNode || nt_ref(nt, p, "receiver") != v || nt_ref(nt, p, "block") >= 0) return 1;
+  const char *pn = nt_str(nt, p, "name");
+  return !pn || !cf_name_leaves_container(f, pn);
+}
 /* The block of a builtin iterating over an object whose class has an each
    of its own (Enumerable's any?, count, map over it) takes what that each
    yields. (A row that keeps the call's value apart from the receiver no
@@ -3147,6 +3205,15 @@ static void cf_jump_values(CF *f, int v, const int *av, int an, int to) {
     cf_flow(f, v, to);
   }
   for (int i = 0; i < an; i++) cf_flow(f, nt_kind(nt, av[i]) == NK_SplatNode ? nt_ref(nt, av[i], "expression") : av[i], to);
+}
+/* The value of the proc the call hands on (`&pr`), among argv or at blk, into recv_el's containers. */
+static void cf_keeps_proc_value(CF *f, int recv_el, const int *argv, int argc, int blk) {
+  const NodeTable *nt = f->nt;
+  if (blk < 0 && argc > 0 && argv[argc - 1] < f->nnodes) blk = argv[argc - 1];
+  int e = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  if (e < 0 || nt_kind(nt, e) == NK_SymbolNode) return;
+  cf_proc_value_ready(f, e);
+  cf_store(f, recv_el, e);
 }
 static void cf_share_kind_rule(CF *f, int sh, int v, int recv_el, const int *pos, int npos, int blk, int has_blk, int splices, int *known) {
   switch (sh) {
@@ -3580,6 +3647,10 @@ static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc
   int has_blk = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode;
   int splices = nm && is_index_assign(nm) && cf_index_assign_splices(f, recv_el, argv, argc);
   for (int i = 0; i < nk && known; i++) cf_share_kind_rule(f, kinds[i], v, recv_el, pos, npos, blk, has_blk, splices, &known);
+  /* (map!(&pr) and fill(&pr) keep what the proc answers) */
+  int keeps_blk = 0;
+  for (int i = 0; i < nk; i++) keeps_blk |= kinds[i] == BSH_ITER_MAP_BANG || kinds[i] == BSH_FILL;
+  if (keeps_blk && !has_blk) cf_keeps_proc_value(f, recv_el, argv, argc, blk);
   /* an iterator may answer an Enumerator, whatever its row says it answers (`[].each` with no block is not the
      receiver, `lazy` and `chunk` are Enumerators with one), and so do to_enum and lazy */
   int enumer = nm && (is_enumerator_maker(nm) || is_lazy_name(nm));
@@ -4588,6 +4659,8 @@ static void cf_call_known(CF *f, int v, int pidx, int recv_el, const char *nm, c
     if (!f->phase) { f->pending++; return; }
     goto run_builtin;
   }
+  if (f->directed && recv_el >= 0 && (cf_may_be_core(f, recv_el, CORE_ARRAY) || cf_may_be_core(f, recv_el, CORE_HASH)))
+    cf_open_self_takes(f, v, recv_el, nm);
   const ClsSet *s = &f->pool[pidx];
   bn_slot = cf_byname_slot(f, nm);
   int builtin = 0;
@@ -5039,6 +5112,19 @@ static int cf_any_new(CF *f, int v, const int *argv, int argc, int blk) {
   return 1;
 }
 
+/* What a builtin of the name gives its block of the containers it has: 0, none; 1, its receiver's elements; 2, the
+   receiver too, or one built of its elements. */
+static int cf_block_given(const char *nm) {
+  static const TyKind fams[] = { BOP_ANY_ARRAY, BOP_ANY_HASH, BOP_ANY_RECV };
+  int g = 0;
+  for (int i = 0; i < 3; i++) {
+    int s = bop_share_named(fams[i], nm);
+    if (!s || s == BSH_PURE || s == BSH_ITER_FRESH || s == BSH_ITER_FRESH_RECV) continue;
+    if (s == BSH_ITER || s == BSH_ITER_SEL || s == BSH_ITER_MAP || s == BSH_ITER_MAP_BANG || s == BSH_ITER_FIND) g |= 1;
+    else return 2;
+  }
+  return g;
+}
 /* the call on a receiver that can be anything: every method of the name
    takes the arguments and the block; the value is anything */
 static void cf_call_any_at(CF *f, int v, const char *nm, const int *argv, int argc, int blk, int line) {
@@ -5099,9 +5185,11 @@ static void cf_call_any_at(CF *f, int v, const char *nm, const int *argv, int ar
      what they hold (a program method's yields are bound above) */
   if (blk >= 0 && nt_kind(f->nt, blk) == NK_BlockNode) {
     int r = nt_kind(f->nt, v) == NK_CallNode ? nt_ref(f->nt, v, "receiver") : -1, src = f->dynarg;
-    if (f->directed && r >= 0) {
+    int gives = cf_block_given(nm);
+    if (f->directed && r >= 0 && !gives) src = -1;
+    else if (f->directed && r >= 0) {
       src = cf_entry(f, -(v + 2), "#cb");
-      cf_flow(f, r, src);
+      if (gives == 2) cf_flow(f, r, src);
       cf_load(f, r, src);
       for (int a = 0; a < argc; a++) {
         NodeKind k = nt_kind(f->nt, argv[a]);
@@ -5592,6 +5680,100 @@ static int cf_spells_method_maker(CF *f) {
   NT_FOREACH_KIND(nt, NK_StringNode, y) if (is_method_object_maker(nt_str(nt, y, "content"))) { f->spells_maker = 2; return 1; }
   return 0;
 }
+/* (directed) The call nm on a receiver recv_el of every class: what a builtin container among them keeps. The arguments
+   themselves, for a store; the elements of one, for a merge, a splat or a slice assignment; the block's value, for
+   map! and fill. A name with no row that a container may answer (a method of a reopened Array, an alias of concat)
+   keeps all of those. */
+static void cf_any_fills(CF *f, int v, int recv_el, const char *nm, const int *argv, int argc, int blk) {
+  const NodeTable *nt = f->nt;
+  static const TyKind fams[] = { BOP_ANY_ARRAY, BOP_ANY_HASH, BOP_ANY_RECV };
+  if (!f->directed || recv_el < 0) return;
+  int stores = 0, merges = 0, block = 0, rows = 0;
+  for (int i = 0; i < 3; i++) {
+    int s = bop_share_named(fams[i], nm);
+    rows |= s != 0;
+    stores |= s == BSH_STORE_LAST || s == BSH_STORE_ALL || s == BSH_STORE_TAIL || s == BSH_FILL || s == BSH_MERGE;
+    merges |= s == BSH_MERGE;
+    block |= s == BSH_FILL || s == BSH_ITER_MAP_BANG;
+  }
+  if (!stores && !block && !sp_streq(nm, "flatten!") && cf_name_leaves_container(f, nm)) return;
+  int open = cf_open_named(f, nm);
+  if (open) cf_open_self_takes(f, v, recv_el, nm);
+  if (!rows || open) stores = merges = block = 1;
+  int t = -1;
+  for (int a = 0; a < argc && stores; a++) {
+    NodeKind k = argv[a] < f->nnodes ? nt_kind(nt, argv[a]) : NK_NONE;
+    if (k == NK_BlockArgumentNode || k == NK_SymbolNode) continue;
+    int spread = k == NK_SplatNode, an = spread ? nt_ref(nt, argv[a], "expression") : argv[a];
+    if (!spread) cf_store(f, recv_el, an);
+    if (!spread && !merges && !(is_index_assign(nm) && a == argc - 1 && cf_index_assign_splices(f, recv_el, argv, argc))) continue;
+    if (t < 0) t = cf_entry(f, -(v + 2), "#mg");
+    cf_load(f, an, t);
+    if (spread && merges) cf_load(f, t, t);
+  }
+  if (t >= 0) cf_store(f, recv_el, t);
+  if (block && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) cf_store(f, recv_el, blk);
+  else if (block) cf_keeps_proc_value(f, recv_el, argv, argc, blk);
+  if (sp_streq(nm, "flatten!")) {
+    t = cf_entry(f, -(v + 2), "#fb");
+    cf_load(f, recv_el, t);
+    cf_load(f, t, t);
+    cf_store(f, recv_el, t);
+  }
+}
+/* A builtin's method nm (NULL: a name the walk does not know) called through a Method, a Symbol's Proc or inject's
+   Symbol, which v makes: what it is handed, the objects of arg and what they hold (`concat`), may go into the
+   containers of to. */
+static void cf_named_fills(CF *f, int v, const char *nm, int to, int arg, const char *slot) {
+  if (to < 0 || arg < 0 || (nm && cf_name_leaves_container(f, nm))) return;
+  int e = cf_entry(f, -(v + 2), slot);
+  cf_store(f, to, arg);
+  cf_load(f, arg, e);
+  cf_store(f, to, e);
+}
+/* `a.inject(memo, :<<)`, `a.each_with_object(memo, &:concat)`: the Symbol's builtin fills the memo or an element */
+static void cf_symbol_fills(CF *f, int v, int r, int reduce, const int *argv, int argc, int blk) {
+  const NodeTable *nt = f->nt;
+  const char *nm = NULL;
+  if (blk < 0 && argc > 0 && nt_kind(nt, argv[argc - 1]) == NK_BlockArgumentNode) blk = argv[--argc];
+  int e = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  if (e >= 0) nm = nt_kind(nt, e) == NK_SymbolNode ? nt_str(nt, e, "value") : NULL;
+  /* (`&:m` written out as a block of one parameter, whose second is added later) */
+  else if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && sym_proc_block_name(nt, blk)) nm = sym_proc_block_name(nt, blk);
+  else {
+    if (!reduce || argc < 1 || blk >= 0) return;
+    NodeKind k = nt_kind(nt, argv[argc - 1]);
+    nm = k == NK_SymbolNode ? nt_str(nt, argv[argc - 1], "value") : k == NK_StringNode ? nt_str(nt, argv[argc - 1], "content") : NULL;
+    argc--;
+  }
+  if (r < 0 || (nm && cf_name_leaves_container(f, nm))) return;
+  int el = cf_entry(f, -(v + 2), "#sf"), memo = argc >= 1 && !nt_is_nonpos_arg_kind(nt_kind(nt, argv[0])) ? argv[0] : -1;
+  cf_load(f, r, el);
+  if (reduce) {
+    cf_named_fills(f, v, nm, el, el, "#sg");
+    cf_named_fills(f, v, nm, memo, el, "#sh");
+  }
+  else cf_named_fills(f, v, nm, el, memo, "#sg");
+}
+/* `a.method(:push)`, `m.bind(a)`, `m.bind_call(a, x)`: what the Method is called with (dynarg; anything in the unified
+   walk) may go into a, and a call of it may answer a or an element of it. */
+static void cf_method_fills(CF *f, int v, int r, const char *nm, const int *argv, int argc) {
+  const NodeTable *nt = f->nt;
+  int binds = is_bind_name(nm) || is_bind_call(nm), to = r;
+  const char *sym = NULL;
+  if (argc < 1) return;
+  if (binds) to = nt_kind(nt, argv[0]) == NK_SplatNode ? -1 : argv[0];
+  else {
+    if (!is_method_object_maker(nm) || is_instance_method_name(nm)) return;
+    NodeKind k = nt_kind(nt, argv[0]);
+    sym = k == NK_SymbolNode ? nt_str(nt, argv[0], "value") : k == NK_StringNode ? nt_str(nt, argv[0], "content") : NULL;
+    if (to < 0) to = cf_self_recv(f, v, cf_scope_of(f, v), nm);
+  }
+  if (to < 0 || (sym && cf_name_leaves_container(f, sym))) return;
+  if (!f->directed) { cf_all(f, to); return; }
+  cf_named_fills(f, v, sym, to, f->dynarg, "#mf");
+  if (!sym || cf_answers_held(sym, 1)) { cf_load(f, to, v); cf_flow(f, to, v); }
+}
 static void cf_opaque_answer(CF *f, int v, int r, const char *nm, const int *argv, int argc, int blk) {
   const NodeTable *nt = f->nt;
   static const char *const classes[] = { "superclass", "ancestors", "included_modules", "subclasses", "owner",
@@ -5743,6 +5925,14 @@ static void cf_new_holds(CF *f, int v, const char *cls, const int *argv, int arg
   NodeKind ak = at >= 0 && at < argc ? nt_kind(f->nt, argv[at]) : NK_SplatNode;
   if (!nt_is_nonpos_arg_kind(ak)) cf_store(f, v, argv[at]);
 }
+/* The C of an extension's method may yield an element of args, the Array of what the method takes, to blk, its block
+   parameter. */
+static void cf_cext_yields(CF *f, int args, int blk) {
+  const char *en = nt_kind(f->nt, blk) == NK_LocalVariableReadNode ? nt_str(f->nt, blk, "name") : NULL;
+  int om = cf_owner_def(f, blk, 0, NULL);
+  if (om < 0 || !en || !f->c->scopes[om].blk_param || !sp_streq(en, f->c->scopes[om].blk_param)) return;
+  for (int y = 0; y < CF_YARGS; y++) cf_load(f, args, cf_yarg_el(f, om, y));
+}
 /* Returns 1 if call node v may produce new edges on a later round (and must
    remain in cf_solve's dynamic worklist), or 0 once all of its edges are
    permanently wired. */
@@ -5825,6 +6015,7 @@ static int cf_call(CF *f, int v) {
     if (r >= 0) cf_load(f, r, f->dynarg);
     for (int i = 0; i < argc; i++) if (nt_kind(nt, argv[i]) != NK_BlockArgumentNode && nt_kind(nt, argv[i]) != NK_SymbolNode) cf_flow(f, argv[i], f->dynarg);
   }
+  if (f->round == 0 && (is_reduce_alias(nm) || sp_streq(nm, "each_with_object"))) cf_symbol_fills(f, v, r, is_reduce_alias(nm), argv, argc, blk);
   /* bind_call passes its first argument as self. Its other arguments
      flow to captured methods just as for Method#call. */
   if (f->round == 0 && f->directed && f->dynarg >= 0 && (cf_blk_call_name(nm) || is_send_family(nm) || is_bind_call(nm))) {
@@ -5844,6 +6035,7 @@ static int cf_call(CF *f, int v) {
     }
   }
   if (nf & CF_NF_OPAQUE) {
+    if (f->round == 0) cf_method_fills(f, v, r, nm, argv, argc);
     int dyn_send = argc >= 1 && is_send_family(nm) &&
                    nt_kind(nt, argv[0]) != NK_SymbolNode && nt_kind(nt, argv[0]) != NK_StringNode;
     if (CF_CLOSED(f) && f->rtc >= 0 && f->dynarg >= 0) {
@@ -5856,9 +6048,13 @@ static int cf_call(CF *f, int v) {
              sp_streq(nm, "const_get") || sp_streq(nm, "instance_variable_get");
     }
     cf_all(f, v);
+    /* (a send's arguments were handed on above, and a C extension's call takes an Array of its own, whose elements its
+       C may yield) */
+    int cext = !strncmp(nm, "__cext_", 7), hands = f->directed && f->dynarg >= 0 && !cext && !is_send_family(nm);
+    if (cext && f->directed && argc == 5) cf_cext_yields(f, argv[3], argv[4]);
     for (int i = 0; i < argc; i++) {
       cf_all(f, argv[i]);
-      if (!f->directed || f->dynarg < 0 || nt_kind(nt, argv[i]) == NK_BlockArgumentNode) continue;
+      if (!hands || nt_kind(nt, argv[i]) == NK_BlockArgumentNode) continue;
       if (nt_kind(nt, argv[i]) == NK_SplatNode) cf_load(f, nt_ref(nt, argv[i], "expression"), f->dynarg);
       else cf_edge(f, argv[i], f->dynarg);
     }
@@ -5912,6 +6108,7 @@ static int cf_call(CF *f, int v) {
     int own_exec = 0, exec_all = 0;
     if (in_exec) {
       int pr = cf_exec_self_recv_ex(f, v, &own_exec), ps = pr >= 0 ? cf_set_of(f, pr) : CF_ALL;
+      if (pr >= 0 && ps == CF_ALL) cf_any_fills(f, v, pr, nm, argv, argc, blk);
       if (ps != CF_ALL) {
         cf_call_known(f, v, ps, pr, nm, argv, argc, blk);
         if (!own_exec) return 1;
@@ -6242,18 +6439,10 @@ static int cf_call(CF *f, int v) {
   if (pidx == CF_ALL) {
     /* (directed) the method may be a builtin's that stores its arguments
        into the receiver: into each container the receiver is known to hold */
-    if (f->directed)
-      for (int a = 0; a < argc; a++) {
-        NodeKind ak = nt_kind(nt, argv[a]);
-        if (ak == NK_BlockArgumentNode || ak == NK_SymbolNode) continue;
-        int an = ak == NK_SplatNode ? nt_ref(nt, argv[a], "expression") : argv[a];
-        cf_store(f, recv_el, an);
-        /* (and its elements, through the answer's own container: `concat`, `merge!`, `replace`) */
-        if (v >= 0) { int o = cf_el_obj(f, v); cf_load(f, an, f->obj_cont[o]); cf_store(f, recv_el, f->obj_cont[o]); }
-      }
+    cf_any_fills(f, v, recv_el, nm, argv, argc, blk);
     /* ...or a builtin's that answers its receiver or an element of it: the
        very container, which a store into the answer fills */
-    int held = f->directed && v >= 0 && !(nf & CF_NF_SCALAR) ? cf_answers_held(nm, argc) : 0;
+    int held = f->directed && v >= 0 && !(nf & CF_NF_SCALAR) && cf_kept_container(f, v) ? cf_open_named(f, nm) ? 2 : cf_answers_held(nm, argc) : 0;
     if (held) cf_load(f, recv_el, v);
     if (held == 2) cf_flow(f, recv_el, v);
     cf_call_any(f, v, nm, argv, argc, blk);
@@ -6290,7 +6479,7 @@ static void cf_call_write(CF *f, int v) {
     else cf_call_known(f, v, pidx, r, "[]", argv, argc, -1);
     cf_op_answer(f, v, op, val);
     argv[argc++] = v;
-    if (pidx == CF_ALL) cf_call_any(f, v, "[]=", argv, argc, -1);
+    if (pidx == CF_ALL) { cf_any_fills(f, v, r, "[]=", argv, argc, -1); cf_call_any(f, v, "[]=", argv, argc, -1); }
     else cf_call_known(f, v, pidx, r, "[]=", argv, argc, -1);
     return;
   }
@@ -8036,7 +8225,7 @@ static void cf_shared_free(CFShared *sh) {
     free((char *)e->name); free(e->mi); free(e->cmi); free(e->rd); free(e->wr); free(e->sg);
     free(e->inst_mi); free(e->inst_rep); free(e->cm_rep); free(e->mod_mi); free(e->mod_rep);
     free(e->k_flags); free(e->k_mi); free(e->k_cm);
-    free(e->open_cls); free(e->open_mi);
+    free(e->open_cls); free(e->open_mi); free(e->ro_k);
     free(e);
   }
   free(sh->bn);

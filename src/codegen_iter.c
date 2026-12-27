@@ -4517,7 +4517,7 @@ int emit_tap_then_expr(Compiler *c, int id, Buf *b) {
     TyKind tailt = tailr.as_ty;
     BvDest bv = {
       .ty = hres ? TY_STRING
-          : (rett == TY_POLY_ARRAY && tailr.elem != TY_POLY && array_to_poly_fn(tailt)) ? rett : TY_UNKNOWN,
+          : (rett == TY_POLY_ARRAY && tailr.elem != TY_POLY && repr_array_to_poly_fn(tailt, 0)) ? rett : TY_UNKNOWN,
       .handle = hres,
       .oint = tres_o,
     };

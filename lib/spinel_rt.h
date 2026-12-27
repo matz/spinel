@@ -10676,7 +10676,11 @@ static SP_O0_INLINE sp_PolyArray *sp_bivar_list(sp_RbVal o) {
   sp_ivtbl_tables_lock();
   sp_SymPolyHash *t = key ? (sp_SymPolyHash *)sp_ivtbl_get(key) : NULL;
   SP_GC_ROOT(t);
-  for (sp_int i = 0; t && i < SP_HLEN(t); i++) if (!sp_bivar_marker_p(t->order[i])) sp_PolyArray_push(a, sp_box_sym(t->order[i]));
+  for (sp_int i = 0; t && i < SP_HLEN(t); i++) {
+    if (sp_bivar_marker_p(t->order[i])) continue;
+    if (a->len == a->cap) sp_PolyArray_grow(a);
+    a->data[a->len++] = sp_box_sym(t->order[i]);
+  }
   sp_ivtbl_tables_unlock();
   return a;
 }
@@ -11699,6 +11703,8 @@ sp_PolyArray *sp_poly_hash_sum_arr(sp_RbVal v, sp_PolyArray *init);
 sp_SymPolyHash *sp_timev_deconstruct_all(sp_Time t);
 static sp_SymPolyHash *sp_time_deconstruct_all(const sp_Time *t) SP_UNUSED;
 static SP_O0_INLINE sp_SymPolyHash *sp_time_deconstruct_all(const sp_Time *t) { return sp_timev_deconstruct_all(*t); }
+sp_FloatArray *sp_tms_deconstruct(sp_Tms tms);
+sp_SymPolyHash *sp_tms_deconstruct_keys(sp_Tms tms);
 sp_RbVal sp_enum_first_boxed(sp_RbVal v);   /* fwd: an Enumerator's first item */
 sp_RbVal sp_poly_first(sp_RbVal v);
 sp_RbVal sp_poly_last(sp_RbVal v);
@@ -13959,6 +13965,10 @@ static SP_O0_INLINE void sp_poly_print_to(sp_RbVal recv, sp_RbVal v) {
   if (recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_IO && recv.v.p) { sp_File_write_poly((sp_File *)recv.v.p, v); return; }
   SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(v);
   sp_poly_write_through(recv, "print", 1, &v);
+}
+/* print's $\ after its arguments, where one is set */
+static SP_O0_INLINE void sp_poly_print_ors_to(sp_RbVal recv) {
+  if (sp_ors) sp_poly_print_to(recv, sp_box_nullable_str(sp_ors));
 }
 /* File.fnmatch, by CRuby's rules; the flags are SP_FNM_* (sp_io.h) */
 sp_bool sp_file_fnmatch(const char *pat, const char *path, sp_int flags);

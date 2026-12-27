@@ -1,0 +1,17 @@
+1
+2
+3
+b
+first
+1
+2
+3
+b
+last
+
+1[2, 3]b
+1[2, 3]b
+f
+abc
+[3, 3]
+"1\n2\n3\nb\nfirst\n1\n2\n3\nb\nlast\n\n1[2, 3]b\n1[2, 3]b\nf\nabc"

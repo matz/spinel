@@ -12223,7 +12223,11 @@ static inline int sp_dsym_find(sp_DsymTab *t, const char *s, size_t n, uint32_t 
    The index grows before the entry is stored, so a failed growth leaves no
    entry the index cannot find. */
 #ifdef SP_THREADS
+extern int (*sp_stack_headroom_low_fn)(void);   /* lib/sp_slab.c, set by sp_fiber_fault_arm */
+extern void (*sp_stack_too_deep_fn)(void);
 static SP_NOINLINE int sp_dsym_add(sp_DsymTab *t, const char *s, size_t n, uint32_t h) {
+  /* (raised here, ahead of the lock and of a growth's malloc) */
+  if (SP_UNLIKELY(sp_stack_headroom_low_fn && sp_stack_headroom_low_fn())) sp_stack_too_deep_fn();
   char *e = sp_str_alloc_nogc(n);
   if (n) memcpy(e, s, n);
   sp_mutex_rt_lock(&t->mu);

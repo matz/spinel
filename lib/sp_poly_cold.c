@@ -22122,6 +22122,26 @@ SP_UNUSED sp_PolyPolyHash *sp_poly_hash_merge_m(sp_RbVal a, sp_RbVal b) {
   return r;
 }
 
+sp_FloatArray *sp_tms_deconstruct(sp_Tms tms) {
+  sp_FloatArray *a = sp_FloatArray_new_cap(4);
+  SP_GC_ROOT(a);
+  sp_FloatArray_push(a, tms.utime);
+  sp_FloatArray_push(a, tms.stime);
+  sp_FloatArray_push(a, tms.cutime);
+  sp_FloatArray_push(a, tms.cstime);
+  return a;
+}
+
+sp_SymPolyHash *sp_tms_deconstruct_keys(sp_Tms tms) {
+  sp_SymPolyHash *h = sp_SymPolyHash_new();
+  SP_GC_ROOT(h);
+  sp_SymPolyHash_set(h, sp_sym_intern("utime"), sp_box_float(tms.utime));
+  sp_SymPolyHash_set(h, sp_sym_intern("stime"), sp_box_float(tms.stime));
+  sp_SymPolyHash_set(h, sp_sym_intern("cutime"), sp_box_float(tms.cutime));
+  sp_SymPolyHash_set(h, sp_sym_intern("cstime"), sp_box_float(tms.cstime));
+  return h;
+}
+
 sp_RbVal sp_poly_pat_keyed(sp_RbVal v) {
   /* a MatchData read out of a box answers its named captures (a no-match
      one is nil, which a hash pattern does not match) */
@@ -22129,6 +22149,8 @@ sp_RbVal sp_poly_pat_keyed(sp_RbVal v) {
     return sp_box_obj(sp_md_named_captures_sym((sp_MatchData *)v.v.p), SP_BUILTIN_SYM_POLY_HASH);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME && v.v.p)
     return sp_box_obj(sp_timev_deconstruct_all(*(sp_Time *)v.v.p), SP_BUILTIN_SYM_POLY_HASH);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TMS && v.v.p)
+    return sp_box_obj(sp_tms_deconstruct_keys(*(sp_Tms *)v.v.p), SP_BUILTIN_SYM_POLY_HASH);
   if (v.tag == SP_TAG_OBJ && v.cls_id >= 0 && !sp_poly_is_hash_kind(v.cls_id) && sp_obj_to_h_fn)
     return sp_obj_to_h_fn(v);
   return v;

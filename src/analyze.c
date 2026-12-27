@@ -16706,7 +16706,7 @@ static int desugar_kernel_recv(Compiler *c) {
    (a plain read or literal is used twice, without the temporary). A name
    the program defines for itself (its own puts, on Kernel or Object, or on
    an instance_eval block's receiver) is left alone, as is
-   a print with no argument (it prints $_) and a puts / print with a splat.
+   a print with no argument (it prints $_). One with a splat is sbo_splat_output's.
    An object with a write but no puts stored into $stdout takes the lines
    through that write (sp_poly_puts_to). The shapes left over (pp, a
    splatted p) are refused by the emitter (refuse_unredirected_output).
@@ -16827,6 +16827,61 @@ static int desugar_std_stream_bare_input(Compiler *c) {
   free(calls);
   return changed;
 }
+/* Does an instance of a class below a package's native one (a StringIO's) have a print of the program's and the
+   native write? The write a bare print goes through is a method of the program's (cplan_write_hook). */
+static int sbo_native_write_own_print(Compiler *c) {
+  for (int k = 0; k < c->nclasses; k++)
+    if (c->classes[k].nsub_root > 0 && call_target(c, -1, k, "print", 0, NULL) >= 0 &&
+        call_target(c, -1, k, "write", 0, NULL) < 0) return 1;
+  return 0;
+}
+/* `puts(*a, b)` -> `(t = [*a, b]; $stdout.puts(*t))`: the arguments are evaluated before $stdout is read. A print
+   that may be left with none prints $_: `(t = [*a]; t = t.empty? ? [$_] : t; $stdout.print(*t))`. The statements go
+   in stm, which holds three; their count, 0 for none. */
+static int sbo_splat_output(Compiler *c, int id, const char *nm, const int *argv, int argc, Scope *sc, int *stm) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int may_be_empty = sp_streq(nm, "print");
+  for (int k = 0; k < argc; k++) {
+    if (nt_kind(nt, argv[k]) == NK_KeywordHashNode) nt_node_set_type(nt, argv[k], "HashNode");
+    if (nt_kind(nt, argv[k]) != NK_SplatNode) may_be_empty = 0;
+  }
+  char tn[64];
+  snprintf(tn, sizeof tn, "__sbo_%s_a", comp_node_tag(c, id));
+  int arr = nt_new_node(nt, "ArrayNode"), w = nt_new_node(nt, "LocalVariableWriteNode");
+  int rd = nt_new_node(nt, "LocalVariableReadNode"), sp = nt_new_node(nt, "SplatNode");
+  if (arr < 0 || w < 0 || rd < 0 || sp < 0) return 0;
+  nt_node_set_arr(nt, arr, "elements", argv, argc);
+  nt_node_set_str(nt, w, "name", tn);
+  nt_node_set_ref(nt, w, "value", arr);
+  nt_node_set_int(nt, w, "depth", 0);
+  nt_node_set_str(nt, rd, "name", tn);
+  nt_node_set_int(nt, rd, "depth", 0);
+  nt_node_set_ref(nt, sp, "expression", rd);
+  int out = sbo_call(nt, sbo_stdout_read(c, id), nm, &sp, 1, id);
+  if (out >= 0) nt_node_set_int(nt, out, "kernel_out", 1);   /* (an object with a write alone takes it, emit_poly_builtin_default) */
+  /* (nor an arm for Kernel, which $stdout never holds: its Kernel.puts(*t) would come back here, round after round) */
+  if (out >= 0) nt_node_set_int(nt, out, "cvb_split", 1);
+  int w2 = -1;
+  if (out >= 0 && may_be_empty) {
+    int last = sbo_gvar_read(c, id, "$_"), alone = nt_new_node(nt, "ArrayNode");
+    int none = sbo_call(nt, nt_clone_subtree(nt, rd), "empty?", NULL, 0, id);
+    w2 = nt_new_node(nt, "LocalVariableWriteNode");
+    if (last < 0 || none < 0 || alone < 0 || w2 < 0) return 0;
+    nt_mark_builtin_call(nt, none);
+    comp_gvar_intern(c, "_");
+    nt_node_set_arr(nt, alone, "elements", &last, 1);
+    nt_node_set_str(nt, w2, "name", tn);
+    nt_node_set_ref(nt, w2, "value", disp_choose(nt, none, alone, nt_clone_subtree(nt, rd)));
+    nt_node_set_int(nt, w2, "depth", 0);
+  }
+  if (out < 0) return 0;
+  scope_local_intern(sc, tn);
+  int ns = 0;
+  stm[ns++] = w;
+  if (w2 >= 0) stm[ns++] = w2;
+  stm[ns++] = out;
+  return ns;
+}
 static int desugar_std_stream_bare_output(Compiler *c) {
   if (!std_stream_assigned(c, "$stdout")) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
@@ -16848,8 +16903,15 @@ static int desugar_std_stream_bare_output(Compiler *c) {
     /* putc takes one character, which $stdout.putc writes */
     if (is_putc && (argc != 1 || nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK))) continue;
     if ((is_print || is_printf) && argc == 0) continue;
-    /* a splat or block argument to puts / print is left to the emitter */
-    if ((is_puts || is_print) && nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK)) continue;
+    /* a block argument to puts / print is left to the emitter */
+    if ((is_puts || is_print) && nt_argv_has(nt, argv, argc, NT_ARG_BLOCK)) continue;
+    int splat = (is_puts || is_print) && nt_argv_has(nt, argv, argc, NT_ARG_SPLAT);
+    if (splat && is_print && sbo_native_write_own_print(c)) continue;
+    /* (an empty **h is no argument, which the list cannot tell from {}) */
+    if (splat) {
+      int kwh = nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode ? argv[argc - 1] : -1;
+      if (kwh >= 0 && nt_kwh_spreads(nt, kwh)) continue;
+    }
     /* p hands back its argument (several: an Array of them); a splat is
        left to the emitter, which refuses it */
     if (is_p) {
@@ -16876,7 +16938,7 @@ static int desugar_std_stream_bare_output(Compiler *c) {
     /* a putc the program names for itself (an object stored into $stdout may
        answer it) is $stdout's putc */
     int putc_own = is_putc && !an_name_maker_free(c, "putc", 0);
-    if (is_puts || is_print || putc_own) {
+    if ((is_puts || is_print || putc_own) && !splat) {
       /* `puts k: 1` prints the Hash */
       for (int k = 0; k < argc; k++)
         if (nt_kind(nt, argv[k]) == NK_KeywordHashNode) nt_node_set_type(nt, argv[k], "HashNode");
@@ -16891,7 +16953,11 @@ static int desugar_std_stream_bare_output(Compiler *c) {
     else {
       /* the text to write, and what the call answers */
       int stm[64], ns = 0, ok = 1;
-      if (is_p) {
+      if (splat) {
+        ns = sbo_splat_output(c, id, nm, argv, argc, sc, stm);
+        if (!ns) continue;
+      }
+      else if (is_p) {
         /* every argument is evaluated before anything prints */
         int reads[16], writes[16];
         for (int k = 0; k < argc && ok; k++) {

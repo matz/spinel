@@ -63154,7 +63154,9 @@ static void renarrow_run_loop(Compiler *c, RenarrowState *st, int widened0, int 
 
     int rssame = c->nscopes == rsn;
     for (int q = 0; rssame && q < rsn; q++) rssnap[q] = c->scopes[q].ret;
-    if (AN_PASS("infer_return_types", infer_return_types(c))) {
+    /* (bare, not AN_PASS: the pass reads the slots this loop re-clears, so a
+       skip of the trees nothing has changed in would miss them) */
+    if (infer_return_types(c)) {
       if (!rssame || c->nscopes != rsn) ch = ch_other = 1;
       for (int q = 0; q < rsn && !ch_other; q++)
         if (!rsrec[q] && c->scopes[q].ret != rssnap[q]) ch = ch_other = 1;
@@ -63163,9 +63165,15 @@ static void renarrow_run_loop(Compiler *c, RenarrowState *st, int widened0, int 
         if (c->scopes[st->recRs[k]].ret != rprevd[k]) ch = 1;
     }
 
+    /* a store through a box widened a Hash or an Array parameter this
+       iteration, or one widened this round and its readers still moved */
     int spreading = pivs_box_stores_widened(c) != widened || (widened != widened0 && ch_other);
     widened = pivs_box_stores_widened(c);
 
+    /* With reset ivars, the re-clear makes infer_ivar_types report change
+       every iteration, so converge on ivar value-stability instead. With
+       none (only poly params/returns reset), fall back to the normal
+       no-change fixpoint so the param/return passes fully settle. */
     if (nrec > 0 || nlrec > 0) {
       int stable = 1;
       for (int k = 0; k < nrec; k++)
@@ -63177,6 +63185,20 @@ static void renarrow_run_loop(Compiler *c, RenarrowState *st, int widened0, int 
         if (iter + 1 == rc.cap) rc.cap++;
         continue;
       }
+      /* Fixed-cycle exit: when no pass beyond the re-derive pair
+         (infer_write_types / infer_ivar_types, which re-fill the slots the
+         re-clear zeroes and so report "change" every round by construction)
+         changed anything this iteration, AND every recorded slot re-derived
+         to the value it re-derived to last iteration, the loop is a period-1
+         cycle: the re-derive pair is deterministic over frozen inputs, so
+         each further iteration recomputes exactly this state, and running to
+         the 128-round cap ends HERE anyway. The stability test above cannot
+         see it: it compares against the pre-clear snapshot, and a slot the
+         top-of-loop param bind re-widens (poly in, nothing derives it back)
+         differs from its own recompute every round, forever. One 53k-line
+         machine-generated program burned the whole cap -- 123 no-op
+         iterations, each a dozen whole-program passes -- on exactly that
+         shape. */
       if (!ch_other && !spreading && have_prevd) {
         int cyc1 = 1;
         for (int k = 0; k < nrec && cyc1; k++)

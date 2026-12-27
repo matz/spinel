@@ -41,3 +41,4 @@ true
 7
 [:f, :g]
 [:@@b]
+wrong number of arguments (given 2, expected 0..1)

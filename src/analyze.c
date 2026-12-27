@@ -13074,6 +13074,12 @@ static int bam_list_body(NodeTable *nt, const char *sym, int nfwd) {
     int one = bam_if(nt, ast_lvar_read(nt, "__bam_a"), all, own);
     return ast_stmts(nt, &one, 1);
   }
+  if (nfwd != BAM_VARIADIC) {   /* (a fixed count over the one the list takes) */
+    char msg[80];
+    snprintf(msg, sizeof msg, "wrong number of arguments (given %d, expected 0..1)", nfwd);
+    int bad = bam_raise(nt, "ArgumentError", nt_new_str_like(nt, -1, msg));
+    return ast_stmts(nt, &bad, 1);
+  }
   /* (any count: `__bam_a` is the rest) */
   int zero = ast_int(nt, 0), first = ast_call(nt, ast_lvar_read(nt, "__bam_a"), "[]", ast_args(nt, &zero, 1));
   int orn = nt_new_node(nt, "OrNode");

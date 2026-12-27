@@ -51,3 +51,10 @@ p K.method(:instance_variable_set).call(:@z, 7), K.method(:instance_variable_get
 
 h = { list: K.method(:instance_methods), vars: K.method(:class_variables) }
 p h[:list].call(false), h[:vars].call
+
+two = L.method(:instance_methods)
+begin
+  two.call([], false)
+rescue ArgumentError => e
+  puts e.message
+end

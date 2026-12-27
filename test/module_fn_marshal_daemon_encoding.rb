@@ -1,3 +1,4 @@
+# spinel: int64
 # frozen_string_literal: true
 # Regression test for emit_call_module_fn_arms refactoring:
 # - Marshal.dump(obj, io) evaluates obj before io (including g_pre-hoisting io) and roots both across dump/GC

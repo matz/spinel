@@ -3838,6 +3838,14 @@ static int chain_lookup_at(Compiler *c, int class_id, const char *name, int *def
     int m = sm_lookup(c, cid, rn, is_cm);
     if (m >= 0) { IMEMO_DEP_SCOPE(m); mi = m; dc = cid; break; }
     root = cid;
+    /* (the class a Struct or Data builder makes answers its builtins, members and keyword_init?, on its own
+       singleton, ahead of the classes above it: a `def self.members` of Object's is not S.members; a subclass's
+       chain goes on to that class) */
+    const ClassInfo *rk = &c->classes[cid];
+    int rp = rk->parent;
+    if (is_cm == 1 && (rk->is_struct || rk->is_data) && is_record_class_cmethod(rn, rk->is_data) &&
+        !(rp >= 0 && (c->classes[rp].is_struct || c->classes[rp].is_data)))
+      break;
   }
   /* (past the chain's root, the builtin classes and modules its builtin superclass descends from: the program's
      reopening of one, `class Exception; def m` above `class E < RuntimeError`, holds the instance methods it adds) */

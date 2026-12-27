@@ -1891,9 +1891,12 @@ int class_reopen_cmethod(Compiler *c, int call, int recv, const char *name) {
     int ci = cn ? const_node_class_index(c, recv) : -1;
     if (!cn || !(qn || builtin_class_known(cn)) || (ci >= 0 && call_target(c, call, ci, name, CT_CMETHOD, NULL) >= 0)) return -1;
     is_mod = is_builtin_module_name(cn);
-    /* (a class's singleton chain reaches Object's, then BasicObject's, ahead of Class and Module) */
+    /* (a class's singleton chain reaches Object's, then BasicObject's, ahead of Class and Module; but the builtin's
+       own singleton method, or a builtin superclass's below Object, comes first: `File.join`, `Symbol.all_symbols`) */
     static const int roots[] = { CORE_OBJECT, CORE_BASIC_OBJECT };
-    for (int i = 0; i < 2 && !is_mod; i++) {
+    const char *bown = builtin_singleton(cn, name, BSG_CHAIN).owner;
+    int below_root = bown && !sp_streq(bown, "Object") && !sp_streq(bown, "BasicObject");
+    for (int i = 0; i < 2 && !is_mod && !below_root; i++) {
       int k = comp_core_class(c, roots[i]);
       int own = k >= 0 && k != ci ? call_target(c, call, k, name, CT_OWN | CT_CMETHOD, NULL) : -1;
       if (own >= 0) return own;

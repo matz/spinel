@@ -13219,9 +13219,16 @@ static int bam_compute_arity(Compiler *c, int id, int reader_id, BamPlan *p) {
     nfwd = BAM_VARIADIC;
   if (p->poly_self && !p->binop && !p->passed && p->sites == -1) {
     nfwd = BAM_VARIADIC;
-    for (int s2 = 0; s2 < c->nscopes && !p->sites_kw; s2++) {
+    /* (a run-time name's arm splats into each candidate of the name, and no splat binds a `...` list's __fwd slots: such
+       a name's arm is sized by the sites, keywords too, or the whole program is refused) */
+    int arm = !p->imcap && nt_int(nt, id, "dyn_of", -1) >= 0;
+    for (int s2 = 0; s2 < c->nscopes && (arm || !p->sites_kw); s2++) {
       const Scope *ks = &c->scopes[s2];
       if (!ks->name || ks->is_cmethod || ks->class_id < 0 || !sp_streq(ks->name, sym)) continue;
+      int fwd = 0;
+      for (int k = 0; arm && k < ks->nparams; k++)
+        if (ks->pnames[k] && !strncmp(ks->pnames[k], "__fwd", 5)) fwd = 1;
+      if (fwd && params_synthesized(c, ks)) { nfwd = p->sites; p->sites_kw = 0; break; }
       if (c->classes[ks->class_id].name && builtin_table_known(c->classes[ks->class_id].name)) continue;
       int kpn = ks->def_node >= 0 ? nt_ref(nt, ks->def_node, "parameters") : -1, kkn = 0;
       if (kpn >= 0) nt_arr(nt, kpn, "keywords", &kkn);

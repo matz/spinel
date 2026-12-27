@@ -2663,6 +2663,9 @@ int arm_arg_param(Compiler *c, Scope *m);
 LocalVar *arm_arg_local(Compiler *c, Scope *m, int *index);
 /* May source `s` of a gathered call (argument s, or at pos_argc the hash
    the gather carries by gather_kwh) land in parameter i (analyze_pass.c)? */
+/* Is m's parameter list the compiler's plumbing (the slots of `...` among
+   them), which no splat of an unknown count binds? */
+int params_synthesized(Compiler *c, const Scope *m);
 int gather_reaches(Compiler *c, Scope *m, const int *argv, int pos_argc, int gather_kwh, int s, int i);
 /* Does a bare `super` from `s` into `pm` pass `s`'s keywords as one more
    positional Hash? It does when `pm` takes no keyword at all (no keyword

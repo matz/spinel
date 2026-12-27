@@ -32821,6 +32821,8 @@ static int enum_via_to_a_name(const char *n) {
   static const char *with_block[] = {
     "each_slice", "each_cons", "each_entry", "cycle", NULL
   };
+  /* 3: on an object of a Hash subclass, with a block handed on (`&b`), which the Hash's own arms do not take there */
+  if (is_reduce_alias(n) || sp_streq(n, "each_with_index")) return 3;
   for (int i = 0; always[i]; i++) if (sp_streq(n, always[i])) return 1;
   for (int i = 0; with_block[i]; i++) if (sp_streq(n, with_block[i])) return 2;
   return 0;
@@ -32834,6 +32836,15 @@ static int endless_step_receiver(const NodeTable *nt, int recv) {
   if (!rn || !(sp_streq(rn, "step") || sp_streq(rn, "%"))) return 0;
   int rr = nt_paren_single(nt, nt_ref(nt, recv, "receiver"));
   return rr >= 0 && nt_kind(nt, rr) == NK_RangeNode && nt_ref(nt, rr, "left") >= 0 && nt_ref(nt, rr, "right") < 0;
+}
+
+/* Does a class below ci define a method nm? */
+static int subclass_defines(Compiler *c, int ci, const char *nm) {
+  int n;
+  const int *ds = comp_descendants(c, ci, &n);
+  for (int k = 0; k < n; k++)
+    if (call_target(c, -1, ds[k], nm, 0, NULL) >= 0) return 1;
+  return 0;
 }
 
 int desugar_enumerable_via_to_a(Compiler *c) {
@@ -32863,11 +32874,14 @@ int desugar_enumerable_via_to_a(Compiler *c) {
     int sub = 0;
     /* an object of a Hash subclass is its Hash, but for a method or an each of the class's own (and a zip of nothing with a
        block, whose member the Array's binds one level deeper) */
-    if (ty_is_object(rt) && !(sp_streq(nm, "zip") && nt_ref(nt, id, "arguments") < 0 && nt_ref(nt, id, "block") >= 0) && comp_ary_is_hash(c, ty_object_class(rt)) && nt_kind(nt, recv) != NK_SelfNode &&
-        call_target(c, id, ty_object_class(rt), nm, 0, NULL) < 0 && call_target(c, id, ty_object_class(rt), "to_a", 0, NULL) < 0 &&
+    if (ty_is_object(rt) && !(sp_streq(nm, "zip") && nt_ref(nt, id, "arguments") < 0 && nt_ref(nt, id, "block") >= 0) && comp_ary_is_hash(c, ty_object_class(rt)) &&
+        (cplan_builtin_call(c, id) || (call_target(c, id, ty_object_class(rt), nm, 0, NULL) < 0 &&
+                                       (nt_kind(nt, recv) != NK_SelfNode || !subclass_defines(c, ty_object_class(rt), nm)))) &&
         call_target(c, id, ty_object_class(rt), "each", 0, NULL) < 0)
       sub = 1, rt = TY_POLY_POLY_HASH;
     if (!ty_is_hash(rt) && rt != TY_RANGE) continue;
+    if (how == 3 && (!sub || nt_kind(nt, nt_ref(nt, id, "block")) != NK_BlockArgumentNode ||
+                     (sp_streq(nm, "each_with_index") && nt_ref(nt, id, "arguments") >= 0))) continue;
     /* a run grouping with a block over a Range reads the Range as the
        consumer asks (range_enum_redispatch), which an endless one needs: no
        Array lists it */
@@ -32931,11 +32945,12 @@ int desugar_enumerable_via_to_a(Compiler *c) {
     int toa = an_interpose_recv_call(c, id, "to_a", -1);
     if (toa < 0) continue;
     nt_node_set_int(nt, toa, "made_to_a", 1);
+    if (sub) nt_mark_builtin_call(nt, toa);   /* (the pairs, not a to_a of the class's own) */
     /* The with-block group answers the RECEIVER, not the pairs it walked, so
        mark the synthesized hop: inference and the value emitter read it to
        yield the original Hash / Range (#3842). A `to_a` the program wrote
        itself carries no mark and keeps answering its array. */
-    if (how == 2) nt_node_set_str(nt, toa, "enum_recv", "1");
+    if (how == 2 || sp_streq(nm, "each_with_index")) nt_node_set_str(nt, toa, "enum_recv", "1");
     nt_node_set_int(nt, toa, "range_hop", 1);   /* srange_member_hop */
     if (rt == TY_RANGE) nt_node_set_int(nt, toa, "range_each_arm", RANGE_EACH_NATIVE);
     for (int j = base; j < nt->count; j++) c->nscope[j] = c->nscope[id];

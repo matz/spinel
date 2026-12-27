@@ -9123,6 +9123,9 @@ static int infer_int_float_recv_call(Compiler *c, int id, const NodeTable *nt, c
       { *out = TY_POLY; return 1; }
     if (sp_streq(name, "lcm") && argc == 1 && infer_type(c, argv[0]) == TY_BIGINT)
       { *out = TY_BIGINT; return 1; }
+    /* (and by one only the run time knows, which may be a Bignum) */
+    if (sp_streq(name, "lcm") && argc == 1 && infer_type(c, argv[0]) == TY_POLY)
+      { *out = TY_POLY; return 1; }
     /* div by a Float floors the real quotient into an Integer, which promote
        lets be a Bignum (sp_float_div_v), as Float#div below (#4688) */
     if (g_promote_mode && is_div_name(name) && argc == 1 && infer_type(c, argv[0]) == TY_FLOAT)

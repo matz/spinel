@@ -359,6 +359,12 @@ int emit_op_int_gcd_lcm(Compiler *c, const BopCtx *x, Buf *b) {
   if (repr_of(c, argv[0]).big) {
     emit_int_big_call_held(c, is_gcd ? "sp_bigint_to_int(sp_bigint_gcd(" : "sp_bigint_lcm(",
                            r, argv[0], is_gcd ? "))" : ")", b);
+  } else if (repr_of(c, argv[0]).kind == RK_BOXED && nt_kind(c->nt, argv[0]) != NK_SplatNode) {
+    /* (by its value: an Integer of either size, or CRuby's TypeError) */
+    int boxed = repr_of(c, x->id).kind == RK_BOXED;
+    buf_printf(b, "%ssp_poly_int_%s(sp_box_int(%s), ", boxed ? "" : "sp_poly_arg_int_chk(", x->op->arg, r);
+    emit_boxed(c, argv[0], b);
+    buf_puts(b, boxed ? ")" : "))");
   } else {
     buf_printf(b, "sp_%s(%s, ", x->op->arg, r); emit_int_expr(c, argv[0], b); buf_puts(b, ")");
   }

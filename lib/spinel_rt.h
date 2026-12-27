@@ -6082,8 +6082,9 @@ static SP_O0_INLINE sp_RbVal sp_poly_int_pred(sp_RbVal v) {
 static SP_O0_INLINE sp_Bigint *sp_poly_int_operand(sp_RbVal v, const char *m) {
   if (v.tag == SP_TAG_INT) return sp_bigint_new_int(v.v.i);
   if (v.tag == SP_TAG_BIGINT) return (sp_Bigint *)v.v.p;
+  if (m[0] == 'g' || m[0] == 'l') sp_raise_cls("TypeError", "not an integer");   /* (gcd, lcm and gcdlcm convert nothing) */
   sp_raise_cls("TypeError", sp_sprintf("%s can't be coerced into Integer", sp_convert_src_name(v)));
-  (void)m; return NULL;
+  return NULL;
 }
 /* Integer#pow(e) on a boxed receiver: only an Integer has pow (a Float
    has `**` alone), so any other value is CRuby's NoMethodError, with the

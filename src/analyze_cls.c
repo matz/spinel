@@ -2335,10 +2335,10 @@ static void cf_ivar_write_any(CF *f, const char *name, int v);
 static const char *cf_ivar_lit(CF *f, int call);
 
 /* The receiver whose object is self in v's block, when that block is the
-   literal block of `x.instance_eval` or `x.instance_exec` (x not self),
-   which runs it with x as its self; else -1 */
+   literal block of `x.instance_eval`, `x.class_eval` or one of their _exec
+   forms (x not self), which runs it with x as its self; else -1 */
 static int cf_exec_runner(const char *pn) {
-  return pn && (sp_streq(pn, "instance_eval") || sp_streq(pn, "instance_exec"));
+  return pn && is_eval_exec_family(pn);
 }
 /* The body of the block a local read x holds, when its scope writes it
    once with a literal `proc { }`, `lambda { }` or `Proc.new { }` and reads

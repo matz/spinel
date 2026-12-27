@@ -40835,3 +40835,11 @@ int cplan_nil_guard_reads_once(const NodeTable *nt, int grecv) {
   int r = nt_paren_single(nt, grecv);
   return nt_kind(nt, r) == NK_CallNode || nt_kind(nt, r) == NK_ParenthesesNode;
 }
+
+TyKind cplan_arm_enum_own_type(Compiler *c, int id) {
+  if (!nt_int(c->nt, id, "enum_own", 0)) return TY_UNKNOWN;
+  an_pure_read_begin();
+  TyKind own = an_builtin_answer(c, id);
+  an_pure_read_end();
+  return own;
+}

@@ -4460,4 +4460,8 @@ int cplan_nil_guard_reads_once(const NodeTable *nt, int grecv);
 
 /* The binding of native class nk's method name that takes any arguments, all of them :rest; NULL for none */
 const NativeMethod *cplan_native_all_rest(const Compiler *c, int nk, const char *name);
+
+/* Pure builtin-only answer type for an Enumerable arm marked `enum_own` whose
+   joined call type widened to TY_POLY alongside user class arms, or TY_UNKNOWN. */
+TyKind cplan_arm_enum_own_type(Compiler *c, int id);
 #endif

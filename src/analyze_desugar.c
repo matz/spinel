@@ -54346,6 +54346,105 @@ int desugar_toplevel_cond_include(Compiler *c) {
   return changed;
 }
 
+/* `module Kernel; prepend N; end` (or include), and `Kernel.prepend N`, at a file's top level: N stands between Object and
+   BasicObject in every object's chain, where `class ::Object; include N; end` puts it, which the passes know; so that
+   opening is written after the statement (a statement with a receiver, whose value nothing takes, is made the Kernel
+   body it stands for). Only of a module the program writes with plain defs: not one with a method that Object has from
+   Kernel (which N stands in front of or behind, by the word) or that calls super, nor one with a hook of its own. An include,
+   which CRuby lists after Kernel, only where the program asks no class for its ancestors */
+static int kmx_word(const NodeTable *nt, int st, int recv) {
+  const char *nm = nt_kind(nt, st) == NK_CallNode && nt_ref(nt, st, "block") < 0 ? nt_str(nt, st, "name") : NULL;
+  if (!nm || !(sp_streq(nm, "prepend") || sp_streq(nm, "include"))) return 0;
+  int r = nt_ref(nt, st, "receiver");
+  if (!recv) return r < 0;
+  return r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode && sp_streq(nt_str(nt, r, "name"), "Kernel");
+}
+static int kmx_calls_super(const NodeTable *nt, int n) {
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_SuperNode || k == NK_ForwardingSuperNode) return 1;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (kmx_calls_super(nt, ch)) return 1;
+  return 0;
+}
+/* (every module the word names, by the name its headers write) */
+static int kmx_plain_modules(const NodeTable *nt, int st, int listed) {
+  if (listed && nt_name_is(nt, st, SYM_INCLUDE)) return 0;
+  int ac = 0; const int *av = nt_call_args(nt, st, &ac);
+  for (int i = 0; i < ac; i++) {
+    const char *an = nt_kind(nt, av[i]) == NK_ConstantReadNode ? nt_str(nt, av[i], "name") : NULL;
+    int defs = 0;
+    if (!an) return 0;
+    NT_FOREACH_KIND(nt, NK_ModuleNode, m) {
+      int cp = nt_ref(nt, m, "constant_path"), b = nt_ref(nt, m, "body"), bn = 0;
+      if (cp < 0 || !sp_streq(nt_str(nt, cp, "name"), an)) continue;
+      const int *bs = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &bn) : NULL;
+      for (int j = 0; j < bn; j++) {
+        int d = nt_kind(nt, bs[j]) == NK_DefNode ? bs[j] : kr_worded_def(nt, bs[j]);
+        const char *dn = d >= 0 ? nt_str(nt, d, "name") : NULL;
+        if (!dn || nt_ref(nt, d, "receiver") >= 0 || kmx_calls_super(nt, d)) return 0;
+        const char *own = object_private_method_name(dn) ? "Kernel" : builtin_method_known("Object", dn) ? builtin_method_owner("Object", dn) : NULL;
+        if (own && !sp_streq(own, "BasicObject")) return 0;
+        defs++;
+      }
+    }
+    if (!defs) return 0;
+  }
+  return ac > 0;
+}
+static int kmx_opening(NodeTable *nt, int st, NodeKind kind, const char *name, const int *body, int n) {
+  int o = fwd_new_node_like(nt, st, kind == NK_ClassNode ? "ClassNode" : "ModuleNode"), b = fwd_new_node_like(nt, st, "StatementsNode");
+  int cp = fwd_new_node_like(nt, st, kind == NK_ClassNode ? "ConstantPathNode" : "ConstantReadNode");
+  nt_node_set_str(nt, cp, "name", name);
+  nt_node_set_ref(nt, o, "constant_path", cp);
+  nt_node_set_arr(nt, b, "body", body, n);
+  nt_node_set_ref(nt, o, "body", b);
+  return o;
+}
+int desugar_kernel_mixins(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int any = 0, changed = 0, listed = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) if (kmx_word(nt, id, 0) || kmx_word(nt, id, 1)) { any = 1; break; }
+  if (!any) return 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) listed |= sp_streq(nt_str(nt, id, "name"), "ancestors") || sp_streq(nt_str(nt, id, "name"), "included_modules");
+  NT_FOREACH_KIND(nt, NK_SymbolNode, y) listed |= sp_streq(nt_str(nt, y, "value"), "ancestors") || sp_streq(nt_str(nt, y, "value"), "included_modules");
+  NT_FOREACH_KIND(nt, NK_DefNode, d) if (sp_streq(nt_str(nt, d, "name"), "include") || sp_streq(nt_str(nt, d, "name"), "prepend")) return 0;
+  for (int r = 0, nr = nt_nroots(nt); r < nr; r++) {
+    int top = prog_root_stmts(c, r), tn = 0;
+    const int *t0 = top >= 0 ? nt_arr(nt, top, "body", &tn) : NULL;
+    if (!t0 || !tn) continue;
+    int *tb = sp_xmalloc(sizeof(int) * (size_t)tn), *nb = sp_xmalloc(sizeof(int) * (size_t)(2 * tn)), n = 0, made = 0;
+    memcpy(tb, t0, sizeof(int) * (size_t)tn);
+    for (int i = 0; i < tn; i++) {
+      int st = tb[i], cp = nt_kind(nt, st) == NK_ModuleNode ? nt_ref(nt, st, "constant_path") : -1, inc[8], ni = 0, bn = 0;
+      nb[n++] = st;
+      /* (a statement whose value nothing takes: any but the file's last) */
+      if (i + 1 < tn && kmx_word(nt, st, 1) && kmx_plain_modules(nt, st, listed)) {
+        inc[ni++] = st;
+        int own = nt_clone_subtree(nt, st);
+        nt_node_set_ref(nt, own, "receiver", -1);
+        nb[n - 1] = kmx_opening(nt, st, NK_ModuleNode, "Kernel", &own, 1);
+      }
+      else if (cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode && sp_streq(nt_str(nt, cp, "name"), "Kernel")) {
+        int b = nt_ref(nt, st, "body");
+        const int *bs = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &bn) : NULL;
+        for (int j = 0; j < bn && ni < 8; j++) if (kmx_word(nt, bs[j], 0) && kmx_plain_modules(nt, bs[j], listed)) inc[ni++] = bs[j];
+      }
+      if (!ni) continue;
+      for (int j = 0; j < ni; j++) {
+        inc[j] = nt_clone_subtree(nt, inc[j]);
+        nt_node_set_ref(nt, inc[j], "receiver", -1);
+        nt_node_set_str(nt, inc[j], "name", "include");
+      }
+      nb[n++] = kmx_opening(nt, st, NK_ClassNode, "Object", inc, ni);
+      made = 1;
+    }
+    if (made) { nt_node_set_arr(nt, top, "body", nb, n); changed = 1; }
+    free(tb); free(nb);
+  }
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
 int desugar_mixin_args_split(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int hooked = 0;

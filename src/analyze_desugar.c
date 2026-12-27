@@ -11245,6 +11245,171 @@ static int cvb_stored_word(Compiler *c, int body, const int *bb, int i, int n) {
   f = cvb_literal_word(nt, v);
   return f >= 0 ? f : w;
 }
+/* A Proc or lambda literal of a class body whose bare visibility word runs where the body does not show it (`y(lambda
+   { private }).call`, `[-> { private }].each { |l| l.call }`): the word, run in the body's frame, sets the default
+   for the defs after it. The word writes a global the body clears ahead of the literal's statement (1 public,
+   2 private, 3 protected), and each def after it takes the visibility the global tells as it runs. */
+static int cwl_bare_word(const NodeTable *nt, int n) {
+  if (nt_kind(nt, n) != NK_CallNode || nt_ref(nt, n, "receiver") >= 0 || nt_ref(nt, n, "block") >= 0) return 0;
+  int an = 0;
+  nt_call_args(nt, n, &an);
+  const char *cn = nt_str(nt, n, "name");
+  return an || !cn ? 0 : sp_streq(cn, "public") ? 1 : sp_streq(cn, "private") ? 2 : sp_streq(cn, "protected") ? 3 : 0;
+}
+/* The bare words of the literals in n (in one: whether n stands in a literal), each made the write of global gv
+   (NULL: only counted). How many. */
+static int cwl_literal_words(Compiler *c, int n, int in, const char *gv) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_DefNode || nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return 0;
+  /* (one called where it is written is the rewritings' above, which know whether Proc's own `[]` runs it) */
+  if (k == NK_CallNode && !in && is_proc_create(c, nt_ref(nt, n, "receiver"))) return cwl_literal_words(c, nt_ref(nt, n, "arguments"), in, gv);
+  int w = in ? cwl_bare_word(nt, n) : 0;
+  if (w) {
+    if (!gv) return 1;
+    int st[2] = { ast_gvar_write(nt, gv, ast_int(nt, w)), nt_new_node(nt, "NilNode") }, body = ast_stmts(nt, st, 2);
+    nt_node_reset_keep_loc(nt, n, "ParenthesesNode");
+    nt_node_set_ref(nt, n, "body", body);
+    return 1;
+  }
+  in |= is_proc_create(c, n);
+  int found = 0, ch, nch = 0, cap = 0, *v = NULL;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) {
+    SP_VEC_ENSURE(v, cap, nch + 1, 8);
+    v[nch++] = ch;
+  }
+  for (int i = 0; i < nch; i++) found += cwl_literal_words(c, v[i], in, gv);
+  free(v);
+  return found;
+}
+/* The Symbol a `define_method(:m) { }` of the body names, or -1 */
+static int cwl_made_name(const NodeTable *nt, int st) {
+  int an = 0;
+  if (nt_kind(nt, st) != NK_CallNode || nt_ref(nt, st, "receiver") >= 0 || !sp_streq(nt_str(nt, st, "name"), "define_method")) return -1;
+  const int *av = nt_call_args(nt, st, &an);
+  return an > 0 && nt_kind(nt, av[0]) == NK_SymbolNode ? av[0] : -1;
+}
+/* The statement that gives def or define_method st the visibility the global gv tells, or -1 where st defines none.
+   closed: the body's own default may be other than public, so the word public is written too. */
+static int cwl_word_of(NodeTable *nt, int st, const char *gv, int closed) {
+  int made = cwl_made_name(nt, st), tail = -1;
+  const char *nm = made >= 0 ? nt_str(nt, made, "value")
+                   : nt_kind(nt, st) == NK_DefNode && nt_ref(nt, st, "receiver") < 0 ? nt_str(nt, st, "name") : NULL;
+  static const char *const words[] = { "public", "private", "protected" };
+  for (int w = 2; nm && w >= !closed; w--) {
+    int sym = ast_sym(nt, nm), call = ast_call_args(nt, -1, words[w], &sym, 1), one = ast_int(nt, w + 1);
+    int iff = nt_new_node(nt, "IfNode");
+    nt_node_set_ref(nt, iff, "predicate", ast_call_args(nt, ast_gvar_read(nt, gv), "==", &one, 1));
+    nt_node_set_ref(nt, iff, "statements", ast_stmts(nt, &call, 1));
+    if (tail >= 0) {
+      int el = nt_new_node(nt, "ElseNode");
+      nt_node_set_ref(nt, el, "statements", ast_stmts(nt, &tail, 1));
+      nt_node_set_ref(nt, iff, "subsequent", el);
+    }
+    tail = iff;
+  }
+  return tail;
+}
+static int biv_attr_defs(NodeTable *nt, int call, int **defs, int *nd);
+/* The statements of list from `from` on, and those of the branches in them, each def followed by its word
+   (cwl_word_of), an attribute word written as its defs, and each bare word of the body followed by the global's
+   clearing */
+static void cwl_after(NodeTable *nt, int list, int from, const char *gv, int closed, int depth) {
+  if (list < 0 || depth > 16) return;
+  NodeKind lk = nt_kind(nt, list);
+  if (lk == NK_IfNode || lk == NK_UnlessNode || lk == NK_ElseNode) {
+    cwl_after(nt, nt_ref(nt, list, "statements"), 0, gv, closed, depth + 1);
+    if (lk != NK_ElseNode) cwl_after(nt, nt_ref(nt, list, "subsequent"), 0, gv, closed, depth + 1);
+    if (lk == NK_UnlessNode) cwl_after(nt, nt_ref(nt, list, "else_clause"), 0, gv, closed, depth + 1);
+    return;
+  }
+  if (lk != NK_StatementsNode) return;
+  int bn = 0, m = 0, cap = 0, *nb = NULL;
+  const int *bb = nt_arr(nt, list, "body", &bn);
+  int *old = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
+  memcpy(old, bb, sizeof(int) * (size_t)bn);
+  for (int i = 0; i < bn; i++) {
+    int *defs = NULL, nd = 0, val = -1, attr = i >= from && cvb_attr_word_value(nt, old[i]);
+    if (attr) {
+      val = i == bn - 1 ? cvb_attr_names_node(nt, old[i], old[i]) : -1;   /* (the list's last: its value is the names) */
+      attr = biv_attr_defs(nt, old[i], &defs, &nd);
+    }
+    SP_VEC_ENSURE(nb, cap, m + 2 * nd + 4, 16);
+    for (int k = 0; attr && k < nd; k++) { nb[m++] = defs[k]; nb[m++] = cwl_word_of(nt, defs[k], gv, closed); }
+    free(defs);
+    if (attr) { if (val >= 0) nb[m++] = val; continue; }
+    nb[m++] = old[i];
+    if (i < from) continue;
+    if (cwl_bare_word(nt, old[i])) { nb[m++] = ast_gvar_write(nt, gv, ast_int(nt, 0)); continue; }
+    int w = cwl_word_of(nt, old[i], gv, closed);
+    if (w < 0) { cwl_after(nt, old[i], 0, gv, closed, depth + 1); continue; }
+    nb[m++] = w;
+    int made = cwl_made_name(nt, old[i]);
+    if (i == bn - 1) nb[m++] = ast_sym(nt, made >= 0 ? nt_str(nt, made, "value") : nt_str(nt, old[i], "name"));
+  }
+  nt_node_set_arr(nt, list, "body", nb, m);
+  free(nb); free(old);
+}
+/* Does n hold what the rewritings above do not follow: a literal with a bare word handed to a method as an argument
+   (`y(lambda { private })`; a `h[k] = literal` stores it, which they read), or a block that calls its own parameter
+   (`LIST.each { |l| l.call }`)? params: the parameters of the block around n, or -1 */
+static int cwl_unfollowed(Compiler *c, int n, int params) {
+  const NodeTable *nt = c->nt;
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_DefNode || nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return 0;
+  if (k == NK_CallNode) {
+    const char *cn = nt_str(nt, n, "name");
+    int an = 0, r = nt_ref(nt, n, "receiver");
+    const int *av = nt_call_args(nt, n, &an);
+    for (int i = 0; i < an && !(r >= 0 && sp_streq(cn, "[]=")); i++) {
+      int v = nt_paren_single(nt, av[i]);
+      if (is_proc_create(c, v) && cwl_literal_words(c, v, 0, NULL)) return 1;
+    }
+    if (params >= 0 && cn && (sp_streq(cn, "call") || sp_streq(cn, "()") || sp_streq(cn, "yield") || sp_streq(cn, "[]")) &&
+        nt_kind(nt, r) == NK_LocalVariableReadNode) {
+      int inner = nt_ref(nt, params, "parameters"), rn = 0;
+      const int *rq = inner >= 0 ? nt_arr(nt, inner, "requireds", &rn) : NULL;
+      for (int i = 0; i < rn; i++) if (sp_streq(nt_str(nt, rq[i], "name"), nt_str(nt, r, "name"))) return 1;
+    }
+  }
+  if (k == NK_BlockNode) params = nt_ref(nt, n, "parameters");
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
+    if (cwl_unfollowed(c, ch, params)) return 1;
+  return 0;
+}
+static int cwl_defs_after(const NodeTable *nt, const int *bb, int bn, int i) {
+  for (int k = i + 1; k < bn; k++)
+    if (nt_subtree_has_kind(nt, bb[k], NK_DefNode) || cvb_attr_word_value(nt, bb[k]) || cwl_made_name(nt, bb[k]) >= 0) return 1;
+  return 0;
+}
+/* Class body `body`'s literals whose word the rewritings above left where it is */
+static int cwl_body(Compiler *c, int body) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int bn = 0, i = 0;
+  const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+  while (i < bn && !cwl_literal_words(c, bb[i], 0, NULL)) i++;
+  if (i >= bn || !cwl_defs_after(nt, bb, bn, i)) return 0;
+  int un = 0;
+  for (int k = 0; k < bn && !un; k++) un = cwl_unfollowed(c, bb[k], -1);
+  if (!un) return 0;
+  char gv[48];
+  snprintf(gv, sizeof gv, "$__spinel_word_%d", body);
+  for (int k = i; k < bn; k++) cwl_literal_words(c, nt_arr(nt, body, "body", &bn)[k], 0, gv);
+  int closed = 0;
+  for (int k = 0; k < bn; k++) closed |= cwl_bare_word(nt, nt_arr(nt, body, "body", &bn)[k]) > 1;
+  cwl_after(nt, body, i + 1, gv, closed, 0);
+  bb = nt_arr(nt, body, "body", &bn);
+  int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
+  memcpy(nb, bb, sizeof(int) * (size_t)i);
+  nb[i] = ast_gvar_write(nt, gv, ast_int(nt, 0));
+  memcpy(nb + i + 1, nt_arr(nt, body, "body", &bn) + i, sizeof(int) * (size_t)(bn - i));
+  nt_node_set_arr(nt, body, "body", nb, bn + 1);
+  free(nb);
+  return 1;
+}
 int desugar_called_visibility_block(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   g_cvb_proc_known = 0;
@@ -11324,6 +11489,7 @@ int desugar_called_visibility_block(Compiler *c) {
       i++;   /* st, now one further on */
       changed = 1;
     }
+    if (cwl_body(c, body)) changed = grown = 1;
   }
   if (grown) comp_grow_node_arrays(c);
   return changed;

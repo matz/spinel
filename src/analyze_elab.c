@@ -18333,10 +18333,22 @@ static int lr_vis_reader_ahead(Compiler *c, const LrHist *h, const LrHist *t, co
     }
   return 0;
 }
-/* ...is d a visibility word whose effect only the run decides: it stands under a condition (LrDef.may), and is placed? (module_function's
-   copies are the module's class side, which waits for its cells) */
+/* Does node stand in a block that may run more than once? (A begin, which a `retry` runs again, is taken to run
+   once, as before; a loop's body is under a condition, LrDef.may.) */
+static int lr_word_repeats(Compiler *c, int node) {
+  const LoadRecord *r = c->lrec;
+  LoadPoint p = elab_point_of(c, node);
+  for (int e = p.region >= 0 ? r->st[p.seq].rep : -1; e >= 0; e = r->st[e].rep)
+    if (nt_kind(c->nt, r->st[e].node) == NK_CallNode && !lr_rep_runs_once(c, e)) return 1;
+  return 0;
+}
+/* ...is d a visibility word whose effect only the run decides: it stands under a condition (LrDef.may), or in a body
+   that runs more than once, where a call ahead of it meets the method without it on the first run and with it on the
+   next (`2.times { M.new.f; class M; private :f; end }`), and is placed? (module_function's copies are the module's
+   class side, which waits for its cells) */
 static int lr_word_gated(Compiler *c, const LrDef *d) {
-  return d->kind == LR_VIS && !d->unplaced && !d->absent && !d->body && d->may && !lr_word_is_mf(c->nt, d->node);
+  return d->kind == LR_VIS && !d->unplaced && !d->absent && !d->body && !lr_word_is_mf(c->nt, d->node) &&
+         (d->may || lr_word_repeats(c, d->node));
 }
 /* ...does word node stand where a write of its visibility cell goes: a statement of a list, or an expression whose own call gives the
    write (vis_decl_call, cplan_vis_cell_after)? par: the parents (elab_node_parents) */

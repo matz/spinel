@@ -22442,6 +22442,34 @@ static void dsend_pick_literal_candidates(Compiler *c, NodeTable *nt, DsendSite 
   }
 }
 
+/* May a literal `method` the program spells be the name of a send only the run knows? Not where it is the name a send
+   is written with, or the key a Hash is asked for (`opts.fetch(:method, :post)`, a form's): neither call hands it on.
+   A key written in a Hash may be: `attrs.each { |k, v| send(k, v) }`. */
+static int dsend_spells_method(Compiler *c) {
+  static const NodeKind kinds[] = { NK_SymbolNode, NK_StringNode };
+  static const char *const keyed[] = { "fetch", "delete", "key?", "has_key?", "include?", "member?", "[]", NULL };
+  const NodeTable *nt = c->nt;
+  const int *par = NULL;
+  int hc = comp_core_class(c, CORE_HASH);
+  for (int k = 0; k < 2; k++)
+    NT_FOREACH_KIND(nt, kinds[k], id) {
+      const char *v = nt_str(nt, id, k ? "content" : "value");
+      if (!v || !sp_streq(v, "method")) continue;
+      if (!par) par = comp_parent_map(c);
+      int a = par[id];
+      /* (nor one a rewrite left behind: `x.__send__(:method, n)` is `x.method(n)` by now, its first arguments in no tree) */
+      if (a < 0 || (nt_kind(nt, a) == NK_ArgumentsNode && par[a] < 0)) continue;
+      int call = nt_kind(nt, a) == NK_ArgumentsNode ? par[a] : -1, n = 0;
+      const int *av = call >= 0 && nt_kind(nt, call) == NK_CallNode ? nt_call_args(nt, call, &n) : NULL;
+      const char *cn = av ? nt_str(nt, call, "name") : NULL;
+      if (!cn || n < 1 || av[0] != id) return 1;
+      if (is_send_family(cn)) continue;
+      int r = nt_ref(nt, call, "receiver"), key = 0;
+      for (int i = 0; keyed[i] && !key; i++) key = sp_streq(cn, keyed[i]);
+      if (!key || r < 0 || !ty_is_hash(infer_type(c, r)) || (hc >= 0 && call_target(c, call, hc, cn, 0, NULL) >= 0)) return 1;
+    }
+  return 0;
+}
 /* Computed send: gather candidate method names for the receiver's type, add
    reachable Kernel/clone names, apply interpolation prefix/suffix shaping,
    validate class receivers, and cap boxed builtin arms. Returns 1 if ready to
@@ -22468,7 +22496,7 @@ static int dsend_pick_computed_candidates(Compiler *c, NodeTable *nt, DsendSite 
       if (!sp_streq(cand[k], "method")) continue;
       int have = 0;
       for (int j = 0; j < st->nown && !have; j++) have = sp_streq(st->own[j], "method");
-      if (have) break;
+      if (have || !dsend_spells_method(c)) break;
       st->own = (char **)sp_xrealloc(st->own, sizeof(char *) * (size_t)(st->nown + 1));
       st->own[st->nown++] = sp_xstrdup("method");
       break;

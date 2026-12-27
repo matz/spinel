@@ -79079,6 +79079,8 @@ int desugar_inherited_new_words(Compiler *c) {
     if (!k || str_in(k, own_new) || mvis_has(&seen, k)) continue;
     k = seen.names[seen.n++] = sp_xstrdup(k);
     ok = nvis_class_plain(nt, par, n0, k, &late);
+    /* (a word the program defines itself is no builtin's) */
+    NT_FOREACH_KIND(nt, NK_DefNode, d) if (sp_streq(nt_str(nt, d, "name"), "public_class_method")) ok = 0;
     /* the class's words on `new`: each a public_class_method of it alone */
     int *words = sp_xmalloc(sizeof(int) * (size_t)n0), nw = 0;
     for (int id = 0; id < n0 && ok; id++) {

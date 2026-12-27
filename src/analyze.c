@@ -67879,6 +67879,8 @@ static void an_phase_nullable_returns(Compiler *c, const NodeTypes *promoted) {
   int opened = !open0 && an_program_makes_open_range(c);
   int boxed = widen_nil_bignum_slots(c);
   c->an.nil_bignum_boxed = boxed;
+  /* (the slot is widened in the class that writes it: the hierarchy's copies of it follow, or the layouts differ) */
+  if (boxed) for (int k = 0; k < 16; k++) if (!(infer_inherited_ivars(c) | propagate_ivars_up(c))) break;
   if (!opened && !boxed && !an_hash_reshaped(c, &settled, calls)) { free(settled.ty); return; }
   c->an.ret_no_new_poly = 4;
   AnRoundCap rc = { 128, 0, 0, NULL, 0 };

@@ -59758,6 +59758,126 @@ static void cn_mark_early_mixins(NodeTable *nt, int node) {
   int ch;
   for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); ) cn_mark_early_mixins(nt, ch);
 }
+/* Is n a read of the local or the constant that w writes? */
+static int cn_reads_written(const NodeTable *nt, int n, int w) {
+  if (n < 0 || w < 0) return 0;
+  int lv = nt_kind(nt, w) == NK_LocalVariableWriteNode;
+  if (nt_kind(nt, n) != (lv ? NK_LocalVariableReadNode : NK_ConstantReadNode)) return 0;
+  const char *a = nt_str(nt, n, "name"), *b = nt_str(nt, w, "name");
+  return a && b && sp_streq(a, b) && (!lv || nt_int(nt, n, "depth", 0) == nt_int(nt, w, "depth", 0));
+}
+/* `define_singleton_method(:n) { }` with a literal name and block that reads no local around it, on receiver recv */
+static int cn_singleton_def_call(const NodeTable *nt, int id, int recv) {
+  int n, b = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "block") : -1;
+  const int *av = nt_call_args(nt, id, &n);
+  if (b < 0 || nt_kind(nt, b) != NK_BlockNode || !sp_streq(nt_str(nt, id, "name"), "define_singleton_method") || n != 1 ||
+      nt_ref(nt, id, "receiver") != recv) return 0;
+  NodeKind k = nt_kind(nt, av[0]);
+  return (k == NK_SymbolNode || k == NK_StringNode) && !cn_reads_outer_local(nt, nt_ref(nt, b, "body"), 0) &&
+         !cn_reads_outer_local(nt, nt_ref(nt, b, "parameters"), 0);
+}
+/* The body of the block of `x.instance_eval { }` or `x.class_eval { }` when it only defines methods: defs, and
+   singleton ones; else -1 */
+static int cn_eval_defs(const NodeTable *nt, int id) {
+  int b = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "block") : -1, n = 0;
+  const char *nm = b >= 0 ? nt_str(nt, id, "name") : NULL;
+  if (!nm || nt_kind(nt, b) != NK_BlockNode || !(sp_streq(nm, "instance_eval") || sp_streq(nm, "class_eval") || sp_streq(nm, "module_eval")) ||
+      nt_ref(nt, id, "arguments") >= 0 || nt_ref(nt, b, "parameters") >= 0) return -1;
+  int body = nt_ref(nt, b, "body");
+  if (nt_kind(nt, body) != NK_StatementsNode) return -1;
+  const int *st = nt_arr(nt, body, "body", &n);
+  for (int i = 0; i < n; i++) {
+    int r = nt_kind(nt, st[i]) == NK_DefNode ? nt_ref(nt, st[i], "receiver") : -1;
+    if (nt_kind(nt, st[i]) == NK_DefNode ? r >= 0 && (nt_kind(nt, r) != NK_SelfNode || sp_streq(nm, "instance_eval"))
+                                         : !cn_singleton_def_call(nt, st[i], -1)) return -1;
+  }
+  return n ? body : -1;
+}
+/* Does s only make a class in another local than w's, or give the class of one a method? */
+static int cn_other_class_stmt(const NodeTable *nt, int s, int w) {
+  NodeKind k = nt_kind(nt, s);
+  if (k == NK_LocalVariableWriteNode) {
+    int v = nt_ref(nt, s, "value"), r = v >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_ref(nt, v, "receiver") : -1, n;
+    const char *a = nt_str(nt, s, "name"), *b = nt_str(nt, w, "name");
+    const int *av = r >= 0 ? nt_call_args(nt, v, &n) : NULL;
+    return r >= 0 && a && b && !sp_streq(a, b) && nt_kind(nt, r) == NK_ConstantReadNode &&
+           is_class_new(nt_str(nt, r, "name"), nt_str(nt, v, "name")) && nt_ref(nt, v, "block") < 0 &&
+           (!n || (n == 1 && nt_kind(nt, av[0]) == NK_ConstantReadNode));
+  }
+  int r = k == NK_DefNode || k == NK_CallNode ? nt_ref(nt, s, "receiver") : -1;
+  return r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode && !cn_reads_written(nt, r, w) &&
+         (k == NK_DefNode || cn_singleton_def_call(nt, s, r));
+}
+/* `k = Class.new(Base)` and, right after it, what gives k methods: `def k.m`, `k.define_singleton_method(:m) { }`,
+   `class << k`, an instance_eval or class_eval of such. They are statements of the class's own body, where the class
+   is told from others at compile time and a variable's is not: moved to the end of the block. */
+int desugar_class_new_singletons(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0, hooked = program_defines_name(nt, n0, "inherited");
+  for (int sid = 0; sid < n0; sid++) {
+    if (nt_kind(nt, sid) != NK_StatementsNode) continue;
+    int n = 0; const int *st = nt_arr(nt, sid, "body", &n);
+    for (int i = 0; i + 1 < n; i++) {
+      int w = st[i], v = nt_kind(nt, w) == NK_LocalVariableWriteNode || nt_kind(nt, w) == NK_ConstantWriteNode ? nt_ref(nt, w, "value") : -1;
+      int cr = v >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_ref(nt, v, "receiver") : -1, blk = cr >= 0 ? nt_ref(nt, v, "block") : -1;
+      if (cr < 0 || nt_kind(nt, cr) != NK_ConstantReadNode || !is_class_new(nt_str(nt, cr, "name"), nt_str(nt, v, "name")) ||
+          (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode)) continue;
+      int *moved = NULL, nm = 0, cm = 0, *left = NULL, nl = 0, cl = 0, j = i + 1;
+      for (; j < n; j++) {
+        int s = st[j], sk = nt_kind(nt, s), self = -1, ev = -1, sym = -1;
+        if (j + 1 == n) {
+          /* (the last is the body's value too: the method's name) */
+          const char *mn = sk == NK_DefNode ? nt_str(nt, s, "name") : NULL;
+          if (!mn || !cn_reads_written(nt, nt_ref(nt, s, "receiver"), w)) break;
+          sym = fwd_new_node_like(nt, s, "SymbolNode");
+          nt_node_set_str(nt, sym, "value", mn);
+          SP_VEC_ENSURE(left, cl, nl + 1, 8); left[nl++] = sym;
+        }
+        if (sk == NK_DefNode && cn_reads_written(nt, nt_ref(nt, s, "receiver"), w)) self = fwd_new_node_like(nt, s, "SelfNode"), nt_node_set_ref(nt, s, "receiver", self);
+        else if (sk == NK_SingletonClassNode && cn_reads_written(nt, nt_ref(nt, s, "expression"), w)) self = fwd_new_node_like(nt, s, "SelfNode"), nt_node_set_ref(nt, s, "expression", self);
+        else if (sk == NK_CallNode && cn_reads_written(nt, nt_ref(nt, s, "receiver"), w) && cn_singleton_def_call(nt, s, nt_ref(nt, s, "receiver"))) nt_node_set_ref(nt, s, "receiver", -1);
+        else if (sk == NK_CallNode && cn_reads_written(nt, nt_ref(nt, s, "receiver"), w) && (ev = cn_eval_defs(nt, s)) >= 0) {
+          int en = 0, on_self = sp_streq(nt_str(nt, s, "name"), "instance_eval");
+          for (int q = 0; q < (nt_arr(nt, ev, "body", &en), en); q++) {
+            int d = nt_arr(nt, ev, "body", &en)[q];
+            if (on_self && nt_kind(nt, d) == NK_DefNode) { self = fwd_new_node_like(nt, d, "SelfNode"); nt_node_set_ref(nt, d, "receiver", self); }
+            SP_VEC_ENSURE(moved, cm, nm + 1, 8); moved[nm++] = d;
+          }
+          /* (the emptied call is in no body, but a pass that reads every node still finds it) */
+          nt_node_set_arr(nt, ev, "body", NULL, 0);
+          nt_node_reset(nt, s, "NilNode");
+          st = nt_arr(nt, sid, "body", &n);
+          continue;
+        }
+        /* (past what makes or fills another such class, which no `inherited` of the program can look on from) */
+        else if (!hooked && cn_other_class_stmt(nt, s, w)) { SP_VEC_ENSURE(left, cl, nl + 1, 8); left[nl++] = s; continue; }
+        else break;
+        SP_VEC_ENSURE(moved, cm, nm + 1, 8); moved[nm++] = s;
+        st = nt_arr(nt, sid, "body", &n);
+      }
+      if (!nm) { free(left); continue; }
+      if (blk < 0) { blk = fwd_new_node_like(nt, v, "BlockNode"); nt_node_set_ref(nt, v, "block", blk); }
+      int body = cn_body(nt, blk), bn = 0;
+      const int *bs = nt_arr(nt, body, "body", &bn);
+      int *out = sp_xmalloc(sizeof(int) * (size_t)(bn + nm + n));
+      for (int q = 0; q < bn; q++) out[q] = bs[q];
+      for (int q = 0; q < nm; q++) out[bn + q] = moved[q];
+      nt_node_set_arr(nt, body, "body", out, bn + nm);
+      nt_node_set_ref(nt, blk, "body", body);
+      st = nt_arr(nt, sid, "body", &n);
+      int on = 0;
+      for (int q = 0; q <= i; q++) out[on++] = st[q];
+      for (int q = 0; q < nl; q++) out[on++] = left[q];
+      for (int q = j; q < n; q++) out[on++] = st[q];
+      nt_node_set_arr(nt, sid, "body", out, on);
+      free(out); free(moved); free(left);
+      st = nt_arr(nt, sid, "body", &n);
+      changed = 1;
+    }
+  }
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
 int desugar_class_new_blocks(Compiler *c, HostStep *h) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0, serial = 0, named = 0, hooks = 0;

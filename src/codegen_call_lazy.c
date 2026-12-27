@@ -571,6 +571,16 @@ typedef struct {
   char cbuf[64];
   char source_pair[24];
 } LazyPipeCtx;
+/* Does each pass of the chain only compute on scalars, so that a poll once per SP_SIG_CHUNK passes is soon enough? */
+static int lazy_pipe_chunks(const LazyPipeCtx *P) {
+  if (P->each_blk >= 0 && P->is_each) return 0;
+  for (int i = 0; i < P->nops; i++) {
+    const LazyOp *op = &P->ops[i];
+    if (op->kind == OP_TAKE || op->kind == OP_DROP) continue;
+    if (op->block < 0 || !poll_chunk_body(P->c, nt_ref(P->nt, op->block, "body"))) return 0;
+  }
+  return 1;
+}
 
 /* Walk a lazy call chain backward from recv, populating P->ops (terminal-first)
    and P->lazy_src. Returns 1 if the chain can fuse, 0 otherwise. */
@@ -882,6 +892,13 @@ static const char *lazy_pipe_emit_loop_head(LazyPipeCtx *P) {
     else
       buf_printf(g_pre, "for (sp_int _t%d = %s; _t%d <= _t%d - _t%d.excl%s; _t%d++) {\n",
                  P->tloop, lo_b.p ? lo_b.p : "0", P->tloop, P->thi, P->trange, limit, P->tloop);
+    /* a loop that may not end takes the polls `loop` takes */
+    if (P->endless) {
+      int chunk = lazy_pipe_chunks(P);
+      if (chunk) { emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "if ((_t%d & %d) == 0) {\n", P->tloop, SP_SIG_CHUNK - 1); }
+      emit_loop_polls(c, -1, g_pre, g_indent + 1 + chunk, 1, g_loop_poll.poll_nest + 1, 0);
+      if (chunk) { emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "}\n"); }
+    }
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "sp_RbVal _t%d = sp_box_int(_t%d);", P->tv, P->tloop);
     for (int oi = 0; oi < P->nops; oi++) {

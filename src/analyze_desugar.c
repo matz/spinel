@@ -30468,7 +30468,8 @@ static int fwd_drop_nil_block_arg(Compiler *c, NodeTable *nt, int id, int ex) {
   NodeKind exk = nt_kind(nt, ex);
   if (!((exk == NK_LocalVariableReadNode && !g_infer_optimistic) || exk == NK_NilNode)) return 0;
   if (infer_type(c, ex) != TY_NIL) return 0;
-  if (!(nt_ref(nt, id, "receiver") >= 0 || sp_streq(nt_str(nt, id, "name"), "loop") || fwd_enum_copy_call(nt, id)))
+  if (!(nt_ref(nt, id, "receiver") >= 0 || sp_streq(nt_str(nt, id, "name"), "loop") || fwd_enum_copy_call(nt, id) ||
+        (sp_streq(nt_str(nt, id, "name"), "catch") && cplan_bare_kernel(c, id))))
     return 0;
   nt_node_set_ref(nt, id, "block", -1);
   if (nt_int(nt, id, "enum_self_result", -1) >= 0)
@@ -30897,6 +30898,45 @@ static int fwd_build_and_attach_block(Compiler *c, NodeTable *nt, int id, int n0
   return 1;
 }
 
+/* The one value Kernel#catch hands its block, its tag: the argument, or the Object it makes */
+static int fwd_catch_tag_type(Compiler *c, int id, TyKind *pty) {
+  int an = 0;
+  const int *av = nt_call_args(c->nt, id, &an);
+  if (an > 1 || (an && nt_argv_has(c->nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS))) return -1;
+  pty[0] = an ? infer_type(c, av[0]) : TY_POLY;
+  if (ty_is_unknown_or_void(pty[0]) || pty[0] == TY_NIL) pty[0] = TY_POLY;
+  return 1;
+}
+
+/* `catch(tag)` with no block, also the arm of a `&b` that holds none: CRuby's LocalJumpError, once the tag has run */
+int desugar_catch_without_block(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  for (int id = an_calls_named_first(c, "catch"); id >= 0; id = an_calls_named_next(id)) {
+    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0 || nt_ref(nt, id, "block") >= 0 || !cplan_bare_kernel(c, id)) continue;
+    int an = 0; const int *av = call_args(nt, id, &an);
+    if (an > 1 || nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING)) continue;
+    int at = nt->count, st[2], ns = 0;
+    if (an) st[ns++] = av[0];
+    int cn = nt_new_node(nt, "ConstantReadNode"), ea[2];
+    nt_node_set_str(nt, cn, "name", "LocalJumpError");
+    ea[0] = cn; ea[1] = ast_str(nt, "no block given");
+    int er = fwd_new_call(nt, -1, "raise", -1);
+    nt_node_set_ref(nt, er, "arguments", ast_args(nt, ea, 2));
+    nt_node_set_int(nt, er, "kernel_recv", 1);
+    nt_mark_builtin_call(nt, er);
+    nt_copy_loc(nt, er, id);
+    st[ns++] = er;
+    int body = ast_stmts(nt, st, ns);
+    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+    nt_node_set_ref(nt, id, "body", body);
+    comp_grow_node_arrays(c);
+    comp_stamp_nodes_from(c, at, id);
+    changed = 1;
+  }
+  return changed;
+}
+
 int desugar_value_callable_forwards(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -30922,7 +30962,9 @@ int desugar_value_callable_forwards(Compiler *c) {
     int recv = nt_ref(nt, id, "receiver");
     if (recv < 0) recv = fwd_arysub_self_recv(c, id, name);
     int kloop = recv < 0 && cplan_kernel_loop(c, id);
-    if (recv < 0 && !kloop) continue;
+    /* (Kernel#catch hands its block the tag, and answers what the block does or a throw gives it) */
+    int kcatch = recv < 0 && !kloop && sp_streq(name, "catch") && cplan_bare_kernel(c, id);
+    if (recv < 0 && !kloop && !kcatch) continue;
 
     /* Array#fill and comparator (sort/sort!/min/max/minmax) nilable handling */
     int fill_nilable = 0;
@@ -30964,7 +31006,7 @@ int desugar_value_callable_forwards(Compiler *c) {
     if (cmp_nilable) fi.hoist = 0;
 
     int encl = c->nscope[id];
-    TyKind rt = kloop ? TY_UNKNOWN : infer_type(c, recv);
+    TyKind rt = kloop || kcatch ? TY_UNKNOWN : infer_type(c, recv);
     {
       TyKind sk = TY_UNKNOWN;
       if (ty_is_object(rt) && comp_arysub_call(c, id, rt, &sk) && sk != TY_UNKNOWN) rt = sk;
@@ -30993,7 +31035,7 @@ int desugar_value_callable_forwards(Compiler *c) {
                          (nt_int(nt, id, "dyn_arm", 0) &&
                           (sp_streq(name, "any?") || sp_streq(name, "all?") || sp_streq(name, "none?") || sp_streq(name, "one?")) &&
                           (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_POLY)) ||
-                         cm_arity > 0 || kloop;
+                         cm_arity > 0 || kloop || kcatch;
     if (!blockless_form && (fi.local_nilable || fi.read_nilable) && !fi.anon &&
         (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE) && builtin_enum_name_index(name) >= 0)
       blockless_form = 1;
@@ -31001,7 +31043,7 @@ int desugar_value_callable_forwards(Compiler *c) {
 
     TyKind pty[4];
     int two_pairs = 0;
-    int arity = fwd_yield_arity_and_types(c, nt, id, blk, ex, recv, name, rt, kloop,
+    int arity = kcatch ? fwd_catch_tag_type(c, id, pty) : fwd_yield_arity_and_types(c, nt, id, blk, ex, recv, name, rt, kloop,
                                           &fi, blockless_form, cm_arity, cm_pty,
                                           pty, &two_pairs, &changed);
     if (arity < 0) continue;
@@ -31065,7 +31107,7 @@ int desugar_value_callable_forwards(Compiler *c) {
     if (fi.hoist)
       fwd_hoist_callable(c, id, blk, "__fwdc", &ex, TY_UNKNOWN,
                          nil_hoist || fi.capture || (ex >= 0 && nt_kind(nt, ex) == NK_CallNode && !bo_may_act(c, ex)),
-                         nil_hoist || kloop || nt_is_const_ref_kind(nt_kind(nt, nt_ref(nt, id, "receiver"))),
+                         nil_hoist || kloop || kcatch || nt_is_const_ref_kind(nt_kind(nt, nt_ref(nt, id, "receiver"))),
                          &ahead, &nahead);
     const char *cmp_safe_recv = NULL;
     if (((cmp_nilable || (fill_nilable && cmp_name)) && nt_is_lvar_or_ivar_read_kind(nt_kind(nt, ex)) &&

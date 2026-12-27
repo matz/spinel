@@ -1142,6 +1142,7 @@ static void emit_arm_default(Compiler *c, TyKind res, const char *expr, const ch
 
 static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *b);
 static int untyped_boxed_call(Compiler *c, int node);
+static int untyped_then_call(Compiler *c, int node);
 static void emit_ternary_arm(Compiler *c, int nd, TyKind res, Buf *b) {
   emit_ternary_arm_o(c, nd, res, 0, b);
 }
@@ -1311,6 +1312,10 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
     else if (ab.p && untyped_boxed_call(c, un) && res != TY_POLY && !ty_is_untyped(res) && res != TY_VOID &&
              !ty_is_array(res) && !ty_is_hash(res))
       emit_unbox_text(c, res, ab.p, b);
+    /* ...and a `then` whose block leaves by a return on every path (`m && m.then { |x| return x[0] }`, a match with
+       a block): its answer is held boxed and never read */
+    else if (ab.p && untyped_then_call(c, un) && res != TY_POLY && !ty_is_untyped(res) && res != TY_VOID)
+      emit_arm_default(c, res, ab.p, dv, b);
     /* an arm answering an object of a class below the result's: the
        coercion spells the cast C needs */
     else if (ab.p && slot_takes_subclass(c, res, repr_of(c, un).as_ty))
@@ -6399,6 +6404,15 @@ static int untyped_boxed_call(Compiler *c, int node) {
   if (node < 0 || nt_kind(c->nt, node) != NK_CallNode || repr_as_ty(c, node) != TY_UNKNOWN) return 0;
   int recv = nt_ref(c->nt, node, "receiver");
   return recv >= 0 && repr_of(c, recv).kind == RK_BOXED;
+}
+/* Is node a builtin `then` with a block whose value has no type: a block that never gives one? */
+static int untyped_then_call(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  node = nt_paren_single(nt, node);
+  if (node < 0 || nt_kind(nt, node) != NK_CallNode || repr_as_ty(c, node) != TY_UNKNOWN) return 0;
+  const char *nm = nt_str(nt, node, "name");
+  return is_tap_alias(nm) && !is_tap_name(nm) && nt_kind(nt, nt_ref(nt, node, "block")) == NK_BlockNode &&
+         (cplan_builtin_call(c, node) || !user_defines_or_reads(c, nm));
 }
 
 /* And/or, a rescue modifier and a begin block in value position (emit_expr_node's arms, in their order) */

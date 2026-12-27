@@ -33,7 +33,6 @@ class Upcase
   end
 
   def puts(*a) = write(*a.map { |x| "#{x}\n" })
-  def print(*a) = write(*a)
 end
 $stdout = Upcase.new
 say 'up', 'case'

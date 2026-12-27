@@ -16674,7 +16674,7 @@ static int desugar_kernel_recv(Compiler *c) {
    (a plain read or literal is used twice, without the temporary). A name
    the program defines for itself (its own puts, on Kernel or Object, or on
    an instance_eval block's receiver) is left alone, as is
-   a print with no argument (it prints $_) and a puts / print with a splat.
+   a print with no argument (it prints $_). One with a splat is sbo_splat_output's.
    An object with a write but no puts stored into $stdout takes the lines
    through that write (sp_poly_puts_to). The shapes left over (pp, a
    splatted p) are refused by the emitter (refuse_unredirected_output).
@@ -16795,6 +16795,45 @@ static int desugar_std_stream_bare_input(Compiler *c) {
   free(calls);
   return changed;
 }
+/* `puts(*a, b)` -> `(t = [*a, b]; $stdout.puts(*t))`: the arguments are evaluated before $stdout is read. A print
+   that may be left with none prints $_: `(t = [*a]; t.empty? ? $stdout.print($_) : $stdout.print(*t))`. The two
+   statements go in stm. */
+static int sbo_splat_output(Compiler *c, int id, const char *nm, const int *argv, int argc, Scope *sc, int *stm) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int may_be_empty = sp_streq(nm, "print");
+  for (int k = 0; k < argc; k++) {
+    if (nt_kind(nt, argv[k]) == NK_KeywordHashNode) nt_node_set_type(nt, argv[k], "HashNode");
+    if (nt_kind(nt, argv[k]) != NK_SplatNode) may_be_empty = 0;
+  }
+  char tn[64];
+  snprintf(tn, sizeof tn, "__sbo_%s_a", comp_node_tag(c, id));
+  int arr = nt_new_node(nt, "ArrayNode"), w = nt_new_node(nt, "LocalVariableWriteNode");
+  int rd = nt_new_node(nt, "LocalVariableReadNode"), sp = nt_new_node(nt, "SplatNode");
+  if (arr < 0 || w < 0 || rd < 0 || sp < 0) return 0;
+  nt_node_set_arr(nt, arr, "elements", argv, argc);
+  nt_node_set_str(nt, w, "name", tn);
+  nt_node_set_ref(nt, w, "value", arr);
+  nt_node_set_int(nt, w, "depth", 0);
+  nt_node_set_str(nt, rd, "name", tn);
+  nt_node_set_int(nt, rd, "depth", 0);
+  nt_node_set_ref(nt, sp, "expression", rd);
+  int out = sbo_call(nt, sbo_stdout_read(c, id), nm, &sp, 1, id);
+  if (out >= 0) nt_node_set_int(nt, out, "kernel_out", 1);   /* (an object with a write alone takes it, emit_poly_builtin_default) */
+  if (out >= 0 && may_be_empty) {
+    int last = sbo_gvar_read(c, id, "$_");
+    int none = sbo_call(nt, nt_clone_subtree(nt, rd), "empty?", NULL, 0, id);
+    int alone = sbo_call(nt, sbo_stdout_read(c, id), nm, &last, 1, id);
+    if (last < 0 || none < 0 || alone < 0) return 0;
+    nt_mark_builtin_call(nt, none);
+    comp_gvar_intern(c, "_");
+    out = disp_choose(nt, none, alone, out);
+  }
+  if (out < 0) return 0;
+  scope_local_intern(sc, tn);
+  stm[0] = w;
+  stm[1] = out;
+  return 1;
+}
 static int desugar_std_stream_bare_output(Compiler *c) {
   if (!std_stream_assigned(c, "$stdout")) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
@@ -16818,6 +16857,9 @@ static int desugar_std_stream_bare_output(Compiler *c) {
     if ((is_print || is_printf) && argc == 0) continue;
     /* a block argument to puts / print is left to the emitter */
     if ((is_puts || is_print) && nt_argv_has(nt, argv, argc, NT_ARG_BLOCK)) continue;
+    /* Kernel#print writes through $stdout's write: a splat where a print of the program's may answer is left too */
+    int splat = (is_puts || is_print) && nt_argv_has(nt, argv, argc, NT_ARG_SPLAT);
+    if (splat && is_print && !an_name_maker_free(c, "print", 0)) continue;
     /* p hands back its argument (several: an Array of them); a splat is
        left to the emitter, which refuses it */
     if (is_p) {
@@ -16844,7 +16886,7 @@ static int desugar_std_stream_bare_output(Compiler *c) {
     /* a putc the program names for itself (an object stored into $stdout may
        answer it) is $stdout's putc */
     int putc_own = is_putc && !an_name_maker_free(c, "putc", 0);
-    if (is_puts || is_print || putc_own) {
+    if ((is_puts || is_print || putc_own) && !splat) {
       /* `puts k: 1` prints the Hash */
       for (int k = 0; k < argc; k++)
         if (nt_kind(nt, argv[k]) == NK_KeywordHashNode) nt_node_set_type(nt, argv[k], "HashNode");
@@ -16859,7 +16901,11 @@ static int desugar_std_stream_bare_output(Compiler *c) {
     else {
       /* the text to write, and what the call answers */
       int stm[64], ns = 0, ok = 1;
-      if (is_p) {
+      if (splat) {
+        if (!sbo_splat_output(c, id, nm, argv, argc, sc, stm)) continue;
+        ns = 2;
+      }
+      else if (is_p) {
         /* every argument is evaluated before anything prints */
         int reads[16], writes[16];
         for (int k = 0; k < argc && ok; k++) {

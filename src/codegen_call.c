@@ -10653,6 +10653,16 @@ int emit_poly_builtin_default(Compiler *c, int id, int recv, const char *name,
                                      int argc, const int *argv, const int *atmp,
                                      const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind ret, int tv, int tr,
                                      int label, Buf *b) {
+  /* a bare puts or print of a splat (sbo_splat_output): each value through the object's write, as one without a splat */
+  if (argc == 1 && atmp && ret == TY_POLY && tr >= 0 && nt_int(c->nt, id, "kernel_out", 0) &&
+      nt_kind(c->nt, argv[0]) == NK_SplatNode) {
+    int puts = sp_streq(name, "puts");
+    buf_printf(b, "%s for (sp_int _i = 0; _i < _t%d->len; _i++) %s(_t%d, sp_PolyArray_get(_t%d, _i));", label ? " default:" : "",
+               atmp[0], puts ? "sp_poly_puts_to" : "sp_poly_print_to", tv, atmp[0]);
+    if (puts) buf_printf(b, " if (!_t%d->len) sp_poly_puts_nl_to(_t%d);", atmp[0], tv);
+    buf_printf(b, " _t%d = sp_box_nil(); break;", tr);
+    return 1;
+  }
   /* a Kernel row's name (respond_to_missing?): the row's answer for a receiver no arm took (the operands ran ahead) */
   Buf rb; memset(&rb, 0, sizeof rb);
   if (cplan_dispatch_row(c, id) && emit_dispatch_row_answer(c, id, atmp, argc, ret, &rb)) {

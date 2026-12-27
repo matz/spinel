@@ -9050,8 +9050,6 @@ static int emit_when_eqq_boxed(Compiler *c, int cond, int t, TyKind pt, Buf *b) 
   buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_case_eq(_t%d, _t%d); })", tc, tc, ts);
   return 1;
 }
-/* May a case subject of type pt be an object with a to_str of the program's? A boxed or unknown subject: where the
-   program defines any to_str. An object: where its class or one below it answers to_str. */
 /* Does a to_str of the program's maybe answer for a builtin value? A to_str of no program class, of a reopened
    builtin or of a module does: `class Integer; def to_str`. */
 int program_builtin_may_to_str(Compiler *c) {
@@ -9061,21 +9059,13 @@ int program_builtin_may_to_str(Compiler *c) {
   }
   return 0;
 }
-/* Does the program name to_str as a Symbol: `alias to_str to_s`, `alias_method :to_str`, a method_missing that
-   answers :to_str? Such a to_str has no scope of that name. */
+/* Does the program name to_str as a Symbol (`alias to_str to_s`, `alias_method :to_str`), name methods it
+   computes, or answer calls in a method_missing? Such a to_str has no scope of that name. */
 static int program_names_to_str_symbol(Compiler *c) {
-  static const NodeTable *memo_nt;
-  static int memo_count = -1, memo_v;
-  const NodeTable *nt = c->nt;
-  if (memo_nt == nt && memo_count == nt->count) return memo_v;
-  int v = 0;
-  NT_FOREACH_KIND(nt, NK_SymbolNode, d) {
-    const char *n = nt_str(nt, d, "value");
-    if (n && sp_streq(n, "to_str") && !nt_int(nt, d, "node_bi", 0)) { v = 1; break; }
-  }
-  memo_nt = nt; memo_count = nt->count; memo_v = v;
-  return v;
+  return an_prog_names_method("to_str") || an_scopes_named_first(c, "method_missing") >= 0;
 }
+/* May a case subject of type pt be an object with a to_str of the program's? A boxed or unknown subject: where the
+   program defines any to_str. An object: where its class or one below it answers to_str. */
 static int when_subject_may_to_str(Compiler *c, int site, TyKind pt) {
   /* (a to_str made by an alias or answered by method_missing: any subject that is not a String may have it) */
   if (program_names_to_str_symbol(c)) return 1;
@@ -9087,11 +9077,11 @@ static int when_subject_may_to_str(Compiler *c, int site, TyKind pt) {
   if (!ty_is_object(pt)) return 0;
   int k = ty_object_class(pt);
   if (k < 0 || k >= c->nclasses) return 1;
-  int host = ic_operand_host(c, site);
-  for (int j = 0; j < c->nclasses; j++) {
-    if (j != k && !is_descendant(c, j, k)) continue;
+  int host = ic_operand_host(c, site), nd = 0;
+  const int *ds = comp_descendants(c, k, &nd);
+  for (int i = -1; i < nd; i++) {
     MethodLookup m = { .def_class = -1 };
-    if (cplan_implied_target(c, host, site, j, "to_str", 0, &m) >= 0) return 1;
+    if (cplan_implied_target(c, host, site, i < 0 ? k : ds[i], "to_str", 0, &m) >= 0) return 1;
   }
   return 0;
 }
@@ -9109,12 +9099,11 @@ static int emit_when_str_sub(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
   if (cplan_case_eqq_target(c, ic_operand_host(c, cond), cond, wcid, &wml, &via_eq) >= 0 || wml.why == MLW_RECORD) return 0;
   /* (s may hold an object of a class below its own type with a === of that class's: leave it to the
      path that asks the value's class at run time) */
-  for (int j = 0; j < c->nclasses; j++) {
-    if (j == wcid || !is_descendant(c, j, wcid)) continue;
+  int nd = 0;
+  const int *ds = comp_descendants(c, wcid, &nd);
+  for (int i = 0; i < nd; i++) {
     MethodLookup dm = { .def_class = -1 };
-    if (cplan_eqq_method(c, ic_operand_host(c, cond), cond, j, &dm) >= 0 || dm.why == MLW_RECORD) {
-      return 0;
-    }
+    if (cplan_eqq_method(c, ic_operand_host(c, cond), cond, ds[i], &dm) >= 0 || dm.why == MLW_RECORD) return 0;
   }
   int str_obj = ty_is_object(pt) && ty_object_class(pt) >= 0 && ty_object_class(pt) < c->nclasses &&
                 comp_ary_is_str(c, ty_object_class(pt));

@@ -5181,6 +5181,44 @@ static int widen_general_ivar_params(Compiler *c) {
   return changed;
 }
 
+static void wbas_touch(void);
+static int widen_boxed_elem_sources(Compiler *c, int r, TyKind elem, int depth);
+/* Is value wv an Array read out of a container (`ROWS[0]`), typed by its elements? */
+static int read_out_typed_array(Compiler *c, int wv) {
+  const NodeTable *nt = c->nt;
+  wv = nt_paren_single(nt, wv);
+  if (wv < 0 || nt_kind(nt, wv) != NK_CallNode || nt_ref(nt, wv, "receiver") < 0 || nt_ref(nt, wv, "block") >= 0) return 0;
+  const char *nm = nt_str(nt, wv, "name");
+  if (!nm || !(is_element_at_alias(nm) || is_endpoint_query(nm))) return 0;
+  TyKind t = infer_type(c, wv);
+  return ty_is_array(t) && t != TY_POLY_ARRAY && !ty_is_ptr_array(t);
+}
+/* A variable or a constant that a store made the general Array and that is written a typed one read out of a container
+   (`CUR = ROWS[0]`, `CUR << "s"`): the element widens where it is built, or the slot would hold a converted copy, and
+   the container never see the store. */
+static int widen_general_slot_rows(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  static const NodeKind kinds[] = { NK_InstanceVariableWriteNode, NK_GlobalVariableWriteNode, NK_ClassVariableWriteNode, NK_ConstantWriteNode };
+  int changed = 0;
+  for (int q = 0; q < 4; q++) {
+    NT_FOREACH_KIND(nt, kinds[q], wi) {
+      int wv = nt_ref(nt, wi, "value");
+      if (!read_out_typed_array(c, wv)) continue;
+      TyRef slot = NULL;
+      if (q == 0) {
+        int cls = ivar_node_class(c, wi), iv = cls >= 0 ? comp_ivar_index(&c->classes[cls], nt_str(nt, wi, "name")) : -1;
+        if (iv >= 0) slot = &c->classes[cls].ivar_types[iv];
+      }
+      else slot = named_array_slot(c, wi);
+      if (!slot || *slot != TY_POLY_ARRAY) continue;
+      wbas_touch();
+      changed |= widen_boxed_elem_sources(c, nt_ref(nt, nt_paren_single(nt, wv), "receiver"), TY_POLY, 0);
+      wbas_touch();
+    }
+  }
+  return changed;
+}
+
 /* The same for a global or class variable whose slot is `slot`: each write of a method's own parameter to it
    (`$g = a`, `@@h = a`) widens the Arrays the parameter's callers pass. */
 static int widen_named_array_params(Compiler *c, TyRef slot) {
@@ -10086,7 +10124,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
     changed |= iwcu_fold_slot(c, nt, &ivw_ix, id, recv, &st, slot, slot_lv, slot_reset, watch_nm, watch_cls);
   }
   wbas_share_end();
-  if (!g_infer_optimistic) changed |= widen_general_ivar_params(c) | widen_general_pattern_subjects(c);
+  if (!g_infer_optimistic) changed |= widen_general_ivar_params(c) | widen_general_pattern_subjects(c) | widen_general_slot_rows(c);
   return changed | any;
 }
 

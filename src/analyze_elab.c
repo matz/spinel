@@ -19233,22 +19233,41 @@ int elab_builtin_new_vis_mixin(Compiler *c, int cell, int *vis) {
   return -1;
 }
 
-int elab_builtin_new_vis_cell(Compiler *c, int cls) {
+/* A class of the program that takes `new` from Class reads a word of a superclass too: the history of `new` in the
+   nearest class of cls's chain that has one, whose class is *at; NULL where none has. */
+static const LrHist *lr_new_vis_hist(Compiler *c, int cls, int *at) {
+  for (int k = cls, d = 0; k >= 0 && k < c->nclasses && d < c->nclasses; k = an_class_parent(c, k), d++) {
+    const LrHist *h = lr_hist(c->lrec, k, 1, "new", 0);
+    if (h && h->n) { *at = k; return h; }
+  }
+  return NULL;
+}
+int elab_builtin_new_vis_cell(Compiler *c, int cls, int *up) {
   LoadRecord *r = c->lrec;
-  const LrHist *h = r && r->recorded ? lr_hist(r, cls, 1, "new", 0) : NULL;
-  if (!h || !h->n || lr_table_twin(c, h)) return -1;
+  int at = -1, above = -1;
+  const LrHist *h = r && r->recorded ? lr_new_vis_hist(c, cls, &at) : NULL;
+  if (!h || lr_table_twin(c, h)) return -1;
   for (int j = 0; j < h->n; j++)
     if (h->v[j].kind != LR_VIS || h->v[j].absent) return -1;
-  return lr_vis_cellable(c, h, NULL) ? (int)(h - r->hist) : -1;
+  if (!lr_vis_cellable(c, h, NULL)) return -1;
+  int p = an_class_parent(c, at);
+  if (p >= 0 && lr_new_vis_hist(c, p, &above) && elab_builtin_new_vis_cell(c, above, &p) < 0) return -1;
+  if (up) *up = above;
+  return (int)(h - r->hist);
 }
 
-int elab_builtin_new_vis_at(Compiler *c, int cls, LoadPoint p) {
-  if (!elab_builtin_cmethod_at(c, cls, "new", p)) return -1;
-  const LrHist *h = lr_hist(c->lrec, cls, 1, "new", 0);
-  const LrDef *v = NULL;
-  int o = lr_own(c, h, NULL, p, 0, 1, &v);
-  if (o == ELAB_NO && !v) return SP_VIS_PUBLIC;
-  return o == ELAB_YES && v && v->kind == LR_VIS && !lr_may_not_have_run(c, v, p) ? v->vis : -1;
+int elab_new_vis_cell_class(Compiler *c, int cell) { return c->lrec->hist[cell].a; }
+int elab_builtin_new_vis_at(Compiler *c, int cls, LoadPoint p, int *at) {
+  for (int k = cls, d = 0; k >= 0 && k < c->nclasses && d < c->nclasses; k = an_class_parent(c, k), d++) {
+    if (!elab_builtin_cmethod_at(c, k, "new", p)) return -1;
+    const LrDef *v = NULL;
+    int o = lr_own(c, lr_hist(c->lrec, k, 1, "new", 0), NULL, p, 0, 1, &v);
+    if (o == ELAB_NO && !v) continue;
+    if (o != ELAB_YES || !v || v->kind != LR_VIS || lr_may_not_have_run(c, v, p)) return -1;
+    *at = k;
+    return v->vis;
+  }
+  return SP_VIS_PUBLIC;
 }
 
 /* Repeating an alias of the same constructor keeps the existing entry,
@@ -24702,7 +24721,7 @@ static int lr_body_stmt_sure(const NodeTable *nt, int body, int node) {
   }
   return 0;
 }
-/* The one write of constant `name` in module mod where the record cannot tell it ran only because the module's one
+/* The one write or header of constant `name` in module mod where the record cannot tell it ran only because the module's one
    opening may not run: a statement of that body (lr_body_stmt_sure). A mixin that names mod runs after the opening
    did, so a read through the mixin finds it. NULL for any other. */
 static const LrDef *lr_const_sole_opening_write(Compiler *c, int mod, const char *name, int key) {
@@ -24710,7 +24729,9 @@ static const LrDef *lr_const_sole_opening_write(Compiler *c, int mod, const char
   const LrClass *k = mod >= 0 ? lr_class(r, mod) : NULL;
   if (!k || k->nopen != 1 || !name) return NULL;
   const LrHist *h = lr_hist(r, key, lr_const_owner(mod), name, 0);
-  if (!h || h->n != 1 || h->v[0].node < 0 || nt_kind(c->nt, h->v[0].node) != NK_ConstantWriteNode) return NULL;
+  if (!h || h->n != 1 || h->v[0].node < 0) return NULL;
+  NodeKind wk = nt_kind(c->nt, h->v[0].node);
+  if (wk != NK_ConstantWriteNode && !nt_is_class_or_mod_kind(wk)) return NULL;
   return lr_body_stmt_sure(c->nt, class_def_body(c->nt, k->open[0].node), h->v[0].node) ? &h->v[0] : NULL;
 }
 /* May module mc be met again past where the walk of class cls's part stopped, at p: a mixin of cls's the walk has not
@@ -36916,6 +36937,29 @@ char **elab_const_key_map(Compiler *c) {
   return m;
 }
 int elab_cmx_bi_marks;   /* (analyze.h) */
+/* Is node in a body of `class Object` the program writes, at any depth: the lexical lookup reaches Object's constants there */
+static int lr_in_object_body(Compiler *c, int node) {
+  LoadRecord *r = c->lrec;
+  LoadPoint p = elab_point_from(c, node);
+  int hc = (int)nt_int(c->nt, node, "hook_cref", 0) - 1, switched = 0;
+  for (int g = p.region < 0 ? -1 : lr_cref_step(c, r->st[p.seq].frame, hc, &switched); g >= 0; g = lr_cref_step(c, r->st[g].frame, hc, &switched))
+    if (nt_kind(c->nt, r->st[g].node) == NK_ClassNode && lr_object_table(c, elab_header_class(c, r->st[g].node, NULL, NULL))) return 1;
+  return 0;
+}
+/* Is bare read id, of the value constant KEY whose write may not have run (`IO = Flags if flag` in a module), the
+   builtin of the name where it has not: no other constant of the program's comes later in the lookup */
+static int lr_const_may_be_builtin(Compiler *c, int id, const char *key) {
+  const char *nm = nt_str(c->nt, id, "name");
+  if (!nm || strstr(nm, "::") || !(is_builtin_class_name(nm) || is_builtin_module_name(nm) || is_builtin_exception_name(nm))) return 0;
+  /* (a class under BasicObject has no Object on its chain to find the builtin in) */
+  const Scope *es = comp_scope_of(c, id);
+  int cls = es && es->class_id >= 0 ? es->class_id : c->node_cbody && id < c->node_cap ? c->node_cbody[id] : -1;
+  if (cls >= 0 && !lr_object_chain(c, cls) && !lr_in_object_body(c, id)) return 0;
+  int n = 0;
+  ElabConstFallback *f = elab_const_fallbacks(c, id, key, &n);
+  free(f);
+  return n == 1;
+}
 void elab_const_keys(Compiler *c) {
   LoadRecord *r = c->lrec;
   if (!r || !r->recorded) return;
@@ -36946,6 +36990,7 @@ void elab_const_keys(Compiler *c) {
   }
   unsigned char *skip = sp_xcalloc((size_t)nt->count + 1, 1);
   int *rent = sp_xcalloc((size_t)nt->count + 1, sizeof *rent);   /* by read: the entity + 1 it names */
+  unsigned char *may = sp_xcalloc((size_t)nt->count + 1, 1);     /* a bare read of an entity whose write may not have run */
   int *ra = NULL, nra = 0, cra = 0;   /* root-anchored ::X reads of colliding leaves to normalize */
   if (!ent || !skip || !rent) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   NT_FOREACH_KIND(nt, NK_ConstantPathNode, id) {
@@ -36996,6 +37041,7 @@ void elab_const_keys(Compiler *c) {
         const LrHist *alt = NULL;
         const LrHist *ch = lr_const_cand(c, &nx, id, nm, &cmod, &ccls, &alt);
         int hi = ch ? hist_to_ent[(int)(ch - r->hist)] - 1 : -1;
+        if (hi >= 0 && !es[hi].cls_ent && es[hi].key && cmod < 0) { rent[id] = hi + 1; may[id] = 1; }
         if (hi >= 0 && !es[hi].cls_ent && es[hi].key && cmod >= 0 && ccls >= 0 && !alt && nm && !strstr(nm, "::") &&
             (is_builtin_class_name(nm) || is_builtin_module_name(nm) || is_builtin_exception_name(nm))) {
           nt_node_set_int((NodeTable *)nt, id, "cmx_mod", cmod + 1);
@@ -37030,6 +37076,7 @@ void elab_const_keys(Compiler *c) {
         int ai = alt ? hist_to_ent[(int)(alt - r->hist)] - 1 : -1;
         if (hi >= 0 && !es[hi].cls_ent && es[hi].key) {
           rent[id] = hi + 1;
+          may[id] = cmod < 0 && k == NK_ConstantReadNode && !lr_root_read(nt, id);
           /* (a module a conditional include or prepend brings: the read
              asks at run time whether the class holds it, emit_const_slot_read;
              where it does not, the constant later in the lookup, cmx_alt) */
@@ -37094,7 +37141,15 @@ void elab_const_keys(Compiler *c) {
       nt_const_id_set((NodeTable *)nt, kn, ei);
     }
   }
-  free(rent);
+  for (int id = 0; id < nt->count; id++) {
+    if (may[id] && lr_const_may_be_builtin(c, id, r->ckey[rent[id] - 1])) {
+      nt_node_set_int((NodeTable *)nt, id, "cmx_bi", 1);
+      elab_cmx_bi_marks++;
+    }
+    /* (a parent read as the class it names takes no entity) */
+    else if (may[id] && skip[id]) { r->cent[id] = 0; nt_const_id_set((NodeTable *)nt, id, -1); }
+  }
+  free(rent); free(may);
   r->slot_builds = -1;
   nt_version_bump_unnoted((NodeTable *)nt);
   free(ent); free(skip); anh_free(&vleaf);

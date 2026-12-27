@@ -29162,17 +29162,38 @@ static int call_ret_narrow_cls(Compiler *c, int id) {
   if (r.kind != RK_PTR || !ty_is_object(r.as_ty) || fr.kind != RK_PTR || !ty_is_object(fr.as_ty) || fr.as_ty == r.as_ty) return -1;
   return ty_object_class(r.as_ty);
 }
-void emit_builtin_new_vis_check(Compiler *c, int id, int cls, const LocalVar *vis, Buf *b) {
+static void emit_new_vis_at(Compiler *c, int id, int cls, int k, const LocalVar *g, int vis, int open, Buf *b) {
+  if (open && !cplan_new_vis_protected_open(c, id, cls, k)) buf_puts(b, "0");
+  else emit_vis_cell_eq(c, g, vis, b);
+}
+/* (open: only where the class that wrote the word lets the caller in) */
+static void emit_new_vis_eq(Compiler *c, int id, int cls, int vis, int open, Buf *b) {
+  const LocalVar *g = cplan_new_vis_cell(c, id, cls, 0), *up;
+  int last = 0;
+  for (int k = 1; (up = cplan_new_vis_cell(c, id, cls, k)); k++, g = up) {
+    buf_puts(b, "(");
+    emit_new_vis_at(c, id, cls, k - 1, g, vis, open, b);
+    buf_puts(b, " || (");
+    emit_vis_cell_eq(c, g, SP_VIS_ABOVE, b);
+    buf_puts(b, " && ");
+    last = k;
+  }
+  emit_new_vis_at(c, id, cls, last, g, vis, open, b);
+  for (int k = 1; cplan_new_vis_cell(c, id, cls, k); k++) buf_puts(b, "))");
+}
+void emit_builtin_new_vis_check(Compiler *c, int id, int cls, Buf *b) {
   const char *name = class_ruby_name(c, cls);
+  int open = 0;
   if (!name) name = c->classes[cls].name;
   buf_puts(b, "if (!(");
-  emit_vis_cell_eq(c, vis, SP_VIS_PUBLIC, b);
-  if (cplan_cmethod_protected_open(c, id, cls)) {
+  emit_new_vis_eq(c, id, cls, SP_VIS_PUBLIC, 0, b);
+  for (int k = 0; !open && cplan_new_vis_cell(c, id, cls, k); k++) open = cplan_new_vis_protected_open(c, id, cls, k);
+  if (open) {
     buf_puts(b, " || ");
-    emit_vis_cell_eq(c, vis, SP_VIS_PROTECTED, b);
+    emit_new_vis_eq(c, id, cls, SP_VIS_PROTECTED, 1, b);
   }
   buf_puts(b, ")) sp_raise_cls(\"NoMethodError\", ");
-  emit_vis_cell_eq(c, vis, SP_VIS_PRIVATE, b);
+  emit_new_vis_eq(c, id, cls, SP_VIS_PRIVATE, 0, b);
   buf_printf(b, " ? \"private method 'new' called for class %s\" : \"protected method 'new' called for class %s\"); ", name, name);
 }
 
@@ -29214,7 +29235,7 @@ int emit_guarded_builtin_new(Compiler *c, int id, TyKind slot, Buf *b) {
     emit_args_run(c, all, argc);
     free(all);
   } else if (argc) emit_args_run(c, argv, argc);
-  emit_builtin_new_vis_check(c, id, cls, vis, &pre);
+  emit_builtin_new_vis_check(c, id, cls, &pre);
   int ok = 1;
   if (slot == TY_UNKNOWN) emit_reading_no_value(c, id, emit_call_inner, &val);
   else ok = emit_empty_container_at_slot(c, id, slot, &val);

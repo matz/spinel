@@ -1,0 +1,23 @@
+false
+false
+false
+false
+false
+false
+false
+:own
+false
+false
+2
+[:tag, Integer]
+[:tag, NilClass]
+5
+[:tag, Object]
+[:tag, Own]
+3
+[Object, Negation, Kernel, BasicObject]
+[Own, Object, Negation, Kernel, BasicObject]
+true
+true
+true
+private method 'hidden' called for an instance of Integer

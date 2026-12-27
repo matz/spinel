@@ -1,0 +1,17 @@
+[:missing, :new, [1]]
+[:own, "Hash"]
+[:own, "Hash", 2, 3]
+[:own, "Taken", [:own, "Taken", 4]]
+private method 'new' called for class Skipped
+[:missing, :new]
+[:own, "Skipped", 5]
+private method 'new' called for class Late
+private method 'new' called for class Late
+private method 'new' called for class Late
+[:own, "Late", 1]
+[:own, "Late", [:own, "Late", 2]]
+private method 'new' called for class Object
+[:own, "Object", 6]
+[:own, "Taken", [:own, "Taken", [:own, "Taken", [:own, "Taken", [:own, "Taken", [:own, "Taken", [:own, "Taken", [:own, "Taken", 8]]]]]]]]
+true
+Array

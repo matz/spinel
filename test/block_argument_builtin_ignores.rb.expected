@@ -89,3 +89,10 @@ make
 []
 make
 7
+ArgumentError: tried to create Proc object without a block
+Proc
+Proc
+Proc
+1
+TypeError: no implicit conversion of Array into Proc
+TypeError: no implicit conversion of Integer into Proc

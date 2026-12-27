@@ -95,3 +95,13 @@ class Q
   def go = Integer("7", &make)
 end
 p Q.new.go
+# (proc(&x) of a value that is known only at run time: a Hash converts, an Array does not)
+def pick(i) = [nil, proc { 5 }, method(:puts), { a: 1 }, [1], 7][i]
+6.times do |i|
+  pr = proc(&pick(i))
+  p pr.class
+  p pr.call(:a) if i == 3
+  "a".upcase(&pick(i))
+rescue ArgumentError, TypeError => e
+  puts "#{e.class}: #{e.message}"
+end

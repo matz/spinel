@@ -4350,6 +4350,24 @@ static void an_user_attr_read_ty(Compiler *c, int id, const char *name, int argc
     *found = 1;
   }
 }
+/* What native class k's binding of `name` answers call id with argc arguments, TY_UNKNOWN where none takes them.
+   A splat's count is known only at run time (emit_poly_native_splat_arm): the answers of every binding of the name. */
+static TyKind an_native_answer_ty(Compiler *c, int id, int k, const char *name, int argc) {
+  int an; const int *av = nt_call_args(c->nt, id, &an);
+  if (!nt_argv_has_splat(c->nt, av, an)) {
+    int m = comp_native_method_find(c, k, name, argc, 0);
+    if (m < 0 || !native_takes(&c->native_methods[m], argc)) return TY_UNKNOWN;
+    return sp_streq(c->native_methods[m].ret, "self") ? ty_object(k) : native_spec_to_ty(c->native_methods[m].ret);
+  }
+  TyKind r = TY_UNKNOWN; int found = 0;
+  for (int i = 0; i < c->n_native_methods; i++) {
+    const NativeMethod *m = &c->native_methods[i];
+    if (m->class_id != k || m->kind != 0 || !sp_streq(m->name, name)) continue;
+    TyKind t = sp_streq(m->ret, "self") ? ty_object(k) : native_spec_to_ty(m->ret);
+    r = found ? ty_unify(r, t) : t; found = 1;
+  }
+  return r;
+}
 /* The return a user class gives `name` at this arity, unified over every class
    that defines it and the receiver of call `id` can hold (cls_fact_excludes,
    as comp_poly_candidates_at counts the dispatch's arms), or TY_UNKNOWN when
@@ -4375,12 +4393,8 @@ static TyKind an_user_read_ty(Compiler *c, int id, const char *name, int argc) {
         for (int k = 0; k < c->nclasses; k++) {
           if (!c->classes[k].is_native_class || cls_fact_excludes(c, recv, k)) continue;
           if (comp_native_binding_class(c, k, name) >= 0) {
-            int nmk = comp_native_method_find(c, k, name, argc, 0);
-            if (nmk >= 0 && native_takes(&c->native_methods[nmk], argc)) {
-              TyKind nr2 = sp_streq(c->native_methods[nmk].ret, "self")
-                            ? ty_object(k) : native_spec_to_ty(c->native_methods[nmk].ret);
-              r = found ? ty_unify(r, nr2) : nr2; found = 1;
-            }
+            TyKind nr2 = an_native_answer_ty(c, id, k, name, argc);
+            if (nr2 != TY_UNKNOWN) { r = found ? ty_unify(r, nr2) : nr2; found = 1; }
           }
         }
       }
@@ -4408,12 +4422,8 @@ static TyKind an_user_read_ty(Compiler *c, int id, const char *name, int argc) {
        wrote in Ruby on it as a class of the program does, below: the
        dispatch's arm is that def's, comp_native_binding_class) */
     if (c->classes[k].is_native_class && comp_native_binding_class(c, k, name) >= 0) {
-      int nmk = comp_native_method_find(c, k, name, argc, 0);
-      if (nmk >= 0 && native_takes(&c->native_methods[nmk], argc)) {
-        TyKind nr = sp_streq(c->native_methods[nmk].ret, "self")
-                      ? ty_object(k) : native_spec_to_ty(c->native_methods[nmk].ret);
-        r = found ? ty_unify(r, nr) : nr; found = 1;
-      }
+      TyKind nr = an_native_answer_ty(c, id, k, name, argc);
+      if (nr != TY_UNKNOWN) { r = found ? ty_unify(r, nr) : nr; found = 1; }
       continue;
     }
     if (live && !an_poly_class_live(c, k)) continue;
@@ -6709,12 +6719,8 @@ static int infer_poly_user_cands(Compiler *c, int id, const NodeTable *nt, const
     if (an_builtin_only) continue;
     if (c->classes[k].is_native_class && comp_native_binding_class(c, k, name) >= 0) {
       if (!c->classes[k].ctor_reachable) continue;
-      int nmk = comp_native_method_find(c, k, name, argc, 0);
-      if (nmk >= 0 && native_takes(&c->native_methods[nmk], argc)) {
-        TyKind nr = sp_streq(c->native_methods[nmk].ret, "self")
-                      ? ty_object(k) : native_spec_to_ty(c->native_methods[nmk].ret);
-        r = found ? ty_unify(r, nr) : nr; found = 1; nat_found = 1;
-      }
+      TyKind nr = an_native_answer_ty(c, id, k, name, argc);
+      if (nr != TY_UNKNOWN) { r = found ? ty_unify(r, nr) : nr; found = 1; nat_found = 1; }
       continue;
     }
     if (live && !an_poly_class_live(c, k)) continue;

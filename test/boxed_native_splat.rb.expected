@@ -1,0 +1,27 @@
+"a\n"
+"b,"
+"c"
+"\nd,"
+"e\n"
+0
+0
+"\nb,c\nd,e\nrest of it"
+nil
+"src0"
+"src1"
+"src2"
+"src1"
+"src2"
+2
+1
+"read0"
+"read1"
+wrong number of arguments (given 3, expected 0..2)
+no implicit conversion of Symbol into Integer
+"x\n"
+"src0"
+"x"
+nil
+"z"
+0
+["m\n", "n\n"]

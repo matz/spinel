@@ -967,7 +967,6 @@ static void emit_poly_native_arm_n(Compiler *c, int id, const char *name, const 
      other arguments in the array of them all */
   if (has_splat_arg && kwh < 0 && c->classes[k].instantiated) {
     const NativeMethod *rm = cplan_native_all_rest(c, nk, name);
-    if (!rm) return;
     Buf cb, all; memset(&cb, 0, sizeof cb); memset(&all, 0, sizeof all);
     int sp = stk >= 0 ? stk : atmp[0];
     if (argc > 1) {
@@ -984,6 +983,14 @@ static void emit_poly_native_arm_n(Compiler *c, int id, const char *name, const 
         else emit_boxed_repr(c, repr_rendered(c, atmp_ty[a], U->atmp_h && U->atmp_h[a]), tn, &all);
         buf_puts(&all, "); ");
       }
+    }
+    if (!rm) {   /* bindings of fixed counts: one is chosen by the length (`io.gets(*args)`) */
+      if (emit_poly_native_splat_arm(c, k, nk, name, tv, sp, tr, ret, plan_slot_oint(c, id, ret), is_setter_val, &cb)) {
+        buf_printf(b, " case %d: {%s%s break; }", k, all.p ? all.p : "", cb.p);
+        if (g_plan_check) pa_observe(PA_NATIVE, k, -1, TY_UNKNOWN, PC_SAME);
+      }
+      free(cb.p); free(all.p);
+      return;
     }
     if (sp_streq(rm->ret, "string?")) buf_puts(&cb, "sp_box_nullable_str_new(");
     buf_printf(&cb, "%s((%s *)_t%d.v.p, _t%d->len, _t%d->data)",
@@ -3129,9 +3136,10 @@ void poly_specials_n(Compiler *c, int id, const char *name, int argc, const int 
        itself (#9269) */
     int nk = comp_native_binding_class(c, k, name);
     if (nk >= 0) {
-      /* a splat goes to a binding that is all :rest, as the plan's arm and
-         its emission take it (`io.print(*parts)` on a boxed StringIO) */
-      if (has_splat_arg) ncand += kwh < 0 && c->classes[k].instantiated && cplan_native_all_rest(c, nk, name) != NULL;
+      /* a splat goes to a binding that is all :rest, or to the one of its count, as the plan's arm and
+         its emission take it (`io.print(*parts)`, `io.gets(*args)` on a boxed StringIO) */
+      if (has_splat_arg) ncand += kwh < 0 && c->classes[k].instantiated &&
+                                  (cplan_native_all_rest(c, nk, name) || emit_poly_native_splat_arm(c, k, nk, name, 0, 0, 0, TY_POLY, 0, 0, NULL));
       else if (c->classes[k].instantiated) {
         for (int n = kw_pos ? pos_argc : argc; n <= argc; n++) {
           int nmi = comp_native_method_find(c, nk, name, n, 0);

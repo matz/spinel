@@ -121,12 +121,14 @@ static const char *fx_embed_bytes(const char *path, size_t *len) {
 }
 
 /* realpath(path, NULL): for a path of the libraries in the binary, the
-   path with no "." and ".." when the table has it. A search asks for many
-   paths that do not exist, and access finds that in one system call. */
+   path with no "." and ".." when the table has it, as a file or as a
+   directory (a directory of $LOAD_PATH, for the feature that a require
+   finds in it). A search asks for many paths that do not exist, and
+   access finds that in one system call. */
 static char *fx_real_path(const char *path) {
   if (!fx_path_embedded(path)) return access(path, F_OK) ? NULL : realpath(path, NULL);
   const char *clean = fx_path_clean(path);
-  return fx_embed_find(clean) >= 0 ? strdup(clean) : NULL;
+  return fx_embed_find(clean) >= 0 || fx_embed_dir(clean) ? strdup(clean) : NULL;
 }
 
 #ifdef FX_RELOCATABLE

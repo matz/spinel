@@ -239,6 +239,11 @@ void sp_sigpipe_default(void);   /* SIGPIPE does nothing: a write raises Errno::
    fault just below `lo` is this stack growing past its end. Recorded per
    thread when the handler is armed. */
 extern SP_TLS char *sp_thread_stack_lo;
+/* The headroom the allocator keeps above `lo` on this thread's stack
+   (sp_stack_headroom_low); 0 means SP_STACK_MARGIN. A host that runs
+   Spinel code on stacks of its own sets lo and hi to the stack it switches
+   to, and this to what fits it: a 48 KB coroutine stack can't keep 64 KB. */
+extern SP_TLS size_t sp_thread_stack_margin;
 /* the PROT_NONE bytes below a fiber's usable stack, at f->stack */
 size_t sp_fiber_guard(void);
 /* The stack left above the running stack's guard is under SP_STACK_MARGIN

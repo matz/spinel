@@ -54,17 +54,18 @@ class I
   x = [@n, -> { private }[], -> { @n = 5; private }.call]
   p x
 end
-# A Hash key's hash runs between a kept literal and a later .call.
+# A Hash key's hash runs between a kept literal and a later .call: when it
+# raises, the later .call never runs, so its word does not apply.
 class HK
-  def hash
-    $seen = HK2.public_method_defined?(:g)
-    1
-  end
+  def hash = raise("key")
 end
 class HK2
   private
   key = HK.new
-  x = [-> { private }[], {key => 1}, -> { public }.call]
+  begin
+    x = [-> { private }[], {key => 1}, -> { public }.call]
+  rescue RuntimeError
+  end
   def g = 1
 end
-p $seen
+p HK2.private_method_defined?(:g)

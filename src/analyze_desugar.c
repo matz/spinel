@@ -11081,6 +11081,12 @@ static int cvb_names_proc(const NodeTable *nt, int n) {
   for (int a = 0; a < g_cvb_nalias; a++) if (sp_streq(cn, g_cvb_alias[a])) return 1;
   return 0;
 }
+/* The text of a Symbol or String literal n, else NULL. */
+static const char *cvb_sym_or_str(const NodeTable *nt, int n) {
+  NodeKind k = n >= 0 ? nt_kind(nt, n) : NK_NilNode;
+  if (k != NK_SymbolNode && k != NK_StringNode) return NULL;
+  return nt_str(nt, n, k == NK_SymbolNode ? "value" : "content");
+}
 /* May the program set a constant named nm, in any form (`O = Object`, `M::O ||= Object`, `O, X = ...`), or set
    one by a name it does not write out (`const_set`)? */
 static int cvb_may_set_const(const NodeTable *nt, const char *nm) {
@@ -11096,8 +11102,17 @@ static int cvb_may_set_const(const NodeTable *nt, const char *nm) {
       int t = nt_ref(nt, w, "target");
       if (t < 0 || !nt_str(nt, t, "name") || sp_streq(nt_str(nt, t, "name"), nm)) return 1;
     }
-  NT_FOREACH_KIND(nt, NK_CallNode, cl)
-    if (nt_str(nt, cl, "name") && sp_streq(nt_str(nt, cl, "name"), "const_set")) return 1;
+  NT_FOREACH_KIND(nt, NK_CallNode, cl) {
+    const char *cn = nt_str(nt, cl, "name");
+    if (!cn || sp_streq(cn, "const_set")) return 1;
+    /* (`Object.send(:const_set, :O, Object)`, and a send whose method name is not written out) */
+    if (sp_streq(cn, "send") || sp_streq(cn, "__send__") || sp_streq(cn, "public_send")) {
+      int an = 0;
+      const int *av = nt_call_args(nt, cl, &an);
+      const char *sv = cvb_sym_or_str(nt, an > 0 ? av[0] : -1);
+      if (!sv || sp_streq(sv, "const_set")) return 1;
+    }
+  }
   return 0;
 }
 /* Does the constant reference n surely name a namespace other than Object: a constant whose name is not Object,
@@ -11151,12 +11166,6 @@ static int cvb_proc_may_define(const NodeTable *nt, const char *nm) {
   g_cvb_proc_known |= (1u << (2 * slot)) | ((unsigned)ans << (2 * slot + 1));
   return ans;
 }
-/* The text of a Symbol or String literal n, else NULL. */
-static const char *cvb_sym_or_str(const NodeTable *nt, int n) {
-  NodeKind k = n >= 0 ? nt_kind(nt, n) : NK_NilNode;
-  if (k != NK_SymbolNode && k != NK_StringNode) return NULL;
-  return nt_str(nt, n, k == NK_SymbolNode ? "value" : "content");
-}
 /* Does the program define or alias a method named mk (the literal's `proc` or `lambda`) anywhere? depth bounds the
    alias chain it follows. */
 static int cvb_own_maker_at(const NodeTable *nt, const char *mk, int depth);
@@ -11184,7 +11193,21 @@ static int cvb_own_maker_at(const NodeTable *nt, const char *mk, int depth) {
       if (!sv) continue;
       cn = sv; av++; an--;
     }
-    if (!cn || (!sp_streq(cn, "define_method") && !sp_streq(cn, "alias_method") && !sp_streq(cn, "define_singleton_method"))) continue;
+    if (!cn) continue;
+    if (!sp_streq(cn, "define_method") && !sp_streq(cn, "alias_method") && !sp_streq(cn, "define_singleton_method")) {
+      /* (an accessor or a delegator makes a method of each name it is given: `attr_reader :proc` in
+         `class << self`; one with a name it does not write out may make mk) */
+      static const char *const makers[] = { "attr_reader", "attr_accessor", "attr", "def_delegator", "def_delegators",
+                                            "def_instance_delegator", "def_instance_delegators", "def_single_delegator",
+                                            "def_single_delegators" };
+      int acc = 0;
+      for (size_t q = 0; q < sizeof makers / sizeof *makers && !acc; q++) acc = sp_streq(cn, makers[q]);
+      for (int i = 0; acc && i < an; i++) {
+        const char *sv = cvb_sym_or_str(nt, av[i]);
+        if (!sv || sp_streq(sv, mk)) return 1;
+      }
+      continue;
+    }
     const char *v = cvb_sym_or_str(nt, an > 0 ? av[0] : -1);
     if (v && sp_streq(cn, "alias_method") && sp_streq(v, mk)) {
       if (cvb_kernel_maker(nt, cvb_sym_or_str(nt, an > 1 ? av[1] : -1), depth)) continue;
@@ -11212,8 +11235,9 @@ static int cvb_called_block(const NodeTable *nt, int st, int *lam) {
   if (blk < 0 || nt_ref(nt, blk, "parameters") >= 0) return -1;
   int word = 0;
   if (!cvb_scan(nt, nt_ref(nt, blk, "body"), &word) || !word) return -1;
-  /* (`.call` keeps its old rule; `[]` and `.yield` stay as written where the program may give Proc its own) */
-  if (!sp_streq(cn, "call") && cvb_proc_may_define(nt, cn)) return -1;
+  /* (each form stays as written where the program may give Proc its own method of the name, which runs instead of
+     the literal: `class Proc; def call(*)`) */
+  if (cvb_proc_may_define(nt, cn)) return -1;
   /* (...and where the program has its own proc or lambda, which `proc { private }[]` may call instead of
      Kernel's: `def self.proc`) */
   if (!sp_streq(cn, "call") && blk != r && cvb_own_maker(nt, nt_str(nt, r, "name"))) return -1;

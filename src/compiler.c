@@ -9227,9 +9227,10 @@ const char *comp_super_name(Compiler *c, int parent, const Scope *s) {
   /* The nearest ancestor that defines the method decides: its own clone when
      it yields, else its plain method. Asking the chain for the clone found a
      grandparent's and skipped a parent that overrides without yielding
-     (CodeRabbit on #4996). */
+     (CodeRabbit on #4996). One lowered since to take its block as a proc is
+     a function of its own, which the super calls as any other call does. */
   int bm = call_target(c, -1, parent, base, CT_REACH | (s->is_cmethod ? CT_CMETHOD : 0), NULL);
-  return bm >= 0 && c->scopes[bm].pf_clone ? name : base;
+  return bm >= 0 && c->scopes[bm].pf_clone && c->scopes[bm].yields ? name : base;
 }
 
 /* The sp_poly_enum_proc op for a block-carrying Enumerable name, or NULL.

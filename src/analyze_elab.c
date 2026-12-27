@@ -14539,12 +14539,13 @@ static void lr_late_make(Compiler *c) {
     ElabWindow w;
     for (int k = 0; k < n && k < 8; k++) {
       int conv = nt_implied_conversion(rows[k].name) != NULL, text = is_to_s_name(rows[k].name) || is_inspect_name(rows[k].name);
-      LrVers *x = conv || text ? lr_vers(r, rows[k].name) : NULL;
+      const char *op = conv ? NULL : nt_str(c->nt, id, "binary_operator");   /* (`x op= v` calls op as a call does) */
+      LrVers *x = conv || text || (op && sp_streq(op, rows[k].name)) ? lr_vers(r, rows[k].name) : NULL;
       for (int h = x ? x->first : -1; h >= 0 && x->pend; h = r->hist[h].nlink) {
         LrHist *y = &r->hist[h];
         if (y->late != 1) continue;
         /* (a reopened builtin's text, Module's and Class's to_s, is found along the builtin's chain) */
-        if (!conv && y->a >= 0 && c->classes[y->a].is_builtin_const) continue;
+        if (text && y->a >= 0 && c->classes[y->a].is_builtin_const) continue;
         int before = conv && lr_hist_removes(y) ? 1 : lr_call_before(c, y, id, conv, &win, &w);
         if (before < 0) break;
         if (before) { y->late = x->late = 2; x->pend--; }
@@ -21092,8 +21093,10 @@ static void lr_rta_extents(LrRta *t) {
     if (e->bind < 0 || t->hn[e->hist] != 1 || r->hist[e->hist].n != 1) continue;
     if (!ncall) {
       ncall = sp_xcalloc((size_t)r->nnames + 1, sizeof *ncall);
-      NT_FOREACH_KIND(t->c->nt, NK_CallNode, id) {
-        const char *nm[2];
+      for (int id = 0; id < t->c->nt->count; id++) {
+        NodeKind k = nt_kind(t->c->nt, id);
+        if (k != NK_CallNode && !nt_is_op_write_kind(k)) continue;
+        const char *nm[CALL_NAMES_MAX];
         for (int q = call_node_names(t->c, id, nm) - 1; q >= 0; q--) {
           int x = nm[q] ? lr_name_ix(r, nm[q]) : -1;
           if (x >= 0) ncall[x]++;
@@ -21996,11 +21999,11 @@ static int lr_int_cmp(const void *a, const void *b) { return *(const int *)a - *
    statement lists: a call a pass appended is read as an original one is. */
 static void lr_calls_scan(Compiler *c, LoadRecord *r) {
   for (int id = r->cfirst_done; id < r->n; id++) {
-    if (nt_kind(c->nt, id) != NK_CallNode) continue;
+    if (nt_kind(c->nt, id) != NK_CallNode && !nt_is_op_write_kind(nt_kind(c->nt, id))) continue;
     int at = r->at[id];
     if (at >= 0 && (r->bits[id] & LR_LATE)) continue;   /* (a call in a method body or a kept block runs after code of the program's) */
     int st = at >= 0 && r->st[at].region == 0 ? at : -1;
-    const char *nm[2];
+    const char *nm[CALL_NAMES_MAX];
     int n = call_node_names(c, id, nm);
     for (int q = 0; q < n; q++) {
       if (!nm[q]) continue;
@@ -22779,8 +22782,8 @@ int elab_class_mixins_before(Compiler *c, int cls, int id) {
            unless the body never runs */
         const char *nm = nt_str(c->nt, d, "name");
         for (int k = 0; k < r->n && bound > from.seq; k++) {
-          if (nt_kind(c->nt, k) != NK_CallNode || !(r->bits[k] & LR_LATE)) continue;
-          const char *cn[2];
+          if ((nt_kind(c->nt, k) != NK_CallNode && !nt_is_op_write_kind(nt_kind(c->nt, k))) || !(r->bits[k] & LR_LATE)) continue;
+          const char *cn[CALL_NAMES_MAX];
           int nn = call_node_names(c, k, cn), hit = 0;
           for (int q = 0; q < nn && !hit; q++) hit = cn[q] && sp_streq(cn[q], nm);
           /* (a send of a name the run gives may be a call of this one: counted where its receiver may be the
@@ -23370,10 +23373,15 @@ static void lr_readers_from(Compiler *c, LoadRecord *r, int from) {
   LrHolders hd;
   lr_holders_make(c, &hd);
   for (int id = from; id < r->n; id++) {
+    const char *op = nt_is_op_write_kind(nt_kind(nt, id)) ? nt_str(nt, id, "binary_operator") : NULL;
+    if (op) {   /* (`x op= v`: a call of op on what x holds) */
+      lr_reader_add(r, op, id, RD_ANY, -2, 0, 0);
+      lr_reader_add(r, op, id, RD_ANY, -2, 1, 0);
+    }
     if (nt_kind(nt, id) != NK_CallNode) continue;
     /* (its name, and the one a Method's maker or a send of a literal name
        takes, as the call plan binds it) */
-    const char *keys[2];
+    const char *keys[CALL_NAMES_MAX];
     int nk = call_node_names(c, id, keys);
     int recv = nt_ref(nt, id, "receiver");
     NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_SelfNode;

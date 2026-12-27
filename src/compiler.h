@@ -780,6 +780,8 @@ typedef struct {
                         yield answers poly, so everything it feeds widens with
                         it and one body serves every call site (#3399). */
   int is_lowered_yield; /* self-recursive yield method lowered to &block (sp_Proc) form */
+  int entry_yields;     /* a yielding version an entry runs: spliced there once, its yield a call on the entry's block
+                           parameter for every caller's block */
   int ctor_cycle;       /* a yielding initialize on a cycle of `new` sites that
                            splice it, or a yielding method on such a cycle
                            (mark_ctor_cycles): its strongly connected

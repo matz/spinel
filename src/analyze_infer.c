@@ -15806,6 +15806,12 @@ static int infer_yield_node(Compiler *c, int id, const NodeTable *nt, NodeKind n
   if (ymi >= 0 && ymi < c->nscopes && c->scopes[ymi].is_lowered_yield) { *out = TY_POLY; return 1; }
   /* (the sites' blocks decide it below, and an edit anywhere can add or change a site) */
   imemo_dep_edits();
+  /* A version an entry runs is spliced there once, for the blocks of every
+     caller: poly, unless they all answer one type. */
+  if (ymi >= 0 && ymi < c->nscopes && c->scopes[ymi].entry_yields) {
+    TyKind bt = method_block_value(c, ymi);
+    if (bt == TY_POLY || ty_is_nil_void_or_unknown(bt) || yield_value_diverges(c, ymi)) { *out = TY_POLY; return 1; }
+  }
   /* When the block value diverges across call sites (string block at one,
      int at another) AND this yield is the value of an assignment (its result
      flows into a LOCAL), the local settles its type from the first site and

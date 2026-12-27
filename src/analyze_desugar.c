@@ -2042,10 +2042,12 @@ static int yic_defines_block_given(const NodeTable *nt, int id) {
    that method's (emit_kernel_fn asks the self chain), so no closure's call
    is rewritten and each is left to codegen as before. */
 static int yic_program_defines_block_given(const NodeTable *nt) {
+  /* (keyed on the node count too: a class_eval string's nodes, grafted
+     later, can hold a def) */
   static const NodeTable *seen;
-  static int answer;
-  if (seen == nt) return answer;
-  seen = nt; answer = 0;
+  static int seen_count, answer;
+  if (seen == nt && seen_count == nt->count) return answer;
+  seen = nt; seen_count = nt->count; answer = 0;
   for (int id = 0; id < nt->count && !answer; id++)
     if (yic_defines_block_given(nt, id)) answer = 1;
   return answer;
@@ -75056,6 +75058,7 @@ static int pdl_reads_earlier_default_local(const NodeTable *nt, const int *ps, i
     if (nn && pdl_body_reads(nt, v, names, nn)) return 1;
     int n0 = nn;
     pdl_collect_writes(nt, v, names, 64, &nn);
+    if (nn == 64) return 1;   /* the list is full: a later write may be missing */
     for (int j = n0; j < nn; ) {
       int is_param = 0;
       for (int q = 0; q < np && !is_param; q++) {

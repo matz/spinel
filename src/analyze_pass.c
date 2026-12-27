@@ -21650,7 +21650,12 @@ static int widen_elem_literal_sources(Compiler *c, int r, TyKind elem, int depth
     int en = 0; const int *ev = nt_arr(nt, lit, "elements", &en);
     for (int e = 0; e < en; e++) {
       int el = nt_kind(nt, ev[e]) == NK_AssocNode ? nt_ref(nt, ev[e], "value") : ev[e];
-      if (el < 0 || nt_kind(nt, el) == NK_AssocSplatNode) continue;
+      if (el < 0) continue;
+      /* (a `**h` brings h's values, as a splat its operand's elements) */
+      if (nt_kind(nt, el) == NK_AssocSplatNode) {
+        if (nt_ref(nt, el, "value") >= 0) ch |= widen_boxed_elem_sources(c, nt_ref(nt, el, "value"), elem, depth + 1);
+        continue;
+      }
       if (nt_kind(nt, el) == NK_SplatNode) {
         ch |= widen_boxed_elem_sources(c, nt_ref(nt, el, "expression"), elem, depth + 1);
         continue;
@@ -23137,17 +23142,22 @@ static int widen_kwrest_arg_arrays(Compiler *c, Scope *m, int kwh) {
   const int *el = nt_arr(nt, kwh, "elements", &en);
   for (int e = 0; e < en; e++) {
     int key = nt_ref(nt, el[e], "key"), val = nt_ref(nt, el[e], "value");
-    if (val < 0) continue;
     if (nt_kind(nt, el[e]) == NK_AssocSplatNode) {
-      if (need != TY_UNKNOWN) ch |= widen_boxed_elem_sources(c, val, need, 0);
+      /* an anonymous `**` hands on what the caller's own callers gave it: the store is recorded there for them */
+      Scope *es = val < 0 ? comp_scope_of(c, el[e]) : NULL;
+      LocalVar *ek = es && es->kwrest_idx >= 0 && es->pnames[es->kwrest_idx] ? scope_local(es, es->pnames[es->kwrest_idx]) : NULL;
+      if (val < 0 && (!ek || ek->rbs_seeded)) continue;
+      if (need != TY_UNKNOWN) ch |= ek ? fold_store_kind(&ek->rest_elem_store, need) : widen_boxed_elem_sources(c, val, need, 0);
       for (int i = 0; i < m->nparams; i++) {
         LocalVar *p = i != m->kwrest_idx && i != m->rest_idx && m->pnames[i] && callee_has_kwarg(c, m, m->pnames[i])
                       ? scope_local(m, m->pnames[i]) : NULL;
         if (p && !p->rbs_seeded && p->type == TY_POLY && p->boxed_known_elem != TY_UNKNOWN)
-          ch |= widen_boxed_elem_sources(c, val, p->boxed_known_elem, 0);
+          ch |= ek ? fold_store_kind(&ek->rest_elem_store, p->boxed_known_elem)
+                   : widen_boxed_elem_sources(c, val, p->boxed_known_elem, 0);
       }
       continue;
     }
+    if (val < 0) continue;
     const char *kn = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
     if (need != TY_UNKNOWN && !(kn && callee_has_kwarg(c, m, kn))) ch |= widen_boxed_array_sources(c, val, need, 0);
   }

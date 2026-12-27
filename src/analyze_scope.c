@@ -21579,24 +21579,34 @@ int pivs_arr_stores_widened(Compiler *c) { return c->pivs ? c->pivs->arr_stores_
 /* 1 when an Array parameter's store waited for the re-narrow, which is
    still to decide it (pivs_settle_hash_stores) */
 int pivs_arr_stores_pending(Compiler *c) { return c->pivs && c->pivs->arr_stores_held && !c->pivs->stores_settled; }
-/** @brief Infer ivar types, including writes through uniquely resolved boxed attr-writer families. */
-int infer_ivar_types(Compiler *c) {
-  const NodeTable *nt = c->nt;
-  int changed = 0;
-  NilWrites nilw = {0};
-  StructAsetIx aset = {0};
-  if (c->pivs) c->pivs->sweep++;
-  /* a subclass of an Array, a Hash or a builtin exception that keeps some
-     ivars in the object-keyed map, as its builtin's reopening does
-     (desugar_builtin_ivars' biv_shared): its instances' names live in the
-     map as a computed set's do */
-  for (int k = 0; k < c->nclasses; k++) {
-    int dn = c->classes[k].def_node;
-    if (dn >= 0 && nt_pass_flag(nt, dn, NT_PF_BIV_SHARED) && !c->classes[k].computed_ivar_set) {
-      c->classes[k].computed_ivar_set = 1;
-      changed = 1;
-    }
+static int ivar_toplevel_track(Compiler *c, int *changed) {
+  int old_nc = c->nclasses;
+  int cid = comp_toplevel_class_make(c);
+  if (c->nclasses != old_nc) *changed = 1;
+  return cid;
+}
+
+static int ivar_intern_track(ClassInfo *ci, const char *nm, int side, int *changed) {
+  int old_ni = ci->nivars;
+  int iv = comp_ivar_intern(ci, nm, side);
+  if (ci->nivars != old_ni) *changed = 1;
+  return iv;
+}
+
+static void ivar_apply_attr_write(Compiler *c, int cid, const char *ivname,
+                                  int val_node, TyKind vt, NilWrites *nilw, int *changed) {
+  ClassInfo *ci = &c->classes[cid];
+  int iv = comp_ivar_index(ci, ivname);
+  if (iv < 0 || class_ivar_pin_holds(c, ci, ivname, vt)) return;
+  if (vt == TY_NIL) {
+    if (nilw) nil_write_note(nilw, cid, ci->ivars[iv]);
+    return;
   }
+  TyKind merged = ty_unify(ci->ivar_types[iv], empty_container_write(c, val_node, vt, ci->ivar_types[iv]));
+  if (merged != ci->ivar_types[iv]) { ivar_set_type(ci, iv, merged); *changed = 1; }
+}
+
+static int iiv_ensure_cache(const NodeTable *nt, const int **out_ids) {
   static struct {
     const NodeTable *nt;
     NtStamp st;
@@ -21619,10 +21629,9 @@ int infer_ivar_types(Compiler *c) {
       if (!keep && k == NK_CallNode) {
         const char *cn = nt_str(nt, id, "name");
         if (cn) {
-          const char *sb = NULL;
           keep = sp_streq(cn, "instance_variable_set") || is_store_alias(cn) ||
                  is_hash_merge_bang(cn) || sp_streq(cn, "replace") ||
-                 (nt_ref(nt, id, "receiver") >= 0 && (sb = setter_base(cn)) != NULL);
+                 (nt_ref(nt, id, "receiver") >= 0 && setter_base(cn) != NULL);
         }
       }
       if (!keep) continue;
@@ -21639,422 +21648,443 @@ int infer_ivar_types(Compiler *c) {
     iiv_cache.count = nt->count;
     iiv_cache.edits = nt->edits;
   }
-  for (int ii = 0; ii < iiv_cache.n; ii++) {
-    int id = iiv_cache.ids[ii];
-    const char *ty = nt_type(nt, id);
+  *out_ids = iiv_cache.ids;
+  return iiv_cache.n;
+}
+
+/* A top-level method that only READS an ivar (never assigned anywhere)
+   gets no slot from the write pass and none from register_locals (which
+   interns reads only for a real class scope), so the read can't be
+   lowered. An unassigned ivar is always nil in Ruby: register a slot for
+   it in the Toplevel pseudo-class (or the enclosing class body), leaving
+   its type unpinned so it stays a nil-valued poly.
+   A multiple assignment's target too: `@a, @b = pair` at the top level
+   wrote a slot nothing had registered. */
+static void infer_ivar_read_or_target(Compiler *c, int id, NodeKind ty_k, int *changed) {
+  const NodeTable *nt = c->nt;
+  Scope *s = comp_scope_of(c, id);
+  /* (register_locals lays out the reads and targets of a class's own
+     scopes, but not the targets of a block instance_eval/exec rebinds) */
+  if (s->class_id >= 0 && !(ty_k == NK_InstanceVariableTargetNode && ie_class_of(c, id) != -1)) return;
+  const char *nm = nt_str(nt, id, "name");
+  if (!nm) return;
+  /* the object it names (ivar_node_classes): an instance_eval block's
+     read is its receiver's, which lays out only the ivars written to
+     it (a read of another is nil), and its multiple assignment
+     target is a write to it */
+  if (ie_pending_node(c, id)) return;  /* (its receiver's class is next round's) */
+  int cl[64], side, n = 0;
+  if (ty_k == NK_InstanceVariableTargetNode) n = ivar_node_classes(c, id, cl, 64, &side, NULL);
+  else {
+    int cid;
+    side = holder_ivar_side(c, id, &cid);
+    if (side && cid >= 0) cl[n++] = cid;
+  }
+  if (side == IVS_INST && ty_k == NK_InstanceVariableReadNode) return;
+  if (!n && ie_class_of(c, id) < -1) return;   /* (a boxed receiver whose classes are not known) */
+  if (!n) {
+    cl[n++] = ivar_toplevel_track(c, changed);
+    side = IVS_CLASS;
+  }
+  for (int q = 0; q < n; q++)
+    ivar_intern_track(&c->classes[cl[q]], nm, side, changed);
+}
+
+static TyKind infer_ivar_op_write_type(Compiler *c, ClassInfo *ci, int iv, const char *nm,
+                                       int id, TyKind vt) {
+  const NodeTable *nt = c->nt;
+  const char *op = nt_str(nt, id, "binary_operator");
+  TyKind slot = ci->ivar_types[iv];
+  /* `@x |= v`, `&=`, `^=` on a slot nothing has typed yet: the slot is nil
+     there, and NilClass#| answers true, #& false, #^ v's truthiness -- not
+     an Integer. Taking v's type made it an int slot, and `nil | 256` ORed
+     the nil sentinel's bits into a large negative number (#5470). `<<=`
+     and `>>=` the same: nil has no shift, and the int slot shifted the
+     sentinel where CRuby raises NoMethodError. */
+  if (slot == TY_UNKNOWN && !class_ivar_pinned(ci, nm) && op && is_int_bit_op(op))
+    vt = TY_POLY;
+  /* For operator-write (@b += rhs), vt is the RHS type, not the result type.
+     When the slot holds a user object, the result is the method's return type. */
+  if (ty_is_object(slot)) {
+    int cid2 = ty_object_class(slot);
+    int mi2 = op ? call_target(c, id, cid2, op, 0, NULL) : -1;
+    vt = (mi2 >= 0 && c->scopes[mi2].ret != TY_UNKNOWN) ? c->scopes[mi2].ret : slot;
+  }
+  /* An Array slot's `*= n` repeats it, and `|=` `&=` `-=` `+=` with an
+     array of its own kind combine two of them: the result is the slot's
+     own array type. Unifying the RHS instead made `@a *= 2` an Integer
+     write, boxed the slot, and every `|=` on it went to the integer
+     bit operator (#4833). */
+  else if (ty_is_array(slot) || slot == TY_POLY_ARRAY) {
+    if (op && ((sp_streq(op, "*") && vt == TY_INT) ||
+               ((sp_streq(op, "|") || sp_streq(op, "&") || sp_streq(op, "-") ||
+                 sp_streq(op, "+")) && vt == slot)))
+      vt = slot;
+  }
+  /* `@x **= e` on an Integer slot: the power's own result, a boxed value
+     where the exponent may be negative */
+  if (slot == TY_INT && vt == TY_INT)
+    vt = infer_op_assign_type(c, TY_INT, id);
+  /* A numeric slot's arithmetic op-write (+ - * / % **) answers the two
+     operands' promotion, as a local's does (infer_op_assign_type):
+     `@wins = 0.0` bumped by `@wins += 1` stays a Float. Unifying the
+     Integer operand instead boxed the slot and every read of it. A shift
+     or bitwise op-write keeps the operand's type: a Float has none of
+     those methods, and its boxed slot raises NoMethodError as CRuby does. */
+  else if (ty_is_numeric(slot) && (ty_is_numeric(vt) || vt == TY_POLY) && is_arith_op(op))
+    vt = infer_op_assign_type(c, slot, id);
+  /* A Time slot's `+= n` / `-= n` with a numeric operand answers a Time
+     (Time + Integer / Float); unifying the RHS boxed the slot to poly
+     and `@t.hour` after it had no arm (the logger gem's Period). */
+  else if (slot == TY_TIME && op && is_add_sub(op) && ty_is_numeric(vt))
+    vt = TY_TIME;
+  return vt;
+}
+
+static void infer_ivar_direct_write(Compiler *c, int id, NodeKind ty_k, NilWrites *nilw, int *changed) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int vnode = nt_ref(nt, id, "value");
+  TyKind vt = infer_type(c, vnode);
+  /* A nil write doesn't pin the ivar type, but it can box it (see
+     nil_write_type). `@a = @b = nil`: the chain writes nil to every
+     target; don't let the inner slot's unified type (from its other
+     writes) pin this ivar. */
+  int nil_write = ty_k != NK_InstanceVariableOperatorWriteNode &&
+                  (vt == TY_NIL || comp_nil_chain_bottom(nt, vnode) >= 0);
+  /* `@prev = prev` from a `prev = nil` parameter no call supplies
+     writes the nil it always is; the parameter itself stays boxed. Not
+     inside an instance_eval/exec block (one receiver class or several),
+     whose writes the receiver's class takes */
+  if (!nil_write && ty_k == NK_InstanceVariableWriteNode && vt == TY_POLY && ie_class_of(c, id) == -1 &&
+      nil_param_read(c, vnode)) {
+    nil_write = 1; vt = TY_NIL;
+  }
+  if (vt == TY_POLY && ivar_nullable_int_ternary(c, vnode) == TY_INT) vt = TY_INT;
+  Scope *s = comp_scope_of(c, id);
+  if (!nm || ie_pending_node(c, id)) return;
+  /* the object the write stores into (holder_ivar_side): an instance in
+     an instance method or of an instance_eval/exec block's receiver
+     (Phlex's `object.instance_exec { @content = block }` in `self.new`),
+     the class itself in a class method or a class or module body (with
+     the blocks written there), main at the top level */
+  int cls_id2, side = holder_ivar_side(c, id, &cls_id2);
+  /* a method's own ivar: its transplanted copies write their classes' */
+  int own = cls_id2 >= 0 && cls_id2 == s->class_id;
+  if (nil_write) {
+    nil_write_note(nilw, cls_id2 >= 0 ? cls_id2 : c->toplevel_class, nm);
+    /* a class body's `@x = nil` declares the class-level slot (a setting
+       an accessor answers until a write: `class << self; attr_accessor
+       :engine; end` reads civ_, and the slot was never declared) */
+    if (cls_id2 >= 0 && side == IVS_CLASS)
+      ivar_intern_track(&c->classes[cls_id2], nm, IVS_CLASS, changed);
+    /* the transplanted copies of this method (see below) */
+    if (own && s->def_node >= 0) {
+      for (int si = comp_def_newest(c, s->def_node); si >= 0; si = comp_def_older(c, si)) {
+        Scope *ts = &c->scopes[si];
+        if (ts->class_id == s->class_id || ts->class_id < 0) continue;
+        nil_write_note(nilw, ts->class_id, nm);
+      }
+    }
+    return;
+  }
+  if (vt == TY_NIL) return;
+  /* An instance_eval/exec block on a poly receiver writes each class it
+     can be. */
+  int pk[64], pside, poly, npk = ivar_node_classes(c, id, pk, 64, &pside, &poly);
+  if (poly) {
+    /* (a boxed receiver whose classes are not known has no class to write) */
+    for (int q = 0; ty_k != NK_InstanceVariableOperatorWriteNode && q < npk; q++) {
+      ClassInfo *pci = &c->classes[pk[q]];
+      int piv = ivar_intern_track(pci, nm, pside, changed);
+      if (class_ivar_pinned(pci, nm) || pci->ivar_int_table[piv]) continue;
+      TyKind pvt = empty_container_write(c, vnode, vt, pci->ivar_types[piv]);
+      TyKind pm = ty_unify(pci->ivar_types[piv], pvt);
+      if (pm != pci->ivar_types[piv]) { ivar_set_type(pci, piv, pm); *changed = 1; }
+    }
+    if (ty_k != NK_InstanceVariableOperatorWriteNode || !npk) return;
+  }
+  if (cls_id2 < 0) {
+    /* Top-level method: track ivars in the Toplevel pseudo-class */
+    cls_id2 = ivar_toplevel_track(c, changed);
+    side = IVS_CLASS;
+  }
+  ClassInfo *ci = &c->classes[cls_id2];
+  int iv = ivar_intern_track(ci, nm, side, changed);
+  if (ty_k == NK_InstanceVariableOperatorWriteNode)
+    vt = infer_ivar_op_write_type(c, ci, iv, nm, id, vt);
+  else
+    vt = empty_container_write(c, vnode, vt, ci->ivar_types[iv]);
+  /* A narrowed int table is pinned: its own write reads TY_POLY_ARRAY,
+     and the two array kinds unify to the plain poly SCALAR -- re-deriving
+     it here would replace the narrowed type with something strictly
+     worse, and a parameter bound from `@t[k][j]` would take poly for
+     good (parameters only widen). */
+  if (!class_ivar_pin_holds(c, ci, nm, vt) && !ci->ivar_int_table[iv]) {
+    TyKind merged = ivar_merge_with_write(ci->ivar_types[iv], vt);
+    if (merged != ci->ivar_types[iv]) { ivar_set_type(ci, iv, merged); *changed = 1; }
+  }
+  /* Propagate to transplanted copies (module included into a class).
+     Body nodes still point to the module scope, so cls_id2 is the module.
+     Any scope sharing the same def_node but with a different class_id is
+     a transplanted copy that must see the same ivar type. */
+  if (own && s->def_node >= 0) {
+    int sdef = s->def_node;
+    int orig_cid = s->class_id;
+    for (int si = comp_def_newest(c, sdef); si >= 0; si = comp_def_older(c, si)) {
+      Scope *ts = &c->scopes[si];
+      if (ts->class_id == orig_cid || ts->class_id < 0) continue;
+      ClassInfo *tc = &c->classes[ts->class_id];
+      if (class_ivar_pinned(tc, nm)) continue;
+      int tiv = ivar_intern_track(tc, nm, ts->is_cmethod ? IVS_CLASS : IVS_INST, changed);
+      if (tc->ivar_int_table[tiv]) continue;
+      TyKind tmerged = ivar_merge_with_write(tc->ivar_types[tiv], vt);
+      if (tmerged != tc->ivar_types[tiv]) { ivar_set_type(tc, tiv, tmerged); *changed = 1; }
+    }
+  }
+}
+
+static void infer_ivar_super_set(Compiler *c, int id, NodeKind ty_k, NilWrites *nilw, int *changed) {
+  const NodeTable *nt = c->nt;
+  Scope *ss = comp_scope_of(c, id);
+  if (!ss || !ss->is_cmethod || ss->class_id < 0 || !ss->name) return;
+  const Scope *st = comp_super_site(c, ss);
+  const char *un = comp_super_name(c, cplan_super_start(c, st), st);
+  if (!un || !sp_streq(un, "instance_variable_set")) return;
+  if ((BsuperArm)cplan_user(c, id).bsuper != BSUP_IVAR_SET) return;
+  if (!c->bivar_table) { c->bivar_table = 1; *changed = 1; }
+  TyKind vt = TY_POLY;
+  if (ty_k == NK_SuperNode) {
+    int sargs = nt_ref(nt, id, "arguments"), san = 0;
+    const int *sav = sargs >= 0 ? nt_arr(nt, sargs, "arguments", &san) : NULL;
+    if (san == 2 && sav) vt = infer_type(c, sav[1]);
+  }
+  else if (ss->nparams >= 2 && ss->pnames[1]) {
+    LocalVar *lv = scope_local(ss, ss->pnames[1]);
+    if (lv && lv->type != TY_UNKNOWN) vt = lv->type;
+  }
+  if (vt == TY_UNKNOWN) vt = TY_POLY;
+  int all_cls = ss->class_id == comp_core_class(c, CORE_MODULE) ||
+                ss->class_id == comp_core_class(c, CORE_CLASS_REOPEN);
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!all_cls && k != ss->class_id && !is_descendant(c, k, ss->class_id)) continue;
+    ClassInfo *ck = &c->classes[k];
+    for (int iv = 0; iv < ck->nivars; iv++) {
+      const char *fn = ck->ivars[iv];
+      if (!fn || fn[0] != '@' || !comp_ivar_on(ck, iv, IVS_CLASS)) continue;
+      if (vt == TY_NIL) nil_write_note(nilw, k, fn);
+      else if (!class_ivar_pinned(ck, fn)) {
+        TyKind merged = ivar_merge_with_write(ck->ivar_types[iv], vt);
+        if (merged != ck->ivar_types[iv]) { ivar_set_type(ck, iv, merged); *changed = 1; }
+      }
+    }
+  }
+}
+
+/* Poly/unknown receiver -- e.g. `cell` read from a poly array/hash
+   (`@cells.each_value { |cell| cell.neighbours = ... }`). The static
+   class is unknown, but if exactly ONE effective attr-writer family
+   owns a matching ivar, attribute the write to that family. Inherited
+   writers are copied onto every subclass, so count the highest class
+   whose effective writer is still an attribute, not each copy. An
+   explicit writer method breaks the family: call_target keeps
+   that override out of the synthesized-attribute candidates. (Skip
+   when unrelated families remain ambiguous; widening a same-named
+   ivar there would be unsound to attribute.) ty_unify only widens. */
+static void infer_ivar_poly_attr_writer(Compiler *c, const char *base, const char *ivname,
+                                        int val_node, TyKind vt, int *changed) {
+  int only = -1;
+  MethodLookup wml = { .def_class = -1 };
+  for (int ci2 = 0; ci2 < c->nclasses; ci2++) {
+    ClassInfo *candidate = &c->classes[ci2];
+    /* (the ivar first: few classes hold one of the name, and the target is a lookup up the chain) */
+    if (comp_ivar_index(candidate, ivname) < 0 || comp_class_is_module(c, candidate) ||
+        !call_attr_target(c, -1, ci2, base, CT_WRITER, &wml))
+      continue;
+
+    /* inherit_members copies the parent's writer onto each child. Walk
+       the effective chain to its highest attribute owner so siblings
+       and deeper descendants count as one family. A method override
+       stops the walk; a later attr declaration below it starts a new
+       family. */
+    int family = ci2;
+    for (int parent = candidate->parent; parent >= 0;
+         parent = c->classes[parent].parent) {
+      if (!call_attr_target(c, -1, parent, base, CT_WRITER, &wml))
+        break;
+      family = parent;
+    }
+
+    if (only >= 0 && only != family) { only = -2; break; } /* ambiguous */
+    only = family;
+  }
+  /* ...but a value no family's slot can hold as it is typed (a String
+     into a member set to Integers elsewhere, a Hash into one set to an
+     Array) widens each, which ty_unify only boxes: the receiver may be
+     any of them, and the write was dropped from its dispatch arm or
+     stored uncast */
+  if (only == -2) {
+    for (int ci2 = 0; ci2 < c->nclasses; ci2++) {
+      ClassInfo *candidate = &c->classes[ci2];
+      int iv = comp_ivar_index(candidate, ivname);
+      if (iv < 0 || class_ivar_pinned(candidate, ivname) || candidate->ivar_types[iv] == TY_UNKNOWN ||
+          comp_class_is_module(c, candidate) || !call_attr_target(c, -1, ci2, base, CT_WRITER, &wml))
+        continue;
+      TyKind cur = candidate->ivar_types[iv];
+      TyKind merged = ty_unify(cur, empty_container_write(c, val_node, vt, cur));
+      /* (an Array into an Array member, a Hash into a Hash one, keeps
+         its slot: an element of another kind widens the container
+         where it is stored, not the member to a box) */
+      int same_box = (ty_is_array(vt) && ty_is_array(cur)) || (ty_is_hash(vt) && ty_is_hash(cur));
+      if (merged == TY_POLY && cur != TY_POLY && !same_box) { ivar_set_type(candidate, iv, merged); *changed = 1; }
+    }
+    return;
+  }
+  if (only >= 0) ivar_apply_attr_write(c, only, ivname, val_node, vt, NULL, changed);
+}
+
+static void infer_ivar_call_write(Compiler *c, int id, NodeKind ty_k, NilWrites *nilw,
+                                  StructAsetIx *aset, int *changed) {
+  const NodeTable *nt = c->nt;
+  int is_call = ty_k == NK_CallNode;
+  if (is_call && nt_name_is(nt, id, SYM_INSTANCE_VARIABLE_SET)) {
+    if (infer_ivar_set_call(c, id, nilw)) *changed = 1;
+    return;
+  }
+  if (is_call && is_store_alias(nt_str(nt, id, "name"))) {
+    if (infer_hash_aset_call(c, id)) *changed = 1;
+    if (infer_struct_aset_call(c, id, nilw, aset)) *changed = 1;
+    return;
+  }
+  if (is_call && (nt_name_is2(nt, id, SYM_MERGE_BANG, SYM_UPDATE) || sp_streq(nt_str(nt, id, "name"), "replace"))) {
+    if (infer_hash_aset_call(c, id)) *changed = 1;
+    return;
+  }
+  /* attr-writer assignment: obj.x = v  (CallNode "x="), and `obj.x ||= v`, `&&=` and `op=`, which call it too */
+  const char *nm = nt_str(nt, id, is_call ? "name" : "write_name");
+  int recv = nt_ref(nt, id, "receiver");
+  const char *base = NULL;
+  if (!nm || recv < 0 || !(base = setter_base(nm))) return;
+  int an, wv = nt_ref(nt, id, "value");
+  const int *argv = is_call ? nt_call_args(nt, id, &an) : &wv;
+  if (is_call ? an < 1 : wv < 0) return;
+  TyKind vt = infer_type(c, argv[0]);
+  /* (`o.n += 1.5` on an Integer's slot: what the operator answers; any other operator's answer is left to the
+     write) */
+  if (ty_k == NK_CallOperatorWriteNode) {
+    const char *rn = nt_str(nt, id, "name");
+    TyKind crt = infer_type(c, recv);
+    int riv = rn && ty_is_object(crt) ? comp_attr_ivar_index(&c->classes[ty_object_class(crt)], rn) : -1;
+    TyKind st = riv >= 0 ? c->classes[ty_object_class(crt)].ivar_types[riv] : TY_UNKNOWN;
+    if (!ty_is_numeric(st) || !is_arith_op(nt_str(nt, id, "binary_operator")) ||
+        !(ty_is_numeric(vt) || vt == TY_POLY || op_assign_widens(nt, id, vt))) return;
+    vt = infer_op_assign_type(c, st, id);
+  }
+  const char *ivname = ivar_name_of(base);
+  int sgc = sg_writer_class(c, id, recv);
+  if (sgc >= 0 && comp_is_sg_writer(&c->classes[sgc], base)) {
+    if (comp_is_sg_civ(&c->classes[sgc], base))
+      ivar_apply_attr_write(c, sgc, ivname, argv[0], vt, nilw, changed);
+    return;
+  }
+  TyKind rt = infer_type(c, recv);
+  if (rt == TY_POLY || rt == TY_CLASS) {
+    for (int ci2 = 0; ci2 < c->nclasses; ci2++) {
+      const char *wbase = NULL;
+      /* (not asked of a class with no such writer: the ask resolves the name's aliases first) */
+      if (!c->classes[ci2].nsg_writers || !comp_sg_writer_reached(c, ci2, nm, &wbase)) continue;
+      if (!comp_is_sg_civ(&c->classes[ci2], wbase)) continue;
+      ivar_apply_attr_write(c, ci2, ivar_name_of(wbase), argv[0], vt, nilw, changed);
+    }
+  }
+  if (vt == TY_NIL) {
+    /* a nil write doesn't pin the ivar type, but it can box it: the
+       receiver's class (or subclasses defining the writer when the base
+       class does not), or every class this writer could reach */
+    if (ty_is_object(rt)) {
+      int rcid = ty_object_class(rt);
+      ClassInfo *ci = &c->classes[rcid];
+      if (comp_is_writer(ci, base)) {
+        int iv = comp_ivar_index(ci, ivname);
+        if (iv >= 0) nil_write_note(nilw, rcid, ci->ivars[iv]);
+      }
+      else {
+        int nd = 0;
+        const int *ds = comp_descendants(c, rcid, &nd);
+        for (int q = 0; q < nd; q++) {
+          ClassInfo *dc = &c->classes[ds[q]];
+          int div = comp_is_writer(dc, base) ? comp_ivar_index(dc, ivname) : -1;
+          if (div >= 0) nil_write_note(nilw, ds[q], dc->ivars[div]);
+        }
+      }
+    }
+    else {
+      for (int ci2 = 0; ci2 < c->nclasses; ci2++) {
+        int iv = comp_is_writer(&c->classes[ci2], base) ? comp_ivar_index(&c->classes[ci2], ivname) : -1;
+        if (iv >= 0) nil_write_note(nilw, ci2, c->classes[ci2].ivars[iv]);
+      }
+    }
+    return;
+  }
+  if (ty_is_object(rt)) {
+    /* concrete receiver: attribute to its class. */
+    int rcid = ty_object_class(rt);
+    ClassInfo *ci = &c->classes[rcid];
+    if (!comp_is_writer(ci, base)) {
+      /* a class whose subclasses define the writer (`b.v = x` with b
+         typed Base, Left and Right each `attr_accessor :v`): the value
+         reaches each of theirs the call's dispatch takes */
+      int nd = 0;
+      const int *ds = comp_descendants(c, rcid, &nd);
+      for (int q = 0; q < nd; q++) {
+        if (!comp_is_writer(&c->classes[ds[q]], base)) continue;
+        ivar_apply_attr_write(c, ds[q], ivname, argv[0], vt, NULL, changed);
+      }
+      return;
+    }
+    ivar_apply_attr_write(c, rcid, ivname, argv[0], vt, NULL, changed);
+  }
+  else {
+    infer_ivar_poly_attr_writer(c, base, ivname, argv[0], vt, changed);
+  }
+}
+
+/** @brief Infer ivar types, including writes through uniquely resolved boxed attr-writer families. */
+int infer_ivar_types(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int changed = 0;
+  NilWrites nilw = {0};
+  StructAsetIx aset = {0};
+  if (c->pivs) c->pivs->sweep++;
+  /* a subclass of an Array, a Hash or a builtin exception that keeps some
+     ivars in the object-keyed map, as its builtin's reopening does
+     (desugar_builtin_ivars' biv_shared): its instances' names live in the
+     map as a computed set's do */
+  for (int k = 0; k < c->nclasses; k++) {
+    int dn = c->classes[k].def_node;
+    if (dn >= 0 && nt_pass_flag(nt, dn, NT_PF_BIV_SHARED) && !c->classes[k].computed_ivar_set) {
+      c->classes[k].computed_ivar_set = 1;
+      changed = 1;
+    }
+  }
+  const int *ids = NULL;
+  int nids = iiv_ensure_cache(nt, &ids);
+  for (int ii = 0; ii < nids; ii++) {
+    int id = ids[ii];
+    if (!nt_type(nt, id) || store_unchanged(c, id)) continue;
     NodeKind ty_k = nt_kind(nt, id);
-    if (!ty || store_unchanged(c, id)) continue;
-    /* A top-level method that only READS an ivar (never assigned anywhere)
-       gets no slot from the write pass and none from register_locals (which
-       interns reads only for a real class scope), so the read can't be
-       lowered. An unassigned ivar is always nil in Ruby: register a slot for
-       it in the Toplevel pseudo-class (or the enclosing class body), leaving
-       its type unpinned so it stays a nil-valued poly. */
-    /* a multiple assignment's target too: `@a, @b = pair` at the top level
-       wrote a slot nothing had registered */
-    if (ty_k == NK_InstanceVariableReadNode || ty_k == NK_InstanceVariableTargetNode) {
-      Scope *s = comp_scope_of(c, id);
-      /* (register_locals lays out the reads and targets of a class's own
-         scopes, but not the targets of a block instance_eval/exec rebinds) */
-      if (s->class_id >= 0 && !(ty_k == NK_InstanceVariableTargetNode && ie_class_of(c, id) != -1)) continue;
-      const char *nm = nt_str(nt, id, "name");
-      if (!nm) continue;
-      /* the object it names (ivar_node_classes): an instance_eval block's
-         read is its receiver's, which lays out only the ivars written to
-         it (a read of another is nil), and its multiple assignment
-         target is a write to it */
-      if (ie_pending_node(c, id)) continue;  /* (its receiver's class is next round's) */
-      int cl[64], side, n = 0;
-      if (ty_k == NK_InstanceVariableTargetNode) n = ivar_node_classes(c, id, cl, 64, &side, NULL);
-      else {
-        int cid;
-        side = holder_ivar_side(c, id, &cid);
-        if (side && cid >= 0) cl[n++] = cid;
-      }
-      if (side == IVS_INST && ty_k == NK_InstanceVariableReadNode) continue;
-      if (!n && ie_class_of(c, id) < -1) continue;   /* (a boxed receiver whose classes are not known) */
-      if (!n) {
-        int old_nc = c->nclasses;
-        cl[n++] = comp_toplevel_class_make(c);
-        side = IVS_CLASS;
-        if (c->nclasses != old_nc) changed = 1;
-      }
-      for (int q = 0; q < n; q++) {
-        ClassInfo *ci = &c->classes[cl[q]];
-        int old_ni = ci->nivars;
-        comp_ivar_intern(ci, nm, side);
-        if (ci->nivars != old_ni) changed = 1;
-      }
-      continue;
-    }
-    if (ty_k == NK_InstanceVariableWriteNode ||
-        ty_k == NK_InstanceVariableOrWriteNode ||
-        ty_k == NK_InstanceVariableAndWriteNode ||
-        ty_k == NK_InstanceVariableOperatorWriteNode) {
-      const char *nm = nt_str(nt, id, "name");
-      int vnode = nt_ref(nt, id, "value");
-      TyKind vt = infer_type(c, vnode);
-      /* A nil write doesn't pin the ivar type, but it can box it (see
-         nil_write_type). `@a = @b = nil`: the chain writes nil to every
-         target; don't let the inner slot's unified type (from its other
-         writes) pin this ivar. */
-      int nil_write = ty_k != NK_InstanceVariableOperatorWriteNode &&
-                      (vt == TY_NIL || comp_nil_chain_bottom(nt, vnode) >= 0);
-      /* `@prev = prev` from a `prev = nil` parameter no call supplies
-         writes the nil it always is; the parameter itself stays boxed. Not
-         inside an instance_eval/exec block (one receiver class or several),
-         whose writes the receiver's class takes */
-      if (!nil_write && ty_k == NK_InstanceVariableWriteNode && vt == TY_POLY && ie_class_of(c, id) == -1 &&
-          nil_param_read(c, vnode)) {
-        nil_write = 1; vt = TY_NIL;
-      }
-      if (vt == TY_POLY && ivar_nullable_int_ternary(c, vnode) == TY_INT) vt = TY_INT;
-      Scope *s = comp_scope_of(c, id);
-      if (!nm || ie_pending_node(c, id)) continue;
-      /* the object the write stores into (holder_ivar_side): an instance in
-         an instance method or of an instance_eval/exec block's receiver
-         (Phlex's `object.instance_exec { @content = block }` in `self.new`),
-         the class itself in a class method or a class or module body (with
-         the blocks written there), main at the top level */
-      int cls_id2, side = holder_ivar_side(c, id, &cls_id2);
-      /* a method's own ivar: its transplanted copies write their classes' */
-      int own = cls_id2 >= 0 && cls_id2 == s->class_id;
-      if (nil_write) {
-        nil_write_note(&nilw, cls_id2 >= 0 ? cls_id2 : c->toplevel_class, nm);
-        /* a class body's `@x = nil` declares the class-level slot (a setting
-           an accessor answers until a write: `class << self; attr_accessor
-           :engine; end` reads civ_, and the slot was never declared) */
-        if (cls_id2 >= 0 && side == IVS_CLASS) {
-          int old_cn = c->classes[cls_id2].nivars;
-          comp_ivar_intern(&c->classes[cls_id2], nm, IVS_CLASS);
-          if (c->classes[cls_id2].nivars != old_cn) changed = 1;
-        }
-        /* the transplanted copies of this method (see below) */
-        if (own && s->def_node >= 0) {
-          for (int si = comp_def_newest(c, s->def_node); si >= 0; si = comp_def_older(c, si)) {
-            Scope *ts = &c->scopes[si];
-            if (ts->class_id == s->class_id || ts->class_id < 0) continue;
-            nil_write_note(&nilw, ts->class_id, nm);
-          }
-        }
-        continue;
-      }
-      if (vt == TY_NIL) continue;
-      /* An instance_eval/exec block on a poly receiver writes each class it
-         can be. */
-      int pk[64], pside, poly, npk = ivar_node_classes(c, id, pk, 64, &pside, &poly);
-      if (poly) {
-        /* (a boxed receiver whose classes are not known has no class to write) */
-        for (int q = 0; ty_k != NK_InstanceVariableOperatorWriteNode && q < npk; q++) {
-          ClassInfo *pci = &c->classes[pk[q]];
-          int old_pn = pci->nivars;
-          int piv = comp_ivar_intern(pci, nm, pside);
-          if (pci->nivars != old_pn) changed = 1;
-          if (class_ivar_pinned(pci, nm) || pci->ivar_int_table[piv]) continue;
-          TyKind pvt = empty_container_write(c, vnode, vt, pci->ivar_types[piv]);
-          TyKind pm = ty_unify(pci->ivar_types[piv], pvt);
-          if (pm != pci->ivar_types[piv]) { ivar_set_type(pci, piv, pm); changed = 1; }
-        }
-        if (ty_k != NK_InstanceVariableOperatorWriteNode || !npk) continue;
-      }
-      if (cls_id2 < 0) {
-        /* Top-level method: track ivars in the Toplevel pseudo-class */
-        int old_nc = c->nclasses;
-        cls_id2 = comp_toplevel_class_make(c);
-        side = IVS_CLASS;
-        if (c->nclasses != old_nc) changed = 1;  /* new class created, need another pass */
-      }
-      ClassInfo *ci = &c->classes[cls_id2];
-      int old_ni = ci->nivars;
-      int iv = comp_ivar_intern(ci, nm, side);
-      if (ci->nivars != old_ni) changed = 1;  /* new ivar registered, need another pass */
-      /* `@x |= v`, `&=`, `^=` on a slot nothing has typed yet: the slot is nil
-         there, and NilClass#| answers true, #& false, #^ v's truthiness -- not
-         an Integer. Taking v's type made it an int slot, and `nil | 256` ORed
-         the nil sentinel's bits into a large negative number (#5470). `<<=`
-         and `>>=` the same: nil has no shift, and the int slot shifted the
-         sentinel where CRuby raises NoMethodError. */
-      if (ty_k == NK_InstanceVariableOperatorWriteNode && ci->ivar_types[iv] == TY_UNKNOWN &&
-          !class_ivar_pinned(ci, nm)) {
-        const char *bo = nt_str(nt, id, "binary_operator");
-        if (bo && is_int_bit_op(bo)) vt = TY_POLY;
-      }
-      /* For operator-write (@b += rhs), vt is the RHS type, not the result type.
-         When the slot holds a user object, the result is the method's return type. */
-      if (ty_k == NK_InstanceVariableOperatorWriteNode && ty_is_object(ci->ivar_types[iv])) {
-        const char *op2 = nt_str(nt, id, "binary_operator");
-        int cid2 = ty_object_class(ci->ivar_types[iv]);
-        int mi2 = op2 ? call_target(c, id, cid2, op2, 0, NULL) : -1;
-        if (mi2 >= 0 && c->scopes[mi2].ret != TY_UNKNOWN)
-          vt = c->scopes[mi2].ret;
-        else
-          vt = ci->ivar_types[iv];  /* keep existing type, don't widen */
-      }
-      /* An Array slot's `*= n` repeats it, and `|=` `&=` `-=` `+=` with an
-         array of its own kind combine two of them: the result is the slot's
-         own array type. Unifying the RHS instead made `@a *= 2` an Integer
-         write, boxed the slot, and every `|=` on it went to the integer
-         bit operator (#4833). */
-      else if (ty_k == NK_InstanceVariableOperatorWriteNode &&
-               (ty_is_array(ci->ivar_types[iv]) || ci->ivar_types[iv] == TY_POLY_ARRAY)) {
-        const char *op2 = nt_str(nt, id, "binary_operator");
-        if (op2 && ((sp_streq(op2, "*") && vt == TY_INT) ||
-                    ((sp_streq(op2, "|") || sp_streq(op2, "&") || sp_streq(op2, "-") ||
-                      sp_streq(op2, "+")) && vt == ci->ivar_types[iv])))
-          vt = ci->ivar_types[iv];
-      }
-      /* `@x **= e` on an Integer slot: the power's own result, a boxed value
-         where the exponent may be negative */
-      if (ty_k == NK_InstanceVariableOperatorWriteNode && ci->ivar_types[iv] == TY_INT && vt == TY_INT)
-        vt = infer_op_assign_type(c, TY_INT, id);
-      /* A numeric slot's arithmetic op-write (+ - * / % **) answers the two
-         operands' promotion, as a local's does (infer_op_assign_type):
-         `@wins = 0.0` bumped by `@wins += 1` stays a Float. Unifying the
-         Integer operand instead boxed the slot and every read of it. A shift
-         or bitwise op-write keeps the operand's type: a Float has none of
-         those methods, and its boxed slot raises NoMethodError as CRuby does. */
-      else if (ty_k == NK_InstanceVariableOperatorWriteNode && ty_is_numeric(ci->ivar_types[iv]) &&
-               (ty_is_numeric(vt) || vt == TY_POLY) &&
-               is_arith_op(nt_str(nt, id, "binary_operator")))
-        vt = infer_op_assign_type(c, ci->ivar_types[iv], id);
-      if (ty_k != NK_InstanceVariableOperatorWriteNode)
-        vt = empty_container_write(c, vnode, vt, ci->ivar_types[iv]);
-      /* A Time slot's `+= n` / `-= n` with a numeric operand answers a Time
-         (Time + Integer / Float); unifying the RHS boxed the slot to poly
-         and `@t.hour` after it had no arm (the logger gem's Period). */
-      else if (ty_k == NK_InstanceVariableOperatorWriteNode && ci->ivar_types[iv] == TY_TIME) {
-        const char *op2 = nt_str(nt, id, "binary_operator");
-        if (op2 && (is_add_sub(op2)) &&
-            (ty_is_numeric(vt)))
-          vt = TY_TIME;
-      }
-      /* A narrowed int table is pinned: its own write reads TY_POLY_ARRAY,
-         and the two array kinds unify to the plain poly SCALAR -- re-deriving
-         it here would replace the narrowed type with something strictly
-         worse, and a parameter bound from `@t[k][j]` would take poly for
-         good (parameters only widen). */
-      if (!class_ivar_pin_holds(c, ci, nm, vt) && !ci->ivar_int_table[iv]) {
-        TyKind merged = ivar_merge_with_write(ci->ivar_types[iv], vt);
-        if (merged != ci->ivar_types[iv]) { ivar_set_type(ci, iv, merged); changed = 1; }
-      }
-      /* Propagate to transplanted copies (module included into a class).
-         Body nodes still point to the module scope, so cls_id2 is the module.
-         Any scope sharing the same def_node but with a different class_id is
-         a transplanted copy that must see the same ivar type. */
-      if (own && s->def_node >= 0) {
-        int sdef = s->def_node;
-        int orig_cid = s->class_id;
-        for (int si = comp_def_newest(c, sdef); si >= 0; si = comp_def_older(c, si)) {
-          Scope *ts = &c->scopes[si];
-          if (ts->class_id == orig_cid || ts->class_id < 0) continue;
-          ClassInfo *tc = &c->classes[ts->class_id];
-          if (class_ivar_pinned(tc, nm)) continue;
-          int tiv = comp_ivar_intern(tc, nm, ts->is_cmethod ? IVS_CLASS : IVS_INST);
-          if (tc->ivar_int_table[tiv]) continue;
-          TyKind tmerged = ivar_merge_with_write(tc->ivar_types[tiv], vt);
-          if (tmerged != tc->ivar_types[tiv]) { ivar_set_type(tc, tiv, tmerged); changed = 1; }
-        }
-      }
-    }
-    else if (nt_is_super_kind(ty_k)) {
-      Scope *ss = comp_scope_of(c, id);
-      if (!ss || !ss->is_cmethod || ss->class_id < 0 || !ss->name) continue;
-      const Scope *st = comp_super_site(c, ss);
-      const char *un = comp_super_name(c, cplan_super_start(c, st), st);
-      if (!un || !sp_streq(un, "instance_variable_set")) continue;
-      if ((BsuperArm)cplan_user(c, id).bsuper != BSUP_IVAR_SET) continue;
-      if (!c->bivar_table) { c->bivar_table = 1; changed = 1; }
-      TyKind vt = TY_POLY;
-      if (ty_k == NK_SuperNode) {
-        int sargs = nt_ref(nt, id, "arguments"), san = 0;
-        const int *sav = sargs >= 0 ? nt_arr(nt, sargs, "arguments", &san) : NULL;
-        if (san == 2 && sav) vt = infer_type(c, sav[1]);
-      }
-      else if (ss->nparams >= 2 && ss->pnames[1]) {
-        LocalVar *lv = scope_local(ss, ss->pnames[1]);
-        if (lv && lv->type != TY_UNKNOWN) vt = lv->type;
-      }
-      if (vt == TY_UNKNOWN) vt = TY_POLY;
-      int all_cls = ss->class_id == comp_core_class(c, CORE_MODULE) ||
-                    ss->class_id == comp_core_class(c, CORE_CLASS_REOPEN);
-      for (int k = 0; k < c->nclasses; k++) {
-        if (!all_cls && k != ss->class_id && !is_descendant(c, k, ss->class_id)) continue;
-        ClassInfo *ck = &c->classes[k];
-        for (int iv = 0; iv < ck->nivars; iv++) {
-          const char *fn = ck->ivars[iv];
-          if (!fn || fn[0] != '@' || !comp_ivar_on(ck, iv, IVS_CLASS)) continue;
-          if (vt == TY_NIL) nil_write_note(&nilw, k, fn);
-          else if (!class_ivar_pinned(ck, fn)) {
-            TyKind merged = ivar_merge_with_write(ck->ivar_types[iv], vt);
-            if (merged != ck->ivar_types[iv]) { ivar_set_type(ck, iv, merged); changed = 1; }
-          }
-        }
-      }
-      continue;
-    }
-    else if (ty_k == NK_CallNode || ty_k == NK_CallOrWriteNode || ty_k == NK_CallAndWriteNode ||
-             ty_k == NK_CallOperatorWriteNode) {
-      int is_call = ty_k == NK_CallNode;
-      if (is_call && nt_name_is(nt, id, SYM_INSTANCE_VARIABLE_SET)) {
-        if (infer_ivar_set_call(c, id, &nilw)) changed = 1;
-        continue;
-      }
-      if (is_call && is_store_alias(nt_str(nt, id, "name"))) {
-        if (infer_hash_aset_call(c, id)) changed = 1;
-        if (infer_struct_aset_call(c, id, &nilw, &aset)) changed = 1;
-        continue;
-      }
-      if (is_call && (nt_name_is2(nt, id, SYM_MERGE_BANG, SYM_UPDATE) || sp_streq(nt_str(nt, id, "name"), "replace"))) {
-        if (infer_hash_aset_call(c, id)) changed = 1;
-        continue;
-      }
-      /* attr-writer assignment: obj.x = v  (CallNode "x="), and `obj.x ||= v`, `&&=` and `op=`, which call it too */
-      const char *nm = nt_str(nt, id, is_call ? "name" : "write_name");
-      int recv = nt_ref(nt, id, "receiver");
-      const char *base = NULL;
-      if (!nm || recv < 0 || !(base = setter_base(nm))) continue;
-      int an, wv = nt_ref(nt, id, "value");
-      const int *argv = is_call ? nt_call_args(nt, id, &an) : &wv;
-      if (is_call ? an < 1 : wv < 0) continue;
-      TyKind vt = infer_type(c, argv[0]);
-      /* (`o.n += 1.5` on an Integer's slot: what the operator answers; any other operator's answer is left to the
-         write) */
-      if (ty_k == NK_CallOperatorWriteNode) {
-        const char *rn = nt_str(nt, id, "name");
-        TyKind crt = infer_type(c, recv);
-        int riv = rn && ty_is_object(crt) ? comp_attr_ivar_index(&c->classes[ty_object_class(crt)], rn) : -1;
-        TyKind st = riv >= 0 ? c->classes[ty_object_class(crt)].ivar_types[riv] : TY_UNKNOWN;
-        if (!ty_is_numeric(st) || !is_arith_op(nt_str(nt, id, "binary_operator")) ||
-            !(ty_is_numeric(vt) || vt == TY_POLY || op_assign_widens(nt, id, vt))) continue;
-        vt = infer_op_assign_type(c, st, id);
-      }
-      const char *ivname = ivar_name_of(base);
-      int sgc = sg_writer_class(c, id, recv);
-      if (sgc >= 0 && comp_is_sg_writer(&c->classes[sgc], base)) {
-        ClassInfo *ci = &c->classes[sgc];
-        int iv = comp_is_sg_civ(ci, base) ? comp_ivar_index(ci, ivname) : -1;
-        if (iv < 0 || class_ivar_pin_holds(c, ci, ivname, vt)) continue;
-        if (vt == TY_NIL) { nil_write_note(&nilw, sgc, ci->ivars[iv]); continue; }
-        TyKind merged = ty_unify(ci->ivar_types[iv], empty_container_write(c, argv[0], vt, ci->ivar_types[iv]));
-        if (merged != ci->ivar_types[iv]) { ivar_set_type(ci, iv, merged); changed = 1; }
-        continue;
-      }
-      TyKind rt = infer_type(c, recv);
-      if (rt == TY_POLY || rt == TY_CLASS) {
-        for (int ci2 = 0; ci2 < c->nclasses; ci2++) {
-          const char *wbase = NULL;
-          /* (not asked of a class with no such writer: the ask resolves the name's aliases first) */
-          if (!c->classes[ci2].nsg_writers || !comp_sg_writer_reached(c, ci2, nm, &wbase)) continue;
-          ClassInfo *wci = &c->classes[ci2];
-          if (!comp_is_sg_civ(wci, wbase)) continue;
-          const char *wivn = ivar_name_of(wbase);
-          int wiv = comp_ivar_index(wci, wivn);
-          if (wiv < 0 || class_ivar_pin_holds(c, wci, wivn, vt)) continue;
-          if (vt == TY_NIL) { nil_write_note(&nilw, ci2, wci->ivars[wiv]); continue; }
-          TyKind merged = ty_unify(wci->ivar_types[wiv], empty_container_write(c, argv[0], vt, wci->ivar_types[wiv]));
-          if (merged != wci->ivar_types[wiv]) { ivar_set_type(wci, wiv, merged); changed = 1; }
-        }
-      }
-      if (vt == TY_NIL) {
-        /* a nil write doesn't pin the ivar type, but it can box it: the
-           receiver's class, or every class this writer could reach */
-        for (int ci2 = 0; ci2 < c->nclasses; ci2++) {
-          if (ty_is_object(rt) && ci2 != ty_object_class(rt)) continue;
-          int iv = comp_is_writer(&c->classes[ci2], base) ? comp_ivar_index(&c->classes[ci2], ivname) : -1;
-          if (iv >= 0) nil_write_note(&nilw, ci2, c->classes[ci2].ivars[iv]);
-        }
-        continue;
-      }
-      if (ty_is_object(rt)) {
-        /* concrete receiver: attribute to its class. */
-        ClassInfo *ci = &c->classes[ty_object_class(rt)];
-        if (!comp_is_writer(ci, base)) {
-          /* a class whose subclasses define the writer (`b.v = x` with b
-             typed Base, Left and Right each `attr_accessor :v`): the value
-             reaches each of theirs the call's dispatch takes */
-          int nd = 0;
-          const int *ds = comp_descendants(c, ty_object_class(rt), &nd);
-          for (int q = 0; q < nd; q++) {
-            ClassInfo *dc = &c->classes[ds[q]];
-            if (!comp_is_writer(dc, base)) continue;
-            int div = comp_ivar_index(dc, ivname);
-            if (div < 0 || class_ivar_pin_holds(c, dc, ivname, vt)) continue;
-            TyKind dm = ty_unify(dc->ivar_types[div], empty_container_write(c, argv[0], vt, dc->ivar_types[div]));
-            if (dm != dc->ivar_types[div]) { ivar_set_type(dc, div, dm); changed = 1; }
-          }
-          continue;
-        }
-        int iv = comp_ivar_index(ci, ivname);
-        if (iv < 0 || class_ivar_pin_holds(c, ci, ivname, vt)) continue;
-        TyKind merged = ty_unify(ci->ivar_types[iv], empty_container_write(c, argv[0], vt, ci->ivar_types[iv]));
-        if (merged != ci->ivar_types[iv]) { ivar_set_type(ci, iv, merged); changed = 1; }
-      }
-      else {
-        /* Poly/unknown receiver -- e.g. `cell` read from a poly array/hash
-           (`@cells.each_value { |cell| cell.neighbours = ... }`). The static
-           class is unknown, but if exactly ONE effective attr-writer family
-           owns a matching ivar, attribute the write to that family. Inherited
-           writers are copied onto every subclass, so count the highest class
-           whose effective writer is still an attribute, not each copy. An
-           explicit writer method breaks the family: call_target keeps
-           that override out of the synthesized-attribute candidates. (Skip
-           when unrelated families remain ambiguous; widening a same-named
-           ivar there would be unsound to attribute.) ty_unify only widens. */
-        int only = -1;
-        MethodLookup wml = { .def_class = -1 };
-        for (int ci2 = 0; ci2 < c->nclasses; ci2++) {
-          ClassInfo *candidate = &c->classes[ci2];
-          /* (the ivar first: few classes hold one of the name, and the target is a lookup up the chain) */
-          if (comp_ivar_index(candidate, ivname) < 0 || comp_class_is_module(c, candidate) ||
-              !call_attr_target(c, -1, ci2, base, CT_WRITER, &wml))
-            continue;
-
-          /* inherit_members copies the parent's writer onto each child. Walk
-             the effective chain to its highest attribute owner so siblings
-             and deeper descendants count as one family. A method override
-             stops the walk; a later attr declaration below it starts a new
-             family. */
-          int family = ci2;
-          for (int parent = candidate->parent; parent >= 0;
-               parent = c->classes[parent].parent) {
-            if (!call_attr_target(c, -1, parent, base, CT_WRITER, &wml))
-              break;
-            family = parent;
-          }
-
-          if (only >= 0 && only != family) { only = -2; break; } /* ambiguous */
-          only = family;
-        }
-        /* ...but a value no family's slot can hold as it is typed (a String
-           into a member set to Integers elsewhere, a Hash into one set to an
-           Array) widens each, which ty_unify only boxes: the receiver may be
-           any of them, and the write was dropped from its dispatch arm or
-           stored uncast */
-        if (only == -2) {
-          for (int ci2 = 0; ci2 < c->nclasses; ci2++) {
-            ClassInfo *candidate = &c->classes[ci2];
-            int iv = comp_ivar_index(candidate, ivname);
-            if (iv < 0 || class_ivar_pinned(candidate, ivname) || candidate->ivar_types[iv] == TY_UNKNOWN ||
-                comp_class_is_module(c, candidate) || !call_attr_target(c, -1, ci2, base, CT_WRITER, &wml))
-              continue;
-            TyKind cur = candidate->ivar_types[iv];
-            TyKind merged = ty_unify(cur, empty_container_write(c, argv[0], vt, cur));
-            /* (an Array into an Array member, a Hash into a Hash one, keeps
-               its slot: an element of another kind widens the container
-               where it is stored, not the member to a box) */
-            int same_box = (ty_is_array(vt) && ty_is_array(cur)) || (ty_is_hash(vt) && ty_is_hash(cur));
-            if (merged == TY_POLY && cur != TY_POLY && !same_box) { ivar_set_type(candidate, iv, merged); changed = 1; }
-          }
-          continue;
-        }
-        if (only < 0) continue;
-        ClassInfo *ci = &c->classes[only];
-        int iv = comp_ivar_index(ci, ivname);
-        if (iv < 0 || class_ivar_pin_holds(c, ci, ivname, vt)) continue;
-        TyKind merged = ty_unify(ci->ivar_types[iv], empty_container_write(c, argv[0], vt, ci->ivar_types[iv]));
-        if (merged != ci->ivar_types[iv]) { ivar_set_type(ci, iv, merged); changed = 1; }
-      }
-    }
+    if (ty_k == NK_InstanceVariableReadNode || ty_k == NK_InstanceVariableTargetNode)
+      infer_ivar_read_or_target(c, id, ty_k, &changed);
+    else if (ty_k == NK_InstanceVariableWriteNode ||
+             ty_k == NK_InstanceVariableOrWriteNode ||
+             ty_k == NK_InstanceVariableAndWriteNode ||
+             ty_k == NK_InstanceVariableOperatorWriteNode)
+      infer_ivar_direct_write(c, id, ty_k, &nilw, &changed);
+    else if (nt_is_super_kind(ty_k))
+      infer_ivar_super_set(c, id, ty_k, &nilw, &changed);
+    else if (ty_k == NK_CallNode || ty_k == NK_CallOrWriteNode ||
+             ty_k == NK_CallAndWriteNode || ty_k == NK_CallOperatorWriteNode)
+      infer_ivar_call_write(c, id, ty_k, &nilw, &aset, &changed);
   }
   free(aset.mty); free(aset.structs);
   if (!g_store_before) implicit_nil_writes_note(c, &nilw);

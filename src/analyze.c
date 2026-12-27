@@ -10178,6 +10178,18 @@ static void sym_proc_lambda(Compiler *c, int id, const char *name, int name_arg)
   comp_grow_node_arrays(c);
 }
 
+/* Is call id Kernel's proc or Proc.new, with nothing but its block? The Proc it answers is the block itself. */
+static int block_makes_proc_call(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  int recv = nt_ref(nt, id, "receiver"), ac = 0;
+  nt_call_args(nt, id, &ac);
+  if (!nm || ac > 0 || nt_safe_nav(nt, id)) return 0;
+  if (sp_streq(nm, "proc"))
+    return !an_user_defines_method(c, nm) && !ct_method_defined(nt, nm) && (recv < 0 || (nt_kind(nt, recv) == NK_ConstantReadNode && nt_name_is(nt, recv, SYM_KERNEL)));
+  return sp_streq(nm, "new") && recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode && sp_streq(nt_str(nt, recv, "name"), "Proc") &&
+         const_node_class_index(c, recv) < 0 && !an_defines_for_class_value(c, nm);
+}
 /* `:sym.to_proc` (explicit) is Symbol#to_proc's lambda, made ahead of the
    builtins/ rewrites a written call of the name takes (Comparable's onto a
    concrete receiver). The parser spells `m(&:sym.to_proc)` as `m(&:sym)`,
@@ -10187,6 +10199,17 @@ int desugar_sym_to_proc_lambda_at(Compiler *c, LowerCtx *lc, int id) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
+  /* (`proc(&:sym)` and `Proc.new(&:sym)` answer the Symbol's own lambda too) */
+  int ba = nt_call_block_arg(nt, id), bx = ba >= 0 ? nt_ref(nt, ba, "expression") : -1, bn = nt_ref(nt, id, "block");
+  const char *bs = bx >= 0 && nt_kind(nt, bx) == NK_SymbolNode ? nt_str(nt, bx, "value")
+                 : bn >= 0 && nt_int(nt, bn, "sym_proc_block", 0) ? nt_str(nt, bn, "stp_name") : NULL;   /* (LW_SYM_PROC_BLOCK's) */
+  if (bs && *bs && block_makes_proc_call(c, id)) {
+    char *own = sp_xstrdup(bs);
+    nt_subtree_blank((NodeTable *)nt, bn);
+    sym_proc_lambda(c, id, own, -1);
+    free(own);
+    return 1;
+  }
   if (!is_to_proc_name(nm) || recv < 0 || nt_kind(nt, recv) != NK_SymbolNode ||
       nt_ref(nt, id, "block") >= 0 || nt_ref(nt, id, "arguments") >= 0) return 0;
   const char *sym = nt_str(nt, recv, "value");
@@ -15840,6 +15863,7 @@ static int desugar_symbol_var_block_arg(Compiler *c) {
       int blk = nt_call_block_arg(nt, id);
       if (blk < 0) continue;
       ex = nt_ref(nt, blk, "expression");
+      if (block_makes_proc_call(c, id)) continue;   /* (`proc(&s)`: the Symbol's own lambda, desugar_poly_symbol_block_arg) */
     }
     if (ex < 0 || nt_kind(nt, ex) == NK_NONE) continue;
     if (is_toproc && in_defined_operand(c, id)) continue;
@@ -51217,6 +51241,7 @@ typedef struct {
   int spec; int spec_call;
   int nodone; int odone[PSB_PARAMS]; int odepth[PSB_PARAMS]; int obusy;
   int nvguess; int hash;
+  const char *opv[PSB_MAX]; int op;   /* the operators' literals (`:+`, `:[]`), which `&:name` lowers to no block; op past PSB_MAX: more */
   /* wide: follow a reader on a boxed receiver or beside a method of the name; widened: one was */
   int wide; int widened;
   VoMemo memo;   /* visit/cycle/revisit dominance per (node/local/ivar/const/method/mut, elems, spec, spec_call) */
@@ -51224,7 +51249,7 @@ typedef struct {
 
 static void psb_syms_init(PsbSyms *s) {
   s->n = 0; s->dyn = 0; s->npv = 0; s->nguess = 0; s->spec = 0; s->spec_call = -1;
-  s->nodone = 0; s->obusy = -1; s->nvguess = 0; s->hash = 0; s->wide = 0; s->widened = 0;
+  s->nodone = 0; s->obusy = -1; s->nvguess = 0; s->hash = 0; s->op = 0; s->wide = 0; s->widened = 0;
   vo_memo_init_collect(&s->memo);
 }
 static void psb_syms_free(PsbSyms *s) {
@@ -51258,11 +51283,17 @@ static inline void psb_vec_push(int **arr, int *n, int *cap, int *sbuf, int v) {
    `-x` is the call `x.-@` once parsed. */
 static void psb_add(PsbSyms *s, const char *v) {
   size_t i = 0;
-  if (!v || (v[0] >= '0' && v[0] <= '9')) return;
+  if (!v || !*v || (v[0] >= '0' && v[0] <= '9')) return;
   while (v[i] == '_' || (v[i] >= 'a' && v[i] <= 'z') || (v[i] >= 'A' && v[i] <= 'Z') ||
          (v[i] >= '0' && v[i] <= '9')) i++;
   if (i > 0 && (v[i] == '?' || v[i] == '!')) i++;
-  if ((i == 0 || v[i]) && !sp_streq(v, "-@") && !sp_streq(v, "+@") && !sp_streq(v, "~")) return;
+  if ((i == 0 || v[i]) && !sp_streq(v, "-@") && !sp_streq(v, "+@") && !sp_streq(v, "~")) {
+    if (s->spec || s->op > PSB_MAX) return;
+    for (int k = 0; k < s->op; k++) if (sp_streq(s->opv[k], v)) return;
+    if (s->op < PSB_MAX) s->opv[s->op] = v;
+    s->op++;
+    return;
+  }
   for (int k = 0; k < s->n; k++) if (sp_streq(s->v[k], v)) return;
   if ((s->spec ? s->nvguess : s->n - s->nvguess) == PSB_MAX) { if (!s->spec) s->dyn = 1; return; }
   s->nvguess += s->spec > 0;
@@ -52042,7 +52073,7 @@ static int psb_may_be_symbol(Compiler *c, int node) {
   PsbSyms syms;
   psb_syms_init(&syms);
   psb_collect(c, node, 0, &syms, 0);
-  int r = syms.dyn ? 1 : syms.n > 0 ? 2 : 0;
+  int r = syms.dyn ? 1 : syms.n > 0 || syms.op ? 2 : 0;
   psb_syms_free(&syms);
   return r;
 }
@@ -52100,6 +52131,22 @@ static int psb_symbol_proc(Compiler *c, Scope *sc, const char *name, int nv, con
   return pr;
 }
 
+/* The Symbol name's own lambda, made where it is evaluated, for `proc(&s)` at call id. */
+static int psb_symbol_lambda(Compiler *c, Scope *sc, int id, const char *name) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int first = nt->count, lam = ast_call(nt, ast_sym(nt, name), "to_proc", -1);
+  long long ln = nt_int(nt, id, "node_line", 0);
+  if (ln) nt_node_set_int(nt, lam, "node_line", ln);
+  comp_stamp_scope_from(c, first, id);
+  sym_proc_lambda(c, lam, "public_send", ast_sym(nt, name));
+  char pn[64];
+  snprintf(pn, sizeof pn, "__svp_a_%s", comp_node_tag(c, lam));
+  LocalVar *lv = scope_local_intern(sc, pn); if (lv) { lv->is_block_param = 1; lv_set_type(lv, TY_POLY); }
+  snprintf(pn, sizeof pn, "__svp_r_%s", comp_node_tag(c, lam));
+  lv = scope_local_intern(sc, pn); if (lv) lv->is_block_param = 1;
+  proc_param_syms_intern(c, lam);
+  return lam;
+}
 /* Is call `id` an Array's, a Hash's or a String's builtin that takes a block
    operand without calling it? A reopen's own method of the name may call it. */
 /* The element call id's block gets one at a time: a typed Array's receiver of an iterator that yields each element
@@ -52176,17 +52223,18 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
        arm at the sites and ran the method without its block. */
     TyKind et = infer_type(c, ex);
     NodeKind ek = nt_kind(nt, ex);
+    int mk = k == NK_CallNode && ek != NK_SymbolNode && block_makes_proc_call(c, id);   /* `proc(&s)`: a lambda of each Symbol */
     /* (a send by a run-time name, not typed yet, answers what the method its name picks does: any value) */
     if (et == TY_UNKNOWN && ek == NK_CallNode && psb_runtime_named_send(nt, ex)) et = TY_POLY;
     if (et != TY_POLY &&
-        (et != TY_SYMBOL || ek == NK_LocalVariableReadNode || ek == NK_SymbolNode)) continue;
+        (et != TY_SYMBOL || (ek == NK_LocalVariableReadNode && !mk) || ek == NK_SymbolNode)) continue;
     PsbSyms syms;
     psb_syms_init(&syms);
     syms.wide = 1;
     psb_collect(c, ex, 0, &syms, 0);
     /* (a Symbol made at run time beside another kind: sent by its name in
        the last arm; one only ever a Symbol is the Symbol local's) */
-    if (et != TY_POLY) syms.dyn = 0;
+    if (et != TY_POLY && !mk) syms.dyn = 0;
     /* The literals a wide read finds need not be all the Symbols the value holds, so a Symbol-typed value takes
        the narrow read's. So does a set that needs a send by the run's name: that send reaches every writer, and
        one site would retype what another has read */
@@ -52194,8 +52242,17 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
       psb_syms_free(&syms);
       psb_syms_init(&syms);
       psb_collect(c, ex, 0, &syms, 0);
-      if (et != TY_POLY) syms.dyn = 0;
+      if (et != TY_POLY && !mk) syms.dyn = 0;
     }
+    /* an operator's Symbol: an arm calling it on the first value with the rest where the call passes several (a
+       comparator, a fold), else sent by its name */
+    if ((et == TY_POLY || mk) && syms.op) {
+      int several = mk || ((k == NK_CallNode || k == NK_SuperNode) && sym_block_values(c, id) > 1);
+      if (several && syms.op <= PSB_MAX && syms.n + syms.op <= 2 * PSB_MAX)
+        for (int o = 0; o < syms.op; o++) syms.v[syms.n++] = syms.opv[o];
+      else syms.dyn = 1;
+    }
+    if (mk && et == TY_SYMBOL) syms.dyn = 1;   /* (one none of the literals is, too) */
     /* a Symbol from nowhere this reads is still a Symbol: named by a local,
        desugar_symbol_var_block_arg sends it */
     if (syms.n == 0 && !syms.dyn && et != TY_SYMBOL) { psb_syms_free(&syms); continue; }
@@ -52206,7 +52263,7 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
     /* over a call that passes its block several values a value that is only
        ever a Symbol is sent as a local is: the comparators and a seeded
        inject run no Proc block argument */
-    if (nv && et == TY_SYMBOL) syms.n = 0;
+    if (nv && et == TY_SYMBOL && !mk) syms.n = 0;
     char vn[128], bn[128];
     snprintf(vn, sizeof vn, "__psym_%s", comp_node_tag(c, id));
     snprintf(bn, sizeof bn, "__psblk_%s", comp_node_tag(c, id));
@@ -52284,7 +52341,7 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
       for (int j = syms.n - 1; j >= 0; j--) {
         char pfx[64];
         snprintf(pfx, sizeof pfx, "__psym_%s_%d", comp_node_tag(c, id), j);
-        int pr = psb_symbol_proc(c, sc, syms.v[j], nv, pfx);
+        int pr = mk ? psb_symbol_lambda(c, sc, id, syms.v[j]) : psb_symbol_proc(c, sc, syms.v[j], nv, pfx);
         /* :name == __psym_N */
         int sy = ast_sym(nt, syms.v[j]);
         int rv = psb_local(nt, "LocalVariableReadNode", vn);

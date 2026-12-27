@@ -1,0 +1,80 @@
+[Model, "a", 5, nil, "plain"]
+[Model, "model:b", 1, nil, "plain"]
+Model c plain [:@name] model
+[Model, "xmodel", nil, nil, "plain"]
+[Model, "ymodel", nil, nil, "plain"]
+[Model, "dmodel", 6, "noted", "plain"]
+[Model, "e", nil, "emodel", "plain"]
+[Model, "emodel", nil, nil, "plain"]
+true
+[Model, "f", nil, nil, "plain"]
+[Model, "g", nil, nil, "plain"]
+[Car, "a", 8, nil, "plain"]
+[Car, "carriage:b", 1, nil, "plain"]
+Car c plain [:@name] carriage
+[Car, "xcarriage", nil, nil, "plain"]
+[Car, "ycarriage", nil, nil, "plain"]
+[Car, "dcarriage", 6, "noted", "plain"]
+[Car, "e", nil, "ecarriage", "plain"]
+[Car, "ecarriage", nil, nil, "plain"]
+true
+[Car, "f", nil, nil, "plain"]
+[Car, "g", nil, nil, "plain"]
+[Bus, "a", 3, "new bus", "bus 40"]
+[Bus, "bus:b", 1, "new bus", "bus 40"]
+Bus c bus 40 [:@seats, :@note, :@name] bus
+[Bus, "xbus", nil, "new bus", "bus 40"]
+[Bus, "ybus", nil, "new bus", "bus 40"]
+[Bus, "dbus", 6, "noted", "bus 40"]
+[Bus, "e", nil, "ebus", "bus 40"]
+[Bus, "ebus", nil, "new bus", "bus 40"]
+true
+[Bus, "f", nil, "new bus", "bus 40"]
+[Bus, "g", nil, "new bus", "bus 40"]
+[Van, "a", 3, nil, "plain"]
+[Van, "van:b", 77, nil, "plain"]
+Van c plain [:@name] van
+[Van, "xvan", nil, nil, "plain"]
+[Van, "yvan", nil, nil, "plain"]
+[Van, "dvan", 6, "noted", "plain"]
+[Van, "e", nil, "evan", "plain"]
+[Van, "evan", nil, nil, "plain"]
+true
+[Van, "f", nil, nil, "plain"]
+[Van, "g", nil, nil, "plain"]
+[Mini, "a", 8, nil, "plain"]
+[Mini, "carriage:b", 1, nil, "plain"]
+Mini c plain [:@wheels, :@size, :@name] carriage
+[Mini, "xcarriage", 9, nil, "plain"]
+[Mini, "ycarriage", 9, nil, "plain"]
+[Mini, "dcarriage", 15, "noted", "plain"]
+[Mini, "e", 9, "ecarriage", "plain"]
+[Mini, "ecarriage", 9, nil, "plain"]
+true
+[Mini, "f", 9, nil, "plain"]
+[Mini, "g", 9, nil, "plain"]
+model Model g
+car 4 g
+bus Bus g
+van Van g
+car 4 g
+nil
+40
+3
+4
+1
+2
+"wide"
+"text"
+[1, 2]
+named
+[Named, "n"]
+loud
+[Loud, "N"]
+soft
+[Soft, "n"]
+[Oops, "oops 3", 4]
+[Worse, "oops 3", 103]
+[Worse, "oops 5", 105]
+[Stack, [0, 1, 2], "stack"]
+[Tall, [0, 1, 2], "tall"]

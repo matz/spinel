@@ -1,0 +1,43 @@
+make base
+Base 3 1
+Base 0 1
+Base wrong number of arguments (given 2, expected 0..1)
+make strv
+StrV "33" "w"
+StrV "dd" "w"
+StrV wrong number of arguments (given 2, expected 0..1)
+make wide
+Wide 3 [3, 2]
+Wide nil [nil, 2]
+Wide 1 [1, 2]
+make kw
+Kw 3 {k: 3}
+Kw wrong number of arguments (given 0, expected 1)
+Kw wrong number of arguments (given 2, expected 1)
+make strv
+1.5
+make wide
+[nil, 2]
+make kw
+3
+err
+[Err, "m"]
+err2
+[Err2, "<m>"]
+err2
+#<Err2: <x>>
+pt
+#<struct Pt x=1, y=2>
+Pt
+3
+pt3
+#<struct Pt3 x=1, y=2>
+Pt3
+3
+pt3
+4
+make strv
+make strv
+make strv
+make strv
+["00", "5050", "100100", "150150"]

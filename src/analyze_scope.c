@@ -16865,11 +16865,17 @@ static int cmethod_needs_specialization_own(Compiler *c, int mi, int ci, int def
    class the copy is for in more than the call that reaches the override.
    Codegen folds such a copy into mi (cm_fold_plan). With sibling_ok, a copy
    made for a sibling's copy it calls is one too: codegen folds it only where
-   that sibling's copy folded into the method mi's call binds. */
-int cmethod_copy_for_override_only(Compiler *c, int mi, int ci, int def_cls, int sibling_ok) {
+   that sibling's copy folded into the method mi's call binds. With new_ok,
+   one that builds the class with the bare `new` its body ends in is one too:
+   codegen folds it only where the original's `new` builds each class the
+   copy is for; with new_ok 2, one that does wherever that `new` is. */
+static int body_tail_is_bare_new(const NodeTable *nt, int body);
+int cmethod_copy_for_override_only(Compiler *c, int mi, int ci, int def_cls, int sibling_ok, int new_ok) {
   int has_new = 0;
   int own = cmethod_needs_specialization_own(c, mi, ci, def_cls, &has_new);
-  if (has_new || (!own && !(sibling_ok && cmethod_calls_specialized_sibling(c, mi, ci, def_cls, 0)))) return 0;
+  if ((has_new && new_ok < 2 && !(new_ok && body_tail_is_bare_new(c->nt, c->scopes[mi].body))) ||
+      (!own && !(sibling_ok && cmethod_calls_specialized_sibling(c, mi, ci, def_cls, 0))))
+    return 0;
   const NodeTable *nt = c->nt;
   for (int id = sn_next(c, mi, -1); id >= 0; id = sn_next(c, mi, id)) {
     if (allocate_super_reaches_class(c, id)) return 0;

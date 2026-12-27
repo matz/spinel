@@ -1,0 +1,41 @@
+"cow 1"
+2
+"1 ant"
+"2 bee"
+"3 bee"
+"<1ant>"
+"[2bee]"
+"[3bee]"
+"1 ant<2ant>"
+"4 bee[5bee]"
+"6 bee[7bee]"
+"make ant 1"
+"make bee 2"
+"make bee 3"
+"make ant 1"
+"make bee 2"
+"make bee 3"
+"r1r2"
+"u4u5"
+"u6u7"
+"r-1-ant"
+"u-2-bee"
+"u-3-bee"
+["r:1:ant"]
+["u:2:bee"]
+["u:3:bee"]
+["r1"]
+["u2"]
+["u3"]
+"7 ant"
+"8 ant<9ant>"
+"make ant 9"
+"r10r11"
+"7 bee"
+"8 bee[9bee]"
+"make bee 9"
+"u10u11"
+"7 bee"
+"8 bee[9bee]"
+"make bee 9"
+"u10u11"

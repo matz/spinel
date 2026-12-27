@@ -1,0 +1,102 @@
+"Base:base:1"
+"One:one:1"
+"Two:two:2"
+"Sub:two:3"
+"Low:low:4"
+"Base/base"
+"One/one"
+"<Two|two>"
+"<Sub|two>"
+"<Low|low>"
+[1, "base"]
+[2, "one"]
+[1, "two"]
+[3, "two"]
+[3, "low"]
+one two low One
+Sub
+Low
+[false, false, false, true, "one"]
+[false, false, false, true, "two"]
+[true, true, true, true, "low"]
+[false, false, false, false, "base"]
+"Base:base:0"
+[Base, "base"]
+"Base/base"
+"Base/Base/base"
+"base!base"
+"Base-base"
+[false, false, false, false, "base"]
+[1, "base"]
+[[Base, "base"]]
+base ["Base1base", "Base2base"]
+[Base, "base"]
+[0, Base, "base"]
+Base
+"is base"
+"is base"
+[Base, "base"]
+"One:one:0"
+[One, "one"]
+"One/one"
+"One/One/one"
+"one!one"
+"One-one"
+[false, false, false, nil, "one"]
+[2, "one"]
+[[One, "one"]]
+one ["One1one", "One2one"]
+[One, "one"]
+[0, One, "one"]
+One
+"not one"
+"is one"
+[Base, "one"]
+"Two:two:0"
+[Two, "two"]
+"<Two|two>"
+"<Two|<Two|two>>"
+"two!two"
+"Two-two"
+[true, true, true, true, "two"]
+[1, "two"]
+[[Two, "two"]]
+two ["Two1two", "Two2two"]
+[Two, "two"]
+[0, Two, "two"]
+Two
+"is two"
+"not two"
+[Two, "two"]
+"Sub:two:0"
+[Sub, "two"]
+"<Sub|two>"
+"<Sub|<Sub|two>>"
+"two!two"
+"Sub-two"
+[false, false, false, true, "two"]
+[3, "two"]
+[[Sub, "two"]]
+two ["Sub1two", "Sub2two"]
+[Sub, "two"]
+[0, Sub, "two"]
+Sub
+"is two"
+"not two"
+[Sub, "two"]
+"Low:low:0"
+[Low, "low"]
+"<Low|low>"
+"<Low|<Low|low>>"
+"low!low"
+"Low-low"
+[false, false, false, true, "low"]
+[3, "low"]
+[[Low, "low"]]
+low ["Low1low", "Low2low"]
+[Low, "low"]
+[0, Low, "low"]
+Low
+"not low"
+"not low"
+[Low, "low"]

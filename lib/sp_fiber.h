@@ -88,7 +88,9 @@ void sp_fiber_release_stack(sp_Fiber *f);
    the generated TU is compiled with the matching -DSP_THREADS. (The scheduler
    root fiber it is initialized to stays a shared static until per-worker root
    fibers land with the workers.) */
+#ifndef SP_TLS_GROUP
 extern SP_TLS sp_Fiber *sp_fiber_current;
+#endif
 /* asking_name for a thread whose sp_fiber_current is NULL */
 extern SP_TLS unsigned char sp_main_asking_name;
 
@@ -238,7 +240,9 @@ void sp_sigpipe_default(void);   /* SIGPIPE does nothing: a write raises Errno::
 /* The running thread's own stack, for the fault handler's overflow test: a
    fault just below `lo` is this stack growing past its end. Recorded per
    thread when the handler is armed. */
+#ifndef SP_TLS_GROUP
 extern SP_TLS char *sp_thread_stack_lo;
+#endif
 /* The headroom the allocator keeps above `lo` on this thread's stack
    (sp_stack_headroom_low); 0 means SP_STACK_MARGIN. A host that runs
    Spinel code on stacks of its own sets lo and hi to the stack it switches
@@ -254,6 +258,8 @@ size_t sp_fiber_guard(void);
 #define SP_STACK_MARGIN (64 * 1024)
 #endif
 int sp_stack_headroom_low(void);
+#ifndef SP_TLS_GROUP
 extern SP_TLS char *sp_thread_stack_hi;
+#endif
 
 #endif

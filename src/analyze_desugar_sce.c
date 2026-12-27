@@ -5010,8 +5010,8 @@ static int sce_program_reflects_scoped(const Compiler *c, const NodeTable *nt, S
   /* the aliases, undefs and calls naming one, which place nothing */
   return sce_program_defines_nodefs(nt, sce_name_reflective);
 }
-/* May a const_set or remove_const write constant sn: one naming sn, one whose name is not in the text (also the
-   name of const_set as a value, an_const_set_any), or a send-family call whose name is not a literal? The names
+/* May a const_set or remove_const write constant sn: one naming sn, or one whose name is not in the text (also the
+   name of const_set as a value, an_const_set_any)? The names
    written and the unnamed case are gathered once per node table while its count and version hold. */
 static int sce_reflect_may_write(const NodeTable *nt, const char *sn) {
   static const NodeTable *memo_nt;
@@ -5027,9 +5027,6 @@ static int sce_reflect_may_write(const NodeTable *nt, const char *sn) {
       const char *cn = nt_str(nt, w, "name"), *set = NULL;
       if (!cn) continue;
       if (an_const_set_call(nt, w, &set)) { if (!set) any = 1; else sp_strset_add_copy(&memo_names, set, 16); continue; }
-      if (!is_send_family(cn)) continue;
-      int ac = 0; const int *av = nt_call_args(nt, w, &ac);
-      if (ac == 0 || !an_literal_name(nt, av[0])) any = 1;
     }
     memo_nt = nt; memo_st = nt_stamp(nt); memo_count = nt->count; memo_any = any;
   }
@@ -5045,8 +5042,7 @@ static int sce_single_write(const SceIx *x, const NodeTable *nt, const char *sn)
     w = x->cwrites.node[i];
   }
   if (w < 0 || nt_kind(nt, w) != NK_ConstantWriteNode || anh_find(&x->defs.h, sn) >= 0) return -1;
-  /* (a const_set or remove_const may write sn too: one of sn, one whose name is not in the text, or a send-family
-     call whose name is not a literal) */
+  /* (a const_set or remove_const may write sn too: one of sn, or one whose name is not in the text) */
   if (sce_reflect_may_write(nt, sn)) return -1;
   return w;
 }

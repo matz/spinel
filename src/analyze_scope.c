@@ -3032,12 +3032,58 @@ static int super_ref_text_same(const NodeTable *nt, int a, int b) {
     a = nt_ref(nt, a, "parent"); b = nt_ref(nt, b, "parent");
   }
 }
+/* The nodes that may bind a constant name between two superclass reads, by node id (source order): a class or
+   module header (name: its last name), a constant write or multiple-assignment target, a const_set or remove_const
+   (name: the literal name, NULL for none), and an include, prepend or extend (name NULL: any name). Gathered once per node table while its count and version
+   hold. */
+typedef struct { int id; const char *name; } SuperEvt;
+static const SuperEvt *super_events(const NodeTable *nt, int *out_n) {
+  static const NodeTable *memo_nt;
+  static NtStamp memo_st;
+  static int memo_count = -1, n, cap;
+  static SuperEvt *ev;
+  if (memo_nt != nt || memo_count != nt->count || !nt_stamp_holds(nt, memo_st, 0)) {
+    n = 0;
+    for (int id = 0; id < nt->count; id++) {
+      NodeKind k = nt_kind(nt, id);
+      const char *name = NULL;
+      if (k == NK_ClassNode || k == NK_ModuleNode) {
+        int cp = nt_ref(nt, id, "constant_path");
+        name = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+      } else if (k == NK_CallNode) {
+        const char *cn = nt_str(nt, id, "name"), *set = NULL;
+        if (!cn) continue;
+        if (an_const_set_call(nt, id, &set)) name = set;
+        else if (!(sp_streq(cn, "include") || sp_streq(cn, "prepend") || sp_streq(cn, "extend"))) continue;
+      } else if (k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode || k == NK_ConstantAndWriteNode ||
+                 k == NK_ConstantOperatorWriteNode || k == NK_ConstantTargetNode || k == NK_ConstantPathTargetNode) {
+        if (!(name = nt_str(nt, id, "name"))) continue;
+      } else if (k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode || k == NK_ConstantPathAndWriteNode ||
+                 k == NK_ConstantPathOperatorWriteNode) {
+        int t = nt_ref(nt, id, "target");
+        if (!(name = t >= 0 ? nt_str(nt, t, "name") : NULL)) continue;
+      } else continue;
+      if (n == cap) { cap = cap ? 2 * cap : 256; ev = realloc(ev, (size_t)cap * sizeof *ev); if (!ev) { cap = n = 0; break; } }
+      ev[n].id = id; ev[n].name = name; n++;
+    }
+    memo_nt = nt; memo_st = nt_stamp(nt); memo_count = nt->count;
+  }
+  *out_n = n;
+  return ev;
+}
+/* an_const_set_any, kept while the table holds */
+static int super_reflect_any(const NodeTable *nt, const int *par) {
+  static const NodeTable *memo_nt;
+  static NtStamp memo_st;
+  static int memo_count = -1, memo_any;
+  if (memo_nt != nt || memo_count != nt->count || !nt_stamp_holds(nt, memo_st, 0)) {
+    memo_any = an_const_set_any(nt, par, nt->count);
+    memo_nt = nt; memo_st = nt_stamp(nt); memo_count = nt->count;
+  }
+  return memo_any;
+}
 static int super_refs_one_read(Compiler *c, int a, int b) {
   NodeTable *nt = (NodeTable *)c->nt;
-  static const NodeKind wk[] = { NK_ConstantWriteNode, NK_ConstantOrWriteNode, NK_ConstantAndWriteNode,
-                                 NK_ConstantOperatorWriteNode, NK_ConstantTargetNode, NK_ConstantPathWriteNode,
-                                 NK_ConstantPathOrWriteNode, NK_ConstantPathAndWriteNode,
-                                 NK_ConstantPathOperatorWriteNode, NK_ConstantPathTargetNode };
   if (!super_ref_text_same(nt, a, b)) return 0;
   const int *par = nt_parents(nt);
   /* (the whole nesting, not only the nearest body: `module A; module M` and `module A::M` look up from different
@@ -3049,34 +3095,16 @@ static int super_refs_one_read(Compiler *c, int a, int b) {
   }
   const char *nm = nt_str(nt, a, "name");
   int lo = a < b ? a : b, hi = a < b ? b : a;
-  /* (a `class nm` or `module nm` between the two reads binds the name in its body, as a write does) */
-  static const NodeKind hk[] = { NK_ClassNode, NK_ModuleNode };
-  for (size_t k = 0; k < sizeof hk / sizeof hk[0]; k++)
-    NT_FOREACH_KIND(nt, hk[k], w) {
-      if (w <= lo || w >= hi) continue;
-      int cp = nt_ref(nt, w, "constant_path");
-      const char *wn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
-      if (!wn || sp_streq(wn, nm)) return 0;
-    }
-  /* (a const_set or remove_const of nm between them, or one whose name is not in the text, or a send-family or
-     `method` call whose name is not a literal; the name of const_set as a value anywhere) */
-  if (an_const_set_any(nt, par, nt->count)) return 0;
-  NT_FOREACH_KIND(nt, NK_CallNode, w) {
-    if (w <= lo || w >= hi) continue;
-    const char *cn = nt_str(nt, w, "name"), *set = NULL;
-    if (!cn) continue;
-    if (an_const_set_call(nt, w, &set)) { if (!set || sp_streq(set, nm)) return 0; continue; }
-    if (!is_send_family(cn) && !sp_streq(cn, "method")) continue;
-    int ac = 0; const int *av = nt_call_args(nt, w, &ac);
-    if (ac == 0 || !an_literal_name(nt, av[0])) return 0;
-  }
-  for (size_t k = 0; k < sizeof wk / sizeof wk[0]; k++)
-    NT_FOREACH_KIND(nt, wk[k], w) {
-      if (w <= lo || w >= hi) continue;
-      int t = nt_ref(nt, w, "target");
-      const char *wn = nt_str(nt, t >= 0 ? t : w, "name");
-      if (wn && sp_streq(wn, nm)) return 0;
-    }
+  /* (a write of nm, a `class nm` or `module nm` header, an `include` / `prepend` / `extend` (a mixed-in module may hold nm), or a
+     const_set or remove_const of nm or of a name not in the text, between the two reads; the name of const_set as a
+     value anywhere) */
+  if (super_reflect_any(nt, par)) return 0;
+  int n = 0;
+  const SuperEvt *ev = super_events(nt, &n);
+  int i = 0, j = n;
+  while (i < j) { int m = (i + j) / 2; if (ev[m].id <= lo) i = m + 1; else j = m; }
+  for (; i < n && ev[i].id < hi; i++)
+    if (!ev[i].name || sp_streq(ev[i].name, nm)) return 0;
   return 1;
 }
 /* Do superclass references a (of header h) and b name the same class? The load record answers each where it stands

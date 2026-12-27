@@ -230,9 +230,10 @@ constraint (`~>` pessimistic, `>=`, exact, `*`), every package resolves to the
 
 - Deterministic without a lockfile — which is what makes `spin.lock`
   droppable for libraries instead of load-bearing.
-- No SAT solving. Constraint gathering is first-encounter: a later
-  conflicting constraint on an already-resolved package is an error, not a
-  re-solve.
+- No SAT solving. The constraints of the whole graph are collected, round by
+  round, until the chosen versions ask for what they were chosen from. A
+  package no release satisfies is an error, and so is a cycle of releases that
+  keeps changing the choice.
 - Not auto-riding the newest release is intentional under whole-program
   inference; upgrades are opt-in and diffable.
 

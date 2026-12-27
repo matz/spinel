@@ -1,0 +1,20 @@
+true
+false
+"A01"
+"A0nope"
+false
+true
+"own false"
+true
+true
+false
+false
+[true]
+[false]
+[true]
+"A"
+"# An alias of respond_to? or gets: over a method the superclass has, and before one of the class's own\n"
+"A"
+"class A0\n"
+"own # An alias of respond_to? or gets: over a method the superclass has, and before one of the class's own\n"
+"class A0\n"

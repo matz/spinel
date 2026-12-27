@@ -3208,6 +3208,18 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/conversion_hook_range_to_a.rb:8: an implicit conversion of a value of class Range through Range#to_a, which the program redefines, is not supported: the conversion would not call it; call to_a explicitly here (see docs/limitations.md)
 == test/reject/conversion_hook_range_to_a.rb [promote] rc=1
 spinel: test/reject/conversion_hook_range_to_a.rb:8: an implicit conversion of a value of class Range through Range#to_a, which the program redefines, is not supported: the conversion would not call it; call to_a explicitly here (see docs/limitations.md)
+== test/reject/conversion_hook_range_to_a_const_alias.rb [default] rc=1
+spinel: test/reject/conversion_hook_range_to_a_const_alias.rb:9: an implicit conversion of a value of class Range through Range#to_a, which the program redefines, is not supported: the conversion would not call it; call to_a explicitly here (see docs/limitations.md)
+== test/reject/conversion_hook_range_to_a_const_alias.rb [promote] rc=1
+spinel: test/reject/conversion_hook_range_to_a_const_alias.rb:9: an implicit conversion of a value of class Range through Range#to_a, which the program redefines, is not supported: the conversion would not call it; call to_a explicitly here (see docs/limitations.md)
+== test/reject/conversion_hook_range_to_a_nested_alias.rb [default] rc=1
+spinel: test/reject/conversion_hook_range_to_a_nested_alias.rb:12: an implicit conversion of a value of class Range through Range#to_a, which the program redefines, is not supported: the conversion would not call it; call to_a explicitly here (see docs/limitations.md)
+== test/reject/conversion_hook_range_to_a_nested_alias.rb [promote] rc=1
+spinel: test/reject/conversion_hook_range_to_a_nested_alias.rb:12: an implicit conversion of a value of class Range through Range#to_a, which the program redefines, is not supported: the conversion would not call it; call to_a explicitly here (see docs/limitations.md)
+== test/reject/conversion_hook_range_to_a_path_alias.rb [default] rc=1
+spinel: test/reject/conversion_hook_range_to_a_path_alias.rb:9: an implicit conversion of a value of class Range through Range#to_a, which the program redefines, is not supported: the conversion would not call it; call to_a explicitly here (see docs/limitations.md)
+== test/reject/conversion_hook_range_to_a_path_alias.rb [promote] rc=1
+spinel: test/reject/conversion_hook_range_to_a_path_alias.rb:9: an implicit conversion of a value of class Range through Range#to_a, which the program redefines, is not supported: the conversion would not call it; call to_a explicitly here (see docs/limitations.md)
 == test/reject/conversion_hook_range_to_ary.rb [default] rc=1
 spinel: test/reject/conversion_hook_range_to_ary.rb:9: an implicit conversion of a value of class Range through Range#to_ary, which the program redefines, is not supported: the conversion would not call it; call to_ary explicitly here (see docs/limitations.md)
 == test/reject/conversion_hook_range_to_ary.rb [promote] rc=1

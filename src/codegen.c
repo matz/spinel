@@ -9704,9 +9704,14 @@ static void gc_frame_build(Compiler *c, Buf *b, size_t ins, const char *site) {
    its top level, is emitted as before. The sizes count the code alone
    (text_code_bytes): the line map's `#line` lines and the line breaks it
    adds cost the C compiler nothing, and with them counted the parts were
-   cut elsewhere with and without --no-line-map. */
+   cut elsewhere with and without --no-line-map. A setjmp counts for
+   MAIN_SETJMP_BYTES more: about what a begin/rescue site lost of
+   its own C when it became calls into the runtime (lib/sp_exc.c), after
+   the sizes were chosen; the edges and the jmp_buf that cost are still
+   there. */
 #define MAIN_SPLIT_BYTES (64 * 1024)
 #define MAIN_PART_BYTES (32 * 1024)
+#define MAIN_SETJMP_BYTES 1500
 
 /* The bytes of [beg, end) that are code: not a line break, and not in a
    `#line` line (beg starts a line or a statement). A size a decision reads
@@ -9722,19 +9727,23 @@ size_t text_code_bytes(const char *p, size_t beg, size_t end) {
   return n;
 }
 
-/* Does [beg, end) contain the word `w` outside literals and comments? */
-static int main_text_has_word(const char *p, size_t beg, size_t end, const char *w) {
-  size_t wl = strlen(w);
+/* How many times [beg, end) holds the word `w` outside literals and comments */
+static size_t main_text_words(const char *p, size_t beg, size_t end, const char *w) {
+  size_t wl = strlen(w), n = 0;
   for (size_t i = beg; i < end; ) {
     size_t j = frame_skip_noncode(p, i, end);
     if (j != i) { i = j; continue; }
     if (!frame_idch(p[i])) { i++; continue; }
     size_t k = i;
     while (k < end && frame_idch(p[k])) k++;
-    if (k - i == wl && !strncmp(p + i, w, wl)) return 1;
+    if (k - i == wl && !strncmp(p + i, w, wl)) n++;
     i = k;
   }
-  return 0;
+  return n;
+}
+/* The size of [beg, end) the split goes by */
+static size_t main_text_size(const char *p, size_t beg, size_t end) {
+  return text_code_bytes(p, beg, end) + MAIN_SETJMP_BYTES * main_text_words(p, beg, end, "setjmp");
 }
 
 typedef struct { const char *name; int local; } MainName;
@@ -9804,8 +9813,8 @@ static int main_body_split(Compiler *c, Buf *body, size_t open, size_t *frame_in
      moves with it */
   Scope *s0 = &c->scopes[0];
   size_t dend = nl > 0 ? decl_ends[nl - 1] : dbeg;
-  if (ncuts < 2 || cuts[ncuts - 1] != end || text_code_bytes(p, sbeg, end) < MAIN_SPLIT_BYTES) return 0;
-  if (!main_text_has_word(p, sbeg, end, "setjmp")) return 0;
+  if (ncuts < 2 || cuts[ncuts - 1] != end || main_text_size(p, sbeg, end) < MAIN_SPLIT_BYTES) return 0;
+  if (!main_text_words(p, sbeg, end, "setjmp")) return 0;
   /* a `return` at the top level returns from the body; out of a part it
      would only end the part. The body's other C returns are an ensure's
      epilogue (emit_retf_return) passing such a return on, dead without one. */
@@ -9817,7 +9826,7 @@ static int main_body_split(Compiler *c, Buf *body, size_t open, size_t *frame_in
   int *pend = (int *)sp_xmalloc(sizeof(int) * (size_t)ncuts), np = 0;
   size_t from = sbeg, code = 0;
   for (int k = 0; k < ncuts; k++) {
-    code += text_code_bytes(p, k ? cuts[k - 1] : sbeg, cuts[k]);
+    code += main_text_size(p, k ? cuts[k - 1] : sbeg, cuts[k]);
     if (code >= MAIN_PART_BYTES || k == ncuts - 1) { pend[np++] = k; code = 0; }
   }
   if (np < 2) { free(pend); return 0; }
@@ -18355,7 +18364,8 @@ static void emit_obj_to_ary_dispatch(Compiler *c, Buf *b) {
       continue;
     }
     int flag = c->scopes[mi].def_node >= 0 ? nt_int(c->nt, c->scopes[mi].def_node, "cond_conv_read", -1) : -1;
-    buf_printf(b, "    case %d: if (!v.v.p) return sp_box_bool(1); ", i);
+    /* (one made of method_missing is no to_ary the class is known to have) */
+    buf_printf(b, "    case %d: if (!v.v.p) return %s; ", i, cplan_made_to_ary(c, mi) ? "sp_box_nil()" : "sp_box_bool(1)");
     if (flag >= 0) {
       /* (a to_ary a run-time condition defines: none where its branch did not run, which keeps the object) */
       buf_puts(b, "if (!(");
@@ -18364,6 +18374,39 @@ static void emit_obj_to_ary_dispatch(Compiler *c, Buf *b) {
     }
     buf_puts(b, "return ");
     emit_obj_to_ary_call(c, mi, defc, "v", b);
+    buf_puts(b, ";\n");
+  }
+  buf_puts(b, "    default: return sp_box_nil();\n  }\n}\n");
+}
+static int class_has_obj_arm(Compiler *c, int i);
+/* Does the to_str bridge (emit_obj_to_str_bridge) ask the method_missing of class k already? */
+static int to_str_bridge_asks_mm(Compiler *c, int k) {
+  return c->has_conv_mm && class_has_obj_arm(c, k) && conv_hook_is_mm(c, cplan_conv_bridge_hook(c, k, "to_str", TY_UNKNOWN, 1, NULL).mi);
+}
+/* The first class from k on whose instances have a `__missing to_str` (desugar_missing_to_ary) and no to_str of their
+   own, whose nil is the answer, nor one that the bridge asks for, or -1 */
+static int obj_missing_to_str(Compiler *c, int k) {
+  for (; k < c->nclasses; k++) {
+    ClassInfo *ci = &c->classes[k];
+    if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) continue;
+    int mi = call_target(c, -1, k, MISSING_TO_STR_NAME, 0, NULL);
+    if (mi >= 0 && c->scopes[mi].reachable && cplan_made_to_ary(c, mi) && !call_answers(c, -1, k, "to_str", 0, NULL) &&
+        !to_str_bridge_asks_mm(c, k)) return k;
+  }
+  return -1;
+}
+/* sp_obj_missing_to_str, installed as sp_obj_missing_to_str_fn */
+static void emit_obj_missing_to_str_dispatch(Compiler *c, Buf *b) {
+  int k = obj_missing_to_str(c, 0);
+  if (k < 0) return;
+  buf_puts(b, "static sp_RbVal sp_obj_missing_to_str(sp_RbVal v) {\n");
+  emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "v");
+  buf_puts(b, "  switch (v.cls_id) {\n");
+  for (; k >= 0; k = obj_missing_to_str(c, k + 1)) {
+    MethodLookup ml = { .def_class = -1 };
+    int mi = call_target(c, -1, k, MISSING_TO_STR_NAME, 0, &ml);
+    buf_printf(b, "    case %d: return ", k);
+    emit_obj_to_ary_call(c, mi, ml.def_class, "v", b);
     buf_puts(b, ";\n");
   }
   buf_puts(b, "    default: return sp_box_nil();\n  }\n}\n");
@@ -19843,6 +19886,7 @@ static void emit_to_str_presence(Compiler *c, int k, int mi, Buf *b) {
 static void emit_obj_to_str_bridge(Compiler *c, Buf *b) {
   buf_puts(b, "static sp_RbVal sp_obj_to_str_sw(int k, void *p, int *found) {\n"
               "  *found = 1; SP_GC_ROOT(p); switch (k) {\n");
+  int any = 0;
   for (int k = 0; k < c->nclasses; k++) {
     if (!class_has_obj_arm(c, k) || c->classes[k].is_native_class) continue;
     if (comp_ary_is_str(c, k)) {
@@ -19856,6 +19900,7 @@ static void emit_obj_to_str_bridge(Compiler *c, Buf *b) {
     if (h.mi < 0 && (!reader.name || !holder_ivar_attr(c, reader.owner, reader.name, &field))) {
       int rm = reader.name ? -1 : root_conv_arm_method(c, k, "to_str");
       if (rm >= 0) {
+        any = 1;
         buf_printf(b, "    case %d: { if (!p) return sp_box_bool(1); ", k);
         emit_root_conv_call(c, rm, "k", b);
         buf_puts(b, "return sp_str_cmp_conv(r, sp_box_obj(p, k)) ? r : sp_box_nil(); }\n");
@@ -19866,6 +19911,7 @@ static void emit_obj_to_str_bridge(Compiler *c, Buf *b) {
          none, and no #to_str to a probe, which calls nothing) */
       CplanClassHook m = cplan_conv_bridge_hook(c, k, "to_str", TY_UNKNOWN, 1, NULL);
       if (!conv_hook_is_mm(c, m.mi)) continue;
+      any = 1;
       char self[160];
       snprintf(self, sizeof self, "%s((sp_%s *)p)", comp_ty_value_obj(c, ty_object(m.def_class)) ? "*" : "", c->classes[m.def_class].c_name);
       buf_printf(b, "    case %d: { if (!p) { *found = 0; return sp_box_nil(); } sp_RbVal r = ", k);
@@ -19878,6 +19924,7 @@ static void emit_obj_to_str_bridge(Compiler *c, Buf *b) {
     /* (a NULL object is a probe: true, the class has a #to_str, which
        String#== asks before it calls the operand's ==; the probe calls
        nothing, so a #to_str this bridge cannot call still answers it) */
+    any = 1;
     buf_printf(b, "    case %d: { ", k);
     emit_to_str_presence(c, k, probe_only ? -1 : h.mi, b);
     if (probe_only) {
@@ -19895,6 +19942,8 @@ static void emit_obj_to_str_bridge(Compiler *c, Buf *b) {
     }
     buf_puts(b, "; SP_GC_ROOT_RBVAL(r); return sp_str_cmp_conv(r, sp_box_obj(p, k)) ? r : sp_box_nil(); }\n");
   }
+  /* (class -1 asks whether the program has a #to_str at all) */
+  buf_printf(b, "    case -1: *found = %d; return sp_box_nil();\n", any);
   buf_puts(b, "    default: *found = 0; return sp_box_nil();\n  }\n}\n");
 }
 /* See codegen_internal.h. */
@@ -26628,6 +26677,8 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "static sp_RbVal sp_obj_to_ary(sp_RbVal v);\n");
   if (public_to_ary_any(c))
     buf_puts(b, "static int sp_obj_has_to_ary(sp_RbVal v);\n");
+  if (obj_missing_to_str(c, 0) >= 0)
+    buf_puts(b, "static sp_RbVal sp_obj_missing_to_str(sp_RbVal v);\n");
   if (obj_dig_any(c))
     buf_puts(b, "static sp_RbVal sp_obj_dig(sp_RbVal v, sp_int n, const sp_RbVal *keys, int *found);\n");
   if (obj_deconstruct_any(c)) {
@@ -26961,6 +27012,8 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "  sp_obj_to_ary_fn = sp_obj_to_ary;\n");
   if (public_to_ary_any(c))
     buf_puts(b, "  sp_obj_has_to_ary_fn = sp_obj_has_to_ary;\n");
+  if (obj_missing_to_str(c, 0) >= 0)
+    buf_puts(b, "  sp_obj_missing_to_str_fn = sp_obj_missing_to_str;\n");
   if (obj_dig_any(c))
     buf_puts(b, "  sp_obj_dig_fn = sp_obj_dig;\n");
   /* the global of a $stdout or $stderr the program assigns, which a spawn
@@ -34507,6 +34560,7 @@ static void emit_obj_dispatchers(Compiler *c, Buf *body) {
   emit_obj_each_gen_dispatch(c, body);
   emit_obj_yields_pair_dispatch(c, body);
   emit_obj_to_ary_dispatch(c, body);
+  emit_obj_missing_to_str_dispatch(c, body);
   emit_obj_dig_dispatch(c, body);
   emit_obj_with_dispatch(c, body);
 }

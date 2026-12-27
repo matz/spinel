@@ -3868,8 +3868,10 @@ STRUCT_BLOCKS_LIMIT ?= 2.3
 # over that of the 20 more plain ones. Each such class takes a helper for each
 # conversion (desugar_conv_method_missing), whose call of method_missing widens its
 # __send__ to each conversion's name: 0.62x without the helpers, 8.77x with them
-# called (not spliced, which read more). Linear in N either way, so no ratio at 2x
-# N sees them. (At N=10 the classes without helpers read more than at N=20.)
+# called (not spliced, which read more), 9.83x with the to_ary of desugar_missing_to_ary
+# beside them, 8.71x once dsend_mm_param_names passes a send of a method_missing's own
+# name without asking the callers. Linear in N either way, so no ratio at 2x N sees them.
+# (At N=10 the classes without helpers read more than at N=20.)
 MM_CONVERSIONS_LIMIT ?= 10
 # Splices into one class (test/scale/splices.sh), compiled to C at K=200 and
 # K=400: an included hook whose class_eval block runs K class_eval texts in

@@ -2000,6 +2000,7 @@ int desugar_range_reverse_each(Compiler *c);
 int desugar_kernel_yield_override(Compiler *c);
 int desugar_self_const_get(Compiler *c);
 int desugar_holder_block_self_const(Compiler *c);
+int an_kernel_fn_own_call(Compiler *c, int id, const char *name);   /* analyze.c: is call id of Kernel function name its own, whatever the program defines */
 int holder_subclass_defines(const NodeTable *nt, const char *holder, const char *name);
 int desugar_dynamic_const_get(Compiler *c);
 TyKind return_node_type(Compiler *c, int id);

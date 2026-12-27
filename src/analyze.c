@@ -10264,14 +10264,13 @@ static int splat_counts_block(const NodeTable *nt, const char *name, int blk) {
          (sp_streq(name, "step") || sp_streq(name, "upto") || sp_streq(name, "downto"));
 }
 static int splat_recv_builtin_const(Compiler *c, int id);
-static int splat_recv_kernel_own(Compiler *c, int id, const char *name);
 /* `File.open(*args, &b)`, b a local: the class method takes its counts with the block as without, and each count's call
    takes the one read of b */
 /* `raise(*args, &b)`, `Kernel.loop(*args, &b)`, b the method's own block: a Kernel function that leaves a block unused,
-   or loop, takes the same counts with it as without */
+   or loop or catch, takes the same counts with it as without */
 static int splat_kernel_fn_block(Compiler *c, int id, int blk) {
   static const char *const names[] = { "raise", "fail", "throw", "exit", "exit!", "abort", "sleep", "putc", "rand",
-                                       "srand", "loop", "Integer", "Float", "Rational", "Complex", "String", "Array", "Hash", NULL };
+                                       "srand", "loop", "catch", "Integer", "Float", "Rational", "Complex", "String", "Array", "Hash", NULL };
   const NodeTable *nt = c->nt;
   int r = nt_ref(nt, id, "receiver");
   if (r >= 0 && (!nt_is_const_ref_kind(nt_kind(nt, r)) || !nt_name_is(nt, r, SYM_KERNEL))) return 0;
@@ -47294,7 +47293,7 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
   if ((r < 0 || (nt_is_const_ref_kind(nt_kind(nt, r)) && nt_name_is(nt, r, SYM_KERNEL))) &&
       ((builtin_kernel_fn_span(name, 0, &l, &h) && h >= 0 && h <= l + 3) || kernel_fn_few_counts(name, &l, &h))) {
     if (r < 0 && !kfn && comp_name_reader_any(c, name)) return 0;
-    if (!sub && !splat_recv_kernel_own(c, id, name) && splat_program_def_owns(c, id, name, l, h)) return 0;
+    if (!sub && !an_kernel_fn_own_call(c, id, name) && splat_program_def_owns(c, id, name, l, h)) return 0;
     if (lo) *lo = l;
     if (hi) *hi = h;
     return 1;
@@ -47365,7 +47364,7 @@ static int splat_class_related(Compiler *c, int a, int b) {
   for (int k = a, n = 0; k >= 0 && k < c->nclasses && n < c->nclasses; k = c->classes[k].parent, n++) if (k == b) return 1;
   return 0;
 }
-static int splat_recv_kernel_own(Compiler *c, int id, const char *name) {
+int an_kernel_fn_own_call(Compiler *c, int id, const char *name) {
   int r = nt_ref(c->nt, id, "receiver");
   if (r < 0) {
     const Scope *s = comp_scope_of(c, id);
@@ -47876,6 +47875,7 @@ int desugar_conv_keywords(Compiler *c) {
     int pair = pos == 2 && !kwb_is(name, "Integer") && !kwb_is(name, "Float");
     int strict = sd_call(nt, name, -1, args, pos), soft = sd_call(nt, name, -1, kw, pair ? pos : pos + 1);
     if (nt_int(nt, id, "kernel_recv", 0)) { nt_node_set_int(nt, strict, "kernel_recv", 1); nt_node_set_int(nt, soft, "kernel_recv", 1); }
+    if (cplan_builtin_call(c, id)) { nt_mark_builtin_call(nt, strict); nt_mark_builtin_call(nt, soft); }   /* (`Kernel.Integer(x, **k)`) */
     if (pair) soft = conv_soft_pair(nt, soft, kwb_is(name, "Complex"), args);
     int tn = nt_new_node(nt, "TrueNode"), fn = nt_new_node(nt, "FalseNode");
     pre[npre++] = sd_if(nt, sd_bcall(nt, "equal?", nt_clone_subtree(nt, e), &tn, 1), strict,
@@ -48750,7 +48750,7 @@ static int splat_disp_resolve(Compiler *c, int id, const int *argv, int argc,
   P->recv = nt_ref(nt, id, "receiver");
   int kfn_lo, kfn_hi;
   P->kfn_own = P->recv < 0 && nt_int(nt, id, "kernel_recv", 0);
-  if (P->recv < 0 && ((!P->kfn_own && !splat_recv_kernel_own(c, id, cnm) && (call_target(c, id, -1, cnm, CT_TOP, NULL) >= 0 || an_user_defines_method(c, cnm))) ||
+  if (P->recv < 0 && ((!P->kfn_own && !an_kernel_fn_own_call(c, id, cnm) && (call_target(c, id, -1, cnm, CT_TOP, NULL) >= 0 || an_user_defines_method(c, cnm))) ||
                       (!builtin_kernel_fn_span(cnm, 0, &kfn_lo, &kfn_hi) && !kernel_fn_few_counts(cnm, &kfn_lo, &kfn_hi))))
     return 0;
   return 1;
@@ -48790,7 +48790,7 @@ static int splat_disp_widen_user_scopes(Compiler *c, SplatDispPlan *P) {
   P->blo = P->lo;
   P->bhi = P->hi;
   P->str_any = P->variadic == 1 && recv >= 0 && infer_type(c, recv) == TY_STRING;
-  P->const_own = P->spec && !P->has_range && (splat_recv_builtin_const(c, id) || splat_recv_kernel_own(c, id, cnm));
+  P->const_own = P->spec && !P->has_range && (splat_recv_builtin_const(c, id) || an_kernel_fn_own_call(c, id, cnm));
   if (P->variadic == 2 || P->kfn_own || P->const_own || splat_recv_is_builtin_literal(nt, id) ||
       cplan_builtin_call(c, id) || splat_recv_is_builtin_subclass(c, id, cnm))
     return 1;

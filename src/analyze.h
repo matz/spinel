@@ -116,7 +116,7 @@ extern SpBuildModes g_mode;
 #define g_gc_none      (g_mode.gc_none)
 #define g_plan_check   (g_mode.plan_check)
 #define g_arm_check    (g_mode.arm_check)
-int an_rat_boxed(int id);
+int an_rat_boxed(const Compiler *c, int id);
 int an_rat_value(Compiler *c, int n);
 int an_float_step_dynamic_limit(Compiler *c, int id);
 int an_int_step_boxed(Compiler *c, int id, int infer);

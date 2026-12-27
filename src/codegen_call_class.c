@@ -5001,7 +5001,7 @@ int cls_value_sg_accessor_any(Compiler *c, const char *name) {
   /* (not kept while a scope is moved for an instance_exec block: the move changes what blocks a lookup, as
      call_plan's memos skip it) */
   int moving = comp_scope_moving();
-  int kept = moving ? -1 : cls_sg_accessor_any_kept(name);
+  int kept = moving ? -1 : cls_sg_accessor_any_kept(c, name);
   if (kept >= 0) return kept;
   const char *base = setter_base(name);
   int setter = base != NULL;
@@ -5012,7 +5012,7 @@ int cls_value_sg_accessor_any(Compiler *c, const char *name) {
     if (setter ? comp_sg_writer_reached(c, k, name, NULL) : comp_is_sg_reader(&c->classes[k], rn ? rn : name))
       ans = 1;
   }
-  if (!moving) cls_sg_accessor_any_keep(name, ans);
+  if (!moving) cls_sg_accessor_any_keep(c, name, ans);
   return ans;
 }
 /* Does some class have a `class << self` accessor `name` (`x`, or `x=`) at

@@ -2144,7 +2144,7 @@ static void emit_expr_mode(Compiler *c, int id, int want_o, Buf *b) {
      temp, whatever its C type. */
   int slot = g_argov.n ? view_slot_for(id) : -1;
   int bound = slot >= 0;
-  if (!bound && g_promote_mode && id != g_rat_box_node && an_rat_boxed(id)) {
+  if (!bound && g_promote_mode && id != g_rat_box_node && an_rat_boxed(c, id)) {
     if (emit_promote_rat_exact(c, id, b)) return;
     /* A Rational settled as Float in a later round needs no boxing. */
     if (repr_as_ty(c, id) != TY_FLOAT) {

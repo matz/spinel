@@ -569,6 +569,9 @@ static void lr_fit(LoadRecord *r, int n) {
   for (int id = r->n; id < n; id++) { r->at[id] = -2; r->bits[id] = 0; }
   if (n > r->n) r->n = n;
 }
+/* Node v's place in the map: unplaced for one made since the map was fitted, which a hook's splice puts in a list the
+   walk is in */
+static int lr_at(const LoadRecord *r, int v) { return v < r->n ? r->at[v] : -2; }
 
 static void lr_record_upto(LoadRecord *r, int n);
 static void lr_check_map(Compiler *c, const int *was, const unsigned char *wbits);
@@ -1331,7 +1334,7 @@ static void elab_file(ElabWalk *w, int f, const ElabPos *site) {
       const ElabPos here = at;
       int helper = nt_kind(nt, v) == NK_DefNode && nt_pass_flag(nt, v, NT_PF_PRIVATE_HELPER);
       if (helper) { at.may = first.may; at.fmay = first.fmay; at.partial = first.partial; }
-      int seen = w->r->at[v] != -2;   /* a statement two lists share joins once */
+      int seen = lr_at(w->r, v) != -2;   /* a statement two lists share joins once */
       /* (one that may raise has its own lists marked, prog_rescue_mark) */
       at.rescued = cut && nt_int(nt, v, "rescue_sure", 0) == PROG_RS_STARTS + 1;
       /* (a top-level `K.include(M)` the record takes: M's hook fires after
@@ -1356,7 +1359,7 @@ static void elab_file(ElabWalk *w, int f, const ElabPos *site) {
          the others may not run) */
       if (elab_stmt_has_top_return(nt, v, 0)) at.may = at.fmay = w->ret = 1;
     }
-    int s = w->r->at[v];
+    int s = lr_at(w->r, v);
     if (s >= 0 && w->r->st[s].top == s) w->r->st[s].rank = w->region == 0 ? (w->share ? w->rank : w->rank++) : -1;
     int t = prog_ordered_load(c, v);
     if (t >= 0 && !w->entered[t]) {

@@ -15839,7 +15839,9 @@ static int sym_to_proc_poly_split(Compiler *c, int id, int ex, int **parentp) {
   char pa[64], pr[64];
   snprintf(pa, sizeof pa, "__svp_a_%s", comp_node_tag(c, lam));
   snprintf(pr, sizeof pr, "__svp_r_%s", comp_node_tag(c, lam));
-  LocalVar *la = scope_local_intern(sc, pa); if (la) la->is_block_param = 1;
+  /* (its receiver is boxed: left untyped, a proc no call of which is seen took an Integer, `s.to_proc >> g`, and a
+     send by the run's name had an Integer's methods alone) */
+  LocalVar *la = scope_local_intern(sc, pa); if (la) { la->is_block_param = 1; lv_set_type(la, TY_POLY); }
   LocalVar *lr = scope_local_intern(sc, pr); if (lr) lr->is_block_param = 1;
   proc_param_syms_intern(c, lam);
   scope_local_intern(sc, vn);

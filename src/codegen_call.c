@@ -5891,7 +5891,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     static const struct { const char *name; int min, priv, any, word; } fin_writers[] = {
       { "remove_const", 1, 1, 0, 0 }, { "const_set", 2, 0, 0, 0 }, { "eval", 1, 1, 1, 0 },
       { "class_eval", 1, 0, 0, 0 }, { "module_eval", 1, 0, 0, 0 }, { "instance_eval", 1, 0, 1, 0 },
-      { "include", 1, 0, 0, 1 }, { "prepend", 1, 0, 0, 1 }, { "extend", 1, 0, 1, 1 },
+      { "include", 1, 0, 0, 1 }, { "prepend", 1, 0, 0, 1 }, { "extend", 1, 0, 0, 1 },
       { "attr_reader", 1, 0, 0, 1 }, { "attr_writer", 1, 0, 0, 1 }, { "attr_accessor", 1, 0, 0, 1 },
       { "define_method", 1, 0, 0, 1 }, { NULL, 0, 0, 0, 0 } };
     int consts = elab_dsend_guards_consts(c);
@@ -5910,6 +5910,8 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
       if (po && fin_writers[i].priv) continue;
       int any_recv = fin_writers[i].any, word = fin_writers[i].word;
       if (!word && !consts) continue;
+      /* (a `method(n).call` fused to a send keeps its NameError for a name the receiver lacks) */
+      if (word && nt_int(nt, id, "method_call", 0)) continue;
       if (word) {
         if (!elab_name_spelled(c, nm, -1, 0)) continue;
         int defined = 0;
@@ -5934,9 +5936,11 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
           buf_printf(b, " && !(%s == %d || (_t%d.cls_id == SP_CLASS_BY_NAME && _t%d.v.s && strcmp(_t%d.v.s, \"%s\") == 0))",
                      class_value_key(c, -1, tvn, key, sizeof key), k, tv, tv, tv, crn);
         }
-        buf_puts(b, ") ");
+        buf_puts(b, ") { ");
+        /* (CRuby evaluates the arguments ahead of the call) */
+        if (word) emit_dsend_miss_args(c, id, argv + 1, argc - 1, b);
         emit_computed_send_refusal(b, word, nm);
-        buf_puts(b, "; }");
+        buf_puts(b, "; } }");
       }
       fin_sid[fin_n] = sid; fin_any[fin_n] = any_recv; fin_word[fin_n] = word; fin_name[fin_n++] = nm;
     }
@@ -6089,6 +6093,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
       buf_printf(b, "if ((%s).tag != SP_TAG_CLASS) goto _sp_dflt%d; ", fin_cls.p, t);
       dflt_label = 1;
     }
+    if (fin_word[i]) emit_dsend_miss_args(c, id, argv + 1, argc - 1, b);
     emit_computed_send_refusal(b, fin_word[i], fin_name[i]);
     buf_printf(b, "; _r%d = sp_box_nil(); break; }\n", t);
     seen = sp_xrealloc(seen, sizeof(int) * (size_t)(nseen + narm + 8));

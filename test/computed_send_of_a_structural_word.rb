@@ -39,3 +39,18 @@ begin
 rescue NoMethodError => e
   puts e.class
 end
+
+# a `method(n).call` keeps its NameError
+begin
+  Integer.method(words[i]).call(Extra)
+rescue NameError => e
+  puts e.class
+end
+
+# an object that has no `extend` keeps its NoMethodError
+class Blank < BasicObject; end
+begin
+  Blank.new.__send__([:extend, :add][i], Extra)
+rescue NoMethodError => e
+  puts e.class
+end

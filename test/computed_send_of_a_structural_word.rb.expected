@@ -5,3 +5,5 @@ spinel: define_method sent by a name the run gives is not supported: a class's a
 "own 5"
 1
 NoMethodError
+NameError
+NoMethodError

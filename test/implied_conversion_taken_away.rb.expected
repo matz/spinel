@@ -1,0 +1,28 @@
+"-s1"
+"-s1"
+true
+20
+20
+[0, 1, 2]
+[0, 1, 2]
+3
+2
+3
+3
+false
+[0, 1, 2]
+2
+TypeError: no implicit conversion of Conv into String
+TypeError: no implicit conversion of Conv into String
+TypeError: no implicit conversion of Conv into String
+TypeError: no implicit conversion of Conv into Integer
+TypeError: no implicit conversion of Conv into Integer
+TypeError: no implicit conversion of Conv into Array
+TypeError: no implicit conversion of Conv into Array
+2
+2
+3
+3
+false
+TypeError: no implicit conversion of Conv into Array
+2

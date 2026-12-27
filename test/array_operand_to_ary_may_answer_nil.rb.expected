@@ -1,0 +1,6 @@
+[0, 1, 2]
+[0]
+[2]
+[5, 1, 2]
+[9, 1, 2]
+can't convert MaybeList to Array (MaybeList#to_ary gives NilClass)

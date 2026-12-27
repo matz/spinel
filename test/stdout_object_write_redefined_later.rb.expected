@@ -1,0 +1,32 @@
+all ["q"]
+all ["r", "\n"]
+all ["1", "\n"]
+all ["s", "\n"]
+all ["q"]
+all ["r", "\n"]
+all ["1", "\n"]
+all ["s", "\n"]
+one "q"
+one "r"
+one "\n"
+one "1"
+one "\n"
+one "s"
+one "\n"
+one "q"
+one "r"
+one "\n"
+one "1"
+one "\n"
+one "s"
+one "\n"
+$stdout must have write method, Tap given
+$stdout must have write method, Tap2 given
+opt "q" nil
+opt "r" "\n"
+opt "1" "\n"
+opt "s" "\n"
+opt "q" nil
+opt "r" "\n"
+opt "1" "\n"
+opt "s" "\n"

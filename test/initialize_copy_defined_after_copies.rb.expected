@@ -1,0 +1,14 @@
+dup
+clone
+initialize_copy
+dup
+initialize_copy
+clone
+["made", "copied"]
+["made", "copied"]
+dup
+clone
+dup
+clone
+[7, 7]
+["text", "text"]

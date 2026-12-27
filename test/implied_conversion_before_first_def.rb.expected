@@ -1,0 +1,33 @@
+no implicit conversion of Late into String
+no implicit conversion of Late into String
+no implicit conversion of Late into Integer
+no implicit conversion of Late into Array
+2
+no implicit conversion of LateSub into String
+no implicit conversion of LateSub into Integer
+no implicit conversion of LateSub into Array
+2
+no implicit conversion of Late into String
+no implicit conversion of Late into Integer
+2
+"xt"
+true
+20
+[0, 5]
+4
+"xt"
+20
+[0, 5]
+4
+"xt"
+20
+4
+no implicit conversion of Early into Array
+[0, 6]
+"xtail"
+no implicit conversion of Tail into Integer
+2
+no implicit conversion of Peek into String
+"xpeek"
+no implicit conversion of Hooked into String
+"xhooked"

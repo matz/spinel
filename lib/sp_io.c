@@ -4091,9 +4091,13 @@ sp_int sp_sock_const(const char *name) {
   return entry ? entry->value : -1;
 }
 
-sp_int sp_sock_const_get(const char *name) {
+/* (recv is Socket itself, the NameError's #receiver) */
+sp_int sp_sock_const_get(const char *name, sp_RbVal recv) {
   const SpSockConst *entry = sp_sock_const_find(name);
-  if (!entry) sp_raise_cls("NameError", sp_sprintf("uninitialized constant Socket::%s", name));
+  if (!entry) {
+    sp_exc_stage_recv(recv);
+    sp_raise_cls("NameError", sp_sprintf("uninitialized constant Socket::%s", name));
+  }
   return entry->value;
 }
 /* The name of the constant at I of the table, its value into *V; NULL past the end. */

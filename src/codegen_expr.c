@@ -4390,7 +4390,9 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
        the system headers are in scope) resolves it by name. */
     if (par_nmc && nm && sp_streq(par_nmc, "Socket") && sp_feature_required("socket") &&
         !is_socket_option_const(c->nt, id) && const_node_class_index(c, id) < 0) {
-      buf_printf(b, "sp_sock_const_get(\"%s\")", nm);
+      buf_printf(b, "sp_sock_const_get(\"%s\", ", nm);
+      emit_boxed(c, nt_ref(c->nt, id, "parent"), b);
+      buf_puts(b, ")");
       return 1;
     }
     /* class/module constant as value: one its parent holds (a top-level

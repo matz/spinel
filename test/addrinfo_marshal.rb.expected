@@ -86,6 +86,6 @@ true
 "2001:db8::1"
 371
 "2001:db8::1"
-"/tmp/s"
+"run/s"
 no implicit conversion of nil into String
 no implicit conversion of Integer into String

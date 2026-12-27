@@ -61440,7 +61440,6 @@ static const char *const an_tree_only_passes[] = {
   "desugar_main_self_call",
   "desugar_method_call_runtime_name",
   "desugar_reduce_method_symbol",
-  "desugar_step_kwargs",
   "desugar_sym_to_proc_call",
   "desugar_toplevel_instance_exec",
   NULL };

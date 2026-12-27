@@ -5743,9 +5743,11 @@ spinel: test/reject/superclass_mismatch_conditional_alias.rb:11: superclass mism
 == test/reject/superclass_mismatch_conditional_alias.rb [promote] rc=1
 spinel: test/reject/superclass_mismatch_conditional_alias.rb:11: superclass mismatch for class C (T here, S at line 10)
 == test/reject/superclass_mismatch_path_header_const_set_between.rb [default] rc=1
-spinel: test/reject/superclass_mismatch_path_header_const_set_between.rb:9: superclass mismatch for class E: the superclass is a constant whose class only the run picks (written more than once, or given a value that is not a class)
+spinel: test/reject/superclass_mismatch_path_header_const_set_between.rb:8: const_set(:T, ...) can only re-assign a constant the program already defines: a name never written has no storage to set, because constants are compile-time globals. Declare `T = ...` first (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/superclass_mismatch_path_header_const_set_between.rb [promote] rc=1
-spinel: test/reject/superclass_mismatch_path_header_const_set_between.rb:9: superclass mismatch for class E: the superclass is a constant whose class only the run picks (written more than once, or given a value that is not a class)
+spinel: test/reject/superclass_mismatch_path_header_const_set_between.rb:8: const_set(:T, ...) can only re-assign a constant the program already defines: a name never written has no storage to set, because constants are compile-time globals. Declare `T = ...` first (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/superclass_mismatch_path_header_run_time_constant.rb [default] rc=1
 spinel: test/reject/superclass_mismatch_path_header_run_time_constant.rb:9: superclass mismatch for class E: the superclass is a constant whose class only the run picks (written more than once, or given a value that is not a class)
 == test/reject/superclass_mismatch_path_header_run_time_constant.rb [promote] rc=1

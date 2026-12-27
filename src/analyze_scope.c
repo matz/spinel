@@ -3153,6 +3153,36 @@ static int super_refs_one_read(Compiler *c, int a, int b) {
   }
   return 1;
 }
+/* May module m (`module X`) be what reference r reads? Where m's body sits in a body around r or at the top level,
+   or in a class body, or where the program includes, prepends or extends any module (an ancestor's constants reach the
+   lookup). A module path `module Lib::X` or one in an unrelated body does not. */
+static int super_module_may_reach(Compiler *c, int m, int r) {
+  const NodeTable *nt = c->nt;
+  const int *par = nt_parents((NodeTable *)nt);
+  static const NodeTable *memo_nt;
+  static int memo_count = -1, memo_top_mix;
+  if (memo_nt != nt || memo_count != nt->count) {
+    memo_top_mix = 0;
+    NT_FOREACH_KIND(nt, NK_CallNode, k) {
+      const char *cn = nt_str(nt, k, "name");
+      if (!cn || !(sp_streq(cn, "include") || sp_streq(cn, "prepend") || sp_streq(cn, "extend"))) continue;
+      memo_top_mix = 1;
+      break;
+    }
+    memo_nt = nt; memo_count = nt->count;
+  }
+  if (memo_top_mix) return 1;
+  int mc = nt_ref(nt, m, "constant_path");
+  if (mc < 0 || nt_kind(nt, mc) != NK_ConstantReadNode) return 1;
+  /* (a module in a class body: a subclass's lookup reaches it through the superclass) */
+  int mo = super_lex_owner(nt, par, m);
+  if (mo >= 0 && nt_kind(nt, mo) != NK_ModuleNode) return 1;
+  int ms = super_lex_scope(c, mo);
+  for (int o = super_lex_owner(nt, par, r);; o = super_lex_owner(nt, par, o)) {
+    if (super_lex_scope(c, o) == ms) return 1;
+    if (o < 0) return 0;
+  }
+}
 /* Do superclass references a (of header h) and b name the same class? The load record answers each where it stands
    (elab_super_refs_same); where it does not know, each is followed through the constants that hold it, and two
    class names are compared. 1 the same, 0 different, -1 where a constant whose class only the run picks may hold
@@ -3161,7 +3191,15 @@ static int super_refs_same(Compiler *c, int h, int a, int b) {
   if (super_refs_one_read(c, a, b)) return 1;
   int aa = 0, ab = 0, fa = 0, fb = 0;
   int ta = super_ref_target(c, a, &aa, &fa), tb = super_ref_target(c, b, &ab, &fb);
-  if (aa || ab) return -1;
+  /* (a constant that may hold another class: unsure, unless the record knows the two differ where the texts do too,
+     `X = U` over `class C < S` with a send of a computed name elsewhere, or the same where both say so: the
+     header raises or reopens, as before) */
+  if (aa || ab) {
+    const char *ka = key_name(c, a), *kb = key_name(c, b);
+    int rec = ka && kb ? elab_super_refs_same(c, h, a, b) : -1;
+    if (rec >= 0 && rec == sp_streq(ka, kb)) return rec;
+    return -1;
+  }
   const char *sn = key_name(c, ta), *fn = key_name(c, tb);
   if (!sn || !fn) return -1;
   /* (two names that are no constants the program writes: by their names) */
@@ -3179,7 +3217,9 @@ static int super_refs_same(Compiler *c, int h, int a, int b) {
     NT_FOREACH_KIND(c->nt, NK_ModuleNode, m) {
       int mc = nt_ref(c->nt, m, "constant_path");
       const char *mn = mc >= 0 ? nt_str(c->nt, mc, "name") : NULL;
-      if (mn && ((na && sp_streq(mn, na)) || (nb && sp_streq(mn, nb)))) return -1;
+      if (!mn) continue;
+      if ((na && sp_streq(mn, na) && super_module_may_reach(c, m, a)) || (nb && sp_streq(mn, nb) && super_module_may_reach(c, m, b)))
+        return -1;
     }
     return 0;
   }

@@ -2334,6 +2334,7 @@ typedef struct {
 typedef struct {
   CMethodArm *arm;
   int n, has_accessor;
+  int left_out;   /* a class with a method of the name that the receiver never holds has no arm */
 } CMethodArms;
 CMethodArms cplan_boxed_cmethods(Compiler *c, int id, const char *name, int argc, const int *argv);
 PolyPlan cplan_poly_cmeth(Compiler *c, int id);

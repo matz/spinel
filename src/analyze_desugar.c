@@ -26581,7 +26581,11 @@ int desugar_index_op_write_user(Compiler *c) {
    to_h maps each element to a [key, value] pair and collects the pairs into a
    hash; map already lowers the block for any iterable and the blockless to_h
    already builds a typed hash from an array of pairs, so rewriting onto that
-   pair reuses both instead of adding a bespoke hash-building iterator. */
+   pair reuses both instead of adding a bespoke hash-building iterator.
+   A break in the block leaves the to_h itself, where under map it left only
+   the map, whose to_h then read the break's value. A block with one is walked
+   as a boxed receiver's is, by the one call the break leaves
+   (rewrite_poly_to_h_block): `__enum#boxed(recv).__to_h_blk { |e| [k, v] }`. */
 int desugar_to_h_block(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -26606,6 +26610,18 @@ int desugar_to_h_block(Compiler *c) {
       if (ty_is_object(rt) && comp_arysub_call(c, id, rt, &sk) && ty_is_array(sk)) rt = sk; }
     if (!ty_is_array(rt) && !ty_is_hash(rt) && rt != TY_RANGE && rt != TY_ENUMERATOR) continue;
     int base = nt->count;
+    /* (a redo or a retry has no loop to go back to in the walk's proc) */
+    int body = nt_ref(nt, blk, "body");
+    if (vp_first_jump(nt, body, VJ_BREAK) >= 0 && vp_first_jump(nt, body, VJ_REDO | VJ_RETRY) < 0) {
+      int box = ast_call(nt, -1, "__enum#boxed", ast_args(nt, &recv, 1));
+      if (box < 0) continue;
+      nt_node_set_ref(nt, box, "block", -1);
+      nt_node_set_ref(nt, id, "receiver", box);
+      nt_node_set_str(nt, id, "name", "__to_h_blk");
+      comp_stamp_scope_from(c, base, id);
+      changed = 1;
+      continue;
+    }
     /* A Hash's to_h yields the key and the value as two values, where its
        map yields the pair as one: a block of one parameter, `|key|`, binds
        the key (#8505). Under map it is given a second parameter of its own,

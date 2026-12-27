@@ -34,6 +34,7 @@ t = Thread.new { srv.sysaccept }
 late.connect(addr)
 got = t.value
 p got.size, got[1].ip_address
+p got[1].instance_of?(Addrinfo), peer.instance_of?(Addrinfo)
 IO.for_fd(got[0]).close
 late.close
 

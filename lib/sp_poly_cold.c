@@ -25759,10 +25759,11 @@ sp_RbVal sp_poly_to_h_blk(sp_RbVal v, sp_Proc *blk) {
   /* an Enumerator's step hands the block each value it yielded, not the
      one Array its to_a packs them into */
   int steps = v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p;
-  sp_PolyArray *a = steps ? sp_Enumerator_to_a_yielded((sp_Enumerator *)v.v.p, TRUE) : sp_poly_to_a_arr_as(src, "to_h", 0);
+  /* (an Array is read as the walk reaches each element: the block may change it) */
+  sp_PolyArray *a = ary ? NULL : steps ? sp_Enumerator_to_a_yielded((sp_Enumerator *)v.v.p, TRUE) : sp_poly_to_a_arr_as(src, "to_h", 0);
   SP_GC_ROOT(a);
-  for (sp_int i = 0; a && i < a->len; i++) {
-    sp_RbVal e = a->data[i]; SP_GC_ROOT_RBVAL(e);
+  for (sp_int i = 0; i < (ary ? sp_poly_length(v) : a ? a->len : 0); i++) {
+    sp_RbVal e = ary ? sp_poly_arr_get(v, i) : a->data[i]; SP_GC_ROOT_RBVAL(e);
     sp_RbVal r = steps ? sp_penum_call_step(blk, e) :
                  two ? sp_penum_call2(blk, sp_poly_arr_get(e, 0), sp_poly_arr_get(e, 1)) : sp_penum_call1(blk, e);
     SP_GC_ROOT_RBVAL(r);

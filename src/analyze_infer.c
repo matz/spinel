@@ -13451,6 +13451,7 @@ int an_push_lifts_boxed(Compiler *c, int id) {
 
 /* The receiverless calls the Enumerator desugaring emits: __enum_chain_of
    and __enum_pairs construct Enumerators, __enum_count_int converts a count,
+   __enum#boxed is its argument boxed (desugar_to_h_block's break),
    and __enum_item projects a yielded step to a boxed Ruby item. */
 static int infer_enum_desugar_call(const NodeTable *nt, int id, const char *name, int argc, TyKind *out) {
   if (argc == 2 && an_builtin_enum_item_call(nt, id)) { *out = TY_POLY; return 1; }
@@ -13461,6 +13462,7 @@ static int infer_enum_desugar_call(const NodeTable *nt, int id, const char *name
   if (argc != 1) return 0;
   if (sp_streq(name, "__enum_chain_of") || sp_streq(name, "__enum_pairs")) { *out = TY_ENUMERATOR; return 1; }
   if (sp_streq(name, "__enum_count_int")) { *out = TY_INT; return 1; }
+  if (sp_streq(name, "__enum#boxed")) { *out = TY_POLY; return 1; }
   return 0;
 }
 

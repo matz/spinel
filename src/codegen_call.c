@@ -8069,6 +8069,7 @@ static int emit_internal_enum_helper_call(Compiler *c, int id, int recv, const c
                     "({ const char *_name = sp_poly_to_name(_t%d); sp_sym_intern_n(_name, sp_str_byte_len(_name)); }); })", t, t, t);
       return 1;
     }
+    if (sp_streq(name, "__enum#boxed") && argc == 1) { emit_boxed(c, argv[0], b); return 1; }
     if (sp_streq(name, "__enum_count_int") && argc == 1) {
       int t = ++g_tmp;
       buf_puts(b, "({ "); emit_root_boxed_node(c, argv[0], t, " ", b);

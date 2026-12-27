@@ -7882,6 +7882,16 @@ static int sp_boot_lib_named(SpNames *facts, SpBootLib *b, int dyn) {
     if (e[0] == '!') continue;
     if (sp_names_has(facts, e)) return 1;
     if (!strcmp(e, "u:Queue") && sp_names_queue_alias_subclassed(facts)) return 1;
+    /* (a call on a constant, by a name the run knows: both its constant and its method spelled as literals) */
+    if (dyn && e[0] == 'r') {
+      const char *dot = strrchr(e + 2, '.');
+      char k[300];
+      if (!dot || (size_t)(dot - (e + 2)) + 3 > sizeof k) continue;
+      snprintf(k, sizeof k, "s:%.*s", (int)(dot - (e + 2)), e + 2);
+      if (!sp_names_has(facts, k)) continue;
+      snprintf(k, sizeof k, "s:%s", dot + 1);
+      if (sp_names_has(facts, k)) return 1;
+    }
     if (dyn && e[0] != 'l') {
       char k[300];
       snprintf(k, sizeof k, "s:%s", e + 2);

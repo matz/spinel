@@ -32720,7 +32720,19 @@ int elab_class_word_vis(Compiler *c, int cls, int sg, const char *name, int id) 
     }
     /* (the first word makes the entry, which the later ones change) */
     int was = lr_vis_at(c, k, name, sg, pw);
-    return was >= 0 && was != h->v[0].vis ? last->vis : -1;
+    if (was >= 0) return was != h->v[0].vis ? last->vis : -1;
+    /* (what the method was then only the run tells: from the word on it has the word's visibility either way, by an
+       entry the word makes or by the parent's own, which nothing changes where every version and word above ran by then) */
+    for (int a = lr_super(c, k), e = d; a >= 0 && a < c->nclasses && e <= lr_chain_bound(c); a = lr_super(c, a), e++) {
+      const LrHist *ah = lr_hist(r, a, sg, name, 0);
+      const LrClass *ac = lr_class(r, a);
+      if (ac && ac->nmix) return -1;
+      for (int i = 0; ah && i < ah->n; i++) {
+        LoadPoint pa = elab_point_of(c, ah->v[i].node);
+        if (ah->v[i].body || ah->v[i].unplaced || pa.region < 0 || elab_cmp(pa, pw) != PROG_BEFORE) return -1;
+      }
+    }
+    return last->vis;
   }
   return -1;
 }

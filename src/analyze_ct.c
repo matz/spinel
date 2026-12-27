@@ -5246,7 +5246,7 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
     CtFxKind k = e.fx[f].k;
     tn[f] = k != CT_FX_EVAL;
     if (k == CT_FX_EVAL) ok = ct_text_stmts(c, h, frame, cls, p, &e, tid, tn, f, &tid[f], &tn[f]);
-    defs += k == CT_FX_DEFINE_METHOD || k == CT_FX_ATTR || (k == CT_FX_EVAL && tn[f] > 0) || k == CT_FX_CONST_SET || k == CT_FX_CVAR_SET;
+    defs += k == CT_FX_DEFINE_METHOD || (k == CT_FX_ATTR && !visibility_of_name(e.fx[f].name)) || (k == CT_FX_EVAL && tn[f] > 0) || k == CT_FX_CONST_SET || k == CT_FX_CVAR_SET;
     ok = ok && ((k == CT_FX_CVAR_SET && class_def_opens_cref(nt, frame) && !nt_int(nt, frame, "block_made_body", 0)) ||
                 (k == CT_FX_CODE && ct_code_expr(nt, &e.fx[f]) >= 0) || k == CT_FX_DEFINE_METHOD || k == CT_FX_ATTR || k == CT_FX_LOCAL || k == CT_FX_RESIDUAL || k == CT_FX_EVAL ||
                 (k == CT_FX_CONST_SET && ct_macro_const_set_ok(c, &e, f, cls, p)));

@@ -52809,9 +52809,8 @@ static int cm_alias_has_subclass(Compiler *c, int ci) {
    class below ci that runs the call: no class between it and ci has a class method, accessor or alias of the name of
    its own (its superclass is read from the class body, as cm_alias_has_subclass reads it: the chains are not wired
    yet)? Once the inherited class methods' copies are made (not batch), a class that runs a copy of the method the
-   call is in runs the copy's call, not this one. A constructor alias keeps the specialized caller. */
-static int cm_alias_reaches_subclasses(Compiler *c, int id, int ci, const char *nm, const char *rn, int batch) {
-  if (is_new_name(rn) || sp_streq(rn, "allocate")) return 0;
+   call is in runs the copy's call, not this one. */
+static int cm_alias_reaches_subclasses(Compiler *c, int id, int ci, const char *nm, int batch) {
   const Scope *sc = batch ? NULL : comp_scope_of(c, id);
   const char *mn = sc && sc->is_cmethod ? comp_scope_user_name(sc) : NULL;
   for (int k = 0; k < c->nclasses; k++) {
@@ -53072,7 +53071,7 @@ static void rewrite_inherited_cm_alias_call(Compiler *c, int id, int ci, const c
   if (bi != 2 || !rn || sp_streq(rn, nm) || cm_alias_call_precedes(c, ai, id, nm) ||
       cplan_record_alias_denials(c, id, ai, nm, -1, &bound_open) != 0)
     return;
-  if (on_self && cm_alias_has_subclass(c, ci) && !cm_alias_reaches_subclasses(c, id, ci, nm, rn, batch)) return;
+  if (on_self && cm_alias_has_subclass(c, ci) && !cm_alias_reaches_subclasses(c, id, ci, nm, batch)) return;
   if (on_self) cm_alias_self_receiver(c, id);
   char *target = sp_xstrdup(rn);
   nt_node_set_str(nt, id, "name", target);
@@ -53102,10 +53101,9 @@ static void rewrite_builtin_cm_alias_call_in(Compiler *c, int id, int batch) {
   const char *rn = index ? "[]" : comp_resolve_cm_alias_ex(c, ci, nm, &bi);
   if ((!index && bi != 2) || !rn || sp_streq(rn, nm)) return;
   if (index && !cm_alias_record_leaves_block(c, id, ci)) return;
-  /* A bare constructor alias uses the specialized caller. A subclass
-     can also supply a real method with the same name. */
+  /* A subclass can supply a real method with the same name. */
   int on_self = self_recv && (index || cm_alias_has_subclass(c, ci));
-  if (on_self && (index || !cm_alias_reaches_subclasses(c, id, ci, nm, rn, batch))) return;
+  if (on_self && (index || !cm_alias_reaches_subclasses(c, id, ci, nm, batch))) return;
   /* A known class receiver cannot be nil. Its missing arm must still
      be eligible for the ordinary class-side hook rewrite. */
   if (index && nt_safe_nav(nt, id)) nt_set_safe_nav(nt, id, 0);

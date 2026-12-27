@@ -7546,6 +7546,15 @@ void sp_sig_poll_raise(void) {
   if (sp_sig_default_raiser) sp_sig_default_raiser(no);
   abort();
 }
+extern SP_TLS void *sp_pending_exc_obj;
+/* The raise of the default SIGINT / SIGTERM (see sp_sig_default_handler in
+   spinel_rt.h, which installs it as sp_sig_default_raiser). */
+SP_NORETURN void sp_sig_default_raise(int no) {
+  sp_sig_async_ok = 0;
+  if (no == SIGINT) sp_raise_cls("Interrupt", sp_exc_no_msg);   /* the message is empty, as the interrupt CRuby raises for the signal */
+  sp_pending_exc_obj = sp_signal_exc_new(sp_box_int((sp_int)no));
+  sp_raise_cls("SignalException", "SIGTERM");
+}
 #ifdef SP_THREADS
 static int sp_sig_wake[2] = { -1, -1 };
 /* SPINEL_WORKERS=1 (sp_sig_thread_start): the trap thread runs only when

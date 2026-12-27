@@ -757,7 +757,9 @@ static int zsuper_block_keeps_method(Compiler *c, const int *par, int b) {
   int call = par[b];
   if (call < 0 || nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "block") != b) return 0;
   static const char *const other[] = { "define_method", "define_singleton_method", "instance_eval", "instance_exec",
-                                       "class_eval", "class_exec", "module_eval", "module_exec", "new", NULL };
+                                       "class_eval", "class_exec", "module_eval", "module_exec", "new",
+                                       /* (these may call any of the above with the block) */
+                                       "send", "__send__", "public_send", NULL };
   const char *nm = nt_str(nt, call, "name");
   if (!nm || elab_program_may_take(c, nm)) return 0;
   for (int i = 0; other[i]; i++) if (sp_streq(nm, other[i])) return 0;

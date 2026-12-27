@@ -54612,14 +54612,24 @@ static void kmx_nested_names(const NodeTable *nt, int n, int depth, ANameHash *o
   int ch;
   for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) kmx_nested_names(nt, ch, depth, out);
 }
+/* Mark n and all under it in `in` */
+static void kmx_mark(const NodeTable *nt, int n, char *in) {
+  int ch;
+  in[n] = 1;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) kmx_mark(nt, ch, in);
+}
 /* Does a method of a module prepended to Kernel have the name of one of a module included in it? The prepended one's
    stands in front whichever came last, which two includes into Object do not tell */
 static int kmx_words_share(const NodeTable *nt) {
   ANameHash front = {0};
   int shares = 0;
+  /* (a bare word is Kernel's in Kernel's body alone) */
+  char *in = sp_xcalloc((size_t)nt->count + 1, 1);
+  NT_FOREACH_KIND(nt, NK_ModuleNode, m)
+    if (nt_ref(nt, m, "body") >= 0 && sp_streq(nt_str(nt, nt_ref(nt, m, "constant_path"), "name"), "Kernel")) kmx_mark(nt, nt_ref(nt, m, "body"), in);
   for (int pass = 0; pass < 2; pass++)
     NT_FOREACH_KIND(nt, NK_CallNode, st) {
-      if (!(kmx_word(nt, st, 0) || kmx_word(nt, st, 1)) || nt_name_is(nt, st, SYM_INCLUDE) != pass) continue;
+      if (!((in[st] && kmx_word(nt, st, 0)) || kmx_word(nt, st, 1)) || nt_name_is(nt, st, SYM_INCLUDE) != pass) continue;
       int ac = 0; const int *av = nt_call_args(nt, st, &ac);
       for (int i = 0; i < ac; i++) {
         const char *an = nt_str(nt, av[i], "name");
@@ -54637,6 +54647,7 @@ static int kmx_words_share(const NodeTable *nt) {
       }
     }
   anh_free(&front);
+  free(in);
   return shares;
 }
 static int kmx_opening(NodeTable *nt, int st, NodeKind kind, const char *name, const int *body, int n) {
@@ -54656,10 +54667,10 @@ int desugar_kernel_mixins(Compiler *c) {
   NT_FOREACH_KIND(nt, NK_CallNode, id) listed |= sp_streq(nt_str(nt, id, "name"), "ancestors") || sp_streq(nt_str(nt, id, "name"), "included_modules") || sp_streq(nt_str(nt, id, "name"), "include?");
   NT_FOREACH_KIND(nt, NK_SymbolNode, y) listed |= sp_streq(nt_str(nt, y, "value"), "ancestors") || sp_streq(nt_str(nt, y, "value"), "included_modules") || sp_streq(nt_str(nt, y, "value"), "include?");
   NT_FOREACH_KIND(nt, NK_DefNode, d) if (sp_streq(nt_str(nt, d, "name"), "include") || sp_streq(nt_str(nt, d, "name"), "prepend")) return 0;
-  if (kmx_words_share(nt)) return 0;
+  int share = kmx_words_share(nt);
   ANameHash nested = {0};
   for (int r = 0, nr = nt_nroots(nt); r < nr; r++) kmx_nested_names(nt, nt_root(nt, r), 0, &nested);
-  for (int r = 0, nr = nt_nroots(nt); r < nr; r++) {
+  for (int r = 0, nr = nt_nroots(nt); r < nr && !share; r++) {
     int top = prog_root_stmts(c, r), tn = 0;
     const int *t0 = top >= 0 ? nt_arr(nt, top, "body", &tn) : NULL;
     if (!t0 || !tn) continue;

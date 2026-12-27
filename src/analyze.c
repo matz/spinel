@@ -15700,6 +15700,32 @@ static void proc_param_syms_intern(Compiler *c, int id) {
   }
 }
 
+/* `defined?(m(a, &v))` asks of m and of a, and not of v: the call is asked of without it. Left on, the rewrites that
+   convert a Symbol made the call a parenthesised body, an "expression". */
+static NtWalkAction dba_call_cb(const NodeTable *cnt, int id, int depth, void *ud) {
+  (void)depth;
+  if (nt_is_callable_kind(nt_kind(cnt, id))) return NT_WALK_SKIP;
+  int blk = nt_kind(cnt, id) == NK_CallNode ? nt_ref(cnt, id, "block") : -1;
+  /* (a `&:sym` is a block marked so by now: LW_SYM_PROC_BLOCK) */
+  if (blk < 0 || (nt_kind(cnt, blk) != NK_BlockArgumentNode && !nt_int(cnt, blk, "sym_proc_block", 0))) return NT_WALK_CONTINUE;
+  nt_node_set_ref((NodeTable *)cnt, id, "block", -1);
+  *(int *)ud = 1;
+  return NT_WALK_CONTINUE;
+}
+static int desugar_defined_block_args(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  NT_FOREACH_KIND(nt, NK_DefinedNode, d) if (nt_ref(nt, d, "value") >= 0) nt_walk_preorder(nt, nt_ref(nt, d, "value"), dba_call_cb, &changed);
+  return changed;
+}
+/* Is node id in the operand of a defined?, which asks of the call as written? */
+static int in_defined_operand(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (int p = id; p >= 0 && !nt_is_callable_kind(nt_kind(nt, p)) && nt_kind(nt, p) != NK_StatementsNode; p = par[p])
+    if (nt_kind(nt, p) == NK_DefinedNode) return 1;
+  return 0;
+}
 static int desugar_symbol_var_block_arg(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int *parent = NULL;
@@ -15743,6 +15769,7 @@ static int desugar_symbol_var_block_arg(Compiler *c) {
       ex = nt_ref(nt, blk, "expression");
     }
     if (ex < 0 || nt_kind(nt, ex) == NK_NONE) continue;
+    if (is_toproc && in_defined_operand(c, id)) continue;
     if (is_toproc && sym_to_proc_bind_recv(c, id, ex)) { changed = 1; continue; }
     if (is_toproc && sym_to_proc_poly_split(c, id, ex, &parent)) { changed = 1; continue; }
     /* (a literal's lambda is its own lowering's, made before this pass:
@@ -59661,6 +59688,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_builtin_class_eval", desugar_builtin_class_eval(c));
   AN_STEP_V("desugar_class_eval_block_stmts", desugar_class_eval_block_stmts(c));   /* K.class_eval do $g = 1 end -> class K; class_eval do $g = 1 end; end */
   /* `m(&nil)` is the blockless call */
+  AN_STEP_V("desugar_defined_block_args", desugar_defined_block_args(c));   /* defined?(m(&v)) -> defined?(m) */
   lower_run(c, &lc, LW_NIL_BLOCK_ARG);
   lower_run(c, &lc, LW_GUARDED_INCLUDE);            /* include M unless include?(M) -> include M */
   lower_run(c, &lc, LW_UNDEF_RESCUED);              /* undef_method :method_missing rescue nil -> undef_method */

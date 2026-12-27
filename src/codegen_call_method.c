@@ -1409,7 +1409,8 @@ static const char *class_value_method_owner(const char *sym) {
   if (!sym) return NULL;
   for (int i = 0; of_class[i]; i++) if (sp_streq(sym, of_class[i])) return "Class";
   for (int i = 0; of_module[i]; i++) if (sp_streq(sym, of_module[i])) return "Module";
-  return builtin_method_owner("Class", sym);
+  const char *own = builtin_method_owner("Class", sym);
+  return own ? own : builtin_id_has_instance_method(builtin_class_id("Module"), sym) ? "Module" : NULL;
 }
 /* ...and is a class value's method of wrapper mi that builtin, whatever class the value is: no class method of the name,
    nor a def of it a reopening of Class or Module gives? */

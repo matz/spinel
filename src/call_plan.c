@@ -28443,8 +28443,12 @@ static int cpoly_cls_value_trial_class(Compiler *c, int id, int recv, const char
   if (!reaches || (an == argc && cls_sg_args_ok(c->nt, name, an, argv) && cls_sg_accessor_owns(c, id, k, name)) ||
       cplan_cmethod_arm(c, id, k, name, NULL, NULL, NULL) >= 0)
     return 0;
-  int framed = elab_plan_enter(c, id);
-  *un = elab_class_unsettled(c, k, kinds, id, cplan_plain_ctx());
+  /* (a Method's wrapper runs no earlier than the capture that makes the Method, which the record can place) */
+  const Scope *ws = comp_scope_of(c, id);
+  int at = ws && ws->def_node >= 0 ? (int)nt_int(c->nt, ws->def_node, "bam_site", 0) - 1 : -1;
+  if (at < 0) at = id;
+  int framed = elab_plan_enter(c, at);
+  *un = elab_class_unsettled(c, k, kinds, at, cplan_plain_ctx());
   if (framed) elab_plan_leave(c);
   return 1;
 }

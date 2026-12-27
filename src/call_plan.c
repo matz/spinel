@@ -31963,6 +31963,18 @@ static int guard_behind_closed(Compiler *c, int cls, int sg, const char *name, i
     }
     if (other_mixins_answer(c, k, 0, name, 1) || k == ki->parent) break;
   }
+  /* (a class below cls that writes its own word or undef of the name, `class Z < Y; public :upcase; end`, answers for
+     its objects ahead of the closing class: the guard's arm runs for them too, so keep the plan's answer) */
+  if (r) {
+    int nd = 0;
+    const int *ds = comp_descendants(c, cls, &nd);
+    for (int d = 0; d < nd && r; d++) {
+      const ClassInfo *di = ds[d] >= 0 && ds[d] < c->nclasses ? &c->classes[ds[d]] : NULL;
+      if (!di || name_list_has(di->undefs, di->nundefs, name)) { r = 0; break; }
+      for (int i = 0; i < di->nvis; i++) if (sp_streq(di->vis_names[i], name)) { r = 0; break; }
+    }
+    if (!r && closer) *closer = -1;
+  }
   mtab_leave(c);
   return r;
 }

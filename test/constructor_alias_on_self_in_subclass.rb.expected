@@ -1,0 +1,18 @@
+[[Shape, 1], [Shape, 2]]
+Shape
+3
+[[Square, 10], [Square, 20]]
+Square
+30
+[[Tiny, 10], [Tiny, 20]]
+Tiny
+30
+[[Named, 1], [Named, 2]]
+Named
+3
+[20, 40]
+[20, 40]
+1010
+["n4", "n8"]
+Square
+70

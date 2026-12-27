@@ -4316,6 +4316,14 @@ typedef struct {
 int respond_to_self_boxes(Compiler *c, const char *cn);
 int rt_declares_plainly(Compiler *c);
 int cplan_respond_to_user_defined(Compiler *c, int id, int recv);
+
+/* Does any program class define instance method, reader, writer, or native
+   binding `qm`? */
+int any_class_defines(Compiler *c, const char *qm);
+
+/* Does the program give a Hash a default block anywhere (`Hash.new { }`,
+   `default_proc=`)? Only such a Hash runs code on a missing key. */
+int prog_has_hash_default_block(Compiler *c);
 /* First capture whose live visibility answers this builtin probe, or -1. */
 int cplan_record_alias_presence(Compiler *c, int id, int recv, int ci, const char *name, int table_only);
 int cplan_respond_to_runtime_reaches(Compiler *c, int id, TyKind rt);

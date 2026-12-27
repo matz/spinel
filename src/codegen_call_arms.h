@@ -151,7 +151,6 @@ int emit_int_operand_fail(Compiler *c, int id, int recv, int arg, int is_shift, 
 int exc_subclass_defines_cmp(Compiler *c);
 int obj_cmp_by_identity(TyKind t);
 int object_defines_cmp(Compiler *c);
-int any_class_defines(Compiler *c, const char *qm);
 int any_class_responds(Compiler *c, const char *qm);
 int class_struct_kind(Compiler *c, int cid);
 int class_value_arms(Compiler *c, int id, const char *qm, CplanPresList *l, int *asked);

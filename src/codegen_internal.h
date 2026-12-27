@@ -16,6 +16,7 @@
 #include "decide.h"
 #include "holder.h"
 #include "repr.h"
+#include "order_plan.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -730,10 +731,6 @@ int subtree_has_side_effect(Compiler *c, int id);
    whole subtree, -1 ask the node's operands. The operand-order record
    composes them over a memo, each node once. */
 int call_unused_block(Compiler *c, int id);
-/* Can evaluating the subtree store into an ivar, class variable or global? A
-   write to one, or anything that runs Ruby code it does not show; not scalar
-   arithmetic, a typed-array read or a plain field read (codegen_call.c). */
-int subtree_may_reassign_state(Compiler *c, int id);
 /* Does the receiver of element write `node` (a store, an index-and/or-write, a slice store) need a root of its own
    while its operands run (store_recv_needs_root, codegen_call.c)? held_ok 0 keeps the older rule the Hash arms use. */
 int store_recv_needs_root(Compiler *c, int node, int recv, const int *ops, int nops, int held_ok);
@@ -747,15 +744,12 @@ void emit_index_write_operands(Compiler *c, int id, int recv, int key, int value
                                int ta, int tb, IndexWriteKey *hash_key, Buf *b);
 /* The root of that receiver's temp ta, written into b where the answer is yes. */
 void emit_index_recv_root(Compiler *c, TyKind irt, int node, int ir, const int *ops, int nops, int ta, int held_ok, Buf *b);
-int node_may_reassign_state(Compiler *c, int id);
 /* Can evaluating the subtree run a proc or block of the program's? A
    yield, a super, a block, a call of a method the program defines (or of a
    name it defines on any class), and a builtin handed anything but numbers,
    Strings, Symbols, their ranges and typed Arrays can; a builtin over those
    alone, with no block, cannot: `total + i.to_s` (codegen_call.c). */
 int subtree_may_run_proc(Compiler *c, int id);
-/* a builtin reading a value of kind t runs no program code */
-int ty_runs_no_code(TyKind t);
 /* the match a gsub or a scan with a block leaves in the registers
    (codegen_iter.c) */
 void emit_kept_match(int t, Buf *b);
@@ -899,11 +893,7 @@ int hc_recv_cached(Compiler *c, int recv);
 /* the nil test a cached array read writes in its out-of-range branch for
    a receiver seen as Repr.nil_cold (emit_nil_target_cold, codegen_call.c) */
 void emit_nil_cold_test(Compiler *c, int id, int r, Buf *b);
-int call_is_scalar_op(Compiler *c, int id);   /* a builtin operator over scalars */
-int scalar_op_over_scalars(Compiler *c, int id);   /* ...whose one operand is a number or a boolean */
-int scalar_op_over_numbers(Compiler *c, int id);   /* ...of Integers and Floats alone */
-int scalar_op_runs_no_code(Compiler *c, int id);   /* ...whose operands run no code of the program's */
-int scalar_op_may_raise(Compiler *c, int id);   /* ...that can raise (a zero divisor, an Integer power, a nil operand) */
+int scalar_op_may_raise(Compiler *c, int id);   /* a builtin scalar operator that can raise (a zero divisor, an Integer power, a nil operand) */
 int operand_op_may_raise(Compiler *c, int id);   /* a subtree holding one (`f(1 / n)`, `[x % 0.0]`) */
 int sub_operand_may_raise(Compiler *c, int id);   /* ...as an argument of sub or gsub */
 /* The arguments of a sub or gsub a nil receiver runs before it raises, those that may raise among them */
@@ -3238,8 +3228,6 @@ int emit_reader_override_dispatch(Compiler *c, int id, int cid, const char *name
 int reader_override_arms(Compiler *c, int id, int cid, const char *name, TyKind reader_ty);
 int reader_override_handle_arms(Compiler *c, int id, int cid, const char *name, int boxed);
 int operand_may_change_string(Compiler *c, int n);
-/* Does the program give a Hash a default block anywhere? Only such a Hash runs code on a missing key. */
-int prog_has_hash_default_block(Compiler *c);
 /* One class's arm of a dispatch switch, written apart (arm_texts_flush) */
 typedef struct { int k; Buf t; } ArmText;
 void arm_texts_flush(Compiler *c, ArmText *a, int n, Buf *b);

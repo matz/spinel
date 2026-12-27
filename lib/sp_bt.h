@@ -16,19 +16,9 @@
    stack at raise time and Exception#backtrace / caller format it into a
    Ruby-style backtrace -- no per-method shadow frames needed. Off unless the
    generated main() sets sp_bt_enabled (debug builds), so non-debug behaviour
-   and cost are unchanged. execinfo is not quite POSIX-ish; it's absent on
-   Windows and other platforms. */
-#if defined(__has_include)
-#  if __has_include(<execinfo.h>)
-#    define HAVE_EXECINFO_H 1
-#  endif
-#elif defined(__GLIBC__) || defined(__APPLE__) || defined(__FreeBSD__)
-#  define HAVE_EXECINFO_H 1
-#endif
-
-#ifdef HAVE_EXECINFO_H
-#include <execinfo.h>
-#else
+   and cost are unchanged. */
+#include "sp_execinfo.h"
+#ifndef HAVE_EXECINFO_H
 /* No execinfo.h: provide no-op shims so the formatting code below compiles
    and links unchanged. backtrace_symbols returns NULL, which the formatter
    treats as "nothing to format" -- the backtrace is simply empty. */

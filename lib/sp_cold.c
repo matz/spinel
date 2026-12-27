@@ -60,18 +60,6 @@
 extern int sp_gc_full_runs;
 extern int sp_gc_rem_peak;   /* lib/sp_gc.c: high-water mark of the remembered set */
 
-/* execinfo.h (backtrace_symbols) is a glibc/Apple extension; not all libc
-   implementations ship it. Detect availability by the toolchain macros so we
-   can guard the header inclusion. Where it is missing we still provide
-   no-op struct/macro shims below so the backtrace code compiles unchanged. */
-#if defined(__has_include)
-#  if __has_include(<execinfo.h>)
-#    define HAVE_EXECINFO_H 1
-#  endif
-#elif defined(__GLIBC__) || defined(__APPLE__) || defined(__FreeBSD__)
-#  define HAVE_EXECINFO_H 1
-#endif
-
 /* printf into a fresh heap string: the error-message and interpolation
    formatter every runtime TU and the generated program call. */
 const char*sp_sprintf(const char*fmt,...){char _sp_tmp[256];char*src=_sp_tmp;char*big=NULL;va_list ap;va_start(ap,fmt);int _sp_n=vsnprintf(_sp_tmp,sizeof(_sp_tmp),fmt,ap);va_end(ap);if(_sp_n<0)_sp_n=0;
@@ -3309,9 +3297,8 @@ sp_PolyArray *sp_str_gclusters_poly(const char *s) {SP_GC_ROOT_STR(s);
    stays in the header next to sp_raise_cls; only the cold symbol->Ruby-frame
    formatting lives here. The two flag globals are defined here so the
    debug-build main() (generated TU) and the header callers share one copy. */
-#ifdef HAVE_EXECINFO_H
-#include <execinfo.h>
-#else
+#include "sp_execinfo.h"
+#ifndef HAVE_EXECINFO_H
 /* No execinfo.h: provide no-op shims so the formatting code below compiles
    and links unchanged. backtrace_symbols returns NULL, which the formatter
    treats as "nothing to format" -- the backtrace is simply empty. */

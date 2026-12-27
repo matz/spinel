@@ -53,7 +53,7 @@ def moved(spinel, fluxpinel, rel, kit, tmp, name, failed, with_kit:)
     File.write(cc, "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '#{log}'\nexec #{real_cc} \"$@\"\n")
     File.chmod(0o755, cc)
     # (a path that holds the checkout's letters inside it is no path of the checkout: it stays as it is)
-    conf = conf.sub(/^cflags=(.*)$/) { "cflags=#{$1} -I/nonexistent#{spinel}/include" }
+    conf = conf.sub(/^cflags=(.*)$/) { "cflags=#{$1} -I/nonexistent#{spinel}/include -I/toolchains-I#{spinel}/include" }
     File.write(File.join(File.dirname(exe), "kit.conf"), conf.sub(/^cc=.*$/) { "cc=#{cc}" })
   end
   program = <<~RUBY
@@ -81,10 +81,13 @@ def moved(spinel, fluxpinel, rel, kit, tmp, name, failed, with_kit:)
   return unless with_kit
   args = File.exist?(log) ? File.read(log).lines.map(&:chomp) : []
   failed << "#{name}: the kit's compiler did not run" if args.empty?
-  inner = "-I/nonexistent#{spinel}/include"
-  failed << "#{name}: a path holding the checkout's letters was rewritten:\n#{args.join("\n")}" unless args.include?(inner)
+  # (and a -I inside a path, `-I/toolchains-I<checkout>`, is no flag: the path stays too)
+  inner = ["-I/nonexistent#{spinel}/include", "-I/toolchains-I#{spinel}/include"]
+  inner.each do |i|
+    failed << "#{name}: a path holding the checkout's letters was rewritten (#{i}):\n#{args.join("\n")}" unless args.include?(i)
+  end
   # (the checkout as a whole value too: -DFX_ROOT='"<checkout>"')
-  failed << "#{name}: the kit's flags name the checkout:\n#{args.join("\n")}" if (args - [inner]).any? { |a| a.include?(spinel) }
+  failed << "#{name}: the kit's flags name the checkout:\n#{args.join("\n")}" if (args - inner).any? { |a| a.include?(spinel) }
   failed << "#{name}: the kit's flags do not name the tree as one argument:\n#{args.join("\n")}" unless args.include?("-I#{tree}/lib")
 end
 

@@ -364,7 +364,9 @@ static int fx_kit_root_at(const char *v, const char *p, size_t rlen) {
   if (p == v) return 1;
   char before = p[-1];
   if (before == ' ' || before == '\t' || before == '\'' || before == '"' || before == '=') return 1;
-  return p - v >= 2 && p[-2] == '-' && (before == 'I' || before == 'L');
+  /* (-I or -L starting a shell word: /toolchains-I/tmp/build/bin/cc is a path, not a flag) */
+  return p - v >= 2 && p[-2] == '-' && (before == 'I' || before == 'L') &&
+         (p - v == 2 || p[-3] == ' ' || p[-3] == '\t' || p[-3] == '\'' || p[-3] == '"');
 }
 #endif
 

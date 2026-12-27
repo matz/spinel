@@ -3633,7 +3633,8 @@ int an_frange_minmax_poly(Compiler *c, int recv) {
 static int range_lit_endless_x(Compiler *c, int recv, int inf) {
   const NodeTable *nt = c->nt;
   int rnode = range_lit_node(c, recv);
-  if (rnode < 0 || nt_ref(nt, rnode, "left") < 0) return 0;
+  int lo = rnode >= 0 ? nt_ref(nt, rnode, "left") : -1;
+  if (lo < 0 || nt_kind(nt, lo) == NK_NilNode) return 0;
   int hi = nt_ref(nt, rnode, "right");
   return hi < 0 || (inf && infer_end_is_float_inf(c, hi) && infer_type(c, nt_ref(nt, rnode, "left")) == TY_INT);
 }

@@ -23343,7 +23343,7 @@ static void emit_invocation_stmt(Compiler *c, int id, Buf *b, int indent, NodeKi
        that main answers runs instead: a call like any other) */
     int dsm_own_main = cnm && is_define_singleton_method_name(cnm) && g_cg.self.class_body_id < 0 &&
                        an_dsm_call_runs_own_on_main(c, id);
-    if (cnm && is_define_singleton_method_name(cnm) && !dsm_own_main) {
+    if (cnm && is_define_singleton_method_name(cnm) && !dsm_own_main && !nt_int(nt, id, "dsm_on_value", 0)) {
       int dsm_recv = nt_ref(nt, id, "receiver");
       if (dsm_recv < 0) {
         if (!emit_definer_unrun(c, id, b, indent)) emit_env_store(c, id, b, indent);

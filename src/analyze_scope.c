@@ -3170,6 +3170,30 @@ static int own_dsm_answers(Compiler *c, int scope_idx, int call, int cls, int cl
   return dsm_name_made_without_def(c);
 }
 
+/* Does the define_singleton_method call id, on self, stand in the block of an
+   eval form whose receiver is a value (`k.instance_eval { ... }`), and not
+   self or a class the program names? The method is that value's alone: filed
+   as the enclosing class's, no call on the value found it. */
+static int dsm_on_evaled_value(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv >= 0 && nt_kind(nt, nt_paren_single(nt, recv)) != NK_SelfNode) return 0;
+  const int *par = comp_parent_map(c);
+  for (int n = id, p = par[id]; p >= 0; n = p, p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return 0;
+    if (k != NK_CallNode || nt_kind(nt, n) != NK_BlockNode || nt_ref(nt, p, "block") != n) continue;
+    const char *nm = nt_str(nt, p, "name");
+    if (!nm || !is_self_rebinding_call(nm)) continue;
+    if (!is_eval_exec_family(nm)) return 0;
+    int r = nt_ref(nt, p, "receiver");
+    r = r >= 0 ? nt_paren_single(nt, r) : -1;
+    if (r < 0 || nt_kind(nt, r) == NK_SelfNode) continue;
+    return !nt_is_const_ref_kind(nt_kind(nt, r)) && !class_eval_on_body_self(c, p);
+  }
+  return 0;
+}
+
 /* Is node `recv` a read of a parameter of the method it stands in? A block
    parameter or block-local that shadows it was renamed before the walk, so a
    read of that name inside a block of the method is the method's too. */
@@ -4102,6 +4126,9 @@ __attribute__((noinline)) static int walk_scope_enter(Compiler *c, int id, WalkC
       dm_ok = dm_cls >= 0 || dm_cls == -2;
       int own_answers = dm_ok && own_dsm_answers(c, scope_idx, id, dm_cls, 1);
       if (own_answers) dm_ok = 0;
+      /* (refused where it runs, late_mixin_limit) */
+      int on_value = !own_answers && dsm_on_evaled_value(c, id);
+      if (on_value) nt_node_set_int((NodeTable *)c->nt, id, "dsm_on_value", 1);
       /* On main, at a file's top level outside any class body (no receiver
          or `self`): main's singleton method, as a top-level `def self.m`
          makes one, a class method of no class */
@@ -4109,6 +4136,7 @@ __attribute__((noinline)) static int walk_scope_enter(Compiler *c, int id, WalkC
           prog_is_top_scope(c, &c->scopes[scope_idx]) && !dsm_block_needs_def(c->nt, id) &&
           !an_own_dsm_on_main(c))   /* (nor where the program's own runs instead) */
         dm_ok = 1;
+      if (on_value) dm_ok = 0;
       if (dm_cls == -2) {
         singleton_reopen_mark(c, id, dm_recv, class_id);
         dm_cls = -1;

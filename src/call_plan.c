@@ -23840,6 +23840,8 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
    calls of a macro the program writes are expanded, so its own body runs
    for no other. */
 static int late_mixin_limit(Compiler *c, int id, const char *why) {
+  /* (a define_singleton_method in an eval block of a value raises where it runs, as one on an object's self does) */
+  if (nt_int(c->nt, id, "dsm_on_value", 0)) return 1;
   if (nt_int(c->nt, id, "define_method_name", 0)) {
     int ds = id < c->node_cap ? c->nscope[id] : -1;
     return ds > 0 && comp_scope_only_sent(c, ds);

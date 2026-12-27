@@ -4046,6 +4046,10 @@ spinel: 1 refusal, nothing written
 == test/reject/kernel_class_eval_def_class_value_receiver.rb [promote] rc=1
 spinel: test/reject/kernel_class_eval_def_class_value_receiver.rb:16: unsupported call: node N (CallNode `class_eval`) recv=LocalVariableReadNode/ty48 argc=0
 spinel: 1 refusal, nothing written
+== test/reject/kernel_name_call_ahead_of_def.rb [default] rc=1
+spinel: test/reject/kernel_name_call_ahead_of_def.rb:5: a bare call of a Kernel function's name that may run ahead of the definition another core class has of it is not supported for this function
+== test/reject/kernel_name_call_ahead_of_def.rb [promote] rc=1
+spinel: test/reject/kernel_name_call_ahead_of_def.rb:5: a bare call of a Kernel function's name that may run ahead of the definition another core class has of it is not supported for this function
 == test/reject/lastline_singleton_uncalled_method_write.rb [default] rc=1
 spinel: test/reject/lastline_singleton_uncalled_method_write.rb:9: singleton method on a receiver spinel cannot trace to one `new` of a user class or Object (a String, an Array, a parameter, a value read out of a collection, a class held in a variable): no call on it would reach the method
 spinel: 1 refusal, nothing written

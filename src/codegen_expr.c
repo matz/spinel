@@ -2204,14 +2204,6 @@ static void emit_def_expr(Compiler *c, int id, Buf *b) {
 /* How many expressions enclose the one being emitted: a call nested in an
    argument sits deeper than the call that takes the argument. */
 
-/* Does self at bare call `call`, the operand of a defined?, have the method `cn` of a reopened Object, private too? */
-static int defined_object_method(Compiler *c, int call, const char *cn) {
-  Scope *s = comp_scope_of(c, call);
-  int obj = comp_core_class(c, CORE_OBJECT);
-  if (obj < 0 || call_target(c, call, obj, cn, CT_OWN, NULL) < 0) return 0;
-  return cplan_obj_responds(c, s && !s->is_cmethod && s->class_id >= 0 ? s->class_id : obj, cn, call) != 0;
-}
-
 /* Does self at `defined?` node `id` answer bare call `cn` with a builtin
    method: one of BasicObject's public ones, which every object has, one of
    Object's, which every object has but one below BasicObject, or in a class
@@ -5096,7 +5088,7 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
                (call_answers(c, v, comp_scope_of(c, id)->class_id, cn, 0, NULL)))
         res = "method";
       /* a method of Object's, private too: any self but one below BasicObject alone has it */
-      else if (cn && defined_object_method(c, v, cn)) res = "method";
+      else if (cn && cplan_defined_object_method(c, v, cn)) res = "method";
       else if (cn && defined_bare_builtin(c, id, cn)) res = "method";
       /* builtin kernel functions the compiler always resolves */
       else if (cn) {

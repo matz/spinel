@@ -8899,6 +8899,9 @@ int cplan_made_to_ary(const Compiler *c, int mi) {
   int d = mi >= 0 ? c->scopes[mi].def_node : -1;
   return d >= 0 && nt_int(c->nt, d, "missing_to_ary", 0);
 }
+int cplan_type_made_to_ary(Compiler *c, TyKind at) {
+  return ty_is_object(at) && cplan_made_to_ary(c, call_target(c, -1, ty_object_class(at), "to_ary", 0, NULL));
+}
 static int cplan_to_ary_candidate(Compiler *c, int id, int op, const PolyCand *pc, int early);
 static int cplan_to_ary_string_class(Compiler *c);
 /* See call_plan.h. The classes are cplan_boxed_to_ary_classes' (a box can
@@ -29003,7 +29006,8 @@ int cplan_nil_scalar_boxed(Compiler *c, int id, const char *name, int recv, TyKi
 }
 
 /* See call_plan.h. */
-int cplan_nil_object_eq_boxed(Compiler *c, int id, const char *name, TyKind rt) {
+int cplan_nil_object_eq_target(Compiler *c, int id, const char *name, TyKind rt, int *own_out) {
+  if (own_out) *own_out = -1;
   if (!ty_is_object(rt) || comp_ty_value_obj(c, rt) || !name || !sp_streq(name, "==") ||
       !cplan_nil_scalar_form_ok(c, id, name)) return 0;
   int mi = cplan_core_method(c, id, CORE_NILCLASS, name);
@@ -29011,7 +29015,13 @@ int cplan_nil_object_eq_boxed(Compiler *c, int id, const char *name, TyKind rt) 
   TyKind r = (TyKind)c->scopes[mi].ret;
   int own = call_target(c, id, ty_object_class(rt), name, 0, NULL);
   /* (two numbers of one type can still differ in whether each may be nil) */
-  return r != TY_UNKNOWN && (ty_is_int_or_float(r) || r != (own >= 0 ? (TyKind)c->scopes[own].ret : TY_BOOL));
+  if (r == TY_UNKNOWN || !(ty_is_int_or_float(r) || r != (own >= 0 ? (TyKind)c->scopes[own].ret : TY_BOOL)))
+    return 0;
+  if (own_out) *own_out = own;
+  return 1;
+}
+int cplan_nil_object_eq_boxed(Compiler *c, int id, const char *name, TyKind rt) {
+  return cplan_nil_object_eq_target(c, id, name, rt, NULL);
 }
 
 static int subclass_vis_differs_x(Compiler *c, int id, int any_subclass);
@@ -40903,4 +40913,18 @@ int cplan_nil_recv_guard(Compiler *c, int id, int *recv_out) {
 int cplan_nil_guard_reads_once(const NodeTable *nt, int grecv) {
   int r = nt_paren_single(nt, grecv);
   return nt_kind(nt, r) == NK_CallNode || nt_kind(nt, r) == NK_ParenthesesNode;
+}
+
+int cplan_own_def_before(Compiler *c, int cls, const char *name, int call_node) {
+  mtab_enter(c);
+  int mi = call_target(c, -1, cls, name, CT_OWN, NULL);
+  mtab_leave(c);
+  return mi >= 0 && elab_def_before_call(c, call_node, c->scopes[mi].def_node);
+}
+
+int cplan_defined_object_method(Compiler *c, int call, const char *name) {
+  Scope *s = comp_scope_of(c, call);
+  int obj = comp_core_class(c, CORE_OBJECT);
+  if (obj < 0 || call_target(c, call, obj, name, CT_OWN, NULL) < 0) return 0;
+  return cplan_obj_responds(c, s && !s->is_cmethod && s->class_id >= 0 ? s->class_id : obj, name, call) != 0;
 }

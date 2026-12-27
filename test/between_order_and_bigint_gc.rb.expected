@@ -5,3 +5,6 @@ id=true,true,true
 hash=true,true,true
 empty=true,0,true,[nil, nil],true
 eq=true,true,true
+prec=false,true,false,false,false,true,false,true,true,false,true,true
+nan_short=false,false,false
+nan_err=comparison of Integer with NaN failed|comparison of Integer with NaN failed|comparison of Integer with NaN failed|comparison of Integer with NaN failed|comparison of Float with NaN failed|comparison of Float with NaN failed|comparison of Float with 1 failed|comparison of Float with 9007199254740993 failed|comparison of Float with 1.0 failed

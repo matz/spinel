@@ -3486,8 +3486,8 @@ static int emit_poly_recv_block_dispatch_x(Compiler *c, int id, Buf *b, int inde
     int rv = result >= 0 ? view_push(c, id, TY_POLY) : -1;
     /* an arm's value form: the raise under the test of self goes in the arm, ahead of the store, where the arm's
        receiver is declared (the inlined value's own goes to the caller's prelude, outside the switch) */
-    int sv_gid = g_prot_guard_id;
-    if (result >= 0 && emit_protected_self_closed_ahead(c, id, &sw, indent + 1)) g_prot_guard_id = id;
+    int sv_gid = g_cg.arm.prot_guard_id;
+    if (result >= 0 && emit_protected_self_closed_ahead(c, id, &sw, indent + 1)) g_cg.arm.prot_guard_id = id;
     /* what the inlined call puts ahead of itself (its arguments, the
        count check of this arm's method) is this arm's: ahead of the
        switch it ran for every class, raising the ArgumentError of a
@@ -3500,7 +3500,7 @@ static int emit_poly_recv_block_dispatch_x(Compiler *c, int id, Buf *b, int inde
     if (result >= 0) buf_printf(&sw, "_t%d = ", result);
     if (ab.len) buf_puts(&sw, ab.p);
     free(ap.p); free(ab.p);
-    g_prot_guard_id = sv_gid;
+    g_cg.arm.prot_guard_id = sv_gid;
     if (result >= 0) { buf_puts(&sw, ";\n"); view_pop(c, rv); }
     int empty = !armed || sw.len == before;
     g_cg.self.inline_recv_expr = sv_expr;

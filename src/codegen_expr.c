@@ -7143,9 +7143,6 @@ static int emit_range_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, Nod
   return 1;
 }
 
-/* The parentheses whose emission last ended in a raise helper's call
-   (emit_paren_tail), or -1: see codegen_internal.h */
-int g_paren_raised_node = -1;
 static int g_paren_tail_raised;
 /* A parenthesized sequence answers its last expression. Across inlined
    copies, the sequence may need a box even when this tail is concrete.
@@ -7214,12 +7211,12 @@ static void emit_paren_value(Compiler *c, int id, Buf *b) {
   int tail = stmts[n - 1];
   Repr result = repr_of(c, id);
   g_paren_tail_raised = 0;
-  g_paren_raised_node = -1;
+  g_cg.arm.paren_raised_node = -1;
   if (n == 1) {
     buf_puts(b, "(");
     emit_paren_tail(c, result, n, tail, b);
     buf_puts(b, ")");
-    if (g_paren_tail_raised) g_paren_raised_node = id;
+    if (g_paren_tail_raised) g_cg.arm.paren_raised_node = id;
     return;
   }
 
@@ -7241,7 +7238,7 @@ static void emit_paren_value(Compiler *c, int id, Buf *b) {
   else buf_printf(b, "%s; })", text);
   free(value.p);
   /* (the leading statements may hold parentheses of their own) */
-  g_paren_raised_node = raised && !hoist ? id : -1;
+  g_cg.arm.paren_raised_node = raised && !hoist ? id : -1;
 }
 
 /* Does the instance_exec or class_eval block being spliced hold its self

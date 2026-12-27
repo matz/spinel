@@ -4967,8 +4967,11 @@ sp_RbVal sp_addrinfo_mload(sp_RbVal d) {
   extern sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
   SP_GC_ROOT_RBVAL(d);
   sp_mload_array(d);
-  sp_RbVal e[7];   /* (d holds them) */
+  sp_RbVal e[7];
   for (int i = 0; i < 7; i++) e[i] = sp_poly_index_poly(d, sp_box_int(i));
+  /* (d need not go on holding them: a field's own to_str can empty it) */
+  SP_GC_ROOT_RBVAL(e[0]); SP_GC_ROOT_RBVAL(e[1]); SP_GC_ROOT_RBVAL(e[2]); SP_GC_ROOT_RBVAL(e[3]);
+  SP_GC_ROOT_RBVAL(e[4]); SP_GC_ROOT_RBVAL(e[5]); SP_GC_ROOT_RBVAL(e[6]);
   sp_int af = sp_mload_const(e[0], "AF_", "address family", 0), pf = sp_mload_const(e[2], "PF_", "protocol family", 0);
   sp_int st = sp_mload_const(e[3], "SOCK_", "socktype", 1);
   /* (only an IP protocol has a name: sp_addrinfo_mdump) */
@@ -4981,6 +4984,7 @@ sp_RbVal sp_addrinfo_mload(sp_RbVal d) {
   else {
     sp_mload_array(e[1]);
     sp_RbVal h = sp_poly_index_poly(e[1], sp_box_int(0)), p = sp_poly_index_poly(e[1], sp_box_int(1));
+    SP_GC_ROOT_RBVAL(h); SP_GC_ROOT_RBVAL(p);
     const char *host = sp_poly_arg_str_chk_slow(h);
     SP_GC_ROOT_STR(host);
     if (strlen(host) != sp_str_byte_len(host)) sp_raise_cls("ArgumentError", "string contains null byte");

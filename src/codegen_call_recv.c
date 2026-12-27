@@ -15712,71 +15712,21 @@ static const char *emit_face_accept(const char *ok, const char *name, const char
   return rs;
 }
 
-static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, int box, int in_switch, Buf *val) {
+static int emit_face_array_pre_fast(Compiler *c, int id, const char *name, int recv, int box,
+                                    int t, const char *rs, Buf *val) {
   const NodeTable *nt = c->nt;
-  /* The re-entered emitter may rename the node for its own re-entry (a
-     String bang takes its plain form) and restore it into fresh storage, so
-     the name is kept here, not borrowed from the node table. Only a table
-     row's name arrives, so the buffer cannot truncate. */
-  char name[128];
-  snprintf(name, sizeof name, "%s", nt_str(nt, id, "name"));
-  int recv = nt_ref(nt, id, "receiver");
-  int has_blk = nt_ref(nt, id, "block") >= 0;
-  int live_read = kind == PF_ARRAY && (flags & PF_ARRAY_LIVE) && box;
-  int t = ++g_tmp;
-  /* A String mutator on a receiver that is no variable -- an element read,
-     a Hash value -- has only the shared handle behind the box to take its
-     new contents. Its temp is viewed as a shadow copy (VR_STR_SHADOW,
-     sb_shadowed_reader), so the typed emitter writes the new contents back
-     into it, as it does for a variable, and the write-back below hands them
-     to the handle. Read as a plain temp, slice! answered the removed part
-     and wrote nothing back. */
-  int shadow = kind == PF_STRING && box && (flags & PF_MUT) && !face_str_var_recv(nt, recv);
-  ShimShadow tn;
-  snprintf(tn.s, sizeof tn.s, "_t%d", t);
-  char bx[32];
-  Buf rb; memset(&rb, 0, sizeof rb);
-  if (box) snprintf(bx, sizeof bx, "_t%d", box);
-  else {
-    /* the elements of a collection materialize from the box itself */
-    if (kind == PF_ENUM) emit_boxed(c, recv, &rb);
-    else emit_expr(c, recv, &rb);
-  }
-  const char *rs = box ? bx : rb.p ? rb.p : "sp_box_nil()";
-  /* A collection's block form that answers its receiver (product,
-     combination, permutation with a block) answers the box itself, not the
-     general copy the typed emitter walked: `b.product(x) { }.equal?(b)`.
-     The receiver is held for it. */
-  char hb[32];
-  int self_val = 0;
-  if ((kind == PF_ENUM || kind == PF_ARRAY) && !(flags & PF_MUT) && has_blk &&
-      repr_of(c, id).kind == RK_BOXED) {
-    int sargc = 0;
-    call_args(nt, id, &sargc);
-    if (bop_answers_self(ty_poly_face_kind(kind), name, sargc, 1) & BOPF_SELF) {
-      if (box) snprintf(hb, sizeof hb, "%s", bx);
-      else {
-        int th = ++g_tmp;
-        snprintf(hb, sizeof hb, "_t%d", th);
-        emit_indent(g_pre, g_indent);
-        buf_printf(g_pre, "sp_RbVal %s = %s; SP_GC_ROOT_RBVAL(%s);\n", hb, rs, hb);
-        rs = hb;
-      }
-      self_val = 1;
-    }
-  }
   /* concat converts operands at their turn on the original Array, rather
      than a normalized copy whose writeback could lose callback changes. */
-  if (kind == PF_ARRAY && sp_streq(name, "concat")) {
+  if (sp_streq(name, "concat")) {
     int argc = 0, saved = g_argov.n;
     const int *argv = call_args(nt, id, &argc);
     if (box) view_bind_temp(recv, box);
     else view_bind(recv, "%s", rs);
     int ok = emit_builtin_array_concat(c, id, recv, TY_POLY, argv, argc, 0, val);
     view_unbind(saved);
-    if (ok) { free(rb.p); return repr_rendered(c, TY_POLY, 0); }
+    if (ok) return 1;
   }
-  if (kind == PF_ARRAY && face_fill_in_place(c, id)) {
+  if (face_fill_in_place(c, id)) {
     int argc = 0;
     const int *argv = call_args(nt, id, &argc);
     emit_indent(g_pre, g_indent);
@@ -15788,88 +15738,45 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
     buf_puts(val, "; sp_oint _l = ");
     if (argc == 3) emit_fill_offset(c, argv[2], val); else buf_puts(val, "sp_oint_nil()");
     buf_printf(val, "; sp_poly_fill(_t%d, _t%d, %d, _s, _l); })", t, tv, argc);
-    free(rb.p);
-    return repr_rendered(c, TY_POLY, 0);
+    return 1;
   }
-  /* A call with no argument on a receiver the face's kind does not accept
-     raises the NoMethodError an unresolved call raises, whose args are the
-     empty list (the unboxing below has no argument list to name). The
-     runtime's own accept test is asked, so the two cannot drift. A switch
-     arm is entered by that same test, so only a face that is the call's one
-     owner asks it here. A receiver that is a variable, or an expression
-     already evaluated into a temp, is rooted and read once already; any other
-     expression is held first. */
-  const char *zok = NULL;   /* the accept test to ask ahead of the unboxing, or NULL */
-  int zhold = 0;            /* whether the receiver expression must be held for it */
-  /* A call whose arguments are each a literal or a variable's read raises the same way with them (NoMethodError#args):
-     reading them ahead of the re-entered call, which reads them again, runs nothing twice. */
-  Buf zab; memset(&zab, 0, sizeof zab);
-  int zargc = 0;
-  { const int *zargv = call_args(nt, id, &zargc);
-    int plain = zargc > 0 && zargc <= 4 && nt_ref(nt, id, "block") < 0;
-    for (int i = 0; plain && i < zargc; i++) plain = face_arg_plain(c, zargv[i]);
-    if ((zargc == 0 || plain) && !in_switch) {
-      zok = kind == PF_STRING ? "sp_poly_face_str_ok" : kind == PF_ARRAY ? "sp_poly_face_array_ok" :
-            kind == PF_HASH ? "sp_poly_face_hash_ok" : kind == PF_ENUM ? "sp_poly_face_enum_ok" : NULL;
-      NodeKind rk = nt_kind(nt, recv);
-      zhold = !box && !arg_ran_first(recv, 0) &&
-              !((nt_is_lvar_or_ivar_read_kind(rk)) && repr_of(c, recv).kind == RK_BOXED);
-      for (int i = 0; zok && i < zargc; i++) {
-        if (i) buf_puts(&zab, ", ");
-        emit_boxed(c, zargv[i], &zab);
-      }
-    } }
-  /* (an Enumerable face asks it after its own receiver hold, below) */
-  if (zok && kind != PF_ENUM) rs = emit_face_accept(zok, name, rs, bx, sizeof bx, zhold, zargc, zab.p);
-  /* A mutator's arguments run ahead of its frozen check, as CRuby evaluates
-     them before the method runs: `frozen.merge!(*undefined)` raises the
-     argument's NameError, not FrozenError. An argument that does nothing is
-     read where the row reads it; otherwise every one runs first, after the
-     receiver is held. */
-  int argov0 = -1;
-  if ((kind == PF_HASH || (kind == PF_ARRAY && !live_read)) && (flags & PF_MUT)) {
-    int margc = 0;
-    const int *margv = call_args(nt, id, &margc);
-    int run = 0;
-    for (int i = 0; i < margc && !run; i++) run = !face_arg_plain(c, margv[i]);
-    if (run) {
-      if (rs != bx && rs != hb) {
-        int th = ++g_tmp;
-        emit_indent(g_pre, g_indent);
-        emit_root_rbval(g_pre, th, rs, "\n");
-        snprintf(bx, sizeof bx, "_t%d", th);
-        rs = bx;
-      }
-      argov0 = g_argov.n;
-      emit_args_in_source_order(c, margv, margc, g_pre);
-    }
+  return 0;
+}
+
+static int emit_face_array_combinator(Compiler *c, int id, const char *name, int has_blk,
+                                      const char *rs, TyKind outer_ty, Buf *val) {
+  if (has_blk || outer_ty != TY_ENUMERATOR) return 0;
+  int ck = combinator_kind(name);
+  if (ck < 0) return 0;
+  int cargc = 0;
+  const int *cargv = call_args(c->nt, id, &cargc);
+  if (cargc != 1 && !(cargc == 0 && ck == 0)) return 0;
+  int tv = ++g_tmp, tn = ++g_tmp;
+  buf_puts(val, "({ "); emit_root_rbval(val, tv, rs, " ");
+  buf_printf(val, "sp_RbVal _t%d = ", tn);
+  if (cargc == 0) buf_puts(val, "sp_box_nil()");
+  else if (nt_kind(c->nt, cargv[0]) == NK_SplatNode) {
+    buf_puts(val, "sp_box_int("); emit_int_expr(c, cargv[0], val); buf_puts(val, ")");
   }
-  /* a blockless combination or permutation reads the boxed Array itself as it is walked, not a copy */
-  if (kind == PF_ARRAY && !has_blk && repr_as_ty(c, id) == TY_ENUMERATOR &&
-      (sp_streq(name, "combination") || sp_streq(name, "permutation") ||
-       sp_streq(name, "repeated_combination") || sp_streq(name, "repeated_permutation"))) {
-    int cargc = 0;
-    const int *cargv = call_args(nt, id, &cargc);
-    if (cargc == 1 || (cargc == 0 && sp_streq(name, "permutation"))) {
-      int tv = ++g_tmp, tn = ++g_tmp;
-      buf_printf(val, "({ sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tv, rs, tv, tn);
-      if (cargc == 0) buf_puts(val, "sp_box_nil()");
-      else if (nt_kind(nt, cargv[0]) == NK_SplatNode) { buf_puts(val, "sp_box_int("); emit_int_expr(c, cargv[0], val); buf_puts(val, ")"); }
-      else emit_boxed(c, cargv[0], val);
-      buf_printf(val, "; sp_poly_ary_combinator(_t%d, _t%d, %d, %d); })", tv, tn, combinator_kind(name), cargc == 0);
-      free(zab.p);
-      free(rb.p);
-      return repr_rendered(c, TY_ENUMERATOR, 0);
-    }
-  }
+  else emit_boxed(c, cargv[0], val);
+  buf_printf(val, "; sp_poly_ary_combinator(_t%d, _t%d, %d, %d); })", tv, tn, ck, cargc == 0);
+  return 1;
+}
+
+static void emit_face_unbox_recv(Compiler *c, int id, unsigned kind, unsigned flags,
+                                 const char *name, int has_blk, int live_read, int t,
+                                 const char *tn_s, const char *rs, const char *zok,
+                                 int zhold, int zargc, const char *zab_p,
+                                 char *bx, size_t bx_sz) {
   emit_indent(g_pre, g_indent);
   switch (kind) {
     /* A String mutator's receiver checks a shared handle's frozen flag
        first, as the Array and Hash coercions below do: the handle hands out
        its own bytes, and setbyte wrote them before the write-back raised. */
     case PF_STRING:
-      buf_printf(g_pre, "const char *%s = sp_poly_recv_s%s(%s, \"%s\"); SP_GC_ROOT(%s);",
-                 tn.s, (flags & PF_MUT) && !(flags & PF_SAME_OK) ? "_mut" : "", rs, name, tn.s);
+      buf_printf(g_pre, "const char *%s = sp_poly_recv_s%s(%s, \"%s\"); ",
+                 tn_s, (flags & PF_MUT) && !(flags & PF_SAME_OK) ? "_mut" : "", rs, name);
+      emit_gc_root_tmp(c, TY_STRING, t, g_pre);
       break;
     case PF_INT:
       /* The block iterators check: `"x".times { }` is a NoMethodError in
@@ -15917,26 +15824,274 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
       buf_printf(g_pre, "sp_PolyArray *_t%d = sp_poly_array_recv(%s, \"%s\", %d);",
                  t, rs, name, (flags & PF_MUT) != 0);
       break;
-    case PF_ENUM:
+    case PF_ENUM: {
       /* a hash gives its [key, value] pairs; a receiver that is no collection
          raises the NoMethodError the call raised before; an object of a
          class with no Enumerable raises it first, naming its own class */
-      { Buf eb; memset(&eb, 0, sizeof eb); buf_puts(&eb, rs);
-        emit_poly_iter_recv_reject(c, id, name, &eb, g_pre, g_indent);
-        /* the reject's hold is the one the accept test reads; with none, the
-           expression is held here */
-        if (zok) {
-          const char *ez = emit_face_accept(zok, name, eb.p, bx, sizeof bx, zhold && sp_streq(eb.p, rs), zargc, zab.p);
-          if (ez == bx) { free(eb.p); memset(&eb, 0, sizeof eb); buf_puts(&eb, bx); }
-        }
-        buf_printf(g_pre, "sp_PolyArray *_t%d = sp_poly_enum_recv(%s, \"%s\");", t, eb.p, name);
-        free(eb.p); }
+      Buf eb = {0}; buf_puts(&eb, rs);
+      emit_poly_iter_recv_reject(c, id, name, &eb, g_pre, g_indent);
+      /* the reject's hold is the one the accept test reads; with none, the
+         expression is held here */
+      if (zok) {
+        const char *ez = emit_face_accept(zok, name, eb.p, bx, bx_sz, zhold && sp_streq(eb.p, rs), zargc, zab_p);
+        if (ez == bx) { free(eb.p); eb = (Buf){0}; buf_puts(&eb, bx); }
+      }
+      buf_printf(g_pre, "sp_PolyArray *_t%d = sp_poly_enum_recv(%s, \"%s\");", t, eb.p, name);
+      free(eb.p);
       break;
+    }
     case PF_HASH:
       buf_printf(g_pre, "sp_PolyPolyHash *_t%d = sp_poly_hash_recv(%s, \"%s\", %d);",
                  t, rs, name, (flags & PF_MUT) != 0);
       break;
   }
+}
+
+static int emit_face_raise_passthrough(Compiler *c, int id, TyKind outer_ty, const char *call,
+                                       Buf *val, Repr *out) {
+  /* A typed emitter that declines the call's argument shape answers the
+     unresolved gate's raise token, a poly value that never returns: hand it
+     on as poly, untouched, rather than bind it into a typed temp. */
+  /* ...and the argument-validation token the numeric arms lower an
+     operand of the wrong class to (`({ (void)(recv); sp_raise_cls(...);
+     sp_box_nil(); })`): its value is the node's own default, boxed here since
+     the node is poly, whatever kind the arm was pinned to (#4779) */
+  size_t cl = strlen(call);
+  int val_tok = strncmp(call, "({ (void)(", 10) == 0 && strstr(call, "sp_raise_cls(") != NULL &&
+                cl > 18 && strcmp(call + cl - 18, "; sp_box_nil(); })") == 0;
+  if (emitted_no_method(call) || val_tok) {
+    TyKind slot = outer_ty;
+    if (slot == TY_POLY || slot == TY_UNKNOWN || slot == TY_VOID) { buf_puts(val, call); slot = TY_POLY; }
+    else emit_unbox_text(c, slot, call, val);   /* the token is an sp_RbVal; the slot is not */
+    *out = repr_rendered(c, slot, 0);
+    return 1;
+  }
+  /* A raise guard (such as emit_wrong_count / emit_builtin_arity_guard)
+     emits its dead trailing value in the outer call's slot type rather than
+     the face's natural type `nat`: return `slot` directly so the caller does
+     not box or convert a pointer/struct default as `nat`. */
+  if (strncmp(call, "({ ", 3) == 0 && strstr(call, "sp_raise_cls(") != NULL) {
+    TyKind slot = outer_ty;
+    const char *dv = oint_kind(slot) && repr_opt_producer(c, id) ? oint_nil(slot)
+                   : slot == TY_NIL ? "NULL" : default_value_from_compiler(c, slot);
+    if (dv && *dv) {
+      char tail[64];
+      int tl = snprintf(tail, sizeof tail, "; %s; })", dv);
+      if (tl > 0 && (size_t)tl < sizeof tail && cl > (size_t)tl &&
+          strcmp(call + cl - (size_t)tl, tail) == 0) {
+        buf_puts(val, call);
+        *out = repr_rendered(c, slot == TY_UNKNOWN || slot == TY_VOID ? TY_POLY : slot, 0);
+        return 1;
+      }
+    }
+  }
+  return 0;
+}
+
+static void emit_face_mut_writeback(Compiler *c, int id, unsigned kind, unsigned flags,
+                                    const char *name, int recv, int box, int t, const ShimShadow *tn,
+                                    int went_live, const char *call, TyKind *nat_io, Buf *val) {
+  const NodeTable *nt = c->nt;
+  TyKind nat = *nat_io;
+  Buf wb = {0};
+  int tr = ++g_tmp;
+  int has_val = !ty_is_unknown_or_void(nat);
+  if (kind == PF_ARRAY && went_live) buf_puts(&wb, "(void)0");
+  else if (kind == PF_ARRAY) buf_printf(&wb, "sp_poly_arr_writeback(_t%d, _t%d)", box, t);
+  else if (kind == PF_HASH) buf_printf(&wb, "sp_poly_hash_writeback(_t%d, _t%d)", box, t);
+  else {
+    /* The new contents -- the value itself when the mutator answers self,
+       else the temp the typed emitter took the receiver's variable from and
+       wrote to -- go back into the receiver's variable: a shared handle
+       absorbs them, so a container the value came from observes the change;
+       a plain string box is replaced, the way the typed path replaces its
+       own. A receiver that is no variable (face_str_var_recv) has a handle
+       to absorb them or nowhere to send them, and then raises what the call
+       raised before the row existed, rather than a mutation that silently
+       goes nowhere. Contents that are the receiver's own mean no write at
+       all when the row says so (scrub!). */
+    int var = face_str_var_recv(nt, recv);
+    int nv = ((flags & PF_VAL_SELF) && has_val) ? tr : t;
+    if (var) {
+      emit_recv_lvalue(c, recv, &wb); buf_puts(&wb, " = ");
+      if (flags & PF_SAME_OK) buf_printf(&wb, "sp_poly_str_is_own(_t%d, _t%d) ? _t%d : ", box, nv, box);
+      buf_printf(&wb, "sp_poly_str_become%s(_t%d, _t%d)", flags & PF_ENC ? "_enc" : "", box, nv);
+    }
+    else {
+      ShimShadow nn = *tn;
+      if (nv != t) snprintf(nn.s, sizeof nn.s, "_t%d", nv);
+      if (flags & PF_SAME_OK) buf_printf(&wb, "if (!sp_poly_str_is_own(_t%d, %s)) ", box, nn.s);
+      buf_printf(&wb, "sp_poly_str_become_handle%s(_t%d, %s, \"%s\")", flags & PF_ENC ? "_enc" : "",
+                 box, nn.s, name);
+    }
+  }
+  if (!has_val) buf_printf(val, "({ (void)(%s); %s; })", call, wb.p);
+  else if (nat == TY_NIL) {
+    /* a literal nil argument answered by a setter (`box.default = nil`):
+       nil has no C type of its own to bind the value to */
+    buf_printf(val, "({ (void)(%s); %s; sp_box_nil(); })", call, wb.p);
+    nat = TY_POLY;
+  }
+  else if (kind == PF_STRING && (flags & PF_VAL_SELF)) {
+    /* The value is the receiver as the write left it: the shared handle, or
+       the plain string box the variable now holds -- not a fresh box of the
+       new contents, which no alias observes (s.concat("!").equal?(s)). */
+    /* The typed emitter answered on the String face, so its value is the
+       new contents the write-back hands on, a String, also where the call
+       itself answers a handle (`c.s.concat(x)` over a handle-backed
+       String reader); the value is the box. */
+    const char *sty = c_bytes_type_name(TY_STRING);
+    int tq = ++g_tmp;
+    if (face_str_var_recv(nt, recv)) buf_printf(val, "({ %s _t%d = %s; sp_RbVal _t%d = (%s); _t%d; })", sty, tr, call, tq, wb.p, tq);
+    else buf_printf(val, "({ %s _t%d = %s; %s; _t%d; })", sty, tr, call, wb.p, box);
+    nat = TY_POLY;
+  }
+  else if (flags & PF_VAL_SELF) {
+    /* The value is the receiver -- the box -- not the general copy the
+       emitter worked on: a typed original has no general stand-in, and the
+       copy is detached once written back, so a write through the value
+       (h.merge!(a)[:k] = v, a.concat(b) << x) would go nowhere. compact!
+       answers nil when it removed nothing, and the receiver else. */
+    if (nat == TY_POLY) buf_printf(val, "({ sp_RbVal _t%d = %s; %s; sp_poly_nil_p(_t%d) ? _t%d : _t%d; })", tr, call, wb.p, tr, tr, box);
+    else buf_printf(val, "({ (void)(%s); %s; _t%d; })", call, wb.p, box);
+    nat = TY_POLY;
+  }
+  /* (one representation: a String answer keeps the face the typed
+     emitter gave it, which the consumer reads through the face macros) */
+  /* (a String answer and a user object, whose C type c_type_name does
+     not carry, take the type of the call) */
+  /* (an Integer or a Float the call answers with its nil, `h.default = x` of an x that may be nil: the value is
+     the sp_oint or sp_ofloat the call's slot holds) */
+  else buf_printf(val, "({ %s _t%d = %s; %s; _t%d; })",
+                  ty_is_int_or_float(nat) && repr_opt_producer(c, id) ? (nat == TY_FLOAT ? "sp_ofloat" : "sp_oint")
+                  : ty_is_string(nat) || !c_type_name(nat) ? "__auto_type" : c_type_name(nat),
+                  tr, call, wb.p, tr);
+  free(wb.p);
+  *nat_io = nat;
+}
+
+static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, int box, int in_switch, Buf *val) {
+  const NodeTable *nt = c->nt;
+  /* The re-entered emitter may rename the node for its own re-entry (a
+     String bang takes its plain form) and restore it into fresh storage, so
+     the name is kept here, not borrowed from the node table. Only a table
+     row's name arrives, so the buffer cannot truncate. */
+  char name[128];
+  snprintf(name, sizeof name, "%s", nt_str(nt, id, "name"));
+  int recv = nt_ref(nt, id, "receiver");
+  int has_blk = nt_ref(nt, id, "block") >= 0;
+  int live_read = kind == PF_ARRAY && (flags & PF_ARRAY_LIVE) && box;
+  int t = ++g_tmp;
+  /* A String mutator on a receiver that is no variable -- an element read,
+     a Hash value -- has only the shared handle behind the box to take its
+     new contents. Its temp is viewed as a shadow copy (VR_STR_SHADOW,
+     sb_shadowed_reader), so the typed emitter writes the new contents back
+     into it, as it does for a variable, and the write-back below hands them
+     to the handle. Read as a plain temp, slice! answered the removed part
+     and wrote nothing back. */
+  int shadow = kind == PF_STRING && box && (flags & PF_MUT) && !face_str_var_recv(nt, recv);
+  ShimShadow tn;
+  snprintf(tn.s, sizeof tn.s, "_t%d", t);
+  /* the call's own form, as its reader takes it: asked before the receiver
+     is pinned to the owner, under which the owner's answer is the form */
+  Repr outer = repr_of(c, id);
+  TyKind outer_ty = outer.as_ty;
+  char bx[32];
+  Buf rb = {0};
+  if (box) snprintf(bx, sizeof bx, "_t%d", box);
+  else {
+    /* the elements of a collection materialize from the box itself */
+    if (kind == PF_ENUM) emit_boxed(c, recv, &rb);
+    else emit_expr(c, recv, &rb);
+  }
+  const char *rs = box ? bx : rb.p ? rb.p : "sp_box_nil()";
+  /* A collection's block form that answers its receiver (product,
+     combination, permutation with a block) answers the box itself, not the
+     general copy the typed emitter walked: `b.product(x) { }.equal?(b)`.
+     The receiver is held for it. */
+  char hb[32];
+  int self_val = 0;
+  if ((kind == PF_ENUM || kind == PF_ARRAY) && !(flags & PF_MUT) && has_blk &&
+      outer.kind == RK_BOXED) {
+    int sargc = 0;
+    call_args(nt, id, &sargc);
+    if (bop_answers_self(ty_poly_face_kind(kind), name, sargc, 1) & BOPF_SELF) {
+      if (box) snprintf(hb, sizeof hb, "%s", bx);
+      else {
+        int th = ++g_tmp;
+        snprintf(hb, sizeof hb, "_t%d", th);
+        emit_indent(g_pre, g_indent);
+        emit_root_rbval(g_pre, th, rs, "\n");
+        rs = hb;
+      }
+      self_val = 1;
+    }
+  }
+  if (kind == PF_ARRAY && emit_face_array_pre_fast(c, id, name, recv, box, t, rs, val)) {
+    free(rb.p);
+    return repr_rendered(c, TY_POLY, 0);
+  }
+  /* A call with no argument on a receiver the face's kind does not accept
+     raises the NoMethodError an unresolved call raises, whose args are the
+     empty list (the unboxing below has no argument list to name). The
+     runtime's own accept test is asked, so the two cannot drift. A switch
+     arm is entered by that same test, so only a face that is the call's one
+     owner asks it here. A receiver that is a variable, or an expression
+     already evaluated into a temp, is rooted and read once already; any other
+     expression is held first. */
+  const char *zok = NULL;   /* the accept test to ask ahead of the unboxing, or NULL */
+  int zhold = 0;            /* whether the receiver expression must be held for it */
+  /* A call whose arguments are each a literal or a variable's read raises the same way with them (NoMethodError#args):
+     reading them ahead of the re-entered call, which reads them again, runs nothing twice. */
+  Buf zab = {0};
+  int zargc = 0;
+  { const int *zargv = call_args(nt, id, &zargc);
+    int plain = zargc > 0 && zargc <= 4 && !has_blk;
+    for (int i = 0; plain && i < zargc; i++) plain = face_arg_plain(c, zargv[i]);
+    if ((zargc == 0 || plain) && !in_switch) {
+      zok = kind == PF_STRING ? "sp_poly_face_str_ok" : kind == PF_ARRAY ? "sp_poly_face_array_ok" :
+            kind == PF_HASH ? "sp_poly_face_hash_ok" : kind == PF_ENUM ? "sp_poly_face_enum_ok" : NULL;
+      NodeKind rk = nt_kind(nt, recv);
+      zhold = !box && !arg_ran_first(recv, 0) &&
+              !(nt_is_lvar_or_ivar_read_kind(rk) && repr_of(c, recv).kind == RK_BOXED);
+      for (int i = 0; zok && i < zargc; i++) {
+        if (i) buf_puts(&zab, ", ");
+        emit_boxed(c, zargv[i], &zab);
+      }
+    } }
+  /* (an Enumerable face asks it after its own receiver hold, below) */
+  if (zok && kind != PF_ENUM) rs = emit_face_accept(zok, name, rs, bx, sizeof bx, zhold, zargc, zab.p);
+  /* A mutator's arguments run ahead of its frozen check, as CRuby evaluates
+     them before the method runs: `frozen.merge!(*undefined)` raises the
+     argument's NameError, not FrozenError. An argument that does nothing is
+     read where the row reads it; otherwise every one runs first, after the
+     receiver is held. */
+  int argov0 = -1;
+  if ((kind == PF_HASH || (kind == PF_ARRAY && !live_read)) && (flags & PF_MUT)) {
+    int margc = 0;
+    const int *margv = call_args(nt, id, &margc);
+    int run = 0;
+    for (int i = 0; i < margc && !run; i++) run = !face_arg_plain(c, margv[i]);
+    if (run) {
+      if (rs != bx && rs != hb) {
+        int th = ++g_tmp;
+        emit_indent(g_pre, g_indent);
+        emit_root_rbval(g_pre, th, rs, "\n");
+        snprintf(bx, sizeof bx, "_t%d", th);
+        rs = bx;
+      }
+      argov0 = g_argov.n;
+      emit_args_in_source_order(c, margv, margc, g_pre);
+    }
+  }
+  /* a blockless combination or permutation reads the boxed Array itself as it is walked, not a copy */
+  if (kind == PF_ARRAY && emit_face_array_combinator(c, id, name, has_blk, rs, outer_ty, val)) {
+    free(zab.p);
+    free(rb.p);
+    return repr_rendered(c, TY_ENUMERATOR, 0);
+  }
+  emit_face_unbox_recv(c, id, kind, flags, name, has_blk, live_read, t, tn.s, rs,
+                       zok, zhold, zargc, zab.p, bx, sizeof bx);
   free(zab.p);
   free(rb.p);
   int slot = live_read ? view_bind_temp_read(recv, "sp_poly_to_poly_array", box) : view_bind_temp(recv, t);
@@ -15949,9 +16104,6 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
     view_hold(slot);
   }
   buf_puts(g_pre, "\n");
-  /* the call's own form, as its reader takes it: asked before the receiver
-     is pinned to the owner, under which the owner's answer is the form */
-  Repr outer = repr_of(c, id);
   int sv_shadow = shadow ? view_push_str_shadow(c, recv, 1) : -1;
   int fv = view_push_typed_face(c, recv, as, 0);
   /* a container face's receiver reader raised for any other value, nil
@@ -15971,7 +16123,7 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
   if (nat == TY_POLY && has_blk &&
       (kind == PF_INT || kind == PF_FLOAT || kind == PF_RANGE || kind == PF_FRANGE || kind == PF_SRANGE || kind == PF_TRANGE ||
        kind == PF_ORANGE || kind == PF_RATIONAL) &&
-      (is_integer_iteration(name)))
+      is_integer_iteration(name))
     nat = as;
   /* ...and so does a written-back mutator its row says always answers the
      receiver (delete_if, keep_if, sort!, merge!): inside the break wrapper
@@ -15994,12 +16146,12 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
     TyKind bt = an_read_builtin_arm(c, id, 0);
     if (bt != TY_POLY && (ty_is_array(bt) || bt == TY_POLY_ARRAY)) nat = bt;
   }
-  Buf cb; memset(&cb, 0, sizeof cb);
+  Buf cb = {0};
   /* An Integer or Float answer that can be nil (bsearch finding nothing)
      comes back as its oint: a poly slot boxes the nil, a plain one unwraps
      it where it is read */
   int sfo = g_face_oint.id, sfg = g_face_oint.got;
-  int keep_o = (ty_is_int_or_float(nat)) && !repr_opt_producer(c, id);
+  int keep_o = ty_is_int_or_float(nat) && !repr_opt_producer(c, id);
   /* A break can widen the whole search to a box. The normal Range arm
      still produces an optional number, whose kind the fold reports. */
   int take_o = keep_o || (nat == TY_POLY && g_cg.loop.brk_skip_id == id &&
@@ -16018,7 +16170,7 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
      wrapped into that form, which the call's readers take it as. An owner
      whose answer is the oint under the pin (bsearch, byteindex) already
      answers that form. */
-  int wrap_o = keep_o && !arm_o && outer.kind == RK_OPT && outer.opt_producer && outer.as_ty == nat;
+  int wrap_o = keep_o && !arm_o && outer.kind == RK_OPT && outer.opt_producer && outer_ty == nat;
   /* A live read sees replacements made by the block. A live mutator
      also has nothing to write back from a copy (emit_array_filter_loop). */
   CgFaceLive sv_fl = g_face_live;
@@ -16054,15 +16206,15 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
      to declining: it is handed on as the token */
   if (got_o && cb.p && emitted_no_method(cb.p)) got_o = TY_UNKNOWN;
   if (wrap_o && !got_o && cb.p && !emitted_no_method(cb.p)) {
-    Buf ob; memset(&ob, 0, sizeof ob);
+    Buf ob = {0};
     buf_printf(&ob, "%s(%s)", oint_of(nat), cb.p);
     free(cb.p); cb = ob;
   }
   if (got_o) {
-    Buf ob; memset(&ob, 0, sizeof ob);
+    Buf ob = {0};
     Repr slotr = repr_of(c, id);
-    TyKind slot = slotr.as_ty;
-    if (slotr.kind == RK_BOXED || slot == TY_UNKNOWN) {
+    TyKind slot_ty = slotr.as_ty;
+    if (slotr.kind == RK_BOXED || slot_ty == TY_UNKNOWN) {
       buf_printf(&ob, "%s(%s)", got_o == TY_FLOAT ? "sp_box_ofloat" : "sp_box_oint", cb.p ? cb.p : "");
       nat = TY_POLY;
     }
@@ -16075,120 +16227,16 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
   if (sv_shadow >= 0) view_pop(c, sv_shadow);
   view_unbind(argov0 >= 0 ? argov0 : g_argov.n - 1);
   const char *call = cb.p ? cb.p : "0";
-  /* A typed emitter that declines the call's argument shape answers the
-     unresolved gate's raise token, a poly value that never returns: hand it
-     on as poly, untouched, rather than bind it into a typed temp. */
-  /* ...and the argument-validation token the numeric arms lower an
-     operand of the wrong class to (`({ (void)(recv); sp_raise_cls(...);
-     sp_box_nil(); })`): its value is the node's own default, boxed here since
-     the node is poly, whatever kind the arm was pinned to (#4779) */
-  size_t cl = strlen(call);
-  int val_tok = strncmp(call, "({ (void)(", 10) == 0 && strstr(call, "sp_raise_cls(") != NULL &&
-                cl > 18 && strcmp(call + cl - 18, "; sp_box_nil(); })") == 0;
-  if (emitted_no_method(call) || val_tok) {
-    TyKind slot = repr_as_ty(c, id);
-    if (slot == TY_POLY || slot == TY_UNKNOWN || slot == TY_VOID) { buf_puts(val, call); slot = TY_POLY; }
-    else emit_unbox_text(c, slot, call, val);   /* the token is an sp_RbVal; the slot is not */
+  Repr raise_r;
+  if (emit_face_raise_passthrough(c, id, outer_ty, call, val, &raise_r)) {
     free(cb.p);
-    return repr_rendered(c, slot, 0);
-  }
-  /* A raise guard (such as emit_wrong_count / emit_builtin_arity_guard)
-     emits its dead trailing value in the outer call's slot type rather than
-     the face's natural type `nat`: return `slot` directly so the caller does
-     not box or convert a pointer/struct default as `nat`. */
-  if (strncmp(call, "({ ", 3) == 0 && strstr(call, "sp_raise_cls(") != NULL) {
-    TyKind slot = repr_as_ty(c, id);
-    const char *dv = oint_kind(slot) && repr_opt_producer(c, id) ? oint_nil(slot)
-                   : slot == TY_NIL ? "NULL" : default_value_from_compiler(c, slot);
-    if (dv && *dv) {
-      char tail[64];
-      int tl = snprintf(tail, sizeof tail, "; %s; })", dv);
-      if (tl > 0 && (size_t)tl < sizeof tail && cl > (size_t)tl &&
-          strcmp(call + cl - (size_t)tl, tail) == 0) {
-        buf_puts(val, call);
-        free(cb.p);
-        return repr_rendered(c, slot == TY_UNKNOWN || slot == TY_VOID ? TY_POLY : slot, 0);
-      }
-    }
+    return raise_r;
   }
   /* A mutator worked on the unboxed representation -- the poly copy a typed
      array was normalized to, the text a string box stands for -- and the
      original has to take the result back once the value is taken. */
   if ((flags & PF_MUT) && box && (kind == PF_ARRAY || kind == PF_STRING || kind == PF_HASH)) {
-    Buf wb; memset(&wb, 0, sizeof wb);
-    int tr = ++g_tmp;
-    int has_val = !ty_is_unknown_or_void(nat);
-    if (kind == PF_ARRAY && went_live) buf_puts(&wb, "(void)0");
-    else if (kind == PF_ARRAY) buf_printf(&wb, "sp_poly_arr_writeback(_t%d, _t%d)", box, t);
-    else if (kind == PF_HASH) buf_printf(&wb, "sp_poly_hash_writeback(_t%d, _t%d)", box, t);
-    else {
-      /* The new contents -- the value itself when the mutator answers self,
-         else the temp the typed emitter took the receiver's variable from and
-         wrote to -- go back into the receiver's variable: a shared handle
-         absorbs them, so a container the value came from observes the change;
-         a plain string box is replaced, the way the typed path replaces its
-         own. A receiver that is no variable (face_str_var_recv) has a handle
-         to absorb them or nowhere to send them, and then raises what the call
-         raised before the row existed, rather than a mutation that silently
-         goes nowhere. Contents that are the receiver's own mean no write at
-         all when the row says so (scrub!). */
-      int var = face_str_var_recv(nt, recv);
-      int nv = ((flags & PF_VAL_SELF) && has_val) ? tr : t;
-      if (var) {
-        emit_recv_lvalue(c, recv, &wb); buf_puts(&wb, " = ");
-        if (flags & PF_SAME_OK) buf_printf(&wb, "sp_poly_str_is_own(_t%d, _t%d) ? _t%d : ", box, nv, box);
-        buf_printf(&wb, "sp_poly_str_become%s(_t%d, _t%d)", flags & PF_ENC ? "_enc" : "", box, nv);
-      }
-      else {
-        ShimShadow nn = tn;
-        if (nv != t) snprintf(nn.s, sizeof nn.s, "_t%d", nv);
-        if (flags & PF_SAME_OK) buf_printf(&wb, "if (!sp_poly_str_is_own(_t%d, %s)) ", box, nn.s);
-        buf_printf(&wb, "sp_poly_str_become_handle%s(_t%d, %s, \"%s\")", flags & PF_ENC ? "_enc" : "",
-                   box, nn.s, name);
-      }
-    }
-    if (!has_val) buf_printf(val, "({ (void)(%s); %s; })", call, wb.p);
-    else if (nat == TY_NIL) {
-      /* a literal nil argument answered by a setter (`box.default = nil`):
-         nil has no C type of its own to bind the value to */
-      buf_printf(val, "({ (void)(%s); %s; sp_box_nil(); })", call, wb.p);
-      nat = TY_POLY;
-    }
-    else if (kind == PF_STRING && (flags & PF_VAL_SELF)) {
-      /* The value is the receiver as the write left it: the shared handle, or
-         the plain string box the variable now holds -- not a fresh box of the
-         new contents, which no alias observes (s.concat("!").equal?(s)). */
-      /* The typed emitter answered on the String face, so its value is the
-         new contents the write-back hands on, a String, also where the call
-         itself answers a handle (`c.s.concat(x)` over a handle-backed
-         String reader); the value is the box. */
-      const char *sty = c_bytes_type_name(TY_STRING);
-      int tq = ++g_tmp;
-      if (face_str_var_recv(nt, recv)) buf_printf(val, "({ %s _t%d = %s; sp_RbVal _t%d = (%s); _t%d; })", sty, tr, call, tq, wb.p, tq);
-      else buf_printf(val, "({ %s _t%d = %s; %s; _t%d; })", sty, tr, call, wb.p, box);
-      nat = TY_POLY;
-    }
-    else if (flags & PF_VAL_SELF) {
-      /* The value is the receiver -- the box -- not the general copy the
-         emitter worked on: a typed original has no general stand-in, and the
-         copy is detached once written back, so a write through the value
-         (h.merge!(a)[:k] = v, a.concat(b) << x) would go nowhere. compact!
-         answers nil when it removed nothing, and the receiver else. */
-      if (nat == TY_POLY) buf_printf(val, "({ sp_RbVal _t%d = %s; %s; sp_poly_nil_p(_t%d) ? _t%d : _t%d; })", tr, call, wb.p, tr, tr, box);
-      else buf_printf(val, "({ (void)(%s); %s; _t%d; })", call, wb.p, box);
-      nat = TY_POLY;
-    }
-    /* (one representation: a String answer keeps the face the typed
-       emitter gave it, which the consumer reads through the face macros) */
-    /* (a String answer and a user object, whose C type c_type_name does
-       not carry, take the type of the call) */
-    /* (an Integer or a Float the call answers with its nil, `h.default = x` of an x that may be nil: the value is
-       the sp_oint or sp_ofloat the call's slot holds) */
-    else buf_printf(val, "({ %s _t%d = %s; %s; _t%d; })",
-                    ty_is_int_or_float(nat) && repr_opt_producer(c, id) ? (nat == TY_FLOAT ? "sp_ofloat" : "sp_oint")
-                    : ty_is_string(nat) || !c_type_name(nat) ? "__auto_type" : c_type_name(nat),
-                    tr, call, wb.p, tr);
-    free(wb.p);
+    emit_face_mut_writeback(c, id, kind, flags, name, recv, box, t, &tn, went_live, call, &nat, val);
   }
   else if (self_val) {
     buf_printf(val, "({ (void)(%s); %s; })", call, hb);

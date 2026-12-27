@@ -3914,6 +3914,14 @@ static int cf_new_cm_cached(CF *f, int x) {
   return sh->new_cm[x];
 }
 
+/* Does class x answer `nm` with the `new` every class has, which an alias in its singleton class or an ancestor's
+   took (`class << self; alias make new; end`)? */
+static int cf_alias_builds(Compiler *c, int x, const char *nm) {
+  int builtin = 0;
+  const char *t = comp_resolve_cm_alias_ex(c, x, nm, &builtin);
+  return builtin == 2 && t && is_new_name(t);
+}
+
 #define CF_UT_CAP 256
 static int cf_user_target_once(CF *f, int v, int mi, const int *argv, int argc, int blk, int *seen, int *res, int *n);
 
@@ -4612,6 +4620,10 @@ static void cf_call_known(CF *f, int v, int pidx, int recv_el, const char *nm, c
            Keep that result through the ordinary class-side flow below. */
         if (elab_def_before_call(c, v, alias_node) &&
             !cplan_record_alias_denials(c, v, kc, nm, alias_node, NULL)) continue;
+      }
+      if (c->has_cm_builtin_alias && cf_alias_builds(c, kc, nm)) {
+        cf_construct_ut(f, v, kc, argv, argc, blk, "[]", ut_mi, ut_r, &nut, init_seen, &ninit_seen);
+        continue;
       }
       /* a Class value's `exception`, too, as the call is desugared later */
       if (is_exception_ctor_name(nm) && exc_ctor_class(c, v, kc)) {
@@ -5786,6 +5798,12 @@ static int cf_call(CF *f, int v) {
       cf_construct(f, v, nx, argv, argc, blk, call_node_own_name(nt, v));
       return args_dyn;
     }
+    /* (so does an alias of `new`, spelled `new` past the program's own by its rewrite) */
+    if (is_new_name(nm)) {
+      const Scope *s = r < 0 || nt_kind(nt, r) == NK_SelfNode ? &c->scopes[cf_scope_of(f, v)] : NULL;
+      if (nx >= 0 && !is_builtin_reopen_name(c->classes[nx].name)) { cf_construct(f, v, nx, argv, argc, blk, "[]"); return args_dyn; }
+      if (s && s->is_cmethod && s->class_id >= 0) { cf_self_new(f, v, s->class_id, argv, argc, blk, "[]", -1); return args_dyn; }
+    }
     if (nx >= 0 && comp_native_find(c, key_name(c, r), nm) >= 0) {
       if (f->rvis >= 0) for (int i = 0; i < argc; i++) cf_edge(f, argv[i], f->rvis);
       cf_native_class_answer(f, v, nx, nm, argc);
@@ -5827,6 +5845,10 @@ static int cf_call(CF *f, int v) {
       /* `new` or `allocate` in a class method: an instance of the class
          the method runs for, which a subclass's call makes its own */
       int own_new = s->is_cmethod && (is_new_name(nm) || is_allocate_name(nm)) ? call_target(c, v, s->class_id, nm, CT_CMETHOD, NULL) : 0;
+      if (s->is_cmethod && c->has_cm_builtin_alias && cf_alias_builds(c, s->class_id, nm)) {
+        cf_self_new(f, v, s->class_id, argv, argc, blk, "[]", -1);
+        return in_exec || args_dyn;
+      }
       /* (the program's `new`, made after a run of this call: the constructor's instance too, past that `new`) */
       if (own_new > 0 && is_new_name(nm) && c->scopes[own_new].def_node >= 0 && !elab_def_before_call(c, v, c->scopes[own_new].def_node))
         cf_self_new(f, v, s->class_id, argv, argc, blk, "[]", -1);
@@ -6050,6 +6072,8 @@ static int cf_call(CF *f, int v) {
       cf_builtin_rule(f, v, -1, argv, argc, blk, nm);
       return 1;
     }
+    /* (past a `new` of the program's: the alias took the one every class has) */
+    if (c->has_cm_builtin_alias && cf_alias_builds(c, x, nm)) { cf_construct(f, v, x, argv, argc, blk, "[]"); return args_dyn; }
     int cm = call_target(c, v, x, nm, CT_CMETHOD, NULL);
     if (cm >= 0 && cf_user_target(f, v, cm, argv, argc, blk)) return args_dyn;
     if (cm < 0 && cf_sg_access(f, v, x, nm, argv, argc)) return args_dyn;

@@ -41254,6 +41254,9 @@ void analyze_pass_caches_free(const Compiler *c) {
 
   lv_writes_free(&g_lv_writes);
 
+  free(upc.id); free(upc.gen); free(upc.runs);
+  memset(&upc, 0, sizeof upc);
+
   free(g_alias_idx.writes); free(g_alias_idx.mw);
   free(g_alias_idx.sc_w_off); free(g_alias_idx.sc_w_idx);
   free(g_alias_idx.sc_mw_off); free(g_alias_idx.sc_mw_idx);

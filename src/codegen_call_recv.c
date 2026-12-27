@@ -17869,13 +17869,16 @@ static int emit_poly_boxed_writer(Compiler *c, int id, const NodeTable *nt,
   emit_boxed_writer_arms_h(c, base, name, objp, src, at_eff, at_eff_h, argv[0], tv, tval,
                            !call_is_setter_assign(nt, id), 0, -1, 0, empty_lit, b);
   int nil_lit = nt_kind(nt, argv[0]) == NK_NilNode;
-  int bi_arm = call_is_setter_assign(nt, id) && g_arm.pd_skip != id && (!nil_rhs || nil_lit) && (!unk_rhs || o_rhs) &&
-               (nil_lit || o_rhs || (at_eff == ar0_ty && at_eff_h == (ar0.strbuf_src == RS_HANDLE))) &&
+  /* a bare `[]` or `{}`, untyped until something is put in it, goes boxed as the possibly-nil number does: a
+     builtin's writer beside the program's attribute takes it (`h.default = []` with an `attr_accessor :default`) */
+  int boxed_rhs = o_rhs || empty_lit >= 0;
+  int bi_arm = call_is_setter_assign(nt, id) && g_arm.pd_skip != id && (!nil_rhs || nil_lit) && (!unk_rhs || boxed_rhs) &&
+               (nil_lit || boxed_rhs || (at_eff == ar0_ty && at_eff_h == (ar0.strbuf_src == RS_HANDLE))) &&
                rh < 0 && !hold && ty_poly_face_owners(name, 1, 0, 1, 1);
   if (bi_arm) {
     buf_puts(b, " default: {\n");
     int vb = view_substitute_temp(recv, tv);
-    if (o_rhs) bind_poly_arg_temp(c, argv[0], TY_POLY, tval);
+    if (boxed_rhs) bind_poly_arg_temp(c, argv[0], TY_POLY, tval);
     else if (!nil_lit) view_substitute_temp(argv[0], tval);
     int va = view_push_arm(id, g_arm.prbd_skip, g_arm.builtin_arm);
     {

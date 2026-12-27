@@ -55,3 +55,6 @@ class Object
   public_class_method :new
 end
 p make(6)
+
+# (nested calls)
+p Taken.new(Taken.new(Taken.new(Taken.new(Taken.new(Taken.new(Taken.new(Taken.new(8))))))))

@@ -7,3 +7,4 @@ private method 'new' called for class Skipped
 [:own, "Skipped", 5]
 private method 'new' called for class Object
 [:own, "Object", 6]
+[:own, "Taken", [:own, "Taken", [:own, "Taken", [:own, "Taken", [:own, "Taken", [:own, "Taken", [:own, "Taken", [:own, "Taken", 8]]]]]]]]

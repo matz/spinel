@@ -78756,6 +78756,14 @@ static int nvis_class_plain(const NodeTable *nt, const int *par, int n0, const c
   }
   return 1;
 }
+/* (every `K.new` in the arm where the word has not run is Class's private one: the first raises, so none asks again,
+   and a chain of nested ones is copied once a level) */
+static void nvis_mark_shut(NodeTable *nt, int n, const char *k) {
+  int r = nt_kind(nt, n) == NK_CallNode && nt_name_is(nt, n, SYM_NEW) ? nt_ref(nt, n, "receiver") : -1;
+  if (r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode && sp_streq(nt_str(nt, r, "name"), k)) nt_node_set_int(nt, n, "nvis_shut", 1);
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) nvis_mark_shut(nt, ch, k);
+}
 int desugar_inherited_new_words(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0, *par = NULL;
@@ -78799,7 +78807,8 @@ int desugar_inherited_new_words(Compiler *c) {
                 ? nt_ref(nt, id, "receiver") : -1;
         if (r < 0 || nt_kind(nt, r) != NK_ConstantReadNode || !sp_streq(nt_str(nt, r, "name"), k)) continue;
         int open = nt_clone_subtree(nt, id), shut = nt_clone_subtree(nt, id), an = 0;
-        nt_node_set_int(nt, shut, "nvis_shut", 1);
+        nvis_mark_shut(nt, shut, k);
+        nvis_mark_shut(nt, id, k);   /* (what the clones leave behind) */
         const int *av = nt_call_args(nt, open, &an);
         int *nv = sp_xmalloc(sizeof(int) * (size_t)(an + 1));
         for (int i = 0; i < an; i++) nv[i + 1] = av[i];

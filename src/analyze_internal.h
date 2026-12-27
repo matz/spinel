@@ -1448,6 +1448,7 @@ void elab_tag_mixin_hook_frame(NodeTable *nt, int id, int frame);   /* analyze_e
 void elab_tag_feature_parent(NodeTable *nt, int id, int parent);   /* analyze_elab.c: tag mixin and string-eval calls under id with their enclosing feature hook */
 int elab_walk_replace(Compiler *c, int old, int with);   /* ...and node with, spliced in place of entered statement old, takes its point */
 int elab_class_opening_body(Compiler *c, int cls, int i, int *header);   /* the i-th opening's statements of class cls the record holds (-1: none), -2 past the last; *header its header */
+int lr_may_load(Compiler *c, int id, int stop, int cls, int depth);   /* may what runs of statement id (the header of class cls, or -1) before node `stop` in it load a file: 1, 0, or 2 where it comes to `stop` first */
 int elab_stmt_list(Compiler *c, int node, int *frame);   /* the statement list statement node is an element of, *frame the class or module header around it (-1: main's); -1 for no statement */
 int sce_walk_frame(Compiler *c, HostStep *h, int frame);
 int sce_text_stmt_names(int s, void (*add)(void *ud, const char *name), void *ud);   /* the names a read statement's class_eval texts define */

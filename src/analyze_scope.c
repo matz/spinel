@@ -11777,9 +11777,10 @@ void register_rt_sites(Compiler *c) {
   anh_free(&defnames);
 }
 
-/* Is node a statement of the one body class or module cls has, a body that
-   loads no file, under a header of kind k (in the body's `class << self` for
-   sg)? A reader of the constant after that header has the statement run. */
+/* Is node a statement of the one body class or module cls has, under a
+   header of kind k (in the body's `class << self` for sg), with nothing
+   before it that may load a file (a helper or an inherited hook included)?
+   A file that reads the constant has the statement run. */
 static int in_one_plain_body(Compiler *c, int cls, NodeKind k, int node, int sg) {
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
@@ -11789,20 +11790,18 @@ static int in_one_plain_body(Compiler *c, int cls, NodeKind k, int node, int sg)
   int up = par[node];
   if (up >= 0 && nt_kind(nt, up) == NK_StatementsNode) up = par[up];
   if (sg && up >= 0 && nt_kind(nt, up) == NK_SingletonClassNode && (up = par[up]) >= 0) up = par[up];
-  if (up != header) return 0;
-  NT_FOREACH_KIND(nt, NK_LoadNode, ld)
-    for (int p = par[ld]; p >= 0; p = par[p]) if (p == header) return 0;
-  return 1;
+  return up == header && lr_may_load(c, header, node, cls, 0) == 2;
 }
 
 /* Is method od defined by one def alone among class ci and its ancestors, on
    the side sg names, a statement of the one body its class has, or of the one
    body of a module that body includes? An alias of it takes that one: there is
    no other version, and the header of a class below names the class, so its
-   body has run. (Not where that body loads a file, which may hold the class
-   below, nor for a def under a condition, `od#__cond1`, a name the program
-   undefines or removes, or a def that is not public, whose visibility an alias
-   bound by name does not take.) */
+   body has run. (Not where that body may load a file before the def, which may
+   hold the class below, nor for a def under a condition, `od#__cond1`, a name
+   an accessor below the def answers, a name the program undefines or removes,
+   or a def that is not public, whose visibility an alias bound by name does
+   not take.) */
 static int inherited_alias_lone_def(Compiler *c, int ci, const char *od, int sg) {
   const NodeTable *nt = c->nt;
   int lone = -1;
@@ -11821,7 +11820,16 @@ static int inherited_alias_lone_def(Compiler *c, int ci, const char *od, int sg)
   }
   if (lone < 0) return 0;
   const Scope *sc = &c->scopes[lone];
-  if (sg && comp_cmethod_vis_declared(c, sc->class_id, od, NULL) > SP_VIS_PUBLIC) return 0;
+  if (sg && comp_cmethod_vis_declared(c, c->classes[ci].parent, od, NULL) > SP_VIS_PUBLIC) return 0;
+  char base[256];
+  int setter = odl > 1 && odl <= sizeof base && od[odl - 1] == '=';
+  if (setter) { memcpy(base, od, odl - 1); base[odl - 1] = '\0'; }
+  for (int q = ci; q >= 0; q = c->classes[q].parent) {
+    ClassInfo *k = &c->classes[q];
+    if (sg ? comp_is_sg_reader(k, od) : comp_is_reader(k, od)) return 0;
+    if (setter && (sg ? comp_is_sg_writer(k, base) : comp_is_writer(k, base))) return 0;
+    if (q == sc->class_id) break;
+  }
   if (!sc->is_include_copy && !sc->origin_module_ci) return in_one_plain_body(c, sc->class_id, NK_ClassNode, sc->def_node, sg);
   int m = sc->origin_module_ci - 1, nmx = 0, inc = -1;
   if (sg || m < 0 || !sc->is_include_copy || sc->is_prepend_copy || elab_removes_name(c, m, od) ||

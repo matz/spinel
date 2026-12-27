@@ -8,3 +8,6 @@
 "other kind"
 true
 true
+"denied"
+[:one, :freeze]
+true

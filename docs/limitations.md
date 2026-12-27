@@ -534,6 +534,15 @@ and the `Class.new`, which would then build several classes from one object.
 A local under `defined?`, and a `Class.new` in a `begin` whose rescue may
 `retry`, are refused as before.
 
+So does a class method that only includes or prepends a module it makes from
+its arguments (`def self.fields(*names) = include(Module.new { ... })`), where
+a class body calls it with literals (`fields :a, :b`): the call becomes the
+`include`. The method is the class's own, a superclass's or an extended
+module's, defined ahead of the call, and the one method of its name in the
+program; it takes required and rest parameters only; and one defined in
+another class or module reads no constant but `Module`, as the name could mean
+another there. `extend(Module.new { ... })` in such a method is refused.
+
 A non-constant superclass expression is refused in reachable code, with or
 without a block and regardless of the assignment target. Pruned scopes are
 not refused. Even `base = Base`

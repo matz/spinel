@@ -57866,12 +57866,18 @@ static int send_decl_root_has(const NodeTable *nt, const char *nm, int at, int i
   NT_FOREACH_KIND(nt, NK_PreExecutionNode, u) { (void)u; return 0; }   /* (a BEGIN body runs ahead of the text order) */
   /* (one binding of nm only: a second one may replace it with a send that hands on, `def send(*a) = __send__(*a)`) */
   if (send_decl_bindings(nt, nm) != 1) return 0;
-  /* (a removal by name, `Object.__send__(:remove_method, :send)` or `method(:undef_method)`, and a send whose name
-     is computed, which may be one, keep the old rewrite too) */
-  NT_FOREACH_KIND(nt, NK_SymbolNode, sy)
-    if (nt_str(nt, sy, "value") && (sp_streq(nt_str(nt, sy, "value"), "remove_method") || sp_streq(nt_str(nt, sy, "value"), "undef_method"))) return 0;
-  NT_FOREACH_KIND(nt, NK_StringNode, sr)
-    if (nt_str(nt, sr, "content") && (sp_streq(nt_str(nt, sr, "content"), "remove_method") || sp_streq(nt_str(nt, sr, "content"), "undef_method"))) return 0;
+  /* (a removal by name, `Object.__send__(:remove_method, :send)` or `method(:undef_method)`, a prepend, which may put
+     Kernel ahead of Object, Module or Class (`Object.prepend(Kernel)`), and a send whose name is computed, which may
+     be one of those, keep the old rewrite too) */
+  static const char *const moves[] = { "remove_method", "undef_method", "prepend", "prepend_features", NULL };
+  for (int i = 0; moves[i]; i++) {
+    NT_FOREACH_KIND(nt, NK_SymbolNode, sy)
+      if (nt_str(nt, sy, "value") && sp_streq(nt_str(nt, sy, "value"), moves[i])) return 0;
+    NT_FOREACH_KIND(nt, NK_StringNode, sr)
+      if (nt_str(nt, sr, "content") && sp_streq(nt_str(nt, sr, "content"), moves[i])) return 0;
+    NT_FOREACH_KIND(nt, NK_CallNode, pc)
+      if (i >= 2 && nt_str(nt, pc, "name") && sp_streq(nt_str(nt, pc, "name"), moves[i])) return 0;
+  }
   NT_FOREACH_KIND(nt, NK_CallNode, cl) {
     const char *cn = nt_str(nt, cl, "name");
     int an = 0;

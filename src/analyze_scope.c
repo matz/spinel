@@ -12886,7 +12886,7 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
   mtab_leave(c);
 }
 
-static int module_prepend_list(Compiler *c, int mod_id, int *out, int max);
+static int module_prepend_list(Compiler *c, int mod_id, int at, int *out, int max);
 /* One module a mixin call in a class body brings: the call, the argument
    naming it (-1 for one a module it names prepends), the module's class
    (-1 for none of the program's) and the LrMixKind. */
@@ -12961,6 +12961,84 @@ static int par_list_in_body(Compiler *c, int list, int body) {
   }
   return 0;
 }
+/* Which classes mix which module in, for mixin_also_in_line: read from the record once in a mixin pass
+   (mix_line_reset), where a scan of the classes at each prepend was quadratic. */
+enum { MIX_OWN = 1, MIX_OWN2 = 2, MIX_BELOW = 4, MIX_ASKED = 8, MIX_ABOVE = 16 };
+typedef struct { int mod, cls, node; unsigned char flags; } MixLine;   /* mod: the module's class + 1, 0 an empty slot */
+static struct { MixLine *v; size_t cap, n; } g_mix_line;
+
+static void mix_line_reset(void) {
+  free(g_mix_line.v);
+  memset(&g_mix_line, 0, sizeof g_mix_line);
+}
+/* The entry of module mod and class cls, made if missing */
+static MixLine *mix_line_at(int mod, int cls) {
+  if (g_mix_line.n * 2 >= g_mix_line.cap) {
+    size_t cap = g_mix_line.cap ? g_mix_line.cap * 2 : 64;
+    MixLine *old = g_mix_line.v, *v = sp_xcalloc(cap, sizeof *v);
+    for (size_t i = 0; i < g_mix_line.cap; i++) {
+      if (!old[i].mod) continue;
+      size_t h = ((size_t)old[i].mod * 0x9E3779B1u ^ (size_t)old[i].cls * 0x85EBCA6Bu) & (cap - 1);
+      while (v[h].mod) h = (h + 1) & (cap - 1);
+      v[h] = old[i];
+    }
+    free(old);
+    g_mix_line.v = v;
+    g_mix_line.cap = cap;
+  }
+  size_t h = ((size_t)(mod + 1) * 0x9E3779B1u ^ (size_t)cls * 0x85EBCA6Bu) & (g_mix_line.cap - 1);
+  while (g_mix_line.v[h].mod && !(g_mix_line.v[h].mod == mod + 1 && g_mix_line.v[h].cls == cls))
+    h = (h + 1) & (g_mix_line.cap - 1);
+  if (!g_mix_line.v[h].mod) {
+    g_mix_line.v[h] = (MixLine){ mod + 1, cls, -1, 0 };
+    g_mix_line.n++;
+  }
+  return &g_mix_line.v[h];
+}
+static void mix_line_build(Compiler *c) {
+  for (int k = 0; k < c->nclasses; k++) {
+    int n = 0;
+    const LrMixin *mx = elab_class_mixins(c, k, &n);
+    for (int i = 0; i < n; i++) {
+      int mod = elab_mixin_module(c, &mx[i]);
+      if (mod < 0) continue;
+      MixLine *e = mix_line_at(mod, k);
+      if (!(e->flags & MIX_OWN)) { e->flags |= MIX_OWN; e->node = mx[i].node; }
+      else if (e->node != mx[i].node) e->flags |= MIX_OWN2;
+      if (c->classes[k].unreferenced) continue;   /* (is_descendant: below none) */
+      /* (an ancestor already marked has all of its own marked) */
+      for (int x = c->classes[k].parent; x >= 0; x = c->classes[x].parent) {
+        MixLine *a = mix_line_at(mod, x);
+        if (a->flags & MIX_BELOW) break;
+        a->flags |= MIX_BELOW;
+      }
+    }
+  }
+}
+/* Is module mod mixed in by a statement other than st too, in class ci or in one above or below it? The
+   check for a mixin after a call looks for the module's own method in front, so a prepend there brings
+   none of the module's prepends. */
+static int mixin_also_in_line(Compiler *c, int ci, int mod, int st) {
+  if (!g_mix_line.cap) mix_line_build(c);
+  const MixLine *e = mix_line_at(mod, ci);
+  if ((e->flags & (MIX_OWN2 | MIX_BELOW)) || ((e->flags & MIX_OWN) && e->node != st)) return 1;
+  if (c->classes[ci].unreferenced) return 0;
+  /* one above: asked once of each class, up to the first that knows */
+  int y = ci, above = 0;
+  for (;;) {
+    const MixLine *m = mix_line_at(mod, y);
+    if (m->flags & MIX_ASKED) { above = (m->flags & MIX_ABOVE) != 0; break; }
+    int p = c->classes[y].parent;
+    if (p < 0) break;
+    if (mix_line_at(mod, p)->flags & MIX_OWN) { above = 1; break; }
+    y = p;
+  }
+  for (int x = ci; x >= 0; x = c->classes[x].parent) {
+    mix_line_at(mod, x)->flags |= above ? MIX_ASKED | MIX_ABOVE : MIX_ASKED;
+    if (x == y) break;
+  }
+  return above;
+}
 static BodyMix *body_mixins(Compiler *c, int ci, int body, int only_stmt, unsigned kinds, int *n) {
   int nmx = 0, nb = 0, k = 0, cap = 0, open = -1;
   const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
@@ -13007,7 +13085,8 @@ static BodyMix *body_mixins(Compiler *c, int ci, int body, int only_stmt, unsign
       if (actual >= 0 && (string_prepend || (body >= 0 && actual != body && par_list_in_body(c, actual, body)))) list = actual;
     }
     if (mod < 0) mod = -1;
-    if (mx[i].kind != LR_PREPEND) np = module_prepend_list(c, mod, pre, 64);
+    np = module_prepend_list(c, mod, mx[i].kind == LR_PREPEND ? mx[i].node : -1, pre, 64);
+    if (np && mx[i].kind == LR_PREPEND && mixin_also_in_line(c, ci, mod, mx[i].node)) np = 0;
     if (k + 1 + np > cap) {
       cap = (k + 1 + np) * 2;
       v = sp_xrealloc(v, sizeof *v * (size_t)cap);
@@ -13949,6 +14028,7 @@ static void register_module_undefs(Compiler *c) {
 void register_includes(Compiler *c) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
   g_list_has_c = c;
+  mix_line_reset();
   cell_writes_defer(c);
   c->an.inc_did_clone = 0;
   /* Every class body that can carry an `include`: the definition first, then
@@ -15599,7 +15679,7 @@ static int class_extends_module(Compiler *c, int ci, int mod_id) {
    `prepend C` goes in front of both; so does the `class Module` reopening,
    a class whose prepends go in front of its copies on every class and
    module (register_extends). At most `max`; returns the count. */
-static int module_prepend_list(Compiler *c, int mod_id, int *out, int max) {
+static int module_prepend_list(Compiler *c, int mod_id, int at, int *out, int max) {
   if (mod_id < 0 || (!comp_class_is_module(c, &c->classes[mod_id]) && mod_id != module_reopen_class(c))) return 0;
   int n = 0, nmx = 0, nb = 0;
   const LrMixin *mx = elab_class_mixins(c, mod_id, &nmx);
@@ -15609,6 +15689,8 @@ static int module_prepend_list(Compiler *c, int mod_id, int *out, int max) {
     int in = 0;
     for (int b = 0; b < nb && !in && mx[i].kind == LR_PREPEND && mx[i].applied; b++) in = mx[i].open == ob[b].node;
     if (!in && mx[i].kind == LR_PREPEND && mx[i].applied && nt_int(c->nt, mx[i].node, "mixin_by_record", 0)) in = 1;
+    /* (at: a class's prepend statement, which brings what the module has where it runs) */
+    if (in && at >= 0) in = elab_cmp(elab_point_of(c, mx[i].node), elab_point_of(c, at)) == PROG_BEFORE;
     int pm = in ? elab_mixin_module(c, &mx[i]) : -1;
     if (pm < 0 || pm == mod_id) continue;
     memmove(out + 1, out, sizeof(int) * (size_t)n);
@@ -15994,7 +16076,7 @@ static ExtMix *class_extend_mixins(Compiler *c, int ci, const LrOpen *ob, int nb
     int i = raw[r].idx;
     int mod = elab_mixin_module(c, &mx[i]), pre[64], np = 0;
     if (mod < 0) mod = -1;
-    np = module_prepend_list(c, mod, pre, 64);
+    np = module_prepend_list(c, mod, -1, pre, 64);
     if (k + 1 + np > cap) {
       cap = (k + 1 + np) * 2;
       v = sp_xrealloc(v, sizeof *v * (size_t)cap);
@@ -16013,6 +16095,7 @@ static ExtMix *class_extend_mixins(Compiler *c, int ci, const LrOpen *ob, int nb
 void register_extends(Compiler *c) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
   g_list_has_c = c;
+  mix_line_reset();
   /* (each copy asks of a class method's body, cmethod_needs_specialization:
      by its scope's chain of nodes, as specialize_inherited_cls_new's do,
      where each step scanned the node table) */
@@ -16039,7 +16122,7 @@ void register_extends(Compiler *c) {
                         (comp_class_is_module(c, &c->classes[ci]) && !sp_streq(c->classes[ci].name, CLASS_REOPEN_NAME)))) {
      did_clone |= extend_class_with(c, ci, mod_mod, 0, 0, 0, NULL, 0);
      int pre[64];
-     int np = module_prepend_list(c, mod_mod, pre, 64);
+     int np = module_prepend_list(c, mod_mod, -1, pre, 64);
      for (int q = np - 1; q >= 0; q--) did_clone |= extend_class_with(c, ci, pre[q], 0, 0, 0, NULL, 0);
    }
    /* (not the Module reopening itself: its copies stand for a builtin module's, class_reopen_cmethod) */
@@ -16048,7 +16131,7 @@ void register_extends(Compiler *c) {
      /* `class Class; prepend P; end`: P in front of the reopening, as an
         `extend` of it would put it (see body_mixins) */
      int pre[64];
-     int np = module_prepend_list(c, cls_mod, pre, 64);
+     int np = module_prepend_list(c, cls_mod, -1, pre, 64);
      for (int q = np - 1; q >= 0; q--) did_clone |= extend_class_with(c, ci, pre[q], 0, 0, 0, NULL, 0);
    }
    /* All singleton mixins of ci across own bodies, `class << self`, `class << K`,
@@ -18090,6 +18173,7 @@ void register_prepends(Compiler *c) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
   int nb = 0;
   g_list_has_c = c;
+  mix_line_reset();
   cell_writes_defer(c);
   ElabBody *bo = elab_all_bodies(c, &nb);
   char *seen_empty = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
@@ -18102,6 +18186,7 @@ void register_prepends(Compiler *c) {
     process_prepend_body(c, bo[b].cls, bo[b].body, bo[b].only_stmt);
   }
   free(bo); free(seen_empty);
+  mix_line_reset();
   cell_writes_flush(c);
   /* the cloned bodies introduced new local nodes, as the include clone's do */
   if (c->an.inc_did_clone) register_locals(c);

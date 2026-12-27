@@ -1,0 +1,7 @@
+[A, Outer, N]
+[:a, :outer, :n]
+:a
+true
+true
+true
+[:later, :m]

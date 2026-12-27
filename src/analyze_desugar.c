@@ -54442,9 +54442,89 @@ static int kmx_calls_super(const NodeTable *nt, int n) {
   for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (kmx_calls_super(nt, ch)) return 1;
   return 0;
 }
+/* Kernel's functions whose method a module prepended to Kernel may take the place of: a call of one finds a def of
+   Object's in front of the builtin, and `Kernel.puts` is the builtin still, which a super in that def reaches */
+static int kmx_function(const char *n) {
+  static const char *const fns[] = { "puts", "print", "p", "putc", "printf", "format", "sprintf", "Integer", "Float", "String", "Array",
+    "Rational", "Complex", "rand", "srand", "sleep", "warn", "raise", "fail", "loop", "catch", NULL };
+  return str_in(n, fns);
+}
+static int mvis_if(NodeTable *nt, int pred, int then_v, int else_v);
+/* The parameters of def as the arguments of a call that hands them on, -1 for none; -2 where they cannot be spelled.
+   Without `write`, asks only */
+static int kmx_param_args(NodeTable *nt, int def, int write) {
+  static const char *const lists[] = { "requireds", "optionals", "rest", "posts" };
+  int ps = nt_ref(nt, def, "parameters"), av[16], an = 0, kn = 0;
+  if (ps < 0) return -1;
+  nt_arr(nt, ps, "keywords", &kn);
+  if (kn || nt_ref(nt, ps, "keyword_rest") >= 0) return -2;
+  for (int l = 0; l < 4; l++) {
+    int one = nt_ref(nt, ps, "rest"), pn = one >= 0;
+    const int *pv = l == 2 ? &one : nt_arr(nt, ps, lists[l], &pn);
+    for (int i = 0; i < pn; i++) {
+      const char *nm = nt_str(nt, pv[i], "name");
+      if (!nm || an == 16) return -2;
+      an++;
+      if (!write) continue;
+      int rd = ast_lvar_read(nt, nm);
+      av[an - 1] = l == 2 ? nt_new_node(nt, "SplatNode") : rd;
+      if (l == 2) nt_node_set_ref(nt, av[an - 1], "expression", rd);
+    }
+  }
+  return write && an ? ast_args(nt, av, an) : -1;
+}
+/* May statement st call a method as it runs, its defs aside? */
+static int kmx_runs(const NodeTable *nt, int n) {
+  static const char *const quiet[] = { "require", "require_relative", "attr_reader", "attr_writer", "attr_accessor", "private", "public",
+    "protected", "module_function", "include", "extend", "prepend", NULL };
+  if (nt_kind(nt, n) == NK_DefNode) return 0;
+  if (nt_kind(nt, n) == NK_CallNode && !(nt_ref(nt, n, "receiver") < 0 && str_in(nt_str(nt, n, "name"), quiet))) return 1;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (kmx_runs(nt, ch)) return 1;
+  return 0;
+}
+/* The `super` nodes below n, each made `Kernel.name(args)`; asks only, with `write` 0, whether all can be: not a bare
+   super of a def with parameters it cannot spell again, nor one that hands on a block it does not write */
+static int kmx_super_calls(NodeTable *nt, int n, int def, const char *name, int write) {
+  NodeKind k = nt_kind(nt, n);
+  int ch, blk = nt_ref(nt, n, "block");
+  if (n != def && (nt_is_scope_owner_kind(k))) return !kmx_calls_super(nt, n);
+  if (k == NK_SuperNode || k == NK_ForwardingSuperNode) {
+    int args = nt_ref(nt, n, "arguments");
+    if (nt_kind(nt, blk) != NK_BlockNode && (sp_streq(name, "loop") || sp_streq(name, "catch"))) return 0;
+    if (k == NK_ForwardingSuperNode && (args = kmx_param_args(nt, def, write)) == -2) return 0;
+    if (write) {
+      if (args >= 0) kmx_super_calls(nt, args, def, name, 1);
+      if (blk >= 0) kmx_super_calls(nt, blk, def, name, 1);
+      nt_node_reset_keep_loc(nt, n, "CallNode");
+      nt_node_set_str(nt, n, "name", name);
+      nt_node_set_ref(nt, n, "receiver", ast_const_read(nt, "Kernel"));
+      if (args >= 0) nt_node_set_ref(nt, n, "arguments", args);
+      if (blk >= 0) nt_node_set_ref(nt, n, "block", blk);
+      return 1;
+    }
+  }
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (!kmx_super_calls(nt, ch, def, name, write)) return 0;
+  return 1;
+}
+/* Does the program name module `an` in its headers and one mixin word alone, and Kernel hold no def of `dn` of its own? */
+static int kmx_alone(const NodeTable *nt, const char *an, const char *dn) {
+  int hdr = 0, reads = 0;
+  NT_FOREACH_KIND(nt, NK_ConstantReadNode, n) reads += sp_streq(nt_str(nt, n, "name"), an);
+  NT_FOREACH_KIND(nt, NK_ModuleNode, m) {
+    int cp = nt_ref(nt, m, "constant_path"), b = nt_ref(nt, m, "body"), bn = 0;
+    hdr += sp_streq(nt_str(nt, cp, "name"), an);
+    const int *bs = b >= 0 && sp_streq(nt_str(nt, cp, "name"), "Kernel") ? nt_arr(nt, b, "body", &bn) : NULL;
+    for (int j = 0; j < bn; j++) {
+      int d = nt_kind(nt, bs[j]) == NK_DefNode ? bs[j] : kr_worded_def(nt, bs[j]);
+      if (d >= 0 && sp_streq(nt_str(nt, d, "name"), dn)) return 0;
+    }
+  }
+  return reads == hdr + 1;
+}
 /* (every module the word names, by the name its headers write: headers of a file's top level alone, as a nested module
    of the name would be another in Kernel's body than in Object's) */
-static int kmx_plain_modules(const NodeTable *nt, int st, int listed, const ANameHash *nested) {
+static int kmx_plain_modules(NodeTable *nt, int st, int listed, const ANameHash *nested, int early) {
   if (listed && nt_name_is(nt, st, SYM_INCLUDE)) return 0;
   int ac = 0; const int *av = nt_call_args(nt, st, &ac);
   for (int i = 0; i < ac; i++) {
@@ -54458,7 +54538,10 @@ static int kmx_plain_modules(const NodeTable *nt, int st, int listed, const ANam
       for (int j = 0; j < bn; j++) {
         int d = nt_kind(nt, bs[j]) == NK_DefNode ? bs[j] : kr_worded_def(nt, bs[j]);
         const char *dn = d >= 0 ? nt_str(nt, d, "name") : NULL;
-        if (!dn || nt_ref(nt, d, "receiver") >= 0 || kmx_calls_super(nt, d)) return 0;
+        if (!dn || nt_ref(nt, d, "receiver") >= 0) return 0;
+        if (kmx_function(dn) && !nt_name_is(nt, st, SYM_INCLUDE) && kmx_alone(nt, an, dn) && kmx_super_calls(nt, d, d, dn, 0) &&
+            !(early && (kmx_param_args(nt, d, 0) == -2 || sp_streq(dn, "loop") || sp_streq(dn, "catch")))) { defs++; continue; }
+        if (kmx_calls_super(nt, d)) return 0;
         const char *own = object_private_method_name(dn) ? "Kernel" : builtin_method_known("Object", dn) ? builtin_method_owner("Object", dn) : NULL;
         if (own && !sp_streq(own, "BasicObject")) return 0;
         defs++;
@@ -54467,6 +54550,40 @@ static int kmx_plain_modules(const NodeTable *nt, int st, int listed, const ANam
     if (!defs) return 0;
   }
   return ac > 0;
+}
+/* The defs of the modules the word at st prepends: each super in one that has the name of a function of Kernel's is
+   written as the builtin's call (write), as the whole def is until the global `flag` is set (NULL: no call can come
+   first), or, asked only, does one have the name of a method of Kernel's? */
+static int kmx_prepended_defs(NodeTable *nt, int st, int write, const char *flag) {
+  int ac = 0; const int *av = nt_call_args(nt, st, &ac);
+  for (int i = 0; i < ac; i++) {
+    const char *an = nt_str(nt, av[i], "name");
+    NT_FOREACH_KIND(nt, NK_ModuleNode, m) {
+      int cp = nt_ref(nt, m, "constant_path"), b = nt_ref(nt, m, "body"), bn = 0;
+      const int *bs = an && b >= 0 && sp_streq(nt_str(nt, cp, "name"), an) ? nt_arr(nt, b, "body", &bn) : NULL;
+      for (int j = 0; j < bn; j++) {
+        int d = nt_kind(nt, bs[j]) == NK_DefNode ? bs[j] : kr_worded_def(nt, bs[j]);
+        const char *dn = d >= 0 ? nt_str(nt, d, "name") : NULL;
+        if (!dn || nt_ref(nt, d, "receiver") >= 0) continue;
+        if (write && kmx_function(dn)) {
+          kmx_super_calls(nt, d, d, dn, 1);
+          int body = nt_ref(nt, d, "body");
+          nt_node_set_int(nt, d, "kernel_fn_def", 1);
+          if (!flag) continue;
+          if (body < 0) body = nt_new_node(nt, "NilNode");
+          else if (nt_kind(nt, body) == NK_StatementsNode) {
+            int pr = nt_new_node(nt, "ParenthesesNode");
+            nt_node_set_ref(nt, pr, "body", body);
+            body = pr;
+          }
+          int pick = mvis_if(nt, ast_gvar_read(nt, flag), body, ast_call(nt, ast_const_read(nt, "Kernel"), dn, kmx_param_args(nt, d, 1)));
+          nt_node_set_ref(nt, d, "body", ast_stmts(nt, &pick, 1));
+        }
+        if (!write && (object_private_method_name(dn) || (builtin_method_known("Object", dn) && sp_streq(builtin_method_owner("Object", dn), "Kernel")))) return 1;
+      }
+    }
+  }
+  return 0;
 }
 /* The names bound to a class, a module or a value anywhere but at a file's top level */
 static void kmx_nested_names(const NodeTable *nt, int n, int depth, ANameHash *out) {
@@ -54529,40 +54646,65 @@ int desugar_kernel_mixins(Compiler *c) {
     int top = prog_root_stmts(c, r), tn = 0;
     const int *t0 = top >= 0 ? nt_arr(nt, top, "body", &tn) : NULL;
     if (!t0 || !tn) continue;
-    int *tb = sp_xmalloc(sizeof(int) * (size_t)tn), *nb = sp_xmalloc(sizeof(int) * (size_t)(2 * tn)), n = 0, made = 0;
+    int *tb = sp_xmalloc(sizeof(int) * (size_t)tn), *nb = sp_xmalloc(sizeof(int) * (size_t)(10 * tn)), n = 0, made = 0, early = 0;
     memcpy(tb, t0, sizeof(int) * (size_t)tn);
+    for (int o = 0; o < nr; o++) early |= o != r && kmx_runs(nt, nt_root(nt, o));
     for (int i = 0; i < tn; i++) {
-      int st = tb[i], cp = nt_kind(nt, st) == NK_ModuleNode ? nt_ref(nt, st, "constant_path") : -1, inc[8], ni = 0, bn = 0;
+      int st = tb[i], cp = nt_kind(nt, st) == NK_ModuleNode ? nt_ref(nt, st, "constant_path") : -1, inc[8], ni = 0, bn = 0, flags[8], nf = 0;
+      if (i) early |= kmx_runs(nt, tb[i - 1]);
       nb[n++] = st;
       /* (a statement whose value nothing takes: any but the file's last) */
-      if (i + 1 < tn && kmx_word(nt, st, 1) && kmx_plain_modules(nt, st, listed, &nested)) {
+      if (i + 1 < tn && kmx_word(nt, st, 1) && kmx_plain_modules(nt, st, listed, &nested, early)) {
         inc[ni++] = st;
         if (!nt_name_is(nt, st, SYM_INCLUDE)) {
           int own = nt_clone_subtree(nt, st);
           nt_node_set_ref(nt, own, "receiver", -1);
+          nt_node_set_int(nt, own, "kmx_done", 1);
           nb[n - 1] = kmx_opening(nt, st, NK_ModuleNode, "Kernel", &own, 1);
         }
       }
       else if (cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode && sp_streq(nt_str(nt, cp, "name"), "Kernel")) {
         int b = nt_ref(nt, st, "body");
         const int *bs = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &bn) : NULL;
-        for (int j = 0; j < bn && ni < 8; j++) if (kmx_word(nt, bs[j], 0) && kmx_plain_modules(nt, bs[j], listed, &nested)) inc[ni++] = bs[j];
+        for (int j = 0; j < bn && ni < 8; j++) if (kmx_word(nt, bs[j], 0) && kmx_plain_modules(nt, bs[j], listed, &nested, early)) inc[ni++] = bs[j];
       }
       if (!ni) continue;
       for (int j = 0; j < ni; j++) {
         int was = inc[j];
+        if (!nt_name_is(nt, was, SYM_INCLUDE)) {
+          char g[48];
+          snprintf(g, sizeof g, "$__spinel_kmx_%d", was);
+          kmx_prepended_defs(nt, was, 1, early ? g : NULL);
+          if (early) flags[nf++] = ast_gvar_write(nt, g, nt_new_node(nt, "TrueNode"));
+        }
         inc[j] = nt_clone_subtree(nt, was);
+        nt_node_set_int(nt, was, "kmx_done", 1);
         if (nt_name_is(nt, was, SYM_INCLUDE)) nt_node_reset_keep_loc(nt, was, "NilNode");
         nt_node_set_ref(nt, inc[j], "receiver", -1);
         nt_node_set_str(nt, inc[j], "name", "include");
       }
       nb[n++] = kmx_opening(nt, st, NK_ClassNode, "Object", inc, ni);
+      for (int j = 0; j < nf; j++) nb[n++] = flags[j];
       made = 1;
     }
     if (made) { nt_node_set_arr(nt, top, "body", nb, n); changed = 1; }
     free(tb); free(nb);
   }
   anh_free(&nested);
+  /* (a prepend left as it is, of a method Kernel has, would be passed over in silence: it raises
+     NotImplementedError where it runs, as `Kernel.prepend N` does) */
+  NT_FOREACH_KIND(nt, NK_ModuleNode, m) {
+    int cp = nt_ref(nt, m, "constant_path"), b = nt_ref(nt, m, "body"), bn = 0;
+    const int *bs = b >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode && sp_streq(nt_str(nt, cp, "name"), "Kernel") ? nt_arr(nt, b, "body", &bn) : NULL;
+    for (int j = 0; j < bn; j++)
+      if (kmx_word(nt, bs[j], 0) && !nt_name_is(nt, bs[j], SYM_INCLUDE) && !nt_int(nt, bs[j], "kmx_done", 0) && kmx_prepended_defs(nt, bs[j], 0, NULL)) {
+        int ea[2] = { ast_const_read(nt, "NotImplementedError"), ast_str(nt, "Module#prepend is not supported") };
+        nt_node_set_ref(nt, bs[j], "receiver", ast_const_read(nt, "Kernel"));
+        nt_node_set_str(nt, bs[j], "name", "raise");
+        nt_node_set_ref(nt, bs[j], "arguments", ast_args(nt, ea, 2));
+        changed = 1;
+      }
+  }
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }

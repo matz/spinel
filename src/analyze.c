@@ -13941,21 +13941,23 @@ static int mm_capture_wrapper(Compiler *c, int id, int k, const char *sym, int s
 /* A capture on a value known only at run time of a name a class of the program answers through method_missing (a
    delegator beside the object it hands calls to): an instance of the class takes the class's wrapper, anything else
    the capture as written, `recv.instance_of?(K) ? recv.method(:m) [the wrapper] : recv.method(:m)`. The receiver is
-   read again, so one without a side effect only. 1 where id was rewritten. */
-static int missing_poly_method_obj(Compiler *c, int id, int recv, const char *sym, int sc) {
-  NodeTable *nt = (NodeTable *)c->nt;
+   read again, so one without a side effect only. The class whose wrapper it is, -1 where id stays as it is. */
+static int missing_poly_method_class(Compiler *c, int id, int recv, const char *sym) {
+  const NodeTable *nt = c->nt;
   if (recv < 0 || nt_int(nt, id, "mm_poly", 0) || nt_ref(nt, id, "block") >= 0 || subtree_has_side_effect(c, recv))
-    return 0;
-  int k = -1;
-  for (int i = 0; i < c->nclasses && k < 0; i++) {
+    return -1;
+  for (int i = 0; i < c->nclasses; i++) {
     const ClassInfo *ci = &c->classes[i];
     if (!ci->name || ci->is_native_class || ci->core_slot >= 0 || ci->is_singleton_of || comp_class_is_module(c, ci) ||
         is_builtin_reopen(ci->name) || cls_fact_excludes(c, recv, i))
       continue;
-    if (cplan_capture_misses(c, id, i, sym)) k = i;
+    if (cplan_capture_misses(c, id, i, sym)) return i;
   }
-
-  if (k < 0) return 0;
+  return -1;
+}
+/* The rewrite, for the class k missing_poly_method_class gave */
+static void missing_poly_method_obj(Compiler *c, int id, int recv, int k, const char *sym, int sc) {
+  NodeTable *nt = (NodeTable *)c->nt;
   int ws = mm_capture_wrapper(c, id, k, sym, sc);
   int base = nt->count;
   int cap = nt_clone_subtree(nt, id), orig = nt_clone_subtree(nt, id);
@@ -13982,18 +13984,25 @@ static int missing_poly_method_obj(Compiler *c, int id, int recv, const char *sy
   nt_node_set_ref(nt, id, "body", te_stmts1(nt, ifn));
   comp_stamp_scope_from(c, base, id);
   comp_grow_node_arrays(c);
-  return 1;
 }
 
+/* Every capture is asked about before the first is rewritten: the question reads the load record, which each rewrite
+   makes stale, and the next one asked would build it again. */
 static int desugar_missing_method_obj(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int changed = 0, n0 = nt->count;
+  int changed = 0, n0 = nt->count, nhits = 0;
   int *calls, ncalls = an_calls_named_if(c, is_bound_method_maker, n0, &calls);
+  struct { int id, recv, k, sc, poly; char *sym; } *hits = sp_xmalloc(sizeof *hits * (size_t)(ncalls + 1));
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode || !is_bound_method_maker(nt_str(nt, id, "name")) ||
         nt_int(nt, id, "mm_target", 0) || cplan_builtin_call(c, id)) continue;
-    if (missing_cmethod_obj(c, id)) { changed = 1; continue; }
+    if (missing_cmethod_obj(c, id)) changed = 1;   /* (id is no CallNode now) */
+  }
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    if (nt_kind(nt, id) != NK_CallNode || !is_bound_method_maker(nt_str(nt, id, "name")) ||
+        nt_int(nt, id, "mm_target", 0) || cplan_builtin_call(c, id)) continue;
     const char *sym = method_sym_arg(c, id);
     int recv = nt_ref(nt, id, "receiver"), k = -1, sc = c->nscope[id];
     TyKind rt = TY_UNKNOWN;
@@ -14004,7 +14013,12 @@ static int desugar_missing_method_obj(Compiler *c) {
     const int *av = call_args(nt, id, &an);
     const char *captured = an == 1 ? nt_str(nt, av[0], "bam_sym") : NULL;   /* (a Method wrapper's symbol names the builtin) */
     /* (a boxed receiver's: the builtin's wrapper, or the class's of the program that answers through method_missing) */
-    if (rt == TY_POLY && missing_poly_method_obj(c, id, recv, captured ? captured : sym, sc)) { changed = 1; continue; }
+    int pk = rt == TY_POLY ? missing_poly_method_class(c, id, recv, captured ? captured : sym) : -1;
+    if (pk >= 0) {
+      hits[nhits].id = id; hits[nhits].recv = recv; hits[nhits].k = pk; hits[nhits].sc = sc; hits[nhits].poly = 1;
+      hits[nhits++].sym = sp_xstrdup(captured ? captured : sym);
+      continue;
+    }
     if (captured) {
       sym = captured;
       if (!is_string_boxed_reader(sym)) continue;
@@ -14014,9 +14028,16 @@ static int desugar_missing_method_obj(Compiler *c) {
       if (cls >= 0 && !is_builtin_reopen(c->classes[cls].name)) k = cls;
     }
     if (k < 0 || !cplan_capture_misses(c, id, k, sym)) continue;
-    changed = 1;
-    nt_node_set_int(nt, id, "mm_target", mm_capture_wrapper(c, id, k, sym, sc) + 1);
+    hits[nhits].id = id; hits[nhits].recv = recv; hits[nhits].k = k; hits[nhits].sc = sc; hits[nhits].poly = 0;
+    hits[nhits++].sym = sp_xstrdup(sym);
   }
+  for (int q = 0; q < nhits; q++) {
+    if (hits[q].poly) missing_poly_method_obj(c, hits[q].id, hits[q].recv, hits[q].k, hits[q].sym, hits[q].sc);
+    else nt_node_set_int(nt, hits[q].id, "mm_target", mm_capture_wrapper(c, hits[q].id, hits[q].k, hits[q].sym, hits[q].sc) + 1);
+    free(hits[q].sym);
+    changed = 1;
+  }
+  free(hits);
   free(calls);
   return changed;
 }

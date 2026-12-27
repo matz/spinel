@@ -11177,6 +11177,30 @@ static int cvb_proc_may_define(const NodeTable *nt, const char *nm) {
   g_cvb_proc_known |= (1u << (2 * slot)) | ((unsigned)ans << (2 * slot + 1));
   return ans;
 }
+/* Is the call cl (`attr_reader :proc`) surely one that gives instances of an ordinary class a method: a call with no
+   receiver whose nearest enclosing namespace is a class other than Object, Module, Class or BasicObject, with no
+   block, lambda or def between them? */
+static int cvb_instance_accessor(const NodeTable *nt, int cl) {
+  if (nt_ref(nt, cl, "receiver") >= 0) return 0;
+  static const NodeKind nks[] = { NK_ClassNode, NK_ModuleNode, NK_SingletonClassNode };
+  int inner = -1;
+  for (int q = 0; q < 3; q++)
+    NT_FOREACH_KIND(nt, nks[q], x) {
+      if (!nt_subtree_contains(nt, nt_ref(nt, x, "body"), cl)) continue;
+      if (inner < 0 || nt_subtree_contains(nt, nt_ref(nt, inner, "body"), x)) inner = x;
+    }
+  if (inner < 0 || nt_kind(nt, inner) != NK_ClassNode) return 0;
+  int cp = nt_ref(nt, inner, "constant_path");
+  const char *nm = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+  if (!nm || sp_streq(nm, "Object") || sp_streq(nm, "Module") || sp_streq(nm, "Class") || sp_streq(nm, "BasicObject") ||
+      cvb_may_set_const(nt, nm))
+    return 0;
+  static const NodeKind between[] = { NK_BlockNode, NK_LambdaNode, NK_DefNode };
+  for (int q = 0; q < 3; q++)
+    NT_FOREACH_KIND(nt, between[q], x)
+      if (nt_subtree_contains(nt, nt_ref(nt, inner, "body"), x) && nt_subtree_contains(nt, x, cl)) return 0;
+  return 1;
+}
 /* Does the program define or alias a method named mk (the literal's `proc` or `lambda`) anywhere? depth bounds the
    alias chain it follows. */
 static int cvb_own_maker_at(const NodeTable *nt, const char *mk, int depth);
@@ -11213,6 +11237,9 @@ static int cvb_own_maker_at(const NodeTable *nt, const char *mk, int depth) {
                                             "def_single_delegators" };
       int acc = 0;
       for (size_t q = 0; q < sizeof makers / sizeof *makers && !acc; q++) acc = sp_streq(cn, makers[q]);
+      /* (not a plain `attr_reader :proc` in a class body: it makes an instance method, which a class body's
+         self does not call) */
+      if (acc && cvb_instance_accessor(nt, cl)) continue;
       for (int i = 0; acc && i < an; i++) {
         const char *sv = cvb_sym_or_str(nt, av[i]);
         if (!sv || sp_streq(sv, mk)) return 1;
@@ -11246,9 +11273,8 @@ static int cvb_called_block(const NodeTable *nt, int st, int *lam) {
   if (blk < 0 || nt_ref(nt, blk, "parameters") >= 0) return -1;
   int word = 0;
   if (!cvb_scan(nt, nt_ref(nt, blk, "body"), &word) || !word) return -1;
-  /* (each form stays as written where the program may give Proc its own method of the name, which runs instead of
-     the literal: `class Proc; def call(*)`) */
-  if (cvb_proc_may_define(nt, cn)) return -1;
+  /* (`.call` keeps its old rule; `[]` and `.yield` stay as written where the program may give Proc its own) */
+  if (!sp_streq(cn, "call") && cvb_proc_may_define(nt, cn)) return -1;
   /* (...and where the program has its own proc or lambda, which `proc { private }[]` may call instead of
      Kernel's: `def self.proc`) */
   if (!sp_streq(cn, "call") && blk != r && cvb_own_maker(nt, nt_str(nt, r, "name"))) return -1;

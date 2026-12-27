@@ -31291,7 +31291,7 @@ static int lr_feat_super_arg_plain(const NodeTable *nt, int a) {
     }
     return 1;
   }
-  return k == NK_LocalVariableReadNode && (!lr_fq_param || sp_streq(nt_str(nt, a, "name"), lr_fq_param));
+  return k == NK_LocalVariableReadNode && lr_fq_param && sp_streq(nt_str(nt, a, "name"), lr_fq_param);
 }
 /* Is super s plain: its arguments the hook's own, as they came (`super`, `super(base)`, `super(*a)`), and a block
    of either kind, which Module#append_features ignores? `super(log(base))` runs log, and `super(nil)` or
@@ -31300,10 +31300,17 @@ static int lr_feat_super_plain(const NodeTable *nt, int s) {
   int b = nt_ref(nt, s, "block");
   if (b >= 0 && nt_kind(nt, b) == NK_BlockArgumentNode && !lr_feat_super_arg_plain(nt, b)) return 0;
   if (nt_kind(nt, s) != NK_SuperNode) return 1;
-  int ar = nt_ref(nt, s, "arguments"), an = 0;
+  int ar = nt_ref(nt, s, "arguments"), an = 0, pos = 0, spl = 0;
   const int *av = ar >= 0 ? nt_arr(nt, ar, "arguments", &an) : NULL;
-  for (int i = 0; i < an; i++) if (!lr_feat_super_arg_plain(nt, av[i])) return 0;
-  return 1;
+  for (int i = 0; i < an; i++) {
+    if (!lr_feat_super_arg_plain(nt, av[i])) return 0;
+    NodeKind k = nt_kind(nt, av[i]);
+    if (k == NK_LocalVariableReadNode) pos++;
+    else if (k == NK_SplatNode) { int e = nt_ref(nt, av[i], "expression"); spl += e < 0 || nt_kind(nt, e) != NK_ArrayNode; }
+  }
+  /* (Module#append_features takes one class: the parameter once, or a splat that may hold it; `super(base, base)` or
+     `super(*[])` raises ArgumentError) */
+  return pos == 1 || (pos == 0 && spl > 0);
 }
 /* Is every super of an inert hook body hb plain? */
 static int lr_feat_supers_plain(const NodeTable *nt, int hb) {
@@ -31317,8 +31324,11 @@ static int lr_feat_list_quiet(const NodeTable *nt, int l) {
   if (l < 0) return 1;
   int n = 1;
   const int *st = nt_kind(nt, l) == NK_StatementsNode ? nt_arr(nt, l, "body", &n) : &l;
-  /* (a statement after a `return` never runs: a super there mixes nothing in) */
-  for (int i = 0; i < n; i++) if (lr_fq_ret || !lr_feat_stmt_quiet(nt, st[i])) return 0;
+  /* (a statement after a `return` never runs: a super there mixes nothing in, and the rest is dead) */
+  for (int i = 0; i < n; i++) {
+    if (lr_fq_ret) { if (lr_node_has_super(nt, st[i])) return 0; continue; }
+    if (!lr_feat_stmt_quiet(nt, st[i])) return 0;
+  }
   return 1;
 }
 static int lr_feat_stmt_quiet(const NodeTable *nt, int s) {
@@ -31359,7 +31369,8 @@ static int lr_feat_stmt_quiet(const NodeTable *nt, int s) {
 static int lr_feat_body_quiet(Compiler *c, const NodeTable *nt, int hb, const char *param) {
   lr_fq_param = param;
   int q = lr_feat_body_inert(nt, hb) && lr_feat_supers_plain(nt, hb);
-  if (!q && param && !lr_feat_writes_local(nt, hb, param)) {
+  /* (with no lone parameter, `(*a)`, only a splat or a block passes it on, and nothing can write it by name) */
+  if (!q && (!param || !lr_feat_writes_local(nt, hb, param))) {
     lr_fq_c = c;
     lr_fq_ret = 0;
     q = lr_feat_list_quiet(nt, hb);

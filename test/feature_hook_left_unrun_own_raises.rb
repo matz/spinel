@@ -209,8 +209,27 @@ module Fwd3
   end
   def fw3 = :fw3
 end
-class A11; include Fwd1; include Fwd2; include Fwd3; end
-p [A11.new.fw1, A11.new.fw2, A11.new.fw3]
+module Fwd4
+  def self.append_features(*a)
+    begin
+      super(*a)
+    rescue TypeError
+    end
+  end
+  def fw4 = :fw4
+end
+module Fwd5
+  def self.append_features(base)
+    begin
+      return super
+    rescue TypeError
+    end
+    nil
+  end
+  def fw5 = :fw5
+end
+class A11; include Fwd1; include Fwd2; include Fwd3; include Fwd4; include Fwd5; end
+p [A11.new.fw1, A11.new.fw2, A11.new.fw3, A11.new.fw4, A11.new.fw5]
 K11 = Class.new { include Fwd1 }
 p K11.new.fw1
 

@@ -130,7 +130,7 @@ static void bi_put_toks(Str *bi, const char *kind, const char *toks) {
    only when the program calls it: Darwin's and OpenBSD's libc have it,
    with no libcrypt, and elsewhere a linker without a default --as-needed
    (Fedora's) otherwise made libcrypt a dependency of every binary (#6674). */
-static void add_host_libs(Str *cmd, Str *bi, int uses_crypt) {
+static void add_host_libs(Str *cmd, Str *bi, int uses_crypt, int cross_win) {
 #if defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__)
   s_add(cmd, "-lexecinfo ");
   bi_put(bi, "lib", "-lexecinfo");
@@ -145,7 +145,18 @@ static void add_host_libs(Str *cmd, Str *bi, int uses_crypt) {
     bi_put(bi, "lib", "-lcrypt");
   }
 #endif
+#if defined(__GLIBC__)
+  /* dladdr(3), which the runtime's backtraces call, is libdl's on glibc
+     before 2.34 (RHEL 8, Debian 11, Ubuntu 20.04): every program failed to
+     link there. From 2.34 libdl is an empty stub, and the flag costs
+     nothing. Not for a cross compiler to Windows, which has no libdl. */
+  if (!cross_win) {
+    s_add(cmd, "-ldl ");
+    bi_put(bi, "lib", "-ldl");
+  }
+#endif
   (void)uses_crypt;
+  (void)cross_win;
 }
 
 #if defined(_WIN32)
@@ -2224,7 +2235,7 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
     /* --exceptions=abort leaves out the first, -lsetjmp */
     for (size_t wi = o->exc_abort ? 1 : 0; wi < sizeof wlibs / sizeof wlibs[0]; wi++) { s_add(cmd, wlibs[wi]); s_add(cmd, " "); bi_put(bi, "lib", wlibs[wi]); }
   }
-  else if (!cc_newlib) add_host_libs(cmd, bi, uses_crypt);
+  else if (!cc_newlib) add_host_libs(cmd, bi, uses_crypt, strstr(o->cc_cmd, "mingw") != NULL);
   for (int li = 0; li < o->n_link_extra; li++)
     if (strncmp(o->link_extra[li], "-l", 2) == 0) {
       s_add(cmd, o->link_extra[li]); s_add(cmd, " ");

@@ -6162,6 +6162,7 @@ sp_RbVal sp_poly_arr_get_aon_cold(sp_RbVal a, sp_int i) { a = sp_arr_res(a);
   return sp_poly_each_elem(a, k2);
 }
 
+static void sp_poly_obj_aref_chk(sp_RbVal v, sp_RbVal key);   /* defined below */
 sp_RbVal sp_poly_arr_get_hash_cold(sp_RbVal a, sp_int i) {
   /* a bare Object.new or BasicObject.new has no #[]: the NoMethodError naming
      the index, where the read answered nil (here, out of the hot path, as the
@@ -6280,6 +6281,7 @@ sp_RbVal sp_poly_arr_get_hash_cold(sp_RbVal a, sp_int i) {
   /* nil, a Float and a boolean have no `[]` at all; only the Integer and
      String arms above are scalar receivers with one (#4485) */
   sp_poly_index_chk(a);
+  sp_poly_obj_aref_chk(a, sp_box_int(i));
   return sp_poly_arr_get(a, i);
 }
 
@@ -6292,7 +6294,7 @@ void sp_struct_key_miss(sp_RbVal key, sp_int nmembers, int dig);
 int sp_poly_struct_member(sp_RbVal recv, sp_RbVal idx, int dig, sp_RbVal *out) {
   if (!(recv.tag == SP_TAG_OBJ && recv.cls_id >= 0 && recv.v.p && sp_obj_to_h_fn)) return 0;
   /* a Data has members but no [] */
-  if (!dig && sp_obj_is_data_fn && sp_obj_is_data_fn(recv.cls_id)) sp_raise_poly_nomethod("[]", recv);
+  if (!dig && sp_obj_is_data_fn && sp_obj_is_data_fn(recv.cls_id)) sp_raise_nomethod(sp_nomethod_msg_args("[]", recv, 1, &idx));
   SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(idx);
   sp_RbVal hh = sp_obj_to_h_fn(recv);
   if (!(hh.tag == SP_TAG_OBJ && hh.cls_id == SP_BUILTIN_SYM_POLY_HASH)) return 0;
@@ -6448,9 +6450,11 @@ sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx) { recv = sp_arr_res(rec
        raises before it stores: the reads below answered nil, and the store
        ran. A Struct's or a Data's members are read below. */
     if (!(sp_obj_to_h_fn && sp_obj_to_h_fn(recv).tag == SP_TAG_OBJ))
-      sp_raise_nomethod(sp_nomethod_msg("[]", recv));
+      sp_raise_nomethod(sp_nomethod_msg_args("[]", recv, 1, &idx));
   }
   { sp_RbVal r; if (sp_poly_struct_member(recv, idx, 0, &r)) return r; }
+  /* an IO has none either: raised here, where the key is still the call's own */
+  sp_poly_obj_aref_chk(recv, idx);
   /* A shared String key reads as its live value. The callable, object and
      heterogeneous Hash arms above keep the original argument; the typed
      String-keyed arms below need its bytes. */
@@ -9454,10 +9458,13 @@ sp_SymPolyHash *sp_md_deconstruct_keys(sp_MatchData *m, sp_RbVal keys) { keys = 
 
 /* `o[k]` on a boxed program object whose class has no `[]` (the call
    takes this helper only when no program class defines one) and that is
-   no Struct, whose members the read answers: CRuby's
+   no Struct, whose members the read answers, and on an IO: CRuby's
    NoMethodError, where the read answered nil. */
-static void sp_poly_obj_aref_chk(sp_RbVal v) {
-  if (sp_poly_is_user_obj(v) && sp_poly_struct_size(v) < 0) sp_raise_poly_nomethod("[]", v);
+static int sp_poly_obj_no_aref(sp_RbVal v) {
+  return (sp_poly_is_user_obj(v) && sp_poly_struct_size(v) < 0) || (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO);
+}
+static void sp_poly_obj_aref_chk(sp_RbVal v, sp_RbVal key) {
+  if (sp_poly_obj_no_aref(v)) sp_raise_nomethod(sp_nomethod_msg_args("[]", v, 1, &key));
 }
 sp_RbVal sp_poly_get_sym(sp_RbVal v, sp_sym key) { v = sp_arr_res(v);
   /* a bare Object.new or BasicObject.new has no #[]: the NoMethodError naming the key */
@@ -9501,7 +9508,7 @@ sp_RbVal sp_poly_get_sym(sp_RbVal v, sp_sym key) { v = sp_arr_res(v);
        (sp_poly_set_sym): the read answered nil. */
     sp_raise_cls("TypeError", SPL("no implicit conversion of Symbol into Integer"));
   }
-  sp_poly_obj_aref_chk(v);
+  sp_poly_obj_aref_chk(v, sp_box_sym(key));
   return sp_box_nil();
 }
 
@@ -9652,12 +9659,15 @@ sp_RbVal sp_poly_get_str(sp_RbVal v, const char *key) { v = sp_arr_res(v);
     default: break;
   }
   /* Struct#["member"] names the member, like the symbol form (#3369) */
-  if (v.cls_id >= 0 && sp_obj_to_h_fn && key)
-    return sp_poly_get_sym(v, sp_sym_intern(key));
+  if (v.cls_id >= 0 && sp_obj_to_h_fn && key) {
+    SP_GC_ROOT_RBVAL(v);
+    sp_RbVal r; if (sp_poly_struct_member(v, sp_box_str_new(key), 0, &r)) return r;
+    sp_poly_obj_aref_chk(v, sp_box_str_new(key));
+  }
   /* nor is a String an Array's index (sp_poly_set_str) */
   if (sp_poly_is_array_kind(v.cls_id))
     sp_raise_cls("TypeError", SPL("no implicit conversion of String into Integer"));
-  sp_poly_obj_aref_chk(v);
+  if (sp_poly_obj_no_aref(v)) { SP_GC_ROOT_RBVAL(v); sp_poly_obj_aref_chk(v, sp_box_str_new(key)); }
   return sp_box_nil();
 }
 
@@ -19092,6 +19102,13 @@ static void sp_rev_end_check(sp_RbVal v) {
     sp_range_nil_begin_raise();
 }
 void sp_poly_iter_check(sp_RbVal v, const char *m) { v = sp_arr_res(v);
+  /* each_pair, each_key and each_value: an Array, a Range and an Enumerator have none, nor a program object but a
+     Struct's each_pair (one its class defines is dispatched before this) */
+  int pair = strcmp(m, "each_pair") == 0;
+  if ((pair || strcmp(m, "each_key") == 0 || strcmp(m, "each_value") == 0) && v.tag == SP_TAG_OBJ &&
+      (sp_poly_is_array_kind(v.cls_id) || sp_poly_is_range_kind(v.cls_id) || v.cls_id == SP_BUILTIN_ENUMERATOR ||
+       (sp_poly_is_user_obj(v) && !(pair && sp_poly_struct_size(v) >= 0))))
+    sp_raise_poly_nomethod(m, v);
   /* a Float range cannot be enumerated (from Float, or from NilClass when it
      is beginless), and neither can a beginless Integer one: CRuby's
      TypeError, where the walk below started at the stored extreme */
@@ -19114,10 +19131,6 @@ void sp_poly_iter_check(sp_RbVal v, const char *m) { v = sp_arr_res(v);
   if (v.tag == SP_TAG_OBJ && v.v.p && (sp_poly_is_hash_kind(v.cls_id) || sp_poly_is_range_kind(v.cls_id) ||
                                        v.cls_id == SP_BUILTIN_ENUMERATOR) &&
       strcmp(m, "index") == 0)
-    sp_raise_poly_nomethod(m, v);
-  /* an Array has no each_pair, each_key or each_value either */
-  if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id) &&
-      (strcmp(m, "each_pair") == 0 || strcmp(m, "each_key") == 0 || strcmp(m, "each_value") == 0))
     sp_raise_poly_nomethod(m, v);
   if (v.tag == SP_TAG_OBJ &&
       (v.cls_id >= 0 || sp_poly_is_array_kind(v.cls_id) ||

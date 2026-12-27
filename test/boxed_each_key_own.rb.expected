@@ -1,0 +1,17 @@
+:mine
+1 NoMethodError: undefined method 'each_key' for an instance of B
+1 NoMethodError: undefined method 'each_key' for an instance of C
+:z
+:q
+2 NoMethodError: undefined method 'each_value' for an instance of A
+2 NoMethodError: undefined method 'each_value' for an instance of B
+2 NoMethodError: undefined method 'each_value' for an instance of C
+1
+1
+[:a, 1]
+[:b, 2]
+3 NoMethodError: undefined method 'each_pair' for an instance of C
+[:z, 1]
+[:q, 1]
+4 NoMethodError: undefined method 'each_key' for an instance of B
+:q

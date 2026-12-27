@@ -23,11 +23,6 @@
    sp_oint_arg (TypeError for nil) -- the same wrap the dispatcher applies to an
    oint producer, applied here because this emitter decides the form. */
 
-/* the element-kind name of the receiver: "Poly" or array_kind's */
-static const char *arr_kind(TyKind rt) {
-  return rt == TY_POLY_ARRAY ? "Poly" : array_kind(rt);
-}
-
 /* Compact table-driven lookup shared by Array dispatch arms in this file. */
 typedef struct {
   const char *method;
@@ -194,7 +189,7 @@ int emit_op_array_bsearch(Compiler *c, const BopCtx *x, Buf *b) {
     buf_puts(b, ")");
     return 1;
   }
-  const char *k = arr_kind(rt);
+  const char *k = repr_array_cname(rt);
   if (!k) return 0;
   const NodeTable *nt = c->nt;
   int block = nt_ref(nt, id, "block");
@@ -411,7 +406,7 @@ int emit_op_array_last(Compiler *c, const BopCtx *x, Buf *b) {
 int emit_op_array_join(Compiler *c, const BopCtx *x, Buf *b) {
   int recv = x->recv, argc;
   const int *argv = call_args(c->nt, x->id, &argc);
-  const char *k = arr_kind(x->rt);
+  const char *k = repr_array_cname(x->rt);
   /* an Array of Integers or Floats where the program reopens a
      builtin's #to_s: joined boxed, which converts each element through it */
   int disp = (x->rt == TY_INT_ARRAY || x->rt == TY_FLOAT_ARRAY) && builtin_display_any(c);
@@ -1543,7 +1538,7 @@ int emit_op_array_nil_recv(Compiler *c, const BopCtx *x, Buf *b) {
     { "entries", NR_ENTRIES, 0, 0, NULL, 0 },
   };
   TyKind rt = x->rt;
-  const char *k = rt == TY_POLY_ARRAY ? "Poly" : ty_is_ptr_array(rt) ? "Ptr" : array_kind(rt);
+  const char *k = array_iter_kind(rt);
   if (!k) return 0;
   /* the Array of shared String handles is an sp_PtrArray for its length */
   const char *lk = k;
@@ -1991,7 +1986,7 @@ static int prepare_concat_operands(Compiler *c, const int *argv, int argc, Conca
       out[i].repr = repr_of_ret(c, &c->scopes[mi]);
       out[i].conv_ty = dispatch_ret_over(c, ty_object_class(r.as_ty), "to_ary", 0, mi, c->scopes[mi].ret, -1);
       out[i].boxed = out[i].repr.kind == RK_BOXED || out[i].repr.may_nil ||
-                     !arr_kind(out[i].conv_ty) || comp_method_overridden(c, ty_object_class(r.as_ty), "to_ary", 0);
+                     !repr_array_cname(out[i].conv_ty) || comp_method_overridden(c, ty_object_class(r.as_ty), "to_ary", 0);
       if (out[i].boxed) out[i].repr.as_ty = TY_POLY;
       out[i].snapshot = later_conversion;
       later_conversion = 1;
@@ -2072,7 +2067,7 @@ int emit_builtin_array_concat(Compiler *c, int id, int recv, TyKind rt, const in
   int boxed_recv = rt == TY_POLY;
   int fresh = an_push_widens_fresh(c, id);
   if (fresh && !boxed_recv) rt = TY_POLY_ARRAY;
-  const char *k = arr_kind(rt);
+  const char *k = repr_array_cname(rt);
   if ((!k && !boxed_recv) || nt_argv_has_splat(c->nt, argv, argc)) return 0;
   ConcatOperand *op = (ConcatOperand *)sp_xcalloc(argc ? argc : 1, sizeof *op);
   if (!op) { perror("calloc"); exit(1); }
@@ -2097,7 +2092,7 @@ int emit_builtin_array_concat(Compiler *c, int id, int recv, TyKind rt, const in
      length read beside its hold, as on the typed route. A nullable operand
      keeps its length behind the entry-frozen and TypeError checks. */
   if (single_length)
-    buf_printf(b, " sp_int _t%d = sp_%sArray_length(_t%d);", lengths, arr_kind(op[0].repr.as_ty), base);
+    buf_printf(b, " sp_int _t%d = sp_%sArray_length(_t%d);", lengths, repr_array_cname(op[0].repr.as_ty), base);
   /* Argument expressions have run. This guard precedes the boxed
      conversions below, even for an empty concat. Nonempty appends test
      frozen again if a callback has frozen the receiver. */
@@ -2112,7 +2107,7 @@ int emit_builtin_array_concat(Compiler *c, int id, int recv, TyKind rt, const in
   }
   for (int i = 0; i < argc; i++) {
     int tv = base + i;
-    const char *ak = arr_kind(op[i].repr.as_ty);
+    const char *ak = repr_array_cname(op[i].repr.as_ty);
     if (op[i].conv_mi >= 0) {
       char self[128];
       Buf call = {0};
@@ -2164,7 +2159,7 @@ int emit_builtin_array_concat(Compiler *c, int id, int recv, TyKind rt, const in
   for (int i = 0; i < argc; i++) {
     int tv = op[i].arr;
     TyKind at = op[i].repr.as_ty;
-    const char *ak = arr_kind(at);
+    const char *ak = repr_array_cname(at);
     if (int_bulk) {
       /* One element stays on the inline push; an empty operand does no
          append work. Both choices use the length captured above. */
@@ -2348,7 +2343,7 @@ int emit_op_array_join_str(Compiler *c, const BopCtx *x, Buf *b) {
   TyKind rt = x->rt;
   int argc;
   const int *argv = call_args(c->nt, x->id, &argc);
-  const char *k = (rt == TY_POLY_ARRAY) ? "Poly" : array_kind(rt);
+  const char *k = repr_array_cname(rt);
   if (!k) k = "Str";
   /* (boxed where the program reopens a builtin's #to_s, as join is) */
   int disp = (rt == TY_INT_ARRAY || rt == TY_FLOAT_ARRAY) && builtin_display_any(c);
@@ -3225,7 +3220,7 @@ int emit_call_array_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const
           return 1;
         }
         {
-          const char *k = (rt == TY_POLY_ARRAY) ? "Poly" : array_kind(rt);
+          const char *k = repr_array_cname(rt);
           /* arr[range] = rhs : a splice over the range's (start, length). */
           if (k && repr_of(c, argv[0]).range == TY_INT) {
             emit_array_splice(c, id, recv, rt, -1, -1, argv[0], argv[1], b);

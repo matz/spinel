@@ -2126,7 +2126,7 @@ static void emit_block_binds_close(Compiler *c, int blk, int ykw, Scope *bsc, in
 /* Read the stored element at a run-time index. A String Array already
    holds the handle that a block parameter or a box needs. */
 static void gathered_element(char *out, size_t size, TyKind at, int array, int index) {
-  const char *kind = at == TY_POLY_ARRAY ? "Poly" : array_kind(at);
+  const char *kind = repr_array_cname(at);
   snprintf(out, size, "sp_%sArray_get%s(_t%d, _t%d)", kind ? kind : "Int",
            typed_elem_store_sfx(at), array, index);
 }
@@ -5331,7 +5331,7 @@ int emit_array_filter_loop(Compiler *c, int recv, int block, TyKind rt, const ch
   const NodeTable *nt = c->nt;
   /* (an object array, which narrow_object_arrays admits, is an sp_PtrArray
      of sp_X * elements) */
-  const char *kk = (rt == TY_POLY_ARRAY) ? "Poly" : ty_is_obj_array(rt) ? "Ptr" : array_kind(rt);
+  const char *kk = ty_is_obj_array(rt) ? "Ptr" : repr_array_cname(rt);
   int is_rej = iter_is_filter_reject(name);
   const char *bp0 = block_param_name(c, block, 0);
   const char *bp = bp0 ? rename_local(bp0) : NULL;
@@ -6009,7 +6009,7 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
     int args = nt_ref(nt, id, "arguments");
     int es_argc = 0; const int *es_argv = args >= 0 ? nt_arr(nt, args, "arguments", &es_argc) : NULL;
     if (es_argc != 1) return 0;
-    const char *k = (rt == TY_POLY_ARRAY) ? "Poly" : array_kind(rt);
+    const char *k = repr_array_cname(rt);
     if (!k) return 0;
     int np_es = 0; while (block_param_name(c, block, np_es)) np_es++;
     const int *es_opts = NULL;
@@ -6898,7 +6898,7 @@ static int iter_combination_cons_arms(Compiler *c, int id, Buf *b, int indent, c
   if (op == ITER_OP_EACH_CONS && ty_is_array(rt)) {
     int ec; const int *eav = nt_call_args(nt, id, &ec);
     if (ec != 1) return 0;
-    const char *k = (rt == TY_POLY_ARRAY) ? "Poly" : array_kind(rt);
+    const char *k = repr_array_cname(rt);
     if (!k) return 0;
     int np = 0; while (block_param_name(c, block, np)) np++;
     const int *ec_opts = NULL;

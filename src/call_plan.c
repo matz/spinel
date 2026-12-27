@@ -31940,7 +31940,10 @@ static int other_mixins_answer(Compiler *c, int k, int sg, const char *name, int
    A builtin module a class below the closing one mixes in answers ahead of it: 0 there too. */
 static int guard_accessor_at(Compiler *c, int k, const char *name) {
   ClassInfo *ki = &c->classes[k];
-  if (comp_is_reader(ki, name) || name_list_has(ki->alias_new, ki->naliases, name)) return 1;
+  if (comp_is_reader(ki, name)) return 1;
+  /* (a singleton alias, `class << self; alias first new; end`, names a class method: it does not answer here) */
+  for (int a = 0; a < ki->naliases; a++)
+    if (!(ki->alias_sg && ki->alias_sg[a]) && sp_streq(ki->alias_new[a], name)) return 1;
   size_t n = strlen(name);
   if (n > 1 && name[n - 1] == '=') {
     char base[256];

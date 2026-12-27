@@ -27,6 +27,11 @@
 #include <dlfcn.h>
 #include <dirent.h>
 #include <glob.h>
+/* an older glibc (2.28) declares RTLD_DEFAULT only for _GNU_SOURCE, which
+   the TU does not ask for; glibc's value */
+#ifndef RTLD_DEFAULT
+#define RTLD_DEFAULT ((void *)0)
+#endif
 /* Prefer <ffi.h> when present (e.g. Linux or a Homebrew/custom prefix),
    and fall back to the macOS SDK's <ffi/ffi.h> when none is on the path. */
 #if defined(__has_include)

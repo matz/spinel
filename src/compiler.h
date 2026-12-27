@@ -2076,6 +2076,9 @@ typedef struct {
   /* Kernel#Complex converts a lone program object through its #to_c (row 9
      of the bridge): the program calls Complex and defines a to_c */
   int uses_c_conv;
+  /* a warn of the program may be given a category that is no Symbol, and the program has a #to_sym (or a
+     method_missing): the bridge carries the #to_sym row (12, sp_warn_opt_cat_name) */
+  int uses_sym_conv;
   /* desugar_conv_method_missing made a method for a conversion: without one no class is asked for it */
   int has_conv_mm;
   /* the methods CRuby calls that the program does not name, as the last

@@ -1576,8 +1576,8 @@ else {
           emit_indent(b, indent);
           buf_printf(b, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", tk, vb.p ? vb.p : "sp_box_nil()", tk);
           emit_indent(b, indent);
-          buf_printf(b, "sp_int _t%d = -1; int _t%d = sp_warn_opts(_t%d, %s_t%d->len > 0, &_t%d);\n", opt_lv, opt_go, tk,
-                     vnil ? "!sp_poly_nil_p(gv_VERBOSE) && " : "", msgs_held, opt_lv);
+          buf_printf(b, "sp_int _t%d = -1; int _t%d = sp_warn_opts(_t%d, _t%d->len > 0, %s, &_t%d);\n", opt_lv, opt_go, tk,
+                     msgs_held, vnil ? "&gv_VERBOSE" : "NULL", opt_lv);
           free(vb.p); free(pb.p);
           en = 0;
         }

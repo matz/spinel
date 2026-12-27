@@ -19231,7 +19231,8 @@ static void emit_conv_bridge(Compiler *c, Buf *b, const char *mname, TyKind want
    lone Kernel#Complex operand through its #to_c (row 9, Compiler.uses_c_conv).
    Row 10 probes for a public #to_hash, and row 11, where only a
    method_missing may answer #to_r (row 8's probe is 2), asks the
-   respond_to_missing? of the program about it. */
+   respond_to_missing? of the program about it. Row 12 is warn's category's
+   #to_sym (Compiler.uses_sym_conv; sp_warn_opt_cat_name judges the answer). */
 static const char *kconv_name(int w) {
   switch (w) {
     case 0: return "to_int";
@@ -19243,12 +19244,13 @@ static const char *kconv_name(int w) {
     case 7: return "to_regexp";
     case 8: return "to_r";
     case 9: return "to_c";
+    case 12: return "to_sym";
     default: return NULL;
   }
 }
 static int kconv_row_wanted(Compiler *c, int w) {
   return w == 5 ? c->uses_kw_to_hash : w == 6 ? c->uses_blk_conv : w == 7 ? c->uses_re_conv :
-         w == 8 ? c->uses_rat_conv : w == 9 ? c->uses_c_conv : (w < 4 && c->uses_kconv) || (w == 0 && c->uses_rat_conv);
+         w == 8 ? c->uses_rat_conv : w == 9 ? c->uses_c_conv : w == 12 ? c->uses_sym_conv : (w < 4 && c->uses_kconv) || (w == 0 && c->uses_rat_conv);
 }
 /* The receiver the Kernel#Integer / #Float bridge hands method `tmi` of
    class `callee`: boxed for a method that takes its self boxed (one a
@@ -19313,6 +19315,18 @@ static void emit_kconv_row(Compiler *c, int i, int w, int *rows, Buf *b) {
       buf_puts(b, "*out = r; } return 1;\n");
       return;
     }
+    /* (warn's #to_sym that needs an argument is called, and raises) */
+    int am = !reader.name && w == 12 ? call_target(c, -1, i, kconv_name(w), CT_METHODS | CT_SHARED, NULL) : -1;
+    char msg[512];
+    if (am >= 0 && call_static_arity_error(c, &c->scopes[am], 0, NULL, msg, sizeof msg)) {
+      if ((*rows)++ == 0) buf_printf(b, "    case %d: switch (which) {\n", i);
+      buf_printf(b, "      case %d: ", w);
+      emit_conv_row_live(c, i, kconv_name(w), "return 0;", b);
+      buf_puts(b, "sp_raise_cls(\"ArgumentError\", ");
+      emit_str_literal(b, msg);
+      buf_puts(b, "); return 0;\n");
+      return;
+    }
     HolderRef field;
     if (!reader.name || !holder_ivar_attr(c, reader.owner, reader.name, &field)) return;
     if ((*rows)++ == 0) buf_printf(b, "    case %d: switch (which) {\n", i);
@@ -19339,7 +19353,7 @@ static void emit_kconv_bridge(Compiler *c, Buf *b) {
   for (int i = 0; i < c->nclasses; i++) {
     CplanClassHook ask = cplan_conv_asks_to_r(c, i);
     if (ask.def_class == i && !repr_self_boxed(c, ask.mi)) emit_bridge_decl(c, ask.mi, i, b);
-    for (int w = 0; w < 10; w++) {
+    for (int w = 0; w <= 12; w++) {
       if (!kconv_row_wanted(c, w)) continue;
       CplanClassHook h = cplan_conv_bridge_hook(c, i, kconv_name(w), TY_UNKNOWN, 1, NULL);
       int tmi = h.mi, callee = h.def_class;
@@ -19380,7 +19394,7 @@ static void emit_kconv_bridge(Compiler *c, Buf *b) {
                    rn ? rn : c->classes[i].name);
       }
     }
-    for (int w = 5; w < 10; w++)
+    for (int w = 5; w <= 12; w++)
       if (kconv_row_wanted(c, w)) emit_kconv_row(c, i, w, &rows, b);
     /* row 10: whether the class has a public #to_hash, which Hash#== needs (rb_respond_to); calls nothing */
     if (c->uses_to_hash_eq && cplan_conv_responds(c, i, "to_hash")) {
@@ -20048,7 +20062,7 @@ static void emit_obj_inspect_dispatch(Compiler *c, Buf *b) {
                    "static const char *sp_obj_to_path_sw(int cls_id, void *p)",
                    TY_STRING, "return NULL;");
   if (program_has_root_conv(c)) emit_root_conv_fn(c, b);
-  if (c->uses_kconv || c->uses_kw_to_hash || c->uses_blk_conv || c->uses_re_conv || c->uses_rat_conv || c->uses_c_conv) emit_kconv_bridge(c, b);
+  if (c->uses_kconv || c->uses_kw_to_hash || c->uses_blk_conv || c->uses_re_conv || c->uses_rat_conv || c->uses_c_conv || c->uses_sym_conv) emit_kconv_bridge(c, b);
   emit_obj_cls_name_rt(c, b);
   /* the switch is built aside: the walk's table, built with it, comes first */
   Buf sw = {0}, irows = {0};
@@ -26846,7 +26860,7 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "  sp_obj_to_str_fn = sp_obj_to_str_sw;\n");
     buf_puts(b, "  sp_obj_to_path_fn = sp_obj_to_path_sw;\n");
     if (program_has_root_conv(c)) buf_puts(b, "  sp_root_conv_fn = sp_root_conv_rt;\n");
-    if (c->uses_kconv || c->uses_kw_to_hash || c->uses_blk_conv || c->uses_re_conv || c->uses_rat_conv || c->uses_c_conv) buf_puts(b, "  sp_obj_conv_fn = sp_obj_conv_sw;\n");
+    if (c->uses_kconv || c->uses_kw_to_hash || c->uses_blk_conv || c->uses_re_conv || c->uses_rat_conv || c->uses_c_conv || c->uses_sym_conv) buf_puts(b, "  sp_obj_conv_fn = sp_obj_conv_sw;\n");
   }
   if (c->nclasses > 0) buf_puts(b, "  sp_obj_cls_name_fn = sp_obj_cls_name_rt;\n");
   if (program_has_blank_slate(c)) buf_puts(b, "  sp_blank_slate_fn = sp_blank_slate_rt;\n");   /* #12789 */
@@ -35631,7 +35645,7 @@ static void emit_object_prototypes(Compiler *c, Buf *b) {
     buf_puts(b, "static sp_RbVal sp_obj_to_str_sw(int cls_id, void *p, int *found) SP_COLD SP_NOINLINE;\n");
     buf_printf(b, "static const char *sp_obj_to_path_sw(int cls_id, void *p) SP_COLD SP_NOINLINE;\n%s", program_has_root_conv(c) ?
                "static sp_RbVal sp_root_conv_rt(int which, sp_RbVal self, int *found) SP_COLD SP_NOINLINE;\n" : "");
-    if (c->uses_kconv || c->uses_kw_to_hash || c->uses_blk_conv || c->uses_re_conv || c->uses_rat_conv || c->uses_c_conv)
+    if (c->uses_kconv || c->uses_kw_to_hash || c->uses_blk_conv || c->uses_re_conv || c->uses_rat_conv || c->uses_c_conv || c->uses_sym_conv)
       buf_puts(b, "static int sp_obj_conv_sw(int cls_id, void *p, int which, sp_RbVal *out) SP_COLD SP_NOINLINE;\n");
   }
   if (c->nclasses > 0) buf_puts(b, "static const char *sp_obj_cls_name_rt(int cls_id) SP_COLD SP_NOINLINE;\n");

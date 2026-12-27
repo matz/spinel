@@ -3974,7 +3974,8 @@ int synth_stands_for(const char *name, int i, const char **proto) {
   /* a conversion method_missing answers (desugar_conv_method_missing): as live as the conversion */
   static const char *const mmc_to_int[] = { "to_int" }, *const mmc_to_i[] = { "to_i" }, *const mmc_to_f[] = { "to_f" },
                            *const mmc_to_str[] = { "to_str" }, *const mmc_to_hash[] = { "to_hash" },
-                           *const mmc_to_r[] = { "to_r" }, *const mmc_to_c[] = { "to_c" };
+                           *const mmc_to_r[] = { "to_r" }, *const mmc_to_c[] = { "to_c" },
+                           *const mmc_to_sym[] = { "to_sym" };
   static const char *const to_enum_each[] = {
     "first", "take", "include?", "member?", "lazy",
     "each_slice", "each_cons", "each_with_index", "find_index",
@@ -3992,6 +3993,7 @@ int synth_stands_for(const char *name, int i, const char **proto) {
     { "__mmc to_r",      mmc_to_r,      1 },
     { "__mmc to_r?",     mmc_to_r,      1 },
     { "__mmc to_c",      mmc_to_c,      1 },
+    { "__mmc to_sym",    mmc_to_sym,    1 },
     { "__to_win_enum#each",  to_enum_each,  (int)(sizeof to_enum_each / sizeof to_enum_each[0]) },
   };
   if (!name || i < 0) return 0;

@@ -24861,10 +24861,19 @@ const char *sp_warn_opt_cat_name(sp_RbVal v) {
   if (v.tag == SP_TAG_NIL) return NULL;
   if (v.tag == SP_TAG_SYM) return sp_warning_sym_name((sp_sym)v.v.i);
   if (sp_rbval_is_string(v)) return sp_warning_sym_name(sp_thread_local_key_bytes(sp_rbval_string_bytes(v)));
+  if (sp_poly_is_user_obj(v) && v.v.p && sp_obj_conv_fn) {
+    sp_RbVal a = sp_box_nil();
+    SP_GC_ROOT_RBVAL(v);
+    if (sp_obj_conv_fn((int)v.cls_id, v.v.p, 12, &a)) {
+      if (a.tag == SP_TAG_SYM) return sp_warning_sym_name((sp_sym)a.v.i);
+      const char *cn = sp_poly_class_name(v);
+      sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Symbol (%s#to_sym gives %s)", cn, cn, sp_poly_class_name(a)));
+    }
+  }
   sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Symbol", sp_convert_src_name(v)));
   return NULL;
 }
-int sp_warn_opts(sp_RbVal kw, int prints, sp_int *level) {
+int sp_warn_opts(sp_RbVal kw, int prints, const sp_RbVal *verbose, sp_int *level) {
   SP_GC_ROOT_RBVAL(kw);
   sp_PolyArray *keys = sp_poly_keys(kw);
   SP_GC_ROOT(keys);
@@ -24882,7 +24891,7 @@ int sp_warn_opts(sp_RbVal kw, int prints, sp_int *level) {
   }
   if (cnt) sp_raise_cls("ArgumentError", sp_sprintf("unknown keyword%s: %s", cnt > 1 ? "s" : "", unknown));
   const char *cn = sp_warn_opt_cat_name(cat);
-  if ((cn && !sp_warning_aref(cn)) || !prints) return 0;
+  if ((cn && !sp_warning_aref(cn)) || !prints || (verbose && sp_poly_nil_p(*verbose))) return 0;
   if (up.tag != SP_TAG_NIL) {
     *level = sp_poly_arg_int(up);
     if (*level < 0) sp_raise_cls("ArgumentError", sp_sprintf("negative level (%lld)", (long long)*level));

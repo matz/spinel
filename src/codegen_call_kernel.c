@@ -1071,7 +1071,15 @@ int emit_op_kernel_process(Compiler *c, const BopCtx *x, Buf *b) {
     else if (sr.kind == RK_BOXED) {   /* a boxed nil sleeps until #wakeup, as a literal nil does */
       int tn = ++g_tmp;
       buf_printf(b, "({ sp_RbVal _t%d = ", tn); emit_expr(c, argv[0], b);
-      buf_printf(b, "; _t%d.tag == SP_TAG_NIL ? (sp_sleep_forever(), SP_FLT(0.0)) : sp_poly_time_interval(_t%d); })", tn, tn);
+      buf_printf(b, "; _t%d.tag == SP_TAG_NIL ? (sp_sleep_forever(), SP_FLT(0.0))"
+                 " : _t%d.tag == SP_TAG_BIGINT ? (sp_raise_cls(\"RangeError\", \"bignum too big to convert into 'long'\"), SP_FLT(0.0))"
+                 " : sp_poly_time_interval(_t%d); })", tn, tn, tn);
+    }
+    else if (st == TY_BIGINT) {   /* (one of a small value is an Integer's) */
+      int tn = ++g_tmp;
+      buf_printf(b, "({ sp_float _t%d = ", tn); emit_float_expr(c, argv[0], b);
+      buf_printf(b, "; if (_t%d >= 9223372036854775808.0 || _t%d < -9223372036854775808.0)"
+                    " sp_raise_cls(\"RangeError\", \"bignum too big to convert into 'long'\"); _t%d; })", tn, tn, tn);
     }
     else if (st == TY_BOOL) {
       buf_puts(b, "({ sp_raise_cls(\"TypeError\", (");
@@ -1079,7 +1087,7 @@ int emit_op_kernel_process(Compiler *c, const BopCtx *x, Buf *b) {
       buf_puts(b, ") ? \"can't convert TrueClass into time interval\""
                   " : \"can't convert FalseClass into time interval\"); 0.0; })");
     }
-    else if (st != TY_FLOAT && st != TY_BIGINT && conv_cls_name_of(c, st)) {
+    else if (st != TY_FLOAT && conv_cls_name_of(c, st)) {
       /* rb_time_interval's wording, which names the class -- not the Float
          slot's ("can't convert String into time interval") */
       if (sr.kind == RK_PTR) {   /* a pointer slot holding nil sleeps until #wakeup */

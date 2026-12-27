@@ -6366,6 +6366,11 @@ static int emit_poly_array_each_index(Compiler *c, int recv, int eb, Buf *b, con
   return 1;
 }
 
+/* Does a method of the program's own stand before the builtin's `name` on boxed receiver of call id? In the arm for a
+   value that is no Class (cls_tag_skip) a class method does not. */
+static int poly_user_method_first(Compiler *c, int id, const char *name) {
+  return cplan_recv_user_defines(c, name) && (g_cg.fn.cls_tag_skip != id || comp_name_answered(c, name, 0));
+}
 /* `TY_POLY` array/enumerable/string-line arms of `emit_array_call_arms`. */
 static int emit_poly_array_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
                                      const char *name, int recv, int argc, const int *argv) {
@@ -6380,13 +6385,13 @@ static int emit_poly_array_call_arms(Compiler *c, int id, Buf *b, const NodeTabl
       return 1;
     }
     if ((sp_streq(name, "uniq") || sp_streq(name, "compact") || sp_streq(name, "flatten")) &&
-        !cplan_recv_user_defines(c, name)) {
+        !poly_user_method_first(c, id, name)) {
       buf_printf(b, "sp_poly_%s(", sp_streq(name, "compact") ? "compact_val" : name);
       emit_expr(c, recv, b); buf_puts(b, ")");
       return 1;
     }
   }
-  if (blk < 0 && argc == 1 && is_flatten_name(name) && !cplan_recv_user_defines(c, name)) {
+  if (blk < 0 && argc == 1 && is_flatten_name(name) && !poly_user_method_first(c, id, name)) {
     Repr dr = repr_of(c, argv[0]);
     if (dr.as_ty == TY_INT) {
       buf_puts(b, "sp_poly_flatten_d("); emit_expr(c, recv, b);

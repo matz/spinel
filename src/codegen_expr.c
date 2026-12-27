@@ -502,7 +502,7 @@ static void interp_plan(Compiler *c, int id, InterpPlan *pl, int tail, int write
     const char *iv = vexpr[0] ? vexpr : (ivp.p ? ivp.p : "");
     /* Diverging parts discard their dead placeholder and answer sp_str_empty. */
     if (strncmp(past_open_parens(iv), "sp_raise_", 9) == 0 ||
-        (!vexpr[0] && call_never_returns(c, expr))) {
+        (!vexpr[0] && (call_never_returns(c, expr) || operand_only_raises(c, expr)))) {
       held_string = 0;
       buf_printf(&conv, "((void)(%s), sp_str_empty)", iv);
     }
@@ -920,7 +920,7 @@ void emit_int_divisor(Compiler *c, int node, Buf *b) {
   /* a divisor that may be nil raises the coercion TypeError, as the other
      operators' right operand does, not a plain argument's conversion one */
   if (emit_int_opnd_maybe_nil(c, node, 0, b)) return;
-  emit_expr(c, node, b);
+  emit_scalar_operand(c, node, "0", b);
 }
 
 
@@ -1011,7 +1011,9 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
   const NodeTable *nt = c->nt;
   /* The call can start with cause or message setup before the actual raise;
      a throw or exit is read from the call, not from its text. */
-  if (node_diverges(c, nt_paren_single(nt, nd))) {
+  /* (so is a number's operator over a raise, a C number in another type's slot) */
+  if (node_diverges(c, nt_paren_single(nt, nd)) ||
+      (!ty_is_untyped(res) && !ty_is_int_or_float(res) && operand_only_raises(c, nd))) {
     buf_puts(b, "((void)(");
     emit_expr_for_effect(c, nd, b);
     buf_puts(b, "), ");

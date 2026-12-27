@@ -83,3 +83,20 @@ rescue StandardError => e
     puts n.class
   end
 end
+
+# a KeyError's gated name defined only under a condition that did not run is not the class's
+class Unmade < StandardError
+  if ARGV.size > 9
+    def key = :unmade
+  end
+end
+begin
+  raise Unmade
+rescue StandardError => e
+  begin
+    e.method(:key)
+    puts "a Method"
+  rescue NameError => n
+    puts n.class
+  end
+end

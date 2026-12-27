@@ -18820,7 +18820,9 @@ CplanCaptureGuard cplan_capture_guard(Compiler *c, int id, int wrapper, const ch
       mtab_enter(c);
       has = comp_method_in_chain(c, k, sym, NULL) >= 0 || ct_accessor_class(c, k, sym) >= 0;
       mtab_leave(c);
-      if (has) {
+      /* (a def the run may not have made is not surely there: the runtime's answer stands for it) */
+      CplanPresence pr;
+      if (has && presence_at(c, id, k, CT_REACH, sym, &pr) != PR_CELLS) {
         SP_VEC_ENSURE(g.exc_has, hcap, g.nexc_has + 1, 4);
         g.exc_has[g.nexc_has++] = k;
       }

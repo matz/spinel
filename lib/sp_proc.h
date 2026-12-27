@@ -91,6 +91,7 @@ const char *sp_proc_lambda_params_text(sp_Proc *p);
 void sp_curry_scan(void *p);
 sp_Curry *sp_curry_new(sp_Proc *p);
 sp_Curry *sp_curry_new_n(sp_Proc *p, sp_int n, sp_int max);
+sp_Curry *sp_curry_copy(sp_Curry *c);
 sp_Curry *sp_curry_apply(sp_Curry *c, sp_RbVal arg);
 sp_Curry *sp_curry_apply_ary(sp_Curry *c, sp_PolyArray *args);
 

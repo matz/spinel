@@ -40949,3 +40949,33 @@ TyKind cplan_arm_enum_own_type(Compiler *c, int id) {
   an_pure_read_end();
   return own;
 }
+
+/* May a Math argument be a Bignum at run time? An Integer slot, a Float and
+   a Rational convert to a double in range; a Bignum or a boxed value may be
+   past it. */
+static int cplan_math_arg_may_be_big(Compiler *c, int node) {
+  Repr r = repr_of(c, node);
+  return r.big || r.as_ty == TY_POLY;
+}
+
+int cplan_math_op(Compiler *c, const char *name, int argc, const int *argv, CplanMathCall *out) {
+  if (!out) return 0;
+  memset(out, 0, sizeof *out);
+  if (!c || !name || (argc != 1 && argc != 2) || !argv) return 0;
+  BopMathOp mop = bop_math_lookup(name, argc);
+  if (mop == BMATH_NONE) return 0;
+  const char *c_fn = bop_math_c_fn(mop);
+  if (!c_fn) return 0;
+  const char *poly_fn = bop_math_poly_c_fn(mop);
+  int poly_big = 0;
+  if (poly_fn) {
+    for (int i = 0; i < argc; i++) {
+      if (cplan_math_arg_may_be_big(c, argv[i])) { poly_big = 1; break; }
+    }
+  }
+  out->c_fn = c_fn;
+  out->poly_c_fn = poly_big ? poly_fn : NULL;
+  out->argc = (unsigned char)argc;
+  out->poly_big_log = (unsigned char)poly_big;
+  return 1;
+}

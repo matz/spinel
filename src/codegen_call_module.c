@@ -1709,13 +1709,6 @@ int emit_io_select(Compiler *c, int argc, const int *argv, Buf *b) {
   buf_printf(b, "sp_io_select(_t%d, _t%d, _t%d, _t%d); })", arrays[0], arrays[1], arrays[2], timeout);
   return 1;
 }
-/* May a Math argument be a Bignum at run time? An Integer slot, a Float and
-   a Rational convert to a double in range; a Bignum or a boxed value may be
-   past it. */
-static int math_arg_may_be_big(Compiler *c, int node) {
-  Repr r = repr_of(c, node);
-  return r.big || r.as_ty == TY_POLY;
-}
 
 static int emit_encoding_cmethod_arms(Compiler *c, const NodeTable *nt, const char *name,
                                       int argc, const int *argv, Buf *b) {
@@ -2134,11 +2127,13 @@ static int emit_math_cmethod_arms(Compiler *c, int id, const char *name,
       return 1;
     }
     case MOP_LOG2: {
+      CplanMathCall mc;
+      if (!cplan_math_op(c, name, argc, argv, &mc)) return 0;
       int t0 = ++g_tmp, t1 = ++g_tmp;
       int ts[2] = { t0, t1 };
-      if (math_arg_may_be_big(c, argv[0]) || math_arg_may_be_big(c, argv[1])) {
+      if (mc.poly_big_log) {
         for (int i = 0; i < 2; i++) ts[i] = hold_operand_pre(c, argv[i], TY_POLY, 1, ts[i], 1);
-        buf_printf(b, "sp_poly_math_log_base(_t%d, _t%d)", ts[0], ts[1]);
+        buf_printf(b, "%s(_t%d, _t%d)", mc.poly_c_fn, ts[0], ts[1]);
         return 1;
       }
       for (int i = 0; i < 2; i++) {
@@ -2147,7 +2142,7 @@ static int emit_math_cmethod_arms(Compiler *c, int id, const char *name,
         buf_printf(g_pre, "sp_float _t%d = %s;\n", ts[i], ai.p ? ai.p : "0");
         free(ai.p);
       }
-      buf_printf(b, "%s(_t%d, _t%d)", bop_math_c_fn(BMATH_LOG_BASE), ts[0], ts[1]);
+      buf_printf(b, "%s(_t%d, _t%d)", mc.c_fn, ts[0], ts[1]);
       return 1;
     }
     case MOP_LDEXP:
@@ -2165,16 +2160,18 @@ static int emit_math_cmethod_arms(Compiler *c, int id, const char *name,
     default: break;
     }
   }
-  BopMathOp mop = bop_math_lookup(name, argc);
-  const char *mfn = mop != BMATH_NONE ? bop_math_c_fn(mop) : NULL;
-  if ((mop == BMATH_LOG || mop == BMATH_LOG2 || mop == BMATH_LOG10) && math_arg_may_be_big(c, argv[0])) {
-    buf_printf(b, "sp_poly_math_%s(", name); emit_boxed(c, argv[0], b); buf_puts(b, ")");
-    return 1;
-  }
-  if (mfn) {
-    buf_printf(b, "%s(", mfn);
+  CplanMathCall mc;
+  if (cplan_math_op(c, name, argc, argv, &mc)) {
+    if (mc.poly_big_log) {
+      buf_printf(b, "%s(", mc.poly_c_fn);
+      emit_boxed(c, argv[0], b);
+      if (mc.argc == 2) { buf_puts(b, ", "); emit_boxed(c, argv[1], b); }
+      buf_puts(b, ")");
+      return 1;
+    }
+    buf_printf(b, "%s(", mc.c_fn);
     emit_math_arg(c, argv[0], b);
-    if (argc == 2) { buf_puts(b, ", "); emit_math_arg(c, argv[1], b); }
+    if (mc.argc == 2) { buf_puts(b, ", "); emit_math_arg(c, argv[1], b); }
     buf_puts(b, ")");
     return 1;
   }

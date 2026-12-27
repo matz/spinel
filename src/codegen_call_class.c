@@ -1096,7 +1096,7 @@ static const char *builtin_const_defined_text(Compiler *c, int recv, int cls, co
   if (sp_streq(rn, "Encoding") && sp_streq(nm, "UTF8")) return NULL;
   if (cls >= 0 && cls < c->nclasses && c->classes[cls].name && !sp_streq(c->classes[cls].name, rn)) {
     /* (Foo::Math is the program's module, Math's only when it includes Math) */
-    if (own || !(sp_streq(nm, "PI") || sp_streq(nm, "E")) || !comp_chain_includes_core(c, cls, "Math")) return NULL;
+    if (own || !bop_math_const_c_expr(nm) || !comp_chain_includes_core(c, cls, "Math")) return NULL;
     snprintf(buf, size, "1");
     return buf;
   }

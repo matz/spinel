@@ -4468,4 +4468,15 @@ int cplan_kernel_print_writes(Compiler *c, int id, const char *name, int k);
 /* Pure builtin-only answer type for an Enumerable arm marked `enum_own` whose
    joined call type widened to TY_POLY alongside user class arms, or TY_UNKNOWN. */
 TyKind cplan_arm_enum_own_type(Compiler *c, int id);
+
+/* Layer 1 plan for a plain float-returning Math.* operation: resolves the
+   catalog C helper and whether any argument may be a Bignum or boxed value
+   requiring the sp_poly_math_* log helper. */
+typedef struct {
+  const char *c_fn;
+  const char *poly_c_fn;
+  unsigned char argc;
+  unsigned char poly_big_log;
+} CplanMathCall;
+int cplan_math_op(Compiler *c, const char *name, int argc, const int *argv, CplanMathCall *out);
 #endif

@@ -2902,6 +2902,8 @@ infer-test-3: $(SPINEL) $(SP_RT_LIB)
 	grep -q 'sp_PolyArray \* lv_bt = ' "$$tmp/oeb.c" || { echo "infer-test: FAIL (oa_elem_call_beside_open_box: a call's class narrowed an Array beside a box its facts leave open)"; ok=0; }; \
 	$(SPINEL) test/infer/complex_check_float_sqrt.rb -c --no-line-map -o "$$tmp/ccf.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile complex_check_float_sqrt)"; ok=0; }; \
 	! grep -qE 'sp_poly_math_sqrt\(|sp_poly_fdiv_v\(' "$$tmp/ccf.c" && [ "$$(grep -c 'sp_float_opt_to_s(' "$$tmp/ccf.c")" -ge 2 ] || { echo "infer-test: FAIL (complex_check_float_sqrt: Integer exponents, a modular pow or Integer#fdiv's is_a?(Complex) arm counted as making a Complex, so a boxed Math.sqrt or fdiv stayed boxed)"; ok=0; }; \
+	$(SPINEL) test/infer/complex_check_pow_spread.rb -c --no-line-map -o "$$tmp/ccp.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile complex_check_pow_spread)"; ok=0; }; \
+	grep -q 'sp_poly_math_sqrt(' "$$tmp/ccp.c" || { echo "infer-test: FAIL (complex_check_pow_spread: pow(0.5, *spread) read as a modular pow made no Complex, so a boxed Math.sqrt answered a Float)"; ok=0; }; \
 	for f in packages/openssl/test/ffi_offload_with_openssl_*.rb; do \
 	  $(SPINEL) "$$f" -c --no-line-map -o "$$tmp/oso.c" >/dev/null 2>&1 || { echo "infer-test: FAIL ($$f: -c)"; ok=0; continue; }; \
 	  want=0; case "$$f" in *_set_params.rb) want=1;; esac; \

@@ -51731,7 +51731,7 @@ static const char *sym_proc_name_of(const NodeTable *nt, int blk, int lowered) {
   return P == 1 ? mn : NULL;
 }
 
-static const char *sym_proc_block_name(const NodeTable *nt, int blk) {
+const char *sym_proc_block_name(const NodeTable *nt, int blk) {
   return sym_proc_name_of(nt, blk, 0);
 }
 

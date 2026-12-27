@@ -7525,8 +7525,17 @@ static void yields_self_index(Compiler *c) {
   g_bpc_n = 0;
   static const char *const names[] = { "tap", "then", "yield_self", "send", "public_send", "__send__" };
   for (int i = 0; i < 6; i++) block_params_of_calls(c, names[i]);
-  for (int i = 0; i < g_yso_nlist; i++)
-    if (c->scopes[g_yso_list[i]].name) block_params_of_calls(c, c->scopes[g_yso_list[i]].name);
+  for (int i = 0; i < g_yso_nlist; i++) {
+    /* (each name once: its calls are listed whichever def they reach) */
+    const char *dn = c->scopes[g_yso_list[i]].name;
+    int seen = !dn;
+    for (int j = 0; j < 6 && !seen; j++) seen = sp_streq(names[j], dn);
+    for (int j = 0; j < i && !seen; j++) {
+      const char *o = c->scopes[g_yso_list[j]].name;
+      seen = o && sp_streq(o, dn);
+    }
+    if (!seen) block_params_of_calls(c, dn);
+  }
 }
 /* The receiver of the `tap` / `then` call whose block parameter the read
    `recv` is, when nothing assigns the parameter: `[1].tap { |a| a << :s }`
@@ -7540,16 +7549,15 @@ static int tap_param_recv(Compiler *c, int recv) {
   if (comp_lvw_first_valued(c, (int)(sc - c->scopes), nm) >= 0) return -1;
   /* Not a walk of every tap, then, send and public_send of the program: only the calls listed for the parameter */
   yields_self_index(c);
-  int first = g_bpn[block_param_bit((int)(sc - c->scopes), nm)], found = -1, by = -1;
+  int first = g_bpn[block_param_bit((int)(sc - c->scopes), nm)], found = -1;
   for (int e = first; e && found != -2; e = g_bpc[e - 1].next) {
     int q = g_bpc[e - 1].call, blk = nt_ref(nt, q, "block"), r = nt_ref(nt, q, "receiver");
     const char *cn = nt_str(nt, q, "name");
-    if (q == by || nt_kind(nt, q) != NK_CallNode || r < 0 || comp_scope_of(c, blk) != sc ||
+    if (nt_kind(nt, q) != NK_CallNode || r < 0 || comp_scope_of(c, blk) != sc ||
         !cn || !(sp_streq(cn, "tap") || sp_streq(cn, "then") || sp_streq(cn, "yield_self"))) continue;
     const char *pn = block_param_name(c, blk, 0);
     if (!pn || !sp_streq(pn, nm)) continue;
     found = found == -1 && !cplan_object_method_named(c, cn) ? r : -2;
-    by = q;
   }
   /* a program's method that yields its self: the block parameter at a position a yield passes self is the receiver the same way */
   for (int e = first; e && found != -2; e = g_bpc[e - 1].next) {

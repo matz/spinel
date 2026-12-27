@@ -1,0 +1,8 @@
+OnlyToA#to_a!
+[1]
+only: no match
+Qual#=== called
+qual: no match
+myarr: matched
+struct: matched
+data: matched

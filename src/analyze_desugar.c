@@ -56841,6 +56841,8 @@ typedef struct {
   int node, stmt, list, top;   /* the definition, the statement it is (in), its list, and its place at the top level */
   const char *name, *cls;      /* the class or module it is on (NULL: Object, by a def at the top level) */
   int own, made;               /* own: a singleton's; made: the global is written */
+  const char *sup;             /* the superclass of a class a builder's block makes (kna_built), else NULL */
+  int built_at;                /* ...and the statement at the top level that makes it, -1 for one a body makes */
 } KnaDef;
 static int kna_name(const char *n) {
   static const char *const names[] = { "puts", "print", "p", "putc", "printf", "format", "sprintf", "Integer", "Float", "String", "Array",
@@ -56946,6 +56948,34 @@ static int kna_related(const NodeTable *nt, const char *o, const char *x) {
   if (kna_module(nt, o) || kna_module(nt, x)) return 1;
   return kna_above(nt, o, x, 0) || kna_above(nt, x, o, 0);
 }
+/* Is node in the block of a class builder that makes a class, `S = Struct.new(:x) do def puts ... end`? Its name is
+   then the constant's it is written to, "" for none, and sup its superclass. Not of one whose superclass no name tells,
+   nor of a module, which any class may mix in */
+static int kna_built(const NodeTable *nt, const int *par, int node, const char **name, const char **sup, int *made) {
+  for (int p = par[node]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if ((nt_is_scope_owner_kind(k) && k != NK_DefNode) || k == NK_LambdaNode) return 0;
+    if (k != NK_BlockNode) continue;
+    int call = par[p], recv = call >= 0 ? nt_ref(nt, call, "receiver") : -1, an = 0;
+    const char *rn = nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
+    if (!rn || !is_class_builder(rn, nt_str(nt, call, "name")) || sp_streq(rn, "Module")) return 0;
+    const int *av = nt_call_args(nt, call, &an);
+    *sup = rn;
+    if (sp_streq(rn, "Class")) {
+      *sup = an ? NULL : "Object";
+      if (an == 1 && nt_kind(nt, av[0]) == NK_ConstantReadNode) *sup = nt_str(nt, av[0], "name");
+      if (!*sup) return 0;
+    }
+    int w = *made = par[call];
+    *name = w >= 0 && nt_kind(nt, w) == NK_ConstantWriteNode ? nt_str(nt, w, "name") : "";
+    return 1;
+  }
+  return 0;
+}
+/* May an instance of class x run the def of a class so built: x is below it, or it is below x? */
+static int kna_built_related(const NodeTable *nt, const KnaDef *d, const char *x) {
+  return !x || is_object_base_name(x) || kna_module(nt, x) || kna_above(nt, d->cls, x, 0) || kna_above(nt, x, d->sup, 0);
+}
 static void kna_def(NodeTable *nt, const int *par, const int *at, KnaDef **v, int *nv, int *cap, int node, const char *name) {
   if (!kna_any_name(name) || nt_int(nt, node, "node_bi", 0)) return;
   KnaDef d = { .node = node, .stmt = node, .list = -1, .top = -1, .name = name };
@@ -56953,6 +56983,10 @@ static void kna_def(NodeTable *nt, const int *par, const int *at, KnaDef **v, in
   d.top = kna_place(nt, par, at, node, &later, &d.own, &d.cls, &named);
   d.own = d.own == 1 || (nt_kind(nt, node) == NK_DefNode && nt_ref(nt, node, "receiver") >= 0);
   if (later || !named) d.top = -1;
+  int made, single;
+  const char *in;
+  if (!kna_built(nt, par, node, &d.cls, &d.sup, &made)) d.sup = NULL;
+  else if ((d.built_at = made < 0 ? -1 : kna_place(nt, par, at, made, &later, &single, &in, &named)) >= 0 && later) d.built_at = -1;
   while (par[d.stmt] >= 0 && nt_kind(nt, par[d.stmt]) != NK_StatementsNode) d.stmt = par[d.stmt];
   d.list = par[d.stmt];
   SP_VEC_ENSURE(*v, *cap, *nv + 1, 8);
@@ -56996,11 +57030,18 @@ int desugar_kernel_name_ahead(Compiler *c) {
     int t = kna_place(nt, par, at, calls[i], &later, &single, &x, &named);
     w[0] = -1;
     if (t < 0 || !named) continue;
+    const char *bn, *bs;
+    int bm, built = kna_built(nt, par, calls[i], &bn, &bs, &bm), below = tn;
     for (int k = 0; k < nv; k++) {
       if (!sp_streq(v[k].name, nm)) continue;
       /* (main and a class have Object's methods and those of a module it may have mixed in, and a class its own
          singleton's and Class's) */
       const char *o = v[k].cls;
+      if (v[k].sup && !v[k].own) {
+        if (built) { nw = -1; break; }
+        if (x && !single && kna_built_related(nt, &v[k], x) && v[k].built_at < below) below = v[k].built_at;
+        continue;
+      }
       if (v[k].own ? !single || !kna_related(nt, o, x) : single || !x ? o && !is_object_base_name(o) && !(single && (sp_streq(o, "Module") || sp_streq(o, "Class"))) && !(wide && kna_module(nt, o))
                                  : !kna_related(nt, o, x)) continue;
       /* one made ahead of the call, or with no code of the program's between, answers it as it stands */
@@ -57008,7 +57049,10 @@ int desugar_kernel_name_ahead(Compiler *c) {
           code[v[k].top + 1] - code[t] == 0) { nw = -1; break; }
       w[nw++] = k;
     }
-    w[nw < 0 ? 0 : nw] = -1;
+    /* (an object of a class built below x has its def from the start: told apart where one of these has run by then) */
+    int told = below == tn;
+    for (int j = 0; j < nw && !told; j++) told = v[w[j]].top < below;
+    w[nw < 0 || !told ? 0 : nw] = -1;
   }
   for (int i = nc - 1; i >= 0; i--) {
     const int *w = pick + (size_t)i * (size_t)(nv + 1);

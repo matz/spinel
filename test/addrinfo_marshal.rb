@@ -78,3 +78,14 @@ host = +"2001:db8::1"
 p Addrinfo.tcp(host, GrowingPort.new(host)).ip_address, host.size
 host = +"2001:db8::1"
 p Addrinfo.udp(host, GrowingPort.new(host)).ip_address
+
+# a Marshal.load proc's own path: an object with a to_str is its String
+class AddrinfoPath; def to_str = "/tmp/" + "s"; end
+unix_dump = Marshal.dump(Addrinfo.unix("/tmp/orig"))
+[AddrinfoPath.new, nil, 5].each do |r|
+  begin
+    p Marshal.load(unix_dump, proc { |v| v == "/tmp/orig" ? r : v }).unix_path
+  rescue TypeError => e
+    puts e.message
+  end
+end

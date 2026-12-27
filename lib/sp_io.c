@@ -4978,8 +4978,9 @@ sp_RbVal sp_addrinfo_mload(sp_RbVal d) {
   sp_int pr = af != AF_INET && af != AF_INET6 && e[4].tag == SP_TAG_INT ? e[4].v.i : sp_mload_const(e[4], "IPPROTO_", "protocol", 1);
   sp_Addrinfo *a;
   if (af == AF_UNIX) {
-    if (!sp_rbval_is_string(e[1])) sp_raise_cls("TypeError", "no implicit conversion into String");
-    a = sp_addrinfo_unix_bytes(((const struct sp_String_s *)e[1].v.p)->data, (size_t)((const struct sp_String_s *)e[1].v.p)->len, st);
+    const char *path = sp_mload_name(e[1]);
+    SP_GC_ROOT_STR(path);
+    a = sp_addrinfo_unix_bytes(path, (size_t)sp_str_byte_len(path), st);
   }
   else {
     sp_mload_array(e[1]);

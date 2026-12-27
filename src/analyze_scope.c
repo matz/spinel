@@ -21846,7 +21846,8 @@ int infer_ivar_types(Compiler *c) {
       if (rt == TY_POLY || rt == TY_CLASS) {
         for (int ci2 = 0; ci2 < c->nclasses; ci2++) {
           const char *wbase = NULL;
-          if (!comp_sg_writer_reached(c, ci2, nm, &wbase)) continue;
+          /* (not asked of a class with no such writer: the ask resolves the name's aliases first) */
+          if (!c->classes[ci2].nsg_writers || !comp_sg_writer_reached(c, ci2, nm, &wbase)) continue;
           ClassInfo *wci = &c->classes[ci2];
           if (!comp_is_sg_civ(wci, wbase)) continue;
           const char *wivn = ivar_name_of(wbase);
@@ -21906,9 +21907,9 @@ int infer_ivar_types(Compiler *c) {
         MethodLookup wml = { .def_class = -1 };
         for (int ci2 = 0; ci2 < c->nclasses; ci2++) {
           ClassInfo *candidate = &c->classes[ci2];
-          if (comp_class_is_module(c, candidate) ||
-              !call_attr_target(c, -1, ci2, base, CT_WRITER, &wml) ||
-              comp_ivar_index(candidate, ivname) < 0)
+          /* (the ivar first: few classes hold one of the name, and the target is a lookup up the chain) */
+          if (comp_ivar_index(candidate, ivname) < 0 || comp_class_is_module(c, candidate) ||
+              !call_attr_target(c, -1, ci2, base, CT_WRITER, &wml))
             continue;
 
           /* inherit_members copies the parent's writer onto each child. Walk
@@ -21935,11 +21936,10 @@ int infer_ivar_types(Compiler *c) {
         if (only == -2) {
           for (int ci2 = 0; ci2 < c->nclasses; ci2++) {
             ClassInfo *candidate = &c->classes[ci2];
-            if (comp_class_is_module(c, candidate) ||
-                !call_attr_target(c, -1, ci2, base, CT_WRITER, &wml))
-              continue;
             int iv = comp_ivar_index(candidate, ivname);
-            if (iv < 0 || class_ivar_pinned(candidate, ivname) || candidate->ivar_types[iv] == TY_UNKNOWN) continue;
+            if (iv < 0 || class_ivar_pinned(candidate, ivname) || candidate->ivar_types[iv] == TY_UNKNOWN ||
+                comp_class_is_module(c, candidate) || !call_attr_target(c, -1, ci2, base, CT_WRITER, &wml))
+              continue;
             TyKind cur = candidate->ivar_types[iv];
             TyKind merged = ty_unify(cur, empty_container_write(c, argv[0], vt, cur));
             /* (an Array into an Array member, a Hash into a Hash one, keeps

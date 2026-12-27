@@ -189,4 +189,61 @@ begin
 rescue NotImplementedError => e
   puts e.message
 end
+
+# a super that passes the hook's own arguments on, or a block, is the mixin itself
+module Fwd1
+  def self.append_features(*a)
+    super(*a)
+  end
+  def fw1 = :fw1
+end
+module Fwd2
+  def self.append_features(base, **kw)
+    super(base, **kw)
+  end
+  def fw2 = :fw2
+end
+module Fwd3
+  def self.append_features(base)
+    super { :x }
+  end
+  def fw3 = :fw3
+end
+class A11; include Fwd1; include Fwd2; include Fwd3; end
+p [A11.new.fw1, A11.new.fw2, A11.new.fw3]
+K11 = Class.new { include Fwd1 }
+p K11.new.fw1
+
+# a super that may not run, or mixes the module into another receiver
+module Skip1
+  def self.append_features(base)
+    super if block_given?
+  end
+end
+module Skip2
+  def self.append_features(base, opt = nil)
+    return
+    super
+  end
+end
+module Other1
+  def self.append_features(base, other = Object)
+    super(other)
+  end
+end
+begin
+  class A12; include Skip1; end
+rescue NotImplementedError => e
+  puts e.message
+end
+begin
+  class A13; include Skip2; end
+rescue NotImplementedError => e
+  puts e.message
+end
+begin
+  class A14; include Other1; end
+rescue NotImplementedError => e
+  puts e.message
+end
 p $log

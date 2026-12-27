@@ -31269,14 +31269,40 @@ static int lr_feat_body_inert(const NodeTable *nt, int hb) {
 static int lr_feat_stmt_quiet(const NodeTable *nt, int s);
 /* (the compiler whose program may define its own `binding` or `block_given?`, for lr_feat_stmt_quiet) */
 static Compiler *lr_fq_c;
-/* Is super s plain: no block, and no argument other than a local read (`super`, `super(base)`)? `super(log(base))`
-   runs log, and `super(nil)` mixes the module into another receiver */
+/* (the hook's parameter, which a plain super passes on; a `return` seen ahead of the statement asked) */
+static const char *lr_fq_param;
+static int lr_fq_ret;
+/* Is node a, an argument of a super, the hook's parameter as it came: `base`, `*a`, `**kw`, `&blk` of a local
+   (the parameter itself where the hook has one)? */
+static int lr_feat_super_arg_plain(const NodeTable *nt, int a) {
+  NodeKind k = a >= 0 ? nt_kind(nt, a) : NK_NONE;
+  if (k == NK_SplatNode || k == NK_BlockArgumentNode) {
+    int e = nt_ref(nt, a, "expression"), en = 0;
+    if (e >= 0 && k == NK_SplatNode && nt_kind(nt, e) == NK_ArrayNode) { nt_arr(nt, e, "elements", &en); return en == 0; }
+    return e < 0 || nt_kind(nt, e) == NK_LocalVariableReadNode;
+  }
+  if (k == NK_KeywordHashNode) {
+    int en = 0;
+    const int *ev = nt_arr(nt, a, "elements", &en);
+    for (int i = 0; i < en; i++) {
+      if (nt_kind(nt, ev[i]) != NK_AssocSplatNode) return 0;
+      int v = nt_ref(nt, ev[i], "value");
+      if (v >= 0 && nt_kind(nt, v) != NK_LocalVariableReadNode) return 0;
+    }
+    return 1;
+  }
+  return k == NK_LocalVariableReadNode && (!lr_fq_param || sp_streq(nt_str(nt, a, "name"), lr_fq_param));
+}
+/* Is super s plain: its arguments the hook's own, as they came (`super`, `super(base)`, `super(*a)`), and a block
+   of either kind, which Module#append_features ignores? `super(log(base))` runs log, and `super(nil)` or
+   `super(other)` mixes the module into another receiver */
 static int lr_feat_super_plain(const NodeTable *nt, int s) {
-  if (nt_ref(nt, s, "block") >= 0) return 0;
+  int b = nt_ref(nt, s, "block");
+  if (b >= 0 && nt_kind(nt, b) == NK_BlockArgumentNode && !lr_feat_super_arg_plain(nt, b)) return 0;
   if (nt_kind(nt, s) != NK_SuperNode) return 1;
   int ar = nt_ref(nt, s, "arguments"), an = 0;
   const int *av = ar >= 0 ? nt_arr(nt, ar, "arguments", &an) : NULL;
-  for (int i = 0; i < an; i++) if (nt_kind(nt, av[i]) != NK_LocalVariableReadNode) return 0;
+  for (int i = 0; i < an; i++) if (!lr_feat_super_arg_plain(nt, av[i])) return 0;
   return 1;
 }
 /* Is every super of an inert hook body hb plain? */
@@ -31291,7 +31317,8 @@ static int lr_feat_list_quiet(const NodeTable *nt, int l) {
   if (l < 0) return 1;
   int n = 1;
   const int *st = nt_kind(nt, l) == NK_StatementsNode ? nt_arr(nt, l, "body", &n) : &l;
-  for (int i = 0; i < n; i++) if (!lr_feat_stmt_quiet(nt, st[i])) return 0;
+  /* (a statement after a `return` never runs: a super there mixes nothing in) */
+  for (int i = 0; i < n; i++) if (lr_fq_ret || !lr_feat_stmt_quiet(nt, st[i])) return 0;
   return 1;
 }
 static int lr_feat_stmt_quiet(const NodeTable *nt, int s) {
@@ -31305,6 +31332,7 @@ static int lr_feat_stmt_quiet(const NodeTable *nt, int s) {
     int ar = nt_ref(nt, s, "arguments"), an = 0;
     const int *av = ar >= 0 ? nt_arr(nt, ar, "arguments", &an) : NULL;
     for (int i = 0; i < an; i++) if (!lr_feat_stmt_quiet(nt, av[i])) return 0;
+    lr_fq_ret = 1;
     return 1;
   }
   if (k == NK_RescueModifierNode) return lr_feat_stmt_quiet(nt, nt_ref(nt, s, "expression"));
@@ -31320,7 +31348,8 @@ static int lr_feat_stmt_quiet(const NodeTable *nt, int s) {
   if ((k == NK_IfNode || k == NK_UnlessNode) && nt_ref(nt, s, k == NK_IfNode ? "subsequent" : "else_clause") < 0) {
     int pr = nt_ref(nt, s, "predicate");
     if (k == NK_IfNode && pr >= 0 && nt_kind(nt, pr) == NK_CallNode && nt_ref(nt, pr, "receiver") < 0 &&
-        sp_streq(nt_str(nt, pr, "name"), "block_given?") && lr_fq_c && !elab_names_method(lr_fq_c, "block_given?")) return 1;
+        sp_streq(nt_str(nt, pr, "name"), "block_given?") && lr_fq_c && !elab_names_method(lr_fq_c, "block_given?") &&
+        !lr_node_has_super(nt, nt_ref(nt, s, "statements"))) return 1;
     return 0;   /* (another condition may skip a super, which then mixes nothing in) */
   }
   if (k == NK_BeginNode && nt_ref(nt, s, "else_clause") < 0 && nt_ref(nt, s, "ensure_clause") < 0)
@@ -31328,11 +31357,15 @@ static int lr_feat_stmt_quiet(const NodeTable *nt, int s) {
   return 0;
 }
 static int lr_feat_body_quiet(Compiler *c, const NodeTable *nt, int hb, const char *param) {
-  if (lr_feat_body_inert(nt, hb) && lr_feat_supers_plain(nt, hb)) return 1;
-  if (!param || lr_feat_writes_local(nt, hb, param)) return 0;
-  lr_fq_c = c;
-  int q = lr_feat_list_quiet(nt, hb);
-  lr_fq_c = NULL;
+  lr_fq_param = param;
+  int q = lr_feat_body_inert(nt, hb) && lr_feat_supers_plain(nt, hb);
+  if (!q && param && !lr_feat_writes_local(nt, hb, param)) {
+    lr_fq_c = c;
+    lr_fq_ret = 0;
+    q = lr_feat_list_quiet(nt, hb);
+    lr_fq_c = NULL;
+  }
+  lr_fq_param = NULL;
   return q;
 }
 /* A feature hook the mixin at node leaves unrun, where CRuby runs it, and whose body does more than its supers:

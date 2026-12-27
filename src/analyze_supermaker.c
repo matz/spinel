@@ -531,7 +531,7 @@ static int sm_stmt(Sm *s, int st, int at) {
   int rv = nt_kind(nt, st) == NK_CallNode ? nt_ref(nt, st, "receiver") : -1;
   const char *m = nt_str(nt, st, "name");
   const SmBind *kb = rv >= 0 && nt_kind(nt, rv) == NK_LocalVariableReadNode ? sm_bind(s, nt_str(nt, rv, "name"), 0) : NULL;
-  if (!kb || !kb->cls || !m || nt_int(nt, st, "safe_navigation", 0)) return -1;
+  if (!kb || !kb->cls || !m || nt_safe_nav(nt, st)) return -1;
   int blk = nt_ref(nt, st, "block"), an = 0;
   const int *av = nt_call_args(nt, st, &an);
   int eval = sp_streq(m, "class_eval") || sp_streq(m, "module_eval"), dm = sp_streq(m, "define_method");
@@ -699,7 +699,7 @@ static int sm_expand(Sm *s, int cls, int sc, int *hid, int *ref) {
   int rv = nt_ref(nt, sc, "receiver"), an = 0;
   const int *av = nt_call_args(nt, sc, &an);
   char recv[800] = "";
-  if (!name || nt_ref(nt, sc, "block") >= 0 || nt_int(nt, sc, "safe_navigation", 0) || an > 8) return 0;
+  if (!name || nt_ref(nt, sc, "block") >= 0 || nt_safe_nav(nt, sc) || an > 8) return 0;
   if (rv >= 0 && (!nt_is_const_ref_kind(nt_kind(nt, rv)) || !sm_const_path(s, rv, sc, 1, recv, sizeof recv))) return 0;
   if (rv < 0) {
     char pre[16][256];

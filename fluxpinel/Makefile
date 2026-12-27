@@ -79,6 +79,14 @@ $(error The spinel of $(SPINEL) is not built. Run `make deps`)
 endif
 endif
 endif
+# Windows (MSYS2, with OS=Windows_NT as spinel's win32.mk takes it): the
+# compiler, the ruby of the tools and the binary are native programs, which
+# read C:/x and not the /c/x of the make of MSYS. The flags of the platform
+# are below, after HOST_OS.
+ifeq ($(OS),Windows_NT)
+override SPINEL := $(shell cygpath -m '$(SPINEL)')
+override CURDIR := $(shell cygpath -m '$(CURDIR)')
+endif
 # The name of the source of spinel that this build reads: the tree of its
 # commit and its changes that are not committed, with the directory of
 # Fluxpinel left out. A source archive has the commit of its spinel. A rule
@@ -290,6 +298,19 @@ endif
 else
 CRYPT_LIBS = -lcrypt
 endif
+# Windows: the shim of spinel (lib/win32) gives the POSIX headers, and the
+# flags and libraries are those of spinel's win32.mk; -L names its empty
+# archives of -lc, -ldl and -lcrypt. The dlsym of the shim finds a function
+# of the binary in its exports, which -rdynamic does not make there.
+ifeq ($(OS),Windows_NT)
+CC = gcc
+RT_CFLAGS += -I$(SPINEL)/lib/win32 -D_FILE_OFFSET_BITS=64 -DWIN32_LEAN_AND_MEAN \
+             -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -mcmodel=small
+RT_LIBS += -static -L$(SPINEL)/lib/win32 -lwinpthread -lws2_32 -lbcrypt -lcrypt32 -Wl,--stack,8388608
+ifeq ($(FFI),1)
+FFI_LIBS = -lffi -ldl -Wl,--export-all-symbols
+endif
+endif
 # The prism of the binary: the whole library, made here from the source
 # that spinel fetches (vendor/prism). The libprism.a of spinel leaves the
 # serialization API out, which spinel does not call. The prism gem of
@@ -330,6 +351,11 @@ FX_STATIC_CFLAGS =
 FX_STATIC_SED = cat
 FX_STATIC_LDFLAGS =
 FX_LINK_LIBS = $(LIBS)
+# Windows links with -static (RT_LIBS): the libraries are in the binary,
+# with no libNAME.so to open
+ifeq ($(OS),Windows_NT)
+FX_STATIC_CFLAGS = -DFX_LINKED_LIBS='" ffi ssl crypto crypt "'
+endif
 endif
 
 # The other names of the command (src/xpin.c): links to the binary.

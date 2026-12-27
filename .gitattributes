@@ -2,6 +2,9 @@
 # against spinel binary stdout, which always produces LF, after a
 # sed/CRLF strip pass on both sides.
 test/*.rb.expected text eol=lf
+# patch(1) applies these to the LF files of a gem: a CRLF checkout
+# (core.autocrlf on Windows) does not apply.
+fluxpinel/patches/*.patch text eol=lf
 
 # Fluxpinel is not a part of the source archives of Spinel.
 fluxpinel export-ignore

@@ -165,7 +165,10 @@ static void fx_fcntl_consts(FxClass *c) {
   static const struct { const char *name; sp_int v; } k[] = {
     { "F_DUPFD", F_DUPFD }, { "F_GETFD", F_GETFD }, { "F_SETFD", F_SETFD }, { "F_GETFL", F_GETFL },
     { "F_SETFL", F_SETFL }, { "F_GETLK", F_GETLK }, { "F_SETLK", F_SETLK }, { "F_SETLKW", F_SETLKW },
-    { "FD_CLOEXEC", FD_CLOEXEC }, { "F_RDLCK", F_RDLCK }, { "F_WRLCK", F_WRLCK }, { "F_UNLCK", F_UNLCK },
+    { "FD_CLOEXEC", FD_CLOEXEC },
+#ifdef F_RDLCK   /* not in the fcntl.h of the Windows shim */
+    { "F_RDLCK", F_RDLCK }, { "F_WRLCK", F_WRLCK }, { "F_UNLCK", F_UNLCK },
+#endif
 #ifdef F_DUPFD_CLOEXEC
     { "F_DUPFD_CLOEXEC", F_DUPFD_CLOEXEC },
 #endif

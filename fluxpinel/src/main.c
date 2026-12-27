@@ -454,7 +454,7 @@ static char *fx_read_stream(FILE *fp, size_t *len) {
 static const char *fx_opt_dir(const char *dir) {
   const char *home = getenv("HOME");
   if (home && dir[0] == '~' && (!dir[1] || dir[1] == '/')) return fx_path_clean(sp_sprintf("%s%s", home, dir + 1));
-  if (dir[0] == '/') return fx_path_clean(dir);
+  if (fx_path_abs(dir)) return fx_path_clean(dir);
   char *cwd = getcwd(NULL, 0);
   const char *abs = fx_path_clean(sp_sprintf("%s/%s", cwd ? cwd : ".", dir));
   free(cwd);

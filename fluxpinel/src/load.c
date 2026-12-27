@@ -743,7 +743,7 @@ static SP_NORETURN void fx_raise_syntax(const char *err, const char *path) {
 /* The same for a load, whose path CRuby has whole, with no "." and "..", unless it is a bare name */
 static SP_NORETURN void fx_raise_load_syntax(const char *err, const char *path) {
   SP_GC_ROOT_STR(err);
-  if (path[0] == '/' || path[0] == '~' || !strncmp(path, "./", 2) || !strncmp(path, "../", 3)) path = sp_file_expand_path(path, NULL);
+  if (fx_path_abs(path) || path[0] == '~' || !strncmp(path, "./", 2) || !strncmp(path, "../", 3)) path = sp_file_expand_path(path, NULL);
   fx_raise_syntax(err, path);
 }
 
@@ -1047,8 +1047,8 @@ static const char *fx_path_clean(const char *path) {
   size_t n = strlen(path), nseg = 0;
   const char *seg[n / 2 + 1];
   size_t len[n / 2 + 1];
-  int abs = path[0] == '/';
-  for (const char *p = path; *p;) {
+  size_t rl = fx_path_root_len(path);   /* "/" or "C:/": kept, and ".." stops there */
+  for (const char *p = path + rl; *p;) {
     while (*p == '/') p++;
     const char *s = p;
     while (*p && *p != '/') p++;
@@ -1057,14 +1057,14 @@ static const char *fx_path_clean(const char *path) {
     if (l == 2 && s[0] == '.' && s[1] == '.') {
       int top_up = nseg > 0 && len[nseg - 1] == 2 && !strncmp(seg[nseg - 1], "..", 2);
       if (nseg > 0 && !top_up) { nseg--; continue; }
-      if (abs) continue;   /* "/.." is "/" */
+      if (rl) continue;   /* "/.." is "/" */
     }
     seg[nseg] = s;
     len[nseg++] = l;
   }
   char *out = sp_str_alloc_nogc(n + 1);
-  size_t o = 0;
-  if (abs) out[o++] = '/';
+  memcpy(out, path, rl);
+  size_t o = rl;
   for (size_t i = 0; i < nseg; i++) {
     if (i) out[o++] = '/';
     memcpy(out + o, seg[i], len[i]);
@@ -1280,7 +1280,7 @@ static sp_RbVal fx_require(const pm_node_t *n, const char *arg, int rel) {
   SP_GC_ROOT_STR(file);
   SP_GC_ROOT_STR(shown);
   /* an absolute path names the file itself */
-  if (rel && arg[0] != '/') {
+  if (rel && !fx_path_abs(arg)) {
     /* an eval with no file has no directory, as in CRuby */
     if (fx_source_is_eval(fx_source_of(n))) sp_raise_cls("LoadError", "cannot infer basepath");
     char *dir = fx_dirname(fx_source_of(n)->real);
@@ -1310,7 +1310,7 @@ static sp_RbVal fx_require(const pm_node_t *n, const char *arg, int rel) {
   /* the path that $LOADED_FEATURES lists: a relative path from the real
      path of the working directory, a link in it kept */
   char *feature = NULL;
-  if (file[0] == '/') feature = strdup(file);
+  if (fx_path_abs(file)) feature = strdup(file);
   else {
     char *cwd = realpath(".", NULL);
     if (cwd) feature = strdup(fx_path_clean(sp_sprintf("%s/%s", cwd, file)));
@@ -1388,7 +1388,7 @@ static int fx_load_readable(const char *path) {
    written in it. */
 static const char *fx_load_path_file(const char *path) {
   if (strlen(path) != sp_str_byte_len(path)) sp_raise_cls("ArgumentError", "string contains null byte");
-  if (path[0] == '/' || !strncmp(path, "./", 2) || !strncmp(path, "../", 3)) return path;
+  if (fx_path_abs(path) || !strncmp(path, "./", 2) || !strncmp(path, "../", 3)) return path;
   SP_GC_ROOT_STR(path);
   sp_StrArray *lp = fx_load_path();
   size_t len = strlen(path);
@@ -1554,7 +1554,7 @@ static const char *fx_gem_lib_find(const char *name) {
   (void)name;
   return NULL;
 #else
-  if (!fx_gems || name[0] == '/' || name[0] == '.') return NULL;
+  if (!fx_gems || fx_path_abs(name) || name[0] == '.') return NULL;
   size_t nl = strlen(name);
   int rb = nl > 3 && !strcmp(name + nl - 3, ".rb");
   char best[PATH_MAX] = "", base[NAME_MAX + 1] = "", file[PATH_MAX];
@@ -1809,7 +1809,7 @@ static const char *fx_load_path_real(sp_StrArray *lp, sp_int i) {
     kept = calloc((size_t)lp->len, sizeof *kept);
     nkept = lp->len;
   }
-  if (kept[i].dir && kept[i].real && dir[0] == '/') return kept[i].real;
+  if (kept[i].dir && kept[i].real && fx_path_abs(dir)) return kept[i].real;
   free(kept[i].dir);
   free(kept[i].real);
   kept[i].dir = strdup(dir);
@@ -1823,7 +1823,7 @@ static int fx_autoload_provided_in(const char *path, int quiet) {
   path = sp_sprintf("%s", path);   /* (a to_path of $LOAD_PATH can take the autoload away) */
   SP_GC_ROOT_STR(path);
   sp_StrArray *feats = sp_get_loaded_features();
-  if (path[0] == '/' || !strncmp(path, "./", 2) || !strncmp(path, "../", 3)) {
+  if (fx_path_abs(path) || !strncmp(path, "./", 2) || !strncmp(path, "../", 3)) {
     size_t n = strlen(path);
     const char *file = n > 3 && !strcmp(path + n - 3, ".rb") ? path : sp_sprintf("%s.rb", path);
     SP_GC_ROOT_STR(file);
@@ -1978,7 +1978,7 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
                                          argv[0].tag == SP_TAG_NIL ? "nil" : sp_poly_class_name(argv[0])));
   const char *arg = sp_poly_recv_s(argv[0], name);
   if (strlen(arg) != sp_str_byte_len(arg)) sp_raise_cls("ArgumentError", "path name contains null byte");
-  if (!rel && !(arg[0] == '/' || !strncmp(arg, "./", 2) || !strncmp(arg, "../", 3)))
+  if (!rel && !(fx_path_abs(arg) || !strncmp(arg, "./", 2) || !strncmp(arg, "../", 3)))
     *out = fx_require_lib(arg);
   else
     *out = fx_require(n, arg, rel);
@@ -1987,7 +1987,7 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
 
 /* -r lib of the command line: require "lib" before the main program. */
 static void fx_require_option(const char *lib) {
-  if (lib[0] == '/' || !strncmp(lib, "./", 2) || !strncmp(lib, "../", 3)) fx_require(NULL, lib, 0);
+  if (fx_path_abs(lib) || !strncmp(lib, "./", 2) || !strncmp(lib, "../", 3)) fx_require(NULL, lib, 0);
   else fx_require_lib(lib);
 }
 

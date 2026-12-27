@@ -89,7 +89,9 @@ sp_int sp_ffi_rtld(sp_int which) {
     case 2: return RTLD_GLOBAL;
     case 3: return RTLD_LOCAL;
     case 4: return (sp_int)(intptr_t)RTLD_DEFAULT;    /* dlsym handles, for fiddle */
+#ifdef RTLD_NEXT   /* not in the dlfcn.h of the Windows shim */
     case 5: return (sp_int)(intptr_t)RTLD_NEXT;
+#endif
     default: return 0;
   }
 }

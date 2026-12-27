@@ -2172,7 +2172,7 @@ static FxConst *fx_const_load(FxClass *c, sp_sym name, FxConst *k) {
     if (!internal) {
       if (!fx_autoload_provided(path)) fx_autoload_require(path);
     }
-    else if (path[0] == '/' || !strncmp(path, "./", 2) || !strncmp(path, "../", 3)) fx_require(NULL, path, 0);
+    else if (fx_path_abs(path) || !strncmp(path, "./", 2) || !strncmp(path, "../", 3)) fx_require(NULL, path, 0);
     else fx_require_lib(path);
     sp_exc_top--;
     fx_autoload_ran(path);

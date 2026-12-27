@@ -26,7 +26,9 @@
 #if FX_FFI
 #include <dlfcn.h>
 #include <dirent.h>
+#ifndef _WIN32
 #include <glob.h>
+#endif
 /* an older glibc (2.28) declares RTLD_DEFAULT only for _GNU_SOURCE, which
    the TU does not ask for; glibc's value */
 #ifndef RTLD_DEFAULT
@@ -603,7 +605,7 @@ static void fx_ffi_package_note(void) {
   const pm_node_t *n = NULL;
   for (int d = fs->depth - 1; d >= 0 && !n; d--) n = fs->tr[d].at ? fs->tr[d].at : fs->tr[d].body;
   const FxSource *src = n ? fx_source_of(n) : NULL;
-  if (!src || src == last || !src->real || src->real[0] != '/') return;
+  if (!src || src == last || !src->real || !fx_path_abs(src->real)) return;
   last = src;
   char *dir = fx_dirname(src->real);
   for (;;) {
@@ -631,7 +633,9 @@ static void fx_ffi_package_note(void) {
   fx_ffi_packages = p;
 }
 
-#ifdef FX_KIT_CONF
+/* Windows: no glob(3), and a package does not compile to an object that
+   the binary opens; its C is linked in (native.flags) or not at all. */
+#if defined(FX_KIT_CONF) && !defined(_WIN32)
 /* The files of `sources` in the [package] table of dir/spin.toml */
 static void fx_ffi_package_sources(const char *dir, glob_t *g) {
   char *toml = fx_ffi_join(dir, "spin.toml");
@@ -799,8 +803,10 @@ static int fx_ffi_packages_build(void) {
   for (FxFfiPackage *p = fx_ffi_packages; p; p = p->next) {
     if (p->built) continue;
     p->built = 1;
-#ifdef FX_KIT_CONF
+#if defined(FX_KIT_CONF) && !defined(_WIN32)
     ok |= fx_ffi_package_build(p->dir);
+#elif defined(_WIN32)
+    fx_ffi_source_fail(strdup("Fluxpinel on Windows does not compile the C of a package at run time"));
 #else
     fx_ffi_source_fail(strdup("this binary has no kit to compile the C of a package"));
 #endif

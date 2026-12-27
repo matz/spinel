@@ -228,6 +228,17 @@ typedef struct {
 #define FX_IVAR_GONE 1
 static inline int fx_ivar_gone(sp_RbVal v) { return v.tag == SP_TAG_NIL && v.cls_id == FX_IVAR_GONE; }
 
+/* The length of the root of an absolute path: 1 for "/", and 3 for a drive
+   on Windows ("C:/"); 0 for a relative path. */
+static inline size_t fx_path_root_len(const char *p) {
+  if (p[0] == '/') return 1;
+#ifdef _WIN32
+  if ((p[0] | 32) >= 'a' && (p[0] | 32) <= 'z' && p[1] == ':' && (p[2] == '/' || p[2] == '\\')) return 3;
+#endif
+  return 0;
+}
+#define fx_path_abs(p) (fx_path_root_len(p) > 0)
+
 struct FxFrame;
 
 /* The frames of one fiber that are live, outermost first, by serial. Each

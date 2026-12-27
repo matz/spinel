@@ -1459,6 +1459,11 @@ static int exec_interpreter(char **argv) {
   snprintf(bin, sizeof bin, "%s/fluxpinel", dir);
   argv[1] = sp_streq(argv[1], "irb") ? "irb" : "ruby";
   execv(bin, argv + 1);
+  /* the ./spinel of a checkout on Windows: a copy of bin/spinel, as the
+     ln -s of MSYS copies, so the interpreter is in bin/ under it */
+  char bin2[4200];
+  snprintf(bin2, sizeof bin2, "%s/bin/fluxpinel", dir);
+  execv(bin2, argv + 1);
   fprintf(stderr, "spinel: cannot run %s (build it with `make fluxpinel`)\n", bin);
   return 4;
 }

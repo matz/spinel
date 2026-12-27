@@ -5948,22 +5948,36 @@ static void sp_cmsg_sockaddr(sp_RbVal v, int family, size_t want, const char *wh
   if (((struct sockaddr *)out)->sa_family != family)
     sp_raise_cls("ArgumentError", sp_sprintf("%s is not %s sockaddr", what, fam));
 }
+/* the interface's name, NULL for one that has none (WASI has no names for them) */
+static const char *sp_cmsg_ifname_of(unsigned ifindex, char *name) {
+#ifdef IF_NAMESIZE
+  return if_indextoname(ifindex, name);
+#else
+  (void)ifindex; (void)name;
+  return NULL;
+#endif
+}
+#ifdef IF_NAMESIZE
+#define SP_CMSG_IFNAME IF_NAMESIZE
+#else
+#define SP_CMSG_IFNAME 1
+#endif
 static sp_RbVal sp_cmsg_addrinfo(int family, const void *addr, unsigned scope) {
   extern sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
   char ip[96] = "";
   inet_ntop(family, addr, ip, 64);
   if (scope) {
-    char name[IF_NAMESIZE];
+    char name[SP_CMSG_IFNAME];
     size_t n = strlen(ip);
-    if (if_indextoname(scope, name)) snprintf(ip + n, sizeof ip - n, "%%%s", name);
+    if (sp_cmsg_ifname_of(scope, name)) snprintf(ip + n, sizeof ip - n, "%%%s", name);
     else snprintf(ip + n, sizeof ip - n, "%%%u", scope);
   }
   return sp_box_addrinfo(sp_addrinfo_new(sp_str_from_bytes(ip, strlen(ip)), 0, 0, 0));
 }
 /* " lo", or " ifindex:4" for one that names no interface */
 static int sp_cmsg_ifname(char *out, size_t cap, unsigned ifindex) {
-  char name[IF_NAMESIZE];
-  return if_indextoname(ifindex, name) ? snprintf(out, cap, " %s", name) : snprintf(out, cap, " ifindex:%d", (int)ifindex);
+  char name[SP_CMSG_IFNAME];
+  return sp_cmsg_ifname_of(ifindex, name) ? snprintf(out, cap, " %s", name) : snprintf(out, cap, " ifindex:%d", (int)ifindex);
 }
 #endif
 /* a timestamp's seconds, and its fraction in *ts's tv_nsec as the message has it: microseconds with *micro set,

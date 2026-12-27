@@ -7074,11 +7074,43 @@ static int lr_body_header_subclassed(Compiler *c, LrBodyNames *x, int d, const c
   if (dk) *dk = k;
   return x->anon || x->subany || (k ? anh_has(&x->subs, k) : x->subs.n > 0);
 }
+/* ...is the class or module of path sk one that no class method of the class of path dk runs on: a module, or a class
+   whose superclasses, as its headers spell them, end without dk? No where the tree does not fix one of them, and for
+   a core class's dk, which classes the tree has no header of may descend from */
+static int lr_body_key_apart(Compiler *c, LrBodyNames *x, const char *sk, const char *dk) {
+  const NodeTable *nt = c->nt;
+  if (is_builtin_class_name(dk) || is_builtin_module_const_name(dk)) return 0;
+  for (int depth = 0; depth < 64; depth++) {
+    if (!*sk) return 1;   /* (a core class) */
+    if (sp_streq(sk, dk)) return 0;
+    const char *leaf = strrchr(sk, ':'), *up = NULL;
+    leaf = leaf ? leaf + 1 : sk;
+    int found = 0;
+    for (int i = ani_first(&x->hkey, leaf); i < x->hkey.n && sp_streq(x->hkey.e[i].name, leaf); i++) {
+      int h = x->hkey.e[i].v;
+      const char *k = lr_body_key(c, x, h, 0);
+      if (!k) return 0;
+      if (!sp_streq(k, sk)) continue;
+      if (nt_kind(nt, h) != NK_ClassNode) return 1;
+      found = 1;
+      int sp = nt_ref(nt, h, "superclass");
+      if (sp < 0) continue;
+      const char *u = lr_body_ref_key(c, x, lr_leaf(nt, sp), 0);
+      if (!u || (up && !sp_streq(u, up))) return 0;
+      up = u;
+    }
+    if (!found) return 0;
+    if (!up) return 1;   /* (Object's) */
+    sk = up;
+  }
+  return 0;
+}
 /* ...may class method d of class cls run with a self other than cls? Not
    where no class of the program may have the class of d's header as its
    superclass (subs, subany, anon); else where the tree does not fix that
    class (lr_body_key), or where some call of d is not on a constant or in
-   a class body that is that class (a constant some other write may bind,
+   a class body that is that class or one d never runs on
+   (lr_body_key_apart; a constant some other write may bind,
    one of a name two classes have: lr_body_ref_key), or is one
    lr_body_names_read cannot place (unsure, dyn). All are facts of the
    tree, so the walk's first ask answers as the finished record would. A
@@ -7096,7 +7128,7 @@ static int lr_body_self_unsure(Compiler *c, LrBodyNames *x, int d, int cls) {
   for (int i = ani_first(&x->sites, dn); i < x->sites.n && sp_streq(x->sites.e[i].name, dn); i++) {
     int v = x->sites.e[i].v;
     const char *sk = nt_kind(nt, v) == NK_ClassNode ? lr_body_key(c, x, v, 0) : lr_body_ref_key(c, x, lr_leaf(nt, v), 0);
-    if (!sk || !sp_streq(sk, dk)) return 1;
+    if (!sk || (!sp_streq(sk, dk) && !lr_body_key_apart(c, x, sk, dk))) return 1;
   }
   return 0;
 }

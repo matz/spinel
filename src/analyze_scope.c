@@ -12635,7 +12635,7 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
     }
     const char *dst_name = src->name;
     char inc_shadow[256];
-    int captured = 0;
+    int captured = 0, revis = 0;   /* (revis: the class's entry for the name's visibility is an earlier copy's) */
     /* a hidden copy the module holds (what its own include or prepend put
        behind one of its methods, which its chain names) comes over under a
        hidden name of this class's own, as the class's spelling of the same
@@ -12798,6 +12798,7 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
       src = &c->scopes[ms];
       if (reached) comp_prep_chain_add(cif, src->name, inc_shadow);
       if (guarded) behind = own;
+      else revis = c->scopes[own].copy_sets_vis;
       own = -1;
     }
     else if (guarded && own < 0) {
@@ -12900,9 +12901,13 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
     if (!src->is_module_function) src->is_transplanted_source = 1;
     /* the includer's copy of a module_function has the visibility the
        module leaves it (comp_modfn_inst_vis), unless the includer declares
-       the name's itself */
-    else if (!class_declares_vis(&c->classes[ci], dst_name))
-      comp_method_vis_set(&c->classes[ci], dst_name, comp_modfn_inst_vis(&c->classes[src->class_id], comp_scope_user_name(src)));
+       the name's itself; one an earlier include's copy set gives way */
+    dst->copy_sets_vis = revis || (src->is_module_function && !class_declares_vis(&c->classes[ci], dst_name));
+    if (dst->copy_sets_vis) {
+      ClassInfo *mk = &c->classes[src->class_id];
+      const char *un1 = comp_scope_user_name(src);
+      comp_method_vis_set(&c->classes[ci], dst_name, src->is_module_function ? comp_modfn_inst_vis(mk, un1) : comp_method_vis(mk, un1));
+    }
     src = &c->scopes[ms]; dst = &c->scopes[dst_idx];
     /* a copy a later include makes: a call reaches the method behind it
        until the include's statement has run (Scope.mixin_guarded), and the

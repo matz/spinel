@@ -688,6 +688,8 @@ typedef struct {
                                what that call hands, should it reach this one */
   int is_cmethod;   /* `def self.foo`: a class (singleton) method, no instance self */
   unsigned char params_later;   /* a `...` def's: its parameters wait for the forwarding lowering (scope_forwarding_params) */
+  int copy_sets_vis;      /* an include's copy whose visibility is the class's own entry of the name
+                             (a module function's), which a later include's copy replaces */
   int is_module_function; /* `module_function`: ALSO a private instance method of
                              every includer. The body cannot depend on the
                              receiver (its self differs per call form), so the

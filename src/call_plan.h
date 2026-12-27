@@ -3771,6 +3771,10 @@ int cplan_presence_cells(Compiler *c, int id, int cls, unsigned side, const char
    the run tells (elab_version_vis -1: `private :m if c` in the class body), where both are kept: a reader with
    no call (the reflection table) reads the visibility the run gave it. 0 for any other. */
 int cplan_table_vis_cells(Compiler *c, int cls, const char *name, const LocalVar **ver, const LocalVar **vis);
+/* The class whose def of `name` class cls's chain reaches, where a word that a method body runs may set the visibility
+   of its one version, and no word of a class below it stands before: the class the cells of cplan_table_vis_cells are
+   of. -1 for none */
+int cplan_body_word_class(Compiler *c, int cls, const char *name);
 /* Does every version of cs answer as none live does (els), each known now: the answer reads no cell */
 int cplan_cells_fixed(const CplanCells *cs);
 /* Do the cells hold Integer slots the run-time test reads (repr_slot_kind), each visibility cell kept? */

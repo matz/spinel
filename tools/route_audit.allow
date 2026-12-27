@@ -121,6 +121,7 @@ src/analyze_cls.c cf_proto_ret_build the protocol methods' names
 src/analyze_cls.c cf_scal_build Enumerable's iterator names
 src/analyze_desugar.c class_answers_own to_ary / to_a
 src/analyze_infer.c kconv_integer_kind to_int / to_i
+src/call_plan.c cplan_body_word_class comp_method_in_chain which class's def holds a name, for its visibility cell: no call target is asked
 src/call_plan.c cplan_conversion the conversion protocol's names
 src/call_plan.c cplan_level_answers one level of a mixin walk's lookup, its own table, where the record cannot tell
 src/call_plan.c cplan_module_function_bits comp_cmethod_in_class whether a module function is the module's last one of its name: no call target is asked

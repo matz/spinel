@@ -11555,6 +11555,40 @@ int cplan_table_vis_cells(Compiler *c, int cls, const char *name, const LocalVar
   return 1;
 }
 /* See call_plan.h. */
+int cplan_body_word_class(Compiler *c, int cls, const char *name) {
+  if (cls < 0 || !name || !elab_method_body_word(c, name, 0)) return -1;
+  mtab_enter(c);
+  int mi = comp_method_in_chain(c, cls, name, NULL), at = -1;
+  comp_method_vis_declared(c, cls, name, &at);
+  mtab_leave(c);
+  if (mi < 0 || c->scopes[mi].def_node < 0 || c->scopes[mi].mixin_guarded) return -1;
+  int o = c->scopes[mi].origin_module_ci > 0 ? c->scopes[mi].origin_module_ci - 1 : c->scopes[mi].class_id;
+  ElabVersion v[2];
+  if (o < 0 || (at >= 0 && at != o) || elab_history_versions(c, o, 0, name, v, 2) != 1 || v[0].cell < 0 ||
+      v[0].v->kind != LR_DEF || elab_version_vis(c, &v[0]) != -1)
+    return -1;
+  return o;
+}
+/* The cells of the method_defined? table's rows that a body's word writes, made as a presence reader's of a literal
+   name are: of each def whose visibility such a word may set (cplan_body_word_class), also one behind a guarded
+   mixin's copy, whose row reads them in its else arm (cplan_guarded_presence_side) */
+static void ver_table_words_need(Compiler *c) {
+  if (!refl_md_dynamic_used(c)) return;
+  for (int s = 0, n = c->nscopes; s < n; s++) {
+    const Scope *m = &c->scopes[s];
+    if (m->class_id < 0 || !m->name || m->def_node < 0 || m->mixin_guarded || (m->is_cmethod && !m->is_module_function)) continue;
+    const char *name = comp_scope_user_name(m);
+    if (!elab_method_body_word(c, name, 0)) continue;
+    ElabVersion v[VER_MAX_ARMS];
+    int nv = elab_history_versions(c, m->class_id, 0, name, v, VER_MAX_ARMS);
+    for (int i = 0; i < nv; i++)
+      if (v[i].v->kind == LR_DEF && v[i].v->node == m->def_node && elab_physical_version_vis(c, &v[i]) < 0) {
+        ver_need_history_vis(c, m->class_id, 0, name);
+        break;
+      }
+  }
+}
+/* See call_plan.h. */
 int cplan_root_word_cells(Compiler *c, const char *name, const LocalVar **ver, const LocalVar **vis) {
   int oc = comp_core_class(c, CORE_OBJECT), wv = -1;
   *ver = *vis = NULL;
@@ -31781,11 +31815,17 @@ static int cplan_guarded_presence_side(Compiler *c, int id, int cls, int sg, con
     /* (where a word a body runs sets the visibility of the method behind them all, `private_class_method` in a
        parent's class method: the visibility cell of its version, which the word writes, as the entry's else arm
        reads it (guard_entry_make); an arm for each visibility the cell may hold) */
-    if (!s->mixin_guarded && s->def_node >= 0 && s->class_id >= 0 && elab_method_body_word(c, comp_scope_user_name(s), s->is_cmethod)) {
+    /* (the hidden `def = super` behind a mixin's copy reaches the def of a class above, where the cell of its word is
+       made: ver_table_words_need) */
+    int up = s->super_behind && !sg && s->class_id >= 0 ? cplan_body_word_class(c, c->classes[s->class_id].parent, name) : -1;
+    if (up >= 0 || (!s->mixin_guarded && s->def_node >= 0 && s->class_id >= 0 && elab_method_body_word(c, comp_scope_user_name(s), s->is_cmethod))) {
       ElabVersion vs[VER_MAX_ARMS];
-      int nv = elab_history_versions(c, s->class_id, s->is_cmethod, comp_scope_user_name(s), vs, VER_MAX_ARMS);
+      int nv = elab_history_versions(c, up >= 0 ? up : s->class_id, s->is_cmethod, comp_scope_user_name(s), vs, VER_MAX_ARMS);
       for (int i = 0; i < nv; i++) {
-        if (vs[i].v->kind != LR_DEF || vs[i].v->node != s->def_node || elab_physical_version_vis(c, &vs[i]) >= 0) continue;
+        if (vs[i].v->kind != LR_DEF || (up < 0 && vs[i].v->node != s->def_node) || elab_physical_version_vis(c, &vs[i]) >= 0) continue;
+        char made[32];
+        ver_vis_cell_name(vs[i].cell, made);
+        if (up >= 0 && !comp_gvar(c, made + 1)) continue;
         static const int viss[] = { SP_VIS_PUBLIC, SP_VIS_PRIVATE, SP_VIS_PROTECTED };
         for (int j = 0; j < 3 && out->n < VER_MAX_ARMS; j++) {
           int k = out->n++;
@@ -36400,6 +36440,18 @@ void ver_cells_settle(Compiler *c) {
   }
   /* (the method_defined? table's guarded rows, emit_refl_method_defined) */
   if (any) refl_md_table_cells(c, ver_cell_keep);
+  int dyn = any && refl_md_dynamic_used(c);
+  for (int s = 0; s < c->nscopes && dyn; s++) {
+    const Scope *m = &c->scopes[s];
+    ElabVersion v[2];
+    char cell[32];
+    if (m->class_id < 0 || !m->name || m->shadow || cplan_body_word_class(c, m->class_id, m->name) != m->class_id ||
+        elab_history_versions(c, m->class_id, 0, m->name, v, 2) != 1) continue;
+    ver_cell_name(v[0].cell, cell);
+    ver_cell_keep(c, cell);
+    ver_vis_cell_name(v[0].cell, cell);
+    ver_cell_keep(c, cell);
+  }
   /* (the run-time method table's guarded rows, emit_dsend_table) */
   if (any) dsend_table_cells(c, ver_cell_keep);
   for (int i = 0; any && i < c->nver_guards; i++) ver_settle_hook(c, &c->ver_guards[i]);
@@ -37512,6 +37564,7 @@ int ver_entries_demand(Compiler *c) {
         if (callbacks[i].roles & BCR_ARG) call_target(c, id, symbol, callbacks[i].name, CT_IMPLIED, NULL);
     }
   presence_readers(c, 0, pres_target, &any);   /* (an instance's presence reader, of the classes it may ask of) */
+  ver_table_words_need(c);
   ver_conversions_ask(c);
   /* A Method or UnboundMethod maker whose value is dropped (e.g. inside
      `begin; k.method(:m); rescue NameError; end`) is not visited by

@@ -15163,13 +15163,14 @@ static int emit_hash_enum_redispatch(Compiler *c, int id, const NodeTable *nt,
     view_unwind(v);
     return ok;
   }
-  if (nt_name_is(nt, id, SYM_EACH_WITH_INDEX) && nt_ref(nt, id, "block") >= 0) {
+  if ((nt_name_is(nt, id, SYM_EACH_WITH_INDEX) || (sp_streq(name, "reverse_each") && ty_is_hash(repr_as_ty(c, id)))) &&
+      nt_ref(nt, id, "block") >= 0) {
     Buf db = {0};
     emit_call(c, id, &db);
     buf_printf(b, "({ (void)(%s); ", db.p ? db.p : "0");
     free(db.p);
     view_unwind(v);
-    emit_expr(c, recv, b);   /* each_with_index returns the original Hash */
+    emit_expr(c, recv, b);   /* each_with_index and reverse_each return the original Hash */
     buf_puts(b, "; })");
   } else {
     emit_call(c, id, b);

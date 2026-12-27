@@ -21078,6 +21078,12 @@ static void emit_user_nosize_mark(Compiler *c, int id, const char *nm, int tv, i
 }
 
 
+/* Is node n a Hash, or an object of a Hash subclass (which stands on its Hash)? */
+static int hash_or_sub_node(Compiler *c, int n) {
+  if (n < 0) return 0;
+  TyKind t = repr_as_ty(c, n);
+  return ty_is_hash(t) || (ty_is_object(t) && comp_ary_is_hash(c, ty_object_class(t)));
+}
 /* A blockless iterator answers an external Enumerator rather than iterating:
    the wrappers for each, reverse_each, each_with_index, each_index, each_char,
    each_line, each_slice, each_cons, cycle, slice_before/after, the two hash
@@ -21234,7 +21240,10 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
     if (sp_streq(name, "each_entry")) {
       int te = ++g_tmp;
       buf_printf(b, "({ sp_Enumerator *_t%d = sp_enum_ary_each(", te);
-      emit_enum_maker_source(c, recv, b);
+      /* (an object of a Hash subclass, behind its to_a hop, is walked as the Hash it is) */
+      if (nt_kind(nt, recv) == NK_CallNode && nt_int(nt, recv, "made_to_a", 0) && hash_or_sub_node(c, nt_ref(nt, recv, "receiver")))
+        emit_boxed(c, nt_ref(nt, recv, "receiver"), b);
+      else emit_enum_maker_source(c, recv, b);
       buf_printf(b, ", 0); _t%d->meth = SPL(\"each_entry\"); _t%d; })", te, te);
       return 1;
     }
@@ -21374,7 +21383,7 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
   if (recv >= 0 && argc == 1 && nt_ref(nt, id, "block") < 0 && is_each_window(name) &&
       nt_kind(nt, recv) == NK_CallNode && nt_int(nt, recv, "made_to_a", 0) &&
       nt_name_is(nt, recv, SYM_TO_A) &&
-      nt_ref(nt, recv, "receiver") >= 0 && ty_is_hash(repr_as_ty(c, nt_ref(nt, recv, "receiver")))) {
+      hash_or_sub_node(c, nt_ref(nt, recv, "receiver"))) {
     int th = ++g_tmp, te = ++g_tmp;
     buf_puts(b, "({ "); emit_root_boxed_node(c, nt_ref(nt, recv, "receiver"), th, " ", b);
     buf_printf(b, "sp_Enumerator *_t%d = sp_Enumerator_new_%s(_t%d, ", te, sp_streq(name, "each_slice") ? "slices" : "cons", th);

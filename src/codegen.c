@@ -30214,8 +30214,9 @@ static void reject_range_rational_bound(Compiler *c) {
 
 /* IO#gets and IO#readline set $_ in CRuby. desugar_gets_sets_lastline
    writes it for the calls it can type in a method that reads $_ (marked
-   sets_lastline); one there it declined -- a receiver it could not type, or
-   one of several classes, one of which has a gets of its own -- would leave
+   sets_lastline); one there it declined -- a receiver it could not type, or a
+   readline of one that may be of a class with a gets of its own and the
+   builtin readline (ll_split_by_owner) -- would leave
    $_ nil, or a line some other write left, where CRuby reads the line just
    read when an IO or StringIO answers. Such a gets is refused, as a bare
    gets in such a program keeps its NameError (comp_bare_gets_is_argf). A

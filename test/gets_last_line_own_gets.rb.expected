@@ -1,0 +1,26 @@
+["a\n", "a\n"]
+[nil, nil]
+["q", "before"]
+["s", "before"]
+["UP\n", "before"]
+["a\n", "a\n"]
+["q", "before"]
+["UP\n", "before"]
+"end of file reached"
+["c", "c"]
+["e", nil]
+"2\n"
+"before"
+["1\n", "2\n"]
+[nil, nil]
+"o\n"
+nil
+2
+["io\n", "io\n"]
+["a\n", "a\n"]
+["b\n", "b\n"]
+["q", "before"]
+["r", "before"]
+["a,", "a,"]
+"l\n"
+nil

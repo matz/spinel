@@ -22923,6 +22923,7 @@ static int cplan_computed_ivar_get(Compiler *c, int id, const char *name) {
 enum {
   LX_NONE,          /* the call is the builtin's, whatever the program defines */
   LX_NAME,          /* a method of the name anywhere in the program */
+  LX_SELF_NAME,     /* one the call's self answers with, where the def says what that is, or as LX_NAME */
   LX_RECV_CMETHOD,  /* a class method of the name in the constant receiver's chain */
   LX_BINDING,       /* the call plan binds the call to a user method */
 };
@@ -22931,6 +22932,13 @@ static int limit_exempt(Compiler *c, int id, int lx) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   switch (lx) {
+  case LX_SELF_NAME: {
+    /* (in a class method self is the class: a method of the name in another class, or an instance's, is not the call's) */
+    const Scope *s = comp_scope_of(c, id);
+    if (s && s->is_cmethod && s->class_id >= 0 && s->class_id < c->nclasses)
+      return call_target(c, id, s->class_id, name, CT_CMETHOD, NULL) >= 0;
+    return diag_user_defines(c, id, name);
+  }
   case LX_NAME:
     /* a `refine` with no receiver that runs on main is no Module#refine (main has none: NoMethodError), as
        scan_prologue_features reads it: the limit is for a refine a module can run */
@@ -23871,7 +23879,7 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
                "class's ancestry has no version for it yet. Write `%s M` inside `class K ... end` instead "
                "(see docs/limitations.md)", name, name);
     why = buf;
-    *lx = LX_NAME;
+    *lx = LX_SELF_NAME;
   }
 
   if (!why) { *stop = 0; return NULL; }

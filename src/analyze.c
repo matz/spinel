@@ -57792,6 +57792,11 @@ static int send_decl_quiet(const NodeTable *nt, int n, const char *rest, int dep
       int rv = nt_ref(nt, n, "receiver");
       if (calls[i].on_rest && (!rest || rv < 0 || nt_kind(nt, rv) != NK_LocalVariableReadNode ||
                                !nt_str(nt, rv, "name") || !sp_streq(nt_str(nt, rv, "name"), rest))) return 0;
+      if (calls[i].on_rest) {   /* (an index or count other than an Integer literal may run its to_int) */
+        int an = 0;
+        const int *av = nt_call_args(nt, n, &an);
+        for (int j = 0; j < an; j++) if (nt_kind(nt, av[j]) != NK_IntegerNode) return 0;
+      }
       if (!calls[i].on_rest && rv >= 0 && (sp_streq(cn, "puts") || sp_streq(cn, "print") || sp_streq(cn, "p"))) return 0;
       break;
     }
@@ -57805,6 +57810,7 @@ static int send_decl_quiet(const NodeTable *nt, int n, const char *rest, int dep
 }
 /* Is the def or block with parameters ps and body bd surely quiet (send_decl_quiet)? */
 static int send_decl_quiet_body(const NodeTable *nt, int ps, int bd) {
+  if (send_decl_bindings(nt, "method_missing")) return 0;   /* (any call may reach a method_missing that hands on) */
   int r = ps >= 0 ? nt_ref(nt, ps, "rest") : -1;
   const char *rest = r >= 0 && nt_kind(nt, r) == NK_RestParameterNode ? nt_str(nt, r, "name") : NULL;
   return send_decl_quiet(nt, ps, rest, 0) && send_decl_quiet(nt, bd, rest, 0);
@@ -57901,6 +57907,7 @@ static int send_decl_root_has(const NodeTable *nt, const char *nm, int at, int i
       } else if (k == NK_CallNode && nt_str(nt, x, "name") &&
                  send_decl_root_of(nt, nt_paren_single(nt, nt_ref(nt, x, "receiver")), is_mod) && qc_written_before(nt, x, at)) {
         const char *cn = nt_str(nt, x, "name");
+        if (send_decl_bindings(nt, cn)) continue;   /* (the program's own class_eval or define_method may not run the block) */
         if (sp_streq(cn, "define_method") && send_decl_define_method_gives(nt, x, nm)) return 1;
         int bl = nt_ref(nt, x, "block");
         if ((sp_streq(cn, "class_eval") || sp_streq(cn, "module_eval") || sp_streq(cn, "class_exec") ||
@@ -57912,9 +57919,11 @@ static int send_decl_root_has(const NodeTable *nt, const char *nm, int at, int i
       const int *bs = nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
       for (int j = 0; j < bn; j++) {
         int y = bs[j];
+        NodeKind yk = nt_kind(nt, y);
+        if (yk == NK_NextNode || yk == NK_BreakNode || yk == NK_ReturnNode) break;   /* (what follows never runs) */
         if (send_decl_gives(nt, y, nm, at)) return 1;
         if (nt_kind(nt, y) == NK_CallNode && nt_ref(nt, y, "receiver") < 0 && nt_str(nt, y, "name") &&
-            sp_streq(nt_str(nt, y, "name"), "define_method") && qc_written_before(nt, y, at) &&
+            sp_streq(nt_str(nt, y, "name"), "define_method") && !send_decl_bindings(nt, "define_method") && qc_written_before(nt, y, at) &&
             send_decl_define_method_gives(nt, y, nm)) return 1;
       }
     }

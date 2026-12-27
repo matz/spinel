@@ -3641,9 +3641,11 @@ static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
     return;
   }
   case RK_VOBJ:
-    /* a value-type object is never NULL and is not a pointer */
+    /* a value-type object is never NULL and is not a pointer, but for the self
+       of its initialize */
     buf_printf(b, "sp_box_vobj_%s(", c->classes[ty_object_class(t)].c_name);
-    emit_expr(c, node, b);
+    if (nt_kind(c->nt, node) == NK_SelfNode && self_is_vptr(c, ty_object_class(t), g_cg.self.self)) buf_printf(b, "*%s", g_cg.self.self);
+    else emit_expr(c, node, b);
     buf_puts(b, ")");
     RC(RF_VOBJ, RW_NONE);
     return;
@@ -22076,7 +22078,10 @@ static void emit_struct_super_spread(Compiler *c, ClassInfo *cls, const int *arg
    super into Object's (boxed-self) method hands on. */
 void emit_reopen_self_boxed(Compiler *c, Scope *s, Buf *b) {
   if (s->is_cmethod) { emit_boxed_text(c, TY_CLASS, g_cg.self.self, b); return; }
-  emit_class_self_boxed(c, s->class_id, (int)(s - c->scopes), g_cg.self.self, b);
+  char v[SP_NAMES_BUF];
+  int held = self_is_vptr(c, s->class_id, g_cg.self.self);
+  if (held) snprintf(v, sizeof v, "(*%s)", g_cg.self.self);
+  emit_class_self_boxed(c, s->class_id, (int)(s - c->scopes), held ? v : g_cg.self.self, b);
 }
 /* The same for the self `self` of class cls's instance method mi (-1: any that takes it as they all do) */
 void emit_class_self_boxed(Compiler *c, int cls, int mi, const char *self, Buf *b) {

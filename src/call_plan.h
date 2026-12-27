@@ -2629,7 +2629,7 @@ void pa_report(void);
    (analyze_nil.c) alone; pure. A receiver qualifies when it is a typed
    pointer of a String, an Array, a Hash, an IO or a Method, and the fact says it may
    be nil from a nil the program writes (NFW_NIL, NFW_NO_ELSE,
-   NFW_SAFE_NAV, NFW_UNSET). An ivar keeps ivar_nil_recv_guard's policy;
+   NFW_SAFE_NAV, NFW_UNSET). An ivar keeps cplan_ivar_nil_recv_guard's policy;
    a local or a global qualifies when its slot holds the pointer or a
    shared String's handle, where the test reads it. Inside the call's own
    emission the receiver is seen as tested (Repr.nil_tested, a view), so
@@ -4424,5 +4424,12 @@ int cplan_core_aref_class_valued(Compiler *c);
 /* Leading statement count of block `body` that belongs to parameter setup
    (`bp_rebind`, `destr_splice`, `bs_prologue`) and must be skipped on `redo`. */
 int cplan_block_param_rebind_len(const NodeTable *nt, int body);
+
+/* Layer 1 ivar/receiver nil-guard policy: whether call id requires a nil
+   guard on its ivar (or parenthesized-ivar) receiver under the release/debug
+   policy, and whether that receiver must be evaluated once into a temp. */
+int cplan_ivar_nil_recv_guard(Compiler *c, int id, int *recv_out);
+int cplan_nil_recv_guard(Compiler *c, int id, int *recv_out);
+int cplan_nil_guard_reads_once(const NodeTable *nt, int grecv);
 
 #endif

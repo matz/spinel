@@ -2084,6 +2084,15 @@ void emit_array_entry(Buf *b, const char *k, const char *op);
 void emit_hash_entry(Buf *b, TyKind hrt, const char *op);
 void emit_kind_push(Compiler *c, Buf *b, const char *k, int t, const char *text);
 void emit_array_push_call(Buf *b, ArrayPushPlan p, const char *recv, const char *value);
+typedef struct {
+  const char *recv_bytes;
+  const char *recv_handle;
+  const char *arr_cname;
+  const char *hash_cname;
+  const char *args[2];
+} BopPlainArgs;
+void bop_emit_plain_template(const BuiltinOp *row, const BopPlainArgs *a,
+                             int want_handle, Buf *b);
 void bop_emit_zero_template(const BuiltinOp *row, const char *recv_bytes,
                             const char *recv_handle, int want_handle, Buf *b);
 void emit_array_push_arg(Compiler *c, Buf *b, TyKind rt, const char *recv, int arg);
@@ -2446,12 +2455,8 @@ int cvar_may_be_unset(Compiler *c, const char *nm);
 int cvar_read_checked(Compiler *c, int id, const char *nm);   /* ...and does read id of it check? */
 int cvar_may_be_missing(Compiler *c, const char *nm);
 void emit_cvar_undeclared_raise(Compiler *c, int id, const HolderRef *h, Buf *b);   /* NameError for a read of an undeclared class variable, valued as the read's dead tail */
-int ivar_nil_recv_guard(Compiler *c, int id, int *recv_out);
-/* May a write of the program leave class cid's ivar ivn nil (a nil, a value that may be nil, instance_variable_set)? */
-int ivar_any_write_may_nil(Compiler *c, int cid, const char *ivn);
-int ivar_nil_guard_policy(Compiler *c, int id, int *recv_out);
-/* the same for any receiver the call guards: an ivar as above, or a param or
-   local that can hold nil (codegen_call.c) */
+/* Codegen wrapper around cplan_nil_recv_guard that skips calls already
+   guarded via g_cg.fn.ivar_nil_guarded_id (codegen_call_nil.c). */
 int nil_recv_guard(Compiler *c, int id, int *recv_out);
 int nil_guard_reads_once(const NodeTable *nt, int grecv);
 int emit_held_nil_guard(Compiler *c, int id, int th, Buf *b);

@@ -493,6 +493,364 @@ static void emit_file_write_head(Compiler *c, const char *fn, const int *argv, B
   buf_printf(b, "%s(", fn); emit_path_expr(c, argv[0], b); buf_puts(b, ", "); emit_to_s_expr(c, argv[1], b);
 }
 
+static void emit_file_default_val(Compiler *c, Repr rr, TyKind res, Buf *b) {
+  if (rr.kind == RK_BOXED) buf_puts(b, "sp_box_nil()");
+  else buf_puts(b, default_value_from_compiler(c, res));
+}
+
+/* Evaluate, GC-root, and sp_file_path_check argv[first..argc) into `<pfx>_<td>_<k>`. */
+static void emit_file_checked_paths(Compiler *c, const int *argv, int first, int argc,
+                                    const char *pfx, int td, Buf *b) {
+  for (int k = first; k < argc; k++) {
+    char vn[32];
+    snprintf(vn, sizeof vn, "%s_%d_%d", pfx, td, k);
+    buf_printf(b, "const char *%s = ", vn); emit_path_expr(c, argv[k], b);
+    buf_puts(b, "; "); emit_gc_root_var(c, TY_STRING, vn, b); buf_puts(b, " ");
+  }
+  for (int k = first; k < argc; k++) buf_printf(b, "sp_file_path_check(%s_%d_%d); ", pfx, td, k);
+}
+
+static int emit_file_read_arm(Compiler *c, int id, const NodeTable *nt, int is_bin,
+                              int argc, const int *argv, Buf *b) {
+  int read_bin = 0, read_utf8 = 0;
+  if (!is_bin && argc >= 2 && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode) {
+    int enc = kwh_read_encoding(nt, argv[argc - 1]);
+    if (enc == KWH_ENC_NONE) {
+      unsupported_feature(c, id, "File.read with options other than an "
+                          "encoding (UTF-8 or BINARY) is not supported");
+      buf_puts(b, "\"\"");
+      return 1;
+    }
+    read_bin = enc == KWH_ENC_BINARY;
+    read_utf8 = enc == KWH_ENC_UTF8;
+    argc--;
+  }
+  int bin_r = is_bin || read_bin;
+  if (argc == 1) {
+    const EmbedFile *emb = embed_for_read(c, argv[0]);
+    if (emb) {
+      buf_puts(b, "({ const char *_data = sp_str_from_bytes(\"");
+      emit_c_escaped_n(b, emb->data, emb->size);
+      buf_printf(b, "\", %zu); ", emb->size);
+      if (bin_r) buf_puts(b, "sp_str_as_binary(_data); })");
+      else if (read_utf8) buf_puts(b, "_data; })");
+      else buf_puts(b, "sp_enc_default_ext_bin ? sp_str_as_binary(_data) : _data; })");
+      return 1;
+    }
+    if (bin_r) buf_puts(b, "sp_str_as_binary(");
+    else if (read_utf8) buf_puts(b, "sp_str_as_text(");
+    buf_puts(b, "sp_file_read("); emit_path_expr(c, argv[0], b); buf_puts(b, ")");
+    if (bin_r || read_utf8) buf_puts(b, ")");
+    return 1;
+  }
+  if (argc != 2 && argc != 3) return 0;
+
+  int tp = ++g_tmp, tl = ++g_tmp, to = ++g_tmp, tr = ++g_tmp;
+  if (bin_r) buf_puts(b, "sp_str_as_binary(");
+  buf_printf(b, "({ const char *_t%d = ", tp); emit_path_expr(c, argv[0], b);
+  buf_puts(b, "; "); emit_gc_root_tmp(c, TY_STRING, tp, b); buf_puts(b, " ");
+  TyKind lt = repr_as_ty(c, argv[1]);
+  const char *lbad = conv_wrong_cls_name(lt);
+  if (lt == TY_BOOL || (lbad && !ty_is_numeric(lt))) {
+    int bin_m = is_bin;
+    if (bin_m) buf_printf(b, "sp_file_read_open_check(_t%d); ", tp);
+    if (argc == 3) {
+      buf_printf(b, "sp_int _t%d = ", to);
+      TyKind ot = repr_as_ty(c, argv[2]);
+      if (bin_m && ty_is_string(ot)) {
+        buf_puts(b, "({ (void)("); emit_expr_for_effect(c, argv[2], b);
+        buf_puts(b, "); sp_raise_cls(\"TypeError\", \"no implicit conversion from string\"); (sp_int)0; })");
+      } else if (bin_m) {
+        emit_int_expr_offt(c, argv[2], b);
+      } else {
+        emit_int_expr(c, argv[2], b);
+      }
+      buf_printf(b, "; sp_file_read_offset_check(_t%d, _t%d, %d); ", tp, to, bin_m);
+    }
+    if (!bin_m) buf_printf(b, "sp_file_read_open_check(_t%d); ", tp);
+    buf_printf(b, "sp_oint _t%d = sp_oint_of(", tl);
+    emit_int_expr(c, argv[1], b);
+    buf_printf(b, "); (void)_t%d; (const char *)0; })", tl);
+    if (bin_r) buf_puts(b, ")");
+    return 1;
+  }
+  buf_printf(b, "sp_oint _t%d = ", tl);
+  if (lt == TY_POLY || ty_is_array(lt) || ty_is_hash(lt) || is_empty_array_lit(c->nt, argv[1])) {
+    int tv = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, argv[1], b);
+    buf_printf(b, "; _t%d.tag == SP_TAG_NIL ? sp_oint_nil() : _t%d.tag == SP_TAG_INT ? sp_oint_of(_t%d.v.i)"
+                  " : _t%d.tag == SP_TAG_FLT ? sp_oint_of(sp_poly_arg_int_chk(_t%d))"
+                  " : (sp_file_read_open_check(_t%d), sp_oint_of(sp_poly_arg_int_chk(_t%d))); })",
+               tv, tv, tv, tv, tv, tp, tv);
+  } else {
+    emit_oint_expr(c, argv[1], TY_INT, b);
+  }
+  TyKind ot = argc == 3 ? repr_as_ty(c, argv[2]) : TY_INT;
+  if (argc == 3 && (ot == TY_NIL || ot == TY_POLY || (ot == TY_INT && repr_opt_producer(c, argv[2])))) {
+    buf_printf(b, "; sp_oint _t%d = ", to); emit_oint_expr(c, argv[2], TY_INT, b);
+    buf_printf(b, "; const char *_t%d = _t%d.nil ? sp_file_read_o(_t%d, _t%d) : sp_file_read_at_o(_t%d, _t%d, _t%d.v); ",
+               tr, to, tp, tl, tp, tl, to);
+  } else if (argc == 3) {
+    buf_printf(b, "; sp_int _t%d = ", to); emit_int_expr(c, argv[2], b);
+    buf_printf(b, "; const char *_t%d = sp_file_read_at_o(_t%d, _t%d, _t%d); ", tr, tp, tl, to);
+  } else {
+    buf_printf(b, "; const char *_t%d = sp_file_read_o(_t%d, _t%d); ", tr, tp, tl);
+  }
+  if (read_utf8 && !bin_r) buf_printf(b, "_t%d.nil ? sp_str_as_text(_t%d) : _t%d; })", tl, tr, tr);
+  else buf_printf(b, "_t%d; })", tr);
+  if (bin_r) buf_puts(b, ")");
+  return 1;
+}
+
+static int emit_file_chown_chmod_arm(Compiler *c, const NodeTable *nt, const char *fn,
+                                     int ids, int argc, const int *argv, Buf *b) {
+  for (int k = 0; k < argc; k++) if (nt_kind(nt, argv[k]) == NK_SplatNode) return 0;
+  int td = ++g_tmp;
+  buf_puts(b, "({ ");
+  for (int k = 0; k < ids; k++) {
+    buf_printf(b, "sp_int _id_%d_%d = ", td, k);
+    if (ids == 2) emit_chown_id(c, argv[k], b); else emit_int_expr(c, argv[k], b);
+    buf_puts(b, "; ");
+  }
+  emit_file_checked_paths(c, argv, ids, argc, "_path", td, b);
+  for (int k = ids; k < argc; k++) {
+    if (ids == 2) buf_printf(b, "%s(_path_%d_%d, _id_%d_0, _id_%d_1); ", fn, td, k, td, td);
+    else buf_printf(b, "%s(_id_%d_0, _path_%d_%d); ", fn, td, td, k);
+  }
+  buf_printf(b, "(sp_int)%d; })", argc - ids);
+  return 1;
+}
+
+static int emit_file_write_arm(Compiler *c, int id, const NodeTable *nt, int argc, const int *argv, Buf *b) {
+  if ((argc == 3 || argc == 4) && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode) {
+    int kwh = argv[argc - 1];
+    int en = 0; const int *els = nt_arr(nt, kwh, "elements", &en);
+    int mv = -1, pv = -1;
+    for (int i = 0; i < en; i++) {
+      int k = nt_kind(nt, els[i]) == NK_AssocNode ? nt_ref(nt, els[i], "key") : -1;
+      int v = k >= 0 ? nt_ref(nt, els[i], "value") : -1;
+      const char *kn = k >= 0 && nt_kind(nt, k) == NK_SymbolNode ? nt_str(nt, k, "value") : NULL;
+      if (kn && sp_streq(kn, "mode")) mv = v;
+      else if (kn && sp_streq(kn, "perm")) pv = v;
+      else if (!kn || !(sp_streq(kn, "encoding") || sp_streq(kn, "external_encoding") ||
+                        sp_streq(kn, "internal_encoding")) ||
+               kwh_enc_value(nt, v) == KWH_ENC_NONE) {
+        unsupported_feature(c, id, "File.write with options other than mode:, perm: "
+                            "and an encoding (UTF-8 or BINARY) is not supported");
+      }
+    }
+    int nil_off = argc == 4 && repr_as_ty(c, argv[2]) == TY_NIL;
+    if (argc == 4 && !nil_off) {
+      if (mv >= 0 || pv >= 0)
+        unsupported_feature(c, id, "File.write with an offset and mode: or perm: is not supported");
+      emit_file_write_head(c, "sp_file_write_at", argv, b); buf_puts(b, ", ");
+      emit_int_expr(c, argv[2], b); buf_puts(b, ")");
+      return 1;
+    }
+    if (nil_off) { buf_puts(b, "({ (void)("); emit_expr_for_effect(c, argv[2], b); buf_puts(b, "); "); }
+    if (pv >= 0) {
+      emit_file_write_head(c, "sp_file_write_perm", argv, b); buf_puts(b, ", ");
+      if (mv >= 0) emit_str_expr(c, mv, b); else buf_puts(b, "\"w\"");
+      buf_puts(b, ", ");
+      if (repr_as_ty(c, pv) == TY_NIL) { buf_puts(b, "({ (void)("); emit_expr_for_effect(c, pv, b); buf_puts(b, "); sp_oint_nil(); })"); }
+      else if (yield_site_type(c, pv) == TY_POLY) { buf_puts(b, "sp_poly_arg_perm("); emit_expr(c, pv, b); buf_puts(b, ")"); }
+      else emit_oint_expr(c, pv, TY_INT, b);
+      buf_puts(b, ")");
+    } else if (mv >= 0) {
+      emit_file_write_head(c, "sp_file_write_mode", argv, b); buf_puts(b, ", ");
+      emit_str_expr(c, mv, b); buf_puts(b, ")");
+    } else {
+      emit_file_write_head(c, "sp_file_write", argv, b); buf_puts(b, ")");
+    }
+    if (nil_off) buf_puts(b, "; })");
+    return 1;
+  }
+  if (argc == 3) {
+    if (repr_as_ty(c, argv[2]) == TY_NIL) {
+      buf_puts(b, "({ (void)("); emit_expr_for_effect(c, argv[2], b);
+      buf_puts(b, "); "); emit_file_write_head(c, "sp_file_write", argv, b); buf_puts(b, "); })");
+      return 1;
+    }
+    emit_file_write_head(c, "sp_file_write_at", argv, b); buf_puts(b, ", ");
+    emit_int_expr(c, argv[2], b); buf_puts(b, ")");
+    return 1;
+  }
+  if (argc == 2) {
+    emit_file_write_head(c, "sp_file_write", argv, b); buf_puts(b, ")");
+    return 1;
+  }
+  return 0;
+}
+
+static int emit_file_delete_arm(Compiler *c, const NodeTable *nt, int rcore, int argc, const int *argv, Buf *b) {
+  if (argc == 0 && rcore != CORE_FILE) return 0;
+  if (argc == 1 && nt_kind(nt, argv[0]) == NK_SplatNode) {
+    buf_puts(b, "sp_file_delete_splat("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+    return 1;
+  }
+  if (argc == 1) {
+    buf_puts(b, "({ sp_file_delete("); emit_path_expr(c, argv[0], b);
+    buf_puts(b, "); (sp_int)1; })");
+    return 1;
+  }
+  int td = ++g_tmp;
+  buf_puts(b, "({ ");
+  emit_file_checked_paths(c, argv, 0, argc, "_del", td, b);
+  for (int k = 0; k < argc; k++) buf_printf(b, "sp_file_delete(_del_%d_%d); ", td, k);
+  buf_printf(b, "(sp_int)%d; })", argc);
+  return 1;
+}
+
+static void emit_file_readlines_arm(Compiler *c, const NodeTable *nt, int argc, const int *argv, Buf *b) {
+  int csep = -1, pos[2], np = 0;
+  Buf chomp = {0};
+  for (int ki = 1; ki < argc; ki++) {
+    if (nt_kind(nt, argv[ki]) == NK_KeywordHashNode) {
+      int cv = struct_kwarg_value(c, argv[ki], "chomp");
+      emit_kw_flag(c, cv, &chomp);
+    } else {
+      csep = argv[ki];
+      if (np < 2) pos[np++] = argv[ki];
+    }
+  }
+  Repr csep_r = np == 1 ? repr_of(c, csep) : (Repr){0};
+  if (np == 2 || (np == 1 && (!ty_is_string(csep_r.as_ty) || csep_r.kind == RK_BOXED))) {
+    emit_io_readlines_args(c, NULL, argv[0], pos, np, chomp.p ? chomp.p : "0", b);
+    free(chomp.p); return;
+  }
+  if (csep >= 0 || (chomp.p && !sp_streq(chomp.p, "0") && !sp_streq(chomp.p, "1"))) {
+    buf_puts(b, "sp_file_readlines_sep(");
+    emit_path_expr(c, argv[0], b); buf_puts(b, ", ");
+    if (csep >= 0) emit_str_expr(c, csep, b); else buf_puts(b, g_cgp.writes_rs ? "sp_rs_default()" : "\"\\n\"");
+    buf_printf(b, ", %s)", chomp.p ? chomp.p : "0");
+    free(chomp.p); return;
+  }
+  buf_puts(b, (chomp.p && sp_streq(chomp.p, "1")) ? "sp_file_readlines_chomp(" : "sp_file_readlines(");
+  free(chomp.p);
+  emit_path_expr(c, argv[0], b); buf_puts(b, ")");
+}
+
+static void emit_file_open_block(Compiler *c, int id, const NodeTable *nt, const FileOpenSite *fo, int block, Buf *b) {
+  const char *fp = block_param_name(c, block, 0);
+  const char *frn = fp ? rename_local(fp) : NULL;
+  int bbody = nt_ref(nt, block, "body");
+  int bn = 0; const int *bb = bbody >= 0 ? nt_arr(nt, bbody, "body", &bn) : NULL;
+  Repr rr = repr_of(c, id);
+  TyKind res = rr.as_ty;
+  int rv = ++g_tmp, tf = ++g_tmp;
+  int scalar = is_scalar_ret(res) && !ty_is_nil_void_or_unknown(res);
+  int fo_ro = scalar && oint_kind(res) && repr_opt_producer(c, id);
+  buf_printf(b, "({ sp_File *_t%d = ", tf);
+  emit_file_open_enc(c, fo, b);
+  buf_puts(b, "; ");
+  emit_gc_root_tmp(c, TY_IO, tf, b); buf_puts(b, " ");
+  if (frn) {
+    buf_printf(b, "sp_File *lv_%s = _t%d; ", frn, tf);
+    emit_param_cell_publish(c, block, fp, b, 0);
+  }
+  int wrap = vp_first_jump(c->nt, bbody, VJ_BREAK | VJ_NEXT) >= 0;
+  CgLoopState sv_loop = g_cg.loop;
+  CgPre sv_pre = { g_pre, g_indent };
+  char result[32];
+  if (wrap) {
+    snprintf(result, sizeof result, "_t%d", rv);
+    if (scalar) {
+      emit_ctype(c, res, b); buf_printf(b, " %s = ", result);
+      emit_file_default_val(c, rr, res, b);
+      buf_puts(b, "; ");
+      emit_gc_root_tmp_refs(c, res, rv, b);
+    }
+    sv_loop = cg_loop_enter();
+    g_cg.loop.next_var = g_cg.loop.break_var = scalar ? result : NULL;
+    g_cg.loop.break_ty = res;
+    g_cg.loop.res_poly = rr.kind == RK_BOXED; g_cg.loop.next_ty = res; g_cg.loop.next_oint = 0;
+    g_cg.loop.brk_ser_var = NULL;
+    sv_pre = cg_pre_enter(b, 0);
+    buf_puts(b, "do { ");
+  }
+  emit_block_lead(c, bbody, bn - 1, b, 0);
+  if (bn > 0) {
+    Repr ltyr = repr_of(c, bb[bn - 1]);
+    TyKind lty = ltyr.as_ty;
+    int can_expr = !ty_is_unknown_or_void(lty) && (lty != TY_NIL || nt_kind(nt, bb[bn - 1]) == NK_NilNode);
+    if (scalar && can_expr) {
+      Buf fpre = {0}, fval = {0};
+      CgPre sv_fp = cg_pre_enter(&fpre, 0);
+      if (rr.kind == RK_BOXED && ltyr.kind != RK_BOXED) emit_boxed(c, bb[bn - 1], &fval);
+      else if (fo_ro) emit_oint_expr(c, bb[bn - 1], res, &fval);
+      else emit_expr(c, bb[bn - 1], &fval);
+      cg_pre_leave(sv_fp);
+      buf_drain_to(&fpre, b);
+      if (fo_ro && !wrap) emit_res_ctype(c, res, 1, b);
+      else if (!wrap) emit_ctype(c, res, b);
+      buf_printf(b, " _t%d = %s; ", rv, fval.p ? fval.p : "0");
+      free(fval.p);
+    } else {
+      emit_stmt(c, bb[bn - 1], b, 0);
+      if (fo_ro && !wrap) { emit_res_ctype(c, res, 1, b); buf_printf(b, " _t%d = %s; ", rv, oint_nil(res)); }
+      else if (scalar && !wrap) {
+        emit_ctype(c, res, b); buf_printf(b, " _t%d = ", rv);
+        emit_file_default_val(c, rr, res, b);
+        buf_puts(b, "; ");
+      }
+    }
+  }
+  if (wrap) {
+    buf_puts(b, "} while (0); ");
+    cg_loop_leave(sv_loop);
+    cg_pre_leave(sv_pre);
+  }
+  buf_printf(b, "sp_File_close(_t%d); ", tf);
+  if (scalar && bn > 0) buf_printf(b, "_t%d; })", rv);
+  else if (scalar) { emit_file_default_val(c, rr, res, b); buf_puts(b, "; })"); }
+  else buf_puts(b, "0; })");
+}
+
+static void emit_file_open_new_arm(Compiler *c, int id, const NodeTable *nt, const char *name,
+                                   int argc, const int *argv, Buf *b) {
+  int block = nt_ref(nt, id, "block");
+  int kwh = nt_argv_kwh(nt, argv, argc);
+  if (is_new_name(name) && block < 0 && argc >= 1 && repr_as_ty(c, argv[0]) == TY_INT) {
+    int pk = kwh >= 0 ? kwh_lookup(nt, kwh, "path") : -1;
+    int ak = kwh >= 0 ? kwh_lookup(nt, kwh, "autoclose") : -1;
+    int mk = kwh >= 0 ? kwh_lookup(nt, kwh, "mode") : -1;
+    buf_puts(b, "sp_File_for_fd_path("); emit_int_expr(c, argv[0], b); buf_puts(b, ", ");
+    if (argc >= 2 && argv[1] != kwh) emit_str_expr(c, argv[1], b);
+    else if (mk >= 0) emit_str_expr(c, mk, b);
+    else buf_puts(b, "\"\"");
+    buf_puts(b, ", ");
+    if (ak >= 0) emit_kw_flag(c, ak, b); else buf_puts(b, "1");
+    buf_puts(b, ", ");
+    if (pk >= 0) emit_str_expr(c, pk, b); else buf_puts(b, "NULL");
+    buf_puts(b, ")");
+    return;
+  }
+  FileOpenSite fo = { .path = argv[0], .enc_lit = KWH_ENC_NONE, .enc_rt = -1 };
+  int kw_mode = -1;
+  if (argc >= 2 && kwh >= 0) {
+    int ev = kwh_lookup(nt, kwh, "external_encoding");
+    if (ev < 0 && kwh_lookup(nt, kwh, "internal_encoding") < 0) ev = kwh_lookup(nt, kwh, "encoding");
+    fo.enc_lit = kwh_enc_value(nt, ev);
+    NodeKind evk = ev >= 0 ? nt_kind(nt, ev) : NK_ProgramNode;
+    if (!fo.enc_lit && (repr_var_read_kind(evk) || evk == NK_StringNode)) fo.enc_rt = ev;
+    kw_mode = struct_kwarg_value(c, kwh, "mode");
+  }
+  int mnode = kw_mode >= 0 ? kw_mode : argc >= 2 ? argv[1] : -1;
+  fo.mode = mnode;
+  fo.str_mode = kw_mode >= 0 ? kw_mode : argc >= 2 && nt_kind(nt, argv[1]) != NK_KeywordHashNode ? argv[1] : -1;
+  Repr mr = mnode >= 0 ? repr_of(c, mnode) : (Repr){0};
+  TyKind mt = mr.as_ty;
+  fo.int_mode = mnode >= 0 && (mt == TY_INT || obj_conv_method(c, mnode, mt, "to_int", TY_INT, NULL) >= 0);
+  int perm = kwh >= 0 ? struct_kwarg_value(c, kwh, "perm") : -1;
+  if (perm < 0 && kw_mode < 0 && argc >= 3 && nt_kind(nt, argv[2]) != NK_KeywordHashNode)
+    perm = argv[2];
+  if (perm >= 0 && repr_as_ty(c, perm) == TY_NIL) perm = -1;
+  fo.perm = perm;
+  fo.poly_mode = mnode >= 0 && !fo.int_mode && mr.kind == RK_BOXED;
+  if (block < 0 || is_new_name(name)) { emit_file_open_enc(c, &fo, b); return; }
+  emit_file_open_block(c, id, nt, &fo, block, b);
+}
+
 static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int rcore, int argc, const int *argv) {
   enum {
     FOP_BASENAME2 = MOD_OP_BASE, FOP_READ, FOP_PIPE_P, FOP_REALDIRPATH2, FOP_PATH_ID,
@@ -501,8 +859,6 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     FOP_DELETE, FOP_RENAME, FOP_JOIN, FOP_READLINES
   };
   static const ModArm k_file_arms[] = {
-    /* 1-arg path -> runtime helper (emit_path_expr coerces poly / nullable-string
-       paths and invokes #to_path on user objects, #3262, #2775, #2774, #3005) */
     {"basename", MOD_PATH1, 1, 1, "sp_file_basename", 0}, {"dirname", MOD_PATH1, 1, 1, "sp_file_dirname", 0},
     {"extname", MOD_PATH1, 1, 1, "sp_file_extname", 0}, {"ftype", MOD_PATH1, 1, 1, "sp_file_ftype", 0},
     {"writable?", MOD_PATH1, 1, 1, "sp_file_writable", 0}, {"executable?", MOD_PATH1, 1, 1, "sp_file_executable", 0},
@@ -522,10 +878,8 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     {"chardev?", MOD_PATH1, 1, 1, "sp_file_chardev", 0}, {"world_readable?", MOD_PATH1, 1, 1, "sp_file_world_readable", 0},
     {"world_writable?", MOD_PATH1, 1, 1, "sp_file_world_writable", 0}, {"readlink", MOD_PATH1, 1, 1, "sp_file_readlink", 0},
     {"mtime", MOD_PATH1, 1, 1, "sp_file_mtime", 0}, {"size", MOD_PATH1, 1, 1, "sp_file_size", 0},
-    /* 2-arg (path, path) -> runtime helper */
     {"identical?", MOD_IDENTICAL, 2, 2, "sp_file_identical", 0}, {"symlink", MOD_PATH2, 2, 2, "sp_file_do_symlink", 0},
     {"link", MOD_PATH2, 2, 2, "sp_file_do_link", 0},
-    /* specialized arms */
     {"basename", FOP_BASENAME2, 2, 2, NULL, 0}, {"read", FOP_READ, 1, -1, NULL, 0},
     {"binread", FOP_READ, 1, 3, NULL, 1}, {"pipe?", FOP_PIPE_P, 1, 1, NULL, 0},
     {"realdirpath", FOP_REALDIRPATH2, 2, 2, NULL, 0}, {"path", FOP_PATH_ID, 1, 1, NULL, 0},
@@ -541,546 +895,114 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     {"rename", FOP_RENAME, 2, 2, NULL, 0}, {"join", FOP_JOIN, 0, -1, NULL, 0},
     {"readlines", FOP_READLINES, 1, -1, NULL, 0},
   };
-  {
-    const ModArm *arm = MOD_ARM_FIND(k_file_arms, name, argc);
-    if (arm) {
-      if (emit_mod_simple_arm(c, arm, argv, b)) return 1;
-      switch (arm->op) {
-      case FOP_BASENAME2:
-        buf_puts(b, "sp_file_basename2("); emit_path_expr(c, argv[0], b); buf_puts(b, ", ");
-        emit_str_expr(c, argv[1], b); buf_puts(b, ")"); return 1;
-      case FOP_READ: {
-        int is_bin = arm->flag;
-        int read_bin = 0, read_utf8 = 0;
-        if (!is_bin && argc >= 2 && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode) {
-          int enc = kwh_read_encoding(nt, argv[argc - 1]);
-          if (enc == KWH_ENC_NONE) {
-            unsupported_feature(c, id, "File.read with options other than an "
-                                "encoding (UTF-8 or BINARY) is not supported");
-            buf_puts(b, "\"\"");
-            return 1;
-          }
-          read_bin = enc == KWH_ENC_BINARY;
-          read_utf8 = enc == KWH_ENC_UTF8;
-          argc--;
-        }
-        if (argc == 1) {
-          /* binread answers BYTES (CRuby names them ASCII-8BIT); read answers text */
-          int bin_r = is_bin || read_bin;
-          const EmbedFile *emb = embed_for_read(c, argv[0]);
-          if (emb) {
-            /* Each read returns a fresh String, including for empty files. */
-            buf_puts(b, "({ const char *_data = sp_str_from_bytes(\"");
-            emit_c_escaped_n(b, emb->data, emb->size);
-            buf_printf(b, "\", %zu); ", emb->size);
-            if (bin_r) buf_puts(b, "sp_str_as_binary(_data); })");
-            else if (read_utf8) buf_puts(b, "_data; })");
-            else buf_puts(b, "sp_enc_default_ext_bin ? sp_str_as_binary(_data) : _data; })");
-            return 1;
-          }
-          /* an encoding: of UTF-8 is that whatever Encoding.default_external is */
-          if (bin_r) buf_puts(b, "sp_str_as_binary(");
-          else if (read_utf8) buf_puts(b, "sp_str_as_text(");
-          buf_puts(b, "sp_file_read("); emit_path_expr(c, argv[0], b); buf_puts(b, ")");
-          if (bin_r || read_utf8) buf_puts(b, ")");
-          return 1;
-        }
-        /* File.read(path, length) -> the first length bytes (#2776), and
-           File.read(path, length, offset) -> length bytes from offset; a nil
-           length is "the rest of the file", as CRuby. The arguments are
-           evaluated into temporaries in source order: C leaves the order of
-           a call's arguments unspecified. */
-        if (argc == 2 || argc == 3) {
-          int bin_r = is_bin || read_bin;
-          int tp = ++g_tmp, tl = ++g_tmp, to = ++g_tmp, tr = ++g_tmp;
-          if (bin_r) buf_puts(b, "sp_str_as_binary(");
-          buf_printf(b, "({ const char *_t%d = ", tp); emit_path_expr(c, argv[0], b);
-          /* a length of a kind no Integer converts from (a String buffer handed
-             to IO.read, as an `io.read(n, buf)` on a receiver that may be the
-             class IO compiles) raises as the Integer slot does, where CRuby
-             converts it: after the offset and after the file is opened */
-          TyKind lt = repr_as_ty(c, argv[1]);
-          const char *lbad = conv_wrong_cls_name(lt);
-          if (lt == TY_BOOL || (lbad && !ty_is_numeric(lt))) {
-            /* read converts and checks the offset, then opens; binread opens,
-               then converts the offset and seeks to it (EINVAL for a negative
-               one); both convert the length last */
-            int bin_m = is_bin;
-            buf_printf(b, "; SP_GC_ROOT_STR(_t%d); ", tp);
-            if (bin_m) buf_printf(b, "sp_file_read_open_check(_t%d); ", tp);
-            if (argc == 3) {
-              buf_printf(b, "sp_int _t%d = ", to);
-              TyKind ot = repr_as_ty(c, argv[2]);
-              if (bin_m && (ty_is_string(ot))) {
-                buf_puts(b, "({ (void)("); emit_expr_for_effect(c, argv[2], b);
-                buf_puts(b, "); sp_raise_cls(\"TypeError\", \"no implicit conversion from string\"); (sp_int)0; })");
-              }
-              else if (bin_m) emit_int_expr_offt(c, argv[2], b);
-              else emit_int_expr(c, argv[2], b);
-              buf_printf(b, "; sp_file_read_offset_check(_t%d, _t%d, %d); ", tp, to, bin_m);
-            }
-            if (!bin_m) buf_printf(b, "sp_file_read_open_check(_t%d); ", tp);
-            buf_printf(b, "sp_oint _t%d = sp_oint_of(", tl);
-            emit_int_expr(c, argv[1], b);
-            buf_printf(b, "); (void)_t%d; (const char *)0; })", tl);
-            if (bin_r) buf_puts(b, ")");
-            return 1;
-          }
-          buf_printf(b, "; SP_GC_ROOT_STR(_t%d); sp_oint _t%d = ", tp, tl);
-          if (lt == TY_POLY || ty_is_array(lt) || ty_is_hash(lt) || is_empty_array_lit(c->nt, argv[1])) {
-            /* a boxed length, or a list (`one.read(input, [])` on a receiver
-               that may be the class File): nil reads the rest, an Integer is the length, and
-               anything else raises as the Integer slot does (a numeric String
-               too), after the open as CRuby converts it */
-            int tv = ++g_tmp;
-            buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, argv[1], b);
-            /* (a Float converts, so the read itself opens the file once; only a length that will be
-               rejected opens it first, for the missing file's error) */
-            buf_printf(b, "; _t%d.tag == SP_TAG_NIL ? sp_oint_nil() : _t%d.tag == SP_TAG_INT ? sp_oint_of(_t%d.v.i)"
-                          " : _t%d.tag == SP_TAG_FLT ? sp_oint_of(sp_poly_arg_int_chk(_t%d))"
-                          " : (sp_file_read_open_check(_t%d), sp_oint_of(sp_poly_arg_int_chk(_t%d))); })",
-                       tv, tv, tv, tv, tv, tp, tv);
-          }
-          else emit_oint_expr(c, argv[1], TY_INT, b);
-          TyKind ot = argc == 3 ? repr_as_ty(c, argv[2]) : TY_INT;
-          if (argc == 3 && (ot == TY_NIL || ot == TY_POLY || (ot == TY_INT && repr_opt_producer(c, argv[2])))) {
-            /* (a nil offset reads from the start, as CRuby's does) */
-            buf_printf(b, "; sp_oint _t%d = ", to); emit_oint_expr(c, argv[2], TY_INT, b);
-            buf_printf(b, "; const char *_t%d = _t%d.nil ? sp_file_read_o(_t%d, _t%d) : sp_file_read_at_o(_t%d, _t%d, _t%d.v); ",
-                       tr, to, tp, tl, tp, tl, to);
-          }
-          else if (argc == 3) {
-            buf_printf(b, "; sp_int _t%d = ", to); emit_int_expr(c, argv[2], b);
-            buf_printf(b, "; const char *_t%d = sp_file_read_at_o(_t%d, _t%d, _t%d); ", tr, tp, tl, to);
-          }
-          else buf_printf(b, "; const char *_t%d = sp_file_read_o(_t%d, _t%d); ", tr, tp, tl);
-          /* an encoding: of UTF-8 is a nil length's; a read with a length is bytes */
-          if (read_utf8 && !bin_r) buf_printf(b, "_t%d.nil ? sp_str_as_text(_t%d) : _t%d; })", tl, tr, tr);
-          else buf_printf(b, "_t%d; })", tr);
-          if (bin_r) buf_puts(b, ")");
-          return 1;
-        }
-        break;
-      }
-      case FOP_PIPE_P: {
-        /* an IO value is tested by its descriptor, as CRuby's rb_stat does once
-           #to_io has given it one (an object with #to_io is not converted here) */
-        TyKind pt = repr_as_ty(c, argv[0]);
-        if (pt == TY_IO) {
-          buf_puts(b, "sp_file_pipe_io("); emit_expr(c, argv[0], b); buf_puts(b, ")"); return 1;
-        }
-        if (pt == TY_POLY || yield_site_type(c, argv[0]) == TY_POLY) {
-          int tv = ++g_tmp;
-          buf_puts(b, "({ "); emit_root_boxed_node(c, argv[0], tv, " ", b);
-          buf_printf(b, "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_IO ? sp_file_pipe_io((sp_File *)_t%d.v.p) : sp_file_pipe(sp_poly_arg_path(_t%d)); })", tv, tv, tv, tv);
-          return 1;
-        }
-        buf_puts(b, "sp_file_pipe("); emit_path_expr(c, argv[0], b); buf_puts(b, ")"); return 1;
-      }
-      case FOP_REALDIRPATH2:
-        emit_file_realdirpath2(c, argv, b); return 1;
-      case FOP_PATH_ID:
-        /* the identity is only for path-like values: File.path(nil) raises */
-        emit_path_expr(c, argv[0], b); return 1;
-      case FOP_EXPAND_PATH: case FOP_ABSOLUTE_PATH:
-        buf_puts(b, arm->op == FOP_EXPAND_PATH ? "sp_file_expand_path(" : "sp_file_absolute_path("); emit_path_expr(c, argv[0], b); buf_puts(b, ", ");
-        if (argc == 2) emit_path_expr(c, argv[1], b); else buf_puts(b, "(const char *)0");
-        buf_puts(b, ")"); return 1;
-      case FOP_CHOWN:  /* File.chown(uid, gid, *paths); nil id -> -1 (#2987) */
-      case FOP_CHMOD: {  /* File.chmod(mode, *paths) */
-        int ids = arm->op == FOP_CHOWN ? 2 : 1, splat = 0;
-        for (int k = 0; k < argc; k++) if (nt_kind(nt, argv[k]) == NK_SplatNode) splat = 1;
-        if (splat) break;
-        int td = ++g_tmp;
-        buf_puts(b, "({ ");
-        for (int k = 0; k < ids; k++) {
-          buf_printf(b, "sp_int _id_%d_%d = ", td, k);
-          if (ids == 2) emit_chown_id(c, argv[k], b); else emit_int_expr(c, argv[k], b);
-          buf_puts(b, "; ");
-        }
-        /* every path is evaluated and checked before the first is changed,
-           as for File.delete below */
-        for (int k = ids; k < argc; k++) {
-          buf_printf(b, "const char *_path_%d_%d = ", td, k); emit_path_expr(c, argv[k], b);
-          buf_printf(b, "; SP_GC_ROOT_STR(_path_%d_%d); ", td, k);
-        }
-        for (int k = ids; k < argc; k++) buf_printf(b, "sp_file_path_check(_path_%d_%d); ", td, k);
-        for (int k = ids; k < argc; k++) {
-          if (ids == 2) buf_printf(b, "%s(_path_%d_%d, _id_%d_0, _id_%d_1); ", arm->fn, td, k, td, td);
-          else buf_printf(b, "%s(_id_%d_0, _path_%d_%d); ", arm->fn, td, td, k);
-        }
-        buf_printf(b, "(sp_int)%d; })", argc - ids); return 1;
-      }
-      case FOP_FNMATCH:
-        buf_puts(b, "sp_file_fnmatch("); emit_str_expr(c, argv[0], b); buf_puts(b, ", ");
-        emit_path_expr(c, argv[1], b); buf_puts(b, ", ");
-        if (argc >= 3) emit_int_expr(c, argv[2], b); else buf_puts(b, "0");
-        buf_puts(b, ")"); return 1;
-      case FOP_DIRNAME2: {
-        /* File.dirname(path, level): apply dirname `level` times (#2787) */
-        int td = ++g_tmp, ti2 = ++g_tmp;
-        buf_printf(b, "({ const char *_t%d = ", td); emit_path_expr(c, argv[0], b);
-        buf_printf(b, "; sp_int _tl%d = ", td); emit_int_expr(c, argv[1], b);
-        buf_printf(b, "; for (sp_int _t%d = 0; _t%d < _tl%d; _t%d++) _t%d = sp_file_dirname(_t%d); _t%d; })",
-                   ti2, ti2, td, ti2, td, td, td);
+  const ModArm *arm = MOD_ARM_FIND(k_file_arms, name, argc);
+  if (arm) {
+    if (emit_mod_simple_arm(c, arm, argv, b)) return 1;
+    switch (arm->op) {
+    case FOP_BASENAME2:
+      buf_puts(b, "sp_file_basename2("); emit_path_expr(c, argv[0], b); buf_puts(b, ", ");
+      emit_str_expr(c, argv[1], b); buf_puts(b, ")"); return 1;
+    case FOP_READ:
+      if (emit_file_read_arm(c, id, nt, arm->flag, argc, argv, b)) return 1;
+      break;
+    case FOP_PIPE_P: {
+      TyKind pt = repr_as_ty(c, argv[0]);
+      if (pt == TY_IO) { buf_puts(b, "sp_file_pipe_io("); emit_expr(c, argv[0], b); buf_puts(b, ")"); return 1; }
+      if (pt == TY_POLY || yield_site_type(c, argv[0]) == TY_POLY) {
+        int tv = ++g_tmp;
+        buf_puts(b, "({ "); emit_root_boxed_node(c, argv[0], tv, " ", b);
+        buf_printf(b, "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_IO ? sp_file_pipe_io((sp_File *)_t%d.v.p) : sp_file_pipe(sp_poly_arg_path(_t%d)); })", tv, tv, tv, tv);
         return 1;
       }
-      case FOP_TRUNCATE:
-        buf_puts(b, "sp_file_truncate("); emit_path_expr(c, argv[0], b); buf_puts(b, ", ");
-        emit_int_expr(c, argv[1], b); buf_puts(b, ")"); return 1;
-      case FOP_WRITE:
-        /* File.write(path, str, [offset,] mode: "a", perm: 0o600, encoding: "UTF-8")
-           (#2782). An encoding the text already has (UTF-8, or BINARY, which
-           writes the same bytes) changes nothing, so the options hash is only
-           mode and perm. */
-        if ((argc == 3 || argc == 4) && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode) {
-          int kwh = argv[argc - 1];
-          int en = 0; const int *els = nt_arr(nt, kwh, "elements", &en);
-          int mv = -1, pv = -1;
-          for (int i = 0; i < en; i++) {
-            int k = nt_kind(nt, els[i]) == NK_AssocNode ? nt_ref(nt, els[i], "key") : -1;
-            int v = k >= 0 ? nt_ref(nt, els[i], "value") : -1;
-            const char *kn = k >= 0 && nt_kind(nt, k) == NK_SymbolNode ? nt_str(nt, k, "value") : NULL;
-            if (kn && sp_streq(kn, "mode")) mv = v;
-            else if (kn && sp_streq(kn, "perm")) pv = v;
-            else if (!kn || !(sp_streq(kn, "encoding") || sp_streq(kn, "external_encoding") ||
-                              sp_streq(kn, "internal_encoding")) ||
-                     kwh_enc_value(nt, v) == KWH_ENC_NONE) {
-              unsupported_feature(c, id, "File.write with options other than mode:, perm: "
-                                  "and an encoding (UTF-8 or BINARY) is not supported");
-            }
-          }
-          /* a nil OFFSET is "no offset", as in the three-argument form: the
-             options then apply to a plain write */
-          int nil_off = argc == 4 && repr_as_ty(c, argv[2]) == TY_NIL;
-          if (argc == 4 && !nil_off) {
-            if (mv >= 0 || pv >= 0)
-              unsupported_feature(c, id, "File.write with an offset and mode: or perm: is not supported");
-            emit_file_write_head(c, "sp_file_write_at", argv, b); buf_puts(b, ", ");
-            emit_int_expr(c, argv[2], b); buf_puts(b, ")");
-            return 1;
-          }
-          if (nil_off) { buf_puts(b, "({ (void)("); emit_expr_for_effect(c, argv[2], b); buf_puts(b, "); "); }
-          if (pv >= 0) {
-            emit_file_write_head(c, "sp_file_write_perm", argv, b); buf_puts(b, ", ");
-            if (mv >= 0) emit_str_expr(c, mv, b); else buf_puts(b, "\"w\"");
-            buf_puts(b, ", ");
-            if (repr_as_ty(c, pv) == TY_NIL) { buf_puts(b, "({ (void)("); emit_expr_for_effect(c, pv, b); buf_puts(b, "); sp_oint_nil(); })"); }
-            else if (yield_site_type(c, pv) == TY_POLY) { buf_puts(b, "sp_poly_arg_perm("); emit_expr(c, pv, b); buf_puts(b, ")"); }
-            else emit_oint_expr(c, pv, TY_INT, b);
-            buf_puts(b, ")");
-          } else if (mv >= 0) {
-            emit_file_write_head(c, "sp_file_write_mode", argv, b); buf_puts(b, ", ");
-            emit_str_expr(c, mv, b); buf_puts(b, ")");
-          } else {
-            emit_file_write_head(c, "sp_file_write", argv, b); buf_puts(b, ")");
-          }
-          if (nil_off) buf_puts(b, "; })");
-          return 1;
-        }
-        if (argc == 3) {
-          if (repr_as_ty(c, argv[2]) == TY_NIL) {
-            /* a nil OFFSET is "no offset" -- a plain truncating write, not a
-               write at position 0 (which would keep the file's tail) */
-            buf_puts(b, "({ (void)("); emit_expr_for_effect(c, argv[2], b);
-            buf_puts(b, "); "); emit_file_write_head(c, "sp_file_write", argv, b); buf_puts(b, "); })");
-            return 1;
-          }
-          emit_file_write_head(c, "sp_file_write_at", argv, b); buf_puts(b, ", ");
-          emit_int_expr(c, argv[2], b); buf_puts(b, ")");
-          return 1;
-        }
-        if (argc == 2) {
-          /* the runtime answers the byte count it wrote */
-          emit_file_write_head(c, "sp_file_write", argv, b); buf_puts(b, ")");
-          return 1;
-        }
-        break;
-      case FOP_EXISTS_REMOVED:
-        /* File.exists? was removed in Ruby 4.0: NoMethodError at the call (#2780) */
-        buf_puts(b, "({ (void)("); emit_expr_for_effect(c, argv[0], b);
-        buf_puts(b, "); sp_raise_cls(\"NoMethodError\", \"undefined method 'exists?' for class File\"); (sp_bool)0; })");
-        return 1;
-      case FOP_MKFIFO:
-        buf_puts(b, "sp_file_mkfifo("); emit_path_expr(c, argv[0], b); buf_puts(b, ", ");
-        if (argc == 2) emit_int_expr(c, argv[1], b); else buf_puts(b, "0666");
-        buf_puts(b, ")"); return 1;
-      case FOP_UMASK:
-        buf_puts(b, "sp_file_umask(");
-        if (argc == 1) { emit_int_expr(c, argv[0], b); buf_puts(b, ", 1)"); }
-        else buf_puts(b, "0, 0)");
-        return 1;
-      case FOP_UTIME: {
-        /* File.utime(atime, mtime, *paths): set the times on every path, return
-           the count. Time args carry .tv_sec; numeric args are seconds. */
-        int ua = ++g_tmp, um = ++g_tmp;
-        char uas[24], uan[24], ums[24], umn[24];
-        snprintf(uas, sizeof uas, "_t%ds", ua); snprintf(uan, sizeof uan, "_t%dn", ua);
-        snprintf(ums, sizeof ums, "_t%ds", um); snprintf(umn, sizeof umn, "_t%dn", um);
-        buf_printf(b, "({ int64_t %s = 0; int32_t %s = 0; int64_t %s = 0; int32_t %s = 0; ",
-                   uas, uan, ums, umn);
-        emit_utime_arg_ns(c, argv[0], uas, uan, b);
-        emit_utime_arg_ns(c, argv[1], ums, umn, b);
-        for (int k = 2; k < argc; k++) {
-          /* lutime is the same call on the LINK itself (#4616) */
-          buf_printf(b, "sp_file_%sutime_ns(%s, %s, %s, %s, ", arm->flag ? "l" : "",
-                     uas, uan, ums, umn);
-          emit_path_expr(c, argv[k], b); buf_puts(b, "); ");
-        }
-        buf_printf(b, "(sp_int)%d; })", argc - 2); return 1;
-      }
-      case FOP_FILE_P:
-        buf_puts(b, "sp_file_file("); emit_path_expr_slot(c, argv[0], "sp_poly_arg_stat_path", b); buf_puts(b, ")"); return 1;
-      case FOP_DELETE:
-        if (argc == 0 && rcore != CORE_FILE) break;
-        if (argc == 1 && nt_kind(nt, argv[0]) == NK_SplatNode) {
-          buf_puts(b, "sp_file_delete_splat("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
-          return 1;
-        }
-        if (argc == 1) {
-          buf_puts(b, "({ sp_file_delete("); emit_path_expr(c, argv[0], b);
-          buf_puts(b, "); (sp_int)1; })"); return 1;
-        }
-        /* several paths: every one is evaluated, rooted and checked for nil
-           before the first unlink, as CRuby converts them all first -- now
-           that a failing path raises, it must not skip a later argument's
-           effects, and a nil among them must not cost the earlier files.
-           `File.delete` with no path deletes nothing and answers 0; the
-           guard keeps FileTest out of that form. */
-        {
-          int td = ++g_tmp;
-          buf_puts(b, "({ ");
-          for (int k = 0; k < argc; k++) {
-            buf_printf(b, "const char *_del_%d_%d = ", td, k); emit_path_expr(c, argv[k], b);
-            buf_printf(b, "; SP_GC_ROOT_STR(_del_%d_%d); ", td, k);
-          }
-          for (int k = 0; k < argc; k++) buf_printf(b, "sp_file_path_check(_del_%d_%d); ", td, k);
-          for (int k = 0; k < argc; k++) buf_printf(b, "sp_file_delete(_del_%d_%d); ", td, k);
-          buf_printf(b, "(sp_int)%d; })", argc); return 1;
-        }
-      case FOP_RENAME:
-        buf_puts(b, "({ sp_file_rename("); emit_path_expr(c, argv[0], b); buf_puts(b, ", ");
-        emit_path_expr(c, argv[1], b); buf_puts(b, "); (sp_int)0; })"); return 1;
-      case FOP_JOIN: {
-        int has_dyn = 0;
-        for (int k = 0; k < argc; k++) {
-          Repr jr = repr_of(c, argv[k]);
-          TyKind jt = jr.as_ty;
-          if (ty_is_array(jt) || jt == TY_POLY_ARRAY || jr.kind == RK_BOXED ||
-              nt_kind(c->nt, argv[k]) == NK_SplatNode) has_dyn = 1;
-        }
-        emit_file_join_args(c, argv, argc, has_dyn, b);
-        return 1;
-      }
-      case FOP_READLINES: {
-        /* File.readlines(path[, sep][, chomp: true]) (#2820) */
-        int csep = -1, pos[2], np = 0;
-        Buf chomp; memset(&chomp, 0, sizeof chomp);
-        for (int ki = 1; ki < argc; ki++) {
-          NodeKind kk = nt_kind(nt, argv[ki]);
-          if (kk == NK_KeywordHashNode) {
-            int cv = struct_kwarg_value(c, argv[ki], "chomp");
-            emit_kw_flag(c, cv, &chomp);
-          }
-          else { csep = argv[ki]; if (np < 2) pos[np++] = argv[ki]; }
-        }
-        /* a limit, a nil separator or a boxed argument is read as IO#readlines reads it */
-        if (np == 2 || (np == 1 && (!ty_is_string(repr_as_ty(c, csep)) || repr_of(c, csep).kind == RK_BOXED))) {
-          emit_io_readlines_args(c, NULL, argv[0], pos, np, chomp.p ? chomp.p : "0", b);
-          free(chomp.p); return 1;
-        }
-        /* a flag decided at run time takes the separator form, which carries it */
-        if (csep >= 0 || (chomp.p && !sp_streq(chomp.p, "0") && !sp_streq(chomp.p, "1"))) {
-          buf_puts(b, "sp_file_readlines_sep(");
-          emit_path_expr(c, argv[0], b); buf_puts(b, ", ");
-          if (csep >= 0) emit_str_expr(c, csep, b); else buf_puts(b, g_cgp.writes_rs ? "sp_rs_default()" : "\"\\n\"");
-          buf_printf(b, ", %s)", chomp.p ? chomp.p : "0");
-          free(chomp.p); return 1;
-        }
-        if (chomp.p && sp_streq(chomp.p, "1")) buf_puts(b, "sp_file_readlines_chomp(");
-        else buf_puts(b, "sp_file_readlines(");
-        free(chomp.p);
-        emit_path_expr(c, argv[0], b); buf_puts(b, ")"); return 1;
-      }
-      default: break;
-      }
+      buf_puts(b, "sp_file_pipe("); emit_path_expr(c, argv[0], b); buf_puts(b, ")"); return 1;
     }
-    /* File.open(path, mode) / File.new(path, mode) without block -> TY_IO
-       handle. The mode may be a string, an integer flag word (#2788), or a
-       trailing `mode:` keyword (#2789). */
-    if (is_open_constructor(name)) {
-      int block = nt_ref(nt, id, "block");
-      int kw_mode = -1;
-      /* File.new(fd [, mode] [, path:, autoclose:]): the descriptor's handle,
-         as IO.new's, named by path: (sp_File_for_fd_path) */
-      if (sp_streq(name, "new") && block < 0 && argc >= 1 && repr_as_ty(c, argv[0]) == TY_INT) {
-        int kwh = nt_argv_kwh(nt, argv, argc);
-        int pk = kwh >= 0 ? kwh_lookup(nt, kwh, "path") : -1, ak = kwh >= 0 ? kwh_lookup(nt, kwh, "autoclose") : -1;
-        int mk = kwh >= 0 ? kwh_lookup(nt, kwh, "mode") : -1;
-        buf_puts(b, "sp_File_for_fd_path(");
-        emit_int_expr(c, argv[0], b);
-        buf_puts(b, ", ");
-        if (argc >= 2 && argv[1] != kwh) emit_str_expr(c, argv[1], b);
-        else if (mk >= 0) emit_str_expr(c, mk, b);
-        else buf_puts(b, "\"\"");
-        buf_puts(b, ", ");
-        if (ak >= 0) emit_kw_flag(c, ak, b);
-        else buf_puts(b, "1");
-        buf_puts(b, ", ");
-        if (pk >= 0) emit_str_expr(c, pk, b);
-        else buf_puts(b, "NULL");
-        buf_puts(b, ")");
-        return 1;
-      }
-      /* a literal `encoding:` or `external_encoding:` of UTF-8 or BINARY is
-         the handle's, whatever Encoding.default_external is */
-      FileOpenSite fo = { .path = argv[0], .enc_lit = KWH_ENC_NONE, .enc_rt = -1 };
-      if (argc >= 2 && nt_argv_kwh(nt, argv, argc) >= 0) {
-        int ev = kwh_lookup(nt, argv[argc - 1], "external_encoding");
-        if (ev < 0 && kwh_lookup(nt, argv[argc - 1], "internal_encoding") < 0) ev = kwh_lookup(nt, argv[argc - 1], "encoding");
-        fo.enc_lit = kwh_enc_value(nt, ev);
-        /* a variable, a constant or another literal is read at run time
-           (sp_File_with_enc_val); reading one runs no code, so the order of
-           the open and the read does not show (a read that raises, an unset
-           class variable's, runs code, so the call's operand order raises
-           it before the open: operand_raises) */
-        NodeKind evk = ev >= 0 ? nt_kind(nt, ev) : NK_ProgramNode;
-        if (!fo.enc_lit && (repr_var_read_kind(evk) || evk == NK_StringNode)) fo.enc_rt = ev;
-      }
-      if (argc >= 2 && nt_argv_kwh(nt, argv, argc) >= 0)
-        kw_mode = struct_kwarg_value(c, argv[argc - 1], "mode");
-      /* the mode is the `mode:` keyword's value or the second positional;
-         an Integer flag word, or an object answering #to_int (CRuby asks it
-         before #to_str), takes the flags entry; a third positional is the
-         permission bits, which reach open(2) for either mode form */
-      int mnode = kw_mode >= 0 ? kw_mode : argc >= 2 ? argv[1] : -1;
-      fo.mode = mnode;
-      fo.str_mode = kw_mode >= 0 ? kw_mode : argc >= 2 && nt_kind(nt, argv[1]) != NK_KeywordHashNode ? argv[1] : -1;
-      fo.int_mode = mnode >= 0 &&
-                    (repr_as_ty(c, mnode) == TY_INT ||
-                     obj_conv_method(c, mnode, repr_as_ty(c, mnode), "to_int", TY_INT, NULL) >= 0);
-      int perm = -1;
-      if (nt_argv_kwh(nt, argv, argc) >= 0)
-        perm = struct_kwarg_value(c, argv[argc - 1], "perm");
-      if (perm < 0 && kw_mode < 0 && argc >= 3 &&
-          nt_kind(nt, argv[2]) != NK_KeywordHashNode)
-        perm = argv[2];
-      /* a nil perm is CRuby's default; the runtime reads a nil sp_oint as 0666 */
-      if (perm >= 0 && repr_as_ty(c, perm) == TY_NIL) perm = -1;
-      fo.perm = perm;
-      /* A mode the analysis cannot classify (a boxed read, a computed flags
-         word in a poly slot) is decided at run time rather than assumed to be
-         a mode string -- assumed, `File.open(path, h[:mode])` reached
-         sp_poly_arg_str_chk and raised "no implicit conversion of Integer
-         into String" for the flag word CRuby accepts (#4596). */
-      fo.poly_mode = mnode >= 0 && !fo.int_mode && repr_of(c, mnode).kind == RK_BOXED;
-      /* (File.new takes no block: one given is left unused) */
-      if (block < 0 || is_new_name(name)) {
-        emit_file_open_enc(c, &fo, b);
-        return 1;
-      }
-      /* File.open(path, mode) { |f| body } -> open, run body, close, return body value */
-      const char *fp = block_param_name(c, block, 0);
-      const char *frn = fp ? rename_local(fp) : NULL;
-      int bbody = nt_ref(nt, block, "body");
-      int bn = 0; const int *bb = bbody >= 0 ? nt_arr(nt, bbody, "body", &bn) : NULL;
-      Repr rr = repr_of(c, id);
-      TyKind res = rr.as_ty;
-      int rv = ++g_tmp, tf = ++g_tmp;
-      int scalar = is_scalar_ret(res) && !ty_is_nil_void_or_unknown(res);
-      /* (the block's tail can be nil: the result is its oint, as Mutex#synchronize's) */
-      int fo_ro = scalar && oint_kind(res) && repr_opt_producer(c, id);
-      buf_puts(b, "({ ");
-      buf_printf(b, "sp_File *_t%d = ", tf);
-      emit_file_open_enc(c, &fo, b);
-      buf_puts(b, "; ");
-      /* Root the handle for the block's duration: the body may allocate and
-         trigger a GC, and an unrooted sp_File would be swept (its finalizer
-         fcloses mid-iteration, silently truncating each_line loops). */
-      buf_printf(b, "SP_GC_ROOT(_t%d); ", tf);
-      if (frn) {
-        /* Declare the file param as a local: look it up in the enclosing scope.
-           Since it's the block param, just use the sp_File * type directly. */
-        buf_printf(b, "sp_File *lv_%s = _t%d; ", frn, tf);
-        emit_param_cell_publish(c, block, fp, b, 0);
-      }
-      int wrap = vp_first_jump(c->nt, bbody, VJ_BREAK | VJ_NEXT) >= 0;
-      CgLoopState sv_loop = g_cg.loop;
-      CgPre sv_pre = { g_pre, g_indent };
-      char result[32];
-      if (wrap) {
-        snprintf(result, sizeof result, "_t%d", rv);
-        if (scalar) {
-          emit_ctype(c, res, b); buf_printf(b, " %s = ", result);
-          buf_puts(b, rr.kind == RK_BOXED ? "sp_box_nil()" : default_value_from_compiler(c, res));
-          buf_puts(b, "; ");
-          emit_gc_root_tmp_refs(c, res, rv, b);
-        }
-        sv_loop = cg_loop_enter();
-        g_cg.loop.next_var = g_cg.loop.break_var = scalar ? result : NULL;
-        g_cg.loop.break_ty = res;
-        g_cg.loop.res_poly = rr.kind == RK_BOXED; g_cg.loop.next_ty = res; g_cg.loop.next_oint = 0;
-        g_cg.loop.brk_ser_var = NULL;
-        sv_pre = cg_pre_enter(b, 0);
-        buf_puts(b, "do { ");
-      }
-      emit_block_lead(c, bbody, bn - 1, b, 0);
-      if (bn > 0) {
-        Repr ltyr = repr_of(c, bb[bn-1]);
-        TyKind lty = ltyr.as_ty;
-        /* Emit last stmt as expression when it has a usable non-void value.
-           For void/nil/unknown side-effecting calls (e.g. f.print), emit_stmt
-           handles g_pre correctly; then synthesize a return value. */
-        int can_expr = (!ty_is_unknown_or_void(lty) &&
-                        (lty != TY_NIL ||
-                         (nt_kind(nt, bb[bn-1]) == NK_NilNode)));
-        if (scalar && can_expr) {
-          /* Catch the tail expression's statement-shaped setup in a local
-             buffer: g_pre here is the buffer for the whole `File.open(...) {
-             ... }` line, so anything routed there runs BEFORE the file is
-             opened. `h[k] += f.read.length` put its read-modify-write out
-             there and read the file before it existed (same shape as #3387). */
-          Buf fpre = {0}, fval = {0};
-          CgPre sv_fp = cg_pre_enter(&fpre, 0);
-          if (rr.kind == RK_BOXED && ltyr.kind != RK_BOXED) emit_boxed(c, bb[bn-1], &fval);
-          else if (fo_ro) emit_oint_expr(c, bb[bn-1], res, &fval);
-          else emit_expr(c, bb[bn-1], &fval);
-          cg_pre_leave(sv_fp);
-          buf_drain_to(&fpre, b);
-          if (fo_ro && !wrap) emit_res_ctype(c, res, 1, b);
-          else if (!wrap) emit_ctype(c, res, b);
-          buf_printf(b, " _t%d = ", rv);
-          buf_puts(b, fval.p ? fval.p : "0");
-          buf_puts(b, "; ");
-          free(fval.p);
-        }
-        else {
-          emit_stmt(c, bb[bn-1], b, 0);
-          if (fo_ro && !wrap) { emit_res_ctype(c, res, 1, b); buf_printf(b, " _t%d = %s; ", rv, oint_nil(res)); }
-          else if (scalar && !wrap) {
-            emit_ctype(c, res, b); buf_printf(b, " _t%d = ", rv);
-            if (rr.kind == RK_BOXED) buf_puts(b, "sp_box_nil()");
-            else buf_puts(b, default_value_from_compiler(c, res));
-            buf_puts(b, "; ");
-          }
-        }
-      }
-      if (wrap) {
-        buf_puts(b, "} while (0); ");
-        cg_loop_leave(sv_loop);
-        cg_pre_leave(sv_pre);
-      }
-      buf_printf(b, "sp_File_close(_t%d); ", tf);
-      /* The value of the whole statement-expression has to fit the slot the
-         call was typed into. A bare `0` fits an int slot only, so an EMPTY
-         block (`File.open(p, "a") { |f| }`) in a poly-returning method emitted
-         an int where an sp_RbVal was expected (#3385). */
-      if (scalar && bn > 0) buf_printf(b, "_t%d; })", rv);
-      else if (scalar && rr.kind == RK_BOXED) buf_puts(b, "sp_box_nil(); })");
-      else if (scalar) { buf_puts(b, default_value_from_compiler(c, res)); buf_puts(b, "; })"); }
-      else buf_puts(b, "0; })");
+    case FOP_REALDIRPATH2:
+      emit_file_realdirpath2(c, argv, b); return 1;
+    case FOP_PATH_ID:
+      emit_path_expr(c, argv[0], b); return 1;
+    case FOP_EXPAND_PATH: case FOP_ABSOLUTE_PATH:
+      buf_puts(b, arm->op == FOP_EXPAND_PATH ? "sp_file_expand_path(" : "sp_file_absolute_path(");
+      emit_path_expr(c, argv[0], b); buf_puts(b, ", ");
+      if (argc == 2) emit_path_expr(c, argv[1], b); else buf_puts(b, "(const char *)0");
+      buf_puts(b, ")"); return 1;
+    case FOP_CHOWN:
+    case FOP_CHMOD:
+      if (emit_file_chown_chmod_arm(c, nt, arm->fn, arm->op == FOP_CHOWN ? 2 : 1, argc, argv, b)) return 1;
+      break;
+    case FOP_FNMATCH:
+      buf_puts(b, "sp_file_fnmatch("); emit_str_expr(c, argv[0], b); buf_puts(b, ", ");
+      emit_path_expr(c, argv[1], b); buf_puts(b, ", ");
+      if (argc >= 3) emit_int_expr(c, argv[2], b); else buf_puts(b, "0");
+      buf_puts(b, ")"); return 1;
+    case FOP_DIRNAME2: {
+      int td = ++g_tmp, ti2 = ++g_tmp;
+      buf_printf(b, "({ const char *_t%d = ", td); emit_path_expr(c, argv[0], b);
+      buf_printf(b, "; sp_int _tl%d = ", td); emit_int_expr(c, argv[1], b);
+      buf_printf(b, "; for (sp_int _t%d = 0; _t%d < _tl%d; _t%d++) _t%d = sp_file_dirname(_t%d); _t%d; })",
+                 ti2, ti2, td, ti2, td, td, td);
       return 1;
     }
+    case FOP_TRUNCATE:
+      buf_puts(b, "sp_file_truncate("); emit_path_expr(c, argv[0], b); buf_puts(b, ", ");
+      emit_int_expr(c, argv[1], b); buf_puts(b, ")"); return 1;
+    case FOP_WRITE:
+      if (emit_file_write_arm(c, id, nt, argc, argv, b)) return 1;
+      break;
+    case FOP_EXISTS_REMOVED:
+      buf_puts(b, "({ (void)("); emit_expr_for_effect(c, argv[0], b);
+      buf_puts(b, "); sp_raise_cls(\"NoMethodError\", \"undefined method 'exists?' for class File\"); (sp_bool)0; })");
+      return 1;
+    case FOP_MKFIFO:
+      buf_puts(b, "sp_file_mkfifo("); emit_path_expr(c, argv[0], b); buf_puts(b, ", ");
+      if (argc == 2) emit_int_expr(c, argv[1], b); else buf_puts(b, "0666");
+      buf_puts(b, ")"); return 1;
+    case FOP_UMASK:
+      buf_puts(b, "sp_file_umask(");
+      if (argc == 1) { emit_int_expr(c, argv[0], b); buf_puts(b, ", 1)"); }
+      else buf_puts(b, "0, 0)");
+      return 1;
+    case FOP_UTIME: {
+      int ua = ++g_tmp, um = ++g_tmp;
+      char uas[24], uan[24], ums[24], umn[24];
+      snprintf(uas, sizeof uas, "_t%ds", ua); snprintf(uan, sizeof uan, "_t%dn", ua);
+      snprintf(ums, sizeof ums, "_t%ds", um); snprintf(umn, sizeof umn, "_t%dn", um);
+      buf_printf(b, "({ int64_t %s = 0; int32_t %s = 0; int64_t %s = 0; int32_t %s = 0; ",
+                 uas, uan, ums, umn);
+      emit_utime_arg_ns(c, argv[0], uas, uan, b);
+      emit_utime_arg_ns(c, argv[1], ums, umn, b);
+      for (int k = 2; k < argc; k++) {
+        buf_printf(b, "sp_file_%sutime_ns(%s, %s, %s, %s, ", arm->flag ? "l" : "", uas, uan, ums, umn);
+        emit_path_expr(c, argv[k], b); buf_puts(b, "); ");
+      }
+      buf_printf(b, "(sp_int)%d; })", argc - 2); return 1;
+    }
+    case FOP_FILE_P:
+      buf_puts(b, "sp_file_file("); emit_path_expr_slot(c, argv[0], "sp_poly_arg_stat_path", b); buf_puts(b, ")"); return 1;
+    case FOP_DELETE:
+      if (emit_file_delete_arm(c, nt, rcore, argc, argv, b)) return 1;
+      break;
+    case FOP_RENAME:
+      buf_puts(b, "({ sp_file_rename("); emit_path_expr(c, argv[0], b); buf_puts(b, ", ");
+      emit_path_expr(c, argv[1], b); buf_puts(b, "); (sp_int)0; })"); return 1;
+    case FOP_JOIN: {
+      int has_dyn = 0;
+      for (int k = 0; k < argc; k++) {
+        Repr jr = repr_of(c, argv[k]);
+        TyKind jt = jr.as_ty;
+        if (ty_is_array(jt) || jt == TY_POLY_ARRAY || jr.kind == RK_BOXED ||
+            nt_kind(c->nt, argv[k]) == NK_SplatNode) has_dyn = 1;
+      }
+      emit_file_join_args(c, argv, argc, has_dyn, b);
+      return 1;
+    }
+    case FOP_READLINES:
+      emit_file_readlines_arm(c, nt, argc, argv, b); return 1;
+    default: break;
+    }
+  }
+  if (is_open_constructor(name)) {
+    emit_file_open_new_arm(c, id, nt, name, argc, argv, b);
+    return 1;
   }
   return 0;
 }

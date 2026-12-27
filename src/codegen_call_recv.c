@@ -15158,7 +15158,7 @@ static int emit_hash_enum_redispatch(Compiler *c, int id, const NodeTable *nt,
   /* (what the call answers at this yield site is the Hash's, not asked again of the pairs) */
   TyKind site = yield_site_type(c, id);
   ViewMark v = view_bind_typed_temp(c, recv, ta, TY_POLY_ARRAY);
-  if (site != comp_ntype(c, id)) view_push(c, id, site);
+  if (site != repr_as_ty(c, id)) view_push(c, id, site);
   /* The pairs are storage for Enumerable's loop. Looking up the method again
      could select Array's own find_all or select. */
   if (is_find_all_name(name)) {
@@ -16291,10 +16291,8 @@ int poly_reentry_arm(Compiler *c, int id, TyKind kind, int tv, Buf *b) {
       /* (a name the program's classes answer too, an Enumerable's, is read as they all answer together, a box
          (enum_own), where the arm's text is the kind's own method alone: a Range's blockless find is its
          Enumerator, which went to the arms unboxed beside the boxed ones) */
-      if (got == TY_POLY && nt_int(c->nt, id, "enum_own", 0)) {
-        an_pure_read_begin();
-        TyKind own = an_builtin_answer(c, id);
-        an_pure_read_end();
+      if (got == TY_POLY) {
+        TyKind own = cplan_arm_enum_own_type(c, id);
         if (!ty_is_unknown_or_void(own)) got = own;
       }
       if (got == TY_POLY || ty_is_unknown_or_void(got)) emit_boxed(c, id, &out);

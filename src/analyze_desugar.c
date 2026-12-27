@@ -60227,7 +60227,8 @@ static void cn_fold_definer_name(NodeTable *nt, int call) {
     }
     NodeKind pk = nt_kind(nt, p);
     const char *t = pk == NK_StringNode ? nt_str(nt, p, "content") : pk == NK_SymbolNode ? nt_str(nt, p, "value") : NULL;
-    size_t tl = t ? strlen(t) : 0;
+    /* (all the bytes: a NUL among them is no plain name's) */
+    size_t tl = t ? nt_str_len(nt, p, pk == NK_StringNode ? "content" : "value") : 0;
     if (!t || len + tl >= sizeof name) return;
     for (size_t j = 0; j < tl; j++)
       if (!isalnum((unsigned char)t[j]) && t[j] != '_' && t[j] != '?' && t[j] != '!' && t[j] != '=') return;

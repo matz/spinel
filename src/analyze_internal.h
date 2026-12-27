@@ -1955,6 +1955,7 @@ int desugar_struct_block_anonymous(Compiler *c);
 int desugar_eval_method_block(Compiler *c);
 int desugar_singleton_body_self(Compiler *c);
 int desugar_visibility_names(Compiler *c);
+int desugar_range_reverse_each(Compiler *c);
 int desugar_kernel_yield_override(Compiler *c);
 int desugar_self_const_get(Compiler *c);
 int desugar_holder_block_self_const(Compiler *c);

@@ -59644,6 +59644,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_readonly_gvar_write", desugar_readonly_gvar_write(c));   /* $$ = v -> (v; raise NameError.new("$$ is a read-only variable", :$$)) */
   AN_STEP_V("desugar_literal_const_get", desugar_literal_const_get(c));          /* Object.const_get("A::B") -> A::B */
   AN_STEP_V("desugar_visibility_names", desugar_visibility_names(c));        /* private NS -> private [:a] */
+  AN_STEP_V("desugar_range_reverse_each", desugar_range_reverse_each(c));   /* a Range subclass's reverse_each walks its own each where the ends are no Integers */
   AN_STEP_V("desugar_kernel_yield_override", desugar_kernel_yield_override(c));  /* a subclass's own tap / then: Kernel's as a def above it */
   AN_STEP_V("desugar_self_const_get", desugar_self_const_get(c));            /* const_get(:X) / self::X in a class method -> per subclass */
   (void)note_root_names_both(c);   /* (ahead of the passes that move a builtin class's def to Object) */

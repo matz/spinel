@@ -160,6 +160,8 @@ static int scope_method_params(Compiler *c, int mi, MethodParam **out) {
     *out = v;
     return n;
   }
+  /* (the builtin's own list, not the &block of the def that stands in for it) */
+  if (dn >= 0 && nt_int(c->nt, dn, "kernel_standin", 0) == 2) { *out = v; return n; }
   if (rd >= 0) return scope_method_params(c, rd, out);
   if (rd == -2) return method_params_of(c, scope_params_node(c, mi), out);
   if (sym && (nt_int(c->nt, dn, "bam_accessor", 0) || nt_int(c->nt, dn, "bam_reader", 0))) {

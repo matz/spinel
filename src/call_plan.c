@@ -2034,7 +2034,7 @@ static void order_names(NodeTable *nt, struct ExcOrder *o, int v, int body, int 
   const char *s = an_literal_name(nt, v);
   if (s) {
     order_touch(o, s, body, plain);
-    if (writer) { char w[300]; snprintf(w, sizeof w, "%s=", s); order_touch(o, w, body, plain); }
+    if (writer) { char w[300]; snprintf(w, sizeof w, "%s=", s); order_touch(o, nt_name_hold(nt, w), body, plain); }   /* (the map keeps the pointer) */
   }
   else if (nt_kind(nt, v) == NK_ArrayNode) {
     int n = 0;

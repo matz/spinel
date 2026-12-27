@@ -15117,9 +15117,16 @@ static void emit_range_known_op(Compiler *c, int id, const NodeTable *nt, int re
     return;
   }
   switch (arm->op) {
-  case RNG_TO_A:
-    buf_printf(b, "sp_range_to_ia(_t%d)", t);
+  case RNG_TO_A: {
+    /* the members a min(n) / max(n) comparator sorts: an open Range
+       is refused by its open side, not materialized */
+    const char *hop9 = nt_str(nt, id, "hop_name");
+    if (hop9 && (sp_streq(hop9, "min") || sp_streq(hop9, "max")))
+      buf_printf(b, "({ sp_range_minmax_blk_check(_t%d, %d); sp_range_to_ia(_t%d); })",
+                 t, sp_streq(hop9, "max"), t);
+    else buf_printf(b, "sp_range_to_ia(_t%d)", t);
     break;
+  }
   case RNG_MEMB:
     /* ===(range) / include?(range): CRuby compares endpoints against the
        value via <=>, and Integer <=> Range is nil, so these are always
@@ -17147,6 +17154,15 @@ static int emit_poly0_to_a(Compiler *c, int id, const NodeTable *nt, const char 
   }
   const char *view = is_to_a ? nt_str(nt, id, "enum_yield_view") : NULL;
   if (box_cls_fb) buf_puts(b, "sp_box_poly_array(");
+  /* the members a min(n) / max(n) comparator sorts: an open Range is
+     refused by its open side (sp_poly_minmax_to_a), not materialized */
+  if (hop_nm && (sp_streq(hop_nm, "min") || sp_streq(hop_nm, "max"))) {
+    buf_puts(b, "sp_poly_minmax_to_a(");
+    emit_expr(c, recv, b);
+    buf_puts(b, ", "); emit_str_literal(b, hop_nm); buf_puts(b, ")");
+    if (box_cls_fb) buf_puts(b, ")");
+    return 1;
+  }
   if (view || hop_of) {
     Buf rv = {0};
     if (hop_of) {

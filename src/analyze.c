@@ -66394,10 +66394,15 @@ static int pw_widen_class_ivar(Compiler *c, TyKind rt, const char *ivn, TyKind v
 }
 
 /* Widen a typed-array parameter `pv` to TY_POLY_ARRAY; if the callee mutates
-   it in place, widen only when every call site's argument can follow (#4480). */
+   it in place and a call site's argument cannot follow (#4480), the parameter is boxed: each caller's Array, of
+   either kind, goes in by reference, where one converted to the parameter's kind was a copy the changes were lost in. */
 static int pw_widen_param_to_poly_arr(Compiler *c, PRCallIdx *ix, int s, Scope *sc, int j, LocalVar *pv) {
   if (pw_scope_mutates_param(c, s, sc->pnames[j])) {
-    if (!pw_mutated_param_args(c, ix, s, sc, j, 0)) return 0;
+    if (!pw_mutated_param_args(c, ix, s, sc, j, 0)) {
+      if (pv->rbs_seeded) return 0;
+      lv_set_type(pv, TY_POLY);
+      return 1;
+    }
     pw_mutated_param_args(c, ix, s, sc, j, 1);
   }
   lv_set_type(pv, TY_POLY_ARRAY);

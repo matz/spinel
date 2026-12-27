@@ -1,0 +1,40 @@
+map first: TypeError: can't iterate from NilClass
+first: TypeError: can't iterate from NilClass
+first0: []
+map first0: []
+take0: []
+first none: TypeError: can't iterate from NilClass
+to_a: TypeError: can't iterate from NilClass
+each: TypeError: can't iterate from NilClass
+size: TypeError: can't iterate from NilClass
+size take: TypeError: can't iterate from NilClass
+src size: TypeError: can't iterate from NilClass
+select size: TypeError: can't iterate from NilClass
+var: TypeError: can't iterate from NilClass
+var size: TypeError: can't iterate from NilClass
+var size take: TypeError: can't iterate from NilClass
+var take0: []
+nil..3: TypeError: can't iterate from NilClass
+nil..: TypeError: can't iterate from NilClass
+nil.. size: TypeError: can't iterate from NilClass
+nil..nil: TypeError: can't iterate from NilClass
+param: TypeError: can't iterate from NilClass
+held: TypeError: can't iterate from NilClass
+held map: TypeError: can't iterate from NilClass
+each_slice: TypeError: can't iterate from NilClass
+include?: TypeError: can't iterate from NilClass
+float: TypeError: can't iterate from NilClass
+bounded: [2, 3, 4]
+endless: [2, 3]
+endless nil: [2, 3]
+class: Enumerator::Lazy
+end evaluated: TypeError: can't iterate from NilClass
+[1]
+var select size: TypeError: can't iterate from NilClass
+bounded select size: nil
+take count: TypeError: can't iterate from NilClass
+drop count: TypeError: can't iterate from NilClass
+select take count: TypeError: can't iterate from NilClass
+literal take count: TypeError: can't iterate from NilClass
+literal select drop count: TypeError: can't iterate from NilClass
+[1, 2, 3, 4, 5]

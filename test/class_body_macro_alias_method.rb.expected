@@ -1,0 +1,19 @@
+2
+1
+"b(a(go 1))"
+"a(go 2)"
+"go 3"
+true
+false
+3
+3
+[:length, :length=, :size, :size=]
+"DB2"
+"DB5"
+false
+:ajar
+true
+1
+private method 'old_go' called for an instance of Hidden
+mine old_go go
+false

@@ -12813,18 +12813,29 @@ void sd_reset_keeping_arm(NodeTable *nt, int id, const char *kind, int keep_loc)
    on a value that may be another class is not given the Thread arm here
    and goes to the class-value dispatch as it is. */
 static int cvb_may_hold_builtin_object(Compiler *c, const ClsSet *rs, const char *bn);
+static const char **cvb_roots; static int cvb_roots_n = -1, cvb_roots_cap, cvb_in_pass;
 /* Has builtin bn a class method m: one the arity rows give, or one of CRuby's every builtin class or module answers
    as a value (core_singleton_methods.inc: File.delete, Enumerator.produce, which the rows lack).
    A class of the program below a builtin whose class method of the name it inherits (`class Plain < StandardError`,
    `k.exception`) keeps the rows' answer alone: the dispatch of a class value finds that one. */
 static int cvb_program_inherits_cmethod(Compiler *c, const char *m) {
-  for (int k = 0; k < c->nclasses; k++) {
-    const ClassInfo *ki = &c->classes[k];
-    if (!ki->name || ki->is_builtin_const) continue;
-    int self = 0;
-    const char *root = comp_super_builtin_root(c, k, &self);
-    if (root && !self && core_class_value_answers(root, m)) return 1;
+  /* the builtins the program's classes stand below, a few names: found once for a run of the pass, which moves no class,
+     and at each ask outside one */
+  if (cvb_roots_n < 0 || !cvb_in_pass) {
+    cvb_roots_n = 0;
+    for (int k = 0; k < c->nclasses; k++) {
+      const ClassInfo *ki = &c->classes[k];
+      if (!ki->name || ki->is_builtin_const) continue;
+      int self = 0, seen = 0;
+      const char *root = comp_super_builtin_root(c, k, &self);
+      if (!root || self) continue;
+      for (int i = 0; i < cvb_roots_n && !seen; i++) seen = sp_streq(cvb_roots[i], root);
+      if (seen) continue;
+      SP_VEC_ENSURE(cvb_roots, cvb_roots_cap, cvb_roots_n + 1, 16);
+      cvb_roots[cvb_roots_n++] = root;
+    }
   }
+  for (int i = 0; i < cvb_roots_n; i++) if (core_class_value_answers(cvb_roots[i], m)) return 1;
   return 0;
 }
 static int cvb_class_value_cmethod(Compiler *c, const char *bn, const char *m) {
@@ -13903,7 +13914,14 @@ static int cvb_fill_stamp(Compiler *c, unsigned long s[ELAB_REF_MEMO_N + 12]) {
   return frame;
 }
 
+static int desugar_class_value_builtin_cmethod_run(Compiler *c);
 int desugar_class_value_builtin_cmethod(Compiler *c) {
+  cvb_in_pass = 1; cvb_roots_n = -1;
+  int changed = desugar_class_value_builtin_cmethod_run(c);
+  cvb_in_pass = 0; cvb_roots_n = -1;
+  return changed;
+}
+static int desugar_class_value_builtin_cmethod_run(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   cvb_try_convert_reset();
   int changed = cvb_try_convert_consts(c), n0 = nt->count;
@@ -47129,10 +47147,18 @@ static int value_block_lit_is_writer(const NodeTable *nt, int n, const char *nam
   const char *v = k == NK_SymbolNode ? nt_str(nt, n, "value") : k == NK_StringNode ? nt_str(nt, n, "content") : NULL;
   return v ? strlen(v) == len - 1 && strncmp(v, name, len - 1) == 0 : 1;
 }
+/* Can an attr_* make a method `name`? Its names are a local's or a constant's: it raises NameError for `m?`, `m!`
+   and an operator. */
+static int attr_can_make(const char *name) {
+  size_t len = strlen(name);
+  unsigned char f = (unsigned char)name[0];
+  return len > 0 && name[len - 1] != '?' && name[len - 1] != '!' && (f == '_' || f >= 0x80 || isalpha(f));
+}
 static int value_block_name_free_scan(Compiler *c, const char *name, unsigned how) {
   NodeTable *nt = (NodeTable *)c->nt;
   static const char *const binders[] = { "define_method", "define_singleton_method", "alias_method", "attr",
                                          "attr_reader", "attr_accessor", "attr_writer", "new", "define", NULL };
+  int attrs = attr_can_make(name);
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
     const char *dn = nt_str(nt, d, "name");
     if (dn && !nt_int(nt, d, "node_bi", 0) && ((!(how & NB_NO_DEFS) && sp_streq(dn, name)) || ((how & NB_MM) && is_method_missing_method(dn)))) return 0;
@@ -47144,7 +47170,7 @@ static int value_block_name_free_scan(Compiler *c, const char *name, unsigned ho
     if (!cn || nt_int(nt, k, "node_bi", 0)) continue;
     int w = 0;
     while (binders[w] && !sp_streq(binders[w], cn)) w++;
-    if (!binders[w]) continue;
+    if (!binders[w] || (w >= 3 && w <= 6 && !attrs)) continue;
     int an = 0; const int *av = call_args(nt, k, &an);
     /* Struct.new / Data.define name members; another `new` takes values */
     if (w >= 7) {

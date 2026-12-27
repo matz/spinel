@@ -12,15 +12,16 @@ def pick(l, i) = (puts "recv"; l[i])
 def nm(s) = (puts "arg"; s.to_sym)
 l = [Resp.new, "str", Req.new, [3, 4]]
 n = ARGV.size
-p pick(l, n).method(nm("append")).call(1)
-p pick(l, n + 2).method(nm("append"))
-p pick(l, n + 2).method(nm("zork"))
-p pick(l, n + 1).method(nm("upcase")).call
-l.each { |x| p x.method((ARGV[0] || "to_s").to_sym).then { |m| m.is_a?(String) ? m : m.call } }
+# (one place asks for them all: each such call is some hundred arms of C)
+def ask(l, i, s) = pick(l, i).method(nm(s))
+p ask(l, n, "append").call(1)
+p ask(l, n + 2, "append")
+p ask(l, n + 2, "zork")
+p ask(l, n + 1, "upcase").call
+l.each_index { |i| p ask(l, i, "to_s").then { |m| m.is_a?(String) ? m : m.call } }
 %w[append zork].each do |s|
-  x = l[n]
   begin
-    p x.method(s).arity
+    p ask(l, n, s).arity
   rescue NameError => e
     puts e.message
   end
@@ -40,8 +41,7 @@ n = ARGV.size
 s = (ARGV[1] || "append").to_sym
 o = (ARGV[2] || "other").to_sym
 p l[n + 1]&.method(s)
-p l[n + 2].public_method(o).call(4)
-p l[n].public_method(s).call(5)
+[[n + 2, o], [n, s]].each { |i, m| p l[i].public_method(m).call(4) }
 class Resp2
   def via(x, m) = x.method(m)
   def me(m) = method(m)
@@ -49,7 +49,6 @@ end
 p l[n].via(l[n], s).call(6)
 p l[n].via(l[n + 2], s)
 p l[n].me(s).call(7)
-x = l[n]
-[1, 2].each { |i| p x.method(s).call(i) }
+[1, 2].each { |i| p l[n].via(l[n], s).call(i) }
 p l[n + 2].public_method(:other).call(8)
 p l[n].public_method(:append).call(9)

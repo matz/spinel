@@ -3285,9 +3285,18 @@ gate-test: gate-pch
 # ran in a pre-push clang lane before, which is a portability check and
 # not the place for them; rexml was refused on master for a day (#9983)
 # while no check ran it (2026-10-23).
+# The leg writes into a results directory of its own: gate-test, beside it,
+# starts by removing TEST_RESULT_DIR, and when both used it that `rm -rf`
+# failed on the files this leg was writing (stopping the corpus leg before
+# its first test), or removed this leg's results before it read them.
+# The leg removes that directory first, as gate-test does its own: a result
+# rule has $(SPINEL) as an order-only prerequisite, so a result left from an
+# earlier gate would stand for a new compiler without running.
 .PHONY: gate-pkg-ondemand
+GATE_PKG_ONDEMAND_DIR = build/test-results-pkg-ondemand
 gate-pkg-ondemand: gate-pch
-	+@$(MAKE) --no-print-directory pkg-ondemand-test OPT=$(GATE_TEST_OPT)
+	@rm -rf $(GATE_PKG_ONDEMAND_DIR)
+	+@$(MAKE) --no-print-directory pkg-ondemand-test OPT=$(GATE_TEST_OPT) TEST_RESULT_DIR=$(GATE_PKG_ONDEMAND_DIR)
 
 gate-test:
 	+@$(MAKE) --no-print-directory test OPT=$(GATE_TEST_OPT) TEST_PLAN_CHECK=--plan-check

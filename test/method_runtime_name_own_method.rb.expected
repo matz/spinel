@@ -10,16 +10,28 @@ arg
 recv
 arg
 "STR"
+recv
+arg
 "resp"
+recv
+arg
 "str"
+recv
+arg
 "GET to_s"
+recv
+arg
 "[3, 4]"
+recv
+arg
 1
+recv
+arg
 undefined method 'zork' for class 'Resp'
 :upcase
 nil
 "o4"
-"a5"
+"a4"
 "a6"
 "GET append"
 "a7"

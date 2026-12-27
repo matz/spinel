@@ -9869,31 +9869,36 @@ static int pre_names_tmp(const Buf *pre, size_t mark, int id) {
   }
   return 0;
 }
-static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt, TyKind a0, int *out) {
-  /* scalar receiver methods: evaluate the receiver once into rs, then
-     splice its text (so a literal/complex receiver isn't rebuilt). */
-  if (!(recv >= 0 && (rt == TY_STRING || rt == TY_INT || rt == TY_FLOAT))) return 0;
-  if (rt == TY_STRING && is_str_line_method(name) && emit_builtin_op(c, id, recv, rt, name, b)) {
-    *out = 1;
+static int float_nil_passthrough_name(const char *s) {
+  static const char *const names[] = {
+    "to_s", "inspect", "nil?", "to_i", "to_f",
+    "==", "!=", "eql?", "equal?", "hash", "frozen?", "class",
+    "respond_to?", "object_id", "dup", "clone", "itself", "!",
+    "&", "|", "^", "to_a", "to_h", "<=>", "<", ">", "<=", ">="
+  };
+  if (is_kind_query(s)) return 1;
+  for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
+    if (sp_streq(s, names[i])) return 1;
+  return 0;
+}
+
+static int emit_scalar_early_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
+                                  const char *name, int recv, int argc, const int *argv,
+                                  TyKind rt, TyKind a0) {
+  if (rt == TY_STRING && is_str_line_method(name) && emit_builtin_op(c, id, recv, rt, name, b))
     return 1;
-  }
   if (rt == TY_STRING && is_casecmp_family(name) && argc == 1 &&
       nt_kind(nt, argv[0]) != NK_SplatNode) {
-    TyKind ct0 = repr_as_ty(c, argv[0]);
-    if (str_cmp_conv_shape(c, argv[0]) || (ty_is_object(ct0) && comp_ary_is_str(c, ty_object_class(ct0)))) {
+    if (str_cmp_conv_shape(c, argv[0]) || (ty_is_object(a0) && comp_ary_is_str(c, ty_object_class(a0)))) {
       emit_string_casecmp(c, recv, argv[0], is_casecmp_predicate(name), b);
-      *out = 1;
       return 1;
     }
-    if (a0 == TY_POLY && emit_builtin_op(c, id, recv, rt, name, b)) {
-      *out = 1;
+    if (a0 == TY_POLY && emit_builtin_op(c, id, recv, rt, name, b))
       return 1;
-    }
   }
-  if (rt == TY_STRING && str_partition_shared(c, id, b, name, recv, argc, argv)) { *out = 1; return 1; }
+  if (rt == TY_STRING && str_partition_shared(c, id, b, name, recv, argc, argv)) return 1;
   /* `x.to_s(base)` on an Integer that may be nil: nil's to_s takes no
-     argument, so a nil one is its ArgumentError, the receiver and the base
-     run first */
+     argument, so a nil one is its ArgumentError, the receiver and the base run first */
   if (rt == TY_INT && sp_streq(name, "to_s") && argc == 1 && nt_ref(nt, id, "block") < 0 &&
       a0 == TY_INT && cmp_operand_may_be_nil(c, recv) && repr_opt_producer(c, recv) &&
       cplan_user(c, id).mi < 0 && cplan_user(c, id).dispatch == CP_NONE) {
@@ -9902,11 +9907,9 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
     buf_printf(b, "; sp_int _t%d = ", tb); emit_int_expr(c, argv[0], b);
     buf_printf(b, "; if (_t%d.nil) sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given 1, expected 0)\"); "
                   "sp_int_to_s_base(_t%d.v, _t%d); })", tr, tr, tb);
-    *out = 1; return 1;
+    return 1;
   }
-  /* an encoding mutator over a call that hands on a handle
-     takes that handle alone: the receiver's read made below first would run
-     the call a second time (the arm itself uses the handle) */
+  /* an encoding mutator over a call that hands on a handle takes that handle alone */
   if (rt == TY_STRING && name && is_encoding_mutator(name) &&
       argc <= encoding_mutator_max_argc(name) &&
       nt_kind(nt, nt_paren_single(c->nt, recv)) == NK_CallNode) {
@@ -9915,54 +9918,396 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
     if (hr) {
       emit_strbuf_force_encoding(c, name, feref.p, hr, argv, argc, b);
       free(feref.p);
-      *out = 1;
       return 1;
     }
   }
-  Buf rs; memset(&rs, 0, sizeof rs);
-  /* Reading a shared-mutable string as a value copies its whole buffer so
-     the value cannot alias the handle (#3227). A method that only looks at
-     the bytes and answers a scalar or a freshly built string keeps nothing,
-     so it can read the live buffer instead -- `text[i]` in a scan loop was
-     copying the whole subject on every character. A receiver the operand
-     order holds as its handle ahead of the arguments
-     (emit_operands_in_order), or a bang holds ahead of its plain form, is
-     read from that hold, as its bytes: the slot may name another String by
-     the time the call runs. */
+  return 0;
+}
+
+static int emit_scalar_string_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
+                                   const char *name, int recv, int argc, const int *argv,
+                                   TyKind a0, const char *r, int str_hdl_tmp) {
+  /* blockless "a".upto("c") materializes the succ-sequence as an array */
+  if (sp_streq(name, "upto") && (argc == 1 || argc == 2) && nt_ref(nt, id, "block") < 0 &&
+      !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_FORWARDING)) {
+    buf_printf(b, "sp_StrArray_from_string_range(%s, ", r);
+    if (repr_of(c, argv[0]).kind == RK_BOXED) { buf_puts(b, "sp_poly_arg_str_chk("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
+    else emit_str_expr(c, argv[0], b);
+    if (argc == 2) { buf_puts(b, ", ("); emit_cond(c, argv[1], b); buf_puts(b, ") ? 1 : 0)"); }
+    else buf_puts(b, ", 0)");
+    return 1;
+  }
+  if (str_arms_poly_pattern(c, id, b, nt, name, recv, argc, argv, r)) return 1;
+  if (str_arms_pattern(c, id, b, nt, name, argc, argv, r)) return 1;
+  if (str_arms_int_promote(c, id, b, name, argc, argv, r)) return 1;
+  if (emit_builtin_op_text(c, id, recv, TY_STRING, name, r, b)) return 1;
+  if (is_len_alias(name) && argc == 0 && repr_opt_producer(c, id)) {
+    buf_puts(b, "sp_oint_of("); str_arms_case_search(c, b, nt, name, recv, argc, argv, r); buf_puts(b, ")");
+    return 1;
+  }
+  if (str_arms_case_search(c, b, nt, name, recv, argc, argv, r)) return 1;
+  if (str_arms_nil_held(c, id, b, nt, name, recv, argc, argv, a0, r)) return 1;
+  if (str_arms_slice_encode(c, id, b, name, recv, argc, argv, r, str_hdl_tmp)) return 1;
+  if (sp_streq(name, "delete") && argc == 0) { buf_printf(b, "(%s)", r); return 1; }
+  if (sp_streq(name, "count") && argc == 0) {
+    buf_puts(b, "(sp_raise_cls(\"TypeError\", \"no implicit conversion of nil into String\"), 0LL)");
+    return 1;
+  }
+  return str_arms_convert(c, id, b, nt, name, recv, argc, argv, a0, r);
+}
+
+static int emit_float_round_arm(Compiler *c, int id, Buf *b, const char *name,
+                                int recv, int argc, const int *argv,
+                                const char *r, const char *rfo) {
+  int eff_argc = argc;
+  const char *half_fn = NULL;
+  int half_dyn = -1;
+  RoundKw kw; memset(&kw, 0, sizeof kw); kw.half = -1;
+  int has_kwh = (argc == 1 || argc == 2) && nt_argv_kwh(c->nt, argv, argc) >= 0;
+  if (has_kwh) round_kw_read(c, argv[argc - 1], &kw);
+  /* Only #round takes a tie-break mode; the other three reject the hash
+     outright, evaluating receiver, digit count, and keyword values first. */
+  if (has_kwh && !sp_streq(name, "round")) {
+    buf_printf(b, "({ (void)(%s); ", r);
+    if (argc == 2) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "); "); }
+    emit_round_kw_effects(c, &kw, b);
+    if (argc == 2)
+      buf_puts(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments"
+                  " (given 2, expected 0..1)\"); 0.0; })");
+    else
+      buf_puts(b, "sp_raise_cls(\"TypeError\", \"no implicit conversion of Hash into Integer\"); 0.0; })");
+    return 1;
+  }
+  if (has_kwh) {
+    eff_argc = argc - 1;
+    NodeKind hk = nt_kind(c->nt, kw.half);
+    int lit = !kw.nunknown && kw.nelem <= 1 && kw.nsplat == 0 &&
+              (kw.half < 0 || (hk == NK_SymbolNode || hk == NK_NilNode));
+    const char *hm = (lit && hk == NK_SymbolNode) ? nt_str(c->nt, kw.half, "value") : NULL;
+    int pv_nd0 = eff_argc == 0 ||
+                 (eff_argc == 1 && nt_kind(c->nt, argv[0]) == NK_IntegerNode &&
+                  nt_int(c->nt, argv[0], "value", 0) == 0);
+    if (!lit || (g_promote_mode && pv_nd0)) half_dyn = 1;
+    else if (!hm) { /* no mode, or `half: nil`: the plain half-up default */ }
+    else if (sp_streq(hm, "even")) half_fn = "sp_round_half_even";
+    else if (sp_streq(hm, "down")) half_fn = "sp_round_half_down";
+    else if (sp_streq(hm, "up")) half_fn = "round";
+    else {
+      buf_printf(b, "({ (void)(%s); sp_raise_cls(\"ArgumentError\","
+                    " sp_sprintf(\"invalid rounding mode: %%s\", ", r);
+      emit_str_literal(b, hm);
+      buf_puts(b, ")); SP_FLT(0.0); })");
+      return 1;
+    }
+  }
+  if (half_dyn >= 0) {
+    int tv = ++g_tmp, tn = -1, nd_float = 0;
+    int tro = rfo ? ++g_tmp : 0;
+    Buf apre = {0}, bind = {0}, *sv = cg_pre_capture(&apre);
+    if (eff_argc == 1) {
+      tn = ++g_tmp;
+      if (rfo) { emit_root_boxed_node(c, argv[0], tn, " ", &bind); nd_float = 2; }
+      else nd_float = emit_round_precision_bind(c, argv[0], tn, &bind);
+    }
+    int tm = emit_round_kw_binds(c, &kw, &bind);
+    cg_pre_restore(sv);
+    if (rfo) buf_printf(b, "({ sp_ofloat _t%d = %s; ", tro, rfo);
+    else buf_printf(b, "({ sp_float _t%d = (%s); ", tv, r);
+    buf_drain_to(&apre, b);
+    if (bind.p) buf_puts(b, bind.p);
+    free(bind.p);
+    if (rfo) buf_printf(b, "sp_float _t%d = sp_ofloat_val(_t%d, \"%s\"); ", tv, tro, name);
+    int is_int_lit = eff_argc == 1 && nt_kind(c->nt, argv[0]) == NK_IntegerNode;
+    int nd_lit = is_int_lit ? (int)nt_int(c->nt, argv[0], "value", 0) : 0;
+    int pv_wide = g_promote_mode && (eff_argc == 0 || (is_int_lit && nd_lit == 0));
+    if (pv_wide && tn >= 0) buf_printf(b, "(void)_t%d; ", tn);
+    const char *fn = pv_wide                        ? "sp_float_round_half_p"
+                   : eff_argc == 0                  ? "sp_float_round_half_i"
+                   : !is_int_lit                    ? "sp_float_round_half_v"
+                   : nd_lit > 0                     ? "sp_float_round_half_f"
+                   : nd_lit < 0 && g_promote_mode   ? "sp_float_round_half_v"
+                                                    : "sp_float_round_half_i";
+    buf_printf(b, "%s(_t%d", fn, tv);
+    if (!pv_wide) {
+      buf_puts(b, ", ");
+      if (tn >= 0) emit_round_precision_read(nd_float, tn, b); else buf_puts(b, "0");
+    }
+    if (tm >= 0) buf_printf(b, ", _t%d); })", tm);
+    else buf_puts(b, ", sp_box_nil()); })");
+    return 1;
+  }
+  /* Plain keywordless round/ceil/floor/truncate handled by builtin_ops when available. */
+  if (!has_kwh && emit_builtin_op_text(c, id, recv, TY_FLOAT, name, r, b)) return 1;
+  int ndig = 0, nonlit = 0;
+  if (eff_argc == 1) {
+    if (nt_kind(c->nt, argv[0]) == NK_IntegerNode) ndig = (int)nt_int(c->nt, argv[0], "value", 0);
+    else nonlit = 1;
+  }
+  char opc = name[0];
+  const char *cfn = opc == 'f' ? "floor" : opc == 'c' ? "ceil" : opc == 't' ? "trunc" : "round";
+  const char *precop = opc == 'f' ? "SP_PREC_FLOOR" : opc == 'c' ? "SP_PREC_CEIL"
+                     : opc == 't' ? "SP_PREC_TRUNC" : "SP_PREC_ROUND";
+  int md = -1;
+  if (half_fn) {
+    cfn = half_fn;
+    if (sp_streq(half_fn, "sp_round_half_even")) { precop = "SP_PREC_HALF_EVEN"; md = 0; }
+    else if (sp_streq(half_fn, "sp_round_half_down")) { precop = "SP_PREC_HALF_DOWN"; md = 2; }
+  }
+  if (nonlit) {
+    /* Evaluate receiver before ndigits (CRuby left-to-right order), capturing
+       any prelude statements spilled by argv[0] so they run after receiver. */
+    int tv = ++g_tmp, tn = ++g_tmp;
+    Buf apre = {0}, aval = {0}, *sv = cg_pre_capture(&apre);
+    if (rfo) emit_boxed(c, argv[0], &aval);
+    else emit_int_expr(c, argv[0], &aval);
+    cg_pre_restore(sv);
+    if (rfo) {
+      int tro = ++g_tmp, tb = ++g_tmp;
+      buf_printf(b, "({ sp_ofloat _t%d = %s; ", tro, rfo);
+      buf_drain_to(&apre, b);
+      buf_printf(b, "sp_RbVal _t%d = %s; sp_float _t%d = sp_ofloat_val(_t%d, \"%s\");"
+                    " sp_int _t%d = sp_poly_arg_int_chk(_t%d);",
+                 tb, aval.p ? aval.p : "sp_box_nil()", tv, tro, name, tn, tb);
+    } else {
+      buf_printf(b, "({ sp_float _t%d = (%s); ", tv, r);
+      buf_drain_to(&apre, b);
+      buf_printf(b, "sp_int _t%d = %s;", tn, aval.p ? aval.p : "0");
+    }
+    free(aval.p);
+    buf_printf(b, " (_t%d > 0) ? sp_box_float(sp_float_prec_op(_t%d, _t%d, %s))"
+                  " : sp_float_round_digits_v('%c', _t%d, _t%d, %d); })",
+               tn, tv, tn, precop, opc, tv, tn, md);
+  } else if (ndig > 0) {
+    buf_printf(b, "sp_float_prec_op((%s), %d, %s)", r, ndig, precop);
+  } else if (ndig < 0) {
+    buf_printf(b, "%s('%c', (%s), %d, %d)",
+               repr_of(c, id).kind == RK_BOXED ? "sp_float_round_digits_v" : "sp_float_round_digits_i",
+               opc, r, ndig, md);
+  } else {
+    int tg = ++g_tmp;
+    buf_printf(b, "({ sp_float _t%d = (%s);"
+                  " if (isinf(_t%d)) sp_raise_cls(\"FloatDomainError\", _t%d > 0 ? \"Infinity\" : \"-Infinity\");"
+                  " if (isnan(_t%d)) sp_raise_cls(\"FloatDomainError\", \"NaN\");"
+                  " %s(%s(_t%d)); })",
+               tg, r, tg, tg, tg,
+               repr_of(c, id).kind == RK_BOXED ? "sp_box_f_to_int" : "sp_float_fit_i",
+               cfn, tg);
+  }
+  return 1;
+}
+
+static void emit_float_divmod_arm(Compiler *c, Buf *b, const char *name,
+                                  int arg, TyKind a0, const char *r, const char *rfo) {
+  if (repr_of(c, arg).kind == RK_BOXED || a0 == TY_COMPLEX) {
+    if (rfo) {
+      int tro = ++g_tmp, tv = ++g_tmp;
+      Buf apre = {0}, aval = {0}, *sv = cg_pre_capture(&apre);
+      emit_boxed(c, arg, &aval);
+      cg_pre_restore(sv);
+      buf_printf(b, "({ sp_ofloat _t%d = %s; ", tro, rfo);
+      buf_drain_to(&apre, b);
+      buf_printf(b, "sp_RbVal _t%d = %s; sp_poly_to_poly_array(sp_poly_divmod(sp_box_float(sp_ofloat_val(_t%d, \"%s\")), _t%d)); })",
+                 tv, aval.p ? aval.p : "sp_box_nil()", tro, name, tv);
+      free(aval.p);
+      return;
+    }
+    buf_printf(b, "sp_poly_to_poly_array(sp_poly_divmod(sp_box_float(%s), ", r);
+    emit_boxed(c, arg, b);
+    buf_puts(b, "))");
+    return;
+  }
+  /* Float#divmod(n) -> [Integer quotient, Float mod], CRuby's flodivmod */
+  int tx = ++g_tmp, tn = ++g_tmp, tq = ++g_tmp, tm = ++g_tmp, o = ++g_tmp;
+  if (rfo || (a0 == TY_FLOAT && cmp_operand_may_be_nil(c, arg))) {
+    buf_puts(b, "({ ");
+    emit_float_pair_in_order(c, rfo ? rfo : r, rfo != NULL, name, arg, "Float", tx, tn, b);
+  } else {
+    buf_printf(b, "({ sp_float _t%d = (%s); sp_float _t%d = ", tx, r, tn);
+    emit_float_operand_in(c, arg, "Float", b);
+  }
+  buf_printf(b, "; if (_t%d == 0.0) sp_raise_cls(\"ZeroDivisionError\", \"divided by 0\");"
+                " if (isnan(_t%d) || isnan(_t%d)) sp_raise_cls(\"FloatDomainError\", \"NaN\");"
+                " if (isinf(_t%d)) sp_raise_cls(\"FloatDomainError\", _t%d > 0 ? \"Infinity\" : \"-Infinity\"); ",
+             tn, tx, tn, tx, tx);
+  emit_root_new(b, "sp_PolyArray", o, " ");
+  buf_printf(b, "if (isinf(_t%d)) {"
+                " if (_t%d == SP_FLT(0.0) || (_t%d > 0) == (_t%d > 0)) {"
+                " sp_PolyArray_push(_t%d, sp_box_int(0)); sp_PolyArray_push(_t%d, sp_box_float(_t%d)); }"
+                "\nelse { sp_PolyArray_push(_t%d, sp_box_int(-1)); sp_PolyArray_push(_t%d, sp_box_float(_t%d)); } }"
+                "\nelse {"
+                " sp_float _t%d, _t%d; sp_flo_divmod(_t%d, _t%d, &_t%d, &_t%d);"
+                " sp_PolyArray_push(_t%d, sp_box_divmod_q(_t%d));"
+                " sp_PolyArray_push(_t%d, sp_box_float(_t%d)); } _t%d; })",
+             tn, tx, tx, tn,
+             o, o, tx,
+             o, o, tn,
+             tq, tm, tx, tn, tq, tm,
+             o, tq,
+             o, tm, o);
+}
+
+static void emit_float_coerce_arm(Compiler *c, Buf *b, const char *name,
+                                  int arg, TyKind a0, const char *r, const char *rfo) {
+  int is_big = repr_of(c, arg).big;
+  int tr = ++g_tmp, ta = ++g_tmp, o = ++g_tmp;
+  buf_puts(b, "({ ");
+  if (a0 == TY_FLOAT && cmp_operand_may_be_nil(c, arg)) {
+    emit_float_pair_in_order(c, rfo ? rfo : r, rfo != NULL, name, arg, NULL, tr, ta, b);
+  } else {
+    /* Evaluate receiver first (CRuby order), capturing argument prelude spills
+       so they run after receiver, and deferring nullable-receiver check until
+       after the argument expression runs (before Float() conversion errors). */
+    int tro = rfo ? ++g_tmp : -1;
+    if (rfo) buf_printf(b, "sp_ofloat _t%d = %s; ", tro, rfo);
+    else buf_printf(b, "sp_float _t%d = (%s); ", tr, r);
+    Buf apre = {0}, aval = {0}, *sv = cg_pre_capture(&apre);
+    int opt_int = rfo && a0 == TY_INT && repr_opt_producer(c, arg);
+    int use_boxed_arg = (a0 != TY_RATIONAL && a0 != TY_COMPLEX && a0 != TY_INT &&
+                         a0 != TY_FLOAT && a0 != TY_BIGINT && a0 != TY_UNKNOWN) ||
+                        (rfo && a0 == TY_UNKNOWN);
+    if (a0 == TY_RATIONAL || a0 == TY_COMPLEX || is_big) emit_expr(c, arg, &aval);
+    else if (opt_int) emit_oint_expr(c, arg, TY_INT, &aval);
+    else if (a0 == TY_INT) emit_int_expr(c, arg, &aval);
+    else if (use_boxed_arg) emit_boxed(c, arg, &aval);
+    else emit_coerce(c, arg, TY_FLOAT, CO_CONVERT, "a Float operand", &aval);
+    cg_pre_restore(sv);
+    buf_drain_to(&apre, b);
+    const char *av = aval.p ? aval.p : "0";
+    if (a0 == TY_RATIONAL) {
+      int tv = ++g_tmp;
+      buf_printf(b, "sp_Rational _t%d = %s", tv, av);
+      if (rfo) buf_printf(b, "; sp_float _t%d = sp_ofloat_val(_t%d, \"%s\")", tr, tro, name);
+      buf_printf(b, "; sp_float _t%d = sp_rational_to_f(_t%d)", ta, tv);
+    } else if (a0 == TY_COMPLEX) {
+      int tc9 = ++g_tmp;
+      buf_printf(b, "sp_Complex _t%d = %s", tc9, av);
+      if (rfo) buf_printf(b, "; sp_float _t%d = sp_ofloat_val(_t%d, \"%s\")", tr, tro, name);
+      buf_printf(b, "; if (sp_complex_im_f(_t%d) != 0) sp_raise_cls(\"RangeError\", \"can't convert complex into Float\");"
+                    " sp_float _t%d = sp_complex_re_f(_t%d)", tc9, ta, tc9);
+    } else if (opt_int) {
+      int tv = ++g_tmp;
+      buf_printf(b, "sp_oint _t%d = %s; sp_float _t%d = sp_ofloat_val(_t%d, \"%s\");"
+                    " sp_float _t%d = (sp_float)sp_oint_arg(_t%d)", tv, av, tr, tro, name, ta, tv);
+    } else if (a0 == TY_INT) {
+      int tv = ++g_tmp;
+      buf_printf(b, "sp_int _t%d = %s", tv, av);
+      if (rfo) buf_printf(b, "; sp_float _t%d = sp_ofloat_val(_t%d, \"%s\")", tr, tro, name);
+      buf_printf(b, "; sp_float _t%d = (sp_float)_t%d", ta, tv);
+    } else if (use_boxed_arg) {
+      int tv = ++g_tmp;
+      buf_printf(b, "sp_RbVal _t%d = %s", tv, aval.p ? aval.p : "sp_box_nil()");
+      if (rfo) buf_printf(b, "; sp_float _t%d = sp_ofloat_val(_t%d, \"%s\")", tr, tro, name);
+      buf_printf(b, "; sp_float _t%d = sp_poly_Float(_t%d)", ta, tv);
+    } else if (is_big) {
+      int tv = ++g_tmp;
+      buf_printf(b, "sp_Bigint *_t%d = %s", tv, av);
+      if (rfo) buf_printf(b, "; sp_float _t%d = sp_ofloat_val(_t%d, \"%s\")", tr, tro, name);
+      buf_printf(b, "; sp_float _t%d = sp_bigint_to_double(_t%d)", ta, tv);
+    } else {
+      buf_printf(b, "sp_float _t%d = %s", ta, av);
+      if (rfo) buf_printf(b, "; sp_float _t%d = sp_ofloat_val(_t%d, \"%s\")", tr, tro, name);
+    }
+    free(aval.p);
+  }
+  buf_puts(b, "; ");
+  emit_root_new(b, "sp_FloatArray", o, " ");
+  buf_printf(b, "sp_FloatArray_push(_t%d, _t%d); sp_FloatArray_push(_t%d, _t%d); _t%d; })",
+             o, ta, o, tr, o);
+}
+
+static int emit_scalar_float_arms(Compiler *c, int id, Buf *b, const char *name,
+                                  int recv, int argc, const int *argv, TyKind a0,
+                                  const char *r, const char *rfo) {
+  if (is_round_family(name))
+    return emit_float_round_arm(c, id, b, name, recv, argc, argv, r, rfo);
+  /* Float#div into the boxed slot promote mode gives it: Integer floor, Bignum past word */
+  if (is_div_name(name) && argc == 1 && repr_of(c, id).kind == RK_BOXED) {
+    int tx = ++g_tmp, ty = ++g_tmp;
+    buf_printf(b, "({ sp_float _t%d = (%s); sp_float _t%d = ", tx, r, ty);
+    emit_float_coerce_expr(c, argv[0], b);
+    buf_printf(b, "; sp_float_div_v(_t%d, _t%d); })", tx, ty);
+    return 1;
+  }
+  if (emit_builtin_op_text(c, id, recv, TY_FLOAT, name, r, b)) return 1;
+  if (sp_streq(name, "divmod") && argc == 1) {
+    emit_float_divmod_arm(c, b, name, argv[0], a0, r, rfo);
+    return 1;
+  }
+  if (sp_streq(name, "coerce") && argc == 1) {
+    emit_float_coerce_arm(c, b, name, argv[0], a0, r, rfo);
+    return 1;
+  }
+  return 0;
+}
+
+static void emit_scalar_guard_wrap(Compiler *c, Buf *b, Buf *ib, TyKind rt, const char *name,
+                                   int recv, int argc, const int *argv, const char *rs_p,
+                                   int g_tmpid, int g_hdl, int g_noguard, size_t g_pre_mark) {
+  int g_root = 0;
+  if (rt == TY_STRING)
+    for (int ai = 0; ai < argc && !g_root; ai++) g_root = operand_allocates_beside(c, argv[ai]);
+  const char *g_decl = g_hdl ? "sp_String *_t%d = sp_strface_h_bytes(%s);" : "const char *_t%d = %s;";
+  if (rt == TY_STRING && g_pre && pre_names_tmp(g_pre, g_pre_mark, g_tmpid)) {
+    /* the body's prelude reads the held temp: declare it there */
+    Buf hd = {0};
+    buf_printf(&hd, g_decl, g_tmpid, rs_p ? rs_p : "");
+    buf_puts(&hd, " ");
+    emit_gc_root_tmp_refs_h(c, TY_STRING, g_hdl, g_tmpid, &hd);
+    if (!g_noguard) buf_printf(&hd, " if (!_t%d) sp_nil_recv_raise(\"%s\");", g_tmpid, name);
+    buf_puts(&hd, "\n");
+    buf_insert_at(g_pre, g_pre_mark, hd.p);
+    free(hd.p);
+    buf_puts(b, "({ ");
+  } else if (rt == TY_STRING) {
+    buf_puts(b, "({ ");
+    buf_printf(b, g_decl, g_tmpid, rs_p ? rs_p : "");
+    buf_puts(b, " ");
+    if (g_root) { emit_gc_root_tmp_refs_h(c, TY_STRING, g_hdl, g_tmpid, b); buf_puts(b, " "); }
+    if (!g_noguard) buf_printf(b, "if (!_t%d) sp_nil_recv_raise(\"%s\"); ", g_tmpid, name);
+  } else {
+    buf_printf(b, "({ sp_int _t%d = ", g_tmpid);
+    emit_oint_unwrap_ck(c, recv, TY_INT, name, b);
+    buf_puts(b, "; ");
+  }
+  view_nil_test_written(c, recv);
+  if (ib->p) buf_puts(b, ib->p);
+  buf_puts(b, "; })");
+}
+
+static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt, TyKind a0, int *out) {
+  /* scalar receiver methods: evaluate the receiver once into rs, then
+     splice its text (so a literal/complex receiver isn't rebuilt). */
+  if (!(recv >= 0 && (rt == TY_STRING || rt == TY_INT || rt == TY_FLOAT))) return 0;
+  if (emit_scalar_early_arms(c, id, b, nt, name, recv, argc, argv, rt, a0)) { *out = 1; return 1; }
+  Buf rs = {0}, rfg = {0}, rfo = {0};
   int rth = rt == TY_STRING && arg_ran_first(recv, 0) ? ran_first_handle(recv) : -1;
   if (rth >= 0) buf_printf(&rs, "sp_strbuf_read(_t%d)", rth);
   else if (rt == TY_STRING && name && is_string_read_only_method(name) && !arg_ran_first(recv, 0))
     emit_strbuf_read_ref(c, recv, &rs);
   /* a receiver that can be nil is rendered as its unwrapped oint, never as
      the checked plain read: the `$N` arms take the oint back out of it */
-  if (!rs.p && (ty_is_int_or_float(rt)) && repr_opt_producer(c, recv)) {
+  if (!rs.p && ty_is_int_or_float(rt) && repr_opt_producer(c, recv)) {
     Buf pre = {0}, v = {0}, *saved = cg_pre_capture(&pre);
     emit_oint_expr(c, recv, rt, &v);
     cg_pre_restore(saved);
     NodeKind rk = nt_kind(nt, recv);
     if (pre.p && (rk == NK_BeginNode || rk == NK_ParenthesesNode || rk == NK_IfNode || rk == NK_UnlessNode ||
                   rk == NK_CaseNode || rk == NK_CaseMatchNode || rk == NK_RescueModifierNode)) {
-      /* (a receiver that hoists statements runs once: it is held, and a later rendering reads the temp) */
       int t = ++g_tmp;
       buf_puts(g_pre, pre.p);
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "%s _t%d = %s;\n", oint_ctype(rt), t, v.p);
       ran_first_bind_o(recv, t, -1, 1);
       buf_printf(&rs, "%s(_t%d)", oint_arg(rt), t);
-    }
-    else {
+    } else {
       if (pre.p) buf_puts(g_pre, pre.p);
       buf_printf(&rs, "%s(%s)", oint_arg(rt), v.p);
     }
-    free(pre.p);
-    free(v.p);
+    free(pre.p); free(v.p);
   }
   if (!rs.p) emit_expr(c, recv, &rs);
   const char *r = rs.p ? rs.p : "";
-  /* start_with? / end_with? with a splat among the candidates (left
-     whole where the count is the run time's, as under `&.`): the
-     candidates are gathered in order and tried one by one, each a String
-     (or, for start_with?, a Regexp) */
+  /* start_with? / end_with? with a splat among the candidates */
   if (rt == TY_STRING && name && (sp_streq(name, "start_with?") || sp_streq(name, "end_with?")) &&
       nt_argv_has_splat(nt, argv, argc)) {
     int tr = ++g_tmp, ta = ++g_tmp;
@@ -9974,484 +10319,68 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
     *out = 1;
     return 1;
   }
-  /* A Float receiver that can be nil answers a Float's methods only where
-     NilClass has the name:
-     to_s/inspect/nil?/to_i/to_f and the identity family. The rest raise
-     NoMethodError, where the payload used to ride through (`nil.nan?` was
-     true, `nil.abs` read back as nil, `nil.round` a FloatDomainError).
-     Only where the #3505 marking says the slot can hold it. */
-  Buf rfg; memset(&rfg, 0, sizeof rfg);
-  /* the same receiver as its oint, for an arm whose operand runs before the nil raises */
-  Buf rfo; memset(&rfo, 0, sizeof rfo);
-  if (rt == TY_FLOAT && name && nullable_int_value(c, recv) &&
-      !(sp_streq(name, "to_s") || sp_streq(name, "inspect") || sp_streq(name, "nil?") ||
-        sp_streq(name, "to_i") || sp_streq(name, "to_f") || sp_streq(name, "==") ||
-        sp_streq(name, "!=") || sp_streq(name, "eql?") || sp_streq(name, "equal?") ||
-        sp_streq(name, "hash") || sp_streq(name, "frozen?") || sp_streq(name, "class") ||
-        is_kind_query(name) ||
-        sp_streq(name, "respond_to?") || sp_streq(name, "object_id") || sp_streq(name, "dup") ||
-        sp_streq(name, "clone") || sp_streq(name, "itself") || sp_streq(name, "!") ||
-        sp_streq(name, "&") || sp_streq(name, "|") || sp_streq(name, "^") ||
-        sp_streq(name, "to_a") || sp_streq(name, "to_h") || sp_streq(name, "<=>") ||
-        sp_streq(name, "<") || sp_streq(name, ">") || sp_streq(name, "<=") || sp_streq(name, ">="))) {
-    emit_oint_expr(c, recv, TY_FLOAT, &rfo);
-    buf_printf(&rfg, "sp_ofloat_val(%s, \"%s\")", rfo.p ? rfo.p : "", name);
-    r = rfg.p;
-  }
-  else if (rt == TY_FLOAT && name && nullable_int_value(c, recv) &&
-           (is_numeric_conversion(name)) && argc == 0) {
-    /* nil answers these itself: nil.to_i is 0, nil.to_f is 0.0 */
-    int tfr = ++g_tmp;
-    buf_printf(b, "({ sp_ofloat _t%d = ", tfr); emit_oint_expr(c, recv, TY_FLOAT, b);
-    if (sp_streq(name, "to_i"))
-      if (repr_of(c, id).kind == RK_BOXED)
-        buf_printf(b, "; _t%d.nil ? sp_box_int(0) : sp_box_f_to_int(_t%d.v); })", tfr, tfr);
+  /* A Float receiver that can be nil answers Float methods only where NilClass
+     has the name; the rest raise NoMethodError via sp_ofloat_val. */
+  if (rt == TY_FLOAT && name && nullable_int_value(c, recv)) {
+    if (!float_nil_passthrough_name(name)) {
+      emit_oint_expr(c, recv, TY_FLOAT, &rfo);
+      buf_printf(&rfg, "sp_ofloat_val(%s, \"%s\")", rfo.p ? rfo.p : "", name);
+      r = rfg.p;
+    } else if (is_numeric_conversion(name) && argc == 0) {
+      int tfr = ++g_tmp;
+      buf_printf(b, "({ sp_ofloat _t%d = ", tfr); emit_oint_expr(c, recv, TY_FLOAT, b);
+      if (sp_streq(name, "to_i"))
+        buf_printf(b, repr_of(c, id).kind == RK_BOXED
+                        ? "; _t%d.nil ? sp_box_int(0) : sp_box_f_to_int(_t%d.v); })"
+                        : "; _t%d.nil ? (sp_int)0 : sp_float_to_i_checked(_t%d.v); })", tfr, tfr);
       else
-        buf_printf(b, "; _t%d.nil ? (sp_int)0 : sp_float_to_i_checked(_t%d.v); })", tfr, tfr);
-    else
-      buf_printf(b, "; _t%d.nil ? SP_FLT(0.0) : _t%d.v; })", tfr, tfr);
-    free(rs.p);
-    { *out = 1; return 1; }
+        buf_printf(b, "; _t%d.nil ? SP_FLT(0.0) : _t%d.v; })", tfr, tfr);
+      free(rs.p);
+      *out = 1;
+      return 1;
+    }
   }
-  /* A String-typed receiver that resolved to a poly nil -- e.g. an
-     unresolvable chain like `Rails.application.class.to_s` in a method that
-     is compiled but never called -- emits sp_box_nil(); coerce it to a
-     const char* (yields "" at runtime) so the string ops below type-check. */
-  if (rt == TY_STRING && sp_streq(r, "sp_box_nil()")) r = "sp_poly_to_s(sp_box_nil())";
-  /* Same shape, but the unresolved-call gate raised: its
-     sp_raise_nomethod(...) is a side-effecting poly value, so coerce it (the
-     raise diverges before the result is read) rather than feed the raw
-     sp_RbVal into a const char* string op. */
-  else if (rt == TY_STRING && emitted_no_method(r)) {
-    Buf cb; memset(&cb, 0, sizeof cb); buf_printf(&cb, "sp_poly_to_s(%s)", r); r = cb.p ? cb.p : r;
+  /* Coerce poly-nil / unresolved-call String receivers so string ops type-check. */
+  if (rt == TY_STRING && (sp_streq(r, "sp_box_nil()") || emitted_no_method(r))) {
+    Buf cb = {0};
+    buf_printf(&cb, "sp_poly_to_s(%s)", r);
+    free(rs.p); rs = cb; r = rs.p ? rs.p : "";
   }
-  /* A receiver whose nil flag is set IS nil, and CRuby's nil answers only
-     the names NilClass defines -- every other name is a NoMethodError. The
-     arms below read the value as an ordinary number, so `h["zz"].succ`
-     answered -9223372036854775807 and `h["zz"].bit_length` answered 63,
-     silently. #4070 spelled the check out per name (to_s,
-     inspect, to_i, to_f) and the names it did not reach kept the old
-     behaviour; this asks once, in front of all of them. Only a receiver the
-     compiler already knows to be nullable pays for the test, so the hot int
-     path is unchanged, and a safe-navigation call is left alone -- there the
-     nil arm is the point. */
-  Buf gbody; memset(&gbody, 0, sizeof gbody);
+  Buf gbody = {0};
   Buf *g_outer_b = NULL; int g_tmpid = 0; char g_rname[40];
-  /* where the statement prelude stood when the call's body began: an arm
-     that hoists a loop (a block call) binds the receiver there, so the held
-     temp is declared at that point rather than inside the expression */
   size_t g_pre_mark = g_pre ? g_pre->len : 0;
-  /* A String receiver that is a fresh value (a call's answer) only the
-     call's argument list holds, and is never nil, still needs the bound,
-     rooted temp when an argument may allocate: the guard below is the only
-     path that holds it (g_noguard: the hold without the nil test). A String
-     slot's read needs none: the slot holds its String, and an operand that
-     changes it or rebinds the slot is ordered ahead of the call, which holds
-     the slot's handle (emit_operands_in_order); nor does a receiver held so
-     already. An argument that is a pure read -- `s.getbyte(j * p + k)` --
-     builds nothing (operand_allocates_beside): held for it, the receiver
-     was fetched and rooted on every iteration of a loop that reads it. */
-  int g_noguard = 0;
-  /* (a String receiver held beside an argument that runs code is held as
-     its handle, read as sp_strbuf_read where the arms read it; see the hold) */
-  int g_hdl = 0;
+  int g_noguard = 0, g_hdl = 0;
   for (int ai = 0; rt == TY_STRING && ai < argc; ai++) g_hdl |= order_runs_code(c, argv[ai]);
-  /* (encode and encode! hold and root their receiver themselves, after
-     the arguments where CRuby reads it there, or take a shared String's
-     handle: encode_hold) */
   int enc_holds = rt == TY_STRING && name && (sp_streq(name, "encode") || sp_streq(name, "encode!")) && argc <= 3;
-  if (rt == TY_STRING && name && recv >= 0 && subtree_may_allocate(c, recv) && !arg_ran_first(recv, 0) &&
-      !enc_holds &&
-      !((!nil_answers_name(name)) && recv_may_be_sentinel(c, recv))) {
+  int need_nil_guard = (rt == TY_INT || rt == TY_STRING) && name && !nil_answers_name(name) &&
+                       recv_may_be_sentinel(c, recv);
+  if (rt == TY_STRING && name && subtree_may_allocate(c, recv) && !arg_ran_first(recv, 0) &&
+      !enc_holds && !need_nil_guard && !nt_safe_nav(nt, id)) {
     for (int ai = 0; ai < argc && !g_noguard; ai++) g_noguard = operand_allocates_beside(c, argv[ai]);
-    if (nt_safe_nav(nt, id)) g_noguard = 0;
-    if (g_noguard) {
-      g_tmpid = ++g_tmp;
-      snprintf(g_rname, sizeof g_rname, g_hdl ? "sp_strbuf_read(_t%d)" : "_t%d", g_tmpid);
-      g_outer_b = b; b = &gbody; r = g_rname;
-      if (g_conv.hold) g_conv.hold->guarded = 1;
-    }
   }
-  if (!g_noguard && (rt == TY_INT || rt == TY_STRING) && name && recv >= 0 && !nil_answers_name(name) &&
-      recv_may_be_sentinel(c, recv)) {
-    if (!nt_safe_nav(nt, id)) {
-      /* Bind the receiver once and let every arm below read the temp: some
-         of them fold the call to a constant (`size` is sizeof(sp_int)) or to
-         the receiver itself (`numerator`) and never render the receiver
-         text at all, so a guard spliced into that text would vanish. The
-         arms emit into gbody and the guard wraps whatever they produced. */
-      g_tmpid = ++g_tmp;
-      snprintf(g_rname, sizeof g_rname, g_hdl ? "sp_strbuf_read(_t%d)" : "_t%d", g_tmpid);
-      g_outer_b = b; b = &gbody; r = g_rname;
-      /* conversions the arms emit belong BELOW the guard's nil check --
-         CRuby raises its NoMethodError without asking #to_str -- so the
-         call-level hold, which would hoist them above it, stands down and
-         they render inline inside the guarded body */
-      if (g_conv.hold) g_conv.hold->guarded = 1;
-    }
+  if (g_noguard || (need_nil_guard && !nt_safe_nav(nt, id))) {
+    g_tmpid = ++g_tmp;
+    snprintf(g_rname, sizeof g_rname, g_hdl ? "sp_strbuf_read(_t%d)" : "_t%d", g_tmpid);
+    g_outer_b = b; b = &gbody; r = g_rname;
+    if (g_conv.hold) g_conv.hold->guarded = 1;
   }
-  int handled = 1;
-
-  if (rt == TY_STRING) {
-    /* blockless "a".upto("c") materializes the succ-sequence as an array */
-    /* (a boxed end is checked for a String, as CRuby converts it; the
-       exclusive flag is its truth) */
-    if (sp_streq(name, "upto") && (argc == 1 || argc == 2) && nt_ref(nt, id, "block") < 0 &&
-        !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_FORWARDING)) {
-      buf_printf(b, "sp_StrArray_from_string_range(%s, ", r);
-      if (repr_as_ty(c, argv[0]) == TY_POLY) { buf_puts(b, "sp_poly_arg_str_chk("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
-      else emit_str_expr(c, argv[0], b);
-      if (argc == 2) { buf_puts(b, ", ("); emit_cond(c, argv[1], b); buf_puts(b, ") ? 1 : 0)"); }
-      else buf_puts(b, ", 0)");
-    }
-    else if (str_arms_poly_pattern(c, id, b, nt, name, recv, argc, argv, r)) ;
-    else if (str_arms_pattern(c, id, b, nt, name, argc, argv, r)) ;
-    /* the receiver is a spinel string, so its own byte length is what the
-       symbol's name is -- a NUL in it is a byte of the name (#nul) */
-    else if (str_arms_int_promote(c, id, b, name, argc, argv, r)) ;
-    /* the arms that read only the receiver text and the arguments:
-       builtin-op rows (builtin_ops.c) */
-    else if (emit_builtin_op_text(c, id, recv, TY_STRING, name, r, b)) ;
-    /* a length is never nil: lifted where the call's slot holds its nil (a
-       site of a call whose other receivers can answer nil) */
-    else if (is_len_alias(name) && argc == 0 && repr_opt_producer(c, id)) {
-      buf_puts(b, "sp_oint_of("); str_arms_case_search(c, b, nt, name, recv, argc, argv, r); buf_puts(b, ")");
-    }
-    else if (str_arms_case_search(c, b, nt, name, recv, argc, argv, r)) ;
-    else if (str_arms_nil_held(c, id, b, nt, name, recv, argc, argv, a0, r)) ;
-    else if (str_arms_slice_encode(c, id, b, name, recv, argc, argv, r,
-                                   g_outer_b ? (g_hdl ? g_tmpid : -1) : rth)) ;
-    else if (sp_streq(name, "delete") && argc == 0) { buf_printf(b, "(%s)", r); { *out = 1; return 1; } }
-    else if (sp_streq(name, "count") && argc == 0) { buf_printf(b, "(sp_raise_cls(\"TypeError\", \"no implicit conversion of nil into String\"), 0LL)"); { *out = 1; return 1; } }
-    else if (str_arms_convert(c, id, b, nt, name, recv, argc, argv, a0, r)) ;
-    else handled = 0;
-  }
-  else if (rt == TY_INT) {
-    /* the arms that read only the receiver and the arguments: builtin-op
-       rows (builtin_ops.c), behind the boxed answers (a power that may be a
-       Rational, the promote-mode ones that leave the word) */
-    if (int_arms_boxed(c, id, b, name, argc, argv, r)) ;
-    else if (emit_builtin_op_text(c, id, recv, rt, name, r, b)) ;
-    else handled = 0;
-  }
-  else { /* TY_FLOAT */
-    /* round/ceil/floor/truncate(n>0) -> Float to n decimals; else Integer.
-       A non-literal ndigits can't be classified statically; compute the exact
-       value at runtime, typed Float (see infer_method_name_type / FLOAT-ROUNDING). */
-    int ndig = 0;
-    int nonlit = 0;
-    /* round(half: :even/:down/:up): tie-break mode as a trailing keyword,
-       with or without a digits argument. The keyword hash is peeled off
-       the positional view. */
-    const char *half_fn = NULL;
-    int half_dyn = -1;
-    int eff_argc = argc;
-    RoundKw kw; memset(&kw, 0, sizeof kw); kw.half = -1;
-    int has_kwh = (argc == 1 || argc == 2) && nt_argv_kwh(c->nt, argv, argc) >= 0 &&
-                  is_round_family(name);
-    if (has_kwh) round_kw_read(c, argv[argc - 1], &kw);
-    /* Only #round takes a tie-break mode; the other three reject the hash
-       outright, and with a digit count as well it is the arity CRuby
-       complains about first (#3646). The receiver, the digit count and
-       every keyword value are still evaluated: the hash is built before
-       the call rejects it. */
-    if (has_kwh && !sp_streq(name, "round")) {
-      buf_printf(b, "({ (void)(%s); ", r);
-      if (argc == 2) { buf_puts(b, "(void)("); emit_int_expr(c, argv[0], b); buf_puts(b, "); "); }
-      emit_round_kw_effects(c, &kw, b);
-      if (argc == 2)
-        buf_puts(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments"
-                    " (given 2, expected 0..1)\"); 0.0; })");
-      else buf_puts(b, "sp_raise_cls(\"TypeError\","
-                       " \"no implicit conversion of Hash into Integer\"); 0.0; })");
-      { *out = 1; return 1; }
-    }
-    if (has_kwh) {
-      eff_argc = argc - 1;
-      /* A mode written as a literal :even / :down / :up is settled here and
-         the plain arms below answer the call. Everything else -- a String, a
-         Symbol out of a variable, a `**` source, an unknown keyword -- is
-         settled at run time, by the same helpers #4701 gave the boxed path,
-         so the two spellings of a mode cannot disagree. */
-      NodeKind hk = nt_kind(c->nt, kw.half);
-      int lit = !kw.nunknown && kw.nelem <= 1 && kw.nsplat == 0 &&
-                (kw.half < 0 ||
-                 (hk == NK_SymbolNode || hk == NK_NilNode));
-      const char *hm = (lit && hk == NK_SymbolNode)
-                         ? nt_str(c->nt, kw.half, "value") : NULL;
-      /* promote widens `round(half: …)` with no digit count (or a literal
-         0) to a boxed Integer, as it widens the keyword-less `round`
-         (#4688). The literal-mode arms below answer a raw sp_int, so that
-         shape takes the run-time route, which is the one that can hand
-         back a Bignum. */
-      int pv_nd0 = eff_argc == 0 ||
-                   (eff_argc == 1 &&
-                    nt_kind(c->nt, argv[0]) == NK_IntegerNode &&
-                    nt_int(c->nt, argv[0], "value", 0) == 0);
-      if (!lit || (g_promote_mode && pv_nd0)) half_dyn = 1;
-      else if (!hm) { /* no mode, or `half: nil`: the plain half-up default */ }
-      else if (sp_streq(hm, "even")) half_fn = "sp_round_half_even";
-      else if (sp_streq(hm, "down")) half_fn = "sp_round_half_down";
-      else if (sp_streq(hm, "up")) half_fn = "round";
-      else {
-        /* any other name is CRuby's ArgumentError, not the default (#3647) */
-        buf_printf(b, "({ (void)(%s); sp_raise_cls(\"ArgumentError\","
-                      " sp_sprintf(\"invalid rounding mode: %%s\", ", r);
-        emit_str_literal(b, hm);
-        buf_puts(b, ")); SP_FLT(0.0); })");
-        { *out = 1; return 1; }
-      }
-    }
-    if (half_dyn >= 0) {
-      /* CRuby evaluates the receiver, the digit count and every keyword
-         value before the call decides anything, so they are bound in that
-         order and only then read. */
-      int tv = ++g_tmp, tn = -1, nd_float = 0;
-      buf_printf(b, "({ sp_float _t%d = (%s); ", tv, r);
-      if (eff_argc == 1) {
-        tn = ++g_tmp;
-        nd_float = emit_round_precision_bind(c, argv[0], tn, b);
-      }
-      int tm = emit_round_kw_binds(c, &kw, b);
-      int pv_wide = g_promote_mode && (eff_argc == 0 ||
-                      (nt_kind(c->nt, argv[0]) == NK_IntegerNode &&
-                       nt_int(c->nt, argv[0], "value", 0) == 0));
-      /* the widened form rounds at the decimal point, so a literal 0 digit
-         count is bound (CRuby evaluates it) and then has nothing to say */
-      if (pv_wide && tn >= 0) buf_printf(b, "(void)_t%d; ", tn);
-      const char *ndl = (eff_argc == 1 &&
-                         nt_kind(c->nt, argv[0]) == NK_IntegerNode)
-                        ? nt_type(c->nt, argv[0]) : NULL;
-      int nd_lit = ndl ? (int)nt_int(c->nt, argv[0], "value", 0) : 0;
-      /* the class follows the digit count exactly as the literal-mode arms
-         below choose it: Float above the decimal point, Integer at or below
-         it, and a boxed choice when the count is only known at run time */
-      const char *fn = pv_wide       ? "sp_float_round_half_p"
-                     : eff_argc == 0 ? "sp_float_round_half_i"
-                     : !ndl          ? "sp_float_round_half_v"
-                     : nd_lit > 0    ? "sp_float_round_half_f"
-                     : nd_lit < 0 && g_promote_mode ? "sp_float_round_half_v"
-                                     : "sp_float_round_half_i";
-      buf_printf(b, "%s(_t%d", fn, tv);
-      if (!pv_wide) {
-        buf_puts(b, ", ");
-        if (tn >= 0) emit_round_precision_read(nd_float, tn, b); else buf_puts(b, "0");
-      }
-      if (tm >= 0) buf_printf(b, ", _t%d); })", tm);
-      else buf_puts(b, ", sp_box_nil()); })");
-      { *out = 1; return 1; }
-    }
-    if (is_round_family(name) && eff_argc == 1) {
-      NodeKind ak = nt_kind(c->nt, argv[0]);
-      if (ak == NK_IntegerNode) ndig = (int)nt_int(c->nt, argv[0], "value", 0);
-      else nonlit = 1;
-    }
-    /* Float#div into the boxed slot promote mode gives it: the Integer
-       floor, a Bignum past the word, where the row's sp_float_div_i raises */
-    if (is_div_name(name) && argc == 1 && repr_of(c, id).kind == RK_BOXED) {
-      int tx = ++g_tmp, ty = ++g_tmp;
-      buf_printf(b, "({ sp_float _t%d = (%s); sp_float _t%d = ", tx, r, ty);
-      /* a boxed argument that is no number fails as Float#div's coercion
-         does, as the raise mode's row does (sp_poly_float_operand) */
-      emit_float_coerce_expr(c, argv[0], b);
-      buf_printf(b, "; sp_float_div_v(_t%d, _t%d); })", tx, ty);
-    }
-    /* the arms that read only the receiver and the arguments: builtin-op
-       rows (builtin_ops.c) */
-    else if (emit_builtin_op_text(c, id, recv, rt, name, r, b)) ;
-    else if (is_round_family(name)) {
-      char opc = name[0];
-      const char *cfn = opc == 'f' ? "floor" : opc == 'c' ? "ceil" : opc == 't' ? "trunc" : "round";
-      const char *precop = opc == 'f' ? "SP_PREC_FLOOR" : opc == 'c' ? "SP_PREC_CEIL"
-                         : opc == 't' ? "SP_PREC_TRUNC" : "SP_PREC_ROUND";
-      if (half_fn) cfn = half_fn;
-      if (half_fn && sp_streq(half_fn, "sp_round_half_even")) precop = "SP_PREC_HALF_EVEN";
-      else if (half_fn && sp_streq(half_fn, "sp_round_half_down")) precop = "SP_PREC_HALF_DOWN";
-      int md = !half_fn ? -1 : sp_streq(half_fn, "sp_round_half_even") ? 0 : sp_streq(half_fn, "sp_round_half_down") ? 2 : -1;
-      if (nonlit) {
-        /* The class depends on the runtime ndigits: Float when n > 0, Integer
-           when n <= 0 (CRuby). Choose at runtime and return a boxed poly. */
-        int tn = ++g_tmp, tv = ++g_tmp;
-        buf_printf(b, "({ sp_int _t%d = ", tn); emit_int_expr(c, argv[0], b);
-        buf_printf(b, "; sp_float _t%d = (%s); (_t%d > 0)", tv, r, tn);
-        buf_printf(b, " ? sp_box_float(sp_float_prec_op(_t%d, _t%d, %s))", tv, tn, precop);
-        buf_printf(b, " : sp_float_round_digits_v('%c', _t%d, _t%d, %d); })", opc, tv, tn, md);
-      }
-      /* round takes the tie-break mode as the others do (#3647). A nonzero
-         value that rounds to zero is +0.0 where CRuby's underflow guard
-         answers it and keeps its sign where the arithmetic does: -0.0001
-         rounds to 0.0 at 2 digits but -0.001 to -0.0 (#3235). The helper
-         decides both. */
-      else if (ndig > 0)
-        buf_printf(b, "sp_float_prec_op((%s), %d, %s)", r, ndig, precop);
-      else if (ndig < 0) {  /* round to a power of ten left of the decimal -> Integer */
-        buf_printf(b, "%s('%c', (%s), %d, %d)",
-                   repr_of(c, id).kind == RK_BOXED ? "sp_float_round_digits_v" : "sp_float_round_digits_i",
-                   opc, r, ndig, md);
-      }
-      else {
-        int tg = ++g_tmp;
-        buf_printf(b, "({ sp_float _t%d = (%s);"
-                      " if (isinf(_t%d)) sp_raise_cls(\"FloatDomainError\", _t%d > 0 ? \"Infinity\" : \"-Infinity\");"
-                      " if (isnan(_t%d)) sp_raise_cls(\"FloatDomainError\", \"NaN\");"
-                      " %s(%s(_t%d)); })",
-                   tg, r, tg, tg, tg,
-                   repr_of(c, id).kind == RK_BOXED ? "sp_box_f_to_int" : "sp_float_fit_i",
-                   cfn, tg);
-      }
-    }
-    /* a divisor known only at run time: the pair Numeric#divmod makes for
-       its kind, as an Integer receiver's boxed divisor takes it (a Float
-       slot holds no value of any class, and the call was refused) */
-    else if (sp_streq(name, "divmod") && argc == 1 && (repr_of(c, argv[0]).kind == RK_BOXED || a0 == TY_COMPLEX)) {
-      /* (a Complex divisor: its NoMethodError, sp_poly_complex_divisor) */
-      buf_printf(b, "sp_poly_to_poly_array(sp_poly_divmod(sp_box_float(%s), ", r);
-      emit_boxed(c, argv[0], b); buf_puts(b, "))");
-    }
-    else if (sp_streq(name, "divmod") && argc == 1) {
-      /* Float#divmod(n) -> [Integer quotient, Float mod], CRuby's flodivmod */
-      int tx = ++g_tmp, tn = ++g_tmp, tq = ++g_tmp, tm = ++g_tmp, o = ++g_tmp;
-      if (rfo.p || (a0 == TY_FLOAT && cmp_operand_may_be_nil(c, argv[0]))) {
-        buf_puts(b, "({ ");
-        emit_float_pair_in_order(c, rfo.p ? rfo.p : r, rfo.p != NULL, name, argv[0], "Float", tx, tn, b);
-      }
-      else {
-        buf_printf(b, "({ sp_float _t%d = (%s); sp_float _t%d = ", tx, r, tn);
-        emit_float_operand_in(c, argv[0], "Float", b);
-      }
-      /* a zero divisor is ZeroDivisionError before a NaN or an infinite
-         dividend is looked at, as CRuby's flo_divmod checks it first */
-      buf_printf(b, "; if (_t%d == 0.0) sp_raise_cls(\"ZeroDivisionError\", \"divided by 0\");"
-                    " if (isnan(_t%d) || isnan(_t%d)) sp_raise_cls(\"FloatDomainError\", \"NaN\");"
-                    /* an infinite dividend has no quotient: FloatDomainError (#3008) */
-                    " if (isinf(_t%d)) sp_raise_cls(\"FloatDomainError\", _t%d > 0 ? \"Infinity\" : \"-Infinity\");"
-                    " sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);"
-                    " if (isinf(_t%d)) {"
-                    /* an infinite divisor: same sign -> [0, x], opposite -> [-1, divisor] */
-                    " if (_t%d == SP_FLT(0.0) || (_t%d > 0) == (_t%d > 0)) {"
-                    " sp_PolyArray_push(_t%d, sp_box_int(0)); sp_PolyArray_push(_t%d, sp_box_float(_t%d)); }"
-                    "\nelse { sp_PolyArray_push(_t%d, sp_box_int(-1)); sp_PolyArray_push(_t%d, sp_box_float(_t%d)); } }"
-                    "\nelse {"
-                    /* CRuby's flodivmod: the quotient follows the remainder */
-                    " sp_float _t%d, _t%d; sp_flo_divmod(_t%d, _t%d, &_t%d, &_t%d);"
-                    /* a quotient past sp_int: the Bignum in promote mode (sp_box_divmod_q) */
-                    " sp_PolyArray_push(_t%d, sp_box_divmod_q(_t%d));"
-                    " sp_PolyArray_push(_t%d, sp_box_float(_t%d)); } _t%d; })",
-                 tn, tx, tn, tx, tx,
-                 o, o,
-                 tn,
-                 tx, tx, tn,
-                 o, o, tx,
-                 o, o, tn,
-                 tq, tm, tx, tn, tq, tm,
-                 o, tq,
-                 o, tm, o);
-    }
-    else if (sp_streq(name, "coerce") && argc == 1) {
-      TyKind a0 = repr_as_ty(c, argv[0]);
-      int ta = ++g_tmp, o = ++g_tmp;
-      if (a0 == TY_RATIONAL) {
-        buf_printf(b, "({ sp_float _t%d = sp_rational_to_f(", ta); emit_expr(c, argv[0], b);
-        buf_printf(b, "); sp_FloatArray *_t%d = sp_FloatArray_new(); SP_GC_ROOT(_t%d);"
-                      " sp_FloatArray_push(_t%d, _t%d);"
-                      " sp_FloatArray_push(_t%d, (%s)); _t%d; })", o, o, o, ta, o, r, o);
-      }
-      else if (a0 == TY_COMPLEX) {
-        /* a real-valued Complex coerces to its real part; an imaginary
-           component can't become a Float (CRuby raises RangeError) */
-        int tc9 = ++g_tmp;
-        buf_printf(b, "({ sp_Complex _t%d = ", tc9); emit_expr(c, argv[0], b);
-        buf_printf(b, "; if (sp_complex_im_f(_t%d) != 0) sp_raise_cls(\"RangeError\", \"can't convert complex into Float\");"
-                      " sp_FloatArray *_t%d = sp_FloatArray_new(); SP_GC_ROOT(_t%d);"
-                      " sp_FloatArray_push(_t%d, sp_complex_re_f(_t%d));"
-                      " sp_FloatArray_push(_t%d, (%s)); _t%d; })", tc9, o, o, o, tc9, o, r, o);
-      }
-      else if (a0 == TY_INT) {
-        buf_printf(b, "({ sp_int _t%d = ", ta); emit_int_expr(c, argv[0], b);
-        buf_printf(b, "; sp_FloatArray *_t%d = sp_FloatArray_new(); SP_GC_ROOT(_t%d);"
-                      " sp_FloatArray_push(_t%d, (sp_float)_t%d);"
-                      " sp_FloatArray_push(_t%d, (%s)); _t%d; })", o, o, o, ta, o, r, o);
-      }
-      /* Float#coerce is [Float(other), self], and Float() is where CRuby's
-         errors come from: a nil answered a coerced 0.0 before (#4011). */
-      else if (a0 != TY_FLOAT && a0 != TY_BIGINT && a0 != TY_UNKNOWN) {
-        buf_printf(b, "({ sp_float _t%d = sp_poly_Float(", ta); emit_boxed(c, argv[0], b);
-        buf_printf(b, "); sp_FloatArray *_t%d = sp_FloatArray_new(); SP_GC_ROOT(_t%d);"
-                      " sp_FloatArray_push(_t%d, _t%d);"
-                      " sp_FloatArray_push(_t%d, (%s)); _t%d; })", o, o, o, ta, o, r, o);
-      }
-      else {
-        /* a nil goes as above, in Float()'s words, after the receiver's own */
-        if (a0 == TY_FLOAT && cmp_operand_may_be_nil(c, argv[0])) {
-          int tr = ++g_tmp;
-          buf_puts(b, "({ ");
-          emit_float_pair_in_order(c, rfo.p ? rfo.p : r, rfo.p != NULL, name, argv[0], NULL, tr, ta, b);
-          buf_printf(b, "; sp_FloatArray *_t%d = sp_FloatArray_new(); SP_GC_ROOT(_t%d);"
-                        " sp_FloatArray_push(_t%d, _t%d);"
-                        " sp_FloatArray_push(_t%d, _t%d); _t%d; })", o, o, o, ta, o, tr, o);
-        }
-        else {
-          buf_printf(b, "({ sp_float _t%d = ", ta);
-          emit_coerce(c, argv[0], TY_FLOAT, CO_CONVERT, "a Float operand", b);
-          buf_printf(b, "; sp_FloatArray *_t%d = sp_FloatArray_new(); SP_GC_ROOT(_t%d);"
-                        " sp_FloatArray_push(_t%d, _t%d);"
-                        " sp_FloatArray_push(_t%d, (%s)); _t%d; })", o, o, o, ta, o, r, o);
-        }
-      }
-    }
-    else handled = 0;
-  }
+  int handled = 0;
+  if (rt == TY_STRING)
+    handled = emit_scalar_string_arms(c, id, b, nt, name, recv, argc, argv, a0, r,
+                                      g_outer_b ? (g_hdl ? g_tmpid : -1) : rth);
+  else if (rt == TY_INT)
+    handled = int_arms_boxed(c, id, b, name, argc, argv, r) ||
+              emit_builtin_op_text(c, id, recv, rt, name, r, b);
+  else
+    handled = emit_scalar_float_arms(c, id, b, name, recv, argc, argv, a0, r, rfo.p);
   if (g_outer_b) {
     Buf *ib = b; b = g_outer_b;
-    if (handled) {
-      /* the String's nil is the NULL pointer; an Integer's is its oint's
-         flag, read through sp_oint_val (nil's NoMethodError). A String
-         receiver can be a fresh value (a method's result) that only this
-         temp holds: it is rooted when an argument, evaluated inside the
-         call below, may allocate. Beside an argument that runs code (the
-         record's order_runs_code), which may change the String in place,
-         it is held as its handle (the receiver's text is of either face),
-         and its bytes are taken where the arms read it, after the
-         arguments ran; beside none, its bytes are what the arms read. */
-      int g_root = 0;
-      if (rt == TY_STRING)
-        for (int ai = 0; ai < argc && !g_root; ai++) g_root = operand_allocates_beside(c, argv[ai]);
-      const char *g_decl = g_hdl ? "sp_String *_t%d = sp_strface_h_bytes(%s);" : "const char *_t%d = %s;";
-      if (rt == TY_STRING && g_pre && pre_names_tmp(g_pre, g_pre_mark, g_tmpid)) {
-        /* the body's prelude reads the held temp: declare it there */
-        Buf hd; memset(&hd, 0, sizeof hd);
-        buf_printf(&hd, g_decl, g_tmpid, rs.p ? rs.p : "");
-        buf_printf(&hd, " SP_GC_ROOT(_t%d);", g_tmpid);
-        if (!g_noguard) buf_printf(&hd, " if (!_t%d) sp_nil_recv_raise(\"%s\");", g_tmpid, name);
-        buf_puts(&hd, "\n");
-        buf_insert_at(g_pre, g_pre_mark, hd.p);
-        free(hd.p);
-        buf_puts(b, "({ ");
-      }
-      else if (rt == TY_STRING) {
-        buf_puts(b, "({ ");
-        buf_printf(b, g_decl, g_tmpid, rs.p ? rs.p : "");
-        buf_puts(b, " ");
-        if (g_root) buf_printf(b, "SP_GC_ROOT(_t%d); ", g_tmpid);
-        if (!g_noguard) buf_printf(b, "if (!_t%d) sp_nil_recv_raise(\"%s\"); ", g_tmpid, name);
-      }
-      else {
-        buf_printf(b, "({ sp_int _t%d = ", g_tmpid);
-        emit_oint_unwrap_ck(c, recv, TY_INT, name, b);
-        buf_puts(b, "; ");
-      }
-      /* a nil arm that left the test to this guard (emit_nil_target_own)
-         learns it was written */
-      view_nil_test_written(c, recv);
-      if (ib->p) buf_puts(b, ib->p);
-      buf_puts(b, "; })");
-    }
+    if (handled) emit_scalar_guard_wrap(c, b, ib, rt, name, recv, argc, argv, rs.p,
+                                        g_tmpid, g_hdl, g_noguard, g_pre_mark);
     else if (ib->p) buf_puts(b, ib->p);
     free(gbody.p);
   }
-  free(rs.p);
-  free(rfg.p);
-  free(rfo.p);
+  free(rs.p); free(rfg.p); free(rfo.p);
   if (handled) { *out = 1; return 1; }
   return 0;
 }

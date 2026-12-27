@@ -15020,7 +15020,7 @@ void sp_poly_cycle_recv_chk(sp_RbVal v);
    RangeError CRuby raises for a Bignum, which no count can be. The receiver
    is checked first: a receiver without cycle raises NoMethodError before
    its argument is converted, as in CRuby. */
-sp_int sp_poly_cycle_count(sp_RbVal v, sp_RbVal n);
+sp_Enumerator *sp_poly_cycle_arg(sp_RbVal v, sp_RbVal n);
 sp_Enumerator *sp_poly_cycle_n(sp_RbVal v, sp_int n);
 /* blockless cycle with no count on a boxed receiver: the endless
    Enumerator over the same items. */

@@ -1,0 +1,5 @@
+"runner abort [1, 2]"
+"runner exit [3]"
+[:exit, 4]
+bye
+[:abort, 1, "bye"]

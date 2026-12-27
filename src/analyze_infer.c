@@ -7904,30 +7904,123 @@ int an_program_makes_bigint(Compiler *c) {
   for (int i = 0; !mb && i < n; i++) mb = comp_ntype(c, ids[i]) == TY_BIGINT;
   return mb;
 }
+/* Is sc's method a `name=`? (`[]=` is not: an index write calls it) */
+static int an_is_attribute_writer(const Scope *sc) {
+  const char *n = comp_scope_user_name(sc);
+  if (!n) n = sc->name;
+  return is_writer_name(n) && !sp_streq(n, "[]=");
+}
+/* May recv hold an instance of class k or of one under it? A module's includers are not looked for: it may. */
+static int an_recv_may_be_under(Compiler *c, int recv, int k) {
+  if (comp_class_is_module(c, &c->classes[k]) || !cls_fact_excludes(c, recv, k)) return 1;
+  int n = 0;
+  const int *ds = comp_descendants(c, k, &n);
+  for (int i = 0; i < n; i++)
+    if (!cls_fact_excludes(c, recv, ds[i])) return 1;
+  return 0;
+}
+/* Does some code but the def itself name the method of scope sc: a call of the name, one a send was turned into too, a
+   write through the attribute it sets (`x.n = 1` in a multiple assignment, `x.n += 1`), a Symbol or String that spells
+   it, or a Method taken by a run-time name off a receiver that may be of its class? Asked where the sends are calls by
+   now: one of a run-time name is a call of each name it may have. */
+static int an_method_is_named(Compiler *c, const Scope *sc) {
+  if (sc->is_ext_entry || sc->is_ext_method) return 1;   /* (a host calls it) */
+  const NodeTable *nt = c->nt;
+  const char *un = comp_scope_user_name(sc);
+  const char *names[2] = { sc->name, un && !sp_streq(un, sc->name) ? un : NULL };
+  static const NodeKind writes[] = { NK_CallTargetNode, NK_CallOperatorWriteNode, NK_CallOrWriteNode, NK_CallAndWriteNode };
+  for (int i = 0; i < 2 && names[i]; i++) {
+    if (an_calls_named_first(c, names[i]) >= 0 || elab_name_spelled(c, names[i], -1, 0) ||
+        an_aliases_name(c, names[i], NULL)) return 1;
+    size_t l = strlen(names[i]), b = l && names[i][l - 1] == '=' ? l - 1 : l;
+    for (int k = 0; k < 4; k++)
+      NT_FOREACH_KIND(nt, writes[k], id) {
+        static const char *const fields[] = { "name", "read_name", "write_name" };
+        for (int f = 0; f < 3; f++) {
+          const char *n = nt_str(nt, id, fields[f]);
+          if (n && strncmp(n, names[i], b) == 0 && (!n[b] || sp_streq(n + b, "="))) return 1;
+        }
+      }
+  }
+  static const char *const takers[] = { "method", "public_method", "singleton_method", "instance_method", "public_instance_method" };
+  for (int k = 0; k < 5; k++)
+    for (int id = an_calls_named_first(c, takers[k]); id >= 0; id = an_calls_named_next(id)) {
+      int n = 0, recv = nt_ref(nt, id, "receiver");
+      const int *av = nt_call_args(nt, id, &n);
+      if (n >= 1 && an_literal_name(nt, av[0])) continue;
+      if (k > 2 || recv < 0 || sc->is_cmethod || sc->class_id < 0 || an_recv_may_be_under(c, recv, sc->class_id)) return 1;
+    }
+  return 0;
+}
+/* The same, of code that may run: an attribute's writer nothing names runs none. openssl.rb adds 2**64 in
+   SSLContext#options=, which few programs that load it call. Only of a writer: Ruby calls other methods with no call
+   of the name, `initialize`, `to_s`, `<=>`, `method_missing`. */
+int an_named_code_makes_bigint(Compiler *c) {
+  static const Compiler *nb_c; static int nb_round = -1, nb;
+  if (nb_c == c && nb_round == g_infer_round) return nb;
+  nb_c = c; nb_round = g_infer_round; nb = 0;
+  const NodeTable *nt = c->nt;
+  static const NodeKind kinds[] = { NK_IntegerNode, NK_CallNode };
+  int unnamed = -1;   /* (the scope last found unnamed: its nodes stand together) */
+  for (int k = 0; k < 2 && !nb; k++) {
+    int n = 0;
+    const int *ids = nt_nodes_of_kind(nt, kinds[k], &n);
+    for (int i = 0; i < n && !nb; i++) {
+      if (k ? comp_ntype(c, ids[i]) != TY_BIGINT : nt_str(nt, ids[i], "bigval") == NULL) continue;
+      int si = ids[i] < c->node_cap ? c->nscope[ids[i]] : 0;
+      const Scope *sc = si > 0 && si < c->nscopes ? &c->scopes[si] : NULL;
+      if (sc && sc->def_node >= 0 && sc->name && (si == unnamed || (an_is_attribute_writer(sc) && !an_method_is_named(c, sc)))) { unnamed = si; continue; }
+      nb = 1;
+    }
+  }
+  return nb;
+}
 /* A boxed receiver's to_i or to_int in the default mode answers a Bignum it
    holds, itself (an_program_makes_bigint): the answer is boxed */
 static int an_poly_to_i_may_big(Compiler *c, int recv, const char *name, int argc) {
   return !g_promote_mode && recv >= 0 && argc == 0 && is_to_integer(name) &&
          an_program_makes_bigint(c) && cls_fact_may_hold_builtin(c, recv, CORE_INTEGER);
 }
+static int class_test_name(const char *s) {
+  return s && (sp_streq(s, "is_a?") || sp_streq(s, "kind_of?") || sp_streq(s, "instance_of?"));
+}
+/* Does the program define is_a?, kind_of? or instance_of? itself, on an
+   instance or a singleton: a def, an alias, or a define_method,
+   define_singleton_method or alias_method that names one or whose name is
+   not written out */
+static int program_defines_class_test(Compiler *c, const NodeTable *nt) {
+  if (an_user_defines_or_reads(c, "is_a?") || an_user_defines_or_reads(c, "kind_of?") ||
+      an_user_defines_or_reads(c, "instance_of?")) return 1;
+  NT_FOREACH_KIND(nt, NK_DefNode, id) if (class_test_name(nt_str(nt, id, "name"))) return 1;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, id) {
+    const char *a = an_literal_name(nt, nt_ref(nt, id, "new_name"));
+    if (!a || class_test_name(a)) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !(sp_streq(nm, "define_method") || sp_streq(nm, "define_singleton_method") ||
+                 sp_streq(nm, "alias_method"))) continue;
+    int ac = 0; const int *av = call_args(nt, id, &ac);
+    const char *a = ac >= 1 ? an_literal_name(nt, av[0]) : NULL;
+    if (!a || class_test_name(a)) return 1;
+  }
+  return 0;
+}
 /* x.is_a?(Complex) (kind_of?, instance_of?) holds only of a Complex made
    elsewhere, unless the program defines one of those names itself */
-static int complex_class_test(Compiler *c, const NodeTable *nt, int n) {
-  if (n < 0 || nt_kind(nt, n) != NK_CallNode) return 0;
-  const char *nm = nt_str(nt, n, "name");
-  if (!nm || !(sp_streq(nm, "is_a?") || sp_streq(nm, "kind_of?") || sp_streq(nm, "instance_of?")) ||
-      an_user_defines_or_reads(c, nm)) return 0;
+static int complex_class_test(const NodeTable *nt, int n) {
+  if (n < 0 || nt_kind(nt, n) != NK_CallNode || !class_test_name(nt_str(nt, n, "name"))) return 0;
   int ac = 0; const int *av = call_args(nt, n, &ac);
   const char *cn = ac == 1 && nt_kind(nt, av[0]) == NK_ConstantReadNode ? nt_str(nt, av[0], "name") : NULL;
   return cn && sp_streq(cn, "Complex");
 }
 /* A node in such a test's argument, or in the branch an if on it guards
    (Integer#fdiv's Complex arm), runs only once a Complex exists */
-static int under_complex_test(Compiler *c, const NodeTable *nt, const int *par, int id) {
+static int under_complex_test(const NodeTable *nt, const int *par, int id) {
   for (int ch = id, p = par[id], hops = 0; p >= 0 && hops < 100000; ch = p, p = par[p], hops++) {
-    if (complex_class_test(c, nt, p) && nt_ref(nt, p, "arguments") == ch) return 1;
+    if (complex_class_test(nt, p) && nt_ref(nt, p, "arguments") == ch) return 1;
     if (nt_kind(nt, p) == NK_IfNode && nt_ref(nt, p, "statements") == ch &&
-        complex_class_test(c, nt, nt_ref(nt, p, "predicate"))) return 1;
+        complex_class_test(nt, nt_ref(nt, p, "predicate"))) return 1;
   }
   return 0;
 }
@@ -7943,6 +8036,7 @@ int an_program_makes_complex(Compiler *c, const NodeTable *nt) {
   mc = 1;  /* an exponent's type that asks again meanwhile */
   int n = 0;
   const int *par = nt_parents((NodeTable *)nt);
+  int redef = -1;
   nt_nodes_of_kind(nt, NK_ImaginaryNode, &n);
   int r = n > 0;
   static const NodeKind kinds[] = { NK_ConstantReadNode, NK_ConstantPathNode, NK_CallNode };
@@ -7951,10 +8045,18 @@ int an_program_makes_complex(Compiler *c, const NodeTable *nt) {
     for (int i = 0; !r && i < n; i++) {
       const char *nm = nt_str(nt, ids[i], "name");
       r = nm && (sp_streq(nm, "Complex") || (kinds[k] == NK_CallNode && (sp_streq(nm, "to_c") || sp_streq(nm, "i"))));
-      if (r && par && sp_streq(nm, "Complex") && under_complex_test(c, nt, par, ids[i])) r = 0;
+      if (r && par && sp_streq(nm, "Complex") && under_complex_test(nt, par, ids[i])) {
+        if (redef < 0) redef = program_defines_class_test(c, nt);
+        r = redef;
+      }
       if (!r && nm && kinds[k] == NK_CallNode && (sp_streq(nm, "**") || sp_streq(nm, "pow"))) {
-        int ac = 0; const int *av = call_args(nt, ids[i], &ac);
-        r = ac == 1 && !pow_exponent_integer(c, nt, av[0]);
+        /* (a splat, ... or a keyword splat may leave the exponent alone) */
+        int ac = 0, spread = 0; const int *av = call_args(nt, ids[i], &ac);
+        for (int j = 0; j < ac; j++) {
+          NodeKind ak = nt_kind(nt, av[j]);
+          spread |= ak == NK_SplatNode || ak == NK_ForwardingArgumentsNode || ak == NK_KeywordHashNode;
+        }
+        r = spread || (ac == 1 && !pow_exponent_integer(c, nt, av[0]));
       }
     }
   }
@@ -13694,10 +13796,12 @@ static TyKind infer_env_store_result(Compiler *c, int argc, const int *argv) {
    infer_call_inner asks before its Kernel arms); 0 where neither does. */
 static int an_bare_type(Compiler *c, int id, const char *name, TyKind *out) {
   const NodeTable *nt = c->nt;
-  if (nt_ref(nt, id, "receiver") >= 0) return 0;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return 0;
   /* (a call the owner raises for, cplan_bare_raises_at, stands for the raise's placeholder: nil boxed,
      emit_raise_placeholder's for a call with no type) */
   if (cplan_bare_raises_at(c, id, ie_class_of(c, id))) return *out = TY_POLY, 1;
+  if (recv >= 0) return 0;
   int vis = nt_str(nt, id, "vis_enforce") != NULL;
   if (vis || nt_ref(nt, id, "block") >= 0) return 0;
   int bmi = call_target(c, id, -1, name, CT_TOP | CT_INCLUDED, NULL);
@@ -15511,6 +15615,12 @@ TyKind builtin_scoped_const_type(Compiler *c, int par_id, const char *par_nm, co
   }
   return TY_UNKNOWN;
 }
+/* The type of builtin constant NM where the path's parent PAR may be the builtin of its name (`IO::RDONLY` with `IO =
+   Flags if flag` in the module, cmx_bi), TY_UNKNOWN elsewhere */
+TyKind const_path_maybe_builtin_type(Compiler *c, int par, const char *nm) {
+  if (par < 0 || nt_kind(c->nt, par) != NK_ConstantReadNode || !nt_int(c->nt, par, "cmx_bi", 0)) return TY_UNKNOWN;
+  return builtin_scoped_const_type(c, -1, nt_str(c->nt, par, "name"), nm);
+}
 
 /* A ConstantPathNode (A::B) (infer_uncached's arms, in their order) */
 static int infer_constant_path(Compiler *c, int id, const NodeTable *nt, NodeKind nk, TyKind *out) {
@@ -15579,6 +15689,11 @@ static int infer_constant_path(Compiler *c, int id, const NodeTable *nt, NodeKin
         if (nc == 0) ct = topc->type;
         else if (topc->type != ct) uniform = 0;
         if (!ty_boxable(topc->type)) boxable = 0;
+        nc++;
+      }
+      TyKind bit = nc > 0 ? const_path_maybe_builtin_type(c, dpar, nm) : TY_UNKNOWN;
+      if (bit != TY_UNKNOWN) {
+        if (bit != ct || bit == TY_STRING) uniform = 0;
         nc++;
       }
       if (nc > 0 && uniform && ct != TY_UNKNOWN) { *out = ct; return 1; }

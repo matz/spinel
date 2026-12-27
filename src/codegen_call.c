@@ -22958,6 +22958,13 @@ int emit_ignored_block_arg(Compiler *c, int id, Buf *b) {
   if (fe >= 0 && resolve_forwarded_block(c, blk) == blk) emit_block_arg_operand(c, id, fe, b);
   return 1;
 }
+/* The `&expr` of call m, the last of its operands (emit_raise_operands) */
+static void emit_raise_block_operand(Compiler *c, int m, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, m, "block");
+  int fe = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  if (fe >= 0 && resolve_forwarded_block(c, blk) == blk) emit_block_arg_operand(c, m, fe, b);
+}
 /* The operands of call m that run ahead of its raise, after its receiver,
    in CRuby's order: its arguments (emit_missing_operand), into temps t0..
    when staged on the exception (#args), else for their effect, then its
@@ -22969,9 +22976,7 @@ void emit_raise_operands(Compiler *c, int m, int staged, int t0, Buf *b) {
   const NodeTable *nt = c->nt;
   int argc = 0; const int *argv = call_args(nt, m, &argc);
   for (int k = 0; k < argc; k++) emit_missing_operand(c, argv[k], staged ? t0 + k : 0, b);
-  int blk = nt_ref(nt, m, "block");
-  int fe = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
-  if (fe >= 0 && resolve_forwarded_block(c, blk) == blk) emit_block_arg_operand(c, m, fe, b);
+  emit_raise_block_operand(c, m, b);
 }
 /* The text of a visibility raise of kind (CM_PRIVATE_SELF or
    CM_PROTECTED_SELF), the method's name its format's first argument. */
@@ -23026,8 +23031,7 @@ static void emit_missing_raise(Compiler *c, int m, int kind, const BareVisRaise 
   int kw = nt_argv_has_keywords(nt, argv, argc);
   int splat = nt_argv_has(nt, argv, argc, NT_ARG_SPLAT);
   int staged = (kind == CM_NOMETHOD || kind == CM_NOMETHOD_SELF || vis) &&
-               !nt_argv_has(nt, argv, argc, NT_ARG_BLOCK | NT_ARG_FORWARDING) &&
-               (!(kw || splat) || nt_ref(nt, m, "block") < 0 || nt_int(nt, m, "fwd_forwarded", 0));
+               !nt_argv_has(nt, argv, argc, NT_ARG_BLOCK | NT_ARG_FORWARDING);
   int gather = staged && (splat || (kw && nt_kwh_splats_only(nt, argv[argc - 1])));
   int t0 = g_tmp + 1;
   g_tmp += argc;
@@ -23035,7 +23039,10 @@ static void emit_missing_raise(Compiler *c, int m, int kind, const BareVisRaise 
      statements around its message) */
   Buf ops; memset(&ops, 0, sizeof ops);
   for (int k = 0; run && k < run->n; k++) emit_missing_operand(c, run->ids[k], 0, &ops);
-  if (gather) emit_gather_call_args(c, argv, argc, t0, &ops);
+  if (gather) {
+    emit_gather_call_args(c, argv, argc, t0, &ops);
+    emit_raise_block_operand(c, m, &ops);
+  }
   else emit_raise_operands(c, m, staged, t0, &ops);
   int body = ops.len > 0;
   buf_puts(b, kind == CM_NAMEERROR ? "(sp_raise_cls(\"NameError\", " : "(sp_raise_cls(\"NoMethodError\", ");
@@ -24242,6 +24249,12 @@ static int emit_unresolved_self(Compiler *c, int id, int recv, const char *name,
      expression runs ahead of the lookup) */
   int blk = nt_ref(nt, id, "block");
   if (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode && !cplan_bare_raises_at(c, id, g_cg.self.ie_class_id)) return 0;
+  /* (and is one of the operands emit_missing_raise writes) */
+  if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode && !hash_self && g_gate_raise &&
+      !nt_argv_has(nt, argv, argc, NT_ARG_FORWARDING) && !nt_str(nt, id, "vis_enforce") && cplan_bare_raises(c, id)) {
+    emit_missing_raise(c, id, CM_NOMETHOD_SELF, NULL, NULL, -1, -1, NULL, id, b);
+    return 1;
+  }
   /* Redirecting a bare identifier onto self preserves its vcall flag
      and the NameError a rescue observes (#3037). */
   if (!hash_self && nt_vcall(nt, id) && g_gate_raise && argc == 0) {
@@ -28295,8 +28308,10 @@ static int emit_call_builtin_split_arm(Compiler *c, int id, Buf *b) {
   else if (on_arm) emit_builtin_arm_value_raise(c, id, recv, b);
   else {
     const char *nm = nt_str(nt, id, "name");
-    buf_puts(b, alias ? "({ sp_raise_cls(\"NoMethodError\", \"undefined method '"
-                      : "({ sp_raise_cls(\"NotImplementedError\", \"spinel: ");
+    buf_puts(b, "({ ");
+    emit_raise_operands(c, id, 0, 0, b);
+    buf_puts(b, alias ? "sp_raise_cls(\"NoMethodError\", \"undefined method '"
+                      : "sp_raise_cls(\"NotImplementedError\", \"spinel: ");
     if (!alias) { emit_c_escaped(b, rn); buf_puts(b, "."); }
     emit_c_escaped(b, nm ? nm : "");
     if (alias) { buf_puts(b, "' for class "); emit_c_escaped(b, rn); }
@@ -29208,17 +29223,38 @@ static int call_ret_narrow_cls(Compiler *c, int id) {
   if (r.kind != RK_PTR || !ty_is_object(r.as_ty) || fr.kind != RK_PTR || !ty_is_object(fr.as_ty) || fr.as_ty == r.as_ty) return -1;
   return ty_object_class(r.as_ty);
 }
-void emit_builtin_new_vis_check(Compiler *c, int id, int cls, const LocalVar *vis, Buf *b) {
+static void emit_new_vis_at(Compiler *c, int id, int cls, int k, const LocalVar *g, int vis, int open, Buf *b) {
+  if (open && !cplan_new_vis_protected_open(c, id, cls, k)) buf_puts(b, "0");
+  else emit_vis_cell_eq(c, g, vis, b);
+}
+/* (open: only where the class that wrote the word lets the caller in) */
+static void emit_new_vis_eq(Compiler *c, int id, int cls, int vis, int open, Buf *b) {
+  const LocalVar *g = cplan_new_vis_cell(c, id, cls, 0), *up;
+  int last = 0;
+  for (int k = 1; (up = cplan_new_vis_cell(c, id, cls, k)); k++, g = up) {
+    buf_puts(b, "(");
+    emit_new_vis_at(c, id, cls, k - 1, g, vis, open, b);
+    buf_puts(b, " || (");
+    emit_vis_cell_eq(c, g, SP_VIS_ABOVE, b);
+    buf_puts(b, " && ");
+    last = k;
+  }
+  emit_new_vis_at(c, id, cls, last, g, vis, open, b);
+  for (int k = 1; cplan_new_vis_cell(c, id, cls, k); k++) buf_puts(b, "))");
+}
+void emit_builtin_new_vis_check(Compiler *c, int id, int cls, Buf *b) {
   const char *name = class_ruby_name(c, cls);
+  int open = 0;
   if (!name) name = c->classes[cls].name;
   buf_puts(b, "if (!(");
-  emit_vis_cell_eq(c, vis, SP_VIS_PUBLIC, b);
-  if (cplan_cmethod_protected_open(c, id, cls)) {
+  emit_new_vis_eq(c, id, cls, SP_VIS_PUBLIC, 0, b);
+  for (int k = 0; !open && cplan_new_vis_cell(c, id, cls, k); k++) open = cplan_new_vis_protected_open(c, id, cls, k);
+  if (open) {
     buf_puts(b, " || ");
-    emit_vis_cell_eq(c, vis, SP_VIS_PROTECTED, b);
+    emit_new_vis_eq(c, id, cls, SP_VIS_PROTECTED, 1, b);
   }
   buf_puts(b, ")) sp_raise_cls(\"NoMethodError\", ");
-  emit_vis_cell_eq(c, vis, SP_VIS_PRIVATE, b);
+  emit_new_vis_eq(c, id, cls, SP_VIS_PRIVATE, 0, b);
   buf_printf(b, " ? \"private method 'new' called for class %s\" : \"protected method 'new' called for class %s\"); ", name, name);
 }
 
@@ -29260,7 +29296,7 @@ int emit_guarded_builtin_new(Compiler *c, int id, TyKind slot, Buf *b) {
     emit_args_run(c, all, argc);
     free(all);
   } else if (argc) emit_args_run(c, argv, argc);
-  emit_builtin_new_vis_check(c, id, cls, vis, &pre);
+  emit_builtin_new_vis_check(c, id, cls, &pre);
   int ok = 1;
   if (slot == TY_UNKNOWN) emit_reading_no_value(c, id, emit_call_inner, &val);
   else ok = emit_empty_container_at_slot(c, id, slot, &val);
@@ -35099,7 +35135,10 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
     return;
   }
 
-  int sn_first = recv >= 0 && nt_safe_nav(nt, id) && g_cg.arm.sn_skip != id && repr_of(c, id).kind == RK_BOXED;
+  /* (a Proc or curried receiver can be nil and its intrinsics below answer a plain C value, so the nil
+     guard goes first) */
+  int sn_first = recv >= 0 && nt_safe_nav(nt, id) && g_cg.arm.sn_skip != id &&
+                 (repr_of(c, id).kind == RK_BOXED || repr_as_ty(c, recv) == TY_PROC || repr_as_ty(c, recv) == TY_CURRY);
   if (!sn_first && emit_socket_option_cmethod(c, b, name, recv, argc, argv)) return;
   if (!sn_first && emit_or_take_back(c, id, b, emit_numeric_coerce_call)) return;
   if (!sn_first && emit_or_take_back(c, id, b, emit_complex_rational_call)) return;

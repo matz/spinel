@@ -1,0 +1,38 @@
+nil: [[:a, 1], [:b, 2], [:a, 1]]
+nil inspect: #<Enumerator: {a: 1, b: 2}:cycle(nil)>
+none inspect: #<Enumerator: {a: 1, b: 2}:cycle>
+nil size: Infinity
+none size: Infinity
+empty size: 0
+empty nil: []
+empty none: []
+nil variable: [[:a, 1], [:b, 2], [:a, 1]]
+count variable: [[:a, 1], [:b, 2], [:a, 1], [:b, 2]]
+block nil: [:a, :b, :a]
+array nil: [1, 2, 1]
+added: [[:a, 1], [:b, 2], [:c, 3], [:a, 1]]
+added size: Infinity
+next: [[:a, 1], [:b, 2], [:c, 3], [:a, 1]]
+next goes on: [[:b, 2], [:c, 3], [:a, 1]]
+fresh walk: [[:b, 2], [:c, 3], [:b, 2]]
+rewound: [[:b, 2], [:c, 3], [:b, 2]]
+boxed: [[:a, 1], [:a, 1]]
+boxed nil: [[:a, 1], [:a, 1]]
+lazy: [2, 3, 2]
+with_index: [[[:b, 2], 0], [[:c, 3], 1], [[:b, 2], 2]]
+array nil inspect: #<Enumerator: [1, 2]:cycle(nil)>
+array nil size: Infinity
+array nil variable: [1, 2, 1]
+float array nil: [1.5, 1.5]
+range nil: [1, 2, 1]
+range nil variable: #<Enumerator: 1..2:cycle(nil)>
+mixed array: [1, "a", 1]
+float count: [[:b, 2], [:c, 3]]
+string count: TypeError: no implicit conversion of String into Integer
+enumerator nil: [[:b, 2], [:c, 3], [:b, 2]]
+struct nil: [1, 1]
+range block nil: [1, 2, 1]
+range size: Infinity
+string range nil: ["a", "b", "a"]
+hash block variable: [:b, :c, :b]
+empty each: nil

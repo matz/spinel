@@ -1343,6 +1343,21 @@ const char *sp_sym_inspect(sp_sym id)
 
 sp_RbVal sp_poly_puts_operand(sp_RbVal v) { return sp_poly_ary_operand(v); }
 
+/* What puts does with an object: one that answers to_ary with an Array prints
+   that Array's elements, *v is it now, and the answer is the mark to pop after
+   them. An object met again among its own elements is one "[...]" line, asked
+   nothing (SP_PUTS_AGAIN). A String is never asked, nor an Array (SP_PUTS_SELF). */
+enum { SP_PUTS_SELF = -1, SP_PUTS_AGAIN = -2 };
+static int sp_puts_ary_enter(sp_RbVal *v) {
+  if (v->tag != SP_TAG_OBJ || !v->v.p || sp_poly_is_array_kind(v->cls_id) || sp_rbval_is_string(*v)) return SP_PUTS_SELF;
+  if (sp_poly_recur_seen(SP_POLY_RECUR_PUTS, v->v.p, NULL)) return SP_PUTS_AGAIN;
+  sp_RbVal a = sp_poly_puts_operand(*v);
+  if (a.v.p == v->v.p) return SP_PUTS_SELF;
+  int mark = sp_poly_recur_push(SP_POLY_RECUR_PUTS, v->v.p, NULL);
+  *v = a;
+  return mark;
+}
+
 void sp_poly_puts(sp_RbVal v)
 { v = sp_arr_res(v);
   /* the program's reopened #to_s of a builtin; puts of an Array prints its elements */
@@ -1448,8 +1463,10 @@ void sp_poly_puts(sp_RbVal v)
            to_s for an object read from a collection (#3189). One that answers
            to_ary with an Array prints that Array's elements, as CRuby's does. */
         default: {
-          sp_RbVal a = sp_poly_puts_operand(v);
-          if (a.v.p != v.v.p) { sp_poly_puts(a); break; }
+          sp_RbVal a = v; SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(a);
+          int am = sp_puts_ary_enter(&a);
+          if (am == SP_PUTS_AGAIN) { puts("[...]"); break; }
+          if (am != SP_PUTS_SELF) { sp_poly_puts(a); sp_poly_recur_pop(am); break; }
           sp_puts_str_line(sp_poly_to_s(v)); break;
         }
       }
@@ -8289,6 +8306,16 @@ static int sp_aseq_r_less(sp_RbVal a, sp_RbVal b) {
   sp_oint c = sp_poly_spaceship(a, b);
   return c.nil ? 2 : (c.v > 0) - (c.v < 0);
 }
+/* Numeric#step asks the sign of its step (`step > 0`): the error of one that is no number */
+static void sp_aseq_step_sign_raise(sp_RbVal s) {
+  sp_RbVal gt;
+  int cmp = sp_rbval_is_string(s) || s.tag == SP_TAG_SYM || (s.tag == SP_TAG_OBJ && s.cls_id == SP_BUILTIN_TIME);
+  SP_GC_ROOT_RBVAL(s);
+  /* (a value with no `>` fails the coerce CRuby's sign test falls back on) */
+  if (!cmp && !(sp_poly_is_user_obj(s) && sp_poly_user_cmp(">", s, sp_box_int(0), &gt)))
+    sp_raise_cls("TypeError", sp_sprintf("0 can't be coerced into %s", sp_poly_class_name(s)));
+  sp_raise_cls("ArgumentError", sp_sprintf("comparison of %s with 0 failed", sp_poly_class_name(s)));
+}
 /* the walk of a sequence whose step is no number. Numeric#step asks the step's sign first; a Range's
    is CRuby's generic one: the begin plus the step (the step's coerce, or the TypeError of one that
    fails, `String can't be coerced into Integer`), again, while the value stays on the begin's side of
@@ -8298,13 +8325,7 @@ static sp_EnumRunStep sp_aseq_pull_bad_step(sp_EnumDirect *d, sp_RbVal feed, sp_
   SP_GC_ROOT(q);
   (void)feed;
   sp_RbVal s = q->step;
-  if (!(q->form & SP_ASEQ_RANGE)) {
-    /* (an object of the program's with no `>` fails the coerce CRuby's sign test falls back on) */
-    sp_RbVal gt;
-    if (sp_poly_is_user_obj(s) && !sp_poly_user_cmp(">", s, sp_box_int(0), &gt))
-      sp_raise_cls("TypeError", sp_sprintf("0 can't be coerced into %s", sp_poly_class_name(s)));
-    sp_raise_cls("ArgumentError", sp_sprintf("comparison of %s with 0 failed", sp_poly_class_name(s)));
-  }
+  if (!(q->form & SP_ASEQ_RANGE)) sp_aseq_step_sign_raise(s);
   if (q->beg.tag == SP_TAG_NIL) {
     /* (nil, true and false are named by their inspect, as CRuby's coercion names them) */
     const char *sn = s.tag == SP_TAG_NIL || s.tag == SP_TAG_BOOL ? sp_poly_inspect(s) : sp_poly_class_name(s);
@@ -8341,6 +8362,12 @@ done:
   q->index = 3;
   *out = q->recv;
   return SP_ENUM_RUN_RETURN;
+}
+
+/* ...and its size asks the sign too, where a Range's step has none (nil). e's gen is sp_enum_direct_generate */
+void sp_aseq_bad_step_size_chk(sp_Enumerator *e) {
+  const sp_ArithSeq *q = (const sp_ArithSeq *)e->gen_cap;
+  if (q->direct.pull == sp_aseq_pull_bad_step && !(q->form & SP_ASEQ_RANGE)) sp_aseq_step_sign_raise(q->step);
 }
 
 sp_Enumerator *sp_aseq_new(sp_RbVal recv, sp_RbVal a0, sp_RbVal a1, int form) {
@@ -9293,6 +9320,7 @@ sp_bool sp_poly_re_linear_time(sp_RbVal v) {
   return sp_re_src_linear_time(s);
 }
 
+static int sp_poly_cls_has_to_a(sp_RbVal v);
 sp_RbVal sp_splat_to_array(sp_RbVal v) { v = sp_arr_res(v);
   if (v.tag == SP_TAG_NIL) return sp_box_poly_array(sp_PolyArray_new());
   /* a Time splats as its to_a: a subclass's own, else the ten fields */
@@ -9339,9 +9367,10 @@ sp_RbVal sp_splat_to_array(sp_RbVal v) { v = sp_arr_res(v);
         cn, cn, sp_poly_class_name(a)));
     }
   }
-  /* a program object answers its own #to_a, through the generated hook; one
-     without it, or whose #to_a answers nil, wraps */
-  if (sp_poly_is_user_obj(v) && v.v.p && sp_obj_to_a_fn) {
+  /* a program object answers its own #to_a, through the generated hook, as an
+     instance of a String subclass does, boxed as a String; one without it, or
+     whose #to_a answers nil, wraps */
+  if (v.tag == SP_TAG_OBJ && v.v.p && sp_obj_to_a_fn && (sp_poly_is_user_obj(v) || sp_poly_cls_has_to_a(v))) {
     sp_RbVal a = sp_obj_to_a_fn(v);
     if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id)) return a;
     if (a.tag != SP_TAG_NIL) {
@@ -16099,6 +16128,12 @@ void sp_puts_elems(sp_RbVal a) {
   for (sp_int i = 0; i < n; i++) {
     sp_RbVal e = sp_poly_arr_get(a, i);
     if (e.tag == SP_TAG_OBJ && sp_poly_is_array_kind(e.cls_id)) { sp_puts_elems(e); continue; }
+    if (e.tag == SP_TAG_OBJ) {
+      sp_RbVal o = e; SP_GC_ROOT_RBVAL(o);
+      int om = sp_puts_ary_enter(&o);
+      if (om == SP_PUTS_AGAIN) { sp_io_stdout_check_frozen(); puts("[...]"); continue; }
+      if (om != SP_PUTS_SELF) { sp_puts_elems(o); sp_poly_recur_pop(om); continue; }
+    }
     const char *s = sp_rbval_string_bytes(e);
     /* checked after a to_s runs and before the write; an empty Array
        element writes nothing */
@@ -17395,7 +17430,10 @@ void sp_File_puts_val(sp_File *f, sp_RbVal v) { v = sp_arr_res(v);
      an element's to_s allocates; an object answering to_ary is its Array */
   SP_GC_ROOT(f);
   SP_GC_ROOT_RBVAL(v);
-  v = sp_poly_puts_operand(v);
+  sp_RbVal o = v; SP_GC_ROOT_RBVAL(o);
+  int om = sp_puts_ary_enter(&o);
+  if (om == SP_PUTS_AGAIN) { sp_File_puts_bin(f, SPL("[...]")); return; }
+  if (om != SP_PUTS_SELF) { sp_File_puts_val(f, o); sp_poly_recur_pop(om); return; }
   if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) {
     /* an Array inside itself is "[...]", as in sp_puts_elems */
     if (sp_poly_recur_seen(SP_POLY_RECUR_PUTS, v.v.p, NULL)) { sp_File_puts_bin(f, SPL("[...]")); return; }
@@ -18231,15 +18269,26 @@ static const char *sp_enum_fed_method(const sp_Enumerator *e, sp_RbVal *item) {
   }
   return m;
 }
-/* The value #feed left for the step a materialized Enumerator's #next run took last, item the at-th: the block's answer
-   to it, kept with the others (gen_result, an Array with nil for a step nothing was fed to) for the walk's own answer
-   (sp_enum_value_walk_stop). TRUE where it ends the walk, a find's or a find_index's truthy one, whose answer is then
-   gen_result (fed_end). */
-sp_bool sp_enum_feed_taken(sp_Enumerator *e, sp_int at, sp_RbVal item) {
-  SP_GC_ROOT(e); SP_GC_ROOT_RBVAL(item);
-  sp_RbVal v = e->feed; SP_GC_ROOT_RBVAL(v);
+/* The block's answer v to item, the next step's, taken by a collector's run (gen_result: the items seen, the answers'
+   memo, and the count of steps answered) */
+static void sp_enum_fed_answer(sp_PolyArray *run, int op, sp_RbVal item, sp_RbVal v) {
+  SP_GC_ROOT(run); SP_GC_ROOT_RBVAL(v);
+  sp_PolyArray *seen = (sp_PolyArray *)run->data[0].v.p;
+  sp_PolyArray_push(seen, item);
+  sp_PolyArray_set(run, 2, sp_box_int(run->data[2].v.i + 1));
+  sp_enum_collect_answer(op, seen, run->data[1], v, NULL, NULL);
+}
+/* The end of the step a materialized Enumerator's #next run took last, the at-th of its items: the value #feed left for it, or
+   nil, is the block's answer to it. A collector takes it now, as CRuby's does, once any step was fed
+   (sp_enum_value_walk_stop makes the walk's own answer). TRUE where it ends the walk, a find's or a find_index's truthy
+   one, whose answer is then gen_result (fed_end). */
+sp_bool sp_enum_feed_taken(sp_Enumerator *e, sp_PolyArray *items, sp_int at) {
+  SP_GC_ROOT(e); SP_GC_ROOT(items);
+  sp_RbVal v = e->has_feed ? e->feed : sp_box_nil(); SP_GC_ROOT_RBVAL(v);
+  sp_bool fed = e->has_feed;
   e->has_feed = FALSE; e->feed = sp_box_nil();
   if (at < 0) return FALSE;
+  sp_RbVal item = items->data[at];
   const char *m = sp_enum_fed_method(e, &item);
   if (!m) return FALSE;
   int found = !strcmp(m, "find") || !strcmp(m, "detect");
@@ -18251,18 +18300,31 @@ sp_bool sp_enum_feed_taken(sp_Enumerator *e, sp_int at, sp_RbVal item) {
     return TRUE;
   }
   /* (an each_with_object's memo is its answer, whatever is fed) */
-  if (sp_enum_collector_number(m) < 0) return FALSE;
-  /* (a flat_map's Array and a group_by's String are read as their step ends) */
-  int copy = !strcmp(m, "flat_map") || !strcmp(m, "collect_concat") ? 1 : !strcmp(m, "group_by") ? 2 : 0;
-  if (copy) v = sp_enum_with_index_copy(copy, v);
+  int op = sp_enum_collector_number(m);
+  if (op < 0) return FALSE;
   if (e->gen_result.tag == SP_TAG_NIL) {
-    sp_RbVal answers = sp_box_poly_array(sp_PolyArray_new());
+    if (!fed) return FALSE;
+    sp_PolyArray *made = sp_PolyArray_new(); SP_GC_ROOT(made);
+    sp_PolyArray_push(made, sp_box_poly_array(sp_PolyArray_new()));
+    sp_PolyArray_push(made, sp_enum_collect_memo(op));
+    sp_PolyArray_push(made, sp_box_int(0));
     sp_gc_wb((void *)e);
-    e->gen_result = answers;
+    e->gen_result = sp_box_poly_array(made);
   }
-  sp_PolyArray *a = (sp_PolyArray *)e->gen_result.v.p;
-  while (a->len < at) sp_PolyArray_push(a, sp_box_nil());
-  sp_PolyArray_push(a, v);
+  sp_RbVal held = e->gen_result; SP_GC_ROOT_RBVAL(held);
+  sp_PolyArray *run = (sp_PolyArray *)held.v.p;
+  /* (a comparison or a to_ary that raises ends the run, and the next #next starts another: e stands at its start
+     while the answers are taken) */
+  sp_int cursor = e->cursor;
+  e->cursor = 0; e->gen_result = sp_box_nil();
+  while (run->data[2].v.i < at) {
+    sp_RbVal before = items->data[run->data[2].v.i];
+    sp_enum_fed_method(e, &before);
+    sp_enum_fed_answer(run, op, before, sp_box_nil());
+  }
+  if (run->data[2].v.i == at) sp_enum_fed_answer(run, op, item, v);
+  sp_gc_wb((void *)e);
+  e->cursor = cursor; e->gen_result = held;
   return FALSE;
 }
 /* The source src of a with_index e, for the answer of e's #next run: a copy with the elements the run paired and the
@@ -18302,7 +18364,7 @@ sp_RbVal sp_enum_value_walk_stop(sp_Enumerator *e, int *ok) {
   /* (a Hash's own select or reject answers a Hash) */
   int keeps = !strcmp(m, "select") || !strcmp(m, "filter"), drops = !strcmp(m, "reject");
   if ((keeps || drops) && sp_enum_hash_recv(e->source)) {
-    sp_PolyArray *fed = e->gen_result.tag == SP_TAG_OBJ ? (sp_PolyArray *)e->gen_result.v.p : NULL;
+    sp_PolyArray *fed = e->gen_result.tag == SP_TAG_OBJ ? (sp_PolyArray *)((sp_PolyArray *)e->gen_result.v.p)->data[1].v.p : NULL;
     sp_PolyPolyHash *h = sp_PolyPolyHash_new(); SP_GC_ROOT(h);
     /* (one comparing by identity keeps equal keys apart) */
     if (e->source.cls_id == SP_BUILTIN_POLY_POLY_HASH) h->ident = ((sp_PolyPolyHash *)e->source.v.p)->ident;
@@ -18315,13 +18377,9 @@ sp_RbVal sp_enum_value_walk_stop(sp_Enumerator *e, int *ok) {
   if (!strcmp(m, "find") || !strcmp(m, "detect") || !strcmp(m, "find_index")) return e->gen_result;
   int op = e->gen_result.tag == SP_TAG_OBJ ? sp_enum_collector_number(m) : -1;
   if (op >= 0) {
-    sp_PolyArray *fed = (sp_PolyArray *)e->gen_result.v.p, *seen = sp_PolyArray_new(); SP_GC_ROOT(seen);
-    sp_RbVal memo = sp_enum_collect_memo(op); SP_GC_ROOT_RBVAL(memo);
-    for (sp_int i = 0; i < n; i++) {
-      sp_PolyArray_push(seen, it->data[i]);
-      sp_enum_collect_answer(op, seen, memo, i < fed->len ? fed->data[i] : sp_box_nil(), NULL, NULL);
-    }
-    return sp_enum_collected(op, seen, memo);
+    sp_PolyArray *run = (sp_PolyArray *)e->gen_result.v.p; SP_GC_ROOT(run);
+    while (run->data[2].v.i < n) sp_enum_fed_answer(run, op, it->data[run->data[2].v.i], sp_box_nil());
+    return sp_enum_collected(op, (sp_PolyArray *)run->data[0].v.p, run->data[1]);
   }
   if (!strcmp(m, "map") || !strcmp(m, "collect") || !strcmp(m, "flat_map") || !strcmp(m, "collect_concat")) {
     sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
@@ -22256,7 +22314,19 @@ sp_Enumerator *sp_Enumerator_with_object_enum(sp_Enumerator *e, sp_RbVal memo) {
   return sp_enum_pairs_ewo(sp_box_poly_array(pairs), sp_box_obj(e, SP_BUILTIN_ENUMERATOR), memo);
 }
 
+/* a cycle or cycle(n) over a Range with no end is read as it is pulled, its first round never over; NULL for another */
+static sp_Enumerator *sp_range_cycle_gen(sp_RbVal v, sp_int n, sp_bool counted) {
+  if (v.tag != SP_TAG_OBJ || !v.v.p) return NULL;
+  if (v.cls_id == SP_BUILTIN_RANGE ? !((sp_Range *)v.v.p)->noend || ((sp_Range *)v.v.p)->nobeg
+                                   : v.cls_id != SP_BUILTIN_STR_RANGE || sp_srange_value(v.v.p).last != NULL) return NULL;
+  SP_GC_ROOT_RBVAL(v);
+  sp_Enumerator *w = sp_Enumerator_new_from(v); SP_GC_ROOT(w);
+  sp_Enumerator *g = counted ? sp_Enumerator_cycle_gen_n(w, n) : sp_Enumerator_cycle_gen(w); SP_GC_ROOT(g);
+  return sp_enum_with_src(g, v, counted ? sp_sprintf("cycle(%lld)", (long long)n) : SPL("cycle"));
+}
 sp_Enumerator *sp_Enumerator_new_cycle(sp_RbVal arr, sp_int n) {
+  sp_Enumerator *over = sp_range_cycle_gen(arr, n, TRUE);
+  if (over) return over;
   if (sp_enum_ary_recv(arr) || sp_enum_hash_recv(arr)) return sp_enum_ary_cycle(arr, n, FALSE);
   SP_GC_ROOT_RBVAL(arr);   /* published into the enumerator below, after several allocations */
   /* a cycle over a program object may be endless: it is read as it is pulled */
@@ -22663,7 +22733,7 @@ sp_PolyArray *sp_kernel_array(sp_RbVal x) { x = sp_arr_res(x);
      one object answered two different arrays depending on the route (#4187).
      A poly-array answer is returned as itself (identity, as CRuby returns
      to_ary's array); a typed one materializes, as the array cases above do. */
-  if (x.tag == SP_TAG_OBJ && x.v.p && (x.cls_id >= 0 || sp_poly_to_ary_cls(x) >= 0)) {
+  if (x.tag == SP_TAG_OBJ && x.v.p && (x.cls_id >= 0 || sp_poly_to_ary_cls(x) >= 0 || sp_poly_cls_has_to_a(x))) {
     sp_RbVal a = sp_box_nil();
     if (sp_obj_to_ary_fn) a = sp_obj_to_ary_fn(x);
     /* an answer that is no Array and not nil is the conversion's TypeError,
@@ -23786,8 +23856,12 @@ sp_RbVal sp_poly_kept_result(sp_RbVal orig, sp_PolyArray *kept) {
   if (!(orig.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(orig.cls_id)))
     return sp_box_poly_array(kept);
   SP_GC_ROOT(kept);   /* walked below, across the hash allocation and its growth */
+  /* (one of a Hash comparing by identity does so too, and keeps its equal keys apart) */
+  sp_bool ident = orig.cls_id == SP_BUILTIN_POLY_POLY_HASH ? ((sp_PolyPolyHash *)orig.v.p)->ident
+                : orig.cls_id == SP_BUILTIN_SYM_POLY_HASH ? ((sp_SymPolyHash *)orig.v.p)->ident : FALSE;
   sp_PolyPolyHash *h = sp_PolyPolyHash_new();
   SP_GC_ROOT(h);
+  h->ident = ident;
   for (sp_int i = 0; kept && i < kept->len; i++) {
     sp_RbVal pair = kept->data[i];
     sp_PolyPolyHash_set(h, sp_poly_arr_get(pair, 0), sp_poly_arr_get(pair, 1));
@@ -24403,7 +24477,9 @@ sp_RbVal sp_poly_to_a_self(const char *m, sp_RbVal v) { v = sp_arr_res(v);
   return sp_box_poly_array(sp_poly_to_a_call(v));
 }
 sp_Enumerator *sp_Enumerator_new_cycle_endless(sp_RbVal arr) {
-  if (sp_enum_ary_recv(arr)) return sp_enum_ary_cycle(arr, 0, TRUE);
+  sp_Enumerator *over = sp_range_cycle_gen(arr, 0, FALSE);
+  if (over) return over;
+  if (sp_enum_ary_recv(arr) || sp_enum_hash_recv(arr)) return sp_enum_ary_cycle(arr, 0, TRUE);
   SP_GC_ROOT_RBVAL(arr);
   sp_PolyArray *items = sp_enum_items_from(arr); SP_GC_ROOT(items);
   sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
@@ -24421,15 +24497,23 @@ void sp_poly_cycle_recv_chk(sp_RbVal v) { v = sp_arr_res(v);
   if (sp_poly_is_user_obj(v) && v.v.p && sp_poly_kind_of_builtin(v, "Enumerable")) return;
   sp_raise_nomethod(sp_nomethod_msg("cycle", v));
 }
-sp_int sp_poly_cycle_count(sp_RbVal v, sp_RbVal n) {
-  sp_poly_cycle_recv_chk(v);
-  if (n.tag == SP_TAG_BIGINT) sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
-  return sp_poly_arg_int_chk(n);
-}
 sp_Enumerator *sp_poly_cycle_n(sp_RbVal v, sp_int n) {
   SP_GC_ROOT_RBVAL(v);
   sp_poly_cycle_recv_chk(v);
   return sp_poly_is_user_obj(sp_arr_res(v)) ? sp_poly_cycle_obj(v, sp_box_int(n)) : sp_Enumerator_new_cycle(v, n);
+}
+/* ...with a count of any class, nil for none */
+sp_Enumerator *sp_poly_cycle_arg(sp_RbVal v, sp_RbVal n) {
+  SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(n);
+  if (n.tag == SP_TAG_NIL) {
+    sp_Enumerator *e = sp_poly_cycle(v);
+    e->meth = SPL("cycle(nil)");
+    if (e->insp_meth) e->insp_meth = e->meth;
+    return e;
+  }
+  sp_poly_cycle_recv_chk(v);
+  if (n.tag == SP_TAG_BIGINT) sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
+  return sp_poly_cycle_n(v, sp_poly_arg_int_chk(n));
 }
 /* A cycle's size, as CRuby's enum_cycle_size makes it of its receiver's: nil and 0 as they are, endless without a
    count, and the receiver's size times the count */
@@ -24678,7 +24762,7 @@ sp_Enumerator *sp_enum_fresh_run(sp_Enumerator *e) {
   sp_Enumerator *w = sp_enum_prepare_run(e);
   if (w == e) w = sp_Enumerator_dup(e);
   w->walk_slots = TRUE;
-  w->fib = NULL; w->gen_finished = FALSE; w->fed_end = FALSE; w->cursor = 0; w->peeked = FALSE; w->has_feed = FALSE;
+  w->fib = NULL; w->gen_finished = FALSE; sp_enum_run_clear(w); w->cursor = 0; w->peeked = FALSE; w->has_feed = FALSE;
   w->walk_buf = NULL; w->walk_next = 0; w->walk_base = 0; w->walk_done = FALSE;
   return w;
 }

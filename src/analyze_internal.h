@@ -1310,6 +1310,7 @@ int desugar_class_eval_guard_jump(Compiler *c);
 int desugar_class_eval_value_tail(Compiler *c);
 int desugar_class_eval_value_hoist(Compiler *c);
 int desugar_iter_block_vis_words(Compiler *c);
+int desugar_inherited_new_words(Compiler *c);
 int desugar_kernel_reopen(Compiler *c);
 int desugar_missing_to_ary(Compiler *c);
 int desugar_top_public_object(Compiler *c);
@@ -1463,6 +1464,7 @@ const char *handle_attr_decl(const NodeTable *nt, int call);   /* analyze_desuga
 int sc_declaration(const char *nm);   /* analyze_desugar.c: a declaration a class body makes by a call (attr_*, define_method, alias_method, a visibility word, a mixin, a removal) */
 int handle_attr_form(Compiler *c, int call, int list, int j, int now, int file);   /* analyze_desugar.c: `Thread.attr_accessor :x` reached by the walk (statement j of list, run there when now, in file): the reopening in its place (its first statement), -2 at the file's end, -1 none */
 void ct_macro_facts_free(struct CtMacroFacts *f);
+int ct_macro_made(const HostStep *h, const char *name);   /* analyze_ct.c: has a text the walk's macros spliced so far defined a method `name`? */
 struct HostStep *elab_walk_host(Compiler *c);   /* analyze_elab.c: the host a walk-time form splices through, while the walk runs */
 int mf_arm_base_len(const char *nm);   /* analyze_scope.c: the length of the name a conditional def's arm (`m#__condN`) stands for, -1 when nm is no arm */
 int elab_fire_after(Compiler *c, int list, int j);   /* analyze_elab.c: the hook calls the versions statement j of `list` added, spliced after it (the number) */
@@ -1666,6 +1668,7 @@ int desugar_guarded_mixins(Compiler *c);
 int desugar_sclass_plain_begin(Compiler *c);
 int desugar_sclass_self_calls(Compiler *c);
 int desugar_sclass_body_new(Compiler *c);
+int desugar_feat_name_checks(Compiler *c);
 int desugar_cond_include_aliases(Compiler *c);
 int desugar_body_word_value(Compiler *c);
 void desugar_singleton_method_copy(Compiler *c);
@@ -1809,6 +1812,7 @@ int desugar_mixin_args_split(Compiler *c);
 int desugar_mixin_ternary_arg(Compiler *c);
 int anon_super_class(Compiler *c, int k);   /* k, or a class above it, has an anonymous superclass */
 int desugar_toplevel_cond_include(Compiler *c);
+int desugar_kernel_mixins(Compiler *c);
 int desugar_set_subclass_compat(Compiler *c, HostStep *h);
 int desugar_binding_eval_backref(Compiler *c);
 int desugar_step_kwargs(Compiler *c);
@@ -2178,6 +2182,7 @@ void scope_forwarding_params(Compiler *c);
 extern const ANameHash *g_cr_typed, *g_cr_untyped;
 extern int g_enum_late;
 int promote_boxed_var_read(Compiler *c, int v);
+int call_answer_may_be_nil(Compiler *c, int v);
 void cr_literal_locals_build(Compiler *c);
 void infer_subtree(Compiler *c, int id);   /* analyze_infer.c */
 

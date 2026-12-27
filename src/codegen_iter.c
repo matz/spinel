@@ -3072,7 +3072,7 @@ static void emit_block_next_enter(Compiler *c, int bbody, const int *bd, int bn,
     buf_printf(b, "%s _t%d = %s; ", oint_ctype(bt), nx->tmp, oint_nil(bt));
   } else if (bt == TY_INT || bt == TY_BOOL || bt == TY_SYMBOL) {
     buf_printf(b, "sp_int _t%d = 0; ", nx->tmp);
-  } else if (proc_slot_is_ptr(bt)) {
+  } else if (proc_slot_is_ptr(bt) || bt == TY_PROC) {
     emit_repr_ctype(c, repr_rendered(c, bt, nx->h), b);
     buf_printf(b, " _t%d = %s; ", nx->tmp, comp_ty_value_obj(c, bt) ? res_zero(c, bt, 0) : "NULL");
     if (ty_is_array(bt) || ty_is_hash(bt)) { emit_gc_root_tmp(c, bt, nx->tmp, b); buf_puts(b, " "); }

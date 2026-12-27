@@ -2912,10 +2912,6 @@ spinel: test/reject/concern_unexpanded_hook_block_aliased_catch.rb:41: a mixin h
 spinel: test/reject/concern_unexpanded_hook_block_aliased_loop.rb:41: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
 == test/reject/concern_unexpanded_hook_block_aliased_loop.rb [promote] rc=1
 spinel: test/reject/concern_unexpanded_hook_block_aliased_loop.rb:41: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
-== test/reject/concern_unexpanded_hook_block_defines.rb [default] rc=1
-spinel: test/reject/concern_unexpanded_hook_block_defines.rb:41: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
-== test/reject/concern_unexpanded_hook_block_defines.rb [promote] rc=1
-spinel: test/reject/concern_unexpanded_hook_block_defines.rb:41: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
 == test/reject/concern_unexpanded_hook_block_do_while.rb [default] rc=1
 spinel: test/reject/concern_unexpanded_hook_block_do_while.rb:42: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
 == test/reject/concern_unexpanded_hook_block_do_while.rb [promote] rc=1
@@ -2928,26 +2924,14 @@ spinel: test/reject/concern_unexpanded_hook_block_looped.rb:35: a mixin hook tha
 spinel: test/reject/concern_unexpanded_hook_block_nested.rb:42: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
 == test/reject/concern_unexpanded_hook_block_nested.rb [promote] rc=1
 spinel: test/reject/concern_unexpanded_hook_block_nested.rb:42: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
-== test/reject/concern_unexpanded_hook_block_reopened.rb [default] rc=1
-spinel: test/reject/concern_unexpanded_hook_block_reopened.rb:42: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
-== test/reject/concern_unexpanded_hook_block_reopened.rb [promote] rc=1
-spinel: test/reject/concern_unexpanded_hook_block_reopened.rb:42: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
 == test/reject/concern_unexpanded_hook_block_sent_tap.rb [default] rc=1
 spinel: test/reject/concern_unexpanded_hook_block_sent_tap.rb:40: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
 == test/reject/concern_unexpanded_hook_block_sent_tap.rb [promote] rc=1
 spinel: test/reject/concern_unexpanded_hook_block_sent_tap.rb:40: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
-== test/reject/concern_unexpanded_hook_dependency.rb [default] rc=1
-spinel: test/reject/concern_unexpanded_hook_dependency.rb:23: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
-== test/reject/concern_unexpanded_hook_dependency.rb [promote] rc=1
-spinel: test/reject/concern_unexpanded_hook_dependency.rb:23: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
 == test/reject/concern_unexpanded_hook_fifth_eval.rb [default] rc=1
 spinel: test/reject/concern_unexpanded_hook_fifth_eval.rb:44: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
 == test/reject/concern_unexpanded_hook_fifth_eval.rb [promote] rc=1
 spinel: test/reject/concern_unexpanded_hook_fifth_eval.rb:44: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
-== test/reject/concern_unexpanded_hook_include_on_its_line.rb [default] rc=1
-spinel: test/reject/concern_unexpanded_hook_include_on_its_line.rb:20: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
-== test/reject/concern_unexpanded_hook_include_on_its_line.rb [promote] rc=1
-spinel: test/reject/concern_unexpanded_hook_include_on_its_line.rb:20: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
 == test/reject/cond_builtin_reopen_block_def.rb [default] rc=1
 spinel: test/reject/cond_builtin_reopen_block_def.rb:6: a def under a condition only the run time decides, of a name another method answers (a builtin's, another def's or an accessor's), is not supported: which one answers when the branch did not run is not known at compile time; see docs/limitations.md
 spinel: 1 refusal, nothing written
@@ -4098,6 +4082,12 @@ spinel: 1 refusal, nothing written
 == test/reject/lazy_each_slice_then_stage_endless.rb [promote] rc=1
 spinel: test/reject/lazy_each_slice_then_stage_endless.rb:4: unsupported a lazy stage after each_slice or each_cons over a source that may not end (an endless Range, an Enumerator) is not supported yet: put the stage ahead of each_slice, or take a finite part of the source first (see docs/limitations.md): node N (CallNode `each_slice`) recv=CallNode/ty0 argc=1 arg0ty3
 spinel: 1 refusal, nothing written
+== test/reject/lazy_with_index_float_offset.rb [default] rc=1
+spinel: test/reject/lazy_with_index_float_offset.rb:4: unsupported a lazy with_index offset that is a Float (CRuby pairs the first element with it as it is): node N (FloatNode)
+spinel: 1 refusal, nothing written
+== test/reject/lazy_with_index_float_offset.rb [promote] rc=1
+spinel: test/reject/lazy_with_index_float_offset.rb:4: unsupported a lazy with_index offset that is a Float (CRuby pairs the first element with it as it is): node N (FloatNode)
+spinel: 1 refusal, nothing written
 == test/reject/load_path_alias.rb [default] rc=1
 spinel: test/reject/load_path_alias.rb:4: unsupported alias of `$LOAD_PATH` to another global: it names the runtime's own Array here
 == test/reject/load_path_alias.rb [promote] rc=1
@@ -4219,12 +4209,6 @@ spinel: test/reject/map_bang_with_index_untyped_proc.rb:6: map!.with_index with 
 spinel: 1 refusal, nothing written
 == test/reject/map_bang_with_index_untyped_proc.rb [promote] rc=1
 spinel: test/reject/map_bang_with_index_untyped_proc.rb:6: map!.with_index with a block whose value is untyped, on a typed Array
-spinel: 1 refusal, nothing written
-== test/reject/masgn_from_undefined_self_call.rb [default] rc=1
-spinel: test/reject/masgn_from_undefined_self_call.rb:3: unsupported call: node N (CallNode `expand_info`) recv=-/ty-1 argc=1 arg0ty6
-spinel: 1 refusal, nothing written
-== test/reject/masgn_from_undefined_self_call.rb [promote] rc=1
-spinel: test/reject/masgn_from_undefined_self_call.rb:3: unsupported call: node N (CallNode `expand_info`) recv=-/ty-1 argc=1 arg0ty6
 spinel: 1 refusal, nothing written
 == test/reject/merge_boxed_block_param_shapes.rb [default] rc=1
 spinel: test/reject/merge_boxed_block_param_shapes.rb:5: a merge! conflict block with a default, keyword, post-rest or fourth required parameter over a boxed Hash
@@ -4358,10 +4342,70 @@ spinel: 1 refusal, nothing written
 == test/reject/mixin_class_methods_block_override_module_eval.rb [promote] rc=1
 spinel: test/reject/mixin_class_methods_block_override_module_eval.rb:4: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
 spinel: 1 refusal, nothing written
+== test/reject/mixin_feature_hook_assigns_param_after_expr_write.rb [default] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_after_expr_write.rb:15: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_after_expr_write.rb [promote] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_after_expr_write.rb:15: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_after_super_then_super.rb [default] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_after_super_then_super.rb:17: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_after_super_then_super.rb [promote] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_after_super_then_super.rb:17: a mixin hook that assigns to its parameter ahead of its super
 == test/reject/mixin_feature_hook_assigns_param_before_super.rb [default] rc=1
 spinel: test/reject/mixin_feature_hook_assigns_param_before_super.rb:14: a mixin hook that assigns to its parameter ahead of its super
 == test/reject/mixin_feature_hook_assigns_param_before_super.rb [promote] rc=1
 spinel: test/reject/mixin_feature_hook_assigns_param_before_super.rb:14: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_compound_between_supers.rb [default] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_compound_between_supers.rb:14: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_compound_between_supers.rb [promote] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_compound_between_supers.rb:14: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_expr_write_then_compound.rb [default] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_expr_write_then_compound.rb:15: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_expr_write_then_compound.rb [promote] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_expr_write_then_compound.rb:15: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_expr_write_then_trailing_write.rb [default] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_expr_write_then_trailing_write.rb:18: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_expr_write_then_trailing_write.rb [promote] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_expr_write_then_trailing_write.rb:18: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_begin.rb [default] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_begin.rb:14: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_begin.rb [promote] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_begin.rb:14: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_case_else_super.rb [default] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_case_else_super.rb:15: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_case_else_super.rb [promote] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_case_else_super.rb:15: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_case_in.rb [default] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_case_in.rb:15: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_case_in.rb [promote] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_case_in.rb:15: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_if_else.rb [default] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_if_else.rb:14: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_if_else.rb [promote] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_if_else.rb:14: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_masgn.rb [default] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_masgn.rb:14: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_masgn.rb [promote] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_masgn.rb:14: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_masgn_target_receiver.rb [default] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_masgn_target_receiver.rb:15: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_masgn_target_receiver.rb [promote] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_masgn_target_receiver.rb:15: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_rescue_condition.rb [default] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_rescue_condition.rb:12: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_rescue_condition.rb [promote] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_rescue_condition.rb:12: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_super_arg.rb [default] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_super_arg.rb:12: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_super_arg.rb [promote] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_super_arg.rb:12: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_when_condition.rb [default] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_when_condition.rb:16: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_when_condition.rb [promote] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_when_condition.rb:16: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_with_super.rb [default] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_with_super.rb:13: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_with_super.rb [promote] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_with_super.rb:13: a mixin hook that assigns to its parameter ahead of its super
 == test/reject/mixin_feature_hook_def_under_condition.rb [default] rc=1
 spinel: test/reject/mixin_feature_hook_def_under_condition.rb:10: an append_features or prepend_features hook that defines a method, for a mixin under a condition only the run time decides: the method would be there whether the mixin ran or not
 == test/reject/mixin_feature_hook_def_under_condition.rb [promote] rc=1

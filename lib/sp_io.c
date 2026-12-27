@@ -34,6 +34,8 @@
 #include <sys/socket.h> /* the Socket:: constants */
 #ifdef __linux__
 #include <sys/sendfile.h>
+#elif defined(__FreeBSD__)
+#include <sys/uio.h>   /* sendfile */
 #endif
 #include <netinet/in.h>
 #include <arpa/inet.h>   /* inet_pton: Addrinfo.tcp of a numeric address */
@@ -1644,6 +1646,21 @@ static sp_int sp_sendfile_call(int in, int out, sp_int offset, sp_int length, in
     else if (errno != EINTR) sent = 0;
   }
   return (sp_int)sent;
+#elif defined(__FreeBSD__)
+  /* A length of 0 would mean "to the end of the file": the caller never
+     passes one. `sent` counts the bytes that left, on a failure too. */
+  off_t sent = 0;
+  if (length > SP_SF_CHUNK) length = SP_SF_CHUNK;
+  if (sendfile(in, out, (off_t)offset, (size_t)length, NULL, &sent, 0) == 0) {
+    if (sent) *next = SP_SF_MORE;
+  }
+  else if (errno == EAGAIN || errno == EBUSY) *next = SP_SF_WAIT;
+  else if (sp_sendfile_failed(errno)) {
+    *next = SP_SF_FAIL;
+    /* sendfile sends no SIGPIPE here, where a send does */
+    if (errno == EPIPE) raise(SIGPIPE);
+  }
+  return (sp_int)sent;
 #else
   off_t at = (off_t)offset;
   if ((sp_int)at != offset) return 0;
@@ -1690,6 +1707,18 @@ sp_int sp_io_sendfile(sp_File *src, sp_File *dst, sp_int offset, sp_int length) 
   int reg = fstat(fileno(sp_io_use(src)), &st) == 0 && S_ISREG(st.st_mode);
   sp_io_unuse(src);
   if (!reg || offset >= st.st_size) return 0;
+#ifdef __FreeBSD__
+  /* a UNIX socket is the buffered loop's: sendfile answers ENOTCONN here once
+     the reader has closed, with no SIGPIPE, and can poll writable while it
+     takes nothing */
+  FILE *out = sp_io_try_use(dst);
+  if (!out) return 0;
+  struct sockaddr_storage ss;
+  socklen_t sl = sizeof ss;
+  int local = getsockname(fileno(out), (struct sockaddr *)&ss, &sl) != 0 || ss.ss_family == AF_UNIX;
+  sp_io_unuse(dst);
+  if (local) return 0;
+#endif
   /* as sp_sock_write_op: a bad IO#timeout raises before a byte goes out,
      and the deadline is renewed only by progress */
   double deadline = sp_io_deadline(dst);
@@ -7482,15 +7511,26 @@ size_t sp_io_copy_seek(sp_File *f, int when, int took) {
       __fpurge(fp);
 #endif
     }
-    /* the fflush makes glibc forget its remembered offset, so the seek
-       reaches the descriptor */
-    if (fflush(fp) != 0) clearerr(fp);
-    if (fseeko(fp, at, SEEK_SET) != 0) {
-      e = errno;
-      clearerr(fp);
+#if defined(__FreeBSD__) || defined(__NetBSD__)
+    /* a seek of a read-only stream reads ahead here, and fflush leaves the
+       descriptor past what it read: move the descriptor without one */
+    if (!sp_io_mode_allows(f, 1)) {
+      sp_io_read_drop(fp);
+      if (lseek(fileno(fp), at, SEEK_SET) < 0) e = errno;
     }
-    /* BSD stdio's seek may read ahead: the descriptor goes back */
-    else if (fflush(fp) != 0) clearerr(fp);
+    else
+#endif
+    {
+      /* the fflush makes glibc forget its remembered offset, so the seek
+         reaches the descriptor */
+      if (fflush(fp) != 0) clearerr(fp);
+      if (fseeko(fp, at, SEEK_SET) != 0) {
+        e = errno;
+        clearerr(fp);
+      }
+      /* BSD stdio's seek may read ahead: the descriptor goes back */
+      else if (fflush(fp) != 0) clearerr(fp);
+    }
   }
   funlockfile(fp);
   sp_io_unuse(f);

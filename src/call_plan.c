@@ -4694,28 +4694,38 @@ CallPlan cplan_const_user(Compiler *c, int id, int recv, int fresh) {
   return p.mi >= 0 && p.via == UC_CMETH && p.dispatch == CP_DIRECT ? p : none;
 }
 
-/* The same deferred call may see both sides of a visibility change.
-   Only a constant builtin uses this guard. A class value has its own switch. */
-static int builtin_new_cell(Compiler *c, int id, int ci) {
-  if (ci < 0 || !is_builtin_reopen(c->classes[ci].name) || !nt_name_is(c->nt, id, SYM_NEW) ||
-      !cplan_call_enforces_vis(c, id)) return -1;
-  int recv = nt_ref(c->nt, id, "receiver");
-  if (recv < 0 || !nt_is_const_ref_kind(nt_kind(c->nt, recv)) || const_node_class_index(c, recv) != ci) return -1;
-  if (elab_point_of(c, id).region >= 0 && !elab_runs_later(c, id) && !elab_in_kept_block(c, id)) return -1;
-  return elab_builtin_new_vis_cell(c, ci);
+/* Does class ci take `new` from Class, whose own is the only one of the program? A word on ci's `new` then finds no def
+   of it, and the record alone tells its visibility at a call. */
+static int new_from_class(Compiler *c, int ci) {
+  if (ci < 0 || ci >= c->nclasses) return 0;
+  if (is_builtin_reopen(c->classes[ci].name)) return 1;
+  int cls = comp_core_class(c, CORE_CLASS_REOPEN);
+  return !comp_class_is_module(c, &c->classes[ci]) && !c->classes[ci].is_native_class &&
+         (cls < 0 || call_target(c, -1, cls, "new", CT_OWN, NULL) < 0);
+}
+static int builtin_new_visibility(Compiler *c, int id, int ci, LoadPoint p, int *at) {
+  if (p.region < 0 || elab_runs_later(c, id) || elab_in_kept_block(c, id)) return -1;
+  return elab_builtin_new_vis_at(c, ci, p, at);
 }
 
-static int builtin_new_visibility(Compiler *c, int id, int ci, LoadPoint p) {
-  if (p.region < 0 || elab_runs_later(c, id) || elab_in_kept_block(c, id)) return -1;
-  return elab_builtin_new_vis_at(c, ci, p);
+/* The same call may see both sides of a visibility change: a deferred one, or one after a word that may not have run.
+   A class value asks it for each class of the program it may be (cplan_new_value_guard). */
+static int builtin_new_cell(Compiler *c, int id, int ci) {
+  if (!new_from_class(c, ci) || !nt_name_is(c->nt, id, SYM_NEW) || !cplan_call_enforces_vis(c, id)) return -1;
+  int recv = nt_ref(c->nt, id, "receiver");
+  if (recv < 0 || (nt_is_const_ref_kind(nt_kind(c->nt, recv)) ? const_node_class_index(c, recv) != ci : is_builtin_reopen(c->classes[ci].name))) return -1;
+  int framed = elab_plan_enter(c, id), at;
+  int known = builtin_new_visibility(c, id, ci, elab_point_of(c, id), &at) >= 0;
+  if (framed) elab_plan_leave(c);
+  return known ? -1 : elab_builtin_new_vis_cell(c, ci, NULL);
 }
 
 int cplan_builtin_new_closed(Compiler *c, int call, int recv) {
   int ci = const_node_class_index(c, recv);
   if (ci < 0) return 0;
   if (!cplan_call_enforces_vis(c, call) || !elab_method_vis_varies(c, "new")) return 0;
-  int framed = elab_plan_enter(c, call);
-  int vis = builtin_new_visibility(c, call, ci, elab_point_of(c, call));
+  int framed = elab_plan_enter(c, call), at;
+  int vis = builtin_new_visibility(c, call, ci, elab_point_of(c, call), &at);
   if (framed) elab_plan_leave(c);
   return vis > SP_VIS_PUBLIC && !cplan_cmethod_visible(c, call, ci, "new");
 }
@@ -7110,12 +7120,14 @@ int cplan_self_class_new_kind(Compiler *c, int id, int k) {
 }
 /* The version of the one definition d of `name` a call meets (the window's
    one): d must be a def, or with aliased an alias or a reader (not a
-   mixin's copy, whose window the record does not place yet), that ran
+   mixin's copy, whose window the record does not place yet) or with
+   CWV_MADE a define_method with a block of its own, that ran
    there for sure (not under a condition, nor after a statement that may
    raise in a begin body with rescue clauses: elab_point_partial);
    ct_def_version's, -1 for any other */
 static int ct_window_def(Compiler *c, int cls, const char *name, int sg, int aliased, const LrDef *d) {
-  if (!d || (d->kind != LR_DEF && !(aliased && (d->kind == LR_ALIAS || d->kind == LR_READER))) || d->may || d->unplaced ||
+  if (!d || (d->kind != LR_DEF && !((aliased & CWV_ALIASED) && (d->kind == LR_ALIAS || d->kind == LR_READER)) &&
+             !((aliased & CWV_MADE) && d->kind == LR_DEFINE_METHOD && d->scope > 0)) || d->may || d->unplaced ||
       elab_point_partial(c, d->node)) return -1;
   int dc = -1;
   return ct_def_version(c, cls, name, sg, d, &dc);
@@ -7147,7 +7159,7 @@ int cplan_hook_at(Compiler *c, int id, int cid, const char *name) {
   if (framed) elab_plan_leave(c);
   if (n == 1 && !ds[0]) return CPH_ABSENT;   /* (no version at any state of the window: the def comes after every run of the site) */
   /* (the version the window proves is the one that runs, which a later reopening's table entry may not be) */
-  int v = cplan_window_version(c, id, cid, name, 0, 0);
+  int v = cplan_window_version(c, id, cid, name, 0, CWV_MADE);
   return v >= 0 ? v : CPH_UNKNOWN;
 }
 /* Does call id meet versions after its point (elab_call_meet's 1): it runs
@@ -14320,14 +14332,31 @@ static int pr_undef_not_yet(Compiler *c, int id, int cls, const char *name) {
   if (stop) return 0;
   if (o == ELAB_YES && d) return 2;
   if (o != ELAB_NO || (d && (d->kind == LR_UNDEF || d->body))) return 0;
-  /* (no program method there, so a builtin one answers: not where Object, Kernel or BasicObject undefs the name, which
-     the record may not place, `module Kernel; undef_method :then; end`) */
+  /* (no program method there, so a builtin one answers: not where Object, Kernel or BasicObject undefs the name (or
+     Kernel or BasicObject removes it), which the record may not place, `module Kernel; undef_method :then; end`) */
   static const int roots[] = { CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT };
   for (int r = 0; r < 3; r++) {
     int rc = comp_core_class(c, roots[r]);
-    if (rc >= 0 && (cplan_undefined(c, rc, 0, name) || elab_own_has_undef(c, rc, name))) return 0;
+    if (rc < 0) continue;
+    /* (Object owns no builtin method, so a remove_method there leaves Kernel's; one in Kernel or BasicObject may take
+       the builtin away itself) */
+    if (cplan_undefined(c, rc, 0, name) ||
+        (roots[r] == CORE_OBJECT ? elab_own_has_undef_only(c, rc, name) : elab_own_has_undef(c, rc, name))) return 0;
   }
   return 1;
+}
+/* Is name (or its reader, for a writer name) a member of a Struct or Data class on program class cls's chain? Such a
+   member is a method the record holds no def for. */
+static int pr_struct_member(Compiler *c, int cls, const char *name) {
+  size_t nl = strlen(name);
+  if (nl && name[nl - 1] == '=') nl--;
+  for (int k = cls; k >= 0 && k < c->nclasses; k = c->classes[k].parent) {
+    const ClassInfo *ci = &c->classes[k];
+    if (!ci->is_struct && !ci->is_data) continue;
+    for (int j = 0; j < ci->nmembers; j++)
+      if (ci->ivars[j] && strlen(ci->ivars[j] + 1) == nl && !strncmp(ci->ivars[j] + 1, name, nl)) return 1;
+  }
+  return 0;
 }
 /* See call_plan.h. */
 PresenceKind cplan_presence(Compiler *c, int id, int cls, unsigned side, const char *name, CplanPresence *out) {
@@ -14345,6 +14374,10 @@ PresenceKind cplan_presence(Compiler *c, int id, int cls, unsigned side, const c
     int ny = pr_undef_not_yet(c, id, cls, name);
     if (ny) out->undef = 0;
     if (ny == 2) out->table = 1;
+    /* (no version of the program's is live at the call: the table's entry is a def that runs later, or the one a
+       later undef takes away. The record's none, as below, with the table's answer kept: a builtin method may
+       answer, and a later def does not. A Struct or Data member reads its cells, as below) */
+    if (ny == 1 && !pr_struct_member(c, cls, name)) return PR_ABSENT;
   }
   if (pr_in_untyped_block(c, id)) return PR_TABLE;
   unsigned qside = (side & CT_OWN) && !(side & (CT_CMETHOD | CT_TOP)) && elab_has_multi_own(c, cls, 0, name) ? (side & ~CT_OWN) : side;
@@ -18869,15 +18902,33 @@ CplanCaptureGuard cplan_capture_guard(Compiler *c, int id, int wrapper, const ch
   else if (!nt_int(c->nt, def, "bam_obj_may_lack", 0)) return g;
   if (builtin_object_method_known(sym) || object_instance_method_name(sym)) return g;
 
-  int n, cap = 0, at = 0;
+  int n, cap = 0, mcap = 0, hcap = 0, at = 0;
   CplanClassArm *arms = cplan_capture_class_arms(c, id, sym, &n);
   for (int k = 0; k < c->nclasses; k++) {
+    int has = 0;
+    if (g.builtin && class_is_exc_subclass(c, k)) {
+      mtab_enter(c);
+      has = comp_method_in_chain(c, k, sym, NULL) >= 0 || ct_accessor_class(c, k, sym) >= 0;
+      mtab_leave(c);
+      /* (a def the run may not have made is not surely there: the runtime's answer stands for it) */
+      CplanPresence pr;
+      if (has && presence_at(c, id, k, CT_REACH, sym, &pr) != PR_CELLS) {
+        SP_VEC_ENSURE(g.exc_has, hcap, g.nexc_has + 1, 4);
+        g.exc_has[g.nexc_has++] = k;
+      }
+    }
     if (at < n && arms[at].cls == k) { at++; continue; }
     const ClassInfo *ci = &c->classes[k];
     if (comp_class_is_module(c, ci) || ci->core_slot >= 0 || ci->rt_family || ci->is_struct ||
-        ci->is_data || ci->is_anon_struct || ci->is_builtin_const || class_is_exc_subclass(c, k)) continue;
+        ci->is_data || ci->is_anon_struct || ci->is_builtin_const) continue;
     if (capture_builtin_answers(c, k, sym) || capture_builtin_root_answers(c, k, sym) ||
         comp_chain_core_answers(c, k, sym)) continue;
+    if (class_is_exc_subclass(c, k)) {
+      if (has || !g.builtin) continue;
+      SP_VEC_ENSURE(g.exc_miss, mcap, g.nexc_miss + 1, 4);
+      g.exc_miss[g.nexc_miss++] = k;
+      continue;
+    }
     SP_VEC_ENSURE(g.missing, cap, g.n + 1, 4);
     g.missing[g.n++] = k;
   }
@@ -20665,11 +20716,25 @@ static int bare_all_raise_of(Compiler *c, int id, int report, const int *sel, in
   if (report && g_plan_check && n > 0) cplan_served("bare-arm");
   return n > 0 && !held;
 }
-/* (every self the call may run on: cplan_bare_selves', else, in a method of the roots, bare_root_list's) */
+/* (a name the core gives no method and nothing in the program makes one of, in a program with no method_missing: a call
+   of it misses on every object) */
+static int bare_name_unmade(Compiler *c, const char *nm) {
+  return nm && !core_method_name_any(nm) && !bop_core_name(nm) && !elab_method_versions(c, nm) && an_name_never_made(c, nm) &&
+         an_name_binder_free(c, nm) && an_name_binder_free(c, METHOD_MISSING_NAME);
+}
+/* (does call id, in a top-level method, which any object's method may call, miss on every object?) */
+static int bare_top_def_misses(Compiler *c, int id) {
+  const Scope *s = comp_scope_of(c, id);
+  return cplan_bare_site(c, id) && s && s->name && !prog_is_top_scope(c, s) && s->class_id < 0 && !s->is_cmethod &&
+         bare_name_unmade(c, nt_str(c->nt, id, "name"));
+}
+/* (every self the call may run on: cplan_bare_selves', else, in a method of the roots, bare_root_list's, else, in a
+   top-level method, any object) */
 static int bare_all_raise(Compiler *c, int id, int report) {
   if (bare_refusal_kept(c, id)) return 0;
   int sel[64], *root = NULL, rcap = 0, n = cplan_bare_selves(c, id, sel, 64);
   if (n < 0) n = bare_root_list(c, id, &root, &rcap, NULL);
+  if (n < 0 && bare_top_def_misses(c, id)) return 1;
   int r = bare_all_raise_of(c, id, report, root ? root : sel, n);
   free(root);
   return r;
@@ -20920,7 +20985,12 @@ int cplan_bare_raises(Compiler *c, int id) {
 /* See call_plan.h. */
 int cplan_bare_raises_at(Compiler *c, int id, int iec) {
   const NodeTable *nt = c->nt;
-  if (id < 0 || nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0) return 0;
+  if (id < 0 || nt_kind(nt, id) != NK_CallNode) return 0;
+  int recv = nt_ref(nt, id, "receiver");
+  /* (written on self, or put there where a top-level method is copied into a class) */
+  if (recv >= 0)
+    return nt_kind(nt, recv) == NK_SelfNode && nt_ref(nt, id, "block") < 0 && bare_name_unmade(c, nt_str(nt, id, "name")) &&
+           cplan_bare_raises(c, id);
   /* (in an instance_eval block: self's class has lost the name to an included module's undef, and no top-level method
      stands for it) */
   if (iec >= 0 && !nt_str(nt, id, "vis_enforce") && nt_ref(nt, id, "block") < 0) {
@@ -20930,7 +21000,10 @@ int cplan_bare_raises_at(Compiler *c, int id, int iec) {
         call_target(c, id, -1, nm, CT_TOP | CT_INCLUDED, NULL) < 0)
       return 1;
   }
-  if (!nt_str(nt, id, "vis_enforce")) return nt_ref(nt, id, "block") < 0 ? cplan_bare_raises(c, id) : bare_all_undef_raise(c, id);
+  /* (a `&b` runs ahead of the lookup, among the operands of the raise) */
+  int blk = nt_ref(nt, id, "block");
+  if (!nt_str(nt, id, "vis_enforce"))
+    return blk < 0 || nt_kind(nt, blk) == NK_BlockArgumentNode ? cplan_bare_raises(c, id) : bare_all_undef_raise(c, id);
   BareVisRaise v = cplan_bare_vis_raise(c, id, iec, 0);
   return v.inst || v.cls;
 }
@@ -28342,7 +28415,7 @@ int cplan_method_vis(Compiler *c, int id, int ci, const char *name, int flags, i
      a reopening, is asked too where every entry of it runs whenever the
      program does: a call the record places before the word meets the def as
      it was there, public, where the table holds the last word) */
-  int ctor = sg && ci >= 0 && ci < c->nclasses && is_new_name(name) && is_builtin_reopen(c->classes[ci].name);
+  int ctor = sg && is_new_name(name) && new_from_class(c, ci);
   if (ci >= 0 && name && (root || (elab_method_vis_varies(c, name) &&
                                    (ctor || ct_version_named(c, name) || elab_method_vis_words_sure(c, name))))) {
     int framed = elab_plan_enter(c, id);
@@ -28350,10 +28423,11 @@ int cplan_method_vis(Compiler *c, int id, int ci, const char *name, int flags, i
     /* The original constructor has no program def for cplan_bound_at_point.
        Its own visibility starts public, even if a later word closes it. */
     if (ctor) {
-      here = builtin_new_visibility(c, id, ci, p);
-      /* A protected word on the builtin belongs to this receiver.
+      int from = ci;
+      here = builtin_new_visibility(c, id, ci, p, &from);
+      /* A protected word belongs to the class it is a word of.
          The final table may have no entry yet during splat lowering. */
-      if (here >= 0 && at) *at = ci;
+      if (here >= 0 && at) *at = from;
       if (here < 0 && id >= 0 && builtin_new_cell(c, id, ci) >= 0) here = SP_VIS_PUBLIC;
     }
     if (here < 0) {
@@ -28610,8 +28684,12 @@ static int cpoly_cls_value_trial_class(Compiler *c, int id, int recv, const char
   if (!reaches || (an == argc && cls_sg_args_ok(c->nt, name, an, argv) && cls_sg_accessor_owns(c, id, k, name)) ||
       cplan_cmethod_arm(c, id, k, name, NULL, NULL, NULL) >= 0)
     return 0;
-  int framed = elab_plan_enter(c, id);
-  *un = elab_class_unsettled(c, k, kinds, id, cplan_plain_ctx());
+  /* (a Method's wrapper runs no earlier than the capture that makes the Method, which the record can place) */
+  const Scope *ws = comp_scope_of(c, id);
+  int at = ws && ws->def_node >= 0 ? (int)nt_int(c->nt, ws->def_node, "bam_site", 0) - 1 : -1;
+  if (at < 0) at = id;
+  int framed = elab_plan_enter(c, at);
+  *un = elab_class_unsettled(c, k, kinds, at, cplan_plain_ctx());
   if (framed) elab_plan_leave(c);
   return 1;
 }
@@ -36913,6 +36991,18 @@ static void ver_main_runtime_reads(Compiler *c, int id) {
    than self names, has its cell written (ver_cells_put); a cell no guard reads is
    dropped (ver_cells_settle) */
 enum { VER_BUILTIN_VIS = -2 };   /* a history with no program def */
+static void ver_new_vis_reads(Compiler *c, int id, int ci) {
+  for (int cell = builtin_new_cell(c, id, ci), up; cell >= 0; cell = up >= 0 ? elab_builtin_new_vis_cell(c, up, NULL) : -1) {
+    int had = 0;
+    for (int i = 0; i < c->nver_vis_reads && !had; i++) had = c->ver_vis_reads[i].call == id && c->ver_vis_reads[i].cell == cell;
+    if (!had) {
+      ver_vis_read_add(c, VER_BUILTIN_VIS, "new", cell, 0);
+      ver_vis_read_add(c, id, "new", cell, 0);
+    }
+    up = -1;
+    elab_builtin_new_vis_cell(c, elab_new_vis_cell_class(c, cell), &up);
+  }
+}
 static void ver_vis_guard_hists(Compiler *c) {
   const NodeTable *nt = c->nt;
   /* (the same tree asks the same: a round that changed nothing walks nothing) */
@@ -36923,11 +37013,9 @@ static void ver_vis_guard_hists(Compiler *c) {
     for (int id = an_calls_named_first(c, "new"); id >= 0; id = an_calls_named_next(id)) {
       if (nt_kind(nt, id) != NK_CallNode) continue;
       int recv = nt_ref(nt, id, "receiver");
-      if (recv < 0 || !nt_is_const_ref_kind(nt_kind(nt, recv))) continue;
-      int cell = builtin_new_cell(c, id, const_node_class_index(c, recv));
-      if (cell < 0) continue;
-      ver_vis_read_add(c, VER_BUILTIN_VIS, "new", cell, 0);
-      ver_vis_read_add(c, id, "new", cell, 0);
+      if (recv < 0) continue;
+      if (nt_is_const_ref_kind(nt_kind(nt, recv))) ver_new_vis_reads(c, id, const_node_class_index(c, recv));
+      else for (int k = 0; k < c->nclasses; k++) ver_new_vis_reads(c, id, k);
     }
   }
   if (c->ver_vis_scope_cap < c->nscopes) {
@@ -37027,9 +37115,27 @@ const LocalVar *cplan_builtin_new_guard(Compiler *c, int id, int *cls) {
   int recv = nt_ref(c->nt, id, "receiver");
   if (recv < 0 || !nt_is_const_ref_kind(nt_kind(c->nt, recv))) return NULL;
   *cls = const_node_class_index(c, recv);
-  if (*cls < 0 || !is_builtin_reopen(c->classes[*cls].name)) return NULL;
-  CallPlan plan = { .vis_cell = c->ver_vis_call_cell[id] };
-  return cplan_vis_cell_var(c, &plan);
+  return cplan_new_vis_cell(c, id, *cls, 0);
+}
+static int new_vis_cell_at(Compiler *c, int id, int ci, int k) {
+  if (id < 0 || id >= c->ver_vis_call_cap || c->ver_vis_call_cell[id] <= 0) return -1;
+  int cell = builtin_new_cell(c, id, ci);
+  for (int up = -1; k > 0 && cell >= 0; k--, up = -1) {
+    elab_builtin_new_vis_cell(c, elab_new_vis_cell_class(c, cell), &up);
+    cell = up >= 0 ? elab_builtin_new_vis_cell(c, up, NULL) : -1;
+  }
+  return cell;
+}
+/* See call_plan.h. */
+const LocalVar *cplan_new_vis_cell(Compiler *c, int id, int ci, int k) {
+  int cell = new_vis_cell_at(c, id, ci, k);
+  CallPlan plan = { .vis_cell = cell + 1 };
+  return cell >= 0 ? cplan_vis_cell_var(c, &plan) : NULL;
+}
+/* See call_plan.h. */
+int cplan_new_vis_protected_open(Compiler *c, int id, int ci, int k) {
+  int cell = new_vis_cell_at(c, id, ci, k);
+  return cell >= 0 && cplan_cmethod_protected_open(c, id, elab_new_vis_cell_class(c, cell));
 }
 /* See call_plan.h. */
 int cplan_object_mixin_answers(Compiler *c, const char *name) {
@@ -37147,7 +37253,7 @@ static void ver_word_writes(Compiler *c, const int *par, VerCellsAt *cells, VerW
 }
 /* ...and a guarded call's (CallPlan.vis_cell): the history's lone version writes its def's
    visibility ahead of its def, as an entry's face does, and each word of the name after it */
-static void ver_guard_writes(Compiler *c, const int *par, VerCellsAt *cells, VerWrite **w, int *nw, int *nh, int pass) {
+static void ver_guard_writes(Compiler *c, const int *par, VerCellsAt *cells, VerWrite **w, int *nw, int *nh, int top, int at0, int pass) {
   const NodeTable *nt = c->nt;
   ElabVersion vs[VER_MAX_ARMS];
   for (int i = 0; i < c->nver_vis_reads; i++) {
@@ -37162,6 +37268,11 @@ static void ver_guard_writes(Compiler *c, const int *par, VerCellsAt *cells, Ver
       int st = node >= 0 ? ver_write_stmt(c, nt, par, node) : -1;
       if (st >= 0 && par[st] >= 0 && ver_cell_once(cells, node, -2 - r->cell) && pass)
         ver_write_add(w, nw, (VerWrite){ par[st], st, node, vis, r->cell, 1, 0, -1, 0, 1 });
+      /* (until a word of its own runs, a class has the visibility the class above it has) */
+      int up = -1;
+      elab_builtin_new_vis_cell(c, elab_new_vis_cell_class(c, r->cell), &up);
+      if (up >= 0 && at0 >= 0 && ver_cell_once(cells, at0, -2 - r->cell) && pass)
+        ver_write_add(w, nw, (VerWrite){ top, at0, at0, SP_VIS_ABOVE, r->cell, 0, 0, -1, 0, 1 });
       ElabVersion original = { NULL, r->cell, r->cell, 0 };
       ver_word_writes(c, par, cells, w, nw, nh, &original, 1, pass);
       continue;
@@ -37329,7 +37440,7 @@ static int ver_cells_put(Compiler *c) {
       ver_write_version(c, nt, par, &cells, &versions[j], g->vis, pass, &w, &nw, &nh);
     free(own);
   }
-  if (c->nver_vis_reads) ver_guard_writes(c, par, &cells, &w, &nw, &nh, pass);   /* (and a guarded call's, CallPlan.vis_cell) */
+  if (c->nver_vis_reads) ver_guard_writes(c, par, &cells, &w, &nw, &nh, top, ntop ? first[0] : -1, pass);   /* (and a guarded call's, CallPlan.vis_cell) */
   int *rm_tgts = nrm ? sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 2)) : NULL;
   for (int i = 0; i < nrm; i++) {
     int id = rms[i], cls = -1, sg = 0, rm = 0;
@@ -38452,8 +38563,7 @@ int rt_declares_plainly(Compiler *c) {
     free(seen);
     for (int n = 0; n < nt->count && answer; n++) {
       if (nt_kind(nt, n) != NK_CallNode || !rt_dynamic_call(nt, n)) continue;
-      const char *path = nt_file_path(nt, (int)nt_int(nt, n, "node_file", 0));
-      if (!path || !strstr(path, "/builtins/")) answer = 0;
+      if (!ext_def_in_builtins(nt, n)) answer = 0;
     }
   }
   return answer;
@@ -39732,6 +39842,42 @@ int cplan_to_a_method_missing(Compiler *c, int cid) {
   if (m->rest_idx == 1) {
     LocalVar *p1 = m->pnames[1] ? scope_local(m, m->pnames[1]) : NULL;
     if (!p1 || p1->type != TY_POLY_ARRAY) return -1;
+  }
+  return mi;
+}
+
+int cplan_to_a_respond_to_missing(Compiler *c, int cid, int *lo, int *hi) {
+  MethodLookup ml = { .def_class = -1 };
+  *lo = 1; *hi = 2;
+  mtab_enter(c);
+  int mi = call_target(c, -1, cid, RESPOND_TO_MISSING_NAME, CT_METHODS | CT_SHARED, &ml);
+  mtab_leave(c);
+  if (mi < 0) {   /* (a reopened Object's, or a top-level def) */
+    int oc = comp_core_class(c, CORE_OBJECT);
+    if (oc >= 0) mi = call_target(c, -1, oc, RESPOND_TO_MISSING_NAME, CT_OWN, NULL);
+    if (mi < 0) mi = call_target(c, -1, -1, RESPOND_TO_MISSING_NAME, CT_TOP, NULL);
+  }
+  else if (ml.def_class < 0 || c->classes[ml.def_class].is_value_type) return -1;
+  if (mi < 0) return -1;
+  Scope *m = &c->scopes[mi];
+  if (!scope_written(c, m) || m->is_cmethod) return -1;
+  int pn = m->def_node >= 0 ? nt_ref(c->nt, m->def_node, "parameters") : -1, nreq = 0, nopt = 0, npost = 0, nkw = 0;
+  if (pn >= 0) {
+    nt_arr(c->nt, pn, "requireds", &nreq);
+    nt_arr(c->nt, pn, "optionals", &nopt);
+    nt_arr(c->nt, pn, "posts", &npost);
+    nt_arr(c->nt, pn, "keywords", &nkw);
+  }
+  else nreq = m->rest_idx >= 0 ? m->rest_idx : m->nparams;   /* (a define_method's block has no parameters node) */
+  *lo = nreq + npost;
+  *hi = m->rest_idx >= 0 ? -1 : *lo + nopt;
+  if (*lo > 2 || (*hi >= 0 && *hi < 2)) return mi;   /* (the call raises: none of its parameters is passed) */
+  int fixed = nreq + nopt;
+  if (npost || nkw || m->kwrest_idx >= 0 || m->yields || scope_proc_form_of(c, mi) >= 0 || fixed > 2 ||
+      m->nparams != fixed + (m->rest_idx >= 0) || (m->rest_idx >= 0 && m->rest_idx != fixed)) return -2;
+  for (int i = 0; i < m->nparams; i++) {
+    LocalVar *p = m->pnames[i] ? scope_local(m, m->pnames[i]) : NULL;
+    if (!p || (i == m->rest_idx ? p->type != TY_POLY_ARRAY : p->type != TY_POLY && p->type != (i ? TY_BOOL : TY_SYMBOL))) return -2;
   }
   return mi;
 }

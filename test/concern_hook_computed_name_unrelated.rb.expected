@@ -1,0 +1,8 @@
+:hi
+:own_included
+:own_extended
+:own_named
+:plain
+[:own_included, :own_extended]
+[:mine, 1]
+[1]

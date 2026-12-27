@@ -94,3 +94,16 @@ end
 # Constant path prefix (Process::CLOCK_MONOTONIC) must not interfere.
 _clk = Process::CLOCK_MONOTONIC
 puts(_clk.is_a?(Integer) ? "clock_ok" : "clock_bad")
+
+# The arguments run ahead of what the unsupported arm raises.
+module Counted
+  def self.config(_) = 99
+end
+
+def config_with(k)
+  k.config((puts("arg"); {}))
+rescue NotImplementedError
+end
+
+config_with(Counted)
+config_with(GC)

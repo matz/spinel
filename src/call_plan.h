@@ -1310,6 +1310,7 @@ int cplan_dispatch_held(Compiler *c, int id, int cid, const char *name, int *ks)
    after a point the node may run at, is under a condition, or has several
    versions. The call plan's site answer for a method a node asks without
    making a call of its own (method_missing for a splat's implied to_a). */
+enum { CWV_ALIASED = 1, CWV_MADE = 2 };   /* cplan_window_version's aliased: an alias or a reader too; a define_method too */
 int cplan_window_version(Compiler *c, int id, int cls, const char *name, int sg, int aliased);
 /* The program's def an instance of class cid meets for `name` where call id
    runs: the class's chain, then the roots as cplan_root_method walks them

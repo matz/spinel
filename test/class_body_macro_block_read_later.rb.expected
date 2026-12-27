@@ -1,0 +1,20 @@
+8080
+"example"
+{host: "localhost", port: 80}
+"n=4 8"
+7
+"A"
+3
+["X", "Y"]
+[1, 2]
+true
+false
+true
+false
+undefined method 'call' for nil
+2
+"2"
+5
+4
+:x
+"55"

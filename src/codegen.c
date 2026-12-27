@@ -3328,16 +3328,6 @@ void emit_array_lifted(Compiler *c, int node, TyKind t, Buf *b) {
 void emit_array_lifted_text(TyKind t, const char *src, Buf *b) {
   buf_printf(b, "%s ? %s(%s) : NULL", src, repr_array_widen_fn(t), src);
 }
-/* See codegen_internal.h. */
-int box_lift_marked(Compiler *c, int node, TyKind t) {
-  node = nt_paren_single(c->nt, node);
-  if (!repr_array_widen_fn(t) || !c->box_lift_arr || node < 0 || node >= c->node_cap) return 0;
-  if (c->box_lift_arr[node]) return 1;
-  /* a sequence (`(f; s.bytes)`) whose value the analysis marked */
-  int v = -1;
-  return nt_kind(c->nt, node) == NK_ParenthesesNode && vp_one(c->nt, node, VPS_NONE, &v) == VP1_NODE &&
-         v >= 0 && v < c->node_cap && c->box_lift_arr[v];
-}
 static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
   /* Parentheses are transparent: box the inner expression directly so a
      wrapped yield (`out << (yield x)`) reaches the per-call-site yield boxing
@@ -3800,7 +3790,7 @@ static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
                     : t == TY_OPENSTRUCT ? "SP_BUILTIN_OPENSTRUCT" : NULL;
     if (aid) {
       /* a new Array a push of another kind reaches (box_lift_arr) */
-      if (box_lift_marked(c, node, t)) {
+      if (repr_array_box_lift(c, node, t)) {
         buf_puts(b, "sp_box_nullable_obj((void *)(");
         emit_array_lifted(c, node, t, b);
         buf_puts(b, "), SP_BUILTIN_POLY_ARRAY)");
@@ -18672,8 +18662,11 @@ void emit_obj_deconstruct_call(Compiler *c, int mi, int dcls, const char *v, Buf
     return;
   }
   Buf call; memset(&call, 0, sizeof call);
-  buf_printf(&call, "%s(%s(sp_%s *)%s.v.p, sp_PolyArray_new()%s)", mc_method(c, &c->scopes[mi]),
-             comp_ty_value_obj(c, ty_object(dcls)) ? "*" : "", c->classes[dcls].c_name, v, bridge_blk_arg(c, mi));
+  if (repr_self_boxed(c, mi))
+    buf_printf(&call, "%s(%s, sp_PolyArray_new()%s)", mc_method(c, &c->scopes[mi]), v, bridge_blk_arg(c, mi));
+  else
+    buf_printf(&call, "%s(%s(sp_%s *)%s.v.p, sp_PolyArray_new()%s)", mc_method(c, &c->scopes[mi]),
+               comp_ty_value_obj(c, ty_object(dcls)) ? "*" : "", c->classes[dcls].c_name, v, bridge_blk_arg(c, mi));
   emit_boxed_ret_call(c, &c->scopes[mi], call.p, b);
   free(call.p);
 }
@@ -18689,7 +18682,7 @@ static void emit_obj_deconstruct_dispatch(Compiler *c, Buf *b) {
   if (!obj_deconstruct_any(c)) return;
   buf_puts(b, "static sp_RbVal sp_obj_deconstruct(sp_RbVal v) {\n");
   emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "v");
-  buf_puts(b, "  switch (v.cls_id) {\n");
+  emit_hook_cls_switch(c, b);
   for (int i = 0; i < c->nclasses; i++) {
     ClassInfo *ci = &c->classes[i];
     /* a class with its own #deconstruct answers with it (`in Pt[a, b]` on a
@@ -18722,7 +18715,9 @@ static void emit_obj_deconstruct_dispatch(Compiler *c, Buf *b) {
   buf_puts(b, "    default: return sp_obj_to_a_fn ? sp_obj_to_a_fn(v) : sp_box_nil();\n  }\n}\n");
   /* ...and an array pattern's: a class's own #deconstruct must answer an
      Array, CRuby's TypeError for anything else (pm_deconstructed) */
-  buf_puts(b, "static SP_UNUSED sp_RbVal sp_obj_deconstruct_pm(sp_RbVal v) {\n  switch (v.cls_id) {\n");
+  buf_puts(b, "static SP_UNUSED sp_RbVal sp_obj_deconstruct_pm(sp_RbVal v) {\n");
+  emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "v");
+  emit_hook_cls_switch(c, b);
   for (int i = 0; i < c->nclasses; i++) {
     int dcls = -1, dmi = user_deconstruct_scope(c, i, &dcls);
     if (dmi < 0) continue;
@@ -18732,7 +18727,7 @@ static void emit_obj_deconstruct_dispatch(Compiler *c, Buf *b) {
     emit_obj_deconstruct_call(c, dmi, dcls, "v", b);
     buf_puts(b, ");\n");
   }
-  buf_puts(b, "    default: return sp_obj_deconstruct(v);\n  }\n}\n");
+  buf_puts(b, "    default: return v.cls_id < 0 ? sp_box_nil() : sp_obj_deconstruct(v);\n  }\n}\n");
 }
 /* Does the program emit sp_obj_deconstruct_pm (emit_obj_deconstruct_dispatch)? */
 int comp_obj_deconstruct_pm(Compiler *c) {
@@ -22285,7 +22280,7 @@ static void emit_super_member_arg(Compiler *c, ClassInfo *cls, int a, int v, Buf
     else emit_unbox_nilable_repr(c, repr_rendered(c, ivt, ivt_h), ex.p ? ex.p : "", b);
     free(ex.p);
   }
-  else if (ivt == TY_POLY_ARRAY && box_lift_marked(c, v, vr.as_ty)) emit_array_lifted(c, v, vr.as_ty, b);
+  else if (ivt == TY_POLY_ARRAY && repr_array_box_lift(c, v, vr.as_ty)) emit_array_lifted(c, v, vr.as_ty, b);
   else emit_expr(c, v, b);
 }
 /* a key naming no member: a literal one is CRuby's ArgumentError where

@@ -2331,14 +2331,14 @@ static int infer_case_pattern_locals(Compiler *c) {
             const char *rnm = nt_str(nt, inner, "name");
             LocalVar *lv = rnm ? scope_local(ms, rnm) : NULL;
             if (lv && !lv->is_block_param) {
-              /* A poly/untyped VALUE scrutinee deconstructs to a boxed (poly)
-                 array, so its rest slice is a poly array -- not an int array.
-                 TY_INT_ARRAY reinterpreted sp_poly_slice's boxed poly array and
-                 rendered garbage. Object scrutinees keep the legacy default. */
+              /* A poly/untyped or unknown-deconstruct scrutinee deconstructs to
+                 a boxed (poly) array, so its rest slice is a poly array -- not
+                 an int array. TY_INT_ARRAY reinterpreted sp_poly_slice's boxed
+                 poly array and rendered garbage. */
               TyKind darr2 = pm_object_deconstruct_array(c, array_pat, array_scrutinee);
               TyKind rest_arr = ty_is_array(array_scrutinee) ? array_scrutinee
                               : (darr2 != TY_UNKNOWN) ? darr2
-                              : ty_is_object(array_scrutinee) ? TY_INT_ARRAY : TY_POLY_ARRAY;
+                              : TY_POLY_ARRAY;
               changed |= pm_local_take(c, ms, lv, rest_arr, scrutinee_t != TY_UNKNOWN, inner);
             }
           }
@@ -21316,7 +21316,7 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
      round or two while its evidence arrives, and a widening is for good. */
   if (v < 0 || depth > 6 || elem == TY_UNKNOWN || g_infer_optimistic) return 0;
   /* a sequence (`(f; s.bytes)`): the Array its value is, which
-     box_lift_marked finds the same way */
+     repr_array_box_lift finds the same way */
   if (nt_kind(nt, v) == NK_ParenthesesNode && vp_one(nt, v, VPS_NONE, &v) != VP1_NODE) return 0;
   TyKind vt = infer_type(c, v);
   /* (an empty literal, and a local only empty literals are written, are followed as any other: its own uses gave
@@ -21373,7 +21373,7 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
       lifted &= a >= 0 && a < c->node_cap && c->box_lift_arr[a];
     }
     /* (a typed conditional each arm of which is a new Array boxed as the general Array is boxed as one: the
-       box is the conditional's, box_lift_marked) */
+       box is the conditional's, repr_array_box_lift) */
     if (ty_is_array(vt) && lifted && v < c->node_cap && !c->box_lift_arr[v]) {
       c->box_lift_arr[v] = 1;
       wbas_touch();

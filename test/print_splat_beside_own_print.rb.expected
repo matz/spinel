@@ -1,0 +1,15 @@
+Kernel
+3
+"a1"
+[[:write, ["a"]], [:write, ["b"]]]
+[[:write, ["LAST"]]]
+"<a><2>"
+"t1LAST"
+"t1LASTxy"
+[[:print, [1, 2]]]
+[[:print, [1, 2]]]
+[[:puts, [1, 2]]]
+"(a)(2)"
+"(LAST)"
+[["a"], [2]]
+[["LAST"]]

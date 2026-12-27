@@ -6089,7 +6089,7 @@ static void emit_block_value_into_inner(Compiler *c, int block, const char *dest
       TyKind tt = tr.as_ty;
       Buf vb; memset(&vb, 0, sizeof vb);
       /* a typed-array tail into the poly-array slot a `next` arm widened */
-      const char *apf = (g_cg.loop.next_ty == TY_POLY_ARRAY && tr.elem != TY_POLY) ? array_to_poly_fn(tt) : NULL;
+      const char *apf = (g_cg.loop.next_ty == TY_POLY_ARRAY && tr.elem != TY_POLY) ? repr_array_to_poly_fn(tt, 0) : NULL;
       if (want_poly && tr.kind != RK_BOXED) emit_boxed(c, tail, &vb);
       /* a `then` read as the shared handle (emit_tap_then_expr): the tail's */
       else if (dest_h) {
@@ -9584,485 +9584,283 @@ static void dflt_self_enter(Compiler *c, Scope *m, int dv, Buf *selfb) {
     g_cg.self.emitting_class_id = m->class_id;
   }
 }
-static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provided, Buf *out) {
-  LocalVar *p = scope_local(m, m->pnames[idx]);
-  Repr pr = p ? repr_of_slot(c, p) : (Repr){ .as_ty = TY_INT };
-  TyKind pt = pr.as_ty; int pt_h = pr.handle;
-  /* The boxed receiver of a builtin written in Ruby (`v.digits` is
-     `__int_digits(v, 10)`; promote boxes it): a nil one raises CRuby's
-     NoMethodError naming the method ahead of the body, whose first
-     operation would name itself. A specialization's `__N` suffix is no
-     part of the Ruby name. */
-  if (provided >= 0 && idx == 0 && pt == TY_POLY && m->pnames[0] && sp_streq(m->pnames[0], "__self") &&
-      m->name && (!strncmp(m->name, "__int_", 6) || !strncmp(m->name, "__flt_", 6) || !strncmp(m->name, "__cmp_", 6)) &&
-      repr_of(c, provided).kind == RK_BOXED) {
-    const char *rn = m->name + 6;
-    size_t rl = strlen(rn);
-    while (rl > 0 && rn[rl - 1] >= '0' && rn[rl - 1] <= '9') rl--;
-    if (rl >= 2 && rl < strlen(rn) && rn[rl - 1] == '_' && rn[rl - 2] == '_') rl -= 2; else rl = strlen(rn);
-    int tn = ++g_tmp;
-    buf_printf(out, "({ sp_RbVal _t%d = ", tn); emit_expr(c, provided, out);
-    buf_printf(out, "; if (_t%d.tag == SP_TAG_NIL) sp_nil_recv(\"%.*s\"); _t%d; })", tn, (int)rl, rn, tn);
-    return;
-  }
-  /* An omitted `*rest` is an empty Array, not a NULL the body reads as nil:
-     a dispatch arm that calls with no arguments (the boxed `call` switch)
-     fills every parameter through here. */
-  if (provided < 0 && idx == m->rest_idx && ty_is_array(pt) && !ty_is_obj_array(pt)) {
-    const char *k = (pt == TY_POLY_ARRAY) ? "Poly" : array_kind(pt);
-    if (k) { buf_printf(out, "sp_%sArray_new()", k); return; }
-  }
-  /* ...and an omitted `**kwrest` an empty Hash: the same arm handed it
-     NULL, which `o.class`, `o.is_a?(Hash)` and `o.empty?` read as nil. */
-  if (provided < 0 && idx == m->kwrest_idx && (ty_is_hash(pt) || pt == TY_POLY)) {
-    const char *hcn = ty_is_hash(pt) ? ty_hash_cname(pt) : NULL;
-    if (hcn) { buf_printf(out, "sp_%sHash_new()", hcn); return; }
-    if (pt == TY_POLY) { buf_puts(out, "sp_box_obj(sp_SymPolyHash_new(), SP_BUILTIN_SYM_POLY_HASH)"); return; }
-  }
-  /* A nil-typed argument (a void call, an always-nil method) into a pointer
-     parameter: evaluated for its effects, it passes the pointer's nil. Raw,
-     the void call or its sp_int 0 was a C type error (#4930). */
-  if (provided >= 0 && needs_root(pt) && pt != TY_POLY && !comp_ty_value_obj(c, pt) &&
-      nt_kind(c->nt, provided) != NK_NilNode && !pt_h) {
-    TyKind at = repr_as_ty(c, provided);
-    if (ty_is_nil_or_void(at)) {
-      buf_puts(out, "({ (void)("); emit_expr_for_effect(c, provided, out); buf_puts(out, "); NULL; })");
-      return;
-    }
-  }
-  /* A hash argument of a different KIND than the parameter's slot: the two are
-     different C structs, so the assignment is not one C accepts. It is reachable
-     through an RBS seed, which pins a parameter to `Hash[Symbol, untyped]` while
-     the caller's own inference widens the value to the boxed-key hash (#3994).
-     Convert through the runtime, which walks the pairs and raises on a key the
-     target kind cannot hold. */
-  if (provided >= 0 && ty_is_hash(pt) && hash_box_cls(pt)) {
-    Repr ar = repr_of(c, provided);
-    TyKind at = ar.as_ty;
-    const char *conv = pt == TY_SYM_POLY_HASH ? "sp_seed_sym_hash_arg" : NULL;
-    if (conv && ar.key != TY_UNKNOWN && !repr_hash_is(ar, ty_hash_key(pt), ty_hash_val(pt)) && hash_box_cls(at)) {
-      buf_printf(out, "%s(sp_box_obj(", conv);
-      emit_expr(c, provided, out);
-      buf_printf(out, ", %s))", hash_box_cls(at));
-      return;
-    }
-  }
-  /* An empty `[]` argument carries no element type of its own and otherwise
-     falls back to an IntArray, which mismatches a parameter typed from another
-     call site (`P.new(deps: ["d1"])` then `P.new(deps: [])`). Build it at the
-     parameter's type instead, the way the ternary arms already do (#3359). A
-     bare `Array.new` is as empty, an empty `{}` or `Hash.new` is the same for
-     a Hash parameter, and parentheses around any of them do not change it
-     (emit_empty_literal_as sees through them). One the call ran ahead of the
-     binding is its temp, below. */
-  if (provided >= 0 && (ty_is_array(pt) || ty_is_ptr_array(pt) || ty_is_hash(pt)) &&
-      !arg_ran_first(provided, 0) && emit_empty_literal_as(c, provided, pt, out))
-    return;
-  /* A String parameter takes the argument's object. The caller must
-     see mutations through every alias (#3227). */
-  if (provided >= 0 && repr_of_slot(c, p).handle) {
+static int builtin_self_ruby_name(const Scope *m, int idx, const char **out_rn, size_t *out_rl) {
+  if (idx != 0 || !m->pnames[0] || !sp_streq(m->pnames[0], "__self") || !m->name ||
+      (strncmp(m->name, "__int_", 6) && strncmp(m->name, "__flt_", 6) && strncmp(m->name, "__cmp_", 6)))
+    return 0;
+  const char *rn = m->name + 6;
+  size_t full = strlen(rn), rl = full;
+  while (rl > 0 && rn[rl - 1] >= '0' && rn[rl - 1] <= '9') rl--;
+  if (rl >= 2 && rl < full && rn[rl - 1] == '_' && rn[rl - 2] == '_') rl -= 2;
+  else rl = full;
+  *out_rn = rn;
+  *out_rl = rl;
+  return 1;
+}
+
+static void emit_arg_strbuf_fill(Compiler *c, Scope *m, int idx, int provided, Buf *out) {
+  /* A String handle parameter takes the argument's object so aliases see mutations (#3227). */
+  if (provided >= 0) {
     emit_str_form_handle(c, provided, out);
     return;
   }
-  /* `show(buf = +"abc")`: the write runs, and the argument is the local's
-     handle -- the parameter and the local are one object. The analyzer
-     types the parameter from the write, which is the local's sp_String *,
-     while the write's value form is the const char * copy. */
-  if (repr_of_slot(c, p).handle && emit_strbuf_local_write_handle(c, provided, out)) return;
-  if (repr_of_slot(c, p).handle) {
-    int dvP = m->pdefault[idx];
-    /* The default runs on the callee. As for a provided argument, bind
-       the selected String itself, including a captured receiver's ivar. */
-    DefaultSelf sv_sb = default_self_bind(g_cg.self.self, g_cg.self.self_deref, g_cg.self.emitting_class_id);
-    Buf dself = {0};
-    dflt_self_enter(c, m, dvP, &dself);
-    if (dvP < 0) buf_puts(out, "sp_strface_h_bytes((&(\"\\xff\")[1]))");
-    else if (repr_of(c, dvP).as_ty == TY_NIL) {
+  int dvP = m->pdefault[idx];
+  /* The default runs on the callee, binding the selected String itself. */
+  DefaultSelf sv_sb = default_self_bind(g_cg.self.self, g_cg.self.self_deref, g_cg.self.emitting_class_id);
+  Buf dself = {0};
+  dflt_self_enter(c, m, dvP, &dself);
+  if (dvP < 0) buf_puts(out, "sp_strface_h_bytes((&(\"\\xff\")[1]))");
+  else {
+    Repr dr = repr_of(c, dvP);
+    TyKind dt = dr.as_ty;
+    if (dt == TY_NIL) {
       if (!subtree_is_pure_read(c, dvP)) {
         buf_puts(out, "({ (void)("); emit_expr_for_effect(c, dvP, out); buf_puts(out, "); NULL; })");
       }
       else buf_puts(out, "NULL");
     }
-    else {
-      Repr dr = repr_of(c, dvP);
-      if (dr.kind != RK_BOXED && !ty_is_string(dr.as_ty) && dr.as_ty != TY_UNKNOWN &&
-          !(ty_is_object(dr.as_ty) && comp_ary_is_str(c, ty_object_class(dr.as_ty)))) {
-        buf_puts(out, "({ (void)("); emit_expr_for_effect(c, dvP, out); buf_puts(out, "); (sp_String *)NULL; })");
-      }
-      else emit_strbuf_handle_of(c, dvP, out);
+    else if (dr.kind != RK_BOXED && !ty_is_string(dt) && dt != TY_UNKNOWN &&
+             !(ty_is_object(dt) && comp_ary_is_str(c, ty_object_class(dt)))) {
+      buf_puts(out, "({ (void)("); emit_expr_for_effect(c, dvP, out); buf_puts(out, "); (sp_String *)NULL; })");
     }
-    default_self_leave(sv_sb);
-    free(dself.p);
-    return;
+    else emit_strbuf_handle_of(c, dvP, out);
   }
-  /* An unused/unresolved param is declared poly (sp_RbVal) in the method
-     signature (codegen.c maps TY_UNKNOWN params to TY_POLY); box the argument
-     to match, so a virtually-dispatched call into such a slot passes a valid
-     sp_RbVal rather than a raw value (or `void` temp). */
-  if (p && pt == TY_UNKNOWN) pt = TY_POLY;
-  if (provided >= 0) {
-    /* A typed array into a boxed parameter the method stores an element
-       into that the array cannot hold: the store promotes a copy, and the
-       caller's array never sees it. The binding widens the arrays it can
-       follow back to where they are built (widen_arg_array); a literal or a
-       new array is storage nobody else holds, and the rest are refused
-       rather than miscompiled. */
-    if (pt == TY_POLY && c->store_misfit_arg && provided < c->node_cap && c->store_misfit_arg[provided] &&
-        (view_retained(provided) || !is_fresh_array(c, provided))) {
-      Repr ar = repr_of(c, provided);
-      if (ar.elem == TY_INT || ar.elem == TY_STRING || ar.elem == TY_FLOAT) {
-        const char *ek = ar.elem == TY_INT ? "Integer" : ar.elem == TY_STRING ? "String" : "Float";
-        char msg[512];
-        snprintf(msg, sizeof msg,
-                 "an Array[%s] is passed to `%s`'s parameter `%s`, which the method stores elements of "
-                 "other kinds into: the caller's array cannot hold them, and the store would go to a "
-                 "copy it never sees. Build the argument where the call can follow it (an array literal "
-                 "or a new array, through locals and method values), so it is widened with the parameter.",
-                 ek, m->name ? m->name : "?", m->pnames[idx]);
-        unsupported_feature(c, provided, msg);
-      }
-    }
-    /* the receiver of a builtin written in Ruby, boxed (a promote-widened
-       slot): nil has none of these methods, CRuby's NoMethodError naming
-       the method */
-    if (pt == TY_POLY && idx == 0 && m->pnames[0] && sp_streq(m->pnames[0], "__self") && m->name &&
-        (!strncmp(m->name, "__int_", 6) || !strncmp(m->name, "__flt_", 6) || !strncmp(m->name, "__cmp_", 6)) &&
-        (repr_of(c, provided).kind == RK_BOXED || node_may_be_nil(c, provided))) {
-      const char *rn = m->name + 6;
-      size_t rl = strlen(rn);
-      while (rl > 0 && rn[rl - 1] >= '0' && rn[rl - 1] <= '9') rl--;
-      if (rl >= 2 && rl < strlen(rn) && rn[rl - 1] == '_' && rn[rl - 2] == '_') rl -= 2; else rl = strlen(rn);
-      int tn = ++g_tmp;
-      buf_printf(out, "({ sp_RbVal _t%d = ", tn); emit_boxed(c, provided, out);
-      buf_printf(out, "; if (_t%d.tag == SP_TAG_NIL) sp_raise_poly_nomethod(\"%.*s\", _t%d); _t%d; })", tn, (int)rl, rn, tn, tn);
-    }
-    else if (pt == TY_POLY) emit_boxed(c, provided, out);   /* box into a poly param */
-    else {
-      Repr ar = repr_of(c, provided);
-      TyKind at = ar.as_ty;
-      /* An int argument reaching a bigint parameter is promoted at the
-         boundary. That is the whole premise of ty_unify keeping int-and-bigint
-         at bigint rather than widening to poly -- but the promotion was only
-         wired into the arithmetic operands, so `def f(x) = x.to_s` called with
-         both 1 and 2**200 typed its parameter sp_Bigint* and then passed it a
-         raw sp_int. */
-      if (pt == TY_BIGINT && !ar.big && ar.kind != RK_BOXED && ty_is_numeric(at)) {
-        emit_bigint_operand(c, provided, out);
-        return;
-      }
-      if (pt == TY_BIGINT && ar.kind == RK_BOXED) {
-        buf_puts(out, "sp_poly_as_bigint_or_nil("); emit_expr(c, provided, out); buf_puts(out, ")");
-        return;
-      }
-      /* a Float held boxed (promote's `x - 0.5`, an Integer local's
-         arithmetic) reaching a Float parameter is unboxed at the boundary:
-         passed as it is, the sp_RbVal met an sp_float and the C did not
-         build (a parameter that keeps nil, an sp_ofloat, converts below) */
-      if (pt == TY_FLOAT && ar.kind == RK_BOXED && !(p && slot_is_oint(p))) {
-        Buf ab; memset(&ab, 0, sizeof ab);
-        emit_expr(c, provided, &ab);
-        emit_unbox_text(c, TY_FLOAT, ab.p ? ab.p : "sp_box_nil()", out);
-        free(ab.p);
-        return;
-      }
-      /* A parameter a --rbs seed pins to a typed array (`Array[String]`)
-         keeps its kind where inference would have widened it, so a poly
-         array reaches it as it is: the elements are converted at the
-         boundary, the way a seeded store converts them (#1827). Passed
-         unconverted, the sp_PolyArray * was bound as the typed array and
-         the C did not build (#5147). */
-      if ((ty_is_prim_array(pt)) &&
-          (ar.elem == TY_POLY || ar.kind == RK_BOXED)) {
-        /* (the conversion of a general Array is a copy, which a method
-           that mutates the parameter must not be handed in the caller's
-           array's place, refuse_copied_poly_array_arg; a parameter only an RBS
-           seed types, as one inference typed is the binding's to widen) */
-        if (ar.elem == TY_POLY && ar.kind != RK_BOXED && p && p->rbs_seeded)
-          refuse_copied_poly_array_arg(c, m, idx, provided, pt);
-        Buf ab = {0}, bx = {0};
-        emit_expr(c, provided, &ab);
-        if (ar.elem == TY_POLY) emit_boxed_text(c, TY_POLY_ARRAY, ab.p ? ab.p : "NULL", &bx);
-        /* a box is asserted to be an Array before it is read as one: a
-           String through an untyped parameter was read as nil (#10681) */
-        else if (p && p->rbs_seeded)
-          emit_rbs_checked_text(c, pt, m->pnames[idx], ab.p ? ab.p : "sp_box_nil()", &bx);
-        else buf_puts(&bx, ab.p ? ab.p : "sp_box_nil()");
-        emit_unbox_text(c, pt, bx.p ? bx.p : "sp_box_nil()", out);
-        free(ab.p); free(bx.p);
-        return;
-      }
-      /* A nil literal reaching a parameter a seed pins to a builtin object
-         that is no nilable (a Time, a Thread, an IO, a Mutex, ...) takes the
-         check a boxed nil takes, as the C handle would be read as NULL */
-      if (at == TY_NIL && p && p->rbs_seeded && p->rbs_decl_type != TY_UNKNOWN && !p->rbs_nilable &&
-          (pt == TY_TIME || pt == TY_THREAD || pt == TY_FIBER || pt == TY_RANDOM || pt == TY_IO ||
-           pt == TY_QUEUE || pt == TY_MUTEX || pt == TY_CONDVAR)) {
-        Buf bx = {0};
-        emit_rbs_checked_text_nil(c, pt, m->pnames[idx], "sp_box_nil()", 0, &bx);
-        emit_unbox_text(c, pt, bx.p ? bx.p : "sp_box_nil()", out);
-        free(bx.p);
-        return;
-      }
-      /* Bare call inside a class/module body: analyze may not have resolved the
-         type. Look it up now. */
-      if (at == TY_UNKNOWN && emit_self_class_body(c, provided) >= 0) {
-        if (nt_kind(c->nt, provided) == NK_CallNode && nt_ref(c->nt, provided, "receiver") < 0) {
-          const char *bn = nt_str(c->nt, provided, "name");
-          int bsmi = bn ? cplan_method_target(c, provided, g_cg.self.class_body_id, bn, CT_CMETHOD, NULL) : -1;
-          if (bsmi >= 0) at = (TyKind)c->scopes[bsmi].ret;
-        }
-      }
-      /* empty array literal `[]` defaults to IntArray in emit_expr; if the
-         parameter expects a different array type, emit the right constructor */
-      int nen = 0;
-      NodeKind pty_node_k = nt_kind(c->nt, provided);
-      int is_empty_arr = pty_node_k == NK_ArrayNode &&
-                         (nt_arr(c->nt, provided, "elements", &nen), nen == 0);
-      if (!arg_ran_first(provided, 0) && is_empty_arr && ty_is_array(pt) && pt != TY_INT_ARRAY) {
-        if (pt == TY_POLY_ARRAY) buf_puts(out, "sp_PolyArray_new()");
-        else { const char *k = array_kind(pt); if (k) buf_printf(out, "sp_%sArray_new()", k); else emit_expr(c, provided, out); }
-      }
-      /* empty hash literal `{}` with unknown type: emit the param's hash constructor.
-         Must be checked before the poly-unbox path below, as at==TY_UNKNOWN for {}.  */
-      else {
-        int phn = 0;
-        int is_empty_hash = (nt_is_hash_kind(pty_node_k)) &&
-                             (nt_arr(c->nt, provided, "elements", &phn), phn == 0);
-        if (!arg_ran_first(provided, 0) && is_empty_hash && at == TY_UNKNOWN && ty_is_hash(pt)) {
-          const char *hn = ty_hash_cname(pt);
-          if (hn) { buf_printf(out, "sp_%sHash_new()", hn); return; }
-        }
-        /* A typed hash into a parameter the method stores foreign keys or
-           values into (push_widened): the binding widens the caller's hash
-           where it can see how it is built, and a copy would drop the
-           stores, so the rest are refused rather than miscompiled. */
-        if (pt == TY_POLY_POLY_HASH && ty_is_hash(at) && at != TY_POLY_POLY_HASH &&
-            m && idx >= 0 && idx < m->nparams && m->pnames[idx]) {
-          LocalVar *hp = scope_local(m, m->pnames[idx]);
-          if (hp && hp->push_widened) {
-            char msg[512];
-            snprintf(msg, sizeof msg,
-                     "a typed Hash is passed to `%s`'s parameter `%s`, which the method stores keys or "
-                     "values of other types into: the caller's hash cannot hold them, and a converted copy "
-                     "would not see the stores. Build the argument where the call can follow it (a hash "
-                     "literal or `Hash.new`, through locals and method values), so it is widened with the "
-                     "parameter.",
-                     m->name ? m->name : "?", m->pnames[idx]);
-            unsupported_feature(c, provided, msg);
-          }
-        }
-        /* A concrete str-keyed hash arg (StrStrHash / StrIntHash) into a
-           poly-valued hash param (StrPolyHash): the two structs store values
-           differently (const char* / sp_int vs sp_RbVal), so a raw pointer
-           pass reinterprets the layout and corrupts every read. Rebuild via the
-           value-boxing converter, mirroring the local-assignment coercion in
-           codegen_stmt.c. */
-        if (pt == TY_STR_POLY_HASH && (at == TY_STR_STR_HASH || at == TY_STR_INT_HASH)) {
-          buf_printf(out, "sp_StrPolyHash_from_%s(", at == TY_STR_STR_HASH ? "str_str_hash" : "str_int_hash");
-          emit_expr(c, provided, out); buf_puts(out, ")");
-          return;
-        }
-        /* A typed hash into a parameter an RBS signature types as the
-           boxed-value Hash (`Hash[Integer, untyped]`) that the binding could
-           not widen where it is built (bind_args_params): an element of an
-           Array, a `select`'s value. A raw pointer of another layout has no
-           conversion, and the call raised TypeError; it is rebuilt boxed, as
-           the String-keyed case above is. */
-        if (pt == TY_POLY_POLY_HASH && p && p->rbs_seeded && ty_is_hash(at) && at != TY_POLY_POLY_HASH) {
-          buf_puts(out, "sp_PolyPolyHash_from_poly(");
-          emit_boxed(c, provided, out); buf_puts(out, ")");
-          return;
-        }
-        /* When the param is a typed hash pointer but the caller passes a poly
-           or nil value (e.g. an uninit ivar), extract .v.p from the RbVal.
-           sp_box_nil() stores v.i=0 so .v.p is NULL, which hash getters handle
-           safely via their NULL guards. */
-        if (ty_is_hash(pt) && (at == TY_POLY || at == TY_NIL || at == TY_UNKNOWN)) {
-          const char *hn = ty_hash_cname(pt);
-          if (hn) {
-            /* The argument is rendered before its temp's declaration is
-               written: what it hoists goes to the prelude too, and written
-               after `sp_RbVal _tN = ` it took the initializer's place. A call
-               whose own argument hoists a rooted box (`upd(perm(input))`)
-               left the temp holding that box, the call ran as a statement
-               of its own, and its result was dropped. */
-            int ht = ++g_tmp;
-            Buf ab2; memset(&ab2, 0, sizeof ab2);
-            /* a nil one boxes: as an expression a literal nil is the C
-               scalar 0, which no sp_RbVal initializer takes (#10677) */
-            if (at == TY_NIL) emit_boxed(c, provided, &ab2);
-            else emit_expr(c, provided, &ab2);
-            emit_indent(g_pre, g_indent);
-            buf_printf(g_pre, "sp_RbVal _t%d = %s;\n", ht, ab2.p ? ab2.p : "sp_box_nil()");
-            free(ab2.p);
-            /* A poly-VALUED variant takes the converting entry rather than a
-               pointer cast: the variants are separate C structs, so a boxed
-               hash of another one read through the cast kept its keys and read
-               every value as another type's zero -- silently (#3998). The
-               entry hands back the pointer itself when the variant already
-               matches, so an already-right hash keeps its identity. */
-            const char *conv2 = pt == TY_STR_POLY_HASH  ? "sp_poly_as_str_poly_hash"
-                              : pt == TY_SYM_POLY_HASH  ? "sp_poly_as_sym_poly_hash"
-                              : pt == TY_POLY_POLY_HASH ? "sp_poly_as_poly_poly_hash" : NULL;
-            /* ...and so does a scalar-valued one: an empty `{}` a version
-               entry boxed as a PolyPolyHash was cast to a StrStrHash, and
-               an Integer in the box was read as a Hash pointer. An RBS-seeded
-               parameter asserts the box is a Hash first, as the typed-array
-               arm does */
-            const char *conv3 = pt == TY_STR_STR_HASH ? "sp_poly_as_str_str_hash"
-                              : pt == TY_STR_INT_HASH ? "sp_poly_as_str_int_hash"
-                              : pt == TY_INT_INT_HASH ? "sp_poly_as_int_int_hash"
-                              : pt == TY_INT_STR_HASH ? "sp_poly_as_int_str_hash" : NULL;
-            if (conv2) buf_printf(out, "%s(_t%d)", conv2, ht);
-            else if (conv3 && p && p->rbs_seeded) {
-              char tn[32]; snprintf(tn, sizeof tn, "_t%d", ht);
-              Buf ck = {0};
-              emit_rbs_checked_text(c, pt, m->pnames[idx], tn, &ck);
-              buf_printf(out, "%s(%s)", conv3, ck.p ? ck.p : tn);
-              free(ck.p);
-            }
-            else if (conv3) buf_printf(out, "%s(_t%d)", conv3, ht);
-            else       buf_printf(out, "(sp_%sHash *)_t%d.v.p", hn, ht);
-            return;
-          }
-        }
-        /* A concrete typed array arg (IntArray/StrArray/FloatArray) into a
-           poly-array param: the structs store elements differently (raw
-           sp_int / const char ptr / sp_float vs boxed sp_RbVal), a raw pointer
-           pass reinterprets the layout and every read is garbage -- pop
-           returned a boxed nil built from a char* (#3137). Rebuild through
-           the boxing converter, mirroring the local-assignment coercion. */
-        if (pt == TY_POLY_ARRAY &&
-            (ty_is_prim_array(at))) {
-          /* The rebuild is a COPY, which is right for a value and wrong for
-             storage the caller still holds: a callee that appends to the
-             parameter appended to the copy and the caller's array never
-             changed, silently (#4480). The binding widens the caller's
-             array instead wherever it can follow it back to where it is
-             built (widen_arg_array): a literal, a new array, a local, a
-             method's value, an ivar that only ever holds new arrays. What
-             it cannot follow is refused here rather than miscompiled. An
-             array literal, or a new array a builtin answers, is storage
-             nobody else holds, so its copy is the only one there is. A
-             parameter the binding widened (push_widened) is mutated all the
-             same, perhaps after the method hands it back as its value. */
-          refuse_copied_array_arg(c, m, idx, provided, at);
-          const char *cv = at == TY_INT_ARRAY ? "sp_PolyArray_from_int_array"
-                         : at == TY_STR_ARRAY ? "sp_PolyArray_from_str_array"
-                         : "sp_PolyArray_from_float_array";
-          buf_printf(out, "%s(", cv); emit_expr(c, provided, out); buf_puts(out, ")");
-          return;
-        }
-        /* poly arg into a concrete param (holds the right type at runtime):
-           coerce, else the generated C assigns sp_RbVal to a const char* /
-           sp_int / sp_float / sp_<Class>* slot. */
-        const char *ptn = c_type_name(pt);
-        /* an Integer or Float parameter that holds its nil beside the value
-           takes the argument's oint form (nil, boxed, plain, a raise token);
-           a nil into a plain slot raises the operand TypeError (a plain emit
-           rendered nil as 0 and the callee saw an integer, #2438) */
-        int self_rb = idx == 0 && m->pnames[0] && sp_streq(m->pnames[0], "__self") && m->name &&
-                      (!strncmp(m->name, "__int_", 6) || !strncmp(m->name, "__flt_", 6) || !strncmp(m->name, "__cmp_", 6));
-        /* the Ruby name of a builtin written in Ruby (`v.digits` is
-           `__int_digits(v, 10)`; a specialization's `__N` suffix is no part of it) */
-        const char *rn = self_rb ? m->name + 6 : "?";
-        size_t rl = strlen(rn);
-        if (self_rb) {
-          while (rl > 0 && rn[rl - 1] >= '0' && rn[rl - 1] <= '9') rl--;
-          if (rl >= 2 && rl < strlen(rn) && rn[rl - 1] == '_' && rn[rl - 2] == '_') rl -= 2; else rl = strlen(rn);
-        }
-        if (oint_kind(pt) && idx == 0 && m->pnames[0] && sp_streq(m->pnames[0], "__self")) {
-          /* its receiver: a nil one is CRuby's NoMethodError naming the
-             method, raised here where the oint is unwrapped */
-          if (node_may_be_nil(c, provided)) {
-            if (!self_rb) { rn = m->name ? m->name : "?"; rl = strlen(rn); }
-            buf_printf(out, "%s(", oint_val(pt)); emit_oint_expr(c, provided, pt, out); buf_printf(out, ", \"%.*s\")", (int)rl, rn);
-          }
-          else emit_expr(c, provided, out);
-        }
+  default_self_leave(sv_sb);
+  free(dself.p);
+}
 
-        /* (a boxed or numeric argument is emit_oint_expr's to convert) */
-        else if (oint_kind(pt) && slot_is_oint(p) && at != TY_NIL && at != TY_POLY && !ty_is_numeric(at) &&
-                 rbs_param_misfit(c, p, provided, at, pt))
-          emit_rbs_param_misfit(c, provided, pt, oint_nil(pt), out);
-        else if (oint_kind(pt) && slot_is_oint(p))
-          emit_oint_expr(c, provided, pt, out);
-        /* a Method's wrapper (`10.method(:+)`, `__bam_N`) takes what its
-           caller passed, a block's parameter among it: a nil is CRuby's
-           TypeError where the builtin reads it -- the coercion one for an
-           operator's operand (`10 + nil`), the conversion one for another
-           argument -- not a refusal of the program */
-        else if (oint_kind(pt) && node_may_be_nil(c, provided) && bam_is_wrapper(c, m->idx) && idx >= 1) {
-          int binop_wrap = idx == 1 && m->nparams == 2 && bam_wrapper_is_operator(c, m);
-          emit_oint_unwrap_ck(c, provided, pt, binop_wrap ? g_ck_opnd : NULL, out);
-        }
-        else if (oint_kind(pt) && node_may_be_nil(c, provided)) {
-          char pw[300];
-          snprintf(pw, sizeof pw, "parameter %s of %s", m->pnames[idx] ? m->pnames[idx] : "?", m->name ? m->name : "?");
-          refuse_nil_store(c, provided, pt, pw);
-        }
-        else if (at == TY_NIL && pt == TY_STRING) { buf_puts(out, "((void)("); emit_expr_for_effect(c, provided, out); buf_puts(out, "), NULL)"); }
-        else if (at == TY_POLY && pt == TY_STRING) { buf_puts(out, "sp_poly_to_s_or_nil("); emit_expr(c, provided, out); buf_puts(out, ")"); }
-        /* An unresolved call typed TY_UNKNOWN whose emitted value is the gate's
-           sp_raise_nomethod(...) poly token, landing in a concretely-typed
-           param slot (`raw(rec.created_at.strftime(...))` on a nilable
-           receiver): coerce the token to the slot type, keeping the raise,
-           instead of passing the sp_RbVal through raw. */
-        else if (at == TY_UNKNOWN && !ty_is_untyped(pt)) {
-          emit_unresolved_into(c, provided, repr_rendered(c, pt, p && repr_of_slot(c, p).handle), out);
-        }
-        else if (at == TY_POLY && pt == TY_FLOAT) { buf_puts(out, slot_is_oint(p) ? "sp_unbox_ofloat(" : "sp_poly_opnd_f("); emit_expr(c, provided, out); buf_puts(out, ")"); }
-        else if (at == TY_POLY && pt == TY_SYMBOL) { buf_puts(out, "(sp_sym)sp_poly_to_i("); emit_expr(c, provided, out); buf_puts(out, ")"); }
-        /* the Range value types are boxed behind a pointer: dereference rather
-           than assigning the box to the struct slot (#3619) */
-        else if (at == TY_POLY && (pt == TY_RANGE || pt == TY_FLOAT_RANGE || pt == TY_STR_RANGE)) {
-          Buf rbx; memset(&rbx, 0, sizeof rbx);
-          emit_expr(c, provided, &rbx);
-          emit_unbox_text(c, pt, rbx.p ? rbx.p : "sp_box_nil()", out);
-          free(rbx.p);
-        }
-        /* A poly argument narrowing into a declared int/float/String parameter keeps
-           nil distinguishable: the plain conversions answer the type's zero, which
-           in those slots is a real value. A LITERAL nil already takes the
-           slot's nil just above; this is the case where nil-ness is only known
-           at run time -- an element of a mixed array, a Hash miss, an untyped
-           call (#3465). bool keeps the plain conversion: it has no nil. */
-        else if (at == TY_POLY && pt == TY_INT) { buf_puts(out, slot_is_oint(p) ? "sp_unbox_oint(" : "sp_poly_opnd_i("); emit_expr(c, provided, out); buf_puts(out, ")"); }
-        else if (at == TY_POLY && pt == TY_BOOL) { buf_puts(out, "sp_poly_to_i("); emit_expr(c, provided, out); buf_puts(out, ")"); }
-        /* poly arg into an object or other pointer-backed param (array, proc,
-           ...): unbox the pointer via emit_unbox_text (a nil box has v.p ==
-           NULL, the pointer-nil representation). The callee's RBS asserts the
-           type, mirroring the seed-trusting coercion on the return side. (Typed-
-           value hashes are handled by the ty_is_hash block above; by-value types
-           have no .v.p form and fall through to a plain emit.) */
-        else if (at == TY_POLY && (ty_is_object(pt) || (ptn && ptn[0] && ptn[strlen(ptn) - 1] == '*'))) {
-          Buf ub; memset(&ub, 0, sizeof ub);
-          emit_expr(c, provided, &ub);
-          /* a seeded parameter is asserted where the dynamic value becomes a
-             static type -- the same place an ivar seed is (#3412) */
-          emit_boxed_param_arg(c, p, pr, m->pnames[idx], ub.p ? ub.p : "sp_box_nil()", out);
-          free(ub.p);
-        }
-        /* A string param whose argument is context-typed TY_STRING but whose
-           value is really the unresolved-call gate's sp_raise_nomethod(...)
-           token (`html_escape(obj.details)` on an unknown receiver): emit_str_expr
-           passes a real string through and coerces the token to the slot. */
-        else if (pt == TY_STRING) emit_str_expr(c, provided, out);
-        /* a parameter that holds its nil beside the value takes the
-           argument's oint form */
-        else if (oint_kind(pt) && m && idx >= 0 && idx < m->nparams && m->pnames[idx] &&
-                 slot_is_oint(scope_local(m, m->pnames[idx])))
-          emit_oint_expr(c, provided, pt, out);
-        else if (rbs_param_misfit(c, p, provided, at, pt))
-          emit_rbs_param_misfit(c, provided, pt, raise_tail_value_c(c, pt), out);
-        else {
-          emit_obj_upcast_prefix(c, pt, at, out);
-          emit_coerce(c, provided, pt, CO_HOLD, "a method argument", out);
-        }
+static void emit_arg_poly_unbox_text(Compiler *c, LocalVar *p, TyKind pt, const char *dx, Buf *out) {
+  switch (pt) {
+  case TY_INT: buf_printf(out, "%s(%s)", slot_is_oint(p) ? "sp_unbox_oint" : "sp_poly_opnd_i", dx); break;
+  case TY_FLOAT: buf_printf(out, "%s(%s)", slot_is_oint(p) ? "sp_unbox_ofloat" : "sp_poly_opnd_f", dx); break;
+  case TY_STRING: buf_printf(out, "sp_poly_to_s_or_nil(%s)", dx); break;
+  case TY_SYMBOL: buf_printf(out, "(sp_sym)sp_poly_to_i(%s)", dx); break;
+  case TY_BOOL: buf_printf(out, "sp_poly_to_i(%s)", dx); break;
+  case TY_BIGINT: buf_printf(out, "sp_poly_as_bigint_or_nil(%s)", dx); break;
+  default: emit_unbox_text(c, pt, dx, out); break;
+  }
+}
+
+static int emit_arg_container_fill(Compiler *c, Scope *m, int idx, LocalVar *p, TyKind pt,
+                                   int provided, Repr ar, TyKind at, Buf *out) {
+  /* RBS-seeded typed array receiving a poly array or boxed value (#1827, #5147) */
+  if (ty_is_prim_array(pt) && (ar.elem == TY_POLY || ar.kind == RK_BOXED)) {
+    if (ar.elem == TY_POLY && ar.kind != RK_BOXED && p && p->rbs_seeded)
+      refuse_copied_poly_array_arg(c, m, idx, provided, pt);
+    Buf ab = {0}, bx = {0};
+    emit_expr(c, provided, &ab);
+    if (ar.elem == TY_POLY) emit_boxed_text(c, TY_POLY_ARRAY, ab.p ? ab.p : "NULL", &bx);
+    else if (p && p->rbs_seeded)
+      emit_rbs_checked_text(c, pt, m->pnames[idx], ab.p ? ab.p : "sp_box_nil()", &bx);
+    else buf_puts(&bx, ab.p ? ab.p : "sp_box_nil()");
+    emit_unbox_text(c, pt, bx.p ? bx.p : "sp_box_nil()", out);
+    free(ab.p); free(bx.p);
+    return 1;
+  }
+  /* Typed hash into a push_widened PolyPolyHash parameter: refuse un-widened copy */
+  if (pt == TY_POLY_POLY_HASH && ty_is_hash(at) && at != TY_POLY_POLY_HASH && p && p->push_widened) {
+    char msg[512];
+    snprintf(msg, sizeof msg,
+             "a typed Hash is passed to `%s`'s parameter `%s`, which the method stores keys or "
+             "values of other types into: the caller's hash cannot hold them, and a converted copy "
+             "would not see the stores. Build the argument where the call can follow it (a hash "
+             "literal or `Hash.new`, through locals and method values), so it is widened with the "
+             "parameter.",
+             m->name ? m->name : "?", m->pnames[idx]);
+    unsupported_feature(c, provided, msg);
+  }
+  /* Concrete str-keyed hash into StrPolyHash: rebuild via value-boxing converter */
+  if (pt == TY_STR_POLY_HASH && (at == TY_STR_STR_HASH || at == TY_STR_INT_HASH)) {
+    buf_printf(out, "sp_StrPolyHash_from_%s(", at == TY_STR_STR_HASH ? "str_str_hash" : "str_int_hash");
+    emit_expr(c, provided, out); buf_puts(out, ")");
+    return 1;
+  }
+  /* RBS-seeded PolyPolyHash receiving a typed hash that could not be widened */
+  if (pt == TY_POLY_POLY_HASH && p && p->rbs_seeded && ty_is_hash(at) && at != TY_POLY_POLY_HASH) {
+    buf_puts(out, "sp_PolyPolyHash_from_poly(");
+    emit_boxed(c, provided, out); buf_puts(out, ")");
+    return 1;
+  }
+  /* Typed hash parameter receiving poly / nil / unknown: convert through runtime entry (#3998) */
+  if (ty_is_hash(pt) && (at == TY_POLY || at == TY_NIL || at == TY_UNKNOWN)) {
+    const char *hn = ty_hash_cname(pt);
+    if (hn) {
+      int ht = ++g_tmp;
+      Buf ab2 = {0};
+      if (at == TY_NIL) emit_boxed(c, provided, &ab2);
+      else emit_expr(c, provided, &ab2);
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "sp_RbVal _t%d = %s;\n", ht, ab2.p ? ab2.p : "sp_box_nil()");
+      free(ab2.p);
+      const char *conv2 = pt == TY_STR_POLY_HASH  ? "sp_poly_as_str_poly_hash"
+                        : pt == TY_SYM_POLY_HASH  ? "sp_poly_as_sym_poly_hash"
+                        : pt == TY_POLY_POLY_HASH ? "sp_poly_as_poly_poly_hash" : NULL;
+      const char *conv3 = pt == TY_STR_STR_HASH ? "sp_poly_as_str_str_hash"
+                        : pt == TY_STR_INT_HASH ? "sp_poly_as_str_int_hash"
+                        : pt == TY_INT_INT_HASH ? "sp_poly_as_int_int_hash"
+                        : pt == TY_INT_STR_HASH ? "sp_poly_as_int_str_hash" : NULL;
+      if (conv2) buf_printf(out, "%s(_t%d)", conv2, ht);
+      else if (conv3 && p && p->rbs_seeded) {
+        char tn[32]; snprintf(tn, sizeof tn, "_t%d", ht);
+        Buf ck = {0};
+        emit_rbs_checked_text(c, pt, m->pnames[idx], tn, &ck);
+        buf_printf(out, "%s(%s)", conv3, ck.p ? ck.p : tn);
+        free(ck.p);
       }
+      else if (conv3) buf_printf(out, "%s(_t%d)", conv3, ht);
+      else buf_printf(out, "(sp_%sHash *)_t%d.v.p", hn, ht);
+      return 1;
+    }
+  }
+  /* Concrete primitive array into TY_POLY_ARRAY (#3137, #4480) */
+  if (pt == TY_POLY_ARRAY && ty_is_prim_array(at)) {
+    refuse_copied_array_arg(c, m, idx, provided, at);
+    const char *cv = at == TY_INT_ARRAY ? "sp_PolyArray_from_int_array"
+                   : at == TY_STR_ARRAY ? "sp_PolyArray_from_str_array"
+                   : "sp_PolyArray_from_float_array";
+    buf_printf(out, "%s(", cv); emit_expr(c, provided, out); buf_puts(out, ")");
+    return 1;
+  }
+  return 0;
+}
+
+static void emit_arg_provided_fill(Compiler *c, Scope *m, int idx, LocalVar *p, Repr pr,
+                                   TyKind pt, int provided, Buf *out) {
+  Repr ar = repr_of(c, provided);
+  TyKind at = ar.as_ty;
+  if (pt == TY_POLY) {
+    /* Refuse un-widened typed array passed to a mutating poly parameter */
+    if (c->store_misfit_arg && provided < c->node_cap && c->store_misfit_arg[provided] &&
+        (view_retained(provided) || !is_fresh_array(c, provided)) &&
+        (ar.elem == TY_INT || ar.elem == TY_STRING || ar.elem == TY_FLOAT)) {
+      const char *ek = ar.elem == TY_INT ? "Integer" : ar.elem == TY_STRING ? "String" : "Float";
+      char msg[512];
+      snprintf(msg, sizeof msg,
+               "an Array[%s] is passed to `%s`'s parameter `%s`, which the method stores elements of "
+               "other kinds into: the caller's array cannot hold them, and the store would go to a "
+               "copy it never sees. Build the argument where the call can follow it (an array literal "
+               "or a new array, through locals and method values), so it is widened with the parameter.",
+               ek, m->name ? m->name : "?", m->pnames[idx]);
+      unsupported_feature(c, provided, msg);
+    }
+    /* Boxed or nilable receiver of a builtin written in Ruby (`__int_*`/`__flt_*`/`__cmp_*`):
+       nil raises NoMethodError naming the Ruby method before the body runs. */
+    const char *rn = NULL; size_t rl = 0;
+    if (builtin_self_ruby_name(m, idx, &rn, &rl) && (ar.kind == RK_BOXED || node_may_be_nil(c, provided))) {
+      int tn = ++g_tmp;
+      buf_printf(out, "({ sp_RbVal _t%d = ", tn);
+      emit_boxed(c, provided, out);
+      buf_printf(out, "; if (_t%d.tag == SP_TAG_NIL) sp_raise_poly_nomethod(\"%.*s\", _t%d); _t%d; })",
+                 tn, (int)rl, rn, tn, tn);
+      return;
+    }
+    emit_boxed(c, provided, out);
+    return;
+  }
+  /* Int/boxed boundary promotion into TY_BIGINT */
+  if (pt == TY_BIGINT && !ar.big && ar.kind != RK_BOXED && ty_is_numeric(at)) {
+    emit_bigint_operand(c, provided, out);
+    return;
+  }
+  if (pt == TY_BIGINT && ar.kind == RK_BOXED) {
+    buf_puts(out, "sp_poly_as_bigint_or_nil("); emit_expr(c, provided, out); buf_puts(out, ")");
+    return;
+  }
+  /* Boxed Float into plain Float parameter */
+  if (pt == TY_FLOAT && ar.kind == RK_BOXED && !(p && slot_is_oint(p))) {
+    Buf ab = {0};
+    emit_expr(c, provided, &ab);
+    emit_unbox_text(c, TY_FLOAT, ab.p ? ab.p : "sp_box_nil()", out);
+    free(ab.p);
+    return;
+  }
+  /* Nil literal into non-nilable RBS-seeded builtin object parameter */
+  if (at == TY_NIL && p && p->rbs_seeded && p->rbs_decl_type != TY_UNKNOWN && !p->rbs_nilable &&
+      (pt == TY_TIME || pt == TY_THREAD || pt == TY_FIBER || pt == TY_RANDOM || pt == TY_IO ||
+       pt == TY_QUEUE || pt == TY_MUTEX || pt == TY_CONDVAR)) {
+    Buf bx = {0};
+    emit_rbs_checked_text_nil(c, pt, m->pnames[idx], "sp_box_nil()", 0, &bx);
+    emit_unbox_text(c, pt, bx.p ? bx.p : "sp_box_nil()", out);
+    free(bx.p);
+    return;
+  }
+  /* Bare call inside a class/module body whose return type wasn't resolved yet */
+  if (at == TY_UNKNOWN && emit_self_class_body(c, provided) >= 0 &&
+      nt_kind(c->nt, provided) == NK_CallNode && nt_ref(c->nt, provided, "receiver") < 0) {
+    const char *bn = nt_str(c->nt, provided, "name");
+    int bsmi = bn ? cplan_method_target(c, provided, g_cg.self.class_body_id, bn, CT_CMETHOD, NULL) : -1;
+    if (bsmi >= 0) at = (TyKind)c->scopes[bsmi].ret;
+  }
+  if (emit_arg_container_fill(c, m, idx, p, pt, provided, ar, at, out)) return;
+
+  const char *ptn = c_type_name(pt);
+  if (oint_kind(pt) && idx == 0 && m->pnames[0] && sp_streq(m->pnames[0], "__self")) {
+    if (node_may_be_nil(c, provided)) {
+      const char *rn = NULL; size_t rl = 0;
+      if (!builtin_self_ruby_name(m, idx, &rn, &rl)) { rn = m->name ? m->name : "?"; rl = strlen(rn); }
+      buf_printf(out, "%s(", oint_val(pt)); emit_oint_expr(c, provided, pt, out); buf_printf(out, ", \"%.*s\")", (int)rl, rn);
+    }
+    else emit_expr(c, provided, out);
+    return;
+  }
+  if (oint_kind(pt) && slot_is_oint(p)) {
+    if (at != TY_NIL && at != TY_POLY && !ty_is_numeric(at) && rbs_param_misfit(c, p, provided, at, pt))
+      emit_rbs_param_misfit(c, provided, pt, oint_nil(pt), out);
+    else emit_oint_expr(c, provided, pt, out);
+    return;
+  }
+  if (oint_kind(pt) && node_may_be_nil(c, provided)) {
+    if (bam_is_wrapper(c, m->idx) && idx >= 1) {
+      int binop_wrap = idx == 1 && m->nparams == 2 && bam_wrapper_is_operator(c, m);
+      emit_oint_unwrap_ck(c, provided, pt, binop_wrap ? g_ck_opnd : NULL, out);
+    } else {
+      char pw[300];
+      snprintf(pw, sizeof pw, "parameter %s of %s", m->pnames[idx] ? m->pnames[idx] : "?", m->name ? m->name : "?");
+      refuse_nil_store(c, provided, pt, pw);
     }
     return;
   }
+  if (at == TY_NIL && pt == TY_STRING) {
+    buf_puts(out, "((void)("); emit_expr_for_effect(c, provided, out); buf_puts(out, "), NULL)");
+    return;
+  }
+  if (at == TY_UNKNOWN && !ty_is_untyped(pt)) {
+    emit_unresolved_into(c, provided, repr_rendered(c, pt, pr.handle), out);
+    return;
+  }
+  if (at == TY_POLY) {
+    if (pt == TY_STRING || pt == TY_FLOAT || pt == TY_SYMBOL || pt == TY_INT || pt == TY_BOOL) {
+      Buf ab = {0};
+      emit_expr(c, provided, &ab);
+      emit_arg_poly_unbox_text(c, p, pt, ab.p ? ab.p : "sp_box_nil()", out);
+      free(ab.p);
+      return;
+    }
+    if (pt == TY_RANGE || pt == TY_FLOAT_RANGE || pt == TY_STR_RANGE) {
+      Buf rbx = {0};
+      emit_expr(c, provided, &rbx);
+      emit_unbox_text(c, pt, rbx.p ? rbx.p : "sp_box_nil()", out);
+      free(rbx.p);
+      return;
+    }
+    if (ty_is_object(pt) || (ptn && ptn[0] && ptn[strlen(ptn) - 1] == '*')) {
+      Buf ub = {0};
+      emit_expr(c, provided, &ub);
+      emit_boxed_param_arg(c, p, pr, m->pnames[idx], ub.p ? ub.p : "sp_box_nil()", out);
+      free(ub.p);
+      return;
+    }
+  }
+  if (pt == TY_STRING) { emit_str_expr(c, provided, out); return; }
+  if (rbs_param_misfit(c, p, provided, at, pt)) {
+    emit_rbs_param_misfit(c, provided, pt, raise_tail_value_c(c, pt), out);
+    return;
+  }
+  emit_obj_upcast_prefix(c, pt, at, out);
+  emit_coerce(c, provided, pt, CO_HOLD, "a method argument", out);
+}
+
+static void emit_arg_default_fill(Compiler *c, Scope *m, int idx, LocalVar *p, TyKind pt, Buf *out) {
   int dv = m->pdefault[idx];
   NodeKind dk = nt_kind(c->nt, dv);
   /* (in the callee's context: dflt_self_enter) */
@@ -10070,77 +9868,87 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
   Buf dv_self9 = {0};
   dflt_self_enter(c, m, dv, &dv_self9);
   if (dv < 0) {
-    /* A missing required arg pads the slot with a zero-ish compat value so
-       codegen completes (a compile-time warning already flagged the call).
-       A poly-widened slot must mirror the scalar `0` an int slot emits, not
-       sp_box_nil() -- otherwise the padded value renders as blank. */
     if (pt == TY_POLY) buf_puts(out, "sp_box_int(0)");
     else if (oint_kind(pt) && p && slot_is_oint(p)) buf_printf(out, "%s(0)", oint_of(pt));
     else buf_puts(out, pt == TY_RANGE ? "(sp_Range){0}" : default_value_from_compiler(c, pt));
   }
-else if (dk == NK_NilNode) {
-    /* nil default: the slot's own nil beside the value, or a plain slot's
-       operand TypeError */
+  else if (dk == NK_NilNode) {
     if (oint_kind(pt) && slot_is_oint(p)) buf_puts(out, oint_nil(pt));
     else if (oint_kind(pt)) buf_printf(out, "%s(%s)", oint_arg(pt), oint_nil(pt));
     else if (pt == TY_STRING) buf_puts(out, "NULL");
     else buf_puts(out, pt == TY_RANGE ? "(sp_Range){0}" : default_value_from_compiler(c, pt));
   }
-  /* A default that cannot complete (`x: (raise "...")`) runs for its effect
-     and never reaches the slot; the comma gives the slot's C type a value */
-  else if (pt != TY_POLY && repr_as_ty(c, dv) == TY_VOID) {
-    buf_puts(out, "(");
-    emit_expr(c, dv, out);
-    /* an oint slot's dead value is its nil */
-    if (oint_kind(pt) && p && slot_is_oint(p)) buf_printf(out, ", %s)", oint_nil(pt));
-    else buf_printf(out, ", %s)", pt == TY_RANGE ? "(sp_Range){0}" : default_value_from_compiler(c, pt));
-  }
-  else if (pt == TY_POLY) emit_boxed(c, dv, out);
-  /* A default expression typed poly landing in a concrete parameter slot: it
-     was typed in a scope whose class differs from the emitted receiver (a
-     module method transplanted into an including class), so its ivar-typed
-     arithmetic comes out boxed. Coerce it exactly as a supplied poly argument
-     would, rather than assigning the sp_RbVal to the slot's C type. */
-  else if (repr_of(c, dv).kind == RK_BOXED) {
-    Buf db; memset(&db, 0, sizeof db);
-    /* emit_boxed, not emit_expr: a bare `@x` default typed poly in the
-       module's scope is emitted by emit_expr as the raw concrete field, so
-       wrapping it in the poly converters was invalid C (sp_int to an sp_RbVal
-       parameter). emit_boxed boxes that same field first. A genuine poly
-       expression passes through unchanged. */
-    emit_boxed(c, dv, &db);
-    const char *dx = db.p ? db.p : "sp_box_nil()";
-    switch (pt) {
-    case TY_INT: buf_printf(out, "%s(%s)", slot_is_oint(p) ? "sp_unbox_oint" : "sp_poly_opnd_i", dx); break;
-    case TY_FLOAT: buf_printf(out, "%s(%s)", slot_is_oint(p) ? "sp_unbox_ofloat" : "sp_poly_opnd_f", dx); break;
-    case TY_STRING: buf_printf(out, "sp_poly_to_s_or_nil(%s)", dx); break;
-    case TY_SYMBOL: buf_printf(out, "(sp_sym)sp_poly_to_i(%s)", dx); break;
-    case TY_BOOL: buf_printf(out, "sp_poly_to_i(%s)", dx); break;
-    case TY_BIGINT: buf_printf(out, "sp_poly_as_bigint_or_nil(%s)", dx); break;
-    default: emit_unbox_text(c, pt, dx, out); break;
+  else {
+    Repr dr = repr_of(c, dv);
+    TyKind dt = dr.as_ty;
+    if (pt != TY_POLY && dt == TY_VOID) {
+      buf_puts(out, "(");
+      emit_expr(c, dv, out);
+      if (oint_kind(pt) && p && slot_is_oint(p)) buf_printf(out, ", %s)", oint_nil(pt));
+      else buf_printf(out, ", %s)", pt == TY_RANGE ? "(sp_Range){0}" : default_value_from_compiler(c, pt));
     }
-    free(db.p);
+    else if (pt == TY_POLY) emit_boxed(c, dv, out);
+    else if (dr.kind == RK_BOXED) {
+      Buf db = {0};
+      emit_boxed(c, dv, &db);
+      emit_arg_poly_unbox_text(c, p, pt, db.p ? db.p : "sp_box_nil()", out);
+      free(db.p);
+    }
+    else if (pt == TY_BIGINT && !dr.big && ty_is_numeric(dt)) emit_bigint_operand(c, dv, out);
+    else if (oint_kind(pt) && slot_is_oint(p)) emit_oint_expr(c, dv, pt, out);
+    else if (ty_is_hash(pt) && cplan_plain_hash_new(c, dv, 0) &&
+             emit_empty_container_for_slot(c, dv, pt, out)) {}
+    else if (pt != TY_UNKNOWN && emit_guarded_builtin_new(c, dv, pt, out)) {}
+    else if ((ty_is_array(pt) || ty_is_ptr_array(pt) || ty_is_hash(pt)) && emit_empty_literal_as(c, dv, pt, out)) {}
+    else emit_coerce(c, dv, pt, CO_HOLD, "a parameter default", out);
   }
-  /* Same boundary promotion the supplied-argument path does: an int DEFAULT
-     (`def f(x = 7)`) reaching a bigint parameter is an sp_int in a
-     sp_Bigint* slot without it. */
-  else if (pt == TY_BIGINT && !repr_of(c, dv).big &&
-           ty_is_numeric(repr_as_ty(c, dv))) {
-    emit_bigint_operand(c, dv, out);
-  }
-  /* a number slot that holds its nil beside the value takes the default's
-     oint form (a plain default is wrapped as never nil) */
-  else if (oint_kind(pt) && slot_is_oint(p)) emit_oint_expr(c, dv, pt, out);
-  else if (ty_is_hash(pt) && cplan_plain_hash_new(c, dv, 0) &&
-           emit_empty_container_for_slot(c, dv, pt, out)) { /* build at the parameter layout */ }
-  else if (pt != TY_UNKNOWN && emit_guarded_builtin_new(c, dv, pt, out)) { }
-  /* an empty `[]` / `{}` default is built at the parameter's kind, as the
-     same literal passed is (#3359, above): a table parameter's took the
-     IntArray its own inference gives the literal */
-  else if ((ty_is_array(pt) || ty_is_ptr_array(pt) || ty_is_hash(pt)) && emit_empty_literal_as(c, dv, pt, out)) {}
-  else emit_coerce(c, dv, pt, CO_HOLD, "a parameter default", out);
   default_self_leave(sv_sb_dv);
   free(dv_self9.p);
+}
+
+static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provided, Buf *out) {
+  LocalVar *p = scope_local(m, m->pnames[idx]);
+  Repr pr = p ? repr_of_slot(c, p) : (Repr){ .as_ty = TY_INT };
+  TyKind pt = pr.as_ty;
+  int pt_h = pr.handle;
+  /* Omitted `*rest` -> empty Array; omitted `**kwrest` -> empty Hash */
+  if (provided < 0 && idx == m->rest_idx && ty_is_array(pt) && !ty_is_obj_array(pt)) {
+    const char *k = (pt == TY_POLY_ARRAY) ? "Poly" : array_kind(pt);
+    if (k) { buf_printf(out, "sp_%sArray_new()", k); return; }
+  }
+  if (provided < 0 && idx == m->kwrest_idx && (ty_is_hash(pt) || pt == TY_POLY)) {
+    const char *hcn = ty_is_hash(pt) ? ty_hash_cname(pt) : NULL;
+    if (hcn) { buf_printf(out, "sp_%sHash_new()", hcn); return; }
+    if (pt == TY_POLY) { buf_puts(out, "sp_box_obj(sp_SymPolyHash_new(), SP_BUILTIN_SYM_POLY_HASH)"); return; }
+  }
+  /* Nil-typed/void argument into a pointer parameter (#4930) */
+  if (provided >= 0 && needs_root(pt) && pt != TY_POLY && !comp_ty_value_obj(c, pt) &&
+      nt_kind(c->nt, provided) != NK_NilNode && !pt_h) {
+    if (ty_is_nil_or_void(repr_as_ty(c, provided))) {
+      buf_puts(out, "({ (void)("); emit_expr_for_effect(c, provided, out); buf_puts(out, "); NULL; })");
+      return;
+    }
+  }
+  /* RBS-seeded Hash[Symbol, untyped] conversion from a differently-typed Hash (#3994) */
+  if (provided >= 0 && pt == TY_SYM_POLY_HASH && hash_box_cls(pt)) {
+    Repr ar = repr_of(c, provided);
+    TyKind at = ar.as_ty;
+    if (ar.key != TY_UNKNOWN && !repr_hash_is(ar, ty_hash_key(pt), ty_hash_val(pt)) && hash_box_cls(at)) {
+      buf_puts(out, "sp_seed_sym_hash_arg(sp_box_obj(");
+      emit_expr(c, provided, out);
+      buf_printf(out, ", %s))", hash_box_cls(at));
+      return;
+    }
+  }
+  /* Empty `[]`/`Array.new`/`{}`/`Hash.new` argument built at the parameter's type (#3359) */
+  if (provided >= 0 && (ty_is_array(pt) || ty_is_ptr_array(pt) || ty_is_hash(pt)) &&
+      !arg_ran_first(provided, 0) && emit_empty_literal_as(c, provided, pt, out))
+    return;
+  if (pt_h) { emit_arg_strbuf_fill(c, m, idx, provided, out); return; }
+  /* Unused/unresolved param is declared poly (sp_RbVal) in the method signature */
+  if (p && pt == TY_UNKNOWN) pt = TY_POLY;
+  if (provided >= 0) emit_arg_provided_fill(c, m, idx, p, pr, pt, provided, out);
+  else emit_arg_default_fill(c, m, idx, p, pt, out);
 }
 
 /* Emit a comma-separated argument list filling defaults for omitted

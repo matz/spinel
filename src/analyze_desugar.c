@@ -48728,6 +48728,414 @@ int bam_boxed_reopen_clone(Compiler *c, int def_node, const char *name) {
   return copy;
 }
 
+typedef struct {
+  int *gdef[SP_BX_N];
+  char **odef_name[SP_BX_N];
+  int *odef_def[SP_BX_N];
+  int odef_n[SP_BX_N];
+  int odef_cap[SP_BX_N];
+} BxTables;
+
+static void bx_tables_init(BxTables *T) {
+  for (int bx = 0; bx < SP_BX_N; bx++) {
+    int n = sp_builtin_extra_names_n(bx);
+    T->gdef[bx] = n > 0 ? (int *)sp_xmalloc(sizeof(int) * (size_t)n) : NULL;
+    for (int i = 0; i < n; i++) T->gdef[bx][i] = -1;
+    T->odef_name[bx] = NULL;
+    T->odef_def[bx] = NULL;
+    T->odef_n[bx] = 0;
+    T->odef_cap[bx] = 0;
+  }
+}
+
+static void bx_tables_free(NodeTable *nt, BxTables *T, int blank) {
+  for (int bx = 0; bx < SP_BX_N; bx++) {
+    int n = sp_builtin_extra_names_n(bx);
+    if (blank && T->gdef[bx])
+      for (int i = 0; i < n; i++) if (T->gdef[bx][i] >= 0) bx_blank_versions(nt, T->gdef[bx][i]);
+    free(T->gdef[bx]);
+    for (int i = 0; i < T->odef_n[bx]; i++) {
+      if (blank && T->odef_def[bx][i] >= 0) bx_blank_versions(nt, T->odef_def[bx][i]);
+      free(T->odef_name[bx][i]);
+    }
+    free(T->odef_name[bx]);
+    free(T->odef_def[bx]);
+  }
+}
+
+static int bx_tables_find(const BxTables *T, int bx, const char *name) {
+  int idx = sp_builtin_extra_name_index(bx, name);
+  if (idx >= 0 && T->gdef[bx] && T->gdef[bx][idx] >= 0) return T->gdef[bx][idx];
+  if (!name) return -1;
+  for (int m = 0; m < T->odef_n[bx]; m++)
+    if (sp_streq(T->odef_name[bx][m], name) && T->odef_def[bx][m] >= 0) return T->odef_def[bx][m];
+  return -1;
+}
+
+static void bx_nb_push(int **nb, int *nbn, int *cap, int node) {
+  if (*nbn >= *cap) {
+    *cap = *cap > 0 ? *cap * 2 : 64;
+    *nb = (int *)sp_xrealloc(*nb, sizeof(int) * (size_t)*cap);
+  }
+  (*nb)[(*nbn)++] = node;
+}
+
+static int bx_prepend_self_param(NodeTable *nt, int def) {
+  int pn = nt_ref(nt, def, "parameters");
+  if (pn < 0) {
+    pn = nt_new_node(nt, "ParametersNode");
+    if (pn < 0) return 0;
+    nt_node_set_ref(nt, def, "parameters", pn);
+  }
+  int spself = nt_new_node(nt, "RequiredParameterNode");
+  if (spself < 0) return 0;
+  nt_node_set_str(nt, spself, "name", "__self");
+  int rn = 0;
+  const int *reqs = nt_arr(nt, pn, "requireds", &rn);
+  int *nr = (int *)sp_xmalloc(sizeof(int) * (size_t)(rn + 1));
+  nr[0] = spself;
+  for (int j = 0; j < rn; j++) nr[j + 1] = reqs[j];
+  nt_node_set_arr(nt, pn, "requireds", nr, rn + 1);
+  free(nr);
+  return 1;
+}
+
+static void bx_init_anchors(Compiler *c, const int *tb, int tn, int xcount,
+                            int **out_xanchor, unsigned char **out_is_anchor,
+                            unsigned char **out_xnest, int *out_nx, BxAnchor *out_A) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int *xanchor = (int *)sp_xmalloc(sizeof(int) * (size_t)(xcount + 1));
+  unsigned char *is_anchor = (unsigned char *)sp_xcalloc((size_t)xcount + 1, 1);
+  /* a reopen in a module or class body (`module Scope; class ::Integer`):
+     a bare constant in its methods is looked up in Scope first, which the
+     copy below, made outside Scope, reads differently */
+  unsigned char *xnest = (unsigned char *)sp_xcalloc((size_t)xcount + 1, 1);
+  for (int i = 0; i <= xcount; i++) xanchor[i] = -1;
+  const int *par = nt_parents(nt);
+  unsigned char *placed = (unsigned char *)sp_xcalloc((size_t)xcount + 1, 1);
+  int *pos = (int *)sp_xmalloc(sizeof(int) * ((size_t)xcount + 1));
+  for (int i = 0; i <= xcount; i++) pos[i] = -1;
+  for (int i = 0; i < tn; i++)
+    if (tb[i] >= 0 && tb[i] < xcount) { placed[tb[i]] = 1; if (pos[tb[i]] < 0) pos[tb[i]] = i; }
+  int nfile = nt_nroots(nt);
+  int *fanchor = (int *)sp_xmalloc(sizeof(int) * ((size_t)nfile + 1));
+  int *fld = (int *)sp_xmalloc(sizeof(int) * ((size_t)nfile + 1));
+  for (int i = 0; i <= nfile; i++) { fanchor[i] = -2; fld[i] = -1; }
+  *out_A = (BxAnchor){ nt, par, placed, pos, fanchor, nfile, fld };
+  int nx = 0;
+  NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+    if (placed[k] || !class_def_opens_frame(nt, k)) continue;
+    int cp0 = nt_ref(nt, k, "constant_path");
+    if (cp0 < 0 || bx_of_name(key_name(c, cp0)) < 0) continue;
+    int rooted = nt_kind(nt, cp0) == NK_ConstantPathNode && nt_ref(nt, cp0, "parent") < 0;
+    int bare = nt_kind(nt, cp0) == NK_ConstantReadNode;
+    if (!rooted && !bare) continue;
+    int at = bx_reopen_anchor(out_A, k, rooted, 1);
+    if (at < 0 || at >= xcount) continue;
+    xanchor[k] = at;
+    is_anchor[at] = 1;
+    nx++;
+    for (int p = par[k]; p >= 0 && nt_kind(nt, p) != NK_ProgramNode; p = par[p])
+      if (nt_is_module_body_kind(nt_kind(nt, p))) { xnest[k] = 1; break; }
+  }
+  /* (each file's answer now, while the parent map is this one) */
+  for (int f = 1; f < nfile; f++) (void)bx_file_anchor(out_A, f);
+  *out_xanchor = xanchor;
+  *out_is_anchor = is_anchor;
+  *out_xnest = xnest;
+  *out_nx = nx;
+}
+
+static void bx_free_anchor(BxAnchor *A) {
+  free((void *)A->placed);
+  free((void *)A->pos);
+  free(A->file);
+  free(A->fld);
+}
+
+static int bx_register_reopen_def(Compiler *c, BiRoots *br, BxTables *T, int def, int ocls,
+                                  int xcount, const unsigned char *xnest) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int ocp = nt_ref(nt, ocls, "constant_path");
+  const char *mn = ocp >= 0 ? key_name(c, ocp) : nt_str(nt, ocls, "name");
+  int bx = bx_of_name(mn);
+  if (bx < 0 || sp_builtin_extra_names_n(bx) == 0) return 0;
+  /* `def self.times`: a method of the class, never the instance generic for `3.times` */
+  if (nt_ref(nt, def, "receiver") >= 0) return 0;
+  const char *name = nt_str(nt, def, "name");
+  if (!name) return 0;
+  /* a method the body leaves private or protected (`private :m`, a bare `private`
+     above it): its copy serves the class's own calls (bare, `self.`), and a call
+     with another receiver keeps its name, so the visibility check refuses it
+     (bx_closed, below). Each version has its own (bi_version_visibility) */
+  int byname = 0, closed = bi_version_visibility(nt, def, &byname) != BVIS_PUBLIC;
+  int pn0 = nt_ref(nt, def, "parameters");
+  int shape_ok = 1;
+  /* keywords and a **rest clone too: a call with a block (`3.times { }`) that
+     the generic does not take stays on the builtin iteration, which ignores the
+     reopen and types the call as the reopen's answer */
+  if (pn0 >= 0) { int psn = 0; nt_arr(nt, pn0, "posts", &psn); if (psn > 0) shape_ok = 0; }
+  /* a method of a reopen in a module body that reads a bare constant (xnest):
+     `module Scope; TOKEN = :nested; class ::Integer; def token = TOKEN` reads
+     Scope::TOKEN, and the copy would read the top-level TOKEN. It stands the
+     name down as below, and a call on a Bignum is refused. */
+  if (ocls < xcount && xnest[ocls] && bx_reads_bare_const(nt, def)) shape_ok = 0;
+  int bi = sp_builtin_extra_name_index(bx, name);
+  if (!shape_ok) {
+    /* A reopen this registration cannot clone (post-splat parameters) still
+       REPLACES the name for the program. Stand the generic down as a version
+       with no clone (bx_opaque), so calls at or after it take the ordinary path. */
+    int op = nt_new_node(nt, "NilNode");
+    if (op < 0) return 0;
+    nt_node_set_int(nt, op, "bx_opaque", 1);
+    nt_node_set_int(nt, op, "bx_orig_def", def + 1);
+    if (bi >= 0 && T->gdef[bx]) {
+      int g = T->gdef[bx][bi];
+      if (g >= 0 && nt_int(nt, g, "bx_orig_def", 0)) nt_node_set_int(nt, op, "bx_prev", g + 1);
+      else if (g >= 0) nt_subtree_blank(nt, g);
+      T->gdef[bx][bi] = op;
+    } else {
+      for (int m = 0; m < T->odef_n[bx]; m++)
+        if (T->odef_def[bx][m] >= 0 && sp_streq(T->odef_name[bx][m], name)) {
+          nt_node_set_int(nt, op, "bx_prev", T->odef_def[bx][m] + 1);
+          T->odef_def[bx][m] = op;
+        }
+    }
+    return 0;
+  }
+  int clone = nt_clone_subtree(nt, def);
+  if (clone < 0) return 0;
+  /* (the def it copies, which stands at a point of the program:
+     desugar_builtin_scalar_calls keeps a call ahead of it builtin) */
+  nt_node_set_int(nt, clone, "bx_orig_def", def + 1);
+  if (!bx_prepend_self_param(nt, clone)) return 0;
+  bi_self_to_local(nt, br, clone, mn, 1);
+  char gn[256];
+  snprintf(gn, sizeof gn, "%s%s", sp_bx_prefix[bx], name);
+  nt_node_set_str(nt, clone, "name", gn);
+  if (closed) nt_node_set_int(nt, clone, "bx_closed", 1);
+  if (byname) nt_node_set_int(nt, clone, "bx_vis_byname", 1);
+  /* An earlier own def of the name stays, as the version a call ahead of this
+     def runs (bx_prev); the spliced generic goes. */
+  if (bi >= 0) {
+    if (T->gdef[bx][bi] >= 0) {
+      if (nt_int(nt, T->gdef[bx][bi], "bx_orig_def", 0)) nt_node_set_int(nt, clone, "bx_prev", T->gdef[bx][bi] + 1);
+      else nt_subtree_blank(nt, T->gdef[bx][bi]);
+    }
+    T->gdef[bx][bi] = clone;
+  } else {
+    /* a method the program adds, not one builtins/ defines (bx_recv_takes) */
+    nt_node_set_int(nt, clone, "bx_own", 1);
+    int j = -1;
+    for (int m = 0; m < T->odef_n[bx]; m++)
+      if (sp_streq(T->odef_name[bx][m], name)) { j = m; break; }
+    if (j >= 0) {
+      if (T->odef_def[bx][j] >= 0) nt_node_set_int(nt, clone, "bx_prev", T->odef_def[bx][j] + 1);
+      T->odef_def[bx][j] = clone;
+    } else {
+      if (T->odef_n[bx] >= T->odef_cap[bx]) {
+        int newcap = T->odef_cap[bx] > 0 ? T->odef_cap[bx] * 2 : 8;
+        T->odef_name[bx] = (char **)sp_xrealloc(T->odef_name[bx], sizeof(char *) * (size_t)newcap);
+        T->odef_def[bx] = (int *)sp_xrealloc(T->odef_def[bx], sizeof(int) * (size_t)newcap);
+        T->odef_cap[bx] = newcap;
+      }
+      T->odef_name[bx][T->odef_n[bx]] = sp_xstrdup(name);
+      T->odef_def[bx][T->odef_n[bx]] = clone;
+      T->odef_n[bx]++;
+    }
+  }
+  return 1;
+}
+
+static void bx_mark_unseen_reopens(Compiler *c, BxAnchor *A, BxTables *T, int xcount, const unsigned char *bx_seen) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const int *par = nt_parents(nt);
+  /* A def of the core class's method the walk did not reach (in a reopen under
+     an `if` or in a block, wrapped in `private`, or in a file with no anchor)
+     may replace the copied method where the walk cannot tell: join versions as
+     bx_opaque so calls at or after it take the ordinary path. */
+  for (int d = 0; d < xcount; d++) {
+    if (nt_kind(nt, d) != NK_DefNode || bx_seen[d] || nt_ref(nt, d, "receiver") >= 0 ||
+        nt_int(nt, d, "node_bi", 0)) continue;
+    const char *name = nt_str(nt, d, "name");
+    int ct = par[d];
+    while (ct >= 0 && !nt_is_scope_owner_kind(nt_kind(nt, ct)) && nt_kind(nt, ct) != NK_ProgramNode) ct = par[ct];
+    if (!name || ct < 0 || !class_def_opens_frame(nt, ct)) continue;
+    int cp = nt_ref(nt, ct, "constant_path");
+    int bx = cp >= 0 ? bx_of_name(key_name(c, cp)) : -1;
+    if (bx < 0) continue;
+    /* (`class ::Integer`, or a `class Integer` in no other body) */
+    if (nt_kind(nt, cp) != NK_ConstantPathNode || nt_ref(nt, cp, "parent") >= 0) {
+      if (nt_kind(nt, cp) != NK_ConstantReadNode) continue;
+      int p = par[ct];
+      while (p >= 0 && !nt_is_scope_owner_kind(nt_kind(nt, p)) && nt_kind(nt, p) != NK_ProgramNode) p = par[p];
+      if (p >= 0 && nt_kind(nt, p) != NK_ProgramNode && nt_kind(nt, p) != NK_DefNode) continue;
+    }
+    int bi = sp_builtin_extra_name_index(bx, name);
+    if (bi >= 0 && T->gdef[bx] && T->gdef[bx][bi] >= 0)
+      T->gdef[bx][bi] = bx_insert_opaque(c, A, par, T->gdef[bx][bi], d);
+    for (int m = 0; m < T->odef_n[bx]; m++)
+      if (T->odef_def[bx][m] >= 0 && sp_streq(T->odef_name[bx][m], name))
+        T->odef_def[bx][m] = bx_insert_opaque(c, A, par, T->odef_def[bx][m], d);
+  }
+}
+
+static int bx_clone_site_copy(NodeTable *nt, int ver, int in_copy, const char *cn,
+                              int **nb, int *nbn, int *cap) {
+  int cbase = nt->count;
+  int copy = nt_clone_subtree(nt, ver);
+  if (copy < 0) return -1;
+  /* the calls in the copy the clone did not bring a copy for are its sites,
+     the walk reaches them below */
+  nt_node_set_int(nt, copy, "bx_def", ver);
+  nt_node_set_int(nt, copy, "bx_in_copy", in_copy);
+  for (int j = cbase; j < nt->count; j++)
+    if (j != copy && nt_kind(nt, j) == NK_CallNode && nt_int(nt, j, "bx_copy", -1) < 0)
+      nt_node_set_int(nt, j, "bx_in_copy", copy);
+  nt_node_set_str(nt, copy, "name", cn);
+  nt_pass_flag_set(nt, copy, NT_PF_PRIVATE_HELPER);   /* no Ruby method (comp_scope_is_private_helper) */
+  bx_nb_push(nb, nbn, cap, copy);
+  return copy;
+}
+
+static void bx_instantiate_call_sites(Compiler *c, BxAnchor *A, const BxTables *T, int n0,
+                                      int **nb, int *nbn, int *cap) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  static char *seq_name[256]; static int seq_n[256]; static int nseq = 0;   /* across calls, as above */
+  /* one copy per call site, exactly as desugar_builtins does for enumerable.rb
+     (a shared definition would carry the union of every call site's argument
+     types onto every site). The program's own sites come in prog_sort order;
+     sites inside cloned copies follow after site_lo. */
+  int site_lo = nt->count, nfirst = 0;
+  int *first = (int *)sp_xmalloc(sizeof(int) * (size_t)(n0 > 0 ? n0 : 1));
+  for (int id = 0; id < n0; id++) if (nt_kind(nt, id) == NK_CallNode) first[nfirst++] = id;
+  prog_sort(c, first, nfirst, NULL);
+  /* the program's calls in a def, a block or a lambda (they run later):
+     the outermost such node, plus one; 0 for a call outside them */
+  int *site_closure = (int *)sp_xcalloc((size_t)n0 + 1, sizeof(int));
+  const int *par = nt_parents(nt);
+  for (int q = 0; q < nfirst; q++)
+    for (int a = par[first[q]]; a >= 0; a = par[a])
+      if (nt_is_callable_kind(nt_kind(nt, a))) site_closure[first[q]] = a + 1;
+  for (int q = 0; ; q++) {
+    int id = q < nfirst ? first[q] : site_lo + (q - nfirst);
+    if (id >= nt->count) break;
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    if (id >= site_lo && (nt_int(nt, id, "bx_copy", -1) >= 0 || nt_int(nt, id, "bx_in_copy", -1) < 0)) continue;
+    /* (a forwarder's call of the builtin's method an alias captured, prim_alias_rewrite_stmt) */
+    if (nt_int(nt, id, "prim_alias_call", 0)) continue;
+    /* (nor a call marked the builtin's own, a dispatch's test of its version cell among them) */
+    if (cplan_builtin_call(c, id)) continue;
+    const char *cn0 = nt_str(nt, id, "name");
+    /* a send of a literal name (`3.send(:near, 3)`), which desugar_public_send_recv retargets onto the name later */
+    int sent_lit = 0, pub_sent = cn0 && sp_streq(cn0, "public_send");
+    if (cn0 && is_send_family(cn0) && nt_ref(nt, id, "receiver") >= 0) {
+      int sa = 0; const int *sv = nt_call_args(nt, id, &sa);
+      NodeKind sk = sa >= 1 ? nt_kind(nt, sv[0]) : NK_NilNode;
+      const char *sn = sk == NK_SymbolNode ? nt_str(nt, sv[0], "value") : sk == NK_StringNode ? nt_str(nt, sv[0], "content") : NULL;
+      if (sn && *sn) { cn0 = sn; sent_lit = 1; }
+    }
+    int bx = -1, gd = -1;
+    for (int k = 0; k < SP_BX_N && gd < 0; k++) {
+      int found = bx_tables_find(T, k, cn0);
+      if (found >= 0) { bx = k; gd = found; }
+    }
+    if (gd < 0) continue;
+    /* (a reopening of Integer and a method the program adds to `module Comparable` of the same name) */
+    int alt_gd = -1, alt_bx = -1;
+    if (bx == SP_BX_INTEGER && cn0) {
+      alt_gd = bx_tables_find(T, SP_BX_COMPARABLE, cn0);
+      if (alt_gd >= 0 && (nt_int(nt, alt_gd, "bx_prev", 0) > 0 || nt_int(nt, alt_gd, "bx_opaque", 0) || nt_int(nt, alt_gd, "bx_closed", 0)))
+        alt_gd = -1;
+      alt_bx = SP_BX_COMPARABLE;
+      /* (a send takes the Comparable copy first, as below, and Integer's beside it) */
+      if (alt_gd >= 0 && sent_lit && !nt_int(nt, gd, "bx_prev", 0) && !nt_int(nt, gd, "bx_opaque", 0) && !nt_int(nt, gd, "bx_closed", 0)) {
+        int t = gd; gd = alt_gd; alt_gd = t; bx = SP_BX_COMPARABLE; alt_bx = SP_BX_INTEGER;
+      }
+    }
+    /* (public_send of a private or protected method: NoMethodError, as the ordinary call raises) */
+    if (sent_lit && pub_sent && nt_int(nt, gd, "bx_closed", 0)) continue;
+    if (sent_lit && (bx != SP_BX_COMPARABLE || !nt_int(nt, gd, "bx_own", 0) || nt_int(nt, gd, "bx_prev", 0) > 0 || nt_int(nt, gd, "bx_opaque", 0))) continue;
+    /* a private or protected method's copy takes no call with an explicit receiver other than self (`__self`) */
+    int multi = nt_int(nt, gd, "bx_prev", 0) > 0;
+    if (nt_int(nt, gd, "bx_closed", 0) && !multi) {
+      int r = nt_ref(nt, id, "receiver");
+      const char *rn = r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode ? nt_str(nt, r, "name") : NULL;
+      if (r >= 0 && nt_kind(nt, r) != NK_SelfNode && !(rn && sp_streq(rn, "__self"))) continue;
+    }
+    int in_copy = (int)nt_int(nt, id, "bx_in_copy", -1), rec = -1;
+    for (int a = in_copy; a >= 0 && rec < 0; a = (int)nt_int(nt, a, "bx_in_copy", -1))
+      if ((int)nt_int(nt, a, "bx_def", -1) == gd) rec = a;
+    if (rec >= 0) {
+      nt_node_set_int(nt, id, "bx_copy", rec);
+      nt_node_set_int(nt, id, "bx_container", bx);
+      continue;
+    }
+    int closure = id >= n0 || site_closure[id];
+    /* (the program's only def of a name the class's builtin answers, `class Integer; def succ`) */
+    int own_builtin = !multi && !nt_int(nt, gd, "bx_opaque", 0) && cn0 && builtin_method_known(sp_bx_class_name[bx], cn0) &&
+                      sp_builtin_extra_name_index(bx, cn0) < 0;
+    if (closure && (multi || own_builtin) &&
+        (id >= n0 || !bx_closure_settled(c, A, site_closure[id] - 1, gd))) continue;
+    if (nt_int(nt, gd, "bx_opaque", 0) && (closure || !multi)) continue;
+    int nver = 0, *ord = NULL;
+    if (!closure && multi) {
+      for (int ver = gd; ver >= 0; ver = (int)nt_int(nt, ver, "bx_prev", 0) - 1) nver++;
+      ord = (int *)sp_xmalloc(sizeof(int) * (size_t)nver);
+      nver = 0;
+      for (int ver = gd; ver >= 0; ver = (int)nt_int(nt, ver, "bx_prev", 0) - 1)
+        ord[nver++] = bx_order(c, A, bx_ver_def(nt, ver), id);
+    }
+    int last = -1, vk = 0;
+    for (int ver = gd; ver >= 0;
+         ver = !closure ? (int)nt_int(nt, ver, "bx_prev", 0) - 1 : -1, vk++) {
+      /* (a version the call runs ahead of takes no copy, and none past the first it does not) */
+      if (ord && ord[vk] == PROG_AFTER) continue;
+      if (ord && last >= 0) break;
+      int entry = -1;
+      if (nt_int(nt, ver, "bx_opaque", 0)) {
+        entry = nt_new_node(nt, "NilNode");
+        if (entry < 0) break;
+        nt_node_set_int(nt, entry, "bx_opaque", 1);
+        nt_node_set_int(nt, entry, "bx_def", ver);
+      } else {
+        /* numbered per method in source order, as desugar_builtins numbers its copies */
+        char base[224]; snprintf(base, sizeof base, "%s%s", sp_bx_prefix[bx], cn0);
+        int seq = -1;
+        for (int si = 0; si < nseq; si++) if (sp_streq(seq_name[si], base)) { seq = seq_n[si]++; break; }
+        if (seq < 0 && nseq < (int)(sizeof seq_n / sizeof seq_n[0])) {
+          seq_name[nseq] = sp_xstrdup(base);
+          seq = 0; seq_n[nseq++] = 1;
+        }
+        char cn[256];
+        if (seq >= 0) snprintf(cn, sizeof cn, "%s__%d", base, seq);
+        else snprintf(cn, sizeof cn, "%s__n%s", base, comp_node_tag(c, id));   /* past the table: the node id, still unique */
+        entry = bx_clone_site_copy(nt, ver, in_copy, cn, nb, nbn, cap);
+        if (entry < 0) break;
+        if (ver != gd) nt_node_set_int(nt, entry, "bx_earlier", 1);   /* (a later version follows it) */
+      }
+      if (ord) nt_node_set_int(nt, entry, "bx_ord", ord[vk] + 10);
+      if (last < 0) {
+        nt_node_set_int(nt, id, "bx_copy", entry);
+        nt_node_set_int(nt, id, "bx_container", bx);
+      }
+      else nt_node_set_int(nt, last, "bx_prev_copy", entry);
+      last = entry;
+    }
+    free(ord);
+    if (alt_gd >= 0 && last >= 0) {
+      char cn[256];
+      snprintf(cn, sizeof cn, "%s%s__a%s", sp_bx_prefix[alt_bx], cn0, comp_node_tag(c, id));
+      int cp = bx_clone_site_copy(nt, alt_gd, in_copy, cn, nb, nbn, cap);
+      if (cp < 0) continue;
+      nt_node_set_int(nt, id, "bx_cmp_alt", cp);
+      nt_node_set_int(nt, id, "bx_alt_bx", alt_bx);
+    }
+  }
+  free(first);
+  free(site_closure);
+}
+
 int desugar_builtin_scalar_defs(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   BiRoots br = { .n = 0 };
@@ -48740,96 +49148,22 @@ int desugar_builtin_scalar_defs(Compiler *c) {
   /* the top-level statements in load order, as desugar_builtins reads them */
   int tn = 0, *tfile = NULL, *tb = prog_top_seq(c, &tn, &tfile);
   if (tn == 0) { free(tb); free(tfile); return 0; }
-  int *nb = (int *)malloc(sizeof(int) * (size_t)(tn + 64));
-  if (!nb) { free(tb); free(tfile); return 0; }
-  int nbn = 0, cap = tn + 64;
-  /* ...and a reopen of the core class the load order does not place: the
-     top level of a file required from inside a body (`module M; require
-     "x"; end`, which CRuby loads at the top level), and a `class ::Integer`
-     nested in a body. Each runs within the top-level statement that holds
-     the require of its file, or the one it is nested in (its anchor), at
-     its place in that statement's body (bx_seq_walk), so a later top-level
-     definition of the same name still replaces it, as CRuby's later load
-     does, and so does a later def in the anchor's own body. They take the
-     reopen's registration below, as another file's statements (never
-     added to the entry's list). A nested `class Integer` without `::`, and
-     a `class Outer::Integer`, name another constant and stay out. */
+  int cap = tn + 64, nbn = 0;
+  int *nb = (int *)sp_xmalloc(sizeof(int) * (size_t)cap);
   int xcount = nt->count, nx = 0;
-  int *xanchor = (int *)sp_xmalloc(sizeof(int) * (size_t)(xcount + 1));
-  unsigned char *is_anchor = (unsigned char *)sp_xcalloc((size_t)xcount + 1, 1);
-  /* a reopen in a module or class body (`module Scope; class ::Integer`):
-     a bare constant in its methods is looked up in Scope first, which the
-     copy below, made outside Scope, reads differently */
-  unsigned char *xnest = (unsigned char *)sp_xcalloc((size_t)xcount + 1, 1);
-  for (int i = 0; i <= xcount; i++) xanchor[i] = -1;
+  int *xanchor = NULL;
+  unsigned char *is_anchor = NULL, *xnest = NULL;
   /* (kept to the pass's end: the order of a version against a call asks it, bx_order) */
   BxAnchor A;
-  { const int *par = nt_parents(nt);
-    int ncount = xcount;
-    unsigned char *placed = (unsigned char *)sp_xcalloc((size_t)ncount + 1, 1);
-    int *pos = (int *)sp_xmalloc(sizeof(int) * ((size_t)ncount + 1));
-    for (int i = 0; i <= ncount; i++) pos[i] = -1;
-    for (int i = 0; i < tn; i++) if (tb[i] >= 0 && tb[i] < ncount) { placed[tb[i]] = 1; if (pos[tb[i]] < 0) pos[tb[i]] = i; }
-    int nfile = nt_nroots(nt);
-    int *fanchor = (int *)sp_xmalloc(sizeof(int) * ((size_t)nfile + 1));
-    int *fld = (int *)sp_xmalloc(sizeof(int) * ((size_t)nfile + 1));
-    for (int i = 0; i <= nfile; i++) { fanchor[i] = -2; fld[i] = -1; }
-    A = (BxAnchor){ nt, par, placed, pos, fanchor, nfile, fld };
-    NT_FOREACH_KIND(nt, NK_ClassNode, k) {
-      if (placed[k] || !class_def_opens_frame(nt, k)) continue;
-      int cp0 = nt_ref(nt, k, "constant_path");
-      if (cp0 < 0 || bx_of_name(key_name(c, cp0)) < 0) continue;
-      int rooted = nt_kind(nt, cp0) == NK_ConstantPathNode && nt_ref(nt, cp0, "parent") < 0;
-      int bare = nt_kind(nt, cp0) == NK_ConstantReadNode;
-      if (!rooted && !bare) continue;
-      int at = bx_reopen_anchor(&A, k, rooted, 1);
-      if (at < 0 || at >= ncount) continue;
-      xanchor[k] = at; is_anchor[at] = 1; nx++;
-      for (int p = par[k]; p >= 0 && nt_kind(nt, p) != NK_ProgramNode; p = par[p])
-        if (nt_kind(nt, p) == NK_ModuleNode || nt_kind(nt, p) == NK_ClassNode || nt_kind(nt, p) == NK_SingletonClassNode) { xnest[k] = 1; break; }
-    }
-    /* (each file's answer now, while the parent map is this one) */
-    for (int f = 1; f < nfile; f++) (void)bx_file_anchor(&A, f); }
+  bx_init_anchors(c, tb, tn, xcount, &xanchor, &is_anchor, &xnest, &nx, &A);
   BxSeq seq = { NULL, NULL, 0, 0, NULL, nt_nroots(nt) };
   seq.file_done = (unsigned char *)sp_xcalloc((size_t)seq.nfile + 1, 1);
-  int *gdef[SP_BX_N];
-  for (int bx = 0; bx < SP_BX_N; bx++) {
-    int n = sp_builtin_extra_names_n(bx);
-    gdef[bx] = n > 0 ? (int *)sp_xmalloc(sizeof(int) * (size_t)n) : NULL;
-    for (int i = 0; i < n; i++) gdef[bx][i] = -1;
-  }
-  int n0 = nt->count;
-  int changed = 0;
-  /* A program's own reopen of the container -- for ANY name, not only one
-     builtins/integer.rb migrated -- is registered by name the same way the
-     spliced generic is, in odef_name/odef_def below, so a concrete call
-     can rewrite onto a clone typed for that one call site (below, in the
-     per-call-site loop) instead of the single native-int
-     `sp_Integer_abs(sp_int self)` the class's ordinary compilation emits,
-     which cannot accept a Bignum receiver at all. That ordinary
-     compilation is left untouched -- the class stays in `nb` -- because
-     the poly dispatch's prim-reopen arm (class_is_prim_reopen,
-     codegen_call.c) still calls it for a run-time-typed receiver, and a
-     later def of the same name overwrites the table entry (blanking the
-     one it replaces), so the LAST reopen -- the program's own, when both a
-     spliced generic and a program's own def claim a name -- wins, matching
-     comp_method_in_chain's ordinary Ruby redefinition semantics. */
-  char **odef_name[SP_BX_N]; int *odef_def[SP_BX_N]; int odef_n[SP_BX_N], odef_cap[SP_BX_N];
-  for (int bx = 0; bx < SP_BX_N; bx++) { odef_name[bx] = NULL; odef_def[bx] = NULL; odef_n[bx] = 0; odef_cap[bx] = 0; }
-  /* Splicing prepends the required file's content ahead of the program's
-     own source (resolve_plain_requires), so the FIRST top-level
-     ClassNode/ModuleNode for a given container is always the spliced
-     generic one, if there is one at all. A program that reopens the same
-     container itself (`class Integer; def digits; ...different...; end;
-     end`, likely to override just that one name) is textually
-     indistinguishable from "all-builtin-named defs" by shape alone --
-     digits.rb probing found this the hard way, an own reopen consisting
-     of exactly one builtin-named method converted along with the real
-     one and shadowed EVERY call in the file, not just those after it.
-     Consuming only the first occurrence per container as the spliced
-     generic and running every later one through the clone-registration
-     below (rather than the in-place transform reserved for the spliced
-     occurrence) keeps that distinction. */
+  BxTables T;
+  bx_tables_init(&T);
+  int n0 = nt->count, changed = 0;
+  /* Consume only the first occurrence per container as the spliced generic;
+     every later reopen runs through clone-registration so user reopens stay
+     intact for ordinary class compilation and poly dispatch. */
   int bx_done[SP_BX_N] = { 0 };
   /* the defs the walk below reaches (the rest: after the walk) */
   unsigned char *bx_seen = (unsigned char *)sp_xcalloc((size_t)xcount + 1, 1);
@@ -48844,7 +49178,7 @@ int desugar_builtin_scalar_defs(Compiler *c) {
       bx = bx_of_name(mn);
     }
     if (bx < 0 || sp_builtin_extra_names_n(bx) == 0) {
-      if (!tfile[i]) nb[nbn++] = st;
+      if (!tfile[i]) bx_nb_push(&nb, &nbn, &cap, st);
       if (!anchors) continue;
       bx = -1;
     }
@@ -48862,431 +49196,55 @@ int desugar_builtin_scalar_defs(Compiler *c) {
         int def = bb[k];
         const char *name = nt_str(nt, def, "name");
         int bi = sp_builtin_extra_name_index(bx, name);
-        int pn = nt_ref(nt, def, "parameters");
-        if (pn < 0) { pn = nt_new_node(nt, "ParametersNode"); if (pn < 0) break; nt_node_set_ref(nt, def, "parameters", pn); }
-        int spself = nt_new_node(nt, "RequiredParameterNode"); if (spself < 0) break;
-        nt_node_set_str(nt, spself, "name", "__self");
-        { int rn = 0; const int *reqs = nt_arr(nt, pn, "requireds", &rn);
-          int *nr = (int *)malloc(sizeof(int) * (size_t)(rn + 1));
-          if (!nr) break;
-          nr[0] = spself; for (int j = 0; j < rn; j++) nr[j + 1] = reqs[j];
-          nt_node_set_arr(nt, pn, "requireds", nr, rn + 1); free(nr); }
+        if (!bx_prepend_self_param(nt, def)) break;
         int dbody = nt_ref(nt, def, "body");
         bi_self_to_local(nt, &br, dbody >= 0 ? dbody : def, mn, 0);
-        { char gn[256]; snprintf(gn, sizeof gn, "%s%s", sp_bx_prefix[bx], name); nt_node_set_str(nt, def, "name", gn); }
-        if (bi >= 0) gdef[bx][bi] = def;
+        char gn[256]; snprintf(gn, sizeof gn, "%s%s", sp_bx_prefix[bx], name);
+        nt_node_set_str(nt, def, "name", gn);
+        if (bi >= 0) T.gdef[bx][bi] = def;
       }
       nt_subtree_blank(nt, cp);
       nt_node_set_type(nt, st, "NilNode");
       changed = 1;
       continue;
     }
-    /* A program's own reopen: left fully intact (still in `nb`) for
-       ordinary class compilation and the poly dispatch's prim-reopen arm.
-       Each of its own defs with no keyword or post-splat params (the
-       shapes desugar_builtin_scalar_calls' arity check knows: requireds,
-       optionals, a splat, a block param) additionally gets a clone-based
-       generic registered by name, built from a CLONE of the def so the
-       original is never touched. A splat or a block param must be cloned
-       too: a call with a block (`1.step(3, 1) { }`) that the generic does
-       not take stays on the builtin iteration, which ignores the reopen. */
-    if (bx >= 0 && !tfile[i]) nb[nbn++] = st;
-    /* the defs in the order they run: the statement's own, with the
-       reopens nested in it at their places */
+    if (bx >= 0 && !tfile[i]) bx_nb_push(&nb, &nbn, &cap, st);
+    /* the defs in the order they run: the statement's own, with the reopens nested in it at their places */
     seq.n = 0;
     if (anchors) {
       memset(seq.file_done, 0, (size_t)seq.nfile + 1);
       bx_seq_walk(nt, xanchor, xcount, st, bx >= 0, st, -1, &seq);
-    }
-    else for (int k = 0; k < bn; k++) {
-      if (nt_kind(nt, bb[k]) == NK_DefNode) { bx_seq_push(&seq, bb[k], st); continue; }
-      int *arms = NULL, na = 0;
-      cdef_stmt_arms(nt, bb[k], &arms, &na);
-      for (int j = 0; j < na; j++) bx_seq_push(&seq, arms[j], st);
-      free(arms);
+    } else {
+      for (int k = 0; k < bn; k++) {
+        if (nt_kind(nt, bb[k]) == NK_DefNode) { bx_seq_push(&seq, bb[k], st); continue; }
+        int *arms = NULL, na = 0;
+        cdef_stmt_arms(nt, bb[k], &arms, &na);
+        for (int j = 0; j < na; j++) bx_seq_push(&seq, arms[j], st);
+        free(arms);
+      }
     }
     for (int s = 0; s < seq.n; s++) {
       int def = seq.def[s];
       if (nt_kind(nt, def) != NK_DefNode) continue;
       if (def < xcount) bx_seen[def] = 1;
-      { int ocls = seq.cls[s];
-        int ocp = nt_ref(nt, ocls, "constant_path");
-        mn = ocp >= 0 ? key_name(c, ocp) : nt_str(nt, ocls, "name");
-        bx = bx_of_name(mn);
-        if (bx < 0 || sp_builtin_extra_names_n(bx) == 0) continue; }
-      /* `def self.times`: a method of the class, never the instance
-         generic for `3.times` */
-      if (nt_ref(nt, def, "receiver") >= 0) continue;
-      const char *name = nt_str(nt, def, "name");
-      if (!name) continue;
-      /* a method the body leaves private or protected (`private :m`, a
-         bare `private` above it): its copy serves the class's own calls
-         (bare, `self.`), and a call with another receiver keeps its name,
-         so the visibility check refuses it (bx_closed, below). Each version
-         has its own (bi_version_visibility) */
-      int byname = 0, closed = bi_version_visibility(nt, def, &byname) != BVIS_PUBLIC;
-      int pn0 = nt_ref(nt, def, "parameters");
-      int shape_ok = 1;
-      /* keywords and a **rest clone too: a call with a block
-         (`3.times { }`) that the generic does not take stays on the
-         builtin iteration, which ignores the reopen and types the call
-         as the reopen's answer */
-      if (pn0 >= 0) { int psn = 0; nt_arr(nt, pn0, "posts", &psn); if (psn > 0) shape_ok = 0; }
-      /* a method of a reopen in a module body that reads a bare constant
-         (xnest): `module Scope; TOKEN = :nested; class ::Integer; def
-         token = TOKEN` reads Scope::TOKEN, and the copy would read the
-         top-level TOKEN. It stands the name down as below, and a call on
-         a Bignum is refused. */
-      if (seq.cls[s] < xcount && xnest[seq.cls[s]] && bx_reads_bare_const(nt, def)) shape_ok = 0;
-      if (!shape_ok) {
-        /* A reopen this registration cannot clone (post-splat
-           parameters) still REPLACES the name for the program.
-           Skipping it silently was only safe while the name was the
-           program's alone; when it is also one a builtins/ file defines,
-           the spliced generic stays in the table and every concrete call
-           site rewrites onto THAT, so the reopen was ignored outright:
-           `class Integer; def gcd(*a) = "mine"; end; 12.gcd(8)` answered
-           4. Stand the generic down instead -- with no table entry no
-           call site rewrites, and the calls take the ordinary
-           open-class path, which answers the reopen correctly (the same
-           answer SPINEL_NO_BUILTINS=1 gives). The earlier own defs of the
-           name keep their clones, for a call ahead of this def: it stands
-           as a version with no clone (bx_opaque), and a call at or after
-           it takes the ordinary path (desugar_builtin_scalar_calls). */
-        int op = nt_new_node(nt, "NilNode");
-        if (op < 0) continue;
-        nt_node_set_int(nt, op, "bx_opaque", 1);
-        nt_node_set_int(nt, op, "bx_orig_def", def + 1);
-        int bi0 = sp_builtin_extra_name_index(bx, name);
-        if (bi0 >= 0 && gdef[bx]) {
-          int g = gdef[bx][bi0];
-          if (g >= 0 && nt_int(nt, g, "bx_orig_def", 0)) nt_node_set_int(nt, op, "bx_prev", g + 1);
-          else if (g >= 0) nt_subtree_blank(nt, g);
-          gdef[bx][bi0] = op;
-        }
-        else
-          for (int m = 0; m < odef_n[bx]; m++)
-            if (odef_def[bx][m] >= 0 && sp_streq(odef_name[bx][m], name)) {
-              nt_node_set_int(nt, op, "bx_prev", odef_def[bx][m] + 1);
-              odef_def[bx][m] = op;
-            }
-        continue;
-      }
-      int clone = nt_clone_subtree(nt, def);
-      if (clone < 0) continue;
-      /* (the def it copies, which stands at a point of the program:
-         desugar_builtin_scalar_calls keeps a call ahead of it builtin) */
-      nt_node_set_int(nt, clone, "bx_orig_def", def + 1);
-      int pn = nt_ref(nt, clone, "parameters");
-      if (pn < 0) { pn = nt_new_node(nt, "ParametersNode"); if (pn < 0) continue; nt_node_set_ref(nt, clone, "parameters", pn); }
-      int spself = nt_new_node(nt, "RequiredParameterNode"); if (spself < 0) continue;
-      nt_node_set_str(nt, spself, "name", "__self");
-      { int rn = 0; const int *reqs = nt_arr(nt, pn, "requireds", &rn);
-        int *nr = (int *)malloc(sizeof(int) * (size_t)(rn + 1));
-        if (!nr) continue;
-        nr[0] = spself; for (int j = 0; j < rn; j++) nr[j + 1] = reqs[j];
-        nt_node_set_arr(nt, pn, "requireds", nr, rn + 1); free(nr); }
-      bi_self_to_local(nt, &br, clone, mn, 1);
-      { char gn[256]; snprintf(gn, sizeof gn, "%s%s", sp_bx_prefix[bx], name); nt_node_set_str(nt, clone, "name", gn); }
-      if (closed) nt_node_set_int(nt, clone, "bx_closed", 1);
-      if (byname) nt_node_set_int(nt, clone, "bx_vis_byname", 1);
-      /* An earlier own def of the name stays, as the version a call ahead
-         of this def runs (bx_prev; desugar_builtin_scalar_calls picks the
-         version): `class Integer; def stamp = :outer; end`, `(2**70).stamp`,
-         then `module Scope; class ::Integer; def stamp = :inner`. The
-         spliced generic goes: a call ahead of the first own def takes the
-         runtime's own method. */
-      int bi = sp_builtin_extra_name_index(bx, name);
-      if (bi >= 0) {
-        if (gdef[bx][bi] >= 0) {
-          if (nt_int(nt, gdef[bx][bi], "bx_orig_def", 0)) nt_node_set_int(nt, clone, "bx_prev", gdef[bx][bi] + 1);
-          else nt_subtree_blank(nt, gdef[bx][bi]);
-        }
-        gdef[bx][bi] = clone;
-      }
-      else {
-        /* a method the program adds, not one builtins/ defines
-           (bx_recv_takes) */
-        nt_node_set_int(nt, clone, "bx_own", 1);
-        int j = -1;
-        for (int m = 0; m < odef_n[bx]; m++) if (sp_streq(odef_name[bx][m], name)) { j = m; break; }
-        if (j >= 0) {
-          if (odef_def[bx][j] >= 0) nt_node_set_int(nt, clone, "bx_prev", odef_def[bx][j] + 1);
-          odef_def[bx][j] = clone;
-        }
-        else {
-          if (odef_n[bx] >= odef_cap[bx]) {
-            int newcap = odef_cap[bx] > 0 ? odef_cap[bx] * 2 : 8;
-            char **ng = (char **)realloc(odef_name[bx], sizeof(char *) * (size_t)newcap);
-            int *nd = (int *)realloc(odef_def[bx], sizeof(int) * (size_t)newcap);
-            if (ng) odef_name[bx] = ng;
-            if (nd) odef_def[bx] = nd;
-            if (ng && nd) odef_cap[bx] = newcap;
-          }
-          if (odef_n[bx] < odef_cap[bx]) {
-            odef_name[bx][odef_n[bx]] = sp_xstrdup(name);
-            odef_def[bx][odef_n[bx]] = clone;
-            odef_n[bx]++;
-          }
-        }
-      }
-      changed = 1;
+      if (bx_register_reopen_def(c, &br, &T, def, seq.cls[s], xcount, xnest)) changed = 1;
     }
   }
-  /* A def of the core class's method the walk did not reach (in a reopen
-     under an `if` or in a block, wrapped in `private`, or in a file
-     with no anchor) may replace the copied method where the walk cannot
-     tell: it joins the versions with no clone, and a call at or after it
-     takes the ordinary path, where a call on a Bignum is refused
-     (bx_insert_opaque). `if ARGV.empty?; class Integer; def stamp =
-     :branch` after a nested reopen's `def stamp = :first`. */
-  { const int *par = nt_parents(nt);
-    for (int d = 0; d < xcount; d++) {
-      if (nt_kind(nt, d) != NK_DefNode || bx_seen[d] || nt_ref(nt, d, "receiver") >= 0 ||
-          nt_int(nt, d, "node_bi", 0)) continue;
-      const char *name = nt_str(nt, d, "name");
-      int ct = par[d];
-      while (ct >= 0 && !nt_is_scope_owner_kind(nt_kind(nt, ct)) && nt_kind(nt, ct) != NK_ProgramNode) ct = par[ct];
-      if (!name || ct < 0 || !class_def_opens_frame(nt, ct)) continue;
-      int cp = nt_ref(nt, ct, "constant_path");
-      int bx = cp >= 0 ? bx_of_name(key_name(c, cp)) : -1;
-      if (bx < 0) continue;
-      /* (`class ::Integer`, or a `class Integer` in no other body) */
-      if (nt_kind(nt, cp) != NK_ConstantPathNode || nt_ref(nt, cp, "parent") >= 0) {
-        if (nt_kind(nt, cp) != NK_ConstantReadNode) continue;
-        int p = par[ct];
-        while (p >= 0 && !nt_is_scope_owner_kind(nt_kind(nt, p)) && nt_kind(nt, p) != NK_ProgramNode) p = par[p];
-        if (p >= 0 && nt_kind(nt, p) != NK_ProgramNode && nt_kind(nt, p) != NK_DefNode) continue;
-      }
-      int bi = sp_builtin_extra_name_index(bx, name);
-      if (bi >= 0 && gdef[bx] && gdef[bx][bi] >= 0)
-        gdef[bx][bi] = bx_insert_opaque(c, &A, par, gdef[bx][bi], d);
-      for (int m = 0; m < odef_n[bx]; m++)
-        if (odef_def[bx][m] >= 0 && sp_streq(odef_name[bx][m], name))
-          odef_def[bx][m] = bx_insert_opaque(c, &A, par, odef_def[bx][m], d);
-    } }
+  bx_mark_unseen_reopens(c, &A, &T, xcount, bx_seen);
   free(bx_seen);
   bi_roots_free(&br);
   free(tb); free(tfile);
   free(seq.def); free(seq.cls); free(seq.file_done); free(xanchor); free(is_anchor); free(xnest);
   if (!changed) {
-    free((void *)A.placed); free((void *)A.pos); free(A.file); free(A.fld);
-    for (int bx = 0; bx < SP_BX_N; bx++) {
-      free(gdef[bx]);
-      for (int i = 0; i < odef_n[bx]; i++) free(odef_name[bx][i]);
-      free(odef_name[bx]); free(odef_def[bx]);
-    }
-    free(nb); return 0;
+    bx_free_anchor(&A);
+    bx_tables_free(nt, &T, 0);
+    free(nb);
+    return 0;
   }
-  static char *seq_name[256]; static int seq_n[256]; static int nseq = 0;   /* across calls, as above */
-  /* one copy per call site, exactly as desugar_builtins does for
-     enumerable.rb (a shared definition would carry the union of every
-     call site's argument types onto every site). The program's own sites
-     come in the program's order (prog_sort: node order in one program text;
-     a builtins/ file, loaded at boot, ahead of the
-     program), so a generic's own sites take their copies before a call
-     clones the generic, and the clone carries them (bx_copy). A site in a
-     copy that has none, a call in the copy of an own reopen's method among
-     them (to another method the program adds, `zork` or `self.zork`), takes
-     a copy of its own as the walk reaches it, after the program's; a call
-     back to the method a copy it sits in serves (a recursion) calls that
-     copy, as desugar_builtins has it. (An own reopen's clones, between n0
-     and site_lo, are no sites: only their copies run.) */
-  int site_lo = nt->count, nfirst = 0;
-  int *first = sp_xmalloc(sizeof(int) * (size_t)(n0 > 0 ? n0 : 1));
-  for (int id = 0; id < n0; id++) if (nt_kind(nt, id) == NK_CallNode) first[nfirst++] = id;
-  prog_sort(c, first, nfirst, NULL);
-  /* the program's calls in a def, a block or a lambda (they run later):
-     the outermost such node, plus one; 0 for a call outside them */
-  int *site_closure = (int *)sp_xcalloc((size_t)n0 + 1, sizeof(int));
-  { const int *par = nt_parents(nt);
-    for (int q = 0; q < nfirst; q++)
-      for (int a = par[first[q]]; a >= 0; a = par[a]) {
-        NodeKind k = nt_kind(nt, a);
-        if (k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode) site_closure[first[q]] = a + 1;
-      } }
-  for (int q = 0; ; q++) {
-    int id = q < nfirst ? first[q] : site_lo + (q - nfirst);
-    if (id >= nt->count) break;
-    if (nt_kind(nt, id) != NK_CallNode) continue;
-    if (id >= site_lo && (nt_int(nt, id, "bx_copy", -1) >= 0 || nt_int(nt, id, "bx_in_copy", -1) < 0)) continue;
-    /* (a forwarder's call of the builtin's method an alias captured, prim_alias_rewrite_stmt: no copy of the
-       program's method of the name) */
-    if (nt_int(nt, id, "prim_alias_call", 0)) continue;
-    /* (nor a call marked the builtin's own, a dispatch's test of its version cell among them) */
-    if (cplan_builtin_call(c, id)) continue;
-    const char *cn0 = nt_str(nt, id, "name");
-    /* a send of a literal name (`3.send(:near, 3)`), which desugar_public_send_recv retargets onto the name later and
-       keeps this call's copy: a method the program adds to `module Comparable` is the site's as a written call is */
-    int sent_lit = 0, pub_sent = cn0 && sp_streq(cn0, "public_send");
-    if (cn0 && (sp_streq(cn0, "send") || sp_streq(cn0, "__send__") || sp_streq(cn0, "public_send")) &&
-        nt_ref(nt, id, "receiver") >= 0) {
-      int sa = 0; const int *sv = nt_call_args(nt, id, &sa);
-      NodeKind sk = sa >= 1 ? nt_kind(nt, sv[0]) : NK_NilNode;
-      const char *sn = sk == NK_SymbolNode ? nt_str(nt, sv[0], "value") : sk == NK_StringNode ? nt_str(nt, sv[0], "content") : NULL;
-      if (sn && *sn) { cn0 = sn; sent_lit = 1; }
-    }
-    int bx = -1, gd = -1;
-    for (int k = 0; k < SP_BX_N && gd < 0; k++) {
-      int idx = sp_builtin_extra_name_index(k, cn0);
-      if (idx >= 0 && gdef[k] && gdef[k][idx] >= 0) { bx = k; gd = gdef[k][idx]; break; }
-      if (!cn0) continue;
-      for (int m = 0; m < odef_n[k]; m++)
-        if (sp_streq(odef_name[k][m], cn0) && odef_def[k][m] >= 0) { bx = k; gd = odef_def[k][m]; break; }
-    }
-    if (gd < 0) continue;
-    /* (a reopening of Integer and a method the program adds to `module Comparable` of the same name: the call
-       also takes a copy of the Comparable one, which desugar_builtin_scalar_calls picks for a receiver that is
-       no Integer, a Float or a Symbol, once its type is known) */
-    int alt_gd = -1, alt_bx = -1;
-    if (bx == SP_BX_INTEGER && cn0) {
-      int ai = sp_builtin_extra_name_index(SP_BX_COMPARABLE, cn0);
-      if (ai >= 0 && gdef[SP_BX_COMPARABLE] && gdef[SP_BX_COMPARABLE][ai] >= 0) alt_gd = gdef[SP_BX_COMPARABLE][ai];
-      for (int m = 0; alt_gd < 0 && m < odef_n[SP_BX_COMPARABLE]; m++)
-        if (sp_streq(odef_name[SP_BX_COMPARABLE][m], cn0) && odef_def[SP_BX_COMPARABLE][m] >= 0) alt_gd = odef_def[SP_BX_COMPARABLE][m];
-      if (alt_gd >= 0 && (nt_int(nt, alt_gd, "bx_prev", 0) > 0 || nt_int(nt, alt_gd, "bx_opaque", 0) || nt_int(nt, alt_gd, "bx_closed", 0)))
-        alt_gd = -1;
-      alt_bx = SP_BX_COMPARABLE;
-      /* (a send takes the Comparable copy first, as below, and Integer's beside it) */
-      if (alt_gd >= 0 && sent_lit && !nt_int(nt, gd, "bx_prev", 0) && !nt_int(nt, gd, "bx_opaque", 0) && !nt_int(nt, gd, "bx_closed", 0)) {
-        int t = gd; gd = alt_gd; alt_gd = t; bx = SP_BX_COMPARABLE; alt_bx = SP_BX_INTEGER;
-      }
-    }
-    /* (public_send of a private or protected method: NoMethodError, as the ordinary call raises) */
-    if (sent_lit && pub_sent && nt_int(nt, gd, "bx_closed", 0)) continue;
-    if (sent_lit && (bx != SP_BX_COMPARABLE || !nt_int(nt, gd, "bx_own", 0) || nt_int(nt, gd, "bx_prev", 0) > 0 || nt_int(nt, gd, "bx_opaque", 0))) continue;
-    /* a private or protected method's copy takes no call with an explicit
-       receiver other than self (`__self` in a copy); with more than one
-       version, the one the call picks answers (desugar_builtin_scalar_calls) */
-    int multi = nt_int(nt, gd, "bx_prev", 0) > 0;
-    if (nt_int(nt, gd, "bx_closed", 0) && !multi) {
-      int r = nt_ref(nt, id, "receiver");
-      const char *rn = r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode ? nt_str(nt, r, "name") : NULL;
-      if (r >= 0 && nt_kind(nt, r) != NK_SelfNode && !(rn && sp_streq(rn, "__self"))) continue;
-    }
-    int in_copy = (int)nt_int(nt, id, "bx_in_copy", -1), rec = -1;
-    for (int a = in_copy; a >= 0 && rec < 0; a = (int)nt_int(nt, a, "bx_in_copy", -1))
-      if ((int)nt_int(nt, a, "bx_def", -1) == gd) rec = a;
-    if (rec >= 0) {
-      nt_node_set_int(nt, id, "bx_copy", rec);
-      nt_node_set_int(nt, id, "bx_container", bx);
-      continue;
-    }
-    /* A call outside any def, block or lambda may run ahead of the latest
-       def of its name: it takes a copy of each earlier version too, the
-       latest first, each linking the one before it (bx_prev_copy). A call
-       in a def, a block or a lambda takes the latest version when each
-       version's def runs ahead of it (bx_closure_settled); with more than
-       one version otherwise, it takes no copy. Each copy of a call outside
-       them keeps the order of its version's def against the call
-       (bx_order, as PROG_* + 10 in bx_ord), asked before any copy is made
-       for it, and takes a copy of the one version it may pick: the latest
-       it does not run ahead of. A version with no clone (bx_opaque) takes a
-       mark in its place, and where it is the latest one a call in a def, a
-       block or a lambda takes no copy */
-    int closure = id >= n0 || site_closure[id];
-    /* (the program's only def of a name the class's builtin answers, `class Integer; def succ`: a call in a def, a
-       block or a lambda that may run ahead of it takes the ordinary path, whose entry answers the builtin's until
-       the def has run, lr_late_asked, as a reopened String's does) */
-    int own_builtin = !multi && !nt_int(nt, gd, "bx_opaque", 0) && cn0 && builtin_method_known(sp_bx_class_name[bx], cn0) &&
-                      sp_builtin_extra_name_index(bx, cn0) < 0;
-    if (closure && (multi || own_builtin) &&
-        (id >= n0 || !bx_closure_settled(c, &A, site_closure[id] - 1, gd))) continue;
-    if (nt_int(nt, gd, "bx_opaque", 0) && (closure || !multi)) continue;
-    int nver = 0, *ord = NULL;
-    if (!closure && multi) {
-      for (int ver = gd; ver >= 0; ver = (int)nt_int(nt, ver, "bx_prev", 0) - 1) nver++;
-      ord = (int *)sp_xmalloc(sizeof(int) * (size_t)nver);
-      nver = 0;
-      for (int ver = gd; ver >= 0; ver = (int)nt_int(nt, ver, "bx_prev", 0) - 1)
-        ord[nver++] = bx_order(c, &A, bx_ver_def(nt, ver), id);
-    }
-    int last = -1, vk = 0;
-    for (int ver = gd; ver >= 0;
-         ver = !closure ? (int)nt_int(nt, ver, "bx_prev", 0) - 1 : -1, vk++) {
-    /* (a version the call runs ahead of takes no copy, and none past the
-       first it does not: the call picks that one, or none) */
-    if (ord && ord[vk] == PROG_AFTER) continue;
-    if (ord && last >= 0) break;
-    if (nt_int(nt, ver, "bx_opaque", 0)) {
-      int mk = nt_new_node(nt, "NilNode");
-      if (mk < 0) break;
-      nt_node_set_int(nt, mk, "bx_opaque", 1);
-      nt_node_set_int(nt, mk, "bx_def", ver);
-      if (ord) nt_node_set_int(nt, mk, "bx_ord", ord[vk] + 10);
-      if (last < 0) {
-        nt_node_set_int(nt, id, "bx_copy", mk);
-        nt_node_set_int(nt, id, "bx_container", bx);
-      }
-      else nt_node_set_int(nt, last, "bx_prev_copy", mk);
-      last = mk;
-      continue;
-    }
-    int cbase = nt->count;
-    int copy = nt_clone_subtree(nt, ver);
-    if (copy < 0) break;
-    if (ord) nt_node_set_int(nt, copy, "bx_ord", ord[vk] + 10);
-    if (ver != gd) nt_node_set_int(nt, copy, "bx_earlier", 1);   /* (a later version follows it) */
-    /* the calls in the copy the clone did not bring a copy for are its
-       sites, the walk reaches them below */
-    nt_node_set_int(nt, copy, "bx_def", ver);
-    nt_node_set_int(nt, copy, "bx_in_copy", in_copy);
-    for (int j = cbase; j < nt->count; j++)
-      if (j != copy && nt_kind(nt, j) == NK_CallNode && nt_int(nt, j, "bx_copy", -1) < 0)
-        nt_node_set_int(nt, j, "bx_in_copy", copy);
-    /* numbered per method in source order, as desugar_builtins numbers its
-       copies, not by the call's node id */
-    char base[224]; snprintf(base, sizeof base, "%s%s", sp_bx_prefix[bx], cn0);
-    int seq = -1, si = 0;
-    for (; si < nseq; si++) if (sp_streq(seq_name[si], base)) { seq = seq_n[si]++; break; }
-    if (seq < 0 && nseq < (int)(sizeof seq_n / sizeof seq_n[0]) && (seq_name[nseq] = sp_xstrdup(base))) {
-      seq = 0; seq_n[nseq++] = 1;
-    }
-    char cn[256];
-    if (seq >= 0) snprintf(cn, sizeof cn, "%s__%d", base, seq);
-    else snprintf(cn, sizeof cn, "%s__n%s", base, comp_node_tag(c, id));   /* past the table: the node id, still unique */
-    nt_node_set_str(nt, copy, "name", cn);
-    nt_pass_flag_set(nt, copy, NT_PF_PRIVATE_HELPER);   /* no Ruby method (comp_scope_is_private_helper) */
-    if (last < 0) {
-      nt_node_set_int(nt, id, "bx_copy", copy);
-      nt_node_set_int(nt, id, "bx_container", bx);
-    }
-    else nt_node_set_int(nt, last, "bx_prev_copy", copy);
-    last = copy;
-    if (nbn >= cap) { cap *= 2; int *g = (int *)realloc(nb, sizeof(int) * (size_t)cap); if (!g) break; nb = g; }
-    nb[nbn++] = copy;
-    }
-    free(ord);
-    if (alt_gd >= 0 && last >= 0) {
-      int cbase = nt->count, cp = nt_clone_subtree(nt, alt_gd);
-      if (cp < 0) continue;
-      nt_node_set_int(nt, cp, "bx_def", alt_gd);
-      nt_node_set_int(nt, cp, "bx_in_copy", in_copy);
-      for (int j = cbase; j < nt->count; j++)
-        if (j != cp && nt_kind(nt, j) == NK_CallNode && nt_int(nt, j, "bx_copy", -1) < 0) nt_node_set_int(nt, j, "bx_in_copy", cp);
-      char cn[256];
-      snprintf(cn, sizeof cn, "%s%s__a%s", sp_bx_prefix[alt_bx], cn0, comp_node_tag(c, id));
-      nt_node_set_str(nt, cp, "name", cn);
-      nt_pass_flag_set(nt, cp, NT_PF_PRIVATE_HELPER);
-      nt_node_set_int(nt, id, "bx_cmp_alt", cp);
-      nt_node_set_int(nt, id, "bx_alt_bx", alt_bx);
-      if (nbn >= cap) { cap *= 2; int *g = (int *)realloc(nb, sizeof(int) * (size_t)cap); if (!g) break; nb = g; }
-      nb[nbn++] = cp;
-    }
-  }
-  free(first); free(site_closure);
-  free((void *)A.placed); free((void *)A.pos); free(A.file); free(A.fld);
+  bx_instantiate_call_sites(c, &A, &T, n0, &nb, &nbn, &cap);
+  bx_free_anchor(&A);
   nt_node_set_arr(nt, top, "body", nb, nbn);
-  for (int bx = 0; bx < SP_BX_N; bx++) {
-    int n = sp_builtin_extra_names_n(bx);
-    for (int i = 0; i < n; i++) if (gdef[bx] && gdef[bx][i] >= 0) bx_blank_versions(nt, gdef[bx][i]);
-    free(gdef[bx]);
-    for (int i = 0; i < odef_n[bx]; i++) {
-      if (odef_def[bx][i] >= 0) bx_blank_versions(nt, odef_def[bx][i]);
-      free(odef_name[bx][i]);
-    }
-    free(odef_name[bx]); free(odef_def[bx]);
-  }
+  bx_tables_free(nt, &T, 1);
   comp_grow_node_arrays(c);
   free(nb);
   return 1;

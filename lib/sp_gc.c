@@ -1443,8 +1443,20 @@ static sp_ivt_ent *sp_ivt; static int sp_ivt_cap;   /* and sp_ivt_n, declared ab
 static int *sp_ivt_ix; static int sp_ivt_icap;   /* entry index + 1; 0 empty; icap a power of two */
 #ifdef SP_THREADS
 static pthread_mutex_t sp_ivt_lock = PTHREAD_MUTEX_INITIALIZER;
-#define SP_IVT_LOCK() sp_mutex_rt_lock(&sp_ivt_lock)
+/* Room for the frames under it, as sp_ivtbl_tables_lock has below: a stack
+   that runs out does so here, before the lock is held. A holder of the
+   tables' lock (SP_IVT_HELD) has that room already. */
+#define SP_IVT_HELD 0x10000
+static SP_NOINLINE SP_NO_CANARY void sp_ivt_room(void) {
+  char room[1024];
+  __asm__ volatile("" : : "r"(room) : "memory");
+  *(volatile char *)room = 0;
+}
+#define SP_IVT_LOCK() do { if (sp_sig_fault_unsafe < SP_IVT_HELD) sp_ivt_room(); sp_mutex_rt_lock(&sp_ivt_lock); } while (0)
 #define SP_IVT_UNLOCK() sp_mutex_rt_unlock(&sp_ivt_lock)
+extern int (*sp_stack_headroom_low_fn)(void);   /* lib/sp_slab.c, set by sp_fiber_fault_arm */
+extern void (*sp_stack_too_deep_fn)(void);
+#define SP_IVT_STACK_LOW() SP_UNLIKELY(sp_stack_headroom_low_fn && sp_stack_headroom_low_fn())
 #else
 #define SP_IVT_LOCK() ((void)0)
 #define SP_IVT_UNLOCK() ((void)0)
@@ -1483,13 +1495,24 @@ int64_t (*sp_bivar_nstatic_fn)(const void *p, int cls_id) = NULL;
 static pthread_mutex_t sp_ivt_tables_mu = PTHREAD_MUTEX_INITIALIZER;
 extern void sp_native_enter(void);
 extern void sp_native_leave(void);
-void sp_ivtbl_tables_lock(void) {
-  if (pthread_mutex_trylock(&sp_ivt_tables_mu) == 0) { sp_sig_fault_unsafe++; return; }
+/* A stack that runs out raises by a jump, which would leave the lock held.
+   A holder's frames that do not allocate are smaller than the room here, so
+   an overflow comes in the call that takes the lock. What allocates raises
+   from a call (sp_stack_too_deep, sp_raise_cls), and the raise gives the
+   lock up: a holder is known by SP_IVT_HELD in its sp_sig_fault_unsafe. */
+SP_NO_CANARY void sp_ivtbl_tables_lock(void) {
+  char room[3072];
+  __asm__ volatile("" : : "r"(room) : "memory");   /* (keeps the room in the frame) */
+  *(volatile char *)room = 0;   /* (its far end: a stack without the room faults here, less than a page past the frames above) */
+  if (pthread_mutex_trylock(&sp_ivt_tables_mu) == 0) { sp_sig_fault_unsafe += SP_IVT_HELD; return; }
+  if (SP_IVT_STACK_LOW()) sp_stack_too_deep_fn();   /* (a wait has frames of its own) */
   sp_native_enter();
   sp_mutex_rt_lock(&sp_ivt_tables_mu);
   sp_native_leave();
+  sp_sig_fault_unsafe += SP_IVT_HELD - 1;
 }
-void sp_ivtbl_tables_unlock(void) { sp_mutex_rt_unlock(&sp_ivt_tables_mu); }
+void sp_ivtbl_tables_unlock(void) { pthread_mutex_unlock(&sp_ivt_tables_mu); sp_sig_fault_unsafe -= SP_IVT_HELD; }
+void sp_ivtbl_tables_abandon(void) { if (sp_sig_fault_unsafe >= SP_IVT_HELD) sp_ivtbl_tables_unlock(); }
 #else
 void sp_ivtbl_tables_lock(void) {}
 void sp_ivtbl_tables_unlock(void) {}
@@ -1509,6 +1532,13 @@ static sp_ivt_ent *sp_ivt_entry(const void *obj) {
     int s = sp_ivt_slot(obj);
     if (sp_ivt_ix[s]) return &sp_ivt[sp_ivt_ix[s] - 1];
   }
+#ifdef SP_THREADS
+  /* (raised ahead of the malloc of a growth, with the lock given up) */
+  if ((sp_ivt_n == sp_ivt_cap || (size_t)(sp_ivt_n + 1) * 2 > (size_t)sp_ivt_icap) && SP_IVT_STACK_LOW()) {
+    SP_IVT_UNLOCK();
+    sp_stack_too_deep_fn();
+  }
+#endif
   if (sp_ivt_n == sp_ivt_cap) {
     sp_ivt_cap = sp_ivt_cap ? sp_ivt_cap * 2 : 16;
     sp_ivt = (sp_ivt_ent *)realloc(sp_ivt, sizeof(sp_ivt_ent) * (size_t)sp_ivt_cap);

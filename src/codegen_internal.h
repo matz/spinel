@@ -226,7 +226,7 @@ int masgn_value_changes(Compiler *c, int mw, int part);
 /* The kind of element i of multiple assignment mw's literal right side, a
    new typed Array its target holds as the general Array, which is built
    as one where it is made, so the target and the assignment's value hold
-   one Array: an Array its target's box keeps so (box_lift_marked), or one
+   one Array: an Array its target's box keeps so (repr_array_box_lift), or one
    a general Array target converts (CF_ARRAY_WIDEN). TY_UNKNOWN for any
    other element. */
 TyKind masgn_el_lift_from(Compiler *c, int mw, int i);
@@ -1838,11 +1838,7 @@ void emit_boxed_repr(Compiler *c, Repr source, const char *expr, Buf *b);
 /* The test that boxed value _t<tv> has a freeze of its own ahead of a reopened Object#freeze: the runtime's
    sp_poly_freeze_own_p, or an object of a program class under Module (codegen_poly_plan.c) */
 void emit_freeze_own_test(Compiler *c, int tv, Buf *b);
-/* Did the analysis mark `node`, a new Array of Integers, Floats or Strings
-   of kind t, one its holder keeps as the general Array (box_lift_arr: a
-   box, a Struct member's `super` argument, a general Array slot)? */
-int box_lift_marked(Compiler *c, int node, TyKind t);
-/* The new Array of kind t `node` builds (box_lift_marked's kinds), as the
+/* The new Array of kind t `node` builds (repr_array_box_lift's kinds), as the
    general Array; a nil (`s&.bytes`) stays NULL. */
 void emit_array_lifted(Compiler *c, int node, TyKind t, Buf *b);
 /* ...of the typed Array of kind t the plain text src (a temp) holds */
@@ -2519,7 +2515,6 @@ void emit_index_after_frozen(Compiler *c, int arg, int t, TyKind rt, int always,
 /* Is arg an index that converts, and so may raise or run a #to_int: anything
    but a plain Integer (codegen_call.c) */
 int poly_index_converts(Compiler *c, int node);
-const char *array_to_poly_fn(TyKind t);
 void emit_fresh_lift_recv(Compiler *c, int recv, Buf *b);
 int call_unanswered_boxed(Compiler *c, int id);
 int call_never_returns(Compiler *c, int id);

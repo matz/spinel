@@ -396,6 +396,15 @@ const char *repr_coerce_form_name(int form);
 /* Runtime helper converting a fresh primitive typed Array (TY_INT_ARRAY /
    TY_FLOAT_ARRAY / TY_STR_ARRAY) to sp_PolyArray *, or NULL for other kinds. */
 const char *repr_array_widen_fn(TyKind from);
+/* Did the analysis mark `node`, a fresh typed Array of kind `t`
+   (`TY_INT_ARRAY` / `TY_FLOAT_ARRAY` / `TY_STR_ARRAY`), as one its holder
+   keeps widened to the general `PolyArray` (`box_lift_arr`)? */
+int repr_array_box_lift(const Compiler *c, int node, TyKind t);
+/* Runtime conversion helper from a typed Array (`Int`/`Float`/`Str`) to a
+   general `PolyArray` (NULL for other kinds). When `str_handles` is nonzero,
+   `TY_STR_ARRAY` uses `sp_StrArray_to_poly_handles`; otherwise
+   `sp_StrArray_to_poly_fmt`. */
+const char *repr_array_to_poly_fn(TyKind t, int str_handles);
 
 /* Can this local hold a String, directly or through a container, box or
    native binding? Check repr_of_slot(...).handle for the slot ABI. */

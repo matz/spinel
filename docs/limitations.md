@@ -1250,6 +1250,18 @@ raises NameError as CRuby does, worded "private constant
 Set::RecursionGuard referenced" where CRuby's says "uninitialized constant".
 `Set.constants` still differs from CRuby's, which lists `CoreSet`.
 
+#### `alias_method` with computed names
+
+`alias_method` on `self` in a class method that a class body calls with
+literal arguments may build both names from them
+(`alias_method "#{name}_without_log", name`), in a loop over the arguments
+too. The method it renames must be there for certain: made earlier by the
+same call, defined before the call in the class or a superclass, or one that
+every object has. A method that may be missing or that is defined under a
+condition, a call under a condition or whose value is read, a class with a
+`method_added` hook, a reopened builtin class and a `Struct.new(...) do`
+block are refused.
+
 #### A `nil` read out of an Integer container
 
 A missing key on an Integer-valued Hash, or an out-of-range index on an

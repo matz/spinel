@@ -1522,6 +1522,26 @@ static int ct_exec_call(const NodeTable *nt, CtEnv *e, int call) {
     f->nattrs = n;
     return 1;
   }
+  /* self's alias_method, by names the frame computes */
+  if (e->self_macro && name && argc == 2 && blk < 0 && !strcmp(name, "alias_method") && ct_self_core(nt, e, call, name)) {
+    char **v = sp_xcalloc(2, sizeof *v);
+    int ok = 1;
+    for (int i = 0; i < 2 && ok; i++) {
+      Mv mn;
+      ok = ct_value(nt, e, av[i], &mn) && (mn.k == MV_SYM || mn.k == MV_STR) && mn.s[0];
+      if (ok) v[i] = ct_strdup(mn.s);
+    }
+    if (!ok) {
+      for (int i = 0; i < 2; i++) free(v[i]);
+      free(v);
+      return 0;
+    }
+    CtFx *f = ct_fx(e, CT_FX_ATTR, call);
+    f->name = ct_strdup(name);
+    f->attrs = v;
+    f->nattrs = 2;
+    return 1;
+  }
   /* self's body's code, as text the frame computes; the caller parses it
      with the call's file and line */
   if (e->self_macro && name && argc >= 1 && argc <= 3 && blk < 0 && is_class_eval_text_name(name) &&

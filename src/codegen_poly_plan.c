@@ -4884,23 +4884,24 @@ static int emit_poly_plan_default_n(Compiler *c, int id, const char *name, int k
    dig, values_at, merge, `[]` and fetch). */
 /* The raise of a dispatch's default no arm took (the receiver in _t<tv>): NoMethodError for the name. For the
    method_missing a call was split into (cls_value_raise_name), on a value whose class has none, the miss of the
-   call as written, its name and its arguments past the name's, as CRuby's BasicObject#method_missing gives it. */
+   call as written, its name and its arguments past the name's, as CRuby's BasicObject#method_missing gives it. The error
+   keeps the arguments where each has a temp of its own (no splat, keywords or block argument). */
 static void emit_poly_miss_raise(Compiler *c, int id, const char *name, const PolyTemps *T, int tv, Buf *b) {
   const char *wn = cls_value_raise_name(c->nt, id, name);
-  int argc = T->argc;
-  if (wn == name || argc < 1 || T->pos_argc != argc || !T->atmp || !T->atmp_ty ||
+  int argc = T->argc, from = wn != name;
+  if (argc < 1 || T->pos_argc != argc || !T->atmp || !T->atmp_ty ||
       nt_argv_has(c->nt, T->argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)) {
     buf_printf(b, " sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", c_lit_text(name), tv);
     return;
   }
-  buf_printf(b, " sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", _t%d, %d, (sp_RbVal[]){", c_lit_text(wn), tv, argc - 1);
-  for (int a = 1; a < argc; a++) {
+  buf_printf(b, " sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", _t%d, %d, (sp_RbVal[]){", c_lit_text(wn), tv, argc - from);
+  for (int a = from; a < argc; a++) {
     char tn[24]; snprintf(tn, sizeof tn, "_t%d", T->atmp[a]);
-    if (a > 1) buf_puts(b, ", ");
+    if (a > from) buf_puts(b, ", ");
     if (T->atmp_ty[a] == TY_POLY) buf_puts(b, tn);
     else emit_poly_temp_boxed(c, T, a, tn, b);
   }
-  if (argc == 1) buf_puts(b, "sp_box_nil()");
+  if (argc == from) buf_puts(b, "sp_box_nil()");
   buf_puts(b, "})); break;");
 }
 /* The same raise, for the class-value switch's default of call id (emit_poly_cls_value_prearm): the receiver in

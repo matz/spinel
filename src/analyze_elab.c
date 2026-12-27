@@ -25897,7 +25897,9 @@ int lr_may_load(Compiler *c, int id, int stop, int cls, int depth) {
   if (k == NK_DefNode || k == NK_AliasMethodNode || nm) {
     int added = k != NK_CallNode;
     for (int j = 0; nm && adds[j] && !added; j++) added = sp_streq(nm, adds[j]);
-    if (added && (lr_own_def_may_answer(c, "method_added", cls) || lr_own_def_may_answer(c, "singleton_method_added", cls))) return 1;
+    /* (`def Other.m` and `Other.attr_reader` fire Other's) */
+    int on = k == NK_AliasMethodNode ? -1 : nt_ref(nt, id, "receiver"), hc = on < 0 || nt_kind(nt, on) == NK_SelfNode ? cls : -1;
+    if (added && (lr_own_def_may_answer(c, "method_added", hc) || lr_own_def_may_answer(c, "singleton_method_added", hc))) return 1;
   }
   if (depth > 0 && nt_is_class_or_mod_kind(k)) cls = elab_header_class(c, id, NULL, NULL);
   else if (k == NK_SingletonClassNode && nt_kind(nt, nt_ref(nt, id, "expression")) != NK_SelfNode) cls = -1;
@@ -25908,7 +25910,7 @@ int lr_may_load(Compiler *c, int id, int stop, int cls, int depth) {
   if (k == NK_CallNode && (!nm || lr_own_def_may_answer(c, nm, lr_plain_literal(nt, nt_ref(nt, id, "receiver")) ? LR_ON_LITERAL : -1)))
     return 1;
   /* (a lambda's body, as ->'s, runs where it is called) */
-  if (nm && nt_ref(nt, id, "receiver") < 0 && (sp_streq(nm, "lambda") || sp_streq(nm, "proc")) &&
+  if (nm && nt_ref(nt, id, "receiver") < 0 && nt_ref(nt, id, "arguments") < 0 && (sp_streq(nm, "lambda") || sp_streq(nm, "proc")) &&
       nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode) return 0;
   for (int j = 0; nm && by_name[j]; j++) if (sp_streq(nm, by_name[j])) return 1;
   /* (what a `new`, a mixin or a superclass calls: a `new` may be Class's, of a superclass) */

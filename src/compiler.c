@@ -9208,7 +9208,9 @@ const char *comp_super_name(Compiler *c, int parent, const Scope *s) {
      grandparent's and skipped a parent that overrides without yielding
      (CodeRabbit on #4996). */
   int bm = call_target(c, -1, parent, base, CT_REACH | (s->is_cmethod ? CT_CMETHOD : 0), NULL);
-  return bm >= 0 && c->scopes[bm].pf_clone ? name : base;
+  /* (one that calls itself was made a function that takes the block after its clone was made, which is not written
+     then: is_lowered_yield) */
+  return bm >= 0 && c->scopes[bm].pf_clone && !c->scopes[bm].is_lowered_yield ? name : base;
 }
 
 /* The sp_poly_enum_proc op for a block-carrying Enumerable name, or NULL.

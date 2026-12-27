@@ -52033,6 +52033,12 @@ static void psb_collect_local(Compiler *c, int node, int elems, PsbSyms *s, int 
       for (int i = 0; i < np; i++) psb_collect(c, recvs[i], 1, s, depth + 1);
       if (recvs != rbuf) free(recvs);
     } }
+  /* ...and so does a for's variable: `for s in syms; m(&s); end` */
+  NT_FOREACH_KIND(nt, NK_ForNode, f) {
+    int ix = nt_ref(nt, f, "index");
+    if (nt_kind(nt, ix) == NK_LocalVariableTargetNode && sp_streq(nt_str(nt, ix, "name"), vn) && psb_node_scope(c, f) == si)
+      psb_collect(c, nt_ref(nt, f, "collection"), 1, s, depth + 1);
+  }
   psb_param_args(c, node, vn, elems, s, depth);
 }
 /* ...the global or class variable `name`: what every write of the name gives it */

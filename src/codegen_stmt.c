@@ -2413,6 +2413,7 @@ void emit_assign(Compiler *c, int id, Buf *b, int indent) {
     buf_puts(b, ";\n");
     return;
   }
+  emit_symbol_bind_cell_fresh(c, lv, nm, b, indent);
   /* `x = y = nil`: emit the inner writes as their own statements (each target
      renders nil for its own slot type), then write nil here too. */
   {

@@ -36080,7 +36080,9 @@ static void emit_used_helpers(Compiler *c, const Buf *b, const Buf *body, const 
 static void assemble_program(Compiler *c, Buf *b, Buf *body, ProgramHeader *header) {
   Buf hooks = {0};
   emit_late_hooks(c, &hooks);
+  recv_tables_flush();
   emit_used_helpers(c, b, body, &hooks);
+  recv_tables_flush();
   if (header->isa_ext) {
     /* (a class-side Comparable's arm: the runtime's is_a?(Comparable) of a
        class value asks the hook, sp_poly_kind_of_builtin) */
@@ -36109,6 +36111,7 @@ static void assemble_program(Compiler *c, Buf *b, Buf *body, ProgramHeader *head
   emit_program_tail(b, body, &hooks);
   free(hooks.p);
   free(body->p);
+  recv_tables_reset();
   free(g_pbuf.procs.p); free(g_pbuf.proc_protos.p);
   free(g_pbuf.pd_protos.p); free(g_pbuf.pd_defs.p);
   memset(&g_pbuf, 0, sizeof g_pbuf);

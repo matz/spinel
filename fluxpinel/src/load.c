@@ -752,7 +752,7 @@ static SP_NORETURN void fx_raise_syntax(const char *err, const char *path) {
 /* The same for a load, whose path CRuby has whole, with no "." and "..", unless it is a bare name */
 static SP_NORETURN void fx_raise_load_syntax(const char *err, const char *path) {
   SP_GC_ROOT_STR(err);
-  if (fx_path_abs(path) || path[0] == '~' || !strncmp(path, "./", 2) || !strncmp(path, "../", 3)) path = sp_file_expand_path(path, NULL);
+  if (fx_path_abs(path) || path[0] == '~' || fx_path_explicit_rel(path)) path = sp_file_expand_path(path, NULL);
   fx_raise_syntax(err, path);
 }
 
@@ -1398,7 +1398,7 @@ static int fx_load_readable(const char *path) {
    written in it. */
 static const char *fx_load_path_file(const char *path) {
   if (strlen(path) != sp_str_byte_len(path)) sp_raise_cls("ArgumentError", "string contains null byte");
-  if (fx_path_abs(path) || !strncmp(path, "./", 2) || !strncmp(path, "../", 3)) return path;
+  if (fx_path_abs(path) || fx_path_explicit_rel(path)) return path;
   SP_GC_ROOT_STR(path);
   sp_StrArray *lp = fx_load_path();
   size_t len = strlen(path);
@@ -1833,7 +1833,7 @@ static int fx_autoload_provided_in(const char *path, int quiet) {
   path = sp_sprintf("%s", path);   /* (a to_path of $LOAD_PATH can take the autoload away) */
   SP_GC_ROOT_STR(path);
   sp_StrArray *feats = sp_get_loaded_features();
-  if (fx_path_abs(path) || !strncmp(path, "./", 2) || !strncmp(path, "../", 3)) {
+  if (fx_path_abs(path) || fx_path_explicit_rel(path)) {
     size_t n = strlen(path);
     const char *file = n > 3 && !strcmp(path + n - 3, ".rb") ? path : sp_sprintf("%s.rb", path);
     SP_GC_ROOT_STR(file);
@@ -1988,7 +1988,7 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
                                          argv[0].tag == SP_TAG_NIL ? "nil" : sp_poly_class_name(argv[0])));
   const char *arg = sp_poly_recv_s(argv[0], name);
   if (strlen(arg) != sp_str_byte_len(arg)) sp_raise_cls("ArgumentError", "path name contains null byte");
-  if (!rel && !(fx_path_abs(arg) || !strncmp(arg, "./", 2) || !strncmp(arg, "../", 3)))
+  if (!rel && !(fx_path_abs(arg) || fx_path_explicit_rel(arg)))
     *out = fx_require_lib(arg);
   else
     *out = fx_require(n, arg, rel);
@@ -1997,7 +1997,7 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
 
 /* -r lib of the command line: require "lib" before the main program. */
 static void fx_require_option(const char *lib) {
-  if (fx_path_abs(lib) || !strncmp(lib, "./", 2) || !strncmp(lib, "../", 3)) fx_require(NULL, lib, 0);
+  if (fx_path_abs(lib) || fx_path_explicit_rel(lib)) fx_require(NULL, lib, 0);
   else fx_require_lib(lib);
 }
 

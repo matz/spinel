@@ -2863,6 +2863,20 @@ int header_becomes_raise(Compiler *c, int id, const char *cls, const char *msg) 
 /* Does class header id name another superclass than the earlier header that
    surely made its class? Both written as constants, compared by name, as
    check_class_redeclarations compares them. */
+/* Do superclass references a (of header h) and b name the same class (elab_super_refs_same)? -1 also where either
+   is a constant the program writes more than once (`if c then T = S else T = U end`, a write in a loop after the
+   header): one header may then see more than one class. */
+static int super_refs_same(Compiler *c, int h, int a, int b) {
+  const NodeTable *nt = c->nt;
+  const int r[2] = { a, b };
+  for (int i = 0; i < 2; i++) {
+    const char *key = const_key_at(c, r[i]);
+    int n = 0;
+    for (int w = key ? const_writes_head(c, key) : -1; w >= 0 && n < 2; w = const_writes_next(c, w)) n++;
+    if (n > 1) return -1;
+  }
+  return elab_super_refs_same(c, h, a, b);
+}
 static int header_superclass_mismatch(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int pf = elab_header_prior_class(c, id);
@@ -2870,13 +2884,13 @@ static int header_superclass_mismatch(Compiler *c, int id) {
   int sc = nt_ref(nt, id, "superclass"), fs = nt_ref(nt, pf, "superclass");
   if (sc < 0 || fs < 0 || !nt_is_const_ref_kind(nt_kind(nt, sc)) || !nt_is_const_ref_kind(nt_kind(nt, fs))) return 0;
   /* (CRuby compares the classes: `T = S` then `class C < T` over `class C < S` is the same superclass) */
-  int same = elab_super_refs_same(c, id, sc, fs);
+  int same = super_refs_same(c, id, sc, fs);
   if (same >= 0) return !same;
   const char *sn = key_name(c, sc), *fn = key_name(c, fs);
   if (!sn || !fn || sp_streq(sn, fn)) return 0;
   /* (a constant given a value whose class the record does not know there, `X = c ? S : U`, may be the same class:
      the declaration check refuses the program, check_class_redeclarations) */
-  if (cw_first(c, const_key_at(c, sc)) >= 0 || cw_first(c, const_key_at(c, fs)) >= 0) return 0;
+  if (const_writes_head(c, const_key_at(c, sc)) >= 0 || const_writes_head(c, const_key_at(c, fs)) >= 0) return 0;
   return 1;
 }
 
@@ -11335,7 +11349,7 @@ static void check_class_redeclarations(Compiler *c) {
     const char *sn = key_name(c, sc), *fn = key_name(c, fs);
     if (!sn || !fn || sp_streq(sn, fn)) continue;
     /* (two names of one class, `T = S`: the record resolves each where its header stands) */
-    if (elab_super_refs_same(c, id, sc, fs) == 1) continue;
+    if (super_refs_same(c, id, sc, fs) == 1) continue;
     char msg[512];
     snprintf(msg, sizeof msg,
              "superclass mismatch for class %s (%s here, %s at line %d)",

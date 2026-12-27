@@ -5056,8 +5056,10 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
       if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_ND_NUM, -1, TY_UNKNOWN, PC_SAME);
       int ai = poly_num_arm(name, pos_argc);
       Buf ab9; memset(&ab9, 0, sizeof ab9);
+      /* (digits of a base that is or may be a Bignum: the helper that takes it boxed, and answers a poly Array) */
+      int big_base = SP_NUM_ARM[ai].arg_int && (atmp_ty[0] == TY_POLY || atmp_ty[0] == TY_BIGINT) && (ret == TY_POLY || ret == TY_POLY_ARRAY);
       { char an9[32]; snprintf(an9, sizeof an9, "_t%d", atmp[0]);
-        if (SP_NUM_ARM[ai].arg_int) {
+        if (SP_NUM_ARM[ai].arg_int && !big_base) {
           if (atmp_ty[0] == TY_POLY) buf_printf(&ab9, "sp_poly_arg_int_chk_w(_t%d, 1)", atmp[0]);
           else buf_printf(&ab9, "(sp_int)_t%d", atmp[0]);
         }
@@ -5065,7 +5067,7 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
         else emit_poly_temp_boxed(c, T, 0, an9, &ab9); }
       const char *a9 = ab9.p ? ab9.p : "sp_box_nil()";
       Buf bb9; memset(&bb9, 0, sizeof bb9);
-      const char *fn9 = SP_NUM_ARM[ai].fn;
+      const char *fn9 = big_base ? "sp_poly_int_digits_v" : SP_NUM_ARM[ai].fn;
       if (pos_argc > SP_NUM_ARM[ai].min_argc && SP_NUM_ARM[ai].fn2) {
         fn9 = SP_NUM_ARM[ai].fn2;
         char bn9[32]; snprintf(bn9, sizeof bn9, "_t%d", atmp[1]);
@@ -5114,7 +5116,9 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
             else buf_puts(b, gv9);
             break;
           case NPA_INT_ARRAY:
-            if (ret == TY_POLY) emit_boxed_text(c, TY_INT_ARRAY, gv9, b);
+            if (big_base && ret == TY_POLY) emit_boxed_text(c, TY_POLY_ARRAY, gv9, b);
+            else if (big_base) buf_puts(b, gv9);
+            else if (ret == TY_POLY) emit_boxed_text(c, TY_INT_ARRAY, gv9, b);
             else if (ret == TY_POLY_ARRAY) buf_printf(b, "sp_IntArray_to_poly(%s)", gv9);
             else buf_puts(b, gv9);
             break;

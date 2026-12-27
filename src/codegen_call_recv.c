@@ -20641,6 +20641,11 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
             if (rt_boxed) buf_puts(b, ")");
           }
           else if (arm->flag == 3) {
+            if (rt != TY_INT_ARRAY && argc == 1 && (repr_of(c, argv[0]).big || repr_of(c, argv[0]).kind == RK_BOXED)) {
+              if (rt_boxed) buf_puts(b, "sp_box_poly_array(");
+              buf_puts(b, "sp_poly_int_digits_v("); emit_boxed(c, recv, b); buf_puts(b, ", "); emit_boxed(c, argv[0], b); buf_puts(b, rt_boxed ? "))" : ")");
+              return 1;
+            }
             if (rt_boxed) buf_puts(b, "sp_box_int_array(");
             else if (rt == TY_POLY_ARRAY) buf_puts(b, "sp_IntArray_to_poly(");
             buf_puts(b, "sp_poly_int_digits("); emit_boxed(c, recv, b); buf_puts(b, ", ");

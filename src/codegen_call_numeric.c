@@ -547,9 +547,10 @@ int emit_op_int_digits(Compiler *c, const BopCtx *x, Buf *b) {
   if (argc != 1) return 0;
   const char *r = x->rtext;
   if (repr_of(c, argv[0]).big) {
-    int tdb = ++g_tmp;
-    buf_printf(b, "({ (void)("); emit_expr_for_effect(c, argv[0], b);
-    buf_printf(b, "); if ((%s) < 0) sp_raise_cls(\"Math::DomainError\", \"out of domain\");", r);
+    int tdb = ++g_tmp, tbb = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", tbb); emit_boxed(c, argv[0], b);
+    buf_printf(b, "; if ((%s) < 0) sp_raise_cls(\"Math::DomainError\", \"out of domain\");", r);
+    buf_printf(b, " if (sp_bigint_sign((sp_Bigint *)_t%d.v.p) < 0) sp_raise_cls(\"ArgumentError\", \"negative radix\");", tbb);
     buf_puts(b, " "); emit_root_new(b, "sp_IntArray", tdb, "");
     buf_printf(b, " sp_IntArray_push(_t%d, %s); _t%d; })", tdb, r, tdb);
   } else {
@@ -1166,6 +1167,12 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       /* digits: kept only for the poly "face table" re-entry, not reached by
          any static concrete call site any more -- see emit_op_int_digits above
          and desugar_builtin_scalar_calls. */
+      if (argc == 1 && repr_as_ty(c, id) != TY_INT_ARRAY && (repr_of(c, argv[0]).big || repr_of(c, argv[0]).kind == RK_BOXED)) {
+        int boxed = repr_of(c, id).kind == RK_BOXED;
+        buf_printf(b, "%ssp_poly_int_digits_v(sp_box_bigint(%s), ", boxed ? "sp_box_poly_array(" : "", r);
+        emit_boxed(c, argv[0], b); buf_puts(b, boxed ? "))" : ")");
+        break;
+      }
       int td = ++g_tmp, tb2 = ++g_tmp, tn2 = ++g_tmp, ti2 = ++g_tmp, tr2 = ++g_tmp;
       buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_int _t%d = ", tr2, r, tr2, tb2);
       if (argc == 1) emit_int_expr(c, argv[0], b); else buf_puts(b, "10");

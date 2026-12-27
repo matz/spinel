@@ -11397,9 +11397,17 @@ static int iwt_collect_non_prior_reads(Compiler *c, const NodeTable *nt, int nod
   return 1;
 }
 
-static void iwt_ensure_caches(Compiler *c, int total_nlocals, uint64_t sc_flags_sig, int *out_has_tramp) {
+static void iwt_append_writes(const NodeTable *nt, int from) {
+  for (int id = from; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k != NK_MatchWriteNode && !nt_is_lvar_only_write_kind(k)) continue;
+    SP_VEC_ENSURE(g_iwt_cache.ids, g_iwt_cache.cap, g_iwt_cache.n + 1, 256);
+    g_iwt_cache.ids[g_iwt_cache.n++] = id;
+  }
+}
+
+static void iwt_refresh_node_caches(Compiler *c, unsigned long net_edits, int *out_has_tramp) {
   const NodeTable *nt = c->nt;
-  unsigned long net_edits = an_nt_net_edits(nt);
   if (g_iwt_fb.nt != nt || !nt_stamp_holds(nt, g_iwt_fb.st, 0) ||
       g_iwt_fb.count != nt->count || g_iwt_fb.net_edits != net_edits) {
     free(g_iwt_fb.blocks);
@@ -11416,28 +11424,13 @@ static void iwt_ensure_caches(Compiler *c, int total_nlocals, uint64_t sc_flags_
   }
   if (g_iwt_cache.nt != nt || !nt_stamp_holds(nt, g_iwt_cache.st, 1) || nt->count < g_iwt_cache.count) {
     g_iwt_cache.n = 0;
-    for (int id = 0; id < nt->count; id++) {
-      NodeKind k = nt_kind(nt, id);
-      if (k != NK_MatchWriteNode && k != NK_LocalVariableWriteNode &&
-          k != NK_LocalVariableOperatorWriteNode && k != NK_LocalVariableOrWriteNode &&
-          k != NK_LocalVariableAndWriteNode) continue;
-      SP_VEC_ENSURE(g_iwt_cache.ids, g_iwt_cache.cap, g_iwt_cache.n + 1, 256);
-      g_iwt_cache.ids[g_iwt_cache.n++] = id;
-    }
+    iwt_append_writes(nt, 0);
     iwt_order_inner_first(nt, g_iwt_cache.ids, g_iwt_cache.n);
     g_iwt_cache.nt = nt;
     g_iwt_cache.st = nt_stamp(nt);
     g_iwt_cache.count = nt->count;
-  }
-  else if (nt->count > g_iwt_cache.count) {
-    for (int id = g_iwt_cache.count; id < nt->count; id++) {
-      NodeKind k = nt_kind(nt, id);
-      if (k != NK_MatchWriteNode && k != NK_LocalVariableWriteNode &&
-          k != NK_LocalVariableOperatorWriteNode && k != NK_LocalVariableOrWriteNode &&
-          k != NK_LocalVariableAndWriteNode) continue;
-      SP_VEC_ENSURE(g_iwt_cache.ids, g_iwt_cache.cap, g_iwt_cache.n + 1, 256);
-      g_iwt_cache.ids[g_iwt_cache.n++] = id;
-    }
+  } else if (nt->count > g_iwt_cache.count) {
+    iwt_append_writes(nt, g_iwt_cache.count);
     g_iwt_cache.st = nt_stamp(nt);
     g_iwt_cache.count = nt->count;
   }
@@ -11462,8 +11455,7 @@ static void iwt_ensure_caches(Compiler *c, int total_nlocals, uint64_t sc_flags_
       if (vk == NK_ParenthesesNode || vk == NK_BeginNode || vk == NK_IfNode ||
           vk == NK_UnlessNode || vk == NK_CaseNode) {
         keep = subtree_writes_any_local(nt, val_id);
-      }
-      else if (vk == NK_CallNode) {
+      } else if (vk == NK_CallNode) {
         int blk = nt_ref(nt, val_id, "block");
         const char *vnm = blk >= 0 ? nt_str(nt, val_id, "name") : NULL;
         if (blk >= 0 && vnm && nt_ref(nt, val_id, "receiver") >= 0) {
@@ -11479,8 +11471,7 @@ static void iwt_ensure_caches(Compiler *c, int total_nlocals, uint64_t sc_flags_
     g_iwt2_cache.count = nt->count;
     g_iwt2_cache.edits = nt->edits;
     g_iwt2_cache.has_tramp = has_any_tramp;
-  }
-  else if (nt->count > g_iwt2_cache.count) {
+  } else if (nt->count > g_iwt2_cache.count) {
     g_iwt2_cache.st = nt_stamp(nt);
     g_iwt2_cache.count = nt->count;
     g_iwt2_cache.edits = nt->edits;
@@ -11506,36 +11497,26 @@ static void iwt_ensure_caches(Compiler *c, int total_nlocals, uint64_t sc_flags_
     g_iwt_lcase.st = nt_stamp(nt);
     g_iwt_lcase.count = nt->count;
     g_iwt_lcase.edits = nt->edits;
-  }
-  else if (nt->count > g_iwt_lcase.count) {
+  } else if (nt->count > g_iwt_lcase.count) {
     g_iwt_lcase.st = nt_stamp(nt);
     g_iwt_lcase.count = nt->count;
     g_iwt_lcase.edits = nt->edits;
   }
+}
 
-  int ns = c->nscopes;
-  unsigned sidx_gen = comp_scope_index_gen(), loc_gen = comp_locals_gen();
-  int bi_ready = bi_memo_mark_scopes(c, NULL, 0);
-  if (g_iwt_idx.c == c && g_iwt_idx.nt == nt && nt_stamp_holds(nt, g_iwt_idx.st, 0) &&
-      g_iwt_idx.net_edits == net_edits && g_iwt_idx.sc_flags_sig == sc_flags_sig &&
-      g_iwt_idx.count == nt->count &&
-      g_iwt_idx.nscopes == ns && g_iwt_idx.nlocals == total_nlocals &&
-      g_iwt_idx.scope_edit_gen == c->scope_edit_gen && g_iwt_idx.scope_idx_gen == sidx_gen &&
-      g_iwt_idx.nscope_rewrites == c->nscope_rewrites && g_iwt_idx.locals_gen == loc_gen &&
-      g_iwt_idx.has_tramp == has_any_tramp && g_iwt_idx.bi_ready == bi_ready)
-    return;
+/* Convert per-scope counts in cursor[0..ns) into CSR offsets off[0..ns]
+   and reset cursor[s] = off[s] for the scatter pass. */
+static void iwt_csr_prefix_sum(int *off, int *cursor, int ns) {
+  off[0] = 0;
+  for (int s = 0; s < ns; s++) off[s + 1] = off[s] + cursor[s];
+  for (int s = 0; s < ns; s++) cursor[s] = off[s];
+}
 
-  if (ns + 1 > g_iwt_idx.sc_cap) {
-    int ncap = ns + 1;
-    g_iwt_idx.isol = sp_xrealloc(g_iwt_idx.isol, (size_t)ncap);
-    g_iwt_idx.acyclic = sp_xrealloc(g_iwt_idx.acyclic, (size_t)ncap);
-    g_iwt_idx.sc_w_off = sp_xrealloc(g_iwt_idx.sc_w_off, sizeof(int) * (size_t)ncap);
-    g_iwt_idx.sc_iwt2_off = sp_xrealloc(g_iwt_idx.sc_iwt2_off, sizeof(int) * (size_t)ncap);
-    g_iwt_idx.sc_rw_off = sp_xrealloc(g_iwt_idx.sc_rw_off, sizeof(int) * (size_t)ncap);
-    g_iwt_idx.du_off = sp_xrealloc(g_iwt_idx.du_off, sizeof(int) * (size_t)ncap);
-    g_iwt_idx.sc_cap = ncap;
-  }
-  unsigned char *isol = g_iwt_idx.isol;
+/* Initialize isol[0..ns) and clear scopes touched by MultiWrite, CaseMatch,
+   iwt_lcase, or LocalVariableTargetNode; iwt2_cache writes stay per-scope
+   inside Phase 1A. */
+static void iwt_mark_non_isolated_scopes(Compiler *c, int ns, int bi_ready, unsigned char *isol) {
+  const NodeTable *nt = c->nt;
   for (int s = 0; s < ns; s++) {
     const Scope *sc = &c->scopes[s];
     int ok = bi_ready && !sc->has_env_child && sc->env_host <= 0 &&
@@ -11546,8 +11527,6 @@ static void iwt_ensure_caches(Compiler *c, int total_nlocals, uint64_t sc_flags_
   }
   if (bi_ready) bi_memo_mark_scopes(c, isol, ns);
 
-  /* Mark scopes touched by MultiWrite, CaseMatch, iwt_lcase, or LocalVariableTargetNode
-     as non-isolated; iwt2_cache writes stay per-scope inside Phase 1A. */
   NT_FOREACH_KIND(nt, NK_MultiWriteNode, id) {
     Scope *ws = comp_scope_of(c, id);
     if (ws) isol[ws - c->scopes] = 0;
@@ -11593,9 +11572,12 @@ static void iwt_ensure_caches(Compiler *c, int total_nlocals, uint64_t sc_flags_
         }
     }
   }
+}
 
-  /* Index all du_read_maybe_unset candidate reads by lv->owner (do not filter
-     on mutable is_param/is_block_param/rbs_seeded here; runtime checks them). */
+/* Index all du_read_maybe_unset candidate reads by lv->owner (do not filter
+   on mutable is_param/is_block_param/rbs_seeded here; runtime checks them). */
+static void iwt_index_du_reads(Compiler *c, int ns) {
+  const NodeTable *nt = c->nt;
   static const NodeKind du_rk[] = { NK_LocalVariableReadNode, NK_LocalVariableAndWriteNode,
                                     NK_LocalVariableOperatorWriteNode };
   int *du_cnt = sp_xcalloc((size_t)(ns > 0 ? ns : 1), sizeof(int));
@@ -11620,13 +11602,11 @@ static void iwt_ensure_caches(Compiler *c, int total_nlocals, uint64_t sc_flags_
         du_tot++;
       }
     }
-  g_iwt_idx.du_off[0] = 0;
-  for (int s = 0; s < ns; s++) g_iwt_idx.du_off[s + 1] = g_iwt_idx.du_off[s] + du_cnt[s];
+  iwt_csr_prefix_sum(g_iwt_idx.du_off, du_cnt, ns);
   if (du_tot > g_iwt_idx.du_cap) {
     g_iwt_idx.du_reads = sp_xrealloc(g_iwt_idx.du_reads, sizeof(IwtScWrite) * (size_t)(du_tot > 0 ? du_tot : 1));
     g_iwt_idx.du_cap = du_tot;
   }
-  for (int s = 0; s < ns; s++) du_cnt[s] = g_iwt_idx.du_off[s];
   for (int i = 0; i < du_tot; i++) {
     int pos = du_cnt[du_tmp[i].owner]++;
     g_iwt_idx.du_reads[pos].id = du_tmp[i].id;
@@ -11634,12 +11614,14 @@ static void iwt_ensure_caches(Compiler *c, int total_nlocals, uint64_t sc_flags_
   }
   free(du_tmp);
   free(du_cnt);
+}
 
-  /* Resolve g_iwt_cache writes once: check cross-scope writes & collect hread. */
+/* Resolve g_iwt_cache writes once (cross-scope isolation + hread) and collect
+   infer_write_reads_widened edges in exact NK_LocalVariableWriteNode order. */
+static void iwt_resolve_writes_and_rw(Compiler *c, int ns, unsigned char *isol,
+                                      int *w_sc, int *w_own, int *w_li) {
+  const NodeTable *nt = c->nt;
   int ncw = g_iwt_cache.n;
-  int *w_sc = sp_xmalloc(sizeof(int) * (size_t)(ncw > 0 ? ncw : 1));
-  int *w_own = sp_xmalloc(sizeof(int) * (size_t)(ncw > 0 ? ncw : 1));
-  int *w_li = sp_xmalloc(sizeof(int) * (size_t)(ncw > 0 ? ncw : 1));
   g_iwt_idx.hread_n = 0;
   for (int wi = 0; wi < ncw; wi++) {
     int id = g_iwt_cache.ids[wi];
@@ -11670,8 +11652,7 @@ static void iwt_ensure_caches(Compiler *c, int total_nlocals, uint64_t sc_flags_
         if (wsi >= 0 && wsi < ns) isol[wsi] = 0;
         isol[lv->owner] = 0;
       }
-    }
-    else if (wsi >= 0 && wsi < ns) {
+    } else if (wsi >= 0 && wsi < ns) {
       isol[wsi] = 0;
     }
     if (k == NK_LocalVariableWriteNode && lv && lv->owner >= 0 && lv->owner < ns) {
@@ -11692,7 +11673,6 @@ static void iwt_ensure_caches(Compiler *c, int total_nlocals, uint64_t sc_flags_
     }
   }
 
-  /* Collect infer_write_reads_widened edges once (in exact NK_LocalVariableWriteNode order). */
   g_iwt_idx.rw_n = 0;
   int nlw = 0;
   const int *lws = nt_nodes_of_kind(nt, NK_LocalVariableWriteNode, &nlw);
@@ -11714,19 +11694,24 @@ static void iwt_ensure_caches(Compiler *c, int total_nlocals, uint64_t sc_flags_
     e->dst_sc = dst_sc; e->dst_li = (int)(lv - c->scopes[dst_sc].locals);
     e->src_sc = src_sc; e->src_li = (int)(rl - c->scopes[src_sc].locals);
   }
+}
 
-  /* Partition writes into isolated per-scope CSR and coupled flat array. */
+/* Partition writes, iwt2_cache, and rw edges into isolated per-scope CSRs
+   and coupled flat arrays, and demote empty isolated scopes. Returns iso_w_tot. */
+static int iwt_partition_scope_csr(Compiler *c, int ns, unsigned char *isol,
+                                   const int *w_sc, const int *w_own, const int *w_li) {
+  const NodeTable *nt = c->nt;
+  int ncw = g_iwt_cache.n;
   int *sc_cnt = sp_xcalloc((size_t)(ns > 0 ? ns : 1), sizeof(int));
+
   int iso_w_tot = 0, coup_w_tot = 0;
   for (int wi = 0; wi < ncw; wi++) {
-    int id = g_iwt_cache.ids[wi];
-    if (nt_kind(nt, id) == NK_NONE) continue;
+    if (nt_kind(nt, g_iwt_cache.ids[wi]) == NK_NONE) continue;
     int s = w_sc[wi];
     if (s >= 0 && s < ns && isol[s] && w_li[wi] >= 0) { sc_cnt[s]++; iso_w_tot++; }
     else coup_w_tot++;
   }
-  g_iwt_idx.sc_w_off[0] = 0;
-  for (int s = 0; s < ns; s++) g_iwt_idx.sc_w_off[s + 1] = g_iwt_idx.sc_w_off[s] + sc_cnt[s];
+  iwt_csr_prefix_sum(g_iwt_idx.sc_w_off, sc_cnt, ns);
   if (iso_w_tot > g_iwt_idx.sc_w_cap) {
     g_iwt_idx.sc_w = sp_xrealloc(g_iwt_idx.sc_w, sizeof(IwtScWrite) * (size_t)(iso_w_tot > 0 ? iso_w_tot : 1));
     g_iwt_idx.sc_w_cap = iso_w_tot;
@@ -11736,7 +11721,6 @@ static void iwt_ensure_caches(Compiler *c, int total_nlocals, uint64_t sc_flags_
     g_iwt_idx.coup_w_cap = coup_w_tot;
   }
   g_iwt_idx.coup_w_n = 0;
-  for (int s = 0; s < ns; s++) sc_cnt[s] = g_iwt_idx.sc_w_off[s];
   for (int wi = 0; wi < ncw; wi++) {
     int id = g_iwt_cache.ids[wi];
     if (nt_kind(nt, id) == NK_NONE) continue;
@@ -11745,17 +11729,14 @@ static void iwt_ensure_caches(Compiler *c, int total_nlocals, uint64_t sc_flags_
       int pos = sc_cnt[s]++;
       g_iwt_idx.sc_w[pos].id = id;
       g_iwt_idx.sc_w[pos].lv_idx = w_li[wi];
-    }
-    else {
+    } else {
       IwtCoupWrite *cw = &g_iwt_idx.coup_w[g_iwt_idx.coup_w_n++];
       cw->id = id;
       cw->own_sc = w_own[wi];
       cw->lv_idx = w_li[wi];
     }
   }
-  free(w_sc); free(w_own); free(w_li);
 
-  /* Partition iwt2_cache into isolated per-scope CSR and coupled flat array. */
   memset(sc_cnt, 0, sizeof(int) * (size_t)(ns > 0 ? ns : 1));
   int iso_i2_tot = 0, coup_i2_tot = 0;
   for (int i2 = 0; i2 < g_iwt2_cache.n; i2++) {
@@ -11764,8 +11745,7 @@ static void iwt_ensure_caches(Compiler *c, int total_nlocals, uint64_t sc_flags_
     if (s >= 0 && s < ns && isol[s]) { sc_cnt[s]++; iso_i2_tot++; }
     else coup_i2_tot++;
   }
-  g_iwt_idx.sc_iwt2_off[0] = 0;
-  for (int s = 0; s < ns; s++) g_iwt_idx.sc_iwt2_off[s + 1] = g_iwt_idx.sc_iwt2_off[s] + sc_cnt[s];
+  iwt_csr_prefix_sum(g_iwt_idx.sc_iwt2_off, sc_cnt, ns);
   if (iso_i2_tot > g_iwt_idx.sc_iwt2_cap) {
     g_iwt_idx.sc_iwt2 = sp_xrealloc(g_iwt_idx.sc_iwt2, sizeof(int) * (size_t)(iso_i2_tot > 0 ? iso_i2_tot : 1));
     g_iwt_idx.sc_iwt2_cap = iso_i2_tot;
@@ -11775,7 +11755,6 @@ static void iwt_ensure_caches(Compiler *c, int total_nlocals, uint64_t sc_flags_
     g_iwt_idx.coup_iwt2_cap = coup_i2_tot;
   }
   g_iwt_idx.coup_iwt2_n = 0;
-  for (int s = 0; s < ns; s++) sc_cnt[s] = g_iwt_idx.sc_iwt2_off[s];
   for (int i2 = 0; i2 < g_iwt2_cache.n; i2++) {
     int id = g_iwt2_cache.ids[i2];
     Scope *ws = comp_scope_of(c, id);
@@ -11784,7 +11763,6 @@ static void iwt_ensure_caches(Compiler *c, int total_nlocals, uint64_t sc_flags_
     else g_iwt_idx.coup_iwt2[g_iwt_idx.coup_iwt2_n++] = id;
   }
 
-  /* Partition rw edges into isolated per-scope CSR and coupled flat array. */
   memset(sc_cnt, 0, sizeof(int) * (size_t)(ns > 0 ? ns : 1));
   int iso_rw_tot = 0, coup_rw_tot = 0;
   for (int j = 0; j < g_iwt_idx.rw_n; j++) {
@@ -11792,8 +11770,7 @@ static void iwt_ensure_caches(Compiler *c, int total_nlocals, uint64_t sc_flags_
     if (isol[ds]) { sc_cnt[ds]++; iso_rw_tot++; }
     else coup_rw_tot++;
   }
-  g_iwt_idx.sc_rw_off[0] = 0;
-  for (int s = 0; s < ns; s++) g_iwt_idx.sc_rw_off[s + 1] = g_iwt_idx.sc_rw_off[s] + sc_cnt[s];
+  iwt_csr_prefix_sum(g_iwt_idx.sc_rw_off, sc_cnt, ns);
   if (iso_rw_tot > g_iwt_idx.sc_rw_cap) {
     g_iwt_idx.sc_rw = sp_xrealloc(g_iwt_idx.sc_rw, sizeof(IwtRwEdge) * (size_t)(iso_rw_tot > 0 ? iso_rw_tot : 1));
     g_iwt_idx.sc_rw_cap = iso_rw_tot;
@@ -11803,7 +11780,6 @@ static void iwt_ensure_caches(Compiler *c, int total_nlocals, uint64_t sc_flags_
     g_iwt_idx.coup_rw_cap = coup_rw_tot;
   }
   g_iwt_idx.coup_rw_n = 0;
-  for (int s = 0; s < ns; s++) sc_cnt[s] = g_iwt_idx.sc_rw_off[s];
   for (int j = 0; j < g_iwt_idx.rw_n; j++) {
     int ds = g_iwt_idx.rw[j].dst_sc;
     if (isol[ds]) g_iwt_idx.sc_rw[sc_cnt[ds]++] = g_iwt_idx.rw[j];
@@ -11814,10 +11790,15 @@ static void iwt_ensure_caches(Compiler *c, int total_nlocals, uint64_t sc_flags_
   /* Scopes with zero writes in iwt_cache stay on the coupled path (empty & fast). */
   for (int s = 0; s < ns; s++)
     if (isol[s] && g_iwt_idx.sc_w_off[s] == g_iwt_idx.sc_w_off[s + 1]) isol[s] = 0;
+  return iso_w_tot;
+}
 
-  /* Compute dry-run eligibility, last-write marks, and non-prior local reads
-     for isolated scopes (including plain, op=, ||=, &&= writes and self/multi
-     writes; runtime checks confirm every non-prior read matches reset state). */
+/* Compute dry-run eligibility, last-write marks, and non-prior local reads
+   for isolated scopes (including plain, op=, ||=, &&= writes and self/multi
+   writes; runtime checks confirm every non-prior read matches reset state). */
+static void iwt_build_dry_run_reads(Compiler *c, int ns, int total_nlocals,
+                                    int iso_w_tot, const unsigned char *isol) {
+  const NodeTable *nt = c->nt;
   if (total_nlocals + 1 > g_iwt_idx.lv_written_cap) {
     g_iwt_idx.lv_written = sp_xrealloc(g_iwt_idx.lv_written, (size_t)(total_nlocals + 1));
     g_iwt_idx.lv_written_cap = total_nlocals + 1;
@@ -11845,10 +11826,9 @@ static void iwt_ensure_caches(Compiler *c, int total_nlocals, uint64_t sc_flags_
       int id = g_iwt_idx.sc_w[wi].id;
       int li = g_iwt_idx.sc_w[wi].lv_idx;
       g_iwt_idx.sc_w[wi].is_last = 0;
-      NodeKind wk = nt_kind(nt, id);
-      if ((wk != NK_LocalVariableWriteNode && wk != NK_LocalVariableOperatorWriteNode &&
-           wk != NK_LocalVariableOrWriteNode && wk != NK_LocalVariableAndWriteNode) ||
-          li < 0 || li >= nl) { ac = 0; break; }
+      if (!nt_is_lvar_only_write_kind(nt_kind(nt, id)) || li < 0 || li >= nl) {
+        ac = 0; break;
+      }
       last_w_buf[li] = wi - wa;
     }
     if (!ac) {
@@ -11879,6 +11859,49 @@ static void iwt_ensure_caches(Compiler *c, int total_nlocals, uint64_t sc_flags_
   }
   g_iwt_idx.sc_w_rd_off[iso_w_tot] = g_iwt_idx.sc_w_rd_n;
   free(last_w_buf);
+}
+
+static void iwt_ensure_caches(Compiler *c, int total_nlocals, uint64_t sc_flags_sig, int *out_has_tramp) {
+  const NodeTable *nt = c->nt;
+  unsigned long net_edits = an_nt_net_edits(nt);
+  iwt_refresh_node_caches(c, net_edits, out_has_tramp);
+  int has_any_tramp = *out_has_tramp;
+
+  int ns = c->nscopes;
+  unsigned sidx_gen = comp_scope_index_gen(), loc_gen = comp_locals_gen();
+  int bi_ready = bi_memo_mark_scopes(c, NULL, 0);
+  if (g_iwt_idx.c == c && g_iwt_idx.nt == nt && nt_stamp_holds(nt, g_iwt_idx.st, 0) &&
+      g_iwt_idx.net_edits == net_edits && g_iwt_idx.sc_flags_sig == sc_flags_sig &&
+      g_iwt_idx.count == nt->count &&
+      g_iwt_idx.nscopes == ns && g_iwt_idx.nlocals == total_nlocals &&
+      g_iwt_idx.scope_edit_gen == c->scope_edit_gen && g_iwt_idx.scope_idx_gen == sidx_gen &&
+      g_iwt_idx.nscope_rewrites == c->nscope_rewrites && g_iwt_idx.locals_gen == loc_gen &&
+      g_iwt_idx.has_tramp == has_any_tramp && g_iwt_idx.bi_ready == bi_ready)
+    return;
+
+  if (ns + 1 > g_iwt_idx.sc_cap) {
+    int ncap = ns + 1;
+    g_iwt_idx.isol = sp_xrealloc(g_iwt_idx.isol, (size_t)ncap);
+    g_iwt_idx.acyclic = sp_xrealloc(g_iwt_idx.acyclic, (size_t)ncap);
+    g_iwt_idx.sc_w_off = sp_xrealloc(g_iwt_idx.sc_w_off, sizeof(int) * (size_t)ncap);
+    g_iwt_idx.sc_iwt2_off = sp_xrealloc(g_iwt_idx.sc_iwt2_off, sizeof(int) * (size_t)ncap);
+    g_iwt_idx.sc_rw_off = sp_xrealloc(g_iwt_idx.sc_rw_off, sizeof(int) * (size_t)ncap);
+    g_iwt_idx.du_off = sp_xrealloc(g_iwt_idx.du_off, sizeof(int) * (size_t)ncap);
+    g_iwt_idx.sc_cap = ncap;
+  }
+  unsigned char *isol = g_iwt_idx.isol;
+  iwt_mark_non_isolated_scopes(c, ns, bi_ready, isol);
+  iwt_index_du_reads(c, ns);
+
+  size_t w_alloc = sizeof(int) * (size_t)(g_iwt_cache.n > 0 ? g_iwt_cache.n : 1);
+  int *w_sc = sp_xmalloc(w_alloc);
+  int *w_own = sp_xmalloc(w_alloc);
+  int *w_li = sp_xmalloc(w_alloc);
+  iwt_resolve_writes_and_rw(c, ns, isol, w_sc, w_own, w_li);
+  int iso_w_tot = iwt_partition_scope_csr(c, ns, isol, w_sc, w_own, w_li);
+  free(w_sc); free(w_own); free(w_li);
+
+  iwt_build_dry_run_reads(c, ns, total_nlocals, iso_w_tot, isol);
 
   g_iwt_idx.c = c;
   g_iwt_idx.nt = nt;

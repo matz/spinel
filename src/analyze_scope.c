@@ -1148,6 +1148,20 @@ static int dm_make_local_var_str(NodeTable *nt) {
   return s;
 }
 
+/* Does node id read the unrolled loop's variable nm? A literal put in its
+   place says so (dm_var): the loop of a method that is copied (`extend` of
+   its module) is walked again, with the first element's literals in its block. */
+static int dm_reads_var(const NodeTable *nt, int id, const char *nm) {
+  const char *v = nt_str(nt, id, "dm_var");
+  if (!v && nt_kind(nt, id) == NK_LocalVariableReadNode) v = nt_str(nt, id, "name");
+  return v && sp_streq(v, nm);
+}
+static int dm_var_lit(NodeTable *nt, int lit, const char *nm) {
+  int id = nt_clone_subtree(nt, lit);
+  nt_node_set_str(nt, id, "dm_var", nm);
+  return id;
+}
+
 /* Replace every unshadowed LocalVariableReadNode of `nm` in `node`'s subtree
    with a fresh clone of literal `lit`, and fold direct `defined?(nm)` /
    `defined?((nm))` to the frozen String `"local-variable"` so nested lambdas
@@ -1162,10 +1176,7 @@ static void dm_subst_var(NodeTable *nt, int node, const char *nm, int lit) {
     int expr = nt_ref(nt, node, "expression");
     if (expr >= 0) {
       if (dm_is_defined_var(nt, expr, nm)) { nt_replace_child(nt, node, expr, dm_make_local_var_str(nt)); return; }
-      if (nt_kind(nt, expr) == NK_LocalVariableReadNode) {
-        const char *rn = nt_str(nt, expr, "name");
-        if (rn && sp_streq(rn, nm)) { nt_replace_child(nt, node, expr, nt_clone_subtree(nt, lit)); return; }
-      }
+      if (dm_reads_var(nt, expr, nm)) { nt_replace_child(nt, node, expr, dm_var_lit(nt, lit, nm)); return; }
       dm_subst_var(nt, expr, nm, lit);
     }
     return;
@@ -1179,12 +1190,9 @@ static void dm_subst_var(NodeTable *nt, int node, const char *nm, int lit) {
       nt_replace_child(nt, node, ch, dm_make_local_var_str(nt));
       continue;
     }
-    if (nt_kind(nt, ch) == NK_LocalVariableReadNode) {
-      const char *rn = nt_str(nt, ch, "name");
-      if (rn && sp_streq(rn, nm)) {
-        nt_replace_child(nt, node, ch, nt_clone_subtree(nt, lit));
-        continue;
-      }
+    if (dm_reads_var(nt, ch, nm)) {
+      nt_replace_child(nt, node, ch, dm_var_lit(nt, lit, nm));
+      continue;
     }
     dm_subst_var(nt, ch, nm, lit);
   }
@@ -1203,13 +1211,10 @@ static void dm_subst_var(NodeTable *nt, int node, const char *nm, int lit) {
         changed = 1;
         continue;
       }
-      if (nt_kind(nt, ch) == NK_LocalVariableReadNode) {
-        const char *rn = nt_str(nt, ch, "name");
-        if (rn && sp_streq(rn, nm)) {
-          ids[m] = nt_clone_subtree(nt, lit);
-          changed = 1;
-          continue;
-        }
+      if (dm_reads_var(nt, ch, nm)) {
+        ids[m] = dm_var_lit(nt, lit, nm);
+        changed = 1;
+        continue;
       }
       dm_subst_var(nt, ch, nm, lit);
     }

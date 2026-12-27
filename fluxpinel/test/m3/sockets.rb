@@ -43,6 +43,7 @@ srv2.close
 # setsockopt and shutdown
 srv3 = TCPServer.new("127.0.0.1", 0)
 p srv3.setsockopt(Socket::SOL_SOCKET, Socket::SO_REUSEADDR, true)
+p srv3.setsockopt(srv3.getsockopt(Socket::SOL_SOCKET, Socket::SO_REUSEADDR))
 c3 = TCPSocket.new("127.0.0.1", srv3.addr[1])
 a3 = srv3.accept
 p c3.shutdown

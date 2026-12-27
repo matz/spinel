@@ -6960,6 +6960,7 @@ static int infer_poly_socket_fallback(Compiler *c, int id, const NodeTable *nt,
   if (!sp_feature_required("socket")) return 0;
   static const AnPolyRule AN_POLY_SOCK_RULES[] = {
     { "getsockopt",            2, 2,          0,            TY_SOCKOPT    },
+    { "setsockopt",            1, 2,          APR_NO_SPLAT, TY_INT        },
     { "setsockopt",            3, 3,          0,            TY_INT        },
     { "addr",                  0, 1,          0,            TY_POLY_ARRAY },
     { "peeraddr",              0, 1,          0,            TY_POLY_ARRAY },
@@ -6983,6 +6984,8 @@ static int infer_poly_socket_fallback(Compiler *c, int id, const NodeTable *nt,
     { *out = an_poly_concrete(c, id, name, an_nonblock_no_exception(c, id) ? TY_POLY : TY_INT); return 1; }
   if (sp_streq(name, "accept") && argc == 0)
     { *out = an_poly_concrete(c, id, name, program_makes_socket_class(c) ? TY_POLY : TY_IO); return 1; }
+  if (sp_streq(name, "sysaccept") && argc == 0)
+    { *out = an_poly_concrete(c, id, name, program_makes_socket_class(c) ? TY_POLY : TY_INT); return 1; }
   if (sp_streq(name, "send") && is_socket_send_argc(argc) &&
       !nt_argv_has_splat(nt, argv, argc) && nt_kind(nt, argv[0]) != NK_SymbolNode &&
       (nt_kind(nt, argv[1]) == NK_IntegerNode || nt_kind(nt, argv[1]) == NK_ConstantPathNode))
@@ -8660,6 +8663,8 @@ static int infer_handle_call(Compiler *c, int id, const NodeTable *nt, const cha
          can meet another server's */
       if (sp_streq(name, "accept") && argc == 0)
         { *out = program_makes_socket_class(c) ? TY_POLY : TY_IO; return 1; }
+      if (sp_streq(name, "sysaccept") && argc == 0)
+        { *out = program_makes_socket_class(c) ? TY_POLY : TY_INT; return 1; }
       if ((is_socket_address(name)) && argc <= 1)
         { *out = TY_POLY_ARRAY; return 1; }
       /* the reverse-lookup flag; its writer answers its argument */
@@ -8691,7 +8696,7 @@ static int infer_handle_call(Compiler *c, int id, const NodeTable *nt, const cha
           (sp_streq(name, "send") && is_socket_send_argc(argc)) ||
           (sp_streq(name, "shutdown") && argc <= 1) ||
           (sp_streq(name, "listen") && argc == 1) ||
-          (sp_streq(name, "setsockopt") && argc == 3))
+          (sp_streq(name, "setsockopt") && (argc == 3 || (argc >= 1 && !nt_argv_has_splat(nt, argv, argc)))))
         { *out = TY_INT; return 1; }
       if (sp_streq(name, "getsockopt") && argc == 2) { *out = TY_SOCKOPT; return 1; }
     }

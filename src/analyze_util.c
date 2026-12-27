@@ -191,7 +191,9 @@ static const ANameHash *const_pairs_of(Compiler *c) {
 }
 /* Does the program make a handle of class Socket? A call on the constant
    Socket (or ::Socket) that answers one: new, pair, socketpair, for_fd,
-   tcp, unix and the server-socket makers. Asked once, of the program as
+   tcp, unix and the server-socket makers; or, in a program that names
+   Addrinfo or asks a socket for an address, a call of listen or bind,
+   which may be an Addrinfo's and answers a Socket. Asked once, of the program as
    written: the analysis and the emission must agree on it, and the nodes
    made later (a dispatch's speculative `K.new` arm per class, Socket among
    them) are not calls the program makes. */
@@ -203,9 +205,14 @@ int program_makes_socket_class(Compiler *c) {
                                         "tcp_server_sockets", "udp_server_sockets",
                                         "unix_server_socket", NULL };
   const NodeTable *nt = c->nt;
+  int address = 0, listens = 0;
+  NT_FOREACH_KIND(nt, NK_ConstantReadNode, i) if (sp_streq(nt_str(nt, i, "name"), "Addrinfo")) { address = 1; break; }
+  if (!address) NT_FOREACH_KIND(nt, NK_ConstantPathNode, i) if (sp_streq(nt_str(nt, i, "name"), "Addrinfo")) { address = 1; break; }
   NT_FOREACH_KIND(nt, NK_CallNode, i) {
     const char *nm = nt_str(nt, i, "name");
     int k = 0;
+    if (nm && (sp_streq(nm, "listen") || sp_streq(nm, "bind")) && nt_ref(nt, i, "receiver") >= 0) listens = 1;
+    if (nm && (sp_streq(nm, "local_address") || sp_streq(nm, "remote_address") || sp_streq(nm, "connect_address"))) address = 1;
     while (nm && makers[k] && strcmp(nm, makers[k]) != 0) k++;
     if (!nm || !makers[k]) continue;
     int r = nt_ref(nt, i, "receiver");
@@ -216,6 +223,7 @@ int program_makes_socket_class(Compiler *c) {
     const char *cn = nt_str(nt, r, "name");
     if (cn && strcmp(cn, "Socket") == 0) { c->sock_cls = 1; break; }
   }
+  if (address && listens) c->sock_cls = 1;
   return c->sock_cls;
 }
 /* Does the program write the constant nm into the class or module named pn:

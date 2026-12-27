@@ -51971,7 +51971,8 @@ int desugar_object_method_aliases(Compiler *c) {
 }
 
 /* `alias mk new if c` (or under an unless, or in a branch's statements; alias_method too) in a singleton class body
-   of a class, `class << R` or `class << self` in a class's body, and `alias row []` of a Struct.new class's: the
+   of a class, `class << R` or `class << self` in a class's body, and `alias row []` (or `alias fields members`) of a
+   Struct.new or Data.define class's, in `class << R` or in `class << self` of the builder's own block: the
    class's builtin class method, which the run may or may not alias. It becomes `def mk(*a, **k, &b) = new(*a, **k,
    &b)` in the alias's place (`new` for a Struct's `[]` too), a singleton def under the same condition, which the program's
    conditional defs answer. Only where the program defines no method of the old name at all, so the forwarder's call
@@ -51986,6 +51987,16 @@ static int sca_struct_const(const NodeTable *nt, const char *name, int n0) {
     return class_def_record(nt, id) >= 0 && r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode;
   }
   return 0;
+}
+/* The constant that names the record class whose builder's block (`R = Struct.new(:a) do ... end`) singleton class body
+   m, `class << self`, is a statement of, or NULL */
+static const char *sca_block_record(const NodeTable *nt, const int *par, int m, int n0) {
+  int up[4];   /* the block's statements, the block, the builder's call, the write */
+  for (int i = 0, p = m; i < 4; i++) { p = up[i] = par[p]; if (p < 0) return NULL; }
+  if (nt_kind(nt, up[0]) != NK_StatementsNode || nt_kind(nt, up[1]) != NK_BlockNode || nt_kind(nt, up[3]) != NK_ConstantWriteNode ||
+      class_def_record(nt, up[3]) != up[2]) return NULL;
+  const char *nm = nt_str(nt, up[3], "name");
+  return nm && sca_struct_const(nt, nm, n0) ? nm : NULL;
 }
 static int sca_plain_class(const NodeTable *nt, const char *name, int n0) {
   int cls = 0;
@@ -52185,7 +52196,8 @@ static void sca_list(Compiler *c, int list, int is_class, int is_struct, int n0,
     }
     if (vis < 0) continue;
     int op = sp_streq(od, "[]");
-    int rd = is_class && !is_struct && sca_class_reader(od);
+    int mem = is_struct && sp_streq(od, "members");
+    int rd = mem || (is_class && !is_struct && sca_class_reader(od));
     /* The choice between the two routes. A `continue` below leaves the alias to its own route (cm_alias_* in
        analyze.c, record_alias_* in call_plan.c, ElabRecordAlias in analyze_elab.c); past them it becomes an ordinary
        forwarding def. The forms left there, each a gap of an ordinary class method's that, once mended for a def,
@@ -52232,7 +52244,7 @@ static void sca_list(Compiler *c, int list, int is_class, int is_struct, int n0,
       const int *bb = bd >= 0 ? nt_arr(nt, bd, "body", &bn) : NULL;
       nt_node_set_ref(nt, fd, "parameters", -1);
       /* (and its #original_name is the builtin's: Module#inspect is an alias of to_s) */
-      nt_node_set_str(nt, fd, "fwd_orig_name", sp_streq(od, "inspect") ? "to_s" : od);
+      nt_node_set_str(nt, fd, "fwd_orig_name", sp_streq(od, "inspect") ? "to_s" : nt_name_hold(nt, od));
       if (bn == 1 && nt_kind(nt, bb[0]) == NK_CallNode) { nt_node_set_ref(nt, bb[0], "block", -1); nt_node_set_ref(nt, bb[0], "arguments", -1); }
     }
     if (fd < 0) continue;
@@ -52300,23 +52312,31 @@ int desugar_sclass_cond_builtin_aliases(Compiler *c) {
     int ex = nt_ref(nt, m, "expression"), body = nt_ref(nt, m, "body");
     if (ex < 0 || body < 0 || nt_kind(nt, body) != NK_StatementsNode) continue;
     int is_class = 0, is_struct = 0;
+    const char *rec = NULL;
     if (nt_kind(nt, ex) == NK_ConstantReadNode) {
       const char *nm = nt_str(nt, ex, "name");
       is_struct = nm && sca_struct_const(nt, nm, n0);
       is_class = nm && (is_struct || sca_plain_class(nt, nm, n0));
+      rec = is_struct ? nm : NULL;
     }
     else if (nt_kind(nt, ex) == NK_SelfNode) {
       if (!par) par = nt_parents(nt);
       int p = par[m];
       if (p >= 0 && nt_kind(nt, p) == NK_StatementsNode) p = par[p];
       is_class = p >= 0 && nt_kind(nt, p) == NK_ClassNode;
+      if (!is_class && (rec = sca_block_record(nt, par, m, n0))) is_class = is_struct = 1;
+      /* (`class R; class << self` of a record class R) */
+      else if (is_class && class_def_bare_name(nt, p) && sca_struct_const(nt, class_def_bare_name(nt, p), n0)) {
+        rec = class_def_bare_name(nt, p);
+        is_struct = 1;
+      }
     }
     if (!is_class) continue;
     int bn = 0; const int *bs = nt_arr(nt, body, "body", &bn);
     /* (a record class's alias written plainly too, `class << R; alias saved []`: R's own singleton method, which a
        call on a value that may be R, or a send, reaches as any of R's class methods) */
-    sca_rec_name = is_struct ? nt_str(nt, ex, "name") : NULL;
-    if (is_struct) { if (sca_runs_in_place(nt, m)) sca_list(c, body, is_class, is_struct, n0, &changed); }
+    sca_rec_name = rec;
+    if (is_struct) { if ((nt_kind(nt, ex) == NK_SelfNode && sca_block_record(nt, nt_parents(nt), m, n0)) || sca_runs_in_place(nt, m)) sca_list(c, body, is_class, is_struct, n0, &changed); }
     /* (and one a visibility word under a condition names, `protected :saved if c`, which asks the run whether the
        method is there and changes it only where it runs: the forwarder's visibility the program's conditional words
        write; and one in a block the body calls, `1.times { alias saved [] }`) */

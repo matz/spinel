@@ -2095,12 +2095,21 @@ static int emit_respond_to_query(Compiler *c, int id, Buf *b, int recv, int argc
   }
   if (recv >= 0 && (rt == TY_RANGE || rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE || rt == TY_IO)) {
     int tv = ++g_tmp;
+    NodeKind iak = argc >= 2 ? nt_kind(nt, argv[1]) : NK_FalseNode;
+    int ia_once = rt == TY_IO && argc >= 2 &&
+                  iak != NK_TrueNode && iak != NK_FalseNode && iak != NK_NilNode;
+    int ia_effect = !ia_once && argc >= 2 && !order_operand_inert(c, id, argv[1], 0);
     if (boxed) buf_puts(b, "sp_box_bool(");
     buf_printf(b, "({ sp_RbVal _t%d = ", tv);
     emit_boxed(c, recv, b);
     buf_puts(b, "; ");
-    emit_literal_builtin_responds(c, id, tv, rt, qm, argc >= 2 && nt_kind(nt, argv[1]) == NK_TrueNode,
-                                  0, NULL, 0, 0, b);
+    if (ia_once || ia_effect) {
+      emit_gc_root_tmp(c, TY_POLY, tv, b);
+      if (ia_once) { buf_printf(b, " int _ia%d = ", tv); emit_cond(c, argv[1], b); buf_puts(b, "; "); }
+      else { buf_puts(b, " (void)("); emit_expr_for_effect(c, argv[1], b); buf_puts(b, "); "); }
+    }
+    emit_literal_builtin_responds(c, id, tv, rt, qm, iak == NK_TrueNode,
+                                  ia_once, NULL, 0, 0, b);
     buf_puts(b, "; })");
     if (boxed) buf_puts(b, ")");
     return 1;

@@ -6,6 +6,7 @@ module Z
   end
   def self.t = Time.now(foo: 1)
   def self.o = ::Time.now(foo: 1)
+  def self.a = Time.at(0, foo: 1)
 end
 module Z
   class In
@@ -29,6 +30,7 @@ rescue StandardError => e
 end
 try("in Z") { Z.t }
 try("::Time in Z") { Z.o }
+try("at in Z") { Z.a }
 try("in a class of Z") { Z::In.new.t }
 try("in a class that includes Z") { Sub.new.t }
 try("in another class") { Out.new.t }

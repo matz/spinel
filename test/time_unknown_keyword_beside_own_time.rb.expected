@@ -1,5 +1,6 @@
 in Z: [:mine, {foo: 1}]
 ::Time in Z: ArgumentError: unknown keyword: :foo
+at in Z: [:at, [0], {foo: 1}]
 in a class of Z: [:mine, {foo: 2}]
 in a class that includes Z: [:mine, {foo: 3}]
 in another class: ArgumentError: unknown keyword: :foo

@@ -66613,7 +66613,7 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
        answers the call itself, and so does a private one for a send, which ignores visibility: this rewrite lowers
        neither, so the call is refused (ext_first). An extend the record shows has not run at the call does not count;
        one that may have run makes the call refused below (maybe)) */
-    int blind = nt_str(nt, id, "send_blind") != NULL;
+    int blind = nt_str(nt, id, "send_blind") != NULL, ext_hides = 0;
     for (int m = 0; m < c->nclasses && !stop; m++) {
       if (!comp_class_is_module(c, &c->classes[m])) continue;
       int mv = elab_method_vis_at(c, m, nm, 0, cp);
@@ -66623,8 +66623,13 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
       if (ext == 2 && maybe < 0) { maybe = m; maybe_ext = 1; }
       if (ext != 1) continue;
       if (!undef && (mv == SP_VIS_PUBLIC || blind)) { if (ext_first < 0) ext_first = m; }
-      else stop = 1;
+      else ext_hides = 1;
     }
+    /* (every module is read before a private one decides: the record's order of the extends is not asked, so a
+       public module that may come first, `extend Q; extend R` with a public R, is refused whatever its place. So is
+       one that a private module ahead of it hides, `module Q; include Z; private def blorp; end`: a refusal, not a
+       wrong result) */
+    if (ext_first < 0 && ext_hides) stop = 1;
     if (ext_first >= 0) {
       char msg[320];
       snprintf(msg, sizeof msg, "a class-side call of `%s` with a class-side method_missing, where the `%s` of module %s, "

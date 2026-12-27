@@ -9280,6 +9280,9 @@ static int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
   if (nt_ref(nt, id, "block") >= 0 && !builtin_ignores_block_at(c, id, name)) return 0;
   int argc; const int *argv = call_args(nt, id, &argc);
   if (user_defines_or_reads(c, name)) return 0;   /* a user class owns the name */
+  /* (nor where a class method answers beside the def of a class no code makes an object of: the dispatch arms it,
+     cplan_cls_value_arm) */
+  if (cplan_boxed_own_arm(c, name, argc) && cplan_boxed_cmethod(c, id, name)) return 0;
 
   if (emit_poly_process_method(c, id, name, recv, argc, b)) return 1;
   if (emit_poly_time_method(c, id, name, recv, argc, argv, b)) return 1;

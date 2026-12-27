@@ -5588,9 +5588,7 @@ SP_COLD void sp_exc_stage_val(sp_RbVal v);
 SP_COLD void sp_raise_frozen_obj(sp_RbVal v, const char *what);
 sp_RbVal sp_reopen_ahead(sp_RbVal v, const char *cls, sp_RbVal mark);   /* lib/sp_poly_cold.c */
 sp_bool sp_feat_base_same(sp_RbVal base, sp_RbVal given, const char *hook);   /* lib/sp_poly_cold.c */
-static SP_O0_INLINE SP_NOINLINE SP_COLD void sp_raise_frozen_hash_at(void *h, int cls_id) {
-  sp_raise_frozen_obj(sp_box_obj(h, cls_id), (&("\xff" "can't modify frozen Hash")[1]));
-}
+SP_COLD void sp_raise_frozen_hash_at(void *h, int cls_id);   /* lib/sp_poly_cold.c */
 /* Builtin boxed Hash mutators check before lookup, layout checks or writes. */
 static SP_INLINE void sp_poly_hash_check_mutable(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id) && sp_gc_is_frozen(v.v.p))
@@ -7866,11 +7864,7 @@ sp_RbVal sp_PolyArray_delete_found(sp_PolyArray *a, sp_RbVal v, int *matched);
    for a string array), which stored a wrong value and said nothing (#4481).
    CRuby's Array would hold the value; the typed array cannot, and refusing
    is the one answer that never lies about what is in it. */
-SP_NORETURN SP_COLD static void sp_raise_typed_elem(sp_RbVal v, const char *kind) {
-  sp_exc_stage_recv(v);
-  sp_raise_cls("TypeError", sp_sprintf("cannot store %s into an Array[%s]: a typed array holds one kind of element",
-                                       sp_poly_class_name(v), kind));
-}
+SP_NORETURN SP_COLD void sp_raise_typed_elem(sp_RbVal v, const char *kind);   /* lib/sp_poly_cold.c */
 static SP_O0_INLINE sp_oint sp_poly_elem_i(sp_RbVal v) {
   if (v.tag == SP_TAG_INT) return sp_oint_of(v.v.i);
   if (v.tag == SP_TAG_NIL) return sp_oint_nil();
@@ -7902,11 +7896,7 @@ static SP_O0_INLINE const char *sp_poly_elem_s(sp_RbVal v) {
    Loud, as sp_poly_typed_hash_store_miss is, not a key or value converted
    to the variant's kind ("z" stored as 0). A typed key or value has no nil:
    a hash that stores one is poly (the analysis widens it). */
-SP_NORETURN SP_COLD static void sp_raise_typed_hash_part(sp_RbVal v, const char *part, const char *kind) {
-  sp_exc_stage_recv(v);
-  sp_raise_cls("TypeError", sp_sprintf("cannot store %s as a %s of a hash Spinel typed with %s %ss (the hash was not widened for this store)",
-                                       sp_poly_class_name(v), part, kind, part));
-}
+SP_NORETURN SP_COLD void sp_raise_typed_hash_part(sp_RbVal v, const char *part, const char *kind);   /* lib/sp_poly_cold.c */
 static SP_O0_INLINE sp_int sp_poly_hval_i(sp_RbVal v) {
   if (v.tag == SP_TAG_INT) return v.v.i;
   sp_raise_typed_hash_part(v, "value", "Integer");

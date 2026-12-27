@@ -11712,10 +11712,15 @@ static SP_NOINLINE sp_RbVal sp_rand_own(sp_Random *g, sp_RbVal v, int kernel) {
 }
 
 sp_RbVal sp_rand_poly(sp_Random *g, sp_RbVal v, int kernel) {
+  SP_GC_ROOT(g);
   switch (v.tag) {
     case SP_TAG_INT: {
       sp_int n = v.v.i;
-      if (kernel) { if (n < 0) n = -n; return n == 0 ? sp_box_float(sp_Random_rand_float(g)) : sp_box_int(sp_Random_rand_int(g, n)); }
+      if (kernel) {
+        if (n == INTPTR_MIN) return sp_box_bigint(sp_bigint_rand(g, sp_bigint_new_double(-(sp_float)INTPTR_MIN)));
+        if (n < 0) n = -n;
+        return n == 0 ? sp_box_float(sp_Random_rand_float(g)) : sp_box_int(sp_Random_rand_int(g, n));
+      }
       if (n <= 0) sp_raise_cls("ArgumentError", sp_sprintf("invalid argument - %lld", (long long)n));
       return sp_box_int(sp_Random_rand_int(g, n));
     }
@@ -11723,8 +11728,12 @@ sp_RbVal sp_rand_poly(sp_Random *g, sp_RbVal v, int kernel) {
       sp_float f = v.v.f;
       if (!kernel) return sp_box_float(sp_Random_rand_float_bound(g, f));
       if (!isfinite(f)) sp_raise_cls("FloatDomainError", isnan(f) ? "NaN" : f < 0 ? "-Infinity" : "Infinity");
-      sp_int n = (sp_int)f; if (n < 0) n = -n;
-      return n > 0 ? sp_box_int(sp_Random_rand_int(g, n)) : sp_box_float(sp_Random_rand_float(g));
+      sp_float af = fabs(f);
+      if (af < -(sp_float)INTPTR_MIN) {
+        sp_int n = (sp_int)af;
+        return n > 0 ? sp_box_int(sp_Random_rand_int(g, n)) : sp_box_float(sp_Random_rand_float(g));
+      }
+      return sp_box_bigint(sp_bigint_rand(g, sp_bigint_new_double(af)));
     }
     case SP_TAG_NIL:
       if (kernel) return sp_box_float(sp_Random_rand_float(g));

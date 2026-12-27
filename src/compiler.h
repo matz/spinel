@@ -163,8 +163,18 @@ void imemo_group_reset(void);
 void imemo_dep_group(int key);
 unsigned long comp_pc_group_ver(const void *ent);
 /* One of those fields, for code that picks the slot first and writes it
-   after: written through ty_ref_set (below, after Compiler). */
-typedef SP_TY_FIELD TyKind *TyRef;
+   after: carries its owner key alongside the pointer so ty_ref_set touches
+   the right owner in O(1) without scanning tables or probing outside the
+   slot's object (below, after Compiler). */
+#define COMP_REF_NONE (-0x7fffffff)   /* (below every class key) */
+typedef struct {
+  SP_TY_FIELD TyKind *ptr;
+  int owner;
+} TyRef;
+#define TY_REF_NULL ((TyRef){ NULL, COMP_REF_NONE })
+static inline int ty_ref_valid(TyRef r) { return r.ptr != NULL; }
+static inline TyKind ty_ref_get(TyRef r) { return *r.ptr; }
+static inline int ty_ref_eq(TyRef a, TyRef b) { return a.ptr == b.ptr; }
 /* an owner by key: a scope's index, a class as -(index + 2), the program as -1 */
 static inline void comp_touch_key(int key) {
   if (key >= 0) comp_touch_scope(key);
@@ -4022,14 +4032,14 @@ extern int (*sp_yield_site_type_hook)(const Compiler *c, int id, TyKind *out);
 static inline void comp_touch_node(Compiler *c, int id) {
   comp_touch_scope(id >= 0 && id < c->node_cap && c->nscope ? c->nscope[id] : -1);
 }
-/* The owner of a slot picked through a pointer (compiler.c): an ivar's or a
-   class variable's class, a local's scope, the program (-1) for a global or
-   a constant, and COMP_REF_NONE for a pointer in no table: a value of the
-   caller's own, which no inference reads, so its write moves no owner. */
-#define COMP_REF_NONE (-0x7fffffff)   /* (below every class key) */
-int comp_ref_owner(Compiler *c, TyRef r);
-static inline TyKind ty_ref_set(Compiler *c, TyRef r, TyKind t) {
-  if (*r != t) { *(TyKind *)r = t; int o = comp_ref_owner(c, r); if (o != COMP_REF_NONE) comp_touch_key(o); }
+/* Constructors and setter for TyRef: an ivar's or class variable's class,
+   a local's scope, or the program (-1) for a global, constant, or ARGV. */
+static inline TyRef ty_ref_lv(LocalVar *lv) { return (TyRef){ &lv->type, lv->owner }; }
+static inline TyRef ty_ref_ivar(ClassInfo *ci, int iv) { return (TyRef){ &ci->ivar_types[iv], -(ci->idx + 2) }; }
+static inline TyRef ty_ref_cvar(ClassInfo *ci, int cv) { return (TyRef){ &ci->cvar_types[cv], -(ci->idx + 2) }; }
+static inline TyRef ty_ref_argv(Compiler *c) { return (TyRef){ &c->argv_type, -1 }; }
+static inline TyKind ty_ref_set(TyRef r, TyKind t) {
+  if (*r.ptr != t) { *(TyKind *)r.ptr = t; if (r.owner != COMP_REF_NONE) comp_touch_key(r.owner); }
   return t;
 }
 #ifdef SP_EMIT_TRACE

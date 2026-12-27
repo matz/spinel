@@ -95,28 +95,6 @@ int comp_scalar_literal_chain_bottom(const NodeTable *nt, int v) {
 
 /* see compiler.h: slot-owner versions and table generation counters */
 CompVerState g_cver;
-int comp_ref_owner(Compiler *c, TyRef r) {
-  uintptr_t p = (uintptr_t)r;
-  for (int k = 0; k < c->nclasses; k++) {
-    const ClassInfo *ci = &c->classes[k];
-    if (ci->ivar_types && p >= (uintptr_t)ci->ivar_types && p < (uintptr_t)(ci->ivar_types + ci->nivars)) return -(k + 2);
-    if (ci->cvar_types && p >= (uintptr_t)ci->cvar_types && p < (uintptr_t)(ci->cvar_types + ci->ncvars)) return -(k + 2);
-  }
-  /* a LocalVar's type: the record around it names its scope, checked
-     against that scope's table before it is believed */
-  if (r == &c->argv_type) return -1;   /* (ARGV's, the program's as a constant's) */
-  const LocalVar *lv = (const LocalVar *)((const char *)r - offsetof(LocalVar, type));
-  int o = lv->owner;
-  if (o >= 0 && o < c->nscopes) {
-    const Scope *s = &c->scopes[o];
-    if (s->locals && lv >= s->locals && lv < s->locals + s->nlocals) return o;
-  }
-  if (o == -1 && ((c->gvars && lv >= c->gvars && lv < c->gvars + c->ngvars) ||
-                  (c->consts && lv >= c->consts && lv < c->consts + c->nconsts))) return -1;
-  /* in no table: a value of the caller's own (`TyKind now; fold(&now)`),
-     which no inference reads */
-  return COMP_REF_NONE;
-}
 static void comp_ver_grow(unsigned long **ver, int *cap, int need) {
   if (need <= *cap) return;
   int ncap = *cap ? *cap : 256;
@@ -209,7 +187,7 @@ Compiler *comp_new(const NodeTable *nt) {
   if (g_method_table_check) c->mtab = mtab_new();
   c->io_builtin_node = -1;
   c->toplevel_class = -1;
-  ty_ref_set(c, &c->argv_type, TY_STR_ARRAY);
+  ty_ref_set(ty_ref_argv(c), TY_STR_ARRAY);
   c->node_class_gen = 1;
   c->an.yvt_mi_init = -1;
   c->an.yvt_mi_init_mi = -1;

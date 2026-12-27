@@ -2968,38 +2968,38 @@ static int named_slot_node(const NodeTable *nt, int n) {
 }
 
 /* The type slot a global, class-variable or constant read names, or a
-   write of one (a target of a multiple assignment too) sets, or NULL. */
+   write of one (a target of a multiple assignment too) sets, or TY_REF_NULL. */
 static TyRef named_array_slot(Compiler *c, int recv) {
   const NodeTable *nt = c->nt;
   recv = named_slot_node(nt, recv);
   const char *nm = recv >= 0 ? nt_str(nt, recv, "name") : NULL;
-  if (!nm) return NULL;
+  if (!nm) return TY_REF_NULL;
   NodeKind k = nt_kind(nt, recv);
   switch (named_slot_family(k)) {
     case NS_GVAR: {
       const char *rn = comp_resolve_gvar(c, nm + 1);
       LocalVar *lv = rn ? comp_gvar(c, rn) : NULL;
-      return lv ? &lv->type : NULL;
+      return lv ? ty_ref_lv(lv) : TY_REF_NULL;
     }
     case NS_CONST: {
       /* `H::L` names the constant its read resolves to (infer_constant_path) */
       if ((k == NK_ConstantPathNode || k == NK_ConstantPathTargetNode) &&
           (const_path_in_closed_builtin(c, recv) || const_path_misses_toplevel(c, recv) || const_path_is_private(c, recv)))
-        return NULL;
+        return TY_REF_NULL;
       LocalVar *lv = comp_const_at(c, recv);
-      if (lv) return &lv->type;
+      if (lv) return ty_ref_lv(lv);
       /* ARGV, the runtime's: its one Array, which widens as a constant's */
       if (is_argv_const(nm) && (k == NK_ConstantReadNode || (k == NK_ConstantPathNode && nt_ref(nt, recv, "parent") < 0)))
-        return &c->argv_type;
-      return NULL;
+        return ty_ref_argv(c);
+      return TY_REF_NULL;
     }
     case NS_CVAR: {
       int cid = holder_cvar_owner(c, recv, nm, holder_cbody(c, recv));
-      if (cid < 0) return NULL;
+      if (cid < 0) return TY_REF_NULL;
       int idx = comp_cvar_index(&c->classes[cid], nm);
-      return idx >= 0 ? &c->classes[cid].cvar_types[idx] : NULL;
+      return idx >= 0 ? ty_ref_cvar(&c->classes[cid], idx) : TY_REF_NULL;
     }
-    default: return NULL;
+    default: return TY_REF_NULL;
   }
 }
 
@@ -3293,7 +3293,7 @@ static int struct_member_set_by_super(Compiler *c, int cls, int iv) {
    holds, and any node that names no variable or reader. */
 static int alias_side(Compiler *c, int n, AliasSide *out) {
   HolderRef h;
-  out->slot = NULL; out->local = out->reader = 0; out->cid = out->iv = out->lv_sc = -1; out->node = n; out->lv = NULL;
+  out->slot = TY_REF_NULL; out->local = out->reader = 0; out->cid = out->iv = out->lv_sc = -1; out->node = n; out->lv = NULL;
   /* a reader's call names the ivar it answers (`o.items`, a Struct
      member), resolved as the array source walk resolves it
      (ivar_src_slots), and taken on the source walk's terms: no writer
@@ -3320,7 +3320,7 @@ static int alias_side(Compiler *c, int n, AliasSide *out) {
               reader_ivar_set_outside(c, dc, ivn) || (!member && ivar_writes_fresh(c, dc, ivn, 0, NULL, &st, 0) <= 0);
     src_walk_free(&st);
     if (bad) return 0;
-    out->slot = &ci->ivar_types[iv]; out->cid = dc; out->iv = iv; out->reader = 1;
+    out->slot = ty_ref_ivar(ci, iv); out->cid = dc; out->iv = iv; out->reader = 1;
     return 1;
   }
   if (!holder_of_node_slot(c, n, &h)) return 0;
@@ -3328,22 +3328,22 @@ static int alias_side(Compiler *c, int n, AliasSide *out) {
     case HK_LOCAL: {
       if (h.lv->is_param || h.lv->is_block_param) return 0;
       Scope *osc = scope_owner_of_lv(c, comp_scope_of(c, n), h.lv);
-      out->slot = &h.lv->type; out->local = 1; out->lv = h.lv;
+      out->slot = ty_ref_lv(h.lv); out->local = 1; out->lv = h.lv;
       out->lv_sc = osc ? (int)(osc - c->scopes) : -1;
       return 1;
     }
     case HK_GVAR: case HK_CONST:
-      out->slot = &h.lv->type;
+      out->slot = ty_ref_lv(h.lv);
       return 1;
     case HK_IVAR: {
       ClassInfo *ci = h.idx >= 0 ? &c->classes[h.cid] : NULL;
       if (!ci || class_ivar_pinned(ci, h.name) || ci->ivar_int_table[h.idx]) return 0;
-      out->slot = &ci->ivar_types[h.idx]; out->cid = h.cid; out->iv = h.idx;
+      out->slot = ty_ref_ivar(ci, h.idx); out->cid = h.cid; out->iv = h.idx;
       return 1;
     }
     case HK_CVAR:
       if (h.idx < 0) return 0;
-      out->slot = &c->classes[h.cid].cvar_types[h.idx];
+      out->slot = ty_ref_cvar(&c->classes[h.cid], h.idx);
       return 1;
     default:
       return 0;
@@ -3406,7 +3406,7 @@ typedef struct {
 typedef struct AliasFrame { int call; Scope *m; const struct AliasFrame *up; int depth; } AliasFrame;
 enum { ALIAS_WORK_MAX = 1024 };
 static void alias_slots_add(AliasSlots *as, const AliasSide *s) {
-  for (int i = 0; i < as->n; i++) if (as->v[i].slot == s->slot) return;
+  for (int i = 0; i < as->n; i++) if (ty_ref_eq(as->v[i].slot, s->slot)) return;
   if (as->n == as->cap) {
     as->cap = as->cap ? as->cap * 2 : 8;
     as->v = sp_xrealloc(as->v, sizeof(AliasSide) * (size_t)as->cap);
@@ -3567,7 +3567,7 @@ static void alias_value_slots(Compiler *c, int v, const AliasFrame *fr, AliasSlo
     /* (listed once; its writes are walked under each call, whose
        arguments differ) */
     int had = 0;
-    for (int i = 0; i < as->ns && !had; i++) had = as->sv[i].slot == s.slot;
+    for (int i = 0; i < as->ns && !had; i++) had = ty_ref_eq(as->sv[i].slot, s.slot);
     if (!fr) alias_slots_add(as, &s);
     else if (!had) {
       if (as->ns == as->scap) {
@@ -3654,7 +3654,7 @@ static int local_only_names_slot(Compiler *c, const LocalVar *lv, TyRef slot) {
     int v = nt_paren_single(nt, nt_ref(nt, w, "value"));
     AliasSide s;
     if (v < 0 || !(alias_read_kind(nt_kind(nt, v)) || nt_kind(nt, v) == NK_CallNode) ||
-        !alias_side(c, v, &s) || s.slot != slot) return 0;
+        !alias_side(c, v, &s) || !ty_ref_eq(s.slot, slot)) return 0;
     saw = 1;
   }
   return saw;
@@ -3764,17 +3764,17 @@ static int local_alias_store_source(Compiler *c, LvWrites *ix, int recv) {
     LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
     if (!lv || lv->is_param || lv->is_block_param || lv->rbs_seeded) break;
     int v0 = -1, ok = 1;
-    TyRef slot = NULL;
+    TyRef slot = TY_REF_NULL;
     for (int w = lv_writes_first(c, ix, lv); w >= 0 && ok; w = ix->next[w]) {
       int v = nt_kind(nt, w) == NK_LocalVariableWriteNode ? nt_paren_single(nt, nt_ref(nt, w, "value")) : -1;
       AliasSide s;
       ok = v >= 0 && (alias_read_kind(nt_kind(nt, v)) || nt_kind(nt, v) == NK_CallNode) && alias_side(c, v, &s) &&
-           (!slot || s.slot == slot);
-      if (ok && !slot) { slot = s.slot; v0 = v; }
+           (!ty_ref_valid(slot) || ty_ref_eq(s.slot, slot));
+      if (ok && !ty_ref_valid(slot)) { slot = s.slot; v0 = v; }
     }
-    if (!ok || !slot) break;
+    if (!ok || !ty_ref_valid(slot)) break;
     src = recv = v0;
-    kind = *slot;
+    kind = ty_ref_get(slot);
   }
   /* (only a slot no evidence has typed yet: a typed one a push of another
      kind widens through the name, where the alias widening also builds its
@@ -4048,7 +4048,7 @@ static TyKind alias_hash_top(TyKind a, TyKind b) {
   return t == a || t == b ? t : TY_UNKNOWN;
 }
 static int alias_slot_cmp(const void *a, const void *b) {
-  uintptr_t x = (uintptr_t)*(const TyRef *)a, y = (uintptr_t)*(const TyRef *)b;
+  uintptr_t x = (uintptr_t)((const TyRef *)a)->ptr, y = (uintptr_t)((const TyRef *)b)->ptr;
   return x < y ? -1 : x > y;
 }
 static int alias_vp_expands(NodeKind k) {
@@ -4261,22 +4261,22 @@ static void alias_idx_ensure(Compiler *c) {
 }
 
 static int alias_entry_side(Compiler *c, const AliasWriteEntry *e, AliasSide *out) {
-  out->slot = NULL; out->local = out->reader = 0; out->cid = out->iv = out->lv_sc = -1; out->node = e->id; out->lv = NULL;
+  out->slot = TY_REF_NULL; out->local = out->reader = 0; out->cid = out->iv = out->lv_sc = -1; out->node = e->id; out->lv = NULL;
   switch (e->d_kind) {
     case HK_LOCAL: {
       LocalVar *lv = &c->scopes[e->d_sc].locals[e->d_idx];
       if (lv->is_param || lv->is_block_param) return 0;
-      out->slot = &lv->type; out->local = 1; out->lv = lv; out->lv_sc = e->d_sc;
+      out->slot = ty_ref_lv(lv); out->local = 1; out->lv = lv; out->lv_sc = e->d_sc;
       return 1;
     }
     case HK_IVAR: {
       ClassInfo *ci = &c->classes[e->d_sc];
       if (class_ivar_pinned(ci, ci->ivars[e->d_idx]) || ci->ivar_int_table[e->d_idx]) return 0;
-      out->slot = &ci->ivar_types[e->d_idx]; out->cid = e->d_sc; out->iv = e->d_idx;
+      out->slot = ty_ref_ivar(ci, e->d_idx); out->cid = e->d_sc; out->iv = e->d_idx;
       return 1;
     }
     case HK_CVAR:
-      out->slot = &c->classes[e->d_sc].cvar_types[e->d_idx];
+      out->slot = ty_ref_cvar(&c->classes[e->d_sc], e->d_idx);
       return 1;
     default:
       return alias_side(c, e->id, out);
@@ -4343,7 +4343,7 @@ static void alias_collect_write(Compiler *c, const AliasWriteEntry *e, const Ali
         ac->fa[ac->nfd] = ac->narm; ac->fd[ac->nfd++] = d->slot;
       }
       for (int q = 0; q < ac->rs.ns; q++) {
-        if (d->slot == ac->rs.sv[q].slot) continue;
+        if (ty_ref_eq(d->slot, ac->rs.sv[q].slot)) continue;
         if (ac->nsp == ac->spcap) {
           ac->spcap = ac->spcap ? ac->spcap * 2 : 8;
           ac->sp = sp_xrealloc(ac->sp, sizeof(AliasSide) * 2 * (size_t)ac->spcap);
@@ -4358,12 +4358,12 @@ static void alias_collect_write(Compiler *c, const AliasWriteEntry *e, const Ali
     /* A parameter has no independent alias slot. If a global or a
        class variable keeps its Array, widen at the binding so reverse argument propagation
        builds the caller's Array with the same representation. */
-    else if (*d->slot == TY_POLY_ARRAY && nt_kind(nt, v) == NK_LocalVariableReadNode &&
+    else if (ty_ref_get(d->slot) == TY_POLY_ARRAY && nt_kind(nt, v) == NK_LocalVariableReadNode &&
              e->is_gvar_or_cvar &&
              unassigned_param_or_kwarg_read(c, comp_scope_of(c, v), v) >= 0)
       ac->changed |= widen_arg_array(c, v);
     for (int q = 0; q < ac->rs.n; q++) {
-      if (d->slot == ac->rs.v[q].slot) continue;
+      if (ty_ref_eq(d->slot, ac->rs.v[q].slot)) continue;
       if (ac->n == ac->cap) {
         ac->cap = ac->cap ? ac->cap * 2 : 16;
         ac->ev = sp_xrealloc(ac->ev, sizeof(AliasSide) * 2 * (size_t)ac->cap);
@@ -4380,7 +4380,7 @@ static void alias_collect_pass(Compiler *c, int containers_only, unsigned char *
     const AliasWriteEntry *e = &g_alias_idx.writes[i];
     AliasSide d;
     if (!alias_entry_side(c, e, &d)) { done[i] = 1; continue; }
-    if (containers_only && !ty_is_array(*d.slot) && !ty_is_hash(*d.slot)) continue;
+    if (containers_only && !ty_is_array(ty_ref_get(d.slot)) && !ty_is_hash(ty_ref_get(d.slot))) continue;
     done[i] = 1;
     alias_collect_write(c, e, &d, ac);
   }
@@ -4391,9 +4391,9 @@ static void alias_collect_pass(Compiler *c, int containers_only, unsigned char *
     const AliasMwPair *p = &g_alias_idx.mw[i];
     AliasSide d, r;
     if (!alias_side(c, p->left, &d)) { mw_done[i] = 1; continue; }
-    if (containers_only && !ty_is_array(*d.slot) && !ty_is_hash(*d.slot)) continue;
+    if (containers_only && !ty_is_array(ty_ref_get(d.slot)) && !ty_is_hash(ty_ref_get(d.slot))) continue;
     mw_done[i] = 1;
-    if (!alias_side(c, p->v, &r) || d.slot == r.slot) continue;
+    if (!alias_side(c, p->v, &r) || ty_ref_eq(d.slot, r.slot)) continue;
     if (ac->n == ac->cap) {
       ac->cap = ac->cap ? ac->cap * 2 : 16;
       ac->ev = sp_xrealloc(ac->ev, sizeof(AliasSide) * 2 * (size_t)ac->cap);
@@ -4421,7 +4421,7 @@ static void alias_collect_scope_comp(Compiler *c, int root, unsigned char *done,
       mw_done[i] = 1;
       const AliasMwPair *p = &g_alias_idx.mw[i];
       AliasSide d, r;
-      if (!alias_side(c, p->left, &d) || !alias_side(c, p->v, &r) || d.slot == r.slot) continue;
+      if (!alias_side(c, p->left, &d) || !alias_side(c, p->v, &r) || ty_ref_eq(d.slot, r.slot)) continue;
       if (ac->n == ac->cap) {
         ac->cap = ac->cap ? ac->cap * 2 : 16;
         ac->ev = sp_xrealloc(ac->ev, sizeof(AliasSide) * 2 * (size_t)ac->cap);
@@ -4510,10 +4510,11 @@ static int propagate_alias_widening(Compiler *c, const IvarWriteIndex *ivw) {
       for (int k = 0; k < ac.n; k++) {
         int i = sweep & 1 ? ac.n - 1 - k : k;
         AliasSide *d = &ac.ev[2 * i], *r = &ac.ev[2 * i + 1];
-        if (*d->slot == *r->slot) continue;
-        TyKind top = ty_is_array(*d->slot) && ty_is_array(*r->slot) ? TY_POLY_ARRAY
-                   : ty_is_hash(*d->slot) && ty_is_hash(*r->slot) ? alias_hash_top(*d->slot, *r->slot) : TY_UNKNOWN;
-        AliasSide *w = top == TY_UNKNOWN ? NULL : *d->slot == top ? r : *r->slot == top ? d : NULL;
+        TyKind dt = ty_ref_get(d->slot), rt = ty_ref_get(r->slot);
+        if (dt == rt) continue;
+        TyKind top = ty_is_array(dt) && ty_is_array(rt) ? TY_POLY_ARRAY
+                   : ty_is_hash(dt) && ty_is_hash(rt) ? alias_hash_top(dt, rt) : TY_UNKNOWN;
+        AliasSide *w = top == TY_UNKNOWN ? NULL : dt == top ? r : rt == top ? d : NULL;
         if (!w) continue;
         if (ty_is_hash(top) && top != TY_POLY_POLY_HASH) {
           NodeKind wk = nt_kind(nt, w->node);
@@ -4525,9 +4526,9 @@ static int propagate_alias_widening(Compiler *c, const IvarWriteIndex *ivw) {
            name. Widen it at the source before the local loses its type. */
         if (top == TY_POLY_ARRAY && w->local && conditional_field_write(nt_kind(nt, d->node))) {
           ac.changed |= widen_arg_array(c, w->node);
-          if (*w->slot != top) continue;
+          if (ty_ref_get(w->slot) != top) continue;
         }
-        else ty_ref_set(c, w->slot, top);
+        else ty_ref_set(w->slot, top);
         prop = 1;
         if (w->local) continue;
         ac.changed = 1;
@@ -4559,15 +4560,16 @@ static int propagate_alias_widening(Compiler *c, const IvarWriteIndex *ivw) {
   for (int q = 0; q < ac.nfd; q++) {
     int f = ac.rs.fresh[q];
     if (!ac.live[ac.fa[q]]) continue;
+    TyKind fdt = ty_ref_get(ac.fd[q]);
     if (is_fresh_hash(c, f)) {
-      if (*ac.fd[q] == TY_POLY_POLY_HASH) ac.changed |= widen_arg_hash(c, f);
-      else if (ty_is_hash(*ac.fd[q]) && ty_hash_val(*ac.fd[q]) == TY_POLY && nt_kind(nt, f) == NK_HashNode &&
-               infer_type(c, f) != *ac.fd[q] && ty_hash_key(infer_type(c, f)) == ty_hash_key(*ac.fd[q])) {
-        widen_value_hash_literals(c, f, *ac.fd[q]);
+      if (fdt == TY_POLY_POLY_HASH) ac.changed |= widen_arg_hash(c, f);
+      else if (ty_is_hash(fdt) && ty_hash_val(fdt) == TY_POLY && nt_kind(nt, f) == NK_HashNode &&
+               infer_type(c, f) != fdt && ty_hash_key(infer_type(c, f)) == ty_hash_key(fdt)) {
+        widen_value_hash_literals(c, f, fdt);
         ac.changed = 1;
       }
     }
-    else if (*ac.fd[q] == TY_POLY_ARRAY && widen_arg_array(c, f)) ac.changed = 1;
+    else if (fdt == TY_POLY_ARRAY && widen_arg_array(c, f)) ac.changed = 1;
   }
   int changed = ac.changed;
   free(done); free(mw_done); free(sc_done);
@@ -4713,11 +4715,11 @@ static int fold_evidence(TyKind *slot, int is_push, int is_splice, TyKind kt, Ty
 }
 /* ... into a slot of the compiler's tables, whose write moves its owner
    (ty_ref_set). A value of the caller's own folds with fold_evidence. */
-static int fold_container_evidence(Compiler *c, TyRef slot, int is_push, int is_splice,
+static int fold_container_evidence(TyRef slot, int is_push, int is_splice,
                                    TyKind kt, TyKind vt) {
-  TyKind v = *slot;
+  TyKind v = ty_ref_get(slot);
   int r = fold_evidence(&v, is_push, is_splice, kt, vt);
-  ty_ref_set(c, slot, v);
+  ty_ref_set(slot, v);
   return r;
 }
 
@@ -4729,7 +4731,7 @@ static int class_or_ancestor(Compiler *c, int a, int k) {
 }
 
 /* The ivar slot `inm` of class `ivar_cls_id` that container evidence folds
-   into, or NULL where the ivar takes none: the guards of the usage fold in
+   into, or TY_REF_NULL where the ivar takes none: the guards of the usage fold in
    infer_write_types for a receiver that is the ivar. May widen *vt.
    A subclass's slot is its ancestors' slot as well (their methods write it
    on the same object, and the layouts must agree), so the guards weigh the
@@ -4740,13 +4742,13 @@ static TyRef ivar_evidence_slot(Compiler *c, const IvarWriteIndex *ivw, int ivar
   const NodeTable *nt = c->nt;
   ClassInfo *ci = &c->classes[ivar_cls_id];
   int iv = inm ? comp_ivar_index(ci, inm) : -1;
-  if (iv < 0) return NULL;
+  if (iv < 0) return TY_REF_NULL;
   for (int a = ivar_cls_id; a >= 0; a = c->classes[a].parent)   /* --rbs seed pins are authoritative */
-    if (class_ivar_pinned(&c->classes[a], inm)) return NULL;
+    if (class_ivar_pinned(&c->classes[a], inm)) return TY_REF_NULL;
   /* A narrowed int table is pinned: its own write still reads
      TY_POLY_ARRAY, and re-deriving from that would unify two array kinds
      into the plain poly scalar -- strictly worse than what it replaced. */
-  if (ci->ivar_int_table[iv]) return NULL;
+  if (ci->ivar_int_table[iv]) return TY_REF_NULL;
   /* An UNKNOWN slot here is a fixpoint ORDERING gap, not absent evidence:
      a push whose value type is already settled (a literal) runs before
      the ivar's own writes have merged, and seeding the slot with the
@@ -4782,10 +4784,10 @@ static TyRef ivar_evidence_slot(Compiler *c, const IvarWriteIndex *ivw, int ivar
       if (!ty_is_array(_wt)) { nonarray_write = 1; break; }
       if (_wt != want0 && _wt != TY_POLY_ARRAY) other_kind_write = 1;
     }
-    if (nonarray_write) return NULL;
+    if (nonarray_write) return TY_REF_NULL;
     if (other_kind_write) *vt = TY_POLY;   /* ty_array_of => the poly array */
   }
-  TyRef slot = &ci->ivar_types[iv];
+  TyRef slot = ty_ref_ivar(ci, iv);
   /* If the slot is TY_UNKNOWN but has a direct InstanceVariableWriteNode
      that assigns a typed value OR an empty array/hash literal (e.g.
      @buf = [nil]*7 or @free = []), skip usage-driven hash promotion
@@ -4797,7 +4799,7 @@ static TyRef ivar_evidence_slot(Compiler *c, const IvarWriteIndex *ivw, int ivar
      not a hash. Skip usage-driven hash promotion for both plain reads and
      `@a[k]=v` index-writes. A genuine hash (`@h = {}`) infers UNKNOWN from
      its empty literal and is unaffected. */
-  if (!is_push && *slot == TY_UNKNOWN && inm) {
+  if (!is_push && ty_ref_get(slot) == TY_UNKNOWN && inm) {
     int has_typed_write = 0;
     for (int _r = ivw_index_first(ivw, inm); _r >= 0 && !has_typed_write; _r = ivw->next[_r]) {
       int _wi = ivw->node[_r];
@@ -4819,13 +4821,13 @@ static TyRef ivar_evidence_slot(Compiler *c, const IvarWriteIndex *ivw, int ivar
       if (_wvk == NK_ArrayNode)
         has_typed_write = 1;
     }
-    if (has_typed_write) return NULL;
+    if (has_typed_write) return TY_REF_NULL;
   }
   /* `@s << x` on an ivar with a STRING write anywhere is a string
      append, not an array push: without this the push promoted the
      still-UNKNOWN slot to str_array before the write merge saw the
      string, and the union settled poly (#3227 P4). */
-  if (is_push && (*slot == TY_UNKNOWN || *slot == TY_STRING) && inm) {
+  if (is_push && (ty_ref_get(slot) == TY_UNKNOWN || ty_ref_get(slot) == TY_STRING) && inm) {
     int has_string_write = 0;
     for (int _r = ivw_index_first(ivw, inm); _r >= 0 && !has_string_write; _r = ivw->next[_r]) {
       int _wi = ivw->node[_r];
@@ -4841,7 +4843,7 @@ static TyRef ivar_evidence_slot(Compiler *c, const IvarWriteIndex *ivw, int ivar
       TyKind _wt = infer_type(c, _wval);
       if (ty_is_string(_wt)) { has_string_write = 1; break; }
     }
-    if (has_string_write) return NULL;
+    if (has_string_write) return TY_REF_NULL;
   }
   return slot;
 }
@@ -5204,13 +5206,13 @@ static int widen_general_slot_rows(Compiler *c) {
     NT_FOREACH_KIND(nt, kinds[q], wi) {
       int wv = nt_ref(nt, wi, "value");
       if (!read_out_typed_array(c, wv)) continue;
-      TyRef slot = NULL;
+      TyRef slot = TY_REF_NULL;
       if (q == 0) {
         int cls = ivar_node_class(c, wi), iv = cls >= 0 ? comp_ivar_index(&c->classes[cls], nt_str(nt, wi, "name")) : -1;
-        if (iv >= 0) slot = &c->classes[cls].ivar_types[iv];
+        if (iv >= 0) slot = ty_ref_ivar(&c->classes[cls], iv);
       }
       else slot = named_array_slot(c, wi);
-      if (!slot || *slot != TY_POLY_ARRAY) continue;
+      if (!ty_ref_valid(slot) || ty_ref_get(slot) != TY_POLY_ARRAY) continue;
       wbas_touch();
       changed |= widen_boxed_elem_sources(c, nt_ref(nt, nt_paren_single(nt, wv), "receiver"), TY_POLY, 0);
       wbas_touch();
@@ -5229,7 +5231,7 @@ static int widen_named_array_params(Compiler *c, TyRef slot) {
     NT_FOREACH_KIND(nt, kinds[q], wi) {
       Scope *ws = comp_scope_of(c, wi);
       int wv = nt_ref(nt, wi, "value");
-      if (!ws || named_array_slot(c, wi) != slot) continue;
+      if (!ws || !ty_ref_eq(named_array_slot(c, wi), slot)) continue;
       if (unassigned_param_read(c, ws, wv) >= 0) changed |= widen_arg_array(c, wv);
     }
   }
@@ -7907,22 +7909,24 @@ static int widen_local_array_stores(Compiler *c, int call, int recv, const int *
 
 static int fold_slot_evidence(Compiler *c, TyRef nslot, int is_push, int is_splice,
                               int is_idx_write, TyKind kt, TyKind vt, BoxedSt *bx) {
-  int nhash = nslot && ty_is_hash(*nslot) && is_idx_write && !is_push && !is_splice;
-  if (!nslot || (!nhash && ((!ty_is_array(*nslot)) || *nslot == TY_POLY_ARRAY))) return 0;
+  if (!ty_ref_valid(nslot)) return 0;
+  TyKind cur = ty_ref_get(nslot);
+  int nhash = ty_is_hash(cur) && is_idx_write && !is_push && !is_splice;
+  if (!nhash && ((!ty_is_array(cur)) || cur == TY_POLY_ARRAY)) return 0;
   /* a table narrow_object_arrays pinned (of Integer or Float rows, as of
      objects, which ty_is_array refuses above) took every push into it as a
      row already: folding the row's kind would widen it to the poly array
      each round, and the narrowing would put it back */
-  if (ty_is_ptr_array(*nslot)) return 0;
+  if (ty_is_ptr_array(cur)) return 0;
   /* (a boxed value stored widens it, as it does a local's) */
-  if (boxed_st_widens(c, bx, *nslot)) vt = TY_POLY_ARRAY;
-  TyKind nt2 = *nslot;
+  if (boxed_st_widens(c, bx, cur)) vt = TY_POLY_ARRAY;
+  TyKind nt2 = cur;
   fold_evidence(&nt2, is_push, is_splice, kt, vt);
   /* (ARGV is its Strings' Array or the general one, which every other
      kind it would fold to is held as) */
-  if (nslot == &c->argv_type && nt2 != TY_STR_ARRAY) nt2 = TY_POLY_ARRAY;
-  if (nt2 == *nslot || (nhash && !ty_is_hash(nt2))) return 0;
-  ty_ref_set(c, nslot, nt2);
+  if (ty_ref_eq(nslot, ty_ref_argv(c)) && nt2 != TY_STR_ARRAY) nt2 = TY_POLY_ARRAY;
+  if (nt2 == cur || (nhash && !ty_is_hash(nt2))) return 0;
+  ty_ref_set(nslot, nt2);
   return 1;
 }
 static int fold_named_slot_evidence(Compiler *c, int recv, int is_push, int is_splice,
@@ -7931,7 +7935,7 @@ static int fold_named_slot_evidence(Compiler *c, int recv, int is_push, int is_s
      constant of its leaf, as constants are kept */
   TyRef nslot = named_array_slot(c, recv);
   if (!fold_slot_evidence(c, nslot, is_push, is_splice, is_idx_write, kt, vt, bx)) return 0;
-  if (ty_is_hash(*nslot)) widen_named_hash_literals(c, recv, *nslot);
+  if (ty_is_hash(ty_ref_get(nslot))) widen_named_hash_literals(c, recv, ty_ref_get(nslot));
   return 1;
 }
 
@@ -7950,7 +7954,7 @@ static int fold_const_path_hash_evidence(Compiler *c, int recv, TyKind kt, TyKin
     fold_evidence(&now, 0, 0, kt, vt);
     if (now != cv->type && !ty_is_hash(now)) now = TY_POLY_POLY_HASH;
     if (now == cv->type) continue;
-    ty_ref_set(c, &cv->type, now);
+    ty_ref_set(ty_ref_lv(cv), now);
     for (int w = const_writes_head(c, keys[i]); w >= 0; w = const_writes_next(c, w)) {
       int v = nt_ref(c->nt, w, "value"), one;
       if (v < 0) continue;
@@ -9623,7 +9627,7 @@ static int iwcu_local_slot(Compiler *c, const NodeTable *nt, int id, int recv, i
   if (st->is_push && st->vt == TY_POLY && ty_is_array(lv->type) && lv->type != TY_POLY_ARRAY &&
       table_row_alias(c, rnm, lsc, 0))
     return 0;
-  *slot_out = &lv->type;
+  *slot_out = ty_ref_lv(lv);
   *slot_lv_out = lv;
   *slot_reset_out = !lv->is_param && !lv->is_block_param && !lv->rbs_seeded;
   return 1;
@@ -9642,13 +9646,13 @@ static void iwcu_named_slot_store(Compiler *c, const NodeTable *nt, int id, int 
     return;
   }
   TyRef bs = named_array_slot(c, recv);
-  TyKind nbefore = bs ? *bs : TY_UNKNOWN;
+  TyKind nbefore = ty_ref_valid(bs) ? ty_ref_get(bs) : TY_UNKNOWN;
   *changed |= fold_named_slot_evidence(c, recv, st->is_push, st->is_splice, st->is_idx_write, st->kt, st->vt, &st->bx);
-  if (bs && nbefore != TY_POLY_ARRAY && *bs == TY_POLY_ARRAY) *changed |= widen_named_array_params(c, bs);
-  if (bs && *bs == TY_POLY && (st->is_push || st->is_splice || st->kt == TY_INT || st->kt == TY_POLY) &&
+  if (ty_ref_valid(bs) && nbefore != TY_POLY_ARRAY && ty_ref_get(bs) == TY_POLY_ARRAY) *changed |= widen_named_array_params(c, bs);
+  if (ty_ref_valid(bs) && ty_ref_get(bs) == TY_POLY && (st->is_push || st->is_splice || st->kt == TY_INT || st->kt == TY_POLY) &&
       !st->concat_scalar && push_widens_arrays(nt, id, splice_store_elem(st->is_splice, st->vt)))
     *changed |= widen_boxed_array_sources(c, recv, splice_store_elem(st->is_splice, st->vt), 0);
-  if (bs && *bs == TY_POLY && st->is_merge && st->kt != TY_UNKNOWN && st->vt != TY_UNKNOWN)
+  if (ty_ref_valid(bs) && ty_ref_get(bs) == TY_POLY && st->is_merge && st->kt != TY_UNKNOWN && st->vt != TY_UNKNOWN)
     *changed |= widen_boxed_store_hash_sources(c, recv, st->kt, st->vt, 0);
 }
 
@@ -9709,8 +9713,8 @@ static void iwcu_getter_apply_ivar(Compiler *c, const NodeTable *nt, IvarWriteIn
     return;
   }
   TyRef tslot = ivar_evidence_slot(c, ivw_ix, tcls, tiv, st->is_push, &tvt);
-  if (!tslot) return;
-  TyKind tbefore = *tslot;
+  if (!ty_ref_valid(tslot)) return;
+  TyKind tbefore = ty_ref_get(tslot);
   if (!st->is_push && tvt == TY_POLY && ty_is_hash(tbefore)) {
     int fit = 0, how = st->vnode >= 0 && !st->is_splice ? boxed_store_of(c, st->vnode, &fit) : BOXED_STORE_NONE;
     if (!(how == BOXED_STORE_ANY || (how == BOXED_STORE_KIND && vk_scalar_type(fit) != ty_hash_val(tbefore) &&
@@ -9718,14 +9722,14 @@ static void iwcu_getter_apply_ivar(Compiler *c, const NodeTable *nt, IvarWriteIn
       tvt = ty_hash_val(tbefore);
   }
   if (!st->is_push && boxed_st_widens(c, &st->bx, tbefore)) tvt = TY_POLY_ARRAY;
-  int fits = fold_container_evidence(c, tslot, st->is_push, st->is_splice, st->kt, tvt);
+  int fits = fold_container_evidence(tslot, st->is_push, st->is_splice, st->kt, tvt);
   if (!st->is_push && ty_is_hash(tbefore) &&
-      (*tslot != tbefore || (!fits && st->kt != TY_UNKNOWN && tvt != TY_UNKNOWN))) {
-    ty_ref_set(c, tslot, TY_POLY_POLY_HASH);
+      (ty_ref_get(tslot) != tbefore || (!fits && st->kt != TY_UNKNOWN && tvt != TY_UNKNOWN))) {
+    ty_ref_set(tslot, TY_POLY_POLY_HASH);
     widen_ivar_hash_literals(c, ivw_ix, tcls, tiv);
   }
-  if (*tslot != tbefore) *changed = 1;
-  if (tbefore != TY_POLY_ARRAY && *tslot == TY_POLY_ARRAY)
+  if (ty_ref_get(tslot) != tbefore) *changed = 1;
+  if (tbefore != TY_POLY_ARRAY && ty_ref_get(tslot) == TY_POLY_ARRAY)
     *changed |= widen_ivar_array_params(c, ivw_ix, tcls, tiv);
 }
 
@@ -9855,16 +9859,16 @@ static int iwcu_fold_slot(Compiler *c, const NodeTable *nt, IvarWriteIndex *ivw_
     int dn = recv_hash_new_default_arg(c, recv);
     if (dn >= 0) vt = ty_unify(vt, hash_default_value_ty(c, dn));
   }
-  TyKind before = *slot;
-  if (!st->is_push && !st->is_splice && vt == TY_POLY && st->vnode >= 0 && ty_is_array(*slot) &&
-      *slot != TY_POLY_ARRAY && !ty_is_array(ty_array_elem(*slot)) && node_is_empty_container(c, st->vnode))
+  TyKind before = ty_ref_get(slot);
+  if (!st->is_push && !st->is_splice && vt == TY_POLY && st->vnode >= 0 && ty_is_array(before) &&
+      before != TY_POLY_ARRAY && !ty_is_array(ty_array_elem(before)) && node_is_empty_container(c, st->vnode))
     vt = TY_POLY_ARRAY;
-  if (boxed_st_widens(c, &st->bx, *slot)) vt = TY_POLY_ARRAY;
-  int fits = fold_container_evidence(c, slot, st->is_push, st->is_splice, st->kt, vt);
-  if (slot_lv && ty_degraded(*slot) && !ty_degraded(before))
-    why_value(&slot_lv->why, id, st->vnode, before, *slot);
+  if (boxed_st_widens(c, &st->bx, before)) vt = TY_POLY_ARRAY;
+  int fits = fold_container_evidence(slot, st->is_push, st->is_splice, st->kt, vt);
+  if (slot_lv && ty_degraded(ty_ref_get(slot)) && !ty_degraded(before))
+    why_value(&slot_lv->why, id, st->vnode, before, ty_ref_get(slot));
   if (slot_lv && st->is_push && vt != TY_UNKNOWN && !slot_lv->is_param && ty_is_array(before) &&
-      before != TY_POLY_ARRAY && !ty_is_ptr_array(before) && *slot == TY_POLY_ARRAY && !g_infer_optimistic) {
+      before != TY_POLY_ARRAY && !ty_is_ptr_array(before) && ty_ref_get(slot) == TY_POLY_ARRAY && !g_infer_optimistic) {
     int lsid = comp_scope_of(c, recv) ? (int)(comp_scope_of(c, recv) - c->scopes) : -1;
     const char *lnm = nt_str(nt, recv, "name");
     int held = 0;
@@ -9881,24 +9885,24 @@ static int iwcu_fold_slot(Compiler *c, const NodeTable *nt, IvarWriteIndex *ivw_
   }
   if (watch_nm && !st->is_push && !st->is_splice && ty_is_hash(before) && before != TY_POLY_POLY_HASH &&
       ((!fits && st->kt != TY_UNKNOWN && vt != TY_UNKNOWN) ||
-       (ty_is_hash(*slot) && ty_hash_key(*slot) != ty_hash_key(before)) ||
-       (*slot != before && ivar_has_param_write(c, ivw_ix, watch_cls, watch_nm)))) {
-    ty_ref_set(c, slot, TY_POLY_POLY_HASH);
+       (ty_is_hash(ty_ref_get(slot)) && ty_hash_key(ty_ref_get(slot)) != ty_hash_key(before)) ||
+       (ty_ref_get(slot) != before && ivar_has_param_write(c, ivw_ix, watch_cls, watch_nm)))) {
+    ty_ref_set(slot, TY_POLY_POLY_HASH);
     widen_ivar_hash_literals(c, ivw_ix, watch_cls, watch_nm);
     return 1;
   }
   if (!fits) {
-    if (*slot != before) wbas_touch();
+    if (ty_ref_get(slot) != before) wbas_touch();
     return changed;
   }
-  if (*slot != before) {
+  if (ty_ref_get(slot) != before) {
     if (!slot_reset) changed = 1;
     else wbas_touch();
   }
-  if (watch_nm && before != TY_POLY_ARRAY && *slot == TY_POLY_ARRAY)
+  if (watch_nm && before != TY_POLY_ARRAY && ty_ref_get(slot) == TY_POLY_ARRAY)
     changed |= widen_ivar_array_params(c, ivw_ix, watch_cls, watch_nm);
-  if (watch_nm && !st->is_push && !st->is_splice && ty_is_hash(before) && ty_is_hash(*slot) && *slot != before)
-    changed |= retype_ivar_empty_hash_literals(c, ivw_ix, watch_cls, watch_nm, *slot);
+  if (watch_nm && !st->is_push && !st->is_splice && ty_is_hash(before) && ty_is_hash(ty_ref_get(slot)) && ty_ref_get(slot) != before)
+    changed |= retype_ivar_empty_hash_literals(c, ivw_ix, watch_cls, watch_nm, ty_ref_get(slot));
   return changed;
 }
 
@@ -9988,7 +9992,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
         changed |= widen_nested_literals(c, recv0, st.is_push, st.is_splice, st.kt, st.fill_alt, NULL,
                                          &g_wnl_memo, wnl_sc, wnl_lv, wnl_flags);
     }
-    TyRef slot = NULL;
+    TyRef slot = TY_REF_NULL;
     int slot_reset = 0, watch_cls = -1;
     const char *watch_nm = NULL;
     LocalVar *slot_lv = NULL;
@@ -10001,14 +10005,14 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
       if (ivar_cls_id < 0) continue;
       TyKind ivt = st.vt;
       slot = ivar_evidence_slot(c, &ivw_ix, ivar_cls_id, inm, st.is_push, &ivt);
-      if (!slot) continue;
+      if (!ty_ref_valid(slot)) continue;
       st.vt = ivt;
-      if (*slot == TY_POLY && st.is_push && push_widens_arrays(nt, id, st.vt) && !st.concat_scalar)
+      if (ty_ref_get(slot) == TY_POLY && st.is_push && push_widens_arrays(nt, id, st.vt) && !st.concat_scalar)
         changed |= widen_boxed_ivar_array_sources(c, &ivw_ix, ivar_cls_id, inm, st.vt);
-      if (*slot == TY_POLY && !st.is_push && st.is_idx_write && st.is_splice && !st.concat_scalar &&
+      if (ty_ref_get(slot) == TY_POLY && !st.is_push && st.is_idx_write && st.is_splice && !st.concat_scalar &&
           push_widens_arrays(nt, id, splice_store_elem(1, st.vt)))
         changed |= widen_boxed_ivar_array_sources(c, &ivw_ix, ivar_cls_id, inm, splice_store_elem(1, st.vt));
-      if (*slot == TY_POLY && st.is_idx_write && !st.is_push && !st.is_splice &&
+      if (ty_ref_get(slot) == TY_POLY && st.is_idx_write && !st.is_push && !st.is_splice &&
           st.kt != TY_UNKNOWN && st.vt != TY_UNKNOWN)
         changed |= widen_boxed_ivar_hash_sources(c, &ivw_ix, ivar_cls_id, inm, st.kt, st.vt);
       watch_nm = inm;
@@ -18293,11 +18297,11 @@ static int ivar_src_walk(Compiler *c, int v, int icls, const char *ivn, int appl
   TyKind want = is_hash ? TY_POLY_POLY_HASH : TY_POLY_ARRAY;
   if (member || is_hash) {
     if (!member) ivar_writes_fresh(c, icls, ivn, 1, &ch, st, depth);
-    AliasSide sd = { &ci->ivar_types[ivi], 0, 1, icls, ivi };
-    TyKind prev_sd = *sd.slot;
+    AliasSide sd = { ty_ref_ivar(ci, ivi), 0, 1, icls, ivi };
+    TyKind prev_sd = ty_ref_get(sd.slot);
     if (prev_sd != want && prev_sd != TY_POLY) {
       if (g_alias_ivar_promoted && !ty_is_array(prev_sd) && !ty_is_hash(prev_sd)) *g_alias_ivar_promoted = 1;
-      ty_ref_set(c, sd.slot, want);
+      ty_ref_set(sd.slot, want);
       ch = 1;
     }
     int prev_aw = ci->ivar_alias_wide[ivi];
@@ -18322,22 +18326,22 @@ static int named_src_walk(Compiler *c, int v, int apply, SrcWalk *st, int depth)
   int is_hash = st->is_hash;
   TyRef ns = named_array_slot(c, v);
   TyKind want = is_hash ? TY_POLY_POLY_HASH : TY_POLY_ARRAY;
-  if (!ns) return 0;
+  if (!ty_ref_valid(ns)) return 0;
   if (is_hash) {
-    if (*ns == TY_POLY_POLY_HASH) return !apply;
-    if (!ty_is_hash(*ns)) return 0;
+    if (ty_ref_get(ns) == TY_POLY_POLY_HASH) return !apply;
+    if (!ty_is_hash(ty_ref_get(ns))) return 0;
   }
-  else if (!ty_is_array(*ns) || ty_is_ptr_array(*ns)) return 0;
+  else if (!ty_is_array(ty_ref_get(ns)) || ty_is_ptr_array(ty_ref_get(ns))) return 0;
   int fam = named_slot_family(nt_kind(nt, v)), sn = named_slot_node(nt, v);
   const char *nm = named_slot_name(c, v);
   int cls = fam == NS_CVAR ? holder_cvar_owner(c, sn, nm, holder_cbody(c, sn)) : -1;
   if (!nm) return 0;
   /* ARGV has no write of the program's: the runtime builds it, as the
      general Array once it is one */
-  if (ns == &c->argv_type) {
+  if (ty_ref_eq(ns, ty_ref_argv(c))) {
     if (!apply) return 1;
-    if (*ns == want) return 0;
-    ty_ref_set(c, ns, want);
+    if (ty_ref_get(ns) == want) return 0;
+    ty_ref_set(ns, want);
     return 1;
   }
   VoKey skey = src_slot_key(fam, cls, nm);
@@ -18353,7 +18357,7 @@ static int named_src_walk(Compiler *c, int v, int apply, SrcWalk *st, int depth)
   SlotWritesWalk x = { { st, depth, apply, 0, 0 }, 0 };
   int stop = slot_writes_each(c, fam, nm, cls, slot_writes_walk_one, &x);
   if (!apply) return vo_pred_leave(&st->check_memo, &sfr, x.saw && !stop);
-  if (*ns != want) { ty_ref_set(c, ns, want); x.aw.ch = 1; }
+  if (ty_ref_get(ns) != want) { ty_ref_set(ns, want); x.aw.ch = 1; }
   return x.aw.ch;
 }
 /* A write of the constant a const_get call `v` of a literal name resolves
@@ -20798,7 +20802,7 @@ static int widen_boxed_named_sources(Compiler *c, int v, const BoxedStoreKind *b
   const NodeTable *nt = c->nt;
   TyRef ns = named_array_slot(c, v);
   int fam = named_slot_family(nt_kind(nt, v)), sn = named_slot_node(nt, v);
-  const char *nm = ns && *ns == TY_POLY ? named_slot_name(c, v) : NULL;
+  const char *nm = ty_ref_valid(ns) && ty_ref_get(ns) == TY_POLY ? named_slot_name(c, v) : NULL;
   if (!nm) return 0;
   BoxedNamedWalk x = { *bk, depth, 0 };
   slot_writes_each(c, fam, nm, fam == NS_CVAR ? holder_cvar_owner(c, sn, nm, holder_cbody(c, sn)) : -1,
@@ -21154,8 +21158,8 @@ static int widen_boxed_call_head(Compiler *c, int v, const BoxedStoreKind *bk, i
         slot_writes_each(c, NS_CONST, cv->name, -1, boxed_named_write, &x);
         ch |= x.ch;
       }
-      else if (bk->is_hash) ch |= fold_slot_evidence(c, &cv->type, 0, 0, 1, bk->hk, bk->hv, NULL);
-      else ch |= fold_slot_evidence(c, &cv->type, 1, 0, 0, TY_UNKNOWN, bk->elem, NULL);
+      else if (bk->is_hash) ch |= fold_slot_evidence(c, ty_ref_lv(cv), 0, 0, 1, bk->hk, bk->hv, NULL);
+      else ch |= fold_slot_evidence(c, ty_ref_lv(cv), 1, 0, 0, TY_UNKNOWN, bk->elem, NULL);
     }
     if (dn > 0) return ch;
   }
@@ -22457,7 +22461,7 @@ static int fill_empty_array_arg(Compiler *c, int arg, TyKind elem, Scope *m, con
   const NodeTable *nt = c->nt;
   int provided = arg;
   arg = nt_paren_single(c->nt, arg);
-  TyRef slot = NULL;
+  TyRef slot = TY_REF_NULL;
   int ivcls = -1, via_reader = 0;
   const char *ivname = NULL;
   if (nt_kind(nt, arg) == NK_LocalVariableReadNode) {
@@ -22466,14 +22470,14 @@ static int fill_empty_array_arg(Compiler *c, int arg, TyKind elem, Scope *m, con
     LocalVar *al = asc ? scope_local(asc, an) : NULL;
     if (!al || al->is_param || al->is_block_param || al->rbs_seeded ||
         !local_all_writes_empty_array(c, asc, an)) return 0;
-    slot = &al->type;
+    slot = ty_ref_lv(al);
   }
   else if (nt_kind(nt, arg) == NK_InstanceVariableReadNode) {
     const char *ivn = nt_str(nt, arg, "name");
     int cls = ivn ? comp_ivar_owner(c, arg) : -1;
     int iv = cls >= 0 ? comp_ivar_index(&c->classes[cls], ivn) : -1;
     if (iv < 0) return 0;
-    slot = &c->classes[cls].ivar_types[iv];
+    slot = ty_ref_ivar(&c->classes[cls], iv);
     ivcls = cls; ivname = ivn;
   }
   /* (#817) a reader's call (`fill(o.items)`): the ivar it answers, resolved
@@ -22489,8 +22493,8 @@ static int fill_empty_array_arg(Compiler *c, int arg, TyKind elem, Scope *m, con
     slot = s.slot;
     ivcls = s.cid; ivname = c->classes[s.cid].ivars[s.iv]; via_reader = 1;
   }
-  if (!slot || (*slot != TY_UNKNOWN && !ty_is_array(*slot))) return 0;
-  TyKind was = *slot, now = was;
+  if (!ty_ref_valid(slot) || (ty_ref_get(slot) != TY_UNKNOWN && !ty_is_array(ty_ref_get(slot)))) return 0;
+  TyKind was = ty_ref_get(slot), now = was;
   if (!fold_evidence(&now, 1, 0, TY_UNKNOWN, elem) || !ty_is_array(now) || now == was) return 0;
   /* (an instance variable's writes are read only for a fill that would
      change it: a scan of every write, which each binding of each round
@@ -22512,7 +22516,7 @@ static int fill_empty_array_arg(Compiler *c, int arg, TyKind elem, Scope *m, con
   if (safe && m) safe = param_fill_reads_safe(c, m, pname, provided);
   fill_check_kind(TY_UNKNOWN);
   if (!safe) return 0;
-  ty_ref_set(c, slot, now);
+  ty_ref_set(slot, now);
   return 1;
 }
 
@@ -25928,7 +25932,7 @@ static int struct_member_widens_arg(Compiler *c, int v, TyKind mt, TyKind at) {
   if (at == mt) return 0;
   AliasSide sd;
   if (nt_kind(c->nt, v) == NK_CallNode && alias_side(c, v, &sd)) {
-    ty_ref_set(c, sd.slot, mt);
+    ty_ref_set(sd.slot, mt);
     alias_ivar_widened(c, NULL, &sd, mt, 1);
     return 1;
   }

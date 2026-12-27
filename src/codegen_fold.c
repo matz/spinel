@@ -9241,6 +9241,10 @@ static int param_rebound_first(Compiler *c, Scope *m, const char *name) {
    call's value is used? The caller then holds the copy where it held its
    argument. A method whose values cannot all be named may. */
 static int param_answered(Compiler *c, Scope *m, const char *name, int provided) {
+  /* (a method whose value no route reads hands the copy to nobody: its last
+     statement walks the parameter, `names.each { }`, and the call may be the
+     last of another such method) */
+  if (m->ret_unheld) return 0;
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
   /* (from above the argument: one that is a call, `sb.items`, is not the
@@ -9253,6 +9257,13 @@ static int param_answered(Compiler *c, Scope *m, const char *name, int provided)
      receiver that may be nil) */
   if (call >= 0 && vp_dropped(nt, par, call)) return 0;
   if (call >= 0 && !an_def_value_used(nt, par, call)) return 0;
+  /* (...nor is one that ends a method declared `void`: what the walk above
+     cannot follow, in a program that calls methods by computed names, the
+     declaration says) */
+  VpUp up;
+  int def = call >= 0 && vp_climb(nt, par, call, VPS_ALL, &up) == VPU_ENDED ? vp_up_def(nt, &up) : -1;
+  for (int s = 1; def >= 0 && s < c->nscopes; s++)
+    if (c->scopes[s].def_node == def && c->scopes[s].ret_rbs_void) return 0;
   int lv[256];
   int n = method_value_leaves_or_nil(c, (int)(m - c->scopes), lv, 256);
   if (n < 0) return 1;

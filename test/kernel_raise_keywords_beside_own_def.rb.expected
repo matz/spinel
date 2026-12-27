@@ -1,0 +1,47 @@
+1
+MyErr
+"made x"
+nil
+2
+IOError
+"h y"
+nil
+3
+MyErr
+"made bt"
+nil
+4
+ArgumentError
+"only cause is given with no arguments"
+nil
+5
+MyErr
+"made z"
+nil
+6
+MyErr
+"made "
+#<IOError: c>
+7
+MyErr
+"made x"
+nil
+8
+IOError
+"h y"
+nil
+9
+MyErr
+"made bt"
+nil
+10
+RuntimeError
+"m"
+#<IOError: q>
+[3]
+[255]
+[nil]
+1
+2
+5
+"wrong number of arguments (given 2, expected 0..1)"

@@ -1476,6 +1476,9 @@ int emit_op_kernel_output(Compiler *c, const BopCtx *x, Buf *b) {
          box, as such a call's own value is) */
       else if (ty_is_unknown_or_void(at) && ty_is_unknown_or_void(repr_of(c, id).as_ty)) buf_puts(b, tv);
       else if (oint_kind(at) && repr_opt_producer(c, id)) buf_printf(b, "%s(%s)", oint_unbox(at), tv);
+      /* (an object boxed just above needs no check of its class, which a program with no other boxed value lacks) */
+      else if (ty_is_object(at) && repr_as_ty(c, argv[0]) == at && c->classes[ty_object_class(at)].ary_root <= 0)
+        buf_printf(b, "%s(%s *)%s.v.p%s", comp_ty_value_obj(c, at) ? "(*" : "(", class_ctype(c, ty_object_class(at)), tv, ")");
       else emit_unbox_text(c, at, tv, b);
       buf_puts(b, "; })");
       return 1;

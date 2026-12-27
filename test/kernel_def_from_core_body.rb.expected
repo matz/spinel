@@ -1,0 +1,29 @@
+[1, "s"]
+[1, 5]
+[1, 2.5]
+[1, :a]
+[[1, "s"], [2, "s"]]
+[[1, 5], [2, 5]]
+8
+8
+[:hidden, 4, String]
+[:hidden, 4, Integer]
+[5, String]
+[5, Integer]
+7
+7
+own puts 2
+own puts 2
+[1, 5]
+own puts 1
+[1, [1]]
+[1, 1..2]
+[1, {a: 1}]
+[1, 5]
+[1, "s"]
+[1, :b]
+[1, 1.5]
+own puts 1
+own puts 1
+1
+own puts 1

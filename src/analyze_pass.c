@@ -9068,7 +9068,13 @@ static int iwcu_classify_merge_bang(Compiler *c, const NodeTable *nt, int id, in
   }
   if (boxed || other) *changed |= note_merge_param_srcs(c, recv, argv, an);
   if (boxed) *changed |= note_merge_param_block(c, id, recv);
-  if (other || (boxed && !merge_param_recv(c, recv))) st->is_idx_write = 0;
+  if (boxed && !other && recv >= 0 && nt_kind(nt, recv) == NK_LocalVariableReadNode && !merge_param_recv(c, recv) &&
+      infer_type(c, recv) == TY_POLY) {
+    /* (into a boxed local, `h = d; h.merge!(o)`: a boxed argument brings keys and values of any class) */
+    st->kt = st->vt = TY_POLY;
+    st->is_idx_write = 1;
+  }
+  else if (other || (boxed && !merge_param_recv(c, recv))) st->is_idx_write = 0;
   if (!st->is_idx_write) return 0;
   TyKind bvt = hash_merge_block_value_ty(c, id);
   if (bvt != TY_UNKNOWN) st->vt = ty_unify(st->vt, bvt);
@@ -9567,11 +9573,11 @@ static int iwcu_local_slot(Compiler *c, const NodeTable *nt, int id, int recv, i
                                          splice_store_elem(st->is_splice, st->vt));
   }
   if (lv && lv->type == TY_POLY &&
-      (lv->is_block_param || (!lv->is_param && (st->is_merge || (!ty_is_untyped(st->kt) && st->kt != TY_INT &&
-                                                                 st->kt != TY_POLY && st->kt != TY_FLOAT &&
+      (lv->is_block_param || (!lv->is_param && (st->is_merge || (st->kt != TY_INT &&
+                                                                 st->kt != TY_FLOAT &&
                                                                  st->kt != TY_RANGE)))) &&
       st->is_idx_write && !st->is_push && !st->is_splice && st->kt != TY_UNKNOWN &&
-      (st->is_merge || !ty_is_untyped(st->kt)) && st->vt != TY_UNKNOWN && !g_infer_optimistic) {
+      st->vt != TY_UNKNOWN && !g_infer_optimistic) {
     *changed |= widen_boxed_store_hash_sources(c, recv, st->kt, st->vt, 0);
   }
   if (st->is_merge && lv && lv->is_block_param && ty_is_hash(lv->type) &&
@@ -18854,6 +18860,19 @@ static Scope *scope_env_owner(Compiler *c, Scope *sc, const LocalVar *lv) {
     if (sc->env_names[i] && scope_local(h, sc->env_names[i]) == lv) return h;
   return sc;
 }
+/* Does builtin call v on a Hash answer a Hash of its receiver's kind: the receiver (`h.itself`, `h.merge!(x)`) or
+   a copy or part of it (`h.dup`, `h.merge(x)`, `h.select { }`)? It holds what the receiver's kind can. */
+static int hash_answers_receiver_kind(Compiler *c, int v) {
+  int r = nt_ref(c->nt, v, "receiver");
+  TyKind rt = r >= 0 ? infer_type(c, r) : TY_UNKNOWN;
+  if (!ty_is_hash(rt) || rt == TY_POLY_POLY_HASH) return 0;
+  int argc = 0;
+  nt_call_args(c->nt, v, &argc);
+  const BuiltinOp *op = bop_find(bop_family_of(rt), nt_str(c->nt, v, "name"), argc, nt_ref(c->nt, v, "block") >= 0);
+  /* (`h.transform_values { }` keeps the receiver's keys, and the general Hash's answers one) */
+  return op && (op->result == BOPR_SELF || (op->flags & (BOPF_SELF | BOPF_COPY_CLASS)) ||
+                sp_streq(nt_str(c->nt, v, "name"), "transform_values"));
+}
 static int hash_src_walk_body(Compiler *c, int v, int apply, SrcWalk *st, int depth) {
   const NodeTable *nt = c->nt;
   st->meth[depth] = -1;
@@ -18942,6 +18961,8 @@ static int hash_src_walk_body(Compiler *c, int v, int apply, SrcWalk *st, int de
     }
     return apply ? ch : 1;
   }
+  if (mi < 0 && hash_answers_receiver_kind(c, v))
+    return hash_src_walk(c, nt_ref(nt, v, "receiver"), apply, st, depth + 1);
   if (mi < 0) {
     int pg = src_walk_poly_call(c, v, cn, apply, st, depth);
     return pg >= 0 ? pg : 0;
@@ -19684,6 +19705,36 @@ static int wbhs_stops_at_param(Compiler *c, int v) {
   wbhs_by_name_stops++;
   return 1;
 }
+/* `o.a = {}` with a boxed receiver: each class's attribute builds the Hash at its own kind and the call answers that
+   one, boxed (emit_boxed_writer_arms), so a store into the answer widens what the attributes hold and not the
+   literal, which typed on its own was stored in a typed attribute as a copy. */
+static int widen_boxed_writer_hashes(Compiler *c, int v, int *done) {
+  const NodeTable *nt = c->nt;
+  int an = 0, r = nt_ref(nt, v, "receiver");
+  if (nt_kind(nt, v) != NK_CallNode || r < 0 || !nt_attr_write(nt, v)) return 0;
+  const int *av = nt_call_args(nt, v, &an);
+  if (an != 1 || !an_bare_empty_container(c, av[0]) || infer_type(c, r) != TY_POLY) return 0;
+  char base[256];
+  const char *setter = nt_str(nt, v, "name");
+  size_t len = setter ? strlen(setter) : 0;
+  if (len < 2 || len >= sizeof base || setter[len - 1] != '=') return 0;
+  memcpy(base, setter, len - 1);
+  base[len - 1] = 0;
+  const char *ivn = ivar_name_of(base);
+  *done = 1;
+  int ch = 0;
+  for (int k = 0; ivn && k < c->nclasses; k++) {
+    ClassInfo *ck = &c->classes[k];
+    int iv = comp_ivar_index(ck, ivn);
+    if (iv < 0 || !ty_is_hash(ck->ivar_types[iv]) || ck->ivar_types[iv] == TY_POLY_POLY_HASH ||
+        class_ivar_pinned(ck, ivn) || !call_answers(c, -1, k, base, CT_WRITER, NULL)) continue;
+    SrcWalk st;
+    src_walk_init(&st, 1);
+    if (ivar_src_walk(c, v, k, ivn, 0, &st, 0)) ch |= ivar_src_walk(c, v, k, ivn, 1, &st, 0);
+    src_walk_free(&st);
+  }
+  return ch;
+}
 static int widen_boxed_slot_ways(Compiler *c, int v, const BoxedStoreKind *bk, int depth, int *done);
 static int widen_boxed_call_head(Compiler *c, int v, const BoxedStoreKind *bk, int depth, int *done);
 static int widen_boxed_call_tail(Compiler *c, int v, const BoxedStoreKind *bk, int depth);
@@ -19718,6 +19769,8 @@ static int widen_boxed_store_hash_sources_1(Compiler *c, int v, TyKind hk, TyKin
     return ch;
   }
   BoxedStoreKind bk = { 1, TY_UNKNOWN, hk, hv };
+  { int done = 0, ch = widen_boxed_writer_hashes(c, v, &done);
+    if (done) return ch; }
   /* (a constant, global, class variable or ivar, an attr_reader's read of one too: the Hashes its writes hold) */
   { int done = 0, ch = widen_boxed_slot_ways(c, v, &bk, depth, &done);
     if (done) return ch; }

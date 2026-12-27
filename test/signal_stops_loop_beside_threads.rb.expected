@@ -1,0 +1,13 @@
+ensure
+SignalException 15
+ensure
+Interrupt 2
+ensure
+SignalException 15
+ensure
+Interrupt 2
+SignalException 15
+SignalException 15
+ensure
+Interrupt 2
+done

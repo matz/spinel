@@ -7850,6 +7850,7 @@ static void emit_bare_new_arm(Compiler *c, int id, int k, const CtorPlan *kcp_in
   int argsn = nt_ref(nt, id, "arguments");
   CtorPlan kcp_local;
   const CtorPlan *kcp = kcp_in ? kcp_in : (kcp_local = cplan_ctor(c, id, k, 0), &kcp_local);
+  if (!is_base) cm_fold_new_arm(id, k);   /* (a folded copy of k's builds k here) */
   if (!cplan_cmethod_visible(c, id, k, "new")) {
     int vis = cplan_method_vis(c, id, k, "new", CPV_CMETHOD, NULL);
     const char *kn = class_ruby_name(c, k) ? class_ruby_name(c, k) : c->classes[k].name;
@@ -8087,6 +8088,7 @@ static int emit_bare_new_subclass_switch(Compiler *c, int id, const NodeTable *n
         free(apre.p); free(acall.p);
         unsupported_feature(c, id, "a Struct subclass's `new` in a class method its superclass defines");
       }
+      cm_fold_new_arm(id, k);
       buf_printf(b, "%s == %d ? (sp_%s *)", skey, k, base_cn);
       if (apre.p && apre.len) buf_printf(b, "({ %s%s; })", apre.p, acall.p);
       else buf_puts(b, acall.p);
@@ -8166,6 +8168,24 @@ static int emit_bare_sibling_cmethod_arm(Compiler *c, int id, const NodeTable *n
   if (ie_recv_answers(c, id, name)) return 0;
   Scope *encl = comp_scope_of(c, id);
   if (!encl || !encl->is_cmethod || encl->class_id < 0) return 0;
+  /* (a tail `new` a folded copy builds its class with, marked as a bare call is) */
+  static int s_cmf_new_mark = -1;
+  if (is_new_name(name) && s_cmf_new_mark != id && cm_fold_marks_call(id)) {
+    Buf inner = {0};
+    int sv_mark = s_cmf_new_mark;
+    s_cmf_new_mark = id;
+    /* (what it writes ahead of the statement is the call's too) */
+    Buf ahead = {0};
+    CgPre sv_pre = cg_pre_enter(&ahead, 0);
+    int done = emit_bare_sibling_cmethod_arm(c, id, nt, name, argc, argv, &inner);
+    cg_pre_leave(sv_pre);
+    if (ahead.len && g_pre) { buf_puts(g_pre, "\005"); buf_puts(g_pre, ahead.p); buf_puts(g_pre, "\002"); }
+    free(ahead.p);
+    s_cmf_new_mark = sv_mark;
+    if (done) { buf_puts(b, "\001"); buf_puts(b, inner.p ? inner.p : ""); buf_puts(b, "\002"); }
+    free(inner.p);
+    if (done) return 1;
+  }
   /* bare `new` inside a class method -> construct the *emitting* class.
      For an inherited cls method specialized into a subclass, the emitting
      class is that subclass, so `new` resolves to the subclass constructor. */

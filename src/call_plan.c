@@ -3774,13 +3774,28 @@ static int exc_self_call_method(const char *name) {
   for (int k = 0; names[k]; k++) if (sp_streq(name, names[k])) return 1;
   return 0;
 }
+/* Is Kernel's function uname one a super reaches by its bare call: not one that reads its caller's frame, which the
+   method's is not, nor one an emitter of its own iterates but loop and catch, which take the method's block */
+static int kernel_fn_super_path(const char *uname) {
+  return is_kernel_module_function(uname) && !is_frame_reading_function(uname) &&
+         (kernel_fn_takes_block(uname) || !iter_row(BOP_KERNEL, uname, -1, 0));
+}
+/* Does a super in class method s reach Kernel's function uname: no method of the name in the singleton chain (ml), nor
+   one the program gives Class, Module, Object or Kernel, whose instance the class is? */
+static int cplan_super_class_kernel(Compiler *c, const Scope *s, const MethodLookup *ml, const char *uname) {
+  static const int cores[] = { CORE_CLASS, CORE_MODULE, CORE_OBJECT, CORE_KERNEL };
+  if (ml->kind != ML_NONE || ml->why == MLW_UNDEF || s->super_behind || !kernel_fn_super_path(uname)) return 0;
+  for (int i = 0; i < 4; i++) {
+    int k = comp_core_class(c, cores[i]);
+    if (k >= 0 && call_target(c, -1, k, uname, CT_METHODS, NULL) >= 0) return 0;
+  }
+  return 1;
+}
 static BsuperPath cplan_super_path(Compiler *c, int id, const Scope *s, const Scope *st, const char *uname, const char *bowner) {
   /* (the stand-in a version entry's else arm calls for the call made before a later include or prepend is that
      call's method: a Kernel function is private, and the visibility-blind call a lowered super is would answer an
      explicit receiver where CRuby raises) */
-  if (builtin_owner_kind(bowner) == BOWN_KERNEL && !st->super_behind && is_kernel_module_function(uname) && !is_frame_reading_function(uname) &&
-      !iter_row(BOP_KERNEL, uname, -1, 0))
-    return BSP_KERNEL;
+  if (builtin_owner_kind(bowner) == BOWN_KERNEL && !st->super_behind && kernel_fn_super_path(uname)) return BSP_KERNEL;
   int self = 0;
   const char *root = comp_super_builtin_root(c, st->class_id, &self);
   int slot = root ? builtin_core_class_slot(root) : -1;
@@ -3992,6 +4007,11 @@ static void cplan_resolve_super(Compiler *c, int id, CallPlan *p) {
       !cplan_super_defined_operand(c, id))
     p->bpath = (unsigned char)cplan_super_path(c, id, s, st, mname, ml.bowner);
   /* (the default text answers ahead of a prepend chain's shadow; a class method's shadow is its own lookup) */
+  if (s->is_cmethod && uname && mname && s->class_id != c->toplevel_class && !p->bowner && !cplan_super_defined_operand(c, id) &&
+      cplan_super_class_kernel(c, s, &ml, mname)) {
+    p->bowner = "Kernel";
+    p->bpath = BSP_KERNEL;
+  }
   p->bsuper = (unsigned char)cplan_super_text(c, id, s, p->bowner);
   int unread = 0;
   if (p->bsuper == BSUP_NONE && uname)
@@ -16957,7 +16977,11 @@ int cplan_word_elem_presence(Compiler *c, int id, int k, int vcid, const char *m
   if (found && !mfw && mf < 0 && elab_word_elem_missing(c, id, vcid, cm, k)) return out->ans = PRA_NO;
   /* (a word that stands as a declaration of a class's body tests none of the names the table does not find that some code makes: the
      record cannot place the mixin or attribute, one under a condition or in a block, that may provide it) */
-  if (decl && !found && elab_names_method(c, mn)) out->ans = PRA_YES;
+  if (decl && !found && elab_names_method(c, mn) &&
+      /* (a def of the name on some class's singleton, or in a class the word's own does not reach, provides nothing here,
+         which the record proves) */
+      (cm || vcid < 0 || !class_ruby_name(c, vcid) || object_private_method_name(mn) || is_kernel_module_function(mn) ||
+       !cu_name_absent(c, id, class_ruby_name(c, vcid), vcid, mn, 0))) out->ans = PRA_YES;
   /* (nor a name of a builtin class's reopening or of a class below one, whose own methods no table here lists:
      `class Array; private :first; end`) */
   for (int k = vcid, g = 0; decl && !found && out->ans == PRA_NO && k >= 0 && g <= c->nclasses; k = c->classes[k].parent, g++)

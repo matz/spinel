@@ -1,0 +1,19 @@
+private method 'f' called for class A
+1
+private method 'f' called for an instance of B
+1
+1
+private method 'f' called for an instance of C
+1
+true
+protected method 'f' called for an instance of D
+false
+protected method 'f' called for an instance of D
+false
+private method 'f' called for an instance of E
+1
+1
+private method 'f' called for an instance of F
+1
+private method 'f' called for an instance of F
+1

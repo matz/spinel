@@ -1,0 +1,23 @@
+[1]
+4.0
+4
+"3!"
+[3]
+"own 3"
+3
+:own
+1
+ownx
+3
+aown
+x
+#<ArgumentError: own>
+"76:in 'K13#raise'"
+5
+"own 3"
+3
+0
+7
+[3]
+Array
+[true]

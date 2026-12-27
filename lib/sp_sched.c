@@ -669,8 +669,20 @@ static inline double wslot_since(int w) {
   unsigned long long b = SP_ATOMIC_LOAD(&g_wslot[w].since_bits, __ATOMIC_RELAXED);
   double t; memcpy(&t, &b, sizeof t); return t;
 }
+/* Main's own code takes the signals at its safe points while no other worker
+   can run the trap thread: at SPINEL_WORKERS=1, and before the first thread. */
+extern volatile int sp_sig_pending_flag;
+static int sp_sig_main_takes(void);   /* defined after the scheduler state below */
+/* A signal left pending keeps the flag up for main. The flag is stored
+   before the pending one is read, and the handler stores them in the other
+   order, all four sequentially consistent: a signal that comes in between is
+   seen here, or its own store of the flag is the last. A green thread drops
+   the flag: main looks again when it runs. */
 static void sp_recompute_safepoint_flag(void) {   /* PRE: g_sched_lock held */
-  SP_SAFEPOINT_SET(g_stw_active || g_npreempt > 0);
+  int up = g_stw_active || g_npreempt > 0;
+  if (up || !sp_sig_main_takes()) { SP_SAFEPOINT_SET(up); return; }
+  SP_ATOMIC_STORE(&sp_safepoint_flag, 0, __ATOMIC_SEQ_CST);
+  if (SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_SEQ_CST)) SP_SAFEPOINT_SET(1);
 }
 /* Ask r, running on worker w, to yield at its next safepoint poll: at the end
    of its timeslice (the monitor) or for a woken thread (SPINEL_WAKE_PREEMPT).
@@ -1130,12 +1142,21 @@ static void sp_sched_pass(void);   /* main's Thread.pass sweep, which the preemp
 
 /* Safepoint poll body: codegen emits `if (sp_safepoint_flag) sp_safepoint();` at
    loop back-edges. Park if a stop-the-world is in progress, then yield if the
-   monitor flagged this green thread as over its timeslice (design §5). */
+   monitor flagged this green thread as over its timeslice (design §5). Then
+   main runs a signal the handler left to it, whose raise may leave from here:
+   the flag is worked out again at the next poll, so it is left up. */
+void sp_sig_run_pending(void);   /* lib/sp_cold.c */
 void sp_safepoint(void) {
 #ifdef SP_THREADS
   SCHED_LOCK();
   if (g_stw_active) sp_stw_park_locked();
   sp_safepoint_preempt();
+  if (sp_sig_main_takes() && SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_ACQUIRE)) {
+    SCHED_UNLOCK();
+    sp_sig_run_pending();
+    SCHED_LOCK();
+  }
+  sp_recompute_safepoint_flag();
   SCHED_UNLOCK();
 #endif
 }
@@ -3520,6 +3541,9 @@ static int sched_exit_spinners_only(int may_wait) {
 }
 
 #ifdef SP_THREADS
+static int sp_sig_main_takes(void) {
+  return (g_worker_cap == 0 || !g_workers_started) && (!g_current || g_current == &g_main_thread);
+}
 /* Cooperative preemption point (called from sp_safepoint with the lock held). If
    the monitor flagged the running green thread as over its timeslice, yield to
    the fiber that ran it (sp_sched_home) exactly as Thread.pass does for a

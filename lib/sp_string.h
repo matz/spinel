@@ -247,12 +247,15 @@ static inline void sp_String_append(sp_String*s,const char*t){if (SP_UNLIKELY(!s
 /* Binary-safe append: sizes the operand with the header length so an embedded
    NUL is preserved (Ruby String#<< / concat on a marked spinel string). */
 /* Replace the buffer contents in place (the handle stays stable, so every
-   alias and container holding it observes the new value; #3227). */
+   alias and container holding it observes the new value; #3227). A US-ASCII
+   name's copy that takes bytes above ASCII is a UTF-8 String. */
+static inline int sp_str_ascii_name(const char *s);
 static inline void sp_String_set_bin(sp_String*s,const char*t){
   if(!s||!t)return;
   if(sp_String_is_immutable(s)){sp_raise_frozen_str(s->data);return;}
   size_t tl=sp_str_byte_len(t);
   int a7=(tl==0)||sp_str_is_ascii7(t);
+  if(SP_UNLIKELY(s->ascii_name)&&!a7&&!sp_str_ascii_name(t)&&!sp_str_ascii_only(t))s->ascii_name=0;
   s->len=0;
   sp_fd_append_len(s,t,(int64_t)tl);
   if(a7)sp_fd_mark_ascii7(s);

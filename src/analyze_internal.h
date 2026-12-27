@@ -1905,6 +1905,7 @@ int desugar_struct_member_ivars(Compiler *c);    /* S = Struct.new(:x) { def m =
 int desugar_send_aliases(Compiler *c);
 int desugar_comparable_eql_aliases(Compiler *c);
 int desugar_object_method_aliases(Compiler *c);
+int desugar_computed_record_const(Compiler *c);
 int desugar_sclass_cond_builtin_aliases(Compiler *c);
 int desugar_ext_forwarders(Compiler *c);
 const char *const *elab_prov_qualified_leaves(int *n);

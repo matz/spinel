@@ -60,18 +60,6 @@
 extern int sp_gc_full_runs;
 extern int sp_gc_rem_peak;   /* lib/sp_gc.c: high-water mark of the remembered set */
 
-/* execinfo.h (backtrace_symbols) is a glibc/Apple extension; not all libc
-   implementations ship it. Detect availability by the toolchain macros so we
-   can guard the header inclusion. Where it is missing we still provide
-   no-op struct/macro shims below so the backtrace code compiles unchanged. */
-#if defined(__has_include)
-#  if __has_include(<execinfo.h>)
-#    define HAVE_EXECINFO_H 1
-#  endif
-#elif defined(__GLIBC__) || defined(__APPLE__) || defined(__FreeBSD__)
-#  define HAVE_EXECINFO_H 1
-#endif
-
 /* printf into a fresh heap string: the error-message and interpolation
    formatter every runtime TU and the generated program call. */
 const char*sp_sprintf(const char*fmt,...){char _sp_tmp[256];char*src=_sp_tmp;char*big=NULL;va_list ap;va_start(ap,fmt);int _sp_n=vsnprintf(_sp_tmp,sizeof(_sp_tmp),fmt,ap);va_end(ap);if(_sp_n<0)_sp_n=0;
@@ -3309,9 +3297,8 @@ sp_PolyArray *sp_str_gclusters_poly(const char *s) {SP_GC_ROOT_STR(s);
    stays in the header next to sp_raise_cls; only the cold symbol->Ruby-frame
    formatting lives here. The two flag globals are defined here so the
    debug-build main() (generated TU) and the header callers share one copy. */
-#ifdef HAVE_EXECINFO_H
-#include <execinfo.h>
-#else
+#include "sp_execinfo.h"
+#ifndef HAVE_EXECINFO_H
 /* No execinfo.h: provide no-op shims so the formatting code below compiles
    and links unchanged. backtrace_symbols returns NULL, which the formatter
    treats as "nothing to format" -- the backtrace is simply empty. */
@@ -5594,8 +5581,6 @@ sp_Enumerator *sp_Enumerator_new_from_items(sp_PolyArray *items);
 sp_Enumerator *sp_Enumerator_with_index(sp_Enumerator *e, sp_int off);
 sp_Enumerator *sp_Enumerator_new_gen(void (*gen)(sp_Fiber *), void *cap, sp_RbVal size);
 void sp_range_nobeg_gen(sp_Fiber *f);   /* lib/sp_poly_cold.c */
-int sp_srange_each_p(const sp_Enumerator *e);   /* lib/sp_poly_cold.c */
-int sp_enum_cmp_raise_p(const sp_Enumerator *e);   /* lib/sp_poly_cold.c */
 sp_RbVal sp_enum_gen_pull(sp_Enumerator *e);
 sp_RbVal sp_enum_next_item(sp_Enumerator *e);
 sp_RbVal sp_enum_peek_item(sp_Enumerator *e);
@@ -5678,13 +5663,14 @@ void sp_Enumerator_scan(void *p) {
   sp_mark_string(e->meth);
   if (e->walk_buf) sp_gc_mark(e->walk_buf);
   if (e->walk_of) sp_gc_mark(e->walk_of);
-  if (e->insp_meth) { sp_mark_rbval(e->insp_src); sp_mark_rbval(e->insp_arg); }
+  if (e->insp_meth) { sp_mark_string(e->insp_meth); sp_mark_rbval(e->insp_src); sp_mark_rbval(e->insp_arg); }
   if (e->has_ifnone) sp_mark_rbval(e->ifnone);
 }
 sp_Enumerator *sp_enum_with_src(sp_Enumerator *e, sp_RbVal src, const char *meth) { sp_gc_wb((void*)e);
   e->source = src;
   e->has_src = TRUE;
   e->meth = meth;
+  e->insp_meth = NULL;   /* (e may be named over the walk it was made from: it inspects as src's now) */
   /* a String Range, or a Range of the program's objects, counts no members
      without walking them (Range#size is nil for it), so the Enumerators it
      answers (step, %, each_slice) have no size either, though their members
@@ -5750,6 +5736,7 @@ static int sp_enum_while_kind(const char *m) {
          strcmp(m, "find") == 0 || strcmp(m, "detect") == 0 ? SP_WHILE_FIND : strcmp(m, "find_index") == 0 ? SP_WHILE_FIND_INDEX : -1;
 }
 static sp_Enumerator *sp_enum_named_src(sp_Enumerator *e);
+static int sp_enum_gsub_pairs(sp_Enumerator *e);
 int sp_enum_with_index_streams(sp_Enumerator *e) {
   if (!e || !e->gen || e->items || !e->meth) return 0;
   /* (a bsearch is steered by the block's answers too, an Array's through sp_enum_ary_bsearch) */
@@ -5757,6 +5744,7 @@ int sp_enum_with_index_streams(sp_Enumerator *e) {
   /* (a take_while's, drop_while's or find's block says where the walk stops) */
   if (sp_enum_while_kind(e->meth) >= 0) return 1;
   if (sp_enum_named_src(e)) return 1;   /* (a map's, group_by's... keeps the answers itself) */
+  if (sp_enum_gsub_pairs(e)) return 1;   /* (the block's answers are the replacements) */
   return e->gen != sp_enum_direct_generate && e->source.tag == SP_TAG_NIL && strcmp(e->meth, "each") == 0;
 }
 int sp_enum_with_index_gen_pull(sp_Enumerator *run, sp_Fiber **fiber, sp_int *cursor, sp_RbVal feed,
@@ -5978,6 +5966,14 @@ static sp_EnumRunStep sp_enum_with_index_pull(sp_EnumDirect *direct, sp_RbVal fe
   return SP_ENUM_RUN_YIELD;
 }
 
+/* Is e a with_index or each_with_index of a blockless gsub's or gsub!'s Enumerator, or one of such a one? */
+static int sp_enum_gsub_pairs(sp_Enumerator *e) {
+  int pairs = 0;
+  for (; e && e->gen == sp_enum_direct_generate && ((sp_EnumDirect *)e->gen_cap)->pull == sp_enum_with_index_pull; pairs = 1)
+    e = ((sp_EnumDerivedRun *)e->gen_cap)->source;
+  return pairs && e && e->meth && !strncmp(e->meth, "gsub", 4);
+}
+
 static sp_PolyArray *sp_enum_derived_items(sp_EnumDerivedRun *run) {
   if (!run->items) {
     sp_PolyArray *items = sp_PolyArray_new();
@@ -6180,11 +6176,6 @@ static sp_RbVal sp_ary_cmb_size(sp_Enumerator *e) {
   return v;
 }
 
-/* Whether one made over e inspects as nested in it: e is a String Range's walk, or one that names its own receiver (a
-   combinator, an each_with_object) or is itself nested so */
-static int sp_enum_nests(const sp_Enumerator *e) {
-  return sp_srange_each_p(e) || (e && (e->insp_meth || (e->gen == sp_enum_direct_generate && e->has_src)));
-}
 static sp_EnumRunStep sp_enum_regroup_pull(sp_EnumDirect *direct, sp_RbVal feed, sp_RbVal *out) {
   sp_EnumDerivedRun *run = (sp_EnumDerivedRun *)direct;
   SP_GC_ROOT(run); SP_GC_ROOT_RBVAL(feed);
@@ -6236,7 +6227,7 @@ static sp_Enumerator *sp_enum_derived(sp_Enumerator *e, sp_EnumRunStep (*pull)(s
 sp_Enumerator *sp_Enumerator_cycle_gen(sp_Enumerator *e) {
   SP_GC_ROOT(e);
   sp_Enumerator *r = sp_enum_derived(e, sp_enum_cycle_pull, 0, FALSE, sp_box_nil());
-  if (sp_enum_nests(e)) sp_enum_set_insp(r, sp_box_obj(e, SP_BUILTIN_ENUMERATOR), SPL("cycle"), 0, sp_box_nil());
+  if (e) sp_enum_set_insp(r, sp_box_obj(e, SP_BUILTIN_ENUMERATOR), SPL("cycle"), 0, sp_box_nil());
   return r;
 }
 
@@ -6244,6 +6235,7 @@ sp_Enumerator *sp_Enumerator_cycle_gen(sp_Enumerator *e) {
 sp_Enumerator *sp_Enumerator_cycle_gen_n(sp_Enumerator *e, sp_int n) {
   SP_GC_ROOT(e);
   sp_Enumerator *r = sp_enum_derived(e, sp_enum_cycle_pull, n, TRUE, sp_box_nil());
+  if (e) sp_enum_set_insp(r, sp_box_obj(e, SP_BUILTIN_ENUMERATOR), SPL("cycle"), 1, sp_box_int(n));
   return r;
 }
 /* A blockless cycle or cycle(n) over an Array: the Array is read as it is walked, each round as long as it is by then */
@@ -6431,7 +6423,7 @@ sp_Enumerator *sp_Enumerator_entries_gen(sp_Enumerator *e) {
   sp_gc_wb(r);
   if (e) r->source = sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
   r->meth = SPL("each_entry");
-  if (sp_enum_nests(e)) sp_enum_set_insp(r, r->source, r->meth, 0, sp_box_nil());
+  if (e) sp_enum_set_insp(r, r->source, r->meth, 0, sp_box_nil());
   return r;
 }
 
@@ -6554,7 +6546,7 @@ sp_Enumerator *sp_Enumerator_regroup_gen(sp_Enumerator *e, sp_int n, sp_bool con
   sp_gc_wb(r);
   if (e) r->source = sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
   r->meth = m;
-  if (sp_enum_nests(e)) sp_enum_set_insp(r, r->source, m, 0, sp_box_nil());
+  if (e) sp_enum_set_insp(r, r->source, m, 0, sp_box_nil());
   return r;
 }
 
@@ -6583,9 +6575,7 @@ sp_Enumerator *sp_Enumerator_with_index(sp_Enumerator *e, sp_int off) {
   if (e && (e->gen || e->endless)) {
     sp_Enumerator *r = sp_enum_derived(e, sp_enum_with_index_pull, off, FALSE, e->size);
     r->yields_pair = SP_PAIR_EACH;
-    /* (one on a String Range's walk inspects nested in it, as before that
-       walk was a generator; so does one on a raising upto's) */
-    if (sp_enum_nests(e) || sp_enum_cmp_raise_p(e)) sp_enum_set_insp(r, sp_box_obj(e, SP_BUILTIN_ENUMERATOR), SPL("with_index"), off ? 1 : 0, sp_box_int(off));
+    sp_enum_set_insp(r, sp_box_obj(e, SP_BUILTIN_ENUMERATOR), SPL("with_index"), off ? 1 : 0, sp_box_int(off));
     return r;
   }
   sp_PolyArray *src = e ? e->items : NULL;

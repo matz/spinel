@@ -10687,7 +10687,10 @@ static const char *bam_inherited_op_owner(const char *cls, const char *sym) {
      (if o.is_a?(W) then o.method(:sym)       # user_method_call
       else o.method(:sym) end)                # builtin_only
 
-   1 when it split. Another receiver is left as it was. */
+   1 when it split. Another receiver is left as it was. A name the run gives
+   (sym NULL) is split the same way ahead of its arms (desugar_dynamic_method),
+   its argument run once: the program's `method` takes any name, one no arm
+   has too. */
 /* (is class k's `method` the program's own? asked at call id, or with no call, id -1, by the table's survey) */
 static int bsu_own_method(Compiler *c, int id, int k) {
   if (k < 0 || k >= c->nclasses || !c->classes[k].name) return 0;
@@ -10701,6 +10704,7 @@ static int bsu_own_method(Compiler *c, int id, int k) {
 static int bsu_site(Compiler *c, int id, int recv, TyKind rt) {
   const NodeTable *nt = c->nt;
   if (cplan_builtin_call(c, id) || nt_int(nt, id, "user_method_call", 0)) return 0;
+  if (nt_int(nt, id, "public_capture", 0)) return 0;   /* (public_method, which is not the program's `method`) */
   /* (another receiver, `objs[0]`, is read once into a local the split reads: bam_split_user_method) */
   if ((rt == TY_UNKNOWN ? infer_type(c, recv) : rt) != TY_POLY) return 0;
   int args = nt_ref(nt, id, "arguments"), an = 0;
@@ -10718,7 +10722,7 @@ static int bsu_site(Compiler *c, int id, int recv, TyKind rt) {
    offset + 1 of its count and classes in cls. `none`: no class has a
    `method` of its own, so nothing splits. */
 static struct { int nodes, none, n, cap; int *at, *cls; } bsu_tab = { -1, 0, 0, 0, NULL, NULL };
-static void bsu_tab_free(void) {
+void bsu_tab_free(void) {
   free(bsu_tab.at); free(bsu_tab.cls);
   memset(&bsu_tab, 0, sizeof bsu_tab);
   bsu_tab.nodes = -1;
@@ -10751,7 +10755,7 @@ static void bsu_tab_build(Compiler *c) {
 }
 /* (rt: the receiver's type, read before the pass's rewrites; each rewrite moves the scopes, and an ask after one
    inferred the receiver afresh per Method) */
-static int bam_split_user_method(Compiler *c, int id, int recv, const char *sym, TyKind rt) {
+int bam_split_user_method(Compiler *c, int id, int recv, const char *sym, TyKind rt) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (!bsu_site(c, id, recv, rt)) return 0;
   if (bsu_tab.nodes < 0) bsu_tab_build(c);
@@ -10759,6 +10763,8 @@ static int bam_split_user_method(Compiler *c, int id, int recv, const char *sym,
   NodeKind rk = nt_kind(nt, recv);
   int an; const int *av = nt_call_args(nt, id, &an);
   int dyn_sym = nt_int(nt, av[0], "dyn_sym", 0);
+  NodeKind ak = nt_kind(nt, av[0]);
+  if (!sym && (nt_is_nonpos_arg_kind(ak) || nt_safe_nav(nt, id))) return 0;   /* (`x&.method(n)` skips a nil) */
   int nk = 0, at = id < bsu_tab.nodes ? bsu_tab.at[id] : 0;
   const int *ks = at > 0 ? (nk = bsu_tab.cls[at - 1], bsu_tab.cls + at) : at < 0 ? NULL : poly_recv_classes(c, id, &nk);
   int n = ks ? nk : c->nclasses, own[64], nown = 0;
@@ -10771,20 +10777,34 @@ static int bam_split_user_method(Compiler *c, int id, int recv, const char *sym,
   if (!nown) return 0;
   int base = nt->count;
   /* (a receiver other than a local or self: evaluated once, into a local of its own) */
-  int hold = -1;
-  if (rk != NK_LocalVariableReadNode && rk != NK_SelfNode) {
+  int hold = -1, ahold = -1, arg = av[0], held = recv;
+  int ahold_it = !sym && subtree_has_side_effect(c, arg);   /* (else each half has a copy) */
+  if (rk != NK_SelfNode && (rk != NK_LocalVariableReadNode || ahold_it)) {
     char tn[64];
     snprintf(tn, sizeof tn, "__bsu_%s", comp_node_tag(c, id));
     Scope *sc = comp_scope_of(c, id);
     if (!sc) return 0;
     hold = ast_lvar_write(nt, tn, recv);
     scope_local_intern(sc, tn);
+    if (!sym) lv_set_type(scope_local(sc, tn), rt);   /* (its read gets its arms in this same pass) */
     recv = ast_lvar_read(nt, tn);
     rk = NK_LocalVariableReadNode;
   }
+  if (ahold_it) {
+    char tn[64];
+    snprintf(tn, sizeof tn, "__bsn_%s", comp_node_tag(c, id));
+    Scope *sc = comp_scope_of(c, id);
+    if (!sc) return 0;
+    TyKind aty = infer_type(c, arg);
+    ahold = ast_lvar_write(nt, tn, arg);
+    scope_local_intern(sc, tn);
+    lv_set_type(scope_local(sc, tn), aty);
+    arg = ast_lvar_read(nt, tn);
+  }
 #define BSU_RECV() (rk == NK_SelfNode ? nt_new_node(nt, "SelfNode") : \
                     (bsu_t = nt_new_local_of(nt, "LocalVariableReadNode", recv), \
-                     nt_node_set_int(nt, bsu_t, "depth", nt_int(nt, recv, "depth", 0)), bsu_t))
+                     nt_node_set_int(nt, bsu_t, "depth", nt_int(nt, recv, "depth", 0)), \
+                     cls_fact_same(c, bsu_t, held), bsu_t))   /* (without the facts every builtin's names are arms) */
   int bsu_t, cond = -1;
   for (int i = 0; i < nown; i++) {
     int kc = te_class_test(nt, c->classes[own[i]].name);
@@ -10795,13 +10815,14 @@ static int bam_split_user_method(Compiler *c, int id, int recv, const char *sym,
   }
   int arm[2];
   for (int j = 0; j < 2; j++) {
-    int sy = ast_sym(nt, sym);
-    nt_node_set_str(nt, sy, "unescaped", sym);
+    int sy = sym ? ast_sym(nt, sym) : nt_clone_subtree(nt, arg);
+    if (sym) nt_node_set_str(nt, sy, "unescaped", sym);
     if (dyn_sym) nt_node_set_int(nt, sy, "dyn_sym", 1);
     int sa = ast_args(nt, &sy, 1);
     int call = ast_call(nt, BSU_RECV(), "method", sa);
     if (j == 0) nt_node_set_int(nt, call, "user_method_call", 1);
     else nt_mark_builtin_call(nt, call);
+    cls_fact_same(c, call, id);
     int st = ast_stmts(nt, &call, 1);
     arm[j] = st;
   }
@@ -10812,8 +10833,11 @@ static int bam_split_user_method(Compiler *c, int id, int recv, const char *sym,
   nt_node_set_ref(nt, ifn, "predicate", cond);
   nt_node_set_ref(nt, ifn, "statements", arm[0]);
   nt_node_set_ref(nt, ifn, "subsequent", els);
-  int seq[2] = { hold, ifn };
-  int body = hold >= 0 ? ast_stmts(nt, seq, 2) : ast_stmts(nt, &ifn, 1);
+  int seq[3], nseq = 0;
+  if (hold >= 0) seq[nseq++] = hold;
+  if (ahold >= 0) seq[nseq++] = ahold;
+  seq[nseq++] = ifn;
+  int body = ast_stmts(nt, seq, nseq);
   nt_node_reset(nt, id, "ParenthesesNode");
   nt_node_set_ref(nt, id, "body", body);
   comp_stamp_scope_from(c, base, id);

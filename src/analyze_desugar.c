@@ -1607,7 +1607,7 @@ int desugar_bare_object_reopen_calls(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    if (nt_ref(nt, id, "receiver") >= 0 || id >= c->node_cap) continue;
+    if (nt_ref(nt, id, "receiver") >= 0 || id >= c->node_cap || nt_int(nt, id, "defined_bare", 0)) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || call_target(c, id, obj, nm, CT_OWN, NULL) < 0) continue;
     if (!bare_object_reopen_takes_self(c, id, nm, obj)) continue;
@@ -22064,6 +22064,12 @@ int desugar_defined_method_call(Compiler *c) {
       gs2[gn2++] = rm;
       nt_node_set_arr(nt, id, "operand_guards", gs2, gn2);
       comp_stamp_scope_from(c, base, id);
+      changed = 1;
+    }
+    /* (a call written bare, given its self as the receiver since, is asked as one: it finds a private method too) */
+    if (nt_kind(nt, v) == NK_CallNode && nt_self_receiver_made(nt, v) && nt_kind(nt, nt_ref(nt, v, "receiver")) == NK_SelfNode) {
+      nt_node_set_ref(nt, v, "receiver", -1);
+      nt_node_set_int(nt, v, "defined_bare", 1);   /* (it takes no self again) */
       changed = 1;
     }
     if (!defined_method_call(nt, v)) continue;

@@ -174,6 +174,7 @@ typedef struct CF {
   int nerr_name;              /* what a NameError may be made with as its name (cf_nerr_names) */
   int **lv_el; int *nlv;                /* per scope, per local index */
   int *ret_el, *yval_el, *self_el, **yarg_el;
+  unsigned char *dm_open;               /* per class, and past them for any (cf_open_defines) */
   int *ret_n, **ret_pos;                /* per scope: the arity every return of it has, 0 if none, -1 if they differ (cf_ret_arity); the values at each position */
   int *def_mi;                         /* DefNode -> scope */
   int *shd_head, *shd_next; unsigned shd_mask;   /* the hidden copies (Scope.shadow_user), which only a super reaches, by class and name (cf_shd_slot) */
@@ -2978,23 +2979,45 @@ static int cf_answers_held(const char *nm, int argc) {
   }
   return held;
 }
+/* Is class k a builtin one the program reopens, or a module, which a builtin class may include? */
+static int cf_open_class(CF *f, int k) {
+  return k >= 0 && k < f->c->nclasses && (is_builtin_reopen_name(f->c->classes[k].name) || comp_class_is_module(f->c, &f->c->classes[k]));
+}
+/* May a define_method in the body of class k, such a one, have made nm? */
+static int cf_open_defines(CF *f, int k, const char *nm) {
+  if (!f->dm_open) {
+    Compiler *c = f->c;
+    f->dm_open = sp_xcalloc((size_t)c->nclasses + 1, 1);
+    for (int id = an_calls_named_first(c, "define_method"); id >= 0; id = an_calls_named_next(id)) {
+      int b = c->node_cbody && id < f->nnodes ? c->node_cbody[id] : -1;
+      if (b >= 0 && b < c->nclasses && cf_open_class(f, b)) f->dm_open[b] = f->dm_open[c->nclasses] = 1;
+    }
+  }
+  return f->dm_open[f->c->nclasses] && (k == f->c->nclasses || f->dm_open[k]) && cf_is_dyn(f, nm);
+}
 /* Does the program define nm on a builtin class it reopens, or in a module one may include? */
 static int cf_open_named(CF *f, const char *nm) {
+  if (cf_open_defines(f, f->c->nclasses, nm)) return 1;
   const CFByName *b = cf_byname(f, nm);
   return b->nro > 0 || b->ro_top;
 }
 /* (directed) A method nm of a reopened builtin class or a module, run on recv_el: its self is what recv_el holds, so a
    store into self fills that. Where self is of known classes, only what the two hold is joined. */
+static void cf_open_self_meets(CF *f, int v, int recv_el, int k) {
+  int se = f->self_el[k];
+  if (cf_set_of(f, se) == CF_ALL) { cf_edge(f, recv_el, se); return; }
+  int t = cf_entry(f, -(v + 2), "#os");
+  cf_el_obj(f, se);
+  cf_load(f, se, t); cf_store(f, recv_el, t);
+  cf_load(f, recv_el, t); cf_store(f, se, t);
+}
 static void cf_open_self_takes(CF *f, int v, int recv_el, const char *nm) {
+  if (!f->directed) return;
   const CFByName *b = cf_byname(f, nm);
-  for (int i = 0; f->directed && i < b->nro; i++) {
-    int se = f->self_el[b->ro_k[i]];
-    if (cf_set_of(f, se) == CF_ALL) { cf_edge(f, recv_el, se); continue; }
-    int t = cf_entry(f, -(v + 2), "#os");
-    cf_el_obj(f, se);
-    cf_load(f, se, t); cf_store(f, recv_el, t);
-    cf_load(f, recv_el, t); cf_store(f, se, t);
-  }
+  for (int i = 0; i < b->nro; i++) cf_open_self_meets(f, v, recv_el, b->ro_k[i]);
+  if (!cf_open_defines(f, f->c->nclasses, nm)) return;
+  for (int k = 0; k < f->c->nclasses; k++)
+    if (cf_open_defines(f, k, nm)) cf_open_self_meets(f, v, recv_el, k);
 }
 /* Is a builtin container of the name neither filled nor handed on by its call nm? */
 static int cf_name_leaves_container(CF *f, const char *nm) {
@@ -6712,7 +6735,10 @@ static void cf_self(CF *f, int v) {
       cf_flow(f, pr, v);
       if (!own_exec) return;
     } else {
+      /* (a define_method's in a reopened Array or Hash, or a module, is what the method is called on too) */
+      int ok = cf_inst_class(f, cf_scope_of(f, v));
       cf_all(f, v);
+      if (f->directed && ok >= 0 && cf_open_class(f, ok)) cf_flow(f, f->self_el[ok], v);
       return;
     }
   }
@@ -8675,7 +8701,7 @@ static void cf_solve(Compiler *c, int directed, int dump_facts, CFShared *sh) {
   free(f.lv_el); free(f.nlv); free(f.ret_el); free(f.yval_el); free(f.yarg_el); free(f.has_super); free(f.protocol); free(f.dead); free(f.byname); free(f.proto_pend); free(f.dsend); free(f.dsend_pend); free(f.bn_names);
   for (int q = 0; q < CF_PRN; q++) if (f.pr_built) { free(f.pr_mi[q]); free(f.pr_disp[q]); }
   sp_strint_free_owned(&f.okey);
-  free(f.def_mi); free(f.shd_head); free(f.shd_next); free(f.why); free(f.why_el); free(f.usz); free(f.uev); free(f.exec_esc); free(f.exec_blk); free(f.self_el); free(f.own); free(f.desc); free(f.ivr_cls); free(f.dyn); anh_free(&f.dyn_names); free(f.yval_used);
+  free(f.def_mi); free(f.shd_head); free(f.shd_next); free(f.why); free(f.why_el); free(f.usz); free(f.uev); free(f.exec_esc); free(f.exec_blk); free(f.self_el); free(f.dm_open); free(f.own); free(f.desc); free(f.ivr_cls); free(f.dyn); anh_free(&f.dyn_names); free(f.yval_used);
   for (int k = 0; k < f.ent_cap; k++) free((char *)f.ent[k].name);
   free(f.ent);
   free(f.data_hub); free(f.each_hub); free(f.pool_dh); free(f.pool_eh); free(f.pool_pr); free(f.pool_pr_e);

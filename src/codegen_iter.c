@@ -11,59 +11,44 @@
 #include "value_pos.h"
 #include <errno.h>
 
-/* Table-driven method dispatch for iteration and block lowering. */
-enum {
-  ITER_OP_NONE = 0,
-  ITER_OP_EACH,
-  ITER_OP_EACH_PAIR,
-  ITER_OP_EACH_VALUE,
-  ITER_OP_EACH_KEY,
-  ITER_OP_EACH_WITH_INDEX,
-  ITER_OP_REVERSE_EACH,
-  ITER_OP_EACH_ENTRY,
-  ITER_OP_EACH_SLICE,
-  ITER_OP_EACH_CONS,
-  ITER_OP_WITH_INDEX,
-  ITER_OP_TAP,
-  ITER_OP_SPLIT,
-  ITER_OP_SCAN,
-  ITER_OP_CHARS,
-  ITER_OP_BYTES,
-  ITER_OP_CODEPOINTS,
-  ITER_OP_GRAPHEME_CLUSTERS,
-  ITER_OP_STEP,
-  ITER_OP_TIMES,
-  ITER_OP_UPTO,
-  ITER_OP_DOWNTO,
-  ITER_OP_PERMUTATION,
-  ITER_OP_COMBINATION,
-  ITER_OP_REPEATED_PERMUTATION,
-  ITER_OP_REPEATED_COMBINATION,
-  ITER_OP_DELETE_IF,
-  ITER_OP_REJECT_BANG
-};
-
+/* Codegen-specific dispatch flags keyed by Layer 1 IterOp (builtin_ops.h). */
 enum {
   ITF_ANSWERS_RECV      = 1 << 0, /* iter_value_answers_recv unconditional */
   ITF_POLY_EACH_WALK    = 1 << 1, /* iter_ewi_zip_poly_arms boxed walk */
   ITF_BOXED_STR_BLOCK   = 1 << 2, /* iter_boxed_str_block_arm */
   ITF_BOXED_STR_ANSWERS = 1 << 3, /* iter_value_answers_recv boxed String arm */
   ITF_WINDOW            = 1 << 4, /* each_slice, each_cons */
-  ITF_COMBINATION       = 1 << 5, /* combination / permutation family */
-  ITF_FILTER_REJECT     = 1 << 6  /* delete_if, reject! */
+  ITF_COMBINATION       = 1 << 5  /* combination / permutation family */
 };
 
-typedef struct {
-  const char *method;
-  uint8_t op;
-  uint8_t flags;
-} IterNameRow;
-
-static const IterNameRow *iter_row_find(const IterNameRow *tbl, size_t n, const char *s) {
-  if (!s) return NULL;
-  for (size_t i = 0; i < n; i++)
-    if (sp_streq(s, tbl[i].method)) return &tbl[i];
-  return NULL;
+static uint8_t iter_op_flags(IterOp op) {
+  switch (op) {
+  case ITER_OP_EACH:
+  case ITER_OP_EACH_PAIR:
+  case ITER_OP_EACH_VALUE:
+  case ITER_OP_EACH_KEY:
+  case ITER_OP_EACH_WITH_INDEX:
+  case ITER_OP_REVERSE_EACH:
+  case ITER_OP_EACH_ENTRY:
+    return ITF_ANSWERS_RECV | ITF_POLY_EACH_WALK;
+  case ITER_OP_EACH_SLICE:
+  case ITER_OP_EACH_CONS:
+    return ITF_WINDOW;
+  case ITER_OP_SPLIT:
+    return ITF_ANSWERS_RECV | ITF_BOXED_STR_BLOCK;
+  case ITER_OP_CHARS:
+  case ITER_OP_BYTES:
+  case ITER_OP_CODEPOINTS:
+  case ITER_OP_GRAPHEME_CLUSTERS:
+    return ITF_BOXED_STR_BLOCK | ITF_BOXED_STR_ANSWERS;
+  case ITER_OP_PERMUTATION:
+  case ITER_OP_COMBINATION:
+  case ITER_OP_REPEATED_PERMUTATION:
+  case ITER_OP_REPEATED_COMBINATION:
+    return ITF_COMBINATION;
+  default:
+    return 0;
+  }
 }
 
 static int iter_name_in(const char *s, const char *const *tbl, size_t n) {
@@ -73,50 +58,11 @@ static int iter_name_in(const char *s, const char *const *tbl, size_t n) {
   return 0;
 }
 
-#define ITER_ROW_FIND(tbl, s) iter_row_find((tbl), sizeof(tbl) / sizeof((tbl)[0]), (s))
 #define ITER_NAME_IN(s, tbl)  iter_name_in((s), (tbl), sizeof(tbl) / sizeof((tbl)[0]))
 
-static const IterNameRow *iter_method_find(const char *s) {
-  static const IterNameRow T[] = {
-    {"each",                 ITER_OP_EACH,                 ITF_ANSWERS_RECV | ITF_POLY_EACH_WALK},
-    {"each_pair",            ITER_OP_EACH_PAIR,            ITF_ANSWERS_RECV | ITF_POLY_EACH_WALK},
-    {"each_value",           ITER_OP_EACH_VALUE,           ITF_ANSWERS_RECV | ITF_POLY_EACH_WALK},
-    {"each_key",             ITER_OP_EACH_KEY,             ITF_ANSWERS_RECV | ITF_POLY_EACH_WALK},
-    {"each_with_index",      ITER_OP_EACH_WITH_INDEX,      ITF_ANSWERS_RECV | ITF_POLY_EACH_WALK},
-    {"reverse_each",         ITER_OP_REVERSE_EACH,         ITF_ANSWERS_RECV | ITF_POLY_EACH_WALK},
-    {"each_entry",           ITER_OP_EACH_ENTRY,           ITF_ANSWERS_RECV | ITF_POLY_EACH_WALK},
-    {"each_slice",           ITER_OP_EACH_SLICE,           ITF_WINDOW},
-    {"each_cons",            ITER_OP_EACH_CONS,            ITF_WINDOW},
-    {"with_index",           ITER_OP_WITH_INDEX,           0},
-    {"tap",                  ITER_OP_TAP,                  0},
-    {"split",                ITER_OP_SPLIT,                ITF_ANSWERS_RECV | ITF_BOXED_STR_BLOCK},
-    {"scan",                 ITER_OP_SCAN,                 0},
-    {"chars",                ITER_OP_CHARS,                ITF_BOXED_STR_BLOCK | ITF_BOXED_STR_ANSWERS},
-    {"bytes",                ITER_OP_BYTES,                ITF_BOXED_STR_BLOCK | ITF_BOXED_STR_ANSWERS},
-    {"codepoints",           ITER_OP_CODEPOINTS,           ITF_BOXED_STR_BLOCK | ITF_BOXED_STR_ANSWERS},
-    {"grapheme_clusters",    ITER_OP_GRAPHEME_CLUSTERS,    ITF_BOXED_STR_BLOCK | ITF_BOXED_STR_ANSWERS},
-    {"step",                 ITER_OP_STEP,                 0},
-    {"times",                ITER_OP_TIMES,                0},
-    {"upto",                 ITER_OP_UPTO,                 0},
-    {"downto",               ITER_OP_DOWNTO,               0},
-    {"permutation",          ITER_OP_PERMUTATION,          ITF_COMBINATION},
-    {"combination",          ITER_OP_COMBINATION,          ITF_COMBINATION},
-    {"repeated_permutation", ITER_OP_REPEATED_PERMUTATION, ITF_COMBINATION},
-    {"repeated_combination", ITER_OP_REPEATED_COMBINATION, ITF_COMBINATION},
-    {"delete_if",            ITER_OP_DELETE_IF,            ITF_FILTER_REJECT},
-    {"reject!",              ITER_OP_REJECT_BANG,          ITF_FILTER_REJECT},
-  };
-  return ITER_ROW_FIND(T, s);
-}
-
-static uint8_t iter_op_of(const char *s) {
-  const IterNameRow *r = iter_method_find(s);
-  return r ? r->op : ITER_OP_NONE;
-}
-
 static int iter_is_filter_reject(const char *s) {
-  const IterNameRow *r = iter_method_find(s);
-  return r && (r->flags & ITF_FILTER_REJECT);
+  IterOp op = iter_op_of_name(s);
+  return op == ITER_OP_DELETE_IF || op == ITER_OP_REJECT_BANG;
 }
 
 static int iter_cob_open(Compiler *c, int arr, int oint_slot, TyKind ek, int t, Buf *b);   /* the element in place, in a versioned walk */
@@ -1467,21 +1413,23 @@ enum {
 };
 
 static uint8_t block_tail_mutator_flags(const char *s) {
-  static const IterNameRow T[] = {
-    {"concat",  0, BTV_STR_MUT | BTV_ARR_ADD},
-    {"replace", 0, BTV_STR_MUT},
-    {"insert",  0, BTV_STR_MUT | BTV_ARR_ADD},
-    {"prepend", 0, BTV_STR_MUT | BTV_ARR_ADD},
-    {"push",    0, BTV_ARR_ADD},
-    {"append",  0, BTV_ARR_ADD},
-    {"<<",      0, BTV_STR_MUT | BTV_ARR_ADD},
-    {"unshift", 0, BTV_ARR_ADD},
-    {"clear",   0, BTV_ARR_CLEAR},
-    {"store",   0, BTV_HASH_STORE},
-    {"[]=",     0, BTV_ASET},
+  static const struct { const char *method; uint8_t flags; } T[] = {
+    {"concat",  BTV_STR_MUT | BTV_ARR_ADD},
+    {"replace", BTV_STR_MUT},
+    {"insert",  BTV_STR_MUT | BTV_ARR_ADD},
+    {"prepend", BTV_STR_MUT | BTV_ARR_ADD},
+    {"push",    BTV_ARR_ADD},
+    {"append",  BTV_ARR_ADD},
+    {"<<",      BTV_STR_MUT | BTV_ARR_ADD},
+    {"unshift", BTV_ARR_ADD},
+    {"clear",   BTV_ARR_CLEAR},
+    {"store",   BTV_HASH_STORE},
+    {"[]=",     BTV_ASET},
   };
-  const IterNameRow *r = ITER_ROW_FIND(T, s);
-  return r ? r->flags : 0;
+  if (!s) return 0;
+  for (size_t i = 0; i < sizeof(T) / sizeof(T[0]); i++)
+    if (sp_streq(s, T[i].method)) return T[i].flags;
+  return 0;
 }
 
 /* Is the tail `id` a write of a String to a variable (a local, an
@@ -3335,15 +3283,18 @@ enum {
 };
 
 static uint8_t poly_stream_iter_flags(const char *s) {
-  static const IterNameRow T[] = {
-    {"each_char",             0, PSI_CALL_RECV | PSI_STR_ITER | PSI_IO_ITER},
-    {"each_byte",             0, PSI_CALL_RECV | PSI_STR_ITER | PSI_IO_ITER},
-    {"each_line",             0, PSI_CALL_RECV | PSI_STR_ITER | PSI_IO_ITER},
-    {"each_grapheme_cluster", 0, PSI_CALL_RECV | PSI_STR_ITER},
-    {"each_codepoint",        0, PSI_STR_ITER},
-  };
-  const IterNameRow *r = ITER_ROW_FIND(T, s);
-  return r ? r->flags : 0;
+  switch (iter_op_of_name(s)) {
+  case ITER_OP_EACH_CHAR:
+  case ITER_OP_EACH_BYTE:
+  case ITER_OP_EACH_LINE:
+    return PSI_CALL_RECV | PSI_STR_ITER | PSI_IO_ITER;
+  case ITER_OP_EACH_GRAPHEME_CLUSTER:
+    return PSI_CALL_RECV | PSI_STR_ITER;
+  case ITER_OP_EACH_CODEPOINT:
+    return PSI_STR_ITER;
+  default:
+    return 0;
+  }
 }
 
 int poly_block_dispatch_cands(Compiler *c, int id, int *cand, int max) {
@@ -4490,14 +4441,14 @@ void emit_block_param_from_boxed(Compiler *c, const char *pname, TyKind pt,
 int emit_takewhile_with_index(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
-  if (iter_op_of(name) != ITER_OP_WITH_INDEX) return 0;
+  if (!name || !sp_streq(name, "with_index")) return 0;
   int block = nt_ref(nt, id, "block");
   if (block < 0 || nt_kind(nt, block) != NK_BlockNode) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || nt_kind(nt, recv) != NK_CallNode) return 0;
-  const char *rnm = nt_str(nt, recv, "name");
-  int is_take = rnm && sp_streq(rnm, "take_while");
-  int is_drop = rnm && sp_streq(rnm, "drop_while");
+  IterOp rop = iter_op_of_name(nt_str(nt, recv, "name"));
+  int is_take = rop == ITER_OP_TAKE_WHILE;
+  int is_drop = rop == ITER_OP_DROP_WHILE;
   if ((!is_take && !is_drop) || nt_ref(nt, recv, "block") >= 0 || nt_ref(nt, recv, "arguments") >= 0)
     return 0;
   int src = nt_ref(nt, recv, "receiver");
@@ -4582,16 +4533,17 @@ int emit_takewhile_with_index(Compiler *c, int id, Buf *b) {
 int iter_value_answers_recv(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
-  const IterNameRow *row = iter_method_find(name);
-  if (!row) return 0;
-  if (row->flags & ITF_ANSWERS_RECV) return 1;
+  IterOp op = iter_op_of_name(name);
+  if (op == ITER_OP_NONE) return 0;
+  uint8_t flags = iter_op_flags(op);
+  if (flags & ITF_ANSWERS_RECV) return 1;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0) return 0;
   int has_blk = nt_ref(nt, id, "block") >= 0;
   /* each_slice / each_cons answer the receiver too; over a Hash or a
      Range that receiver is the marked `to_a` hop's own receiver (or a Range
      materialized in place, #3920); with a block over an Array they answer it */
-  if (row->flags & ITF_WINDOW) {
+  if (flags & ITF_WINDOW) {
     if ((nt_kind(nt, recv) == NK_CallNode && nt_str(nt, recv, "enum_recv")) ||
         repr_of(c, recv).as_ty == TY_RANGE)
       return 1;
@@ -4601,11 +4553,11 @@ int iter_value_answers_recv(Compiler *c, int id) {
   TyKind rt = repr_of(c, recv).as_ty;
   /* combination, permutation, and their repeated forms with a block over an
      Array answer that Array */
-  if (row->flags & ITF_COMBINATION) return ty_is_array(rt);
+  if (flags & ITF_COMBINATION) return ty_is_array(rt);
   /* a boxed receiver's chars, bytes, codepoints or grapheme_clusters with a
      block answers the receiver (iter_boxed_str_block_arm walks it) */
-  if (row->flags & ITF_BOXED_STR_ANSWERS) return rt == TY_POLY && !user_defines_or_reads(c, name);
-  switch (row->op) {
+  if (flags & ITF_BOXED_STR_ANSWERS) return rt == TY_POLY && !user_defines_or_reads(c, name);
+  switch (op) {
   case ITER_OP_STEP:
     return rt == TY_RANGE || rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE ||
            rt == TY_TIME_RANGE || rt == TY_OBJ_RANGE;
@@ -5775,7 +5727,7 @@ static NtWalkAction tap_ensure_cb(const NodeTable *nt, int id, int depth, void *
   return nt_kind(nt, id) == NK_BeginNode && nt_ref(nt, id, "ensure_clause") >= 0 ? NT_WALK_STOP : NT_WALK_CONTINUE;
 }
 static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt, int block, const char *name, int recv, int body, const char *p0_orig, const char *p0, TyKind rt) {
-  uint8_t op = iter_op_of(name);
+  IterOp op = iter_op_of_name(name);
   /* recv.tap { |p| body } -- run block for side effects, preserve outer var */
   /* a tap the program writes, its class's own or one every object answers,
      is called (the expression path), and one closed to the call raises
@@ -6159,7 +6111,7 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
    Integer#upto / downto, and String#upto (answers 1 emitted, 0 declined, -1
    to go on) */
 static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt, int block, const char *name, int recv, int body, const char *p0_orig, const char *p0, TyKind rt) {
-  uint8_t op = iter_op_of(name);
+  IterOp op = iter_op_of_name(name);
   /* ("a".."e").each { |s| ... } -- a string-endpoint range has no int sp_Range
      representation, so materialize the succ-sequence as a StrArray and loop over
      it. The block param is shadow-typed String for the body. */
@@ -6644,7 +6596,7 @@ typedef struct {
   const char *poly_fn;
 } IterCombArm;
 
-static const IterCombArm *iter_comb_arm_find(uint8_t op) {
+static const IterCombArm *iter_comb_arm_find(IterOp op) {
   static const IterCombArm T[] = {
     {ITER_OP_PERMUTATION,          1, "sp_IntArray_permutation",          "sp_PolyArray_permutation"},
     {ITER_OP_COMBINATION,          0, "sp_IntArray_combination",          "sp_PolyArray_combination"},
@@ -6652,7 +6604,7 @@ static const IterCombArm *iter_comb_arm_find(uint8_t op) {
     {ITER_OP_REPEATED_COMBINATION, 0, "sp_IntArray_repeated_combination", "sp_PolyArray_repeated_combination"},
   };
   for (size_t i = 0; i < sizeof(T) / sizeof(T[0]); i++)
-    if (T[i].op == op) return &T[i];
+    if (T[i].op == (uint8_t)op) return &T[i];
   return NULL;
 }
 
@@ -6660,7 +6612,7 @@ static const IterCombArm *iter_comb_arm_find(uint8_t op) {
    (its refusals and its forms) and Array#each_cons (answers 1 emitted, 0
    declined, -1 to go on) */
 static int iter_combination_cons_arms(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt, int block, const char *name, int recv, int body, const char *p0, TyKind rt) {
-  uint8_t op = iter_op_of(name);
+  IterOp op = iter_op_of_name(name);
   const IterCombArm *ca = iter_comb_arm_find(op);
   /* The arms below bind the tuple to the first parameter only. CRuby
      spreads it across a block taking two or more parameters (or a rest, an
@@ -6838,11 +6790,11 @@ static int block_param_slot_is_oint(Compiler *c, int block, int j) {
 }
 
 static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt, int block, const char *name, int recv, int body, const char *p0_orig, const char *p0, TyKind rt) {
-  uint8_t op = iter_op_of(name);
+  IterOp op = iter_op_of_name(name);
   /* <stored enumerator>.with_index(off) { |x, i| }: drain the enumerator once
      and drive the block with the offset index alongside each element.
      (with_object desugars to to_a.each_with_object in analyze.) */
-  if (rt == TY_ENUMERATOR && op == ITER_OP_WITH_INDEX) {
+  if (rt == TY_ENUMERATOR && name && sp_streq(name, "with_index")) {
     /* ...but not `arr.each.with_index(off) { }`, the immediate chain over
        an Array: emit_with_index_expr walks the array itself, by its own
        kind, where draining the enumerator copied and boxed every element
@@ -7773,7 +7725,7 @@ static int iter_poly_each_bind_params(Compiler *c, int block, const char *p0, in
 
 /* poly_val.each / each_pair / each_key / each_value / each_with_index / reverse_each */
 static int iter_emit_poly_each_walk(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt, int block,
-                                    const char *name, uint8_t op, int recv, int body, const char *p0) {
+                                    const char *name, IterOp op, int recv, int body, const char *p0) {
   int pv_half = (op == ITER_OP_EACH_VALUE) ? 1 : (op == ITER_OP_EACH_KEY) ? 0 : -1;
   int is_ewi = (op == ITER_OP_EACH_WITH_INDEX);
   int is_rev = (op == ITER_OP_REVERSE_EACH);
@@ -7934,15 +7886,14 @@ static int iter_emit_poly_each_walk(Compiler *c, int id, Buf *b, int indent, con
    each / each_pair on a poly value dispatched at run time (answers 1
    emitted, 0 declined, -1 to go on) */
 static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt, int block, const char *name, int recv, int body, const char *p0_orig, const char *p0, TyKind rt) {
-  const IterNameRow *row = iter_method_find(name);
-  uint8_t op = row ? row->op : ITER_OP_NONE;
+  IterOp op = iter_op_of_name(name);
   if (op == ITER_OP_EACH_WITH_INDEX && (ty_is_array(rt) || ty_is_obj_array(rt)))
     return iter_emit_array_ewi(c, id, b, indent, block, recv, body, p0, rt);
   if (is_zip_name(name) && (ty_is_array(rt) || ty_is_obj_array(rt) || rt == TY_POLY) && block >= 0) {
     int r = iter_emit_zip_block(c, id, b, indent, nt, block, recv, body, p0_orig, p0, rt);
     if (r >= 0) return r;
   }
-  if (row && (row->flags & ITF_POLY_EACH_WALK) &&
+  if ((iter_op_flags(op) & ITF_POLY_EACH_WALK) &&
       rt == TY_POLY && block >= 0 && an_poly_builtin_owner(c, id, name) < 0 &&
       !(is_each_name(name) && an_builtin_reopen_owner(c, id, CORE_RANGE, name) >= 0))
     return iter_emit_poly_each_walk(c, id, b, indent, nt, block, name, op, recv, body, p0);
@@ -8100,7 +8051,7 @@ static int iter_hash_arms(Compiler *c, Buf *b, int indent, int block, const char
   if ((is_hash_key_value_each(name)) && ty_is_hash(rt)) {
     const char *hn = ty_hash_cname(rt);
     if (!hn) return 0;
-    int is_val = (iter_op_of(name) == ITER_OP_EACH_VALUE);
+    int is_val = (iter_op_of_name(name) == ITER_OP_EACH_VALUE);
     int t = ++g_tmp, th2 = ++g_tmp;
     /* Evaluate the receiver ONCE into a rooted temp: a call receiver (the ENV
        snapshot) re-evaluated per access built a fresh unrooted hash each time
@@ -8440,8 +8391,7 @@ static void emit_kernel_loop_body(Compiler *c, int body, Buf *b, int indent) {
    unconditional NoMethodError. -1 to go on. */
 static int iter_boxed_str_block_arm(Compiler *c, int id, Buf *b, int indent, const char *name, int recv, TyKind rt) {
   if (rt != TY_POLY || recv < 0 || !name || g_argov.n + 1 > MAX_ARG_OVERRIDE) return -1;
-  const IterNameRow *row = iter_method_find(name);
-  if (!row || !(row->flags & ITF_BOXED_STR_BLOCK)) return -1;
+  if (!(iter_op_flags(iter_op_of_name(name)) & ITF_BOXED_STR_BLOCK)) return -1;
   /* (a class of the program's that answers the name takes the dispatch) */
   if (user_defines_or_reads(c, name)) return -1;
   int tr = ++g_tmp, ts = ++g_tmp;
@@ -8832,7 +8782,7 @@ static void emit_walk_temp(Compiler *c, const IterWalk *w, TyKind type, int temp
 
 /* Re-enter the Array walk with a materialized Range unless the
    receiver can be walked directly in reverse. */
-static int emit_range_redispatch(Compiler *c, const IterWalk *w, uint8_t op, Repr rr, Buf *b, int indent) {
+static int emit_range_redispatch(Compiler *c, const IterWalk *w, IterOp op, Repr rr, Buf *b, int indent) {
   if (range_float_begin(c, w->recv)) {
     emit_indent(b, indent);
     buf_puts(b, "sp_raise_cls(\"TypeError\", \"can't iterate from Float\");\n");
@@ -9301,7 +9251,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
   if (g_arm.each_inline != id && poly_block_call_needs_dispatch(c, id))
     return each_split_applies(c, id) ? emit_each_split(c, id, 0, b, indent) : 0;
 
-  uint8_t op = iter_op_of(name);
+  IterOp op = iter_op_of_name(name);
   if (is_enum_stream_walk(c, id))
     return emit_enum_stream_walk(c, id, recv, block, op == ITER_OP_EACH_WITH_INDEX, b, indent);
 

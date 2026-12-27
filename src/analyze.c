@@ -20246,6 +20246,416 @@ static int desugar_io_enum_via_each(Compiler *c) {
   return changed;
 }
 
+static int demr_attach_self_recv(Compiler *c, NodeTable *nt, int id) {
+  int sn = nt_new_node(nt, "SelfNode");
+  if (sn < 0) return 0;
+  nt_set_self_receiver(nt, id, sn);
+  comp_grow_node_arrays(c);
+  c->nscope[sn] = c->nscope[id];
+  return 1;
+}
+
+static int demr_desugar_implicit_self(Compiler *c, NodeTable *nt, int id,
+                                      const char *nm, const char *qn, DemrPass *ctx) {
+  /* `count` with no receiver inside another method of the same class: the
+     redirect below keys on the receiver's type, and an implicit self has
+     no receiver node at all, so an Enumerable call on self was left with
+     nothing to resolve to. Give it one. */
+  Scope *osc = comp_scope_of(c, id);
+  int ocid = osc ? osc->class_id : -1;
+  if (ocid < 0 || osc->is_cmethod) return 0;
+  /* a Data class includes no Enumerable in CRuby -- `to_a` inside one is a
+     NameError, not its members */
+  if (ocid < c->nclasses && c->classes[ocid].is_data) return 0;
+  /* a class without an #each that answers the name itself has the name
+     it was called by back (detect, renamed to find by the pre-pass) */
+  /* (the class's own, but for a lowered super into Enumerable's, lower_builtin_supers) */
+  int esup = nt_int(nt, id, "enum_super", 0) && cplan_builtin_call(c, id);
+  if (qn != nm && !esup && !comp_enum_answers_first(c, id, ocid, qn)) return enum_unrename(nt, id);
+  if (!demr_class_may_have_e2a(ctx, ocid)) return 0;
+  if (call_target(c, id, ocid, "__enum_to_a", CT_METHODS, NULL) < 0) return 0;
+  /* (a class whose method_missing answers each, synth_enum_to_a: its each is that method_missing's) */
+  if (sp_streq(nm, "each") && call_target(c, id, ocid, "each", CT_METHODS, NULL) < 0) return 0;
+  if (!esup && !comp_enum_answers_first(c, id, ocid, qn)) return 0;
+  /* (an undef of the name that has run at the call: the call's NoMethodError, as for an explicit receiver) */
+  if (cplan_enum_undefined(c, id, ocid, qn) && !enum_sub_defines(c, ocid, qn)) return enum_unrename(nt, id);
+  /* (one given arguments for #each takes self for its receiver, and the
+     redirect below hands them on, as for an explicit receiver) */
+  if (demr_call_argc(nt, id) > 0 && enum_each_args_name(qn) &&
+      call_target(c, id, ocid, "__enum_to_a_args", CT_METHODS, NULL) >= 0)
+    return demr_attach_self_recv(c, nt, id);
+  if (!c->classes[ocid].is_struct && enum_stream_rename(c, id, ocid)) return 1;
+  /* (the walk of builtins/enumerable.rb takes self for its receiver) */
+  if (enum_stream_builtin_walk(c, id, ocid)) return demr_attach_self_recv(c, nt, id);
+  int selfn = nt_new_node(nt, "SelfNode");
+  int wrap = nt_new_node(nt, "CallNode");
+  if (selfn < 0 || wrap < 0) return 0;
+  nt_node_set_str(nt, wrap, "name", "__enum_to_a");
+  nt_set_ignore_visibility(nt, wrap, 1);
+  nt_set_self_receiver(nt, wrap, selfn);
+  nt_node_set_ref(nt, wrap, "arguments", -1);
+  nt_node_set_ref(nt, wrap, "block", -1);
+  nt_node_set_ref(nt, id, "receiver", wrap);
+  nt_set_ignore_visibility(nt, id, 0);
+  comp_grow_node_arrays(c);
+  c->nscope[selfn] = c->nscope[id];
+  c->nscope[wrap] = c->nscope[id];
+  return 1;
+}
+
+static int demr_is_enum_lazy_driven(Compiler *c, const NodeTable *nt, int id,
+                                    const char *nm, int blk) {
+  /* find/detect/take_while are driven lazily through #next by their own
+     emitter, so they terminate over an INFINITE enumerator; materializing
+     the elements first would loop forever (#3590) */
+  if (blk >= 0) {
+    switch (nm[0]) {
+    case 'd': if (sp_streq(nm, "detect")) return 1; break;
+    case 'f': if (sp_streq(nm, "find") || sp_streq(nm, "find_index")) return 1; break;
+    case 't': if (sp_streq(nm, "take_while")) return 1; break;
+    default: break;
+    }
+    /* and so, with a block written at the call and no argument (a pattern
+       leaves the block unused), are the queries the element that settles
+       them ends, plus run groupings over an Enumerator */
+    if (nt_kind(nt, blk) == NK_BlockNode && nt_ref(nt, id, "arguments") < 0) {
+      switch (nm[0]) {
+      case 'a': if (sp_streq(nm, "any?") || sp_streq(nm, "all?")) return 1; break;
+      case 'c': if (sp_streq(nm, "count") || sp_streq(nm, "collect_concat")) return 1; break;
+      case 'd': if (sp_streq(nm, "drop_while")) return 1; break;
+      case 'f': if (sp_streq(nm, "flat_map") || sp_streq(nm, "filter_map")) return 1; break;
+      case 'g': if (sp_streq(nm, "group_by")) return 1; break;
+      case 'm': if (sp_streq(nm, "min_by") || sp_streq(nm, "max_by") || sp_streq(nm, "minmax_by")) return 1; break;
+      case 'n': if (sp_streq(nm, "none?")) return 1; break;
+      case 'o': if (sp_streq(nm, "one?")) return 1; break;
+      case 'p': if (sp_streq(nm, "partition")) return 1; break;
+      default: break;
+      }
+      if (is_run_grouping(nm) && !an_chunk_family_to_a(c, id) && an_reopen_owner(c, id, CORE_ARRAY) < 0)
+        return 1;
+    }
+    return 0;
+  }
+  /* include?/member?/find_index(val) stop at the first hit through the same driver (#3756) */
+  if ((sp_streq(nm, "include?") || sp_streq(nm, "member?") || sp_streq(nm, "find_index")) &&
+      demr_call_argc(nt, id) == 1)
+    return 1;
+  return 0;
+}
+
+static int demr_desugar_enumerator(Compiler *c, NodeTable *nt, int id, const char *nm,
+                                   int recv, NodeKind rk, int blk, TyKind rt, int *changed) {
+  /* each_with_object delegates to each, which feeds each block result
+     to a collector such as map! or gsub!. A snapshot loses that link. */
+  if (blk >= 0 && is_with_object_alias(nm) && an_program_makes_collector_enum(c)) return 1;
+  /* A materialized Enumerator delegates its block-driven Enumerable methods to
+     its element array: `enum.map { }` -> `enum.to_a.map { }`. Index-producing
+     and window-producing receivers have dedicated chain codegen -- leave them
+     intact rather than materializing early. */
+  int recv_is_index_enum = 0;
+  int recv_is_slice_enum = 0;
+  if (rk == NK_CallNode) {
+    const char *rn = nt_str(nt, recv, "name");
+    if (rn) {
+      recv_is_slice_enum = is_each_window(rn);
+      recv_is_index_enum = recv_is_slice_enum || sp_streq(rn, "each_with_index") ||
+                           sp_streq(rn, "each_index") || sp_streq(rn, "with_index");
+    }
+  }
+  /* (a fold of an index enumerator over a value only the run time holds or a
+     held Enumerator has no chain arm: it reads the pairs through to_a) */
+  if (recv_is_index_enum && blk >= 0 && is_reduce_alias(nm)) {
+    int root = recv;
+    while (root >= 0 && nt_kind(nt, root) == NK_CallNode && nt_ref(nt, root, "block") < 0) {
+      const char *rn = nt_str(nt, root, "name");
+      if (!rn || !(is_each_name(rn) || is_map_alias(rn) || sp_streq(rn, "with_index") ||
+                   sp_streq(rn, "each_with_index") || sp_streq(rn, "each_index")))
+        break;
+      root = nt_ref(nt, root, "receiver");
+    }
+    TyKind roott = root >= 0 && root != recv ? infer_type(c, root) : TY_UNKNOWN;
+    if (roott == TY_POLY || roott == TY_ENUMERATOR) recv_is_index_enum = recv_is_slice_enum = 0;
+  }
+  /* Blockless Enumerable terminals a materialized enumerator does not lower
+     natively also delegate through the element array, excluding Array-only
+     methods (join, index, reverse) that raise NoMethodError on Enumerator. */
+  int enum_terminal = blk < 0 && demr_is_enum_terminal_name(nm) &&
+                      !(sp_streq(nm, "join") || sp_streq(nm, "index") || sp_streq(nm, "reverse"));
+  /* (a blockless find_index is an Enumerator over the receiver, which nothing walks yet: its builtin row) */
+  if (enum_terminal && nt_ref(nt, id, "arguments") < 0 && sp_streq(nm, "find_index")) enum_terminal = 0;
+  if (blk < 0 && sp_streq(nm, "first")) {
+    /* bare `first` is `take(1)[0]`: stops after one element so infinite
+       enumerators terminate (#3756), except arithmetic sequences which answer
+       their begin directly (sp_enum_first). */
+    const char *frn = rk == NK_CallNode ? nt_str(nt, recv, "name") : NULL;
+    int may_aseq = !frn || sp_streq(frn, "step") || sp_streq(frn, "%") ||
+                   sp_streq(frn, "__aseq_step") || sp_streq(frn, "each");
+    if (demr_call_argc(nt, id) == 0 && !may_aseq && !an_enum_reopen_serves(c, id, rt, nm)) {
+      int one = nt_new_node(nt, "IntegerNode");
+      nt_node_set_int(nt, one, "value", 1);
+      int targs = ast_args(nt, &one, 1);
+      if (an_interpose_recv_call(c, id, "take", targs) < 0) return 1;
+      int zero = nt_new_node(nt, "IntegerNode");
+      nt_node_set_int(nt, zero, "value", 0);
+      int zargs = ast_args(nt, &zero, 1);
+      nt_node_set_str(nt, id, "name", "[]");
+      nt_node_set_ref(nt, id, "arguments", zargs);
+      comp_grow_node_arrays(c);
+      c->nscope[one] = c->nscope[id]; c->nscope[targs] = c->nscope[id];
+      c->nscope[zero] = c->nscope[id]; c->nscope[zargs] = c->nscope[id];
+      *changed = 1;
+      return 1;
+    }
+  }
+  /* sort/min/max/minmax compare two [element, index] pairs, not (elem, idx) */
+  if (blk >= 0 && recv_is_index_enum &&
+      (sp_streq(nm, "sort") || sp_streq(nm, "min") || sp_streq(nm, "max") || sp_streq(nm, "minmax")))
+    enum_terminal = 1;
+  int enum_lazy_driven = demr_is_enum_lazy_driven(c, nt, id, nm, blk);
+  if (recv_is_slice_enum && blk >= 0 &&
+      !enum_lazy_driven && !is_map_alias(nm) && !is_each_name(nm) &&
+      !sp_streq(nm, "with_index") && !sp_streq(nm, "each_with_index") &&
+      !sp_streq(nm, "to_a") && !sp_streq(nm, "entries")) {
+    if (demr_interpose_to_a(c, nt, id, 0, changed)) return 1;
+  }
+  /* (the block forms of the run groupings over [element, index] pairs) */
+  if (recv_is_index_enum && !recv_is_slice_enum && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode &&
+      !enum_lazy_driven && (is_run_grouping(nm) || sp_streq(nm, "chunk")) &&
+      nt_ref(nt, id, "arguments") < 0 && demr_finite_enum_source(c, nt, recv)) {
+    if (demr_interpose_to_a(c, nt, id, 0, changed)) return 1;
+  }
+  if (recv_is_index_enum && enum_terminal && !enum_lazy_driven &&
+      !sp_streq(nm, "size") && !an_enum_reopen_serves(c, id, rt, nm)) {
+    if (demr_interpose_to_a(c, nt, id, 0, changed)) return 1;
+  }
+  /* the blockless grouping/cycling Enumerables answer an Enumerator of their
+     own; delegating through to_a gives the Array forms, which are wired (#3604) */
+  int enum_regroup = blk < 0 && demr_is_enum_regroup_name(nm) && !sp_streq(nm, "each_entry") &&
+                     (nm[0] != 's' || (demr_finite_enum_source(c, nt, recv) &&
+                      (demr_slice_args_pure(nt, id) || demr_slice_arg_holdable(nt, id))));
+  if ((!recv_is_index_enum || enum_regroup || (blk >= 0 && is_each_window(nm) && !recv_is_slice_enum) ||
+       (is_each_name(nm) && blk >= 0 && recv_is_slice_enum)) &&
+      !enum_lazy_driven && !sp_streq(nm, "to_a") && !sp_streq(nm, "entries") &&
+      !an_enum_prog_method(c, nm) && !an_enum_reopen_serves(c, id, rt, nm) &&
+      (blk >= 0 || enum_terminal || enum_regroup)) {
+    /* Route block-form each_slice / each_cons on an Enumerator through the
+       regrouping Enumerator's streaming `.each` so generator yields
+       interleave with the block and endless sources stop on `break`. */
+    if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && is_each_window(nm) && demr_call_argc(nt, id) == 1) {
+      int wargs = nt_ref(nt, id, "arguments");
+      int win = an_interpose_recv_call(c, id, nm, wargs);
+      if (win >= 0) {
+        nt_node_set_str(nt, win, "enum_recv", "1");
+        nt_node_set_ref(nt, id, "arguments", -1);
+        nt_node_set_str(nt, id, "name", "each");
+        *changed = 1;
+        return 1;
+      }
+    }
+    /* the block forms of these answer the RECEIVING Enumerator (#3591) */
+    if (blk >= 0 && nt_int(nt, id, "enum_self_result", -1) < 0 &&
+        (is_each_window(nm) || sp_streq(nm, "each_entry") || sp_streq(nm, "reverse_each")))
+      nt_node_set_int(nt, id, "enum_self_result", recv);
+    /* (a blockless gsub or gsub!'s Enumerator: each_with_object's walk over it is the substitution) */
+    if (blk >= 0 && sp_streq(nm, "each_with_object") && rk == NK_CallNode &&
+        nt_ref(nt, recv, "block") < 0 && nt_str(nt, recv, "name") &&
+        (sp_streq(nt_str(nt, recv, "name"), "gsub") || sp_streq(nt_str(nt, recv, "name"), "gsub!")))
+      return 1;
+    /* (slice_before/slice_after read the pattern before the source) */
+    if (enum_regroup && nm[0] == 's' && !demr_slice_args_pure(nt, id) && !demr_hold_slice_arg(c, id))
+      return 1;
+    int wrap = an_interpose_recv_call(c, id, "to_a", -1);
+    if (wrap < 0) return 1;
+    /* Keep the receiver as an Enumerator when the call answers or regroups it (#3857). */
+    if (nt_int(nt, id, "enum_self_result", -1) >= 0 ||
+        nt_str(nt, id, "enum_recv") || (enum_regroup && is_each_window(nm)) ||
+        (sp_streq(nm, "each_with_index") && blk >= 0))
+      nt_node_set_str(nt, wrap, "enum_recv", "1");
+    /* a statement `e.each { }` pulls the elements one at a time instead */
+    if (is_each_or_index(nm) && blk >= 0)
+      nt_node_set_str(nt, wrap, "enum_each_wrap", "1");
+    /* the call still yields what the Enumerator yields (enum_pair_source_call) */
+    nt_node_set_str(nt, wrap, "enum_hop", "1");
+    nt_node_set_int(nt, wrap, "made_to_a", 1);
+    enum_hop_yield_view(c, id, wrap);
+    *changed = 1;
+    return 1;
+  }
+  return 0;
+}
+
+static int demr_desugar_zip_args(Compiler *c, NodeTable *nt, int id, const char *nm,
+                                 const char *qn, TyKind rt, DemrPass *ctx) {
+  /* Native Array#zip (and Enumerable#zip once its receiver lowers to Array)
+     stages all arguments in CRuby evaluation order before converting operands
+     via #to_ary / #each in emit_zip_args / sp_poly_zip_n / emit_zip_many_block;
+     eagerly wrapping operands in __enum_to_a here would run #each before later
+     arguments evaluate. User-defined or reopened product keeps its arguments. */
+  if (sp_streq(nm, "zip")) return 0;
+  if (rt == TY_POLY) return 0;
+  if (ty_is_array(rt) && an_reopen_owner(c, id, CORE_ARRAY) >= 0) return 0;
+  if (rt == TY_RANGE && an_reopen_owner(c, id, CORE_RANGE) >= 0) return 0;
+  if (ty_is_object(rt)) {
+    int cid = ty_object_class(rt);
+    if (cid < 0 || !comp_enum_answers_first(c, id, cid, qn) ||
+        (!c->classes[cid].is_struct && an_enum_reaches(c, cid) == 0 &&
+         !comp_enum_reaches(c, cid) && !an_builtin_root_enum(c, cid, qn)))
+      return 0;
+  }
+  int zargs = nt_ref(nt, id, "arguments");
+  int zn = 0; const int *zav = zargs >= 0 ? nt_arr(nt, zargs, "arguments", &zn) : NULL;
+  int changed = 0;
+  for (int zi = 0; zi < zn && zav; zi++) {
+    int za = zav[zi];
+    if (nt_kind(nt, za) == NK_CallNode) {
+      const char *zn2 = nt_str(nt, za, "name");
+      if (zn2 && sp_streq(zn2, "__enum_to_a")) continue;   /* idempotent */
+    }
+    TyKind zat = infer_type(c, za);
+    if (!ty_is_object(zat)) continue;
+    int zcid = ty_object_class(zat);
+    if (zcid < 0 || !demr_class_may_have_e2a(ctx, zcid) ||
+        call_target(c, id, zcid, "__enum_to_a", CT_METHODS, NULL) < 0) continue;
+    int zwrap = nt_new_node(nt, "CallNode");
+    if (zwrap < 0) continue;
+    nt_node_set_str(nt, zwrap, "name", "__enum_to_a");
+    nt_node_set_ref(nt, zwrap, "receiver", za);
+    nt_set_ignore_visibility(nt, zwrap, nt_kind(nt, za) == NK_SelfNode);
+    nt_node_set_ref(nt, zwrap, "arguments", -1);
+    nt_node_set_ref(nt, zwrap, "block", -1);
+    int stack_args[8];
+    int *newargs = zn <= 8 ? stack_args : (int *)malloc((size_t)zn * sizeof(int));
+    if (!newargs) break;
+    for (int k = 0; k < zn; k++) newargs[k] = (k == zi) ? zwrap : zav[k];
+    nt_node_set_arr(nt, zargs, "arguments", newargs, zn);
+    if (newargs != stack_args) free(newargs);
+    comp_grow_node_arrays(c);
+    c->nscope[zwrap] = c->nscope[id];
+    changed = 1;
+    zav = nt_arr(nt, zargs, "arguments", &zn);
+  }
+  return changed;
+}
+
+static int demr_desugar_reopened_range(Compiler *c, NodeTable *nt, int id, const char *nm,
+                                       const char *qn, int recv, int blk, DemrPass *ctx) {
+  /* Reopened Range#each: Enumerable methods that Range inherits from
+     Enumerable dispatch through Range#each via streaming / __enum_to_a helpers. */
+  int rcid = comp_core_class(c, CORE_RANGE);
+  int range_own = !an_range_uses_each(c, id, qn);
+  if (range_own || cplan_range_each_deferred(c, id)) return 0;
+  if (rcid < 0 || sp_streq(nm, "each") || (sp_streq(nm, "each_with_index") && blk >= 0) ||
+      core_method_vis("Enumerable", qn, 0, NULL) != 1 ||
+      an_reopen_owner(c, id, CORE_RANGE) >= 0 ||
+      !demr_class_may_have_e2a(ctx, rcid) ||
+      call_target(c, id, rcid, "__enum_to_a", CT_METHODS, NULL) < 0)
+    return 0;
+  /* Resolve changes of iterator before a rename erases the original Enumerable call. */
+  if (an_guard_range_each(c, id, recv) >= 0) return 1;
+  if (!is_each_window(nm) && enum_stream_rename(c, id, rcid)) return 1;
+  int streamed = enum_stream_builtin_walk(c, id, rcid);
+  if (streamed) return streamed < 0 ? 1 : 0;   /* < 0 split a possibly nil block pass */
+  int returns_self = blk >= 0 && (is_each_window(nm) || sp_streq(qn, "each_entry"));
+  if (returns_self) nt_node_set_int(nt, id, "enum_self_result", recv);
+  if (!enum_hold_range_operands(c, id)) return 0;
+  int wrap = an_interpose_recv_call(c, id, enum_source_helper(c, id, rcid, nm), -1);
+  if (wrap < 0) return 0;
+  if (returns_self) nt_node_set_str(nt, wrap, "enum_recv", "1");
+  return 1;
+}
+
+static int demr_is_struct_native_name(const char *nm) {
+  static const char *const snative[] = {
+    "to_a", "values", "to_h", "members", "size", "length",
+    "dig", "deconstruct", "deconstruct_keys", "with", "inspect", "to_s"
+  };
+  for (size_t t = 0; t < sizeof snative / sizeof snative[0]; t++)
+    if (sp_streq(nm, snative[t])) return 1;
+  return 0;
+}
+
+static int demr_desugar_object_recv(Compiler *c, NodeTable *nt, int id, const char *nm,
+                                    const char *qn, int recv, int blk, TyKind rt, DemrPass *ctx) {
+  int cid = ty_object_class(rt);
+  int ewi_mm = 0, qargc = demr_call_argc(nt, id);
+  /* each_with_index keeps its own object-receiver clone (builtins/enumerable.rb)
+     unless method_missing answers #each (synth_enum_to_a) or args are forwarded. */
+  if (sp_streq(nm, "each_with_index") && qargc == 0) {
+    if (cid < 0 || cid >= c->nclasses || call_target(c, id, cid, "each", CT_METHODS, NULL) >= 0 ||
+        call_target(c, id, cid, METHOD_MISSING_NAME, CT_METHODS, NULL) < 0) return 0;
+    ewi_mm = 1;
+  }
+  if (!demr_class_may_have_e2a(ctx, cid) ||
+      call_target(c, id, cid, "__enum_to_a", CT_METHODS, NULL) < 0) return 0;
+  if (!c->classes[cid].is_struct && !ewi_mm && !nt_int(nt, id, "enum_super", 0) &&
+      an_enum_reaches(c, cid) == 0 && !comp_enum_reaches(c, cid) && !an_builtin_root_enum(c, cid, qn))
+    return 0;
+  /* (a Range's first with no count is its begin, whatever #each yields) */
+  if (sp_streq(qn, "first") && qargc == 0 && an_range_sub_own_each(c, cid)) return enum_unrename(nt, id);
+  /* A Struct's blockless #each returns an Enumerator over its members (CRuby). */
+  if (c->classes[cid].is_struct && blk < 0 &&
+      (sp_streq(nm, "each") || (sp_streq(nm, "each_entry") && !an_enum_reopen_serves(c, id, rt, nm)))) {
+    int em = sp_streq(nm, "each") ? call_target(c, id, cid, "each", CT_METHODS, NULL) : -1;
+    if (em >= 0 && !scope_is_struct_synth(c, em)) return 0;
+    if (an_interpose_recv_call(c, id, "__enum_to_a", -1) < 0) return 0;
+    if (sp_streq(nm, "each_entry")) nt_node_set_str(nt, id, "name", "each");
+    else nt_node_set_int(nt, id, "struct_own_each", 1);
+    return 1;
+  }
+  if (sp_streq(nm, "each") && call_target(c, id, cid, "each", CT_METHODS, NULL) < 0) return 0;
+  int enum_super = nt_int(nt, id, "enum_super", 0) && cplan_builtin_call(c, id);
+  if (!enum_super && !comp_enum_answers_first(c, id, cid, qn)) return enum_unrename(nt, id);
+  if (!enum_super && cplan_enum_undefined(c, id, cid, qn) &&
+      !(nt_kind(nt, recv) == NK_SelfNode && enum_sub_defines(c, cid, qn)))
+    return enum_unrename(nt, id);
+  if (an_enum_reopen_serves(c, id, rt, nm) && comp_enum_reaches(c, cid)) return 0;
+  if (nt_int(nt, id, "enum_guard_skip", 0)) return 0;
+  if (sp_streq(nm, "minmax") && !c->classes[cid].is_struct) {
+    int er = an_enum_reaches(c, cid);
+    if (er == 0 && !an_builtin_root_enum(c, cid, qn)) return 0;
+    if (er < 0) {
+      int lowered = an_guard_enum_call(c, id, recv, EG_MIXIN);
+      return lowered >= 0 && an_interpose_recv_call(c, lowered, "__enum_to_a", -1) >= 0;
+    }
+  }
+  /* Struct/Data member accessors and native methods beat inherited Enumerable. */
+  if (c->classes[cid].is_struct) {
+    if (comp_ivar_index(&c->classes[cid], ivar_name_of(nm)) >= 0) return 0;
+    if (demr_is_struct_native_name(nm)) return 0;
+  }
+  if (enum_stream_rename(c, id, cid)) return 1;
+  if (enum_stream_builtin_walk(c, id, cid)) return 0;
+  if (blk >= 0 && (is_each_window(nm) || ewi_mm))
+    nt_node_set_int(nt, id, "enum_self_result", recv);
+  /* Forward arguments to #each via streaming or __enum_to_a_args helpers. */
+  if (qargc > 0) {
+    int sk = enum_each_args_stream_kind(qn);
+    if (sk >= 0 && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) {
+      char hn[64];
+      snprintf(hn, sizeof hn, "%s_args", enum_stream_helper_names[sk]);
+      if (call_target(c, id, cid, hn, CT_METHODS, NULL) >= 0) {
+        nt_node_set_str(nt, id, "enum_stream_from", nm);
+        nt_node_set_str(nt, id, "name", hn);
+        nt_set_ignore_visibility(nt, id, 1);
+        return 1;
+      }
+    }
+    if (enum_each_args_name(qn) &&
+        call_target(c, id, cid, "__enum_to_a_args", CT_METHODS, NULL) >= 0) {
+      if (an_interpose_recv_call(c, id, "__enum_to_a_args", nt_ref(nt, id, "arguments")) < 0) return 0;
+      nt_node_set_ref(nt, id, "arguments", -1);
+      if (blk >= 0 && !sp_streq(qn, "to_a") && !sp_streq(qn, "entries") && !sp_streq(qn, "to_h"))
+        nt_node_set_int(nt, id, "enum_self_result", recv);
+      return 1;
+    }
+  }
+  const char *matn = enum_source_helper(c, id, cid, nm);
+  int ew = an_interpose_recv_call(c, id, matn, -1);
+  if (ew < 0) return 0;
+  nt_node_set_int(nt, ew, "e2a_obj_wrap", 1);
+  return 1;
+}
+
 static int desugar_enum_method_recv(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = enum_stream_unrename(c) | each_entry_unrename(c) | enum_copy_each_bind(c);
@@ -20288,65 +20698,7 @@ static int desugar_enum_method_recv(Compiler *c) {
     if (enum_each_hop_unwrap(c, id)) { changed = 1; continue; }
     if (sp_streq(nm, "lazy") && ctx.has_any_e2a && enum_lazy_source(c, id, &ctx)) { changed = 1; continue; }
     if (recv < 0) {
-      /* `count` with no receiver inside another method of the same class: the
-         redirect below keys on the receiver's type, and an implicit self has
-         no receiver node at all, so an Enumerable call on self was left with
-         nothing to resolve to. Give it one. */
-      Scope *osc = comp_scope_of(c, id);
-      int ocid = osc ? osc->class_id : -1;
-      if (ocid < 0 || osc->is_cmethod) continue;
-      /* a Data class includes no Enumerable in CRuby -- `to_a` inside one is a
-         NameError, not its members */
-      if (ocid < c->nclasses && c->classes[ocid].is_data) continue;
-      /* a class without an #each that answers the name itself has the name
-         it was called by back (detect, renamed to find by the pre-pass) */
-      /* (the class's own, but for a lowered super into Enumerable's, lower_builtin_supers) */
-      int esup = nt_int(nt, id, "enum_super", 0) && cplan_builtin_call(c, id);
-      if (qn != nm && !esup && !comp_enum_answers_first(c, id, ocid, qn)) { changed |= enum_unrename(nt, id); continue; }
-      if (!demr_class_may_have_e2a(&ctx, ocid)) continue;
-      if (call_target(c, id, ocid, "__enum_to_a", CT_METHODS, NULL) < 0) continue;
-      /* (a class whose method_missing answers each, synth_enum_to_a: its each is that method_missing's) */
-      if (sp_streq(nm, "each") && call_target(c, id, ocid, "each", CT_METHODS, NULL) < 0) continue;
-      if (!esup && !comp_enum_answers_first(c, id, ocid, qn)) continue;
-      /* (an undef of the name that has run at the call: the call's NoMethodError, as for an explicit receiver) */
-      if (cplan_enum_undefined(c, id, ocid, qn) && !enum_sub_defines(c, ocid, qn)) { changed |= enum_unrename(nt, id); continue; }
-      /* (one given arguments for #each takes self for its receiver, and the
-         redirect below hands them on, as for an explicit receiver) */
-      int ian = 0; call_args(nt, id, &ian);
-      if (ian > 0 && enum_each_args_name(qn) && call_target(c, id, ocid, "__enum_to_a_args", CT_METHODS, NULL) >= 0) {
-        int sn = nt_new_node(nt, "SelfNode");
-        if (sn < 0) continue;
-        nt_set_self_receiver(nt, id, sn);
-        comp_grow_node_arrays(c);
-        c->nscope[sn] = c->nscope[id];
-        changed = 1;
-        continue;
-      }
-      if (!c->classes[ocid].is_struct && enum_stream_rename(c, id, ocid)) { changed = 1; continue; }
-      /* (the walk of builtins/enumerable.rb takes self for its receiver) */
-      if (enum_stream_builtin_walk(c, id, ocid)) {
-        int sn = nt_new_node(nt, "SelfNode");
-        if (sn < 0) continue;
-        nt_set_self_receiver(nt, id, sn);
-        comp_grow_node_arrays(c);
-        c->nscope[sn] = c->nscope[id];
-        changed = 1;
-        continue;
-      }
-      int selfn = nt_new_node(nt, "SelfNode");
-      int wrap = nt_new_node(nt, "CallNode");
-      if (selfn < 0 || wrap < 0) continue;
-      nt_node_set_str(nt, wrap, "name", "__enum_to_a");
-      nt_set_ignore_visibility(nt, wrap, 1);
-      nt_set_self_receiver(nt, wrap, selfn);
-      nt_node_set_ref(nt, wrap, "arguments", -1);
-      nt_node_set_ref(nt, wrap, "block", -1);
-      nt_node_set_ref(nt, id, "receiver", wrap);
-      nt_set_ignore_visibility(nt, id, 0);
-      comp_grow_node_arrays(c);
-      c->nscope[selfn] = c->nscope[id];
-      c->nscope[wrap] = c->nscope[id];
-      changed = 1;
+      changed |= demr_desugar_implicit_self(c, nt, id, nm, qn, &ctx);
       continue;
     }
     /* find_all == select once the receiver is ARRAY-shaped (a hash receiver
@@ -20363,9 +20715,6 @@ static int desugar_enum_method_recv(Compiler *c) {
     NodeKind rk = nt_kind(nt, recv);
     if (rk == NK_CallNode) {
       const char *rn = nt_str(nt, recv, "name");
-      /* (one made on an object receiver that has since widened to a value known only at run time, a method that
-         answers an empty Array or a Struct: the call takes its receiver back, for the split by class below; or that
-         has settled as an Enumerator, a method whose blockless super is Enumerable's each_cons) */
       if (nt_int(nt, recv, "e2a_obj_wrap", 0)) {
         int wr = nt_ref(nt, recv, "receiver");
         TyKind wt = wr >= 0 ? infer_type(c, wr) : TY_UNKNOWN;
@@ -20397,437 +20746,18 @@ static int desugar_enum_method_recv(Compiler *c) {
     }
     else if (!ctx.has_any_e2a && blk < 0 && !demr_is_enum_blockless_name(nm)) continue;
     TyKind rt = demr_recv_ty(c, &rty);
-    /* (a local holding a Hash transform's blockless Enumerator, made on a receiver not typed yet: an Enumerator
-       already, whose each with a block writes back, demr_bang_enum_hash_local) */
     if (rt == TY_UNKNOWN && blk >= 0 && sp_streq(nm, "each") && demr_bang_enum_hash_local(c, recv)) rt = TY_ENUMERATOR;
     if (rt == TY_POLY && ((blk >= 0 && enum_stream_split(c, id, &ctx)) || enum_root_split(c, id, &ctx))) { changed = 1; continue; }
-    if (rt == TY_POLY && blk >= 0) {
-      if (sym_proc_poly_pair_view(c, id)) changed = 1;
-    }
-    if (rt == TY_ENUMERATOR) {
-      /* each_with_object delegates to each, which feeds each block result
-         to a collector such as map! or gsub!. A snapshot loses that link. */
-      if (blk >= 0 && is_with_object_alias(nm) && an_program_makes_collector_enum(c)) continue;
-      /* A materialized Enumerator delegates its block-driven Enumerable methods to
-         its element array: `enum.map { }` -> `enum.to_a.map { }`. Only block forms
-         need this; the blockless terminals (to_a, next, size, first) are emitted
-         against the enumerator directly. to_a/entries ARE the materializer, so
-         never wrap them (would recurse). An index-producing receiver
-         (each_with_index / each_index / with_index) has its own dedicated chain
-         codegen -- leave its shape intact rather than materializing early. The
-         same holds for each_slice/each_cons: their .map/.collect chains are
-         fold-unrolled with the receiver's concrete element type (a float slice's
-         .sum came out 0 through the materialized poly detour). */
-      int recv_is_index_enum = 0;
-      int recv_is_slice_enum = 0;
-      if (rk == NK_CallNode) {
-        const char *rn = nt_str(nt, recv, "name");
-        if (rn) {
-          recv_is_slice_enum = is_each_window(rn);
-          recv_is_index_enum = recv_is_slice_enum || sp_streq(rn, "each_with_index") ||
-                               sp_streq(rn, "each_index") || sp_streq(rn, "with_index");
-        }
-      }
-      /* (a fold of an index enumerator over a value only the run time holds, `a.each.with_index.inject(0) { }` with a
-         that may be nil, has no chain arm: it reads the pairs through to_a, as a held Enumerator's does) */
-      if (recv_is_index_enum && blk >= 0 && is_reduce_alias(nm)) {
-        int root = recv;
-        while (root >= 0 && nt_kind(nt, root) == NK_CallNode && nt_ref(nt, root, "block") < 0) {
-          const char *qn = nt_str(nt, root, "name");
-          if (!qn || !(is_each_name(qn) || is_map_alias(qn) || sp_streq(qn, "with_index") || sp_streq(qn, "each_with_index") ||
-                       sp_streq(qn, "each_index")))
-            break;
-          root = nt_ref(nt, root, "receiver");
-        }
-        /* (nor over an Enumerator the program holds, `e = a.each; e.with_index.inject(0) { }`) */
-        TyKind roott = root >= 0 && root != recv ? infer_type(c, root) : TY_UNKNOWN;
-        if (roott == TY_POLY || roott == TY_ENUMERATOR) recv_is_index_enum = recv_is_slice_enum = 0;
-      }
-      /* Blockless Enumerable terminals a materialized enumerator does not lower
-         natively (unlike to_a/next/peek/size/first/take/with_index) also delegate
-         through the element array: `enum.count` -> `enum.to_a.count`. */
-      /* (not one an Enumerator does not have: Array's join, index and
-         reverse raise NoMethodError on it, as in CRuby) */
-      int enum_terminal = blk < 0 && demr_is_enum_terminal_name(nm) &&
-                          !(sp_streq(nm, "join") || sp_streq(nm, "index") || sp_streq(nm, "reverse"));
-      /* (a blockless find_index is an Enumerator over the receiver, which nothing walks yet: its builtin row) */
-      if (enum_terminal && nt_ref(nt, id, "arguments") < 0 && sp_streq(nm, "find_index")) enum_terminal = 0;
-      if (blk < 0) {
-        /* bare `first` returns the single first element, which the materialized
-           enumerator does not lower natively (only the counted first(n) does),
-           so it delegates through the element array too (#2994) */
-        /* bare `first` is `take(1)[0]`: the counted take lowers natively and
-           stops after one element, so an infinite enumerator answers (#3756).
-           An arithmetic sequence answers its begin as written instead (the
-           Enumerator's own first, sp_enum_first), so a receiver that may be one
-           (a step, an each that answers itself, a variable) is left to it. */
-        if (sp_streq(nm, "first")) {
-          int fa = nt_ref(nt, id, "arguments"), fac = 0;
-          if (fa >= 0) nt_arr(nt, fa, "arguments", &fac);
-          const char *frn = nt_kind(nt, recv) == NK_CallNode ? nt_str(nt, recv, "name") : NULL;
-          int may_aseq = !frn || sp_streq(frn, "step") || sp_streq(frn, "%") ||
-                         sp_streq(frn, "__aseq_step") || sp_streq(frn, "each");
-          if (fac == 0 && !may_aseq && !an_enum_reopen_serves(c, id, rt, nm)) {
-            int one = nt_new_node(nt, "IntegerNode");
-            nt_node_set_int(nt, one, "value", 1);
-            int targs = ast_args(nt, &one, 1);
-            if (an_interpose_recv_call(c, id, "take", targs) < 0) continue;
-            int zero = nt_new_node(nt, "IntegerNode");
-            nt_node_set_int(nt, zero, "value", 0);
-            int zargs = ast_args(nt, &zero, 1);
-            nt_node_set_str(nt, id, "name", "[]");
-            nt_node_set_ref(nt, id, "arguments", zargs);
-            comp_grow_node_arrays(c);
-            c->nscope[one] = c->nscope[id]; c->nscope[targs] = c->nscope[id];
-            c->nscope[zero] = c->nscope[id]; c->nscope[zargs] = c->nscope[id];
-            changed = 1;
-            continue;
-          }
-        }
-      }
-      /* The block of sort / min / max / minmax compares two of an index
-         enumerator's [element, index] pairs, not an element and its index, so
-         the two-param chain codegen has no arm for it: it reads the pairs
-         through to_a as the blockless forms do (`a.each.with_index.sort { }`). */
-      if (blk >= 0 && recv_is_index_enum &&
-          (sp_streq(nm, "sort") || sp_streq(nm, "min") || sp_streq(nm, "max") ||
-           sp_streq(nm, "minmax")))
-        enum_terminal = 1;
-      /* find/detect/take_while are driven lazily through #next by their own
-         emitter, so they terminate over an INFINITE enumerator; materializing
-         the elements first would loop forever (#3590) */
-      int enum_lazy_driven = blk >= 0 &&
-          (sp_streq(nm, "find") || sp_streq(nm, "detect") || sp_streq(nm, "take_while") ||
-           sp_streq(nm, "find_index"));
-      /* and so, with a block written at the call and no argument (a pattern
-         leaves the block unused), are the queries the element that settles
-         them ends */
-      if (!enum_lazy_driven && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && nt_ref(nt, id, "arguments") < 0)
-        enum_lazy_driven =
-          (sp_streq(nm, "any?") || sp_streq(nm, "all?") || sp_streq(nm, "none?") || sp_streq(nm, "one?") ||
-           /* (and the ones whose block's turn comes between the steps) */
-           sp_streq(nm, "flat_map") || sp_streq(nm, "collect_concat") || sp_streq(nm, "count") ||
-           sp_streq(nm, "partition") || sp_streq(nm, "group_by") || sp_streq(nm, "min_by") ||
-           sp_streq(nm, "max_by") || sp_streq(nm, "minmax_by") || sp_streq(nm, "drop_while") || sp_streq(nm, "filter_map"));
-
-      /* the run groupings with a block read their Enumerator receiver as the
-         consumer asks (sp_adjacent_enumerator), so first(n) ends over a
-         generator that never finishes */
-      if (!enum_lazy_driven && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && nt_ref(nt, id, "arguments") < 0 &&
-          is_run_grouping(nm) && !an_chunk_family_to_a(c, id) && an_reopen_owner(c, id, CORE_ARRAY) < 0)
-        enum_lazy_driven = 1;
-
-      /* include?/member? stop at the first hit through the same driver (#3756) */
-      if (!enum_lazy_driven && blk < 0 &&
-          (sp_streq(nm, "include?") || sp_streq(nm, "member?") || sp_streq(nm, "find_index"))) {
-        int ia = nt_ref(nt, id, "arguments"), iac = 0;
-        if (ia >= 0) nt_arr(nt, ia, "arguments", &iac);
-        if (iac == 1) enum_lazy_driven = 1;
-      }
-      if (recv_is_slice_enum && blk >= 0 &&
-          !enum_lazy_driven && !is_map_alias(nm) && !is_each_name(nm) &&
-          !sp_streq(nm, "with_index") && !sp_streq(nm, "each_with_index") &&
-          !sp_streq(nm, "to_a") && !sp_streq(nm, "entries")) {
-        int wrap3 = an_interpose_recv_call(c, id, "to_a", -1);
-        if (wrap3 >= 0) {
-          nt_node_set_int(nt, wrap3, "made_to_a", 1);
-          changed = 1;
-          continue;
-        }
-      }
-      /* (the block forms of the run groupings over the [element, index] pairs, `a.each_with_index.slice_after
-         { |(x, i)| }`: no chain arm reads them, and the pairs go through to_a where the source ends) */
-      if (recv_is_index_enum && !recv_is_slice_enum && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && !enum_lazy_driven &&
-          (sp_streq(nm, "slice_before") || sp_streq(nm, "slice_after") || sp_streq(nm, "slice_when") ||
-           sp_streq(nm, "chunk_while") || sp_streq(nm, "chunk")) &&
-          nt_ref(nt, id, "arguments") < 0 && demr_finite_enum_source(c, nt, recv)) {
-        int wrap4 = an_interpose_recv_call(c, id, "to_a", -1);
-        if (wrap4 >= 0) {
-          nt_node_set_int(nt, wrap4, "made_to_a", 1);
-          changed = 1;
-          continue;
-        }
-      }
-      if (recv_is_index_enum && enum_terminal && !enum_lazy_driven &&
-          !sp_streq(nm, "size") && !an_enum_reopen_serves(c, id, rt, nm)) {
-        int wrap2 = an_interpose_recv_call(c, id, "to_a", -1);
-        if (wrap2 >= 0) {
-          nt_node_set_int(nt, wrap2, "made_to_a", 1);
-          changed = 1;
-          continue;
-        }
-      }
-      /* the blockless grouping/cycling Enumerables answer an Enumerator of their
-         own; delegating through to_a gives the Array forms, which are wired
-         (#3604) */
-      int enum_regroup = blk < 0 && demr_is_enum_regroup_name(nm) && !sp_streq(nm, "each_entry") &&
-                         (nm[0] != 's' || (demr_finite_enum_source(c, nt, recv) &&
-                          (demr_slice_args_pure(nt, id) || demr_slice_arg_holdable(nt, id))));
-      /* (a blockless window of a window, `a.each_slice(2).each_cons(2)`,
-         regroups the windows the receiver yields: no chain arm reads it; nor
-         does one read a window or a cycle of the [element, index] pairs,
-         `a.each_with_index.each_slice(2)`, with a block or without) */
-      if ((!recv_is_index_enum || enum_regroup || (blk >= 0 && is_each_window(nm) && !recv_is_slice_enum) ||
-           (is_each_name(nm) && blk >= 0 && recv_is_slice_enum)) &&
-          !enum_lazy_driven && !sp_streq(nm, "to_a") && !sp_streq(nm, "entries") &&
-          !an_enum_prog_method(c, nm) && !an_enum_reopen_serves(c, id, rt, nm) &&   /* a program's Enumerable method answers an Enumerator */
-          (blk >= 0 || enum_terminal || enum_regroup)) {
-        /* Route block-form each_slice / each_cons on an Enumerator through the
-           regrouping Enumerator's streaming `.each` so generator yields
-           interleave with the block and endless sources stop on `break`. */
-        if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && is_each_window(nm)) {
-          int wargs = nt_ref(nt, id, "arguments"), wac = 0;
-          if (wargs >= 0) nt_arr(nt, wargs, "arguments", &wac);
-          if (wac == 1) {
-            int win = an_interpose_recv_call(c, id, nm, wargs);
-            if (win >= 0) {
-              nt_node_set_str(nt, win, "enum_recv", "1");
-              nt_node_set_ref(nt, id, "arguments", -1);
-              nt_node_set_str(nt, id, "name", "each");
-              changed = 1;
-              continue;
-            }
-          }
-        }
-        /* the block forms of these answer the RECEIVING Enumerator, but the
-           redirect makes the call read the materialized array, whose own
-           each_cons/each_slice/each_entry/reverse_each answers that array (#3591) */
-        if (blk >= 0 && nt_int(nt, id, "enum_self_result", -1) < 0 &&
-            (sp_streq(nm, "each_slice") || sp_streq(nm, "each_cons") ||
-             sp_streq(nm, "each_entry") || sp_streq(nm, "reverse_each")))
-          nt_node_set_int(nt, id, "enum_self_result", recv);
-        /* (a blockless gsub or gsub!'s Enumerator: each_with_object's walk over it is the substitution, its block
-           the replacement's, which the materialized matches would drop) */
-        if (blk >= 0 && sp_streq(nm, "each_with_object") && nt_kind(nt, recv) == NK_CallNode &&
-            nt_ref(nt, recv, "block") < 0 && nt_str(nt, recv, "name") &&
-            (sp_streq(nt_str(nt, recv, "name"), "gsub") || sp_streq(nt_str(nt, recv, "name"), "gsub!")))
-          continue;
-        /* (slice_before and slice_after read the pattern before they read the source: hold the receiver and the
-           pattern ahead of the snapshot the to_a hop takes) */
-        if (enum_regroup && nm[0] == 's' && !demr_slice_args_pure(nt, id) && !demr_hold_slice_arg(c, id)) continue;
-        int wrap = an_interpose_recv_call(c, id, "to_a", -1);
-        if (wrap < 0) continue;
-        /* When the call answers its receiving Enumerator (or regroups one via
-           sp_Enumerator_regroup), that receiver has to STAY one: a blockless
-           `.each` over a Range or `n.times` otherwise reads the to_a hop as its
-           consumer and settles as a materialized array or Range (#3857). */
-        if (nt_int(nt, id, "enum_self_result", -1) >= 0 ||
-            nt_str(nt, id, "enum_recv") || (enum_regroup && is_each_window(nm)) ||
-            (sp_streq(nm, "each_with_index") && blk >= 0))
-          nt_node_set_str(nt, wrap, "enum_recv", "1");
-        /* a statement `e.each { }` pulls the elements one at a time instead
-           (codegen): an endless Enumerator has no array to read */
-        if (is_each_or_index(nm) && blk >= 0)
-          nt_node_set_str(nt, wrap, "enum_each_wrap", "1");
-        /* the call still yields what the Enumerator yields (enum_pair_source_call) */
-        nt_node_set_str(nt, wrap, "enum_hop", "1");
-        nt_node_set_int(nt, wrap, "made_to_a", 1);
-        enum_hop_yield_view(c, id, wrap);
-        changed = 1;
-        continue;
-      }
-    }
-    /* An enumerable ARGUMENT gets the same treatment as the receiver: `a.zip(b)`
-       where b is a user Enumerable handed the array path a raw instance
-       pointer. Done before the receiver check so an Array receiver with such
-       an argument is covered too. */
-    if (ctx.has_any_e2a && (sp_streq(nm, "zip") || sp_streq(nm, "product"))) {
-      int zargs = nt_ref(nt, id, "arguments");
-      int zn = 0; const int *zav = zargs >= 0 ? nt_arr(nt, zargs, "arguments", &zn) : NULL;
-      for (int zi = 0; zi < zn && zav; zi++) {
-        int za = zav[zi];
-        if (nt_kind(nt, za) == NK_CallNode) {
-          const char *zn2 = nt_str(nt, za, "name");
-          if (zn2 && sp_streq(zn2, "__enum_to_a")) continue;   /* idempotent */
-        }
-        TyKind zat = infer_type(c, za);
-        if (!ty_is_object(zat)) continue;
-        int zcid = ty_object_class(zat);
-        if (zcid < 0 || !demr_class_may_have_e2a(&ctx, zcid) ||
-            call_target(c, id, zcid, "__enum_to_a", CT_METHODS, NULL) < 0) continue;
-        /* (zip takes an operand's #to_ary, public or not, ahead of its #each) */
-        if (sp_streq(nm, "zip") && (comp_implicit_to_ary_mi(c, id, za, zcid) >= 0 ||
-                                    call_attr_target(c, id, zcid, "to_ary", 0, NULL))) continue;
-        int zwrap = nt_new_node(nt, "CallNode");
-        if (zwrap < 0) continue;
-        nt_node_set_str(nt, zwrap, "name", "__enum_to_a");
-        nt_node_set_ref(nt, zwrap, "receiver", za);
-        nt_set_ignore_visibility(nt, zwrap, nt_kind(nt, za) == NK_SelfNode);
-        nt_node_set_ref(nt, zwrap, "arguments", -1);
-        nt_node_set_ref(nt, zwrap, "block", -1);
-        int newargs[8];
-        if (zn > 8) break;
-        for (int k = 0; k < zn; k++) newargs[k] = (k == zi) ? zwrap : zav[k];
-        nt_node_set_arr(nt, zargs, "arguments", newargs, zn);
-        comp_grow_node_arrays(c);
-        c->nscope[zwrap] = c->nscope[id];
-        changed = 1;
-        zav = nt_arr(nt, zargs, "arguments", &zn);
-      }
-    }
-    /* Reopened Range#each: Enumerable methods that Range inherits from
-       Enumerable (not Range's own endpoint methods matching CRuby 4.0 and not
-       methods directly overridden on Range) dispatch through Range#each via the
-       synthesized streaming / __enum_to_a helpers. */
-    if (rt == TY_RANGE && ctx.has_any_e2a && cplan_range_each(c, id) == RANGE_EACH_RUBY) {
-      int rcid = comp_core_class(c, CORE_RANGE);
-      int range_own = !an_range_uses_each(c, id, qn);
-      if (!range_own && cplan_range_each_deferred(c, id)) continue;
-      if (rcid >= 0 && !range_own && !sp_streq(nm, "each") &&
-          !(sp_streq(nm, "each_with_index") && blk >= 0) &&
-          core_method_vis("Enumerable", qn, 0, NULL) == 1 &&
-          an_reopen_owner(c, id, CORE_RANGE) < 0 &&
-          demr_class_may_have_e2a(&ctx, rcid) &&
-          call_target(c, id, rcid, "__enum_to_a", CT_METHODS, NULL) >= 0) {
-        /* Resolve changes of iterator before a rename erases the original
-           Enumerable call, including an undef followed by a definition. */
-        if (an_guard_range_each(c, id, recv) >= 0) { changed = 1; continue; }
-        if (!is_each_window(nm) && enum_stream_rename(c, id, rcid)) { changed = 1; continue; }
-        int streamed = enum_stream_builtin_walk(c, id, rcid);
-        if (streamed) {
-          if (streamed < 0) changed = 1;   /* split a possibly nil block pass */
-          continue;
-        }
-        int returns_self = blk >= 0 && (is_each_window(nm) || sp_streq(qn, "each_entry"));
-        if (returns_self) nt_node_set_int(nt, id, "enum_self_result", recv);
-        if (!enum_hold_range_operands(c, id)) continue;
-        int wrap = an_interpose_recv_call(c, id, enum_source_helper(c, id, rcid, nm), -1);
-        if (wrap >= 0) {
-          if (returns_self) nt_node_set_str(nt, wrap, "enum_recv", "1");
-          changed = 1;
-          continue;
-        }
-      }
-    }
-    if (!ty_is_object(rt) || !ctx.has_any_e2a) continue;
-    /* each_with_index keeps its own object-receiver clone (builtins/
-       enumerable.rb, via desugar_builtin_enum_calls's ty_is_object arm),
-       which walks the TRUE receiver's own #each directly: this bridge's
-       to_a materialization answered the MATERIALIZED ARRAY as the block
-       form's `self` tail instead of the receiver itself (Nums.new(1,2,3)
-       .each_with_index{}.class -> Array, not Nums). The TY_ENUMERATOR arm
-       above this one still needs the name (`arr.each.each_with_index{}`,
-       Enumerator's own native override), so it stays in
-       is_array_enum_method; only THIS object-receiver wrap declines it. */
-    /* ...but for a class whose method_missing answers each (synth_enum_to_a), which has no own #each to
-       walk: there the redirect, answering the receiver as the block form does */
-    int cid = ty_object_class(rt);
-    int ewi_mm = 0, qargc = 0;
-    call_args(nt, id, &qargc);
-    /* (one given arguments for #each takes the collector that forwards them, below) */
-    if (sp_streq(nm, "each_with_index") && qargc == 0) {
-      if (cid < 0 || cid >= c->nclasses || call_target(c, id, cid, "each", CT_METHODS, NULL) >= 0 ||
-          call_target(c, id, cid, METHOD_MISSING_NAME, CT_METHODS, NULL) < 0) continue;
-      ewi_mm = 1;
-    }
-    if (!demr_class_may_have_e2a(&ctx, cid) ||
-        call_target(c, id, cid, "__enum_to_a", CT_METHODS, NULL) < 0) continue;  /* not an #each class */
-    /* (an #each alone is no Enumerable: a class Enumerable reaches by no path answers its methods with
-       NoMethodError, as CRuby does; a Struct is one, a super lowered onto the builtin is Enumerable's, and a Hash
-       or Array subclass has from it the names the builtin does not define itself) */
-    if (!c->classes[cid].is_struct && !ewi_mm && !nt_int(nt, id, "enum_super", 0) && an_enum_reaches(c, cid) == 0 &&
-        !comp_enum_reaches(c, cid) && !an_builtin_root_enum(c, cid, qn)) continue;
-    /* (a Range's first with no count is its begin, whatever #each yields) */
-    if (sp_streq(qn, "first") && qargc == 0 && an_range_sub_own_each(c, cid)) { changed |= enum_unrename(nt, id); continue; }
-    /* A Struct's blockless #each returns an Enumerator over its members (CRuby),
-       not the LocalJumpError the synthesized yielding #each would raise. Route
-       it through the member array's blockless #each, which materializes the
-       enumerator. (each_entry was already renamed to each upstream.) */
-    if (c->classes[cid].is_struct && nt_ref(nt, id, "block") < 0 &&
-        (sp_streq(nm, "each") || (sp_streq(nm, "each_entry") && !an_enum_reopen_serves(c, id, rt, nm)))) {
-      /* (an #each the program writes runs, and answers what it does) */
-      int em = sp_streq(nm, "each") ? call_target(c, id, cid, "each", CT_METHODS, NULL) : -1;
-      if (em >= 0 && !scope_is_struct_synth(c, em)) continue;
-      if (an_interpose_recv_call(c, id, "__enum_to_a", -1) < 0) continue;
-      /* the array's blockless #each yields the Enumerator; each_entry keeps its
-         own name (array #each_entry with no block also materializes one) */
-      if (sp_streq(nm, "each_entry")) nt_node_set_str(nt, id, "name", "each");
-      else nt_node_set_int(nt, id, "struct_own_each", 1);   /* (sized by its members, whatever its size is) */
+    if (rt == TY_POLY && blk >= 0 && sym_proc_poly_pair_view(c, id)) changed = 1;
+    if (rt == TY_ENUMERATOR && demr_desugar_enumerator(c, nt, id, nm, recv, rk, blk, rt, &changed)) continue;
+    if (ctx.has_any_e2a && is_zip) changed |= demr_desugar_zip_args(c, nt, id, nm, qn, rt, &ctx);
+    if (rt == TY_RANGE && ctx.has_any_e2a && cplan_range_each(c, id) == RANGE_EACH_RUBY &&
+        demr_desugar_reopened_range(c, nt, id, nm, qn, recv, blk, &ctx)) {
       changed = 1;
       continue;
     }
-    /* (a class whose method_missing answers each, synth_enum_to_a: its each is that method_missing's) */
-    if (sp_streq(nm, "each") && call_target(c, id, cid, "each", CT_METHODS, NULL) < 0) continue;
-    /* (a super lowered onto the builtin, lower_builtin_supers, is Enumerable's past the class's own method) */
-    int enum_super = nt_int(nt, id, "enum_super", 0) && cplan_builtin_call(c, id);
-    if (!enum_super && !comp_enum_answers_first(c, id, cid, qn)) { changed |= enum_unrename(nt, id); continue; }   /* class defines it */
-    /* (an undef of the name on the class's chain that has run at the call: the call's NoMethodError, not the
-       element array's method; an undef of each still reaches the method, which raises at its each) */
-    if (!enum_super && cplan_enum_undefined(c, id, cid, qn) &&
-        !(nt_kind(nt, recv) == NK_SelfNode && enum_sub_defines(c, cid, qn))) { changed |= enum_unrename(nt, id); continue; }   /* (an explicit self can be a subclass, as for a bare call) */
-    /* minmax only where Enumerable really is: a Struct, a Hash subclass, or a
-       class that mixes it in, itself, through a superclass or through an included
-       module (whose own minmax builtins/enumerable.rb also answers); a class with a
-       bare #each keeps its NoMethodError, and a conditional mixin guards the
-       rewrite with is_a?(Enumerable) at run time. */
-    if (an_enum_reopen_serves(c, id, rt, nm) && comp_enum_reaches(c, cid)) continue;   /* its self is the receiver */
-    if (nt_int(nt, id, "enum_guard_skip", 0)) continue;
-    if (sp_streq(nm, "minmax") && !c->classes[cid].is_struct) {
-      int er = an_enum_reaches(c, cid);
-      if (er == 0 && !an_builtin_root_enum(c, cid, qn)) continue;
-      if (er < 0) {
-        int lowered = an_guard_enum_call(c, id, recv, EG_MIXIN);
-        if (lowered >= 0 && an_interpose_recv_call(c, lowered, "__enum_to_a", -1) >= 0) changed = 1;
-        continue;
-      }
-    }
-    /* a Struct/Data class serves these natively in the struct emit section
-       (member-pair to_h, ordered to_a/values, size, dig, ...); the flat
-       element array would change their semantics */
-    if (c->classes[cid].is_struct) {
-      /* A member accessor always beats the inherited Enumerable surface:
-         CRuby defines accessors directly on the Struct/Data subclass, so
-         Data.define(:count).new(count: 7).count reads the member (7), never
-         Enumerable#count (the member total). Members are not methods in the
-         chain (codegen serves them natively), so check them explicitly. */
-      const char *mn = ivar_name_of(nm);
-      if (comp_ivar_index(&c->classes[cid], mn) >= 0) continue;
-      static const char *const snative[] = {
-        "to_a", "values", "to_h", "members", "size", "length",
-        "dig", "deconstruct", "deconstruct_keys", "with", "inspect", "to_s",
-        NULL };
-      int nat = 0;
-      for (int t = 0; snative[t]; t++) if (sp_streq(nm, snative[t])) { nat = 1; break; }
-      if (nat) continue;
-    }
-    if (enum_stream_rename(c, id, cid)) { changed = 1; continue; }
-    if (enum_stream_builtin_walk(c, id, cid)) continue;
-    /* The block forms of each_slice/each_cons return the RECEIVER in Ruby,
-       but the redirect makes the call read the flat element array, whose
-       each_slice returns that array. Record the original receiver so the
-       emit yields it instead (#2981). */
-    if (nt_ref(nt, id, "block") >= 0 &&
-        (is_each_window(nm) || ewi_mm))
-      nt_node_set_int(nt, id, "enum_self_result", recv);
-    /* the arguments of one that hands them to #each go to the collector
-       that forwards them: `obj.to_a(3)` reads `obj.__enum_to_a_args(3).to_a` */
-    /* ...and the block form of each_entry, each_with_index or to_h, the
-       helper that runs the block as each element is yielded */
-    if (qargc > 0 && enum_each_args_stream_kind(qn) >= 0 && nt_ref(nt, id, "block") >= 0 &&
-        nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode) {
-      char hn[64];
-      snprintf(hn, sizeof hn, "%s_args", enum_stream_helper_names[enum_each_args_stream_kind(qn)]);
-      if (call_target(c, id, cid, hn, CT_METHODS, NULL) >= 0) {
-        nt_node_set_str(nt, id, "enum_stream_from", nt_str(nt, id, "name"));
-        nt_node_set_str(nt, id, "name", hn);
-        nt_set_ignore_visibility(nt, id, 1);
-        changed = 1;
-        continue;
-      }
-    }
-    if (qargc > 0 && enum_each_args_name(qn) &&
-        call_target(c, id, cid, "__enum_to_a_args", CT_METHODS, NULL) >= 0) {
-      if (an_interpose_recv_call(c, id, "__enum_to_a_args", nt_ref(nt, id, "arguments")) < 0) continue;
-      nt_node_set_ref(nt, id, "arguments", -1);
-      /* (a block form of the iterators answers the receiver) */
-      if (nt_ref(nt, id, "block") >= 0 && !sp_streq(qn, "to_a") && !sp_streq(qn, "entries") && !sp_streq(qn, "to_h"))
-        nt_node_set_int(nt, id, "enum_self_result", recv);
-      changed = 1;
-      continue;
-    }
-    const char *matn = enum_source_helper(c, id, cid, nm);
-    int ew = an_interpose_recv_call(c, id, matn, -1);
-    if (ew >= 0) { nt_node_set_int(nt, ew, "e2a_obj_wrap", 1); changed = 1; }
+    if (ty_is_object(rt) && ctx.has_any_e2a)
+      changed |= demr_desugar_object_recv(c, nt, id, nm, qn, recv, blk, rt, &ctx);
   }
   mtab_pop(c, mt_pass);
   demr_pass_free(&ctx);

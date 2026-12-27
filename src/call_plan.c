@@ -18409,6 +18409,18 @@ int cplan_missing_instance_class(Compiler *c, int id) {
   return ci >= 0 && instance_removed(c, id, ci, sym) ? ci : -1;
 }
 
+/* The cells a capture tests for exception class k's `sym` where reflection holds the name (cond_def_refl: an
+   unrelated class defines it too, so the lone def under a condition is left to the record). The entry still arms its
+   versions by their cells and keeps what a lookup finds with none live, which is all a capture asks. A plain class in
+   this shape is refused at compile time; a boxed exception reaches the capture by its class's name. */
+static int capture_held_exc_cells(Compiler *c, int id, int k, const char *sym, int mask, CplanCells *out) {
+  if (!class_is_exc_subclass(c, k) || respond_to_missing_answers(c, id, k)) return 0;
+  MethodLookup ml = { .def_class = -1 };
+  int e = call_target(c, id, k, sym, CT_REACH, &ml);
+  if (ml.kind != ML_ENTRY || e < 0 || c->scopes[e].entry != ENTRY_NAMED) return 0;
+  int finds = cplan_entry_finds(c, e);
+  return finds >= 0 && presence_cells_of(c, k, 0, sym, mask, 0, finds, ver_entry_vis(c, e), out) && out->n > 0;
+}
 /* The classes whose method of the name the run may not have made where capture call id runs, and the version
    cells that answer for each: the capture guard tests them (cplan_capture_guard), so ver_cells_settle keeps them */
 static void capture_presence_cells(Compiler *c, int id, const char *sym, CplanCaptureGuard *g) {
@@ -18417,7 +18429,8 @@ static void capture_presence_cells(Compiler *c, int id, const char *sym, CplanCa
   for (int k = 0; k < c->nclasses; k++) {
     CplanPresence pr;
     CplanCells cs;
-    if (presence_at(c, id, k, CT_REACH, sym, &pr) != PR_CELLS || !cplan_presence_cells(c, id, k, CT_REACH, sym, mask, &cs)) continue;
+    if (presence_at(c, id, k, CT_REACH, sym, &pr) != PR_CELLS ||
+        (!cplan_presence_cells(c, id, k, CT_REACH, sym, mask, &cs) && !capture_held_exc_cells(c, id, k, sym, mask, &cs))) continue;
     if (g->ncells == ccap) {
       ccap = ccap ? 2 * ccap : 4;
       g->cell_cls = sp_xrealloc(g->cell_cls, sizeof *g->cell_cls * (size_t)ccap);

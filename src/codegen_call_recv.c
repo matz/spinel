@@ -12174,7 +12174,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
   (void)res;
   /* Struct/Data instance methods (to_h / to_a / values / members / dig / with / [] / []=). */
   if (!(recv >= 0 && ty_is_object(rt) && c->classes[ty_object_class(rt)].is_struct &&
-      !call_answers(c, -1, ty_object_class(rt), name, 0, NULL))) return 0;
+      !call_answers(c, id, ty_object_class(rt), name, 0, NULL))) return 0;
   ClassInfo *sc = &c->classes[ty_object_class(rt)];
   if (is_text_conversion(name) && argc == 0) {
     const char *cn = obj_str_cname(c, recv, ty_object_class(rt), is_inspect_name(name));

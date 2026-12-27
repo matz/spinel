@@ -29143,6 +29143,14 @@ int desugar_exception_super_new(Compiler *c) {
 /* Does the program define a method `name` of any kind: an instance method,
    a class method, a module function or a top-level def? A bare `raise` in
    its reach is that method, which takes the class and message as given. */
+/* A raise the split of call id makes, with no argument yet: Kernel's own as id is (`Kernel.raise(x, **k)` beside a def of
+   the name) */
+static int raise_call_like(NodeTable *nt, int id) {
+  int r = fwd_new_call(nt, -1, nt_str(nt, id, "name"), -1);
+  if (nt_pass_flag(nt, id, NT_PF_BUILTIN_ONLY)) nt_mark_builtin_call(nt, r);
+  if (nt_int(nt, id, "kernel_recv", 0)) nt_node_set_int(nt, r, "kernel_recv", 1);
+  return r;
+}
 static int raise_name_program_defined(Compiler *c, const char *name) {
   for (int i = 1; i < c->nscopes; i++)
     if (c->scopes[i].name && sp_streq(c->scopes[i].name, name)) return 1;
@@ -29370,7 +29378,7 @@ static int rbt_var(Compiler *c, NodeTable *nt, int id, const char *nm, int value
 }
 /* a raise (`fail`) like id's on args[0..n) */
 static int rbt_raise(NodeTable *nt, int id, const int *args, int n) {
-  int r = fwd_new_call(nt, -1, nt_str(nt, id, "name"), -1), a = nt_new_node(nt, "ArgumentsNode");
+  int r = raise_call_like(nt, id), a = nt_new_node(nt, "ArgumentsNode");
   nt_node_set_arr(nt, a, "arguments", args, n);
   nt_node_set_ref(nt, r, "arguments", a);
   nt_copy_loc(nt, r, id);
@@ -29503,7 +29511,7 @@ static int raise_kw_split_raise(Compiler *c, NodeTable *nt, int id, const int *p
     nt_node_set_arr(nt, kh, "elements", &as, 1);
     args[n++] = kh;
   }
-  int r = fwd_new_call(nt, -1, nt_str(nt, id, "name"), -1), a = nt_new_node(nt, "ArgumentsNode");
+  int r = raise_call_like(nt, id), a = nt_new_node(nt, "ArgumentsNode");
   nt_node_set_arr(nt, a, "arguments", args, n);
   nt_node_set_ref(nt, r, "arguments", a);
   nt_copy_loc(nt, r, id);
@@ -29623,7 +29631,7 @@ static int raise_kw_only(Compiler *c, int id, int kh) {
   int stm[2], ns = 0;
   stm[ns++] = rbt_var(c, nt, id, th, raise_kw_clone_hash(nt, id, kh));
   /* a raise named like id's on the hash temp, or on no operand */
-  int bare = fwd_new_call(nt, -1, nt_str(nt, id, "name"), -1);
+  int bare = raise_call_like(nt, id);
   nt_copy_loc(nt, bare, id);
   int on_t = raise_kw_split_raise(c, nt, id, NULL, NULL, 0, th, 1, NULL);
   int on_t2 = raise_kw_split_raise(c, nt, id, NULL, NULL, 0, th, 1, NULL);
@@ -29633,7 +29641,7 @@ static int raise_kw_only(Compiler *c, int id, int kh) {
   int am = fwd_new_node_like(nt, id, "StringNode");
   nt_node_set_str(nt, am, "content", "only cause is given with no arguments");
   int aargs[2] = { ae, am };
-  int ar = fwd_new_call(nt, -1, nt_str(nt, id, "name"), -1), aa = nt_new_node(nt, "ArgumentsNode");
+  int ar = raise_call_like(nt, id), aa = nt_new_node(nt, "ArgumentsNode");
   nt_node_set_arr(nt, aa, "arguments", aargs, 2);
   nt_node_set_ref(nt, ar, "arguments", aa);
   nt_copy_loc(nt, ar, id);
@@ -29672,29 +29680,28 @@ int desugar_raise_own_exception(Compiler *c) {
     if (ac < 1 || nt_argv_has(nt, av, ac, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_FORWARDING)) continue;
     int kw = nt_kind(nt, av[ac - 1]) == NK_KeywordHashNode, npos = ac - kw;
     if (nt_int(nt, id, "raise_own_kept", 0)) continue;
+    /* (asked once per name and pass: the scan reads every scope; a call that is Kernel's own whatever some class of the
+       program defines is not that def's) */
+    int fi = nm[0] == 'f';
+    if (owned[fi] < 0) owned[fi] = raise_name_program_defined(c, nm);
+    int own = owned[fi] && !cplan_builtin_call(c, id) && !nt_int(nt, id, "kernel_recv", 0) && !an_kernel_fn_own_call(c, id, nm);
     /* keywords and no positional operand */
     if (kw && npos == 0) {
-      int sfi = nm[0] == 'f';
-      if (owned[sfi] < 0) owned[sfi] = raise_name_program_defined(c, nm);
-      if (!owned[sfi] && raise_kw_only(c, id, av[0])) changed = 1;
+      if (!own && raise_kw_only(c, id, av[0])) changed = 1;
       continue;
     }
     if (npos < 1 || npos > 3) continue;
     /* keys only the run time knows: split out :cause at run time */
     if (kw && npos <= 2 && raise_kw_needs_split(nt, av[ac - 1])) {
-      int sfi = nm[0] == 'f';
-      if (owned[sfi] < 0) owned[sfi] = raise_name_program_defined(c, nm);
-      if (!owned[sfi] && raise_kw_split(c, id, av, npos)) changed = 1;
+      if (!own && raise_kw_split(c, id, av, npos)) changed = 1;
       continue;
     }
     /* `raise X, m, k: v` with a key other than a lone `cause:` passes the
        hash as one more positional argument: X, m and the hash as the
        backtrace, whose set_backtrace raises the TypeError (and
        `raise "m", k: v` is `raise "m", {k: v}`, a String as the class) */
-    int ofi = nm[0] == 'f';
     int kwpos = kw && npos <= 2 && raise_kw_all_pairs(nt, av[ac - 1]) && !raise_kw_cause_only(nt, av[ac - 1]);
-    if (kwpos && owned[ofi] < 0) owned[ofi] = raise_name_program_defined(c, nm);
-    if (kwpos && !owned[ofi]) {
+    if (kwpos && !own) {
       int kh = av[ac - 1], kn = 0;
       const int *ke = nt_arr(nt, kh, "elements", &kn);
       int *kc = kn > 0 ? sp_xmalloc(sizeof(int) * kn) : NULL;
@@ -29705,9 +29712,7 @@ int desugar_raise_own_exception(Compiler *c) {
       kw = 0; npos++;
     }
     if (npos == 3) {
-      int fi = nm[0] == 'f';
-      if (owned[fi] < 0) owned[fi] = raise_name_program_defined(c, nm);
-      if (!owned[fi] && raise_backtrace_arg(c, id, av, kw)) changed = 1;
+      if (!own && raise_backtrace_arg(c, id, av, kw)) changed = 1;
       continue;
     }
     NodeKind k0 = nt_kind(nt, av[0]);
@@ -29725,10 +29730,7 @@ int desugar_raise_own_exception(Compiler *c) {
           call_target(c, id, ty_object_class(kt), "exception", 0, NULL) >= 0) obj_exc = 1;
       else if (kt != TY_CLASS && kt != TY_POLY) continue;
     }
-    /* (asked once per name and pass: the scan reads every scope) */
-    int fi = nm[0] == 'f';
-    if (owned[fi] < 0) owned[fi] = raise_name_program_defined(c, nm);
-    if (owned[fi]) continue;
+    if (own) continue;
     if (obj_exc) {
       int base = nt->count;
       int ex = fwd_new_call(nt, av[0], "exception", npos == 2 ? av[1] : -1);

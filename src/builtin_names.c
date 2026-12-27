@@ -1136,6 +1136,11 @@ static const struct { const char *m; int a; } sp_enumerable_arity_tbl[] = {
   { NULL, 0 } };
 
 /* Method#arity of one of Enumerable's own methods */
+int kernel_fn_takes_block(const char *name) {
+  static const char *const names[] = { "loop", "catch", "open", "at_exit", "fork", "trap", NULL };
+  for (int i = 0; name && names[i]; i++) if (sp_streq(names[i], name)) return 1;
+  return 0;
+}
 int builtin_enumerable_arity(const char *m, int *out) {
   for (int i = 0; m && sp_enumerable_arity_tbl[i].m; i++)
     if (sp_streq(sp_enumerable_arity_tbl[i].m, m)) { *out = sp_enumerable_arity_tbl[i].a; return 1; }
@@ -3261,7 +3266,7 @@ int builtin_kernel_fn_span(const char *name, int with_block, int *lo, int *hi) {
    row's does, where the C call took the Array for the status. */
 int kernel_fn_few_counts(const char *name, int *lo, int *hi) {
   static const struct { const char *name; int lo, hi; } tab[] = {
-    { "exit", 0, 1 }, { "exit!", 0, 1 }, { "abort", 0, 1 }, { "sleep", 0, 1 }, { "putc", 1, 1 }, { "loop", 0, 0 },
+    { "exit", 0, 1 }, { "exit!", 0, 1 }, { "abort", 0, 1 }, { "sleep", 0, 1 }, { "putc", 1, 1 }, { "loop", 0, 0 }, { "catch", 0, 1 },
     { NULL, 0, 0 }
   };
   for (int i = 0; tab[i].name; i++)

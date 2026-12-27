@@ -10264,14 +10264,13 @@ static int splat_counts_block(const NodeTable *nt, const char *name, int blk) {
          (sp_streq(name, "step") || sp_streq(name, "upto") || sp_streq(name, "downto"));
 }
 static int splat_recv_builtin_const(Compiler *c, int id);
-static int splat_recv_kernel_own(Compiler *c, int id, const char *name);
 /* `File.open(*args, &b)`, b a local: the class method takes its counts with the block as without, and each count's call
    takes the one read of b */
 /* `raise(*args, &b)`, `Kernel.loop(*args, &b)`, b the method's own block: a Kernel function that leaves a block unused,
-   or loop, takes the same counts with it as without */
+   or loop or catch, takes the same counts with it as without */
 static int splat_kernel_fn_block(Compiler *c, int id, int blk) {
   static const char *const names[] = { "raise", "fail", "throw", "exit", "exit!", "abort", "sleep", "putc", "rand",
-                                       "srand", "loop", "Integer", "Float", "Rational", "Complex", "String", "Array", "Hash", NULL };
+                                       "srand", "loop", "catch", "Integer", "Float", "Rational", "Complex", "String", "Array", "Hash", NULL };
   const NodeTable *nt = c->nt;
   int r = nt_ref(nt, id, "receiver");
   if (r >= 0 && (!nt_is_const_ref_kind(nt_kind(nt, r)) || !nt_name_is(nt, r, SYM_KERNEL))) return 0;
@@ -47336,7 +47335,7 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
   if ((r < 0 || (nt_is_const_ref_kind(nt_kind(nt, r)) && nt_name_is(nt, r, SYM_KERNEL))) &&
       ((builtin_kernel_fn_span(name, 0, &l, &h) && h >= 0 && h <= l + 3) || kernel_fn_few_counts(name, &l, &h))) {
     if (r < 0 && !kfn && comp_name_reader_any(c, name)) return 0;
-    if (!sub && !splat_recv_kernel_own(c, id, name) && splat_program_def_owns(c, id, name, l, h)) return 0;
+    if (!sub && !an_kernel_fn_own_call(c, id, name) && splat_program_def_owns(c, id, name, l, h)) return 0;
     if (lo) *lo = l;
     if (hi) *hi = h;
     return 1;
@@ -47407,7 +47406,7 @@ static int splat_class_related(Compiler *c, int a, int b) {
   for (int k = a, n = 0; k >= 0 && k < c->nclasses && n < c->nclasses; k = c->classes[k].parent, n++) if (k == b) return 1;
   return 0;
 }
-static int splat_recv_kernel_own(Compiler *c, int id, const char *name) {
+int an_kernel_fn_own_call(Compiler *c, int id, const char *name) {
   int r = nt_ref(c->nt, id, "receiver");
   if (r < 0) {
     const Scope *s = comp_scope_of(c, id);
@@ -47918,6 +47917,7 @@ int desugar_conv_keywords(Compiler *c) {
     int pair = pos == 2 && !kwb_is(name, "Integer") && !kwb_is(name, "Float");
     int strict = sd_call(nt, name, -1, args, pos), soft = sd_call(nt, name, -1, kw, pair ? pos : pos + 1);
     if (nt_int(nt, id, "kernel_recv", 0)) { nt_node_set_int(nt, strict, "kernel_recv", 1); nt_node_set_int(nt, soft, "kernel_recv", 1); }
+    if (cplan_builtin_call(c, id)) { nt_mark_builtin_call(nt, strict); nt_mark_builtin_call(nt, soft); }   /* (`Kernel.Integer(x, **k)`) */
     if (pair) soft = conv_soft_pair(nt, soft, kwb_is(name, "Complex"), args);
     int tn = nt_new_node(nt, "TrueNode"), fn = nt_new_node(nt, "FalseNode");
     pre[npre++] = sd_if(nt, sd_bcall(nt, "equal?", nt_clone_subtree(nt, e), &tn, 1), strict,
@@ -48792,7 +48792,7 @@ static int splat_disp_resolve(Compiler *c, int id, const int *argv, int argc,
   P->recv = nt_ref(nt, id, "receiver");
   int kfn_lo, kfn_hi;
   P->kfn_own = P->recv < 0 && nt_int(nt, id, "kernel_recv", 0);
-  if (P->recv < 0 && ((!P->kfn_own && !splat_recv_kernel_own(c, id, cnm) && (call_target(c, id, -1, cnm, CT_TOP, NULL) >= 0 || an_user_defines_method(c, cnm))) ||
+  if (P->recv < 0 && ((!P->kfn_own && !an_kernel_fn_own_call(c, id, cnm) && (call_target(c, id, -1, cnm, CT_TOP, NULL) >= 0 || an_user_defines_method(c, cnm))) ||
                       (!builtin_kernel_fn_span(cnm, 0, &kfn_lo, &kfn_hi) && !kernel_fn_few_counts(cnm, &kfn_lo, &kfn_hi))))
     return 0;
   return 1;
@@ -48832,7 +48832,7 @@ static int splat_disp_widen_user_scopes(Compiler *c, SplatDispPlan *P) {
   P->blo = P->lo;
   P->bhi = P->hi;
   P->str_any = P->variadic == 1 && recv >= 0 && infer_type(c, recv) == TY_STRING;
-  P->const_own = P->spec && !P->has_range && (splat_recv_builtin_const(c, id) || splat_recv_kernel_own(c, id, cnm));
+  P->const_own = P->spec && !P->has_range && (splat_recv_builtin_const(c, id) || an_kernel_fn_own_call(c, id, cnm));
   if (P->variadic == 2 || P->kfn_own || P->const_own || splat_recv_is_builtin_literal(nt, id) ||
       cplan_builtin_call(c, id) || splat_recv_is_builtin_subclass(c, id, cnm))
     return 1;
@@ -49895,6 +49895,11 @@ static void kwsplat_hold_kwless_list(Compiler *c, NodeTable *nt, int id, int sx,
    calls). The load graph decides which builtins/ files to load from the
    parse, before this runs, and repeats this rule there (sp_names_lowerings
    in spinel_parse.c). */
+/* Is call id `Kernel.puts(...)`, a function of Kernel's on its constant? */
+static int kernel_const_call(const NodeTable *nt, int id, const char *name) {
+  int r = nt_ref(nt, id, "receiver");
+  return r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) && nt_name_is(nt, r, SYM_KERNEL) && is_kernel_module_function(name);
+}
 static void split_kwsplat_calls(Compiler *c, int from) {
   NodeTable *nt = (NodeTable *)c->nt;
   KwAliases al;
@@ -49982,7 +49987,7 @@ static void split_kwsplat_calls(Compiler *c, int from) {
     for (int i = 0; i < n - 1; i++) {
       if (nt_kind(nt, args[i]) == NK_SplatNode) {
         if (lvar_splat) continue;
-        ok &= cnm && anh_has(&kwrest, cnm) &&
+        ok &= cnm && (anh_has(&kwrest, cnm) || kernel_const_call(nt, id, cnm)) &&
               kwsplit_own_param(nt, par, n0, args[i], nt_ref(nt, args[i], "expression"), "rest", NK_RestParameterNode);
         own_splat = 1;
       }
@@ -54686,6 +54691,40 @@ static int hash_walk_super_block(Compiler *c, int id, const Scope *s, const char
   nt_node_set_ref(nt, blk, "body", body);
   return blk;
 }
+/* Node id, made `test ? yes : no` */
+static void arysub_set_if(Compiler *c, int id, int test, int yes, int no) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int els = arysub_node(c, "ElseNode", id), sw = arysub_node(c, "StatementsNode", id), so = arysub_node(c, "StatementsNode", id);
+  nt_node_set_arr(nt, sw, "body", &yes, 1);
+  nt_node_set_arr(nt, so, "body", &no, 1);
+  nt_node_set_ref(nt, els, "statements", so);
+  long long ln = nt_int(nt, id, "node_line", 0), fl = nt_int(nt, id, "node_file", 0);
+  nt_node_reset(nt, id, "IfNode");
+  if (ln) nt_node_set_int(nt, id, "node_line", ln);
+  if (fl) nt_node_set_int(nt, id, "node_file", fl);
+  nt_node_set_ref(nt, id, "predicate", test);
+  nt_node_set_ref(nt, id, "statements", sw);
+  nt_node_set_ref(nt, id, "subsequent", els);
+}
+/* The arguments of a super into a Kernel function without their `**k`, a local alone (*k its name): -1 where that leaves
+   none, -2 where they have no such last one */
+static int kfn_kwless_args(Compiler *c, int id, int args, const char **k) {
+  const NodeTable *nt = c->nt;
+  int n = 0, en = 0;
+  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &n) : NULL;
+  const int *ev = n > 0 && n <= 24 && nt_kind(nt, av[n - 1]) == NK_KeywordHashNode ? nt_arr(nt, av[n - 1], "elements", &en) : NULL;
+  int v = en == 1 && nt_kind(nt, ev[0]) == NK_AssocSplatNode ? nt_ref(nt, ev[0], "value") : -1;
+  if (v < 0 || nt_kind(nt, v) != NK_LocalVariableReadNode) return -2;
+  *k = nt_str(nt, v, "name");
+  int keep[24], kn = 0, n0 = nt->count;
+  for (int i = 0; i < n - 1; i++) {
+    av = nt_arr(nt, args, "arguments", &en);
+    keep[kn++] = nt_clone_subtree((NodeTable *)nt, av[i]);
+  }
+  comp_grow_node_arrays(c);
+  for (int i = n0; i < nt->count; i++) c->nscope[i] = c->nscope[id];
+  return kn ? arysub_args(c, id, keep, kn) : -1;
+}
 /* Node id, a `super` into a builtin (the plan's bowner, or Array's
    initialize), as the builtin's call: mname on self marked builtin_only, with
    args, and the block it passes. init: 1 in initialize, 2 in the class's own
@@ -54713,8 +54752,11 @@ static void lower_super_call(Compiler *c, int id, Scope *s, const char *mname, i
   if (bx == -1 || (bx >= 0 && nt_kind(nt, bx) == NK_LocalVariableReadNode && s->blk_param &&
                    nt_str(nt, bx, "name") && sp_streq(nt_str(nt, bx, "name"), s->blk_param)))
     blk = -1;
+  /* (a Kernel function that takes no block leaves a local's unread) */
+  if (kfn && blk >= 0 && !kernel_fn_takes_block(mname) && nt_kind(nt, blk) == NK_BlockArgumentNode &&
+      (nt_ref(nt, blk, "expression") < 0 || nt_kind(nt, nt_ref(nt, blk, "expression")) == NK_LocalVariableReadNode)) blk = -1;
   if (blk >= 0) { arysub_super_into(c, id, id, mname, init, args, blk, kfn); return; }
-  /* (a Kernel function ignores a block: the call takes none, and so does a
+  /* (a Kernel function but loop and the like ignores a block: the call takes none, and so does a
      builtin method that leaves a block unused (builtin_read_ignores_block:
      Hash#dig), which keeps the method a function that a dig walk calls on
      a nested instance; nor does a super from a module prepended into a
@@ -54722,6 +54764,7 @@ static void lower_super_call(Compiler *c, int id, Scope *s, const char *mname, i
   /* (a method a subclass's own supers into keeps its shape, SafeBuffer#concat under Loud#concat: the
      subclass's super and its super_method reach it as a method that takes a block; a survey of the class's
      descendants, which no call stands behind) */
+  const char *ks = NULL;
   int sup_sub = 0;
   if (s->class_id >= 0 && builtin_read_ignores_block(mname)) {
     int nd = 0;
@@ -54733,8 +54776,16 @@ static void lower_super_call(Compiler *c, int id, Scope *s, const char *mname, i
     }
     mtab_leave(c);
   }
-  if (kfn || own_block_only || (builtin_read_ignores_block(mname) && !sup_sub)) {
-    arysub_super_into(c, id, id, mname, init, args, -1, kfn);
+  if ((kfn && !kernel_fn_takes_block(mname)) || own_block_only || (builtin_read_ignores_block(mname) && !sup_sub)) {
+    int kwless = kfn ? kfn_kwless_args(c, id, args, &ks) : -2;
+    if (kwless == -2) { arysub_super_into(c, id, id, mname, init, args, -1, kfn); return; }
+    /* `super(*a, **k)`: an empty `**` passes nothing, any other the Hash */
+    int bare = arysub_node(c, "CallNode", id), given = arysub_node(c, "CallNode", id);
+    int empty = arysub_new_call(c, id, zsuper_read(c, id, ks), "empty?", -1, -1);
+    if (bare < 0 || given < 0 || empty < 0) return;
+    arysub_super_into(c, id, bare, mname, init, kwless, -1, kfn);
+    arysub_super_into(c, id, given, mname, init, args, -1, kfn);
+    arysub_set_if(c, id, empty, bare, given);
     return;
   }
   /* In self.new, a split on block_given? would make the method a yielding
@@ -54769,22 +54820,12 @@ static void lower_super_call(Compiler *c, int id, Scope *s, const char *mname, i
     nt_node_set_ref(wnt, fwd, "expression", rd);
   }
   int with = arysub_node(c, "CallNode", id), without = arysub_node(c, "CallNode", id);
-  int bg = arysub_node(c, "CallNode", id), els = arysub_node(c, "ElseNode", id);
-  int sw = arysub_node(c, "StatementsNode", id), so = arysub_node(c, "StatementsNode", id);
-  if (with < 0 || without < 0 || bg < 0 || els < 0 || sw < 0 || so < 0) return;
+  int bg = arysub_node(c, "CallNode", id);
+  if (with < 0 || without < 0 || bg < 0) return;
   arysub_super_into(c, id, with, mname, init, args, fwd, kfn);
   arysub_super_into(c, id, without, mname, init, args, -1, kfn);
   arysub_set_call(c, bg, -1, "block_given?", -1, -1);
-  nt_node_set_arr(wnt, sw, "body", &with, 1);
-  nt_node_set_arr(wnt, so, "body", &without, 1);
-  nt_node_set_ref(wnt, els, "statements", so);
-  long long ln = nt_int(wnt, id, "node_line", 0), fl = nt_int(wnt, id, "node_file", 0);
-  nt_node_reset(wnt, id, "IfNode");
-  if (ln) nt_node_set_int(wnt, id, "node_line", ln);
-  if (fl) nt_node_set_int(wnt, id, "node_file", fl);
-  nt_node_set_ref(wnt, id, "predicate", bg);
-  nt_node_set_ref(wnt, id, "statements", sw);
-  nt_node_set_ref(wnt, id, "subsequent", els);
+  arysub_set_if(c, id, bg, with, without);
 }
 
 /* Is call id what a `defined?` asks about: its operand, or a part of it that CRuby asks about in turn
@@ -55052,11 +55093,10 @@ static void lower_builtin_supers(Compiler *c) {
     if (path == BSP_NONE && !enum_super) continue;
     int blk = nt_ref(nt, id, "block");
     int kfn = path == BSP_KERNEL;
-    if (kfn && blk >= 0) continue;
     /* (a `super(...)` that passes what a bare super does, SAS_BARE, is spelled as one: the slots the calls' arity gave
        the `...`, the keywords among them, and the block, lower_super_call's) */
     unsigned sh = cplan_super_args_shape(c, id, s);
-    int bare = k == NK_ForwardingSuperNode || (path == BSP_OBJECT && (sh & SAS_BARE));
+    int bare = k == NK_ForwardingSuperNode || ((path == BSP_OBJECT || kfn) && (sh & SAS_BARE));
     int args = bare ? super_zsuper_args(c, id, s, par0, enum_super || path == BSP_ARRAY || k == NK_SuperNode) : nt_ref(nt, id, "arguments");
     /* (a splat into Enumerable's method is spread over the counts it takes, where the facts bound them; with
        keywords, which none takes, the super stays) */
@@ -55088,8 +55128,7 @@ static void lower_builtin_supers(Compiler *c) {
     const char *rname = st->class_id >= 0 ? c->classes[st->class_id].name : NULL;
     int prep_init = path == BSP_PREPENDED && is_initialize_name(mname) && builtin_init_mutable(rname);
     if (path == BSP_PREPENDED && is_initialize_name(mname) && !prep_init) continue;
-    if (kfn && ((sh & (SAS_SPLAT | SAS_KW)) || cplan_def_forwards(c, s))) continue;
-    if (!prep_init && (sh & SAS_KW) && bare && !builtin_method_hands_keywords(sp.bowner, mname)) {
+    if (!prep_init && !kfn && (sh & SAS_KW) && bare && !builtin_method_hands_keywords(sp.bowner, mname)) {
       assert(path != BSP_OBJECT);
       if (path == BSP_ARRAY)
         unsupported_feature(c, id, "a bare `super` from a method with keyword or `**` parameters into a builtin whose keyword "

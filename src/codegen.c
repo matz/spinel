@@ -3085,9 +3085,14 @@ static int value_thrown_away(Compiler *c, int id) {
 }
 /* Node `node` emitted as the value of node `owner`, a call that answers it
    (`x.itself`, `x.freeze`, an identity `dup`): for its effect where owner's
-   value is thrown away (value_thrown_away), read otherwise. */
+   value is thrown away (value_thrown_away), read otherwise. A boxed owner
+   takes a yield, or a sequence that can end in one (`(...; yield).itself`,
+   as a literal's instance_eval is rewritten), boxed: it answers each call
+   site's own kind there. */
 void emit_expr_as_value_of(Compiler *c, int node, int owner, Buf *b) {
   if (value_thrown_away(c, owner)) emit_expr_for_effect(c, node, b);
+  else if (repr_of(c, owner).kind == RK_BOXED && nt_subtree_yields(c->nt, node, 0))
+    emit_boxed(c, node, b);
   else emit_expr(c, node, b);
 }
 
@@ -3416,42 +3421,34 @@ static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
     /* A forwarding block (`wrap { yield }` handing its own block on) has a
        yield for its tail, and that node's cached type is one site's too:
        the value at THIS site is what the block one level out answers, the
-       one the splice will run (#4495), and a tail yield there answers what
-       the block a level further out does (yield_block_out). */
-    int tblk = g_cg.yield.block_id, plain = 0, ttail = -1, nx_carrier = 0;
-    TyKind bt = TY_NIL;
-    for (int depth = 0; tblk >= 0; depth++) {
-      int bbody = nt_ref(c->nt, tblk, "body");
-      int bn = 0; const int *bb = bbody >= 0 ? nt_arr(c->nt, bbody, "body", &bn) : NULL;
-      if (bn <= 0) { bt = TY_NIL; break; }
-      int tail = bb[bn - 1];
-      if (nt_kind(c->nt, tail) == NK_YieldNode &&
-          yield_block_out(depth + 1) >= 0) { tblk = yield_block_out(depth + 1); continue; }
-      bt = repr_as_ty(c, tail);
-      ttail = tail;
-      /* The tail is not the only value the block can produce: `next v` leaves
-         it early with one, and that value is as much this site's answer as
-         the tail is. Read from the tail alone, a block whose tail is `nil`
-         typed the whole splice TY_NIL, and the nil arm below throws the
-         splice's value away and hands back a constant -- so
-         `{ |i| next 7 if i == 1; nil }` answered nil for the 7 as well.
+       one the splice will run (yield_answering_block). */
+    int plain = 0, ttail = -1, nx_carrier = 0;
+    TyKind bt = TY_NIL, nx;
+    int tblk = yield_answering_block(c, &nx, &nx_carrier);
+    int bbody = tblk >= 0 ? nt_ref(c->nt, tblk, "body") : -1, bn = 0;
+    const int *bb = bbody >= 0 ? nt_arr(c->nt, bbody, "body", &bn) : NULL;
+    if (bn > 0) { ttail = bb[bn - 1]; bt = repr_as_ty(c, ttail); }
+    /* The tail is not the only value the block can produce: `next v` leaves
+       it early with one, and that value is as much this site's answer as
+       the tail is. Read from the tail alone, a block whose tail is `nil`
+       typed the whole splice TY_NIL, and the nil arm below throws the
+       splice's value away and hands back a constant -- so
+       `{ |i| next 7 if i == 1; nil }` answered nil for the 7 as well.
 
-         `next` only, through the very helper yield_value_type joins with the
-         tail for the analysis. A `break` leaves the ITERATOR rather than the
-         block, so its value belongs to the iterator call and not to this
-         splice; counting it widened blocks that carry one and put an sp_int
-         where the slot was an sp_RbVal.
+       `next` only, as yield_value_type joins it with the tail for the
+       analysis. A `break` leaves the ITERATOR rather than the block, so its
+       value belongs to the iterator call and not to this splice; counting it
+       widened blocks that carry one and put an sp_int where the slot was an
+       sp_RbVal.
 
-         A void tail (a `raise`) joins as nil, as yield_value_type's does:
-         joined as void it made the splice poly beside the yield's own
-         Integer, and the plain value went where a box was wanted. */
-      { TyKind nx = block_next_value_ty(c, bbody);
-        nx_carrier = depth == 0 && nx != TY_UNKNOWN;
-        if (nx != TY_UNKNOWN && bt == TY_VOID) bt = TY_NIL;
-        if (nx != TY_UNKNOWN) bt = (bt == TY_UNKNOWN) ? nx : ty_unify(bt, nx);
-        else plain = bt == TY_INT && int_value_plain(c, tail); }
-      break;
+       A void tail (a `raise`) joins as nil, as yield_value_type's does:
+       joined as void it made the splice poly beside the yield's own
+       Integer, and the plain value went where a box was wanted. */
+    if (nx != TY_UNKNOWN) {
+      if (bt == TY_VOID) bt = TY_NIL;
+      bt = bt == TY_UNKNOWN ? nx : ty_unify(bt, nx);
     }
+    else plain = bt == TY_INT && ttail >= 0 && int_value_plain(c, ttail);
     /* The inline block can publish its String directly in a box,
        including a nullable result or an early next. */
     /* (and so can an Integer tail that may be nil, where the yield's own
@@ -3874,8 +3871,7 @@ void emit_boxed(Compiler *c, int node, Buf *b) {
   if (node >= 0 && nt_kind(c->nt, node) == NK_NextNode && nt_ref(c->nt, node, "arguments") >= 0) {
     int na = 0;
     const int *av = nt_call_args(c->nt, node, &na);
-    TyKind at = na == 1 ? repr_as_ty(c, av[0]) : TY_UNKNOWN;
-    if (ty_is_string(at)) {
+    if (na == 1 && (ty_is_string(repr_as_ty(c, av[0])) || nt_subtree_yields(c->nt, av[0], 0))) {
       emit_boxed(c, av[0], b);
       return;
     }
@@ -21830,17 +21826,20 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   CgYieldState sv_yield = g_cg.yield;
   CgLoopState sv_loop = g_cg.loop;
 
-  g_cg.yield.fallback = sv_yield.block_id;
-  g_cg.yield.fallback_nren = sv_yield.block_nren;
   /* the &block names, as emit_inline_call_x keeps them: the super's literal
      block is the overriding method's own code, so a `b.call(..)` in it, b
      that method's &block, still expands as a yield to the block one level
      out. Unset, it read an undeclared C local (`def e(&b) = super { |v|
      b.call(v) }`). */
-  g_cg.yield.fallback_param_name = sv_yield.block_owner_param_name;
-  g_cg.yield.block_owner_param_name = (block == sv_yield.block_id) ? sv_yield.fallback_param_name : sv_yield.block_param_name;
-  g_cg.yield.blk_brk_fallback = sv_yield.block_brk_var;
-  g_cg.yield.blk_brk_efallback = sv_yield.block_brk_ebase;
+  if (!yield_target_kept(block, sv_yield.block_id)) {
+    g_cg.yield.fallback = sv_yield.block_id;
+    g_cg.yield.fallback_nren = sv_yield.block_nren;
+    g_cg.yield.fallback_param_name = sv_yield.block_owner_param_name;
+    g_cg.yield.blk_brk_fallback = sv_yield.block_brk_var;
+    g_cg.yield.blk_brk_efallback = sv_yield.block_brk_ebase;
+  }
+  if (!yield_target_kept(block, sv_yield.block_id))
+    g_cg.yield.block_owner_param_name = (block == sv_yield.block_id) ? sv_yield.fallback_param_name : sv_yield.block_param_name;
   /* the super's literal block yields to the block current here, as an
      inlined call's does: without the entry, a block that yields on from a
      super two levels down (`super { |v| yield v }` in C over the same in B)
@@ -23511,7 +23510,7 @@ static void emit_super_class_target(Compiler *c, int id, Scope *s, int mi, Buf *
   buf_printf(b, "%s(", mc_method(c, &c->scopes[mi]));
   if (takes_cls) {
     /* A method that takes no class can only run on its own (#5995). */
-    if (cmethod_takes_self_cls(c, s)) buf_puts(b, "_sp_cls");
+    if (cmethod_takes_self_cls(c, s)) buf_puts(b, cmethod_self_cls(c, s));
     else buf_printf(b, "((sp_Class){%d, NULL})", s->class_id);
   }
   emit_super_call_tail(c, id, s, mi, takes_cls, b);
@@ -23521,7 +23520,7 @@ static void emit_super_class_target(Compiler *c, int id, Scope *s, int mi, Buf *
    Kernel, cplan_super_chain_mi), which takes self boxed: the class or module the method runs on */
 static void emit_super_class_object_target(Compiler *c, int id, Scope *s, int mi, Buf *b) {
   buf_printf(b, "%s(sp_box_class(", mc_method(c, &c->scopes[mi]));
-  if (cmethod_takes_self_cls(c, s)) buf_puts(b, "_sp_cls");
+  if (cmethod_takes_self_cls(c, s)) buf_puts(b, cmethod_self_cls(c, s));
   else buf_printf(b, "((sp_Class){%d, NULL})", s->class_id);
   buf_puts(b, ")");
   emit_super_call_tail(c, id, s, mi, 1, b);

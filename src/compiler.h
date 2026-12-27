@@ -3275,6 +3275,8 @@ int chain_is_lazy_valued(Compiler *c, int node);      /* CallNode chain evaluati
 /* The first call directly on node, or -1. Follows the written stages of
    a lazy chain, without looking through parentheses. */
 int an_lazy_next_call(const NodeTable *nt, int node);
+int lazy_source_reaches(Compiler *c, int recv); /* may the boxed value at recv be one `lazy` answers for? */
+int lazy_constant_written(Compiler *c, const char *name); /* does a write give constant name a lazy chain? */
 int an_lazy_past_window(const NodeTable *nt, int call); /* an unfused stage follows this window */
 int an_lazy_terminal_fuses(const NodeTable *nt, int id); /* a terminal the lazy emitters fuse a chain into */
 int an_lazy_each_fuses(Compiler *c, int id);          /* an `each { }` the lazy emitters fuse a staged chain into */

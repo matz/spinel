@@ -85319,6 +85319,7 @@ int desugar_lazy_values(Compiler *c) {
     int id = hold[i], src = nt_ref(nt, id, "receiver");
     if (src < 0) src = fwd_new_node_like(nt, id, "SelfNode");
     int path = lzv_class(nt, id);
+    lazy_retry_placed(nt_file_path(nt, (int)nt_int(nt, id, "node_file", 0)), (int)nt_int(nt, id, "node_line", 0));
     nt_node_set_str(nt, id, "name", "__sp_of");
     nt_node_set_ref(nt, id, "receiver", path);
     nt_node_set_ref(nt, id, "arguments", ast_args(nt, &src, 1));
@@ -85326,6 +85327,7 @@ int desugar_lazy_values(Compiler *c) {
     changed = 1;
   }
   free(hold);
+  lazy_retry_placed(NULL, 0);
   /* the class stands beside Enumerator, not under it: `Enumerator === l` asks for either */
   for (int id = 0; changed && id < base; id++) {
     NodeKind k = nt_kind(nt, id);

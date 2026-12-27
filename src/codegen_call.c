@@ -24844,6 +24844,7 @@ static void emit_gap_raise(Compiler *c, int id, int recv, const char *cls, const
   TyKind ret = repr_as_ty(c, id);
   int boxed = !(is_scalar_ret(ret) && ret != TY_UNKNOWN) || repr_of(c, id).kind == RK_BOXED;
   int argc;
+  if (!g_unsup.probe && is_lazy_name(nm)) lazy_retry_note(g_diag.n, nt_file_path(c->nt, (int)nt_int(c->nt, id, "node_file", 0)), (int)nt_int(c->nt, id, "node_line", 0));
   const int *argv = call_args(c->nt, id, &argc);
   /* (a count CRuby's method does not take is its ArgumentError, which comes before the method runs) */
   char eb[96];
@@ -24911,6 +24912,7 @@ static int emit_gap_not_implemented(Compiler *c, int id, int recv, TyKind grt, c
       if (gap_public(c, id, gap_poly_classes[k], nm)) own[no++] = gap_poly_classes[k];
   }
   if (!no) return 0;
+  if (is_lazy_name(nm) && !g_unsup.probe && lazy_source_reaches(c, recv)) lazy_retry_note(g_diag.n, nt_file_path(c->nt, (int)nt_int(c->nt, id, "node_file", 0)), (int)nt_int(c->nt, id, "node_line", 0));
   if (one) {
     /* (a receiver a face or a dispatch's arm reads as its typed value is left to the miss: the face takes the
        miss's own token from the arm, as a boxed value, and the typed raise is not one) */

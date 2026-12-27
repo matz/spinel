@@ -3476,6 +3476,32 @@ int an_lazy_next_call(const NodeTable *nt, int node) {
   return -1;
 }
 
+/* A constant whose value is a lazy chain has no slot, and a read of it is one of no constant */
+int lazy_constant_written(Compiler *c, const char *name) {
+  static const NodeKind writes[] = { NK_ConstantWriteNode, NK_ConstantPathWriteNode, NK_ConstantOrWriteNode, NK_ConstantPathOrWriteNode };
+  const NodeTable *nt = c->nt;
+  if (!name || an_calls_named_first(c, "lazy") < 0) return 0;
+  for (int k = 0; k < (int)(sizeof writes / sizeof writes[0]); k++)
+    NT_FOREACH_KIND(nt, writes[k], w) {
+      const char *wn = nt_str(nt, w, "name");
+      if (!wn && nt_ref(nt, w, "target") >= 0) wn = nt_str(nt, nt_ref(nt, w, "target"), "name");
+      if (wn && sp_streq(wn, name) && chain_is_lazy_valued(c, nt_ref(nt, w, "value"))) return 1;
+    }
+  return 0;
+}
+
+/* May the boxed value at node recv be something `lazy` answers for: an Array, a Hash, a Range, an Enumerator, a Set or
+   an object of a class of the program's that is Enumerable? Not where the facts do not bound its classes: of a value
+   that is none of those the call is a NoMethodError as it stands. */
+int lazy_source_reaches(Compiler *c, int recv) {
+  static const int cores[] = { CORE_ARRAY, CORE_HASH, CORE_RANGE, CORE_ENUMERATOR, -1 };
+  const ClsSet *s = cls_fact_node(c, recv);
+  if (!s || s->all || cls_bk_has(s, CLS_BK_OTHER)) return 0;
+  for (int i = 0; i < (int)(sizeof cores / sizeof cores[0]); i++) if (cls_fact_may_hold_builtin(c, recv, cores[i])) return 1;
+  for (int k = 0; k < c->nclasses; k++) if (!cls_fact_excludes(c, recv, k) && an_builtin_root_enum_each(c, k, "lazy")) return 1;
+  return 0;
+}
+
 /* each_slice and each_cons fuse only immediately before a terminal.
    Over a finite source desugaring can make the chain eager. */
 int an_lazy_past_window(const NodeTable *nt, int call) {

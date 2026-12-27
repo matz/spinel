@@ -3772,6 +3772,441 @@ static void dm_block_keywords_to_rest(Compiler *c, int blk) {
   comp_grow_node_arrays(c);
 }
 
+static int walk_scope_singleton_class(Compiler *c, int id, WalkCtx *wp) {
+  int scope_idx = wp->scope, class_id = wp->cls;
+  /* `class << self` inside a class body defines class methods on the
+     enclosing class; `class << Const` (a constant naming a class/module)
+     defines them on that named class instead. A singleton-class block on an
+     arbitrary object (`class << obj`) has no per-object dispatch here, so
+     only the resolvable receivers are special-cased; anything else falls
+     through to the generic walk and is rejected loudly during codegen. */
+  int target_class = class_id;
+  int supported = 0, native_reopen = 0;
+  int sexpr = nt_ref(c->nt, id, "expression");
+  NodeKind exk = nt_kind(c->nt, sexpr);
+  if (exk == NK_SelfNode) {
+    supported = 1;
+    /* inside an instance method, self is whichever instance runs it, and
+       the body's defs are that one object's, which stand here as class
+       methods no call on the object reaches: marked, and a call that
+       would reach one is refused (refuse_self_singleton_calls, #11157) */
+    Scope *es = scope_idx >= 0 ? &c->scopes[scope_idx] : NULL;
+    if (es && es->def_node >= 0 && nt_kind(c->nt, es->def_node) == NK_DefNode && !es->is_cmethod && class_id >= 0) {
+      int sb = nt_ref(c->nt, id, "body"), nsb = 0;
+      const int *sbs = sb >= 0 && nt_kind(c->nt, sb) == NK_StatementsNode ? nt_arr(c->nt, sb, "body", &nsb) : NULL;
+      for (int i = 0; i < nsb; i++)
+        if (nt_kind(c->nt, sbs[i]) == NK_DefNode) nt_node_set_int((NodeTable *)c->nt, sbs[i], "sg_self_in_method", 1);
+    }
+  }
+  else if (nt_is_const_ref_kind(exk)) {
+    elab_place_path(c, id, sexpr, &wp->pos);   /* (the record names the class there) */
+    int ci = singleton_const_class(c, sexpr, class_id);
+    native_reopen = ci == -2;
+    if (ci >= 0 || native_reopen) {
+      target_class = ci >= 0 ? ci : -1;
+      supported = 1;
+    }
+  }
+  if (!supported) return 0;
+  /* the load record still places the receiver, which this walk does
+     not enter, and a body with rescue clauses, whose statements it
+     does not register */
+  elab_walk_rest(c, sexpr, elab_child(c, id, sexpr, &wp->pos));
+  int sbody = nt_ref(c->nt, id, "body");
+  if (sbody >= 0) {
+    nt_node_set_int((NodeTable *)c->nt, sbody, "singleton_body", 1);
+    WalkCtx bw = *wp;
+    bw.pos = elab_child(c, id, sbody, &wp->pos);
+    if (nt_kind(c->nt, sbody) != NK_StatementsNode) elab_walk_rest(c, sbody, bw.pos);
+    /* read again at each step: the hooks its definitions call are
+       spliced after them (elab_fire_after) */
+    for (int k = 0;; k++) {
+      int n = 0;
+      const int *stmts = nt_arr(c->nt, sbody, "body", &n);
+      if (k >= n) break;
+      int s = stmts[k];
+      const char *sty = nt_type(c->nt, s);
+      if (!sty) continue;
+      sclass_walk_child(c, sbody, s, &bw, target_class, 0, native_reopen ? sexpr : -1, class_id);
+      if (nt_kind(c->nt, sbody) == NK_StatementsNode) elab_fire_after(c, sbody, k);
+    }
+    c->nscope[id] = scope_idx;
+    c->nscope[sbody] = scope_idx;
+  }
+  return 1;
+}
+
+static int walk_scope_class_or_mod(Compiler *c, int id, NodeKind ty_k, WalkCtx *wp, int *child_class_out) {
+  int class_id = wp->cls;
+  int cp = nt_ref(c->nt, id, "constant_path");
+  int alias = elab_header_entity(c, id, &wp->pos);
+  if ((ty_k == NK_ClassNode || ty_k == NK_ModuleNode) && header_reopen_raises(c, id)) {
+    walk_scope_in(c, id, *wp);   /* the raise the header became */
+    return 1;
+  }
+  const char *cname = cp >= 0 ? key_name(c, cp) : NULL;
+  int cls_toplevel = class_id < 0 && cp >= 0 &&
+                     nt_kind(c->nt, cp) == NK_ConstantReadNode;
+  /* An earlier pass mangles a nested name to `Outer__Inner`: test the leaf. */
+  const char *cls_leaf = cname;
+  if (cname && !cls_toplevel) {
+    for (const char *q = strstr(cname, "__"); q; q = strstr(q + 1, "__")) cls_leaf = q + 2;
+  }
+  /* `module String` reopening a builtin CLASS is CRuby's TypeError; reject
+     with that message instead of colliding with the runtime's sp_<Name> C
+     type (a raw C error). A lexically nested or path-qualified
+     `module A::Encoding` names a fresh constant in CRuby, but the generated
+     C type is the bare tail name and still collides -- refuse that loudly
+     too, as unsupported rather than TypeError. */
+  if (ty_k == NK_ModuleNode && cname &&
+      ((is_builtin_class_name(cname) && !is_builtin_module_name(cname) && !qc_rule_nested(c, id)) ||
+       (is_untabled_native_class_name(cls_leaf) && !header_qualified(c, id, cp, wp->cblock)))) {
+    int ln = (int)nt_int(c->nt, id, "node_line", 0);
+    const char *file = c->nt->source_file ? c->nt->source_file : "source.rb";
+    /* (CRuby's TypeError where the header stands) */
+    if (cls_toplevel) {
+      char msg[300];
+      snprintf(msg, sizeof msg, "%s is not a module", cname);
+      header_becomes_raise(c, id, "TypeError", msg);
+      walk_scope_in(c, id, *wp);
+      return 1;
+    }
+    fprintf(stderr, "spinel: %s:%d: unsupported module name '%s': "
+                    "collides with the builtin class of that name\n", file, ln, cname);
+    exit(1);
+  }
+  /* The reverse: `class Comparable` reopens a builtin MODULE as a class,
+     which CRuby refuses with a TypeError. So does `class ::Comparable`
+     anywhere, and a `class Kernel` in a Class.new block, which opens no
+     constant scope of its own. Any other nested or path-qualified name
+     (`R::Warning`) is a fresh constant, whose generated C name carries its
+     namespace, so it is a class like any other. */
+  int names_root = cls_toplevel ||
+                   (cp >= 0 && nt_kind(c->nt, cp) == NK_ConstantPathNode && nt_ref(c->nt, cp, "parent") < 0) ||
+                   (cp >= 0 && nt_kind(c->nt, cp) == NK_ConstantReadNode && class_id >= 0 && wp->cblock);
+  if (ty_k == NK_ClassNode && cname && is_builtin_module_const_name(cls_leaf) && names_root) {
+    /* (CRuby's TypeError where the header stands, with its line for a builtin's definition) */
+    char msg[300];
+    snprintf(msg, sizeof msg, "%s is not a class\n:: previous definition of %s was here", cls_leaf, cls_leaf);
+    header_becomes_raise(c, id, "TypeError", msg);
+    walk_scope_in(c, id, *wp);
+    return 1;
+  }
+  /* `class CONST` where CONST aliases an existing class reopens that class:
+     the alias is the write the load record holds of the header's name in
+     its owner, before it (elab_header_entity). Rewrite the AST name so
+     every later pass (registration, includes) agrees. */
+  if (cname && alias >= 0) {
+    g_alias_header = 1;
+    const char *real = resolve_alias_value(c, nt_ref(c->nt, alias, "value"));
+    g_alias_header = 0;
+    if (real && ty_k == NK_ClassNode && cls_toplevel && is_builtin_module_const_name(real)) {
+      /* (CRuby's TypeError where the header stands, with the line of the alias's write) */
+      const char *fp = nt_file_path(c->nt, (int)nt_int(c->nt, alias, "node_file", 0));
+      char msg[700];
+      snprintf(msg, sizeof msg, "%s is not a class\n%s:%lld: previous definition of %s was here", cname,
+               fp && *fp ? fp : "source.rb", nt_int(c->nt, alias, "node_line", 0), cname);
+      header_becomes_raise(c, id, "TypeError", msg);
+      walk_scope_in(c, id, *wp);
+      return 1;
+    }
+    if (real) {
+      char buf[256]; snprintf(buf, sizeof buf, "%s", real);  /* copy: set frees cname */
+      nt_set_str((NodeTable *)c->nt, cp, "name", buf);
+      cname = key_name(c, cp);
+      cls_leaf = cname;  /* the old leaf pointed into the freed name */
+    }
+  }
+  if (ty_k == NK_ClassNode && cname)
+    refuse_native_class_reopen(c, id, id, cp, class_id, wp->cblock, cls_leaf);
+  *child_class_out = elab_rec_open(c, id, cp, cname, NULL, class_cref(c, class_id, wp->cblock));
+  return 0;
+}
+
+static int walk_scope_def(Compiler *c, int id, int class_id) {
+  const char *name = nt_str(c->nt, id, "name");
+  Scope *s = comp_scope_new(c, name, id);
+  int new_idx = c->nscopes - 1;
+  elab_def_scope(c, id, new_idx);
+  { s->body = nt_ref(c->nt, id, "body"); comp_touch_scope(s->idx); }
+  { s->class_id = class_id; comp_touch_scope_shape(c, s->idx); }   /* instance method of the enclosing class */
+  /* `def self.foo` / `def Klass.foo`: a class (singleton) method. */
+  int defrecv = nt_ref(c->nt, id, "receiver");
+  if (defrecv >= 0) {
+    { s->is_cmethod = 1; comp_touch_scope_shape(c, s->idx); }
+    defrecv = nt_def_receiver(c->nt, defrecv);
+    /* `def Klass.foo` with an explicit constant receiver (typically defined
+       outside the class body, where the enclosing class_id is -1) attaches
+       to that class's singleton chain rather than becoming a top-level free
+       function. `def self.foo` keeps the enclosing class. */
+    if (nt_is_const_ref_kind(nt_kind(c->nt, defrecv))) {
+      int rci = singleton_const_class(c, defrecv, class_id);
+      if (rci >= 0) { s->class_id = rci; comp_touch_scope_shape(c, s->idx); }
+      else if (rci == -2) singleton_reopen_mark(c, id, defrecv, class_id);
+    }
+  }
+  if (def_takes_forwarding(c->nt, id)) s->params_later = 1;   /* (scope_forwarding_params) */
+  else collect_def_params(c, id, s);
+  return new_idx;
+}
+
+static void walk_scope_define_method(Compiler *c, int id, WalkCtx *wp, int *child_out) {
+  int scope_idx = wp->scope, class_id = wp->cls, dead = wp->dead;
+  /* define_method(:literal_name) { ... }: register as a method scope.
+     At class scope it becomes an instance method; at top level a free
+     function (class_id stays -1), matching `def`. */
+  const char *dm_cn = nt_str(c->nt, id, "name");
+  int dm_recv = nt_ref(c->nt, id, "receiver");
+  if (is_define_method_name(dm_cn) && (scope_idx > 0 || wp->direct >= 0) &&
+      (dm_recv < 0 || nt_kind(c->nt, dm_recv) == NK_SelfNode)) {
+    int an = nt_ref(c->nt, id, "arguments"), ac = 0;
+    const int *av = an >= 0 ? nt_arr(c->nt, an, "arguments", &ac) : NULL;
+    /* `&` of a Proc that desugar_define_method_proc_arg did not turn into
+       the call's block (a constant, a parameter, a call's result): the
+       body is a value only the run time holds */
+    int bk = nt_ref(c->nt, id, "block");
+    int bx = bk >= 0 && nt_kind(c->nt, bk) == NK_BlockArgumentNode ? nt_ref(c->nt, bk, "expression") : -2;
+    int proc_ref = ac == 1 && bx != -2 && (bx < 0 || nt_kind(c->nt, bx) != NK_SymbolNode);
+    /* so is a body held in a local and passed as the second argument in a
+       class body (`reader = lambda { ... }; define_method(:a, reader)`):
+       compiled as a plain proc of the body it sat in, its ivars read the
+       class's slots where the defined method's read the instance's. A
+       Method or UnboundMethod a call answers (`define_method(:esc,
+       ERB::Escape.instance_method(:html_escape))`, Rack::Utils) is left to
+       the routes that take it, as before. (In a method body the
+       define_method is refused as one; see codegen's "in a method body"
+       rule) */
+    if (ac == 2 && bx == -2 && scope_idx == 0 && nt_kind(c->nt, av[1]) == NK_LocalVariableReadNode) proc_ref = 1;
+    if (ac > 0 && (proc_ref || (nt_kind(c->nt, av[0]) != NK_SymbolNode && nt_kind(c->nt, av[0]) != NK_StringNode)) &&
+        !an_user_method_reaches(c, dm_cn, scope_idx == 0 || c->scopes[scope_idx].is_cmethod)) {
+      NodeTable *nt = (NodeTable *)c->nt;
+      int hook = !proc_ref && in_method_hook(c, scope_idx), umk_kept = umk_edit_begin(c, id);
+      int ds = detached_scope(c);
+      file_detached(c, nt_ref(nt, id, "block"), ds, 0);
+      /* (in a method hook the call raises where it runs, after its arguments: they stay the method's) */
+      if (hook) {
+        nt_node_set_int(nt, id, "dm_hook", 1);
+        nt_node_set_ref(nt, id, "dm_held", an);
+      }
+      else file_detached(c, an, ds, 0);
+      nt_node_set_int(nt, id, "define_method_name", proc_ref ? 2 : 1);
+      if (!proc_ref) ct_note_computed_definer(c);
+      /* what the call was, for a class-body macro whose body it is
+         (ct_macro_form): its name, arguments and block */
+      nt_node_set_str(nt, id, "dm_name", dm_cn);
+      nt_node_set_int(nt, id, "dm_args", an);
+      nt_node_set_int(nt, id, "dm_block", bk);
+      nt_node_set_str(nt, id, "name", "raise");
+      nt_node_set_ref(nt, id, "receiver", -1);
+      nt_node_set_ref(nt, id, "block", -1);
+      nt_node_set_ref(nt, id, "arguments", -1);
+      umk_edit_end(c, umk_kept);
+      dm_cn = nt_str(nt, id, "name");
+    }
+  }
+  int dm_is_dm  = dm_cn && sp_streq(dm_cn, "define_method") &&
+                  (dm_recv < 0 || (nt_kind(c->nt, dm_recv) == NK_SelfNode &&
+                                   class_id >= 0 && (scope_idx == 0 || c->scopes[scope_idx].is_cmethod) &&
+                                   !an_user_method_reaches(c, "define_method", 1)));
+  int dm_is_dsm = dm_cn && sp_streq(dm_cn, "define_singleton_method");
+  /* define_singleton_method registers a class method on the resolved target:
+     a class constant receiver, `self` in a class body, or no receiver (the
+     enclosing class). An arbitrary-instance singleton has no compile-time
+     class, so it is not registered (the later call rejects). */
+  int dm_cmethod = dm_is_dm && wp->dm_sclass, dm_cls = class_id, dm_ok = dm_is_dm;
+  if (dm_is_dsm) {
+    dm_cmethod = 1;
+    NodeKind dsm_rk = nt_kind(c->nt, dm_recv);
+    if (dm_recv < 0) dm_cls = class_id;
+    else if (nt_is_const_ref_kind(dsm_rk)) {
+      elab_place_path(c, id, dm_recv, &wp->pos);   /* (the record names the class there) */
+      dm_cls = singleton_const_class(c, dm_recv, class_id);
+    }
+    else if (dsm_rk == NK_SelfNode) dm_cls = class_id;
+    else dm_cls = -1;
+    dm_ok = dm_cls >= 0 || dm_cls == -2;
+    int own_answers = dm_ok && own_dsm_answers(c, scope_idx, id, dm_cls, 1);
+    if (own_answers) dm_ok = 0;
+    /* (refused where it runs, late_mixin_limit) */
+    int on_value = !own_answers && dsm_on_evaled_value(c, id);
+    if (on_value) nt_node_set_int((NodeTable *)c->nt, id, "dsm_on_value", 1);
+    /* On main, at a file's top level outside any class body (no receiver
+       or `self`): main's singleton method, as a top-level `def self.m`
+       makes one, a class method of no class */
+    if (!dm_ok && class_id < 0 && (dm_recv < 0 || dsm_rk == NK_SelfNode) &&
+        prog_is_top_scope(c, &c->scopes[scope_idx]) && !dsm_block_needs_def(c->nt, id) &&
+        !an_own_dsm_on_main(c))   /* (nor where the program's own runs instead) */
+      dm_ok = 1;
+    if (on_value) dm_ok = 0;
+    if (dm_cls == -2) {
+      singleton_reopen_mark(c, id, dm_recv, class_id);
+      dm_cls = -1;
+    }
+    /* A const or variable receiver that is NOT a class is an object
+       singleton method: still create the scope (as an instance method,
+       class_id deferred to -1), so register_singleton_defs can reattach it
+       to the synthesized subclass. A method's own parameter holds what its
+       callers pass, never one `new` that pass traces: nothing would
+       reattach the scope, and left at the top level it answers a bare call
+       and `respond_to?` at main, where CRuby defines the method on the
+       receiver at run time (`def self.included(base)` in a hook). */
+    if (!dm_ok && !own_answers && dm_recv >= 0 && !recv_is_method_param(c, dm_recv, scope_idx) &&
+        (dsm_rk == NK_ConstantReadNode || dsm_rk == NK_LocalVariableReadNode ||
+         dsm_rk == NK_InstanceVariableReadNode || dsm_rk == NK_ClassVariableReadNode ||
+         dsm_rk == NK_GlobalVariableReadNode)) {
+      dm_ok = 1; dm_cmethod = 0; dm_cls = -1;
+    }
+  }
+  /* A define_method in a method's body defines its method when that method
+     runs. When nothing in the program calls the method (minitest's
+     `make_my_diffs_pretty!` replaces `mu_pp` this way), the method it
+     would define does not exist: registering it would answer every call
+     of that name from the start, in place of the method that does. */
+  /* A define_method in a branch that never runs (`if false`) defines
+     nothing, so nothing is registered for it. */
+  if (dead && dm_is_dm) dm_ok = 0;
+  /* Nor does one whose self is an object, in a define_method's block
+     (an_object_definer_missing): it is CRuby's NoMethodError. */
+  if (dm_ok && dm_is_dm && an_object_definer_missing(c, id, &c->scopes[scope_idx])) dm_ok = 0;
+  int dm_in_def = dm_ok && dm_is_dm && scope_idx > 0 && c->scopes[scope_idx].def_node >= 0 &&
+                  nt_kind(c->nt, c->scopes[scope_idx].def_node) == NK_DefNode;
+  /* A method a host can call through --ext-class (one an exported class
+     answers, of a shape the thunk calls) runs though nothing in the
+     program names it: its define_method stays registered as an
+     --ext-entry's does (method_never_named). */
+  if (dm_in_def && !ext_scope_host_callable(c, scope_idx) && method_never_named(c, c->scopes[scope_idx].name))
+    dm_ok = 0;
+  if (!dm_ok) return;
+  int dm_na; const int *dm_argv = nt_call_args(c->nt, id, &dm_na);
+  if (dm_na < 1) return;
+  NodeKind dm_ak = nt_kind(c->nt, dm_argv[0]);
+  const char *dm_mname = dm_ak == NK_SymbolNode ? nt_str(c->nt, dm_argv[0], "value")
+                       : dm_ak == NK_StringNode ? nt_str(c->nt, dm_argv[0], "content") : NULL;
+  int dm_blk = nt_ref(c->nt, id, "block");
+  /* Explicit `self.define_method` bypasses desugar_define_method_keywords,
+     so do not silently drop keyword parameters: leave unregistered to refuse. */
+  if (dm_is_dm && dm_recv >= 0 && dm_blk >= 0) {
+    int dm_pn0 = nt_ref(c->nt, dm_blk, "parameters");
+    int dm_ps0 = dm_pn0 >= 0 && nt_kind(c->nt, dm_pn0) == NK_BlockParametersNode
+               ? nt_ref(c->nt, dm_pn0, "parameters") : -1;
+    int dm_kn0 = 0;
+    if (dm_ps0 >= 0) (void)nt_arr(c->nt, dm_ps0, "keywords", &dm_kn0);
+    if (dm_kn0 > 0) dm_blk = -1;
+  }
+  /* (one that replaces the method it stands in, of a module's: under a name of its own, dsm_memo_form) */
+  if (dm_mname && dm_is_dsm && scope_idx > 0 && dsm_memo_form(c, id, c->scopes[scope_idx].def_node, c->scopes[scope_idx].body))
+    dm_mname = dsm_memo_name(dm_mname);
+  if (!dm_mname || dm_blk < 0) return;
+  nt_rekey_scope((NodeTable *)c->nt, dm_blk, dm_blk, dm_blk);   /* the block is a method's body: its variables are the method's own, plain */
+  Scope *dm_s = comp_scope_new(c, dm_mname, id);
+  int dm_new_idx = c->nscopes - 1;
+  elab_def_scope(c, id, dm_new_idx);
+  { dm_s->body = nt_ref(c->nt, dm_blk, "body"); comp_touch_scope(dm_s->idx); }
+  /* the block is a method's body from here on: its `next` is a `return` */
+  method_body_next_to_return((NodeTable *)c->nt, dm_s->body);
+  { dm_s->class_id = dm_cls; comp_touch_scope_shape(c, dm_s->idx); }
+  { dm_s->is_cmethod = dm_cmethod; comp_touch_scope_shape(c, dm_s->idx); }
+  /* the block's params are the defined method's params (e.g. the
+     `&:to_s`-rewritten `{ |_spx| _spx.to_s }`'s _spx), all of
+     them: a define_method that desugar_define_method_keywords
+     leaves as a call (one nested in a `begin`, an `if` or an
+     iterator's block, or in a method's body) keeps its rest, post,
+     keyword-rest and `&block` parameters, as the def that row
+     makes of a body's own statement does. A defined method takes
+     its parameters with METHOD semantics, so a defaulted one is a
+     real parameter with that default, and the required count is
+     what a call must supply (#3752). Keyword parameters stay out:
+     the call sites bind them from a DefNode's parameters, which
+     this scope has not, so such a block registers its required and
+     optional ones only, as before. */
+  dm_block_keywords_to_rest(c, dm_blk);
+  int dm_pn = nt_ref(c->nt, dm_blk, "parameters");
+  int dm_ps = dm_pn >= 0 && nt_kind(c->nt, dm_pn) == NK_BlockParametersNode
+            ? nt_ref(c->nt, dm_pn, "parameters") : -1;
+  int dm_rn = 0, dm_kn = 0;
+  if (dm_ps >= 0) {
+    (void)nt_arr(c->nt, dm_ps, "requireds", &dm_rn);
+    (void)nt_arr(c->nt, dm_ps, "keywords", &dm_kn);
+  }
+  if (dm_kn == 0) collect_def_params(c, dm_pn, dm_s);
+  else collect_positional_params(c, dm_ps, dm_s);
+  dm_s->nrequired = dm_rn;
+  scope_env_link(c, dm_s, scope_idx, dm_blk);
+  *child_out = dm_new_idx;
+}
+
+static int walk_scope_call(Compiler *c, int id, WalkCtx *wp, int proc, int *child_out, int *child_class_out) {
+  int scope_idx = wp->scope, class_id = wp->cls, dead = wp->dead;
+  /* `Thread.attr_accessor :x`: the reopening it means, in its place and
+     walked next, or at its file's end (handle_attr_form) */
+  {
+    int first = handle_attr_form(c, id, wp->slot ? wp->pos.list : -1, wp->slot - 1, wp->slot && !dead, wp->pos.file >= 0 ? wp->pos.file : 0);
+    if (first >= 0) { walk_scope_in(c, first, *wp); return 1; }
+    if (first == -2) return 1;
+  }
+  /* Top-level explicit-receiver mixin on a builtin class/module
+     (`String.prepend(M)`, `::Math.singleton_class.prepend(M)`), or
+     bare top-level `include M` (Object.include) in any unconditionally
+     loaded file: ensure the builtin ClassInfo exists before the load
+     record records the statement. */
+  if (wp->slot && !dead && class_id < 0 && wp->pos.file >= 0 && scope_idx == c->file_scope[wp->pos.file] &&
+      wp->pos.list >= 0 && wp->pos.list == prog_root_stmts(c, wp->pos.file)) {
+    const char *bleaf = builtin_explicit_mixin_name(c->nt, id, NULL);
+    if (bleaf) {
+      elab_ensure_builtin_mixin_class(c, id, bleaf);
+    } else if (!wp->pos.may && !wp->pos.partial && !prog_load_deferred(c, wp->pos.file) &&
+               toplevel_include_object_eligible(c, id)) {
+      elab_ensure_builtin_mixin_class(c, id, "Object");
+      nt_node_set_int((NodeTable *)c->nt, id, "toplevel_include_object", 1);
+    }
+  }
+  /* a class-body macro the walk runs: what it defines stands in its
+     place, walked from the first statement on */
+  if (wp->slot && class_id >= 0 && !dead) {
+    int first = ct_macro_form(c, id, wp->pos.list, wp->slot - 1);
+    if (first >= 0) { walk_scope_in(c, first, *wp); return 1; }
+    /* and a table loop that makes no class (#10791) */
+    first = ct_table_loop_form(c, id, wp->pos.list, wp->slot - 1);
+    if (first >= 0) { walk_scope_in(c, first, *wp); return 1; }
+  }
+  /* a block the call hands to a method that drops it never runs
+     (elab_block_never_runs): what it holds defines nothing, as the dead
+     arm of a literal condition does not (desugar_engine_branches), so
+     the walk leaves its body out */
+  if (!dead && elab_block_never_runs(c, id, wp->direct)) {
+    int blk = nt_ref(c->nt, id, "block");
+    nt_subtree_blank((NodeTable *)c->nt, nt_ref(c->nt, blk, "body"));
+    nt_node_set_ref((NodeTable *)c->nt, blk, "body", -1);
+  }
+  /* `Klass.class_eval/module_eval { defs }` (and the bare/`self.` forms in a
+     class body) reopens the class: its block body's `def` and `define_method`
+     become instance methods on it, exactly like a `class Klass ... end` reopen.
+     Set child_class to the target so the generic recursion below registers them
+     there (and register_locals interns any ivars first assigned inside those
+     methods). The walk's direct class gives the enclosing class for bare/self
+     receivers. */
+  {
+    int ce_ci = class_eval_reopen_class(c, id, wp->direct);
+    if (ce_ci >= 0) *child_class_out = ce_ci;
+  }
+  /* [lits].each { |v| define_method("m_#{v}") { body } } -- unroll into one
+     method per element. Handled wholesale; skip the generic recursion so
+     the inner define_method isn't also processed as a normal call. */
+  if (class_id >= 0 && collect_dm_each_unroll(c, id, wp)) { elab_walk_rest(c, id, wp->pos); return 1; }
+  /* compiler_state_int/str/sa/ia :fields -- declare ivars + synthesize the
+     init/dump/set methods (the metaprogramming is native, not define_method).
+     Only direct class/module body statements placed in the load record
+     qualify (never non-frame blocks, skipped blocks, method bodies, or
+     post-elab cloned method re-walks). */
+  if (wp->slot && !dead && proc < 0 && wp->pos.e >= 0 && wp->pos.kind == EP_SPINE &&
+      !wp->pos.blk && !wp->pos.skip && class_id >= 0 && collect_compiler_state(c, id, class_id)) {
+    elab_walk_rest(c, id, wp->pos);
+    return 1;
+  }
+  walk_scope_define_method(c, id, wp, child_out);
+  return 0;
+}
+
 __attribute__((noinline)) static int walk_scope_enter(Compiler *c, int id, WalkCtx *wp, WalkCtx *kids, int *bblk) {
   WalkCtx w = *wp;
   if (id < 0 || id >= c->nt->count) return 0;
@@ -3786,89 +4221,27 @@ __attribute__((noinline)) static int walk_scope_enter(Compiler *c, int id, WalkC
   c->nscope[id] = scope_idx;
   c->node_cbody[id] = w.cbody;
   dm_keywords_to_def(c, id, &w);
+  NodeKind ty_k = nt_kind(c->nt, id);
   int refused_builder = nt_int(c->nt, id, "class_new_capture", 0) || elab_builder_kind(c, id) != EB_NONE;
-  if (proc >= 0 && nt_kind(c->nt, id) == NK_CallNode &&
+  if (proc >= 0 && ty_k == NK_CallNode &&
       (refused_builder || is_ivar_access(nt_str(c->nt, id, "name"))))
     nt_node_set_int((NodeTable *)c->nt, id, "refusal_proc", proc);
-  if (dead && nt_kind(c->nt, id) == NK_CallNode) {
+  if (dead && ty_k == NK_CallNode) {
     const char *name = nt_str(c->nt, id, "name");
     const char *sent = call_sent_name(c->nt, id, NULL);
     if (refused_builder || is_define_method_name(name) || is_ivar_access(name) ||
         (sent && is_mixin_call(sent)))
       nt_node_set_int((NodeTable *)c->nt, id, "refusal_dead", 1);
   }
-  if (nt_kind(c->nt, id) == NK_DefNode) proc = -1;
+  if (ty_k == NK_DefNode) proc = -1;
   else if (is_proc_create(c, id)) proc = id;
-  NodeKind ty_k = nt_kind(c->nt, id);
   int child = scope_idx;
   int child_class = class_id, builder_class = -1;
   if (ty_k == NK_LoadNode) elab_walk_site(c, id, &w.pos);   /* a require that places its file runs it here */
 
   /* `class << self; def X; ...; end; end` -- treat body defs as class methods. */
-  if (ty_k == NK_SingletonClassNode) {
-    /* `class << self` inside a class body defines class methods on the
-       enclosing class; `class << Const` (a constant naming a class/module)
-       defines them on that named class instead. A singleton-class block on an
-       arbitrary object (`class << obj`) has no per-object dispatch here, so
-       only the resolvable receivers are special-cased; anything else falls
-       through to the generic walk and is rejected loudly during codegen. */
-    int target_class = class_id;
-    int supported = 0, native_reopen = 0;
-    int sexpr = nt_ref(c->nt, id, "expression");
-    NodeKind exk = nt_kind(c->nt, sexpr);
-    if (exk == NK_SelfNode) {
-      supported = 1;
-      /* inside an instance method, self is whichever instance runs it, and
-         the body's defs are that one object's, which stand here as class
-         methods no call on the object reaches: marked, and a call that
-         would reach one is refused (refuse_self_singleton_calls, #11157) */
-      Scope *es = scope_idx >= 0 ? &c->scopes[scope_idx] : NULL;
-      if (es && es->def_node >= 0 && nt_kind(c->nt, es->def_node) == NK_DefNode && !es->is_cmethod && class_id >= 0) {
-        int sb = nt_ref(c->nt, id, "body"), nsb = 0;
-        const int *sbs = sb >= 0 && nt_kind(c->nt, sb) == NK_StatementsNode ? nt_arr(c->nt, sb, "body", &nsb) : NULL;
-        for (int i = 0; i < nsb; i++)
-          if (nt_kind(c->nt, sbs[i]) == NK_DefNode) nt_node_set_int((NodeTable *)c->nt, sbs[i], "sg_self_in_method", 1);
-      }
-    }
-    else if (nt_is_const_ref_kind(nt_kind(c->nt, sexpr))) {
-      elab_place_path(c, id, sexpr, &w.pos);   /* (the record names the class there) */
-      int ci = singleton_const_class(c, sexpr, class_id);
-      native_reopen = ci == -2;
-      if (ci >= 0 || native_reopen) {
-        target_class = ci >= 0 ? ci : -1;
-        supported = 1;
-      }
-    }
-    if (supported) {
-      /* the load record still places the receiver, which this walk does
-         not enter, and a body with rescue clauses, whose statements it
-         does not register */
-      elab_walk_rest(c, sexpr, elab_child(c, id, sexpr, &w.pos));
-      int sbody = nt_ref(c->nt, id, "body");
-      if (sbody >= 0) {
-        nt_node_set_int((NodeTable *)c->nt, sbody, "singleton_body", 1);
-        WalkCtx bw = w;
-        bw.pos = elab_child(c, id, sbody, &w.pos);
-        if (nt_kind(c->nt, sbody) != NK_StatementsNode) elab_walk_rest(c, sbody, bw.pos);
-        /* read again at each step: the hooks its definitions call are
-           spliced after them (elab_fire_after) */
-        for (int k = 0;; k++) {
-          int n = 0;
-          const int *stmts = nt_arr(c->nt, sbody, "body", &n);
-          if (k >= n) break;
-          int s = stmts[k];
-          const char *sty = nt_type(c->nt, s);
-          if (!sty) continue;
-          sclass_walk_child(c, sbody, s, &bw, target_class, 0, native_reopen ? sexpr : -1, class_id);
-          if (nt_kind(c->nt, sbody) == NK_StatementsNode) elab_fire_after(c, sbody, k);
-        }
-        c->nscope[id] = scope_idx;
-        c->nscope[sbody] = scope_idx;
-      }
-      return 0;
-    }
-    /* Unsupported receiver: fall through to the generic walk below. */
-  }
+  if (ty_k == NK_SingletonClassNode && walk_scope_singleton_class(c, id, &w))
+    return 0;
 
   if (ty_k == NK_ClassNode) superclass_maker_check(c, id);
   if ((ty_k == NK_ClassNode || class_def_builder(c->nt, id) >= 0) && class_superclass_missing(c, id)) {
@@ -3876,88 +4249,7 @@ __attribute__((noinline)) static int walk_scope_enter(Compiler *c, int id, WalkC
     return 0;
   }
   if (nt_is_class_or_mod_kind(ty_k)) {
-    int cp = nt_ref(c->nt, id, "constant_path");
-    int alias = elab_header_entity(c, id, &w.pos);
-    if ((ty_k == NK_ClassNode || ty_k == NK_ModuleNode) && header_reopen_raises(c, id)) {
-      walk_scope_in(c, id, w);   /* the raise the header became */
-      return 0;
-    }
-    const char *cname = cp >= 0 ? key_name(c, cp) : NULL;
-    int cls_toplevel = class_id < 0 && cp >= 0 &&
-                       nt_kind(c->nt, cp) == NK_ConstantReadNode;
-    /* An earlier pass mangles a nested name to `Outer__Inner`: test the leaf. */
-    const char *cls_leaf = cname;
-    if (cname && !cls_toplevel) {
-      for (const char *q = strstr(cname, "__"); q; q = strstr(q + 1, "__")) cls_leaf = q + 2;
-    }
-    /* `module String` reopening a builtin CLASS is CRuby's TypeError; reject
-       with that message instead of colliding with the runtime's sp_<Name> C
-       type (a raw C error). A lexically nested or path-qualified
-       `module A::Encoding` names a fresh constant in CRuby, but the generated
-       C type is the bare tail name and still collides -- refuse that loudly
-       too, as unsupported rather than TypeError. */
-    if (ty_k == NK_ModuleNode && cname &&
-        ((is_builtin_class_name(cname) && !is_builtin_module_name(cname) && !qc_rule_nested(c, id)) ||
-         (is_untabled_native_class_name(cls_leaf) && !header_qualified(c, id, cp, w.cblock)))) {
-      int ln = (int)nt_int(c->nt, id, "node_line", 0);
-      const char *file = c->nt->source_file ? c->nt->source_file : "source.rb";
-      /* (CRuby's TypeError where the header stands) */
-      if (cls_toplevel) {
-        char msg[300];
-        snprintf(msg, sizeof msg, "%s is not a module", cname);
-        header_becomes_raise(c, id, "TypeError", msg);
-        walk_scope_in(c, id, w);
-        return 0;
-      }
-      fprintf(stderr, "spinel: %s:%d: unsupported module name '%s': "
-                      "collides with the builtin class of that name\n", file, ln, cname);
-      exit(1);
-    }
-    /* The reverse: `class Comparable` reopens a builtin MODULE as a class,
-       which CRuby refuses with a TypeError. So does `class ::Comparable`
-       anywhere, and a `class Kernel` in a Class.new block, which opens no
-       constant scope of its own. Any other nested or path-qualified name
-       (`R::Warning`) is a fresh constant, whose generated C name carries its
-       namespace, so it is a class like any other. */
-    int names_root = cls_toplevel ||
-                     (cp >= 0 && nt_kind(c->nt, cp) == NK_ConstantPathNode && nt_ref(c->nt, cp, "parent") < 0) ||
-                     (cp >= 0 && nt_kind(c->nt, cp) == NK_ConstantReadNode && class_id >= 0 && w.cblock);
-    if (nt_kind(c->nt, id) == NK_ClassNode && cname && is_builtin_module_const_name(cls_leaf) && names_root) {
-      /* (CRuby's TypeError where the header stands, with its line for a builtin's definition) */
-      char msg[300];
-      snprintf(msg, sizeof msg, "%s is not a class\n:: previous definition of %s was here", cls_leaf, cls_leaf);
-      header_becomes_raise(c, id, "TypeError", msg);
-      walk_scope_in(c, id, w);
-      return 0;
-    }
-    /* `class CONST` where CONST aliases an existing class reopens that class:
-       the alias is the write the load record holds of the header's name in
-       its owner, before it (elab_header_entity). Rewrite the AST name so
-       every later pass (registration, includes) agrees. */
-    if (cname && alias >= 0) {
-      g_alias_header = 1;
-      const char *real = resolve_alias_value(c, nt_ref(c->nt, alias, "value"));
-      g_alias_header = 0;
-      if (real && nt_kind(c->nt, id) == NK_ClassNode && cls_toplevel && is_builtin_module_const_name(real)) {
-        /* (CRuby's TypeError where the header stands, with the line of the alias's write) */
-        const char *fp = nt_file_path(c->nt, (int)nt_int(c->nt, alias, "node_file", 0));
-        char msg[700];
-        snprintf(msg, sizeof msg, "%s is not a class\n%s:%lld: previous definition of %s was here", cname,
-                 fp && *fp ? fp : "source.rb", nt_int(c->nt, alias, "node_line", 0), cname);
-        header_becomes_raise(c, id, "TypeError", msg);
-        walk_scope_in(c, id, w);
-        return 0;
-      }
-      if (real) {
-        char buf[256]; snprintf(buf, sizeof buf, "%s", real);  /* copy: set frees cname */
-        nt_set_str((NodeTable *)c->nt, cp, "name", buf);
-        cname = key_name(c, cp);
-        cls_leaf = cname;  /* the old leaf pointed into the freed name */
-      }
-    }
-    if (nt_kind(c->nt, id) == NK_ClassNode && cname)
-      refuse_native_class_reopen(c, id, id, cp, class_id, w.cblock, cls_leaf);
-    child_class = elab_rec_open(c, id, cp, cname, NULL, class_cref(c, class_id, w.cblock));
+    if (walk_scope_class_or_mod(c, id, ty_k, &w, &child_class)) return 0;
   }
   /* `X = Class.new(S) do ... end`, `A::B = Module.new do ... end`: the class
      is made at the write, as a header's, and the block is walked with the
@@ -3974,285 +4266,10 @@ __attribute__((noinline)) static int walk_scope_enter(Compiler *c, int id, WalkC
     builder_class = record_write_class(c, id, w.hdr);
   }
   else if (ty_k == NK_DefNode) {
-    const char *name = nt_str(c->nt, id, "name");
-    Scope *s = comp_scope_new(c, name, id);
-    int new_idx = c->nscopes - 1;
-    elab_def_scope(c, id, new_idx);
-    { s->body = nt_ref(c->nt, id, "body"); comp_touch_scope(s->idx); }
-    { s->class_id = class_id; comp_touch_scope_shape(c, s->idx); }   /* instance method of the enclosing class */
-    /* `def self.foo` / `def Klass.foo`: a class (singleton) method. */
-    int defrecv = nt_ref(c->nt, id, "receiver");
-    if (defrecv >= 0) {
-      { s->is_cmethod = 1; comp_touch_scope_shape(c, s->idx); }
-      defrecv = nt_def_receiver(c->nt, defrecv);
-      /* `def Klass.foo` with an explicit constant receiver (typically defined
-         outside the class body, where the enclosing class_id is -1) attaches
-         to that class's singleton chain rather than becoming a top-level free
-         function. `def self.foo` keeps the enclosing class. */
-      if (nt_is_const_ref_kind(nt_kind(c->nt, defrecv))) {
-        int rci = singleton_const_class(c, defrecv, class_id);
-        if (rci >= 0) { s->class_id = rci; comp_touch_scope_shape(c, s->idx); }
-        else if (rci == -2) singleton_reopen_mark(c, id, defrecv, class_id);
-      }
-    }
-    if (def_takes_forwarding(c->nt, id)) s->params_later = 1;   /* (scope_forwarding_params) */
-    else collect_def_params(c, id, s);
-    child = new_idx;
+    child = walk_scope_def(c, id, class_id);
   }
   else if (ty_k == NK_CallNode) {
-    /* `Thread.attr_accessor :x`: the reopening it means, in its place and
-       walked next, or at its file's end (handle_attr_form) */
-    {
-      int first = handle_attr_form(c, id, w.slot ? w.pos.list : -1, w.slot - 1, w.slot && !dead, w.pos.file >= 0 ? w.pos.file : 0);
-      if (first >= 0) { walk_scope_in(c, first, w); return 0; }
-      if (first == -2) return 0;
-    }
-    /* Top-level explicit-receiver mixin on a builtin class/module
-       (`String.prepend(M)`, `::Math.singleton_class.prepend(M)`), or
-       bare top-level `include M` (Object.include) in any unconditionally
-       loaded file: ensure the builtin ClassInfo exists before the load
-       record records the statement. */
-    if (w.slot && !dead && class_id < 0 && w.pos.file >= 0 && scope_idx == c->file_scope[w.pos.file] &&
-        w.pos.list >= 0 && w.pos.list == prog_root_stmts(c, w.pos.file)) {
-      const char *bleaf = builtin_explicit_mixin_name(c->nt, id, NULL);
-      if (bleaf) {
-        elab_ensure_builtin_mixin_class(c, id, bleaf);
-      } else if (!w.pos.may && !w.pos.partial && !prog_load_deferred(c, w.pos.file) &&
-                 toplevel_include_object_eligible(c, id)) {
-        elab_ensure_builtin_mixin_class(c, id, "Object");
-        nt_node_set_int((NodeTable *)c->nt, id, "toplevel_include_object", 1);
-      }
-    }
-    /* a class-body macro the walk runs: what it defines stands in its
-       place, walked from the first statement on */
-    if (w.slot && class_id >= 0 && !dead) {
-      int first = ct_macro_form(c, id, w.pos.list, w.slot - 1);
-      if (first >= 0) { walk_scope_in(c, first, w); return 0; }
-      /* and a table loop that makes no class (#10791) */
-      first = ct_table_loop_form(c, id, w.pos.list, w.slot - 1);
-      if (first >= 0) { walk_scope_in(c, first, w); return 0; }
-    }
-    /* a block the call hands to a method that drops it never runs
-       (elab_block_never_runs): what it holds defines nothing, as the dead
-       arm of a literal condition does not (desugar_engine_branches), so
-       the walk leaves its body out */
-    if (!dead && elab_block_never_runs(c, id, w.direct)) {
-      int blk = nt_ref(c->nt, id, "block");
-      nt_subtree_blank((NodeTable *)c->nt, nt_ref(c->nt, blk, "body"));
-      nt_node_set_ref((NodeTable *)c->nt, blk, "body", -1);
-    }
-    /* `Klass.class_eval/module_eval { defs }` (and the bare/`self.` forms in a
-       class body) reopens the class: its block body's `def` and `define_method`
-       become instance methods on it, exactly like a `class Klass ... end` reopen.
-       Set child_class to the target so the generic recursion below registers them
-       there (and register_locals interns any ivars first assigned inside those
-       methods). The walk's direct class gives the enclosing class for bare/self
-       receivers. */
-    {
-      int ce_ci = class_eval_reopen_class(c, id, w.direct);
-      if (ce_ci >= 0) child_class = ce_ci;
-    }
-    /* [lits].each { |v| define_method("m_#{v}") { body } } -- unroll into one
-       method per element. Handled wholesale; skip the generic recursion so
-       the inner define_method isn't also processed as a normal call. */
-    if (class_id >= 0 && collect_dm_each_unroll(c, id, &w)) { elab_walk_rest(c, id, w.pos); return 0; }
-    /* compiler_state_int/str/sa/ia :fields -- declare ivars + synthesize the
-       init/dump/set methods (the metaprogramming is native, not define_method).
-       Only direct class/module body statements placed in the load record
-       qualify (never non-frame blocks, skipped blocks, method bodies, or
-       post-elab cloned method re-walks). */
-    if (w.slot && !dead && proc < 0 && w.pos.e >= 0 && w.pos.kind == EP_SPINE &&
-        !w.pos.blk && !w.pos.skip && class_id >= 0 && collect_compiler_state(c, id, class_id)) {
-      elab_walk_rest(c, id, w.pos);
-      return 0;
-    }
-    /* define_method(:literal_name) { ... }: register as a method scope.
-       At class scope it becomes an instance method; at top level a free
-       function (class_id stays -1), matching `def`. */
-    const char *dm_cn = nt_str(c->nt, id, "name");
-    int dm_recv = nt_ref(c->nt, id, "receiver");
-    if (is_define_method_name(dm_cn) && (scope_idx > 0 || w.direct >= 0) &&
-        (dm_recv < 0 || nt_kind(c->nt, dm_recv) == NK_SelfNode)) {
-      int an = nt_ref(c->nt, id, "arguments"), ac = 0;
-      const int *av = an >= 0 ? nt_arr(c->nt, an, "arguments", &ac) : NULL;
-      /* `&` of a Proc that desugar_define_method_proc_arg did not turn into
-         the call's block (a constant, a parameter, a call's result): the
-         body is a value only the run time holds */
-      int bk = nt_ref(c->nt, id, "block");
-      int bx = bk >= 0 && nt_kind(c->nt, bk) == NK_BlockArgumentNode ? nt_ref(c->nt, bk, "expression") : -2;
-      int proc_ref = ac == 1 && bx != -2 && (bx < 0 || nt_kind(c->nt, bx) != NK_SymbolNode);
-      /* so is a body held in a local and passed as the second argument in a
-         class body (`reader = lambda { ... }; define_method(:a, reader)`):
-         compiled as a plain proc of the body it sat in, its ivars read the
-         class's slots where the defined method's read the instance's. A
-         Method or UnboundMethod a call answers (`define_method(:esc,
-         ERB::Escape.instance_method(:html_escape))`, Rack::Utils) is left to
-         the routes that take it, as before. (In a method body the
-         define_method is refused as one; see codegen's "in a method body"
-         rule) */
-      if (ac == 2 && bx == -2 && scope_idx == 0 && nt_kind(c->nt, av[1]) == NK_LocalVariableReadNode) proc_ref = 1;
-      if (ac > 0 && (proc_ref || (nt_kind(c->nt, av[0]) != NK_SymbolNode && nt_kind(c->nt, av[0]) != NK_StringNode)) &&
-          !an_user_method_reaches(c, dm_cn, scope_idx == 0 || c->scopes[scope_idx].is_cmethod)) {
-        NodeTable *nt = (NodeTable *)c->nt;
-        int hook = !proc_ref && in_method_hook(c, scope_idx), umk_kept = umk_edit_begin(c, id);
-        int ds = detached_scope(c);
-        file_detached(c, nt_ref(nt, id, "block"), ds, 0);
-        /* (in a method hook the call raises where it runs, after its arguments: they stay the method's) */
-        if (hook) {
-          nt_node_set_int(nt, id, "dm_hook", 1);
-          nt_node_set_ref(nt, id, "dm_held", an);
-        }
-        else file_detached(c, an, ds, 0);
-        nt_node_set_int(nt, id, "define_method_name", proc_ref ? 2 : 1);
-        if (!proc_ref) ct_note_computed_definer(c);
-        /* what the call was, for a class-body macro whose body it is
-           (ct_macro_form): its name, arguments and block */
-        nt_node_set_str(nt, id, "dm_name", dm_cn);
-        nt_node_set_int(nt, id, "dm_args", an);
-        nt_node_set_int(nt, id, "dm_block", bk);
-        nt_node_set_str(nt, id, "name", "raise");
-        nt_node_set_ref(nt, id, "receiver", -1);
-        nt_node_set_ref(nt, id, "block", -1);
-        nt_node_set_ref(nt, id, "arguments", -1);
-        umk_edit_end(c, umk_kept);
-        dm_cn = nt_str(nt, id, "name");
-      }
-    }
-    int dm_is_dm  = dm_cn && sp_streq(dm_cn, "define_method") &&
-                    (dm_recv < 0 || (nt_kind(c->nt, dm_recv) == NK_SelfNode &&
-                                     class_id >= 0 && (scope_idx == 0 || c->scopes[scope_idx].is_cmethod) &&
-                                     !an_user_method_reaches(c, "define_method", 1)));
-    int dm_is_dsm = dm_cn && sp_streq(dm_cn, "define_singleton_method");
-    /* define_singleton_method registers a class method on the resolved target:
-       a class constant receiver, `self` in a class body, or no receiver (the
-       enclosing class). An arbitrary-instance singleton has no compile-time
-       class, so it is not registered (the later call rejects). */
-    int dm_cmethod = dm_is_dm && w.dm_sclass, dm_cls = class_id, dm_ok = dm_is_dm;
-    if (dm_is_dsm) {
-      dm_cmethod = 1;
-      NodeKind dsm_rk = nt_kind(c->nt, dm_recv);
-      if (dm_recv < 0) dm_cls = class_id;
-      else if (nt_is_const_ref_kind(dsm_rk)) {
-        elab_place_path(c, id, dm_recv, &w.pos);   /* (the record names the class there) */
-        dm_cls = singleton_const_class(c, dm_recv, class_id);
-      }
-      else if (dsm_rk == NK_SelfNode) dm_cls = class_id;
-      else dm_cls = -1;
-      dm_ok = dm_cls >= 0 || dm_cls == -2;
-      int own_answers = dm_ok && own_dsm_answers(c, scope_idx, id, dm_cls, 1);
-      if (own_answers) dm_ok = 0;
-      /* (refused where it runs, late_mixin_limit) */
-      int on_value = !own_answers && dsm_on_evaled_value(c, id);
-      if (on_value) nt_node_set_int((NodeTable *)c->nt, id, "dsm_on_value", 1);
-      /* On main, at a file's top level outside any class body (no receiver
-         or `self`): main's singleton method, as a top-level `def self.m`
-         makes one, a class method of no class */
-      if (!dm_ok && class_id < 0 && (dm_recv < 0 || dsm_rk == NK_SelfNode) &&
-          prog_is_top_scope(c, &c->scopes[scope_idx]) && !dsm_block_needs_def(c->nt, id) &&
-          !an_own_dsm_on_main(c))   /* (nor where the program's own runs instead) */
-        dm_ok = 1;
-      if (on_value) dm_ok = 0;
-      if (dm_cls == -2) {
-        singleton_reopen_mark(c, id, dm_recv, class_id);
-        dm_cls = -1;
-      }
-      /* A const or variable receiver that is NOT a class is an object
-         singleton method: still create the scope (as an instance method,
-         class_id deferred to -1), so register_singleton_defs can reattach it
-         to the synthesized subclass. A method's own parameter holds what its
-         callers pass, never one `new` that pass traces: nothing would
-         reattach the scope, and left at the top level it answers a bare call
-         and `respond_to?` at main, where CRuby defines the method on the
-         receiver at run time (`def self.included(base)` in a hook). */
-      if (!dm_ok && !own_answers && dm_recv >= 0 && !recv_is_method_param(c, dm_recv, scope_idx) &&
-          (dsm_rk == NK_ConstantReadNode || dsm_rk == NK_LocalVariableReadNode ||
-           dsm_rk == NK_InstanceVariableReadNode || dsm_rk == NK_ClassVariableReadNode ||
-           dsm_rk == NK_GlobalVariableReadNode)) {
-        dm_ok = 1; dm_cmethod = 0; dm_cls = -1;
-      }
-    }
-    /* A define_method in a method's body defines its method when that method
-       runs. When nothing in the program calls the method (minitest's
-       `make_my_diffs_pretty!` replaces `mu_pp` this way), the method it
-       would define does not exist: registering it would answer every call
-       of that name from the start, in place of the method that does. */
-    /* A define_method in a branch that never runs (`if false`) defines
-       nothing, so nothing is registered for it. */
-    if (dead && dm_is_dm) dm_ok = 0;
-    /* Nor does one whose self is an object, in a define_method's block
-       (an_object_definer_missing): it is CRuby's NoMethodError. */
-    if (dm_ok && dm_is_dm && an_object_definer_missing(c, id, &c->scopes[scope_idx])) dm_ok = 0;
-    int dm_in_def = dm_ok && dm_is_dm && scope_idx > 0 && c->scopes[scope_idx].def_node >= 0 &&
-                    nt_kind(c->nt, c->scopes[scope_idx].def_node) == NK_DefNode;
-    /* A method a host can call through --ext-class (one an exported class
-       answers, of a shape the thunk calls) runs though nothing in the
-       program names it: its define_method stays registered as an
-       --ext-entry's does (method_never_named). */
-    if (dm_in_def && !ext_scope_host_callable(c, scope_idx) && method_never_named(c, c->scopes[scope_idx].name))
-      dm_ok = 0;
-    if (dm_ok) {
-      int dm_na; const int *dm_argv = nt_call_args(c->nt, id, &dm_na);
-      if (dm_na >= 1) {
-        NodeKind dm_ak = nt_kind(c->nt, dm_argv[0]);
-        const char *dm_mname = NULL;
-        if (dm_ak == NK_SymbolNode)
-          dm_mname = nt_str(c->nt, dm_argv[0], "value");
-        else if (dm_ak == NK_StringNode)
-          dm_mname = nt_str(c->nt, dm_argv[0], "content");
-        int dm_blk = nt_ref(c->nt, id, "block");
-        /* Explicit `self.define_method` bypasses desugar_define_method_keywords,
-           so do not silently drop keyword parameters: leave unregistered to refuse. */
-        if (dm_is_dm && dm_recv >= 0 && dm_blk >= 0) {
-          int dm_pn0 = nt_ref(c->nt, dm_blk, "parameters");
-          int dm_ps0 = dm_pn0 >= 0 && nt_kind(c->nt, dm_pn0) == NK_BlockParametersNode
-                     ? nt_ref(c->nt, dm_pn0, "parameters") : -1;
-          int dm_kn0 = 0;
-          if (dm_ps0 >= 0) (void)nt_arr(c->nt, dm_ps0, "keywords", &dm_kn0);
-          if (dm_kn0 > 0) dm_blk = -1;
-        }
-        /* (one that replaces the method it stands in, of a module's: under a name of its own, dsm_memo_form) */
-        if (dm_mname && dm_is_dsm && scope_idx > 0 && dsm_memo_form(c, id, c->scopes[scope_idx].def_node, c->scopes[scope_idx].body))
-          dm_mname = dsm_memo_name(dm_mname);
-        if (dm_mname && dm_blk >= 0) {
-          nt_rekey_scope((NodeTable *)c->nt, dm_blk, dm_blk, dm_blk);   /* the block is a method's body: its variables are the method's own, plain */
-          Scope *dm_s = comp_scope_new(c, dm_mname, id);
-          int dm_new_idx = c->nscopes - 1;
-          elab_def_scope(c, id, dm_new_idx);
-          { dm_s->body = nt_ref(c->nt, dm_blk, "body"); comp_touch_scope(dm_s->idx); }
-          /* the block is a method's body from here on: its `next` is a `return` */
-          method_body_next_to_return((NodeTable *)c->nt, dm_s->body);
-          { dm_s->class_id = dm_cls; comp_touch_scope_shape(c, dm_s->idx); }
-          { dm_s->is_cmethod = dm_cmethod; comp_touch_scope_shape(c, dm_s->idx); }
-          /* the block's params are the defined method's params (e.g. the
-             `&:to_s`-rewritten `{ |_spx| _spx.to_s }`'s _spx), all of
-             them: a define_method that desugar_define_method_keywords
-             leaves as a call (one nested in a `begin`, an `if` or an
-             iterator's block, or in a method's body) keeps its rest, post,
-             keyword-rest and `&block` parameters, as the def that row
-             makes of a body's own statement does. A defined method takes
-             its parameters with METHOD semantics, so a defaulted one is a
-             real parameter with that default, and the required count is
-             what a call must supply (#3752). Keyword parameters stay out:
-             the call sites bind them from a DefNode's parameters, which
-             this scope has not, so such a block registers its required and
-             optional ones only, as before. */
-          dm_block_keywords_to_rest(c, dm_blk);
-          int dm_pn = nt_ref(c->nt, dm_blk, "parameters");
-          int dm_ps = dm_pn >= 0 && nt_kind(c->nt, dm_pn) == NK_BlockParametersNode
-                    ? nt_ref(c->nt, dm_pn, "parameters") : -1;
-          int dm_rn = 0, dm_kn = 0;
-          if (dm_ps >= 0) {
-            (void)nt_arr(c->nt, dm_ps, "requireds", &dm_rn);
-            (void)nt_arr(c->nt, dm_ps, "keywords", &dm_kn);
-          }
-          if (dm_kn == 0) collect_def_params(c, dm_pn, dm_s);
-          else collect_positional_params(c, dm_ps, dm_s);
-          dm_s->nrequired = dm_rn;
-          scope_env_link(c, dm_s, scope_idx, dm_blk);
-          child = dm_new_idx;
-        }
-      }
-    }
+    if (walk_scope_call(c, id, &w, proc, &child, &child_class)) return 0;
   }
   else if (nt_is_cond_kind(ty_k) && w.slot &&
            (w.direct >= 0 || (prog_is_top_scope(c, &c->scopes[scope_idx]) && class_id < 0)) &&

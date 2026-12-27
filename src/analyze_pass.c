@@ -35601,82 +35601,91 @@ static int yields_container(Compiler *c, int mi) {
    |i| }, File.open / IO.open, a Struct's to_h, the __enum_ rewrites onto
    builtins/enumerable.rb, and a call to a user method that yields (answers
    changed in bit 0, and bit 1 for the loop's continue) */
-static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id, int block, const char *name, int recv) {
-  int changed = 0;
-  /* ENV's conflict block sees the incoming value before String conversion. */
-  if (is_hash_merge_bang(name) && env_value_recv(c, recv, infer_type(c, recv))) {
-    Scope *scope = comp_scope_of(c, block);
-    const char *key = block_param_name(c, block, 0);
-    const char *old = block_param_name(c, block, 1);
-    const char *value = block_param_name(c, block, 2);
-    if (key) changed |= bp_widen(scope, key, TY_STRING);
-    if (old) changed |= bp_widen(scope, old, TY_STRING);
-    if (value) changed |= bp_widen(scope, value, TY_POLY);
-    return changed | 2;
-  }
-  /* ENV's filters in place hand their block each String key and value */
-  if ((is_select_reject_bang(name) || sp_streq(name, "delete_if") || sp_streq(name, "keep_if")) &&
-      env_value_recv(c, recv, infer_type(c, recv))) {
-    Scope *scope = comp_scope_of(c, block);
-    for (int k = 0; k < 2; k++) {
-      const char *pn = block_param_name(c, block, k);
-      if (pn) changed |= bp_widen(scope, pn, TY_STRING);
-    }
-    return changed | 2;
-  }
-  /* ENV's missing-key block receives the String key, as fetch's does. */
-  if (env_value_recv(c, recv, infer_type(c, recv)) &&
-      (is_fetch_name(name) || is_delete_name(name))) {
-    const char *p0 = block_param_name(c, block, 0);
-    if (p0) changed |= bp_widen(comp_scope_of(c, block), p0, TY_STRING);
-    return changed | 2;
-  }
-  /* `run(s, &method(:m))` into a user method that yields: each yield
-     calls m with its arguments, which type m's parameters as a
-     `method(:m).call(args)` does. m's parameters took nothing from them,
-     and a String yielded to a parameter only its body typed was read as
-     an Integer (TypeError at run time). */
-  if (nt_kind(nt, block) == NK_BlockArgumentNode) {
-    int bx = nt_ref(nt, block, "expression");
-    /* `&method(:m)` handed to a method that keeps its block arrives as
-       `method(:m).to_proc` */
-    if (bx >= 0 && nt_kind(nt, bx) == NK_CallNode && nt_name_is(nt, bx, SYM_TO_PROC) && nt_ref(nt, bx, "arguments") < 0)
-      bx = nt_ref(nt, bx, "receiver");
-    /* ... and `rd = method(:m); run(s, &rd)` names it through the local,
-       one target per method a local written more than once holds */
-    int *bmns = NULL;
-    int nbmn = bx >= 0 ? method_recv_nodes(c, bx, &bmns) : 0;
-    int ntgt = 0;
-    for (int j = 0; j < nbmn; j++) {
-      int tmi = method_obj_target_mi(c, bmns[j]);
-      if (tmi >= 0 && !method_call_param_shift(c, bmns[j], tmi)) bmns[ntgt++] = tmi;
-    }
-    int ymi = -1, boxed_block = 0;
-    if (ntgt > 0) {
-      TyKind rt = recv < 0 ? TY_UNKNOWN : infer_type(c, recv);
-      if (recv < 0) ymi = comp_self_call_mi(c, id, name);
-      else if (rt == TY_IO) boxed_block = cplan_io_block(c, id, name).takes;
-      else if (cplan_exc_block_arms(c, id, rt, name, &ymi)) boxed_block = 1;
-      else if (rt == TY_STRING) ymi = cplan_user_fresh(c, id).mi;
-      else if (sp_streq(name, "new") && (nt_is_const_ref_kind(nt_kind(nt, recv)))) {
-        int cid = nt_str(nt, recv, "name") ? const_node_class_index(c, recv) : -1;
-        if (cid >= 0) ymi = cplan_hook_target(c, id, cid, "initialize", NULL);
-      }
-      else if (ty_is_object(rt)) ymi = call_target(c, id, ty_object_class(rt), name, 0, NULL);
-      else ymi = const_recv_cmethod_mi(c, id, recv, name);
-    }
-    if (boxed_block || (ymi >= 0 && (cplan_forwarded_yield_target(c, ymi) >= 0 || super_reaches_yield(c, ymi, 0)))) {
-      for (int j = 0; j < ntgt; j++) changed |= bind_method_obj_block_sites(c, ymi, bmns[j], id);
-      free(bmns);
-      return changed | 2;
-    }
-    free(bmns);
-  }
+static int bp_set_param_ty(Scope *bs, const char *pn, TyKind want) {
+  if (!pn) return 0;
+  LocalVar *lv = scope_local_intern(bs, pn);
+  lv->is_block_param = 1;
+  if (lv->type != want) { lv_set_type(lv, want); return 1; }
+  return 0;
+}
 
-  /* proc {} / lambda {} / Proc.new {}: type the literal's block params.
-     Without call-site arg-type inference (a later slice) default required
-     params to int -- covers the common arithmetic proc and is overridden
-     by any stronger inference that runs first. */
+static int bp_box_all_params(Compiler *c, int block) {
+  Scope *bs = comp_scope_of(c, block);
+  int changed = 0;
+  for (int k = 0; ; k++) {
+    const char *bp = block_param_name(c, block, k);
+    if (!bp) break;
+    changed |= bp_set_param_ty(bs, bp, TY_POLY);
+  }
+  return changed;
+}
+
+/* ENV block-taking methods: merge!/update (String, String, poly), in-place
+   filters (String, String), and fetch/delete (String). */
+static int infer_bp_env_arm(Compiler *c, int block, const char *name, int recv, int *out_changed) {
+  int kind = is_hash_merge_bang(name) ? 1
+           : (is_select_reject_bang(name) || sp_streq(name, "delete_if") || sp_streq(name, "keep_if")) ? 2
+           : (is_fetch_name(name) || is_delete_name(name)) ? 3 : 0;
+  if (!kind || !env_value_recv(c, recv, infer_type(c, recv))) return 0;
+  Scope *scope = comp_scope_of(c, block);
+  int nstr = kind == 3 ? 1 : 2;
+  for (int k = 0; k < nstr; k++) {
+    const char *pn = block_param_name(c, block, k);
+    if (pn) *out_changed |= bp_widen(scope, pn, TY_STRING);
+  }
+  if (kind == 1) {
+    const char *val = block_param_name(c, block, 2);
+    if (val) *out_changed |= bp_widen(scope, val, TY_POLY);
+  }
+  return 1;
+}
+
+/* `run(s, &method(:m))` into a yielding method: bind m's parameters from the
+   yielding target's yield sites. Returns 1 if handled. */
+static int infer_bp_method_arg_arm(Compiler *c, const NodeTable *nt, int id, int block,
+                                   const char *name, int recv, int *out_changed) {
+  if (nt_kind(nt, block) != NK_BlockArgumentNode) return 0;
+  int bx = nt_ref(nt, block, "expression");
+  if (bx >= 0 && nt_kind(nt, bx) == NK_CallNode && nt_name_is(nt, bx, SYM_TO_PROC) &&
+      nt_ref(nt, bx, "arguments") < 0)
+    bx = nt_ref(nt, bx, "receiver");
+  int *bmns = NULL;
+  int nbmn = bx >= 0 ? method_recv_nodes(c, bx, &bmns) : 0;
+  int ntgt = 0;
+  for (int j = 0; j < nbmn; j++) {
+    int tmi = method_obj_target_mi(c, bmns[j]);
+    if (tmi >= 0 && !method_call_param_shift(c, bmns[j], tmi)) bmns[ntgt++] = tmi;
+  }
+  int ymi = -1, boxed_block = 0;
+  if (ntgt > 0) {
+    TyKind rt = recv < 0 ? TY_UNKNOWN : infer_type(c, recv);
+    if (recv < 0) ymi = comp_self_call_mi(c, id, name);
+    else if (rt == TY_IO) boxed_block = cplan_io_block(c, id, name).takes;
+    else if (cplan_exc_block_arms(c, id, rt, name, &ymi)) boxed_block = 1;
+    else if (rt == TY_STRING) ymi = cplan_user_fresh(c, id).mi;
+    else if (is_new_name(name) && nt_is_const_ref_kind(nt_kind(nt, recv))) {
+      int cid = nt_str(nt, recv, "name") ? const_node_class_index(c, recv) : -1;
+      if (cid >= 0) ymi = cplan_hook_target(c, id, cid, "initialize", NULL);
+    } else if (ty_is_object(rt)) {
+      ymi = call_target(c, id, ty_object_class(rt), name, 0, NULL);
+    } else {
+      ymi = const_recv_cmethod_mi(c, id, recv, name);
+    }
+  }
+  if (boxed_block || (ymi >= 0 && (cplan_forwarded_yield_target(c, ymi) >= 0 || super_reaches_yield(c, ymi, 0)))) {
+    for (int j = 0; j < ntgt; j++) *out_changed |= bind_method_obj_block_sites(c, ymi, bmns[j], id);
+    free(bmns);
+    return 1;
+  }
+  free(bmns);
+  return 0;
+}
+
+/* Builtin/special block forms: proc literals, dynamic k.new, Array.new,
+   File/IO/Dir.open, Struct#to_h, and __enum_* rewrites. Returns 1 if the call
+   was fully handled (caller should return changed | 2). */
+static int infer_bp_builtin_special_arm(Compiler *c, const NodeTable *nt, int id, int block,
+                                        const char *name, int recv, int *out_changed) {
   if (is_proc_literal(c, id)) {
     Scope *bs = comp_scope_of(c, block);
     TyKind deflt = proc_literal_param_default(c, id);
@@ -35684,90 +35693,49 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
       const char *bp = block_param_name(c, block, k);
       if (!bp) break;
       LocalVar *lv = scope_local_intern(bs, bp); lv->is_block_param = 1;
-      if (lv->type == TY_UNKNOWN) { lv_set_type(lv, deflt); changed = 1; }
-      /* (an escaping literal's parameter a block inside it assigns, which keeps it from the parameter's own
-         slot (the desugar's P_ split): typed by that write alone, it read the boxed argument a caller out of
-         sight passes as the written kind, `instance_exec(5, &obj)` with obj.to_proc's literal a segfault) */
+      if (lv->type == TY_UNKNOWN) { lv_set_type(lv, deflt); *out_changed = 1; }
       else if (deflt == TY_POLY && lv->type != TY_POLY && nt_kind(nt, block) == NK_BlockNode &&
                subtree_writes_var(c, nt_ref(nt, block, "body"), bp, VW_LOCAL)) {
-        lv_set_type(lv, TY_POLY); changed = 1;
+        lv_set_type(lv, TY_POLY); *out_changed = 1;
       }
     }
-    return changed | 2;
+    return 1;
   }
-  /* `k.new { |a| ... }` with k a class value the run time names (read out of
-     a mixed Array): the block may become the Proc that k.new makes, called
-     with whatever its caller passes, so a parameter nothing else types is
-     boxed, as an escaping proc literal's is (a guess from its uses, `a << "w"`
-     an Array, held the String a call passed) */
-  if (recv >= 0 && sp_streq(name, "new") && nt_kind(nt, block) == NK_BlockNode && !nt_is_const_ref_kind(nt_kind(nt, recv)) &&
+  /* Dynamic `k.new { |a| ... }`: box params, then fall through. */
+  if (recv >= 0 && is_new_name(name) && nt_kind(nt, block) == NK_BlockNode &&
+      !nt_is_const_ref_kind(nt_kind(nt, recv)) &&
       (infer_type(c, recv) == TY_POLY || infer_type(c, recv) == TY_CLASS)) {
-    Scope *bs = comp_scope_of(c, block);
-    for (int k = 0; ; k++) {
-      const char *bp = block_param_name(c, block, k);
-      if (!bp) break;
-      LocalVar *lv = scope_local_intern(bs, bp); lv->is_block_param = 1;
-      if (lv->type != TY_POLY) { lv_set_type(lv, TY_POLY); changed = 1; }
-    }
+    *out_changed |= bp_box_all_params(c, block);
   }
-
-  /* Array.new(n) { |i| ... }: i is the integer index */
-  if (sp_streq(name, "new") && is_array_class_name(cplan_const_builtin(c, id, recv))) {
-    const char *p0 = block_param_name(c, block, 0);
-    if (p0) { LocalVar *l = scope_local_intern(comp_scope_of(c, block), p0); l->is_block_param = 1;
-              if (l->type != TY_INT) { lv_set_type(l, TY_INT); changed = 1; } }
-    return changed | 2;
+  /* Array.new(n) { |i| ... }: i is the integer index. */
+  if (is_new_name(name) && is_array_class_name(cplan_const_builtin(c, id, recv))) {
+    *out_changed |= bp_set_param_ty(comp_scope_of(c, block), block_param_name(c, block, 0), TY_INT);
+    return 1;
   }
-
-  /* File.open(args) { |f| ... } / IO.open: f is the handle, TY_IO.
-     This said TY_POLY, which predates TY_IO -- and infer_return_types
-     derives TY_IO for the same slot from the same evidence, so the two
-     traded it and neither yielded: the fixpoint ran to its 128-round cap on
-     anything that reached `Pathname#open`, which is `require "pathname"`
-     (#4116). Naming the handle is the fix that also stops the fight: a slot
-     typed TY_IO reaches #gets directly instead of through the runtime's
-     sp_poly_as_io. */
-  if (recv >= 0 && sp_streq(name, "open") &&
-      nt_kind(nt, recv) == NK_ConstantReadNode &&
-      (nt_name_is(nt, recv, SYM_FILE) ||
-       nt_name_is(nt, recv, SYM_IO)) &&
+  /* File.open / IO.open { |f| ... } (#4116). */
+  if (recv >= 0 && sp_streq(name, "open") && nt_kind(nt, recv) == NK_ConstantReadNode &&
+      (nt_name_is(nt, recv, SYM_FILE) || nt_name_is(nt, recv, SYM_IO)) &&
       cplan_const_user(c, id, recv, 1).mi < 0) {
-    const char *p0 = block_param_name(c, block, 0);
-    if (p0) { LocalVar *l = scope_local_intern(comp_scope_of(c, block), p0); l->is_block_param = 1;
-              if (l->type != TY_IO) { lv_set_type(l, TY_IO); changed = 1; } }
-    return changed | 2;
+    *out_changed |= bp_set_param_ty(comp_scope_of(c, block), block_param_name(c, block, 0), TY_IO);
+    return 1;
   }
-  /* Dir.open(path) { |d| ... } (and Dir.new's block form, which the handle's lowering runs the same way): d is
-     the Dir handle, a block that breaks too (the call's own type is then the break's union, which typed no
-     parameter) */
+  /* Dir.open / Dir.new { |d| ... }. */
   if (recv >= 0 && is_open_constructor(name) && const_recv_core_class(c, recv) == CORE_DIR &&
       cplan_const_user(c, id, recv, 1).mi < 0) {
-    const char *p0 = block_param_name(c, block, 0);
-    if (p0) { LocalVar *l = scope_local_intern(comp_scope_of(c, block), p0); l->is_block_param = 1;
-              if (l->type != TY_DIR) { lv_set_type(l, TY_DIR); changed = 1; } }
-    return changed | 2;
+    *out_changed |= bp_set_param_ty(comp_scope_of(c, block), block_param_name(c, block, 0), TY_DIR);
+    return 1;
   }
-
-  /* struct.to_h { |k, v| ... }: k is a member symbol, v its (poly) value */
+  /* struct.to_h { |k, v| ... }: k is Symbol, v is poly. */
   if (recv >= 0 && sp_streq(name, "to_h")) {
     TyKind rt0 = infer_type(c, recv);
     if (ty_is_object(rt0) && c->classes[ty_object_class(rt0)].is_struct) {
-      const char *kp = block_param_name(c, block, 0);
-      const char *vp = block_param_name(c, block, 1);
       Scope *bs = comp_scope_of(c, block);
-      if (kp) { LocalVar *l = scope_local_intern(bs, kp); l->is_block_param = 1; if (l->type != TY_SYMBOL) { lv_set_type(l, TY_SYMBOL); changed = 1; } }
-      if (vp) { LocalVar *l = scope_local_intern(bs, vp); l->is_block_param = 1; if (l->type != TY_POLY) { lv_set_type(l, TY_POLY); changed = 1; } }
-      return changed | 2;
+      *out_changed |= bp_set_param_ty(bs, block_param_name(c, block, 0), TY_SYMBOL);
+      *out_changed |= bp_set_param_ty(bs, block_param_name(c, block, 1), TY_POLY);
+      return 1;
     }
   }
-
-  /* each_with_index / reduce / inject rewritten onto builtins/enumerable.rb.
-     The copy yields the row, but that yield is visited before the copy's
-     own each has typed it, and a block parameter only widens, so the
-     caller's parameter stuck at poly and the row was boxed on the way in.
-     The table is argument 0. A numeric row takes that element type here,
-     the same binding the call had before the rewrite. A flat array falls
-     through and is typed from the yield, which is that definition's job. */
+  /* each_with_index / reduce / inject rewritten onto builtins/enumerable.rb. */
   if (recv < 0 && name && strncmp(name, "__enum_", 7) == 0) {
     int ewi = strncmp(name, "__enum_each_with_index__", 24) == 0;
     int red = strncmp(name, "__enum_reduce__", 15) == 0 || strncmp(name, "__enum_inject__", 15) == 0;
@@ -35776,322 +35744,201 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
     TyKind et = ty_is_array(ert) ? ty_array_elem(ert) : TY_UNKNOWN;
     int enp = 0; while (block_param_name(c, block, enp)) enp++;
     int row_shape = ewi ? enp > 0 && enp <= 2 : red && ean == 1 && enp == 2;
-    /* A poly array may still narrow to a table of rows. Typing the
-       parameter from the yield now would pin it at poly, and it only
-       widens. Wait while that is still possible. Once the fixpoint gives
-       up on a narrower type, fall through and let the yield type it. */
-    if (row_shape && g_infer_optimistic &&
-        (ert == TY_POLY_ARRAY || et == TY_UNKNOWN)) {
-      /* Mark the parameters now, before a type is known. The next round's
-         write pass resets every local that is not a block parameter and
-         re-derives it from `ci[j] = s`, which reads as a poly slot. A
-         block parameter only widens, so that guess would stick. */
+    if (row_shape && g_infer_optimistic && (ert == TY_POLY_ARRAY || et == TY_UNKNOWN)) {
       Scope *ws = comp_scope_of(c, block);
       for (int k = 0; k < enp; k++) {
         const char *ep = block_param_name(c, block, k);
         if (!ep) break;
-        LocalVar *lp = scope_local_intern(ws, ep);
-        lp->is_block_param = 1;
+        scope_local_intern(ws, ep)->is_block_param = 1;
       }
-      return changed | 2;
+      return 1;
     }
-    if (row_shape && (ty_is_num_array(et))) {
+    if (row_shape && ty_is_num_array(et)) {
       Scope *es = comp_scope_of(c, block);
       const char *ep0 = block_param_name(c, block, 0);
-      if (ep0) {
-        if (bp_widen(es, ep0, et)) changed = 1;
-      }
+      if (ep0 && bp_widen(es, ep0, et)) *out_changed = 1;
       const char *ep1 = block_param_name(c, block, 1);
-      if (ep1) {
-        TyKind want = ewi ? TY_INT : et;          if (bp_widen(es, ep1, want)) changed = 1;
-      }
-      return changed | 2;
+      if (ep1 && bp_widen(es, ep1, ewi ? TY_INT : et)) *out_changed = 1;
+      return 1;
     }
   }
+  return 0;
+}
 
-  /* call to a user yielding method: block params take the yield arg types */
-  {
-    int mi = -1;
-    TyKind pre_ty = TY_UNKNOWN;   /* what a builtin pre-arm beside mi yields its block */
-    if (sp_streq(name, "new")) {
-      int several;
-      mi = an_new_block_target(c, id, &several);
-      if (several) return changed | block_params_box(c, block) | 2;
+/* Resolve the yielding user method target (and optional builtin pre-arm element
+   type) for a block-bearing call. Returns 1 if the call already settled
+   (early-box or optimistic wait), 0 to proceed with *out_mi / *out_pre_ty. */
+static int infer_bp_resolve_user_target(Compiler *c, const NodeTable *nt, int id, int block,
+                                        const char *name, int recv, int *out_mi,
+                                        TyKind *out_pre_ty, int *out_changed) {
+  int mi = -1;
+  TyKind pre_ty = TY_UNKNOWN;
+  if (is_new_name(name)) {
+    int several;
+    mi = an_new_block_target(c, id, &several);
+    if (several) { *out_changed |= block_params_box(c, block); return 1; }
+  }
+  if (mi < 0 && recv < 0) {
+    int iec = ie_class_of(c, id);
+    if (iec >= 0) mi = call_target(c, id, iec, name, 0, NULL);
+    if (mi < 0) mi = comp_cbody_call_mi(c, id, name);
+    if (mi < 0) mi = comp_self_call_mi(c, id, name);
+  } else if (mi < 0) {
+    TyKind rt0 = infer_type(c, recv);
+    if (rt0 == TY_IO && cplan_io_block(c, id, name).yields) {
+      *out_changed |= block_params_box(c, block);
+      return 1;
     }
-    if (mi < 0 && recv < 0) {
-      /* the class body's own class methods, then self's: the class
-         methods first in a class method, the instance chain, and a
-         top-level def last (comp_self_call_mi), as the splice resolves
-         the call */
-      /* in a block run by instance_eval/exec the receiver's own method
-         answers first, as the call's typing and plan resolve it; left to
-         self, the block's parameters were never typed from its yields */
-      int iec = ie_class_of(c, id);
-      if (iec >= 0) mi = call_target(c, id, iec, name, 0, NULL);
-      if (mi < 0) mi = comp_cbody_call_mi(c, id, name);
-      if (mi < 0) mi = comp_self_call_mi(c, id, name);
+    if (cplan_exc_block_arms(c, id, rt0, name, &mi) && mi < 0) {
+      *out_changed |= block_params_box(c, block);
+      return 1;
     }
-    else if (mi < 0) {
-      TyKind rt0 = infer_type(c, recv);
-      /* An IO arm calls the proc form. Its yielded arguments arrive in
-         the boxed slots, even for one method (an optional parameter can
-         take self at one call and an Integer at another). */
-      if (rt0 == TY_IO && cplan_io_block(c, id, name).yields)
-        return changed | block_params_box(c, block) | 2;
-      /* so does a reopened exception's */
-      if (cplan_exc_block_arms(c, id, rt0, name, &mi) && mi < 0) return changed | block_params_box(c, block) | 2;
-      if (rt0 == TY_STRING || rt0 == TY_RANDOM || rt0 == TY_FLOAT || rt0 == TY_SYMBOL || rt0 == TY_NIL) {
-        mi = cplan_user_fresh(c, id).mi;
-        /* a Random, Float or Symbol method that hands its block a container is
-           not called through its proc form either (reopen_yields_known_container) */
-        if (mi > 0 && !ty_is_string(rt0) && reopen_yields_known_container(c, &c->scopes[mi])) mi = -1;
-      }
-      /* an Array's or a Hash's reopened method the plan binds the call to
-         (a yielding one of a name the builtin surface lacks): the block is
-         run as a proc by the method's proc form, so its parameters take
-         what the method yields, not the builtin's shape of the name
-         (`m` in `each_with_object([]) { |e, m| }` read the boxed memo the
-         reopen yielded as a typed Array and crashed) */
-      else if (ty_is_array(rt0) || ty_is_obj_array(rt0) || ty_is_hash(rt0)) {
-        const CallPlan rp = cplan_user_fresh(c, id);
-        if (rp.mi >= 0 && rp.via == UC_REOPEN &&
-            rp.owner_ci == comp_core_class(c, ty_is_hash(rt0) ? CORE_HASH : CORE_ARRAY) &&
-            c->scopes[rp.mi].yields)
-          mi = rp.mi;
-      }
-      if (mi < 0 && ty_is_object(rt0)) mi = call_target(c, id, ty_object_class(rt0), name, 0, NULL);
-      /* ...and a yielding method an Object reopen gives the class, which
-         the plan binds the call to and the class chain leaves out: its
-         yields bind the block as they do on any receiver */
-      if (mi < 0 && ty_is_object(rt0)) {
-        const CallPlan rp = cplan_user_fresh(c, id);
-        if (rp.mi >= 0 && rp.via == UC_REOPEN && c->scopes[rp.mi].yields) mi = rp.mi;
-      }
-      /* A receiver typed a class whose chain lacks the name, below which a
-         class defines it: the call switches on the class and runs that
-         method's proc-form clone (pf_wanted), so the block takes what it
-         yields -- or, with several such methods, the box, as a boxed
-         receiver's block over several candidates does. Left untyped until
-         the late backstop boxed them, a `return v` in the block never
-         reached the enclosing method's return type, and a method lowered
-         for its returning proc read the boxed value as its tail's type.
-         Not a name a builtin answers on the receiver's chain (a Hash or an
-         Array subclass's `each`): an instance of a class without the
-         method runs the builtin, which hands the block its own values. */
-      if (mi < 0 && ty_is_object(rt0) && !comp_chain_builtin_answers(c, ty_object_class(rt0), name)) {
-        int rci = ty_object_class(rt0), found = -1, several = 0;
-        for (int k = 0; k < c->nclasses && !several; k++) {
-          if (k == rci || !is_descendant(c, k, rci)) continue;
-          int km = call_target(c, id, k, name, 0, NULL);
-          if (km < 0 || km == found || c->scopes[km].is_cmethod || cplan_forwarded_yield_target(c, km) < 0) continue;
-          if (found >= 0) several = 1;
-          else found = km;
-        }
-        if (several) return changed | block_params_box(c, block) | 2;
-        /* (the proc form's yields: it takes its parameters boxed) */
-        int pfm = found >= 0 ? scope_proc_form_of(c, found) : -1;
-        mi = pfm >= 0 ? pfm : found;
-      }
-      int recv_is_const = nt_is_const_ref_kind(nt_kind(nt, recv));
-      /* Class.method { ... }: look up the class method. This is where the
-         block's parameters get their types from what the method YIELDS, so
-         missing the path spelling did not fail loudly -- it typed the
-         parameter poly, and the call inside the block then went through a
-         class switch instead of a direct call. On a name the caller's own
-         class also defines, that switch opens an arm for the CALLER, and
-         inlining a yielding method into itself exhausts the inline depth:
-         the "calls itself recursively" diagnostic on #4416 is this, three
-         steps downstream. */
-      if (mi < 0 && recv_is_const) {
-        int cid = const_node_class_index(c, recv);
-        if (cid >= 0) mi = call_target(c, id, cid, name, CT_CMETHOD, NULL);
-      }
-      /* A poly / not-yet-resolved receiver (`arr[i].m { }`, a hash value
-         read whose element class hasn't settled): the concrete class is
-         unknown here, but codegen still inlines the method by runtime type,
-         so the block's params must be declared. If exactly one user class
-         defines a method by this name that yields or forwards a block, adopt
-         it -- its param registration below then runs (types stay poly, which
-         the boxed inline uses). (#2448) */
-      if (mi < 0 && (ty_is_untyped(rt0))) {
-        /* UNKNOWN here is not the same claim as POLY. POLY says the
-           receiver really can be several things; UNKNOWN only says this
-           round has not typed it yet, and both answers below (adopting a
-           user method's yield types, widening the params to poly) are
-           irreversible once taken. A parameter whose call site types it
-           one round later would be judged on the guess instead of on the
-           answer -- `flat.each { |k, v| sub[k] = v }` widened `sub` to
-           poly even though `flat` settles as a String->String hash, and
-           the widened hash then no longer fits an RBS-declared
-           Hash[String, untyped] slot (#4100). Wait: the second stage runs
-           with g_infer_optimistic cleared, and a receiver still UNKNOWN
-           there is genuinely untypable. */
-        if (rt0 == TY_UNKNOWN && g_infer_optimistic) return changed | 2;
-        int found = -1, ndef = 0;
-        /* (the classes whose chain answers the name, or every class while
-           the chain memo cannot be trusted) */
-        int nr; const int *rp = comp_name_responders(c, name, 0, &nr);
-        for (int i = 0, k = 0; rp ? i < nr : k < c->nclasses; i++, k++) {
-          int km = rp ? rp[2 * i + 1] : call_target(c, id, k, name, 0, NULL);
-          if (km < 0) continue;
-          if (cplan_forwarded_yield_target(c, km) < 0) continue;
-          ndef++; found = km;
-        }
-        /* ...unless a Proc or a Method the receiver may hold answers the
-           call too: it hands the block the box, which the one class's
-           bindings do not describe, and the widening below boxes it */
-        if (ndef == 1 && !(rt0 == TY_POLY && boxed_recv_may_be_callable(c, recv, name))) mi = found;
-        /* (the call is a dispatch, which runs the yielding method's proc form: it takes its parameters boxed, so an
-           Array or a Hash it makes of them to yield is a boxed one) */
-        if (mi >= 0 && rt0 == TY_POLY && yields_container(c, mi)) {
-          int pfm = scope_proc_form_of(c, mi);
-          if (pfm >= 0) mi = pfm;
-        }
-        /* ...but a name the builtin Enumerable surface also owns can reach
-           a container at run time, through the dispatch's builtin arm. The
-           adopted method's yield types describe only the user arm, so a
-           block typed from them binds the wrong thing on the other one
-           (a String element into an Integer slot). Widen instead (#3409).
-           This does not depend on a class having been ADOPTED: with two or
-           more candidates nothing is adopted and the widening was skipped,
-           so the param kept whatever an earlier round had guessed. A second
-           Struct in the file was enough to change the answer, because every
-           Struct defines `each` (#4086). More candidates is a stronger case
-           for poly, not a weaker one. */
-        /* Several candidates and none adopted: the call is a dispatch over
-           them, and the builtin rules below must not type the block from
-           the NAME -- a poly `each_line` read as an IO's walk bound the
-           Integer a user each_line yielded into a String slot. */
-        /* the same for a boxed receiver's names whose dispatch default
-           hands the block to the builtin (fetch, delete and Hash merges) */
-        int bdflt = rt0 == TY_POLY &&
-                    (sp_streq(name, "fetch") || sp_streq(name, "delete") ||
-                     is_hash_merge_bang(name) || sp_streq(name, "merge") ||
-                     /* (a String's scan, which a value of a class the receiver holds that has no scan of its
-                        own runs: emit_poly_scan_block) */
-                     (is_scan_name(name) && nt_ref(nt, id, "block") >= 0));
-        /* ...and any other block an Array or a Hash yields to (each_cons,
-           each_slice, ...): its dispatch default walks the container, whose
-           elements the adopted method's yields do not describe */
-        { TyKind byt[4];
-          if (rt0 == TY_POLY && !bdflt && (ty_block_yield(TY_POLY_ARRAY, name, byt, 4) > 0 ||
-                                           ty_block_yield(TY_POLY_POLY_HASH, name, byt, 4) > 0))
-            bdflt = 1; }
-        /* ...and a name a boxed receiver's dispatch drives the block
-           through a builtin pre-arm for (each_index, times, a String's
-           each_line / each_char / each_byte / each_codepoint): the block's
-           first parameter also takes the builtin's element, joined below
-           with the adopted method's yields -- a String's lines reached a
-           block typed from a user method's Symbol yields */
-        if (rt0 == TY_POLY && !poly_enum_op_for(name) && poly_blk_prearm_name(name) && !sp_streq(name, "synchronize"))
-          pre_ty = sp_streq(name, "each_line") || sp_streq(name, "each_char") ? TY_STRING : TY_INT;
-        /* ...and an Integer's upto and downto, and step, whose arms yield a Float, a Range's String or a Rational too */
-        /* (a second parameter reads nil beside the Integer) */
-        if (rt0 == TY_POLY && is_int_step(name)) {
-          BlockSig bs;
-          block_sig(c, nt_ref(nt, block, "parameters"), 0, &bs);
-          if (bs.P + bs.O + bs.Q + bs.nk > 1) bdflt = 1;
-          else pre_ty = TY_INT;
-        }
-        if (rt0 == TY_POLY && is_step_call(name)) bdflt = 1;
-        /* ...and the Array block methods whose dispatch default re-enters
-           the builtin (poly_ary_blk_default_name): that arm hands the block
-           an Array's elements, which the adopted method's calls of its
-           `&blk` do not describe (a sort comparator typed from a class's
-           Integers read the nil `<=>` of two other values as an Integer) */
-        if (rt0 == TY_POLY && !bdflt) {
-          int bargs = nt_ref(nt, id, "arguments"), bac = 0, splat = 0;
-          const int *bav = bargs >= 0 ? nt_arr(nt, bargs, "arguments", &bac) : NULL;
-          for (int k = 0; k < bac; k++) splat |= nt_kind(nt, bav[k]) == NK_SplatNode;
-          /* (a splat may be empty: the block form's own count) */
-          if (poly_ary_blk_default_name(name, bac) || (splat && poly_ary_blk_default_name(name, bac - 1))) bdflt = 1;
-        }
-        if (ndef > 0 && (poly_enum_op_for(name) || bdflt || (mi < 0 && rt0 == TY_POLY))) {
-          Scope *bs2 = comp_scope_of(c, block);
-          for (int k = 0; ; k++) {
-            const char *bp2 = block_param_name(c, block, k);
-            if (!bp2) break;
-            LocalVar *lv2 = scope_local_intern(bs2, bp2);
-            lv2->is_block_param = 1;
-            if (lv2->type != TY_POLY) { lv_set_type(lv2, TY_POLY); changed = 1; }
-          }
-          /* (and the optional and trailing ones, which a yield of fewer values leaves nil) */
-          return changed | block_params_box(c, block) | 2;
-        }
-      }
+    if (rt0 == TY_STRING || rt0 == TY_RANDOM || rt0 == TY_FLOAT || rt0 == TY_SYMBOL || rt0 == TY_NIL) {
+      mi = cplan_user_fresh(c, id).mi;
+      if (mi > 0 && !ty_is_string(rt0) && reopen_yields_known_container(c, &c->scopes[mi])) mi = -1;
+    } else if (ty_is_array(rt0) || ty_is_obj_array(rt0) || ty_is_hash(rt0)) {
+      const CallPlan rp = cplan_user_fresh(c, id);
+      if (rp.mi >= 0 && rp.via == UC_REOPEN &&
+          rp.owner_ci == comp_core_class(c, ty_is_hash(rt0) ? CORE_HASH : CORE_ARRAY) &&
+          c->scopes[rp.mi].yields)
+        mi = rp.mi;
     }
-    /* `pr.call(s) { |y| }`, `method(:m).call(s) { |y| }`: the block is the
-       callee's (proc_value_block_target) */
-    if (mi < 0 && recv >= 0) {
-      int boxed = 0;
-      mi = proc_value_block_target(c, name, recv, &boxed);
-      if (boxed) return changed | block_params_box(c, block) | 2;
+    if (mi < 0 && ty_is_object(rt0)) mi = call_target(c, id, ty_object_class(rt0), name, 0, NULL);
+    if (mi < 0 && ty_is_object(rt0)) {
+      const CallPlan rp = cplan_user_fresh(c, id);
+      if (rp.mi >= 0 && rp.via == UC_REOPEN && c->scopes[rp.mi].yields) mi = rp.mi;
     }
-    /* A block passed to a pure `...` forwarder is really consumed by the
-       method the forward eventually reaches; type its params from there. */
-    int target = cplan_forwarded_yield_target(c, mi);
-    int yld_mi = target >= 0 ? target : mi;
-    /* A block the method yields to, calls through its &block, or hands to
-       a receiverless instance_exec: every such site binds it, and the
-       binding plan types its parameters from all of them at once
-       (block_site_types). A method that keeps its &block without
-       yielding runs the block as a proc, whose prologue binds only the
-       requireds typed and reads a missing one as the slot's own nil (a
-       true/false or a Symbol one, which has none, takes the box). An
-       Integer or a Float one a site may leave without a value, or pass a
-       nil, is marked nullable here, as cs_type_params marks a proc
-       literal's. */
-    int yields = yld_mi >= 0 && c->scopes[yld_mi].yields;
-    if (yields || (mi >= 0 && c->scopes[mi].blk_param && c->scopes[mi].blk_param[0])) {
-      BlockSig s;
-      TyKind *pos, *posf; char *absent, *absentf;
-      int kept = block_bind_plan(c, id, block, mi, yields ? yld_mi : mi, yields, &s, &pos, &absent, &posf, &absentf);
-      int np = s.P + s.O + s.Q;
-      if (yields) {
-        changed |= block_settle_types(c, block, &s, pos, absent, pos + np);
-        bsn_note(id, block, mi, yld_mi);
+    /* Receiver typed as a superclass whose subclasses define the method. */
+    if (mi < 0 && ty_is_object(rt0) && !comp_chain_builtin_answers(c, ty_object_class(rt0), name)) {
+      int rci = ty_object_class(rt0), found = -1, several = 0;
+      for (int k = 0; k < c->nclasses && !several; k++) {
+        if (k == rci || !is_descendant(c, k, rci)) continue;
+        int km = call_target(c, id, k, name, 0, NULL);
+        if (km < 0 || km == found || c->scopes[km].is_cmethod || cplan_forwarded_yield_target(c, km) < 0) continue;
+        if (found >= 0) several = 1;
+        else found = km;
       }
-      else {
-        Scope *bs = comp_scope_of(c, block);
-        for (int k = 0; k < s.P; k++) {
-          const char *bp = block_sig_name(c, &s, k);
-          TyKind at = pos[k] == TY_UNKNOWN && (absent[k] & BS_NIL) ? TY_NIL : pos[k];
-          if (!bp || at == TY_UNKNOWN) continue;
-          LocalVar *lv = scope_local_intern(bs, bp); lv->is_block_param = 1;
-          TyKind merged = ty_unify(lv->type, absent[k] ? ty_unify(at, TY_NIL) : at);
-          if ((absent[k] & BS_NIL) && (ty_is_int_or_float(merged)) && g_promote_mode) merged = TY_POLY;
-          if ((ty_is_int_or_float(merged)) && absent[k] && !lv->nullable_int) { lv->nullable_int = 1; changed = 1; }
-          if (merged != lv->type) { lv_set_type(lv, merged); changed = 1; }
-        }
-      }
-      changed |= block_params_widen(c, block, &s, kept, posf, absentf, posf + np);
-      if (pre_ty != TY_UNKNOWN && s.P + s.O > 0) {
-        const char *bp = block_sig_name(c, &s, 0);
-        LocalVar *lv = bp ? scope_local_intern(comp_scope_of(c, block), bp) : NULL;
-        TyKind merged = lv ? ty_unify(lv->type, pre_ty) : TY_UNKNOWN;
-        if (lv && merged != lv->type) { lv_set_type(lv, merged); changed = 1; }
-      }
-      free(pos); free(absent); free(posf); free(absentf);
-      return changed | 2;
+      if (several) { *out_changed |= block_params_box(c, block); return 1; }
+      int pfm = found >= 0 ? scope_proc_form_of(c, found) : -1;
+      mi = pfm >= 0 ? pfm : found;
     }
-    /* A block handed to a user method that neither yields nor names a
-       &block (nor forwards to one that does) never runs, and codegen drops
-       it. Its params then had no evidence at all and stayed UNKNOWN, which
-       is "not yet", not "nothing": a `return response[...]` inside such a
-       block typed UNKNOWN, unified with the raising body's void, and the
-       method came out void -- so a caller reading its value was refused
-       (#4431). The block's value flows nowhere, so poly costs nothing. */
-    if (mi >= 0 && cplan_forwarded_yield_target(c, mi) < 0) {
-      Scope *bs = comp_scope_of(c, block);
-      for (int k = 0; ; k++) {
-        const char *bp = block_param_name(c, block, k);
-        if (!bp) break;
-        LocalVar *lv = scope_local_intern(bs, bp); lv->is_block_param = 1;
-        if (lv->type != TY_POLY) { lv_set_type(lv, TY_POLY); changed = 1; }
+    if (mi < 0 && nt_is_const_ref_kind(nt_kind(nt, recv))) {
+      int cid = const_node_class_index(c, recv);
+      if (cid >= 0) mi = call_target(c, id, cid, name, CT_CMETHOD, NULL);
+    }
+    /* Poly / not-yet-resolved receiver (#2448, #3409, #4086, #4100). */
+    if (mi < 0 && ty_is_untyped(rt0)) {
+      if (rt0 == TY_UNKNOWN && g_infer_optimistic) return 1;
+      int found = -1, ndef = 0;
+      int nr; const int *rp = comp_name_responders(c, name, 0, &nr);
+      for (int i = 0, k = 0; rp ? i < nr : k < c->nclasses; i++, k++) {
+        int km = rp ? rp[2 * i + 1] : call_target(c, id, k, name, 0, NULL);
+        if (km < 0 || cplan_forwarded_yield_target(c, km) < 0) continue;
+        ndef++; found = km;
       }
-      return changed | 2;
+      if (ndef == 1 && !(rt0 == TY_POLY && boxed_recv_may_be_callable(c, recv, name))) mi = found;
+      if (mi >= 0 && rt0 == TY_POLY && yields_container(c, mi)) {
+        int pfm = scope_proc_form_of(c, mi);
+        if (pfm >= 0) mi = pfm;
+      }
+      int bdflt = rt0 == TY_POLY &&
+                  (sp_streq(name, "fetch") || sp_streq(name, "delete") ||
+                   is_hash_merge_bang(name) || sp_streq(name, "merge") ||
+                   (is_scan_name(name) && nt_ref(nt, id, "block") >= 0));
+      { TyKind byt[4];
+        if (rt0 == TY_POLY && !bdflt && (ty_block_yield(TY_POLY_ARRAY, name, byt, 4) > 0 ||
+                                         ty_block_yield(TY_POLY_POLY_HASH, name, byt, 4) > 0))
+          bdflt = 1; }
+      if (rt0 == TY_POLY && !poly_enum_op_for(name) && poly_blk_prearm_name(name) && !sp_streq(name, "synchronize"))
+        pre_ty = sp_streq(name, "each_line") || sp_streq(name, "each_char") ? TY_STRING : TY_INT;
+      if (rt0 == TY_POLY && is_int_step(name)) {
+        BlockSig bs;
+        block_sig(c, nt_ref(nt, block, "parameters"), 0, &bs);
+        if (bs.P + bs.O + bs.Q + bs.nk > 1) bdflt = 1;
+        else pre_ty = TY_INT;
+      }
+      if (rt0 == TY_POLY && is_step_call(name)) bdflt = 1;
+      if (rt0 == TY_POLY && !bdflt) {
+        int bargs = nt_ref(nt, id, "arguments"), bac = 0, splat = 0;
+        const int *bav = bargs >= 0 ? nt_arr(nt, bargs, "arguments", &bac) : NULL;
+        for (int k = 0; k < bac; k++) splat |= nt_kind(nt, bav[k]) == NK_SplatNode;
+        if (poly_ary_blk_default_name(name, bac) || (splat && poly_ary_blk_default_name(name, bac - 1))) bdflt = 1;
+      }
+      if (ndef > 0 && (poly_enum_op_for(name) || bdflt || (mi < 0 && rt0 == TY_POLY))) {
+        *out_changed |= bp_box_all_params(c, block) | block_params_box(c, block);
+        return 1;
+      }
     }
   }
+  /* `pr.call(s) { |y| }`, `method(:m).call(s) { |y| }`. */
+  if (mi < 0 && recv >= 0) {
+    int boxed = 0;
+    mi = proc_value_block_target(c, name, recv, &boxed);
+    if (boxed) { *out_changed |= block_params_box(c, block); return 1; }
+  }
+  *out_mi = mi;
+  *out_pre_ty = pre_ty;
+  return 0;
+}
+
+/* Bind block parameters from a resolved user method target `mi` (yield sites,
+   kept &block calls, or unused-block poly fallback, #4431). Returns 1 if handled. */
+static int infer_bp_bind_user_target(Compiler *c, int id, int block, int mi,
+                                     TyKind pre_ty, int *out_changed) {
+  int target = cplan_forwarded_yield_target(c, mi);
+  int yld_mi = target >= 0 ? target : mi;
+  int yields = yld_mi >= 0 && c->scopes[yld_mi].yields;
+  if (yields || (mi >= 0 && c->scopes[mi].blk_param && c->scopes[mi].blk_param[0])) {
+    BlockSig s;
+    TyKind *pos, *posf; char *absent, *absentf;
+    int kept = block_bind_plan(c, id, block, mi, yields ? yld_mi : mi, yields,
+                               &s, &pos, &absent, &posf, &absentf);
+    int np = s.P + s.O + s.Q;
+    if (yields) {
+      *out_changed |= block_settle_types(c, block, &s, pos, absent, pos + np);
+      bsn_note(id, block, mi, yld_mi);
+    } else {
+      Scope *bs = comp_scope_of(c, block);
+      for (int k = 0; k < s.P; k++) {
+        const char *bp = block_sig_name(c, &s, k);
+        TyKind at = pos[k] == TY_UNKNOWN && (absent[k] & BS_NIL) ? TY_NIL : pos[k];
+        if (!bp || at == TY_UNKNOWN) continue;
+        LocalVar *lv = scope_local_intern(bs, bp); lv->is_block_param = 1;
+        TyKind merged = ty_unify(lv->type, absent[k] ? ty_unify(at, TY_NIL) : at);
+        if ((absent[k] & BS_NIL) && ty_is_int_or_float(merged) && g_promote_mode) merged = TY_POLY;
+        if (ty_is_int_or_float(merged) && absent[k] && !lv->nullable_int) { lv->nullable_int = 1; *out_changed = 1; }
+        if (merged != lv->type) { lv_set_type(lv, merged); *out_changed = 1; }
+      }
+    }
+    *out_changed |= block_params_widen(c, block, &s, kept, posf, absentf, posf + np);
+    if (pre_ty != TY_UNKNOWN && s.P + s.O > 0) {
+      const char *bp = block_sig_name(c, &s, 0);
+      LocalVar *lv = bp ? scope_local_intern(comp_scope_of(c, block), bp) : NULL;
+      TyKind merged = lv ? ty_unify(lv->type, pre_ty) : TY_UNKNOWN;
+      if (lv && merged != lv->type) { lv_set_type(lv, merged); *out_changed = 1; }
+    }
+    free(pos); free(absent); free(posf); free(absentf);
+    return 1;
+  }
+  /* Block passed to a user method that neither yields nor takes &block (#4431). */
+  if (mi >= 0 && target < 0) {
+    *out_changed |= bp_box_all_params(c, block);
+    return 1;
+  }
+  return 0;
+}
+
+static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id, int block, const char *name, int recv) {
+  int changed = 0;
+  if (infer_bp_env_arm(c, block, name, recv, &changed)) return changed | 2;
+  if (infer_bp_method_arg_arm(c, nt, id, block, name, recv, &changed)) return changed | 2;
+  if (infer_bp_builtin_special_arm(c, nt, id, block, name, recv, &changed)) return changed | 2;
+  int mi = -1;
+  TyKind pre_ty = TY_UNKNOWN;
+  if (infer_bp_resolve_user_target(c, nt, id, block, name, recv, &mi, &pre_ty, &changed))
+    return changed | 2;
+  if (infer_bp_bind_user_target(c, id, block, mi, pre_ty, &changed))
+    return changed | 2;
   return changed;
 }
 

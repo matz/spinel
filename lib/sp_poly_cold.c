@@ -15928,6 +15928,11 @@ void sp_puts_elems(sp_RbVal a) {
   for (sp_int i = 0; i < n; i++) {
     sp_RbVal e = sp_poly_arr_get(a, i);
     if (e.tag == SP_TAG_OBJ && sp_poly_is_array_kind(e.cls_id)) { sp_puts_elems(e); continue; }
+    if (e.tag == SP_TAG_OBJ) {
+      /* one that answers to_ary with an Array prints its elements (sp_poly_puts) */
+      sp_RbVal o = sp_poly_puts_operand(e);
+      if (o.v.p != e.v.p) { SP_GC_ROOT_RBVAL(o); sp_puts_elems(o); continue; }
+    }
     const char *s = sp_rbval_string_bytes(e);
     /* checked after a to_s runs and before the write; an empty Array
        element writes nothing */

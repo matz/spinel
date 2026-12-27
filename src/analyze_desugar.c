@@ -10689,6 +10689,78 @@ int desugar_called_visibility_block(Compiler *c) {
   if (grown) comp_grow_node_arrays(c);
   return changed;
 }
+/* `attr_reader :e` whose method a visibility word under a condition names (`private :e if c`, `c && private(:e)`),
+   in any class body of the program -> `def e = @e`: a def's visibility may be the run's, a reader's is one for the
+   whole program. */
+static int cva_under_condition(const NodeTable *nt, const int *par, int id) {
+  int cond = 0;
+  for (int p = par[id]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return cond;
+    if (k == NK_DefNode || k == NK_ProgramNode) return 0;
+    cond |= k == NK_IfNode || k == NK_UnlessNode || k == NK_AndNode || k == NK_OrNode || k == NK_CaseNode;
+  }
+  return 0;
+}
+static void cva_names(const NodeTable *nt, int id, ANameHash *h) {
+  int an = 0;
+  const int *av = nt_call_args(nt, id, &an);
+  if (an == 1 && nt_kind(nt, av[0]) == NK_ArrayNode) av = nt_arr(nt, av[0], "elements", &an);
+  for (int i = 0; i < an; i++) {
+    NodeKind k = nt_kind(nt, av[i]);
+    const char *v = k == NK_SymbolNode ? nt_str(nt, av[i], "value") : k == NK_StringNode ? nt_str(nt, av[i], "content") : NULL;
+    if (v) anh_add(h, v);
+  }
+}
+static int cva_named(const NodeTable *nt, int attr, const ANameHash *h) {
+  int an = 0;
+  const int *av = nt_call_args(nt, attr, &an);
+  for (int i = 0; i < an; i++) {
+    char w[256];
+    snprintf(w, sizeof w, "%s=", nt_str(nt, av[i], "value"));
+    if (anh_has(h, nt_str(nt, av[i], "value")) || anh_has(h, w)) return 1;
+  }
+  return 0;
+}
+static int biv_attr_defs(NodeTable *nt, int call, int **defs, int *nd);
+int desugar_cond_visibility_attrs(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  static const char *const words[] = { "public", "private", "protected", NULL };
+  ANameHash h = {0};
+  const int *par = NULL;
+  int any = 0, changed = 0;
+  for (int w = 0; words[w]; w++)
+    for (int id = an_calls_named_first(c, words[w]); id >= 0; id = an_calls_named_next(id)) {
+      int an = 0;
+      nt_call_args(nt, id, &an);
+      if (!an || nt_ref(nt, id, "receiver") >= 0) continue;
+      if (!par) par = comp_parent_map(c);
+      if (cva_under_condition(nt, par, id)) { cva_names(nt, id, &h); any = 1; }
+    }
+  for (int d = 0, n0 = any ? nt->count : 0; d < n0; d++) {
+    NodeKind dk = nt_kind(nt, d);
+    if (dk != NK_ClassNode && dk != NK_ModuleNode && dk != NK_SingletonClassNode) continue;
+    int body = class_def_body(nt, d), bn = 0, m = 0, cap = 0, hit = 0, *nb = NULL;
+    if (body >= 0 && nt_kind(nt, body) == NK_StatementsNode) nt_arr(nt, body, "body", &bn);
+    for (int i = 0; i < bn; i++) {
+      int st = nt_arr(nt, body, "body", &bn)[i], *defs = NULL, nd = 0;
+      int val = -1, attr = cvb_attr_word_value(nt, st) && cva_named(nt, st, &h);
+      if (attr && i == bn - 1) val = cvb_attr_names_node(nt, st, st);   /* (the body's value is the names) */
+      attr = attr && biv_attr_defs(nt, st, &defs, &nd);
+      SP_VEC_ENSURE(nb, cap, m + nd + 2, 16);
+      for (int k = 0; attr && k < nd; k++) nb[m++] = defs[k];
+      if (attr && val >= 0) nb[m++] = val;
+      if (!attr) nb[m++] = st;
+      free(defs);
+      hit |= attr;
+    }
+    if (hit) { nt_node_set_arr(nt, body, "body", nb, m); changed = 1; }
+    free(nb);
+  }
+  anh_free(&h);
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
 int desugar_enumerable_chain(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;

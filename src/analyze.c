@@ -10261,11 +10261,23 @@ static int splat_counts_block(const NodeTable *nt, const char *name, int blk) {
          (sp_streq(name, "step") || sp_streq(name, "upto") || sp_streq(name, "downto"));
 }
 static int splat_recv_builtin_const(Compiler *c, int id);
+static int splat_recv_kernel_own(Compiler *c, int id, const char *name);
 /* `File.open(*args, &b)`, b a local: the class method takes its counts with the block as without, and each count's call
    takes the one read of b */
+/* `raise(*args, &b)`, `Kernel.loop(*args, &b)`, b the method's own block: a Kernel function that leaves a block unused,
+   or loop, takes the same counts with it as without */
+static int splat_kernel_fn_block(Compiler *c, int id, int blk) {
+  static const char *const names[] = { "raise", "fail", "throw", "exit", "exit!", "abort", "sleep", "putc", "rand",
+                                       "srand", "loop", "Integer", "Float", "Rational", "Complex", "String", "Array", "Hash", NULL };
+  const NodeTable *nt = c->nt;
+  int r = nt_ref(nt, id, "receiver");
+  if (r >= 0 && (!nt_is_const_ref_kind(nt_kind(nt, r)) || !nt_name_is(nt, r, SYM_KERNEL))) return 0;
+  return str_in(nt_str(nt, id, "name"), names) && !splat_blk_other_local(c, id, blk);
+}
 static int splat_class_block(Compiler *c, int id, int blk) {
   int bx = blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode ? nt_ref(c->nt, blk, "expression") : -1;
-  return bx >= 0 && nt_kind(c->nt, bx) == NK_LocalVariableReadNode && splat_recv_builtin_const(c, id);
+  return bx >= 0 && nt_kind(c->nt, bx) == NK_LocalVariableReadNode &&
+         (splat_recv_builtin_const(c, id) || splat_kernel_fn_block(c, id, blk));
 }
 static int splat_bam_block(const NodeTable *nt, int blk) {
   return blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode && nt_int(nt, blk, "fwd_non_nil", 0);
@@ -47197,10 +47209,10 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
      on Kernel (a Method's wrapper calls Kernel.throw): its row is Kernel's in the class methods' table, which the
      instance tables below do not hold, so `throw(*a)` kept its splat and
      the C call took the Array for the tag */
-  if ((r < 0 || (nt_kind(nt, r) == NK_ConstantReadNode && nt_name_is(nt, r, SYM_KERNEL))) &&
+  if ((r < 0 || (nt_is_const_ref_kind(nt_kind(nt, r)) && nt_name_is(nt, r, SYM_KERNEL))) &&
       ((builtin_kernel_fn_span(name, 0, &l, &h) && h >= 0 && h <= l + 3) || kernel_fn_few_counts(name, &l, &h))) {
     if (r < 0 && !kfn && comp_name_reader_any(c, name)) return 0;
-    if (!sub && splat_program_def_owns(c, id, name, l, h)) return 0;
+    if (!sub && !splat_recv_kernel_own(c, id, name) && splat_program_def_owns(c, id, name, l, h)) return 0;
     if (lo) *lo = l;
     if (hi) *hi = h;
     return 1;
@@ -47261,6 +47273,41 @@ static int splat_value_or_block_name(const char *name) {
 static int splat_recv_builtin_const(Compiler *c, int id) {
   int r = nt_ref(c->nt, id, "receiver");
   return r >= 0 && nt_is_const_ref_kind(nt_kind(c->nt, r)) && !nt_name_is(c->nt, r, SYM_KERNEL) && const_recv_builtin_name(c, r) != NULL;
+}
+/* Does call id name the module itself (`Kernel.raise(*a)`), which no singleton method of the program's answers? A def of
+   the name in some class of the program is not asked: the call kept its splat for one, and the C call took the Array for
+   the class. Nor for a bare one in the main program's body, or in a class where each def of the name is in a class
+   neither above nor below it: a module's or a singleton's may join an object this code cannot tell yet, and self of a
+   top-level def may be an instance of the class that has one. */
+static int splat_class_related(Compiler *c, int a, int b) {
+  for (int k = a, n = 0; k >= 0 && k < c->nclasses && n < c->nclasses; k = c->classes[k].parent, n++) if (k == b) return 1;
+  return 0;
+}
+static int splat_recv_kernel_own(Compiler *c, int id, const char *name) {
+  int r = nt_ref(c->nt, id, "receiver");
+  if (r < 0) {
+    const Scope *s = comp_scope_of(c, id);
+    int k = s ? s->class_id : -1, lo, hi;
+    if (!s || !(builtin_kernel_fn_span(name, 0, &lo, &hi) || kernel_fn_few_counts(name, &lo, &hi)) ||
+        call_target(c, id, -1, name, CT_TOP, NULL) >= 0) return 0;
+    if (s == &c->scopes[0]) return k < 0;
+    if (k < 0 || k >= c->nclasses || s->is_cmethod || comp_class_is_module(c, &c->classes[k]) || c->classes[k].core_slot >= 0 ||
+        comp_name_reader_any(c, name)) return 0;
+    for (int si = 0; si < c->nscopes; si++) {
+      const Scope *d = &c->scopes[si];
+      if (!d->name || !sp_streq(d->name, name)) continue;
+      int dk = d->class_id;
+      if (dk < 0 || dk >= c->nclasses || d->is_cmethod || comp_class_is_module(c, &c->classes[dk]) || c->classes[dk].core_slot >= 0 ||
+          !c->classes[dk].name || !(c->classes[dk].name[0] >= 'A' && c->classes[dk].name[0] <= 'Z') || splat_class_related(c, dk, k) || splat_class_related(c, k, dk)) return 0;
+    }
+    MethodLookup ml = { .def_class = -1 };
+    return call_target(c, id, k, name, 0, &ml) < 0 && !ml.unsure && !comp_subclass_answers(c, k, name);
+  }
+  if ( !nt_is_const_ref_kind(nt_kind(c->nt, r)) || !nt_name_is(c->nt, r, SYM_KERNEL)) return 0;
+  int k = const_node_class_index(c, r);
+  if (k < 0) return 1;
+  MethodLookup ml = { .def_class = -1 };
+  return call_target(c, id, k, name, CT_CMETHOD, &ml) < 0 && !ml.unsure;
 }
 /* An arm of a dynamic send (`public_send(*args)`) on a receiver whose class
    only the run time knows takes the rest of the list into whatever builtin
@@ -48621,7 +48668,7 @@ static int splat_disp_resolve(Compiler *c, int id, const int *argv, int argc,
   P->recv = nt_ref(nt, id, "receiver");
   int kfn_lo, kfn_hi;
   P->kfn_own = P->recv < 0 && nt_int(nt, id, "kernel_recv", 0);
-  if (P->recv < 0 && ((!P->kfn_own && (call_target(c, id, -1, cnm, CT_TOP, NULL) >= 0 || an_user_defines_method(c, cnm))) ||
+  if (P->recv < 0 && ((!P->kfn_own && !splat_recv_kernel_own(c, id, cnm) && (call_target(c, id, -1, cnm, CT_TOP, NULL) >= 0 || an_user_defines_method(c, cnm))) ||
                       (!builtin_kernel_fn_span(cnm, 0, &kfn_lo, &kfn_hi) && !kernel_fn_few_counts(cnm, &kfn_lo, &kfn_hi))))
     return 0;
   return 1;
@@ -48661,7 +48708,7 @@ static int splat_disp_widen_user_scopes(Compiler *c, SplatDispPlan *P) {
   P->blo = P->lo;
   P->bhi = P->hi;
   P->str_any = P->variadic == 1 && recv >= 0 && infer_type(c, recv) == TY_STRING;
-  P->const_own = P->spec && !P->has_range && splat_recv_builtin_const(c, id);
+  P->const_own = P->spec && !P->has_range && (splat_recv_builtin_const(c, id) || splat_recv_kernel_own(c, id, cnm));
   if (P->variadic == 2 || P->kfn_own || P->const_own || splat_recv_is_builtin_literal(nt, id) ||
       cplan_builtin_call(c, id) || splat_recv_is_builtin_subclass(c, id, cnm))
     return 1;

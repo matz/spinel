@@ -10946,11 +10946,16 @@ sp_int sp_io_sysopen(const char *path, sp_int flags, sp_int perm) {SP_GC_ROOT_ST
 /* Kernel#sleep with sub-second precision. Argument is seconds as a
    double so `sleep(0.5)` actually waits 500ms; the legacy `sleep((unsigned)0.5)`
    cast truncated to 0 and returned immediately. POSIX uses
-   nanosleep(); Windows uses Sleep() (milliseconds). Negative or NaN
-   inputs no-op. A zero one gives the other threads a turn, as CRuby's does:
+   nanosleep(); Windows uses Sleep() (milliseconds). A negative input, NaN
+   and one past CRuby's time range raise as rb_time_interval does. A zero
+   one gives the other threads a turn, as CRuby's does:
    it returned at once, and threads that meet by `sleep 0` ran one after
    another on one worker. */
 void sp_sleep(sp_float s) {
+  if (isnan(s)) sp_raise_cls("RangeError", "NaN out of Time range");
+  if (s < 0.0) sp_raise_cls("ArgumentError", "time interval must not be negative");
+  if (isinf(s)) sp_raise_cls("RangeError", "Inf out of Time range");
+  if ((double)s >= 9223372036854775808.0) sp_raise_cls("RangeError", sp_sprintf("%f out of Time range", (double)s));
   if (!(s > 0.0)) {
 #ifdef SP_THREADS
     if (s == 0.0) {

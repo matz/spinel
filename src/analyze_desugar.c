@@ -26887,7 +26887,7 @@ static int splat_sequence(NodeTable *nt, int bind, int result) {
    (cplan_hook_at). Return the conversion expression or -1. The source
    supplies the class fact for the copy, even when val is a held read. */
 static int splat_conv_via_missing(Compiler *c, int id, int val, int cid, int source) {
-  if (mm_user(c, id, cid) < 0 || cplan_window_version(c, id, cid, METHOD_MISSING_NAME, 0, 0) < 0) return -1;
+  if (mm_user(c, id, cid) < 0 || cplan_window_version(c, id, cid, METHOD_MISSING_NAME, 0, CWV_MADE) < 0) return -1;
   NodeTable *nt = (NodeTable *)c->nt;
   int base = nt->count;
   char tn[64];

@@ -12928,7 +12928,8 @@ sp_Time sp_timev_add_sub_unit(sp_Time t, sp_RbVal sub, int64_t per) {
   /* past what the exact terms hold: whole seconds and the rest apart (the
      rest's bits below the nanosecond are dropped) */
   double f = sp_poly_to_d_with_rational(sub);
-  if (SP_UNLIKELY(!isfinite(f))) sp_raise_cls("FloatDomainError", isnan(f) ? "NaN" : f > 0 ? "Infinity" : "-Infinity");
+  if (SP_UNLIKELY(!isfinite(f)) && sub.tag != SP_TAG_BIGINT)   /* (a Bignum past a Float's range is judged below) */
+    sp_raise_cls("FloatDomainError", isnan(f) ? "NaN" : f > 0 ? "Infinity" : "-Infinity");
   /* a Bignum, or a Float too large to have a fraction: divided as an Integer */
   if (sub.tag == SP_TAG_BIGINT || (sub.tag == SP_TAG_FLT && fabs(f) >= 4503599627370496.0)) {
     sp_Bigint *n = sub.tag == SP_TAG_BIGINT ? (sp_Bigint *)sub.v.p : sp_bigint_new_double(f);

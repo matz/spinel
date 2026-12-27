@@ -1634,7 +1634,9 @@ int elab_dsend_guards_consts(Compiler *c);
 /* May a class or module whose body holds node (lexically), or an ancestor
    of one, hold a builtin's own constants (Math's PI, Process's Status),
    which neither the record nor elab_const_written_only_by sees? Also 1
-   for a singleton class's body or a header the record does not place. */
+   for a header the record does not place, and for a singleton class's body
+   but a class body's own `class << self`, where the program hands no such
+   builtin on that the class could extend. */
 int elab_scopes_hold_builtin_consts(Compiler *c, int node);
 /* Whether a definite write of flat name completes before p: ELAB_YES;
    no possible earlier write: ELAB_NO; an uncertain one: ELAB_UNKNOWN. */

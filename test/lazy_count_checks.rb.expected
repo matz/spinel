@@ -75,3 +75,12 @@ c
 [[1, 2], [3]]
 TypeError
 TypeError
+ArgumentError
+count
+ArgumentError
+count2
+[1, 2, 3]
+src
+ArgumentError
+src2
+ArgumentError

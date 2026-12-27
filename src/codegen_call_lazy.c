@@ -592,7 +592,7 @@ typedef struct {
   int lazy_src;
   int src_is_range, src_is_intarr, src_is_enum, src_is_poly, src_is_srange, src_is_arr;
   int excl, endless, right, left_n, src_range_literal, trange;
-  int tres, tn, tlo, lo_bind, thi, tsrc, tesrc, src_bind, tloop, tv, tenum, tenum_fib;
+  int tres, tn, tlo, lo_bind, thi, hi_bind, tsrc, tesrc, src_bind, tloop, tv, tenum, tenum_fib;
   char vbuf[24];
   char cbuf[64];
   char source_pair[24];
@@ -804,28 +804,34 @@ static int lazy_call_has_args(const NodeTable *nt, int n) {
   int na = 0; (void)nt_call_args(nt, n, &na);
   return na > 0 || nt_ref(nt, n, "block") >= 0;
 }
+/* Run a range end that may be nil or boxed (`"abc".index(s)`) into a rooted
+   temp, and bind its node there: it turns into an Integer at the loop head,
+   after the counts ran (a nil start raises CRuby's TypeError on the walk; a
+   nil end, endless in CRuby, raises it there too). Answers the slot. */
+static int lazy_bind_range_end(Compiler *c, int n) {
+  Buf rb = {0}, tb = {0}, ub = {0};
+  emit_boxed(c, n, &rb);
+  int t = ++g_tmp; emit_indent(g_pre, g_indent);
+  emit_root_rbvalf(g_pre, t, "\n", "%s", rb.p ? rb.p : "sp_box_nil()"); free(rb.p);
+  buf_printf(&tb, "_t%d", t);
+  Repr r = repr_of(c, n);
+  if (r.kind == RK_BOXED) buf_puts(&ub, tb.p);
+  else emit_unbox_text(c, r.as_ty, tb.p, &ub);
+  int slot = view_bind(n, "%s", ub.p); free(tb.p); free(ub.p);
+  return slot;
+}
 static void lazy_pipe_emit_src_reads(LazyPipeCtx *P) {
   Compiler *c = P->c;
-  if (P->src_is_range && P->src_range_literal && lazy_lo_may_fail(c, P->left_n)) {
-    /* a boxed lo (`"abc".index(s)`, may be nil) runs here, and turns into
-       an Integer at the loop head: CRuby raises its TypeError on the walk */
-    Buf rb = {0}, tb = {0};
-    emit_boxed(c, P->left_n, &rb);
-    int t = ++g_tmp; emit_indent(g_pre, g_indent);
-    emit_root_rbvalf(g_pre, t, "\n", "%s", rb.p ? rb.p : "sp_box_nil()"); free(rb.p);
-    buf_printf(&tb, "_t%d", t);
-    Repr lr = repr_of(c, P->left_n);
-    Buf ub = {0};
-    if (lr.kind == RK_BOXED) buf_puts(&ub, tb.p);
-    else emit_unbox_text(c, lr.as_ty, tb.p, &ub);
-    P->lo_bind = view_bind(P->left_n, "%s", ub.p); free(tb.p); free(ub.p);
-  }
+  if (P->src_is_range && P->src_range_literal && lazy_lo_may_fail(c, P->left_n))
+    P->lo_bind = lazy_bind_range_end(c, P->left_n);
   else if (P->src_is_range && P->src_range_literal) {
     Buf lb = {0}; emit_int_expr(c, P->left_n, &lb);
     P->tlo = ++g_tmp; emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "sp_int _t%d = %s;\n", P->tlo, lb.p ? lb.p : "0"); free(lb.p);
   }
-  if (P->src_is_range && !P->endless) {
+  if (P->src_is_range && !P->endless && P->src_range_literal && lazy_lo_may_fail(c, P->right))
+    P->hi_bind = lazy_bind_range_end(c, P->right);
+  else if (P->src_is_range && !P->endless) {
     P->thi = ++g_tmp; emit_indent(g_pre, g_indent);
     if (P->src_range_literal) {
       Buf hb = {0}; emit_int_expr(c, P->right, &hb);
@@ -996,10 +1002,18 @@ static const char *lazy_pipe_emit_loop_head(LazyPipeCtx *P) {
   /* the bounds are C ints: a poly endpoint (a lazy block param) unboxes (#3583) */
   if (P->src_is_range && P->lo_bind >= 0) {
     Buf lb = {0}; emit_int_expr(c, P->left_n, &lb);
-    view_unbind(P->lo_bind); P->lo_bind = -1;
     P->tlo = ++g_tmp; emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "sp_int _t%d = %s;\n", P->tlo, lb.p ? lb.p : "0"); free(lb.p);
   }
+  if (P->src_is_range && P->hi_bind >= 0) {
+    Buf hb = {0}; emit_int_expr(c, P->right, &hb);
+    P->thi = ++g_tmp; emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "sp_int _t%d = %s;\n", P->thi, hb.p ? hb.p : "0"); free(hb.p);
+  }
+  /* (view_unbind drops every binding from its slot up: the lower one) */
+  if (P->lo_bind >= 0 || P->hi_bind >= 0)
+    view_unbind(P->lo_bind >= 0 ? P->lo_bind : P->hi_bind);
+  P->lo_bind = P->hi_bind = -1;
   if (P->src_is_range) {
     if (P->src_range_literal) buf_printf(&lo_b, "_t%d", P->tlo);
     else buf_printf(&lo_b, "_t%d.first", P->trange);
@@ -1394,7 +1408,7 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
     .tname = nt_str(nt, id, "name"),
     .count_node = -1, .lazy_src = -1,
     .right = -1, .left_n = -1, .trange = -1,
-    .tn = -1, .tlo = -1, .lo_bind = -1, .thi = -1, .tsrc = -1, .tesrc = -1, .src_bind = -1,
+    .tn = -1, .tlo = -1, .lo_bind = -1, .thi = -1, .hi_bind = -1, .tsrc = -1, .tesrc = -1, .src_bind = -1,
   };
   P.is_first = is_lazy_first(P.tname);
   P.is_toa = is_lazy_force(P.tname);

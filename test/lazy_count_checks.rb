@@ -98,3 +98,14 @@ p la2.each_slice((puts "n"; 2)).lazy.first((puts "c"; 5))
 # zip checks its argument before a later count's check
 begin; (1..3).lazy.zip(5).first(-1); rescue => e; p e.class; end
 begin; (1..3).lazy.zip(5).drop(-1).to_a; rescue => e; p e.class; end
+
+# A range end that may be nil runs before the counts, and is read on the walk
+le = nil
+begin; (1..le).lazy.first(-1); rescue => e; p e.class; end
+lhi = "abc".index(lazy_lo_key)
+begin; (1..lhi).lazy.first((puts "count"; -1)); rescue => e; p e.class; end
+lhi2 = "abc".index("c")
+p (0..lhi2).lazy.map { |x| x + 1 }.first((puts "count2"; 5))
+# a literal receiver runs before the counts
+begin; [(puts :src; 1)].each.lazy.first(-1); rescue => e; p e.class; end
+begin; {k: (puts :src2; 1)}.each_value.lazy.first(-1); rescue => e; p e.class; end

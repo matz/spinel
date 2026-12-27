@@ -3160,8 +3160,9 @@ static int super_module_may_reach(Compiler *c, int m, int r) {
   const NodeTable *nt = c->nt;
   const int *par = nt_parents((NodeTable *)nt);
   static const NodeTable *memo_nt;
+  static NtStamp memo_st;
   static int memo_count = -1, memo_top_mix;
-  if (memo_nt != nt || memo_count != nt->count) {
+  if (memo_nt != nt || memo_count != nt->count || !nt_stamp_holds(nt, memo_st, 0)) {
     memo_top_mix = 0;
     NT_FOREACH_KIND(nt, NK_CallNode, k) {
       const char *cn = nt_str(nt, k, "name");
@@ -3169,7 +3170,7 @@ static int super_module_may_reach(Compiler *c, int m, int r) {
       memo_top_mix = 1;
       break;
     }
-    memo_nt = nt; memo_count = nt->count;
+    memo_nt = nt; memo_st = nt_stamp(nt); memo_count = nt->count;
   }
   if (memo_top_mix) return 1;
   int mc = nt_ref(nt, m, "constant_path");
@@ -3182,6 +3183,32 @@ static int super_module_may_reach(Compiler *c, int m, int r) {
     if (super_lex_scope(c, o) == ms) return 1;
     if (o < 0) return 0;
   }
+}
+/* Does the program mix in or load code from a method, block or lambda: `def mix = Foo.include(Mx)`, a require in a
+   method (also the file it loads)? The load record places such a call nowhere, so a constant an ancestor gains there escapes it. */
+static int super_late_mixin(Compiler *c, const NodeTable *nt, const int *par) {
+  static const NodeTable *memo_nt;
+  static NtStamp memo_st;
+  static int memo_count = -1, memo_v;
+  if (memo_nt == nt && memo_count == nt->count && nt_stamp_holds(nt, memo_st, 0)) return memo_v;
+  static const char *const names[] = { "include", "prepend", "extend", "require", "require_relative", "load",
+                                       "autoload", "class_eval", "module_eval", "instance_eval", "eval", NULL };
+  int v = 0;
+  /* (a file a require in a method loads: its body runs when that method does) */
+  for (int f = 1; f < nt->nfile_roots && !v; f++) v = prog_load_deferred(c, f);
+  if (!v) NT_FOREACH_KIND(nt, NK_CallNode, k) {
+    const char *cn = nt_str(nt, k, "name");
+    int hit = 0;
+    for (int i = 0; cn && names[i] && !hit; i++) hit = sp_streq(cn, names[i]);
+    if (!hit) continue;
+    for (int u = par[k]; u >= 0 && !v; u = par[u]) {
+      NodeKind uk = nt_kind(nt, u);
+      v = uk == NK_DefNode || uk == NK_BlockNode || uk == NK_LambdaNode;
+    }
+    if (v) break;
+  }
+  memo_nt = nt; memo_st = nt_stamp(nt); memo_count = nt->count; memo_v = v;
+  return v;
 }
 /* Do superclass references a (of header h) and b name the same class? The load record answers each where it stands
    (elab_super_refs_same); where it does not know, each is followed through the constants that hold it, and two
@@ -3209,7 +3236,13 @@ static int super_refs_same(Compiler *c, int h, int a, int b) {
      record that knows they differ wins: the header raises at run time. Where the record does not know, the chain
      alone does not tell (it does not see a constant an ancestor of the body holds, `include Z if c`): the texts
      decide, as they did before) */
-  if (named && same == 1) return 1;
+  if (named && same == 1) {
+    /* (where code a method runs may give a body's ancestors a constant of that name, the record may not know: the
+       texts decide, as they did before) */
+    if (!super_late_mixin(c, c->nt, nt_parents((NodeTable *)c->nt))) return 1;
+    const char *ka = key_name(c, a), *kb = key_name(c, b);
+    return ka && kb && sp_streq(ka, kb);
+  }
   /* (where a module of either name exists, the reference may be that module: CRuby raises a different error, which
      this does not model) */
   if (same == 0) {

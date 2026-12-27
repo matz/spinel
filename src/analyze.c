@@ -24957,6 +24957,8 @@ typedef struct {
   char *esc;           /* [node] a read some binding hands to a box no edge follows */
   int gave_up;         /* a value walk gave up (a cycle): nothing moves */
   ANameIndex ivix;     /* an ivar name: its slot's group (v), sorted by name */
+  ANameIndex lvix;     /* a local's name: its slot (v, -1 once dropped), of those the pass could move at the first drop */
+  int lvix_built;
   int ivset_any;       /* an ivar is written by a name computed at run time */
   int query;           /* built for bw_sites_held_typed (bw_graph_build) */
 } BwGraph;
@@ -25034,12 +25036,22 @@ static int bw_local_node_id(BwGraph *g, int id) {
   LocalVar *lv = scope_local(sc, n);
   return lv ? bw_local_id(g, lv) : -2;
 }
-/* Keeps every scope's local named `n` typed */
+/* Keeps every scope's local named `n` typed. A slot dropped stays so: each
+   name is dropped once, however many reads name it */
 static void bw_drop_locals_named(BwGraph *g, const char *n) {
   if (!n) return;
-  for (int i = 0; i < g->c->nscopes; i++)
-    for (int k = 0; k < g->c->scopes[i].nlocals; k++)
-      if (g->c->scopes[i].locals[k].name && sp_streq(g->c->scopes[i].locals[k].name, n)) g->in[g->loff[i] + k] = 0;
+  ANameIndex *x = &g->lvix;
+  if (!g->lvix_built) {
+    g->lvix_built = 1;
+    for (int i = 0; i < g->c->nscopes; i++)
+      for (int k = 0; k < g->c->scopes[i].nlocals; k++)
+        if (g->in[g->loff[i] + k] && g->c->scopes[i].locals[k].name) ani_add(x, g->c->scopes[i].locals[k].name, g->loff[i] + k);
+    ani_sort(x);
+  }
+  for (int q = ani_first(x, n); q < x->n && x->e[q].v >= 0 && sp_streq(x->e[q].name, n); q++) {
+    g->in[x->e[q].v] = 0;
+    x->e[q].v = -1;
+  }
 }
 /* Keeps every parameter of the method scope `mi` typed */
 static void bw_drop_params(BwGraph *g, int mi) {
@@ -26522,6 +26534,7 @@ static void bw_graph_deny(BwGraph *g, const int *probe, int np, char *probe_ok) 
 static void bw_graph_free(BwGraph *g) {
   free(g->in); free(g->e); free(g->loff); free(g->ioff); free(g->modeled); free(g->gid); free(g->gpoly); free(g->esc);
   ani_free(&g->ivix);
+  ani_free(&g->lvix);
 }
 
 /* The re-narrow's question (an_phase_infer_fixpoint): may each of the ns

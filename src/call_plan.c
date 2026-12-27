@@ -39201,17 +39201,69 @@ CplanNilEq cplan_boxed_nil_equality(Compiler *c, int id, int eq) {
   return CNE_BUILTIN;
 }
 
+/* Does a class below cls define name itself? */
+static int descendant_defines(Compiler *c, int id, int cls, const char *name) {
+  int nd = 0;
+  const int *ds = comp_descendants(c, cls, &nd);
+  for (int q = 0; q < nd; q++)
+    if (call_target(c, id, ds[q], name, CT_OWN, NULL) >= 0) return 1;
+  return 0;
+}
+
 /* A superclass's self != x may depend on a subclass's ==. Derive
    inequality dynamically only when no explicit != takes precedence. */
 static int descendant_eq_only(Compiler *c, int id, int cls) {
-  int nd = 0, found = 0;
+  return descendant_defines(c, id, cls, "==") && !descendant_defines(c, id, cls, "!=");
+}
+
+/* Does the run time's == table hand any operand to method eq? It has no
+   function for one that yields, and answers false for an operand that a
+   typed parameter (an RBS signature's) does not take. */
+static int eq_table_takes_any(Compiler *c, int eq) {
+  Scope *m = &c->scopes[eq];
+  if (m->yields) return 0;
+  LocalVar *v = m->nparams >= 1 && m->rest_idx != 0 ? scope_local(m, m->pnames[0]) : NULL;
+  return !v || v->type == TY_POLY || v->type == TY_UNKNOWN;
+}
+
+/* Does a class below cls answer == with another method than eq, cls's (its
+   own, an alias, a module's)? *any: the table hands each of them any operand. */
+static int eq_differs_below(Compiler *c, int id, int cls, int eq, int *any) {
+  int nd = 0, differs = 0;
   const int *ds = comp_descendants(c, cls, &nd);
-  for (int q = 0; q < nd && !found; q++)
-    found = call_target(c, id, ds[q], "==", CT_OWN, NULL) >= 0;
-  if (!found) return 0;
-  for (int q = 0; q < nd; q++)
-    if (call_target(c, id, ds[q], "!=", CT_OWN, NULL) >= 0) return 0;
-  return 1;
+  *any = eq_table_takes_any(c, eq);
+  for (int q = 0; q < nd; q++) {
+    int mi = call_target(c, id, ds[q], "==", 0, NULL);
+    if (mi == eq) continue;
+    differs = 1;
+    if (mi >= 0 && !eq_table_takes_any(c, mi)) *any = 0;
+  }
+  return differs;
+}
+
+/* A != without a definition negates the truth of its receiver's == (eq, as
+   cls has it). p says how the emitter asks it: mi, a call of eq by name with
+   the operand boxed; boxed alone, the run time's compare, which takes any
+   answer and finds a != below cls; neither, the dispatch by class, whose C
+   value it negates, so every == that may run has to answer a boolean. A call
+   that fits none of them stays as it was. */
+static void ne_by_eq(Compiler *c, int id, int cls, int eq, int boxed_result, CplanObjectEq *p) {
+  Scope *m = &c->scopes[eq];
+  TyKind ret = repr_method_ret_ty(m);
+  int any, differs = eq_differs_below(c, id, cls, eq, &any);
+  if (!boxed_result) {
+    if (p->boxed && !differs && any && (ret == TY_BOOL || ret == TY_POLY) && m->nparams == 1 && m->rest_idx < 0 &&
+        m->kwrest_idx < 0 && !callee_declares_kwargs(c, m) && !m->blk_param) return;
+    if (dispatch_ret_over(c, cls, "==", 0, eq, ret, -1) == TY_BOOL) {
+      p->boxed = 0;
+      p->mi = -1;
+      return;
+    }
+  }
+  if (any) {
+    p->boxed = 1;
+    p->mi = -1;
+  }
 }
 
 CplanObjectEq cplan_object_equality(Compiler *c, int id, TyKind rt, const char *name,
@@ -39238,6 +39290,7 @@ CplanObjectEq cplan_object_equality(Compiler *c, int id, TyKind rt, const char *
     if (ne && !value && p.mi < 0 && eq < 0)
       p.boxed = boxed_result || descendant_eq_only(c, id, cls);
   }
+  if (ne && eq >= 0 && (p.boxed || p.mi < 0)) ne_by_eq(c, id, cls, eq, boxed_result, &p);
   if (p.mi >= 0) p.def_class = ml.def_class;
   return p;
 }

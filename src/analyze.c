@@ -13674,6 +13674,10 @@ static int desugar_builtin_method_obj(Compiler *c) {
                   p.rt == TY_FLOAT_RANGE || p.rt == TY_COMPLEX || p.rt == TY_RATIONAL || p.rt == TY_NIL ||
                   (g_promote_mode && (p.rt == TY_INT || p.rt == TY_BIGINT)) ||
                   (p.rt == TY_EXCEPTION && is_gated_exception_accessor(p.sym)) ||
+                  /* (an exception typed by now, a block's `e`: a name nothing answers is boxed all the same, so the
+                     capture raises its NameError as it does where `e` was not typed yet) */
+                  (p.rt == TY_EXCEPTION && !builtin_method_known_any(p.sym) && !an_user_defines_method(c, p.sym) &&
+                   bam_poly_may_lack(c, p.sym, 0)) ||
                   (!imcap && !bsm && bam_bound_to_other(c, id, p.rt, 0));
     int split = bam_split_poly_versions(c, id, recv, p.sym, p.rt);
     if (split < 0) continue;

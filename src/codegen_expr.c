@@ -7122,7 +7122,8 @@ static int emit_range_literal(Compiler *c, int id, Buf *b, const NodeTable *nt) 
   }
   /* ends decided at run time (`a[0]..a[1]` over a mixed Array) */
   if (r.kind == RK_BOXED || r.range == TY_STRING) {
-    emit_range_boxed_ends(c, r.kind == RK_BOXED ? "sp_range_new_box" : "sp_srange_new_box", left, right, excl, b);
+    emit_range_boxed_ends(c, r.kind != RK_BOXED ? "sp_srange_new_box" : range_rat_walk(c, id) ? "sp_range_walk_box" : "sp_range_new_box",
+                          left, right, excl, b);
     return 1;
   }
   /* (1.0..3.0): the distinct float range, endpoints kept as sp_float.

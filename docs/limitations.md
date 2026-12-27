@@ -1325,8 +1325,8 @@ Float Range, Strings a String Range, Symbols a Range of Symbols, and ends that
 cannot be compared CRuby's ArgumentError. Such a Range is a boxed value, so
 its methods dispatch at run time. Under `--int-overflow=promote`, where every
 Integer is boxed, a Range of boxed ends is an Integer Range only where both
-ends are shown to be Integers (literals, arithmetic of such, a variable or a
-parameter that is given nothing else), and picks its kind from their values
+ends are shown to be Integers (literals, arithmetic of such, a variable, a
+parameter or a call that is given or answers nothing else), and picks its kind from their values
 otherwise, as above. A Range with a Bignum end decided at run time raises
 NotImplementedError. A literal
 Range of Symbols (`:a..:e`) is such a boxed Range too.

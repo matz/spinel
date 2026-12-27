@@ -16681,8 +16681,8 @@ static int range_end_reads_poly_elem_d(Compiler *c, int n, int depth) {
 static int range_end_reads_poly_elem(Compiler *c, int n) { return range_end_reads_poly_elem_d(c, n, 0); }
 
 /* Is a boxed Range end shown to be an Integer (or nil), which --int-overflow=promote boxes because it may grow? An
-   Integer literal, a typed Integer, an operator over such operands, a parameter or an instance variable whose class
-   facts are Integer's alone, and a local each of whose writes stores one. A local met again within its own writes
+   Integer literal, a typed Integer, an operator over such operands, a parameter, an instance variable or the answer of
+   a call whose class facts are Integer's alone, and a local each of whose writes stores one. A local met again within its own writes
    (`i = i + 1`) is what the others make it. */
 typedef struct { const char *vn[16]; Scope *sc[16]; int n; } RangeEndInts;
 static int range_end_integer_d(Compiler *c, int n, RangeEndInts *in);
@@ -16753,6 +16753,7 @@ static int range_end_integer_d(Compiler *c, int n, RangeEndInts *in) {
   }
   default: break;
   }
+  if (range_end_fact_integer(cls_fact_node(c, n))) return 1;
   if (range_end_asking) return 0;
   range_end_asking = 1;
   TyKind t = infer_type(c, n);

@@ -65729,7 +65729,11 @@ static int scg_held_nowhere(Compiler *c, const NodeTable *nt, const int *parent,
 }
 
 static int scg_stmts_define(const NodeTable *nt, int body, const char *cname, int depth, ANameHash *out);
+/* (or a path written elsewhere, `B::X = 1`: scg_note_path_writes) */
 static int scg_body_defines(const NodeTable *nt, int cls, const char *cname) {
+  const char *out = nt_str(nt, cls, "scg_paths"), *at = out ? strstr(out, cname) : NULL;
+  for (size_t l = strlen(cname); at; at = strstr(at + 1, cname))
+    if ((at == out || at[-1] == ' ') && (at[l] == ' ' || !at[l])) return 1;
   return scg_stmts_define(nt, class_def_body(nt, cls), cname, 0, NULL);
 }
 static int scg_stmts_define(const NodeTable *nt, int body, const char *cname, int depth, ANameHash *out) {
@@ -66514,9 +66518,37 @@ static int scg_mixed_outside(const NodeTable *nt, const int *parent, const ScgQu
   return scg_mixed_outside(nt, parent, q, f, scg_qual_super(nt, parent, q, g), seen);
 }
 
-static void scg_facts_build(const NodeTable *nt, const int *parent, int n0, ScgQual *q, ScgFacts *f) {
+/* The constants a path writes from outside a body (`B::X = 1`): the class or module's own like the ones its bodies
+   define, noted on one of its bodies. When the write runs is not known, so each stays a name the run may set
+   (ScgFacts.touched). */
+static void scg_note_path_writes(NodeTable *nt, const int *parent, int n0, ScgQual *q, ScgFacts *f) {
+  NT_FOREACH_KIND(nt, NK_ConstantPathWriteNode, id) {
+    if (id >= n0) break;
+    int t = nt_ref(nt, id, "target"), par = t >= 0 ? nt_ref(nt, t, "parent") : -1;
+    const char *x = par >= 0 ? nt_str(nt, t, "name") : NULL;
+    if (!x || !nt_is_const_ref_kind(nt_kind(nt, par))) continue;
+    int g = scg_qual_resolve(nt, parent, q, inh_scope_of(nt, parent, id), par);
+    if (g < 0) continue;
+    char key[32];
+    snprintf(key, sizeof key, "%d", g);
+    if (scg_pair_get(&q->def, key, x)) continue;
+    int m = q->head[g];
+    const char *was = nt_str(nt, m, "scg_paths"), *seg = scg_const_name(nt, nt_ref(nt, m, "constant_path"));
+    size_t cap = (was ? strlen(was) : 0) + strlen(x) + 2;
+    char *all = sp_xmalloc(cap);
+    snprintf(all, cap, "%s%s%s", was ? was : "", was ? " " : "", x);
+    nt_node_set_str(nt, m, "scg_paths", all);
+    free(all);
+    scg_lists_add(&f->ix.defs, x, m);
+    if (seg) scg_pair_put(&f->ix.seg_def, seg, x, 1);
+    scg_pair_put(&q->def, key, x, m + 1);
+  }
+}
+
+static void scg_facts_build(NodeTable *nt, const int *parent, int n0, ScgQual *q, ScgFacts *f) {
   f->built = 1;
   scg_index_build(nt, parent, n0, q, f);
+  scg_note_path_writes(nt, parent, n0, q, f);
   f->mixed = sp_xcalloc((size_t)(q->names.n > 0 ? q->names.n : 1), 1);
   for (int id = 0; id < n0; id++) {
     NodeKind wk = nt_kind(nt, id);

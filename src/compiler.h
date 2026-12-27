@@ -677,6 +677,9 @@ typedef struct {
   /* nothing reads the method's value (an_unread_returns): compiled as a
      void C function whatever its body answers (method_is_void) */
   unsigned char ret_unread;
+  /* no code holds the method's value, though its C may answer it (a method
+     named as a core one, `take`): ret_unread's looser half */
+  unsigned char ret_unheld;
   enum { ENTRY_NONE, ENTRY_DISPATCH, ENTRY_TABLE, ENTRY_NAMED } entry;
   int version_n, main_n;
   unsigned char cand_bound; /* a call on a poly receiver bound its arguments
@@ -896,6 +899,8 @@ typedef struct {
   int ret_rbs_box_held; /* a box reached that container seed while the
                           fixpoint ran and the seed held: the settled types
                           decide (ret_seed_holds, an_settle_seed_boxes) */
+  unsigned char ret_rbs_void; /* declared `void`: the value is inferred, and
+                                 nobody is to use it (param_answered) */
   unsigned char ret_rbs_cont; /* a container return seed (RBS_CONT_HASH, a
                           Hash; RBS_CONT_ARRAY, an Array) gave way to the box
                           the body answers (ret_seed_holds): the slot stays

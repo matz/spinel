@@ -2055,13 +2055,16 @@ static int elab_req_before(Compiler *c, const LoadRecord *r, int ea, int eb) {
 /* Is `eb`'s file, which no load places, run only by loads that stand in the
    main region after `ea`? A load in a method body runs no earlier than the
    method's def (`def start = require "jobs"`, the def after `ea`), so `ea`
-   runs before every statement of the file. */
+   runs before every statement of the file. Not a statement of a BEGIN or an
+   END block, which runs at another time than its place (as elab_req_before). */
 static int elab_loaded_after(Compiler *c, const LoadRecord *r, int ea, int eb) {
   int fb = r->st[eb].file, nr = nt_nroots(c->nt);
   if (fb <= 0 || fb >= nr || r->st[ea].region != 0 || r->st[eb].region == 0) return 0;
   elab_req_cache_ensure(c, r);
   int first = g_req_cache.first_site[fb];
-  return first >= 0 && first != INT_MAX && ea < first;
+  if (first < 0 || first == INT_MAX || ea >= first) return 0;
+  const int *par = comp_parent_map(c);
+  return !elab_in_pre_or_post_exec(c->nt, par, r->st[ea].node) && !elab_in_pre_or_post_exec(c->nt, par, r->st[eb].node);
 }
 
 /* The record's order of two nodes: by the points of their statements

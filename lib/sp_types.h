@@ -513,8 +513,10 @@ struct sp_String_s {
    The header is the GC's contract for an object it never allocated: it
    links to itself, which no list's header does (sp_gc_hdr_is_static), so
    the verify registry accepts it (sp_gc_obj_registered); `old` keeps a
-   minor mark off it, and a major one stamps it and stops, since it has no
-   scan; `pinned` keeps it off the sticky remembered set; `frozen` is the
+   minor mark off it, and a major one returns on the self link without
+   stamping it, so a forked child's full cycle does not copy its page (the
+   liveness tests read a static header as live: sp_ivt_key_live, the pinned
+   compaction in sp_ivt_mark, live() in sp_cext.c); `pinned` keeps it off the sticky remembered set; `frozen` is the
    String's frozen bit (sp_String_is_frozen); a size of 0 counts nothing to
    the live bytes. No sweep reaches it, since no list holds it, and it
    holds nothing collectable, so a store of it needs no barrier

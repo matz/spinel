@@ -1177,7 +1177,7 @@ void emit_walk_ensure_open(Compiler *c, int eid, Buf *b, int indent);
 EnsureCtx emit_walk_ensure_cleanup(int eid, Buf *b, int indent);
 void emit_walk_ensure_finish(Compiler *c, const EnsureCtx *completed, Buf *b, int indent);
 typedef struct { int eid; CgLoopState loop; } PolyWalkRegion;
-PolyWalkRegion emit_poly_walk_open(Compiler *c, Buf *b, int indent);
+PolyWalkRegion emit_poly_walk_open(Compiler *c, int recv, Buf *b, int indent);
 void emit_poly_walk_close(Compiler *c, const PolyWalkRegion *r, int walk, Buf *b, int indent);
 void emit_ensure_exit(Compiler *c, const EnsureCtx *completed, Buf *b, int indent);
 void emit_loop_unwind(Buf *b);
@@ -3044,6 +3044,14 @@ int poly_splat_keyed(const char *name);
 int an_yield_site_builtin_answer(Compiler *c, int id, TyKind kind, TyKind *out);
 int an_bop_facts(Compiler *c, const struct BuiltinOp *op, int id);
 const struct BuiltinOp *an_bop_row_for_kind(Compiler *c, int id, TyKind rt);
+#ifndef POLY_ROW_KINDS
+#define POLY_ROW_KINDS
+/* A builtin kind a boxed value answers its own rows for: the class CRuby counts its arguments by, and the run-time
+   test of the box (the temp, up to three times) */
+typedef struct { TyKind kind; const char *cls, *test; } PolyRowKind;
+extern const PolyRowKind poly_row_kinds[];   /* ended by a NULL cls */
+int poly_kind_answers(Compiler *c, const PolyRowKind *p, const char *name);
+#endif
 const struct BuiltinOp *poly_kind_row(Compiler *c, TyKind k, const char *name, int argc, int has_block);   /* analyze_infer.c */
 TyKind reduce_empty_seed_kind(Compiler *c, int id);   /* analyze_infer_recv.c: an empty `[]` reduce seed's Array kind */
 int an_user_defines_method(Compiler *c, const char *name);
@@ -3374,6 +3382,7 @@ int view_depth(void);
 int view_depth_beside(const Compiler *c, int id);
 /* node `id`'s type with no view open, asked without recording it (codegen_util.c) */
 TyKind cg_natural_type(Compiler *c, int id);
+TyKind cg_arm_type(Compiler *c, int id);
 ViewMark view_mark(void);
 /* The arm context a poly dispatch's builtin arm re-enters the call under,
    pushed and popped like a view (view_push_arm / view_pop) and put back by

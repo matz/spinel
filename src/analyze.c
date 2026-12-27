@@ -6637,9 +6637,24 @@ static int method_name_taken(const Compiler *c, const char *name) {
       if (c->classes[k].alias_new[i] && sp_streq(c->classes[k].alias_new[i], name)) return 1;
   return 0;
 }
+/* Does argument list args pass at least one argument whatever its splats hold? */
+static int args_surely_some(const NodeTable *nt, int args) {
+  int n = 0;
+  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &n) : NULL;
+  for (int i = 0; i < n; i++) {
+    NodeKind k = nt_kind(nt, av[i]);
+    if (k == NK_SplatNode || k == NK_BlockArgumentNode || k == NK_ForwardingArgumentsNode) continue;
+    if (k != NK_KeywordHashNode) return 1;
+    int en = 0;
+    const int *el = nt_arr(nt, av[i], "elements", &en);
+    for (int j = 0; j < en; j++) if (nt_kind(nt, el[j]) == NK_AssocNode) return 1;
+  }
+  return 0;
+}
 /* A super in Struct class ci's own each or each_pair, written as Struct's method. A bare one (or `super()`) that hands
    on the caller's block runs the iterator in place; one with a block of its own (or a `&` argument) calls it with that
-   block and its arguments, of which it takes none, under a name of its own. */
+   block and its arguments, of which it takes none, under a name of its own. One that hands on arguments and no block of
+   its own gives them first to a method that takes none and does nothing, whose call checks their count. */
 static void struct_iter_super_rewrite(Compiler *c, int ci, const char *name) {
   NodeTable *nt = (NodeTable *)c->nt;
   int mi = call_target(c, -1, ci, name, CT_OWN, NULL);
@@ -6653,10 +6668,12 @@ static void struct_iter_super_rewrite(Compiler *c, int ci, const char *name) {
     if (dn >= 0 && nt_str(nt, dn, "synth")) break;
     return;
   }
-  char own[64];   /* (define_method and alias_method can write any name: one the program has not) */
+  char own[64], chk[64];   /* (define_method and alias_method can write any name: ones the program has not) */
   snprintf(own, sizeof own, "__struct %s", name);
   for (int i = 1; method_name_taken(c, own); i++) snprintf(own, sizeof own, "__struct %s %d", name, i);
-  int nids = 0, root = c->scopes[mi].body, made = 0;
+  snprintf(chk, sizeof chk, "__struct %s takes", name);
+  for (int i = 1; method_name_taken(c, chk); i++) snprintf(chk, sizeof chk, "__struct %s takes %d", name, i);
+  int nids = 0, root = c->scopes[mi].body, made = 0, checked = 0;
   int *ids = nt_subtree_ids(nt, &root, 1, &nids);
   for (int q = 0; q < nids; q++) {
     int id = ids[q];
@@ -6679,17 +6696,38 @@ static void struct_iter_super_rewrite(Compiler *c, int ci, const char *name) {
       made = 1;
       continue;
     }
-    if (k == NK_SuperNode) { int an = 0; nt_call_args(nt, id, &an); if (an) continue; }
-    int ifn = struct_iter_body(c, ci, name);
+    int first = nt->count, sc = id < c->node_cap ? c->nscope[id] : mi, an = 0, args = nt_ref(nt, id, "arguments");
+    if (k == NK_ForwardingSuperNode) {
+      args = c->scopes[mi].nparams > 0 ? super_zsuper_args(c, id, &c->scopes[mi], NULL, 1) : -1;
+      if (args < 0 && c->scopes[mi].nparams > 0) continue;
+    }
+    if (args >= 0) nt_arr(nt, args, "arguments", &an);
+    int st[2], ns = 0, raises = 0;
+    if (an) {
+      raises = args_surely_some(nt, args);
+      st[ns++] = ast_call(nt, nt_new_node(nt, "SelfNode"), chk, args);
+      checked = 1;
+    }
+    comp_stamp_new_scope(c, first, sc);
+    /* (no iterator after a check that always raises: its to_enum would name a method that needs an argument) */
+    int ifn = raises ? nt_new_node(nt, "SelfNode") : struct_iter_body(c, ci, name);
+    st[ns++] = ifn;
     nt_put_kind(nt, id, NK_ParenthesesNode);
-    nt_node_set_ref(nt, id, "body", ast_stmts(nt, &ifn, 1));
+    nt_node_set_ref(nt, id, "body", ast_stmts(nt, st, ns));
     nt_node_set_ref(nt, id, "arguments", -1);
     comp_grow_node_arrays(c);
-    c->scopes[mi].yields = 1;
+    if (!raises) c->scopes[mi].yields = 1;
     comp_touch_scope(mi);
-    walk_scope(c, ifn, mi, ci);
+    for (int i = 0; i < ns; i++) walk_scope(c, st[i], mi, ci);
   }
   free(ids);
+  if (checked) {
+    int none = nt_new_node(nt, "NilNode"), cd = nt_new_node(nt, "DefNode");
+    nt_node_set_str(nt, cd, "name", chk);
+    nt_node_set_str(nt, cd, "synth", "struct");
+    nt_node_set_ref(nt, cd, "body", ast_stmts(nt, &none, 1));
+    synth_def_scope(c, ci, chk, cd, 0);
+  }
   if (!made) return;
   int ifn = struct_iter_body(c, ci, name), def = nt_new_node(nt, "DefNode");
   nt_node_set_str(nt, def, "name", own);
@@ -16448,11 +16486,13 @@ static int desugar_kernel_recv(Compiler *c) {
     if (!rn) continue;
     const char *mn = nt_str(nt, id, "name");
     if (!mn) continue;
-    /* `Process.fork` is the same function as `Kernel#fork` (CRuby defines
-       both from rb_f_fork), so it is Kernel's bare call too */
+    /* `Process.fork`, `exit`, `exit!` and `abort` are the same functions as
+       Kernel's (CRuby defines both from rb_f_fork / rb_f_exit / rb_f_exit_bang
+       / rb_f_abort), so they are Kernel's bare calls too */
     int kernel_fn = sp_streq(rn, "Kernel") && is_kernel_module_function(mn);
-    int process_fork = sp_streq(rn, "Process") && sp_streq(mn, "fork");
-    if ((!kernel_fn && !process_fork) || cplan_const_user(c, id, recv, 1).mi >= 0) continue;
+    int process_fn = sp_streq(rn, "Process") &&
+                     (sp_streq(mn, "fork") || sp_streq(mn, "exit") || sp_streq(mn, "exit!") || sp_streq(mn, "abort"));
+    if ((!kernel_fn && !process_fn) || cplan_const_user(c, id, recv, 1).mi >= 0) continue;
     /* not a respond_to? probe (desugar_respond_to_probe), whose receiver is
        the asking call's own node: blanked here, `Kernel.respond_to?(:puts)`
        asked it of nil */
@@ -27958,8 +27998,10 @@ static const char *ur_super_name(Compiler *c, const int *par, const int *body_sc
    builtin is handed it, so only code that names the method runs it, whose
    reads an_unread_returns sees. (That walk misses the class an exception's
    `receiver` answers, so a name a builtin does call back,
-   ic_core_callback, keeps its value all the same.) */
-static int ur_voidable(Compiler *c, const Scope *s) {
+   ic_core_callback, keeps its value all the same.)
+   `held` asks less: may no code hold the value, whatever its C is? Then a
+   core method's name reads it only where a builtin does call that name back. */
+static int ur_voidable(Compiler *c, const Scope *s, int held) {
   const NodeTable *nt = c->nt;
   if (!s->name || s->def_node < 0 || nt_kind(nt, s->def_node) != NK_DefNode) return 0;
   char how = 0; int a = 0, k = 0; unsigned pass = 0;
@@ -27968,7 +28010,7 @@ static int ur_voidable(Compiler *c, const Scope *s) {
     return 0;
   const ClassInfo *ci = s->class_id >= 0 && s->class_id < c->nclasses ? &c->classes[s->class_id] : NULL;
   if (core_method_name_any(s->name) &&
-      !(s->is_cmethod && ci && ci->no_class_value && !ic_core_callback(s->name, 0) && !ic_core_callback(s->name, 1)))
+      !((held || (s->is_cmethod && ci && ci->no_class_value)) && !ic_core_callback(s->name, 0) && !ic_core_callback(s->name, 1)))
     return 0;
   if (ci && ((ci->name && builtin_class_id(ci->name) != 0) || class_builtin_parent(c, s->class_id) != -116 ||
              (!s->is_cmethod && comp_class_is_module(c, ci))))
@@ -28144,7 +28186,9 @@ static void ur_follow(UrReads *r, int s) {
    name such as to_s or each, an operator, a setter, a callback of a
    builtin, ur_read_implied). A program that names methods by computed
    names or loads a C extension reads every method. A method this cannot
-   make void (ur_voidable) keeps its value, so it counts as read. */
+   make void (ur_voidable) keeps its value, so it counts as read; ahead of
+   those that only the C keeps, what is unread so far is a value no code
+   holds (Scope.ret_unheld). */
 static void an_unread_returns(Compiler *c) {
   const NodeTable *nt = c->nt;
   /* (ur_read_implied reads the implied calls of the reach compute_reachable
@@ -28226,20 +28270,25 @@ static void an_unread_returns(Compiler *c) {
     for (int ki = 0; ki < 3; ki++) NT_FOREACH_KIND(nt, cwk[ki], id) ur_read_name(&r, nt_str(nt, id, "name")); }
   for (int i = 0; i < nrc; i++)
     ur_read_call(&r, rc[i], nt_kind(nt, rc[i]) == NK_CallNode ? nt_str(nt, rc[i], "name") : ur_super_name(c, par, body_scope, rc[i]));
-  for (int s = 1; s < ns; s++) {
-    const Scope *sc = &c->scopes[s];
-    if (!sc->name || sc->def_node < 0) continue;
-    /* (an initialize answers nothing, method_is_void, unless a super reads
-       it, Scope.init_value: the calls it ends in are not read through it) */
-    int quiet_init = scope_is_initialize(sc) && !sc->init_value;
-    if (an_name_run_spelled(c, sc->name) || an_name_run_spelled(c, nt_str(nt, sc->def_node, "name")) ||
-        (sc->shadow_user && an_name_run_spelled(c, sc->shadow_user)) ||
-        (!quiet_init && (!ur_voidable(c, sc) || oa_entered_unseen(sc) || bw_entered_unseen(sc))))
-      ur_read_method(&r, s);
+  for (int held = 1; held >= 0; held--) {
+    for (int s = 1; s < ns; s++) {
+      const Scope *sc = &c->scopes[s];
+      if (!sc->name || sc->def_node < 0) continue;
+      /* (an initialize answers nothing, method_is_void, unless a super reads
+         it, Scope.init_value: the calls it ends in are not read through it) */
+      int quiet_init = scope_is_initialize(sc) && !sc->init_value;
+      if (an_name_run_spelled(c, sc->name) || an_name_run_spelled(c, nt_str(nt, sc->def_node, "name")) ||
+          (sc->shadow_user && an_name_run_spelled(c, sc->shadow_user)) ||
+          (!quiet_init && (!ur_voidable(c, sc, held) || oa_entered_unseen(sc) || bw_entered_unseen(sc))))
+        ur_read_method(&r, s);
+    }
+    while (r.ntodo > 0) ur_follow(&r, r.todo[--r.ntodo]);
+    for (int s = 1; s < ns; s++) {
+      if (!c->scopes[s].name || c->scopes[s].def_node < 0 || r.m_read[s]) continue;
+      if (held) c->scopes[s].ret_unheld = 1;
+      else c->scopes[s].ret_unread = 1;
+    }
   }
-  while (r.ntodo > 0) ur_follow(&r, r.todo[--r.ntodo]);
-  for (int s = 1; s < ns; s++)
-    if (c->scopes[s].name && c->scopes[s].def_node >= 0 && !r.m_read[s]) c->scopes[s].ret_unread = 1;
   anh_free(&r.names);
   free(named); free(r.m_read); free(r.todo); free(tl); free(rc); free(body_scope);
   free(byc); free(byd); free(opn); free(open); free(r.rel); free(r.rlist);
@@ -43388,10 +43437,11 @@ static int mark_nullable_params_of_new(Compiler *c, int id, int mi) {
 /* A bare `super` hands each parameter of the method on as the argument of
    the parent's matching one, so a parameter that can hold nil (`b = nil`)
    makes the parent's Integer or Float slot hold its nil too, as the same
-   call spelled `super(a, b)` does through mark_nullable_params_of_call. */
+   call spelled `super(a, b)` does through mark_nullable_params_of_call. So
+   does one only ever given nil, which is boxed by now (nil_only). */
 static int zsuper_param_nilable(Scope *s, int idx) {
   LocalVar *src = idx >= 0 && s->pnames[idx] ? scope_local(s, s->pnames[idx]) : NULL;
-  return src && src->nullable_int;
+  return src && (src->nullable_int || src->nil_only);
 }
 static int mark_nullable_params_of_zsuper(Compiler *c, int id, int mi) {
   Scope *s = comp_scope_of(c, id), *m = &c->scopes[mi];
@@ -67451,6 +67501,18 @@ static void reconcile_hash_store_calls(Compiler *c) {
       nt_node_set_str((NodeTable *)c->nt, sid, "name", "[]=");
       if (sdrop) nt_node_set_ref((NodeTable *)c->nt, sid, "block", -1);
     }
+  }
+  /* The other way round: a receiver typed a Hash in an early round had its
+     `store` renamed there, and a later round boxed it. Under the name []= a
+     Struct, an OpenStruct or a Thread took the store, where it has no
+     `store`: the call takes back the name it was written with. */
+  NT_FOREACH_KIND(c->nt, NK_CallNode, sid) {
+    const char *wn = nt_str(c->nt, sid, "written_name");
+    int src = nt_ref(c->nt, sid, "receiver"), sac = 0;
+    if (!wn || !sp_streq(wn, "store") || !is_index_assign(nt_str(c->nt, sid, "name")) || src < 0 ||
+        cplan_builtin_call(c, sid) || comp_ntype(c, src) != TY_POLY) continue;
+    const int *sav = nt_call_args(c->nt, sid, &sac);
+    if (sac == 2 && !nt_argv_has_splat(c->nt, sav, sac)) nt_node_set_str((NodeTable *)c->nt, sid, "name", "store");
   }
 }
 

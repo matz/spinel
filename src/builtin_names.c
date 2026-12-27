@@ -4070,6 +4070,7 @@ static const struct { const char *name; int min; const char *expected; } kernel_
   {"Integer", 1, "1..2"}, {"Float", 1, "1"}, {"String", 1, "1"}, {"Array", 1, "1"}, {"Hash", 1, "1"},
   {"Rational", 1, "1..2"}, {"Complex", 1, "1..2"}, {"throw", 1, "1..2"}, {"open", 1, "1..3"},
   {"trap", 1, "1..2"}, {"test", 2, "2..3"}, {"eval", 1, "1..4"},
+  {"exit", 0, "0..1"}, {"exit!", 0, "0..1"}, {"abort", 0, "0..1"}, {"fork", 0, "0"},
 };
 const char *kernel_fn_too_few(const char *m, int argc) {
   for (size_t i = 0; m && i < sizeof kernel_fn_counts / sizeof kernel_fn_counts[0]; i++)

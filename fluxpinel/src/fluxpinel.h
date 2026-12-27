@@ -175,7 +175,7 @@ typedef struct FxClass {
   int tmpname;                      /* anon, and set_temporary_name or a constant of an
                                        anonymous module gave it the name */
   int name_walk;                    /* the fx_name_nested walk that renamed it last */
-  const char *mask_key;             /* a class of the program's key of a
+  char mask_key[24];                /* a class of the program's key of a
                                        Thread.handle_interrupt mask (fx_class_key) */
   const char **old_names;           /* the names it had before name, which an exception
                                        built under one carries (fx_class_named_any) */

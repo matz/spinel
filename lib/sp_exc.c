@@ -2431,6 +2431,7 @@ void sp_exc_print_uncaught(const char *cls, const char *msg, sp_StrArray *bt) {
    so the caller's report stands and the process dies as before. */
 static void sp_raise_from_fault(const char *cls, const char *msg) {
   if (sp_exc_top <= 0) return;   /* nothing armed: let the handler report */
+  sp_ivtbl_tables_abandon();
   sp_exc_msg[sp_exc_top-1] = msg;
   sp_exc_cls[sp_exc_top-1] = cls;
   sp_exc_obj[sp_exc_top-1] = NULL;
@@ -2591,6 +2592,7 @@ SP_NORETURN SP_COLD void sp_raise_cls(const char *cls, const char *msg) {
   /* a raise leaves any region a signal may be raised in at once (#9222):
      what follows allocates */
   sp_sig_async_ok = 0;
+  sp_ivtbl_tables_abandon();
   /* Launder the message into a String object and root the copy before anything
      below allocates. `msg` is the caller's own pointer and comes in one of two
      shapes, neither of which survives a collection here. A raiser that formats

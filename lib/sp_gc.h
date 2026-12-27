@@ -785,6 +785,11 @@ void sp_oom_die(void);
 void *sp_ivtbl_get(const void *obj);
 /* the lock of the tables' contents: around every read and write of a table (lib/sp_gc.c) */
 void sp_ivtbl_tables_lock(void);
+#ifdef SP_THREADS
+void sp_ivtbl_tables_abandon(void);   /* a raise: unlocks where this thread holds the lock */
+#else
+#define sp_ivtbl_tables_abandon() ((void)0)
+#endif
 void sp_ivtbl_tables_unlock(void);
 void sp_ivtbl_put(const void *obj, void *tbl);
 /* The module a Hash or an Array is extended with, by the number the compiler gave it (0: none), in the same

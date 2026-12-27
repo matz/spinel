@@ -2904,13 +2904,33 @@ static int super_reflect_writes(const NodeTable *nt, const int *par) {
   memo_nt = nt; memo_st = nt_stamp(nt); memo_count = nt->count; memo_any = any;
   return any;
 }
+/* Does file root `root` run on to node w once it loads, and does it load where its require stands? Not for a file a
+   require that may not run loads (prog_load_deferred), nor past a `return` of the file's own (not in a method, block
+   or lambda) that starts before w. */
+static int super_file_runs_to(Compiler *c, const int *par, int root, int w) {
+  const NodeTable *nt = c->nt;
+  for (int f = 1; f < nt->nfile_roots; f++)
+    if (nt_root(nt, f) == root && prog_load_deferred(c, f)) return 0;
+  NT_FOREACH_KIND(nt, NK_ReturnNode, r) {
+    if (r >= w) continue;
+    int a = par[r];
+    while (a >= 0 && a != root) {
+      NodeKind k = nt_kind(nt, a);
+      if (k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode) break;
+      a = par[a];
+    }
+    if (a == root) return 0;
+  }
+  return 1;
+}
 /* Does constant write w run once the program runs: no if, unless, case, loop, rescue, `&&`/`||`, block or other
    expression between it and the top level, past each class or module body around it? `T = S if c`, and a module
    body under an if, may not run. */
-static int super_write_sure(const NodeTable *nt, const int *par, int w) {
+static int super_write_sure(Compiler *c, const int *par, int w) {
+  const NodeTable *nt = c->nt;
   for (int a = par[w]; a >= 0; a = par[a]) {
     NodeKind k = nt_kind(nt, a);
-    if (k == NK_ProgramNode) return 1;
+    if (k == NK_ProgramNode) return super_file_runs_to(c, par, a, w);
     if (k == NK_StatementsNode || k == NK_ParenthesesNode) continue;
     if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) continue;
     if (k == NK_BeginNode && nt_ref(nt, a, "rescue_clause") < 0 && nt_ref(nt, a, "ensure_clause") < 0) continue;
@@ -2961,7 +2981,7 @@ static int super_ref_write(Compiler *c, int ref, int *n) {
         if (!wn || !sp_streq(wn, nm)) continue;
         int o = super_lex_owner(nt, par, w);
         if (pp < 0 ? o >= 0 : (o < 0 || !class_def_name(nt, o) || !sp_streq(class_def_name(nt, o), pn))) continue;
-        cnt += super_write_sure(nt, par, w) ? 1 : 2; one = w;
+        cnt += super_write_sure(c, par, w) ? 1 : 2; one = w;
       }
     *n = cnt;
     if (cnt != 1) one = -1;
@@ -2973,7 +2993,7 @@ static int super_ref_write(Compiler *c, int ref, int *n) {
         NT_FOREACH_KIND(nt, kinds[k], w) {
           const char *wn = nt_str(nt, w, "name");
           if (!wn || !sp_streq(wn, nm) || super_lex_scope(c, super_lex_owner(nt, par, w)) != sk) continue;
-          cnt += super_write_sure(nt, par, w) ? 1 : 2; w1 = w;
+          cnt += super_write_sure(c, par, w) ? 1 : 2; w1 = w;
         }
       if (cnt > 0 || s < 0) { *n = cnt; one = cnt == 1 ? w1 : -1; break; }
     }
@@ -2999,11 +3019,45 @@ static int super_ref_target(Compiler *c, int ref, int *alias, int *followed) {
   *alias = 1;
   return ref;
 }
+/* Are refs a and b the same constant text (`T`, `M::T`, `::T`) looked up in the same lexical scope, with no write of
+   the name between them? CRuby then reads one class for both, whatever the constant holds. */
+static int super_ref_text_same(const NodeTable *nt, int a, int b) {
+  for (;;) {
+    if (a < 0 || b < 0) return a == b;
+    NodeKind ka = nt_kind(nt, a), kb = nt_kind(nt, b);
+    if (ka != kb || (ka != NK_ConstantReadNode && ka != NK_ConstantPathNode)) return 0;
+    const char *na = nt_str(nt, a, "name"), *nb = nt_str(nt, b, "name");
+    if (!na || !nb || !sp_streq(na, nb)) return 0;
+    if (ka == NK_ConstantReadNode) return 1;
+    a = nt_ref(nt, a, "parent"); b = nt_ref(nt, b, "parent");
+  }
+}
+static int super_refs_one_read(Compiler *c, int a, int b) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  static const NodeKind wk[] = { NK_ConstantWriteNode, NK_ConstantOrWriteNode, NK_ConstantAndWriteNode,
+                                 NK_ConstantOperatorWriteNode, NK_ConstantTargetNode, NK_ConstantPathWriteNode,
+                                 NK_ConstantPathOrWriteNode, NK_ConstantPathAndWriteNode,
+                                 NK_ConstantPathOperatorWriteNode, NK_ConstantPathTargetNode };
+  if (!super_ref_text_same(nt, a, b)) return 0;
+  const int *par = nt_parents(nt);
+  if (super_lex_scope(c, super_lex_owner(nt, par, a)) != super_lex_scope(c, super_lex_owner(nt, par, b))) return 0;
+  const char *nm = nt_str(nt, a, "name");
+  int lo = a < b ? a : b, hi = a < b ? b : a;
+  for (size_t k = 0; k < sizeof wk / sizeof wk[0]; k++)
+    NT_FOREACH_KIND(nt, wk[k], w) {
+      if (w <= lo || w >= hi) continue;
+      int t = nt_ref(nt, w, "target");
+      const char *wn = nt_str(nt, t >= 0 ? t : w, "name");
+      if (wn && sp_streq(wn, nm)) return 0;
+    }
+  return 1;
+}
 /* Do superclass references a (of header h) and b name the same class? The load record answers each where it stands
    (elab_super_refs_same); where it does not know, each is followed through the constants that hold it, and two
    class names are compared. 1 the same, 0 different, -1 where a constant whose class only the run picks may hold
    either. */
 static int super_refs_same(Compiler *c, int h, int a, int b) {
+  if (super_refs_one_read(c, a, b)) return 1;
   int aa = 0, ab = 0, fa = 0, fb = 0;
   int ta = super_ref_target(c, a, &aa, &fa), tb = super_ref_target(c, b, &ab, &fb);
   if (aa || ab) return -1;

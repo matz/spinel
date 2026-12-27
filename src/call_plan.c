@@ -31948,6 +31948,10 @@ static int guard_behind_closed(Compiler *c, int cls, int sg, const char *name) {
     const Scope *ms = mi >= 0 ? &c->scopes[mi] : NULL;
     if (ms && !(ms->super_behind || ms->mixin_guarded || ms->entry != ENTRY_NONE)) break;
     const ClassInfo *ki = &c->classes[k];
+    /* (a builtin module the class prepends answers ahead of its own word or undef, `class Array; private :first;
+       prepend Enumerable; end`, and one it includes may stand where the word does not reach; a remove_method takes the
+       word's method away, `private :first; remove_method :first`: keep the plan's answer for each) */
+    if (other_mixins_answer(c, k, 0, name, 1) || name_list_has(ki->removes, ki->nremoves, name)) break;
     int undef = name_list_has(ki->undefs, ki->nundefs, name), vis = -1;
     for (int i = 0; i < ki->nvis && !undef; i++) if (sp_streq(ki->vis_names[i], name)) vis = ki->vis_kinds[i];
     if (undef || vis >= 0) {

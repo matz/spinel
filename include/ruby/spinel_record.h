@@ -10,6 +10,10 @@
 #endif
 #endif
 #define RUBY_METHOD_FUNC(f) ((VALUE (*)(ANYARGS))(f))
+#define RB_NO_KEYWORDS 0
+#define RB_PASS_KEYWORDS 1
+VALUE rb_class_new_instance_kw(int, const VALUE *, VALUE, int);
+extern VALUE rb_mKernel;
 extern VALUE rb_cObject, rb_cBasicObject, rb_cClass, rb_cModule;
 extern VALUE rb_cString, rb_cArray, rb_cHash, rb_cInteger, rb_cFloat, rb_cIO;
 extern VALUE rb_cSymbol, rb_cNumeric;

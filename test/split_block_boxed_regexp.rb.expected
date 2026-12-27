@@ -1,0 +1,20 @@
+["a1", "b  c2"]
+["a1", "b  c2"]
+["a1", "b1"]
+["a", "xb  c"]
+["a", "xb  c2"]
+["a", "xb", ""]
+["a", "1", "xb  c", "2"]
+["a", "1", "xb  c2"]
+["a", "1", "xb", "1", ""]
+["a1xb", "c2"]
+["a1xb", "c2"]
+["a1xb1"]
+["a1xb", "c2"]
+["a1xb", "c2"]
+["a1xb1"]
+wrong argument type Integer (expected Regexp)
+["a1b"]
+["a", "b"]
+a b "a1b2"
+1

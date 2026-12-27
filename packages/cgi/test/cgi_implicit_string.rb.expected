@@ -1,0 +1,47 @@
+escape
+"a+%26lt%3Bb"
+"a%26b+c"
+TypeError: can't convert Wrong to String (Wrong#to_str gives Integer)
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of Symbol into String
+TypeError: no implicit conversion of true into String
+TypeError: no implicit conversion of Array into String
+escapeURIComponent
+"a%20%26lt%3Bb"
+"a%26b%20c"
+TypeError: can't convert Wrong to String (Wrong#to_str gives Integer)
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of Symbol into String
+TypeError: no implicit conversion of true into String
+TypeError: no implicit conversion of Array into String
+escapeHTML
+"a &amp;lt;b"
+"a&amp;b c"
+TypeError: can't convert Wrong to String (Wrong#to_str gives Integer)
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of Symbol into String
+TypeError: no implicit conversion of true into String
+TypeError: no implicit conversion of Array into String
+unescapeHTML
+"a <b"
+"a&b c"
+TypeError: can't convert Wrong to String (Wrong#to_str gives Integer)
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of Symbol into String
+TypeError: no implicit conversion of true into String
+TypeError: no implicit conversion of Array into String
+unescape
+"a &lt;b"
+"a&b c"
+TypeError: can't convert Wrong to String (Wrong#to_str gives Integer)
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of Symbol into String
+TypeError: no implicit conversion of true into String
+TypeError: no implicit conversion of Array into String
+"a+b"
+TypeError: no implicit conversion of nil into String

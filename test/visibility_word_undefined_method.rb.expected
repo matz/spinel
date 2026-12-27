@@ -1,0 +1,20 @@
+undefined method 'x' for class '#<Class:D>'
+undefined method 'x' for class '#<Class:D>'
+undefined method 'x' for class '#<Class:D>'
+undefined method 'nope' for class '#<Class:D>'
+undefined method 'y' for class 'D'
+undefined method 'to_s' for class 'D'
+private method 'w' called for class D
+5
+4
+1
+undefined method 'y' for an instance of G
+undefined method 'stay' for class 'Q'
+own entry
+undefined method 'max' for class '#<Class:V>'
+undefined method 'clamp' for class '#<Class:W>'
+undefined method 'clamp' for class '#<Class:X>'
+undefined method 'max' for class '#<Class:Y>'
+undefined method 'min' for class '#<Class:Y>'
+undefined method 'sum' for class '#<Class:Z>'
+4

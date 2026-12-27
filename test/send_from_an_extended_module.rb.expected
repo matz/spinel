@@ -1,0 +1,11 @@
+[:raised, 1, 2, 3, {}]
+[:raised, 4, 5, 6, {}]
+[:raised, 1, 2, 3, {handler: :raise_it}]
+[:locale, 1, 2]
+[:first, 3]
+[:second, 1, 2]
+[:second_own, 3]
+[:locale, 6, 7]
+[:includer, 8]
+18
+[:locale, 10, 11]

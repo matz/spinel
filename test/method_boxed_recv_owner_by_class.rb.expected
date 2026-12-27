@@ -1,0 +1,12 @@
+[Kernel, Array]
+[Kernel, Integer]
+[Kernel, Float]
+[Kernel, String]
+[Kernel, Symbol]
+[Kernel, NilClass]
+[Kernel, TrueClass]
+[Kernel, Hash]
+[Kernel, Range]
+[Kernel, Rational]
+Enumerable
+BasicObject

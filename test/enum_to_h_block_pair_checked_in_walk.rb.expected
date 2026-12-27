@@ -1,0 +1,10 @@
+raise TypeError: wrong element type Integer (expected array)
+len ArgumentError: element has wrong array length (expected 2, was 1)
+ok {1 => 2, 2 => 4}
+brk TypeError: wrong element type Integer (expected array)
+thr TypeError: wrong element type Integer (expected array)
+B raise TypeError: wrong element type Integer (expected array)
+B ok {1 => 2, 2 => 4}
+str {"a" => "A", "b" => "B"}
+pairs RuntimeError: boom
+pairs ok {a: 1, b: 2}

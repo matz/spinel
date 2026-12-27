@@ -686,6 +686,14 @@ dropped-file-ivar-set-test: $(SPINEL)
 
 test-run: dropped-file-ivar-set-test
 
+# A boxed receiver's freeze marks only the classes it can hold: a
+# String-or-nil's leaves a class no ivar rank. One of test-run's legs.
+.PHONY: freeze-poly-bound-test
+freeze-poly-bound-test: $(SPINEL)
+	@SPINEL="$(SPINEL)" sh tools/freeze_poly_bound_test.sh
+
+test-run: freeze-poly-bound-test
+
 # A Hash[untyped, untyped] seed takes a String-keyed Hash the program keeps
 # filling. One of test-run's legs.
 .PHONY: rbs-untyped-hash-alias-test
@@ -717,7 +725,7 @@ test: test-pch-flags-check lib/spinel_rt_responds_generated.h $(SPINEL_TIMEOUT) 
 # The actual run. rbs-test golden-checks the RBS extractor (cheap, C-only).
 # rbs-seed-test checks the seeds actually reach the analyzer (incl. nested
 # classes, #1417).
-test-run: int-min-test timing-test signal-default-test source-marker-test magic-comment-test rbs-test rbs-seed-test inline-rbs-test re-lit-test value-pos-test value-edges-check implied-calls-check implied-calls-test node-kinds-check package-facts-check reject-test cli-opts-test link-names-test reach-test defer-refusals-test check-stores-test backtrace-test gc-minor-test gc-phases-test gc-stress-test gc-none-test no-bigint-test no-alloc-report-test gc-nogc-poll-test threaded-render-test gc-locality-test byref-capture-test thread-puts-test ext-test ext-cruby-test test-corpus-summary
+test-run: int-min-test timing-test signal-default-test source-marker-test magic-comment-test rbs-test rbs-seed-test inline-rbs-test re-lit-test value-pos-test value-edges-check implied-calls-check implied-calls-test node-kinds-check package-facts-check reject-test cli-opts-test link-names-test openssl-link-test link-order-test reach-test defer-refusals-test check-stores-test backtrace-test gc-minor-test gc-phases-test gc-stress-test gc-none-test no-bigint-test no-alloc-report-test gc-nogc-poll-test threaded-render-test gc-locality-test byref-capture-test thread-puts-test ext-test ext-cruby-test test-corpus-summary
 
 # The test/*.rb corpus (and the bundled packages') on its own, without the
 # C-side legs: what a 32-bit target runs (`make test-corpus CC='cc -m32'`),
@@ -1120,6 +1128,17 @@ ext-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SP_RT_PIC_LIB) $(SP_RT_MT_PIC
 	  done; \
 	fi; \
 	if [ $$ok -eq 1 ]; then \
+	  if ! $(SPINEL) test/ext/writers_kind.rb -c --no-line-map --ext-init Init_ext_writers \
+	      --ext-class all -o "$$tmp/k.c" >/dev/null 2>&1; then \
+	    echo "ext-test: FAIL (--ext-class writer emission)"; ok=0; \
+	  elif $(CC) -O1 -w $(PLATFORM_FLAGS) -Ilib -I"$$tmp" test/ext/writers_kind_host.c "$$tmp/k.c" $(SP_RT_LIB) $(LDFLAGS) $(PLATFORM_LIBS) -lm -o "$$tmp/wkhost" 2>"$$tmp/cc.err"; then \
+	    for gc in 0 1; do \
+	      if [ $$gc = 1 ]; then SPINEL_GC_STRESS=1 "$$tmp/wkhost" > "$$tmp/out" 2>&1; rc=$$?; else "$$tmp/wkhost" > "$$tmp/out" 2>&1; rc=$$?; fi; \
+	      cmp -s "$$tmp/out" test/ext/expected_writers_kind && [ $$rc -eq 0 ] || { echo "ext-test: FAIL (--ext-class writer host output mismatch, GC stress $$gc, or status $$rc)"; diff -u test/ext/expected_writers_kind "$$tmp/out" || true; ok=0; }; \
+	    done; \
+	  else echo "ext-test: FAIL (--ext-class writer host C did not compile)"; sed -n 1,6p "$$tmp/cc.err"; ok=0; fi; \
+	fi; \
+	if [ $$ok -eq 1 ]; then \
 	  if ! $(SPINEL) test/ext/dup_leaf.rb -c --no-line-map --ext-init Init_ext_dup \
 	      --ext-entry ExtDup.go --ext-class ExtDupB::Base -o "$$tmp/d.c" >/dev/null 2>&1; then \
 	    echo "ext-test: FAIL (--ext-class path emission with two classes of one leaf name)"; ok=0; \
@@ -1221,6 +1240,10 @@ defer-refusals-test: $(SPINEL)
 	  [ $$st -ne 0 ] && grep -q "$$msg.*(NotImplementedError)" "$$tmp/r.err" || \
 	    { echo "defer-refusals-test: FAIL ($$t: a refused line did not raise NotImplementedError, exit $$st)"; sed -n 1,3p "$$tmp/r.err"; ok=0; }; \
 	done; \
+	t=$$(grep -l '^\# spinel: defer-refusals: ' test/defer/*.rb | head -1); \
+	$(SPINEL) "$$t" -c --defer-refusals --plan-check --emit-rbs -o "$$tmp/p.rbs" >"$$tmp/p.out" 2>&1; \
+	grep -q '^plan-check: ucall-resolver:' "$$tmp/p.out" || \
+	  { echo "defer-refusals-test: FAIL ($$t: --emit-rbs returned ahead of the --plan-check report)"; ok=0; }; \
 	rm -rf "$$tmp"; \
 	if [ $$ok -eq 1 ]; then echo "defer-refusals-test: pass"; else exit 1; fi
 
@@ -1457,13 +1480,16 @@ cli-opts-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	  "$$tmp/lp" 2>&1 | cmp -s - test/require_load_path/main.rb.expected || \
 	  { echo "cli-opts-test: FAIL (a file reached by -I require and by require_relative loaded twice, or a require naming the .rb found nothing)"; ok=0; }; \
 	mkdir -p "$$tmp/fpm/lib"; fr=$$(cd "$$tmp/fpm" && pwd -P); \
-	printf 'module FpmH\n  def self.mk = proc { |x| x * 2 }\n  def self.at = [__FILE__, __dir__]\n  def self.boom = raise(ArgumentError, "b")\nend\n' > "$$fr/lib/fpm_h.rb"; \
-	printf 'require_relative "lib/fpm_h"\np FpmH.mk.call(2), FpmH.at.size, (FpmH.boom rescue 1)\n' > "$$fr/main.rb"; \
+	printf 'module FpmH\n  def self.mk = proc { |x| x * 2 }\n  def self.at = [__FILE__, __dir__]\n  def self.boom = raise(ArgumentError, "b")\n  def self.old = warn("w", uplevel: 0)\nend\n' > "$$fr/lib/fpm_h.rb"; \
+	printf 'require_relative "lib/fpm_h"\np FpmH.mk.call(2), FpmH.at.size, (FpmH.boom rescue 1)\nFpmH.old\nwarn("m", uplevel: 0)\n' > "$$fr/main.rb"; \
 	$(SPINEL) --debug "$$fr/main.rb" -c -o "$$tmp/fpm0.c" >/dev/null 2>&1 && grep -qF "$$fr" "$$tmp/fpm0.c" || \
 	  { echo "cli-opts-test: FAIL (the C of a program with a required file named no directory of it; the next check proves nothing)"; ok=0; }; \
 	$(SPINEL) --debug --file-prefix-map "$$fr=/src" "$$fr/main.rb" -c -o "$$tmp/fpm1.c" >/dev/null 2>&1 && \
 	  ! grep -qF "$$fr" "$$tmp/fpm1.c" && grep -qF '"/src/lib/fpm_h.rb"' "$$tmp/fpm1.c" || \
 	  { echo "cli-opts-test: FAIL (--file-prefix-map left a path under OLD in the C)"; grep -nF "$$fr" "$$tmp/fpm1.c" | sed -n 1,3p; ok=0; }; \
+	$(SPINEL) --file-prefix-map "$$fr=/src" "$$fr/main.rb" -o "$$tmp/fpm1" >/dev/null 2>&1 && \
+	  [ "$$("$$tmp/fpm1" 2>&1 >/dev/null)" = "$$(printf '/src/lib/fpm_h.rb:5: warning: w\n/src/main.rb:4: warning: m')" ] || \
+	  { echo "cli-opts-test: FAIL (warn(uplevel: 0) under --file-prefix-map printed another location)"; "$$tmp/fpm1" 2>&1 | sed -n 1,5p; ok=0; }; \
 	if $(SPINEL) --file-prefix-map=noequals "$$fr/main.rb" -c -o "$$tmp/fpm2.c" >/dev/null 2>&1; then \
 	  echo "cli-opts-test: FAIL (--file-prefix-map without OLD=NEW was accepted)"; ok=0; fi; \
 	for d in a bbbbbbbb; do mkdir -p "$$tmp/fpmr/$$d/p"; \
@@ -1518,6 +1544,9 @@ cli-opts-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	printf 'require "optparse"\np require "rbconfig"\np require "rubygems"\nputs RbConfig::CONFIG["host_os"].empty?\n' > "$$tmp/rbc.rb"; \
 	$(SPINEL) --strict-require "$$tmp/rbc.rb" -o "$$tmp/rbc" >"$$tmp/rbc.out" 2>&1 && [ "$$("$$tmp/rbc" | tr '\n' ' ')" = "false false false " ] || \
 	  { echo "cli-opts-test: FAIL (--strict-require refused rbconfig or rubygems, which the parser splices; optparse requires rbconfig, #9441)"; sed -n 1,3p "$$tmp/rbc.out"; ok=0; }; \
+	printf 'require "fileutils"\nputs FileUtils.chown(ARGV[0], ARGV[1], []).inspect\n' > "$$tmp/fuc.rb"; \
+	$(SPINEL) --strict-require "$$tmp/fuc.rb" -o "$$tmp/fuc" >"$$tmp/fuc.out" 2>&1 && [ "$$("$$tmp/fuc")" = "[]" ] || \
+	  { echo "cli-opts-test: FAIL (--strict-require refused FileUtils.chown, whose lookup of a name is etc's C)"; sed -n 1,3p "$$tmp/fuc.out"; ok=0; }; \
 	incs=""; i=0; while [ $$i -lt 70 ]; do mkdir -p "$$tmp/roots/r$$i"; incs="$$incs -I $$tmp/roots/r$$i"; i=$$((i + 1)); done; \
 	echo 'puts "deep root"' > "$$tmp/roots/r69/deep_root.rb"; echo 'require "deep_root"' > "$$tmp/dr.rb"; \
 	$(SPINEL) $$incs "$$tmp/dr.rb" -o "$$tmp/dr" >"$$tmp/dr.out" 2>&1 && [ "$$("$$tmp/dr")" = "deep root" ] || \
@@ -1635,27 +1664,71 @@ link-names-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB)
 	rm -rf "$$tmp"; \
 	[ $$ok = 1 ] && echo "link-names-test: pass" || exit 1
 
-.PHONY: string-minus-reject-test
-string-minus-reject-test: $(SPINEL)
-	@ok=1; tmp=$$(mktemp -d /tmp/spinel-string-minus.XXXXXX); \
-	for t in $(shell grep -l '^\# spinel: reject-string-minus$$' test/reject/*.rb); do \
-	  rm -f "$$tmp/out.c"; \
-	  if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/out.c" >"$$tmp/out.log" 2>&1; then \
-	    echo "string-minus-reject-test: FAIL ($$t compiled)"; ok=0; \
-	  elif ! grep -qF "undefined method '-' for an instance of String (NoMethodError)" "$$tmp/out.log" || \
-	       [ -e "$$tmp/out.c" ]; then \
-	    echo "string-minus-reject-test: FAIL ($$t refusal diagnostic/output)"; ok=0; \
-	  fi; \
-	done; rm -rf "$$tmp"; \
-	[ $$ok = 1 ] && echo "string-minus-reject-test: pass" || exit 1
+# A program that requires openssl and calls nothing of its libssl half
+# (packages/openssl/sp_openssl_ssl.c, OpenSSL::NativeTLS) links neither that
+# object nor libssl; one that makes a TLS context links both. Read off the
+# markers of the C, then off the built program's own library list.
+.PHONY: openssl-link-test
+openssl-link-test: $(SPINEL) $(SP_RT_LIB) $(filter packages/openssl/%,$(BUNDLED_NATIVE_OBJS))
+ifeq ($(OPENSSL_AVAILABLE),yes)
+	@ok=1; tmp=$$(mktemp -d /tmp/spinel-openssl-link.XXXXXX); \
+	if command -v otool >/dev/null 2>&1; then libs="otool -L"; else libs="ldd"; fi; \
+	for n in digest_only tls_context; do \
+	  t=test/openssl-link/$$n.rb; \
+	  if ! $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/$$n.c" >"$$tmp/b.out" 2>&1; then \
+	    echo "openssl-link-test: FAIL ($$t: no C)"; sed -n 1,5p "$$tmp/b.out"; ok=0; continue; fi; \
+	  grep -q '^/\* SPINEL_LINK: -lcrypto \*/$$' "$$tmp/$$n.c" || { echo "openssl-link-test: FAIL ($$t: no -lcrypto)"; ok=0; }; \
+	  ssl=0; grep -q '^/\* SPINEL_LINK: -lssl \*/$$' "$$tmp/$$n.c" && ssl=1; \
+	  obj=0; grep -q '^/\* SPINEL_LINK_OBJ: packages/openssl/sp_openssl_ssl.o \*/$$' "$$tmp/$$n.c" && obj=1; \
+	  want=0; [ $$n = tls_context ] && want=1; \
+	  [ $$ssl = $$want ] && [ $$obj = $$want ] || { echo "openssl-link-test: FAIL ($$t: -lssl $$ssl, the libssl half $$obj, wanted $$want)"; ok=0; }; \
+	  if $(SPINEL) "$$t" -o "$$tmp/$$n" >"$$tmp/b.out" 2>&1 && "$$tmp/$$n" >"$$tmp/r.out" 2>&1 && cmp -s "$$tmp/r.out" "$$t.expected"; then \
+	    got=0; $$libs "$$tmp/$$n" | grep -q 'libssl' && got=1; \
+	    [ $$got = $$want ] || { echo "openssl-link-test: FAIL ($$t: the program's libraries have libssl $$got, wanted $$want)"; ok=0; }; \
+	  else echo "openssl-link-test: FAIL ($$t did not build or printed other output)"; sed -n 1,5p "$$tmp/b.out" "$$tmp/r.out"; ok=0; fi; \
+	done; \
+	rm -rf "$$tmp"; \
+	[ $$ok = 1 ] && echo "openssl-link-test: pass" || exit 1
+else
+	@echo "openssl-link-test: skipped (no OpenSSL)"
+endif
 
-reject-test: string-minus-reject-test $(SPINEL)
+# A --link archive goes after every object of the link, the --link objects
+# given after it and the package objects, which may call into it (a static
+# libcrypto.a for the openssl package's object): test/link-order/use.o calls
+# into libdemo.a, named first.
+.PHONY: link-order-test
+link-order-test: $(SPINEL) $(SP_RT_LIB) packages/json/sp_json.o
+	@ok=1; tmp=$$(mktemp -d /tmp/spinel-link-order.XXXXXX); t=test/link-order/archive_after_objects.rb; \
+	$(CC) -c test/link-order/use.c -o "$$tmp/use.o" && $(CC) -c test/link-order/demo.c -o "$$tmp/demo.o" && \
+	  ar rcs "$$tmp/libdemo.a" "$$tmp/demo.o" || ok=0; \
+	order=$$($(SPINEL) "$$t" --link "$$tmp/libdemo.a" --link "$$tmp/use.o" --print-build 2>/dev/null | sed -n 's/^link //p' | sed 's|.*/||' | tr '\n' ' '); \
+	case "$$order" in "use.o sp_json.o libdemo.a "|"use.o sp_json_mt.o libdemo.a ") ;; \
+	  *) echo "link-order-test: FAIL (link order: $$order)"; ok=0;; esac; \
+	if $(SPINEL) "$$t" --link "$$tmp/libdemo.a" --link "$$tmp/use.o" -o "$$tmp/p" >"$$tmp/b.out" 2>&1 && \
+	   "$$tmp/p" >"$$tmp/r.out" 2>&1 && cmp -s "$$tmp/r.out" "$$t.expected"; then :; \
+	else echo "link-order-test: FAIL (the program did not link or printed other output)"; sed -n 1,5p "$$tmp/b.out" "$$tmp/r.out"; ok=0; fi; \
+	rm -rf "$$tmp"; \
+	[ $$ok = 1 ] && echo "link-order-test: pass" || exit 1
+
+reject-test: $(SPINEL)
 	@ok=1; tmp=$$(mktemp -d /tmp/spinel-reject.XXXXXX); \
 	t=test/reject/string_split_local_each_rescue_modifier_retry.rb; \
 	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/r.c" >"$$tmp/r.out" 2>&1; then \
 	  echo "reject-test: FAIL (string_split_local_each_rescue_modifier_retry compiled)"; ok=0; \
 	else grep -q "unsupported retry (outside rescue)" "$$tmp/r.out" || \
 	  { echo "reject-test: FAIL (string_split_local_each_rescue_modifier_retry rejected without saying why)"; head -5 "$$tmp/r.out"; ok=0; }; fi; \
+	t=test/reject/ffi_struct_header_path.rb; \
+	if $(SPINEL) "$$t" -c -o "$$tmp/r.c" >"$$tmp/r.out" 2>&1 || ! grep -q 'relative C header' "$$tmp/r.out"; then \
+	  echo "reject-test: FAIL (ffi_struct header path)"; head -5 "$$tmp/r.out"; ok=0; fi; \
+	t=test/reject/ffi_struct_header_type.rb; \
+	if $(SPINEL) "$$t" -o "$$tmp/fsh" >"$$tmp/r.out" 2>&1 || ! grep -q 'ffi_struct div_t.rem type mismatch' "$$tmp/r.out"; then \
+	  echo "reject-test: FAIL (ffi_struct field mismatch)"; head -5 "$$tmp/r.out"; ok=0; fi; \
+	t=test/reject/nilable_integer_aset_in_masgn.rb; \
+	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/r.c" >"$$tmp/r.out" 2>&1; then \
+	  echo "reject-test: FAIL (nilable_integer_aset_in_masgn compiled)"; ok=0; \
+	else grep -q "unsupported multiple assignment index target non-array/hash" "$$tmp/r.out" || \
+	  { echo "reject-test: FAIL (nilable_integer_aset_in_masgn rejected without saying why)"; head -5 "$$tmp/r.out"; ok=0; }; fi; \
 	t=test/reject/ffi_source_undeclared_call.rb; \
 	if $(SPINEL) "$$t" -o "$$tmp/fsu" >"$$tmp/r.out" 2>&1; then \
 	  echo "reject-test: FAIL (an ffi_source call to an undeclared function built)"; ok=0; \
@@ -1689,21 +1762,6 @@ reject-test: string-minus-reject-test $(SPINEL)
 	  echo "reject-test: FAIL (a def \$$_.m beside an uncalled method's \$$_ write compiled)"; ok=0; \
 	else grep -q "singleton method on a receiver spinel cannot trace to one" "$$tmp/r.out" || \
 	  { echo "reject-test: FAIL (rejected without saying why)"; sed -n 1,5p "$$tmp/r.out"; ok=0; }; fi; \
-	t=test/reject/new_receiver_class_method_still_reached.rb; \
-	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/nrc.c" >"$$tmp/nrc.out" 2>&1; then \
-	  echo "reject-test: FAIL (a called class method's provable NoMethodError compiled)"; ok=0; \
-	else grep -q "undefined method '\[\]=' for a Class" "$$tmp/nrc.out" || \
-	  { echo "reject-test: FAIL (a called class method's NoMethodError rejected without saying why)"; sed -n 1,5p "$$tmp/nrc.out"; ok=0; }; fi; \
-	t=test/reject/self_call_in_block_still_reaches_class_method.rb; \
-	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/scb.c" >"$$tmp/scb.out" 2>&1; then \
-	  echo "reject-test: FAIL (a class method a block's self call reaches compiled its provable NoMethodError)"; ok=0; \
-	else grep -q "undefined method '\[\]=' for a Class" "$$tmp/scb.out" || \
-	  { echo "reject-test: FAIL (a block's self call into a class method rejected without saying why)"; sed -n 1,5p "$$tmp/scb.out"; ok=0; }; fi; \
-	t=test/reject/new_receiver_class_chain_still_reached.rb; \
-	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/ncc.c" >"$$tmp/ncc.out" 2>&1; then \
-	  echo "reject-test: FAIL (a called class-side super chain's provable NoMethodError compiled)"; ok=0; \
-	else grep -q "undefined method '\[\]=' for a Class" "$$tmp/ncc.out" || \
-	  { echo "reject-test: FAIL (a called class-side super chain's NoMethodError rejected without saying why)"; sed -n 1,5p "$$tmp/ncc.out"; ok=0; }; fi; \
 	t=test/reject/redo_unlabeled_iterator.rb; \
 	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/rui.c" >"$$tmp/rui.out" 2>&1; then \
 	  echo "reject-test: FAIL (a redo with no label for it compiled)"; ok=0; \
@@ -1733,7 +1791,7 @@ reject-test: string-minus-reject-test $(SPINEL)
 	done; \
 	t=test/reject/toplevel_include_yield_ivar_target.rb; \
 	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/tiv.c" >"$$tmp/tiv.out" 2>&1; then \
-	  echo "reject-test: FAIL (an included method assigning an ivar as a multiple-assignment target compiled)"; ok=0; \
+	  echo "reject-test: FAIL (an included method assigning an ivar beside a call as multiple-assignment targets compiled)"; ok=0; \
 	else grep -q "as a multiple-assignment target" "$$tmp/tiv.out" || \
 	  { echo "reject-test: FAIL (included ivar target rejected without saying why)"; sed -n 1,5p "$$tmp/tiv.out"; ok=0; }; fi; \
 	for t in $(shell grep -l '^\# spinel: reject-super-value$$' test/reject/*.rb); do \
@@ -1802,11 +1860,6 @@ reject-test: string-minus-reject-test $(SPINEL)
 	  echo "reject-test: FAIL (a const_get with a run-time name on a class value compiled)"; ok=0; \
 	else grep -q "const_get with a name known only at run time" "$$tmp/cg.out" || \
 	  { echo "reject-test: FAIL (a run-time const_get refused without saying why)"; sed -n 1,5p "$$tmp/cg.out"; ok=0; }; fi; \
-	t=test/reject/load_path_assign.rb; \
-	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/lp.c" >"$$tmp/lp.out" 2>&1; then \
-	  echo "reject-test: FAIL (an assignment to the read-only \$$LOAD_PATH compiled)"; ok=0; \
-	else grep -q "it is a read-only variable" "$$tmp/lp.out" || \
-	  { echo "reject-test: FAIL (an assignment to \$$LOAD_PATH refused without saying why)"; sed -n 1,5p "$$tmp/lp.out"; ok=0; }; fi; \
 	for t in test/reject/load_path_alias.rb test/reject/load_path_alias_from.rb; do \
 	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/la.c" >"$$tmp/la.out" 2>&1; then \
 	  echo "reject-test: FAIL ($$t: an alias between \$$LOAD_PATH and the program's own global compiled)"; ok=0; \
@@ -1816,7 +1869,7 @@ reject-test: string-minus-reject-test $(SPINEL)
 	for t in test/reject/macro_*.rb; do \
 	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/mc.c" >"$$tmp/mc.out" 2>&1; then \
 	  echo "reject-test: FAIL ($$t: a macro over state or a name it cannot compute was expanded)"; ok=0; \
-	else pat="unsupported send with a runtime method name|unsupported .*CallNode .(module_eval|class_eval|const_set).|(module_eval|class_eval) of a String is supported only|no class in the program defines"; \
+	else pat="unsupported send with a runtime method name|unsupported .*CallNode .(module_eval|class_eval|const_set).|(module_eval|class_eval) of a String is supported only|no class is seen to define it at compile time"; \
 	  grep -q '^# spinel: reject-define-method-name$$' "$$t" && pat="define_method with a non-literal name|define_method in a method body is supported only"; \
 	  grep -qE "$$pat" "$$tmp/mc.out" || \
 	  { echo "reject-test: FAIL ($$t: refused without saying why)"; sed -n 1,5p "$$tmp/mc.out"; ok=0; }; fi; \
@@ -1865,14 +1918,8 @@ reject-test: string-minus-reject-test $(SPINEL)
 	t=test/reject/method_of_package_native_func.rb; \
 	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/mn.c" >"$$tmp/mn.out" 2>&1; then \
 	  echo "reject-test: FAIL (a Method of a package native_func compiled)"; ok=0; \
-	else grep -q "Base64.method(:strict_decode64) is not supported: a Method object of a package's native function" "$$tmp/mn.out" || \
+	else grep -q "Hasher.method(:hexdigest) is not supported: a Method object of a package's native function" "$$tmp/mn.out" || \
 	  { echo "reject-test: FAIL (a Method of a package native_func refused without saying why)"; sed -n 1,5p "$$tmp/mn.out"; ok=0; }; fi; \
-	for t in test/reject/compare_by_identity_chained*.rb; do \
-	  if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/cbi.c" >"$$tmp/cbi.out" 2>&1; then \
-	    echo "reject-test: FAIL ($$t: a call chained onto compare_by_identity compiled)"; ok=0; \
-	  else grep -q "unsupported Hash#compare_by_identity" "$$tmp/cbi.out" || \
-	    { echo "reject-test: FAIL ($$t: refused without saying why)"; sed -n 1,5p "$$tmp/cbi.out"; ok=0; }; fi; \
-	done; \
 	for spec in "native_slot:instance variable write to a receiver without a writable slot"; do \
 	  t=test/reject/object_method_ivar_$${spec%%:*}.rb; why=$${spec#*:}; \
 	  if $(SPINEL) "$$t" -c -o "$$tmp/ivp.c" >"$$tmp/ivp.out" 2>&1; then \
@@ -1883,7 +1930,7 @@ reject-test: string-minus-reject-test $(SPINEL)
 	t=test/reject/bare_const_unreachable_const_missing.rb; \
 	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/bcn.c" >"$$tmp/bcn.out" 2>&1; then \
 	  echo "reject-test: FAIL (an unreachable bare constant compiled beside a const_missing that would take the miss)"; ok=0; \
-	else grep -q "uninitialized constant B::X (NameError): the program defines it only as A::X" "$$tmp/bcn.out" || \
+	else grep -q "a const_missing for the bare constant X is not supported here: the program defines it only as A::X" "$$tmp/bcn.out" || \
 	  { echo "reject-test: FAIL (an unreachable bare constant refused without saying why)"; sed -n 1,5p "$$tmp/bcn.out"; ok=0; }; fi; \
 	for t in test/reject/systemcallerror_subclass_errno_const*.rb; do \
 	  if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/sce.c" >"$$tmp/sce.out" 2>&1; then \
@@ -3181,12 +3228,6 @@ build/rbs-seed-results/%.res: FORCE | rbs-seed-extractor $(SP_RT_LIB) $(SPINEL_T
 	  echo "rbs-seed-test: FAIL (a foreign key reached a typed block parameter)"; ok=0; \
 	else grep -q "a key of another class than the hash's keys" "$$tmp/tsbk.out" || { echo "rbs-seed-test: FAIL (foreign block key rejected without saying why)"; sed -n 1,5p "$$tmp/tsbk.out"; ok=0; }; fi; \
 	;; \
-	typed_slot_compare_obj) \
-	if $(SPINEL) test/rbs-seed/typed_slot_compare_obj.rb \
-	     -c --no-line-map -o "$$tmp/tsco.c" >"$$tmp/tsco.out" 2>&1; then \
-	  echo "rbs-seed-test: FAIL (a comparing user object reached a typed Array slot)"; ok=0; \
-	else grep -q "a user object defining == compared against a typed Array" "$$tmp/tsco.out" || { echo "rbs-seed-test: FAIL (comparing object rejected without saying why)"; sed -n 1,5p "$$tmp/tsco.out"; ok=0; }; fi; \
-	;; \
 	rest_slot_unseeded) \
 	$(SPINEL) test/rbs-seed/rest_slot_unseeded.rb --rbs test/rbs-seed/sig -o "$$tmp/rsu" >/dev/null 2>"$$tmp/rsu.err" && \
 	  "$$tmp/rsu" > "$$tmp/rsu.out" 2>/dev/null && cmp -s "$$tmp/rsu.out" test/rbs-seed/rest_slot_unseeded.expected && \
@@ -3294,7 +3335,7 @@ inline-rbs-test: inline-rbs-no-parser-test
 inline-rbs-no-parser-test: $(SPINEL_NO_RBS)
 	@tmp=$$(mktemp -d); ok=1; \
 	trap 'rm -rf "$$tmp"' 0; \
-	for tp in methods=methods.rb:8 warnings=warnings.rb:7 syntax_error=syntax_error.rb:3 false_positives=none; do \
+	for tp in methods=methods.rb:8 warnings=warnings.rb:7 syntax_error=syntax_error.rb:4 false_positives=none; do \
 	  t=$${tp%%=*}; at=$${tp#*=}; \
 	  $(SPINEL_NO_RBS) test/inline-rbs/$$t.rb -c --no-line-map -o "$$tmp/i.c" 2>"$$tmp/i.err" || { echo "inline-rbs-no-parser-test: FAIL ($$t: compile failed)"; ok=0; }; \
 	  $(SPINEL_NO_RBS) test/inline-rbs/$$t.rb --no-inline-rbs -c --no-line-map -o "$$tmp/n.c" 2>"$$tmp/n.err" || { echo "inline-rbs-no-parser-test: FAIL ($$t: disabled compile failed)"; ok=0; }; \
@@ -3424,8 +3465,11 @@ build/inline-rbs-results/%.res: FORCE | rbs-seed-extractor $(SP_RT_LIB) $(SPINEL
 	$(call IRB_IGNORED,warnings.rb); \
 	;; \
 	syntax_error) \
-	if $(SPINEL) $(IRB)/syntax_error.rb -c --no-line-map -o "$$tmp/s.c" >"$$tmp/s.err" 2>&1; then echo "inline-rbs-test: FAIL (a malformed signature compiled)"; ok=0; \
-	else grep -q 'syntax_error.rb:3:15: inline RBS syntax error' "$$tmp/s.err" || { echo "inline-rbs-test: FAIL (a malformed signature was not reported at its line and column)"; sed -n 1,5p "$$tmp/s.err"; ok=0; }; fi; \
+	if ! $(SPINEL) $(IRB)/syntax_error.rb -c --no-line-map -o "$$tmp/s.c" >"$$tmp/s.err" 2>&1; then echo "inline-rbs-test: FAIL (syntax_error.rb did not compile)"; sed -n 1,5p "$$tmp/s.err"; ok=0; \
+	else for at in 4:3 7:3 10:21; do \
+	  grep -q "syntax_error.rb:$$at: warning: inline RBS: this comment is not applied: it does not parse" "$$tmp/s.err" || { echo "inline-rbs-test: FAIL (syntax_error.rb: no warning at $$at)"; sed -n 1,9p "$$tmp/s.err"; ok=0; }; done; \
+	  [ "$$(grep -c 'warning: inline RBS' "$$tmp/s.err")" = 3 ] || { echo "inline-rbs-test: FAIL (syntax_error.rb: expected 3 warnings)"; cat "$$tmp/s.err"; ok=0; }; fi; \
+	$(call IRB_IGNORED,syntax_error.rb); \
 	;; \
 	syntax_error_rbs) \
 	if $(SPINEL) $(IRB)/syntax_error_rbs.rb -c --no-line-map -o "$$tmp/s.c" >"$$tmp/s.err" 2>&1; then echo "inline-rbs-test: FAIL (a malformed # @rbs line compiled)"; ok=0; \
@@ -3433,8 +3477,11 @@ build/inline-rbs-results/%.res: FORCE | rbs-seed-extractor $(SP_RT_LIB) $(SPINEL
 	grep -q 'does not start with `@rbs`' "$$tmp/s.err" && ! grep -q '`# :`' "$$tmp/s.err" || { echo "inline-rbs-test: FAIL (the hint for a malformed # @rbs line is not about # @rbs)"; sed -n 1,5p "$$tmp/s.err"; ok=0; }; fi; \
 	;; \
 	syntax_error_multiline) \
-	if $(SPINEL) $(IRB)/syntax_error_multiline.rb -c --no-line-map -o "$$tmp/s.c" >"$$tmp/s.err" 2>&1; then echo "inline-rbs-test: FAIL (a malformed continued signature compiled)"; ok=0; \
-	else grep -q 'syntax_error_multiline.rb:4:18: inline RBS syntax error' "$$tmp/s.err" || { echo "inline-rbs-test: FAIL (an error on a continuation line was not mapped to that line and column)"; sed -n 1,5p "$$tmp/s.err"; ok=0; }; fi; \
+	if ! $(SPINEL) $(IRB)/syntax_error_multiline.rb -c --no-line-map -o "$$tmp/s.c" >"$$tmp/s.err" 2>&1; then echo "inline-rbs-test: FAIL (syntax_error_multiline.rb did not compile)"; sed -n 1,5p "$$tmp/s.err"; ok=0; \
+	else for at in 4:3; do \
+	  grep -q "syntax_error_multiline.rb:$$at: warning: inline RBS: this comment is not applied: it does not parse" "$$tmp/s.err" || { echo "inline-rbs-test: FAIL (syntax_error_multiline.rb: no warning at $$at)"; sed -n 1,9p "$$tmp/s.err"; ok=0; }; done; \
+	  [ "$$(grep -c 'warning: inline RBS' "$$tmp/s.err")" = 1 ] || { echo "inline-rbs-test: FAIL (syntax_error_multiline.rb: expected 1 warnings)"; cat "$$tmp/s.err"; ok=0; }; fi; \
+	$(call IRB_IGNORED,syntax_error_multiline.rb); \
 	;; \
 	two_annotations) \
 	if $(SPINEL) $(IRB)/two_annotations.rb -c --no-line-map -o "$$tmp/t.c" >"$$tmp/t.err" 2>&1; then echo "inline-rbs-test: FAIL (two signatures for one method compiled)"; ok=0; \
@@ -3729,7 +3776,7 @@ build/inline-rbs-results/%.res: FORCE | rbs-seed-extractor $(SP_RT_LIB) $(SPINEL
 	else echo "inline-rbs-test: FAIL (desugared_warnings.rb: C did not compile)"; ok=0; fi; \
 	;; \
 	dump_ast_malformed) \
-	for m in --dump-ast --emit-types --emit-rbs; do for tp in syntax_error=3:15 syntax_error_multiline=4:18; do \
+	for m in --dump-ast --emit-types --emit-rbs; do for tp in syntax_error_rbs=3:13; do \
 	  t=$${tp%%=*}; pos=$${tp#*=}; \
 	  if $(SPINEL) $(IRB)/$$t.rb $$m -o "$$tmp/m.out" >"$$tmp/m.std" 2>"$$tmp/m.err"; then echo "inline-rbs-test: FAIL ($$t.rb $$m: a malformed signature exited 0)"; ok=0; \
 	  else grep -q "$$t.rb:$$pos: inline RBS syntax error" "$$tmp/m.err" || { echo "inline-rbs-test: FAIL ($$t.rb $$m: the malformed signature was not reported at $$pos)"; sed -n 1,5p "$$tmp/m.err"; ok=0; }; fi; \

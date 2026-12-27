@@ -1,0 +1,22 @@
+2
+1
+"Errno::EACCES"
+Errno::EACCES
+Errno::EACCES
+undefined method 'x' for class Errno::EACCES
+undefined method 'x' for class Errno::EACCES
+SystemCallError
+true
+1
+Errno::EPERM
+"Operation not permitted - g"
+3
+"x"
+3
+Math::DomainError
+5
+Errno::ENOENT
+SystemCallError
+4
+6
+"Broken pipe"

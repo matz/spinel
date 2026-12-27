@@ -12,6 +12,7 @@
 #include "sp_string.h"    /* sp_String: a shared String handle in a box */
 #include "sp_str.h"       /* sp_utf8_valid_len */
 #include "sp_range.h"     /* the three Range kinds, their boxes and constructors */
+#include "sp_fiber.h"     /* sp_fiber_current */
 #include "sp_exc.h"       /* sp_Exception: an exception's message and backtrace */
 #include <limits.h>
 #include <stdint.h>
@@ -32,6 +33,8 @@ int sp_bigint_mag_u64(sp_Bigint *b, uint64_t *out);
    alongside sp_marshal.o in RT_MEMBERS). */
 typedef struct sp_PolyPolyHash sp_PolyPolyHash;
 sp_PolyPolyHash *sp_PolyPolyHash_new_cap(sp_int n);
+sp_bool sp_poly_hash_ident(sp_RbVal v);            /* lib/sp_poly_cold.c */
+sp_RbVal sp_poly_compare_by_identity(sp_RbVal v);
 
 /* Inline sp_RbVal constructors (state-free; avoid pulling spinel_rt.h). Heap
    value types (array/hash/complex/rational) go through the vtable instead. */
@@ -53,6 +56,7 @@ static sp_RbVal mk_strbuf(void *h)  { sp_RbVal r; r.tag = SP_TAG_OBJ; r.cls_id =
 static sp_RbVal mk_bigint(void *p)  { sp_RbVal r; r.tag = SP_TAG_BIGINT; r.cls_id = 0; r.v.p = p; return r; }
 static sp_float poly_f(sp_RbVal v) { return v.tag == SP_TAG_FLT ? v.v.f : (sp_float)v.v.i; }
 static sp_int   poly_i(sp_RbVal v) { return v.tag == SP_TAG_INT ? v.v.i : (sp_int)v.v.f; }
+const char *sp_poly_class_name(sp_RbVal v);  /* sp_poly.c: a builtin's own class name */
 
 static void mar_raise(const char *cls, const char *msg) {
   if (sp_marshal_v.raise) sp_marshal_v.raise(cls, msg);
@@ -317,6 +321,26 @@ static int sp_mar_seen(sp_mar_buf *b, void *ptr) {
   b->nl++;
   return 0;
 }
+/* Keep v until the dump ends. */
+static void sp_mar_keep(sp_mar_buf *b, sp_RbVal v) {
+  if (b->nk == b->ck) {
+    size_t nc = b->ck * 2;
+    if (nc < b->ck || nc > SIZE_MAX / sizeof(sp_RbVal)) sp_oom_die();
+    int first = b->kept == b->kept0;
+    sp_RbVal *nv = (sp_RbVal *)realloc(first ? NULL : b->kept, nc * sizeof(sp_RbVal));
+    if (!nv) sp_oom_die();
+    if (first) memcpy(nv, b->kept0, sizeof b->kept0);
+    b->kept = nv;
+    b->ck = nc;
+  }
+  b->kept[b->nk++] = v;
+}
+/* sp_mar_seen of an object, which the writer keeps. */
+static int sp_mar_seen_obj(sp_mar_buf *b, sp_RbVal v) {
+  if (sp_mar_seen(b, v.v.p)) return 1;
+  if (v.v.p) sp_mar_keep(b, v);
+  return 0;
+}
 static void sp_mar_w_string(sp_mar_buf *b, const char *bytes, size_t len, int binary, void *identity);
 /* Is `ptr` written already (sp_mar_seen, without taking an id)? */
 static int sp_mar_written(sp_mar_buf *b, void *ptr) {
@@ -402,9 +426,11 @@ static int sp_mar_kwflagged(sp_RbVal v) {
   return sp_marshal_v.hash_kwflagged && sp_json_kind_fn(v) == 2 && sp_marshal_v.hash_kwflagged(v);
 }
 static void sp_mar_w_kwflag(sp_mar_buf *b) { sp_mar_sym(b, "K"); sp_mar_b(b, 'T'); }
+/* (a Hash in the identity mode is the record of Hash as a user class, `C:Hash`, as CRuby writes it) */
 static void sp_mar_w_hash(sp_mar_buf *b, sp_RbVal v) {
   int kw = sp_mar_kwflagged(v);
   if (kw) sp_mar_b(b, 'I');
+  if (sp_poly_hash_ident(v)) { sp_mar_b(b, 'C'); sp_mar_sym(b, "Hash"); }
   sp_mar_w_hash_rec(b, v);
   if (kw) { sp_mar_long(b, 1); sp_mar_w_kwflag(b); }
 }
@@ -497,7 +523,7 @@ void sp_mar_w_exc_head(sp_mar_buf *b, const char *cls, void *p, long nivar) {
   const char *m = sp_exc_msg_text(e);
   sp_mar_b(b, 'o'); sp_mar_sym(b, cls); sp_mar_long(b, 2 + nivar);
   sp_mar_sym(b, "mesg");
-  if (m) sp_mar_w_string(b, m, sp_str_byte_len(m), sp_str_is_binary(m), e->msg_h ? e->msg_h : (void *)m);
+  if (m) sp_mar_w_string(b, m, sp_str_byte_len(m), sp_str_is_binary(m), e->msg_h ? e->msg_h : m == e->msg ? (void *)m : NULL);
   else sp_mar_b(b, '0');
   sp_mar_sym(b, "bt"); { sp_StrArray *bt = sp_exc_backtrace(e); sp_mar_w(b, bt ? sp_box_str_array(bt) : mk_nil()); }
 }
@@ -559,6 +585,17 @@ void sp_mar_w_bsub(sp_mar_buf *b, const char *nm, sp_RbVal v, long niv) {
   if (niv + kw) sp_mar_long(b, niv + kw);
   if (kw) sp_mar_w_kwflag(b);
 }
+/* `/`, the source and the options byte, in an `I` with the encoding as a String's: none for a BINARY one */
+void sp_mar_w_regexp(sp_mar_buf *b, const char *src, size_t len, int opts, int enc) {
+  if (enc > 2) mar_raise("NotImplementedError", "Marshal.dump of an EUC-JP or Windows-31J Regexp is not supported");
+  if (enc != 2) sp_mar_b(b, 'I');
+  sp_mar_b(b, '/'); sp_mar_bytes(b, src, len);
+  sp_mar_b(b, (unsigned char)opts);
+  if (enc != 2) { sp_mar_long(b, 1); sp_mar_sym_e(b); sp_mar_b(b, enc == 1 ? 'T' : 'F'); }
+}
+void sp_mar_w_plain_head(sp_mar_buf *b, const char *cls, long nivar) {
+  sp_mar_b(b, 'o'); sp_mar_sym(b, cls); sp_mar_long(b, nivar);
+}
 void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
   /* an Array or Hash subclass instance, boxed as its builtin (#7449): its
      class's own record, `C` with the class, the builtin's body and the ivars
@@ -567,7 +604,8 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
     int k = sp_bsub_cls_fn(v);
     if (k >= 0) {
       /* (a Time subclass instance takes its link id after its record, sp_mar_w_time_tail) */
-      if (v.cls_id == SP_BUILTIN_TIME ? sp_mar_written(b, v.v.p) && sp_mar_seen(b, v.v.p) : sp_mar_seen(b, v.v.p)) return;
+      if (v.cls_id == SP_BUILTIN_TIME ? sp_mar_written(b, v.v.p) && sp_mar_seen(b, v.v.p) : sp_mar_seen_obj(b, v)) return;
+      if (v.cls_id == SP_BUILTIN_TIME) sp_mar_keep(b, v);
       if (!sp_marshal_v.obj_dump || !sp_marshal_v.obj_dump(b, k, v.v.p))
         mar_raise("TypeError", "no marshal_dump is defined for this object");
       return;
@@ -604,10 +642,11 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
     case SP_TAG_OBJ:
       if (v.cls_id == SP_BUILTIN_STRBUF) {
         sp_String *h = (sp_String *)v.v.p;
+        if (h) sp_mar_keep(b, v);
         sp_mar_w_string(b, h ? h->data : "", h ? (size_t)h->len : 0, h && h->binary, h);
       }
       else if (v.cls_id == SP_BUILTIN_COMPLEX) {
-        if (sp_mar_seen(b, v.v.p)) break;
+        if (sp_mar_seen_obj(b, v)) break;
         const sp_Complex *c = (const sp_Complex *)v.v.p;
         sp_mar_b(b, 'U'); sp_mar_sym(b, "Complex");
         sp_mar_seen(b, NULL);
@@ -620,7 +659,7 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
         sp_mar_w(b, im);
       }
       else if (v.cls_id == SP_BUILTIN_RATIONAL) {
-        if (sp_mar_seen(b, v.v.p)) break;
+        if (sp_mar_seen_obj(b, v)) break;
         sp_int *q = (sp_int *)v.v.p;  /* sp_Rational = {num, den} */
         sp_mar_b(b, 'U'); sp_mar_sym(b, "Rational");
         sp_mar_seen(b, NULL);
@@ -629,35 +668,41 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
       }
       else if (v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_FLOAT_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE ||
                v.cls_id == SP_BUILTIN_TIME_RANGE) {
-        if (sp_mar_seen(b, v.v.p)) break;
+        if (sp_mar_seen_obj(b, v)) break;
         sp_mar_w_range(b, v);
       }
-      else if (v.cls_id == SP_BUILTIN_TIME && v.v.p) sp_mar_w_time(b, v);
+      else if (v.cls_id == SP_BUILTIN_TIME && v.v.p) { sp_mar_keep(b, v); sp_mar_w_time(b, v); }
       else {
         int kind = sp_json_kind_fn ? sp_json_kind_fn(v) : 0;
         if (kind == 1) {  /* array */
-          if (sp_mar_seen(b, v.v.p)) break;
+          if (sp_mar_seen_obj(b, v)) break;
           sp_mar_w_body(b, v);
         }
         else if (kind == 2) {  /* hash */
-          if (sp_mar_seen(b, v.v.p)) break;
+          if (sp_mar_seen_obj(b, v)) break;
           sp_mar_w_hash(b, v);
         }
         else if (v.cls_id == SP_BUILTIN_EXCEPTION) {
-          if (sp_mar_seen(b, v.v.p)) break;
+          if (sp_mar_seen_obj(b, v)) break;
           if (sp_marshal_v.exceptions && sp_marshal_v.obj_dump && sp_marshal_v.obj_dump(b, v.cls_id, v.v.p)) break;
           sp_mar_w_exc_head(b, sp_exc_class_name((sp_Exception *)v.v.p), v.v.p, 0);
         }
         else if (v.cls_id >= 0) {  /* user object */
-          if (sp_mar_seen(b, v.v.p)) break;
+          if (sp_mar_seen_obj(b, v)) break;
           if (!sp_marshal_v.obj_dump || !sp_marshal_v.obj_dump(b, v.cls_id, v.v.p))
             mar_raise("TypeError", "no marshal_dump is defined for this object");
         }
-        else mar_raise("TypeError", "no marshal_dump is defined for this object");
+        else if (sp_marshal_v.plain_dump && v.v.p &&
+                 (v.cls_id == SP_BUILTIN_REGEX || v.cls_id == SP_BUILTIN_OBJECT || v.cls_id == SP_BUILTIN_BASIC_OBJECT)) {
+          if (sp_mar_seen(b, v.v.p)) break;
+          sp_marshal_v.plain_dump(b, v);
+        }
+        /* (a builtin the format has no record for: CRuby's words, naming its class) */
+        else mar_raise("TypeError", sp_sprintf("no _dump_data is defined for class %s", sp_poly_class_name(v)));
       }
       break;
     case SP_TAG_BIGINT: {
-      if (sp_mar_seen(b, v.v.p)) break;
+      if (sp_mar_seen_obj(b, v)) break;
       sp_Bigint *bg = (sp_Bigint *)v.v.p;
       size_t blen = sp_bigint_byte_len(bg);
       if (blen > SIZE_MAX - 2) sp_oom_die();
@@ -680,6 +725,7 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
       /* (an id is no heap address: odd, so no object's link takes it) */
       void *key = v.cls_id == SP_CLASS_BY_NAME ? (void *)v.v.s : (void *)(uintptr_t)(((uint64_t)(uint32_t)v.v.i << 3) | 1);
       if (sp_mar_seen(b, key)) break;
+      sp_mar_keep(b, v);
       if (!sp_marshal_v.cls_name) mar_raise("TypeError", "unsupported value for Marshal.dump");
       int mod = 0;
       const char *shown = "";
@@ -693,9 +739,25 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
       mar_raise("TypeError", "unsupported value for Marshal.dump");
   }
 }
+/* The writers at work, in each thread, as sp_mar_active has the readers;
+   the lock is for both lists. */
+static sp_mar_buf *sp_mar_writers = NULL;
+#ifdef SP_THREADS
+static pthread_mutex_t sp_mar_lock = PTHREAD_MUTEX_INITIALIZER;
+#define SP_MAR_LOCK()   sp_mutex_rt_lock(&sp_mar_lock)
+#define SP_MAR_UNLOCK() sp_mutex_rt_unlock(&sp_mar_lock)
+#else
+#define SP_MAR_LOCK()   ((void)0)
+#define SP_MAR_UNLOCK() ((void)0)
+#endif
 /* Free a writer's heap buffers (output bytes, symbol table, object-link table)
    and the writer struct itself. */
 static void sp_mar_buf_done(sp_mar_buf *b) {
+  SP_MAR_LOCK();
+  for (sp_mar_buf **pp = &sp_mar_writers; *pp; pp = &(*pp)->prev)
+    if (*pp == b) { *pp = b->prev; break; }
+  SP_MAR_UNLOCK();
+  if (b->kept != b->kept0) free(b->kept);
   free(b->wsyms);
   free(b->sym_pool);
   free(b->p);
@@ -716,6 +778,10 @@ const char *sp_marshal_dump(sp_RbVal v) {
     sp_exc_arm(jb);
     sp_mar_buf *w = (sp_mar_buf *)calloc(1, sizeof *w);
     if (!w) sp_oom_die();
+    w->kept = w->kept0; w->ck = sizeof w->kept0 / sizeof *w->kept0;
+    SP_MAR_LOCK();
+    w->prev = sp_mar_writers; sp_mar_writers = w;
+    SP_MAR_UNLOCK();
     b = w;
     sp_mar_b(w, 4); sp_mar_b(w, 8);  /* major.minor = 4.8 */
     sp_mar_w(w, v);
@@ -751,11 +817,18 @@ typedef struct sp_mar_rd_s {
   int fixing;                         /* sp_mar_memo_fix runs: the copies are made */
   /* each user object the load set ivars of, with the name/value pairs it
      set them from (sp_mar_memo_fix sets a pair of the container again) */
-  sp_RbVal *ob_v, *ob_iv; const char **ob_cn; int nob, cob;
+  sp_RbVal *ob_v, *ob_iv; const char **ob_cn; char *ob_rec; int nob, cob;   /* ob_rec: a Struct's record, whose names have no `@` */
   int *mk_tab; int mk_tabsz;          /* open-addressed index into mk_*, -1 empty */
   int *nlink;                         /* `@` links read to each object */
   sp_mar_each_fn each; void *each_ctx;  /* sp_marshal_load_each */
+  /* a stream's reader (sp_marshal_load_io): `s` is then buf, the bytes read so far, and fill reads on */
+  sp_mar_fill_fn fill; void *io; char *buf; size_t cbuf;
   sp_mar_open *open;
+  sp_mar_open *filling;               /* the containers whose elements are being read, the innermost first */
+  int ident_next;                     /* the next Hash record is of a `C:Hash`: made in the identity mode before its pairs */
+  int *mk_part, npart;                /* copies made of such a Hash (sp_mar_memo_refill) */
+  const void **part_src;              /* ... and those Hashes, while the refill runs */
+  const sp_Fiber *owner;              /* the fiber this load runs in (sp_mar_own) */
   struct sp_mar_rd_s *prev;           /* enclosing load, for a reentrant one */
 } sp_mar_rd;
 /* The object-link table holds every object built so far, so a `@` back-
@@ -772,29 +845,62 @@ typedef struct sp_mar_rd_s {
    (#11845). Nothing in the locked regions allocates, so no thread waits
    there on a collection. */
 static sp_mar_rd *sp_mar_active = NULL;
-#ifdef SP_THREADS
-static pthread_mutex_t sp_mar_lock = PTHREAD_MUTEX_INITIALIZER;
-#define SP_MAR_LOCK()   sp_mutex_rt_lock(&sp_mar_lock)
-#define SP_MAR_UNLOCK() sp_mutex_rt_unlock(&sp_mar_lock)
-#else
-#define SP_MAR_LOCK()   ((void)0)
-#define SP_MAR_UNLOCK() ((void)0)
-#endif
 void sp_marshal_mark_active(void) {
   for (sp_mar_rd *r = sp_mar_active; r; r = r->prev) {
-    sp_mark_string(r->s);
+    if (!r->fill) sp_mark_string(r->s);
     for (int i = 0; i < r->nobj; i++) sp_mark_rbval(r->objs[i]);
     for (int i = 0; i < r->nob; i++) { sp_mark_rbval(r->ob_v[i]); sp_mark_rbval(r->ob_iv[i]); }
   }
+  for (sp_mar_buf *b = sp_mar_writers; b; b = b->prev)
+    for (size_t i = 0; i < b->nk; i++) sp_mark_rbval(b->kept[i]);
 }
-static unsigned char sp_mar_rb(sp_mar_rd *r) { return r->pos < r->len ? (unsigned char)r->s[r->pos++] : 0; }
+/* The bytes left to read, n at least: the record asks for them, and data that ends before raises as in CRuby. A stream
+   first reads what it lacks of them, and no more: the byte after the value is the next reader's. */
+static size_t sp_mar_need(sp_mar_rd *r, size_t n, int byte) {
+  size_t have = r->pos < r->len ? r->len - r->pos : 0;
+  if (have >= n) return have;
+  if (!r->fill) mar_raise("ArgumentError", "marshal data too short");
+  if (byte && have + 1 == n) {
+    if (r->len == r->cbuf) {
+      size_t nc = r->cbuf ? r->cbuf * 2 : 256;
+      char *nb = (char *)realloc(r->buf, nc);
+      if (!nb) sp_oom_die();
+      r->s = r->buf = nb; r->cbuf = nc;
+    }
+    if (r->fill(r->io, r->buf + r->len, 1) != 1) mar_raise("EOFError", "end of file reached");
+    r->len++;
+    return n;
+  }
+  /* (a piece at a time: the count is the stream's word, which may be wrong) */
+  while (have < n) {
+    size_t want = n - have < 65536 ? n - have : 65536;
+    if (r->cbuf - r->len < want) {
+      size_t nc = r->cbuf * 2 > r->len + want ? r->cbuf * 2 : r->len + want;
+      char *nb = (char *)realloc(r->buf, nc);
+      if (!nb) sp_oom_die();
+      r->s = r->buf = nb; r->cbuf = nc;
+    }
+    sp_int got = r->fill(r->io, r->buf + r->len, (sp_int)want);
+    if (got < (sp_int)want) mar_raise("ArgumentError", "marshal data too short");
+    r->len += want; have += want;
+  }
+  return have;
+}
+/* ... of what a length counts: a stream that ends in it is data too short, where one with no byte of a record is at its
+   end */
+static size_t sp_mar_avail(sp_mar_rd *r, size_t n) { return sp_mar_need(r, n, 0); }
+static unsigned char sp_mar_rb(sp_mar_rd *r) { return sp_mar_need(r, 1, 1) ? (unsigned char)r->s[r->pos++] : 0; }
+/* the next byte, left to be read; 0 at the end */
+static int sp_mar_peek(sp_mar_rd *r) { return sp_mar_need(r, 1, 1) ? (unsigned char)r->s[r->pos] : 0; }
+/* a byte of a count, which must be there */
+static unsigned char sp_mar_rb_ck(sp_mar_rd *r) { return sp_mar_rb(r); }
 static long sp_mar_rlong(sp_mar_rd *r) {
-  int c = (signed char)sp_mar_rb(r);
+  int c = (signed char)sp_mar_rb_ck(r);
   if (c == 0) return 0;
   if (c > 0) {
     if (4 < c && c < 128) return (long)c - 5;
     long x = 0;
-    for (int i = 0; i < c && i < (int)sizeof(long); i++) x |= (long)sp_mar_rb(r) << (8 * i);
+    for (int i = 0; i < c && i < (int)sizeof(long); i++) x |= (long)sp_mar_rb_ck(r) << (8 * i);
     return x;
   }
   if (-129 < c && c < -4) return (long)c + 5;
@@ -802,21 +908,33 @@ static long sp_mar_rlong(sp_mar_rd *r) {
   long x = -1;
   for (int i = 0; i < c && i < (int)sizeof(long); i++) {
     x &= ~((long)0xff << (8 * i));
-    x |= (long)sp_mar_rb(r) << (8 * i);
+    x |= (long)sp_mar_rb_ck(r) << (8 * i);
   }
   return x;
 }
 /* sp_mar_rlong of a count that must be there: CRuby's ArgumentError where the stream ends in it */
 static long sp_mar_rcount(sp_mar_rd *r) {
+  if (r->fill) return sp_mar_rlong(r);
   int c = r->pos < r->len ? (signed char)r->s[r->pos] : 0;
   size_t more = c >= -4 && c <= 4 ? (size_t)(c < 0 ? -c : c) : 0;
   if (r->pos >= r->len || r->len - r->pos - 1 < more) mar_raise("ArgumentError", "marshal data too short");
   return sp_mar_rlong(r);
 }
+/* The length of the bytes that follow it, and the count of elements that do */
+static long sp_mar_rlen(sp_mar_rd *r) {
+  long n = sp_mar_rcount(r);
+  if (n < 0 && r->fill) mar_raise("ArgumentError", sp_sprintf("negative length %ld given", n));
+  if (n < 0) mar_raise("ArgumentError", "negative string size (or size too big)");
+  return n;
+}
+static long sp_mar_relems(sp_mar_rd *r) {
+  long n = sp_mar_rlong(r);
+  if (n < 0) mar_raise("ArgumentError", "negative length");
+  return n;
+}
 static char *sp_mar_rstr(sp_mar_rd *r, long n) {
-  if (n < 0) n = 0;
   size_t want = (size_t)n;
-  size_t avail = r->pos < r->len ? r->len - r->pos : 0;
+  size_t avail = sp_mar_avail(r, want);
   size_t take = want < avail ? want : avail;
   char *out = sp_str_alloc_raw(take + 1);
   if (take > 0) {
@@ -846,9 +964,9 @@ static int sp_mar_reg(sp_mar_rd *r) {
 static sp_sym mar_intern(const char *name) { return sp_marshal_v.sym_intern ? sp_marshal_v.sym_intern(name) : 0; }
 static sp_RbVal sp_mar_r(sp_mar_rd *r);
 static sp_RbVal sp_mar_r0(sp_mar_rd *r);
-/* A user object whose ivars the load set from the pairs iv: kept while the
-   load runs, for sp_mar_memo_fix */
-static void sp_mar_ob_note(sp_mar_rd *r, sp_RbVal v, sp_RbVal iv, const char *cn) {
+/* An object whose ivars the load set from the pairs iv: kept while the load
+   runs, for sp_mar_memo_fix (cn NULL: a bare Object or BasicObject) */
+static void sp_mar_ob_note(sp_mar_rd *r, sp_RbVal v, sp_RbVal iv, const char *cn, int rec) {
   if (v.tag != SP_TAG_OBJ || iv.tag != SP_TAG_OBJ) return;
   if (r->nob == r->cob) {
     int nc = r->cob ? r->cob * 2 : 8;
@@ -858,9 +976,12 @@ static void sp_mar_ob_note(sp_mar_rd *r, sp_RbVal v, sp_RbVal iv, const char *cn
     if (ni) r->ob_iv = ni;
     const char **nn = (const char **)realloc(r->ob_cn, sizeof(char *) * (size_t)nc);
     if (nn) r->ob_cn = nn;
-    if (!nv || !ni || !nn) sp_oom_die();
+    char *nr = (char *)realloc(r->ob_rec, (size_t)nc);
+    if (nr) r->ob_rec = nr;
+    if (!nv || !ni || !nn || !nr) sp_oom_die();
     r->cob = nc;
   }
+  r->ob_rec[r->nob] = (char)rec;
   r->ob_v[r->nob] = v; r->ob_iv[r->nob] = iv; r->ob_cn[r->nob] = cn; r->nob++;
 }
 /* `C`: an instance of a user subclass of Array or Hash (#7449), its class,
@@ -873,6 +994,21 @@ static void sp_mar_ob_note(sp_mar_rd *r, sp_RbVal v, sp_RbVal iv, const char *cn
 static sp_RbVal sp_mar_r_bsub(sp_mar_rd *r, int ivars) {
   sp_RbVal clssym = sp_mar_r0(r);
   const char *cn = (clssym.tag == SP_TAG_SYM && sp_sym_name_fn) ? sp_sym_name_fn((sp_sym)clssym.v.i) : "";
+  /* `C:Hash` is a Hash in the identity mode (sp_mar_w_hash): its record, made one; of its ivars only the flag
+     of Hash.ruby2_keywords_hash is kept, as a plain Hash's */
+  if (!strcmp(cn, "Hash") && (sp_mar_peek(r) == '{' || sp_mar_peek(r) == '}')) {
+    r->ident_next = 1;
+    sp_RbVal h = sp_mar_r(r); SP_GC_ROOT_RBVAL(h);
+    long n = ivars ? sp_mar_rlong(r) : 0;
+    for (long i = 0; i < n; i++) {
+      sp_RbVal k = sp_mar_r0(r); SP_GC_ROOT_RBVAL(k);
+      sp_RbVal val = sp_mar_r(r);
+      if (sp_marshal_v.hash_kwflag && k.tag == SP_TAG_SYM && sp_sym_name_fn && val.tag == SP_TAG_BOOL && val.v.b &&
+          !strcmp(sp_sym_name_fn((sp_sym)k.v.i), "K"))
+        sp_marshal_v.hash_kwflag(h);
+    }
+    return h;
+  }
   sp_RbVal iv = sp_marshal_v.arr_new(); SP_GC_ROOT_RBVAL(iv);
   int ok = 0;
   sp_RbVal v = sp_marshal_v.obj_load ? sp_marshal_v.obj_load(cn, mk_nil(), iv, &ok) : mk_nil();
@@ -885,21 +1021,25 @@ static sp_RbVal sp_mar_r_bsub(sp_mar_rd *r, int ivars) {
     mar_raise("ArgumentError", "dump format error (user class)");
   int id = sp_mar_reg(r);
   r->objs[id] = v;
-  long len = sp_mar_rlong(r);
+  long len = str ? sp_mar_rlen(r) : sp_mar_relems(r);
   if (str) {
     /* a String subclass's bytes, binary until an `:E` ivar says text */
-    if (len < 0 || (size_t)len > r->len - r->pos) mar_raise("ArgumentError", "marshal data too short");
+    if ((size_t)len > sp_mar_avail(r, (size_t)len)) mar_raise("ArgumentError", "marshal data too short");
     sp_String *h = (sp_String *)v.v.p;
     sp_String_force_encoding(h, 1);
     h->len = 0;
     sp_fd_append_len(h, r->s + r->pos, (int64_t)len);
     r->pos += (size_t)len;
   }
-  else
+  else {
+    sp_mar_open fill = { id, r->filling };
+    r->filling = &fill;
     for (long i = 0; i < len; i++) {
       if (kind == 1) sp_marshal_v.any_push(v, sp_mar_r(r));
       else { sp_RbVal k = sp_mar_r(r); SP_GC_ROOT_RBVAL(k); sp_marshal_v.hash_set(v, k, sp_mar_r(r)); }
     }
+    r->filling = fill.prev;
+  }
   long n = ivars ? sp_mar_rlong(r) : 0;
   for (long i = 0; i < n; i++) {
     sp_RbVal k = sp_mar_r0(r); SP_GC_ROOT_RBVAL(k);
@@ -921,7 +1061,7 @@ static sp_RbVal sp_mar_r_bsub(sp_mar_rd *r, int ivars) {
     sp_marshal_v.arr_push(iv, k);     /* ivar symbol */
     sp_marshal_v.arr_push(iv, val);   /* ivar value  */
   }
-  if (n) { sp_marshal_v.obj_load(cn, v, iv, &ok); sp_mar_ob_note(r, v, iv, cn); }
+  if (n) { sp_marshal_v.obj_load(cn, v, iv, &ok); sp_mar_ob_note(r, v, iv, cn, 0); }
   return v;
 }
 /* `u`: a class's _dump record; with `ivars` (an `I` around it) the record's
@@ -935,8 +1075,8 @@ static sp_RbVal sp_mar_r_user(sp_mar_rd *r, int ivars) {
      the ivars beside it (binary with none), handed to _load; the answer
      takes its link id after, as CRuby registers it */
   if (sp_marshal_v.userdef_has && sp_marshal_v.userdef_has(cn)) {
-    long n = sp_mar_rcount(r);
-    if (n < 0 || (size_t)n > r->len - r->pos) mar_raise("ArgumentError", "marshal data too short");
+    long n = sp_mar_rlen(r);
+    if ((size_t)n > sp_mar_avail(r, (size_t)n)) mar_raise("ArgumentError", "marshal data too short");
     sp_String *s = sp_String_new_inline_len(r->s + r->pos, n);
     r->pos += (size_t)n;
     sp_RbVal str = mk_strbuf(s); SP_GC_ROOT_RBVAL(str);
@@ -974,8 +1114,8 @@ static sp_RbVal sp_mar_r_user(sp_mar_rd *r, int ivars) {
     if (sv.tag != SP_TAG_OBJ || sv.cls_id != SP_BUILTIN_TIME || !sv.v.p || !sp_bsub_cls_fn || sp_bsub_cls_fn(sv) < 0)
       mar_raise("ArgumentError", "unsupported user class in Marshal.load");
   }
-  long n = sp_mar_rlong(r);
-  if (n < 0 || (size_t)n > r->len - r->pos) mar_raise("ArgumentError", "marshal data too short");
+  long n = sp_mar_rlen(r);
+  if ((size_t)n > sp_mar_avail(r, (size_t)n)) mar_raise("ArgumentError", "marshal data too short");
   if (n < 8) mar_raise("TypeError", "marshaled time format differ");
   unsigned char head[8];
   memcpy(head, r->s + r->pos, 8);
@@ -984,6 +1124,7 @@ static sp_RbVal sp_mar_r_user(sp_mar_rd *r, int ivars) {
   if (n > 8) {
     /* the years past the record's 16 bits: a count of bytes, then the bytes */
     sp_mar_rd yr = *r;
+    yr.fill = NULL;   /* (the record is read: its bytes end at n) */
     yr.pos = r->pos + 8;
     yr.len = r->pos + (size_t)n;
     long ny = sp_mar_rlong(&yr);
@@ -1017,7 +1158,7 @@ static sp_RbVal sp_mar_r_user(sp_mar_rd *r, int ivars) {
   m.has_nano = m.has_nano == 3;
   if (sub) {
     int ok = 0;
-    if (sp_json_len_fn(uiv) > 0) sv = sp_marshal_v.obj_load(cn, sv, uiv, &ok);
+    if (sp_json_len_fn(uiv) > 0) { sv = sp_marshal_v.obj_load(cn, sv, uiv, &ok); sp_mar_ob_note(r, sv, uiv, cn, 0); }
     *(sp_Time *)sv.v.p = sp_time_mar_make(head, &m);   /* (the Time the instance starts with) */
     int sid = sp_mar_reg(r);   /* (before r->objs is read: the registration may move it) */
     r->objs[sid] = sv;
@@ -1077,7 +1218,7 @@ static sp_RbVal sp_mar_range_of(sp_RbVal bg, sp_RbVal ed, int excl) {
    and a link to an object still being read get no call, as in CRuby. */
 static sp_RbVal sp_mar_r(sp_mar_rd *r) {
   if (!r->each) return sp_mar_r0(r);
-  int t = r->pos < r->len ? (unsigned char)r->s[r->pos] : 0, id = r->nobj;
+  int t = sp_mar_peek(r), id = r->nobj;
   if (t == ';') return sp_mar_r0(r);
   if (t == '@') {
     size_t at = r->pos++;
@@ -1099,6 +1240,60 @@ static sp_RbVal sp_mar_r(sp_mar_rd *r) {
   if (r->nobj > id) r->objs[id] = obj;
   return v;
 }
+/* The name of an instance variable or a member, which must be a Symbol */
+static sp_RbVal sp_mar_r_key(sp_mar_rd *r) {
+  int t = sp_mar_peek(r);
+  if (t == 'I') {   /* a Symbol with its encoding, never a link to one */
+    sp_mar_need(r, 2, 1);
+    t = (unsigned char)r->s[r->pos + 1];
+    if (t == ';') mar_raise("ArgumentError", "dump format error (symlink with encoding)");
+  }
+  if (t != ':' && t != ';') mar_raise("ArgumentError", sp_sprintf("dump format error for symbol(0x%x)", t));
+  return sp_mar_r0(r);
+}
+/* Is the record's first instance variable, its count at r->pos, `encoding` (one other than US-ASCII and UTF-8)? */
+static int sp_mar_names_encoding(sp_mar_rd *r) {
+  size_t at = r->pos;
+  int yes = 0;
+  if (sp_mar_rlong(r) > 0) {
+    int t = sp_mar_peek(r);
+    /* (its length first: a stream has no byte to spare for a shorter name) */
+    if (t == ':') yes = sp_mar_need(r, 2, 1) && r->s[r->pos + 1] == '\x0d' && sp_mar_avail(r, 10) && !memcmp(r->s + r->pos + 2, "encoding", 8);
+    else if (t == ';') {
+      sp_RbVal k = sp_mar_r0(r);
+      yes = k.tag == SP_TAG_SYM && sp_sym_name_fn && !strcmp(sp_sym_name_fn((sp_sym)k.v.i), "encoding");
+    }
+  }
+  r->pos = at;
+  return yes;
+}
+/* A Regexp's record, `/` read; ivars: it is in an `I`, whose instance variables follow */
+static sp_RbVal sp_mar_r_regexp(sp_mar_rd *r, int ivars) {
+  long n = sp_mar_rlen(r);
+  sp_mar_avail(r, (size_t)n);
+  int id = sp_mar_reg(r);
+  const char *src = sp_str_from_bytes(r->s + r->pos, (size_t)n);   /* (a stream's bytes move as more are read) */
+  SP_GC_ROOT_STR(src);
+  r->pos += (size_t)n;
+  int opts = sp_mar_rb(r);
+  /* (told before the source is compiled, which need not be valid in UTF-8) */
+  if (ivars && sp_mar_names_encoding(r))
+    mar_raise("NotImplementedError", "Marshal.load of a Regexp of another encoding is not supported");
+  sp_RbVal v = sp_marshal_v.regexp_new ? sp_marshal_v.regexp_new(src, (sp_int)n, opts, ivars) : mk_nil();
+  if (v.tag != SP_TAG_OBJ) mar_raise("ArgumentError", "unsupported type in Marshal.load");
+  SP_GC_ROOT_RBVAL(v);
+  r->objs[id] = v;
+  long m = ivars ? sp_mar_rlong(r) : 0;
+  for (long i = 0; i < m; i++) {
+    sp_RbVal k = sp_mar_r_key(r), e = sp_mar_r(r);
+    const char *kn = k.tag == SP_TAG_SYM && sp_sym_name_fn ? sp_sym_name_fn((sp_sym)k.v.i) : "";
+    /* (E false is US-ASCII: the encoding of any Regexp of ASCII alone, unless its options fix one) */
+    if (!strcmp(kn, "encoding") || (!strcmp(kn, "E") && e.tag == SP_TAG_BOOL && !e.v.b && (opts & 48) == 16))
+      mar_raise("NotImplementedError", "Marshal.load of a Regexp of another encoding is not supported");
+    if (strcmp(kn, "E")) mar_raise("NotImplementedError", "Marshal.load of a Regexp with instance variables is not supported");
+  }
+  return v;
+}
 static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
   unsigned char t = sp_mar_rb(r);
   switch (t) {
@@ -1108,9 +1303,9 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
     case 'i': return mk_int((sp_int)sp_mar_rlong(r));
     case 'f': {
       int id = sp_mar_reg(r);
-      long n = sp_mar_rlong(r);
+      long n = sp_mar_rlen(r);
       size_t want = n > 0 ? (size_t)n : 0;
-      size_t avail = r->pos < r->len ? r->len - r->pos : 0;
+      size_t avail = sp_mar_avail(r, want);
       size_t take = want < avail ? want : avail;
       char sbuf[64];
       char *s = take < sizeof sbuf ? sbuf : (char *)malloc(take + 1);
@@ -1130,9 +1325,9 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
       sp_RbVal v = mk_float(f); r->objs[id] = v; return v;
     }
     case ':': {
-      long n = sp_mar_rlong(r);
+      long n = sp_mar_rlen(r);
       size_t want = n > 0 ? (size_t)n : 0;
-      size_t avail = r->pos < r->len ? r->len - r->pos : 0;
+      size_t avail = sp_mar_avail(r, want);
       size_t take = want <= avail ? want : avail;
       sp_sym sym;
       if (sp_sym_intern_n_fn) {
@@ -1155,18 +1350,14 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
     }
     case ';': {
       long idx = sp_mar_rlong(r);
-      if (idx >= 0 && idx < r->nsym) return mk_sym(r->syms[idx]);
-      return mk_sym(mar_intern(""));
+      if (idx < 0 || idx >= r->nsym) mar_raise("ArgumentError", "bad symbol");
+      return mk_sym(r->syms[idx]);
     }
     case '"': {
       /* a bare String record is ASCII-8BIT: CRuby writes every other
          encoding as an ivar of an `I` around it, which the `I` arm reads */
-      long n = sp_mar_rlong(r);
-      if (n < 0) {
-        mar_raise("ArgumentError", "negative string size (or size too big)");
-        return mk_nil();
-      }
-      if ((size_t)n > r->len - r->pos) {
+      long n = sp_mar_rlen(r);
+      if ((size_t)n > sp_mar_avail(r, (size_t)n)) {
         mar_raise("ArgumentError", "marshal data too short");
         return mk_nil();
       }
@@ -1176,10 +1367,12 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
       r->pos += (size_t)n;
       return r->objs[id] = mk_strbuf(s);
     }
+    case '/': return sp_mar_r_regexp(r, 0);
     case 'I': {
-      if (r->pos < r->len && r->s[r->pos] == 'C') { r->pos++; return sp_mar_r_bsub(r, 1); }
-      if (r->pos < r->len && r->s[r->pos] == 'u') { r->pos++; return sp_mar_r_user(r, 1); }
-      int rec = r->pos < r->len && r->s[r->pos] == 'S';
+      if (sp_mar_peek(r) == '/') { r->pos++; return sp_mar_r_regexp(r, 1); }
+      if (sp_mar_peek(r) == 'C') { r->pos++; return sp_mar_r_bsub(r, 1); }
+      if (sp_mar_peek(r) == 'u') { r->pos++; return sp_mar_r_user(r, 1); }
+      int rec = sp_mar_peek(r) == 'S';
       sp_RbVal inner = sp_mar_r0(r); SP_GC_ROOT_RBVAL(inner);
       long nivar = sp_mar_rlong(r);
       /* (a Struct with instance variables beside its members: set by the class's loader, by name) */
@@ -1190,7 +1383,7 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
           sp_marshal_v.arr_push(siv, sp_mar_r(r));
         }
         int ok = 0;
-        if (nivar) sp_marshal_v.obj_load(sp_obj_cls_name_fn(inner.cls_id), inner, siv, &ok);
+        if (nivar) { sp_marshal_v.obj_load(sp_obj_cls_name_fn(inner.cls_id), inner, siv, &ok); sp_mar_ob_note(r, inner, siv, sp_obj_cls_name_fn(inner.cls_id), 0); }
         return inner;
       }
       /* (an instance of a subclass of Range: the instance variables around
@@ -1205,7 +1398,7 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
           sp_marshal_v.arr_push(riv, sp_mar_r(r));
         }
         int ok = 0;
-        if (nivar) sp_marshal_v.obj_load(sp_obj_cls_name_fn(rk), inner, riv, &ok);
+        if (nivar) { sp_marshal_v.obj_load(sp_obj_cls_name_fn(rk), inner, riv, &ok); sp_mar_ob_note(r, inner, riv, sp_obj_cls_name_fn(rk), 0); }
         return inner;
       }
       for (long i = 0; i < nivar; i++) {
@@ -1230,8 +1423,8 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
       return inner;
     }
     case 'c': case 'm': case 'M': {
-      long n = sp_mar_rlong(r);
-      if (n < 0 || (size_t)n > r->len - r->pos) {
+      long n = sp_mar_rlen(r);
+      if ((size_t)n > sp_mar_avail(r, (size_t)n)) {
         mar_raise("ArgumentError", "marshal data too short");
         return mk_nil();
       }
@@ -1260,7 +1453,7 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
     case '@': {
       long id = sp_mar_rlong(r);
       if (id >= 0 && id < r->nobj) { r->nlink[id]++; return r->objs[id]; }
-      return mk_nil();
+      mar_raise("ArgumentError", "dump format error (unlinked)"); return mk_nil();
     }
     case 'U': {
       int id = sp_mar_reg(r);
@@ -1306,6 +1499,7 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
         sp_marshal_v.arr_push(iv, sp_mar_r(r));   /* member value  */
       }
       sp_marshal_v.obj_load(cn, v, iv, &ok);
+      sp_mar_ob_note(r, v, iv, cn, 1);
       return v;
     }
     case 'o': {
@@ -1317,16 +1511,21 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
       if (!strcmp(cn, "Range")) { sp_RbVal rv = sp_mar_r_range(r); r->objs[id] = rv; return rv; }
       sp_RbVal iv = sp_marshal_v.arr_new(); SP_GC_ROOT_RBVAL(iv);
       int ok = 0;
-      sp_RbVal v = sp_marshal_v.obj_load(cn, mk_nil(), iv, &ok);
+      /* (ahead of the program's classes: the one an object's singleton methods make is named Object as well) */
+      sp_RbVal v = sp_marshal_v.plain_new ? sp_marshal_v.plain_new(cn) : mk_nil();
+      int plain = v.tag == SP_TAG_OBJ;
+      if (plain) ok = 1;
+      else v = sp_marshal_v.obj_load(cn, mk_nil(), iv, &ok);
       if (!ok) mar_raise("ArgumentError", sp_sprintf("undefined class/module %s", cn));
       SP_GC_ROOT_RBVAL(v);
       r->objs[id] = v;
       long n = sp_mar_rlong(r);
       for (long i = 0; i < n; i++) {
-        sp_marshal_v.arr_push(iv, sp_mar_r0(r));   /* ivar symbol */
+        sp_marshal_v.arr_push(iv, sp_mar_r_key(r));   /* ivar symbol */
         sp_marshal_v.arr_push(iv, sp_mar_r(r));   /* ivar value  */
       }
-      if (n) { sp_marshal_v.obj_load(cn, v, iv, &ok); sp_mar_ob_note(r, v, iv, cn); }
+      if (plain) { if (n) { sp_marshal_v.plain_set(v, iv); sp_mar_ob_note(r, v, iv, NULL, 0); } return v; }
+      if (n) { sp_marshal_v.obj_load(cn, v, iv, &ok); sp_mar_ob_note(r, v, iv, cn, 0); }
       /* an instance of a subclass of Range: the record's ends (excl, begin,
          end, read by name among the instance variables) are its Range's.
          The value the loader made said the Range it had before them, so it
@@ -1357,10 +1556,12 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
     case 'l': {
       int id = sp_mar_reg(r);
       char sign = (char)sp_mar_rb(r);
-      long nwords = sp_mar_rlong(r);
+      long nwords = sp_mar_relems(r);
       if (nwords > 0 && (size_t)nwords > SIZE_MAX / 2) sp_oom_die();
       size_t nbytes = (size_t)(nwords > 0 ? nwords : 0) * 2;
-      size_t avail = r->pos < r->len ? r->len - r->pos : 0;
+      /* (one of up to 64 bits is read a byte at a time, as in CRuby: a stream that ends in it is at its end) */
+      for (size_t i = 1; r->fill && nbytes <= 8 && i <= nbytes; i++) sp_mar_need(r, i, 1);
+      size_t avail = sp_mar_avail(r, nbytes);
       sp_Bigint *bn;
       if (nbytes <= avail) {
         bn = sp_bigint_from_le_bytes(sign == '-', (const unsigned char *)(r->s + r->pos), nbytes);
@@ -1390,19 +1591,22 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
     }
     case '[': {
       int id = sp_mar_reg(r);
-      long n = sp_mar_rlong(r);
+      long n = sp_mar_relems(r);
       size_t avail = r->pos < r->len ? r->len - r->pos : 0;
       size_t cap = n > 0 ? ((size_t)n < avail ? (size_t)n : avail) : 0;
       if (cap > (1u << 20)) cap = (1u << 20);
       sp_PolyArray *arr = cap > 0 ? sp_PolyArray_new_cap((sp_int)cap) : sp_PolyArray_new();
       sp_RbVal box = sp_box_poly_array(arr); SP_GC_ROOT_RBVAL(box);
       r->objs[id] = box;
+      sp_mar_open fill = { id, r->filling };
+      r->filling = &fill;
       for (long i = 0; i < n; i++) sp_PolyArray_push(arr, sp_mar_r(r));
+      r->filling = fill.prev;
       return box;
     }
     case '{': case '}': {   /* `}`: the pairs, then the default value */
       int id = sp_mar_reg(r);
-      long n = sp_mar_rlong(r);
+      long n = sp_mar_relems(r);
       size_t avail = r->pos < r->len ? r->len - r->pos : 0;
       size_t max_pairs = avail / 2;
       size_t cap = n > 0 ? ((size_t)n < max_pairs ? (size_t)n : max_pairs) : 0;
@@ -1411,15 +1615,21 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
         ? sp_box_obj(sp_PolyPolyHash_new_cap((sp_int)cap), SP_BUILTIN_POLY_POLY_HASH)
         : sp_marshal_v.hash_new();
       SP_GC_ROOT_RBVAL(box);
+      if (r->ident_next) { r->ident_next = 0; sp_poly_compare_by_identity(box); }
       r->objs[id] = box;
+      sp_mar_open fill = { id, r->filling };
+      r->filling = &fill;
       for (long i = 0; i < n; i++) { sp_RbVal k = sp_mar_r(r); sp_RbVal val = sp_mar_r(r); sp_marshal_v.hash_set(box, k, val); }
       if (t == '}') {
         sp_RbVal d = sp_mar_r(r);
         if (sp_marshal_v.hash_set_default) sp_marshal_v.hash_set_default(box, d);
       }
+      r->filling = fill.prev;
       return box;
     }
-    default: mar_raise("ArgumentError", "unsupported type in Marshal.load"); return mk_nil();
+    default:
+      if (!t || !strchr("e/d", t)) mar_raise("ArgumentError", sp_sprintf("dump format error(0x%x)", t));
+      mar_raise("ArgumentError", "unsupported type in Marshal.load"); return mk_nil();
   }
 }
 /* A reader leaves the active chain and frees its tables. */
@@ -1429,7 +1639,7 @@ static void sp_mar_rd_done(sp_mar_rd *r) {
     if (*pp == r) { *pp = r->prev; break; }
   SP_MAR_UNLOCK();
   free(r->syms); free(r->objs); free(r->mk_src); free(r->mk_dst); free(r->mk_kind); free(r->mk_id); free(r->mk_uses); free(r->mk_tab); free(r->nlink);
-  free(r->mk_bx); free(r->ob_v); free(r->ob_iv); free(r->ob_cn); free(r);
+  free(r->mk_bx); free(r->mk_part); free(r->part_src); free(r->ob_v); free(r->ob_iv); free(r->ob_cn); free(r->ob_rec); free(r->buf); free(r);
 }
 /* A container an ivar took a typed copy of is one object in CRuby, which
    every other reference the load made to it (a link from an untyped ivar or
@@ -1442,7 +1652,7 @@ static void sp_mar_rd_done(sp_mar_rd *r) {
 static int sp_mar_is_src(const sp_mar_rd *r, sp_RbVal v, int *e) {
   if (v.tag != SP_TAG_OBJ || !v.v.p) return 0;
   for (int k = 0; k < r->nmk; k++)
-    if (r->mk_src[k] == v.v.p && r->mk_bx[k]) { *e = k; return 1; }
+    if (r->mk_src[k] == v.v.p && r->mk_bx[k] && r->mk_id[k] >= 0) { *e = k; return 1; }   /* (not one a Proc answered: no object of the load's) */
   return 0;
 }
 static sp_RbVal sp_mar_dst_box(const sp_mar_rd *r, int e) {
@@ -1452,6 +1662,11 @@ static sp_RbVal sp_mar_dst_box(const sp_mar_rd *r, int e) {
 static int sp_mar_copied(const sp_mar_rd *r, const void *p) {
   for (int k = 0; k < r->nmk; k++) if (r->mk_src[k] == p) return 1;
   return 0;
+}
+/* The name k of a pair of object i, to set it alone: a Struct's loader takes one member by its ivar's name */
+static sp_RbVal sp_mar_ob_key(const sp_mar_rd *r, int i, sp_RbVal k) {
+  if (!r->ob_rec[i] || k.tag != SP_TAG_SYM || !sp_sym_name_fn) return k;
+  return mk_sym(mar_intern(sp_sprintf("@%s", sp_sym_name_fn((sp_sym)k.v.i))));
 }
 static void sp_mar_memo_fix(sp_mar_rd *r, sp_RbVal *top, int *fixed) {
   r->fixing = 1;
@@ -1498,12 +1713,13 @@ static void sp_mar_memo_fix(sp_mar_rd *r, sp_RbVal *top, int *fixed) {
       if (!sp_mar_is_src(r, v, &e)) continue;
       fixed[r->mk_id[e]]++;
       if (again.tag == SP_TAG_NIL) again = sp_marshal_v.arr_new();
-      sp_marshal_v.arr_push(again, sp_json_aref_fn(iv, j));
+      sp_marshal_v.arr_push(again, sp_mar_ob_key(r, i, sp_json_aref_fn(iv, j)));
       sp_marshal_v.arr_push(again, sp_mar_dst_box(r, e));
     }
     if (again.tag == SP_TAG_NIL) continue;
     int ok = 0;
-    sp_marshal_v.obj_load(r->ob_cn[i], r->ob_v[i], again, &ok);
+    if (!r->ob_cn[i]) sp_marshal_v.plain_set(r->ob_v[i], again);
+    else sp_marshal_v.obj_load(r->ob_cn[i], r->ob_v[i], again, &ok);
   }
   r->fixing = 0;
 }
@@ -1553,11 +1769,18 @@ static void sp_mar_memo_index(sp_mar_rd *r, int e) {
   while (r->mk_tab[at] >= 0) at = (at + 1) & (size_t)(r->mk_tabsz - 1);
   r->mk_tab[at] = e;
 }
+/* The load the caller runs in, the innermost: another thread's or fiber's may have begun since, as this one waited for
+   its stream. Under SP_MAR_LOCK. */
+static sp_mar_rd *sp_mar_own(void) {
+  sp_mar_rd *r = sp_mar_active;
+  while (r && r->owner != sp_fiber_current) r = r->prev;
+  return r;
+}
 void *sp_mar_memo_get(sp_RbVal v, int kind) {
   if (v.tag != SP_TAG_OBJ || !v.v.p) return NULL;
   void *dst = NULL;
   SP_MAR_LOCK();
-  sp_mar_rd *r = sp_mar_active;
+  sp_mar_rd *r = sp_mar_own();
   if (r && r->fixing) {   /* (the copy, boxed, given back to its own ivar) */
     for (int k = 0; k < r->nmk && !dst; k++) if (r->mk_dst[k] == v.v.p && r->mk_kind[k] == kind) dst = r->mk_dst[k];
     SP_MAR_UNLOCK();
@@ -1571,7 +1794,7 @@ void *sp_mar_memo_get(sp_RbVal v, int kind) {
 void *sp_mar_memo_put(sp_RbVal v, int kind, sp_mar_boxfn bx, void *dst) {
   if (v.tag != SP_TAG_OBJ || !v.v.p || !dst) return dst;
   SP_MAR_LOCK();
-  sp_mar_rd *r = sp_mar_active;
+  sp_mar_rd *r = sp_mar_own();
   if (r && !r->fixing) {
     if (r->nmk == r->cmk) {
       int nc = r->cmk ? r->cmk * 2 : 8;
@@ -1603,12 +1826,63 @@ void *sp_mar_memo_put(sp_RbVal v, int kind, sp_mar_boxfn bx, void *dst) {
     r->mk_src[e] = v.v.p; r->mk_dst[e] = dst; r->mk_kind[e] = kind;
     r->mk_id[e] = id; r->mk_uses[e] = 1; r->mk_bx[e] = bx;
     sp_mar_memo_index(r, e);
+    for (sp_mar_open *o = r->filling; o; o = o->prev) {
+      if (o->id != id) continue;
+      int *np = (int *)realloc(r->mk_part, sizeof(int) * ((size_t)r->npart + 1));
+      if (!np) { SP_MAR_UNLOCK(); sp_oom_die(); }
+      r->mk_part = np; r->mk_part[r->npart++] = e;
+      break;
+    }
   }
   SP_MAR_UNLOCK();
   return dst;
 }
+/* An object inside a Hash whose typed ivar is that Hash took its copy of the
+   pairs read up to there (or inside an Array, of its elements). With all read, the ivars that hold such a
+   copy are set again, from a copy of the whole Hash. */
+static void sp_mar_memo_refill(sp_mar_rd *r) {
+  int n = r->npart;
+  if (!n) return;
+  const void **src = (const void **)malloc(sizeof(void *) * (size_t)n);
+  if (!src) sp_oom_die();
+  r->part_src = src;   /* (the reader's to free: a conversion may raise) */
+  SP_MAR_LOCK();
+  for (int i = 0; i < n; i++) {
+    int e = r->mk_part[i];
+    src[i] = r->mk_src[e];
+    r->mk_src[e] = NULL; r->mk_id[e] = -1;   /* (no container's copy any more) */
+  }
+  r->npart = 0;
+  SP_MAR_UNLOCK();
+  sp_RbVal again = mk_nil();
+  SP_GC_ROOT_RBVAL(again);
+  for (int i = 0; i < r->nob; i++) {
+    if (!r->ob_cn[i]) continue;   /* (a bare Object's ivars are boxed: no copy) */
+    sp_RbVal iv = r->ob_iv[i];
+    sp_int len = sp_json_len_fn ? sp_json_len_fn(iv) : 0;
+    again = mk_nil();
+    for (sp_int j = 0; j + 1 < len; j += 2) {
+      sp_RbVal v = sp_json_aref_fn(iv, j + 1);
+      int k = 0;
+      while (k < n && !(v.tag == SP_TAG_OBJ && v.v.p == src[k])) k++;
+      if (k == n) continue;
+      if (again.tag == SP_TAG_NIL) again = sp_marshal_v.arr_new();
+      sp_marshal_v.arr_push(again, sp_mar_ob_key(r, i, sp_json_aref_fn(iv, j)));
+      sp_marshal_v.arr_push(again, v);
+    }
+    int ok = 0;
+    if (again.tag != SP_TAG_NIL) sp_marshal_v.obj_load(r->ob_cn[i], r->ob_v[i], again, &ok);
+  }
+}
 sp_RbVal sp_marshal_load(const char *s, sp_int len) { return sp_marshal_load_each(s, len, NULL, NULL); }
+static sp_RbVal sp_mar_load(const char *s, sp_int len, void *io, sp_mar_fill_fn fill, sp_mar_each_fn each, void *ctx);
 sp_RbVal sp_marshal_load_each(const char *s, sp_int len, sp_mar_each_fn each, void *ctx) {
+  return sp_mar_load(s, len, NULL, NULL, each, ctx);
+}
+sp_RbVal sp_marshal_load_io(void *io, sp_mar_fill_fn fill, sp_mar_each_fn each, void *ctx) {
+  return sp_mar_load(NULL, 0, io, fill, each, ctx);
+}
+static sp_RbVal sp_mar_load(const char *s, sp_int len, void *io, sp_mar_fill_fn fill, sp_mar_each_fn each, void *ctx) {
   /* The whole parse reads out of this buffer, and every object it builds
      allocates -- so the source string has to stay rooted for the duration.
      r->s is a plain field, not a root slot; the collector walks registered
@@ -1630,13 +1904,17 @@ sp_RbVal sp_marshal_load_each(const char *s, sp_int len, sp_mar_each_fn each, vo
     if (!r) sp_oom_die();
     r->s = s ? s : ""; r->len = s ? (size_t)len : 0;
     r->each = each; r->each_ctx = ctx;
+    r->io = io; r->fill = fill; r->owner = sp_fiber_current;
     SP_MAR_LOCK();
     r->prev = sp_mar_active; sp_mar_active = r;
     SP_MAR_UNLOCK();
     rd = r;
-    if (r->len >= 2) r->pos = 2;  /* skip the 4.8 version header */
+    int major = sp_mar_rb(r), minor = sp_mar_rb(r);
+    if (major != 4 || minor > 8)
+      mar_raise("TypeError", sp_sprintf("incompatible marshal file format (can't be read)\n\tformat version 4.8 required; %d.%d given", major, minor));
     sp_RbVal v = sp_mar_r(r);
     SP_GC_ROOT_RBVAL(v);
+    sp_mar_memo_refill(r);
     sp_mar_memo_check(r, &v);
     sp_exc_disarm();
     sp_mar_rd_done(r);

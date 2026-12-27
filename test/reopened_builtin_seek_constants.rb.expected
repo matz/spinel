@@ -1,0 +1,15 @@
+true
+"custom"
+"constant"
+false
+["constant", true, true]
+["constant", true, true]
+nil
+1
+1
+6
+6
+Errno::EINVAL
+1
+true
+false

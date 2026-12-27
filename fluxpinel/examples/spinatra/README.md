@@ -18,7 +18,7 @@ the same files.
 ```
 examples/spinatra/
 ├── lib/spinatra.rb          the framework
-├── lib/spinatra/main.rb     the classic style: `set`, and the top level
+├── lib/spinatra/main.rb     the classic style: `set`, `helpers`, the top level
 ├── blog.rb                  the modular style: 2 apps, Blog and Site
 ├── bin/blog.rb              its main: answers each request of a file
 ├── site.rb                  the classic style: an app at the top level
@@ -63,6 +63,7 @@ status, the headers and the body of one request.
   top level only.
 - `set` takes 1 name and 1 value. A Proc as the value is the value, and
   `set` makes no `title=`. `enable` and `disable` take 1 name.
+- `helpers` takes modules. It takes no block.
 - `error` needs a class of exception.
 - An exception with no `error` block leaves the framework, and the
   `after` filters do not run. An exception of an `after` filter goes to
@@ -84,13 +85,20 @@ the binary has no interpreter.
 
 ## The classic style
 
-`site.rb` is an app at the top level of a file, with settings:
+`site.rb` is an app at the top level of a file, with settings and with
+helpers:
 
 ```ruby
 set :title, "My Blog"
 enable :footer
 
-get("/") { "welcome to #{settings.title}" }
+module Format
+  def counted(text) = "#{text} (#{POSTS.size} in all)"
+end
+
+helpers Format
+
+get("/") { counted("welcome to #{settings.title}") }
 ```
 
 `bin/serve.rb` loads the app at each run, so a change of the app needs
@@ -102,13 +110,22 @@ build/xpin compile --select examples/spinatra/bin/serve.rb -o /tmp/serve
 /tmp/serve examples/spinatra/site.rb examples/spinatra/requests.txt
 ```
 
-The build gives 2 places to the interpreter: the `load` of the app, and
-the call on `singleton_class` in `set`. Spinel compiles the framework.
-The interpreter runs the app, and it alone has the methods of the
-settings.
+The build gives 3 places to the interpreter:
+
+- the `load` of the app
+- the call on `singleton_class` in `set`
+- the `include` in `helpers`
+
+Spinel compiles the framework. The interpreter runs the app, and it
+alone has the methods of the settings and of the helpers.
 
 - Read a setting in the app only. The compiled part does not find
   `settings.title`.
+- Call a method of a helper in the app only. The compiled part does not
+  see the module.
+- Do not write an instance variable in the app. A helper with a memo,
+  such as `def user = @user ||= find_user`, raises
+  `NotImplementedError`.
 - Give a String as the value of a header: `headers["x-posts"] = "3"`.
   The Hash of the headers is one of the compiled part, with String keys
   and String values. `headers "x-posts" => 3` takes each kind of value.

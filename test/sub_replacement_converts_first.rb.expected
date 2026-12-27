@@ -1,0 +1,13 @@
+replacement
+pattern
+"azcb"
+replacement
+pattern
+"azcz"
+no implicit conversion of Complex into String
+no implicit conversion of nil into String
+pattern
+"ahch"
+replacement
+wrong argument type Integer (expected Regexp)
+no implicit conversion of Complex into String

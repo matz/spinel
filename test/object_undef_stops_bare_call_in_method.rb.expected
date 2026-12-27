@@ -1,0 +1,12 @@
+NameError: undefined local variable or method 'hi' for an instance of Foo
+NoMethodError: undefined method 'hi' for an instance of Foo
+NoMethodError: undefined method 'hi' for an instance of Foo
+arg
+NoMethodError: undefined method 'hi' for an instance of Foo
+undefined local variable or method 'hi' for an instance of Baz
+[:in_block]
+nil
+:gone
+"007"
+undefined local variable or method 'hi' for an instance of Opnd
+Opnd

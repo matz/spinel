@@ -279,6 +279,8 @@ class Date
           hash[:sec_fraction] = Rational(n, 10**(str_sc.pos - osi))
 
         when 110, 116 # 'n', 't'
+          # (at the end of the string any conversion fails, these too)
+          throw(:sp_fail) if str_sc.eos?
           str_sc.pos = sp_run(str, str_sc.pos, ' ', hash)
 
         when 80, 112 # 'P', 'p'
@@ -811,9 +813,11 @@ class Date
     # Ported from the original C c_weeknum_to_jd():
     #   rjd2 = JD(Jan 1) + 6  (= JD of Jan 7)
     #   return (rjd2 - MOD((rjd2 - f + 1), 7) - 7) + 7*w + d
+    # nil where that day is in another year, as C's round trip refuses it.
     def sp_weeknum_to_jd(y, w, d, f, sg)
       jd_jan7 = civil_to_jd(y, 1, 1, sg) + 6
-      (jd_jan7 - (jd_jan7 - f + 1) % 7 - 7) + 7 * w + d
+      jd = (jd_jan7 - (jd_jan7 - f + 1) % 7 - 7) + 7 * w + d
+      jd_to_civil(jd, sg)[0] == y ? jd : nil
     end
 
     # Find the Julian Day number from the fragment hash.

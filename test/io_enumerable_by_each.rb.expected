@@ -1,0 +1,42 @@
+["a\n", "c\n"]
+["b\n"]
+["c\n", "b\n", "a\n"]
+{"a\n" => 1, "b\n" => 1, "c\n" => 1}
+6
+[["a\n", 1], ["b\n", 2], ["c\n", 3]]
+["a\n", "b\n"]
+["c\n"]
+["a\n", "b\n"]
+["b\n", "c\n"]
+[2, 2, 2]
+"a\n"
+3
+["a\n", "b\n"]
+[["a\n", "b\n"], ["c\n"]]
+[2, 2]
+"a\nb\nc\n"
+{"a\n" => 1, "b\n" => 1, "c\n" => 1}
+["b\n"]
+["a\n", "c\n"]
+["b\n"]
+["c\n", "b\n", "a\n"]
+{"a\n" => 1, "b\n" => 1, "c\n" => 1}
+6
+[["a\n", 1], ["b\n", 2], ["c\n", 3]]
+["a\n", "b\n"]
+["c\n"]
+["a\n", "b\n"]
+["b\n", "c\n"]
+"a\n"
+"c\n"
+["a\n", "b\n", "c\n"]
+1
+["b\n", "c\n"]
+nil
+["b\n", "c\n"]
+nil
+"a\n"
+"b\n"
+1
+"c\n"
+"undefined method 'map' for an instance of File::Stat"

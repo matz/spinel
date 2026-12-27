@@ -83,6 +83,8 @@ SP_NEWLIB_WEAK int mkfifo(const char *p, mode_t m) { (void)p; (void)m; SP_NEWLIB
 SP_NEWLIB_WEAK int chmod(const char *p, mode_t m) { (void)p; (void)m; SP_NEWLIB_NOSYS }
 SP_NEWLIB_WEAK int fchmod(int fd, mode_t m) { (void)fd; (void)m; SP_NEWLIB_NOSYS }
 SP_NEWLIB_WEAK int chown(const char *p, uid_t u, gid_t g) { (void)p; (void)u; (void)g; SP_NEWLIB_NOSYS }
+SP_NEWLIB_WEAK int lchown(const char *p, uid_t u, gid_t g) { (void)p; (void)u; (void)g; SP_NEWLIB_NOSYS }
+SP_NEWLIB_WEAK int fchmodat(int d, const char *p, mode_t m, int fl) { (void)d; (void)p; (void)m; (void)fl; SP_NEWLIB_NOSYS }
 SP_NEWLIB_WEAK int fchown(int fd, uid_t u, gid_t g) { (void)fd; (void)u; (void)g; SP_NEWLIB_NOSYS }
 SP_NEWLIB_WEAK int faccessat(int d, const char *p, int m, int fl) { (void)d; (void)p; (void)m; (void)fl; SP_NEWLIB_NOSYS }
 SP_NEWLIB_WEAK int utimensat(int d, const char *p, const struct timespec t[2], int fl) { (void)d; (void)p; (void)t; (void)fl; SP_NEWLIB_NOSYS }

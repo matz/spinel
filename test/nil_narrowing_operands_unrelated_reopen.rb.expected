@@ -1,0 +1,8 @@
+[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 5, 0, 0, 5, 0, 0, 0, 5, 0, 0, 5, 0, 0, 0, 5, 0, 0]
+[12, false]
+undefined method '*' for nil
+undefined method '>=' for nil
+[1, 1]
+6
+true
+"a Integer"

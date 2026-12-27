@@ -1,0 +1,18 @@
+:defined
+[:two, 5]
+[:two, 2]
+:defined
+:defined
+:defined
+:defined
+NameError
+NoMethodError
+NameError
+NameError
+NameError
+NameError
+NameError
+[:lp, :gone, :gone]
+:old
+:gone
+:new

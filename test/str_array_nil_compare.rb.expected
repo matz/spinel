@@ -1,0 +1,23 @@
+comparison of String with nil failed
+comparison of String with nil failed
+comparison of NilClass with String failed
+comparison of NilClass with String failed
+[]
+comparison of String with nil failed
+comparison of String with nil failed
+comparison of String with nil failed
+["b", "a", nil]
+comparison of NilClass with String failed
+comparison of NilClass with String failed
+comparison of NilClass with String failed
+comparison of NilClass with String failed
+nil
+[nil]
+nil
+[nil, nil]
+[nil, nil]
+comparison of NilClass with String failed
+["", "a", "b"]
+""
+["b", "a"]
+["", "b"]

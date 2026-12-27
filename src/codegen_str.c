@@ -125,7 +125,7 @@ void emit_str_form_handle(Compiler *c, int v, Buf *b) {
   int slot = view_value_slot(c, v);
   if (slot >= 0 && repr_of(c, v).kind != RK_BOXED) {
     TyKind t = repr_as_ty(c, v);
-    if (t != TY_NIL && !ty_is_string(t) && conv_wrong_cls_name(t)) { str_handle_value(c, v, b); return; }
+    if (t != TY_NIL && !ty_is_string(t) && conv_wrong_str_cls_name(t)) { str_handle_value(c, v, b); return; }
   }
   if (slot < 0 && repr_native_call_handle(c, v)) {
     emit_native_string_handle(c, v, b);

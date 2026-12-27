@@ -1,0 +1,108 @@
+"[ ? a:b ]": [{"a:b" => nil}]
+"[ ? a:b, 1 ]": [{"a:b" => nil}, 1]
+"[ ? a : b ]": [{"a" => "b"}]
+"[ ? a\n: b, ? c ]": [{"a" => "b"}, {"c" => nil}]
+"[ ? [1], ? {a: 1} ]": [{[1] => nil}, {{"a" => 1} => nil}]
+"[[? 1:true ]]: 1\n[ ]: 2": {[[{"1:true" => nil}]] => 1, [] => 2}
+"&k [1]: v\nw: *k\n": {[1] => "v", "w" => [1]}
+"&k {a: 1}: v\nw: *k\nz: 1\n": {{"a" => 1} => "v", "w" => {"a" => 1}, "z" => 1}
+"&k []: &j\n  a: 1\nb: *j\n": {[] => {"a" => 1}, "b" => {"a" => 1}}
+"a:\n  &k [1]: v\n  w: 1\nb: 2\n": {"a" => {[1] => "v", "w" => 1}, "b" => 2}
+"? a\n: &n\n- 1\n": {"a" => [1]}
+"? [a, b]\n: &n\n- a\n- b\nc: *n\n": {["a", "b"] => ["a", "b"], "c" => ["a", "b"]}
+"? a\n: &n\n  - 1\n": {"a" => [1]}
+"- &n\n- 1\n": [nil, 1]
+"&a [*a]: v": {[[...]] => "v"}
+"x: &a 1\n&a [*a]: v": {"x" => 1, [[...]] => "v"}
+"&a {b: *a}: v": {{"b" => {...}} => "v"}
+"a: &a\n  b: 1\n  <<: *a": {"a" => {"b" => 1}}
+"a: &a\n  c: 1\n  <<: [*a, {d: 1}]": {"a" => {"c" => 1, "d" => 1}}
+"a: &n\n  *n : 1\n  <<: *n\n": can't add a new key into hash during iteration
+"a: b\n  c\n\n  d": {"a" => "b c\nd"}
+"[a\n b\n\n c]": ["a b\nc"]
+"k: &a\n  !!seq\n- x\n- y\nz: *a\n": {"k" => ["x", "y"], "z" => ["x", "y"]}
+"k: !!seq\n  &a\n- x\nz: *a\n": {"k" => ["x"], "z" => ["x"]}
+"k:\n  &a\n- x\n": {"k" => ["x"]}
+"a:\n  k: &a\n    !!seq\n  - x\n  z: *a\n": {"a" => {"k" => ["x"], "z" => ["x"]}}
+"&a [&a 1]: *a": {[1] => 1}
+"&a [&a [2]]: *a": {[[2]] => [2]}
+"- &a {k: &a 1}\n- *a": [{"k" => 1}, 1]
+"- &a\n  - &a 1\n- *a": [[1], 1]
+"[&a [&a 1], *a]": [[1], 1]
+"- &a !!seq [&a 1]\n- *a": [[1], 1]
+"- &a [&a 1, &a 2]\n- *a": [[1, 2], 2]
+"- &a [*a]\n- *a": [[[...]], [[...]]]
+"&a\n[x]: *a\n": {["x"] => {...}}
+"&a [x]: *a\n": {["x"] => ["x"]}
+"- &a\n  [x]: *a\n- *a\n": [{["x"] => {...}}, {["x"] => {...}}]
+"&a\n&b x: *a\ny: *b\n": {"x" => {...}, "y" => "x"}
+"&a\n&b [x]: *a\ny: *b\n": {["x"] => {...}, "y" => ["x"]}
+"&a\n!!str 1: *a\n": {"1" => {...}}
+"k: &a\n  !!seq\n- &a 1\nz: *a\n": {"k" => [1], "z" => 1}
+"k: !!seq\n  &a\n- &a 1\nz: *a\n": {"k" => [1], "z" => 1}
+"k: &a\n  !!seq\n- *a\n": {"k" => [[...]]}
+"k: &a\n  !!map\n  x: *a\n": {"k" => {"x" => {...}}}
+"&a\n!!map\nx: *a\n": {"x" => {...}}
+"k: !!str\n  &a 1\nz: *a\n": {"k" => "1", "z" => "1"}
+"k: &a\n  !!seq [1, *a]\n": {"k" => [1, [...]]}
+"k: &a\n  &b\n- 1\n": SyntaxError
+"&a\n&b\n- 1\n": nil
+"&a\n*a\n": nil
+"!!str\n1\n": "1"
+"!!str\n&b\n- *b\n": [[...]]
+"&a\n&a [x]: *a\n": {["x"] => ["x"]}
+"&a\n&b [&a 1]: *a\n": {[1] => 1}
+"&n\n!!str - : v\n": SyntaxError
+"&n\n! - :\n": SyntaxError
+"&n\n&m - : v\n": SyntaxError
+"a: &n\n  !!str - : v\n": SyntaxError
+"&n\n!!map - : v\n": SyntaxError
+"&n\n! ? a\n": SyntaxError
+"&n\n! : v\n": {nil => "v"}
+"&n\n! *n : v\n": SyntaxError
+"- !!map\n  *n\n": SyntaxError
+"&n\n&m |: v\n": SyntaxError
+"&n\n&m `x\n": SyntaxError
+"&n\n!!str &m x\n": ""
+"&n\n! -: v\n": {"-" => "v"}
+"&n\n! [- a]\n": SyntaxError
+"&n\n! |\n  t\n": "t\n"
+"&a\n[*a]: v\n": {[{...}] => "v"}
+"- &a\n [&a 1]: v\n- *a\n": [{[1] => "v"}, 1]
+"- &a\n  {y: *a}: 1\n- *a\n": [{{"y" => {...}} => 1}, {{"y" => {...}} => 1}]
+"&a\n[*a]\n": [[...]]
+"&a\n[\"]:\", *a]: 1\n": {["]:", {...}] => 1}
+"- &a\n  !!seq [x]: v\n- *a\n": [{["x"] => "v"}, {["x"] => "v"}]
+"- &a\n  !!map {x: y}: v\n- *a\n": [{{"x" => "y"} => "v"}, {{"x" => "y"} => "v"}]
+"- &a\n  !!seq [x]: v\n  z: *a\n- *a\n": [{["x"] => "v", "z" => {...}}, {["x"] => "v", "z" => {...}}]
+"&a\n*": SyntaxError
+"&a\n&b |0": SyntaxError
+"&a\n&b %": SyntaxError
+"&a\n&b *": SyntaxError
+"&a\n&b |+-": SyntaxError
+"&a\n&b \"x": SyntaxError
+"&a\n&b | x": SyntaxError
+"&a\n&b\n&": SyntaxError
+"&a\n*a": nil
+"&a\n&b |": nil
+"&a\n&b |2- # c": nil
+"&a\n&b x": nil
+"&a\n&b [": nil
+"- &b *a": SyntaxError
+"x: ! *a": SyntaxError
+"&b *a : 1": SyntaxError
+"a: &a\n  ? [*a]\n  : 1\n  <<: *a\n": can't add a new key into hash during iteration
+"a: &a\n  ? {k: *a}\n  : 1\n  <<: *a\n": can't add a new key into hash during iteration
+"a: &a\n  [*a]: 1\n  <<: *a\n": can't add a new key into hash during iteration
+"a: &a\n  b: [*a]\n  <<: *a\n": {"a" => {"b" => [{...}]}}
+"a: &a\n  b: [*a]\n  ? [*a]\n  : 1\n  <<: *a\n": {"a" => {"b" => [{...}], [{...}] => 1}}
+"x\u2029y\nz": "---\na: |-\n  x\u2029  y\n  z\n" true
+"a\u2028b": "---\na: 'a\u2028  b'\n" true
+"a\n\u2028\nb": "---\na: |-\n  a\n\u2028\n  b\n" true
+"\u2028a\nb": "---\na: |2-\n\u2028  a\n  b\n" true
+"a\nb\u2028": "---\na: |\n  a\n  b\u2028" true
+" a\u2028\nb": "---\na: |2-\n   a\u2028\n  b\n" true
+"a\u0085b\nc": "---\na: \"a\\Nb\\nc\"\n" true
+"\u0085": "---\na: \"\\N\"\n" true
+"k\u2028": "---\na: 'k\u2028  '\n" true
+25001

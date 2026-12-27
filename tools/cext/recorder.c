@@ -31,6 +31,7 @@ static unsigned function_index;
 static char **symbols;
 static size_t symbol_count;
 static unsigned anonymous_index;
+VALUE rb_mKernel;
 VALUE rb_cObject, rb_cBasicObject, rb_cClass, rb_cModule;
 VALUE rb_cString, rb_cArray, rb_cHash, rb_cInteger, rb_cFloat, rb_cIO;
 VALUE rb_eException, rb_eStandardError, rb_eRuntimeError, rb_eTypeError;
@@ -132,6 +133,7 @@ void sp_cext_record_begin(const char *name) {
     events = tmpfile();
     if (!events) refuse("recorder", "cannot create event spool");
 #define BUILTIN(var, name, module) var = named(name, module)
+    BUILTIN(rb_mKernel, "Kernel", 1);
     BUILTIN(rb_cBasicObject, "BasicObject", 0); BUILTIN(rb_cObject, "Object", 0);
     BUILTIN(rb_cClass, "Class", 0); BUILTIN(rb_cModule, "Module", 0);
     BUILTIN(rb_cString, "String", 0); BUILTIN(rb_cArray, "Array", 0);
@@ -330,6 +332,10 @@ int rb_const_defined(VALUE value,ID id) {
     return b && owner(b->value,"rb_const_defined")->builtin;
 }
 VALUE rb_eval_string(const char *s) { (void)s;DENIED("rb_eval_string"); }
+VALUE rb_sprintf(const char *fmt, ...) { (void)fmt; DENIED("rb_sprintf"); }
+VALUE rb_class_new_instance_kw(int n, const VALUE *a, VALUE k, int kw) {
+    (void)n; (void)a; (void)k; (void)kw; DENIED("rb_class_new_instance_kw");
+}
 void rb_raise(VALUE v,const char *s,...) { (void)v;(void)s;DENIED("rb_raise"); }
 void rb_exc_raise(VALUE v) { (void)v;DENIED("rb_exc_raise"); }
 VALUE rb_errinfo(void) { DENIED("rb_errinfo"); }

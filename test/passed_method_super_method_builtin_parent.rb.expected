@@ -1,0 +1,11 @@
+String
+:concat
+#<Method: String#concat(*)>
+"ab"
+Base
+nil
+nil
+"ab"
+SafeBuffer
+Kernel
+:to_s

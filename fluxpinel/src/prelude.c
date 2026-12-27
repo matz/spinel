@@ -33,6 +33,26 @@ static void fx_prelude_add(const char *cls, FxMethod *m, int of_class) {
   fx_prelude.items[fx_prelude.n++] = (FxPreludeMethod){ cls, m, of_class };
 }
 
+/* The names of the calls with a receiver in the bodies of the prelude's Enumerable: the methods they may send to
+   an Array or a Hash (fx_enum_helpers_builtin). self.each is the object's own. */
+static struct { sp_sym *names; int n, cap; } fx_enum_calls;
+
+static bool fx_enum_calls_note(const pm_node_t *node, void *data) {
+  (void)data;
+  if (!PM_NODE_TYPE_P(node, PM_CALL_NODE)) return true;
+  const pm_call_node_t *c = (const pm_call_node_t *)node;
+  if (!c->receiver || PM_NODE_TYPE_P(c->receiver, PM_SELF_NODE)) return true;
+  sp_sym s = fx_sym(c->name);
+  for (int i = 0; i < fx_enum_calls.n; i++)
+    if (fx_enum_calls.names[i] == s) return true;
+  if (fx_enum_calls.n == fx_enum_calls.cap) {
+    fx_enum_calls.cap = fx_enum_calls.cap ? fx_enum_calls.cap * 2 : 32;
+    fx_enum_calls.names = realloc(fx_enum_calls.names, sizeof *fx_enum_calls.names * (size_t)fx_enum_calls.cap);
+  }
+  fx_enum_calls.names[fx_enum_calls.n++] = s;
+  return true;
+}
+
 /* Each `class C ... end` of the top level, and each def in it. A def with
    a receiver (`def self.name`) is a class method of C. */
 static void fx_prelude_parse(void) {
@@ -62,12 +82,14 @@ static void fx_prelude_parse(void) {
       FxMethod *m = fx_method_new(FX_M_DEF, fx_sym(d->name), d, 0, L.object);
       m->lexical = L.object;
       fx_prelude_add(cls, m, d->receiver != NULL);
+      if (!strcmp(cls, "Enumerable")) pm_visit_node(body->body.nodes[j], fx_enum_calls_note, NULL);
     }
   }
 }
 
 /* The method name of the prelude for the receiver r, or NULL. Numeric
-   serves Integer and Float, and IO serves each IO of the runtime (a File
+   serves Integer and Float, and its step an object of a subclass of the
+   program too. IO serves each IO of the runtime (a File
    too). */
 static const FxMethod *fx_prelude_find(sp_RbVal r, const char *name) {
   if (!fx_prelude.parsed) fx_prelude_parse();
@@ -82,7 +104,7 @@ static const FxMethod *fx_prelude_find(sp_RbVal r, const char *name) {
     return NULL;
   }
   const char *cls = sp_poly_class_name(r);
-  int num = fx_is_integer(r) || r.tag == SP_TAG_FLT;
+  int num = fx_is_integer(r) || r.tag == SP_TAG_FLT || (!strcmp(name, "step") && fx_is_numeric_obj(r));
   int io = r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_IO && r.v.p;
   for (int i = 0; i < fx_prelude.n; i++) {
     const FxPreludeMethod *p = &fx_prelude.items[i];
@@ -100,7 +122,39 @@ static __attribute__((noinline, cold)) void fx_prelude_gap(const char *name, int
 
 /* Whether the prelude has the method name for r, for respond_to?. */
 static int fx_prelude_has(sp_RbVal r, const char *name) {
+  if (fx_is_stat(r)) return 0;
   return fx_prelude_find(r, name) != NULL;
+}
+
+/* Whether the Array and Hash methods that the bodies of the prelude's
+   Enumerable call are the builtin ones. A program that gives its own, or an
+   alias of another builtin in its place, takes the walk in C. */
+static int fx_enum_helpers_builtin(void) {
+  if (!fx_prelude.parsed) fx_prelude_parse();
+  const FxClass *ks[2] = { fx_builtin("Array"), fx_builtin("Hash") };
+  for (int i = 0; i < fx_enum_calls.n; i++) {
+    sp_sym s = fx_enum_calls.names[i];
+    for (int j = 0; j < 2; j++) {
+      const FxMethod *m = fx_find_method(ks[j], s);
+      if (m && (m->kind != FX_M_BUILTIN || (m->builtin != FX_NO_SYM && m->builtin != s))) return 0;
+    }
+  }
+  return 1;
+}
+
+/* Calls the Enumerable method name of the prelude on r, an object with its
+   own each. */
+static int fx_prelude_enum_call(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
+                                sp_RbVal *out) {
+  if (!fx_prelude.parsed) fx_prelude_parse();
+  sp_sym s = sp_sym_intern(name);
+  for (int i = 0; i < fx_prelude.n; i++) {
+    const FxPreludeMethod *p = &fx_prelude.items[i];
+    if (p->m->name != s || strcmp(p->cls, "Enumerable")) continue;
+    *out = fx_invoke_b(p->m, r, argc, argv, blk);
+    return 1;
+  }
+  return 0;
 }
 
 /* Calls the method name of the prelude on r, when there is one. It is out

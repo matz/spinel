@@ -61,7 +61,6 @@ class Date
         h[:hour]  = m[4].to_i
         h[:min]   = m[5].to_i
         h[:sec]   = m[6].to_i
-        h[:sec_fraction] = Rational(m[7].to_i, 10 ** m[7].length) if m[7]
         zone = m[8]
         h[:zone] = zone
         if zone[0] == 'Z' || zone[0] == 'z'
@@ -69,6 +68,7 @@ class Date
         else
           h[:offset] = (zone[0] == '-' ? -1 : 1) * (zone[1, 2].to_i * 3600 + zone[4, 2].to_i * 60)
         end
+        h[:sec_fraction] = Rational(m[7].to_i, 10 ** m[7].length) if m[7]
       end
       h
     end
@@ -332,7 +332,7 @@ class Date
         (?:
           ([-+]?\d{2,}|-)-(\d{2})?(?:-(\d{2}))?   |  # year-mon-mday or --mon-mday or ---mday
           ([-+]?\d{2,})?-(\d{3})                    |  # year-yday
-          (\d{4}|\d{2})?-w(\d{2})(?:-(\d))?         |  # cwyear-wNN-D
+          (\d{4}|\d{2})?-w(\d{2})-(\d)              |  # cwyear-wNN-D (the day is not optional)
           -w-(\d)                                       # -w-D
         )
         (?:t
@@ -504,9 +504,10 @@ class Date
         if wday && mon
           zone = m[8]
           return {
-            wday: wday, mday: m[2].to_i, mon: mon, year: m[4].to_i,
+            wday: wday, zone: zone,
             hour: m[5].to_i, min: m[6].to_i, sec: m[7].to_i,
-            zone: zone, offset: sp_zone_to_diff(zone)
+            year: m[4].to_i, mon: mon, mday: m[2].to_i,
+            offset: sp_zone_to_diff(zone)
           }
         end
       end
@@ -858,27 +859,27 @@ class Date
     def iso8601_ext_datetime(m, h)
       if m[1]
         # year-mon-mday or truncated
+        h[:mday] = m[3].to_i if m[3]
         unless m[1] == '-'
           y = m[1].to_i
           h[:year] = (m[1].length <= 2 && !m[1].start_with?('+') && !m[1].start_with?('-')) ? comp_year69(y) : y
         end
         h[:mon]  = m[2].to_i if m[2]
-        h[:mday] = m[3].to_i if m[3]
       elsif m[4] || m[5]
         # year-yday
+        h[:yday] = m[5].to_i
         if m[4]
           y = m[4].to_i
           h[:year] = (m[4].length <= 2 && !m[4].start_with?('+') && !m[4].start_with?('-')) ? comp_year69(y) : y
         end
-        h[:yday] = m[5].to_i
-      elsif m[6] || m[7]
+      elsif m[8]
         # cwyear-wNN-D
+        h[:cweek] = m[7].to_i
+        h[:cwday] = m[8].to_i
         if m[6]
           y = m[6].to_i
           h[:cwyear] = m[6].length <= 2 ? comp_year69(y) : y
         end
-        h[:cweek] = m[7].to_i
-        h[:cwday] = m[8].to_i if m[8]
       elsif m[9]
         # -w-D
         h[:cwday] = m[9].to_i
@@ -896,6 +897,7 @@ class Date
     def iso8601_bas_datetime(m, h)
       if m[1]
         # yyyymmdd / --mmdd / ----dd
+        h[:mday] = m[3].to_i
         unless m[1] == '--'
           y_s = m[1]
           y = y_s.to_i
@@ -903,23 +905,22 @@ class Date
           h[:year] = (ylen <= 2 && !y_s.start_with?('+') && !y_s.start_with?('-')) ? comp_year69(y) : y
         end
         h[:mon]  = m[2].to_i unless m[2] == '-'
-        h[:mday] = m[3].to_i
       elsif m[4]
         # yyyyddd
+        h[:yday] = m[5].to_i
         y_s = m[4]
         y = y_s.to_i
         ylen = y_s.sub(/\A[-+]/, '').length
         h[:year] = (ylen <= 2 && !y_s.start_with?('+') && !y_s.start_with?('-')) ? comp_year69(y) : y
-        h[:yday] = m[5].to_i
       elsif m[6]
         # -ddd
         h[:yday] = m[6].to_i
       elsif m[7]
         # yyyywwwd
-        y = m[7].to_i
-        h[:cwyear] = m[7].length <= 2 ? comp_year69(y) : y
         h[:cweek]  = m[8].to_i
         h[:cwday]  = m[9].to_i
+        y = m[7].to_i
+        h[:cwyear] = m[7].length <= 2 ? comp_year69(y) : y
       elsif m[10]
         # -wNN-D
         h[:cweek] = m[10].to_i
@@ -977,6 +978,7 @@ class Date
         time_part = m[1]
         zone_part = m[2]
         blank_match!(str, m)
+        h[:zone] = zone_part if zone_part
 
         if (tm = /\A(\d+)h?(?:\s*:?\s*(\d+)m?(?:\s*:?\s*(\d+)(?:[,.](\d+))?s?)?)?(?:\s*([ap])(?:m\b|\.m\.))?/i.match(time_part))
           hour = tm[1].to_i
@@ -992,10 +994,6 @@ class Date
           h[:min]  = tm[2].to_i if tm[2]
           h[:sec]  = tm[3].to_i if tm[3]
           h[:sec_fraction] = parse_sec_fraction(tm[4]) if tm[4]
-        end
-
-        if zone_part
-          h[:zone] = zone_part
         end
       end
     end

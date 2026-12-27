@@ -244,6 +244,15 @@ static int a_hash_lifts_conflict(Compiler *c, int id) {
   return argc == 1 && hash_update_layout(rt, infer_type(c, argv[0])) == HASH_UPDATE_RUNTIME;
 }
 
+/* Does call id run on an object of a program class other than Object? */
+static int a_call_on_object(Compiler *c, int id) {
+  int recv = nt_ref(c->nt, id, "receiver"), oc = comp_core_class(c, CORE_OBJECT);
+  if (recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode) {
+    Scope *ss = comp_scope_of(c, id);
+    return ss && ss->class_id >= 0 && ss->class_id != oc && !ss->is_cmethod;
+  }
+  return ty_is_object(infer_type(c, recv));
+}
 /* Does scope `mi` hand its block param on to a method that takes a REAL &block
    -- one lowered out of yield-inlining because it recurses (or yields from
    inside a lifted body)? Such a target cannot have the block spliced into it,
@@ -286,6 +295,8 @@ static int a_scope_forwards_block_to_lowered(Compiler *c, int mi) {
         tmi = a_block_call_target(c, nid, 0, &cls, NULL, &have_rt, &rt);
         if (have_rt && rt == TY_POLY && an_user_defines_method(c, tn)) { lifted = 1; break; }
       }
+      /* (a method of Object's runs in its proc form, a_call_lifts_block) */
+      if (tmi < 0 && a_call_on_object(c, nid) && an_object_method_reached(c, nid, tn) >= 0) { lifted = 1; break; }
       if (tmi < 0 || tmi == mi) continue;
       if (c->scopes[tmi].is_lowered_yield) { lifted = 1; break; }
       if (!c->scopes[tmi].blk_param) continue;
@@ -320,6 +331,8 @@ static int a_reopen_yielder_takes_block(Compiler *c, int id, TyKind rt, const ch
     CplanIOBlock io = cplan_io_block(c, id, name);
     if (io.present) return io.takes;
   }
+  int xpf;
+  if (cplan_exc_block_arms(c, id, rt, name, &xpf)) return 1;
   int own = core_of_type(rt), oci = own >= 0 ? comp_core_class(c, own) : -1;
   int omi = oci >= 0 ? call_target(c, id, oci, name, 0, NULL) : -1;
   if (omi >= 0 && core_reopen_calls_proc_form(own)) return a_scope_takes_block(&c->scopes[omi]);
@@ -334,7 +347,7 @@ static int a_reopen_yielder_takes_block(Compiler *c, int id, TyKind rt, const ch
   int cores[2], n = 0;
   if (ty_is_hash(rt)) cores[n++] = CORE_HASH;
   else if (rt == TY_NIL) cores[n++] = CORE_NILCLASS;
-  else if (ty_is_numeric(rt)) cores[n++] = CORE_NUMERIC;
+  else if (cplan_numeric_reach(c, id, rt, name)) cores[n++] = CORE_NUMERIC;
   else if (ty_is_array(rt)) cores[n++] = CORE_ARRAY;
   /* (Object's only for a name the builtin itself has no method of: the
      builtin arms take `[x].each { }` ahead of the fallback) */
@@ -462,7 +475,9 @@ int a_block_is_lifted(Compiler *c, int id) {
     int blk = nt_ref(nt, id, "block"), s = c->nscope[id], to[VER_MAX_ARMS], lifted = 0;
     if (nt_kind(nt, blk) != NK_BlockNode || s < 0 || s >= c->nscopes || c->scopes[s].class_id < 0) return 0;
     /* (any method the super may run: cplan_super_runs) */
-    for (int k = 0, n = cplan_super_runs(c, &c->scopes[s], to); k < n; k++)
+    int n = cplan_super_runs(c, &c->scopes[s], to);
+    if (!n) return cplan_exc_super_takes_block(c, &c->scopes[s]);
+    for (int k = 0; k < n; k++)
       lifted |= c->scopes[to[k]].blk_param && c->scopes[to[k]].blk_param[0] && !c->scopes[to[k]].yields;
     return lifted;
   }
@@ -493,6 +508,15 @@ static int a_any_cmethod_takes_block(Compiler *c, int id, const char *name) {
   return 0;
 }
 
+/* The method of Object's (a reopening's, a top-level def's that reads self,
+   or a module's it includes) that call id reaches where the class of its
+   receiver has none, or -1. */
+int an_object_method_reached(Compiler *c, int id, const char *name) {
+  int oc = comp_core_class(c, CORE_OBJECT);
+  int mi = oc >= 0 ? call_target(c, id, oc, name, 0, NULL) : -1;
+  return mi >= 0 && c->scopes[mi].class_id == oc ? mi : -1;
+}
+
 int a_call_lifts_block(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
@@ -519,6 +543,15 @@ int a_call_lifts_block(Compiler *c, int id) {
        values (sp_poly_callable_call_blk) */
     if (rt == TY_POLY && is_call_alias(name)) return 1;
   }
+  /* `k.new { }` where k may hold a builtin class: the run time builds its
+     Thread, Fiber, Enumerator, Proc, Array or Hash of the block's proc
+     (sp_class_value_new_fallback_blk, sp_builtin_class_new) */
+  if (recv >= 0 && is_new_name(name) && !nt_is_const_ref_kind(nt_kind(nt, recv)) && nt_kind(nt, recv) != NK_SelfNode) {
+    int lb = nt_ref(nt, id, "block");
+    TyKind rt = infer_type(c, recv);
+    if (lb >= 0 && nt_kind(nt, lb) == NK_BlockNode && (rt == TY_CLASS || rt == TY_POLY) &&
+        cls_fact_may_be_builtin_class(c, recv)) return 1;
+  }
   if (a_hash_lifts_conflict(c, id)) return 1;
   /* and delete(key)'s, which the dispatch hands to sp_poly_delete_key_blk
      as a proc for a key the receiver misses */
@@ -544,6 +577,8 @@ int a_call_lifts_block(Compiler *c, int id) {
   int cls, class_recv, have_rt = 0;
   TyKind cached_rt = TY_UNKNOWN;
   int mi = a_block_call_target(c, id, 0, &cls, &class_recv, &have_rt, &cached_rt);
+  /* (an object whose class has none runs Object's or Kernel's method) */
+  if (mi < 0 && recv >= 0 && have_rt && ty_is_object(cached_rt)) mi = a_block_call_target(c, id, 1, &cls, &class_recv, &have_rt, &cached_rt);
   if (recv < 0) {
     /* self may be an instance of a subclass whose override of the method
        takes the block (a Phlex component's view_template): the call then
@@ -615,9 +650,7 @@ int a_call_lifts_block(Compiler *c, int id) {
       /* (a Range of Strings, Floats, Times or objects runs the reopening's yielding method with self boxed, through the
          same proc form as an Integer Range's: a `return` in the block leaves for the method around the call) */
       else if (!ty_is_untyped(rt) && !ty_is_object(rt) &&
-               (builtin_class_of_type(rt) || rt == TY_BOOL || rt == TY_STR_RANGE || rt == TY_FLOAT_RANGE ||
-                rt == TY_TIME_RANGE || rt == TY_OBJ_RANGE) &&
-               a_reopen_yielder_takes_block(c, id, rt, name))
+               root_receiver_class(rt) && a_reopen_yielder_takes_block(c, id, rt, name))
         return 1;
       /* A program Array#concat owns its block too. The reopening's proc
          form receives it, so captured writes need cells. */
@@ -645,7 +678,20 @@ int a_call_lifts_block(Compiler *c, int id) {
         if (a_any_cmethod_takes_block(c, id, name)) return 1;
         int bargs = nt_ref(nt, id, "arguments"), bn2 = 0;
         if (bargs >= 0) nt_arr(nt, bargs, "arguments", &bn2);
+        /* the builtin arm of a dispatch over the program's methods of the name hands a Hash's fetch, and
+           an Enumerable's sum, the block as a proc (emit_poly_default_blk_arm), whether or not a program
+           method takes one */
+        if (nt_ref(nt, id, "block") >= 0 && bn2 == 1 && (sp_streq(name, "fetch") || is_sum_name(name))) {
+          int npc = 0;
+          comp_poly_candidates(c, name, &npc);
+          if (npc > 0) return 1;
+        }
         int prearm = bn2 == 0 && poly_blk_prearm_name(name);
+        /* ...and with no program method of the name, a walk no earlier pass spliced (the receiver may be an
+           object of a program class) hands its block to the run time as a proc (emit_enum_proc_call) */
+        if (prearm && !nt_safe_nav(nt, id) &&
+            (sp_streq(name, "max_by") || sp_streq(name, "min_by") || sp_streq(name, "find_index") || sp_streq(name, "count")))
+          return 1;
         int nim = -1;
         const int *rim = !a_node_has_ver_pin(c, id) ? comp_name_responders_nodep(c, name, 0, &nim) : NULL;
         if (nim >= 0) {
@@ -691,19 +737,19 @@ int a_call_lifts_block(Compiler *c, int id) {
       }
     }
   }
-  /* A yielding method of Object's (a reopening's, or a module's it
-     includes) that an object of a program class runs is not spliced: the
-     call goes to its proc-form clone with the block as a real proc
-     (emit_root_reopen_call, emit_reopen_block_call), so the block's
-     captures need cells. A spurious cell is a missed optimization. */
+  /* A method of Object's that yields, or takes a named `&b`, is not spliced
+     where an object of a program class runs it: the call goes to its
+     proc-form clone with the block as a real proc (emit_root_reopen_call,
+     emit_reopen_block_call), so the block's captures need cells. A spurious
+     cell is a missed optimization. */
   {
     int oc = comp_core_class(c, CORE_OBJECT);
     Scope *ss = comp_scope_of(c, id);
     int on_obj = recv < 0 || nt_kind(nt, recv) == NK_SelfNode
                      ? ss && ss->class_id >= 0 && ss->class_id != oc
                      : !class_recv && ty_is_object(have_rt ? cached_rt : infer_type(c, recv));
-    int om = oc >= 0 && on_obj ? call_target(c, id, oc, name, 0, NULL) : -1;
-    if (om >= 0 && c->scopes[om].yields && c->scopes[om].class_id == oc && (mi < 0 || mi == om)) return 1;
+    int om = on_obj ? an_object_method_reached(c, id, name) : -1;
+    if (om >= 0 && a_scope_takes_block(&c->scopes[om]) && (mi < 0 || mi == om)) return 1;
   }
   if (mi < 0) return 0;
   Scope *m = &c->scopes[mi];
@@ -843,6 +889,26 @@ int an_program_names_path_exc(Compiler *c) {
   memo_nt = nt; memo_n = nt->count;
   return memo;
 }
+/* Can the program tell that a boxed Enumerator's walk was left open? Only by an `ensure` that a
+   generator's body runs, so it takes one and something that makes a generator. */
+int an_program_sees_close(Compiler *c) {
+  static const NodeTable *memo_nt = NULL;
+  static int memo_n = -1, memo = 0;
+  const NodeTable *nt = c->nt;
+  if (memo_nt == nt && memo_n == nt->count) return memo;
+  int ens = 0, gen = an_calls_named_first(c, "to_enum") >= 0 || an_calls_named_first(c, "enum_for") >= 0;
+  for (int id = 0; id < nt->count && !(ens && gen); id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_EnsureNode) ens = 1;
+    else if (nt_is_const_ref_kind(k)) {
+      const char *nm = key_name(c, id);
+      if (nm && sp_streq(nm, "Enumerator")) gen = 1;
+    }
+  }
+  memo = ens && gen;
+  memo_nt = nt; memo_n = nt->count;
+  return memo;
+}
 int an_program_makes_dir(Compiler *c) {
   static const NodeTable *memo_nt = NULL;
   static int memo_n = -1, memo = 0;
@@ -895,7 +961,8 @@ int an_program_makes_collector_enum(Compiler *c) {
   static const char *const names[] = { "map", "collect", "select", "filter", "find_all", "reject",
                                        "sort_by", "index", "find_index", "rindex", "find", "detect",
                                        "min_by", "max_by", "minmax_by", "flat_map", "collect_concat",
-                                       "filter_map", "group_by", "partition", "bsearch_index", "chunk", NULL };
+                                       "filter_map", "group_by", "partition", "bsearch_index", "chunk",
+                                       "take_while", "drop_while", NULL };
   const NodeTable *nt = c->nt;
   if (memo_nt == nt && memo_n == nt->count) return memo;
   memo = 0;
@@ -914,8 +981,8 @@ int an_program_makes_collector_enum(Compiler *c) {
     if (!send_copy && (sblk >= 0 || nt_int(nt, id, "dyn_arm", 0))) continue;
     if (send_copy && sblk >= 0 && !fwd_blk) continue;
     int argc = 0; call_args(nt, id, &argc);
-    /* (gsub and gsub! take their pattern) */
-    if (nm && argc == 1 && (sp_streq(nm, "gsub") || sp_streq(nm, "gsub!"))) { memo = 1; break; }
+    /* (gsub and gsub! take their pattern, find its ifnone) */
+    if (nm && argc == 1 && (sp_streq(nm, "gsub") || sp_streq(nm, "gsub!") || sp_streq(nm, "find") || sp_streq(nm, "detect"))) { memo = 1; break; }
     /* (a call of an Enumerable method builtins/ defines is renamed to its
        copy, `__enum_flat_map__0(recv)`, which takes the receiver first) */
     char base[64];
@@ -927,7 +994,7 @@ int an_program_makes_collector_enum(Compiler *c) {
       nm = base; argc--;
     }
     /* (each_with_object takes its memo) */
-    if (nm && argc == 1 && sp_streq(nm, "each_with_object")) { memo = 1; break; }
+    if (nm && argc == 1 && (sp_streq(nm, "each_with_object") || sp_streq(nm, "find"))) { memo = 1; break; }
     if (argc) continue;
     if (an_blockless_bang_enum_name(nm)) { memo = 1; break; }
     for (int i = 0; nm && names[i]; i++)
@@ -1039,6 +1106,15 @@ const char *enum_walk_name(Compiler *c, int id, int recv, const char *name) {
   if (cut) *cut = 0;
   return o[0] ? o : name;
 }
+/* The Enumerator that `e.each { }` on receiver recv walks: the one behind the to_a hop (enum_each_wrap), or recv itself
+   where it is a Ruby-written builtin's own receiver (`__self`), whose type settled on an Enumerator after the pass that
+   makes the hop; -1 for none */
+int an_enum_each_source(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, recv) == NK_CallNode && nt_str(nt, recv, "enum_each_wrap")) return nt_ref(nt, recv, "receiver");
+  return nt_kind(nt, recv) == NK_LocalVariableReadNode && nt_name_is(nt, recv, SYM_U_SELF) &&
+         infer_type(c, recv) == TY_ENUMERATOR ? recv : -1;
+}
 /* A collector reads the result of its each block. Enumerable's internal
    walks normally only consume elements, but each_with_object passes the
    user's block result back to each and returns the memo separately. */
@@ -1100,8 +1176,8 @@ int an_block_in_collector_arm(Compiler *c, int id) {
   if (!an_each_collector_arm(c, id)) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (infer_type(c, recv) == TY_POLY) return 1;
-  return nt_kind(nt, recv) == NK_CallNode && nt_str(nt, recv, "enum_each_wrap") &&
-         nt_ref(nt, recv, "receiver") >= 0 && infer_type(c, nt_ref(nt, recv, "receiver")) == TY_ENUMERATOR;
+  int er = an_enum_each_source(c, recv);
+  return er >= 0 && infer_type(c, er) == TY_ENUMERATOR;
 }
 
 /* Does Ruby throw away every value the literal block of call id answers:
@@ -1129,7 +1205,9 @@ int a_block_forwarded_to_proc(Compiler *c, int id) {
     Scope *s = comp_scope_of(c, id);
     if (!s || !s->is_proc_form || s->class_id < 0 || !s->name) return 0;
     int tmi = cplan_super_target(c, id, s, NULL);
-    return tmi >= 0 && c->scopes[tmi].is_proc_form;
+    /* (a reopened builtin exception's yielding method is called through its clone too) */
+    return tmi >= 0 && (c->scopes[tmi].is_proc_form ||
+                        (c->scopes[tmi].yields && c->scopes[tmi].class_id >= 0 && class_is_exc_reopen(c, c->scopes[tmi].class_id)));
   }
   if (k != NK_CallNode) return 0;
   int blk = nt_ref(nt, id, "block");
@@ -1256,35 +1334,21 @@ int an_mark_kept_blocks(Compiler *c) {
    A yield whose value is discarded -- a bare `yield` statement -- says nothing
    about the return, and typing on it made `walk` answer Integer where it
    answers nil, and a body ending in a String emit `return char *` from a
-   function typed sp_int (#4145). */
-static int a_subtree_has_yield(const NodeTable *nt, int id, int depth) {
-  if (id < 0 || id >= nt->count || depth > 200) return 0;
-  NodeKind k = nt_kind(nt, id);
-  if (k == NK_YieldNode) return 1;
-  /* a nested block or lambda has its own yield target */
-  if (nt_is_block_kind(k)) return 0;
-  for (int i = 0, _nr = nt_num_refs(nt, id); i < _nr; i++)
-    if (a_subtree_has_yield(nt, nt_ref_at(nt, id, i), depth + 1)) return 1;
-  for (int i = 0, _na = nt_num_arrs(nt, id); i < _na; i++) {
-    int _an = 0; const int *_ids = nt_arr_at(nt, id, i, &_an);
-    for (int j = 0; j < _an; j++)
-      if (a_subtree_has_yield(nt, _ids[j], depth + 1)) return 1;
-  }
-  return 0;
-}
-
+   function typed sp_int (#4145). A yield in a block
+   the value's call takes (`1.then { yield }`) is left out: the call answers
+   what it answers, and the return follows the body (lowered_ret_open). */
 int a_scope_returns_a_yield(Compiler *c, int mi) {
   const NodeTable *nt = c->nt;
   Scope *m = &c->scopes[mi];
   /* an explicit `return yield ...` anywhere in the body */
   NT_FOREACH_KIND(nt, NK_ReturnNode, id) {
     if (id >= c->node_cap || c->nscope[id] != mi) continue;
-    if (a_subtree_has_yield(nt, nt_ref(nt, id, "arguments"), 0)) return 1;
+    if (nt_subtree_yields(nt, nt_ref(nt, id, "arguments"), 0)) return 1;
   }
   /* the body's tail, which is the value a method without `return` answers */
   if (m->body >= 0) {
     int bn = 0; const int *bb = nt_arr(nt, m->body, "body", &bn);
-    if (bb && bn > 0 && a_subtree_has_yield(nt, bb[bn - 1], 0)) return 1;
+    if (bb && bn > 0 && nt_subtree_yields(nt, bb[bn - 1], 0)) return 1;
   }
   return 0;
 }

@@ -1,0 +1,5 @@
+spinel: Class#define_method is not supported on a value of any class
+spinel: Class#alias_method is not supported on a value of any class
+spinel: Class#define_method is not supported on a value of any class
+NameError
+ran

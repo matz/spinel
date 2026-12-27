@@ -1,0 +1,17 @@
+false
+false
+false
+false
+:two
+2
+2
+7
+2
+false
+[:one, false]
+2
+false
+:e0
+:e1
+true
+NoMethodError

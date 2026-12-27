@@ -1,0 +1,9 @@
+"String can't be coerced into Float"
+"Array can't be coerced into Float"
+"nil can't be coerced into Float"
+":s can't be coerced into Float"
+"String can't be coerced into Float"
+"Array can't be coerced into Float"
+"nil can't be coerced into Float"
+[1.0, 3.0]
+"String can't be coerced into Float"

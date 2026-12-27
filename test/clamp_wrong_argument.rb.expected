@@ -1,0 +1,25 @@
+TypeError: wrong argument type Integer (expected Range)
+TypeError: wrong argument type nil (expected Range)
+TypeError: wrong argument type String (expected Range)
+TypeError: wrong argument type Symbol (expected Range)
+TypeError: wrong argument type true (expected Range)
+TypeError: wrong argument type Array (expected Range)
+TypeError: wrong argument type Float (expected Range)
+TypeError: wrong argument type Hash (expected Range)
+ArgumentError: comparison of Integer with String failed
+TypeError: wrong argument type Integer (expected Range)
+TypeError: wrong argument type Integer (expected Range)
+TypeError: wrong argument type Integer (expected Range)
+TypeError: wrong argument type String (expected Range)
+TypeError: wrong argument type Symbol (expected Range)
+TypeError: wrong argument type Integer (expected Range)
+argument
+TypeError: wrong argument type Integer (expected Range)
+TypeError: wrong argument type Ver (expected Range)
+TypeError: wrong argument type Integer (expected Range)
+TypeError: wrong argument type nil (expected Range)
+[:own, 2]
+3
+7
+"b"
+3

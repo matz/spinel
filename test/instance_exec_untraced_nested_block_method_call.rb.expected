@@ -1,0 +1,37 @@
+["a: 1", "a: 2"]
+["a: 1", "a: 2"]
+["a: 0", "a: 1"]
+[["a: 1", "a: 2"], ["a: 2", "a: 4"]]
+["a: 2", "a: 3"]
+[["a: 3", "a: 6"], ["a: 4", "a: 8"]]
+[[["a", 40, "a: 3"], ["a", 40, "a: 6"]], [["a", 40, "a: 4"], ["a", 40, "a: 8"]]]
+["title of a 1", "title of a 2"]
+"hidden 1 of a"
+["a: 41", "a: 42"]
+["a a: 1", "a a: 2"]
+["a: 1", "a: 2"]
+[true, true]
+"own list"
+"a total 3"
+"own Example"
+["own Example", "own Example"]
+["own list 1", "own list 2"]
+["a total 10", "a total 11"]
+["plain 1", "plain 2"]
+["plain 1", "plain 2"]
+["plain 0", "plain 1"]
+[["plain 1", "plain 2"], ["plain 2", "plain 4"]]
+["plain 2", "plain 3"]
+"top-level list"
+"top-level total 3"
+"top-level Plain"
+["top-level Plain", "top-level Plain"]
+["top-level list 1", "top-level list 2"]
+["top-level total 18", "top-level total 19"]
+"top-level list"
+"top-level total 3"
+"top-level Object"
+["top-level Object", "top-level Object"]
+["top-level list 1", "top-level list 2"]
+["top-level total 18", "top-level total 19"]
+undefined method 'expect' for main

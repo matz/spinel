@@ -1,0 +1,46 @@
+NameError
+"$$ is a read-only variable"
+:$$
+NameError
+"$$ is a read-only variable"
+:$$
+1
+0
+NameError
+"$$ is a read-only variable"
+:$$
+5
+NameError
+"$$ is a read-only variable"
+:$$
+[7, 8]
+NameError
+"$$ is a read-only variable"
+:$$
+1
+0
+NameError
+"$LOAD_PATH is a read-only variable"
+:$LOAD_PATH
+value
+NameError
+"$: is a read-only variable"
+:$:
+NameError
+"$LOADED_FEATURES is a read-only variable"
+:$LOADED_FEATURES
+no raise
+NameError
+"$\" is a read-only variable"
+:$"
+NameError
+"$-I is a read-only variable"
+:$-I
+NameError
+"$LOAD_PATH is a read-only variable"
+:$LOAD_PATH
+Array
+Array
+NameError
+"$$ is a read-only variable"
+:$$

@@ -1,0 +1,16 @@
+"D"
+"E"
+"F"
+"F"
+nil
+["D", "E"]
+true
+true
+[:orig_inspect, :orig_name, :orig_to_s]
+"wrong number of arguments (given 1, expected 0)"
+:orig_inspect
+:to_s
+0
+#<Class:D>
+nil
+[]

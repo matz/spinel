@@ -1,0 +1,19 @@
+to_a: [#<Pre1>, #<Pre2>, #<Pre3>]
+exclusive: [#<Pre1>, #<Pre2>]
+include?: true
+cover?: false
+===: true
+map: ["Pre1", "Pre2", "Pre3"]
+step: ["Pre1", "Pre3", "Pre5"]
+ends: [#<Pre1>, #<Pre3>, #<Pre1>, #<Pre3>, 3]
+held: [#<Pre2>..#<Ver4>, [#<Pre2>, #<Pre3>, #<Pre4>]]
+two classes: [#<Pre1>, #<Pre2>, #<Pre3>, #<Pre4>]
+backward: []
+each: [1, 2, 3]
+case: :in
+clamp: #<Pre2>
+end #<Pre2>: [#<Pre1>, #<Pre2>]
+end 5: ArgumentError: bad value for range
+end "x": ArgumentError: bad value for range
+no <=>: ArgumentError: bad value for range
+endless: [#<Pre1>, #<Pre2>]

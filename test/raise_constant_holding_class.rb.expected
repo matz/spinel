@@ -1,0 +1,16 @@
+ArgumentError: x nil
+ArgumentError: ArgumentError nil
+ArgumentError: n nil
+ArgumentError: c #<TypeError: why>
+ArgumentError: c nil
+"y"
+TypeError: in M nil
+TypeError: path nil
+IOError: alias nil
+KeyError: set twice nil
+IOError: conditional nil
+My: my dflt nil
+My: my arg nil
+RuntimeError: instance nil
+RuntimeError: a string nil
+TypeError: exception class/object expected nil

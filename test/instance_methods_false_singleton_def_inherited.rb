@@ -1,6 +1,5 @@
-# spinel: not-cruby -- CRuby lists the receiving class's own methods ([:a1], [:b1], []); Spinel raises NotImplementedError for a `class << self` def that a subclass can receive
 # instance_methods(false) in a `class << self` def of a class with a
-# subclass does not return another class's list.
+# subclass lists the methods of the class that receives the call.
 class A
   class << self
     def own = instance_methods(false).sort

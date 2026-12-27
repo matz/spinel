@@ -1,0 +1,24 @@
+2
+"100600"
+"100600"
+1
+"100640"
+0
+3
+1
+0
+2
+1
+0
+1
+"100600"
+0
+Errno::ENOENT
+No such file or directory @ apply2files - none
+Errno::ENOENT
+No such file or directory @ apply2files - none
+TypeError
+no implicit conversion of nil into String
+TypeError
+no implicit conversion of String into Integer
+true

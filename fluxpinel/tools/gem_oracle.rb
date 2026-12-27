@@ -19,7 +19,7 @@
 # the report is a list of the next things to make work:
 #
 #   loads           the require answers
-#   fx_unsupported  the walker has no case for a node (exit status 2)
+#   fx_unsupported  a gap of Fluxpinel (an uncaught NotImplementedError)
 #   fx_missing      a builtin method is missing (FX_TRACE_MISSING)
 #   fx_error        the require raises
 #   fx_crash        a signal or a timeout
@@ -105,7 +105,7 @@ def check(item, opts)
   err, st = run([FLUXPINEL, *incl, "-e", prog], timeout: opts[:timeout], env: { "FX_TRACE_MISSING" => "1" })
   return Result.new(item, :loads, "") if st == 0
   return Result.new(item, :fx_crash, st == 124 ? "timeout" : "status #{st}") if st >= 124
-  return Result.new(item, :fx_unsupported, $1) if st == 2 && err =~ /^fluxpinel: .*?: unsupported (.*)$/
+  return Result.new(item, :fx_unsupported, $1) if st == 1 && err =~ /fluxpinel: unsupported (.*) \(NotImplementedError\)$/
   return Result.new(item, :fx_missing, $1) if err =~ /^fluxpinel: missing builtin (\S+)$/
   last = err.lines.grep(/\S/).last.to_s.strip
   Result.new(item, :fx_error, last[0, 160])

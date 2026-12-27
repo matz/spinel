@@ -397,7 +397,8 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         poly_sync_arg_after_recv(c, argv[0], ta, &fv);
         buf_printf(&fv, "%s(_t%d, _t%d); })", fn, tv, ta);
       }
-      emit_unbox_text(c, repr_of(c, id).as_ty, fv.p, b);
+      if (repr_opt_producer(c, id)) emit_unbox_nilable_text(c, repr_of(c, id).as_ty, fv.p, b);
+      else emit_unbox_text(c, repr_of(c, id).as_ty, fv.p, b);
       free(fv.p);
       return 1;
     }

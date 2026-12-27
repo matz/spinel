@@ -1,0 +1,26 @@
+[#<Pathname:a.rb>, #<Pathname:b.txt>, #<Pathname:sub>]
+[#<Pathname:t/a.rb>, #<Pathname:t/b.txt>]
+[#<Pathname:t/a.rb>, #<Pathname:t/b.txt>, #<Pathname:t/sub>]
+got t/a.rb
+nil
+TypeError
+[#<Pathname:t/a.rb>, #<Pathname:t/sub/c.rb>]
+[#<Pathname:t/a.rb>, #<Pathname:t/b.txt>]
+got t/a.rb
+got t/b.txt
+got t/sub
+nil
+[#<Pathname:t/a.rb>]
+[]
+t
+t/a.rb
+t/b.txt
+t/sub
+t/sub/c.rb
+nil
+["t", "t/a.rb", "t/b.txt", "t/sub", "t/sub/c.rb"]
+Pathname
+["t", "t/a.rb", "t/b.txt"]
+[".", "a.rb", "b.txt", "sub", "sub/c.rb"]
+Errno::ENOENT
+Errno::ENOENT

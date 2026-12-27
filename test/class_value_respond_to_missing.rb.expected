@@ -1,0 +1,57 @@
+false
+false
+false
+true
+false
+true
+false
+ask :dyn false
+ask :dyn false
+ask :hidden false
+ask :dyn false
+ask :other false
+true
+true
+true
+false
+true
+true
+false
+ask :closed true
+ask :closed false
+ask :closed false
+ask :closed true
+true
+false
+false
+true
+ask :dyn false
+ask :closed true
+true
+true
+true
+[true, false, false]
+[true, true, false]
+[false, false, false]
+[false, false, false]
+"no absent"
+false
+true
+true
+false
+true
+false
+[true, false]
+[false, false]
+[false, false]
+[false, true]
+[false, false]
+[false, false]
+[false, false]
+true
+false
+false
+false
+true
+false
+false

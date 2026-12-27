@@ -82,9 +82,9 @@ extent def ring line 9: from=#37 sure=never count=many kept=no
 extent def ring line 15: from=#37 sure=never count=many kept=no
 extent def ring line 19: from=#37 sure=never count=many kept=no
 extent def ring line 23: from=#37 sure=never count=many kept=no
-extent def inherited line 27: from=#2 sure=never count=many kept=no
+extent def inherited line 27: from=#11 sure=never count=many kept=no
 extent def included line 34: from=#19 sure=never count=many kept=no
-extent def method_added line 40: from=#2 sure=#23 count=many kept=no
+extent def method_added line 40: from=#15 sure=#23 count=many kept=no
 extent def tick line 53: from=#37 sure=never count=many kept=no
 extent def ring line 69: from=#37 sure=never count=many kept=no
 extent def ring line 73: from=#37 sure=never count=many kept=no

@@ -1,0 +1,50 @@
+[1, 500000000]
+[7, 0]
+TypeError: can't convert NoInt into an exact number
+TypeError: can't convert Plain into an exact number
+[1, 500500000]
+[1, 1500]
+[1, 501500000]
+[1, 1]
+[1, 500000005]
+[1, 500000000]
+[1, 1500]
+[1, 500000000]
+[7, 500000000]
+[2, 0]
+TypeError: can't convert NoInt into an exact number
+TypeError: can't convert Plain into an exact number
+[1, 500000000]
+[1, 1500]
+[1, 500000000]
+[7, 500000000]
+[7, 0]
+[1, 7000]
+[7, 0]
+[2, 0]
+TypeError: can't convert NoInt into an exact number
+TypeError: can't convert NoInt into an exact number
+TypeError: can't convert NoInt into an exact number
+TypeError: can't convert NoInt into an exact number
+TypeError: can't convert Plain into an exact number
+TypeError: can't convert Plain into an exact number
+TypeError: can't convert Plain into an exact number
+TypeError: can't convert Plain into an exact number
+[2, 0]
+[1, 2000]
+[2, 0]
+[7, 0]
+[0, 500000000]
+[1, 500]
+[0, 500000000]
+[8, 500000000]
+[10, 500000000]
+[9, 0]
+[3, 500000000]
+[9, 0]
+[8, 500000000]
+[946684801, 500000000]
+[946684801, 500000000]
+[946684800, 1500]
+2.0
+2.0

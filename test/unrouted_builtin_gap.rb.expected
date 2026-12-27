@@ -1,4 +1,4 @@
-class body: NotImplementedError: spinel: Module#class_variables is not supported
+class body: NotImplementedError: spinel: Kernel#local_variables is not supported
 main: NotImplementedError: spinel: Kernel#local_variables is not supported
 eval false
 instance method: NotImplementedError: spinel: Kernel#private_methods is not supported
@@ -6,7 +6,7 @@ class method: NotImplementedError: spinel: Kernel#local_variables is not support
 eval false
 explicit Integer receiver: NotImplementedError: spinel: Kernel#singleton_methods is not supported
 eval false
-builtin class value: NotImplementedError: spinel: Module#instance_methods is not supported
+builtin class value: NotImplementedError: spinel: Module#constants is not supported
 module value: NotImplementedError: spinel: Module#constants is not supported
 module function: NotImplementedError: spinel: Kernel.local_variables is not supported
 send: NotImplementedError: spinel: Kernel#local_variables is not supported
@@ -48,4 +48,3 @@ block argument 7: TypeError: no implicit conversion of Object into Proc
 class side of Module: NotImplementedError: spinel: Module.constants is not supported
 Module's own: NotImplementedError: spinel: Module.constants is not supported
 Class's own allocate: NotImplementedError: spinel: Class.allocate is not supported
-Complex.polar with no argument: NotImplementedError: spinel: Complex.polar is not supported

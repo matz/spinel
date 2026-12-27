@@ -1,0 +1,8 @@
+NameError
+"uninitialized constant Outer::K::X"
+:X
+NameError
+"uninitialized constant Outer::K::X"
+:X
+:a
+:a

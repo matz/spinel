@@ -1,0 +1,9 @@
+NameError
+"undefined method 'sec' for class 'Guarded'"
+NameError
+Guarded
+NameError
+"undefined method 'sec' for class 'Other'"
+NameError
+Other
+0

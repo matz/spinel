@@ -1,0 +1,7 @@
+["one[loud 1]", "two[calm(loud 2)]", ["two[calm(loud 2)]", 2]]
+["one[LOUD <base 2>]", "two[calm(LOUD <base 3>)]", ["two[calm(LOUD <base 3>)]", 4]]
+["one[LOUD <base 3>]", "two[zen(LOUD <base 4>)]", ["two[zen(LOUD <base 4>)]", 6]]
+["one[[:list, 4]]", "two[zen([:list, 5])]", ["two[zen([:list, 5])]", 8]]
+["uno[[:list, 5]]", "two[zen([:list, 6])]", ["two[zen([:list, 6])]", 10]]
+[:first, 1, :w]
+[:second, 2, :w]

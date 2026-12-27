@@ -1,0 +1,3 @@
+NotImplementedError: spinel: const_set of a name known only at run time (Alpha) is not supported; see docs/limitations.md
+value
+NotImplementedError: spinel: const_set of a name known only at run time (Z0) is not supported; see docs/limitations.md

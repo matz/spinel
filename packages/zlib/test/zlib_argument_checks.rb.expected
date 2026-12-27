@@ -1,0 +1,32 @@
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of Symbol into String
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of nil into String
+"abc"
+Zlib::StreamError: stream error
+Zlib::StreamError: stream error
+TypeError: no implicit conversion of String into Integer
+"abc"
+"abc"
+Zlib::StreamError: stream error
+Zlib::StreamError: stream error
+"x\xDAK\x04\x00\x00b\x00b"
+Zlib::StreamError: stream error
+Zlib::StreamError: stream error
+TypeError: no implicit conversion of String into Integer
+Zlib::StreamError: stream error
+Zlib::StreamError: stream error
+Zlib::StreamError: stream error
+Zlib::StreamError: stream error
+Zlib::StreamError: stream error
+TypeError: no implicit conversion of String into Integer
+"a"
+"a"
+[0, 891568578, 887499765, 0]
+[1, 38600999, 1]
+TypeError: no implicit conversion of String into Integer

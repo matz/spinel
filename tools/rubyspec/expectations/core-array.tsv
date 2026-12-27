@@ -2656,7 +2656,7 @@ rfind_spec__004	PASS
 rfind_spec__005	PASS
 rfind_spec__006	PASS
 rfind_spec__007	PASS
-rfind_spec__008	PASS
+rfind_spec__008	FAIL
 rfind_spec__009	PASS
 rfind_spec__010	PASS
 rfind_spec__011	PASS

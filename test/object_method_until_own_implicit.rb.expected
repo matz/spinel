@@ -1,0 +1,21 @@
+"OO"
+"aO"
+"d/O"
+[1, 2]
+:yes
+:early
+[:minus, true, false]
+[Box]
+"Box"
+"own"
+"aown"
+"d/own"
+3
+4
+:no
+:own
+:own_minus
+false
+true
+[:own]
+"own"

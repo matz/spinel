@@ -80,41 +80,15 @@ module OpenSSL
     native_func :long_arg, [:any], :int, "sp_openssl_long_arg"
     native_func :uint64_arg, [:any], :any, "sp_openssl_uint64_arg"
     native_func :fixed_length_secure_compare, [:string, :string], :int, "sp_openssl_fixed_length_secure_compare"
-    native_func :pending,      [:int],                :int,    "sp_ssl_pending"
-    native_func :close,        [:int],                :int,    "sp_ssl_close"
-    native_func :discard,      [:int],                :int,    "sp_ssl_discard"
     native_func :last_error,   [],                    :string, "sp_ssl_last_error"
     native_func :library_version, [],                 :string, "sp_openssl_library_version"
     native_func :header_version, [],                  :string, "sp_openssl_header_version"
     native_func :header_version_number, [],           :int,    "sp_openssl_header_version_number"
-    native_func :peer_subject, [:int],                :string, "sp_ssl_peer_subject"
-    # The peer's leaf as its DER, "" for none; and the RFC 5705 exporter,
-    # 0x01 || the bytes, or "" with the reason in last_error.
-    native_func :peer_cert,    [:int],                :cbinstr, "sp_ssl_peer_cert"
-    native_func :check_host,   [:int, :string],       :int,    "sp_ssl_check_host"
-    native_func :export_keying_material, [:int, :string, :int, :string, :int], :string,
-                "sp_ssl_export_keying_material"
-    native_func :version,      [:int],                :string, "sp_ssl_version"
-    native_func :cipher,       [:int],                :string, "sp_ssl_cipher"
-    # The last two of connect_nb and accept_nb are the context's protocol
-    # bounds, 0 for none; proto_check is min_version= and max_version='s
-    # check, 0 or which bound OpenSSL refused.
-    native_func :connect_nb,   [:int, :string, :string, :int, :int, :any, :string, :string, :string, :int, :int, :string, :string], :int,
-                "sp_ssl_connect_nb"
-    native_func :handshake_cont, [:int],              :int,    "sp_ssl_handshake_cont"
-    native_func :read_nb,      [:int, :int],          :string, "sp_ssl_read_nb"
     native_func :want,         [],                    :int,    "sp_ssl_want"
-    native_func :write_nb,     [:int, :string, :int], :int,    "sp_ssl_write_nb"
-    # A context's own certificates as x509_load lays them out, the leaf
-    # first, and its key as its curve and scalar: a server's, and a client's
-    # for a server that asks. See SSLContext below.
-    native_func :accept_nb,    [:int, :string, :string, :string, :int, :any, :int, :int, :int, :int, :string], :int, "sp_ssl_accept_nb"
     native_func :alpn_offered, [:int],                :cbinstr, "sp_ssl_alpn_offered"
     native_func :alpn_select,  [:int, :string],       :int,     "sp_ssl_alpn_select"
-    native_func :alpn_protocol, [:int],               :cbinstr, "sp_ssl_alpn_protocol"
     native_func :sni_name,     [:int],                :cbinstr, "sp_ssl_sni_name"
     native_func :sni_keep,     [:int],                :int,     "sp_ssl_sni_keep"
-    native_func :sni_switch,   [:int, :string, :string, :string, :int, :any, :int, :int, :int, :string], :int, "sp_ssl_sni_switch"
     # The store context of a verify_callback call, read through the address of
     # the call record the dispatcher is given (see StoreContext): preverify_ok,
     # error, error string, depth, current certificate and chain as DER, and the
@@ -128,13 +102,8 @@ module OpenSSL
     native_func :vstore_chain_len,    [:int],        :int,     "sp_ssl_vstore_chain_len"
     native_func :vstore_chain_der,    [:int, :int],  :cbinstr, "sp_ssl_vstore_chain_der"
     native_func :vstore_set_result,   [:int, :int],  :void,    "sp_ssl_vstore_set_result"
-    native_func :server_check, [:string, :string, :string],       :int, "sp_ssl_server_check"
-    native_func :proto_check,  [:int, :int],                      :int, "sp_ssl_proto_check"
-    # The last argument of connect_nb and accept_nb is the context's
-    # settings as SSLContext#tuning writes them. cipher_list answers the
-    # ciphers a list enables, "" for a list that matches none; ctx_value the
-    # defaults and constants of the library (sp_ssl_ctx_value).
-    native_func :cipher_list,  [:string],                         :string, "sp_ssl_cipher_list"
+    # the library's SSL_OP_ constants (sp_ssl_ctx_value); a context's
+    # defaults are NativeTLS.ctx_default's
     native_func :ctx_value,    [:int],                            :int, "sp_ssl_ctx_value"
 
     # EC, over the same object. Bytes in, bytes out, and an empty answer
@@ -233,7 +202,6 @@ module OpenSSL
     # them there are, and the extension's name and value.
     native_func :x509_ext_new, [:string, :string, :string, :string, :int, :string, :string], :cbinstr, "sp_x509_ext_new"
 
-    ffi_lib "ssl"
     ffi_lib "crypto"
 
     # X509::Store - for system CA cert loading, or a CA of the program's own.
@@ -242,6 +210,49 @@ module OpenSSL
     native_struct "OpenSSL::X509::Store", "sp_X509_Store", "sp_X509_Store_free"
     native_new [], "sp_X509_Store_new"
     native_method :set_default_paths, [], :int, "sp_X509_Store_set_default_paths"
+  end
+  # The libssl half: TLS contexts, the handshake and the record layer, in
+  # an object of its own (sp_openssl_ssl.c). Its object and libssl are linked
+  # only when the program calls one of these, so a program that hashes or
+  # encrypts and opens no TLS connection links libcrypto alone.
+  module NativeTLS
+    native_lib "openssl"
+    native_obj "packages/openssl/sp_openssl_ssl.o"
+    ffi_lib "ssl"
+    native_func :pending,      [:int],                :int,    "sp_ssl_pending"
+    native_func :close,        [:int],                :int,    "sp_ssl_close"
+    native_func :discard,      [:int],                :int,    "sp_ssl_discard"
+    native_func :peer_subject, [:int],                :string, "sp_ssl_peer_subject"
+    # The peer's leaf as its DER, "" for none; and the RFC 5705 exporter,
+    # 0x01 || the bytes, or "" with the reason in last_error.
+    native_func :peer_cert,    [:int],                :cbinstr, "sp_ssl_peer_cert"
+    native_func :check_host,   [:int, :string],       :int,    "sp_ssl_check_host"
+    native_func :export_keying_material, [:int, :string, :int, :string, :int], :string,
+                "sp_ssl_export_keying_material"
+    native_func :version,      [:int],                :string, "sp_ssl_version"
+    native_func :cipher,       [:int],                :string, "sp_ssl_cipher"
+    # The last two of connect_nb and accept_nb are the context's protocol
+    # bounds, 0 for none; proto_check is min_version= and max_version='s
+    # check, 0 or which bound OpenSSL refused.
+    native_func :connect_nb,   [:int, :string, :string, :int, :int, :any, :string, :string, :string, :int, :int, :string, :string], :int,
+                "sp_ssl_connect_nb"
+    native_func :handshake_cont, [:int],              :int,    "sp_ssl_handshake_cont"
+    native_func :read_nb,      [:int, :int],          :string, "sp_ssl_read_nb"
+    native_func :write_nb,     [:int, :string, :int], :int,    "sp_ssl_write_nb"
+    # A context's own certificates as x509_load lays them out, the leaf
+    # first, and its key as its curve and scalar: a server's, and a client's
+    # for a server that asks. See SSLContext below.
+    native_func :accept_nb,    [:int, :string, :string, :string, :int, :any, :int, :int, :int, :int, :string], :int, "sp_ssl_accept_nb"
+    native_func :alpn_protocol, [:int],               :cbinstr, "sp_ssl_alpn_protocol"
+    native_func :sni_switch,   [:int, :string, :string, :string, :int, :any, :int, :int, :int, :string], :int, "sp_ssl_sni_switch"
+    native_func :server_check, [:string, :string, :string],       :int, "sp_ssl_server_check"
+    native_func :proto_check,  [:int, :int],                      :int, "sp_ssl_proto_check"
+    # The last argument of connect_nb and accept_nb is the context's
+    # settings as SSLContext#tuning writes them. cipher_list answers the
+    # ciphers a list enables, "" for a list that matches none.
+    native_func :cipher_list,  [:string],                         :string, "sp_ssl_cipher_list"
+    # a context's defaults: 0 its options, 1 its session cache mode
+    native_func :ctx_default,  [:int],                            :int, "sp_ssl_ctx_default"
   end
   module AlpnCallback
     ffi_source <<~C
@@ -394,7 +405,7 @@ module OpenSSL
         if spec.empty?
           raise SSLError, "SSL_CTX_set_cipher_list: no cipher match"
         end
-        if Native.cipher_list(spec).empty?
+        if NativeTLS.cipher_list(spec).empty?
           reason = Native.last_error.split(":").last.to_s.strip
           reason = "no cipher match" if reason.empty? || reason.start_with?("SSL_CTX")
           raise SSLError, "SSL_CTX_set_cipher_list: #{reason}"
@@ -407,7 +418,7 @@ module OpenSSL
       # context enables, the default list until ciphers= is called.
       def ciphers
         out = []
-        Native.cipher_list(@ciphers || "").each_line do |line|
+        NativeTLS.cipher_list(@ciphers || "").each_line do |line|
           f = line.chomp.split("\t")
           out << [f[0], f[1], f[2].to_i, f[3].to_i]
         end
@@ -430,7 +441,7 @@ module OpenSSL
       # CRuby's: the SSL_OP_* flags, read from a new context until set. nil
       # sets OP_ALL.
       def options
-        @options.nil? ? Native.ctx_value(0) : @options
+        @options.nil? ? NativeTLS.ctx_default(0) : @options
       end
 
       def options=(value)
@@ -471,7 +482,7 @@ module OpenSSL
       end
 
       def session_cache_mode
-        @session_cache_mode.nil? ? Native.ctx_value(1) : @session_cache_mode
+        @session_cache_mode.nil? ? NativeTLS.ctx_default(1) : @session_cache_mode
       end
 
       def session_cache_mode=(mode)
@@ -679,7 +690,7 @@ module OpenSSL
       end
 
       def self.check_proto(min, max)
-        case Native.proto_check(min, max)
+        case NativeTLS.proto_check(min, max)
         when 1 then raise SSLError, "SSL_CTX_set_min_proto_version"
         when 2 then raise SSLError, "SSL_CTX_set_max_proto_version"
         end
@@ -730,7 +741,7 @@ module OpenSSL
         check_frozen
         raise ArgumentError, "private key is needed" unless pkey.private?
         chain = SSLContext.chain_bytes(certificate, extra_certs)
-        if Native.server_check(chain, SSLContext.key_curve(pkey), SSLContext.key_bytes(pkey)) != 1
+        if NativeTLS.server_check(chain, SSLContext.key_curve(pkey), SSLContext.key_bytes(pkey)) != 1
           raise ArgumentError, "public key mismatch"
         end
         @added_chain = chain
@@ -970,7 +981,7 @@ module OpenSSL
         else
           cont_ok = false
           begin
-            Native.handshake_cont(@handle)
+            NativeTLS.handshake_cont(@handle)
             cont_ok = true
           ensure
             unless cont_ok
@@ -998,7 +1009,7 @@ module OpenSSL
           @alpn_error = nil
           clear_alpn_token
           if @handle >= 0
-            Native.discard(@handle)
+            NativeTLS.discard(@handle)
             @handle = -1
           end
           raise err, cause: err.cause if err
@@ -1025,7 +1036,7 @@ module OpenSSL
         if @handle < 0
           start_connect
         else
-          Native.handshake_cont(@handle)
+          NativeTLS.handshake_cont(@handle)
         end
         case Native.want
         when 0
@@ -1046,7 +1057,7 @@ module OpenSSL
           @alpn_error = nil
           clear_alpn_token
           if @handle >= 0
-            Native.discard(@handle)
+            NativeTLS.discard(@handle)
             @handle = -1
           end
           raise err, cause: err.cause if err
@@ -1169,7 +1180,7 @@ module OpenSSL
       # application still has data to take. CRuby has the same trap and the
       # same escape hatch.
       def pending
-        @handle < 0 ? 0 : Native.pending(@handle)
+        @handle < 0 ? 0 : NativeTLS.pending(@handle)
       end
 
       # The socket goes with it under sync_close whether or not a handshake
@@ -1180,13 +1191,13 @@ module OpenSSL
         h = @handle >= 0 ? @handle : @alpn_slot
         @handle = -1
         @alpn_slot = -1
-        Native.close(h) if h >= 0
+        NativeTLS.close(h) if h >= 0
         @io.close if @sync_close && @io && !@io.closed?
         nil
       end
 
       def peer_subject
-        @handle < 0 ? "" : Native.peer_subject(@handle)
+        @handle < 0 ? "" : NativeTLS.peer_subject(@handle)
       end
 
       # CRuby's: the peer's certificate, the server's to a client and the
@@ -1194,7 +1205,7 @@ module OpenSSL
       # none or there has been no handshake.
       def peer_cert
         return nil if @handle < 0
-        der = Native.peer_cert(@handle)
+        der = NativeTLS.peer_cert(@handle)
         der.empty? ? nil : OpenSSL::X509::Certificate.new(der)
       end
 
@@ -1203,7 +1214,7 @@ module OpenSSL
         if hostname.nil? || hostname.is_a?(Symbol) || hostname.is_a?(Integer)   # (CRuby asks it ascii_only?)
           raise NoMethodError, "undefined method 'ascii_only?' for #{hostname.nil? ? "nil" : "an instance of #{hostname.class}"}"
         end
-        unless @handle >= 0 && Native.check_host(@handle, OpenSSL.send(:comparison_string, hostname)) == 1
+        unless @handle >= 0 && NativeTLS.check_host(@handle, OpenSSL.send(:comparison_string, hostname)) == 1
           raise SSLError, "hostname \"#{hostname}\" does not match the server certificate"
         end
         true
@@ -1221,31 +1232,31 @@ module OpenSSL
         raise ArgumentError, "negative string size (or size too big)" if length < 0
         bytes = context.nil? ? "" : OpenSSL.send(:comparison_string, context)
         raise SSLError, "SSL_export_keying_material" if @handle < 0
-        out = Native.export_keying_material(@handle, label, length, bytes, context.nil? ? 0 : 1)
+        out = NativeTLS.export_keying_material(@handle, label, length, bytes, context.nil? ? 0 : 1)
         raise SSLError, Native.last_error if out.empty?
         out.byteslice(1, out.bytesize - 1)
       end
 
       def ssl_version
-        @handle < 0 ? "" : Native.version(@handle)
+        @handle < 0 ? "" : NativeTLS.version(@handle)
       end
 
       def cipher_name
-        @handle < 0 ? "" : Native.cipher(@handle)
+        @handle < 0 ? "" : NativeTLS.cipher(@handle)
       end
 
       # CRuby's: [name, protocol version, bits, alg_bits] of the negotiated
       # cipher, nil before a handshake.
       def cipher
         return nil if @handle < 0
-        name = Native.cipher(@handle)
+        name = NativeTLS.cipher(@handle)
         SSLContext.new.ciphers.each { |c| return c if c[0] == name }
-        [name, Native.version(@handle), 0, 0]
+        [name, NativeTLS.version(@handle), 0, 0]
       end
 
       def alpn_protocol
         return nil if @handle < 0
-        s = Native.alpn_protocol(@handle)
+        s = NativeTLS.alpn_protocol(@handle)
         s.empty? ? nil : s
       end
 
@@ -1310,7 +1321,7 @@ module OpenSSL
             curve = key ? SSLContext.key_curve(key) : ""
             key_bytes = key ? SSLContext.key_bytes(key) : ""
             alpn_tok = chosen.alpn_select_cb ? @alpn_token : 0
-            if Native.sni_switch(slot, chain, curve, key_bytes,
+            if NativeTLS.sni_switch(slot, chain, curve, key_bytes,
                                  chosen.accept_verify_mode, chosen.cert_store,
                                  chosen.proto_min, chosen.proto_max, alpn_tok,
                                  chosen.verify_callback.nil? || @alpn_token == 0 ? chosen.tuning : chosen.tuning + "v:#{@alpn_token}\n") == 1
@@ -1358,7 +1369,7 @@ module OpenSSL
           @alpn_token = @context.verify_callback.nil? ? 0 : SSL.alpn_register(self)
           tuning = base_tuning
           tuning += "v:#{@alpn_token}\n" if @alpn_token != 0
-          h = Native.connect_nb(@io.fileno, @hostname_bytes, verify_host,
+          h = NativeTLS.connect_nb(@io.fileno, @hostname_bytes, verify_host,
                                 verify, verify_hostname,
                                 @context.cert_store, @context.own_chain,
                                 key ? SSLContext.key_curve(key) : "", key ? SSLContext.key_bytes(key) : "",
@@ -1396,7 +1407,7 @@ module OpenSSL
           tuning = base_tuning
           tuning += "v:#{@alpn_token}\n" unless @context.verify_callback.nil?
           begin
-            h = Native.accept_nb(fd, chain, curve, key_bytes,
+            h = NativeTLS.accept_nb(fd, chain, curve, key_bytes,
                                  @context.accept_verify_mode, @context.cert_store,
                                  @context.proto_min, @context.proto_max, alpn_tok, sni_tok,
                                  tuning)
@@ -1426,10 +1437,10 @@ module OpenSSL
       end
 
       def read_nb_guarded(maxlen)
-        return Native.read_nb(@handle, maxlen) if @alpn_token == 0
+        return NativeTLS.read_nb(@handle, maxlen) if @alpn_token == 0
         ok = false
         begin
-          s = Native.read_nb(@handle, maxlen)
+          s = NativeTLS.read_nb(@handle, maxlen)
           ok = true
           s
         ensure
@@ -1441,10 +1452,10 @@ module OpenSSL
       end
 
       def write_nb_guarded(data, len)
-        return Native.write_nb(@handle, data, len) if @alpn_token == 0
+        return NativeTLS.write_nb(@handle, data, len) if @alpn_token == 0
         ok = false
         begin
-          n = Native.write_nb(@handle, data, len)
+          n = NativeTLS.write_nb(@handle, data, len)
           ok = true
           n
         ensure
@@ -1461,7 +1472,7 @@ module OpenSSL
         clear_alpn_token
         if err
           if @handle >= 0
-            Native.discard(@handle)
+            NativeTLS.discard(@handle)
             @handle = -1
           end
           raise err, cause: err.cause
@@ -1498,7 +1509,7 @@ module OpenSSL
               @alpn_error = nil
               clear_alpn_token
               if @handle >= 0
-                Native.discard(@handle)
+                NativeTLS.discard(@handle)
                 @handle = -1
               end
               raise err, cause: err.cause if err
@@ -1506,7 +1517,7 @@ module OpenSSL
             end
             cont_ok = false
             begin
-              Native.handshake_cont(@handle)
+              NativeTLS.handshake_cont(@handle)
               cont_ok = true
             ensure
               unless cont_ok
@@ -1519,7 +1530,7 @@ module OpenSSL
         rescue Exception
           clear_alpn_token
           if @handle >= 0
-            Native.discard(@handle)
+            NativeTLS.discard(@handle)
             @handle = -1
           end
           raise

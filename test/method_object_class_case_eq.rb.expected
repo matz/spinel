@@ -1,0 +1,75 @@
+false
+true
+true
+false
+[true, false]
+false
+false
+true
+"IO::WaitWritable"
+"Errno::ENOENT"
+"File::Stat"
+"Process::Status"
+"Infinity"
+1
+true
+false
+true
+false
+true
+false
+true
+[true, false, false, false]
+[1, 2.0]
+false
+true
+:===
+1
+Module
+true
+true
+UnboundMethod
+#<Method: #<Class:Integer>(Module)#===(_)>
+yes
+false
+true
+false
+true
+false
+true
+false
+true
+Module
+#<Method: #<Class:A>(Module)#==(_)>
+#<Method: #<Class:A>(Module)#===(_)>
+Module
+[[:req]]
+#<Method: Module#===(_)>
+#<Method: Module#===(_)>
+Module
+Module
+#<Method: #<Class:Integer>(Module)#name()>
+#<Method: #<Class:A>(Module)#to_s()>
+#<Method: #<Class:A>(Module)#inspect(to_s)()>
+#<Method: #<Class:A>(Class)#superclass()>
+Class
+#<Method: #<Class:A>(BasicObject)#equal?(_)>
+BasicObject
+#<Method: #<Class:A>(Kernel)#nil?()>
+Kernel
+#<Method: #<Class:A>(Module)#ancestors()>
+#<Method: #<Class:A>(Kernel)#hash()>
+#<Method: #<Class:A>(Module)#==(_)>
+Module
+#<Method: #<Class:A>(Module)#===(_)>
+Module
+1
+#<Method: Module#==(_)>
+Module
+#<Method: Module#===(_)>
+Module
+1
+#<Method: #<Class:A>(Module)#name()>
+Module
+#<Method: #<Class:String>(Module)#name()>
+Module

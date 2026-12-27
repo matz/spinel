@@ -38,6 +38,7 @@ extern SP_NORETURN void spinel_re_raise_err(int err);
 /* Named-capture introspection (lib/regexp/re_compile.c, lib/sp_re.c) */
 extern int re_num_named(const mrb_regexp_pattern *pat);
 extern const char *re_named_name(const mrb_regexp_pattern *pat, int i, int *group_out);
+extern int sp_re_positions_size(const mrb_regexp_pattern *pat);
 extern int sp_re_name_group(const mrb_regexp_pattern *pat, const char *name, const int *caps, int ncaps);
 /* ArgumentError for a subject that is not valid UTF-8, as CRuby's scanner
    raises before a regexp search (lib/sp_re.c) */
@@ -46,7 +47,47 @@ extern void sp_re_check_subject(const char *str);
 
 void sp_StringScanner_scan_gc(void *p) {
   sp_StringScanner *sc = (sp_StringScanner *)p;
-  if (sc->source) sp_mark_string(sc->source);
+  if (sc->str) sp_gc_mark((void *)sc->str);
+  if (sc->wide) sp_gc_mark(sc->wide);
+}
+
+/* The positions of the last match */
+static int *sc_caps(sp_StringScanner *sc) { return sc->is_wide ? sc->wide : sc->caps; }
+
+/* Room for the positions of pat; those that a String pattern leaves stay
+   where they are. Answers how many ints it holds. */
+static int sc_caps_room(sp_StringScanner *sc, const mrb_regexp_pattern *pat) {SP_GC_ROOT(sc);
+  if (!pat) return sc->is_wide ? sc->wide_cap : SP_SS_MAXCAP;
+  int need = sp_re_positions_size(pat);
+  sc->is_wide = need > SP_SS_MAXCAP;
+  if (!sc->is_wide) return SP_SS_MAXCAP;
+  if (sc->wide_cap < need) {
+    sc->is_wide = 0;
+    int *w = (int *)sp_gc_alloc(sizeof(int) * (size_t)need, NULL, NULL);
+    sp_gc_wb((void *)sc);
+    sc->wide = w;
+    sc->wide_cap = need;
+    sc->is_wide = 1;
+  }
+  return sc->wide_cap;
+}
+
+/* The scanner shares its String with the program, as CRuby's does: a change
+   through another name moves or grows the bytes, so they are read again on
+   each entry. */
+static void sc_sync(sp_StringScanner *sc) {
+  sc->source = sp_String_cstr(sc->str);
+}
+/* a String no variable of the program holds, as a handle; nil stays nil,
+   which sc_keep refuses */
+static sp_String *sc_own(const char *str) {
+  return str ? sp_String_new_shared(str) : NULL;
+}
+static void sc_keep(sp_StringScanner *sc, sp_String *str) {
+  if (!str) sp_raise_cls("TypeError", "no implicit conversion of nil into String");
+  sc->str = str;
+  sp_gc_wb((void *)sc);
+  sc_sync(sc);
 }
 
 static void sc_clear_match(sp_StringScanner *sc) {
@@ -61,9 +102,10 @@ static void sc_clear_match(sp_StringScanner *sc) {
    at least group 0 is present. */
 static void sc_set_single_cap(sp_StringScanner *sc, int64_t off, int64_t len) {
   if (sc->ncaps < 2) sc->ncaps = 2;
-  sc->caps[0] = (int)off;
-  sc->caps[1] = (int)(off + len);
-  for (int i = 2; i < sc->ncaps; i++) sc->caps[i] = -1;
+  int *caps = sc_caps(sc);
+  caps[0] = (int)off;
+  caps[1] = (int)(off + len);
+  for (int i = 2; i < sc->ncaps; i++) caps[i] = -1;
 }
 
 static void sc_reset_charpos(sp_StringScanner *sc) {
@@ -74,9 +116,9 @@ static void sc_reset_charpos(sp_StringScanner *sc) {
 /* The scanner's state over str, set in place (a subclass instance, which
    embeds the struct ahead of its own instance variables, is set up by its
    `super` in initialize). */
-void sp_StringScanner_init(sp_StringScanner *sc, sp_int cls_id, const char *str) {
+void sp_StringScanner_init_h(sp_StringScanner *sc, sp_int cls_id, sp_String *str) {
   sc->cls_id = cls_id;
-  sc->source = str ? str : sp_str_empty;
+  sc_keep(sc, str);
   sc->pat = NULL;
   sc->m_off = 0;
   sc->m_len = 0;
@@ -87,11 +129,20 @@ void sp_StringScanner_init(sp_StringScanner *sc, sp_int cls_id, const char *str)
   sc->matched_p = 0;
   sc->fixed_anchor = 0;
   sc->ncaps = 0;
+  sc->wide = NULL;
+  sc->wide_cap = 0;
+  sc->is_wide = 0;
+}
+void sp_StringScanner_init(sp_StringScanner *sc, sp_int cls_id, const char *str) {SP_GC_ROOT(sc);
+  sp_StringScanner_init_h(sc, cls_id, sc_own(str));
+}
+sp_StringScanner *sp_StringScanner_new_h(sp_int cls_id, sp_String *str) {SP_GC_ROOT(str);
+  sp_StringScanner *sc = (sp_StringScanner *)sp_gc_alloc(sizeof(sp_StringScanner), NULL, sp_StringScanner_scan_gc);
+  sp_StringScanner_init_h(sc, cls_id, str);
+  return sc;
 }
 sp_StringScanner *sp_StringScanner_new(sp_int cls_id, const char *str) {SP_GC_ROOT_STR(str);
-  sp_StringScanner *sc = (sp_StringScanner *)sp_gc_alloc(sizeof(sp_StringScanner), NULL, sp_StringScanner_scan_gc);
-  sp_StringScanner_init(sc, cls_id, str);
-  return sc;
+  return sp_StringScanner_new_h(cls_id, sc_own(str));
 }
 
 /* StringScanner.new(str, fixed_anchor: false), and the obsolete
@@ -131,21 +182,30 @@ static int sc_fixed_anchor_opt(sp_RbVal opt) {
   }
   return fixed;
 }
-void sp_StringScanner_init_opt(sp_StringScanner *sc, sp_int cls_id, const char *str, sp_RbVal opt) {
+void sp_StringScanner_init_opt_h(sp_StringScanner *sc, sp_int cls_id, sp_String *str, sp_RbVal opt) {
   SP_GC_ROOT(sc);
-  SP_GC_ROOT_STR(str);
+  SP_GC_ROOT(str);
   SP_GC_ROOT_RBVAL(opt);
   int fixed = sc_fixed_anchor_opt(opt);
-  sp_StringScanner_init(sc, cls_id, str);
+  sp_StringScanner_init_h(sc, cls_id, str);
   sc->fixed_anchor = fixed;
 }
-sp_StringScanner *sp_StringScanner_new_opt(sp_int cls_id, const char *str, sp_RbVal opt) {
-  SP_GC_ROOT_STR(str);
+void sp_StringScanner_init_opt(sp_StringScanner *sc, sp_int cls_id, const char *str, sp_RbVal opt) {
+  SP_GC_ROOT(sc);
+  SP_GC_ROOT_RBVAL(opt);
+  sp_StringScanner_init_opt_h(sc, cls_id, sc_own(str), opt);
+}
+sp_StringScanner *sp_StringScanner_new_opt_h(sp_int cls_id, sp_String *str, sp_RbVal opt) {
+  SP_GC_ROOT(str);
   SP_GC_ROOT_RBVAL(opt);
   int fixed = sc_fixed_anchor_opt(opt);
-  sp_StringScanner *sc = sp_StringScanner_new(cls_id, str);
+  sp_StringScanner *sc = sp_StringScanner_new_h(cls_id, str);
   sc->fixed_anchor = fixed;
   return sc;
+}
+sp_StringScanner *sp_StringScanner_new_opt(sp_int cls_id, const char *str, sp_RbVal opt) {
+  SP_GC_ROOT_RBVAL(opt);
+  return sp_StringScanner_new_opt_h(cls_id, sc_own(str), opt);
 }
 
 /* StringScanner#fixed_anchor? */
@@ -162,14 +222,26 @@ sp_StringScanner *sp_StringScanner_dup(sp_StringScanner *sc) {SP_GC_ROOT(sc);
   sp_StringScanner *d = (sp_StringScanner *)sp_gc_alloc(sizeof(sp_StringScanner), NULL, sp_StringScanner_scan_gc);
   *d = *sc;
   d->pat = NULL;
+  d->wide = NULL;   /* (its own copy of the positions) */
+  d->wide_cap = 0;
+  if (sc->is_wide) {
+    SP_GC_ROOT(d);
+    d->is_wide = 0;
+    int *w = (int *)sp_gc_alloc(sizeof(int) * (size_t)sc->wide_cap, NULL, NULL);
+    memcpy(w, sc->wide, sizeof(int) * (size_t)sc->ncaps);
+    sp_gc_wb((void *)d);
+    d->wide = w;
+    d->wide_cap = sc->wide_cap;
+    d->is_wide = 1;
+  }
   d->fixed_anchor = 0;
   return d;
 }
 
 /* Clamp spinel_re_exec's returned ncap to the stored caps[] size. */
-static int sc_clamp_ncaps(int n) {
+static int sc_clamp_ncaps(int n, int size) {
   if (n < 0) return 0;
-  if (n > SP_SS_MAXCAP) return SP_SS_MAXCAP;
+  if (n > size) return size;
   return n;
 }
 
@@ -226,7 +298,7 @@ static const char *sc_find_lit(const char *hay, size_t hn, const char *need, siz
    pointer. Returns the length from the pointer to the match's end, or -1.
    A \K starts the match itself (caps[0], what `matched` reads) past the
    pointer; the text scan answers and steps over still starts at it. */
-static int64_t sc_match_at_pos(const mrb_regexp_pattern *pat, const char *lit, const char *str, int64_t slen, int64_t pos, int fixed, int *caps, int *ncap_out) {
+static int64_t sc_match_at_pos(const mrb_regexp_pattern *pat, const char *lit, const char *str, int64_t slen, int64_t pos, int fixed, int *caps, int size, int *ncap_out) {
   if (!pat) {
     if (!sc_lit_at(lit, str, slen, pos, caps)) return -1;
     if (*ncap_out < 2) *ncap_out = 2;
@@ -237,9 +309,9 @@ static int64_t sc_match_at_pos(const mrb_regexp_pattern *pat, const char *lit, c
   int at;
   int64_t base = fixed ? 0 : pos;
   int64_t off = pos - base;
-  int n = re_exec_attempt_range_raw(pat, str + base, slen - base, off, off, off, caps, SP_SS_MAXCAP, sp_str_is_binary(str), &at);
+  int n = re_exec_attempt_range_raw(pat, str + base, slen - base, off, off, off, caps, size, sp_str_is_binary(str), &at);
   if (n < 0) spinel_re_raise_err(n);
-  *ncap_out = sc_clamp_ncaps(n);
+  *ncap_out = sc_clamp_ncaps(n, size);
   if (n == 0 || at != off) { *ncap_out = 0; return -1; }
   sc_shift_caps(caps, *ncap_out, base);
   return caps[1] - pos;
@@ -247,7 +319,7 @@ static int64_t sc_match_at_pos(const mrb_regexp_pattern *pat, const char *lit, c
 
 /* Forward-search match: returns the absolute offset of the first match at or
    after pos, and writes matched length to *mlen. -1 on miss. */
-static int64_t sc_match_forward(const mrb_regexp_pattern *pat, const char *lit, const char *str, int64_t slen, int64_t pos, int fixed, int64_t *mlen, int *caps, int *ncap_out) {
+static int64_t sc_match_forward(const mrb_regexp_pattern *pat, const char *lit, const char *str, int64_t slen, int64_t pos, int fixed, int64_t *mlen, int *caps, int size, int *ncap_out) {
   if (!pat) {
     if (pos < 0 || pos > slen) return -1;
     size_t llen = sp_str_byte_len(lit);
@@ -263,15 +335,20 @@ static int64_t sc_match_forward(const mrb_regexp_pattern *pat, const char *lit, 
   }
   sp_re_check_subject(str);
   int64_t base = fixed ? 0 : pos;
-  int n = spinel_re_exec(pat, str + base, slen - base, pos - base, caps, SP_SS_MAXCAP, sp_str_is_binary(str));
-  *ncap_out = sc_clamp_ncaps(n);
+  int n = spinel_re_exec(pat, str + base, slen - base, pos - base, caps, size, sp_str_is_binary(str));
+  *ncap_out = sc_clamp_ncaps(n, size);
   if (n <= 0 || caps[0] < 0) { *ncap_out = 0; return -1; }
   sc_shift_caps(caps, *ncap_out, base);
   *mlen = caps[1] - caps[0];
   return caps[0];
 }
 
+/* src[start, len] as a new String, cut to what src holds now; NULL where it
+   shrank below start since the offsets were taken (CRuby's extract_range) */
 static char *sc_substr(const char *src, int64_t start, int64_t len) {SP_GC_ROOT_STR(src);
+  int64_t slen = (int64_t)sp_str_byte_len(src);
+  if (start > slen) return NULL;
+  if (len > slen - start) len = slen - start;
   char *out = sp_str_alloc((size_t)len);
   memcpy(out, src + start, (size_t)len);
   out[len] = 0;
@@ -345,19 +422,23 @@ static int sc_do_match(sp_StringScanner *sc, const mrb_regexp_pattern *pat, cons
   SP_GC_ROOT(sc);
   SP_GC_ROOT_STR(lit);
   if (!sc || (!pat && !lit)) return 0;
+  sc_sync(sc);
   int64_t slen = (int64_t)sp_str_byte_len(sc->source);
   int64_t orig_pos = sc->pos;
+  if (orig_pos > slen) { sc_clear_match(sc); return 0; }   /* the String shrank below the pointer */
   int64_t mstart, mlen = 0, match_len, consumed;
+  const int size = sc_caps_room(sc, pat);
+  int *caps = sc_caps(sc);
   if (forward) {
-    mstart = sc_match_forward(pat, lit, sc->source, slen, orig_pos, sc->fixed_anchor, &mlen, sc->caps, &sc->ncaps);
+    mstart = sc_match_forward(pat, lit, sc->source, slen, orig_pos, sc->fixed_anchor, &mlen, caps, size, &sc->ncaps);
     if (mstart < 0) { sc_clear_match(sc); return 0; }
     match_len = mlen;
     consumed = (mstart + mlen) - orig_pos;
   } else {
-    mlen = sc_match_at_pos(pat, lit, sc->source, slen, orig_pos, sc->fixed_anchor, sc->caps, &sc->ncaps);
+    mlen = sc_match_at_pos(pat, lit, sc->source, slen, orig_pos, sc->fixed_anchor, caps, size, &sc->ncaps);
     if (mlen < 0) { sc_clear_match(sc); return 0; }
-    mstart = sc->caps[0];
-    match_len = sc->caps[1] - sc->caps[0];
+    mstart = caps[0];
+    match_len = caps[1] - caps[0];
     consumed = mlen;
   }
   sc->last_pos = orig_pos;
@@ -410,11 +491,13 @@ sp_RbVal sp_StringScanner_skip_until_str(sp_StringScanner *sc, const char *lit) 
    of range, or the group didn't participate. */
 const char *sp_StringScanner_aref(sp_StringScanner *sc, sp_int n) {SP_GC_ROOT(sc);
   if (!sc || !sc->matched_p) return NULL;
+  sc_sync(sc);
   sp_int ngroups = sc->ncaps / 2;
   if (n < -ngroups || n >= ngroups) return NULL;
   if (n < 0) n += ngroups;
-  int st = sc->caps[2 * (int)n];
-  int en = sc->caps[2 * (int)n + 1];
+  const int *caps = sc_caps(sc);
+  int st = caps[2 * (int)n];
+  int en = caps[2 * (int)n + 1];
   if (st < 0 || en < st) return NULL;
   return sc_substr(sc->source, st, en - st);
 }
@@ -424,7 +507,7 @@ const char *sp_StringScanner_aref(sp_StringScanner *sc, sp_int n) {SP_GC_ROOT(sc
 static const char *sc_aref_name_bytes(sp_StringScanner *sc, const char *name, size_t nlen) {
   if (!sc || !sc->matched_p) return NULL;
   int g = (sc->pat && memchr(name, 0, nlen) == NULL)
-            ? sp_re_name_group(sc->pat, name, sc->caps, sc->ncaps)
+            ? sp_re_name_group(sc->pat, name, sc_caps(sc), sc->ncaps)
             : -1;
   if (g < 0) sp_raise_cls("IndexError", sp_sprintf("undefined group name reference: %.*s", (int)nlen, name));
   return sp_StringScanner_aref(sc, g);
@@ -458,6 +541,7 @@ const char *sp_StringScanner_aref_any(sp_StringScanner *sc, sp_RbVal idx) {SP_GC
 
 const char *sp_StringScanner_matched(sp_StringScanner *sc) {
   if (!sc || !sc->matched_p) return NULL;
+  sc_sync(sc);
   return sc_substr(sc->source, sc->m_off, sc->m_len);
 }
 
@@ -503,7 +587,7 @@ sp_RbVal sp_StringScanner_named_captures(sp_StringScanner *sc) {SP_GC_ROOT(sc);
     if (!nm) continue;
     const char *k = sp_hash_key_from_bytes(nm, strlen(nm), 0);
     SP_GC_ROOT_STR(k);
-    g = sp_re_name_group(sc->pat, nm, sc->caps, sc->ncaps);
+    g = sp_re_name_group(sc->pat, nm, sc_caps(sc), sc->ncaps);
     const char *val = sp_StringScanner_aref(sc, g);
     sp_RbVal v = val ? sp_box_str_new(val) : sp_box_nil();
     SP_GC_ROOT_RBVAL(v);
@@ -538,6 +622,7 @@ sp_int sp_StringScanner_pos(sp_StringScanner *sc) {
    of the string or just after a "\n" */
 sp_bool sp_StringScanner_bol_p(sp_StringScanner *sc) {
   if (!sc || sc->pos <= 0) return 1;
+  sc_sync(sc);
   int64_t slen = (int64_t)sp_str_byte_len(sc->source);
   return sc->pos <= slen && sc->source[sc->pos - 1] == '\n';
 }
@@ -555,6 +640,7 @@ sp_RbVal sp_StringScanner_size(sp_StringScanner *sc) {
    bytes individually, matching CRuby's rb_enc_strlen on source[0, pos)). */
 sp_int sp_StringScanner_charpos(sp_StringScanner *sc) {
   if (!sc || sc->pos <= 0) return 0;
+  sc_sync(sc);
   size_t fb;
   if (sp_str_fixed_width(sc->source, &fb) || sp_str_is_binary(sc->source))
     return (sp_int)sc->pos;
@@ -604,6 +690,7 @@ sp_int sp_StringScanner_charpos(sp_StringScanner *sc) {
 
 sp_int sp_StringScanner_pos_set(sp_StringScanner *sc, sp_int p) {SP_GC_ROOT(sc);
   if (!sc) return 0;
+  sc_sync(sc);
   /* CRuby: a negative position counts from the end; anything out of the
      [0, bytesize] range raises RangeError (never index out of the buffer). */
   int64_t slen = (int64_t)sp_str_byte_len(sc->source);
@@ -616,6 +703,7 @@ sp_int sp_StringScanner_pos_set(sp_StringScanner *sc, sp_int p) {SP_GC_ROOT(sc);
 
 sp_bool sp_StringScanner_eos_p(sp_StringScanner *sc) {
   if (!sc) return TRUE;
+  sc_sync(sc);
   int64_t slen = (int64_t)sp_str_byte_len(sc->source);
   return (sc->pos >= slen) ? TRUE : FALSE;
 }
@@ -633,6 +721,7 @@ static void sc_advance_unit(sp_StringScanner *sc, int64_t clen) {
 
 const char *sp_StringScanner_getch(sp_StringScanner *sc) {SP_GC_ROOT(sc);
   if (!sc) return sp_str_empty;
+  sc_sync(sc);
   int64_t slen = (int64_t)sp_str_byte_len(sc->source);
   if (sc->pos >= slen) {
     sc_clear_match(sc);
@@ -649,6 +738,7 @@ const char *sp_StringScanner_getch(sp_StringScanner *sc) {SP_GC_ROOT(sc);
    without moving or matching. */
 const char *sp_StringScanner_get_byte(sp_StringScanner *sc) {SP_GC_ROOT(sc);
   if (!sc) return NULL;
+  sc_sync(sc);
   int64_t slen = (int64_t)sp_str_byte_len(sc->source);
   if (sc->pos >= slen) {
     sc_clear_match(sc);
@@ -660,6 +750,7 @@ const char *sp_StringScanner_get_byte(sp_StringScanner *sc) {SP_GC_ROOT(sc);
 }
 sp_RbVal sp_StringScanner_scan_byte(sp_StringScanner *sc) {SP_GC_ROOT(sc);
   if (!sc) return sp_box_nil();
+  sc_sync(sc);
   int64_t slen = (int64_t)sp_str_byte_len(sc->source);
   if (sc->pos >= slen) {
     sc_clear_match(sc);
@@ -671,6 +762,7 @@ sp_RbVal sp_StringScanner_scan_byte(sp_StringScanner *sc) {SP_GC_ROOT(sc);
 }
 sp_RbVal sp_StringScanner_peek_byte(sp_StringScanner *sc) {
   if (!sc) return sp_box_nil();
+  sc_sync(sc);
   int64_t slen = (int64_t)sp_str_byte_len(sc->source);
   if (sc->pos >= slen) return sp_box_nil();
   return sp_box_int((unsigned char)sc->source[sc->pos]);
@@ -678,10 +770,14 @@ sp_RbVal sp_StringScanner_peek_byte(sp_StringScanner *sc) {
 
 const char *sp_StringScanner_peek(sp_StringScanner *sc, sp_int n) {
   if (!sc) return sp_str_empty;
+  sc_sync(sc);
+  /* (at the end CRuby answers "" for any length) */
+  if (n < 0 && sc->pos < (int64_t)sp_str_byte_len(sc->source))
+    sp_raise_cls("ArgumentError", "negative string size (or size too big)");
   int64_t slen = (int64_t)sp_str_byte_len(sc->source);
   int64_t avail = slen - sc->pos;
   int64_t take = n < avail ? n : avail;
-  if (take < 0) take = 0;
+  if (take <= 0) return sc_substr(sc->source, 0, 0);
   return sc_substr(sc->source, sc->pos, take);
 }
 
@@ -702,6 +798,7 @@ sp_StringScanner *sp_StringScanner_unscan(sp_StringScanner *sc) {SP_GC_ROOT(sc);
 
 const char *sp_StringScanner_rest(sp_StringScanner *sc) {
   if (!sc) return sp_str_empty;
+  sc_sync(sc);
   int64_t slen = (int64_t)sp_str_byte_len(sc->source);
   int64_t rem = slen - sc->pos;
   if (rem <= 0) return sc_substr(sc->source, 0, 0);   /* a new String, as each answer is */
@@ -710,6 +807,7 @@ const char *sp_StringScanner_rest(sp_StringScanner *sc) {
 
 sp_int sp_StringScanner_rest_size(sp_StringScanner *sc) {
   if (!sc) return 0;
+  sc_sync(sc);
   int64_t slen = (int64_t)sp_str_byte_len(sc->source);
   int64_t rem = slen - sc->pos;
   return rem < 0 ? 0 : (sp_int)rem;
@@ -717,12 +815,14 @@ sp_int sp_StringScanner_rest_size(sp_StringScanner *sc) {
 
 sp_bool sp_StringScanner_rest_p(sp_StringScanner *sc) {
   if (!sc) return FALSE;
+  sc_sync(sc);
   int64_t slen = (int64_t)sp_str_byte_len(sc->source);
   return (sc->pos < slen) ? TRUE : FALSE;
 }
 
 sp_StringScanner *sp_StringScanner_terminate(sp_StringScanner *sc) {
   if (!sc) return sc;
+  sc_sync(sc);
   sc->pos = (int64_t)sp_str_byte_len(sc->source);
   sc_clear_match(sc);
   return sc;
@@ -730,31 +830,33 @@ sp_StringScanner *sp_StringScanner_terminate(sp_StringScanner *sc) {
 
 const char *sp_StringScanner_string(sp_StringScanner *sc) {
   if (!sc) return sp_str_empty;
-  return sc->source ? sc->source : sp_str_empty;
+  sc_sync(sc);
+  return sc->source;
 }
+/* #string as the shared handle: the String itself */
+sp_String *sp_StringScanner_string_h(sp_StringScanner *sc) { return sc->str; }
 
 const char *sp_StringScanner_pre_match(sp_StringScanner *sc) {
   if (!sc || !sc->matched_p) return NULL;
+  sc_sync(sc);
   if (sc->match_start <= 0) return sc_substr(sc->source, 0, 0);
   return sc_substr(sc->source, 0, sc->match_start);
 }
 
 const char *sp_StringScanner_post_match(sp_StringScanner *sc) {
   if (!sc || !sc->matched_p) return NULL;
+  sc_sync(sc);
   int64_t mlen = sc->m_len;
   int64_t start = sc->match_start + mlen;
   int64_t slen = (int64_t)sp_str_byte_len(sc->source);
-  int64_t rem = slen - start;
-  if (rem <= 0) return sc_substr(sc->source, 0, 0);   /* a new String, as each answer is */
-  return sc_substr(sc->source, start, rem);
+  return sc_substr(sc->source, start, slen - start);
 }
 
 /* #string=: scan another String from the start (CRuby resets the scanner
    as #reset does) and answer it */
-const char *sp_StringScanner_string_set(sp_StringScanner *sc, const char *str) {
+sp_String *sp_StringScanner_string_set_h(sp_StringScanner *sc, sp_String *str) {SP_GC_ROOT(sc);SP_GC_ROOT(str);
   if (!sc) return str;
-  sp_gc_wb((void *)sc);
-  sc->source = str ? str : sp_str_empty;
+  sc_keep(sc, str);
   sc->pos = 0;
   sc->last_pos = 0;
   sc->match_start = 0;
@@ -762,33 +864,19 @@ const char *sp_StringScanner_string_set(sp_StringScanner *sc, const char *str) {
   sc_reset_charpos(sc);
   return str;
 }
+const char *sp_StringScanner_string_set(sp_StringScanner *sc, const char *str) {SP_GC_ROOT(sc);
+  return sp_String_cstr(sp_StringScanner_string_set_h(sc, sc_own(str)));
+}
 
-/* #concat / #<<: append to the String the scanner reads; the position
-   and the last match stay, as offsets into the longer source. The result
-   is a new String: the String given to StringScanner.new keeps its value,
-   where CRuby appends to it. */
-sp_StringScanner *sp_StringScanner_concat(sp_StringScanner *sc, const char *str) {SP_GC_ROOT(sc);
+/* #concat / #<<: append to the String the scanner reads, the program's own;
+   the position and the last match stay, as offsets into the longer source. */
+sp_StringScanner *sp_StringScanner_concat(sp_StringScanner *sc, const char *str) {SP_GC_ROOT(sc);SP_GC_ROOT_STR(str);
   if (!sc || !str) return sc;
-  sp_str_check_mutable(sc->source);   /* FrozenError for a frozen source, as String#<< */
-  SP_GC_ROOT_STR(str);
-  size_t a = sp_str_byte_len(sc->source), b = sp_str_byte_len(str);
-  /* the result's encoding as String#<< sets it: an ASCII-only side takes
-     the other side's, and two sides with high bytes make BINARY */
-  int sbin = sp_str_is_binary(sc->source), bin = sbin;
-  if (b > 0 && sp_str_is_binary(str) != sbin) {
-    if (a == 0) bin = sp_str_ascii_only(str) ? sbin : !sbin;
-    else if (sp_str_ascii_only(str)) bin = sbin;
-    else bin = sp_str_ascii_only(sc->source) ? !sbin : 1;
-  }
-  char *out = sp_str_alloc(a + b);
-  memcpy(out, sc->source, a);
-  memcpy(out + a, str, b);
-  out[a + b] = 0;
-  sp_str_set_len(out, a + b);
-  if (bin) sp_str_mark_binary(out);
-  if (bin != sbin) sc_reset_charpos(sc);
-  sp_gc_wb((void *)sc);
-  sc->source = out;
+  sc_sync(sc);   /* the program may have grown the String since the last entry */
+  int bin = sp_str_is_binary(sc->source);
+  sp_String_append_n(sc->str, str, sp_str_byte_len(str));
+  sc_sync(sc);
+  if (sp_str_is_binary(sc->source) != bin) sc_reset_charpos(sc);
   return sc;
 }
 

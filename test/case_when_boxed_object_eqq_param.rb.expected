@@ -1,0 +1,4 @@
+[:hit, :miss]
+[:hit, :hit]
+[:miss, :hit]
+[:miss, :hit]

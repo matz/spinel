@@ -1,0 +1,36 @@
+1 12
+2 Time
+3 Time
+4 Time
+6 0
+7 "Ahello\nworld\n"
+8 "hel"
+9 [2, "QQllo\nworld\n"]
+10 [2, "ll"]
+11 "hel"
+12 1
+13 "ell"
+14 1
+15 [104, 101]
+16 0
+17 false
+18 false
+19 Integer
+20 nil
+21 nil
+22 File
+24 IOError: closing non-duplex IO for reading
+25 IOError: closing non-duplex IO for writing
+26 nil
+27 true
+28 false
+29 true
+30 false
+31 1
+33 nil
+34 2.5
+35 "hello\nworld\n"
+36 EOFError: end of file reached
+37 12
+38 IOError: closed stream
+39 #<Encoding:BINARY (ASCII-8BIT)>

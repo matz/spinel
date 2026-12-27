@@ -1,0 +1,44 @@
+3
+5
+13
+:done
+[40, 41]
+"Target(3)"
+true
+"ghost ghost_a [1] {k: 2} 41"
+"ghost ghost_b [7] {} 0"
+true
+false
+[:secret, true, "private method 'secret' called for an instance of Target"]
+[:nothing_here, true, "undefined method 'nothing_here' for an instance of Target"]
+"inner 3"
+5
+13
+:done
+[40, 41]
+"Target(3)"
+true
+"ghost ghost_a [1] {k: 2} 41"
+"ghost ghost_b [7] {} 0"
+true
+false
+[:secret, false, "undefined method 'secret' for an instance of Inner"]
+[:nothing_here, false, "undefined method 'nothing_here' for an instance of Inner"]
+"inner 3"
+5
+13
+:done
+[40, 41]
+"Target(3)"
+true
+"ghost ghost_a [1] {k: 2} 41"
+"ghost ghost_b [7] {} 0"
+true
+false
+[:secret, false, "undefined method 'secret' for an instance of Outer"]
+[:nothing_here, false, "undefined method 'nothing_here' for an instance of Outer"]
+42
+8
+false
+true
+true

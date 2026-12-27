@@ -1,0 +1,24 @@
+[1, 2, 3, 2, 9, 3]
+1
+9
+"protected method 'b' called for an instance of Sub"
+"private method 'c=' called for an instance of Sub"
+5
+0
+[:a, :b, :c, :z=]
+true
+false
+false
+1
+4
+"private method 'conf=' called for class C2"
+"private method 'r' called for an instance of S"
+"nil"
+"private method 'mm' called for an instance of UseM"
+1
+1
+FrozenError
+false
+true
+nil
+[:k, :k=]

@@ -1,0 +1,3 @@
+:waited
+"no implicit conversion of Thread::Mutex into Integer"
+"undefined method 'wait' for class String"

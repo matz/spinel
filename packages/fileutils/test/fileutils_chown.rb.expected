@@ -1,0 +1,26 @@
+["a"]
+["a", "b"]
+["link"]
+nil
+["d"]
+["none"]
+["d", "link"]
+chown root a
+nil
+chown root:adm a b
+nil
+chown :0 a
+nil
+chown : a
+["a"]
+chown -Rf root d
+nil
+Errno::ENOENT
+"can't find user for no-such-user"
+ArgumentError
+"can't find group for no-such-group"
+Errno::ENOENT
+true
+true
+install -c -p -m 600 -o root -g adm a j
+false

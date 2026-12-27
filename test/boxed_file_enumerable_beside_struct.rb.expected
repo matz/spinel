@@ -1,0 +1,33 @@
+1
+"b\n"
+["a", "b", "c"]
+[["b\n"], ["a\n", "c\n"]]
+"c\n"
+{true => ["a\n"], false => ["b\n", "c\n"]}
+["a\n", 1, "b\n", 1, "c\n", 1]
+2
+true
+false
+true
+"a\nb\nc\n"
+["a\n", 0]
+["b\n", 1]
+["c\n", 2]
+File
+"a\n"
+"b\n"
+"c\n"
+File
+"a\n"
+"b\n"
+"c\n"
+File
+["a\n", "b\n", "c\n"]
+["a\n", "b\n"]
+["c\n"]
+["a\n", "b\n", "c\n"]
+[1, 2]
+"own map"
+[5, 6]
+undefined method 'index' for an instance of File
+undefined method 'each_pair' for an instance of File

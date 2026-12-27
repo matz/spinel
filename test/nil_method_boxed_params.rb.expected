@@ -1,0 +1,28 @@
+[:n, nil]
+[:n, 4]
+NilClass
+Float
+"<6000000000>"
+"<100000000000000000000>"
+[:e, 0.5]
+[:e, true]
+Integer
+Integer
+String
+Range
+[nil]
+["q", "w"]
+[:c, "z"]
+"0.5!"
+":w!"
+"nil!"
+NoMethodError
+NoMethodError
+false
+true
+true
+true
+1
+1
+1
+"x"

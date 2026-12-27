@@ -1,0 +1,13 @@
+class DrcArrHeaders
+  @env: Hash[String, untyped]
+  def initialize: (untyped env) -> void
+  def []: (String key) -> String?
+  def self.get: (Hash[String, untyped] env, String key) -> String?
+end
+
+class DrcHashHeaders
+  @env: Hash[String, untyped]
+  def initialize: (untyped env) -> void
+  def []: (String key) -> String?
+  def self.get: (Hash[String, untyped] env, String key) -> String?
+end

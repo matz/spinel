@@ -30,6 +30,18 @@ module Gem
   def self.try_activate(path) = false
   # a compiled program has no gem directory to search or to install into
   def self.path = []
+  # the program's own files a glob names from the load path: a literal glob of
+  # one `*` is answered when the program compiles (desugar_gem_find_files, the
+  # plugins `Gem.find_files("x/*_plugin.rb").each { |f| require f }` loads).
+  # Any other would search the installed gems as the program runs
+  def self.find_files(glob, check_load_path = true)
+    raise NotImplementedError, "Gem.find_files(#{glob.inspect}): the glob must be a literal with one *, in its last part"
+    [""]
+  end
+  def self.find_latest_files(glob, check_load_path = true)
+    raise NotImplementedError, "Gem.find_latest_files(#{glob.inspect}): the glob must be a literal with one *, in its last part"
+    [""]
+  end
   def self.default_dir = ""
 
   # Gem::Version: the runs of digits and of letters ("1.0.rc10" is
@@ -372,8 +384,15 @@ module Gem
     end
     def self.slice_when(&blk) = all.slice_when(&blk)
 
-    attr_reader :name, :version, :gem_dir, :require_paths
+    attr_accessor :name
+    attr_reader :version, :gem_dir, :require_paths
     alias full_gem_path gem_dir
+
+    def version=(version)
+      @version = version.nil? ? nil : (version.is_a?(Version) ? version : Version.new(version))
+    end
+
+    def full_name = "#{@name}-#{@version}"
 
     def initialize(name = nil, version = nil)
       @name = name

@@ -1,0 +1,24 @@
+7
+7
+7
+7
+[3, 3]
+wrong number of arguments (given 1, expected 0)
+wrong number of arguments (given 2, expected 0)
+7
+7
+7
+7
+[3, 3]
+wrong number of arguments (given 1, expected 0)
+wrong number of arguments (given 2, expected 0)
+2
+2
+5
+0
+[[:top, 0], [:top, 0], [:top, 1]]
+[false, 1]
+[:top, 0]
+[:top, 1]
+[:top, 0]
+7

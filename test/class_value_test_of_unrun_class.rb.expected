@@ -1,0 +1,5 @@
+CvuKit::Here
+:yes
+CvuKit::Bare
+uninitialized constant CvuKit::Bare::AVAILABLE
+uninitialized constant CvuKit::Gone

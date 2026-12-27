@@ -1,0 +1,1 @@
+PLUGIN_HAVE = true

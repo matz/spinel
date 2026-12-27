@@ -1,0 +1,41 @@
+[7, 8]
+[7, 8, 7, 8]
+[7, 8]
+[7, 8, 7, 8]
+[3, 7, 8]
+[3]
+[7]
+[3, 7, 8]
+-1
+[3, 7, 8]
+[3]
+[7]
+[7, 8]
+[7, 8]
+[7, 8]
+[7, 8]
+FrozenError: can't modify frozen Array: [3]
+TypeError: can't convert Str to Array (Str#to_ary gives String)
+TypeError: can't convert Str to Array (Str#to_ary gives String)
+TypeError: can't convert Str to Array (Str#to_ary gives String)
+nil
+[7, 8]
+[7, 8]
+TypeError: can't convert Str to Array (Str#to_ary gives String)
+FrozenError: can't modify frozen Array: [3]
+-1
+TypeError: can't convert Str to Array (Str#to_ary gives String)
+nil
+nil
+to_ary
+nil
+to_ary
+-1
+to_ary
+nil
+FrozenError: can't modify frozen Array: [3]
+FrozenError: can't modify frozen Array: [3]
+to_ary
+TypeError: can't convert Told to Array (Told#to_ary gives String)
+to_ary
+[[7, "x"], [7, "x"]]

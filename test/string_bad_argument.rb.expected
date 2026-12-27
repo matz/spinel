@@ -1,0 +1,100 @@
+Enumerator
+#<Enumerator: "hello 5":gsub(5)>
+Enumerator
+TypeError: wrong argument type Integer (expected Regexp)
+TypeError: wrong argument type Integer (expected Regexp)
+TypeError: wrong argument type nil (expected Regexp)
+ArgumentError: wrong number of arguments (given 1, expected 2)
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of Array into String
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of Symbol into String
+2
+3
+"e"
+"5"
+TypeError: no implicit conversion of Array into Integer
+"e"
+"el"
+FrozenError: can't modify frozen String: "hello"
+FrozenError: can't modify frozen String: "hello"
+FrozenError: can't modify frozen String: "hello"
+FrozenError: can't modify frozen String: "hello"
+FrozenError: can't modify frozen String: "hello"
+FrozenError: can't modify frozen String: "abcd"
+["l", "l"]
+TypeError: no implicit conversion of Range into String
+TypeError: no implicit conversion of Range into String
+FrozenError: can't modify frozen String: "abc"
+FrozenError: can't modify frozen String: "abc"
+pattern
+FrozenError: can't modify frozen String: "hello"
+pattern
+FrozenError: can't modify frozen String: "hello"
+pattern
+FrozenError: can't modify frozen String: "hello"
+TypeError: no implicit conversion of Range into String
+TypeError: no implicit conversion of Range into String
+TypeError: no implicit conversion of Time into String
+TypeError: no implicit conversion of Proc into String
+TypeError: no implicit conversion of Integer into String
+Enumerator
+FrozenError
+true
+FrozenError
+true
+FrozenError
+true
+FrozenError
+true
+FrozenError
+true
+FrozenError
+true
+mark 1
+FrozenError: can't modify frozen String: "abc"
+mark 2
+FrozenError: can't modify frozen String: "abc"
+mark x
+FrozenError: can't modify frozen String: "abc"
+FrozenError: can't modify frozen String: "abc"
+pattern
+FrozenError: can't modify frozen String: "abc"
+FrozenError
+true
+FrozenError
+true
+FrozenError
+true
+FrozenError
+true
+TypeError: wrong argument type Integer (expected Regexp)
+["b", "b"]
+["a_ca_c", "xyz"]
+["a_ca_c", "xyz"]
+["d"]
+arg 1
+arg 2
+off
+needle
+3
+arg 1
+arg 2
+off
+needle
+4
+arg 1
+arg 2
+off
+needle
+3
+arg 1
+arg 2
+off
+TypeError: no implicit conversion of Integer into String
+nil
+nil
+offset 2 does not land on character boundary
+nil

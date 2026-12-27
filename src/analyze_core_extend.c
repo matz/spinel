@@ -139,12 +139,6 @@ static int cx_args(const NodeTable *nt, int call, const int **av) {
   *av = a >= 0 ? nt_arr(nt, a, "arguments", &n) : NULL;
   return *av ? n : 0;
 }
-static const char *cx_name_arg(const NodeTable *nt, int id) {
-  NodeKind k = nt_kind(nt, id);
-  if (k == NK_SymbolNode) return nt_str(nt, id, "value");
-  if (k == NK_StringNode) return nt_str(nt, id, "content");
-  return NULL;
-}
 static int cx_is_core_owner(const char *p) {
   static const char *const N[] = { "Hash", "Array", "Object", "Kernel", "BasicObject", "Enumerable", "Comparable", NULL };
   for (int i = 0; N[i]; i++) if (sp_streq(p, N[i])) return 1;
@@ -202,7 +196,7 @@ static void cx_index(Cx *x, int id, int parent, const char *owner, int cside, in
     return;
   }
   if (k == NK_AliasMethodNode) {
-    const char *a = cx_name_arg(nt, nt_ref(nt, id, "new_name")), *b = cx_name_arg(nt, nt_ref(nt, id, "old_name"));
+    const char *a = an_literal_name(nt, nt_ref(nt, id, "new_name")), *b = an_literal_name(nt, nt_ref(nt, id, "old_name"));
     if (a && b) { SP_VEC_ENSURE(x->al, x->cal, x->nal + 1, 16); x->al[x->nal++] = (CxAlias){ a, b, owner }; }
   }
   if (k == NK_CallNode) {
@@ -211,11 +205,11 @@ static void cx_index(Cx *x, int id, int parent, const char *owner, int cside, in
     SP_VEC_ENSURE(x->calls, x->ccalls, x->ncalls + 1, 256);
     x->calls[x->ncalls++] = id;
     if (nm && sp_streq(nm, "alias_method") && n == 2) {
-      const char *a = cx_name_arg(nt, av[0]), *b = cx_name_arg(nt, av[1]);
+      const char *a = an_literal_name(nt, av[0]), *b = an_literal_name(nt, av[1]);
       if (a && b) { SP_VEC_ENSURE(x->al, x->cal, x->nal + 1, 16); x->al[x->nal++] = (CxAlias){ a, b, owner }; }
       else { x->has_computed_def = 1; x->computed_alias = id; }
     }
-    else if (nm && (sp_streq(nm, "define_method") || sp_streq(nm, "define_singleton_method")) && (n < 1 || !cx_name_arg(nt, av[0])))
+    else if (nm && (sp_streq(nm, "define_method") || sp_streq(nm, "define_singleton_method")) && (n < 1 || !an_literal_name(nt, av[0])))
       x->has_computed_def = 1;
     else if (nm && sp_streq(nm, "prepend") && n > 0 && nt_is_const_ref_kind(nt_kind(nt, av[0]))) x->has_prepend = 1;
     if (nm && (sp_streq(nm, "include") || sp_streq(nm, "prepend") || sp_streq(nm, "send"))) {
@@ -488,7 +482,7 @@ static int cx_attr_declares(const Cx *x, const char *name, int writer) {
     const char *nm = nt_str(x->nt, x->calls[i], "name");
     if (!nm || !(sp_streq(nm, "attr_accessor") || sp_streq(nm, "attr") || sp_streq(nm, writer ? "attr_writer" : "attr_reader"))) continue;
     const int *av; int n = cx_args(x->nt, x->calls[i], &av);
-    for (int j = 0; j < n; j++) { const char *s = cx_name_arg(x->nt, av[j]); if (!s || sp_streq(s, name)) return 1; }
+    for (int j = 0; j < n; j++) { const char *s = an_literal_name(x->nt, av[j]); if (!s || sp_streq(s, name)) return 1; }
   }
   return 0;
 }
@@ -544,7 +538,7 @@ static void cx_answered(Cx *x, const char *name, int di, const char *owner) {
     }
     int sends = cx_word_in("send __send__ public_send", nm);
     if (n && (sends || cx_word_in("method public_method singleton_method instance_method public_instance_method", nm))) {
-      const char *s = cx_name_arg(nt, av[0]);
+      const char *s = an_literal_name(nt, av[0]);
       if (s && !cx_alias_reaches(x, s, name, 0)) continue;
       const char *here = cx_scope_path(x, id, NULL, NULL);
       if ((r < 0 || nt_kind(nt, r) == NK_SelfNode) && here[0] && owner[0] && !cx_ivar_related(x, here, owner)) continue;
@@ -554,7 +548,7 @@ static void cx_answered(Cx *x, const char *name, int di, const char *owner) {
       continue;
     }
     if (n && cx_word_in("inject reduce", nm)) {
-      const char *s = cx_name_arg(nt, av[n - 1]);
+      const char *s = an_literal_name(nt, av[n - 1]);
       if (s && cx_alias_reaches(x, s, name, 0)) cx_stop(x, id, "is answered by `%s`, which this calls by its name", name);
     }
     if ((conv && cx_word_in("Array Hash try_convert", nm)) || (sp_streq(name, "+") && sp_streq(nm, "sum")))
@@ -572,7 +566,7 @@ static void cx_answered(Cx *x, const char *name, int di, const char *owner) {
     int cw = k == NK_CallOrWriteNode || k == NK_CallAndWriteNode || k == NK_CallOperatorWriteNode;
     int iw = k == NK_IndexOrWriteNode || k == NK_IndexAndWriteNode || k == NK_IndexOperatorWriteNode;
     if (k == NK_BlockArgumentNode) {
-      const char *s = cx_name_arg(nt, nt_ref(nt, id, "expression"));
+      const char *s = an_literal_name(nt, nt_ref(nt, id, "expression"));
       if (s && cx_alias_reaches(x, s, name, 0)) cx_stop(x, id, "is answered by `%s`, which a block calls by its name", name);
     }
     else if (k == NK_ForNode && sp_streq(name, "each")) cx_value(x, id);
@@ -635,13 +629,13 @@ static void cx_var(Cx *x, CxVarKind kind, int at, const char *name) {
     if (kind == CXV_IVAR) {
       int r = nt_ref(nt, id, "receiver");
       if (sp_streq(nm, "instance_variable_get") && n == 1) {
-        const char *s = cx_name_arg(nt, av[0]);
+        const char *s = an_literal_name(nt, av[0]);
         if (s && sp_streq(s, name)) cx_value(x, id);
         else if (!s && ((r >= 0 && nt_kind(nt, r) != NK_SelfNode) || cx_ivar_related(x, cx_scope_path(x, id, NULL, NULL), cls))) {
           cx_stop(x, id, "is in an instance variable, and this may read any instance variable", NULL); return;
         }
       }
-      const char *s0 = n && cx_word_in("send __send__ public_send method public_method", nm) ? cx_name_arg(nt, av[0]) : NULL;
+      const char *s0 = n && cx_word_in("send __send__ public_send method public_method", nm) ? an_literal_name(nt, av[0]) : NULL;
       if (s0 && sp_streq(s0, "instance_variable_get")) { cx_stop(x, id, "is in an instance variable, which this may read", NULL); return; }
       const char *rn = r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) ? nt_str(nt, r, "name") : NULL;
       if (rn && sp_streq(rn, "Marshal") && sp_streq(nm, "dump")) {
@@ -649,7 +643,7 @@ static void cx_var(Cx *x, CxVarKind kind, int at, const char *name) {
       }
     }
     else if (kind == CXV_CONST && sp_streq(nm, "const_get") && n >= 1) {
-      const char *s = cx_name_arg(nt, av[0]);
+      const char *s = an_literal_name(nt, av[0]);
       if (!s) { cx_stop(x, id, "is in a constant, and this may read any constant", NULL); return; }
       size_t sn = strlen(s), nn = strlen(name);
       if (sn >= nn && sp_streq(s + sn - nn, name)) cx_value(x, id);
@@ -672,7 +666,7 @@ static int cx_program_names(const Cx *x, const char *name) {
     const char *nm = nt_str(x->nt, x->calls[i], "name");
     if (!nm || !(sp_streq(nm, "define_method") || sp_streq(nm, "define_singleton_method"))) continue;
     const int *av;
-    const char *s = cx_args(x->nt, x->calls[i], &av) ? cx_name_arg(x->nt, av[0]) : NULL;
+    const char *s = cx_args(x->nt, x->calls[i], &av) ? an_literal_name(x->nt, av[0]) : NULL;
     if (s && sp_streq(s, name)) return 1;
   }
   return 0;
@@ -944,7 +938,7 @@ static int cx_native_func(const Cx *x, const char *name) {
     const char *nm = nt_str(x->nt, x->calls[i], "name");
     if (!nm || !sp_streq(nm, "native_func")) continue;
     const int *av; int n = cx_args(x->nt, x->calls[i], &av);
-    const char *s = n ? cx_name_arg(x->nt, av[0]) : NULL;
+    const char *s = n ? an_literal_name(x->nt, av[0]) : NULL;
     if (s && sp_streq(s, name)) return 1;
   }
   return 0;
@@ -1159,7 +1153,7 @@ static void cx_receiver(Cx *x, int call) {
     return;
   }
   if (sp_streq(nm, "respond_to?") && argc >= 1) {
-    const char *q = cx_name_arg(nt, av[0]);
+    const char *q = an_literal_name(nt, av[0]);
     if (!q || argc > 2) { cx_stop(x, call, "is asked respond_to? for a name known only when it runs", NULL); return; }
     int m = cx_hidden(x, x->cur, "respond_to_missing?", &callee);
     if (cx_hidden(x, x->cur, q, NULL) >= 0 && !sp_streq(q, "method_missing") && !sp_streq(q, "respond_to_missing?"))
@@ -1188,9 +1182,9 @@ static void cx_receiver(Cx *x, int call) {
     const char *dm = nt_str(nt, x->calls[i], "name");
     if (!dm || !(sp_streq(dm, "define_method") || sp_streq(dm, "alias_method") || sp_streq(dm, "define_singleton_method") || sp_streq(dm, "send"))) continue;
     const int *dv; int dn = cx_args(nt, x->calls[i], &dv), sent = sp_streq(dm, "send");
-    const char *first = dn > sent ? cx_name_arg(nt, dv[0]) : NULL;
+    const char *first = dn > sent ? an_literal_name(nt, dv[0]) : NULL;
     if (sent && !(first && (sp_streq(first, "define_method") || sp_streq(first, "alias_method")))) continue;
-    const char *s = dn > sent ? cx_name_arg(nt, dv[sent]) : NULL;
+    const char *s = dn > sent ? an_literal_name(nt, dv[sent]) : NULL;
     if (s && !sp_streq(s, nm)) continue;
     int dr = nt_ref(nt, x->calls[i], "receiver"), rooted = 0;
     const char *on = dr >= 0 && nt_kind(nt, dr) != NK_SelfNode ? cx_const_text(x, dr, &rooted) : cx_scope_path(x, x->calls[i], NULL, NULL);
@@ -1430,7 +1424,7 @@ static int cx_makings(Cx *x, int id, CxMakings *mk, int depth) {
       const char *nm = nt_str(nt, x->calls[i], "name");
       const int *av;
       if (!nm || !sp_streq(nm, "instance_variable_set")) continue;
-      const char *s = cx_args(nt, x->calls[i], &av) ? cx_name_arg(nt, av[0]) : NULL;
+      const char *s = cx_args(nt, x->calls[i], &av) ? an_literal_name(nt, av[0]) : NULL;
       if (!s || sp_streq(s, var)) return 0;
     }
   }
@@ -1538,7 +1532,7 @@ static void cx_rewrite_site(Cx *x, const CxSite *s, int serial) {
     const int *av; int n = cx_args(nt, id, &av);
     int name = av[0], all = n > 1 ? av[1] : nt_new_node(nt, "FalseNode");
     av = NULL;
-    int sym = ast_sym(nt, cx_name_arg(nt, name));
+    int sym = ast_sym(nt, an_literal_name(nt, name));
     int pass[2] = { sym, n > 1 ? nt_clone_subtree(nt, all) : all };
     int ask = ast_call(nt, nt_clone_subtree(nt, rd), s->callee, ast_args(nt, pass, 2));
     yes = cx_if(nt, ask, nt_new_node(nt, "TrueNode"), nt_new_node(nt, "FalseNode"));

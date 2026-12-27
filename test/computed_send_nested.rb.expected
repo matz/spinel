@@ -1,0 +1,173 @@
+order
+recv
+name
+inner
+arg
+add
+add
+[7, [7, 5]]
+first
+add
+two
+[1, [7, 2]]
+add
+last
+two
+[[7, 1], 2]
+rebound
+many
+add
+[7, [5, 7]]
+many
+add
+[7, [5, 7]]
+add
+two
+[1, [7, 2]]
+splat, keywords, block
+many
+many
+[0, 1, 2, 7, 3, 7]
+add
+k
+add
+keys
+[[7, 1], 3, [7, 4]]
+each_one
+each_one
+20
+adder
+each_one
+5
+raises
+ArgumentError: bad 1
+add
+NoMethodError: undefined method 'no_such' for an instan
+NoMethodError: undefined method 'no_such' for an instan
+safe navigation
+add
+add
+[7, [7, 1]]
+none
+nil
+receivers
+same
+n
+same
+a
+add
+[7, 1]
+same
+same
+add
+add
+[7, [7, 2]]
+order
+recv
+name
+inner
+arg
+add
+add
+["s", ["s", 5]]
+first
+add
+two
+[1, ["s", 2]]
+add
+last
+two
+[["s", 1], 2]
+rebound
+many
+add
+["s", [5, "s"]]
+many
+add
+["s", [5, "s"]]
+add
+two
+[1, ["s", 2]]
+splat, keywords, block
+many
+many
+[0, 1, 2, "s", 3, "s"]
+add
+k
+add
+keys
+[["s", 1], 3, ["s", 4]]
+each_one
+each_one
+20
+adder
+each_one
+5
+raises
+ArgumentError: bad 1
+add
+NoMethodError: undefined method 'no_such' for an instan
+NoMethodError: undefined method 'no_such' for an instan
+safe navigation
+add
+add
+["s", ["s", 1]]
+none
+nil
+receivers
+same
+n
+same
+a
+add
+["s", 1]
+same
+same
+add
+add
+["s", ["s", 2]]
+places
+many
+add
+[0, [1, 0]]
+1
+many
+add
+many
+add
+2
+many
+add
+many
+add
+[[0, [1, 0]], [0, [2, 0]]]
+add
+add
+[0, [0, 1]]
+"x"
+add
+add
+add
+many
+many
+many
+[3, [0, 3], [2, [0, 2], [1, [0, 1], [], 0], 0], 0]
+"method"
+add
+add
+add
+add
+add
+[0, [0, [0, [0, [0, 1]]]]]
+splats
+[:a, [], 1]
+[:a, [], 1]
+[:a, [], 0]
+[:a, [7, 1], 0]
+[:a, [7, 1], 0]
+[:a, [7], 1]
+[:a, [7], 1]
+[:a, [1, 8], 0]
+[:a, [1, 8], 0]
+[:a, [], 1]
+[:a, [4], 1]

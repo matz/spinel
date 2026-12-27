@@ -1,0 +1,82 @@
+r+ seek syscur part: [0, 7, "orld\n", 12, "abc\n"] "hello\nworld\nabc\n0123456789\n"
+r+ seek sysseek sysread: [0, 4, "o\nw", 7, "orld"] "hello\nworld\nabc\n0123456789\n"
+r+ sysseek sysread: [4, "o\nw", 7, "orld"] "hello\nworld\nabc\n0123456789\n"
+r+ seek syscur sysread: [0, 7, "orl", 10, "d\nab"] "hello\nworld\nabc\n0123456789\n"
+r+ syswrite rewind sysread: [2, 0, "SYl", 3, "lo\nw"] "SYllo\nworld\nabc\n0123456789\n"
+r+ read write read: ["hel", 2, "\nwo", 8, "rld\n"] "helWR\nworld\nabc\n0123456789\n"
+r+ getc write sysread: ["h", 2, "lo\n", 6, "worl"] "hWRlo\nworld\nabc\n0123456789\n"
+r+ gets write cur: ["hello\n", 2, 0, 10, "d\nab"] "hello\nWRrld\nabc\n0123456789\n"
+r+ write unget gets: [2, nil, "Ullo\n", 6, "worl"] "WRllo\nworld\nabc\n0123456789\n"
+r+ write part syswrite: [2, "llo\nw", 2, 9, "ld\na"] "WRllo\nwSYld\nabc\n0123456789\n"
+r+ read unget write: ["hel", nil, 2, 4, "o\nwo"] "heWRo\nworld\nabc\n0123456789\n"
+r+ seek unget write: [0, nil, 2, 7, "orld"] "helloWRorld\nabc\n0123456789\n"
+r+ unget write: [nil, 2, 2, "llo\n"] "WRllo\nworld\nabc\n0123456789\n"
+r+ getc unget syswrite: ["h", nil, 2, 2, "llo\n"] "SYllo\nworld\nabc\n0123456789\n"
+r+ write rewind part: [2, 0, "WRllo", 5, "\nwor"] "WRllo\nworld\nabc\n0123456789\n"
+r+ gets write part: ["hello\n", 2, "rld\na", 13, "bc\n0"] "hello\nWRrld\nabc\n0123456789\n"
+r+ seek write read: [0, 2, "rld", 11, "\nabc"] "hello\nWRrld\nabc\n0123456789\n"
+r+ part write gets: ["hello", 2, "orld\n", 12, "abc\n"] "helloWRorld\nabc\n0123456789\n"
+r+ read cur write: ["hel", 0, 2, 7, "orld"] "helloWRorld\nabc\n0123456789\n"
+r+ write seek sysread: [2, 0, "wor", 9, "ld\na"] "WRllo\nworld\nabc\n0123456789\n"
+w+ seek syscur part: [0, 7, "orld\n", 12, "abc\n"] "hello\nworld\nabc\n0123456789\n"
+w+ seek sysseek sysread: [0, 4, "o\nw", 7, "orld"] "hello\nworld\nabc\n0123456789\n"
+w+ sysseek sysread: [4, "o\nw", 7, "orld"] "hello\nworld\nabc\n0123456789\n"
+w+ seek syscur sysread: [0, 7, "orl", 10, "d\nab"] "hello\nworld\nabc\n0123456789\n"
+w+ syswrite rewind sysread: [2, 0, "SYl", 3, "lo\nw"] "SYllo\nworld\nabc\n0123456789\n"
+w+ read write read: ["hel", 2, "\nwo", 8, "rld\n"] "helWR\nworld\nabc\n0123456789\n"
+w+ getc write sysread: ["h", 2, "lo\n", 6, "worl"] "hWRlo\nworld\nabc\n0123456789\n"
+w+ gets write cur: ["hello\n", 2, 0, 10, "d\nab"] "hello\nWRrld\nabc\n0123456789\n"
+w+ write unget gets: [2, nil, "Ullo\n", 6, "worl"] "WRllo\nworld\nabc\n0123456789\n"
+w+ write part syswrite: [2, "llo\nw", 2, 9, "ld\na"] "WRllo\nwSYld\nabc\n0123456789\n"
+w+ read unget write: ["hel", nil, 2, 4, "o\nwo"] "heWRo\nworld\nabc\n0123456789\n"
+w+ seek unget write: [0, nil, 2, 7, "orld"] "helloWRorld\nabc\n0123456789\n"
+w+ unget write: [nil, 2, 2, "llo\n"] "WRllo\nworld\nabc\n0123456789\n"
+w+ getc unget syswrite: ["h", nil, 2, 2, "llo\n"] "SYllo\nworld\nabc\n0123456789\n"
+w+ write rewind part: [2, 0, "WRllo", 5, "\nwor"] "WRllo\nworld\nabc\n0123456789\n"
+w+ gets write part: ["hello\n", 2, "rld\na", 13, "bc\n0"] "hello\nWRrld\nabc\n0123456789\n"
+w+ seek write read: [0, 2, "rld", 11, "\nabc"] "hello\nWRrld\nabc\n0123456789\n"
+w+ part write gets: ["hello", 2, "orld\n", 12, "abc\n"] "helloWRorld\nabc\n0123456789\n"
+w+ read cur write: ["hel", 0, 2, 7, "orld"] "helloWRorld\nabc\n0123456789\n"
+w+ write seek sysread: [2, 0, "wor", 9, "ld\na"] "WRllo\nworld\nabc\n0123456789\n"
+a+ seek syscur part: [0, 7, "orld\n", 12, "abc\n"] "hello\nworld\nabc\n0123456789\n"
+a+ seek sysseek sysread: [0, 4, "o\nw", 7, "orld"] "hello\nworld\nabc\n0123456789\n"
+a+ sysseek sysread: [4, "o\nw", 7, "orld"] "hello\nworld\nabc\n0123456789\n"
+a+ seek syscur sysread: [0, 7, "orl", 10, "d\nab"] "hello\nworld\nabc\n0123456789\n"
+a+ syswrite rewind sysread: [2, 0, "hel", 3, "lo\nw"] "hello\nworld\nabc\n0123456789\nSY"
+a+ read write read: ["hel", 2, nil, 29, nil] "hello\nworld\nabc\n0123456789\nWR"
+a+ getc write sysread: ["h", 2, EOFError, 29, nil] "hello\nworld\nabc\n0123456789\nWR"
+a+ gets write cur: ["hello\n", 2, 0, 31, nil] "hello\nworld\nabc\n0123456789\nWR"
+a+ write unget gets: [2, nil, "U", 29, nil] "hello\nworld\nabc\n0123456789\nWR"
+a+ write part syswrite: [2, EOFError, 2, 31, nil] "hello\nworld\nabc\n0123456789\nWRSY"
+a+ read unget write: ["hel", nil, 2, 29, nil] "hello\nworld\nabc\n0123456789\nWR"
+a+ seek unget write: [0, nil, 2, 29, nil] "hello\nworld\nabc\n0123456789\nWR"
+a+ unget write: [nil, 2, 29, nil] "hello\nworld\nabc\n0123456789\nWR"
+a+ getc unget syswrite: ["h", nil, 2, 29, nil] "hello\nworld\nabc\n0123456789\nSY"
+a+ write rewind part: [2, 0, "hello", 5, "\nwor"] "hello\nworld\nabc\n0123456789\nWR"
+a+ gets write part: ["hello\n", 2, EOFError, 29, nil] "hello\nworld\nabc\n0123456789\nWR"
+a+ seek write read: [0, 2, nil, 29, nil] "hello\nworld\nabc\n0123456789\nWR"
+a+ part write gets: ["hello", 2, nil, 29, nil] "hello\nworld\nabc\n0123456789\nWR"
+a+ read cur write: ["hel", 0, 2, 29, nil] "hello\nworld\nabc\n0123456789\nWR"
+a+ write seek sysread: [2, 0, "wor", 9, "ld\na"] "hello\nworld\nabc\n0123456789\nWR"
+"abc\n"
+16
+16
+"hel"
+"lo\n"
+6
+false
+4095
+"\n"
+4096
+8192
+-1
+"Uab"
+2
+[Errno::EINVAL, "Invalid argument @ rb_io_sysseek - <path>"]
+[Errno::EINVAL, "Invalid argument @ rb_io_sysseek - <path>"]
+[Errno::EINVAL, "Invalid argument @ rb_io_sysseek - <path>"]
+[1, 2, 3, 5, "f"]
+[IOError, "closed stream"]
+[Errno::ESPIPE, "Illegal seek"]
+[Errno::ESPIPE, "Illegal seek"]
+[Errno::ESPIPE, "Illegal seek"]

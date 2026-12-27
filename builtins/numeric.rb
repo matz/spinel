@@ -44,7 +44,12 @@ class Numeric
   # through % and takes the dividend's sign
   def fdiv(other) = to_f / other
   def quo(other) = other.is_a?(Float) ? fdiv(other) : to_r / other
-  def div(other) = __num_div(other)
+  # (a Float has no div of its own and runs this one: it calls nothing but
+  # what a Float answers)
+  def div(other)
+    raise ZeroDivisionError, "divided by 0" if other == 0
+    (self / other).floor
+  end
   def modulo(other) = __num_modulo(other)
   alias % modulo
   def divmod(other) = [__num_div(other), __num_modulo(other)]

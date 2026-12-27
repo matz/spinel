@@ -1,0 +1,64 @@
+a,b
+1,2
+3,4
+5,6
+:answer
+true
+false
+["a", "b"]
+1
+false
+[["1", "2"], ["3", "4"], ["5", "6"], ["7", "8"]]
+true
+nil
+nil
+true
+1,x y
+"q""",
+"stop"
+"9\n"
+Errno::ENOENT
+[["a", "b"], ["1", "2"], ["3", "4"], ["5", "6"], ["7", "8"]]
+["2", "4", "6", "8"]
+{"a" => 7, "b" => 8}
+["a", "b"]
+["1", "2"]
+"\r\n"
+#<CSV::Table mode:col_or_row row_count:2>
+a,b
+1,2
+
+true
+[["a", "b"], ["1", "2"]]
+4
+["1", "2"]
+["x", "y"]
+"h,i\n1,2\n"
+"h,i\n1,2\n"
+1,two words,
+"1\n2\n"
+"1,2\n456789"
+"head\n1\n"
+"not opened for writing"
+["a"]
+false
+["b"]
+false
+Unclosed quoted field in line 3.
+false
+{"h" => "1"}
+true
+Integer
+{"h" => "1"}
+Array
+CSV::Table
+[["id", "n"], ["1", "2"]]
+["id", "n"]
+["id", "n"]
+["1"]
+[nil, "x"]
+["next", "y"]
+nil
+"1,2\n,x\nnext,y\nend\n"
+nil
+[["1", "2"], [nil, "x"], ["next", "y"], ["end"]]

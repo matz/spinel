@@ -1,0 +1,14 @@
+"none"
+8
+3
+nil
+[:highlighter, :math]
+true
+false
+"its own"
+"MreConverter"
+[:puts, 1]
+[:made, 1]
+[:first, 1, MreFactory]
+[:first, 2, MreFactory]
+:first

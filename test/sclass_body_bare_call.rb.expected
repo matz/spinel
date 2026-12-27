@@ -1,0 +1,35 @@
+:nox
+:nox
+:nox
+:nox
+:nox
+:nox
+:nox
+false
+nil
+:nox
+5
+#<Class:K>
+"#<Class:K>"
+nil
+NameError
+:inherited_x
+"undefined local variable or method 'inherited_x' for class #<Class:Sub>"
+NoMethodError
+"undefined method 'inherited_x' for class #<Class:Sub>"
+0
+0
+:base
+2
+2
+6
+true
+6
+6
+7
+[7, "a"]
+:m
+[7]
+:m
+[]
+[8, "b"]

@@ -1,0 +1,19 @@
+["Base", "Base", "Base", "Base", "Base", ["Base"], "Base"]
+[["Base2", "Base3"], "Base6", "Base5", [#<Class:Base>, Base, 0, :tag]]
+[Base, "kept Base", "Base", "Base", "kept Base"]
+["Sub", "Sub", "Sub", "Sub", "Sub", ["Sub"], "Sub"]
+[["Sub1", "Sub2"], "Sub5", "Sub6", [#<Class:Sub>, Sub, 0, :tag]]
+[Sub, "kept Sub", "Sub", "Sub", "kept Sub"]
+["Base", "Base", "Base", "Base", "Base", ["Base"], "Base"]
+[["Base2", "Base3"], "Base6", "Base5", [#<Class:Base>, Plain, 0, :tag]]
+[Plain, "kept Plain", "Base", "Base", "kept Plain"]
+["Low+Sub", "Low+Sub", "Low+Sub", "Low+Sub", "Low+Sub", ["Low+Sub"], "Low+Sub"]
+[["Sub1", "Sub2"], "Sub5", "Sub6", [#<Class:Low>, Low, 0, :tag]]
+[Low, "kept Low", "Low+Sub", "Low+Sub", "kept Low"]
+"Sub"
+"Low+Sub"
+"Base"
+"Ext"
+"ExtSub"
+"Tagged"
+"only"

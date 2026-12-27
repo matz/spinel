@@ -1,0 +1,24 @@
+:obj
+:obj
+:obj
+:obj
+:top
+:top
+:obj
+:obj
+:obj
+:obj
+NoMethodError
+:obj
+:ker
+:obj
+:obj
+[[:obj, 1], [:obj, 5], [:obj, 1], [:obj, 1]]
+:ker
+:obj
+:obj
+:obj
+:obj
+:obj
+:obj
+private method 'greet_o' called for an instance of Integer

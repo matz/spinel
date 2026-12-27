@@ -1,0 +1,57 @@
+#<Pathname:a//b/>
+  descend  ["a", "a//b/"]
+  ascend   ["a//b/", "a"]
+  names    ["a", "b"]
+#<Pathname:./a>
+  descend  [".", "./a"]
+  ascend   ["./a", "."]
+  names    [".", "a"]
+#<Pathname:./a/./b>
+  descend  [".", "./a", "./a/.", "./a/./b"]
+  ascend   ["./a/./b", "./a/.", "./a", "."]
+  names    [".", "a", ".", "b"]
+#<Pathname:../a>
+  descend  ["..", "../a"]
+  ascend   ["../a", ".."]
+  names    ["..", "a"]
+#<Pathname:/>
+  descend  ["/"]
+  ascend   ["/"]
+  names    []
+#<Pathname://a//b>
+  descend  ["/", "//a", "//a//b"]
+  ascend   ["//a//b", "//a", "/"]
+  names    ["a", "b"]
+#<Pathname:/a/b>
+  descend  ["/", "/a", "/a/b"]
+  ascend   ["/a/b", "/a", "/"]
+  names    ["a", "b"]
+#<Pathname:a>
+  descend  ["a"]
+  ascend   ["a"]
+  names    ["a"]
+#<Pathname:.>
+  descend  ["."]
+  ascend   ["."]
+  names    ["."]
+#<Pathname:>
+  descend  [""]
+  ascend   [""]
+  names    []
+#<Pathname:a/../b>
+  descend  ["a", "a/..", "a/../b"]
+  ascend   ["a/../b", "a/..", "a"]
+  names    ["a", "..", "b"]
+"a/./b/" "a/b" "a/b/" true
+"a/../b" "b" "a/../b" true
+"a/b/." "a/b" "a/b/." true
+"a/b/.." "a" "a/b/.." true
+"//a/." "/a" "/a/." true
+"/../../a/" "/a" "/a/" true
+"/.." "/" "/" true
+"" "." "." true
+"." "." "." true
+"./" "." "." true
+"a//b/../" "a" "a/b/.." true
+".." ".." ".." true
+"../." ".." ".." true

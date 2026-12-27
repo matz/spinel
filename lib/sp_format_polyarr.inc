@@ -238,7 +238,9 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
       /* a program object converts as Integer() does (its #to_int, then its
          #to_i), boxed: a Bignum answer takes the Bignum arm below. The
          conversion may allocate. */
-      if (sp_poly_is_user_obj(v)) {
+      /* (and a Rational or a Complex truncates as Integer() does: format("%d", 3r/4) is "0") */
+      if (sp_poly_is_user_obj(v) || sp_poly_is_rational(v) || sp_poly_is_brat(v) ||
+          (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_COMPLEX)) {
         SP_GC_ROOT(a); SP_GC_ROOT_STR(fmt);
         v = sp_kernel_Integer_val(v, 0, 1);
       }
@@ -545,6 +547,11 @@ else if (conv == 'c') {
         else if (v.tag == SP_TAG_FLT) cp = (long long)v.v.f;
         else if (v.tag == SP_TAG_NIL) { SP_FMT_FREE(); sp_raise_nil_to_int(0); }
         else if (v.tag == SP_TAG_BIGINT) { SP_FMT_FREE(); sp_raise_cls("RangeError", "bignum too big to convert into 'long'"); }
+        /* a Rational truncates, as NUM2INT reads it */
+        else if (sp_poly_is_rational(v) || sp_poly_is_brat(v)) {
+          SP_GC_ROOT(a); SP_GC_ROOT_STR(fmt);
+          cp = (long long)sp_poly_Integer(v);
+        }
         /* a program object converts through its #to_int */
         else if (sp_poly_is_user_obj(v)) {
           SP_GC_ROOT(a); SP_GC_ROOT_STR(fmt);

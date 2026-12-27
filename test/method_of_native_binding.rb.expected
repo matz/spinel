@@ -1,0 +1,20 @@
+"ab"
+-1
+StringIO
+:read
+"te"
+1
+StringScanner
+2
+UnboundMethod
+"x"
+UnboundMethod
+-1
+StringIO
+"hel"
+"t"
+"undefined method 'nope' for class 'StringIO'"
+"he"
+"Y"
+"box"
+"abc\n"

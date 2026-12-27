@@ -1,0 +1,22 @@
+[Outer::Child, :base, :base, :base, [:mixed, :mixed], [:outer, :outer_y, :outer_z], ["constant", true]]
+[:base, :base, :base, [:mixed, :mixed]]
+[Outer::Grand, :base, :base, :base, [:mixed, :mixed], [:outer, :outer_y, :outer_z], ["constant", true]]
+[:base, :base, :base, [:mixed, :mixed]]
+[Outer::Own, :own, :own, :own, [:mixed, :mixed], [:outer, :outer_y, :outer_z], ["constant", true]]
+[:own, :own, :own, [:mixed, :mixed]]
+:holder
+:holder
+:base
+:top_y
+NameError
+:a
+:a
+:a
+:a
+NameError
+NameError
+:other
+:both_base
+:both_base
+:base
+:set

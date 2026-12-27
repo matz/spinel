@@ -1,0 +1,8 @@
+[Numeric, true, 6, true]
+[Object, true, 5, nil]
+[Object, true, 5, nil]
+[Object, true, 5, nil]
+[Numeric, true, 6, true]
+4
+4
+4

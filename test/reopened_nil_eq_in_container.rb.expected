@@ -1,0 +1,23 @@
+[true, false, true]
+[true, false, true, false]
+[true, 1, 1, 0]
+[nil, [9, 8], true, :k, [:k, :none]]
+[true, true, true]
+[true, true, true, true]
+[true, 1, 1, 0]
+[nil, [9, 8], true, :k, [:k, nil]]
+[false, false, false]
+[false, false, false, false]
+[false, nil, 0, nil]
+[nil, [9, nil, 8], false, nil, nil]
+[false, false, false]
+[false, false, false, false]
+[false, nil, 0, nil]
+[nil, [9, nil, 8], false, nil, nil]
+true
+false
+true
+2
+1
+true
+true

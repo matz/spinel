@@ -928,8 +928,10 @@ static void pk_str_bytes_directive(char spec, int64_t count, const char *s, size
     if (sl == 0) return;
     static const char UU[] =
       "`!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_";
+    /* the count is the bytes a line takes, a multiple of 3 up to 63; less than 3 or none is 45 */
+    size_t per = count < 3 ? 45 : count > 63 ? 63 : (size_t)(count / 3 * 3);
     size_t groups = sl / 3 + (sl % 3 ? 1 : 0);
-    size_t lines = (sl - 1) / 45 + 1;
+    size_t lines = (sl - 1) / per + 1;
     if (groups > SIZE_MAX / 4 || lines > (SIZE_MAX - groups * 4) / 2) {
       free(*buf);
       sp_oom_die();
@@ -940,7 +942,7 @@ static void pk_str_bytes_directive(char spec, int64_t count, const char *s, size
     size_t pos = 0;
     while (pos < sl) {
       size_t ll = sl - pos;
-      if (ll > 45) ll = 45;
+      if (ll > per) ll = per;
       *dst++ = (char)(ll + 0x20);
       const unsigned char *p = (const unsigned char *)(s + pos);
       size_t i = 0;
@@ -2163,6 +2165,7 @@ static sp_PolyArray *uk_unpack(const char *str, const char *fmt, sp_int byteoff,
     /* `#` comments to the end of the line */
     if (spec == '#') { while (p < pend && *p != '\n') p++; continue; }
     int big = 0;
+    const char *cp = p;
     int64_t count = pk_parse_count_mods(spec, &p, &big, NULL);
     /* `%` prefixes a checksum request, which CRuby 4 no longer accepts (#3553) */
     if (spec == '%') sp_raise_cls("ArgumentError", "% is not supported");
@@ -2177,8 +2180,9 @@ static sp_PolyArray *uk_unpack(const char *str, const char *fmt, sp_int byteoff,
       continue;
     }
     if (spec == '@') {
-      size_t abs = count < 0 ? slen : (size_t)count;
-      if ((count >= 0 && (uint64_t)count > slen) || abs > slen)
+      /* (a bare @ is @0, and @* counts what remains past the position, as CRuby does) */
+      size_t abs = p == cp ? 0 : count < 0 ? slen - off : (size_t)count;
+      if ((count >= 0 && p != cp && (uint64_t)count > slen) || abs > slen)
         sp_raise_cls("ArgumentError", "@ outside of string");
       off = abs;
       continue;
@@ -2319,40 +2323,27 @@ else if (spec == 'Z') {
       char *s = sp_str_alloc(slen - off);   /* decoded <= input */
       const unsigned char *us = (const unsigned char *)str;
       size_t o = 0, i = off;
-      while (i < slen) {
-        int L = (int)(((unsigned)(us[i++] - 0x20)) & 0x3Fu);
-        if (L == 0) break;
-        int produced = 0;
-        while (produced + 3 <= L && i + 4 <= slen) {
-          uint32_t c0 = ((unsigned)(us[i]     - 0x20)) & 0x3Fu;
-          uint32_t c1 = ((unsigned)(us[i + 1] - 0x20)) & 0x3Fu;
-          uint32_t c2 = ((unsigned)(us[i + 2] - 0x20)) & 0x3Fu;
-          uint32_t c3 = ((unsigned)(us[i + 3] - 0x20)) & 0x3Fu;
-          uint32_t v = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3;
-          s[o]     = (char)(v >> 16);
-          s[o + 1] = (char)(v >> 8);
-          s[o + 2] = (char)v;
-          o += 3;
-          i += 4;
-          produced += 3;
+      /* CRuby's reader: a line starts with a length byte in ' '+1 .. '`'; a
+         byte outside ' ' .. '`' inside a line is a zero and is not taken;
+         after a line one checksum byte, a CR and an LF are skipped; the
+         lengths are cut at 3/4 of the input, the most it can hold */
+#define UU_IN(ch) ((ch) >= 0x20 && (ch) < 0x61)
+      size_t cap = (slen - off) * 3 / 4;
+      while (i < slen && us[i] > 0x20 && us[i] < 0x61) {
+        int L = (int)((us[i++] - 0x20) & 0x3Fu);
+        if (o + (size_t)L > cap) L = (int)(cap - o);
+        while (L > 0) {
+          int c[4];
+          for (int k = 0; k < 4; k++) c[k] = (i < slen && UU_IN(us[i])) ? (int)((us[i++] - 0x20) & 0x3Fu) : 0;
+          unsigned char h[3] = { (unsigned char)(c[0] << 2 | c[1] >> 4), (unsigned char)(c[1] << 4 | c[2] >> 2), (unsigned char)(c[2] << 6 | c[3]) };
+          int m = L > 3 ? 3 : L;
+          memcpy(s + o, h, (size_t)m); o += (size_t)m; L -= m;
         }
-        while (produced < L && i < slen) {
-          int c[4] = {0, 0, 0, 0};
-          int ngot = 0;
-          for (; ngot < 4 && i < slen; ngot++) c[ngot] = (int)(((unsigned)(us[i++] - 0x20)) & 0x3Fu);
-          if (produced < L && ngot >= 1) { s[o++] = (char)((c[0] << 2) | (c[1] >> 4)); produced++; }
-          if (produced < L && ngot >= 2) { s[o++] = (char)((c[1] << 4) | (c[2] >> 2)); produced++; }
-          if (produced < L && ngot >= 3) { s[o++] = (char)((c[2] << 6) | c[3]); produced++; }
-        }
-        if (i < slen) {
-          if (str[i] == '\n') {
-            i++;
-          } else {
-            const char *nl = (const char *)memchr(str + i, '\n', slen - i);
-            i = nl ? (size_t)(nl - str) + 1 : slen;
-          }
-        }
+        if (i < slen && us[i] != '\r' && us[i] != '\n') i++;
+        if (i < slen && us[i] == '\r') i++;
+        if (i < slen && us[i] == '\n') i++;
       }
+#undef UU_IN
       s[o] = 0; sp_str_set_len(s, o);
       sp_str_mark_binary(s);   /* unpack answers BYTES here: ASCII-8BIT, as CRuby (the b/B/h/H arms build ASCII TEXT and stay on the text side) */
       UK_PUSH(sp_box_str_new(s));

@@ -1886,6 +1886,43 @@ bt_iter_begin(bt_state *m, uint32_t key, const char *sp)
   return r != BT_OK ? r : bt_log(m, &m->entered_sig[key], bt_caps_sig(m));
 }
 
+/* Whether in consumes one character and does nothing else. */
+static mrb_bool
+bt_one_char_p(const re_inst *in)
+{
+  return in->op == RE_CHAR || in->op == RE_BYTE || in->op == RE_ANY || in->op == RE_ANY_NL ||
+         in->op == RE_CLASS || in->op == RE_NCLASS;
+}
+
+/* Move *spp past each character that in matches (bt_one_char_p), a step for
+   each. FALSE over the step limit. */
+static mrb_bool
+bt_run(bt_state *m, const re_inst *in, const char **spp, const char *str_end)
+{
+  const char *sp = *spp;
+  mrb_bool binary = m->binary;
+  for (; sp < str_end; m->steps++) {
+    if (m->steps > m->step_limit) return FALSE;
+    int len = 1;
+    if (in->op == RE_CHAR || in->op == RE_BYTE) {
+      if ((uint8_t)*sp != in->a) break;
+      if (in->op == RE_BYTE && !binary && mrb_re_charlen(sp, str_end, FALSE) != 1) break;
+    }
+    else if (in->op == RE_ANY || in->op == RE_ANY_NL) {
+      if (in->op == RE_ANY && *sp == '\n') break;
+      len = mrb_re_charlen(sp, str_end, binary);
+    }
+    else {
+      uint32_t cp = mrb_re_decode_char(sp, str_end, &len, binary);
+      mrb_bool raw = (len == 1 && (uint8_t)*sp >= 0x80);
+      if (class_match(&m->pat->classes[in->offset], cp, raw) != (in->op == RE_CLASS)) break;
+    }
+    sp += len;
+  }
+  *spp = sp;
+  return TRUE;
+}
+
 /*
  * Backtracking engine for patterns with backreferences.
  *
@@ -2009,6 +2046,13 @@ bt_match(bt_state *m, const char *sp, uint32_t pc)
         pc++;
         break;
       }
+      /* (?>c*): the group ends at the exit and drops the choice points */
+      if (inst.offset == pc + 3 && pat->code[pc + 2].op == RE_JMP && pat->code[pc + 2].offset == pc &&
+          pat->code[inst.offset].op == RE_ATOMIC_END && bt_one_char_p(&pat->code[pc + 1])) {
+        if (!bt_run(m, &pat->code[pc + 1], &sp, str_end)) return BT_LIMIT;
+        pc = inst.offset;
+        break;
+      }
       if ((r = bt_push(m, sp, inst.offset, RE_CP_FORK, 0)) != BT_OK) return r;
       pc++;
       break;
@@ -2028,6 +2072,12 @@ bt_match(bt_state *m, const char *sp, uint32_t pc)
         if ((r = bt_push(m, sp, pc + 1, RE_CP_FORK, 0)) != BT_OK ||
             (r = bt_iter_begin(m, pc, sp)) != BT_OK) return r;
         pc = inst.offset;
+        break;
+      }
+      /* (?>c+): as (?>c*), past the first */
+      if (inst.offset + 1 == pc && pat->code[pc + 1].op == RE_ATOMIC_END && bt_one_char_p(&pat->code[pc - 1])) {
+        if (!bt_run(m, &pat->code[pc - 1], &sp, str_end)) return BT_LIMIT;
+        pc++;
         break;
       }
       if ((r = bt_push(m, sp, pc + 1, RE_CP_FORK, 0)) != BT_OK) return r;
@@ -2893,8 +2943,13 @@ mrb_re_rexec(mrb_state *mrb, const mrb_regexp_pattern *pat,
   /* With a \K the search runs into a buffer that also holds its pair, where
      keep_apply() leaves the start of the attempt: that is the position the
      walk below steps from, group 0 having moved to where the \K stood. */
-  int full[RE_MAX_CAPTURES * 2 + 2];
-  int last[RE_MAX_CAPTURES * 2 + 2];
+  int room = pat->num_captures * 2 + 2;
+  int full_fix[RE_FIXED_CAPTURES * 2 + 2], last_fix[RE_FIXED_CAPTURES * 2 + 2];
+  int *full = full_fix, *last = last_fix;
+  if (pat->num_captures > RE_FIXED_CAPTURES) {
+    full = (int *)__builtin_alloca(sizeof(int) * (size_t)room);
+    last = (int *)__builtin_alloca(sizeof(int) * (size_t)room);
+  }
   int *user = captures;
   int user_size = captures_size;
   if (pat->keep_slot) {

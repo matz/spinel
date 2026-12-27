@@ -1,0 +1,18 @@
+[:p]
+[:q]
+[:p]
+[:t]
+[:p]
+[0, :q, 1]
+[:t]
+[:p]
+:p
+nil
+:p
+[:t]
+:hit
+:p
+[:q]
+"private method 'to_a' called for an instance of P"
+"protected method 'to_a' called for an instance of Q"
+"private method 'to_a' called for an instance of T"

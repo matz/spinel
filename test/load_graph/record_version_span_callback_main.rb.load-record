@@ -83,25 +83,25 @@ entity Err: owner main leaf Err
 entity Bell: owner main leaf Bell
 entity Host: owner main leaf Host
 const Mix: write#1
-Mix.append_features: def#2 runs=#40 def#57 runs=#40 end=yes
+Mix.append_features: def#2 runs=#40 def#57 runs=#57 end=yes
 const Shout: write#3
 Shout#shout: def#5 may runs=#41 def#60 may runs=#41 end=unknown open
 const Matcher: write#7
-Matcher#===: def#8 runs=#24 def#43 runs=#24 end=yes
+Matcher#===: def#8 runs=#24 def#43 runs=#43 end=yes
 const Pt: write#9
-Pt#deconstruct: def#10 runs=#26 def#45 runs=#26 end=yes
+Pt#deconstruct: def#10 runs=#26 def#45 runs=#45 end=yes
 const Probe: write#11
-Probe#respond_to_missing?: def#12 runs=#28 private def#47 runs=#28 private end=yes
+Probe#respond_to_missing?: def#12 runs=#28 private def#47 runs=#47 private end=yes
 const Num: write#13
-Num#to_f: def#14 runs=#29 def#49 runs=#29 end=yes
+Num#to_f: def#14 runs=#29 def#49 runs=#49 end=yes
 const Money: write#15
 Money#n: reader#16 end=yes
 Money#initialize: def#17 private end=yes
-Money#+: def#18 runs=#30 def#51 runs=#30 end=yes
+Money#+: def#18 runs=#30 def#51 runs=#51 end=yes
 const Err: write#19
-Err#exception: def#20 runs=#32 def#53 runs=#32 end=yes
+Err#exception: def#20 runs=#32 def#53 runs=#53 end=yes
 const Bell: write#21
-Bell#ring: def#22 runs=#35 def#55 runs=#35 end=yes
+Bell#ring: def#22 runs=#35 def#55 runs=#55 end=yes
 const Host: write#36
 form #38 runs code
 form #40 runs code
@@ -127,14 +127,14 @@ extent def + line 44: from=#30 sure=never count=many kept=no
 extent def exception line 48: from=#32 sure=never count=many kept=no
 extent def ring line 52: from=#35 sure=never count=many kept=no
 extent block map line 70: from=#34 sure=#34 count=once kept=no
-extent def === line 77: from=#24 sure=never count=many kept=no
-extent def deconstruct line 81: from=#26 sure=never count=many kept=no
-extent def respond_to_missing? line 85: from=#28 sure=never count=many kept=no
-extent def to_f line 89: from=#29 sure=never count=many kept=no
-extent def + line 93: from=#30 sure=never count=many kept=no
-extent def exception line 97: from=#32 sure=never count=many kept=no
-extent def ring line 101: from=#35 sure=never count=many kept=no
-extent def append_features line 105: from=#40 sure=never count=many kept=no
+extent def === line 77: from=#43 sure=never count=many kept=no
+extent def deconstruct line 81: from=#45 sure=never count=many kept=no
+extent def respond_to_missing? line 85: from=#47 sure=never count=many kept=no
+extent def to_f line 89: from=#49 sure=never count=many kept=no
+extent def + line 93: from=#51 sure=never count=many kept=no
+extent def exception line 97: from=#53 sure=never count=many kept=no
+extent def ring line 101: from=#55 sure=never count=many kept=no
+extent def append_features line 105: from=#57 sure=never count=many kept=no
 extent block refine line 111: from=#59 sure=never count=many kept=yes
 extent def shout line 112: from=#41 sure=never count=many kept=no
 extent def __spinel_civget_mixed line 71: from=any sure=never count=many kept=no

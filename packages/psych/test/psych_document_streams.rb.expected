@@ -1,0 +1,41 @@
+[1, ["a", "b"], {"k" => "v"}]
+1
+["a", "b"]
+{"k" => "v"}
+[]
+:none
+[{a: 1}, {b: 2}, {c: 3}]
+[nil, nil, nil, ""]
+[[1], [2, 2]]
+true
+["a", "b"]
+["a", "b"]
+["text\n", "more text\n"]
+[1, {"a" => "b"}]
+1
+2
+[]
+Psych::DisallowedClass: Tried to load unspecified class: Symbol
+[1, :a]
+Psych::AliasesNotEnabled: Alias parsing was not enabled. To enable it, pass `aliases: true` to `Psych::load` or `Psych::safe_load`.
+Psych::SyntaxError: (<unknown>): did not find expected node content while parsing a flow node at line 3 column 1
+Psych::SyntaxError: (<unknown>): did not find expected <document start> at line 1 column 1
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of Symbol into String
+TypeError: no implicit conversion of nil into String
+--- 1
+---
+- 2
+- x
+---
+a:
+--- s
+--- "kept\n\n"
+--- next
+--- []
+--- {}
+--- a
+--- 1
+[1, "two", [3]]
+[0, 2, 5]

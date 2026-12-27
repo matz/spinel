@@ -1,0 +1,42 @@
+"undefined method 'empty?' for an instance of Enumerator"
+"undefined method 'empty?' for an instance of Enumerator"
+"undefined method 'empty?' for an instance of Enumerator::ArithmeticSequence"
+"undefined method 'empty?' for an instance of Enumerator"
+"undefined method 'empty?' for an instance of MatchData"
+false
+"undefined method 'length' for an instance of Enumerator"
+3
+1
+nil
+false
+true
+nil
+nil
+nil
+nil
+nil
+1
+true
+true
+true
+false
+nil
+nil
+"undefined method 'unbind' for an instance of UnboundMethod"
+"undefined method 'receiver' for an instance of UnboundMethod"
+"undefined method 'receiver' for an instance of UnboundMethod"
+"undefined method 'unbind' for an instance of UnboundMethod"
+"undefined method '<<' for an instance of UnboundMethod"
+"undefined method '>>' for an instance of UnboundMethod"
+"undefined method 'curry' for an instance of UnboundMethod"
+8
+Proc
+7
+8
+12
+12
+{1 => 2, 3 => 4}
+{2 => 1, 4 => 3}
+"wrong element type Integer (expected array)"
+"element has wrong array length (expected 2, was 3)"
+{1 => 0, 2 => 1}

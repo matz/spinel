@@ -1,0 +1,54 @@
+"a"
+"b"
+["a", "b"]
+["c", "d"]
+["ab", nil]
+["cd", nil]
+"a"
+"a"
+"aba"
+["a", "b"]
+[["a"], ["b"]]
+["a"]
+["b"]
+"ab"
+0
+1
+2
+3
+2
+1
+Integer
+Integer
+Integer
+1.0
+1.5
+2.0
+Float
+[["a"], ["b"]]
+Enumerator
+Enumerator
+Enumerator
+Enumerator::ArithmeticSequence
+list
+["a", "b"]
+0
+1
+list
+["a", "b", 2, 3]
+wrong number of arguments (given 1, expected 2)
+["a", 5]
+["b", 5]
+["c", 5]
+[["b"], {}]
+"a!"
+"b!"
+"\n!"
+"c!"
+5
+5
+[97, 1, 5]
+[98, 1, 5]
+[10, 1, 5]
+[99, 1, 5]
+missing keyword: :k

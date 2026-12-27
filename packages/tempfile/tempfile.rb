@@ -18,6 +18,8 @@
 # A Tempfile is not a File, as CRuby's is not (it delegates to one): the
 # IO methods below are forwarded to the File it holds, and `to_io`
 # answers that File, which is how `$stdout.reopen(tempfile)` finds it.
+# Enumerable is mixed in here, where CRuby reaches it through the File, so
+# `is_a?(Enumerable)` answers true and not false.
 #
 # THE EXCLUSIVE CREATE IS THE POINT, not the unique name. The name is
 # guessable -- it carries the date, the pid and 32 bits of `rand`, the
@@ -50,6 +52,8 @@
 require "tmpdir"
 
 class Tempfile
+  # over #each: CRuby's reaches Enumerable's methods through the File
+  include Enumerable
   VERSION = "0.3.1"
 
   # CRuby's Dir::Tmpname retry bound, and the same one packages/tmpdir
@@ -258,7 +262,7 @@ class Tempfile
   end
 
   # Reopen the closed file for reading and writing, from the start, and
-  # answer self. Its content is kept: CRuby drops the create and exclusive
+  # answer it. Its content is kept: CRuby drops the create and exclusive
   # flags here, and keeps the rest of the mode: flags (an APPEND file
   # still appends), encoding: and binmode.
   def open
@@ -266,7 +270,7 @@ class Tempfile
     path = @tmpfile.path
     @tmpfile = @encoding ? File.open(path, @mode, encoding: @encoding) : File.open(path, @mode)
     @tmpfile.binmode if @binmode
-    self
+    @tmpfile
   end
 
   # The size, flushed first; a closed Tempfile asks the file on disk.
@@ -290,7 +294,9 @@ class Tempfile
   # The IO surface, each method forwarded to the File with the arguments
   # it was given, answering what the File answers.
   def read(*args) = @tmpfile.read(*args)
-  def readpartial(maxlen) = @tmpfile.readpartial(maxlen)
+  def readpartial(maxlen, outbuf = nil)
+    outbuf.nil? ? @tmpfile.readpartial(maxlen) : @tmpfile.readpartial(maxlen, outbuf)
+  end
   def gets(*args, **opts) = @tmpfile.gets(*args, **opts)
   def readline(*args, **opts) = @tmpfile.readline(*args, **opts)
   def readlines(*args, **opts) = @tmpfile.readlines(*args, **opts)
@@ -342,4 +348,52 @@ class Tempfile
   def stat = @tmpfile.stat
   def chmod(mode) = @tmpfile.chmod(mode)
   def mtime = @tmpfile.mtime
+  def lstat = @tmpfile.lstat
+  def atime = @tmpfile.atime
+  def ctime = @tmpfile.ctime
+  def birthtime = @tmpfile.birthtime
+  def chown(owner, group) = @tmpfile.chown(owner, group)
+  def flock(operation) = @tmpfile.flock(operation)
+  def ungetbyte(byte) = @tmpfile.ungetbyte(byte)
+  def sysread(maxlen, outbuf = nil)
+    outbuf.nil? ? @tmpfile.sysread(maxlen) : @tmpfile.sysread(maxlen, outbuf)
+  end
+  def syswrite(object) = @tmpfile.syswrite(object)
+  def sysseek(offset, whence = IO::SEEK_SET) = @tmpfile.sysseek(offset, whence)
+  def read_nonblock(maxlen) = @tmpfile.read_nonblock(maxlen)
+  def write_nonblock(object) = @tmpfile.write_nonblock(object)
+  def pread(maxlen, offset, outbuf = nil)
+    outbuf.nil? ? @tmpfile.pread(maxlen, offset) : @tmpfile.pread(maxlen, offset, outbuf)
+  end
+  def pwrite(object, offset) = @tmpfile.pwrite(object, offset)
+  def each_codepoint(&block) = @tmpfile.each_codepoint(&block)
+  def fdatasync = @tmpfile.fdatasync
+  def tty? = @tmpfile.tty?
+  def isatty = @tmpfile.isatty
+  def to_i = @tmpfile.to_i
+  def pid = @tmpfile.pid
+  # no transcoding on read here, so the default's nil
+  def internal_encoding = nil
+  # (IO#set_encoding refuses the options, `invalid:` and `undef:`)
+  def set_encoding(external, internal = nil, **opts)
+    raise NotImplementedError, "Tempfile#set_encoding with options" unless opts.empty?
+
+    internal.nil? ? @tmpfile.set_encoding(external) : @tmpfile.set_encoding(external, internal)
+  end
+  def close_read = @tmpfile.close_read
+  def close_write = @tmpfile.close_write
+  def advise(advice, offset = 0, len = 0) = @tmpfile.advise(advice, offset, len)
+  def autoclose? = @tmpfile.autoclose?
+  def autoclose=(bool)
+    @tmpfile.autoclose = bool
+  end
+  def close_on_exec? = @tmpfile.close_on_exec?
+  def close_on_exec=(bool)
+    @tmpfile.close_on_exec = bool
+  end
+  def fcntl(command, argument = 0) = @tmpfile.fcntl(command, argument)
+  def timeout = @tmpfile.timeout
+  def timeout=(seconds)
+    @tmpfile.timeout = seconds
+  end
 end

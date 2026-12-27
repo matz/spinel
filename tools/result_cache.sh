@@ -10,7 +10,9 @@
 #
 #   pch-key CC VERSION INCLUDE_DIR FLAG...
 #       Hash the compiler command, version, any managed include directory
-#       and ordered arguments of a PCH build.
+#       and ordered arguments of a PCH build, and the size and time of the C
+#       library's headers: clang refuses a PCH one of them is newer than, so
+#       an update of the system's packages has to make another.
 #   fp FILE... [-- STRING...]
 #       The fingerprint of a configuration: the content of each FILE (a
 #       missing one counts as missing), every header under lib/ and packages/,
@@ -187,6 +189,7 @@ pch-key)
   {
     printf '%s\0' "$@"
     if [ -n "$include_files" ]; then printf '%s\n' "$include_files" | sort; fi
+    ls -lnL /usr/include/setjmp.h /usr/include/stdio.h /usr/include/features.h 2>/dev/null
   } | rc_sha | cut -c1-64
   ;;
 fp)

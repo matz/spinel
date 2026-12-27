@@ -1,0 +1,40 @@
+"he<he><hel>o!"
+"he<lo!><o!>o!"
+"he<he|l|l|\\|>lo!"
+"<hello!>hello!"
+"<>hello!"
+"<>h<h>e<he>l<hel>l<hell>o<hello>!<hello!>"
+"<hello!>h<ello!>e<llo!>l<lo!>l<o!>o<!>!<>"
+"<>h<h>é<hé>é<héé>"
+"h<é><>"
+"<>"
+"hello!"
+"hello!"
+"he\\`\\`o!"
+"he\\xhe\\xhelo!"
+"<ello!>ello!"
+"<ello!>ello!"
+"he<he><hel>o!"
+"he<he><hel>o!"
+nil
+"l"
+3
+"hel"
+nil
+"he<he><hel>o!"
+"he<lo!>lo!"
+"a<a>b<a\u0000b>c"
+IndexError: undefined group name reference: x
+IndexError: undefined group name reference: 0
+IndexError: undefined group name reference: x
+RuntimeError: invalid group name reference format
+"he\\kx\\kxo"
+"he\\kxlo"
+"he\\k<x>\\k<x>o"
+"he\\k<x>lo"
+"hello"
+"hello"
+"-\xC3-\xA9-"
+"<>\xC3<\xC3>\xA9<\xC3\xA9>"
+"-é-a-"
+"<>é<é>a<éa>"

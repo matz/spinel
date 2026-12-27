@@ -136,7 +136,11 @@ double sp_io_timeout_seconds(sp_File *f);
 const char *sp_File_read_timed(sp_File *f, sp_int n);
 sp_File *sp_io_wait_events(sp_File *f, double timeout, sp_int kind);
 int sp_io_readiness_fd(sp_File *f, int *buffered);
-#ifdef __APPLE__
+/* IO.copy_stream of a file range to a socket uses sendfile(2) here */
+#if defined(__APPLE__) || defined(__linux__)
+#define SP_IO_SENDFILE 1
+#endif
+#ifdef SP_IO_SENDFILE
 sp_int sp_io_sendfile(sp_File *src, sp_File *dst, sp_int offset, sp_int length);
 #endif
 FILE *sp_io_hold(sp_File *f);      /* a use of the stream, NULL once a close began */
@@ -152,6 +156,7 @@ sp_File *sp_io_freeze(sp_File *f);
 sp_bool sp_io_eq(sp_File *a, sp_File *b);
 sp_RbVal sp_io_cmp(sp_File *a, sp_RbVal other);
 const char *sp_io_to_s(sp_File *f);
+const char *sp_stat_inspect(sp_File *f);   /* NULL for a handle that is no File::Stat */
 
 /* File.open(path, mode) -> GC-managed handle (block form is codegen-only). */
 sp_File *sp_File_open(const char *path, const char *mode);
@@ -188,6 +193,9 @@ void sp_File_put_char(sp_File *f, const char *s, size_t len);
 /* Access-mode checks retain closed-stream error precedence. */
 void sp_io_check_readable(sp_File *f);
 void sp_io_check_writable(sp_File *f);
+void sp_io_read_settle(sp_File *f);    /* before a write: nothing left of a buffered read */
+int sp_io_seek(sp_File *f, off_t off, int whence);   /* fseeko that leaves no buffer */
+void sp_io_write_settle(sp_File *f);   /* before a read or a seek: nothing left to write */
 int sp_io_fd_use(sp_File *f);         /* the descriptor, with a use of the handle held */
 void sp_io_fd_unuse(sp_File *f);      /* drop it; errno is kept */
 void sp_io_flush_for_size(sp_File *f); /* File#size's flush, raising as a write does */
@@ -227,7 +235,6 @@ size_t sp_io_rbuf_take(sp_File *f, void *buf, size_t n);
    and returns its errno, 0 for none or a transient one. */
 int sp_io_read_errno(sp_File *f);
 SP_NORETURN void sp_io_raise_read_error(sp_File *f, int e, int fillbuf);
-void sp_io_check_ferror(sp_File *f, int fillbuf);
 /* An error flag a write or an earlier read left on the stream is cleared
    before a stdio read, so the flag after the read is that read's own. So is
    its end-of-file flag: a read that found no byte (a file read to its end
@@ -238,6 +245,20 @@ void sp_io_check_ferror(sp_File *f, int fillbuf);
 static inline void sp_io_clear_stale(FILE *fp) {
   if (ferror(fp) || feof(fp)) clearerr(fp);
 }
+/* The stream of a handle, for one stdio or descriptor call that a #close on
+   another thread could free it under: a use of the handle (sp_io_use), which
+   raises IOError once a close has begun. The caller reads the call's error,
+   drops the use, which keeps errno, and raises after it. The runtime without
+   threads takes no use: no other thread runs during the call, and the raise
+   of a signal can leave the call (SP_SIG_BLOCKING) with the use still
+   counted. */
+#ifdef SP_THREADS
+FILE *sp_io_enter(sp_File *f);
+void sp_io_leave(sp_File *f);
+#else
+static inline FILE *sp_io_enter(sp_File *f) { return f->fp; }
+static inline void sp_io_leave(sp_File *f) { (void)f; }
+#endif
 /* Readers of an IO handle's stream call these instead of stdio: each is the
    stdio call of the same name on the handle's FILE, or, for a handle with
    own_buf, the same answer from rbuf. A read of more bytes than
@@ -245,14 +266,18 @@ static inline void sp_io_clear_stale(FILE *fp) {
    into a String holds it rooted (SP_GC_ROOT_STR) across the read. */
 static inline int sp_io_getc(sp_File *f) {
   if (f->own_buf) return sp_io_rbuf_getc(f);
-  sp_io_clear_stale(f->fp);
-  int c = SP_SIG_BLOCKING(fgetc(f->fp));
-  if (c == EOF) sp_io_check_ferror(f, 1);
+  FILE *fp = sp_io_enter(f);
+  sp_io_clear_stale(fp);
+  int c = SP_SIG_BLOCKING(fgetc(fp));
+  int e = c == EOF ? sp_io_read_errno(f) : 0;
+  sp_io_leave(f);
+  if (e) sp_io_raise_read_error(f, e, 1);
   return c;
 }
 static inline void sp_io_ungetc(sp_File *f, int c) {
-  if (f->own_buf) sp_io_rbuf_ungetc(f, c);
-  else ungetc(c, f->fp);
+  if (f->own_buf) { sp_io_rbuf_ungetc(f, c); return; }
+  ungetc(c, sp_io_enter(f));
+  sp_io_leave(f);
 }
 /* sp_io_fread's read with its error in *err, for a caller that holds a use
    of the handle (sp_io_use) and releases it before the raise */
@@ -266,15 +291,20 @@ static inline size_t sp_io_fread_err(sp_File *f, void *buf, size_t n, int *err) 
 }
 static inline size_t sp_io_fread(sp_File *f, void *buf, size_t n) {
   int e;
+  if (f->own_buf) return sp_io_rbuf_read(f, buf, n);
+  (void)sp_io_enter(f);
   size_t got = sp_io_fread_err(f, buf, n, &e);
+  sp_io_leave(f);
   if (e) sp_io_raise_read_error(f, e, 0);
   return got;
 }
 static inline ssize_t sp_io_getdelim(sp_File *f, char **buf, size_t *cap, int delim) {
-  sp_io_clear_stale(f->fp);
-  ssize_t got = SP_SIG_BLOCKING(getdelim(buf, cap, delim, f->fp));
+  FILE *fp = sp_io_enter(f);
+  sp_io_clear_stale(fp);
+  ssize_t got = SP_SIG_BLOCKING(getdelim(buf, cap, delim, fp));
   /* glibc returns a partial line with the error set */
   int e = sp_io_read_errno(f);
+  sp_io_leave(f);
   if (e) {   /* the raise does not come back to free the caller's buffer */
     free(*buf); *buf = NULL; *cap = 0;
     sp_io_raise_read_error(f, e, 1);
@@ -285,25 +315,22 @@ static inline ssize_t sp_io_getline(sp_File *f, char **buf, size_t *cap) {
   if (f->own_buf) return sp_io_rbuf_getline(f, buf, cap);
   return sp_io_getdelim(f, buf, cap, '\n');
 }
-/* Up to n of the bytes the handle already holds (sp_io_pending), never a
-   read: another thread may have taken some of them since they were
-   counted, so the answer can be smaller, even 0. */
-static inline size_t sp_io_take(sp_File *f, void *buf, size_t n) {
-  if (f->own_buf) return sp_io_rbuf_take(f, buf, n);
-  return SP_SIG_BLOCKING(fread(buf, 1, n, f->fp));
-}
 static inline char *sp_io_fgets(sp_File *f, char *buf, int size) {
   if (f->own_buf) return sp_io_rbuf_fgets(f, buf, size);
-  sp_io_clear_stale(f->fp);
-  char *r = SP_SIG_BLOCKING(fgets(buf, size, f->fp));
-  if (!r) sp_io_check_ferror(f, 1);
+  FILE *fp = sp_io_enter(f);
+  sp_io_clear_stale(fp);
+  char *r = SP_SIG_BLOCKING(fgets(buf, size, fp));
+  int e = r ? 0 : sp_io_read_errno(f);
+  sp_io_leave(f);
+  if (e) sp_io_raise_read_error(f, e, 1);
   return r;
 }
 /* Bytes stdio has already buffered for this stream. They are readable without
    a read(2), so a drain of exactly this many cannot block -- which is what
    lets a slurp fill from a pipe without ever sitting in the kernel. For a
    handle with own_buf, the bytes rbuf holds: read without its lock, so a
-   hint another reader can make stale, never a count to copy. */
+   hint another reader can make stale, never a count to copy. For another
+   handle the caller holds a use of it. */
 static inline size_t sp_io_pending(sp_File *f) {
   if (f->own_buf) {
     size_t len = SP_ATOMIC_LOAD(&f->rlen, __ATOMIC_RELAXED), pos = SP_ATOMIC_LOAD(&f->rpos, __ATOMIC_RELAXED);
@@ -353,6 +380,18 @@ static inline size_t sp_io_pending(sp_File *f) {
 #else
   return __freadahead(fp);   /* musl */
 #endif
+}
+/* The caller holds a use. Recount under the stream lock so a read that
+   consumed some buffered bytes cannot make this drain wait for more. */
+static inline size_t sp_io_take(sp_File *f, void *buf, size_t n) {
+  if (f->own_buf) return sp_io_rbuf_take(f, buf, n);
+  FILE *fp = f->fp;
+  flockfile(fp);
+  size_t pending = sp_io_pending(f);
+  if (n > pending) n = pending;
+  size_t got = fread(buf, 1, n, fp);
+  funlockfile(fp);
+  return got;
 }
 /* The bytes stdio holds behind a backup buffer, which sp_io_pending does not
    count: glibc puts a pushed-back byte that differs from the one read in a
@@ -457,6 +496,8 @@ sp_bool sp_File_closed_p(sp_File *f);
    expression's; #autoclose='s emitter keeps its own operand. */
 sp_int  sp_File_lineno(sp_File *f);
 sp_int  sp_File_set_lineno(sp_File *f, sp_int n);
+/* $.: the line number of the last line a reader took */
+extern sp_int sp_last_lineno;
 sp_bool sp_File_sync_p(sp_File *f);
 sp_bool sp_File_set_sync(sp_File *f, sp_bool on);
 sp_bool sp_File_autoclose_p(sp_File *f);
@@ -488,7 +529,7 @@ sp_File *sp_sock_udp_new(sp_int family);
 const char *sp_sock_gethostname(void);
 sp_int sp_sock_named_const(const char *name, sp_int is_family);
 sp_int sp_sock_addrinfo_hint(sp_RbVal v, sp_int is_family);
-sp_PolyArray *sp_sock_getaddrinfo(const char *host, sp_int port, sp_int family, sp_int socktype);
+sp_PolyArray *sp_sock_getaddrinfo(const char *host, sp_int port, sp_int family, sp_int socktype, int rl);
 const char *sp_sock_getaddress(const char *host);
 sp_Addrinfo *sp_sock_address(sp_File *f, sp_int peer);
 const char *sp_sock_getname(sp_File *f, sp_int peer);
@@ -532,6 +573,7 @@ sp_int sp_sock_shutdown(sp_File *f, sp_int how);
 sp_int sp_sock_const(const char *n);
 sp_int sp_sock_const_get(const char *name);
 sp_bool sp_sock_const_defined(const char *n);
+const char *sp_sock_const_at(size_t i, sp_int *v);
 const char *sp_sock_recv(sp_File *f, sp_int len);
 sp_PolyArray *sp_sock_recvfrom(sp_File *f, sp_int len);
 const char *sp_sock_recv_flags(sp_File *f, sp_int len, sp_int flags);
@@ -591,6 +633,9 @@ const char *sp_io_fd_mode(int fd);
 sp_bool sp_File_close_on_exec_p(sp_File *f);
 void sp_File_set_close_on_exec(sp_File *f, sp_bool on);
 sp_int sp_File_fcntl(sp_File *f, sp_int cmd, sp_int arg);
+void sp_io_set_nonblock(sp_File *f, int on);   /* O_NONBLOCK of the open file, its other flags left as they are */
+size_t sp_io_ioctl_len(sp_int req);   /* the bytes ioctl(2) may read or write at the argument of the request */
+int sp_io_ioctl(sp_File *f, sp_int req, sp_int n, char *buf);   /* ioctl(2) with buf, or with n where buf is NULL */
 sp_int sp_File_pwrite(sp_File *f, const char *s, sp_int off);
 sp_int sp_File_pwrite_bin(sp_File *f, const char *s, sp_int off);
 sp_int sp_File_pwrite_n(sp_File *f, const char *s, size_t n, sp_int off);
@@ -603,7 +648,9 @@ sp_RbVal sp_io_popen_pid(sp_File *f);
 void sp_io_popen_duplex_pair(int fds[2]);
 sp_File *sp_io_popen_duplex_end(int fds[2], int i);
 sp_File *sp_File_reopen(sp_File *f, const char *path, const char *mode);
-sp_int sp_File_seek(sp_File *f, sp_int off, sp_int whence); /* #seek -- whence: 0=SET 1=CUR 2=END */
+sp_int sp_File_seek(sp_File *f, sp_int off, sp_int whence); /* #seek -- whence: 0=SET 1=CUR 2=END, or the system's SEEK_DATA / SEEK_HOLE */
+sp_int sp_File_seek_const(int hole);   /* IO::SEEK_DATA (0), SEEK_HOLE (1): lib/sp_cold.c */
+int sp_File_seek_defined(int hole);
 sp_int sp_File_tell(sp_File *f);       /* #tell / #pos -- ftello, -1 on closed */
 sp_int sp_File_rewind(sp_File *f);     /* #rewind */
 sp_bool sp_File_tty_p(sp_File *f);     /* #tty? / #isatty -- isatty(fileno) */

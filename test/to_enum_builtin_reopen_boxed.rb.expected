@@ -1,0 +1,5 @@
+[]
+[[1, 2], [2, 3]]
+[8, 12]
+undefined method 'ends' for an instance of String
+[[[4], 0], [[5], 1]]

@@ -1,0 +1,36 @@
+false
+:add2
+true
+false
+[Low, 1, 2, [], 0, nil]
+[Low, 1, 5, [6], 3, 2]
+wrong number of arguments (given 0, expected 1+)
+:step2
+4
+"low:Low"
+"up:Low"
+"up:Mid"
+[3, Low]
+:sc
+false
+"up:Base"
+"up:Mid"
+:up
+:step
+"up:Mid"
+"up:Mid"
+:up2
+"up:InBody"
+[InBody, 7, 2, [], 0, nil]
+[Helper, 4]
+TypeError: can't bind singleton method to a different class
+TypeError: can't bind singleton method to a different class
+TypeError: can't bind singleton method to a different class
+TypeError: can't bind singleton method to a different class
+TypeError
+false
+[:lower, [:upper, "Lower", 1]]
+[:lower, [:upper, "Lowest", 3]]
+:mine
+true
+:mine

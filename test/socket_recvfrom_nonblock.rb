@@ -1,3 +1,4 @@
+# spinel: int64
 # Socket#recvfrom_nonblock and UDPSocket#recvfrom_nonblock: the payload and
 # its sender, or the would-block answer; flags, an output buffer, and the
 # errors in CRuby's order.
@@ -78,10 +79,12 @@ try("closed") { server.recvfrom_nonblock(5) }
 # a Socket answers an Addrinfo
 sock = Socket.new(:INET, :DGRAM)
 sock.bind(Socket.sockaddr_in(0, "127.0.0.1"))
-client.send("addr", 0, "127.0.0.1", sock.local_address.ip_port)
+other = UDPSocket.new   # (macOS refuses a destination on a connected socket)
+other.bind("127.0.0.1", 0)
+other.send("addr", 0, "127.0.0.1", sock.local_address.ip_port)
 IO.select([sock], nil, nil, 5)
 data, from = sock.recvfrom_nonblock(10)
-p data, from.is_a?(Addrinfo), data.is_a?(Addrinfo), from.class, from.ip_address, from.ip_port == port, from.socktype == Socket::SOCK_DGRAM, from.protocol
+p data, from.is_a?(Addrinfo), data.is_a?(Addrinfo), from.class, from.ip_address, from.ip_port == other.addr[1], from.socktype == Socket::SOCK_DGRAM, from.protocol
 
 # a stream: no sender, and nil at its end
 a, b = Socket.pair(:UNIX, :STREAM)
@@ -120,6 +123,24 @@ begin
   sock.recvfrom_nonblock(1, 1 << 40, Buffer.new)
 rescue RangeError => e
   puts e.message
+end
+
+# a sender bound to an abstract name keeps its bytes
+if RUBY_PLATFORM.include?("linux")
+  Dir.mktmpdir do |dir|
+    here = Socket.sockaddr_un(dir + "/s")
+    name = "\0spinel-#{Process.pid}"
+    taker = Socket.new(:UNIX, :DGRAM)
+    taker.bind(here)
+    giver = Socket.new(:UNIX, :DGRAM)
+    giver.bind(Socket.sockaddr_un(name))
+    giver.send("one", 0, here)
+    giver.send("two", 0, here)
+    p taker.recvfrom_nonblock(5)[1].unix_path == name
+    p taker.recvfrom(5)[1].unix_path == name
+  end
+else   # (no abstract names there)
+  puts true, true
 end
 
 # `&.` on nil answers nil

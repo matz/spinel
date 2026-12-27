@@ -1,0 +1,3 @@
+{"a" => {type: 1, status: 2}, "b" => {type: 3, at: "x"}}
+{"a" => "b!"}
+Hash

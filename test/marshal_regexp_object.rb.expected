@@ -1,0 +1,64 @@
+"\x04\bI/\x06a\x00\x06:\x06EF"
+"\x04\bI/\n\\A.\\Z\x05\x06:\x06EF"
+"\x04\b[\aI/\x06a\x02\x06:\x06EFI\"\x06s\x06;\x00T"
+"\x04\b[\aI/\x06q\x00\x06:\x06EF@\x06"
+"\x04\bI/\a\xC3\xA9\x10\x06:\x06ET"
+"\x04\bI/\x06/\x00\x06:\x06EF"
+"\x04\bI/\x06a \x06:\x06EF"
+"\x04\bI/\x06a\x10\x06:\x06ET"
+/a(b)/i
+[/q/, /q/, /é/]
+"B"
+"\x04\bo:\vObject\x00"
+"\x04\b[\bo:\vObject\x00@\x06I\"\x06a\x06:\x06ET"
+Object
+true
+[4, 8]
+Object
+/a/
+#<Encoding:US-ASCII>
+0
+/a/
+#<Encoding:UTF-8>
+16
+RegexpError
+"end pattern with unmatched parenthesis: /(/"
+ArgumentError
+"marshal data too short"
+ArgumentError
+"marshal data too short"
+"\x04\bo:\vObject\a:\a@a[\ai\x06@\x00:\a@bI\"\x06x\x06:\x06ET"
+[:@a, :@b]
+"x"
+true
+"\x04\bo:\x10BasicObject\x00"
+"\x04\bo:\x10BasicObject\x06:\a@xi\x06"
+/a+/m
+Object
+true
+1
+{/k/ => :v, s: /z/}
+"x2"
+"12"
+["y"]
+#<struct S re=/q/i>
+4
+Integer
+4
+"constant"
+TypeError
+"singleton can't be dumped"
+ok
+[1, 2]
+[1, 2]
+true
+4
+8
+"marshal data too short"
+"dump format error for symbol(0x69)"
+"marshal data too short"
+/a/
+true
+"dump format error for symbol(0x69)"
+"dump format error for symbol(0x69)"
+"marshal data too short"

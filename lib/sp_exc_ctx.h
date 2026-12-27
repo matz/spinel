@@ -202,6 +202,42 @@ static inline void sp_poly_recur_unwind(void) {
   if (sp_re_frame_top && sp_exc_top > 0) sp_re_unwind_hook(0, sp_exc_top - 1);
 }
 #define sp_cur_handled() (sp_rescue_sp > 0 ? sp_exc_handling[sp_rescue_sp-1] : NULL)
+/* Pushes the frame of a protected region, right ahead of its setjmp: the depth
+   check, the marks its landing goes back to, and no exception yet. Compiled
+   once in the archive (lib/sp_exc.c); it also reads the volatile depth once,
+   where the same stores in the program read it at each one. The setjmp itself
+   stays in the function that holds the region. */
+void sp_exc_enter(void);
+/* A begin/rescue's exception landing, compiled once in the archive rather than
+   at every site (lib/sp_exc.c); src/codegen_stmt.c emits the calls.
+   sp_exc_landed pops the frame the landing is in and gives the root and
+   handled-exception stacks back their depths: 1 for an exception, 0 for a
+   non-local unwind passing through. sp_exc_rescue_land is that for a begin
+   with rescue clauses and no ensure: it returns for an exception the clauses
+   may take, and hands an unwind or a Fiber#kill on.
+   A clause whose classes are known by name asks sp_exc_rescue. `names` lists
+   them, each ended by a NUL and the list by an empty one ("KeyError\0Err\0"):
+   a class or a module by its Ruby name, "=Name" for one that matches an
+   exception of that very name alone, "*" for any exception; NULL is a clause
+   that names none (StandardError). It answers the exception, made the one
+   being handled ($!), or NULL where the clause does not take it; with `last`
+   it passes such an exception on instead (sp_exc_pass) and never answers
+   NULL. sp_exc_rescue_as is the same for a clause that binds the exception
+   as a class of the program whose struct has `size` bytes; an exception that
+   is no `only` (where given) is bound as an empty one. */
+int sp_exc_landed(void);
+void sp_exc_rescue_land(void);
+int sp_exc_matches_names(const char *raised, const char *names);
+struct sp_Exception_s *sp_exc_rescue(const char *names, int last);
+struct sp_Exception_s *sp_exc_rescue_as(const char *names, int last, size_t size, const char *only);
+SP_NORETURN void sp_exc_pass(void);
+/* The clauses of a begin with an ensure run in a frame of their own.
+   sp_exc_rescue_rearm pushes it, ahead of its setjmp: 1, or 0 for a
+   Fiber#kill, which goes to the ensure at once. sp_exc_rescue_left is the
+   landing of an exception that leaves a clause: 1 with it held for the
+   raise after the ensure, 0 for an unwind. */
+int sp_exc_rescue_rearm(const char **msg, const char **cls);
+int sp_exc_rescue_left(const char **msg, const char **cls, void **obj);
 SP_NORETURN SP_COLD void sp_stack_too_deep(void);   /* lib/sp_exc.c */
 /* Guard an exception-frame arm. Every arm stores into sp_exc_rootmark
    [sp_exc_top] (or sp_exc_msg[sp_exc_top]) before it bumps sp_exc_top, so what

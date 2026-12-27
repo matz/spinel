@@ -192,6 +192,10 @@ typedef struct {
    cycle. Answers up->kind. */
 VpUpKind vp_climb(const NodeTable *nt, const int *par, int node, unsigned flags, VpUp *up);
 
+/* Is node's value no one's: a statement before its list's last, itself or as the end of a branch, a begin or a logic
+   operand that is one? A def's or a block's last statement is not (its caller may take it). */
+int vp_dropped(const NodeTable *nt, const int *par, int node);
+
 /* Where a climb ended, for the walkers that classify it the same way. Each
    answers the node, or -1 when the climb did not end there. */
 

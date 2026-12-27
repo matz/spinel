@@ -1,0 +1,50 @@
+0
+4
+3
+4
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+35
+"xyz"
+65
+321
+TypeError: no implicit conversion from nil to integer
+nil
+ArgumentError: too few arguments
+true
+true
+nil
+true
+true
+Zlib::GzipFile::Error: closed gzip stream
+Zlib::GzipFile::Error: closed gzip stream
+abc3objé12
+a
+b
+1
+
+
+1
+2
+
+1
+[...]
+x1xAA1-2
+1b
+true
+nil
+false
+5
+true
+true
+nil
+true
+Zlib::GzipFile::Error: closed gzip stream
+true
+nil
+false

@@ -1,0 +1,71 @@
+"aBcB"
+"aBBcBB"
+"aBcb"
+"a2c2"
+"aacabc"
+to_str
+"aBcB"
+"a-b"
+"-a-b-c-b-"
+"aBcB"
+"aBcb"
+nil
+FrozenError: can't modify frozen String: "abcb"
+"aXcX"
+"aXcb"
+to_str
+"aXcX"
+"a1c1"
+"abbcbb"
+"aXcX"
+"a-b"
+["b", "b"]
+["a", "abc"]
+to_str
+["b", "b"]
+["b", "b"]
+to_str
+["b", "b"]
+"ab0cb1"
+"aBcB"
+"aXcX"
+"azcz"
+to_str
+"azcb"
+NoMethodError: undefined method 'gsub' for an instance of Integer
+TypeError: wrong argument type Object (expected Regexp)
+nil
+nil
+nil
+nil
+"arc"
+["b", "x", "b", "xby"]
+"xByB"
+made
+to_str
+["b", "b"]
+to_str
+"b"
+to_str
+"b"
+to_str
+"ab0cb1"
+to_str
+"aBcB"
+to_str
+["B", "B"]
+nil
+made
+to_str
+["b", "b"]
+to_str
+"b"
+to_str
+"b"
+to_str
+"ab0cb1"
+to_str
+"aBcB"
+to_str
+["B", "B"]
+nil

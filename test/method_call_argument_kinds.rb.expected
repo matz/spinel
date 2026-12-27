@@ -1,0 +1,29 @@
+Time
+Regexp
+Enumerator
+Method
+IO
+Range
+Rational
+Complex
+Class
+Range
+Range
+MatchData
+Proc
+[1, Time]
+[1, Regexp]
+[1, Enumerator]
+[1, Method]
+[1, IO]
+[1, Range]
+[1, Rational]
+[1, Complex]
+[1, Class]
+[1, Range]
+[1, Range]
+[1, MatchData]
+[1, Proc]
+1
+undefined method '+' for true
+4

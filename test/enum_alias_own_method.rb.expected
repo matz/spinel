@@ -1,0 +1,5 @@
+:own
+spinel: 'collect2', an alias of Enumerable's 'map', is not supported on this receiver: the program defines 'map' for it
+[2, 3]
+:mine
+spinel: 'keep_select', an alias of Enumerable's 'select', is not supported on this receiver: the program defines 'select' for it

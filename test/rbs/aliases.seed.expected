@@ -5,11 +5,11 @@ meth words str_array str_array
 meth pay int sym_poly_hash
 meth patch poly_array str_array
 meth top_patch poly_array poly_array
-meth nilable - int?
+meth nilable -void int?
 meth chosen int int
 meth mixed poly_array poly
-meth generic - -
-meth inner - str_int_hash
+meth generic -void -
+meth inner -void str_int_hash
 meth unknown int -
 meth cyclic int -
 meth nil_cyclic - -

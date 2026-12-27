@@ -1,0 +1,13 @@
+[]
+[:z]
+[:bq]
+[:bq]
+false
+true
+[:mix_a]
+[[:str, :two], false]
+[[:c, :str, :two], true]
+[[:a, :b], false]
+[[:a, :b, :z], true]
+2
+Integer

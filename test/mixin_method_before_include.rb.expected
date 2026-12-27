@@ -1,0 +1,24 @@
+undefined method 'sort' for an instance of Bag
+undefined method 'map' for an instance of Bag
+undefined method 'tally' for an instance of Bag
+false
+true
+[1, 2]
+[3, 2]
+{2 => 1, 1 => 1}
+true
+undefined method '<' for an instance of Ver
+undefined method 'clamp' for an instance of Ver
+false
+true
+2
+true
+true
+undefined method 'first' for an instance of Sub
+3
+[:sort, []]
+[:first, [1]]
+[4]
+[4]
+[:max, []]
+[5]

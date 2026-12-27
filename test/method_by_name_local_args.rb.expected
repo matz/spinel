@@ -1,0 +1,14 @@
+[:hey, [2], nil]
+[:hey, [], nil]
+[:hey, [3, 4], 5]
+[:hey, [6], nil]
+[:hey, [7], nil]
+[[:one, 1], [:one, 1]]
+[[:other, 1], [:other, 8]]
+[:one, 1]
+[:one, 9]
+[:hey, [], nil]
+[:hey, [9], nil]
+"7"
+"111"
+ArgumentError

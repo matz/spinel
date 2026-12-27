@@ -1,0 +1,38 @@
+NoMethodError undefined method 'store' [:q, 9]
+NoMethodError undefined method 'store' [:q, 9]
+NoMethodError undefined method 'store' [:q, 9]
+NoMethodError undefined method 'store' [:q, 9]
+NoMethodError undefined method 'store' [:q, 9]
+NoMethodError undefined method 'store' [:q, 9]
+NoMethodError undefined method 'store' [:q, 9]
+NoMethodError undefined method 'store' [:q, 9]
+stored
+stored
+NoMethodError undefined method 'store' ["q", "v"]
+NoMethodError undefined method 'store' ["q", "v"]
+NoMethodError undefined method 'store' ["q", "v"]
+NoMethodError undefined method 'store' ["q", "v"]
+NoMethodError undefined method 'store' ["q", "v"]
+NoMethodError undefined method 'store' ["q", "v"]
+NoMethodError undefined method 'store' ["q", "v"]
+NoMethodError undefined method 'store' ["q", "v"]
+"v"
+"v"
+NoMethodError undefined method 'store' [0, 1]
+NoMethodError undefined method 'store' [0, 1]
+NoMethodError undefined method 'store' [0, 1]
+NoMethodError undefined method 'store' [0, 1]
+NoMethodError undefined method 'store' [0, 1]
+NoMethodError undefined method 'store' [0, 1]
+NoMethodError undefined method 'store' [0, 1]
+NoMethodError undefined method 'store' [0, 1]
+stored
+stored
+1
+1
+[1, 2]
+"abc"
+{q: 9, "q" => "v", 0 => 1}
+{q: 9, "q" => "v", 0 => 1}
+7
+7

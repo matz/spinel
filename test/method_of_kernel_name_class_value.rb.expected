@@ -1,0 +1,23 @@
+[:l, [1], nil]
+[:l, [2, 3], 4]
+[:l, [1], nil]
+[:l, [2, 3], 4]
+[:t, [:l, [1], nil]]
+[:t, [:l, [2, 3], 4]]
+[:m, [1]]
+[:m, [2, 3]]
+[:nl, [1]]
+[:nl, [2, 3]]
+[:e, [1], false]
+[:e, [2, 3], true]
+[:i_class, [1]]
+[:i_class, [2, 3]]
+[:i, [1]]
+[:i, [2, 3]]
+[:l, [], :b]
+Kernel's, on a class
+Kernel's, on an object
+Kernel's, on an instance of L
+Kernel's, on a String
+[:nf, ["%d", 1]]
+"1"

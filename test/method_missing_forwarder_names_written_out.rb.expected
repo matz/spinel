@@ -1,0 +1,13 @@
+:plain
+6
+[:a, 3]
+5
+5
+"$9"
+[1, 2]
+5
+[:plain, 2]
+[:a, 3]
+true
+false
+:nothing

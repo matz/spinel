@@ -82,11 +82,27 @@ static VALUE constant_mutate(VALUE self, VALUE klass) {
     VALUE text = rb_const_get(klass, rb_intern("TEXT"));
     rb_str_cat_cstr(text, " C"); rb_gc_start(); return text;
 }
+static VALUE cPoint;
+static VALUE make_point(VALUE self, VALUE x) {
+    VALUE point = rb_obj_alloc(cPoint);
+    rb_gc_start();
+    rb_ivar_set(point, rb_intern("@x"), x);
+    rb_gc_start();
+    return point;
+}
+static VALUE blank(VALUE self, VALUE klass) {
+    VALUE point = rb_obj_alloc(klass);
+    rb_gc_start();
+    return point;
+}
 void Init_send_sample(void) {
     answer_id = rb_intern2("answer_extra", 6);
     VALUE native = rb_define_class("CextNative", rb_cObject);
     rb_define_alloc_func(native, native_alloc);
     VALUE mod = rb_define_module("CextSend");
+    cPoint = rb_define_class_under(mod, "Point", rb_cObject);
+    rb_define_module_function(mod, "make_point", make_point, 1);
+    rb_define_module_function(mod, "blank", blank, 1);
     rb_define_singleton_method(mod, "constant_mutate", constant_mutate, 1);
     rb_define_singleton_method(mod, "ivar_text_mutate", ivar_text_mutate, 1);
     rb_define_singleton_method(mod, "builtin_constant", builtin_constant, 0);

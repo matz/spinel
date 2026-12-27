@@ -279,10 +279,11 @@ puts "uniq large: len=#{ru.length} first5=#{ru[0, 5].inspect} last3=#{ru[-3, 3].
 u_num = [1, 1.0, 2, 2.0, 1, 1.0]
 puts "uniq 1/1.0: #{poly(u_num).uniq { |x| x }.inspect}"
 
-# NaN vs NaN distinct
-u_nan = [0.0 / 0.0, 0.0 / 0.0]
+# one NaN held twice
+nan1 = 0.0 / 0.0
+u_nan = [nan1, nan1]
 r_nan = poly(u_nan).uniq { |x| x }
-puts "uniq NaN: len=#{r_nan.length} both_nan=#{r_nan[0].nan? && r_nan[1].nan?}"
+puts "uniq NaN: len=#{r_nan.length} nan=#{r_nan[0].nan?}"
 
 # Custom #hash / #eql?
 $u_hashes = 0

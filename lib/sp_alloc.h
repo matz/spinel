@@ -174,8 +174,11 @@ static inline void sp_str_lcache_drop(const char *s) {
 }
 void sp_str_lcache_clear(void);
 int  sp_gc_collection_wanted(void);
+extern int sp_gc_disabled;             /* GC.disable: no collection but one the program asks for */
+int  sp_gc_set_disabled(int off);       /* GC.disable / GC.enable: was it disabled before? */
 void sp_stw_collect(void);   /* lib/sp_sched.c: stop-the-world collect (threaded) */
 void sp_gc_collect_request(void);   /* explicit GC.start: same barrier, forced */
+void sp_gc_join_collection(void);   /* park for a collection another thread asked */
 
 /* SPINEL_ALLOC_REPORT counters (#1336): defined in sp_alloc.c. The `on` flag
    is set once by a constructor from the env var; the hot entry points guard
@@ -1088,6 +1091,9 @@ static inline sp_RbVal sp_PolyArray_get_m(sp_PolyArray *a, sp_int i) { if (SP_UN
    or NULL for nil (read to the end, chomp nothing). */
 extern const char *sp_rs;
 extern int sp_rs_set;
+/* `$\`: what print writes after its arguments, or NULL for nil; the
+   program holds it (spinel_rt.h) */
+extern const char *sp_ors;
 static inline const char *sp_rs_default(void) { return sp_rs_set ? sp_rs : SPL("\n"); }
 /* A String handle's payload (0xfd) is frozen when its owning handle is: the
    header's `next` is that handle (sp_fd_own), whose GC header has the bit.
@@ -1515,6 +1521,8 @@ sp_Bigint *sp_bigint_div(sp_Bigint *a, sp_Bigint *b);
 sp_Bigint *sp_bigint_add(sp_Bigint *a, sp_Bigint *b);
 sp_Bigint *sp_bigint_mul(sp_Bigint *a, sp_Bigint *b);
 int sp_bigint_cmp(sp_Bigint *a, sp_Bigint *b);
+/* Bignum <=> where a NULL is nil: 2 for nil against a number, 0 for nil against nil */
+static inline int sp_bigint_cmp_nilable(sp_Bigint *a, sp_Bigint *b) { if (!a || !b) return a == b ? 0 : 2; int c = sp_bigint_cmp(a, b); return (c > 0) - (c < 0); }
 char *sp_str_alloc_ext(size_t len);   /* non-inline sp_str_alloc; see sp_alloc.c */
 const char *sp_bigint_to_s(sp_Bigint *b);
 double sp_bigint_to_double(sp_Bigint *b);

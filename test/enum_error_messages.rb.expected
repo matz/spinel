@@ -1,0 +1,23 @@
+ArgumentError: element has wrong array length (expected 2, was 3)
+TypeError: wrong element type Integer (expected array)
+TypeError: wrong element type nil (expected array)
+TypeError: wrong element type Symbol (expected array)
+ArgumentError: element has wrong array length (expected 2, was 3)
+{a: 1, b: 2}
+{a: 1, b: 1}
+TypeError: wrong element type Integer at 0 (expected array)
+ArgumentError: wrong array length at 1 (expected 2, was 1)
+TypeError: wrong element type Integer at 1 (expected array)
+NoMethodError: undefined method '<=>' for an instance of BasicObject
+NoMethodError: undefined method '<=>' for an instance of BasicObject
+NoMethodError: undefined method '<=>' for an instance of BasicObject
+NoMethodError: undefined method '<=>' for an instance of BasicObject
+NoMethodError: undefined method '<=>' for an instance of BasicObject
+NoMethodError: undefined method '<=>' for an instance of BasicObject
+NoMethodError: undefined method '<=>' for an instance of BasicObject
+3
+NoMethodError: undefined method '<=>' for an instance of Blank
+ArgumentError: comparison of Integer with String failed
+ArgumentError: comparison of Integer with nil failed
+ArgumentError: exponent is too large
+ArgumentError: exponent is too large

@@ -83,8 +83,8 @@ module Digest
 
     def new = clone.reset
 
-    def digest(string = nil)
-      unless string.nil?
+    def digest(string = (own = true; nil))
+      unless own
         reset
         update(string)
         value = finish
@@ -103,9 +103,16 @@ module Digest
 
     # unpack1 and pack answer a boxed String unless interpolated; #to_s is
     # #hexdigest, so typing it as String keeps boxed #to_s calls typed too.
-    def hexdigest(string = nil) = "#{digest(string).unpack1("H*")}"
+    # A nil that is passed is an argument like any other, which #update
+    # refuses, so an absent one is told by its default having run.
+    def hexdigest(string = (own = true; nil))
+      "#{(own ? digest : digest(string)).unpack1("H*")}"
+    end
     def hexdigest! = "#{digest!.unpack1("H*")}"
-    def base64digest(string = nil) = "#{[digest(string)].pack("m0")}"
+    # base64digest is Ruby in CRuby too, and takes nil as absent.
+    def base64digest(string = nil)
+      "#{[string.nil? ? digest : digest(string)].pack("m0")}"
+    end
     def base64digest! = "#{[digest!].pack("m0")}"
 
     def to_s = hexdigest
@@ -195,8 +202,8 @@ module Digest
       end
     end
 
-    def digest(string = nil)
-      unless string.nil?
+    def digest(string = (own = true; nil))
+      unless own
         reset
         update(string)
         value = finish
@@ -264,4 +271,54 @@ module Digest
     def self.base64digest(string) = Native.md5_b64(Digest.send(:string_bytes, string))
     def self.file(name) = new.file(name)
   end
+
+  # The wrapper over SHA256, SHA384 and SHA512. CRuby loads it at the first
+  # reference (Digest.const_missing), so `require "digest"` is enough there.
+  class SHA2 < Digest::Class
+    def initialize(bitlen = 256)
+      @sha2 =
+        case bitlen
+        when 256 then Digest::SHA256.new
+        when 384 then Digest::SHA384.new
+        when 512 then Digest::SHA512.new
+        else raise ArgumentError, "unsupported bit length: #{bitlen.inspect}"
+        end
+      @bitlen = bitlen
+    end
+
+    def reset
+      @sha2.reset
+      self
+    end
+
+    def update(string)
+      @sha2.update(string)
+      self
+    end
+    alias << update
+
+    private def finish
+      @sha2.digest
+    end
+
+    def block_length = @sha2.block_length
+    def digest_length = @sha2.digest_length
+
+    def initialize_copy(other)
+      super
+      @sha2 = @sha2.clone
+    end
+
+    def inspect = "#<#{self.class.name}:#{@bitlen} #{hexdigest}>"
+  end
+end
+
+# `Digest(:MD5)` -- the Kernel method that names a digest class by a String
+# or a Symbol.
+def Digest(name)
+  const = name.to_sym
+  unless Digest.const_defined?(const)
+    raise LoadError, "library not found for class Digest::#{const} -- digest/#{const.to_s.downcase}"
+  end
+  Digest.const_get(const)
 end

@@ -64,8 +64,9 @@ us.close
 File.delete(path)
 
 show("refused") { Addrinfo.tcp("127.0.0.1", 1).connect }
-show("listen udp") { Addrinfo.udp("127.0.0.1", 0).listen }
-show("bind elsewhere") { Addrinfo.tcp("192.0.2.1", 0).bind }
+# (the words of the system, and which of ENOTSUP and EOPNOTSUPP, differ by platform)
+show("listen udp") { Addrinfo.udp("127.0.0.1", 0).listen rescue [Errno::ENOTSUP, Errno::EOPNOTSUPP].include?($!.class) }
+show("bind elsewhere") { Addrinfo.tcp("192.0.2.1", 0).bind rescue [$!.class, $!.message[/ - .*/]] }
 show("no address") { any.connect_to }
 show("mismatch") { any.connect_to(unix) }
 show("one argument") { any.connect_to("127.0.0.1") }

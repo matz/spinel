@@ -1,0 +1,25 @@
+my(a)
+my(a)
+my(a)
+[my(a)]
+{k: my(a)}
+my(a)
+my(a)
+my(a)
+[my(a)]
+{k: my(a)}
+#<Plain: a>
+#<Plain: a>
+#<Plain: a>
+[#<Plain: a>]
+{k: #<Plain: a>}
+shown
+shown
+shown
+[shown]
+{k: shown}
+my(m)
+#<RuntimeError: r>
+#<RuntimeError: outer>
+my(inner)
+nil

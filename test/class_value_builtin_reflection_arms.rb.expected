@@ -1,0 +1,33 @@
+"Foo"
+"String"
+[:hi]
+[:<, :<=, :==]
+true
+false
+false
+false
+false
+true
+:hi
+"undefined method 'hi' for class 'String'"
+:hi
+"undefined method 'hi' for module 'Comparable'"
+true
+false
+[:@@v]
+[]
+3
+"uninitialized class variable @@v in String"
+[true, true]
+true
+false
+false
+false
+true
+true
+"undefined method 'nope' for class 'Hash'"
+true
+false
+[]
+true
+[:<, :<=]

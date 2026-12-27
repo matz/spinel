@@ -1,0 +1,16 @@
+2
+7
+7
+-1
+true
+#<UnboundMethod: Array#size()>
+bind argument must be an instance of Integer
+"AB"
+"CD"
+"axc"
+3
+Integer
+blk
+[2, 4]
+[2, 3]
+true

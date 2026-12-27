@@ -125,7 +125,13 @@ module Fluxpinel
           added, reason = parts.empty? ? [[], nil] : reads(stage, said.undefined)
           return none(reason) if reason
           if added.empty?
-            return Selection.new(parts.uniq.sort_by(&:to_a), nil) if said.ok?
+            if said.ok?
+              # a module that the interpreter alone has is for a file
+              # that the interpreter runs, and the program has none
+              lone = Rules::Mixin.lone(parts)
+              return Selection.new(parts.uniq.sort_by(&:to_a), nil) if lone.nil?
+              return none("#{stage.label(lone.file)}:#{lone.line}: the #{lone.what} #{Rules::Mixin::LONE}")
+            end
             added, reason = round(stage, said.list, first)
             if reason
               classes = try && reason.start_with?(NO_RULE) ? Table.around(parts) : []

@@ -1,0 +1,67 @@
+rest: undefined method 'rest' for nil
+sym: :none
+to_s: "none7"
+num: 8
+flo: 3.0
+str: "nil!?"
+ary: 2
+hsh: 1
+yes: 1
+none: true
+or: :none
+and: 4
+add: [1, 2, [3], 4]
+add one: ["a", 1, [], 0]
+plus: [:plus, 1]
+at: [:at, 5]
+shared: :nil_shared
+below: :nil_below
+struct: 6
+closed: :closed
+send: 9
+public_send: 4
+safe: nil
+local: 8
+if: 7
+case: "none"
+array: [7, "nil!"]
+interpolated: "7 [1, 2]"
+direct: 6
+rest: [:rest, [1]]
+sym: undefined method 'sym' for an instance of Thing
+to_s: undefined method 'sym' for an instance of Thing
+num: undefined method 'num' for an instance of Thing
+flo: undefined method 'flo' for an instance of Thing
+str: undefined method 'str' for an instance of Thing
+ary: undefined method 'ary' for an instance of Thing
+hsh: undefined method 'hsh' for an instance of Thing
+yes: undefined method 'yes' for an instance of Thing
+none: undefined method 'none' for an instance of Thing
+or: undefined method 'sym' for an instance of Thing
+and: undefined method 'sym' for an instance of Thing
+add: undefined method 'add' for an instance of Thing
+add one: undefined method 'add' for an instance of Thing
+plus: undefined method '+' for an instance of Thing
+at: undefined method '[]' for an instance of Thing
+shared: :object_shared
+below: :under
+struct: undefined method 'num' for an instance of Pair
+closed: undefined method 'closed' for an instance of Thing
+send: undefined method 'num' for an instance of Thing
+public_send: undefined method 'str' for an instance of Thing
+safe: undefined method 'num' for an instance of Thing
+local: undefined method 'num' for an instance of Thing
+if: "other"
+case: undefined method 'sym' for an instance of Thing
+array: undefined method 'num' for an instance of Thing
+interpolated: undefined method 'num' for an instance of Thing
+direct: undefined method 'num' for an instance of Thing
+[:first, :a]
+[:second, 1.5]
+[:first, 5]
+[:second, "x"]
+[:second, 2]
+point: 8
+point x: undefined method 'x' for nil
+point: undefined method 'num' for an instance of Point
+point x: 4

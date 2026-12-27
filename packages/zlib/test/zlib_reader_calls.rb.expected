@@ -1,0 +1,46 @@
+Zlib::GzipFile::Error: not in gzip format
+Zlib::GzipFile::Error: not in gzip format
+Zlib::GzipFile::Error: not in gzip format
+Zlib::GzipFile::Error: not in gzip format
+Zlib::GzipFile::Error: unsupported compression method 7
+Zlib::GzipFile::Error: multi-part gzip file is not supported
+Zlib::GzipFile::Error: encrypted gzip file is not supported
+Zlib::GzipFile::Error: unknown flags 0x40
+Zlib::GzipFile::Error: unknown flags 0xffffffc0
+"line1\nline2\nline3"
+Zlib::GzipFile::Error: unexpected end of file
+Zlib::GzipFile::Error: unexpected end of file
+NoMethodError: undefined method 'read' for nil
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of nil into String
+"name"
+"a comment"
+"body"
+0
+true
+true
+true
+0
+true
+Zlib::GzipFile::Error: closed gzip stream
+nil
+nil
+nil
+nil
+"l"
+nil
+16
+"tail"
+#<Encoding:BINARY (ASCII-8BIT)>
+nil
+"tail"
+"line1\nline2\nline3\xFF"
+#<Encoding:BINARY (ASCII-8BIT)>
+nil
+["line1\n", "line2\n", "line3", "line1\n", "line2\n", "line3"]
+Zlib::GzipFile::Error: not in gzip format
+Zlib::GzipFile::Error: not in gzip format
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of Float into String
+TypeError: no implicit conversion from nil to integer
+"AxAl"

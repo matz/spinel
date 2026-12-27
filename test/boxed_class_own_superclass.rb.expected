@@ -1,0 +1,12 @@
+4
+Object
+4
+Numeric
+"undefined method 'superclass' for an instance of String"
+"undefined method 'superclass' for module Comparable"
+Object
+"mine"
+[R, Object]
+:pool
+R
+:module

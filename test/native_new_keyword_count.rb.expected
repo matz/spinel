@@ -1,0 +1,11 @@
+9
+3
+3
+"nobody"
+"ann"
+4
+arg arg 5
+5
+no implicit conversion of Hash into String
+ArgumentError
+texttexttexttexttexttexttexttexttexttext

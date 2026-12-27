@@ -1,0 +1,40 @@
+"undefined method 'f' for an instance of K"
+"undefined method 'f' for an instance of K"
+"undefined method 'each_twice' for an instance of K"
+"undefined method 'kw' for an instance of K"
+"undefined method 'h' for an instance of B"
+"undefined method 'mk' for class C"
+:z
+"undefined method 'f' for an instance of K"
+[:hmm, :r, []]
+"undefined method 'e' for module E"
+"undefined method 'e' for an instance of D"
+"undefined method 'e' for an instance of D"
+"undefined method 'f' for an instance of K"
+"undefined method 'l' for an instance of L"
+"undefined method 'l' for an instance of L"
+"undefined method 'e' for module E"
+"undefined method 'e' for an instance of D"
+"private method 'f' called for an instance of K"
+"private method 'f' called for an instance of K"
+"private method 'each_twice' called for an instance of K"
+"private method 'kw' called for an instance of K"
+"private method 'h' called for an instance of B"
+"private method 'mk' called for class C"
+:z
+"private method 'f' called for an instance of K"
+[:hmm, :r, []]
+"private method 'e' called for module E"
+"private method 'e' called for an instance of D"
+"private method 'e' called for an instance of D"
+"private method 'f' called for an instance of K"
+"private method 'l' called for an instance of L"
+"private method 'l' called for an instance of L"
+"private method 'e' called for module E"
+"private method 'e' called for an instance of D"
+:f
+1
+2
+2
+"private method 'f' called for an instance of K"
+:f

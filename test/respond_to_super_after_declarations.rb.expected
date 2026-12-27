@@ -1,0 +1,11 @@
+false
+false
+true
+false
+true
+[:captures, false, true]
+[:pre_match, true, true]
+[:post_match, false, true]
+[:nil?, false, true]
+[:frozen?, false, true]
+[:to_a, true, true]

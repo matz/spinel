@@ -1,0 +1,36 @@
+true
+false
+false
+true
+2
+true
+true
+true
+:base_lt
+[Kid, true, false, false, true, Kid]
+[Grand, true, false, false, true, Kid]
+[Via, true, false, false, true, Kid]
+[Base, :base_lt, :base_ge, :base_eq, false, Symbol]
+:own_lt
+:module_lt
+true
+:top_lt
+:base_lt
+true
+false
+false
+:own_object_lt
+true
+:odd_lt
+private method 'clamp' called for an instance of Hidden
+undefined method '<' for an instance of Shut
+private method '>' called for an instance of Shut
+true
+undefined method '<' for an instance of Shut
+true
+1
+true
+true
+false
+true
+false

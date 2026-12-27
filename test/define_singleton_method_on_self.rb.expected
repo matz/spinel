@@ -1,0 +1,84 @@
+NotImplementedError: spinel: define_singleton_method on the self of an object is not supported
+NotImplementedError: spinel: define_singleton_method on the self of an object is not supported
+NotImplementedError: spinel: define_singleton_method on the self of an object is not supported
+NotImplementedError: spinel: define_singleton_method on the self of an object is not supported
+NotImplementedError: spinel: define_singleton_method on the self of an object is not supported
+5
+NotImplementedError: spinel: define_singleton_method on the self of an object is not supported
+NotImplementedError: spinel: define_singleton_method on the self of an object is not supported
+NotImplementedError: spinel: define_singleton_method on the self of an object is not supported
+NotImplementedError: spinel: define_singleton_method on the self of an object is not supported
+NotImplementedError: spinel: define_singleton_method on the self of an object is not supported
+NotImplementedError: spinel: define_singleton_method on the self of an object is not supported
+:after
+NotImplementedError: spinel: define_singleton_method on the self of an object is not supported
+NotImplementedError: spinel: define_singleton_method on the self of an object is not supported
+NotImplementedError: spinel: define_singleton_method on the self of an object is not supported
+NotImplementedError: spinel: define_singleton_method on the self of an object is not supported
+NotImplementedError: spinel: define_singleton_method on the self of an object is not supported
+NotImplementedError: spinel: define_singleton_method on the self of an object is not supported
+name
+body
+NotImplementedError: spinel: define_singleton_method on the self of an object is not supported
+name
+body
+NotImplementedError: spinel: define_singleton_method on the self of an object is not supported
+name
+body
+NotImplementedError: spinel: define_singleton_method on the self of an object is not supported
+name
+body
+NotImplementedError: spinel: define_singleton_method on the self of an object is not supported
+no implicit conversion of Integer into Proc
+NotImplementedError: spinel: define_singleton_method on the self of an object is not supported
+NotImplementedError: spinel: define_singleton_method on the self of an object is not supported
+name
+body
+frozen
+NotImplementedError: spinel: define_singleton_method on the self of an object is not supported
+can't modify frozen Own: own
+body
+NotImplementedError
+body
+TypeError
+ArgumentError
+body
+TypeError
+body
+NotImplementedError
+ArgumentError
+body
+NotImplementedError
+body
+to_proc
+NotImplementedError
+body
+IOError
+TypeError
+TypeError
+NotImplementedError
+NotImplementedError
+NotImplementedError
+tried to create Proc object without a block
+name
+list 1
+list 2
+none
+tried to create Proc object without a block
+name
+list 1
+list 2
+none
+NotImplementedError
+list 1
+tried to create Proc object without a block
+list 1
+tried to create Proc object without a block
+list 1
+NotImplementedError
+list 1
+TypeError
+list 1
+tried to create Proc object without a block
+tried to create Proc object without a block
+tried to create Proc object without a block

@@ -1,0 +1,26 @@
+true
+false
+true
+false
+true
+true
+:num
+false
+2
+[false, :num]
+false
+"num false"
+[true, nil]
+true
+false
+:Num
+true
+true
+nil
+(1/2)
+(1/2)
+(1/2)
+(1/2)
+Integer
+Rational
+"1/2"

@@ -1,0 +1,49 @@
+0
+"job 1"
+/a+/
+"job a+"
+(1+2i)
+[1, 2]
+2
+2
+2
+5
+"at 5"
+5
+0
+9
+/a/ix
+/a/m
+/b/x
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+TypeError: no implicit conversion of Integer into String
+Integer
+Integer
+Float
+ArgumentError: wrong number of arguments (given 2, expected 0..1)
+NoMethodError: private method 'srand' called for class String
+NoMethodError: undefined method 'new_seed' for class String
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+1
+[1, 2]
+[1, 2]
+[10, 20, 30]
+5
+6
+3
+12
+6
+1
+ThreadError: must be called with a block
+ArgumentError: tried to create Proc object without a block
+[7]
+7
+3
+ArgumentError: wrong number of arguments (given 3, expected 1..2)
+ArgumentError: wrong number of arguments (given 0, expected 1)
+ArgumentError: wrong number of arguments (given 0, expected 1)
+TypeError: not a real
+4
+[1, 2]
+ArgumentError: wrong number of arguments (given 3, expected 1)
+NoMethodError: undefined method 'linear_time?' for class HeldPlain

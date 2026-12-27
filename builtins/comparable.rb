@@ -77,11 +77,13 @@ module Comparable
     if c1.nil?
       raise ArgumentError, "comparison of #{self.class} with #{__cmp_repr(min)} failed"
     end
+    # (the upper bound is not looked at where the lower one fails)
+    return false if c1 < 0
     c2 = self <=> max
     if c2.nil?
       raise ArgumentError, "comparison of #{self.class} with #{__cmp_repr(max)} failed"
     end
-    c1 >= 0 && c2 <= 0
+    c2 <= 0
   end
 
   def clamp(lo, hi)

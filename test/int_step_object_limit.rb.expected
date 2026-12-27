@@ -1,0 +1,6 @@
+#<ArgumentError: comparison of Integer with N failed>
+#<ArgumentError: comparison of Integer with N failed>
+#<ArgumentError: comparison of Integer with N failed>
+#<TypeError: can't convert N into Float>
+[1, 2]
+[1, 2, 3]

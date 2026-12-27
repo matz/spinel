@@ -1,0 +1,19 @@
+spinel: a module mixed into Regexp that overrides Regexp#frozen? is not supported
+spinel: a module mixed into Regexp that overrides Regexp#class is not supported
+spinel: a module mixed into Regexp that overrides Regexp#frozen? is not supported
+"F"
+spinel: a module mixed into Regexp that overrides Regexp#respond_to? is not supported
+[true, Integer, true]
+arg
+spinel: a module mixed into Regexp that overrides Regexp#respond_to? is not supported
+arg
+true
+true
+spinel: a module mixed into Regexp that overrides Regexp#class is not supported
+first
+second
+block
+spinel: a module mixed into Regexp that overrides Regexp#respond_to? is not supported
+third
+block
+spinel: a module mixed into Regexp that overrides Regexp#respond_to? is not supported

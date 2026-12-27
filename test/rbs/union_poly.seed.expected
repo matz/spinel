@@ -1,4 +1,4 @@
 class Unions
 meth two poly poly
-meth three - poly
-meth with_nil - poly
+meth three -void poly
+meth with_nil -void poly

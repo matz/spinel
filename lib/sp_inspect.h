@@ -184,6 +184,15 @@ static inline void sp_poly_recur_drop_kind(int kind) {
    same pair met again inside it -- its builtin fallback before the def --
    compares as the builtin, while another pair still asks the method */
 #define SP_POLY_RECUR_BCMP_PAIR   16
+/* two Structs or Datas that Fluxpinel's walker compares (fluxpinel/src/struct.c):
+   sp_poly_eq_deep pushes its own frame for the pair before it sends ==, so
+   the walker's is another kind */
+#define SP_POLY_RECUR_REC_EQ      17
+/* two Structs or Datas that super in their class's own == compares: the
+   frame of the call to that == is of the same pair, so this is another kind */
+#define SP_POLY_RECUR_SUPER_EQ    18
+/* and in its own eql?: an eql? asked inside an == of the pair is a walk of its own */
+#define SP_POLY_RECUR_SUPER_EQL   19
 static inline const void *sp_bhook_cls_key(int cls_id) {
   return (const void *)(uintptr_t)((unsigned)cls_id << 4);
 }

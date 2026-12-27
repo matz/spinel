@@ -1,0 +1,31 @@
+[:puts, [], 1]
+[:puts, [1, 2], 0]
+[:puts, [], nil]
+[:print, 3, 6]
+[:warn, ["w"], true]
+[:warn, ["w"], false]
+[:format, "s", 2, 3]
+6
+5
+[:raise, [1], true]
+[:puts, [], :held]
+[:puts, [], nil]
+[:puts, [], :lambda]
+[7]
+[:sub, [:puts, [], 1]]
+[:sub, [:puts, [1, 2], 1]]
+[:sub, [:puts, [], nil]]
+[:print, 3, 6]
+[:warn, ["w"], true]
+[:warn, ["w"], false]
+[:format, "s", 2, 3]
+6
+5
+[:raise, [1], true]
+[:sub, [:puts, [], :held]]
+[:sub, [:puts, [], nil]]
+[:sub, [:puts, [], :lambda]]
+[7]
+to the stream
+Kernel's
+[2]

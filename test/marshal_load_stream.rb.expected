@@ -1,0 +1,25 @@
+true
+5
+"rest"
+7
+true
+[1, 2]
+:two
+true
+#<EOFError: end of file reached>
+[EOFError, "end of file reached"]
+[EOFError, "end of file reached"]
+[EOFError, "end of file reached"]
+[EOFError, "end of file reached"]
+[EOFError, "end of file reached"]
+[ArgumentError, "marshal data too short"]
+[ArgumentError, "marshal data too short"]
+[EOFError, "end of file reached"]
+[ArgumentError, "marshal data too short"]
+[ArgumentError, "marshal data too short"]
+/ab+c/i
+true
+[/a/, /é/x, /a/, "end"]
+9
+[ArgumentError, "marshal data too short"]
+[EOFError, "end of file reached"]

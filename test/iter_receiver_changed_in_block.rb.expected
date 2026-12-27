@@ -1,0 +1,18 @@
+[0, 1, 2, 3]
+["a", "b", "c", "z"]
+[0.5, 1.0, 3.0]
+[2, 3]
+[3, 1]
+[9, 4, 2]
+#<RuntimeError: string modified>
+"aaab"
+#<RuntimeError: string modified>
+"3X3"
+"aBc"
+"abcq"
+"qNwN"
+2
+[1]
+[9, 3]
+[1, 2, 3]
+[1, 3]

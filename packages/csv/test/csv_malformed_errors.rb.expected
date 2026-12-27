@@ -1,0 +1,30 @@
+"a,\"b": CSV::MalformedCSVError: Unclosed quoted field in line 1. 1 1
+"a,\"b": CSV::MalformedCSVError: Unclosed quoted field in line 1. 1 1
+"a\nb,\"c\nd\ne": CSV::MalformedCSVError: Unclosed quoted field in line 2. 2 2
+"a\nb,\"c\nd\ne": CSV::MalformedCSVError: Unclosed quoted field in line 2. 2 2
+"\"a\nb\",c\nd,e\"f\n": CSV::MalformedCSVError: Illegal quoting in line 2. 2 2
+"\"a\nb\",c\nd,e\"f\n": CSV::MalformedCSVError: Illegal quoting in line 2. 2 2
+"a\n\n\nb\"c\n": CSV::MalformedCSVError: Illegal quoting in line 4. 4 4
+"a\n\n\nb\"c\n": CSV::MalformedCSVError: Illegal quoting in line 2. 2 2
+"\"a\nb\"x,c\n": CSV::MalformedCSVError: Any value after quoted field isn't allowed in line 1. 1 1
+"\"a\nb\"x,c\n": CSV::MalformedCSVError: Any value after quoted field isn't allowed in line 1. 1 1
+"a\nb,\"c\"d": CSV::MalformedCSVError: Any value after quoted field isn't allowed in line 2. 2 2
+"a\nb,\"c\"d": CSV::MalformedCSVError: Any value after quoted field isn't allowed in line 2. 2 2
+"x\n\xFF,a\n": CSV::InvalidEncodingError: Invalid byte sequence in UTF-8 in line 2. 2 2
+"x\n\xFF,a\n": CSV::InvalidEncodingError: Invalid byte sequence in UTF-8 in line 2. 2 2
+"\"\xFF\"\n": CSV::InvalidEncodingError: Invalid byte sequence in UTF-8 in line 1. 1 1
+"\"\xFF\"\n": CSV::InvalidEncodingError: Invalid byte sequence in UTF-8 in line 1. 1 1
+"ok,\xFF": CSV::InvalidEncodingError: Invalid byte sequence in UTF-8 in line 1. 1 1
+"ok,\xFF": CSV::InvalidEncodingError: Invalid byte sequence in UTF-8 in line 1. 1 1
+"\"a\"\"b": CSV::MalformedCSVError: Unclosed quoted field in line 1. 1 1
+"\"a\"\"b": CSV::MalformedCSVError: Unclosed quoted field in line 1. 1 1
+line: CSV::MalformedCSVError: Unclosed quoted field in line 1. 1 1
+new: CSV::MalformedCSVError: Unclosed quoted field in line 2. 2 2
+#<Encoding:UTF-8>
+true
+file: CSV::MalformedCSVError: Unclosed quoted field in line 6. 6 6
+"Unclosed quoted field in line 6."
+nil: Cannot parse nil as CSV
+nil line: Cannot parse nil as CSV
+nil new: Cannot parse nil as CSV
+[["\xFF", "a"]]

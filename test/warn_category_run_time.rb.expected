@@ -1,0 +1,69 @@
+""
+"on\n"
+"none\n"
+"string\n"
+ArgumentError: unknown category: nope
+TypeError: no implicit conversion of Integer into Symbol
+ArgumentError: string contains null byte
+TypeError: no implicit conversion of true into Symbol
+TypeError: no implicit conversion of Array into Symbol
+"turned on\n"
+"warning: a\nb\n"
+"nil literal\n"
+"string literal\n"
+"from a hash\n"
+""
+""
+msg a
+msg b
+cat
+"a\nb\n"
+msg a
+msg b
+cat
+unknown category: nope
+msg a
+msg b
+cat
+no implicit conversion of Integer into Symbol
+msg a
+msg b
+cat
+"a\nb\n"
+msg typed
+unknown category: nope
+msg up
+msg two
+cat
+unknown category: nope
+msg s
+msg t
+msg u
+cat
+"s\nt\nu\n"
+msg m
+in block
+in block
+"m\n"
+cat
+""
+cat
+""
+"old\ntail\n"
+"new\ntail\n"
+""
+string contains null byte
+msg literal nul
+string contains null byte
+msg a
+cat
+later
+no implicit conversion of Integer into Symbol
+"last nil\n"
+""
+"not foo\n"
+msg to stdout
+cat
+to stdout
+x
+y

@@ -1,7 +1,7 @@
 # spinel: gc-stress
 # Block-form uniq / uniq! deduplicates keys by hash/eql? (via sp_EqlSet),
-# matching CRuby: 1 and 1.0 are distinct, -0.0 and 0.0 match, NaN does not
-# match itself, custom hash/eql? is honored over ==, and tables grow cleanly
+# matching CRuby: 1 and 1.0 are distinct, -0.0 and 0.0 match, a NaN held
+# twice is one, custom hash/eql? is honored over ==, and tables grow cleanly
 # past the inline slot count under GC stress.
 
 def box(x)
@@ -19,9 +19,10 @@ b = [1, 1.0]
 p box(b).uniq! { |x| x }
 p b
 
-# -0.0 vs 0.0 and distinct NaN values
+# -0.0 vs 0.0 and one NaN held twice
+nan = 0.0 / 0.0
 p [-0.0, 0.0].uniq { |x| x }.length
-p [0.0 / 0.0, 0.0 / 0.0].uniq { |x| x }.length
+p [nan, nan].uniq { |x| x }.length
 
 # Nested array keys distinguish 1 and 1.0 by eql?
 p [[1, 2], [1, 2.0], [1, 2]].uniq { |x| x }

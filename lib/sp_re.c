@@ -58,13 +58,15 @@ const char *sp_re_startup_err = NULL;
 /* Stop-the-world support: push this worker's live match-register strings onto its
    GC root stack so a collector marks them while the worker is parked at a
    safepoint (the registers are per-worker TLS, so the collector's own globals
-   hook does not reach another worker's copy). Push the collectible register
-   views with marker 0xfe or 0xfa. The
+   hook does not reach another worker's copy). Each register goes in as a
+   string slot (tag 2), so the collector marks it as that hook marks its own
+   (sp_mark_string): a heap string, and also the payload of a frozen String,
+   which keeps its handle alive. The
    caller snapshots the root stack right after and then restores its depth, so
    these entries live only inside the published snapshot. */
 void sp_re_push_match_roots(void) {
 #define SP_RE_PUSH_LIVE(addr) do { const char *_s = *(addr); \
-    if (_s && ((unsigned char)_s[-1] | 0x04) == SP_STR_MARKER_HEAP) _sp_gc_root_push((void **)(addr)); } while (0)
+    if (_s) _sp_gc_root_push((void **)((uintptr_t)(addr) | (uintptr_t)2)); } while (0)
   SP_RE_PUSH_LIVE(&sp_re_last_str);
   for (int i = 0; i < 10; i++) SP_RE_PUSH_LIVE(&sp_re_captures[i]);
   if (sp_re_hi_set) for (int i = 0; i < sp_re_hi_cap; i++) SP_RE_PUSH_LIVE(&sp_re_captures_hi[i]);

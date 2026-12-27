@@ -93,6 +93,8 @@ int ll_frame_def(const NodeTable *nt, const int *parent, int node);   /* the def
 /* (borrowed: an edit that changes the table's version or count, followed by
    another ask, frees it; see analyze_util.c) */
 const int *comp_parent_map(Compiler *c);
+int header_becomes_raise(Compiler *c, int id, const char *cls, const char *msg);   /* analyze_scope.c: a class or module header made the raise of cls with msg */
+int desugar_superclass_races(Compiler *c);
 /* Is DefNode d a module mixin hook the load walk splices into each mixing
    class (lr_fire_mixin): `def self.included/extended/prepended` in a module
    body, or `def included/...` in its `class << self` (analyze_desugar.c) */

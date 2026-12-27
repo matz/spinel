@@ -2303,6 +2303,32 @@ void mark_ie_rebindable_literals(Compiler *c);
    after mark_ie_rebindable_literals: the block literals such a call hands a method_missing that takes a block,
    which it may keep and another instance_exec run, are rebindable as one handed a method of the name's is */
 void ie_rself_mark_mm_literals(Compiler *c);
+/* Compact growable per-node bitset for single-pass transient marks (avoids
+   allocating SpNode.i entries and bumping NodeTable.edits). */
+typedef struct { uint64_t *w; int nwords; } SpBitset;
+static inline int sp_bits_test(const SpBitset *b, int id) {
+  if (id < 0) return 0;
+  int wi = (int)((unsigned)id >> 6);
+  return wi < b->nwords && ((b->w[wi] >> ((unsigned)id & 63u)) & 1ull) != 0;
+}
+static inline void sp_bits_set(SpBitset *b, int id) {
+  if (id < 0) return;
+  int wi = (int)((unsigned)id >> 6);
+  if (wi >= b->nwords) {
+    int nw = b->nwords ? b->nwords * 2 : 16;
+    while (nw <= wi) nw *= 2;
+    b->w = (uint64_t *)sp_xrealloc(b->w, sizeof(uint64_t) * (size_t)nw);
+    memset(b->w + b->nwords, 0, sizeof(uint64_t) * (size_t)(nw - b->nwords));
+    b->nwords = nw;
+  }
+  b->w[wi] |= 1ull << ((unsigned)id & 63u);
+}
+static inline void sp_bits_free(SpBitset *b) {
+  free(b->w);
+  b->w = NULL;
+  b->nwords = 0;
+}
+
 extern int g_fixpoint_total_rounds;
 int register_ie_block_ivars(Compiler *c);
 #endif

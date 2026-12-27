@@ -195,6 +195,15 @@ static char *fx_read_file(const char *path, size_t *len) {
 #endif
   FILE *fp = fopen(path, "rb");
   if (!fp) return NULL;
+  /* a directory opens on Linux, and its ftell is 0 on some file systems:
+     it read as an empty file, and load(".") ran nothing in the place of
+     CRuby's LoadError */
+  struct stat st;
+  if (!fstat(fileno(fp), &st) && S_ISDIR(st.st_mode)) {
+    fclose(fp);
+    errno = EISDIR;
+    return NULL;
+  }
   fseek(fp, 0, SEEK_END);
   long n = ftell(fp);
   fseek(fp, 0, SEEK_SET);

@@ -521,7 +521,7 @@ static void fx_run_main(void) {
     buf = fx_read_stream(stdin, &len);
   } else {
     buf = fx_read_file(L.path, &len);
-    if (!buf) fx_opt_fail("No such file or directory -- ", L.path, "LoadError");
+    if (!buf) fx_opt_fail(errno == EISDIR ? "Is a directory -- " : "No such file or directory -- ", L.path, "LoadError");
     char *r = realpath(L.path, NULL);
     if (r) real = r;
     file = 1;

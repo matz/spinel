@@ -18901,8 +18901,20 @@ static void emit_toplevel_ivar_get_by_name(Compiler *c, const char *syv, const c
 void emit_ivar_reflect_answer(Compiler *c, int id, const char *ivn, Buf *b) {
   Repr rp = repr_of(c, id);
   if (rp.kind != RK_BOXED && rp.kind != RK_NONE) {
-    if (ty_is_int_or_float(rp.as_ty)) emit_unbox_nilable_text(c, rp.as_ty, ivn, b);
-    else emit_unbox_text(c, rp.as_ty, ivn, b);
+    TyKind res = rp.as_ty;
+    if (ty_is_int_or_float(res)) emit_unbox_nilable_text(c, res, ivn, b);
+    else emit_unbox_text(c, res, ivn, b);
+    buf_puts(b, "; })");
+  }
+  else buf_printf(b, "%s; })", ivn);
+}
+
+static void emit_ivar_set_answer(Compiler *c, int id, const char *ivn, Buf *b) {
+  Repr rp = repr_of(c, id);
+  if (rp.kind != RK_BOXED && rp.kind != RK_NONE) {
+    TyKind res = rp.as_ty;
+    if (oint_kind(res)) { oint_open(c, id, res, b); buf_printf(b, "%s(%s)", oint_unbox(res), ivn); oint_close(c, id, b); }
+    else emit_unbox_text(c, res, ivn, b);
     buf_puts(b, "; })");
   }
   else buf_printf(b, "%s; })", ivn);
@@ -19231,533 +19243,474 @@ static int ivar_defined_boxed_here(Compiler *c, int id, TyKind t, const char *na
   return cplan_core_method(c, id, core, name) < 0 &&
          (t != TY_IO || cplan_core_method(c, id, CORE_FILE, name) < 0);
 }
-static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt, int *out) {
-  /* an exception class of the program's that defines the method answers it */
-  if (rt == TY_EXCEPTION && exc_class_defines(c, id, name)) return 0;
-  /* a literal name that is no instance variable name (`"bad"`, `:@1`):
-     CRuby's NameError on any receiver, after the receiver and the other
-     arguments are evaluated. Falling through reached no arm, and the call
-     raised NoMethodError. */
-  int ivd_boxed = ivar_defined_boxed_here(c, id, rt, name);
-  if (recv >= 0 && (rt == TY_POLY || rt == TY_EXCEPTION || ivd_boxed) && nt_ref(nt, id, "block") < 0 &&
-      ((sp_streq(name, "instance_variable_get") && argc == 1) ||
-       (sp_streq(name, "instance_variable_set") && argc == 2) ||
-       (sp_streq(name, "instance_variable_defined?") && argc == 1)) &&
-      (nt_kind(nt, argv[0]) == NK_SymbolNode || nt_kind(nt, argv[0]) == NK_StringNode) &&
-      poly_ivar_builtin_arm(c, id, name)) {
-    const char *sym = nt_str(nt, argv[0], nt_kind(nt, argv[0]) == NK_SymbolNode ? "value" : "content");
-    if (!ivar_name_ok(sym)) {
-      emit_ivar_name_error_call(c, id, recv, argv, argc, sym, b);
-      *out = 1; return 1;
-    }
-  }
-  /* instance_variable_get with a computed name on a POLY receiver: the
-     class dispatch of the literal form below, each arm reading by name */
-  if (recv >= 0 && (rt == TY_POLY || rt == TY_EXCEPTION) && sp_streq(name, "instance_variable_get") &&
-      argc == 1 && nt_ref(nt, id, "block") < 0 &&
-      nt_kind(nt, argv[0]) != NK_SymbolNode && nt_kind(nt, argv[0]) != NK_StringNode &&
-      !poly_class_defines(c, name)) {
-    int tv = ++g_tmp;
-    char syv[24], ivn[24];
-    buf_puts(b, "({ "); tv = hold_operand(c, recv, TY_POLY, rt == TY_EXCEPTION, tv, 1, " ", b);
-    snprintf(syv, sizeof syv, "_sy%d", tv);
-    snprintf(ivn, sizeof ivn, "_ivg%d", tv);
-    buf_printf(b, "sp_sym %s = ", syv); emit_ivar_name_sym(c, argv[0], b); buf_puts(b, "; ");
-    emit_ivar_name_check(syv, b);
-    buf_printf(b, "sp_RbVal %s = sp_box_nil(); if (_t%d.tag == SP_TAG_OBJ) switch (", ivn, tv);
-    emit_ivar_switch_key(c, tv, b);
-    buf_puts(b, ") {");
-    for (int k = 0; k < c->nclasses; k++) {
-      if (!c->classes[k].instantiated) continue;
-      char objp[200]; snprintf(objp, sizeof objp, "((sp_%s *)_t%d.v.p)->", c->classes[k].c_name, tv);
-      char bxv[24]; snprintf(bxv, sizeof bxv, "_t%d", tv);
-      buf_printf(b, " case %d: ", k);
-      emit_ivar_get_by_name(c, k, objp, syv, ivn, bxv, b);
-      buf_puts(b, " break;");
-    }
-    buf_puts(b, " case SP_BUILTIN_OBJECT: ");
-    /* main's ordinary ivars live in the same statics its top-level reads use */
-    if (c->toplevel_class >= 0) {
-      char objv[24]; snprintf(objv, sizeof objv, "_t%d", tv);
-      buf_printf(b, "if (_t%d.v.p == sp_main_obj) ", tv);
-      emit_toplevel_ivar_get_by_name(c, syv, ivn, objv, b);
-      buf_puts(b, " else ");
-    }
-    buf_printf(b, "%s = sp_Object_ivar_get((sp_Object *)_t%d.v.p, %s); break;", ivn, tv, syv);
-    char bst[200];
-    snprintf(bst, sizeof bst, "%s = sp_bivar_get(_t%d, %s)", ivn, tv, syv);
-    emit_bivar_arm(c, tv, bst, b);
-    buf_puts(b, " } ");
-    /* a class value: a name some class declares a static slot for reads
-       that slot, as the literal name does (emit_class_ivar_arm), and the
-       other names a reflective write recorded in the map */
-    emit_class_ivar_computed_get(c, tv, syv, bst, b);
-    emit_ivar_reflect_answer(c, id, ivn, b);
-    *out = 1; return 1;
-  }
-  /* instance_variable_set with a computed name on a POLY receiver (#8219) */
-  if (recv >= 0 && (rt == TY_POLY || rt == TY_EXCEPTION) && sp_streq(name, "instance_variable_set") &&
-      argc == 2 && nt_ref(nt, id, "block") < 0 &&
-      nt_kind(nt, argv[0]) != NK_SymbolNode && nt_kind(nt, argv[0]) != NK_StringNode &&
-      !poly_class_defines(c, name)) {
-    emit_poly_ivar_set_computed(c, id, recv, rt, argv, b);
-    *out = 1; return 1;
-  }
-  /* A class value reads, writes and asks the same static ivar slots as the
-     boxed class arm, and the runtime's map for a class whose slot is
-     another's (emit_class_ivar_arm). A set needs the map, which a
-     reflective set on a receiver other than self turns on
-     (desugar_builtin_ivars), and answers the value; defined? answers a
-     bool. */
-  int civ_set = is_ivar_set_name(name), civ_has = sp_streq(name, "instance_variable_defined?");
-  if (recv >= 0 && rt == TY_CLASS && (civ_set || civ_has) && argc == (civ_set ? 2 : 1) && nt_ref(nt, id, "block") < 0 &&
-      (civ_set ? c->bivar_table : c->bivar_table || civ_has_flags(c, nt_kind(nt, argv[0]) == NK_SymbolNode ? nt_str(nt, argv[0], "value") : nt_str(nt, argv[0], "content"))) &&
-      !civ_class_call_overridden(c, id, recv, name) &&
-      (nt_kind(nt, argv[0]) == NK_SymbolNode || nt_kind(nt, argv[0]) == NK_StringNode)) {
-    const char *sym = nt_str(nt, argv[0], nt_kind(nt, argv[0]) == NK_SymbolNode ? "value" : "content");
-    /* a name that is no instance variable name (`:"@a-b"`): CRuby's
-       NameError, after the receiver and the value run, as on a boxed
-       receiver */
-    if (sym && sym[0] == '@' && !ivar_name_ok(sym)) {
-      emit_ivar_name_error_call(c, id, recv, argv, argc, sym, b);
-      *out = 1; return 1;
-    }
-    if (sym && sym[0] == '@') {
-      int tv = ++g_tmp;
-      buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, recv, b);
-      if (civ_set) {
-        buf_printf(b, "; sp_RbVal _ivs%d = ", tv); emit_boxed(c, argv[1], b);
-        char bst[320];
-        snprintf(bst, sizeof bst, "sp_bivar_set(_t%d, sp_sym_intern(\"%s\"), _ivs%d)", tv, sym, tv);
-        buf_puts(b, "; ");
-        emit_ivar_set_id(c, id, b);
-        buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) sp_ivar_frozen_check(_t%d); ", tv, tv);
-        emit_class_ivar_arm(c, tv, sym, 's', bst, 0, b);
-        char ivn[24]; snprintf(ivn, sizeof ivn, "_ivs%d", tv);
-        Repr rp = repr_of(c, id);
-        if (rp.kind != RK_BOXED && rp.kind != RK_NONE) {
-          TyKind res = rp.as_ty;
-          if (oint_kind(res)) { oint_open(c, id, res, b); buf_printf(b, "%s(%s)", oint_unbox(res), ivn); oint_close(c, id, b); }
-          else emit_unbox_text(c, res, ivn, b);
-        }
-        else buf_puts(b, ivn);
-      }
-      else {
-        buf_printf(b, "; sp_bool _ivd%d = FALSE; ", tv);
-        char dex[300];
-        snprintf(dex, sizeof dex, "sp_bivar_defined(_t%d, sp_sym_intern(\"%s\"))", tv, sym);
-        emit_class_ivar_arm(c, tv, sym, 'd', dex, 0, b);
-        buf_printf(b, "_ivd%d", tv);
-      }
-      buf_puts(b, "; })");
-      *out = 1; return 1;
-    }
-  }
-  /* A class value reads the same static ivar slots as the boxed class arm. */
-  if (recv >= 0 && rt == TY_CLASS && is_ivar_access(name) && !is_ivar_set_name(name) &&
-      argc == 1 && nt_ref(nt, id, "block") < 0 &&
-      !civ_class_call_overridden(c, id, recv, name) &&
-      (nt_kind(nt, argv[0]) == NK_SymbolNode || nt_kind(nt, argv[0]) == NK_StringNode)) {
-    const char *sym = nt_str(nt, argv[0], nt_kind(nt, argv[0]) == NK_SymbolNode ? "value" : "content");
-    if (sym && sym[0] == '@') {
-      int tv = ++g_tmp;
-      buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, recv, b);
-      buf_printf(b, "; sp_RbVal _ivg%d = sp_box_nil(); ", tv);
-      char dflt[320];
-      snprintf(dflt, sizeof dflt, "_ivg%d = sp_bivar_get(_t%d, sp_sym_intern(\"%s\"))", tv, tv, sym);
-      emit_class_ivar_arm(c, tv, sym, 'g', dflt, 0, b);
-      char val[24]; snprintf(val, sizeof val, "_ivg%d", tv);
-      Repr rp = repr_of(c, id);
-      if (rp.kind != RK_BOXED && rp.kind != RK_NONE) {
-        if (ty_is_int_or_float(rp.as_ty)) emit_unbox_nilable_text(c, rp.as_ty, val, b);
-        else emit_unbox_text(c, rp.as_ty, val, b);
-      }
-      else buf_puts(b, val);
-      buf_puts(b, "; })");
-      *out = 1; return 1;
-    }
-  }
-  /* remove_instance_variable(:@x) on a POLY receiver (emit_poly_ivar_remove) */
-  if (recv >= 0 && (rt == TY_POLY || rt == TY_EXCEPTION) && is_ivar_remove_name(name) && argc == 1 &&
-      nt_ref(nt, id, "block") < 0 && nt_type(nt, argv[0]) && poly_ivar_builtin_arm(c, id, name) &&
-      (nt_kind(nt, argv[0]) == NK_SymbolNode || nt_kind(nt, argv[0]) == NK_StringNode)) {
-    const char *sym = nt_kind(nt, argv[0]) == NK_SymbolNode ? nt_str(nt, argv[0], "value") : nt_str(nt, argv[0], "content");
-    /* a name that is no instance variable name: CRuby's NameError, after the receiver runs */
-    if (sym && !ivar_name_ok(sym)) {
-      emit_ivar_name_error_call(c, id, recv, argv, argc, sym, b);
-      *out = 1; return 1;
-    }
-    if (sym) { emit_poly_ivar_remove(c, id, recv, rt, sym, b); *out = 1; return 1; }
-  }
-  if (recv >= 0 && (rt == TY_POLY || rt == TY_EXCEPTION) && is_ivar_remove_name(name) && argc == 1 &&
-      nt_ref(nt, id, "block") < 0 && nt_kind(nt, argv[0]) != NK_SymbolNode && nt_kind(nt, argv[0]) != NK_StringNode &&
-      nt_kind(nt, argv[0]) != NK_SplatNode &&
-      /* (where no method of the program's has the name, no class is asked: each ask walks them) */
-      (!an_user_defines_method(c, name) || (!poly_class_defines(c, name) && poly_ivar_builtin_arm(c, id, name)))) {
-    emit_poly_ivar_remove_computed(c, id, recv, rt, argv[0], b);
-    *out = 1; return 1;
-  }
-  /* instance_variable_set(:@x, v) on a POLY receiver with a literal name: the
-     write twin of the dispatch below. The value is evaluated once, then
-     stored into whichever instantiated class the receiver is, converted to
-     that class's slot type; a class without the slot takes no write (the
-     inference registered the value's type on every class that has one). The
-     call answers the value. */
-  if (recv >= 0 && (rt == TY_POLY || rt == TY_EXCEPTION) && sp_streq(name, "instance_variable_set") &&
-      argc == 2 && nt_ref(nt, id, "block") < 0 && nt_type(nt, argv[0]) && poly_ivar_builtin_arm(c, id, name) &&
-      (nt_kind(nt, argv[0]) == NK_SymbolNode || nt_kind(nt, argv[0]) == NK_StringNode)) {
-    NodeKind a0k = nt_kind(nt, argv[0]);
-    const char *sym = a0k == NK_SymbolNode
-                        ? nt_str(nt, argv[0], "value") : nt_str(nt, argv[0], "content");
-    if (sym && sym[0] == '@') {
-      /* a Struct member's name: the ivar is beside the member, in the
-         object's table, which inference gave the class (infer_ivar_types) */
-      for (int k = 0; k < c->nclasses; k++) {
-        ClassInfo *sk = &c->classes[k];
-        HolderRef mh;
-        int miv = sk->instantiated && sk->is_struct && !sk->is_data &&
-                  holder_ivar_slot(c, k, sym, IVS_INST, &mh) ? mh.idx : -1;
-        if (miv >= 0 && miv < sk->nmembers && !sk->computed_ivar_set && poly_ivar_set_reaches(c, id, k))
-          unsupported(c, id, "instance_variable_set to an ivar absent from the fixed object layout");
-      }
-      /* a nil into an exception class's Integer or Float slot, which keeps
-         no nil of its own */
-      if (rt == TY_EXCEPTION && (nt_kind(nt, argv[1]) == NK_NilNode || repr_as_ty(c, argv[1]) == TY_NIL ||
-                                 nullable_int_value(c, argv[1]))) {
-        for (int k = 0; k < c->nclasses; k++) {
-          HolderRef eh;
-          int eiv = class_is_exc_subclass(c, k) && holder_ivar_named(c, k, sym, IVS_INST, &eh) ? eh.idx : -1;
-          if (eiv >= 0 && oint_kind(eh.r.as_ty) && eh.r.kind != RK_OPT)
-            unsupported(c, id, "instance_variable_set of a value that may be nil into an exception's Integer or Float ivar");
-        }
-      }
-      Repr rp = repr_of(c, id);
-      TyKind res = rp.as_ty;
-      int tv = ++g_tmp;
-      buf_puts(b, "({ "); tv = hold_operand(c, recv, TY_POLY, rt == TY_EXCEPTION, tv, 1, " ", b);
-      buf_printf(b, "sp_RbVal _ivs%d = ", tv);
-      emit_boxed(c, argv[1], b);
-      buf_puts(b, "; ");
-      emit_ivar_set_id(c, id, b);
-      buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) sp_ivar_frozen_check(_t%d); ", tv, tv);
-      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ) switch (", tv);
-      emit_ivar_switch_key(c, tv, b);
-      buf_puts(b, ") {");
-      for (int k = 0; k < c->nclasses; k++) {
-        /* a Data instance is frozen: the write raises, as in CRuby */
-        if (c->classes[k].instantiated && c->classes[k].is_data) {
-          buf_printf(b, " case %d: sp_raise_frozen_obj(_t%d, (&(\"\\xff\" \"can't modify frozen %s\")[1])); break;",
-                     k, tv, class_ruby_name(c, k) ? class_ruby_name(c, k) : c->classes[k].name);
-          continue;
-        }
-        if (!c->classes[k].instantiated) continue;
-        /* (a reopened builtin has no struct to write into: its values take the arms below) */
-        if (class_is_builtin_reopen(c, k)) continue;
-        HolderRef h;
-        int iv = holder_ivar_slot(c, k, sym, IVS_INST, &h) ? h.idx : -1;
-        /* a native class has no slot for the ivar. A write rewritten from an instance_exec literal's `@x` that can
-           reach one goes in the object's table: infer_ivar_types marked the class, so its reads, instance_variables
-           and remove_instance_variable use the table too */
-        int native_map = nt_int(nt, id, "ie_ivar", 0) && c->classes[k].is_native_class && c->classes[k].computed_ivar_set;
-        if (cplan_builtin_call(c, id) && !is_builtin_reopen(c->classes[k].name) && !native_map &&
-            (iv < 0 || comp_ty_value_obj(c, ty_object(k))) && poly_ivar_set_reaches(c, id, k))
-          unsupported(c, id, "instance variable write to a receiver without a writable slot");
-        if (native_map) {
-          buf_printf(b, " case %d: sp_bivar_set(_t%d, sp_sym_intern(\"%s\"), _ivs%d); break;", k, tv, sym, tv);
-          continue;
-        }
-        if (comp_ty_value_obj(c, ty_object(k))) continue;   /* by value: no reference to write through */
-        /* a Struct member is no ivar (#2849): one of its name is in the table */
-        if (iv >= 0 && c->classes[k].is_struct && iv < c->classes[k].nmembers) {
-          if (c->classes[k].computed_ivar_set)
-            buf_printf(b, " case %d: sp_bivar_set(_t%d, sp_sym_intern(\"%s\"), _ivs%d); break;", k, tv, sym, tv);
-          continue;
-        }
-        if (iv < 0) continue;
-        TyKind t = c->classes[k].ivar_types[iv];
-        char val[48]; snprintf(val, sizeof val, "_ivs%d", tv);
-        buf_printf(b, " case %d: ", k);
-        size_t obn = strlen(c->classes[k].c_name) + 32;
-        char *obj = (char *)sp_xmalloc(obn);
-        snprintf(obj, obn, "((sp_%s *)_t%d.v.p)", c->classes[k].c_name, tv);
-        emit_frozen_obj_guard(c, k, obj, b);
-        if (oint_kind(t) && ivar_has_nilbit(c, k, iv)) {
-          /* the value with its nil into the field and its bit */
-          char objp[96]; snprintf(objp, sizeof objp, "%s->", obj);
-          char otext[80]; snprintf(otext, sizeof otext, "%s(%s)", oint_unbox(t), val);
-          buf_printf(b, "%siv_%s = ", objp, iv_c(sym + 1));
-          emit_ivar_text_nilbit(c, k, iv, objp, otext, b);
-          buf_puts(b, ";");
-        }
-        else {
-          buf_printf(b, "%s->iv_%s = ", obj, iv_c(sym + 1));
-          emit_ivar_slot_value(c, t, val, b);
-          buf_puts(b, ";");
-        }
-        char mk[300];
-        const char *mark = ivar_set_mark(c, k, sym, obj, "->", mk, sizeof mk);
-        if (mark) buf_printf(b, " %s", mark);
-        free(obj);
-        buf_puts(b, " break;");
-      }
-      /* a bare Object keeps its ivars in a table of its own, and main in the statics its top-level reads use */
-      buf_puts(b, " case SP_BUILTIN_OBJECT: ");
-      HolderRef mh;
-      if (holder_ivar_named(c, c->toplevel_class, sym, IVS_CLASS, &mh)) {
-        char val[48]; snprintf(val, sizeof val, "_ivs%d", tv);
-        TyKind mt = c->classes[c->toplevel_class].ivar_types[mh.idx];
-        char mb[320]; const char *mark = civ_set_mark(c, c->toplevel_class, sym, mb, sizeof mb);
-        buf_printf(b, "if (_t%d.v.p == sp_main_obj) { civ_toplevel_%s = ", tv, iv_c(sym + 1));
-        if (civ_is_oint(c, c->toplevel_class, mh.idx)) buf_printf(b, "%s(%s)", oint_unbox(mt), val);
-        else emit_ivar_slot_value(c, mt, val, b);
-        buf_printf(b, ";%s%s } else ", mark ? " " : "", mark ? mark : "");
-      }
-      buf_printf(b, "sp_Object_ivar_set((sp_Object *)_t%d.v.p, sp_sym_intern(\"%s\"), _ivs%d); break;",
-                 tv, sym, tv);
-      /* a builtin value: the runtime's map, or FrozenError (emit_bivar_arm) */
-      SP_NAME(bstn);
-      const char *bst = sp_namef(&bstn, "sp_bivar_set(_t%d, sp_sym_intern(\"%s\"), _ivs%d)", tv, sym, tv);
-      emit_bivar_arm(c, tv, bst, b);
-      /* without the map, a frozen builtin object (a Range) raises too */
-      if (!c->bivar_table) {
-        buf_printf(b, " default: if (_t%d.cls_id < 0 && sp_poly_frozen(_t%d)) { const char *_w%d = "
-                      "sp_str_concat((&(\"\\xff\" \"can't modify frozen \")[1]), sp_poly_class_name(_t%d)); SP_GC_ROOT_STR(_w%d); "
-                      "sp_raise_frozen_obj(_t%d, _w%d); } ", tv, tv, tv, tv, tv, tv, tv);
-        /* (a dup'ed Range takes ivars in CRuby and has nowhere to keep them here: it raises where a read could
-           miss the value, and the write is dropped where the name is never read) */
-        if (an_range_ivar_read(sym))
-          buf_printf(b, "else if (_t%d.cls_id == SP_BUILTIN_RANGE || _t%d.cls_id == SP_BUILTIN_STR_RANGE || "
-                        "_t%d.cls_id == SP_BUILTIN_FLOAT_RANGE || _t%d.cls_id == SP_BUILTIN_TIME_RANGE || "
-                        "_t%d.cls_id == SP_BUILTIN_OBJ_RANGE) sp_raise_cls(\"NotImplementedError\", "
-                        "\"spinel: an instance variable of a dup'ed Range is not modeled\"); ", tv, tv, tv, tv, tv);
-        buf_puts(b, "break;");
-      }
-      buf_puts(b, " } ");
-      emit_class_ivar_arm(c, tv, sym, 's', bst, 1, b);
-      /* an immediate, a String, a Time: FrozenError, or refused when it runs */
-      if (c->bivar_table) buf_printf(b, "else %s; ", bst);
-      /* without the map, a frozen value (an Integer or a Float as Numeric's
-         or Object's self) still raises */
-      else
-        buf_printf(b, "else if (sp_poly_frozen(_t%d)) { const char *_w%d = sp_str_concat((&(\"\\xff\" \"can't modify frozen \")[1]), "
-                      "sp_poly_class_name(_t%d)); SP_GC_ROOT_STR(_w%d); sp_raise_frozen_obj(_t%d, _w%d); } ",
-                   tv, tv, tv, tv, tv, tv);
-      if (rp.kind != RK_BOXED && rp.kind != RK_NONE) {
-        char ivn[24]; snprintf(ivn, sizeof ivn, "_ivs%d", tv);
-        /* a number answers with its nil beside the value: the call is the
-           value written, nil included */
-        if (oint_kind(res)) { oint_open(c, id, res, b); buf_printf(b, "%s(%s)", oint_unbox(res), ivn); oint_close(c, id, b); }
-        else emit_unbox_text(c, res, ivn, b);
-        buf_puts(b, "; })");
-      }
-      else buf_printf(b, "_ivs%d; })", tv);
-      { *out = 1; return 1; }
-    }
-  }
+typedef enum { PIV_NONE, PIV_GET, PIV_SET, PIV_DEFINED, PIV_REMOVE, PIV_LIST } PolyIvarOp;
 
-  /* instance_variable_get(:@x) on a POLY receiver with a literal symbol or
-     string name: dispatch the field read over every instantiated class that
-     has the slot, boxing per the slot's declared type (the poly twin of the
-     concrete lowering; see the matching inference rule in analyze_infer.c).
-     A receiver whose runtime class lacks the slot reads as nil, matching
-     CRuby's unset-ivar behavior; the SP_TAG_OBJ guard keeps a boxed scalar
-     (cls_id 0) from aliasing the user class at index 0 (cf. issue #1576). */
-  if (recv >= 0 && (rt == TY_POLY || rt == TY_EXCEPTION) && sp_streq(name, "instance_variable_get") &&
-      argc == 1 && nt_ref(nt, id, "block") < 0 && nt_type(nt, argv[0]) && poly_ivar_builtin_arm(c, id, name) &&
-      (nt_kind(nt, argv[0]) == NK_SymbolNode || nt_kind(nt, argv[0]) == NK_StringNode)) {
-    NodeKind a0k = nt_kind(nt, argv[0]);
-    const char *sym = a0k == NK_SymbolNode
-                        ? nt_str(nt, argv[0], "value") : nt_str(nt, argv[0], "content");
-    if (sym && sym[0] == '@') {
-      Repr rp = repr_of(c, id);
-      TyKind res = rp.as_ty;
-      int tv = ++g_tmp;
-      buf_printf(b, "({ sp_RbVal _t%d = ", tv);
-      if (rt == TY_EXCEPTION) emit_boxed(c, recv, b); else emit_expr(c, recv, b);
-      buf_printf(b, "; sp_RbVal _ivg%d = sp_box_nil(); if (_t%d.tag == SP_TAG_OBJ) switch (", tv, tv);
-      emit_ivar_switch_key(c, tv, b);
-      buf_puts(b, ") {");
-      for (int k = 0; k < c->nclasses; k++) {
-        if (!c->classes[k].instantiated || class_is_builtin_reopen(c, k)) continue;
-        HolderRef h;
-        int iv = holder_ivar_slot(c, k, sym, IVS_INST, &h) ? h.idx : -1;
-        /* a Struct member is no ivar: it reads nil (#2849) */
-        if (iv < 0 || (c->classes[k].is_struct && iv < c->classes[k].nmembers)) {
-          /* a name the class does not declare, where a computed write may
-             have put it in the object's table (#8219) */
-          if (c->classes[k].computed_ivar_set)
-            buf_printf(b, " case %d: _ivg%d = sp_bivar_get(_t%d, sp_sym_intern(\"%s\")); break;", k, tv, tv, sym);
-          continue;
-        }
-        TyKind t = c->classes[k].ivar_types[iv];
-        char fld[320];
-        snprintf(fld, sizeof fld, "((sp_%s *)_t%d.v.p)->iv_%s", c->classes[k].c_name, tv, iv_c(sym + 1));
-        buf_printf(b, " case %d: _ivg%d = ", k, tv);
-        /* a field with a nil bit boxes as nil where the bit is set */
-        if (oint_kind(t) && ivar_has_nilbit(c, k, iv)) {
-          char objp[200]; snprintf(objp, sizeof objp, "((sp_%s *)_t%d.v.p)->", c->classes[k].c_name, tv);
-          char bit[400]; ivar_nilbit_test(c, k, iv, objp, bit, sizeof bit);
-          buf_printf(b, "(%s ? sp_box_nil() : %s(%s))", bit, t == TY_FLOAT ? "sp_box_float" : "sp_box_int", fld);
-        }
-        else emit_boxed_repr(c, repr_storage(c, t), fld, b);
-        buf_puts(b, "; break;");
-      }
-      buf_puts(b, " case SP_BUILTIN_OBJECT: ");
-      /* main's ordinary ivars live in the same statics its top-level reads use. */
-      int main_ci = c->toplevel_class;
-      HolderRef mh;
-      if (holder_ivar_named(c, main_ci, sym, IVS_CLASS, &mh)) {
-        char slot[300]; snprintf(slot, sizeof slot, "civ_toplevel_%s", iv_c(sym + 1));
-        buf_printf(b, "if (_t%d.v.p == sp_main_obj) _ivg%d = ", tv, tv);
-        /* a static that holds its nil beside the value boxes with it */
-        TyKind mt = mh.r.as_ty;
-        if (civ_is_oint(c, main_ci, mh.idx)) buf_printf(b, "%s(%s)", oint_box(mt), slot);
-        else emit_boxed_repr(c, repr_rendered(c, mt, mh.r.handle), slot, b);
-        buf_puts(b, "; else ");
-      }
-      buf_printf(b, "_ivg%d = sp_Object_ivar_get((sp_Object *)_t%d.v.p, sp_sym_intern(\"%s\")); break;", tv, tv, sym);
-      SP_NAME(bstn);
-      const char *bst = sp_namef(&bstn, "_ivg%d = sp_bivar_get(_t%d, sp_sym_intern(\"%s\"))", tv, tv, sym);
-      emit_bivar_arm(c, tv, bst, b);
-      buf_puts(b, " } ");
-      emit_class_ivar_arm(c, tv, sym, 'g', bst, 1, b);
-      if (rp.kind != RK_BOXED && rp.kind != RK_NONE) {
-        /* a receiver whose class lacks the slot answers nil: an Integer or
-           Float answer takes it as its nil flag */
-        char ivn[24]; snprintf(ivn, sizeof ivn, "_ivg%d", tv);
-        if (ty_is_int_or_float(res)) emit_unbox_nilable_text(c, res, ivn, b);
-        else emit_unbox_text(c, res, ivn, b);
-        buf_puts(b, "; })");
-      }
-      else buf_printf(b, "_ivg%d; })", tv);
-      { *out = 1; return 1; }
-    }
-  }
+static PolyIvarOp poly_ivar_op_find(const char *nm) {
+  static const struct { const char *name; PolyIvarOp op; } tbl[] = {
+    { "instance_variable_get",      PIV_GET     },
+    { "instance_variable_set",      PIV_SET     },
+    { "instance_variable_defined?", PIV_DEFINED },
+    { "remove_instance_variable",   PIV_REMOVE  },
+    { "instance_variables",         PIV_LIST    },
+  };
+  for (size_t i = 0; i < sizeof tbl / sizeof tbl[0]; i++)
+    if (sp_streq(nm, tbl[i].name)) return tbl[i].op;
+  return PIV_NONE;
+}
 
-  /* instance_variable_defined?(:@x) and instance_variables on a POLY
-     receiver: each instantiated class answers from its layout (as the typed
-     forms do), a bare Object from its own table (sp_Object_ivar_defined,
-     sp_Object_ivars), anything else has none. */
-  if (recv >= 0 && (rt == TY_POLY || rt == TY_EXCEPTION || ivd_boxed) && sp_streq(name, "instance_variable_defined?") && argc == 1 &&
-      nt_ref(nt, id, "block") < 0 && nt_type(nt, argv[0]) && poly_ivar_builtin_arm(c, id, name) &&
-      (nt_kind(nt, argv[0]) == NK_SymbolNode || nt_kind(nt, argv[0]) == NK_StringNode)) {
-    const char *sym = nt_kind(nt, argv[0]) == NK_SymbolNode
-                        ? nt_str(nt, argv[0], "value") : nt_str(nt, argv[0], "content");
-    if (sym && sym[0] == '@') {
-      int tv = ++g_tmp;
-      buf_printf(b, "({ sp_RbVal _t%d = ", tv);
-      if (rt != TY_POLY) emit_boxed(c, recv, b); else emit_expr(c, recv, b);
-      buf_printf(b, "; sp_bool _ivd%d = FALSE; if (_t%d.tag == SP_TAG_OBJ) switch (", tv, tv);
-      emit_ivar_switch_key(c, tv, b);
-      buf_puts(b, ") {");
-      for (int k = 0; k < c->nclasses; k++) {
-        if (!c->classes[k].instantiated) continue;
-        HolderRef h;
-        int iv = holder_ivar_slot(c, k, sym, IVS_INST, &h) ? h.idx : -1;
-        if (iv < 0 || (c->classes[k].is_struct && iv < c->classes[k].nmembers)) {
-          /* a computed instance_variable_set's table (#8219) */
-          if (c->classes[k].computed_ivar_set)
-            buf_printf(b, " case %d: _ivd%d = sp_bivar_defined_p(_t%d.v.p, sp_sym_intern(\"%s\")); break;", k, tv, tv, sym);
-          continue;
-        }
-        if (cplan_builtin_call(c, id) && ivar_set_kind(c, k, sym) == 2)
-          unsupported(c, id, "defined? of an instance variable with untracked presence on a boxed receiver");
-        char ex[200], tb[300];
-        snprintf(ex, sizeof ex, "((sp_%s *)_t%d.v.p)->iv_%s", c->classes[k].c_name, tv, iv_c(sym + 1));
-        const char *set = ivar_set_test(c, k, sym, ex, tb, sizeof tb);
-        buf_printf(b, " case %d: _ivd%d = %s; break;", k, tv, set ? set : "TRUE");
-      }
-      buf_printf(b, " case SP_BUILTIN_OBJECT: _ivd%d = ", tv);
-      if (holder_ivar_named(c, c->toplevel_class, sym, IVS_CLASS, NULL) && civ_defined_probed(c, sym))
-        buf_printf(b, "_t%d.v.p == sp_main_obj ? civ_toplevel_%s__set != 0 : ", tv, iv_c(sym + 1));
-      buf_printf(b, "sp_Object_ivar_defined((sp_Object *)_t%d.v.p, sp_sym_intern(\"%s\")); break;", tv, sym);
-      char bst[320];
-      snprintf(bst, sizeof bst, "_ivd%d = sp_bivar_defined(_t%d, sp_sym_intern(\"%s\"))", tv, tv, sym);
-      emit_bivar_arm(c, tv, bst, b);
-      buf_puts(b, " } ");
-      char dex[300];
-      snprintf(dex, sizeof dex, "sp_bivar_defined(_t%d, sp_sym_intern(\"%s\"))", tv, sym);
-      emit_class_ivar_arm(c, tv, sym, 'd', dex, 1, b);
-      buf_printf(b, ivd_boxed && repr_of(c, id).kind == RK_BOXED ? "sp_box_bool(_ivd%d); })" : "_ivd%d; })", tv);
-      { *out = 1; return 1; }
+static const char *ivar_lit_name(const NodeTable *nt, int arg, int *is_lit) {
+  NodeKind k = nt_kind(nt, arg);
+  if (k != NK_SymbolNode && k != NK_StringNode) { *is_lit = 0; return NULL; }
+  *is_lit = 1;
+  return nt_str(nt, arg, k == NK_SymbolNode ? "value" : "content");
+}
+
+static void emit_poly_ivar_frozen_raise(Compiler *c, int tv, Buf *b) {
+  int tw = ++g_tmp;
+  buf_printf(b, "{ const char *_t%d = sp_str_concat((&(\"\\xff\" \"can't modify frozen \")[1]), "
+                "sp_poly_class_name(_t%d)); ", tw, tv);
+  emit_gc_root_tmp(c, TY_STRING, tw, b);
+  buf_printf(b, " sp_raise_frozen_obj(_t%d, _t%d); } ", tv, tw);
+}
+
+static void emit_poly_ivar_get_computed(Compiler *c, int id, int recv, TyKind rt, int arg0, Buf *b) {
+  int tv = ++g_tmp;
+  char syv[24], ivn[24];
+  buf_puts(b, "({ "); tv = hold_operand(c, recv, TY_POLY, rt == TY_EXCEPTION, tv, 1, " ", b);
+  snprintf(syv, sizeof syv, "_sy%d", tv);
+  snprintf(ivn, sizeof ivn, "_ivg%d", tv);
+  buf_printf(b, "sp_sym %s = ", syv); emit_ivar_name_sym(c, arg0, b); buf_puts(b, "; ");
+  emit_ivar_name_check(syv, b);
+  buf_printf(b, "sp_RbVal %s = sp_box_nil(); if (_t%d.tag == SP_TAG_OBJ) switch (", ivn, tv);
+  emit_ivar_switch_key(c, tv, b);
+  buf_puts(b, ") {");
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!c->classes[k].instantiated || class_is_builtin_reopen(c, k)) continue;
+    char objp[200], bxv[24];
+    snprintf(objp, sizeof objp, "((sp_%s *)_t%d.v.p)->", c->classes[k].c_name, tv);
+    snprintf(bxv, sizeof bxv, "_t%d", tv);
+    buf_printf(b, " case %d: ", k);
+    emit_ivar_get_by_name(c, k, objp, syv, ivn, bxv, b);
+    buf_puts(b, " break;");
+  }
+  buf_puts(b, " case SP_BUILTIN_OBJECT: ");
+  if (c->toplevel_class >= 0) {
+    char objv[24]; snprintf(objv, sizeof objv, "_t%d", tv);
+    buf_printf(b, "if (_t%d.v.p == sp_main_obj) ", tv);
+    emit_toplevel_ivar_get_by_name(c, syv, ivn, objv, b);
+    buf_puts(b, " else ");
+  }
+  buf_printf(b, "%s = sp_Object_ivar_get((sp_Object *)_t%d.v.p, %s); break;", ivn, tv, syv);
+  char bst[200];
+  snprintf(bst, sizeof bst, "%s = sp_bivar_get(_t%d, %s)", ivn, tv, syv);
+  emit_bivar_arm(c, tv, bst, b);
+  buf_puts(b, " } ");
+  emit_class_ivar_computed_get(c, tv, syv, bst, b);
+  emit_ivar_reflect_answer(c, id, ivn, b);
+}
+
+static int emit_class_ivar_lit_call(Compiler *c, int id, PolyIvarOp op, const char *name,
+                                    int recv, int argc, const int *argv, const char *sym, Buf *b) {
+  if (op != PIV_SET && op != PIV_DEFINED && op != PIV_GET) return 0;
+  if (argc != (op == PIV_SET ? 2 : 1) || civ_class_call_overridden(c, id, recv, name)) return 0;
+  if (!ivar_name_ok(sym)) {
+    emit_ivar_name_error_call(c, id, recv, argv, argc, sym, b);
+    return 1;
+  }
+  if (op == PIV_SET && !c->bivar_table) return 0;
+  if (op == PIV_DEFINED && !c->bivar_table && !civ_has_flags(c, sym)) return 0;
+  int tv = ++g_tmp;
+  if (op == PIV_SET) {
+    int tivs = ++g_tmp;
+    char ivn[24], bst[320];
+    buf_puts(b, "({ ");
+    tv = hold_operand(c, recv, TY_POLY, 1, tv, 1, " ", b);
+    tivs = hold_operand(c, argv[1], TY_POLY, 1, tivs, 1, " ", b);
+    snprintf(ivn, sizeof ivn, "_t%d", tivs);
+    snprintf(bst, sizeof bst, "sp_bivar_set(_t%d, sp_sym_intern(\"%s\"), _t%d)", tv, sym, tivs);
+    buf_printf(b, "sp_RbVal _ivs%d = _t%d; ", tv, tivs);
+    emit_ivar_set_id(c, id, b);
+    buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) sp_ivar_frozen_check(_t%d); ", tv, tv);
+    emit_class_ivar_arm(c, tv, sym, 's', bst, 0, b);
+    emit_ivar_set_answer(c, id, ivn, b);
+    return 1;
+  }
+  if (op == PIV_DEFINED) {
+    char dex[300];
+    snprintf(dex, sizeof dex, "sp_bivar_defined(_t%d, sp_sym_intern(\"%s\"))", tv, sym);
+    buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, recv, b);
+    buf_printf(b, "; sp_bool _ivd%d = FALSE; ", tv);
+    emit_class_ivar_arm(c, tv, sym, 'd', dex, 0, b);
+    buf_printf(b, "_ivd%d; })", tv);
+    return 1;
+  }
+  /* PIV_GET */
+  char dflt[320], val[24];
+  snprintf(dflt, sizeof dflt, "_ivg%d = sp_bivar_get(_t%d, sp_sym_intern(\"%s\"))", tv, tv, sym);
+  snprintf(val, sizeof val, "_ivg%d", tv);
+  buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, recv, b);
+  buf_printf(b, "; sp_RbVal _ivg%d = sp_box_nil(); ", tv);
+  emit_class_ivar_arm(c, tv, sym, 'g', dflt, 0, b);
+  emit_ivar_reflect_answer(c, id, val, b);
+  return 1;
+}
+
+static void emit_poly_ivar_set_literal(Compiler *c, int id, const NodeTable *nt, int recv,
+                                       TyKind rt, int arg1, const char *sym, Buf *b) {
+  for (int k = 0; k < c->nclasses; k++) {
+    ClassInfo *sk = &c->classes[k];
+    HolderRef mh;
+    int miv = sk->instantiated && sk->is_struct && !sk->is_data &&
+              holder_ivar_slot(c, k, sym, IVS_INST, &mh) ? mh.idx : -1;
+    if (miv >= 0 && miv < sk->nmembers && !sk->computed_ivar_set && poly_ivar_set_reaches(c, id, k))
+      unsupported(c, id, "instance_variable_set to an ivar absent from the fixed object layout");
+  }
+  if (rt == TY_EXCEPTION && (nt_kind(nt, arg1) == NK_NilNode || repr_as_ty(c, arg1) == TY_NIL ||
+                             nullable_int_value(c, arg1))) {
+    for (int k = 0; k < c->nclasses; k++) {
+      HolderRef eh;
+      int eiv = class_is_exc_subclass(c, k) && holder_ivar_named(c, k, sym, IVS_INST, &eh) ? eh.idx : -1;
+      if (eiv >= 0 && oint_kind(eh.r.as_ty) && eh.r.kind != RK_OPT)
+        unsupported(c, id, "instance_variable_set of a value that may be nil into an exception's Integer or Float ivar");
     }
   }
-  /* instance_variable_defined? with a computed name on a POLY receiver
-     (#8219): each class by name, a bare Object and a builtin value by their
-     tables */
-  if (recv >= 0 && (rt == TY_POLY || rt == TY_EXCEPTION || ivd_boxed) && sp_streq(name, "instance_variable_defined?") && argc == 1 &&
-      nt_ref(nt, id, "block") < 0 && nt_kind(nt, argv[0]) != NK_SymbolNode && nt_kind(nt, argv[0]) != NK_StringNode &&
-      (ivd_boxed || !poly_class_defines(c, name))) {
-    int tv = ++g_tmp;
-    char syv[24], dv[24];
-    buf_puts(b, "({ "); tv = hold_operand(c, recv, TY_POLY, rt != TY_POLY, tv, 1, " ", b);
-    snprintf(syv, sizeof syv, "_sy%d", tv); snprintf(dv, sizeof dv, "_ivd%d", tv);
-    buf_printf(b, "sp_sym %s = ", syv); emit_ivar_name_sym(c, argv[0], b); buf_puts(b, "; ");
-    emit_ivar_name_check(syv, b);
-    buf_printf(b, "sp_bool %s = FALSE; if (_t%d.tag == SP_TAG_OBJ) switch (", dv, tv);
-    emit_ivar_switch_key(c, tv, b);
-    buf_puts(b, ") {");
-    for (int k = 0; k < c->nclasses; k++) {
-      if (!c->classes[k].instantiated || comp_ty_value_obj(c, ty_object(k))) continue;
-      char obj[96], objp[100];
-      snprintf(obj, sizeof obj, "((sp_%s *)_t%d.v.p)", c->classes[k].c_name, tv);
+  int tv = ++g_tmp, tivs = ++g_tmp;
+  char val[24];
+  buf_puts(b, "({ ");
+  tv = hold_operand(c, recv, TY_POLY, rt == TY_EXCEPTION, tv, 1, " ", b);
+  tivs = hold_operand(c, arg1, TY_POLY, 1, tivs, 1, " ", b);
+  snprintf(val, sizeof val, "_t%d", tivs);
+  buf_printf(b, "sp_RbVal _ivs%d = _t%d; ", tv, tivs);
+  emit_ivar_set_id(c, id, b);
+  buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) sp_ivar_frozen_check(_t%d); ", tv, tv);
+  buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ) switch (", tv);
+  emit_ivar_switch_key(c, tv, b);
+  buf_puts(b, ") {");
+  for (int k = 0; k < c->nclasses; k++) {
+    if (c->classes[k].instantiated && c->classes[k].is_data) {
+      buf_printf(b, " case %d: sp_raise_frozen_obj(_t%d, (&(\"\\xff\" \"can't modify frozen %s\")[1])); break;",
+                 k, tv, class_ruby_name(c, k) ? class_ruby_name(c, k) : c->classes[k].name);
+      continue;
+    }
+    if (!c->classes[k].instantiated || class_is_builtin_reopen(c, k)) continue;
+    HolderRef h;
+    int iv = holder_ivar_slot(c, k, sym, IVS_INST, &h) ? h.idx : -1;
+    int native_map = nt_int(nt, id, "ie_ivar", 0) && c->classes[k].is_native_class && c->classes[k].computed_ivar_set;
+    if (cplan_builtin_call(c, id) && !is_builtin_reopen(c->classes[k].name) && !native_map &&
+        (iv < 0 || comp_ty_value_obj(c, ty_object(k))) && poly_ivar_set_reaches(c, id, k))
+      unsupported(c, id, "instance variable write to a receiver without a writable slot");
+    if (native_map) {
+      buf_printf(b, " case %d: sp_bivar_set(_t%d, sp_sym_intern(\"%s\"), %s); break;", k, tv, sym, val);
+      continue;
+    }
+    if (comp_ty_value_obj(c, ty_object(k))) continue;
+    if (iv >= 0 && c->classes[k].is_struct && iv < c->classes[k].nmembers) {
+      if (c->classes[k].computed_ivar_set)
+        buf_printf(b, " case %d: sp_bivar_set(_t%d, sp_sym_intern(\"%s\"), %s); break;", k, tv, sym, val);
+      continue;
+    }
+    if (iv < 0) continue;
+    TyKind t = c->classes[k].ivar_types[iv];
+    buf_printf(b, " case %d: ", k);
+    size_t obn = strlen(c->classes[k].c_name) + 32;
+    char *obj = (char *)sp_xmalloc(obn);
+    snprintf(obj, obn, "((sp_%s *)_t%d.v.p)", c->classes[k].c_name, tv);
+    emit_frozen_obj_guard(c, k, obj, b);
+    if (oint_kind(t) && ivar_has_nilbit(c, k, iv)) {
+      char objp[96], otext[80];
       snprintf(objp, sizeof objp, "%s->", obj);
-      buf_printf(b, " case %d: ", k);
-      emit_ivar_defined_by_name(c, k, objp, obj, syv, dv, b);
-      buf_puts(b, " break;");
+      snprintf(otext, sizeof otext, "%s(%s)", oint_unbox(t), val);
+      buf_printf(b, "%siv_%s = ", objp, iv_c(sym + 1));
+      emit_ivar_text_nilbit(c, k, iv, objp, otext, b);
+      buf_puts(b, ";");
+    } else {
+      buf_printf(b, "%s->iv_%s = ", obj, iv_c(sym + 1));
+      emit_ivar_slot_value(c, t, val, b);
+      buf_puts(b, ";");
     }
-    buf_puts(b, " case SP_BUILTIN_OBJECT: ");
-    if (c->toplevel_class >= 0) {   /* (the program asks a computed name: every slot is flagged, civ_defined_probed) */
-      ClassInfo *mc = &c->classes[c->toplevel_class];
-      buf_printf(b, "if (_t%d.v.p == sp_main_obj) { const char *_n = sp_sym_to_s(%s); (void)_n; ", tv, syv);
-      for (int iv = 0; iv < mc->nivars; iv++)
-        if (mc->ivars[iv] && mc->ivars[iv][0] == '@' && comp_ivar_on(mc, iv, IVS_CLASS) && civ_slot_flagged(c, c->toplevel_class, mc->ivars[iv]))
-          buf_printf(b, "if (strcmp(_n, \"%s\") == 0) { %s = civ_toplevel_%s__set != 0; break; } ", mc->ivars[iv], dv, iv_c(mc->ivars[iv] + 1));
-      buf_puts(b, "} ");
+    char mk[300];
+    const char *mark = ivar_set_mark(c, k, sym, obj, "->", mk, sizeof mk);
+    if (mark) buf_printf(b, " %s", mark);
+    free(obj);
+    buf_puts(b, " break;");
+  }
+  buf_puts(b, " case SP_BUILTIN_OBJECT: ");
+  HolderRef mh;
+  if (holder_ivar_named(c, c->toplevel_class, sym, IVS_CLASS, &mh)) {
+    TyKind mt = c->classes[c->toplevel_class].ivar_types[mh.idx];
+    char mb[320]; const char *mark = civ_set_mark(c, c->toplevel_class, sym, mb, sizeof mb);
+    buf_printf(b, "if (_t%d.v.p == sp_main_obj) { civ_toplevel_%s = ", tv, iv_c(sym + 1));
+    if (civ_is_oint(c, c->toplevel_class, mh.idx)) buf_printf(b, "%s(%s)", oint_unbox(mt), val);
+    else emit_ivar_slot_value(c, mt, val, b);
+    buf_printf(b, ";%s%s } else ", mark ? " " : "", mark ? mark : "");
+  }
+  buf_printf(b, "sp_Object_ivar_set((sp_Object *)_t%d.v.p, sp_sym_intern(\"%s\"), %s); break;", tv, sym, val);
+  SP_NAME(bstn);
+  const char *bst = sp_namef(&bstn, "sp_bivar_set(_t%d, sp_sym_intern(\"%s\"), %s)", tv, sym, val);
+  emit_bivar_arm(c, tv, bst, b);
+  if (!c->bivar_table) {
+    buf_printf(b, " default: if (_t%d.cls_id < 0 && sp_poly_frozen(_t%d)) ", tv, tv);
+    emit_poly_ivar_frozen_raise(c, tv, b);
+    if (an_range_ivar_read(sym))
+      buf_printf(b, "else if (_t%d.cls_id == SP_BUILTIN_RANGE || _t%d.cls_id == SP_BUILTIN_STR_RANGE || "
+                    "_t%d.cls_id == SP_BUILTIN_FLOAT_RANGE || _t%d.cls_id == SP_BUILTIN_TIME_RANGE || "
+                    "_t%d.cls_id == SP_BUILTIN_OBJ_RANGE) sp_raise_cls(\"NotImplementedError\", "
+                    "\"spinel: an instance variable of a dup'ed Range is not modeled\"); ", tv, tv, tv, tv, tv);
+    buf_puts(b, "break;");
+  }
+  buf_puts(b, " } ");
+  emit_class_ivar_arm(c, tv, sym, 's', bst, 1, b);
+  if (c->bivar_table) buf_printf(b, "else %s; ", bst);
+  else { buf_printf(b, "else if (sp_poly_frozen(_t%d)) ", tv); emit_poly_ivar_frozen_raise(c, tv, b); }
+  emit_ivar_set_answer(c, id, val, b);
+}
+
+static void emit_poly_ivar_get_literal(Compiler *c, int id, int recv, TyKind rt, const char *sym, Buf *b) {
+  int tv = ++g_tmp;
+  buf_printf(b, "({ sp_RbVal _t%d = ", tv);
+  if (rt == TY_EXCEPTION) emit_boxed(c, recv, b); else emit_expr(c, recv, b);
+  buf_printf(b, "; sp_RbVal _ivg%d = sp_box_nil(); if (_t%d.tag == SP_TAG_OBJ) switch (", tv, tv);
+  emit_ivar_switch_key(c, tv, b);
+  buf_puts(b, ") {");
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!c->classes[k].instantiated || class_is_builtin_reopen(c, k)) continue;
+    HolderRef h;
+    int iv = holder_ivar_slot(c, k, sym, IVS_INST, &h) ? h.idx : -1;
+    if (iv < 0 || (c->classes[k].is_struct && iv < c->classes[k].nmembers)) {
+      if (c->classes[k].computed_ivar_set)
+        buf_printf(b, " case %d: _ivg%d = sp_bivar_get(_t%d, sp_sym_intern(\"%s\")); break;", k, tv, tv, sym);
+      continue;
     }
-    buf_printf(b, "%s = sp_Object_ivar_defined((sp_Object *)_t%d.v.p, %s); break;", dv, tv, syv);
-    char bst[160];
-    snprintf(bst, sizeof bst, "%s = sp_bivar_defined(_t%d, %s)", dv, tv, syv);
-    emit_bivar_arm(c, tv, bst, b);
-    buf_printf(b, " } else if (_t%d.tag == SP_TAG_CLASS) %s;", tv, bst);
-    buf_printf(b, ivd_boxed && repr_of(c, id).kind == RK_BOXED ? " sp_box_bool(%s); })" : " %s; })", dv);
+    TyKind t = c->classes[k].ivar_types[iv];
+    char fld[320];
+    snprintf(fld, sizeof fld, "((sp_%s *)_t%d.v.p)->iv_%s", c->classes[k].c_name, tv, iv_c(sym + 1));
+    buf_printf(b, " case %d: _ivg%d = ", k, tv);
+    if (oint_kind(t) && ivar_has_nilbit(c, k, iv)) {
+      char objp[200], bit[400];
+      snprintf(objp, sizeof objp, "((sp_%s *)_t%d.v.p)->", c->classes[k].c_name, tv);
+      ivar_nilbit_test(c, k, iv, objp, bit, sizeof bit);
+      buf_printf(b, "(%s ? sp_box_nil() : %s(%s))", bit, t == TY_FLOAT ? "sp_box_float" : "sp_box_int", fld);
+    } else {
+      emit_boxed_repr(c, repr_storage(c, t), fld, b);
+    }
+    buf_puts(b, "; break;");
+  }
+  buf_puts(b, " case SP_BUILTIN_OBJECT: ");
+  int main_ci = c->toplevel_class;
+  HolderRef mh;
+  if (holder_ivar_named(c, main_ci, sym, IVS_CLASS, &mh)) {
+    char slot[300]; snprintf(slot, sizeof slot, "civ_toplevel_%s", iv_c(sym + 1));
+    buf_printf(b, "if (_t%d.v.p == sp_main_obj) _ivg%d = ", tv, tv);
+    TyKind mt = mh.r.as_ty;
+    if (civ_is_oint(c, main_ci, mh.idx)) buf_printf(b, "%s(%s)", oint_box(mt), slot);
+    else emit_boxed_repr(c, repr_rendered(c, mt, mh.r.handle), slot, b);
+    buf_puts(b, "; else ");
+  }
+  buf_printf(b, "_ivg%d = sp_Object_ivar_get((sp_Object *)_t%d.v.p, sp_sym_intern(\"%s\")); break;", tv, tv, sym);
+  SP_NAME(bstn);
+  const char *bst = sp_namef(&bstn, "_ivg%d = sp_bivar_get(_t%d, sp_sym_intern(\"%s\"))", tv, tv, sym);
+  emit_bivar_arm(c, tv, bst, b);
+  buf_puts(b, " } ");
+  emit_class_ivar_arm(c, tv, sym, 'g', bst, 1, b);
+  char ivn[24]; snprintf(ivn, sizeof ivn, "_ivg%d", tv);
+  emit_ivar_reflect_answer(c, id, ivn, b);
+}
+
+static void emit_poly_ivar_defined_literal(Compiler *c, int id, int recv, TyKind rt,
+                                           int ivd_boxed, const char *sym, Buf *b) {
+  int tv = ++g_tmp;
+  buf_printf(b, "({ sp_RbVal _t%d = ", tv);
+  if (rt != TY_POLY) emit_boxed(c, recv, b); else emit_expr(c, recv, b);
+  buf_printf(b, "; sp_bool _ivd%d = FALSE; if (_t%d.tag == SP_TAG_OBJ) switch (", tv, tv);
+  emit_ivar_switch_key(c, tv, b);
+  buf_puts(b, ") {");
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!c->classes[k].instantiated || class_is_builtin_reopen(c, k)) continue;
+    HolderRef h;
+    int iv = holder_ivar_slot(c, k, sym, IVS_INST, &h) ? h.idx : -1;
+    if (iv < 0 || (c->classes[k].is_struct && iv < c->classes[k].nmembers)) {
+      if (c->classes[k].computed_ivar_set)
+        buf_printf(b, " case %d: _ivd%d = sp_bivar_defined_p(_t%d.v.p, sp_sym_intern(\"%s\")); break;", k, tv, tv, sym);
+      continue;
+    }
+    if (cplan_builtin_call(c, id) && ivar_set_kind(c, k, sym) == 2)
+      unsupported(c, id, "defined? of an instance variable with untracked presence on a boxed receiver");
+    char ex[200], tb[300];
+    snprintf(ex, sizeof ex, "((sp_%s *)_t%d.v.p)->iv_%s", c->classes[k].c_name, tv, iv_c(sym + 1));
+    const char *set = ivar_set_test(c, k, sym, ex, tb, sizeof tb);
+    buf_printf(b, " case %d: _ivd%d = %s; break;", k, tv, set ? set : "TRUE");
+  }
+  buf_printf(b, " case SP_BUILTIN_OBJECT: _ivd%d = ", tv);
+  if (holder_ivar_named(c, c->toplevel_class, sym, IVS_CLASS, NULL) && civ_defined_probed(c, sym))
+    buf_printf(b, "_t%d.v.p == sp_main_obj ? civ_toplevel_%s__set != 0 : ", tv, iv_c(sym + 1));
+  buf_printf(b, "sp_Object_ivar_defined((sp_Object *)_t%d.v.p, sp_sym_intern(\"%s\")); break;", tv, sym);
+  char bst[320], dex[300];
+  snprintf(bst, sizeof bst, "_ivd%d = sp_bivar_defined(_t%d, sp_sym_intern(\"%s\"))", tv, tv, sym);
+  emit_bivar_arm(c, tv, bst, b);
+  buf_puts(b, " } ");
+  snprintf(dex, sizeof dex, "sp_bivar_defined(_t%d, sp_sym_intern(\"%s\"))", tv, sym);
+  emit_class_ivar_arm(c, tv, sym, 'd', dex, 1, b);
+  buf_printf(b, ivd_boxed && repr_of(c, id).kind == RK_BOXED ? "sp_box_bool(_ivd%d); })" : "_ivd%d; })", tv);
+}
+
+static void emit_poly_ivar_defined_computed(Compiler *c, int id, int recv, TyKind rt,
+                                            int ivd_boxed, int arg0, Buf *b) {
+  int tv = ++g_tmp;
+  char syv[24], dv[24];
+  buf_puts(b, "({ "); tv = hold_operand(c, recv, TY_POLY, rt != TY_POLY, tv, 1, " ", b);
+  snprintf(syv, sizeof syv, "_sy%d", tv); snprintf(dv, sizeof dv, "_ivd%d", tv);
+  buf_printf(b, "sp_sym %s = ", syv); emit_ivar_name_sym(c, arg0, b); buf_puts(b, "; ");
+  emit_ivar_name_check(syv, b);
+  buf_printf(b, "sp_bool %s = FALSE; if (_t%d.tag == SP_TAG_OBJ) switch (", dv, tv);
+  emit_ivar_switch_key(c, tv, b);
+  buf_puts(b, ") {");
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!c->classes[k].instantiated || class_is_builtin_reopen(c, k) || comp_ty_value_obj(c, ty_object(k))) continue;
+    char obj[96], objp[100];
+    snprintf(obj, sizeof obj, "((sp_%s *)_t%d.v.p)", c->classes[k].c_name, tv);
+    snprintf(objp, sizeof objp, "%s->", obj);
+    buf_printf(b, " case %d: ", k);
+    emit_ivar_defined_by_name(c, k, objp, obj, syv, dv, b);
+    buf_puts(b, " break;");
+  }
+  buf_puts(b, " case SP_BUILTIN_OBJECT: ");
+  if (c->toplevel_class >= 0) {
+    ClassInfo *mc = &c->classes[c->toplevel_class];
+    buf_printf(b, "if (_t%d.v.p == sp_main_obj) { const char *_n = sp_sym_to_s(%s); (void)_n; ", tv, syv);
+    for (int iv = 0; iv < mc->nivars; iv++)
+      if (mc->ivars[iv] && mc->ivars[iv][0] == '@' && comp_ivar_on(mc, iv, IVS_CLASS) &&
+          civ_slot_flagged(c, c->toplevel_class, mc->ivars[iv]))
+        buf_printf(b, "if (strcmp(_n, \"%s\") == 0) { %s = civ_toplevel_%s__set != 0; break; } ",
+                   mc->ivars[iv], dv, iv_c(mc->ivars[iv] + 1));
+    buf_puts(b, "} ");
+  }
+  buf_printf(b, "%s = sp_Object_ivar_defined((sp_Object *)_t%d.v.p, %s); break;", dv, tv, syv);
+  char bst[160];
+  snprintf(bst, sizeof bst, "%s = sp_bivar_defined(_t%d, %s)", dv, tv, syv);
+  emit_bivar_arm(c, tv, bst, b);
+  buf_printf(b, " } else if (_t%d.tag == SP_TAG_CLASS) %s;", tv, bst);
+  buf_printf(b, ivd_boxed && repr_of(c, id).kind == RK_BOXED ? " sp_box_bool(%s); })" : " %s; })", dv);
+}
+
+static void emit_poly_ivar_list(Compiler *c, int recv, TyKind rt, Buf *b) {
+  int tv = ++g_tmp;
+  buf_puts(b, "({ "); tv = hold_operand(c, recv, TY_POLY, rt == TY_EXCEPTION, tv, 1, " ", b);
+  buf_printf(b, "sp_PolyArray *_ivl%d = NULL; if (_t%d.tag == SP_TAG_OBJ) switch (", tv, tv);
+  emit_ivar_switch_key(c, tv, b);
+  buf_puts(b, ") {");
+  for (int k = 0; k < c->nclasses; k++) {
+    ClassInfo *ivc = &c->classes[k];
+    if (!ivc->instantiated || class_is_builtin_reopen(c, k)) continue;
+    buf_printf(b, " case %d:", k);
+    char ob[96], an[32];
+    snprintf(ob, sizeof ob, "((sp_%s *)_t%d.v.p)", ivc->c_name, tv);
+    snprintf(an, sizeof an, "_ivl%d", tv);
+    emit_ivar_list_fill(c, k, ob, an, 1, b);
+    buf_puts(b, " break;");
+  }
+  buf_puts(b, " case SP_BUILTIN_OBJECT: ");
+  if (c->toplevel_class >= 0) {
+    char ob[24], an[24];
+    snprintf(ob, sizeof ob, "_t%d", tv); snprintf(an, sizeof an, "_ivl%d", tv);
+    buf_printf(b, "if (_t%d.v.p == sp_main_obj) ", tv);
+    emit_main_ivar_list(c, ob, an, b);
+    buf_puts(b, "else ");
+  }
+  buf_printf(b, "_ivl%d = sp_Object_ivars((sp_Object *)_t%d.v.p); break;", tv, tv);
+  char bst[96];
+  snprintf(bst, sizeof bst, "_ivl%d = sp_bivar_list(_t%d)", tv, tv);
+  emit_bivar_arm(c, tv, bst, b);
+  buf_puts(b, " }");
+  emit_class_ivar_list_arm(c, tv, b);
+  buf_printf(b, " if (!_ivl%d) _ivl%d = sp_PolyArray_new(); _ivl%d; })", tv, tv, tv);
+}
+
+static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name,
+                               int recv, int argc, const int *argv, TyKind rt, int *out) {
+  if (recv < 0 || nt_ref(nt, id, "block") >= 0) return 0;
+  PolyIvarOp op = poly_ivar_op_find(name);
+  if (op == PIV_NONE) return 0;
+  if (rt == TY_EXCEPTION && exc_class_defines(c, id, name)) return 0;
+
+  int is_lit = 0;
+  const char *sym = argc >= 1 ? ivar_lit_name(nt, argv[0], &is_lit) : NULL;
+  if (rt == TY_CLASS && is_lit) {
+    if (emit_class_ivar_lit_call(c, id, op, name, recv, argc, argv, sym, b)) { *out = 1; return 1; }
+    return 0;
+  }
+
+  int ivd_boxed = op == PIV_DEFINED && ivar_defined_boxed_here(c, id, rt, name);
+  int poly_recv = (rt == TY_POLY || rt == TY_EXCEPTION);
+  if (!poly_recv && !ivd_boxed) return 0;
+
+  if (is_lit && (op == PIV_GET || op == PIV_SET || op == PIV_DEFINED || op == PIV_REMOVE) &&
+      argc == (op == PIV_SET ? 2 : 1) && poly_ivar_builtin_arm(c, id, name) &&
+      (op != PIV_REMOVE || (nt_type(nt, argv[0]) && sym)) && !ivar_name_ok(sym)) {
+    emit_ivar_name_error_call(c, id, recv, argv, argc, sym, b);
     *out = 1; return 1;
   }
-  if (recv >= 0 && (rt == TY_POLY || rt == TY_EXCEPTION) && sp_streq(name, "instance_variables") && argc == 0 &&
-      nt_ref(nt, id, "block") < 0 && poly_ivar_builtin_arm(c, id, name)) {
-    int tv = ++g_tmp;
-    buf_puts(b, "({ "); tv = hold_operand(c, recv, TY_POLY, rt == TY_EXCEPTION, tv, 1, " ", b);
-    buf_printf(b, "sp_PolyArray *_ivl%d = NULL; if (_t%d.tag == SP_TAG_OBJ) switch (", tv, tv);
-    emit_ivar_switch_key(c, tv, b);
-    buf_puts(b, ") {");
-    for (int k = 0; k < c->nclasses; k++) {
-      ClassInfo *ivc = &c->classes[k];
-      if (!ivc->instantiated) continue;
-      buf_printf(b, " case %d:", k);
-      char ob[96], an[32];
-      snprintf(ob, sizeof ob, "((sp_%s *)_t%d.v.p)", ivc->c_name, tv);
-      snprintf(an, sizeof an, "_ivl%d", tv);
-      emit_ivar_list_fill(c, k, ob, an, 1, b);
-      buf_puts(b, " break;");
+
+  switch (op) {
+  case PIV_GET:
+    if (argc != 1) return 0;
+    if (!is_lit) {
+      if (poly_class_defines(c, name)) return 0;
+      emit_poly_ivar_get_computed(c, id, recv, rt, argv[0], b);
+      *out = 1; return 1;
     }
-    buf_puts(b, " case SP_BUILTIN_OBJECT: ");
-    if (c->toplevel_class >= 0) {
-      char ob[24], an[24];
-      snprintf(ob, sizeof ob, "_t%d", tv); snprintf(an, sizeof an, "_ivl%d", tv);
-      buf_printf(b, "if (_t%d.v.p == sp_main_obj) ", tv);
-      emit_main_ivar_list(c, ob, an, b);
-      buf_puts(b, "else ");
+    if (nt_type(nt, argv[0]) && poly_ivar_builtin_arm(c, id, name) && sym && sym[0] == '@') {
+      emit_poly_ivar_get_literal(c, id, recv, rt, sym, b);
+      *out = 1; return 1;
     }
-    buf_printf(b, "_ivl%d = sp_Object_ivars((sp_Object *)_t%d.v.p); break;", tv, tv);
-    char bst[96];
-    snprintf(bst, sizeof bst, "_ivl%d = sp_bivar_list(_t%d)", tv, tv);
-    emit_bivar_arm(c, tv, bst, b);
-    buf_puts(b, " }");
-    emit_class_ivar_list_arm(c, tv, b);
-    buf_printf(b, " if (!_ivl%d) _ivl%d = sp_PolyArray_new(); _ivl%d; })", tv, tv, tv);
-    { *out = 1; return 1; }
+    return 0;
+  case PIV_SET:
+    if (argc != 2) return 0;
+    if (!is_lit) {
+      if (poly_class_defines(c, name)) return 0;
+      emit_poly_ivar_set_computed(c, id, recv, rt, argv, b);
+      *out = 1; return 1;
+    }
+    if (nt_type(nt, argv[0]) && poly_ivar_builtin_arm(c, id, name) && sym && sym[0] == '@') {
+      emit_poly_ivar_set_literal(c, id, nt, recv, rt, argv[1], sym, b);
+      *out = 1; return 1;
+    }
+    return 0;
+  case PIV_DEFINED:
+    if (argc != 1) return 0;
+    if (!is_lit) {
+      if (!ivd_boxed && poly_class_defines(c, name)) return 0;
+      emit_poly_ivar_defined_computed(c, id, recv, rt, ivd_boxed, argv[0], b);
+      *out = 1; return 1;
+    }
+    if (nt_type(nt, argv[0]) && poly_ivar_builtin_arm(c, id, name) && sym && sym[0] == '@') {
+      emit_poly_ivar_defined_literal(c, id, recv, rt, ivd_boxed, sym, b);
+      *out = 1; return 1;
+    }
+    return 0;
+  case PIV_REMOVE:
+    if (argc != 1) return 0;
+    if (is_lit) {
+      if (nt_type(nt, argv[0]) && poly_ivar_builtin_arm(c, id, name) && sym) {
+        emit_poly_ivar_remove(c, id, recv, rt, sym, b);
+        *out = 1; return 1;
+      }
+      return 0;
+    }
+    if (nt_kind(nt, argv[0]) != NK_SplatNode &&
+        (!an_user_defines_method(c, name) || (!poly_class_defines(c, name) && poly_ivar_builtin_arm(c, id, name)))) {
+      emit_poly_ivar_remove_computed(c, id, recv, rt, argv[0], b);
+      *out = 1; return 1;
+    }
+    return 0;
+  case PIV_LIST:
+    if (argc == 0 && poly_ivar_builtin_arm(c, id, name)) {
+      emit_poly_ivar_list(c, recv, rt, b);
+      *out = 1; return 1;
+    }
+    return 0;
+  default:
+    return 0;
   }
-  return 0;
 }
 
 /* Ivar reflection with a literal name on an exception: the boxed arms

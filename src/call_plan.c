@@ -36836,16 +36836,25 @@ const LocalVar *cplan_builtin_new_guard(Compiler *c, int id, int *cls) {
   *cls = const_node_class_index(c, recv);
   return cplan_new_vis_cell(c, id, *cls, 0);
 }
-/* See call_plan.h. */
-const LocalVar *cplan_new_vis_cell(Compiler *c, int id, int ci, int k) {
-  if (id < 0 || id >= c->ver_vis_call_cap || c->ver_vis_call_cell[id] <= 0) return NULL;
+static int new_vis_cell_at(Compiler *c, int id, int ci, int k) {
+  if (id < 0 || id >= c->ver_vis_call_cap || c->ver_vis_call_cell[id] <= 0) return -1;
   int cell = builtin_new_cell(c, id, ci);
   for (int up = -1; k > 0 && cell >= 0; k--, up = -1) {
     elab_builtin_new_vis_cell(c, elab_new_vis_cell_class(c, cell), &up);
     cell = up >= 0 ? elab_builtin_new_vis_cell(c, up, NULL) : -1;
   }
+  return cell;
+}
+/* See call_plan.h. */
+const LocalVar *cplan_new_vis_cell(Compiler *c, int id, int ci, int k) {
+  int cell = new_vis_cell_at(c, id, ci, k);
   CallPlan plan = { .vis_cell = cell + 1 };
   return cell >= 0 ? cplan_vis_cell_var(c, &plan) : NULL;
+}
+/* See call_plan.h. */
+int cplan_new_vis_protected_open(Compiler *c, int id, int ci, int k) {
+  int cell = new_vis_cell_at(c, id, ci, k);
+  return cell >= 0 && cplan_cmethod_protected_open(c, id, elab_new_vis_cell_class(c, cell));
 }
 /* See call_plan.h. */
 int cplan_object_mixin_answers(Compiler *c, const char *name) {

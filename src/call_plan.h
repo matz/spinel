@@ -1189,6 +1189,8 @@ const LocalVar *cplan_builtin_new_guard(Compiler *c, int id, int *cls);
 /* The visibility cell of `new` on class ci where the call at id may meet ci and only the run tells it, NULL otherwise;
    k > 0: the cell of the k-th class above that is read while the nearer ones hold SP_VIS_ABOVE. */
 const LocalVar *cplan_new_vis_cell(Compiler *c, int id, int ci, int k);
+/* ...and may the caller at id call a `new` the class of that cell made protected? */
+int cplan_new_vis_protected_open(Compiler *c, int id, int ci, int k);
 int cplan_builtin_new_fast(Compiler *c, int call, int recv);
 /* A constant receiver (including aliases) resolved to the accessible
    builtin Hash.new. Use a fresh lookup during rewrites. */

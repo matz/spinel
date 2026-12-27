@@ -5041,7 +5041,8 @@ static int sce_body_besides_writes(const SceIx *x, const char *sn) {
 }
 static int sce_class_reaches(SceIx *x, const NodeTable *nt, const SceScoped *sc, const char *hn, int depth);
 /* May a constant superclass `sn` that the program gives a value hold a class a hook in sc reaches? Its one write
-   `X = Struct.new(:a)` or `X = Data.define(:a)` with no block makes a class below Struct or Data; `X =
+   `X = Struct.new(:a)` or `X = Data.define(:a)` with no block makes a class below Struct or Data (whose own hooks
+   run another way, so only Object's and BasicObject's count); `X =
    Class.new(Base)` with no block one below Base (no argument: below Object). Any other value, or a name written more
    than once, may hold any class. */
 static int sce_value_may_reach(SceIx *x, const NodeTable *nt, const SceScoped *sc, const char *sn, int depth) {
@@ -5052,10 +5053,12 @@ static int sce_value_may_reach(SceIx *x, const NodeTable *nt, const SceScoped *s
   int r = nt_ref(nt, v, "receiver");
   const char *rn = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
   const char *m = nt_str(nt, v, "name");
-  if (!rn || !m || sce_scoped_has(sc, rn)) return 1;
-  int ac = 0; const int *av = nt_call_args(nt, v, &ac);
+  if (!rn || !m) return 1;
+  /* (Struct's and Data's own hooks run for such a class another way, as for `class Y < Struct.new(:a)`) */
   if ((sp_streq(rn, "Struct") && sp_streq(m, "new")) || (sp_streq(rn, "Data") && sp_streq(m, "define")))
-    return sce_scoped_has(sc, rn) || sce_scoped_has(sc, "Object") || sce_scoped_has(sc, "BasicObject");
+    return sce_scoped_has(sc, "Object") || sce_scoped_has(sc, "BasicObject");
+  if (sce_scoped_has(sc, rn)) return 1;
+  int ac = 0; const int *av = nt_call_args(nt, v, &ac);
   if (sp_streq(rn, "Class") && sp_streq(m, "new")) {
     if (ac == 0) return sce_scoped_has(sc, "Object") || sce_scoped_has(sc, "BasicObject");
     if (ac != 1 || nt_kind(nt, av[0]) != NK_ConstantReadNode) return 1;

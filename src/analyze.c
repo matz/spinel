@@ -16919,6 +16919,8 @@ static int sbo_splat_output(Compiler *c, int id, const char *nm, const int *argv
   nt_node_set_ref(nt, sp, "expression", rd);
   int out = sbo_call(nt, sbo_stdout_read(c, id), nm, &sp, 1, id);
   if (out >= 0) nt_node_set_int(nt, out, "kernel_out", 1);   /* (an object with a write alone takes it, emit_poly_builtin_default) */
+  /* (nor an arm for Kernel, which $stdout never holds: its Kernel.puts(*t) would come back here, round after round) */
+  if (out >= 0) nt_node_set_int(nt, out, "cvb_split", 1);
   if (out >= 0 && may_be_empty) {
     int last = sbo_gvar_read(c, id, "$_");
     int none = sbo_call(nt, nt_clone_subtree(nt, rd), "empty?", NULL, 0, id);

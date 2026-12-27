@@ -1,0 +1,5 @@
+class String / defined?(FLAG): load graph: 1 files, 0 sites
+class Integer / defined?(FLAG): load graph: 1 files, 0 sites
+class FalseClass / defined?(FLAG): load graph: 1 files, 0 sites
+module Comparable / (defined?(FLAG)): load graph: 1 files, 0 sites
+class Module / Object.const_defined?(:FLAG): load graph: 1 files, 1 sites

@@ -4650,6 +4650,15 @@ static int emit_ladder_arm_deferred(Compiler *c, int arm, int pred, int is_unles
   return ok;
 }
 
+/* An arm that a tail conditional has not, or that is empty: nil. A method's result slot is nil until an arm writes
+   it, and so is an expression's temp; a Proc's is the channel that each Proc publishes into, where one that the
+   condition (or a statement ahead of the conditional) called has left its own answer. */
+static void emit_tail_no_arm(const char *head, Buf *b, int indent) {
+  const char *slot = g_cg.fn.res.var ? proc_ret_slot() : NULL;
+  if (!slot || !sp_streq(slot, g_cg.fn.res.var)) return;
+  emit_indent(b, indent); buf_printf(b, "%s%s = sp_box_nil();\n", head, slot);
+}
+
 /* A statement if, unless or elsif ladder: one loop over the arms
    (nt_ladder_next), so the C is `if ... else if ... else` however many
    arms there are. The static folds are per arm: an always-true arm is the
@@ -4684,6 +4693,7 @@ void emit_if(Compiler *c, int id, Buf *b, int indent, int is_unless, int tail) {
           else      emit_stmts(c, s, b, indent + 1);
           emit_indent(b, indent); buf_puts(b, "}\n");
         }
+        else if (tail) emit_tail_no_arm(opened ? "else " : "", b, indent);
         break;
       }
     }
@@ -4709,6 +4719,7 @@ void emit_if(Compiler *c, int id, Buf *b, int indent, int is_unless, int tail) {
           else      emit_stmts(c, s, b, indent + 1);
           emit_indent(b, indent); buf_puts(b, "}\n");
         }
+        else if (tail) emit_tail_no_arm(opened ? "else " : "", b, indent);
         break;
       }
     }
@@ -25132,12 +25143,13 @@ int emit_top_stmts(Compiler *c, int id, Buf *b, int indent, size_t *cuts) {
 }
 
 void emit_stmts_tail(Compiler *c, int id, Buf *b, int indent) {
-  if (id < 0) return;
+  if (id < 0) { emit_tail_no_arm("", b, indent); return; }
   const NodeTable *nt = c->nt;
   NodeKind ty_k = nt_kind(nt, id);
   if (ty_k == NK_StatementsNode) {
     int n = 0;
     const int *body = nt_arr(nt, id, "body", &n);
+    if (n == 0) emit_tail_no_arm("", b, indent);
     for (int k = 0; k < n; k++) {
       g_cg.fn.stmt_cur = body[k]; g_cg.fn.stmt_prev = k ? body[k - 1] : -1;
       if (k == n - 1) emit_body_stmt(c, body[k], b, indent, 1);

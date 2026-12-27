@@ -4168,7 +4168,7 @@ typedef struct {
   const char *name;
   unsigned char has_def, reads_self, is_public, is_private, def_public, sub_public, late_public, seen_def, blocked, ie_called, captured,
                 cmethod_named, inst_named, late_called, foreign_called, self_via,
-                uses_ivar, sent;
+                uses_ivar, sent, cond_def;
 } TpoEntry;
 
 /* The entries by name, each at the index it was added at (desugar_top_public_object's one list, cleared as it
@@ -4373,6 +4373,7 @@ static void tpo_scan_stmts(const NodeTable *nt, int stmts, int *sect, int in_top
         if (nt_int(nt, st, "kernel_def", 0)) (*ents)[ei].blocked = 1;
         else {
           if ((*ents)[ei].has_def < 2) (*ents)[ei].has_def++;
+          (*ents)[ei].cond_def |= !in_top_body;
           if (*sect == BVIS_PUBLIC) (*ents)[ei].is_public = (*ents)[ei].def_public = 1;
           else (*ents)[ei].is_private = 1;
         }
@@ -4389,6 +4390,7 @@ static void tpo_scan_stmts(const NodeTable *nt, int stmts, int *sect, int in_top
           (*ents)[ei].blocked = 1;
         else {
           if ((*ents)[ei].has_def < 2) (*ents)[ei].has_def++;
+          (*ents)[ei].cond_def |= !in_top_body;
           if (vis == BVIS_PUBLIC) (*ents)[ei].is_public = (*ents)[ei].def_public = 1;
           else if (vis == BVIS_PRIVATE) (*ents)[ei].is_private = 1;
         }
@@ -4606,6 +4608,7 @@ static int tpo_should_promote(const TpoEntry *e) {
          (e->reads_self && (e->ie_called || e->captured)) ||
          (e->self_via && e->foreign_called) ||
          (e->cmethod_named && e->ie_called) || (e->inst_named && e->late_called) ||
+         (e->cond_def && e->is_public && e->inst_named) ||   /* (a call on any receiver asks Object beside the classes' own) */
          e->sub_public || (e->has_def >= 2 && e->is_public && e->is_private);
 }
 

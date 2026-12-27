@@ -1,0 +1,5 @@
+[:expect, {"a" => 1}]
+[:expect, [7]]
+[:expect, "yes"]
+[:expect, "select"]
+[:expect, "select"]

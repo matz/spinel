@@ -230,13 +230,15 @@ static const char *isa_guard_local(Compiler *c, int pred, Scope *s, TyKind *out_
   const NodeTable *nt = c->nt;
   if (pred < 0 || nt_kind(nt, pred) != NK_CallNode) return NULL;
   const char *cn = nt_str(nt, pred, "name");
-  if (!cn || (!sp_streq(cn, "is_a?") && !sp_streq(cn, "kind_of?"))) return NULL;
+  int split = (int)nt_int(nt, pred, "bam_split_cls", 0) - 1;   /* (a Method capture's split, exact: bam_split_test) */
+  if (!cn || (split < 0 && !sp_streq(cn, "is_a?") && !sp_streq(cn, "kind_of?"))) return NULL;
   int recv = nt_ref(nt, pred, "receiver");
   if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode) return NULL;
   const char *pn = nt_str(nt, recv, "name");
   if (!pn || comp_scope_of(c, recv) != s) return NULL;
   LocalVar *lv = scope_local(s, pn);
   if (!lv || lv->type != TY_POLY) return NULL;   /* only a poly local narrows */
+  if (split >= 0) { *out_t = ty_object(split); return pn; }
   int an; const int *av = nt_call_args(nt, pred, &an);
   if (an != 1 || !av || nt_kind(nt, av[0]) != NK_ConstantReadNode) return NULL;
   TyKind t = isa_narrow_type(c, av[0], s);

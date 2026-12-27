@@ -143,6 +143,8 @@ _Static_assert(sizeof(void *) == 8 ? sizeof(SpNode) == 128 : sizeof(SpNode) <= 1
    `nd->a[]`, which nt_child_next iterates as child node ids). */
 typedef struct { int node; int *files; int n; } LoadCands;
 
+enum { NT_LOW_UNCHANGED = -1, NT_LOW_REBUILD = -2, NT_LOW_MAX = 128 };
+
 #define NT_EDITED_MAX 4096
 typedef struct {
   LoadCands *load_cands; int nload_cands, cload_cands;
@@ -177,6 +179,10 @@ typedef struct {
   /* Bumped only when a local-variable write/target node is created, cloned,
      retyped to/from, renamed, swapped, or truncated. */
   unsigned lvw_ver;
+  /* The part of lvw_ver that touched a node below lvw_mark, the count an
+     index of those nodes covers (lw_sync): appends leave it unchanged. */
+  unsigned lvw_low_ver;
+  int lvw_mark;
   /* Bumped only when a constant-write or class/module header node is created,
      cloned, retyped, renamed, modified, swapped, or truncated, or when an
      existing ConstantReadNode/ConstantPathNode is edited or retyped. Pure
@@ -195,11 +201,13 @@ typedef struct {
   /* The part of version that a call renamed by nt_node_swap_str or
      nt_node_restore_str bumped (nt_stamp_holds). */
   unsigned rename_version;
-  /* The count the named-call index covers (low_mark) and the ID edited below
-     it since nt_low_watch, or NT_LOW_UNCHANGED / NT_LOW_REBUILD. Appends
-     leave the watch unchanged. */
+  /* The count the named-call index covers (low_mark) and whether an ID below
+     it was edited since nt_low_watch: NT_LOW_UNCHANGED, the last one edited,
+     with each of them in low_ids[0..nlow_ids), or NT_LOW_REBUILD past what
+     the list holds. Appends leave the watch unchanged. */
   int low_mark;
   int low_edited_id;
+  int low_ids[NT_LOW_MAX], nlow_ids;
   /* The count SelfOnlyFacts (call_plan.c) last scanned to (sof_mark, set by
      nt_sof_watch), whether an edit since mutated a CallNode, AliasMethodNode,
      ArgumentsNode, DefNode, or node kind below it (sof_touched), the
@@ -208,6 +216,12 @@ typedef struct {
      the one it set (sof_ren; more than it holds touch the table). */
   int sof_mark;
   unsigned char sof_touched;
+  /* The count the index of the names the program may define (md_pred_defined_in_ast) covers (mdx_mark, set by
+     nt_mdx_watch), and whether an edit since touched a node below it that the index reads: a CallNode, DefNode,
+     AliasMethodNode, UndefNode, ArgumentsNode, ArrayNode, SymbolNode or StringNode, or the table was cut below
+     it (mdx_touched) */
+  int mdx_mark;
+  unsigned char mdx_touched;
   unsigned char has_nul_str;      /* 1 if any string/symbol value with an embedded NUL was stored */
   int sof_lit[16];
   int nsof_lit;
@@ -246,6 +260,10 @@ typedef struct {
      in the list too: the reader leaves out what was not there before. */
   int edited[NT_EDITED_MAX];
   int nedited, edited_over;
+  /* The nodes edited since nt_watch_start, each as edited counts it, for one
+     reader that keeps a table over the program (nt_watch_start empties it);
+     watch_over where an edit named no node. Off (watching 0) but there. */
+  int *watched, nwatched, cwatched; unsigned char watching, watch_over;
   /* Per node (node_table.c): where a node appended from orig_lo on came
      from and the pass that appended it (nt_origin), and the scratch
      nt_clone_subtree marks its subtree with (a node is in the clone being
@@ -271,6 +289,7 @@ typedef struct {
   unsigned *kind_gen;
   int kind_count;
   int *kind_moved, nkind_moved, ckind_moved;
+  unsigned char *kind_dirty;   /* a noted node leaves or joins the kind: an ask of another kind leaves the notes */
   int kind_live;
   int **kind_retired, nkind_retired, ckind_retired;
   /* the strings an edit replaced (a string field's value or key, a type, a
@@ -777,6 +796,17 @@ int nt_subtree_has_kind(const NodeTable *nt, int root, NodeKind k);
 int nt_subtree_has_any_kind(const NodeTable *nt, int root, const NodeKind *ks, int nk);
 /* Does the subtree rooted at `root` contain node `target`? */
 int nt_subtree_contains(const NodeTable *nt, int root, int target);
+/* Does any node under `root` carry the name `name` (a local, a parameter, a call)? */
+int nt_subtree_has_name(const NodeTable *nt, int root, const char *name);
+/* Set mark[id] for every node under `root`; one marked already is not entered */
+void nt_subtree_mark(const NodeTable *nt, int root, unsigned char *mark);
+/* The name a constant write (`Pt = ...`, `::Pt = ...`, `Box::Pt ||= ...`, a
+   multiple assignment's target) gives a value, or NULL for another node */
+const char *nt_const_write_name(const NodeTable *nt, int id);
+/* Is node id (par[] its parents) an unconditional statement of a file's top
+   level, or of class and module bodies that are: never inside a branch, loop,
+   method, block, singleton class or a value? */
+int nt_in_top_or_class_body(const NodeTable *nt, const int *par, int id);
 /* The ids of the subtrees at roots[0..n), each once, in walk order (a node
    two roots share is listed once): a malloc'd list the caller frees, its
    length in *out. A walk of those subtrees alone. */
@@ -820,6 +850,9 @@ int nt_call_args_plain(const NodeTable *nt, int id);
    overwrite a field of the same key if present, else append it. */
 int  nt_new_node(NodeTable *nt, const char *type);                 /* new id, -1 on OOM */
 void nt_node_set_type(NodeTable *nt, int id, const char *type);    /* retype in place */
+/* Hide node id from its kind (a NilNode, its fields kept), its kind and flags kept in *kind and *flags; and back */
+void nt_node_park(NodeTable *nt, int id, unsigned char *kind, unsigned char *flags);
+void nt_node_unpark(NodeTable *nt, int id, unsigned char kind, unsigned char flags);
 void nt_node_reset(NodeTable *nt, int id, const char *type);
 void nt_node_reset_keep_loc(NodeTable *nt, int id, const char *type);
 void nt_node_set_str(NodeTable *nt, int id, const char *key, const char *val);
@@ -838,6 +871,9 @@ void nt_node_set_arr(NodeTable *nt, int id, const char *key, const int *ids, int
 /* see NodeTable.edited */
 static inline void nt_edited_reset(NodeTable *nt) { nt->nedited = 0; nt->edited_over = 0; }
 void nt_version_bump_unnoted(NodeTable *nt);
+/* see NodeTable.watched */
+static inline void nt_watch_start(NodeTable *nt) { nt->watching = 1; nt->nwatched = 0; nt->watch_over = 0; }
+void nt_watch_stop(NodeTable *nt);
 /* Point parent's references to child old, in its ref fields and its array
    fields, at with instead. */
 void nt_replace_child(NodeTable *nt, int parent, int old, int with);
@@ -876,11 +912,12 @@ int  nt_new_frozen_str_like(NodeTable *nt, int like, const char *s);
    Such a read is a leaf, so a whole-tree index built before it was appended
    (one that reads no local variable read) is still the index of the table. */
 int  nt_appended_only_local_reads(const NodeTable *nt, int from);
-enum { NT_LOW_UNCHANGED = -1, NT_LOW_REBUILD = -2 };
 /* Start watching the nodes below the count for edits (low_mark, low_edited_id). */
 void nt_low_watch(NodeTable *nt);
 /* Start watching the nodes below the count for SelfOnlyFacts (sof_mark). */
 void nt_sof_watch(NodeTable *nt);
+/* ...and for the index of the names the program may define (mdx_mark). */
+void nt_mdx_watch(NodeTable *nt);
 /* Start watching the nodes below the count for the load record (elab_mark). */
 void nt_elab_watch(NodeTable *nt);
 /* Reset elab_low_edit after an incremental lr_points_extend. */
@@ -893,6 +930,8 @@ void nt_elab_ext_watch(NodeTable *nt);
    BasicObject) names the node by nt_node_set_str instead, which bumps it.
    -1 on OOM. */
 int  nt_new_const_path(NodeTable *nt, int like, const char *name, int parent);
+/* ...and a new ConstantReadNode `name`, on the same terms. */
+int  nt_new_const_read(NodeTable *nt, const char *name);
 /* The table's version when an index was built, with its rename count.
    nt_stamp_holds answers whether every version bump since was, with renames,
    a call's name swapped or restored: an index that reads no call's name (or
@@ -1364,6 +1403,14 @@ static inline unsigned nt_arg_shape(NodeKind k) {
   case NK_ForwardingArgumentsNode: return NT_ARG_FORWARDING;
   default: return 0;
   }
+}
+/* Does keyword hash kwh hold a `**` (or anything but plain pairs, or none: a `**{}` folded away)? */
+static inline int nt_kwh_spreads(const NodeTable *nt, int kwh) {
+  int en = 0;
+  const int *el = nt_arr(nt, kwh, "elements", &en);
+  if (en == 0) return 1;
+  for (int j = 0; j < en; j++) if (nt_kind(nt, el[j]) != NK_AssocNode) return 1;
+  return 0;
 }
 /* Is any of argv[0..argc) one of the shapes (a mask of NT_ARG_*)? The single
    shapes below name the common questions; a caller that asks for several

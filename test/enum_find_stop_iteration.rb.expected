@@ -1,0 +1,49 @@
+find: StopIteration: iteration reached an end
+take_while: StopIteration: iteration reached an end
+find raise: StopIteration: mine
+loop: :out
+any?: StopIteration: from ===
+source find: StopIteration: from the source
+source take_while: StopIteration: from the source
+source include?: StopIteration: from the source
+end: [nil, [1, 2, 3], false, true, false]
+array: [nil, [[1, 2]]]
+step: [nil, [1, 3, 5]]
+derived: [nil, [[1, 2], [3]]]
+loop find: nil
+loop take_while: [[nil, 0], [nil, 1]]
+nil
+nil
+[]
+nil
+"done"
+"done"
+nil
+in a loop: nil
+in a loop, take_while: [1, 1]
+to_enum: nil
+with_index: nil
+each_slice: StopIteration: iteration reached an end
+rescued one
+goes on: 3
+rescued one
+goes on, take_while: [2, 3]
+rescued at 1
+again: StopIteration: at 2
+turned: ArgumentError: turned
+rescued one
+map: 3
+rescued one
+each_entry: 3
+rescued one
+find.find: 3
+rescued one
+find_index: 3
+rescued one
+with_index.find: [3, 2]
+rescued one
+map.with_index: [3, 2]
+loop.map: nil
+loop.find: nil
+rescued one
+each_entry.take_while: [2, 3]

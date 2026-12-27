@@ -1,0 +1,40 @@
+3
+4
+1
+[1, 3, 5, 7, 9]
+1
+[1, 1, "Object"]
+[3, 3, "Later"]
+[4, 4, "Later"]
+[9, 9, "Later"]
+[6, 6, "Later"]
+[13, 13, "Later"]
+[2, 2, "Object"]
+[4, 4, "Sub"]
+[9, 9, "Sub"]
+[17, 17, "Later"]
+[3, 3, "Sub"]
+[:cgo, :sgo]
+[:go, :run, :x]
+[:pgo]
+[101, 101, "Body"]
+[[102, 102, "Body"], [104, 104, "Body"]]
+104
+[7, 7, "U1"]
+[57, 57, "U2"]
+[8, 8, "Mix"]
+[16, 16, "Mix"]
+[:mgo]
+[:sg]
+[9, 9, "Fn"]
+[18, 18, "Fn"]
+[2, 2, "Al"]
+1
+"undefined method 'late' for an instance of Early"
+1
+3
+"in 'Object#bad'"
+"in 'Object#bad'"
+"method"
+"instance-variable"
+2

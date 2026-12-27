@@ -1,0 +1,29 @@
+[1, 4]
+[2, 4]
+5
+5
+[[1, 6], [1, 7]]
+[[2, 6], [2, 7]]
+:other
+:other
+5
+5
+[[1, 6], [1, 7]]
+[[2, 6], [2, 7]]
+:other
+3
+:other
+1
+[1, Named]
+:other
+[:other, Other]
+1
+:other
+1
+:other
+1
+:other
+[:other, :other, :other]
+[:other, :other, [:other]]
+[1]
+[1]

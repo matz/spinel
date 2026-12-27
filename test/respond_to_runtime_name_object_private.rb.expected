@@ -1,0 +1,4 @@
+false
+[:methods, false, false, false, true]
+[:frozen?, false, false, false, true]
+[:to_s, true, true, true, true]

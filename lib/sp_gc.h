@@ -532,6 +532,21 @@ static inline int sp_slab_owns(const void *p) { return (uintptr_t)p - sp_slab_ba
 void *sp_slab_alloc(size_t need);        /* an object: zeroed, in the current epoch's young generation */
 void *sp_slab_alloc_obj(size_t need, void (*fin)(void *), void (*scn)(void *));   /* the same, with the header written */
 void *sp_slab_alloc_raw(size_t need);    /* a payload: no sweep frees it, only sp_slab_free_raw */
+/* On macOS a block of SP_BIG_MAP_MIN or more is a mapping of its own: the
+   system allocator keeps the pages of a freed block that large in the
+   footprint for good, and an unmapped one leaves at once. sp_big_map answers
+   NULL when the mapping fails (the caller mallocs instead); sp_big_unmap
+   takes back a block sp_big_map made (kept for the next request of its size;
+   a full cycle unmaps those it does not expect to reuse) and answers 1, or
+   answers 0 for any other block, which the caller frees. lib/sp_slab.c. */
+#if defined(__APPLE__) && !defined(SP_NO_SLAB)   /* (SP_NO_SLAB frees every block outside a slab with free: all stay malloc's) */
+#define SP_BIG_MAP_MIN ((size_t)32 << 10)
+void *sp_big_map(size_t need, int zero);
+int sp_big_unmap(void *p);
+size_t sp_big_len(const void *p);
+void sp_big_release(void);   /* the end of a full cycle: freed mappings past recent demand leave */
+void sp_big_release_all(void);   /* an explicit GC.start: every freed mapping leaves */
+#endif
 void *sp_slab_zalloc_raw(size_t need);   /* the same, zeroed */
 void  sp_slab_free(void *p);
 void  sp_slab_free_raw(void *p);
@@ -905,6 +920,10 @@ extern int (*sp_obj_yields_pair_fn)(sp_RbVal);   /* a program Enumerable whose e
    one: Kernel#Array asks to_ary first, and only a class that defines it
    answers here (#4187). */
 extern sp_RbVal (*sp_obj_to_ary_fn)(sp_RbVal);
+extern int (*sp_obj_has_to_ary_fn)(sp_RbVal);   /* has its class a public #to_ary? calls nothing */
+/* What #to_str gives by method_missing for an object whose #to_ary comes the same way, nil for none: Array#join
+   asks it ahead of the #to_ary. */
+extern sp_RbVal (*sp_obj_missing_to_str_fn)(sp_RbVal);
 /* A program object's own #dig, which a dig walk that lands on it hands the
    keys left, as CRuby's rb_obj_dig calls it: (object, key count, keys,
    *found set where its class has one). */
@@ -935,6 +954,9 @@ extern sp_RbVal (*sp_builtin_display_fn)(sp_RbVal v, int inspect, int *found);
    String subclass and distinguishing a missing conversion from nil. */
 extern sp_int (*sp_obj_to_int_fn)(int cls_id, void *p, int *ok);
 extern sp_RbVal (*sp_obj_to_str_fn)(int cls_id, void *p, int *found);
+/* The dispatcher that Array#join last asked whether the program has a #to_str, and its answer (sp_join_may_ask) */
+extern sp_RbVal (*sp_join_asked_fn)(int cls_id, void *p, int *found);
+extern int sp_join_has_to_str;
 /* Fluxpinel: renders a Method whose desc is unset, each time it is asked */
 extern const char *(*sp_bm_desc_fn)(void *bm);
 /* #to_path, which File/Dir/IO's path slots ask before #to_str (CRuby's
@@ -970,6 +992,9 @@ extern sp_bool (*sp_time_hash_fn)(sp_RbVal v, sp_int *h);
 /* raises where one of two boxed Times being compared is an uninitialized
    instance of a subclass. NULL in a program with no such class. */
 extern void (*sp_time_cmp_check_fn)(sp_RbVal a, sp_RbVal b);
+/* the program's Time#==, which containers compare two boxed Times by. NULL
+   where the program defines none. */
+extern sp_bool (*sp_time_user_eq_fn)(void *a, void *b);
 /* is program class cls_id a blank slate (class X < BasicObject) that lacks
    method m: Object's universal names are not its (generated
    sp_blank_slate_rt). NULL in a program with no such class. */
@@ -994,6 +1019,9 @@ extern int (*sp_class_kind_of_name_fn)(int cls, const char *name);
 /* is a class value a module? (sp_class_is_module_val in the generated
    program; NULL leaves only the builtin modules known) */
 extern int (*sp_class_is_module_fn)(sp_Class c);
+/* does the == a class value a defines itself take b? Sets *eq and returns 1,
+   or returns 0 for a class with none (NULL in a compiled program) */
+extern int (*sp_class_eq_fn)(sp_RbVal a, sp_RbVal b, sp_bool *eq);
 
 /* ---- Marking addresses and String payload views ---- */
 #ifdef SP_GC_NONE

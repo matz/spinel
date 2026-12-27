@@ -1,0 +1,8 @@
+[]
+undefined method 'map' for nil
+undefined method 'each_line' for nil
+undefined method 'first' for nil
+undefined method 'read' for nil
+{}
+undefined method 'entries' for nil
+undefined method 'include?' for nil

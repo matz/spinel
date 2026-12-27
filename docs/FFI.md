@@ -434,6 +434,14 @@ puts M.Point_get_x(pt)     # => 3
 A struct pointer is a `:ptr`, so it can be handed to any `ffi_func`
 argument declared that way -- which is how a C function fills one in.
 
+An optional third argument names a header declaring an existing C typedef.
+For example, `ffi_struct :div_t, [[:rem, :int]], "stdlib.h"` uses the full
+layout of `div_t` and exposes only its remainder. Use the exact C types
+of the selected fields. The C compiler checks each with C11 `_Generic`,
+so a typed pointer cannot be declared as `:ptr` (void pointer).
+The header is included in the generated translation unit. Avoid conflicting
+extern declarations. As with other structs, free each allocated pointer.
+
 #### Passing a struct by value
 
 An `ffi_func` argument or return spec that names an `ffi_struct` of the
@@ -531,6 +539,21 @@ The `spinel` compiler scrapes these from the generated C in-process and
 appends them to the `cc` invocation. If you want to override (e.g. static
 linking or a custom lib path), use `-c` to stop at C and drive the linker
 yourself.
+
+A static archive can also be named with `--link`, e.g. `--link
+/path/libssl.a --link /path/libcrypto.a`. Such an archive stands in for the
+`-l` flag of its name, and it goes after the program's objects and the
+packages' objects, so the members they call are taken from it. Name the
+archive's own dependencies after it (`--link -lz`, as `pkg-config --static
+--libs libcrypto` lists them).
+
+A bundled package's C is linked as `SPINEL_LINK_OBJ` markers name it. A
+package whose C is in two objects links the first whenever it is required;
+the second, in a module that binds only `native_func`s, is linked with that
+module's `ffi_lib`s only when the program calls one of those functions. The
+openssl package is the one so split: a program that requires it and opens no
+TLS connection (digests, HMAC, KDFs, ciphers, keys, certificates) links
+`libcrypto` and not `libssl`.
 
 ## Limitations
 

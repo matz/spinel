@@ -1,0 +1,25 @@
+[Integer, Integer, 40, 147573952589676412928]
+[Integer, Integer, 10, 590295810358705651712]
+147573952589676412928
+9444732965739290427392
+"ababab"
+[5, 6, 7]
+[RangeError, "can't convert 3+1i into Integer"]
+[RangeError, "can't convert 3+1i into Integer"]
+[RangeError, "can't convert 3+1i into Integer"]
+[RangeError, "can't convert 3+1i into Integer"]
+590295810358705651712
+2361183241434822606848
+"ab"
+[5]
+295147905179352825856
+4722366482869645213696
+"abab"
+[5, 6]
+[TypeError, "no implicit conversion of Object into Integer"]
+[TypeError, "no implicit conversion of Object into Integer"]
+[TypeError, "no implicit conversion of Object into Integer"]
+[TypeError, "no implicit conversion of Object into Integer"]
+[TypeError, "no implicit conversion of Object into Integer"]
+147573952589676412928
+[RangeError, "can't convert 3+1i into Integer"]

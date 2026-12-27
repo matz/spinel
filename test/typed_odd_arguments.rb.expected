@@ -1,0 +1,46 @@
+TypeError: ToInt can't be coerced into Integer
+TypeError: ToStr can't be coerced into Integer
+TypeError: ToInt can't be coerced into Integer
+TypeError: ToInt can't be coerced into Integer
+TypeError: ToInt can't be coerced into Integer
+TypeError: Object can't be coerced into Integer
+TypeError: ToInt can't be coerced into Float
+TypeError: ToStr can't be coerced into Float
+TypeError: Object can't be coerced into Float
+ArgumentError: comparison of Integer with ToInt failed
+ArgumentError: comparison of Integer with ToStr failed
+0
+2
+false
+true
+nil
+1
+2
+nil
+false
+false
+true
+true
+nil
+2
+0
+nil
+TypeError: no implicit conversion of Object into Integer
+TypeError: no implicit conversion of Object into Integer
+3
+TypeError: wrong argument type Integer (must respond to :each)
+TypeError: wrong argument type Integer (must respond to :each)
+TypeError: no implicit conversion of Symbol into String
+TypeError: no implicit conversion of Symbol into String
+TypeError: wrong argument type Symbol (expected Regexp)
+TypeError: wrong argument type Symbol (expected Regexp)
+TypeError: no implicit conversion of Symbol into Integer
+true
+-1
+ArgumentError: comparison of Time with nil failed
+ArgumentError: comparison of Time with String failed
+ArgumentError: comparison of Time with :s failed
+2021-01-01 00:00:00 UTC
+ArgumentError: comparison of Float with Time failed
+ArgumentError: comparison of Time with 3 failed
+true

@@ -1,0 +1,122 @@
+-- a Range subclass
+map 5 [10, 20]
+select 5 [10, 20]
+reject 5 [10, 20]
+flat_map 5 [10, 20]
+each_with_index 5 [[10, 0], [20, 1]]
+each_entry 5 [10, 20]
+group_by 5 [10, 20]
+partition 5 [10, 20]
+sort_by 5 [10, 20]
+min_by 5 [10, 20]
+filter_map 5 [10, 20]
+find nil [10, 20]
+take_while nil [10]
+each_slice 3 [[10, 20]]
+each_cons 4 [[10, 20]]
+each_with_object 5 [[10, 0], [20, 0]]
+map.with_index 5 [[10, 0], [20, 1]]
+-- ... with a size of its own
+map 9 [10, 20]
+flat_map 9 [10, 20]
+each_slice 5 [[10, 20]]
+reverse_each 5 [5, 4, 3, 2, 1]
+-- an Enumerable with a size
+map 7 [10, 20]
+flat_map 7 [10, 20]
+find nil [10, 20]
+each_slice 4 [[10, 20]]
+-- boxed
+Two
+map 5 [10, 20]
+flat_map 5 [10, 20]
+each_with_index 5 [[10, 0], [20, 1]]
+sort_by 5 [10, 20]
+max_by 5 [10, 20]
+find nil [10, 20]
+each_slice 3 [[10, 20]]
+each_cons 4 [[10, 20]]
+each_with_object 5 [[10, 0], [20, 0]]
+Nine
+map 9 [10, 20]
+flat_map 9 [10, 20]
+each_with_index 9 [[10, 0], [20, 1]]
+sort_by 9 [10, 20]
+max_by 9 [10, 20]
+find nil [10, 20]
+each_slice 5 [[10, 20]]
+each_cons 8 [[10, 20]]
+each_with_object 9 [[10, 0], [20, 0]]
+Bag
+map 7 [10, 20]
+flat_map 7 [10, 20]
+each_with_index 7 [[10, 0], [20, 1]]
+sort_by 7 [10, 20]
+max_by 7 [10, 20]
+find nil [10, 20]
+each_slice 4 [[10, 20]]
+each_cons 6 [[10, 20]]
+each_with_object 7 [[10, 0], [20, 0]]
+Bare
+map nil [10, 20]
+flat_map nil [10, 20]
+each_with_index nil [[10, 0], [20, 1]]
+sort_by nil [10, 20]
+max_by nil [10, 20]
+find nil [10, 20]
+each_slice nil [[10, 20]]
+each_cons nil [[10, 20]]
+each_with_object nil [[10, 0], [20, 0]]
+Range
+map 3 [1, 2, 3]
+flat_map 3 [1, 2, 3]
+each_with_index 3 [[1, 0], [2, 1], [3, 2]]
+sort_by 3 [1, 2, 3]
+max_by 3 [1, 2, 3]
+find nil [1, 2, 3]
+each_slice 2 [[1, 2], [3]]
+each_cons 2 [[1, 2], [2, 3]]
+each_with_object 3 [[1, 0], [2, 0], [3, 0]]
+Array
+map 2 [4, 5]
+flat_map 2 [4, 5]
+each_with_index 2 [[4, 0], [5, 1]]
+sort_by 2 [4, 5]
+max_by 2 [4, 5]
+find nil [4, 5]
+each_slice 1 [[4, 5]]
+each_cons 1 [[4, 5]]
+each_with_object 2 [[4, 0], [5, 0]]
+Two
+map nil [10, 20]
+flat_map nil [10, 20]
+each_with_index nil [[10, 0], [20, 1]]
+sort_by nil [10, 20]
+max_by nil [10, 20]
+find nil [10, 20]
+each_slice nil [[10, 20]]
+each_cons nil [[10, 20]]
+each_with_object nil [[10, 0], [20, 0]]
+Two
+map Infinity [10, 20]
+flat_map Infinity [10, 20]
+each_with_index Infinity [[10, 0], [20, 1]]
+sort_by Infinity [10, 20]
+max_by Infinity [10, 20]
+find nil [10, 20]
+each_slice Infinity [[10, 20]]
+each_cons Infinity [[10, 20]]
+each_with_object Infinity [[10, 0], [20, 0]]
+-- asked when it is read
+3
+2
+nil
+nil
+-- the receiver runs once
+make
+4
+make
+2
+-- a Range that has no size says so there
+[10, 20]
+can't iterate from Float

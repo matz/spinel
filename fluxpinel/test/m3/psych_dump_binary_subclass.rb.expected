@@ -1,0 +1,13 @@
+--- !ruby/string:St
+str: !binary |-
+  /w==
+St
+true
+--- !ruby/string:St
+str: !binary |-
+  w6k=
+St
+true
+--- !ruby/string:St abc
+St
+true

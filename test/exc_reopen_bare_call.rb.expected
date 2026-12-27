@@ -1,0 +1,22 @@
+["h02", "h12", "h32", ["h02"], "s", "none", "base"]
+["sub04false", "sub14false", "sub34true", ["sub04false"], "s", "none", "base"]
+["s1+h02", "s1+h12", "s1+h32", ["s1+h02"], "s", "none", "base"]
+["s2+s1+h02", "s2+s1+h12", "s2+s1+h32", ["s2+s1+h02"], "s", "none", "base"]
+["s2+s1+h02", "s2+s1+h12", "s2+s1+h32", ["s2+s1+h02"], "s", "none", "base"]
+["m", "m", "m", ["m"], "s", "none", "base"]
+["h02", "h12", "h32", ["h02"], "d", "attr", "d"]
+["h02", "h12", "h32", ["h02"], "s", "none", "base"]
+"deep"
+"key"
+"method"
+"method"
+"method"
+"b"
+"b"
+"method"
+"method"
+"b"
+"b2"
+"b"
+"b2"
+z

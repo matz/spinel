@@ -1,0 +1,121 @@
+int size: TypeError: can't iterate from NilClass
+int block: TypeError: can't iterate from NilClass
+int excl: TypeError: can't iterate from NilClass
+int enum: Enumerator
+int slice size: TypeError: can't iterate from NilClass
+int cons size: TypeError: can't iterate from NilClass
+int wi size: TypeError: can't iterate from NilClass
+int ewi size: TypeError: can't iterate from NilClass
+int slice first: TypeError: can't iterate from NilClass
+int first: TypeError: can't iterate from NilClass
+int map: TypeError: can't iterate from NilClass
+int to_a: TypeError: can't iterate from NilClass
+int lazy: TypeError: can't iterate from NilClass
+str block: TypeError: can't iterate from NilClass
+str excl: TypeError: can't iterate from NilClass
+str size: TypeError: can't iterate from NilClass
+str enum: Enumerator
+str first: TypeError: can't iterate from NilClass
+str next: TypeError: can't iterate from NilClass
+str to_a: TypeError: can't iterate from NilClass
+str slice size: TypeError: can't iterate from NilClass
+"c"
+"b"
+"a"
+str bounded: "a".."c"
+str bounded size: nil
+str beginless: TypeError: can't iterate from NilClass
+float: TypeError: can't iterate from NilClass
+float bounded size: TypeError: can't iterate from Float
+int float end: [3, 2, 1]
+beginless slice size: Infinity
+beginless slice: [[5, 4], [3, 2]]
+var str: TypeError: can't iterate from NilClass
+poly 1..: TypeError: can't iterate from NilClass
+poly size 1..: TypeError: can't iterate from NilClass
+poly slice size 1..: TypeError: can't iterate from NilClass
+poly first 1..: TypeError: can't iterate from NilClass
+poly "a"..: TypeError: can't iterate from NilClass
+poly size "a"..: TypeError: can't iterate from NilClass
+poly slice size "a"..: TypeError: can't iterate from NilClass
+poly first "a"..: TypeError: can't iterate from NilClass
+3
+2
+1
+poly 1..3: 1..3
+poly size 1..3: 3
+poly slice size 1..3: 2
+poly first 1..3: 3
+"c"
+"b"
+"a"
+poly "a".."c": "a".."c"
+poly size "a".."c": nil
+poly slice size "a".."c": nil
+poly first "a".."c": "c"
+to_a: RangeError: cannot convert endless range to an array
+var float: TypeError: can't iterate from NilClass
+float each: TypeError: can't iterate from Float
+float beginless: TypeError: can't iterate from NilClass
+poly 1.5..: TypeError: can't iterate from NilClass
+poly ..1.5: TypeError: can't iterate from NilClass
+poly 1.5..2.5: TypeError: can't iterate from Float
+param str: TypeError: can't iterate from NilClass
+param ok: "c"
+slice: TypeError: can't iterate from NilClass
+cons: TypeError: can't iterate from NilClass
+with_index: TypeError: can't iterate from NilClass
+with_index 1: TypeError: can't iterate from NilClass
+each_with_index: TypeError: can't iterate from NilClass
+with_object: TypeError: can't iterate from NilClass
+map: TypeError: can't iterate from NilClass
+select: TypeError: can't iterate from NilClass
+cycle: TypeError: can't iterate from NilClass
+cycle 2: TypeError: can't iterate from NilClass
+each_entry: TypeError: can't iterate from NilClass
+group_by: TypeError: can't iterate from NilClass
+count: TypeError: can't iterate from NilClass
+take: TypeError: can't iterate from NilClass
+s slice: TypeError: can't iterate from NilClass
+s with_index: TypeError: can't iterate from NilClass
+s map: TypeError: can't iterate from NilClass
+s cycle: TypeError: can't iterate from NilClass
+each_entry float: TypeError: can't iterate from Float
+obj: TypeError: can't iterate from NilClass
+s3
+s2
+s1
+obj ok: s1..s3
+poly obj: TypeError: can't iterate from NilClass
+s2
+s1
+poly obj: s1...s3
+s3
+s2
+s1
+rev: s1..s3
+[s1, 0]
+[s2, 1]
+[s3, 2]
+ewi: s1..s3
+s1
+s2
+s3
+ee: s1..s3
+[s1, s2]
+[s3]
+slice: s1..s3
+[s1, s2]
+[s2, s3]
+cons: s1..s3
+ewo: [s1, s2, s3]
+map: [1, 2, 3]
+each: s1..s3
+rev sym: s1..s3
+rev brk: s3
+s1..s3
+true
+endless: TypeError: can't iterate from NilClass
+endless ewi: s3
+rev size: nil
+rev enum: s3

@@ -1,0 +1,23 @@
+private method 'sort' called for an instance of Bag
+private method 'map' called for an instance of Bag
+private method 'map' called for an instance of Bag
+private method 'first' called for an instance of Bag
+private method 'to_a' called for an instance of Bag
+private method 'include?' called for an instance of Bag
+private method 'tally' called for an instance of Bag
+private method 'group_by' called for an instance of Bag
+private method 'reduce' called for an instance of Bag
+private method 'each_slice' called for an instance of Bag
+protected method 'max' called for an instance of Bag
+private method 'sort' called for an instance of Bag
+[1, 2]
+[1, 2]
+[1, 2]
+2
+1
+[1, 2]
+private method 'sort' called for an instance of Plain
+[3]
+private method 'sort' called for an instance of Late
+private method 'between?' called for an instance of Ver
+false

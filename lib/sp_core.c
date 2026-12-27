@@ -5,6 +5,7 @@
 #include <limits.h>
 #include <string.h>
 #include "sp_alloc.h"   /* sp_str_byte_len: embedded-NUL detection in Integer()/Float() */
+#include "sp_str.h"    /* sp_str_inspect: the text a failed conversion names */
 #include "sp_dtoa.h"    /* sp_read_float: locale-independent String#to_f / Float() */
 #include <stdlib.h>
 #include <ctype.h>
@@ -270,7 +271,7 @@ sp_int sp_str_to_i_strict(const char *s) {SP_GC_ROOT_STR(s);
   /* an embedded NUL makes the Ruby string longer than its C prefix: CRuby
      rejects it, a C-string scan would silently parse the prefix. */
   if (strlen(s) != sp_str_byte_len(s))
-    sp_raise_cls("ArgumentError", sp_sprintf("invalid value for Integer(): \"%s\"", s));
+    sp_raise_cls("ArgumentError", sp_sprintf("invalid value for Integer(): %s", sp_str_inspect(s)));
   /* Delegate to the base-aware parser with auto-detection: unlike a bare
      strtoll it handles digit-separating underscores ("1_000") and CRuby's
      prefix bases ("0x1A", "0b101", and leading-0 octal "077" -> 63). */
@@ -291,18 +292,18 @@ static sp_int sp_str_to_i_base_impl(const char *s, sp_int base, int lenient, int
   /* an embedded NUL makes the Ruby string longer than its C prefix: CRuby
      rejects it, a C-string scan would silently parse the prefix. */
   if (strlen(s) != sp_str_byte_len(s))
-    SP_INT_REJECT("ArgumentError", sp_sprintf("invalid value for Integer(): \"%s\"", s));
+    SP_INT_REJECT("ArgumentError", sp_sprintf("invalid value for Integer(): %s", sp_str_inspect(s)));
   int neg, any;
   sp_int v;
   base = sp_int_negative_base(s, base);
   const char *p = sp_int_head(s, &base, &neg);
   if (base < 2 || base > 36) SP_INT_REJECT("ArgumentError", sp_sprintf("invalid radix %lld", (long long)base));
-  if (*p == '\0') SP_INT_REJECT("ArgumentError", sp_sprintf("invalid value for Integer(): \"%s\"", s));
+  if (*p == '\0') SP_INT_REJECT("ArgumentError", sp_sprintf("invalid value for Integer(): %s", sp_str_inspect(s)));
   p = sp_int_scan(p, base, neg, &v, &any);
   if (!p) SP_INT_REJECT("RangeError", sp_sprintf("integer overflow parsing \"%s\"", s));
-  if (!any) SP_INT_REJECT("ArgumentError", sp_sprintf("invalid value for Integer(): \"%s\"", s));
+  if (!any) SP_INT_REJECT("ArgumentError", sp_sprintf("invalid value for Integer(): %s", sp_str_inspect(s)));
   while (isspace((unsigned char)*p)) p++;
-  if (*p != '\0') SP_INT_REJECT("ArgumentError", sp_sprintf("invalid value for Integer(): \"%s\"", s));
+  if (*p != '\0') SP_INT_REJECT("ArgumentError", sp_sprintf("invalid value for Integer(): %s", sp_str_inspect(s)));
   return v;
 #undef SP_INT_REJECT
 }
@@ -345,7 +346,11 @@ static sp_float sp_str_to_f_impl(const char *s, int lenient, int *none) {SP_GC_R
   /* embedded NUL: the Ruby string extends past its C prefix -- reject rather
      than silently parsing the prefix ("1\\0" is not a float in CRuby). */
   size_t blen = sp_str_byte_len(s);
-  if (strlen(s) != blen) goto bad0;
+  /* (CRuby names the NUL itself, where exception: false answers nil) */
+  if (strlen(s) != blen) {
+    if (lenient) { *none = 1; return 0.0; }
+    sp_raise_cls("ArgumentError", "string for Float contains null byte");
+  }
   {
     /* Clean into a buffer, enforcing CRuby's shape rules that strtod is looser
        about: an '_' only BETWEEN two digits of the active base (stripped);
@@ -441,7 +446,7 @@ static sp_float sp_str_to_f_impl(const char *s, int lenient, int *none) {SP_GC_R
 bad0:
   /* Kernel#Float(s, exception: false) answers nil for everything this rejects */
   if (lenient) { *none = 1; return 0.0; }
-  sp_raise_cls("ArgumentError", sp_sprintf("invalid value for Float(): \"%s\"", s));
+  sp_raise_cls("ArgumentError", sp_sprintf("invalid value for Float(): %s", sp_str_inspect(s)));
   return 0.0;  /* unreachable */
 }
 sp_float sp_str_to_f_strict(const char *s)  { int none = 0; return sp_str_to_f_impl(s, 0, &none); }

@@ -1,0 +1,32 @@
+find throw: 9
+find ternary: RuntimeError: q3
+e3
+find ensure: 3
+find mixed: :three
+find unless: :three
+find elsif: 33
+find no else: :one
+find next: 1
+any?: 1
+all?: 2
+none?: 3
+one?: 4
+take_while: 5
+partition: 6
+count: 7
+find_index: 8
+sort_by: 9
+delete_if: 10
+chunk_while: 4
+slice_when: RuntimeError: s1
+own any?: 3
+own select: RuntimeError: o3
+o3
+own count: 3
+return: [2, 3]
+boxed bsearch: 11
+boxed bsearch break: 1
+map: 3
+map raise: RuntimeError: m3
+to_h: RuntimeError: h3
+boxed rindex: 2

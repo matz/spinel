@@ -6,6 +6,60 @@
 require_relative "../../kernel/fluxpinel"
 
 module FxKernel
+  # $LOAD_PATH as compiled code reads and changes it
+  class Paths
+    def list = $LOAD_PATH.map { |d| File.basename(d) }
+    def push(d) = ($LOAD_PATH << d).size
+    def drop(d) = $LOAD_PATH.delete(d)
+    def has?(d) = $LOAD_PATH.include?(d)
+    def reverse = $LOAD_PATH.reverse!.size
+    def mark = ($LOAD_PATH[-1] = "/nodir/mark")
+
+    # a list that the kernel keeps between two calls
+    def hold
+      @kept = $LOAD_PATH
+      nil
+    end
+
+    def kept_reverse = @kept.reverse!.size
+    def kept_list = @kept.map { |d| File.basename(d) }
+
+    def kept_change
+      @kept[0] = "/nodir/changed"
+      nil
+    end
+
+    def kept_append
+      @kept[0] << "_end"
+      nil
+    end
+
+    # a list that the kernel holds while the script changes $LOAD_PATH
+    def held(change)
+      lp = $LOAD_PATH
+      change.call
+      lp << "/nodir/held"
+      lp.map { |d| File.basename(d) }.last(3)
+    end
+
+    def held_eval(src)
+      lp = $LOAD_PATH
+      Fluxpinel.eval(src)
+      lp << "/nodir/held"
+      lp.map { |d| File.basename(d) }.last(3)
+    end
+  end
+
+  # a directory of $LOAD_PATH whose to_path, compiled, adds another one
+  class AddingDir
+    def initialize(dir, add) = (@dir, @add = dir, add)
+
+    def to_path
+      $LOAD_PATH << @add unless $LOAD_PATH.include?(@add)
+      @dir
+    end
+  end
+
   class Counter
     attr_reader :name, :n
 
@@ -183,6 +237,16 @@ module FxKernel
   end
   Dot = Data.define(:x, :y)
 
+  # a Struct that holds itself
+  Ring = Struct.new(:v, :nxt)
+
+  #: (untyped) -> Ring
+  def self.record_ring(v)
+    r = Ring.new(v, nil)
+    r.nxt = r
+    r
+  end
+
   #: () -> Box
   def self.record_box = Box.new(3, "b")
 
@@ -251,6 +315,58 @@ module FxKernel
   # a String as code at a place of the kernel, with the lexical scopes of
   # the place and one local of it
   def self.scoped(scope, src, n) = Fluxpinel.eval_with(self, scope, src, ["n"], [n], "scoped", 1)
+
+  # A run of Fluxpinel for the kernel that a jump can end (a `return` of a
+  # Proc of a script): the line after the call tells that the kernel went
+  # on, and the ensure tells that its frame ended.
+  def self.jump_eval_with(pr)
+    r = Fluxpinel.eval_with(self, "Object", "pr.call", ["pr"], [pr], "jump", 1)
+    puts "after eval_with: #{r.inspect}"
+  ensure
+    puts "ensure eval_with"
+  end
+
+  def self.jump_call(pr)
+    r = Fluxpinel.call(pr, "call", nil)
+    puts "after call: #{r.inspect}"
+  ensure
+    puts "ensure call"
+  end
+
+  def self.jump_eval(src)
+    r = Fluxpinel.eval(src)
+    puts "after eval: #{r.inspect}"
+  ensure
+    puts "ensure eval"
+  end
+
+  # the same with the block of the call, which the kernel hands on
+  def self.jump_block(&b)
+    r = Fluxpinel.call(b, "call", [1])
+    puts "after block: #{r.inspect}"
+  ensure
+    puts "ensure block"
+  end
+
+  def self.jump_each(&b) = Fluxpinel.eval_with(self, "Object", "[1, 2].each(&b)", ["b"], [b], "jump", 1)
+
+  # an ensure that ends the jump with a return of its own
+  def self.jump_ensure_return(pr)
+    Fluxpinel.call(pr, "call", nil)
+  ensure
+    return 9
+  end
+
+  # an ensure that runs a script, which has a jump of its own
+  def self.jump_ensure_script(pr, obj)
+    Fluxpinel.call(pr, "call", nil)
+  ensure
+    puts "ensure script: #{Fluxpinel.call(obj, "inner", nil).inspect}"
+  end
+
+  def self.yield_one(&b) = b.call(1)
+
+  def self.halt(v) = throw(:halt, v)
 
   # AOT code that drives a console session, as a socket server would
   #: (Array[String]) -> String

@@ -30,7 +30,7 @@ Dir.chdir(Dir.mktmpdir) do
     t(14) { Dir.chdir(a) { 1 } }
     t(15) { Dir.rmdir(a) } unless a == "dir"
     t(16) { Dir.unlink(a) }
-    t(17) { File.delete(a) } unless a == "file.txt"
+    t(17) { File.delete(a) } unless a == "file.txt" || a == "dir"   # (of a directory: EISDIR on Linux, EPERM on macOS)
     t(18) { File.stat(a) }
     t(19) { File.lstat(a) }
     t(20) { File.size(a).class }   # (a directory's size is the file system's)

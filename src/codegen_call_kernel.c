@@ -119,6 +119,16 @@ int emit_poly_concat_splat(Compiler *c, int t, int splat, Buf *b) {
   buf_puts(b, "));");
   return 1;
 }
+/* argv[first..] gathered into a new rooted PolyArray _t<t>, a splat spread */
+void emit_splat_args(Compiler *c, int t, int first, int argc, const int *argv, Buf *b) {
+  emit_root_new(b, "sp_PolyArray", t, " ");
+  for (int k = first; k < argc; k++) {
+    if (emit_poly_concat_splat(c, t, argv[k], b)) { buf_puts(b, " "); continue; }
+    buf_printf(b, "sp_PolyArray_push(_t%d, ", t);
+    emit_boxed(c, argv[k], b);
+    buf_puts(b, "); ");
+  }
+}
 
 /* `p(*v)` / `p(a, *v)` as a value: how many arguments a splat gives is
    known only at run time. Gather them (a splat through sp_splat_to_array),
@@ -127,7 +137,7 @@ int emit_poly_concat_splat(Compiler *c, int t, int splat, Buf *b) {
 /* the inspect a value-form p or pp prints with (pp_leaves_own_inspect) */
 /* The line p writes an inspect result with: its byte count where the program has an inspect of its own, which
    may answer a String with a NUL byte in it (emit_p_one's, as a statement); a builtin inspect escapes the byte */
-static const char *p_line_fn(Compiler *c) {
+const char *p_line_fn(Compiler *c) {
   return any_class_defines(c, "inspect") ? "sp_p_line" : "sp_puts_line";
 }
 static const char *p_inspect_fn(Compiler *c, const char *name) {
@@ -188,7 +198,12 @@ static int emit_kconv_obj_nil(Compiler *c, int arg, int ci, const char *m1, cons
   const char *cn = c->classes[d].c_name;
   int t = ++g_tmp;
   buf_printf(b, "({ sp_%s *_t%d = (sp_%s *)(", cn, t, cn); emit_expr(c, arg, b);
-  buf_printf(b, "); SP_GC_ROOT(_t%d); _t%d ? %s(_t%d%s) : %s; })", t, t, mc_method(c, &c->scopes[mi]), t, kconv_blk_arg(c, mi), nil_c);
+  char tv[24];
+  snprintf(tv, sizeof tv, "_t%d", t);
+  Buf bs = {0};
+  int bx = emit_arm_self_boxed(c, ci, d, tv, 0, &bs);
+  buf_printf(b, "); SP_GC_ROOT(%s); %s ? %s(%s%s) : %s; })", tv, tv, mc_method(c, &c->scopes[mi]), bx ? bs.p : tv, kconv_blk_arg(c, mi), nil_c);
+  free(bs.p);
   return 1;
 }
 
@@ -460,6 +475,9 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
          a Complex with no imaginary part are among them (#3888): the Integer
          slot's own conversion, which truncates the Rational exactly where the
          trip through a double lost the low digits of a large one. */
+      else if (node_num_own_to_int(c, av[0])) {
+        buf_puts(b, "sp_poly_Integer("); emit_boxed(c, av[0], b); buf_puts(b, ")");
+      }
       else if (at == TY_RATIONAL || at == TY_COMPLEX) emit_int_expr(c, av[0], b);
       /* a user object converts through its own #to_int, #to_str and #to_i,
          each answer judged by the runtime as CRuby judges it; a class whose
@@ -576,8 +594,9 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
        one-element array (matching the precise inference); everything else
        routes through the runtime coercion, which yields a poly array. */
     TyKind at = repr_as_ty(c, av[0]);
-    /* a boxed one answers boxed: an Array as itself, of any kind */
-    if (at == TY_POLY && repr_as_ty(c, id) == TY_POLY) {
+    /* a boxed call answers boxed: an Array as itself, of any kind (a splice may hand a typed value
+       where the call is typed boxed, as #each's yield in an Enumerable class) */
+    if (repr_as_ty(c, id) == TY_POLY) {
       buf_puts(b, "sp_kernel_array_v("); emit_boxed(c, av[0], b); buf_puts(b, ")");
       return 1;
     }
@@ -653,17 +672,28 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
         buf_puts(b, "sp_kernel_array("); emit_boxed(c, av[0], b); buf_puts(b, ")");
         return 1;
       }
+      Buf as = {0}, abox = {0};
       if (expr_is_held_ref(c, av[0])) {
-        buf_printf(b, "%s((sp_%s *)(", mc_method(c, &c->scopes[ami]), c->classes[adef].c_name);
-        emit_expr(c, av[0], b); buf_printf(b, ")%s)", kconv_blk_arg(c, ami));
+        emit_expr(c, av[0], &as);
+        if (emit_arm_self_boxed(c, acid, adef, as.p, 0, &abox)) buf_printf(b, "%s(%s", mc_method(c, &c->scopes[ami]), abox.p);
+        else buf_printf(b, "%s((sp_%s *)(%s)", mc_method(c, &c->scopes[ami]), c->classes[adef].c_name, as.p);
+        buf_printf(b, "%s)", kconv_blk_arg(c, ami));
       }
       else {
         /* rooted, as Kernel#String roots its #to_str receiver */
-        int tao = ++g_tmp;
-        buf_printf(b, "({ sp_%s *_t%d = (sp_%s *)(", c->classes[adef].c_name, tao, c->classes[adef].c_name);
+        char tv[24];
+        snprintf(tv, sizeof tv, "_t%d", ++g_tmp);
+        buf_printf(b, "({ sp_%s *%s = (sp_%s *)(", c->classes[adef].c_name, tv, c->classes[adef].c_name);
         emit_expr(c, av[0], b);
-        buf_printf(b, "); SP_GC_ROOT(_t%d); %s(_t%d%s); })", tao, mc_method(c, &c->scopes[ami]), tao, kconv_blk_arg(c, ami));
+        int bx = emit_arm_self_boxed(c, acid, adef, tv, 0, &abox);
+        buf_printf(b, "); SP_GC_ROOT(%s); %s(%s%s); })", tv, mc_method(c, &c->scopes[ami]), bx ? abox.p : tv, kconv_blk_arg(c, ami));
       }
+      free(as.p); free(abox.p);
+    }
+    /* (a yield typed by the program block, inlined with a block that answers nil: the call keeps its kind) */
+    else if (at == TY_NIL && ty_is_array(repr_as_ty(c, id)) && repr_as_ty(c, id) != TY_POLY_ARRAY) {
+      buf_puts(b, "({ "); emit_expr_for_effect(c, av[0], b);
+      buf_printf(b, "; sp_%sArray_new(); })", array_kind(repr_as_ty(c, id)));
     }
     else { buf_puts(b, "sp_kernel_array("); emit_boxed(c, av[0], b); buf_puts(b, ")"); }
     return 1;
@@ -727,8 +757,11 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
       }
       if (sp_streq(c->scopes[hmi].name, "to_hash")) buf_printf(b, "sp_%s_to_hash(", c->classes[hdef].c_name);
       else { buf_puts(b, mc_method(c, &c->scopes[hmi])); buf_puts(b, "("); }
-      buf_printf(b, "(sp_%s *)(", c->classes[hdef].c_name);
-      emit_expr(c, av[0], b); buf_puts(b, "))");
+      Buf hs = {0}, hbox = {0};
+      emit_expr(c, av[0], &hs);
+      if (emit_arm_self_boxed(c, hci, hdef, hs.p, 0, &hbox)) buf_printf(b, "%s)", hbox.p);
+      else buf_printf(b, "(sp_%s *)(%s))", c->classes[hdef].c_name, hs.p);
+      free(hs.p); free(hbox.p);
     }
     else if (at == TY_NIL || empty_arr_lit) {
       /* result type is TY_POLY_POLY_HASH: emit the raw hash pointer */
@@ -915,6 +948,10 @@ int emit_op_kernel_rand(Compiler *c, const BopCtx *x, Buf *b) {
        builtin value, or a call ahead of a late def of the name. It keeps
        master's conversion, a TypeError for nil, until the raise renders
        there.) */
+    if (node_num_own_to_int(c, av[0])) {
+      buf_puts(b, "sp_rand_poly(sp_random_default_get(), "); emit_boxed(c, av[0], b); buf_puts(b, ", 1)");
+      return 1;
+    }
     ReprKind a0k = repr_of(c, av[0]).kind;
     if (a0k == RK_BOXED || (a0k == RK_OPT && !nt_str(nt, id, "vis_enforce"))) {
       buf_puts(b, "sp_rand_poly(sp_random_default_get(), "); emit_boxed(c, av[0], b); buf_puts(b, ", 1)");
@@ -1089,14 +1126,9 @@ int emit_op_kernel_process(Compiler *c, const BopCtx *x, Buf *b) {
     if (recv >= 0) return 0;
     /* abort raises a rescuable SystemExit(1) after writing the message to
        stderr (#3077) */
-    if (argc >= 1) {
-      TyKind at2 = repr_as_ty(c, argv[0]);
-      buf_puts(b, "({ sp_abort_raise(");
-      if (at2 == TY_STRING) emit_expr(c, argv[0], b);
-      else emit_str_expr(c, argv[0], b);
-      buf_puts(b, "); (sp_int)0; })");
-    }
-    else buf_puts(b, "({ sp_abort_raise((const char *)0); (sp_int)0; })");
+    buf_puts(b, "({ ");
+    emit_abort_call(c, argc >= 1 ? argv[0] : -1, b);
+    buf_puts(b, "; (sp_int)0; })");
     return 1;
 
   default: return 0;
@@ -1478,9 +1510,8 @@ int emit_op_kernel_output(Compiler *c, const BopCtx *x, Buf *b) {
       for (int k = 0; k < argc; k++) {
         if (gated) {
           int tv = ++g_tmp;
-          buf_printf(b, "{ sp_RbVal _t%d = ", tv);
-          emit_boxed(c, argv[k], b);
-          buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tv);
+          buf_puts(b, "{ ");
+          emit_root_boxed_node(c, argv[k], tv, " ", b);
           if (vh.r.as_ty == TY_POLY)
             buf_printf(b, "if (!sp_poly_nil_p(gv_VERBOSE)) _t%d = sp_str_concat(_t%d, sp_poly_warn_text(_t%d)); ", ta, ta, tv);
           else buf_printf(b, "(void)_t%d; ", tv);
@@ -1644,9 +1675,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
          unless nothing in the body can raise one (loop_may_stop) */
       int frame = loop_may_stop(c, id), ind = g_indent + (frame ? 1 : 0);
       if (frame) {
-        emit_indent(g_pre, g_indent); buf_puts(g_pre, "sp_exc_check_depth();\n");
-        emit_indent(g_pre, g_indent); buf_puts(g_pre, "sp_exc_rootmark[sp_exc_top] = sp_gc_nroots;\n");
-        emit_indent(g_pre, g_indent); buf_puts(g_pre, "sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++;\n");
+        emit_indent(g_pre, g_indent); buf_puts(g_pre, "sp_exc_enter();\n");
         emit_indent(g_pre, g_indent); buf_puts(g_pre, "if (setjmp(sp_exc_stack[sp_exc_top-1]) == 0) {\n");
       }
       emit_indent(g_pre, ind); buf_puts(g_pre, "for (;;) {\n");
@@ -1662,6 +1691,8 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
       g_cg.loop.break_var = lb_buf;
       g_cg.loop.break_ty = bt;
       int lbody = kernel_loop_body(c, id, blk);
+      /* (it may run for good, as the statement form's: another thread, a signal and the exit wait on its polls) */
+      emit_loop_polls(c, lbody, g_pre, ind + 1, 1, g_loop_poll.poll_nest + 1, 0);
       emit_stmts(c, lbody, g_pre, ind + 1);
       if (frame) g_cg.fn.exc_frame_depth--;
       cg_loop_leave(sv_loop);
@@ -1671,7 +1702,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
         emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
         emit_indent(g_pre, g_indent); buf_puts(g_pre, "else {\n");
         emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "sp_exc_top--;\n");
-        emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "sp_gc_nroots = sp_exc_rootmark[sp_exc_top];\n");
+        emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "sp_gc_nroots = sp_exc_rootmark[sp_exc_top]; sp_rescue_sp = sp_rescue_mark[sp_exc_top];\n");
         /* a non-local unwind (a break to a scope outside the loop) passes
            through, as in the statement form (codegen_iter.c) */
         emit_indent(g_pre, g_indent + 1);
@@ -2297,6 +2328,7 @@ static void emit_env_arity_err(Compiler *c, int id, int eac, const int *eav, con
 int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
   if (emit_kernel_fn(c, id, recv, name, 1, b)) return 1;
   /* eval(string) / Kernel.eval(string): a hard AOT boundary (see helper). */
+  if (emit_text_eval_hole(c, id, b)) return 1;
   if (diagnose_eval_call(c, id)) return 1;
   /* Fiber[:k] / Fiber.current[:k] -> sp_Fiber_storage_get */
   if (recv >= 0 && argc == 1 && is_aref_name(name) && fiber_storage_recv(c, nt, recv)) {
@@ -2489,7 +2521,9 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
                 else emit_coerce(c, dval, dpoly ? TY_POLY : TY_STRING, CO_HOLD, "an ENV.delete block result", &dv);
                 cg_pre_leave(sv_dp);
                 buf_drain_to(&dpre, b);
-                buf_printf(b, "_t%d = %s; ", result, dv.p ? dv.p : "NULL");
+                /* (a block ending in a break leaves no value) */
+                if (dpoly && nt_kind(nt, dval) == NK_BreakNode) buf_printf(b, "(void)(%s); ", dv.p ? dv.p : "0");
+                else buf_printf(b, "_t%d = %s; ", result, dv.p ? dv.p : "NULL");
                 free(dv.p);
               }
               buf_puts(b, "} ");

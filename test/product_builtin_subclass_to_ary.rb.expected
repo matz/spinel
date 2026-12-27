@@ -1,0 +1,12 @@
+[[1, 3, 5], [1, 4, 5]]
+[[1, 6]]
+[[1, 8]]
+[[1, 3, 8, 9], [1, 4, 8, 9]]
+TypeError: can't convert N to Array (N#to_ary gives NilClass)
+[["q", 5]]
+[1, 5]
+[1]
+3
+4
+[1]
+TypeError: no implicit conversion of nil into Array

@@ -1,0 +1,27 @@
+[5, 1, 2]
+[5, 1, 3]
+-2
+:zz
+Zz
+5
+["s", 1, 2]
+[1..2, 1, 2]
+[[1], 1, 2]
+[{a: 1}, 1, 2]
+[:s, 1, 2]
+[nil, 1, 2]
+:deep
+6
+6
+6
+[7, 0, 2]
+[1, 4, 2]
+undefined method 'yy' for class 'Integer'
+Inner
+Outer
+Front
+Inner
+:outer
+:front
+Inner
+Inner

@@ -1,0 +1,9 @@
+12
+"ab"
+"ABC"
+[:integer, :up]
+#<struct Lib::Info index=1, line=2>
+[1, 2]
+42
+#<struct Box::Pair l=3, r="box">
+3

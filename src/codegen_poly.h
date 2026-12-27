@@ -93,6 +93,7 @@ typedef struct {
 void poly_specials0(Compiler *c, int id, const char *name, PolySpecials0 *s);
 /* Does a poly dispatch of `name` at call id answer a class value with
    Class's or Module's own method (the class-reflection arm)? */
+void emit_boxed_superclass(Compiler *c, int tv, int module_raises, Buf *b);
 int poly_class_reflect_arm(Compiler *c, int id, const char *name, int *cls_only);
 /* what a poly dispatch with arguments answers beside its user arms, and its
    keyword split and user candidates (poly_specials_n) */
@@ -121,10 +122,12 @@ typedef struct {
   int kwh_tmp;          /* the keyword Hash a callable arm takes, declared ahead
                            of the pre-arms (emit_poly_callable_kwh_decl); 0 for none */
 } PolyTemps;
+void emit_poly_cls_miss_raise(Compiler *c, int id, const char *name, int argc, const int *argv, const int *atmp,
+                              const TyKind *atmp_ty, const unsigned char *atmp_h, int tv, Buf *b);
 void emit_poly_class_row(Compiler *c, const char *name, const PolyTemps *T, Buf *b);
 int  emit_poly_callable_kwh_decl(Compiler *c, const char *name, const PolySpecialsN *ps, const PolyTemps *T,
                                  const PolyKw *kw, Buf *b);
-void emit_poly_prearms_n(Compiler *c, const char *name, const PolySpecialsN *ps, const PolyTemps *T, Buf *b);
+void emit_poly_prearms_n(Compiler *c, const char *name, const PolySpecialsN *ps, const PolyTemps *T, const PolyKw *kw, Buf *b);
 void emit_poly_str_aset_prearm(Compiler *c, int recv, const PolySpecialsN *ps, const PolyTemps *T, Buf *b);
 void emit_poly_str_aset_recv(Compiler *c, int recv, const PolySpecialsN *ps, const int *argv, Buf *b);
 int emit_poly_dispatch_block(Compiler *c, int id, const char *name, int zero_arg, int callable_shape, Buf *b);
@@ -161,14 +164,14 @@ static inline int kwh_param_fits(TyKind kpt, int kwall_any) {
   return kwall_any && (kpt == TY_STR_INT_HASH || kpt == TY_STR_STR_HASH || kpt == TY_STR_POLY_HASH);
 }
 int poly_call_blk_proc(Compiler *c, int id, int have);
-int  emit_poly_callable_spread_prearm(Compiler *c, const char *name, int sa, const int *atmp,
+int  emit_poly_callable_spread_prearm(Compiler *c, int id, const char *name, int sa, const int *atmp,
                                       const TyKind *atmp_ty, const unsigned char *atmp_h, int st, const char *kwpos, int blk,
                                       int tv, int tr, TyKind ret, Buf *b);
 void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecials0 *ps, TyKind ret,
                         int tv, int tr, Buf *b);
 void emit_poly_prearms0_blk(Compiler *c, int id, const char *name, const PolySpecials0 *ps, TyKind ret,
                             int tv, int tr, int blk_tmp0, Buf *b);
-int  emit_poly_callable_prearm(Compiler *c, const char *name, int argc,
+int  emit_poly_callable_prearm(Compiler *c, int id, const char *name, int argc,
                                const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, const char *guard,
                                int tv, int tr, TyKind ret, int kwpos, int tblk, Buf *b);
 int  emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
@@ -189,6 +192,7 @@ int  poly_cls_sg_cands(Compiler *c, int id, const char *name, int argc, const Po
 int  poly_is_cls_reflect_name(const char *name);
 int  poly_key_cls0(Compiler *c, int call, const char *name, int argc, int kwh, int pos_argc, int splat_a);
 int  poly_key_prim(Compiler *c, int call, const char *name, int argc, int kwh, int pos_argc, int splat_a);
+void emit_poly_obj_default_class_guard(Compiler *c, int id, const char *name, int tv, Buf *b);
 int  emit_poly_obj_default0(Compiler *c, int id, const char *name, int argc, TyKind ret, int tv, int tr,
                             int *blk_tmp0, Buf *b);
 

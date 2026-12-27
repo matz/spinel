@@ -1,0 +1,21 @@
+[A, false, nil, false, false, false, :none]
+true
+2
+[B, false, nil, false, false, false, :none]
+true
+2
+[C, false, nil, false, false, false, :none]
+true
+2
+3
+[D, true, true, true, true, true, 2]
+2
+[E, false, nil, false, false, true, :p]
+2
+:p
+[0, false]
+[1, true]
+[1, true]
+[0, false]
+[Nest::H, false, nil, false, false, false, :none]
+[Nest::H, Three, Two, Asks]

@@ -47,12 +47,12 @@ M#<=>: def#3 end=yes
 const K: write#4
 const N: write#5
 const A: write#6
-A#v: def#8 runs=#10 def#14 runs=#10 end=yes
-A#w: def#9 runs=#16 def#20 runs=#16 end=yes
+A#v: def#8 runs=#10 def#14 runs=#14 end=yes
+A#w: def#9 runs=#16 def#20 runs=#20 end=yes
 opaque K: opaque#12
 opaque N: opaque#18
 const A3: write#22
-A3#v: def#24 runs=#25 def#29 runs=#25 end=yes
+A3#v: def#24 runs=#25 def#29 runs=#29 end=yes
 opaque Object: opaque#27
 versions A#v: def#8..#14 seen=def#8, def#14..end seen=unknown; 4 of the name, named
 versions A#w: def#9..#20 seen=def#9, def#20..end seen=unknown; 2 of the name, named
@@ -61,7 +61,7 @@ post: after #30
 extent def <=> line 13: from=#10 sure=never count=many kept=no
 extent def v line 19: from=#10 sure=never count=many kept=no
 extent def w line 20: from=#16 sure=never count=many kept=no
-extent def v line 25: from=#10 sure=never count=many kept=no
-extent def w line 31: from=#16 sure=never count=many kept=no
+extent def v line 25: from=#14 sure=never count=many kept=no
+extent def w line 31: from=#20 sure=never count=many kept=no
 extent def v line 37: from=#25 sure=never count=many kept=no
-extent def v line 42: from=#25 sure=never count=many kept=no
+extent def v line 42: from=#29 sure=never count=many kept=no

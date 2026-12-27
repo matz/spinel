@@ -198,6 +198,8 @@ void mtab_table(Compiler *c, int id, int op, int cls, unsigned flags, const char
   struct MethodTableCheck *m = c->mtab;
   if (!m || !name) return;
   int unasked = why == MLW_UNASKED;
+  /* (a question about the program, which its asker brackets: no call it could have asked at) */
+  if (unasked && id < 0 && m->depth > 0) return;
   if (unasked && origin == MTO_AT) origin = id < 0 ? MTO_SITELESS : unasked_at(c, id, op, name, (flags & CT_CMETHOD) != 0);
   mtab_note(c, (MtSite){ .node = id, .side = (flags & CT_CMETHOD) ? MTS_CMETH : MTS_INST, .cls = (flags & CT_TOP) ? -1 : cls,
                          .why = why, .op = unasked ? op : -1, .origin = unasked ? (int)origin : MTO_AT, .name = (char *)name });

@@ -1,0 +1,38 @@
+[false, true, true, false, true]
+[true, false]
+ArgumentError: comparison of V with 5 failed
+ArgumentError: comparison of V with nil failed
+1
+[false, true, true, false, true]
+[:less, :not_less]
+ArgumentError: comparison of Sub with 5 failed
+ArgumentError: comparison of Sub with nil failed
+1
+[false, true, true, false, true]
+[true, false]
+ArgumentError: comparison of PlainSub with 5 failed
+ArgumentError: comparison of PlainSub with nil failed
+1
+[false, true, true, false, true]
+[true, false]
+ArgumentError: comparison of Under with 5 failed
+ArgumentError: comparison of Under with nil failed
+1
+[false, true, true, false, true]
+[true, false]
+ArgumentError: comparison of ByModule with 5 failed
+ArgumentError: comparison of ByModule with nil failed
+1
+[false, true, true, false, true]
+[true, false]
+ArgumentError: comparison of Point with 5 failed
+ArgumentError: comparison of Point with nil failed
+1
+[true, false, false, true]
+ArgumentError: wrong number of arguments (given 2, expected 1)
+true
+true
+false
+true
+false
+ArgumentError: comparison of Odd with 1 failed

@@ -1,0 +1,6 @@
+[:match, [/a/], true]
+[:match, [/b/, 1]]
+[:match, ["b", 1]]
+"m"
+"b"
+nil

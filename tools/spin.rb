@@ -564,8 +564,32 @@ def newest_native_input(dir, newest, excl)
   newest
 end
 
+# Fingerprint of every header or table file (.h, .inc, .def) a dependent C file
+# could include from `dir` (leaving out spin's own build/, vendor/packages/ and
+# test/, while keeping a package's own vendor/ headers). Records sorted
+# relative path, byte size and mtime so deleting an older header, editing an
+# .inc/.def table, or changing a file within the same second moves the stamp.
+def native_dep_stamp(dir, prefix, excl)
+  entries = []
+  Dir.children(dir).sort.each do |e|
+    next if e.start_with?(".")
+    next if prefix == "" && (e == "build" || e == "test")
+    rel = prefix == "" ? e : prefix + "/" + e
+    next if rel == "vendor/packages"
+    p2 = File.join(dir, e)
+    next if path_excluded?(p2, excl)
+    if File.directory?(p2)
+      sub = native_dep_stamp(p2, rel, excl)
+      entries.push(sub) if sub != ""
+    elsif e.end_with?(".h") || e.end_with?(".inc") || e.end_with?(".def")
+      m = File.mtime(p2)
+      entries.push(rel + ":" + File.size(p2).to_s + ":" + m.to_i.to_s + "." + m.nsec.to_s)
+    end
+  end
+  entries.join(",")
+end
 # Where a package's compiled objects live. Shared across projects and keyed by
-# (package, version, toolchain), so the same package is not rebuilt for every
+# (package, version, commit when fetched from git, toolchain), so the same package is not rebuilt for every
 # consumer.
 #
 # SPIN_NATIVE_CACHE relocates it. Two reasons to want that, both from #4115:
@@ -594,6 +618,9 @@ def native_cache_dir(key)
   d
 end
 
+# The directory of one package's objects in that cache.
+def native_objs_key(name, dir, version) = name + "-" + version + fetched_rev(dir) + "-" + cc_cache_key
+
 # Compile one package's carried C into the cache; returns the object list
 # of PLAIN (.o) entries only. For each .c, a companion "<stem>_mt.o" is
 # also built with the same -DSP_THREADS -ftls-model=initial-exec the
@@ -604,7 +631,7 @@ end
 # computes <stem>_mt.o from each --link and prefers it when the program
 # uses threads, falling back to the plain one otherwise. So one build
 # serves either kind of project, and the --link list is unchanged.
-def native_objs_for(name, dir, version)
+def native_objs_for(name, dir, version, inc_deps = "")
   excl = native_excludes(dir)
   $spin_emitted_c = ""
   $spin_undeclared_c = ""
@@ -660,11 +687,23 @@ def native_objs_for(name, dir, version)
   # spellable as one. A CC of "sccache gcc" or "ccache cc" -- what CI and most
   # developer setups use -- put a space in the path, and the unquoted -o
   # argument below then split into two words at it.
-  odir = native_cache_dir(name + "-" + version + "-" + cc_cache_key)
+  odir = native_cache_dir(native_objs_key(name, dir, version))
   flags_file = File.join(odir,"pkg-config.flags")
-  flags_changed = !File.file?(flags_file) || File.read(flags_file) != package_flags
   hdr = spinel_hdr_dir
   hnew = newest_native_input(dir, 0, excl)
+  dep_inc_flags = ""
+  dep_stamp = ""
+  inc_deps.split("\n").each do |dr|
+    next if dr == ""
+    df = dr.split("\t")
+    dd = df[1]
+    dep_inc_flags += " -I " + sh_single_quote(dd)
+    dep_stamp += "\n" + dd + "=" + native_dep_stamp(dd, "", native_excludes(dd))
+  end
+  cache_state = package_flags + dep_stamp
+  flags_changed = !File.file?(flags_file) || File.read(flags_file) != cache_state
+  # a compile that fails below leaves objects of both states
+  File.delete(flags_file) if flags_changed && File.file?(flags_file)
   cs.split("\n").each do |c|
     next if c == ""
     m = File.mtime(c).to_i
@@ -698,9 +737,9 @@ def native_objs_for(name, dir, version)
       o = File.join(odir, base + suffix + ".o")
       mkdir_p_path(File.dirname(o)) if rel.include?("/")
       if flags_changed || !File.exist?(o) || File.mtime(o).to_i < hnew || ENV["SPIN_NO_NATIVE_CACHE"].to_s != ""
-        cmd = native_cc + " -O2" + flags + package_flags + " -c '#{c}' -I '#{dir}'"
-        cmd += " -I '#{hdr}'" if hdr != ""
-        cmd += " -o '#{o}'"
+        cmd = native_cc + " -O2" + flags + package_flags + " -c " + sh_single_quote(c) + " -I " + sh_single_quote(dir) + dep_inc_flags
+        cmd += " -I " + sh_single_quote(hdr) if hdr != ""
+        cmd += " -o " + sh_single_quote(o)
         spin_die("native compile failed: " + rel + " (" + name + ")") unless run_command(cmd)
         # stderr, not stdout: `spin flags` prints a flag string on stdout and
         # a cold cache compiles here first, so progress on stdout would be
@@ -720,7 +759,7 @@ def native_objs_for(name, dir, version)
       objs.push(o) if suffix == ""
     end
   end
-  File.write(flags_file,package_flags)
+  File.write(flags_file,cache_state)
   objs
 end
 
@@ -1026,6 +1065,14 @@ def gem_version_of(dir)
   v == "" ? "0.0.0" : v
 end
 
+# "-<short sha>" for a package fetched from git, "" for any other directory. One version
+# can name many commits, so what is cached for a package is named by both.
+def fetched_rev(dir)
+  stamp = File.join(dir, ".spin-sha")
+  return "" unless File.exist?(stamp)
+  "-" + File.read(stamp).strip[0, 12].to_s
+end
+
 # Fetch (or reuse) a git source; returns "dir\nversion\nsha".
 def git_fetch(name, url, ref, want_sha)
   pkgs = cache_packages_dir
@@ -1076,9 +1123,9 @@ def git_fetch(name, url, ref, want_sha)
   spin_die("fetch failed: no HEAD sha for " + url) if sha == ""
   spin_die("fetch verify failed: wanted " + want_sha + ", got " + sha) if want_sha != "" && sha != want_sha
   ver = gem_version_of(tmp)
-  final = File.join(pkgs, name + "-" + ver)
+  final = File.join(pkgs, name + "-" + ver + "-" + sha[0, 12].to_s)
   stamp = File.join(final, ".spin-sha")
-  # Someone else may have published this exact version while we fetched. Take
+  # Someone else may have published this exact commit while we fetched. Take
   # theirs rather than removing it: a concurrent caller's `-I` already points
   # inside that directory, and `rm -rf` on it pulled the include path out from
   # under a build that was using it.
@@ -1324,7 +1371,7 @@ class Project
   # The source a carried-C object was compiled from, or "" when there is no
   # telling. A bundled package (the compiler's own packages/) compiles beside
   # its source. A dependency compiles into the shared object cache, one
-  # directory per (package, version, compiler) whose layout mirrors the
+  # directory per native_objs_key whose layout mirrors the
   # package tree -- so the object's path below that directory names its source
   # within the package. `_mt` marks the threaded variant of one source file.
   def native_source_for(obj)
@@ -1335,7 +1382,7 @@ class Project
     return beside if File.exist?(beside)
     @dep_srcs.split("\n").each do |s|
       f = s.split("\t")
-      key = "/" + f[0] + "-" + f[2] + "-" + cc_cache_key + "/"
+      key = "/" + native_objs_key(f[0], f[1], f[2]) + "/"
       at = obj.index(key)
       next if at.nil?
       rel = obj[(at + key.length)..-1].to_s
@@ -1353,7 +1400,7 @@ class Project
   def native_source_parts(obj)
     @dep_srcs.split("\n").each do |s|
       f = s.split("\t")
-      key = "/" + f[0] + "-" + f[2] + "-" + cc_cache_key + "/"
+      key = "/" + native_objs_key(f[0], f[1], f[2]) + "/"
       at = obj.index(key)
       next if at.nil?
       rel = obj[(at + key.length)..-1].to_s
@@ -1364,12 +1411,42 @@ class Project
     ""
   end
 
+  # Transitive [dependencies] of the package at `start_dir`, resolved against
+  # @dep_srcs, as newline-packed "name\tdir" records in breadth-first order.
+  def pkg_deps_of(start_dir)
+    by_name = { "" => "" }
+    @dep_srcs.split("\n").each do |s|
+      next if s == ""
+      f = s.split("\t")
+      by_name[f[0]] = f[1]
+    end
+    out = ""
+    seen = { "" => "" }
+    queue = [start_dir]
+    while queue.length > 0
+      cur = queue.shift.to_s
+      mf = File.join(cur, "spin.toml")
+      next unless File.exist?(mf)
+      toml = TomlDoc.parse(File.read(mf))
+      toml.table_keys("dependencies").each do |dep|
+        next if seen.key?(dep)
+        seen[dep] = "1"
+        dd = by_name.key?(dep) ? by_name[dep] : ""
+        next if dd == "" || dd == start_dir
+        out += "\n" unless out == ""
+        out += dep + "\t" + dd
+        queue.push(dd)
+      end
+    end
+    out
+  end
+
   # carried native C across the root package and every resolved dep (M2)
   def native_objs
     objs = []
     @dep_srcs.split("\n").each do |s|
       f = s.split("\t")
-      native_objs_for(f[0], f[1], f[2]).each { |o| objs.push(o) }
+      native_objs_for(f[0], f[1], f[2], pkg_deps_of(f[1])).each { |o| objs.push(o) }
     end
     objs
   end
@@ -1408,7 +1485,7 @@ class Project
       compiler = which(compiler) unless compiler.include?("/")
       helper = File.join(File.dirname(compiler), "spinel-cext-build")
       spin_die("C extension builder is missing: " + helper) unless File.executable?(helper)
-      cache = native_cache_dir("cext-" + fields[0] + "-" + fields[2])
+      cache = native_cache_dir("cext-" + fields[0] + "-" + fields[2] + fetched_rev(fields[1]))
       output_dirs = []
       native_build_libs_for(fields[0],fields[1],fields[2],@dep_features[fields[0]] || "", output_dirs)
       build_output = output_dirs.empty? ? "" : output_dirs[0]
@@ -1446,36 +1523,28 @@ class Project
     f = "--strict-require"
     @dep_paths.each { |d| f += " -I #{d}" }
     f += " -I #{@root}"
-    # Feed .rbs sidecars to the compiler's --rbs seed machinery when the project
-    # carries any (issue #1788). `.rbs` participates by extension, so a package's
-    # type sidecars pin its public surfaces (e.g. a Router#match that would
-    # otherwise infer poly) under `spin build`/`test`. The extractor scans a
-    # --rbs dir recursively, so the project root covers every sidecar -- unless
-    # the tree holds a `spinel --emit-rbs` dump (by default it lands in the
-    # directory it ran in): that is what the compiler inferred, not what the
-    # author declared, and seeding with it changed the next build. Then each
-    # other sidecar is named instead and the dump is left out, out loud.
-    sigs = Dir.glob(File.join(@root, "**", "*.rbs"))
-    own = ""
-    emitted = false
-    sigs.each do |p|
-      if spinel_emitted_rbs?(p)
-        emitted = true
-        $stderr.puts "spin: " + p[@root.length + 1..-1].to_s + " is spinel's --emit-rbs output and does NOT seed the build."
-        $stderr.puts "spin:   delete its first line to declare its signatures as this package's."
-      else
-        own += " --rbs #{p}"
+    # The extractor walks directories recursively. Pass each source tree
+    # separately so it cannot walk back into the project's build/ directory.
+    each_rbs_tree do |path, sigs, whole|
+      own = sigs.reject do |p|
+        emitted = spinel_emitted_rbs?(p)
+        if emitted
+          $stderr.puts "spin: " + p[@root.length + 1..-1].to_s + " is spinel's --emit-rbs output and does NOT seed the build."
+          $stderr.puts "spin:   delete its first line to declare its signatures as this package's."
+        end
+        emitted
       end
-    end
-    if !emitted && sigs.any?
-      f += " --rbs #{@root}"
-    else
-      f += own
+      if whole && own.size == sigs.size
+        f += " --rbs #{sh_word(path)}"
+      else
+        own.each { |p| f += " --rbs #{sh_word(p)}" }
+      end
     end
     # Reading these compiles any carried C and runs any declared native build
     # that is not already cached, which is what makes the --link paths real.
     f += cext_flags
-    native_objs.each { |o| f += " --link #{o}" }
+    @linked_objs = native_objs
+    @linked_objs.each { |o| f += " --link #{o}" }
     native_build_libs.split("\n").each { |l| f += " --link #{l}" if l != "" }
     # The allocator the manifest asked for, as an ordinary link input. Declared
     # and missing is a hard link error, deliberately: the manifest states what
@@ -1491,6 +1560,74 @@ class Project
     allocator_library_dirs(self).each { |d| f += " --link " + sh_word("-L" + d) }
     @compile_flags = f
     f
+  end
+
+  # Match the extractor's directory walk. A recursive glob skips directory
+  # symlinks. Track ancestors along this path so a link back up cannot loop.
+  # If we prune part of the tree, pass individual files to the extractor.
+  def collect_rbs(dir, ancestors, files)
+    begin
+      real = File.realpath(dir)
+      build = File.join(ancestors[0], "build")
+      return false if ancestors.include?(real) || real == build || real.start_with?(build + "/")
+      entries = Dir.children(dir)
+    rescue SystemCallError
+      # Like the extractor, skip directories we cannot open.
+      return false
+    end
+    ancestors.push(real)
+    whole = true
+    entries.sort.each do |name|
+      next if name.start_with?(".")
+      path = File.join(dir, name)
+      if File.directory?(path)
+        whole = false unless collect_rbs(path, ancestors, files)
+      elsif name.end_with?(".rbs") && File.file?(path)
+        files.push(path)
+      end
+    end
+    ancestors.pop
+    whole
+  end
+
+  # Only the project's own build/ is disposable. Signatures under test/
+  # and in vendored packages still participate in builds and freshness checks.
+  def each_rbs_tree
+    root = File.realpath(@root)
+    Dir.children(@root).sort.each do |name|
+      next if name == "build" || name.start_with?(".")
+      path = File.join(@root, name)
+      if File.directory?(path)
+        sigs = []
+        whole = collect_rbs(path, [root], sigs)
+        yield path, sigs, whole unless sigs.empty?
+      elsif name.end_with?(".rbs")
+        yield path, [path], true
+      end
+    end
+  end
+
+  def seed_sigs
+    files = []
+    each_rbs_tree do |_, sigs, _whole|
+      sigs.each { |p| files.push(p) unless spinel_emitted_rbs?(p) }
+    end
+    files.sort
+  end
+
+  # The carried C's objects compile_flags links, a line each with the time of
+  # both variants: a change of flags compiles them again at the same path.
+  def linked_obj_times
+    flags = compile_flags
+    list = String.new
+    return list if flags == ""
+    @linked_objs.each do |o|
+      [o, o[0..-3] + "_mt.o"].each do |path|
+        m = File.mtime(path)
+        list << "object " << path << " " << m.to_i.to_s << "." << m.nsec.to_s << "\n"
+      end
+    end
+    list
   end
 
   def dep_records
@@ -1520,18 +1657,43 @@ end
 
 # --- staleness (newest input mtime vs output mtime) --------------------------
 
+# Is a file of this name, not a .rb one, a source of an executable?
+def other_source?(e)
+  e.end_with?(".rbs") || e.end_with?(".c") || e.end_with?(".h") || e == "spin.toml"
+end
+
+# The paths of those files under dir, a line each, in the scan newest_mtime
+# makes: one deleted has no time left, and is missing here.
+def other_sources(dir, skip = nil)
+  list = String.new
+  Dir.children(dir).sort.each do |e|
+    next if e.start_with?(".") || e == "build" || e == "vendor" || e == skip
+    path = File.join(dir, e)
+    if File.directory?(path)
+      list << other_sources(path)
+    elsif other_source?(e)
+      list << "source " << path << "\n"
+    end
+  end
+  list
+end
+
 # Return the newest source/configuration mtime, excluding generated, vendored,
 # and hidden directories from the recursive project scan. `skip` names a
 # child of dir left out: the project's test/ for an executable, which no
-# bin/*.rb requires (a test edit rebuilt every executable).
-def newest_mtime(dir, newest, skip = nil)
+# bin/*.rb requires (a test edit rebuilt every executable). A directory's own
+# time counts too: a file deleted from it leaves no time of its own. rb: false
+# leaves the .rb files out, and the directories' times, which a new .rb moves.
+def newest_mtime(dir, newest, skip = nil, rb: true)
   Dir.children(dir).each do |e|
     next if e.start_with?(".")   # .git and friends
     p2 = File.join(dir, e)
     next if e == "build" || e == "vendor" || e == skip
     if File.directory?(p2)
-      newest = newest_mtime(p2, newest)
-    elsif e.end_with?(".rb") || e.end_with?(".rbs") || e.end_with?(".c") || e.end_with?(".h") || e == "spin.toml"
+      m = rb ? File.mtime(p2).to_i : 0
+      newest = m if m > newest
+      newest = newest_mtime(p2, newest, rb: rb)
+    elsif (rb && e.end_with?(".rb")) || other_source?(e)
       m = File.mtime(p2).to_i
       newest = m if m > newest
     end
@@ -1563,13 +1725,55 @@ end
 # so build and test caches invalidate after runtime-only toolchain updates.
 # The executables' inputs leave the project's test/ out (tests: false); the
 # test binaries' take it.
-def inputs_mtime(prj, tests: true)
-  newest = newest_mtime(prj.root, 0, tests ? nil : "test")
-  prj.dep_paths.each { |d| newest = newest_mtime(d, newest) }
+# rb: false is for an executable whose own .rb files the compiler names, and
+# whose other sources are listed (build_inputs).
+def inputs_mtime(prj, tests: true, rb: true)
+  newest = newest_mtime(prj.root, 0, tests ? nil : "test", rb: rb)
+  prj.dep_paths.each do |d|
+    m = rb ? File.mtime(d).to_i : 0
+    newest = m if m > newest
+    newest = newest_mtime(d, newest, rb: rb)
+  end
   # Runtime-only changes relink the archives without changing the compiler.
   # Use the same prerequisites we hand external builds through flags --deps.
   toolchain_deps.each do |path|
     newest = File.mtime(path).to_i if File.file?(path) && File.mtime(path).to_i > newest
+  end
+  newest
+end
+
+# What executable `entry` is built from: the command that compiles it, whose
+# paths name the C extensions' configurations by content, and the compiler's
+# load graph (it parses the program and stops), which names each .rb file the
+# program loads and what each of its requires resolves to, the objects of
+# carried C, and the names of the other sources. "" when the graph does not
+# name every file: a require whose path is computed, or a program that does
+# not parse.
+def build_inputs(prj, entry, out, extra)
+  tmp = ENV["TMPDIR"].to_s
+  tmp = "/tmp" if tmp == ""
+  dump = File.join(tmp, "spin-load-graph-#{Process.pid}.out")
+  ok = system("#{compile_cmd(prj, entry, "/dev/null", "--dump-load-graph")} > #{sh_word(dump)} 2>/dev/null")
+  graph = File.exist?(dump) ? File.read(dump) : ""
+  File.unlink(dump) if File.exist?(dump)
+  return "" unless ok
+  graph.split("\n").each { |l| return "" if l.start_with?("site ") && l.end_with?(" -> set") }
+  others = other_sources(prj.root, "test")
+  prj.dep_paths.each { |d| others += other_sources(d) }
+  prj.seed_sigs.each { |p| others += "file rbs " + p + "\n" }
+  compile_cmd(prj, entry, out, extra) + "\n" + prj.linked_obj_times + others + graph
+end
+
+# The newest mtime of the .rb and .rbs files build_inputs names, -1 when one is
+# missing.
+def loaded_mtime(inputs)
+  newest = -1
+  inputs.split("\n").each do |l|
+    next unless l.start_with?("file ")
+    path = l.split(" ", 3)[2]
+    return -1 unless File.file?(path)
+    m = File.mtime(path).to_i
+    newest = m if m > newest
   end
   newest
 end
@@ -1760,6 +1964,24 @@ def pack_mkdir(d)
   Dir.mkdir(d) unless Dir.exist?(d)
 end
 
+# What a package's C includes: headers, and the `.inc` / `.def` tables C code
+# includes by the same rule (cmark's entities.inc). Skip spin's own build/ and
+# vendor/packages/ outputs so packing two executables of one package does not
+# nest earlier packs into later ones.
+def pack_copy_headers(src_dir, outdir, pdir)
+  abs_out = File.expand_path(outdir)
+  ["*.h", "*.inc", "*.def"].each do |pat|
+    Dir.glob(File.join(src_dir, "**", pat)).each do |hf|
+      rel = hf[(src_dir.length + 1)..-1].to_s
+      next if rel.start_with?("build/") || rel.start_with?("vendor/packages/")
+      next if File.expand_path(hf).start_with?(abs_out + "/")
+      hd = File.join(outdir, pdir, rel)
+      mkdir_p_path(File.dirname(hd))
+      pack_copy(hf, hd)
+    end
+  end
+end
+
 # `spin pack`: a directory that builds the program from C alone -- no spinel,
 # no spin, a C compiler and make.
 #
@@ -1864,8 +2086,9 @@ def cmd_pack(prj, targets, outdir)
   natives = ""
   rtdir = ""
   threaded = false   # the program uses Thread: its runtime needs pthread on the recipient
-  pack_pkgs = []     # dep packages whose headers are already in the pack
-  pkg_rules = ""     # one compile rule per dep package: its root is on -I
+  pack_pkgs = []     # packages with a compile rule in the pack's Makefile
+  pack_hdr_pkgs = [] # packages whose headers are already in the pack
+  pkg_rules = ""     # one compile rule per package: its root and its deps' on -I
   report.each_line do |ln|
     ln = ln.chomp
     sp = ln.index(" ")
@@ -1919,17 +2142,29 @@ def cmd_pack(prj, targets, outdir)
         pack_copy(src, dst)
         natives += " " + pdir + "/" + pf[2] + ".o"
         unless pack_pkgs.include?(pf[0])
+          spin_die("pack: invalid package name: " + pf[0]) unless library_name?(pf[0])
           pack_pkgs.push(pf[0])
-          # what a source includes: headers, and the `.inc` / `.def` tables
-          # C code includes by the same rule (cmark's entities.inc)
-          ["*.h", "*.inc", "*.def"].each do |pat|
-            Dir.glob(File.join(pf[1], "**", pat)).each do |hf|
-              hd = File.join(outdir, pdir, hf[(pf[1].length + 1)..-1].to_s)
-              mkdir_p_path(File.dirname(hd))
-              pack_copy(hf, hd)
+          unless pack_hdr_pkgs.include?(pf[0])
+            pack_hdr_pkgs.push(pf[0])
+            pack_copy_headers(pf[1], outdir, pdir)
+          end
+          inc = "-I" + pdir
+          prj.pkg_deps_of(pf[1]).split("\n").each do |dr|
+            next if dr == ""
+            df = dr.split("\t")
+            spin_die("pack: invalid dependency name: " + df[0]) unless library_name?(df[0])
+            if df[0] == pf[0]
+              spin_die("pack: dependency '#{df[0]}' collides with package '#{pf[0]}'") if df[1] != pf[1]
+              next
+            end
+            dpdir = "native/" + df[0]
+            inc += " -I" + dpdir
+            unless pack_hdr_pkgs.include?(df[0])
+              pack_hdr_pkgs.push(df[0])
+              pack_copy_headers(df[1], outdir, dpdir)
             end
           end
-          pkg_rules += pdir + "/%.o: " + pdir + "/%.c\n\t$(CC) $(CFLAGS) -I" + pdir + " -c $< -o $@\n\n"
+          pkg_rules += pdir + "/%.o: " + pdir + "/%.c\n\t$(CC) " + inc + " $(CFLAGS) -c $< -o $@\n\n"
         end
       elsif src != ""
         stem = File.basename(src)
@@ -2028,18 +2263,51 @@ def cmd_pack(prj, targets, outdir)
   puts "  cd #{outdir} && make -j"
 end
 
+# Are the .rb and .rbs files `stamp` recorded for `out` all there, and older?
+# The scan of the project leaves directories out (test/, build/, vendor/) that
+# a program may load a file from. True where it recorded none.
+def loaded_older?(stamp, out)
+  inputs = File.exist?(stamp) ? File.read(stamp) : ""
+  return true if inputs == ""
+  loaded = loaded_mtime(inputs)
+  loaded >= 0 && File.mtime(out).to_i > loaded
+end
+
+# Is `out` built from `inputs`, as `stamp` recorded them, and newer than all of
+# them, though some .rb file of the project or of a dependency is newer still?
+# The dates alone do not tell: a require resolves to another file, an old one,
+# once the file it named is deleted.
+def built_from?(prj, out, stamp, inputs, native)
+  return false if inputs == "" || !File.exist?(stamp) || File.read(stamp) != inputs
+  built = File.mtime(out).to_i
+  return false unless built > native && built > inputs_mtime(prj, tests: false, rb: false)
+  loaded = loaded_mtime(inputs)
+  loaded >= 0 && built > loaded
+end
+
 def cmd_build(prj, targets, extra)
   bins = prj.bins
   spin_die("no bin/*.rb executables to build (a library is exercised via `spin test`)") if bins.empty?
   targets = bins if targets.empty?
   need = inputs_mtime(prj, tests: false)
+  # A file deleted from the project's own directory moves only its time. Other
+  # things do too (a file a program writes there): built_from? tells them apart.
+  root = File.mtime(prj.root).to_i
+  need = root if root > need
+  # The .rbs files seed the build from the directories the scan leaves out too.
+  prj.seed_sigs.each do |p|
+    m = File.mtime(p).to_i
+    need = m if m > need
+  end
   # Declared native builds run first (vendor/ is excluded from the mtime
   # sweep, so a rebuilt artifact's own mtime is what re-triggers the link).
+  native = 0
   prj.native_build_libs.split("\n").each do |l|
     next if l == ""
     m = File.mtime(l).to_i
-    need = m if m > need
+    native = m if m > native
   end
+  need = native if native > need
   Dir.mkdir(File.join(prj.root, "build")) unless Dir.exist?(File.join(prj.root, "build"))
   bindir = File.join(prj.root, "build/bin")
   Dir.mkdir(bindir) unless Dir.exist?(bindir)
@@ -2055,13 +2323,25 @@ def cmd_build(prj, targets, extra)
     mode = ENV["SPIN_DEBUG"].to_s != "" ? "debug" : "release"
     stamp = File.join(bindir, ".#{t}.mode")
     had = File.exist?(stamp) ? File.read(stamp).strip : "release"
-    if File.exist?(out) && File.mtime(out).to_i > need && extra == "" && had == mode
+    entry = File.join(prj.root, "bin/#{t}.rb")
+    inputs_stamp = File.join(bindir, ".#{t}.inputs")
+    current = File.exist?(out) && extra == "" && had == mode
+    if current && File.mtime(out).to_i > need && loaded_older?(inputs_stamp, out)
+      puts "build #{t} (up to date)"
+      next
+    end
+    # (read before the compile, so it names no file the compile did not see)
+    inputs = build_inputs(prj, entry, out, extra)
+    if current && built_from?(prj, out, inputs_stamp, inputs, native)
       puts "build #{t} (up to date)"
       next
     end
     puts "build #{t}"
-    compile(prj, File.join(prj.root, "bin/#{t}.rb"), out, extra)
-    File.write(stamp, mode)
+    compile(prj, entry, out, extra)
+    File.write(inputs_stamp, inputs)
+    # (flags of one build make another kind of binary, which a plain build does
+    # not reuse: --exceptions=abort links another runtime)
+    File.write(stamp, extra == "" ? mode : mode + " " + extra)
   end
 end
 
@@ -2189,8 +2469,8 @@ def cmd_test(prj, files, regen, extra)
   nproc = 1 if nproc < 1
   stale = 0
   cached.each { |c| stale += 1 unless c }
-  # The compiler splits a generated unit of 4 MB or more into one part per
-  # core and compiles the parts at once (src/main.c, SPLIT_AUTO_BYTES). Inside
+  # The compiler splits a generated unit of 4 MB or more and compiles its parts
+  # at once, one a core as far as the memory goes (src/main.c, SPLIT_AUTO_BYTES). Inside
   # the slots xargs already fills, that nests: 4 large tests on 4 cores ran
   # 16 cc1 at once, each part re-reading the shared header and holding its
   # own few hundred MB, for no gain on cores that were already busy. When

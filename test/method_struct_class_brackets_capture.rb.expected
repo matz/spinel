@@ -1,0 +1,16 @@
+#<Class:S>
+#<Class:D>
+#<Class:D>
+"#<Method: S.[](*)>"
+"#<Method: S.new(*)>"
+5
+-1
+#<Class:S>
+:[]
+S
+#<Class:S>
+"#<UnboundMethod: #<Class:S>#[](*)>"
+#<struct S x=9>
+#<struct K a=1, b=2>
+Class
+"#<Method: #<Class:P>(Class)#new(*)>"

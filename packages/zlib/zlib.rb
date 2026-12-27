@@ -74,6 +74,9 @@ module Zlib
     # CRuby's error for a gzip stream used out of order (a header field set
     # after the header went out, a closed stream)
     class Error < Zlib::Error; end
+    class NoFooter < Error; end
+    class CRCError < Error; end
+    class LengthError < Error; end
 
     def initialize(*)
       raise TypeError, "allocator undefined for #{self.class}"
@@ -234,13 +237,36 @@ module Zlib
   end
 
   # A malformed stream answers nil from the C side; the message it left behind
-  # is the one zlib would have given, so the exception reads the same.
+  # is the one zlib would have given, so the exception reads the same. The
+  # errors of a gzip member (SP_Z_GZ_* in sp_zlib.c) are zlib's own here, as
+  # libz gives them, and GzipFile's in inflate_member.
   def raw_inflate(str, window_bits)
     out = Native.inflate(str, window_bits)
     if out.nil?
       code = Native.last_code
       raise BufError, Native.last_error if code == -5
       raise MemError, Native.last_error if code == -4
+      raise BufError, "buffer error" if code == -101 || code == -102 || code == -107
+      raise DataError, "incorrect data check" if code == -103
+      raise DataError, "incorrect length check" if code == -104
+      raise DataError, "incorrect header check" if code == -105
+      raise DataError, "unknown compression method" if code == -106
+      raise DataError, Native.last_error
+    end
+    out
+  end
+
+  # The gzip member of Zlib.gunzip and GzipReader. A trailer that is cut is
+  # none to the reader.
+  def inflate_member(str, reader = false)
+    out = Native.inflate(str, MAX_WBITS + 16)
+    if out.nil?
+      code = Native.last_code
+      raise MemError, Native.last_error if code == -4
+      raise GzipFile::NoFooter, "footer is not found" if code == -102 || (reader && code == -107)
+      raise GzipFile::CRCError, Native.last_error if code == -103
+      raise GzipFile::LengthError, Native.last_error if code == -104
+      raise GzipFile::Error, Native.last_error if code <= -101
       raise DataError, Native.last_error
     end
     out
@@ -343,7 +369,7 @@ module Zlib
   end
 
   def gunzip(str)
-    raw_inflate(__string(str), MAX_WBITS + 16)
+    inflate_member(__string(str))
   end
 
   # CRuby's Zlib.gzip writes the header GzipWriter writes (the time of the
@@ -1166,12 +1192,13 @@ module Zlib
       @closed = false
       @finished = false
       @sync = false
-      # where the gzip member starts in the IO: rewind goes back there
-      @start = io.respond_to?(:pos) ? io.pos : 0
       # the furthest @pos before bytes were pushed back
       @top = 0
       @head = String.new
       __check_header
+      # where the member's data starts in the IO: rewind goes back there, the
+      # header being read once
+      @start = io.respond_to?(:pos) ? io.pos : 0
     end
 
     def __check_header
@@ -1217,7 +1244,7 @@ module Zlib
     def data
       __open_check
       if @inflated.nil?
-        @inflated = Zlib.raw_inflate(__raw, Zlib::MAX_WBITS + 16)
+        @inflated = Zlib.inflate_member(__raw, true)
         @used = Native.inflate_used
       end
       @data ||= @inflated

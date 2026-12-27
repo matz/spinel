@@ -1,0 +1,38 @@
+[[:req, :a], [:opt, :b]]
+-2
+[[:req, :x]]
+1
+[]
+0
+[]
+0
+"C"
+[]
+0
+"D"
+[]
+0
+"M"
+[]
+0
+"String"
+[[:rest]]
+-1
+[]
+0
+[]
+undefined method 'zork'
+undefined method 'tag'
+undefined method 'zork'
+undefined method 'tag'
+undefined method 'zork'
+undefined method 'tag'
+undefined method 'zork'
+undefined method 'tag'
+undefined method 'zork'
+undefined method 'tag'
+3
+"tag"
+"tag"
+[[:req, :q]]
+1

@@ -1,0 +1,46 @@
+1
+6
+[1, 3]
+[1, 2]
+1
+2
+[1, 2]
+[:count, Hash, []]
+[:count, Bag, []]
+[:count, SubBag, []]
+:own
+[:count, Enumerator, []]
+2
+3
+[:minmax, :first]
+[:minmax, :first]
+[1, 3]
+[:find_index, [:a, 1]]
+[:find_index, 2]
+1
+[:inject, [:+], 2]
+[:inject, [4, :+], 3]
+[:inject, [:+], 1]
+[:inject, [:+], 2]
+:none
+:none
+false
+[:all, nil]
+[:all, Integer]
+true
+:tally
+:tally
+:tally
+[:count, Hash, []]
+2
+3
+[:count, Bag, []]
+:own
+ArgumentError
+NoMethodError
+[:inject, [:+], 1]
+[:inject, [:+], 2]
+[:inject, [:+], 1]
+NoMethodError
+[:count, Enumerator, []]
+:first

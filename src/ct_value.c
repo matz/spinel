@@ -314,6 +314,7 @@ typedef enum {
 } MvOp;
 static const struct { const char *name; int argc; MvOp op; } mv_ops[] = {
   { "nil?", 0, MVOP_NIL_P }, { "!", 0, MVOP_NOT }, { "to_s", 0, MVOP_TO_S }, { "to_sym", 0, MVOP_TO_SYM },
+  { "intern", 0, MVOP_TO_SYM },
   { "inspect", 0, MVOP_INSPECT }, { "downcase", 0, MVOP_CASE }, { "upcase", 0, MVOP_CASE },
   { "capitalize", 0, MVOP_CASE }, { "compact", 0, MVOP_COMPACT }, { "reverse", 0, MVOP_REVERSE },
   { "size", 0, MVOP_SIZE }, { "length", 0, MVOP_SIZE }, { "first", 0, MVOP_FIRST }, { "last", 0, MVOP_LAST },
@@ -372,7 +373,7 @@ int mv_call(const char *name, Mv r, int argc, Mv a0, Mv *out) {
     return 1;
   }
   case MVOP_TO_SYM:
-    if (r.k != MV_STR && r.k != MV_SYM) return 0;
+    if (r.k != MV_STR && (r.k != MV_SYM || name[0] == 'i')) return 0;   /* (Symbol has no intern) */
     *out = r; out->k = MV_SYM; out->frozen = out->lit = 0;
     return 1;
   case MVOP_INSPECT: {

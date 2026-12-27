@@ -1,0 +1,31 @@
+2 1
+nil 1
+2 1
+2 1
+7 1
+[1] 1
+true 1
+false 1
+true 1
+false 1
+false 1
+false 1
+2 1
+2 1
+8 1
+"in block" 1
+5 1
+12 1
+12 1
+[1, 2] 1
+[1, 2, 3] 3
+2 3
+"from ensure" 0
+"from ensure" 0
+1
+2
+2
+[1, :source, 1, 2, :source, 1, 2, :source]
+330000 0
+[2, 2] 1
+6 0

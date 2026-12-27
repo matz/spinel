@@ -209,6 +209,8 @@ tidiness:
 GC.start     # collect now
 GC.stat      # a Hash of counters
 GC.compact   # accepted, but see below
+GC.disable   # no collection but GC.start's; false, or true if it was disabled already
+GC.enable    # collect again; true if it was disabled
 ```
 
 `GC.stat` reports `bytes`, `old_bytes`, `threshold`, `cycle`, `full_runs`,
@@ -218,6 +220,10 @@ their collected payloads contribute to the object heap's counters.
 `GC.compact` is accepted and collects. **Nothing moves** -- the collector is
 non-moving, and the method exists so that code written for CRuby does not have
 to be edited.
+
+After `GC.disable` an allocation collects only when the system has no memory
+left for it, so the heap grows until `GC.enable`, and `SPINEL_MAX_HEAP_MB` is
+checked only at a `GC.start`.
 
 Environment variables:
 

@@ -1,0 +1,51 @@
+[0]
+1
+1
+["instance-variable", "instance-variable", [0], 1, {0 => :m}]
+[[0], 1, 1, ["instance-variable", "instance-variable", [0], 1, {0 => :k}]]
+[[0], 1, 1, ["instance-variable", "instance-variable", [0], 1, {0 => :k}]]
+[[0], 2, 1, ["instance-variable", "instance-variable", [0], 2, {0 => :c}]]
+[[0], 2, 1, ["instance-variable", "instance-variable", [0], 2, {0 => :c}]]
+[0, :s]
+6
+[0, :ks]
+8
+2
+[0, :s, :m]
+11
+[0, :lb]
+10
+1011
+[[:fresh], 100, {0 => :k}]
+[[0, :lb], 1, {0 => :k, z: 1}]
+2
+[:@a, :@h, :@n]
+["instance-variable", "instance-variable", [0, :s, :m, :main_direct], 1011, {0 => :m}]
+["instance-variable", "instance-variable", [:fresh, :ie], 100, {0 => :k}]
+[0, :s, :m, :main_direct, 1]
+1012
+2
+["instance-variable", "instance-variable", [0, :s, :m, :main_direct, 1], 1012, {0 => :m, 1 => :m}]
+[[:fresh, :ie, 1], 101, 2, ["instance-variable", "instance-variable", [:fresh, :ie, 1], 101, {0 => :k, 1 => :k}]]
+[[0, :lb, 10], 2, 3, ["instance-variable", "instance-variable", [0, :lb, 10], 2, {0 => :k, z: 1, 10 => :k}]]
+[[0, 1], 4, 2, ["instance-variable", "instance-variable", [0, 1], 4, {0 => :c, 1 => :c}]]
+[[0, 1], 4, 2, ["instance-variable", "instance-variable", [0, 1], 4, {0 => :c, 1 => :c}]]
+[0, :s, :m, :main_direct, 1, :s]
+1017
+[:fresh, :ie, 1, :ks]
+108
+3
+[0, :s, :m, :main_direct, 1, :s, :m]
+111
+[0, :lb, 10, :lb]
+1021
+2022
+[[:fresh, :ie, 1, :ks], 100, {0 => :k, 1 => :k}]
+[[0, :lb, 10, :lb], 2, {0 => :k, z: 1, 10 => :k}]
+4
+[:@a, :@h, :@n]
+["instance-variable", "instance-variable", [0, :s, :m, :main_direct, 1, :s, :m, :main_direct], 2022, {0 => :m, 1 => :m}]
+["instance-variable", "instance-variable", [:fresh, :ie, 1, :ks, :ie], 100, {0 => :k, 1 => :k}]
+"instance-variable"
+2023
+[[:fresh, :ie, 1, :ks, :ie, 9], 101, 3, ["instance-variable", "instance-variable", [:fresh, :ie, 1, :ks, :ie, 9], 101, {0 => :k, 1 => :k, 9 => :k}]]

@@ -1,0 +1,14 @@
+"\xE3\x81\x82ab"
+"Aabc"
+"\xC3\xA9abc"
+"\x7Fabc"
+"\xC2\x80abc"
+[RangeError, "invalid codepoint 0xD800 in UTF-8"]
+[RangeError, "1114112 out of char range"]
+[RangeError, "invalid codepoint 0xFFFFFFFF in UTF-8"]
+[RangeError, "integer 4294967296 too big to convert to 'unsigned int'"]
+[RangeError, "invalid codepoint 0x3042 in ASCII-8BIT"]
+[RangeError, "invalid codepoint 0x100 in ASCII-8BIT"]
+[RangeError, "invalid codepoint 0xFFFFFFFF in ASCII-8BIT"]
+"\xFFa"
+"\x00a"

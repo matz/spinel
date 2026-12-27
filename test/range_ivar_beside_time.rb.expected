@@ -1,0 +1,8 @@
+can't modify frozen Range: 1..2
+can't modify frozen Range: 1.5..2.5
+nil
+"1.0"
+"1.0"
+:ok
+6
+"a"

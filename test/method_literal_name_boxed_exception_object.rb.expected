@@ -1,0 +1,12 @@
+NameError
+"undefined method 'sec' for class 'RuntimeError'"
+NameError
+"undefined method 'sec' for class 'RuntimeError'"
+"e"
+:a
+NameError
+"undefined method 'sec' for class 'KeyError'"
+NameError
+"undefined method 'sec' for class 'Object'"
+false
+0

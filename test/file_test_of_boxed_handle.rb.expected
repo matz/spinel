@@ -1,0 +1,22 @@
+[true, true, false, 3, 3, false, false]
+[false, false, false, false, Time, true]
+[true, true, false, 3, 3, false, false]
+[false, false, false, false, Time, true]
+[true, true, false, 3, 3, false, false]
+[false, false, false, false, Time, true]
+[true, true, false, 3, 3, false, false]
+[false, false, false, false, Time, true]
+"x.txt"
+".txt"
+false
+[:exist?, "closed stream"]
+[:file?, "closed stream"]
+[:directory?, "closed stream"]
+[:size, "closed stream"]
+[:size?, "closed stream"]
+[:zero?, "closed stream"]
+[:mtime, "closed stream"]
+true
+false
+0
+true

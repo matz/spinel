@@ -1,0 +1,12 @@
+==: [true, 2]
+differs: [false, 1]
+!=: [false, true]
+in an Array: [true, false]
+two: [true, false, true]
+Array member: [true, false]
+block: [true, false]
+Data: [true, false]
+plain: [true, false, false]
+raises: ArgumentError
+raises: ArgumentError
+itself: [true, true]

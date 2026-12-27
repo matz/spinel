@@ -1,0 +1,15 @@
+:se
+:se
+5
+"k"
+true
+true
+[false, false, true]
+[false, true, true]
+[true, true, true]
+[false, false, false]
+false
+ArgumentError
+NoMethodError
+NoMethodError
+["m", 0]

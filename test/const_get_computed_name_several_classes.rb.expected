@@ -1,0 +1,71 @@
+TOP
+1
+1
+1
+:holder_top
+1
+[true, true, true]
+OWN
+NameError: uninitialized constant First::OWN
+NameError: uninitialized constant Second::OWN
+NameError: uninitialized constant Third::OWN
+:own
+NameError: uninitialized constant Outer::Inner::OWN
+[false, false, true]
+Nested
+NameError: uninitialized constant First::Nested
+NameError: uninitialized constant Second::Nested
+NameError: uninitialized constant Third::Nested
+Holder::Nested
+NameError: uninitialized constant Outer::Inner::Nested
+[false, false, true]
+Late
+NameError: uninitialized constant First::Late
+NameError: uninitialized constant Second::Late
+NameError: uninitialized constant Third::Late
+NameError: uninitialized constant Below::Late
+NameError: uninitialized constant Outer::Inner::Late
+[false, false, false]
+Second
+Second
+Second
+Second
+Second
+Second
+[true, true, true]
+Missing
+NameError: uninitialized constant First::Missing
+NameError: uninitialized constant Second::Missing
+NameError: uninitialized constant Third::Missing
+NameError: uninitialized constant Below::Missing
+NameError: uninitialized constant Outer::Inner::Missing
+[false, false, false]
+Outer::Inner
+Outer::Inner
+Outer::Inner
+Outer::Inner
+Outer::Inner
+Outer::Inner
+[true, true, true]
+NameError: uninitialized constant First::TOP
+TOP
+1
+1
+1
+:holder_top
+1
+[true, true, true]
+OWN
+NameError: uninitialized constant First::OWN
+NameError: uninitialized constant Second::OWN
+NameError: uninitialized constant Third::OWN
+:own
+NameError: uninitialized constant Outer::Inner::OWN
+[false, false, true]
+Late
+5
+5
+5
+5
+5
+[true, true, true]

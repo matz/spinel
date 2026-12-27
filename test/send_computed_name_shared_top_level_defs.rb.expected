@@ -1,0 +1,96 @@
+4
+5
+4
+4
+4
+NoMethodError
+[:item, 1]
+[:item, 2]
+[:item, 1]
+8
+8
+[:item, 1]
+9
+10
+[:part, 1]
+9
+9
+NoMethodError
+10
+11
+10
+10
+10
+NoMethodError
+66
+67
+66
+66
+66
+NoMethodError
+[:rest, 1]
+[:rest, 1]
+[:rest, 1]
+[:rest, 1]
+[:rest, 1]
+NoMethodError
+[1, 1]
+[2, 2]
+[1, 1]
+[1, 1]
+[1, 1]
+NoMethodError
+[:own, 1]
+[:own, 2]
+[:own, 1]
+NoMethodError: undefined method 'own' for an instance of Bare
+NoMethodError: undefined method 'own' for class Item
+[:own, 1]
+ArgumentError: fail 1
+ArgumentError: fail 2
+ArgumentError: fail 1
+ArgumentError: fail 1
+ArgumentError: fail 1
+NoMethodError
+[:rest, 2]
+[:rest, 2]
+[:rest, 2]
+[:rest, 2]
+[:rest, 2]
+NoMethodError
+[:where, 1]
+[:where, 2]
+[:where, 1]
+[:where, 1]
+[:where, 1]
+NoMethodError
+nil
+nil
+nil
+nil
+nil
+NoMethodError
+NoMethodError: undefined method 'missing' for an instance of Item
+NoMethodError: undefined method 'missing' for an instance of Item
+NoMethodError: undefined method 'missing' for an instance of Part
+NoMethodError: undefined method 'missing' for an instance of Bare
+NoMethodError: undefined method 'missing' for class Item
+NoMethodError
+5
+[:rest, 0]
+["x", "x"]
+r n a
+[5, 5]
+506
+[1, 2]
+[:rest, 2]
+NoMethodError: undefined method 'missing' for an instance of Other
+[:open, 3]
+NoMethodError: undefined method 'missing' for an instance of Other
+NoMethodError
+[:old, 1]
+[:old, 1]
+[:late, 1]
+[:late, 2]
+"new"
+"new"

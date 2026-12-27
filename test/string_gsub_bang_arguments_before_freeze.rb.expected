@@ -1,0 +1,127 @@
+[1, IOError]
+[2, IOError]
+arg /a/
+arg "o"
+[3, FrozenError]
+arg "a"
+arg nil
+[4, FrozenError]
+arg nil
+[5, FrozenError]
+[6, IOError]
+[7, FrozenError]
+arg "a"
+arg {"a" => "o"}
+[8, FrozenError]
+arg /a/
+[9, FrozenError]
+[10, IOError]
+arg "o"
+[11, FrozenError]
+[12, IOError]
+arg nil
+[13, TypeError]
+[14, FrozenError]
+[15, FrozenError]
+[16, IOError]
+arg "o"
+[17, FrozenError]
+IOError
+arg nil
+FrozenError
+IOError
+arg "a"
+arg "o"
+FrozenError
+arg "a"
+arg "o"
+"bonono"
+"bonono"
+FrozenError
+IOError
+arg "a"
+arg "o"
+FrozenError
+IOError
+arg "o"
+FrozenError
+[18, IOError]
+arg /a/
+arg {"a" => "o"}
+[19, FrozenError]
+[20, IOError]
+arg "a"
+[21, FrozenError]
+arg "o"
+FrozenError
+arg "a"
+FrozenError
+arg "x"
+FrozenError
+1
+IOError
+2
+arg "x"
+FrozenError
+3
+arg /a/
+FrozenError
+4
+arg nil
+FrozenError
+5
+arg "x"
+"bxnxnx"
+"bxnxnx"
+6
+arg "y"
+"bxnxnx"
+7
+nil
+8
+arg "a"
+arg "o"
+"bonono"
+"bonono"
+arg "q"
+arg "z"
+arg "a"
+arg "o"
+"undefined method 'gsub!' for nil"
+arg "a"
+arg "o"
+"undefined method 'gsub!' for nil"
+ZeroDivisionError
+ZeroDivisionError
+ZeroDivisionError
+ZeroDivisionError
+ZeroDivisionError
+ZeroDivisionError
+NoMethodError
+NameError
+ZeroDivisionError
+ZeroDivisionError
+"banana"
+FrozenError
+FrozenError
+FrozenError
+FrozenError
+FrozenError
+FrozenError
+FrozenError
+NameError
+FrozenError
+FrozenError
+"banana"
+[:lit, :nil, NoMethodError, "undefined method 'gsub!' for nil"]
+arg "b"
+arg "c"
+[:side, :nil, NoMethodError, "undefined method 'gsub!' for nil"]
+[:lit, :frz, FrozenError, "can't modify frozen String: \"banana\""]
+arg "b"
+arg "c"
+[:side, :frz, FrozenError, "can't modify frozen String: \"banana\""]
+[:lit, :mut, "bbnbnb"]
+arg "b"
+arg "c"
+[:side, :mut, "ccncnc"]

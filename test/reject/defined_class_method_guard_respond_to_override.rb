@@ -1,4 +1,4 @@
-# spinel: reject-subclass: no class in the program defines a class method 'root'
+# spinel: reject-subclass: no class is seen to define it at compile time
 # `defined?(Rails.root)` asks Rails.respond_to?(:root), and a program's own
 # respond_to? may answer yes where no method is: the then arm is no guard of
 # the call there, which stays refused while a definer in a method body might

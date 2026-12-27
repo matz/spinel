@@ -1,0 +1,16 @@
+2001-02-03 04:05:06 +0900
+3
+3
+5
+9
+9
+0
+f2001
+2001-02-03 04:05:06 +0900
+2001-02-03 04:05:06 +0200
+2001-02-03 00:00:00 +0200
+wrong number of arguments (given 8, expected 0..7)
+no implicit conversion of nil into Integer
+9
+10
+5

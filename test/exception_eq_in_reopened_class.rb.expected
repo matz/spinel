@@ -1,0 +1,14 @@
+[ArgumentError, true, false, false, true]
+[Sub, true, false, false, true]
+[Own, false, true, true, true]
+[RuntimeError, false, false, true, true]
+[NotImplementedError, false, false, true, true]
+true
+false
+false
+true
+false
+true
+true
+false
+false

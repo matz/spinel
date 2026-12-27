@@ -1,4 +1,4 @@
 class KeywordOrder
-meth opt_first - a:int,b:string
-meth req_first - b:string,a:int
-meth mixed - int,a:int,b:string,c:float
+meth opt_first -void a:int,b:string
+meth req_first -void b:string,a:int
+meth mixed -void int,a:int,b:string,c:float

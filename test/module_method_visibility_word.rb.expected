@@ -1,0 +1,16 @@
+:a
+true
+false
+NoMethodError
+:a
+:a
+:a
+NoMethodError
+:a
+NoMethodError
+[:to_s, :c=]
+NoMethodError
+NoMethodError
+NoMethodError
+"b"
+NoMethodError

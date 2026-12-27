@@ -1,0 +1,11 @@
+[:method_missing]
+[:method_missing]
+true
+true
+false
+true
+[true, false]
+[:rmm, []]
+[:rmm, [1, 2]]
+[[:rmm, [3]]]
+"undefined method 'yy' for an instance of R"

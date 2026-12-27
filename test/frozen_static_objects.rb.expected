@@ -1,0 +1,8 @@
+[false, false, false, false, false]
+TypeError: cannot freeze ENV
+TypeError: cannot freeze ENV
+true
+true
+true
+[true, false, true, true, false]
+true

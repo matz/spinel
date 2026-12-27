@@ -1,0 +1,12 @@
+same: [true, false, 2]
+Float: [false, true]
+other: [false, false]
+ring: [true, false]
+nested: [true, false]
+block: [true, false]
+Data: [true, false, true]
+Hash key: :a
+uniq: 2
+itself: true
+Rational: false
+eql? inside ==: [false, false]

@@ -1,0 +1,23 @@
+false
+ArgumentError: comparison of Float with Array failed
+ArgumentError: comparison of Float with Hash failed
+ArgumentError: comparison of Float with Array failed
+ArgumentError: comparison of Float with Hash failed
+false
+true
+nil
+false
+TypeError: Array can't be coerced into Float
+TypeError: Hash can't be coerced into Float
+ArgumentError: comparison of Float with Array failed
+ArgumentError: comparison of Integer with Array failed
+ArgumentError: comparison of Integer with Hash failed
+ArgumentError: comparison of Integer with Array failed
+false
+nil
+false
+true
+false
+true
+false
+false

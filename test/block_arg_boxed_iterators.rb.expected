@@ -1,0 +1,82 @@
+0
+1
+2
+3
+2
+1
+2
+4
+6
+2
+2
+2
+2
+1.5
+2.5
+1.5
+2.5
+1.5
+1.5
+"ab"
+"ac"
+"ad"
+"a"
+"b"
+"a"
+"ab"
+"ab"
+"ab"
+["a", "b", "ab"]
+["a", "b", "ab"]
+["a", "b"]
+["a", "b"]
+0
+1
+2
+[:conv, 2]
+[:conv, 3]
+wrong number of arguments (given 1, expected 2)
+["a", "a"]
+"a"
+"a"
+["a", "a"]
+"aa"
+"a"
+"a"
+["a", "a"]
+"aa"
+Enumerator
+[1, 2, 3]
+[1, 2, 3, 4]
+1
+3
+5
+(1.step(5, 2))
+1
+lim
+blk
+2
+3
+1
+0
+1
+2
+nil
+undefined method 'times' for an instance of String
+1
+2
+"a"
+"b"
+[1, 2, "a", "b"]
+1
+"a"
+9
+0
+9
+"a"
+"a"
+<9>
+<0>
+<9>
+<a>
+<a>

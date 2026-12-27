@@ -1,0 +1,16 @@
+1
+[3, 2, 2]
+"s3"
+:z
+[10, 4]
+5
+:foo
+"r"
+undefined method 'nz' for nil
+undefined method 'nz' for an instance of Random
+true
+true
+false
+5
+[2, 4]
+5

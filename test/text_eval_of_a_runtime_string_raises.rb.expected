@@ -1,0 +1,23 @@
+1
+"b!"
+recv src held
+recv src held
+src held
+src held
+src held
+src held
+src held
+src held
+src held
+src held
+src held
+src held
+src held
+src held
+held
+src undefined method 'class_eval' for an instance of Integer
+src undefined method 'class_eval' for nil
+src undefined method 'class_eval' for an instance of String
+src undefined method 'class_eval' for an instance of Plain
+src undefined method 'class_eval' for an instance of Integer
+nil

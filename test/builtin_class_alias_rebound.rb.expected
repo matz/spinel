@@ -1,0 +1,12 @@
+mine [1, 3]
+[0, 0]
+"s"
+4
+5
+"uninitialized constant Text"
+"private constant Held::Kept referenced"
+[0]
+"private constant Hidden::Sealed referenced"
+"uninitialized constant Late"
+Object
+[1, 1]

@@ -1,0 +1,15 @@
+"own a Ex"
+"own a only"
+"own a own both"
+"own a tag"
+"own a hidden"
+"own a own b only"
+"own a [2, 3]"
+[2, 3]
+["1 Ex only", "2 Ex only"]
+[2, 1]
+11
+"only own both Ex"
+12
+[2, 1]
+NoMethodError

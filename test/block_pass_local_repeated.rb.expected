@@ -1,0 +1,14 @@
+[2]
+[4]
+[3, 4]
+Enumerator
+Enumerator
+[6]
+[7]
+["a=1"]
+["b=2"]
+[[-1], [-2]]
+[Array, Array]
+"wrong number of arguments (given 1, expected 0)"
+"wrong number of arguments (given 1, expected 0)"
+[3]

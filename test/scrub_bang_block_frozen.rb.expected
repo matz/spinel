@@ -1,0 +1,12 @@
+"fine"
+"fine"
+"fine"
+FrozenError
+"can't modify frozen String: \"b\\xFFc\""
+FrozenError
+"b<255>c"
+"b<255>c"
+true
+"fine"
+ArgumentError
+"q"

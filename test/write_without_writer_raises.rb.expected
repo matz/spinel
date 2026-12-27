@@ -1,0 +1,119 @@
+v 1
+v 2
+a=
+undefined method 'a=' for nil
+v 3
+v 4
+b=
+undefined method 'b=' for nil
+3
+[]=
+undefined method '[]=' for nil
+[]=
+undefined method '[]=' for an instance of Float
+v 0
+v 5
+v 6
+[]=
+undefined method '[]=' for true
+5
+c=
+undefined method 'c=' for nil
+[]=
+undefined method '[]=' for nil
+e
+undefined method 'e' for an instance of Object
+f
+undefined method 'f' for an instance of Object
+g
+undefined method 'g' for nil
+g
+undefined method 'g' for an instance of Object
+v 1
+[]=
+undefined method '[]=' for an instance of Integer
+v 1
+[]=
+undefined method '[]=' for an instance of Integer
+h
+undefined method 'h' for an instance of Object
+[]=
+undefined method '[]=' for an instance of Integer
+3
+:no
+ZeroDivisionError: divided by 0
+ZeroDivisionError: divided by 0
+TypeError: String can't be coerced into Integer
+TypeError: nil can't be coerced into Integer
+recv
+v 0
+v 1
+NoMethodError: undefined method '[]=' for an instance of Integer
+NoMethodError: undefined method '[]' for nil
+recv
+NoMethodError: undefined method '[]=' for nil
+recv
+NoMethodError: undefined method 'foo=' for nil
+nn
+v 1
+v 2
+NoMethodError: undefined method '[]=' for nil
+nn
+nn
+v 1
+v 2
+NoMethodError: undefined method '[]=' for nil
+recv
+key
+v 1
+v 3
+v 2
+NoMethodError: undefined method '[]=' for an instance of Integer
+nn
+v 1
+v 2
+NoMethodError: undefined method '[]=' for nil
+nn
+nk
+v 1
+v 2
+NoMethodError: undefined method '[]=' for nil
+nn
+key
+v 1
+v 2
+NoMethodError: undefined method '[]=' for nil
+recv
+key
+v 1
+v 2
+NoMethodError: undefined method '[]=' for an instance of Integer
+ZeroDivisionError: divided by 0
+ZeroDivisionError: divided by 0
+ZeroDivisionError: divided by 0
+ZeroDivisionError: divided by 0
+:rhs
+NoMethodError: undefined method '[]=' for nil
+[0, 1]
+[0, [2, 3]]
+[0, 9]
+[0, 2]
+[1, -2]
+["k", "s"]
+:rhs
+[nil, :rhs]
+7
+J
+ArgumentError: J
+value
+[nil, 1]
+:left
+J
+"J"
+K
+"K"
+"T"
+undefined method 'foo' for nil
+L
+L
+undefined method 'foo' for nil

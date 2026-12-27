@@ -596,13 +596,28 @@ static uint64_t fx_ffi_package_hash(uint64_t h, const char *dir) {
     size_t n = strlen(path);
     if (!lstat(path, &st)) {
       if (S_ISDIR(st.st_mode)) sum += fx_ffi_package_hash(h, path);
-      else if (n > 2 && path[n - 2] == '.' && (path[n - 1] == 'c' || path[n - 1] == 'h'))
-        sum += fx_fnv64(fx_fnv64(h, path), sp_sprintf("%lld %lld", (long long)st.st_size, (long long)st.st_mtime));
+      else if (n > 2 && path[n - 2] == '.' && (path[n - 1] == 'c' || path[n - 1] == 'h')) {
+#ifdef __APPLE__
+        const long nsec = st.st_mtimespec.tv_nsec;
+#else
+        const long nsec = st.st_mtim.tv_nsec;
+#endif
+        sum += fx_fnv64(fx_fnv64(h, path), sp_sprintf("%lld %lld.%09ld", (long long)st.st_size, (long long)st.st_mtime, nsec));
+      }
     }
     free(path);
   }
   if (d) closedir(d);
   return h ^ sum;
+}
+
+/* Whether the file i of g is one of those before it, as with `"one.c", "*.c"`. */
+static int fx_ffi_source_again(const glob_t *g, size_t i) {
+  struct stat a, b;
+  if (stat(g->gl_pathv[i], &a)) return 0;
+  for (size_t j = 0; j < i; j++)
+    if (!stat(g->gl_pathv[j], &b) && a.st_dev == b.st_dev && a.st_ino == b.st_ino) return 1;
+  return 0;
 }
 
 /* Runs cmd with its output in log. */
@@ -657,6 +672,7 @@ static int fx_ffi_package_build(const char *dir) {
 #endif
       /* eight compilers at a time; the link fails when an object is not there */
       for (size_t i = 0; i < g.gl_pathc; i++) {
+        if (fx_ffi_source_again(&g, i)) continue;
         char *o = strdup(sp_sprintf("%s.%d.%d.o", base, (int)getpid(), (int)i));
         fx_buf_add(&all, cmd.p);
         fx_buf_add(&all, " -c ");

@@ -1,0 +1,5 @@
+[8, 3]
+3
+[:lit, nil]
+"private method 'pw=' called for an instance of A"
+["s", nil]

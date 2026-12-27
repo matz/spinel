@@ -1,0 +1,12 @@
+[1, 2]
+[:a, 1]
+[:mod, 0]
+:done
+[0, :mod]
+:done
+:mod
+[:done, 1]
+0
+:done
+0
+:done

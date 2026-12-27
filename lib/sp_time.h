@@ -69,14 +69,16 @@ sp_Time sp_timev_now(void);
 sp_Time sp_timev_at_int(int64_t sec);
 sp_Time sp_timev_norm(sp_Time t);   /* carry a whole second out of tv_nsec */
 sp_Time sp_timev_add_nsec(sp_Time t, int64_t ns);
+sp_Time sp_timev_add_split(sp_Time t, int64_t sec, int64_t ns);   /* sec seconds and ns nanoseconds, under a second */
+sp_Time sp_timev_add_units(sp_Time t, int64_t n, int64_t ns);   /* n units of ns nanoseconds */
 int64_t sp_time_zone_arg_off(const char *z, int *is_utc_out);
 sp_Time sp_timev_in_zone_i(sp_Time t, int64_t off);
 sp_Time sp_timev_in_zone_s(sp_Time t, const char *z);
 sp_Time sp_timev_at_float(double epoch);
 sp_Time sp_timev_at_div(int64_t num, int64_t den);
 sp_Time sp_timev_parse(const char *s);
-sp_Time sp_timev_parse_in(const char *s, int dz, int64_t doff);
-int sp_time_str_has_zone(const char *s);
+sp_Time sp_timev_parse_in(const char *s, int dz, int64_t doff, int64_t prec);
+int sp_time_str_has_zone(const char *s, int64_t prec);
 /* require "time"'s strict class parsers */
 sp_Time sp_timev_s_httpdate(const char *s);
 sp_Time sp_timev_s_rfc2822(const char *s);
@@ -157,6 +159,8 @@ const char *sp_timev_to_s_v(sp_Time t);     /* whole seconds only (Time#to_s) */
    calls. The _bang forms change the Time in place and answer it. */
 sp_Time *sp_time_ref(sp_Time v);
 sp_Time *sp_time_dup(const sp_Time *t);
+sp_Time *sp_time_clone(const sp_Time *t);
+void sp_time_modify(const sp_Time *t);   /* FrozenError for a frozen Time */
 sp_Time *sp_time_utc_bang(sp_Time *t);
 sp_Time *sp_time_localtime_bang(sp_Time *t);
 sp_Time *sp_time_getlocal_off_bang(sp_Time *t, int64_t off);
@@ -170,17 +174,19 @@ const char *sp_time_mdump(const sp_Time *t);
 sp_Time *sp_time_mload(const char *s);
 sp_Time *sp_time_norm(const sp_Time *t);
 sp_Time *sp_time_add_nsec(const sp_Time *t, int64_t ns);
+sp_Time *sp_time_add_units(const sp_Time *t, int64_t n, int64_t ns);
 sp_Time *sp_time_in_zone_i(const sp_Time *t, int64_t off);
 sp_Time *sp_time_in_zone_s(const sp_Time *t, const char *z);
 sp_Time *sp_time_at_float(double epoch);
 sp_Time *sp_time_at_div(int64_t num, int64_t den);
 sp_Time *sp_time_parse(const char *s);
-sp_Time *sp_time_parse_in(const char *s, int dz, int64_t doff);
+sp_Time *sp_time_parse_in(const char *s, int dz, int64_t doff, int64_t prec);
 sp_Time *sp_time_s_httpdate(const char *s);
 sp_Time *sp_time_s_rfc2822(const char *s);
 sp_Time *sp_time_s_xmlschema(const char *s);
 sp_Time *sp_time_s_parse(const char *s);
 sp_Time *sp_time_new(int64_t y, int64_t mo, int64_t d, int64_t h, int64_t mi, int64_t s);
+sp_Time *sp_time_new_dst(int64_t y, int64_t mo, int64_t d, int64_t h, int64_t mi, int64_t s, int isdst);
 sp_Time *sp_time_new_utc(int64_t y, int64_t mo, int64_t d, int64_t h, int64_t mi, int64_t s);
 sp_Time *sp_time_new_off(int64_t y, int64_t mo, int64_t d, int64_t h, int64_t mi, int64_t s, int64_t off);
 sp_Time *sp_time_with_usec(const sp_Time *t, int64_t usec);

@@ -1438,7 +1438,8 @@ void sp_StrArray_rotate_bang(sp_StrArray*a,sp_int n){SP_GC_ROOT(a);
   }
   if(t!=stackbuf)sp_pl_free(t);
 }
-void sp_StrArray_sort_bang(sp_StrArray*a){SP_GC_ROOT(a);if (SP_UNLIKELY(!a)) sp_nil_recv("sort!");if(a->frozen){sp_raise_frozen_array_at(a, SP_BUILTIN_STR_ARRAY);return;}if(a->len<2)return;sp_ssort_core(a->data,a->len);}
+static void str_array_nil_cmp_ck(sp_StrArray *a);
+void sp_StrArray_sort_bang(sp_StrArray*a){SP_GC_ROOT(a);if (SP_UNLIKELY(!a)) sp_nil_recv("sort!");if(a->frozen){sp_raise_frozen_array_at(a, SP_BUILTIN_STR_ARRAY);return;}if(a->len<2)return;str_array_nil_cmp_ck(a);sp_ssort_core(a->data,a->len);}
 /* The String side of the set operations' table (see sp_iset). `incl` picks
    the equality the operation always used: include?'s String equality
    (sp_str_eq: &, |, -, intersect?), or uniq's byte comparison. Under both,
@@ -1607,10 +1608,25 @@ sp_StrArray*sp_StrArray_difference(sp_StrArray*a,sp_StrArray*b){SP_GC_ROOT(a);SP
     return r;
   }
   for(sp_int i=0;i<a->len;i++){sp_strelem v=a->data[i];if(!sp_StrArray_include_e(b,v))sp_StrArray_push_e(r,v);}return r;}
-/* min/max by String#<=> (byte comparison via strcmp); NULL (nil) when empty.
-   nil (NULL) elements are skipped so a holey/sparse array can't crash strcmp. */
-sp_strelem sp_StrArray_min_e(sp_StrArray*a){if (SP_UNLIKELY(!a)) sp_nil_recv("min"); if (a->len<=0)return NULL;sp_strelem m=NULL;for(sp_int i=0;i<a->len;i++){sp_strelem x=a->data[i];if(x&&(!m||sp_str_cmp_bytes(SP_SEB(x),SP_SEB(m))<0))m=x;}return m;}
-sp_strelem sp_StrArray_max_e(sp_StrArray*a){if (SP_UNLIKELY(!a)) sp_nil_recv("max"); if (a->len<=0)return NULL;sp_strelem m=NULL;for(sp_int i=0;i<a->len;i++){sp_strelem x=a->data[i];if(x&&(!m||sp_str_cmp_bytes(SP_SEB(x),SP_SEB(m))>0))m=x;}return m;}
+int sp_StrArray_has_nil(sp_StrArray *a) {
+  if (a) for (sp_int i = 0; i < a->len; i++) if (!a->data[i]) return 1;
+  return 0;
+}
+/* A nil (a NULL handle) compares with no String: the ArgumentError sort, min
+   and max raise, worded from the first nil and the first String in the order
+   a left-to-right scan meets them. An Array of nils alone compares. */
+static void str_array_nil_cmp_ck(sp_StrArray *a) {
+  sp_int ni = 0, n = a->len;
+  while (ni < n && a->data[ni]) ni++;
+  if (SP_LIKELY(ni == n)) return;
+  if (ni > 0) sp_raise_cls("ArgumentError", "comparison of String with nil failed");
+  for (sp_int i = 1; i < n; i++)
+    if (a->data[i]) sp_raise_cls("ArgumentError", "comparison of NilClass with String failed");
+}
+/* min/max by String#<=> (byte comparison via strcmp); NULL (nil) when empty
+   or all nil. */
+sp_strelem sp_StrArray_min_e(sp_StrArray*a){if (SP_UNLIKELY(!a)) sp_nil_recv("min"); if (a->len<=0)return NULL;str_array_nil_cmp_ck(a);sp_strelem m=NULL;for(sp_int i=0;i<a->len;i++){sp_strelem x=a->data[i];if(x&&(!m||sp_str_cmp_bytes(SP_SEB(x),SP_SEB(m))<0))m=x;}return m;}
+sp_strelem sp_StrArray_max_e(sp_StrArray*a){if (SP_UNLIKELY(!a)) sp_nil_recv("max"); if (a->len<=0)return NULL;str_array_nil_cmp_ck(a);sp_strelem m=NULL;for(sp_int i=0;i<a->len;i++){sp_strelem x=a->data[i];if(x&&(!m||sp_str_cmp_bytes(SP_SEB(x),SP_SEB(m))>0))m=x;}return m;}
 sp_int sp_StrArray_index_e(sp_StrArray*a,sp_strelem v){SP_GC_ROOT(a);SP_GC_ROOT(v);for(sp_int i=0;i<a->len;i++)if(sp_str_eq(SP_SEB(a->data[i]),SP_SEB(v)))return i;return -1;}
 sp_int sp_StrArray_rindex_e(sp_StrArray*a,sp_strelem v){SP_GC_ROOT(a);SP_GC_ROOT(v);for(sp_int i=a->len-1;i>=0;i--)if(sp_str_eq(SP_SEB(a->data[i]),SP_SEB(v)))return i;return -1;}
 sp_StrArray*sp_StrArray_compact(sp_StrArray*a){SP_GC_ROOT(a);if (SP_UNLIKELY(!a)) sp_nil_recv("compact");sp_int keep=0;for(sp_int i=0;i<a->len;i++)if(a->data[i]!=NULL)keep++;sp_StrArray*r=sp_StrArray_new();if(keep>0){sp_StrArray_ensure_cap(r,keep);sp_int w=0;for(sp_int i=0;i<a->len;i++)if(a->data[i]!=NULL)r->data[w++]=a->data[i];r->len=w;}return r;}

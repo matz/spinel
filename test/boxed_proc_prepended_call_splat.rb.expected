@@ -1,0 +1,5 @@
+[:mod, 1, 9, 1]
+[:mod, 2, 3, 2]
+[:mod, 4, 9, 4]
+[:other, [5]]
+wrong number of arguments (given 3, expected 1..2)

@@ -1,0 +1,33 @@
+include: true
+member: true
+find: 5
+detect: 5
+find_index: 0
+take_while: [5]
+take: [5]
+first: 5
+first2: [5, 6]
+one: true
+all: true
+any: true
+none: false
+each_slice: [5, 6]
+each_cons: [[5, 6], [6, 5]]
+zip: [[1, 5], [2, 6]]
+zip_self: [[5, 1], [6, 2], [5, 3]]
+lazy: [[5, 5]]
+lazy_sel: [5, 5]
+with_index: [[5, 1], [6, 2], [5, 3]]
+each_entry: [5, 6, 5]
+inject: [[5, 6], 5]
+min: 5
+sum: 16
+to_set: 2
+chunk: [[5, 6], [5]]
+next: nil
+peek: nil
+size: nil
+produce: [0, 5, 10]
+cycle: [5, 6, 5, 5]
+write: 3
+in_fiber: [8, true, nil]

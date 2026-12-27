@@ -1,0 +1,47 @@
+NoMethodError
+["b", "x"]
+NoMethodError
+["b", "x"]
+NoMethodError
+["b", "x"]
+NoMethodError
+["b", "x"]
+NoMethodError
+["b", "x"]
+NoMethodError
+["b", "x"]
+NoMethodError
+["b"]
+NoMethodError
+["x", "y"]
+NoMethodError
+["x"]
+NoMethodError
+["x"]
+NoMethodError
+["b"]
+[]
+NoMethodError
+["b", "x"]
+["axcb"]
+["b", "x"]
+nil
+[]
+NoMethodError
+["x"]
+NoMethodError
+["x", "y"]
+NoMethodError
+["b"]
+NoMethodError
+["x"]
+NoMethodError
+["b", "x"]
+"undefined method 'upcase!' for nil"
+1
+"undefined method 'downcase!' for nil"
+2
+"undefined method 'capitalize!' for nil"
+3
+"undefined method 'swapcase!' for nil"
+4

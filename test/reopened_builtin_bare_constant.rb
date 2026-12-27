@@ -143,3 +143,39 @@ class Socket
 end
 p Process.uptime_raw == (defined?(Process::CLOCK_UPTIME_RAW) ? Process::CLOCK_UPTIME_RAW : 7)
 p Socket.ccitt == (defined?(Socket::AF_CCITT) ? Socket::AF_CCITT : 8)
+
+# and of a name each system has, or of any type: the builtin's own comes first
+CLOCK_MONOTONIC = 70
+RDONLY = nil
+RLIMIT_NOFILE = "mine"
+RLIMIT_NICE = "nice"
+AF_INET = "inet"
+module Process
+  def self.monotonic = CLOCK_MONOTONIC
+  def self.limits(n = RLIMIT_NOFILE) = [n, RLIMIT_NICE]
+  def self.which(x)
+    case x
+    in RLIMIT_NOFILE if x != 70 then :nofile
+    in [RLIMIT_NOFILE, *] | { k: RLIMIT_NOFILE } then :held
+    in CLOCK_MONOTONIC | "mine" then :other
+    else :none
+    end
+  end
+  def self.when_nofile(x)
+    case x
+    when RLIMIT_NOFILE then :nofile
+    else :none
+    end
+  end
+end
+class File
+  def self.rdonly = RDONLY
+end
+class Socket
+  def self.inet = AF_INET
+end
+nofile = Process::RLIMIT_NOFILE
+p Process.monotonic == Process::CLOCK_MONOTONIC, File.rdonly, Socket.inet == Socket::AF_INET
+p Process.limits == [nofile, defined?(Process::RLIMIT_NICE) ? Process::RLIMIT_NICE : "nice"]
+p Process.which(nofile), Process.which([nofile, 1]), Process.which({ k: nofile }), Process.which("mine"), Process.which(70)
+p Process.when_nofile(nofile), Process.when_nofile("mine")

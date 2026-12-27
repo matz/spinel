@@ -1,0 +1,29 @@
+"<#<Enumerator:"
+"#<Enumerator::ArithmeticSequence:X>"
+#<Enumerator:
+"<#<Enumerator:X>>"
+"#<Enumerator::ArithmeticSequence:X>|#<Enumerator::ArithmeticSequence:X>"
+"#<Enumerator:X>"
+1
+"#<Enumerator:X>"
+["#<Enumerator::ArithmeticSequence:X>", "#<Enumerator::ArithmeticSequence:X>"]
+"<#<Enumerator:"
+"#<Enumerator::ArithmeticSequence:X>"
+#<Enumerator:
+"<#<Enumerator:X>>"
+"#<Enumerator::ArithmeticSequence:X>|#<Enumerator::ArithmeticSequence:X>"
+"#<Enumerator:X>"
+2
+"#<Enumerator:X>"
+["#<Enumerator::ArithmeticSequence:X>", "#<Enumerator::ArithmeticSequence:X>"]
+"<my é 2>"
+"my é 3"
+my é 2
+"<my é 2>"
+"my é 3|my é 3"
+"my é 2"
+3
+"my é 2"
+["my é 3", "my é 3"]
+"<#<Array:X>>"
+"#<Array:X>"

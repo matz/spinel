@@ -289,7 +289,7 @@ module OpenSSL
   # Controller's CSRF token use, keying once and `dup`-ing per message.
   class HMAC
     # The algorithm is checked where the key is set, as CRuby checks it.
-    # For every supported algorithm (SHA1, SHA256, SHA384, SHA512), the
+    # For every supported algorithm (MD5, SHA1, SHA256, SHA384, SHA512), the
     # padded key block is hashed here, once: the inner hash's state after
     # the key's block, and the outer one's. #update carries the inner state
     # on over the data, and #digest finishes it and runs the outer hash over
@@ -299,9 +299,6 @@ module OpenSSL
     # goes on to add, and costs no rehash of the key.
     def initialize(key, digest)
       @algo = HMAC.algorithm(digest)
-      unless @algo == "SHA256" || @algo == "SHA1" || @algo == "SHA384" || @algo == "SHA512"
-        raise Digest::DigestError, "unsupported digest algorithm: #{digest}"
-      end
       @key = OpenSSL.send(:comparison_string, key)
       block_size = (@algo == "SHA384" || @algo == "SHA512") ? 128 : 64
       block = @key.b
@@ -361,12 +358,10 @@ module OpenSSL
 
     # CRuby takes the algorithm first, as a String or a Digest instance
     # (`OpenSSL::Digest.new("sha256")`, whose name is the algorithm), and
-    # the runtime hashes and libcrypto's SHA384/SHA512 are here. An algorithm not
-    # one of them raises DigestError -- the class CRuby raises, so
-    # `rescue OpenSSL::Digest::DigestError` catches the same thing -- rather
-    # than answering a hash from the wrong function. HMAC-MD5 is one of
-    # those: CRuby has it, the runtime's crypto does not (its MD5 is the
-    # digest alone).
+    # the runtime hashes and libcrypto's MD5/SHA384/SHA512 are here. An
+    # algorithm not one of them raises DigestError -- the class CRuby raises,
+    # so `rescue OpenSSL::Digest::DigestError` catches the same thing --
+    # rather than answering a hash from the wrong function.
     # The key and the data are converted here, key before algorithm before
     # data, as CRuby does it: a nil in a String-or-nil slot reaches the
     # runtime as NULL, which it reads as the empty String.
@@ -377,7 +372,7 @@ module OpenSSL
       case algo
       when "SHA256" then Crypto.hmac_sha256_hex(key, data)
       when "SHA1"   then Crypto.hmac_sha1_hex(key, data)
-      when "SHA384", "SHA512" then platform_digest(algo, key, data).unpack1("H*")
+      when "SHA384", "SHA512", "MD5" then platform_digest(algo, key, data).unpack1("H*")
       else raise Digest::DigestError, "unsupported digest algorithm: #{algo}"
       end
     end
@@ -401,7 +396,7 @@ module OpenSSL
       case algo
       when "SHA256" then Crypto.hmac_sha256_bin(key, data)
       when "SHA1"   then Crypto.hmac_sha1_bin(key, data)
-      when "SHA384", "SHA512" then platform_digest(algo, key, data)
+      when "SHA384", "SHA512", "MD5" then platform_digest(algo, key, data)
       else raise Digest::DigestError, "unsupported digest algorithm: #{algo}"
       end
     end

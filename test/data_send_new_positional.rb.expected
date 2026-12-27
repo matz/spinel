@@ -1,0 +1,22 @@
+#<data C q=4>
+#<data C q=4>
+#<data C q=4>
+#<data C q=4>
+#<data C q=4>
+#<data C q=4>
+#<data D q=1, r=9>
+#<data D q=1, r=2>
+#<data D q=1, r=9>
+"wrong number of arguments (given 3, expected 0..2)"
+"missing keyword: :q"
+#<data E q=4>
+#<data E q=4>
+#<data Later q=1>
+#<data Later q=1>
+[:late, 2]
+[:late, 2]
+#<data Keywords q=1>
+[:late, [2], {}]
+#<data Aliased q=1>
+#<data Aliased q=1>
+#<data Aliased q=1>

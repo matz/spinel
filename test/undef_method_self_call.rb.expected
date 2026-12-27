@@ -1,0 +1,43 @@
+A
+1
+1
+1
+5
+3
+[2]
+B
+NoMethodError: undefined method 'm' for an instance of B
+NameError: undefined local variable or method 'm' for an instance of B
+NoMethodError: undefined method 'm' for an instance of B
+NoMethodError: undefined method 'add' for an instance of B
+NoMethodError: undefined method 'pair' for an instance of B
+NoMethodError: undefined method 'm' for an instance of B
+C
+10
+10
+10
+NoMethodError: undefined method 'add' for an instance of C
+NoMethodError: undefined method 'pair' for an instance of C
+[11]
+E
+5
+5
+5
+5
+3
+[6]
+F
+NoMethodError: undefined method 'm' for an instance of F
+NameError: undefined local variable or method 'm' for an instance of F
+NoMethodError: undefined method 'm' for an instance of F
+5
+3
+NoMethodError: undefined method 'm' for an instance of F
+"missing m"
+"missing m"
+7
+7
+8
+NoMethodError: undefined method 'm' for an instance of F
+1
+NoMethodError: undefined method 'm' for an instance of F

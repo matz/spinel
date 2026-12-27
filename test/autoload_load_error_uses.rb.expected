@@ -1,0 +1,31 @@
+say 1
+1 Gem::MissingSpecError Could not find
+2 Gem::MissingSpecError Could not find
+3 Gem::MissingSpecError Could not find
+4 Gem::MissingSpecError Could not find
+5 Gem::MissingSpecError Could not find
+6 Gem::MissingSpecError Could not find
+say 2
+7 Gem::MissingSpecError Could not find
+8 Gem::MissingSpecError Could not find
+9 Gem::MissingSpecError Could not find
+9 Gem::MissingSpecError Could not find
+10 Gem::MissingSpecError Could not find
+11 Gem::MissingSpecError Could not find
+12 Gem::MissingSpecError Could not find
+13 [:Partial, :Nofile]
+14 Gem::MissingSpecError Could not find
+15 Gem::MissingSpecError Could not find
+say recv
+16 Gem::MissingSpecError Could not find
+17 1
+18 nil
+19 nil
+cannot load such file -- ale_no_such_file_at_all
+"constant"
+cannot load such file -- ale_no_such_file_at_all
+cannot load such file -- ale_no_such_file_at_all
+true
+"constant"
+cannot load such file -- ale_top_no_file
+yes

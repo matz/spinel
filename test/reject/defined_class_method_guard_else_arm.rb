@@ -1,4 +1,4 @@
-# spinel: reject-subclass: no class in the program defines a class method 'root'
+# spinel: reject-subclass: no class is seen to define it at compile time
 # The else arm of `defined?(Rails.root)` is no guard of the call: a class
 # method no class answers stays refused there while a definer in a method
 # body might make methods at run time.

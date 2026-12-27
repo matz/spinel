@@ -1,0 +1,8 @@
+first: NoMethodError
+second: NoMethodError
+third: NoMethodError
+d: 7
+cm: NoMethodError
+[:first, :second]
+[:third]
+[:x]

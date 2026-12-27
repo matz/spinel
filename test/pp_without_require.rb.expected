@@ -1,0 +1,11 @@
+["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+ "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+ "cccccccccccccccccccccccccccccc"]
+#<struct Point x=1, y=[2, 3]>
+{name: "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+ list: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]}
+3
+4
+[3, 4]
+[5, 6]
+#<Obj:0x @a=1, @b="two">

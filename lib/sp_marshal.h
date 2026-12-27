@@ -41,6 +41,11 @@ typedef struct sp_mar_buf_s {
   sp_mar_wsym *wsyms; size_t nws, cws;
   char *sym_pool; size_t sym_pool_len, sym_pool_cap;
   int e_sym_id_plus1;  /* cached symbol-link id + 1 for "E" (0 = not yet written) */
+  /* the values written so far, kept until the dump ends: the link table knows
+     an object by its address, which a freed one would pass on */
+  sp_RbVal *kept; size_t nk, ck;
+  sp_RbVal kept0[6];           /* the first of them: a small dump allocates no more */
+  struct sp_mar_buf_s *prev;   /* the writers at work (sp_marshal_mark_active) */
 } sp_mar_buf;
 void sp_mar_b(sp_mar_buf *b, unsigned char c);
 void sp_mar_sym(sp_mar_buf *b, const char *name);
@@ -104,9 +109,23 @@ typedef struct {
      class named has one, and the object it answers for the String */
   int      (*userdef_has)(const char *clsname);
   sp_RbVal (*userdef_load)(const char *clsname, sp_RbVal str);
+  /* a Regexp or a bare Object.new / BasicObject.new: its whole record; the Regexp of a record's source and
+     options (encoded: the record had an encoding ivar around it); a new bare object of that name (nil for
+     another name), and its ivars set from iv as obj_load's */
+  void     (*plain_dump)(sp_mar_buf *b, sp_RbVal v);
+  sp_RbVal (*regexp_new)(const char *src, sp_int len, int opts, int encoded);
+  sp_RbVal (*plain_new)(const char *clsname);
+  void     (*plain_set)(sp_RbVal o, sp_RbVal iv);
 } sp_marshal_vt;
 extern sp_marshal_vt sp_marshal_v;
 
+/* the record of a Regexp of encoding kind `enc` (sp_re_encoding_kind), and the head of a bare object's */
+void sp_mar_w_regexp(sp_mar_buf *b, const char *src, size_t len, int opts, int enc);
+void sp_mar_w_plain_head(sp_mar_buf *b, const char *cls, long nivar);
+void sp_marv_plain_dump(sp_mar_buf *b, sp_RbVal v);
+sp_RbVal sp_marv_regexp_new(const char *src, sp_int len, int opts, int encoded);
+sp_RbVal sp_marv_plain_new(const char *clsname);
+void sp_marv_plain_set(sp_RbVal o, sp_RbVal iv);
 const char *sp_marshal_dump(sp_RbVal v);
 sp_RbVal sp_marshal_load(const char *s, sp_int len);
 /* the same, with a call for each value once its record is read, whose
@@ -115,11 +134,15 @@ sp_RbVal sp_marshal_load(const char *s, sp_int len);
    call leaves there is what a later link answers. */
 typedef sp_RbVal (*sp_mar_each_fn)(void *ctx, sp_RbVal v, int link, sp_RbVal *obj);
 sp_RbVal sp_marshal_load_each(const char *s, sp_int len, sp_mar_each_fn each, void *ctx);
+/* one value read from a stream, whose bytes after it are left there. fill puts the next n bytes of io in out and
+   answers how many there were; each may be NULL. */
+typedef sp_int (*sp_mar_fill_fn)(void *io, char *out, sp_int n);
+sp_RbVal sp_marshal_load_io(void *io, sp_mar_fill_fn fill, sp_mar_each_fn each, void *ctx);
 /* the typed copy this load already made of loaded container v for ivar kind `kind`, or NULL */
 void *sp_mar_memo_get(sp_RbVal v, int kind);
 /* records dst as that copy, which bx boxes (from the address of a slot that
    holds it), and answers it */
 typedef sp_RbVal (*sp_mar_boxfn)(void *, const uint8_t *);
 void *sp_mar_memo_put(sp_RbVal v, int kind, sp_mar_boxfn bx, void *dst);
-void sp_marshal_mark_active(void);   /* mark the in-flight load tables (lib/sp_marshal.c) */
+void sp_marshal_mark_active(void);   /* mark the tables of the loads and dumps at work (lib/sp_marshal.c) */
 #endif /* SP_MARSHAL_H */

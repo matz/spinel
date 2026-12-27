@@ -1,0 +1,14 @@
+#<struct P x=1, y=2>
+#<struct Q1 x={x: 1, y: 2}, y=nil>
+#<struct Q2 x=1, y=9>
+#<struct Q3 x=7, y=nil>
+#<struct Q5 x=5, y=6>
+#<struct Q6 x=nil, y=6>
+#<struct Q7 x=nil, y=nil>
+#<data D5 a=1, b=2>
+#<data D1 a=1>
+#<data D1 a=0>
+#<struct Q8 x=8>
+#<struct Q9 x=1, y=:d>
+#<struct Q9 x=1, y=2>
+QA

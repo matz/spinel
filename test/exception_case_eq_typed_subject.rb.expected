@@ -1,0 +1,17 @@
+[:hit, :hit, :hit, :hit, 2]
+[:hit, :miss, :miss, :miss, 1]
+[:miss, :hit, :miss, :miss, 2]
+[:miss, :miss, :miss, :miss, 2]
+true
+nil
+false
+true
+:ex
+:ex
+:own
+[:ex, :own]
+:seven
+:pair
+:last
+:ends
+2

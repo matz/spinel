@@ -209,7 +209,8 @@ overridden return can remain inferred while supported parameter types apply.
 
 | Situation | Response |
 |---|---|
-| Malformed RBS annotation | Error with the parser's message and source position |
+| Malformed `# @rbs` annotation | Error with the parser's message and source position |
+| A `#:` comment that does not parse | Warning at the comment's first line; ignore the comment |
 | Two signatures for one method, or duplicate parameter annotations | Error naming both locations |
 | Conflicting applied inline or external declarations | Error naming both locations |
 | Unseedable types: literals other than `true` and `false`, interfaces, tuples, records, procs nested in another type (`Array[^() -> void]`; a Proc parameter or return is left inferred, above), `class`, `self`/`instance` outside a class's instance method, type variables (but a builtin generic's own, above) | Warning; ignore the whole annotation |

@@ -587,16 +587,9 @@ module Net # :nodoc:
     end
 
     def <<(str)
-      call_block(str, &@block) if @block
-    end
-
-    private
-
-    # This method is needed because @block must be called by yield,
-    # not Proc#call.  You can see difference when using `break' in
-    # the block.
-    def call_block(str)
-      yield str
+      # Not `&@block`: on a value that might be a Symbol, that calls a method by a
+      # run-time name, which unties the types of every method in the program.
+      @block.call(str) if @block
     end
   end
 

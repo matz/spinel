@@ -1,0 +1,24 @@
+NameError: uninitialized constant MISSING
+NameError: uninitialized constant M::MISSING
+NameError: uninitialized constant MISSING
+NameError: uninitialized constant MISSING
+NameError: uninitialized constant M::MISSING
+NameError: uninitialized constant MISSING
+NameError: uninitialized constant M::MISSING
+NameError: uninitialized constant MISSING
+NameError: uninitialized constant M::MISSING
+NameError: uninitialized constant MISSING
+NameError: uninitialized constant M::MISSING
+NameError: uninitialized constant MISSING
+NameError: uninitialized constant M::MISSING
+NameError: uninitialized constant Holder::MISSING
+NameError: uninitialized constant M::MISSING
+NameError: uninitialized constant Holder::MISSING
+NameError: uninitialized constant M::MISSING
+TypeError: can't convert Class into an exact number
+TypeError: can't convert Class into an exact number
+TypeError: can't convert Class into an exact number
+TypeError: can't convert TrueClass into an exact number
+TypeError: can't convert FalseClass into an exact number
+5
+1.5

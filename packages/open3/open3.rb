@@ -12,7 +12,64 @@
 require "tmpdir"
 
 module Open3
-  def self.__capture(cmd, stdin_data, merge, keep_err, chdir, binmode)
+  # The options that spawn does here, and the ones that CRuby has besides.
+  SPAWN_OPTIONS = %w[in out err pgroup chdir close_others unsetenv_others rlimit_cpu rlimit_as].freeze
+  OTHER_SPAWN_OPTIONS = %w[umask rlimit_core rlimit_data rlimit_fsize rlimit_memlock rlimit_nofile rlimit_nproc
+                           rlimit_rss rlimit_stack].freeze
+  private_constant :SPAWN_OPTIONS, :OTHER_SPAWN_OPTIONS
+
+  def self.__check_options(opts, capture)
+    opts.each_key do |key|
+      next unless key.is_a?(Symbol)
+      name = key.to_s
+      next if SPAWN_OPTIONS.include?(name)
+      raise ArgumentError, "wrong exec option symbol: #{name}" unless OTHER_SPAWN_OPTIONS.include?(name)
+      raise NotImplementedError, "Open3 does not have the spawn option #{name}" if capture
+    end
+  end
+
+  # The descriptors that a key of a redirection means, or none for another option.
+  def self.__descriptors(key)
+    case key
+    when Integer then [key]
+    when :in then [0]
+    when :out then [1]
+    when :err then [2]
+    when IO then [key.fileno]
+    when Array then key.flat_map { |one| __descriptors(one) }
+    else []
+    end
+  end
+
+  # The caller's options beside the redirections of the capture (own, whose
+  # keys win): as in CRuby, no descriptor has two. The value 1 for :err means
+  # this process's stdout, which __capture copies for the child.
+  def self.__given_options(given, own)
+    seen = own.keys.flat_map { |key| __descriptors(key) }
+    options = {}
+    given.each do |key, value|
+      next if own.key?(key)
+      fds = __descriptors(key)
+      fds.each do |fd|
+        raise ArgumentError, "fd #{fd} specified twice" if seen.include?(fd)
+        seen << fd
+      end
+      if fds == [2] && !value.is_a?(Array) && __descriptors(value) == [1]
+        options[:err] = 1
+      elsif fds == [2]
+        options[:err] = value unless !value.is_a?(Array) && __descriptors(value) == [2]
+      else
+        options[key] = value
+      end
+    end
+    options
+  end
+
+  def self.__capture(cmd, stdin_data, merge, keep_err, binmode, given)
+    __check_options(given, true)
+    own = merge ? { in: 0, [:out, :err] => 1 } : keep_err ? { in: 0, out: 1, err: 2 } : { in: 0, out: 1 }
+    given = __given_options(given, own)
+    parent_out = nil
     env = nil
     args = cmd.dup
     env = args.shift if args[0].is_a?(Hash)
@@ -41,12 +98,16 @@ module Open3
       # reads EOF instead of the parent's input. Merged streams: stderr is
       # the child's own stdout, one file seeing both in the order written.
       opts = { out: outf, in: inf || File::NULL }
-      opts[:chdir] = chdir if chdir
       if merge
         opts[:err] = [:child, :out]
       elsif keep_err
         opts[:err] = errf
       end
+      if given[:err] == 1
+        parent_out = STDOUT.dup
+        given[:err] = parent_out
+      end
+      opts = given.merge(opts)
       pid = env ? Process.spawn(env, *args, **opts) : Process.spawn(*args, **opts)
       _, status = Process.waitpid2(pid)
       out = __read(outf, binmode) if File.exist?(outf)
@@ -59,6 +120,7 @@ module Open3
         Process.waitpid(pid) if pid && status.nil?
       rescue Errno::ECHILD
       ensure
+        parent_out&.close
         [outf, errf, inf].each { |f| File.delete(f) if f && File.exist?(f) }
         Dir.rmdir(dir)
       end
@@ -69,19 +131,19 @@ module Open3
   def self.__read(path, binmode) = binmode ? File.binread(path) : File.read(path)
 
   # capture3(*cmd, stdin_data: nil, chdir: nil) -> [stdout, stderr, status]
-  def self.capture3(*cmd, stdin_data: nil, binmode: false, chdir: nil)
-    __capture(cmd, stdin_data, false, true, chdir, binmode)
+  def self.capture3(*cmd, stdin_data: nil, binmode: false, **opts)
+    __capture(cmd, stdin_data, false, true, binmode, opts)
   end
 
   # capture2(*cmd, stdin_data: nil, chdir: nil) -> [stdout, status]; stderr is the parent's
-  def self.capture2(*cmd, stdin_data: nil, binmode: false, chdir: nil)
-    out, _err, status = __capture(cmd, stdin_data, false, false, chdir, binmode)
+  def self.capture2(*cmd, stdin_data: nil, binmode: false, **opts)
+    out, _err, status = __capture(cmd, stdin_data, false, false, binmode, opts)
     [out, status]
   end
 
   # capture2e(*cmd, stdin_data: nil, chdir: nil) -> [stdout and stderr merged, status]
-  def self.capture2e(*cmd, stdin_data: nil, binmode: false, chdir: nil)
-    out, _err, status = __capture(cmd, stdin_data, true, true, chdir, binmode)
+  def self.capture2e(*cmd, stdin_data: nil, binmode: false, **opts)
+    out, _err, status = __capture(cmd, stdin_data, true, true, binmode, opts)
     [out, status]
   end
   # popen3(*cmd, **opts) -> [stdin, stdout, stderr, wait_thr]; with a block,
@@ -157,6 +219,13 @@ module Open3
     # popen2e gives one pipe both streams under `[:out, :err]` in CRuby, where an
     # option of either is the spawn's ArgumentError; the other forms let the
     # pipe stand over an option of the same stream, as CRuby assigns it after
+    begin
+      __check_options(opts, false)
+    rescue ArgumentError
+      __popen_close(child_io)
+      __popen_close(parent_io)
+      raise
+    end
     twice.each do |fd, key|
       next unless opts.key?(key)
       __popen_close(child_io)

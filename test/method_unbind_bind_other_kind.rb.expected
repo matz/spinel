@@ -1,0 +1,17 @@
+"a"
+["ab"]
+2.5
+["b"]
+1
+"z"
+nil
+[1]
+Array
+["a", "b", "c"]
+{"b" => 2, "c" => 3}
+[3, 1, 5]
+[:a, 1]
+{1 => [1], 2 => [2]}
+[[5]]
+[6]
+"bind argument must be an instance of Array"

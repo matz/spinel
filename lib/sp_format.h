@@ -61,6 +61,7 @@ sp_Complex sp_complex_fdiv(sp_Complex a, sp_Complex b);  /* Complex#fdiv by a Co
 double sp_int_fdiv(int64_t x, int64_t y);  /* Integer#fdiv by an Integer, as CRuby's */
 sp_Complex sp_complex_pow_rational(sp_Complex z, sp_Rational w);  /* z ** Rational (#2962) */
 sp_float sp_complex_abs(sp_Complex a);
+sp_Complex sp_complex_pow_bigexp(sp_Complex z, sp_float d, int m8);   /* z ** a Bignum */
 sp_Complex sp_complex_math_sqrt(sp_Complex a);   /* Math.sqrt of a Complex */
 sp_float sp_complex_abs2(sp_Complex a);
 sp_bool sp_complex_eq_x(sp_Complex a, sp_Complex b);

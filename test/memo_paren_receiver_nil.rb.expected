@@ -1,0 +1,17 @@
+undefined method 'map' for nil
+undefined method 'size' for nil
+undefined method 'join' for nil
+undefined method 'to_sym' for nil
+undefined method 'group_by' for nil
+undefined method 'fdiv' for nil
+nil
+[1]
+2
+"c"
+:d
+{1 => [1]}
+1.5
+undefined method 'map' for nil
+undefined method 'map' for nil
+undefined method 'map' for nil
+[3]

@@ -1,8 +1,8 @@
 class Records
 meth sym sym_poly_hash sym_poly_hash
-meth sym_arrow - sym_poly_hash
-meth str - str_poly_hash
-meth mixed - poly
-meth other - poly
+meth sym_arrow -void sym_poly_hash
+meth str -void str_poly_hash
+meth mixed -void poly
+meth other -void poly
 meth aliased sym_poly_hash sym_poly_hash
-meth listed - poly_array
+meth listed -void poly_array

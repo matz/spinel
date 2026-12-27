@@ -387,6 +387,18 @@ static int masgn_class_setter_target(const NodeTable *nt, int t) {
   NodeKind rk = r >= 0 ? nt_kind(nt, r) : NK_NONE;
   return (nt_is_const_ref_kind(rk)) && name_is_plain_setter(nt_str(nt, t, "name"));
 }
+/* Is target t a read-only global (ro_raise, desugar_readonly_gvar_write), or a nested list that holds one? */
+static int masgn_holds_readonly(const NodeTable *nt, int t) {
+  if (t < 0) return 0;
+  NodeKind k = nt_kind(nt, t);
+  if (k == NK_GlobalVariableTargetNode) return nt_ref(nt, t, "ro_raise") >= 0;
+  if (k == NK_SplatNode) return masgn_holds_readonly(nt, nt_ref(nt, t, "expression"));
+  if (k != NK_MultiTargetNode) return 0;
+  int n = 0, m = 0;
+  const int *l = nt_arr(nt, t, "lefts", &n), *r = nt_arr(nt, t, "rights", &m);
+  for (int i = 0; i < n + m; i++) if (masgn_holds_readonly(nt, i < n ? l[i] : r[i - n])) return 1;
+  return masgn_holds_readonly(nt, nt_ref(nt, t, "rest"));
+}
 /* ...or a plain setter on a builtin value the store of a multiple
    assignment takes no route for (a Thread's or a Fiber's attr_accessor
    the program adds: `old, t.state = t.state, :b`): written after the
@@ -394,6 +406,7 @@ static int masgn_class_setter_target(const NodeTable *nt, int t) {
    runtime keeps (`old, $stdout = $stdout, io`), whose write is its own */
 static int masgn_moved_target(Compiler *c, int t) {
   const NodeTable *nt = c->nt;
+  if (masgn_holds_readonly(nt, t)) return 1;
   if (masgn_class_setter_target(nt, t)) return 1;
   if (nt_kind(nt, t) == NK_GlobalVariableTargetNode) return nt_str(nt, t, "name") && is_checked_gvar_name(nt_str(nt, t, "name"));
   if (nt_kind(nt, t) != NK_CallTargetNode || !name_is_plain_setter(nt_str(nt, t, "name"))) return 0;
@@ -520,6 +533,8 @@ static int masgn_late_write(Compiler *c, int id, int t, int rd, int **pre, int *
     nt_set_ignore_visibility(nt, call, nt_ignore_visibility(nt, t));
     return call;
   }
+  /* (a read-only global: the raise that stands for its store, desugar_readonly_gvar_write) */
+  if (k == NK_GlobalVariableTargetNode && nt_ref(nt, t, "ro_raise") >= 0) return nt_ref(nt, t, "ro_raise");
   nt_node_set_type(nt, t, k == NK_MultiTargetNode ? "MultiWriteNode"
                         : k == NK_LocalVariableTargetNode ? "LocalVariableWriteNode"
                         : k == NK_InstanceVariableTargetNode ? "InstanceVariableWriteNode"

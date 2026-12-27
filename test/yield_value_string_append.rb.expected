@@ -1,0 +1,17 @@
+"(1,2,end"
+true
+"(a1!a2!end"
+true
+"(a12end"
+true
+"(a12end-1,-2,"
+true
+"i12!"
+true
+"i12!1,2,"
+true
+"g12!"
+true
+"log1,2,!"
+true
+"1,2,"

@@ -1,0 +1,23 @@
+NilClass
+true
+""
+"nil"
+[]
+true
+NameError: undefined method '+' for class 'NilClass'
+true
+NilClass
+UnboundMethod
+Kernel
+Integer
+2
+"1"
+NilClass
+true
+NilClass
+true
+NilClass
+true
+""
+NilClass
+true

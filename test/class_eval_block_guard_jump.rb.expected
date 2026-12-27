@@ -1,0 +1,12 @@
+condition
+:b
+nil
+2
+false
+false
+:skipped_next
+:skipped_on_constant
+[true, false]
+[false, false]
+[true, false]
+:m1

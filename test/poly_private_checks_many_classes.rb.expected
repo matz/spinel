@@ -1,0 +1,62 @@
+arg 1
+private method 'sec' called for an instance of A
+sec
+A
+arg 1
+private method 'sec' called for an instance of B
+sec
+B
+arg 1
+private method 'sec' called for an instance of C
+sec
+C
+arg 1
+private method 'sec' called for an instance of D
+sec
+D
+arg 1
+private method 'sec' called for an instance of E
+sec
+E
+arg 1
+private method 'sec' called for an instance of F
+sec
+F
+arg 1
+private method 'sec' called for an instance of G
+sec
+G
+arg 1
+private method 'sec' called for an instance of H
+sec
+H
+arg 1
+undefined method 'sec' for an instance of I
+sec
+I
+arg 1
+"base 1"
+arg 1
+"base 1"
+arg 2
+"base 2"
+arg 2
+"base 2"
+arg 2
+undefined method 'sec' for an instance of I
+arg 2
+private method 'sec' called for an instance of H
+arg 2
+private method 'sec' called for an instance of G
+arg 2
+private method 'sec' called for an instance of F
+arg 2
+private method 'sec' called for an instance of E
+arg 2
+private method 'sec' called for an instance of D
+arg 2
+private method 'sec' called for an instance of C
+arg 2
+private method 'sec' called for an instance of B
+arg 2
+private method 'sec' called for an instance of A

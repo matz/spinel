@@ -1,0 +1,5 @@
+private method 'foo' called for an instance of A
+private method 'foo' called for an instance of A
+undefined method 'bar' for an instance of A
+undefined method 'bar' for an instance of A
+undefined method 'bar' for an instance of A

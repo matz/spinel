@@ -13,6 +13,11 @@
 #include "value_origin.h"
 #include "value_pos.h"
 
+/* A signature's token that seeds no type: "-", and "-void" for a return
+   declared `void` (rbs_map.c), which says that nobody is to use the value,
+   not what it is (Scope.ret_rbs_void). */
+static int seed_pins_nothing(const char *tok) { return tok && (sp_streq(tok, "-") || sp_streq(tok, "-void")); }
+
 typedef struct {
   char *ret, *where, *head;
   int from_rbs;
@@ -463,13 +468,22 @@ static int seed_symkey_box_gives_way(TyKind seed, TyKind val) {
    box may hold an Integer past the machine word (`[2**70, "s"].first`),
    which is an Integer as the seed says but which the word slot cannot
    hold, and unboxing it raised RangeError where CRuby goes on with it. The
-   slot takes the box. (An ivar's pin keeps its checked store, and so does
-   a method a host calls through its C signature, an --ext-entry or an
+   slot takes the box. (An ivar's pin gives way in a program that makes a
+   Bignum, ivar_int_pin_box_gives_way, and else keeps its checked store, as
+   does a method a host calls through its C signature, an --ext-entry or an
    --ext-class method: the body boxes, and the value is converted at the
    boundary, raising as CRuby's conversion does.) */
 static int seed_int_box_gives_way(TyKind seed, TyKind val) {
   /* (the Bignum slot an Integer seed took, param_seed_takes_bigint, too: the box may hold no Integer) */
   return (seed == TY_INT || seed == TY_BIGINT) && val == TY_POLY;
+}
+
+/* The same for a box written into an ivar pinned Integer, in a program where
+   a box can hold a Bignum: the checked store has no word to put it in, and
+   raised "wrong argument type Integer (expected Integer)". Elsewhere the pin
+   keeps the word slot, which is what the annotation is for. */
+static int ivar_int_pin_box_gives_way(Compiler *c, TyKind seed, TyKind val) {
+  return seed_int_box_gives_way(seed, val) && !g_promote_mode && an_program_makes_bigint(c);
 }
 
 /* Does ivar `name`'s pin hold against a write of `vt`? One that gives way
@@ -486,7 +500,7 @@ int class_ivar_pin_holds(Compiler *c, ClassInfo *ci, const char *name, TyKind vt
   if (iv < 0) return 1;
   if (ci->ivar_types[iv] == TY_INT && vt == TY_BIGINT) return 0;
   int form = seed_form_gives_way(ci->ivar_types[iv], vt);
-  if (!form && !seed_box_gives_way(ci->ivar_types[iv], vt)) return 1;
+  if (!form && !seed_box_gives_way(ci->ivar_types[iv], vt) && !ivar_int_pin_box_gives_way(c, ci->ivar_types[iv], vt)) return 1;
   if (!form && !c->an.seed_box_settled) { ci->ivar_box_held = 1; return 1; }
   class_unpin_ivar(ci, name);
   ivar_set_type(ci, iv, TY_UNKNOWN);
@@ -576,11 +590,12 @@ static void class_unpin_ivar_nilable(ClassInfo *ci, const char *name) {
    still judge assignments and layout drops after a pin gives way. cls says
    whose variable it is: the class object's (a class-method reader's
    return) or an instance's, two variables that share the name. */
-static void class_record_rbs_ivar(ClassInfo *ci, const char *name, TyKind t, int cls) {
+static void class_record_rbs_ivar(ClassInfo *ci, const char *name, TyKind t, TyKind parsed, int cls) {
   if (!ci || !name || t == TY_UNKNOWN) return;
   for (int i = 0; i < ci->n_rbs_orig_ivars; i++) {
     if (sp_streq(ci->rbs_orig_ivars[i], name) && !ci->rbs_orig_ivar_cls[i] == !cls) {
       ci->rbs_orig_ivar_types[i] = t;
+      ci->rbs_orig_ivar_parsed[i] = parsed;
       return;
     }
   }
@@ -589,10 +604,12 @@ static void class_record_rbs_ivar(ClassInfo *ci, const char *name, TyKind t, int
     ci->rbs_orig_ivars = sp_xrealloc(ci->rbs_orig_ivars, sizeof(char *) * (size_t)nc);
     ci->rbs_orig_ivar_types = sp_xrealloc(ci->rbs_orig_ivar_types, sizeof(TyKind) * (size_t)nc);
     ci->rbs_orig_ivar_cls = sp_xrealloc(ci->rbs_orig_ivar_cls, (size_t)nc);
+    ci->rbs_orig_ivar_parsed = sp_xrealloc(ci->rbs_orig_ivar_parsed, sizeof(TyKind) * (size_t)nc);
     ci->c_rbs_orig_ivars = nc;
   }
   ci->rbs_orig_ivars[ci->n_rbs_orig_ivars] = sp_xstrdup(name);
   ci->rbs_orig_ivar_cls[ci->n_rbs_orig_ivars] = cls ? 1 : 0;
+  ci->rbs_orig_ivar_parsed[ci->n_rbs_orig_ivars] = parsed;
   ci->rbs_orig_ivar_types[ci->n_rbs_orig_ivars++] = t;
 }
 
@@ -610,6 +627,22 @@ static TyKind class_rbs_orig_ivar_type(const Compiler *c, int cid, const char *n
     }
   }
   if (decl_cid) *decl_cid = -1;
+  return TY_UNKNOWN;
+}
+/* The type an --rbs seed declares for the ivar read node id names, as
+   written (a Hash's a Hash, where a subclass value took the slot boxed), in
+   the class of the scope the read is in (the class object's variable in a
+   class method or the class body); TY_UNKNOWN when none declares it. */
+TyKind rbs_ivar_read_declared(Compiler *c, int id) {
+  const char *nm = nt_str(c->nt, id, "name");
+  Scope *sc = comp_scope_of(c, id);
+  if (!nm || !sc || sc->class_id < 0) return TY_UNKNOWN;
+  int cls = sc->name ? sc->is_cmethod : 1;
+  for (int k = sc->class_id; k >= 0 && k < c->nclasses; k = c->classes[k].parent) {
+    const ClassInfo *ci = &c->classes[k];
+    for (int i = 0; i < ci->n_rbs_orig_ivars; i++)
+      if (sp_streq(ci->rbs_orig_ivars[i], nm) && !ci->rbs_orig_ivar_cls[i] == !cls) return ci->rbs_orig_ivar_parsed[i];
+  }
   return TY_UNKNOWN;
 }
 
@@ -693,7 +726,7 @@ static int seed_ret_contradicts_class_body(Compiler *c, Scope *s, TyKind rt, int
   const NodeTable *nt = c->nt;
   int si = (int)(s - c->scopes);
   NT_FOREACH_KIND(nt, NK_ReturnNode, rid) {
-    if (c->nscope[rid] != si) continue;
+    if (c->nscope[rid] != si || return_in_lambda(c, rid)) continue;
     int n; const int *av = nt_call_args(nt, rid, &n);
     if (!av || n != 1 || !value_leaves_are_classes(c, av[0], names, sizeof names)) return 0;
   }
@@ -737,7 +770,7 @@ static const char *seed_field_split(const char *field, char *name, size_t n) {
 }
 
 static int seed_nfields(const char *list) {
-  if (!list || !*list || sp_streq(list, "-")) return 0;
+  if (!list || !*list || seed_pins_nothing(list)) return 0;
   int n = 1;
   for (const char *q = list; *q; q++) n += *q == ',';
   return n;
@@ -748,7 +781,7 @@ static int seed_nfields(const char *list) {
    (empty fields count too, so a skipped middle parameter shifts nothing).
    -1 past the end or for a name the scope has no parameter of. */
 static int seed_field_param(const Scope *s, const char *list, int i, char *buf, size_t n) {
-  if (!list || !*list || sp_streq(list, "-")) return -1;
+  if (!list || !*list || seed_pins_nothing(list)) return -1;
   int pos = 0;
   const char *p = list;
   for (int k = 0; ; k++) {
@@ -1317,6 +1350,7 @@ static TyKind seed_slot_type(Compiler *c, TyKind t, const Scope *s, int slot, co
 static void seed_method(Compiler *c, Scope *s, const char *ret_tok, char *ptypes,
                          const char *where, const char *head, int from_rbs, int replay) {
   if (!s) return;
+  if (ret_tok && sp_streq(ret_tok, "-void")) s->ret_rbs_void = 1;
   int ret_nilable = 0;
   TyKind rt = seed_slot_type(c, parse_seed_type(c, ret_tok, &ret_nilable, NULL), s, -2, NULL);
   if (rt != TY_UNKNOWN && seed_ret_contradicts_class_body(c, s, rt, 1)) rt = TY_UNKNOWN;
@@ -1359,7 +1393,7 @@ static void seed_method(Compiler *c, Scope *s, const char *ret_tok, char *ptypes
             ivar_set_type(ci, idx, rt);
             class_pin_ivar(ci, ivn);
             if (ret_nilable) class_pin_ivar_nilable(ci, ivn);
-            class_record_rbs_ivar(ci, ivn, rt, s->is_cmethod);
+            class_record_rbs_ivar(ci, ivn, rt, rt, s->is_cmethod);
             if (!from_rbs) {
               inline_pin_record(c, NULL, s->class_id, ivn, ret_tok, NULL, where, head);
             }
@@ -1397,6 +1431,7 @@ static void seed_method(Compiler *c, Scope *s, const char *ret_tok, char *ptypes
       if (lv) {
         if (box_kind) lv->rbs_box = box_kind;
         lv_set_type(lv, pt); lv->rbs_seeded = 1; lv->rbs_type = pt; lv->rbs_decl_type = pt;
+        lv->rbs_parsed_type = pt0;
         lv->rbs_nilable = (unsigned char)(param_nilable != 0);
         if (nil_param) lv->nil_only = 1;
         /* a nilable int parameter can hold nil like any other: mark it so
@@ -1431,7 +1466,7 @@ static void seed_declared_method(Compiler *c, Scope *s, const char *ret, char *p
     return;
   }
   seed_method(c, s, NULL, params, where, head, from_rbs, 0);
-  if (!ret || !*ret || sp_streq(ret, "-")) return;
+  if (!ret || !*ret || seed_pins_nothing(ret)) return;
   struct RbsState *rs = rbs_state(c);
   if (!rs->family_returns) {
     rs->family_returns = sp_xcalloc((size_t)c->nscopes, sizeof(*rs->family_returns));
@@ -1648,7 +1683,8 @@ static void seed_class_ivar(Compiler *c, int cur_ci, const char *a1, const char 
   char ivq[300];
   snprintf(ivq, sizeof ivq, "%s%s", a1[0] == '@' ? "" : "@", a1);
   int t_nilable = 0;
-  TyKind t = (oac >= 0 || nreq) ? TY_UNKNOWN : seed_slot_type(c, parse_seed_type(c, a2, &t_nilable, NULL), NULL, -1, ivq);
+  TyKind t0 = (oac >= 0 || nreq) ? TY_UNKNOWN : parse_seed_type(c, a2, &t_nilable, NULL);
+  TyKind t = t0 == TY_UNKNOWN ? TY_UNKNOWN : seed_slot_type(c, t0, NULL, -1, ivq);
   if (oac >= 0 || nreq) {   /* a request for narrow_object_arrays, not a pin */
     char ivn[300];
     snprintf(ivn, sizeof ivn, "%s%s", a1[0] == '@' ? "" : "@", a1);
@@ -1690,7 +1726,7 @@ static void seed_class_ivar(Compiler *c, int cur_ci, const char *a1, const char 
        parent's `@io: IO?`, an IO staying a typed slot either way) */
     if (t_nilable) class_pin_ivar_nilable(ci, ivn);
     else class_unpin_ivar_nilable(ci, ivn);
-    class_record_rbs_ivar(ci, ivn, t, 0);
+    class_record_rbs_ivar(ci, ivn, t, t0, 0);
     seed_ivar_literals_untyped(c, cur_ci, ivn, t);
   }
 }
@@ -1819,7 +1855,7 @@ static void inline_pin_record(Compiler *c, Scope *s, int ci, const char *ivar, c
 }
 
 static int inline_seed_tok_ok(Compiler *c, const char *tok) {
-  if (!tok || !*tok || sp_streq(tok, "-")) return 1;
+  if (!tok || !*tok || seed_pins_nothing(tok)) return 1;
   int unpinned = 0;
   return parse_seed_type(c, tok, NULL, &unpinned) != TY_UNKNOWN || unpinned;
 }
@@ -1834,7 +1870,7 @@ static const char *inline_tok_union_poly(const char *t) {
   return n && t[n - 1] == '?' ? "poly?" : "poly";
 }
 static int inline_tok_same(const char *a, const char *b) {
-  if (!a || !*a || sp_streq(a, "-") || !b || !*b || sp_streq(b, "-")) return 1;
+  if (!a || !*a || seed_pins_nothing(a) || !b || !*b || seed_pins_nothing(b)) return 1;
   /* a union of classes agrees where it did when every one was poly */
   return sp_streq(inline_tok_union_poly(a), inline_tok_union_poly(b));
 }
@@ -1863,7 +1899,7 @@ static const char *inline_pin_at_method(const Compiler *c, const Scope *s, int p
     const InlinePin *p = &c->rbs->inline_pins[i];
     if (!p->s || p->def_node != s->def_node) continue;
     const char *tok = param < 0 ? p->ret : inline_field(p->params, param, f, sizeof f);
-    if (tok && *tok && !sp_streq(tok, "-")) return p->where;
+    if (tok && *tok && !seed_pins_nothing(tok)) return p->where;
   }
   return NULL;
 }
@@ -2483,7 +2519,7 @@ int replaced_ret_seed_gives_way(Compiler *c, int si) {
   seed_ret_branch_sites(nt, s->body, sites, reach, &n, 64);
   NT_FOREACH_KIND(nt, NK_ReturnNode, id) {
     if (n >= 64) break;
-    if (c->nscope[id] != si) continue;
+    if (c->nscope[id] != si || return_in_lambda(c, id)) continue;
     int an; const int *av = nt_call_args(nt, id, &an);
     if (av && an == 1) seed_ret_branch_sites(nt, av[0], sites, reach, &n, 64);
   }
@@ -2959,7 +2995,7 @@ static int seed_new_initialize(Compiler *c, int id, const char *name) {
     Scope *in = comp_scope_of(c, id);
     if (in && in->is_cmethod && in->class_id >= 0) rc = in->class_id;
   }
-  return rc >= 0 ? call_target(c, id, rc, "initialize", 0, NULL) : -1;
+  return rc >= 0 ? call_target(c, id, rc, "initialize", CT_IMPLIED, NULL) : -1;
 }
 
 /* Resolve direct call targets for --strict-rbs: covers ConstantPathNode,
@@ -3239,6 +3275,33 @@ static void strict_rbs_check_ivars(Compiler *c) {
   free(marks);
 }
 
+/* Every value method scope s can answer with: the body's tail, and each
+   explicit return inside it, a conditional one branch at a time. Fills up to
+   64 sites with what each can reach, and in narrow the class a
+   `return v if v.is_a?(K)` answers, or -1. */
+static int seed_ret_sites(Compiler *c, int s, int *sites, unsigned *reach, int *narrow) {
+  const NodeTable *nt = c->nt;
+  int nsites = 0;
+  seed_ret_branch_sites(nt, c->scopes[s].body, sites, reach, &nsites, 64);
+  for (int k = 0; k < 64; k++) narrow[k] = -1;
+  NT_FOREACH_KIND(nt, NK_ReturnNode, id) {
+    if (nsites >= 64) break;
+    if (c->nscope[id] != s || return_in_lambda(c, id)) continue;
+    int rv = nt_ref(nt, id, "arguments");
+    if (rv < 0) continue;
+    int an = 0; const int *av = nt_arr(nt, rv, "arguments", &an);
+    if (!av || an != 1) continue;
+    int from = nsites;
+    seed_ret_branch_sites(nt, av[0], sites, reach, &nsites, 64);
+    /* (the guard's IfNode: the return is the only statement of its then-arm) */
+    const int *par = comp_parent_map(c);
+    int st = par[id], g = st >= 0 ? par[st] : -1, rn = -1;
+    int kc = g >= 0 ? isa_guard_class(c, g, &rn) : -1;
+    if (kc >= 0 && rn == id)
+      for (int k = from; k < nsites; k++) narrow[k] = kc;
+  }
+  return nsites;
+}
 static void strict_rbs_check_returns(Compiler *c) {
   const NodeTable *nt = c->nt;
   char _sn1[192], _sn2[192];
@@ -3253,25 +3316,8 @@ static void strict_rbs_check_returns(Compiler *c) {
     }
     TyKind decl = sc->ret_rbs_type;
     int dropped = !strict_rbs_slot_equiv(decl, sc->ret);
-    int sites[64]; unsigned reach[64]; int nsites = 0;
-    int narrow[64];
-    seed_ret_branch_sites(nt, sc->body, sites, reach, &nsites, 64);
-    for (int k = 0; k < 64; k++) narrow[k] = -1;
-    NT_FOREACH_KIND(nt, NK_ReturnNode, id) {
-      if (nsites >= 64) break;
-      if (c->nscope[id] != s) continue;
-      int rv = nt_ref(nt, id, "arguments");
-      if (rv < 0) continue;
-      int an = 0; const int *av = nt_arr(nt, rv, "arguments", &an);
-      if (!av || an != 1) continue;
-      int from = nsites;
-      seed_ret_branch_sites(nt, av[0], sites, reach, &nsites, 64);
-      const int *par = comp_parent_map(c);
-      int st = par[id], g = st >= 0 ? par[st] : -1, rn = -1;
-      int kc = g >= 0 ? isa_guard_class(c, g, &rn) : -1;
-      if (kc >= 0 && rn == id)
-        for (int k = from; k < nsites; k++) narrow[k] = kc;
-    }
+    int sites[64], narrow[64]; unsigned reach[64];
+    int nsites = seed_ret_sites(c, s, sites, reach, narrow);
     int reported_scope = 0, nonempty_sites = 0;
     const char *cn = (sc->class_id >= 0 && sc->class_id < c->nclasses)
                        ? c->classes[sc->class_id].name : NULL;
@@ -3718,28 +3764,8 @@ void check_seed_contradictions(Compiler *c) {
       if (eff >= 0 && eff != s) continue;
     }
     TyKind slot = sc->ret;
-    /* every value the method can answer with: the body's tail, and each
-       explicit return inside this scope -- a conditional one branch at a time */
-    int sites[64]; unsigned reach[64]; int nsites = 0;
-    int narrow[64];   /* by site: the class a `return v if v.is_a?(K)` answers, or -1 */
-    seed_ret_branch_sites(nt, sc->body, sites, reach, &nsites, 64);
-    for (int k = 0; k < 64; k++) narrow[k] = -1;
-    NT_FOREACH_KIND(nt, NK_ReturnNode, id) {
-      if (nsites >= 64) break;
-      if (c->nscope[id] != s) continue;
-      int rv = nt_ref(nt, id, "arguments");
-      if (rv < 0) continue;
-      int an = 0; const int *av = nt_arr(nt, rv, "arguments", &an);
-      if (!av || an != 1) continue;
-      int from = nsites;
-      seed_ret_branch_sites(nt, av[0], sites, reach, &nsites, 64);
-      /* (the guard's IfNode: the return is the only statement of its then-arm) */
-      const int *par = comp_parent_map(c);
-      int st = par[id], g = st >= 0 ? par[st] : -1, rn = -1;
-      int kc = g >= 0 ? isa_guard_class(c, g, &rn) : -1;
-      if (kc >= 0 && rn == id)
-        for (int k = from; k < nsites; k++) narrow[k] = kc;
-    }
+    int sites[64], narrow[64]; unsigned reach[64];
+    int nsites = seed_ret_sites(c, s, sites, reach, narrow);
     for (int k = 0; k < nsites; k++) {
       /* The left of `||` answers only when truthy and the left of `&&` only
          when falsy; a left of both is never the value. A truthy answer of

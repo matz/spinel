@@ -1,0 +1,33 @@
+[]
+["undefined method 'to_a' for an instance of C", [], :to_a]
+{}
+["undefined method 'to_h' for an instance of C", [], :to_h]
+2
+["undefined method 'to_i' for an instance of C", [], :to_i]
+0.0
+["undefined method 'to_f' for an instance of C", [], :to_f]
+(0+0i)
+["undefined method 'to_c' for an instance of C", [], :to_c]
+(0/1)
+["undefined method 'to_r' for an instance of C", [], :to_r]
+(0/1)
+arg
+(0/1)
+arg
+["undefined method 'rationalize' for an instance of C", [1], :rationalize]
+arg
+false
+arg
+["undefined method '&' for an instance of C", [1], :&]
+arg
+true
+arg
+["undefined method '|' for an instance of C", [1], :|]
+false
+["undefined method '^' for an instance of C", [false], :^]
+[]
+["undefined method 'to_a' for an instance of C", [], :to_a]
+4
+7
+{q: 1}
+{}

@@ -29,3 +29,10 @@ t2 = +"abcb"
 p t2.gsub!(/#{t}/, "x")
 p t2.sub!(/#{t}/, "y")
 p $k
+# gsub! as a statement, on a String an alias reads
+s3 = +"abcb"
+a3 = s3
+s3.gsub!(/#{t}/, "x")
+p a3, $k
+s3.gsub!(/#{t}/o, "y")
+p a3, $k

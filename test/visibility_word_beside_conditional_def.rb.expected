@@ -1,0 +1,18 @@
+1
+private method 'marks2' called for an instance of C2
+1
+private method 'marks4' called for an instance of C4
+private method 'marks5' called for an instance of C5
+protected method 'marks6' called for an instance of C6
+protected method 'marks7' called for an instance of C7
+4
+private method 'twice' called for an instance of A2
+2
+true
+protected method 'val' called for an instance of A3
+protected method 'other' called for an instance of A3
+private method 'hidden' called for class A6
+1
+2
+2
+private method 'level' called for an instance of Open

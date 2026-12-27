@@ -1,0 +1,11 @@
+[1, 2, 3, 4, 5, 6]
+[nil, nil, nil, nil, nil, nil]
+:default
+:profile
+:nil
+:member
+[1, 2]
+[[:a, 1]]
+nil
+7
+nil

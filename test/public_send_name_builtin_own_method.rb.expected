@@ -1,0 +1,27 @@
+line
+true
+a
+b
+c
+4
+eprivate method 'p' called for an instance of IO
+private method 'puts' called for an instance of Integer
+boxed
+s
+["a", "b"]
+[2]
+1
+3
+[:a, :b]
+[2]
+2
+1
+2
+{a: 1, b: 2}
+[9, 2]
+true
+[9, 2]
+{x: 3}
+[:x]
+"#<data D x=3>"
+[:q]

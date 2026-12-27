@@ -58,11 +58,13 @@ const char *sp_w32_gai_strerror(int code);
 int sp_w32_getnameinfo(const struct sockaddr *sa, socklen_t salen, char *host, socklen_t hostlen,
                        char *serv, socklen_t servlen, int flags);
 struct hostent *sp_w32_gethostbyname(const char *name);
+struct hostent *sp_w32_gethostbyaddr(const void *addr, socklen_t len, int family);
 #define getaddrinfo(n, s, h, r) sp_w32_getaddrinfo((n), (s), (h), (r))
 #define freeaddrinfo(ai)        sp_w32_freeaddrinfo(ai)
 #define gai_strerror(c)         sp_w32_gai_strerror(c)
 #define getnameinfo(sa, sl, h, hl, s, svl, f) sp_w32_getnameinfo((sa), (sl), (h), (hl), (s), (svl), (f))
 #define gethostbyname(n)        sp_w32_gethostbyname(n)
+#define gethostbyaddr(a, l, f)  sp_w32_gethostbyaddr((a), (l), (f))
 #ifdef __cplusplus
 }
 #endif

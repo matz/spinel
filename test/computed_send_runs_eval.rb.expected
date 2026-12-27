@@ -1,0 +1,11 @@
+[:txt, "q"]
+:early
+load_text runs
+argument
+text: NotImplementedError
+sum: NotImplementedError
+interp: NotImplementedError
+literal: NotImplementedError
+block: NotImplementedError
+early: NotImplementedError
+klass: NotImplementedError

@@ -1,0 +1,125 @@
+utc false FrozenError can't modify frozen Time: 
+utc true ok
+utc false FrozenError can't modify frozen Time: 
+gmtime false FrozenError can't modify frozen Time: 
+gmtime true ok
+gmtime false FrozenError can't modify frozen Time: 
+localtime false ok
+localtime true FrozenError can't modify frozen Time: 
+localtime false ok
+false
+true
+false
+false
+false
+true
+FrozenError
+true
+1
+true
+nil
+true
+false
+true
+false
+true
+FrozenError
+"can't modify frozen Time: "
+true
+false
+true
+true
+false
+FrozenError
+FrozenError
+true
+false
+false
+comparison of Time with nil failed
+can't convert NilClass into an exact number
+comparison of Time with String failed
+can't convert String into an exact number
+comparison of Time with 1 failed
+comparison of Time with :s failed
+can't convert Symbol into an exact number
+can't convert NilClass into an exact number
+4.0
+false
+true
+true
+true
+false
+false
+false
+true
+true
+false
+true
+false
+true
+unexpected value for freeze: Integer
+nil
+nil
+nil
+true
+false
+true
+false
+true
+false
+true
+true
+false
+true
+false
+true
+ArgumentError
+"utc_offset out of range"
+ArgumentError
+"\"+HH:MM\", \"-HH:MM\", \"UTC\" or \"A\"..\"I\",\"K\"..\"Z\" expected for utc_offset: bogus"
+ArgumentError
+"utc_offset out of range"
+true
+FrozenError
+"can't modify frozen Time: 1970-01-01 00:00:00 UTC"
+true
+true
+FrozenError
+"can't modify frozen Time: 1970-01-01 00:00:00 UTC"
+true
+FrozenError
+"can't modify frozen Time: 1970-01-01 00:00:00 UTC"
+FrozenError
+"can't modify frozen Time: 1969-12-31 18:00:00 -0600"
+FrozenError
+"can't modify frozen Time: 1970-01-01 09:00:00 +0900"
+FrozenError
+"can't modify frozen Time: 1970-01-01 09:00:00 +0900"
+FrozenError
+"can't modify frozen Time: 1970-01-01 09:00:00 +0900"
+false
+false
+FrozenError
+"can't modify frozen Time: 1969-12-31 18:00:00 -0600"
+TypeError
+"can't convert Object into an exact number"
+false
+true
+true
+:foo
+:fz
+200
+ArgumentError
+"unknown keyword: :freez"
+ArgumentError
+"unknown keyword: :freez"
+false
+true
+false
+false
+true
+false
+true
+true
+false
+true

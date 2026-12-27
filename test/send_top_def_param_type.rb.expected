@@ -1,0 +1,25 @@
+3
+[1]
+"s"
+2
+2
+1
+[3, 1]
+["s", 1]
+["s", :b]
+[3, 4]
+[1.5, 5]
+3
+"s"
+4
+[1]
+3
+"s"
+[1]
+[:woof, "s"]
+5
+{a: 1}
+true
+true
+NoMethodError
+NoMethodError

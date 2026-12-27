@@ -1,0 +1,8 @@
+:secret
+private method 'secret' called for an instance of Box
+"secret"
+"b"
+:open
+private method 'open' called for an instance of Box
+:open
+"o"

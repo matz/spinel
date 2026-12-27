@@ -1,0 +1,36 @@
+[1, nil, nil]
+[1, nil, nil, nil]
+[nil, nil, nil]
+[1, nil, nil, nil, nil, nil, nil, nil]
+[1, [], nil, [], nil, [], nil]
+[1, 2, nil, nil]
+[1, 2, nil, nil]
+[1, 2, nil, nil]
+[1, 2, 3, nil]
+[1, 2, 3, 4]
+[1, 2, [], nil]
+[nil, nil, nil]
+7
+{k: nil}
+nil
+"s"
+"s"
+nil
+nil
+[]
+5
+nil
+9
+nil
+nil
+1
+nil
+[]
+2
+2
+3
+3
+nil
+4
+"q"
+"changed"

@@ -1129,6 +1129,10 @@ int sp_w32_getnameinfo(const struct sockaddr *sa, int salen, char *host, int hos
   return getnameinfo(sa, salen, host, (DWORD)hostlen, serv, (DWORD)servlen, flags);
 }
 struct hostent *sp_w32_gethostbyname(const char *name) { sp_w32_wsa(); return gethostbyname(name); }
+struct hostent *sp_w32_gethostbyaddr(const void *addr, socklen_t len, int family) {
+  sp_w32_wsa();
+  return gethostbyaddr((const char *)addr, (int)len, family);
+}
 
 const char *sp_w32_gai_strerror(int code) {
   switch (code) {

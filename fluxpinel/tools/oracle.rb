@@ -24,7 +24,7 @@
 #
 # Tests that Fluxpinel cannot run are counted by reason:
 #
-#   fx_unsupported  the walker has no case for a node (exit status 2)
+#   fx_unsupported  a gap of Fluxpinel (an uncaught NotImplementedError)
 #   fx_missing      a builtin method is missing (FX_TRACE_MISSING)
 #   fx_crash        a signal or a timeout (--timeout SEC, 10 by default)
 #
@@ -172,7 +172,7 @@ def check(test, opts)
   lout, lerr, lst = run([FLUXPINEL, rel], timeout: opts[:timeout], stdin: stdin,
                         env: { "FX_TRACE_MISSING" => "1", "FX_TRACE_SHADOW" => "1" })
   note_shadowed(name, lerr)
-  if lst == 2 && lerr =~ /^fluxpinel: .*?: unsupported (.*)$/
+  if lst == 1 && lerr =~ /fluxpinel: unsupported (.*) \(NotImplementedError\)$/
     return Result.new(name, :fx_unsupported, $1)
   end
   return Result.new(name, :fx_crash, lst == 124 ? "timeout" : "status #{lst}") if lst >= 124

@@ -1,0 +1,2 @@
+"ab!"
+spinel: a module mixed into Regexp that overrides Regexp#to_s is not supported

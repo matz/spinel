@@ -1,0 +1,36 @@
+private method 'pw' called for an instance of P
+private method 'two' called for an instance of P
+undefined method 'off' for an instance of P
+undefined method 'zip' for an instance of P
+undefined method 'pw' for an instance of C
+private method 'two' called for an instance of C
+undefined method 'off' for an instance of C
+undefined method 'zip' for an instance of C
+undefined method 'pw' for an instance of D
+private method 'two' called for an instance of D
+undefined method 'off' for an instance of D
+undefined method 'zip' for an instance of D
+private method 'pw' called for an instance of E
+private method 'two' called for an instance of E
+undefined method 'off' for an instance of E
+undefined method 'zip' for an instance of E
+protected method 'pw' called for an instance of F
+private method 'two' called for an instance of F
+undefined method 'off' for an instance of F
+undefined method 'zip' for an instance of F
+undefined method 'pw' for an instance of G
+private method 'two' called for an instance of G
+undefined method 'off' for an instance of G
+undefined method 'zip' for an instance of G
+private method 'pw' called for an instance of I
+private method 'two' called for an instance of I
+undefined method 'off' for an instance of I
+undefined method 'zip' for an instance of I
+private method 'pw' called for an instance of P
+undefined method 'pw' for an instance of D
+private method 'pw' called for an instance of E
+protected method 'pw' called for an instance of F
+private method 'from_mod' called for an instance of K
+undefined method 'not_made' for an instance of K
+private method 'from_object' called for an instance of K
+private method 'from_object' called for an instance of P

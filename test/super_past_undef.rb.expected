@@ -1,0 +1,22 @@
+[:e2, NoMethodError]
+[:e2, NoMethodError]
+[:f2, NoMethodError]
+[:g3, NoMethodError]
+[:h2, "super: no superclass method 'z"]
+[:i2, :i1]
+[:i2, NoMethodError]
+[:i2, :again]
+[:j2, :n]
+[:l2, :obj]
+[:m2, :zig]
+[:u2, NoMethodError]
+"NoMethodError"
+NoMethodError
+[:x2, NoMethodError]
+"NoMethodError"
+1
+:zzz
+:missing
+:restored
+:base
+:restored

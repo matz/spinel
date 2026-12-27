@@ -1,0 +1,54 @@
+true
+true
+false
+false
+[3]
+[0]
+TypeError: can't convert N to Array (N#to_ary gives NilClass)
+TypeError: can't convert N to Array (N#to_ary gives NilClass)
+TypeError: can't convert N to Array (N#to_ary gives NilClass)
+TypeError: can't convert N to Array (N#to_ary gives NilClass)
+TypeError: can't convert N to Array (N#to_ary gives NilClass)
+TypeError: can't convert N to Array (N#to_ary gives NilClass)
+TypeError: can't convert B to Array (B#to_ary gives Integer)
+TypeError: can't convert B to Array (B#to_ary gives Integer)
+TypeError: can't convert B to Array (B#to_ary gives Integer)
+TypeError: can't convert B to Array (B#to_ary gives Integer)
+TypeError: can't convert B to Array (B#to_ary gives Integer)
+TypeError: can't convert B to Array (B#to_ary gives Integer)
+TypeError: no implicit conversion of P into Array
+TypeError: no implicit conversion of P into Array
+TypeError: no implicit conversion of P into Array
+TypeError: no implicit conversion of P into Array
+TypeError: no implicit conversion of P into Array
+TypeError: no implicit conversion of P into Array
+TypeError: no implicit conversion of nil into Array
+TypeError: no implicit conversion of nil into Array
+TypeError: no implicit conversion of nil into Array
+TypeError: no implicit conversion of nil into Array
+TypeError: no implicit conversion of nil into Array
+TypeError: no implicit conversion of nil into Array
+TypeError: no implicit conversion of Integer into Array
+TypeError: no implicit conversion of Integer into Array
+TypeError: no implicit conversion of Integer into Array
+TypeError: no implicit conversion of Integer into Array
+TypeError: no implicit conversion of Integer into Array
+TypeError: no implicit conversion of Integer into Array
+TypeError: no implicit conversion of String into Array
+TypeError: no implicit conversion of String into Array
+TypeError: no implicit conversion of String into Array
+TypeError: no implicit conversion of String into Array
+TypeError: no implicit conversion of String into Array
+TypeError: no implicit conversion of String into Array
+true
+true
+false
+false
+[3]
+[0]
+TypeError: no implicit conversion of Hash into Array
+TypeError: no implicit conversion of Hash into Array
+TypeError: no implicit conversion of Hash into Array
+TypeError: no implicit conversion of Hash into Array
+TypeError: no implicit conversion of Hash into Array
+TypeError: no implicit conversion of Hash into Array

@@ -34,6 +34,7 @@ static struct {
   sp_RbVal (*class_cmp)(sp_RbVal a, sp_RbVal b);
   const char *(*exc_parent)(const char *name);
   sp_RbVal (*to_ary)(sp_RbVal v);
+  int (*has_to_ary)(sp_RbVal v);
   sp_RbVal (*to_a)(sp_RbVal v);
   sp_int (*to_int)(int cls_id, void *p, int *ok);
   sp_RbVal (*to_str)(int cls_id, void *p, int *found);
@@ -141,7 +142,7 @@ static const char *const fx_builtin_class_names[] = {
   "UDPSocket", "UNIXSocket", "UNIXServer", "Socket", "Thread",
   "Thread::Mutex", "Thread::Queue", "Thread::SizedQueue",
   "Thread::ConditionVariable", "Fiber", "MatchData", "Monitor", "Random",
-  "Addrinfo", "Socket::Option", "OpenStruct", "ARGF.class",
+  "Addrinfo", "Socket::Option", "OpenStruct", "ARGF.class", "File::Stat",
 };
 #define FX_NBUILTIN_CLASSES ((int)(sizeof fx_builtin_class_names / sizeof fx_builtin_class_names[0]))
 
@@ -230,6 +231,12 @@ static double fx_mono_now(void) {
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
 }
+#ifdef FX_KERNEL
+static int fx_load_path_used;          /* global.c: the program has read $LOAD_PATH */
+static SP_COLD SP_NOINLINE void fx_load_path_enter(void);
+static SP_COLD SP_NOINLINE void fx_load_path_leave(void);
+static int fx_lock_depth(void);
+#endif
 static void fx_lock(void) {
   if (!fx_walker_lock) return;
   fx_lock_adopt();
@@ -251,10 +258,16 @@ static void fx_lock(void) {
     fx_lock_slice_at = fx_mono_now();   /* the new holder's quantum starts */
   }
   if (in_trap) t->in_trap = in_trap;
+#ifdef FX_KERNEL
+  if (SP_UNLIKELY(fx_load_path_used) && fx_lock_depth() == 1) fx_load_path_enter();
+#endif
 }
 static void fx_unlock(void) {
   if (!fx_walker_lock) return;
   fx_lock_adopt();
+#ifdef FX_KERNEL
+  if (SP_UNLIKELY(fx_load_path_used) && fx_lock_depth() == 1) fx_load_path_leave();
+#endif
   sp_Mutex_unlock(fx_walker_lock);
 }
 
@@ -299,8 +312,8 @@ static void fx_lock_init(void) {}
    waits, so a wait saves them and puts them back. */
 typedef struct {
   const void *kwhash;
+  const void *flagged_kw;   /* its mark, fx_flagged_kw */
   int vcall;
-  int mm_why;
 } FxPark;
 static void fx_park_save(FxPark *p);
 static void fx_park_restore(const FxPark *p);
@@ -428,6 +441,7 @@ void fx_tu_hooks(void) {
   fx_kernel_hooks.class_cmp = sp_class_cmp_fn;
   fx_kernel_hooks.exc_parent = sp_user_exc_parent_fn;
   fx_kernel_hooks.to_ary = sp_obj_to_ary_fn;
+  fx_kernel_hooks.has_to_ary = sp_obj_has_to_ary_fn;
   fx_kernel_hooks.to_a = sp_obj_to_a_fn;
   fx_kernel_hooks.to_int = sp_obj_to_int_fn;
   fx_kernel_hooks.to_str = sp_obj_to_str_fn;

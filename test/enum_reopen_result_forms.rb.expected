@@ -1,0 +1,22 @@
+2
+3
+true
+1
+ArgumentError: wrong number of arguments (given 0, expected 1)
+ArgumentError: wrong number of arguments (given 2, expected 1)
+ArgumentError: wrong number of arguments (given 0, expected 1)
+ArgumentError: wrong number of arguments (given 0, expected 1)
+7
+5
+[5]
+5
+[5]
+5
+[5]
+5
+[5]
+[[4, 0], [5, 1]]
+[4, 5]
+[[], 0, Pair]
+[[:+], 0, Range]
+[[1], 1, Enumerator]

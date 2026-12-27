@@ -1,0 +1,31 @@
+[N::Outer, N::B, N::A]
+:na
+2
+[N::Own, N::B]
+[N::Splat, N::A, N::B]
+:na
+[Frozen, A, Object]
+[Plus, X, A]
+[Inline, A, X]
+[Path, N::B, X]
+[Kern, Comparable, A]
+[Twice, X, A]
+[:p2, [:p1, :own]]
+[:p1, [:p2, :own]]
+:e1
+:e2
+:e1
+:e2
+[Lit, A, X]
+[Mixed, X, A]
+[:h1, Hooks]
+[:h2, Hooks, true]
+[:h4, HookSplat]
+[:h3, HookSplat]
+[A]
+11
+3
+[Sub, Base, X, A]
+:inner
+[Shadow, X, Shadow::D1]
+false

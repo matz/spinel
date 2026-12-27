@@ -1,0 +1,6 @@
+/a/i
+/b/
+nil
+TypeError: Integer reached an instance variable typed as a Regexp
+TypeError: String reached an instance variable typed as a Regexp
+TypeError: TrueClass reached an instance variable typed as a Regexp

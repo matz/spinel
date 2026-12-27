@@ -1,0 +1,9 @@
+"a of Host"
+:b
+[:c]
+#<Cold 1>
+false
+false
+[]
+can't modify frozen Cold: #<Cold 3>
+can't modify frozen Cold: #<Cold 3>

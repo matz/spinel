@@ -30,6 +30,8 @@ class Integer
     # A negative receiver is out of the domain before any base is looked at.
     raise Math::DomainError, "out of domain" if self < 0
     base = base.to_int if base.is_a?(Float)
+    # (an object of the program's converts through its own to_int, as rb_to_int asks it)
+    base = base.to_int if !base.is_a?(Integer) && !base.nil? && base.respond_to?(:to_int)
     unless base.is_a?(Integer)
       raise TypeError, "no implicit conversion of #{base.nil? ? "nil" : base.class} into Integer"
     end
@@ -310,6 +312,9 @@ class Integer
         v = Math.ldexp(q.to_f, ex - ey)
       end
       neg ? -v : v
+    elsif other.is_a?(Rational)
+      # (CRuby's coerces to Rational#fdiv: the exact quotient rounded once)
+      Rational(self, 1).fdiv(other)
     elsif other.is_a?(Complex)
       # Integer#fdiv converts the quotient to Float. Even an imaginary
       # part of 0.0 is inexact and makes that conversion raise.
@@ -333,6 +338,10 @@ class Integer
       else
         raise TypeError, "#{other.class} can't be coerced into Integer"
       end
+    elsif !other.is_a?(Numeric) && !other.respond_to?(:coerce)
+      # (an object of the program's with no coerce: the Integer's coerce
+      # failure, as CRuby's int_fdiv names it, not the Float's)
+      raise TypeError, "#{other.class} can't be coerced into Integer"
     else
       self.to_f / other
     end

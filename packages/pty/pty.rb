@@ -32,6 +32,11 @@
 # slave a File by the device's path, as CRuby's. With a block, the block is
 # given the two and answers the call, and both are closed after it.
 module PTY
+  # what CRuby's PTY.check raises for a child that has ended
+  class ChildExited < RuntimeError
+    attr_reader :status
+  end
+
   module Native
     native_lib "pty"
     native_obj "packages/pty/sp_pty.o"

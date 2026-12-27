@@ -29,6 +29,9 @@ typedef struct sp_StringIO_core {
                           #set_encoding: 0 none (its String's), SIO_ENC_BINARY,
                           SIO_ENC_UTF8; 3..6 the UTF-16LE/16BE/32LE/32BE
                           #set_encoding_by_bom found, read as BINARY */
+  int none;            /* it holds no String, as CRuby's StringIO.new(nil) and one
+                          StringIO.open's block has ended: #string and #read
+                          answer nil, a write writes nothing, and its size is 0 */
 } sp_StringIO_core;
 
 typedef struct sp_StringIO_s {
@@ -118,6 +121,7 @@ void sp_StringIO_puts_v1(sp_StringIO *s, sp_RbVal a);
 void sp_StringIO_puts_v2(sp_StringIO *s, sp_RbVal a, sp_RbVal b);
 void sp_StringIO_puts_v3(sp_StringIO *s, sp_RbVal a, sp_RbVal b, sp_RbVal c2);
 void sp_StringIO_print_va(sp_StringIO *s, sp_int n, sp_RbVal *v);
+void sp_StringIO_initialize_va(sp_StringIO *s, sp_int n, sp_RbVal *v);
 void sp_StringIO_puts_va(sp_StringIO *s, sp_int n, sp_RbVal *v);
 sp_int sp_StringIO_write_va(sp_StringIO *s, sp_int n, sp_RbVal *v);
 const char *sp_StringIO_read_va(sp_StringIO *s, sp_int n, sp_RbVal *v);

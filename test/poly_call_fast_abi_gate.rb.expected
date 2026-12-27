@@ -52,18 +52,18 @@ adapter_set_empty: ArgumentError
 sadapter_set_short: ArgumentError
 rest_opt_short: no raise
 10
-iarr_push_str: TypeError: cannot store String into an Array[Integer]: a typed array holds one kind of element
-iarr_push_float: TypeError: cannot store Float into an Array[Integer]: a typed array holds one kind of element
-iarr_set_str: TypeError: cannot store String into an Array[Integer]: a typed array holds one kind of element
-iarr_poly_push: TypeError: cannot store String into an Array[Integer]: a typed array holds one kind of element
-iarr_poly_set: TypeError: cannot store String into an Array[Integer]: a typed array holds one kind of element
-iarr_set_splat_after_idx: TypeError: cannot store String into an Array[Integer]: a typed array holds one kind of element
+iarr_push_str: no raise
+iarr_push_float: no raise
+iarr_set_str: no raise
+iarr_poly_push: no raise
+iarr_poly_set: no raise
+iarr_set_splat_after_idx: no raise
 7
 [7, 2]
 iarr_get_str: TypeError
 adapter_get_short: ArgumentError
 adapter_get_proc_short: ArgumentError
-[1, 2]
+["z", 2, "z", 5.5, "z"]
 rest_kw_static: no raise
 rest_post_static: no raise
 rest_kw_toproc: ArgumentError: missing keyword: :c
@@ -100,7 +100,7 @@ toproc_kw_no_opt: no raise
 toproc_rest_kw: no raise
 toproc_req_kw: no raise
 toproc_req_nokw: ArgumentError: missing keyword: :c
-class_value_call: NoMethodError
-class_value_toproc: NoMethodError
-class_value_poly: NoMethodError
-class_value_polyproc: NoMethodError
+class_value_call: no raise
+class_value_toproc: no raise
+class_value_poly: no raise
+class_value_polyproc: no raise

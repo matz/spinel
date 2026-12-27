@@ -1,0 +1,7 @@
+1
+{room: 3, a: 1}
+{room: 3, b: 1, "late" => 1}
+{room: 3, "bare" => 1}
+{room: 3}
+{seed: 1, "bare" => 1}
+{seed: 1}

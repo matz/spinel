@@ -1,0 +1,11 @@
+#<data Dw amount=1, unit="km">
+[:initialize, [], {amount: 1, unit: "km"}]
+#<data Dw amount=2, unit="m">
+[:initialize, [], {amount: 2, unit: "m"}]
+#<data Mi amount=1, unit="km">
+#<data Mi amount=2, unit="m">
+#<data Me amount=42, unit="km">
+"missing keyword: :unit"
+"unknown keyword: :size"
+#<data Ch a=1>
+[9]

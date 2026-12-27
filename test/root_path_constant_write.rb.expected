@@ -1,0 +1,27 @@
+hit
+true
+true
+true
+true
+Base
+"Base"
+"hi"
+"hi"
+Base
+rescued Oops
+Point
+"Point"
+#<struct Point a=1>
+2
+3
+4
+nil
+"constant"
+Base
+undefined method 'members' for class Base
+uninitialized constant Rec::Alias2
+:miss
+MwOther
+true
+true
+1

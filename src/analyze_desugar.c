@@ -66534,9 +66534,11 @@ static int mm_extend_on_class_path(Compiler *c, int k, int m, int module_recv, L
     if (module_recv || u == c->classes[u].parent) break;
   }
   if (module_recv || r == 1) return r;
+  /* (a chain with no written root reaches Object and BasicObject; one that reaches BasicObject itself, `class K <
+     BasicObject`, passes Object by) */
   for (int i = 0; i < 2 && r != 1; i++) {
     int u = i ? bc : oc;
-    if ((i ? seen_b : seen_o) || u < 0 || u >= c->nclasses) continue;
+    if ((i ? seen_b : seen_o || seen_b || class_is_blank_slate(c, k) == 1) || u < 0 || u >= c->nclasses) continue;
     int a = mm_extend_at(c, u, m, p);
     if (a == 1 || a > r) r = a;
   }
@@ -66613,14 +66615,17 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
        answers the call itself, and so does a private one for a send, which ignores visibility: this rewrite lowers
        neither, so the call is refused (ext_first). An extend the record shows has not run at the call does not count;
        one that may have run makes the call refused below (maybe)) */
-    int blind = nt_str(nt, id, "send_blind") != NULL, ext_hides = 0;
+    int blind = nt_str(nt, id, "send_blind") != NULL, ext_hides = 0, ext_first_maybe = 0;
     for (int m = 0; m < c->nclasses && !stop; m++) {
       if (!comp_class_is_module(c, &c->classes[m])) continue;
       int mv = elab_method_vis_at(c, m, nm, 0, cp);
-      int undef = name_list_has(c->classes[m].undefs, c->classes[m].nundefs, nm);
+      /* (an undef in force where the call runs, not one a later reopening of the module writes) */
+      int undef = cplan_undef_before(c, id, m, nm);
       if (mv < 0 && !undef) continue;
       int ext = mm_extend_on_class_path(c, k, m, first, cp);
       if (ext == 2 && maybe < 0) { maybe = m; maybe_ext = 1; }
+      /* (a public holder an extend under a condition places ahead may answer first on the runs where it ran) */
+      if (ext == 2 && !undef && (mv == SP_VIS_PUBLIC || blind) && ext_first < 0) { ext_first = m; ext_first_maybe = 1; }
       if (ext != 1) continue;
       if (!undef && (mv == SP_VIS_PUBLIC || blind)) { if (ext_first < 0) ext_first = m; }
       else ext_hides = 1;
@@ -66633,8 +66638,9 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
     if (ext_first >= 0) {
       char msg[320];
       snprintf(msg, sizeof msg, "a class-side call of `%s` with a class-side method_missing, where the `%s` of module %s, "
-               "which an extend places on the class object's lookup path, answers first", nm, nm,
-               c->classes[ext_first].name ? c->classes[ext_first].name : "?");
+               "which an extend%s places on the class object's lookup path, %s first", nm, nm,
+               c->classes[ext_first].name ? c->classes[ext_first].name : "?",
+               ext_first_maybe ? " under a condition" : "", ext_first_maybe ? "may answer" : "answers");
       unsupported_feature_collect(c, id, msg);
       return 1;
     }

@@ -15318,6 +15318,9 @@ sp_Enumerator *sp_enum_reenum(sp_Enumerator *e);   /* Enumerator#to_enum with no
 /* a blockless Enumerable call on an Enumerator (`e.select`): a new Enumerator over e's each, as long as e, named meth */
 sp_Enumerator *sp_enum_reenum_named(sp_Enumerator *e, const char *meth);
 sp_Enumerator *sp_poly_enum_named(sp_RbVal v, const char *m);
+sp_Enumerator *sp_poly_enum_find_or(sp_Enumerator *e, sp_RbVal v, const char *m, sp_RbVal call, sp_RbVal ifnone);
+sp_Enumerator *sp_poly_enum_renamed(sp_Enumerator *e, sp_RbVal v, const char *m);
+void sp_poly_walk_check(sp_RbVal v, const char *m);
 /* A walker over a generator or endless Enumerator: a fresh enumerator on
    the same source with a fiber and cursor of its own (the source's #next
    position is neither read nor moved), which pulls an item only when the

@@ -7947,6 +7947,14 @@ int comp_vsite_first(Compiler *c, VsKind k, NodeKind kind, const char *name, int
   if (!name) return -1;
   return vsite_same_kind(c, c->vs.head[vsite_hash(k, kind, name, key) & (unsigned)(c->vs.nbuckets - 1)], k);
 }
+int comp_vsite_first_of(Compiler *c, VsKind k, int var) {
+  NodeKind vk; const char *vn; int key;
+  return vsite_key(c, var, &vk, &vn, &key) ? comp_vsite_first(c, k, vk, vn, key) : -1;
+}
+int comp_same_variable(Compiler *c, int a, int b) {
+  NodeKind ka, kb; const char *na, *nb; int ia, ib;
+  return vsite_key(c, a, &ka, &na, &ia) && vsite_key(c, b, &kb, &nb, &ib) && ka == kb && ia == ib && sp_streq(na, nb);
+}
 int comp_vsite_next(const Compiler *c, int e) {
   return (e >= 0 && e < c->vs.count) ? vsite_same_kind(c, c->vs.next[e], c->vs.kind[e]) : -1;
 }

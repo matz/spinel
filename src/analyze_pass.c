@@ -21368,6 +21368,10 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
   BoxedStoreKind bk = { 0, elem, TY_UNKNOWN, TY_UNKNOWN };
   { int done = 0, ch = widen_boxed_slot_ways(c, v, &bk, depth, &done);
     if (done) return ch; }
+  /* `h[k] ||= v` answers the element or v */
+  if (k == NK_IndexOrWriteNode || k == NK_IndexAndWriteNode)
+    return widen_boxed_array_sources(c, nt_ref(nt, v, "value"), elem, depth + 1) |
+           widen_boxed_elem_sources(c, nt_ref(nt, v, "receiver"), elem, depth + 1);
   if (k != NK_CallNode) return 0;
   { int ch = widen_bam_call_elem_sources(c, v, elem, depth);
     if (ch) return ch; }
@@ -21587,11 +21591,12 @@ static int widen_param_elem_sources(Compiler *c, int r, int ix, TyKind elem, int
    (widen_param_elem_sources). (Kept by the element read's own record,
    wbas_seen's arrays one.) */
 static int widen_block_row_sources(Compiler *c, int r, TyKind elem, int depth);
+static int widen_stored_elem_sources(Compiler *c, int r, TyKind elem, int depth);
 static int widen_boxed_elem_sources_at(Compiler *c, int r, int ix, TyKind elem, int depth) {
   if (ix == ELEM_ANY) return widen_boxed_elem_sources(c, r, elem, depth);
   if (depth > 6) return 0;
   return widen_param_elem_sources(c, r, ix, elem, depth) | widen_elem_literal_sources(c, r, elem, depth) |
-         widen_block_row_sources(c, r, elem, depth);
+         widen_block_row_sources(c, r, elem, depth) | widen_stored_elem_sources(c, r, elem, depth);
 }
 
 /* The same for the arrays that are elements of the container `r` (the
@@ -21653,9 +21658,77 @@ slow:
     if (nt_paren_single(nt, nt_ref(nt, w, "value")) == lit) return local_rows_added(c, w);
   return 0;
 }
+/* The Array values a call on a container stores into it (`h[k] = v`, `r << v`), widened where they are built: each
+   argument's own, or the elements of an argument whose elements it stores (`h.merge!(o)`, `r.concat(o)`). */
+static int widen_container_call_stores(Compiler *c, int call, TyKind elem, int depth) {
+  const NodeTable *nt = c->nt;
+  const char *cn = nt_str(nt, call, "name");
+  int an = 0, ch = 0;
+  const int *av = nt_call_args(nt, call, &an);
+  if (!cn || an < 1) return 0;
+  int shape = is_store_alias(cn) ? ROWS_INDEX : is_hash_merge_bang(cn) ? ROWS_ELEMS : row_store_shape(cn);
+  if (shape < 0 || shape == ROWS_NONE || (shape == ROWS_FILL && nt_ref(nt, call, "block") >= 0)) return 0;
+  int from = shape == ROWS_FROM1 ? 1 : shape == ROWS_INDEX ? an - 1 : 0, to = shape == ROWS_FILL ? 1 : an;
+  /* (`r[i, n] = o` and `r[range] = o` store the elements of o) */
+  int each = shape == ROWS_ELEMS || (shape == ROWS_INDEX && (an > 2 || (an == 2 && value_may_be_range(c, av[0]))));
+  for (int i = from; i < to; i++) {
+    int splat = nt_kind(nt, av[i]) == NK_SplatNode;
+    if (each && splat) continue;
+    if (nt_kind(nt, av[i]) == NK_KeywordHashNode) {
+      int en = 0;
+      const int *el = nt_arr(nt, av[i], "elements", &en);
+      for (int e = 0; each && e < en; e++)
+        ch |= nt_kind(nt, el[e]) == NK_AssocSplatNode ? widen_boxed_elem_sources(c, nt_ref(nt, el[e], "value"), elem, depth + 1)
+                                                      : widen_boxed_array_sources(c, nt_ref(nt, el[e], "value"), elem, depth + 1);
+      continue;
+    }
+    ch |= each || splat ? widen_boxed_elem_sources(c, splat ? nt_ref(nt, av[i], "expression") : av[i], elem, depth + 1)
+                        : widen_boxed_array_sources(c, av[i], elem, depth + 1);
+  }
+  return ch;
+}
+/* The Arrays `Hash.new(a)` and `Hash.new { |h, k| h[k] = a }` answer for a key they do not hold. */
+static int widen_hash_default_sources(Compiler *c, int v, TyKind elem, int depth) {
+  const NodeTable *nt = c->nt;
+  v = nt_paren_single(nt, v);
+  if (v < 0 || nt_kind(nt, v) != NK_CallNode || !nt_name_is(nt, v, SYM_NEW)) return 0;
+  /* (`Hash.new(a)` has no type of its own) */
+  int hr = nt_paren_single(nt, nt_ref(nt, v, "receiver"));
+  if (hr < 0 || nt_kind(nt, hr) != NK_ConstantReadNode || !sp_streq(nt_str(nt, hr, "name"), "Hash")) return 0;
+  int an = 0, ch = 0, blk = nt_ref(nt, v, "block");
+  const int *av = nt_call_args(nt, v, &an);
+  if (an == 1 && nt_kind(nt, av[0]) != NK_KeywordHashNode) ch |= widen_boxed_array_sources(c, av[0], elem, depth + 1);
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return ch;
+  int lv[16], n = value_leaves_ex(c, nt_ref(nt, blk, "body"), lv, 0, 16, VL_NIL);
+  for (int i = 0; i < n; i++) {
+    int l = value_node_or_self(nt, lv[i]);
+    if (l >= 0 && nt_kind(nt, l) == NK_CallNode && is_store_alias(nt_str(nt, l, "name"))) ch |= widen_container_call_stores(c, l, elem, depth);
+    else ch |= widen_boxed_array_sources(c, lv[i], elem, depth + 1);
+  }
+  return ch;
+}
+/* The same for the container the variable read `r` names, by any call in the program whose receiver names it, a `||=`
+   of an element, and the default a Hash written to it was made with. */
+static int widen_stored_elem_sources(Compiler *c, int r, TyKind elem, int depth) {
+  const NodeTable *nt = c->nt;
+  static const NodeKind iw[] = { NK_IndexOrWriteNode, NK_IndexAndWriteNode };
+  int ch = 0;
+  r = nt_paren_single(nt, r);
+  if (r < 0 || depth > 6) return 0;
+  ch |= widen_hash_default_sources(c, r, elem, depth);
+  for (int e = comp_vsite_first_of(c, VS_RECV, r); e >= 0; e = comp_vsite_next(c, e))
+    if (comp_same_variable(c, comp_vsite_var(c, e), r)) ch |= widen_container_call_stores(c, comp_vsite_node(c, e), elem, depth);
+  for (int e = comp_vsite_first_of(c, VS_STORE, r); e >= 0; e = comp_vsite_next(c, e))
+    if (comp_same_variable(c, comp_vsite_var(c, e), r)) ch |= widen_hash_default_sources(c, nt_ref(nt, comp_vsite_node(c, e), "value"), elem, depth);
+  for (int q = 0; q < 2; q++)
+    NT_FOREACH_KIND(nt, iw[q], w)
+      if (comp_same_variable(c, nt_paren_single(nt, nt_ref(nt, w, "receiver")), r))
+        ch |= widen_boxed_array_sources(c, nt_ref(nt, w, "value"), elem, depth + 1);
+  return ch;
+}
 static int widen_boxed_elem_sources_1(Compiler *c, int r, TyKind elem, int depth) {
   return widen_param_elem_sources(c, r, ELEM_ANY, elem, depth) | widen_elem_literal_sources(c, r, elem, depth) |
-         widen_block_row_sources(c, r, elem, depth);
+         widen_block_row_sources(c, r, elem, depth) | widen_stored_elem_sources(c, r, elem, depth);
 }
 /* The rows a builder's block answers, of the builders `r` can be
    (`Array.new(2) { Box.new(Array.new(2, 0)).v }`, a map's): each widened

@@ -5514,10 +5514,16 @@ int emit_array_filter_loop(Compiler *c, int recv, int block, TyKind rt, const ch
 }
 
 
+void emit_int_block_local_expr(Buf *b, const LocalVar *slot, const char *local, const char *expr) {
+  if (slot && slot->type == TY_POLY) buf_printf(b, "sp_RbVal lv_%s = sp_box_int(%s);", local, expr);
+  else if (slot_is_oint(slot)) buf_printf(b, "sp_oint lv_%s = sp_oint_of(%s);", local, expr);
+  else buf_printf(b, "sp_int lv_%s = %s;", local, expr);
+}
+
 void emit_int_block_local(Buf *b, const LocalVar *slot, const char *local, int temp) {
-  if (slot && slot->type == TY_POLY) buf_printf(b, "sp_RbVal lv_%s = sp_box_int(_t%d);", local, temp);
-  else if (slot_is_oint(slot)) buf_printf(b, "sp_oint lv_%s = sp_oint_of(_t%d);", local, temp);
-  else buf_printf(b, "sp_int lv_%s = _t%d;", local, temp);
+  char expr[24];
+  snprintf(expr, sizeof expr, "_t%d", temp);
+  emit_int_block_local_expr(b, slot, local, expr);
 }
 
 /* Bind one zip block param. A poly slot takes a boxed source; a concrete

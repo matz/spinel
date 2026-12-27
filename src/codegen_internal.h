@@ -4341,7 +4341,8 @@ const char *oint_unbox(TyKind t);   /* "sp_unbox_oint" / "sp_unbox_ofloat" */
 int oint_kind(TyKind t);
 /* a local's / parameter's slot is an sp_oint / sp_ofloat */
 int slot_is_oint(const LocalVar *lv);
-/* Bind a yielded Integer temp in the block parameter's storage. */
+/* Bind a yielded Integer temp or C expression in the block parameter's storage. */
+void emit_int_block_local_expr(Buf *b, const LocalVar *slot, const char *local, const char *expr);
 void emit_int_block_local(Buf *b, const LocalVar *slot, const char *local, int temp);
 /* one zip (or product) block param from an element read `src` of type src_ty */
 void emit_zip_block_param(Compiler *c, TyKind slot, TyKind src_ty, const char *src, Buf *b);

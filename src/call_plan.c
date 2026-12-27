@@ -40904,3 +40904,38 @@ int cplan_nil_guard_reads_once(const NodeTable *nt, int grecv) {
   int r = nt_paren_single(nt, grecv);
   return nt_kind(nt, r) == NK_CallNode || nt_kind(nt, r) == NK_ParenthesesNode;
 }
+
+/* Does any user class's chain define qm (instance method, attr reader, or a
+   `m=` attr writer)? Lets a poly respond_to?(:qm) decide whether a runtime
+   cls_id check is needed instead of the union-wide static probe answer. */
+int any_class_defines(Compiler *c, const char *qm) {
+  const char *wbase = setter_base(qm);
+  int is_wr = wbase != NULL;
+  if (comp_name_answered(c, qm, 0) || comp_name_reader_any(c, qm) || (is_wr && comp_name_writer_any(c, wbase))) return 1;
+  for (int k = 0; k < c->nclasses; k++)
+    /* a native class's methods are its declared bindings, not scopes:
+       without this a native object in a poly slot answered false to
+       respond_to? for every method it has (#4504) */
+    if (c->classes[k].is_native_class && comp_native_method_find(c, k, qm, 0, 0) >= 0) return 1;
+  return 0;
+}
+
+int prog_has_hash_default_block(Compiler *c) {
+  static const Compiler *memo_c; static int memo;
+  if (memo_c == c) return memo;
+  memo_c = c; memo = 0;
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (memo) break;
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm) continue;
+    if (sp_streq(nm, "default_proc=")) { memo = 1; break; }
+    if (!sp_streq(nm, "new") || nt_ref(nt, id, "block") < 0) continue;
+    int r = nt_ref(nt, id, "receiver");
+    if (r < 0 || !nt_is_const_ref_kind(nt_kind(nt, r)) ||
+        const_recv_core_class(c, r) == CORE_HASH ||
+        const_node_class_ref(c, r) == CLASS_REF_NONE)
+      memo = 1;   /* a computed class or Hash alias may be Hash */
+  }
+  return memo;
+}

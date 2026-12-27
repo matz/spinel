@@ -17093,20 +17093,6 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
    class object inherits (`new` answered by classes, not modules). Shared
    by the explicit `Const.respond_to?(:m)` fold and the receiverless form
    inside a `def self.x` method (implicit self = the class object). */
-/* Does any user class's chain define qm (instance method, attr reader, or a
-   `m=` attr writer)? Lets a poly respond_to?(:qm) decide whether a runtime
-   cls_id check is needed instead of the union-wide static probe answer. */
-int any_class_defines(Compiler *c, const char *qm) {
-  const char *wbase = setter_base(qm);
-  int is_wr = wbase != NULL;
-  if (comp_name_answered(c, qm, 0) || comp_name_reader_any(c, qm) || (is_wr && comp_name_writer_any(c, wbase))) return 1;
-  for (int k = 0; k < c->nclasses; k++)
-    /* a native class's methods are its declared bindings, not scopes:
-       without this a native object in a poly slot answered false to
-       respond_to? for every method it has (#4504) */
-    if (c->classes[k].is_native_class && comp_native_method_find(c, k, qm, 0, 0) >= 0) return 1;
-  return 0;
-}
 /* (one id into v[0..n), once) */
 static void mixin_set_add(int **v, int *n, int *cap, int x) {
   for (int i = 0; i < *n; i++)
@@ -25978,27 +25964,6 @@ int subtree_is_plain_value(Compiler *c, int id) {
   }
 }
 
-/* Does the program give a Hash a default block anywhere (`Hash.new { }`,
-   `default_proc=`)? Only such a Hash runs code on a missing key. */
-int prog_has_hash_default_block(Compiler *c) {
-  static const Compiler *memo_c; static int memo;
-  if (memo_c == c) return memo;
-  memo_c = c; memo = 0;
-  const NodeTable *nt = c->nt;
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    if (memo) break;
-    const char *nm = nt_str(nt, id, "name");
-    if (!nm) continue;
-    if (sp_streq(nm, "default_proc=")) { memo = 1; break; }
-    if (!sp_streq(nm, "new") || nt_ref(nt, id, "block") < 0) continue;
-    int r = nt_ref(nt, id, "receiver");
-    if (r < 0 || !nt_is_const_ref_kind(nt_kind(nt, r)) ||
-        const_recv_core_class(c, r) == CORE_HASH ||
-        const_node_class_ref(c, r) == CLASS_REF_NONE)
-      memo = 1;   /* a computed class or Hash alias may be Hash */
-  }
-  return memo;
-}
 /* Is this operand a call that only reads, and builds nothing: a typed
    Array's element or a plain slot's reader (subtree_is_pure_read), a Hash's
    value under a Symbol, String or Integer key that allocates nothing, in a
@@ -26024,45 +25989,6 @@ int operand_is_held_read(Compiler *c, int id) {
   return (kt == TY_SYMBOL || kt == TY_STRING || kt == TY_INT) && !operand_may_allocate(c, av[0]) &&
          !prog_has_hash_default_block(c);
 }
-/* Can evaluating this subtree store a new value into an ivar, a class
-   variable or a global? A write to one does, and so can anything that runs
-   Ruby code the subtree does not show -- a user method, a yield, a super.
-   A call that runs none (order_call_runs_no_code) cannot, recursively;
-   every other call counts, conservatively. */
-int node_may_reassign_state(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  NodeKind k = nt_kind(nt, id);
-  if (k == NK_NONE) return 0;
-  if (k == NK_YieldNode || k == NK_SuperNode || k == NK_ForwardingSuperNode) return 1;
-  if ((nt_is_var_write_kind(k) && !nt_is_lvar_only_write_kind(k)) ||
-      k == NK_InstanceVariableTargetNode || k == NK_ClassVariableTargetNode || k == NK_GlobalVariableTargetNode)
-    return 1;
-  if (k == NK_CallNode) {
-    MtabMark mt_was = mtab_push_in(c, id);   /* (the call's question, asked by a walk of its parent) */
-    int runs_code = !order_call_runs_no_code(c, id);
-    mtab_pop(c, mt_was);
-    if (runs_code) return 1;
-  }
-  return -1;
-}
-int subtree_may_reassign_state(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  if (id < 0) return 0;
-  int own = node_may_reassign_state(c, id);
-  if (own >= 0) return own;
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++)
-    if (subtree_may_reassign_state(c, nt_ref_at(nt, id, i))) return 1;
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int n = 0;
-    const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++)
-      if (subtree_may_reassign_state(c, ids[j])) return 1;
-  }
-  return 0;
-}
-
 /* Does the receiver of an element write (`a[i] = v`, `a[i] ||= v`, `a[i, n] = v`; `node` the write) need a root of
    its own while its operands (the index, the length, the value) run? Its temp is the container's only holder once
    an operand drops it (an assignment of the variable that held it, a delete).
@@ -26103,21 +26029,6 @@ int store_recv_needs_root(Compiler *c, int node, int recv, const int *ops, int n
    `({ T _t = recv; ... })`). */
 void emit_index_recv_root(Compiler *c, TyKind irt, int node, int ir, const int *ops, int nops, int ta, int held_ok, Buf *b) {
   if (store_recv_needs_root(c, node, ir, ops, nops, held_ok)) { emit_gc_root_tmp(c, irt, ta, b); buf_puts(b, " "); }
-}
-
-/* A value of a kind whose builtin methods run no Ruby code of the
-   program's: numbers, Strings, Symbols, their ranges and typed Arrays. A
-   Proc, an object, a boxed value or a container of them may call back into
-   the program (an element's #==, #to_s, #<=>). */
-int ty_runs_no_code(TyKind t) {
-  switch (t) {
-    case TY_NIL: case TY_INT: case TY_BIGINT: case TY_FLOAT: case TY_STRING:
-    case TY_SYMBOL: case TY_BOOL: case TY_RANGE: case TY_FLOAT_RANGE:
-    case TY_STR_RANGE: case TY_INT_ARRAY: case TY_FLOAT_ARRAY: case TY_STR_ARRAY:
-      return 1;
-    default:
-      return 0;
-  }
 }
 
 /* See codegen_internal.h. */

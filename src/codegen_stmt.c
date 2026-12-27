@@ -9107,6 +9107,15 @@ static int emit_when_str_sub(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
   MethodLookup wml;
   int via_eq = 0;
   if (cplan_case_eqq_target(c, ic_operand_host(c, cond), cond, wcid, &wml, &via_eq) >= 0 || wml.why == MLW_RECORD) return 0;
+  /* (s may hold an object of a class below its own type with a === of that class's: leave it to the
+     path that asks the value's class at run time) */
+  for (int j = 0; j < c->nclasses; j++) {
+    if (j == wcid || !is_descendant(c, j, wcid)) continue;
+    MethodLookup dm = { .def_class = -1 };
+    if (cplan_eqq_method(c, ic_operand_host(c, cond), cond, j, &dm) >= 0 || dm.why == MLW_RECORD) {
+      return 0;
+    }
+  }
   int str_obj = ty_is_object(pt) && ty_object_class(pt) >= 0 && ty_object_class(pt) < c->nclasses &&
                 comp_ary_is_str(c, ty_object_class(pt));
   /* (a subject that may have a to_str of the program's: String#=== asks the subject's ==. Where s's class has an
@@ -9125,11 +9134,11 @@ static int emit_when_str_sub(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
   buf_printf(b, "); SP_GC_ROOT(_t%d); ", ta);
   /* (a nil s is NilClass#===: it matches a nil subject) */
   if (pt == TY_STRING)
-    buf_printf(b, "_t%d ? _t%d && sp_str_eq(sp_strbuf_read_own(_t%d), _t%d) : _t%d == NULL", ta, t, ta, t, t);
+    buf_printf(b, "_t%d ? _t%d && sp_str_eq(sp_strbuf_read(_t%d), _t%d) : _t%d == NULL", ta, t, ta, t, t);
   else if (str_obj)
-    buf_printf(b, "_t%d ? _t%d && sp_str_eq(sp_strbuf_read_own(_t%d), sp_strbuf_read_own((sp_String *)_t%d)) : _t%d == NULL", ta, t, ta, t, t);
+    buf_printf(b, "_t%d ? _t%d && sp_str_eq(sp_strbuf_read(_t%d), sp_strbuf_read((sp_String *)_t%d)) : _t%d == NULL", ta, t, ta, t, t);
   else if (pt == TY_POLY)
-    buf_printf(b, "_t%d ? sp_rbval_is_string(_t%d) && sp_str_eq(sp_strbuf_read_own(_t%d), sp_rbval_string_bytes(_t%d)) : _t%d.tag == SP_TAG_NIL",
+    buf_printf(b, "_t%d ? sp_rbval_is_string(_t%d) && sp_str_eq(sp_strbuf_read(_t%d), sp_rbval_string_bytes(_t%d)) : _t%d.tag == SP_TAG_NIL",
                ta, t, ta, t, t);
   else if (pt == TY_NIL) buf_printf(b, "(void)_t%d, _t%d == NULL", t, ta);
   else if (ty_is_object(pt)) buf_printf(b, "_t%d == NULL && _t%d == NULL", ta, t);

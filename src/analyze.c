@@ -3584,9 +3584,11 @@ static int dyn_class_ref(Compiler *c, int k, int *holder) {
    it, a module including it); Object's own constants only through Object
    itself, as CRuby looks them up through no other class. A parent that is
    itself a path from a value (`m::Nest::Foo`) is read again in each arm,
-   as m is. A path in a
-   class or module definition (its name or its superclass), in a rescue
-   list, or through another parent stays refused (#10955). (A value
+   as m is. A parent that may not be read twice (a call's answer) is held
+   in a local first (dyn_path_hold_root). `defined?(m::Foo)` is the same
+   lookup, answering "constant" or nil. A path in a
+   class or module definition (its name or its superclass) or in a rescue
+   list stays refused (#10955). (A value
    constant with a VALUE parent is read by a run-time switch on the
    parent's class, and a leaf one class has is that class.) */
 /* For the parent `m::Nest` of `m::Nest::Foo`: 1 when the path's root is a
@@ -4115,6 +4117,69 @@ static void guard_autoload_load_errors(Compiler *c) {
   }
   free(kls); free(mark); free(done); free(lds);
 }
+/* An arm's answer a, or for `defined?(m::Foo)` (dq) what defined? says of it */
+static int dyn_arm_asked(NodeTable *nt, int a, int dq) {
+  if (dq < 0) return a;
+  int d = nt_new_node(nt, "DefinedNode");
+  nt_node_set_ref(nt, d, "value", a);
+  return d;
+}
+/* `x rescue nil` */
+static int dyn_rescue_nil(NodeTable *nt, int x) {
+  int r = nt_new_node(nt, "RescueModifierNode");
+  nt_node_set_ref(nt, r, "expression", x);
+  nt_node_set_ref(nt, r, "rescue_expression", nt_new_node(nt, "NilNode"));
+  return r;
+}
+/* `token_class::Type`, whose parent's root is a value that may not be read twice (a call's answer, `(a || b)`, an
+   element): the whole path becomes `(v = token_class; v::Type)`, and the lookup reads the local. The path's node
+   takes the new form in place (a parameter's default is known by its node), and its copy is the path from then on:
+   answers the node id is now, -1 where the root cannot be held (the operand of `defined?` other than the path alone,
+   the target of a write, no expression of a statement). */
+static int dyn_path_hold_root(Compiler *c, int id, const unsigned char *keep, int n0, int *todo, int ntodo, int *defq) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const int *par = nt_parents(nt);
+  int top = id, below = id;
+  while (par[top] >= 0 && nt_kind(nt, par[top]) == NK_ConstantPathNode && nt_ref(nt, par[top], "parent") == top) top = par[top];
+  while (nt_kind(nt, nt_ref(nt, below, "parent")) == NK_ConstantPathNode) below = nt_ref(nt, below, "parent");
+  int root = nt_ref(nt, below, "parent"), pp = par[top];
+  if (pp < 0 || (top < n0 && keep[top])) return -1;
+  /* (`tr()::Foo ||= 1` holds its path as the write's target) */
+  NodeKind pk = nt_kind(nt, pp);
+  if (pk == NK_ConstantPathWriteNode || pk == NK_ConstantPathOrWriteNode || pk == NK_ConstantPathAndWriteNode ||
+      pk == NK_ConstantPathOperatorWriteNode) return -1;
+  int defd = id < n0 && defq[id] >= 0;
+  if (!defd) for (int p = pp; p >= 0; p = par[p]) if (nt_kind(nt, p) == NK_DefinedNode) return -1;
+  char v[48];
+  snprintf(v, sizeof v, "__cpv_%d", id);
+  int base = nt->count, at = defd ? pp : top;
+  int in = nt_new_node(nt, defd ? "DefinedNode" : "ConstantPathNode");
+  gale_pos(nt, in, at);
+  if (defd) { nt_node_set_ref(nt, in, "value", id); defq[id] = in; }
+  else {
+    char nm[256];
+    snprintf(nm, sizeof nm, "%s", nt_str(nt, at, "name"));
+    nt_node_set_str(nt, in, "name", nm);
+    nt_node_set_ref(nt, in, "parent", nt_ref(nt, at, "parent"));
+  }
+  comp_grow_node_arrays(c);
+  if (!defd && at < c->node_cap && c->node_class_epoch[at] == UINT32_MAX && c->node_class[at] != CLASS_REF_NONE)
+    comp_node_set_class(c, in, c->node_class[at]);
+  if (below == at) below = in;
+  nt_node_set_ref(nt, below, "parent", ast_lvar_read(nt, v));
+  /* (defined? answers nil where the parent raises) */
+  int two[2] = { ast_lvar_write(nt, v, defd ? dyn_rescue_nil(nt, root) : root), in };
+  int body = ast_stmts(nt, two, 2);
+  nt_node_reset(nt, at, "ParenthesesNode");
+  nt_node_set_ref(nt, at, "body", body);
+  comp_grow_node_arrays(c);
+  int encl = c->nscope[id];
+  for (int n = base; n < nt->count; n++) { c->nscope[n] = encl; if (n != in) gale_pos(nt, n, id); }
+  scope_local_intern(comp_scope_of(c, id), v);
+  if (at != top) return id;
+  for (int t = 0; t < ntodo; t++) if (todo[t] == top) todo[t] = in;
+  return top == id ? in : id;
+}
 static void desugar_dyn_parent_class_leaf(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
@@ -4129,6 +4194,11 @@ static void desugar_dyn_parent_class_leaf(Compiler *c) {
   NT_FOREACH_KIND(nt, NK_RescueNode, id) {
     int en = 0; const int *ev = nt_arr(nt, id, "exceptions", &en);
     for (int i = 0; i < en; i++) if (ev[i] >= 0 && ev[i] < n0) keep[ev[i]] = 1;
+  }
+  int *defq = sp_xmalloc(sizeof(int) * ((size_t)n0 + 1));   /* the defined? that asks for the path itself */
+  for (int i = 0; i < n0; i++) defq[i] = -1;
+  NT_FOREACH_KIND(nt, NK_DefinedNode, id) {
+    int v = nt_ref(nt, id, "value"); if (v >= 0 && v < n0) defq[v] = id;
   }
   int *todo = sp_xmalloc(sizeof(int) * ((size_t)n0 + 1)), ntodo = 0;
   NT_FOREACH_KIND(nt, NK_ConstantPathNode, id) {
@@ -4151,8 +4221,17 @@ static void desugar_dyn_parent_class_leaf(Compiler *c) {
     int par = nt_ref(nt, id, "parent");
     char nm[256];
     snprintf(nm, sizeof nm, "%s", nt_str(nt, id, "name"));
+    int held = id >= n0 || keep[id] || dyn_parent_copy(nt, par) >= 0 || dyn_path_value_root(c, par) <= 0 ? -1 :
+               dyn_path_hold_root(c, id, keep, n0, todo, ntodo, defq);
+    if (held >= 0) {
+      id = held;
+      par = nt_ref(nt, id, "parent");
+      base = nt->count;
+    }
+    /* `defined?(m::Foo)`: "constant" where the lookup finds one, and nil where it raises */
+    int dq = id < n0 ? defq[id] : -1;
     int guessed_mid = nt_kind(nt, par) == NK_ConstantPathNode && dyn_path_value_root(c, par) < 0;
-    int probe = keep[id] || guessed_mid ? -1 : dyn_parent_copy(nt, par);
+    int probe = (id < n0 && keep[id]) || guessed_mid ? -1 : dyn_parent_copy(nt, par);
     if (probe < 0) {
       char msg[400];
       if (guessed_mid)
@@ -4160,8 +4239,8 @@ static void desugar_dyn_parent_class_leaf(Compiler *c) {
                  "a middle name of the path and %s each name classes or modules in more than one scope "
                  "(see docs/limitations.md)", nm, nm);
       else snprintf(msg, sizeof msg, "a constant path through a run-time value (`<value>::%s`) in a class or module "
-               "definition, a rescue list or through a value other than a local, self or its class is not "
-               "supported when classes or modules in more than one scope are named %s (see docs/limitations.md)", nm, nm);
+               "definition or a rescue list, or through a call's answer as the target of a write or inside "
+               "`defined?` of more than the path, is not supported when classes or modules in more than one scope are named %s (see docs/limitations.md)", nm, nm);
       unsupported_feature_collect(c, id, msg);
       continue;
     }
@@ -4179,6 +4258,16 @@ static void desugar_dyn_parent_class_leaf(Compiler *c) {
         if ((pass == 0) != nst) continue;
         int h = -1, path = dyn_class_ref(c, k, &h);
         if (!nst) { top = path; continue; }
+        /* (a NameError where the class is not made names the holder, `Ext::Foo`) */
+        char hn[600] = "";
+        for (int e = ci->enclosing_class; e >= 0 && e < c->nclasses; e = c->classes[e].enclosing_class) {
+          const char *el = comp_class_ruby_leaf(c, e);
+          char rest[600];
+          if (!el) { hn[0] = 0; break; }
+          snprintf(rest, sizeof rest, "%s", hn);
+          if (snprintf(hn, sizeof hn, "%s%s%s", el, rest[0] ? "::" : "", rest) >= (int)sizeof hn) { hn[0] = 0; break; }
+        }
+        if (hn[0]) nt_node_set_str(nt, path, "const_cref", hn);
         arms_c[na] = path; arms_h[na] = h; arms_k[na] = ci->enclosing_class; na++;
       }
     /* a holder whose Foo is a constant, not a class (`module Ext; Foo = 5`
@@ -4267,6 +4356,7 @@ static void desugar_dyn_parent_class_leaf(Compiler *c) {
     nt_node_set_ref(nt, mif, "statements", te_stmts1(nt, oif));
     nt_node_set_ref(nt, mif, "subsequent", tels);
     int els = nt_new_node(nt, "ElseNode");
+    if (dq >= 0) mif = nt_new_node(nt, "NilNode");
     nt_node_set_ref(nt, els, "statements", te_stmts1(nt, mif));
     int tail_arm = els;
     if (top >= 0) {
@@ -4274,7 +4364,7 @@ static void desugar_dyn_parent_class_leaf(Compiler *c) {
       int cond = te_call(nt, dyn_parent_copy(nt, par), "equal?", te_args1(nt, obj), -1);
       int ifn = nt_new_node(nt, "IfNode");
       nt_node_set_ref(nt, ifn, "predicate", cond);
-      nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, top));
+      nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, dyn_arm_asked(nt, top, dq)));
       nt_node_set_ref(nt, ifn, "subsequent", tail_arm);
       tail_arm = ifn;
     }
@@ -4372,7 +4462,7 @@ static void desugar_dyn_parent_class_leaf(Compiler *c) {
       nt_node_set_ref(nt, and, "right", le);
       int ifn = nt_new_node(nt, "IfNode");
       nt_node_set_ref(nt, ifn, "predicate", and);
-      nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, arms_c[i]));
+      nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, dyn_arm_asked(nt, arms_c[i], dq)));
       nt_node_set_ref(nt, ifn, "subsequent", tail_arm);
       tail_arm = ifn;
     }
@@ -4386,21 +4476,28 @@ static void desugar_dyn_parent_class_leaf(Compiler *c) {
       nt_node_set_ref(nt, and, "right", le);
       int ifn = nt_new_node(nt, "IfNode");
       nt_node_set_ref(nt, ifn, "predicate", and);
-      nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, dyn_arm_copy(c, arms_c[ex_a[i]])));
+      nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, dyn_arm_asked(nt, dyn_arm_copy(c, arms_c[ex_a[i]]), dq)));
       nt_node_set_ref(nt, ifn, "subsequent", tail_arm);
       tail_arm = ifn;
     }
     /* (no arm at all: only a key's last "__" part has the leaf) */
     if (tail_arm == els) tail_arm = mif;
+    /* (`defined?(m::Nest::Foo)` is nil where m has no Nest) */
+    if (dq >= 0 && nt_kind(nt, par) == NK_ConstantPathNode) tail_arm = dyn_rescue_nil(nt, tail_arm);
     int body = te_stmts1(nt, tail_arm);
     nt_node_reset(nt, id, "ParenthesesNode");
     nt_node_set_ref(nt, id, "body", body);
+    if (dq >= 0) {   /* the chain answers for the defined? */
+      int whole = te_stmts1(nt, id);
+      nt_node_reset(nt, dq, "ParenthesesNode");
+      nt_node_set_ref(nt, dq, "body", whole);
+    }
     comp_grow_node_arrays(c);
     int encl = c->nscope[id];
     for (int j = base; j < nt->count; j++) c->nscope[j] = encl;
   }
   dyn_anc_free(c, &danc);
-  free(keep); free(todo);
+  free(keep); free(todo); free(defq);
 }
 
 /* ---- Block/lambda parameters ------------------------------------------

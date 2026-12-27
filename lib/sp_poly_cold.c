@@ -724,6 +724,21 @@ static const char *sp_poly_rangesub_display(sp_RbVal v, int inspect) {
   return inspect ? sp_poly_to_s(result) : sp_strface_b_box(result);
 }
 
+/* A boxed Array, Hash or String where the value is an instance of the
+   program's subclass of it (`class T < Array`): the class's own to_s or
+   inspect, or NULL (the builtin's). CRuby's pp lays out an Array or a
+   Hash by its own pretty_print, so pp does not ask a subclass's inspect. */
+static const char *sp_poly_bsub_display(sp_RbVal v, int inspect) {
+  if (SP_LIKELY(sp_bsub_cls_fn == NULL) || v.tag != SP_TAG_OBJ || v.cls_id >= 0 || !v.v.p) return NULL;
+  int collection = sp_poly_is_array_kind(v.cls_id) || sp_poly_is_hash_kind(v.cls_id);
+  if (!collection && v.cls_id != SP_BUILTIN_STRBUF) return NULL;
+  if (inspect && collection && sp_pp_printing) return NULL;
+  if (sp_bsub_cls_fn(v) < 0) return NULL;
+  sp_RbVal result;
+  if (!sp_user_display_box(v, inspect, &result)) return NULL;
+  return inspect ? sp_poly_to_s(result) : sp_strface_b_box(result);
+}
+
 static const char *sp_poly_time_display(sp_RbVal v, int inspect, size_t *length) {
   int k = sp_bsub_cls_fn ? sp_bsub_cls_fn(v) : -1;
   if (k >= 0) {
@@ -1389,6 +1404,13 @@ void sp_poly_puts(sp_RbVal v)
         const char *rs = sp_poly_rangesub_display(v, 0);
         if (rs) { sp_puts_str_line(rs); break; }
       }
+      /* (a Hash subclass instance whose class defines to_s. puts walks an
+         Array subclass's elements and writes a String's bytes, as CRuby's
+         puts calls to_s on neither) */
+      if (SP_UNLIKELY(sp_bsub_cls_fn != NULL) && sp_poly_is_hash_kind(v.cls_id)) {
+        const char *own = sp_poly_bsub_display(v, 0);
+        if (own) { sp_puts_str_line(own); break; }
+      }
       /* an Array of Integers or Floats where the program reopens a builtin's
          #to_s: each element through it, as the Array of the poly arm writes
          them */
@@ -1601,6 +1623,12 @@ static const char *sp_poly_to_s_impl(sp_RbVal v, size_t *length)
       if (sp_poly_is_range_kind(v.cls_id)) {
         const char *rs = sp_poly_rangesub_display(v, 0);
         if (rs) return sp_display_counted_bytes(rs, length);
+      }
+      /* (an Array or Hash subclass instance whose class defines to_s; a
+         String's interpolation does not call to_s, so a String stays) */
+      if (SP_UNLIKELY(sp_bsub_cls_fn != NULL) && v.cls_id != SP_BUILTIN_STRBUF) {
+        const char *own = sp_poly_bsub_display(v, 0);
+        if (own) return sp_display_counted_bytes(own, length);
       }
       switch (v.cls_id) {
         case SP_BUILTIN_INT_ARRAY: return sp_IntArray_inspect((sp_IntArray *)v.v.p);
@@ -2010,6 +2038,12 @@ const char *sp_poly_inspect(sp_RbVal v)
     SP_GC_ROOT_RBVAL(v);
     const char *us = sp_strface_b_box(sp_builtin_display_fn(v, 1, &found));
     if (found && us) return us;
+  }
+  /* (an instance of the program's Array, Hash or String subclass whose
+     class defines inspect: its own, ahead of a reopened builtin's) */
+  if (SP_UNLIKELY(sp_bsub_cls_fn != NULL)) {
+    const char *own = sp_poly_bsub_display(v, 1);
+    if (own) return own;
   }
   /* a String, where the program reopens String#inspect (pp prints a String by its inspect too) */
   if (sp_str_user_inspect_fn && sp_rbval_is_string(v)) {

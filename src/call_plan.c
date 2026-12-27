@@ -31989,6 +31989,9 @@ static int guard_behind_closed(Compiler *c, int cls, int sg, const char *name) {
     for (int d = 0; d < nd && r; d++) {
       const ClassInfo *di = ds[d] >= 0 && ds[d] < c->nclasses ? &c->classes[ds[d]] : NULL;
       if (!di || name_list_has(di->undefs, di->nundefs, name)) { r = 0; break; }
+      /* (and one whose builtin mixin, removal or accessor answers the name, `class Z < Y; prepend Enumerable; end`) */
+      if (ds[d] != cls && (other_mixins_answer(c, ds[d], 0, name, 1) || name_list_has(di->removes, di->nremoves, name) ||
+                           guard_accessor_at(c, ds[d], name))) { r = 0; break; }
       for (int i = 0; i < di->nvis; i++) if (sp_streq(di->vis_names[i], name)) { r = 0; break; }
     }
   }

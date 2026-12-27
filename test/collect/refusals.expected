@@ -5732,6 +5732,10 @@ spinel: test/reject/superclass_mismatch_path_header_run_time_constant.rb:9: supe
 spinel: test/reject/superclass_mismatch_run_time_constant.rb:8: superclass mismatch for class E (X here, S at line 7)
 == test/reject/superclass_mismatch_run_time_constant.rb [promote] rc=1
 spinel: test/reject/superclass_mismatch_run_time_constant.rb:8: superclass mismatch for class E (X here, S at line 7)
+== test/reject/superclass_mismatch_send_const_set.rb [default] rc=1
+spinel: test/reject/superclass_mismatch_send_const_set.rb:8: superclass mismatch for class C (T here, S at line 7)
+== test/reject/superclass_mismatch_send_const_set.rb [promote] rc=1
+spinel: test/reject/superclass_mismatch_send_const_set.rb:8: superclass mismatch for class C (T here, S at line 7)
 == test/reject/systemcallerror_subclass_errno_const.rb [default] rc=1
 spinel: test/reject/systemcallerror_subclass_errno_const.rb:5: an Errno constant defined in a subclass of SystemCallError (its errno is read from the Errno class above it)
 == test/reject/systemcallerror_subclass_errno_const.rb [promote] rc=1

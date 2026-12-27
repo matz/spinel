@@ -2903,9 +2903,18 @@ static int super_ref_write(Compiler *c, int ref, int *n) {
       const char *wn = nt_str(nt, t >= 0 ? t : w, "name");
       if (wn && sp_streq(wn, nm)) any = 1;
     }
+  /* (a const_set or remove_const call, also one through send, public_send, __send__ or method: any of those whose
+     first argument is not a literal Symbol or String of another name) */
   NT_FOREACH_KIND(nt, NK_CallNode, w) {
     const char *cn = nt_str(nt, w, "name");
-    if (cn && (sp_streq(cn, "const_set") || sp_streq(cn, "remove_const"))) any = 1;
+    if (!cn) continue;
+    if (sp_streq(cn, "const_set") || sp_streq(cn, "remove_const")) { any = 1; continue; }
+    if (!sp_streq(cn, "send") && !sp_streq(cn, "public_send") && !sp_streq(cn, "__send__") && !sp_streq(cn, "method"))
+      continue;
+    int ac = 0; const int *av = nt_call_args(nt, w, &ac);
+    NodeKind ak = ac > 0 ? nt_kind(nt, av[0]) : NK_CallNode;
+    const char *an = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+    if (!an || sp_streq(an, "const_set") || sp_streq(an, "remove_const")) any = 1;
   }
   const int *par = nt_parents(nt);
   int one = -1;

@@ -4457,4 +4457,7 @@ int cplan_nil_guard_reads_once(const NodeTable *nt, int grecv);
 
 /* The binding of native class nk's method name that takes any arguments, all of them :rest; NULL for none */
 const NativeMethod *cplan_native_all_rest(const Compiler *c, int nk, const char *name);
+/* Is call id Kernel's print of a splat to $stdout (kernel_out), which writes through the write of an instance of
+   class k (emit_poly_builtin_default) and calls no print it has? A native class with the native write prints itself. */
+int cplan_kernel_print_writes(Compiler *c, int id, const char *name, int k);
 #endif

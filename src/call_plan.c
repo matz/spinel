@@ -27377,6 +27377,12 @@ const NativeMethod *cplan_native_all_rest(const Compiler *c, int nk, const char 
   return NULL;
 }
 
+/* See call_plan.h. */
+int cplan_kernel_print_writes(Compiler *c, int id, const char *name, int k) {
+  return sp_streq(name, "print") && nt_int(c->nt, id, "kernel_out", 0) &&
+         (comp_native_binding_class(c, k, name) < 0 || cplan_write_hook(c, k).mi >= 0);
+}
+
 /* The arms the user-class loop of a poly dispatch with arguments writes. */
 static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, const int *argv,
                               TyKind ret, PolyPlan *p, int full) {
@@ -27439,6 +27445,7 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
   for (int ki = 0; ki < nks; ki++) {
     int k = ks[ki];
     if (attr_wr && cplan_boxed_writer_attr_wins(c, id, k, wbase)) continue;
+    if (cplan_kernel_print_writes(c, id, name, k)) continue;
     if (!has_splat_arg && kwh < 0 && cplan_struct_aset(c, k, name, argc)) {
       cpoly_add(p, &cap, PA_STRUCT_SET, k, -1, ret, PC_SAME);
       continue;
@@ -27485,9 +27492,6 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
        them empty (spreads), and raises ArgumentError otherwise */
     if (mi < 0 && reader_args && cpoly_reader_arm(c, id, k, name, ret, &slot_oint, p, &cap)) continue;
     if (mi < 0) continue;
-    /* (a bare print to $stdout is Kernel's, which writes through the object's write and calls no print of its own:
-       emit_poly_builtin_default) */
-    if (sp_streq(name, "print") && nt_int(nt, id, "kernel_out", 0)) continue;
     char arm_exp[600];
     int arm_fit = poly_arm_count(c, &c->scopes[mi], kwh, pos_argc, splat_a, arm_exp, sizeof arm_exp);
     if (arm_fit == 0) continue;

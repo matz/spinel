@@ -25,6 +25,14 @@ def last(a)
   $_ = "LAST"
   print(*a)
 end
+class Sw < StringIO
+  def write(*a) = super(*a.map { |x| "(#{x})" })
+end
+class Rd
+  attr_reader :print, :l
+  def initialize = (@l = []; @print = 1)
+  def write(*a) = (@l << a; a.size)
+end
 [Kernel, 3].each { |k| p k }
 p cap(StringIO.new) { pr("a", 1) }.string
 p cap(Own.new) { pr("a", "b") }.l
@@ -42,3 +50,7 @@ o.print(*[1, 2])
 p o.l
 p cap(Own.new) { $stdout.print(*[1, 2]) }.l
 p cap(Own.new) { puts(*[1, 2]) }.l
+p cap(Sw.new) { pr("a", 2) }.string
+p cap(Sw.new) { last([]) }.string
+p cap(Rd.new) { pr("a", 2) }.l
+p cap(Rd.new) { last([]) }.l

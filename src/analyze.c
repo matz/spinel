@@ -9815,6 +9815,38 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
         nt_node_set_ref(nt, fin, "block", -1);
         nt_set_ignore_visibility(nt, fin, nt_ignore_visibility(nt, id));
         if (nt_safe_nav(nt, id)) nt_set_safe_nav(nt, fin, 1);
+        /* (an open Range is refused by its open end ahead of a negative count, which the members' read does,
+           hop_name: the count's own check passes it by) */
+        int held[3], begnil, endnil, rng = ast_const_read(nt, "Range");
+        for (int k = 0; k < 3; k++) held[k] = rhold >= 0 ? ast_lvar_read(nt, rn) : nt_clone_subtree(nt, rr);
+        begnil = ast_call(nt, ast_call(nt, held[1], "begin", -1), "nil?", -1);
+        endnil = ast_call(nt, ast_call(nt, held[2], "end", -1), "nil?", -1);
+        int either = nt_new_node(nt, "OrNode");
+        nt_node_set_ref(nt, either, "left", begnil);
+        nt_node_set_ref(nt, either, "right", endnil);
+        int open = nt_new_node(nt, "AndNode");
+        nt_node_set_ref(nt, open, "left", ast_call_args(nt, held[0], "is_a?", &rng, 1));
+        nt_node_set_ref(nt, open, "right", ast_paren(nt, ast_stmts(nt, &either, 1)));
+        int judged = nt_new_node(nt, "AndNode");
+        nt_node_set_ref(nt, judged, "left", nt_ref(nt, negchk, "predicate"));
+        nt_node_set_ref(nt, judged, "right", ast_call(nt, ast_paren(nt, ast_stmts(nt, &open, 1)), "!", -1));
+        nt_node_set_ref(nt, negchk, "predicate", judged);
+        /* (a block argument that is nil at run time, `r.max(*a, &b)` with none given, leaves the blockless call,
+           which reads an open Range from its other end and has its own answer to a negative count) */
+        if (mek == NK_LocalVariableReadNode || mek == NK_ConstantReadNode) {
+          int blkv = nt_ref(nt, mblk, "expression"), ds = nt_new_node(nt, "SplatNode");
+          nt_node_set_ref(nt, ds, "expression", ast_lvar_read(nt, kn));
+          int direct = ast_call_args(nt, rhold >= 0 ? ast_lvar_read(nt, rn) : nt_clone_subtree(nt, rr), nm, &ds, 1);
+          nt_set_ignore_visibility(nt, direct, nt_ignore_visibility(nt, id));
+          if (nt_safe_nav(nt, id)) nt_set_safe_nav(nt, direct, 1);
+          /* (an empty list is a bare call: the boxed one takes a splat for its count) */
+          int bare = ast_call(nt, rhold >= 0 ? ast_lvar_read(nt, rn) : nt_clone_subtree(nt, rr), nm, -1), nk0 = ast_int(nt, 0);
+          nt_set_ignore_visibility(nt, bare, nt_ignore_visibility(nt, id));
+          if (nt_safe_nav(nt, id)) nt_set_safe_nav(nt, bare, 1);
+          direct = minmax_if(nt, ast_call_args(nt, ast_call(nt, ast_lvar_read(nt, kn), "size", -1), "==", &nk0, 1), bare, direct);
+          fin = minmax_if(nt, ast_call(nt, nt_clone_subtree(nt, blkv), "nil?", -1), direct, fin);
+          negchk = minmax_if(nt, ast_call(nt, nt_clone_subtree(nt, blkv), "nil?", -1), nt_new_node(nt, "NilNode"), negchk);
+        }
         int body[5];
         int nb = 0;
         if (isnil < 0 && rhold >= 0) body[nb++] = rhold;

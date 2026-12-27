@@ -137,7 +137,7 @@ const char *sp_File_read_timed(sp_File *f, sp_int n);
 sp_File *sp_io_wait_events(sp_File *f, double timeout, sp_int kind);
 int sp_io_readiness_fd(sp_File *f, int *buffered);
 /* IO.copy_stream of a file range to a socket uses sendfile(2) here */
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__) || defined(__linux__) || defined(__FreeBSD__)
 #define SP_IO_SENDFILE 1
 #endif
 #ifdef SP_IO_SENDFILE

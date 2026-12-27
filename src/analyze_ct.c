@@ -2544,6 +2544,7 @@ typedef struct {
   struct { int fx; const char *as, *bytes; } *guard; int nguard, cguard;
   int blocks;   /* the `&` arguments that pass the call's block (ct_bind_read): one at most */
   int loops;    /* enclosing While / Until / For depth under b->root (ct_bind_read) */
+  const CtFx *each;   /* a define_method that ran in a loop's block (ct_bind_round), or NULL */
   int body_scope;   /* enclosing class/module or builder block scope node */
   char **tmp_as; int ntmp_as;   /* collision-free names for hidden locals 1..ntmp_as */
 } CtBind;
@@ -2809,6 +2810,8 @@ static int ct_fx_reads_str(const CtBind *b, const CtFx *f, const char *nm, const
   if (f->k == CT_FX_DEFINE_METHOD) {
     int da = nt_int(b->nt, f->site, "define_method_name", 0) == 1 ? (int)nt_int(b->nt, f->site, "dm_args", -1)
                                                                   : nt_ref(b->nt, f->site, "arguments");
+    /* (a loop's parameter may be the String) */
+    if (f->loops && nt_walk_preorder(b->nt, da, ct_reads_local_cb, NULL)) return 1;
     return ct_reads_holder(b->nt, da, nm, str, b->fx, fr) || (ct_reads_ivar(b->nt, da) && (!str || ct_ivars_hold(e, str)));
   }
   /* (a residual reads the variable itself where it runs, but for a send's name the run spelled) */
@@ -3070,7 +3073,7 @@ static int ct_str_guarded(CtBind *b, const char *nm, int record) {
       continue;
     }
     if (!reads) continue;
-    if (f->k != CT_FX_DEFINE_METHOD || f->frame != b->fx->frame || rewritten) return 0;
+    if (f->k != CT_FX_DEFINE_METHOD || f->loops || f->frame != b->fx->frame || rewritten) return 0;
     int da = nt_int(nt, f->site, "define_method_name", 0) == 1 ? (int)nt_int(nt, f->site, "dm_args", -1)
                                                                : nt_ref(nt, f->site, "arguments");
     int an = 0;
@@ -3127,6 +3130,47 @@ static int ct_block_closed(const NodeTable *nt, int node, int lv) {
   if (k == NK_YieldNode || k == NK_ForwardingSuperNode || k == NK_SuperNode) return 0;
   int inner = lv + (nt_is_block_kind(k) != 0);
   { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) if (!ct_block_closed(nt, _ch, inner)) return 0; }
+  return 1;
+}
+
+/* Local read id becomes the literal of value mv (arr: an Array's, a new one of its elements), where it stood */
+static void ct_write_literal(CtBind *b, int id, Mv mv, int arr) {
+  NodeTable *nt = b->nt;
+  long long line = nt_int(nt, id, "node_line", -1), file = nt_int(nt, id, "node_file", -1), col = nt_int(nt, id, "node_col", -1);
+  if (arr) {
+    int *el = sp_xmalloc(sizeof(int) * ((size_t)mv.n + 1));
+    for (int i = 0; i < mv.n; i++) {
+      CtVal x; memset(&x, 0, sizeof x); x.mv = mv.a[i];
+      el[i] = ct_value_node(nt, b->e, x);
+    }
+    nt_node_reset(nt, id, "ArrayNode");
+    nt_node_set_arr(nt, id, "elements", el, mv.n);
+    free(el);
+  }
+  else nt_node_reset(nt, id, mv.k == MV_NIL ? "NilNode" : mv.k == MV_TRUE ? "TrueNode" : mv.k == MV_FALSE ? "FalseNode" :
+                            mv.k == MV_INT ? "IntegerNode" : mv.k == MV_SYM ? "SymbolNode" : "StringNode");
+  if (mv.k == MV_INT) nt_node_set_int(nt, id, "value", mv.i);
+  if (mv.k == MV_SYM) nt_node_set_str(nt, id, "value", mv.s);
+  if (mv.k == MV_STR) { nt_node_set_str(nt, id, "content", mv.s); if (mv.frozen) nt_node_set_int(nt, id, "fzl", 1); }
+  if (line >= 0) nt_node_set_int(nt, id, "node_line", line);
+  if (file >= 0) nt_node_set_int(nt, id, "node_file", file);
+  if (col >= 0) nt_node_set_int(nt, id, "node_col", col);
+}
+static int ct_str_exposed(const CtEnv *e, const char *s);
+/* The kept block of define_method b->each reads local id of a loop's block it ran in: the value of that round, which
+   no later statement of the round wrote (ct_fx_round). One a literal spells: no String but a frozen literal's, or
+   one interpolated that no statement left as written holds, and no Array or Hash. */
+static int ct_bind_round(CtBind *b, int id, int par, int gpar) {
+  const NodeTable *nt = b->nt;
+  const char *nm = nt_str(nt, id, "name");
+  const CtRound *r = NULL;
+  for (int i = 0; nm && i < b->each->nround && !r; i++) if (sp_streq(b->each->round[i].name, nm)) r = &b->each->round[i];
+  if (!r || r->lost || !r->done || nt_kind(nt, par) == NK_DefinedNode || nt_kind(nt, par) == NK_BlockArgumentNode) return 0;
+  int bytes = nt_kind(nt, par) == NK_StatementsNode && nt_kind(nt, gpar) == NK_EmbeddedStatementsNode;
+  MvKind k = r->v.k;
+  if (k == MV_STR ? !(r->v.frozen && r->v.lit) && !(bytes && !ct_str_exposed(b->e, r->v.s))
+                  : k != MV_NIL && k != MV_TRUE && k != MV_FALSE && k != MV_INT && k != MV_SYM) return 0;
+  if (b->apply) ct_write_literal(b, id, r->v, 0);
   return 1;
 }
 
@@ -3225,26 +3269,7 @@ static int ct_bind_read(CtBind *b, int id, int lv, int par, int gpar) {
             ct_spellable(b->e, NULL, v->v) &&
             !mv_holds_ref(mv);
   if (mv.k != MV_NIL && mv.k != MV_TRUE && mv.k != MV_FALSE && mv.k != MV_INT && mv.k != MV_SYM && mv.k != MV_STR && !arr) return 0;
-  if (!b->apply) return 1;
-  long long line = nt_int(nt, id, "node_line", -1), file = nt_int(nt, id, "node_file", -1), col = nt_int(nt, id, "node_col", -1);
-  if (arr) {
-    int *el = sp_xmalloc(sizeof(int) * ((size_t)mv.n + 1));
-    for (int i = 0; i < mv.n; i++) {
-      CtVal x; memset(&x, 0, sizeof x); x.mv = mv.a[i];
-      el[i] = ct_value_node(nt, b->e, x);
-    }
-    nt_node_reset(nt, id, "ArrayNode");
-    nt_node_set_arr(nt, id, "elements", el, mv.n);
-    free(el);
-  }
-  else nt_node_reset(nt, id, mv.k == MV_NIL ? "NilNode" : mv.k == MV_TRUE ? "TrueNode" : mv.k == MV_FALSE ? "FalseNode" :
-                            mv.k == MV_INT ? "IntegerNode" : mv.k == MV_SYM ? "SymbolNode" : "StringNode");
-  if (mv.k == MV_INT) nt_node_set_int(nt, id, "value", mv.i);
-  if (mv.k == MV_SYM) nt_node_set_str(nt, id, "value", mv.s);
-  if (mv.k == MV_STR) { nt_node_set_str(nt, id, "content", mv.s); if (mv.frozen) nt_node_set_int(nt, id, "fzl", 1); }
-  if (line >= 0) nt_node_set_int(nt, id, "node_line", line);
-  if (file >= 0) nt_node_set_int(nt, id, "node_file", file);
-  if (col >= 0) nt_node_set_int(nt, id, "node_col", col);
+  if (b->apply) ct_write_literal(b, id, mv, arr);
   return 1;
 }
 
@@ -3344,7 +3369,8 @@ static int ct_bind(CtBind *b, int id, int lv, int par, int gpar) {
   if (id < 0) return 1;
   for (int i = 0; b->fx && i < b->fx->nfold; i++) if (b->fx->fold[i] == id) return 1;   /* written as its Symbol */
   NodeKind k = nt_kind(nt, id);
-  int here = nt_int(nt, id, "depth", -1) == lv;
+  /* (a define_method in loops' blocks reads theirs from lv on, and the frame's locals outside them) */
+  int up = b->each ? b->each->loops : 0, dp = nt_int(nt, id, "depth", -1), here = dp >= lv && dp <= lv + up;
   /* (a call on self in a residual runs the program's method of the name,
      no word of a class body's, which the steps before the walk read: a
      macro's call ct_exec_call leaves for a frame that defines nothing, or
@@ -3357,7 +3383,12 @@ static int ct_bind(CtBind *b, int id, int lv, int par, int gpar) {
   int ends = id == b->root && b->fx && b->e->raised == b->fx->site + 1;
   if (b->residual && !self_call && !ends && !(k == NK_CallNode && ct_bind_self_name(b, id)) && !ct_residual_node(nt, id, k)) return 0;
   switch (k) {
-  case NK_LocalVariableReadNode: return !here || ct_bind_read(b, id, lv, par, gpar);
+  case NK_LocalVariableReadNode:
+    if (here && dp < lv + up) return ct_bind_round(b, id, par, gpar);
+    if (here && !ct_bind_read(b, id, lv, par, gpar)) return 0;
+    /* (one that stays a read is of the call's statements, where the block stands outside the loops) */
+    if (here && up && b->apply && nt_kind(nt, id) == NK_LocalVariableReadNode) nt_node_set_int(nt, id, "depth", lv);
+    return 1;
   case NK_LocalVariableWriteNode: case NK_LocalVariableOperatorWriteNode: case NK_LocalVariableOrWriteNode:
   case NK_LocalVariableAndWriteNode: case NK_LocalVariableTargetNode:
     if (here) return 0;
@@ -3462,6 +3493,7 @@ static int ct_bind_fx(CtBind *b, Compiler *c, int list, const CtFx *f, int code)
   b->lexical = elab_stmt_list(c, b->e->frames[f->frame].def, NULL) == list;
   b->residual = f->k == CT_FX_RESIDUAL;
   b->fx = f->k == CT_FX_DEFINE_METHOD ? NULL : f;
+  b->each = f->k == CT_FX_DEFINE_METHOD && f->loops ? f : NULL;
   b->value = f->k == CT_FX_LOCAL || f->k == CT_FX_CONST_SET;
   b->root = code;   /* (the statement itself, or its clone where the bindings are written) */
   return ct_bind(b, code, 0, f->k == CT_FX_DEFINE_METHOD ? f->site : -1, -1);
@@ -5175,6 +5207,17 @@ static int ct_may_write_text(const NodeTable *nt) {
   NT_FOREACH_KIND(nt, NK_StringNode, n) if (ct_text_word(nt_str(nt, n, "content"))) return 1;
   return 0;
 }
+/* Does the program make a method by a name it computes, in a method (define_method_name 1: refused unless a run of
+   the macro takes it)? */
+static int ct_may_define_computed(const NodeTable *nt) {
+  NT_FOREACH_KIND(nt, NK_CallNode, n) if (nt_int(nt, n, "define_method_name", 0) == 1) return 1;
+  return 0;
+}
+/* See analyze_internal.h. */
+void ct_note_computed_definer(Compiler *c) {
+  HostStep *h = elab_walk_host(c);
+  if (h && h->ct && h->ct->texts) h->ct->texts = 2;
+}
 int ct_macro_form(Compiler *c, int call, int list, int j) {
   int first = ct_macro_form_as(c, call, list, j, 0, 0);
   if (first == -2) return -1;
@@ -5182,16 +5225,17 @@ int ct_macro_form(Compiler *c, int call, int list, int j) {
   /* (no facts: the run did not get as far as making them, nor would the second) */
   HostStep *h = elab_walk_host(c);
   struct CtMacroFacts *f = h ? h->ct : NULL;
-  if (f && !f->texts) f->texts = ct_may_write_text(c->nt) ? 2 : 1;
+  if (f && !f->texts) f->texts = ct_may_write_text(c->nt) || ct_may_define_computed(c->nt) ? 2 : 1;
   if (f && f->texts == 1) return first;
   int second = ct_macro_form_as(c, call, list, j, 0, 1);
   return second < 0 ? -1 : second;
 }
 /* Does the run that CtEnv.more widened do what the call cannot do when the
-   program runs: a text, or a class variable by a computed name? Another
-   call stays as it is without the second try. */
+   program runs: a text, a class variable by a computed name, or a method
+   made in a loop by one? Another call stays as it is without the second try. */
 static int ct_more_needed(const CtEnv *e) {
-  for (int f = 0; f < e->nfx; f++) if (e->fx[f].k == CT_FX_EVAL || e->fx[f].k == CT_FX_CVAR_SET) return 1;
+  for (int f = 0; f < e->nfx; f++)
+    if (e->fx[f].k == CT_FX_EVAL || e->fx[f].k == CT_FX_CVAR_SET || (e->fx[f].k == CT_FX_DEFINE_METHOD && e->fx[f].loops)) return 1;
   return 0;
 }
 /* ...with raise_plain, a raise the run reaches does not end it (CtEnv);
@@ -5281,7 +5325,9 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
     for (int f = 0; f < e.nfx && ok; f++)
       if (e.fx[f].k == CT_FX_LOCAL && !bound[f] && ct_promoted(&b, e.fx[f].frame, e.fx[f].name) &&
           !ct_local_made(&b, &e.fx[f])) {   /* (a holder promoted later makes it so: asked again) */
-        ok = ct_bind_fx(&b, c, list, &e.fx[f], ct_fx_code(&e.fx[f], nt));
+        /* (one written in a loop's block, whose value may read that block's locals, is no statement of the call's) */
+        ok = !(nt_kind(nt, e.fx[f].site) == NK_LocalVariableWriteNode && nt_int(nt, e.fx[f].site, "depth", 0) > 0) &&
+             ct_bind_fx(&b, c, list, &e.fx[f], ct_fx_code(&e.fx[f], nt));
         bound[f] = more = 1;
       }
   }

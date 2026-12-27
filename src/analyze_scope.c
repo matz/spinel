@@ -1310,6 +1310,8 @@ static int collect_dm_each_unroll(Compiler *c, int id, const WalkCtx *w) {
     names[k] = mname;
   }
   if (scope_idx >= 0 && scope_idx < c->nscopes) scope_local_intern(&c->scopes[scope_idx], bv);
+  /* (its block is the first element's from here on: no run of a macro reads it as the loop's, ct_exec_call) */
+  nt_node_set_int((NodeTable *)nt, dc, "dm_unrolled", 1);
   /* Snapshot element node ids and variable name before mutating NodeTable.
      Clone dblk for k > 0 BEFORE substituting into kblks[0] == dblk so every
      method starts from the untouched template and no orphaned AST remains. */
@@ -4102,6 +4104,7 @@ __attribute__((noinline)) static int walk_scope_enter(Compiler *c, int id, WalkC
         }
         else file_detached(c, an, ds, 0);
         nt_node_set_int(nt, id, "define_method_name", proc_ref ? 2 : 1);
+        if (!proc_ref) ct_note_computed_definer(c);
         /* what the call was, for a class-body macro whose body it is
            (ct_macro_form): its name, arguments and block */
         nt_node_set_str(nt, id, "dm_name", dm_cn);

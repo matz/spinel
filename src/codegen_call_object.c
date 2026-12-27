@@ -3400,17 +3400,18 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
     int bsrecv = nt_ref(nt, id, "receiver");
     TyKind bsrt = bsrecv >= 0 ? repr_as_ty(c, bsrecv) : TY_UNKNOWN;   /* (the receiver's layout: the class its object is) */
     const char *bsnm = nt_str(nt, id, "name");
-    if (bsnm && ty_is_object(bsrt) && !cplan_builtin_call(c, id)) {
+    int bsask = nt_int(nt, id, "defined_ask", 0) != 0, bsbi = cplan_builtin_call(c, id);   /* (defined?'s ask: of the lookup, whoever defines respond_to?) */
+    if (bsnm && ty_is_object(bsrt) && (bsask || !bsbi)) {
       int bsci = ty_object_class(bsrt);
       /* (an include of Kernel on the chain that surely runs brings Kernel's methods back: the Object arms serve
          them, as for any class) */
       /* (an object's singleton class has the includes of the object's class) */
       if (bsci >= 0 && class_is_blank_slate(c, bsci) &&
           elab_class_includes_kernel(c, singleton_visible_ci(c, bsci))) bsci = -1;
-      if (bsci >= 0 && class_is_blank_slate(c, bsci) && nt_int(nt, id, "defined_ask", 0) &&
-          !cplan_has_method(c, id, bsci, bsnm, 0))
+      if (bsci >= 0 && class_is_blank_slate(c, bsci) && bsask &&
+          (bsbi || !cplan_has_method(c, id, bsci, bsnm, 0)))
         return emit_blank_slate_defined_ask(c, id, bsrecv, bsci, b);
-      if (bsci >= 0 && class_is_blank_slate(c, bsci) &&
+      if (bsci >= 0 && !bsbi && class_is_blank_slate(c, bsci) &&
           !basicobject_own_method(bsnm) &&
           !cplan_has_method(c, id, bsci, bsnm, 0) &&
           /* (nor an accessor of the name that has run where the call runs) */

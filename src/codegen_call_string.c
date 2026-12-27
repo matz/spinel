@@ -625,28 +625,21 @@ static int emit_str_gsub_enum_arm(Compiler *c, int id, const NodeTable *nt, cons
     buf_printf(b, "sp_enum_bad_gsub(_t%d, _t%d, \"%s\"); })", tsrc, tpat, name);
     return 1;
   }
-  int tsg = ++g_tmp, ten = ++g_tmp;
+  int tsg = ++g_tmp;
+  /* a literal receiver still answers the Enumerator, as ruby/spec calls it */
   int literal_enum = nt_kind(nt, recv) == NK_StringNode;
   emit_root_cstrf(b, tsg, " ", "sp_poly_recv_s%s(_t%d, \"%s\")",
                   name[4] == '!' && !literal_enum ? "_mut" : "", tsrc, name);
+  /* a boxed pattern of a wrong class raises when the Enumerator is walked (a stored one's is boxed) */
   if (pat_boxed)
-    buf_printf(b, "sp_poly_no_pattern(_t%d) ? sp_enum_bad_gsub(_t%d, _t%d, \"%s\") : ({ ", tpat, tsrc, tpat, name);
-  if (gre < 0 && a0 != TY_REGEX && a0 != TY_STRING)
-    buf_printf(b, "sp_Enumerator *_t%d = sp_enum_gsub_boxed(_t%d, _t%d, _t%d", ten, tsrc, tsg, tpat);
-  else if (gre >= 0)
-    buf_printf(b, "sp_Enumerator *_t%d = sp_Enumerator_new_from(sp_box_str_array(sp_re_scan(%s, _t%d))", ten, re_pat_name(gre), tsg);
-  else
-    buf_printf(b, "sp_Enumerator *_t%d = sp_Enumerator_new_from(sp_box_str_array(sp_scan_boxed(_t%d, _t%d))", ten, tsg, tpat);
-  int tbox = ++g_tmp;
-  buf_puts(b, "); "); emit_gc_root_tmp(c, TY_ENUMERATOR, ten, b);
-  buf_printf(b, " sp_RbVal _t%d = ", tbox);
+    buf_printf(b, "sp_poly_no_pattern(_t%d) ? sp_enum_bad_gsub(_t%d, _t%d, \"%s\") : ", tpat, tsrc, tpat, name);
+  /* The source is the receiver, which gsub!'s walk changes: a variable's own String; a literal's text, unfrozen;
+     any other receiver as a copy of its text. */
+  buf_puts(b, "sp_enum_gsub_new(");
   if (nt_is_lvar_or_ivar_read_kind(nt_kind(nt, recv))) buf_printf(b, "_t%d", tsrc);
+  else if (literal_enum) buf_printf(b, "sp_box_str_new(sp_str_dup(_t%d))", tsg);
   else buf_printf(b, "sp_box_str_new(_t%d)", tsg);
-  buf_puts(b, "; "); emit_gc_root_tmp(c, TY_POLY, tbox, b);
-  buf_printf(b, " sp_enum_with_gsub(_t%d, _t%d, _t%d, "
-                "sp_sprintf(\"%s(%%s)\", sp_poly_inspect(_t%d))); })",
-             ten, tbox, tpat, name, tpat);
-  if (pat_boxed) buf_puts(b, "; })");
+  buf_printf(b, ", _t%d, \"%s\"); })", tpat, name);
   return 1;
 }
 

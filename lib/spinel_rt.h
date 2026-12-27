@@ -14226,9 +14226,9 @@ sp_PolyArray *sp_enum_items_from(sp_RbVal v);
    Its receiver remains the source shown by Enumerator#inspect. */
 sp_Enumerator *sp_Enumerator_new_from_items(sp_PolyArray *items);
 sp_Enumerator *sp_enum_with_src(sp_Enumerator *e, sp_RbVal src, const char *meth);
-/* ...a gsub or gsub! Enumerator, holding its pattern too: its each with a
-   block runs the substitution on src (sp_enum_gsub_each) */
-sp_Enumerator *sp_enum_with_gsub(sp_Enumerator *e, sp_RbVal src, sp_RbVal pat, const char *meth);
+/* The Enumerator of a blockless gsub or gsub! (name) on src: a walk of it is
+   the substitution, each match replaced by what the walk answers for it */
+sp_Enumerator *sp_enum_gsub_new(sp_RbVal src, sp_RbVal pat, const char *name);
 sp_Enumerator *sp_poly_bsearch_enum(sp_RbVal v);
 sp_Enumerator *sp_range_bsearch_enum(sp_RbVal rng);
 /* The items each_with_index walks on a boxed receiver: an Array's elements,
@@ -14748,7 +14748,6 @@ int sp_poly_no_pattern(sp_RbVal pat);
 const char *sp_str_byte_needle(const char *s, sp_int pos, int reverse, sp_RbVal needle);
 extern int sp_array_own_to_int;
 sp_Enumerator *sp_enum_bad_gsub(sp_RbVal src, sp_RbVal pat, const char *meth);
-sp_Enumerator *sp_enum_gsub_boxed(sp_RbVal src, const char *s, sp_RbVal pat);
 /* Enumerator#with_index block form returns whatever the enumerator's each
    returns with that block: for an `each`/`each_with_index` enumerator that is
    the source receiver itself. A stored collector enumerator (blockless map/

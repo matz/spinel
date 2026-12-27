@@ -5734,6 +5734,7 @@ static int sp_enum_while_kind(const char *m) {
          strcmp(m, "find") == 0 || strcmp(m, "detect") == 0 ? SP_WHILE_FIND : strcmp(m, "find_index") == 0 ? SP_WHILE_FIND_INDEX : -1;
 }
 static sp_Enumerator *sp_enum_named_src(sp_Enumerator *e);
+static int sp_enum_gsub_pairs(sp_Enumerator *e);
 int sp_enum_with_index_streams(sp_Enumerator *e) {
   if (!e || !e->gen || e->items || !e->meth) return 0;
   /* (a bsearch is steered by the block's answers too, an Array's through sp_enum_ary_bsearch) */
@@ -5741,6 +5742,7 @@ int sp_enum_with_index_streams(sp_Enumerator *e) {
   /* (a take_while's, drop_while's or find's block says where the walk stops) */
   if (sp_enum_while_kind(e->meth) >= 0) return 1;
   if (sp_enum_named_src(e)) return 1;   /* (a map's, group_by's... keeps the answers itself) */
+  if (sp_enum_gsub_pairs(e)) return 1;   /* (the block's answers are the replacements) */
   return e->gen != sp_enum_direct_generate && e->source.tag == SP_TAG_NIL && strcmp(e->meth, "each") == 0;
 }
 int sp_enum_with_index_gen_pull(sp_Enumerator *run, sp_Fiber **fiber, sp_int *cursor, sp_RbVal feed,
@@ -5960,6 +5962,14 @@ static sp_EnumRunStep sp_enum_with_index_pull(sp_EnumDirect *direct, sp_RbVal fe
   sp_PolyArray_push(pair, sp_box_int(run->arg + run->index++));
   *out = sp_box_poly_array(pair);
   return SP_ENUM_RUN_YIELD;
+}
+
+/* Is e a with_index or each_with_index of a blockless gsub's or gsub!'s Enumerator, or one of such a one? */
+static int sp_enum_gsub_pairs(sp_Enumerator *e) {
+  int pairs = 0;
+  for (; e && e->gen == sp_enum_direct_generate && ((sp_EnumDirect *)e->gen_cap)->pull == sp_enum_with_index_pull; pairs = 1)
+    e = ((sp_EnumDerivedRun *)e->gen_cap)->source;
+  return pairs && e && e->meth && !strncmp(e->meth, "gsub", 4);
 }
 
 static sp_PolyArray *sp_enum_derived_items(sp_EnumDerivedRun *run) {

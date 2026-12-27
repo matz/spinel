@@ -405,7 +405,13 @@ void emit_io_socket_send_call(Compiler *c, const char *r, int argc, const int *a
   if (argc == 3) {
     int tsa = ++g_tmp;
     buf_printf(b, "; SP_GC_ROOT_STR(_t%d); const char *_t%d = ", tsd, tsa);
-    if (repr_as_ty(c, argv[2]) == TY_ADDRINFO) emit_sockaddr_expr(c, argv[2], b);
+    TyKind to = repr_as_ty(c, argv[2]);
+    if (to == TY_ADDRINFO) emit_sockaddr_expr(c, argv[2], b);
+    else if (to == TY_POLY) {   /* (a nil among the values is no destination) */
+      int tv = ++g_tmp;
+      buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, argv[2], b);
+      buf_printf(b, "; _t%d.tag == SP_TAG_NIL ? (const char *)0 : sp_sock_addr_arg(_t%d); })", tv, tv);
+    }
     else emit_str_expr_nilable(c, argv[2], b);
     buf_printf(b, "; SP_GC_ROOT_STR(_t%d); sp_sock_send_sa(%s, _t%d, (sp_int)sp_str_byte_len(_t%d), ",
                tsa, r, tsd, tsd);

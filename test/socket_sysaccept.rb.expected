@@ -13,7 +13,8 @@ true
 true
 true
 a file: NoMethodError: undefined method 'sysaccept' for an instance of File
-IO::EINPROGRESSWaitWritable
+true
+true
 0
 true
 no address: TypeError: no implicit conversion of nil into String
@@ -47,5 +48,11 @@ false
 "one"
 3
 "two"
+4
+"four"
+4
+"five"
 5
 "three"
+3
+"six"

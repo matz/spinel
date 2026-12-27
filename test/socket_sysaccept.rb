@@ -59,17 +59,20 @@ try("a file") { File.open(__FILE__) { |f| [f, 1][0].sysaccept } }
 
 # connect_nonblock
 nb = Socket.new(:INET, :STREAM)
-begin
-  p nb.connect_nonblock(addr)
+# (a loopback connect may be done at once, or by the second call)
+first = begin
+  nb.connect_nonblock(addr)
 rescue IO::WaitWritable => e
-  p e.class
   IO.select(nil, [nb])
+  e.class
 end
-begin
+p first == 0 || first == IO::EINPROGRESSWaitWritable
+again = begin
   nb.connect_nonblock(addr)
 rescue Errno::EISCONN => e
-  p e.class
+  e.class
 end
+p again == 0 || again == Errno::EISCONN
 p nb.connect_nonblock(addr, exception: false)
 nb.close
 nb = Socket.new(:INET, :STREAM)
@@ -119,7 +122,13 @@ p tx.send("one", 0, rx.local_address)
 p rx.recv(10)
 p tx.send("two", Flags.new, rx.getsockname)
 p rx.recv(10)
+p tx.send("four", 0, [rx.local_address, 1][0])
+p rx.recv(10)
+p tx.send("five", 0, [rx.getsockname, 1][0])
+p rx.recv(10)
 tx.connect(rx.local_address)
 p tx.send("three", Flags.new)
+p rx.recv(10)
+p tx.send("six", 0, [nil, 1][0])
 p rx.recv(10)
 [rx, tx, nb, srv].each { |s| s.close }

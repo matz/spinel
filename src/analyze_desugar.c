@@ -6847,6 +6847,30 @@ static void cg_cand_add(CgCands *cs, const char *name, int owner, int path) {
   cd->own[cd->nown++] = owner;
 }
 
+/* The leaf of the constant that write ID assigns, in any of its forms (`X =
+   v`, `X ||= v`, the X of `X, Y = v, w`, `Mod::X = v`), and into *OWNER the
+   class whose body or path holds it; NULL where ID is no write of one. */
+static const char *cg_const_write(Compiler *c, int id, int *owner) {
+  const NodeTable *nt = c->nt;
+  int w = id;
+  switch (nt_kind(nt, id)) {
+  case NK_ConstantWriteNode: case NK_ConstantOrWriteNode: case NK_ConstantAndWriteNode:
+  case NK_ConstantOperatorWriteNode: case NK_ConstantTargetNode:
+    *owner = c->node_cbody ? c->node_cbody[id] : -1;
+    return nt_str(nt, id, "name");
+  case NK_ConstantPathWriteNode: case NK_ConstantPathOrWriteNode: case NK_ConstantPathAndWriteNode:
+  case NK_ConstantPathOperatorWriteNode:
+    w = nt_ref(nt, id, "target");
+    break;
+  case NK_ConstantPathTargetNode:
+    break;
+  default:
+    return NULL;
+  }
+  if (w < 0) return NULL;
+  *owner = elab_const_write_owner(c, w);
+  return nt_str(nt, w, "name");
+}
 static void cg_cands_collect(Compiler *c, int n0, CgCands *cs) {
   const NodeTable *nt = c->nt;
   /* A constant or class whose leaf collided carries a qualified key
@@ -6855,15 +6879,9 @@ static void cg_cands_collect(Compiler *c, int n0, CgCands *cs) {
      Mod::B`) and a path write (`Mod::X = v`) give their leaf too. */
   for (int id = 0; id < n0; id++) {
     NodeKind k = nt_kind(nt, id);
-    const char *v = NULL;
     int owner = -2;
-    if (k == NK_ConstantWriteNode || k == NK_ConstantPathWriteNode) {
-      int w = k == NK_ConstantWriteNode ? id : nt_ref(nt, id, "target");
-      v = w >= 0 ? nt_str(nt, w, "name") : NULL;
-      if (k == NK_ConstantWriteNode && c->node_cbody) owner = c->node_cbody[id];
-      else if (w >= 0) owner = elab_const_write_owner(c, w);
-    }
-    else if (nt_is_class_or_mod_kind(k)) {
+    const char *v = cg_const_write(c, id, &owner);
+    if (nt_is_class_or_mod_kind(k)) {
       int cp = nt_ref(nt, id, "constant_path");
       /* the leaf written (a qualified header keeps it beside its key) */
       const char *rn = cp >= 0 && nt_str(nt, cp, "qc_name") ? nt_str(nt, cp, "name") : NULL;
@@ -6882,12 +6900,8 @@ static void cg_cands_collect(Compiler *c, int n0, CgCands *cs) {
   /* ... and each value constant a class or module holds, by its path from
      the top ("Outer::LIMIT"), which the literal rule reads the same way */
   for (int id = 0; id < n0; id++) {
-    NodeKind k = nt_kind(nt, id);
-    if (k != NK_ConstantWriteNode && k != NK_ConstantPathWriteNode) continue;
-    int w = k == NK_ConstantWriteNode ? id : nt_ref(nt, id, "target");
-    const char *v = w >= 0 ? nt_str(nt, w, "name") : NULL;
-    int owner = k == NK_ConstantWriteNode ? (c->node_cbody ? c->node_cbody[id] : -1)
-                                          : (w >= 0 ? elab_const_write_owner(c, w) : -1);
+    int owner = -1;
+    const char *v = cg_const_write(c, id, &owner);
     const char *qn = owner >= 0 && owner < c->nclasses ? class_ruby_name(c, owner) : NULL;
     if (!v || !qn || !*qn) continue;
     char path[512];

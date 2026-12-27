@@ -1,0 +1,42 @@
+true
+true
+true
+true
+true
+true
+true
+true
+true
+false
+false
+false
+false
+false
+123
+1
+2
+3
+:deep
+:root
+"r2"
+[1]
+4
+123
+1
+2
+3
+:deep
+:root
+"r2"
+[1]
+uninitialized constant L::OWN
+uninitialized constant L::INNER
+uninitialized constant L::NOPE
+123
+:own
+123
+true
+uninitialized constant K::PORT
+"constant"
+"constant"
+"constant"

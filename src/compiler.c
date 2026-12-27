@@ -5047,26 +5047,60 @@ int comp_sg_reader_candidates(Compiler *c, int call_id, int **out) {
    inside `module Underscore::Rails` must not resolve through the nested
    entry. Walks the AST: a Class/Module/ConstantWrite of that name counts
    only when not enclosed by another class/module body. Builtins count. */
-static void const_top_level_walk(const NodeTable *nt, int node, ANameHash *out) {
+/* (the name of path CP where it names a constant of Object, `::X` or `Object::X`; NULL for another's) */
+static const char *const_top_level_path_name(const NodeTable *nt, int cp) {
+  int par = nt_ref(nt, cp, "parent");
+  if (par >= 0 && !(nt_kind(nt, par) == NK_ConstantReadNode && sp_streq(nt_str(nt, par, "name"), "Object"))) return NULL;
+  return nt_str(nt, cp, "name");
+}
+/* The constant an assignment at NODE makes in Object: any form of a bare
+   name outside every class and module (`X = 1`, `X ||= 1`, the X of `X, Y =
+   1, 2`), and `Object::X` or `::X` anywhere; NULL for none. */
+static const char *const_top_level_written(const NodeTable *nt, int node, NodeKind k, int nested) {
+  switch (k) {
+  case NK_ConstantWriteNode: case NK_ConstantOrWriteNode: case NK_ConstantAndWriteNode:
+  case NK_ConstantOperatorWriteNode: case NK_ConstantTargetNode:
+    return nested ? NULL : nt_str(nt, node, "name");
+  case NK_ConstantPathWriteNode: case NK_ConstantPathOrWriteNode: case NK_ConstantPathAndWriteNode:
+  case NK_ConstantPathOperatorWriteNode: {
+    int t = nt_ref(nt, node, "target");
+    return t >= 0 ? const_top_level_path_name(nt, t) : NULL;
+  }
+  case NK_ConstantPathTargetNode:
+    return const_top_level_path_name(nt, node);
+  default:
+    return NULL;
+  }
+}
+/* Does the program assign a constant through a path? The bodies of classes
+   and modules are walked only then. */
+static int const_path_written_any(const NodeTable *nt) {
+  static const NodeKind pk[] = { NK_ConstantPathWriteNode, NK_ConstantPathOrWriteNode, NK_ConstantPathAndWriteNode,
+                                 NK_ConstantPathOperatorWriteNode, NK_ConstantPathTargetNode };
+  for (size_t i = 0; i < sizeof pk / sizeof pk[0]; i++)
+    NT_FOREACH_KIND(nt, pk[i], id) return 1;
+  return 0;
+}
+static void const_top_level_walk(const NodeTable *nt, int node, int nested, int paths, ANameHash *out) {
   if (node < 0 || nt_kind(nt, node) == NK_NONE) return;
   NodeKind ty_k = nt_kind(nt, node);
   int is_mod = nt_is_class_or_mod_kind(ty_k);
-  if (is_mod || ty_k == NK_ConstantWriteNode) {
-    const char *nm = NULL;
-    if (is_mod) {
-      int cp = nt_ref(nt, node, "constant_path");
-      /* a qualified definition (`module A::B`) defines B under A, so only
-         an unqualified path can define the TOP-LEVEL name */
-      if (cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode)
-        nm = nt_key_name(nt, cp);
-    }
-    else nm = nt_str(nt, node, "name");
-    if (nm && !anh_has(out, nm)) anh_add(out, nm);
+  const char *nm = NULL;
+  if (is_mod) {
+    int cp = nt_ref(nt, node, "constant_path");
+    /* a qualified definition (`module A::B`) defines B under A, so only
+       an unqualified path can define the TOP-LEVEL name */
+    if (!nested && cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode) nm = nt_key_name(nt, cp);
   }
-  if (is_mod) return;   /* (what is under it is not at the top level) */
+  else nm = const_top_level_written(nt, node, ty_k, nested);
+  if (nm && !anh_has(out, nm)) anh_add(out, nm);
+  if (is_mod) {
+    if (!paths) return;   /* (what is under it is not at the top level, but for a path's) */
+    nested = 1;
+  }
   int ch;
   for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
-    const_top_level_walk(nt, ch, out);
+    const_top_level_walk(nt, ch, nested, paths, out);
 }
 /* The names the walk finds, for the tree as it is: the C generation asks
    again for the same names, and a walk of every file per question was near
@@ -5082,8 +5116,9 @@ static const ANameHash *const_top_level_names(const NodeTable *nt) {
   if (g_top_names.nt != nt || g_top_names.ver != ver || g_top_names.edits != edits ||
       g_top_names.count != nt->count) {
     anh_free(&g_top_names.names); memset(&g_top_names.names, 0, sizeof g_top_names.names);
+    int paths = const_path_written_any(nt);
     for (int r = 0; r < nt_nroots(nt); r++)   /* each file's tree */
-      const_top_level_walk(nt, nt_root(nt, r), &g_top_names.names);
+      const_top_level_walk(nt, nt_root(nt, r), 0, paths, &g_top_names.names);
     g_top_names.nt = nt; g_top_names.ver = ver; g_top_names.edits = edits; g_top_names.count = nt->count;
   }
   return &g_top_names.names;

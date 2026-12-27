@@ -10702,7 +10702,7 @@ const char *nt_sym_proc_name(const NodeTable *nt, int id) {
     const char *nm = nt_str(nt, e, "name");
     if (recv >= 0 && nt_kind(nt, recv) == NK_SymbolNode &&
         nt_ref(nt, e, "arguments") < 0 && nt_ref(nt, e, "block") < 0 &&
-        nm && is_to_proc_name(nm))
+        nm && is_to_proc_name(nm) && !nt_int(nt, e, "own_to_proc", 0))
       e = recv;
   }
   if (e < 0 || nt_kind(nt, e) != NK_SymbolNode) return NULL;

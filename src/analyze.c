@@ -10168,7 +10168,7 @@ int desugar_sym_to_proc_lambda_at(Compiler *c, LowerCtx *lc, int id) {
   if (!is_to_proc_name(nm) || recv < 0 || nt_kind(nt, recv) != NK_SymbolNode ||
       nt_ref(nt, id, "block") >= 0 || nt_ref(nt, id, "arguments") >= 0) return 0;
   const char *sym = nt_str(nt, recv, "value");
-  if (!sym || !*sym) return 0;
+  if (!sym || !*sym || nt_int(nt, id, "own_to_proc", 0)) return 0;
   sym_proc_lambda(c, id, sym, -1);
   return 1;
 }
@@ -14508,7 +14508,7 @@ int desugar_sym_to_proc_call_at(Compiler *c, LowerCtx *lc, int id) {
   int tp = nt_ref(nt, id, "receiver");
   if (tp < 0 || nt_kind(nt, tp) != NK_CallNode) return 0;
   const char *tpn = nt_str(nt, tp, "name");
-  if (!tpn || !sp_streq(tpn, "to_proc")) return 0;
+  if (!tpn || !sp_streq(tpn, "to_proc") || nt_int(nt, tp, "own_to_proc", 0)) return 0;
   if (nt_ref(nt, tp, "block") >= 0) return 0;
   int tpan = 0;
   nt_call_args(nt, tp, &tpan);
@@ -68922,6 +68922,49 @@ static void drop_define_method_block_beside_body(Compiler *c) {
     nt_node_set_ref(nt, id, "block", -1);
   }
 }
+/* Does class or module body `node` (a ClassNode or a ModuleNode) define to_proc as one of its own statements? */
+static int body_defines_to_proc(const NodeTable *nt, int node) {
+  int body = nt_ref(nt, node, "body"), n = 0;
+  const int *v = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
+  for (int i = 0; i < n; i++) {
+    NodeKind k = nt_kind(nt, v[i]);
+    if (k == NK_DefNode && nt_ref(nt, v[i], "receiver") < 0 && sp_streq(nt_str(nt, v[i], "name"), "to_proc")) return 1;
+    if (k == NK_AliasMethodNode && sp_streq(vis_arg_name(nt, nt_ref(nt, v[i], "new_name")), "to_proc")) return 1;
+  }
+  return 0;
+}
+/* Where the program's own `class Symbol` defines to_proc, a literal's conversion calls it: `m(&:sym)` ->
+   `m(&:sym.to_proc)`, and that call is the program's method, not the builtin's lambda ("own_to_proc"). Symbol's own
+   alone: one in Object or Kernel stands behind the builtin's. */
+static void desugar_own_symbol_to_proc(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int own = 0;
+  NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+    int cp = nt_ref(nt, k, "constant_path");
+    if (cp >= 0 && nt_is_const_ref_kind(nt_kind(nt, cp)) && nt_ref(nt, cp, "parent") < 0 &&
+        sp_streq(nt_str(nt, cp, "name"), "Symbol") && body_defines_to_proc(nt, k)) own = 1;
+  }
+  if (!own) return;
+  int n0 = nt->count;
+  for (int id = 0; id < n0; id++) {
+    if (nt_int(nt, id, "node_bi", 0)) continue;
+    if (nt_kind(nt, id) == NK_CallNode) {
+      if (is_to_proc_name(nt_str(nt, id, "name")) && nt_kind(nt, nt_ref(nt, id, "receiver")) == NK_SymbolNode)
+        nt_node_set_int(nt, id, "own_to_proc", 1);
+    }
+    else if (nt_kind(nt, id) == NK_BlockArgumentNode) {
+      int e = nt_paren_single(nt, nt_ref(nt, id, "expression"));
+      if (e < 0 || nt_kind(nt, e) != NK_SymbolNode) continue;
+      int tp = nt_new_node(nt, "CallNode");
+      if (tp < 0) return;
+      nt_node_set_str(nt, tp, "name", "to_proc");
+      nt_node_set_ref(nt, tp, "receiver", e);
+      nt_node_set_int(nt, tp, "own_to_proc", 1);
+      nt_node_set_int(nt, tp, "node_line", nt_int(nt, id, "node_line", 0));
+      nt_node_set_ref(nt, id, "expression", tp);
+    }
+  }
+}
 void analyze_program(Compiler *c) {
   g_join_c = c;
   drop_define_method_block_beside_body(c);
@@ -68939,6 +68982,7 @@ void analyze_program(Compiler *c) {
      the lowered block/call shapes directly while keeping spinel_parse.c
      strictly read-only on Prism. The same rows also stay registered at the
      top of an_phase_desugar_register so class_eval splices lower too. */
+  desugar_own_symbol_to_proc(c);   /* class Symbol; def to_proc: m(&:sym) -> m(&:sym.to_proc), the program's */
   lower_row_once(c, LW_DEFINE_METHOD_ZSUPER);
   lower_row_once(c, LW_SYM_PROC_BLOCK);
   lower_row_once(c, LW_FWD_SUPER_TO_REST);

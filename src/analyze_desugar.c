@@ -56719,6 +56719,109 @@ static int kmx_opening(NodeTable *nt, int st, NodeKind kind, const char *name, c
   nt_node_set_ref(nt, o, "body", b);
   return o;
 }
+/* `module Kernel; def m; prepend N; rescue; end`: the steps that read a Kernel body take its defs and its mixin words as
+   statements of the body, not of a begin there. The statements at the head of a begin that raise nothing are no more
+   under its rescue than ahead of it, so they go there; a begin with none left is what its else and its ensure hold. */
+static int kbf_module_const(const NodeTable *nt, int v) {
+  const char *nm = nt_kind(nt, v) == NK_ConstantReadNode ? nt_str(nt, v, "name") : NULL;
+  if (nm) NT_FOREACH_KIND(nt, NK_ModuleNode, m) {
+    int cp = nt_ref(nt, m, "constant_path");
+    if (nt_kind(nt, cp) == NK_ConstantReadNode && sp_streq(nt_str(nt, cp, "name"), nm)) return 1;
+  }
+  return 0;
+}
+/* Does statement st of a Kernel body surely raise nothing? `hooks`: the program defines a hook a mixin word calls */
+static int kbf_quiet(const NodeTable *nt, int st, int hooks) {
+  int ac = 0; const int *av;
+  if (nt_kind(nt, st) == NK_DefNode) return nt_ref(nt, st, "receiver") < 0;
+  if (kr_is_visibility_marker(nt, st) || kr_worded_def(nt, st) >= 0) return 1;
+  if (hooks || !kmx_word(nt, st, 0)) return 0;
+  av = nt_call_args(nt, st, &ac);
+  for (int i = 0; i < ac; i++) if (!kbf_module_const(nt, av[i])) return 0;
+  return ac > 0;
+}
+static int kbf_push(int **out, int *n, int *cap, int v) {
+  if (*n == *cap) *out = sp_xrealloc(*out, sizeof(int) * (size_t)(*cap = *cap ? *cap * 2 : 16));
+  (*out)[(*n)++] = v;
+  return 1;
+}
+/* The statement (or the whole body) id written into out, what surely raises nothing ahead of the begin it stood in; 1
+   where that changed anything */
+static int kbf_split(NodeTable *nt, int id, int hooks, int **out, int *n, int *cap) {
+  NodeKind k = nt_kind(nt, id);
+  int bn = 0, i = 0, el, en, body = k == NK_BeginNode ? nt_ref(nt, id, "statements") : -1;
+  if (k == NK_RescueModifierNode && kbf_quiet(nt, nt_ref(nt, id, "expression"), hooks)) return kbf_push(out, n, cap, nt_ref(nt, id, "expression"));
+  const int *b0 = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+  while (i < bn && kbf_quiet(nt, b0[i], hooks)) i++;
+  if (!i) { kbf_push(out, n, cap, id); return 0; }
+  int *rest = sp_xmalloc(sizeof(int) * (size_t)bn);
+  memcpy(rest, b0, sizeof(int) * (size_t)bn);
+  for (int j = 0; j < i; j++) kbf_push(out, n, cap, rest[j]);
+  if (i < bn) {
+    nt_node_set_arr(nt, body, "body", rest + i, bn - i);
+    kbf_push(out, n, cap, id);
+  }
+  else if ((el = nt_ref(nt, id, "else_clause")) >= 0 || nt_ref(nt, id, "ensure_clause") >= 0) {
+    /* (the else runs under the ensure still) */
+    en = nt_ref(nt, id, "ensure_clause");
+    int left = nt_ref(nt, el >= 0 ? el : en, "statements");
+    if (el >= 0 && en >= 0) {
+      nt_node_set_ref(nt, id, "statements", left >= 0 ? left : ast_stmts(nt, NULL, 0));
+      nt_node_set_ref(nt, id, "rescue_clause", -1);
+      nt_node_set_ref(nt, id, "else_clause", -1);
+      kbf_push(out, n, cap, id);
+    }
+    else {
+      int ln = 0; const int *lv = left >= 0 ? nt_arr(nt, left, "body", &ln) : NULL;
+      for (int j = 0; j < ln; j++) kbf_push(out, n, cap, lv[j]);
+    }
+  }
+  free(rest);
+  return 1;
+}
+int desugar_kernel_body_frames(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  static const char *const hk[] = { "included", "prepended", "append_features", "prepend_features", "include", "prepend", "method_added", "const_missing", NULL };
+  int hooks = 0, changed = 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) hooks |= str_in(nt_str(nt, d, "name"), hk);
+  NT_FOREACH_KIND(nt, NK_ModuleNode, m) {
+    int cp = nt_ref(nt, m, "constant_path"), b = nt_ref(nt, m, "body"), bn = 1, n = 0, cap = 0, ch = 0, *out = NULL;
+    if (b < 0 || nt_kind(nt, cp) != NK_ConstantReadNode || !sp_streq(nt_str(nt, cp, "name"), "Kernel")) continue;
+    int list = nt_kind(nt, b) == NK_StatementsNode;
+    const int *b0 = list ? nt_arr(nt, b, "body", &bn) : &b;
+    int *bs = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
+    memcpy(bs, b0, sizeof(int) * (size_t)bn);
+    for (int i = 0; i < bn; i++) ch |= kbf_split(nt, bs[i], hooks, &out, &n, &cap);
+    if (ch) {
+      if (!list) { b = fwd_new_node_like(nt, m, "StatementsNode"); nt_node_set_ref(nt, m, "body", b); }
+      nt_node_set_arr(nt, b, "body", out, n);
+      changed = 1;
+    }
+    free(bs); free(out);
+  }
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+/* Does the subtree at n, in a Kernel body, hold a mixin word whose self is Kernel? */
+static int kmx_has_inner(const NodeTable *nt, int n) {
+  int ch;
+  if (kmx_word(nt, n, 0)) return 1;
+  if (nt_is_scope_owner_kind(nt_kind(nt, n))) return 0;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (kmx_has_inner(nt, ch)) return 1;
+  return 0;
+}
+/* The prepends below n, in a Kernel body but no statement of it, of a method Kernel has: each raises where it runs */
+static int kmx_refuse_inner(NodeTable *nt, int n, int top) {
+  int ch, done = 0;
+  if (!top && nt_is_scope_owner_kind(nt_kind(nt, n))) return 0;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) done |= kmx_refuse_inner(nt, ch, 0);
+  if (!kmx_word(nt, n, 0) || nt_name_is(nt, n, SYM_INCLUDE) || nt_int(nt, n, "kmx_done", 0) || !kmx_prepended_defs(nt, n, 0, NULL)) return done;
+  int ea[2] = { ast_const_read(nt, "NotImplementedError"), ast_str(nt, "Module#prepend is not supported") };
+  nt_node_set_ref(nt, n, "receiver", ast_const_read(nt, "Kernel"));
+  nt_node_set_str(nt, n, "name", "raise");
+  nt_node_set_ref(nt, n, "arguments", ast_args(nt, ea, 2));
+  return 1;
+}
 int desugar_kernel_mixins(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int any = 0, changed = 0, listed = 0;
@@ -56727,7 +56830,8 @@ int desugar_kernel_mixins(Compiler *c) {
   NT_FOREACH_KIND(nt, NK_ModuleNode, m) {
     int cp = nt_ref(nt, m, "constant_path"), b = nt_ref(nt, m, "body"), bn = 0;
     const int *bs = b >= 0 && nt_kind(nt, b) == NK_StatementsNode && sp_streq(nt_str(nt, cp, "name"), "Kernel") ? nt_arr(nt, b, "body", &bn) : NULL;
-    for (int j = 0; j < bn && !any; j++) any = kmx_word(nt, bs[j], 0);
+    for (int j = 0; j < bn && !any; j++) any = kmx_word(nt, bs[j], 0) || kmx_has_inner(nt, bs[j]);
+    if (b >= 0 && !bs && sp_streq(nt_str(nt, cp, "name"), "Kernel")) any |= kmx_has_inner(nt, b);
   }
   if (!any) return 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) listed |= sp_streq(nt_str(nt, id, "name"), "ancestors") || sp_streq(nt_str(nt, id, "name"), "included_modules") || sp_streq(nt_str(nt, id, "name"), "include?");
@@ -56788,16 +56892,8 @@ int desugar_kernel_mixins(Compiler *c) {
   /* (a prepend left as it is, of a method Kernel has, would be passed over in silence: it raises
      NotImplementedError where it runs, as `Kernel.prepend N` does) */
   NT_FOREACH_KIND(nt, NK_ModuleNode, m) {
-    int cp = nt_ref(nt, m, "constant_path"), b = nt_ref(nt, m, "body"), bn = 0;
-    const int *bs = b >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode && sp_streq(nt_str(nt, cp, "name"), "Kernel") ? nt_arr(nt, b, "body", &bn) : NULL;
-    for (int j = 0; j < bn; j++)
-      if (kmx_word(nt, bs[j], 0) && !nt_name_is(nt, bs[j], SYM_INCLUDE) && !nt_int(nt, bs[j], "kmx_done", 0) && kmx_prepended_defs(nt, bs[j], 0, NULL)) {
-        int ea[2] = { ast_const_read(nt, "NotImplementedError"), ast_str(nt, "Module#prepend is not supported") };
-        nt_node_set_ref(nt, bs[j], "receiver", ast_const_read(nt, "Kernel"));
-        nt_node_set_str(nt, bs[j], "name", "raise");
-        nt_node_set_ref(nt, bs[j], "arguments", ast_args(nt, ea, 2));
-        changed = 1;
-      }
+    int cp = nt_ref(nt, m, "constant_path"), b = nt_ref(nt, m, "body");
+    if (b >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode && sp_streq(nt_str(nt, cp, "name"), "Kernel")) changed |= kmx_refuse_inner(nt, b, 1);
   }
   if (changed) comp_grow_node_arrays(c);
   return changed;

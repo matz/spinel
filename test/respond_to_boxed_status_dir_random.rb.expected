@@ -1,0 +1,18 @@
+Process::Status: termsig exitstatus success? signaled? pid to_i
+Random: rand bytes seed random_number
+Dir: children each_child path read close
+Encoding: name names dummy? ascii_compatible?
+Object: fetch key? keys delete store
+Integer: to_i
+String: to_i bytes delete upcase
+NilClass: to_i
+3
+7
+"x"
+143
+true
+false
+true
+true
+true
+false

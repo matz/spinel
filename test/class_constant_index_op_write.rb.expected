@@ -1,0 +1,15 @@
+undefined method '[]' for class Plain
+undefined method '[]' for class Plain
+undefined method '[]' for class Plain
+undefined method '[]' for module Space
+undefined method '[]=' for class Getter
+1
+undefined method '[]=' for class Empty
+undefined method '[]' for class Setter
+[1, 4]
+undefined method '[]=' for class Row
+undefined method '[]=' for class Row
+[:own, 1, 2]
+[:own, 1, 3]
+#<struct Row a=4>
+#<struct Own a=5>

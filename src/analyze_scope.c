@@ -15618,10 +15618,16 @@ static int class_extends_module(Compiler *c, int ci, int mod_id) {
    module's ancestors list them: `prepend A, B` puts A before B, and a later
    `prepend C` goes in front of both; so does the `class Module` reopening,
    a class whose prepends go in front of its copies on every class and
-   module (register_extends). At most `max`; returns the count. */
+   module (register_extends). One that prepends modules itself comes behind
+   those. At most `max`; returns the count. */
+static int module_prepend_list_from(Compiler *c, int mod_id, int *out, int n, int max, int depth);
 static int module_prepend_list(Compiler *c, int mod_id, int *out, int max) {
-  if (mod_id < 0 || (!comp_class_is_module(c, &c->classes[mod_id]) && mod_id != module_reopen_class(c))) return 0;
-  int n = 0, nmx = 0, nb = 0;
+  return module_prepend_list_from(c, mod_id, out, 0, max, 0);
+}
+/* (put in front of the n in out already; the new count) */
+static int module_prepend_list_from(Compiler *c, int mod_id, int *out, int n, int max, int depth) {
+  if (mod_id < 0 || (!comp_class_is_module(c, &c->classes[mod_id]) && mod_id != module_reopen_class(c))) return n;
+  int nmx = 0, nb = 0;
   const LrMixin *mx = elab_class_mixins(c, mod_id, &nmx);
   const LrOpen *ob = nmx ? elab_class_bodies(c, mod_id, &nb) : NULL;
   /* the record has a call's arguments the last first: each goes in front */
@@ -15630,10 +15636,12 @@ static int module_prepend_list(Compiler *c, int mod_id, int *out, int max) {
     for (int b = 0; b < nb && !in && mx[i].kind == LR_PREPEND && mx[i].applied; b++) in = mx[i].open == ob[b].node;
     if (!in && mx[i].kind == LR_PREPEND && mx[i].applied && nt_int(c->nt, mx[i].node, "mixin_by_record", 0)) in = 1;
     int pm = in ? elab_mixin_module(c, &mx[i]) : -1;
+    for (int j = 0; j < n && pm >= 0; j++) if (out[j] == pm) pm = -1;   /* (on the chain already: it stays there) */
     if (pm < 0 || pm == mod_id) continue;
     memmove(out + 1, out, sizeof(int) * (size_t)n);
     out[0] = pm;
     n++;
+    if (depth < max) n = module_prepend_list_from(c, pm, out, n, max, depth + 1);
   }
   return n;
 }

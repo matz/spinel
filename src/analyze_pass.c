@@ -20467,7 +20467,13 @@ static int widen_block_param_hash_args(Compiler *c, Scope *sc, const char *nm, T
 static int wbls_take(Compiler *c, Scope *sc, const char *nm, int val, TyKind elem, int depth,
                      int *wl, int *nl, int *all) {
   const NodeTable *nt = c->nt;
-  int ch = widen_boxed_array_sources(c, val, elem, depth + 1);
+  /* (another name of the same value, `b = a`, goes no deeper: the walk stops where it comes back to a local it is
+     following. Up to 64 of them at a time, for the C stack's sake: a chain is as long as the program makes it) */
+  static int names;
+  int name = names < 64 && depth > 0 && nt_kind(nt, nt_paren_single(nt, val)) == NK_LocalVariableReadNode;
+  names += name;
+  int ch = widen_boxed_array_sources(c, val, elem, name ? depth : depth + 1);
+  names -= name;
   int got = *all ? value_leaves(c, val, wl, *nl, 32) : -1;
   if (got < 0) { *all = 0; return ch; }
   for (int i = *nl; i < got; i++)

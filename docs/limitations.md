@@ -2189,6 +2189,9 @@ is what makes it usable as a memoization guard for falsy values
 (`return @x if defined?(@x)`). `instance_variables`,
 `instance_variable_defined?`, the default `inspect` and `Marshal.dump` read
 the same state, and `remove_instance_variable` clears it.
+The reflection methods answer for main's instance variables as well, called
+with no receiver or on `self`, at the top level or in a `def` there:
+`instance_variables` lists them in the order they were assigned.
 
 Spinel's instance variables are C struct fields, pre-filled with their type's
 nil representation. A field `initialize` always assigns before anything can

@@ -60531,10 +60531,14 @@ static void desugar_ivar_reflection_self_recv(Compiler *c) {
     if (!nm || (!sp_streq(nm, "instance_variable_get") &&
                 !sp_streq(nm, "instance_variable_set") &&
                 !sp_streq(nm, "instance_variable_defined?") &&
+                !sp_streq(nm, "instance_variables") &&
                 !sp_streq(nm, "remove_instance_variable"))) continue;
     Scope *s = comp_scope_of(c, id);
-    if (!s || s->class_id < 0 || s->class_id >= c->nclasses) continue;
-    if (s->is_cmethod) {   /* (rewritten below, once the parents are read) */
+    /* (the top level, or a def there: self is main or whatever the def is called on. A def of the program's of the
+       name may be private, which an explicit self would not reach) */
+    int top = s && s->class_id < 0 && !an_user_defines_method(c, nm);
+    if (!top && (!s || s->class_id < 0 || s->class_id >= c->nclasses || sp_streq(nm, "instance_variables"))) continue;
+    if (!top && s->is_cmethod) {   /* (rewritten below, once the parents are read) */
       if (ncm == ccap) { ccap = ccap ? ccap * 2 : 8; cms = sp_xrealloc(cms, (size_t)ccap * sizeof(int)); }
       cms[ncm++] = id;
       continue;

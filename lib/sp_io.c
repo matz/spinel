@@ -5966,14 +5966,15 @@ static int sp_cmsg_ifname(char *out, size_t cap, unsigned ifindex) {
   return if_indextoname(ifindex, name) ? snprintf(out, cap, " %s", name) : snprintf(out, cap, " ifindex:%d", (int)ifindex);
 }
 #endif
-/* a timestamp's seconds and nanoseconds, 0 for data that is none */
+/* a timestamp's seconds, and its fraction in *ts's tv_nsec as the message has it: microseconds with *micro set,
+   else nanoseconds, neither checked for its range; 0 for data that is none */
 static int sp_cmsg_time(sp_int level, sp_int type, const char *d, size_t n, struct timespec *ts, int *micro) {
   if (level != SOL_SOCKET) return 0;
 #ifdef SCM_TIMESTAMP
   if (type == SCM_TIMESTAMP && n == sizeof(struct timeval)) {
     struct timeval tv;
     memcpy(&tv, d, sizeof tv);
-    ts->tv_sec = tv.tv_sec; ts->tv_nsec = (long)tv.tv_usec * 1000;
+    ts->tv_sec = tv.tv_sec; ts->tv_nsec = (long)tv.tv_usec;
     *micro = 1;
     return 1;
   }
@@ -6011,7 +6012,7 @@ static const char *sp_cmsg_inspect(int family, int level, int type, const char *
     time_t sec = ts.tv_sec;
     if (localtime_r(&sec, &tm)) {
       strftime(t, sizeof t, "%Y-%m-%d %H:%M:%S", &tm);
-      return micro ? sp_sprintf("%s %s.%06ld", h, t, (long)ts.tv_nsec / 1000) : sp_sprintf("%s %s.%09ld", h, t, (long)ts.tv_nsec);
+      return micro ? sp_sprintf("%s %s.%06ld", h, t, (long)ts.tv_nsec) : sp_sprintf("%s %s.%09ld", h, t, (long)ts.tv_nsec);
     }
   }
   if (sp_cmsg_is_rights(level, type) && n && n % sizeof(int) == 0) {
@@ -6138,10 +6139,17 @@ sp_RbVal sp_sock_cmsg(sp_RbVal q) {
     int micro;
     if (!sp_cmsg_time(v[0].v.i, v[1].v.i, d, (size_t)sp_str_byte_len(d), &ts, &micro))
       sp_raise_cls("TypeError", "timestamp ancillary data expected");
+    /* (whole seconds out of the microseconds first: a payload may hold any 64 bits, and the product overflows) */
+    long long sec = ts.tv_sec, frac = ts.tv_nsec;
+    if (micro) {
+      long long whole = frac / 1000000;
+      frac = frac % 1000000 * 1000;
+      if (__builtin_add_overflow(sec, whole, &sec)) sp_raise_cls("RangeError", "timestamp out of range");
+    }
     sp_PolyArray *r = sp_PolyArray_new();
     SP_GC_ROOT(r);
-    sp_PolyArray_push(r, sp_box_int((sp_int)ts.tv_sec));
-    sp_PolyArray_push(r, sp_box_int((sp_int)ts.tv_nsec));
+    sp_PolyArray_push(r, sp_box_int((sp_int)sec));
+    sp_PolyArray_push(r, sp_box_int((sp_int)frac));
     return sp_box_poly_array(r);
   }
   else if (strcmp(op, "ip") == 0) {
@@ -7104,11 +7112,14 @@ static sp_PolyArray *sp_sock_rights_ios(void *ctl, size_t ctllen, int peek) {
       struct stat st;
       memcpy(&fd, d, sizeof fd);
       if (bad) { close(fd); continue; }
-      sp_File *io = NULL;
-      if (fstat(fd, &st) == 0)
-        io = S_ISSOCK(st.st_mode) ? sp_io_fdopen_sock_try(fd, SPL("socket"), 1)
-                                  : sp_io_fdopen_try(fd, sp_io_fd_mode(fd), 1);
-      if (!io) { bad = 1; continue; }
+      int ok = fstat(fd, &st) == 0;
+#ifndef MSG_CMSG_CLOEXEC   /* (else recvmsg(2) set it: sp_net_recvmsg_now) */
+      ok = ok && fcntl(fd, F_SETFD, FD_CLOEXEC) == 0;
+#endif
+      if (!ok) { close(fd); bad = 1; continue; }
+      sp_File *io = S_ISSOCK(st.st_mode) ? sp_io_fdopen_sock_try(fd, SPL("socket"), 1)
+                                         : sp_io_fdopen_try(fd, sp_io_fd_mode(fd), 1);
+      if (!io) { bad = 1; continue; }   /* (each closes the descriptor it cannot wrap) */
       SP_GC_ROOT(io);
       sp_PolyArray_push(out, sp_box_obj(io, SP_BUILTIN_IO));
     }

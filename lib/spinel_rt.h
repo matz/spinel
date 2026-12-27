@@ -7,7 +7,6 @@
    the first system header. Must precede <stdio.h>. */
 #include "sp_types.h"
 #include "sp_builtin_classes.h"
-#include "sp_kernel_private.h"
 #ifdef SP_CEXT
 #include "sp_cext.h"
 #endif
@@ -3055,7 +3054,7 @@ static sp_user_coerce_fn sp_user_coerce_hook = NULL;
 extern sp_user_coerce_fn sp_user_coerce_hook_lib;
 #endif
 static sp_bool sp_poly_numeric_p(sp_RbVal v);  /* fwd: the coerce guard below is numeric-only */
-SP_COLD static const char *sp_nomethod_msg(const char *m, sp_RbVal v);  /* fwd: spells nil/true/false as themselves */
+SP_COLD const char *sp_nomethod_msg(const char *m, sp_RbVal v);  /* fwd: spells nil/true/false as themselves */
 /* The numeric tower: the kinds an arithmetic arm below may convert. NOT
    sp_poly_numeric_p, which guards the coerce protocol and has to stay
    int/float/bigint. */
@@ -5647,54 +5646,23 @@ SP_NORETURN SP_COLD SP_NOINLINE static SP_UNUSED void sp_poly_plain_obj_raise(co
   sp_raise_nomethod(sp_nomethod_msg_args(m, v, n, args));
   abort();
 }
-/* CRuby-shaped NoMethodError text for an unresolved call on a runtime value:
-   nil/true/false read as themselves, a class or module as "class <Name>" or
-   "module <Name>", anything else as "an instance of <Class>". Only builds the
-   message -- the caller keeps the recognizable sp_raise_nomethod(...) form
-   the coercion paths key on. */
-/* The methods Kernel defines private (sp_kernel_private.h): sent to an explicit
-   receiver that does not define them itself they are "private method
-   'select' called for ...", not "undefined method". */
-static SP_O0_INLINE int sp_nomethod_kernel_private(const char *m) {
-#define X(n) if (!strcmp(m, n)) return 1;
-  SP_KERNEL_PRIVATE(X)
-#undef X
-  return 0;
-}
+/* CRuby-shaped NoMethodError text for an unresolved call on a runtime value
+   (sp_nomethod_msg, declared above): nil/true/false read as themselves, a class
+   or module as "class <Name>" or "module <Name>", anything else as "an instance
+   of <Class>". It only builds the message -- the caller keeps the recognizable
+   sp_raise_nomethod(...) form the coercion paths key on. sp_nomethod_recv_desc
+   is the receiver's part of that text, and sp_raise_private_call the
+   NoMethodError of a call that a `private :m` word of the program closed, on
+   receiver v with arguments a. sp_nomethod_kernel_private answers whether m is
+   one of the methods Kernel defines private (sp_kernel_private.h). These are in
+   lib/sp_poly_cold.c. */
 const char *sp_nomethod_instance_desc(sp_RbVal v);
 const char *sp_nomethod_class_text(sp_RbVal v);
 const char *sp_nomethod_own_name_msg(const char *head, sp_RbVal v);
 const char *sp_stage_recv_args_own_name(const char *head, sp_RbVal cls, sp_RbVal recv, sp_int n, sp_RbVal *args);
-/* How a NoMethodError's text names its receiver v: nil, true, false, main,
-   "class X" / "module X", or "an instance of X". A class is named by what its
-   own class method name answers, as CRuby asks it (sp_nomethod_class_text). */
-SP_COLD static const char *sp_nomethod_recv_desc(sp_RbVal v) {
-  return (v.tag == SP_TAG_NIL) ? "nil"
-       : (v.tag == SP_TAG_BOOL) ? (v.v.i ? "true" : "false")
-       : (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJECT && v.v.p && v.v.p == sp_main_obj) ? "main"
-       : (v.tag == SP_TAG_CLASS)
-         ? sp_str_concat(strcmp(sp_poly_class_name(v), "Module") ? SPL("class ") : SPL("module "),
-                         sp_nomethod_class_text(v))
-       : sp_nomethod_instance_desc(v);
-}
-SP_COLD static const char *sp_nomethod_msg(const char *m, sp_RbVal v) {
-  sp_exc_stage_recv(v);
-  /* NoMethodError#args: a helper's call with no argument list of its own staged raises with the empty list, as
-     CRuby's failed call does (sp_nomethod_msg_args stages the call's arguments ahead of this) */
-  if (!(sp_pending_exc_flags & 2)) sp_exc_stage_key(sp_box_poly_array(sp_PolyArray_new()));
-  const char *d = sp_nomethod_recv_desc(v);
-  /* (a BasicObject has no Kernel: its names are undefined there) */
-  int basic = v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_BASIC_OBJECT;
-  if (!basic && sp_nomethod_kernel_private(m)) return sp_sprintf("private method '%s' called for %s", m, d);
-  return sp_sprintf("undefined method '%s' for %s", m, d);
-}
-/* The NoMethodError of a call of method m that a `private :m` word of the program closed, on receiver v with arguments a */
-SP_NORETURN SP_COLD static void sp_raise_private_call(const char *m, sp_RbVal v, sp_PolyArray *a) {
-  sp_exc_stage_recv(v);
-  if (a) { sp_pending_exc_key = sp_box_poly_array(a); sp_pending_exc_flags |= 2; }
-  sp_raise_nomethod(sp_sprintf("private method '%s' called for %s", m, sp_nomethod_recv_desc(v)));
-  abort();
-}
+int sp_nomethod_kernel_private(const char *m);
+SP_COLD const char *sp_nomethod_recv_desc(sp_RbVal v);
+SP_NORETURN SP_COLD void sp_raise_private_call(const char *m, sp_RbVal v, sp_PolyArray *a);
 SP_NORETURN void sp_raise_singleton_alias_absent(sp_int cls, const char *name, const char *owner);
 /* The NameError of `recv.method(:m)` where the receiver has no such method:
    CRuby names the receiver's class ("undefined method 'm' for class
@@ -9852,6 +9820,9 @@ sp_String *sp_io_pread_buffer(sp_File *f, sp_int length, sp_int offset,
    returned by #to_str. EOF clears it and would-block leaves it alone. */
 sp_String *sp_io_read_nonblock_buffer(sp_File *f, sp_int n, sp_RbVal buffer,
                                              const sp_RbVal *exception, sp_bool *eof);
+/* ioctl(2) with an Integer, or with a String that the call reads and writes */
+sp_int sp_File_ioctl(sp_File *f, sp_RbVal request, sp_RbVal arg);
+sp_int sp_File_ioctl_args(sp_File *f, sp_PolyArray *a);
 /* recvfrom_nonblock(*a, exception: exc) of a Socket or a UDPSocket */
 sp_RbVal sp_sock_recvfrom_nb_args(sp_File *f, sp_PolyArray *a, sp_RbVal exc, sp_bool *wait);
 /* recvmsg(*a, scm_rights: rights), sendmsg(*a) and their _nonblock forms */
@@ -12545,21 +12516,7 @@ static SP_INLINE void *sp_errinfo(void) {
   return h && strcmp(((sp_Exception *)h)->cls_name, "FiberKillSignal") == 0 ? NULL : h;
 }
 extern void *sp_at_exit_errinfo;        /* lib/sp_exc.c */
-/* Push a handled exception. sp_rescue_sp grows with recursion *through* rescue
-   bodies (the handler stays pushed across the recursive call it makes, unlike a
-   begin frame which is popped first), so a fixed SP_EXC_STACK_MAX can be reached;
-   fail loudly rather than write past sp_exc_handling.
-   An exception an at_exit hook handles takes the place of the one the hook
-   started with: `$!` is nil once that rescue is done, until the next hook, as
-   in CRuby, whose rescue clears the errinfo a hook started with. */
-static SP_O0_INLINE void sp_rescue_push(void *e) {
-  if (sp_rescue_sp >= SP_EXC_STACK_MAX) {
-    fprintf(stderr, "rescue nesting too deep (> %d)\n", SP_EXC_STACK_MAX);
-    exit(1);
-  }
-  if (sp_at_exit_inherited) { sp_at_exit_inherited = 0; sp_exc_handling[0] = NULL; }
-  sp_exc_handling[sp_rescue_sp++] = e;
-}
+void sp_rescue_push(void *e);   /* lib/sp_exc.c */
 #if defined(SP_CEXT) && !defined(SPINEL_EXT_HOST)
 int sp_cext_handled_push(void *e) {
   int mark = sp_rescue_sp; sp_rescue_push(e); return mark;
@@ -14226,9 +14183,9 @@ sp_PolyArray *sp_enum_items_from(sp_RbVal v);
    Its receiver remains the source shown by Enumerator#inspect. */
 sp_Enumerator *sp_Enumerator_new_from_items(sp_PolyArray *items);
 sp_Enumerator *sp_enum_with_src(sp_Enumerator *e, sp_RbVal src, const char *meth);
-/* ...a gsub or gsub! Enumerator, holding its pattern too: its each with a
-   block runs the substitution on src (sp_enum_gsub_each) */
-sp_Enumerator *sp_enum_with_gsub(sp_Enumerator *e, sp_RbVal src, sp_RbVal pat, const char *meth);
+/* The Enumerator of a blockless gsub or gsub! (name) on src: a walk of it is
+   the substitution, each match replaced by what the walk answers for it */
+sp_Enumerator *sp_enum_gsub_new(sp_RbVal src, sp_RbVal pat, const char *name);
 sp_Enumerator *sp_poly_bsearch_enum(sp_RbVal v);
 sp_Enumerator *sp_range_bsearch_enum(sp_RbVal rng);
 /* The items each_with_index walks on a boxed receiver: an Array's elements,
@@ -14748,7 +14705,6 @@ int sp_poly_no_pattern(sp_RbVal pat);
 const char *sp_str_byte_needle(const char *s, sp_int pos, int reverse, sp_RbVal needle);
 extern int sp_array_own_to_int;
 sp_Enumerator *sp_enum_bad_gsub(sp_RbVal src, sp_RbVal pat, const char *meth);
-sp_Enumerator *sp_enum_gsub_boxed(sp_RbVal src, const char *s, sp_RbVal pat);
 /* Enumerator#with_index block form returns whatever the enumerator's each
    returns with that block: for an `each`/`each_with_index` enumerator that is
    the source receiver itself. A stored collector enumerator (blockless map/
@@ -14994,6 +14950,9 @@ sp_Enumerator *sp_Enumerator_new_indices(sp_RbVal arr);
    the other callers of sp_poly_to_a_arr (a `for` loop, `deconstruct`, the
    Enumerable names) keep a Time's NoMethodError, as CRuby raises. */
 sp_PolyArray *sp_poly_to_a_call(sp_RbVal v);
+/* The members a min or max with a block compares: an open Range is refused by its open end, as CRuby's range_min and
+   range_max refuse it, before any member is read. */
+sp_PolyArray *sp_poly_minmax_to_a(sp_RbVal v, const char *m);
 /* The to_a the compiler routes an Enumerable call through (made_to_a,
    `v.count` over a slot that may hold an Enumerator): a value that is no
    object (nil, a number, true, false, a Symbol) has no such method, and

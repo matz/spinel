@@ -946,6 +946,66 @@ def section_select(checks, root, _prefix, _sources)
              st.success? && err.lines.last == alone && File.size(File.join(dir, "big")) * 4 < File.size(File.join(dir, "plug")), err]
   out, err, st = run(File.join(dir, "big"), dir: dir)
   checks << ["select: the binary of that program gives the output of CRuby", st.success? && out == want_big && err.empty?, out + err]
+  # bin/mixin.rb: an include and a prepend in a method body, of the
+  # modules that the caller gives
+  want_mixin, = Open3.capture2("ruby", "bin/mixin.rb", chdir: dir)
+  _, err, st = run(XPIN, "compile", "--select", "bin/mixin.rb", "-o", "mixin", dir: dir)
+  seen = " (the compiled part does not see the module or its methods)\n"
+  head = "xpin: bin/mixin.rb:8: the interpreter runs the include#{seen}" \
+         "xpin: bin/mixin.rb:12: the interpreter runs the prepend#{seen}" \
+         "xpin: bin/mixin.rb:27: the interpreter runs the load\nxpin: built mixin with the interpreter for those 3 places in "
+  checks << ["select: a program with an include and a prepend of a module of the run", st.success? && err.start_with?(head), err]
+  out, err, st = run(File.join(dir, "mixin"), dir: dir)
+  checks << ["select: the interpreter runs the include and the prepend, with the output of CRuby",
+             st.success? && out == want_mixin && err.empty?, out + err]
+  out, err, st = Open3.capture3(ENV_OF_RUN.merge("SPINEL_GC_STRESS" => "2", "SPINEL_GC_VERIFY" => "1"),
+                                File.join(dir, "mixin"), chdir: dir)
+  checks << ["select: the binary with the include gives that output with the stress of the collector",
+             st.success? && out == want_mixin && err.empty?, out + err]
+  # An include or a prepend that the rule leaves: the compiled part
+  # would not see the module, so the interpreter runs all of the program.
+  kit = "module Kit\n  def kit = 1\nend\n"
+  left = {
+    "a constant as the module" =>
+      ["class Left\n  def self.mix\n    include(Comparable)\n  end\n  mix\nend\n",
+       "bin/left.rb:3: an include of a module that the call names"],
+    "a method of the top level around it" =>
+      ["#{kit}def mix(mod)\n  include(mod)\nend\nmix(Kit)\n",
+       "bin/left.rb:5: an include in a method of the top level"],
+    "no other place for the interpreter" =>
+      ["#{kit}class Left\n  def self.mix(mod)\n    prepend(mod)\n  end\n  mix(Kit)\nend\n",
+       "bin/left.rb:6: the prepend has no load and no autoload for the interpreter beside it, " \
+       "and the compiled part does not see the module"],
+    "a define_method and no load beside it" =>
+      ["#{kit}class Left\n  def self.mix(mod)\n    include(mod)\n  end\n  def self.set(name, value)\n" \
+       "    define_method(name) { value }\n  end\n  set(\"co\" + \"lor\", 1)\n  mix(Kit)\nend\n",
+       "bin/left.rb:6: the include has no load and no autoload for the interpreter beside it, " \
+       "and the compiled part does not see the module"]
+  }
+  left.each do |title, (text, reason)|
+    at = project(root, "select", "bin/left.rb" => text)
+    out, err, st = run(XPIN, "compile", "--select", "--dry-run", "bin/left.rb", dir: at)
+    checks << ["select: the rule leaves an include or a prepend with #{title}",
+               st.success? && out.lines.last == "xpin: the interpreter runs all of the program: #{reason}\n", out + err]
+  end
+  # bin/memo.rb: the file that the interpreter runs sets instance
+  # variables that the compiled class does not name, on a compiled object
+  want_memo, = Open3.capture2("ruby", "bin/memo.rb", chdir: dir)
+  _, err, st = run(XPIN, "compile", "--select", "bin/memo.rb", "-o", "memo", dir: dir)
+  head = "xpin: bin/memo.rb:19: the interpreter runs the load\nxpin: built memo with the interpreter for that place in "
+  checks << ["select: a program whose loaded file sets instance variables of a compiled object",
+             st.success? && err.start_with?(head), err]
+  out, err, st = run(File.join(dir, "memo"), dir: dir)
+  checks << ["select: the interpreter keeps an instance variable with no field, with the output of CRuby",
+             st.success? && out == want_memo && err.empty?, out + err]
+  out, err, st = Open3.capture3(ENV_OF_RUN.merge("SPINEL_GC_STRESS" => "2", "SPINEL_GC_VERIFY" => "1"),
+                                File.join(dir, "memo"), chdir: dir)
+  checks << ["select: the binary with those variables gives that output with the stress of the collector",
+             st.success? && out == want_memo && err.empty?, out + err]
+  out, err, st = run(File.join(dir, "memo"), "memo_field", dir: dir)
+  checks << ["select: a write of a variable that the compiled class names raises NotImplementedError",
+             st.success? && out == "200\nthe interpreter does not write @status of a native Request\n200\n" && err.empty?,
+             out + err]
   # bin/names.rb: the file that the interpreter runs reads constants of
   # the program and calls methods of its top level
   want_names, = Open3.capture2("ruby", "bin/names.rb", chdir: dir)

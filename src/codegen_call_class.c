@@ -9199,11 +9199,17 @@ static int refl_md_kernel_rows(Compiler *c, int k, const ReflNames *asked, Buf *
    functions. Both are Kernel's own methods, with inherit or without. Only
    the names the callers ask (asked; NULL where one asks by a value). The
    count of rows. */
+/* cplan_table_vis_cells, of the class cls's chain takes the method from too (cplan_body_word_class) */
+static int refl_table_cells(Compiler *c, int cls, const char *qm, const LocalVar **gv, const LocalVar **gw) {
+  if (cplan_table_vis_cells(c, cls, qm, gv, gw)) return 1;
+  int o = cplan_body_word_class(c, cls, qm);
+  return o >= 0 && o != cls && cplan_table_vis_cells(c, o, qm, gv, gw);
+}
 /* The visibility bits (core_bit_of_vis) a reflection row answers for cls's instance method qm: bits, or where the
    run tells its visibility (cplan_table_vis_cells), its cells', bits while no version is live */
 static void refl_vis_bits(Compiler *c, int cls, const char *qm, int bits, Buf *rows) {
   const LocalVar *gv = NULL, *gw = NULL;
-  if (!cplan_table_vis_cells(c, cls, qm, &gv, &gw)) { buf_printf(rows, "%d", bits); return; }
+  if (!refl_table_cells(c, cls, qm, &gv, &gw)) { buf_printf(rows, "%d", bits); return; }
   buf_puts(rows, "((");
   emit_vis_cell_eq(c, gv, 1, rows);
   buf_puts(rows, ") ? ((");
@@ -9405,7 +9411,7 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
       emit_c_escaped(&rows, qm);
       /* (a visibility the run tells: its cell's, while the version is live) */
       const LocalVar *gv = NULL, *gw = NULL;
-      if (cplan_table_vis_cells(c, k, qm, &gv, &gw)) {
+      if (refl_table_cells(c, k, qm, &gv, &gw)) {
         buf_printf(&rows, "\")) return (inherit || %d) && ((", own);
         refl_vis_bits(c, k, qm, vis, &rows);
         buf_puts(&rows, " & mask) != 0);\n");

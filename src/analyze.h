@@ -967,6 +967,8 @@ int elab_lists_class_value(Compiler *c);
 int elab_reopen_answers(Compiler *c, const char *cls, const char *name);
 int elab_main_answers(Compiler *c, const char *name);
 int elab_core_class_unrecorded(Compiler *c, int slot);
+/* The class of cls's chain whose class-side history holds alias version d of name, -1 for none. */
+int elab_alias_holder(Compiler *c, int cls, const char *name, const LrDef *d);
 /* The record's histories of method `name`, one class and side at a time:
    the first with i -1, then the one after i; -1 past the last. *cls the
    class (-1 main's), *sg 1 for its singleton side. */
@@ -1347,6 +1349,10 @@ typedef struct { const LrDef *v; int hist, cell, n; } ElabVersion;
 /* the mixin statement where module version v becomes a class's method, a call able to run between: -1 none */
 int elab_version_mixed_at(Compiler *c, const ElabVersion *v);
 int elab_chain_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap);
+/* ...those a super in the def `node` may reach, cls the class it looks from: none past a class whose one def of the
+   name surely ran before node did, which hides them for good. A mixin's def hides nothing, as its include may come
+   later. */
+int elab_super_versions(Compiler *c, int cls, int sg, const char *name, int node, ElabVersion *out, int cap);
 /* Instance versions reachable at a capture from this point on. A
    builtin mixin already answering the name ends the search. For one
    that can run later, record its ancestry cell before the first
@@ -2025,6 +2031,8 @@ int dedit_call_vis_exempt(const NodeTable *nt, int id);
    (its first required parameter, which nothing in the method binds again)?
    A send of it forwards the names the method_missing is handed. */
 int an_missing_name_param(Compiler *c, int arg);
+/* ...or of a copy of one that takes its block as a Proc (`method_missing#pf`)? */
+int an_missing_name_param_any(Compiler *c, int arg);
 /* Can the name `nm` be handed to a method_missing that forwards the names it
    is handed (compute_reachable)? The arm of a name that cannot is not emitted. */
 int an_fwd_name_arrives(const char *nm);

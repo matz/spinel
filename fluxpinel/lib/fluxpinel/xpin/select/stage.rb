@@ -91,6 +91,9 @@ module Fluxpinel
         # the file is the main file
         def main?(file) = file == @main
 
+        # a file of the program as the user names it, for a reason
+        def label(file) = file.delete_prefix(@root + "/")
+
         # the path of a file of the program in the stage
         def path(file)
           home = gem_of(file)

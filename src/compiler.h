@@ -688,6 +688,8 @@ typedef struct {
                                what that call hands, should it reach this one */
   int is_cmethod;   /* `def self.foo`: a class (singleton) method, no instance self */
   unsigned char params_later;   /* a `...` def's: its parameters wait for the forwarding lowering (scope_forwarding_params) */
+  int copy_sets_vis;      /* an include's copy whose visibility is the class's own entry of the name
+                             (a module function's), which a later include's copy replaces */
   int is_module_function; /* `module_function`: ALSO a private instance method of
                              every includer. The body cannot depend on the
                              receiver (its self differs per call form), so the
@@ -778,6 +780,8 @@ typedef struct {
                         yield answers poly, so everything it feeds widens with
                         it and one body serves every call site (#3399). */
   int is_lowered_yield; /* self-recursive yield method lowered to &block (sp_Proc) form */
+  int entry_yields;     /* a yielding version an entry runs: spliced there once, its yield a call on the entry's block
+                           parameter for every caller's block */
   int ctor_cycle;       /* a yielding initialize on a cycle of `new` sites that
                            splice it, or a yielding method on such a cycle
                            (mark_ctor_cycles): its strongly connected
@@ -2853,6 +2857,7 @@ int    comp_name_is_private_helper(Compiler *c, const char *m);
    private helper or another synthesized method? Reflection and a computed
    send's dispatch leave it out. See analyze_util.c. */
 int    name_is_synth_method(Compiler *c, const char *m);
+const char *tpo_shown_name(const char *m);   /* a copy of a top-level def shows the def's name */
 int    comp_cbody_call_mi(Compiler *c, int call_node, const char *name);
 /* Does the receiver of a retargeted `recv.send(:name)` (send_blind), call
    `call`, answer name itself -- an instance's method or reader, a class

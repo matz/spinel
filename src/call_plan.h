@@ -328,10 +328,11 @@ int cplan_super_method_next(Compiler *c, const int *tests, int n, int i);
 int cplan_super_method_arms(Compiler *c, int mi, int *out, int *tests, int *after_own);
 /* The arms a defined?(super) at node sup answers by where its super runs
    through a guard entry (a conditional mixin's copy, or an include's guarded
-   copy behind the class's own def): the entry's, in the order a lookup
+   copy behind the class's own def) or the entry over the versions of a class
+   above that undefines the name: the entry's, in the order a lookup
    takes them, each under the test of its cells, a CPLAN_ARM_NONE one where
    that arm finds no method. How many, into out (and tests, two for each); 0
-   where no guard decides the answer. */
+   where no cell decides the answer. */
 int cplan_super_defined_arms(Compiler *c, int sup, int *out, int *tests);
 /* A conversion performed by a helper, separately from the enclosing call. */
 CallPlan cplan_conversion(Compiler *c, int id, int op, int ci, const char *name);
@@ -1336,6 +1337,8 @@ int cplan_hook_at(Compiler *c, int id, int cid, const char *name);
    optional, a rest, a keyword; a block parameter unless blk_ok, which asks
    Method#arity's question: a block parameter does not count). */
 int ver_plain_arity(Compiler *c, int s, int blk_ok);
+/* Is method mi the to_ary, or the `__missing to_str`, desugar_missing_to_ary makes of a class's method_missing? */
+int cplan_made_to_ary(const Compiler *c, int mi);
 /* The #to_ary a call node id makes on its operand op, an instance of class
    cid (rb_check_array_type), as cplan_implied_target answers it: -1 for an
    Array subclass, which is an Array already and never calls its own. */
@@ -2173,6 +2176,7 @@ typedef enum {
   /* a boxed receiver's `each { }` beside a program's own each: the kinds
      PB_ENUM_PROC serves walk inline at the call (cplan_each_split) */
   PB_ENUM_INLINE,
+  PB_IO_IOCTL,
   PB_NFAMILIES
 } PolyFamily;
 
@@ -3770,6 +3774,10 @@ int cplan_presence_cells(Compiler *c, int id, int cls, unsigned side, const char
    the run tells (elab_version_vis -1: `private :m if c` in the class body), where both are kept: a reader with
    no call (the reflection table) reads the visibility the run gave it. 0 for any other. */
 int cplan_table_vis_cells(Compiler *c, int cls, const char *name, const LocalVar **ver, const LocalVar **vis);
+/* The class whose def of `name` class cls's chain reaches, where a word that a method body runs may set the visibility
+   of its one version, and no word of a class below it stands before: the class the cells of cplan_table_vis_cells are
+   of. -1 for none */
+int cplan_body_word_class(Compiler *c, int cls, const char *name);
 /* Does every version of cs answer as none live does (els), each known now: the answer reads no cell */
 int cplan_cells_fixed(const CplanCells *cs);
 /* Do the cells hold Integer slots the run-time test reads (repr_slot_kind), each visibility cell kept? */

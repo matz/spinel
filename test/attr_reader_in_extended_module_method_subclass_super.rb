@@ -1,8 +1,7 @@
 # An attr_reader in a method of a module that A and B extend acts on each
 # class that calls the method. D, a subclass of B, defines the name and
-# calls super, which finds nothing until B.install runs. The call is
-# refused, as it is when a subclass of the first extending class calls
-# super. CRuby prints "before: NoMethodError", then nil, false and true.
+# calls super, which finds nothing until B.install runs, and the reader
+# from then on.
 module M
   def install
     attr_reader :x

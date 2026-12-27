@@ -1,0 +1,90 @@
+int === C: true
+excl === C: false
+float === C: true
+endless === C: true
+beginless === C: true
+all === C: true
+int === I: false
+excl === I: false
+float === I: false
+endless === I: false
+beginless === I: false
+all === I: true
+int === F: true
+excl === F: false
+float === F: true
+endless === F: true
+beginless === F: true
+all === F: true
+int === H: true
+excl === H: true
+float === H: true
+endless === H: true
+beginless === H: true
+all === H: true
+int === R: true
+excl === R: false
+float === R: true
+endless === R: true
+beginless === R: true
+all === R: true
+int === O: false
+excl === O: false
+float === O: false
+endless === O: true
+beginless === O: false
+all === O: true
+int include? C: true
+int member? C: true
+int cover? C: true
+int include? I: false
+int cover? I: false
+float include? C: true
+float cover? H: true
+endless include? C: true
+beginless include? C: true
+beginless cover? I: false
+str === C: false
+str cover? C: false
+poly === (3+0i): true
+poly === (3+1i): false
+poly === 3: true
+poly === "3": false
+poly === nil: false
+poly include? (3+0i): true
+poly include? (3+1i): false
+poly include? 3: true
+poly include? "3": false
+poly include? nil: false
+poly cover? (3+0i): true
+poly cover? (3+1i): false
+poly cover? 3: true
+poly cover? "3": false
+poly cover? nil: false
+case (3+0i): in
+case (3+1i): out
+case 3: in
+case "3": out
+case nil: out
+pattern (3+0i): true
+pattern (3+1i): false
+pattern 3: true
+pattern "3": false
+pattern nil: false
+grep: [(3+0i), 3]
+any?: true
+cmp int: 0
+cmp int im: nil
+cmp float: 1
+cmp rat: -1
+cmp big: 1
+cmp C int: -1
+wide float: false
+wide int: false
+wide in: true
+nan: false
+rational bound: false
+float end: true
+float end excl: false
+count: 0
+all?: true

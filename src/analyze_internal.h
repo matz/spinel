@@ -1198,10 +1198,13 @@ int desugar_builtins(Compiler *c);
 int desugar_enum_walk_calls(Compiler *c);
 int desugar_quant_callable_pattern(Compiler *c);
 int desugar_index_op_write_user(Compiler *c);
+int desugar_var_op_write_missing(Compiler *c);
+void spell_out_op_writes_for_missing(Compiler *c);
 int desugar_main_self_call(Compiler *c);
 int desugar_cmethod_cvar_reflection(Compiler *c);
 int desugar_builtin_enum_calls(Compiler *c);
 int an_builtin_root_enum_each(Compiler *c, int ci, const char *name);
+int an_builtin_root_enum_super(Compiler *c, int ci, const char *name);
 int an_builtin_sub_own_each(Compiler *c, int ci, const char *name);   /* a Hash or Array subclass with a program #each, whose builtin defines name itself (analyze.c) */
 int bam_boxed_reopen_clone(Compiler *c, int def_node, const char *name);
 int desugar_builtin_scalar_defs(Compiler *c);
@@ -1307,6 +1310,7 @@ int desugar_class_eval_value_tail(Compiler *c);
 int desugar_class_eval_value_hoist(Compiler *c);
 int desugar_iter_block_vis_words(Compiler *c);
 int desugar_kernel_reopen(Compiler *c);
+int desugar_missing_to_ary(Compiler *c);
 int desugar_top_public_object(Compiler *c);
 int desugar_object_new_block_ivars(Compiler *c);
 int is_builtin_module_mixin_name(const char *leaf);
@@ -1465,6 +1469,7 @@ void elab_tag_mixin_hook_frame(NodeTable *nt, int id, int frame);   /* analyze_e
 void elab_tag_feature_parent(NodeTable *nt, int id, int parent);   /* analyze_elab.c: tag mixin and string-eval calls under id with their enclosing feature hook */
 int elab_walk_replace(Compiler *c, int old, int with);   /* ...and node with, spliced in place of entered statement old, takes its point */
 int elab_class_opening_body(Compiler *c, int cls, int i, int *header);   /* the i-th opening's statements of class cls the record holds (-1: none), -2 past the last; *header its header */
+int lr_may_load(Compiler *c, int id, int stop, int cls, int depth);   /* may what runs of statement id (the header of class cls, or -1) before node `stop` in it load a file: 1, 0, or 2 where it comes to `stop` first */
 int elab_stmt_list(Compiler *c, int node, int *frame);   /* the statement list statement node is an element of, *frame the class or module header around it (-1: main's); -1 for no statement */
 int sce_walk_frame(Compiler *c, HostStep *h, int frame);
 int sce_text_stmt_names(int s, void (*add)(void *ud, const char *name), void *ud);   /* the names a read statement's class_eval texts define */
@@ -1653,6 +1658,7 @@ int desugar_enumerable_chain(Compiler *c);
 int desugar_kernel_fn_aliases(Compiler *c);
 int desugar_enum_method_aliases(Compiler *c);
 int desugar_called_visibility_block(Compiler *c);
+int desugar_cond_visibility_attrs(Compiler *c);
 int desugar_local_class_eval_recv(Compiler *c);
 int desugar_called_class_lambda(Compiler *c);
 int desugar_guarded_mixins(Compiler *c);
@@ -1905,6 +1911,7 @@ int desugar_struct_member_ivars(Compiler *c);    /* S = Struct.new(:x) { def m =
 int desugar_send_aliases(Compiler *c);
 int desugar_comparable_eql_aliases(Compiler *c);
 int desugar_object_method_aliases(Compiler *c);
+int desugar_computed_record_const(Compiler *c);
 int desugar_sclass_cond_builtin_aliases(Compiler *c);
 int desugar_ext_forwarders(Compiler *c);
 const char *const *elab_prov_qualified_leaves(int *n);
@@ -1955,6 +1962,7 @@ int desugar_struct_block_anonymous(Compiler *c);
 int desugar_eval_method_block(Compiler *c);
 int desugar_singleton_body_self(Compiler *c);
 int desugar_visibility_names(Compiler *c);
+int desugar_range_reverse_each(Compiler *c);
 int desugar_kernel_yield_override(Compiler *c);
 int desugar_self_const_get(Compiler *c);
 int desugar_holder_block_self_const(Compiler *c);

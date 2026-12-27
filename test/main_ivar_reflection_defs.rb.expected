@@ -1,0 +1,33 @@
+[:@n, :@m]
+1
+"s"
+[:@m]
+[:@m, :@n]
+[:@own, :@tag]
+5
+5
+[:@m, :@n, :@tag]
+6
+6
+[:@m, :@n]
+[:@w]
+1
+[]
+[:@m, :@n]
+[]
+[:@own]
+[:@own]
+2
+"instance variable @nope not defined"
+:@nope
+true
+3
+nil
+[:@m, :@n]
+NameError
+"instance variable @n5 not defined"
+:@n5
+[:@m, :@n, :@b9]
+[:@m, :@n, :@b9, :@a9]
+[:@m, :@n, :@b9, :@a9, :@c9]
+1

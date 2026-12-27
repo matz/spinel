@@ -3067,8 +3067,13 @@ static int fx_exc_has_holder(const void *e) {
    spinel writes a table for the default inspect into the kernel
    (sp_insp_tab): the field of each ivar and its kind. tools/ivar_gen.rb
    writes a box for each kind (fx_iv_box). An ivar that the object has not
-   set reads as nil, and instance_variables leaves it out. The ivars that a
-   computed instance_variable_set adds (sp_bivar) are not read. */
+   set reads as nil, and instance_variables leaves it out.
+
+   An ivar with no field is one that the kernel does not name: a method
+   that the walker runs on the object sets it (`@memo ||= ...` in a file
+   that the program loads). Such an ivar lives in the table of the object
+   in the runtime (sp_bivar), with the ivars that a computed
+   instance_variable_set of the kernel adds. */
 
 #ifdef FX_KERNEL_IVARS
 /* The row of an object of the kernel, or NULL for any other value. */
@@ -3094,7 +3099,22 @@ static sp_RbVal fx_kernel_ivar_get(const sp_insp_cls *d, sp_RbVal self, sp_sym n
     if (strcmp(sp_insp_pool + v->name, nm)) continue;
     return d->any1 && !sp_insp_set(v, o) ? sp_box_nil() : fx_kernel_iv_value(v, o);
   }
-  return sp_box_nil();
+  return sp_bivar_get(self, name);
+}
+
+/* whether the ivar is a field of the object */
+static int fx_kernel_iv_field(const sp_insp_cls *d, sp_sym name) {
+  const char *nm = sp_sym_to_s(name);
+  for (int i = 0; i < d->niv; i++)
+    if (!strcmp(sp_insp_pool + d->ivs[i].name, nm)) return 1;
+  return 0;
+}
+
+/* whether the object has the ivar: a field that is not nil, or a name in
+   the table of the object */
+static int fx_kernel_ivar_defined(const sp_insp_cls *d, sp_RbVal self, sp_sym name) {
+  if (fx_kernel_iv_field(d, name)) return fx_kernel_ivar_get(d, self, name).tag != SP_TAG_NIL;
+  return sp_bivar_defined(self, name);
 }
 
 /* the names of the ivars that the object has set, in the order of inspect */
@@ -3111,6 +3131,10 @@ static sp_RbVal fx_kernel_ivars(const sp_insp_cls *d, sp_RbVal self) {
     if (d->any1 && !d->ranked && !sp_insp_set(v, o)) continue;
     sp_PolyArray_push(a, sp_box_sym(sp_sym_intern(sp_insp_pool + v->name)));
   }
+  /* the ivars with no field come after the fields */
+  sp_PolyArray *more = sp_bivar_list(self);
+  SP_GC_ROOT(more);
+  for (sp_int i = 0; i < more->len; i++) sp_PolyArray_push(a, more->data[i]);
   return sp_box_poly_array(a);
 }
 #endif
@@ -3144,7 +3168,7 @@ static sp_RbVal fx_ivar_get(sp_RbVal self, sp_sym name) {
 static int fx_ivar_defined(sp_RbVal self, sp_sym name) {
 #ifdef FX_KERNEL_IVARS
   const sp_insp_cls *d = fx_kernel_ivrow(self);
-  if (d) return fx_kernel_ivar_get(d, self, name).tag != SP_TAG_NIL;
+  if (d) return fx_kernel_ivar_defined(d, self, name);
 #endif
   sp_RbVal h = fx_ivar_holder(self);
   if (fx_ivar_in_map(self, h)) return sp_bivar_defined(self, name);
@@ -3165,14 +3189,25 @@ static __attribute__((noreturn)) void fx_raise_frozen(sp_RbVal self) {
 static void fx_ivar_set(sp_RbVal self, sp_sym name, sp_RbVal v) {
   SP_GC_ROOT_RBVAL(self);
   SP_GC_ROOT_RBVAL(v);
-  /* An object of the kernel keeps an ivar in a field of a C type. The
-     walker has no conversion to that type, so a method that the walker
-     runs on such an object does not write an ivar. */
+  /* An object of the kernel keeps an ivar that the kernel names in a
+     field of a C type. The walker has no conversion to that type, so a
+     method that the walker runs on such an object does not write such an
+     ivar. An ivar with no field goes to the table of the object. A class
+     with an inspect of its own has no row, so the walker does not know
+     its fields. */
 #ifdef FX_KERNEL
-  if (self.tag == SP_TAG_OBJ && fx_kernel_cls(self.cls_id))
+  if (self.tag == SP_TAG_OBJ && fx_kernel_cls(self.cls_id)) {
+#ifdef FX_KERNEL_IVARS
+    const sp_insp_cls *d = self.v.p && self.cls_id < FX_KERNEL_NINSP ? sp_insp_tab[self.cls_id] : NULL;
+    if (d && !fx_kernel_iv_field(d, name)) {
+      sp_bivar_set(self, name, v);
+      return;
+    }
+#endif
     sp_raise_cls("NotImplementedError",
                  sp_sprintf("the interpreter does not write %s of a native %s", sp_sym_to_s(name),
                             sp_poly_class_name(self)));
+  }
 #endif
   if (fx_timesub_of(self) && sp_gc_is_frozen(self.v.p)) fx_raise_frozen(self);
   if (self.tag == SP_TAG_CLASS) {

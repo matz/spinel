@@ -2921,6 +2921,113 @@ void sp_unwind_resume(void) {
   if (sp_re_frame_top) sp_re_unwind_hook(1, sp_unwind_target);
   longjmp(sp_catch_stack[sp_unwind_target], 1);
 }
+/* Push a handled exception. sp_rescue_sp grows with recursion *through* rescue
+   bodies (the handler stays pushed across the recursive call it makes, unlike a
+   begin frame which is popped first), so a fixed SP_EXC_STACK_MAX can be reached;
+   fail loudly rather than write past sp_exc_handling.
+   An exception an at_exit hook handles takes the place of the one the hook
+   started with: `$!` is nil once that rescue is done, until the next hook, as
+   in CRuby, whose rescue clears the errinfo a hook started with. */
+void sp_rescue_push(void *e) {
+  if (sp_rescue_sp >= SP_EXC_STACK_MAX) {
+    fprintf(stderr, "rescue nesting too deep (> %d)\n", SP_EXC_STACK_MAX);
+    exit(1);
+  }
+  if (sp_at_exit_inherited) { sp_at_exit_inherited = 0; sp_exc_handling[0] = NULL; }
+  sp_exc_handling[sp_rescue_sp++] = e;
+}
+static inline void sp_exc_frame_push(int top) {
+  sp_exc_rootmark[top] = sp_gc_nroots; sp_rescue_mark[top] = sp_rescue_sp;
+  sp_exc_msg[top] = 0; sp_exc_obj[top] = 0; sp_exc_top = top + 1;
+}
+void sp_exc_enter(void) {
+  sp_exc_check_depth();
+  sp_exc_frame_push(sp_exc_top);
+}
+/* The landings of begin/rescue sites, described in sp_exc_ctx.h */
+int sp_exc_landed(void) {
+  int top = sp_exc_top - 1;
+  sp_exc_top = top;
+  sp_gc_nroots = sp_exc_rootmark[top]; sp_rescue_sp = sp_rescue_mark[top];
+  return sp_unwind_kind == SP_UNWIND_NONE;
+}
+/* A Fiber#kill (lib/sp_fiber.c) bypasses every rescue clause. strcmp, not
+   sp_str_eq: a class name may be a bare literal, with no marker byte. */
+static int sp_exc_is_kill(void) {
+  const char *cls = (const char *)sp_last_exc_cls;
+  return cls[0] == 'F' && strcmp(cls, "FiberKillSignal") == 0;
+}
+void sp_exc_rescue_land(void) {
+  if (!sp_exc_landed()) sp_unwind_resume();
+  if (sp_exc_is_kill()) sp_raise_cls("FiberKillSignal", sp_exc_msg[sp_exc_top]);
+}
+/* (strcmp here too, for the same reason) */
+int sp_exc_matches_names(const char *raised, const char *names) {
+  if (!names) return sp_exc_is_standard_error(raised);
+  for (const char *n = names; *n; n += strlen(n) + 1) {
+    if (*n == '*') return 1;
+    if (*n == '=' ? !strcmp(raised, n + 1) : sp_exc_cls_matches(raised, n)) return 1;
+  }
+  return 0;
+}
+/* The exception goes on to the next handler as it was raised: its object
+   (the ivars, a SystemExit's status: #1415, #2761), its cause and its
+   raise's frames. */
+SP_NORETURN void sp_exc_pass(void) {
+  sp_pending_exc_obj = sp_exc_obj[sp_exc_top]; sp_bt_keep = 1;
+  sp_raise_cls((const char *)sp_last_exc_cls, sp_exc_msg[sp_exc_top]);
+}
+sp_Exception *sp_exc_rescue_as(const char *names, int last, size_t size, const char *only) {
+  const char *cls = (const char *)sp_last_exc_cls, *msg = sp_exc_msg[sp_exc_top];
+  if (!sp_exc_matches_names(cls, names)) {
+    if (last) sp_exc_pass();
+    return NULL;
+  }
+  /* The object the raise carried, so that $!, the clause's variable and what
+     was raised are one, or one built now. A carried one of another class than
+     the variable's has not its fields: the variable gets an empty one. */
+  sp_Exception *e = (sp_Exception *)sp_exc_obj[sp_exc_top];
+  if (size) {
+    if (!e || (only && !sp_exc_cls_matches(cls, only))) e = (sp_Exception *)sp_exc_new_sub_sized(size, cls, msg);
+  }
+  else if (!e) e = sp_exc_new_for_catch(cls, msg);
+  /* The push is what roots one built here, so it goes ahead of anything that
+     allocates; the arm's end pops it. */
+  sp_rescue_push(e);
+  /* Only an exception without a backtrace takes this raise's (#895, #4310). */
+  sp_exc_take_backtrace(e);
+  /* It never loses a cause it already carries (#3745). The object can be OLD
+     (raised again, or a constant's), so the store takes the barrier, after
+     what allocates: a collection there would clear the barrier's record. */
+  if (!e->cause) { sp_gc_wb((void *)e); e->cause = (sp_Exception *)sp_pending_cause; }
+  sp_pending_cause = NULL;
+  return e;
+}
+sp_Exception *sp_exc_rescue(const char *names, int last) {
+  return sp_exc_rescue_as(names, last, 0, NULL);
+}
+int sp_exc_rescue_rearm(const char **msg, const char **cls) {
+  int top = sp_exc_top;
+  if (sp_exc_is_kill()) { *msg = sp_exc_msg[top]; *cls = sp_exc_cls[top]; return 0; }
+  /* the clauses read the exception at sp_exc_top, one slot above the frame
+     pushed here: it moves up first */
+  sp_exc_check_depth();
+  if (SP_UNLIKELY(top + 1 >= SP_EXC_STACK_MAX)) sp_stack_too_deep();
+  sp_exc_msg[top + 1] = sp_exc_msg[top]; sp_exc_cls[top + 1] = sp_exc_cls[top]; sp_exc_obj[top + 1] = sp_exc_obj[top];
+  sp_exc_frame_push(top);
+  return 1;
+}
+int sp_exc_rescue_left(const char **msg, const char **cls, void **obj) {
+  if (!sp_exc_landed()) return 0;
+  int top = sp_exc_top;
+  /* held as its object, which takes the cause a raise in a clause gave it
+     (the exception that clause handled), as a rescue's binding does */
+  sp_Exception *e = sp_exc_obj[top] ? (sp_Exception *)sp_exc_obj[top] : sp_exc_new_for_catch(sp_exc_cls[top], sp_exc_msg[top]);
+  if (!e->cause) { sp_gc_wb((void *)e); e->cause = (sp_Exception *)sp_pending_cause; }
+  sp_pending_cause = NULL;
+  *msg = sp_exc_msg[top]; *cls = sp_exc_cls[top]; *obj = e;
+  return 1;
+}
 void sp_exc_arm(jmp_buf b)     { sp_exc_check_depth();
 #ifdef SP_CEXT
   sp_exc_rootmark[sp_exc_top] = sp_gc_nroots; sp_rescue_mark[sp_exc_top] = sp_rescue_sp;

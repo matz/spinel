@@ -15,13 +15,10 @@
    asked for the allocation -- captured here, symbolised only at dump time, so
    nothing allocates on the counted path. execinfo is optional; without it the
    report stays per-type. */
-#if defined(__has_include)
-#  if __has_include(<execinfo.h>)
-#    include <execinfo.h>
-#    define SP_ALLOC_SITE_AVAILABLE 1
-#  endif
-#endif
-#ifndef SP_ALLOC_SITE_AVAILABLE
+#include "sp_execinfo.h"
+#ifdef HAVE_EXECINFO_H
+#  define SP_ALLOC_SITE_AVAILABLE 1
+#else
 #  define SP_ALLOC_SITE_AVAILABLE 0
 #endif
 

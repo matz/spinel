@@ -1,0 +1,98 @@
+make
+"A"
+make
+3
+make
+2
+make
+2
+nilmake
+"a"
+make
+1
+make
+1
+make
+[]
+make
+"b"
+make
+1
+make
+"acc"
+make
+[3]
+make
+3
+"no implicit conversion of Integer into Proc"
+"no implicit conversion of Integer into Proc"
+make
+make
+0
+make
+2.0
+make2 K
+"Q"
+nil
+make
+"T"
+make
+[1, 2, 3]
+make
+[]
+make
+true
+make
+{a: 1, b: 2}
+["a", "b"]
+make
+2
+make
+"1"
+make
+make
+make
+make
+["1", "2"]
+e
+"A"
+"method"
+make
+make
+"AB"
+make
+"no implicit conversion of String into Integer"
+make
+"undefined method 'upcase' for nil"
+make
+make
+true
+make
+-1
+make
+true
+make
+4
+make
+1.5
+make
+12
+make
+x
+make
+"3"
+make
+y
+make
+make
+"5"
+[]
+make
+7
+ArgumentError: tried to create Proc object without a block
+Proc
+Proc
+Proc
+1
+TypeError: no implicit conversion of Array into Proc
+TypeError: no implicit conversion of Integer into Proc

@@ -1320,9 +1320,10 @@ such method from the source, and runs it on the native object.
   instance variable through the table of the default `inspect`
   (section 5.1).
 - **A write of an instance variable.** The interpreter has no conversion
-  to the C type of the field. A write on a native object raises
-  `NotImplementedError`. A filled method that writes one is in the list
-  with a note.
+  to the C type of the field. A write of a variable that the native
+  class names raises `NotImplementedError`. A filled method that writes
+  one is in the list with a note. A variable that the native class does
+  not name has no field, and the interpreter keeps it (section 5.1).
 - **Two copies of a private method.** Native code calls the native
   copy. A filled method calls the copy of the interpreter. The source is
   the same.
@@ -1653,6 +1654,8 @@ spinel refuses. spinel compiles the rest of the program. With no
     `NoMethodError`, or goes to `method_missing`, and so does a `send`.
     `respond_to?` answers false, and `instance_methods` does not list
     the method.
+  - When the class has a compiled method with that name, a call in the
+    compiled part runs the compiled method, with no error.
   - The command tells that limit on the line of the place.
   - A `send` of the class or the module around the `define_method` asks
     the interpreter first (`select/sends.rb`). spinel refuses no such
@@ -1695,6 +1698,46 @@ spinel refuses. spinel compiles the rest of the program. With no
     and the compiled part defines a method that the interpreter does
     not see. A file that the program loads then gets `NoMethodError`
     for it.
+- **The rule of `include` and `prepend`.** spinel refuses such a call
+  in a method body when the run gives the module. It also refuses a
+  builtin module and a module with a mixin hook there. Its
+  `docs/limitations.md` has no row for the call in a method body. The
+  nearest row is the mutation of a class through a receiver
+  (`Klass.include(M)`), in the fundamental limits.
+  - The rule is `select/rules/mixin.rb`. It takes an `include` or a
+    `prepend` with arguments and with no receiver or with `self`.
+  - The rule gives the call to the interpreter with `eval_with.rb`.
+    The limits of `eval_with.rb` apply.
+  - The interpreter alone has the module among the ancestors of the
+    class. The code that the interpreter runs finds the methods of the
+    module, and the compiled part does not.
+  - The compiled part gives these answers, and most of them come with
+    no error:
+    - A call of a method that the module alone has raises
+      `NoMethodError`.
+    - A call of a method that the class has too runs the method of the
+      class. The method of an included or a prepended module does not
+      run.
+    - `is_a?`, `include?`, `respond_to?`, `ancestors`, `case` with
+      `when` and `Class < Module` answer with no module.
+  - The command tells that limit on the line of the place.
+  - The module can be one of the compiled part or one of a file that
+    the program loads.
+  - The rule leaves a call with a constant as an argument, such as
+    `include(Comparable)`. spinel refuses that call for a builtin
+    module or for a mixin hook. The interpreter does not give a builtin
+    module to a class of the compiled part.
+  - The rule does not see a builtin module that comes through a
+    parameter. The methods of such a module then work on neither side.
+  - The rule leaves a call in a `def` of the top level.
+  - A program with no `load` and no `autoload` for the interpreter has
+    no file that finds the module. The interpreter runs all of such a
+    program.
+  - A compiled `included` hook runs at the call of the interpreter. A
+    hook with `base.extend(...)` or `base.class_eval do ... end` then
+    raises an error at the `include`.
+  - The rule has no `extend`. spinel refuses an `extend` with another
+    text.
 - **The rule of `autoload`.** spinel compiles an `autoload` whose path
   the program makes when it runs. The binary of spinel then fails at a
   read of the constant: native code runs no Ruby file. spinel refuses
@@ -2727,8 +2770,24 @@ owns the socket, and gives each line to the session.
     container kind takes the box from the C type of its field.
   - An ivar that the object has not set reads as nil, as in CRuby.
   - A class that defines its own `inspect` has no row, so its ivars are a
-    gap. A write of an ivar is a gap too: it needs a conversion to the
-    type of the field.
+    gap.
+  - A write of an ivar with a field raises `NotImplementedError`: it
+    needs a conversion to the type of the field.
+  - An ivar that the kernel does not name has no field. A script writes
+    such an ivar, for example `@user ||= find_user` in a method of a
+    loaded file. The ivar lives in the table of the object in the
+    runtime (`sp_bivar_set`), which the collector marks while the
+    object lives.
+  - For a script, `instance_variables` lists such an ivar after the
+    fields, and `dup` and `clone` keep it.
+  - AOT code does not see such an ivar, and gives no error. These
+    places of AOT code answer with no such ivar:
+    - `instance_variables`, `instance_variable_get` and
+      `instance_variable_defined?`
+    - `inspect`
+    - a copy by `dup` or `clone`, and a copy through Marshal
+  - AOT code of a kernel with a computed `instance_variable_set` of its
+    own reads the table, and sees such an ivar in each of these places.
 - **Redefinition.** A script replaces a method only through a method table.
   AOT code that calls a method directly keeps the old method.
 

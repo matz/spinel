@@ -340,6 +340,47 @@ static void fx_ffi_source_fail(char *why) {
   fx_ffi_source_problem = why;
 }
 
+#if defined(FX_KIT_CONF) && defined(FX_RELOCATABLE)
+/* The moved tree's root, put where the kit had FX_ROOT, as the shell that
+   reads the value takes it: inside single quotes, each ' of it as '\'';
+   inside double quotes, its " \ $ ` escaped; unquoted, the whole root in
+   single quotes when it has a character the shell gives a meaning to (a
+   space: `/tmp/spinel copy`) */
+static void fx_kit_root_add(FxBuf *b, const char *root, int sq, int dq) {
+  int plain = !sq && !dq;
+  for (const char *c = root; plain && *c; c++)
+    plain = (*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') || strchr("/._-+@%:,=", *c);
+  if (plain || dq) {
+    for (const char *c = root; *c; c++) {
+      if (dq && strchr("\"\\$`", *c)) fx_buf_add(b, "\\");
+      fx_buf_add(b, (char[]){ *c, 0 });
+    }
+    return;
+  }
+  if (!sq) fx_buf_add(b, "'");
+  for (const char *c = root; *c; c++) fx_buf_add(b, *c == '\'' ? "'\\''" : (char[]){ *c, 0 });
+  if (!sq) fx_buf_add(b, "'");
+}
+#endif
+
+#if defined(FX_KIT_CONF) && defined(FX_RELOCATABLE)
+/* Does FX_ROOT, at p in value v, begin a path of the checkout: the root
+   itself or a path below it (followed by '/', a quote, a space or the end),
+   where a path begins (the start of the value, after a space, a quote or
+   `=`, or after -I or -L), and not inside another path that happens to
+   hold the same letters (/toolchains/tmp/build/bin/cc for /tmp/build)? */
+static int fx_kit_root_at(const char *v, const char *p, size_t rlen) {
+  char after = p[rlen];
+  if (!(after == '/' || after == '"' || after == '\'' || after == ' ' || after == '\t' || after == 0)) return 0;
+  if (p == v) return 1;
+  char before = p[-1];
+  if (before == ' ' || before == '\t' || before == '\'' || before == '"' || before == '=') return 1;
+  /* (-I or -L starting a shell word: /toolchains-I/tmp/build/bin/cc is a path, not a flag) */
+  return p - v >= 2 && p[-2] == '-' && (before == 'I' || before == 'L') &&
+         (p - v == 2 || p[-3] == ' ' || p[-3] == '\t' || p[-3] == '\'' || p[-3] == '"');
+}
+#endif
+
 #ifdef FX_KIT_CONF
 /* the value of KEY= in the kit file, malloc'ed, or NULL */
 static char *fx_kit_value(const char *key) {
@@ -356,6 +397,36 @@ static char *fx_kit_value(const char *key) {
   }
   free(line);
   fclose(f);
+#ifdef FX_RELOCATABLE
+  /* the kit of a binary that moved with its tree, when the tree has it (else
+     the kit of the build, whose paths stay as they are): its paths under
+     FX_ROOT are the same paths under that tree */
+  const char *root = fx_moved_root();
+  size_t rlen = strlen(FX_ROOT);
+  if (r && root && strcmp(FX_KIT_CONF, fx_kit_conf_built) != 0) {
+    FxBuf b = { 0 };
+    const char *p = r;
+    int sq = 0, dq = 0;   /* (inside single quotes, inside double quotes: the value is read by the shell) */
+    while (*p) {
+      if (!strncmp(p, FX_ROOT, rlen) && fx_kit_root_at(r, p, rlen)) {
+        fx_kit_root_add(&b, root, sq, dq);
+        p += rlen;
+        continue;
+      }
+      char ch[3] = { p[0], 0, 0 };
+      if (sq) sq = p[0] != '\'';
+      else if (p[0] == '\\' && p[1]) ch[1] = p[1];
+      else if (dq) dq = p[0] != '"';
+      else if (p[0] == '\'') sq = 1;
+      else if (p[0] == '"') dq = 1;
+      fx_buf_add(&b, ch);
+      p += ch[1] ? 2 : 1;
+    }
+    free(r);
+    /* (an empty value, `cflags=`, stays an empty value: NULL is a kit without the name) */
+    r = b.p ? b.p : strdup("");
+  }
+#endif
   return r;
 }
 #endif

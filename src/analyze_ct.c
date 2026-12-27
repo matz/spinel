@@ -3471,6 +3471,7 @@ static int ct_bind_fx(CtBind *b, Compiler *c, int list, const CtFx *f, int code)
    0 when fn stops */
 static int ct_fx_each_name(const CtFx *f, int (*fn)(void *, const char *), void *arg) {
   if (f->k == CT_FX_DEFINE_METHOD) return fn(arg, f->name);
+  if (f->k == CT_FX_ATTR && is_alias_method_name(f->name)) return fn(arg, f->attrs[0]);
   for (int i = 0; f->k == CT_FX_ATTR && i < f->nattrs; i++) {
     char wn[300];
     if (is_attr_reader_family(f->name) && !fn(arg, f->attrs[i])) return 0;
@@ -3552,6 +3553,20 @@ static int ct_fx_answers(const NodeTable *nt, const CtEnv *e, const CtFx *f) {
     if (!sn || ss[sn - 1] != site) return 0;
   }
   return 1;
+}
+
+/* Is the method effect f, an alias_method, renames there for certain when it runs: one an earlier effect of the
+   call makes, one the record places in class cls at p, or, where the program has none of the name, one every
+   object has? Written back without it, the alias would not raise its NameError. */
+static int ct_alias_target_there(Compiler *c, const CtEnv *e, int f, int cls, LoadPoint p) {
+  const char *old = e->fx[f].attrs[1];
+  for (int i = 0; i < f; i++) if (!e->fx[i].sg && !ct_fx_each_name(&e->fx[i], ct_name_is, &old)) return 1;
+  const LrDef *d = NULL;
+  int at = elab_method_at(c, cls, old, 0, p, &d);
+  /* (arm1: a conditional def's dispatcher) */
+  if (at == ELAB_YES) return d && !d->may && !d->arm1 && d->node >= 0 && !elab_point_may(c, d->node);
+  return at == ELAB_NO && !comp_class_is_module(c, &c->classes[cls]) && !elab_undef_stop_at(c, cls, old, p) &&
+         core_method_vis("Object", old, 1, NULL) > 0;
 }
 
 /* A node of kind type, at the call's place */
@@ -5263,6 +5278,7 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
                 (k == CT_FX_CODE && ct_code_expr(nt, &e.fx[f]) >= 0) || k == CT_FX_DEFINE_METHOD || k == CT_FX_ATTR || k == CT_FX_LOCAL || k == CT_FX_RESIDUAL || k == CT_FX_EVAL ||
                 (k == CT_FX_CONST_SET && ct_macro_const_set_ok(c, &e, f, cls, p)));
     if (ok) ok = ct_fx_each_name(&e.fx[f], ct_name_unasked, c);
+    if (ok && k == CT_FX_ATTR && is_alias_method_name(e.fx[f].name)) ok = ct_alias_target_there(c, &e, f, cls, p);
     }
   if (ok) ok = (defs > 0 || raises || ct_ran_dm_refusal(nt, &e)) && !ct_macro_core_changed(c, h, e.ran, e.nran) && !ct_relied_redefined(c, nt, &e, tid, tn) &&
                !ct_ivar_outrun(c, &e);

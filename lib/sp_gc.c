@@ -1688,7 +1688,11 @@ static void sp_fd_retired_sweep(void) {
     for (int i = 0; i < r->n; i++) {
       sp_str_hdr *fh = (sp_str_hdr *)r->v[i];
       if (fh->hash == (uint64_t)sp_gc_mark_gen) { r->sz[keep] = r->sz[i]; r->v[keep++] = r->v[i]; }
+#ifdef SP_BIG_MAP_MIN
+      else if (r->sz[i] < SP_BIG_MAP_MIN || !sp_big_unmap(r->v[i])) free(r->v[i]);   /* (sp_fd_free) */
+#else
       else free(r->v[i]);
+#endif
     }
     r->n = keep;
     /* (a burst doubled the list; give the room back once it is mostly empty) */
@@ -2118,6 +2122,9 @@ static void sp_gc_collect_body(void){
     /* the object heap's own chunks first: what the slab hands back here is
        what malloc_trim used to find in the arena */
     sp_slab_release();
+#ifdef SP_BIG_MAP_MIN
+    sp_big_release();
+#endif
     sp_gc_trim_request();
   }
   SP_GC_PH(sp_gc_ph_trim);

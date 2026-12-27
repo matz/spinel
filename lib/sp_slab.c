@@ -73,6 +73,10 @@
 #include <string.h>
 #include <stdint.h>
 #include <sys/mman.h>
+#if defined(__APPLE__)
+#include <malloc/malloc.h>   /* malloc_size: a malloc block moving to a mapping (sp_pl_realloc) */
+#include <unistd.h>          /* getpagesize */
+#endif
 #include <time.h>
 #define SP_SLAB_IMPL   /* keeps the real sp_slab_on here under SP_NO_SLAB (sp_gc.h) */
 #include "sp_gc.h"
@@ -724,10 +728,152 @@ static SP_INLINE void sp_slab_zero_small(void *p, unsigned csize) {
   default: SP_UNREACHABLE();
   }
 }
+#if defined(SP_BIG_MAP_MIN)
+/* The mappings sp_big_map made: an open-addressing table from a mapping's
+   address to its length, under its own lock. A mapping starts on a page, so
+   only a page-aligned block is looked up, and a malloc'd block of any size is
+   told apart without reading outside it.
+   A mapping's length is a power of two up to SP_BIG_CLASS_MAX, so a freed one
+   serves the next request of its size: it goes on its size's free list
+   (linked through its first word) and is handed out again with its pages
+   still in place. At the end of a full cycle (sp_big_release, beside
+   sp_slab_release) each list keeps as many mappings as its size was asked
+   for in either of the last two intervals between full cycles, and the rest
+   are unmapped: a program that makes and drops large blocks keeps the ones
+   it reuses (full cycles come at uneven intervals, hence two), and what a
+   burst left leaves the footprint two full collections after it, or at once
+   on an explicit GC.start (sp_big_release_all). */
+#define SP_BIG_CLASS_MAX ((size_t)64 << 20)
+#define SP_BIG_NCLASS    32
+typedef struct { uintptr_t a; size_t len; } sp_big_ent;
+static sp_big_ent *sp_big_tab; static size_t sp_big_cap, sp_big_n;
+static size_t sp_big_page;
+static void *sp_big_free_head[SP_BIG_NCLASS]; static size_t sp_big_cached;
+static size_t sp_big_asked[SP_BIG_NCLASS], sp_big_asked_prev[SP_BIG_NCLASS];   /* requests of each size since the last full cycle, and in the interval before */
+#ifdef SP_THREADS
+static pthread_mutex_t sp_big_lock = PTHREAD_MUTEX_INITIALIZER;
+#define SP_BIG_LOCK()   sp_mutex_rt_lock(&sp_big_lock)
+#define SP_BIG_UNLOCK() sp_mutex_rt_unlock(&sp_big_lock)
+#else
+#define SP_BIG_LOCK()   ((void)0)
+#define SP_BIG_UNLOCK() ((void)0)
+#endif
+static size_t sp_big_slot(uintptr_t a) { return (size_t)((a >> 14) * 0x9E3779B97F4A7C15ull >> 20) & (sp_big_cap - 1); }
+static size_t sp_big_find(uintptr_t a) {   /* PRE: lock held, sp_big_cap > 0 */
+  size_t i = sp_big_slot(a);
+  while (sp_big_tab[i].a && sp_big_tab[i].a != a) i = (i + 1) & (sp_big_cap - 1);
+  return i;
+}
+static int sp_big_grow(void) {   /* PRE: lock held */
+  size_t oc = sp_big_cap, nc = oc ? oc * 2 : 256;
+  sp_big_ent *ot = sp_big_tab, *nt = (sp_big_ent *)calloc(nc, sizeof *nt);
+  if (!nt) return 0;
+  sp_big_tab = nt; sp_big_cap = nc;
+  for (size_t i = 0; i < oc; i++) if (ot[i].a) sp_big_tab[sp_big_find(ot[i].a)] = ot[i];
+  free(ot);
+  return 1;
+}
+static void sp_big_forget(size_t i) {   /* PRE: lock held; backward-shift delete */
+  size_t j = i;
+  for (;;) {
+    sp_big_tab[i].a = 0; sp_big_tab[i].len = 0;
+    for (;;) {
+      j = (j + 1) & (sp_big_cap - 1);
+      if (!sp_big_tab[j].a) { sp_big_n--; return; }
+      size_t k = sp_big_slot(sp_big_tab[j].a);
+      if (i <= j ? (i < k && k <= j) : (i < k || k <= j)) continue;
+      break;
+    }
+    sp_big_tab[i] = sp_big_tab[j]; i = j;
+  }
+}
+/* the size class of a request: its power of two, or -1 past the largest */
+static int sp_big_class(size_t need, size_t *len) {
+  if (need > SP_BIG_CLASS_MAX) { *len = (need + sp_big_page - 1) & ~(sp_big_page - 1); return -1; }
+  int c = 0; size_t l = SP_BIG_MAP_MIN;
+  while (l < need) { l <<= 1; c++; }
+  *len = l; return c;
+}
+void *sp_big_map(size_t need, int zero) {
+  if (!sp_big_page) sp_big_page = (size_t)getpagesize();
+  size_t len; int c = sp_big_class(need, &len);
+  if (c >= 0) {
+    SP_BIG_LOCK();
+    sp_big_asked[c]++;
+    void *m = sp_big_free_head[c];
+    if (m) { sp_big_free_head[c] = *(void **)m; sp_big_cached -= len; }
+    SP_BIG_UNLOCK();
+    if (m) { if (zero) memset(m, 0, need); return m; }
+  }
+  void *m = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+  if (m == MAP_FAILED) return NULL;
+  SP_BIG_LOCK();
+  if ((sp_big_n + 1) * 2 > sp_big_cap && !sp_big_grow()) { SP_BIG_UNLOCK(); munmap(m, len); return NULL; }
+  size_t i = sp_big_find((uintptr_t)m);
+  sp_big_tab[i].a = (uintptr_t)m; sp_big_tab[i].len = len; sp_big_n++;
+  SP_BIG_UNLOCK();
+  return m;
+}
+size_t sp_big_len(const void *p) {
+  if (!sp_big_page || ((uintptr_t)p & (sp_big_page - 1))) return 0;
+  SP_BIG_LOCK();
+  size_t len = sp_big_cap ? sp_big_tab[sp_big_find((uintptr_t)p)].len : 0;
+  SP_BIG_UNLOCK();
+  return len;
+}
+int sp_big_unmap(void *p) {
+  if (!sp_big_page || ((uintptr_t)p & (sp_big_page - 1))) return 0;
+  SP_BIG_LOCK();
+  if (!sp_big_cap) { SP_BIG_UNLOCK(); return 0; }
+  size_t i = sp_big_find((uintptr_t)p);
+  if (!sp_big_tab[i].a) { SP_BIG_UNLOCK(); return 0; }
+  size_t len = sp_big_tab[i].len, cl;
+  int c = len <= SP_BIG_CLASS_MAX ? sp_big_class(len, &cl) : -1;
+  if (c >= 0) {
+    *(void **)p = sp_big_free_head[c];
+    sp_big_free_head[c] = p; sp_big_cached += len;
+    SP_BIG_UNLOCK();
+    return 1;
+  }
+  sp_big_forget(i);
+  SP_BIG_UNLOCK();
+  munmap(p, len);
+  return 1;
+}
+/* The end of a full cycle: each list keeps as many cached mappings as its
+   size was asked for in either of the last two intervals (the most recently
+   freed first), and the rest leave the process; all of them, for an explicit
+   collection. */
+static void sp_big_trim(int all) {
+  SP_BIG_LOCK();
+  for (int c = 0; c < SP_BIG_NCLASS; c++) {
+    size_t keep = sp_big_asked[c] > sp_big_asked_prev[c] ? sp_big_asked[c] : sp_big_asked_prev[c];
+    if (all) keep = 0;
+    sp_big_asked_prev[c] = sp_big_asked[c];
+    sp_big_asked[c] = 0;
+    void **link = &sp_big_free_head[c];
+    while (*link && keep) { link = (void **)*link; keep--; }
+    void *m = *link;
+    *link = NULL;
+    while (m) {
+      void *next = *(void **)m;
+      size_t i = sp_big_find((uintptr_t)m), len = sp_big_tab[i].len;
+      sp_big_forget(i);
+      sp_big_cached -= len;
+      munmap(m, len);
+      m = next;
+    }
+  }
+  SP_BIG_UNLOCK();
+}
+void sp_big_release(void) { sp_big_trim(0); }
+void sp_big_release_all(void) { sp_big_trim(1); }
+#endif
 /* The slow half of an allocation: the cached word is empty, so search the
    current chunk, else refill; past the largest class, or with the slab
-   off, malloc. A failed malloc ends the program, or answers NULL when the
-   caller can collect and try again (may_fail). */
+   off, malloc (on macOS, a mapping from SP_BIG_MAP_MIN up). A failed malloc
+   ends the program, or answers NULL when the caller can collect and try
+   again (may_fail). */
 static SP_NOINLINE void *sp_slab_alloc_slow(size_t need, int payload, int zero, int may_fail) {
   SP_SLAB_STACK_CHECK();
 #ifndef SP_NO_SLAB
@@ -751,6 +897,9 @@ static SP_NOINLINE void *sp_slab_alloc_slow(size_t need, int payload, int zero, 
       return p;
     }
   }
+#ifdef SP_BIG_MAP_MIN
+  if (need >= SP_BIG_MAP_MIN) { void *m = sp_big_map(need, zero); if (m) return m; }
+#endif
   void *p = zero ? calloc(1, need) : malloc(need);
   if (!p && !may_fail) sp_oom_die();
   return p;
@@ -1228,8 +1377,13 @@ static void sp_slab_avail_push(sp_slab_chunk *ch) {
    header over the pool's cap, a malloc'd block. The slot leaves every
    generation and loses its marks; the chunk goes back on the owner's list. */
 SP_TLS unsigned long sp_slab_frees = 0;   /* this thread's explicit frees, counted (sp_gc_die_cb reads it around a recycler) */
+#ifdef SP_BIG_MAP_MIN
+#define SP_SLAB_FREE_OUTSIDE(p) do { if (!sp_big_unmap(p)) free(p); } while (0)
+#else
+#define SP_SLAB_FREE_OUTSIDE(p) free(p)
+#endif
 void sp_slab_free(void *p) {
-  if (!sp_slab_owns(p)) { free(p); return; }
+  if (!sp_slab_owns(p)) { SP_SLAB_FREE_OUTSIDE(p); return; }
   sp_slab_loc l; sp_slab_locate(p, &l);
   uint64_t nb = ~l.bit;
   /* only the words that hold the bit: a payload is pinned and nothing else,
@@ -1251,7 +1405,7 @@ void sp_slab_free(void *p) {
 /* Dedicated free for raw payloads (kind 1): only the pin bitmap is ever set,
    so clearing it touches one bitmap cache line instead of all six. */
 void sp_slab_free_raw(void *p) {
-  if (!sp_slab_owns(p)) { free(p); return; }
+  if (!sp_slab_owns(p)) { SP_SLAB_FREE_OUTSIDE(p); return; }
   sp_slab_loc l; sp_slab_locate(p, &l);
   if (SP_EXPECT(sp_slab_verify_on, 0)) {
     uint64_t other = (bm_load(&l.bm->young[0][l.w]) | bm_load(&l.bm->young[1][l.w]) |
@@ -1278,6 +1432,21 @@ void sp_slab_free_raw(void *p) {
 void *sp_pl_realloc(void *p, size_t newn) {
   if (!p) return sp_slab_alloc_raw(newn);
   if (!SP_SLAB_LIVE || !sp_slab_owns(p)) {   /* SP_NO_SLAB: every block is a malloc */
+#ifdef SP_BIG_MAP_MIN
+    /* a mapping moves to a larger one; a malloc block that grows past the
+       bound moves to a mapping, so a growing buffer ends up in one */
+    size_t mlen = sp_big_len(p);
+    if (mlen || (SP_SLAB_LIVE && newn >= SP_BIG_MAP_MIN)) {
+      if (mlen && newn <= mlen) return p;
+      void *m = newn >= SP_BIG_MAP_MIN ? sp_big_map(newn, 0) : NULL;
+      if (!m) m = malloc(newn);
+      if (!m) sp_oom_die();
+      size_t have = mlen ? mlen : malloc_size(p);
+      memcpy(m, p, have < newn ? have : newn);
+      if (mlen) sp_big_unmap(p); else free(p);
+      return m;
+    }
+#endif
     void *q = realloc(p, newn);
     if (!q) sp_oom_die();
     return q;

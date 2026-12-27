@@ -4701,8 +4701,12 @@ static void emit_capture_miss(Compiler *c, int id, CplanCaptureGuard g, const ch
     if (g.nexc_has || exc_cells) buf_puts(b, ")");
     /* (an object of a program exception class that lacks the name, as its builtin surface does) */
     if (g.nexc_miss) {
-      buf_puts(b, " || (");
+      /* (one made by `new` and not raised keeps its class's own box) */
+      buf_printf(b, " || ((");
+      for (int i = 0; i < g.nexc_miss; i++)
+        buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d) || ", tv, tv, g.exc_miss[i]);
       emit_exc_of_classes(c, g.exc_miss, g.nexc_miss, tv, b);
+      buf_puts(b, ")");
       buf_printf(b, " && !sp_poly_responds_builtin(_t%d, ", tv);
       emit_str_literal(b, sym);
       buf_puts(b, "))");

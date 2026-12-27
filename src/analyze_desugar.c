@@ -10411,6 +10411,172 @@ static int kfa_forward_override(NodeTable *nt, const int *par, int s, int up, co
   nt_replace_child(nt, st, s, w);
   return 1;
 }
+static int ria_ahead(const NodeTable *nt, const int *par, int a, int b);
+static int ria_makes(const NodeTable *nt, int id, const char *nm);
+static int ria_forwarder(NodeTable *nt, int s, const char *nw, const char *od, int argc);
+static int local_read_like(NodeTable *nt, int like, const char *name);
+/* May a module join a chain by a call kfa_mixes_in does not read, `K.include(M)`, `include M` at the top level or in
+   `class << self`; with ext, by an extend, too */
+static int kfa_unread_mixin(const NodeTable *nt, const int *par, int ext) {
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *cn = nt_str(nt, id, "name");
+    if (ext && sp_streq(cn, "extend")) return 1;
+    if (!sp_streq(cn, "include") && !sp_streq(cn, "prepend")) continue;
+    int up = par[id] >= 0 ? par[par[id]] : -1;
+    if (nt_ref(nt, id, "receiver") >= 0 || up < 0 || (nt_kind(nt, up) != NK_ClassNode && nt_kind(nt, up) != NK_ModuleNode)) return 1;
+  }
+  return 0;
+}
+/* Has a builtin class or module below Object in cls's chain a method od of its own, Enumerable's select or IO's puts,
+   which an alias there binds and not Kernel's function? */
+static int kfa_builtin_nearer(const NodeTable *nt, const int *par, const char *cls, const char *od, int sing) {
+  static const char *const files[] = { "File", "BasicSocket", "Socket", "TCPSocket", "TCPServer", "UDPSocket", "UNIXSocket", "UNIXServer", NULL };
+  int n = 0, ar[2], en = !sing && builtin_enumerable_arity(od, ar);
+  for (; cls && !sp_streq(cls, "Object") && !sp_streq(cls, "Kernel") && !sp_streq(cls, "BasicObject") && n < 32; cls = kfa_superclass(nt, par, cls), n++) {
+    if (sing ? builtin_cmethod_known(cls, od) : builtin_instance_method_known(cls, od)) return 1;
+    if (str_in(cls, files) && (sing ? builtin_cmethod_known("IO", od) : builtin_instance_method_known("IO", od))) return 1;
+    if (en && (is_enumerable_module_name(cls) || kfa_mixes_in(nt, par, cls, "Enumerable", 0))) return 1;
+  }
+  /* (a superclass that is no plain name: `Struct.new(...)`) */
+  return !cls && !sing && (builtin_instance_method_known("Struct", od) || builtin_instance_method_known("Data", od));
+}
+/* Does alias s of od, in the body of cls (Object at the top level), bind Kernel's own function, where the program gives
+   the name a method too: 1 where each one is made after the alias, or in a class or module no part of cls's chain; 2
+   where that is so but Kernel's singleton has one of the program's as well, which `Kernel.od(...)` would run; 0 where
+   one may be there already or this cannot place it */
+static int kfa_binds_builtin(const NodeTable *nt, const int *par, int s, const char *cls, const char *od, int n0) {
+  int singleton = 0, any = 0;
+  for (int id = 0; id < n0; id++) {
+    int rv = nt_kind(nt, id) == NK_DefNode && sp_streq(nt_str(nt, id, "name"), od) ? nt_ref(nt, id, "receiver") : -1;
+    if (id == s || (rv < 0 && !ria_makes(nt, id, od))) continue;
+    int p = par[id], sing = rv >= 0, mod = 0;
+    for (; p >= 0 && nt_kind(nt, p) != NK_ClassNode && nt_kind(nt, p) != NK_ModuleNode && nt_kind(nt, p) != NK_ProgramNode; p = par[p])
+      if (nt_kind(nt, p) == NK_SingletonClassNode) { sing = 1; if (rv < 0) rv = nt_ref(nt, p, "expression"); }
+    if (sing) {
+      const char *k = nt_kind(nt, rv) == NK_SelfNode ? (p >= 0 && nt_kind(nt, p) != NK_ProgramNode ? kfa_body_name(nt, p) : "") :
+                      nt_is_const_ref_kind(nt_kind(nt, rv)) ? nt_str(nt, rv, "name") : "";
+      singleton |= !k || sp_streq(k, "Kernel");
+      continue;
+    }
+    const char *o = nt_kind(nt, id) == NK_CallNode && nt_ref(nt, id, "receiver") >= 0 ? NULL : kfa_self_class(nt, par, id, 1, &mod);
+    if (!o) return 0;
+    any = 1;
+    if (!sp_streq(o, "Object") && !sp_streq(o, "Kernel") && !kfa_reaches(nt, par, cls, o) && !kfa_mixes_in(nt, par, "Object", o, 0) &&
+        !kfa_mixes_in(nt, par, "Kernel", o, 0)) {
+      if (mod && kfa_unread_mixin(nt, par, 0)) return 0;
+      continue;
+    }
+    if (ria_ahead(nt, par, s, id) != 1) return 0;
+  }
+  return singleton ? 2 : any;
+}
+/* The same for an alias in `class << self` in the body of cls: 1 where the name is made after it in that body or in a
+   `def self.od` of cls, and nowhere cls's singleton could have it from but a class's instance methods */
+static int kfa_singleton_binds(const NodeTable *nt, const int *par, int s, const char *cls, const char *od, int n0) {
+  int any = 0, mod;
+  for (int id = 0; id < n0; id++) {
+    int rv = nt_kind(nt, id) == NK_DefNode && sp_streq(nt_str(nt, id, "name"), od) ? nt_ref(nt, id, "receiver") : -1;
+    if (id == s || (rv < 0 && !ria_makes(nt, id, od))) continue;
+    int p = par[id], sc = -1;
+    for (; p >= 0 && nt_kind(nt, p) != NK_ClassNode && nt_kind(nt, p) != NK_ModuleNode && nt_kind(nt, p) != NK_ProgramNode; p = par[p])
+      if (nt_kind(nt, p) == NK_SingletonClassNode) sc = p;
+    if (sc < 0 && rv < 0) {
+      const char *o = kfa_self_class(nt, par, id, 1, &mod);
+      if (mod && (kfa_unread_mixin(nt, par, 1) || kfa_reaches(nt, par, "Class", o) || kfa_mixes_in(nt, par, "Kernel", o, 0))) return 0;
+      if (!o || sp_streq(o, "Object") || sp_streq(o, "Kernel") || sp_streq(o, "Class") || sp_streq(o, "Module")) return 0;
+      continue;
+    }
+    if (nt_kind(nt, sc >= 0 ? nt_ref(nt, sc, "expression") : rv) != NK_SelfNode || p < 0 || nt_kind(nt, p) != NK_ClassNode ||
+        !sp_streq(kfa_body_name(nt, p), cls) || ria_ahead(nt, par, s, id) != 1) return 0;
+    any = 1;
+  }
+  return any;
+}
+/* A forwarder's `**kw`, handed on as keywords: the functions that take one */
+static void kfa_forward_keywords(NodeTable *nt, int s, int d) {
+  int kp = fwd_new_node_like(nt, s, "KeywordRestParameterNode"), as = fwd_new_node_like(nt, s, "AssocSplatNode");
+  int kh = fwd_new_node_like(nt, s, "KeywordHashNode"), bn = 0, an = 0;
+  nt_node_set_str(nt, kp, "name", "spinel_alias_k__");
+  nt_node_set_ref(nt, nt_ref(nt, d, "parameters"), "keyword_rest", kp);
+  nt_node_set_ref(nt, as, "value", local_read_like(nt, s, "spinel_alias_k__"));
+  nt_node_set_arr(nt, kh, "elements", &as, 1);
+  int args = nt_ref(nt, nt_arr(nt, nt_ref(nt, d, "body"), "body", &bn)[0], "arguments");
+  int av[2] = { nt_arr(nt, args, "arguments", &an)[0], kh };
+  nt_node_set_arr(nt, args, "arguments", av, 2);
+}
+/* `alias old puts` where the program gives `puts` a method after it, `def puts(*a) = old("own", *a)`: the alias is Kernel's
+   function, which the calls below would read by a name that is the program's now, so it takes a method of its own,
+   `private def old(*a) = Kernel.puts(*a)`. respond_to?, which Kernel's singleton does not answer for self, goes by the
+   super the alias stands for. */
+static int kfa_forward_shadowed(Compiler *c, const int *par, int s, const char *cls, int sing, const char *nw, const char *od, int n0) {
+  static const char *const kws[] = { "Integer", "Float", "Rational", "Complex", "raise", "fail", "warn",
+                                     "gets", "readline", "readlines", NULL };
+  static const char *const blks[] = { "loop", "catch", "at_exit", "open", "select", NULL };
+  static const char *const lastline[] = { "gets", "readline", "readlines", NULL };
+  NodeTable *nt = (NodeTable *)c->nt;
+  int resp = sp_streq(od, "respond_to?"), line = str_in(od, lastline), priv = 1;
+  int ar = resp || line ? -1 : kfa_forward_arity(od, &priv), d;
+  if (ar == -2 || !priv) return 0;
+  /* (respond_to? or gets under a name the superclass has, which kfa_forward_override leaves: an override as well) */
+  int named = kfa_program_names(nt, od, s);
+  if (!named && (sing || !(resp || line) || !kfa_ancestor_defines(nt, par, cls, nw))) return 0;
+  if (kfa_builtin_nearer(nt, par, cls, od, sing)) return 0;
+  int b = !named ? 1 : sing ? kfa_singleton_binds(nt, par, s, cls, od, n0) : kfa_binds_builtin(nt, par, s, cls, od, n0);
+  if (!b) return 0;
+  /* (the caller's $_ is not the forwarder's) */
+  if (line) NT_FOREACH_KIND(nt, NK_GlobalVariableReadNode, g)
+    if (sp_streq(nt_str(nt, g, "name"), "$_") || sp_streq(nt_str(nt, g, "name"), "$LAST_READ_LINE")) b = 2;
+  if (b == 2 && !named) return 0;
+  if (b == 2 && !resp) {
+    char msg[512];
+    snprintf(msg, sizeof msg, "%s#%s: alias of the builtin %s that the class later overrides is not supported; "
+             "see docs/limitations.md", cls, nw, od);
+    unsupported_feature(c, s, msg);
+    return 0;
+  }
+  KfaAlias ka = { nw, cls, {0}, 0 };
+  int direct = !resp && !sing && kfa_collect_owners(nt, par, s, &ka) && !kfa_owned(&ka, cls);
+  if (resp) d = ria_forwarder(nt, s, nw, od, -1);
+  else {
+    d = alias_forwarder_like(nt, s, nw, od, ar);
+    int bn = 0, call = nt_arr(nt, nt_ref(nt, d, "body"), "body", &bn)[0];
+    int k = fwd_new_node_like(nt, s, "ConstantReadNode");
+    nt_node_set_str(nt, k, "name", "Kernel");
+    nt_node_set_ref(nt, call, "receiver", k);
+    if (!str_in(od, blks)) {
+      nt_node_set_ref(nt, call, "block", -1);
+      nt_node_set_ref(nt, nt_ref(nt, d, "parameters"), "block", -1);
+    }
+    if (str_in(od, kws)) kfa_forward_keywords(nt, s, d);
+    nt_node_set_str(nt, d, "fwd_orig_name", od);
+  }
+  /* (a call the alias alone answers makes the function's own, whose raise and uplevel see the caller's frame) */
+  if (direct) {
+    int first = nt_kind(nt, par[par[s]]) != NK_ProgramNode && kfa_alias_first_declared(nt, par, s, par[par[s]]);
+    NT_FOREACH_KIND(nt, NK_CallNode, id) {
+      int rv = nt_ref(nt, id, "receiver"), nout = 0;
+      if (id >= n0 || !sp_streq(nt_str(nt, id, "name"), nw) || (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) ||
+          !kfa_runs_after(nt, par, s, id, first)) continue;
+      const char *out[16];
+      if (kfa_resolves(nt, par, &ka, id, out, &nout, 16) != 1) continue;
+      int kc = fwd_new_node_like(nt, id, "ConstantReadNode");
+      nt_node_set_str(nt, kc, "name", "Kernel");
+      nt_node_set_ref(nt, id, "receiver", kc);
+      nt_node_set_str(nt, id, "name", od);
+      if (!sp_streq(od, "warn")) continue;
+      const char *path = nt_file_path(nt, (int)nt_int(nt, id, "node_file", 0));   /* (what uplevel: 0 names) */
+      nt_node_set_int(nt, id, "warn_line", nt_int(nt, id, "node_line", 0));
+      nt_node_set_str(nt, id, "warn_path", path ? path : nt->source_file);
+    }
+  }
+  nt_node_set_int(nt, d, "alias_forwarder", 0);   /* (its visibility is the word's) */
+  int w = fwd_new_call(nt, -1, resp ? "public" : "private", d);
+  nt_node_set_int(nt, w, "node_line", nt_int(nt, s, "node_line", 0));
+  nt_node_set_int(nt, w, "node_file", nt_int(nt, s, "node_file", 0));
+  nt_replace_child(nt, par[s], s, w);
+  nt_node_reset(nt, s, "NilNode");   /* (in no tree now: the scans by kind for a maker of a name pass it) */
+  return 1;
+}
 /* `alias pp2 puts` (or alias_method) at the top level or in a top-level
    class or module body, of a Kernel function the program gives no body of
    its own: that class's (every object's, at the top level, in `class
@@ -10432,7 +10598,7 @@ int desugar_kernel_fn_aliases(Compiler *c) {
     const char *nw = NULL, *od = NULL;
     alias_pair_names(nt, s, &nw, &od);
     int kpriv;
-    if (!nw || !od || sp_streq(nw, od) || (!kfa_function(od) && kfa_forward_arity(od, &kpriv) == -2)) continue;
+    if (!nw || !od || sp_streq(nw, od) || (!kfa_function(od) && !sp_streq(od, "respond_to?") && kfa_forward_arity(od, &kpriv) == -2)) continue;
     const int *par = nt_parents(nt);
     int st = par[s], up = st >= 0 && nt_kind(nt, st) == NK_StatementsNode ? par[st] : -1;
     if (up < 0) continue;
@@ -10442,6 +10608,19 @@ int desugar_kernel_fn_aliases(Compiler *c) {
         kfa_forward_override(nt, par, s, up, kfa_body_name(nt, up), nwc, odc)) {
       changed = 1;
       continue;
+    }
+    if (nt_kind(nt, up) == NK_ProgramNode ? sk == NK_AliasMethodNode
+        : (nt_kind(nt, up) == NK_ClassNode || nt_kind(nt, up) == NK_ModuleNode) && kfa_body_name(nt, up) && kfa_top_statement(nt, par, up)) {
+      const char *cls = nt_kind(nt, up) == NK_ProgramNode ? "Object" : nt_name_hold(nt, kfa_body_name(nt, up));
+      if (kfa_forward_shadowed(c, par, s, cls, 0, nwc, odc, n0)) { changed = 1; continue; }
+    }
+    else if (nt_kind(nt, up) == NK_SingletonClassNode && nt_kind(nt, nt_ref(nt, up, "expression")) == NK_SelfNode) {
+      int k = par[up] >= 0 ? par[par[up]] : -1;
+      if (k >= 0 && nt_kind(nt, k) == NK_ClassNode && nt_kind(nt, par[up]) == NK_StatementsNode && kfa_body_name(nt, k) &&
+          kfa_top_statement(nt, par, k) && kfa_forward_shadowed(c, par, s, nt_name_hold(nt, kfa_body_name(nt, k)), 1, nwc, odc, n0)) {
+        changed = 1;
+        continue;
+      }
     }
     if (!kfa_function(odc)) continue;
     if (nt_kind(nt, up) == NK_ProgramNode) {
@@ -54497,13 +54676,19 @@ static int ria_taken_after(Compiler *c, int s, const char *od, char **up, int nu
 static int ria_forwarder(NodeTable *nt, int s, const char *nw, const char *od, int argc) {
   static const char *const pn[] = { "__ra0", "__ra1" };
   const char *nwc = nt_name_hold(nt, nw), *odc = nt_name_hold(nt, od);
+  /* (argc -1: any count, by a rest) */
   int fd = fwd_new_node_like(nt, s, "DefNode"), ps = argc ? fwd_new_node_like(nt, s, "ParametersNode") : -1, rq[2];
   int sup = fwd_new_node_like(nt, s, "ForwardingSuperNode"), bd = fwd_new_node_like(nt, s, "StatementsNode");
   for (int i = 0; i < argc; i++) {
     rq[i] = fwd_new_node_like(nt, s, "RequiredParameterNode");
     nt_node_set_str(nt, rq[i], "name", pn[i]);
   }
-  if (argc) nt_node_set_arr(nt, ps, "requireds", rq, argc);
+  if (argc > 0) nt_node_set_arr(nt, ps, "requireds", rq, argc);
+  if (argc < 0) {
+    int rp = fwd_new_node_like(nt, s, "RestParameterNode");
+    nt_node_set_str(nt, rp, "name", "__ras");
+    nt_node_set_ref(nt, ps, "rest", rp);
+  }
   nt_node_set_arr(nt, bd, "body", &sup, 1);
   nt_node_set_str(nt, fd, "name", nwc);
   nt_node_set_str(nt, fd, "super_target", odc);

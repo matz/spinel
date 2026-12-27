@@ -1298,6 +1298,7 @@ int desugar_method_missing_why(Compiler *c);
 int desugar_self_kernel_call(Compiler *c);
 int desugar_bare_main_split(Compiler *c);
 int desugar_bare_kernel_split(Compiler *c);
+int desugar_core_kernel_name_split(Compiler *c);
 int ie_receiverless_self_class_of(Compiler *c, int id);
 int ie_block_self_class_of(Compiler *c, int id);
 int desugar_self_class_eval_blocks(Compiler *c);
@@ -1819,7 +1820,9 @@ int desugar_mixin_args_split(Compiler *c);
 int desugar_mixin_ternary_arg(Compiler *c);
 int anon_super_class(Compiler *c, int k);   /* k, or a class above it, has an anonymous superclass */
 int desugar_toplevel_cond_include(Compiler *c);
+int desugar_kernel_name_ahead(Compiler *c);
 int desugar_kernel_mixins(Compiler *c);
+int desugar_object_kernel_def_supers(Compiler *c);
 int desugar_set_subclass_compat(Compiler *c, HostStep *h);
 int desugar_binding_eval_backref(Compiler *c);
 int desugar_step_kwargs(Compiler *c);

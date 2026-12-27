@@ -24,6 +24,7 @@
 #define sp_sym_intern sp_poly_cold_sym_intern
 #define sp_sym_intern_n sp_poly_cold_sym_intern_n
 #include "spinel_rt.h"
+#include "sp_kernel_private.h"
 
 /* Top-level self uses Object's allocation and ivar scan. */
 sp_RbVal sp_main_self(void) {
@@ -5189,6 +5190,47 @@ SP_COLD int sp_poly_plain_obj_misses(sp_RbVal v, const char *m) {
   if (v.cls_id == SP_BUILTIN_OBJECT) return !sp_str_in_list(m, sp_gen_responds_object);
   if (v.cls_id == SP_BUILTIN_BASIC_OBJECT) return !sp_str_in_list(m, sp_gen_responds_basicobject);
   return 0;
+}
+
+/* The methods Kernel defines private (sp_kernel_private.h): sent to an explicit
+   receiver that does not define them itself they are "private method
+   'select' called for ...", not "undefined method". The first byte is tested
+   ahead of strcmp: the compiler no longer sees m here, to fold the list away. */
+int sp_nomethod_kernel_private(const char *m) {
+#define X(n) if (m[0] == n[0] && !strcmp(m, n)) return 1;
+  SP_KERNEL_PRIVATE(X)
+#undef X
+  return 0;
+}
+/* How a NoMethodError's text names its receiver v: nil, true, false, main,
+   "class X" / "module X", or "an instance of X". A class is named by what its
+   own class method name answers, as CRuby asks it (sp_nomethod_class_text). */
+SP_COLD const char *sp_nomethod_recv_desc(sp_RbVal v) {
+  return (v.tag == SP_TAG_NIL) ? "nil"
+       : (v.tag == SP_TAG_BOOL) ? (v.v.i ? "true" : "false")
+       : (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJECT && v.v.p && v.v.p == sp_main_obj) ? "main"
+       : (v.tag == SP_TAG_CLASS)
+         ? sp_str_concat(strcmp(sp_poly_class_name(v), "Module") ? SPL("class ") : SPL("module "),
+                         sp_nomethod_class_text(v))
+       : sp_nomethod_instance_desc(v);
+}
+SP_COLD const char *sp_nomethod_msg(const char *m, sp_RbVal v) {
+  sp_exc_stage_recv(v);
+  /* NoMethodError#args: a helper's call with no argument list of its own staged raises with the empty list, as
+     CRuby's failed call does (sp_nomethod_msg_args stages the call's arguments ahead of this) */
+  if (!(sp_pending_exc_flags & 2)) sp_exc_stage_key(sp_box_poly_array(sp_PolyArray_new()));
+  const char *d = sp_nomethod_recv_desc(v);
+  /* (a BasicObject has no Kernel: its names are undefined there) */
+  int basic = v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_BASIC_OBJECT;
+  if (!basic && sp_nomethod_kernel_private(m)) return sp_sprintf("private method '%s' called for %s", m, d);
+  return sp_sprintf("undefined method '%s' for %s", m, d);
+}
+/* The NoMethodError of a call of method m that a `private :m` word of the program closed, on receiver v with arguments a */
+SP_NORETURN SP_COLD void sp_raise_private_call(const char *m, sp_RbVal v, sp_PolyArray *a) {
+  sp_exc_stage_recv(v);
+  if (a) { sp_pending_exc_key = sp_box_poly_array(a); sp_pending_exc_flags |= 2; }
+  sp_raise_nomethod(sp_sprintf("private method '%s' called for %s", m, sp_nomethod_recv_desc(v)));
+  abort();
 }
 
 SP_COLD const char *sp_nomethod_msg_args(const char *m, sp_RbVal v, sp_int n, sp_RbVal *args) {

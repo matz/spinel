@@ -6363,13 +6363,13 @@ static Scope *guard_body(Compiler *c, int scope) {
 /* The visibility of the method a guard's arm runs, where presence reader id (-1: none) asks it. A class method's is
    the plan's at that point (cplan_method_vis), which looks up the superclass chain: a parent's private_class_method
    hides an inherited one. */
-static int guard_behind_closed(Compiler *c, int cls, int sg, const char *name);
+static int guard_behind_closed(Compiler *c, int cls, int sg, const char *name, int *closer);
 static int guard_visibility_at(Compiler *c, int id, int scope) {
   Scope *s = guard_body(c, scope);
   if (s->super_behind && object_private_method_name(comp_scope_user_name(s))) return SP_VIS_PRIVATE;
   /* (the builtin's method behind them all, where a class above closes it with a visibility word: that word's) */
   if (s->super_behind && !s->is_cmethod && s->origin_module_ci <= 0) {
-    int cv = guard_behind_closed(c, s->class_id, 0, comp_scope_user_name(s));
+    int cv = guard_behind_closed(c, s->class_id, 0, comp_scope_user_name(s), NULL);
     if (cv >= 2) return cv - 2;
   }
   int owner = s->origin_module_ci - 1;
@@ -6498,7 +6498,12 @@ static int guard_arm_face(Compiler *c, int scope, int face) {
   int caller = (face - VF_GUARD_CALLER) / 2, singleton = (face - VF_GUARD_CALLER) % 2;
   const Scope *method = guard_body(c, scope);
   int module = method->origin_module_ci - 1;
-  int owner = module >= 0 ? module : method->class_id;
+  int owner = module >= 0 ? module : method->class_id, closer = -1;
+  /* (a builtin's method that a class above closes with `protected`: that class owns the word, so a caller below it
+     may call it, `class String; protected :upcase; end`) */
+  if (module < 0 && method->super_behind && !method->is_cmethod &&
+      guard_behind_closed(c, method->class_id, 0, comp_scope_user_name(method), &closer) == 2 + SP_VIS_PROTECTED && closer >= 0)
+    owner = closer;
   /* If a protected prepend on this class is live, self of that class
      or one of its subclasses also has the module (and a class that
      includes or prepends it: cplan_protected_owner_open). */
@@ -31928,20 +31933,8 @@ static int super_guard_entry(Compiler *c, int id, int t) {
    `z = Z.new([1]); class Array; undef_method :first; end`, and a question of the class, `Z.method_defined?(:first)`,
    may be asked there: 1 where either may) */
 static int guard_closed_late(Compiler *c, int cls, int k, const char *name) {
-  ElabVersion vs[VER_MAX_ARMS];
-  int nv = elab_chain_versions(c, k, 0, name, vs, VER_MAX_ARMS), nd = 0;
-  const int *ds = comp_descendants(c, cls, &nd);
-  if (nv < 0) return 1;
-  for (int i = 0; i < nv; i++) {
-    if (elab_version_owner(c, &vs[i]) != k || (vs[i].v->kind != LR_UNDEF && vs[i].v->kind != LR_VIS)) continue;
-    LoadPoint p = elab_point_of(c, vs[i].v->node);
-    if (p.region < 0) return 1;
-    for (int sg = 0; sg < 2; sg++) {
-      if (elab_class_live_at(c, cls, sg, p)) return 1;
-      for (int d = 0; d < nd; d++) if (elab_class_live_at(c, ds[d], sg, p)) return 1;
-    }
-  }
-  return 0;
+  /* (the history holds the words too, which the chain's versions leave out) */
+  return elab_closing_words_late(c, k, name, cls);
 }
 static int other_mixins_answer(Compiler *c, int k, int sg, const char *name, int certain);
 /* How a class on cls's instance-side chain (cls, then its superclasses) closes `name` to the method the hidden
@@ -31950,7 +31943,8 @@ static int other_mixins_answer(Compiler *c, int k, int sg, const char *name, int
    visibility by a visibility word (`class String; private :upcase; end`), where each such word or undef of that class
    surely runs ahead of every call on an object of it (elab_closed_early); 0 for none, or one that may run later.
    A builtin module a class below the closing one mixes in answers ahead of it: 0 there too. */
-static int guard_behind_closed(Compiler *c, int cls, int sg, const char *name) {
+static int guard_behind_closed(Compiler *c, int cls, int sg, const char *name, int *closer) {
+  if (closer) *closer = -1;
   if (sg || cls < 0 || cls >= c->nclasses || !name) return 0;
   int r = 0;
   mtab_enter(c);
@@ -31964,6 +31958,7 @@ static int guard_behind_closed(Compiler *c, int cls, int sg, const char *name) {
     for (int i = 0; i < ki->nvis && !undef; i++) if (sp_streq(ki->vis_names[i], name)) vis = ki->vis_kinds[i];
     if (undef || vis >= 0) {
       r = vis == SP_VIS_PUBLIC || !elab_closed_early(c, k, name) || guard_closed_late(c, cls, k, name) ? 0 : undef ? 1 : 2 + vis;
+      if (r && closer) *closer = k;
       break;
     }
     if (other_mixins_answer(c, k, 0, name, 1) || k == ki->parent) break;
@@ -31982,7 +31977,7 @@ static int guard_behind_closed(Compiler *c, int cls, int sg, const char *name) {
    the super does not reach it, as it reaches no module function. */
 static int guard_behind_finds_none(Compiler *c, int behind, int cls, int sg, const char *name) {
   if (!c->scopes[behind].super_behind || cplan_super_target(c, -1, &c->scopes[behind], NULL) >= 0 ||
-      (guard_behind_closed(c, cls, sg, name) != 1 && cplan_other_answers(c, cls, sg, name, 1)))
+      (guard_behind_closed(c, cls, sg, name, NULL) != 1 && cplan_other_answers(c, cls, sg, name, 1)))
     return 0;
   for (int s = sg ? -1 : an_scopes_named_first(c, name); s >= 0; s = an_scopes_named_next(c, name, s)) {
     const Scope *m = &c->scopes[s];

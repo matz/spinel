@@ -23314,37 +23314,49 @@ static int call_in_class_new_block(const NodeTable *nt, int id) {
   }
   return 0;
 }
-/* Is call id in an instance method of a reopened builtin class whose
-   instances are no class or module (`class Array; def add_first(x) =
-   prepend(x); end`)? Its self is an Array or a String, whose own `prepend`
-   or `include?` the call is, and no mixin: Object, BasicObject, Module and
+/* Is call id in an instance method of a class whose instances are no class
+   or module: a reopened builtin (`class Array; def add_first(x) =
+   prepend(x); end`) or a class of the program's (`class Stack < Array`)?
+   Its self is an Array, a String or an object, whose own `prepend` or
+   `include?` the call is, and no mixin: Object, BasicObject, Module and
    Class are left out, since their instance methods may run on a class, and
-   so is a call in a block or a lambda. */
-static int call_in_builtin_instance_method(Compiler *c, int id) {
-  /* (only where the def's own statements hold the call: a block or a lambda in it may run with a class as
+   so are the program's subclasses of Module. So is a call in a lambda or in
+   a block, but for a block of a builtin iteration in a class of the
+   program's, which keeps self. */
+static int call_in_value_instance_method(Compiler *c, int id) {
+  const Scope *s = comp_scope_of(c, id);
+  if (!s || s->is_cmethod || s->class_id < 0 || s->class_id >= c->nclasses) return 0;
+  const ClassInfo *ki = &c->classes[s->class_id];
+  if (!ki->name || comp_class_is_module(c, ki)) return 0;
+  int reopen = is_builtin_reopen(ki->name), own = 0;
+  const char *root = reopen ? ki->name : comp_super_builtin_root(c, s->class_id, &own);
+  if (!root) return 0;
+  static const char *const may_be_module[] = { "Object", "BasicObject", "Module", "Class" };
+  for (size_t i = reopen ? 0 : 2; i < sizeof may_be_module / sizeof may_be_module[0]; i++)
+    if (sp_streq(root, may_be_module[i])) return 0;
+  /* (only where the def's own statements hold the call: another block or a lambda in it may run with a class as
      self, `Foo.class_eval { include M }`, and the lowering may move such a block's body into another call's
      arguments) */
   const int *par = nt_parents((NodeTable *)c->nt);
   for (int p = par[id]; ; p = par[p]) {
     if (p < 0) return 0;
     NodeKind k = nt_kind(c->nt, p);
-    if (k == NK_DefNode) break;
+    if (k == NK_DefNode) return 1;
+    if (k == NK_BlockNode && !reopen && par[p] >= 0 && nt_kind(c->nt, par[p]) == NK_CallNode &&
+        nt_ref(c->nt, par[p], "block") == p) {
+      const char *bn = nt_str(c->nt, par[p], "name");
+      if (!bn || !iter_row_named(bn) || diag_user_defines(c, par[p], bn)) return 0;
+      p = par[p];
+      continue;
+    }
     if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_CallNode || nt_is_module_body_kind(k)) return 0;
   }
-  const Scope *s = comp_scope_of(c, id);
-  if (!s || s->is_cmethod || s->class_id < 0 || s->class_id >= c->nclasses) return 0;
-  const ClassInfo *ki = &c->classes[s->class_id];
-  if (!ki->name || comp_class_is_module(c, ki) || !is_builtin_reopen(ki->name)) return 0;
-  static const char *const may_be_module[] = { "Object", "BasicObject", "Module", "Class" };
-  for (size_t i = 0; i < sizeof may_be_module / sizeof may_be_module[0]; i++)
-    if (sp_streq(ki->name, may_be_module[i])) return 0;
-  return 1;
 }
 static int mixin_args_untracked(Compiler *c, int id) {
   int an = 0;
   const int *av = nt_call_args(c->nt, id, &an);
   int pre = is_prepend_name(nt_str(c->nt, id, "name"));
-  if (call_in_class_new_block(c->nt, id) || call_in_builtin_instance_method(c, id)) return 0;
+  if (call_in_class_new_block(c->nt, id) || call_in_value_instance_method(c, id)) return 0;
   for (int i = 0; i < an; i++) {
     NodeKind k = nt_kind(c->nt, av[i]);
     if (!nt_is_const_ref_kind(k)) {

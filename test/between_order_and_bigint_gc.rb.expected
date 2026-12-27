@@ -1,0 +1,7 @@
+res=false,false,true,false,true,false
+log=single_hi,single_fhi,single_ib_hi,single_bb_hi,ord_r,ord_lo,ord_hi
+cmp=true,false
+id=true,true,true
+hash=true,true,true
+empty=true,0,true,[nil, nil],true
+eq=true,true,true

@@ -9,6 +9,14 @@ set :per_page, 2
 set :admin_key, "secret"
 enable :footer
 
+# the methods that each block of the app calls
+module Format
+  def post_line(id, title) = "post #{id}: #{title}"
+  def counted(text) = "#{text} (#{POSTS.size} in all)"
+end
+
+helpers Format
+
 before { content_type "text/plain" }
 
 before("/admin/*") do
@@ -20,14 +28,14 @@ after { headers["x-posts"] = POSTS.size.to_s }
 get("/") do
   shown = POSTS.keys.first(settings.per_page).join(" ")
   text = "#{settings.title}: posts #{shown}"
-  settings.footer? ? "#{text} (#{POSTS.size} in all)" : text
+  settings.footer? ? counted(text) : text
 end
 
 get("/posts/:id") do
   pass if params["id"] == "new"
   title = POSTS[params["id"]]
   halt 404, "no post #{params["id"]}" unless title
-  "post #{params["id"]}: #{title}"
+  post_line(params["id"], title)
 end
 
 get("/posts/new") { "a form for a new post" }

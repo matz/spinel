@@ -229,25 +229,31 @@ request.
 
 The app is a file with `set`, `get` and the other words at the top
 level (`site.rb`). The main loads it (`bin/serve.rb`), so a change of
-the app needs no build. `lib/spinatra/main.rb` has `set` in the way of
-Sinatra: a `define_method` on the singleton class of the app.
+the app needs no build. `lib/spinatra/main.rb` has `set` and `helpers`
+in the way of Sinatra:
 
-Results (2026-12-23, ba1eddd405 with the rule of `singleton_class`):
+- `set` is a `define_method` on the singleton class of the app.
+- `helpers` is an `include` of its modules in a class method.
+
+Results (2026-12-27, 4fd85c5954 with `helpers` in the app):
 
 | Form     | Output         | Run             | Build  | What the interpreter runs |
 |----------|----------------|-----------------|--------|---------------------------|
-| `cruby`  |                | 2.74 s, 15 MB   |        |                           |
-| `interp` | same as CRuby  | 19.44 s, 13 MB  |        | all of the app            |
-| `select` | same as CRuby  | 2.88 s, 15 MB   | 40 s   | 2 places, and the app     |
+| `cruby`  |                | 2.76 s, 15 MB   |        |                           |
+| `interp` | same as CRuby  | 18.24 s, 14 MB  |        | all of the app            |
+| `select` | same as CRuby  | 3.08 s, 16 MB   | 43 s   | 3 places, and the app     |
 
-- The 2 places are the `load` of the app and the call on
-  `singleton_class` in `set`. `spinel` has a singleton class as an
-  object in its fundamental limits (`docs/limitations.md` of Spinel).
+- The 3 places are the `load` of the app, the call on
+  `singleton_class` in `set`, and the `include` in `helpers`.
+  - `spinel` has a singleton class as an object in its fundamental
+    limits (`docs/limitations.md` of Spinel).
+  - That document has no row for an `include` in a method body. The
+    nearest row is `Klass.include(M)`, in the fundamental limits.
 - The compiled part finds the route and runs the filters in their
-  order. The interpreter runs each block of the app, and it reads a
-  setting with `settings.title`.
-- The `select` form takes the time of CRuby, and about 1/7 of the time
-  of the interpreter alone.
+  order. The interpreter runs each block of the app. A block reads a
+  setting with `settings.title`, and calls a method of a helper.
+- The `select` form takes 1.1 times the time of CRuby, and about 1/6
+  of the time of the interpreter alone.
 
 Limits that this step shows:
 
@@ -257,6 +263,18 @@ Limits that this step shows:
   raises `TypeError`, where CRuby stores it.
 - The compiled part does not read a setting. See the side that calls,
   below.
+- The compiled part does not see a module of `helpers`. A call there of
+  a method that the app has too runs the method of the app, with no
+  error.
+- A block or a helper of the loaded app does not write an instance
+  variable of the object of the request. A helper with a memo
+  (`@user ||= ...`) raises `NotImplementedError`. The change is a
+  candidate in [work_items.md](work_items.md), section 2.
+- A file that the program loads has no app in the modular style. A
+  class of that file under `Spinatra::Base` calls no method of
+  `Spinatra::Base`: `new` and each word of the app raise
+  `NotImplementedError`. The change is a candidate in
+  [work_items.md](work_items.md), section 2.
 
 ### 6.3 The parts of Sinatra that Spinel does not compile
 
@@ -284,6 +302,10 @@ limit is one that Spinel keeps.
 - The `select` form has a rule for the 2 rows of `set` (section 6.2).
   For each other row, it has no rule, and the interpreter runs all of
   the program.
+- `helpers` with modules (`helpers Format`) is not in the table. Its
+  way in Sinatra is `include(*extensions)` in a class method. `spinel`
+  refuses that call, and the `select` form has a rule for it
+  (section 6.2).
 - An Integer, a Symbol, `true`, `false` or `nil` as the value of `set`
   takes the way with a String. Each other value takes the way with
   `define_method`.

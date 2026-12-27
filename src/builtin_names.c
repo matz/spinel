@@ -3261,7 +3261,8 @@ int builtin_kernel_fn_span(const char *name, int with_block, int *lo, int *hi) {
    row's does, where the C call took the Array for the status. */
 int kernel_fn_few_counts(const char *name, int *lo, int *hi) {
   static const struct { const char *name; int lo, hi; } tab[] = {
-    { "exit", 0, 1 }, { "exit!", 0, 1 }, { "abort", 0, 1 }, { "sleep", 0, 1 }, { "putc", 1, 1 }, { NULL, 0, 0 }
+    { "exit", 0, 1 }, { "exit!", 0, 1 }, { "abort", 0, 1 }, { "sleep", 0, 1 }, { "putc", 1, 1 }, { "loop", 0, 0 },
+    { NULL, 0, 0 }
   };
   for (int i = 0; tab[i].name; i++)
     if (sp_streq(name, tab[i].name)) { *lo = tab[i].lo; *hi = tab[i].hi; return 1; }

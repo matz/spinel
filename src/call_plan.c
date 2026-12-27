@@ -5502,27 +5502,42 @@ static int ct_entry_of(const Compiler *c, int guard, int rcls, int sg, const cha
   int i = ver_entry_ix(c, guard, 0, rcls, sg, name, ar, VF_NONE);
   return i >= 0 ? c->ver_entries[i].scope : -1;
 }
+/* The entries by scope: whether one of a scope has a face, and the first of it. Read again when an entry is made, or
+   given another scope (ver_scope_face_n = -1) */
+static void ver_scope_index(Compiler *c) {
+  if (c->ver_scope_face && c->ver_scope_face_n == c->nver_entries && c->ver_scope_face_ns == c->nscopes) return;
+  free(c->ver_scope_face); free(c->ver_scope_entry);
+  c->ver_scope_face = sp_xcalloc((size_t)c->nscopes + 1, 1);
+  c->ver_scope_entry = sp_xcalloc((size_t)c->nscopes + 1, sizeof(int));
+  for (int i = c->nver_entries - 1; i >= 0; i--) {
+    int s = c->ver_entries[i].scope;
+    if (s < 0 || s >= c->nscopes) continue;
+    if (c->ver_entries[i].face) c->ver_scope_face[s] = 1;
+    c->ver_scope_entry[s] = i + 1;
+  }
+  c->ver_scope_face_n = c->nver_entries, c->ver_scope_face_ns = c->nscopes;
+}
+/* The parameter count of the entry whose scope is r, 0 for none: asked for each call of a versioned name */
+static int ver_scope_arity(Compiler *c, int r) {
+  ver_scope_index(c);
+  int i = r >= 0 && r < c->nscopes ? c->ver_scope_entry[r] : 0;
+  return i ? c->ver_entries[i - 1].ar : 0;
+}
 /* The twin of face `face` of method r, an entry or a dispatcher (ver_named_face_twin, ver_disp_face_twins): the entry
    of that face of r's own class and side, name and parameter count, -1 for none. Each copy of a module's dispatcher
    has its own, over its own class: the copies share the original's def node */
-static int ver_twin_of_face(const Compiler *c, int r, const char *name, int face) {
-  int ar = 0, i = 0;
-  while (i < c->nver_entries && c->ver_entries[i].scope != r) i++;
-  if (i < c->nver_entries) ar = c->ver_entries[i].ar;
-  i = ver_entry_ix(c, VER_ENTRY_CHAIN, 0, c->scopes[r].class_id, c->scopes[r].is_cmethod, name, ar, face);
+static int ver_twin_of_face(Compiler *c, int r, const char *name, int face) {
+  int i = ver_entry_ix(c, VER_ENTRY_CHAIN, 0, c->scopes[r].class_id, c->scopes[r].is_cmethod, name, ver_scope_arity(c, r), face);
   return i >= 0 ? c->ver_entries[i].scope : -1;
 }
-static int ver_face_twin_of(const Compiler *c, int r, const char *name) { return ver_twin_of_face(c, r, name, VF_PRIVATE); }
+static int ver_face_twin_of(Compiler *c, int r, const char *name) { return ver_twin_of_face(c, r, name, VF_PRIVATE); }
 static int ver_protected_closed(Compiler *c, int id, int rcls, const char *name);
 /* ...or, for call id on cls, the public face twin of an open history with a protected version, where the protected
    method is closed to the call (ver_protected_closed) */
 static int ver_face_twin_for(Compiler *c, int id, int r, int cls, const char *name) {
   int tw = ver_face_twin_of(c, r, name);
   if (c->scopes[r].is_cmethod || !ver_protected_closed(c, id, cls, name)) return tw;
-  int ar = 0, i = 0;
-  while (i < c->nver_entries && c->ver_entries[i].scope != r) i++;
-  if (i < c->nver_entries) ar = c->ver_entries[i].ar;
-  i = ver_entry_ix(c, VER_ENTRY_CHAIN, 0, c->scopes[r].class_id, 0, name, ar, VF_PUBLIC);
+  int i = ver_entry_ix(c, VER_ENTRY_CHAIN, 0, c->scopes[r].class_id, 0, name, ver_scope_arity(c, r), VF_PUBLIC);
   if (i >= 0 && c->ver_entries[i].scope == r) return -1;   /* (the call binds that face already) */
   return i >= 0 ? c->ver_entries[i].scope : tw;
 }
@@ -6527,13 +6542,7 @@ int cplan_bam_string_guard(Compiler *c, int cap, int scope) {
    does a face entry's (VerEntry.face, ct_face_for), whose arms test the
    visibility of the version they run. */
 static int ver_scope_faced(Compiler *c, int t) {
-  if (!c->ver_scope_face || c->ver_scope_face_n != c->nver_entries || c->ver_scope_face_ns != c->nscopes) {
-    free(c->ver_scope_face);
-    c->ver_scope_face = sp_xcalloc((size_t)c->nscopes + 1, 1);
-    for (int i = 0; i < c->nver_entries; i++)
-      if (c->ver_entries[i].face && c->ver_entries[i].scope >= 0 && c->ver_entries[i].scope < c->nscopes) c->ver_scope_face[c->ver_entries[i].scope] = 1;
-    c->ver_scope_face_n = c->nver_entries, c->ver_scope_face_ns = c->nscopes;
-  }
+  ver_scope_index(c);
   return t >= 0 && t < c->nscopes && c->ver_scope_face[t];
 }
 static int scalar_copy_self_class(Compiler *c, const Scope *s);

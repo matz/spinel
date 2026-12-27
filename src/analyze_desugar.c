@@ -55969,7 +55969,13 @@ static int kmx_opening(NodeTable *nt, int st, NodeKind kind, const char *name, c
 int desugar_kernel_mixins(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int any = 0, changed = 0, listed = 0;
-  NT_FOREACH_KIND(nt, NK_CallNode, id) if (kmx_word(nt, id, 0) || kmx_word(nt, id, 1)) { any = 1; break; }
+  /* (a mixin word of another class's or module's body is none of Kernel's: a program with those alone asks nothing more) */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) if (kmx_word(nt, id, 1)) { any = 1; break; }
+  NT_FOREACH_KIND(nt, NK_ModuleNode, m) {
+    int cp = nt_ref(nt, m, "constant_path"), b = nt_ref(nt, m, "body"), bn = 0;
+    const int *bs = b >= 0 && nt_kind(nt, b) == NK_StatementsNode && sp_streq(nt_str(nt, cp, "name"), "Kernel") ? nt_arr(nt, b, "body", &bn) : NULL;
+    for (int j = 0; j < bn && !any; j++) any = kmx_word(nt, bs[j], 0);
+  }
   if (!any) return 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) listed |= sp_streq(nt_str(nt, id, "name"), "ancestors") || sp_streq(nt_str(nt, id, "name"), "included_modules") || sp_streq(nt_str(nt, id, "name"), "include?");
   NT_FOREACH_KIND(nt, NK_SymbolNode, y) listed |= sp_streq(nt_str(nt, y, "value"), "ancestors") || sp_streq(nt_str(nt, y, "value"), "included_modules") || sp_streq(nt_str(nt, y, "value"), "include?");

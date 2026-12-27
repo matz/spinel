@@ -2042,14 +2042,15 @@ static int yic_defines_block_given(const NodeTable *nt, int id) {
    that method's (emit_kernel_fn asks the self chain), so no closure's call
    is rewritten and each is left to codegen as before. */
 static int yic_program_defines_block_given(const NodeTable *nt) {
-  /* (keyed on the node count too: a class_eval string's nodes, grafted
-     later, can hold a def) */
+  /* (nodes added later, a class_eval string's grafted defs, are read when
+     asked next: only the ones after the last count seen) */
   static const NodeTable *seen;
   static int seen_count, answer;
-  if (seen == nt && seen_count == nt->count) return answer;
-  seen = nt; seen_count = nt->count; answer = 0;
-  for (int id = 0; id < nt->count && !answer; id++)
+  if (seen != nt) { seen = nt; seen_count = 0; answer = 0; }
+  if (seen_count > nt->count) seen_count = nt->count;
+  for (int id = seen_count; id < nt->count && !answer; id++)
     if (yic_defines_block_given(nt, id)) answer = 1;
+  if (nt->count > seen_count) seen_count = nt->count;
   return answer;
 }
 static int yic_is_block_given(const NodeTable *nt, int node) {

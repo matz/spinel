@@ -27379,8 +27379,13 @@ const NativeMethod *cplan_native_all_rest(const Compiler *c, int nk, const char 
 
 /* See call_plan.h. */
 int cplan_kernel_print_writes(Compiler *c, int id, const char *name, int k) {
-  return sp_streq(name, "print") && nt_int(c->nt, id, "kernel_out", 0) &&
-         (comp_native_binding_class(c, k, name) < 0 || cplan_write_hook(c, k).mi >= 0);
+  if (!sp_streq(name, "print") || !nt_int(c->nt, id, "kernel_out", 0)) return 0;
+  if (comp_native_binding_class(c, k, name) < 0) return 1;
+  /* (the write the stream's dispatch calls, no name of this call: the plan's own read, in its bracket) */
+  mtab_enter(c);
+  int writes = cplan_write_hook(c, k).mi >= 0;
+  mtab_leave(c);
+  return writes;
 }
 
 /* The arms the user-class loop of a poly dispatch with arguments writes. */
@@ -39405,8 +39410,7 @@ int cplan_range_linear_hook(Compiler *c, int k, CplanClassHook *out) {
 CplanClassHook cplan_write_hook(Compiler *c, int k) {
   CplanClassHook h = hook_target_raw(c, -1, -1, k, "write", 0);
   if (h.mi < 0) return h;
-  Scope *m = &c->scopes[h.mi];
-  if (m->nparams < 1 || c->classes[h.def_class].is_value_type) return (CplanClassHook){ -1, -1 };
+  if (c->classes[h.def_class].is_value_type) return (CplanClassHook){ -1, -1 };
   return h;
 }
 

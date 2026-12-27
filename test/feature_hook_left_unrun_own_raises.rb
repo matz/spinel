@@ -100,6 +100,48 @@ if ARGV.size > 5
   class A6; include ResSuper; end
 end
 
+# a hook in the module's body, which the module's `extend self` makes its own
+module ExtSelf
+  extend self
+  def append_features(base)
+    $log << "extself #{base}"
+    super
+  end
+end
+begin
+  class A8; include ExtSelf; end
+rescue NotImplementedError => e
+  puts e.message
+end
+
+# a hook of only its supers is run as the mixin, quietly (also with a rescue modifier, a return, a value after it)
+module Quiet1
+  def self.append_features(base) = (super rescue nil)
+  def q1 = :q1
+end
+module Quiet2
+  def self.append_features(base)
+    begin
+      return super
+    rescue TypeError
+      false
+    end
+  end
+  def q2 = :q2
+end
+module Quiet3
+  def self.append_features(base)
+    begin
+      super
+    rescue TypeError
+    end
+    base
+  end
+  def q3 = :q3
+end
+class A9; include Quiet1; include Quiet2; include Quiet3; end
+p [A9.new.q1, A9.new.q2, A9.new.q3]
+
 # a hook of only its super is run as the mixin, quietly
 module OnlySuper
   def self.append_features(base)

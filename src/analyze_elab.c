@@ -31262,21 +31262,38 @@ static int lr_feat_body_inert(const NodeTable *nt, int hb) {
   }
   return 1;
 }
-/* Is a feature hook's body only its supers, also under a `begin` that has only rescue clauses (no else, no
-   ensure), in a hook that never writes its parameter? Its super mixes the module into the includer, which
-   raises nothing, so no rescue clause runs: the hook left unrun is the mixin itself. */
+/* Is statement s of a feature hook quiet: a super with no block, a literal, a read of a local or self, a `return`
+   of such, `super rescue x`, or a `begin` of such statements with only rescue clauses (no else, no ensure)? In a
+   hook that never writes its parameter, its super mixes the module into the includer, which raises nothing, so no
+   rescue clause runs, and the hook's value is not used: the hook left unrun is the mixin itself. */
+static int lr_feat_stmt_quiet(const NodeTable *nt, int s);
+static int lr_feat_list_quiet(const NodeTable *nt, int l) {
+  if (l < 0) return 1;
+  int n = 1;
+  const int *st = nt_kind(nt, l) == NK_StatementsNode ? nt_arr(nt, l, "body", &n) : &l;
+  for (int i = 0; i < n; i++) if (!lr_feat_stmt_quiet(nt, st[i])) return 0;
+  return 1;
+}
+static int lr_feat_stmt_quiet(const NodeTable *nt, int s) {
+  if (s < 0) return 1;
+  NodeKind k = nt_kind(nt, s);
+  if (lr_feat_body_inert(nt, s) || k == NK_StringNode || k == NK_LocalVariableReadNode) return 1;
+  if (k == NK_ReturnNode) {
+    int ar = nt_ref(nt, s, "arguments"), an = 0;
+    const int *av = ar >= 0 ? nt_arr(nt, ar, "arguments", &an) : NULL;
+    for (int i = 0; i < an; i++) if (!lr_feat_stmt_quiet(nt, av[i])) return 0;
+    return 1;
+  }
+  if (k == NK_RescueModifierNode) return lr_feat_stmt_quiet(nt, nt_ref(nt, s, "expression"));
+  if (k == NK_ParenthesesNode) return lr_feat_list_quiet(nt, nt_ref(nt, s, "body"));
+  if (k == NK_BeginNode && nt_ref(nt, s, "else_clause") < 0 && nt_ref(nt, s, "ensure_clause") < 0)
+    return lr_feat_list_quiet(nt, nt_ref(nt, s, "statements"));
+  return 0;
+}
 static int lr_feat_body_quiet(const NodeTable *nt, int hb, const char *param) {
   if (lr_feat_body_inert(nt, hb)) return 1;
   if (!param || lr_feat_writes_local(nt, hb, param)) return 0;
-  int n = 1;
-  const int *st = hb >= 0 && nt_kind(nt, hb) == NK_StatementsNode ? nt_arr(nt, hb, "body", &n) : &hb;
-  for (int i = 0; i < n; i++) {
-    int b = st[i];
-    if (nt_kind(nt, b) == NK_BeginNode && nt_ref(nt, b, "else_clause") < 0 && nt_ref(nt, b, "ensure_clause") < 0 &&
-        nt_ref(nt, b, "statements") >= 0 && lr_feat_body_inert(nt, nt_ref(nt, b, "statements"))) continue;
-    if (!lr_feat_body_inert(nt, b)) return 0;
-  }
-  return 1;
+  return lr_feat_list_quiet(nt, hb);
 }
 /* A feature hook the mixin at node leaves unrun, where CRuby runs it, and whose body does more than its supers:
    NotImplementedError where the statement runs. In a block of Class.new or Struct.new (the hook is expanded only in
@@ -31856,7 +31873,7 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
       int own_left = mxn && mcn && !(lr_defines(c->lrec, mxn) && an_user_method_reaches(c, mxn, 1)) &&
                      !(lr_defines(c->lrec, mcn) && an_user_method_reaches(c, mcn, 1)) &&
                      !lr_feat_body_quiet(nt, hb, param) && !lr_feat_concern_marks(nt, hb);
-      if ((self_hook || sclass_hook) && out && out->n == spans0 && (own_left || lr_hook_calls_self_toplevel(nt, hb, 0)) &&
+      if (out && out->n == spans0 && ((own_left && (self_hook || sclass_hook || (ext_hook && v->cls != v->mod))) || ((self_hook || sclass_hook) && lr_hook_calls_self_toplevel(nt, hb, 0))) &&
           v->mod >= 0 && v->mod < c->nclasses) {
         const char *mn = class_ruby_name(c, v->mod);
         char msg[384];

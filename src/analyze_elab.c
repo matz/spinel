@@ -30312,6 +30312,24 @@ static int lr_feat_toplevel_selfless(const NodeTable *nt, const char *nm) {
 /* Does node, a hook's body, call with no receiver a method the program's top
    level defines that may reach self? Copied into the mixing class's body the
    call's self would be that class, where in the hook it is the module */
+/* Does a feature hook's body read or write an instance variable, of the module or through
+   `instance_variable_get` / `_set` / `_defined?`, or ask `const_defined?` / `const_get`? Those are the marks of
+   ActiveSupport::Concern's shape (its dependency list, its stored block, its ClassMethods extend), whose effects
+   the deps record makes for a hook left unrun. */
+static int lr_feat_concern_marks(const NodeTable *nt, int node) {
+  if (node < 0) return 0;
+  const char *ty = nt_type(nt, node);
+  if (ty && strncmp(ty, "InstanceVariable", 16) == 0) return 1;
+  if (nt_kind(nt, node) == NK_CallNode) {
+    const char *nm = nt_str(nt, node, "name");
+    if (nm && (strncmp(nm, "instance_variable_", 18) == 0 || sp_streq(nm, "const_defined?") || sp_streq(nm, "const_get")))
+      return 1;
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, node); nt_child_next(nt, &it, &ch); )
+    if (lr_feat_concern_marks(nt, ch)) return 1;
+  return 0;
+}
 static int lr_hook_calls_self_toplevel(const NodeTable *nt, int node, int depth) {
   if (node < 0 || depth > 256) return 0;
   NodeKind k = nt_kind(nt, node);
@@ -31244,6 +31262,22 @@ static int lr_feat_body_inert(const NodeTable *nt, int hb) {
   }
   return 1;
 }
+/* Is a feature hook's body only its supers, also under a `begin` that has only rescue clauses (no else, no
+   ensure), in a hook that never writes its parameter? Its super mixes the module into the includer, which
+   raises nothing, so no rescue clause runs: the hook left unrun is the mixin itself. */
+static int lr_feat_body_quiet(const NodeTable *nt, int hb, const char *param) {
+  if (lr_feat_body_inert(nt, hb)) return 1;
+  if (!param || lr_feat_writes_local(nt, hb, param)) return 0;
+  int n = 1;
+  const int *st = hb >= 0 && nt_kind(nt, hb) == NK_StatementsNode ? nt_arr(nt, hb, "body", &n) : &hb;
+  for (int i = 0; i < n; i++) {
+    int b = st[i];
+    if (nt_kind(nt, b) == NK_BeginNode && nt_ref(nt, b, "else_clause") < 0 && nt_ref(nt, b, "ensure_clause") < 0 &&
+        nt_ref(nt, b, "statements") >= 0 && lr_feat_body_inert(nt, nt_ref(nt, b, "statements"))) continue;
+    if (!lr_feat_body_inert(nt, b)) return 0;
+  }
+  return 1;
+}
 /* A feature hook the mixin at node leaves unrun, where CRuby runs it, and whose body does more than its supers:
    NotImplementedError where the statement runs. In a block of Class.new or Struct.new (the hook is expanded only in
    a class body); after a `remove_method` of the hook under a run-time condition (desugar_feature_hook_removes),
@@ -31816,7 +31850,13 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
          top-level method reaching self, which the deps record does not make: its
          body would not run at all, where CRuby runs it, so the statement raises
          NotImplementedError where it would have) */
-      if ((self_hook || sclass_hook) && out && out->n == spans0 && lr_hook_calls_self_toplevel(nt, hb, 0) &&
+      /* (likewise for one whose body does more than its supers and is not of a Concern's shape, which the deps
+         record does not make: a super under a rescue or an ensure, a write of the value of a begin, a mixin by
+         `base.send(:include, M)`, any other statement) */
+      int own_left = mxn && mcn && !(lr_defines(c->lrec, mxn) && an_user_method_reaches(c, mxn, 1)) &&
+                     !(lr_defines(c->lrec, mcn) && an_user_method_reaches(c, mcn, 1)) &&
+                     !lr_feat_body_quiet(nt, hb, param) && !lr_feat_concern_marks(nt, hb);
+      if ((self_hook || sclass_hook) && out && out->n == spans0 && (own_left || lr_hook_calls_self_toplevel(nt, hb, 0)) &&
           v->mod >= 0 && v->mod < c->nclasses) {
         const char *mn = class_ruby_name(c, v->mod);
         char msg[384];

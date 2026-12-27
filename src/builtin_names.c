@@ -3254,6 +3254,26 @@ int builtin_kernel_fn_span(const char *name, int with_block, int *lo, int *hi) {
   *hi = with_block ? r->blk_max : r->max;
   return *lo >= 0;
 }
+/* The Kernel functions CRuby declares with a rest (`exit(*args)`, arity
+   -1) that take few arguments all the same, which the class methods'
+   table does not hold: a splat call of one dispatches on its length as a
+   row's does, where the C call took the Array for the status. */
+int kernel_fn_few_counts(const char *name, int *lo, int *hi) {
+  static const struct { const char *name; int lo, hi; } tab[] = {
+    { "exit", 0, 1 }, { "exit!", 0, 1 }, { "abort", 0, 1 }, { "sleep", 0, 1 }, { "putc", 1, 1 }, { NULL, 0, 0 }
+  };
+  for (int i = 0; tab[i].name; i++)
+    if (sp_streq(name, tab[i].name)) { *lo = tab[i].lo; *hi = tab[i].hi; return 1; }
+  return 0;
+}
+/* Does one of them refuse argc arguments: then exp is the count CRuby's ArgumentError says it expects */
+int kernel_fn_few_refuses(const char *name, int argc, char *exp, size_t n) {
+  int lo, hi;
+  if (!kernel_fn_few_counts(name, &lo, &hi) || (argc >= lo && argc <= hi)) return 0;
+  if (lo == hi) snprintf(exp, n, "%d", lo);
+  else snprintf(exp, n, "%d..%d", lo, hi);
+  return 1;
+}
 int builtin_cmethod_known(const char *cls, const char *name) {
   if (!cls || !name) return 0;
   /* Kernel module functions also occur in the instance method table. */

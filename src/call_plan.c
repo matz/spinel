@@ -30759,14 +30759,19 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
      form or its method_missing: asked with a variable-like call's face or a
      super's, the entry of no face, -2, ver_late_make) */
   int forms = kind == VK_SUPER || kind == VK_IVAR || kind == VK_TEXT || kind == VK_BUILTIN || kind == VK_NOOP || kind == VK_BASIC_MM || kind == VK_KEEP;
+  /* (where the else arm is the last version kept, an undef's arm still raises, by the call's form: `undef_method :puts` in a subclass, of a
+     method whose name a builtin answers too) */
+  int undef_kept = 0;
+  for (int k = 0; late && !sg && rcls == into && kind == VK_KEEP && nd && k < na; k++) undef_kept |= to[k] < 0;
+  forms &= !undef_kept;
   if (anyform) *anyform = forms;
   if (late && ver_face_raise(face) && forms) return -2;
   if (kind != VK_KEEP) els = ver_absent_else(c, kind, rcls, sg, name, dto, nd, ar, priv_else ? priv_else : ver_face_raise(face), &blk, &spliced);
-  if (absent) *absent = els >= 0;
+  if (absent) *absent = els >= 0 || undef_kept;
   *finds = ver_else_finds(c, priv_else ? VK_BASIC_MM : kind, rcls, sg, name, nd > 0 ? vs[0].v->vis : SP_VIS_PUBLIC, nd ? dto[nd - 1] : -1);
   int cellv = 0;   /* (a face arm that reads a visibility cell: an entry for one version too) */
   for (int k = 0; k < na; k++) cellv |= face && avis[k].cell_face;
-  if (els < 0 && (late || (nv < 2 && !cellv) || !nd || (same && !face))) return -1;   /* (asked for its else arm only: ver_late_make stores no scope for an entry without one) */
+  if (els < 0 && !undef_kept && (late || (nv < 2 && !cellv) || !nd || (same && !face))) return -1;   /* (asked for its else arm only: ver_late_make stores no scope for an entry without one) */
   int mc = mm_cls >= 0 ? mm_cls : into;
   if (ver_face_closes(face))
     ver_wire_face_mm(c, mc, sg, name, dto, nd, &blk, &spliced, to, avis, na, 0);

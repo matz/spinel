@@ -9,7 +9,8 @@ require "socket"
 end
 x = Addrinfo.unix("s")
 p Marshal.load(Marshal.dump([x, x, "after"])).then { |l| [l[0].equal?(l[1]), l[2]] }
-def t; p yield; rescue SocketError, TypeError, ArgumentError, NameError => e; puts "#{e.class}: #{e.message}"; end
+# (a resolver's message is the platform's)
+def t; p yield; rescue Socket::ResolutionError => e; puts e.class; rescue SocketError, TypeError, ArgumentError, NameError => e; puts "#{e.class}: #{e.message}"; end
 t { Addrinfo.new(Socket.sockaddr_in(80, "127.0.0.1"), nil, nil, 99).protocol }
 t { Addrinfo.new(["AF_INET", 80, "h", "127.0.0.1"], nil, :RAW, 99).marshal_dump }
 t { Addrinfo.new(Socket.sockaddr_un("/no/s"), :UNIX, 77).marshal_dump }

@@ -23127,6 +23127,24 @@ static int desugar_dynamic_instance_method(Compiler *c) {
   return changed;
 }
 
+/* The names only the compiler's own literals spell, into set: such a
+   literal has no line. A lowered send's method_missing and a conversion's
+   hook name methods the program never does, whose arm on a boxed receiver
+   has nothing to call. */
+static void dsend_made_names(Compiler *c, ANameHash *set) {
+  const NodeTable *nt = c->nt;
+  static const NodeKind kinds[] = { NK_SymbolNode, NK_StringNode };
+  ANameHash src; memset(&src, 0, sizeof src);
+  for (int made = 0; made < 2; made++)
+    for (int w = 0; w < 2; w++)
+      NT_FOREACH_KIND(nt, kinds[w], y) {
+        if (nt_int(nt, y, "dyn_sym", 0)) continue;   /* (an arm, of a name taken before) */
+        const char *v = (nt_int(nt, y, "node_line", 0) <= 0) == made ? nt_str(nt, y, w ? "content" : "value") : NULL;
+        ANameHash *to = made ? set : &src;
+        if (v && *v && !anh_has(&src, v) && !anh_has(to, v)) anh_add(to, v);
+      }
+  anh_free(&src);
+}
 static int desugar_dynamic_method_inner(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
@@ -23135,7 +23153,7 @@ static int desugar_dynamic_method_inner(Compiler *c) {
     int recv = nt_ref(nt, id, "receiver"), args = nt_ref(nt, id, "arguments"), argc = 0, dn = 0;
     if (args >= 0) nt_arr(nt, args, "arguments", &argc);
     nt_arr(nt, id, "dyn_send_arms", &dn);
-    if (argc != 1 || method_sym_arg(c, id)) continue;
+    if (argc != 1 || method_sym_arg(c, id) || nt_int(nt, id, "user_method_call", 0)) continue;
     /* (arms made while the receiver was of one type, which the inference has since widened, lack the methods of the
        others: made again) */
     if (dn > 0) {
@@ -23157,6 +23175,8 @@ static int desugar_dynamic_method_inner(Compiler *c) {
       changed = 1;
     }
     TyKind rt = infer_type(c, recv);
+    /* (the builtin's half, a node past n0, gets its arms in this pass too) */
+    if (rt == TY_POLY && bam_split_user_method(c, id, recv, NULL, rt)) { changed = 1; n0 = nt->count; continue; }
     int cls = ty_is_object(rt) ? ty_object_class(rt) : -1, own_method = 0;
     if (cls >= 0) own_method = call_target(c, id, cls, "method", CT_METHODS, NULL) >= 0;
     /* the builtin's own (a program `method`'s super, builtin_only): its arms
@@ -23195,7 +23215,10 @@ static int desugar_dynamic_method_inner(Compiler *c) {
       for (int k = 0; k < nown; k++) anh_add(&seen, own[k]);
       int ncand = 0, ndef = 0;
       char **cand = dsend_candidates_ex(c, &ncand, &ndef);
+      ANameHash made; memset(&made, 0, sizeof made);
+      if (rt == TY_POLY) dsend_made_names(c, &made);
       for (int k = 0; k < ncand; k++) {
+        if (anh_has(&made, cand[k]) && !an_user_defines_method(c, cand[k])) { free(cand[k]); continue; }
         /* (not a top-level def, Object's private: its arms are the receiver's classes' above. A method of the
            program's of the name is one too where a held class has it, and the dedup keeps it once; a module
            nothing mixes into the builtin does not take the builtin's answer away) */
@@ -23219,6 +23242,7 @@ static int desugar_dynamic_method_inner(Compiler *c) {
         free(cand[k]);
       }
       free(cand);
+      anh_free(&made);
       for (int k = 0; k < nb; k++) free(bn[k]);
       free(bn);
       anh_free(&bseen); anh_free(&seen);
@@ -23258,6 +23282,7 @@ static int desugar_dynamic_method_inner(Compiler *c) {
 int desugar_dynamic_method(Compiler *c) {
   dsn_memo_begin(c);
   int changed = desugar_dynamic_method_inner(c);
+  bsu_tab_free();
   changed |= desugar_dynamic_instance_method(c);
   dsn_memo_end(c);
   return changed;

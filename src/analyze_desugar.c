@@ -43126,7 +43126,7 @@ static int enum_site_one(Compiler *c, const EnumSiteCtx *x, int id, int **nbp, i
     if (!elab || !lower_row_named(LR_ENUM_NAME, elab)) elab = sp_builtin_enum_names[bi];
     for (int j = cbase; j < nt->count; j++) {
       if (j != copy && nt_kind(nt, j) == NK_CallNode) nt_node_set_int(nt, j, "enum_in_copy", copy);
-      if (nt_kind(nt, j) == NK_CallNode && nt_name_is(nt, j, SYM_U_ENUM_NAMED))
+      if (nt_kind(nt, j) == NK_CallNode && (nt_name_is(nt, j, SYM_U_ENUM_NAMED) || nt_name_is(nt, j, SYM_U_ENUM_SIZELESS)))
         nt_node_set_str(nt, j, "enum_label", elab);
     }
     { int sb = nt_ref(nt, id, "block");
@@ -43580,7 +43580,7 @@ int desugar_builtins(Compiler *c) {
       if (bi >= nbuiltin) nt_node_set_int(nt, copy, "enum_own_def", 1);   /* a reopening's method (desugar_builtin_enum_calls) */
       for (int j = cbase; j < nt->count; j++) {
         if (j != copy && nt_kind(nt, j) == NK_CallNode) nt_node_set_int(nt, j, "enum_in_copy", copy);
-        if (nt_kind(nt, j) == NK_CallNode && nt_name_is(nt, j, SYM_U_ENUM_NAMED))
+        if (nt_kind(nt, j) == NK_CallNode && (nt_name_is(nt, j, SYM_U_ENUM_NAMED) || nt_name_is(nt, j, SYM_U_ENUM_SIZELESS)))
           nt_node_set_str(nt, j, "enum_label", sp_builtin_enum_names[bi]);
       }
       if (nbn >= cap) { cap *= 2; int *g = (int *)realloc(nb, sizeof(int) * (size_t)cap); if (!g) break; nb = g; }

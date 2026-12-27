@@ -2320,15 +2320,25 @@ static void sp_handler_stacks_unwind(void) {
   while (sp_brk_top > 0 && sp_brk_exc_top[sp_brk_top - 1] >= sp_exc_top)
     sp_brk_top--;
 }
+/* The quote closing the method name that opens at q1. A method name may hold
+   a quote (:"a'b"), so in a "... method 'NAME' for ..." message it is the last
+   one before " for " (" called for "), not the next one; elsewhere the next. */
+static const char *sp_exc_name_close(const char *msg, const char *q1) {
+  const char *close = NULL;
+  if (q1 - msg >= 7 && memcmp(q1 - 7, "method ", 7) == 0)
+    for (const char *p = q1 + 1; (p = strchr(p, '\'')); p++)
+      if (strncmp(p + 1, " for ", 5) == 0 || strncmp(p + 1, " called for ", 12) == 0) close = p;
+  return close ? close : strchr(q1 + 1, '\'');
+}
 /* Build the carried NameError/NoMethodError with #name recovered from the
-   message's first quoted token (see sp_raise_cls, #2758). */
+   message's quoted method name (see sp_raise_cls, #2758). */
 static void *sp_exc_recover_named(const char *cls, const char *msg) {
   /* the name as a span of the message, of whatever length it has: a name
      past a fixed buffer's size is still the name #name answers */
   const char *np = NULL;
   size_t n = 0;
   const char *q1 = strchr(msg, '\'');
-  const char *q2 = q1 ? strchr(q1 + 1, '\'') : NULL;
+  const char *q2 = q1 ? sp_exc_name_close(msg, q1) : NULL;
   if (q2 && q2 > q1 + 1) {
     np = q1 + 1;
     n = (size_t)(q2 - q1 - 1);

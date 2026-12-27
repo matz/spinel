@@ -62343,120 +62343,93 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
   }
 }
 
-static void an_phase_infer_fixpoint(Compiler *c) {
-  g_fixpoint_rounds = 0;
-  g_fixpoint_capped = 0;
-  for (;;) {
-  an_fixpoint_pf_rounds(c, 1);
+typedef struct {
+  int *recCi, *recIv, nrec, rcap;
+  int *recLs, *recLi, nlrec, lcap;
+  int *recRs, nrrec, rrcap;
+  int *flx, *flws, *flwn, nfl;
+  TyKind *flk;
+  char *retfed;
+  int nretfed;
+  RenarrowSnap fsnap;
+  int have_fsnap;
+} RenarrowState;
 
-  /* Optimistic re-narrow: the monotonic fixpoint locks a slot to poly the
-     first time it sees a transient poly (a value read before its type settled,
-     or an index/hash promotion driven by a then-poly key). Reset every poly
-     ivar and poly (non-block) param to UNKNOWN once, then re-run the monotonic
-     passes. With the now-stable concrete slots feeding them, a slot whose
-     entire contribution closure is concrete re-narrows; one with a genuine
-     heterogeneous contribution re-widens to poly. Sound (monotonic re-derive
-     over fixed inputs); dissolves the cleared transient-poly cycles.
+typedef struct {
+  uint64_t st[8];
+  int wid[8], nodes[8], n, p, left;
+} RenarrowCyc;
 
-     A Hash store through a box decides here, from the settled types, which
-     original Hashes it widens (infer_hash_aset_call): during the fixpoint
-     its key or value can still read poly (a parameter not yet re-narrowed),
-     and a widened Hash never narrows back. So does an element write of a
-     boxed value through a typed Array parameter, which widens the parameter
-     and the caller's Array (infer_write_container_usage, #13615). Their
-     first decision forces the re-run. A slot that joined the old type
-     cannot follow a widening, so a widening sends the re-narrow round once
-     more. A round can widen a further Hash or parameter (a store whose
-     value read the one widened before), so the rounds repeat until one
-     widens none; widening is monotone, so they end. Within a round a
-     widening holds off the exits below until what reads the Hash (a
-     parameter bound from it, a return reading that) has stopped moving, so
-     a store that depends on it decides in the same round. A round that
-     stopped short of a fixpoint (on the stability test) has the next one
-     run even with no poly slot to reset. */
-  /* (held: an Array parameter's store waited for this re-narrow, not for a
-     re-run's: the fixpoint runs again after it, below) */
-  int unsettled = 0, held = pivs_arr_stores_pending(c), arr_widened0 = pivs_arr_stores_widened(c);
-  double tm_rn = sp_timing_now();
-  for (int pass = 0;; pass++) {
-    g_renarrow_rounds++;
-    int widened0 = pivs_box_stores_widened(c), widened = widened0;
-    int any = pass ? unsettled : pivs_settle_hash_stores(c);
-    /* a pass that resets a site floor (below) keeps the types it starts
-       from, to be taken back if the floor holds for a reason of its own */
-    RenarrowSnap fsnap; int have_fsnap = 0;
-    for (int x = 0; x < c->nctr_site && !have_fsnap; x++)
-      if (renarrow_resets_floor(c, x)) { renarrow_snap_take(c, &fsnap); have_fsnap = 1; }
-    /* Record the reset poly ivars so the re-run can re-clear them FRESH each
-       iteration (a narrowing recompute), not just once. infer_ivar_types is
-       monotonic (ty_unify only widens), so a one-shot reset still re-locks an
-       ivar to poly the first time the re-run observes a transient poly from a
-       not-yet-settled slot -- which is exactly what happens in a groundless
-       self-referential poly cycle (clk_irq <- next_interrupt_clock(clk) <- clk
-       <- clk_irq, whose real writes are all int). Re-clearing each iteration
-       makes the ivar = unify-of-its-writes-this-iteration, so once the cycle's
-       int anchors dominate it settles to int; a genuinely heterogeneous ivar
-       re-widens and stays poly. Bounded narrowing over the lattice. */
-    int rcap = 16, nrec = 0;
-    int *recCi = (int *)sp_xmalloc(sizeof(int) * rcap), *recIv = (int *)sp_xmalloc(sizeof(int) * rcap);
-    int *nsoff = (int *)malloc(sizeof(int) * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
-    char *nsbad = nsoff ? an_ivar_nonscalar_table(c, nsoff) : NULL;
-    for (int ci = 0; ci < c->nclasses; ci++)
-      for (int iv = 0; iv < c->classes[ci].nivars; iv++)
-        /* TY_POLY_ARRAY joins TY_POLY: a container slot locks to the boxed
-           ARRAY the same way a scalar locks to the boxed value, and for the
-           same reason -- `@f << x` folded the push while `x` was still
-           untyped, so the slot took poly_array on evidence that had not
-           settled, and `@f = Array.new(0, 0.0)` unified with it to poly_array
-           rather than the float array it names. Resetting only TY_POLY left
-           exactly the container case the re-narrow exists for out of it. A
-           slot whose pushes really do disagree re-widens on the re-run, as a
-           heterogeneous scalar does. */
-        if ((c->classes[ci].ivar_types[iv] == TY_POLY ||
-             (c->classes[ci].ivar_types[iv] == TY_POLY_ARRAY && nsbad &&
-              !nsbad[nsoff[ci] + iv])) &&
-            (!c->classes[ci].ivars[iv] ||
-             !class_ivar_pinned(&c->classes[ci], c->classes[ci].ivars[iv]))) {
-          ivar_set_type(&c->classes[ci], iv, TY_UNKNOWN); any = 1;
-          if (nrec >= rcap) { rcap *= 2; recCi = sp_xrealloc(recCi, sizeof(int) * rcap); recIv = sp_xrealloc(recIv, sizeof(int) * rcap); }
-          recCi[nrec] = ci; recIv[nrec] = iv; nrec++;
-        }
-    /* A boxed return whose boxing came through one of the method's own
-       parameters (ret_why: the returned value reads one this round resets)
-       is marked here, before the parameters lose their type (#13615 shape
-       A). `def draw(mean, sd) = mean + sd * 0.5` is called with an element
-       read off an object Array that narrows only after the fixpoint. The
-       parameter re-binds below and the return could follow it, but nothing
-       re-derived the return, so it stayed boxed, and an ivar written from it
-       (`leaf.value = mu`) boxed the argument again the next round. The
-       return resets in the loop below, once no parameter its value reads
-       binds boxed again. A return boxed for any other reason, or through a
-       parameter that is boxed for good, keeps its kind: resetting one of
-       those let its callers read it unknown for a round, and a widening
-       they took then stayed. */
-    int nretfed = c->nscopes;
-    char *retfed = (char *)sp_xcalloc((size_t)nretfed + 1, 1);
-    /* An alias group's site floor that went general through a value the
-       re-narrow resets goes back too (#13615 shape B): `pr[0] = v` stored
-       a `v` that read a parameter boxed until the fixpoint settled, the
-       store made `pr` the general Array, and its group (`pr`, `res_p`,
-       holding the one `Array.new`) took that kind as the site's floor. The
-       floor kept the constructor answering the general Array however the
-       parameter re-narrowed. The floor and the group locals that joined it
-       re-derive; a floor two kinds that disagree set (no group local held
-       it first), or that a rule set, keeps its kind. Checked before the
-       parameters below lose their type. The pass is taken back after the
-       re-run when the floor turns out to hold for a reason of its own
-       (fsnap, below). */
-    int nfl = 0;
-    int *flx = (int *)sp_xmalloc(sizeof(int) * ((size_t)c->nctr_site + 1));
-    TyKind *flk = (TyKind *)sp_xmalloc(sizeof(TyKind) * ((size_t)c->nctr_site + 1));
-    int *flws = (int *)sp_xmalloc(sizeof(int) * ((size_t)c->nctr_site + 1));
-    int *flwn = (int *)sp_xmalloc(sizeof(int) * ((size_t)c->nctr_site + 1));
-    for (int x = 0; have_fsnap && x < c->nctr_site; x++) {
+static void rn_push_pair(int **a, int **b, int *n, int *cap, int x, int y) {
+  if (*n >= *cap) {
+    *cap = *cap ? *cap * 2 : 16;
+    *a = (int *)sp_xrealloc(*a, sizeof(int) * (size_t)*cap);
+    *b = (int *)sp_xrealloc(*b, sizeof(int) * (size_t)*cap);
+  }
+  (*a)[*n] = x;
+  (*b)[*n] = y;
+  (*n)++;
+}
+
+static void rn_push_int(int **a, int *n, int *cap, int x) {
+  if (*n >= *cap) {
+    *cap = *cap ? *cap * 2 : 16;
+    *a = (int *)sp_xrealloc(*a, sizeof(int) * (size_t)*cap);
+  }
+  (*a)[(*n)++] = x;
+}
+
+static void renarrow_state_free(RenarrowState *st) {
+  free(st->recCi); free(st->recIv);
+  free(st->recLs); free(st->recLi);
+  free(st->recRs);
+  free(st->retfed);
+  if (st->have_fsnap) renarrow_snap_free(&st->fsnap);
+  free(st->flx); free(st->flk); free(st->flws); free(st->flwn);
+}
+
+/* Collect and reset transient poly ivars, site floors, poly params, plain
+   poly locals, self-ref ivar-call returns, and locked iter block params.
+   Returns 1 if any slot or floor was reset. */
+static int renarrow_collect_resets(Compiler *c, RenarrowState *st) {
+  int any = 0;
+  /* A pass that resets a site floor keeps the types it starts from, to be
+     taken back if the floor holds for a reason of its own. */
+  for (int x = 0; x < c->nctr_site && !st->have_fsnap; x++)
+    if (renarrow_resets_floor(c, x)) { renarrow_snap_take(c, &st->fsnap); st->have_fsnap = 1; }
+
+  /* Record the reset poly (and non-scalar TY_POLY_ARRAY) ivars so the re-run
+     can re-clear them fresh each iteration (bounded narrowing over the lattice). */
+  int *nsoff = (int *)sp_xmalloc(sizeof(int) * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
+  char *nsbad = an_ivar_nonscalar_table(c, nsoff);
+  for (int ci = 0; ci < c->nclasses; ci++)
+    for (int iv = 0; iv < c->classes[ci].nivars; iv++)
+      if ((c->classes[ci].ivar_types[iv] == TY_POLY ||
+           (c->classes[ci].ivar_types[iv] == TY_POLY_ARRAY && nsbad &&
+            !nsbad[nsoff[ci] + iv])) &&
+          (!c->classes[ci].ivars[iv] ||
+           !class_ivar_pinned(&c->classes[ci], c->classes[ci].ivars[iv]))) {
+        ivar_set_type(&c->classes[ci], iv, TY_UNKNOWN);
+        any = 1;
+        rn_push_pair(&st->recCi, &st->recIv, &st->nrec, &st->rcap, ci, iv);
+      }
+  free(nsoff); free(nsbad);
+
+  /* Site floors that went general through a value the re-narrow resets (#13615 shape B):
+     reset the floor, its holding group locals, and whole-value ivar writes. */
+  if (st->have_fsnap) {
+    size_t flcap = (size_t)c->nctr_site + 1;
+    st->flx  = (int *)sp_xmalloc(sizeof(int) * flcap);
+    st->flk  = (TyKind *)sp_xmalloc(sizeof(TyKind) * flcap);
+    st->flws = (int *)sp_xmalloc(sizeof(int) * flcap);
+    st->flwn = (int *)sp_xmalloc(sizeof(int) * flcap);
+    for (int x = 0; x < c->nctr_site; x++) {
       TyKind fk = c->ctr_site_kind[x];
       if (!renarrow_resets_floor(c, x)) continue;
-      flk[nfl] = fk; flws[nfl] = c->ctr_site_why_scope[x]; flwn[nfl] = c->ctr_site_why_node[x]; flx[nfl++] = x;
+      st->flk[st->nfl] = fk;
+      st->flws[st->nfl] = c->ctr_site_why_scope[x];
+      st->flwn[st->nfl] = c->ctr_site_why_node[x];
+      st->flx[st->nfl++] = x;
       c->ctr_site_kind[x] = TY_UNKNOWN;
       c->ctr_site_why_scope[x] = c->ctr_site_why_node[x] = -1;
       int node = c->ctr_site_node[x];
@@ -62471,13 +62444,6 @@ static void an_phase_infer_fixpoint(Compiler *c) {
           if (!holds) continue;
           lv_set_type(lv, TY_UNKNOWN); why_reset(&lv->why); lv->ctr_join = TY_UNKNOWN;
         }
-      /* and an ivar the site is assigned to (`@pr_buf = Array.new(2, 0.0)`),
-         which took the general kind from its group through the alias
-         widening (ivar_alias_wide) and so was not reset above: re-cleared
-         with the others. (Only where the site is the whole value: an ivar
-         the site is one arm of may take its kind from another arm, `@other
-         = (use && @buf) || Array.new(2, 0.0)`, whose alias widening the
-         re-clear would drop.) */
       NT_FOREACH_KIND(c->nt, NK_InstanceVariableWriteNode, w) {
         if (node < 0 || nt_paren_single(c->nt, nt_ref(c->nt, w, "value")) != node) continue;
         const char *ivn = nt_str(c->nt, w, "name");
@@ -62486,415 +62452,356 @@ static void an_phase_infer_fixpoint(Compiler *c) {
         if (iv < 0 || c->classes[icid].ivar_types[iv] != fk || class_ivar_pinned(&c->classes[icid], ivn)) continue;
         ivar_set_type(&c->classes[icid], iv, TY_UNKNOWN);
         c->classes[icid].ivar_alias_wide[iv] = 0;
-        if (nrec >= rcap) { rcap *= 2; recCi = sp_xrealloc(recCi, sizeof(int) * rcap); recIv = sp_xrealloc(recIv, sizeof(int) * rcap); }
-        recCi[nrec] = icid; recIv[nrec] = iv; nrec++;
+        rn_push_pair(&st->recCi, &st->recIv, &st->nrec, &st->rcap, icid, iv);
       }
       any = 1;
     }
-    for (int s = 0; s < c->nscopes; s++) {
-      Scope *sc = &c->scopes[s];
-      if (cext_scope(c, s)) continue; /* the external ABI is permanently boxed */
-      /* (a self-recursive method's general Array or Hash too: its recursive
-         arm reads the return back, below) */
+  }
+
+  /* Mark boxed returns fed by reset parameters (#13615 shape A) before
+     clearing non-block poly parameters, then clear plain poly locals. */
+  st->nretfed = c->nscopes;
+  st->retfed = (char *)sp_xcalloc((size_t)st->nretfed + 1, 1);
+  for (int s = 0; s < c->nscopes; s++) {
+    Scope *sc = &c->scopes[s];
+    if (!cext_scope(c, s)) {
       if ((sc->ret == TY_POLY || (ty_degraded(sc->ret) && scope_calls_itself(c, s))) &&
           !sc->is_ext_entry && !sc->ret_rbs_seeded && !sc->ret_why.reason)
-        retfed[s] = (char)renarrow_resets_read(c, s, sc->ret_why.node, 1);
+        st->retfed[s] = (char)renarrow_resets_read(c, s, sc->ret_why.node, 1);
       for (int i = 0; i < sc->nparams; i++) {
         LocalVar *p = scope_local(sc, sc->pnames[i]);
-        if (p && p->type == TY_POLY && !p->is_block_param && !p->poly_dispatch_widened && !p->rbs_seeded) { lv_set_type(p, TY_UNKNOWN); why_reset(&p->why); any = 1; }
+        if (p && p->type == TY_POLY && !p->is_block_param && !p->poly_dispatch_widened && !p->rbs_seeded) {
+          lv_set_type(p, TY_UNKNOWN); why_reset(&p->why); any = 1;
+        }
       }
     }
-    /* Plain locals ratchet through the same monotonic unify, so a local read
-       before its feeding ivar settled (Pulse#sample's `sum` <- @timer) locks
-       poly and re-poisons the ivars this loop just re-narrowed. Reset and
-       re-clear them per iteration exactly like the ivars. */
-    int lcap = 16, nlrec = 0;
-    int *recLs = (int *)sp_xmalloc(sizeof(int) * lcap), *recLi = (int *)sp_xmalloc(sizeof(int) * lcap);
-    for (int s = 0; s < c->nscopes; s++) {
-      Scope *sc = &c->scopes[s];
-      for (int i = 0; i < sc->nlocals; i++) {
-        LocalVar *lv = &sc->locals[i];
-        if (lv->type != TY_POLY || lv->is_param || lv->is_block_param) continue;
-        lv_set_type(lv, TY_UNKNOWN); why_reset(&lv->why); any = 1;
-        if (nlrec >= lcap) { lcap *= 2; recLs = sp_xrealloc(recLs, sizeof(int) * lcap); recLi = sp_xrealloc(recLi, sizeof(int) * lcap); }
-        recLs[nlrec] = s; recLi[nlrec] = i; nlrec++;
-      }
+    for (int i = 0; i < sc->nlocals; i++) {
+      LocalVar *lv = &sc->locals[i];
+      if (lv->type != TY_POLY || lv->is_param || lv->is_block_param) continue;
+      lv_set_type(lv, TY_UNKNOWN); why_reset(&lv->why); any = 1;
+      rn_push_pair(&st->recLs, &st->recLi, &st->nlrec, &st->lcap, s, i);
     }
-    /* Returns ratchet through the same monotonic unify, and a poly return is
-       the one link the re-run could not break. An ivar assigned from a call
-       that TAKES THAT IVAR -- `@s3 = rotl32(@s3, 11)` -- re-locks to poly from
-       the call's return every iteration, however often the ivar itself is
-       re-cleared, because nothing re-derives the return. A whole xoshiro PRNG
-       stayed boxed on that: the lanes, the rotate, the draw and every Float
-       built from it.
-
-       ONLY those returns are reset, not every poly one. A return is boxed for
-       reasons its re-derivation cannot always see -- `@banks[0] = pattern`
-       hands back a row read out of a boxed table, and re-deriving it as the
-       typed array its pushes suggest makes the table store a boxed row as a
-       bare one and read it back as garbage (test/ivar_table_boxed_row_store).
-       The cycle above is the one shape where the poly is groundless, so it is
-       the only one released. An --rbs seed and an --ext-entry are DECLARED,
-       not inferred, and stay put either way. */
-    int rrcap = 16, nrrec = 0;
-    ACallTargets rtg = { NULL, 0, 0, -1, 0 };
-    int *recRs = (int *)sp_xmalloc(sizeof(int) * rrcap);
-    const NodeTable *rnt = c->nt;
-    NT_FOREACH_KIND(rnt, NK_InstanceVariableWriteNode, w) {
-      int wv = nt_ref(rnt, w, "value");
-      if (wv < 0 || nt_kind(rnt, wv) != NK_CallNode) continue;
-      const char *ivn = nt_str(rnt, w, "name");
-      int icid = comp_ivar_owner(c, w);
-      if (!ivn || icid < 0) continue;
-      /* the call has to READ the same slot it is assigned to */
-      int aN = nt_ref(rnt, wv, "arguments"); int aC = 0;
-      const int *aV = aN >= 0 ? nt_arr(rnt, aN, "arguments", &aC) : NULL;
-      int selfref = 0;
-      for (int k = 0; k < aC && aV && !selfref; k++) {
-        if (nt_kind(rnt, aV[k]) != NK_InstanceVariableReadNode) continue;
-        const char *an2 = nt_str(rnt, aV[k], "name");
-        if (an2 && sp_streq(an2, ivn) && comp_ivar_owner(c, aV[k]) == icid) selfref = 1;
-      }
-      if (!selfref) continue;
-      AN_STEP_V("an_call_targets_of", an_call_targets_of(c, wv, &rtg));
-      for (int k = 0; k < rtg.n; k++) {
-        int mi = rtg.v[k];
-        if (mi < 0 || mi >= c->nscopes) continue;
-        Scope *sc = &c->scopes[mi];
-        if (sc->ret != TY_POLY || sc->is_ext_entry || sc->ret_rbs_seeded) continue;
-        int seen = 0;
-        for (int q = 0; q < nrrec && !seen; q++) if (recRs[q] == mi) seen = 1;
-        if (seen) continue;
-        scope_set_ret(sc, TY_UNKNOWN); any = 1;
-        if (nrrec >= rrcap) { rrcap *= 2; recRs = (int *)sp_xrealloc(recRs, sizeof(int) * rrcap); }
-        recRs[nrrec++] = mi;
-      }
-    }
-    free(rtg.v);
-    for (int q = 0; q < nrrec; q++) retfed[recRs[q]] = 0;   /* (re-cleared every iteration already) */
-    if (AN_PASS("reset_locked_iter_block_params", reset_locked_iter_block_params(c))) any = 1;
-    if (any) {
-      TyKind *prev = (TyKind *)sp_xmalloc(sizeof(TyKind) * (nrec > 0 ? nrec : 1));
-      TyKind *lprev = (TyKind *)sp_xmalloc(sizeof(TyKind) * (nlrec > 0 ? nlrec : 1));
-      /* post-derive snapshots of the previous iteration, for the fixed-cycle
-         exit below */
-      TyKind *prevd = (TyKind *)sp_xmalloc(sizeof(TyKind) * (nrec > 0 ? nrec : 1));
-      TyKind *lprevd = (TyKind *)sp_xmalloc(sizeof(TyKind) * (nlrec > 0 ? nlrec : 1));
-      int have_prevd = 0;
-      /* Every class's ivar slots, flagged where this loop re-clears them, and
-         a snapshot of their types: infer_inherited_ivars below re-fills an
-         inherited slot the re-clear zeroed (a child's copy of a reset parent
-         ivar) every round, the way the re-derive pair does, and only a
-         change to a slot NOT re-cleared counts toward the fixed-cycle exit. */
-      int ivncls = c->nclasses;
-      int *ivoff = (int *)sp_xmalloc(sizeof(int) * (size_t)(ivncls + 1));
-      ivoff[0] = 0;
-      for (int ci = 0; ci < ivncls; ci++) ivoff[ci + 1] = ivoff[ci] + c->classes[ci].nivars;
-      char *ivrec = (char *)sp_xcalloc((size_t)ivoff[ivncls] + 1, 1);
-      TyKind *ivsnap = (TyKind *)sp_xmalloc(sizeof(TyKind) * (size_t)(ivoff[ivncls] + 1));
-      for (int k = 0; k < nrec; k++) ivrec[ivoff[recCi[k]] + recIv[k]] = 1;
-      /* The same for returns: infer_return_types re-fills a return the loop
-         reset every round, so only a change to one it did not reset counts,
-         and the reset ones join the fixed-cycle test. */
-      int rsn = c->nscopes;
-      char *rsrec = (char *)sp_xcalloc((size_t)rsn + 1, 1);
-      TyKind *rssnap = (TyKind *)sp_xmalloc(sizeof(TyKind) * (size_t)(rsn + 1));
-      TyKind *rprevd = (TyKind *)sp_xmalloc(sizeof(TyKind) * (nrrec > 0 ? nrrec : 1));
-      int have_rprevd = 0;
-      for (int k = 0; k < nrrec; k++) rsrec[recRs[k]] = 1;
-      AnRoundCap rc = { 128, 0, 0, NULL, 0 };
-      unsettled = 1;
-      /* the type states the last iterations ended in, newest first, for the
-         periodic exit below; cyc_left counts the iterations still to run once
-         a period is found */
-      /* Start optimistic memo reuse on iter 0 too, then drop iter-0 typed
-         entries at iter 1 after iter 0 re-derives the bulk-reset
-         ivars/locals/returns (while preserving untyped entries). */
-      int rn_opt = cmr_opt_begin(c);
-      enum { CYC_KEEP = 8 };
-      uint64_t cyc_st[CYC_KEEP]; int cyc_wid[CYC_KEEP], cyc_nodes[CYC_KEEP], cyc_n = 0, cyc_p = 0, cyc_left = -1;
-      for (int iter = 0; iter < rc.cap; iter++) {
-        if (iter == 1 && rn_opt) cmr_opt_drop_typed(c);
-        cmr_opt_iter(rn_opt);
-        /* Parameters bind from the SETTLED state of the previous iteration,
-           before this one's re-clear. Bound after it, a parameter sampled
-           whichever of an ivar's writes had been merged by then: a poly ivar
-           holding an Array on one path and a Relation on another was merged
-           from the Relation write alone when the Array-answering call had not
-           been typed yet that round, the parameter was pinned to Relation, and
-           the later widening never reached it because the next iteration's
-           bind sampled the same partial state. The call site then read the
-           Array's header as a Relation (#4437). One iteration of lag, and the
-           loop's stability test already waits for the ivars to stop moving. */
-        AN_PASS_V("seed_unsupplied_nil_defaults", seed_unsupplied_nil_defaults(c));   /* a re-cleared nil-default parameter is poly again before anything binds on it (#4583) */
-        AN_PASS_V("infer_param_types", infer_param_types(c));
-        /* a return marked above resets once no parameter its value reads
-           binds boxed (one still unknown may wait on the return itself, as
-           `mean` waits on `draw` through Node#@value) */
-        int rec_open = 0;
-        for (int mi = 0; mi < nretfed && mi < c->nscopes; mi++) {
-          Scope *rs = &c->scopes[mi];
-          if (!retfed[mi] || !ty_degraded(rs->ret) || renarrow_reads_param_unsettled(c, mi, rs->ret_why.node)) continue;
-          int rv = rs->ret_why.node;
-          scope_set_ret(rs, TY_UNKNOWN); why_reset(&rs->ret_why); retfed[mi] = 0;
-          /* A self-recursive method reads its return back (`ls =
-             leaf_stats(node.left); [ls[0] + rs[0], ...]`): its locals that
-             hold the old box would put it back, and so would a pessimistic
-             derivation, which reads the unknown recursive call as a box. The
-             locals its value reads reset with it, and the round derives them
-             and the returns once optimistically, as the fixpoint's first
-             stage does; the rounds after it settle them. */
-          if (!scope_calls_itself(c, mi)) continue;
-          for (int i = 0; i < rs->nlocals; i++) {
-            LocalVar *lv = &rs->locals[i];
-            if (lv->is_param || lv->is_block_param || lv->rbs_seeded || !lv->name || !ty_degraded(lv->type)) continue;
-            if (subtree_reads_local(c->nt, rv, lv->name)) { lv_set_type(lv, TY_UNKNOWN); why_reset(&lv->why); }
-          }
-          rec_open = 1;
-        }
-        if (rec_open) {
-          g_infer_optimistic = 1; comp_touch_global();
-          AN_PASS_T("infer_write_types", infer_write_types(c));
-          AN_PASS_T("infer_return_types", infer_return_types(c));
-          g_infer_optimistic = 0; comp_touch_global();
-          rec_open = 0;
-        }
-        /* A default is a binding like any call site's argument, and reads the
-           same settled state: after the re-clear below, a default reading a
-           reset ivar (`romh: @rom`, @rom poly) saw UNKNOWN every iteration, so
-           it never widened the parameter and the one call site's explicit
-           argument type stood alone. The pass further down still runs for
-           defaults over state this iteration derives; types only widen. */
-        int pre_def = AN_PASS_T("infer_default_param_types", infer_default_param_types(c));
-        /* stash last-settled values, then re-clear the reset ivars so they
-           recompute fresh (narrowing) this iteration. */
-        for (int k = 0; k < nrec; k++) prev[k] = c->classes[recCi[k]].ivar_types[recIv[k]];
-        for (int k = 0; k < nrec; k++) ivar_set_type(&c->classes[recCi[k]], recIv[k], TY_UNKNOWN);
-        for (int k = 0; k < nlrec; k++) lprev[k] = c->scopes[recLs[k]].locals[recLi[k]].type;
-        for (int k = 0; k < nlrec; k++) lv_set_type(&c->scopes[recLs[k]].locals[recLi[k]], TY_UNKNOWN);
-        for (int k = 0; k < nrrec; k++) scope_set_ret(&c->scopes[recRs[k]], TY_UNKNOWN);
-        sp_narrow_memo_bump();  /* invalidate per-iteration narrow-helper memo */
-        int ch = pre_def, ch_other = pre_def;
-        ch |= AN_PASS("infer_write_types", infer_write_types(c));
-        { int _w = AN_PASS_T("bind_coerce_operator_params", bind_coerce_operator_params(c)); ch |= _w; ch_other |= _w; }   /* 3 + obj calls obj's op WITH obj */
-        { int _w = AN_PASS_T("bind_marshal_hook_params", bind_marshal_hook_params(c)); ch |= _w; ch_other |= _w; }
-        { int _w = AN_PASS_T("infer_param_hash_value", infer_param_hash_value(c)); ch |= _w; ch_other |= _w; }
-        { int _w = AN_PASS_T("propagate_prep_params", propagate_prep_params(c)); ch |= _w; ch_other |= _w; }
-        { int _w = AN_PASS_T("infer_string_params", infer_string_params(c)); ch |= _w; ch_other |= _w; }
-        { int _w = AN_PASS_T("infer_default_param_types", infer_default_param_types(c)); ch |= _w; ch_other |= _w; }
-        { int _w = AN_PASS_T("infer_block_params", infer_block_params(c)); ch |= _w; ch_other |= _w; }
-        { int _w = AN_PASS_T("infer_for_index", infer_for_index(c)); ch |= _w; ch_other |= _w; }
-        { int _w = AN_PASS_T("infer_catch_block_params", infer_catch_block_params(c)); ch |= _w; ch_other |= _w; }
-        { int _w = AN_PASS_T("infer_global_const_types", infer_global_const_types(c)); ch |= _w; ch_other |= _w; }
-        { int _w = AN_PASS_T("infer_multiwrite_const_types", infer_multiwrite_const_types(c)); ch |= _w; ch_other |= _w; }
-        ch |= AN_PASS("infer_ivar_types", infer_ivar_types(c));
-        { int _w = AN_PASS_T("widen_shared_cmp_params", widen_shared_cmp_params(c)); ch |= _w; ch_other |= _w; }
-        { int _w = AN_PASS_T("widen_dig_walk_params", widen_dig_walk_params(c)); ch |= _w; ch_other |= _w; }
-        { int _w = AN_PASS_T("widen_default_cmp_eq_params", widen_default_cmp_eq_params(c)); ch |= _w; ch_other |= _w; }
-        { int _w = AN_PASS_T("widen_block_key_cmp_params", widen_block_key_cmp_params(c)); ch |= _w; ch_other |= _w; }
-        { int _w = AN_PASS_T("infer_cvar_types", infer_cvar_types(c, 0)); ch |= _w; ch_other |= _w; }
-        int ivsame = c->nclasses == ivncls;
-        for (int ci = 0; ivsame && ci < ivncls; ci++)
-          if (c->classes[ci].nivars != ivoff[ci + 1] - ivoff[ci]) ivsame = 0;
-        for (int ci = 0; ivsame && ci < ivncls; ci++)
-          for (int iv = 0; iv < c->classes[ci].nivars; iv++)
-            ivsnap[ivoff[ci] + iv] = c->classes[ci].ivar_types[iv];
-        if (AN_PASS("infer_inherited_ivars", infer_inherited_ivars(c))) {
-          ch = 1;
-          if (!ivsame) ch_other = 1;   /* the layout moved: count it, as before */
-          for (int ci = 0; ci < ivncls && !ch_other; ci++) {
-            for (int iv = 0; iv < c->classes[ci].nivars; iv++)
-              if (!ivrec[ivoff[ci] + iv] && c->classes[ci].ivar_types[iv] != ivsnap[ivoff[ci] + iv]) { ch_other = 1; break; }
-          }
-        }
-        int rssame = c->nscopes == rsn;
-        for (int q = 0; rssame && q < rsn; q++) rssnap[q] = c->scopes[q].ret;
-        if (infer_return_types(c)) {
-          if (!rssame || c->nscopes != rsn) ch = ch_other = 1;
-          for (int q = 0; q < rsn && !ch_other; q++)
-            if (!rsrec[q] && c->scopes[q].ret != rssnap[q]) ch = ch_other = 1;
-          if (!have_rprevd) ch = 1;
-          for (int k = 0; k < nrrec && !ch; k++)
-            if (c->scopes[recRs[k]].ret != rprevd[k]) ch = 1;
-        }
-        /* a store through a box widened a Hash or an Array parameter this
-           iteration, or one widened this round and its readers still moved */
-        int spreading = pivs_box_stores_widened(c) != widened || (widened != widened0 && ch_other);
-        widened = pivs_box_stores_widened(c);
-        /* With reset ivars, the re-clear makes infer_ivar_types report change
-           every iteration, so converge on ivar value-stability instead. With
-           none (only poly params/returns reset), fall back to the normal
-           no-change fixpoint so the param/return passes fully settle. */
-        if (nrec > 0 || nlrec > 0) {
-          int stable = 1;
-          for (int k = 0; k < nrec; k++)
-            if (c->classes[recCi[k]].ivar_types[recIv[k]] != prev[k]) { stable = 0; break; }
-          for (int k = 0; stable && k < nlrec; k++)
-            if (c->scopes[recLs[k]].locals[recLi[k]].type != lprev[k]) stable = 0;
-          if (stable && !spreading) { if (cmr_opt_exit(c, &rn_opt)) break; if (iter + 1 == rc.cap) rc.cap++; continue; }
-          /* Fixed-cycle exit: when no pass beyond the re-derive pair
-             (infer_write_types / infer_ivar_types, which re-fill the slots
-             the re-clear zeroes and so report "change" every round by
-             construction) changed anything this iteration, AND every
-             recorded slot re-derived to the value it re-derived to last
-             iteration, the loop is a period-1 cycle: the re-derive pair is
-             deterministic over frozen inputs, so each further iteration
-             recomputes exactly this state, and running to the 128-round cap
-             ends HERE anyway. The stability test above cannot
-             see it: it compares against the pre-clear snapshot, and a slot
-             the top-of-loop param bind re-widens (poly in, nothing derives
-             it back) differs from its own recompute every round, forever.
-             One 53k-line machine-generated program burned the whole cap --
-             123 no-op iterations, each a dozen whole-program passes -- on
-             exactly that shape. */
-          if (!ch_other && !spreading && have_prevd) {
-            int cyc = 1;
-            for (int k = 0; k < nrec && cyc; k++)
-              if (c->classes[recCi[k]].ivar_types[recIv[k]] != prevd[k]) cyc = 0;
-            for (int k = 0; k < nlrec && cyc; k++)
-              if (c->scopes[recLs[k]].locals[recLi[k]].type != lprevd[k]) cyc = 0;
-            for (int k = 0; k < nrrec && cyc; k++)
-              if (c->scopes[recRs[k]].ret != rprevd[k]) cyc = 0;
-            if (cyc) { if (cmr_opt_exit(c, &rn_opt)) break; if (iter + 1 == rc.cap) rc.cap++; continue; }
-          }
-          for (int k = 0; k < nrec; k++) prevd[k] = c->classes[recCi[k]].ivar_types[recIv[k]];
-          for (int k = 0; k < nlrec; k++) lprevd[k] = c->scopes[recLs[k]].locals[recLi[k]].type;
-          have_prevd = 1;
-        }
-        else if (!ch) { if (cmr_opt_exit(c, &rn_opt)) { unsettled = 0; break; } if (iter + 1 == rc.cap) rc.cap++; continue; }
-        for (int k = 0; k < nrrec; k++) rprevd[k] = c->scopes[recRs[k]].ret;
-        have_rprevd = 1;
-        /* Periodic exit. The whole state the passes read (an_loop_state:
-           every node's type and the per-node notes, each scope's return and
-           locals with the notes kept on them, the ivars, globals and
-           constants) is digested as each iteration ends, with the node count
-           and the count of widened Hash stores. Deferred past the fast
-           stability/no-change exits and until iter >= 2 so passes that settle
-           in 1-2 iterations skip the full-program state digest. */
-        if (iter >= 2) {
-          uint64_t st = an_loop_state(c);
-          int nodes = c->nt->count, stop = 0;
-          for (int q = CYC_KEEP - 1; q > 0; q--) { cyc_st[q] = cyc_st[q - 1]; cyc_wid[q] = cyc_wid[q - 1]; cyc_nodes[q] = cyc_nodes[q - 1]; }
-          cyc_st[0] = st; cyc_wid[0] = widened; cyc_nodes[0] = nodes;
-          if (cyc_n < CYC_KEEP) cyc_n++;
-#define CYC_SAME(a, b) (cyc_st[a] == cyc_st[b] && cyc_wid[a] == cyc_wid[b] && cyc_nodes[a] == cyc_nodes[b])
-          if (cyc_left > 0) {
-            /* on the way to the cap's state: still in the cycle? */
-            if (cyc_p < cyc_n && CYC_SAME(0, cyc_p)) { if (--cyc_left == 0) stop = 1; }
-            else cyc_left = -1;
-          }
-          if (cyc_left < 0)
-            for (int p = 1; p + 1 < cyc_n; p++)
-              if (CYC_SAME(0, p) && CYC_SAME(1, p + 1)) {
-                int r = (rc.cap - 1 - iter) % p;
-                if (r == 0) stop = 1; else { cyc_p = p; cyc_left = r; }
-                break;
-              }
-#undef CYC_SAME
-          if (stop) { if (cmr_opt_exit(c, &rn_opt)) break; if (iter + 1 == rc.cap) rc.cap++; continue; }
-        }
-        /* a return whose parameter was reset loses its type for a round,
-           and so in turn does each caller's up a chain */
-        an_round_cap_step(c, &rc, iter);
-      }
-      cmr_opt_end(c, &rn_opt);
-      free(rc.seen); free(rc.seen_at);
-      /* the bind lags one iteration; take the settled state once more */
-      AN_PASS_V("infer_param_types", infer_param_types_opt(c));
-      free(prev); free(lprev); free(prevd); free(lprevd); free(ivoff); free(ivrec); free(ivsnap); free(rsrec); free(rssnap); free(rprevd);
-    }
-    free(recCi); free(recIv); free(recLs); free(recLi); free(recRs); free(nsoff); free(nsbad); free(retfed);
-    /* A site floor reset above whose group locals the re-run made general
-       again went general for a reason of its own as well. So did one whose
-       Array the binding graph does not follow into every slot that may hold
-       it, or follows into a general one (`@other = @buf; @other << "str"`,
-       `ctx.resid = @buf` for a general `@resid`): the slot that took the
-       typed Array is still typed here, and the alias widening makes it
-       general only once both read as Arrays, after the re-narrow, which
-       left the site building the typed Array for a slot that holds the
-       general one (bw_sites_held_typed). The pass is taken back to the
-       types it started from, that floor keeps its kind with no cause
-       recorded, so it is not reset again, and the pass runs once more from
-       there. Taking back only the floor left what the re-run derived from
-       the typed Array meanwhile (an attr_accessor's ivar the site's value
-       was handed to) a scalar box rather than the general Array. */
-    int fl_undone = 0, *fln = sp_xmalloc(sizeof(int) * ((size_t)nfl + 1));
-    char *flok = sp_xmalloc((size_t)nfl + 1);
-    for (int k = 0; k < nfl; k++) fln[k] = c->ctr_site_node[flx[k]];
-    /* (the rounds above stop on their ivars' stability, each deriving its
-       locals from the ivars it had just re-cleared: the graph reads the
-       locals as the settled ivars give them, the parameters bound from
-       those locals (an Enumerable method's copy each_with_index enters), and
-       the nodes, as a call's plan reads its receiver's node type: `res_p =
-       ctx.resid; res_p.size` left the read of res_p the type it had in a
-       round, unknown, and the plan took `size` for a call it cannot list) */
-    int fl_settled = 1;
-    if (nfl) {
-      fl_settled = 0;
-      for (int r = 0; r < 8 && !fl_settled; r++)
-        fl_settled = !(AN_PASS("infer_write_types", infer_write_types(c)) | AN_PASS("infer_param_types", infer_param_types(c)));
-      for (int id = 0; id < c->nt->count; id++) infer_type(c, id);
-    }
-    bw_sites_held_typed(c, fln, nfl, flok);
-    /* (rounds that stop on the cap still moving give types the check cannot
-       trust: no floor is shown to hold, and each is taken back) */
-    if (!fl_settled) memset(flok, 0, (size_t)nfl);
-    for (int k = 0; k < nfl; k++) {
-      int x = flx[k];
-      /* the value that set the floor still reads a boxed local: the box
-         was not transient (`v = flag ? 1.5 : "s"; pr[0] = v`) */
-      int back = !flok[k] || renarrow_resets_read(c, flws[k], flwn[k], 0);
-      for (int s = 0; s < c->nscopes && !back; s++)
-        for (int i = 0; i < c->scopes[s].nlocals && !back; i++) {
-          const LocalVar *lv = &c->scopes[s].locals[i];
-          if (lv->type != flk[k]) continue;
-          for (int j = 0; j < lv->nctr_sites && !back; j++) back = lv->ctr_sites[j] == x;
-        }
-      if (back) flx[fl_undone++] = x;
-    }
-    free(fln); free(flok);
-    /* A slot that held a kind of its own when the pass started and comes
-       out the scalar box joined two kinds the pass made disagree, which the
-       re-narrow exists to narrow, not to cause: the floors reset this pass
-       are all taken back, as which of them did it is not known. */
-    if (!fl_undone && nfl && renarrow_snap_boxed(c, &fsnap)) fl_undone = nfl;
-    if (fl_undone) {
-      renarrow_snap_restore(c, &fsnap);
-      /* (the call-target answers read the types taken back) */
-      cplan_targets_drop();
-      for (int k = 0; k < fl_undone; k++) { c->ctr_site_why_scope[flx[k]] = -1; c->ctr_site_why_node[flx[k]] = -2; }
-    }
-    if (have_fsnap) renarrow_snap_free(&fsnap);
-    free(flx); free(flk); free(flws); free(flwn);
-    if (fl_undone) { unsettled = 1; continue; }
-    if (AN_PASS("pivs_box_stores_widened", pivs_box_stores_widened(c)) == widened0) break;
   }
-  if (sp_timing_on()) g_renarrow_ms += sp_timing_now() - tm_rn;
-  /* The rounds' own passes last ran while an Array store was held, the
-     Array then still reading typed: a guard they would have folded on it
-     waited (fold_static_is_a), and one that widens it in the re-narrow
-     leaves behind a builtin call they rewrote onto the Integer copy
-     (`x.fdiv(2)` -> `__int_fdiv(x, 2)`) and a guard they narrowed
-     (`e.is_a?(Float) ? e : 0.0`). Derive once more from the settled
-     Arrays, as the rounds did when such a store decided in them; the
-     stores are settled now, so the re-run holds none. */
-  if (AN_PASS("pivs_arr_stores_widened", pivs_arr_stores_widened(c)) != arr_widened0 || held) continue;
-  /* A parameter the reverse binding widened for a callee's parameter that
-     settled boxed or untyped keeps its general Array, though the callee takes
-     the array by reference (#7948). Now that the callee's type is final, give
-     the parameter back to its callers' arguments and derive once more, the
-     reverse binding held off it. */
-  if (AN_PASS("an_retract_stale_reverse_widening", an_retract_stale_reverse_widening(c))) continue;
-  /* A seed a drop let a box reach (a return answering the parameter that
-     gave way) is judged on the settled types in its turn; each round drops
-     at least one seed, so the seeds bound the rounds. */
-  if (AN_PASS("an_settle_seed_boxes", an_settle_seed_boxes(c))) continue;
-  /* A join's write the fixpoint's check held on a box the re-narrow
-     settled is asked on the settled types; a deny widens the slots the
-     join typed, so derive once more. Each round denies a join for good,
-     so the joins bound the rounds. */
-  if (AN_PASS("cls_fact_join_settle", cls_fact_join_settle(c))) continue;
-  break;
+
+  /* Release poly returns caught in an ivar self-reference cycle
+     (`@s3 = rotl32(@s3, 11)`) so the re-run can narrow them. */
+  ACallTargets rtg = { NULL, 0, 0, -1, 0 };
+  const NodeTable *rnt = c->nt;
+  NT_FOREACH_KIND(rnt, NK_InstanceVariableWriteNode, w) {
+    int wv = nt_ref(rnt, w, "value");
+    if (wv < 0 || nt_kind(rnt, wv) != NK_CallNode) continue;
+    const char *ivn = nt_str(rnt, w, "name");
+    int icid = comp_ivar_owner(c, w);
+    if (!ivn || icid < 0) continue;
+    int aN = nt_ref(rnt, wv, "arguments"), aC = 0;
+    const int *aV = aN >= 0 ? nt_arr(rnt, aN, "arguments", &aC) : NULL;
+    int selfref = 0;
+    for (int k = 0; k < aC && aV && !selfref; k++) {
+      if (nt_kind(rnt, aV[k]) != NK_InstanceVariableReadNode) continue;
+      const char *an2 = nt_str(rnt, aV[k], "name");
+      if (an2 && sp_streq(an2, ivn) && comp_ivar_owner(c, aV[k]) == icid) selfref = 1;
+    }
+    if (!selfref) continue;
+    AN_STEP_V("an_call_targets_of", an_call_targets_of(c, wv, &rtg));
+    for (int k = 0; k < rtg.n; k++) {
+      int mi = rtg.v[k];
+      if (mi < 0 || mi >= c->nscopes) continue;
+      Scope *sc = &c->scopes[mi];
+      if (sc->ret != TY_POLY || sc->is_ext_entry || sc->ret_rbs_seeded) continue;
+      int seen = 0;
+      for (int q = 0; q < st->nrrec && !seen; q++) if (st->recRs[q] == mi) seen = 1;
+      if (seen) continue;
+      scope_set_ret(sc, TY_UNKNOWN); any = 1;
+      rn_push_int(&st->recRs, &st->nrrec, &st->rrcap, mi);
+    }
+  }
+  free(rtg.v);
+  for (int q = 0; q < st->nrrec; q++) st->retfed[st->recRs[q]] = 0;
+  if (AN_PASS("reset_locked_iter_block_params", reset_locked_iter_block_params(c))) any = 1;
+  return any;
+}
+
+/* Run one re-narrow iteration's inference pass bundle; sets `*ch_other` when
+   any pass beyond the re-derive pair (`infer_write_types`/`infer_ivar_types`)
+   changed state. */
+static int renarrow_run_iter_passes(Compiler *c, int *ch_other) {
+  int ch = 0, co = 0;
+#define RN_PASS(nm, call) do { int _w = AN_PASS_T(nm, call); ch |= _w; co |= _w; } while (0)
+  ch |= AN_PASS("infer_write_types", infer_write_types(c));
+  RN_PASS("bind_coerce_operator_params", bind_coerce_operator_params(c));
+  RN_PASS("bind_marshal_hook_params", bind_marshal_hook_params(c));
+  RN_PASS("infer_param_hash_value", infer_param_hash_value(c));
+  RN_PASS("propagate_prep_params", propagate_prep_params(c));
+  RN_PASS("infer_string_params", infer_string_params(c));
+  RN_PASS("infer_default_param_types", infer_default_param_types(c));
+  RN_PASS("infer_block_params", infer_block_params(c));
+  RN_PASS("infer_for_index", infer_for_index(c));
+  RN_PASS("infer_catch_block_params", infer_catch_block_params(c));
+  RN_PASS("infer_global_const_types", infer_global_const_types(c));
+  RN_PASS("infer_multiwrite_const_types", infer_multiwrite_const_types(c));
+  ch |= AN_PASS("infer_ivar_types", infer_ivar_types(c));
+  RN_PASS("widen_shared_cmp_params", widen_shared_cmp_params(c));
+  RN_PASS("widen_dig_walk_params", widen_dig_walk_params(c));
+  RN_PASS("widen_default_cmp_eq_params", widen_default_cmp_eq_params(c));
+  RN_PASS("widen_block_key_cmp_params", widen_block_key_cmp_params(c));
+  RN_PASS("infer_cvar_types", infer_cvar_types(c, 0));
+#undef RN_PASS
+  *ch_other |= co;
+  return ch;
+}
+
+/* Periodic cycle exit via an_loop_state digests (deferred until iter >= 2). */
+static int renarrow_check_periodic(Compiler *c, int iter, int cap, int widened, RenarrowCyc *cyc) {
+  enum { CYC_KEEP = 8 };
+  uint64_t dst = an_loop_state(c);
+  int nodes = c->nt->count, stop = 0;
+  for (int q = CYC_KEEP - 1; q > 0; q--) {
+    cyc->st[q] = cyc->st[q - 1]; cyc->wid[q] = cyc->wid[q - 1]; cyc->nodes[q] = cyc->nodes[q - 1];
+  }
+  cyc->st[0] = dst; cyc->wid[0] = widened; cyc->nodes[0] = nodes;
+  if (cyc->n < CYC_KEEP) cyc->n++;
+#define CYC_SAME(a, b) (cyc->st[a] == cyc->st[b] && cyc->wid[a] == cyc->wid[b] && cyc->nodes[a] == cyc->nodes[b])
+  if (cyc->left > 0) {
+    if (cyc->p < cyc->n && CYC_SAME(0, cyc->p)) { if (--cyc->left == 0) stop = 1; }
+    else cyc->left = -1;
+  }
+  if (cyc->left < 0)
+    for (int p = 1; p + 1 < cyc->n; p++)
+      if (CYC_SAME(0, p) && CYC_SAME(1, p + 1)) {
+        int r = (cap - 1 - iter) % p;
+        if (r == 0) stop = 1; else { cyc->p = p; cyc->left = r; }
+        break;
+      }
+#undef CYC_SAME
+  return stop;
+}
+
+/* Run the bounded narrowing re-derive loop over the slots collected in `st`. */
+static void renarrow_run_loop(Compiler *c, RenarrowState *st, int widened0, int *unsettled) {
+  int nrec = st->nrec, nlrec = st->nlrec, nrrec = st->nrrec;
+  TyKind *prev   = (TyKind *)sp_xmalloc(sizeof(TyKind) * (size_t)(nrec > 0 ? nrec : 1));
+  TyKind *lprev  = (TyKind *)sp_xmalloc(sizeof(TyKind) * (size_t)(nlrec > 0 ? nlrec : 1));
+  TyKind *prevd  = (TyKind *)sp_xmalloc(sizeof(TyKind) * (size_t)(nrec > 0 ? nrec : 1));
+  TyKind *lprevd = (TyKind *)sp_xmalloc(sizeof(TyKind) * (size_t)(nlrec > 0 ? nlrec : 1));
+  int have_prevd = 0;
+
+  int ivncls = c->nclasses;
+  int *ivoff = (int *)sp_xmalloc(sizeof(int) * (size_t)(ivncls + 1));
+  ivoff[0] = 0;
+  for (int ci = 0; ci < ivncls; ci++) ivoff[ci + 1] = ivoff[ci] + c->classes[ci].nivars;
+  char *ivrec = (char *)sp_xcalloc((size_t)ivoff[ivncls] + 1, 1);
+  TyKind *ivsnap = (TyKind *)sp_xmalloc(sizeof(TyKind) * (size_t)(ivoff[ivncls] + 1));
+  for (int k = 0; k < nrec; k++) ivrec[ivoff[st->recCi[k]] + st->recIv[k]] = 1;
+
+  int rsn = c->nscopes;
+  char *rsrec = (char *)sp_xcalloc((size_t)rsn + 1, 1);
+  TyKind *rssnap = (TyKind *)sp_xmalloc(sizeof(TyKind) * (size_t)(rsn + 1));
+  TyKind *rprevd = (TyKind *)sp_xmalloc(sizeof(TyKind) * (size_t)(nrrec > 0 ? nrrec : 1));
+  int have_rprevd = 0;
+  for (int k = 0; k < nrrec; k++) rsrec[st->recRs[k]] = 1;
+
+  AnRoundCap rc = { 128, 0, 0, NULL, 0 };
+  *unsettled = 1;
+  int rn_opt = cmr_opt_begin(c), widened = widened0;
+  RenarrowCyc cyc = { .left = -1 };
+
+  for (int iter = 0; iter < rc.cap; iter++) {
+    if (iter == 1 && rn_opt) cmr_opt_drop_typed(c);
+    cmr_opt_iter(rn_opt);
+    /* Bind parameters from the previous iteration's settled state (#4437, #4583). */
+    AN_PASS_V("seed_unsupplied_nil_defaults", seed_unsupplied_nil_defaults(c));
+    AN_PASS_V("infer_param_types", infer_param_types(c));
+
+    /* Reset marked returns once no parameter they read binds boxed. */
+    int rec_open = 0;
+    for (int mi = 0; mi < st->nretfed && mi < c->nscopes; mi++) {
+      Scope *rs = &c->scopes[mi];
+      if (!st->retfed[mi] || !ty_degraded(rs->ret) ||
+          renarrow_reads_param_unsettled(c, mi, rs->ret_why.node)) continue;
+      int rv = rs->ret_why.node;
+      scope_set_ret(rs, TY_UNKNOWN); why_reset(&rs->ret_why); st->retfed[mi] = 0;
+      if (!scope_calls_itself(c, mi)) continue;
+      for (int i = 0; i < rs->nlocals; i++) {
+        LocalVar *lv = &rs->locals[i];
+        if (lv->is_param || lv->is_block_param || lv->rbs_seeded || !lv->name || !ty_degraded(lv->type)) continue;
+        if (subtree_reads_local(c->nt, rv, lv->name)) { lv_set_type(lv, TY_UNKNOWN); why_reset(&lv->why); }
+      }
+      rec_open = 1;
+    }
+    if (rec_open) {
+      g_infer_optimistic = 1; comp_touch_global();
+      AN_PASS_T("infer_write_types", infer_write_types(c));
+      AN_PASS_T("infer_return_types", infer_return_types(c));
+      g_infer_optimistic = 0; comp_touch_global();
+    }
+
+    int pre_def = AN_PASS_T("infer_default_param_types", infer_default_param_types(c));
+    for (int k = 0; k < nrec; k++) {
+      prev[k] = c->classes[st->recCi[k]].ivar_types[st->recIv[k]];
+      ivar_set_type(&c->classes[st->recCi[k]], st->recIv[k], TY_UNKNOWN);
+    }
+    for (int k = 0; k < nlrec; k++) {
+      lprev[k] = c->scopes[st->recLs[k]].locals[st->recLi[k]].type;
+      lv_set_type(&c->scopes[st->recLs[k]].locals[st->recLi[k]], TY_UNKNOWN);
+    }
+    for (int k = 0; k < nrrec; k++) scope_set_ret(&c->scopes[st->recRs[k]], TY_UNKNOWN);
+    sp_narrow_memo_bump();
+
+    int ch_other = pre_def;
+    int ch = pre_def | renarrow_run_iter_passes(c, &ch_other);
+
+    int ivsame = c->nclasses == ivncls;
+    for (int ci = 0; ivsame && ci < ivncls; ci++)
+      if (c->classes[ci].nivars != ivoff[ci + 1] - ivoff[ci]) ivsame = 0;
+    for (int ci = 0; ivsame && ci < ivncls; ci++)
+      for (int iv = 0; iv < c->classes[ci].nivars; iv++)
+        ivsnap[ivoff[ci] + iv] = c->classes[ci].ivar_types[iv];
+    if (AN_PASS("infer_inherited_ivars", infer_inherited_ivars(c))) {
+      ch = 1;
+      if (!ivsame) ch_other = 1;
+      for (int ci = 0; ci < ivncls && !ch_other; ci++)
+        for (int iv = 0; iv < c->classes[ci].nivars; iv++)
+          if (!ivrec[ivoff[ci] + iv] && c->classes[ci].ivar_types[iv] != ivsnap[ivoff[ci] + iv]) {
+            ch_other = 1; break;
+          }
+    }
+
+    int rssame = c->nscopes == rsn;
+    for (int q = 0; rssame && q < rsn; q++) rssnap[q] = c->scopes[q].ret;
+    if (AN_PASS("infer_return_types", infer_return_types(c))) {
+      if (!rssame || c->nscopes != rsn) ch = ch_other = 1;
+      for (int q = 0; q < rsn && !ch_other; q++)
+        if (!rsrec[q] && c->scopes[q].ret != rssnap[q]) ch = ch_other = 1;
+      if (!have_rprevd) ch = 1;
+      for (int k = 0; k < nrrec && !ch; k++)
+        if (c->scopes[st->recRs[k]].ret != rprevd[k]) ch = 1;
+    }
+
+    int spreading = pivs_box_stores_widened(c) != widened || (widened != widened0 && ch_other);
+    widened = pivs_box_stores_widened(c);
+
+    if (nrec > 0 || nlrec > 0) {
+      int stable = 1;
+      for (int k = 0; k < nrec; k++)
+        if (c->classes[st->recCi[k]].ivar_types[st->recIv[k]] != prev[k]) { stable = 0; break; }
+      for (int k = 0; stable && k < nlrec; k++)
+        if (c->scopes[st->recLs[k]].locals[st->recLi[k]].type != lprev[k]) stable = 0;
+      if (stable && !spreading) {
+        if (cmr_opt_exit(c, &rn_opt)) break;
+        if (iter + 1 == rc.cap) rc.cap++;
+        continue;
+      }
+      if (!ch_other && !spreading && have_prevd) {
+        int cyc1 = 1;
+        for (int k = 0; k < nrec && cyc1; k++)
+          if (c->classes[st->recCi[k]].ivar_types[st->recIv[k]] != prevd[k]) cyc1 = 0;
+        for (int k = 0; k < nlrec && cyc1; k++)
+          if (c->scopes[st->recLs[k]].locals[st->recLi[k]].type != lprevd[k]) cyc1 = 0;
+        for (int k = 0; k < nrrec && cyc1; k++)
+          if (c->scopes[st->recRs[k]].ret != rprevd[k]) cyc1 = 0;
+        if (cyc1) {
+          if (cmr_opt_exit(c, &rn_opt)) break;
+          if (iter + 1 == rc.cap) rc.cap++;
+          continue;
+        }
+      }
+      for (int k = 0; k < nrec; k++) prevd[k] = c->classes[st->recCi[k]].ivar_types[st->recIv[k]];
+      for (int k = 0; k < nlrec; k++) lprevd[k] = c->scopes[st->recLs[k]].locals[st->recLi[k]].type;
+      have_prevd = 1;
+    } else if (!ch && !spreading) {
+      if (cmr_opt_exit(c, &rn_opt)) { *unsettled = 0; break; }
+      if (iter + 1 == rc.cap) rc.cap++;
+      continue;
+    }
+
+    for (int k = 0; k < nrrec; k++) rprevd[k] = c->scopes[st->recRs[k]].ret;
+    have_rprevd = 1;
+    if (iter >= 2 && renarrow_check_periodic(c, iter, rc.cap, widened, &cyc)) {
+      if (cmr_opt_exit(c, &rn_opt)) break;
+      if (iter + 1 == rc.cap) rc.cap++;
+      continue;
+    }
+    an_round_cap_step(c, &rc, iter);
+  }
+
+  cmr_opt_end(c, &rn_opt);
+  free(rc.seen); free(rc.seen_at);
+  /* The bind lags one iteration; take the settled state once more. */
+  AN_PASS_V("infer_param_types", infer_param_types_opt(c));
+  free(prev); free(lprev); free(prevd); free(lprevd);
+  free(ivoff); free(ivrec); free(ivsnap); free(rsrec); free(rssnap); free(rprevd);
+}
+
+/* Verify any site floors reset in this pass; roll back to `st->fsnap` and
+   return the number of undone floors if any floor holds for a reason of its own. */
+static int renarrow_verify_floors(Compiler *c, RenarrowState *st) {
+  int nfl = st->nfl;
+  if (!nfl) return 0;
+  int fl_undone = 0;
+  int *fln = (int *)sp_xmalloc(sizeof(int) * (size_t)nfl);
+  char *flok = (char *)sp_xmalloc((size_t)nfl);
+  for (int k = 0; k < nfl; k++) fln[k] = c->ctr_site_node[st->flx[k]];
+  int fl_settled = 0;
+  for (int r = 0; r < 8 && !fl_settled; r++)
+    fl_settled = !(AN_PASS("infer_write_types", infer_write_types(c)) |
+                   AN_PASS("infer_param_types", infer_param_types(c)));
+  for (int id = 0; id < c->nt->count; id++) infer_type(c, id);
+  bw_sites_held_typed(c, fln, nfl, flok);
+  if (!fl_settled) memset(flok, 0, (size_t)nfl);
+  for (int k = 0; k < nfl; k++) {
+    int x = st->flx[k];
+    int back = !flok[k] || renarrow_resets_read(c, st->flws[k], st->flwn[k], 0);
+    for (int s = 0; s < c->nscopes && !back; s++)
+      for (int i = 0; i < c->scopes[s].nlocals && !back; i++) {
+        const LocalVar *lv = &c->scopes[s].locals[i];
+        if (lv->type != st->flk[k]) continue;
+        for (int j = 0; j < lv->nctr_sites && !back; j++) back = lv->ctr_sites[j] == x;
+      }
+    if (back) st->flx[fl_undone++] = x;
+  }
+  free(fln); free(flok);
+  if (!fl_undone && renarrow_snap_boxed(c, &st->fsnap)) fl_undone = nfl;
+  if (fl_undone) {
+    renarrow_snap_restore(c, &st->fsnap);
+    cplan_targets_drop();
+    for (int k = 0; k < fl_undone; k++) {
+      c->ctr_site_why_scope[st->flx[k]] = -1;
+      c->ctr_site_why_node[st->flx[k]] = -2;
+    }
+  }
+  return fl_undone;
+}
+
+static void an_phase_infer_fixpoint(Compiler *c) {
+  g_fixpoint_rounds = 0;
+  g_fixpoint_capped = 0;
+  for (;;) {
+    an_fixpoint_pf_rounds(c, 1);
+
+    /* Optimistic re-narrow: reset transient poly ivars/locals/params/returns
+       and site floors, then re-derive monotonically over settled inputs until
+       no box store widens and no reset floor needs rollback. */
+    int unsettled = 0, held = pivs_arr_stores_pending(c), arr_widened0 = pivs_arr_stores_widened(c);
+    double tm_rn = sp_timing_now();
+    for (int pass = 0;; pass++) {
+      g_renarrow_rounds++;
+      int widened0 = pivs_box_stores_widened(c);
+      int any = pass ? unsettled : pivs_settle_hash_stores(c);
+      RenarrowState st = {0};
+      if (renarrow_collect_resets(c, &st)) any = 1;
+      if (any) renarrow_run_loop(c, &st, widened0, &unsettled);
+      int fl_undone = renarrow_verify_floors(c, &st);
+      renarrow_state_free(&st);
+      if (fl_undone) { unsettled = 1; continue; }
+      if (AN_PASS("pivs_box_stores_widened", pivs_box_stores_widened(c)) == widened0) break;
+    }
+    if (sp_timing_on()) g_renarrow_ms += sp_timing_now() - tm_rn;
+
+    if (AN_PASS("pivs_arr_stores_widened", pivs_arr_stores_widened(c)) != arr_widened0 || held) continue;
+    if (AN_PASS("an_retract_stale_reverse_widening", an_retract_stale_reverse_widening(c))) continue;
+    if (AN_PASS("an_settle_seed_boxes", an_settle_seed_boxes(c))) continue;
+    if (AN_PASS("cls_fact_join_settle", cls_fact_join_settle(c))) continue;
+    break;
   }
 }
 

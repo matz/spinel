@@ -516,9 +516,8 @@ void nd_callee(Compiler *c, int id, int mi, int owner_ci, int add) {
 }
 /* Every refusal of this run, for --emit-types and the count at the end. */
 CgDiagList g_diag;
-int g_unsup_mute_lo, g_unsup_mute_hi;
 static int unsup_muted(const char *file, int line, const char *msg) {
-  for (int i = g_unsup_mute_lo; i < g_unsup_mute_hi && i < g_diag.n; i++) {
+  for (int i = g_unsup.mute_lo; i < g_unsup.mute_hi && i < g_diag.n; i++) {
     const SpDiag *d = &g_diag.items[i];
     if (d->line == line && !strcmp(d->msg, msg) && (!d->file == !file) && (!file || !strcmp(d->file, file))) return 1;
   }
@@ -1832,6 +1831,10 @@ CgEmitState g_cg = {
     .sn_skip = -1,
     .one_elem_raw = -1,
     .poly_new_skip = -1,
+    .cget_cls = -1,
+    .prot_guard_id = -1,
+    .case_opts_node = -1,
+    .paren_raised_node = -1,
   },
 };
 

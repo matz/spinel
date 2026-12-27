@@ -6386,7 +6386,7 @@ static void cgtl_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf 
                 "  return 0;\n}\n");
 }
 
-int g_cget_cls = -1;
+/* g_cg.arm.cget_cls holds the shared const_get arm's class temp (codegen_internal.h) */
 static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   int narm = 0; const int *arms = nt_arr(nt, id, "dyn_cget_arms", &narm);
@@ -6538,10 +6538,10 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
     Buf pre = {0, 0, 0}, body = {0, 0, 0};
     ArmProbe ap; arm_probe_begin(c, &ap, &pre);
     volatile int ok;
-    g_cget_cls = plain ? ts : -1;
+    g_cg.arm.cget_cls = plain ? ts : -1;
     if (setjmp(g_unsup.recover) == 0) { emit_expr(c, arm, &body); ok = 1; }
     else { ok = 0; arm_probe_dropped(&ap); }
-    g_cget_cls = -1;
+    g_cg.arm.cget_cls = -1;
     arm_probe_end(c, &ap, ok);
     if (ok) {
       buf_printf(b, "if (strcmp(_t%d, \"", t); emit_c_escaped(b, nm); buf_puts(b, "\") == 0");
@@ -19651,7 +19651,7 @@ static int emit_poly_native_builtin_name(Compiler *c, int id, Buf *b) {
    (emit_brk_wrapped_call) and the check runs inside the wrapper: the
    wrapper hoists the call it re-enters into g_pre, ahead of the temp this
    check would declare around it. */
-int g_case_opts_node = -1;
+/* g_cg.arm.case_opts_node lives in g_cg.arm (codegen_internal.h) */
 /* The options of a call that splats them (`s.upcase(*opts)`, and a
    builtin's Method wrapper, `__bam_r.upcase(*__bam_a)`, which every call of
    the Method reaches) are known only at run time: gathered into one Array,
@@ -19695,9 +19695,9 @@ static void emit_case_opts_splat(Compiler *c, int id, int recv, TyKind rt, const
   { char tn[32]; snprintf(tn, sizeof tn, "_t%d", tv); emit_boxed_text(c, rt, tn, b); }
   buf_puts(b, "); ");
   view_bind_temp(recv, tv);
-  int sv = g_case_opts_node; g_case_opts_node = id;
+  int sv = g_cg.arm.case_opts_node; g_cg.arm.case_opts_node = id;
   emit_call(c, id, b);
-  g_case_opts_node = sv;
+  g_cg.arm.case_opts_node = sv;
   view_unbind(g_argov.n - 1);
   buf_puts(b, pick ? "; }); })" : "; })");
 }
@@ -19713,7 +19713,7 @@ static int case_name_left_builtin(Compiler *c, TyKind rt, const char *name) {
 }
 static int emit_case_opts_guard(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
-  if (g_case_opts_node == id || (id != g_cg.loop.brk_skip_id && call_breaks(c, id))) return 0;
+  if (g_cg.arm.case_opts_node == id || (id != g_cg.loop.brk_skip_id && call_breaks(c, id))) return 0;
   const char *name = view_call_name(c, id);
   int recv = nt_ref(nt, id, "receiver");
   if (!name || recv < 0) return 0;
@@ -19783,9 +19783,9 @@ static int emit_case_opts_guard(Compiler *c, int id, Buf *b) {
   else { char tn[32]; snprintf(tn, sizeof tn, "_t%d", tv); emit_boxed_text(c, rt, tn, b); }
   buf_printf(b, ")%s ", (plain && !rt_turkic) ? "," : ";");
   if (!plain || rt_turkic) view_bind_temp(recv, tv);
-  int sv = g_case_opts_node; g_case_opts_node = id;
+  int sv = g_cg.arm.case_opts_node; g_cg.arm.case_opts_node = id;
   emit_call(c, id, b);
-  g_case_opts_node = sv;
+  g_cg.arm.case_opts_node = sv;
   if (!plain || rt_turkic) view_unbind(g_argov.n - 1);
   buf_puts(b, rt_turkic ? "; }); })" : (plain ? ")" : "; })"));
   return 1;
@@ -22201,7 +22201,7 @@ void emit_protected_self_split(const char *cond, Buf *closed, Buf *cpre, Buf *op
 }
 /* A typed receiver's call of a protected method whose owner is below the caller's class: the call runs when self is an
    instance of the owner, else raises the protected NoMethodError. 1 when it wrote the call. */
-int g_prot_guard_id = -1;   /* the call whose open form is being written: its test of self is written already */
+/* g_cg.arm.prot_guard_id lives in g_cg.arm (codegen_internal.h) */
 /* The test of self call id needs (protected_self_cond) into cond, and its closed form (the raise) into closed, with
    the statements that form hoists into cpre; 0 where the call needs none. */
 /* A protected method refused on an explicit receiver in a block that runs with a self only the run tells (a Proc
@@ -22240,7 +22240,7 @@ static int protected_rself_cond(Compiler *c, int id, const CplanVisRefusal *vr, 
   return 1;
 }
 static int protected_self_closed(Compiler *c, int id, Buf *cond, Buf *closed, Buf *cpre) {
-  if (g_prot_guard_id == id || !g_cg.self.self) return 0;
+  if (g_cg.arm.prot_guard_id == id || !g_cg.self.self) return 0;
   /* (a `&.` call's nil test goes first: the guard re-enters on its non-nil path, sn_guard_pending) */
   if (sn_guard_pending(c, id)) return 0;
   CplanVisRefusal vr;
@@ -22302,7 +22302,7 @@ static void forwarding_closed_form(Compiler *c, int id, int cm_cls, int forced, 
 /* A private or protected refusal that a word on an inherited method makes only once it has run
    (cplan_forwarding_vis_cond): the refusal under the word's cells, the call as written otherwise */
 static int emit_forwarding_vis_guard(Compiler *c, int id, Buf *b) {
-  if (g_vis_skip_call == id || g_prot_guard_id == id || sn_guard_pending(c, id)) return 0;
+  if (g_vis_skip_call == id || g_cg.arm.prot_guard_id == id || sn_guard_pending(c, id)) return 0;
   CplanVisRefusal vr;
   cplan_call_vis(c, id, 0, &vr);
   char cond[256], pcond[512];
@@ -22367,12 +22367,12 @@ static int emit_protected_self_guard(Compiler *c, int id, Buf *b) {
   Buf cond = {0}, closed = {0}, cpre = {0}, open = {0}, opre = {0};
   if (!protected_self_closed(c, id, &cond, &closed, &cpre)) { free(cond.p); free(closed.p); free(cpre.p); return 0; }
   Buf *sv_pre = g_pre;
-  int sv_gid = g_prot_guard_id, sv_ro = g_prot_rself_open;
-  g_prot_guard_id = id;
+  int sv_gid = g_cg.arm.prot_guard_id, sv_ro = g_prot_rself_open;
+  g_cg.arm.prot_guard_id = id;
   g_prot_rself_open = id;
   g_pre = &opre;
   emit_call(c, id, &open);
-  g_prot_guard_id = sv_gid;
+  g_cg.arm.prot_guard_id = sv_gid;
   g_prot_rself_open = sv_ro;
   g_pre = sv_pre;
   emit_protected_self_split(cond.p, &closed, &cpre, &open, &opre, b);

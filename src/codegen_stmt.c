@@ -2074,7 +2074,7 @@ void emit_route_recv_root(Compiler *c, int hr, int t, int argc, const int *argv,
 static void emit_nil_recv_operands(Compiler *c, int id, Buf *b) {
   static int inside;
   /* (a case mapping's options guard ran them ahead of this read) */
-  if (inside || g_case_opts_node == id) return;
+  if (inside || g_cg.arm.case_opts_node == id) return;
   int argc = 0, runs = 0;
   const int *argv = nt_call_args(c->nt, id, &argc);
   const char *name = nt_str(c->nt, id, "name");
@@ -2087,10 +2087,10 @@ static void emit_nil_recv_operands(Compiler *c, int id, Buf *b) {
   int mark = g_argov.n;
   CgPre sv = cg_pre_enter(b, g_indent);
   inside = 1;
-  g_nil_sub_argv = argv;
-  g_nil_sub_argc = sub ? argc : 0;
+  g_cg.arm.nil_sub_argv = argv;
+  g_cg.arm.nil_sub_argc = sub ? argc : 0;
   emit_args_run(c, argv, argc);
-  g_nil_sub_argc = 0;
+  g_cg.arm.nil_sub_argc = 0;
   inside = 0;
   cg_pre_leave(sv);
   view_unbind(mark);
@@ -24884,10 +24884,10 @@ static int emit_stmt_or_defer_as(Compiler *c, int st, Buf *b, int indent, int ta
        statements after it still run. What it refuses was reported by the
        try above, whose record makes way for its own. */
     int n1 = g_diag.n, sd1 = g_unsup.stmt_deferrals, dd1 = g_unsup.deferred_diags;
-    int mlo = g_unsup_mute_lo, mhi = g_unsup_mute_hi;
-    g_unsup_mute_lo = dm.ndiag0; g_unsup_mute_hi = n1;
+    int mlo = g_unsup.mute_lo, mhi = g_unsup.mute_hi;
+    g_unsup.mute_lo = dm.ndiag0; g_unsup.mute_hi = n1;
     int fine = defer_retry_finer(c, st, b, indent, tail);
-    g_unsup_mute_lo = mlo; g_unsup_mute_hi = mhi;
+    g_unsup.mute_lo = mlo; g_unsup.mute_hi = mhi;
     if (fine) {
       discard_refusals(dm.ndiag0, n1);
       g_unsup.stmt_deferrals = sd0 + (g_unsup.stmt_deferrals - sd1);

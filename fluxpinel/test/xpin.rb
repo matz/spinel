@@ -504,12 +504,27 @@ def section_compile(checks, root, _prefix, _sources)
   checks << ["compile: spinel compiles the program, and the command adds no line",
              st.success? && err == "bin/plain.rb -> plain\n", err]
   calc, err, st = compile_to(root, dir, "calc")
-  head = "xpin: lib/formula.rb:2: unsupported eval of a runtime string is not supported by AOT compilation " \
-         "(define the code statically)\n" \
+  # spinel compiles the eval to a raise, with a warning: such a place is
+  # one that spinel refuses (select/refusals.rb)
+  head = "xpin: lib/formula.rb:2: eval is not supported\n" \
          "xpin: spinel does not compile that place, so the interpreter goes in the binary\n" \
          "xpin: built calc with the interpreter in "
   checks << ["compile: the place that spinel refuses, and the notice of the interpreter",
              st.success? && err.start_with?(head) && err.lines.size == 3, err]
+  out, err, st = run(XPIN, "compile", "--select", "--dry-run", "bin/calc.rb", dir: dir)
+  told = head.lines.first(2).join + "xpin: the interpreter runs all of the program: spinel compiles a place of it to a raise\n"
+  checks << ["compile: --select has no choice for a place that spinel compiles to a raise",
+             st.success? && out == told && err.empty?, out + err]
+  # the same warning with another name: the program passes by the place,
+  # and the binary of spinel alone is right
+  File.write(File.join(dir, "bin/passed.rb"), "def never(flag)\n  return 1 unless flag\n  local_variables\nend\np never(false)\n")
+  passed, err, st = compile_to(root, dir, "passed")
+  warned = "spinel: bin/passed.rb:3: warning: Kernel#local_variables is not supported " \
+           "(raises NotImplementedError when reached)\nbin/passed.rb -> passed\n"
+  checks << ["compile: a raise of spinel with another name is a warning, and spinel makes the binary",
+             st.success? && err == warned, err]
+  out, err, st = run(passed, dir: File.dirname(passed))
+  checks << ["compile: the binary of that program gives its output", st.success? && out == "1\n" && err.empty?, out + err]
   FileUtils.rm_rf(dir)
   out, err, st = run(plain, "x", dir: File.dirname(plain))
   checks << ["compile: the binary of spinel gives the output of CRuby", st.success? && out == want_plain && err.empty?, out + err]
@@ -530,11 +545,11 @@ def section_compile_reads(checks, root, _prefix, _sources)
   want_scope, = Open3.capture2("ruby", "bin/scope.rb", "x", chdir: dir)
   where, err, st = compile_to(root, dir, "where")
   checks << ["compile: a program with a library", st.success?, err]
-  # spinel stops at `binding` with the line of the place and no count
+  # spinel compiles `binding` to a raise, with a warning and no count
   scope, err, st = compile_to(root, dir, "scope")
-  head = "xpin: bin/scope.rb:5: undefined local variable or method 'binding' for main (NameError)\n" \
+  head = "xpin: bin/scope.rb:5: binding is not supported\n" \
          "xpin: spinel does not compile that place, so the interpreter goes in the binary\n"
-  checks << ["compile: a place that spinel refuses with no count", st.success? && err.start_with?(head), err]
+  checks << ["compile: a place that spinel compiles to a raise", st.success? && err.start_with?(head), err]
   FileUtils.rm_rf(dir)
   out, err, st = run(scope, "x", dir: File.dirname(scope))
   checks << ["compile: the binary of that program gives the output of CRuby", st.success? && out == want_scope && err.empty?, out + err]

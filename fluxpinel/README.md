@@ -212,7 +212,7 @@ requires, and the binary has their files:
 
 ```console
 $ xpin compile bin/calc.rb -o calc
-xpin: lib/formula.rb:2: unsupported eval of a runtime string is not supported by AOT compilation (define the code statically)
+xpin: lib/formula.rb:2: eval is not supported
 xpin: spinel does not compile that place, so the interpreter goes in the binary
 xpin: built calc with the interpreter in 27.4 s
 $ ./calc Ruby "1 + 2"

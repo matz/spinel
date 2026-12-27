@@ -1396,10 +1396,18 @@ option `--select`.
   goes in the binary.
   - The sign of a refused place is a line `spinel: FILE:LINE: ...` on
     the stderr of spinel. The count that spinel writes after the places
-    is not the sign: spinel stops with no count at some places, such as
-    `binding` as an object.
+    is not the sign: spinel stops with no count at some places.
   - A line `spinel: FILE:LINE: warning: ...` is a warning of spinel and
-    not a refused place.
+    not a refused place, with one exception.
+  - The exception is the warning `NAME is not supported (raises
+    NotImplementedError when reached)` for one of these names: `eval`,
+    `instance_eval`, `class_eval`, `module_eval`, `binding`,
+    `Kernel#binding`. spinel
+    compiles such a place to a raise. The command counts the place as a
+    refused place. With `--select`, the interpreter then runs all of the
+    program.
+  - The same warning with another name stays a warning. spinel tells it
+    for a place that the program can pass by.
   - A place that ends with `(SyntaxError)` is a syntax error that spinel
     finds after the parse. CRuby does not run such a program, so the
     command fails.

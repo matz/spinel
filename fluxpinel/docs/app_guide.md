@@ -141,9 +141,15 @@ interpreter loads such a file.
 - **Rule.** Write the app with no call of `eval`, when the speed of
   the whole app is important.
 - **Reason.** The build has no rule that gives an `eval` alone to the
-  interpreter. The interpreter runs all of an app that has one, and the
-  build tells `no rule for FILE:LINE: unsupported eval of a runtime
-  string`.
+  interpreter. The interpreter runs all of an app that has one. For an
+  `eval` in a method, the build tells `FILE:LINE: eval is not supported`
+  and `spinel compiles a place of it to a raise`. For an `eval` at the
+  top level, the build tells `no rule for FILE:LINE: unsupported eval of
+  a runtime string`. For an app that has a refused place and an `eval`
+  in a method, the build tells `no rule for FILE:LINE: eval is not
+  supported`.
+- One `eval` in the compiled code has this effect, also in a method
+  that the app does not call.
 - A file that the app reads with `load` can use `eval`. The
   interpreter runs such a file in each case.
 

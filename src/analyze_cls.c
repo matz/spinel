@@ -4252,9 +4252,22 @@ static void cf_kernel_proc_beside(CF *f, int v, const char *recv, const char *nm
 /* cf_user_target, once per method in one call (its answer kept) */
 static int cf_user_target(CF *f, int v, int mi, const int *argv, int argc, int blk);
 static int cf_user_target_once(CF *f, int v, int mi, const int *argv, int argc, int blk, int *seen, int *res, int *n) {
-  for (int i = 0; i < *n; i++) if (seen[i] == mi) return res[i];
+  /* Classes often introduce their methods in visit order. Keep the largest
+     method index last so a new high needs no scan, even at the cap. */
+  int last = *n - 1;
+  if (last >= 0 && mi <= seen[last]) {
+    if (mi == seen[last]) return res[last];
+    for (int i = 0; i < last; i++) if (seen[i] == mi) return res[i];
+  }
   int r = cf_user_target(f, v, mi, argv, argc, blk);
-  if (*n < CF_UT_CAP) { seen[*n] = mi; res[*n] = r; (*n)++; }
+  if (*n < CF_UT_CAP) {
+    int i = (*n)++;
+    if (last >= 0 && mi < seen[last]) {
+      seen[i] = seen[last]; res[i] = res[last];
+      i = last;
+    }
+    seen[i] = mi; res[i] = r;
+  }
   return r;
 }
 static unsigned cf_site_hash(int v, int recv_el, const char *nm, const int *argv, int argc, int blk) {

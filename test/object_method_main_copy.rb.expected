@@ -1,0 +1,44 @@
+1
+101
+1
+2
+4
+10
+12
+220
+11
+120
+24
+1
+"boom"
+"Object#boom"
+"in 'Object#boom'"
+"boom"
+"in 'Object#boom'"
+25
+223
+13
+[5]
+[1]
+[5]
+[1, "x"]
+[1, "x"]
+[:@a, :@b, :@depth, :@lst, :@n, :@seen]
+17
+8
+17
+"method"
+true
+[:bump]
+18
+19
+:bump
+19
+20
+"unknown keyword: :y"
+"wrong number of arguments (given 1, expected 0)"
+nil
+4
+1
+11
+14

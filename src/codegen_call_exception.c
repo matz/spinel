@@ -971,6 +971,7 @@ static void raise_site_label(Compiler *c, int id, char *out, size_t cap) {
   if (ok == NK_DefNode) {
     const char *mn = nt_str(nt, owner, "name");
     if (!mn) mn = "";
+    if (strncmp(mn, "__main ", 7) == 0) mn += 7;   /* (main's copy of the def: tpo_main_copies) */
     int rv = nt_ref(nt, owner, "receiver");
     NodeKind rk = rv >= 0 ? nt_kind(nt, rv) : NK_NONE;
     /* a singleton method: `def self.m`, or a def in `class << self` */

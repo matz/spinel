@@ -600,7 +600,7 @@ static void method_desc_fact(Compiler *c, int mi, Buf *b, void *ud) {
     if (m->is_cmethod && om < 0) sep = '.';
   }
   Buf d; memset(&d, 0, sizeof d);
-  const char *nm = sym ? sym : (m->name ? m->name : "?"), *orig = method_def_name(c, mi);
+  const char *nm = sym ? sym : (m->name ? m->name : "?"), *orig = tpo_shown_name(method_def_name(c, mi));
   buf_printf(&d, "#<%s: ", unbound ? "UnboundMethod" : "Method");
   if (ah >= 0 && asg) {
     sep = '.';
@@ -5520,7 +5520,7 @@ static void emit_method_capture(Compiler *c, int id, Buf *b, const NodeTable *nt
                               &bop_argc, &bop_ret, &bop_is_adapter, &bop_thunk, bop_sig, b);
   else emit_method_undefined_fn(c, id, nt, recv, sym, priv, b);
   buf_puts(b, ", ");
-  const char *disp = bam_is_wrapper(c, mi) ? bam_builtin_sym(c, mi, sym) : sym;
+  const char *disp = bam_is_wrapper(c, mi) ? bam_builtin_sym(c, mi, sym) : tpo_shown_name(sym);
   const char *bal = mi >= 0 && c->scopes[mi].def_node >= 0 ? nt_str(nt, c->scopes[mi].def_node, "bam_alias") : NULL;
   char baldesc[256];
   if (bal) snprintf(baldesc, sizeof baldesc, "%s(%s)", bal, disp);

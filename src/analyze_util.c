@@ -8272,6 +8272,8 @@ static int name_is_compiler_scope(Compiler *c, const char *m) {
       if (c->classes[k].alias_new[a] && sp_streq(c->classes[k].alias_new[a], m)) return 0;
   return found;
 }
+/* The name a method shows: a copy of a top-level def (tpo_copies) has the def's */
+const char *tpo_shown_name(const char *m) { return m && strncmp(m, "__main ", 7) == 0 ? m + 7 : m; }
 int name_is_synth_method(Compiler *c, const char *m) {
   if (!m) return 0;
   if (name_is_compiler_scope(c, m)) return 1;
@@ -8291,6 +8293,8 @@ int name_is_synth_method(Compiler *c, const char *m) {
      (desugar_noarg_display_wrappers); the space is no `def`'s, so a method
      the program names `__noarg_inspect` is its own */
   if (strncmp(m, "__noarg ", 8) == 0) return 1;
+  /* `__main x`: the copy of top-level def x that main's own calls run (tpo_copies), spaced as __noarg is */
+  if (strncmp(m, "__main ", 7) == 0) return 1;
   /* `__bind x`: the method a bind_call of an attr accessor's
      instance_method calls (desugar_bind_attr_helpers), spaced as __noarg is */
   if (strncmp(m, "__bind ", 7) == 0) return 1;

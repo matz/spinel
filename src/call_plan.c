@@ -12224,6 +12224,12 @@ int cplan_presence_list(Compiler *c, int id, TyKind rt, CplanPresList *out) {
     out->form = PRL_MAIN;
     presence_arm(c, out, -1, &cs, -1);
   }
+  else if (dm && comp_core_class(c, CORE_OBJECT) >= 0 && ct_runs_on_main(c, v) && !pres_main_hooked(c, id, dm, v) &&
+           cplan_presence_cells(c, v, comp_core_class(c, CORE_OBJECT), CT_REACH, qm, mask, &cs)) {
+    /* ...or the cells of a def of a reopened Object */
+    out->form = PRL_MAIN;
+    presence_arm(c, out, -1, &cs, -1);
+  }
   else if (recv >= 0 && (ty_is_untyped(rt))) {
     /* A boxed receiver needs its own arm for a visibility-only
        override too. The common root fallback cannot see that word. */

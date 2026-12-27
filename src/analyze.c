@@ -5288,6 +5288,7 @@ static int module_private_builtin(const char *nm) {
   return 0;
 }
 static int give_object_methods_a_class_self_at(Compiler *c, NodeTable *nt, int ob, int id) {
+  if (nt_int(nt, id, "defined_bare", 0)) return 0;
   if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0) return 0;
   const char *nm = nt_str(nt, id, "name");
   if (!nm || module_private_builtin(nm)) return 0;

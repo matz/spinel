@@ -3417,6 +3417,8 @@ else {                                        /* macOS: "<idx> <image> <addr> <s
   if (strncmp(sym, "sp_", 3) != 0) return 0;     /* skip non-Spinel frames */
   const char *name = sym + 3;
   if (sp_bt_is_runtime(name)) return 0;
+  const char *copy = strstr(name, "__main_");   /* a copy of a top-level def, main's or a class's (tpo_copies) */
+  if (copy && (copy == name || copy[-1] == '_')) name = copy + 7;
   /* A required file's top level runs in sp_file_<N>_top:
      CRuby's `<top (required)>`. No method is emitted under that name: a
      top-level `def file_1_top` takes another, as the runtime's sp_file_

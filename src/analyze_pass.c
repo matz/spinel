@@ -9068,7 +9068,13 @@ static int iwcu_classify_merge_bang(Compiler *c, const NodeTable *nt, int id, in
   }
   if (boxed || other) *changed |= note_merge_param_srcs(c, recv, argv, an);
   if (boxed) *changed |= note_merge_param_block(c, id, recv);
-  if (other || (boxed && !merge_param_recv(c, recv))) st->is_idx_write = 0;
+  if (boxed && !other && recv >= 0 && nt_kind(nt, recv) == NK_LocalVariableReadNode && !merge_param_recv(c, recv) &&
+      infer_type(c, recv) == TY_POLY) {
+    /* (into a boxed local, `h = d; h.merge!(o)`: a boxed argument brings keys and values of any class) */
+    st->kt = st->vt = TY_POLY;
+    st->is_idx_write = 1;
+  }
+  else if (other || (boxed && !merge_param_recv(c, recv))) st->is_idx_write = 0;
   if (!st->is_idx_write) return 0;
   TyKind bvt = hash_merge_block_value_ty(c, id);
   if (bvt != TY_UNKNOWN) st->vt = ty_unify(st->vt, bvt);
@@ -9567,11 +9573,11 @@ static int iwcu_local_slot(Compiler *c, const NodeTable *nt, int id, int recv, i
                                          splice_store_elem(st->is_splice, st->vt));
   }
   if (lv && lv->type == TY_POLY &&
-      (lv->is_block_param || (!lv->is_param && (st->is_merge || (!ty_is_untyped(st->kt) && st->kt != TY_INT &&
-                                                                 st->kt != TY_POLY && st->kt != TY_FLOAT &&
+      (lv->is_block_param || (!lv->is_param && (st->is_merge || (st->kt != TY_INT &&
+                                                                 st->kt != TY_FLOAT &&
                                                                  st->kt != TY_RANGE)))) &&
       st->is_idx_write && !st->is_push && !st->is_splice && st->kt != TY_UNKNOWN &&
-      (st->is_merge || !ty_is_untyped(st->kt)) && st->vt != TY_UNKNOWN && !g_infer_optimistic) {
+      st->vt != TY_UNKNOWN && !g_infer_optimistic) {
     *changed |= widen_boxed_store_hash_sources(c, recv, st->kt, st->vt, 0);
   }
   if (st->is_merge && lv && lv->is_block_param && ty_is_hash(lv->type) &&

@@ -54579,6 +54579,44 @@ static void zsuper_refuse(Compiler *c, int id, Scope *s) {
     unsupported_feature(c, id, "a bare `super` into a builtin from a method with a destructured parameter is not supported yet; "
                                "pass the arguments explicitly");
 }
+/* The block of a bare super into a Hash's own walk mname in a method that yields and names no block, at node id:
+   `{ |x| yield x }` for each, each_pair, each_key and each_value, which yield one value, and `{ |k, v| yield k, v }`
+   for select, reject and their like. The yield gives its values to the caller's block beside the method's other
+   yields, and is the method's block where it is written as a function. -1 for another method. */
+static int hash_walk_super_block(Compiler *c, int id, const Scope *s, const char *mname) {
+  static const char *const one[] = { "each", "each_pair", "each_key", "each_value", NULL };
+  static const char *const two[] = { "select", "filter", "reject", "select!", "filter!", "reject!", "keep_if", "delete_if", NULL };
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (s->class_id < 0 || s->blk_param || comp_arysub_builtin(c, s->class_id) != CORE_HASH) return -1;
+  int n = 0;
+  for (int i = 0; one[i]; i++) if (sp_streq(mname, one[i])) n = 1;
+  for (int i = 0; two[i]; i++) if (sp_streq(mname, two[i])) n = 2;
+  if (!n) return -1;
+  int blk = arysub_node(c, "BlockNode", id), bp = arysub_node(c, "BlockParametersNode", id);
+  int pn = arysub_node(c, "ParametersNode", id), args = arysub_node(c, "ArgumentsNode", id);
+  int yl = arysub_node(c, "YieldNode", id), body = arysub_node(c, "StatementsNode", id);
+  if (blk < 0 || bp < 0 || pn < 0 || args < 0 || yl < 0 || body < 0) return -1;
+  int rq[2], rd[2];
+  for (int i = 0; i < n; i++) {
+    char xn[64];
+    snprintf(xn, sizeof xn, "__sx_%s_%d", comp_node_tag(c, id), i);
+    rq[i] = arysub_node(c, "RequiredParameterNode", id);
+    rd[i] = arysub_node(c, "LocalVariableReadNode", id);
+    if (rq[i] < 0 || rd[i] < 0) return -1;
+    nt_node_set_str(nt, rq[i], "name", xn);
+    nt_node_set_str(nt, rd[i], "name", xn);
+    LocalVar *lv = scope_local_intern(comp_scope_of(c, id), xn);
+    if (lv) lv->is_block_param = 1;
+  }
+  nt_node_set_arr(nt, pn, "requireds", rq, n);
+  nt_node_set_ref(nt, bp, "parameters", pn);
+  nt_node_set_arr(nt, args, "arguments", rd, n);
+  nt_node_set_ref(nt, yl, "arguments", args);
+  nt_node_set_arr(nt, body, "body", &yl, 1);
+  nt_node_set_ref(nt, blk, "parameters", bp);
+  nt_node_set_ref(nt, blk, "body", body);
+  return blk;
+}
 /* Node id, a `super` into a builtin (the plan's bowner, or Array's
    initialize), as the builtin's call: mname on self marked builtin_only, with
    args, and the block it passes. init: 1 in initialize, 2 in the class's own
@@ -54651,9 +54689,11 @@ static void lower_super_call(Compiler *c, int id, Scope *s, const char *mname, i
     if (sblk) { lv_set_type(sblk, TY_PROC); sblk->is_param = 1; }
   }
   NodeTable *wnt = (NodeTable *)nt;
-  int fwd = arysub_node(c, "BlockArgumentNode", id);
+  int fwd = hash_walk_super_block(c, id, s, mname);
+  int own = fwd >= 0;
+  if (!own) fwd = arysub_node(c, "BlockArgumentNode", id);
   if (fwd < 0) return;
-  if (s->blk_param && s->blk_param[0]) {
+  if (!own && s->blk_param && s->blk_param[0]) {
     int rd = arysub_node(c, "LocalVariableReadNode", id);
     if (rd < 0) return;
     nt_node_set_str(wnt, rd, "name", s->blk_param);

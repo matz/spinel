@@ -279,7 +279,7 @@ static int lazy_alias_src_hoist_1(Compiler *c, int write) {
   if (lazy_src_constant(nt, src) || lazy_src_stable_local(c, src, write)) return -1;
   Repr st_repr = repr_of(c, src);
   TyKind st = st_repr.as_ty;
-  if (st_repr.kind != RK_BOXED && st != TY_RANGE && st != TY_STR_RANGE && !needs_root(st)) return -1;
+  if (st_repr.kind != RK_BOXED && st != TY_RANGE && st != TY_STR_RANGE && st != TY_FLOAT_RANGE && !needs_root(st)) return -1;
   /* a variable read as another kind (a Hash walked as its pairs) is a view
      with no call to make again */
   if (nt_kind(nt, src) == NK_LocalVariableReadNode) {
@@ -606,7 +606,7 @@ typedef struct {
   LazyOp ops[16];
   int nops;
   int lazy_src;
-  int src_is_range, src_is_intarr, src_is_enum, src_is_poly, src_is_srange, src_is_arr;
+  int src_is_range, src_is_intarr, src_is_enum, src_is_poly, src_is_srange, src_is_frange, src_is_arr;
   int excl, endless, right, left_n, src_range_literal, trange;
   int tres, tn, tlo, lo_bind, thi, hi_bind, tsrc, tesrc, src_bind, tloop, tv, tenum, tenum_fib;
   char vbuf[24];
@@ -772,7 +772,9 @@ static int lazy_pipe_classify_src(LazyPipeCtx *P) {
   if (P->src_is_poly) P->src_is_enum = 1;
   /* a String Range streams the same way once boxed, an endless one by succ */
   P->src_is_srange = (st == TY_STR_RANGE);
-  if (P->src_is_srange) P->src_is_enum = 1;
+  /* (a Float Range too, whose walk raises for a Float start) */
+  P->src_is_frange = (st == TY_FLOAT_RANGE);
+  if (P->src_is_srange || P->src_is_frange) P->src_is_enum = 1;
   /* other array kinds iterate a boxed-element snapshot. An empty `[]` literal
      has no element type and so infers UNKNOWN, but it is still an array and
      the pipeline over it yields [] (#2996). */
@@ -869,7 +871,7 @@ static void lazy_pipe_emit_src_reads(LazyPipeCtx *P) {
   int made_copy = nt_kind(P->nt, P->lazy_src) == NK_CallNode &&
                   (nt_int(P->nt, P->lazy_src, "made_to_a", 0) || sp_streq(nt_str(P->nt, P->lazy_src, "name"), "__enum_to_a"));
   int arr_value = P->src_is_arr && ty_is_array(repr_as_ty(c, P->lazy_src)) && !made_copy;
-  if (arr_value || P->src_is_srange || P->src_is_poly) {
+  if (arr_value || P->src_is_srange || P->src_is_frange || P->src_is_poly) {
     /* the boxed value: the walk reads its items at the loop head, after
        the counts ran (a count can change the source). A source read
        through a to_a the compiler made (a Hash, a Struct) is a copy of its
@@ -1120,7 +1122,7 @@ static const char *lazy_pipe_emit_loop_head(LazyPipeCtx *P) {
        via its fiber, a materialized enumerator via a local cursor -- so an
        infinite generator streams through first(n) without materializing. */
     int te = P->tesrc, tf = ++g_tmp, tidx = ++g_tmp;
-    if (P->src_is_srange || P->src_is_poly) {
+    if (P->src_is_srange || P->src_is_frange || P->src_is_poly) {
       te = ++g_tmp; emit_indent(g_pre, g_indent);
       emit_root_ptrf(g_pre, "sp_Enumerator", te, "\n", "sp_poly_lazy_src(_t%d)", P->tesrc);
     }

@@ -1,0 +1,15 @@
+P
+Q
+Q
+wrong number of arguments (given 1, expected 0)
+wrong number of arguments (given 2, expected 0)
+wrong number of arguments (given 1, expected 0)
+wrong number of arguments (given 1, expected 0)
+[1, 2, 3, nil]
+[4, 5, 6, nil]
+[1, 2, 3, 9]
+"a"
+"F"
+#<F: b>
+#<struct S a=1, b=2>
+[0, 0]

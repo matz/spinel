@@ -21440,6 +21440,9 @@ static int widen_param_elem_sources(Compiler *c, int r, int ix, TyKind elem, int
     return block_param_index_values(c, sc, nm, 1, ix, wbp_array, &x) |
            block_param_index_values(c, sc, nm, 0, ELEM_ANY, wbp_elem, &x);
   }
+  /* a method's `**opts` records it as its rest does, for any key */
+  if (lv->is_param && sc->kwrest_idx >= 0 && sc->pnames[sc->kwrest_idx] && sp_streq(sc->pnames[sc->kwrest_idx], nm))
+    return fold_store_kind(&lv->rest_elem_store, elem);
   if (!lv->is_param || sc->rest_idx < 0 || !sc->pnames[sc->rest_idx] || !sp_streq(sc->pnames[sc->rest_idx], nm)) return 0;
   /* a literal index names the value laid there while the body leaves the
      rest as laid; otherwise it may be any of them */
@@ -23048,6 +23051,33 @@ static int widen_rest_gathered_stores(Compiler *c, int call_id, Scope *m, const 
   }
   return ch;
 }
+/* The Arrays that a keyword hash hands the callee's `**opts`, or a `**h` in it hands any keyword: each widens where it
+   is built for the stores recorded on the parameter (rest_elem_store, boxed_known_elem). */
+static int widen_kwrest_arg_arrays(Compiler *c, Scope *m, int kwh) {
+  const NodeTable *nt = c->nt;
+  if (g_infer_optimistic || kwh < 0) return 0;
+  LocalVar *rp = m->kwrest_idx >= 0 && m->pnames[m->kwrest_idx] ? scope_local(m, m->pnames[m->kwrest_idx]) : NULL;
+  TyKind need = rp && !rp->rbs_seeded ? rp->rest_elem_store : TY_UNKNOWN;
+  int en = 0, ch = 0;
+  const int *el = nt_arr(nt, kwh, "elements", &en);
+  for (int e = 0; e < en; e++) {
+    int key = nt_ref(nt, el[e], "key"), val = nt_ref(nt, el[e], "value");
+    if (val < 0) continue;
+    if (nt_kind(nt, el[e]) == NK_AssocSplatNode) {
+      if (need != TY_UNKNOWN) ch |= widen_boxed_elem_sources(c, val, need, 0);
+      for (int i = 0; i < m->nparams; i++) {
+        LocalVar *p = i != m->kwrest_idx && i != m->rest_idx && m->pnames[i] && callee_has_kwarg(c, m, m->pnames[i])
+                      ? scope_local(m, m->pnames[i]) : NULL;
+        if (p && !p->rbs_seeded && p->type == TY_POLY && p->boxed_known_elem != TY_UNKNOWN)
+          ch |= widen_boxed_elem_sources(c, val, p->boxed_known_elem, 0);
+      }
+      continue;
+    }
+    const char *kn = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
+    if (need != TY_UNKNOWN && !(kn && callee_has_kwarg(c, m, kn))) ch |= widen_boxed_array_sources(c, val, need, 0);
+  }
+  return ch;
+}
 static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, int argc) {
   if (mi < 0) return 0;
   const NodeTable *nt = c->nt;
@@ -23478,6 +23508,8 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
         changed |= slot_take(c, p, at, kwh);
       }
     }
+    wbas_share_step(&changed, &any_changed);
+    changed |= widen_kwrest_arg_arrays(c, m, kwh);
     /* The keywords the call names beside a `**` bind by name as well: the
        `**`'s value type alone typed `m(k1: "a", **h)` with `h = {"s" => 3}`
        an Integer keyword, and the String was read out of the merged hash as

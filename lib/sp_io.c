@@ -4644,8 +4644,11 @@ sp_Addrinfo *sp_addrinfo_resolve_port(const char *host, sp_RbVal port, sp_int st
     port = sp_box_str_new(sp_poly_arg_str_chk_slow(port));
   }
   sp_Addrinfo *a = sp_addrinfo_resolve(host, sp_sock_port_arg_st(port, stype), stype);
-  const char *s = sp_rbval_is_string(port) ? sp_rbval_string_bytes(port) : "";
-  if (s[strspn(s, "0123456789")]) {
+  /* (any text but the port's own digits: "080" and "" too) */
+  const char *s = sp_rbval_is_string(port) ? sp_rbval_string_bytes(port) : NULL;
+  char num[24];
+  snprintf(num, sizeof num, "%lld", (long long)a->port);
+  if (s && strcmp(s, num) != 0) {
     SP_GC_ROOT(a);
     const char *cn = sp_sprintf("%s:%s", a->canon ? a->canon : "", s);
     sp_gc_wb((void *)a); a->canon = sp_str_retained(cn);

@@ -89,3 +89,9 @@ unix_dump = Marshal.dump(Addrinfo.unix("run/orig"))
     puts e.message
   end
 end
+
+# a port's text is kept where it is not the port's own digits
+["80", "080", "0", "00", "", nil, 80].each do |port|
+  a = Addrinfo.tcp("127.0.0.1", port)
+  p a.marshal_dump[6], a.inspect
+end

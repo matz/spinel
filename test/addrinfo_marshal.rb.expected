@@ -89,3 +89,17 @@ true
 "run/s"
 no implicit conversion of nil into String
 no implicit conversion of Integer into String
+nil
+"#<Addrinfo: 127.0.0.1:80 TCP>"
+":080"
+"#<Addrinfo: 127.0.0.1:80 TCP (:080)>"
+nil
+"#<Addrinfo: 127.0.0.1 TCP>"
+":00"
+"#<Addrinfo: 127.0.0.1 TCP (:00)>"
+":"
+"#<Addrinfo: 127.0.0.1 TCP (:)>"
+nil
+"#<Addrinfo: 127.0.0.1 TCP>"
+nil
+"#<Addrinfo: 127.0.0.1:80 TCP>"

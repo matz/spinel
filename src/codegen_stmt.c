@@ -1165,7 +1165,7 @@ void refuse_unredirected_output(Compiler *c, int id) {
   char msg[280];
   snprintf(msg, sizeof msg, "%s%s while the program reassigns $stdout (puts, print and printf without"
            " a block argument or a ** beside a splat write through it, and p without a splat too; print of a splat"
-           " only where the program has no print of its own)", name,
+           " only where no subclass of StringIO has a print of its own and no write)", name,
            sp_streq(name, "print") && argc == 0 ? " with no argument" : "");
   unsupported(c, id, msg);
 }

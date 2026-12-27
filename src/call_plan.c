@@ -27392,6 +27392,9 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
        them empty (spreads), and raises ArgumentError otherwise */
     if (mi < 0 && reader_args && cpoly_reader_arm(c, id, k, name, ret, &slot_oint, p, &cap)) continue;
     if (mi < 0) continue;
+    /* (a bare print to $stdout is Kernel's, which writes through the object's write and calls no print of its own:
+       emit_poly_builtin_default) */
+    if (sp_streq(name, "print") && nt_int(nt, id, "kernel_out", 0)) continue;
     char arm_exp[600];
     int arm_fit = poly_arm_count(c, &c->scopes[mi], kwh, pos_argc, splat_a, arm_exp, sizeof arm_exp);
     if (arm_fit == 0) continue;

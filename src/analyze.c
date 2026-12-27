@@ -16795,9 +16795,17 @@ static int desugar_std_stream_bare_input(Compiler *c) {
   free(calls);
   return changed;
 }
+/* Does an instance of a class below a package's native one (a StringIO's) have a print of the program's and the
+   native write? The write a bare print goes through is a method of the program's (cplan_write_hook). */
+static int sbo_native_write_own_print(Compiler *c) {
+  for (int k = 0; k < c->nclasses; k++)
+    if (c->classes[k].nsub_root > 0 && call_target(c, -1, k, "print", 0, NULL) >= 0 &&
+        call_target(c, -1, k, "write", 0, NULL) < 0) return 1;
+  return 0;
+}
 /* `puts(*a, b)` -> `(t = [*a, b]; $stdout.puts(*t))`: the arguments are evaluated before $stdout is read. A print
-   that may be left with none prints $_: `(t = [*a]; t.empty? ? $stdout.print($_) : $stdout.print(*t))`. The two
-   statements go in stm. */
+   that may be left with none prints $_: `(t = [*a]; t = t.empty? ? [$_] : t; $stdout.print(*t))`. The statements go
+   in stm, which holds three; their count, 0 for none. */
 static int sbo_splat_output(Compiler *c, int id, const char *nm, const int *argv, int argc, Scope *sc, int *stm) {
   NodeTable *nt = (NodeTable *)c->nt;
   int may_be_empty = sp_streq(nm, "print");
@@ -16821,20 +16829,26 @@ static int sbo_splat_output(Compiler *c, int id, const char *nm, const int *argv
   if (out >= 0) nt_node_set_int(nt, out, "kernel_out", 1);   /* (an object with a write alone takes it, emit_poly_builtin_default) */
   /* (nor an arm for Kernel, which $stdout never holds: its Kernel.puts(*t) would come back here, round after round) */
   if (out >= 0) nt_node_set_int(nt, out, "cvb_split", 1);
+  int w2 = -1;
   if (out >= 0 && may_be_empty) {
-    int last = sbo_gvar_read(c, id, "$_");
+    int last = sbo_gvar_read(c, id, "$_"), alone = nt_new_node(nt, "ArrayNode");
     int none = sbo_call(nt, nt_clone_subtree(nt, rd), "empty?", NULL, 0, id);
-    int alone = sbo_call(nt, sbo_stdout_read(c, id), nm, &last, 1, id);
-    if (last < 0 || none < 0 || alone < 0) return 0;
+    w2 = nt_new_node(nt, "LocalVariableWriteNode");
+    if (last < 0 || none < 0 || alone < 0 || w2 < 0) return 0;
     nt_mark_builtin_call(nt, none);
     comp_gvar_intern(c, "_");
-    out = disp_choose(nt, none, alone, out);
+    nt_node_set_arr(nt, alone, "elements", &last, 1);
+    nt_node_set_str(nt, w2, "name", tn);
+    nt_node_set_ref(nt, w2, "value", disp_choose(nt, none, alone, nt_clone_subtree(nt, rd)));
+    nt_node_set_int(nt, w2, "depth", 0);
   }
   if (out < 0) return 0;
   scope_local_intern(sc, tn);
-  stm[0] = w;
-  stm[1] = out;
-  return 1;
+  int ns = 0;
+  stm[ns++] = w;
+  if (w2 >= 0) stm[ns++] = w2;
+  stm[ns++] = out;
+  return ns;
 }
 static int desugar_std_stream_bare_output(Compiler *c) {
   if (!std_stream_assigned(c, "$stdout")) return 0;
@@ -16859,9 +16873,8 @@ static int desugar_std_stream_bare_output(Compiler *c) {
     if ((is_print || is_printf) && argc == 0) continue;
     /* a block argument to puts / print is left to the emitter */
     if ((is_puts || is_print) && nt_argv_has(nt, argv, argc, NT_ARG_BLOCK)) continue;
-    /* Kernel#print writes through $stdout's write: a splat where a print of the program's may answer is left too */
     int splat = (is_puts || is_print) && nt_argv_has(nt, argv, argc, NT_ARG_SPLAT);
-    if (splat && is_print && !an_name_maker_free(c, "print", 0)) continue;
+    if (splat && is_print && sbo_native_write_own_print(c)) continue;
     /* (an empty **h is no argument, which the list cannot tell from {}) */
     if (splat) {
       int kwh = nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode ? argv[argc - 1] : -1;
@@ -16909,8 +16922,8 @@ static int desugar_std_stream_bare_output(Compiler *c) {
       /* the text to write, and what the call answers */
       int stm[64], ns = 0, ok = 1;
       if (splat) {
-        if (!sbo_splat_output(c, id, nm, argv, argc, sc, stm)) continue;
-        ns = 2;
+        ns = sbo_splat_output(c, id, nm, argv, argc, sc, stm);
+        if (!ns) continue;
       }
       else if (is_p) {
         /* every argument is evaluated before anything prints */

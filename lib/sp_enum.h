@@ -139,6 +139,9 @@ typedef struct {
                                             out, which CRuby walks as bytes */
   sp_bool str_tail;                      /* allocated as an sp_EnumStr: a live one, a walk
                                             copy of one, or one over an Array */
+  sp_bool fed_end;                       /* a materialized one's #next run ended, at its last item or by a value
+                                            fed (a find's truthy one): gen_result is what the walk answered
+                                            (sp_enum_run_end, sp_enum_feed_taken) */
   sp_bool is_aseq;                       /* built by a blockless Numeric#step, Range#step or
                                             Range#%: gen_cap is its sp_ArithSeq (lib/sp_poly_cold.c),
                                             and #class reports Enumerator::ArithmeticSequence

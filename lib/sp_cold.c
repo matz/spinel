@@ -5635,7 +5635,7 @@ sp_Enumerator *sp_enum_sizeless_copy(sp_Enumerator *e, sp_RbVal ifnone) {SP_GC_R
   if (!e) return e;
   sp_Enumerator *d = sp_Enumerator_dup(e);
   d->frozen = FALSE; d->size_nil = TRUE; d->cursor = 0; d->peeked = FALSE;
-  d->fib = NULL; d->gen_finished = FALSE; d->gen_result = sp_box_nil();
+  d->fib = NULL; d->gen_finished = FALSE; d->fed_end = FALSE; d->gen_result = sp_box_nil();
   d->feed = sp_box_nil(); d->has_feed = FALSE;
   d->has_ifnone = TRUE; d->ifnone = ifnone;
   return d;
@@ -7264,7 +7264,28 @@ static sp_RbVal sp_enum_bsearch_next(sp_Enumerator *e) {
 /* What a materialized Enumerator's each returns, StopIteration#result at
    its end: its source, or a blockless each_with_object's memo */
 sp_RbVal sp_enum_value_walk_stop(sp_Enumerator *e, int *ok);   /* sp_poly_cold.c */
+sp_bool sp_enum_feed_taken(sp_Enumerator *e, sp_int at, sp_RbVal item);
+sp_Enumerator *sp_enum_fed_source(sp_Enumerator *e, sp_Enumerator *src);
+static sp_RbVal sp_enum_each_value(sp_Enumerator *e);
+/* The end of a materialized e's #next run: what the walk answered is made once and kept, the result of every StopIteration until #rewind */
+static void sp_enum_run_end(sp_Enumerator *e) {
+  if (!e->fed_end) {
+    SP_GC_ROOT(e);
+    sp_RbVal v = sp_enum_each_value(e);
+    sp_gc_wb((void *)e);
+    e->gen_result = v;
+    e->fed_end = TRUE;
+  }
+  sp_raise_stop_iteration(e->gen_result);
+}
+/* The value fed for the step taken last, at the start of the next one: one that ends the walk raises its end */
+static void sp_enum_take_feed(sp_Enumerator *e) {
+  if (e->cursor <= 0 || !e->has_feed) return;
+  if (sp_enum_feed_taken(e, e->cursor - 1, e->items && e->cursor <= e->items->len ? e->items->data[e->cursor - 1] : sp_box_nil()))
+    sp_enum_run_end(e);
+}
 static sp_RbVal sp_enum_each_value(sp_Enumerator *e) {
+  if (e->fed_end) return e->gen_result;
   if (e->meth && !strcmp(e->meth, "each_with_object")) return e->gen_result;
   /* a walk answering by its block's values: the walk with each value nil */
   { int ok = 0; sp_RbVal r = sp_enum_value_walk_stop(e, &ok); if (ok) return r; }
@@ -7275,6 +7296,7 @@ static sp_RbVal sp_enum_each_value(sp_Enumerator *e) {
     sp_Enumerator *src = (sp_Enumerator *)e->source.v.p;
     /* (over an Array, the elements its #next run paired) */
     if (SP_UNLIKELY(e->str_tail)) src = sp_enum_ary_run_source(e, src);
+    src = sp_enum_fed_source(e, src);
     return sp_enum_each_value(src);
   }
   return e->source;
@@ -7295,8 +7317,8 @@ sp_RbVal sp_enum_next_item(sp_Enumerator *e) {SP_GC_ROOT(e);
     e->peeked = FALSE;
     return e->items->data[e->cursor++];
   }
-  if (e->gen_finished) sp_raise_stop_iteration(sp_enum_each_value(e));
-  if (e->cursor > 0 && e->has_feed) { e->has_feed = FALSE; e->feed = sp_box_nil(); }
+  if (e->gen_finished) sp_enum_run_end(e);
+  sp_enum_take_feed(e);
   if (e->endless && e->items && e->items->len > 0 && e->cursor >= e->items->len) e->cursor = 0;
   if (SP_UNLIKELY(e->str_bytewise && !e->live && e->items)) {   /* (a walk's copy: the String's bytes as they are now) */
     sp_RbVal v;
@@ -7308,7 +7330,7 @@ sp_RbVal sp_enum_next_item(sp_Enumerator *e) {SP_GC_ROOT(e);
     if (SP_UNLIKELY(e->live)) return sp_enum_live_next(e);
     if (e->has_feed) { e->has_feed = FALSE; e->feed = sp_box_nil(); }
     e->gen_finished = TRUE;
-    sp_raise_stop_iteration(sp_enum_each_value(e));
+    sp_enum_run_end(e);
   }
   return e->items->data[e->cursor++];
 }
@@ -7331,14 +7353,14 @@ sp_RbVal sp_enum_peek_item(sp_Enumerator *e) {SP_GC_ROOT(e); sp_gc_wb((void*)e);
     if (SP_UNLIKELY(e->live && !e->items)) return sp_enum_live_step(e, TRUE);
     return e->items->data[e->cursor];
   }
-  if (e->gen_finished) sp_raise_stop_iteration(sp_enum_each_value(e));
-  if (e->cursor > 0 && e->has_feed) { e->has_feed = FALSE; e->feed = sp_box_nil(); }
+  if (e->gen_finished) sp_enum_run_end(e);
+  sp_enum_take_feed(e);
   if (e->endless && e->items && e->items->len > 0 && e->cursor >= e->items->len) { sp_gc_wb((void*)e); e->cursor = 0; }
   if (!e->items || e->cursor >= e->items->len) {
     if (SP_UNLIKELY(e->live)) return sp_enum_live_step(e, TRUE);
     if (e->has_feed) { e->has_feed = FALSE; e->feed = sp_box_nil(); }
     e->gen_finished = TRUE;
-    sp_raise_stop_iteration(sp_enum_each_value(e));
+    sp_enum_run_end(e);
   }
   e->peeked = TRUE;
   return e->items->data[e->cursor];
@@ -7347,7 +7369,11 @@ sp_Enumerator *sp_Enumerator_rewind(sp_Enumerator *e) { sp_gc_wb((void*)e);
   if (!e) return NULL;
   if (e->gen == sp_io_codepoint_gen) sp_io_codepoint_rewind(e);
   if (e->gen) { e->fib = NULL; e->gen_finished = FALSE; e->peeked = FALSE; e->gen_result = sp_box_nil(); }
-  else { e->cursor = 0; e->gen_finished = FALSE; e->peeked = FALSE; if (SP_UNLIKELY(e->live)) sp_enum_live_rewind(e); }
+  else {
+    e->cursor = 0; e->gen_finished = FALSE; e->peeked = FALSE; e->fed_end = FALSE;
+    if (e->meth && strcmp(e->meth, "each_with_object") != 0) e->gen_result = sp_box_nil();   /* (the fed answers) */
+    if (SP_UNLIKELY(e->live)) sp_enum_live_rewind(e);
+  }
   if (e->is_bsearch) { e->bsearch_lo = 0; e->bsearch_hi = e->bsearch_src ? e->bsearch_src->len - 1 : -1; e->bsearch_mid = -1; e->bsearch_waiting = FALSE; e->bsearch_result = sp_box_nil(); e->peeked = FALSE; }
   e->feed = sp_box_nil(); e->has_feed = FALSE;
   return e;

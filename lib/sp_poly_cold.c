@@ -8006,6 +8006,11 @@ sp_bool sp_enum_ewo_size(sp_Enumerator *e, sp_int *n) {
   return TRUE;
 }
 
+int sp_enum_collector_number(const char *meth);
+sp_RbVal sp_enum_collect_memo(int op);
+void sp_enum_collect_answer(int op, sp_PolyArray *items, sp_RbVal memo, sp_RbVal v, sp_Enumerator *source, sp_Fiber *fiber);
+sp_RbVal sp_enum_collected(int op, sp_PolyArray *items, sp_RbVal memo);
+sp_bool sp_enum_hash_recv(sp_RbVal v);
 SP_COLD sp_Enumerator *sp_adjacent_enumerator(sp_RbVal source, sp_Proc *predicate, const char *meth) {
   SP_GC_ROOT_RBVAL(source); SP_GC_ROOT(predicate);
   static const char *const kinds[] = {"chunk_while", "slice_when", "slice_before", "slice_after", "chunk"};
@@ -18042,11 +18047,78 @@ sp_Enumerator *sp_poly_str_each_enum(sp_RbVal v, const char *meth) {
   sp_raise_poly_nomethod(meth, v);
 }
 
+/* The method whose block a materialized e's steps stand for, under any with_index or each_with_index on it (*item, a
+   step's value, is unpacked to that method's own); NULL for none */
+static const char *sp_enum_fed_method(const sp_Enumerator *e, sp_RbVal *item) {
+  const char *m = e->meth;
+  while (m && (!strncmp(m, "with_index", 10) || !strcmp(m, "each_with_index"))) {
+    if (e->source.tag != SP_TAG_OBJ || e->source.cls_id != SP_BUILTIN_ENUMERATOR || !e->source.v.p) return NULL;
+    e = (const sp_Enumerator *)e->source.v.p;
+    m = e->meth;
+    if (item->tag != SP_TAG_NIL) *item = sp_poly_arr_get(*item, 0);
+  }
+  return m;
+}
+/* The value #feed left for the step a materialized Enumerator's #next run took last, item the at-th: the block's answer
+   to it, kept with the others (gen_result, an Array with nil for a step nothing was fed to) for the walk's own answer
+   (sp_enum_value_walk_stop). TRUE where it ends the walk, a find's or a find_index's truthy one, whose answer is then
+   gen_result (fed_end). */
+sp_bool sp_enum_feed_taken(sp_Enumerator *e, sp_int at, sp_RbVal item) {
+  SP_GC_ROOT(e); SP_GC_ROOT_RBVAL(item);
+  sp_RbVal v = e->feed; SP_GC_ROOT_RBVAL(v);
+  e->has_feed = FALSE; e->feed = sp_box_nil();
+  if (at < 0) return FALSE;
+  const char *m = sp_enum_fed_method(e, &item);
+  if (!m) return FALSE;
+  int found = !strcmp(m, "find") || !strcmp(m, "detect");
+  if (found || !strcmp(m, "find_index")) {
+    if (!sp_poly_truthy(v)) return FALSE;
+    sp_gc_wb((void *)e);
+    e->gen_result = found ? item : sp_box_int(at);
+    e->gen_finished = e->fed_end = TRUE;
+    return TRUE;
+  }
+  /* (an each_with_object's memo is its answer, whatever is fed) */
+  if (sp_enum_collector_number(m) < 0) return FALSE;
+  /* (a flat_map's Array and a group_by's String are read as their step ends) */
+  int copy = !strcmp(m, "flat_map") || !strcmp(m, "collect_concat") ? 1 : !strcmp(m, "group_by") ? 2 : 0;
+  if (copy) v = sp_enum_with_index_copy(copy, v);
+  if (e->gen_result.tag == SP_TAG_NIL) {
+    sp_RbVal answers = sp_box_poly_array(sp_PolyArray_new());
+    sp_gc_wb((void *)e);
+    e->gen_result = answers;
+  }
+  sp_PolyArray *a = (sp_PolyArray *)e->gen_result.v.p;
+  while (a->len < at) sp_PolyArray_push(a, sp_box_nil());
+  sp_PolyArray_push(a, v);
+  return FALSE;
+}
+/* The source src of a with_index e, for the answer of e's #next run: a copy with the elements the run paired and the
+   values fed to it, or with none, whatever src's own run was fed */
+sp_Enumerator *sp_enum_fed_source(sp_Enumerator *e, sp_Enumerator *src) {
+  SP_GC_ROOT(e); SP_GC_ROOT(src);
+  if (e->gen || src->gen || src->live || !e->items) return src;
+  if (e->gen_result.tag != SP_TAG_OBJ) {
+    if (src->gen_result.tag == SP_TAG_NIL && !src->fed_end) return src;
+    if (!src->meth || !strcmp(src->meth, "each_with_object")) return src;
+    sp_Enumerator *d = sp_Enumerator_dup_unfrozen(src);
+    d->gen_result = sp_box_nil(); d->fed_end = FALSE;
+    return d;
+  }
+  sp_PolyArray *els = sp_PolyArray_new(); SP_GC_ROOT(els);
+  for (sp_int i = 0; i < e->items->len; i++) sp_PolyArray_push(els, sp_poly_arr_get(e->items->data[i], 0));
+  sp_Enumerator *d = sp_Enumerator_dup_unfrozen(src);
+  sp_gc_wb((void *)d);
+  d->items = els; d->gen_result = e->gen_result; d->fed_end = FALSE;
+  return d;
+}
+
 /* What a materialized Enumerator of a walk that answers by its block's
    values (a blockless map, select, group_by, ...) answers once #next has
-   run past its end: the walk over its items with each block value nil, as
-   CRuby's each answers it then (StopIteration#result). *ok is 0 for any
-   other Enumerator, whose result is its receiver's. */
+   run past its end: the walk over its items with each block value the one
+   fed for it (sp_enum_feed_taken), or nil, as CRuby's each answers it then
+   (StopIteration#result). *ok is 0 for any other Enumerator, whose result
+   is its receiver's. */
 sp_RbVal sp_enum_value_walk_stop(sp_Enumerator *e, int *ok) {
   *ok = 0;
   if (!e || !e->meth || !e->items || e->gen || e->live) return sp_box_nil();
@@ -18055,6 +18127,30 @@ sp_RbVal sp_enum_value_walk_stop(sp_Enumerator *e, int *ok) {
   SP_GC_ROOT(e); SP_GC_ROOT(it);
   sp_int n = it->len;
   *ok = 1;
+  /* (a Hash's own select or reject answers a Hash) */
+  int keeps = !strcmp(m, "select") || !strcmp(m, "filter"), drops = !strcmp(m, "reject");
+  if ((keeps || drops) && sp_enum_hash_recv(e->source)) {
+    sp_PolyArray *fed = e->gen_result.tag == SP_TAG_OBJ ? (sp_PolyArray *)e->gen_result.v.p : NULL;
+    sp_PolyPolyHash *h = sp_PolyPolyHash_new(); SP_GC_ROOT(h);
+    /* (one comparing by identity keeps equal keys apart) */
+    if (e->source.cls_id == SP_BUILTIN_POLY_POLY_HASH) h->ident = ((sp_PolyPolyHash *)e->source.v.p)->ident;
+    else if (e->source.cls_id == SP_BUILTIN_SYM_POLY_HASH) h->ident = ((sp_SymPolyHash *)e->source.v.p)->ident;
+    for (sp_int i = 0; i < n; i++)
+      if ((fed && i < fed->len && sp_poly_truthy(fed->data[i])) == keeps)
+        sp_PolyPolyHash_set(h, sp_poly_arr_get(it->data[i], 0), sp_poly_arr_get(it->data[i], 1));
+    return sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH);
+  }
+  if (!strcmp(m, "find") || !strcmp(m, "detect") || !strcmp(m, "find_index")) return e->gen_result;
+  int op = e->gen_result.tag == SP_TAG_OBJ ? sp_enum_collector_number(m) : -1;
+  if (op >= 0) {
+    sp_PolyArray *fed = (sp_PolyArray *)e->gen_result.v.p, *seen = sp_PolyArray_new(); SP_GC_ROOT(seen);
+    sp_RbVal memo = sp_enum_collect_memo(op); SP_GC_ROOT_RBVAL(memo);
+    for (sp_int i = 0; i < n; i++) {
+      sp_PolyArray_push(seen, it->data[i]);
+      sp_enum_collect_answer(op, seen, memo, i < fed->len ? fed->data[i] : sp_box_nil(), NULL, NULL);
+    }
+    return sp_enum_collected(op, seen, memo);
+  }
   if (!strcmp(m, "map") || !strcmp(m, "collect") || !strcmp(m, "flat_map") || !strcmp(m, "collect_concat")) {
     sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
     for (sp_int i = 0; i < n; i++) sp_PolyArray_push(r, sp_box_nil());
@@ -18084,8 +18180,7 @@ sp_RbVal sp_enum_value_walk_stop(sp_Enumerator *e, int *ok) {
     }
     return sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH);
   }
-  if (!strcmp(m, "find") || !strcmp(m, "detect") || !strcmp(m, "find_index") ||
-      !strcmp(m, "bsearch_index")) return sp_box_nil();
+  if (!strcmp(m, "bsearch_index")) return sp_box_nil();
   if (!strcmp(m, "min_by") || !strcmp(m, "max_by")) return n > 0 ? it->data[0] : sp_box_nil();
   if (!strcmp(m, "minmax_by")) {
     sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
@@ -24351,7 +24446,7 @@ sp_Enumerator *sp_enum_fresh_run(sp_Enumerator *e) {
   sp_Enumerator *w = sp_enum_prepare_run(e);
   if (w == e) w = sp_Enumerator_dup(e);
   w->walk_slots = TRUE;
-  w->fib = NULL; w->gen_finished = FALSE; w->cursor = 0; w->peeked = FALSE; w->has_feed = FALSE;
+  w->fib = NULL; w->gen_finished = FALSE; w->fed_end = FALSE; w->cursor = 0; w->peeked = FALSE; w->has_feed = FALSE;
   w->walk_buf = NULL; w->walk_next = 0; w->walk_base = 0; w->walk_done = FALSE;
   return w;
 }

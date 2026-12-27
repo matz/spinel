@@ -5311,16 +5311,16 @@ static void emit_poly_default_keys(Compiler *c, int id, int recv, const char *na
     if (a) buf_puts(&ab, ", ");
     poly_emit_boxed_temp_buf(c, T, a, &ab);
   }
-  char gen[512];
+  Buf gen = {0};
   /* delete(key) { |k| }: the block answers a key that was not there */
   int dblk = is_pdelete && nt_ref(c->nt, id, "block") >= 0 ? poly_call_blk_proc(c, id, blk_tmp2) : -1;
   if (is_pdelete && dblk >= 0)
-    snprintf(gen, sizeof gen, "sp_poly_delete_key_blk_bytes(_t%d, %s, _t%d)", T->tv, ab.p ? ab.p : "sp_box_nil()", dblk);
+    buf_printf(&gen, "sp_poly_delete_key_blk_bytes(_t%d, %s, _t%d)", T->tv, ab.p ? ab.p : "sp_box_nil()", dblk);
   else if (is_pdelete)
-    snprintf(gen, sizeof gen, "sp_poly_delete_key_bytes(_t%d, %s)", T->tv, ab.p ? ab.p : "sp_box_nil()");
+    buf_printf(&gen, "sp_poly_delete_key_bytes(_t%d, %s)", T->tv, ab.p ? ab.p : "sp_box_nil()");
   else
-    snprintf(gen, sizeof gen, "sp_poly_%s(_t%d, %d, (sp_RbVal[]){%s})",
-             is_pdig ? "dig_n" : "values_at_n", T->tv, T->argc, ab.p ? ab.p : "sp_box_nil()");
+    buf_printf(&gen, "sp_poly_%s(_t%d, %d, (sp_RbVal[]){%s})",
+               is_pdig ? "dig_n" : "values_at_n", T->tv, T->argc, ab.p ? ab.p : "sp_box_nil()");
   /* Only when the result temp is the boxed one. The generic answer is
      whatever the receiver's own kind returns, and a switch whose result
      was typed from the user arm alone has no room for it: unboxing an
@@ -5328,9 +5328,10 @@ static void emit_poly_default_keys(Compiler *c, int id, int recv, const char *na
   if (T->ret == TY_POLY) {
     buf_puts(b, " default:");
     if (emit_poly_root_default_kw(c, id, recv, name, T, kw, T->tr, b) != 2)
-      buf_printf(b, " _t%d = %s; break;", T->tr, gen);
+      buf_printf(b, " _t%d = %s; break;", T->tr, gen.p);
     if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_ND_KEYS, -1, TY_UNKNOWN, PC_SAME);
   }
+  free(gen.p);
   free(ab.p);
 }
 

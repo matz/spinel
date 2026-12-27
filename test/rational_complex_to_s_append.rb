@@ -12,9 +12,3 @@ p r
 z = Complex(1.5, -2).inspect
 z[0] = "<"
 p z
-
-def text(x) = x.to_s
-b = text(Rational(1, 2))
-b.concat("c", "d")
-p b
-p text(3)

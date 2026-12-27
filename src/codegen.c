@@ -17211,19 +17211,6 @@ static void emit_obj_to_json_dispatch(Compiler *c, Buf *b) {
   else buf_puts(b, "    default: return NULL;\n  }\n}\n");
 }
 
-/* Does the program list a class's subclasses (a `subclasses` call, or a
-   `super` in a method of that name)? Then each presence flag a header
-   stores is its class's place in the order the classes were made, so the
-   list can come out newest first, as CRuby's does. */
-static int prog_lists_subclasses(Compiler *c) {
-  const NodeTable *nt = c->nt;
-  for (int id = 0; id < nt->count; id++) {
-    NodeKind k = nt_kind(nt, id);
-    const char *nm = k == NK_CallNode || k == NK_DefNode ? nt_str(nt, id, "name") : NULL;
-    if (nm && sp_streq(nm, "subclasses")) return 1;
-  }
-  return 0;
-}
 /* The order of the classes the program makes, for Class#subclasses
    (g_cgp.subclass_order): a header's presence flag holds the number of
    classes made at run time before it ran, above the bit that marks a
@@ -29758,7 +29745,7 @@ static void scan_prologue_features(Compiler *c) {
     if (!c->classes[i].instantiated) continue;
     if (c->classes[i].is_struct || c->classes[i].is_data) { g_cgp.gen_obj_to_h = 1; break; }
   }
-  g_cgp.subclass_order = prog_lists_subclasses(c);
+  g_cgp.subclass_order = cplan_subclass_order(c);
   /* A class-side name called on a boxed receiver: the sp_cls_* answers are
      generated for that program only, so every other program's C is as it was. */
   for (int nid = 0; nid < c->nt->count && !g_cgp.gen_cls_answers; nid++) {

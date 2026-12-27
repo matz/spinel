@@ -16519,6 +16519,55 @@ const BuiltinClassOp *cplan_builtin_class_row(Compiler *c, int id, const char *c
   return cop;
 }
 
+/* See call_plan.h. A program that may define its own method named
+   subclasses (a def, an alias, or a name spelled as a Symbol or String a
+   definer may take) keeps the old order unless each subclasses call names
+   its class by a constant and finds that class's own method defined
+   wherever the call may run: Spinel takes a class method defined later as
+   the answer of an earlier call, and the old order hid that in a few
+   programs (an own `super.reverse`). */
+int cplan_subclass_order(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int calls = 0, own = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (nm && sp_streq(nm, "subclasses")) calls = 1;
+  }
+  NT_FOREACH_KIND(nt, NK_DefNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (nm && sp_streq(nm, "subclasses")) own = 1;
+  }
+  if (!calls) return 0;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, al) {
+    const char *an = nt_str(nt, nt_ref(nt, al, "new_name"), "value");
+    if (!an || sp_streq(an, "subclasses")) own = 1;
+  }
+  /* (a spelled name counts where a definer that takes one is called) */
+  static const char *const definers[] = { "define_method", "define_singleton_method", "alias_method", "attr", "attr_reader",
+                                          "attr_writer", "attr_accessor", "instance_eval", "class_eval", "module_eval",
+                                          "class_exec", "module_exec", "instance_exec", "eval", NULL };
+  int definer = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    for (int k = 0; nm && definers[k] && !definer; k++) definer = sp_streq(nm, definers[k]);
+    if (definer) break;
+  }
+  NodeKind sk[] = { NK_SymbolNode, NK_StringNode, NK_InterpolatedSymbolNode };
+  for (int k = 0; k < 3 && !own && definer; k++) NT_FOREACH_KIND(nt, sk[k], id) {
+    const char *v = sk[k] == NK_SymbolNode ? nt_str(nt, id, "value") : sk[k] == NK_StringNode ? nt_str(nt, id, "content") : NULL;
+    if (sk[k] == NK_InterpolatedSymbolNode || (v && sp_streq(v, "subclasses"))) { own = 1; break; }
+  }
+  if (!own) return 1;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !sp_streq(nm, "subclasses")) continue;
+    int r = nt_ref(nt, id, "receiver");
+    int cls = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? const_node_class_index(c, r) : -1;
+    if (cls < 0 || !elab_cmethod_before_call(c, id, cls, "subclasses")) return 0;
+  }
+  return 1;
+}
+
 /* See call_plan.h. */
 int cplan_rt_site(const Compiler *c, int ci) {
   if (ci < 0) return c->has_rt_classes;

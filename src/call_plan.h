@@ -849,6 +849,9 @@ const BuiltinClassOp *cplan_builtin_class_row(Compiler *c, int id, const char *c
    (Compiler.rt_identity_per_eval). ci -1: does the
    program have any such class? */
 int cplan_rt_site(const Compiler *c, int ci);
+/* Do the presence flags of the program's classes hold the order they were made in, so Class#subclasses lists them
+   newest first (g_cgp.subclass_order)? */
+int cplan_subclass_order(Compiler *c);
 /* ...is ci or a class below it one (ClassInfo.rt_family)? */
 int cplan_rt_family(const Compiler *c, int ci);
 /* What a Class.new or Module.new evaluated more than once answers

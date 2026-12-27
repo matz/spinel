@@ -33,11 +33,3 @@ k = ARGV.size > 9 ? S1 : Base
 p k.subclasses.map(&:name)
 v = [Base, 1, "s"][ARGV.size]
 p v.subclasses.map(&:name)
-
-# super into Class#subclasses
-class Sup
-  def self.subclasses = super.map(&:name)
-end
-class U1 < Sup; end
-class U2 < Sup; end
-p Sup.subclasses

@@ -13189,7 +13189,7 @@ static int bam_build_kfn_body(Compiler *c, int id, const char *bsm, const BamPla
 /* The body of the wrapper of a class value's instance method list (`K.method(:instance_methods)`), answered by its
    argument written as a literal, which the list of a class held in a value is told by:
    `__bam_a ? __bam_r[0].instance_methods : __bam_r[0].instance_methods(false)` */
-static int bam_list_body(NodeTable *nt, const char *sym, int nfwd) {
+static int bam_list_body(NodeTable *nt, const char *sym, int nfwd, int kw) {
   int all = ast_call(nt, bam_recv_read(nt, 1), sym, -1);
   if (nfwd == 0) return ast_stmts(nt, &all, 1);
   int no = nt_new_node(nt, "FalseNode"), own = ast_call(nt, bam_recv_read(nt, 1), sym, ast_args(nt, &no, 1));
@@ -13216,8 +13216,13 @@ static int bam_list_body(NodeTable *nt, const char *sym, int nfwd) {
   nt_node_set_ref(nt, pv[1], "statements", ast_stmts(nt, &given, 1));
   pv[2] = nt_new_str_like(nt, -1, ", expected 0..1)");
   nt_node_set_arr(nt, parts, "parts", pv, 3);
-  int st[2] = { bam_if(nt, many, bam_raise(nt, "ArgumentError", parts), nt_new_node(nt, "NilNode")), bam_if(nt, orn, all, own) };
-  return ast_stmts(nt, st, 2);
+  int st[3] = { -1, bam_if(nt, many, bam_raise(nt, "ArgumentError", parts), nt_new_node(nt, "NilNode")), bam_if(nt, orn, all, own) };
+  if (!kw) return ast_stmts(nt, st + 1, 2);
+  /* (the list takes no keywords: those written are one more argument, a hash) */
+  int kh = ast_lvar_read(nt, "__bam_k");
+  st[0] = bam_if(nt, ast_call(nt, ast_lvar_read(nt, "__bam_k"), "empty?", -1), nt_new_node(nt, "NilNode"),
+                 ast_call(nt, ast_lvar_read(nt, "__bam_a"), "push", ast_args(nt, &kh, 1)));
+  return ast_stmts(nt, st, 3);
 }
 
 /* Synthesize the `__bam_<id>` wrapper `DefNode`, register and walk its scope,
@@ -13301,7 +13306,7 @@ static int bam_synth_wrapper(Compiler *c, int id, const char *bsm, const char *w
   int kbody = bam_build_kfn_body(c, id, bsm, p, cargs, call, &kfn_else, &kfn_arm);
   if (kbody >= 0) body = kbody;
   if (body < 0 && p->poly_self && !bsm && is_instance_method_list(sym) && bam_blockless_capture(c, sym))
-    body = bam_list_body(nt, sym, p->nfwd);
+    body = bam_list_body(nt, sym, p->nfwd, p->sites_kw);
   if (p->unreached) { int nl = nt_new_node(nt, "NilNode"); body = ast_stmts(nt, &nl, 1); }
   int bcall = body < 0 && !reader_id && !bam_blockless_capture(c, sym) ? nt_clone_subtree(nt, call) : -1;
   if (bcall >= 0) {

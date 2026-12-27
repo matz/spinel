@@ -18943,6 +18943,111 @@ static int native_covers(const NativeMethod *m, const NativeMethod *o) {
   return 1;
 }
 
+/* The bindings a call with a splat chooses from by its count of arguments: one per fixed count, and the :rest one */
+typedef struct {
+  NativeMethod *rest, *arm[16];
+  int counts[16], nc, mn, mx;
+} NativeSplat;
+/* Per fixed count, the binding its arm calls: the one of that count, or, among several, the one taking anything
+   (puts's [:any] beside its [:string]) or the one that covers every other. Answers 0 for several without one, a
+   static-type choice, and for a name native class cid has no binding of. */
+static int native_splat_bindings(Compiler *c, int cid, int kind, const char *name, NativeSplat *s) {
+  int many[16];
+  memset(s, 0, sizeof *s);
+  s->mn = s->mx = -1;
+  for (int i = 0; i < c->n_native_methods; i++) {
+    NativeMethod *m = &c->native_methods[i];
+    if (m->class_id != cid || m->kind != kind || !sp_streq(m->name, name)) continue;
+    if (s->mn < 0 || m->nargs < s->mn) s->mn = m->nargs;
+    if (m->nargs > s->mx) s->mx = m->nargs;
+    if (m->rest) { if (!s->rest) s->rest = m; continue; }
+    int j = 0;
+    while (j < s->nc && s->counts[j] != m->nargs) j++;
+    if (j == s->nc) {
+      if (s->nc == 16) return 0;
+      s->counts[j] = m->nargs; s->arm[j] = m; many[j] = 0; s->nc++;
+    }
+    else {
+      many[j] = 1;
+      if (native_all_any(m) && !native_all_any(s->arm[j])) s->arm[j] = m;
+    }
+  }
+  if (s->mn < 0) return 0;
+  for (int j = 0; j < s->nc; j++) {
+    if (!many[j] || native_all_any(s->arm[j])) continue;
+    NativeMethod *cover = NULL;
+    for (int i = 0; i < c->n_native_methods && !cover; i++) {
+      NativeMethod *m = &c->native_methods[i];
+      if (m->class_id != cid || m->kind != kind || m->rest || m->nargs != s->counts[j] || !sp_streq(m->name, name)) continue;
+      int all = 1;
+      for (int k = 0; k < c->n_native_methods && all; k++) {
+        NativeMethod *o = &c->native_methods[k];
+        if (o == m || o->class_id != cid || o->kind != kind || o->rest || o->nargs != s->counts[j] || !sp_streq(o->name, name)) continue;
+        all = native_covers(m, o);
+      }
+      if (all) cover = m;
+    }
+    if (!cover) return 0;
+    s->arm[j] = cover;
+  }
+  return 1;
+}
+/* The choice of a binding of native class cid by the length of the gathered arguments _t<ta>, on receiver _t<tv>,
+   the answer in _t<tr>: `self` answers an instance of class self_cls. Answers 0 where a binding cannot take a boxed
+   element, or answers what the result, unboxed, cannot hold. */
+static int emit_native_splat_switch(Compiler *c, const NativeSplat *s, int cid, int self_cls, int kind, const char *name,
+                                    int tv, int ta, int tr, TyKind ret, int so, int voidret, int boxed, Buf *sw) {
+  char given[32]; snprintf(given, sizeof given, "_t%d->len", ta);
+  /* (a class with CRuby's count for the name, the argument-count table's
+     row: a count outside it is that ArgumentError, though a binding takes
+     it -- gets's [:any, :any, :any] is its keyword form) */
+  int rlo, rhi; const char *rle, *rhe;
+  if (!kind && builtin_class_arity_spec(c->classes[cid].name, name, &rlo, &rhi, &rle, &rhe)) {
+    buf_printf(sw, " if (_t%d->len < %d || _t%d->len > %d) ", ta, rlo, ta, rhi);
+    emit_arity_raise(sw, given, rlo, rhi, NULL);
+    buf_puts(sw, ";");
+  }
+  buf_printf(sw, " switch (_t%d->len) {", ta);
+  for (int j = 0; j <= s->nc; j++) {
+    NativeMethod *m = j < s->nc ? s->arm[j] : s->rest;
+    if (j < s->nc) buf_printf(sw, " case %d: {", s->counts[j]);
+    else buf_puts(sw, " default: {");
+    if (!m) {
+      buf_puts(sw, " ");
+      emit_arity_raise(sw, given, s->mn, s->mx, NULL);
+      buf_puts(sw, "; break; }");
+      continue;
+    }
+    TyKind mret = kind || sp_streq(m->ret, "self") ? ty_object(self_cls) : native_spec_to_ty(m->ret);
+    if (!voidret && mret != TY_NIL && mret != ret && mret != TY_POLY && !boxed) return 0;
+    Buf cb;
+    if (!splat_binding_call(c, m, cid, kind, tv, ta, &cb)) return 0;
+    if (m->rest && m->nargs > 0) {
+      buf_printf(sw, " if (_t%d->len < %d) ", ta, m->nargs);
+      emit_arity_raise(sw, given, s->mn, -1, NULL);
+      buf_puts(sw, ";");
+    }
+    buf_puts(sw, " ");
+    emit_poly_native_arm_stmt(c, cb.p, mret, 0, ret, so, tr, voidret, sw);
+    buf_puts(sw, " break; }");
+    free(cb.p);
+  }
+  buf_puts(sw, " }");
+  return 1;
+}
+/* The same choice for class k's arm of a boxed receiver's dispatch, nk the native class whose bindings it takes.
+   With no Buf it only answers whether there is one, for the plan. */
+int emit_poly_native_splat_arm(Compiler *c, int k, int nk, const char *name, int tv, int ta, int tr, TyKind ret, int so,
+                               int voidret, Buf *b) {
+  NativeSplat ns;
+  Buf sw; memset(&sw, 0, sizeof sw);
+  int ok = native_splat_bindings(c, nk, 0, name, &ns) &&
+           emit_native_splat_switch(c, &ns, nk, k, 0, name, tv, ta, tr, ret, so, voidret, ret == TY_POLY, &sw);
+  if (ok && b) buf_puts(b, sw.p);
+  free(sw.p);
+  return ok;
+}
+
 /* A native method or constructor call with a splat argument (`s.print(*arr)`,
    `StringIO.new(*args)`): its count is known only at run time, so the
    arguments are gathered into one array and the binding is chosen by its
@@ -18980,92 +19085,16 @@ static int native_splat_call(Compiler *c, int id, int cid, const char *name, int
       if (!splat_operand_ok(c, so >= 0 ? so : argv[a])) unsupported(c, id, why);
     }
   }
-  /* per fixed count, the binding its arm calls: the one of that count, or,
-     among several, the one taking anything (puts's [:any] beside its
-     [:string]); several without one is a static-type choice */
-  NativeMethod *rest = NULL, *arm[16];
-  int counts[16], many[16], nc = 0, mn = -1, mx = -1;
-  for (int i = 0; i < c->n_native_methods; i++) {
-    NativeMethod *m = &c->native_methods[i];
-    if (m->class_id != cid || m->kind != kind || !sp_streq(m->name, name)) continue;
-    if (mn < 0 || m->nargs < mn) mn = m->nargs;
-    if (m->nargs > mx) mx = m->nargs;
-    if (m->rest) { if (!rest) rest = m; continue; }
-    int j = 0;
-    while (j < nc && counts[j] != m->nargs) j++;
-    if (j == nc) {
-      if (nc == 16) unsupported(c, id, why);
-      counts[nc] = m->nargs; arm[nc] = m; many[nc] = 0; nc++;
-    }
-    else {
-      many[j] = 1;
-      if (native_all_any(m) && !native_all_any(arm[j])) arm[j] = m;
-    }
-  }
-  if (mn < 0) unsupported(c, id, why);
-  /* several of one count: the one that covers every other, if any */
-  for (int j = 0; j < nc; j++) {
-    if (!many[j] || native_all_any(arm[j])) continue;
-    NativeMethod *cover = NULL;
-    for (int i = 0; i < c->n_native_methods && !cover; i++) {
-      NativeMethod *m = &c->native_methods[i];
-      if (m->class_id != cid || m->kind != kind || m->rest || m->nargs != counts[j] || !sp_streq(m->name, name)) continue;
-      int all = 1;
-      for (int k = 0; k < c->n_native_methods && all; k++) {
-        NativeMethod *o = &c->native_methods[k];
-        if (o == m || o->class_id != cid || o->kind != kind || o->rest || o->nargs != counts[j] || !sp_streq(o->name, name)) continue;
-        all = native_covers(m, o);
-      }
-      if (all) cover = m;
-    }
-    if (!cover) unsupported(c, id, why);
-    arm[j] = cover;
-  }
+  NativeSplat ns;
+  if (!native_splat_bindings(c, cid, kind, name, &ns)) unsupported(c, id, why);
   Repr rr = repr_of(c, id);
   TyKind ret = rr.as_ty;
   /* (a subclass's construction runs the in-place twins, which answer nothing) */
   int voidret = ty_is_nil_void_or_unknown(ret) || (kind && g_cg.fn.native_into);
   int tv = ++g_tmp, ta = ++g_tmp, tr = ++g_tmp;
   Buf sw; memset(&sw, 0, sizeof sw);
-  /* (a class with CRuby's count for the name, the argument-count table's
-     row: a count outside it is that ArgumentError, though a binding takes
-     it -- gets's [:any, :any, :any] is its keyword form) */
-  int rlo, rhi; const char *rle, *rhe;
-  if (!kind && builtin_class_arity_spec(c->classes[cid].name, name, &rlo, &rhi, &rle, &rhe)) {
-    char given[32]; snprintf(given, sizeof given, "_t%d->len", ta);
-    buf_printf(&sw, " if (_t%d->len < %d || _t%d->len > %d) ", ta, rlo, ta, rhi);
-    emit_arity_raise(&sw, given, rlo, rhi, NULL);
-    buf_puts(&sw, ";");
-  }
-  buf_printf(&sw, " switch (_t%d->len) {", ta);
-  for (int j = 0; j <= nc; j++) {
-    NativeMethod *m = j < nc ? arm[j] : rest;
-    if (j < nc) buf_printf(&sw, " case %d: {", counts[j]);
-    else buf_puts(&sw, " default: {");
-    if (!m) {
-      char given[32]; snprintf(given, sizeof given, "_t%d->len", ta);
-      buf_puts(&sw, " ");
-      emit_arity_raise(&sw, given, mn, mx, NULL);
-      buf_puts(&sw, "; break; }");
-      continue;
-    }
-    TyKind mret = kind || sp_streq(m->ret, "self") ? ty_object(cid) : native_spec_to_ty(m->ret);
-    if (!voidret && mret != TY_NIL && mret != ret && mret != TY_POLY && rr.kind != RK_BOXED)
-      unsupported(c, id, why);
-    Buf cb;
-    if (!splat_binding_call(c, m, cid, kind, tv, ta, &cb)) unsupported(c, id, why);
-    if (m->rest && m->nargs > 0) {
-      char given[32]; snprintf(given, sizeof given, "_t%d->len", ta);
-      buf_printf(&sw, " if (_t%d->len < %d) ", ta, m->nargs);
-      emit_arity_raise(&sw, given, mn, -1, NULL);
-      buf_puts(&sw, ";");
-    }
-    buf_puts(&sw, " ");
-    emit_poly_native_arm_stmt(c, cb.p, mret, 0, ret, 0, tr, voidret, &sw);
-    buf_puts(&sw, " break; }");
-    free(cb.p);
-  }
-  buf_puts(&sw, " }");
+  if (!emit_native_splat_switch(c, &ns, cid, cid, kind, name, tv, ta, tr, ret, 0, voidret, rr.kind == RK_BOXED, &sw))
+    unsupported(c, id, why);
   buf_puts(b, "({");
   if (recv_c)
     buf_printf(b, " sp_RbVal _t%d = {0}; _t%d.tag = SP_TAG_OBJ; _t%d.v.p = (void *)(%s);", tv, tv, tv, recv_c);

@@ -27536,7 +27536,11 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
     if (nk >= 0) {
       if (has_splat_arg && kwh < 0 && c->classes[k].instantiated) {
         const NativeMethod *rm = cplan_native_all_rest(c, nk, name);
-        if (!rm) continue;
+        if (!rm) {
+          if (emit_poly_native_splat_arm(c, k, nk, name, 0, 0, 0, ret, 0, is_setter_val, NULL))
+            cpoly_add(p, &cap, PA_NATIVE, k, -1, TY_UNKNOWN, PC_SAME);
+          continue;
+        }
         TyKind mret = sp_streq(rm->ret, "self") ? ty_object(k) : native_spec_to_ty(rm->ret);
         cpoly_add(p, &cap, PA_NATIVE, k, -1, mret, cpoly_native_conv(mret, ret, is_setter_val));
         continue;

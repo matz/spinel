@@ -17,3 +17,4 @@ module Net
   AF_INET6 = "a module's"
 end
 p Socket.const_get(:AF_INET6) == Socket::AF_INET6, Net::AF_INET6
+p defined?(Socket.const_get(:APP_NAME)), defined?((Socket.const_get(:APP_NAME))), defined?(Socket.const_get(:AF_INET))

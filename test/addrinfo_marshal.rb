@@ -65,3 +65,15 @@ p Addrinfo.udp(host, (host << ":db8:1:2:3:4:5:6"; 80)).ip_address
 a = Addrinfo.new(Socket.sockaddr_in(80, "127.0.0.1"), nil, Socket::SOCK_STREAM, Socket::IPPROTO_TCP)
 p a.marshal_dump, Marshal.load(Marshal.dump(a)).protocol == Socket::IPPROTO_TCP
 t { Marshal.load(fields(2, "PF_UNSPEC")).pfamily }
+# (a port's to_str runs once the host has been read)
+class GrowingPort
+  def initialize(host) = @host = host
+  def to_str
+    @host << ":7:8:9:a:b:c:d:e:f" * 20
+    "80"
+  end
+end
+host = +"2001:db8::1"
+p Addrinfo.tcp(host, GrowingPort.new(host)).ip_address, host.size
+host = +"2001:db8::1"
+p Addrinfo.udp(host, GrowingPort.new(host)).ip_address

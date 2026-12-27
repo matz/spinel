@@ -2964,6 +2964,10 @@ int desugar_socket_constants(Compiler *c) {
     if (!cname || !sp_streq(cname, "const_get") || recv < 0 || nt_kind(nt, recv) != NK_ConstantReadNode ||
         !nt_name_is(nt, recv, SYM_SOCKET))
       continue;
+    /* (`defined?` of it is of a method's call) */
+    int up = nt_parents(nt)[id];
+    while (up >= 0 && (nt_kind(nt, up) == NK_ParenthesesNode || nt_kind(nt, up) == NK_StatementsNode)) up = nt_parents(nt)[up];
+    if (up >= 0 && nt_kind(nt, up) == NK_DefinedNode) continue;
     int ac = 0, args = nt_ref(nt, id, "arguments");
     const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &ac) : NULL;
     const char *nm = ac == 1 ? vis_arg_name(nt, av[0]) : NULL;

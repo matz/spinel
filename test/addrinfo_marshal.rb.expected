@@ -82,3 +82,6 @@ ArgumentError: string contains null byte
 ["AF_INET", ["127.0.0.1", "80"], "PF_UNSPEC", "SOCK_STREAM", "IPPROTO_TCP", nil, nil]
 true
 0
+"2001:db8::1"
+371
+"2001:db8::1"

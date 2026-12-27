@@ -4586,8 +4586,11 @@ sp_int sp_sock_port_arg(sp_RbVal v) { return sp_sock_port_arg_st(v, 0); }
    service's name, which #inspect shows after the host as CRuby's does */
 sp_Addrinfo *sp_addrinfo_resolve_port(const char *host, sp_RbVal port, sp_int stype) {SP_GC_ROOT_STR(host);SP_GC_ROOT_RBVAL(port);
   extern const char *sp_poly_arg_str_chk_slow(sp_RbVal v);
-  if (port.tag != SP_TAG_INT && port.tag != SP_TAG_NIL && !sp_rbval_is_string(port))
+  if (port.tag != SP_TAG_INT && port.tag != SP_TAG_NIL && !sp_rbval_is_string(port)) {
+    /* (the program's to_str may change the host's String: its bytes are those of before, as CRuby copies them first) */
+    host = sp_str_from_bytes(host, (size_t)sp_str_byte_len(host));
     port = sp_box_str_new(sp_poly_arg_str_chk_slow(port));
+  }
   sp_Addrinfo *a = sp_addrinfo_resolve(host, sp_sock_port_arg_st(port, stype), stype);
   const char *s = sp_rbval_is_string(port) ? sp_rbval_string_bytes(port) : "";
   if (s[strspn(s, "0123456789")]) {

@@ -1888,7 +1888,8 @@ int elab_accessor_node(Compiler *c, int cls, const char *name);
    of a module it does not know, a computed method name, a method of the
    program its body calls) run on cls before p? */
 int elab_opaque_before(Compiler *c, int cls, LoadPoint p);
-int elab_opaque_before_bar_state(Compiler *c, int cls, LoadPoint p, int *writes);   /* ...leaving out the state-only macro calls the walk ran (ct_state_note); with writes, code that only writes variables too (*writes says it met some) */
+int elab_opaque_before_bar_state(Compiler *c, int cls, LoadPoint p, const char *name, int *writes);   /* ...leaving out the state-only macro calls the walk ran (ct_state_note); with writes, code that only writes variables too (*writes 1), and a call that cannot make a method of `name` (*writes 2) */
+int elab_name_stays(Compiler *c, const char *name);   /* is the one method of the name a def at the top of the load, and the name spelled in no Symbol or String? */
 int nil_fact_node(const Compiler *c, int node);
 int nil_fact_ivar(const Compiler *c, int cid, const char *ivn);
 /* where a nil comes from: a node's (nil_fact_why), a slot's flag itself.

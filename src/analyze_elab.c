@@ -34121,11 +34121,57 @@ int elab_opaque_before(Compiler *c, int cls, LoadPoint p) {
   return lr_last_before(c, lr_hist(c->lrec, LR_KEY_OPAQUE, lr_const_owner(cls), "", 0), NULL, p, p.region < 0, 0, NULL);
 }
 
+/* Does the program make an instance method `name` (load or require)? */
+static int lr_own_loader(Compiler *c, const char *name) {
+  const LoadRecord *r = c->lrec;
+  const int *par = comp_parent_map(c);
+  int nd = 0, on_class = 0;
+  const LrSite *d = lr_name_range(r->defs, r->ndefs, sizeof *r->defs, name, &nd);
+  for (int i = 0; i < nd; i++) {
+    int up = nt_ref(c->nt, d[i].node, "receiver") >= 0 ? -1 : par[d[i].node];
+    while (up >= 0 && !nt_is_class_or_mod_kind(nt_kind(c->nt, up)) && nt_kind(c->nt, up) != NK_SingletonClassNode) up = par[up];
+    on_class += nt_ref(c->nt, d[i].node, "receiver") >= 0 || (up >= 0 && nt_kind(c->nt, up) == NK_SingletonClassNode);
+  }
+  return lr_name_count(r, name) > on_class;
+}
+/* Is there one method `name` in the program, which a def at the top of the load makes (a statement of a file or of a
+   class or module body, in no method, block or loop), and does no Symbol and no String's text spell the name? No code
+   a call runs then defines, aliases, undefines or removes one, or mixes another in: only a name put together as the
+   program runs could, which a macro's run takes as it takes a class-body statement's (elab_stmt_may_redefine).
+   Not in a program with an instance method load or require of its own, whose call on self may be Kernel's in a
+   subclass, nor in one that reads Kernel as a value (`Store = Kernel`): a load may be its under another name. */
+int elab_name_stays(Compiler *c, const char *name) {
+  const LoadRecord *r = c->lrec;
+  const NodeTable *nt = c->nt;
+  int nd = 0;
+  static const char *const loaders[] = { "load", "require", "require_relative" };
+  for (int i = 0; i < 3; i++) if (lr_own_loader(c, loaders[i])) return 0;
+  const int *par = comp_parent_map(c);
+  NT_FOREACH_KIND(nt, NK_ConstantReadNode, id) {
+    int u = sp_streq(nt_str(nt, id, "name"), "Kernel") ? par[id] : -1;
+    if (u >= 0 && nt_kind(nt, u) != NK_ModuleNode && !(nt_kind(nt, u) == NK_CallNode && nt_ref(nt, u, "receiver") == id)) return 0;
+  }
+  const LrSite *d = lr_name_range(r->defs, r->ndefs, sizeof *r->defs, name, &nd);
+  if (nd != 1 || lr_name_count(r, name) != 1) return 0;
+  for (int up = par[d->node]; up >= 0; up = par[up]) {
+    NodeKind k = nt_kind(nt, up);
+    if (k == NK_ProgramNode) break;
+    if (k != NK_StatementsNode && k != NK_ClassNode && k != NK_ModuleNode) return 0;
+  }
+  NT_FOREACH_KIND(nt, NK_SymbolNode, id) if (sp_streq(nt_str(nt, id, "value"), name)) return 0;
+  NT_FOREACH_KIND(nt, NK_StringNode, id) {
+    /* (a path that has the name in it, `require "kit/reg"`, is no text that defines it) */
+    const char *s = nt_str(nt, id, "content");
+    if (s && strstr(s, name) && (sp_streq(s, name) || s[strspn(s, "/.-_0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")])) return 0;
+  }
+  return 1;
+}
 /* ...leaving out a class-body macro call the walk ran and left as written,
    whose run wrote the class's instance variables alone (ct_state_note marks
    it ct_state_only): the record keeps it as code it does not follow, and
-   the macro form follows that state itself */
-int elab_opaque_before_bar_state(Compiler *c, int cls, LoadPoint p, int *writes) {
+   the macro form follows that state itself. With writes, a call that may define, but not a method of `name`, the
+   macro called next (elab_name_stays), is left out as well: what it may have written is not known */
+int elab_opaque_before_bar_state(Compiler *c, int cls, LoadPoint p, const char *name, int *writes) {
   int o = elab_opaque_before(c, cls, p);
   const LrHist *h = o != ELAB_NO ? lr_hist(c->lrec, LR_KEY_OPAQUE, lr_const_owner(cls), "", 0) : NULL;
   if (writes) *writes = 0;
@@ -34135,7 +34181,9 @@ int elab_opaque_before_bar_state(Compiler *c, int cls, LoadPoint p, int *writes)
        class variables and no more (LR_OPAQUE_WRITES): the run then takes
        none of self's instance variables for known (*writes), so what it
        wrote is never read stale */
-    if (writes && h->v[i].vis == LR_OPAQUE_WRITES) { *writes = 1; continue; }
+    if (writes && h->v[i].vis == LR_OPAQUE_WRITES) { *writes |= 1; continue; }
+    if (writes && h->v[i].node >= 0 && nt_kind(c->nt, h->v[i].node) == NK_CallNode && !is_load_effect_call(nt_str(c->nt, h->v[i].node, "name")) &&
+        elab_name_stays(c, name)) { *writes = 2; continue; }
     return o;
   }
   return h ? ELAB_NO : o;

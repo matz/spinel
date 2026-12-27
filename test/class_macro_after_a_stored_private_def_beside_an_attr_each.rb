@@ -1,9 +1,7 @@
-# A class-body macro is not run where a stored block that defines a method
-# may run before it: `R#r` splats an Enumerator, whose block has a
-# `private def`. The asks of N.mk, whose own `private def` is a body the
-# compiler follows, answer for less than that one needs, and what they
-# found may not be kept for it (an attr_reader named `each` reaches the
-# stored code from them).
+# A class-body macro runs past a call that may run a stored block with a
+# `private def` in it (`R#r` splats an Enumerator): the block defines
+# nothing of the macro's name. An attr_reader named `each` reaches the
+# stored code from N.mk's calls too.
 X = []
 E = []
 module Macros

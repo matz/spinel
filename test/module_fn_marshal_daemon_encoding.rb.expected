@@ -1,0 +1,7 @@
+marshal=true,42,obj,io
+enc=true,true,true
+daemon=argerr,a,b,c
+warn=true
+sqrt=9,1000000000000000
+log2=10,100
+gc_ok=true

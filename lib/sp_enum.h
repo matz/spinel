@@ -201,6 +201,17 @@ sp_Enumerator *sp_enum_reenum_base(sp_Enumerator *e);
 sp_Enumerator *sp_enum_collector_src(sp_Enumerator *e);
 int sp_enum_walk_stopped(sp_Enumerator *walk, int pulling, const char *cls, const char *msg, void *obj);
 
+/* Is a signal recorded, or (with threads) a safe point asked, as a raise aimed at main does: a pull looks (sp_enum_pull_signal) */
+extern volatile int sp_sig_pending_flag;   /* (lib/sp_alloc.c) */
+extern volatile int sp_safepoint_flag;     /* (lib/sp_sched.c) */
+static inline int sp_enum_poll_due(void) {
+#ifdef SP_THREADS
+  if (SP_ATOMIC_LOAD(&sp_safepoint_flag, __ATOMIC_RELAXED)) return 1;
+#endif
+  return SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_RELAXED);
+}
+void sp_enum_pull_signal(sp_Enumerator *source, sp_Fiber **fiber, sp_RbVal feed);
+
 /* Advance an independent run through a generator or a snapshot. The caller
    roots the source and its fiber slot. A return step carries the generator's
    final value in out. Keep the snapshot step inline for generated loops. */
@@ -213,6 +224,8 @@ static inline sp_EnumRunStep sp_enum_run_pull(sp_Enumerator *source, sp_Fiber **
   if (*cursor >= items->len) {
     if (!source->endless || !items->len) return SP_ENUM_RUN_DONE;
     *cursor = 0;
+    /* (a round of a cycle: the safe point sp_enum_run_resume is) */
+    if (SP_UNLIKELY(sp_enum_poll_due())) sp_enum_pull_signal(source, fiber, feed);
   }
   *out = items->data[(*cursor)++];
   return SP_ENUM_RUN_YIELD;

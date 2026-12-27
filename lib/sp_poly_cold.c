@@ -7857,6 +7857,7 @@ SP_EQ_WALK sp_EnumRunStep sp_adjacent_run_pull_by(sp_EnumDirect *direct, sp_RbVa
   /* (the step allocates after it closes a run: the closed run is rooted here) */
   sp_RbVal closed = sp_box_nil(); SP_GC_ROOT_RBVAL(closed);
   while (!run->done && run->index < sp_poly_arr_len_ex(run->source)) {
+    if (SP_UNLIKELY(sp_enum_poll_due())) sp_enum_pull_signal(NULL, NULL, sp_box_nil());   /* (a run may never close) */
     sp_RbVal item = sp_poly_each_elem(run->source, run->index++);
     if (open ? sp_chunk_run_step_open(run, item, &closed) : sp_adjacent_run_step(run, item, &closed)) { *out = closed; return SP_ENUM_RUN_YIELD; }
   }
@@ -13881,6 +13882,54 @@ sp_bool sp_range_cover_poly(sp_Range *r, sp_RbVal x) {
   return 0;
 }
 
+/* A pull is a safe point: a walk that collects (a to_a, a count, a map over
+   each_slice) may be a loop of the runtime's own with no other, and never
+   end. The generator's code may raise at any pull, so every caller is ready
+   for the raise. The raise leaves the walk, which is closed ahead of it as at
+   a break: the generator's ensure runs. An Enumerator's own fiber (#next)
+   stays, for the next #next. */
+void sp_sig_run_pending(void);
+/* With threads, a signal's raise is aimed at main as a #raise is, by a thread that may wait for a collection first.
+   Those two are taken here, not the safe point itself: its switch to another thread would leave Fluxpinel's walker
+   lock held (fluxpinel/tools/park_audit.rb). */
+static int sp_enum_raise_due(void) {
+#ifdef SP_THREADS
+  sp_Fiber *home = sp_thread_inject_home();
+  return (sp_fiber_current && sp_fiber_inject_pending(sp_fiber_current)) || (home && sp_fiber_inject_pending(home));
+#else
+  return 0;
+#endif
+}
+static void sp_enum_poll_run(void) {
+#ifdef SP_THREADS
+  sp_fiber_fire_inject_at_check();
+#endif
+  if (SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_ACQUIRE)) sp_sig_run_pending();
+}
+void sp_enum_pull_signal(sp_Enumerator *source, sp_Fiber **fiber, sp_RbVal feed) {
+  SP_GC_ROOT(source); SP_GC_ROOT_RBVAL(feed);
+  sp_gc_join_collection();
+  if (!SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_RELAXED) && !sp_enum_raise_due()) return;
+  if (!fiber || fiber == &source->fib) { sp_enum_poll_run(); return; }
+  const char *ecls = NULL, *emsg = NULL; void *eobj = NULL; int excf = 0;
+  SP_GC_ROOT_STR(emsg); SP_GC_ROOT(eobj);
+  sp_exc_check_depth();
+  sp_exc_rootmark[sp_exc_top] = sp_gc_nroots; sp_rescue_mark[sp_exc_top] = sp_rescue_sp;
+  sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++;
+  if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+    sp_enum_poll_run();
+    sp_exc_top--;
+    return;
+  }
+  sp_exc_top--;
+  sp_gc_nroots = sp_exc_rootmark[sp_exc_top]; sp_rescue_sp = sp_rescue_mark[sp_exc_top];
+  if (sp_unwind_kind == SP_UNWIND_NONE) {
+    excf = 1; emsg = sp_exc_msg[sp_exc_top]; ecls = sp_exc_cls[sp_exc_top]; eobj = sp_exc_obj[sp_exc_top];
+  }
+  sp_enum_run_close(source, *fiber);
+  if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
+  if (excf) { sp_pending_exc_obj = eobj; sp_raise_cls(ecls, emsg); }
+}
 /* The compare of a generator's search, where a == of the program's may raise: the run is closed ahead of the raise */
 static SP_NOINLINE sp_bool sp_enum_run_eq(sp_Enumerator *e, sp_Fiber *f, sp_RbVal v, sp_RbVal x, int open) {
   SP_GC_ROOT(e); SP_GC_ROOT(f); SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(x);

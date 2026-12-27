@@ -882,6 +882,8 @@ static const char *lazy_pipe_emit_loop_head(LazyPipeCtx *P) {
     else
       buf_printf(g_pre, "for (sp_int _t%d = %s; _t%d <= _t%d - _t%d.excl%s; _t%d++) {\n",
                  P->tloop, lo_b.p ? lo_b.p : "0", P->tloop, P->thi, P->trange, limit, P->tloop);
+    /* a loop that may not end takes the polls `loop` takes */
+    if (P->endless) emit_loop_polls(c, -1, g_pre, g_indent + 1, 1, g_loop_poll.poll_nest + 1, 0);
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "sp_RbVal _t%d = sp_box_int(_t%d);", P->tv, P->tloop);
     for (int oi = 0; oi < P->nops; oi++) {

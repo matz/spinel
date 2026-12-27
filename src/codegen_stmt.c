@@ -15516,6 +15516,162 @@ static void emit_rescue_match(Compiler *c, int operand, int splat, int rc, Buf *
   buf_printf(b, "); sp_exc_match_end(_caught, _rcls_%d, _rmsg_%d); sp_rescue_sp--; _matched; })", rc, rc);
 }
 
+/* The entries of a sp_exc_rescue list (lib/sp_exc_ctx.h) that rescue operand
+   op, a class's or module's name, stands for, spelled as they stand in a C
+   string literal. */
+static void rescue_operand_names(Compiler *c, int op, Buf *names) {
+  const NodeTable *nt = c->nt;
+  NodeKind en_k = nt_kind(nt, op);
+  const char *ename = key_name(c, op);
+  /* a class alias matches as the class it names */
+  int rci = const_node_match_class_or_named(c, op);
+  if (ename && rci < 0 && holder_const(c, -1, ename, NULL)) {
+    const char *an = const_node_match_class_name(c, op);
+    if (an) ename = an;
+  }
+  /* A builtin namespaced exception (e.g. StringScanner::Error) is raised
+     under its qualified name. Map the path to that form only when it
+     names a known builtin exception and no class of the program with
+     another name (App::IO::WaitReadable), so user classes like M::Err
+     keep matching on their leaf name. */
+  char enbuf[128];
+  if (en_k == NK_ConstantPathNode) {
+    int par = nt_ref(nt, op, "parent");
+    /* (`IO::WaitReadable` or `::IO::WaitReadable`) */
+    const char *pnm = (par >= 0 &&
+                       (nt_kind(nt, par) == NK_ConstantReadNode ||
+                        (nt_kind(nt, par) == NK_ConstantPathNode && nt_ref(nt, par, "parent") < 0)))
+                      ? nt_str(nt, par, "name") : NULL;
+    if (pnm && ename) {
+      snprintf(enbuf, sizeof enbuf, "%s::%s", pnm, ename);
+      const char *rrn = rci >= 0 ? class_ruby_name(c, rci) : NULL;
+      if (is_exc_name(enbuf) && (!rrn || sp_streq(rrn, enbuf))) ename = enbuf;
+      /* (a module of the program that includes Errno or Math: the
+         runtime's class it reaches, Errno::ENOENT for MyErrno::ENOENT) */
+      else {
+        int pk = rci < 0 ? const_node_class_index(c, par) : -1;
+        if (pk >= 0 && !c->classes[pk].is_builtin_const && !holder_const(c, -1, ename, NULL) &&
+            class_reaches_runtime_exc_named(c, pk, ename, enbuf, sizeof enbuf))
+          ename = enbuf;
+      }
+    }
+  }
+  /* A user exception class is raised under its QUALIFIED Ruby name
+     (self->cls_name = "App::Error" -- the exception-subclass constructor
+     emission uses class_ruby_name). Canonicalize the rescue target
+     through the (leaf-keyed) class table so both a namespaced arm
+     (`rescue App::Error`, whose AST name is the leaf) and a
+     leaf-referenced arm inside the module match the raised name. Resolve
+     the index BEFORE swapping in the qualified name. */
+  int uci = (rci >= 0 && !class_is_builtin_reopen(c, rci)) ? rci : -1;
+  if (uci >= 0) {
+    const char *qn = class_ruby_name(c, uci);
+    if (qn) ename = qn;
+  }
+  else if (class_is_exc_reopen(c, rci)) ename = c->classes[rci].name;   /* (`X = KeyError; rescue X`) */
+  if (rescue_is_root_name(c, rci, ename) && !rescue_program_defines_eqq(c)) {
+    buf_puts(names, "*\\0");
+    return;
+  }
+  /* use hierarchy-aware check for exception classes */
+  int is_exc_cls = (ename && is_exc_name(ename)) ||
+                   (uci >= 0 && class_is_exc_subclass(c, uci));
+  /* A namespaced rescue target with NO user class behind it (a package's
+     C-raised exception like JSON::ParserError) also matches the raised
+     name in its `Parent::Leaf` form: the raiser uses the qualified
+     string (so e.class displays like CRuby), while this arm's AST leaf
+     alone would only ever match the bare name. */
+  char qbuf[160]; qbuf[0] = 0;
+  if (en_k == NK_ConstantPathNode && uci < 0 && ename && !is_exc_name(ename)) {
+    /* Rebuild the qualified name by walking the parent chain: a plain
+       `JSON::ParserError` has a ConstantReadNode parent; a root-anchored
+       `::JSON::ParserError` nests a parent-less ConstantPathNode (the
+       leading `::`), which must resolve to the same qualified string. */
+    char segs[8][64]; int nseg = 0;
+    int qpar = nt_ref(nt, op, "parent");
+    int ok = 1;
+    while (qpar >= 0 && nseg < 8) {
+      const char *pty = nt_type(nt, qpar);
+      NodeKind pk = nt_kind(nt, qpar);
+      const char *pn = nt_str(nt, qpar, "name");
+      if (!pty || !pn) { ok = 0; break; }
+      if (pk == NK_ConstantReadNode) {
+        snprintf(segs[nseg++], sizeof segs[0], "%s", pn);
+        break;
+      }
+      if (pk == NK_ConstantPathNode) {
+        snprintf(segs[nseg++], sizeof segs[0], "%s", pn);
+        qpar = nt_ref(nt, qpar, "parent");   /* -1 = root anchor: done */
+        continue;
+      }
+      ok = 0; break;
+    }
+    if (ok && nseg > 0) {
+      size_t o = 0;
+      for (int si = nseg - 1; si >= 0; si--) {
+        int w = snprintf(qbuf + o, sizeof qbuf - o, "%s::", segs[si]);
+        if (w < 0 || (size_t)w >= sizeof qbuf - o) { qbuf[0] = 0; break; }
+        o += (size_t)w;
+      }
+      if (qbuf[0]) snprintf(qbuf + o, sizeof qbuf - o, "%s", ename);
+    }
+  }
+  if (is_exc_cls || (!qbuf[0] && uci < 0 &&
+                     (is_comparable_module_name(ename) || is_enumerable_module_name(ename))))
+    buf_printf(names, "%s\\0", ename);
+  else if (qbuf[0])
+    buf_printf(names, "=%s\\0=%s\\0", ename, qbuf);
+  else {
+    /* `rescue M` where M is an included module: an exception matches when
+       its class (or an ancestor) includes M, so expand to the exception
+       classes carrying the module. A module nobody includes keeps the
+       plain name compare (which, like CRuby, never matches a class). */
+    /* (ename is the constant's name here; GCC cannot tell once the
+       qualified-name map above may keep a buffer of its own) */
+    buf_printf(names, "=%s\\0", ename ? ename : "");
+    if (uci >= 0) {
+      /* (a module a mixin with an ancestry cell may bring: the run's answer alone, below, as is_a? asks it) */
+      int guarded = module_has_guarded_mixin(c, uci);
+      for (int k = 0; !guarded && k < c->nclasses; k++) {
+        if (!class_is_exc_subclass(c, k)) continue;
+        /* directly or through a module it includes
+           (`module Deep; include M; end`), as is_a? reads it */
+        if (!class_isa_user(c, k, uci)) continue;
+        const char *kq = class_ruby_name(c, k);
+        buf_printf(names, "%s\\0", kq ? kq : c->classes[k].name);
+      }
+      if (guarded) {
+        const char *mq = class_ruby_name(c, uci);
+        buf_printf(names, "%s\\0", mq ? mq : c->classes[uci].name);
+      }
+    }
+  }
+}
+/* Does reading class name op run anything (a presence test, the call at the
+   root of its path) ahead of the match? As emit_const_read_prefix writes it. */
+static int rescue_operand_has_effect(Compiler *c, int op) {
+  for (int p = op; p >= 0; p = nt_ref(c->nt, p, "parent")) {
+    NodeKind k = nt_kind(c->nt, p);
+    if (k == NK_CallNode) return 1;
+    if (!nt_kind_is_constant(k) || view_const_read_done(c, p)) return 0;
+    if (!an_const_effect_runs_nothing(an_const_read_effect(c, p))) return 1;
+    if (k != NK_ConstantPathNode) return 0;
+  }
+  return 0;
+}
+/* The whole list of a clause every operand of which is such a name and reads
+   without an effect; 0 for any other clause, which tests its operands in
+   order (emit_rescue). */
+static int rescue_clause_names(Compiler *c, const int *exc, int nexc, Buf *names) {
+  for (int i = 0; i < nexc; i++) {
+    if (nt_kind(c->nt, exc[i]) == NK_SplatNode || !rescue_operand_is_class_name(c, exc[i]) ||
+        rescue_operand_undefined(c, exc[i]) >= 0 || rescue_operand_has_effect(c, exc[i]))
+      return 0;
+    rescue_operand_names(c, exc[i], names);
+  }
+  return 1;
+}
+
 /* Emit one rescue clause (and its `subsequent` chain) inside the handler
    branch. Frame counter `fr` makes the saved cls/msg vars unique. */
 static void emit_rescue(Compiler *c, int id, Buf *b, int indent, int fr, const char *resultvar,
@@ -15528,20 +15684,6 @@ static void emit_rescue(Compiler *c, int id, Buf *b, int indent, int fr, const c
   int sub = nt_ref(nt, id, "subsequent");
 
   int rc = ++g_tmp;
-  emit_indent(b, indent);
-  buf_printf(b, "const char *_rcls_%d = (const char *)sp_last_exc_cls; (void)_rcls_%d;\n", rc, rc);
-  emit_indent(b, indent);
-  buf_printf(b, "const char *_rmsg_%d = sp_exc_msg[sp_exc_top]; (void)_rmsg_%d;\n", rc, rc);
-  /* the first operand raises as the clause is reached: its body and the
-     clauses after it never run */
-  int missing = nexc > 0 ? rescue_operand_undefined(c, exc[0]) : -1;
-  if (missing >= 0) {
-    emit_indent(b, indent);
-    emit_rescue_undefined(c, missing, rc, b);
-    buf_puts(b, ";\n");
-    return;
-  }
-
   /* A retry in the class expression already belongs to this clause,
      before the matching exception has been pushed. */
   CgRestart saved_retry = g_cg.fn.retry;
@@ -15564,14 +15706,36 @@ static void emit_rescue(Compiler *c, int id, Buf *b, int indent, int fr, const c
     if (!rescue_operand_is_class_name(c, exc[i]) || rescue_operand_undefined(c, exc[i]) >= 0) break;
   }
 
-  if (!catchall) {
+  /* The clause's names in one list, which the runtime matches, or NULL for a
+     bare rescue. Else the operands are tested here, one after the other. */
+  Buf names = {0};
+  int listed = 1;
+  if (catchall) buf_puts(&names, "\"*\\0\"");
+  else if (bare) buf_puts(&names, "NULL");
+  else {
+    buf_puts(&names, "\"");
+    listed = rescue_clause_names(c, exc, nexc, &names);
+    buf_puts(&names, "\"");
+  }
+  int last = catchall || (listed && sub < 0);   /* what it does not take, it passes on */
+  if (!listed) {
+    emit_indent(b, indent);
+    buf_printf(b, "const char *_rcls_%d = (const char *)sp_last_exc_cls; (void)_rcls_%d;\n", rc, rc);
+    emit_indent(b, indent);
+    buf_printf(b, "const char *_rmsg_%d = sp_exc_msg[sp_exc_top]; (void)_rmsg_%d;\n", rc, rc);
+    /* the first operand raises as the clause is reached: its body and the
+       clauses after it never run */
+    int missing = rescue_operand_undefined(c, exc[0]);
+    if (missing >= 0) {
+      emit_indent(b, indent);
+      emit_rescue_undefined(c, missing, rc, b);
+      buf_puts(b, ";\n");
+      free(names.p);
+      g_cg.fn.retry = saved_retry;
+      return;
+    }
     emit_indent(b, indent);
     buf_puts(b, "if (");
-    if (bare) {
-    /* bare rescue: match StandardError and its subclasses only */
-    buf_printf(b, "sp_exc_is_standard_error(_rcls_%d)", rc);
-    }
-    else {
     int first = 1;
     for (int i = 0; i < nexc; i++) {
       NodeKind en_k = nt_kind(nt, exc[i]);
@@ -15607,149 +15771,19 @@ static void emit_rescue(Compiler *c, int id, Buf *b, int indent, int fr, const c
       if (!first) buf_puts(b, " || ");
       int effect = emit_const_read_prefix(c, exc[i], b);
       first = 0;
-      const char *ename = key_name(c, exc[i]);
-      /* a class alias matches as the class it names */
-      int rci = const_node_match_class_or_named(c, exc[i]);
-      if (ename && rci < 0 && holder_const(c, -1, ename, NULL)) {
-        const char *an = const_node_match_class_name(c, exc[i]);
-        if (an) ename = an;
-      }
-      /* A builtin namespaced exception (e.g. StringScanner::Error) is raised
-         under its qualified name. Map the path to that form only when it
-         names a known builtin exception and no class of the program with
-         another name (App::IO::WaitReadable), so user classes like M::Err
-         keep matching on their leaf name. */
-      char enbuf[128];
-      if (en_k == NK_ConstantPathNode) {
-        int par = nt_ref(nt, exc[i], "parent");
-        /* (`IO::WaitReadable` or `::IO::WaitReadable`) */
-        const char *pnm = (par >= 0 &&
-                           (nt_kind(nt, par) == NK_ConstantReadNode ||
-                            (nt_kind(nt, par) == NK_ConstantPathNode && nt_ref(nt, par, "parent") < 0)))
-                          ? nt_str(nt, par, "name") : NULL;
-        if (pnm && ename) {
-          snprintf(enbuf, sizeof enbuf, "%s::%s", pnm, ename);
-          const char *rrn = rci >= 0 ? class_ruby_name(c, rci) : NULL;
-          if (is_exc_name(enbuf) && (!rrn || sp_streq(rrn, enbuf))) ename = enbuf;
-          /* (a module of the program that includes Errno or Math: the
-             runtime's class it reaches, Errno::ENOENT for MyErrno::ENOENT) */
-          else {
-            int pk = rci < 0 ? const_node_class_index(c, par) : -1;
-            if (pk >= 0 && !c->classes[pk].is_builtin_const && !holder_const(c, -1, ename, NULL) &&
-                class_reaches_runtime_exc_named(c, pk, ename, enbuf, sizeof enbuf))
-              ename = enbuf;
-          }
-        }
-      }
-      /* A user exception class is raised under its QUALIFIED Ruby name
-         (self->cls_name = "App::Error" -- the exception-subclass constructor
-         emission uses class_ruby_name). Canonicalize the rescue target
-         through the (leaf-keyed) class table so both a namespaced arm
-         (`rescue App::Error`, whose AST name is the leaf) and a
-         leaf-referenced arm inside the module match the raised name. Resolve
-         the index BEFORE swapping in the qualified name. */
-      int uci = (rci >= 0 && !class_is_builtin_reopen(c, rci)) ? rci : -1;
-      if (uci >= 0) {
-        const char *qn = class_ruby_name(c, uci);
-        if (qn) ename = qn;
-      }
-      else if (class_is_exc_reopen(c, rci)) ename = c->classes[rci].name;   /* (`X = KeyError; rescue X`) */
-      if (rescue_is_root_name(c, rci, ename) && !rescue_program_defines_eqq(c)) {
-        buf_puts(b, "1");
-        if (effect) buf_puts(b, ")");
-        continue;
-      }
-      /* use hierarchy-aware check for exception classes */
-      int is_exc_cls = (ename && is_exc_name(ename)) ||
-                       (uci >= 0 && class_is_exc_subclass(c, uci));
-      /* A namespaced rescue target with NO user class behind it (a package's
-         C-raised exception like JSON::ParserError) also matches the raised
-         name in its `Parent::Leaf` form: the raiser uses the qualified
-         string (so e.class displays like CRuby), while this arm's AST leaf
-         alone would only ever match the bare name. */
-      char qbuf[160]; qbuf[0] = 0;
-      if (en_k == NK_ConstantPathNode && uci < 0 && ename && !is_exc_name(ename)) {
-        /* Rebuild the qualified name by walking the parent chain: a plain
-           `JSON::ParserError` has a ConstantReadNode parent; a root-anchored
-           `::JSON::ParserError` nests a parent-less ConstantPathNode (the
-           leading `::`), which must resolve to the same qualified string. */
-        char segs[8][64]; int nseg = 0;
-        int qpar = nt_ref(nt, exc[i], "parent");
-        int ok = 1;
-        while (qpar >= 0 && nseg < 8) {
-          const char *pty = nt_type(nt, qpar);
-          NodeKind pk = nt_kind(nt, qpar);
-          const char *pn = nt_str(nt, qpar, "name");
-          if (!pty || !pn) { ok = 0; break; }
-          if (pk == NK_ConstantReadNode) {
-            snprintf(segs[nseg++], sizeof segs[0], "%s", pn);
-            break;
-          }
-          if (pk == NK_ConstantPathNode) {
-            snprintf(segs[nseg++], sizeof segs[0], "%s", pn);
-            qpar = nt_ref(nt, qpar, "parent");   /* -1 = root anchor: done */
-            continue;
-          }
-          ok = 0; break;
-        }
-        if (ok && nseg > 0) {
-          size_t o = 0;
-          for (int si = nseg - 1; si >= 0; si--) {
-            int w = snprintf(qbuf + o, sizeof qbuf - o, "%s::", segs[si]);
-            if (w < 0 || (size_t)w >= sizeof qbuf - o) { qbuf[0] = 0; break; }
-            o += (size_t)w;
-          }
-          if (qbuf[0]) snprintf(qbuf + o, sizeof qbuf - o, "%s", ename);
-        }
-      }
-      /* strcmp rather than sp_str_eq for the name compares: sp_str_eq confirms
-         a strcmp hit by comparing byte lengths, and taking the length of a bare
-         C literal reads its s[-1] marker -- out of bounds, and whatever byte
-         precedes it in rodata. Land on a marker value there and it reads the
-         bytes BEFORE the literal as an sp_str_hdr and answers false for two
-         equal names, with the rodata layout (so the optimizer) deciding. A
-         class or module name carries no NUL, and _rcls_N is never NULL, so
-         strcmp is the right comparison here anyway. */
-      if (is_exc_cls || (!qbuf[0] && uci < 0 &&
-                         (is_comparable_module_name(ename) || is_enumerable_module_name(ename))))
-        buf_printf(b, "sp_exc_cls_matches(_rcls_%d, \"%s\")", rc, ename);
-      else if (qbuf[0])
-        buf_printf(b, "(strcmp(_rcls_%d, \"%s\") == 0 || strcmp(_rcls_%d, \"%s\") == 0)",
-                   rc, ename, rc, qbuf);
-      else {
-        /* `rescue M` where M is an included module: an exception matches when
-           its class (or an ancestor) includes M, so expand to the exception
-           classes carrying the module. A module nobody includes keeps the
-           plain name compare (which, like CRuby, never matches a class). */
-        /* (ename is the constant's name here; GCC cannot tell once the
-           qualified-name map above may keep a buffer of its own) */
-        buf_printf(b, "(strcmp(_rcls_%d, \"%s\") == 0", rc, ename ? ename : "");
-        if (uci >= 0) {
-          /* (a module a mixin with an ancestry cell may bring: the run's answer alone, below, as is_a? asks it) */
-          int guarded = module_has_guarded_mixin(c, uci);
-          for (int k = 0; !guarded && k < c->nclasses; k++) {
-            if (!class_is_exc_subclass(c, k)) continue;
-            /* directly or through a module it includes
-               (`module Deep; include M; end`), as is_a? reads it */
-            if (!class_isa_user(c, k, uci)) continue;
-            const char *kq = class_ruby_name(c, k);
-            buf_printf(b, " || sp_exc_cls_matches(_rcls_%d, \"%s\")",
-                       rc, kq ? kq : c->classes[k].name);
-          }
-          if (guarded) {
-            const char *mq = class_ruby_name(c, uci);
-            buf_printf(b, " || sp_exc_cls_matches(_rcls_%d, \"%s\")",
-                       rc, mq ? mq : c->classes[uci].name);
-          }
-        }
-        buf_puts(b, ")");
-      }
+      Buf own = {0};
+      rescue_operand_names(c, exc[i], &own);
+      buf_printf(b, "sp_exc_matches_names(_rcls_%d, \"%s\")", rc, own.p);
+      free(own.p);
       if (effect) buf_puts(b, ")");
     }
     if (first) buf_puts(b, "1");  /* no usable type -> always */
-    }
     buf_puts(b, ") {\n");
     indent++;
+    /* an operand that ran code can have used this handler slot for a raise of
+       its own: the exception's class and message go back */
+    emit_indent(b, indent);
+    buf_printf(b, "sp_last_exc_cls = _rcls_%d; sp_exc_msg[sp_exc_top] = _rmsg_%d;\n", rc, rc);
   }
 
   /* If the analyzer specialized a `=> e` binding to a user exception subclass
@@ -15767,74 +15801,29 @@ static void emit_rescue(Compiler *c, int id, Buf *b, int indent, int fr, const c
       if (xc >= 0 && class_is_exc_subclass(c, xc)) spec_cid = xc;
     }
   }
-  /* Materialize the exception being handled exactly once -- the carried object
-     if any, else a freshly built one -- then thread the cause captured at raise
-     time onto it. Pushing the same object onto sp_exc_handling (so a re-raise in
-     the body threads it as #cause) and binding it to `=> e` keeps the cause chain
-     consistent, and covers an explicitly raised object too (it has a carried
-     object, so it flows through the same path). */
+  /* The runtime makes the exception being handled -- the carried object if
+     any, else one it builds -- pushes it as $!, and gives it the backtrace and
+     the cause of its raise (lib/sp_exc.c). `=> e` binds that same object.
+     The arm's exit pops it (sp_rescue_sp-- below). */
   emit_indent(b, indent);
+  buf_printf(b, "sp_Exception *_ce_%d = sp_exc_rescue", rc);
+  if (spec_cid >= 0) buf_puts(b, "_as");
+  buf_printf(b, "(%s, %d", listed ? names.p : "\"*\\0\"", last);
   if (spec_cid >= 0) {
-    const char *xn = c->classes[spec_cid].name;
-    if (bare) {
-      /* A bare arm matches any StandardError, so the carried-object cast to
-         the specialized class must be guarded by a class match: a foreign
-         exception arriving here binds a fresh zero-ivar struct instead. */
-      const char *qn = class_ruby_name(c, spec_cid);
-      buf_printf(b, "sp_Exception *_ce_%d = (sp_exc_obj[sp_exc_top] && sp_exc_cls_matches(_rcls_%d, \"%s\"))"
-                    " ? (sp_Exception *)sp_exc_obj[sp_exc_top]"
-                    " : (sp_Exception *)sp_exc_new_sub_sized(sizeof(sp_%s), _rcls_%d, _rmsg_%d);\n",
-                 rc, rc, qn ? qn : xn, c->classes[spec_cid].c_name, rc, rc);
-    }
-    else
-      buf_printf(b, "sp_Exception *_ce_%d = sp_exc_obj[sp_exc_top] ? (sp_Exception *)sp_exc_obj[sp_exc_top]"
-                    " : (sp_Exception *)sp_exc_new_sub_sized(sizeof(sp_%s), _rcls_%d, _rmsg_%d);\n",
-                 rc, c->classes[spec_cid].c_name, rc, rc);
+    buf_printf(b, ", sizeof(sp_%s), ", c->classes[spec_cid].c_name);
+    /* A bare arm matches any StandardError: a foreign exception arriving
+       there has not the specialized class's fields. */
+    const char *qn = class_ruby_name(c, spec_cid);
+    if (bare) buf_printf(b, "\"%s\"", qn ? qn : c->classes[spec_cid].name);
+    else buf_puts(b, "NULL");
   }
-  else
-    buf_printf(b, "sp_Exception *_ce_%d = sp_exc_obj[sp_exc_top] ? (sp_Exception *)sp_exc_obj[sp_exc_top]"
-                  " : sp_exc_new_for_catch(_rcls_%d, _rmsg_%d);\n", rc, rc, rc);
-  emit_indent(b, indent);
-  /* Push the exception onto sp_exc_handling FIRST: the push is what roots it.
-   * A raise that carried no object -- every `raise Cls, "msg"` and every
-   * runtime raise -- leaves the object the line above just built reachable
-   * from nothing but a C local, and the marker walks sp_exc_handling (see
-   * sp_mark_in_flight_exceptions), not the C stack. Anything that allocates
-   * before the push therefore collects the object the emission is about to
-   * write into, which is what the backtrace backfill below does.
-   * The push also makes $! (which reads sp_cur_handled) the same object the
-   * arm binds to `e`; it is popped at arm exit (sp_rescue_sp-- below). The
-   * carried-object path (sp_exc_obj[sp_exc_top] != NULL) reuses the same
-   * object both for $! and for the rescue binding, so $!.equal?(e) is true. */
-  buf_printf(b, "sp_rescue_push((void *)_ce_%d);\n", rc);
-  emit_indent(b, indent);
-  /* A rescued exception's #backtrace returns the frames of the raise that
-   * landed here, and [] (not nil) when there are none -- so chained methods
-   * like .first / .length / .empty? work without nil checks.
-   *
-   * sp_raise_cls has captured the frames into sp_bt_buf since #3974, but only
-   * the uncaught-drain formatter ever read them: a RESCUED exception answered
-   * an empty array, so a program that logs e.backtrace saw its own message and
-   * nothing about where it came from (#4310). sp_exc_take_backtrace formats
-   * that same buffer; a release build, which has no frame symbols, keeps the
-   * raise point's frame (sp_raise_site_t) and makes the backtrace of it only
-   * when it is read, so the rescue allocates nothing for it.
-   *
-   * The fill is idempotent: the catch-site object (whether carried from the
-   * raise or materialized here) starts with backtrace == NULL and
-   * set_backtrace explicitly writes it. Skipping the backfill when the carry
-   * slot is present would leave a re-raised object with whatever backtrace its
-   * previous owner set, which is what #895 documents. The array allocation is
-   * why this stands after the push and not before it. */
-  /* The catch-site object can be OLD -- a re-raised one, a constant instance,
-     or simply one promoted between the raise and this catch -- and the
-     stores below put young values into it, so each takes the barrier, after
-     what allocates (sp_exc_take_backtrace's capture): a collection inside it
-     clears the record a barrier ahead of it would have made. */
-  buf_printf(b, "sp_exc_take_backtrace((sp_Exception *)_ce_%d);\n", rc);
-  emit_indent(b, indent);
-  /* an exception never loses a cause it already carries (#3745) */
-  buf_printf(b, "if (!_ce_%d->cause) { sp_gc_wb((void *)_ce_%d); _ce_%d->cause = (sp_Exception *)sp_pending_cause; } sp_pending_cause = NULL;\n", rc, rc, rc);
+  buf_puts(b, ");\n");
+  free(names.p);
+  if (listed && !last) {
+    emit_indent(b, indent);
+    buf_printf(b, "if (_ce_%d) {\n", rc);
+    indent++;
+  }
   g_cg.fn.rescue_save_depth++;
   if (has_bind) {
     emit_indent(b, indent);
@@ -15874,7 +15863,7 @@ static void emit_rescue(Compiler *c, int id, Buf *b, int indent, int fr, const c
   emit_indent(b, indent);
   buf_puts(b, "sp_rescue_sp--;\n");
 
-  if (!catchall) {
+  if (!last) {
     indent--;
     emit_indent(b, indent);
     buf_puts(b, "}\n");
@@ -15882,12 +15871,8 @@ static void emit_rescue(Compiler *c, int id, Buf *b, int indent, int fr, const c
     buf_puts(b, "else {\n");
     if (sub >= 0) emit_rescue(c, sub, b, indent + 1, fr, resultvar, retry);
     else {
-      /* re-stage the carried object so a pass-through keeps ivars and the
-         SystemExit status (#1415, #2761) */
       emit_indent(b, indent + 1);
-      buf_printf(b, "sp_pending_exc_obj = sp_exc_obj[sp_exc_top]; sp_bt_keep = 1;\n");
-      emit_indent(b, indent + 1);
-      buf_printf(b, "sp_raise_cls(_rcls_%d, _rmsg_%d);\n", rc, rc);
+      buf_printf(b, "sp_last_exc_cls = _rcls_%d; sp_exc_msg[sp_exc_top] = _rmsg_%d; sp_exc_pass();\n", rc, rc);
     }
     emit_indent(b, indent);
     buf_puts(b, "}\n");
@@ -16026,9 +16011,7 @@ static void emit_ensure_return_1(Compiler *c, int eid, int has_retval, TyKind sr
    a frame around it so its raises and non-local exits still run ensure. */
 static void emit_ensure_else(Compiler *c, int stmts, const char *resultvar,
                              int eid, Buf *b, int indent) {
-  emit_indent(b, indent); buf_puts(b, "sp_exc_check_depth();\n");
-  emit_indent(b, indent); buf_puts(b, "sp_exc_rootmark[sp_exc_top] = sp_gc_nroots; sp_rescue_mark[sp_exc_top] = sp_rescue_sp;\n");
-  emit_indent(b, indent); buf_puts(b, "sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++;\n");
+  emit_indent(b, indent); buf_puts(b, "sp_exc_enter();\n");
   emit_indent(b, indent); buf_puts(b, "if (setjmp(sp_exc_stack[sp_exc_top-1]) == 0) {\n");
   g_cg.fn.exc_frame_depth++;
   if (resultvar) {
@@ -16041,10 +16024,8 @@ static void emit_ensure_else(Compiler *c, int stmts, const char *resultvar,
   emit_indent(b, indent + 1); buf_puts(b, "SP_EXC_POP(1);\n");
   emit_indent(b, indent); buf_puts(b, "}\n");
   emit_indent(b, indent); buf_puts(b, "else {\n");
-  emit_indent(b, indent + 1); buf_puts(b, "sp_exc_top--;\n");
-  emit_indent(b, indent + 1); buf_puts(b, "sp_gc_nroots = sp_exc_rootmark[sp_exc_top]; sp_rescue_sp = sp_rescue_mark[sp_exc_top];\n");
   emit_indent(b, indent + 1);
-  buf_printf(b, "if (sp_unwind_kind == SP_UNWIND_NONE) { _excf%d = 1; _excmsg%d = sp_exc_msg[sp_exc_top]; _exccls%d = sp_exc_cls[sp_exc_top]; _excobj%d = sp_exc_caught_obj(); }\n",
+  buf_printf(b, "if (sp_exc_landed()) { _excf%d = 1; _excmsg%d = sp_exc_msg[sp_exc_top]; _exccls%d = sp_exc_cls[sp_exc_top]; _excobj%d = sp_exc_caught_obj(); }\n",
              eid, eid, eid, eid);
   emit_indent(b, indent); buf_puts(b, "}\n");
 }
@@ -16315,9 +16296,7 @@ void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar) 
        begin finally exits (matching CRuby, where an aborted attempt does not
        run it). Same label mechanism as the no-ensure path below. */
     CgRestart retry = retry_target(c, rescue, eid, b);
-    emit_indent(b, indent); buf_puts(b, "sp_exc_check_depth();\n");
-    emit_indent(b, indent); buf_puts(b, "sp_exc_rootmark[sp_exc_top] = sp_gc_nroots; sp_rescue_mark[sp_exc_top] = sp_rescue_sp;\n");
-    emit_indent(b, indent); buf_puts(b, "sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++;\n");
+    emit_indent(b, indent); buf_puts(b, "sp_exc_enter();\n");
     emit_indent(b, indent); buf_puts(b, "if (setjmp(sp_exc_stack[sp_exc_top-1]) == 0) {\n");
     g_cg.fn.exc_frame_depth++;
     g_eh.ensure[g_cg.fn.ensure_depth - 1].catches = rescue >= 0;
@@ -16344,64 +16323,37 @@ void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar) 
     }
     emit_indent(b, indent); buf_puts(b, "}\n");
     emit_indent(b, indent); buf_puts(b, "else {\n");
-    emit_indent(b, indent + 1); buf_puts(b, "sp_exc_top--;\n");
-    emit_indent(b, indent + 1); buf_puts(b, "sp_gc_nroots = sp_exc_rootmark[sp_exc_top]; sp_rescue_sp = sp_rescue_mark[sp_exc_top];\n");
     /* A non-local unwind (proc return / throw) only passes through here; it is
        not an exception, so skip rescue -- only the ensure (below) runs. */
-    emit_indent(b, indent + 1); buf_puts(b, "if (sp_unwind_kind == SP_UNWIND_NONE) {\n");
+    emit_indent(b, indent + 1); buf_puts(b, "if (sp_exc_landed()) {\n");
     if (rescue >= 0) {
-      /* A Fiber#kill signal bypasses every rescue clause -- defer it to the
-         ensure + re-raise path (FiberKillSignal must match lib/sp_fiber.c) so
-         this begin's ensure still runs, then it propagates toward the fiber. */
-      emit_indent(b, indent + 2);
-      /* strcmp, not sp_str_eq: the latter checks byte lengths on a hit, and
-         reading a bare C literal's length means reading its out-of-bounds
-         s[-1] marker. sp_last_exc_cls is never NULL (it starts at
-         sp_str_empty) and a class name carries no NUL. */
-      buf_printf(b, "if (strcmp((const char *)sp_last_exc_cls, \"FiberKillSignal\") == 0) { _excf%d = 1; _excmsg%d = sp_exc_msg[sp_exc_top]; _exccls%d = sp_exc_cls[sp_exc_top]; }\n",
-                 eid, eid, eid);
-      emit_indent(b, indent + 2); buf_puts(b, "else {\n");
-      /* The rescue clauses run in a frame of their own: an exception that
+      /* A Fiber#kill signal bypasses every rescue clause -- it is held for the
+         ensure and the re-raise after it, so this begin's ensure still runs,
+         then it propagates toward the fiber.
+         The rescue clauses run in a frame of their own: an exception that
          leaves through them -- one no clause matches, a bare `raise`, a new
          raise in a clause -- is held for the re-raise after the ensure, as
          one the body raises with no rescue is. Raised straight to the
          caller's handler, it skipped the ensure (#8182). A retry leaves
          the frame back to the body's. */
-      /* the clauses read the exception at sp_exc_top, one slot above the
-         frame pushed here: it moves up first */
-      emit_indent(b, indent + 3); buf_puts(b, "sp_exc_check_depth(); if (SP_UNLIKELY(sp_exc_top + 1 >= SP_EXC_STACK_MAX)) sp_stack_too_deep();\n");
-      emit_indent(b, indent + 3); buf_puts(b, "sp_exc_msg[sp_exc_top+1] = sp_exc_msg[sp_exc_top]; sp_exc_cls[sp_exc_top+1] = sp_exc_cls[sp_exc_top]; sp_exc_obj[sp_exc_top+1] = sp_exc_obj[sp_exc_top];\n");
-      emit_indent(b, indent + 3); buf_puts(b, "sp_exc_rootmark[sp_exc_top] = sp_gc_nroots; sp_rescue_mark[sp_exc_top] = sp_rescue_sp;\n");
-      emit_indent(b, indent + 3); buf_puts(b, "sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++;\n");
-      emit_indent(b, indent + 3); buf_puts(b, "if (setjmp(sp_exc_stack[sp_exc_top-1]) == 0) {\n");
+      emit_indent(b, indent + 2);
+      buf_printf(b, "if (!sp_exc_rescue_rearm(&_excmsg%d, &_exccls%d)) _excf%d = 1;\n", eid, eid, eid);
+      emit_indent(b, indent + 2); buf_puts(b, "else if (setjmp(sp_exc_stack[sp_exc_top-1]) == 0) {\n");
       g_cg.fn.exc_frame_depth++;
       g_eh.ensure[g_cg.fn.ensure_depth - 1].catches = 1;
-      emit_rescue(c, rescue, b, indent + 4, fr, resultvar, retry);
+      emit_rescue(c, rescue, b, indent + 3, fr, resultvar, retry);
       g_eh.ensure[g_cg.fn.ensure_depth - 1].catches = 0;
       g_cg.fn.exc_frame_depth--;
-      emit_indent(b, indent + 4); buf_puts(b, "SP_EXC_POP(1);\n");
-      emit_indent(b, indent + 3); buf_puts(b, "}\n");
-      emit_indent(b, indent + 3); buf_puts(b, "else {\n");
-      emit_indent(b, indent + 4); buf_puts(b, "sp_exc_top--;\n");
-      emit_indent(b, indent + 4); buf_puts(b, "sp_gc_nroots = sp_exc_rootmark[sp_exc_top]; sp_rescue_sp = sp_rescue_mark[sp_exc_top];\n");
-      emit_indent(b, indent + 4);
-      /* held as its object, which takes the cause a raise in a clause gave
-         it (the exception that clause handled), as a rescue's binding does */
-      buf_printf(b, "if (sp_unwind_kind == SP_UNWIND_NONE) {"
-                    " sp_Exception *_xo%d = sp_exc_obj[sp_exc_top] ? (sp_Exception *)sp_exc_obj[sp_exc_top]"
-                    " : sp_exc_new_for_catch(sp_exc_cls[sp_exc_top], sp_exc_msg[sp_exc_top]);"
-                    " if (!_xo%d->cause) { sp_gc_wb((void *)_xo%d); _xo%d->cause = (sp_Exception *)sp_pending_cause; }"
-                    " sp_pending_cause = NULL;"
-                    " _excf%d = 1; _excmsg%d = sp_exc_msg[sp_exc_top]; _exccls%d = sp_exc_cls[sp_exc_top]; _excobj%d = _xo%d; }\n",
-                 eid, eid, eid, eid, eid, eid, eid, eid, eid);
-      emit_indent(b, indent + 3); buf_puts(b, "}\n");
+      emit_indent(b, indent + 3); buf_puts(b, "SP_EXC_POP(1);\n");
       emit_indent(b, indent + 2); buf_puts(b, "}\n");
+      emit_indent(b, indent + 2);
+      buf_printf(b, "else _excf%d = sp_exc_rescue_left(&_excmsg%d, &_exccls%d, &_excobj%d);\n", eid, eid, eid, eid);
     }
     else {
       /* No rescue: save exception info for re-raise after ensure runs.
-         sp_exc_top has just been decremented so sp_exc_top is the right index. */
+         sp_exc_landed has popped the frame, so sp_exc_top is the right index. */
       emit_indent(b, indent + 2);
-      buf_printf(b, "if (sp_unwind_kind == SP_UNWIND_NONE) { _excf%d = 1; _excmsg%d = sp_exc_msg[sp_exc_top]; _exccls%d = sp_exc_cls[sp_exc_top]; _excobj%d = sp_exc_caught_obj(); }\n",
+      buf_printf(b, "_excf%d = 1; _excmsg%d = sp_exc_msg[sp_exc_top]; _exccls%d = sp_exc_cls[sp_exc_top]; _excobj%d = sp_exc_caught_obj();\n",
                  eid, eid, eid, eid);
     }
     emit_indent(b, indent + 1); buf_puts(b, "}\n");
@@ -16477,9 +16429,7 @@ void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar) 
      can restart the body. */
   CgRestart retry = retry_target(c, rescue, 0, b);
 
-  emit_indent(b, indent); buf_puts(b, "sp_exc_check_depth();\n");
-  emit_indent(b, indent); buf_puts(b, "sp_exc_rootmark[sp_exc_top] = sp_gc_nroots; sp_rescue_mark[sp_exc_top] = sp_rescue_sp;\n");
-  emit_indent(b, indent); buf_puts(b, "sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++;\n");
+  emit_indent(b, indent); buf_puts(b, "sp_exc_enter();\n");
   emit_indent(b, indent); buf_puts(b, "if (setjmp(sp_exc_stack[sp_exc_top-1]) == 0) {\n");
   g_cg.fn.exc_frame_depth++;
   /* body value is the begin value only when there is no else clause */
@@ -16515,6 +16465,13 @@ void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar) 
   if (ensure_stmts >= 0) emit_stmts(c, ensure_stmts, b, indent + 1);
   emit_indent(b, indent); buf_puts(b, "}\n");
   emit_indent(b, indent); buf_puts(b, "else {\n");
+  if (rescue >= 0 && ensure_stmts < 0) {
+    /* An unwind or a Fiber#kill passes through: the call hands it on. */
+    emit_indent(b, indent + 1); buf_puts(b, "sp_exc_rescue_land();\n");
+    emit_rescue(c, rescue, b, indent + 1, fr, resultvar, retry);
+    emit_indent(b, indent); buf_puts(b, "}\n");
+    return;
+  }
   emit_indent(b, indent + 1); buf_puts(b, "sp_exc_top--;\n");
   emit_indent(b, indent + 1); buf_puts(b, "sp_gc_nroots = sp_exc_rootmark[sp_exc_top]; sp_rescue_sp = sp_rescue_mark[sp_exc_top];\n");
   /* A non-local unwind (proc return / throw) only passes through; skip rescue. */
@@ -23988,9 +23945,7 @@ static void emit_protected_stmt(Compiler *c, int id, Buf *b, int indent, NodeKin
       if (e >= 0) emit_stmt(c, e, b, indent);
       return;
     }
-    emit_indent(b, indent); buf_puts(b, "sp_exc_check_depth();\n");
-    emit_indent(b, indent); buf_puts(b, "sp_exc_rootmark[sp_exc_top] = sp_gc_nroots; sp_rescue_mark[sp_exc_top] = sp_rescue_sp;\n");
-    emit_indent(b, indent); buf_puts(b, "sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++;\n");
+    emit_indent(b, indent); buf_puts(b, "sp_exc_enter();\n");
     emit_indent(b, indent); buf_puts(b, "if (setjmp(sp_exc_stack[sp_exc_top-1]) == 0) {\n");
     /* the guard is an exception frame the statement has to count, as the
        rvalue form does */
@@ -24000,33 +23955,13 @@ static void emit_protected_stmt(Compiler *c, int id, Buf *b, int indent, NodeKin
     emit_indent(b, indent + 1); buf_puts(b, "SP_EXC_POP(1);\n");
     emit_indent(b, indent); buf_puts(b, "}\n");
     emit_indent(b, indent); buf_puts(b, "else {\n");
-    emit_indent(b, indent + 1); buf_puts(b, "sp_exc_top--;\n");
-    emit_indent(b, indent + 1); buf_puts(b, "sp_gc_nroots = sp_exc_rootmark[sp_exc_top]; sp_rescue_sp = sp_rescue_mark[sp_exc_top];\n");
     /* A non-local unwind only passes through (no ensure here): continue it. */
-    emit_indent(b, indent + 1); buf_puts(b, "if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();\n");
-    /* A bare rescue catches StandardError and its descendants only. #3725 put
-       this guard on the rvalue form of the modifier and this, its statement
-       twin, kept catching everything: `foo rescue handler` swallowed an
-       Exception, a ScriptError and a SystemExit -- the last one turning an
-       `exit 3` into a normal exit 0. */
-    emit_indent(b, indent + 1);
-    buf_puts(b, "if (!sp_exc_is_standard_error((const char *)sp_last_exc_cls)) {"
-                " sp_pending_exc_obj = sp_exc_obj[sp_exc_top]; sp_bt_keep = 1;"
-                " sp_raise_cls((const char *)sp_last_exc_cls, sp_exc_msg[sp_exc_top]); }\n");
-    /* $! and #cause threading inside the fallback, like a full rescue arm */
-    {
-      int tce = ++g_tmp;
-      emit_indent(b, indent + 1);
-      buf_printf(b, "sp_Exception *_t%d = sp_exc_obj[sp_exc_top] ? (sp_Exception *)sp_exc_obj[sp_exc_top]"
-                    " : sp_exc_new_for_catch(sp_exc_cls[sp_exc_top], sp_exc_msg[sp_exc_top]);\n", tce);
-      /* the cause fills only an empty one, as in the rvalue form */
-      emit_indent(b, indent + 1);
-      buf_printf(b, "if (!_t%d->cause) { sp_gc_wb((void *)_t%d); _t%d->cause = (sp_Exception *)sp_pending_cause; } sp_pending_cause = NULL;\n", tce, tce, tce);
-      emit_indent(b, indent + 1);
-      buf_printf(b, "sp_rescue_push((void *)_t%d);\n", tce);
-      emit_indent(b, indent + 1);
-      buf_printf(b, "sp_exc_take_backtrace(_t%d);\n", tce);
-    }
+    emit_indent(b, indent + 1); buf_puts(b, "if (!sp_exc_landed()) sp_unwind_resume();\n");
+    /* A bare rescue catches StandardError and its descendants only (NULL):
+       an Exception, a ScriptError or a SystemExit goes on (#3725). The one
+       caught is $! and a nested raise's cause inside the fallback, like a
+       full rescue arm's. */
+    emit_indent(b, indent + 1); buf_puts(b, "(void)sp_exc_rescue(NULL, 1);\n");
     /* the fallback runs with the exception pushed: a return, break or
        retry out of it pops it as one out of a rescue clause does (#8273) */
     g_cg.fn.rescue_save_depth++;

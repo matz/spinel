@@ -9698,9 +9698,14 @@ static void gc_frame_build(Compiler *c, Buf *b, size_t ins, const char *site) {
    its top level, is emitted as before. The sizes count the code alone
    (text_code_bytes): the line map's `#line` lines and the line breaks it
    adds cost the C compiler nothing, and with them counted the parts were
-   cut elsewhere with and without --no-line-map. */
+   cut elsewhere with and without --no-line-map. A setjmp counts for
+   MAIN_SETJMP_BYTES more: about what a begin/rescue site lost of
+   its own C when it became calls into the runtime (lib/sp_exc.c), after
+   the sizes were chosen; the edges and the jmp_buf that cost are still
+   there. */
 #define MAIN_SPLIT_BYTES (64 * 1024)
 #define MAIN_PART_BYTES (32 * 1024)
+#define MAIN_SETJMP_BYTES 1500
 
 /* The bytes of [beg, end) that are code: not a line break, and not in a
    `#line` line (beg starts a line or a statement). A size a decision reads
@@ -9716,19 +9721,23 @@ size_t text_code_bytes(const char *p, size_t beg, size_t end) {
   return n;
 }
 
-/* Does [beg, end) contain the word `w` outside literals and comments? */
-static int main_text_has_word(const char *p, size_t beg, size_t end, const char *w) {
-  size_t wl = strlen(w);
+/* How many times [beg, end) holds the word `w` outside literals and comments */
+static size_t main_text_words(const char *p, size_t beg, size_t end, const char *w) {
+  size_t wl = strlen(w), n = 0;
   for (size_t i = beg; i < end; ) {
     size_t j = frame_skip_noncode(p, i, end);
     if (j != i) { i = j; continue; }
     if (!frame_idch(p[i])) { i++; continue; }
     size_t k = i;
     while (k < end && frame_idch(p[k])) k++;
-    if (k - i == wl && !strncmp(p + i, w, wl)) return 1;
+    if (k - i == wl && !strncmp(p + i, w, wl)) n++;
     i = k;
   }
-  return 0;
+  return n;
+}
+/* The size of [beg, end) the split goes by */
+static size_t main_text_size(const char *p, size_t beg, size_t end) {
+  return text_code_bytes(p, beg, end) + MAIN_SETJMP_BYTES * main_text_words(p, beg, end, "setjmp");
 }
 
 typedef struct { const char *name; int local; } MainName;
@@ -9798,8 +9807,8 @@ static int main_body_split(Compiler *c, Buf *body, size_t open, size_t *frame_in
      moves with it */
   Scope *s0 = &c->scopes[0];
   size_t dend = nl > 0 ? decl_ends[nl - 1] : dbeg;
-  if (ncuts < 2 || cuts[ncuts - 1] != end || text_code_bytes(p, sbeg, end) < MAIN_SPLIT_BYTES) return 0;
-  if (!main_text_has_word(p, sbeg, end, "setjmp")) return 0;
+  if (ncuts < 2 || cuts[ncuts - 1] != end || main_text_size(p, sbeg, end) < MAIN_SPLIT_BYTES) return 0;
+  if (!main_text_words(p, sbeg, end, "setjmp")) return 0;
   /* a `return` at the top level returns from the body; out of a part it
      would only end the part. The body's other C returns are an ensure's
      epilogue (emit_retf_return) passing such a return on, dead without one. */
@@ -9811,7 +9820,7 @@ static int main_body_split(Compiler *c, Buf *body, size_t open, size_t *frame_in
   int *pend = (int *)sp_xmalloc(sizeof(int) * (size_t)ncuts), np = 0;
   size_t from = sbeg, code = 0;
   for (int k = 0; k < ncuts; k++) {
-    code += text_code_bytes(p, k ? cuts[k - 1] : sbeg, cuts[k]);
+    code += main_text_size(p, k ? cuts[k - 1] : sbeg, cuts[k]);
     if (code >= MAIN_PART_BYTES || k == ncuts - 1) { pend[np++] = k; code = 0; }
   }
   if (np < 2) { free(pend); return 0; }

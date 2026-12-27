@@ -12543,21 +12543,7 @@ static SP_INLINE void *sp_errinfo(void) {
   return h && strcmp(((sp_Exception *)h)->cls_name, "FiberKillSignal") == 0 ? NULL : h;
 }
 extern void *sp_at_exit_errinfo;        /* lib/sp_exc.c */
-/* Push a handled exception. sp_rescue_sp grows with recursion *through* rescue
-   bodies (the handler stays pushed across the recursive call it makes, unlike a
-   begin frame which is popped first), so a fixed SP_EXC_STACK_MAX can be reached;
-   fail loudly rather than write past sp_exc_handling.
-   An exception an at_exit hook handles takes the place of the one the hook
-   started with: `$!` is nil once that rescue is done, until the next hook, as
-   in CRuby, whose rescue clears the errinfo a hook started with. */
-static SP_O0_INLINE void sp_rescue_push(void *e) {
-  if (sp_rescue_sp >= SP_EXC_STACK_MAX) {
-    fprintf(stderr, "rescue nesting too deep (> %d)\n", SP_EXC_STACK_MAX);
-    exit(1);
-  }
-  if (sp_at_exit_inherited) { sp_at_exit_inherited = 0; sp_exc_handling[0] = NULL; }
-  sp_exc_handling[sp_rescue_sp++] = e;
-}
+void sp_rescue_push(void *e);   /* lib/sp_exc.c */
 #if defined(SP_CEXT) && !defined(SPINEL_EXT_HOST)
 int sp_cext_handled_push(void *e) {
   int mark = sp_rescue_sp; sp_rescue_push(e); return mark;

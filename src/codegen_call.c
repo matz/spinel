@@ -24196,6 +24196,12 @@ static int emit_unresolved_self(Compiler *c, int id, int recv, const char *name,
      expression runs ahead of the lookup) */
   int blk = nt_ref(nt, id, "block");
   if (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode && !cplan_bare_raises_at(c, id, g_cg.self.ie_class_id)) return 0;
+  /* (and is one of the operands emit_missing_raise writes) */
+  if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode && !hash_self && g_gate_raise &&
+      !nt_argv_has(nt, argv, argc, NT_ARG_FORWARDING) && !nt_str(nt, id, "vis_enforce") && cplan_bare_raises(c, id)) {
+    emit_missing_raise(c, id, CM_NOMETHOD_SELF, NULL, NULL, -1, -1, NULL, id, b);
+    return 1;
+  }
   /* Redirecting a bare identifier onto self preserves its vcall flag
      and the NameError a rescue observes (#3037). */
   if (!hash_self && nt_vcall(nt, id) && g_gate_raise && argc == 0) {

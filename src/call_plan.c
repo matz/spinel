@@ -20872,7 +20872,10 @@ int cplan_bare_raises_at(Compiler *c, int id, int iec) {
         call_target(c, id, -1, nm, CT_TOP | CT_INCLUDED, NULL) < 0)
       return 1;
   }
-  if (!nt_str(nt, id, "vis_enforce")) return nt_ref(nt, id, "block") < 0 ? cplan_bare_raises(c, id) : bare_all_undef_raise(c, id);
+  /* (a `&b` runs ahead of the lookup, among the operands of the raise) */
+  int blk = nt_ref(nt, id, "block");
+  if (!nt_str(nt, id, "vis_enforce"))
+    return blk < 0 || nt_kind(nt, blk) == NK_BlockArgumentNode ? cplan_bare_raises(c, id) : bare_all_undef_raise(c, id);
   BareVisRaise v = cplan_bare_vis_raise(c, id, iec, 0);
   return v.inst || v.cls;
 }

@@ -7429,10 +7429,12 @@ static const NodeTable *g_yso_nt;
 static unsigned long g_yso_edits;
 static unsigned g_yso_ver, g_yso_gen, g_yso_sedit, g_yso_rewrites;
 static int *g_yso_list, g_yso_nlist, g_yso_lcap;   /* the scopes with a bit set, ascending */
-/* a bit for each (scope, name) that a block of the calls tap_param_recv looks through takes as one of its first 32
-   parameters. Not the answer: two pairs can share a bit, so only a clear one says anything */
+/* The calls tap_param_recv looks through, by a hash of the scope and the name of each of the first 32 parameters their
+   blocks take: the list of a (scope, name) holds each call whose block takes it, and may hold others */
 #define BPN_BITS (1u << 15)
-static unsigned char g_bpn[BPN_BITS / 8];
+static int g_bpn[BPN_BITS];                          /* the last call of the list, as its place in g_bpc + 1; 0 for none */
+static struct BpCall { int call, next; } *g_bpc;
+static int g_bpc_n, g_bpc_cap;
 static unsigned block_param_bit(int si, const char *nm) {
   unsigned h = 2166136261u ^ (unsigned)si * 2654435761u;
   for (; *nm; nm++) h = (h ^ (unsigned char)*nm) * 16777619u;
@@ -7485,7 +7487,10 @@ static void block_params_of_calls(Compiler *c, const char *name) {
       const char *pn = block_param_name(c, blk, i);
       if (!pn) continue;
       unsigned bit = block_param_bit((int)(bs - c->scopes), pn);
-      g_bpn[bit >> 3] |= (unsigned char)(1u << (bit & 7));
+      if (g_bpn[bit] && g_bpc[g_bpn[bit] - 1].call == q) continue;
+      SP_VEC_ENSURE(g_bpc, g_bpc_cap, g_bpc_n + 1, 256);
+      g_bpc[g_bpc_n++] = (struct BpCall){ q, g_bpn[bit] };
+      g_bpn[bit] = g_bpc_n;
     }
   }
 }
@@ -7517,14 +7522,11 @@ static void yields_self_index(Compiler *c) {
       g_yso_list[g_yso_nlist++] = q;
     }
   memset(g_bpn, 0, sizeof g_bpn);
+  g_bpc_n = 0;
   static const char *const names[] = { "tap", "then", "yield_self", "send", "public_send", "__send__" };
   for (int i = 0; i < 6; i++) block_params_of_calls(c, names[i]);
   for (int i = 0; i < g_yso_nlist; i++)
     if (c->scopes[g_yso_list[i]].name) block_params_of_calls(c, c->scopes[g_yso_list[i]].name);
-}
-static unsigned yields_self_mask(Compiler *c, int q) {
-  yields_self_index(c);
-  return g_yso[q];
 }
 /* The receiver of the `tap` / `then` call whose block parameter the read
    `recv` is, when nothing assigns the parameter: `[1].tap { |a| a << :s }`
@@ -7536,45 +7538,37 @@ static int tap_param_recv(Compiler *c, int recv) {
   if (!nm || !sc) return -1;
   /* A write rules out the alias before we search for a block that binds it. */
   if (comp_lvw_first_valued(c, (int)(sc - c->scopes), nm) >= 0) return -1;
-  /* Not the walks below for a name no block of the scope takes: they visit every tap, then, send and public_send of the
-     program, and most reads asked about are of plain locals. */
+  /* Not a walk of every tap, then, send and public_send of the program: only the calls listed for the parameter */
   yields_self_index(c);
-  unsigned bit = block_param_bit((int)(sc - c->scopes), nm);
-  if (!(g_bpn[bit >> 3] >> (bit & 7) & 1)) return -1;
-  static const char *const names[] = { "tap", "then", "yield_self" };
-  int found = -1;
-  for (int i = 0; i < 3 && found != -2; i++)
-    for (int q = an_calls_named_first(c, names[i]); q >= 0 && found != -2; q = an_calls_named_next(q)) {
-      int blk = nt_ref(nt, q, "block"), r = nt_ref(nt, q, "receiver");
-      if (nt_kind(nt, q) != NK_CallNode || r < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode ||
-          comp_scope_of(c, blk) != sc) continue;
-      const char *pn = block_param_name(c, blk, 0);
-      if (pn && sp_streq(pn, nm)) found = found == -1 ? r : -2;
-      if (found >= 0 && cplan_object_method_named(c, names[i])) found = -2;
-    }
+  int first = g_bpn[block_param_bit((int)(sc - c->scopes), nm)], found = -1, by = -1;
+  for (int e = first; e && found != -2; e = g_bpc[e - 1].next) {
+    int q = g_bpc[e - 1].call, blk = nt_ref(nt, q, "block"), r = nt_ref(nt, q, "receiver");
+    const char *cn = nt_str(nt, q, "name");
+    if (q == by || nt_kind(nt, q) != NK_CallNode || r < 0 || comp_scope_of(c, blk) != sc ||
+        !cn || !(sp_streq(cn, "tap") || sp_streq(cn, "then") || sp_streq(cn, "yield_self"))) continue;
+    const char *pn = block_param_name(c, blk, 0);
+    if (!pn || !sp_streq(pn, nm)) continue;
+    found = found == -1 && !cplan_object_method_named(c, cn) ? r : -2;
+    by = q;
+  }
   /* a program's method that yields its self: the block parameter at a position a yield passes self is the receiver the same way */
-  for (int qi = 0; qi < g_yso_nlist && found != -2; qi++) {
-    int q = g_yso_list[qi];
-    const char *dn = c->scopes[q].name;
-    int dd = c->scopes[q].def_node;
-    unsigned mask = dn && dd >= 0 ? yields_self_mask(c, q) : 0;
-    if (!mask) continue;
-    static const char *const via[] = { NULL, "send", "public_send", "__send__" };
-    for (int vi = 0; vi < 4 && found != -2; vi++)
-    for (int k = an_calls_named_first(c, via[vi] ? via[vi] : dn); k >= 0 && found != -2; k = an_calls_named_next(k)) {
-      int blk = nt_ref(nt, k, "block"), r = nt_ref(nt, k, "receiver");
-      if (nt_kind(nt, k) != NK_CallNode || r < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode ||
-          comp_scope_of(c, blk) != sc) continue;
-      if (via[vi]) {
-        int ca = nt_ref(nt, k, "arguments"), cn = 0;
-        const int *cv = ca >= 0 ? nt_arr(nt, ca, "arguments", &cn) : NULL;
-        const char *sn = cn == 1 && nt_kind(nt, cv[0]) == NK_SymbolNode ? nt_str(nt, cv[0], "value") : NULL;
-        if (!sn || !sp_streq(sn, dn)) continue;
-      }
-      for (int i = 0; i < 32 && found != -2; i++) {
-        const char *pn = mask >> i & 1 ? block_param_name(c, blk, i) : NULL;
-        if (pn && sp_streq(pn, nm)) found = found == -1 || found == r ? r : -2;
-      }
+  for (int e = first; e && found != -2; e = g_bpc[e - 1].next) {
+    int k = g_bpc[e - 1].call, blk = nt_ref(nt, k, "block"), r = nt_ref(nt, k, "receiver");
+    const char *cn = nt_str(nt, k, "name"), *sn = NULL;
+    if (nt_kind(nt, k) != NK_CallNode || r < 0 || !cn || comp_scope_of(c, blk) != sc) continue;
+    if (sp_streq(cn, "send") || sp_streq(cn, "public_send") || sp_streq(cn, "__send__")) {
+      int an = 0;
+      const int *av = nt_call_args(nt, k, &an);
+      if (an == 1 && nt_kind(nt, av[0]) == NK_SymbolNode) sn = nt_str(nt, av[0], "value");
+    }
+    unsigned mask = 0;
+    for (int qi = 0; qi < g_yso_nlist; qi++) {
+      const Scope *d = &c->scopes[g_yso_list[qi]];
+      if (d->name && d->def_node >= 0 && (sp_streq(d->name, cn) || (sn && sp_streq(d->name, sn)))) mask |= g_yso[g_yso_list[qi]];
+    }
+    for (int i = 0; i < 32 && mask >> i && found != -2; i++) {
+      const char *pn = mask >> i & 1 ? block_param_name(c, blk, i) : NULL;
+      if (pn && sp_streq(pn, nm)) found = found == -1 || found == r ? r : -2;
     }
   }
   return found < 0 ? -1 : found;

@@ -53970,6 +53970,169 @@ int desugar_computed_record_const(Compiler *c) {
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }
+
+/* ---- a class header in a lambda beside one of another superclass ------------
+   `f = -> { class Foo < A; end }` and `class Foo < B; end`: the one that runs first makes Foo, and the other raises
+   TypeError where it runs ("superclass mismatch for class Foo"). Which it is must be known here, as Foo has one
+   superclass. It is where the lambda is a local's of the statement list that holds the other header and every read
+   of that local stands in a statement after the header's (the header is first), or where a statement ahead of the
+   header's is the lambda's call (the lambda's is). Any other pair is left to check_class_redeclarations, which
+   refuses it. */
+static int sr_header(const NodeTable *nt, int id, const char **leaf, const char **sup) {
+  int cp = nt_ref(nt, id, "constant_path"), sc = nt_ref(nt, id, "superclass");
+  if (cp < 0 || nt_kind(nt, cp) != NK_ConstantReadNode) return 0;
+  *leaf = nt_str(nt, cp, "name");
+  *sup = sc >= 0 && nt_kind(nt, sc) == NK_ConstantReadNode ? nt_str(nt, sc, "name") : NULL;
+  return *leaf != NULL;
+}
+/* Is superclass name nm a class no other name of the program's holds: written by headers alone, or by one write of a
+   call's value? */
+static int sr_names_class(const NodeTable *nt, const char *nm) {
+  static const NodeKind other[] = { NK_ConstantTargetNode, NK_ConstantOrWriteNode, NK_ConstantAndWriteNode, NK_ConstantOperatorWriteNode };
+  int n = 0;
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w)
+    if (sp_streq(nt_str(nt, w, "name"), nm)) {
+      int v = nt_ref(nt, w, "value");
+      if (n++ || v < 0 || nt_kind(nt, v) != NK_CallNode || !is_new_name(nt_str(nt, v, "name"))) return 0;
+    }
+  for (size_t k = 0; k < sizeof other / sizeof *other; k++)
+    NT_FOREACH_KIND(nt, other[k], w) if (sp_streq(nt_str(nt, w, "name"), nm)) return 0;
+  return 1;
+}
+/* The body statements of lambda literal v (`-> { }`, `lambda { }`, `proc { }`), -1 for another value */
+static int sr_lambda_body(const NodeTable *nt, int v) {
+  if (v < 0) return -1;
+  if (nt_kind(nt, v) == NK_CallNode) {
+    const char *nm = nt_str(nt, v, "name");
+    if (nt_ref(nt, v, "receiver") >= 0 || !nm || (!sp_streq(nm, "lambda") && !sp_streq(nm, "proc"))) return -1;
+    v = nt_ref(nt, v, "block");
+    if (v < 0 || nt_kind(nt, v) != NK_BlockNode) return -1;
+  }
+  else if (nt_kind(nt, v) != NK_LambdaNode) return -1;
+  int b = nt_ref(nt, v, "body");
+  return b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? b : -1;
+}
+/* Is header id a statement of list body that runs whenever the list does: nothing ahead of it but other headers,
+   defs and writes of literals? */
+static int sr_runs_first(const NodeTable *nt, int body, int id) {
+  int n = 0;
+  const int *st = nt_arr(nt, body, "body", &n);
+  for (int i = 0; i < n; i++) {
+    if (st[i] == id) return 1;
+    NodeKind k = nt_kind(nt, st[i]);
+    int v = k == NK_LocalVariableWriteNode ? nt_ref(nt, st[i], "value") : -1;
+    if (k != NK_DefNode && !(v >= 0 && nt_is_simple_literal_kind(nt_kind(nt, v)))) return 0;
+  }
+  return 0;
+}
+/* The statement of list `list` that holds node id, by its index; -1 for none. */
+static int sr_index(const NodeTable *nt, const int *par, int list, int id) {
+  int n = 0, up = id;
+  while (up >= 0 && par[up] != list) up = par[up];
+  const int *st = up >= 0 ? nt_arr(nt, list, "body", &n) : NULL;
+  for (int i = 0; i < n; i++) if (st[i] == up) return i;
+  return -1;
+}
+/* Does header id run whenever statement i of list, which holds it, does: the statement itself, or the first
+   statement of a begin (of one in it) that is? */
+static int sr_sure(const NodeTable *nt, const int *par, int list, int id) {
+  for (int s = id; ; ) {
+    int up = par[s], n = 0;
+    if (up == list) return 1;
+    if (up < 0 || nt_kind(nt, up) != NK_StatementsNode || nt_arr(nt, up, "body", &n)[0] != s) return 0;
+    s = par[up];
+    if (s < 0 || nt_kind(nt, s) != NK_BeginNode || nt_ref(nt, s, "statements") != up) return 0;
+  }
+}
+/* Does the subtree at n read local var (1; a `binding` may too), or give it another value (2)? */
+static int sr_uses_local(const NodeTable *nt, int n, const char *var) {
+  NodeKind k = nt_kind(nt, n);
+  int use = 0, ch;
+  if (k == NK_LocalVariableReadNode) return sp_streq(nt_str(nt, n, "name"), var);
+  if ((k == NK_LocalVariableWriteNode || k == NK_LocalVariableTargetNode || k == NK_LocalVariableOrWriteNode ||
+       k == NK_LocalVariableAndWriteNode || k == NK_LocalVariableOperatorWriteNode) && sp_streq(nt_str(nt, n, "name"), var)) return 2;
+  if (k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && nt_name_is(nt, n, SYM_BINDING)) use = 1;
+  for (NtChildIter it = nt_children(nt, n); use < 2 && nt_child_next(nt, &it, &ch); ) {
+    int u = sr_uses_local(nt, ch, var);
+    if (u > use) use = u;
+  }
+  return use;
+}
+/* Does statement s surely call the lambda local var holds: itself, or as the value it writes to a local or the first
+   argument it passes (`p f.call`)? */
+static int sr_calls_local(const NodeTable *nt, int s, const char *var) {
+  for (int depth = 0; s >= 0 && depth < 8; depth++) {
+    if (nt_kind(nt, s) == NK_LocalVariableWriteNode) { s = nt_ref(nt, s, "value"); continue; }
+    if (nt_kind(nt, s) != NK_CallNode) return 0;
+    int rv = nt_ref(nt, s, "receiver"), n = 0;
+    if (rv >= 0) {
+      const char *nm = nt_str(nt, s, "name");
+      return nm && nt_kind(nt, rv) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, rv, "name"), var) && !nt_safe_nav(nt, s) &&
+             (sp_streq(nm, "call") || sp_streq(nm, "()") || sp_streq(nm, "[]") || sp_streq(nm, "yield") || sp_streq(nm, "==="));
+    }
+    const int *av = nt_call_args(nt, s, &n);
+    s = n > 0 ? av[0] : -1;
+  }
+  return 0;
+}
+/* Which of the two is first: 1 the lambda's, 2 the other, 0 not known. */
+static int sr_first(const NodeTable *nt, const int *par, int write, int lbody, int lh, int list, int h) {
+  const char *var = nt_str(nt, write, "name");
+  int at = sr_index(nt, par, list, h), w = sr_index(nt, par, list, write), n = 0, after = 1, called = 0;
+  const int *st = nt_arr(nt, list, "body", &n);
+  if (!var || at < 0 || w < 0 || at == w || st[w] != write) return 0;
+  for (int i = 0; i < n; i++) {
+    if (i == w) continue;
+    int use = sr_uses_local(nt, st[i], var);
+    if (use == 2) return 0;
+    if (!use) continue;
+    if (i <= at) after = 0;
+    if (i > w && i < at && sr_calls_local(nt, st[i], var)) called = 1;
+  }
+  if (called) return sr_runs_first(nt, lbody, lh) ? 1 : 0;
+  return after && sr_sure(nt, par, list, h) ? 2 : 0;
+}
+int desugar_superclass_races(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int made = 0;
+  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, write) {
+    int lbody = sr_lambda_body(nt, nt_ref(nt, write, "value")), n = 0;
+    if (lbody < 0) continue;
+    const int *st = nt_arr(nt, lbody, "body", &n), *par = nt_parents(nt);
+    int list = par[write];
+    if (list < 0 || nt_kind(nt, list) != NK_StatementsNode) continue;
+    for (int i = 0; i < n; i++) {
+      const char *leaf, *sup, *l2, *s2;
+      int lh = st[i], h = -1, ok = 1;
+      if (nt_kind(nt, lh) != NK_ClassNode || !sr_header(nt, lh, &leaf, &sup) || !sup) continue;
+      /* (one other header with a superclass; any without one stands after both, where it only reopens Foo) */
+      NT_FOREACH_KIND(nt, NK_ClassNode, o) {
+        if (o == lh || !sr_header(nt, o, &l2, &s2) || !sp_streq(l2, leaf)) continue;
+        if (nt_ref(nt, o, "superclass") < 0) continue;
+        if (h >= 0 || !s2 || sp_streq(s2, sup)) ok = 0;
+        h = o;
+      }
+      if (!ok || h < 0 || !sr_names_class(nt, sup) || !nt_str(nt, nt_ref(nt, h, "superclass"), "name") ||
+          !sr_names_class(nt, nt_str(nt, nt_ref(nt, h, "superclass"), "name"))) continue;
+      int at = sr_index(nt, par, list, h);
+      if (at < 0) continue;
+      for (int u = par[h]; ok && u != list; u = par[u])   /* (in the list's own scope) */
+        ok = nt_kind(nt, u) == NK_StatementsNode || nt_kind(nt, u) == NK_BeginNode || nt_kind(nt, u) == NK_IfNode ||
+             nt_kind(nt, u) == NK_UnlessNode || nt_kind(nt, u) == NK_ElseNode;
+      NT_FOREACH_KIND(nt, NK_ClassNode, o)
+        if (o != lh && o != h && sr_header(nt, o, &l2, &s2) && sp_streq(l2, leaf) && sr_index(nt, par, list, o) <= at) ok = 0;
+      NT_FOREACH_KIND(nt, NK_ModuleNode, o) if (sr_header(nt, o, &l2, &s2) && sp_streq(l2, leaf)) ok = 0;
+      NT_FOREACH_KIND(nt, NK_ConstantWriteNode, o) if (sp_streq(nt_str(nt, o, "name"), leaf)) ok = 0;
+      int first = ok ? sr_first(nt, par, write, lbody, lh, list, h) : 0;
+      if (!first) continue;
+      char msg[600];
+      snprintf(msg, sizeof msg, "superclass mismatch for class %s", leaf);
+      made |= header_becomes_raise(c, first == 1 ? h : lh, "TypeError", msg);
+      break;
+    }
+  }
+  return made;
+}
 int desugar_sclass_cond_builtin_aliases(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;

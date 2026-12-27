@@ -18458,16 +18458,12 @@ int elab_history_unplaced(Compiler *c, int cls, int sg, const char *name, int re
   }
   return 0;
 }
-int elab_class_has_explicit_super(const Compiler *c, int cls) {
+static int elab_class_has_explicit_super(const Compiler *c, int cls) {
   if (cls < 0 || cls >= c->nclasses) return 0;
   const ClassInfo *kc = &c->classes[cls];
   if (kc->def_node >= 0 && class_def_super(c->nt, kc->def_node) >= 0) return 1;
   const LrClass *lk = c->lrec ? lr_class(c->lrec, cls) : NULL;
   return lk && lk->has_sup;
-}
-int elab_class_super_resolved(Compiler *c, int cls) {
-  int s = lr_super(c, cls);
-  return s >= 0 && s < c->nclasses ? s : -1;
 }
 static int lr_builtin_const_clean(Compiler *c, const char *name) {
   const LoadRecord *r = c->lrec;
@@ -18519,19 +18515,6 @@ static int lr_plain_builtin_mixin(Compiler *c, int cls, int ref) {
     return lr_builtin_const_clean(c, nm);
   }
   return 0;
-}
-int elab_super_is_unreopened_core(Compiler *c, int cls) {
-  const NodeTable *nt = c->nt;
-  if (cls < 0 || cls >= c->nclasses || c->classes[cls].def_node < 0) return 0;
-  int sc = class_def_super(nt, c->classes[cls].def_node);
-  if (sc < 0) return 0;
-  NodeKind k = nt_kind(nt, sc);
-  if (k != NK_ConstantReadNode && !(k == NK_ConstantPathNode && nt_ref(nt, sc, "parent") < 0)) return 0;
-  const char *nm = nt_str(nt, sc, "name");
-  int slot = nm ? builtin_core_class_slot(nm) : -1;
-  if (slot < 0 || slot == CORE_CLASS_REOPEN || builtin_core_is_module(slot) || comp_core_class(c, slot) >= 0) return 0;
-  if (const_node_class_index(c, sc) >= 0) return 0;
-  return lr_builtin_const_clean(c, nm);
 }
 typedef struct { Compiler *c; const char *name; int found; } LrUnplaced_;
 static int lr_unp_own(void *ud, int cls, int sg) {
@@ -23481,11 +23464,25 @@ int elab_call_window(Compiler *c, int id, ElabWindow *w) {
     handler |= a >= 0 && a < np && lr_handler_body(c, par, np, a) &&
                (nt_kind(c->nt, a) == NK_PostExecutionNode || !an_def_value_used(c->nt, par, par[a]));
     if (!(a >= 0 && a < r->n && elab_point_of(c, a).region < 0)) break;
-    a = lr_climb_up(c, par, a);
+    int up = lr_climb_up(c, par, a);
+    if (up < 0) break;
+    a = up;
   }
   LoadPoint p = elab_point_of(c, a), end;
   if (r->recorded && (p.region < 0 || nt_int(c->nt, id, "enum_in_copy", -1) >= 0) && lr_enum_walk_window(c, r, id, w)) return ELAB_YES;
   if (r->recorded && p.region < 0 && lr_send_helper_window(c, r, par, np, id, w)) return ELAB_YES;
+  const Scope *made = p.region < 0 && a >= 0 ? comp_scope_of(c, id) : NULL;
+  if (r->recorded && r->nregion < 2 && made && made->idx > 0 && made->entry != ENTRY_NAMED &&
+      (made->body == a || made->def_node == a)) {
+    /* a method a pass made of nothing the program wrote (an Enumerable helper of a class's #each, a version entry): no
+       statement defines it, so its body may run anywhere in the load. Not the entry that stands for a conditional def
+       (ENTRY_NAMED): the mark it tests places its arms. */
+    lr_run_points(c);
+    w->from = (LoadPoint){ 0, 0, -1 };
+    w->to = (LoadPoint){ 0, r->rend[0], -1 };
+    w->post = r->post;
+    return ELAB_YES;
+  }
   if (!r->recorded || p.region < 0) return ELAB_UNKNOWN;
   lr_run_points(c);
   w->from = p;
@@ -25870,10 +25867,13 @@ unsigned elab_return_jumps(Compiler *c) {
 /* A method the compiler makes for the program after the record took its
    names (a synthesized helper a rewritten call names, such as
    __enum_to_a, which calls the program's #each) joins the set, kept
-   sorted. */
+   sorted. Its body calls the program's methods too, maybe ahead of their
+   first version: that is asked again (lr_late_make). */
 void elab_names_add(Compiler *c, const char *name) {
   LoadRecord *r = c->lrec;
-  if (!r || !name || lr_named(c, name)) return;
+  if (!r || !name) return;
+  if (r->lated >= 0) { r->lated = -1; r->hgen++; }
+  if (lr_named(c, name)) return;
   lr_name(r, name, "");
   char *d = r->names[r->nnames - 1];
   int i = r->nnames - 1;

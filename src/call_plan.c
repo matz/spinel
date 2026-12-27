@@ -33375,13 +33375,12 @@ static int ver_entry_emit(Compiler *c, int rcls, int sg, const char *name, int a
    the receiver's class by its Ruby name, read at run time when cls has
    subclasses, is a module or is a Class.new class (which may have no name,
    or take one only at run time) */
-static int ver_no_method_node(Compiler *c, int cls, int sg, const char *name, int args, int ar, int vcall) {
+static int ver_no_method_node(Compiler *c, int cls, int sg, const char *name, int ar, int vcall) {
   char msg[512];
   int super = vcall == 2, priv = vcall == 3, prot = vcall == 4;   /* (2: super reaching no method; 3: private method called; 4: protected method called) */
   const char *what = prot ? "protected method" : priv ? "private method" : super ? "super: no superclass method" : vcall ? "undefined local variable or method" : "undefined method";
   const char *verb = priv || prot ? " called" : "";
   vcall = vcall == 1;
-  if (vcall) args = -1;   /* (NameError takes no arguments array) */
   int mod = cls >= 0 && comp_class_is_module(c, &c->classes[cls]), nd = 0;
   comp_sym_intern(c, name);   /* (the error's name, a Symbol made after the literals were interned) */
   if (cls >= 0) comp_descendants(c, cls, &nd);
@@ -33390,26 +33389,23 @@ static int ver_no_method_node(Compiler *c, int cls, int sg, const char *name, in
                    cls == comp_core_class(c, CORE_KERNEL) || cls == comp_core_class(c, CORE_NILCLASS) ||
                    sp_streq(class_ruby_name(c, cls), "TrueClass") || sp_streq(class_ruby_name(c, cls), "FalseClass"))) {
     snprintf(msg, sizeof msg, "%s '%s'%s for ", what, name, verb);
-    return disp_raise_no_method_recv_desc_args(c, name, msg, args, ar, vcall);
+    return disp_raise_no_method_recv_desc(c, name, msg, ar, vcall);
   }
   else if (nd || (mod && !sg) || comp_class_anonymous(c, cls)) {
     snprintf(msg, sizeof msg, "%s '%s'%s for %s", what, name, verb, sg ? "class " : "an instance of ");
-    return disp_raise_no_method_self_args(c, name, msg, !sg, args, ar, vcall);
+    return disp_raise_no_method_self(c, name, msg, !sg, ar, vcall);
   }
   else if (sg) snprintf(msg, sizeof msg, "%s '%s'%s for %s %s", what, name, verb, mod ? "module" : "class", class_ruby_name(c, cls));
   else snprintf(msg, sizeof msg, "%s '%s'%s for an instance of %s", what, name, verb, class_ruby_name(c, cls));
-  return disp_raise_no_method_args(c, name, msg, args, ar, vcall);
+  return disp_raise_no_method(c, name, msg, ar, vcall);
 }
 /* The raise of the NoMethodError (or NameError) of cls's side sg for `name`. On a builtin's own singleton, where the
    program may define `Kernel.raise` itself, it is the builtin's raise, as `Kernel.raise` written so is once
    desugar_kernel_recv has dropped its receiver. */
-static int ver_no_method_raise_args(Compiler *c, int cls, int sg, const char *name, int args, int ar, int vcall) {
-  int r = ver_no_method_node(c, cls, sg, name, args, ar, vcall);
+static int ver_no_method_raise(Compiler *c, int cls, int sg, const char *name, int ar, int vcall) {
+  int r = ver_no_method_node(c, cls, sg, name, ar, vcall);
   if (sg && cls >= 0 && c->classes[cls].is_builtin_const && nt_kind(c->nt, r) == NK_CallNode) nt_set_kernel_fn_call((NodeTable *)c->nt, r);
   return r;
-}
-static int ver_no_method_raise(Compiler *c, int cls, int sg, const char *name, int ar, int vcall) {
-  return ver_no_method_raise_args(c, cls, sg, name, -1, ar, vcall);
 }
 /* See analyze_internal.h. */
 int cplan_no_method_raise(Compiler *c, int cls, int sg, const char *name) {
@@ -43979,109 +43975,17 @@ int cplan_range_each_source(Compiler *c, int mi) {
   return name && sp_streq(name, s->name);
 }
 
-static int range_each_class_has_name(Compiler *c, int k, const char *name) {
-  ElabVersion mv[1];
-  if (k < 0) return 0;
-  if (call_target(c, -1, k, name, 0, NULL) >= 0) return 1;
-  if (call_attr_target(c, -1, k, name, CT_ATTR, NULL)) return 1;
-  const char *ra = comp_resolve_alias(c, k, name);
-  if (ra && !sp_streq(ra, name)) return 1;
-  if (elab_chain_versions(c, k, 0, name, mv, 1) != 0) return 1;
-  if (elab_chain_has_unplaced(c, k, name)) return 1;
-  return 0;
-}
-
-static int range_each_roots_have_name(Compiler *c, int cid, const char *name, int include_self) {
-  static const int roots[] = { CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT };
-  int checks[5] = { include_self ? cid : -1, -1, -1, -1, c->toplevel_class };
-  for (int i = 0; i < 3; i++) checks[i + 1] = comp_core_class(c, roots[i]);
-  for (int i = 0; i < 5; i++)
-    if (checks[i] >= 0 && (include_self || checks[i] != cid) && range_each_class_has_name(c, checks[i], name))
-      return 1;
-  ElabVersion mv[1];
-  return elab_chain_versions(c, -1, 0, name, mv, 1) != 0 || elab_chain_has_unplaced(c, -1, name);
-}
-
-static int range_each_has_mm(Compiler *c, int cid) {
-  return cplan_mm_owner(c, -1, cid, 0).kind != MM_NONE ||
-         range_each_roots_have_name(c, cid, METHOD_MISSING_NAME, 1);
-}
-
 void cplan_range_each_versions(Compiler *c, int ci, RangeEachVersions *out) {
   *out = (RangeEachVersions){0};
-  if (ci < 0 || ci >= c->nclasses) return;
-  int range = ci == comp_core_class(c, CORE_RANGE);
-  /* For non-Range classes, gate strictly on plain Object-rooted user classes so
-     inherited builtin #each / reopened builtin ancestor chains never interfere. */
-  if (!range) {
-    const ClassInfo *kc = &c->classes[ci];
-    if (comp_class_is_module(c, kc) || kc->parent >= 0 || kc->core_slot >= 0 ||
-        kc->is_builtin_const || kc->is_struct || kc->is_data || kc->def_node < 0 ||
-        is_builtin_reopen(kc->name) || elab_class_has_explicit_super(c, ci))
-      return;
-  }
+  if (ci < 0 || ci >= c->nclasses || ci != comp_core_class(c, CORE_RANGE)) return;
   ElabVersion *vs;
-  int nv = range_each_chain(c, ci, &vs);
+  int nv = range_each_chain(c, ci, &vs), n = 0;
   if (nv < 2) { free(vs); return; }
   out->arms = sp_xmalloc((size_t)nv * sizeof *out->arms);
   if (elab_chain_has_unplaced(c, ci, "each")) goto done;
-  int n = 0, from = nv - 1;
-  /* (a version ahead of one made before any object of the class exists runs for none) */
-  while (!range && from > 0 && !vs[from].v->early) from--;
-  if (!range && from == nv - 1) goto done;
-  /* (none runs before the first is made, nor past a statement that takes the last away) */
-  int need_lacks = !range && !from && !vs[0].v->early;
-  for (int i = from; !range && !need_lacks && i < nv; i++)
-    need_lacks = (vs[i].v->kind == LR_UNDEF || vs[i].v->kind == LR_REMOVE) && !vs[i].v->may;
-  if (need_lacks && (range_each_has_mm(c, ci) || range_each_roots_have_name(c, ci, "each", 0))) goto done;
-  /* Bail out if any class has an unresolved or divergent superclass that could
-     inherit from ci outside comp_descendants(c, ci). */
-  for (int k = 0; k < c->nclasses; k++) {
-    const ClassInfo *kc = &c->classes[k];
-    if (comp_class_is_module(c, kc)) continue;
-    int lsup = elab_class_super_resolved(c, k);
-    if (lsup >= 0 && lsup != kc->parent) goto done;
-    if (kc->parent < 0 && !kc->is_builtin_const && !kc->is_struct && !kc->is_data &&
-        elab_class_has_explicit_super(c, k) && !elab_super_is_unreopened_core(c, k))
-      goto done;
-  }
-  /* Leave a class whose descendant answers, removes, or intercepts each on its own. */
-  {
-    int nd = 0;
-    const int *ds = comp_descendants(c, ci, &nd);
-    if (nd > 0) {
-      const char *ca = comp_resolve_alias(c, ci, "each");
-      int any_undef = elab_name_has_undef(c, "each");
-      ElabVersion *dvs = sp_xmalloc((size_t)nv * sizeof *dvs);
-      int sub_diff = 0;
-      for (int i = 0; i < nd && !sub_diff; i++) {
-        int d = ds[i];
-        const char *da = comp_resolve_alias(c, d, "each");
-        int es = call_target(c, -1, d, "each", CT_METHODS, NULL);
-        if ((es >= 0 && (c->scopes[es].class_id != ci ||
-                         (!sp_streq(c->scopes[es].name, "each") && !(ca && sp_streq(c->scopes[es].name, ca))))) ||
-            (da == NULL) != (ca == NULL) || (da && ca && !sp_streq(da, ca)) ||
-            call_attr_target(c, -1, d, "each", CT_ATTR, NULL) ||
-            cplan_undefined(c, d, 0, "each") ||
-            (any_undef && (c->classes[d].nincluded_mods > 0 || c->classes[d].nprepended_mods > 0)) ||
-            (need_lacks && range_each_has_mm(c, d)) ||
-            elab_chain_has_unplaced(c, d, "each") ||
-            elab_chain_versions(c, d, 0, "each", dvs, nv) != nv)
-          sub_diff = 1;
-        for (int j = 0; j < nv && !sub_diff; j++)
-          if (dvs[j].hist != vs[j].hist || dvs[j].v != vs[j].v) sub_diff = 1;
-      }
-      free(dvs);
-      if (sub_diff) goto done;
-    }
-  }
-  for (int i = range ? 0 : from; i < nv; i++) {
+  for (int i = 0; i < nv; i++) {
     const LrDef *v = vs[i].v;
     if (vs[i].hist != vs[0].hist || v->body) goto done;
-    /* (a class of the program has no iterator behind its own: only defs that all run, one after the other, and the
-       statements that take one away) */
-    if (!range && !v->may && (v->kind == LR_UNDEF || v->kind == LR_REMOVE)) continue;
-    if (!range && (v->kind != LR_DEF || v->may || v->arm1)) goto done;
     if (v->kind == LR_UNDEF) continue;
     if (v->kind != LR_DEF && v->kind != LR_ALIAS) goto done;
     int owner = -1;
@@ -44096,7 +44000,6 @@ void cplan_range_each_versions(Compiler *c, int ci, RangeEachVersions *out) {
   if (!n) goto done;
   out->cell = vs[0].cell;
   out->n = n;
-  out->lacks = need_lacks ? ci + 1 : 0;
   ver_need_history_guard(c, ci, 0, "each");
 done:
   if (!out->n) { free(out->arms); out->arms = NULL; }
@@ -44148,22 +44051,9 @@ int cplan_range_each_call(Compiler *c, const RangeEachVersions *plan, int call) 
   char cell[32];
   ver_cell_name(plan->cell, cell);
   int result = call;
-  if (!plan->lacks) ver_pin(c, call, plan->arms[plan->n - 1].scope, 0);
-  if (plan->lacks) {
-    int args = -1, an = nt_ref(nt, call, "arguments"), argc = 0;
-    const int *argv = an >= 0 ? nt_arr(nt, an, "arguments", &argc) : NULL;
-    if (argc > 0) {
-      int *el = sp_xmalloc((size_t)argc * sizeof *el), ne = 0;
-      for (int i = 0; i < argc; i++)
-        if (nt_kind(nt, argv[i]) != NK_BlockArgumentNode) el[ne++] = argv[i];
-      for (int i = 0; i < ne; i++) el[i] = nt_clone_subtree(nt, el[i]);
-      if (ne > 0) args = ast_array(nt, el, ne);
-      free(el);
-    }
-    result = ver_no_method_raise_args(c, plan->lacks - 1, 0, "each", args, 0, 0);
-  }
-  for (int i = plan->n - (plan->lacks ? 1 : 2); i >= 0; i--) {
-    int arm = i == plan->n - 1 ? call : nt_clone_subtree(nt, call);
+  ver_pin(c, call, plan->arms[plan->n - 1].scope, 0);
+  for (int i = plan->n - 2; i >= 0; i--) {
+    int arm = nt_clone_subtree(nt, call);
     ver_pin(c, arm, plan->arms[i].scope, 0);
     DispArm test = { cell, plan->arms[i].value, "each", plan->cell + 1, 0 };
     result = disp_choose(nt, disp_cell_any(nt, &test, 1), arm, result);

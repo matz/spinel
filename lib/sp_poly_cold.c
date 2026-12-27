@@ -728,8 +728,18 @@ static const char *sp_poly_rangesub_display(sp_RbVal v, int inspect) {
    program's subclass of it (`class T < Array`): the class's own to_s or
    inspect, or NULL (the builtin's). CRuby's pp lays out an Array or a
    Hash by its own pretty_print, so pp does not ask a subclass's inspect. */
+/* The value whose builtin to_s or inspect runs now (sp_poly_inspect_builtin,
+   sp_poly_to_s_builtin, as for a `super` of the class's own method):
+   sp_poly_bsub_display leaves it to the builtin once, and its elements still
+   ask their class. */
+static SP_TLS const void *sp_bsub_display_own;
+
 static const char *sp_poly_bsub_display(sp_RbVal v, int inspect) {
   if (SP_LIKELY(sp_bsub_cls_fn == NULL) || v.tag != SP_TAG_OBJ || v.cls_id >= 0 || !v.v.p) return NULL;
+  if (sp_bsub_display_own == v.v.p) {
+    sp_bsub_display_own = NULL;
+    return NULL;
+  }
   int collection = sp_poly_is_array_kind(v.cls_id) || sp_poly_is_hash_kind(v.cls_id);
   if (!collection && v.cls_id != SP_BUILTIN_STRBUF) return NULL;
   if (inspect && collection && sp_pp_printing) return NULL;
@@ -1708,7 +1718,7 @@ static const char *sp_poly_to_s_impl(sp_RbVal v, size_t *length)
           }
           /* a builtin container kind with no explicit arm above (the hash
              variants): to_s is its inspect */
-          if (sp_poly_is_hash_kind(v.cls_id)) return sp_poly_inspect(v);
+          if (sp_poly_is_hash_kind(v.cls_id)) return sp_poly_inspect_builtin(v);   /* (not a subclass's own inspect) */
           return sp_str_empty;
       }
     default: return sp_str_empty;
@@ -1717,6 +1727,18 @@ static const char *sp_poly_to_s_impl(sp_RbVal v, size_t *length)
 
 const char *sp_poly_to_s(sp_RbVal v) {
   return sp_poly_to_s_impl(v, NULL);
+}
+
+/* The builtin's own to_s of v, which does not ask the class of a subclass
+   instance for its to_s (its elements still ask): the entry for the
+   builtin's method itself, as a `super` from the class's to_s calls it. */
+const char *sp_poly_to_s_builtin(sp_RbVal v) {
+  const void *was = sp_bsub_display_own;
+  v = sp_arr_res(v);
+  sp_bsub_display_own = v.tag == SP_TAG_OBJ ? v.v.p : NULL;
+  const char *r = sp_poly_to_s_impl(v, NULL);
+  sp_bsub_display_own = was;
+  return r;
 }
 
 const char *sp_poly_to_s_bytes_owner(sp_RbVal v, size_t *length, sp_String **owner) {
@@ -2016,6 +2038,16 @@ const char *sp_RangeSub_inspect(sp_RangeSub *r) {
     case SP_BUILTIN_OBJ_RANGE: return sp_orange_inspect(&r->u.o);
     default: return sp_Range_inspect(&r->u.i);
   }
+}
+
+/* The builtin's own inspect of v (see sp_poly_to_s_builtin) */
+const char *sp_poly_inspect_builtin(sp_RbVal v) {
+  const void *was = sp_bsub_display_own;
+  v = sp_arr_res(v);
+  sp_bsub_display_own = v.tag == SP_TAG_OBJ ? v.v.p : NULL;
+  const char *r = sp_poly_inspect(v);
+  sp_bsub_display_own = was;
+  return r;
 }
 
 /* the inspect pp prints: sp_poly_inspect with the program's own

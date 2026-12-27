@@ -3559,7 +3559,7 @@ static SP_TLS char fx_display_skip;
 static sp_RbVal fx_display_builtin(sp_RbVal v, char which) {
   fx_display_own = v;
   fx_display_skip = which;
-  sp_RbVal r = which == 't' ? (fx_bsub_tail(v) ? sp_box_str_new(sp_poly_to_s(v)) : sp_poly_to_s_box(v)) : sp_box_str_new(sp_str_dup(sp_poly_inspect(v)));
+  sp_RbVal r = which == 't' ? (fx_bsub_tail(v) ? sp_box_str_new(sp_poly_to_s_builtin(v)) : sp_poly_to_s_box(v)) : sp_box_str_new(sp_str_dup(sp_poly_inspect_builtin(v)));
   fx_display_skip = 0;
   return r;
 }

@@ -46,5 +46,46 @@ class M6::N::A
   def to_a = [:own6]
 end
 
+# a qualified write's first segment is looked up where it is written: N has no M, so this is the top level's M::R
+class Own8; end
+module M8; R = Range; end
+module N8; M8::R = Own8; end
+class M8::R; def to_a = [:own8]; end
+
+# many writes that may keep the same alias: each one is read once
+class Own9; end
+R9 = Own9
+R9 = R9 if ARGV.empty?
+R9 = R9 if ARGV.empty?
+R9 = R9 if ARGV.empty?
+R9 = R9 if ARGV.empty?
+R9 = R9 if ARGV.empty?
+R9 = R9 if ARGV.empty?
+R9 = R9 if ARGV.empty?
+R9 = R9 if ARGV.empty?
+R9 = R9 if ARGV.empty?
+R9 = R9 if ARGV.empty?
+R9 = R9 if ARGV.empty?
+R9 = R9 if ARGV.empty?
+R9 = R9 if ARGV.empty?
+R9 = R9 if ARGV.empty?
+R9 = R9 if ARGV.empty?
+R9 = R9 if ARGV.empty?
+R9 = R9 if ARGV.empty?
+R9 = R9 if ARGV.empty?
+R9 = R9 if ARGV.empty?
+R9 = R9 if ARGV.empty?
+R9 = R9 if ARGV.empty?
+R9 = R9 if ARGV.empty?
+R9 = R9 if ARGV.empty?
+R9 = R9 if ARGV.empty?
+R9 = R9 if ARGV.empty?
+R9 = R9 if ARGV.empty?
+R9 = R9 if ARGV.empty?
+R9 = R9 if ARGV.empty?
+R9 = R9 if ARGV.empty?
+R9 = R9 if ARGV.empty?
+class R9; def to_a = [:own9]; end
+
 p f(1..3)
-p [R1.new.to_a, A2.new.to_a, M7::A.new.to_a, M3::R.new.to_a, M6::N::A.new.to_a]
+p [R1.new.to_a, A2.new.to_a, M7::A.new.to_a, M3::R.new.to_a, M6::N::A.new.to_a, M8::R.new.to_a, R9.new.to_a]

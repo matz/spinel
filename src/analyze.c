@@ -2019,6 +2019,7 @@ static void mark_ext_entry(const char *cls, const char *meth, void *ud) {
    compute_reachable (its fw_seen), for the emitter: an arm of a name that
    did not arrive is never run, and what it calls was left unreached. */
 static ANameHash g_fwd_arrived; static char **g_fwd_arrived_names; static int g_fwd_arrived_n, g_fwd_all = 1;
+static int g_fwd_any_name = 1;   /* (a method_missing may be handed a name only the run knows: CrReachCtx.fw_all) */
 static void cr_fwd_arrived_set(const ANameHash *seen, int all, int parked) {
   for (int i = 0; i < g_fwd_arrived_n; i++) free(g_fwd_arrived_names[i]);
   free(g_fwd_arrived_names); g_fwd_arrived_names = NULL; g_fwd_arrived_n = 0;
@@ -3013,6 +3014,7 @@ static void compute_reachable_once(Compiler *c, int typed) {
   free(R.called_names);
   anh_free(&R.cn_set); anh_free(&R.sn_set); free(R.sn_first); free(R.sn_link);
   cr_fwd_arrived_set(&R.fw_seen, R.fw_all, R.fw_parked.n > 0);
+  g_fwd_any_name = R.fw_all;
   anh_free(&R.fw_seen); anh_free(&R.fw_parked); free(R.fw_park); free(R.fw_ready);
   for (int i = 0; i < R.fw_n; i++) free(R.fw_names[i]);
   free(R.fw_names);
@@ -60934,10 +60936,32 @@ void an_reach_settle(Compiler *c) {
       an_reach_skip_stop(c, s);
     }
 }
+/* May a method_missing of the program be handed a name that is of no call written out: by the census, or by a
+   method_missing call or super the census did not walk? A send of the name parameter then reaches any method; else
+   only those of the names the reached methods call, which are the names that arrive. */
+static int an_reach_any_name_missing(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  if (g_fwd_any_name) return 1;
+  for (int id = an_calls_named_first(c, "method_missing"); id >= 0; id = an_calls_named_next(id)) {
+    int ac = 0, how = (int)nt_int(nt, id, "dsend_mm", 0) ? (int)nt_int(nt, id, "dsend_mm_names", 3) : 0;
+    const int *av = nt_call_args(nt, id, &ac);
+    if (how == 1 || how == 2 || nt_int(nt, id, "dyn_fwd", 0)) continue;
+    if (how == 3 || ac < 1 || (nt_kind(nt, av[0]) != NK_SymbolNode && !an_missing_name_param_any(c, av[0]))) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_SuperNode, id) {
+    const Scope *sc = comp_scope_of(c, id);
+    if (!sc || !sc->name || strncmp(sc->name, "method_missing", 14) || (sc->name[14] && sc->name[14] != '#')) continue;
+    int ac = 0;
+    const int *av = nt_call_args(nt, id, &ac);
+    if (ac < 1 || (nt_kind(nt, av[0]) != NK_SymbolNode && !an_missing_name_param_any(c, av[0]))) return 1;
+  }
+  return 0;
+}
 /* The names a reached method reaches beyond compute_reachable's census: its literal sends' and Method makers' (all
-   its calls' for one only these reached, `follow_all`) */
+   its calls' for one only these reached, `follow_all`). *computed: a name only the run knows may be sent; any_name:
+   one may be handed to a method_missing (an_reach_any_name_missing) */
 static void an_reach_names(Compiler *c, const int *head, const int *next, int s, int follow_all, ANameHash *names,
-                           int *computed) {
+                           int any_name, int *computed) {
   const NodeTable *nt = c->nt;
   for (int id = head[s]; id >= 0; id = next[id]) {
     if (nt_kind(nt, id) != NK_CallNode) {   /* (what the syntax calls: `h ^= x`, a `for`'s each, an interpolation's to_s) */
@@ -60951,13 +60975,18 @@ static void an_reach_names(Compiler *c, const int *head, const int *next, int s,
     /* (respond_to? runs no method of the name, only respond_to_missing?, which its name reaches; a call of
        these names with no argument is a method of the name, as `req.method` is) */
     int ac = 0;
-    nt_call_args(nt, id, &ac);
+    const int *av = nt_call_args(nt, id, &ac);
     if (is_respond_to_name(nm) && !anh_has(names, "respond_to_missing?")) anh_add(names, "respond_to_missing?");
     int sends = ac > 0 && is_send_family(nm), makes = ac > 0 && is_method_object_maker(nm);
     if (sends) to = call_sent_name(nt, id, NULL);
     else if (makes) to = method_sym_arg(c, id);
     if ((sends || makes) && !to) {   /* (a name the run time gives: any method may be the one) */
-      *computed = 1;
+      if (any_name || !sends || !an_missing_name_param_any(c, av[0])) *computed = 1;
+    }
+    /* (a builtin given a method's name calls it: inject(:m), to_enum(:m)) */
+    for (int k = 0; follow_all && k < ac && !is_class_declaration_call(nm); k++) {
+      const char *sy = nt_kind(nt, av[k]) == NK_SymbolNode ? nt_str(nt, av[k], "value") : NULL;
+      if (sy && !anh_has(names, sy)) anh_add(names, sy);
     }
     if (to && !anh_has(names, to)) anh_add(names, to);
     if (follow_all && !anh_has(names, nm)) anh_add(names, nm);
@@ -61010,9 +61039,9 @@ void an_reach_live_update(Compiler *c) {
   for (int s = 0; s < ns; s++)
     if (s >= g_park_n || g_reach_live[s] || c->scopes[s].reachable) { seen[s] = 1; queue[qt++] = s; }
   ANameHash names = {0};
-  int computed = 0;
+  int computed = 0, any_name = an_reach_any_name_missing(c);
   while (qh < qt && !computed) {
-    while (qh < qt) { int s = queue[qh++]; an_reach_names(c, head, next, s, 1, &names, &computed); }
+    while (qh < qt) { int s = queue[qh++]; an_reach_names(c, head, next, s, 1, &names, any_name, &computed); }
     for (int grew = 1; grew; ) { grew = 0; an_reach_aliases(c, &names, &grew); }
     for (int t = 0; t < g_park_n; t++)
       if (!seen[t] && c->scopes[t].name && anh_has(&names, c->scopes[t].name)) {

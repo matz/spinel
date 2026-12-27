@@ -2292,6 +2292,9 @@ TyKind infer_uncached(Compiler *c, int id);
 /* infer_type answered node id as an Array subclass instance's Array (#7449) */
 void an_ary_viewed_mark(Compiler *c, int id);
 int an_ary_viewed(Compiler *c, int id);
+/* Does a class below k answer the op-write id's `[]` or `[]=` with its own,
+   ahead of the builtin's k has? */
+int an_ixw_user_below(Compiler *c, int id, int k);
 /* Pin/read the receiver node the inference should answer as `kind` while
    codegen re-enters a typed emitter for a boxed receiver (the face table in
    types.h). Node -1 clears the pin. */

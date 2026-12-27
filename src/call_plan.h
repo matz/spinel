@@ -2571,6 +2571,13 @@ int cplan_matchdata_reopen_boxed_rt(Compiler *c, int id, const char *name, int r
    with one visibility across them keeps the typed call (its refusal names
    the object's class at run time: emit_vis_refusal_x) */
 int cplan_subclass_vis_differs(Compiler *c, int id);
+/* a call on an object typed by a class whose builtin superclass (an Array
+   or a Hash subclass's, or Object) answers the name, while a descendant
+   overrides it: dispatched boxed (PB_SUBDISPATCH), where the typed call ran
+   the builtin's for every object */
+int cplan_sub_over_builtin(Compiler *c, int id);
+/* the same, for a receiver of type rt (the inference's) */
+int cplan_sub_over_builtin_rt(Compiler *c, int id, TyKind rt);
 /* The same, any subclass counted, instantiated or not: asked before
    instantiation is known (pf_wanted's proc-form clone). */
 int cplan_subclass_vis_may_differ(Compiler *c, int id);

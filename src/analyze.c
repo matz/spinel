@@ -5424,9 +5424,14 @@ static int give_self_predicates_a_receiver(Compiler *c) {
     for (size_t k = 0; k < sizeof preds / sizeof preds[0]; k++)
       if (sp_streq(nm, preds[k].name) && (want < 0 || preds[k].argc == cargc)) want = preds[k].argc;
     if (want < 0) want = an_poly_raw_argc(nm);   /* the universal table decides the rest */
-    if (want < 0) continue;
     Scope *osc = comp_scope_of(c, id);
     int ocid = osc ? osc->class_id : -1;
+    /* (and any public one a builtin on the class's chain answers, `freeze`
+       or an Array subclass's `to_set`, that a class below overrides: the
+       call dispatches on self) */
+    if (want < 0 && ocid >= 0 && ocid < c->nclasses && !osc->is_cmethod &&
+        cplan_sub_over_builtin_rt(c, id, ty_object(ocid))) want = cargc;
+    if (want < 0) continue;
     /* At the top level and in a top-level def, self is main, an Object: a
        name Object answers is given self too, unless the program's own
        method has it (a top-level def, or one on Object or Kernel), which
@@ -17732,12 +17737,14 @@ typedef struct {
   int recv;
   int have_rt;
   TyKind rt;
+  int call;
 } DemrRecvTy;
 
 static inline TyKind demr_recv_ty(Compiler *c, DemrRecvTy *r) {
   if (!r->have_rt) {
     r->rt = r->recv >= 0 ? infer_type(c, r->recv) : TY_UNKNOWN;
     r->have_rt = 1;
+    if (cplan_sub_over_builtin_rt(c, r->call, r->rt)) r->rt = TY_POLY;   /* (dispatched boxed) */
   }
   return r->rt;
 }
@@ -21066,7 +21073,7 @@ static int desugar_enum_method_recv(Compiler *c) {
     mtab_push_in(c, id);   /* (what the call's name asks of the tables is the call's) */
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
-    DemrRecvTy rty = { recv, 0, TY_UNKNOWN };
+    DemrRecvTy rty = { recv, 0, TY_UNKNOWN, id };
     /* a method the program defines on Enumerator answers the call itself:
        the hops below would hand it to the element array's builtin */
     if (nm && recv >= 0 && anh_has(enum_user_names, nm)) {
@@ -37262,12 +37269,14 @@ static void pf_read_call(Compiler *c, PfName *p, const char *name, int id) {
      name (a method's answer declared as the base class) reaches the
      asker's method only by the class switch on the boxed receiver, which
      calls the clone: with none, its arm was dropped and the call raised
-     NoMethodError for an object that has the method. (Not a name the
-     chain's builtin answers, a Hash subclass's `each`: the builtin runs.) */
+     NoMethodError for an object that has the method. (A name the chain's
+     builtin answers, a Hash subclass's `each`, only where a class below
+     has its own, cplan_sub_over_builtin: the builtin runs elsewhere.) */
   if (recv >= 0) {
     TyKind rt = infer_type(c, recv);
     int rci = ty_is_object(rt) ? ty_object_class(rt) : -1;
-    if (rci >= 0 && comp_method_in_chain(c, rci, name, NULL) < 0 && !comp_chain_builtin_answers(c, rci, name))
+    if (rci >= 0 && comp_method_in_chain(c, rci, name, NULL) < 0 &&
+        (!comp_chain_builtin_answers(c, rci, name) || comp_subclass_answers(c, rci, name)))
       pf_mark(&p->miss, &p->nmiss, rci);
   }
   /* a Class value known only at run time dispatches the same way */
@@ -56296,16 +56305,32 @@ static void mark_scan_rtchecks(Compiler *c) {
   free(marks);
 }
 
+/* Can a class over a builtin answer the index target t's store (its evidence
+   call ev) with a `[]=` of its own: a class below the receiver's (cplan_sub_over_builtin), or one a box can hold,
+   whose object the target's store took for its Array or Hash */
+static int masgn_sub_aset_may_reach(Compiler *c, int t, int ev) {
+  if (cplan_sub_over_builtin(c, ev)) return 1;
+  if (comp_ntype(c, nt_ref(c->nt, t, "receiver")) != TY_POLY) return 0;
+  int n = 0;
+  const int *ks = poly_recv_classes(c, t, &n);
+  for (int i = 0; i < (ks ? n : c->nclasses); i++) {
+    int k = ks ? ks[i] : i;
+    if (comp_ary_root(c, k) >= 0 && call_target(c, ev, k, "[]=", CT_METHODS, NULL) >= 0) return 1;
+  }
+  return 0;
+}
 /* A multiple assignment's index target that a Struct's own `[]=` can take
    (struct_aset_may_reach) stores through its evidence call
    (desugar_masgn_store_evidence), as the single `[]=` stores
    (masgn_struct_store): the target's own store set an Array's element only,
    which dropped a member's store through a box, and refused one on a
-   receiver typed as the Struct. */
+   receiver typed as the Struct. So does one a class over a builtin may
+   answer with its own (masgn_sub_aset_may_reach). */
 static void mark_struct_aset_targets(Compiler *c) {
   const NodeTable *nt = c->nt;
   NT_FOREACH_KIND(nt, NK_IndexTargetNode, t) {
     int ev = (int)nt_int(nt, t, "aset_ev", 0) - 1;
+    if (ev >= 0 && masgn_sub_aset_may_reach(c, t, ev)) { nt_node_set_int((NodeTable *)nt, t, "struct_aset", 1); continue; }
     if (ev < 0 || !struct_aset_may_reach(c, t)) continue;
     /* A String member holds its handle directly so a later change through
        either name

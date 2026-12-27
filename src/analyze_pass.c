@@ -35916,6 +35916,12 @@ static int infer_bp_resolve_user_target(Compiler *c, const NodeTable *nt, int id
     if (mi < 0) mi = comp_self_call_mi(c, id, name);
   } else if (mi < 0) {
     TyKind rt0 = infer_type(c, recv);
+    /* a builtin's name a class below the receiver's overrides: one proc
+       for the override's yields and the builtin's (cplan_sub_over_builtin) */
+    if (cplan_sub_over_builtin_rt(c, id, rt0)) {
+      *out_changed |= block_params_box(c, block);
+      return 1;
+    }
     if (rt0 == TY_IO && cplan_io_block(c, id, name).yields) {
       *out_changed |= block_params_box(c, block);
       return 1;
@@ -36518,6 +36524,8 @@ static int ibp_instance_eval_tap_blocks(Compiler *c, const NodeTable *nt, int ha
       if (!sp_streq(cname, "instance_eval") &&
           comp_trampoline_kind(c, call_target(c, id, ty_object_class(rt), cname, 0, NULL)) != 1) continue;
     }
+    /* (a name a class below overrides is dispatched boxed: cplan_sub_over_builtin) */
+    if (cplan_sub_over_builtin_rt(c, id, rt)) rt = TY_POLY;
     Scope *bs = comp_scope_of(c, blk);
     int numbered = nt_kind(nt, pn) == NK_NumberedParametersNode;
     int rnp = 0;
@@ -36950,7 +36958,7 @@ int infer_block_params(Compiler *c) {
     { int r = infer_block_params_call_arms(c, nt, id, block, name, recv); changed |= r & 1; if (r & 2) continue; }
     if (recv < 0) continue;
     TyKind rt = infer_type(c, recv);
-    { TyKind ak; if (comp_arysub_call(c, id, rt, &ak)) rt = ak; }
+    { TyKind ak; if (cplan_sub_over_builtin_rt(c, id, rt)) rt = TY_POLY; else if (comp_arysub_call(c, id, rt, &ak)) rt = ak; }
     if (rt == TY_RANGE && g_infer_optimistic && range_lit_ends_pending(c, recv)) continue;
     if (rt == TY_RANGE && range_enum_redispatch(c, id)) rt = TY_INT_ARRAY;
     if (ty_is_hash(rt) && hash_enum_redispatch(c, id)) rt = TY_POLY_ARRAY;

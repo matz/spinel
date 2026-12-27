@@ -966,6 +966,9 @@ void an_builtin_arm_facts(Compiler *c) {
       cplan_record_arm_results(c, id, rt, (CallArmResults){ .conversion = raw });
       continue;
     }
+    /* (one emitted with its receiver boxed) */
+    int boxed = cplan_sub_over_builtin(c, id);
+    if (boxed) rt = TY_POLY;
     int hash_face = rt == TY_POLY && ty_poly_hash_face_name(name);
     if (!hash_face && rt != TY_POLY && rt != TY_IO && rt != TY_BOOL &&
         !(g_promote_mode && comp_ntype(c, id) == TY_POLY)) continue;
@@ -973,6 +976,7 @@ void an_builtin_arm_facts(Compiler *c) {
     if (!class_face && !hash_face && rt != TY_IO && !cplan_is_entry_call(c, id) && !an_user_defines_or_reads(c, name) &&
         !(c->poly_builtin_ty && c->poly_builtin_ty[id] != TY_UNKNOWN)) continue;
     an_pure_read_begin();
+    if (boxed) an_retype_push(recv, TY_POLY);
     TyKind answer = rt == TY_IO ? io_builtin_answer(c, id) : an_builtin_answer(c, id);
     TyKind bare = answer, hash = TY_UNKNOWN;
     if (nt_ref(nt, id, "block") >= 0 && !an_block_unused_by_builtin(c, id))
@@ -988,6 +992,7 @@ void an_builtin_arm_facts(Compiler *c) {
     TyKind cls = class_face ? face_arm_answer(c, id, recv, TY_CLASS) : TY_UNKNOWN;
     /* Class#freeze returns the Class itself even beside a wider override. */
     if (cls != TY_UNKNOWN && is_freeze_name(name) && nt_ref(nt, id, "arguments") < 0) cls = TY_CLASS;
+    if (boxed) an_face_pop();
     an_pure_read_end();
     cplan_record_arm_results(c, id, rt, (CallArmResults){
       .answer = answer, .bare = bare, .hash = hash, .array = array, .class_value = cls
@@ -14504,6 +14509,15 @@ static TyKind infer_call_inner(Compiler *c, int id) {
     TyKind rrt = infer_type(c, recv);
     /* (`private :sort`, then `bag.sort`: a raise, whose value no builtin's type tells) */
     if (ty_is_object(rrt) && comp_mixin_call_refused(c, id, ty_object_class(rrt), name)) return TY_POLY;
+    /* (a builtin superclass's method a descendant overrides: the boxed dispatch's answer) */
+    if (cplan_sub_over_builtin_rt(c, id, rrt)) {
+      /* (asked with the receiver boxed, as it is emitted: that records the
+         builtin arm's own answer, an_record_poly_builtin) */
+      an_retype_push(recv, TY_POLY);
+      infer_call(c, id);
+      an_face_pop();
+      return TY_POLY;
+    }
     if ((rrt == TY_TIME_RANGE || rrt == TY_OBJ_RANGE) &&
         !(g_range_self_boxed && ty_range_boxed_kind(rrt) && (sp_streq(name, "include?") || sp_streq(name, "===")) &&
           cplan_range_boxed_runs(c, id, name, rrt))) {
@@ -18672,6 +18686,9 @@ TyKind infer_type(Compiler *c, int id) {
     long long op = nt_int(c->nt, id, "ary_operand", 0);
     /* (the `[]` and `[]=` an element write makes are its node's, the operand's parent) */
     int ewn = op == 2 ? comp_parent_map(c)[id] : -1;
+    /* (one a class below's own may answer goes through the calls:
+       desugar_index_op_write_user, mark_struct_aset_targets) */
+    if (ewn >= 0 && an_ixw_user_below(c, ewn, ty_object_class(t))) op = 0;
     if (op == 1 || (op == 2 && cplan_implied_target(c, ewn, id, ty_object_class(t), "[]", 0, NULL) < 0 &&
                     cplan_implied_target(c, ewn, id, ty_object_class(t), "[]=", 0, NULL) < 0) ||
         (op == 3 && comp_ty_arysub_array(c, t))) {

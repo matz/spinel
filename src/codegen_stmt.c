@@ -23056,6 +23056,12 @@ static void emit_invocation_stmt(Compiler *c, int id, Buf *b, int indent, NodeKi
     }
   }
 
+  /* a builtin's name a class below the receiver's overrides: the
+     dispatch's value form, not a statement form of the builtin's */
+  if (ty_k == NK_CallNode && cplan_sub_over_builtin(c, id)) {
+    emit_effect_stmt(c, id, b, indent);
+    return;
+  }
   /* a define_method or attr_* on self where self is an object (cplan_missing's CM_NOMETHOD_SELF) is its
      NoMethodError, not the declaration the forms below take it for */
   { char st[160];

@@ -2036,7 +2036,9 @@ static int emit_gsub_block_split(Compiler *c, int id, int recv, Buf *b) {
   view_unbind(slot);
   if (ok) {
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "if (sp_rbval_is_string(_t%d)) {\n", tr);
+    buf_printf(g_pre, "if (sp_rbval_is_string(_t%d)", tr);
+    emit_arysub_own_name_exclusions(c, id, nt_str(c->nt, id, "name"), g_pre, tr);
+    buf_puts(g_pre, ") {\n");
     if (spre.p) buf_puts(g_pre, spre.p);
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "_t%d = sp_box_str_new(%s);\n", tres, sval.p ? sval.p : "sp_str_empty");
@@ -15069,6 +15071,12 @@ static int arm_self_class(Compiler *c, int kd, int kmi) {
 static const char *arm_self_cname(Compiler *c, int k) {
   return class_is_exc_reopen(c, k) ? "Exception" : c->classes[k].c_name;
 }
+/* Self as an arm's method of class k takes it: cast to k's struct, or boxed for Numeric's, which has none
+   (reopen_takes_boxed_self) */
+static void emit_arm_self(Compiler *c, int k, const char *selfptr, Buf *b) {
+  if (k == comp_core_class(c, CORE_NUMERIC)) emit_obj_self_box(c, k, selfptr, b);
+  else buf_printf(b, "(sp_%s *)%s", arm_self_cname(c, k), selfptr);
+}
 static void emit_dispatch_arm_text(Compiler *c, int kd, int kmi, const char *selfptr,
                                    int argsNode, int blk_tmp, Buf *apre, Buf *call) {
   Scope *s = &c->scopes[kmi];
@@ -15088,12 +15096,13 @@ static void emit_dispatch_arm_text(Compiler *c, int kd, int kmi, const char *sel
     buf_puts(call, ")");
     return;
   }
-  const char *cn = arm_self_cname(c, arm_self_class(c, kd, kmi));
+  int sk = arm_self_class(c, kd, kmi);
   char arm_self[SP_NAMES_BUF];
-  snprintf(arm_self, sizeof arm_self, "((sp_%s *)%s)", cn, selfptr);
+  snprintf(arm_self, sizeof arm_self, "((sp_%s *)%s)", arm_self_cname(c, sk), selfptr);
   CgPre sv_pre = cg_pre_enter(apre, 0);
   ArmDflt sv_arm = arm_dflt_enter(arm_self, s);
-  buf_printf(call, "%s((sp_%s *)%s", mc_method(c, s), cn, selfptr);
+  buf_printf(call, "%s(", mc_method(c, s));
+  emit_arm_self(c, sk, selfptr, call);
   emit_args_filled(c, kmi, argsNode, ", ", call);
   cg_pre_leave(sv_pre);
   arm_dflt_leave(sv_arm);
@@ -15726,7 +15735,8 @@ static void disp_uniform_arms(Compiler *c, int cid, const char *name, const unsi
     if (!scope_has_callable_symbol(c, kmi)) continue;
     nd_callee(c, g_nd.call_id, kmi, ml.def_class, 1);
     Buf _ac; memset(&_ac, 0, sizeof _ac);
-    buf_printf(&_ac, "%s((sp_%s *)%s", mc_method(c, &c->scopes[kmi]), arm_self_cname(c, arm_self_class(c, ml.def_class, kmi)), selfptr);
+    buf_printf(&_ac, "%s(", mc_method(c, &c->scopes[kmi]));
+    emit_arm_self(c, arm_self_class(c, ml.def_class, kmi), selfptr, &_ac);
     for (int a = 0; a < np; a++) emit_arm_arg(c, &c->scopes[kmi], a, atmp[a], atmp_ty[a], atmp_h[a], atmp_o[a], &_ac);
     buf_puts(&_ac, ")");
     *at = arm_text_next(*at, nat, cat, k);
@@ -15764,7 +15774,8 @@ static void disp_uniform_default(Compiler *c, int cid, int miss_id, const char *
     return;
   }
   Buf _dc; memset(&_dc, 0, sizeof _dc);
-  buf_printf(&_dc, "%s((sp_%s *)%s", mc_method(c, m), arm_self_cname(c, defcls), selfptr);
+  buf_printf(&_dc, "%s(", mc_method(c, m));
+  emit_arm_self(c, defcls, selfptr, &_dc);
   for (int a = 0; a < np; a++) buf_printf(&_dc, ", _t%d", atmp[a]);
   buf_puts(&_dc, ")");
   buf_puts(b, " default: { ");

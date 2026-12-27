@@ -1,0 +1,17 @@
+Method
+:append
+1
+"a3"
+"a1"
+[3, 2]
+[3, 4]
+[5.5, "x"]
+"sub 5"
+"a6"
+"hidden"
+"a[7]"
+"sub 8"
+NameError
+undefined method 'nope' for class 'Resp'
+wrong number of arguments (given 0, expected 1)
+wrong number of arguments (given 2, expected 1)

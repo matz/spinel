@@ -82268,8 +82268,10 @@ static int crv_code_between(NodeTable *nt, int d, int n) {
 }
 /* Is it plain for each name the word call n gives (crv_rewrite's forms) whether the class n's constant names has it: a
    def of a body of that class ahead of n, or a name nothing else in the program writes? A word of a class body passes
-   a name some other class's def or a later one has, where CRuby raises: a word a rescue stands around stays refused then. */
-static int crv_names_plain(NodeTable *nt, int n) {
+   a name some other class's def or a later one has, where CRuby raises: a word a rescue stands around stays refused then.
+   placed: the word stands in a loop, a branch or a block, whose effect the run places, so code may run between the def
+   and the word; and a class has `new` always. */
+static int crv_names_plain(NodeTable *nt, int n, int placed) {
   int recv = nt_kind(nt, n) == NK_CallNode ? nt_ref(nt, n, "receiver") : -1, an = 0;
   const char *kn = recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL, *nm = nt_str(nt, n, "name");
   const int *av = nt_call_args(nt, n, &an);
@@ -82281,13 +82283,14 @@ static int crv_names_plain(NodeTable *nt, int n) {
     const char *m = vis_arg_name(nt, av[i]);
     int named = 0, own = 0;
     if (!m) return 0;
+    if (placed && cm && sp_streq(m, "new")) continue;
     NT_FOREACH_KIND(nt, NK_DefNode, d) {
       if (!sp_streq(nt_str(nt, d, "name"), m)) continue;
       int dr = nt_ref(nt, d, "receiver"), ct = fwd_lex_parent(nt, d);
       named = 1;
       own |= d < n && ct >= 0 && nt_is_class_or_mod_kind(nt_kind(nt, ct)) && nt_kind(nt, ct) != NK_SingletonClassNode &&
              class_def_bare_name(nt, ct) && sp_streq(class_def_bare_name(nt, ct), kn) &&
-             (cm ? dr >= 0 && nt_kind(nt, dr) == NK_SelfNode : dr < 0) && !crv_code_between(nt, d, n);
+             (cm ? dr >= 0 && nt_kind(nt, dr) == NK_SelfNode : dr < 0) && (placed || !crv_code_between(nt, d, n));
     }
     if (own) continue;
     NT_FOREACH_KIND(nt, NK_SymbolNode, y) named |= y != av[i] && sp_streq(nt_str(nt, y, "value"), m);
@@ -82295,6 +82298,50 @@ static int crv_names_plain(NodeTable *nt, int n) {
     if (named) return 0;
   }
   return 1;
+}
+static int crv_stmts(Compiler *c, NodeTable *nt, int stmts, int nested, CrvSeen *sn);
+/* The words of statement n's own bodies, a loop's, an `if`'s or an iterator's block (`2.times do ...
+   K.public_class_method :new end`): each statement of theirs that is one becomes the reopening, which takes effect
+   where it runs, with `K`, the call's value, after it where it ends the body. A def, a lambda or another method's
+   block may run at any time or never, and keeps the call; a `begin` there is read as one at the top level is. */
+static int crv_nested(Compiler *c, NodeTable *nt, int n, CrvSeen *sn) {
+  int changed = 0;
+  NodeKind k = n >= 0 ? nt_kind(nt, n) : NK_NONE;
+  if (k == NK_StatementsNode) {
+    int bn = 0;
+    const int *b0 = nt_arr(nt, n, "body", &bn);
+    if (!bn) return 0;
+    int *b = sp_xmalloc(sizeof(int) * (size_t)(bn + 1)), any = 0;
+    memcpy(b, b0, sizeof(int) * (size_t)bn);
+    for (int i = 0, bn0 = bn; i < bn0; i++) {
+      int recv = nt_kind(nt, b[i]) == NK_CallNode ? nt_ref(nt, b[i], "receiver") : -1;
+      int rn = recv >= 0 && crv_names_plain(nt, b[i], 1) ? crv_rewrite(nt, b[i], sn->name, sn->mod, sn->n) : -1;
+      if (rn < 0) { changed |= crv_nested(c, nt, b[i], sn); continue; }
+      b[i] = rn;
+      if (i == bn0 - 1) b[bn++] = nt_clone_subtree(nt, recv);
+      any = 1;
+    }
+    if (any) nt_node_set_arr(nt, n, "body", b, bn);
+    free(b);
+    return changed | any;
+  }
+  if (k == NK_BeginNode) return crv_stmts(c, nt, nt_ref(nt, n, "statements"), 1, sn);
+  if (k == NK_CallNode) {
+    static const char *const iters[] = { "times", "each", "each_with_index", "each_index", "upto", "downto", "step", "map",
+                                         "loop", "reverse_each", NULL };
+    int blk = nt_ref(nt, n, "block"), an = 0;
+    if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && str_in(nt_str(nt, n, "name"), iters))
+      changed = crv_nested(c, nt, nt_ref(nt, blk, "body"), sn);
+    const int *av = nt_call_args(nt, n, &an);
+    for (int i = 0; i < an; i++) changed |= crv_nested(c, nt, av[i], sn);
+    return changed | crv_nested(c, nt, nt_ref(nt, n, "receiver"), sn);
+  }
+  if (k == NK_LocalVariableWriteNode || k == NK_InstanceVariableWriteNode || k == NK_GlobalVariableWriteNode)
+    return crv_nested(c, nt, nt_ref(nt, n, "value"), sn);
+  if (k != NK_IfNode && k != NK_UnlessNode && k != NK_ElseNode && k != NK_WhileNode && k != NK_UntilNode && k != NK_ForNode) return 0;
+  static const char *const parts[] = { "statements", "subsequent", "else_clause", NULL };
+  for (int i = 0; parts[i]; i++) changed |= crv_nested(c, nt, nt_ref(nt, n, parts[i]), sn);
+  return changed;
 }
 /* The words of the statements of `stmts`: of a file's top level, or (nested) of a `begin` standing there, whose
    statements run in place and whose rescue a NameError of the word reaches. */
@@ -82320,7 +82367,7 @@ static int crv_stmts(Compiler *c, NodeTable *nt, int stmts, int nested, CrvSeen 
       continue;
     }
     if (k == NK_BeginNode) { changed |= crv_stmts(c, nt, nt_ref(nt, st, "statements"), 1, sn); continue; }
-    int rn = nested && !crv_names_plain(nt, st) ? -1 : crv_rewrite(nt, st, sn->name, sn->mod, sn->n);
+    int rn = nested && !crv_names_plain(nt, st, 0) ? -1 : crv_rewrite(nt, st, sn->name, sn->mod, sn->n);
     if (rn >= 0) { bb[i] = rn; any = 1; continue; }
     int pre[3], npre = 0;
     if (!nested && crv_value_stmt(nt, st, sn->name, sn->mod, sn->n, pre, &npre)) {
@@ -82336,13 +82383,14 @@ static int crv_stmts(Compiler *c, NodeTable *nt, int stmts, int nested, CrvSeen 
       if (pn == 1) rm = pb[0];
     }
     int ex = rm >= 0 && nt_kind(nt, rm) == NK_RescueModifierNode ? nt_ref(nt, rm, "expression") : -1;
-    if (ex >= 0 && crv_names_plain(nt, ex) && crv_value_word(nt, ex, sn->name, sn->mod, sn->n, pre, &npre)) {
+    if (ex >= 0 && crv_names_plain(nt, ex, 0) && crv_value_word(nt, ex, sn->name, sn->mod, sn->n, pre, &npre)) {
       pre[npre++] = ex;
       int pa = nt_new_node(nt, "ParenthesesNode");
       nt_node_set_ref(nt, pa, "body", ast_stmts(nt, pre, npre));
       nt_node_set_ref(nt, rm, "expression", pa);
       changed = 1;
     }
+    else if (!nested && sn->n) changed |= crv_nested(c, nt, st, sn);
   }
   if (any) {
     int *out = sp_xmalloc(sizeof(int) * 4 * (size_t)bn), no = 0;

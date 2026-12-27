@@ -27275,6 +27275,15 @@ static int cplan_reader_takes_args(const NodeTable *nt, int id, int is_setter_va
   return be < 0 || nt_kind(nt, be) == NK_LocalVariableReadNode || nt_kind(nt, be) == NK_SymbolNode;
 }
 
+/* See call_plan.h. */
+const NativeMethod *cplan_native_all_rest(const Compiler *c, int nk, const char *name) {
+  for (int i = 0; i < c->n_native_methods; i++) {
+    const NativeMethod *m = &c->native_methods[i];
+    if (m->class_id == nk && m->kind == 0 && m->rest && m->nargs == 0 && sp_streq(m->name, name)) return m;
+  }
+  return NULL;
+}
+
 /* The arms the user-class loop of a poly dispatch with arguments writes. */
 static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, const int *argv,
                               TyKind ret, PolyPlan *p, int full) {
@@ -27343,13 +27352,8 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
     }
     int nk = comp_native_binding_class(c, k, name);
     if (nk >= 0) {
-      if (kw_pos && has_splat_arg && argc == 1 && splat_a == 0 && kwh < 0 && c->classes[k].instantiated) {
-        const NativeMethod *rm = NULL;
-        for (int i = 0; i < c->n_native_methods && !rm; i++) {
-          const NativeMethod *m = &c->native_methods[i];
-          if (m->class_id == nk && m->kind == 0 && m->rest && m->nargs == 0 && sp_streq(m->name, name))
-            rm = m;
-        }
+      if (has_splat_arg && kwh < 0 && c->classes[k].instantiated) {
+        const NativeMethod *rm = cplan_native_all_rest(c, nk, name);
         if (!rm) continue;
         TyKind mret = sp_streq(rm->ret, "self") ? ty_object(k) : native_spec_to_ty(rm->ret);
         cpoly_add(p, &cap, PA_NATIVE, k, -1, mret, cpoly_native_conv(mret, ret, is_setter_val));

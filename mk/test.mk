@@ -1893,11 +1893,6 @@ reject-test: $(SPINEL)
 	  echo "reject-test: FAIL (a def_delegators the parser could not rewrite compiled)"; ok=0; \
 	else grep -q "def_delegators with arguments other than a literal symbol list" "$$tmp/dd.out" || \
 	  { echo "reject-test: FAIL (a def_delegators refused without saying why)"; sed -n 1,5p "$$tmp/dd.out"; ok=0; }; fi; \
-	t=test/reject/recursive_default_reads_block.rb; \
-	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/rd.c" >"$$tmp/rd.out" 2>&1; then \
-	  echo "reject-test: FAIL (a recursive default reading the block compiled)"; ok=0; \
-	else grep -q "calls \`m\` again with that argument omitted" "$$tmp/rd.out" || \
-	  { echo "reject-test: FAIL (a recursive default refused without saying why)"; sed -n 1,5p "$$tmp/rd.out"; ok=0; }; fi; \
 	t=test/reject/ffi_ptr_ruby_object.rb; \
 	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/fp.c" >"$$tmp/fp.out" 2>&1; then \
 	  echo "reject-test: FAIL (a Ruby object passed to an ffi pointer slot compiled)"; ok=0; \

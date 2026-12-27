@@ -64,10 +64,14 @@
    and a table's untouched pages stay clean. Zero-fill, so the binary does
    not grow. SP_TLS_BIG is the same for a table that is per-worker
    (SP_TLS): thread-local storage has its own section, so it applies only
-   where SP_TLS is empty. */
+   where SP_TLS is empty. Only hosted targets with virtual memory: on a
+   board (the newlib builds) there are no pages to keep clean, and the
+   alignment would only pad scarce RAM. */
 #if defined(__APPLE__) && defined(__MACH__)
 # define SP_BIG_BSS __attribute__((section("__DATA,__sp_big,zerofill"), aligned(16384)))
-#elif defined(__ELF__) && !defined(__wasi__) && !defined(__EMSCRIPTEN__)
+#elif defined(__ELF__) && !defined(SP_NEWLIB_CONFIG_H) && \
+      (defined(__linux__) || defined(__FreeBSD__) || defined(__NetBSD__) || \
+       defined(__OpenBSD__) || defined(__DragonFly__) || defined(__sun))
 # define SP_BIG_BSS __attribute__((section(".bss.sp_big"), aligned(4096)))
 #else
 # define SP_BIG_BSS

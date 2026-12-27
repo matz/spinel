@@ -21539,7 +21539,7 @@ static void dsend_hold_operands(Compiler *c, int id, int last) {
 /* Holds the operands of each send that has another send of a run-time name in its receiver or an argument */
 static int desugar_nested_sends(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int n0 = nt->count, nnew = 0, nsend = 0, *par = NULL, *at = NULL, nat = 0, cat = 0;
+  int n0 = nt->count, nnew = 0, nsend = 0, *par = NULL, *at = NULL, *at_last = NULL, *at_slot = NULL, nat = 0, cat = 0;
   for (int f = 0; send_family_names[f]; f++)
     for (int id = an_calls_named_first(c, send_family_names[f]); id >= 0 && id < n0; id = an_calls_named_next(id))
       if (dsend_runtime_name(nt, id)) { nsend++; nnew += !nt_int(nt, id, "dsa_seen", 0); }
@@ -21568,13 +21568,34 @@ static int desugar_nested_sends(Compiler *c) {
       int in_defined = 0;
       for (int q = par[up]; q >= 0 && !in_defined && nt_kind(nt, q) != NK_StatementsNode; q = par[q]) in_defined = nt_kind(nt, q) == NK_DefinedNode;
       if (in_defined) continue;
-      int was = (int)nt_int(nt, up, "dsa_last", -1);
-      if (was < 0) { SP_VEC_ENSURE(at, cat, nat + 1, 8); at[nat++] = up; }
-      if (last > was) nt_node_set_int(nt, up, "dsa_last", last);
+      int slot = -1;
+      if (at_slot) slot = up < n0 ? at_slot[up] : -1;
+      else for (int k = 0; k < nat; k++) if (at[k] == up) { slot = k; break; }
+      if (slot < 0) {
+        if (nat == cat) {
+          cat = cat ? cat * 2 : 8;
+          at = sp_xrealloc(at, sizeof(int) * (size_t)cat);
+          at_last = sp_xrealloc(at_last, sizeof(int) * (size_t)cat);
+        }
+        slot = nat++;
+        at[slot] = up;
+        at_last[slot] = last;
+        if (at_slot) {
+          if (up < n0) at_slot[up] = slot;
+        } else if (nat == 32 && n0 > 0) {
+          at_slot = sp_xmalloc(sizeof(int) * (size_t)n0);
+          memset(at_slot, -1, sizeof(int) * (size_t)n0);
+          for (int k = 0; k < nat; k++) if (at[k] < n0) at_slot[at[k]] = k;
+        }
+      } else if (last > at_last[slot]) {
+        at_last[slot] = last;
+      }
     }
   free(par);
-  for (int k = 0; k < nat; k++) dsend_hold_operands(c, at[k], (int)nt_int(nt, at[k], "dsa_last", 0));
+  free(at_slot);
+  for (int k = 0; k < nat; k++) dsend_hold_operands(c, at[k], at_last[k]);
   free(at);
+  free(at_last);
   return nat > 0;
 }
 static void dtop_shared_reset(void);
@@ -42269,7 +42290,7 @@ void analyze_cond_def_groups(Compiler *c) {
    one ran (the global mark its def writes) the include runs the hook and then
    `included` (`prepended`, `extended`), and mixes nothing in, as CRuby's include does with a program's
    append_features that calls no super; elsewhere the include stays, mixing the module in as Module's does */
-static void cdef_feature_includes(NodeTable *nt, int mod, const char *mark, const char *feat) {
+static void cdef_feature_includes(NodeTable *nt, int mod, const char *mark, const char *feat, SpBitset *done) {
   const char *word = sp_streq(feat, "prepend_features") ? "prepend" : sp_streq(feat, "extend_object") ? "extend" : "include";
   const char *after = sp_streq(feat, "prepend_features") ? "prepended" : sp_streq(feat, "extend_object") ? "extended" : "included";
   int cp = nt_ref(nt, mod, "constant_path");
@@ -42278,7 +42299,7 @@ static void cdef_feature_includes(NodeTable *nt, int mod, const char *mark, cons
   int n0 = nt->count;
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0 ||
-        !nt_str(nt, id, "name") || !sp_streq(nt_str(nt, id, "name"), word) || nt_int(nt, id, "cond_feat_done", 0)) continue;
+        !nt_str(nt, id, "name") || !sp_streq(nt_str(nt, id, "name"), word) || sp_bits_test(done, id)) continue;
     int rv = nt_ref(nt, id, "receiver");
     int ac = 0; const int *av = nt_call_args(nt, id, &ac);
     /* (a path's last name: another module of that name is included by the same two sends) */
@@ -42289,7 +42310,7 @@ static void cdef_feature_includes(NodeTable *nt, int mod, const char *mark, cons
     /* (a prepend's or an extend's with a receiver keeps its call) */
     if (rv >= 0 && !sp_streq(word, "include")) continue;
     if (rv >= 0) {
-      nt_node_set_int(nt, id, "cond_feat_done", 1);
+      sp_bits_set(done, id);
       char msg[256];
       snprintf(msg, sizeof msg, "%s.append_features under a condition (def self.append_features ... if c) ran and an include "
                "with a receiver (K.include(%s)) does not call it; include %s in the class body", mn, mn, mn);
@@ -42318,7 +42339,7 @@ static void cdef_feature_includes(NodeTable *nt, int mod, const char *mark, cons
       continue;
     }
     int inc = nt_clone_subtree(nt, id);
-    nt_node_set_int(nt, inc, "cond_feat_done", 1);
+    sp_bits_set(done, inc);
     int pr = nt_new_node(nt, "GlobalVariableReadNode");
     nt_node_set_str(nt, pr, "name", mark);
     int calls[2];
@@ -43139,6 +43160,9 @@ int desugar_conditional_defs(Compiler *c) {
   char (*lsel)[64] = NULL;   /* (and the cell each one's branch writes) */
   int *ldef = NULL;   /* (and its dispatcher) */
   int nlone = 0;
+  typedef struct { int cls; char mark[48]; const char *base; } CdefFeat;
+  CdefFeat *feats = NULL;
+  int nfeats = 0, cfeats = 0;
   for (int gx = 0; gx < cg->ngrp; gx++) {
     CdefGroup *r = &cg->grp[gx];
     CondDef *g = cg->g + r->off;
@@ -43223,7 +43247,11 @@ int desugar_conditional_defs(Compiler *c) {
             nt_node_set_ref(nt, wk, "value", nt_new_node(nt, "TrueNode"));
             cdef_insert_ran(nt, g[k].st, g[k].def, wk, base);
           }
-          cdef_feature_includes(nt, g[0].cls, mark, base);
+          SP_VEC_ENSURE(feats, cfeats, nfeats + 1, 4);
+          feats[nfeats].cls = g[0].cls;
+          memcpy(feats[nfeats].mark, mark, sizeof mark);
+          feats[nfeats].base = base;
+          nfeats++;
         }
       }
       continue;
@@ -43390,6 +43418,15 @@ int desugar_conditional_defs(Compiler *c) {
     int at = bclass ? 0 : ng - 1;
     cdef_insert_after(nt, g[at].tst, g[at].top, *g[0].vis ? fwd_new_call(nt, -1, g[0].vis, def) : def);
     serial += ng;
+  }
+  /* Run after the group loop so cdef_init_alias_lower's nt_clone_subtree
+     calls cannot duplicate nodes between cdef_feature_includes passes. */
+  if (nfeats) {
+    SpBitset cond_feat_done = {0};
+    for (int i = 0; i < nfeats; i++)
+      cdef_feature_includes(nt, feats[i].cls, feats[i].mark, feats[i].base, &cond_feat_done);
+    sp_bits_free(&cond_feat_done);
+    free(feats);
   }
   cdef_free_groups(cg);
   c->cond_groups = NULL;
@@ -57837,12 +57874,13 @@ static int kmx_has_inner(const NodeTable *nt, int n) {
   for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (kmx_has_inner(nt, ch)) return 1;
   return 0;
 }
-/* The prepends below n, in a Kernel body but no statement of it, of a method Kernel has: each raises where it runs */
-static int kmx_refuse_inner(NodeTable *nt, int n, int top) {
+/* The prepends below n, in a Kernel body but no statement of it, of a method Kernel has: each raises where it runs
+   (done_words: the ones desugar_kernel_mixins wrote itself) */
+static int kmx_refuse_inner(NodeTable *nt, int n, int top, const SpBitset *done_words) {
   int ch, done = 0;
   if (!top && nt_is_scope_owner_kind(nt_kind(nt, n))) return 0;
-  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) done |= kmx_refuse_inner(nt, ch, 0);
-  if (!kmx_word(nt, n, 0) || nt_name_is(nt, n, SYM_INCLUDE) || nt_int(nt, n, "kmx_done", 0) || !kmx_prepended_defs(nt, n, 0, NULL)) return done;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) done |= kmx_refuse_inner(nt, ch, 0, done_words);
+  if (!kmx_word(nt, n, 0) || nt_name_is(nt, n, SYM_INCLUDE) || sp_bits_test(done_words, n) || !kmx_prepended_defs(nt, n, 0, NULL)) return done;
   int ea[2] = { ast_const_read(nt, "NotImplementedError"), ast_str(nt, "Module#prepend is not supported") };
   nt_node_set_ref(nt, n, "receiver", ast_const_read(nt, "Kernel"));
   nt_node_set_str(nt, n, "name", "raise");
@@ -57865,6 +57903,7 @@ int desugar_kernel_mixins(Compiler *c) {
   NT_FOREACH_KIND(nt, NK_SymbolNode, y) listed |= sp_streq(nt_str(nt, y, "value"), "ancestors") || sp_streq(nt_str(nt, y, "value"), "included_modules") || sp_streq(nt_str(nt, y, "value"), "include?");
   NT_FOREACH_KIND(nt, NK_DefNode, d) if (sp_streq(nt_str(nt, d, "name"), "include") || sp_streq(nt_str(nt, d, "name"), "prepend")) return 0;
   int share = kmx_words_share(nt);
+  SpBitset kmx_done = {0};
   ANameHash nested = {0};
   for (int r = 0, nr = nt_nroots(nt); r < nr; r++) kmx_nested_names(nt, nt_root(nt, r), 0, &nested);
   for (int r = 0, nr = nt_nroots(nt); r < nr && !share; r++) {
@@ -57884,7 +57923,7 @@ int desugar_kernel_mixins(Compiler *c) {
         if (!nt_name_is(nt, st, SYM_INCLUDE)) {
           int own = nt_clone_subtree(nt, st);
           nt_node_set_ref(nt, own, "receiver", -1);
-          nt_node_set_int(nt, own, "kmx_done", 1);
+          sp_bits_set(&kmx_done, own);
           nb[n - 1] = kmx_opening(nt, st, NK_ModuleNode, "Kernel", &own, 1);
         }
       }
@@ -57903,7 +57942,7 @@ int desugar_kernel_mixins(Compiler *c) {
           if (early) flags[nf++] = ast_gvar_write(nt, g, nt_new_node(nt, "TrueNode"));
         }
         inc[j] = nt_clone_subtree(nt, was);
-        nt_node_set_int(nt, was, "kmx_done", 1);
+        sp_bits_set(&kmx_done, was);
         if (nt_name_is(nt, was, SYM_INCLUDE)) nt_node_reset_keep_loc(nt, was, "NilNode");
         nt_node_set_ref(nt, inc[j], "receiver", -1);
         nt_node_set_str(nt, inc[j], "name", "include");
@@ -57920,8 +57959,9 @@ int desugar_kernel_mixins(Compiler *c) {
      NotImplementedError where it runs, as `Kernel.prepend N` does) */
   NT_FOREACH_KIND(nt, NK_ModuleNode, m) {
     int cp = nt_ref(nt, m, "constant_path"), b = nt_ref(nt, m, "body");
-    if (b >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode && sp_streq(nt_str(nt, cp, "name"), "Kernel")) changed |= kmx_refuse_inner(nt, b, 1);
+    if (b >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode && sp_streq(nt_str(nt, cp, "name"), "Kernel")) changed |= kmx_refuse_inner(nt, b, 1, &kmx_done);
   }
+  sp_bits_free(&kmx_done);
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }

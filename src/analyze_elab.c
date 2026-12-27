@@ -24625,7 +24625,7 @@ static int lr_body_stmt_sure(const NodeTable *nt, int body, int node) {
   }
   return 0;
 }
-/* The one write of constant `name` in module mod where the record cannot tell it ran only because the module's one
+/* The one write or header of constant `name` in module mod where the record cannot tell it ran only because the module's one
    opening may not run: a statement of that body (lr_body_stmt_sure). A mixin that names mod runs after the opening
    did, so a read through the mixin finds it. NULL for any other. */
 static const LrDef *lr_const_sole_opening_write(Compiler *c, int mod, const char *name, int key) {
@@ -24633,7 +24633,9 @@ static const LrDef *lr_const_sole_opening_write(Compiler *c, int mod, const char
   const LrClass *k = mod >= 0 ? lr_class(r, mod) : NULL;
   if (!k || k->nopen != 1 || !name) return NULL;
   const LrHist *h = lr_hist(r, key, lr_const_owner(mod), name, 0);
-  if (!h || h->n != 1 || h->v[0].node < 0 || nt_kind(c->nt, h->v[0].node) != NK_ConstantWriteNode) return NULL;
+  if (!h || h->n != 1 || h->v[0].node < 0) return NULL;
+  NodeKind wk = nt_kind(c->nt, h->v[0].node);
+  if (wk != NK_ConstantWriteNode && !nt_is_class_or_mod_kind(wk)) return NULL;
   return lr_body_stmt_sure(c->nt, class_def_body(c->nt, k->open[0].node), h->v[0].node) ? &h->v[0] : NULL;
 }
 /* May module mc be met again past where the walk of class cls's part stopped, at p: a mixin of cls's the walk has not

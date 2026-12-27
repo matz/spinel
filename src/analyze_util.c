@@ -9229,6 +9229,11 @@ int method_recv_node(Compiler *c, int recv) {
   static const char *active_vn[32];
   static Scope *active_sc[32];
   static const char *active_ckey[32];
+  /* (a name written twice from the one before it doubles the work at each step of such a chain: past a bound the
+     lookup answers that it does not know) */
+  static int steps;
+  if (!depth) steps = 0;
+  if (++steps > 4096) return -1;
   /* A constant holding an UnboundMethod or Method: the same rules as a
      local, over every write of the constant entity (const_key_at). A
      conditional or computed write, or writes that name different methods,
@@ -9325,6 +9330,7 @@ int method_recv_node(Compiler *c, int recv) {
       depth++;
       int inner = method_recv_node(c, val);
       depth--;
+      active_vn[depth] = NULL; active_sc[depth] = NULL;
       if (inner == -2) continue;
       if (inner < 0) return -1;
       if (found < 0) found = inner;

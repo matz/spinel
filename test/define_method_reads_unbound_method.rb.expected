@@ -16,3 +16,5 @@ false
 true
 true
 false
+[:two, 0]
+[:two, 1]

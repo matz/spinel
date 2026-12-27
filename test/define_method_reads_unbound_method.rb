@@ -65,3 +65,15 @@ class Plain
 end
 o = Plain.new
 p o.short, o.has?(:zork), o.has?(:short), o.respond_to?(:magic), o.respond_to?(:zork)
+
+# two methods in the local: the last write's, though another local names it
+class Two
+  def one(x) = "one #{x}"
+  def two(x) = [:two, x]
+  x = instance_method(:two)
+  p x.bind_call(new, 0)
+  g = instance_method(:one)
+  g = x if ARGV.empty?
+  define_method(:run) { |v| g.bind_call(self, v) }
+end
+p Two.new.run(1)

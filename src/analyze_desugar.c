@@ -26127,6 +26127,21 @@ void spell_out_op_writes_for_missing(Compiler *c) {
   anh_free(&attrs);
 }
 
+/* May the element `a[k] op= v` (id, a an Array, a Hash or a box) reads be an object of a class with a method_missing and
+   no `op`? By the element's kind, then by the class facts, which bound id's value: the element, v or op's answer */
+static int ixw_missing_elem(Compiler *c, int id, TyKind rt) {
+  const char *op = nt_kind(c->nt, id) == NK_IndexOperatorWriteNode ? nt_str(c->nt, id, "binary_operator") : NULL;
+  if (!op || !(rt == TY_POLY || ty_is_array(rt) || ty_is_obj_array(rt) || ty_is_hash(rt))) return 0;
+  TyKind et = rt == TY_POLY ? TY_POLY : ty_is_hash(rt) ? ty_hash_val(rt) : ty_array_elem(rt);
+  if (et != TY_POLY && !ty_is_object(et)) return 0;
+  for (int m = an_scopes_named_first(c, METHOD_MISSING_NAME); m >= 0; m = an_scopes_named_next(c, METHOD_MISSING_NAME, m)) {
+    int k = c->scopes[m].is_cmethod ? -1 : c->scopes[m].class_id;
+    for (int d = 0; k >= 0 && d < c->nclasses; d++)
+      if (call_target(c, id, d, METHOD_MISSING_NAME, 0, NULL) == m && call_target(c, id, d, op, 0, NULL) < 0 && !cls_fact_excludes(c, id, d)) return 1;
+  }
+  return 0;
+}
+
 int desugar_index_op_write_user(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   static const NodeKind ikinds[] = {
@@ -26167,7 +26182,8 @@ int desugar_index_op_write_user(Compiler *c) {
        receiver typed as the Struct, or a box that can hold one): written as
        the calls, it stores what the single `[]=` stores, where the op-write
        on a box set an Array's element only and dropped a member's store */
-    if (!user && !struct_aset_may_reach(c, id)) continue;
+    int missing = !user && !struct_aset_may_reach(c, id) && ixw_missing_elem(c, id, rt) && !defined_operand(nt, id);
+    if (!user && !missing && !struct_aset_may_reach(c, id)) continue;
     /* a Struct's `[]=` takes one key; a program's `[]` and `[]=` any
        number (`m[y, x] += 1`), each held in its own local */
     if (!user && argc != 1) continue;
@@ -26258,6 +26274,7 @@ int desugar_index_op_write_user(Compiler *c) {
     for (int j = first; j < nt->count; j++) {
       c->nscope[j] = encl;
       if (nt_kind(nt, j) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, j, "name"), rname)) cls_fact_same(c, j, recv);
+      if (j == get && k == NK_IndexOperatorWriteNode) cls_fact_same(c, j, id);   /* (the element: one of what the op-write's value may be) */
     }
     /* locals were collected before the fixpoint; these are new */
     Scope *sc = comp_scope_of(c, rw);

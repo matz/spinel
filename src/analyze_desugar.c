@@ -45007,9 +45007,13 @@ int fold_static_is_a(Compiler *c) {
      seven times took seven rounds, one for each. The answer outlives the
      type: the evidence a dropped arm takes with it leaves v the same, a
      narrower type or nil, none of them an Array. (That v is one does not:
-     its only Array may have been written in the dropped arm.) */
-  struct { LocalVar *lv; TyKind t; } *no_ary = NULL;
-  int nno = 0, capno = 0;
+     its only Array may have been written in the dropped arm.) A typed Array
+     decided as no instance of a class is kept too: settled_local_is_a
+     answers no for one only where nil does, so the next test of a ladder of
+     classes (enum_split_build has an arm for each Enumerable class) is
+     decided here, not a round later. Of a type kept, only a no is taken. */
+  struct { LocalVar *lv; TyKind t; } *kept = NULL;
+  int nkept = 0, capkept = 0;
   for (int id = 0; id < n0; id++) {
     NodeKind k = nt_kind(nt, id);
     if (k == NK_CaseNode) {
@@ -45055,17 +45059,19 @@ int fold_static_is_a(Compiler *c) {
     if (!lv) continue;
     TyKind t = lv->type;
     int ary_test = !case_eq && !exact && sp_streq(kn, "Array");
-    if (t == TY_UNKNOWN && ary_test)
-      for (int q = 0; q < nno; q++) if (no_ary[q].lv == lv) { t = no_ary[q].t; break; }
+    int from_kept = 0;
+    if (t == TY_UNKNOWN)
+      for (int q = 0; q < nkept; q++)
+        if (kept[q].lv == lv && (ary_test || ty_is_array(kept[q].t) || ty_is_obj_array(kept[q].t))) { t = kept[q].t; from_kept = 1; break; }
     if (t == TY_UNKNOWN || t == TY_POLY || t == TY_POLY_ARRAY || t == TY_NIL || t == TY_VOID) continue;
     if (blocks < 0) blocks = merge_block_recorded(c);
     if (blocks) continue;
     int ans = settled_local_is_a(c, s, lv, t, kn, kci, exact, case_eq);
-    if (ans < 0) continue;
-    if (ary_test && ans == 0 && lv->type != TY_UNKNOWN) {
-      if (nno == capno) no_ary = sp_xrealloc(no_ary, sizeof *no_ary * (size_t)(capno = capno ? capno * 2 : 16));
-      no_ary[nno].lv = lv;
-      no_ary[nno++].t = t;
+    if (ans < 0 || (from_kept && ans)) continue;
+    if ((ary_test || ty_is_array(t) || ty_is_obj_array(t)) && ans == 0 && !from_kept) {
+      if (nkept == capkept) kept = sp_xrealloc(kept, sizeof *kept * (size_t)(capkept = capkept ? capkept * 2 : 16));
+      kept[nkept].lv = lv;
+      kept[nkept++].t = t;
     }
     if (andor) {
       int rhs = nt_ref(nt, id, "right");
@@ -45081,7 +45087,7 @@ int fold_static_is_a(Compiler *c) {
     if (!fold_if_arm(c, id, pred, ans, s, is_elsif, n0)) break;
     changed = 1;
   }
-  free(no_ary);
+  free(kept);
   free(is_elsif);
   free(copy_site);
   if (changed) comp_grow_node_arrays(c);

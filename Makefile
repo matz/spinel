@@ -124,8 +124,10 @@ SPINEL = bin/spinel
 # link, dlopen(3) and pthreads, which glibc before 2.34 keeps in libdl and
 # libpthread: without them on the probe's line a host whose only OpenSSL is
 # static answered "no", and the package dropped out. A shared libcrypto has
-# them recorded already, and the two cost nothing there.
-SP_OSSL_PROBE_LIBS := $(if $(filter Linux,$(shell uname -s)),-ldl -lpthread)
+# them recorded already, and the two cost nothing there. Not for a Windows
+# target, a cross-build from Linux included (CC=x86_64-w64-mingw32-gcc):
+# Windows has no libdl, and the probe would answer "no" there.
+SP_OSSL_PROBE_LIBS := $(if $(filter Windows_NT,$(OS))$(findstring -w64-mingw32-,$(CC)),,$(if $(filter Linux,$(shell uname -s)),-ldl -lpthread))
 SP_OSSL_PROBE = $(shell d=$$(mktemp -d) && printf '\043include <openssl/ssl.h>\nint main(void){return TLS_client_method()!=0;}\n' > $$d/p.c 2>/dev/null && $(CC) $(1) $$d/p.c -lssl -lcrypto $(SP_OSSL_PROBE_LIBS) -o $$d/p >/dev/null 2>&1 && $(CC) $(1) $(SEC_FLAGS) -fsyntax-only -Ilib -Ipackages/openssl packages/openssl/sp_openssl.c >/dev/null 2>&1 && echo yes; rm -rf $$d)
 OPENSSL_AVAILABLE := $(call SP_OSSL_PROBE,)
 ifneq ($(OPENSSL_AVAILABLE),yes)

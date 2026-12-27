@@ -36764,6 +36764,15 @@ char **elab_const_key_map(Compiler *c) {
   return m;
 }
 int elab_cmx_bi_marks;   /* (analyze.h) */
+/* Is node in a body of `class Object` the program writes, at any depth: the lexical lookup reaches Object's constants there */
+static int lr_in_object_body(Compiler *c, int node) {
+  LoadRecord *r = c->lrec;
+  LoadPoint p = elab_point_from(c, node);
+  int hc = (int)nt_int(c->nt, node, "hook_cref", 0) - 1, switched = 0;
+  for (int g = p.region < 0 ? -1 : lr_cref_step(c, r->st[p.seq].frame, hc, &switched); g >= 0; g = lr_cref_step(c, r->st[g].frame, hc, &switched))
+    if (nt_kind(c->nt, r->st[g].node) == NK_ClassNode && lr_object_table(c, elab_header_class(c, r->st[g].node, NULL, NULL))) return 1;
+  return 0;
+}
 /* Is bare read id, of the value constant KEY whose write may not have run (`IO = Flags if flag` in a module), the
    builtin of the name where it has not: no other constant of the program's comes later in the lookup */
 static int lr_const_may_be_builtin(Compiler *c, int id, const char *key) {
@@ -36772,7 +36781,7 @@ static int lr_const_may_be_builtin(Compiler *c, int id, const char *key) {
   /* (a class under BasicObject has no Object on its chain to find the builtin in) */
   const Scope *es = comp_scope_of(c, id);
   int cls = es && es->class_id >= 0 ? es->class_id : c->node_cbody && id < c->node_cap ? c->node_cbody[id] : -1;
-  if (cls >= 0 && !lr_object_chain(c, cls)) return 0;
+  if (cls >= 0 && !lr_object_chain(c, cls) && !lr_in_object_body(c, id)) return 0;
   int n = 0;
   ElabConstFallback *f = elab_const_fallbacks(c, id, key, &n);
   free(f);

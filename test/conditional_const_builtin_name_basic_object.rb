@@ -15,3 +15,12 @@ rescue NameError => e
   puts e.message
 end
 p Plain.read
+
+# (in a body of Object's the lexical lookup reaches it)
+class Object
+  class Within < BasicObject
+    IO = ::Flags if ::ARGV.size > 0
+    def self.read = IO
+  end
+end
+p Within.read

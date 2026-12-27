@@ -230,8 +230,22 @@ module Fwd5
 end
 class A11; include Fwd1; include Fwd2; include Fwd3; include Fwd4; include Fwd5; end
 p [A11.new.fw1, A11.new.fw2, A11.new.fw3, A11.new.fw4, A11.new.fw5]
-K11 = Class.new { include Fwd1 }
-p K11.new.fw1
+module Fwd6
+  def self.append_features(base)
+    super(base)
+  end
+  def fw6 = :fw6
+end
+module Fwd7
+  def self.append_features(...)
+    super(...)
+  end
+  def fw7 = :fw7
+end
+K11 = Class.new { include Fwd1; include Fwd6 }
+p [K11.new.fw1, K11.new.fw6]
+class A15; include Fwd7; end
+p A15.new.fw7
 
 # a super that may not run, or mixes the module into another receiver
 module Skip1

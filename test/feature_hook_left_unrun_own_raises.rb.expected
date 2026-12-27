@@ -9,7 +9,8 @@ ExtSelf.append_features cannot be expanded where ExtSelf is mixed in, and is not
 :only
 ArgSuper.append_features cannot be expanded where ArgSuper is mixed in, and is not run
 [:fw1, :fw2, :fw3, :fw4, :fw5]
-:fw1
+[:fw1, :fw6]
+:fw7
 Skip1.append_features cannot be expanded where Skip1 is mixed in, and is not run
 Skip2.append_features cannot be expanded where Skip2 is mixed in, and is not run
 Other1.append_features cannot be expanded where Other1 is mixed in, and is not run

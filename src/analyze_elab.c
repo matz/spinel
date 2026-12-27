@@ -31276,6 +31276,7 @@ static int lr_fq_ret;
    (the parameter itself where the hook has one)? */
 static int lr_feat_super_arg_plain(const NodeTable *nt, int a) {
   NodeKind k = a >= 0 ? nt_kind(nt, a) : NK_NONE;
+  if (k == NK_ForwardingArgumentsNode) return 1;   /* (`super(...)`) */
   if (k == NK_SplatNode || k == NK_BlockArgumentNode) {
     int e = nt_ref(nt, a, "expression"), en = 0;
     if (e >= 0 && k == NK_SplatNode && nt_kind(nt, e) == NK_ArrayNode) { nt_arr(nt, e, "elements", &en); return en == 0; }
@@ -31307,6 +31308,7 @@ static int lr_feat_super_plain(const NodeTable *nt, int s) {
     NodeKind k = nt_kind(nt, av[i]);
     if (k == NK_LocalVariableReadNode) pos++;
     else if (k == NK_SplatNode) { int e = nt_ref(nt, av[i], "expression"); spl += e < 0 || nt_kind(nt, e) != NK_ArrayNode; }
+    else if (k == NK_ForwardingArgumentsNode) spl++;
   }
   /* (Module#append_features takes one class: the parameter once, or a splat that may hold it; `super(base, base)` or
      `super(*[])` raises ArgumentError) */
@@ -31359,6 +31361,7 @@ static int lr_feat_stmt_quiet(const NodeTable *nt, int s) {
     int pr = nt_ref(nt, s, "predicate");
     if (k == NK_IfNode && pr >= 0 && nt_kind(nt, pr) == NK_CallNode && nt_ref(nt, pr, "receiver") < 0 &&
         sp_streq(nt_str(nt, pr, "name"), "block_given?") && lr_fq_c && !elab_names_method(lr_fq_c, "block_given?") &&
+        nt_ref(nt, pr, "arguments") < 0 && nt_ref(nt, pr, "block") < 0 &&
         !lr_node_has_super(nt, nt_ref(nt, s, "statements"))) return 1;
     return 0;   /* (another condition may skip a super, which then mixes nothing in) */
   }
@@ -31946,7 +31949,9 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
       free(iv);
       if (hb >= 0 && param && target_cls >= 0) lr_feat_scan_unproven_deps(r, nt, hb, target_cls, node, param);
       int spans0 = out ? out->n : 0;
+      lr_fq_param = param;   /* (for the plain-super test of lr_feat_left_raise: `super(base)` passes the class on) */
       lr_feat_left_raise(c, v, node, hb, is_builder, sole, p, out);
+      lr_fq_param = NULL;
       /* (the module's own hook, `def self.append_features(base)`, that calls a
          top-level method reaching self, which the deps record does not make: its
          body would not run at all, where CRuby runs it, so the statement raises

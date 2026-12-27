@@ -60250,9 +60250,8 @@ static int cn_site_retried(const NodeTable *nt, const int *parent, int id) {
 /* A Class.new or Module.new block's read of an outer local that holds a literal reads the literal: the class body the
    block becomes sees no local. A number, Symbol, true, false or nil has no identity to lose, nor has a String that is only
    interpolated; an Array, Hash or other String is put there only for the one read the program has of it, which runs once
-   for each write. */
-static int cn_inline_literals(Compiler *c, const int *parent, int id, int par, int node, int level, int nested) {
-  NodeTable *nt = (NodeTable *)c->nt;
+   for each write. fold: a definer's name is folded, which the program's own define_method would be given as a Symbol. */
+static int cn_inline_literals(NodeTable *nt, const int *parent, int id, int par, int node, int level, int nested, int fold) {
   if (node < 0) return 0;
   NodeKind k = nt_kind(nt, node);
   if (k == NK_DefNode || nt_is_module_body_kind(k)) return 0;
@@ -60275,10 +60274,9 @@ static int cn_inline_literals(Compiler *c, const int *parent, int id, int par, i
   int blk = nt_is_block_kind(k), loop = k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode, n = 0, ch;
   int *kids = NULL, cap = 0;
   for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); ) { SP_VEC_ENSURE(kids, cap, n + 1, 8); kids[n++] = ch; }
-  for (int i = 0; i < n; i++) changed |= cn_inline_literals(c, parent, id, node, kids[i], level + blk, nested || blk || loop);
+  for (int i = 0; i < n; i++) changed |= cn_inline_literals(nt, parent, id, node, kids[i], level + blk, nested || blk || loop, fold);
   free(kids);
-  if (changed && k == NK_CallNode && nt_str(nt, node, "name") && is_define_method_name(nt_str(nt, node, "name")) &&
-      !an_user_method_kinds(c, "define_method")) cn_fold_definer_name(nt, node);   /* (a program's own is given the String) */
+  if (fold && changed && k == NK_CallNode && nt_str(nt, node, "name") && is_define_method_name(nt_str(nt, node, "name"))) cn_fold_definer_name(nt, node);
   return changed;
 }
 /* `mod = Module.new do ... end` and right after it `include mod`, the one read of mod: the module is written where it is
@@ -60308,7 +60306,7 @@ static int cn_inline_mixin_module(NodeTable *nt, int *parent, int id) {
 }
 int desugar_class_new_blocks(Compiler *c, HostStep *h) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int n0 = nt->count, changed = 0, serial = 0, named = 0, hooks = 0;
+  int n0 = nt->count, changed = 0, serial = 0, named = 0, hooks = 0, fold = -1;
   ANameHash defnames = {0};   /* (the program's def names, for a run-time site's block: cn_rt_body) */
   struct { int host, is_module, cls; char *sup; } *bare = NULL;   /* the shared site classes of a held Class's blockless arms */
   int nbare = 0, cbare = 0;
@@ -60506,7 +60504,10 @@ int desugar_class_new_blocks(Compiler *c, HostStep *h) {
         }
       }
     }
-    if (!omitted && !cn_site_retried(nt, parent, id)) changed |= cn_inline_literals(c, parent, id, blk, body, 0, 0);
+    if (!omitted && !cn_site_retried(nt, parent, id)) {
+      if (fold < 0) fold = !an_user_method_kinds(c, "define_method");   /* (once: a literal put in names no method) */
+      changed |= cn_inline_literals(nt, parent, id, blk, body, 0, 0, fold);
+    }
     /* a class body opens a scope of its own, a block does not: a body reading
        the surrounding locals stays a block */
     int reads_outer = cn_reads_outer_local(nt, body, 0) ||

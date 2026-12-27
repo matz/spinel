@@ -15955,7 +15955,7 @@ typedef struct {
   unsigned hash;
   int depth, levels, builders, calls, or_writes, typed;
   signed char d_max, l_max; /* when depth==-1: max valid starting depth; when levels==-1: max valid starting levels; else -1 */
-  unsigned gen;            /* the generation a typed answer was walked in */
+  unsigned long long gen;  /* the generation a typed answer was walked in (cl_walk_gen) */
   unsigned typed_epoch;    /* cmr_opt boundary epoch for typed entries */
   int *items, count;
   unsigned stale_iter;     /* the loop iteration that read it past its generation (cl_stale_note) */
@@ -15972,6 +15972,7 @@ struct ContainerMemo {
   unsigned typed_epoch;
   int probe_tab;
   int walking;     /* (the walks under way: an ask inside one goes on in its list) */
+  unsigned walk_id, walk_wbas;   /* the outermost walk under way, and the widen generation it is in (cl_walk_gen) */
   int shadow, shadowing; unsigned long shadow_hits, shadow_bad;   /* SPINEL_CONTAINER_MEMO_SHADOW=1 */
 };
 static ClStamp cl_stamp(Compiler *c) {
@@ -16057,16 +16058,32 @@ static ClKept *cl_kept_slot(ClTab *t, VoKey key, unsigned kh, int depth, int lev
   }
 }
 static unsigned wbas_shared_gen(void);
+static unsigned wbas_gen;
+/* A walk from outside begins: what it reads stands until it ends */
+static void cl_walk_enter(struct ContainerMemo *m) {
+  if (m->walking++) return;
+  m->walk_id++;
+  m->walk_wbas = wbas_gen;
+}
+/* The generation an answer that read a type holds in: that of the shared walks (wbas_shared_gen), and outside
+   them the outermost walk under way, as long as nothing starts a widen generation within it. 0 outside both. An
+   ask of a pass that shares no generation otherwise walked such an answer afresh once per path to it. */
+static unsigned long long cl_walk_gen(struct ContainerMemo *m) {
+  unsigned g = wbas_shared_gen();
+  if (g || !m->walking) return g;
+  if (m->walk_wbas != wbas_gen) { m->walk_id++; m->walk_wbas = wbas_gen; }
+  return 1ull << 32 | m->walk_id;
+}
 /* The kept answer for the ask, if one holds: typed, within the generation it was walked in */
 /* Set while a loop of the fixpoint reads typed answers past their generation: what such a loop ends on is
    checked against walks afresh where it ends (cmr_opt_exit) */
 int g_cmr_opt;
-static int cl_kept_valid(const struct ContainerMemo *m, const ClKept *e) {
+static int cl_kept_valid(struct ContainerMemo *m, const ClKept *e) {
   if (!e || !e->key.kind) return 0;
   if (!e->typed) return 1;
   if (e->typed_epoch != m->typed_epoch) return 0;
   if (g_cmr_opt && !m->probe_tab) return 1;
-  unsigned gen = wbas_shared_gen();
+  unsigned long long gen = cl_walk_gen(m);
   return gen && e->gen == gen;
 }
 static const ClKept *cl_kept_find(struct ContainerMemo *m, VoKey key, unsigned kh_base,
@@ -16085,10 +16102,10 @@ static const ClKept *cl_kept_find(struct ContainerMemo *m, VoKey key, unsigned k
 /* Keeps the walk's answer `got`, begun at stamp `at` in generation `gen`,
    where it holds: nothing it rests on moved during the walk */
 static void cl_kept_put(Compiler *c, VoKey key, unsigned kh, int depth, int levels, int d_max, int l_max,
-                        const ContainerLiterals *got, const ClStamp *at, unsigned gen) {
+                        const ContainerLiterals *got, const ClStamp *at, unsigned long long gen) {
   struct ContainerMemo *m = cl_memo(c);
   ClTab *t = &m->cur;
-  unsigned cur_gen = wbas_shared_gen();
+  unsigned long long cur_gen = cl_walk_gen(m);
   if (!cl_stamp_eq(&t->at, at) || (!(g_cmr_opt && !m->probe_tab) && got->typed && (!gen || cur_gen != gen))) return;
   if (2 * (t->used + 1) > t->cap) {
     ClTab old = *t;
@@ -16144,7 +16161,7 @@ static void cl_kept_shadow(Compiler *c, const ClKept *e, ContainerLiterals *out,
   ClStamp at = m->cur.at;
   ContainerLiterals fresh = cl_sub_open(out, out->builders, out->calls);
   vo_seen_2d(&fresh.seen, was.key, depth, fresh.levels);
-  m->shadowing++; m->walking++;
+  m->shadowing++; cl_walk_enter(m);
   step(c, &fresh, depth, arg);
   m->shadowing--; m->walking--;
   int same = fresh.count == was.count && fresh.typed == was.typed;
@@ -16169,7 +16186,7 @@ static void cl_node_step(Compiler *c, ContainerLiterals *out, int depth, const v
 static void container_literals(Compiler *c, int n, ContainerLiterals *out, int depth) {
   struct ContainerMemo *m = cl_memo(c);
   if (m->walking || out->count || out->levels || out->seen.n) {
-    m->walking++;
+    cl_walk_enter(m);
     container_literals_walk(c, n, out, depth);
     m->walking--;
     return;
@@ -16190,7 +16207,7 @@ static void container_kept(Compiler *c, VoKey key, ContainerLiterals *out, int d
   if (vo_seen_2d(&out->seen, key, depth, out->levels)) return;
   struct ContainerMemo *m = cl_memo(c);
   if (imemo_dep_on) {
-    m->walking++;
+    cl_walk_enter(m);
     step(c, out, depth, arg);
     m->walking--;
     return;
@@ -16198,7 +16215,7 @@ static void container_kept(Compiler *c, VoKey key, ContainerLiterals *out, int d
   unsigned kh_base = vo_key_hash(key);
   const ClKept *e = cl_kept_find(m, key, kh_base, depth, out);
   if (e && g_cmr_opt && !m->probe_tab && e->typed) {
-    unsigned g = wbas_shared_gen();
+    unsigned long long g = cl_walk_gen(m);
     if (!(g && e->gen == g)) cl_stale_note((ClKept *)e, &m->cur.at, depth, out->levels, step, arg);
   }
   if (e) {
@@ -16217,11 +16234,11 @@ static void container_kept(Compiler *c, VoKey key, ContainerLiterals *out, int d
     return;
   }
   ClStamp at = m->cur.at;
-  unsigned gen = wbas_shared_gen();
+  unsigned long long gen = cl_walk_gen(m);
   unsigned long stale_reads = cl_stale_reads();
   ContainerLiterals own = cl_sub_open(out, out->builders, out->calls);
   vo_seen_2d(&own.seen, key, depth, own.levels);
-  m->walking++;
+  cl_walk_enter(m);
   step(c, &own, depth, arg);
   m->walking--;
   cl_join(out, own.items, own.count, own.typed, c->nt->count);

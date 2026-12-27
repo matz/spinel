@@ -81,6 +81,8 @@ static SP_NOINLINE sp_RbVal sp_dsend_miss(const sp_DsendTable *t, sp_RbVal recv,
                                           const sp_RbVal *argv, int why) {
   SP_GC_SAVE();
   SP_GC_ROOT_RBVAL(recv);
+  sp_RbVal ans;
+  if (why == SP_DSEND_MISS_UNDEFINED && sp_OpenStruct_send_missing(recv, name, argc, argv, &ans)) return ans;
   sp_stage_args_msg(NULL, argc, (sp_RbVal *)argv);
   return t->miss(recv, name, why);
 }

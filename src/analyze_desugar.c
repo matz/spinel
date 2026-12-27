@@ -41438,11 +41438,15 @@ static int *chk_defs;   /* (and its def node) */
 static int chk_n, chk_cap, chk_dcap;
 /* The constants of the program written from a constant (`Rng = Range`,
    `M::Range = ::Range`, `module M; Range = ::Range`): each as its Ruby path
-   from the top level (`M::Range`) and the path of the constant it reads,
-   collected by a walk of the class and module bodies */
-typedef struct { char to[128]; char from[128]; } CdefConstAlias;
+   from the top level (`M::Range`), the constant it reads as written, the
+   namespace it is written in, and its write node; and the paths of the
+   classes and modules the program opens. A walk of the class and module
+   bodies collects them. */
+typedef struct { char to[128]; char from[128]; char lex[128]; int node; } CdefConstAlias;
 static CdefConstAlias *cca_v;
 static int cca_n, cca_cap;
+static char (*cca_opened)[128];
+static int cca_no, cca_ocap;
 static void cca_written(const NodeTable *nt, int cp, const char *lex, char *out, size_t cap) {
   char w[128] = "";
   NodeKind k = cp >= 0 ? nt_kind(nt, cp) : NK_NONE;
@@ -41452,6 +41456,7 @@ static void cca_written(const NodeTable *nt, int cp, const char *lex, char *out,
   int root = k == NK_ConstantPathNode && nt_ref(nt, cp, "parent") < 0;
   if (!w[0]) { out[0] = '\0'; return; }
   const char *t = strncmp(w, "::", 2) == 0 ? w + 2 : w;
+  while (strncmp(t, "Object::", 8) == 0) t += 8;
   if (root || !lex[0]) snprintf(out, cap, "%s", t);
   else snprintf(out, cap, "%s::%s", lex, t);
 }
@@ -41462,7 +41467,10 @@ static void cca_walk(const NodeTable *nt, int id, const char *lex) {
   if (k == NK_ClassNode || k == NK_ModuleNode) {
     char in[128];
     cca_written(nt, nt_ref(nt, id, "constant_path"), lex, in, sizeof in);
-    if (in[0]) cca_walk(nt, nt_ref(nt, id, "body"), in);
+    if (!in[0]) return;
+    SP_VEC_ENSURE(cca_opened, cca_ocap, cca_no + 1, 8);
+    snprintf(cca_opened[cca_no++], 128, "%s", in);
+    cca_walk(nt, nt_ref(nt, id, "body"), in);
     return;
   }
   if (k == NK_ConstantWriteNode || k == NK_ConstantPathWriteNode) {
@@ -41474,26 +41482,48 @@ static void cca_walk(const NodeTable *nt, int id, const char *lex) {
         const char *n = nt_str(nt, id, "name");
         if (n) { if (lex[0]) snprintf(to, sizeof to, "%s::%s", lex, n); else snprintf(to, sizeof to, "%s", n); }
       } else cca_written(nt, nt_ref(nt, id, "target"), lex, to, sizeof to);
-      /* (the value as written: a bare name may be the top level's) */
+      /* (the value as written; a bare name is looked up from lex outward when asked) */
       if (vk == NK_ConstantReadNode) snprintf(from, sizeof from, "%s", nt_str(nt, v, "name") ? nt_str(nt, v, "name") : "");
       else cca_written(nt, v, "", from, sizeof from);
       if (to[0] && from[0]) {
         SP_VEC_ENSURE(cca_v, cca_cap, cca_n + 1, 8);
-        snprintf(cca_v[cca_n].to, sizeof cca_v[cca_n].to, "%s", to);
-        snprintf(cca_v[cca_n].from, sizeof cca_v[cca_n].from, "%s", from);
-        cca_n++;
+        CdefConstAlias *e = &cca_v[cca_n++];
+        snprintf(e->to, sizeof e->to, "%s", to);
+        snprintf(e->from, sizeof e->from, "%s", from);
+        snprintf(e->lex, sizeof e->lex, "%s", vk == NK_ConstantReadNode ? lex : "");
+        e->node = id;
       }
     }
   }
   int ch;
   for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch);) cca_walk(nt, ch, lex);
 }
+/* Does the program open a class or module at Ruby path p, or write a
+   constant from a constant there? */
+static int cca_names(const char *p) {
+  for (int i = 0; i < cca_no; i++) if (sp_streq(cca_opened[i], p)) return 1;
+  for (int i = 0; i < cca_n; i++) if (sp_streq(cca_v[i].to, p)) return 1;
+  return 0;
+}
+/* The path a bare constant name read in namespace lex reaches: the
+   innermost `lex::name` the program defines, else the top level's name */
+static void cca_lookup(const char *lex, const char *name, char *out, size_t cap) {
+  char ns[128];
+  snprintf(ns, sizeof ns, "%s", lex);
+  while (ns[0]) {
+    snprintf(out, cap, "%s::%s", ns, name);
+    if (cca_names(out)) return;
+    char *cut = strrchr(ns, ':');
+    if (cut && cut > ns + 1) cut[-1] = '\0'; else ns[0] = '\0';
+  }
+  snprintf(out, cap, "%s", name);
+}
 /* The builtin class or module that def d's class or module node reopens
    through a constant alias of it (`Rng = Range; class Rng`, `M::Range =
-   ::Range; class M::Range`), or NULL. The header's path is d's path up to
-   the class (`/M/Range` is `M::Range`). A bare name in an alias's value
-   counts as the top level's, so a builtin's name that the program also
-   defines in the alias's own namespace gives an extra refusal at most. */
+   ::Range; class M::Range`, a chain of them), or NULL. The header's path is
+   d's path up to the class (`/M/Range` is `M::Range`). Only an alias written
+   before the header counts: one written after it rebinds the constant to
+   the builtin when the class is already the program's own. */
 static const char *cdef_alias_builtin(const CondDef *d) {
   const char *p = d->path;
   if (!p || p[0] != '/' || !cca_n) return NULL;
@@ -41504,20 +41534,28 @@ static const char *cdef_alias_builtin(const CondDef *d) {
     else path[n++] = *q;
   }
   path[n] = '\0';
-  /* (a chain `B = A; A = Range` is followed, at most once per alias) */
+  int before = d->cls;
   for (int d2 = 0; d2 <= cca_n; d2++) {
     int hit = -1;
-    for (int i = 0; i < cca_n && hit < 0; i++) if (sp_streq(cca_v[i].to, path)) hit = i;
+    for (int i = 0; i < cca_n && hit < 0; i++) if (sp_streq(cca_v[i].to, path) && cca_v[i].node < before) hit = i;
     if (hit < 0) return NULL;
-    const char *f = cca_v[hit].from;
-    if (!strstr(f, "::") && (is_builtin_class_name(f) || is_builtin_module_name(f)) && !is_object_base_name(f)) return f;
-    snprintf(path, sizeof path, "%s", f);
+    char from[128];
+    if (cca_v[hit].lex[0]) cca_lookup(cca_v[hit].lex, cca_v[hit].from, from, sizeof from);
+    else snprintf(from, sizeof from, "%s", cca_v[hit].from);
+    /* (a top-level name of a builtin is the builtin: a top-level `class
+       Range` reopens it) */
+    if (!strstr(from, "::") && (is_builtin_class_name(from) || is_builtin_module_name(from) || is_object_base_name(from))) {
+      static char real[128];
+      snprintf(real, sizeof real, "%s", from);
+      return real;
+    }
+    snprintf(path, sizeof path, "%s", from);
   }
   return NULL;
 }
 static void cdef_note_conv_hooks(Compiler *c, NodeTable *nt, const CondDef *v, int n) {
   chk_n = 0;
-  cca_n = 0;
+  cca_n = cca_no = 0;
   for (int r = 0; r < nt_nroots(nt); r++) cca_walk(nt, nt_root(nt, r), "");
   for (int i = 0; i < n; i++) {
     /* (a top-level def is Object's) */

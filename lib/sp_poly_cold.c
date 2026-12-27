@@ -18059,15 +18059,26 @@ static const char *sp_enum_fed_method(const sp_Enumerator *e, sp_RbVal *item) {
   }
   return m;
 }
-/* The value #feed left for the step a materialized Enumerator's #next run took last, item the at-th: the block's answer
-   to it, kept with the others (gen_result, an Array with nil for a step nothing was fed to) for the walk's own answer
-   (sp_enum_value_walk_stop). TRUE where it ends the walk, a find's or a find_index's truthy one, whose answer is then
-   gen_result (fed_end). */
-sp_bool sp_enum_feed_taken(sp_Enumerator *e, sp_int at, sp_RbVal item) {
-  SP_GC_ROOT(e); SP_GC_ROOT_RBVAL(item);
-  sp_RbVal v = e->feed; SP_GC_ROOT_RBVAL(v);
+/* The block's answer v to item, the next step's, taken by a collector's run (gen_result: the items seen, the answers'
+   memo, and the count of steps answered) */
+static void sp_enum_fed_answer(sp_PolyArray *run, int op, sp_RbVal item, sp_RbVal v) {
+  SP_GC_ROOT(run); SP_GC_ROOT_RBVAL(v);
+  sp_PolyArray *seen = (sp_PolyArray *)run->data[0].v.p;
+  sp_PolyArray_push(seen, item);
+  sp_PolyArray_set(run, 2, sp_box_int(run->data[2].v.i + 1));
+  sp_enum_collect_answer(op, seen, run->data[1], v, NULL, NULL);
+}
+/* The end of the step a materialized Enumerator's #next run took last, the at-th of its items: the value #feed left for it, or
+   nil, is the block's answer to it. A collector takes it now, as CRuby's does, once any step was fed
+   (sp_enum_value_walk_stop makes the walk's own answer). TRUE where it ends the walk, a find's or a find_index's truthy
+   one, whose answer is then gen_result (fed_end). */
+sp_bool sp_enum_feed_taken(sp_Enumerator *e, sp_PolyArray *items, sp_int at) {
+  SP_GC_ROOT(e); SP_GC_ROOT(items);
+  sp_RbVal v = e->has_feed ? e->feed : sp_box_nil(); SP_GC_ROOT_RBVAL(v);
+  sp_bool fed = e->has_feed;
   e->has_feed = FALSE; e->feed = sp_box_nil();
   if (at < 0) return FALSE;
+  sp_RbVal item = items->data[at];
   const char *m = sp_enum_fed_method(e, &item);
   if (!m) return FALSE;
   int found = !strcmp(m, "find") || !strcmp(m, "detect");
@@ -18079,18 +18090,31 @@ sp_bool sp_enum_feed_taken(sp_Enumerator *e, sp_int at, sp_RbVal item) {
     return TRUE;
   }
   /* (an each_with_object's memo is its answer, whatever is fed) */
-  if (sp_enum_collector_number(m) < 0) return FALSE;
-  /* (a flat_map's Array and a group_by's String are read as their step ends) */
-  int copy = !strcmp(m, "flat_map") || !strcmp(m, "collect_concat") ? 1 : !strcmp(m, "group_by") ? 2 : 0;
-  if (copy) v = sp_enum_with_index_copy(copy, v);
+  int op = sp_enum_collector_number(m);
+  if (op < 0) return FALSE;
   if (e->gen_result.tag == SP_TAG_NIL) {
-    sp_RbVal answers = sp_box_poly_array(sp_PolyArray_new());
+    if (!fed) return FALSE;
+    sp_PolyArray *made = sp_PolyArray_new(); SP_GC_ROOT(made);
+    sp_PolyArray_push(made, sp_box_poly_array(sp_PolyArray_new()));
+    sp_PolyArray_push(made, sp_enum_collect_memo(op));
+    sp_PolyArray_push(made, sp_box_int(0));
     sp_gc_wb((void *)e);
-    e->gen_result = answers;
+    e->gen_result = sp_box_poly_array(made);
   }
-  sp_PolyArray *a = (sp_PolyArray *)e->gen_result.v.p;
-  while (a->len < at) sp_PolyArray_push(a, sp_box_nil());
-  sp_PolyArray_push(a, v);
+  sp_RbVal held = e->gen_result; SP_GC_ROOT_RBVAL(held);
+  sp_PolyArray *run = (sp_PolyArray *)held.v.p;
+  /* (a comparison or a to_ary that raises ends the run, and the next #next starts another: e stands at its start
+     while the answers are taken) */
+  sp_int cursor = e->cursor;
+  e->cursor = 0; e->gen_result = sp_box_nil();
+  while (run->data[2].v.i < at) {
+    sp_RbVal before = items->data[run->data[2].v.i];
+    sp_enum_fed_method(e, &before);
+    sp_enum_fed_answer(run, op, before, sp_box_nil());
+  }
+  if (run->data[2].v.i == at) sp_enum_fed_answer(run, op, item, v);
+  sp_gc_wb((void *)e);
+  e->cursor = cursor; e->gen_result = held;
   return FALSE;
 }
 /* The source src of a with_index e, for the answer of e's #next run: a copy with the elements the run paired and the
@@ -18130,7 +18154,7 @@ sp_RbVal sp_enum_value_walk_stop(sp_Enumerator *e, int *ok) {
   /* (a Hash's own select or reject answers a Hash) */
   int keeps = !strcmp(m, "select") || !strcmp(m, "filter"), drops = !strcmp(m, "reject");
   if ((keeps || drops) && sp_enum_hash_recv(e->source)) {
-    sp_PolyArray *fed = e->gen_result.tag == SP_TAG_OBJ ? (sp_PolyArray *)e->gen_result.v.p : NULL;
+    sp_PolyArray *fed = e->gen_result.tag == SP_TAG_OBJ ? (sp_PolyArray *)((sp_PolyArray *)e->gen_result.v.p)->data[1].v.p : NULL;
     sp_PolyPolyHash *h = sp_PolyPolyHash_new(); SP_GC_ROOT(h);
     /* (one comparing by identity keeps equal keys apart) */
     if (e->source.cls_id == SP_BUILTIN_POLY_POLY_HASH) h->ident = ((sp_PolyPolyHash *)e->source.v.p)->ident;
@@ -18143,13 +18167,9 @@ sp_RbVal sp_enum_value_walk_stop(sp_Enumerator *e, int *ok) {
   if (!strcmp(m, "find") || !strcmp(m, "detect") || !strcmp(m, "find_index")) return e->gen_result;
   int op = e->gen_result.tag == SP_TAG_OBJ ? sp_enum_collector_number(m) : -1;
   if (op >= 0) {
-    sp_PolyArray *fed = (sp_PolyArray *)e->gen_result.v.p, *seen = sp_PolyArray_new(); SP_GC_ROOT(seen);
-    sp_RbVal memo = sp_enum_collect_memo(op); SP_GC_ROOT_RBVAL(memo);
-    for (sp_int i = 0; i < n; i++) {
-      sp_PolyArray_push(seen, it->data[i]);
-      sp_enum_collect_answer(op, seen, memo, i < fed->len ? fed->data[i] : sp_box_nil(), NULL, NULL);
-    }
-    return sp_enum_collected(op, seen, memo);
+    sp_PolyArray *run = (sp_PolyArray *)e->gen_result.v.p; SP_GC_ROOT(run);
+    while (run->data[2].v.i < n) sp_enum_fed_answer(run, op, it->data[run->data[2].v.i], sp_box_nil());
+    return sp_enum_collected(op, (sp_PolyArray *)run->data[0].v.p, run->data[1]);
   }
   if (!strcmp(m, "map") || !strcmp(m, "collect") || !strcmp(m, "flat_map") || !strcmp(m, "collect_concat")) {
     sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
@@ -24446,7 +24466,7 @@ sp_Enumerator *sp_enum_fresh_run(sp_Enumerator *e) {
   sp_Enumerator *w = sp_enum_prepare_run(e);
   if (w == e) w = sp_Enumerator_dup(e);
   w->walk_slots = TRUE;
-  w->fib = NULL; w->gen_finished = FALSE; w->fed_end = FALSE; w->cursor = 0; w->peeked = FALSE; w->has_feed = FALSE;
+  w->fib = NULL; w->gen_finished = FALSE; sp_enum_run_clear(w); w->cursor = 0; w->peeked = FALSE; w->has_feed = FALSE;
   w->walk_buf = NULL; w->walk_next = 0; w->walk_base = 0; w->walk_done = FALSE;
   return w;
 }

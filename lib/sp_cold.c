@@ -7264,7 +7264,7 @@ static sp_RbVal sp_enum_bsearch_next(sp_Enumerator *e) {
 /* What a materialized Enumerator's each returns, StopIteration#result at
    its end: its source, or a blockless each_with_object's memo */
 sp_RbVal sp_enum_value_walk_stop(sp_Enumerator *e, int *ok);   /* sp_poly_cold.c */
-sp_bool sp_enum_feed_taken(sp_Enumerator *e, sp_int at, sp_RbVal item);
+sp_bool sp_enum_feed_taken(sp_Enumerator *e, sp_PolyArray *items, sp_int at);
 sp_Enumerator *sp_enum_fed_source(sp_Enumerator *e, sp_Enumerator *src);
 static sp_RbVal sp_enum_each_value(sp_Enumerator *e);
 /* The end of a materialized e's #next run: what the walk answered is made once and kept, the result of every StopIteration until #rewind */
@@ -7278,10 +7278,10 @@ static void sp_enum_run_end(sp_Enumerator *e) {
   }
   sp_raise_stop_iteration(e->gen_result);
 }
-/* The value fed for the step taken last, at the start of the next one: one that ends the walk raises its end */
+/* The end of the step taken last, at the start of the next one, by the value fed for it: one that ends the walk raises its end */
 static void sp_enum_take_feed(sp_Enumerator *e) {
-  if (e->cursor <= 0 || !e->has_feed) return;
-  if (sp_enum_feed_taken(e, e->cursor - 1, e->items && e->cursor <= e->items->len ? e->items->data[e->cursor - 1] : sp_box_nil()))
+  if (e->cursor <= 0 || (!e->has_feed && e->gen_result.tag == SP_TAG_NIL)) return;
+  if (sp_enum_feed_taken(e, e->items, e->items && e->cursor <= e->items->len ? e->cursor - 1 : -1))
     sp_enum_run_end(e);
 }
 static sp_RbVal sp_enum_each_value(sp_Enumerator *e) {
@@ -7370,8 +7370,8 @@ sp_Enumerator *sp_Enumerator_rewind(sp_Enumerator *e) { sp_gc_wb((void*)e);
   if (e->gen == sp_io_codepoint_gen) sp_io_codepoint_rewind(e);
   if (e->gen) { e->fib = NULL; e->gen_finished = FALSE; e->peeked = FALSE; e->gen_result = sp_box_nil(); }
   else {
-    e->cursor = 0; e->gen_finished = FALSE; e->peeked = FALSE; e->fed_end = FALSE;
-    if (e->meth && strcmp(e->meth, "each_with_object") != 0) e->gen_result = sp_box_nil();   /* (the fed answers) */
+    e->cursor = 0; e->gen_finished = FALSE; e->peeked = FALSE;
+    sp_enum_run_clear(e);
     if (SP_UNLIKELY(e->live)) sp_enum_live_rewind(e);
   }
   if (e->is_bsearch) { e->bsearch_lo = 0; e->bsearch_hi = e->bsearch_src ? e->bsearch_src->len - 1 : -1; e->bsearch_mid = -1; e->bsearch_waiting = FALSE; e->bsearch_result = sp_box_nil(); e->peeked = FALSE; }

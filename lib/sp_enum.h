@@ -163,6 +163,14 @@ typedef struct {
   sp_RbVal ifnone;
 } sp_Enumerator;
 
+/* What a materialized e's #next run was fed or answered, forgotten: its next run starts over (a blockless
+   each_with_object keeps its memo there) */
+static inline void sp_enum_run_clear(sp_Enumerator *e) {
+  if (e->gen) return;
+  e->fed_end = FALSE;
+  if (e->meth && strcmp(e->meth, "each_with_object") != 0) e->gen_result = sp_box_nil();
+}
+
 /* A fresh generator fiber with the Enumerator's captures, or NULL for an
    item-backed Enumerator. The caller owns and roots the returned fiber. */
 sp_Fiber *sp_Enumerator_new_fiber(sp_Enumerator *e);

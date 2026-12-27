@@ -66518,8 +66518,41 @@ static int mm_cmethod_hook_call(Compiler *c, int id, int k, const char *nm, cons
 /* (a call with no point of its own, in a method body, a lambda or a block run later, may run at any time from the
    point of the statement that makes it, elab_point_from: an extend that ran there has run at every call, and one that
    runs only later may or may not have) */
+/* (an extend of a class body under a condition, `class Object; extend Q if c; end`, is a branch the program may never
+   take: where every extend that mixes m into u is so, each raises NotImplementedError where it runs, mm_ext_raise, and
+   none counts for the call) */
+static int mm_extend_cond_only(Compiler *c, int u, int m) {
+  const NodeTable *nt = c->nt;
+  int nmx = 0, any = 0;
+  const LrMixin *mx = elab_class_mixins(c, u, &nmx);
+  for (int i = 0; i < nmx; i++) {
+    if (mx[i].kind != LR_EXTEND) continue;
+    int mod = elab_mixin_module(c, &mx[i]);
+    if (mod < 0 || mod >= c->nclasses || !comp_mixes_in(c, mod, m, 0)) {
+      if (mod < 0) return 0;
+      continue;
+    }
+    int n = mx[i].node, recv = n >= 0 ? nt_ref(nt, n, "receiver") : -2;
+    /* (one an earlier round has made raise already) */
+    if (n >= 0 && nt_int(nt, n, "mm_ext_done", 0)) { any = 1; continue; }
+    if (!mx[i].cond || mx[i].body > 0 || mx[i].unplaced || mx[i].may || n < 0 || nt_kind(nt, n) != NK_CallNode ||
+        !nt_name_is(nt, n, SYM_EXTEND) || (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) ||
+        elab_mixin_block_run(c, &mx[i]) != ELAB_MIXBLK_NONE)
+      return 0;
+    any = 1;
+  }
+  if (!any) return 0;
+  for (int i = 0; i < nmx; i++) {
+    if (mx[i].kind != LR_EXTEND) continue;
+    int mod = elab_mixin_module(c, &mx[i]);
+    if (comp_mixes_in(c, mod, m, 0) && !nt_int(nt, mx[i].node, "mm_ext_raise", 0) && !nt_int(nt, mx[i].node, "mm_ext_done", 0))
+      nt_node_set_int((NodeTable *)nt, mx[i].node, "mm_ext_raise", mod + 1);
+  }
+  return 1;
+}
 static int mm_extend_at(Compiler *c, int u, int m, LoadPoint p, LoadPoint from) {
   const ClassInfo *ui = &c->classes[u];
+  if (mm_extend_cond_only(c, u, m)) return 0;
   for (int e = 0; e < ui->nextended_mods; e++)
     if (comp_mixes_in(c, ui->extended_mods[e], m, 0)) {
       if (p.region < 0) {
@@ -66529,6 +66562,14 @@ static int mm_extend_at(Compiler *c, int u, int m, LoadPoint p, LoadPoint from) 
       int at = elab_mixed_at(c, u, 1, m, p);
       return at == ELAB_YES ? 1 : at == ELAB_NO ? 0 : 2;
     }
+  return 0;
+}
+/* (a holder's history, and that of each module it mixes in, whose method it may answer with) */
+static int mm_changes_after(Compiler *c, int m, const char *nm, LoadPoint from) {
+  if (elab_own_changes_after(c, m, nm, from)) return 1;
+  for (int u = 0; u < c->nclasses; u++)
+    if (u != m && comp_class_is_module(c, &c->classes[u]) && comp_mixes_in(c, m, u, 0) &&
+        elab_own_changes_after(c, u, nm, from)) return 1;
   return 0;
 }
 static int mm_core_mixes_in(Compiler *c, int m) {
@@ -66642,7 +66683,7 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
       /* (a call in a body asks the holder as of the load's end: where the module held the name otherwise at the point
          that makes the body, a later def, word, undef or include of the module, the call may run on either side) */
       if (ext == 1 && cp.region < 0 && (undef || cfrom.region < 0 || elab_method_vis_at(c, m, nm, 0, cfrom) != mv ||
-                                        elab_own_changes_after(c, m, nm, cfrom))) ext = 2;
+                                        mm_changes_after(c, m, nm, cfrom))) ext = 2;
       /* (a module that Object, Kernel, BasicObject, Module or Class already mixes in stands behind them on the class
          object's path, and CRuby's extend of it is then a no-op: the record does not say which came first) */
       if (ext == 1 && mm_core_mixes_in(c, m)) ext = 2;
@@ -66667,7 +66708,8 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
                "which an extend%s places on the class object's lookup path, %s first", nm,
                ext_first_maybe == 2 ? "protected " : "", nm,
                c->classes[ext_first].name ? c->classes[ext_first].name : "?",
-               ext_first_maybe == 1 ? " that may not have run at the call" : "", ext_first_maybe ? "may answer" : "answers");
+               ext_first_maybe == 1 ? ", where the record cannot tell its order or the method's state at the call," : "",
+               ext_first_maybe ? "may answer" : "answers");
       unsupported_feature_collect(c, id, msg);
       return 1;
     }
@@ -66701,7 +66743,7 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
         char msg[320];
         snprintf(msg, sizeof msg, "a class-side call of `%s` with a class-side method_missing, where %s `%s` of "
                  "module %s, %s, may hide the public method", nm, maybe_ext ? "the" : "a private", nm,
-                 c->classes[maybe].name ? c->classes[maybe].name : "?", maybe_ext ? "extended by an extend that may not have run at the call" : "mixed into Class under a condition");
+                 c->classes[maybe].name ? c->classes[maybe].name : "?", maybe_ext ? "which an extend places on the class object's lookup path where the record cannot tell its order or the method's state at the call" : "mixed into Class under a condition");
         unsupported_feature_collect(c, id, msg);
         return 1;
       }
@@ -67068,6 +67110,22 @@ int desugar_missing_cmethod_calls(Compiler *c) {
   }
   if (parent) nt_parents_unpin(nt);
   free(hooks);
+  /* (an extend under a condition that a call above read as one never made, mm_extend_cond_only: it raises where it
+     runs) */
+  NT_FOREACH_KIND(nt, NK_CallNode, x) {
+    int mod = nt_int(nt, x, "mm_ext_raise", 0) - 1;
+    if (mod < 0 || !nt_name_is(nt, x, SYM_EXTEND)) continue;
+    char msg[320];
+    snprintf(msg, sizeof msg, "spinel: extend %s under a condition, with a class-side method_missing that a call of its "
+             "methods may reach, is not supported", c->classes[mod].name ? c->classes[mod].name : "of the module");
+    int ea[2] = { ast_const_read(nt, "NotImplementedError"), ast_str(nt, msg) };
+    nt_node_set_ref(nt, x, "receiver", ast_const_read(nt, "Kernel"));
+    nt_node_set_str(nt, x, "name", "raise");
+    nt_node_set_ref(nt, x, "arguments", ast_args(nt, ea, 2));
+    nt_node_set_int(nt, x, "mm_ext_raise", 0);
+    nt_node_set_int(nt, x, "mm_ext_done", 1);
+    changed = 1;
+  }
   /* (the rewrites once the walk is done: they add nodes) */
   int *wparent = NULL;
   for (int i = 0; i < nhit; i++) {

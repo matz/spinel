@@ -1,7 +1,7 @@
 # K.x answers with Object's public x on a run where the extend of Object does
-# not run, and goes to method_missing on a run where it does: the private x of
-# Q stands first on every class object's lookup path. Spinel cannot follow
-# both, so it refuses the call.
+# not run. On a run where it does, the private x of Q stands first on every
+# class object's lookup path, and Spinel raises NotImplementedError at the
+# extend.
 class K
   def self.method_missing(n, *a) = "mm:#{n}"
 end

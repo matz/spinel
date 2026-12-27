@@ -940,8 +940,8 @@ void prog_refuse_nested_lambda_returns(Compiler *c) {
      (ruby_version_fold's `const_defined?`). A file named by an autoload has
      no LoadNode: it is refused (prog_refuse_loads) until its own step. One a
      computed require's closed set names is reached by that LoadNode
-     (prog_load_cand), and is never placed at one site: the require may run
-     it first. A require in a rescue clause that never runs (its begin's
+     (prog_load_cand), and is placed at a site only where that require runs
+     after it (prog_cands_run_after): it may run the file first otherwise. A require in a rescue clause that never runs (its begin's
      body raises no LoadError: prog_note_rescues) loads nothing, as one in
      a dead branch, unless an open require may load its file; one that
      names no file warns, unless the clause its begin runs for it catches
@@ -975,7 +975,7 @@ static void prog_site_note(void *ud, int load, int in_place) {
   const NodeTable *nt = q->c->nt;
   for (int k = 0; k < prog_load_ncand(nt, load); k++) {   /* a set's files: no one site places them */
     int t = prog_load_cand(nt, load, k);
-    if (t > 0 && t < q->n) { q->nsite[t]++; q->ok[t] = 0; q->spoil[t] = 1; }
+    if (t > 0 && t < q->n) q->spoil[t] = 1;
   }
   q->open |= prog_load_open(nt, load);
   int t = (int)nt_int(nt, load, "target_file", -1);
@@ -2658,14 +2658,18 @@ static int prog_makers_first(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *p
   return first;
 }
 
-static void prog_unplace_candidates(Compiler *c, const unsigned char *seen, const unsigned char *live) {
-  NodeTable *nt = (NodeTable *)c->nt;
-  int n = nt_nroots(nt), ncands = 0, capcands = 0;
+/* The loads whose path is computed, with what bounds the first run of each (prog_cand_first) */
+typedef struct {
+  ProgCandLoad *v; int n, cap;
+  ANameHash named; int *makers, nmakers;
+  ProgFirstRun fr; ProgEarliestCtx ec;
+} ProgCands;
+static void prog_cands_init(Compiler *c, const unsigned char *seen, ProgCands *q) {
+  const NodeTable *nt = c->nt;
   const int *parent = comp_parent_map(c);
-  ProgCandLoad *cands = NULL;
-  ANameHash named = {0};
+  memset(q, 0, sizeof *q);
   int names = -1;   /* program_called_names, once a load in a method asks */
-  int nmakers = -2, *makers = NULL;   /* program_name_makers, when names is 0 */
+  q->nmakers = -2;   /* program_name_makers, when names is 0 */
   NT_FOREACH_KIND(nt, NK_LoadNode, id) {
     int nc = prog_load_ncand(nt, id), open = prog_load_open(nt, id);
     if (!seen[id] || (!nc && !open)) continue;
@@ -2679,20 +2683,71 @@ static void prog_unplace_candidates(Compiler *c, const unsigned char *seen, cons
     for (int p = parent[id], d = 0; p >= 0 && d < 256 && def < 0; p = parent[p], d++)
       if (nt_kind(nt, p) == NK_DefNode) def = p;
     if (def >= 0) {
-      if (names < 0) names = program_called_names(c, &named);
-      if (names && def_never_named(c, &named, def)) continue;
-      if (!names && nmakers == -2) nmakers = program_name_makers(c, &makers);
-      if (!names && nmakers < 0) def = -1;
+      if (names < 0) names = program_called_names(c, &q->named);
+      if (names && def_never_named(c, &q->named, def)) continue;
+      if (!names && q->nmakers == -2) q->nmakers = program_name_makers(c, &q->makers);
+      if (!names && q->nmakers < 0) def = -1;
     }
-    SP_VEC_ENSURE(cands, capcands, ncands + 1, 8);
-    cands[ncands++] = (ProgCandLoad){ id, prog_file_of(nt, id), prog_top_stmt_of(c, parent, id), nc, open, def, def >= 0 && !names };
+    SP_VEC_ENSURE(q->v, q->cap, q->n + 1, 8);
+    q->v[q->n++] = (ProgCandLoad){ id, prog_file_of(nt, id), prog_top_stmt_of(c, parent, id), nc, open, def, def >= 0 && !names };
   }
-  ProgFirstRun fr = { .c = c, .parent = parent, .seen = seen, .named = names == 0 ? NULL : &named };
+  q->fr = (ProgFirstRun){ .c = c, .parent = parent, .seen = seen, .named = names == 0 ? NULL : &q->named };
+  q->ec.n = nt_nroots(nt);
+}
+static void prog_cands_free(ProgCands *q) {
+  prog_earliest_free(&q->ec);
+  free(q->makers);
+  anh_free(&q->named);
+  for (int i = 0; i < q->fr.nm; i++) { free(q->fr.m[i].top); free(q->fr.m[i].file); free(q->fr.m[i].def); }
+  free(q->fr.m);
+  free(q->v);
+}
+/* The order (pos) changed: what the files' first runs were found from it is asked again */
+static void prog_cands_reorder(ProgCands *q) {
+  if (q->ec.built) memset(q->ec.memo_state, 0, (size_t)q->ec.n);
+}
+/* The earliest position in the order at which q's load ci can run, -1 where none bounds it */
+static int prog_cand_first(ProgCands *q, const int *pos, int ci) {
+  const ProgCandLoad *l = &q->v[ci];
+  int sp = l->ts >= 0 ? pos[l->ts] : -1;
+  if (sp < 0) {
+    if (!q->ec.built) prog_earliest_init(&q->ec, q->fr.c, q->fr.parent, q->fr.seen);
+    int clean = 1, h = 0;
+    sp = prog_file_earliest(&q->ec, pos, l->from, 0, &clean, &h);
+  }
+  /* (one in a method runs no earlier than the method's first call:
+     `Loader.load_named(path)` after the program's own requires leaves
+     them their places) */
+  if (sp >= 0 && l->def >= 0) {
+    int first = prog_first_run(&q->fr, &q->ec, pos, nt_str(q->fr.c->nt, l->def, "name"));
+    /* (or after a name made at run time can first reach it) */
+    if (l->dyn && first >= 0) {
+      int m = prog_makers_first(&q->fr, &q->ec, pos, q->makers, q->nmakers);
+      first = m < 0 ? -1 : m < first ? m : first;
+    }
+    if (first > sp) sp = first;
+  }
+  return sp;
+}
+/* Does each load of q whose path is computed from a known set that holds file f run after top-level statement
+   stmt? (An open one's files are asked of prog_open_may_run_first.) */
+static int prog_cands_run_after(ProgCands *q, const int *pos, int f, int stmt) {
+  const NodeTable *nt = q->fr.c->nt;
+  if (!pos || stmt < 0 || pos[stmt] < 0) return 0;
+  for (int ci = 0; ci < q->n; ci++) {
+    int names = 0;
+    for (int k = 0; k < q->v[ci].nc && !names; k++) names = prog_load_cand(nt, q->v[ci].id, k) == f;
+    if (names && prog_cand_first(q, pos, ci) <= pos[stmt]) return 0;
+  }
+  return 1;
+}
+
+static void prog_unplace_candidates(Compiler *c, ProgCands *q, const unsigned char *live) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n = nt_nroots(nt);
   int *pos = sp_xmalloc(sizeof(int) * ((size_t)nt->count + 1));
   if (!pos) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   for (int i = 0; i < nt->count; i++) pos[i] = -1;
-  ProgEarliestCtx ec = { 0 };
-  ec.n = n;
   for (int again = 1; again; ) {
     int sn = 0, *seq = prog_top_seq(c, &sn, NULL);
     for (int k = 0; k < sn; k++) pos[seq[k]] = k;
@@ -2701,27 +2756,9 @@ static void prog_unplace_candidates(Compiler *c, const unsigned char *seen, cons
       int l = prog_load_by(c, f);
       if (l >= 0 && pos[l] < 0) { nt_node_set_int(nt, nt_root(nt, f), "load_by", -1); again = 1; }
     }
-    if (ec.built) memset(ec.memo_state, 0, (size_t)n);
-    for (int ci = 0; ci < ncands; ci++) {
-      int id = cands[ci].id, nc = cands[ci].nc, open = cands[ci].open;
-      int sp = cands[ci].ts >= 0 ? pos[cands[ci].ts] : -1;
-      if (sp < 0) {
-        if (!ec.built) prog_earliest_init(&ec, c, parent, seen);
-        int clean = 1, h = 0;
-        sp = prog_file_earliest(&ec, pos, cands[ci].from, 0, &clean, &h);
-      }
-      /* (one in a method runs no earlier than the method's first call:
-         `Loader.load_named(path)` after the program's own requires leaves
-         them their places) */
-      if (sp >= 0 && cands[ci].def >= 0) {
-        int first = prog_first_run(&fr, &ec, pos, nt_str(nt, cands[ci].def, "name"));
-        /* (or after a name made at run time can first reach it) */
-        if (cands[ci].dyn && first >= 0) {
-          int m = prog_makers_first(&fr, &ec, pos, makers, nmakers);
-          first = m < 0 ? -1 : m < first ? m : first;
-        }
-        if (first > sp) sp = first;
-      }
+    prog_cands_reorder(q);
+    for (int ci = 0; ci < q->n; ci++) {
+      int id = q->v[ci].id, nc = q->v[ci].nc, open = q->v[ci].open, sp = prog_cand_first(q, pos, ci);
       for (int k = 0; k < (open ? n - 1 : nc); k++) {
         int f = open ? k + 1 : prog_load_cand(nt, id, k), l = f > 0 && f < n && (open ? live[f] : 1) ? prog_load_by(c, f) : -1;
         if (l >= 0 && (sp < 0 || pos[l] > sp)) { nt_node_set_int(nt, nt_root(nt, f), "load_by", -1); again = 1; }
@@ -2730,12 +2767,6 @@ static void prog_unplace_candidates(Compiler *c, const unsigned char *seen, cons
     if (again) for (int k = 0; k < sn; k++) pos[seq[k]] = -1;
     free(seq);
   }
-  prog_earliest_free(&ec);
-  free(makers);
-  anh_free(&named);
-  for (int i = 0; i < fr.nm; i++) { free(fr.m[i].top); free(fr.m[i].file); free(fr.m[i].def); }
-  free(fr.m);
-  free(cands);
   free(pos);
 }
 
@@ -2818,7 +2849,9 @@ void prog_settle_files(Compiler *c) {
   /* (an open require, one whose path only the run knows, may run a file first: asked of each file as it is
      placed, prog_open_may_run_first, where the file's own statements, and those of the files it loads, cannot) */
   const int *parent = comp_parent_map(c);
-  prog_unplace_candidates(c, seen, live);
+  ProgCands cands;
+  prog_cands_init(c, seen, &cands);
+  prog_unplace_candidates(c, &cands, live);
   int sn = 0, *seq = q.ntop ? prog_top_seq(c, &sn, NULL) : NULL, *pos = NULL;
   if (seq) {
     pos = sp_xmalloc(sizeof(int) * ((size_t)nt->count + 1));
@@ -2851,8 +2884,9 @@ void prog_settle_files(Compiler *c) {
   for (int round = 0, again = 1; again && round <= n; round++) {
     int unplaced = 0;
     again = 0;
+    prog_cands_reorder(&cands);
     for (int f = 1; f < n; f++) {
-      if (!live[f] || prog_load_by(c, f) >= 0 || spoil[f]) continue;
+      if (!live[f] || prog_load_by(c, f) >= 0) continue;
       int by = -1, stmt = -1;
       if (nsite[f] == 1 && ok[f]) { by = site[f]; stmt = at[f]; }
       else if (pos && nnest[f] == 1 && nest_sure[f] && pos[nest_at[f]] >= 0) {
@@ -2881,7 +2915,8 @@ void prog_settle_files(Compiler *c) {
           if (q.nf_file[k] == f && (first < 0 || pos[q.nf_at[k]] <= firstpos)) all = 0;   /* may run it first */
         if (all && first >= 0) { by = first; stmt = first; }
       }
-      if (by < 0 || (nopens && prog_open_may_run_first(c, opens, nopens, pos, f, stmt))) { unplaced++; continue; }
+      if (by < 0 || (nopens && prog_open_may_run_first(c, opens, nopens, pos, f, stmt)) ||
+          (spoil[f] && !prog_cands_run_after(&cands, pos, f, stmt))) { unplaced++; continue; }
       nt_node_set_int(nt, nt_root(nt, f), "load_by", by);
       nt_node_set_int(nt, nt_root(nt, f), "load_stmt", stmt);
       again = 1;
@@ -2893,6 +2928,7 @@ void prog_settle_files(Compiler *c) {
       for (int k = 0; k < sn; k++) pos[seq[k]] = k;
     }
   }
+  prog_cands_free(&cands);
   free(opens); free(seq); free(pos);
   free(nnest); free(nest_site); free(nest_at); free(nest_sure); free(spoil); free(q.top_file); free(q.top_load);
   free(q.nf_file); free(q.nf_at); free(q.nf_ok); free(first_site); free(first_at);

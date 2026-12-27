@@ -3854,6 +3854,8 @@ int emit_arysub_call_stmt(Compiler *c, int id, Buf *b, int indent) {
     buf_puts(b, ";\n");
     return 1;
   }
+  /* (the call's own path refuses it, ahead of the view) */
+  if (recv >= 0 && builtin_reopen_call_closed(c, id)) return 0;
   ArysubView v;
   if (!arysub_view_open(c, id, &v)) return 0;
   emit_stmt_inner(c, id, b, indent);

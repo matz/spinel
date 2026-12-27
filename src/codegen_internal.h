@@ -3142,6 +3142,7 @@ void emit_str_kind_test(Compiler *c, const char *name, StrOwnVis vis, Buf *b, co
 /* a call Array answers on an Array subclass instance (#7449), as an
    expression or as a statement (codegen_call_array.c) */
 int emit_arysub_call(Compiler *c, int id, Buf *b);
+int builtin_reopen_call_closed(Compiler *c, int id);   /* a private or protected method of a builtin class, reopened or below, that call id names with a receiver */
 int emit_arysub_call_stmt(Compiler *c, int id, Buf *b, int indent);
 const char *class_builtin_superclass_name(Compiler *c, int i);   /* codegen.c */
 extern int g_cget_cls;   /* the class temp a shared const_get arm names in its message, or -1 (emit_dynamic_const_get) */

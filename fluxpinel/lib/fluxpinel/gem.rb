@@ -29,7 +29,7 @@ module Gem
   def self.__fx_gem_lib_dirs
     gems = path.flat_map do |root|
       Dir.glob("#{root}/specifications/{,default/}*.gemspec").filter_map do |spec|
-        stub = File.foreach(spec).first(2).last.to_s.scrub[/\A# stub: (.*)/, 1]
+        stub = __fx_gem_stub(spec)
         next unless stub
         name, version, _platform, paths = stub.split(" ", 4)
         base = "#{root}/gems/#{File.basename(spec, ".gemspec")}"
@@ -39,6 +39,16 @@ module Gem
     gems.sort { |a, b| a[0] == b[0] ? b[1] <=> a[1] : a[0] <=> b[0] }.flat_map { |g| g[2] }
   end
   private_class_method :__fx_gem_lib_dirs
+
+  # CRuby reads specifications/default only of its own gem directory, so a
+  # gemspec there that cannot be read (a dangling link of a package manager)
+  # is skipped. Another one raises, as in CRuby.
+  def self.__fx_gem_stub(spec)
+    File.foreach(spec).first(2).last.to_s.scrub[/\A# stub: (.*)/, 1]
+  rescue SystemCallError
+    raise unless File.basename(File.dirname(spec)) == "default"
+  end
+  private_class_method :__fx_gem_stub
 
   def self.rubygems_version = @rubygems_version ||= Version.new(VERSION)
 

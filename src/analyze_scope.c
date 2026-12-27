@@ -12952,7 +12952,7 @@ static int mixin_is_module_prepend(Compiler *c, int ci, int ref, int conditional
   return ref < 0 && conditional && stmt >= 0 && stmt < c->node_cap && c->node_cbody[stmt] != ci &&
          nt_kind(c->nt, stmt) == NK_CallNode && sp_streq(nt_str(c->nt, stmt, "name"), "prepend");
 }
-/* (the modules' prepends register_prepends has brought so far: the class and the prepend of each, as a second prepend of
+/* (the modules' prepends register_prepends has brought so far: the class, the prepend and the module of each, as a second prepend of
    the module, in the same body or a later one, brings none again) */
 static struct { int *v, n, cap; } g_mod_prep;
 /* (the cells of those copies: the prepend alone sets them, not a later mixin of the module, which brings the prepended
@@ -15098,7 +15098,7 @@ static int cmethod_super_behind(Compiler *c, int ci, const char *name, int like,
 static int extend_repeat_behind_cell(Compiler *c, int ci, int mod, const int *seen, int nseen) {
   int at = -1, cell = 0;
   for (int i = 0; i < nseen && at < 0; i++) if (seen[i] == mod) at = i;
-  if (at < 0 || at + 1 >= nseen) return 0;
+  if (at < 0) return 0;
   for (int s = 0; s < c->nscopes; s++) {
     Scope *k = &c->scopes[s];
     if (k->class_id != ci || !k->is_extend_copy || !k->mixin_guarded) continue;
@@ -15108,7 +15108,8 @@ static int extend_repeat_behind_cell(Compiler *c, int ci, int mod, const int *se
     if (cell && cell != k->mixin_guarded) return 0;
     cell = k->mixin_guarded;
   }
-  return cell;
+  /* (one a module extended before prepends, where it ran: the class's own extend of it goes in front of that module) */
+  return at + 1 < nseen || module_prepend_cell(cell) ? cell : 0;
 }
 static int extend_cells_set(Compiler *c, int ci, int mod, int list, int stmt, int after) {
   int first = -1;
@@ -16176,8 +16177,8 @@ void register_extends(Compiler *c) {
         if (is_body && guard) body_stmt_guarded = 1;
         for (int k = s0; plain && k < c->nscopes; k++)
           if (c->scopes[k].class_id == ci && c->scopes[k].is_cmethod) { c->scopes[k].mixin_unversioned = 1; comp_touch_scope_shape(c, k); }
-      } else if (mod_id >= 0 && has_stmt && !is_body && !sprep && !uncond_again &&
-                 (rep_cell = extend_repeat_behind_cell(c, ci, mod_id, seen, nseen)) > 0) {
+      } else if (mod_id >= 0 && has_stmt && !is_body && !uncond_again &&
+                 (rep_cell = extend_repeat_behind_cell(c, ci, mod_id, seen, nseen)) > 0 && (!sprep || module_prepend_cell(rep_cell))) {
         /* A repeat extend of a module only an extend that may not run brought, with another module extended since in
            front of that copy: where the earlier one did not run, CRuby puts the module in front now (where it ran,
            the repeat is a no-op). A copy in front, whose cell the statement sets where the earlier copy's is unset */
@@ -16185,7 +16186,7 @@ void register_extends(Compiler *c) {
         int inherited = 0;
         for (int p = c->classes[ci].parent; p >= 0 && !inherited; p = c->classes[p].parent)
           inherited = class_extends_module(c, p, mod_id);
-        did_clone |= extend_class_with(c, ci, mod_id, inherited, 0, 0, fc, 1);
+        did_clone |= extend_class_with(c, ci, mod_id, inherited, sprep, 0, fc, 1);
         char name[32], on[32];
         ver_prepend_cell_name(rep_cell, on);
         for (int k = 0; k < c->nclasses; k++)
@@ -17903,10 +17904,11 @@ static void process_prepend_body(Compiler *c, int ci, int body, int only_stmt) {
           if (mixin_prepended(c, ci, cls->prepended_mods[m])) done[nd++] = cls->prepended_mods[m];
         int brought = 0;
         if (mixin_is_module_prepend(c, ci, mx[j].ref, mx[j].conditional, mx[j].stmt)) {
-          for (int m = 0; m < g_mod_prep.n && !brought; m += 2) brought = g_mod_prep.v[m] == ci && g_mod_prep.v[m + 1] == mx[j].stmt;
+          for (int m = 0; m < g_mod_prep.n && !brought; m += 3)
+            brought = g_mod_prep.v[m] == ci && g_mod_prep.v[m + 1] == mx[j].stmt && g_mod_prep.v[m + 2] == mod_id;
           if (brought) { free(done); continue; }
-          SP_VEC_ENSURE(g_mod_prep.v, g_mod_prep.cap, g_mod_prep.n + 2, 8);
-          g_mod_prep.v[g_mod_prep.n++] = ci, g_mod_prep.v[g_mod_prep.n++] = mx[j].stmt;
+          SP_VEC_ENSURE(g_mod_prep.v, g_mod_prep.cap, g_mod_prep.n + 3, 8);
+          g_mod_prep.v[g_mod_prep.n++] = ci, g_mod_prep.v[g_mod_prep.n++] = mx[j].stmt, g_mod_prep.v[g_mod_prep.n++] = mod_id;
         }
         else brought = mixin_already_brought(c, ci, mod_id, LR_PREPEND, done, nd, NULL, -1);
         free(done);

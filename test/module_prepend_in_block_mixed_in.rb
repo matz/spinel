@@ -63,3 +63,24 @@ class H2; prepend High; prepend Once; def f(x = 0) = "H2"; end
 puts H2.new.f
 module M2; extend Once; end
 puts M2.f(6)
+
+# (one statement that prepends two modules)
+module Pair1; def g = "Pair1>" + super; end
+module Pair2; def g = "Pair2>" + super; end
+module Both
+  prepend Pair1, Pair2 if ARGV.empty?
+  def g = "Both"
+end
+class I1; prepend Both; end
+class I2; extend Both; end
+class I3; include Both; end
+puts I1.new.g, I2.g, I3.new.g
+
+# (the class extends the prepended module itself later)
+module Over; def h = "Over"; end
+module Skipped; prepend Over if ARGV.size > 0; def h = "Skipped"; end
+module Ran; prepend Over if ARGV.empty?; def h = "Ran"; end
+class J1; extend Skipped; extend Over; end
+class J2; extend Ran; extend Over; end
+class J3; class << self; prepend Skipped; prepend Over; end; end
+puts J1.h, J2.h, J3.h

@@ -5762,6 +5762,15 @@ static int emit_call_method_obj_arms_one(Compiler *c, int id, Buf *b, const Node
    (method_obj_self_family), each binding its own method; any other receiver
    takes the capture as its static class makes it. */
 int emit_call_method_obj_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
+  /* (main's NameError where Object has not had the guarded include, bam_main_guarded_capture) */
+  if (nt_int(nt, id, "main_capture_absent", 0)) {
+    buf_puts(b, "({ ");
+    emit_main_capture_absent_raise(c, id, b);
+    buf_puts(b, " ");
+    emit_unread_value(c, id, b);
+    buf_puts(b, "; })");
+    return 1;
+  }
   int *fc = NULL, *fm = NULL, nf = method_obj_self_family(c, id, &fc, &fm);
   int on_self = recv < 0 || nt_kind(nt, recv) == NK_SelfNode;
   /* (a variable's object is read by its pointer: a boxed one keeps the capture's own path) */

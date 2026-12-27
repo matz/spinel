@@ -12577,6 +12577,7 @@ static TyKind bam_prescan_recv_type(Compiler *c, int id, int r, int *reader_out)
   return rt;
 }
 
+static int bam_main_guarded_capture(Compiler *c, int id, const char *sym);
 /* Receiverless `method(:sym)` capture: Kernel builtin forwarding wrappers, class-method
    `const_get`/`const_defined?`, or attaching an implicit `SelfNode` for Object/Module readers. */
 static int bam_desugar_receiverless(Compiler *c, int id, const char *nm, int kst_pre) {
@@ -12584,6 +12585,7 @@ static int bam_desugar_receiverless(Compiler *c, int id, const char *nm, int kst
   const char *ksym = method_sym_arg(c, id);
   if (!ksym || !ksym[0] || ksym[0] == '_') return 0;
   if (bam_class_new(c, id, -1, ksym)) return 1;
+  if (bam_main_guarded_capture(c, id, ksym)) return 1;
   int kknown = bam_kernel_fn_known(ksym);
   /* in a class method, self is the class: `method(:const_get)` binds Module#const_get to it
      where self can be no other class (`constants.grep(re).flat_map(&method(:const_get))`). */
@@ -12897,6 +12899,32 @@ static int bam_guarded_copy_capture(Compiler *c, int id, int rd, const char *sym
   int test = nt_new_node(nt, "OrNode");
   nt_node_set_ref(nt, test, "left", te_call(nt, te_class_test(nt, kn), "include?", te_args1(nt, te_class_test(nt, mn)), -1));
   nt_node_set_ref(nt, test, "right", te_call(nt, -1, "raise", rargs, -1));
+  int body[2] = { test, fb };
+  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", ast_stmts(nt, body, 2));
+  comp_stamp_scope_from(c, base, id);
+  return 1;
+}
+/* ...and a capture on main of sym, which no top-level def has, where Object has it only from a guarded include's
+   copy (`include M if c` at the top level): `(Object.include?(M) || <main's NameError>; capture)`, the NameError
+   the copy of the capture marked main_capture_absent raises (emit_call_method_obj), the capture binding the copy
+   (method_obj_lookup) */
+static int bam_main_guarded_capture(Compiler *c, int id, const char *sym) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int oc = comp_core_class(c, CORE_OBJECT), ks = c->nscope[id];
+  if (oc < 0 || nt_int(nt, id, "bam_guard_done", 0) || nt_int(nt, id, "main_capture_absent", 0) || nt_ref(nt, id, "block") >= 0 ||
+      ks < 0 || ks >= c->nscopes || !prog_is_top_scope(c, &c->scopes[ks]) || self_class_body(c, id) >= 0 ||
+      comp_self_call_mi(c, id, sym) >= 0) return 0;
+  int mod = cplan_guarded_include_module(c, oc, sym);
+  const char *mn = mod >= 0 ? (class_ruby_name(c, mod) ? class_ruby_name(c, mod) : c->classes[mod].name) : NULL;
+  if (!mn) return 0;
+  int base = nt->count, fb = bo_shallow_copy(nt, id), ab = bo_shallow_copy(nt, id);
+  if (fb < 0 || ab < 0) return 0;
+  nt_node_set_int(nt, fb, "bam_guard_done", 1);
+  nt_node_set_int(nt, ab, "main_capture_absent", 1);
+  int test = nt_new_node(nt, "OrNode");
+  nt_node_set_ref(nt, test, "left", te_call(nt, te_class_test(nt, "Object"), "include?", te_args1(nt, te_class_test(nt, mn)), -1));
+  nt_node_set_ref(nt, test, "right", ab);
   int body[2] = { test, fb };
   nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
   nt_node_set_ref(nt, id, "body", ast_stmts(nt, body, 2));

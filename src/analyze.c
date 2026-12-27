@@ -10900,6 +10900,34 @@ const char *const *object_private_method_names(void);   /* codegen_call.c */
    one in the reopened Class or Module, whose instances are classes, unless
    classes count as values too (classes). */
 const char *class_builtin_superclass_name(Compiler *c, int i);   /* codegen.c */
+/* Is class k one no builtin value is an object of: a plain class of the program's? */
+static int bam_plain_class(Compiler *c, int k) {
+  const ClassInfo *ci = &c->classes[k];
+  return ci->name && !is_object_root(ci->name) && !sp_streq(ci->name, "Kernel") && !comp_class_is_module(c, ci) &&
+         !is_builtin_reopen(ci->name) && !core_class_ancestors(ci->name) && !class_builtin_superclass_name(c, k) &&
+         !ci->is_native_class && !ci->rt_family;
+}
+/* May a def in module m reach a builtin value? Not where every class that mixes m in is a plain one, or none
+   does, by the mixin records: an include, a prepend or an extend they could not name is refused. A module
+   mixed into a module, extended or included at the top level keeps the answer yes. */
+static int bam_module_may_reach_builtin(Compiler *c, int m) {
+  const char *nm = c->classes[m].name;
+  if (!nm || is_object_root(nm) || sp_streq(nm, "Kernel") || is_builtin_reopen(nm) || core_class_ancestors(nm) ||
+      c->classes[m].is_native_class || c->classes[m].rt_family)
+    return 1;
+  for (int i = 0; i < c->ntoplevel_includes; i++)
+    if (c->toplevel_includes[i] == m) return 1;
+  for (int k = 0; k < c->nclasses; k++) {
+    const ClassInfo *ci = &c->classes[k];
+    for (int i = 0; i < ci->nextended_mods; i++)
+      if (ci->extended_mods[i] == m) return 1;
+    for (int i = 0; i < ci->nincluded_mods; i++)
+      if (ci->included_mods[i] == m && !bam_plain_class(c, k)) return 1;
+    for (int i = 0; i < ci->nprepended_mods; i++)
+      if (ci->prepended_mods[i] == m && !bam_plain_class(c, k)) return 1;
+  }
+  return 0;
+}
 static int bam_def_may_reach_builtin(Compiler *c, const char *sym, int classes) {
   for (int s = an_scopes_named_first(c, sym); s >= 0; s = an_scopes_named_next(c, sym, s)) {
     const Scope *sc = &c->scopes[s];
@@ -10912,10 +10940,8 @@ static int bam_def_may_reach_builtin(Compiler *c, const char *sym, int classes) 
       continue;
     }
     if (!classes && (k == comp_core_class(c, CORE_CLASS_REOPEN) || k == module_reopen_class(c))) continue;
-    const ClassInfo *ci = &c->classes[k];
-    if (!ci->name || is_object_root(ci->name) || sp_streq(ci->name, "Kernel") || comp_class_is_module(c, ci) ||
-        is_builtin_reopen(ci->name) || core_class_ancestors(ci->name) || class_builtin_superclass_name(c, k) ||
-        ci->is_native_class || ci->rt_family)
+    /* (with `classes`, a module's def is a method some object has, whoever mixes it in) */
+    if (!classes && comp_class_is_module(c, &c->classes[k]) ? bam_module_may_reach_builtin(c, k) : !bam_plain_class(c, k))
       return 1;
   }
   return 0;

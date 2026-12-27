@@ -3486,18 +3486,6 @@ spinel: test/reject/define_singleton_method_sent_eval_block.rb:8: Object#define_
 spinel: test/reject/define_singleton_method_sent_eval_block.rb:9: Object#define_singleton_method is not supported by AOT compilation: a per-object method table would have to be consulted on every call, but each call site is a direct C call to a compiled body. Define the method in the class body instead (see docs/limitations.md)
 spinel: test/reject/define_singleton_method_sent_eval_block.rb:10: Object#define_singleton_method is not supported by AOT compilation: a per-object method table would have to be consulted on every call, but each call site is a direct C call to a compiled body. Define the method in the class body instead (see docs/limitations.md)
 spinel: 3 refusals, nothing written
-== test/reject/defined_class_method_guard_else_arm.rb [default] rc=1
-spinel: test/reject/defined_class_method_guard_else_arm.rb:14: a call of the class method 'root' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
-spinel: 1 refusal, nothing written
-== test/reject/defined_class_method_guard_else_arm.rb [promote] rc=1
-spinel: test/reject/defined_class_method_guard_else_arm.rb:14: a call of the class method 'root' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
-spinel: 1 refusal, nothing written
-== test/reject/defined_class_method_guard_respond_to_override.rb [default] rc=1
-spinel: test/reject/defined_class_method_guard_respond_to_override.rb:15: a call of the class method 'root' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
-spinel: 1 refusal, nothing written
-== test/reject/defined_class_method_guard_respond_to_override.rb [promote] rc=1
-spinel: test/reject/defined_class_method_guard_respond_to_override.rb:15: a call of the class method 'root' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
-spinel: 1 refusal, nothing written
 == test/reject/defined_super_builtin_singleton.rb [default] rc=1
 spinel: test/reject/defined_super_builtin_singleton.rb:6: unsupported defined?(super) where the method super reaches is not known at compile time: node N (DefinedNode)
 spinel: 1 refusal, nothing written

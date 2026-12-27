@@ -22036,6 +22036,24 @@ static int cmr_mixin_of_fresh_modules_without(Compiler *c, const NodeTable *nt, 
   }
   return 1;
 }
+/* Is call id a definer whose names are all written, none of them `name` (`define_method(:hi) { }`,
+   `attr_accessor :a, :b`)? Whenever it runs, it makes no method of that name. */
+static int cmr_definer_names_others(const NodeTable *nt, int id, const char *name) {
+  static const char *const first[] = { "define_method", "define_singleton_method", "alias_method", NULL };
+  static const char *const every[] = { "attr_accessor", "attr_reader", "attr_writer", NULL };
+  const char *cn = nt_str(nt, id, "name");
+  int one = cn && str_in(cn, first), all = cn && str_in(cn, every);
+  int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+  if ((!one && !all) || ac < 1) return 0;
+  for (int a = 0; a < (one ? 1 : ac); a++) {
+    NodeKind ak = nt_kind(nt, av[a]);
+    const char *v = ak == NK_SymbolNode ? nt_str(nt, av[a], "value") : ak == NK_StringNode ? nt_str(nt, av[a], "content") : NULL;
+    if (!v || sp_streq(v, name)) return 0;
+    size_t n = strlen(v);
+    if (all && !strncmp(name, v, n) && sp_streq(name + n, "=")) return 0;   /* (an attribute's writer) */
+  }
+  return 1;
+}
 /* May the program give a class or module a class method of `name` while it runs, by a way the compiler does
    not compile: a definer that names it, or names a method it computes (`define_singleton_method(name, ...)`,
    `module_function :nm`), anywhere, or a definer of the class side run from a method body (`module_function`,
@@ -22066,7 +22084,7 @@ static int const_cmethod_may_be_made_at_run(Compiler *c, const char *name, int s
     /* The owner arm of a split calls a user method. Its body and
        the builtin arm are scanned separately for actual definitions. */
     if (is_send_family(cn) && (skip_sends || nt_int(nt, ids[i], "user_send_split", 0))) continue;
-    if (cmr_mixin_of_fresh_modules_without(c, nt, ids[i], name)) continue;
+    if (cmr_mixin_of_fresh_modules_without(c, nt, ids[i], name) || cmr_definer_names_others(nt, ids[i], name)) continue;
     /* an exec's arguments are the values its block is given (an eval has
        none beside a block), and the definers in the block are scanned as calls of their own; a `def`
        written there is not one of them */

@@ -23409,6 +23409,10 @@ int desugar_defined_sends(Compiler *c) {
    respond_to? conjunction as "method_cond"; codegen joins them. */
 int desugar_defined_method_call(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
+  int own_rto = 0;
+  for (int i = 1; i < c->nscopes && !own_rto; i++)
+    own_rto = c->scopes[i].name && c->scopes[i].def_node >= 0 && sp_streq(c->scopes[i].name, "respond_to?") &&
+              !nt_int(nt, c->scopes[i].def_node, "node_bi", 0);
   int changed = 0;
   /* (a guard made here is itself a defined?, asked of in this same run: the
      pass is a tree-only one, run again only when the tree changes) */
@@ -23514,6 +23518,7 @@ int desugar_defined_method_call(Compiler *c) {
          record, the ask answers at that call's point, the defined?'s
          (cplan_cmethod_later) */
       nt_node_set_int(nt, rto, "defined_ask", lv[i] + 1);
+      if (own_rto) nt_mark_builtin_call(nt, rto);   /* (a respond_to? of the program's own is not asked) */
       comp_sym_intern(c, m);
       int ask = rto, next = -1;
       char tname[64]; snprintf(tname, sizeof tname, "__dfm_%s_%d", comp_node_tag(c, id), i);

@@ -57918,12 +57918,240 @@ static int send_decl_name(const char *mn) {
   for (int i = 0; names[i]; i++) if (sp_streq(mn, names[i])) return 1;
   return 0;
 }
+/* How many places in the program may bind a method named nm: a def, an alias, or a define_method, alias_method,
+   define_singleton_method or attribute word that names it (one with a name it can't read counts for every name)? */
+static int send_decl_bindings(const NodeTable *nt, const char *nm) {
+  static const char *const binders[] = { "define_method", "alias_method", "define_singleton_method", "attr",
+    "attr_reader", "attr_writer", "attr_accessor", NULL };
+  int n = 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d)
+    if (nt_str(nt, d, "name") && sp_streq(nt_str(nt, d, "name"), nm)) n++;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, al) {
+    int nn = nt_ref(nt, al, "new_name");
+    const char *v = nn >= 0 ? nt_str(nt, nn, "value") : NULL;
+    if (!v || sp_streq(v, nm)) n++;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, cl) {
+    const char *cn = nt_str(nt, cl, "name");
+    int an = 0;
+    const int *av = nt_call_args(nt, cl, &an);
+    /* (a send of a binder by a literal name binds as the binder does: `__send__(:alias_method, :send, :__send__)`) */
+    if (cn && (sp_streq(cn, "send") || sp_streq(cn, "public_send") || sp_streq(cn, "__send__")) && an >= 1 &&
+        (nt_kind(nt, av[0]) == NK_SymbolNode || nt_kind(nt, av[0]) == NK_StringNode))
+      cn = nt_str(nt, av[0], nt_kind(nt, av[0]) == NK_SymbolNode ? "value" : "content"), av++, an--;
+    int b = 0;
+    for (int i = 0; cn && binders[i] && !b; i++) b = sp_streq(cn, binders[i]);
+    if (!b) continue;
+    for (int i = 0; i < an; i++) {
+      NodeKind ak = nt_kind(nt, av[i]);
+      if ((ak != NK_SymbolNode && ak != NK_StringNode) || sp_streq(nt_str(nt, av[i], ak == NK_SymbolNode ? "value" : "content"), nm)) { n++; break; }
+      if (!sp_streq(cn, "attr") && strncmp(cn, "attr_", 5) != 0) break;   /* (only the attribute words name more than one) */
+    }
+  }
+  return n;
+}
+/* Is the send-family name cn one of Kernel's own? */
+static int send_decl_send_family(const char *cn) {
+  return cn && (sp_streq(cn, "send") || sp_streq(cn, "public_send") || sp_streq(cn, "__send__"));
+}
+/* Is the method body or parameter list n (of a def or block whose rest parameter is named rest) surely quiet: it
+   can't hand the call on to Kernel's send or run a declaration? Only a short list of shapes counts, since Ruby also
+   calls methods that are not written out (`===` for a when, `to_s` for an interpolation, `each` for a for loop,
+   `initialize` for new): literals, locals, self, if/unless/and/or, an interpolated string, and calls to puts,
+   print, p, inspect, to_s, ==, !=, !, nil?, and first, last, size, length or [] on the rest parameter. No ivar
+   or global read counts, so the values the body reaches are only literals, self, the call's arguments and what
+   these calls give. A name such a call runs (its own name, and to_s, inspect, ==, exception as it reaches them)
+   must have no binding in the program, and send_decl_quiet_body also checks the hooks a builtin may run. */
+static int send_decl_quiet(const NodeTable *nt, int n, const char *rest, int depth) {
+  /* (an output call also runs the stream's write, `$stdout` may be the program's object; an inspect may run to_s,
+     as Exception#inspect does; Exception#== asks the other value for exception, message and backtrace) */
+  static const struct { const char *name, *runs[6]; int on_rest; } calls[] = {
+    { "puts", { "to_s", "inspect", "to_ary", "write" }, 0 }, { "print", { "to_s", "write" }, 0 },
+    { "p", { "inspect", "to_s", "write" }, 0 }, { "inspect", { "inspect", "to_s" }, 0 },
+    { "to_s", { "to_s", "inspect" }, 0 }, { "==", { "==", "exception", "message", "backtrace" }, 0 },
+    { "!=", { "!=", "==", "exception", "message", "backtrace" }, 0 }, { "!", { "!" }, 0 },
+    { "nil?", { "nil?" }, 0 }, { "first", { NULL }, 1 }, { "last", { NULL }, 1 }, { "size", { NULL }, 1 },
+    { "length", { NULL }, 1 }, { "[]", { NULL }, 1 }, { NULL, { NULL }, 0 } };
+  if (n < 0) return 1;
+  if (depth > 64) return 0;
+  switch (nt_kind(nt, n)) {
+    case NK_StatementsNode: case NK_ParenthesesNode: case NK_ParametersNode: case NK_RequiredParameterNode:
+    case NK_OptionalParameterNode: case NK_RestParameterNode: case NK_LocalVariableReadNode: case NK_NilNode:
+    case NK_TrueNode: case NK_FalseNode: case NK_IntegerNode: case NK_SymbolNode: case NK_StringNode:
+    case NK_ArrayNode: case NK_ArgumentsNode: case NK_SelfNode: case NK_IfNode: case NK_UnlessNode: case NK_ElseNode:
+    case NK_AndNode: case NK_OrNode:
+      break;
+    case NK_LocalVariableWriteNode:
+      if (rest && nt_str(nt, n, "name") && sp_streq(nt_str(nt, n, "name"), rest)) return 0;
+      break;
+    case NK_InterpolatedStringNode: case NK_EmbeddedStatementsNode:   /* (Array#to_s runs each element's inspect) */
+      if (send_decl_bindings(nt, "to_s") || send_decl_bindings(nt, "inspect")) return 0;
+      break;
+    case NK_CallNode: {
+      const char *cn = nt_str(nt, n, "name");
+      int i = 0;
+      while (cn && calls[i].name && !sp_streq(cn, calls[i].name)) i++;
+      if (!cn || !calls[i].name || nt_ref(nt, n, "block") >= 0 || send_decl_bindings(nt, cn)) return 0;
+      for (int j = 0; j < 6; j++) if (calls[i].runs[j] && send_decl_bindings(nt, calls[i].runs[j])) return 0;
+      int rv = nt_ref(nt, n, "receiver");
+      if (calls[i].on_rest && (!rest || rv < 0 || nt_kind(nt, rv) != NK_LocalVariableReadNode ||
+                               !nt_str(nt, rv, "name") || !sp_streq(nt_str(nt, rv, "name"), rest))) return 0;
+      if (calls[i].on_rest) {   /* (an index or count other than an Integer literal may run its to_int) */
+        int an = 0;
+        const int *av = nt_call_args(nt, n, &an);
+        for (int j = 0; j < an; j++) if (nt_kind(nt, av[j]) != NK_IntegerNode) return 0;
+      }
+      if (!calls[i].on_rest && rv >= 0 && (sp_streq(cn, "puts") || sp_streq(cn, "print") || sp_streq(cn, "p"))) return 0;
+      break;
+    }
+    default:
+      return 0;
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
+    if (!send_decl_quiet(nt, ch, rest, depth + 1)) return 0;
+  return 1;
+}
+/* Is the def or block with parameters ps and body bd surely quiet (send_decl_quiet)? */
+static int send_decl_quiet_body(const NodeTable *nt, int ps, int bd) {
+  /* (any call may reach a method_missing that hands on, and a probe such as Array#== asks respond_to?; a builtin
+     method may run one of these hooks on any value it reaches, such as Hash#== on its keys or Array#to_s on its
+     elements) */
+  static const char *const hooks[] = { "method_missing", "respond_to?", "respond_to_missing?", "to_s", "inspect",
+    "==", "eql?", "hash", "<=>", "exception", "message", "backtrace", "write", "to_ary", "to_str", "to_int", NULL };
+  for (int i = 0; hooks[i]; i++) if (send_decl_bindings(nt, hooks[i])) return 0;
+  int r = ps >= 0 ? nt_ref(nt, ps, "rest") : -1;
+  const char *rest = r >= 0 && nt_kind(nt, r) == NK_RestParameterNode ? nt_str(nt, r, "name") : NULL;
+  return send_decl_quiet(nt, ps, rest, 0) && send_decl_quiet(nt, bd, rest, 0);
+}
+/* Does the statement x surely give its self a method nm, written before the class body's call at: a plain def
+   (also as `private def`)? Only a statement that runs
+   as it stands counts: under a condition, a loop, `and`, `defined?` or a block the call keeps the old rewrite. */
+static int send_decl_gives(const NodeTable *nt, int x, const char *nm, int at) {
+  if (x < 0 || !qc_written_before(nt, x, at)) return 0;
+  NodeKind k = nt_kind(nt, x);
+  if (k == NK_CallNode && nt_ref(nt, x, "receiver") < 0 && nt_ref(nt, x, "block") < 0 && nt_str(nt, x, "name") &&
+      (sp_streq(nt_str(nt, x, "name"), "private") || sp_streq(nt_str(nt, x, "name"), "public"))) {
+    int an = 0;
+    const int *av = nt_call_args(nt, x, &an);
+    if (an != 1 || nt_kind(nt, av[0]) != NK_DefNode) return 0;
+    x = av[0], k = NK_DefNode;
+  }
+  if (k == NK_DefNode)
+    return nt_ref(nt, x, "receiver") < 0 && nt_str(nt, x, "name") && sp_streq(nt_str(nt, x, "name"), nm) &&
+           send_decl_quiet_body(nt, nt_ref(nt, x, "parameters"), nt_ref(nt, x, "body"));
+  return 0;   /* (an alias counts never: its target may be Kernel's send under another name) */
+}
+/* Is the block bl surely quiet (send_decl_quiet)? Its `|*a|` list sits in a BlockParametersNode; any other kind of
+   parameter list (numbered, `it`) does not count. */
+static int send_decl_quiet_block(const NodeTable *nt, int bl) {
+  int bp = nt_ref(nt, bl, "parameters");
+  if (bp < 0) return send_decl_quiet_body(nt, -1, nt_ref(nt, bl, "body"));
+  if (nt_kind(nt, bp) != NK_BlockParametersNode) return 0;
+  return send_decl_quiet_body(nt, nt_ref(nt, bp, "parameters"), nt_ref(nt, bl, "body"));
+}
+/* Does the call x define nm with a block that does not hand on (`Object.define_method(:send) { |*a| ... }`)? */
+static int send_decl_define_method_gives(const NodeTable *nt, int x, const char *nm) {
+  int bl = nt_ref(nt, x, "block"), an = 0;
+  const int *av = nt_call_args(nt, x, &an);
+  NodeKind ak = an == 1 ? nt_kind(nt, av[0]) : NK_NilNode;
+  return bl >= 0 && nt_kind(nt, bl) == NK_BlockNode && (ak == NK_SymbolNode || ak == NK_StringNode) &&
+         sp_streq(nt_str(nt, av[0], ak == NK_SymbolNode ? "value" : "content"), nm) &&
+         send_decl_quiet_block(nt, bl);
+}
+/* Is n the top-level constant cn (`::cn` too)? */
+static int send_decl_root_const(const NodeTable *nt, int n, const char *cn) {
+  NodeKind k = n >= 0 ? nt_kind(nt, n) : NK_NilNode;
+  if (k == NK_ConstantPathNode && nt_ref(nt, n, "parent") >= 0) return 0;
+  if (k != NK_ConstantReadNode && k != NK_ConstantPathNode) return 0;
+  return nt_str(nt, n, "name") && sp_streq(nt_str(nt, n, "name"), cn);
+}
+/* Is n one of the classes the body's self (a class, or a module when is_mod) gets its methods from ahead of
+   Kernel: Object and Module, and Class for a class? */
+static int send_decl_root_of(const NodeTable *nt, int n, int is_mod) {
+  return send_decl_root_const(nt, n, "Object") || send_decl_root_const(nt, n, "Module") ||
+         (!is_mod && send_decl_root_const(nt, n, "Class"));
+}
+/* Does the program surely give the class body's self a method nm ahead of Kernel's before the call at runs? Only
+   statements at the top level of the main file count: a def (Object's private method), a def in a reopening of
+   Object, Module or Class, a define_method on one of them, or a def in a class_eval block on one of them. A program
+   that removes or undefines nm anywhere keeps the old rewrite. */
+static int send_decl_root_has(const NodeTable *nt, const char *nm, int at, int is_mod) {
+  NT_FOREACH_KIND(nt, NK_UndefNode, u) { (void)u; return 0; }
+  NT_FOREACH_KIND(nt, NK_PreExecutionNode, u) { (void)u; return 0; }   /* (a BEGIN body runs ahead of the text order) */
+  /* (one binding of nm only: a second one may replace it with a send that hands on, `def send(*a) = __send__(*a)`) */
+  if (send_decl_bindings(nt, nm) != 1) return 0;
+  /* (a removal by name, `Object.__send__(:remove_method, :send)` or `method(:undef_method)`, a prepend, which may put
+     Kernel ahead of Object, Module or Class (`Object.prepend(Kernel)`), and a send whose name is computed, which may
+     be one of those, keep the old rewrite too) */
+  static const char *const moves[] = { "remove_method", "undef_method", "prepend", "prepend_features", NULL };
+  for (int i = 0; moves[i]; i++) {
+    NT_FOREACH_KIND(nt, NK_SymbolNode, sy)
+      if (nt_str(nt, sy, "value") && sp_streq(nt_str(nt, sy, "value"), moves[i])) return 0;
+    NT_FOREACH_KIND(nt, NK_StringNode, sr)
+      if (nt_str(nt, sr, "content") && sp_streq(nt_str(nt, sr, "content"), moves[i])) return 0;
+    NT_FOREACH_KIND(nt, NK_CallNode, pc)
+      if (i >= 2 && nt_str(nt, pc, "name") && sp_streq(nt_str(nt, pc, "name"), moves[i])) return 0;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, cl) {
+    const char *cn = nt_str(nt, cl, "name");
+    int an = 0;
+    const int *av = nt_call_args(nt, cl, &an);
+    if (send_decl_send_family(cn) && (an == 0 || (nt_kind(nt, av[0]) != NK_SymbolNode && nt_kind(nt, av[0]) != NK_StringNode))) return 0;
+    if (!cn || (!sp_streq(cn, "remove_method") && !sp_streq(cn, "undef_method"))) continue;
+    for (int i = 0; i < an; i++) {
+      NodeKind ak = nt_kind(nt, av[i]);
+      if ((ak != NK_SymbolNode && ak != NK_StringNode) || sp_streq(nt_str(nt, av[i], ak == NK_SymbolNode ? "value" : "content"), nm))
+        return 0;
+    }
+  }
+  NT_FOREACH_KIND(nt, NK_ProgramNode, pg) {
+    int st = nt_ref(nt, pg, "statements"), sn = 0;
+    const int *ss = st >= 0 && nt_kind(nt, st) == NK_StatementsNode ? nt_arr(nt, st, "body", &sn) : NULL;
+    for (int i = 0; i < sn; i++) {
+      int x = ss[i], body = -1;
+      NodeKind k = nt_kind(nt, x);
+      if (k == NK_ClassNode) {
+        if (send_decl_root_of(nt, nt_ref(nt, x, "constant_path"), is_mod)) body = nt_ref(nt, x, "body");
+      } else if (k == NK_CallNode && nt_str(nt, x, "name") &&
+                 send_decl_root_of(nt, nt_paren_single(nt, nt_ref(nt, x, "receiver")), is_mod) && qc_written_before(nt, x, at)) {
+        const char *cn = nt_str(nt, x, "name");
+        if (send_decl_bindings(nt, cn)) continue;   /* (the program's own class_eval or define_method may not run the block) */
+        if (sp_streq(cn, "define_method") && send_decl_define_method_gives(nt, x, nm)) return 1;
+        int bl = nt_ref(nt, x, "block");
+        if ((sp_streq(cn, "class_eval") || sp_streq(cn, "module_eval") || sp_streq(cn, "class_exec") ||
+             sp_streq(cn, "module_exec")) && bl >= 0 && nt_kind(nt, bl) == NK_BlockNode)
+          body = nt_ref(nt, bl, "body");
+      } else if (send_decl_gives(nt, x, nm, at)) return 1;
+      if (body < 0) continue;
+      int bn = 0;
+      const int *bs = nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+      for (int j = 0; j < bn; j++) {
+        int y = bs[j];
+        if (send_decl_gives(nt, y, nm, at)) return 1;
+        if (nt_kind(nt, y) == NK_CallNode && nt_ref(nt, y, "receiver") < 0 && nt_str(nt, y, "name") &&
+            sp_streq(nt_str(nt, y, "name"), "define_method") && !send_decl_bindings(nt, "define_method") && qc_written_before(nt, y, at) &&
+            send_decl_define_method_gives(nt, y, nm)) return 1;
+        /* (count only defs that follow nothing but defs: another statement may leave the body early, `next if c`) */
+        NodeKind yk = nt_kind(nt, y);
+        int yan = 0;
+        const int *yav = yk == NK_CallNode ? nt_call_args(nt, y, &yan) : NULL;
+        int lit = yk == NK_CallNode && yan == 1 && (nt_kind(nt, yav[0]) == NK_SymbolNode || nt_kind(nt, yav[0]) == NK_StringNode);
+        if (yk != NK_DefNode && !(lit && nt_str(nt, y, "name") && sp_streq(nt_str(nt, y, "name"), "define_method") &&
+                                  nt_ref(nt, y, "receiver") < 0)) break;
+      }
+    }
+    break;   /* (the main file only: a required file's order against the call is not known here) */
+  }
+  return 0;
+}
 /* Does the class or module of body owner, or a class above it the program
    writes, define a class method `nm` (`def self.send`, or a def of its
    `class << self`)? A module it extends may too, which the plain names do
    not tell: any module of the program that defines an instance method `nm`
    counts for every class. */
-static int send_decl_class_has(const NodeTable *nt, int owner, const char *nm) {
+static int send_decl_class_has(const NodeTable *nt, int owner, const char *nm, int at) {
+  if (send_decl_root_has(nt, nm, at, nt_kind(nt, owner) == NK_ModuleNode)) return 1;
   NT_FOREACH_KIND(nt, NK_ModuleNode, m) {
     int b = class_def_body(nt, m), bn = 0;
     const int *bb = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &bn) : NULL;
@@ -58040,7 +58268,7 @@ int desugar_body_send_decl_left(Compiler *c, LowerCtx *lc, int id) {
       lc->send_defined[w] = ct_method_defined_from(nt, nm, lc->send_scanned[w]);
       lc->send_scanned[w] = nt->count;
     }
-    if (lc->send_defined[w] && send_decl_class_has(nt, owner, nm)) return 0;
+    if (lc->send_defined[w] && send_decl_class_has(nt, owner, nm, id)) return 0;
   }
   int sac; const int *sav = nt_call_args(nt, id, &sac);
   if (sac < 1 || sac - 1 > 64 || (nt_kind(nt, sav[0]) != NK_SymbolNode && nt_kind(nt, sav[0]) != NK_StringNode)) return 0;

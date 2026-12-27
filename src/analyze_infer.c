@@ -16431,7 +16431,6 @@ static TyKind infer_empty_array_reopen(Compiler *c, int id) {
 static int hash_is_replacement(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const int *par = nt_parents((NodeTable *)nt);
-  int redef = -1;
   if (!par) return 0;
   int pa = par[id];
   while (pa >= 0 && (nt_kind(nt, pa) == NK_ParenthesesNode || nt_kind(nt, pa) == NK_StatementsNode)) {
@@ -16550,7 +16549,6 @@ static int range_elem_of_int_literal(Compiler *c, int n) {
 /* Is node n inside the subtree of node anc? */
 static int range_end_within(const NodeTable *nt, int n, int anc) {
   const int *par = nt_parents((NodeTable *)nt);
-  int redef = -1;
   for (int d = 0; par && n >= 0 && d < 4096; n = par[n], d++)
     if (n == anc) return 1;
   return 0;
@@ -16584,7 +16582,6 @@ static int range_end_prog_call_text(Compiler *c, int node) {
    -1 where it has no one element (a splat, a rest, no literal tuple) */
 static int range_end_masgn_value(const NodeTable *nt, int t) {
   const int *par = nt_parents((NodeTable *)nt);
-  int redef = -1;
   int m = par ? par[t] : -1;
   if (m < 0 || nt_kind(nt, m) != NK_MultiWriteNode) return -1;
   int ln = 0, rn = 0, en = 0;
@@ -17552,7 +17549,6 @@ static TyKind infer_hash_literal(Compiler *c, const NodeTable *nt, int id, NodeK
     /* an argument of a call whose receiver is boxed (`[l, 1][0].call({}, 2)`)
        goes to code the run time picks: the general Hash (not a writer `obj.map = {}`). */
     const int *par = nt_parents((NodeTable *)nt);
-  int redef = -1;
     int pa = par ? par[id] : -1, pc = pa >= 0 && nt_kind(nt, pa) == NK_ArgumentsNode ? par[pa] : -1;
     if (pc >= 0 && nt_kind(nt, pc) == NK_CallNode && nt_ref(nt, pc, "arguments") == pa &&
         !is_writer_name(nt_str(nt, pc, "name"))) {

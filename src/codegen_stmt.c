@@ -6600,14 +6600,61 @@ static int emit_pm_cond_array(Compiler *c, PmCx *px, const NodeTable *nt, int pa
     return 1;
   }
   if (ty_is_object(pt)) {
+    int cid = ty_object_class(pt);
     int adef = -1;
-    int am = comp_deconstruct_method(c, pat, ty_object_class(pt), &adef);
+    int am = comp_deconstruct_method(c, pat, cid, &adef);
     if (am < 0 || adef < 0 || c->scopes[am].ret == TY_UNKNOWN) {
+      int own_dec = c->classes[cid].is_struct || c->classes[cid].is_data ||
+                    comp_ary_is_array_proper(c, cid) ||
+                    (am >= 0 && adef >= 0 && !c->classes[cid].is_native_class &&
+                     comp_deconstruct_callable(c, am));
+      int *dec_subs = NULL, ndec_subs = 0;
+      if (!own_dec) {
+        int nd = 0;
+        const int *desc = c->classes[cid].ary_root > 0 ? NULL : comp_descendants(c, cid, &nd);
+        dec_subs = nd > 0 ? sp_xmalloc(sizeof(int) * (size_t)nd) : NULL;
+        for (int i = 0; i < nd; i++) {
+          int k = desc[i];
+          if (!c->classes[k].instantiated) continue;
+          int sdef = -1, sm = comp_deconstruct_method(c, pat, k, &sdef);
+          if (c->classes[k].is_struct || c->classes[k].is_data || comp_ary_is_array_proper(c, k) ||
+              (sm >= 0 && sdef >= 0 && !c->classes[k].is_native_class &&
+               comp_deconstruct_callable(c, sm)))
+            dec_subs[ndec_subs++] = k;
+        }
+        if (ndec_subs == 0) {
+          free(dec_subs);
+          return emit_pm_qual_false(c, px, nt, pat, t, pt, subj, b);
+        }
+      }
       Buf ab = {0};
       char ao[24]; snprintf(ao, sizeof ao, "_t%d", t);
       emit_boxed_text(c, pt, ao, &ab);
-      emit_pm_array_cond(c, px, pat, ab.p ? ab.p : "sp_box_nil()", subj != PM_SUBJ_FRESH, 1,
-                         -1, b);
+      if (!own_dec) {
+        int tb = ++g_tmp;
+        buf_printf(b, "({ sp_RbVal _t%d = %s; ", tb, ab.p ? ab.p : "sp_box_nil()");
+        emit_gc_root_tmp(c, TY_POLY, tb, b);
+        buf_puts(b, " ");
+        int qn = nt_ref(nt, pat, "constant");
+        if (qn >= 0 && subj != PM_SUBJ_FRESH) {
+          buf_puts(b, "((");
+          if (!emit_pm_cond_isolated(c, px, qn, t, pt, subj, b)) buf_puts(b, "0");
+          buf_puts(b, ") && ");
+        }
+        buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && (", tb);
+        for (int k = 0; k < ndec_subs; k++) {
+          if (k) buf_puts(b, " || ");
+          buf_printf(b, "_t%d.cls_id == %d", tb, dec_subs[k]);
+        }
+        buf_puts(b, ")) && (");
+        char bname[24]; snprintf(bname, sizeof bname, "_t%d", tb);
+        emit_pm_array_cond(c, px, pat, bname, 0, 1, -1, b);
+        buf_puts(b, qn >= 0 && subj != PM_SUBJ_FRESH ? ")); })" : "); })");
+        free(dec_subs);
+      } else {
+        emit_pm_array_cond(c, px, pat, ab.p ? ab.p : "sp_box_nil()", subj != PM_SUBJ_FRESH, 1,
+                           -1, b);
+      }
       free(ab.p);
       return 1;
     }

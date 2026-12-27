@@ -990,7 +990,7 @@ static int64_t sio_write_vals(sp_StringIO *s, sp_int n, sp_RbVal *v, int is_puts
   return w;
 }
 void sp_StringIO_print_va(sp_StringIO *s, sp_int n, sp_RbVal *v) {SP_GC_ROOT(s); sio_check_writable(s); sio_write_vals(s, n, v, 0); sio_print_ors(s); }
-void sp_StringIO_puts_va(sp_StringIO *s, sp_int n, sp_RbVal *v) { sio_write_vals(s, n, v, 1); }
+void sp_StringIO_puts_va(sp_StringIO *s, sp_int n, sp_RbVal *v) { if (n == 0) sp_StringIO_puts_empty(s); else sio_write_vals(s, n, v, 1); }  /* (puts(*[]) writes a newline, as puts does) */
 sp_int sp_StringIO_write_va(sp_StringIO *s, sp_int n, sp_RbVal *v) { if (n > 0) sio_check_writable(s); return sio_write_vals(s, n, v, 0); }  /* write(nil) writes nothing, but asks first */
 /* read(len, buffer) and argument lists use the same read operation. */
 const char *sp_StringIO_read_va(sp_StringIO *s, sp_int n, sp_RbVal *v) {

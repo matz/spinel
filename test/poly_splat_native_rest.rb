@@ -11,4 +11,6 @@ box.print(*parts)
 box.puts(*parts)
 box.write(*parts)
 box.print(*[])
+none = parts.first(0)
+box.puts(*none)
 p s.string

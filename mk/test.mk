@@ -1480,7 +1480,7 @@ cli-opts-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	  "$$tmp/lp" 2>&1 | cmp -s - test/require_load_path/main.rb.expected || \
 	  { echo "cli-opts-test: FAIL (a file reached by -I require and by require_relative loaded twice, or a require naming the .rb found nothing)"; ok=0; }; \
 	$(SPINEL) -I . test/include_guarded_hook_beside_gem.rb -o "$$tmp/ownbi" >"$$tmp/ownbi.out" 2>&1 && \
-	  "$$tmp/ownbi" | cmp -s - test/include_guarded_hook_beside_gem.rb.expected || \
+	  "$$tmp/ownbi" >"$$tmp/ownbi.txt" && cmp -s "$$tmp/ownbi.txt" test/include_guarded_hook_beside_gem.rb.expected || \
 	  { echo "cli-opts-test: FAIL (the compiler's builtins/ files, found through an -I of its own directory, were taken for the program's)"; ok=0; }; \
 	mkdir -p "$$tmp/fpm/lib"; fr=$$(cd "$$tmp/fpm" && pwd -P); \
 	printf 'module FpmH\n  def self.mk = proc { |x| x * 2 }\n  def self.at = [__FILE__, __dir__]\n  def self.boom = raise(ArgumentError, "b")\n  def self.old = warn("w", uplevel: 0)\nend\n' > "$$fr/lib/fpm_h.rb"; \

@@ -26236,11 +26236,13 @@ static int ll_recv_may_widen(Compiler *c, int id, const char *name) {
      io.gets  ->  (t = io; t.is_a?(Src) ? t.gets : t.gets)
    The first is that def's call; id is the second, the builtin one, whose $_ the caller writes. Answers the
    statements that hold id now, or -1 where the call is left alone: no such class, one without a name to test, one
-   with its own gets and the builtin readline, which would set $_, or a call with a literal block. */
+   with its own gets and the builtin readline, which would set $_, or a call with a literal block.
+   A `io&.gets` goes to the first for a nil too, which answers nil and keeps $_, so one on any receiver is split. */
 static int ll_split_by_owner(Compiler *c, int id, int recv, const char *nm, int par) {
   NodeTable *nt = (NodeTable *)c->nt;
   int blk = nt_ref(nt, id, "block");
-  if (infer_type(c, recv) != TY_POLY || (blk >= 0 && nt_kind(nt, blk) != NK_BlockArgumentNode)) return -1;
+  int safe = nt_int(nt, id, "safe_nav", 0);
+  if ((!safe && infer_type(c, recv) != TY_POLY) || (blk >= 0 && nt_kind(nt, blk) != NK_BlockArgumentNode)) return -1;
   int is_readline = sp_streq(nm, "readline"), n = 0, ok = 1;
   int *owners = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1));
   for (int k = 0; k < c->nclasses && ok; k++) {
@@ -26259,6 +26261,10 @@ static int ll_split_by_owner(Compiler *c, int id, int recv, const char *nm, int 
   snprintf(tn, sizeof tn, "__llr_%s", comp_node_tag(c, id));
   Scope *sc = comp_scope_of(c, id);
   int test = -1;
+  if (safe) {
+    test = fwd_new_call(nt, an_temp_node(nt, sc, tn, -1), "nil?", -1);
+    nt_mark_builtin_call(nt, test);
+  }
   for (int i = 0; i < n && ok; i++) {
     int kc = sus_class_const(c, owners[i]);
     if (kc < 0) { ok = 0; break; }
@@ -26278,6 +26284,7 @@ static int ll_split_by_owner(Compiler *c, int id, int recv, const char *nm, int 
   nt_node_set_ref(nt, id, "receiver", an_temp_node(nt, sc, tn, -1));
   int own_call = nt_clone_subtree(nt, id);
   nt_node_set_int(nt, own_call, "sets_lastline", 1);
+  nt_node_set_int(nt, id, "safe_nav", 0);
   int choice = disp_choose(nt, test, own_call, id);
   int two[2] = { w, choice };
   nt_replace_child(nt, par, id, ast_paren(nt, ast_stmts(nt, two, 2)));
@@ -26315,7 +26322,7 @@ int desugar_gets_sets_lastline(Compiler *c) {
     nt_parents_unpin(nt);
     if (up < 0) continue;
     int mark = nt->count;
-    if (by_def) {
+    if (by_def || nt_int(nt, id, "safe_nav", 0)) {
       int in = ll_split_by_owner(c, id, recv, is_readline ? "readline" : "gets", up);
       if (in < 0) continue;
       up = in;

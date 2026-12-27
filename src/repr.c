@@ -1841,6 +1841,27 @@ const char *repr_array_widen_fn(TyKind from) {
        : from == TY_STR_ARRAY ? "sp_PolyArray_from_str_array" : NULL;
 }
 
+int repr_array_box_lift(const Compiler *c, int node, TyKind t) {
+  if (!c || !c->nt || !repr_array_widen_fn(t) || !c->box_lift_arr)
+    return 0;
+  node = nt_paren_single(c->nt, node);
+  if (node < 0 || node >= c->node_cap) return 0;
+  if (c->box_lift_arr[node]) return 1;
+  /* a sequence (`(f; s.bytes)`) whose value the analysis marked */
+  int v = -1;
+  return nt_kind(c->nt, node) == NK_ParenthesesNode && vp_one(c->nt, node, VPS_NONE, &v) == VP1_NODE &&
+         v >= 0 && v < c->node_cap && c->box_lift_arr[v];
+}
+
+const char *repr_array_to_poly_fn(TyKind t, int str_handles) {
+  switch (t) {
+    case TY_INT_ARRAY:   return "sp_IntArray_to_poly";
+    case TY_FLOAT_ARRAY: return "sp_FloatArray_to_poly";
+    case TY_STR_ARRAY:   return str_handles ? "sp_StrArray_to_poly_handles" : "sp_StrArray_to_poly_fmt";
+    default:             return NULL;
+  }
+}
+
 /* Can a typed Array widen into the general `PolyArray` slot? Like Hash
    widening, the runtime converter copies elements into a new Array, so only
    provably fresh (unaliased) Array values may convert here. */

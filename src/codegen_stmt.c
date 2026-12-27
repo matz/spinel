@@ -18122,11 +18122,11 @@ static int masgn_writer_arms_take_poly(Compiler *c, int tgt) {
   return 1;
 }
 /* The kind of element el, a new typed Array that target tgt of mw holds as
-   the general Array (box_lift_marked, CF_ARRAY_WIDEN); TY_UNKNOWN else. */
+   the general Array (repr_array_box_lift, CF_ARRAY_WIDEN); TY_UNKNOWN else. */
 static TyKind masgn_el_liftable(Compiler *c, int mw, int tgt, int el) {
   TyKind st = nt_kind(c->nt, tgt) == NK_CallTargetNode ? masgn_attr_slot_type(c, tgt) : masgn_slot_type(c, mw, tgt);
   TyKind et = repr_as_ty(c, el);
-  if ((st == TY_POLY || st == TY_POLY_ARRAY) && box_lift_marked(c, el, et)) return et;
+  if ((st == TY_POLY || st == TY_POLY_ARRAY) && repr_array_box_lift(c, el, et)) return et;
   if (st == TY_POLY_ARRAY && repr_coerce_text_form(c, el, et, st, CO_HOLD) == CF_ARRAY_WIDEN) return et;
   return TY_UNKNOWN;
 }
@@ -18145,10 +18145,10 @@ TyKind masgn_el_back_kind(Compiler *c, int mw, int i) {
   int el = -1, tgt = masgn_el_target(c, mw, i, &el);
   if (tgt < 0 || masgn_writer_arms_take_poly(c, tgt)) return TY_UNKNOWN;
   TyKind et = masgn_el_liftable(c, mw, tgt, el);
-  return et != TY_UNKNOWN && box_lift_marked(c, el, et) ? et : TY_UNKNOWN;
+  return et != TY_UNKNOWN && repr_array_box_lift(c, el, et) ? et : TY_UNKNOWN;
 }
 /* Is target tgt of mw's statement handed a new typed Array of kind vt that
-   nothing else holds: a builtin's answer (box_lift_marked) its own
+   nothing else holds: a builtin's answer (repr_array_box_lift) its own
    element, with the statement's value unread (emit_expr holds a read
    one's elements first), or answering the element from the boxed temp
    the store sets (ArmCtx.masgn_back, *back_tv), so a copy of it is not
@@ -18161,7 +18161,7 @@ static int masgn_el_fresh_array(Compiler *c, int mw, int tgt, TyKind vt, int *ba
   for (int i = 0; i < en; i++)
     if (masgn_el_target(c, mw, i, &el) == tgt) {
       if (mb && mb->mw == mw && i < mb->n && mb->tv[i] > 0) *back_tv = mb->tv[i];
-      return (*back_tv >= 0 || !arg_ran_first(el, 0)) && box_lift_marked(c, el, vt) &&
+      return (*back_tv >= 0 || !arg_ran_first(el, 0)) && repr_array_box_lift(c, el, vt) &&
              masgn_el_liftable(c, mw, tgt, el) == vt;
     }
   return 0;
@@ -23881,7 +23881,7 @@ static void emit_loop_jump_stmt(Compiler *c, int id, Buf *b, int indent, NodeKin
            that kind from the tail, or from an arm of another kind, and the
            arm's own struct does not fit it (#4747). */
         TyKind at9 = g_cg.loop.next_ty == TY_POLY_ARRAY ? repr_of(c, nv[0]).as_ty : TY_UNKNOWN;
-        const char *apf9 = at9 != TY_POLY_ARRAY ? array_to_poly_fn(at9) : NULL;
+        const char *apf9 = at9 != TY_POLY_ARRAY ? repr_array_to_poly_fn(at9, 0) : NULL;
         /* The destination owns the store's representation. A boxed yield
            carrier boxes even a next value already held as a String handle. */
         if (g_cg.loop.res_poly) emit_boxed(c, nv[0], b);

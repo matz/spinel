@@ -6276,16 +6276,6 @@ void emit_fresh_lift_recv(Compiler *c, int recv, Buf *b) {
   buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tv, " ", b);
   buf_printf(b, "sp_PolyArray *_t%d = sp_poly_to_poly_array(_t%d); if (sp_poly_frozen(_t%d)) _t%d->frozen = 1; _t%d; })", tp, tv, tv, tp, tp);
 }
-/* The runtime conversion of a typed array to the poly array; NULL for a kind
-   that has none. */
-const char *array_to_poly_fn(TyKind t) {
-  switch (t) {
-    case TY_INT_ARRAY:   return "sp_IntArray_to_poly";
-    case TY_FLOAT_ARRAY: return "sp_FloatArray_to_poly";
-    case TY_STR_ARRAY:   return "sp_StrArray_to_poly_fmt";
-    default:             return NULL;
-  }
-}
 const char *array_kind(TyKind t) {
   switch (t) {
     case TY_INT_ARRAY:   return "Int";

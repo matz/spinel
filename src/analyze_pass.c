@@ -21273,7 +21273,7 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
      round or two while its evidence arrives, and a widening is for good. */
   if (v < 0 || depth > 6 || elem == TY_UNKNOWN || g_infer_optimistic) return 0;
   /* a sequence (`(f; s.bytes)`): the Array its value is, which
-     box_lift_marked finds the same way */
+     repr_array_box_lift finds the same way */
   if (nt_kind(nt, v) == NK_ParenthesesNode && vp_one(nt, v, VPS_NONE, &v) != VP1_NODE) return 0;
   TyKind vt = infer_type(c, v);
   /* (an empty literal, and a local only empty literals are written, are followed as any other: its own uses gave
@@ -21330,7 +21330,7 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
       lifted &= a >= 0 && a < c->node_cap && c->box_lift_arr[a];
     }
     /* (a typed conditional each arm of which is a new Array boxed as the general Array is boxed as one: the
-       box is the conditional's, box_lift_marked) */
+       box is the conditional's, repr_array_box_lift) */
     if (ty_is_array(vt) && lifted && v < c->node_cap && !c->box_lift_arr[v]) {
       c->box_lift_arr[v] = 1;
       wbas_touch();

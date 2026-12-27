@@ -85254,3 +85254,113 @@ buf_puts(&t, ")");
   }
   return made > 0;
 }
+
+/* A call of Enumerable#lazy, by its shape */
+static int lzv_call(const NodeTable *nt, int id) {
+  return is_lazy_name(nt_str(nt, id, "name")) && nt_ref(nt, id, "block") < 0 && nt_ref(nt, id, "arguments") < 0 && !nt_safe_nav(nt, id);
+}
+/* Has the program a `lazy` of its own: a def, an attribute, a Struct's member? */
+static int lzv_own(const NodeTable *nt) {
+  NT_FOREACH_KIND(nt, NK_DefNode, d) if (is_lazy_name(nt_str(nt, d, "name")) && !nt_int(nt, d, "node_bi", 0)) return 1;
+  NT_FOREACH_KIND(nt, NK_SymbolNode, s) if (is_lazy_name(nt_str(nt, s, "value")) && !nt_int(nt, s, "node_bi", 0)) return 1;
+  return 0;
+}
+int lazy_program_calls(const NodeTable *nt) {
+  if (lzv_own(nt)) return 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) if (lzv_call(nt, id)) return 1;
+  return 0;
+}
+/* Does a call of Enumerable's written on the chain that starts at `lazy` call id force it where it stands? The loop
+   that forces it takes the stages in (the lazy emitters, desugar_lazy_terminal). A flat_map's block may answer a Lazy,
+   which only the class takes apart, and an `each { }` with no stage before it answers the source's. */
+static int lzv_forced_in_place(const NodeTable *nt, int id) {
+  for (int cur = id, d = 0; d < 64; d++) {
+    int up = an_lazy_next_call(nt, cur);
+    const char *nm = up >= 0 && !nt_safe_nav(nt, up) ? nt_str(nt, up, "name") : NULL;
+    if (!nm || is_lazy_name(nm) || sp_streq(nm, "flat_map") || sp_streq(nm, "collect_concat")) return 0;
+    if (cur == id && (sp_streq(nm, "each") || sp_streq(nm, "eager"))) return 0;
+    if (an_lazy_terminal_fuses(nt, up)) return 1;
+    if (is_each_window(nm)) return nt_ref(nt, up, "block") < 0 && !an_lazy_past_window(nt, up) && an_lazy_next_call(nt, up) >= 0;
+    if (!lazy_stage_name(nm) && !is_with_index_alias(nm) && !sp_streq(nm, "zip"))
+      return builtin_method_known("Enumerable", nm) || sp_streq(nm, "each") || sp_streq(nm, "size") || sp_streq(nm, "eager") || sp_streq(nm, "force");
+    cur = up;
+  }
+  return 0;
+}
+/* `Enumerator::Lazy`, at node id's place */
+static int lzv_class(NodeTable *nt, int id) {
+  int path = fwd_new_node_like(nt, id, "ConstantPathNode"), en = fwd_new_node_like(nt, id, "ConstantReadNode");
+  nt_node_set_str(nt, en, "name", "Enumerator");
+  nt_node_set_str(nt, path, "name", "Lazy");
+  nt_node_set_ref(nt, path, "parent", en);
+  return path;
+}
+static int lzv_enumerator(const NodeTable *nt, int id) {
+  return nt_kind(nt, id) == NK_ConstantReadNode && nt_str_is(nt, id, "name", "Enumerator") && !nt_int(nt, id, "node_bi", 0);
+}
+/* `def l = a.lazy.map { }` -> `def l = Enumerator::Lazy.__sp_of(a).map { }`, in the second compile of a program that
+   holds a Lazy as a value: each chain that no call forces where it is written is an instance of the class of
+   builtins/enumerator_lazy.rb. (A program with a `lazy` of its own has no second compile, lazy_program_calls.) */
+int desugar_lazy_values(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n = 0, changed = 0;
+  const int *ids = nt_nodes_of_kind(nt, NK_CallNode, &n);
+  int *hold = sp_xmalloc(sizeof(int) * (size_t)(n + 1)), nh = 0;
+  int base = nt->count;
+  /* (where a method_missing may answer `lazy`, only a source written as a literal is known to be asked for a Lazy) */
+  int mm = 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) if (nt_str_is(nt, d, "name", "method_missing") && !nt_int(nt, d, "node_bi", 0)) mm = 1;
+  for (int i = 0; i < n; i++) if (lzv_call(nt, ids[i]) && !lzv_forced_in_place(nt, ids[i])) {
+    int src = an_paren_tail(nt, nt_ref(nt, ids[i], "receiver"));
+    NodeKind sk = nt_kind(nt, src);
+    if (!mm || sk == NK_ArrayNode || sk == NK_RangeNode || sk == NK_HashNode) hold[nh++] = ids[i];
+  }
+  for (int i = 0; i < nh; i++) {
+    int id = hold[i], src = nt_ref(nt, id, "receiver");
+    if (src < 0) src = fwd_new_node_like(nt, id, "SelfNode");
+    int path = lzv_class(nt, id);
+    nt_node_set_str(nt, id, "name", "__sp_of");
+    nt_node_set_ref(nt, id, "receiver", path);
+    nt_node_set_ref(nt, id, "arguments", ast_args(nt, &src, 1));
+    nt_set_vcall(nt, id, 0);
+    changed = 1;
+  }
+  free(hold);
+  /* the class stands beside Enumerator, not under it: `Enumerator === l` asks for either */
+  for (int id = 0; changed && id < base; id++) {
+    NodeKind k = nt_kind(nt, id);
+    int r = k == NK_CallNode ? nt_ref(nt, id, "receiver") : -1, ac = 0;
+    if (r >= 0 && lzv_enumerator(nt, r) && nt_str_is(nt, id, "name", "===")) {
+      const int *av = nt_call_args(nt, id, &ac);
+      if (ac != 1 || nt_kind(nt, av[0]) == NK_SplatNode) continue;
+      int x = av[0];
+      nt_node_set_str(nt, id, "name", "is_a?");
+      nt_node_set_ref(nt, id, "receiver", x);
+      nt_node_set_ref(nt, id, "arguments", ast_args(nt, &r, 1));
+    }
+    /* what they answer of a Lazy is a Lazy, where the calls the compiler makes of them answer an Enumerator */
+    if (r >= 0 && !nt_int(nt, id, "node_bi", 0) && !nt_safe_nav(nt, id) &&
+        (nt_str_is(nt, id, "name", "chain") || nt_str_is(nt, id, "name", "to_enum") || nt_str_is(nt, id, "name", "enum_for")) &&
+        nt_kind(nt, r) != NK_SelfNode && nt_kind(nt, r) != NK_ArrayNode) {
+      int word = fwd_new_node_like(nt, id, "StringNode");
+      nt_node_set_str(nt, word, "unescaped", nt_str(nt, id, "name"));
+      nt_node_set_str(nt, word, "content", nt_str(nt, id, "name"));
+      int two[2] = { r, word }, ask = fwd_new_call(nt, lzv_class(nt, id), "__sp_not_lazy", -1);
+      nt_node_set_ref(nt, ask, "arguments", ast_args(nt, two, 2));
+      nt_node_set_ref(nt, id, "receiver", ask);
+    }
+    if (k == NK_WhenNode) {
+      const int *cv = nt_arr(nt, id, "conditions", &ac);
+      for (int i = 0; i < ac; i++) if (lzv_enumerator(nt, cv[i])) {
+        int *nv = sp_xmalloc(sizeof(int) * (size_t)(ac + 1));
+        memcpy(nv, cv, sizeof(int) * (size_t)ac);
+        nv[ac] = lzv_class(nt, id);
+        nt_node_set_arr(nt, id, "conditions", nv, ac + 1);
+        free(nv);
+        break;
+      }
+    }
+  }
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}

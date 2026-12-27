@@ -1784,6 +1784,7 @@ typedef struct {
       defer_refusals, emit_types_keep_c, strict_rbs, warn_verbose;
   const char *emit_types, *emit_rbs, *emit_symbol_map, *profile_symbol_map,
              *rbs_seed, *eval_path;
+  int lazy_values;   /* the second compile of a program that holds a Lazy as a value (lazy_retry_begin) */
 } SpCliOpts;
 extern SpCliOpts g_opt;
 #define g_opt_debug              (g_opt.debug)
@@ -1802,6 +1803,7 @@ extern SpCliOpts g_opt;
 #define g_opt_profile_symbol_map (g_opt.profile_symbol_map)
 #define g_opt_rbs_seed           (g_opt.rbs_seed)
 #define g_opt_eval_path          (g_opt.eval_path)
+#define g_lazy_values            (g_opt.lazy_values)
 
 
 /* ---- a scope's local names ----

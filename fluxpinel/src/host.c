@@ -327,7 +327,7 @@ static sp_RbVal fx_extm_invoke(const FxMethod *m, sp_RbVal self, int argc, sp_Rb
   /* a class of the script under a class of the kernel inherits the method,
      and the table has no row for it (`new` of such a class, a method of
      its object) */
-  if ((self.tag == SP_TAG_OBJ || self.tag == SP_TAG_CLASS) && !fx_kernel_cls(self.cls_id))
+  if ((self.tag == SP_TAG_OBJ || self.tag == SP_TAG_CLASS) && !fx_kernel_cls(self.cls_id) && fx_kernel_bsub(self) < 0)
     fx_gap(sp_sprintf("%s of a class of the kernel, called on a class of the script", name));
   /* The keywords of the call (`m(a, k: 1)`): the walker has them as the
      last argument, a Hash that L.kwhash marks. A kernel with the rows of

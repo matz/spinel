@@ -1306,6 +1306,8 @@ static FxClass *fx_class_of(sp_RbVal v) {
   }
   const FxSubTail *sub = fx_bsub_tail(v);
   if (sub) return fx_class_by_id(sub->inst_id);
+  int ksub = fx_kernel_bsub(v);
+  if (ksub >= 0) return fx_class_by_id(ksub);
   FxClass **kept = fx_class_kept(v);
   if (kept && *kept) return *kept;
   const char *name = sp_poly_class_name(v);
@@ -2717,7 +2719,7 @@ static int fx_hook_bsub_cls(sp_RbVal v) {
     if (v.v.p == pl[0] || v.v.p == pl[1]) return -1;
   }
   const FxSubTail *t = fx_bsub_tail(v);
-  return t ? (int)t->inst_id : -1;
+  return t ? (int)t->inst_id : fx_kernel_bsub(v);
 }
 
 /* The builtin class under k other than Object and BasicObject, or NULL. */
@@ -3600,7 +3602,7 @@ static sp_RbVal fx_hook_display(sp_RbVal v, int inspect, int *found) {
                                                       sp_poly_is_range_kind(v.cls_id) || v.cls_id == SP_BUILTIN_MATCHDATA)))
     goto runtime;
   /* (a value of a builtin class itself, with no method of its own) */
-  if (!fx_display_plain && !fx_display_kernel && !fx_bsub_tail(v) && !fx_is_exc(v) && !(fx_singletons && fx_singleton_of(v, 0))) goto runtime;
+  if (!fx_display_plain && !fx_display_kernel && !fx_bsub_tail(v) && fx_kernel_bsub(v) < 0 && !fx_is_exc(v) && !(fx_singletons && fx_singleton_of(v, 0))) goto runtime;
   sp_RbVal r = sp_box_nil();
   if (!(v.tag == SP_TAG_OBJ && fx_kernel_cls(v.cls_id))) FX_HOOKED(r = fx_display_text(v, inspect, found));
   if (!*found && fx_display_kernel) r = fx_display_kernel(v, inspect, found);

@@ -11104,13 +11104,24 @@ static int cvb_may_set_const(const NodeTable *nt, const char *nm) {
     }
   NT_FOREACH_KIND(nt, NK_CallNode, cl) {
     const char *cn = nt_str(nt, cl, "name");
-    if (!cn || sp_streq(cn, "const_set")) return 1;
-    /* (`Object.send(:const_set, :O, Object)`, and a send whose method name is not written out) */
+    if (!cn) return 1;
+    int an = 0;
+    const int *av = nt_call_args(nt, cl, &an);
+    /* (`Object.send(:const_set, :O, Object)`; a send whose method name is not written out may be one too, when it
+       passes a name and a value: `Object.send(m, :O, Object)`, `send(m, *a)`) */
     if (sp_streq(cn, "send") || sp_streq(cn, "__send__") || sp_streq(cn, "public_send")) {
-      int an = 0;
-      const int *av = nt_call_args(nt, cl, &an);
       const char *sv = cvb_sym_or_str(nt, an > 0 ? av[0] : -1);
-      if (!sv || sp_streq(sv, "const_set")) return 1;
+      if (!sv) {
+        if (an >= 3) return 1;
+        for (int i = 1; i < an; i++) if (nt_kind(nt, av[i]) == NK_SplatNode) return 1;
+        continue;
+      }
+      cn = sv; av++; an--;
+    }
+    /* (`const_set(:LIMIT, 3)` sets only LIMIT; a name it does not write out may be nm) */
+    if (sp_streq(cn, "const_set")) {
+      const char *v = cvb_sym_or_str(nt, an > 0 ? av[0] : -1);
+      if (!v || sp_streq(v, nm)) return 1;
     }
   }
   return 0;

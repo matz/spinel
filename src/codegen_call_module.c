@@ -1717,555 +1717,525 @@ static int math_arg_may_be_big(Compiler *c, int node) {
   return r.big || r.as_ty == TY_POLY;
 }
 
-int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
-  /* StringIO is a native-bound package class; .open is Ruby in the package. */
-  int rcore = const_recv_core_class(c, recv);
+static int emit_encoding_cmethod_arms(Compiler *c, const NodeTable *nt, const char *name,
+                                      int argc, const int *argv, Buf *b) {
+  enum { EOP_COMPAT = MOD_OP_BASE };
+  static const ModArm k_encoding_arms[] = {
+    {"find",              MOD_BOXED1, 1, 1, "sp_encoding_find",                 0},
+    {"list",              MOD_LIT0,   0, 0, "sp_encoding_list()",               0},
+    {"name_list",         MOD_LIT0,   0, 0, "sp_encoding_name_list()",          0},
+    {"aliases",           MOD_LIT0,   0, 0, "sp_encoding_aliases()",            0},
+    {"default_external",  MOD_LIT0,   0, 0, "sp_encoding_default_external()",   0},
+    {"default_internal",  MOD_LIT0,   0, 0, "sp_encoding_default_internal()",   0},
+    {"default_external=", MOD_BOXED1, 1, 1, "sp_encoding_set_default_external", 0},
+    {"default_internal=", MOD_BOXED1, 1, 1, "sp_encoding_set_default_internal", 0},
+    {"compatible?",       EOP_COMPAT, 2, 2, NULL,                               0},
+  };
+  const ModArm *arm = MOD_ARM_FIND(k_encoding_arms, name, argc);
+  if (!arm) return 0;
+  if (emit_mod_simple_arm(c, arm, argv, b)) return 1;
+  if (arm->op == EOP_COMPAT && !nt_argv_has_splat(nt, argv, argc)) {
+    buf_puts(b, "sp_encoding_compatible("); emit_boxed(c, argv[0], b);
+    buf_puts(b, ", "); emit_boxed(c, argv[1], b); buf_puts(b, ")");
+    return 1;
+  }
+  return 0;
+}
 
-  /* Encoding class methods: find, default_external/internal (+ writers),
-     compatible?, list (and bare Encoding.name_list / aliases). */
-  if (rcore == CORE_ENCODING) {
-    enum { EOP_COMPAT = MOD_OP_BASE };
-    static const ModArm k_encoding_arms[] = {
-      {"find", MOD_BOXED1, 1, 1, "sp_encoding_find", 0}, {"list", MOD_LIT0, 0, 0, "sp_encoding_list()", 0},
-      {"default_external", MOD_LIT0, 0, 0, "sp_encoding_default_external()", 0},
-      {"default_internal", MOD_LIT0, 0, 0, "sp_encoding_default_internal()", 0},
-      {"default_external=", MOD_BOXED1, 1, 1, "sp_encoding_set_default_external", 0},
-      {"default_internal=", MOD_BOXED1, 1, 1, "sp_encoding_set_default_internal", 0},
-      {"compatible?", EOP_COMPAT, 2, 2, NULL, 0},
-    };
-    const ModArm *arm = MOD_ARM_FIND(k_encoding_arms, name, argc);
-    if (arm) {
-      if (emit_mod_simple_arm(c, arm, argv, b)) return 1;
-      if (arm->op == EOP_COMPAT && !nt_argv_has_splat(nt, argv, argc)) {
-        buf_puts(b, "sp_encoding_compatible("); emit_boxed(c, argv[0], b); buf_puts(b, ", "); emit_boxed(c, argv[1], b); buf_puts(b, ")");
+static int emit_gc_cmethod_arms(Compiler *c, const NodeTable *nt, const char *name,
+                                int argc, const int *argv, Buf *b) {
+  enum { GCOP_START_KW = MOD_OP_BASE, GCOP_STAT_KEY };
+  static const ModArm k_gc_arms[] = {
+    {"start",      MOD_LIT0,      0, 0, "(sp_gc_collect_request(), (sp_int)0)",  0},
+    {"compact",    MOD_LIT0,      0, 0, "(sp_gc_collect_request(), (sp_int)0)",  0},
+    {"stat",       MOD_LIT0,      0, 0, "sp_gc_stat()",                          0},
+    {"total_time", MOD_LIT0,      0, 0, "((sp_int)(sp_gc_stat_seconds * 1e9))",  0},
+    {"count",      MOD_LIT0,      0, 0, "((sp_int)sp_gc_cycle)",                 0},
+    {"start",      GCOP_START_KW, 1, 1, NULL,                                    0},
+    {"stat",       GCOP_STAT_KEY, 1, 1, NULL,                                    0},
+    {"enable",     MOD_LIT0,      0, 0, "((sp_bool)sp_gc_set_disabled(0))",      0},
+    {"disable",    MOD_LIT0,      0, 0, "((sp_bool)sp_gc_set_disabled(1))",      0},
+  };
+  const ModArm *arm = MOD_ARM_FIND(k_gc_arms, name, argc);
+  if (!arm) return 0;
+  if (emit_mod_simple_arm(c, arm, argv, b)) return 1;
+  switch (arm->op) {
+  case GCOP_START_KW:
+    /* GC.start(full_mark:, immediate_mark:, immediate_sweep:): hints, values evaluated for effects */
+    if (nt_kind(nt, argv[0]) == NK_KeywordHashNode) {
+      int en = 0; const int *els = nt_arr(nt, argv[0], "elements", &en);
+      int ok = 1;
+      for (int e = 0; e < en && ok; e++) {
+        int key = nt_kind(nt, els[e]) == NK_AssocNode ? nt_ref(nt, els[e], "key") : -1;
+        const char *kn = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
+        ok = kn && (sp_streq(kn, "full_mark") || sp_streq(kn, "immediate_mark") ||
+                    sp_streq(kn, "immediate_sweep"));
+      }
+      if (ok) {
+        buf_puts(b, "(");
+        for (int e = 0; e < en; e++) {
+          buf_puts(b, "(void)("); emit_expr_for_effect(c, nt_ref(nt, els[e], "value"), b); buf_puts(b, "), ");
+        }
+        buf_puts(b, "sp_gc_collect_request(), (sp_int)0)");
         return 1;
       }
     }
-  }
-  if (recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode && argc == 0 &&
-      nt_name_is(nt, recv, SYM_ENCODING_CLS)) {
-    static const ModArm k_encoding_const_arms[] = {
-      {"name_list", MOD_LIT0, 0, 0, "sp_encoding_name_list()", 0}, {"aliases", MOD_LIT0, 0, 0, "sp_encoding_aliases()", 0},
-    };
-    const ModArm *arm = MOD_ARM_FIND(k_encoding_const_arms, name, argc);
-    if (arm && emit_mod_simple_arm(c, arm, argv, b)) return 1;
-  }
-
-  /* GC module methods */
-  if (rcore == CORE_GC) {
-    enum { GCOP_START_KW = MOD_OP_BASE, GCOP_STAT_KEY };
-    static const ModArm k_gc_arms[] = {
-      {"start", MOD_LIT0, 0, 0, "(sp_gc_collect_request(), (sp_int)0)", 0}, {"compact", MOD_LIT0, 0, 0, "(sp_gc_collect_request(), (sp_int)0)", 0},
-      {"stat", MOD_LIT0, 0, 0, "sp_gc_stat()", 0}, {"total_time", MOD_LIT0, 0, 0, "((sp_int)(sp_gc_stat_seconds * 1e9))", 0},
-      {"count", MOD_LIT0, 0, 0, "((sp_int)sp_gc_cycle)", 0}, {"start", GCOP_START_KW, 1, 1, NULL, 0},
-      {"stat", GCOP_STAT_KEY, 1, 1, NULL, 0},
-      {"enable", MOD_LIT0, 0, 0, "((sp_bool)sp_gc_set_disabled(0))", 0}, {"disable", MOD_LIT0, 0, 0, "((sp_bool)sp_gc_set_disabled(1))", 0},
-    };
-    const ModArm *arm = MOD_ARM_FIND(k_gc_arms, name, argc);
-    if (arm) {
-      if (emit_mod_simple_arm(c, arm, argv, b)) return 1;
-      switch (arm->op) {
-      case GCOP_START_KW:
-        /* GC.start(full_mark:, immediate_mark:, immediate_sweep:): one collector,
-           one kind of collection -- the options are hints, their values
-           evaluated for what they do */
-        if (nt_kind(nt, argv[0]) == NK_KeywordHashNode) {
-          int en = 0; const int *els = nt_arr(nt, argv[0], "elements", &en);
-          int ok = 1;
-          for (int e = 0; e < en && ok; e++) {
-            int key = nt_kind(nt, els[e]) == NK_AssocNode ? nt_ref(nt, els[e], "key") : -1;
-            const char *kn = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
-            ok = kn && (sp_streq(kn, "full_mark") || sp_streq(kn, "immediate_mark") ||
-                        sp_streq(kn, "immediate_sweep"));
-          }
-          if (ok) {
-            buf_puts(b, "(");
-            for (int e = 0; e < en; e++) {
-              buf_puts(b, "(void)("); emit_expr_for_effect(c, nt_ref(nt, els[e], "value"), b); buf_puts(b, "), ");
-            }
-            buf_puts(b, "sp_gc_collect_request(), (sp_int)0)");
-            return 1;
-          }
-        }
-        break;
-      case GCOP_STAT_KEY:
-        /* GC.stat(key): the one statistic, ArgumentError for a key not kept */
-        if (nt_kind(nt, argv[0]) != NK_KeywordHashNode) {
-          buf_puts(b, "sp_gc_stat_key("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
-          return 1;
-        }
-        break;
-      default: break;
-      }
-    }
-  }
-
-  /* Fiber class methods: Fiber.yield(val), Fiber.current, blocking(?), scheduler */
-  if (recv_is_const(c, nt, recv, "Fiber")) {
-    enum { FIBOP_YIELD = MOD_OP_BASE, FIBOP_BLOCKING };
-    static const ModArm k_fiber_arms[] = {
-      {"current", MOD_LIT0, 0, 0, "sp_fiber_current", 0},
-      {"blocking?", MOD_LIT0, 0, 0, "(sp_Fiber_blocking_p(sp_fiber_current) ? sp_box_int(1) : sp_box_bool(0))", 0},
-      {"scheduler", MOD_LIT0, 0, 0, "sp_box_nil()", 0}, {"current_scheduler", MOD_LIT0, 0, 0, "sp_box_nil()", 0},
-      {"yield", FIBOP_YIELD, 0, -1, NULL, 0}, {"blocking", FIBOP_BLOCKING, 0, 0, NULL, 0},
-    };
-    const ModArm *arm = MOD_ARM_FIND(k_fiber_arms, name, argc);
-    if (arm) {
-      if (emit_mod_simple_arm(c, arm, argv, b)) return 1;
-      switch (arm->op) {
-      case FIBOP_YIELD:
-        /* Fiber.yield(a, b) hands the resumer [a, b] */
-        emit_fiber_pass_call(c, "sp_Fiber_yield", NULL, argc, argv, b);
-        return 1;
-      case FIBOP_BLOCKING:
-        if (nt_ref(nt, id, "block") >= 0) {
-          int cblk = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
-          int bt = cblk >= 0 ? hoist_block_proc(c, cblk) : -1;
-          if (bt < 0) unsupported(c, id, "Fiber.blocking block form");
-          buf_printf(b, "sp_Fiber_blocking_proc(_t%d)", bt);
-          return 1;
-        }
-        break;
-      default: break;
-      }
-    }
-  }
-
-  /* Process module methods */
-  if (rcore == CORE_PROCESS) {
-    enum {
-      PROCOP_FORK_RESULT = MOD_OP_BASE, PROCOP_SETPROCTITLE, PROCOP_GETSID,
-      PROCOP_CLOCK, PROCOP_RLIMIT, PROCOP_DAEMON, PROCOP_POPEN_ATTACH, PROCOP_POPEN_DUPLEX
-    };
-    static const ModArm k_process_mod_arms[] = {
-      {"__sp_fork_pid", MOD_LIT0, 0, 0, "((sp_int)sp_kernel_fork_pid())", 0}, {"pid", MOD_LIT0, 0, 0, "((sp_int)getpid())", 0},
-      {"times", MOD_LIT0, 0, 0, "sp_process_times()", 0}, {"ppid", MOD_LIT0, 0, 0, "sp_process_ppid()", 0},
-      {"uid", MOD_LIT0, 0, 0, "((sp_int)getuid())", 0}, {"gid", MOD_LIT0, 0, 0, "((sp_int)getgid())", 0},
-      {"euid", MOD_LIT0, 0, 0, "((sp_int)geteuid())", 0}, {"egid", MOD_LIT0, 0, 0, "((sp_int)getegid())", 0},
-      {"getpgrp", MOD_LIT0, 0, 0, "((sp_int)getpgrp())", 0}, {"setsid", MOD_LIT0, 0, 0, "sp_process_setsid()", 0},
-      {"argv0", MOD_LIT0, 0, 0, "sp_process_argv0()", 0}, {"groups", MOD_LIT0, 0, 0, "sp_process_groups()", 0},
-      {"getpgid", MOD_INT1, 1, 1, "sp_process_getpgid", 0}, {"setpgid", MOD_INT2, 2, 2, "sp_process_setpgid", 0},
-      {"getpriority", MOD_INT2, 2, 2, "sp_process_getpriority", 0}, {"__sp_fork_result", PROCOP_FORK_RESULT, 2, 2, NULL, 0},
-      {"setproctitle", PROCOP_SETPROCTITLE, 1, 1, NULL, 0}, {"getsid", PROCOP_GETSID, 0, 1, NULL, 0},
-      {"clock_gettime", PROCOP_CLOCK, 1, -1, NULL, 0}, {"clock_getres", PROCOP_CLOCK, 1, -1, NULL, 1},
-      {"getrlimit", PROCOP_RLIMIT, 1, 1, NULL, 0}, {"setrlimit", PROCOP_RLIMIT, 2, 3, NULL, 0},
-      {"daemon", PROCOP_DAEMON, 0, -1, NULL, 0},
-      {"__sp_popen_attach", PROCOP_POPEN_ATTACH, 2, 2, NULL, 0}, {"__sp_popen_duplex", PROCOP_POPEN_DUPLEX, 0, 0, NULL, 0},
-    };
-    const ModArm *arm = MOD_ARM_FIND(k_process_mod_arms, name, argc);
-    if (arm) {
-      if (emit_mod_simple_arm(c, arm, argv, b)) return 1;
-      switch (arm->op) {
-      case PROCOP_FORK_RESULT:
-        buf_puts(b, "sp_kernel_fork_result("); emit_boxed(c, argv[0], b);
-        buf_puts(b, ", "); emit_expr(c, argv[1], b); buf_puts(b, ")");
-        return 1;
-      /* IO.popen without a block (builtins/io_popen.rb): the child the
-         handle's close reaps (the handle answered, an IO), and the pair a mode of both reads and writes
-         talks to the child through */
-      case PROCOP_POPEN_ATTACH:
-        buf_puts(b, "sp_io_popen_attach(sp_poly_as_io("); emit_boxed(c, argv[0], b);
-        buf_puts(b, ", \"__sp_popen_attach\"), "); emit_int_expr(c, argv[1], b); buf_puts(b, ")");
-        return 1;
-      case PROCOP_POPEN_DUPLEX: {
-        int tf = ++g_tmp, ta = ++g_tmp, tb = ++g_tmp, tp = ++g_tmp;
-        buf_printf(b, "({ int _t%d[2]; sp_io_popen_duplex_pair(_t%d);"
-                      " sp_File *_t%d = sp_io_popen_duplex_end(_t%d, 0); SP_GC_ROOT(_t%d);"
-                      " sp_File *_t%d = sp_io_popen_duplex_end(_t%d, 1); SP_GC_ROOT(_t%d);"
-                      " sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);"
-                      " sp_PolyArray_push(_t%d, sp_box_obj(_t%d, SP_BUILTIN_IO));"
-                      " sp_PolyArray_push(_t%d, sp_box_obj(_t%d, SP_BUILTIN_IO)); _t%d; })",
-                   tf, tf, ta, tf, ta, tb, tf, tb, tp, tp, tp, ta, tp, tb, tp);
-        return 1;
-      }
-      case PROCOP_SETPROCTITLE:
-        buf_puts(b, "sp_process_setproctitle(sp_poly_arg_str_handle("); emit_boxed(c, argv[0], b); buf_puts(b, "))");
-        return 1;
-      case PROCOP_GETSID:
-        buf_puts(b, "((sp_int)getsid(");
-        if (argc == 1) emit_int_expr(c, argv[0], b); else buf_puts(b, "0");
-        buf_puts(b, "))"); return 1;
-      case PROCOP_CLOCK: {
-        /* honor the clock id, and the unit (default :float_second). An integer
-           unit yields an Integer; the float units and the default yield a Float.
-           clock_getres (#3045) differs only in the runtime call. */
-        int is_res = arm->flag;
-        const char *unit = NULL;
-        if (argc >= 2 && nt_kind(nt, argv[1]) == NK_SymbolNode)
-          unit = nt_str(nt, argv[1], "value");
-        /* a unit that is not a Symbol literal (a local, a keyword hash, a
-           String) is judged at run time: the clock id runs first, then the
-           unit; the result is boxed, an Integer or a Float by the unit */
-        if (argc == 2 && !unit && nt_kind(nt, argv[1]) != NK_NilNode) {
-          int t = ++g_tmp;
-          buf_printf(b, "({ sp_int _clk%d = ", t);
-          if (!emit_clock_id(c, argv[0], is_res, b)) emit_int_expr(c, argv[0], b);
-          buf_printf(b, "; sp_RbVal _clu%d = ", t);
-          emit_boxed(c, argv[1], b);
-          buf_printf(b, "; sp_process_clock_dyn(_clk%d, _clu%d, %d); })", t, t, is_res);
-          return 1;
-        }
-        /* an unknown literal unit is CRuby's ArgumentError, not a silent
-           float_second (#2727) */
-        static const struct { const char *u; int div; uint8_t is_int; const char *scale; } clock_units[] = {
-          {"nanosecond", 0, 1, ""}, {"microsecond", 1000, 1, NULL},
-          {"millisecond", 1000000, 1, NULL}, {"second", 1000000000, 1, NULL},
-          {"float_microsecond", 0, 0, " / 1e3"}, {"float_millisecond", 0, 0, " / 1e6"},
-          {"float_second", 0, 0, " / 1e9"},
-        };
-        int div = 0, is_int = 0;
-        const char *scale = " / 1e9";
-        if (unit) {
-          int found = 0;
-          for (size_t ui = 0; ui < sizeof(clock_units) / sizeof(clock_units[0]); ui++) {
-            if (sp_streq(unit, clock_units[ui].u)) {
-              div = clock_units[ui].div;
-              is_int = clock_units[ui].is_int;
-              scale = clock_units[ui].scale;
-              found = 1;
-              break;
-            }
-          }
-          if (!found) {
-            buf_printf(b, "({ sp_raise_cls(\"ArgumentError\", (&(\"\\xff\" \"unexpected unit: %s\")[1])); 0.0; })", unit);
-            return 1;
-          }
-        }
-        int ns_per_unit = !is_res && div && div < 1000000000 ? div : 1;
-        /* an integer unit on a 32-bit target: the 64-bit count is boxed, a
-           Bignum past sp_int (epoch milliseconds are 41 bits) */
-        int wide = sp_target_int_bits == 32 && is_int;
-        if (wide) buf_puts(b, "sp_box_i64(");
-        buf_puts(b, div ? "({ int64_t _clock_ticks = " : "(");
-        buf_puts(b, is_res ? "sp_process_clock_res_ns(" : "sp_process_clock_units(");
-        if (!emit_clock_id(c, argv[0], is_res, b)) emit_int_expr(c, argv[0], b);
-        if (!is_res) buf_printf(b, ", %d", ns_per_unit);
-        buf_puts(b, ")");
-        if (div) buf_printf(b, "; _clock_ticks / %d - (_clock_ticks %% %d < 0); })", div / ns_per_unit, div / ns_per_unit);
-        else buf_printf(b, "%s)", scale);
-        if (wide) buf_puts(b, ")");
-        return 1;
-      }
-      case PROCOP_RLIMIT: {
-        refuse_from_plan(c, id, CRF_CALL_SHAPE, "refuse-call-shape");
-        buf_puts(b, "({ ");
-        int first = emit_rooted_arg_list(c, argv, argc, ROOT_ARG_BOXED, NULL, b);
-        if (argc == 1) buf_printf(b, "sp_process_getrlimit(_t%d); })", first);
-        else buf_printf(b, "sp_process_setrlimit(_t%d, _t%d, _t%d); })", first, first + 1, first + argc - 1);
-        return 1;
-      }
-      case PROCOP_DAEMON: {
-        /* Process.daemon(nochdir = nil, noclose = nil): every argument is
-           evaluated first; then, as CRuby goes, a platform with no fork raises
-           NotImplementedError, the count is checked, and the flags are checked
-           noclose first */
-        refuse_from_plan(c, id, CRF_CALL_SHAPE, "refuse-call-shape");
-        int t = ++g_tmp;
-        buf_puts(b, "({ ");
-        for (int k = 0; k < 2 || k < argc; k++) {
-          buf_printf(b, "sp_RbVal _t%d_%d = ", t, k);
-          if (k < argc) emit_boxed(c, argv[k], b); else buf_puts(b, "sp_box_nil()");
-          buf_puts(b, "; ");
-        }
-        buf_puts(b, "sp_process_daemon_available(); ");
-        if (argc > 2)
-          buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected 0..2)\"); (sp_int)0; })", argc);
-        else
-          buf_printf(b, "int _t%d_cl = sp_process_daemon_flag(_t%d_1, \"noclose\"); "
-                        "sp_process_daemon(sp_process_daemon_flag(_t%d_0, \"nochdir\"), _t%d_cl); })", t, t, t, t);
-        return 1;
-      }
-      default: break;
-      }
-    }
-  }
-
-  /* Integer.sqrt(n) -> integer square root (exact, Newton's method) */
-  if (rcore == CORE_INTEGER && sp_streq(name, "sqrt") && argc == 1) {
-    if (repr_of(c, argv[0]).big) {
-      buf_puts(b, "sp_bigint_isqrt("); emit_expr(c, argv[0], b); buf_puts(b, ")");  /* (#2420) */
+    break;
+  case GCOP_STAT_KEY:
+    if (nt_kind(nt, argv[0]) != NK_KeywordHashNode) {
+      buf_puts(b, "sp_gc_stat_key("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
       return 1;
     }
-    if (repr_of(c, argv[0]).kind == RK_BOXED) {
-      buf_puts(b, repr_of(c, id).kind == RK_BOXED ? "sp_poly_isqrt_v(" : "sp_poly_isqrt(");
-      emit_boxed(c, argv[0], b); buf_puts(b, ")");
+    break;
+  default: break;
+  }
+  return 0;
+}
+
+static int emit_fiber_cmethod_arms(Compiler *c, int id, const NodeTable *nt, const char *name,
+                                   int argc, const int *argv, Buf *b) {
+  enum { FIBOP_YIELD = MOD_OP_BASE, FIBOP_BLOCKING };
+  static const ModArm k_fiber_arms[] = {
+    {"current",           MOD_LIT0,       0,  0, "sp_fiber_current",                                                    0},
+    {"blocking?",         MOD_LIT0,       0,  0, "(sp_Fiber_blocking_p(sp_fiber_current) ? sp_box_int(1) : sp_box_bool(0))", 0},
+    {"scheduler",         MOD_LIT0,       0,  0, "sp_box_nil()",                                                        0},
+    {"current_scheduler", MOD_LIT0,       0,  0, "sp_box_nil()",                                                        0},
+    {"yield",             FIBOP_YIELD,    0, -1, NULL,                                                                  0},
+    {"blocking",          FIBOP_BLOCKING, 0,  0, NULL,                                                                  0},
+  };
+  const ModArm *arm = MOD_ARM_FIND(k_fiber_arms, name, argc);
+  if (!arm) return 0;
+  if (emit_mod_simple_arm(c, arm, argv, b)) return 1;
+  if (arm->op == FIBOP_YIELD) {
+    emit_fiber_pass_call(c, "sp_Fiber_yield", NULL, argc, argv, b);
+    return 1;
+  }
+  if (arm->op == FIBOP_BLOCKING && nt_ref(nt, id, "block") >= 0) {
+    int cblk = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
+    int bt = cblk >= 0 ? hoist_block_proc(c, cblk) : -1;
+    if (bt < 0) unsupported(c, id, "Fiber.blocking block form");
+    buf_printf(b, "sp_Fiber_blocking_proc(_t%d)", bt);
+    return 1;
+  }
+  return 0;
+}
+
+static void emit_process_clock_arm(Compiler *c, const NodeTable *nt, int is_res,
+                                   int argc, const int *argv, Buf *b) {
+  const char *unit = (argc >= 2 && nt_kind(nt, argv[1]) == NK_SymbolNode) ? nt_str(nt, argv[1], "value") : NULL;
+  if (argc == 2 && !unit && nt_kind(nt, argv[1]) != NK_NilNode) {
+    int t = ++g_tmp;
+    buf_printf(b, "({ sp_int _clk%d = ", t);
+    if (!emit_clock_id(c, argv[0], is_res, b)) emit_int_expr(c, argv[0], b);
+    buf_printf(b, "; sp_RbVal _clu%d = ", t);
+    emit_boxed(c, argv[1], b);
+    buf_printf(b, "; sp_process_clock_dyn(_clk%d, _clu%d, %d); })", t, t, is_res);
+    return;
+  }
+  static const struct { const char *u; int div; uint8_t is_int; const char *scale; } clock_units[] = {
+    {"nanosecond",        0,          1, ""},
+    {"microsecond",       1000,       1, NULL},
+    {"millisecond",       1000000,    1, NULL},
+    {"second",            1000000000, 1, NULL},
+    {"float_microsecond", 0,          0, " / 1e3"},
+    {"float_millisecond", 0,          0, " / 1e6"},
+    {"float_second",      0,          0, " / 1e9"},
+  };
+  int div = 0, is_int = 0;
+  const char *scale = " / 1e9";
+  if (unit) {
+    int found = 0;
+    for (size_t ui = 0; ui < sizeof(clock_units) / sizeof(clock_units[0]); ui++) {
+      if (sp_streq(unit, clock_units[ui].u)) {
+        div = clock_units[ui].div;
+        is_int = clock_units[ui].is_int;
+        scale = clock_units[ui].scale;
+        found = 1;
+        break;
+      }
+    }
+    if (!found) {
+      buf_printf(b, "({ sp_raise_cls(\"ArgumentError\", (&(\"\\xff\" \"unexpected unit: %s\")[1])); 0.0; })", unit);
+      return;
+    }
+  }
+  int ns_per_unit = !is_res && div && div < 1000000000 ? div : 1;
+  int wide = sp_target_int_bits == 32 && is_int;
+  if (wide) buf_puts(b, "sp_box_i64(");
+  buf_puts(b, div ? "({ int64_t _clock_ticks = " : "(");
+  buf_puts(b, is_res ? "sp_process_clock_res_ns(" : "sp_process_clock_units(");
+  if (!emit_clock_id(c, argv[0], is_res, b)) emit_int_expr(c, argv[0], b);
+  if (!is_res) buf_printf(b, ", %d", ns_per_unit);
+  buf_puts(b, ")");
+  if (div) buf_printf(b, "; _clock_ticks / %d - (_clock_ticks %% %d < 0); })", div / ns_per_unit, div / ns_per_unit);
+  else buf_printf(b, "%s)", scale);
+  if (wide) buf_puts(b, ")");
+}
+
+static int emit_process_mod_arms(Compiler *c, int id, const NodeTable *nt, const char *name,
+                                 int argc, const int *argv, Buf *b) {
+  enum {
+    PROCOP_FORK_RESULT = MOD_OP_BASE, PROCOP_SETPROCTITLE, PROCOP_GETSID,
+    PROCOP_CLOCK, PROCOP_RLIMIT, PROCOP_DAEMON, PROCOP_POPEN_ATTACH, PROCOP_POPEN_DUPLEX
+  };
+  static const ModArm k_process_mod_arms[] = {
+    {"__sp_fork_pid",     MOD_LIT0,            0,  0, "((sp_int)sp_kernel_fork_pid())", 0},
+    {"pid",               MOD_LIT0,            0,  0, "((sp_int)getpid())",             0},
+    {"times",             MOD_LIT0,            0,  0, "sp_process_times()",             0},
+    {"ppid",              MOD_LIT0,            0,  0, "sp_process_ppid()",              0},
+    {"uid",               MOD_LIT0,            0,  0, "((sp_int)getuid())",             0},
+    {"gid",               MOD_LIT0,            0,  0, "((sp_int)getgid())",             0},
+    {"euid",              MOD_LIT0,            0,  0, "((sp_int)geteuid())",            0},
+    {"egid",              MOD_LIT0,            0,  0, "((sp_int)getegid())",            0},
+    {"getpgrp",           MOD_LIT0,            0,  0, "((sp_int)getpgrp())",            0},
+    {"setsid",            MOD_LIT0,            0,  0, "sp_process_setsid()",            0},
+    {"argv0",             MOD_LIT0,            0,  0, "sp_process_argv0()",             0},
+    {"groups",            MOD_LIT0,            0,  0, "sp_process_groups()",            0},
+    {"getpgid",           MOD_INT1,            1,  1, "sp_process_getpgid",             0},
+    {"setpgid",           MOD_INT2,            2,  2, "sp_process_setpgid",             0},
+    {"getpriority",       MOD_INT2,            2,  2, "sp_process_getpriority",         0},
+    {"__sp_fork_result",  PROCOP_FORK_RESULT,  2,  2, NULL,                             0},
+    {"setproctitle",      PROCOP_SETPROCTITLE, 1,  1, NULL,                             0},
+    {"getsid",            PROCOP_GETSID,       0,  1, NULL,                             0},
+    {"clock_gettime",     PROCOP_CLOCK,        1, -1, NULL,                             0},
+    {"clock_getres",      PROCOP_CLOCK,        1, -1, NULL,                             1},
+    {"getrlimit",         PROCOP_RLIMIT,       1,  1, NULL,                             0},
+    {"setrlimit",         PROCOP_RLIMIT,       2,  3, NULL,                             0},
+    {"daemon",            PROCOP_DAEMON,       0, -1, NULL,                             0},
+    {"__sp_popen_attach", PROCOP_POPEN_ATTACH, 2,  2, NULL,                             0},
+    {"__sp_popen_duplex", PROCOP_POPEN_DUPLEX, 0,  0, NULL,                             0},
+  };
+  const ModArm *arm = MOD_ARM_FIND(k_process_mod_arms, name, argc);
+  if (!arm) return 0;
+  if (emit_mod_simple_arm(c, arm, argv, b)) return 1;
+  switch (arm->op) {
+  case PROCOP_FORK_RESULT:
+    buf_puts(b, "sp_kernel_fork_result("); emit_boxed(c, argv[0], b);
+    buf_puts(b, ", "); emit_expr(c, argv[1], b); buf_puts(b, ")");
+    return 1;
+  case PROCOP_POPEN_ATTACH:
+    buf_puts(b, "sp_io_popen_attach(sp_poly_as_io("); emit_boxed(c, argv[0], b);
+    buf_puts(b, ", \"__sp_popen_attach\"), "); emit_int_expr(c, argv[1], b); buf_puts(b, ")");
+    return 1;
+  case PROCOP_POPEN_DUPLEX: {
+    int tf = ++g_tmp, ta = ++g_tmp, tb = ++g_tmp, tp = ++g_tmp;
+    buf_printf(b, "({ int _t%d[2]; sp_io_popen_duplex_pair(_t%d); ", tf, tf);
+    emit_root_ptrf(b, "sp_File", ta, " ", "sp_io_popen_duplex_end(_t%d, 0)", tf);
+    emit_root_ptrf(b, "sp_File", tb, " ", "sp_io_popen_duplex_end(_t%d, 1)", tf);
+    emit_root_new(b, "sp_PolyArray", tp, " ");
+    buf_printf(b, "sp_PolyArray_push(_t%d, sp_box_obj(_t%d, SP_BUILTIN_IO)); "
+                  "sp_PolyArray_push(_t%d, sp_box_obj(_t%d, SP_BUILTIN_IO)); _t%d; })",
+               tp, ta, tp, tb, tp);
+    return 1;
+  }
+  case PROCOP_SETPROCTITLE:
+    buf_puts(b, "sp_process_setproctitle(sp_poly_arg_str_handle("); emit_boxed(c, argv[0], b); buf_puts(b, "))");
+    return 1;
+  case PROCOP_GETSID:
+    buf_puts(b, "((sp_int)getsid(");
+    if (argc == 1) emit_int_expr(c, argv[0], b); else buf_puts(b, "0");
+    buf_puts(b, "))");
+    return 1;
+  case PROCOP_CLOCK:
+    emit_process_clock_arm(c, nt, arm->flag, argc, argv, b);
+    return 1;
+  case PROCOP_RLIMIT: {
+    refuse_from_plan(c, id, CRF_CALL_SHAPE, "refuse-call-shape");
+    buf_puts(b, "({ ");
+    int first = emit_rooted_arg_list(c, argv, argc, ROOT_ARG_BOXED, NULL, b);
+    if (argc == 1) buf_printf(b, "sp_process_getrlimit(_t%d); })", first);
+    else buf_printf(b, "sp_process_setrlimit(_t%d, _t%d, _t%d); })", first, first + 1, first + argc - 1);
+    return 1;
+  }
+  case PROCOP_DAEMON: {
+    /* Evaluate and GC-root every argument in Ruby order before availability/arity/flag checks. */
+    refuse_from_plan(c, id, CRF_CALL_SHAPE, "refuse-call-shape");
+    buf_puts(b, "({ ");
+    int first = argc > 0 ? emit_rooted_arg_list(c, argv, argc, ROOT_ARG_BOXED, NULL, b) : 0;
+    buf_puts(b, "sp_process_daemon_available(); ");
+    if (argc > 2) {
+      buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected 0..2)\"); (sp_int)0; })", argc);
+    } else {
+      int tcl = ++g_tmp;
+      char a0[24], a1[24];
+      if (argc >= 1) snprintf(a0, sizeof a0, "_t%d", first); else snprintf(a0, sizeof a0, "sp_box_nil()");
+      if (argc >= 2) snprintf(a1, sizeof a1, "_t%d", first + 1); else snprintf(a1, sizeof a1, "sp_box_nil()");
+      buf_printf(b, "int _t%d = sp_process_daemon_flag(%s, \"noclose\"); "
+                    "sp_process_daemon(sp_process_daemon_flag(%s, \"nochdir\"), _t%d); })",
+                 tcl, a1, a0, tcl);
+    }
+    return 1;
+  }
+  default: break;
+  }
+  return 0;
+}
+
+static int emit_integer_cmethod_arms(Compiler *c, int id, const NodeTable *nt, const char *name,
+                                     int argc, const int *argv, Buf *b) {
+  static const ModArm k_integer_arms[] = {
+    {"sqrt", MOD_OP_BASE, 1, 1, NULL, 0},
+  };
+  if (!MOD_ARM_FIND(k_integer_arms, name, argc)) return 0;
+  Repr ar = repr_of(c, argv[0]);
+  if (ar.big) {
+    buf_puts(b, "sp_bigint_isqrt("); emit_expr(c, argv[0], b); buf_puts(b, ")");
+    return 1;
+  }
+  if (ar.kind == RK_BOXED) {
+    buf_puts(b, repr_of(c, id).kind == RK_BOXED ? "sp_poly_isqrt_v(" : "sp_poly_isqrt(");
+    emit_boxed(c, argv[0], b); buf_puts(b, ")");
+    return 1;
+  }
+  if (ar.as_ty == TY_FLOAT && !nt_argv_has_splat(nt, argv, argc)) {
+    buf_puts(b, "sp_float_isqrt("); emit_scalar_operand(c, argv[0], "SP_FLT(0.0)", b); buf_puts(b, ")");
+    return 1;
+  }
+  if (node_num_own_to_int(c, argv[0])) { buf_puts(b, "sp_int_sqrt_arg("); emit_boxed(c, argv[0], b); }
+  else { buf_puts(b, "sp_int_sqrt("); emit_int_expr(c, argv[0], b); }
+  buf_puts(b, ")");
+  return 1;
+}
+
+static int emit_marshal_cmethod_arms(Compiler *c, const NodeTable *nt, const char *name,
+                                     int argc, const int *argv, Buf *b) {
+  enum { MAROP_DUMP2 = MOD_OP_BASE, MAROP_LOAD };
+  static const ModArm k_marshal_arms[] = {
+    {"dump", MOD_BOXED1,  1, 1, "sp_marshal_dump", 0},
+    {"dump", MAROP_DUMP2, 2, 2, NULL,              0},
+    {"load", MAROP_LOAD,  1, 3, NULL,              0},
+  };
+  const ModArm *arm = MOD_ARM_FIND(k_marshal_arms, name, argc);
+  if (!arm) return 0;
+  if (emit_mod_simple_arm(c, arm, argv, b)) return 1;
+  switch (arm->op) {
+  case MAROP_DUMP2:
+    /* Marshal.dump(obj, io): evaluate obj before io in Ruby order, GC-rooting both
+       across sp_marshal_dump (which allocates and may run user _dump/marshal_dump). */
+    if (repr_as_ty(c, argv[1]) == TY_IO) {
+      buf_puts(b, "({ ");
+      int to = hold_operand(c, argv[0], TY_POLY, 1, ++g_tmp, 1, " ", b);
+      int tf = hold_operand(c, argv[1], TY_IO, 0, ++g_tmp, 1, " ", b);
+      buf_printf(b, "sp_File_write_bin(_t%d, sp_marshal_dump(_t%d)); _t%d; })", tf, to, tf);
       return 1;
     }
-    if (repr_as_ty(c, argv[0]) == TY_FLOAT && !nt_argv_has_splat(nt, argv, argc)) {
-      buf_puts(b, "sp_float_isqrt("); emit_scalar_operand(c, argv[0], "SP_FLT(0.0)", b); buf_puts(b, ")");
-      return 1;
+    break;
+  case MAROP_LOAD: {
+    int kw = argc > 1 && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode ? argv[argc - 1] : -1, kn = 0;
+    int fz = kw >= 0 ? struct_kwarg_value(c, kw, "freeze") : -1, pr = argc - (kw >= 0) == 2 ? argv[1] : -1;
+    if (kw >= 0) nt_arr(nt, kw, "elements", &kn);
+    if (argc - (kw >= 0) > 2 || nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_FORWARDING) ||
+        (kw >= 0 && (fz < 0 || kn != 1))) break;
+    Repr a0r = repr_of(c, argv[0]);
+    int t = ++g_tmp, box = a0r.as_ty == TY_IO || a0r.kind == RK_BOXED;
+    buf_puts(b, "({ ");
+    if (box) emit_root_boxed_node(c, argv[0], t, " ", b);
+    else emit_root_str_node(c, argv[0], 0, t, " ", b);
+    if (argc > 1) {
+      char ep[32]; snprintf(ep, sizeof ep, "_e%d.proc", t);
+      buf_printf(b, "sp_marshal_each _e%d = { sp_box_nil(), 0, sp_str_uminus_val }; ", t);
+      emit_gc_root_var_pfx_h(c, TY_POLY, 0, "", ep, b);
+      if (pr >= 0) { buf_printf(b, " _e%d.proc = ", t); emit_boxed(c, pr, b); buf_puts(b, ";"); }
+      if (fz >= 0) { buf_printf(b, " _e%d.freeze = ", t); emit_cond(c, fz, b); buf_puts(b, ";"); }
+      if (pr >= 0) buf_printf(b, " sp_marshal_proc_arg(_e%d.proc);", t);
+      buf_puts(b, " ");
     }
-    if (node_num_own_to_int(c, argv[0])) { buf_puts(b, "sp_int_sqrt_arg("); emit_boxed(c, argv[0], b); }
-    else { buf_puts(b, "sp_int_sqrt("); emit_int_expr(c, argv[0], b); }
+    if (box) {
+      if (argc > 1) buf_printf(b, "sp_marshal_load_src(_t%d, sp_marshal_each_value, &_e%d); })", t, t);
+      else buf_printf(b, "sp_marshal_load_src(_t%d, NULL, NULL); })", t);
+    } else if (argc > 1) {
+      buf_printf(b, "sp_marshal_load_each(_t%d, (sp_int)sp_str_byte_len(_t%d), sp_marshal_each_value, &_e%d); })", t, t, t);
+    } else {
+      buf_printf(b, "sp_marshal_load(_t%d, (sp_int)sp_str_byte_len(_t%d)); })", t, t);
+    }
+    return 1;
+  }
+  default: break;
+  }
+  return 0;
+}
+
+static int emit_warning_cmethod_arms(Compiler *c, const NodeTable *nt, const char *name,
+                                     int argc, const int *argv, Buf *b) {
+  enum { WOP_AREF = MOD_OP_BASE, WOP_ASET };
+  static const ModArm k_warning_arms[] = {
+    {"categories", MOD_LIT0, 0,  0, "sp_warning_categories()", 0},
+    {"warn",       MOD_STR1, 1, -1, "sp_warning_warn",         0},
+    {"[]",         WOP_AREF, 1,  1, NULL,                      0},
+    {"[]=",        WOP_ASET, 2,  2, NULL,                      0},
+  };
+  const ModArm *arm = MOD_ARM_FIND(k_warning_arms, name, argc);
+  if (!arm) return 0;
+  if (emit_mod_simple_arm(c, arm, argv, b)) return 1;
+  if (argc < 1 || !nt_type(nt, argv[0])) return 0;
+  if (arm->op == WOP_AREF) {
+    buf_puts(b, "sp_warning_aref(");
+    emit_warning_cat(c, argv[0], b);
     buf_puts(b, ")");
     return 1;
   }
-
-  /* Marshal: dump a value to a binary String, load one back as poly */
-  if (rcore == CORE_MARSHAL) {
-    enum { MAROP_DUMP2 = MOD_OP_BASE, MAROP_LOAD };
-    static const ModArm k_marshal_arms[] = {
-      {"dump", MOD_BOXED1, 1, 1, "sp_marshal_dump", 0}, {"dump", MAROP_DUMP2, 2, 2, NULL, 0},
-      {"load", MAROP_LOAD, 1, 3, NULL, 0},
-    };
-    const ModArm *arm = MOD_ARM_FIND(k_marshal_arms, name, argc);
-    if (arm) {
-      if (emit_mod_simple_arm(c, arm, argv, b)) return 1;
-      switch (arm->op) {
-      case MAROP_DUMP2:
-        /* Marshal.dump(obj, io): the bytes go to the stream and the stream comes
-           back. Written binary -- a dump is full of NULs, so the length has to
-           come from the header rather than from strlen. */
-        if (repr_as_ty(c, argv[1]) == TY_IO) {
-          int t = ++g_tmp;
-          buf_printf(b, "({ sp_File *_t%d = ", t); emit_expr(c, argv[1], b);
-          buf_printf(b, "; sp_File_write_bin(_t%d, sp_marshal_dump(", t);
-          emit_boxed(c, argv[0], b);
-          buf_printf(b, ")); _t%d; })", t);
-          return 1;
-        }
-        break;
-      case MAROP_LOAD: {
-        /* (source, proc = nil, freeze: false) */
-        int kw = argc > 1 && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode ? argv[argc - 1] : -1, kn = 0;
-        int fz = kw >= 0 ? struct_kwarg_value(c, kw, "freeze") : -1, pr = argc - (kw >= 0) == 2 ? argv[1] : -1;
-        if (kw >= 0) nt_arr(nt, kw, "elements", &kn);
-        if (argc - (kw >= 0) > 2 || nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_FORWARDING) ||
-            (kw >= 0 && (fz < 0 || kn != 1))) break;
-        /* Marshal.load takes either the bytes or an IO to read them from. The
-           stream form used to reach emit_str_expr, which handed the sp_File*
-           over as though the handle itself were the bytes (#4112). Both an
-           IO, whose next value alone is read, and a value that may be either
-           go to the runtime boxed, once the other arguments are evaluated. */
-        int t = ++g_tmp, box = repr_as_ty(c, argv[0]) == TY_IO || repr_of(c, argv[0]).kind == RK_BOXED;
-        buf_printf(b, box ? "({ sp_RbVal _t%d = " : "({ const char *_t%d = ", t);
-        if (box) emit_boxed(c, argv[0], b); else emit_str_expr(c, argv[0], b);
-        buf_printf(b, "; %s(_t%d);", box ? "SP_GC_ROOT_RBVAL" : "SP_GC_ROOT_STR", t);
-        if (argc > 1) {
-          buf_printf(b, " sp_marshal_each _e%d = { sp_box_nil(), 0, sp_str_uminus_val }; SP_GC_ROOT_RBVAL(_e%d.proc);", t, t);
-          if (pr >= 0) { buf_printf(b, " _e%d.proc = ", t); emit_boxed(c, pr, b); buf_puts(b, ";"); }
-          if (fz >= 0) { buf_printf(b, " _e%d.freeze = ", t); emit_cond(c, fz, b); buf_puts(b, ";"); }
-          if (pr >= 0) buf_printf(b, " sp_marshal_proc_arg(_e%d.proc);", t);
-        }
-        if (box) {
-          if (argc > 1) buf_printf(b, " sp_marshal_load_src(_t%d, sp_marshal_each_value, &_e%d); })", t, t);
-          else buf_printf(b, " sp_marshal_load_src(_t%d, NULL, NULL); })", t);
-          return 1;
-        }
-        if (argc > 1) {
-          buf_printf(b, " sp_marshal_load_each(_t%d, (sp_int)sp_str_byte_len(_t%d), sp_marshal_each_value, &_e%d); })", t, t, t);
-          return 1;
-        }
-        buf_printf(b, " sp_marshal_load(_t%d, (sp_int)sp_str_byte_len(_t%d)); })", t, t);
-        return 1;
-      }
-      default: break;
-      }
-    }
-  }
-
-  /* Warning[category] / Warning[category] = flag / Warning.warn(msg) /
-     Warning.categories: the category flags live in the runtime
-     (sp_warning_*, lib/sp_cold.c), so a program can silence or re-enable
-     a category at run time and Kernel#warn's `category:` gate reads the
-     same flags. */
-  if (rcore == CORE_WARNING) {
-    enum { WOP_AREF = MOD_OP_BASE, WOP_ASET };
-    static const ModArm k_warning_arms[] = {
-      {"categories", MOD_LIT0, 0, 0, "sp_warning_categories()", 0}, {"warn", MOD_STR1, 1, -1, "sp_warning_warn", 0},
-      {"[]", WOP_AREF, 1, 1, NULL, 0}, {"[]=", WOP_ASET, 2, 2, NULL, 0},
-    };
-    const ModArm *arm = MOD_ARM_FIND(k_warning_arms, name, argc);
-    if (arm) {
-      if (emit_mod_simple_arm(c, arm, argv, b)) return 1;
-      int cat_ok = argc >= 1 && nt_type(nt, argv[0]);
-      switch (arm->op) {
-      case WOP_AREF:
-        if (!cat_ok) break;
-        buf_puts(b, "sp_warning_aref(");
-        emit_warning_cat(c, argv[0], b);
-        buf_puts(b, ")");
-        return 1;
-      case WOP_ASET:
-        if (!cat_ok) break;
-        {
-          int kind = warning_cat_kind(c, argv[0]);
-          if (kind == WCAT_LITERAL) {
-            int tv = ++g_tmp;
-            buf_printf(b, "({ sp_RbVal _t%d = ", tv);
-            emit_boxed(c, argv[1], b);
-            buf_puts(b, "; sp_warning_aset(");
-            emit_warning_cat(c, argv[0], b);
-            buf_printf(b, ", sp_poly_truthy(_t%d)); _t%d; })", tv, tv);
-            return 1;
-          }
-          /* the category is evaluated first and checked after the value, as
-             CRuby's []= takes both; a boxed one is rooted across the value */
-          int tc = ++g_tmp, tv = ++g_tmp;
-          if (kind == WCAT_SYM) { buf_printf(b, "({ sp_sym _t%d = ", tc); emit_expr(c, argv[0], b); buf_puts(b, "; "); }
-          else { buf_puts(b, "({ "); emit_root_boxed_node(c, argv[0], tc, " ", b); }
-          buf_printf(b, "sp_RbVal _t%d = ", tv);
-          emit_boxed(c, argv[1], b);
-          buf_printf(b, "; sp_warning_aset(%s(_t%d), sp_poly_truthy(_t%d)); _t%d; })",
-                     kind == WCAT_SYM ? "sp_warning_sym_name" : "sp_warning_cat_name", tc, tv, tv);
-          return 1;
-        }
-      default: break;
-      }
-    }
-  }
-
-  /* Math module functions -> C math.h equivalents (shared catalog in builtin_ops.c
-     for plain 1/2-arg float functions; special arms for sqrt/lgamma/frexp/log(x, base)/ldexp). */
-  if (rcore == CORE_MATH) {
-    enum { MOP_SQRT = MOD_OP_BASE, MOP_LGAMMA, MOP_FREXP, MOP_LOG2, MOP_LDEXP };
-    static const ModArm k_math_arms[] = {
-      {"lgamma", MOP_LGAMMA, 1, 1, "sp_math_lgamma", 0},
-      {"sqrt",   MOP_SQRT,   1, 1, NULL,             0},
-      {"frexp",  MOP_FREXP,  1, 1, NULL,             0},
-      {"log",    MOP_LOG2,   2, 2, NULL,             0},
-      {"ldexp",  MOP_LDEXP,  2, 2, NULL,             0},
-    };
-    const ModArm *arm = MOD_ARM_FIND(k_math_arms, name, argc);
-    if (arm) {
-      switch (arm->op) {
-      case MOP_LGAMMA:
-        buf_printf(b, "%s(", arm->fn); emit_math_arg(c, argv[0], b); buf_puts(b, ")");
-        return 1;
-      case MOP_SQRT:
-        if (repr_as_ty(c, argv[0]) == TY_COMPLEX) {
-          buf_puts(b, "sp_complex_math_sqrt("); emit_expr(c, argv[0], b); buf_puts(b, ")");
-          return 1;
-        }
-        if (repr_as_ty(c, id) == TY_POLY) {
-          buf_puts(b, "sp_poly_math_sqrt("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
-          return 1;
-        }
-        break;
-      case MOP_FREXP: {
-        /* Math.frexp(x) -> [fraction, exponent] as a poly array */
-        int te = ++g_tmp, tf = ++g_tmp, o = ++g_tmp;
-        buf_printf(b, "({ int _t%d; sp_float _t%d = frexp(", te, tf);
-        emit_math_arg(c, argv[0], b);
-        buf_printf(b, ", &_t%d); sp_PolyArray *_t%d = sp_PolyArray_new();"
-                      " sp_PolyArray_push(_t%d, sp_box_float(_t%d));"
-                      " sp_PolyArray_push(_t%d, sp_box_int(_t%d)); _t%d; })",
-                   te, o, o, tf, o, te, o);
-        return 1;
-      }
-      case MOP_LOG2: {
-        int t0 = ++g_tmp, t1 = ++g_tmp;
-        /* the argument value is captured into a scratch buffer so a
-           sub-expression that hoists (an array-literal builder for `[..].max`)
-           writes to g_pre AHEAD of this declaration rather than inline into
-           the middle of it (#2453). */
-        if (math_arg_may_be_big(c, argv[0]) || math_arg_may_be_big(c, argv[1])) {
-          /* a Bignum past a Float's range is split, not read as Infinity */
-          for (int i = 0; i < 2; i++) {
-            Buf av; memset(&av, 0, sizeof av); emit_boxed(c, argv[i], &av);
-            emit_indent(g_pre, g_indent);
-            buf_printf(g_pre, "sp_RbVal _t%d = %s; ", i ? t1 : t0, av.p ? av.p : "sp_box_nil()"); free(av.p);
-            emit_gc_root_tmp(c, TY_POLY, i ? t1 : t0, g_pre);
-            buf_puts(g_pre, "\n");
-          }
-          buf_printf(b, "sp_poly_math_log_base(_t%d, _t%d)", t0, t1);
-          return 1;
-        }
-        Buf a0; memset(&a0, 0, sizeof a0); emit_math_arg(c, argv[0], &a0);
-        emit_indent(g_pre, g_indent);
-        buf_printf(g_pre, "sp_float _t%d = %s;\n", t0, a0.p ? a0.p : "0"); free(a0.p);
-        Buf a1; memset(&a1, 0, sizeof a1); emit_math_arg(c, argv[1], &a1);
-        emit_indent(g_pre, g_indent);
-        buf_printf(g_pre, "sp_float _t%d = %s;\n", t1, a1.p ? a1.p : "0"); free(a1.p);
-        /* computed as CRuby computes it (sp_math_log_base) */
-        buf_printf(b, "%s(_t%d, _t%d)", bop_math_c_fn(BMATH_LOG_BASE), t0, t1);
-        return 1;
-      }
-      case MOP_LDEXP:
-        /* the exponent converts as CRuby's NUM2INT: a Bignum past a C long
-           raises RangeError (#2616), and so does a value past a C int, which
-           a cast would silently wrap (`Math.ldexp(1.0, 2**32)` is not 1.0);
-           one whose value fits (`z.bit_length - 100` under promote, a Bignum
-           by its type) is that value */
-        if (repr_of(c, argv[1]).big) {
-          buf_puts(b, "({ sp_float _sp_lx = "); emit_math_arg(c, argv[0], b);
-          buf_puts(b, "; sp_Bigint *_sp_le = "); emit_expr(c, argv[1], b);
-          buf_puts(b, "; if (!sp_bigint_fits_int(_sp_le)) sp_raise_cls(\"RangeError\", \"bignum too big to convert into 'long'\");"
-                      " ldexp(_sp_lx, sp_int_to_cint(sp_bigint_to_int(_sp_le))); })");
-          return 1;
-        }
-        buf_puts(b, "ldexp(");
-        emit_math_arg(c, argv[0], b); buf_puts(b, ", sp_int_to_cint(");
-        /* the exponent may be a poly array element (`Math.ldexp(f[0], f[1])`):
-           emit_int_expr coerces it to sp_int instead of casting a struct (#2592) */
-        emit_int_expr(c, argv[1], b); buf_puts(b, "))");
-        return 1;
-      default: break;
-      }
-    }
-    BopMathOp mop = bop_math_lookup(name, argc);
-    const char *mfn = mop != BMATH_NONE ? bop_math_c_fn(mop) : NULL;
-    if ((mop == BMATH_LOG || mop == BMATH_LOG2 || mop == BMATH_LOG10) && math_arg_may_be_big(c, argv[0])) {
-      buf_printf(b, "sp_poly_math_%s(", name); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+  if (arm->op == WOP_ASET) {
+    int kind = warning_cat_kind(c, argv[0]);
+    if (kind == WCAT_LITERAL) {
+      int tv = ++g_tmp;
+      buf_printf(b, "({ sp_RbVal _t%d = ", tv);
+      emit_boxed(c, argv[1], b);
+      buf_puts(b, "; sp_warning_aset(");
+      emit_warning_cat(c, argv[0], b);
+      buf_printf(b, ", sp_poly_truthy(_t%d)); _t%d; })", tv, tv);
       return 1;
     }
-    if (mfn) {
-      buf_printf(b, "%s(", mfn);
-      emit_math_arg(c, argv[0], b);
-      if (argc == 2) { buf_puts(b, ", "); emit_math_arg(c, argv[1], b); }
-      buf_puts(b, ")");
-      return 1;
-    }
-  }
-
-  /* JSON.generate(x) / JSON.dump(x) -> serialize a boxed value */
-  /* JSON.generate/dump have NO special-case here: they flow through the native
-     binding (packages/json -> sp_json_val). A Struct arg serializes via the
-     generic sp_obj_to_hash reflection hook (codegen.c), reached from
-     sp_json_val, which then serializes the resulting hash. */
-
-  /* `x.to_json` -- CRuby's json defines it on every core class, so the idiom
-     `{...}.to_json` inside a user #to_json is ordinary. A user class that
-     defines its own to_json keeps the dispatch (this arm declines then). */
-  if (recv >= 0 && sp_streq(name, "to_json") && (nt_ref(nt, id, "block") < 0 || json_to_json_drops_block(c, id)) &&
-      sp_feature_required("json") && json_to_json_is_builtin(c, id, recv)) {
-    /* every builtin's #to_json takes an optional state and nothing more
-       (a boxed one, whose class the arity guard cannot name, included) */
-    if (argc > 1) {
-      buf_puts(b, "({ (void)("); emit_boxed(c, recv, b); buf_puts(b, "); ");
-      for (int a = 0; a < argc; a++) { buf_puts(b, "(void)("); emit_boxed(c, argv[a], b); buf_puts(b, "); "); }
-      buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected 0..1)\");"
-                    " (const char *)0; })", argc);
-      return 1;
-    }
-    /* a state given is read as generate's options (sp_json_generate_options),
-       the receiver evaluated first */
-    if (argc == 1) {
-      g_conv.emitted++;
-      int t = ++g_tmp;
-      buf_puts(b, "({ "); emit_root_boxed_node(c, recv, t, " ", b);
-      buf_printf(b, "sp_json_generate_options(_t%d, ", t); emit_boxed(c, argv[0], b);
-      buf_puts(b, ", 2); })");
-      return 1;
-    }
-    buf_puts(b, "sp_json_val("); emit_boxed(c, recv, b); buf_puts(b, ")");
+    int tc = ++g_tmp, tv = ++g_tmp;
+    if (kind == WCAT_SYM) { buf_printf(b, "({ sp_sym _t%d = ", tc); emit_expr(c, argv[0], b); buf_puts(b, "; "); }
+    else { buf_puts(b, "({ "); emit_root_boxed_node(c, argv[0], tc, " ", b); }
+    buf_printf(b, "sp_RbVal _t%d = ", tv);
+    emit_boxed(c, argv[1], b);
+    buf_printf(b, "; sp_warning_aset(%s(_t%d), sp_poly_truthy(_t%d)); _t%d; })",
+               kind == WCAT_SYM ? "sp_warning_sym_name" : "sp_warning_cat_name", tc, tv, tv);
     return 1;
   }
+  return 0;
+}
 
-  /* Dir.exist? -> directory test; Dir.exists? was removed in Ruby 4.0 (#2780) */
-  if (rcore == CORE_DIR && is_exist_alias(name) && argc == 1) {
-    static const ModArm k_dir_exist_arms[] = {
-      {"exist?",  MOD_PATH1, 1, 1, "sp_file_directory", 0},
-      {"exists?", MOD_OP_BASE, 1, 1, NULL, 0},
-    };
-    const ModArm *arm = MOD_ARM_FIND(k_dir_exist_arms, name, argc);
-    if (arm) {
-      if (emit_mod_simple_arm(c, arm, argv, b)) return 1;
-      buf_puts(b, "({ (void)("); emit_expr_for_effect(c, argv[0], b);
-      buf_puts(b, "); sp_raise_cls(\"NoMethodError\", \"undefined method 'exists?' for class Dir\"); (sp_bool)0; })");
+static int emit_math_cmethod_arms(Compiler *c, int id, const char *name,
+                                  int argc, const int *argv, Buf *b) {
+  enum { MOP_SQRT = MOD_OP_BASE, MOP_LGAMMA, MOP_FREXP, MOP_LOG2, MOP_LDEXP };
+  static const ModArm k_math_arms[] = {
+    {"lgamma", MOP_LGAMMA, 1, 1, "sp_math_lgamma", 0},
+    {"sqrt",   MOP_SQRT,   1, 1, NULL,             0},
+    {"frexp",  MOP_FREXP,  1, 1, NULL,             0},
+    {"log",    MOP_LOG2,   2, 2, NULL,             0},
+    {"ldexp",  MOP_LDEXP,  2, 2, NULL,             0},
+  };
+  const ModArm *arm = MOD_ARM_FIND(k_math_arms, name, argc);
+  if (arm) {
+    switch (arm->op) {
+    case MOP_LGAMMA:
+      buf_printf(b, "%s(", arm->fn); emit_math_arg(c, argv[0], b); buf_puts(b, ")");
+      return 1;
+    case MOP_SQRT:
+      if (repr_as_ty(c, argv[0]) == TY_COMPLEX) {
+        buf_puts(b, "sp_complex_math_sqrt("); emit_expr(c, argv[0], b); buf_puts(b, ")");
+        return 1;
+      }
+      if (repr_of(c, id).kind == RK_BOXED) {
+        buf_puts(b, "sp_poly_math_sqrt("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+        return 1;
+      }
+      break;
+    case MOP_FREXP: {
+      int te = ++g_tmp, tf = ++g_tmp, o = ++g_tmp;
+      buf_printf(b, "({ int _t%d; sp_float _t%d = frexp(", te, tf);
+      emit_math_arg(c, argv[0], b);
+      buf_printf(b, ", &_t%d); sp_PolyArray *_t%d = sp_PolyArray_new();"
+                    " sp_PolyArray_push(_t%d, sp_box_float(_t%d));"
+                    " sp_PolyArray_push(_t%d, sp_box_int(_t%d)); _t%d; })",
+                 te, o, o, tf, o, te, o);
       return 1;
     }
+    case MOP_LOG2: {
+      int t0 = ++g_tmp, t1 = ++g_tmp;
+      int ts[2] = { t0, t1 };
+      if (math_arg_may_be_big(c, argv[0]) || math_arg_may_be_big(c, argv[1])) {
+        for (int i = 0; i < 2; i++) ts[i] = hold_operand_pre(c, argv[i], TY_POLY, 1, ts[i], 1);
+        buf_printf(b, "sp_poly_math_log_base(_t%d, _t%d)", ts[0], ts[1]);
+        return 1;
+      }
+      for (int i = 0; i < 2; i++) {
+        Buf ai = {0}; emit_math_arg(c, argv[i], &ai);
+        emit_indent(g_pre, g_indent);
+        buf_printf(g_pre, "sp_float _t%d = %s;\n", ts[i], ai.p ? ai.p : "0");
+        free(ai.p);
+      }
+      buf_printf(b, "%s(_t%d, _t%d)", bop_math_c_fn(BMATH_LOG_BASE), ts[0], ts[1]);
+      return 1;
+    }
+    case MOP_LDEXP:
+      if (repr_of(c, argv[1]).big) {
+        buf_puts(b, "({ sp_float _sp_lx = "); emit_math_arg(c, argv[0], b);
+        buf_puts(b, "; sp_Bigint *_sp_le = "); emit_expr(c, argv[1], b);
+        buf_puts(b, "; if (!sp_bigint_fits_int(_sp_le)) sp_raise_cls(\"RangeError\", \"bignum too big to convert into 'long'\");"
+                    " ldexp(_sp_lx, sp_int_to_cint(sp_bigint_to_int(_sp_le))); })");
+        return 1;
+      }
+      buf_puts(b, "ldexp(");
+      emit_math_arg(c, argv[0], b); buf_puts(b, ", sp_int_to_cint(");
+      emit_int_expr(c, argv[1], b); buf_puts(b, "))");
+      return 1;
+    default: break;
+    }
   }
+  BopMathOp mop = bop_math_lookup(name, argc);
+  const char *mfn = mop != BMATH_NONE ? bop_math_c_fn(mop) : NULL;
+  if ((mop == BMATH_LOG || mop == BMATH_LOG2 || mop == BMATH_LOG10) && math_arg_may_be_big(c, argv[0])) {
+    buf_printf(b, "sp_poly_math_%s(", name); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+    return 1;
+  }
+  if (mfn) {
+    buf_printf(b, "%s(", mfn);
+    emit_math_arg(c, argv[0], b);
+    if (argc == 2) { buf_puts(b, ", "); emit_math_arg(c, argv[1], b); }
+    buf_puts(b, ")");
+    return 1;
+  }
+  return 0;
+}
+
+static int emit_to_json_arm(Compiler *c, int id, const NodeTable *nt, int recv,
+                            int argc, const int *argv, Buf *b) {
+  if (recv < 0 || (nt_ref(nt, id, "block") >= 0 && !json_to_json_drops_block(c, id)) ||
+      !sp_feature_required("json") || !json_to_json_is_builtin(c, id, recv))
+    return 0;
+  if (argc > 1) {
+    buf_puts(b, "({ (void)("); emit_boxed(c, recv, b); buf_puts(b, "); ");
+    for (int a = 0; a < argc; a++) { buf_puts(b, "(void)("); emit_boxed(c, argv[a], b); buf_puts(b, "); "); }
+    buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected 0..1)\");"
+                  " (const char *)0; })", argc);
+    return 1;
+  }
+  if (argc == 1) {
+    g_conv.emitted++;
+    int t = ++g_tmp;
+    buf_puts(b, "({ "); emit_root_boxed_node(c, recv, t, " ", b);
+    buf_printf(b, "sp_json_generate_options(_t%d, ", t); emit_boxed(c, argv[0], b);
+    buf_puts(b, ", 2); })");
+    return 1;
+  }
+  buf_puts(b, "sp_json_val("); emit_boxed(c, recv, b); buf_puts(b, ")");
+  return 1;
+}
+
+int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
+  /* StringIO is a native-bound package class; .open is Ruby in the package. */
+  switch (const_recv_core_class(c, recv)) {
+  case CORE_ENCODING: if (emit_encoding_cmethod_arms(c, nt, name, argc, argv, b)) return 1; break;
+  case CORE_GC:       if (emit_gc_cmethod_arms(c, nt, name, argc, argv, b)) return 1; break;
+  case CORE_PROCESS:  if (emit_process_mod_arms(c, id, nt, name, argc, argv, b)) return 1; break;
+  case CORE_INTEGER:  if (emit_integer_cmethod_arms(c, id, nt, name, argc, argv, b)) return 1; break;
+  case CORE_MARSHAL:  if (emit_marshal_cmethod_arms(c, nt, name, argc, argv, b)) return 1; break;
+  case CORE_WARNING:  if (emit_warning_cmethod_arms(c, nt, name, argc, argv, b)) return 1; break;
+  case CORE_MATH:     if (emit_math_cmethod_arms(c, id, name, argc, argv, b)) return 1; break;
+  case CORE_DIR:
+    if (is_exist_alias(name) && argc == 1) {
+      static const ModArm k_dir_exist_arms[] = {
+        {"exist?",  MOD_PATH1,   1, 1, "sp_file_directory", 0},
+        {"exists?", MOD_OP_BASE, 1, 1, NULL,                0},
+      };
+      const ModArm *arm = MOD_ARM_FIND(k_dir_exist_arms, name, argc);
+      if (arm) {
+        if (emit_mod_simple_arm(c, arm, argv, b)) return 1;
+        buf_puts(b, "({ (void)("); emit_expr_for_effect(c, argv[0], b);
+        buf_puts(b, "); sp_raise_cls(\"NoMethodError\", \"undefined method 'exists?' for class Dir\"); (sp_bool)0; })");
+        return 1;
+      }
+    }
+    break;
+  default: break;
+  }
+  if (recv_is_const(c, nt, recv, "Fiber") && emit_fiber_cmethod_arms(c, id, nt, name, argc, argv, b))
+    return 1;
+  if (sp_streq(name, "to_json") && emit_to_json_arm(c, id, nt, recv, argc, argv, b))
+    return 1;
   return 0;
 }
 

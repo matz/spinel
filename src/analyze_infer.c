@@ -469,7 +469,15 @@ static void imemo_mode_init(void) {
   if (getenv("SPINEL_IMEMO_WHY")) comp_touch_log = sp_xcalloc(COMP_TOUCH_LOG_CAP, sizeof(int));
 }
 static int g_infer_depth = 0;
-static int g_infer_blv_pin = 0;
+typedef struct { const LocalVar *lv; TyKind kind; } BlvPin;
+static BlvPin *g_blv_pin = NULL;
+static int g_infer_blv_pin = 0, g_blv_pin_cap = 0;
+
+static inline TyKind an_lv_type(const LocalVar *lv) {
+  for (int i = g_infer_blv_pin - 1; i >= 0; i--)
+    if (g_blv_pin[i].lv == lv) return g_blv_pin[i].kind;
+  return lv->type;
+}
 
 #define SP_NMEMO_SZ 16384
 static unsigned g_narrow_gen = 1;
@@ -680,25 +688,48 @@ int call_block_reaches_no_method_missing(Compiler *c, int id) {
 unsigned long g_nt_transient_edits;
 static unsigned long g_nt_real_seen = ULONG_MAX;
 int g_nt_probe_depth;
-/* The call's answer with its block taken off, as a builtin that leaves the
-   block unused answers it: the block is put back after. The tree is then
-   the tree before, and its edits count as a probe's (g_nt_transient_edits)
-   when nothing else was edited between: the probes inside put theirs back
-   and count already. */
-static TyKind infer_call_without_block(Compiler *c, int id) {
-  NodeTable *nt = (NodeTable *)c->nt;
-  int blk = nt_ref(nt, id, "block");
-  unsigned long e0 = nt->edits;
-  unsigned v0 = nt->version;
+/* Temporarily detach a single ref field on node `id` for a read-only probe,
+   restoring it on exit and absorbing the two transient edits into
+   g_nt_transient_edits when nothing else edited the table in between. */
+typedef struct {
+  NodeTable *nt;
+  int id;
+  const char *field;
+  int saved;
+  unsigned long e0, r1, n1;
+  unsigned v0;
+} NtRefProbe;
+
+static void nt_ref_probe_begin(NtRefProbe *p, NodeTable *nt, int id, const char *field) {
+  p->nt = nt;
+  p->id = id;
+  p->field = field;
+  p->saved = nt_ref(nt, id, field);
+  p->e0 = nt->edits;
+  p->v0 = nt->version;
   g_nt_probe_depth++;
-  nt_node_set_ref(nt, id, "block", -1);
-  unsigned long r1 = nt->edits, n1 = an_nt_net_edits(nt);
-  TyKind t = infer_call(c, id);
+  nt_node_set_ref(nt, id, field, -1);
+  p->r1 = nt->edits;
+  p->n1 = an_nt_net_edits(nt);
+}
+
+static void nt_ref_probe_end(const NtRefProbe *p) {
+  NodeTable *nt = p->nt;
   unsigned long n2 = an_nt_net_edits(nt), r2 = nt->edits;
   unsigned v2 = nt->version;
-  nt_node_set_ref(nt, id, "block", blk);
+  nt_node_set_ref(nt, p->id, p->field, p->saved);
   g_nt_probe_depth--;
-  if (n2 == n1 && v2 == v0 && nt->version == v0) g_nt_transient_edits += (r1 - e0) + (nt->edits - r2);
+  if (n2 == p->n1 && v2 == p->v0 && nt->version == p->v0)
+    g_nt_transient_edits += (p->r1 - p->e0) + (nt->edits - r2);
+}
+
+/* The call's answer with its block taken off, as a builtin that leaves the
+   block unused answers it: the block is put back after via NtRefProbe. */
+static TyKind infer_call_without_block(Compiler *c, int id) {
+  NtRefProbe probe;
+  nt_ref_probe_begin(&probe, (NodeTable *)c->nt, id, "block");
+  TyKind t = infer_call(c, id);
+  nt_ref_probe_end(&probe);
   return t;
 }
 static TyKind an_builtin_answer_form(Compiler *c, int id, int omit_block) {
@@ -1619,7 +1650,7 @@ int hv_value_class(Compiler *c, int recv) {
        any kind before the method stores its own: only a slot that starts
        as an empty `{}` here is known by its writes */
     LocalVar *lv = scope_local(&c->scopes[owner], name);
-    if (!lv || lv->is_param || !hv_is_poly_hash(lv->type)) return -1;
+    if (!lv || lv->is_param || !hv_is_poly_hash(an_lv_type(lv))) return -1;
   }
   return h->cls;
 }
@@ -6613,9 +6644,10 @@ static TyKind an_splat_count_join(Compiler *c, int id, TyKind bt) {
   int lo = 0, hi = 0;
   if (!name || poly_splat_keyed(name) ||
       !builtin_name_arity_span(name, 0, &lo, &hi) || lo != 0 || hi < 1) return bt;
-  nt_node_set_ref(nt, id, "arguments", -1);
+  NtRefProbe probe;
+  nt_ref_probe_begin(&probe, nt, id, "arguments");
   TyKind t0 = an_builtin_answer(c, id);
-  nt_node_set_ref(nt, id, "arguments", args);
+  nt_ref_probe_end(&probe);
   return ty_is_unknown_or_void(t0) || t0 == bt ? bt : TY_POLY;
 }
 
@@ -7831,7 +7863,7 @@ static int infer_new_call(Compiler *c, int id, const NodeTable *nt, const char *
               Scope *bsc = comp_scope_of(c, bb[bn - 1]);   /* the block's own scope */
               const char *bpname = nt_str(nt, breqs[0], "name");
               LocalVar *bplv = (bsc && bpname) ? scope_local(bsc, bpname) : NULL;
-              if (bplv && bplv->type == TY_UNKNOWN) { *out = TY_UNKNOWN; return 1; }
+              if (bplv && an_lv_type(bplv) == TY_UNKNOWN) { *out = TY_UNKNOWN; return 1; }
             }
           }
         }
@@ -8396,7 +8428,7 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
       const char *bp0 = block_param_name(c, blk, 0);
       Scope *bs = bp0 ? comp_scope_of(c, blk) : NULL;
       LocalVar *blv = (bs && bp0) ? scope_local(bs, bp0) : NULL;
-      if (blv && !an_pure_reads) lv_set_type(blv, TY_IO);
+      if (blv && !an_read_only_inference()) lv_set_type(blv, TY_IO);
       /* File.open's block form answers the block's value (file_open_answer_block):
          its last statement's type, as Mutex#synchronize's; a block with a `next`
          or `break`, or an empty one (which the predicate does not take), keeps
@@ -11596,7 +11628,7 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
       int bdy = nt_ref(nt, tblk, "body");
       int bbn = 0; const int *bbb = bdy >= 0 ? nt_arr(nt, bdy, "body", &bbn) : NULL;
       for (int j = 0; j < bbn; j++) infer_subtree(c, bbb[j]);
-      if (ty_is_array(blv->type)) { *out = blv->type; return 1; }
+      if (ty_is_array(an_lv_type(blv))) { *out = an_lv_type(blv); return 1; }
     }
     *out = rt;
     return 1;
@@ -11614,26 +11646,29 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
       int bdy = nt_ref(nt, blk_id, "body");
       int bbn = 0; const int *bbb = bdy >= 0 ? nt_arr(nt, bdy, "body", &bbn) : NULL;
       if (bbn <= 0) { *out = TY_NIL; return 1; }
-      /* Pin block param to receiver type so body inference uses the right type */
+      /* Pin block param to receiver type so body inference uses the right type
+         without mutating LocalVar.type or bumping scope versions. */
       const char *bp0 = block_param_name(c, blk_id, 0);
       Scope *bs = bp0 ? comp_scope_of(c, blk_id) : NULL;
       LocalVar *blv = (bs && bp0) ? scope_local(bs, bp0) : NULL;
-      TyKind saved_blv = blv ? blv->type : TY_UNKNOWN;
-      if (blv && rt != TY_UNKNOWN) lv_set_storage_type(blv, rt);
+      int pinned = 0;
+      if (blv && rt != TY_UNKNOWN && an_lv_type(blv) != rt) {
+        SP_VEC_ENSURE(g_blv_pin, g_blv_pin_cap, g_infer_blv_pin + 1, 16);
+        g_blv_pin[g_infer_blv_pin].lv = blv;
+        g_blv_pin[g_infer_blv_pin].kind = rt;
+        g_infer_blv_pin++;
+        pinned = 1;
+      }
       /* (asked for the builtin's answer alone, the builtin is `then`: its
-         block's code is the program's, and calls any class's methods) */
+         block's code is the program's, and calls any class's methods; keep
+         read-only semantics and bomemo isolation when entered from an_builtin_answer) */
       int saved_only = an_builtin_only;
-      an_builtin_only = 0;
-      g_infer_blv_pin++;
-      /* (the builtin-only answer is asked of this call: a call in its block
-         still reaches the program's own methods) */
-      int only_was = an_builtin_only;
+      if (saved_only) an_pure_read_begin();
       an_builtin_only = 0;
       TyKind result = then_block_value_ty(c, bdy, infer_type(c, bbb[bbn - 1]));
-      an_builtin_only = only_was;
-      g_infer_blv_pin--;
       an_builtin_only = saved_only;
-      if (blv) lv_set_storage_type(blv, saved_blv);
+      if (saved_only) an_pure_read_end();
+      if (pinned) g_infer_blv_pin--;
       { *out = result; return 1; }
     }
   }
@@ -16851,7 +16886,8 @@ static int range_end_integer_d(Compiler *c, int n, RangeEndInts *in) {
     Scope *sc = comp_scope_of(c, n);
     LocalVar *lv = vn && sc ? scope_local(sc, vn) : NULL;
     if (!lv) return 0;
-    if (lv->type == TY_INT || lv->type == TY_BIGINT) return 1;
+    TyKind lvt = an_lv_type(lv);
+    if (lvt == TY_INT || lvt == TY_BIGINT) return 1;
     for (int i = 0; i < in->n; i++) if (in->sc[i] == sc && sp_streq(in->vn[i], vn)) return 1;
     if (in->n == 16) return 0;
     int arg = lv->is_param || lv->is_block_param, writes = 0, ok = 1;
@@ -17379,7 +17415,7 @@ static TyKind infer_ivar_write(Compiler *c, const NodeTable *nt, int id, NodeKin
 static TyKind infer_lvar_op_write(Compiler *c, const NodeTable *nt, int id) {
   Scope *s2 = comp_scope_of(c, id);
   LocalVar *lv2 = scope_local_node(nt, s2, id);
-  TyKind ct2 = lv2 ? lv2->type : TY_UNKNOWN;
+  TyKind ct2 = lv2 ? an_lv_type(lv2) : TY_UNKNOWN;
   TyKind vt2 = infer_type(c, nt_ref(nt, id, "value"));
   /* a String handle local's value is its String face, as its read
      is: the operator answers a new String (`s += x`) */
@@ -17401,7 +17437,7 @@ static TyKind infer_lvar_cond_write(Compiler *c, const NodeTable *nt, int id, No
   Scope *s = comp_scope_of(c, id);
   LocalVar *lv = scope_local_node(nt, s, id);
   /* (a handle slot is the String face, as for the plain write) */
-  TyKind ct = lv ? lv->type : TY_UNKNOWN;
+  TyKind ct = lv ? an_lv_type(lv) : TY_UNKNOWN;
   /* `(v ||= [])` over a v that holds only nil, or nothing yet, answers the empty literal, a container of no
      kind of its own, boxed as an_jump_value_ty carries one: read as the nil, it was a String parameter's nil
      at a call, and the Array was converted into it */
@@ -17426,7 +17462,7 @@ static TyKind infer_lvar_read(Compiler *c, const NodeTable *nt, int id) {
      plain string type: ordinary consumers see the copy-read value exactly
      as before promotion (#3227) */
   if (!lv) return TY_UNKNOWN;
-  TyKind lt = lv->type;
+  TyKind lt = an_lv_type(lv);
   if (lt == TY_UNKNOWN && !lv->is_param && !lv->is_block_param) {
     /* (an unknown local reads otherwise in the write round than out of
        it, below, which no owner tells apart: such an answer is the
@@ -17908,7 +17944,8 @@ TyKind infer_uncached(Compiler *c, int id) {
     const char *lwn = nt_str(nt, id, "name");
     Scope *lws = comp_scope_of(c, id);
     LocalVar *lwv = lwn ? scope_local(lws, lwn) : NULL;
-    if (lwv && lwv->type != TY_UNKNOWN) return lwv->type;
+    TyKind lwt = lwv ? an_lv_type(lwv) : TY_UNKNOWN;
+    if (lwt != TY_UNKNOWN) return lwt;
     return infer_type(c, nt_ref(nt, id, "value"));
   }
   case NK_InstanceVariableWriteNode:
@@ -18695,7 +18732,7 @@ TyKind infer_type(Compiler *c, int id) {
     imemo_rec_add(&g_imemo_rec[rec_i], id < c->node_cap && c->nscope ? c->nscope[id] : -1);
   }
   g_infer_depth++;
-  if (g_infer_depth % INFER_CHAIN_STEP == 0 && memo_ok) infer_recv_chain(c, id);
+  if (g_infer_depth % INFER_CHAIN_STEP == 0 && memo_ok && !an_pure_reads) infer_recv_chain(c, id);
   MtabMark mt_was = mtab_push(c, id);
 #ifdef SP_EMIT_TRACE
   emit_trace_ask(c, id, 't', g_infer_round, NULL);
@@ -18783,8 +18820,10 @@ TyKind infer_type(Compiler *c, int id) {
     for (int i = 0; i < (rec.n > 0 ? rec.n : 0); i++) d->dep[i] = rec.dep[i];
   }
   /* memo_ok still holds here: every mode section inside infer_uncached
-     restores its flag before returning, so t is the mode-free answer. */
-  if (memo_ok) {
+     restores its flag before returning, so t is the mode-free answer.
+     Never populate imemo during pure reads, since side effects (c->ntype,
+     bop_inf, ucall_inf, arr_want, etc.) were suppressed. */
+  if (memo_ok && !an_pure_reads) {
     if (id >= g_imemo_cap) {
       int ncap = c->nt->count > id + 1 ? c->nt->count : id + 1;
       unsigned *nstamp = sp_xrealloc(g_imemo_stamp, sizeof(unsigned) * (size_t)ncap);
@@ -18956,6 +18995,7 @@ void analyze_infer_caches_free(const Compiler *c) {
   free(g_bomemo_stamp); free(g_bomemo_recv); free(g_bomemo_val); free(g_bomemo_deps);
   g_bomemo_stamp = NULL; g_bomemo_recv = NULL; g_bomemo_val = NULL; g_bomemo_deps = NULL;
   g_bomemo_cap = 0; g_bomemo_gen = 1; g_bomemo_edits = 0;
+  free(g_blv_pin); g_blv_pin = NULL; g_infer_blv_pin = 0; g_blv_pin_cap = 0;
   for (int i = 0; i < udr_n; i++) free(udr_names[i]);
   free(udr_names); free(udr_ans); free(udr_next); free(udr_head);
   udr_names = NULL; udr_ans = NULL; udr_next = udr_head = NULL;

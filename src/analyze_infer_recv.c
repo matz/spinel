@@ -1309,7 +1309,7 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
         for (int i = from; i < to; i++) {
           TyKind at = infer_type(c, argv[i]);
           if (at == TY_UNKNOWN || (at == TY_NIL && rt != TY_STR_ARRAY) || at == ty_array_elem(rt)) continue;
-          comp_set_arr_want(c, recv, TY_POLY_ARRAY);
+          if (!an_read_only_inference()) comp_set_arr_want(c, recv, TY_POLY_ARRAY);
           *out = TY_POLY_ARRAY;
           return 1;
         }

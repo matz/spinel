@@ -23314,6 +23314,14 @@ static int unused_block_read(TyKind rt, const char *nm) {
   for (int k = 0; t && t[k]; k++) if (sp_streq(nm, t[k])) return 1;
   return 0;
 }
+/* Does the local read e hand a `&` a Proc, a Method, a Symbol or nil: by its type, or as the method's own block parameter? */
+static int unused_block_local_ok(Compiler *c, int e) {
+  TyKind t = infer_type(c, e);
+  if (t == TY_PROC || t == TY_METHOD || t == TY_SYMBOL || t == TY_NIL) return 1;
+  const Scope *s = comp_scope_of(c, e);
+  const char *n = nt_str(c->nt, e, "name");
+  return s && n && s->blk_param && sp_streq(s->blk_param, n) && !an_block_param_written(c, s, n);
+}
 int desugar_unused_block_arg(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -23366,6 +23374,8 @@ int desugar_unused_block_arg(Compiler *c) {
       int e = nt_ref(nt, blk, "expression");
       NodeKind ek = e >= 0 ? nt_kind(nt, e) : NK_NONE;
       if (ek != NK_LocalVariableReadNode && ek != NK_NilNode && ek != NK_SymbolNode) continue;
+      /* (another value is converted, or raises TypeError, ahead of the call: emit_call_non_proc_block) */
+      if (ek == NK_LocalVariableReadNode && !unused_block_local_ok(c, e)) continue;
     }
     else if (nt_kind(nt, blk) != NK_BlockNode) continue;
     TyKind rt = infer_type(c, recv);

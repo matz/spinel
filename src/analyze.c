@@ -65301,6 +65301,20 @@ static void an_phase_late_widen(Compiler *c, NodeTypes *promote_before) {
     }
     for (int i = 0; i < c->ngvars; i++)
       if (c->gvars[i].type == TY_INT) lv_set_type(&c->gvars[i], TY_POLY);
+    /* a Range whose ends have just widened is a boxed one where they are not shown to be Integers (infer_range_node):
+       a parameter its callers give Ranges, which such a one is assigned to, takes it boxed */
+    for (int round = 0, ch = 1; ch && round <= c->nscopes; round++) {
+      ch = 0;
+      for (int w = comp_kind_first(c, NK_LocalVariableWriteNode); w >= 0; w = comp_kind_next(c, w)) {
+        const char *wn = nt_str(c->nt, w, "name");
+        Scope *wsc = wn ? comp_scope_of(c, w) : NULL;
+        LocalVar *wl = wsc ? scope_local(wsc, wn) : NULL;
+        int v = nt_ref(c->nt, w, "value");
+        if (!wl || !wl->is_param || wl->type != TY_RANGE || v < 0 || infer_type(c, v) != TY_POLY) continue;
+        lv_set_type(wl, TY_POLY);
+        ch = 1;
+      }
+    }
     /* the blockless answer of an `if block_given?` tail is its else arm's,
        which the widened locals may have changed: `Array.new(n, v)` of a
        widened v is a poly Array, not the Integer one it was. An arm that

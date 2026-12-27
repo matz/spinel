@@ -30514,6 +30514,8 @@ static int ie_subtree_self_calls_cls(Compiler *c, int root, const char *cls, int
       comp_grow_node_arrays(c);
       c->nscope[sn] = c->nscope[root];
       nt_set_self_receiver(nt, root, sn);
+      /* (a name written bare, which a receiver that answers none raises NameError for: emit_receiver_miss) */
+      if (nt_vcall(nt, root)) nt_node_set_int(nt, root, "rself_vcall", 1);
       changed = 1;
     }
     /* a receiver whose class the run time knows, one that may have a method

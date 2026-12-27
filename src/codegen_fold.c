@@ -16315,6 +16315,11 @@ static void disp_emit_direct(Compiler *c, int cid, Scope *m, int mi, int defcls,
   int wrap_o = pf_d < 0 && slot.kind == RK_OPT && m && !method_ret_is_oint(m);
   int wrap_v = pf_d < 0 && result_id >= 0 && m && method_is_void(m) && cplan_private_face(c, (int)(m - c->scopes));
   if ((pf_d >= 0 || wrap_o || wrap_v) && !ret_is_void) b = &pf_call;
+  /* a method that answers nil is a void C function, but the call can be typed by another class's method of the name: a
+     yielding method's `yield(v)`, spliced for a subclass whose own `v` answers nil. Run it, then read nil. */
+  TyKind nil_as = pf_d < 0 && ret_is_void && result_id >= 0 && m && method_is_void(m) ? repr_as_ty(c, result_id) : TY_UNKNOWN;
+  int nil_read = !ty_is_unknown_or_void(nil_as) && nil_as != TY_NIL && is_scalar_ret(nil_as);
+  if (nil_read) buf_puts(b, "({ ");
   int lift_o = pf_d < 0 && !wrap_o && !ret_is_void && oint_kind(ret) && m && !method_ret_is_oint(m) &&
                (TyKind)m->ret == ret && g_nd.call_id >= 0 && repr_opt_producer(c, g_nd.call_id);
   if (lift_o) buf_printf(b, "%s(", oint_of(ret));
@@ -16337,6 +16342,10 @@ static void disp_emit_direct(Compiler *c, int cid, Scope *m, int mi, int defcls,
     else buf_puts(b, ", NULL");
   }
   buf_puts(b, lift_o ? "))" : ")");
+  if (nil_read)
+    buf_printf(b, "; %s; })", nil_as == TY_POLY ? "sp_box_nil()"
+               : oint_kind(nil_as) && repr_opt_producer(c, result_id) ? oint_nil(nil_as)
+               : default_value_from_compiler(c, nil_as));
   if (b == &pf_call) {
     b = direct_b;
     int rt = ++g_tmp;

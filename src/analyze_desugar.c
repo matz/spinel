@@ -54351,7 +54351,7 @@ int desugar_toplevel_cond_include(Compiler *c) {
    opening is written after the statement (a statement with a receiver, whose value nothing takes, is made the Kernel
    body it stands for). Only of a module the program writes with plain defs: not one with a method that Object has from
    Kernel (which N stands in front of or behind, by the word) or that calls super, nor one with a hook of its own. An include,
-   which CRuby lists after Kernel, only where the program asks no class for its ancestors */
+   which CRuby lists after Kernel, only where the program asks no class for its ancestors, and it is Object's alone then */
 static int kmx_word(const NodeTable *nt, int st, int recv) {
   const char *nm = nt_kind(nt, st) == NK_CallNode && nt_ref(nt, st, "block") < 0 ? nt_str(nt, st, "name") : NULL;
   if (!nm || !(sp_streq(nm, "prepend") || sp_streq(nm, "include"))) return 0;
@@ -54366,14 +54366,15 @@ static int kmx_calls_super(const NodeTable *nt, int n) {
   for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (kmx_calls_super(nt, ch)) return 1;
   return 0;
 }
-/* (every module the word names, by the name its headers write) */
-static int kmx_plain_modules(const NodeTable *nt, int st, int listed) {
+/* (every module the word names, by the name its headers write: headers of a file's top level alone, as a nested module
+   of the name would be another in Kernel's body than in Object's) */
+static int kmx_plain_modules(const NodeTable *nt, int st, int listed, const ANameHash *nested) {
   if (listed && nt_name_is(nt, st, SYM_INCLUDE)) return 0;
   int ac = 0; const int *av = nt_call_args(nt, st, &ac);
   for (int i = 0; i < ac; i++) {
     const char *an = nt_kind(nt, av[i]) == NK_ConstantReadNode ? nt_str(nt, av[i], "name") : NULL;
     int defs = 0;
-    if (!an) return 0;
+    if (!an || anh_has(nested, an)) return 0;
     NT_FOREACH_KIND(nt, NK_ModuleNode, m) {
       int cp = nt_ref(nt, m, "constant_path"), b = nt_ref(nt, m, "body"), bn = 0;
       if (cp < 0 || !sp_streq(nt_str(nt, cp, "name"), an)) continue;
@@ -54391,6 +54392,43 @@ static int kmx_plain_modules(const NodeTable *nt, int st, int listed) {
   }
   return ac > 0;
 }
+/* The names bound to a class, a module or a value anywhere but at a file's top level */
+static void kmx_nested_names(const NodeTable *nt, int n, int depth, ANameHash *out) {
+  NodeKind k = nt_kind(nt, n);
+  int hdr = nt_is_class_or_mod_kind(k) && k != NK_SingletonClassNode, cp = hdr ? nt_ref(nt, n, "constant_path") : n;
+  const char *nm = hdr || k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode || k == NK_ConstantTargetNode ? nt_str(nt, cp, "name") : NULL;
+  if (nm && (depth || !hdr || nt_kind(nt, cp) != NK_ConstantReadNode) && !anh_has(out, nm)) anh_add(out, nm);
+  depth += nt_is_scope_owner_kind(k);
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) kmx_nested_names(nt, ch, depth, out);
+}
+/* Does a method of a module prepended to Kernel have the name of one of a module included in it? The prepended one's
+   stands in front whichever came last, which two includes into Object do not tell */
+static int kmx_words_share(const NodeTable *nt) {
+  ANameHash front = {0};
+  int shares = 0;
+  for (int pass = 0; pass < 2; pass++)
+    NT_FOREACH_KIND(nt, NK_CallNode, st) {
+      if (!(kmx_word(nt, st, 0) || kmx_word(nt, st, 1)) || nt_name_is(nt, st, SYM_INCLUDE) != pass) continue;
+      int ac = 0; const int *av = nt_call_args(nt, st, &ac);
+      for (int i = 0; i < ac; i++) {
+        const char *an = nt_str(nt, av[i], "name");
+        NT_FOREACH_KIND(nt, NK_ModuleNode, m) {
+          int cp = nt_ref(nt, m, "constant_path"), b = nt_ref(nt, m, "body"), bn = 0;
+          if (!an || cp < 0 || !sp_streq(nt_str(nt, cp, "name"), an) || b < 0) continue;
+          const int *bs = nt_arr(nt, b, "body", &bn);
+          for (int j = 0; j < bn; j++) {
+            int d = nt_kind(nt, bs[j]) == NK_DefNode ? bs[j] : kr_worded_def(nt, bs[j]);
+            const char *dn = d >= 0 ? nt_str(nt, d, "name") : NULL;
+            if (dn && pass) shares |= anh_has(&front, dn);
+            else if (dn && !anh_has(&front, dn)) anh_add(&front, dn);
+          }
+        }
+      }
+    }
+  anh_free(&front);
+  return shares;
+}
 static int kmx_opening(NodeTable *nt, int st, NodeKind kind, const char *name, const int *body, int n) {
   int o = fwd_new_node_like(nt, st, kind == NK_ClassNode ? "ClassNode" : "ModuleNode"), b = fwd_new_node_like(nt, st, "StatementsNode");
   int cp = fwd_new_node_like(nt, st, kind == NK_ClassNode ? "ConstantPathNode" : "ConstantReadNode");
@@ -54405,9 +54443,12 @@ int desugar_kernel_mixins(Compiler *c) {
   int any = 0, changed = 0, listed = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) if (kmx_word(nt, id, 0) || kmx_word(nt, id, 1)) { any = 1; break; }
   if (!any) return 0;
-  NT_FOREACH_KIND(nt, NK_CallNode, id) listed |= sp_streq(nt_str(nt, id, "name"), "ancestors") || sp_streq(nt_str(nt, id, "name"), "included_modules");
-  NT_FOREACH_KIND(nt, NK_SymbolNode, y) listed |= sp_streq(nt_str(nt, y, "value"), "ancestors") || sp_streq(nt_str(nt, y, "value"), "included_modules");
+  NT_FOREACH_KIND(nt, NK_CallNode, id) listed |= sp_streq(nt_str(nt, id, "name"), "ancestors") || sp_streq(nt_str(nt, id, "name"), "included_modules") || sp_streq(nt_str(nt, id, "name"), "include?");
+  NT_FOREACH_KIND(nt, NK_SymbolNode, y) listed |= sp_streq(nt_str(nt, y, "value"), "ancestors") || sp_streq(nt_str(nt, y, "value"), "included_modules") || sp_streq(nt_str(nt, y, "value"), "include?");
   NT_FOREACH_KIND(nt, NK_DefNode, d) if (sp_streq(nt_str(nt, d, "name"), "include") || sp_streq(nt_str(nt, d, "name"), "prepend")) return 0;
+  if (kmx_words_share(nt)) return 0;
+  ANameHash nested = {0};
+  for (int r = 0, nr = nt_nroots(nt); r < nr; r++) kmx_nested_names(nt, nt_root(nt, r), 0, &nested);
   for (int r = 0, nr = nt_nroots(nt); r < nr; r++) {
     int top = prog_root_stmts(c, r), tn = 0;
     const int *t0 = top >= 0 ? nt_arr(nt, top, "body", &tn) : NULL;
@@ -54418,20 +54459,24 @@ int desugar_kernel_mixins(Compiler *c) {
       int st = tb[i], cp = nt_kind(nt, st) == NK_ModuleNode ? nt_ref(nt, st, "constant_path") : -1, inc[8], ni = 0, bn = 0;
       nb[n++] = st;
       /* (a statement whose value nothing takes: any but the file's last) */
-      if (i + 1 < tn && kmx_word(nt, st, 1) && kmx_plain_modules(nt, st, listed)) {
+      if (i + 1 < tn && kmx_word(nt, st, 1) && kmx_plain_modules(nt, st, listed, &nested)) {
         inc[ni++] = st;
-        int own = nt_clone_subtree(nt, st);
-        nt_node_set_ref(nt, own, "receiver", -1);
-        nb[n - 1] = kmx_opening(nt, st, NK_ModuleNode, "Kernel", &own, 1);
+        if (!nt_name_is(nt, st, SYM_INCLUDE)) {
+          int own = nt_clone_subtree(nt, st);
+          nt_node_set_ref(nt, own, "receiver", -1);
+          nb[n - 1] = kmx_opening(nt, st, NK_ModuleNode, "Kernel", &own, 1);
+        }
       }
       else if (cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode && sp_streq(nt_str(nt, cp, "name"), "Kernel")) {
         int b = nt_ref(nt, st, "body");
         const int *bs = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &bn) : NULL;
-        for (int j = 0; j < bn && ni < 8; j++) if (kmx_word(nt, bs[j], 0) && kmx_plain_modules(nt, bs[j], listed)) inc[ni++] = bs[j];
+        for (int j = 0; j < bn && ni < 8; j++) if (kmx_word(nt, bs[j], 0) && kmx_plain_modules(nt, bs[j], listed, &nested)) inc[ni++] = bs[j];
       }
       if (!ni) continue;
       for (int j = 0; j < ni; j++) {
-        inc[j] = nt_clone_subtree(nt, inc[j]);
+        int was = inc[j];
+        inc[j] = nt_clone_subtree(nt, was);
+        if (nt_name_is(nt, was, SYM_INCLUDE)) nt_node_reset_keep_loc(nt, was, "NilNode");
         nt_node_set_ref(nt, inc[j], "receiver", -1);
         nt_node_set_str(nt, inc[j], "name", "include");
       }
@@ -54441,6 +54486,7 @@ int desugar_kernel_mixins(Compiler *c) {
     if (made) { nt_node_set_arr(nt, top, "body", nb, n); changed = 1; }
     free(tb); free(nb);
   }
+  anh_free(&nested);
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }

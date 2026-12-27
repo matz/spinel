@@ -19,3 +19,18 @@ p 3.shout, "a".shout, nil.shout, Point.new.shout
 p 3.quiet, :b.quiet, Point.new.quiet
 p Point.new.respond_to?(:quiet), Point.new.is_a?(Shout)
 p 3 == 3, "a" == "b"
+
+module First
+  def pick = :first
+end
+
+module Second
+  def pick = :second
+end
+
+module Kernel
+  include First
+  include Second
+  include First
+end
+p 3.pick, nil.pick

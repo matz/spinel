@@ -73,3 +73,55 @@ ma << 1
 chk_myarr(ma)
 chk_struct(P.new(1))
 chk_data(D.new(1))
+
+# Base < String / Base < Hash without #deconstruct holding a Derived descendant with #deconstruct
+class StrBase < String
+end
+
+class StrDec < StrBase
+  def deconstruct
+    [self.to_s, 1]
+  end
+end
+
+class HashBase < Hash
+end
+
+class HashDec < HashBase
+  def deconstruct
+    [:hd, size]
+  end
+end
+
+def chk_strbase(x)
+  case x
+  in [a, b]
+    puts "strbase: #{a},#{b}"
+  else
+    puts "strbase: no match"
+  end
+  case x
+  in StrBase[a, b]
+    puts "strbase_q: #{a},#{b}"
+  else
+    puts "strbase_q: no match"
+  end
+end
+
+def chk_hashbase(x)
+  case x
+  in [a, b]
+    puts "hashbase: #{a},#{b}"
+  else
+    puts "hashbase: no match"
+  end
+end
+
+chk_strbase(StrBase.new("plain"))
+chk_strbase(StrDec.new("dec"))
+hb = HashBase.new
+hb[:k] = 1
+hd = HashDec.new
+hd[:k] = 1
+chk_hashbase(hb)
+chk_hashbase(hd)

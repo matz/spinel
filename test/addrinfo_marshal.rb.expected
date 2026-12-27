@@ -74,3 +74,8 @@ ArgumentError: string contains null byte
 80
 ArgumentError: string contains null byte
 ArgumentError: string contains null byte
+"a\x00b"
+"a\x00b"
+"a\x00b"
+"2001:db8:1:2:3:4:5:6"
+"2001:db8:1:2:3:4:5:6"

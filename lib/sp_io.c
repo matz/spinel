@@ -4946,6 +4946,12 @@ static sp_int sp_mload_const(sp_RbVal v, const char *prefix, const char *what, i
     sp_raise_cls("TypeError", sp_sprintf("unexpected %s", what));
   return sp_sock_const(n);
 }
+/* a name field's String, copied with any NUL it has */
+static const char *sp_mload_name(sp_RbVal v) {
+  const char *s = sp_poly_arg_str_chk_slow(v);
+  SP_GC_ROOT_STR(s);
+  return sp_str_from_bytes(s, (size_t)sp_str_byte_len(s));
+}
 /* (Marshal.load makes every Array it reads a boxed PolyArray) */
 static void sp_mload_array(sp_RbVal v) {
   extern const char *sp_poly_class_name(sp_RbVal v);
@@ -4988,11 +4994,11 @@ sp_RbVal sp_addrinfo_mload(sp_RbVal d) {
   a->pfamily = pf; a->protocol = pr;
   /* (nil, or a String: another value is the conversion's TypeError) */
   if (e[5].tag != SP_TAG_NIL) {
-    const char *s = sp_sprintf("%s", sp_poly_arg_str_chk_slow(e[5]));
+    const char *s = sp_mload_name(e[5]);
     sp_gc_wb((void *)a); a->canonname = sp_str_retained(s);
   }
   if (e[6].tag != SP_TAG_NIL) {
-    const char *s = sp_sprintf("%s", sp_poly_arg_str_chk_slow(e[6]));
+    const char *s = sp_mload_name(e[6]);
     sp_gc_wb((void *)a); a->canon = sp_str_retained(s);
   }
   return sp_box_addrinfo(a);

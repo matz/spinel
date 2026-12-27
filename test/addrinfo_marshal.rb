@@ -51,3 +51,13 @@ class PortName
   def to_str = "80\0B"
 end
 ["80\0B", "80", PortName.new].each { |s| t { Addrinfo.tcp("127.0.0.1", s).ip_port }; t { Addrinfo.udp("127.0.0.1", s).ip_port } }
+# the two names keep a NUL, and the host is read after the port's expression has run
+["a\0b"].each do |n|
+  a = Marshal.load(fields(5, n))
+  p a.canonname.b, a.marshal_dump[5].b
+  p Marshal.load(fields(6, n)).marshal_dump[6].b
+end
+host = +"2001"
+p Addrinfo.tcp(host, (host << ":db8:1:2:3:4:5:6"; "80")).ip_address
+host = +"2001"
+p Addrinfo.udp(host, (host << ":db8:1:2:3:4:5:6"; 80)).ip_address

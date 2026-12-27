@@ -1,0 +1,3 @@
+[:nope, [1], 4]
+[:nope, [1], nil]
+undefined method 'nope' for an instance of N

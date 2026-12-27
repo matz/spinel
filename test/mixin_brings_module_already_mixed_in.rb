@@ -38,6 +38,33 @@ class B5
   extend P
 end
 p B5.t
+# the word under a condition
+class B7
+  def t = [:B]
+  prepend A
+  prepend P if ARGV.empty?
+end
+p B7.new.t, B7.ancestors.first(3)
+class B8
+  def t = [:B]
+  prepend A
+  prepend P if ARGV.size > 5
+end
+p B8.new.t, B8.ancestors.first(2)
+# two modules prepended in one word
+module D
+  def t = [:D] + super
+end
+module Q
+  prepend A, D
+  def t = [:Q] + super
+end
+class B9
+  def t = [:B]
+  prepend A
+  prepend Q
+end
+p B9.new.t, B9.ancestors.first(4)
 # the other order needs no change
 class B6
   def t = [:B]

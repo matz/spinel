@@ -9,7 +9,7 @@ require "socket"
 end
 x = Addrinfo.unix("s")
 p Marshal.load(Marshal.dump([x, x, "after"])).then { |l| [l[0].equal?(l[1]), l[2]] }
-def t; p yield; rescue SocketError, TypeError, NameError => e; puts "#{e.class}: #{e.message}"; end
+def t; p yield; rescue SocketError, TypeError, ArgumentError, NameError => e; puts "#{e.class}: #{e.message}"; end
 t { Addrinfo.new(Socket.sockaddr_in(80, "127.0.0.1"), nil, nil, 99).protocol }
 t { Addrinfo.new(["AF_INET", 80, "h", "127.0.0.1"], nil, :RAW, 99).marshal_dump }
 t { Addrinfo.new(Socket.sockaddr_un("/no/s"), :UNIX, 77).marshal_dump }
@@ -37,3 +37,17 @@ p back.size, back.each_with_index.all? { |a, i| a.ip_address == "10.0.#{i / 250}
 # Socket::Constants has the same constants, and a NUL is in no name
 ["Constants::AF_INET", "Constants::SOCK_NONE"].each { |n| t { Socket.const_get(n) == Socket::AF_INET } }
 ["AF_INET\0BAD"].each { |n| begin; p Socket.const_get(n); rescue NameError => e; p e.message.b; end }
+# each field of the Array is checked as CRuby's marshal_load does, and a NUL is in no name, address or port
+def fields(i, v)
+  a = ["AF_INET", ["127.0.0.1", "80"], "PF_INET", "SOCK_STREAM", "IPPROTO_TCP", nil, nil]
+  a[i] = v
+  "\x04\bU:\rAddrinfo" + Marshal.dump(a)[2..]
+end
+[[0, "AF_INET\0B"], [2, "PF_INET\0B"], [3, "SOCK_STREAM\0B"], [4, "IPPROTO_TCP\0B"], [1, ["127.0.0.1", "80\0B"]], [1, ["127.0.0.1\0x", "80"]],
+ [0, 2], [2, 0], [3, 1], [4, 6], [4, 0], [0, nil], [1, "x"], [1, ["127.0.0.1", 80]], [3, "AF_UNIX"], [0, :AF_INET]].each do |i, v|
+  t { Marshal.load(fields(i, v)).inspect }
+end
+class PortName
+  def to_str = "80\0B"
+end
+["80\0B", "80", PortName.new].each { |s| t { Addrinfo.tcp("127.0.0.1", s).ip_port }; t { Addrinfo.udp("127.0.0.1", s).ip_port } }

@@ -4572,6 +4572,7 @@ sp_int sp_sock_port_arg_st(sp_RbVal v, sp_int socktype) {
   if (v.tag == SP_TAG_NIL) return 0;
   if (!sp_rbval_is_string(v)) sp_raise_cls("TypeError", "no implicit conversion into Integer");
   const char *s = sp_rbval_string_bytes(v);
+  if (strlen(s) != sp_str_byte_len(s)) sp_raise_cls("ArgumentError", "string contains null byte");
   int port = sp_net_service_port(s, (int)socktype);
   if (port < 0) {
     sp_sock_raise_if_unresolved("getaddrinfo");
@@ -4937,38 +4938,45 @@ sp_PolyArray *sp_addrinfo_mdump(sp_Addrinfo *a) {
   sp_PolyArray_push(r, a->canon ? sp_box_str_new(a->canon) : sp_box_nil());
   return r;
 }
-/* ...and the Addrinfo Marshal.load makes of one: each number by its name or as it is */
-static sp_int sp_mload_const(sp_RbVal v, const char *prefix, const char *what) {
-  if (v.tag == SP_TAG_INT) return v.v.i;
-  if (!sp_rbval_is_string(v)) sp_raise_cls("TypeError", "no implicit conversion into String");
-  const char *n = sp_rbval_string_bytes(v);
-  if (strncmp(n, prefix, strlen(prefix)) != 0 || !sp_sock_const_defined(n))
+/* ...and the Addrinfo Marshal.load makes of one: each number by its name, or a 0 as it is where the dump has one (ZERO) */
+static sp_int sp_mload_const(sp_RbVal v, const char *prefix, const char *what, int zero) {
+  if (zero && v.tag == SP_TAG_INT && v.v.i == 0) return 0;
+  const char *n = sp_poly_arg_str_chk_slow(v);
+  if (strlen(n) != sp_str_byte_len(n) || strncmp(n, prefix, strlen(prefix)) != 0 || !sp_sock_const_defined(n))
     sp_raise_cls("TypeError", sp_sprintf("unexpected %s", what));
   return sp_sock_const(n);
 }
 /* (Marshal.load makes every Array it reads a boxed PolyArray) */
-static int sp_mload_is_array(sp_RbVal v) { return v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_POLY_ARRAY && v.v.p; }
+static void sp_mload_array(sp_RbVal v) {
+  extern const char *sp_poly_class_name(sp_RbVal v);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_POLY_ARRAY && v.v.p) return;
+  sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Array", v.tag == SP_TAG_NIL ? "nil" : sp_poly_class_name(v)));
+}
 sp_RbVal sp_addrinfo_mload(sp_RbVal d) {
   extern sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
   extern sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
   SP_GC_ROOT_RBVAL(d);
-  if (!sp_mload_is_array(d)) sp_raise_cls("TypeError", "no implicit conversion into Array");
+  sp_mload_array(d);
   sp_RbVal e[7];   /* (d holds them) */
   for (int i = 0; i < 7; i++) e[i] = sp_poly_index_poly(d, sp_box_int(i));
-  sp_int af = sp_mload_const(e[0], "AF_", "address family"), pf = sp_mload_const(e[2], "PF_", "protocol family");
-  sp_int st = sp_mload_const(e[3], "SOCK_", "socktype"), pr = sp_mload_const(e[4], "IPPROTO_", "protocol");
+  sp_int af = sp_mload_const(e[0], "AF_", "address family", 0), pf = sp_mload_const(e[2], "PF_", "protocol family", 0);
+  sp_int st = sp_mload_const(e[3], "SOCK_", "socktype", 1);
+  /* (only an IP protocol has a name: sp_addrinfo_mdump) */
+  sp_int pr = pf != PF_INET && pf != PF_INET6 && e[4].tag == SP_TAG_INT ? e[4].v.i : sp_mload_const(e[4], "IPPROTO_", "protocol", 1);
   sp_Addrinfo *a;
   if (af == AF_UNIX) {
     if (!sp_rbval_is_string(e[1])) sp_raise_cls("TypeError", "no implicit conversion into String");
     a = sp_addrinfo_unix_bytes(((const struct sp_String_s *)e[1].v.p)->data, (size_t)((const struct sp_String_s *)e[1].v.p)->len, st);
   }
   else {
-    if (!sp_mload_is_array(e[1])) sp_raise_cls("TypeError", "no implicit conversion into Array");
+    sp_mload_array(e[1]);
     sp_RbVal h = sp_poly_index_poly(e[1], sp_box_int(0)), p = sp_poly_index_poly(e[1], sp_box_int(1));
-    if (!sp_rbval_is_string(h) || !sp_rbval_is_string(p)) sp_raise_cls("TypeError", "no implicit conversion into String");
+    const char *host = sp_poly_arg_str_chk_slow(h);
+    SP_GC_ROOT_STR(host);
+    if (strlen(host) != sp_str_byte_len(host)) sp_raise_cls("ArgumentError", "string contains null byte");
     sp_net_addr_row row;
-    int port = sp_net_service_port(sp_rbval_string_bytes(p), 0);
-    if (port < 0 || sp_net_getaddrinfo_hints(sp_rbval_string_bytes(h), port, (int)(pf ? pf : af), 0, 0, AI_NUMERICHOST, &row, 1) <= 0) {
+    int port = (int)sp_sock_port_arg_st(p, 0);
+    if (sp_net_getaddrinfo_hints(host, port, (int)pf, (int)st, (int)pr, AI_NUMERICHOST, &row, 1) <= 0) {
       sp_sock_raise_if_unresolved("getaddrinfo");
       sp_raise_cls("SocketError", "getaddrinfo: no address");
     }

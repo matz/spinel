@@ -13,3 +13,7 @@ p Socket.const_get(:APP_PORT), Socket.const_get(:APP_A), Socket.const_get("APP_B
 p Socket.const_get(:APP_NAME)
 p Socket.const_get(:AF_INET) == Socket::AF_INET, AF_INET
 p Socket.const_get(:AF_UNIX) == Socket::AF_UNIX, Socket.const_get(:SOCK_STREAM) == Socket::SOCK_STREAM, Options::AF_UNIX
+module Net
+  AF_INET6 = "a module's"
+end
+p Socket.const_get(:AF_INET6) == Socket::AF_INET6, Net::AF_INET6

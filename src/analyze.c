@@ -6611,9 +6611,24 @@ static int method_name_taken(const Compiler *c, const char *name) {
       if (c->classes[k].alias_new[i] && sp_streq(c->classes[k].alias_new[i], name)) return 1;
   return 0;
 }
+/* Does argument list args pass at least one argument whatever its splats hold? */
+static int args_surely_some(const NodeTable *nt, int args) {
+  int n = 0;
+  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &n) : NULL;
+  for (int i = 0; i < n; i++) {
+    NodeKind k = nt_kind(nt, av[i]);
+    if (k == NK_SplatNode || k == NK_BlockArgumentNode || k == NK_ForwardingArgumentsNode) continue;
+    if (k != NK_KeywordHashNode) return 1;
+    int en = 0;
+    const int *el = nt_arr(nt, av[i], "elements", &en);
+    for (int j = 0; j < en; j++) if (nt_kind(nt, el[j]) == NK_AssocNode) return 1;
+  }
+  return 0;
+}
 /* A super in Struct class ci's own each or each_pair, written as Struct's method. A bare one (or `super()`) that hands
    on the caller's block runs the iterator in place; one with a block of its own (or a `&` argument) calls it with that
-   block and its arguments, of which it takes none, under a name of its own. */
+   block and its arguments, of which it takes none, under a name of its own. One that hands on arguments and no block of
+   its own gives them first to a method that takes none and does nothing, whose call checks their count. */
 static void struct_iter_super_rewrite(Compiler *c, int ci, const char *name) {
   NodeTable *nt = (NodeTable *)c->nt;
   int mi = call_target(c, -1, ci, name, CT_OWN, NULL);
@@ -6627,10 +6642,12 @@ static void struct_iter_super_rewrite(Compiler *c, int ci, const char *name) {
     if (dn >= 0 && nt_str(nt, dn, "synth")) break;
     return;
   }
-  char own[64];   /* (define_method and alias_method can write any name: one the program has not) */
+  char own[64], chk[64];   /* (define_method and alias_method can write any name: ones the program has not) */
   snprintf(own, sizeof own, "__struct %s", name);
   for (int i = 1; method_name_taken(c, own); i++) snprintf(own, sizeof own, "__struct %s %d", name, i);
-  int nids = 0, root = c->scopes[mi].body, made = 0;
+  snprintf(chk, sizeof chk, "__struct %s takes", name);
+  for (int i = 1; method_name_taken(c, chk); i++) snprintf(chk, sizeof chk, "__struct %s takes %d", name, i);
+  int nids = 0, root = c->scopes[mi].body, made = 0, checked = 0;
   int *ids = nt_subtree_ids(nt, &root, 1, &nids);
   for (int q = 0; q < nids; q++) {
     int id = ids[q];
@@ -6653,17 +6670,38 @@ static void struct_iter_super_rewrite(Compiler *c, int ci, const char *name) {
       made = 1;
       continue;
     }
-    if (k == NK_SuperNode) { int an = 0; nt_call_args(nt, id, &an); if (an) continue; }
-    int ifn = struct_iter_body(c, ci, name);
+    int first = nt->count, sc = id < c->node_cap ? c->nscope[id] : mi, an = 0, args = nt_ref(nt, id, "arguments");
+    if (k == NK_ForwardingSuperNode) {
+      args = c->scopes[mi].nparams > 0 ? super_zsuper_args(c, id, &c->scopes[mi], NULL, 1) : -1;
+      if (args < 0 && c->scopes[mi].nparams > 0) continue;
+    }
+    if (args >= 0) nt_arr(nt, args, "arguments", &an);
+    int st[2], ns = 0, raises = 0;
+    if (an) {
+      raises = args_surely_some(nt, args);
+      st[ns++] = ast_call(nt, nt_new_node(nt, "SelfNode"), chk, args);
+      checked = 1;
+    }
+    comp_stamp_new_scope(c, first, sc);
+    /* (no iterator after a check that always raises: its to_enum would name a method that needs an argument) */
+    int ifn = raises ? nt_new_node(nt, "SelfNode") : struct_iter_body(c, ci, name);
+    st[ns++] = ifn;
     nt_put_kind(nt, id, NK_ParenthesesNode);
-    nt_node_set_ref(nt, id, "body", ast_stmts(nt, &ifn, 1));
+    nt_node_set_ref(nt, id, "body", ast_stmts(nt, st, ns));
     nt_node_set_ref(nt, id, "arguments", -1);
     comp_grow_node_arrays(c);
-    c->scopes[mi].yields = 1;
+    if (!raises) c->scopes[mi].yields = 1;
     comp_touch_scope(mi);
-    walk_scope(c, ifn, mi, ci);
+    for (int i = 0; i < ns; i++) walk_scope(c, st[i], mi, ci);
   }
   free(ids);
+  if (checked) {
+    int none = nt_new_node(nt, "NilNode"), cd = nt_new_node(nt, "DefNode");
+    nt_node_set_str(nt, cd, "name", chk);
+    nt_node_set_str(nt, cd, "synth", "struct");
+    nt_node_set_ref(nt, cd, "body", ast_stmts(nt, &none, 1));
+    synth_def_scope(c, ci, chk, cd, 0);
+  }
   if (!made) return;
   int ifn = struct_iter_body(c, ci, name), def = nt_new_node(nt, "DefNode");
   nt_node_set_str(nt, def, "name", own);

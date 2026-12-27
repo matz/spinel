@@ -1,6 +1,6 @@
 #!/bin/sh
-# #7237: the desugar passes an_tree_only_passes lets the fixpoint skip read
-# nothing but the tree. Run the shadow schedule (SP_SHADOW_GEN: every pass
+# #7237: the passes marked ANPF_TREE_ONLY in an_fp_passes read nothing but
+# the tree. Run the shadow schedule (SP_SHADOW_GEN: every pass
 # runs, and a call the skip would have dropped that changes anything all the
 # same is a violation) over the benchmarks and a slice of the corpus, and
 # fail on a violation by a listed pass -- a pass that came to read types

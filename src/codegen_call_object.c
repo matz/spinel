@@ -272,13 +272,34 @@ static void emit_between_cmp_bigint(Compiler *c, int tv, int arg, BetweenOpnd o,
   }
 }
 
+static void emit_between_cmp_scalar_val(int tv, TyKind rt, int otmp, TyKind oty, int opt, const char *op, Buf *b) {
+  const char *sfx = opt ? ".v" : "";
+  if (rt == TY_INT && oty == TY_FLOAT) {
+    buf_printf(b, "({ int _c = sp_int_flt_cmp(_t%d, _t%d%s); "
+                  "_c == 2 ? (sp_poly_cmp_fail(sp_box_int(_t%d), sp_box_float(_t%d%s)), FALSE) : (_c %s 0); })",
+               tv, otmp, sfx, tv, otmp, sfx, op);
+  } else if (rt == TY_FLOAT && oty == TY_INT) {
+    const char *rev = op[0] == '<' ? ">=" : "<=";
+    buf_printf(b, "({ int _c = sp_int_flt_cmp(_t%d%s, _t%d); "
+                  "_c == 2 ? (sp_poly_cmp_fail(sp_box_float(_t%d), sp_box_int(_t%d%s)), FALSE) : (_c %s 0); })",
+               otmp, sfx, tv, tv, otmp, sfx, rev);
+  } else if (rt == TY_FLOAT && oty == TY_FLOAT) {
+    buf_printf(b, "((_t%d != _t%d || _t%d%s != _t%d%s) "
+                  "? (sp_poly_cmp_fail(sp_box_float(_t%d), sp_box_float(_t%d%s)), FALSE) : (_t%d %s _t%d%s))",
+               tv, tv, otmp, sfx, otmp, sfx, tv, otmp, sfx, tv, op, otmp, sfx);
+  } else {
+    buf_printf(b, "(_t%d %s _t%d%s)", tv, op, otmp, sfx);
+  }
+}
+
 static void emit_between_cmp_scalar(int tv, TyKind rt, BetweenOpnd o, const char *op, Buf *b) {
   if (o.kind == BO_SCALAR) {
-    buf_printf(b, "_t%d %s _t%d", tv, op, o.tmp);
+    emit_between_cmp_scalar_val(tv, rt, o.tmp, o.ty, 0, op, b);
   } else if (o.kind == BO_OPT) {
-    buf_printf(b, "(_t%d.nil ? (sp_raise_cls(\"ArgumentError\", \"comparison of %s with nil failed\"), FALSE)"
-                  " : (_t%d %s _t%d.v))",
-               o.tmp, rt == TY_FLOAT ? "Float" : "Integer", tv, op, o.tmp);
+    buf_printf(b, "(_t%d.nil ? (sp_raise_cls(\"ArgumentError\", \"comparison of %s with nil failed\"), FALSE) : ",
+               o.tmp, rt == TY_FLOAT ? "Float" : "Integer");
+    emit_between_cmp_scalar_val(tv, rt, o.tmp, o.ty, 1, op, b);
+    buf_puts(b, ")");
   } else {
     buf_printf(b, "sp_poly_cmp_ck(%s(_t%d), _t%d) %s 0",
                rt == TY_FLOAT ? "sp_box_float" : "sp_box_int", tv, o.tmp, op);

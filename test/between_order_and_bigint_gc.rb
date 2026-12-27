@@ -1,3 +1,4 @@
+# spinel: int64
 # frozen_string_literal: true
 # Regression test for emit_call_identity_arms refactoring:
 # - numeric & bigint `between?` evaluates bounds up front in Ruby order (including single-call
@@ -96,3 +97,32 @@ puts "id=#{42.object_id == 42.object_id},#{b1.object_id == b1.object_id},#{nil.o
 puts "hash=#{42.hash == 42.hash},#{:sym.hash == :sym.hash},#{b1.hash == b1.hash}"
 puts "empty=#{[].empty?},#{[].count},#{{}.empty?},#{{}.minmax.inspect},#{{}.is_a?(Hash)}"
 puts "eq=#{Integer === 5},#{String === 'a'},#{NilClass === nil}"
+
+# Exact int/float precision above 2^53 and NaN bounds (scalar and nullable)
+opt_f = (1 == 1) ? 9007199254740992.0 : nil
+opt_nan = (1 == 1) ? Float::NAN : nil
+opt_i = (1 == 1) ? 9007199254740993 : nil
+puts "prec=#{9007199254740993.between?(9007199254740992.0, 9007199254740992.0)}," \
+     "#{9007199254740992.between?(9007199254740992.0, 9007199254740992.0)}," \
+     "#{9007199254740991.between?(9007199254740992.0, 9007199254740992.0)}," \
+     "#{9007199254740993.between?(opt_f, opt_f)}," \
+     "#{9007199254740992.0.between?(9007199254740993, 9007199254740994)}," \
+     "#{9007199254740992.0.between?(9007199254740991, 9007199254740992)}," \
+     "#{9007199254740992.0.between?(0, 9007199254740991)}," \
+     "#{9007199254740992.0.between?(0, 9007199254740993)}," \
+     "#{9007199254740992.0.between?(0, opt_i)}," \
+     "#{9007199254740992.0.between?(opt_i, 9007199254740994)}," \
+     "#{9223372036854775807.between?(-Float::INFINITY, Float::INFINITY)}," \
+     "#{(-9223372036854775808).between?(-Float::INFINITY, Float::INFINITY)}"
+puts "nan_short=#{5.between?(10.0, Float::NAN)},#{5.between?(10.0, opt_nan)},#{5.0.between?(10.0, Float::NAN)}"
+nan_res = []
+nan_res << (begin; 5.between?(Float::NAN, 10.0); rescue ArgumentError => e; e.message; end)
+nan_res << (begin; 5.between?(1.0, Float::NAN); rescue ArgumentError => e; e.message; end)
+nan_res << (begin; 5.between?(opt_nan, 10.0); rescue ArgumentError => e; e.message; end)
+nan_res << (begin; 5.between?(1.0, opt_nan); rescue ArgumentError => e; e.message; end)
+nan_res << (begin; 5.0.between?(Float::NAN, 10.0); rescue ArgumentError => e; e.message; end)
+nan_res << (begin; 5.0.between?(opt_nan, 10.0); rescue ArgumentError => e; e.message; end)
+nan_res << (begin; Float::NAN.between?(1, 10); rescue ArgumentError => e; e.message; end)
+nan_res << (begin; Float::NAN.between?(opt_i, 9007199254740994); rescue ArgumentError => e; e.message; end)
+nan_res << (begin; Float::NAN.between?(1.0, 10.0); rescue ArgumentError => e; e.message; end)
+puts "nan_err=#{nan_res.join('|')}"

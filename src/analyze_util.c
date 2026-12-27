@@ -3690,7 +3690,9 @@ int lazy_method_chain(Compiler *c, int call) {
   }
   if (nt_kind(nt, ch) == NK_LocalVariableWriteNode) ch = nt_ref(nt, ch, "value");
   if (!chain_is_lazy_valued(c, ch)) return -1;
-  return lazy_chain_self_free(c, ch, 0) ? ch : -1;
+  if (!lazy_chain_self_free(c, ch, 0)) return -1;
+  /* (a `return` or a `__method__` in its blocks is the method's) */
+  return nt_subtree_has_kind(nt, ch, NK_ReturnNode) || nt_subtree_has_name(nt, ch, "__method__") ? -1 : ch;
 }
 int lazy_resolve_chain(Compiler *c, int n) {
   int a = lazy_alias_chain(c, n);

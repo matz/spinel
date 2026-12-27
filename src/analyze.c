@@ -6521,7 +6521,8 @@ static int in_plain_class_body(const NodeTable *nt, const int *parent, int id) {
 /* May a `new` of the program's own be given to a class in a way the class tables do not hold: by a definer call
    of the name or of a computed one, an `alias`, or a def on a local? */
 static int data_new_defined_on_the_fly(const NodeTable *nt) {
-  int *parent = an_parent_map(nt), found = !parent;
+  const int *parent = nt_parents_pin(nt);
+  int found = 0;
   for (int id = 0; id < nt->count && !found; id++) {
     NodeKind k = nt_kind(nt, id);
     if (k == NK_AliasMethodNode) {
@@ -6554,7 +6555,7 @@ static int data_new_defined_on_the_fly(const NodeTable *nt) {
       else if (singleton) found = 1;
     }
   }
-  free(parent);
+  nt_parents_unpin(nt);
   return found;
 }
 
@@ -16137,7 +16138,7 @@ static void proc_param_syms_intern(Compiler *c, int id);
 static int psb_may_be_symbol(Compiler *c, int node);
 static void sv_block_local(NodeTable *nt, const int *parent, int id, const char *vn);
 static int an_program_symbol_in_value(Compiler *c);
-static int sym_to_proc_poly_split(Compiler *c, int id, int ex, int **parentp) {
+static int sym_to_proc_poly_split(Compiler *c, int id, int ex) {
   NodeTable *nt = (NodeTable *)c->nt;
   int blind = nt_send_blind(nt, id);   /* (a send's: it reaches a private to_proc) */
   NodeKind ek = nt_kind(nt, ex);
@@ -16215,9 +16216,9 @@ static int sym_to_proc_poly_split(Compiler *c, int id, int ex, int **parentp) {
   scope_local_intern(sc, vn);
   /* (fresh in each run of an enclosing block, as the Symbol local's is: two
      procs made in one walk keep their own Symbols) */
-  if (*parentp) free(*parentp);
-  *parentp = an_parent_map(nt);
-  if (*parentp) sv_block_local(nt, *parentp, id, vn);
+  const int *par = nt_parents_pin(nt);
+  sv_block_local(nt, par, id, vn);
+  nt_parents_unpin(nt);
   return 1;
 }
 
@@ -16291,7 +16292,6 @@ static int in_defined_operand(Compiler *c, int id) {
 }
 static int desugar_symbol_var_block_arg(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int *parent = NULL;
   int changed = 0;
   int n0 = nt->count;
   static const char *const tp_names[] = { "to_proc", NULL };
@@ -16335,7 +16335,7 @@ static int desugar_symbol_var_block_arg(Compiler *c) {
     if (ex < 0 || nt_kind(nt, ex) == NK_NONE) continue;
     if (is_toproc && in_defined_operand(c, id)) continue;
     if (is_toproc && sym_to_proc_bind_recv(c, id, ex)) { changed = 1; continue; }
-    if (is_toproc && sym_to_proc_poly_split(c, id, ex, &parent)) { changed = 1; continue; }
+    if (is_toproc && sym_to_proc_poly_split(c, id, ex)) { changed = 1; continue; }
     /* (a literal's lambda is its own lowering's, made before this pass:
        desugar_sym_to_proc_lambda_at) */
     if (nt_kind(nt, ex) != NK_LocalVariableReadNode) continue;
@@ -16374,8 +16374,9 @@ static int desugar_symbol_var_block_arg(Compiler *c) {
     /* (A lambda called where it is made, `s.to_proc.call(x)`, runs before
        anything could write s, and stays a call the call desugars read; nor
        is one defined? asks about, which it never runs.) */
-    if (!parent && !(parent = an_parent_map(nt))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-    int pc = parent[id];
+    const int *par = nt_parents_pin(nt);
+    int pc = par[id];
+    nt_parents_unpin(nt);
     int bound = !(is_toproc && pc >= 0 &&
                   ((nt_kind(nt, pc) == NK_CallNode && nt_ref(nt, pc, "receiver") == id) ||
                    nt_kind(nt, pc) == NK_DefinedNode));
@@ -16504,11 +16505,14 @@ static int desugar_symbol_var_block_arg(Compiler *c) {
     nt_node_set_ref(nt, id, "body", stmts);
     comp_stamp_scope_from(c, base, id);
     if (sc2) lv_set_type(scope_local_intern(sc2, vn), TY_SYMBOL);
-    sv_block_local(nt, parent, id, vn);
+    {
+      const int *bpar = nt_parents_pin(nt);
+      sv_block_local(nt, bpar, id, vn);
+      nt_parents_unpin(nt);
+    }
     changed = 1;
   }
   free(cands);
-  free(parent);
   return changed;
 }
 
@@ -17347,7 +17351,7 @@ static int desugar_std_stream_bare_input(Compiler *c) {
   if (!std_stream_assigned(c, "$stdin")) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
   static const char *const calls_of[] = { "gets", "readline", "readlines", NULL };
-  int changed = 0, n0 = nt->count, *parent = NULL;
+  int changed = 0, n0 = nt->count;
   int *calls, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
@@ -17357,9 +17361,11 @@ static int desugar_std_stream_bare_input(Compiler *c) {
     if (!nm || (!sp_streq(nm, "gets") && !sp_streq(nm, "readline") && !sp_streq(nm, "readlines"))) continue;
     if (!nt_int(nt, id, "kernel_recv", 0) && std_stream_bare_call_own(c, id, nm)) continue;
     if (!comp_scope_of(c, id)) continue;
-    if (!parent) parent = an_parent_map(nt);
-    if (!parent || parent[id] < 0) continue;
-    int first = nt->count, up = parent[id];
+    const int *par = nt_parents_pin(nt);
+    int up = par[id];
+    nt_parents_unpin(nt);
+    if (up < 0) continue;
+    int first = nt->count;
     int call = nt_clone_subtree(nt, id);
     int argf = nt_new_node(nt, "ConstantReadNode"), files = nt_new_node(nt, "ConstantReadNode"), dash = nt_new_frozen_str_like(nt, -1, "-");
     int ys = nt_new_node(nt, "StatementsNode"), es = nt_new_node(nt, "StatementsNode");
@@ -17389,7 +17395,6 @@ static int desugar_std_stream_bare_input(Compiler *c) {
     comp_stamp_scope_from(c, first, id);
     changed = 1;
   }
-  free(parent);
   free(calls);
   return changed;
 }
@@ -61676,7 +61681,8 @@ static void an_phase_class_structure(Compiler *c) {
        walk of the whole table twice and a parent map of its own, which was
        never freed: quadratic in the program, in time and in memory, on one
        with many such methods (gems' DSLs). */
-    int *par = NULL, *sc_at = NULL, *sc_ids = NULL, built = 0;
+    const int *par = NULL;
+    int *sc_at = NULL, *sc_ids = NULL, built = 0;
     for (int p = 0; p < n0; p++) {
       NodeKind pk = nt_kind(nt, p);
       if (!(pk == NK_IfNode || pk == NK_UnlessNode || pk == NK_WhileNode || pk == NK_UntilNode)) continue;
@@ -61687,7 +61693,7 @@ static void an_phase_class_structure(Compiler *c) {
       if (!pn || !ms || !ms->name || !ms->blk_param || !ms->blk_param[0] || !sp_streq(ms->blk_param, pn)) continue;
       if (!built) {
         built = 1;
-        par = an_parent_map(nt);
+        par = nt_parents_pin(nt);
         sc_at = sp_xcalloc((size_t)c->nscopes + 1, sizeof(int));
         int nloc = 0;
         for (int pass = 0; pass < 2 && sc_at; pass++) {
@@ -61764,7 +61770,8 @@ static void an_phase_class_structure(Compiler *c) {
       nt_node_set_ref(nt, pr, "arguments", -1);
       nt_node_set_ref(nt, pr, "block", -1);
     }
-    free(par); free(sc_at); free(sc_ids);
+    if (par) nt_parents_unpin(nt);
+    free(sc_at); free(sc_ids);
   }
 
   /* mark block-aware methods (contain yield or block_given?) -- these are

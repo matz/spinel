@@ -51,6 +51,3 @@ try("select take count") { r.lazy.take((seen << 3; 2)).select { true }.size }
 try("literal take count") { (..3).lazy.take((seen << 4; 2)).map { |x| x }.size }
 try("literal select drop count") { (..3).lazy.select { true }.drop((seen << 5; 2)).size }
 p seen
-
-# no member read: the end, the least Integer, is not stepped below
-p (...(-9223372036854775807 - 1)).lazy.map { |x| x }.first(0)

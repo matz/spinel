@@ -56153,7 +56153,7 @@ static int kmx_runs(const NodeTable *nt, int n) {
    super of a def with parameters it cannot spell again, nor one that hands on a block it does not write or a splat to a
    function whose call on Kernel takes none */
 static int kmx_super_calls(NodeTable *nt, int n, int def, const char *name, int write) {
-  static const char *const spread[] = { "puts", "print", "p", "format", "sprintf", "warn", "Integer", "Float", NULL };
+  static const char *const spread[] = { "puts", "print", "p", "format", "sprintf", "warn", "Integer", "Float", "raise", "fail", "rand", NULL };
   NodeKind k = nt_kind(nt, n);
   int ch, blk = nt_ref(nt, n, "block");
   if (n != def && (nt_is_scope_owner_kind(k))) return !kmx_calls_super(nt, n);
@@ -56404,6 +56404,43 @@ int desugar_kernel_mixins(Compiler *c) {
         nt_node_set_ref(nt, bs[j], "arguments", ast_args(nt, ea, 2));
         changed = 1;
       }
+  }
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
+/* `class Object; def puts(*a) = super("x", *a); end`, or the def at the top level: the super of a def that has the name
+   of a function of Kernel's is that function, `Kernel.puts("x", *a)`. A super into Kernel is lowered later on
+   (lower_builtin_supers) where its arguments are counted, so in a class body only a def with one that spreads a list is
+   written so. Not where a module of the program's defines the name, which may stand between */
+static int oks_spreads(const NodeTable *nt, int n, int def) {
+  NodeKind k = nt_kind(nt, n);
+  if (n != def && nt_is_scope_owner_kind(k)) return 0;
+  int ch, ps = nt_ref(nt, def, "parameters");
+  if (k == NK_ForwardingSuperNode && ps >= 0 && nt_ref(nt, ps, "rest") >= 0) return 1;
+  if (k == NK_SuperNode) {
+    int an = 0; const int *av = nt_call_args(nt, n, &an);
+    for (int i = 0; i < an; i++) if (nt_kind(nt, av[i]) == NK_SplatNode) return 1;
+  }
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (oks_spreads(nt, ch, def)) return 1;
+  return 0;
+}
+int desugar_object_kernel_def_supers(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (!dn || !kmx_function(dn) || nt_ref(nt, d, "receiver") >= 0 || nt_int(nt, d, "node_bi", 0) || !kmx_calls_super(nt, d)) continue;
+    int ct = fwd_lex_parent(nt, d), top = ct < 0 && def_at_top_level(nt, nt->count, d), between = 0;
+    if (!top && (ct < 0 || nt_kind(nt, ct) != NK_ClassNode || !mo_def_is_toplevel(nt, ct) ||
+                 !sp_streq(class_def_bare_name(nt, ct), "Object") || !oks_spreads(nt, d, d))) continue;
+    NT_FOREACH_KIND(nt, NK_DefNode, o) {
+      int ot = o != d && sp_streq(nt_str(nt, o, "name"), dn) ? fwd_lex_parent(nt, o) : -1;
+      if (ot >= 0 && nt_kind(nt, ot) != NK_ClassNode) { between = 1; break; }
+    }
+    if (between || !kmx_super_calls(nt, d, d, dn, 0)) continue;
+    kmx_super_calls(nt, d, d, dn, 1);
+    changed = 1;
   }
   if (changed) comp_grow_node_arrays(c);
   return changed;

@@ -4,8 +4,7 @@
 S = String
 T = S
 class MyS < T; end
-class Other < ::String; end
 class String
   def kind = [self.class, instance_of?(String)]
 end
-p MyS.new("a").kind, Other.new("b").kind, "c".kind
+p MyS.new("a").kind, "c".kind

@@ -9718,8 +9718,11 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
         int stp = nt_int(nt, bex, "stp_arity", 0);
         /* (a lambda keeps its arity check and its own `return` and `break`, and a `break` in a proc given to
            loop raises LocalJumpError, as a proc in a local does: the callable stays a value, called by the
-           block desugar_value_callable_forwards makes) */
-        if (lname && (is_proc_constructor(lname)) && (stp || !is_lambda_constructor(lname)) &&
+           block desugar_value_callable_forwards makes; and lambda takes a written block only, not a proc's) */
+        int via = 0;
+        const char *rcn = recv >= 0 ? key_name(c, recv) : NULL;
+        int to_lambda = is_lambda_constructor(call_sent_name(nt, id, &via)) && !stp && (recv < 0 || (rcn && sp_streq(rcn, "Kernel")));
+        if (!to_lambda && lname && (is_proc_constructor(lname)) && (stp || !is_lambda_constructor(lname)) &&
             nt_ref(nt, bex, "receiver") < 0 && lblk >= 0 &&
             nt_kind(nt, lblk) == NK_BlockNode &&
             !(recv < 0 && sp_streq(nm, "loop") && (stp || vp_first_jump(nt, lblk, VJ_BREAK) >= 0))) {
@@ -15655,7 +15658,10 @@ static int desugar_hash_block_arg(Compiler *c) {
       nt_node_set_ref(nt, blk, "expression", tp);
       comp_stamp_scope_from(c, base, id);
     }
-    else wrap_one_param_block(c, id, "__bhp", ex, "[]");
+    else {
+      wrap_one_param_block(c, id, "__bhp", ex, "[]");
+      if (nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode) nt_node_set_int(nt, nt_ref(nt, id, "block"), "hash_proc", 1);   /* (made a Proc, a lambda) */
+    }
     changed = 1;
   }
   free(calls);
@@ -52464,6 +52470,7 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
         char pfx[64];
         snprintf(pfx, sizeof pfx, "__psym_%s_%d", comp_node_tag(c, id), j);
         int pr = mk ? psb_symbol_lambda(c, sc, id, syms.v[j]) : psb_symbol_proc(c, sc, syms.v[j], nv, pfx);
+        if (!mk) nt_node_set_int(nt, nt_ref(nt, pr, "block"), "sym_arm", 1);
         /* :name == __psym_N */
         int sy = ast_sym(nt, syms.v[j]);
         int rv = psb_local(nt, "LocalVariableReadNode", vn);

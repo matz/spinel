@@ -303,6 +303,7 @@ typedef struct {
   /* the class builder each constant write holds (class_def_builder), asked
      node by node; NULL until the first */
   struct NtBuilders *builders;
+  struct NtBlockParams *block_params;
   /* the names of the FFI library modules (ffi_library_module); NULL until the first ask */
   struct NtFfiLibs *ffi_libs;
   /* the names of each scope's `locals`, split once (nt_scope_locals): node
@@ -391,6 +392,19 @@ struct NtBuilders {
   unsigned ver;
   unsigned long edits;
   int cnt;
+};
+
+/* Does a def write its own named block parameter (lr_block_param_written)?
+   mark[id] of the parameter's node is cur * 2, plus 1 where it does, and
+   counts only while the table's version and edits are the ones it saw (ver,
+   edits: those of an int field left out, which the answer does not read).
+   Freed with the table. */
+struct NtBlockParams {
+  unsigned *mark;
+  int cap;
+  unsigned cur;
+  unsigned ver;
+  unsigned long edits;
 };
 
 /* A scope node's `locals` split into names, kept on the table it was asked

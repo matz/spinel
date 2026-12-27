@@ -289,6 +289,40 @@ PRISM_DIR = $(SPINEL)/vendor/prism
 PRISM_LIB = $(BUILD)/libprism.a
 LIBS = $(RT_ARCHIVE) $(PRISM_LIB) -lm $(CRYPT_LIBS) $(RT_LIBS) $(FFI_LIBS)
 
+# LINK_STATIC=DIR links the libraries of DIR that the binary would load as
+# shared ones -- libffi.a, libssl.a, libcrypto.a, libcrypt.a, whichever DIR
+# has -- into the binary instead: a fluxpinel that starts on a machine with
+# none of them (a prebuilt one, copied to other systems). Each -lNAME of the
+# link becomes DIR/libNAME.a, so a shared library beside it or in a system
+# directory is never picked. On an ELF host their symbols stay out of the
+# binary's dynamic symbols (--exclude-libs): a library that a program opens
+# with ffi_lib binds to its own copy, not to the binary's. An ffi_lib of one
+# of them that the system does not have is not an error (FX_LINKED_LIBS in
+# src/ffi.c): the package's native functions are in the binary. The kit
+# (kit.conf, native.flags) keeps the -l flags, for `xpin build` on the
+# machine that has the libraries.
+LINK_STATIC ?=
+FX_STATIC_NAMES := $(if $(LINK_STATIC),$(foreach l,ffi ssl crypto crypt,$(if $(wildcard $(LINK_STATIC)/lib$(l).a),$(l))))
+fx_static = $(foreach w,$(1),$(if $(filter $(addprefix -l,$(FX_STATIC_NAMES)),$(w)),$(LINK_STATIC)/lib$(patsubst -l%,%,$(w)).a,$(w)))
+fx_comma := ,
+fx_empty :=
+fx_space := $(fx_empty) $(fx_empty)
+ifneq ($(FX_STATIC_NAMES),)
+FX_STATIC_CFLAGS = -DFX_LINKED_LIBS='" $(FX_STATIC_NAMES) "'
+# native.flags is read when the recipe runs: sed puts the archives in its -l
+# flags (the line padded with a space, so each flag has one on both sides)
+FX_STATIC_SED = sed -e 's/$$/ /' $(foreach l,$(FX_STATIC_NAMES),-e 's| -l$(l) | $(LINK_STATIC)/lib$(l).a |g')
+ifneq ($(HOST_OS),Darwin)
+FX_STATIC_LDFLAGS = -Wl,--exclude-libs,$(subst $(fx_space),:,$(patsubst %,lib%.a,$(FX_STATIC_NAMES)))
+endif
+FX_LINK_LIBS = $(call fx_static,$(LIBS)) $(if $(filter Linux,$(HOST_OS)),-ldl -lpthread)
+else
+FX_STATIC_CFLAGS =
+FX_STATIC_SED = cat
+FX_STATIC_LDFLAGS =
+FX_LINK_LIBS = $(LIBS)
+endif
+
 # The other names of the command (src/xpin.c): links to the binary.
 NAMES = $(BUILD)/ruby $(BUILD)/irb $(BUILD)/xpin
 
@@ -520,8 +554,8 @@ $(PRISM_LIB): $(SPINEL_ID) $(wildcard $(PRISM_DIR)/src/*.c $(PRISM_DIR)/src/util
 $(BUILD)/fluxpinel: src/*.c src/*.h $(BUILD)/bop_gen_out.c $(BUILD)/off.flags $(BUILD)/prelude.inc $(BUILD)/responds.inc \
                     $(BUILD)/gem_dirs.h $(NATIVE_FLAGS) VERSION $(BUILD)/int_overflow $(BUILD)/embed_mode $(EMBED_INC) \
                     $(BUILD)/prefix_mode $(BUILD)/spinel_path $(PRISM_LIB)
-	$(CC) $(CFLAGS) $$(cat $(BUILD)/off.flags) -o $@ src/main.c $(if $(NATIVE_FLAGS),$$(cat $(NATIVE_FLAGS))) \
-	  $(LIBS)
+	$(CC) $(CFLAGS) $(FX_STATIC_CFLAGS) $$(cat $(BUILD)/off.flags) -o $@ src/main.c \
+	  $(if $(NATIVE_FLAGS),$$($(FX_STATIC_SED) $(NATIVE_FLAGS))) $(FX_LINK_LIBS) $(FX_STATIC_LDFLAGS)
 	$(if $(DIST_MARK),cp .fluxpinel-dist,git -C $(SPINEL) rev-parse HEAD >) $(BUILD)/spinel.rev
 
 # A missing GC root passes the plain run and fails the stress run: the

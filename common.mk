@@ -44,9 +44,12 @@ endif
 OPT     ?= $(COPT)
 # String#crypt is libc crypt(3): glibc, FreeBSD and NetBSD keep it in
 # libcrypt (macOS and OpenBSD have it in libc). --as-needed drops the DSO
-# when a program never calls it.
+# when a program never calls it -- asked for here, since a linker without
+# it by default (Fedora's, RHEL's) made libcrypt a dependency of bin/spinel,
+# which calls no crypt(3), and a bin/spinel built there then failed to
+# start on a system with another libcrypt soname.
 ifneq ($(filter Linux FreeBSD NetBSD,$(shell uname -s)),)
-LDFLAGS += -lcrypt
+LDFLAGS += -Wl,--as-needed -lcrypt -Wl,--no-as-needed
 endif
 # backtrace(3), which the runtime archive calls, is libexecinfo's on OpenBSD
 ifeq ($(shell uname -s),OpenBSD)

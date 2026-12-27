@@ -119,7 +119,14 @@ SPINEL = bin/spinel
 # $(SEC_FLAGS) the package's own rule compiles it with: on Windows they carry
 # lib/win32's POSIX headers, without which sp_sched.h's <poll.h> is not found
 # there and the package dropped out with OpenSSL installed.
-SP_OSSL_PROBE = $(shell d=$$(mktemp -d) && printf '\043include <openssl/ssl.h>\nint main(void){return TLS_client_method()!=0;}\n' > $$d/p.c 2>/dev/null && $(CC) $(1) $$d/p.c -lssl -lcrypto -o $$d/p >/dev/null 2>&1 && $(CC) $(1) $(SEC_FLAGS) -fsyntax-only -Ilib -Ipackages/openssl packages/openssl/sp_openssl.c >/dev/null 2>&1 && echo yes; rm -rf $$d)
+#
+# A static libcrypto (an OpenSSL built no-shared) brings its own needs to the
+# link, dlopen(3) and pthreads, which glibc before 2.34 keeps in libdl and
+# libpthread: without them on the probe's line a host whose only OpenSSL is
+# static answered "no", and the package dropped out. A shared libcrypto has
+# them recorded already, and the two cost nothing there.
+SP_OSSL_PROBE_LIBS := $(if $(filter Linux,$(shell uname -s)),-ldl -lpthread)
+SP_OSSL_PROBE = $(shell d=$$(mktemp -d) && printf '\043include <openssl/ssl.h>\nint main(void){return TLS_client_method()!=0;}\n' > $$d/p.c 2>/dev/null && $(CC) $(1) $$d/p.c -lssl -lcrypto $(SP_OSSL_PROBE_LIBS) -o $$d/p >/dev/null 2>&1 && $(CC) $(1) $(SEC_FLAGS) -fsyntax-only -Ilib -Ipackages/openssl packages/openssl/sp_openssl.c >/dev/null 2>&1 && echo yes; rm -rf $$d)
 OPENSSL_AVAILABLE := $(call SP_OSSL_PROBE,)
 ifneq ($(OPENSSL_AVAILABLE),yes)
 # `brew --prefix` first: it knows a non-default HOMEBREW_PREFIX, which the

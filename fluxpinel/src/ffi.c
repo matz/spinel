@@ -231,6 +231,12 @@ static void fx_ffi_open(const char *lib) {
       if (dlopen(sp_sprintf("lib%s.so.%d", lib, v), RTLD_NOW | RTLD_GLOBAL)) return;
 #endif
   }
+#ifdef FX_LINKED_LIBS
+  /* a library linked into the binary (LINK_STATIC in the Makefile): the
+     functions of its package are the binary's own, so a system without
+     the shared one still runs the package */
+  if (strstr(FX_LINKED_LIBS, sp_sprintf(" %s ", lib))) return;
+#endif
   sp_raise_cls("LoadError", sp_sprintf("could not open library '%s': %s", lib, dlerror()));
 }
 

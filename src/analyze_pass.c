@@ -32094,7 +32094,8 @@ static int ds_desugar_dir_call(Compiler *c, int id, const char *nm, int recv) {
     return 1;
   }
 
-  /* block forms: X(args) { } -> (X'(args).each { }; nil). */
+  /* block forms: X(args) { } -> (X'(args).each { }; nil), or X'(args).each { }
+     with foreach_nil_result when the block breaks so `break value` is kept. */
   const char *inner = NULL;
   if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) {
     if (sp_streq(nm, "foreach")) inner = "entries";
@@ -32102,24 +32103,28 @@ static int ds_desugar_dir_call(Compiler *c, int id, const char *nm, int recv) {
     else if (sp_streq(nm, "glob")) inner = "glob";
   }
   if (inner) {
+    int breaks = call_breaks(c, id);
     int base = nt->count;
     int ic = nt_new_node(nt, "CallNode");
     int ec = nt_new_node(nt, "CallNode");
-    int nil2 = nt_new_node(nt, "NilNode");
+    int nil2 = breaks ? -1 : nt_new_node(nt, "NilNode");
     int st = nt_new_node(nt, "StatementsNode");
     int pr = nt_new_node(nt, "ParenthesesNode");
-    if (ic < 0 || ec < 0 || nil2 < 0 || st < 0 || pr < 0) return 0;
+    if (ic < 0 || ec < 0 || (!breaks && nil2 < 0) || st < 0 || pr < 0) return 0;
     nt_node_set_str(nt, ic, "name", inner);
     nt_mark_builtin_call(nt, ic);
     nt_node_set_ref(nt, ic, "receiver", recv);
     nt_node_set_ref(nt, ic, "arguments", args);
     nt_node_set_ref(nt, ic, "block", -1);
     nt_node_set_str(nt, ec, "name", "each");
+    nt_mark_builtin_call(nt, ec);
+    nt_set_ignore_visibility(nt, ec, 1);
     nt_node_set_ref(nt, ec, "receiver", ic);
     nt_node_set_ref(nt, ec, "arguments", -1);
     nt_node_set_ref(nt, ec, "block", blk);
+    if (breaks) nt_node_set_int(nt, ec, "foreach_nil_result", 1);
     int body[2] = { ec, nil2 };
-    nt_node_set_arr(nt, st, "body", body, 2);
+    nt_node_set_arr(nt, st, "body", body, breaks ? 1 : 2);
     nt_node_set_ref(nt, pr, "body", st);
     ds_wrap_itself(nt, id, pr);
     comp_stamp_scope_from(c, base, id);

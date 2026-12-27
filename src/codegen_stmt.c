@@ -24222,6 +24222,7 @@ static int with_index_answer_known(Compiler *c, int id) {
 int tail_iter_receiver(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") < 0) return -1;
+  if (nt_int(nt, id, "foreach_nil_result", 0)) return -1;
   const char *nm = nt_str(nt, id, "name");
   if (!nm) return -1;
   static const char *iter_ret_recv[] = {

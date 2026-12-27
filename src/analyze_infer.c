@@ -3730,6 +3730,21 @@ static int range_each_is_external(Compiler *c, int id) {
   return 1;     /* standalone -> enumerator */
 }
 
+/* Is n the to_a a blockless Enumerator maker's Range was put behind
+   (demr_rewrite_range_enum0), over a Range that may have an open side: any
+   but a literal, or a local holding one, with both its ends? Its members
+   are read through the Enumerator, not listed. */
+int range_hop_maybe_open(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  if (n < 0 || nt_kind(nt, n) != NK_CallNode || !nt_int(nt, n, "range_hop", 0) || !nt_int(nt, n, "made_to_a", 0)) return 0;
+  int r = nt_ref(nt, n, "receiver");
+  if (r < 0 || comp_ntype(c, r) != TY_RANGE) return 0;
+  int rn = range_lit_node(c, r);
+  if (rn < 0) return 1;
+  int lo = nt_ref(nt, rn, "left"), hi = nt_ref(nt, rn, "right");
+  return lo < 0 || nt_kind(nt, lo) == NK_NilNode || hi < 0 || nt_kind(nt, hi) == NK_NilNode;
+}
+
 int range_enum_redispatch(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
@@ -3758,6 +3773,8 @@ int range_enum_redispatch(Compiler *c, int id) {
       (sp_streq(name, "each_entry") || sp_streq(name, "select") || sp_streq(name, "filter") ||
        sp_streq(name, "find_all") || sp_streq(name, "reject") || sp_streq(name, "sort_by") ||
        sp_streq(name, "find_index") || sp_streq(name, "reverse_each"))) return 1;
+  /* so is cycle(n) (#3840). A countless `cycle` keeps its own emitter. */
+  if (block < 0 && argc == 1 && sp_streq(name, "cycle")) return 1;
   int rn = nt_paren_single(nt, nt_ref(nt, id, "receiver"));
   if (rn >= 0 && nt_kind(nt, rn) == NK_RangeNode) {
     int lo = nt_ref(nt, rn, "left"), hi = nt_ref(nt, rn, "right");
@@ -3826,10 +3843,6 @@ int range_enum_redispatch(Compiler *c, int id) {
      pattern-argument forms scan the same elements with `===`. */
   if (block < 0 && argc <= 1 &&
       is_quantifier(name)) return 1;
-  /* blockless cycle(n): an Enumerator over the range's own ints, which the
-     materialized array yields identically (#3840). A countless `cycle` never
-     ends, so it keeps its own emitter. */
-  if (block < 0 && sp_streq(name, "cycle") && argc == 1) return 1;
   return 0;
 }
 
@@ -12280,7 +12293,7 @@ static int infer_nil_chain_call(Compiler *c, int id, const NodeTable *nt, const 
     int hop = pr >= 0 && nt_kind(nt, pr) == NK_CallNode && nt_str(nt, pr, "enum_hop") &&
               nt_name_is(nt, pr, SYM_TO_A) &&
               nt_ref(nt, pr, "receiver") >= 0 && infer_type(c, nt_ref(nt, pr, "receiver")) == TY_ENUMERATOR;
-    if (cac == 0 && pr >= 0 && !hop && comp_cycle_object(c, pr) < 0 && comp_builtin_kind_reopen_mi(c, id, TY_ENUMERATOR, name) < 0) {
+    if (cac == 0 && pr >= 0 && !hop && !range_hop_maybe_open(c, pr) && comp_cycle_object(c, pr) < 0 && comp_builtin_kind_reopen_mi(c, id, TY_ENUMERATOR, name) < 0) {
       TyKind rt2 = infer_type(c, pr); if (ty_is_array(rt2)) { *out = rt2; return 1; }
     }
   }

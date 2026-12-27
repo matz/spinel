@@ -1,0 +1,39 @@
+"m (RuntimeError)"
+<m (RuntimeError)>
+m (RuntimeError)x
+M (RUNTIMEERROR)
+m (RuntimeError)!
+["m (RuntimeError)", 1]
+false
+16
+"m (RuntimeError)"
+<m (RuntimeError)>
+m (RuntimeError)x
+M (RUNTIMEERROR)
+m (RuntimeError)!
+["m (RuntimeError)", 1]
+false
+16
+"test/exception_own_full_message_never_raised.rb:39:in '<main>': m (RuntimeError)\n"
+<test/exception_own_full_message_never_raised.rb:39:in '<main>': m (RuntimeError)
+>
+test/exception_own_full_message_never_raised.rb:39:in '<main>': m (RuntimeError)
+x
+TEST/EXCEPTION_OWN_FULL_MESSAGE_NEVER_RAISED.RB:39:IN '<MAIN>': M (RUNTIMEERROR)
+test/exception_own_full_message_never_raised.rb:39:in '<main>': m (RuntimeError)
+!
+["test/exception_own_full_message_never_raised.rb:39:in '<main>': m (RuntimeError)\n", 1]
+false
+81
+true
+true
+"!"
+1
+"test/exception_own_full_message_never_raised.rb:39:in '<main>': m (RuntimeError)\n"
+"m (RuntimeError)"
+"m (RuntimeError)"
+"o (Other)"
+"test/exception_own_full_message_never_raised.rb:67:in '<main>': o (Other)\n"
+o (Other)!
+"reopened"
+"reopened"

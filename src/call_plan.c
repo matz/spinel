@@ -38559,6 +38559,27 @@ static int rt_declaring_call(const NodeTable *nt, int n) {
     if (sp_streq(nm, names[i])) return 1;
   return 0;
 }
+/* Is n a send, or a method object asked for, whose one name is written there and declares nothing: `o.send(:to_s)`? */
+static int rt_sends_plain_name(const NodeTable *nt, int n) {
+  const char *nm = nt_str(nt, n, "name");
+  if (!nm || !(sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send") ||
+               sp_streq(nm, "method") || sp_streq(nm, "public_method"))) return 0;
+  int argc = 0; const int *argv = nt_call_args(nt, n, &argc);
+  if (argc < 1) return 0;
+  NodeKind k = nt_kind(nt, argv[0]);
+  const char *sent = k == NK_SymbolNode ? nt_str(nt, argv[0], "value") : k == NK_StringNode ? nt_str(nt, argv[0], "content") : NULL;
+  if (!sent) return 0;
+  static const char *const declares[] = { "define_method", "define_singleton_method", "class_eval", "class_exec", "module_eval",
+                                          "module_exec", "instance_eval", "instance_exec", "eval", "send", "__send__",
+                                          "public_send", "method", "public_method", "instance_method", "public_instance_method",
+                                          "extend", "load", "autoload", "require", "require_relative", "private", "public",
+                                          "protected", "include", "prepend", "undef_method", "remove_method", "alias_method",
+                                          "module_function", "attr", "attr_reader", "attr_writer", "attr_accessor",
+                                          "append_features", "prepend_features", "extend_object", "refine", "using" };
+  for (size_t i = 0; i < sizeof declares / sizeof *declares; i++)
+    if (sp_streq(sent, declares[i])) return 0;
+  return 1;
+}
 /* A call that can declare by a road the walk below does not follow: an eval form, a send, a definition asked of a
    receiver */
 static int rt_dynamic_call(const NodeTable *nt, int n) {
@@ -38566,6 +38587,7 @@ static int rt_dynamic_call(const NodeTable *nt, int n) {
   static const char *const names[] = { "define_method", "define_singleton_method", "class_eval", "class_exec",
                                        "module_eval", "module_exec", "instance_eval", "instance_exec", "eval", "send",
                                        "__send__", "public_send", "method", "public_method", "extend", "load", "autoload" };
+  if (rt_sends_plain_name(nt, n)) return 0;
   for (size_t i = 0; nm && i < sizeof names / sizeof *names; i++)
     if (sp_streq(nm, names[i])) return 1;
   /* (`NilClass.include(M)`, `NilClass.undef_method(:x)`) */

@@ -11177,6 +11177,23 @@ static int cvb_proc_may_define(const NodeTable *nt, const char *nm) {
   g_cvb_proc_known |= (1u << (2 * slot)) | ((unsigned)ans << (2 * slot + 1));
   return ans;
 }
+/* Is the class named nm surely not Module, Class or a subclass of one, so that its instances are never a namespace
+   whose body could call their methods? Each `class nm` names no superclass, or one that is surely such a class
+   too. depth bounds the chain it follows. */
+static int cvb_plain_class(const NodeTable *nt, const char *nm, int depth) {
+  if (!nm || depth > 4 || sp_streq(nm, "Module") || sp_streq(nm, "Class") || cvb_may_set_const(nt, nm)) return 0;
+  NT_FOREACH_KIND(nt, NK_ClassNode, x) {
+    int cp = nt_ref(nt, x, "constant_path");
+    if (cp < 0 || !nt_str(nt, cp, "name") || !sp_streq(nt_str(nt, cp, "name"), nm)) continue;
+    int sup = nt_ref(nt, x, "superclass");
+    if (sup < 0) continue;
+    NodeKind k = nt_kind(nt, sup);
+    if (k != NK_ConstantReadNode && k != NK_ConstantPathNode) return 0;
+    const char *sn = nt_str(nt, sup, "name");
+    if (!sn || sp_streq(sn, nm) || !cvb_plain_class(nt, sn, depth + 1)) return 0;
+  }
+  return 1;
+}
 /* Is the call cl (`attr_reader :proc`) surely one that gives instances of an ordinary class a method: a call with no
    receiver whose nearest enclosing namespace is a class other than Object, Module, Class or BasicObject, with no
    block, lambda or def between them? */
@@ -11192,9 +11209,8 @@ static int cvb_instance_accessor(const NodeTable *nt, int cl) {
   if (inner < 0 || nt_kind(nt, inner) != NK_ClassNode) return 0;
   int cp = nt_ref(nt, inner, "constant_path");
   const char *nm = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
-  if (!nm || sp_streq(nm, "Object") || sp_streq(nm, "Module") || sp_streq(nm, "Class") || sp_streq(nm, "BasicObject") ||
-      cvb_may_set_const(nt, nm))
-    return 0;
+  /* (not a subclass of Module: `class Mod < Module; attr_reader :proc`, then `module M` with M = Mod.new) */
+  if (!nm || sp_streq(nm, "Object") || sp_streq(nm, "BasicObject") || !cvb_plain_class(nt, nm, 0)) return 0;
   static const NodeKind between[] = { NK_BlockNode, NK_LambdaNode, NK_DefNode };
   for (int q = 0; q < 3; q++)
     NT_FOREACH_KIND(nt, between[q], x)

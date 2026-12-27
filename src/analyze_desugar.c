@@ -82490,6 +82490,99 @@ int desugar_cond_mixin_chain(Compiler *c) {
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }
+/* The words of a class or module body that mix one module in, extend's among them */
+typedef struct { int list, word, hdr, cond; const char *how, *name; } CmwWord;
+static const char *cmw_how(const NodeTable *nt, int st) {
+  static const char *const hows[] = { "include", "prepend", "extend", NULL };
+  const char *nm = nt_kind(nt, st) == NK_CallNode && nt_ref(nt, st, "receiver") < 0 && nt_ref(nt, st, "block") < 0 ? nt_str(nt, st, "name") : NULL;
+  if (!nm || !str_in(nm, hows)) return NULL;
+  int an = 0; const int *av = nt_call_args(nt, st, &an);
+  return an == 1 && nt_kind(nt, av[0]) == NK_ConstantReadNode ? nm : NULL;
+}
+static void cmw_words(const NodeTable *nt, int n, int hdr, int cond, CmwWord **v, int *nv, int *cap) {
+  NodeKind k = n >= 0 ? nt_kind(nt, n) : NK_NONE;
+  if (k == NK_IfNode || k == NK_UnlessNode) {
+    cmw_words(nt, nt_ref(nt, n, "statements"), hdr, 1, v, nv, cap);
+    cmw_words(nt, nt_ref(nt, n, k == NK_IfNode ? "subsequent" : "else_clause"), hdr, 1, v, nv, cap);
+  }
+  else if (k == NK_ElseNode) cmw_words(nt, nt_ref(nt, n, "statements"), hdr, 1, v, nv, cap);
+  else if (k == NK_StatementsNode) {
+    int bn = 0; const int *b = nt_arr(nt, n, "body", &bn);
+    for (int i = 0; i < bn; i++) {
+      const char *how = cmw_how(nt, b[i]);
+      if (!how) { cmw_words(nt, b[i], hdr, cond, v, nv, cap); continue; }
+      SP_VEC_ENSURE(*v, *cap, *nv + 1, 8);
+      (*v)[(*nv)++] = (CmwWord){ n, b[i], hdr, cond, how, cmx_named(nt, b[i]) };
+    }
+  }
+}
+/* The superclass the program writes for class name, by a bare constant in a header at a file's top level */
+static const char *cmw_super(NodeTable *nt, const char *name) {
+  NT_FOREACH_KIND(nt, NK_ClassNode, m) {
+    const char *cn = class_def_bare_name(nt, m);
+    int sup = class_def_super(nt, m);
+    if (cn && sp_streq(cn, name) && sup >= 0 && nt_kind(nt, sup) == NK_ConstantReadNode && mo_def_is_toplevel(nt, m)) return nt_str(nt, sup, "name");
+  }
+  return NULL;
+}
+/* Is header m a class below the class named above? */
+static int cmw_below(NodeTable *nt, int m, const char *above) {
+  const char *n = nt_kind(nt, m) == NK_ClassNode && mo_def_is_toplevel(nt, m) ? class_def_bare_name(nt, m) : NULL;
+  for (int d = 0; n && d < 32; d++) {
+    n = cmw_super(nt, n);
+    if (n && sp_streq(n, above)) return 1;
+  }
+  return 0;
+}
+/* Does a body of module name hold a constant, a class or a module? The lookup of one reads the words that always run,
+   and a word under a condition in the class and in its superclass is neither's. */
+static int cmw_holds_constants(NodeTable *nt, const char *name) {
+  NT_FOREACH_KIND(nt, NK_ModuleNode, m) {
+    const char *hn = class_def_bare_name(nt, m);
+    int body = hn && sp_streq(hn, name) ? class_def_body(nt, m) : -1;
+    if (body >= 0 && (nt_subtree_has_kind(nt, body, NK_ConstantWriteNode) || nt_subtree_has_kind(nt, body, NK_ConstantOrWriteNode) ||
+                      nt_subtree_has_kind(nt, body, NK_ClassNode) || nt_subtree_has_kind(nt, body, NK_ModuleNode))) return 1;
+  }
+  return 0;
+}
+/* `include M` in a class whose superclass has `include M if c`: CRuby's does nothing where the superclass has M by then.
+   The superclass's word sets a global, and the class's runs where it is not set. extend likewise. (A prepend adds the
+   module whatever the superclass has.) */
+int desugar_mixin_above(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  CmwWord *v = NULL;
+  int nv = 0, cap = 0, conds = 0, changed = 0;
+  static const NodeKind hdrs[] = { NK_ClassNode, NK_ModuleNode };
+  for (int h = 0; h < 2; h++) NT_FOREACH_KIND(nt, hdrs[h], m) cmw_words(nt, class_def_body(nt, m), m, 0, &v, &nv, &cap);
+  for (int i = 0; i < nv; i++) conds += v[i].cond;
+  for (int j = 0; conds && j < nv; j++) {
+    const char *kn = v[j].cond && nt_kind(nt, v[j].hdr) == NK_ClassNode && mo_def_is_toplevel(nt, v[j].hdr) ? class_def_bare_name(nt, v[j].hdr) : NULL;
+    if (!kn || !cmx_plain_module(nt, v[j].name) || cmw_holds_constants(nt, v[j].name)) continue;
+    int ext = sp_streq(v[j].how, "extend");
+    for (int i = 0; i < nv; i++) {
+      if (v[i].word <= v[j].word || !sp_streq(v[i].name, v[j].name) || !sp_streq(v[i].how, ext ? "extend" : "include") || !cmw_below(nt, v[i].hdr, kn)) continue;
+      char g[48];
+      snprintf(g, sizeof g, "$__spinel_cmx_%d", v[j].word);
+      if (!nt_int(nt, v[j].word, "cmx_flag", 0)) {
+        nt_node_set_int(nt, v[j].word, "cmx_flag", 1);
+        cmx_insert(nt, v[j].list, v[j].word, 1, ast_gvar_write(nt, g, nt_new_node(nt, "TrueNode")));
+      }
+      int un = fwd_new_node_like(nt, v[i].word, "UnlessNode"), w = v[i].word, st = ast_stmts(nt, &w, 1);
+      nt_node_set_ref(nt, un, "predicate", ast_gvar_read(nt, g));
+      nt_node_set_ref(nt, un, "statements", st);
+      int bn = 0; const int *b = nt_arr(nt, v[i].list, "body", &bn);
+      int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
+      for (int q = 0; q < bn; q++) nb[q] = b[q] == w ? un : b[q];
+      nt_node_set_arr(nt, v[i].list, "body", nb, bn);
+      free(nb);
+      v[i].list = st;
+      changed = 1;
+    }
+  }
+  free(v);
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
 /* A Math function a method of a `module Math` reopening makes private or public when it runs
    (`def self.hide = private_class_method(:cbrt)`), where no def of the program's has the name: the word sets a
    flag of the name (`$__spinel_mvis_cbrt`) and answers Math, and each `Math.cbrt(x)` raises CRuby's

@@ -352,6 +352,22 @@ static void fx_kit_root_add(FxBuf *b, const char *root, int sq, int dq) {
 }
 #endif
 
+#if defined(FX_KIT_CONF) && defined(FX_RELOCATABLE)
+/* Does FX_ROOT, at p in value v, begin a path of the checkout: the root
+   itself or a path below it (followed by '/', a quote, a space or the end),
+   where a path begins (the start of the value, after a space, a quote or
+   `=`, or after -I or -L), and not inside another path that happens to
+   hold the same letters (/toolchains/tmp/build/bin/cc for /tmp/build)? */
+static int fx_kit_root_at(const char *v, const char *p, size_t rlen) {
+  char after = p[rlen];
+  if (!(after == '/' || after == '"' || after == '\'' || after == ' ' || after == '\t' || after == 0)) return 0;
+  if (p == v) return 1;
+  char before = p[-1];
+  if (before == ' ' || before == '\t' || before == '\'' || before == '"' || before == '=') return 1;
+  return p - v >= 2 && p[-2] == '-' && (before == 'I' || before == 'L');
+}
+#endif
+
 #ifdef FX_KIT_CONF
 /* the value of KEY= in the kit file, malloc'ed, or NULL */
 static char *fx_kit_value(const char *key) {
@@ -373,16 +389,15 @@ static char *fx_kit_value(const char *key) {
      the kit of the build, whose paths stay as they are): its paths under
      FX_ROOT are the same paths under that tree */
   const char *root = fx_moved_root();
-  size_t from = strlen(FX_ROOT "/");
+  size_t rlen = strlen(FX_ROOT);
   if (r && root && strcmp(FX_KIT_CONF, fx_kit_conf_built) != 0) {
     FxBuf b = { 0 };
     const char *p = r;
     int sq = 0, dq = 0;   /* (inside single quotes, inside double quotes: the value is read by the shell) */
     while (*p) {
-      if (!strncmp(p, FX_ROOT "/", from)) {
+      if (!strncmp(p, FX_ROOT, rlen) && fx_kit_root_at(r, p, rlen)) {
         fx_kit_root_add(&b, root, sq, dq);
-        fx_buf_add(&b, "/");
-        p += from;
+        p += rlen;
         continue;
       }
       char ch[3] = { p[0], 0, 0 };

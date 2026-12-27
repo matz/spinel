@@ -20,3 +20,6 @@ false
 [:two, 1]
 16
 18
+undefined method 'bind' for nil
+undefined method 'bind_call' for nil
+2

@@ -95,3 +95,19 @@ class Runner
   define_method(:bound_here) { |x| plain.bind_call(Host.new, x) }
 end
 p Runner.new.run(3), Runner.new.bound_here(4)
+
+# a local whose write did not run is nil
+class Unset
+  def f(x) = x + 1
+  saved = instance_method(:f) unless ARGV.empty?
+  given = instance_method(:f) if ARGV.empty?
+  define_method(:by_bind) { |x| saved.bind(self).call(x) }
+  define_method(:by_bind_call) { |x| saved.bind_call(self, x) }
+  define_method(:run) { |x| given.bind_call(self, x) }
+end
+[:by_bind, :by_bind_call].each do |m|
+  p Unset.new.send(m, 1)
+rescue NoMethodError => e
+  puts e.message
+end
+p Unset.new.run(1)

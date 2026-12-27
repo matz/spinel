@@ -30027,7 +30027,8 @@ static const char *cplan_block_no_proc_class(Compiler *c, int blk, int fe) {
   if (fr.kind == RK_BOXED || ft == TY_PROC || ft == TY_METHOD || ft == TY_SYMBOL || ft == TY_NIL ||
       ft == TY_POLY || ft == TY_UNKNOWN || ft == TY_VOID || ft == TY_CURRY || ty_is_hash(ft) ||
       (ty_is_object(ft) && cplan_block_arg_to_proc(c, blk, fe, ty_object_class(ft)) == BTP_CONVERTS)) return NULL;
-  return ft == TY_BOOL ? "" : conv_cls_name_of(c, ft);
+  /* (a class or a module: which one is the value's, emit_block_arg_type_error) */
+  return ft == TY_BOOL ? "" : ft == TY_CLASS ? "Class" : conv_cls_name_of(c, ft);
 }
 
 int cplan_core_generator(Compiler *c, int gen) {

@@ -1,0 +1,66 @@
+1: no implicit conversion of Class into Proc
+2: no implicit conversion of Module into Proc
+3: no implicit conversion of Class into Proc
+4: no implicit conversion of Class into Proc
+5: no implicit conversion of Class into Proc
+6: no implicit conversion of Class into Proc
+7: "A"
+8: no implicit conversion of Integer into Proc
+9: no implicit conversion of Class into Proc
+10: no implicit conversion of Class into Proc
+9: no implicit conversion of Module into Proc
+10: no implicit conversion of Module into Proc
+9: no implicit conversion of Integer into Proc
+10: no implicit conversion of Integer into Proc
+9: "A"
+10: [1]
+9: no implicit conversion of String into Proc
+10: no implicit conversion of String into Proc
+9: "A"
+10: [1]
+9: "A"
+10: [1]
+11: no implicit conversion of Class into Proc
+12: no implicit conversion of Class into Proc
+read
+read
+read
+13: no implicit conversion of Class into Proc
+read
+read
+read
+14: "**a**"
+read
+read
+15: no implicit conversion of Integer into Proc
+read
+16: no implicit conversion of Class into Proc
+[1]
+17: nil
+read
+read
+2
+read
+no implicit conversion of Integer into Proc
+[1]
+read
+no implicit conversion of Integer into Proc
+[1]
+read
+no implicit conversion of Integer into Proc
+"x"
+read
+no implicit conversion of Integer into Proc
+{}
+read
+no implicit conversion of Integer into Proc
+read
+no implicit conversion of Integer into Proc
+read
+no implicit conversion of Integer into Proc
+read
+no implicit conversion of Integer into Proc
+no implicit conversion of Integer into Proc
+read
+no implicit conversion of Integer into Proc
+[1, 2, 3]

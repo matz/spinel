@@ -9208,6 +9208,7 @@ sp_bool sp_poly_re_linear_time(sp_RbVal v) {
   return sp_re_src_linear_time(s);
 }
 
+static int sp_poly_cls_has_to_a(sp_RbVal v);
 sp_RbVal sp_splat_to_array(sp_RbVal v) { v = sp_arr_res(v);
   if (v.tag == SP_TAG_NIL) return sp_box_poly_array(sp_PolyArray_new());
   /* a Time splats as its to_a: a subclass's own, else the ten fields */
@@ -9254,9 +9255,10 @@ sp_RbVal sp_splat_to_array(sp_RbVal v) { v = sp_arr_res(v);
         cn, cn, sp_poly_class_name(a)));
     }
   }
-  /* a program object answers its own #to_a, through the generated hook; one
-     without it, or whose #to_a answers nil, wraps */
-  if (sp_poly_is_user_obj(v) && v.v.p && sp_obj_to_a_fn) {
+  /* a program object answers its own #to_a, through the generated hook, as an
+     instance of a String subclass does, boxed as a String; one without it, or
+     whose #to_a answers nil, wraps */
+  if (v.tag == SP_TAG_OBJ && v.v.p && sp_obj_to_a_fn && (sp_poly_is_user_obj(v) || sp_poly_cls_has_to_a(v))) {
     sp_RbVal a = sp_obj_to_a_fn(v);
     if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id)) return a;
     if (a.tag != SP_TAG_NIL) {
@@ -22316,7 +22318,7 @@ sp_PolyArray *sp_kernel_array(sp_RbVal x) { x = sp_arr_res(x);
      one object answered two different arrays depending on the route (#4187).
      A poly-array answer is returned as itself (identity, as CRuby returns
      to_ary's array); a typed one materializes, as the array cases above do. */
-  if (x.tag == SP_TAG_OBJ && x.v.p && (x.cls_id >= 0 || sp_poly_to_ary_cls(x) >= 0)) {
+  if (x.tag == SP_TAG_OBJ && x.v.p && (x.cls_id >= 0 || sp_poly_to_ary_cls(x) >= 0 || sp_poly_cls_has_to_a(x))) {
     sp_RbVal a = sp_box_nil();
     if (sp_obj_to_ary_fn) a = sp_obj_to_ary_fn(x);
     /* an answer that is no Array and not nil is the conversion's TypeError,

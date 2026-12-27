@@ -75075,13 +75075,16 @@ int desugar_param_default_assigns_local_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int def = id;
   int ps[256]; int np = rd_params(nt, def, ps, 256);
-  for (int i = 0; i < np; i++) {
+  /* (an inline RBS signature pins a parameter's type, so the Symbol that marks an omitted argument would not
+     fit it: such a method keeps these defaults at the call site, as before) */
+  int pinned = nt_int(nt, def, "rbs_line", 0) != 0;
+  for (int i = 0; i < np && !pinned; i++) {
     NodeKind k = nt_kind(nt, ps[i]);
     if ((k == NK_OptionalParameterNode || k == NK_OptionalKeywordParameterNode) &&
         (pdl_needs_frame(nt, def, nt_ref(nt, ps[i], "value"), 0) || pdl_needs_callee(nt, nt_ref(nt, ps[i], "value"))))
       return pdl_move_defaults(nt, def, NULL);
   }
-  if (pdl_reads_earlier_default_local(nt, ps, np)) return pdl_move_defaults(nt, def, NULL);
+  if (!pinned && pdl_reads_earlier_default_local(nt, ps, np)) return pdl_move_defaults(nt, def, NULL);
   int pro[64]; int npro = 0;
   for (int i = 0; i < np && npro < 60; i++) {
     if (nt_kind(nt, ps[i]) != NK_OptionalParameterNode &&

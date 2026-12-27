@@ -13276,6 +13276,20 @@ static int bam_resolve_builtin_meta(Compiler *c, int id, int recv, const char *b
 
 /* Compute wrapper forwarding arity (`nfwd`), keyword forwarding (`sites_kw`),
    block-passed status (`passed`), and unreached-unbound status. Returns 0 to skip. */
+/* Is capture id (`x.method(name)`) read only by a method of the Method that does not call it, its receiver there
+   (`o.method(o.name).source_location`)? Its wrapper takes no call, so it is not sized for one: a variadic wrapper
+   of a run-time name's capture hands every candidate def the extra arguments of every call, boxed. */
+static int bam_capture_introspected(Compiler *c, int id) {
+  static const char *const looks[] = { "source_location", "arity", "name", "owner", "receiver", "parameters",
+                                       "original_name", "inspect", "to_s", "hash", NULL };
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int up = par && id >= 0 && id < nt->count ? par[id] : -1;
+  if (up < 0 || nt_kind(nt, up) != NK_CallNode || nt_ref(nt, up, "receiver") != id || nt_ref(nt, up, "block") >= 0) return 0;
+  const char *nm = nt_str(nt, up, "name");
+  for (int i = 0; nm && looks[i]; i++) if (sp_streq(nm, looks[i])) return 1;
+  return 0;
+}
 static int bam_compute_arity(Compiler *c, int id, int reader_id, BamPlan *p) {
   const NodeTable *nt = c->nt;
   const char *sym = p->sym;
@@ -13300,11 +13314,15 @@ static int bam_compute_arity(Compiler *c, int id, int reader_id, BamPlan *p) {
     int f = p->have_arity && p->sym_arity >= 0 ? p->sym_arity : reader_id ? 0 : BAM_VARIADIC;
     nfwd = nfwd == -1 || nfwd == f ? f : BAM_VARIADIC;
   }
+  /* (a capture no call site is traced to may be called where it is not in sight, so its wrapper takes any count;
+     one only asked its source_location or arity is called nowhere: a run-time name's keeps the plain size) */
+  int dyn_of = (int)nt_int(nt, id, "dyn_of", -1);   /* (a run-time name's arm: the capture is the call it was made for) */
+  int untraced = p->sites == -1 && (p->imcap || dyn_of < 0 || !bam_capture_introspected(c, dyn_of));
   if (p->passed && p->binop && sp_streq(sym, "[]") && !p->poly_self && p->slice_recv)
     nfwd = BAM_VARIADIC;
-  else if (p->binop && sp_streq(sym, "[]") && !p->poly_self && p->slice_recv && !p->passed && p->sites == -1)
+  else if (p->binop && sp_streq(sym, "[]") && !p->poly_self && p->slice_recv && !p->passed && untraced)
     nfwd = BAM_VARIADIC;
-  if (p->poly_self && !p->binop && !p->passed && p->sites == -1) {
+  if (p->poly_self && !p->binop && !p->passed && untraced) {
     nfwd = BAM_VARIADIC;
     /* (a run-time name's arm splats into each candidate of the name, and no splat binds a `...` list's __fwd slots: such
        a name's arm is sized by the sites, keywords too, or the whole program is refused) */
@@ -13322,7 +13340,7 @@ static int bam_compute_arity(Compiler *c, int id, int reader_id, BamPlan *p) {
       const char *krn = ks->kwrest_idx >= 0 ? ks->pnames[ks->kwrest_idx] : NULL;
       if (kkn > 0 || (krn && strncmp(krn, "__", 2) != 0)) p->sites_kw = 1;
     }
-  } else if (!p->poly_self && !p->binop && !p->passed && p->sites == -1 && p->have_arity && p->sym_arity != 0)
+  } else if (!p->poly_self && !p->binop && !p->passed && untraced && p->have_arity && p->sym_arity != 0)
     nfwd = p->sym_arity > 0 ? p->sym_arity : BAM_VARIADIC;
   if (p->reopen_scope >= 0 && p->reopen_scope < c->nscopes && !p->binop) {
     const Scope *rs = &c->scopes[p->reopen_scope];
@@ -61940,8 +61958,11 @@ static int infer_param_types_opt(Compiler *c) {
    more on the settled types, where a box which may still be another form
    drops the seed. 1 when one did: the program then derives again without
    it. Only a parameter's drop clears local pins (below): a return's or an
-   ivar's leaves them, as narrowing under one is not a case we have seen. */
+   ivar's leaves them, as narrowing under one is not a case we have seen.
+   An instance's ivar pin the class object's own writes do not fit drops
+   first (rbs_ivar_pins_drop_class_side). */
 static int an_settle_seed_boxes(Compiler *c) {
+  if (rbs_ivar_pins_drop_class_side(c)) return 1;
   int held = 0;
   for (int s = 0; s < c->nscopes; s++) {
     held |= c->scopes[s].ret_rbs_box_held;

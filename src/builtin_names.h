@@ -707,6 +707,7 @@ int builtin_class_id_lowest(void);            /* the lowest cls_id a builtin's c
 static inline int is_comparable_module_method(const char *name) { return bn_has(name, BN_COMPARABLE_MODULE_METHOD); } /* < <= == > >= between? clamp: Comparable's own */
 int builtin_comparable_owns(const char *cls, const char *name); /* Comparable's, on a class including it */
 static inline int builtin_comparable_arity(const char *m) { return sp_streq(m, "between?") ? 2 : sp_streq(m, "clamp") ? -1 : 1; }
+int kernel_fn_takes_block(const char *name); /* a function of Kernel's that calls the block it is given */
 int builtin_enumerable_owns(const char *cls, const char *name); /* Enumerable's, on Array or Hash, not the class's own */
 int builtin_enumerable_arity(const char *name, int *out);
 const char *builtin_enumerable_arity_name(int i);

@@ -1136,6 +1136,11 @@ static const struct { const char *m; int a; } sp_enumerable_arity_tbl[] = {
   { NULL, 0 } };
 
 /* Method#arity of one of Enumerable's own methods */
+int kernel_fn_takes_block(const char *name) {
+  static const char *const names[] = { "loop", "catch", "open", "at_exit", "fork", "trap", NULL };
+  for (int i = 0; name && names[i]; i++) if (sp_streq(names[i], name)) return 1;
+  return 0;
+}
 int builtin_enumerable_arity(const char *m, int *out) {
   for (int i = 0; m && sp_enumerable_arity_tbl[i].m; i++)
     if (sp_streq(sp_enumerable_arity_tbl[i].m, m)) { *out = sp_enumerable_arity_tbl[i].a; return 1; }

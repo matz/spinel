@@ -14207,12 +14207,12 @@ static int pr_undef_not_yet(Compiler *c, int id, int cls, const char *name) {
   if (stop) return 0;
   if (o == ELAB_YES && d) return 2;
   if (o != ELAB_NO || (d && (d->kind == LR_UNDEF || d->body))) return 0;
-  /* (no program method there, so a builtin one answers: not where Object, Kernel or BasicObject undefs the name, which
-     the record may not place, `module Kernel; undef_method :then; end`) */
+  /* (no program method there, so a builtin one answers: not where Object, Kernel or BasicObject undefs the name (a
+     remove_method there leaves the builtin method), which the record may not place, `module Kernel; undef_method :then; end`) */
   static const int roots[] = { CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT };
   for (int r = 0; r < 3; r++) {
     int rc = comp_core_class(c, roots[r]);
-    if (rc >= 0 && (cplan_undefined(c, rc, 0, name) || elab_own_has_undef(c, rc, name))) return 0;
+    if (rc >= 0 && (cplan_undefined(c, rc, 0, name) || elab_own_has_undef_only(c, rc, name))) return 0;
   }
   return 1;
 }
@@ -14232,6 +14232,10 @@ PresenceKind cplan_presence(Compiler *c, int id, int cls, unsigned side, const c
     int ny = pr_undef_not_yet(c, id, cls, name);
     if (ny) out->undef = 0;
     if (ny == 2) out->table = 1;
+    /* (no version of the program's is live at the call: the table's entry is a def that runs later, or the one a
+       later undef takes away. The record's none, as below, with the table's answer kept: a builtin method may
+       answer, and a later def does not) */
+    if (ny == 1) return PR_ABSENT;
   }
   if (pr_in_untyped_block(c, id)) return PR_TABLE;
   unsigned qside = (side & CT_OWN) && !(side & (CT_CMETHOD | CT_TOP)) && elab_has_multi_own(c, cls, 0, name) ? (side & ~CT_OWN) : side;

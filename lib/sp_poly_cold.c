@@ -4660,35 +4660,34 @@ sp_bool sp_OpenStruct_responds(sp_OpenStruct *o, const char *m) {
   return 0;
 }
 /* The answer of an OpenStruct to a send of a name none of the program's
-   methods took, into *out: a member's reader, `x=` storing a member, and nil
-   for a name without arguments, as the library's method_missing answers. 0
-   where the send stays a NoMethodError: a name given arguments, and a method
-   an OpenStruct has that the send holds no arm for, which nil would hide. */
+   methods took, into *out: a member's reader, and else as the library's
+   method_missing answers: any name that ends in `=` stores a member, and one
+   without arguments is nil. 0 where the send stays a NoMethodError: another
+   name given arguments, and a method an OpenStruct has that the send holds no
+   arm for, which nil would hide. (A name can hold a zero byte: its counted
+   length, and no method of that name.) */
 sp_bool sp_OpenStruct_send_missing(sp_RbVal v, sp_sym name, int argc, const sp_RbVal *argv, sp_RbVal *out) {
+  static const char *const ops[] = { "==", "===", "!=", "[]=", NULL };
   static const char *const priv[] = {
-    "Array", "Complex", "Float", "Hash", "Integer", "Rational", "String", "__callee__", "__dir__", "__method__",
-    "abort", "at_exit", "autoload", "autoload?", "binding", "block_given?", "caller", "caller_locations", "catch",
-    "eval", "exec", "exit", "exit!", "fail", "fork", "format", "gets", "global_variables", "initialize",
-    "initialize_clone", "initialize_copy", "initialize_dup", "lambda", "load", "local_variables", "loop",
-    "method_missing", "open", "p", "pp", "print", "printf", "proc", "putc", "puts", "raise", "rand", "readline",
-    "readlines", "require", "require_relative", "respond_to_missing?", "select", "set_trace_func", "sleep", "spawn",
-    "sprintf", "srand", "syscall", "system", "test", "throw", "trace_var", "trap", "untrace_var", "warn", NULL };
+    "__callee__", "__dir__", "__method__", "initialize", "initialize_clone", "initialize_copy", "initialize_dup",
+    "method_missing", NULL };
   if (v.tag != SP_TAG_OBJ || v.cls_id != SP_BUILTIN_OPENSTRUCT) return 0;
   sp_OpenStruct *o = (sp_OpenStruct *)v.v.p;
   const char *m = sp_sym_to_s(name);
-  size_t l = strlen(m);
+  size_t l = sp_str_byte_len(m);
+  int whole = strlen(m) == l;
   if (sp_OpenStruct_has(o, name)) {
     if (argc) sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 0)", argc));
     *out = sp_OpenStruct_get(o, name);
     return 1;
   }
-  if (l > 1 && m[l - 1] == '=' && (isalpha((unsigned char)m[0]) || m[0] == '_' || (m[0] & 0x80))) {
+  if (l && m[l - 1] == '=' && !(whole && sp_str_in_list(m, ops))) {
     if (argc != 1) sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 1)", argc));
     *out = argv[0];
-    sp_OpenStruct_set(o, sp_sym_intern(sp_sprintf("%.*s", (int)(l - 1), m)), *out);
+    sp_OpenStruct_set(o, sp_sym_intern_n(m, l - 1), *out);
     return 1;
   }
-  if (argc || sp_OpenStruct_responds(o, m) || sp_str_in_list(m, priv)) return 0;
+  if (argc || (whole && (sp_OpenStruct_responds(o, m) || sp_nomethod_kernel_private(m) || sp_str_in_list(m, priv)))) return 0;
   *out = sp_box_nil();
   return 1;
 }

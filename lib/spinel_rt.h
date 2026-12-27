@@ -12928,7 +12928,7 @@ sp_RbVal (*sp_exc_loc_frame_fn)(void *) = NULL;
 /* Kernel#exit: raises a rescuable SystemExit carrying the status; with no
    handler in scope and no at_exit hook to read it as `$!`, it terminates
    directly (#2761). exit! stays direct. */
-static void sp_raise_exc(volatile sp_Exception *ve);   /* defined below */
+SP_NORETURN void sp_raise_exc(volatile sp_Exception *ve);   /* lib/sp_exc.c */
 SP_NORETURN SP_COLD static void sp_exit_raise(int status) {
   if (sp_exc_top > 0 || sp_at_exit_armed) {
     sp_Exception *e = sp_exc_new("SystemExit", "exit");
@@ -12958,37 +12958,12 @@ SP_NORETURN SP_COLD static void sp_abort_raise(const char *msg) {
   if (msg) { fputs(msg, stderr); fputc('\n', stderr); }
   sp_abort_raise_written(msg);
 }
-/* The TypeError a raise makes when its operands are not an exception: it is
-   not the exception the raise names, so an explicit `cause:` the raise
-   staged is not its cause. Its cause is the exception being handled, as in
-   CRuby. */
-SP_NORETURN SP_COLD static void sp_raise_operand_type(const char *msg) {
-  sp_explicit_cause = NULL; sp_explicit_cause_set = 0;
-  sp_raise_cls("TypeError", msg);
-}
-static SP_O0_INLINE void sp_raise_exc(volatile sp_Exception *ve) {
-  sp_sig_async_ok = 0;   /* see sp_raise_cls */
-  sp_Exception *e = (sp_Exception *)ve;
-  /* `raise nil`, or a raise of an Exception slot that holds nil */
-  if (!e) sp_raise_operand_type("exception class/object expected");
-  /* A frozen exception given a backtrace (set_backtrace) is raised as an
-     unfrozen copy, which takes the cause, as CRuby raises it; one with no
-     backtrace is raised itself and takes none */
-  if ((e->backtrace || e->raise_site) && sp_gc_is_frozen(e)) {
-    sp_Exception *src = e; SP_GC_ROOT(src);
-    sp_Exception *cp = sp_exc_dup(src); SP_GC_ROOT(cp);
-    /* the ivars kept in a table beside the object (instance_variable_set
-       by a computed name) go with the copy, as sp_exc_exception's do */
-    if (sp_exc_bivar_copy_fn) sp_exc_bivar_copy_fn(src, cp);
-    sp_gc_wb((void *)cp);
-    e = cp;
-  }
-  /* Carry the object so a user subclass keeps its ivars across the
-     longjmp; sp_raise_cls moves it into the current frame's slot. */
-  sp_pending_exc_obj = (void *)e;
-  /* a message never given is the class name, as #message answers it */
-  sp_raise_cls(e->cls_name, sp_exc_raise_msg(e));
-}
+/* The TypeError a raise makes when its operands are not an exception
+   (sp_raise_operand_type), and the raise of an exception object
+   (sp_raise_exc). Both are in lib/sp_exc.c: a program that raised an object
+   compiled its own copy. */
+SP_NORETURN SP_COLD void sp_raise_operand_type(const char *msg);
+SP_NORETURN void sp_raise_exc(volatile sp_Exception *ve);
 /* An ensure may be unwinding a different exception from the one
    caught by the surrounding rescue. Raise the active object, including
    the ordinary copy rules for a frozen exception with a backtrace. */
@@ -13166,19 +13141,9 @@ SP_NORETURN SP_COLD static void sp_raise_u_cz(void *cz, const char *msg) {
   SP_CAUSE_STAGE(cz); sp_exc_user_raise = 1; sp_raise_cls("RuntimeError", msg);
 }
 /* A typed raise using a String message keeps its object for Exception#message.
-   The boxed dummy result lets this diverging call feed any expression slot. */
-SP_NORETURN SP_COLD static sp_RbVal sp_raise_cls_handle(const char *cls, sp_String *msg) {
-#if defined(SP_EXC_ABORT) && !defined(SP_EXC_ABORT_REPORT)
-  /* nothing can rescue it: no object to keep, print and trap (sp_raise_cls) */
-  sp_raise_cls(cls, msg ? sp_strbuf_read(msg) : NULL);
-#endif
-  SP_GC_ROOT(msg);
-  sp_Exception *e = sp_exc_new_for_catch(cls, sp_exc_msg_given(sp_strbuf_read(msg)));
-  /* (the program's `raise KeyError, msg` records no key or receiver: #key raises, as in CRuby) */
-  e->has_key = 0; e->has_recv = 0;
-  sp_raise_exc((sp_Exception *)sp_exc_attach_msg(e, msg));
-  SP_UNREACHABLE();
-}
+   The boxed dummy result lets this diverging call feed any expression slot.
+   In lib/sp_poly_cold.c. */
+SP_NORETURN SP_COLD sp_RbVal sp_raise_cls_handle(const char *cls, sp_String *msg);
 /* `C.new(m)` with a boxed m, e the exception built with its text: a String is the message itself, held as its
    handle, as a typed one is (sp_exc_attach_msg), so `e.message.equal?(m)` and a later `m << x` show it; anything
    else keeps the text e was built with */

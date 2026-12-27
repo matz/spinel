@@ -2837,6 +2837,38 @@ SP_NORETURN SP_COLD void sp_raise_cls(const char *cls, const char *msg) {
 #endif
   } }
 
+/* The TypeError a raise makes when its operands are not an exception: it is
+   not the exception the raise names, so an explicit `cause:` the raise
+   staged is not its cause. Its cause is the exception being handled, as in
+   CRuby. */
+SP_NORETURN SP_COLD void sp_raise_operand_type(const char *msg) {
+  sp_explicit_cause = NULL; sp_explicit_cause_set = 0;
+  sp_raise_cls("TypeError", msg);
+}
+SP_NORETURN void sp_raise_exc(volatile sp_Exception *ve) {
+  sp_sig_async_ok = 0;   /* see sp_raise_cls */
+  sp_Exception *e = (sp_Exception *)ve;
+  /* `raise nil`, or a raise of an Exception slot that holds nil */
+  if (!e) sp_raise_operand_type("exception class/object expected");
+  /* A frozen exception given a backtrace (set_backtrace) is raised as an
+     unfrozen copy, which takes the cause, as CRuby raises it; one with no
+     backtrace is raised itself and takes none */
+  if ((e->backtrace || e->raise_site) && sp_gc_is_frozen(e)) {
+    sp_Exception *src = e; SP_GC_ROOT(src);
+    sp_Exception *cp = sp_exc_dup(src); SP_GC_ROOT(cp);
+    /* the ivars kept in a table beside the object (instance_variable_set
+       by a computed name) go with the copy, as sp_exc_exception's do */
+    if (sp_exc_bivar_copy_fn) sp_exc_bivar_copy_fn(src, cp);
+    sp_gc_wb((void *)cp);
+    e = cp;
+  }
+  /* Carry the object so a user subclass keeps its ivars across the
+     longjmp; sp_raise_cls moves it into the current frame's slot. */
+  sp_pending_exc_obj = (void *)e;
+  /* a message never given is the class name, as #message answers it */
+  sp_raise_cls(e->cls_name, sp_exc_raise_msg(e));
+}
+
 /* Raise StopIteration carrying the iteration's return value as #result. Built as
    a carried object so a `rescue StopIteration => e` binding reads e.result; a
    generator supplies the value, a plain past-the-end #next raises with nil. */

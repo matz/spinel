@@ -3882,6 +3882,14 @@ static int emit_const_read_bare(Compiler *c, int id, Buf *b, int slot) {
   return 1;
 }
 
+/* The value of constant lv as an arm of the switch below stores it */
+static void emit_switch_const_value(Compiler *c, const LocalVar *lv, int boxed, int slot, Buf *b) {
+  if (!boxed) { buf_printf(b, "%scst_%s", slot ? "&" : "", lv->name); return; }
+  Buf ref = {0};
+  buf_printf(&ref, "cst_%s", lv->name);
+  emit_boxed_repr(c, repr_rendered(c, lv->type, repr_of_slot(c, lv).handle), ref.p, b);
+  free(ref.p);
+}
 static int emit_const_path_class_switch(Compiler *c, int id, Buf *b, const NodeTable *nt,
                                         int par_idc, Repr par_r, const char *nm, int slot) {
   int *ccls = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 2));
@@ -3959,19 +3967,33 @@ static int emit_const_path_class_switch(Compiler *c, int id, Buf *b, const NodeT
         continue;
       }
       Buf rhs = {0};
+      int chained = 0;
       if (cnest[i] >= 0) {
         buf_printf(&rhs, boxed ? "sp_box_class(((sp_Class){%d}))" : "((sp_Class){%d})", cnest[i]);
         buf_printf(b, " case %d: _t%d = %s; break;", ccls[i], tr, rhs.p);
         free(rhs.p);
         continue;
       }
-      if (boxed) {
-        Buf ref = {0};
-        buf_printf(&ref, "cst_%s", ckey[i]);
-        emit_boxed_repr(c, repr_rendered(c, cty[i], repr_of_slot(c, clv[i]).handle), ref.p, &rhs);
-        free(ref.p);
+      /* (one not written yet goes on to the next holder in the chain) */
+      int chain[32], ncn = !through && const_has_flag(clv[i]) ? const_value_chain(c, ccls[i], nm, chain, 32) : 0;
+      for (int j = 1; j < ncn; j++) {
+        const LocalVar *nx = &c->consts[chain[j]];
+        if (!boxed && (nx->type != ct || repr_of_slot(c, nx).handle != strbuf)) break;
+        if (j == 1) buf_printf(b, " case %d: if (cst_%s__set) _t%d = ", ccls[i], ckey[i], tr), emit_switch_const_value(c, clv[i], boxed, slot, b), buf_puts(b, ";\n");
+        buf_puts(b, " else ");
+        if (const_has_flag(nx)) buf_printf(b, "if (cst_%s__set) ", nx->name);
+        buf_printf(b, "_t%d = ", tr);
+        emit_switch_const_value(c, nx, boxed, slot, b);
+        buf_puts(b, ";\n");
+        chained = !const_has_flag(nx) ? 2 : 1;
       }
-      else buf_printf(&rhs, "%scst_%s", slot ? "&" : "", ckey[i]);
+      if (chained == 2) { buf_puts(b, " break;"); continue; }
+      if (chained) {
+        buf_printf(b, " else sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant %%s::%s\", %s(_t%d))); break;",
+                   nm, comp_class_display_fn(c), tk);
+        continue;
+      }
+      emit_switch_const_value(c, clv[i], boxed, slot, &rhs);
       if (const_has_flag(clv[i]) && topc && i >= nc - (obj_k >= 0 ? 2 : 1))
         buf_printf(b, " case %d: if (!cst_%s__set) sp_raise_cls(\"NameError\", \"uninitialized constant %s\");"
                       " _t%d = %s; break;", ccls[i], ckey[i], nm, tr, rhs.p);
@@ -4435,6 +4457,17 @@ static void emit_defined_seg_test(Compiler *c, int seg, Buf *b) {
   buf_puts(b, ")");
 }
 
+/* Is NM there for class k, whose first holder is constant ci: that one's
+   write, or any behind it in the chain, has run */
+static void emit_const_chain_present(Compiler *c, int k, const char *nm, int ci, Buf *b) {
+  int chain[32], n = const_value_chain(c, k, nm, chain, 32);
+  buf_printf(b, "cst_%s__set", c->consts[ci].name);
+  for (int j = 0; j < n; j++) {
+    if (chain[j] == ci) continue;
+    if (const_has_flag(&c->consts[chain[j]])) buf_printf(b, " || cst_%s__set", c->consts[chain[j]].name);
+    else buf_puts(b, " || 1");
+  }
+}
 /* A defined?(...) expression (emit_expr_node's arms, in their order) */
 static int emit_defined_value(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k);
 /* Whether the program makes NM private anywhere (`private_constant :NM`):
@@ -4539,7 +4572,9 @@ static int defined_value_path(Compiler *c, int v, Buf *b) {
     if (k == obj_k) continue;
     int ci2 = const_path_value_const(c, k, nm, cands, ncands), vc = -1;
     if (ci2 >= 0 && const_has_flag(&c->consts[ci2])) {
-      buf_printf(b, " case %d: if (cst_%s__set) _t%d_r = ", k, c->consts[ci2].name, tk);
+      buf_printf(b, " case %d: if (", k);
+      emit_const_chain_present(c, k, nm, ci2, b);
+      buf_printf(b, ") _t%d_r = ", tk);
       emit_defined_label(b, "constant"); buf_puts(b, "; break;");
     }
     else if (ci2 >= 0 && DVP_PTR(ci2) && !an_const_read_finds(c, v, c->consts[ci2].name)) {
@@ -4871,8 +4906,19 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
       }
       if (nf > 0) {
         buf_puts(b, "(");
-        for (int k = 0; k < ne; k++)
-          if (flagged[k]) buf_printf(b, "cst_%s__set && ", early[k]);
+        int pk = nt_ref(nt, v, "parent") >= 0 ? const_node_class_index(c, nt_ref(nt, v, "parent")) : -1;
+        for (int k = 0; k < ne; k++) {
+          if (!flagged[k]) continue;
+          /* (the last name's: any holder of it in the parent's chain) */
+          int ch1[1];
+          if (pk >= 0 && pk != comp_core_class(c, CORE_OBJECT) && const_value_chain(c, pk, nt_str(nt, v, "name"), ch1, 1) == 1 &&
+              sp_streq(c->consts[ch1[0]].name, early[k])) {
+            buf_puts(b, "(");
+            emit_const_chain_present(c, pk, nt_str(nt, v, "name"), ch1[0], b);
+            buf_puts(b, ") && ");
+          }
+          else buf_printf(b, "cst_%s__set && ", early[k]);
+        }
         buf_puts(b, "1 ? "); emit_defined_label(b, "constant"); buf_puts(b, " : NULL)");
         return 1;
       }

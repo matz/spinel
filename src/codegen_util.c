@@ -4778,7 +4778,7 @@ static const LocalVar *const_resolved_value_slot(Compiler *c, int id, int owner,
 typedef struct { const LocalVar *lv; int site, mod, compatible; } ConstFallback;
 static ConstFallback *const_fallbacks(Compiler *c, int id, const LocalVar *lv, int *count) {
   *count = 0;
-  if (!lv || id < 0 || nt_kind(c->nt, id) != NK_ConstantReadNode ||
+  if (!lv || id < 0 || !nt_is_const_ref_kind(nt_kind(c->nt, id)) ||
       (!const_has_flag(lv) && !nt_int(c->nt, id, "cmx_mod", 0))) return NULL;
   int n;
   ElabConstFallback *owners = elab_const_fallbacks(c, id, lv->name, &n);

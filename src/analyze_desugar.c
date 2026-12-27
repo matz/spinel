@@ -26802,6 +26802,9 @@ static int hoist_block_arg_temp(Compiler *c, int id, int blk, const char *prefix
   return 1;
 }
 
+static int fwd_cmp_raise(NodeTable *nt, const char *k, const char *pre, const char *tn, const char *mid, const char *un, const char *post);
+static int fwd_if(NodeTable *nt, int pred, int yes, int no);
+static int fwd_new_call(NodeTable *nt, int recv, const char *name, int arg);
 /* Convert an explicit & operand at its evaluation point, even when
    the target never invokes the block. */
 static int block_conversion_call(NodeTable *nt, int expr) {
@@ -26813,6 +26816,22 @@ static int block_conversion_call(NodeTable *nt, int expr) {
   return call;
 }
 
+/* `raise TypeError, "can't convert Class to Proc (Class#to_proc gives Integer)"` for the conversion id of a class or
+   a module recv, which runs its to_proc first */
+static int class_to_proc_no_proc(NodeTable *nt, int id, int recv) {
+  int got = nt_clone_subtree(nt, id);
+  if (got < 0) return -1;
+  nt_node_set_int(nt, got, "implied_conv", 0);
+  const char *const text[] = { "can't convert ", " to Proc (", "#to_proc gives ", ")" };
+  int msg = ast_str(nt, text[0]);
+  for (int k = 0; k < 3; k++) {
+    int of = k == 2 ? got : nt_clone_subtree(nt, recv);
+    msg = fwd_new_call(nt, msg, "+", fwd_new_call(nt, fwd_new_call(nt, of, "class", -1), "to_s", -1));
+    msg = fwd_new_call(nt, msg, "+", ast_str(nt, text[k + 1]));
+  }
+  int ea[2] = { ast_const_read(nt, "TypeError"), msg };
+  return ast_call_args(nt, -1, "raise", ea, 2);
+}
 /* A `&obj` conversion whose #to_proc turns out to give no Proc: it becomes the run-time conversion, which raises
    CRuby's TypeError naming the object's class. Its type is known only rounds after the conversion was hoisted. */
 static int to_proc_gives_no_proc(Compiler *c) {
@@ -26824,15 +26843,16 @@ static int to_proc_gives_no_proc(Compiler *c) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode || !nt_int(nt, id, "implied_conv", 0) || !nt_name_is(nt, id, SYM_TO_PROC)) continue;
     int recv = nt_ref(nt, id, "receiver"), par = nt_parents(nt)[id];
-    if (recv < 0 || par < 0 || !ty_is_object(infer_type(c, recv))) continue;
+    TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
+    if (par < 0 || (!ty_is_object(rt) && rt != TY_CLASS)) continue;
     TyKind t = infer_type(c, id);
     if (t == TY_PROC || t == TY_POLY || t == TY_UNKNOWN || t == TY_VOID) continue;
     int base = nt->count;
-    int conv = block_conversion_call(nt, recv);
+    int conv = rt == TY_CLASS ? class_to_proc_no_proc(nt, id, recv) : block_conversion_call(nt, recv);
     if (conv < 0) continue;
     nt_replace_child(nt, par, id, conv);
     comp_stamp_nodes_from(c, base, id);
-    c->uses_blk_conv = 1;
+    if (rt != TY_CLASS) c->uses_blk_conv = 1;
     changed = 1;
   }
   free(calls);
@@ -26855,6 +26875,7 @@ int desugar_to_proc_block_arg(Compiler *c) {
     NodeKind exk = nt_kind(nt, ex);
     if (!exty || exk == NK_SymbolNode) continue;  /* &:sym lowers separately */
     TyKind ct = infer_type(c, ex);
+    int own = 0;   /* a class's own to_proc converts */
     /* A value of more than one type that may be a program object defining
        #to_proc: converted once, at run time, as CRuby converts `&x`
        (__blk_conv: a Proc, a Method, a Symbol or nil as it is, an object
@@ -26893,7 +26914,15 @@ int desugar_to_proc_block_arg(Compiler *c) {
       if (ty_is_unknown_or_void(ct) || ct == TY_POLY || ct == TY_PROC || ct == TY_SYMBOL || ct == TY_NIL ||
           ct == TY_METHOD || ct == TY_CURRY || ty_is_hash(ct)) continue;
       int objk = comp_core_class(c, CORE_OBJECT);
-      if (comp_builtin_kind_reopen_mi(c, id, ct, "to_proc") < 0 &&
+      /* (a class or a module, through its own `def self.to_proc`: by its name, or any that a local may hold, whose
+         respond_to? is asked first, below) */
+      if (ct == TY_CLASS && (nt_kind_is_constant(exk) || exk == NK_LocalVariableReadNode)) {
+        int kc = nt_kind_is_constant(exk) ? const_node_class_index(c, ex) : -1;
+        for (int k = kc >= 0 ? kc : 0; !own && k < (kc >= 0 ? kc + 1 : c->nclasses); k++)
+          own = call_target(c, -1, k, "to_proc", CT_CMETHOD, NULL) >= 0;
+      }
+      if (!own &&
+          comp_builtin_kind_reopen_mi(c, id, ct, "to_proc") < 0 &&
           !(objk >= 0 && cplan_implied_target(c, blk, ex, objk, "to_proc", 0, NULL) >= 0)) continue;
     }
     int st = -1, idx = -1;
@@ -26910,7 +26939,15 @@ int desugar_to_proc_block_arg(Compiler *c) {
     nt_set_ignore_visibility(nt, tpcall, 1);   /* (CRuby's conversion calls a private to_proc: a top-level def's) */
     nt_node_set_ref(nt, tpcall, "arguments", -1);
     nt_node_set_ref(nt, tpcall, "block", -1);
-    if (hoist_block_arg_temp(c, id, blk, "__tproc", tpcall, base, TY_PROC, 1)) changed = 1;
+    int val = tpcall;
+    if (own && exk == NK_LocalVariableReadNode) {
+      const char *vn = nt_str(nt, ex, "name");
+      int no = fwd_cmp_raise(nt, "TypeError", "no implicit conversion of ", vn, " into Proc", NULL, NULL);
+      int ask[2] = { ast_sym(nt, "to_proc"), nt_new_node(nt, "TrueNode") };   /* (a private one converts too) */
+      val = fwd_if(nt, ast_call_args(nt, ast_lvar_read(nt, vn), "respond_to?", ask, 2),
+                   ast_stmts(nt, &tpcall, 1), ast_stmts(nt, &no, 1));
+    }
+    if (hoist_block_arg_temp(c, id, blk, "__tproc", val, base, TY_PROC, 1)) changed = 1;
   }
   free(calls);
   return changed;

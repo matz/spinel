@@ -2851,7 +2851,8 @@ typedef void (*PolyProbeFn)(Compiler *c, int id, void *ctx, Buf *nb);
 static int poly_arm_probe(Compiler *c, int id, PolyProbeFn fn, void *ctx, Buf *nb, char **arm_pre);
 /* the answer type, asked under the face; no emission when it does not fit
    the slot, or is an Integer / Float that can be nil */
-typedef struct { TyKind ret; Repr result; } ClsValueProbe;
+/* (reader_boxed: a class name reader's raise read the call boxed under that face, and answers a boxed nil) */
+typedef struct { TyKind ret; Repr result; int reader_boxed; } ClsValueProbe;
 static void cls_value_probe_fn(Compiler *c, int id, void *ctx, Buf *nb) {
   ClsValueProbe *pr = ctx;
   TyKind got = cplan_class_arm_result(c, id);
@@ -2864,6 +2865,7 @@ static void cls_value_probe_fn(Compiler *c, int id, void *ctx, Buf *nb) {
      poly) read the slot's boxed form and boxed it a second time (as
      bi_default_probe's answer type) */
   int vw = view_push(c, id, got);
+  pr->reader_boxed = cls_reader_is_boxed(c, id);
   /* Keep the producer's representation while the receiver and result
      views still select this arm. The outer slot can be boxed. */
   pr->result = repr_rendered(c, got, got == TY_STRING &&
@@ -2962,7 +2964,8 @@ static int emit_poly_cls_value_builtin(Compiler *c, int id, const char *name, in
   int boxed = t && (strncmp(t, "sp_box_nullable_str_new(", 24) == 0 || strncmp(t, "sp_box_str_new(", 15) == 0);
   if (boxed) pr.result = repr_rendered(c, TY_POLY, 0);
   else if (pr.result.as_ty == TY_POLY && (is_class_name_name(name) || is_to_s_name(name) || is_inspect_name(name)) &&
-           !cls_reader_is_boxed(c, id) && (argc == 0 || class_name_reader_argc_raises(c, id, name, argc, argv)))
+           !cls_reader_is_boxed(c, id) &&
+           (argc == 0 || (!pr.reader_boxed && class_name_reader_argc_raises(c, id, name, argc, argv))))
     pr.result = repr_rendered(c, TY_STRING, 0);
   TyKind got = pr.result.as_ty;
   /* an answer that can itself raise NoMethodError is the Class emitter's

@@ -772,6 +772,16 @@ static sp_RbVal fx_ivar_get(sp_RbVal self, sp_sym name);          /* the objects
 static const char *fx_name_arg(sp_RbVal v);
 static const char *fx_gem_roots_read(void);   /* load.c */
 
+/* Whether name is a module that spinel's codegen answers by name (process.c,
+   marshal.c), or Errno, whose classes (Errno::ENOENT) the runtime names: the
+   table of the builtin classes has none of them. */
+static int fx_builtin_named_module(const char *name) {
+  static const char *const names[] = { "Process", "GC", "Errno", "Marshal", "FileTest", "Fcntl", "File::Constants" };
+  for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
+    if (!strcmp(name, names[i])) return 1;
+  return 0;
+}
+
 /* The FxClass of a builtin class name, made on first use, or NULL. */
 static FxClass *fx_builtin(const char *name) {
   /* the top-level names of the thread classes */
@@ -819,12 +829,8 @@ static FxClass *fx_builtin(const char *name) {
     if (errnum >= 0) fx_const_set(c, sp_sym_intern("Errno"), sp_box_int(errnum));
     return c;
   }
-  /* a module that spinel's codegen answers by name (process.c, marshal.c),
-     and Errno, whose classes (Errno::ENOENT) the runtime names: an id of
-     its own below the table too */
-  if (!id && (!strcmp(name, "Process") || !strcmp(name, "GC") || !strcmp(name, "Errno") || !strcmp(name, "Marshal") ||
-              !strcmp(name, "FileTest") ||
-              !strcmp(name, "Fcntl") || !strcmp(name, "File::Constants"))) {
+  /* an id of its own below the table too */
+  if (!id && fx_builtin_named_module(name)) {
     FxClass *c = fx_class_alloc(FX_EXC_CLS_BASE - L.nbuiltins, fx_name_dup(name), 1, NULL, NULL);
     fx_push_class(&L.builtins, &L.nbuiltins, &L.builtins_cap, c);
     if (name[0] == 'P') fx_process_consts(c);

@@ -411,3 +411,18 @@ FxKernel::STARTED = Thread.new { :started }.value
 module Ruby
   def self.kernel_probe(n) = "kernel #{n}"
 end
+
+# builtin modules that compiled code opens again (test/host/builtin_module_reopen.rb):
+# a call of Process.pid does it to Process, with spinel's own Ruby for it
+module FxKernel
+  def self.pids = [Process.pid, Process.ppid]
+end
+
+module GC
+  def self.kernel_mark = :gc
+end
+
+module FileTest
+  def self.kernel_mark = :file_test
+  def self.kernel_sum(a, b = 10) = a + b
+end

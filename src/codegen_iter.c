@@ -8145,7 +8145,11 @@ static int iter_hash_arms(Compiler *c, Buf *b, int indent, int block, const char
         else emit_held_boxed_text(c, typed_elem_held(rt), vx, &bx);
         buf_printf(b, "sp_PolyArray_push(_t%d, %s); ", tpp, bx.p ? bx.p : ""); free(bx.p);
       }
-      buf_printf(b, "sp_box_poly_array(_t%d); })", tpp);
+      /* (a parameter every other write gives an Array too, as the `yield [a, b]` after a `super` inlined here, has an
+         Array's slot) */
+      const char *raw1 = block_param_name(c, block, 0);
+      LocalVar *pv1 = raw1 ? scope_local(comp_scope_of(c, block), raw1) : NULL;
+      buf_printf(b, pv1 && pv1->type == TY_POLY_ARRAY ? "_t%d; })" : "sp_box_poly_array(_t%d); })", tpp);
       buf_puts(b, ";\n");
     }
     else if (p0) {

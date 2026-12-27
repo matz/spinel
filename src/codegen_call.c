@@ -23285,7 +23285,10 @@ static int emit_unrouted_gap(Compiler *c, int id, Buf *b) {
                at == TY_SYMBOL || ty_is_array(at) || ty_is_hash(at) || ty_is_range(at) || at == TY_RATIONAL ||
                at == TY_COMPLEX || at == TY_PROC || at == TY_REGEX || at == TY_TIME || ty_is_object(at));
   }
-  if (cls_req) gap = 0;
+  /* `proc` or `lambda` given no block: CRuby's ArgumentError, the same way */
+  int no_blk = gap && (sp_streq(own, "Kernel#proc") || sp_streq(own, "Kernel#lambda")) && nt_ref(nt, id, "block") < 0 &&
+               nt_ref(nt, id, "arguments") < 0;
+  if (cls_req || no_blk) gap = 0;
   if (gap) {
     if (g_plan_check) cplan_served("unrouted");
     if (!unrouted_in_struct_base_copy(c, id)) warn_unrouted_call(c, id, own);
@@ -23309,7 +23312,7 @@ static int emit_unrouted_gap(Compiler *c, int id, Buf *b) {
   int boxed = !(is_scalar_ret(ret) && ret != TY_UNKNOWN) || repr_of(c, id).kind == RK_BOXED;
   int tv = nullable ? ++g_tmp : 0;
   buf_puts(b, boxed ? "sp_raise_unrouted(" : "(sp_raise_unrouted(");
-  buf_printf(b, "\"%s\", ({ ", cls_req ? "TypeError" : gap ? "NotImplementedError" : "NameError");
+  buf_printf(b, "\"%s\", ({ ", cls_req ? "TypeError" : no_blk ? "ArgumentError" : gap ? "NotImplementedError" : "NameError");
   /* the operands run in order, ahead of the raise (those that run nothing
      and raise nothing are left out) */
   if (nullable) {
@@ -23332,6 +23335,7 @@ static int emit_unrouted_gap(Compiler *c, int id, Buf *b) {
     buf_printf(b, "_t%d.nil ? (sp_raise_cls(\"NoMethodError\", \"%s nil\"), \"\") : ", tv, hd);
   }
   if (cls_req) buf_puts(b, "\"class or module required\"; })");
+  else if (no_blk) buf_puts(b, "\"tried to create Proc object without a block\"; })");
   else if (gap) buf_printf(b, "\"spinel: %s is not supported\"; })", own);
   else { buf_puts(b, "\""); emit_c_escaped(b, own); buf_puts(b, "\"; })"); }
   buf_puts(b, ")");

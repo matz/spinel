@@ -3275,9 +3275,13 @@ gate-test: gate-pch
 # starts by removing TEST_RESULT_DIR, and when both used it that `rm -rf`
 # failed on the files this leg was writing (stopping the corpus leg before
 # its first test), or removed this leg's results before it read them.
+# The leg removes that directory first, as gate-test does its own: a result
+# rule has $(SPINEL) as an order-only prerequisite, so a result left from an
+# earlier gate would stand for a new compiler without running.
 .PHONY: gate-pkg-ondemand
 GATE_PKG_ONDEMAND_DIR = build/test-results-pkg-ondemand
 gate-pkg-ondemand: gate-pch
+	@rm -rf $(GATE_PKG_ONDEMAND_DIR)
 	+@$(MAKE) --no-print-directory pkg-ondemand-test OPT=$(GATE_TEST_OPT) TEST_RESULT_DIR=$(GATE_PKG_ONDEMAND_DIR)
 
 gate-test:

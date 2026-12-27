@@ -1,0 +1,35 @@
+[:own, 1, 2]
+[:own, 1, 2]
+[:own, 1, 2]
+[:own, :x, :y]
+{x: 1, y: 2, own: 1}
+12
+own #<struct S x=1, y=2>
+[1, 2]
+[1, 2]
+[1, 2]
+[:x, :y]
+{x: 1, y: 2}
+2
+#<struct S x=1, y=2>
+"own 1"
+2
+6
+false
+true
+offset 7 too large for struct(size:2)
+{x: 1, own: 1}
+{x: 1}
+own #<data D x=1>
+true
+[:t, :own, 4]
+[4]
+[:own, 1]
+[:t, :own, 2]
+[9]
+[1]
+[2]
+[:own, :first]
+[:first]
+[:mod, 1]
+[1]

@@ -142,7 +142,7 @@ typedef enum {
   BSUP_IS_A,          /* Object#is_a? / #kind_of? */
   BSUP_INSTANCE_OF,   /* Object#instance_of? */
   BSUP_DATA_WITH,     /* Data#with */
-  BSUP_STRUCT_CONV,   /* Struct's and Data's to_h, members, deconstruct; Struct's to_a and values: from the members */
+  BSUP_STRUCT_CONV,   /* Struct's and Data's to_h, members, deconstruct; Struct's to_a, values, size and length: from the members */
   BSUP_STRUCT_AREF,   /* Struct#[]: the member the key resolves to */
   BSUP_STRUCT_ASET,   /* Struct#[]=: the member the key resolves to takes the value */
   BSUP_STRUCT_EQ,     /* Struct#== and Data#==: an object of the same class whose members are == */

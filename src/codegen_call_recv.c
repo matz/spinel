@@ -298,10 +298,11 @@ void emit_member_box(Compiler *c, ClassInfo *sc, int i, const char *fld, Buf *b)
 }
 
 /* A Struct's or Data's conversion of its members on recv (C text of the class's pointer type): to_h's
-   Symbol-keyed Hash, to_a's / values' / deconstruct's Array of the values, members' Array of the names. A call of
+   Symbol-keyed Hash, to_a's / values' / deconstruct's Array of the values, members' Array of the names, size's count (of a super). A call of
    members on a receiver and a super from the program's own method of one of the names (CallPlan.bsuper
    BSUP_STRUCT_CONV) emit it. */
 void emit_struct_conv(Compiler *c, ClassInfo *sc, const char *name, const char *recv, Buf *b) {
+  if (is_len_alias(name)) { buf_printf(b, "%dLL", sc->nmembers); return; }
   int t = ++g_tmp, r = ++g_tmp;
   if (sp_streq(name, "members")) {
     buf_puts(b, "({ "); emit_root_new(b, "sp_PolyArray", r, "");

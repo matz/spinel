@@ -1,0 +1,11 @@
+[:own, :x]
+[:x]
+[:own, :x, :y]
+[:x, :y]
+[true]
+true
+[:x, :y]
+[:q, :x, :y]
+[:own, :q, :x, :y]
+[:own, :x, :y]
+[:x, :y]

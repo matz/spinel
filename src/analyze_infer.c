@@ -6794,6 +6794,20 @@ static int infer_poly_user_cands(Compiler *c, int id, const NodeTable *nt, const
   return 0;
 }
 
+/* May a boxed call of `name` reach the each_pair a Struct is given, whose declared answer, the Struct, is its
+   block form's: with no block it answers an Enumerator (PA_SYNTH_ENUM), which only a boxed result holds. */
+static int poly_reaches_struct_pairs(Compiler *c, int id, const char *name) {
+  if (!sp_streq(name, "each_pair")) return 0;
+  int n = 0;
+  const PolyCand *pcs = comp_poly_candidates_at(c, id, name, &n);
+  for (int i = 0; i < n; i++) {
+    const ClassInfo *k = &c->classes[pcs[i].cls];
+    int mi = k->is_struct && !k->is_data ? cplan_cand_target(c, id, name, &pcs[i], 0) : -1;
+    if (mi >= 0 && scope_is_struct_synth(c, mi)) return 1;
+  }
+  return 0;
+}
+
 /* Widen a settled user/native candidate union `r` against class methods,
    writers, callables, containers, and disagreeing builtin answers. */
 static TyKind infer_poly_user_widen(Compiler *c, int id, const NodeTable *nt, const char *name,
@@ -6826,6 +6840,7 @@ static TyKind infer_poly_user_widen(Compiler *c, int id, const NodeTable *nt, co
       return an_poly_concrete(c, id, name, TY_POLY);
     if (argc == 0 && nt_ref(nt, id, "block") < 0 && is_indexed_each(name))
       return an_poly_concrete(c, id, name, an_user_ret_disagrees(c, id, name, TY_ENUMERATOR) ? TY_POLY : TY_ENUMERATOR);
+    if (argc == 0 && nt_ref(nt, id, "block") < 0 && poly_reaches_struct_pairs(c, id, name)) return TY_POLY;
     if (sp_streq(name, "merge") && nt_ref(nt, id, "block") < 0 && argc >= 1)
       return an_poly_concrete(c, id, name, TY_POLY);
     if (argc == 0 && poly_numeric_read_p(name) && nt_ref(nt, id, "block") < 0)

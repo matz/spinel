@@ -42875,23 +42875,340 @@ int an_matchdata_opt_int(Compiler *c, int call, TyKind rt, const char *name, int
 int nullable_int_value(Compiler *c, int v) {
   return nullable_int_value_for(c, v, -1);
 }
+static int niv_ivar_read(Compiler *c, const NodeTable *nt, int v) {
+  Scope *s = comp_scope_of(c, v);
+  int cid = s ? s->class_id : -1;
+  /* inside an instance_eval / exec splice the ivar is the receiver's;
+     a receiver of no class of the program's has none: nil */
+  if (ie_nonobj_node(c, v)) return 1;
+  if (ie_class_of(c, v) >= 0) cid = ie_class_of(c, v);
+  const char *ivname = nt_str(nt, v, "name");
+  /* a class or module body's own ivar, nil until its first write */
+  int bcid = -1;
+  if (cid < 0 && s && !s->is_cmethod && holder_ivar_side(c, v, &bcid) == IVS_CLASS &&
+      bcid >= 0 && bcid != c->toplevel_class) {
+    int biv = comp_ivar_index(&c->classes[bcid], ivname);
+    return biv >= 0 && (ty_is_int_or_float(c->classes[bcid].ivar_types[biv]) ||
+                        c->classes[bcid].ivar_types[biv] == TY_POLY) &&
+           !nn_ivar_read_nonnil(c, v);
+  }
+  if (cid < 0) cid = c->toplevel_class;
+  if (cid < 0 || cid >= c->nclasses) return 0;
+  ClassInfo *ci = &c->classes[cid];
+  int iv = comp_ivar_index(ci, ivname);
+  /* a splice's receiver class that never writes the ivar reads it nil */
+  if (iv < 0 && ie_class_of(c, v) >= 0) {
+    int has = 0;
+    for (int k = cid, hop = 0; k >= 0 && !has && hop < 64; k = c->classes[k].parent, hop++)
+      has = comp_ivar_index(&c->classes[k], ivname) >= 0;
+    if (!has) return 1;
+  }
+  /* a class method's read is the class object's own ivar, nil until its first write */
+  if (iv >= 0 && s && s->is_cmethod && ie_class_of(c, v) < 0 && cid != c->toplevel_class &&
+      comp_ivar_on(ci, iv, IVS_CLASS) && comp_ivar_on(ci, iv, IVS_INST) &&
+      ty_is_int_or_float(ci->ivar_types[iv]) && !nn_ivar_read_nonnil(c, v))
+    return 1;
+  /* the main object's ivar, read at the top level: nil until a load-phase write */
+  if (iv >= 0 && cid == c->toplevel_class && s && prog_is_top_scope(c, s) && ie_class_of(c, v) < 0 &&
+      ty_is_int_or_float(ci->ivar_types[iv]) && !nn_ivar_read_nonnil(c, v)) {
+    LoadPoint p = elab_point_of(c, v);
+    if (p.region < 0 || elab_written_before(c, ELAB_MAIN_IVAR, ivname, p) != ELAB_YES) return 1;
+  }
+  return iv >= 0 && (ci->ivar_nullable_int[iv] || ci->ivar_types[iv] == TY_POLY) &&
+         !nn_ivar_read_nonnil(c, v);
+}
+
+static int niv_const_writes_nullable(Compiler *c, const NodeTable *nt, int head, int only_write) {
+  int nw = 0;
+  for (int w = head; w >= 0; w = const_writes_next(c, w))
+    if (!only_write || nt_kind(nt, w) == NK_ConstantWriteNode) nw++;
+  if (nw == 0) return 0;
+  int wb[16], *ws = nw <= 16 ? wb : sp_xmalloc(sizeof(int) * (size_t)nw);
+  int at = nw;
+  for (int w = head; w >= 0; w = const_writes_next(c, w))
+    if (!only_write || nt_kind(nt, w) == NK_ConstantWriteNode) ws[--at] = w;
+  int r = 0;
+  for (int i = 0; i < nw && !r; i++) r = nullable_int_value(c, nt_ref(nt, ws[i], "value"));
+  if (ws != wb) free(ws);
+  return r;
+}
+
+static int niv_const_read(Compiler *c, const NodeTable *nt, int v) {
+  const char *cn = const_key_at(c, v);
+  LocalVar *k = cn ? comp_const(c, cn) : NULL;
+  if (!k) return 0;
+  if (k->type == TY_NIL && const_path_reaches_leaf_const(c, v)) return 1;
+  if (k->type != TY_INT && k->type != TY_FLOAT && k->type != TY_POLY) return 0;
+  /* (`MAX = Other::MAX` reads the constant it writes: cap recursion depth) */
+  static int deep;
+  if (deep > 8) return 0;
+  deep++;
+  int r = niv_const_writes_nullable(c, nt, const_writes_head(c, cn), 1);
+  if (!r) r = niv_const_writes_nullable(c, nt, const_path_writes_head(c, cn), 0);
+  deep--;
+  return r;
+}
+
+static int niv_super_call(Compiler *c, const NodeTable *nt, int v) {
+  Scope *ss = comp_scope_of(c, v);
+  int tmi = ss ? cplan_super_target(c, v, ss, NULL) : -1;
+  if (tmi >= 0 && c->scopes[tmi].ret_nullable_int) return 1;
+  int blk = nt_ref(nt, v, "block"), bb = -1;
+  if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) bb = nt_ref(nt, blk, "body");
+  else if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode) {
+    int e = nt_ref(nt, blk, "expression");
+    if (e >= 0 && nt_kind(nt, e) == NK_LambdaNode) bb = nt_ref(nt, e, "body");
+    else if (e >= 0 && nt_kind(nt, e) == NK_CallNode && nt_ref(nt, e, "receiver") < 0 &&
+             nt_name_is2(nt, e, SYM_PROC_M, SYM_LAMBDA)) {
+      int pb = nt_ref(nt, e, "block");
+      if (pb >= 0 && nt_kind(nt, pb) == NK_BlockNode) bb = nt_ref(nt, pb, "body");
+    }
+  }
+  if (bb >= 0 && tmi >= 0 && c->scopes[tmi].yields) {
+    int n = 1;
+    const int *st = nt_kind(nt, bb) == NK_StatementsNode ? nt_arr(nt, bb, "body", &n) : &bb;
+    if (n <= 0) return 1;
+    if (nullable_int_value(c, st[n - 1])) return 1;
+  }
+  return 0;
+}
+
+static int niv_cmp_call(Compiler *c, const NodeTable *nt, int v) {
+  int cr = nt_ref(nt, v, "receiver"), can = 0;
+  const int *cav = nt_call_args(nt, v, &can);
+  if (cr >= 0 && cav && can == 1) {
+    TyKind lt = nn_node_type(c, cr), at = nn_node_type(c, cav[0]);
+    int num_l = lt == TY_INT || lt == TY_FLOAT || lt == TY_BIGINT || lt == TY_RATIONAL || nn_promote_integer(c, cr);
+    int num_r = at == TY_INT || at == TY_FLOAT || at == TY_BIGINT || at == TY_RATIONAL || nn_promote_integer(c, cav[0]);
+    int flo = lt == TY_FLOAT || at == TY_FLOAT;
+    int str_lit = nn_str_literal(nt, cr) && nn_str_literal(nt, cav[0]);
+    if (num_l && num_r && (nullable_int_value(c, cr) || nullable_int_value(c, cav[0]))) return 1;
+    if ((lt == TY_BIGINT && at == TY_RATIONAL && nt_kind(nt, cr) != NK_IntegerNode) ||
+        (at == TY_BIGINT && lt == TY_RATIONAL && nt_kind(nt, cav[0]) != NK_IntegerNode)) return 1;
+    if (num_l && num_r && ((lt == TY_BIGINT && nn_bigint_can_be_nil(nt, cr)) ||
+                           (at == TY_BIGINT && nn_bigint_can_be_nil(nt, cav[0])))) return 1;
+    if ((num_l && num_r && !flo) || (lt == TY_STRING && at == TY_STRING && str_lit) ||
+        (lt == TY_SYMBOL && at == TY_SYMBOL) || (lt == TY_TIME && at == TY_TIME)) return 0;
+  }
+  return 1;
+}
+
+static int niv_attr_reader_nullable(Compiler *c, int v, int cid, const char *cn, int *matched_attr) {
+  MethodLookup rml = { .def_class = -1 };
+  if (cid < 0 || !call_attr_target(c, v, cid, cn, 0, &rml)) {
+    if (matched_attr) *matched_attr = 0;
+    return 0;
+  }
+  if (matched_attr) *matched_attr = 1;
+  int k = rml.def_class >= 0 ? rml.def_class : cid;
+  SP_NAME(ivbn);
+  const char *ivb = sp_namef(&ivbn, "@%s", comp_resolve_alias(c, cid, cn));
+  int iv = comp_ivar_index(&c->classes[k], ivb);
+  TyKind ivt = iv >= 0 ? c->classes[k].ivar_types[iv] : TY_UNKNOWN;
+  if (ty_is_int_or_float(ivt) && (c->classes[k].ivar_nullable_int[iv] || allocated_without(c, k, ivb))) return 1;
+  /* Struct/Data members are populated by their constructor, not `def initialize`. */
+  if (ivt == TY_FLOAT && !((c->classes[k].is_struct || c->classes[k].is_data) && iv < c->classes[k].nmembers) &&
+      !ivar_assigned_in_initialize(c, k, ivb)) return 1;
+  return 0;
+}
+
+static int niv_call_block_nullable(Compiler *c, const NodeTable *nt, int v,
+                                   const char *cn, int rcv) {
+  /* Array#fetch / Hash#fetch answers its default arg or block value on miss (#12223) */
+  if (rcv >= 0 && cn && sp_streq(cn, "fetch") &&
+      (ty_is_array(nn_node_type(c, rcv)) || ty_is_hash(nn_node_type(c, rcv)))) {
+    int fn; const int *fav = nt_call_args(nt, v, &fn);
+    if (fn == 2 && nullable_int_value(c, fav[1])) return 1;
+    int ft = call_block_tail(c, v);
+    if (fn == 1 && ft >= 0 && nullable_int_value(c, ft)) return 1;
+  }
+  /* reduce/inject, Mutex#synchronize, and File.open answer their block's value */
+  if (cn && is_reduce_alias(cn)) {
+    int ft = call_block_tail(c, v);
+    if (ft >= 0 && nullable_int_value(c, ft)) return 1;
+  }
+  if (cn && sp_streq(cn, "synchronize") && rcv >= 0 && nt_ref(nt, v, "arguments") < 0 &&
+      (nn_node_type(c, rcv) == TY_MUTEX || nn_node_type(c, rcv) == TY_POLY)) {
+    int ft = call_block_tail(c, v);
+    if (ft >= 0 && nullable_int_value(c, ft)) return 1;
+  }
+  if (file_open_answer_block(c, v) >= 0) {
+    int ft = call_block_tail(c, v);
+    if (ft >= 0 && nullable_int_value(c, ft)) return 1;
+  }
+  /* then/yield_self and instance_eval/instance_exec answer their block or forwarded &b */
+  if (cn && (is_then_alias(cn) || is_instance_eval_family(cn))) {
+    int ft = call_block_tail(c, v);
+    if (ft >= 0 && nullable_int_value(c, ft)) return 1;
+    int lb = nt_ref(nt, v, "block");
+    if (lb >= 0 && nt_kind(nt, lb) == NK_BlockNode && block_jumps_nil(c, lb)) return 1;
+    Scope *fs = ft < 0 && call_forwards_own_block(c, v) ? comp_scope_of(c, v) : NULL;
+    if (fs) {
+      int tails[64];
+      int sv_ybn = yield_block_tails_next;
+      yield_block_tails_next = is_instance_eval_family(cn) ? 2 : 1;
+      int n = yield_block_tails(c, (int)(fs - c->scopes), tails, (int)(sizeof tails / sizeof tails[0]));
+      yield_block_tails_next = sv_ybn;
+      if (n >= (int)(sizeof tails / sizeof tails[0])) return 1;
+      for (int i = 0; i < n; i++)
+        if (nt_kind(nt, tails[i]) == NK_BreakNode ? jump_value_nil(c, tails[i])
+                                                   : nullable_int_value(c, tails[i]))
+          return 1;
+    }
+  }
+  if (rcv >= 0 && cn && is_find_alias(cn) && nullable_int_elem_expr(c, rcv)) return 1;
+  return 0;
+}
+
+static int niv_call_target_nullable(Compiler *c, const NodeTable *nt, int v,
+                                    const char *cn, int rcv, int builtin_call) {
+  int mi = !cn ? -1 : rcv < 0 ? comp_self_call_mi(c, v, cn) : cplan_reopen_binding(cplan_user_fresh(c, v));
+  if (v == builtin_call || cplan_builtin_call(c, v)) return 0;
+  if (mi < 0 && cn && rcv >= 0) {
+    TyKind rt = nn_node_type(c, rcv);
+    if (ty_is_object(rt)) {
+      int ocid = ty_object_class(rt), matched_attr = 0;
+      if (niv_attr_reader_nullable(c, v, ocid, cn, &matched_attr)) return 1;
+      if (!matched_attr && call_target(c, v, ocid, cn, 0, NULL) < 0) {
+        ClassInfo *sci = NULL;
+        int sm = struct_member_slot(c, ocid, cn, &sci);
+        if (sm >= 0 && (sci->ivar_nullable_int[sm] ||
+                        (ty_is_int_or_float(sci->ivar_types[sm]) &&
+                         allocated_without(c, (int)(sci - c->classes), sci->ivars[sm]))))
+          return 1;
+      }
+      mi = call_target(c, v, ocid, cn, 0, NULL);
+      if (mi < 0 && cplan_subclass_dispatch(c, v, ocid, cn)) return poly_dispatch_nullable(c, v, cn);
+    } else if (nt_is_const_ref_kind(nt_kind(nt, rcv))) {
+      int rci = const_node_class_index(c, rcv);
+      if (rci >= 0) mi = call_target(c, v, rci, cn, CT_CMETHOD, NULL);
+      if (mi < 0) mi = class_reopen_cmethod(c, v, rcv, cn);
+    } else if (rt == TY_POLY && !cplan_builtin_call(c, v)) {
+      return poly_dispatch_nullable(c, v, cn);
+    } else if (rt == TY_EXCEPTION) {
+      int argc; nt_call_args(nt, v, &argc);
+      if (exc_attr_written(c, cn, argc)) return poly_dispatch_nullable(c, v, cn);
+    } else if (rt == TY_CLASS) {
+      int argc, n, has_arm = 0;
+      const int *argv = nt_call_args(nt, v, &argc);
+      int splat = nt_argv_splat_count(nt, argv, argc);
+      const PolyCand *arms = comp_self_class_root(c, rcv) >= 0 ? comp_cmethod_candidates_at(c, v, cn, &n)
+                                                               : comp_cmethod_candidates(c, cn, &n);
+      for (int i = 0; i < n; i++) {
+        if (!comp_cv_arm_class(c, arms[i].cls)) continue;
+        int kmi = cplan_cand_target(c, v, cn, &arms[i], CT_CMETHOD);
+        if (kmi < 0) continue;
+        has_arm = 1;
+        if (c->scopes[kmi].ret_nullable_int && cplan_cls_arm_takes(c, v, kmi, argc, splat)) return 1;
+      }
+      if (has_arm && class_recv_is_dynamic(c, rcv) && nt_ref(nt, v, "block") < 0) {
+        CplanClsFallback f = cplan_cls_value_fallback(c, v, cn, argc, splat);
+        if (f.kind == CF_CALL && c->scopes[f.mi].ret_nullable_int) return 1;
+      }
+    } else if (rt == TY_BOOL) {
+      int btm, bfm;
+      if (cplan_bool_sides(c, v, &btm, &bfm) &&
+          ((btm >= 0 && c->scopes[btm].ret_nullable_int) ||
+           (bfm >= 0 && c->scopes[bfm].ret_nullable_int))) return 1;
+    }
+  }
+  if (mi < 0 && rcv >= 0 && cn && nt_kind(nt, rcv) == NK_SelfNode)
+    mi = call_target(c, v, -1, cn, CT_TOP, NULL);
+  if (mi >= 0 && c->scopes[mi].ret_nullable_int) return 1;
+  /* Re-derive bare attr_reader nullability directly from ivar_nullable_int (K-017). */
+  if (rcv < 0 && cn) {
+    Scope *cs = comp_scope_of(c, v);
+    if (cs && cs->class_id >= 0 && niv_attr_reader_nullable(c, v, cs->class_id, cn, NULL)) return 1;
+  }
+  TyKind vt = nn_node_type(c, v);
+  if (vt != TY_INT && vt != TY_FLOAT && vt != TY_NIL) return 0;
+  if (rcv < 0) {
+    if (mi >= 0 && method_answers_nil(&c->scopes[mi])) return 1;
+    Scope *ss = comp_scope_of(c, v);
+    return ss && ss->class_id >= 0 &&
+           dispatch_answers_nil(c, v, ss->class_id, cn, ss->is_cmethod && mi >= 0 && c->scopes[mi].is_cmethod);
+  }
+  TyKind rt = nn_node_type(c, rcv);
+  if (ty_is_object(rt)) return dispatch_answers_nil(c, v, ty_object_class(rt), cn, 0);
+  if (nt_is_const_ref_kind(nt_kind(nt, rcv)))
+    return dispatch_answers_nil(c, v, const_node_class_index(c, rcv), cn, 1);
+  if (nt_kind(nt, rcv) == NK_CallNode && nt_name_is(nt, rcv, SYM_CLASS) &&
+      nt_ref(nt, rcv, "arguments") < 0) {
+    int x = nt_ref(nt, rcv, "receiver");
+    Scope *ss = x < 0 || nt_kind(nt, x) == NK_SelfNode ? comp_scope_of(c, v) : NULL;
+    if (ss && !ss->is_cmethod && ss->class_id >= 0) return dispatch_answers_nil(c, v, ss->class_id, cn, 1);
+  }
+  return 0;
+}
+
+static int niv_call(Compiler *c, const NodeTable *nt, int v, int builtin_call) {
+  const char *cn = nt_str(nt, v, "name");
+  int rcv = nt_ref(nt, v, "receiver");
+  int argc = 0;
+  const int *argv = nt_call_args(nt, v, &argc);
+  /* `a[i] = v` answers v */
+  if (cn && sp_streq(cn, "[]=") && argc >= 2 && rcv >= 0) {
+    int sv2 = argv[argc - 1];
+    TyKind st2 = nn_node_type(c, sv2);
+    return st2 == TY_POLY || st2 == TY_NIL || nullable_int_value(c, sv2);
+  }
+  /* a present entry of a typed Integer-valued Hash that may hold nil (D3b-ii) */
+  if (cn && (sp_streq(cn, "[]") || sp_streq(cn, "fetch") || sp_streq(cn, "dig") || sp_streq(cn, "delete")) &&
+      hash_vals_nullable(c, rcv))
+    return 1;
+  /* Only [] can acquire NNB_INB. Asking on other calls can force a whole-program walk. */
+  if (is_aref_name(cn) && nn_index_inbounds(c, v)) return 0;
+  if (ty_is_nil_or_void(nn_node_type(c, v))) return 1;
+  if (cn && is_bind_call(cn) && rcv >= 0 && nn_node_type(c, rcv) == TY_METHOD) {
+    CallPlan bp = cplan_method_call(c, v);
+    if (bp.dispatch != CP_SWITCH && bp.mi >= 0 && c->scopes[bp.mi].ret_nullable_int) return 1;
+  }
+  if (native_call_ret_plain_num(c, v)) return 0;
+  if (nt_name_is(nt, v, SYM_CMP)) return niv_cmp_call(c, nt, v);
+  if (nullable_int_call_name(cn)) return 1;
+  if (nt_name_is(nt, v, SYM_INSTANCE_VARIABLE_SET) && rcv >= 0 && argc == 2 &&
+      nullable_int_value(c, argv[1]))
+    return 1;
+  if (file_stat_nil_call(c, v)) return 1;
+  if (rcv >= 0 && cn && nt_ref(nt, v, "arguments") < 0 && (sp_streq(cn, "begin") || sp_streq(cn, "end"))) {
+    TyKind brt = nn_node_type(c, rcv);
+    int lit = nt_paren_single(nt, rcv);
+    int lo = lit >= 0 && nt_kind(nt, lit) == NK_RangeNode ? nt_ref(nt, lit, "left") : -1;
+    int hi = lit >= 0 && nt_kind(nt, lit) == NK_RangeNode ? nt_ref(nt, lit, "right") : -1;
+    if (lo >= 0) lo = nt_paren_single(nt, lo);
+    if (hi >= 0) hi = nt_paren_single(nt, hi);
+    int both = lo >= 0 && nt_kind(nt, lo) != NK_NilNode && hi >= 0 && nt_kind(nt, hi) != NK_NilNode;
+    if ((brt == TY_RANGE || brt == TY_FLOAT_RANGE) && !both) return 1;
+  }
+  if (rcv >= 0 && cn && nt_ref(nt, v, "arguments") >= 0 &&
+      an_matchdata_opt_int(c, v, nn_node_type(c, rcv), cn, argc))
+    return 1;
+  if (nn_call_unboxes_nil(c, v) || sg_civ_reader_call(c, v)) return 1;
+  if (call_is_setter_assign(nt, v) && argc == 1) return nullable_int_value(c, argv[0]);
+  if (elem_miss_call(c, v)) return 1;
+  if (rcv >= 0 && elem_returning_call(cn) && nullable_int_elem_expr(c, rcv)) return 1;
+  if (rcv >= 0 && cn && is_self_copy(cn) && nt_ref(nt, v, "arguments") < 0 &&
+      nt_ref(nt, v, "block") < 0 && cplan_reopen_binding(cplan_user_fresh(c, v)) < 0 &&
+      nullable_int_value(c, rcv)) return 1;
+  if (rcv >= 0 && cn && sp_streq(cn, "sum") && nt_ref(nt, v, "block") < 0 &&
+      argc == 1 && ty_is_num_array(nn_node_type(c, rcv)) && nullable_int_value(c, argv[0]))
+    return 1;
+  if (rcv >= 0 && cn && is_tap_name(cn) && nt_ref(nt, v, "arguments") < 0 && nt_ref(nt, v, "block") >= 0 &&
+      cplan_reopen_binding(cplan_user_fresh(c, v)) < 0 && nullable_int_value(c, rcv))
+    return 1;
+  if (niv_call_block_nullable(c, nt, v, cn, rcv)) return 1;
+  return niv_call_target_nullable(c, nt, v, cn, rcv, builtin_call);
+}
+
 int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
   const NodeTable *nt = c->nt;
   if (v < 0) return 0;
-  /* (it follows a parameter to its callers and a local to its writes across
-     the program: an inference that asks depends on the program) */
   IMEMO_DEP_GLOBAL();
-  if (nt_kind(nt, v) == NK_NilNode) return 1;
-  /* a call that never completes (`raise`, `exit`) answers no value, nil
-     included: an abstract method whose body only raises made the return of
-     every override beside it nilable */
-  if (nt_kind(nt, v) == NK_CallNode && cplan_diverges(c, v, -1, -1)) return 0;
-  /* a while or until answers nil, where no `break v` leaves it (infer_type) */
+  NodeKind k = nt_kind(nt, v);
+  if (k == NK_NilNode) return 1;
+  if (k == NK_CallNode && cplan_diverges(c, v, -1, -1)) return 0;
   if (loop_answers_nil(c, v)) return 1;
-  /* A conditional, sequence, begin/rescue, logical operator, or tail jump
-     answers one of its value positions; any absent arm (other than case/in,
-     which raises) yields nil. */
-  switch (nt_kind(nt, v)) {
+  switch (k) {
   case NK_ParenthesesNode: case NK_StatementsNode: case NK_ElseNode:
   case NK_IfNode: case NK_UnlessNode: case NK_CaseNode: case NK_CaseMatchNode:
   case NK_BeginNode: case NK_RescueModifierNode: case NK_OrNode: case NK_AndNode:
@@ -42900,134 +43217,26 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
     return for_each_value_position(nt, v, VP_FOLLOW_RETURN | VP_FOLLOW_NEXT | VP_AND_LEFT | VP_BEGIN_BOTH | VPS_ALL,
                                    nullable_int_leaf, &w);
   }
-  default:
-    break;
-  }
-  /* Reading a slot some write left nil in: the reader method a caller
-     resolves to is this read, so its callers box through it too. */
-  if (nt_kind(nt, v) == NK_InstanceVariableReadNode) {
-    Scope *s = comp_scope_of(c, v);
-    int cid = s ? s->class_id : -1;
-    /* inside an instance_eval / exec splice the ivar is the receiver's;
-       a receiver of no class of the program's has none: nil */
-    if (ie_nonobj_node(c, v)) return 1;
-    if (ie_class_of(c, v) >= 0) cid = ie_class_of(c, v);
-    /* a class or module body's own ivar, nil until its first write */
-    int bcid = -1;
-    if (cid < 0 && s && !s->is_cmethod && holder_ivar_side(c, v, &bcid) == IVS_CLASS && bcid >= 0 && bcid != c->toplevel_class) {
-      int biv = comp_ivar_index(&c->classes[bcid], nt_str(nt, v, "name"));
-      return biv >= 0 && (ty_is_int_or_float(c->classes[bcid].ivar_types[biv]) || c->classes[bcid].ivar_types[biv] == TY_POLY) &&
-             !nn_ivar_read_nonnil(c, v);
-    }
-    if (cid < 0) cid = c->toplevel_class;
-    if (cid < 0 || cid >= c->nclasses) return 0;
-    ClassInfo *ci = &c->classes[cid];
-    int iv = comp_ivar_index(ci, nt_str(nt, v, "name"));
-    /* a splice's receiver class that never writes the ivar reads it nil */
-    if (iv < 0 && ie_class_of(c, v) >= 0) {
-      int has = 0;
-      for (int k = cid, hop = 0; k >= 0 && !has && hop < 64; k = c->classes[k].parent, hop++)
-        has = comp_ivar_index(&c->classes[k], nt_str(nt, v, "name")) >= 0;
-      if (!has) return 1;
-    }
-    /* a class method's read is the class object's own ivar, nil until its
-       first write: what an initialize assigns is the instances' ivar of
-       the name, which shares the slot's type but not its value */
-    if (iv >= 0 && s && s->is_cmethod && ie_class_of(c, v) < 0 && cid != c->toplevel_class &&
-        comp_ivar_on(ci, iv, IVS_CLASS) && comp_ivar_on(ci, iv, IVS_INST) && ty_is_int_or_float(ci->ivar_types[iv]) &&
-        !nn_ivar_read_nonnil(c, v))
-      return 1;
-    /* the main object's ivar, read at the top level: nil until a write the
-       load phase runs ahead of the read (its static starts nil, civ_is_oint),
-       as a global's is */
-    if (iv >= 0 && cid == c->toplevel_class && s && prog_is_top_scope(c, s) && ie_class_of(c, v) < 0 &&
-        ty_is_int_or_float(ci->ivar_types[iv]) && !nn_ivar_read_nonnil(c, v)) {
-      LoadPoint p = elab_point_of(c, v);
-      if (p.region < 0 || elab_written_before(c, ELAB_MAIN_IVAR, nt_str(nt, v, "name"), p) != ELAB_YES) return 1;
-    }
-    /* a boxed ivar (a promote-widened member) can hold nil too; a read
-       after a use that raised on its nil cannot be (nn_ivar_read_nonnil) */
-    return iv >= 0 && (ci->ivar_nullable_int[iv] || ci->ivar_types[iv] == TY_POLY) && !nn_ivar_read_nonnil(c, v);
-  }
-  /* A class variable some write left nil in, as an ivar: `def
-     self.b = (@@x = nil)` beside `@@x = 1` read back 0 */
-  if (nt_kind(nt, v) == NK_ClassVariableReadNode) {
+  case NK_InstanceVariableReadNode:
+    return niv_ivar_read(c, nt, v);
+  case NK_ClassVariableReadNode:
+  case NK_ClassVariableAndWriteNode: {
     ClassInfo *ci = NULL;
     int cv = cvar_slot(c, v, &ci);
-    /* a boxed one (a promote-widened member) can hold nil too, as an ivar */
-    return cv >= 0 && (ci->cvar_nullable_int[cv] || ci->cvar_types[cv] == TY_POLY);
+    return cv >= 0 && (ci->cvar_nullable_int[cv] || ci->cvar_types[cv] == TY_POLY || ci->cvar_types[cv] == TY_NIL);
   }
-  /* A Float global is declared holding nil, which it keeps until its first
-     assignment; and any scalar global some write left nil in holds it after
-     (marked below, as a local is). One only nil is written to holds nothing
-     else (TY_NIL until it boxes after the fixpoint). */
-  /* (`$g &&= v` answers the slot after it: the nil it held, where it did) */
-  if (nt_kind(nt, v) == NK_GlobalVariableReadNode || nt_kind(nt, v) == NK_GlobalVariableAndWriteNode) {
+  case NK_GlobalVariableReadNode:
+  case NK_GlobalVariableAndWriteNode: {
     const char *gn = nt_str(nt, v, "name");
     const char *rn = gn ? comp_resolve_gvar(c, gn + 1) : NULL;
     LocalVar *g = rn ? comp_gvar(c, rn) : NULL;
     if (g && (g->nullable_int || g->type == TY_POLY || g->type == TY_NIL)) return 1;
-    /* (an Integer one read before any write has run, as a Float one) */
     return g && (g->type == TY_FLOAT || g->type == TY_INT) && !gvar_seeded_before_read(c, rn);
   }
-  /* A constant typed nil holds nothing else, as such a global does, by name
-     or by path. */
-  if (nt_kind(nt, v) == NK_ConstantReadNode || nt_kind(nt, v) == NK_ConstantPathNode) {
-    const char *cn = const_key_at(c, v);
-    LocalVar *k = cn ? comp_const(c, cn) : NULL;
-    if (k && k->type == TY_NIL && const_path_reaches_leaf_const(c, v)) return 1;
-  }
-  /* A constant holds nil where a write of it can leave one: it is boxed so
-     only after inference (widen_nullable_keyed_hash_literals), and a
-     parameter it is the default of, or a method answering it, would keep
-     a plain Integer slot */
-  if (nt_kind(nt, v) == NK_ConstantReadNode || nt_kind(nt, v) == NK_ConstantPathNode) {
-    const char *cn = const_key_at(c, v);
-    LocalVar *k = cn ? comp_const(c, cn) : NULL;
-    if (!k || (k->type != TY_INT && k->type != TY_FLOAT && k->type != TY_POLY)) return 0;
-    /* (`MAX = Other::MAX` reads the constant it writes: a chain that long holds no nil of its own) */
-    static int deep;
-    if (deep > 8) return 0;
-    deep++;
-    /* Its `NAME = v` writes, from the key's chain (newest first), asked
-       oldest first as the kind list ran. A copy: a question may rebuild
-       the index. (The kind-list walk tested each key at its visit, so a
-       write renamed by a question was skipped there; nothing the question
-       reaches edits the tree.) */
-    int nw = 0;
-    for (int w = const_writes_head(c, cn); w >= 0; w = const_writes_next(c, w)) nw += nt_kind(nt, w) == NK_ConstantWriteNode;
-    int wb[16], *ws = nw <= 16 ? wb : sp_xmalloc(sizeof(int) * (size_t)nw);
-    if (!ws) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-    int at = nw;
-    for (int w = const_writes_head(c, cn); w >= 0; w = const_writes_next(c, w))
-      if (nt_kind(nt, w) == NK_ConstantWriteNode) ws[--at] = w;
-    int r = 0;
-    for (int i = 0; i < nw && !r; i++) r = nullable_int_value(c, nt_ref(nt, ws[i], "value"));
-    if (ws != wb) free(ws);
-    /* (and `K::X = v`, listed apart; a copy, as above) */
-    int np = 0;
-    for (int w = const_path_writes_head(c, cn); w >= 0; w = const_writes_next(c, w)) np++;
-    int pb[16], *ps = np <= 16 ? pb : sp_xmalloc(sizeof(int) * (size_t)np);
-    if (!ps) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-    at = np;
-    for (int w = const_path_writes_head(c, cn); w >= 0; w = const_writes_next(c, w)) ps[--at] = w;
-    for (int i = 0; i < np && !r; i++) r = nullable_int_value(c, nt_ref(nt, ps[i], "value"));
-    if (ps != pb) free(ps);
-    deep--;
-    return r;
-  }
-  /* `(e)` is e, and a parenthesized sequence `(y = a[i]; y)` is its last
-     statement, as a block's body is: the arm above walks it. Only the
-     one-statement form was read, so the sequence's nil left the local it was
-     assigned to unmarked. `()` is nil. */
-  if (nt_kind(nt, v) == NK_ParenthesesNode) {
-    int pb = nt_ref(nt, v, "body");
-    return pb < 0 || nullable_int_value(c, pb);
-  }
-  /* The value of `yield x` is the BLOCK's, decided per call site. The yield's
-     own type says only TY_INT, which an `Integer?` and an `Integer` share, so
-     ask the blocks themselves (#3505). */
-  if (nt_kind(nt, v) == NK_YieldNode) {
+  case NK_ConstantReadNode:
+  case NK_ConstantPathNode:
+    return niv_const_read(c, nt, v);
+  case NK_YieldNode: {
     Scope *ys = comp_scope_of(c, v);
     int ymi = ys ? (int)(ys - c->scopes) : -1;
     if (ymi < 0) return 0;
@@ -43038,7 +43247,6 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
       if (a->mi == ymi) { infer_memo_recursion_cut(); return 0; }
     struct YieldAsk me = { ymi, asked };
     int few[64], *tails = few, null = 0;
-    /* a block's `next v` is one of its values too */
     int sv_ybn = yield_block_tails_next; yield_block_tails_next = 1;
     int n = yield_block_tails_all(c, ymi, &tails, 64);
     yield_block_tails_next = sv_ybn;
@@ -43050,419 +43258,45 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
     if (tails != few) free(tails);
     return null;
   }
-  /* `super` answers the ancestor's method, and a yielding one answers its
-     block's value: a block written at the super (`super { nil }`,
-     `super(&proc { nil })`) with a nil-capable tail */
-  if (nt_is_super_kind(nt_kind(nt, v))) {
-    Scope *ss = comp_scope_of(c, v);
-    int tmi = ss ? cplan_super_target(c, v, ss, NULL) : -1;
-    if (tmi >= 0 && c->scopes[tmi].ret_nullable_int) return 1;
-    int blk = nt_ref(nt, v, "block"), bb = -1;
-    if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) bb = nt_ref(nt, blk, "body");
-    else if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode) {
-      int e = nt_ref(nt, blk, "expression");
-      if (e >= 0 && nt_kind(nt, e) == NK_LambdaNode) bb = nt_ref(nt, e, "body");
-      else if (e >= 0 && nt_kind(nt, e) == NK_CallNode && nt_ref(nt, e, "receiver") < 0 &&
-               nt_name_is2(nt, e, SYM_PROC_M, SYM_LAMBDA)) {
-        int pb = nt_ref(nt, e, "block");
-        if (pb >= 0 && nt_kind(nt, pb) == NK_BlockNode) bb = nt_ref(nt, pb, "body");
-      }
-    }
-    if (bb >= 0 && tmi >= 0 && c->scopes[tmi].yields) {
-      int n = 0; const int *st = nt_kind(nt, bb) == NK_StatementsNode ? nt_arr(nt, bb, "body", &n) : &bb;
-      if (nt_kind(nt, bb) != NK_StatementsNode) n = 1;
-      if (n <= 0) return 1;
-      int tl = st[n - 1];
-      if (nt_kind(nt, tl) == NK_NilNode || nullable_int_value(c, tl)) return 1;
-    }
-    return 0;
-  }
-  if (nt_kind(nt, v) == NK_CallNode) {
-    /* `a[i] = v` answers v: a nil, or a boxed value that can be one */
-    { const char *sn = nt_str(nt, v, "name");
-      int sa = nt_ref(nt, v, "arguments"), san = 0;
-      const int *sav = sa >= 0 ? nt_arr(nt, sa, "arguments", &san) : NULL;
-      if (sn && sp_streq(sn, "[]=") && san >= 2 && nt_ref(nt, v, "receiver") >= 0) {
-        int sv2 = sav[san - 1];
-        TyKind st2 = nn_node_type(c, sv2);
-        return nt_kind(nt, sv2) == NK_NilNode || st2 == TY_POLY || st2 == TY_NIL || nullable_int_value(c, sv2);
-      }
-      /* a present entry of a typed Integer-valued Hash that may hold a nil
-         value is that nil (D3b-ii): `[]`, fetch / dig / delete in every form */
-      if (sn && (sp_streq(sn, "[]") || sp_streq(sn, "fetch") || sp_streq(sn, "dig") || sp_streq(sn, "delete")) &&
-          hash_vals_nullable(c, nt_ref(nt, v, "receiver")))
-        return 1;
-      /* Only [] can acquire NNB_INB. Asking on other calls can force a whole-program walk. */
-      if (is_aref_name(sn) && nn_index_inbounds(c, v)) return 0; }
-    /* a call that answers nothing (`$stdout.puts(x)`) is nil */
-    { TyKind cvt = nn_node_type(c, v); if (ty_is_nil_or_void(cvt)) return 1; }
-    /* `K.instance_method(:m).bind_call(obj, args)` the plan binds to one
-       method answers that method's nil (infer_call's target return) */
-    { const char *bn = nt_str(nt, v, "name");
-      int br = nt_ref(nt, v, "receiver");
-      if (bn && is_bind_call(bn) && br >= 0 && nn_node_type(c, br) == TY_METHOD) {
-        CallPlan bp = cplan_method_call(c, v);
-        if (bp.dispatch != CP_SWITCH && bp.mi >= 0 && c->scopes[bp.mi].ret_nullable_int) return 1;
-      } }
-    /* a native class's method declared to answer an Integer or a Float
-       (IO::Buffer#<=>) answers one */
-    if (native_call_ret_plain_num(c, v)) return 0;
-    /* `<=>` over two numbers (or two Strings, two Symbols) always answers:
-       only a pairing of other kinds can be nil */
-    if (nt_name_is(nt, v, SYM_CMP)) {
-      int cr = nt_ref(nt, v, "receiver"), ca = nt_ref(nt, v, "arguments"), can = 0;
-      const int *cav = ca >= 0 ? nt_arr(nt, ca, "arguments", &can) : NULL;
-      if (cr >= 0 && cav && can == 1) {
-        TyKind lt = nn_node_type(c, cr), at = nn_node_type(c, cav[0]);
-        /* a Float side can be NaN, which compares to nothing; a String
-           side other than a literal can be the nil a String slot holds */
-        int num_l = lt == TY_INT || lt == TY_FLOAT || lt == TY_BIGINT || lt == TY_RATIONAL || nn_promote_integer(c, cr);
-        int num_r = at == TY_INT || at == TY_FLOAT || at == TY_BIGINT || at == TY_RATIONAL || nn_promote_integer(c, cav[0]);
-        int flo = lt == TY_FLOAT || at == TY_FLOAT;
-        int str_lit = nn_str_literal(nt, cr) && nn_str_literal(nt, cav[0]);
-        /* ... and a nil number on either side answers nil */
-        if (num_l && num_r && (nullable_int_value(c, cr) || nullable_int_value(c, cav[0]))) return 1;
-        /* ... as does a Bignum against a Rational where the Bignum, not a
-           literal, can be the nil its NULL is (emit_bigint_rational_cmp) */
-        if ((lt == TY_BIGINT && at == TY_RATIONAL && nt_kind(nt, cr) != NK_IntegerNode) ||
-            (at == TY_BIGINT && lt == TY_RATIONAL && nt_kind(nt, cav[0]) != NK_IntegerNode)) return 1;
-        /* ... and as does one against an Integer or a Bignum */
-        if (num_l && num_r && ((lt == TY_BIGINT && nn_bigint_can_be_nil(nt, cr)) || (at == TY_BIGINT && nn_bigint_can_be_nil(nt, cav[0])))) return 1;
-        if ((num_l && num_r && !flo) || (lt == TY_STRING && at == TY_STRING && str_lit) ||
-            (lt == TY_SYMBOL && at == TY_SYMBOL) || (lt == TY_TIME && at == TY_TIME)) return 0;
-      }
-      return 1;
-    }
-    if (nullable_int_call_name(nt_str(nt, v, "name"))) return 1;
-    /* `o.instance_variable_set(:@x, v)` answers v */
-    if (nt_name_is(nt, v, SYM_INSTANCE_VARIABLE_SET) && nt_ref(nt, v, "receiver") >= 0) {
-      int sa = nt_ref(nt, v, "arguments"), sn = 0;
-      const int *sv = sa >= 0 ? nt_arr(nt, sa, "arguments", &sn) : NULL;
-      if (sn == 2 && (nt_kind(nt, sv[1]) == NK_NilNode || nullable_int_value(c, sv[1]))) return 1;
-    }
-    if (file_stat_nil_call(c, v)) return 1;
-    /* a Range's omitted bound is nil: (1.0..).end, (..2).begin, and so is
-       one written as nil: (nil..5).begin. A literal with both ends has both */
-    { const char *bn = nt_str(nt, v, "name"); int br = nt_ref(nt, v, "receiver");
-      if (br >= 0 && bn && nt_ref(nt, v, "arguments") < 0 && (sp_streq(bn, "begin") || sp_streq(bn, "end"))) {
-        TyKind brt = nn_node_type(c, br);
-        int lit = nt_paren_single(nt, br);
-        int lo = lit >= 0 && nt_kind(nt, lit) == NK_RangeNode ? nt_ref(nt, lit, "left") : -1;
-        int hi = lit >= 0 && nt_kind(nt, lit) == NK_RangeNode ? nt_ref(nt, lit, "right") : -1;
-        if (lo >= 0) lo = nt_paren_single(nt, lo);   /* ((nil)..5) */
-        if (hi >= 0) hi = nt_paren_single(nt, hi);
-        int both = lo >= 0 && nt_kind(nt, lo) != NK_NilNode && hi >= 0 && nt_kind(nt, hi) != NK_NilNode;
-        if ((brt == TY_RANGE || brt == TY_FLOAT_RANGE) && !both) return 1;
-      }
-      if (br >= 0 && bn && nt_ref(nt, v, "arguments") >= 0) {
-        int argc;
-        nt_call_args(nt, v, &argc);
-        if (an_matchdata_opt_int(c, v, nn_node_type(c, br), bn, argc)) return 1;
-      }
-    }
-    if (nn_call_unboxes_nil(c, v)) return 1;
-    if (sg_civ_reader_call(c, v)) return 1;
-    /* A setter assignment answers its RHS, not the writer's return. Its
-       nullable scalar must survive when the assignment itself is boxed.
-       The check above already accounts for a safe-navigation receiver. */
-    if (call_is_setter_assign(nt, v)) {
-      int an; const int *av = nt_call_args(nt, v, &an);
-      if (an == 1) return nullable_int_value(c, av[0]);
-    }
-    /* a missed element read is nil in an int slot; only boxing is
-       affected, typed reads keep their inline arms */
-    if (elem_miss_call(c, v)) return 1;
-    /* a method whose --rbs signature pins `Integer?`, or whose own return
-       expression can be nil: either way it answers its nil beside the value
-       and a caller that boxes the value has to answer nil. Resolved the way
-       emission resolves it. */
-    const char *cn = nt_str(nt, v, "name");
-    int rcv0 = nt_ref(nt, v, "receiver");
-    /* an element read out of an array some element of which is nil */
-    if (rcv0 >= 0 && elem_returning_call(cn) && nullable_int_elem_expr(c, rcv0)) return 1;
-    /* `e.itself` answers e, nil included (a desugar wraps a splat call's
-       arms in one: `a.find_index(*r) { }`), and so do freeze / dup / clone
-       -- Kernel's, where the plan binds no method of the program's */
-    if (rcv0 >= 0 && cn && is_self_copy(cn) && nt_ref(nt, v, "arguments") < 0 &&
-        nt_ref(nt, v, "block") < 0 && cplan_reopen_binding(cplan_user_fresh(c, v)) < 0 &&
-        nullable_int_value(c, rcv0)) return 1;
-    /* a typed Array's sum(seed) answers a seed that may be nil, over no
-       elements */
-    if (rcv0 >= 0 && cn && sp_streq(cn, "sum") && nt_ref(nt, v, "block") < 0) {
-      int sn; const int *sav = nt_call_args(nt, v, &sn);
-      TyKind srt = nn_node_type(c, rcv0);
-      if (sav && sn == 1 && (ty_is_num_array(srt)) && nullable_int_value(c, sav[0])) return 1;
-    }
-    /* ... as `tap { }` does, whatever its block answers */
-    if (rcv0 >= 0 && cn && is_tap_name(cn) && nt_ref(nt, v, "arguments") < 0 && nt_ref(nt, v, "block") >= 0 &&
-        cplan_reopen_binding(cplan_user_fresh(c, v)) < 0 && nullable_int_value(c, rcv0)) return 1;
-    /* Array#fetch answers its default argument, or its block's value, for
-       an index out of range, and Hash#fetch for a missing key: either can
-       be nil (`x = h.fetch(k, nil)` into an Integer local, #12223) */
-    if (rcv0 >= 0 && cn && sp_streq(cn, "fetch") && (ty_is_array(nn_node_type(c, rcv0)) || ty_is_hash(nn_node_type(c, rcv0)))) {
-      int fn; const int *fav = nt_call_args(nt, v, &fn);
-      if (fn == 2 && (nt_kind(nt, fav[1]) == NK_NilNode || nullable_int_value(c, fav[1]))) return 1;
-      int ft = call_block_tail(c, v);
-      if (fn == 1 && ft >= 0 && (nt_kind(nt, ft) == NK_NilNode || nullable_int_value(c, ft))) return 1;
-    }
-    /* a fold's value is its block's, and `find`/`detect` hand back an element */
-    if (cn && (is_reduce_alias(cn))) {
-      int ft = call_block_tail(c, v);
-      if (ft >= 0 && nullable_int_value(c, ft)) return 1;
-    }
-    /* Mutex#synchronize { } answers its block's value too */
-    if (cn && sp_streq(cn, "synchronize") && rcv0 >= 0 && nt_ref(nt, v, "arguments") < 0 &&
-        (nn_node_type(c, rcv0) == TY_MUTEX || nn_node_type(c, rcv0) == TY_POLY)) {
-      int ft = call_block_tail(c, v);
-      if (ft >= 0 && (nt_kind(nt, ft) == NK_NilNode || nullable_int_value(c, ft))) return 1;
-    }
-    /* and File.open's (file_open_answer_block) */
-    if (file_open_answer_block(c, v) >= 0) {
-      int ft = call_block_tail(c, v);
-      if (ft >= 0 && (nt_kind(nt, ft) == NK_NilNode || nullable_int_value(c, ft))) return 1;
-    }
-    /* so is then's, and instance_exec's and instance_eval's, which the
-       block's ivar read or write of the receiver's nil-able slot answers */
-    if (cn && (is_then_alias(cn) || is_instance_eval_family(cn))) {
-      int ft = call_block_tail(c, v);
-      if (ft >= 0 && (nt_kind(nt, ft) == NK_NilNode || nullable_int_value(c, ft))) return 1;
-      /* or a `next` or `break` that leaves its block */
-      int lb = nt_ref(nt, v, "block");
-      if (lb >= 0 && nt_kind(nt, lb) == NK_BlockNode && block_jumps_nil(c, lb)) return 1;
-      /* the method's own block passed on (`&b`): the blocks its callers wrote */
-      Scope *fs = ft < 0 && call_forwards_own_block(c, v) ? comp_scope_of(c, v) : NULL;
-      if (fs) {
-        int tails[64];
-        /* (their `break`s too: the splice is left with the value) */
-        int sv_ybn = yield_block_tails_next; yield_block_tails_next = is_instance_eval_family(cn) ? 2 : 1;
-        int n = yield_block_tails(c, (int)(fs - c->scopes), tails, (int)(sizeof tails / sizeof tails[0]));
-        yield_block_tails_next = sv_ybn;
-        /* (a full buffer may have left a caller's block out: its nil is kept) */
-        if (n >= (int)(sizeof tails / sizeof tails[0])) return 1;
-        for (int i = 0; i < n; i++)
-          if (nt_kind(nt, tails[i]) == NK_BreakNode ? jump_value_nil(c, tails[i])
-                : nt_kind(nt, tails[i]) == NK_NilNode || nullable_int_value(c, tails[i])) return 1;
-      }
-    }
-    if (rcv0 >= 0 && cn && (is_find_alias(cn)) &&
-        nullable_int_elem_expr(c, rcv0)) return 1;
-    int rcv = nt_ref(nt, v, "receiver");
-    /* a receiverless call resolves as emission does: the class-method chain
-       in a class method, then the instance chain, a top-level def last; a
-       call on a builtin value asks the plan for the method of the program's
-       it binds (a yielding one answers its block's value, nil included:
-       `nil.f { |v| v }` over `yield nil`) */
-    int mi = !cn ? -1 : rcv < 0 ? comp_self_call_mi(c, v, cn) : cplan_reopen_binding(cplan_user_fresh(c, v));
-    /* the builtin's own answer: no method of the program is a target -- the
-       dispatch's builtin arm re-entering its call (c->an.nn_builtin_call), and
-       a call the desugaring made the builtin's alone (builtin_only: the
-       length probe a splat's arms branch on, `a.length == 1`, as
-       splat_dispatch_on_length writes it). Asked of the program's methods
-       of the name, the probe took the nil a `def length = nil` answers and
-       was emitted as an oint, while its emitter -- the builtin's, by the
-       same mark -- answers the plain sp_int, and the C did not compile. */
-    if (v == builtin_call || cplan_builtin_call(c, v)) return 0;
-    if (mi < 0 && cn) {
-      if (rcv >= 0) {
-        TyKind rt = nn_node_type(c, rcv);
-        /* an attr reader answers its ivar, nil included: an Integer or
-           Float one some write left nil, or a Float one initialize need not
-           assign. Asking only the Float once let `A.new(nil).x > 0` of an
-           Integer ivar compare its nil as a number. */
-        MethodLookup rml = { .def_class = -1 };
-        if (ty_is_object(rt) && call_attr_target(c, v, ty_object_class(rt), cn, 0, &rml)) {
-          int k = rml.def_class >= 0 ? rml.def_class : ty_object_class(rt);
-          SP_NAME(ivbn);
-          const char *ivb = sp_namef(&ivbn, "@%s", comp_resolve_alias(c, ty_object_class(rt), cn));
-          int iv = comp_ivar_index(&c->classes[k], ivb);
-          TyKind ivt = iv >= 0 ? c->classes[k].ivar_types[iv] : TY_UNKNOWN;
-          if ((ty_is_int_or_float(ivt)) && c->classes[k].ivar_nullable_int[iv]) return 1;
-          if (ivt == TY_FLOAT && !ivar_assigned_in_initialize(c, k, ivb)) return 1;
-        }
-        /* ... and so does a Struct member's, which is no attr_reader */
-        else if (ty_is_object(rt) && call_target(c, v, ty_object_class(rt), cn, 0, NULL) < 0) {
-          ClassInfo *sci = NULL;
-          int sm = struct_member_slot(c, ty_object_class(rt), cn, &sci);
-          if (sm >= 0 && sci->ivar_nullable_int[sm]) return 1;
-        }
-        if (ty_is_object(rt)) {
-          mi = call_target(c, v, ty_object_class(rt), cn, 0, NULL);
-          /* a class with no method of the name while classes below it have
-             one: the call runs the boxed dispatch (#4023), and its answer is
-             typed by that dispatch's arms (an_subclass_dispatch_ret), so it
-             may be nil where an arm's may */
-          if (mi < 0 && cplan_subclass_dispatch(c, v, ty_object_class(rt), cn)) return poly_dispatch_nullable(c, v, cn);
-        }
-        else if (nt_is_const_ref_kind(nt_kind(nt, rcv))) {
-          int rci = const_node_class_index(c, rcv);
-          if (rci >= 0) mi = call_target(c, v, rci, cn, CT_CMETHOD, NULL);
-          /* (a builtin class's constant runs the method a Class or Module
-             reopening gives every class, whose nil is its answer too) */
-          if (mi < 0) mi = class_reopen_cmethod(c, v, rcv, cn);
-        }
-        /* the receiver stayed poly, so no single callee resolves -- fall back
-           to the runtime dispatch set. Not for a builtin_only call (a
-           desugar's own count of a splat, `args.length` in the arity test
-           a `recipient.public_send(m, *args)` or `h.slice(*keys)` lowers
-           to): no method of the program is a target of it, and its emitter
-           takes the builtin's arm alone (emit_call), whose Integer is plain.
-           Marked nil-able by a program method of the name that answers nil
-           (`def length = nil` in an unrelated class), the call's slot was an
-           sp_oint the builtin's sp_int could not initialize. */
-        else if (rt == TY_POLY && !cplan_builtin_call(c, v)) return poly_dispatch_nullable(c, v, cn);
-        /* (a rescued value takes the same dispatch for an attribute it writes) */
-        else if (rt == TY_EXCEPTION) {
-          int argc;
-          nt_call_args(nt, v, &argc);
-          if (exc_attr_written(c, cn, argc)) return poly_dispatch_nullable(c, v, cn);
-        }
-        /* a class or module value only the run time knows (`g.upd` with g
-           a module): any class's method of the name the dispatch can reach,
-           as emit's class-value switch reaches them (#8985) */
-        else if (rt == TY_CLASS) {
-          int argc, n, has_arm = 0;
-          const int *argv = nt_call_args(nt, v, &argc);
-          int splat = nt_argv_splat_count(nt, argv, argc);
-          const PolyCand *arms = comp_self_class_root(c, rcv) >= 0 ? comp_cmethod_candidates_at(c, v, cn, &n)
-                                                                  : comp_cmethod_candidates(c, cn, &n);
-          for (int i = 0; i < n; i++) {
-            if (!comp_cv_arm_class(c, arms[i].cls)) continue;
-            int kmi = cplan_cand_target(c, v, cn, &arms[i], CT_CMETHOD);
-            if (kmi < 0) continue;
-            has_arm = 1;
-            if (c->scopes[kmi].ret_nullable_int && cplan_cls_arm_takes(c, v, kmi, argc, splat)) return 1;
-          }
-          if (has_arm && class_recv_is_dynamic(c, rcv) && nt_ref(nt, v, "block") < 0) {
-            CplanClsFallback f = cplan_cls_value_fallback(c, v, cn, argc, splat);
-            if (f.kind == CF_CALL && c->scopes[f.mi].ret_nullable_int) return 1;
-          }
-        }
-        /* true or false where TrueClass or FalseClass defines the name: the
-           value picks the side (cplan_bool_sides), so either side's nil */
-        else if (rt == TY_BOOL) {
-          int btm, bfm;
-          if (cplan_bool_sides(c, v, &btm, &bfm) &&
-              ((btm >= 0 && c->scopes[btm].ret_nullable_int) ||
-               (bfm >= 0 && c->scopes[bfm].ret_nullable_int))) return 1;
-        }
-      }
-    }
-    /* A top-level def is private: of the calls with a receiver only
-       `self.f` reaches it, not one on another value, whose own class's
-       method (or none) is the target */
-    if (mi < 0 && rcv >= 0 && cn && nt_kind(nt, rcv) == NK_SelfNode) mi = call_target(c, v, -1, cn, CT_TOP, NULL);
-    if (mi >= 0 && c->scopes[mi].ret_nullable_int) return 1;
-    /* A bare (receiverless) call to an attr_reader resolves `mi` through
-       comp_self_call_mi straight to the synthesized `def x = @x` scope, but
-       that scope's own ret_nullable_int is never marked by the tail-
-       nullability fixpoint above when a sibling write (`self.x = <non-nil>`
-       in the same or another method) settles the ivar's inferred TYPE to a
-       concrete Integer/Float only after this scope's own tail was already
-       checked -- the fixpoint revisits a scope's return type, but nothing
-       re-walks a trivial reader's already-resolved tail once the ivar
-       backing it turns out nullable. The explicit-receiver arm above
-       (`rcv >= 0`) already re-derives an attr reader's nullability straight
-       from ivar_nullable_int instead of trusting ret_nullable_int; apply
-       the same re-derivation for the receiverless form (found 2026-10-12,
-       kilau K-017: `if id.nil? ... else ... self.id = <int> ... end` kept
-       answering id.nil? as a compile-time false, running the elsif branch
-       unconditionally, while `if self.id.nil?` -- same method, explicit
-       receiver -- answered correctly). */
-    if (rcv < 0 && cn) {
-      Scope *cs = comp_scope_of(c, v);
-      int scid = cs ? cs->class_id : -1;
-      MethodLookup rml = { .def_class = -1 };
-      if (scid >= 0 && call_attr_target(c, v, scid, cn, 0, &rml)) {
-        int k = rml.def_class >= 0 ? rml.def_class : scid;
-        SP_NAME(ivbn);
-        const char *ivb = sp_namef(&ivbn, "@%s", comp_resolve_alias(c, scid, cn));
-        int iv = comp_ivar_index(&c->classes[k], ivb);
-        TyKind ivt = iv >= 0 ? c->classes[k].ivar_types[iv] : TY_UNKNOWN;
-        if ((ty_is_int_or_float(ivt)) && c->classes[k].ivar_nullable_int[iv]) return 1;
-        /* `ivar_assigned_in_initialize` means "a literal `def initialize`
-           assigns it": a Struct.new/Data.define member is always populated
-           through its auto-generated constructor instead, so this answers
-           false for EVERY member regardless of whether it can really hold
-           nil -- wrongly flagging `Struct.new(:amt) { def cost = amt }`'s
-           bare `cost` call nullable (sp_ofloat) when codegen's own struct-
-           member reader returns a plain sp_float, a C type mismatch (found
-           2026-10-12 testing this fix: kilau/test's issue_2872,
-           struct_block_overrides_bracket). The explicit-receiver arm above
-           never asks this question for a struct member at all -- its own
-           `else if` branch answers the struct case purely from
-           ivar_nullable_int, already checked above. Mirror that boundary
-           here instead of trusting the initialize-based heuristic for a
-           class ivar_nullable_int already said no about. */
-        if (ivt == TY_FLOAT && !c->classes[k].is_struct && !ivar_assigned_in_initialize(c, k, ivb)) return 1;
-      }
-    }
-    /* the methods the call dispatches over, by the receiver's class: self's
-       for a receiverless call, an object's, or a class constant's class
-       methods */
-    TyKind vt = nn_node_type(c, v);
-    if (vt != TY_INT && vt != TY_FLOAT && vt != TY_NIL) return 0;
-    if (rcv < 0) {
-      if (mi >= 0 && method_answers_nil(&c->scopes[mi])) return 1;
-      Scope *ss = comp_scope_of(c, v);
-      return ss && ss->class_id >= 0 &&
-             dispatch_answers_nil(c, v, ss->class_id, cn, ss->is_cmethod && mi >= 0 && c->scopes[mi].is_cmethod);
-    }
-    TyKind rt = nn_node_type(c, rcv);
-    if (ty_is_object(rt)) return dispatch_answers_nil(c, v, ty_object_class(rt), cn, 0);
-    if (nt_is_const_ref_kind(nt_kind(nt, rcv)))
-      return dispatch_answers_nil(c, v, const_node_class_index(c, rcv), cn, 1);
-    /* `self.class.m` in an instance method: the class methods of self's
-       class and of every class below it (codegen's dispatch switch) */
-    if (nt_kind(nt, rcv) == NK_CallNode && nt_name_is(nt, rcv, SYM_CLASS) &&
-        nt_ref(nt, rcv, "arguments") < 0) {
-      int x = nt_ref(nt, rcv, "receiver");
-      Scope *ss = x < 0 || nt_kind(nt, x) == NK_SelfNode ? comp_scope_of(c, v) : NULL;
-      if (ss && !ss->is_cmethod && ss->class_id >= 0) return dispatch_answers_nil(c, v, ss->class_id, cn, 1);
-    }
-    return 0;
-  }
-  if (nt_kind(nt, v) == NK_LocalVariableReadNode) {
+  case NK_CallNode:
+    return niv_call(c, nt, v, builtin_call);
+  case NK_LocalVariableReadNode: {
     const char *rn = nt_str(nt, v, "name");
     Scope *rs = rn ? comp_scope_of(c, v) : NULL;
     LocalVar *rv = rs ? scope_local(rs, rn) : NULL;
-    /* a local that only ever holds nil is nil wherever it is read */
     if (rv && rv->nil_only) return 1;
     return rv && rv->nullable_int && !nn_read_nonnil(c, v);
   }
-  /* `x &&= v` answers x's nil when x is nil, and `x ||= v` answers v when
-     x is nil, so the value can be nil as the local or v can */
-  if (nt_kind(nt, v) == NK_LocalVariableAndWriteNode) {
+  case NK_LocalVariableAndWriteNode: {
     const char *rn = nt_str(nt, v, "name");
     Scope *rs = rn ? comp_scope_of(c, v) : NULL;
     LocalVar *rv = rs ? scope_local(rs, rn) : NULL;
-    return rv && (ty_is_int_or_float(rv->type)) && rv->nullable_int;
+    return rv && ty_is_int_or_float(rv->type) && rv->nullable_int;
   }
-  if (nt_kind(nt, v) == NK_LocalVariableOrWriteNode)
-    return nullable_int_value(c, nt_ref(nt, v, "value"));
-  /* `@x &&= v` answers @x's nil when it is nil (unset); `@x ||= v` answers v
-     where it assigns */
-  if (nt_kind(nt, v) == NK_InstanceVariableAndWriteNode) return 1;
-  if (nt_kind(nt, v) == NK_InstanceVariableOrWriteNode) return nullable_int_value(c, nt_ref(nt, v, "value"));
-  /* `h[k] &&= v` answers the element when it is nil (a miss); `h[k] ||= v`
-     answers v when it assigns */
-  if (nt_kind(nt, v) == NK_IndexAndWriteNode) return 1;
-  if (nt_kind(nt, v) == NK_IndexOrWriteNode) return nullable_int_value(c, nt_ref(nt, v, "value"));
-  /* ... and `o.x &&= v` / `o.x ||= v` the same of the attribute */
-  if (nt_kind(nt, v) == NK_CallAndWriteNode) return 1;
-  if (nt_kind(nt, v) == NK_CallOrWriteNode) {
+  case NK_InstanceVariableAndWriteNode:
+  case NK_IndexAndWriteNode:
+  case NK_CallAndWriteNode:
+    return 1;
+  case NK_CallOrWriteNode: {
     int ov = nt_ref(nt, v, "value");
-    return ov < 0 || nt_kind(nt, ov) == NK_NilNode || nullable_int_value(c, ov);
+    return ov < 0 || nullable_int_value(c, ov);
   }
-  /* `x = v` answers v: `s0 = s1 = nil` hands s0 the inner write's nil */
-  if (nt_kind(nt, v) == NK_LocalVariableWriteNode)
+  case NK_LocalVariableOrWriteNode:
+  case NK_InstanceVariableOrWriteNode:
+  case NK_IndexOrWriteNode:
+  case NK_GlobalVariableOrWriteNode:
+  case NK_ClassVariableOrWriteNode:
+  case NK_ConstantOrWriteNode:
+  case NK_ConstantPathOrWriteNode:
+  case NK_LocalVariableWriteNode:
+  case NK_ClassVariableWriteNode:
+  case NK_InstanceVariableWriteNode:
+  case NK_GlobalVariableWriteNode:
     return nullable_int_value(c, nt_ref(nt, v, "value"));
-  /* ... and so do `@@x = v`, `@x = v`, `$x = v` (`def self.b = (@@x = nil)`) */
-  if (nt_kind(nt, v) == NK_ClassVariableWriteNode || nt_kind(nt, v) == NK_InstanceVariableWriteNode ||
-      nt_kind(nt, v) == NK_GlobalVariableWriteNode) {
-    int wv = nt_ref(nt, v, "value");
-    return wv >= 0 && (nt_kind(nt, wv) == NK_NilNode || nullable_int_value(c, wv));
+  default:
+    if (nt_is_super_kind(k)) return niv_super_call(c, nt, v);
+    return 0;
   }
-  return 0;
 }
 
 /* A boxed input can carry nil into an Integer or Float slot even

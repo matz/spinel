@@ -4072,7 +4072,7 @@ int emit_struct_new_early(Compiler *c, int ci, int argc, const int *argv, int kw
                nt_str_len(nt, k2, "value") == klen && !memcmp(nt_str(nt, k2, "value"), kn, klen);
       }
       if (seen) continue;
-      if (data_words && (nul || !sym_name_plain(kn))) plain = 0;
+      if (data_words && (nul || !sp_sym_simple_text_p(kn))) plain = 0;
       unames[nunk] = kn;
       ulens[nunk] = klen;
       /* (a Struct's message is a C string in CRuby: it ends at the NUL) */

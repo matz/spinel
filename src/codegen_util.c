@@ -5720,6 +5720,8 @@ void emit_c_escaped_n(Buf *b, const char *s, size_t len) {
   for (size_t i = 0; i < len; i++) {
     unsigned char ch = (unsigned char)s[i];
     if (ch == '\\' || ch == '"') buf_printf(b, "\\%c", ch);
+    /* (`??-` is a trigraph, another character, in strict ISO C) */
+    else if (ch == '?' && b->len && b->p[b->len - 1] == '?') buf_puts(b, "\\?");
     else if (ch == '\n') buf_puts(b, "\\n");
     else if (ch == '\t') buf_puts(b, "\\t");
     else if (ch == '\r') buf_puts(b, "\\r");
@@ -5741,7 +5743,7 @@ static const char *buf_keep(Buf *b) {
 const char *c_lit_text(const char *s) {
   if (!s) return s;
   const unsigned char *p = (const unsigned char *)s;
-  while (*p && *p != '\\' && *p != '"' && *p >= 0x20 && *p < 0x7f) p++;
+  while (*p && *p != '\\' && *p != '"' && *p >= 0x20 && *p < 0x7f && !(*p == '?' && p[1] == '?')) p++;
   if (!*p) return s;
   Buf b = {0};
   emit_c_escaped(&b, s);

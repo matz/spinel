@@ -1,4 +1,5 @@
 #include "analyze_internal.h"
+#include "../lib/sp_sym_names.h"
 #include "sp_strtab.h"
 #include "builtin_names.h"
 #include "builtin_ops.h"
@@ -14562,37 +14563,6 @@ void kw_names_add(char *list, size_t n, int *count, const char *inspected) {
   if (l < n) snprintf(list + l, n - l, "%s%s", *count ? ", " : "", inspected);
   (*count)++;
 }
-/* An identifier as a Symbol names one: a letter, `_` or a byte of a
-   non-ASCII character first, then those or digits, and with `suffix` one
-   trailing `?`, `!` or `=`. */
-int sym_ident(const char *s, int suffix) {
-  unsigned char ch = (unsigned char)*s;
-  if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_' || ch >= 0x80)) return 0;
-  for (s++; (ch = (unsigned char)*s) != 0; s++)
-    if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
-          ch == '_' || ch >= 0x80)) break;
-  if (suffix && (*s == '?' || *s == '!' || *s == '=')) s++;
-  return *s == 0;
-}
-
-/* Does Symbol#inspect show `name` bare, as `:name`? The run time's rule
-   (sp_sym_simple_p), which kw_key_inspect's messages have to match: an
-   identifier with an optional trailing `?`, `!` or `=`, a `$`, `@` or `@@`
-   name, or an operator method's name; anything else #inspect quotes. An
-   operator was quoted, so `f(a: 1, "+": 2)` raised `unknown keyword: :"+"`
-   where CRuby says `:+`. */
-int sym_name_plain(const char *s) {
-  if (!s || !*s) return 0;
-  if (*s == '$') return sym_ident(s + 1, 0);
-  if (*s == '@') return sym_ident(s + (s[1] == '@' ? 2 : 1), 0);
-  if (sym_ident(s, 1)) return 1;
-  static const char *const ops[] = {
-    "+", "-", "*", "/", "%", "**", "==", "===", "!=", "=~", "!~",
-    "<", "<=", ">", ">=", "<=>", "<<", ">>", "&", "|", "^", "~",
-    "!", "+@", "-@", "[]", "[]=", "`", NULL };
-  for (int i = 0; ops[i]; i++) if (!strcmp(s, ops[i])) return 1;
-  return 0;
-}
 /* A literal key as #inspect writes it: a Symbol `:name`, quoted where the
    name is no identifier (`:"a b"`), a String quoted, with the escapes
    String#inspect makes. */
@@ -14602,7 +14572,7 @@ void kw_key_inspect(const char *kn, int is_sym, char *out, size_t n) {
 /* ...of `len` bytes: a key with a NUL byte (`:"half\x00x"`) */
 void kw_key_inspect_n(const char *kn, size_t len, int is_sym, char *out, size_t n) {
   size_t o = 0;
-  int quote = !is_sym || strlen(kn) != len || !sym_name_plain(kn);
+  int quote = !is_sym || strlen(kn) != len || !sp_sym_simple_text_p(kn);
   o += (size_t)snprintf(out + o, n - o, "%s%s", is_sym ? ":" : "", quote ? "\"" : "");
   const unsigned char *end = (const unsigned char *)kn + len;
   int unicode = !is_sym;

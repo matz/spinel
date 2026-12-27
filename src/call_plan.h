@@ -456,6 +456,9 @@ typedef struct {
      runs: each class's cells, the respond_to? of the name reads them so, cplan_presence_cells; ncells of them) */
   int *cell_cls, ncells;
   struct CplanCells *cells;
+  /* (the program's exception classes that lack the name, and those that define it: their objects have the
+     builtin exception's box, so the runtime's surface test cannot tell them apart; nexc_miss and nexc_has) */
+  int *exc_miss, nexc_miss, *exc_has, nexc_has;
 } CplanCaptureGuard;
 CplanCaptureGuard cplan_capture_guard(Compiler *c, int id, int wrapper, const char *sym);
 /* The method scope call `id` runs when it asks for `name`: on cls's

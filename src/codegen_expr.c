@@ -3845,16 +3845,15 @@ static int builtin_path_has_scope(Compiler *c, int id) {
    message would give, whose last segment is the constant's. 0 where the
    read is not in such a reader. */
 static int emit_scg_receiver_raise(Compiler *c, int id, const char *mn, Buf *b) {
-  Scope *rs = comp_scope_of(c, id);
-  const char *leaf = mn ? strrchr(mn, ':') : NULL;
-  if (!(rs && rs->is_cmethod && rs->name && !strncmp(rs->name, "__spinel_cg", 11) && leaf && leaf > mn &&
-        (rs->yields || cmethod_takes_self_cls(c, rs)))) return 0;
-  const_raise_open(b);
-  buf_puts(b, "sp_sprintf(\"uninitialized constant %s::");
-  emit_c_escaped(b, leaf + 1);
-  buf_printf(b, "\", %s(%s))", comp_class_base_display_fn(c), cmethod_self_cls(c, rs));
-  const_raise_close(b);
-  return 1;
+  Buf m; memset(&m, 0, sizeof m);
+  int in = emit_scg_receiver_msg(c, id, mn, &m);
+  if (in) {
+    const_raise_open(b);
+    buf_puts(b, m.p);
+    const_raise_close(b);
+  }
+  free(m.p);
+  return in;
 }
 
 static void emit_const_uninit_msg_on_class(Buf *b, int tk, int oid, int obj_k, const char *nm) {

@@ -3449,7 +3449,7 @@ static int scg_const_arg_shape(const NodeTable *nt, int node) {
   int sc; const int *sv = nt_call_args(nt, node, &sc);
   if (sc != 1 || nt_kind(nt, sv[0]) != NK_SymbolNode) return 0;
   const char *sym = nt_str(nt, sv[0], "value");
-  return sym && (!strncmp(sym, "__spinel_cg_", 12) || !strncmp(sym, "__spinel_cgp_", 13) || !strncmp(sym, "__spinel_cgi_", 13));
+  return scg_getter_const(sym) != NULL;
 }
 static void reject_dynamic_mixin_args(Compiler *c) {
   const NodeTable *nt = c->nt;

@@ -3607,10 +3607,7 @@ static int lr_scg_const_arg(Compiler *c, int node, int *core) {
   int sc; const int *sv = nt_call_args(nt, node, &sc);
   if (sc != 1 || nt_kind(nt, sv[0]) != NK_SymbolNode) return LR_UNKNOWN_CLASS;
   const char *sym = nt_str(nt, sv[0], "value");
-  const char *name = !sym ? NULL
-                   : !strncmp(sym, "__spinel_cg_", 12) ? sym + 12
-                   : !strncmp(sym, "__spinel_cgp_", 13) ? sym + 13
-                   : !strncmp(sym, "__spinel_cgi_", 13) ? sym + 13 : NULL;
+  const char *name = scg_getter_const(sym);
   if (!name || !*name) return LR_UNKNOWN_CLASS;
   int pc = lr_class_ref_at(c, rcv, NULL);
   if (pc < LR_MAIN) return LR_UNKNOWN_CLASS;
@@ -29201,9 +29198,7 @@ static int lr_feat_const_mixin(const NodeTable *nt, int node, const char **name)
   if (ac == 1 && !*name && nt_kind(nt, av[0]) == NK_CallNode && nt_ref(nt, av[0], "block") < 0 && nt_ref(nt, av[0], "arguments") < 0) {
     const char *hn = nt_str(nt, av[0], "name");
     int hr = nt_ref(nt, av[0], "receiver");
-    if (hn && (hr < 0 || nt_kind(nt, hr) == NK_SelfNode))
-      *name = !strncmp(hn, "__spinel_cg_", 12) ? hn + 12
-              : !strncmp(hn, "__spinel_cgp_", 13) || !strncmp(hn, "__spinel_cgi_", 13) ? hn + 13 : NULL;
+    if (hr < 0 || nt_kind(nt, hr) == NK_SelfNode) *name = scg_getter_const(hn);
   }
   return *name ? av[0] : -1;
 }
@@ -29546,9 +29541,7 @@ static const char *lr_cmod_def_read(const NodeTable *nt, int d, const char **eva
     /* (the call of its helper by now: desugar_self_const_get) */
     const char *hn = nt_str(nt, tv[0], "name");
     int hr = nt_ref(nt, tv[0], "receiver");
-    if (hn && (hr < 0 || nt_kind(nt, hr) == NK_SelfNode))
-      got = !strncmp(hn, "__spinel_cg_", 12) ? hn + 12
-            : !strncmp(hn, "__spinel_cgp_", 13) || !strncmp(hn, "__spinel_cgi_", 13) ? hn + 13 : NULL;
+    if (hr < 0 || nt_kind(nt, hr) == NK_SelfNode) got = scg_getter_const(hn);
   }
   if (!got || !sp_streq(got, name)) return NULL;
   const int *ev = es >= 0 ? nt_arr(nt, es, "body", &m) : NULL;

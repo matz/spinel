@@ -3178,11 +3178,10 @@ static int emit_backref_gvar(const char *s, Buf *b) {
 }
 
 static int emit_math_const(const char *s, Buf *b) {
-  static const BuiltinScopedConstRow rows[] = {
-    {"PI", "SP_FLT_PI", SC_RAW},
-    {"E",  "SP_FLT_E",  SC_RAW},
-  };
-  return EMIT_SCOPED_CONST(rows, s, b);
+  const char *c_expr = bop_math_const_c_expr(s);
+  if (!c_expr) return 0;
+  buf_puts(b, c_expr);
+  return 1;
 }
 
 static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k) {

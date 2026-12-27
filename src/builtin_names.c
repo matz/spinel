@@ -4407,7 +4407,7 @@ int is_pure_numeric_const(const char *mod, const char *name) {
     return sp_streq(name, "INFINITY") || sp_streq(name, "NAN") || sp_streq(name, "MAX") ||
            sp_streq(name, "MIN") || sp_streq(name, "EPSILON");
   if (sp_streq(mod, "Math"))
-    return sp_streq(name, "PI") || sp_streq(name, "E");
+    return bop_math_const_c_expr(name) != NULL;
   return 0;
 }
 

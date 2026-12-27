@@ -5952,35 +5952,36 @@ typedef struct {
   unsigned char argc;
   BopMathOp op;
   const char *c_fn;
+  const char *poly_c_fn;
 } BopMathEntry;
 
 static const BopMathEntry k_bop_math[] = {
-  { "sqrt",   1, BMATH_SQRT,     "sp_math_sqrt" },
-  { "sin",    1, BMATH_SIN,      "sin" },
-  { "cos",    1, BMATH_COS,      "cos" },
-  { "tan",    1, BMATH_TAN,      "tan" },
-  { "asin",   1, BMATH_ASIN,     "sp_math_asin" },
-  { "acos",   1, BMATH_ACOS,     "sp_math_acos" },
-  { "atan",   1, BMATH_ATAN,     "atan" },
-  { "sinh",   1, BMATH_SINH,     "sinh" },
-  { "cosh",   1, BMATH_COSH,     "cosh" },
-  { "tanh",   1, BMATH_TANH,     "tanh" },
-  { "asinh",  1, BMATH_ASINH,    "asinh" },
-  { "acosh",  1, BMATH_ACOSH,    "sp_math_acosh" },
-  { "atanh",  1, BMATH_ATANH,    "sp_math_atanh" },
-  { "exp",    1, BMATH_EXP,      "exp" },
-  { "cbrt",   1, BMATH_CBRT,     "sp_math_cbrt" },
-  { "expm1",  1, BMATH_EXPM1,    "expm1" },
-  { "log1p",  1, BMATH_LOG1P,    "sp_math_log1p" },
-  { "erf",    1, BMATH_ERF,      "erf" },
-  { "erfc",   1, BMATH_ERFC,     "erfc" },
-  { "gamma",  1, BMATH_GAMMA,    "sp_math_gamma" },
-  { "log",    1, BMATH_LOG,      "sp_math_log" },
-  { "log2",   1, BMATH_LOG2,     "sp_math_log2" },
-  { "log10",  1, BMATH_LOG10,    "sp_math_log10" },
-  { "atan2",  2, BMATH_ATAN2,    "atan2" },
-  { "hypot",  2, BMATH_HYPOT,    "hypot" },
-  { "log",    2, BMATH_LOG_BASE, "sp_math_log_base" },
+  { "sqrt",   1, BMATH_SQRT,     "sp_math_sqrt",     NULL },
+  { "sin",    1, BMATH_SIN,      "sin",              NULL },
+  { "cos",    1, BMATH_COS,      "cos",              NULL },
+  { "tan",    1, BMATH_TAN,      "tan",              NULL },
+  { "asin",   1, BMATH_ASIN,     "sp_math_asin",     NULL },
+  { "acos",   1, BMATH_ACOS,     "sp_math_acos",     NULL },
+  { "atan",   1, BMATH_ATAN,     "atan",             NULL },
+  { "sinh",   1, BMATH_SINH,     "sinh",             NULL },
+  { "cosh",   1, BMATH_COSH,     "cosh",             NULL },
+  { "tanh",   1, BMATH_TANH,     "tanh",             NULL },
+  { "asinh",  1, BMATH_ASINH,    "asinh",            NULL },
+  { "acosh",  1, BMATH_ACOSH,    "sp_math_acosh",    NULL },
+  { "atanh",  1, BMATH_ATANH,    "sp_math_atanh",    NULL },
+  { "exp",    1, BMATH_EXP,      "exp",              NULL },
+  { "cbrt",   1, BMATH_CBRT,     "sp_math_cbrt",     NULL },
+  { "expm1",  1, BMATH_EXPM1,    "expm1",            NULL },
+  { "log1p",  1, BMATH_LOG1P,    "sp_math_log1p",    NULL },
+  { "erf",    1, BMATH_ERF,      "erf",              NULL },
+  { "erfc",   1, BMATH_ERFC,     "erfc",             NULL },
+  { "gamma",  1, BMATH_GAMMA,    "sp_math_gamma",    NULL },
+  { "log",    1, BMATH_LOG,      "sp_math_log",      "sp_poly_math_log" },
+  { "log2",   1, BMATH_LOG2,     "sp_math_log2",     "sp_poly_math_log2" },
+  { "log10",  1, BMATH_LOG10,    "sp_math_log10",    "sp_poly_math_log10" },
+  { "atan2",  2, BMATH_ATAN2,    "atan2",            NULL },
+  { "hypot",  2, BMATH_HYPOT,    "hypot",            NULL },
+  { "log",    2, BMATH_LOG_BASE, "sp_math_log_base", "sp_poly_math_log_base" },
 };
 
 BopMathOp bop_math_lookup(const char *name, int argc) {
@@ -5995,5 +5996,30 @@ BopMathOp bop_math_lookup(const char *name, int argc) {
 const char *bop_math_c_fn(BopMathOp op) {
   for (size_t i = 0; i < sizeof(k_bop_math) / sizeof(k_bop_math[0]); i++)
     if (k_bop_math[i].op == op) return k_bop_math[i].c_fn;
+  return NULL;
+}
+
+const char *bop_math_poly_c_fn(BopMathOp op) {
+  for (size_t i = 0; i < sizeof(k_bop_math) / sizeof(k_bop_math[0]); i++)
+    if (k_bop_math[i].op == op) return k_bop_math[i].poly_c_fn;
+  return NULL;
+}
+
+typedef struct {
+  const char *name;
+  const char *c_expr;
+} BopMathConstEntry;
+
+static const BopMathConstEntry k_bop_math_consts[] = {
+  { "PI", "SP_FLT_PI" },
+  { "E",  "SP_FLT_E"  },
+};
+
+const char *bop_math_const_c_expr(const char *name) {
+  if (!name) return NULL;
+  for (size_t i = 0; i < sizeof(k_bop_math_consts) / sizeof(k_bop_math_consts[0]); i++) {
+    if (sp_streq(name, k_bop_math_consts[i].name))
+      return k_bop_math_consts[i].c_expr;
+  }
   return NULL;
 }

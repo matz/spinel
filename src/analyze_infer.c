@@ -17532,7 +17532,7 @@ static TyKind infer_const_read(Compiler *c, int id) {
   if (!nm) return TY_UNKNOWN;
   /* `include Math` exposes bare PI/E as Float constants (#2600): a fact
      of the whole program, read for the memo as one */
-  if (!lv && (sp_streq(nm, "PI") || sp_streq(nm, "E"))) {
+  if (!lv && bop_math_const_c_expr(nm)) {
     IMEMO_DEP_GLOBAL();
     if (c->has_include_math) return TY_FLOAT;
   }

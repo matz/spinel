@@ -1102,9 +1102,15 @@ typedef enum {
 } BopMathOp;
 
 /* Single Layer 1 catalog for plain float-returning Math.* operations, shared
-   by analyze_infer.c and codegen_call_module.c. Pass argc < 0 to match any
-   arity (type inference). */
+   by analyze_infer.c and call_plan.c. Pass argc < 0 to match any arity (type
+   inference). */
 BopMathOp bop_math_lookup(const char *name, int argc);
 const char *bop_math_c_fn(BopMathOp op);
+const char *bop_math_poly_c_fn(BopMathOp op);
+
+/* Single Layer 1 catalog for Math::PI / Math::E constants. Returns the C macro
+   expression (`"SP_FLT_PI"` / `"SP_FLT_E"`) when `name` is a built-in Math
+   constant, or NULL otherwise. */
+const char *bop_math_const_c_expr(const char *name);
 
 #endif

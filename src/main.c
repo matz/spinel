@@ -1242,6 +1242,21 @@ static int cc_os_predefine(const char *line) {
          !strncmp(line, "#define _WIN32 ", 15) || !strncmp(line, "#define __wasi__ ", 17);
 }
 
+/* The null device for a probe's shell command line. popen hands that line
+   to cmd.exe on Windows, where it is NUL, unless SPINEL_SHELL names a
+   POSIX sh (the shim's own test, lib/win32/sp_win32.c): there NUL is a
+   plain file name, and the redirect leaves an empty NUL file behind in the
+   current directory, while /dev/null is the device. */
+static const char *probe_null_device(void) {
+#ifdef _WIN32
+  const char *sh = getenv("SPINEL_SHELL");
+  if (sh && *sh && access(sh, F_OK) == 0) return "/dev/null";
+  return "NUL";
+#else
+  return "/dev/null";
+#endif
+}
+
 /* Probe target pointer width, i386 flag, and RUBY_PLATFORM (matching
    lib/spinel_rt.h's SP_RUBY_ARCH "-" SP_RUBY_OS) before sp_parse_file runs. */
 static const char *probe_target_platform(const char *cc_cmd, int target_wasi,
@@ -1260,11 +1275,8 @@ static const char *probe_target_platform(const char *cc_cmd, int target_wasi,
     int x64 = 0, arm64 = 0, is_i386 = 0, arm = 0, wasm32 = 0;
     int wasi = 0, lin = 0, fbsd = 0, obsd = 0, nbsd = 0, win32 = 0;
     char ccq[1024];
-#ifdef _WIN32
-    snprintf(ccq, sizeof ccq, "%s -E -dM -x c NUL 2>NUL", cc_cmd);
-#else
-    snprintf(ccq, sizeof ccq, "%s -E -dM -x c /dev/null 2>/dev/null", cc_cmd);
-#endif
+    const char *nul = probe_null_device();
+    snprintf(ccq, sizeof ccq, "%s -E -dM -x c %s 2>%s", cc_cmd, nul, nul);
     FILE *fp = popen(ccq, "r");
     int probed = 0;
     if (fp) {
@@ -1798,11 +1810,7 @@ static int write_ext_artifacts(const char *c_path) {
 
 enum { CC_NEWLIB = 1, CC_NEWLIB_DIRENT = 2 };
 static int probe_newlib(const char *cc_cmd) {
-#ifdef _WIN32
-  const char *nul = "NUL";
-#else
-  const char *nul = "/dev/null";
-#endif
+  const char *nul = probe_null_device();
   char q[1024], line[512];
   snprintf(q, sizeof q, "%s -E -dM -include unistd.h -x c %s 2>%s", cc_cmd, nul, nul);
   FILE *fp = popen(q, "r");

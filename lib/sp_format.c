@@ -2,7 +2,7 @@
    Self-contained: the shared value types (sp_types.h) + string allocator
    (sp_alloc.h) + libc formatting, and sp_time.c's Time renderer. */
 #include "sp_format.h"
-#include "sp_alloc.h"   /* sp_str_alloc_raw, sp_raise_cls, <math.h> for cos/sin/sqrt */
+#include "sp_alloc.h"   /* sp_str_from_bytes, sp_raise_cls, <math.h> for cos/sin/sqrt */
 #include "sp_dtoa.h"    /* sp_format_float (locale-independent %g) */
 #include <stdio.h>
 #include <string.h>
@@ -57,10 +57,7 @@ static const char *sp_complex_format(sp_Complex c, int insp) {
   int dig = m > 0 && im[m - 1] >= '0' && im[m - 1] <= '9';
   int n = snprintf(buf, sizeof buf, "%s%s%c%s%si%s", insp ? "(" : "", re, ineg ? '-' : '+', im, dig ? "" : "*", insp ? ")" : "");
   if (n < 0) n = 0; else if (n >= (int)sizeof buf) n = (int)sizeof buf - 1;
-  char *r = sp_str_alloc_raw(n + 1);
-  memcpy(r, buf, n);
-  r[n] = 0;
-  return r;
+  return sp_str_from_bytes(buf, (size_t)n);
 }
 const char *sp_complex_inspect(sp_Complex c) { return sp_complex_format(c, 1); }
 /* Complex#to_s: bare `re+imi` (no surrounding parens, unlike #inspect). */
@@ -70,20 +67,14 @@ const char *sp_rational_inspect(sp_Rational r) {
   char buf[64];
   int n = snprintf(buf, sizeof(buf), "(%lld/%lld)", (long long)r.num, (long long)r.den);
   if (n < 0) n = 0;
-  char *o = sp_str_alloc_raw(n + 1);
-  memcpy(o, buf, n);
-  o[n] = 0;
-  return o;
+  return sp_str_from_bytes(buf, (size_t)n);
 }
 /* Rational#to_s: bare `num/den` (no parens, unlike #inspect). */
 const char *sp_rational_to_s(sp_Rational r) {
   char buf[64];
   int n = snprintf(buf, sizeof(buf), "%lld/%lld", (long long)r.num, (long long)r.den);
   if (n < 0) n = 0;
-  char *o = sp_str_alloc_raw(n + 1);
-  memcpy(o, buf, n);
-  o[n] = 0;
-  return o;
+  return sp_str_from_bytes(buf, (size_t)n);
 }
 
 /* A boxed Range renders as the typed one does: an open side is left out

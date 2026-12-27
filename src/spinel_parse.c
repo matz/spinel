@@ -1745,6 +1745,8 @@ typedef struct {
   int in_pattern;
   int in_bo;
   int nest_depth;
+  unsigned char *def_guarded_call;   /* guarded by a predicate that makes a call */
+  int in_cli_def_dead_call;
 } SpPreScan;
 
 static void sp_pre_scan_note_const(SpPreScan *s, const char *nm, size_t len, int is_class_or_mod) {
@@ -1756,7 +1758,10 @@ static void sp_pre_scan_note_const(SpPreScan *s, const char *nm, size_t len, int
   if (len == 8 && memcmp(nm, "RbConfig", 8) == 0) s->ctx->allow_rbconfig = 0;
   int di = sp_pre_define_index(nm, len);
   if (di >= 0 && di < s->ctx->ndefs) {
-    if (s->in_cli_def_dead) s->def_guarded[di] = 1;
+    if (s->in_cli_def_dead) {
+      s->def_guarded[di] = 1;
+      if (s->in_cli_def_dead_call) s->def_guarded_call[di] = 1;
+    }
     else s->ctx->def_shadowed[di] = 1;
   }
 }
@@ -1784,6 +1789,27 @@ static int sp_pre_pm_sent_name(const pm_parser_t *p, const pm_call_node_t *c,
   return 1;
 }
 
+/* Does deciding `pred` make a call: anything but defined?, and, or and
+   parentheses around them? `defined?(NAME)` dispatches no method, so a
+   reopened core operator cannot change what it answers. */
+static int sp_pre_pm_pred_calls(const pm_node_t *pred) {
+  if (!pred) return 0;
+  switch (PM_NODE_TYPE(pred)) {
+    case PM_DEFINED_NODE: return 0;
+    case PM_AND_NODE: return sp_pre_pm_pred_calls(((const pm_and_node_t *)pred)->left) ||
+                             sp_pre_pm_pred_calls(((const pm_and_node_t *)pred)->right);
+    case PM_OR_NODE: return sp_pre_pm_pred_calls(((const pm_or_node_t *)pred)->left) ||
+                            sp_pre_pm_pred_calls(((const pm_or_node_t *)pred)->right);
+    case PM_PARENTHESES_NODE: {
+      const pm_node_t *b = ((const pm_parentheses_node_t *)pred)->body;
+      if (b && PM_NODE_TYPE(b) == PM_STATEMENTS_NODE && ((const pm_statements_node_t *)b)->body.size == 1)
+        return sp_pre_pm_pred_calls(((const pm_statements_node_t *)b)->body.nodes[0]);
+      return 1;
+    }
+    default: return 1;
+  }
+}
+
 static bool sp_pre_scan_visit(const pm_node_t *node, void *data) {
   SpPreScan *s = data;
   pm_node_type_t t = PM_NODE_TYPE(node);
@@ -1798,10 +1824,18 @@ static bool sp_pre_scan_visit(const pm_node_t *node, void *data) {
     SpPreFileCtx dctx = { 1, 0, 0, 0, s->ctx->allow_object, 0, 0, 1, s->all_shad, s->ctx->ndefs };
     int tr = sp_pre_pm_truth(s->p, cond.pred, &dctx, !s->in_bo, 0);
     if (tr >= 0) {
-      int take_body = tr != cond.is_unless;
+      int take_body = tr != cond.is_unless, calls = sp_pre_pm_pred_calls(cond.pred);
       pm_visit_node(cond.pred, sp_pre_scan_visit, s);
-      if (cond.body) { s->in_cli_def_dead += !take_body; pm_visit_node(cond.body, sp_pre_scan_visit, s); s->in_cli_def_dead -= !take_body; }
-      if (cond.other) { s->in_cli_def_dead += take_body; pm_visit_node(cond.other, sp_pre_scan_visit, s); s->in_cli_def_dead -= take_body; }
+      if (cond.body) {
+        s->in_cli_def_dead += !take_body; s->in_cli_def_dead_call += !take_body && calls;
+        pm_visit_node(cond.body, sp_pre_scan_visit, s);
+        s->in_cli_def_dead -= !take_body; s->in_cli_def_dead_call -= !take_body && calls;
+      }
+      if (cond.other) {
+        s->in_cli_def_dead += take_body; s->in_cli_def_dead_call += take_body && calls;
+        pm_visit_node(cond.other, sp_pre_scan_visit, s);
+        s->in_cli_def_dead -= take_body; s->in_cli_def_dead_call -= take_body && calls;
+      }
       return false;
     }
   }
@@ -1973,16 +2007,21 @@ static void sp_pre_scan_file(const pm_parser_t *p, const pm_node_t *root,
   }
   if (!root) return;
   unsigned char *guarded = nd > 0 ? calloc((size_t)nd, 1) : NULL;
+  unsigned char *guarded_call = nd > 0 ? calloc((size_t)nd, 1) : NULL;
   unsigned char *all_shad = nd > 0 ? malloc((size_t)nd) : NULL;
-  if (nd > 0 && (!guarded || !all_shad)) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
+  if (nd > 0 && (!guarded || !guarded_call || !all_shad)) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
   if (all_shad) memset(all_shad, 1, (size_t)nd);
-  SpPreScan s = { p, out, guarded, all_shad, 0, 0, 0, 0 };
+  SpPreScan s = { p, out, guarded, all_shad, 0, 0, 0, 0, guarded_call, 0 };
   pm_visit_node(root, sp_pre_scan_visit, &s);
   sp_pre_note_frame(p, out, root);
+  /* The guards were decided as if no core operator were reopened: one that
+     made a call (Object.const_defined?(:NAME)) is not trusted once one is */
   if (out->has_remove_const || out->core_ops_reopened || !out->allow_object) {
-    for (int i = 0; i < nd; i++) if (guarded[i]) out->def_shadowed[i] = 1;
+    for (int i = 0; i < nd; i++)
+      if (guarded[i] && (out->has_remove_const || !out->allow_object || guarded_call[i])) out->def_shadowed[i] = 1;
   }
   free(guarded);
+  free(guarded_call);
   free(all_shad);
 }
 

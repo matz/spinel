@@ -7120,12 +7120,14 @@ int cplan_self_class_new_kind(Compiler *c, int id, int k) {
 }
 /* The version of the one definition d of `name` a call meets (the window's
    one): d must be a def, or with aliased an alias or a reader (not a
-   mixin's copy, whose window the record does not place yet), that ran
+   mixin's copy, whose window the record does not place yet) or with
+   CWV_MADE a define_method with a block of its own, that ran
    there for sure (not under a condition, nor after a statement that may
    raise in a begin body with rescue clauses: elab_point_partial);
    ct_def_version's, -1 for any other */
 static int ct_window_def(Compiler *c, int cls, const char *name, int sg, int aliased, const LrDef *d) {
-  if (!d || (d->kind != LR_DEF && !(aliased && (d->kind == LR_ALIAS || d->kind == LR_READER))) || d->may || d->unplaced ||
+  if (!d || (d->kind != LR_DEF && !((aliased & CWV_ALIASED) && (d->kind == LR_ALIAS || d->kind == LR_READER)) &&
+             !((aliased & CWV_MADE) && d->kind == LR_DEFINE_METHOD && d->scope > 0)) || d->may || d->unplaced ||
       elab_point_partial(c, d->node)) return -1;
   int dc = -1;
   return ct_def_version(c, cls, name, sg, d, &dc);
@@ -7157,7 +7159,7 @@ int cplan_hook_at(Compiler *c, int id, int cid, const char *name) {
   if (framed) elab_plan_leave(c);
   if (n == 1 && !ds[0]) return CPH_ABSENT;   /* (no version at any state of the window: the def comes after every run of the site) */
   /* (the version the window proves is the one that runs, which a later reopening's table entry may not be) */
-  int v = cplan_window_version(c, id, cid, name, 0, 0);
+  int v = cplan_window_version(c, id, cid, name, 0, CWV_MADE);
   return v >= 0 ? v : CPH_UNKNOWN;
 }
 /* Does call id meet versions after its point (elab_call_meet's 1): it runs
@@ -27326,6 +27328,15 @@ static int cplan_reader_takes_args(const NodeTable *nt, int id, int is_setter_va
   return be < 0 || nt_kind(nt, be) == NK_LocalVariableReadNode || nt_kind(nt, be) == NK_SymbolNode;
 }
 
+/* See call_plan.h. */
+const NativeMethod *cplan_native_all_rest(const Compiler *c, int nk, const char *name) {
+  for (int i = 0; i < c->n_native_methods; i++) {
+    const NativeMethod *m = &c->native_methods[i];
+    if (m->class_id == nk && m->kind == 0 && m->rest && m->nargs == 0 && sp_streq(m->name, name)) return m;
+  }
+  return NULL;
+}
+
 /* The arms the user-class loop of a poly dispatch with arguments writes. */
 static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, const int *argv,
                               TyKind ret, PolyPlan *p, int full) {
@@ -27394,13 +27405,8 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
     }
     int nk = comp_native_binding_class(c, k, name);
     if (nk >= 0) {
-      if (kw_pos && has_splat_arg && argc == 1 && splat_a == 0 && kwh < 0 && c->classes[k].instantiated) {
-        const NativeMethod *rm = NULL;
-        for (int i = 0; i < c->n_native_methods && !rm; i++) {
-          const NativeMethod *m = &c->native_methods[i];
-          if (m->class_id == nk && m->kind == 0 && m->rest && m->nargs == 0 && sp_streq(m->name, name))
-            rm = m;
-        }
+      if (has_splat_arg && kwh < 0 && c->classes[k].instantiated) {
+        const NativeMethod *rm = cplan_native_all_rest(c, nk, name);
         if (!rm) continue;
         TyKind mret = sp_streq(rm->ret, "self") ? ty_object(k) : native_spec_to_ty(rm->ret);
         cpoly_add(p, &cap, PA_NATIVE, k, -1, mret, cpoly_native_conv(mret, ret, is_setter_val));

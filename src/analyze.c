@@ -16767,7 +16767,7 @@ static int desugar_kernel_recv(Compiler *c) {
    (a plain read or literal is used twice, without the temporary). A name
    the program defines for itself (its own puts, on Kernel or Object, or on
    an instance_eval block's receiver) is left alone, as is
-   a print with no argument (it prints $_) and a puts / print with a splat.
+   a print with no argument (it prints $_). One with a splat is sbo_splat_output's.
    An object with a write but no puts stored into $stdout takes the lines
    through that write (sp_poly_puts_to). The shapes left over (pp, a
    splatted p) are refused by the emitter (refuse_unredirected_output).
@@ -16888,6 +16888,45 @@ static int desugar_std_stream_bare_input(Compiler *c) {
   free(calls);
   return changed;
 }
+/* `puts(*a, b)` -> `(t = [*a, b]; $stdout.puts(*t))`: the arguments are evaluated before $stdout is read. A print
+   that may be left with none prints $_: `(t = [*a]; t.empty? ? $stdout.print($_) : $stdout.print(*t))`. The two
+   statements go in stm. */
+static int sbo_splat_output(Compiler *c, int id, const char *nm, const int *argv, int argc, Scope *sc, int *stm) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int may_be_empty = sp_streq(nm, "print");
+  for (int k = 0; k < argc; k++) {
+    if (nt_kind(nt, argv[k]) == NK_KeywordHashNode) nt_node_set_type(nt, argv[k], "HashNode");
+    if (nt_kind(nt, argv[k]) != NK_SplatNode) may_be_empty = 0;
+  }
+  char tn[64];
+  snprintf(tn, sizeof tn, "__sbo_%s_a", comp_node_tag(c, id));
+  int arr = nt_new_node(nt, "ArrayNode"), w = nt_new_node(nt, "LocalVariableWriteNode");
+  int rd = nt_new_node(nt, "LocalVariableReadNode"), sp = nt_new_node(nt, "SplatNode");
+  if (arr < 0 || w < 0 || rd < 0 || sp < 0) return 0;
+  nt_node_set_arr(nt, arr, "elements", argv, argc);
+  nt_node_set_str(nt, w, "name", tn);
+  nt_node_set_ref(nt, w, "value", arr);
+  nt_node_set_int(nt, w, "depth", 0);
+  nt_node_set_str(nt, rd, "name", tn);
+  nt_node_set_int(nt, rd, "depth", 0);
+  nt_node_set_ref(nt, sp, "expression", rd);
+  int out = sbo_call(nt, sbo_stdout_read(c, id), nm, &sp, 1, id);
+  if (out >= 0) nt_node_set_int(nt, out, "kernel_out", 1);   /* (an object with a write alone takes it, emit_poly_builtin_default) */
+  if (out >= 0 && may_be_empty) {
+    int last = sbo_gvar_read(c, id, "$_");
+    int none = sbo_call(nt, nt_clone_subtree(nt, rd), "empty?", NULL, 0, id);
+    int alone = sbo_call(nt, sbo_stdout_read(c, id), nm, &last, 1, id);
+    if (last < 0 || none < 0 || alone < 0) return 0;
+    nt_mark_builtin_call(nt, none);
+    comp_gvar_intern(c, "_");
+    out = disp_choose(nt, none, alone, out);
+  }
+  if (out < 0) return 0;
+  scope_local_intern(sc, tn);
+  stm[0] = w;
+  stm[1] = out;
+  return 1;
+}
 static int desugar_std_stream_bare_output(Compiler *c) {
   if (!std_stream_assigned(c, "$stdout")) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
@@ -16909,8 +16948,11 @@ static int desugar_std_stream_bare_output(Compiler *c) {
     /* putc takes one character, which $stdout.putc writes */
     if (is_putc && (argc != 1 || nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK))) continue;
     if ((is_print || is_printf) && argc == 0) continue;
-    /* a splat or block argument to puts / print is left to the emitter */
-    if ((is_puts || is_print) && nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK)) continue;
+    /* a block argument to puts / print is left to the emitter */
+    if ((is_puts || is_print) && nt_argv_has(nt, argv, argc, NT_ARG_BLOCK)) continue;
+    /* Kernel#print writes through $stdout's write: a splat where a print of the program's may answer is left too */
+    int splat = (is_puts || is_print) && nt_argv_has(nt, argv, argc, NT_ARG_SPLAT);
+    if (splat && is_print && !an_name_maker_free(c, "print", 0)) continue;
     /* p hands back its argument (several: an Array of them); a splat is
        left to the emitter, which refuses it */
     if (is_p) {
@@ -16937,7 +16979,7 @@ static int desugar_std_stream_bare_output(Compiler *c) {
     /* a putc the program names for itself (an object stored into $stdout may
        answer it) is $stdout's putc */
     int putc_own = is_putc && !an_name_maker_free(c, "putc", 0);
-    if (is_puts || is_print || putc_own) {
+    if ((is_puts || is_print || putc_own) && !splat) {
       /* `puts k: 1` prints the Hash */
       for (int k = 0; k < argc; k++)
         if (nt_kind(nt, argv[k]) == NK_KeywordHashNode) nt_node_set_type(nt, argv[k], "HashNode");
@@ -16952,7 +16994,11 @@ static int desugar_std_stream_bare_output(Compiler *c) {
     else {
       /* the text to write, and what the call answers */
       int stm[64], ns = 0, ok = 1;
-      if (is_p) {
+      if (splat) {
+        if (!sbo_splat_output(c, id, nm, argv, argc, sc, stm)) continue;
+        ns = 2;
+      }
+      else if (is_p) {
         /* every argument is evaluated before anything prints */
         int reads[16], writes[16];
         for (int k = 0; k < argc && ok; k++) {
@@ -47258,6 +47304,17 @@ static int splat_fw_same_scope(const NodeTable *nt, const Scope *s) {
 static int splat_class_reader_entry(const Scope *s, const char *name) {
   return (s->entry == ENTRY_TABLE || s->entry == ENTRY_DISPATCH) && s->is_cmethod && s->class_id >= 0 && bop_class_answers(name, 0, 0);
 }
+/* Is `id` a call on Kernel itself, `Kernel.abort(*a)` (the Kernel arm of
+   `c.abort(*a)` where c may be the module)? It reaches a def of the name on
+   Kernel and no other class's: a Runner#abort(*a) left the splat whole on
+   that arm, and the C call took the Array for the message. */
+static int splat_call_on_kernel(const NodeTable *nt, int id) {
+  int r = nt_ref(nt, id, "receiver");
+  return r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode && nt_name_is(nt, r, SYM_KERNEL);
+}
+static int splat_scope_on_kernel(const Compiler *c, const Scope *s) {
+  return s->class_id >= 0 && sp_streq(c->classes[s->class_id].name, "Kernel");
+}
 /* Is the splat call `id` of `name` one a method of the program's own of
    the name may take with counts other than the builtin's l..h? Its splat
    call reaches such a method as before, rather than the builtin's arms. A
@@ -47268,9 +47325,11 @@ static int splat_class_reader_entry(const Scope *s, const char *name) {
    reaches, whose counts decide. */
 static int splat_program_def_owns(Compiler *c, int id, const char *name, int l, int h) {
   const NodeTable *nt = c->nt;
+  int on_kernel = splat_call_on_kernel(nt, id);
   for (int si = 0; si < c->nscopes; si++) {
     const Scope *s = &c->scopes[si];
     if (!s->name || !sp_streq(s->name, name) || splat_builtin_ctor_other_cnew(c, s, id)) continue;
+    if (on_kernel && !splat_scope_on_kernel(c, s)) continue;
     if (splat_fw_same_scope(nt, s)) continue;
     if (splat_class_reader_entry(s, name)) {
       int to[VER_MAX_ARMS + 1], n = ver_entry_targets(c, si, to, NULL), other = 0;
@@ -48786,9 +48845,11 @@ static int splat_disp_widen_user_scopes(Compiler *c, SplatDispPlan *P) {
       cplan_builtin_call(c, id) || splat_recv_is_builtin_subclass(c, id, cnm))
     return 1;
   size_t cl = strlen(cnm);
+  int on_kernel = splat_call_on_kernel(nt, id);
   for (int si = 0; si < c->nscopes; si++) {
     Scope *s = &c->scopes[si];
     if (!s->name || !sp_streq(s->name, cnm)) continue;
+    if (on_kernel && !splat_scope_on_kernel(c, s)) continue;
     if (recv >= 0 && !s->is_cmethod && class_is_string_sub(c, s->class_id) &&
         (infer_type(c, recv) == TY_STRING || splat_recv_is_to_str_of_self(nt, recv) ||
          (nt_int(nt, recv, "held_recv", 0) > 0 &&

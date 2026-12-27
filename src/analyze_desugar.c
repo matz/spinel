@@ -33757,16 +33757,37 @@ static void fwd_ns_key(const NodeTable *nt, int id, char *key, size_t cap);
    after an edit) is so walked at most once over all its questions, and
    never further than the scan went. An entry counts when it carries the
    tree's stamp, so an edit clears nothing. */
-static struct NtHolders *fwd_holders(const NodeTable *nt) {
-  NodeTable *m = (NodeTable *)nt;   /* the index is the table's own */
-  if (!m->holders) {
-    m->holders = sp_xcalloc(1, sizeof *m->holders);
-    m->holders->bn = -1;
-    m->holders->cnt = -1;
-  }
-  return m->holders;
+typedef struct {
+  int *par;
+  unsigned *stamp;
+  int cap;
+  unsigned cur;
+  int hi, k;
+  const int *bv;
+  int bn;
+  unsigned ver;
+  unsigned long edits;
+  int cnt;
+} FwdHolders;
+
+static void fwd_holders_free(void *p) {
+  FwdHolders *h = (FwdHolders *)p;
+  free(h->par);
+  free(h->stamp);
+  free(h);
 }
-static void fwd_lex_restamp(const NodeTable *nt, struct NtHolders *h) {
+
+static FwdHolders *fwd_holders(const NodeTable *nt) {
+  FwdHolders *h = (FwdHolders *)nt_cache_get(nt, NT_CACHE_HOLDERS);
+  if (!h) {
+    h = sp_xcalloc(1, sizeof *h);
+    h->bn = -1;
+    h->cnt = -1;
+    nt_cache_set((NodeTable *)nt, NT_CACHE_HOLDERS, h, fwd_holders_free);
+  }
+  return h;
+}
+static void fwd_lex_restamp(const NodeTable *nt, FwdHolders *h) {
   if (nt->count > h->cap) {
     int cap = h->cap > 0 ? h->cap : 1024;
     while (cap < nt->count) cap *= 2;
@@ -33791,7 +33812,7 @@ static void fwd_lex_restamp(const NodeTable *nt, struct NtHolders *h) {
    statements in ct's body too: a class or module it opens (`module A; if
    c; module E; ...`) is A's, as Ruby's lexical scope makes it, so its
    statements are held by ct as well. */
-static void fwd_lex_stamp(const NodeTable *nt, struct NtHolders *h, int ct, int st, int depth) {
+static void fwd_lex_stamp(const NodeTable *nt, FwdHolders *h, int ct, int st, int depth) {
   if (st < 0 || st >= nt->count) return;
   int held[2] = { st, fwd_body_def(nt, st) };
   for (int j = 0; j < 2; j++)
@@ -33814,7 +33835,7 @@ static void fwd_lex_stamp(const NodeTable *nt, struct NtHolders *h, int ct, int 
 }
 static int fwd_lex_parent(const NodeTable *nt, int id) {
   if (id < 0 || id >= nt->count) return -1;
-  struct NtHolders *h = fwd_holders(nt);
+  FwdHolders *h = fwd_holders(nt);
   /* a body rewritten in place (nt_node_set_arr) counts an edit, not a
      version */
   if (h->ver != nt->version || h->edits != (unsigned long)nt->edits || h->cnt != nt->count)
@@ -78758,26 +78779,41 @@ static int ffi_package_loaded(const NodeTable *nt) {
 
 /* (the names of the definitions among the first n0 nodes whose body extends
    the library, found in one walk for each state of the table, its count,
-   version and edits, and kept on the table, which frees them: the passes ask
-   once per class definition, and each walk was the size of the program) */
-struct NtFfiLibs { int n0, count, n, cap; unsigned version; unsigned long edits; const char *names[]; };
+   version and edits, and kept in NT_CACHE_FFI_LIBS, which nt_free frees: the
+   passes ask once per class definition, and each walk was the size of the
+   program) */
+typedef struct {
+  int n0, count, n, cap;
+  unsigned version;
+  unsigned long edits;
+  const char **names;
+} FfiLibsCache;
+
+static void ffi_libs_cache_free(void *p) {
+  FfiLibsCache *f = (FfiLibsCache *)p;
+  free(f->names);
+  free(f);
+}
+
 static int ffi_library_module(const NodeTable *nt, const char *mn, int n0) {
   if (!ffi_package_loaded(nt)) return 0;
-  NodeTable *w = (NodeTable *)nt;   /* (the names are the table's own) */
-  struct NtFfiLibs *f = w->ffi_libs;
+  FfiLibsCache *f = (FfiLibsCache *)nt_cache_get(nt, NT_CACHE_FFI_LIBS);
   if (!f || f->n0 != n0 || f->count != nt->count || f->version != nt->version || f->edits != nt->edits) {
-    if (!f) { f = sp_xcalloc(1, sizeof *f + 8 * sizeof f->names[0]); f->cap = 8; }
+    if (!f) {
+      f = sp_xcalloc(1, sizeof *f);
+      f->n0 = -1;
+      nt_cache_set((NodeTable *)nt, NT_CACHE_FFI_LIBS, f, ffi_libs_cache_free);
+    }
     f->n = 0;
     int ndk = 0; const NodeKind *dk = class_def_kinds(&ndk);
     for (int dh = 0; dh < ndk; dh++) NT_FOREACH_KIND(nt, dk[dh], m) {
       if (m >= n0 || (!class_def_is_module(nt, m) && !class_def_is_class(nt, m))) continue;
       const char *nm = class_def_name(nt, m);
       if (!nm || !body_extends_ffi_library(nt, class_def_body(nt, m))) continue;
-      if (f->n == f->cap) { f = sp_xrealloc(f, sizeof *f + 2 * (size_t)f->cap * sizeof f->names[0]); f->cap *= 2; }
+      SP_VEC_ENSURE(f->names, f->cap, f->n + 1, 8);
       f->names[f->n++] = nm;
     }
     f->n0 = n0; f->count = nt->count; f->version = nt->version; f->edits = nt->edits;
-    w->ffi_libs = f;
   }
   for (int i = 0; i < f->n; i++) if (sp_streq(f->names[i], mn)) return 1;
   return 0;

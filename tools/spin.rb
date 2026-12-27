@@ -191,7 +191,7 @@ end
 # "spinel <release> (<sha>) [...]" -- "" when unknown; keys the R8 probe
 # records, since two builds of one release differ only there
 def spinel_rev
-  f = sh_read(spinel_bin + " --version").split(" ")
+  f = sh_read(sh_word(spinel_bin) + " --version").split(" ")
   r = f.length >= 3 ? f[2] : ""
   r = r[1, r.length - 2] if r.length >= 2 && r[0] == "(" && r[r.length - 1] == ")"
   r == "unknown" ? "" : r
@@ -931,7 +931,7 @@ def native_build_libs_for(name, dir, version, consumer_feats, output_dirs = nil)
   end
   keyf = File.join(shared_tmp, "spin_key_#{Process.pid}")
   File.write(keyf, keysrc)
-  key = native_hash_pipe("cat " + keyf)[0..15]
+  key = native_hash_pipe("cat " + sh_word(keyf))[0..15]
   File.delete(keyf)
   out = native_out_dir(name, version, key)
   output_dirs << out if output_dirs
@@ -1062,7 +1062,7 @@ end
 
 def sh_read(cmd)
   tmp = File.join(shared_tmp, "spin_out_#{Process.pid}")
-  system(cmd + " > " + tmp + " 2>/dev/null")
+  system(cmd + " > " + sh_word(tmp) + " 2>/dev/null")
   out = File.exist?(tmp) ? File.read(tmp).strip : ""
   File.delete(tmp) if File.exist?(tmp)
   out
@@ -1792,7 +1792,7 @@ end
 
 # The spinel command line for one entry, also collected by spin test.
 def compile_cmd(prj, entry, out, extra)
-  cmd = "#{spinel_bin} #{entry} #{prj.compile_flags}"
+  cmd = "#{sh_word(spinel_bin)} #{entry} #{prj.compile_flags}"
   cmd += " #{extra}" if extra != ""
   # `spin build --debug` / `-g` (or SPIN_DEBUG=1) forwards the compiler's
   # debug build (#line + -g -O0) so the emitted binary is steppable in
@@ -1925,7 +1925,7 @@ def compile(prj, entry, out, extra)
     # check below.
     ok = run_command(compile_cmd(prj, entry, out, extra), text: text)
   else
-    ok = system(compile_cmd(prj, entry, out, extra) + " 2>#{err}")
+    ok = system(compile_cmd(prj, entry, out, extra) + " 2>#{sh_word(err)}")
     text = File.exist?(err) ? File.read(err) : ""
     $stderr.print text unless text.empty?
     File.unlink(err) if File.exist?(err)
@@ -2073,12 +2073,12 @@ def cmd_pack(prj, targets, outdir)
   tmp = ENV["TMPDIR"].to_s
   tmp = shared_tmp if tmp == ""
   ccf = File.join(tmp, "spin-pack-#{Process.pid}.build")
-  unless system("#{spinel_bin} #{entry} #{flags} -c --force --print-build -o #{cfile} > #{ccf}")
-    system("rm -f #{ccf}")
+  unless system("#{sh_word(spinel_bin)} #{entry} #{flags} -c --force --print-build -o #{cfile} > #{sh_word(ccf)}")
+    system("rm -f #{sh_word(ccf)}")
     spin_die("pack: the compiler could not translate bin/#{name}.rb")
   end
   report = File.read(ccf)
-  system("rm -f #{ccf}")
+  system("rm -f #{sh_word(ccf)}")
 
   # Read the report. One line per ingredient, `kind value`, so this is a split
   # on the first space and nothing more -- the previous shape of this was a
@@ -3092,7 +3092,7 @@ def cmd_ext_build(root)
   kernel = File.join(root, "lib", pkg, "kernel.rb")
   spin_die("#{kernel}: not found") unless File.exist?(kernel)
   Dir.mkdir(extdir) unless File.exist?(extdir)
-  cmd = spinel_bin + " " + kernel + " -c --no-line-map --ext cruby" +
+  cmd = sh_word(spinel_bin) + " " + kernel + " -c --no-line-map --ext cruby" +
         " --ext-init spx_init_" + pkg +
         " --ext-entry " + entries +
         " -o " + File.join(extdir, pkg + ".c")
@@ -3414,7 +3414,7 @@ when "--version"
   # beside one and otherwise the one on PATH, so it CAN be another build;
   # only then is it named, on a second line.
   mine = "spin #{SPIN_RELEASE} (#{SPIN_BUILD_REV})"
-  sv = sh_read(spinel_bin + " --version").strip
+  sv = sh_read(sh_word(spinel_bin) + " --version").strip
   f = sv.split(" ")
   same = f.length >= 3 && f[1] == SPIN_RELEASE && f[2] == "(#{SPIN_BUILD_REV})"
   cc = sv.index("[") ? sv[sv.index("[")..-1] : ""

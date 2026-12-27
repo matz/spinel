@@ -36769,6 +36769,10 @@ int elab_cmx_bi_marks;   /* (analyze.h) */
 static int lr_const_may_be_builtin(Compiler *c, int id, const char *key) {
   const char *nm = nt_str(c->nt, id, "name");
   if (!nm || strstr(nm, "::") || !(is_builtin_class_name(nm) || is_builtin_module_name(nm) || is_builtin_exception_name(nm))) return 0;
+  /* (a class under BasicObject has no Object on its chain to find the builtin in) */
+  const Scope *es = comp_scope_of(c, id);
+  int cls = es && es->class_id >= 0 ? es->class_id : c->node_cbody && id < c->node_cap ? c->node_cbody[id] : -1;
+  if (cls >= 0 && !lr_object_chain(c, cls)) return 0;
   int n = 0;
   ElabConstFallback *f = elab_const_fallbacks(c, id, key, &n);
   free(f);

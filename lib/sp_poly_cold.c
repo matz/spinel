@@ -1407,13 +1407,6 @@ void sp_poly_puts(sp_RbVal v)
         const char *rs = sp_poly_rangesub_display(v, 0);
         if (rs) { sp_puts_str_line(rs); break; }
       }
-      /* (a Hash subclass instance whose class defines to_s. puts walks an
-         Array subclass's elements and writes a String's bytes, as CRuby's
-         puts calls to_s on neither) */
-      if (SP_UNLIKELY(sp_bsub_cls_fn != NULL) && sp_poly_is_hash_kind(v.cls_id)) {
-        const char *own = sp_poly_bsub_display(v, 0);
-        if (own) { sp_puts_str_line(own); break; }
-      }
       /* an Array of Integers or Floats where the program reopens a builtin's
          #to_s: each element through it, as the Array of the poly arm writes
          them */

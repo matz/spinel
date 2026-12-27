@@ -49,3 +49,17 @@ puts format("%s", h5).sub(/0x\h+/, "X")
 puts [h5, 2].join(",").sub(/0x\h+/, "X")
 puts "#{h5}".sub(/0x\h+/, "X")
 p h5
+
+# puts converts by to_ary first: a Hash subclass's to_ary wins over its to_s
+class H7 < Hash
+  def to_ary = ["line"]
+  def to_s = "hash"
+end
+puts [H7.new, 1]
+puts [H7.new, 0].first
+class H8 < Hash; def to_ary = 5; end
+begin
+  puts [H8.new, 1].first
+rescue TypeError => e
+  puts e.class
+end

@@ -16962,6 +16962,11 @@ static int desugar_std_stream_bare_output(Compiler *c) {
     /* Kernel#print writes through $stdout's write: a splat where a print of the program's may answer is left too */
     int splat = (is_puts || is_print) && nt_argv_has(nt, argv, argc, NT_ARG_SPLAT);
     if (splat && is_print && !an_name_maker_free(c, "print", 0)) continue;
+    /* (an empty **h is no argument, which the list cannot tell from {}) */
+    if (splat) {
+      int kwh = nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode ? argv[argc - 1] : -1;
+      if (kwh >= 0 && nt_kwh_spreads(nt, kwh)) continue;
+    }
     /* p hands back its argument (several: an Array of them); a splat is
        left to the emitter, which refuses it */
     if (is_p) {

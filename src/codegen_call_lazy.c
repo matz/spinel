@@ -279,7 +279,7 @@ static int lazy_alias_src_hoist_1(Compiler *c, int write) {
   if (lazy_src_constant(nt, src) || lazy_src_stable_local(c, src, write)) return -1;
   Repr st_repr = repr_of(c, src);
   TyKind st = st_repr.as_ty;
-  if (st_repr.kind != RK_BOXED && st != TY_RANGE && !needs_root(st)) return -1;
+  if (st_repr.kind != RK_BOXED && st != TY_RANGE && st != TY_STR_RANGE && !needs_root(st)) return -1;
   /* a variable read as another kind (a Hash walked as its pairs) is a view
      with no call to make again */
   if (nt_kind(nt, src) == NK_LocalVariableReadNode) {
@@ -701,9 +701,9 @@ static void lazy_pipe_bind_hoisted_src(LazyPipeCtx *P) {
   Repr hr = repr_of(c, hn);
   if (hr.kind == RK_BOXED) buf_puts(&ub, lr.p);
   else emit_unbox_text(c, hr.as_ty, lr.p, &ub);
-  /* (the pipeline walks a Range literal's ends, which the kept Range's are; a boxed one, whose kind the run
-     decides, it streams whole: lazy_pipe_classify_src) */
-  if (hn == P->lazy_src && nt_kind(nt, P->lazy_src) == NK_RangeNode && hr.kind != RK_BOXED) {
+  /* (the pipeline walks an Integer Range literal's ends, which the kept Range's are; a String one, or a boxed
+     one, whose kind the run decides, it streams whole: lazy_pipe_classify_src) */
+  if (hn == P->lazy_src && nt_kind(nt, P->lazy_src) == NK_RangeNode && hr.kind != RK_BOXED && hr.as_ty == TY_RANGE) {
     int rl = nt_ref(nt, P->lazy_src, "left"), rr = nt_ref(nt, P->lazy_src, "right");
     /* (an end the analysis boxed, a promoted Integer, reads boxed) */
     if (rl >= 0)

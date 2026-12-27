@@ -22016,7 +22016,19 @@ sp_Enumerator *sp_Enumerator_with_object_enum(sp_Enumerator *e, sp_RbVal memo) {
   return sp_enum_pairs_ewo(sp_box_poly_array(pairs), sp_box_obj(e, SP_BUILTIN_ENUMERATOR), memo);
 }
 
+/* a cycle or cycle(n) over a Range with no end is read as it is pulled, its first round never over; NULL for another */
+static sp_Enumerator *sp_range_cycle_gen(sp_RbVal v, sp_int n, sp_bool counted) {
+  if (v.tag != SP_TAG_OBJ || !v.v.p) return NULL;
+  if (v.cls_id == SP_BUILTIN_RANGE ? !((sp_Range *)v.v.p)->noend || ((sp_Range *)v.v.p)->nobeg
+                                   : v.cls_id != SP_BUILTIN_STR_RANGE || sp_srange_value(v.v.p).last != NULL) return NULL;
+  SP_GC_ROOT_RBVAL(v);
+  sp_Enumerator *w = sp_Enumerator_new_from(v); SP_GC_ROOT(w);
+  sp_Enumerator *g = counted ? sp_Enumerator_cycle_gen_n(w, n) : sp_Enumerator_cycle_gen(w); SP_GC_ROOT(g);
+  return sp_enum_with_src(g, v, counted ? sp_sprintf("cycle(%lld)", (long long)n) : SPL("cycle"));
+}
 sp_Enumerator *sp_Enumerator_new_cycle(sp_RbVal arr, sp_int n) {
+  sp_Enumerator *over = sp_range_cycle_gen(arr, n, TRUE);
+  if (over) return over;
   if (sp_enum_ary_recv(arr) || sp_enum_hash_recv(arr)) return sp_enum_ary_cycle(arr, n, FALSE);
   SP_GC_ROOT_RBVAL(arr);   /* published into the enumerator below, after several allocations */
   /* a cycle over a program object may be endless: it is read as it is pulled */
@@ -24188,7 +24200,9 @@ sp_RbVal sp_poly_to_a_self(const char *m, sp_RbVal v) { v = sp_arr_res(v);
   return sp_box_poly_array(sp_poly_to_a_call(v));
 }
 sp_Enumerator *sp_Enumerator_new_cycle_endless(sp_RbVal arr) {
-  if (sp_enum_ary_recv(arr)) return sp_enum_ary_cycle(arr, 0, TRUE);
+  sp_Enumerator *over = sp_range_cycle_gen(arr, 0, FALSE);
+  if (over) return over;
+  if (sp_enum_ary_recv(arr) || sp_enum_hash_recv(arr)) return sp_enum_ary_cycle(arr, 0, TRUE);
   SP_GC_ROOT_RBVAL(arr);
   sp_PolyArray *items = sp_enum_items_from(arr); SP_GC_ROOT(items);
   sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
@@ -24206,15 +24220,23 @@ void sp_poly_cycle_recv_chk(sp_RbVal v) { v = sp_arr_res(v);
   if (sp_poly_is_user_obj(v) && v.v.p && sp_poly_kind_of_builtin(v, "Enumerable")) return;
   sp_raise_nomethod(sp_nomethod_msg("cycle", v));
 }
-sp_int sp_poly_cycle_count(sp_RbVal v, sp_RbVal n) {
-  sp_poly_cycle_recv_chk(v);
-  if (n.tag == SP_TAG_BIGINT) sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
-  return sp_poly_arg_int_chk(n);
-}
 sp_Enumerator *sp_poly_cycle_n(sp_RbVal v, sp_int n) {
   SP_GC_ROOT_RBVAL(v);
   sp_poly_cycle_recv_chk(v);
   return sp_poly_is_user_obj(sp_arr_res(v)) ? sp_poly_cycle_obj(v, sp_box_int(n)) : sp_Enumerator_new_cycle(v, n);
+}
+/* ...with a count of any class, nil for none */
+sp_Enumerator *sp_poly_cycle_arg(sp_RbVal v, sp_RbVal n) {
+  SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(n);
+  if (n.tag == SP_TAG_NIL) {
+    sp_Enumerator *e = sp_poly_cycle(v);
+    e->meth = SPL("cycle(nil)");
+    if (e->insp_meth) e->insp_meth = e->meth;
+    return e;
+  }
+  sp_poly_cycle_recv_chk(v);
+  if (n.tag == SP_TAG_BIGINT) sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
+  return sp_poly_cycle_n(v, sp_poly_arg_int_chk(n));
 }
 /* A cycle's size, as CRuby's enum_cycle_size makes it of its receiver's: nil and 0 as they are, endless without a
    count, and the receiver's size times the count */

@@ -98,6 +98,11 @@ ranges[3..4] = rb
 ranges.fetch(1..2) << "range"
 ranges[3..4] << "range"
 p ra, rb
+rc = [3]
+by_range = {}
+by_range[5..6] = rc
+by_range[5..6] << "read"
+p rc
 
 # the Hashes and the Arrays a splat brings
 sa = [1]

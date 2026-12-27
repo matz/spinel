@@ -21382,7 +21382,8 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
   const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
   if (elem_read_call(nt, v)) {
     int ch = 0;
-    if (is_aref_name(nm) && an == 1 && av && value_may_be_range(c, av[0]) &&
+    /* (a slice of an Array; a Hash's value at a Range key is an element) */
+    if (is_aref_name(nm) && an == 1 && av && value_may_be_range(c, av[0]) && !ty_is_hash(infer_type(c, r)) &&
         (cplan_builtin_call(c, v) || cplan_core_method(c, v, CORE_ARRAY, "[]") < 0)) {
       ch |= nt_kind(nt, r) == NK_SelfNode
               ? widen_reopen_self_arrays(c, comp_scope_of(c, r), elem, depth)

@@ -1132,7 +1132,7 @@ int const_alias_reads_as_class(Compiler *c, int id) {
   if (id < 0 || !nt_is_const_ref_kind(nt_kind(nt, id))) return 0;
   /* A conditional mixin can supply a different class on each run.
      Keep the Class value in its slot until the ancestry is known. */
-  if (nt_int(nt, id, "cmx_mod", 0)) return 0;
+  if (nt_int(nt, id, "cmx_mod", 0) || nt_int(nt, id, "cmx_bi", 0)) return 0;
   const char *key = const_key_at(c, id);
   if (!key || comp_class_c_name_exists(c, key)) return 0;
   const char *real = resolve_class_alias(c, key);
@@ -10161,6 +10161,7 @@ static VoAction send_name_is_computed_node(VoWalk *w, int node, int depth, void 
     int first_w = -1;
     for (int id = comp_lvw_first_sc(c, si, vn); id >= 0; id = comp_lvw_next_sc(c, id)) {
       if (nt_kind(nt, id) != NK_LocalVariableWriteNode || comp_scope_of(c, id) != sc) continue;
+      if (nt_int(nt, id, "feat_ck_conv", 0)) continue;
       const char *wn = nt_str(nt, id, "name");
       if (wn && sp_streq(wn, vn)) { first_w = id; break; }
     }
@@ -10172,6 +10173,7 @@ static VoAction send_name_is_computed_node(VoWalk *w, int node, int depth, void 
     int res = 0;
     for (int id = first_w; id >= 0 && !res; id = comp_lvw_next_sc(c, id)) {
       if (nt_kind(nt, id) != NK_LocalVariableWriteNode || comp_scope_of(c, id) != sc) continue;
+      if (nt_int(nt, id, "feat_ck_conv", 0)) continue;
       const char *wn = nt_str(nt, id, "name");
       if (!wn || !sp_streq(wn, vn)) continue;
       /* a local bound to an element (`step = PLAN[i]; send(step)`) or another
@@ -11094,8 +11096,7 @@ static int si_kept_body(Compiler *c, SiFacts *f, int id) {
 }
 
 static int si_prelude_scope(Compiler *c, const Scope *sc) {
-  const char *path = nt_file_path(c->nt, (int)nt_int(c->nt, sc->def_node, "node_file", 0));
-  return path && strstr(path, "/builtins/") != NULL;
+  return ext_def_in_builtins(c->nt, sc->def_node);
 }
 
 /* Once per compile, at the first ask (emission: the types have settled). */
@@ -11665,8 +11666,7 @@ static int ext_class_listed(Compiler *c, int k) {
    ahead of a program that calls one of its methods: the compiler's, not the
    program's */
 int ext_def_in_builtins(const NodeTable *nt, int d) {
-  const char *fp = d >= 0 ? nt_file_path(nt, (int)nt_int(nt, d, "node_file", 0)) : NULL;
-  return fp && strstr(fp, "/builtins/") != NULL;
+  return d >= 0 && nt_file_tier(nt, (int)nt_int(nt, d, "node_file", 0)) == SP_LIB_BUILTIN;
 }
 
 /* Whether every definition of class ci is in a builtins/ file */

@@ -108,7 +108,7 @@ static int emit_class_value_aref(Compiler *c, int id, Buf *b, int recv, int argc
   }
   if (argc) buf_puts(&av, "}");
   char an[24]; snprintf(an, sizeof an, "%d", argc);
-  emit_class_value_new_switch(c, recv, rt2, kt, 0, NULL, b);
+  emit_class_value_new_switch(c, id, recv, rt2, kt, 0, NULL, b);
   CtorArityArms aerr = {0};
   for (int ci = 0; ci < c->nclasses; ci++)
     if (cplan_cv_ctor_builds(c, id, ci)) emit_cv_ctor_arm(c, id, ci, an, av.p, rt2, b);
@@ -4337,7 +4337,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
       atmp[a] = ++g_tmp;
       emit_root_boxed_node(c, argv[a], atmp[a], " ", b);
     }
-    SwitchRtId sid; emit_class_value_new_switch(c, recv, rt2, kt, 0, &sid, b);
+    SwitchRtId sid; emit_class_value_new_switch(c, id, recv, rt2, kt, 0, &sid, b);
     const char *rtid = sid.text;
     /* (the value an arm's object and a `self.new`'s receiving class are) */
     char kv[24]; snprintf(kv, sizeof kv, "_t%d", kt);
@@ -4380,7 +4380,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
     int kt = ++g_tmp, rt2 = ++g_tmp;
     buf_printf(b, "({ sp_Class _t%d = ", kt); emit_expr(c, recv, b); buf_printf(b, "; ");
     CgCtorBlock sv_cbt = ctor_block_enter(c, id, b);
-    SwitchRtId sid; emit_class_value_new_switch(c, recv, rt2, kt, 0, &sid, b);
+    SwitchRtId sid; emit_class_value_new_switch(c, id, recv, rt2, kt, 0, &sid, b);
     const char *rtid = sid.text;
     /* (the value an arm's object and a `self.new`'s receiving class are) */
     char kv[24]; snprintf(kv, sizeof kv, "_t%d", kt);
@@ -4563,7 +4563,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
       if (boxed_arg_wants_root(c, argv[a])) buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", atmp[a]);
       else buf_puts(b, "; ");
     }
-    SwitchRtId sid; emit_class_value_new_switch(c, recv, rt2, kt, 1, &sid, b);
+    SwitchRtId sid; emit_class_value_new_switch(c, id, recv, rt2, kt, 1, &sid, b);
     const char *rtid = sid.text;
     /* (the value an arm's object and a `self.new`'s receiving class are) */
     char kv[24]; snprintf(kv, sizeof kv, "_t%d", kt);

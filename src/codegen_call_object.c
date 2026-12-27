@@ -3094,7 +3094,9 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
     int pr = nt_ref(nt, id, "receiver");
     const char *pn = nt_str(nt, id, "name");
     int pc; const int *pv = nt_call_args(nt, id, &pc);
-    if (pr >= 0 && is_case_eq(pn) && pc == 1 &&
+    /* (a `&.` receiver that can be nil waits for its guard: taken here, a nil
+       ran the argument and answered false) */
+    if (pr >= 0 && is_case_eq(pn) && pc == 1 && !sn_guard_pending(c, id) &&
         (repr_of(c, pr).kind == RK_BOXED || repr_as_ty(c, pr) == TY_PROC) &&
         !user_defines_or_reads(c, "===")) {
       /* The ANSWER is the proc's return value, not whether it was truthy:

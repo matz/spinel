@@ -456,6 +456,9 @@ typedef struct {
      runs: each class's cells, the respond_to? of the name reads them so, cplan_presence_cells; ncells of them) */
   int *cell_cls, ncells;
   struct CplanCells *cells;
+  /* (the program's exception classes that lack the name, and those that define it: their objects have the
+     builtin exception's box, so the runtime's surface test cannot tell them apart; nexc_miss and nexc_has) */
+  int *exc_miss, nexc_miss, *exc_has, nexc_has;
 } CplanCaptureGuard;
 CplanCaptureGuard cplan_capture_guard(Compiler *c, int id, int wrapper, const char *sym);
 /* The method scope call `id` runs when it asks for `name`: on cls's
@@ -1187,6 +1190,11 @@ int cplan_builtin_new_closed(Compiler *c, int call, int recv);
 /* A deferred constructor can still supply its layout. Emission must
    retain the guard instead of constructing the destination directly. */
 const LocalVar *cplan_builtin_new_guard(Compiler *c, int id, int *cls);
+/* The visibility cell of `new` on class ci where the call at id may meet ci and only the run tells it, NULL otherwise;
+   k > 0: the cell of the k-th class above that is read while the nearer ones hold SP_VIS_ABOVE. */
+const LocalVar *cplan_new_vis_cell(Compiler *c, int id, int ci, int k);
+/* ...and may the caller at id call a `new` the class of that cell made protected? */
+int cplan_new_vis_protected_open(Compiler *c, int id, int ci, int k);
 int cplan_builtin_new_fast(Compiler *c, int call, int recv);
 /* A constant receiver (including aliases) resolved to the accessible
    builtin Hash.new. Use a fresh lookup during rewrites. */
@@ -1310,6 +1318,7 @@ int cplan_dispatch_held(Compiler *c, int id, int cid, const char *name, int *ks)
    after a point the node may run at, is under a condition, or has several
    versions. The call plan's site answer for a method a node asks without
    making a call of its own (method_missing for a splat's implied to_a). */
+enum { CWV_ALIASED = 1, CWV_MADE = 2 };   /* cplan_window_version's aliased: an alias or a reader too; a define_method too */
 int cplan_window_version(Compiler *c, int id, int cls, const char *name, int sg, int aliased);
 /* The program's def an instance of class cid meets for `name` where call id
    runs: the class's chain, then the roots as cplan_root_method walks them
@@ -4353,6 +4362,11 @@ CplanClassHook cplan_to_a_hook(Compiler *c, int host, int op, int cid, char *err
 /* The program's method_missing a class with no to_a answers a to_a call by,
    callable with the name alone (`(name)` or `(name, *args)`, no block); -1 for none. */
 int cplan_to_a_method_missing(Compiler *c, int cid);
+/* The program's respond_to_missing? that CRuby asks `(:to_a, true)` before
+   that method_missing: -1 for none (Object's own, which does not stop the
+   call), -2 for one of a shape the hook cannot call. *lo and *hi are the
+   arguments it takes (hi -1: any number); two may be too many or too few. */
+int cplan_to_a_respond_to_missing(Compiler *c, int cid, int *lo, int *hi);
 CplanClassHook cplan_enum_helper_hook(Compiler *c, int cid, const char *helper_name);
 CplanClassHook cplan_dig_hook(Compiler *c, int cid, int *out_nfixed);
 void cplan_to_str_probe(Compiler *c, int ci, CplanCells *out);

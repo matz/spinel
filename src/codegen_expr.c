@@ -4096,6 +4096,9 @@ static int emit_const_path_class_switch(Compiler *c, int id, Buf *b, const NodeT
     cnest[nc] = -1; ccls[nc] = oid; ckey[nc] = topc->name; cty[nc] = topc->type; clv[nc] = topc; nc++;
     if (obj_k >= 0) { cnest[nc] = -1; ccls[nc] = obj_k; ckey[nc] = topc->name; cty[nc] = topc->type; clv[nc] = topc; nc++; }
   }
+  /* (the builtin of the parent's name, whose constant the default arm reads) */
+  TyKind bit = nc > 0 && !slot ? const_path_maybe_builtin_type(c, par_idc, nm) : TY_UNKNOWN;
+  if (bit != TY_UNKNOWN && (bit != ct || bit == TY_STRING)) uniform = 0, mixed = 1;
   int boxed = mixed && boxable && !slot;
   for (int i = 0; i < nc && slot; i++) if (cnest[i] >= 0) nc = 0;
   int strbuf = 0;
@@ -4151,7 +4154,20 @@ static int emit_const_path_class_switch(Compiler *c, int id, Buf *b, const NodeT
         buf_printf(b, " case %d: _t%d = %s; break;", ccls[i], tr, rhs.p);
       free(rhs.p);
     }
-    buf_puts(b, " default: sp_raise_cls(\"NameError\", ");
+    buf_puts(b, " default: ");
+    if (bit != TY_UNKNOWN) {
+      const char *pbn = nt_str(nt, par_idc, "name");
+      Buf v = {0};
+      if (!(sp_streq(pbn, "Math") && emit_math_const(nm, &v))) emit_builtin_scoped_const(c, -1, pbn, nm, &v);
+      buf_printf(b, "if (sp_class_eq(_t%d, ", tk);
+      emit_builtin_class_value(c, pbn, b);
+      buf_printf(b, ")) { _t%d = ", tr);
+      if (boxed) emit_boxed_repr(c, repr_rendered(c, bit, 0), v.p ? v.p : "", b);
+      else buf_puts(b, v.p ? v.p : "");
+      buf_puts(b, "; break; } ");
+      free(v.p);
+    }
+    buf_puts(b, "sp_raise_cls(\"NameError\", ");
     emit_const_uninit_msg_on_class(b, tk, oid, obj_k, nm);
     buf_puts(b, "); break;");
     if (strbuf && !slot) {
@@ -5575,9 +5591,11 @@ static int emit_array_hash_literal_expr(Compiler *c, int id, Buf *b, const NodeT
                splice one level if it is an array, drop nil, else push as-is
                (CRuby splat semantics). A Hash, a Range (a Float one raises, as its to_a does) and an Enumerator go
                through sp_splat_to_array for their pairs, members or items, and
-               so does a program object when a class defines #to_a. */
+               so does a program object, or a String subclass's instance, when a
+               class defines #to_a. */
             buf_printf(g_pre, "{ sp_RbVal _sv = %s; if (_sv.tag == SP_TAG_OBJ && (sp_poly_is_hash_kind(_sv.cls_id) || _sv.cls_id == SP_BUILTIN_RANGE || _sv.cls_id == SP_BUILTIN_STR_RANGE || _sv.cls_id == SP_BUILTIN_FLOAT_RANGE || _sv.cls_id == SP_BUILTIN_OBJ_RANGE || _sv.cls_id == SP_BUILTIN_ENUMERATOR || _sv.cls_id == SP_BUILTIN_MATCHDATA || _sv.cls_id == SP_BUILTIN_TIME || _sv.cls_id == SP_BUILTIN_IO || _sv.cls_id == SP_BUILTIN_DIR || _sv.cls_id == SP_BUILTIN_ENV%s || ((_sv.cls_id == SP_BUILTIN_OBJECT || _sv.cls_id == SP_BUILTIN_BASIC_OBJECT) && _sv.v.p && ((sp_Object *)_sv.v.p)->singleton_to_a))) _sv = sp_splat_to_array(_sv); if (!sp_poly_nil_p(_sv)) sp_PolyArray_flatten_into_n(_t%d, _sv, 1); }\n",
-                       ep, obj_to_a_any(c, els[j], inner) ? " || _sv.cls_id >= 0" : "", t);
+                       ep, !obj_to_a_any(c, els[j], inner) ? ""
+                           : program_has_arysub(c) ? " || _sv.cls_id >= 0 || sp_poly_is_str_subclass(_sv)" : " || _sv.cls_id >= 0", t);
           /* (not pushed whole: `*md` is md.to_a, its match and its groups) */
           else if (it == TY_MATCHDATA) {
             Buf bx; memset(&bx, 0, sizeof bx); emit_boxed(c, inner, &bx);

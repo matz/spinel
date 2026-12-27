@@ -1,0 +1,24 @@
+literal: ArgumentError: comparison of String with 0 failed
+by: ArgumentError: comparison of String with 0 failed
+no limit: ArgumentError: comparison of String with 0 failed
+boxed: ArgumentError: comparison of String with 0 failed
+Float: ArgumentError: comparison of String with 0 failed
+Symbol: ArgumentError: comparison of Symbol with 0 failed
+Array: TypeError: 0 can't be coerced into Array
+true: TypeError: 0 can't be coerced into TrueClass
+object: TypeError: 0 can't be coerced into Plain
+Array walk: TypeError: 0 can't be coerced into Array
+true walk: TypeError: 0 can't be coerced into TrueClass
+#<Enumerator: 1:step(5, "a")>
+with_index: ArgumentError: comparison of String with 0 failed
+each_with_index: ArgumentError: comparison of String with 0 failed
+each_slice: ArgumentError: comparison of String with 0 failed
+each_cons: ArgumentError: comparison of String with 0 failed
+cycle: ArgumentError: comparison of String with 0 failed
+cycle(2): ArgumentError: comparison of String with 0 failed
+with_object: ArgumentError: comparison of String with 0 failed
+map: ArgumentError: comparison of String with 0 failed
+reverse_each: ArgumentError: comparison of String with 0 failed
+Range: nil
+nil: 5
+number: 3

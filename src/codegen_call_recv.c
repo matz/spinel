@@ -15262,7 +15262,8 @@ static int emit_hash_live_enum(Compiler *c, int id, int recv, Buf *b) {
   }
   else if (cyc) {
     int te = ++g_tmp;
-    buf_printf(b, "sp_Enumerator *_t%d = sp_Enumerator_new_cycle_endless(_t%d); _t%d->meth = SPL(\"cycle\"); _t%d; })", te, th, te, te);
+    buf_printf(b, "sp_Enumerator *_t%d = sp_Enumerator_new_cycle_endless(_t%d); _t%d->meth = SPL(\"cycle%s\"); _t%d; })", te, th, te,
+               nt_int(nt, id, "nil_count", 0) ? "(nil)" : "", te);
   }
   else if (sp_streq(name, "reverse_each")) buf_printf(b, "sp_Enumerator_new_from_rev(_t%d); })", th);
   else buf_printf(b, "sp_Enumerator_new_ewi(_t%d, 0); })", th);
@@ -16286,6 +16287,15 @@ int poly_reentry_arm(Compiler *c, int id, TyKind kind, int tv, Buf *b) {
       view_bind(recv, "%s", rd.p);
       int fv = view_push_typed_face(c, recv, kind, 0);
       TyKind got = cg_arm_type(c, id);
+      /* (a name the program's classes answer too, an Enumerable's, is read as they all answer together, a box
+         (enum_own), where the arm's text is the kind's own method alone: a Range's blockless find is its
+         Enumerator, which went to the arms unboxed beside the boxed ones) */
+      if (got == TY_POLY && nt_int(c->nt, id, "enum_own", 0)) {
+        an_pure_read_begin();
+        TyKind own = an_builtin_answer(c, id);
+        an_pure_read_end();
+        if (!ty_is_unknown_or_void(own)) got = own;
+      }
       if (got == TY_POLY || ty_is_unknown_or_void(got)) emit_boxed(c, id, &out);
       else {
         int vg = view_push(c, id, got);
@@ -21143,7 +21153,7 @@ static int emit_poly_post_call0_arms(Compiler *c, int id, const NodeTable *nt, c
       /* blockless cycle(n) on a poly value: the Enumerator over its items
          repeated n times that the typed arms build (sp_poly_cycle_n), the
          receiver held across the count, and a count the compiler types anything
-         but Integer converted at run time (sp_poly_cycle_count). A class of the
+         but Integer converted at run time (sp_poly_cycle_arg). A class of the
          program's own with a method or a class method of the name wins via poly
          dispatch, and a cycle on Object, which answers for every receiver the
          dispatch does not, keeps its universal fallback. */
@@ -21169,9 +21179,10 @@ static int emit_poly_post_call0_arms(Compiler *c, int id, const NodeTable *nt, c
       }
       Buf rcn;
       int ccn = hold_recv_open(c, recv, TY_POLY, b, &rcn);
-      buf_printf(b, "sp_poly_cycle_n(%s, ", rcn.p);
-      if (repr_of(c, argv[0]).as_ty == TY_INT) emit_int_expr(c, argv[0], b);
-      else { buf_printf(b, "sp_poly_cycle_count(%s, ", rcn.p); emit_boxed(c, argv[0], b); buf_puts(b, ")"); }
+      int counted = repr_of(c, argv[0]).as_ty == TY_INT;
+      buf_printf(b, "sp_poly_cycle_%s(%s, ", counted ? "n" : "arg", rcn.p);
+      if (counted) emit_int_expr(c, argv[0], b);
+      else emit_boxed(c, argv[0], b);
       buf_puts(b, ")");
       free(rcn.p);
       if (ccn) buf_puts(b, "; })");

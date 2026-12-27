@@ -2316,7 +2316,7 @@ int emit_op_array_cycle_endless(Compiler *c, const BopCtx *x, Buf *b) {
   int tcy = ++g_tmp;
   buf_printf(b, "({ sp_Enumerator *_t%d = sp_Enumerator_new_cycle_endless(", tcy);
   emit_enum_maker_source(c, x->recv, b);   /* (an Integer Range's own, its inspect's) */
-  buf_printf(b, "); _t%d->meth = SPL(\"cycle\"); _t%d; })", tcy, tcy);
+  buf_printf(b, "); _t%d->meth = SPL(\"cycle%s\"); _t%d; })", tcy, nt_int(nt, x->id, "nil_count", 0) ? "(nil)" : "", tcy);
   return 1;
 }
 
@@ -3430,7 +3430,7 @@ int emit_call_untyped_array_arms(Compiler *c, Buf *b, const NodeTable *nt, const
         const LocalVar *vis = cplan_builtin_new_guard(c, nt_paren_single(nt, recv), &cls);
         if (vis) {
           buf_puts(b, "({ ");
-          emit_builtin_new_vis_check(c, nt_paren_single(nt, recv), cls, vis, b);
+          emit_builtin_new_vis_check(c, nt_paren_single(nt, recv), cls, b);
         }
         if (arm->fn) buf_puts(b, arm->fn);
         else emit_builtin_class_value(c, "Array", b);

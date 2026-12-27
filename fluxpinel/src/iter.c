@@ -603,8 +603,7 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
   }
   if (seq && FX_IS("cycle") && (argc == 0 || argc == 1)) {
     SP_GC_ROOT_RBVAL(r);
-    sp_Enumerator *e = argc == 0 || argv[0].tag == SP_TAG_NIL ? sp_poly_cycle(r)
-                     : sp_poly_cycle_n(r, sp_poly_cycle_count(r, argv[0]));
+    sp_Enumerator *e = argc == 0 ? sp_poly_cycle(r) : sp_poly_cycle_arg(r, argv[0]);
     *out = sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
     return 1;
   }

@@ -87,4 +87,7 @@ extent block new line 34: from=#24 sure=never count=many kept=yes
 extent block each line 35: from=#24 sure=never count=many kept=no
 extent block define_method line 35: from=#24 sure=never count=many kept=yes
 extent block line 26: from=any sure=never count=many kept=yes
+extent block line 26: from=any sure=never count=many kept=yes
+extent block line 29: from=any sure=never count=many kept=yes
+extent block line 35: from=any sure=never count=many kept=yes
 extent block line 35: from=any sure=never count=many kept=yes

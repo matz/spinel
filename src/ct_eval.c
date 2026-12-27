@@ -1268,6 +1268,13 @@ static int ct_place_args(const NodeTable *nt, CtEnv *e, int argc, const int *av)
   return at;
 }
 
+/* is node a define_method or attr_* call, whose value names the methods it makes? */
+static int ct_defines_named(const NodeTable *nt, int node) {
+  if (nt_kind(nt, node) != NK_CallNode) return 0;
+  const char *nm = nt_int(nt, node, "define_method_name", 0) == 1 ? nt_str(nt, node, "dm_name") : nt_str(nt, node, "name");
+  return nm && (is_define_method_name(nm) || is_attr_reader_family(nm) || is_attr_writer_family(nm));
+}
+
 /* the statement call `call`: one of the effects the evaluator follows */
 static int ct_exec_call(const NodeTable *nt, CtEnv *e, int call) {
   const char *name = nt_str(nt, call, "name");
@@ -1434,6 +1441,47 @@ static int ct_exec_call(const NodeTable *nt, CtEnv *e, int call) {
     f->attrs = v;
     f->nattrs = argc;
     f->sg = sg;
+    return 1;
+  }
+  /* `private name`, `private define_method(name) { }`, `private attr_reader(name)` and their kin: the word
+     is written back with the names it gives a visibility, after what its argument defines */
+  if (e->self_macro && argc > 0 && blk < 0 && visibility_of_name(name) > BVIS_MODULE_FUNCTION && ct_self_core(nt, e, call, name)) {
+    int nfx0 = e->nfx, n = 0, ok = 1;
+    char **v = NULL;
+    if (argc == 1 && ct_defines_named(nt, av[0])) {
+      ok = ct_exec_call(nt, e, av[0]) && e->nfx == nfx0 + 1 && !e->fx[nfx0].sg &&
+           (e->fx[nfx0].k == CT_FX_DEFINE_METHOD || e->fx[nfx0].k == CT_FX_ATTR);
+      const CtFx *d = ok ? &e->fx[nfx0] : NULL;
+      int m = !ok ? 0 : d->k == CT_FX_DEFINE_METHOD ? 1 : d->nattrs;
+      v = sp_xcalloc((size_t)m * 2 + 1, sizeof *v);
+      for (int i = 0; i < m; i++) {
+        const char *dn = d->k == CT_FX_DEFINE_METHOD ? d->name : d->attrs[i];
+        if (d->k == CT_FX_DEFINE_METHOD || is_attr_reader_family(d->name)) v[n++] = ct_strdup(dn);
+        if (d->k == CT_FX_ATTR && is_attr_writer_family(d->name)) {
+          size_t w = strlen(dn) + 2;
+          v[n] = sp_xcalloc(w, 1);
+          snprintf(v[n++], w, "%s=", dn);
+        }
+      }
+    }
+    else {
+      v = sp_xcalloc((size_t)argc, sizeof *v);
+      for (int i = 0; i < argc && ok; i++) {
+        Mv mn;
+        ok = ct_value(nt, e, av[i], &mn) && (mn.k == MV_SYM || mn.k == MV_STR) && mn.s[0];
+        if (ok) v[n++] = ct_strdup(mn.s);
+      }
+    }
+    if (!ok) {
+      while (n > 0) free(v[--n]);
+      free(v);
+      while (e->nfx > nfx0) ct_fx_clear(&e->fx[--e->nfx]);   /* (the statement stays whole: its argument runs in it) */
+      return 0;
+    }
+    CtFx *f = ct_fx(e, CT_FX_ATTR, call);
+    f->name = ct_strdup(name);
+    f->attrs = v;
+    f->nattrs = n;
     return 1;
   }
   /* self's body's code, as text the frame computes; the caller parses it
@@ -2070,7 +2118,10 @@ int ct_exec(const NodeTable *nt, CtEnv *e, int stmts) {
     if (ct_raises(nt, e, b[i])) { e->raised = b[i] + 1; e->raise_at = b[i]; e->raise_unsure = 0; break; }
     ct_residual_forgets(nt, e, b[i], nt_kind(nt, b[i]) == NK_InstanceVariableWriteNode);
     ct_cvars_forget(e);
-    if (e->self_sends_computed && e->self_sends_computed(e->host, b[i])) ct_residual_opaque(e);
+    if (nt_kind(nt, b[i]) == NK_InstanceVariableWriteNode &&
+        nt_kind(nt, nt_ref(nt, b[i], "value")) == NK_LocalVariableReadNode)
+      ; /* ct_exec_one already updated e->ivar and ct_residual_forgets handled escapes; no calls to scan */
+    else if (e->self_sends_computed && e->self_sends_computed(e->host, b[i])) ct_residual_opaque(e);
     else ct_residual_touches(e, b[i]);
   }
   return 1;

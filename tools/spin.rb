@@ -146,6 +146,16 @@ def which(name)
   ""
 end
 
+# What a program's file name ends in: ".exe" on native Windows, "" elsewhere.
+EXEEXT = RbConfig::CONFIG["EXEEXT"].to_s
+
+# Where a file goes that a shell command writes and spin reads, by a name both
+# take alike. On native Windows "/tmp" is %TEMP% to a program and another
+# directory to MSYS2's sh, so what the command wrote was never found.
+def shared_tmp
+  EXEEXT == "" ? "/tmp" : Dir.tmpdir
+end
+
 def spinel_bin
   # spin ships beside the compiler: <dir-of-$0>/spinel. It has to be an
   # executable FILE: a checkout of the compiler repo cloned next to the project
@@ -166,7 +176,7 @@ def spinel_bin
     me = found if found != ""
   end
   me = File.expand_path(me)
-  cand = File.join(File.expand_path("..", me), "spinel")
+  cand = File.join(File.expand_path("..", me), "spinel" + EXEEXT)
   if File.file?(cand) && File.executable?(cand)
     # Realpath: a symlinked install (e.g. /home/user/bin/spin ->
     # /home/user/spinel/bin/spin) has $0 resolve to the symlink path; without
@@ -181,7 +191,7 @@ end
 # "spinel <release> (<sha>) [...]" -- "" when unknown; keys the R8 probe
 # records, since two builds of one release differ only there
 def spinel_rev
-  f = sh_read(spinel_bin + " --version").split(" ")
+  f = sh_read(sh_word(spinel_bin) + " --version").split(" ")
   r = f.length >= 3 ? f[2] : ""
   r = r[1, r.length - 2] if r.length >= 2 && r[0] == "(" && r[r.length - 1] == ")"
   r == "unknown" ? "" : r
@@ -919,9 +929,9 @@ def native_build_libs_for(name, dir, version, consumer_feats, output_dirs = nil)
     end
     i += 1
   end
-  keyf = "/tmp/spin_key_#{Process.pid}"
+  keyf = File.join(shared_tmp, "spin_key_#{Process.pid}")
   File.write(keyf, keysrc)
-  key = native_hash_pipe("cat " + keyf)[0..15]
+  key = native_hash_pipe("cat " + sh_word(keyf))[0..15]
   File.delete(keyf)
   out = native_out_dir(name, version, key)
   output_dirs << out if output_dirs
@@ -1051,8 +1061,8 @@ def cache_packages_dir
 end
 
 def sh_read(cmd)
-  tmp = "/tmp/spin_out_#{Process.pid}"
-  system(cmd + " > " + tmp + " 2>/dev/null")
+  tmp = File.join(shared_tmp, "spin_out_#{Process.pid}")
+  system(cmd + " > " + sh_word(tmp) + " 2>/dev/null")
   out = File.exist?(tmp) ? File.read(tmp).strip : ""
   File.delete(tmp) if File.exist?(tmp)
   out
@@ -1751,7 +1761,7 @@ end
 # not parse.
 def build_inputs(prj, entry, out, extra)
   tmp = ENV["TMPDIR"].to_s
-  tmp = "/tmp" if tmp == ""
+  tmp = shared_tmp if tmp == ""
   dump = File.join(tmp, "spin-load-graph-#{Process.pid}.out")
   ok = system("#{compile_cmd(prj, entry, "/dev/null", "--dump-load-graph")} > #{sh_word(dump)} 2>/dev/null")
   graph = File.exist?(dump) ? File.read(dump) : ""
@@ -1782,7 +1792,7 @@ end
 
 # The spinel command line for one entry, also collected by spin test.
 def compile_cmd(prj, entry, out, extra)
-  cmd = "#{spinel_bin} #{entry} #{prj.compile_flags}"
+  cmd = "#{sh_word(spinel_bin)} #{entry} #{prj.compile_flags}"
   cmd += " #{extra}" if extra != ""
   # `spin build --debug` / `-g` (or SPIN_DEBUG=1) forwards the compiler's
   # debug build (#line + -g -O0) so the emitted binary is steppable in
@@ -1810,7 +1820,7 @@ def allocator_library_dirs(prj)
   return dirs if lib == "" || lib == "system"
   return dirs if which("pkg-config") == ""
   tmp = ENV["TMPDIR"].to_s
-  tmp = "/tmp" if tmp == ""
+  tmp = shared_tmp if tmp == ""
   out = File.join(tmp, "spin-pkg-config-#{Process.pid}.out")
   # An argument vector, no shell: neither the name nor $TMPDIR is parsed.
   pid = Process.spawn("pkg-config", "--libs-only-L", lib, out: out, err: File::NULL)
@@ -1900,7 +1910,7 @@ end
 # after a build rather than during one.
 def compile(prj, entry, out, extra)
   tmp = ENV["TMPDIR"].to_s
-  tmp = "/tmp" if tmp == ""
+  tmp = shared_tmp if tmp == ""
   err = File.join(tmp, "spin-compile-#{Process.pid}.err")
   # The compiler's stderr ends up in `text` either way -- in non-verbose
   # mode by redirecting to a file and reading it after; in verbose mode by
@@ -1915,7 +1925,7 @@ def compile(prj, entry, out, extra)
     # check below.
     ok = run_command(compile_cmd(prj, entry, out, extra), text: text)
   else
-    ok = system(compile_cmd(prj, entry, out, extra) + " 2>#{err}")
+    ok = system(compile_cmd(prj, entry, out, extra) + " 2>#{sh_word(err)}")
     text = File.exist?(err) ? File.read(err) : ""
     $stderr.print text unless text.empty?
     File.unlink(err) if File.exist?(err)
@@ -2061,14 +2071,14 @@ def cmd_pack(prj, targets, outdir)
   flags = prj.compile_flags
   cfile = File.join(outdir, "src", name + ".c")
   tmp = ENV["TMPDIR"].to_s
-  tmp = "/tmp" if tmp == ""
+  tmp = shared_tmp if tmp == ""
   ccf = File.join(tmp, "spin-pack-#{Process.pid}.build")
-  unless system("#{spinel_bin} #{entry} #{flags} -c --force --print-build -o #{cfile} > #{ccf}")
-    system("rm -f #{ccf}")
+  unless system("#{sh_word(spinel_bin)} #{entry} #{flags} -c --force --print-build -o #{cfile} > #{sh_word(ccf)}")
+    system("rm -f #{sh_word(ccf)}")
     spin_die("pack: the compiler could not translate bin/#{name}.rb")
   end
   report = File.read(ccf)
-  system("rm -f #{ccf}")
+  system("rm -f #{sh_word(ccf)}")
 
   # Read the report. One line per ingredient, `kind value`, so this is a split
   # on the first space and nothing more -- the previous shape of this was a
@@ -2313,7 +2323,8 @@ def cmd_build(prj, targets, extra)
   Dir.mkdir(bindir) unless Dir.exist?(bindir)
   targets.each do |t|
     spin_die("no such executable: bin/#{t}.rb") unless bins.include?(t)
-    out = File.join(bindir, t)
+    exe = t + EXEEXT
+    out = File.join(bindir, exe)
     # The freshness check has to know which KIND of binary is sitting there.
     # `--debug` rides an env var rather than `extra`, so without this a debug
     # build right after a release one reports "up to date" and hands back the
@@ -2321,10 +2332,10 @@ def cmd_build(prj, targets, extra)
     # never produce. A stamp beside the binary records the mode and a mismatch
     # forces a rebuild in either direction.
     mode = ENV["SPIN_DEBUG"].to_s != "" ? "debug" : "release"
-    stamp = File.join(bindir, ".#{t}.mode")
+    stamp = File.join(bindir, ".#{exe}.mode")
     had = File.exist?(stamp) ? File.read(stamp).strip : "release"
     entry = File.join(prj.root, "bin/#{t}.rb")
-    inputs_stamp = File.join(bindir, ".#{t}.inputs")
+    inputs_stamp = File.join(bindir, ".#{exe}.inputs")
     current = File.exist?(out) && extra == "" && had == mode
     if current && File.mtime(out).to_i > need && loaded_older?(inputs_stamp, out)
       puts "build #{t} (up to date)"
@@ -2365,7 +2376,7 @@ def cmd_run(prj, args)
     target = bins[0]
   end
   cmd_build(prj, [target], "")
-  cmd = File.join(prj.root, "build/bin", target)
+  cmd = File.join(prj.root, "build/bin", target + EXEEXT)
   run_args.each { |a| cmd += " #{a}" }
   ok = system(cmd)
   exit(ok ? 0 : 1)
@@ -2453,10 +2464,12 @@ def cmd_test(prj, files, regen, extra)
     end
     n
   end
-  bins = tests.map { |t| File.join(tdir, t[0..-4]) }
+  # Named in full: gcc on Windows writes `-o name` to name.exe, and File.exist?
+  # does not look there for the shorter name.
+  bins = tests.map { |t| File.join(tdir, t[0..-4] + EXEEXT) }
   # A binary newer than its freshness bound is still valid -- reuse it (marked
   # "(cached)") and skip the dominant recompile cost.
-  cached = tests.map { |t| b = File.join(tdir, t[0..-4]); extra == "" && File.exist?(b) && File.mtime(b).to_i > test_need.call(t) }
+  cached = tests.map { |t| b = File.join(tdir, t[0..-4] + EXEEXT); extra == "" && File.exist?(b) && File.mtime(b).to_i > test_need.call(t) }
   # Phase 1: compile every stale test in PARALLEL. cc is the whole cost (the
   # spinel frontend is ~1ms) and the files are independent, so hand the compile
   # commands to `xargs -P` and let it saturate the cores -- ~ncores faster than
@@ -2785,7 +2798,7 @@ def cmd_install(prj, targets, prefix, uninstall)
   d = install_dir(prefix)
   if uninstall
     targets.each do |t|
-      f = File.join(d, t)
+      f = File.join(d, t + EXEEXT)
       if File.exist?(f)
         File.delete(f)
         puts "uninstalled " + f
@@ -2798,8 +2811,8 @@ def cmd_install(prj, targets, prefix, uninstall)
   cmd_build(prj, targets, "")
   system("mkdir -p " + d)
   targets.each do |t|
-    src = File.join(prj.root, "build/bin", t)
-    dst = File.join(d, t)
+    src = File.join(prj.root, "build/bin", t + EXEEXT)
+    dst = File.join(d, t + EXEEXT)
     spin_die("install: copy failed for " + t) unless system("install -m 755 " + src + " " + dst)
     puts "installed " + t + " -> " + dst
   end
@@ -3079,7 +3092,7 @@ def cmd_ext_build(root)
   kernel = File.join(root, "lib", pkg, "kernel.rb")
   spin_die("#{kernel}: not found") unless File.exist?(kernel)
   Dir.mkdir(extdir) unless File.exist?(extdir)
-  cmd = spinel_bin + " " + kernel + " -c --no-line-map --ext cruby" +
+  cmd = sh_word(spinel_bin) + " " + kernel + " -c --no-line-map --ext cruby" +
         " --ext-init spx_init_" + pkg +
         " --ext-entry " + entries +
         " -o " + File.join(extdir, pkg + ".c")
@@ -3401,7 +3414,7 @@ when "--version"
   # beside one and otherwise the one on PATH, so it CAN be another build;
   # only then is it named, on a second line.
   mine = "spin #{SPIN_RELEASE} (#{SPIN_BUILD_REV})"
-  sv = sh_read(spinel_bin + " --version").strip
+  sv = sh_read(sh_word(spinel_bin) + " --version").strip
   f = sv.split(" ")
   same = f.length >= 3 && f[1] == SPIN_RELEASE && f[2] == "(#{SPIN_BUILD_REV})"
   cc = sv.index("[") ? sv[sv.index("[")..-1] : ""

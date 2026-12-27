@@ -1012,6 +1012,8 @@ int emit_output_spilled(Compiler *c, int id, const char *name, int argc, const i
   for (int k = 1; k < argc && !effectful; k++) {
     int a = argv[k];
     if (nt_kind(c->nt, a) == NK_SplatNode) a = nt_ref(c->nt, a, "expression");
+    /* (puts writes a bare newline where the whole list is empty, not where one of its splats is) */
+    if (sp_streq(name, "puts") && (a != argv[k] || nt_kind(c->nt, argv[0]) == NK_SplatNode)) effectful = 1;
     if (a >= 0 && (subtree_has_side_effect(c, a) || vp_first_exit(c->nt, a, VJ_ALL) >= 0 ||
                    output_arg_may_raise_cvar(c, a))) effectful = 1;
   }
@@ -1038,8 +1040,9 @@ int emit_output_spilled(Compiler *c, int id, const char *name, int argc, const i
     buf_drain_to(&abody, b);
   }
   emit_indent(b, indent + 2);
-  /* (a splat of an empty Array that reaches here as the one argument is a bare puts) */
-  if (sp_streq(name, "puts"))       buf_printf(b, "%s(sp_box_poly_array(_t%d));\n", p_frozen ? "sp_splat_puts" : "sp_puts_elems", t);
+  /* (a list of splats alone, all of them empty, is a bare puts) */
+  if (sp_streq(name, "puts"))       buf_printf(b, "%s(sp_box_poly_array(_t%d));\n",
+                                               p_frozen || nt_kind(c->nt, argv[0]) == NK_SplatNode ? "sp_splat_puts" : "sp_puts_elems", t);
   else if (sp_streq(name, "print")) buf_printf(b, "sp_splat_print(sp_box_poly_array(_t%d));%s\n", t, g_cgp.uses_ors ? " sp_print_ors();" : "");
   else {
     /* (in a program that freezes an IO: the inspect, then the check, then

@@ -1,0 +1,21 @@
+[6]
+"hello 1"
+:tagged
+NameError
+NameError
+[6]
+"hello 1"
+:tagged
+:deep
+NameError
+:mine
+NameError
+NameError
+NameError
+3
+"Outer::Inner"
+NameError
+0
+0
+NameError
+NameError

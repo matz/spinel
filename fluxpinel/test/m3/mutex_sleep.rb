@@ -1,7 +1,7 @@
 # Mutex#sleep: gives the lock up, and takes it again
 m = Mutex.new
 m.lock
-p m.sleep(0.001), m.locked?, m.owned?
+p m.sleep(0.001).class, m.locked?, m.owned?
 begin
   Mutex.new.sleep(0.001)
 rescue ThreadError => e

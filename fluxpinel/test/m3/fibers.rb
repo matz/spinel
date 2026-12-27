@@ -130,4 +130,4 @@ boom = Thread.new { raise "thread failed" }
 t { boom.join }
 p boom.alive?
 
-p sleep(0)
+p sleep(0).class

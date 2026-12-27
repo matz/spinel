@@ -8947,6 +8947,34 @@ static unsigned char *sp_au_place_cycles(const SpLoadGraph *g, const SpGraphFile
     for (int b = a; b < n; b++) m[a * n + b] = m[b * n + a] = m[a * n + b] && m[b * n + a];
   return m;
 }
+/* Where the load of a name registered at `call` goes to run ahead of the load placed at pq, after it in the same file:
+   there, or, where pq's list runs under a condition the call does not stand under, ahead of the statement that holds
+   it, in the innermost list that holds both. */
+typedef struct { const pm_node_t *call; const pm_statements_node_t *to, *in; int cond; } SpAuAhead;
+static int sp_au_holds(const pm_node_t *n, const pm_node_t *in) {
+  return n->location.start <= in->location.start && in->location.end <= n->location.end;
+}
+static bool sp_au_ahead_visit(const pm_node_t *n, void *data) {
+  SpAuAhead *w = data;
+  if (!sp_au_holds(n, (const pm_node_t *)w->to)) return false;
+  if (n == (const pm_node_t *)w->to || PM_NODE_TYPE_P(n, PM_STATEMENTS_NODE)) {
+    if (sp_au_holds(n, w->call)) { w->in = (const pm_statements_node_t *)n; w->cond = 0; }
+    return n != (const pm_node_t *)w->to;
+  }
+  if (!sp_au_container(n)) w->cond = 1;
+  return true;
+}
+static void sp_au_place_ahead(const pm_node_t *root, const pm_node_t *call, const SpAuPlace *pq, SpAuPlace *mv) {
+  SpAuAhead w = { call, pq->list, NULL, 0 };
+  pm_visit_node(root, sp_au_ahead_visit, &w);
+  mv->list = pq->list; mv->before = pq->before;
+  if (!w.in || !w.cond) return;
+  for (size_t j = 0; j < w.in->body.size; j++)
+    if (sp_au_holds(w.in->body.nodes[j], (const pm_node_t *)pq->list)) {
+      if (!sp_au_holds(w.in->body.nodes[j], call)) { mv->list = w.in; mv->before = (int)j; }
+      return;
+    }
+}
 static void sp_au_place_sites(SpLoadGraph *g) {
   const pm_parser_t *saved = g_parser;
   /* the names registered at file level */
@@ -9029,7 +9057,7 @@ static void sp_au_place_sites(SpLoadGraph *g) {
       g_aur.place[g_aur.nplace++] = (SpAuPlace){ list, before, f, i };
     }
     /* a load whose file's top level reaches a name registered before it and
-       loaded after it: that name's load moves ahead of it, under its flag
+       loaded after it: that name's load moves ahead of it, under its flag where its call stands under a condition
        (of two that need each other, sp_au_place_cycles, the one the other's class is under, or the one registered
        first) */
     int nsw = g_aur.nplace - first, *swsite = sp_xmalloc(sizeof(int) * (size_t)(nsw + 1));
@@ -9061,8 +9089,8 @@ static void sp_au_place_sites(SpLoadGraph *g) {
             if (xq || (!qx && sx->call->location.start > sq->call->location.start)) continue;
           }
           /* (x > q here, or it stood later: it goes just ahead of q) */
-          SpAuPlace mv = { pq->list, pq->before, px->file, px->site };
-          if (posx > posq) sx->au_place = 2;
+          SpAuPlace mv = { NULL, 0, px->file, px->site };
+          sp_au_place_ahead(root, sx->call, pq, &mv);
           if (x > q) { memmove(&g_aur.place[q + 1], &g_aur.place[q], sizeof mv * (size_t)(x - q)); g_aur.place[q] = mv; }
           else { memmove(&g_aur.place[x], &g_aur.place[x + 1], sizeof mv * (size_t)(q - 1 - x)); g_aur.place[q - 1] = mv; }
           moved = 1;

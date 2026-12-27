@@ -11002,12 +11002,15 @@ static int cvb_giver_names(const NodeTable *nt, int n, const char *nm) {
 /* Does a node in n's subtree give Proc a method the name nm, or change what its nm runs (an undef of nm, a prepend,
    a visibility word on nm)? A call on self in the body is one of the body's own. A method_missing does not: Proc
    has its own nm. */
-static int cvb_gives_name(const NodeTable *nt, int n, const char *nm) {
+static int cvb_gives_name_at(const NodeTable *nt, int n, const char *nm, int single);
+static int cvb_gives_name(const NodeTable *nt, int n, const char *nm) { return cvb_gives_name_at(nt, n, nm, 0); }
+/* single: n is in a `class << self` body, where a def gives Proc a singleton method (`def call` there is Proc.call,
+   not Proc#call); the code in its body still counts, since it runs with self Proc (`define_method(:[])`) */
+static int cvb_gives_name_at(const NodeTable *nt, int n, const char *nm, int single) {
   if (n < 0) return 0;
   NodeKind k = nt_kind(nt, n);
-  /* (a `class << self` body gives Proc singleton methods: `def call` there is Proc.call, not Proc#call) */
-  if (k == NK_SingletonClassNode) return 0;
-  if (k == NK_DefNode && nt_ref(nt, n, "receiver") < 0) {
+  if (k == NK_SingletonClassNode) single = 1;
+  if (k == NK_DefNode && nt_ref(nt, n, "receiver") < 0 && !single) {
     const char *dn = nt_str(nt, n, "name");
     if (dn && sp_streq(dn, nm)) return 1;
   }
@@ -11025,7 +11028,7 @@ static int cvb_gives_name(const NodeTable *nt, int n, const char *nm) {
   if (k == NK_CallNode && (r < 0 || nt_kind(nt, r) == NK_SelfNode) && cvb_giver_names(nt, n, nm)) return 1;
   int ch;
   for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
-    if (cvb_gives_name(nt, ch, nm)) return 1;
+    if (cvb_gives_name_at(nt, ch, nm, single)) return 1;
   return 0;
 }
 /* The names of the constants the program sets to a value that reads Proc (`P = Proc`, `X = Proc.itself`), worked

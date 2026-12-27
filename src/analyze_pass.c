@@ -21235,6 +21235,11 @@ static int widen_bam_call_elem_sources(Compiler *c, int v, TyKind elem, int dept
   }
   return ch;
 }
+/* What a builtin call on an Array or a Hash hands on of its receiver's elements (a Hash's: its values): one of them
+   (`dig(k)`, `shift`), a new container of them (`select`, `merge`, a Hash's pair), a list of a Hash's pairs (`to_a`),
+   whose own elements they are, or none. */
+enum { HO_NONE, HO_ELEM, HO_SAME, HO_NESTED };
+static int elem_hand_on(Compiler *c, int v);
 static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int depth) {
   const NodeTable *nt = c->nt;
   /* Only once the optimistic rounds have settled: a slot is boxed for a
@@ -21359,6 +21364,8 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
     return ch | widen_boxed_elem_sources_at(c, r, elem_read_index(c, v), elem, depth + 1) |
            widen_call_value_elem_sources(c, r, elem_read_index(c, v), elem, depth + 1);
   }
+  /* (`h.dig(k)`, `rows.shift`: an element too) */
+  if (elem_hand_on(c, v) == HO_ELEM) return widen_boxed_elem_sources(c, r, elem, depth + 1);
   int bcall = cplan_builtin_call(c, v);
   int mi = bcall ? -1 : backprop_call_target(c, v);
   TyKind crt = r >= 0 ? infer_type(c, r) : TY_UNKNOWN;
@@ -21558,11 +21565,12 @@ static int widen_param_elem_sources(Compiler *c, int r, int ix, TyKind elem, int
    (widen_param_elem_sources). (Kept by the element read's own record,
    wbas_seen's arrays one.) */
 static int widen_block_row_sources(Compiler *c, int r, TyKind elem, int depth);
+static int widen_handed_on_elem_sources(Compiler *c, int r, TyKind elem, int depth);
 static int widen_boxed_elem_sources_at(Compiler *c, int r, int ix, TyKind elem, int depth) {
   if (ix == ELEM_ANY) return widen_boxed_elem_sources(c, r, elem, depth);
   if (depth > 6) return 0;
   return widen_param_elem_sources(c, r, ix, elem, depth) | widen_elem_literal_sources(c, r, elem, depth) |
-         widen_block_row_sources(c, r, elem, depth);
+         widen_block_row_sources(c, r, elem, depth) | widen_handed_on_elem_sources(c, r, elem, depth);
 }
 
 /* The same for the arrays that are elements of the container `r` (the
@@ -21624,9 +21632,84 @@ slow:
     if (nt_paren_single(nt, nt_ref(nt, w, "value")) == lit) return local_rows_added(c, w);
   return 0;
 }
+enum { HO_ARRAY = 1, HO_HASH = 2, HO_BLOCK = 4, HO_PLAIN = 8 };
+static const struct { const char *name; int on, min, max, what; } elem_hand_ons[] = {
+  { "dig", HO_ARRAY | HO_HASH, 1, 1, HO_ELEM }, { "delete", HO_HASH, 1, 1, HO_ELEM },
+  { "delete_at", HO_ARRAY, 1, 1, HO_ELEM }, { "at", HO_ARRAY, 1, 1, HO_ELEM },
+  { "shift", HO_ARRAY, 0, 0, HO_ELEM }, { "pop", HO_ARRAY, 0, 0, HO_ELEM }, { "sample", HO_ARRAY, 0, 0, HO_ELEM },
+  { "values", HO_HASH, 0, 0, HO_SAME }, { "values_at", HO_ARRAY | HO_HASH, 0, 127, HO_SAME },
+  { "fetch_values", HO_ARRAY | HO_HASH, 0, 127, HO_SAME }, { "slice", HO_HASH, 0, 127, HO_SAME },
+  { "except", HO_HASH, 0, 127, HO_SAME }, { "merge", HO_HASH, 0, 127, HO_SAME },
+  { "to_h", HO_HASH | HO_PLAIN, 0, 0, HO_SAME }, { "transform_keys", HO_HASH, 0, 1, HO_SAME },
+  { "select", HO_ARRAY | HO_HASH | HO_BLOCK, 0, 0, HO_SAME }, { "filter", HO_ARRAY | HO_HASH | HO_BLOCK, 0, 0, HO_SAME },
+  { "reject", HO_ARRAY | HO_HASH | HO_BLOCK, 0, 0, HO_SAME }, { "find_all", HO_ARRAY | HO_BLOCK, 0, 0, HO_SAME },
+  { "sort_by", HO_ARRAY | HO_BLOCK, 0, 0, HO_SAME }, { "compact", HO_ARRAY | HO_HASH, 0, 0, HO_SAME },
+  { "first", HO_ARRAY, 1, 1, HO_SAME }, { "last", HO_ARRAY, 1, 1, HO_SAME }, { "shift", HO_ARRAY, 1, 1, HO_SAME },
+  { "pop", HO_ARRAY, 1, 1, HO_SAME }, { "sample", HO_ARRAY, 1, 1, HO_SAME }, { "take", HO_ARRAY, 1, 1, HO_SAME },
+  { "drop", HO_ARRAY, 1, 1, HO_SAME }, { "slice", HO_ARRAY, 2, 2, HO_SAME }, { "[]", HO_ARRAY, 2, 2, HO_SAME },
+  { "reverse", HO_ARRAY, 0, 0, HO_SAME }, { "rotate", HO_ARRAY, 0, 1, HO_SAME }, { "shuffle", HO_ARRAY, 0, 1, HO_SAME },
+  { "sort", HO_ARRAY, 0, 0, HO_SAME }, { "uniq", HO_ARRAY, 0, 0, HO_SAME }, { "to_a", HO_ARRAY, 0, 0, HO_SAME },
+  { "entries", HO_ARRAY, 0, 0, HO_SAME }, { "+", HO_ARRAY, 1, 1, HO_SAME }, { "|", HO_ARRAY, 1, 1, HO_SAME },
+  { "shift", HO_HASH, 0, 0, HO_SAME }, { "first", HO_HASH, 0, 0, HO_SAME },
+  { "to_a", HO_HASH, 0, 0, HO_NESTED }, { "entries", HO_HASH, 0, 0, HO_NESTED }, { "sort", HO_HASH, 0, 0, HO_NESTED },
+  { "first", HO_HASH, 1, 1, HO_NESTED }, { "sort_by", HO_HASH | HO_BLOCK, 0, 0, HO_NESTED },
+};
+/* (which: elem_hand_ons's row for the receiver's kind, the arguments and the block) */
+static int elem_hand_on(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  const char *nm = v >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "name") : NULL;
+  int r = nm ? nt_ref(nt, v, "receiver") : -1, an = 0;
+  if (r < 0) return HO_NONE;
+  nt_call_args(nt, v, &an);
+  int blk = nt_ref(nt, v, "block") >= 0, what = HO_NONE;
+  TyKind rt = infer_type(c, r);
+  int on = ty_is_array(rt) ? HO_ARRAY : ty_is_hash(rt) ? HO_HASH : 0;
+  for (size_t i = 0; on && i < sizeof elem_hand_ons / sizeof elem_hand_ons[0] && !what; i++)
+    if ((elem_hand_ons[i].on & on) && an >= elem_hand_ons[i].min && an <= elem_hand_ons[i].max &&
+        !((elem_hand_ons[i].on & HO_BLOCK) && !blk) && !((elem_hand_ons[i].on & HO_PLAIN) && blk) &&
+        sp_streq(elem_hand_ons[i].name, nm))
+      what = elem_hand_ons[i].what;
+  /* (a method the program defines on the builtin's class answers what it answers) */
+  if (what && !cplan_builtin_call(c, v) && (backprop_call_target(c, v) >= 0 || cplan_user_fresh(c, v).mi >= 0)) return HO_NONE;
+  return what;
+}
+/* The arrays that are elements of the container `r` where r, or a value the local r reads is written, is a call that
+   hands on another container's elements (elem_hand_on). */
+static int widen_handed_on_elem_sources(Compiler *c, int r, TyKind elem, int depth) {
+  const NodeTable *nt = c->nt;
+  int ch = 0;
+  r = nt_paren_single(nt, r);
+  if (r < 0 || depth > 6) return 0;
+  if (nt_kind(nt, r) == NK_LocalVariableReadNode) {
+    const char *nm = nt_str(nt, r, "name");
+    Scope *sc = nm ? comp_scope_of(c, r) : NULL;
+    int si = sc ? (int)(sc - c->scopes) : -1;
+    for (int w = sc ? comp_lvw_first_valued(c, si, nm) : -1; w >= 0; w = comp_lvw_next_valued(c, w, si, nm)) {
+      int v = nt_paren_single(nt, nt_ref(nt, w, "value"));
+      if (v >= 0 && nt_kind(nt, v) == NK_CallNode) ch |= widen_handed_on_elem_sources(c, v, elem, depth + 1);
+    }
+    return ch;
+  }
+  if (nt_kind(nt, r) != NK_CallNode) return 0;
+  if (elem_hand_on(c, r) == HO_SAME) {
+    ch = widen_boxed_elem_sources(c, nt_ref(nt, r, "receiver"), elem, depth + 1);
+    /* (the other operand's too) */
+    const char *nm = nt_str(nt, r, "name");
+    if (sp_streq(nm, "merge") || sp_streq(nm, "+") || sp_streq(nm, "|")) {
+      int an = 0;
+      const int *av = nt_call_args(nt, r, &an);
+      for (int i = 0; i < an; i++) ch |= widen_boxed_elem_sources(c, av[i], elem, depth + 1);
+    }
+    return ch;
+  }
+  /* (`h.to_a[0]`) */
+  int in = elem_read_call(nt, r) ? nt_paren_single(nt, nt_ref(nt, r, "receiver")) : -1;
+  if (in >= 0 && elem_hand_on(c, in) == HO_NESTED) ch = widen_boxed_elem_sources(c, nt_ref(nt, in, "receiver"), elem, depth + 1);
+  return ch;
+}
 static int widen_boxed_elem_sources_1(Compiler *c, int r, TyKind elem, int depth) {
   return widen_param_elem_sources(c, r, ELEM_ANY, elem, depth) | widen_elem_literal_sources(c, r, elem, depth) |
-         widen_block_row_sources(c, r, elem, depth);
+         widen_block_row_sources(c, r, elem, depth) | widen_handed_on_elem_sources(c, r, elem, depth);
 }
 /* The rows a builder's block answers, of the builders `r` can be
    (`Array.new(2) { Box.new(Array.new(2, 0)).v }`, a map's): each widened
@@ -23188,6 +23271,61 @@ static int widen_kwrest_arg_arrays(Compiler *c, Scope *m, int kwh) {
   }
   return ch;
 }
+/* The stores recorded on the boxed parameter p widen the containers that argument anode, of type at, hands it:
+   for a positional argument and a keyword's value alike. src_misfit: another argument of the call is stored too,
+   and does not fit. */
+static void widen_boxed_param_arg(Compiler *c, LocalVar *p, int anode, TyKind at, int src_misfit, int *changed, int *any_changed) {
+  /* A BOXED parameter hides the container from its callee, so the element
+     writes through it are checked here, against each caller's own. An
+     array the binding cannot widen, where a store of a known kind cannot
+     fit it, is marked for codegen, which refuses it: the store would
+     promote a copy the caller never sees. A boxed store is left to run
+     time, where it may well fit. */
+  if (p->type == TY_POLY && ty_is_array(at) && at != TY_POLY_ARRAY &&
+      ((p->boxed_push_elem != TY_UNKNOWN && p->boxed_push_elem != ty_array_elem(at)) || src_misfit)) {
+    int w = widen_arg_array(c, anode);
+    /* a new Array a builtin answers (`f([1].map { ... })`, through a
+       sequence or the arms of a conditional) is held by the parameter's
+       box alone: boxed as the general Array (box_lift_arr) */
+    int lift = nt_paren_single(c->nt, anode);
+    if (!w && !g_infer_optimistic && lift >= 0 && lift < c->node_cap && row_fresh(c, anode, RF_NIL | RF_LIFT)) {
+      if (!c->box_lift_arr[lift]) { c->box_lift_arr[lift] = 1; *changed = 1; }
+      w = -1;
+    }
+    *changed |= w > 0;
+    if (!w && (src_misfit || p->boxed_push_elem != TY_POLY) && c->store_misfit_arg && anode < c->node_cap)
+      c->store_misfit_arg[anode] = 1;
+  }
+  /* A boxed argument hides its arrays the same way, one step further:
+     they are followed back to where they are built, and each one the
+     store cannot fit widens there (widen_boxed_array_sources). */
+  if (p->type == TY_POLY && at == TY_POLY && p->boxed_known_elem != TY_UNKNOWN) {
+    wbas_share_step(changed, any_changed);
+    *changed |= widen_boxed_array_sources(c, anode, p->boxed_known_elem, 0);
+  }
+  if (p->type == TY_POLY && ty_is_hash(at) && at != TY_POLY_POLY_HASH &&
+      (p->boxed_store_key != TY_UNKNOWN || p->boxed_store_val != TY_UNKNOWN || src_misfit)) {
+    /* (a side nothing stored into, the kept side of a transform_keys! or
+       transform_values!, is the Hash's own) */
+    TyKind folded = at;
+    TyKind sk = p->boxed_store_key != TY_UNKNOWN ? p->boxed_store_key : ty_hash_key(at);
+    TyKind sv = p->boxed_store_val != TY_UNKNOWN ? p->boxed_store_val : ty_hash_val(at);
+    int fits = (p->boxed_store_key == TY_UNKNOWN && p->boxed_store_val == TY_UNKNOWN) ||
+               fold_evidence(&folded, 0, 0, sk, sv);
+    if (src_misfit || !fits || folded != at) *changed |= widen_arg_hash(c, anode);
+  }
+  /* ...and a boxed parameter of the caller handed on as it came holds
+     those Hashes too: the stores are recorded on it, for its own callers */
+  if (p->type == TY_POLY && at == TY_POLY &&
+      (p->boxed_store_key != TY_UNKNOWN || p->boxed_store_val != TY_UNKNOWN)) {
+    wbas_share_step(changed, any_changed);
+    *changed |= widen_hash_arg_for_store(c, anode, p->boxed_store_key, p->boxed_store_val);
+  }
+  /* a `replace` through it may store a default block: the caller's Hashes
+     are the general one */
+  if (p->type == TY_POLY && p->boxed_dproc_store && anode >= 0 && (ty_is_hash(at) || at == TY_POLY))
+    *changed |= widen_boxed_hash_sources(c, anode, 0);
+}
 static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, int argc) {
   if (mi < 0) return 0;
   const NodeTable *nt = c->nt;
@@ -23482,34 +23620,7 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
     }
     if (p->push_widened && p->type == TY_POLY_POLY_HASH && ty_is_hash(at))
       changed |= widen_arg_hash(c, anode);
-    /* A BOXED parameter hides the container from its callee, so the element
-       writes through it are checked here, against each caller's own. An
-       array the binding cannot widen, where a store of a known kind cannot
-       fit it, is marked for codegen, which refuses it: the store would
-       promote a copy the caller never sees. A boxed store is left to run
-       time, where it may well fit. */
-    if (p->type == TY_POLY && ty_is_array(at) && at != TY_POLY_ARRAY &&
-        ((p->boxed_push_elem != TY_UNKNOWN && p->boxed_push_elem != ty_array_elem(at)) || src_misfit)) {
-      int w = widen_arg_array(c, anode);
-      /* a new Array a builtin answers (`f([1].map { ... })`, through a
-         sequence or the arms of a conditional) is held by the parameter's
-         box alone: boxed as the general Array (box_lift_arr) */
-      int lift = nt_paren_single(c->nt, anode);
-      if (!w && !g_infer_optimistic && lift >= 0 && lift < c->node_cap && row_fresh(c, anode, RF_NIL | RF_LIFT)) {
-        if (!c->box_lift_arr[lift]) { c->box_lift_arr[lift] = 1; changed = 1; }
-        w = -1;
-      }
-      changed |= w > 0;
-      if (!w && (src_misfit || p->boxed_push_elem != TY_POLY) && c->store_misfit_arg && anode < c->node_cap)
-        c->store_misfit_arg[anode] = 1;
-    }
-    /* A boxed argument hides its arrays the same way, one step further:
-       they are followed back to where they are built, and each one the
-       store cannot fit widens there (widen_boxed_array_sources). */
-    if (p->type == TY_POLY && at == TY_POLY && p->boxed_known_elem != TY_UNKNOWN) {
-      wbas_share_step(&changed, &any_changed);
-      changed |= widen_boxed_array_sources(c, anode, p->boxed_known_elem, 0);
-    }
+    widen_boxed_param_arg(c, p, anode, at, src_misfit, &changed, &any_changed);
     /* ...and so do the values it takes from the method's other parameters */
     if (p->type == TY_POLY && at == TY_POLY)
       widen_boxed_arg_by_sources(c, m, p, argv, argc, &L, anode, &changed, &any_changed);
@@ -23528,28 +23639,6 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
         changed |= widen_boxed_array_sources(c, anode, e, 0);
       }
     }
-    if (p->type == TY_POLY && ty_is_hash(at) && at != TY_POLY_POLY_HASH &&
-        (p->boxed_store_key != TY_UNKNOWN || p->boxed_store_val != TY_UNKNOWN || src_misfit)) {
-      /* (a side nothing stored into, the kept side of a transform_keys! or
-         transform_values!, is the Hash's own) */
-      TyKind folded = at;
-      TyKind sk = p->boxed_store_key != TY_UNKNOWN ? p->boxed_store_key : ty_hash_key(at);
-      TyKind sv = p->boxed_store_val != TY_UNKNOWN ? p->boxed_store_val : ty_hash_val(at);
-      int fits = (p->boxed_store_key == TY_UNKNOWN && p->boxed_store_val == TY_UNKNOWN) ||
-                 fold_evidence(&folded, 0, 0, sk, sv);
-      if (src_misfit || !fits || folded != at) changed |= widen_arg_hash(c, anode);
-    }
-    /* ...and a boxed parameter of the caller handed on as it came holds
-       those Hashes too: the stores are recorded on it, for its own callers */
-    if (p->type == TY_POLY && at == TY_POLY &&
-        (p->boxed_store_key != TY_UNKNOWN || p->boxed_store_val != TY_UNKNOWN)) {
-      wbas_share_step(&changed, &any_changed);
-      changed |= widen_hash_arg_for_store(c, anode, p->boxed_store_key, p->boxed_store_val);
-    }
-    /* a `replace` through it may store a default block: the caller's Hashes
-       are the general one */
-    if (p->type == TY_POLY && p->boxed_dproc_store && anode >= 0 && (ty_is_hash(at) || at == TY_POLY))
-      changed |= widen_boxed_hash_sources(c, anode, 0);
     if (merged == TY_PROC) {
       /* every call's proc: the parameter answers what any of them returns
          (each call overwriting it flipped the slot round after round) */
@@ -23681,10 +23770,12 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
            on the caller's typed one) */
         if (p->push_widened && p->type == TY_POLY_ARRAY && ty_is_array(at)) at = TY_POLY_ARRAY;
         if (p->push_widened && p->type == TY_POLY_POLY_HASH && ty_is_hash(at)) at = TY_POLY_POLY_HASH;
-        if (!param_seed_holds_arg(c, p, val, at)) changed |= slot_take(c, p, at, val);
+        int held = param_seed_holds_arg(c, p, val, at);
+        if (!held) changed |= slot_take(c, p, at, val);
         changed |= bind_empty_hash_arg(c, p->type, val);
         if (p->push_widened && p->type == TY_POLY_ARRAY && at == TY_POLY_ARRAY) changed |= widen_arg_array(c, val);
         if (p->push_widened && p->type == TY_POLY_POLY_HASH && at == TY_POLY_POLY_HASH) changed |= widen_arg_hash(c, val);
+        if (!held) widen_boxed_param_arg(c, p, val, at, 0, &changed, &any_changed);
       }
     }
   }
@@ -30411,7 +30502,7 @@ static int ie_subtree_self_calls_cls(Compiler *c, int root, const char *cls, int
     /* the receiver's own method binds ahead of a top-level def (a private
        Object method) or the Kernel one of that name */
     int is_cls_recv = rci >= -1;
-    int answers = nm && ((cls && builtin_method_known(cls, nm)) ||
+    int answers = nm && ((cls && (builtin_method_known(cls, nm) || builtin_answers_ahead_of(cls, nm, "Object"))) ||
                          (is_cls_recv && ie_class_answers_bare(c, root, nm, rci)) ||
                          (builtin_object_method_known(nm) && !top_obj));
     if (nm && nt_ref(nt, root, "receiver") < 0 &&
@@ -30740,7 +30831,8 @@ static int ie_subtree_needs_self(Compiler *c, int node, const char *rcls, int de
     int recv = nt_ref(nt, node, "receiver");
     if (nm && recv >= 0 && nt_kind(nt, recv) == NK_SelfNode &&
         (ie_kernel_global(nm) || is_kernel_conversion_name(nm)) &&
-        !(rcls && (builtin_method_known(rcls, nm) || cplan_builtin_reopen_def(c, node, rcls, nm, NULL) >= 0)))
+        !(rcls && (builtin_method_known(rcls, nm) || builtin_answers_ahead_of(rcls, nm, "Object") ||
+                   cplan_builtin_reopen_def(c, node, rcls, nm, NULL) >= 0)))
       return 1;
     if (nm && is_instance_eval_family(nm)) skip = nt_ref(nt, node, "block");
   }
@@ -30836,6 +30928,7 @@ int desugar_instance_eval_builtin(Compiler *c) {
     if (!(rt == TY_STRING || rt == TY_INT || rt == TY_FLOAT || rt == TY_SYMBOL ||
           rt == TY_BOOL || rt == TY_RANGE || rt == TY_TIME || rt == TY_REGEX ||
           rt == TY_COMPLEX || rt == TY_RATIONAL || rt == TY_EXCEPTION ||
+          rt == TY_ENUMERATOR || rt == TY_PROC || rt == TY_METHOD || rt == TY_MATCHDATA ||
           ty_is_array(rt) || ty_is_hash(rt))) continue;
     int blk = nt_ref(nt, id, "block");
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
@@ -30860,7 +30953,9 @@ int desugar_instance_eval_builtin(Compiler *c) {
       const char *rcls = ty_is_array(rt) ? "Array" : ty_is_hash(rt) ? "Hash"
                        : rt == TY_RANGE ? "Range" : rt == TY_TIME ? "Time"
                        : rt == TY_REGEX ? "Regexp" : rt == TY_COMPLEX ? "Complex"
-                       : rt == TY_RATIONAL ? "Rational" : builtin_class_of_type(rt);
+                       : rt == TY_RATIONAL ? "Rational" : rt == TY_ENUMERATOR ? "Enumerator"
+                       : rt == TY_PROC ? "Proc" : rt == TY_METHOD ? "Method"
+                       : rt == TY_MATCHDATA ? "MatchData" : builtin_class_of_type(rt);
       ie_rcls = rcls;
       changed |= ie_subtree_self_calls(c, body, rcls, 0);
       if (ie_subtree_needs_self(c, nt_ref(nt, blk, "parameters"), rcls, 0) ||
@@ -31346,7 +31441,8 @@ static int subtree_proc_captures_name(Compiler *c, int root, const char *nm, int
     int lblk = nt_ref(nt, root, "block");
     if (lblk >= 0 && subtree_proc_captures_name(c, lblk, nm, 1, depth + 1)) return 1;
   }
-  int now_proc = in_proc || is_proc_create(c, root);
+  /* (`proc(&v)` makes its proc of v's value, read in the enclosing frame) */
+  int now_proc = in_proc || (is_proc_create(c, root) && nt_call_block_arg(nt, root) < 0);
   if (now_proc && nt_kind(nt, root) == NK_LocalVariableReadNode) {
     const char *rn = nt_str(nt, root, "name");
     if (rn && sp_streq(rn, nm)) return 1;

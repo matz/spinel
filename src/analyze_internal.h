@@ -93,6 +93,8 @@ int ll_frame_def(const NodeTable *nt, const int *parent, int node);   /* the def
 /* (borrowed: an edit that changes the table's version or count, followed by
    another ask, frees it; see analyze_util.c) */
 const int *comp_parent_map(Compiler *c);
+int header_becomes_raise(Compiler *c, int id, const char *cls, const char *msg);   /* analyze_scope.c: a class or module header made the raise of cls with msg */
+int desugar_superclass_races(Compiler *c);
 /* Is DefNode d a module mixin hook the load walk splices into each mixing
    class (lr_fire_mixin): `def self.included/extended/prepended` in a module
    body, or `def included/...` in its `class << self` (analyze_desugar.c) */
@@ -994,6 +996,7 @@ TyKind ivar_value_ty(ClassInfo *ci, int iv);
 int infer_range_call(Compiler *c, int id, TyKind rt, TyKind *out);
 int range_object_face(const char *name);  /* Object's face of a Float / String range */
 int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out);
+int an_arg_may_be_bignum(Compiler *c, int arg);
 int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out);
 int infer_arysub_call(Compiler *c, int id, TyKind *out);
 TyKind infer_op_assign_type(Compiler *c, TyKind lhs, int write);
@@ -1289,6 +1292,7 @@ int desugar_path_exception_reopens(Compiler *c);
 int desugar_hook_defs(Compiler *c);
 int desugar_object_definers(Compiler *c);
 int refuse_instance_eval_defs(Compiler *c);
+int desugar_class_new_singletons(Compiler *c);
 int desugar_user_send_others(Compiler *c);
 int desugar_method_missing_super(Compiler *c);
 int desugar_exc_missing_calls(Compiler *c);
@@ -1829,6 +1833,7 @@ int an_step_answers_aseq(Compiler *c, int id);
 int desugar_arith_seq_step(Compiler *c);
 int desugar_nil_count_arg(Compiler *c);
 int desugar_defined_method_call(Compiler *c);
+int desugar_defined_sends(Compiler *c);
 int desugar_respond_to_flag(Compiler *c);
 int desugar_respond_to_missing(Compiler *c);
 int desugar_respond_to_probe(Compiler *c);

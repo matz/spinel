@@ -17062,7 +17062,7 @@ sp_RbVal sp_kernel_hash(sp_RbVal v) { v = sp_arr_res(v);
   if (sp_poly_is_user_obj(v)) {
     sp_RbVal a = sp_box_nil();
     SP_GC_ROOT_RBVAL(v);
-    if (sp_obj_conv_fn && sp_obj_conv_fn((int)v.cls_id, v.v.p, 5, &a))
+    if (sp_obj_conv_fn && sp_obj_conv_fn((int)v.cls_id, v.v.p, 5, &a) && a.tag != SP_TAG_NIL)   /* (nil: no conversion) */
       return sp_check_to_hash(a, NULL, v);
   }
   sp_raise_cls("TypeError", sp_sprintf("can't convert %s into Hash", sp_poly_class_name(v)));
@@ -19368,11 +19368,14 @@ void sp_poly_iter_check(sp_RbVal v, const char *m) { v = sp_arr_res(v);
                                        v.cls_id == SP_BUILTIN_ENUMERATOR) &&
       strcmp(m, "index") == 0)
     sp_raise_poly_nomethod(m, v);
+  sp_poly_walk_check(v, m);
+}
+/* A value with no walk of its own is m's NoMethodError; nothing is said of a walk that would raise. */
+void sp_poly_walk_check(sp_RbVal v, const char *m) {
+  v = sp_arr_res(v);
   if (v.tag == SP_TAG_OBJ &&
       (v.cls_id >= 0 || sp_poly_is_array_kind(v.cls_id) ||
-       sp_poly_is_hash_kind(v.cls_id) || v.cls_id == SP_BUILTIN_RANGE ||
-       v.cls_id == SP_BUILTIN_STR_RANGE || v.cls_id == SP_BUILTIN_ENUMERATOR ||
-       v.cls_id == SP_BUILTIN_OBJ_RANGE || v.cls_id == SP_BUILTIN_TIME_RANGE ||
+       sp_poly_is_hash_kind(v.cls_id) || sp_poly_is_range_kind(v.cls_id) || v.cls_id == SP_BUILTIN_ENUMERATOR ||
        sp_poly_io_lines_p(v)))
     return;
   sp_raise_poly_nomethod(m, v);
@@ -20262,6 +20265,26 @@ sp_IntArray *sp_poly_int_digits(sp_RbVal v, sp_int base) {
   sp_IntArray *r = sp_IntArray_new(); SP_GC_ROOT(r);
   for (sp_int i = 0; i < n; i++) sp_IntArray_push(r, buf[i]);
   free(buf);
+  return r;
+}
+/* The same with a base known only at run time, or a Bignum: a digit of one may be a Bignum itself */
+sp_PolyArray *sp_poly_int_digits_v(sp_RbVal v, sp_RbVal base) {
+  SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(base);
+  if (v.tag != SP_TAG_INT && v.tag != SP_TAG_BIGINT) sp_raise_poly_nomethod("digits", v);
+  if (v.tag == SP_TAG_INT ? v.v.i < 0 : sp_bigint_sign((sp_Bigint *)v.v.p) < 0) sp_raise_cls("Math::DomainError", "out of domain");
+  if (base.tag != SP_TAG_BIGINT || sp_bigint_fits_int((sp_Bigint *)base.v.p)) {
+    sp_int b = base.tag == SP_TAG_BIGINT ? (sp_int)sp_bigint_to_int((sp_Bigint *)base.v.p) : sp_poly_to_int_arg(base);
+    sp_IntArray *w = sp_poly_int_digits(v, b); SP_GC_ROOT(w);
+    return sp_IntArray_to_poly(w);
+  }
+  if (sp_bigint_sign((sp_Bigint *)base.v.p) < 0) sp_raise_cls("ArgumentError", "negative radix");
+  sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
+  if (v.tag == SP_TAG_INT) { sp_PolyArray_push(r, v); return r; }
+  sp_Bigint *n = (sp_Bigint *)v.v.p; SP_GC_ROOT(n);
+  do {
+    sp_PolyArray_push(r, sp_box_bigint(sp_bigint_mod(n, (sp_Bigint *)base.v.p)));
+    n = sp_bigint_div(n, (sp_Bigint *)base.v.p);
+  } while (sp_bigint_sign(n) > 0);
   return r;
 }
 
@@ -24335,11 +24358,28 @@ static sp_Enumerator *sp_enum_late_each(sp_RbVal v) {
   SP_GC_ROOT(e);
   return sp_enum_with_src(e, v, SPL("each"));
 }
+/* find(ifnone)'s Enumerator over v, from e, which v's each answered: it calls `call` where no element is found, and
+   inspects as the call m(ifnone) on v. */
+sp_Enumerator *sp_poly_enum_find_or(sp_Enumerator *e, sp_RbVal v, const char *m, sp_RbVal call, sp_RbVal ifnone) {
+  if (!e) return e;
+  SP_GC_ROOT(e); SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(ifnone);
+  return sp_enum_set_insp(sp_enum_sizeless_copy(e, call), v, m, 1, ifnone);
+}
+/* v's blockless walk m, from e, which v's each answered. A generator's steps are made as it is pulled, so its walk
+   under another name is an Enumerator over it, which answers what m answers. */
+sp_Enumerator *sp_poly_enum_renamed(sp_Enumerator *e, sp_RbVal v, const char *m) {
+  if (!e) return e;
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p) return sp_enum_reenum_named((sp_Enumerator *)v.v.p, m);
+  SP_GC_ROOT(e); SP_GC_ROOT_RBVAL(v);
+  sp_Enumerator *n = sp_enum_named(e, m);
+  if (n != e || strcmp(m, "each") == 0 || strcmp(m, "each_entry") == 0 || strcmp(m, "reverse_each") == 0) return n;
+  return sp_enum_set_insp(sp_enum_reenum_named(e, m), v, m, 0, sp_box_nil());
+}
 /* A boxed receiver's blockless walk m: an Enumerator's is a new one over it, which walks nothing yet */
 sp_Enumerator *sp_poly_enum_named(sp_RbVal v, const char *m) {
   SP_GC_ROOT_RBVAL(v);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p) return sp_enum_reenum_named((sp_Enumerator *)v.v.p, m);
-  if (strcmp(m, "take_while") != 0 && strcmp(m, "drop_while") != 0) return sp_enum_named(sp_poly_each_enum(v, m), m);
+  if (strcmp(m, "take_while") != 0 && strcmp(m, "drop_while") != 0) return sp_poly_enum_renamed(sp_poly_each_enum(v, m), v, m);
   sp_Enumerator *e = sp_enum_late_each(v);
   if (!e) e = sp_poly_each_enum(v, m);
   /* (the block's answers decide what is kept: the generator over the walk, made from v) */

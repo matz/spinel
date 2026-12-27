@@ -569,6 +569,9 @@ static void lr_fit(LoadRecord *r, int n) {
   for (int id = r->n; id < n; id++) { r->at[id] = -2; r->bits[id] = 0; }
   if (n > r->n) r->n = n;
 }
+/* Node v's place in the map: unplaced for one made since the map was fitted, which a hook's splice puts in a list the
+   walk is in */
+static int lr_at(const LoadRecord *r, int v) { return v < r->n ? r->at[v] : -2; }
 
 static void lr_record_upto(LoadRecord *r, int n);
 static void lr_check_map(Compiler *c, const int *was, const unsigned char *wbits);
@@ -1331,7 +1334,7 @@ static void elab_file(ElabWalk *w, int f, const ElabPos *site) {
       const ElabPos here = at;
       int helper = nt_kind(nt, v) == NK_DefNode && nt_pass_flag(nt, v, NT_PF_PRIVATE_HELPER);
       if (helper) { at.may = first.may; at.fmay = first.fmay; at.partial = first.partial; }
-      int seen = w->r->at[v] != -2;   /* a statement two lists share joins once */
+      int seen = lr_at(w->r, v) != -2;   /* a statement two lists share joins once */
       /* (one that may raise has its own lists marked, prog_rescue_mark) */
       at.rescued = cut && nt_int(nt, v, "rescue_sure", 0) == PROG_RS_STARTS + 1;
       /* (a top-level `K.include(M)` the record takes: M's hook fires after
@@ -1356,7 +1359,7 @@ static void elab_file(ElabWalk *w, int f, const ElabPos *site) {
          the others may not run) */
       if (elab_stmt_has_top_return(nt, v, 0)) at.may = at.fmay = w->ret = 1;
     }
-    int s = w->r->at[v];
+    int s = lr_at(w->r, v);
     if (s >= 0 && w->r->st[s].top == s) w->r->st[s].rank = w->region == 0 ? (w->share ? w->rank : w->rank++) : -1;
     int t = prog_ordered_load(c, v);
     if (t >= 0 && !w->entered[t]) {
@@ -8304,10 +8307,10 @@ static int lr_held_code_defines(Compiler *c, int direct, int depth) {
 
 /* Is def node `def`, at point p, one the walk has not reached (no point
    yet, or one past the frontier) at the top of the load: a statement of a
-   file's top level or of a class or module body, those bodies nested only
-   in statements of the same kind or the branches of an if or unless up to
-   the file (no method body, block, loop, begin, `class << x` or call around
-   it)? A branch runs at most once where it stands: the def it holds, if it
+   file's top level or of a class or module body, or one of a `class << K`
+   or `class << self`, those bodies nested only in statements of the same
+   kind or the branches of an if or unless up to the file (no method body,
+   block, loop, begin, `class << x` of another value or call around it)? A branch runs at most once where it stands: the def it holds, if it
    runs, makes the method of that body, and a call before then runs another
    method of the name, which the names hold too. */
 static int lr_ahead_branch(NodeKind k) {
@@ -8325,6 +8328,12 @@ static int lr_def_ahead(Compiler *c, int def, LoadPoint p) {
     /* (a begin with no rescue clause runs its statements once where it stands, as a branch does: no retry
        runs them again) */
     if (k == NK_BeginNode && nt_ref(c->nt, up, "rescue_clause") < 0) continue;
+    if (k == NK_SingletonClassNode) {
+      int x = nt_ref(c->nt, up, "expression");
+      NodeKind xk = x >= 0 ? nt_kind(c->nt, x) : NK_NilNode;
+      if (xk == NK_SelfNode || nt_is_const_ref_kind(xk)) continue;
+      return 0;
+    }
     if (k != NK_StatementsNode && k != NK_ClassNode && k != NK_ModuleNode && !lr_ahead_branch(k)) return 0;
   }
   return 0;
@@ -16339,6 +16348,13 @@ static int lr_forced_ans;
 static int lr_mixed_before(Compiler *c, const LrMixin *m, LoadPoint p, int late, int may) {
   const LoadRecord *r = c->lrec;
   int o = late == 1 ? (elab_point_of(c, m->node).region == 0 ? PROG_BEFORE : PROG_UNKNOWN) : elab_cmp(elab_point_of(c, m->node), p);
+  /* (in a file whose place the record does not know, a point the mixin's file is loaded before, or after, all the
+     same: as a constant's write there, lr_version_order) */
+  LoadPoint q = elab_point_of(c, m->node);
+  if (!late && q.region >= 0 && p.region >= 0 && q.region != p.region) {
+    if (elab_req_before(c, r, q.seq, p.seq) || elab_loaded_after(c, r, q.seq, p.seq)) o = PROG_BEFORE;
+    else if (elab_req_before(c, r, p.seq, q.seq) || elab_loaded_after(c, r, p.seq, q.seq)) o = PROG_AFTER;
+  }
   if (o == PROG_SAME && !m->unplaced && p.node != m->node && p.node >= 0 && p.node < r->n && r->at[p.node] == p.seq) {   /* (asked at its own call: not yet, as before) */
     int np = 0;
     const int *par = elab_node_parents(c, &np);

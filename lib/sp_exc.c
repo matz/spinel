@@ -1929,7 +1929,7 @@ SP_NORETURN void sp_exc_abort_trap(void) {
    compiled into every program. Per worker (SP_TLS) in the threaded build. */
 #include "sp_alloc.h"   /* sp_str_empty */
 const int SP_EXC_DEPTHS_SYM(SP_EXC_STACK_MAX, SP_CATCH_STACK_MAX) = 1;
-SP_TLS jmp_buf sp_exc_stack[SP_EXC_STACK_MAX];
+SP_TLS_BIG jmp_buf sp_exc_stack[SP_EXC_STACK_MAX];
 SP_TLS const char *sp_exc_msg[SP_EXC_STACK_MAX];
 SP_TLS int sp_exc_rootmark[SP_EXC_STACK_MAX];
 #ifdef SP_CEXT
@@ -1963,10 +1963,10 @@ SP_TLS int sp_unwind_kind = SP_UNWIND_NONE;
 SP_TLS int sp_unwind_target = -1;
 SP_TLS int sp_unwind_exc_top = 0;
 SP_TLS struct sp_proc_home *sp_unwind_home = NULL;
-SP_TLS jmp_buf sp_catch_stack[SP_CATCH_STACK_MAX];
+SP_TLS_BIG jmp_buf sp_catch_stack[SP_CATCH_STACK_MAX];
 SP_TLS const char *sp_catch_tag[SP_CATCH_STACK_MAX];
 SP_TLS unsigned char sp_catch_tag_kind[SP_CATCH_STACK_MAX];
-SP_TLS sp_RbVal sp_catch_val[SP_CATCH_STACK_MAX];
+SP_TLS_BIG sp_RbVal sp_catch_val[SP_CATCH_STACK_MAX];
 SP_TLS int sp_catch_exc_top[SP_CATCH_STACK_MAX];
 SP_TLS int sp_catch_rootmark[SP_CATCH_STACK_MAX];
 SP_TLS int sp_catch_recur_mark[SP_CATCH_STACK_MAX];

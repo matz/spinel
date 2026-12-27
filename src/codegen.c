@@ -1417,6 +1417,8 @@ int obj_conv_method(Compiler *c, int op, TyKind t, const char *conv, TyKind want
   if (cid < 0 || cid >= c->nclasses) return -1;
   MethodLookup ml;
   int mi = cplan_implied_target(c, ic_operand_host(c, op), op, cid, conv, 0, &ml), def = ml.def_class;
+  /* (one that yields: its clone that takes the block as a proc, none here) */
+  if (mi >= 0) mi = scope_unspliced_fn(c, mi);
   if (mi < 0) return -1;
   Scope *um = &c->scopes[mi];
   /* only a no-parameter method whose static return IS the slot's type
@@ -1472,6 +1474,9 @@ TyKind obj_container_conv(Compiler *c, int op, TyKind t, const char *conv, int *
   if (mi < 0 && refuse_root_container_conv(c, op, cid, conv)) return TY_UNKNOWN;
   if (mi < 0 || !conv_takes_no_args(c, mi)) return TY_UNKNOWN;
   TyKind ret = c->scopes[mi].ret;
+  /* (one that yields, by its clone, whose own type may be another: the run time converts it then) */
+  int fn = scope_unspliced_fn(c, mi);
+  if (fn < 0 || c->scopes[fn].ret != ret) return TY_UNKNOWN;
   if (sp_streq(conv, "to_hash") ? !ty_is_hash(ret) : !ty_is_array(ret)) return TY_UNKNOWN;
   if (def) *def = d;
   return ret;
@@ -9472,6 +9477,7 @@ static int gc_frame_build_inner(Compiler *c, Buf *b, size_t ins, const char *sit
   size_t loop_open = (size_t)-1, once_open = (size_t)-1;   /* where the next loop body's (a once-run `do` body's) `{` is */
   size_t guard_open = (size_t)-1;   /* where the next setjmp-guarded arm's `{` is */
   inloop[1] = 0; every[1] = 1; guarded[1] = 0;
+  inloop[0] = every[0] = guarded[0] = 0;   /* (past the close of a function, where the text goes on with another) */
   FrameLineAt line_at = {0, 0, 0, 0};
   int *pslot = NULL, npslot = 0, cpslot = 0;
   size_t i = ins, raw = ins;

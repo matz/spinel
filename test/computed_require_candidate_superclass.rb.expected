@@ -1,0 +1,5 @@
+Doc::Parser::Doc
+/(?-mix:doc)|(?-mix:gfm)/
+/doc/
+/doc/
+/other/

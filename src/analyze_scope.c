@@ -2756,7 +2756,7 @@ int scope_qualified_name(Compiler *c, int id, int np, int salt, char *out, size_
    parts nil nodes, as a replaced subtree's: the raise is where the header
    stands, the lines before it run, and neither the class nor its body is
    made. 1 when made. */
-static int header_becomes_raise(Compiler *c, int id, const char *cls, const char *msg) {
+int header_becomes_raise(Compiler *c, int id, const char *cls, const char *msg) {
   NodeTable *nt = (NodeTable *)c->nt;
   long long ln = nt_int(nt, id, "node_line", 0), fl = nt_int(nt, id, "node_file", 0);
   nt_subtree_blank(nt, nt_ref(nt, id, "constant_path"));

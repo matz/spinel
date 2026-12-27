@@ -1,0 +1,33 @@
+#<Enumerator: {a: 1, b: 2, c: 3}:each_slice(2)>
+[[[:a, 1], [:b, 2]], [[:c, 3]]]
+2
+#<Enumerator: {a: 1, b: 2, c: 3}:each_cons(2)>
+[[[:a, 1], [:b, 2]], [[:b, 2], [:c, 3]]]
+#<Enumerator: {a: 1, b: 2, c: 3}:each_entry>
+[[:a, 1], [:b, 2], [:c, 3]]
+[[[[:a, 1], [:b, 2]], [[:c, 3]]], G]
+16
+[:a, 1, 0]
+[:b, 2, 1]
+[:c, 3, 2]
+G
+#<Enumerator: {a: 1, b: 2, c: 3}:each_slice(2)>
+#<Enumerator: {a: 1, b: 2, c: 3}:each_cons(2)>
+#<Enumerator: {a: 1, b: 2, c: 3}:each_entry>
+S
+S
+S
+[[[:x, 1]], [[:y, 2]], [[:x, 1], [:y, 2]], [:x, 1], [:y, 2]]
+#<Enumerator: {x: 1, y: 2}:each_slice(2)>
+[[[:x, 1]], [[:y, 2]]]
+[[:x, 1], [:y, 2]]
+3
+10
+[:x, 1, 0]
+[:y, 2, 1]
+S
+"invalid slice size"
+[[[:a, 1]]]
+[[:p, 1], [:q, 2]]
+[[[:p, 1]], [[:q, 2]]]
+[[:p, 1], [:q, 2]]

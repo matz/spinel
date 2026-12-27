@@ -10178,6 +10178,18 @@ static void sym_proc_lambda(Compiler *c, int id, const char *name, int name_arg)
   comp_grow_node_arrays(c);
 }
 
+/* Is call id Kernel's proc or Proc.new, with nothing but its block? The Proc it answers is the block itself. */
+static int block_makes_proc_call(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  int recv = nt_ref(nt, id, "receiver"), ac = 0;
+  nt_call_args(nt, id, &ac);
+  if (!nm || ac > 0 || nt_safe_nav(nt, id)) return 0;
+  if (sp_streq(nm, "proc"))
+    return !an_user_defines_method(c, nm) && !ct_method_defined(nt, nm) && (recv < 0 || (nt_kind(nt, recv) == NK_ConstantReadNode && nt_name_is(nt, recv, SYM_KERNEL)));
+  return sp_streq(nm, "new") && recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode && sp_streq(nt_str(nt, recv, "name"), "Proc") &&
+         const_node_class_index(c, recv) < 0 && !an_defines_for_class_value(c, nm);
+}
 /* `:sym.to_proc` (explicit) is Symbol#to_proc's lambda, made ahead of the
    builtins/ rewrites a written call of the name takes (Comparable's onto a
    concrete receiver). The parser spells `m(&:sym.to_proc)` as `m(&:sym)`,
@@ -10187,10 +10199,21 @@ int desugar_sym_to_proc_lambda_at(Compiler *c, LowerCtx *lc, int id) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
+  /* (`proc(&:sym)` and `Proc.new(&:sym)` answer the Symbol's own lambda too) */
+  int ba = nt_call_block_arg(nt, id), bx = ba >= 0 ? nt_ref(nt, ba, "expression") : -1, bn = nt_ref(nt, id, "block");
+  const char *bs = bx >= 0 && nt_kind(nt, bx) == NK_SymbolNode ? nt_str(nt, bx, "value")
+                 : bn >= 0 && nt_int(nt, bn, "sym_proc_block", 0) ? nt_str(nt, bn, "stp_name") : NULL;   /* (LW_SYM_PROC_BLOCK's) */
+  if (bs && *bs && block_makes_proc_call(c, id)) {
+    char *own = sp_xstrdup(bs);
+    nt_subtree_blank((NodeTable *)nt, bn);
+    sym_proc_lambda(c, id, own, -1);
+    free(own);
+    return 1;
+  }
   if (!is_to_proc_name(nm) || recv < 0 || nt_kind(nt, recv) != NK_SymbolNode ||
       nt_ref(nt, id, "block") >= 0 || nt_ref(nt, id, "arguments") >= 0) return 0;
   const char *sym = nt_str(nt, recv, "value");
-  if (!sym || !*sym) return 0;
+  if (!sym || !*sym || nt_int(nt, id, "own_to_proc", 0)) return 0;
   sym_proc_lambda(c, id, sym, -1);
   return 1;
 }
@@ -13939,6 +13962,11 @@ static int desugar_missing_method_obj(Compiler *c) {
 /* The conversions a run-time conversion makes through the bridge (sp_obj_conv_sw, emit_conv_bridge) that a
    method_missing of the program may answer, as CRuby's rb_check_funcall calls it */
 static const char *const conv_mm_names[] = { "to_int", "to_i", "to_f", "to_str", "to_hash", "to_r", "to_c", "to_sym", NULL };
+/* Is it the name of a conversion a builtin makes of an object, by a method's function and with no block? */
+static int name_is_implicit_conv(const char *nm) {
+  for (int i = 0; conv_mm_names[i]; i++) if (sp_streq(nm, conv_mm_names[i])) return 1;
+  return sp_streq(nm, "to_proc") || sp_streq(nm, "to_regexp") || sp_streq(nm, "to_path");
+}
 /* Does the program convert a value anywhere through the bridge, or call a conversion by its name? As the reachability
    pass reads the program for the bridge's rows (uses_kconv and the flags after it): without one no row calls a
    method_missing, and no class needs a method for it. Asked once for the program, not for each class. */
@@ -14597,7 +14625,7 @@ int desugar_sym_to_proc_call_at(Compiler *c, LowerCtx *lc, int id) {
   int tp = nt_ref(nt, id, "receiver");
   if (tp < 0 || nt_kind(nt, tp) != NK_CallNode) return 0;
   const char *tpn = nt_str(nt, tp, "name");
-  if (!tpn || !sp_streq(tpn, "to_proc")) return 0;
+  if (!tpn || !sp_streq(tpn, "to_proc") || nt_int(nt, tp, "own_to_proc", 0)) return 0;
   if (nt_ref(nt, tp, "block") >= 0) return 0;
   int tpan = 0;
   nt_call_args(nt, tp, &tpan);
@@ -15835,6 +15863,7 @@ static int desugar_symbol_var_block_arg(Compiler *c) {
       int blk = nt_call_block_arg(nt, id);
       if (blk < 0) continue;
       ex = nt_ref(nt, blk, "expression");
+      if (block_makes_proc_call(c, id)) continue;   /* (`proc(&s)`: the Symbol's own lambda, desugar_poly_symbol_block_arg) */
     }
     if (ex < 0 || nt_kind(nt, ex) == NK_NONE) continue;
     if (is_toproc && in_defined_operand(c, id)) continue;
@@ -37334,7 +37363,8 @@ static int pf_alias_wanted(Compiler *c, const Scope *src) {
     const ClassInfo *cls = &c->classes[k];
     for (int i = 0; i < cls->naliases; i++)
       if (cls->alias_old[i] && cls->alias_new[i] && sp_streq(cls->alias_old[i], src->name) &&
-          !(cls->alias_sg && cls->alias_sg[i]) == !src->is_cmethod && pf_wanted(c, cls->alias_new[i], src)) return 1;
+          !(cls->alias_sg && cls->alias_sg[i]) == !src->is_cmethod &&
+          (pf_wanted(c, cls->alias_new[i], src) || (!src->is_cmethod && name_is_implicit_conv(cls->alias_new[i])))) return 1;
   }
   return 0;
 }
@@ -38043,9 +38073,9 @@ int make_yield_proc_forms(Compiler *c) {
                   (sp_streq(src->name, "to_s") || sp_streq(src->name, "inspect"));
     /* so does the conversion Kernel#Array and a splat ask of a boxed object (emit_obj_to_a_dispatch,
        emit_obj_to_ary_dispatch): a `def to_a = super.reverse` yields, as its super passes the block on */
-    int conv = src->class_id >= 0 && !src->is_cmethod && src->nparams == 0 &&
-               (sp_streq(src->name, "to_a") || sp_streq(src->name, "to_ary") ||
-                (sp_streq(src->name, "to_sym") && warn_category_may_convert(c)));   /* (warn's category, by the bridge) */
+    int conv = src->class_id >= 0 && !src->is_cmethod &&
+               ((src->nparams == 0 && (sp_streq(src->name, "to_a") || sp_streq(src->name, "to_ary"))) ||
+                name_is_implicit_conv(src->name));   /* (a builtin's implicit conversion, by a bridge) */
     /* Class-valued Hash operands are converted without the merge block. */
     if (src->is_cmethod && sp_streq(src->name, "to_hash")) conv = 1;
     /* a reopened builtin exception's method runs by a dispatch on the exception's class, never spliced */
@@ -51234,6 +51264,7 @@ typedef struct {
   int spec; int spec_call;
   int nodone; int odone[PSB_PARAMS]; int odepth[PSB_PARAMS]; int obusy;
   int nvguess; int hash;
+  const char *opv[PSB_MAX]; int op;   /* the operators' literals (`:+`, `:[]`), which `&:name` lowers to no block; op past PSB_MAX: more */
   /* wide: follow a reader on a boxed receiver or beside a method of the name; widened: one was */
   int wide; int widened;
   VoMemo memo;   /* visit/cycle/revisit dominance per (node/local/ivar/const/method/mut, elems, spec, spec_call) */
@@ -51241,7 +51272,7 @@ typedef struct {
 
 static void psb_syms_init(PsbSyms *s) {
   s->n = 0; s->dyn = 0; s->npv = 0; s->nguess = 0; s->spec = 0; s->spec_call = -1;
-  s->nodone = 0; s->obusy = -1; s->nvguess = 0; s->hash = 0; s->wide = 0; s->widened = 0;
+  s->nodone = 0; s->obusy = -1; s->nvguess = 0; s->hash = 0; s->op = 0; s->wide = 0; s->widened = 0;
   vo_memo_init_collect(&s->memo);
 }
 static void psb_syms_free(PsbSyms *s) {
@@ -51275,11 +51306,17 @@ static inline void psb_vec_push(int **arr, int *n, int *cap, int *sbuf, int v) {
    `-x` is the call `x.-@` once parsed. */
 static void psb_add(PsbSyms *s, const char *v) {
   size_t i = 0;
-  if (!v || (v[0] >= '0' && v[0] <= '9')) return;
+  if (!v || !*v || (v[0] >= '0' && v[0] <= '9')) return;
   while (v[i] == '_' || (v[i] >= 'a' && v[i] <= 'z') || (v[i] >= 'A' && v[i] <= 'Z') ||
          (v[i] >= '0' && v[i] <= '9')) i++;
   if (i > 0 && (v[i] == '?' || v[i] == '!')) i++;
-  if ((i == 0 || v[i]) && !sp_streq(v, "-@") && !sp_streq(v, "+@") && !sp_streq(v, "~")) return;
+  if ((i == 0 || v[i]) && !sp_streq(v, "-@") && !sp_streq(v, "+@") && !sp_streq(v, "~")) {
+    if (s->spec || s->op > PSB_MAX) return;
+    for (int k = 0; k < s->op; k++) if (sp_streq(s->opv[k], v)) return;
+    if (s->op < PSB_MAX) s->opv[s->op] = v;
+    s->op++;
+    return;
+  }
   for (int k = 0; k < s->n; k++) if (sp_streq(s->v[k], v)) return;
   if ((s->spec ? s->nvguess : s->n - s->nvguess) == PSB_MAX) { if (!s->spec) s->dyn = 1; return; }
   s->nvguess += s->spec > 0;
@@ -52059,7 +52096,7 @@ static int psb_may_be_symbol(Compiler *c, int node) {
   PsbSyms syms;
   psb_syms_init(&syms);
   psb_collect(c, node, 0, &syms, 0);
-  int r = syms.dyn ? 1 : syms.n > 0 ? 2 : 0;
+  int r = syms.dyn ? 1 : syms.n > 0 || syms.op ? 2 : 0;
   psb_syms_free(&syms);
   return r;
 }
@@ -52117,6 +52154,22 @@ static int psb_symbol_proc(Compiler *c, Scope *sc, const char *name, int nv, con
   return pr;
 }
 
+/* The Symbol name's own lambda, made where it is evaluated, for `proc(&s)` at call id. */
+static int psb_symbol_lambda(Compiler *c, Scope *sc, int id, const char *name) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int first = nt->count, lam = ast_call(nt, ast_sym(nt, name), "to_proc", -1);
+  long long ln = nt_int(nt, id, "node_line", 0);
+  if (ln) nt_node_set_int(nt, lam, "node_line", ln);
+  comp_stamp_scope_from(c, first, id);
+  sym_proc_lambda(c, lam, "public_send", ast_sym(nt, name));
+  char pn[64];
+  snprintf(pn, sizeof pn, "__svp_a_%s", comp_node_tag(c, lam));
+  LocalVar *lv = scope_local_intern(sc, pn); if (lv) { lv->is_block_param = 1; lv_set_type(lv, TY_POLY); }
+  snprintf(pn, sizeof pn, "__svp_r_%s", comp_node_tag(c, lam));
+  lv = scope_local_intern(sc, pn); if (lv) lv->is_block_param = 1;
+  proc_param_syms_intern(c, lam);
+  return lam;
+}
 /* Is call `id` an Array's, a Hash's or a String's builtin that takes a block
    operand without calling it? A reopen's own method of the name may call it. */
 /* The element call id's block gets one at a time: a typed Array's receiver of an iterator that yields each element
@@ -52193,17 +52246,18 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
        arm at the sites and ran the method without its block. */
     TyKind et = infer_type(c, ex);
     NodeKind ek = nt_kind(nt, ex);
+    int mk = k == NK_CallNode && ek != NK_SymbolNode && block_makes_proc_call(c, id);   /* `proc(&s)`: a lambda of each Symbol */
     /* (a send by a run-time name, not typed yet, answers what the method its name picks does: any value) */
     if (et == TY_UNKNOWN && ek == NK_CallNode && psb_runtime_named_send(nt, ex)) et = TY_POLY;
     if (et != TY_POLY &&
-        (et != TY_SYMBOL || ek == NK_LocalVariableReadNode || ek == NK_SymbolNode)) continue;
+        (et != TY_SYMBOL || (ek == NK_LocalVariableReadNode && !mk) || ek == NK_SymbolNode)) continue;
     PsbSyms syms;
     psb_syms_init(&syms);
     syms.wide = 1;
     psb_collect(c, ex, 0, &syms, 0);
     /* (a Symbol made at run time beside another kind: sent by its name in
        the last arm; one only ever a Symbol is the Symbol local's) */
-    if (et != TY_POLY) syms.dyn = 0;
+    if (et != TY_POLY && !mk) syms.dyn = 0;
     /* The literals a wide read finds need not be all the Symbols the value holds, so a Symbol-typed value takes
        the narrow read's. So does a set that needs a send by the run's name: that send reaches every writer, and
        one site would retype what another has read */
@@ -52211,8 +52265,17 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
       psb_syms_free(&syms);
       psb_syms_init(&syms);
       psb_collect(c, ex, 0, &syms, 0);
-      if (et != TY_POLY) syms.dyn = 0;
+      if (et != TY_POLY && !mk) syms.dyn = 0;
     }
+    /* an operator's Symbol: an arm calling it on the first value with the rest where the call passes several (a
+       comparator, a fold), else sent by its name */
+    if ((et == TY_POLY || mk) && syms.op) {
+      int several = mk || ((k == NK_CallNode || k == NK_SuperNode) && sym_block_values(c, id) > 1);
+      if (several && syms.op <= PSB_MAX && syms.n + syms.op <= 2 * PSB_MAX)
+        for (int o = 0; o < syms.op; o++) syms.v[syms.n++] = syms.opv[o];
+      else syms.dyn = 1;
+    }
+    if (mk && et == TY_SYMBOL) syms.dyn = 1;   /* (one none of the literals is, too) */
     /* a Symbol from nowhere this reads is still a Symbol: named by a local,
        desugar_symbol_var_block_arg sends it */
     if (syms.n == 0 && !syms.dyn && et != TY_SYMBOL) { psb_syms_free(&syms); continue; }
@@ -52223,7 +52286,7 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
     /* over a call that passes its block several values a value that is only
        ever a Symbol is sent as a local is: the comparators and a seeded
        inject run no Proc block argument */
-    if (nv && et == TY_SYMBOL) syms.n = 0;
+    if (nv && et == TY_SYMBOL && !mk) syms.n = 0;
     char vn[128], bn[128];
     snprintf(vn, sizeof vn, "__psym_%s", comp_node_tag(c, id));
     snprintf(bn, sizeof bn, "__psblk_%s", comp_node_tag(c, id));
@@ -52301,7 +52364,7 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
       for (int j = syms.n - 1; j >= 0; j--) {
         char pfx[64];
         snprintf(pfx, sizeof pfx, "__psym_%s_%d", comp_node_tag(c, id), j);
-        int pr = psb_symbol_proc(c, sc, syms.v[j], nv, pfx);
+        int pr = mk ? psb_symbol_lambda(c, sc, id, syms.v[j]) : psb_symbol_proc(c, sc, syms.v[j], nv, pfx);
         /* :name == __psym_N */
         int sy = ast_sym(nt, syms.v[j]);
         int rv = psb_local(nt, "LocalVariableReadNode", vn);
@@ -59811,6 +59874,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_enum_method_aliases", desugar_enum_method_aliases(c));   /* module Enumerable; alias m2 map; end; a.m2 { } -> a.map { } */
   /* Enumerable.module_eval { defs } -> module Enumerable; defs; end, read as the program's reopening by every pass below */
   AN_STEP_V("desugar_called_class_lambda", desugar_called_class_lambda(c));   /* -> { class String ... end }.call -> tap { class String ... end } */
+  AN_STEP_V("desugar_superclass_races", desugar_superclass_races(c));   /* f = -> { class F < A; end }; f.call; class F < B; end -> TypeError there */
   AN_STEP_V("desugar_local_class_eval_recv", desugar_local_class_eval_recv(c));   /* t = [1, self][1]; t.module_eval { alias a b } -> self.module_eval { alias a b } */
   AN_STEP_V("desugar_called_visibility_block", desugar_called_visibility_block(c));   /* -> { public }.call in a class body -> tap { public } */
   AN_STEP_V("desugar_cond_visibility_attrs", desugar_cond_visibility_attrs(c));   /* attr_reader :e; private :e if c -> def e = @e; private :e if c */
@@ -59841,6 +59905,7 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_GUARDED_INCLUDE);            /* include M unless include?(M) -> include M */
   lower_run(c, &lc, LW_UNDEF_RESCUED);              /* undef_method :method_missing rescue nil -> undef_method */
   lower_run(c, &lc, LW_CONST_LOCAL_MIXIN);          /* m = M; include m -> m = M; include M */
+  AN_STEP_V("desugar_defined_sends", desugar_defined_sends(c));   /* defined?(x.send(:m)) -> defined?(x.itself(:m)), defined?(Class.new) -> defined?(Class.name) */
   lower_run(c, &lc, LW_CONST_SET_WRITE);            /* M.const_set(:N, v) -> M::N = v, a constant write to every pass */
   AN_STEP_V("desugar_table_loop_const_sets", desugar_table_loop_const_sets(c)); /* %w[A B].each { |n| const_set(n, Class.new(P)) } -> one copy per entry, ahead of the builder lowering */
   lower_run(c, &lc, LW_CONST_SET_WRITE);            /* ...and the copies' const_set("A", v) -> A = v */
@@ -59953,6 +60018,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_readers_over_inherited_defs", desugar_readers_over_inherited_defs(c)); /* def r in Base; attr_reader :r in Sub < Base -> Sub: def r = @r */
   AN_STEP_V("desugar_const_vis_word_locals", desugar_const_vis_word_locals(c)); /* n = :A; private_constant n -> private_constant :A */
   lower_run(c, &lc, LW_REASSIGNED_BLOCK_PARAMS);   /* |p| p = other -> |P_<slot>| p = P_<slot>; p = other */
+  AN_STEP_V("desugar_class_new_singletons", desugar_class_new_singletons(c));   /* k = Class.new(B); def k.m -> k = Class.new(B) { def self.m } */
   AN_STEP_V("desugar_hook_defs", desugar_hook_defs(c));   /* hooks << proc { def m }; k.class_eval(&h) -> the def in a method with an arm per class */
   AN_STEP_V("refuse_instance_eval_defs", refuse_instance_eval_defs(c));   /* K.instance_eval { def m } on an unnamed receiver: refused */
   AN_STEP_V("desugar_self_class_eval_blocks", desugar_self_class_eval_blocks(c));   /* class_eval { tag n } in def self.m -> self.instance_exec { tag n } */
@@ -69234,6 +69300,49 @@ static void drop_define_method_block_beside_body(Compiler *c) {
     nt_node_set_ref(nt, id, "block", -1);
   }
 }
+/* Does class or module body `node` (a ClassNode or a ModuleNode) define to_proc as one of its own statements? */
+static int body_defines_to_proc(const NodeTable *nt, int node) {
+  int body = nt_ref(nt, node, "body"), n = 0;
+  const int *v = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
+  for (int i = 0; i < n; i++) {
+    NodeKind k = nt_kind(nt, v[i]);
+    if (k == NK_DefNode && nt_ref(nt, v[i], "receiver") < 0 && sp_streq(nt_str(nt, v[i], "name"), "to_proc")) return 1;
+    if (k == NK_AliasMethodNode && sp_streq(vis_arg_name(nt, nt_ref(nt, v[i], "new_name")), "to_proc")) return 1;
+  }
+  return 0;
+}
+/* Where the program's own `class Symbol` defines to_proc, a literal's conversion calls it: `m(&:sym)` ->
+   `m(&:sym.to_proc)`, and that call is the program's method, not the builtin's lambda ("own_to_proc"). Symbol's own
+   alone: one in Object or Kernel stands behind the builtin's. */
+static void desugar_own_symbol_to_proc(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int own = 0;
+  NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+    int cp = nt_ref(nt, k, "constant_path");
+    if (cp >= 0 && nt_is_const_ref_kind(nt_kind(nt, cp)) && nt_ref(nt, cp, "parent") < 0 &&
+        sp_streq(nt_str(nt, cp, "name"), "Symbol") && body_defines_to_proc(nt, k)) own = 1;
+  }
+  if (!own) return;
+  int n0 = nt->count;
+  for (int id = 0; id < n0; id++) {
+    if (nt_int(nt, id, "node_bi", 0)) continue;
+    if (nt_kind(nt, id) == NK_CallNode) {
+      if (is_to_proc_name(nt_str(nt, id, "name")) && nt_kind(nt, nt_ref(nt, id, "receiver")) == NK_SymbolNode)
+        nt_node_set_int(nt, id, "own_to_proc", 1);
+    }
+    else if (nt_kind(nt, id) == NK_BlockArgumentNode) {
+      int e = nt_paren_single(nt, nt_ref(nt, id, "expression"));
+      if (e < 0 || nt_kind(nt, e) != NK_SymbolNode) continue;
+      int tp = nt_new_node(nt, "CallNode");
+      if (tp < 0) return;
+      nt_node_set_str(nt, tp, "name", "to_proc");
+      nt_node_set_ref(nt, tp, "receiver", e);
+      nt_node_set_int(nt, tp, "own_to_proc", 1);
+      nt_node_set_int(nt, tp, "node_line", nt_int(nt, id, "node_line", 0));
+      nt_node_set_ref(nt, id, "expression", tp);
+    }
+  }
+}
 void analyze_program(Compiler *c) {
   g_join_c = c;
   drop_define_method_block_beside_body(c);
@@ -69251,6 +69360,7 @@ void analyze_program(Compiler *c) {
      the lowered block/call shapes directly while keeping spinel_parse.c
      strictly read-only on Prism. The same rows also stay registered at the
      top of an_phase_desugar_register so class_eval splices lower too. */
+  desugar_own_symbol_to_proc(c);   /* class Symbol; def to_proc: m(&:sym) -> m(&:sym.to_proc), the program's */
   lower_row_once(c, LW_DEFINE_METHOD_ZSUPER);
   lower_row_once(c, LW_SYM_PROC_BLOCK);
   lower_row_once(c, LW_FWD_SUPER_TO_REST);

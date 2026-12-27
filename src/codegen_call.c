@@ -4615,16 +4615,16 @@ void emit_upto_recv(Compiler *c, int recv, int lim, Buf *b) {
 static int rat_program_obj(Compiler *c, int node) {
   return repr_of(c, node).kind != RK_BOXED && an_rational_operand_own_conv(c, repr_as_ty(c, node));
 }
-/* Such an operand whose #to_r takes a block (block_given?, yield): it is
-   spliced where it is called and has no function of its own, so the
-   conversion bridge has no row for it, and the object read as one with no
-   #to_r. Refused. */
+/* Such an operand whose #to_r takes a block (block_given?, yield) and has
+   no clone that takes it as a proc: it is spliced where it is called and
+   has no function of its own, so the conversion bridge has no row for it,
+   and the object read as one with no #to_r. Refused. */
 static void rat_refuse_to_r_block(Compiler *c, int node) {
   if (!rat_program_obj(c, node)) return;
   int cid = ty_object_class(repr_as_ty(c, node));
   if (cid < 0 || cid >= c->nclasses) return;
   int mi = cplan_implied_target(c, ic_operand_host(c, node), node, cid, "to_r", 0, NULL);
-  if (mi >= 0 && c->scopes[mi].yields)
+  if (mi >= 0 && scope_unspliced_fn(c, mi) < 0)
     unsupported_feature(c, node, "Kernel#Rational of an object whose #to_r takes a block (block_given? or yield): "
                                  "the conversion has no function of it to call");
 }
@@ -7256,7 +7256,7 @@ static void cpx_refuse_unbridged_to_c(Compiler *c, int node) {
   int mi = cplan_implied_target(c, ic_operand_host(c, node), node, cid, "to_c", 0, NULL);
   const char *why = NULL;
   if (mi >= 0) {
-    if (c->scopes[mi].yields) why = "takes a block (block_given? or yield)";
+    if (scope_unspliced_fn(c, mi) < 0) why = "takes a block (block_given? or yield)";
     if (!why && !conv_takes_no_args(c, mi))
       why = "takes arguments, or a default the conversion cannot evaluate";
   } else {
@@ -7842,12 +7842,22 @@ static int class_each_only_yields(Compiler *c, int id, int k) {
   return body >= 0 && !nt_subtree_has_kind(c->nt, body, NK_DefinedNode) && !an_subtree_asks_block_given(c->nt, body) &&
          each_surely_ends(c, body);
 }
-/* The blockless each `ea` of __enum_named and __enum_sizeless (lab, NULL for the second, whose `ifn` is its ifnone), on a boxed receiver that may
+/* Does a class of the program that is no object of its own (a reopened String) answer the blockless each `ea`? */
+static int core_class_answers_each(Compiler *c, int ea) {
+  for (int k = 0; k < c->nclasses; k++)
+    if (is_builtin_reopen(c->classes[k].name) && call_target(c, ea, k, "each", 0, NULL) >= 0) return 1;
+  return 0;
+}
+/* The boxed value _t<tv> has no walk: the NoMethodError is lab's, where the each `ea` made for it would name its own */
+static void emit_walk_check(Compiler *c, int ea, int tv, const char *lab, Buf *b) {
+  if (!core_class_answers_each(c, ea)) buf_printf(b, "sp_poly_walk_check(_t%d, \"%s\"); ", tv, lab);
+}
+/* The blockless each `ea` of __enum_named and __enum_sizeless (whose `ifn` is its ifnone's call and `ifv` that ifnone; -1 for the first), on a boxed receiver that may
    be an object of the program's: CRuby makes the Enumerator without a call of its each. One whose each only yields is
    walked as a boxed map's is (sp_poly_each_enum); any other's each runs, which may answer an Enumerator that walks as
    it is read, and is walked where it answers none. An object whose class may have a size keeps its each's answer in
    __enum_named, whose Enumerator reads the size. 0, emitting nothing, for any other each. */
-static int emit_boxed_each_enum(Compiler *c, int id, int ea, const char *lab, int ifn, Buf *b) {
+static int emit_boxed_each_enum(Compiler *c, int id, int ea, const char *lab, int ifn, int ifv, Buf *b) {
   const NodeTable *nt = c->nt;
   int er = nt_kind(nt, ea) == NK_CallNode ? nt_ref(nt, ea, "receiver") : -1, ec = 0, any = 0;
   (void)nt_call_args(nt, ea, &ec);
@@ -7856,31 +7866,33 @@ static int emit_boxed_each_enum(Compiler *c, int id, int ea, const char *lab, in
   for (int k = 0; k < c->nclasses && !any; k++)
     any = !c->classes[k].is_native_class && !comp_class_is_module(c, &c->classes[k]) && call_target(c, ea, k, "each", 0, NULL) >= 0;
   if (!any) return 0;
-  int tv = ++g_tmp, tr = ++g_tmp, te = ++g_tmp, ti = lab ? 0 : ++g_tmp;
+  int find_or = ifn >= 0;
+  int tv = ++g_tmp, tr = ++g_tmp, te = ++g_tmp, ti = find_or ? ++g_tmp : 0, tn = find_or ? ++g_tmp : 0;
   buf_puts(b, "({ "); emit_root_boxed_node(c, er, tv, " ", b);
-  if (ti) emit_root_boxed_node(c, ifn, ti, " ", b);
+  emit_walk_check(c, ea, tv, lab, b);
+  if (find_or) { emit_root_boxed_node(c, ifn, ti, " ", b); emit_root_boxed_node(c, ifv, tn, " ", b); }
   buf_printf(b, "sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d); if (!(_t%d.tag == SP_TAG_OBJ && (0", tr, tr, tv);
   for (int k = 0; k < c->nclasses; k++)
     if (!c->classes[k].is_native_class && !comp_class_is_module(c, &c->classes[k]) && class_each_only_yields(c, ea, k) &&
-        !(lab && class_may_answer_size(c, id, k))) buf_printf(b, an_range_sub_own_each(c, k) ? " || sp_bsub_cls_of(_t%d) == %d" : " || _t%d.cls_id == %d", tv, k);
+        !(!find_or && class_may_answer_size(c, id, k))) buf_printf(b, an_range_sub_own_each(c, k) ? " || sp_bsub_cls_of(_t%d) == %d" : " || _t%d.cls_id == %d", tv, k);
   buf_printf(b, "))) _t%d = ", tr); emit_boxed(c, ea, b);
   buf_printf(b, "; sp_Enumerator *_t%d = NULL; SP_GC_ROOT(_t%d); if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_ENUMERATOR && _t%d.v.p) _t%d = ",
              te, te, tr, tr, tr, te);
-  if (lab) buf_printf(b, "sp_enum_named((sp_Enumerator *)_t%d.v.p, SPL(\"%s\"))", tr, lab);
-  else buf_printf(b, "sp_enum_sizeless_copy((sp_Enumerator *)_t%d.v.p, _t%d)", tr, ti);
+  if (find_or) buf_printf(b, "sp_poly_enum_find_or((sp_Enumerator *)_t%d.v.p, _t%d, SPL(\"%s\"), _t%d, _t%d)", tr, tv, lab, ti, tn);
+  else buf_printf(b, "sp_poly_enum_renamed((sp_Enumerator *)_t%d.v.p, _t%d, SPL(\"%s\"))", tr, tv, lab);
   buf_printf(b, "; else if (_t%d.tag == SP_TAG_OBJ && (_t%d.cls_id >= 0", tv, tv);
   for (int k = 0; k < c->nclasses; k++)
     if (an_range_sub_own_each(c, k)) buf_printf(b, " || sp_bsub_cls_of(_t%d) == %d", tv, k);
   buf_puts(b, ")");
   for (int k = 0; k < c->nclasses; k++)
-    if (lab && !c->classes[k].is_native_class && class_may_answer_size(c, id, k)) buf_printf(b, " && _t%d.cls_id != %d", tv, k);
+    if (!find_or && !c->classes[k].is_native_class && class_may_answer_size(c, id, k)) buf_printf(b, " && _t%d.cls_id != %d", tv, k);
   int tw = ++g_tmp;
   buf_printf(b, ") { sp_RbVal _t%d = _t%d; SP_GC_ROOT_RBVAL(_t%d); ", tw, tv, tw);
   emit_poly_iter_obj_walk(c, id, tw, b);
-  if (lab) buf_printf(b, "_t%d = sp_enum_named(sp_poly_each_enum_over(_t%d, _t%d, \"%s\"), SPL(\"%s\")); } ", te, tv, tw, lab, lab);
-  else buf_printf(b, "_t%d = sp_enum_sizeless_copy(sp_poly_each_enum_over(_t%d, _t%d, \"each\"), _t%d); } ", te, tv, tw, ti);
+  if (find_or) buf_printf(b, "_t%d = sp_poly_enum_find_or(sp_poly_each_enum_over(_t%d, _t%d, \"each\"), _t%d, SPL(\"%s\"), _t%d, _t%d); } ", te, tv, tw, tv, lab, ti, tn);
+  else buf_printf(b, "_t%d = sp_enum_named(sp_poly_each_enum_over(_t%d, _t%d, \"%s\"), SPL(\"%s\")); } ", te, tv, tw, lab, lab);
   buf_printf(b, "if (_t%d && (void *)_t%d != _t%d.v.p) { ", te, te, tr);
-  emit_user_nosize_mark(c, id, lab, tv, te, b);
+  emit_user_nosize_mark(c, id, find_or ? NULL : lab, tv, te, b);
   buf_printf(b, "} _t%d ? sp_box_nullable_obj((void *)_t%d, SP_BUILTIN_ENUMERATOR) : _t%d; })", te, te, tr);
   return 1;
 }
@@ -7930,19 +7942,21 @@ static int emit_internal_enum_helper_call(Compiler *c, int id, int recv, const c
       buf_puts(b, ", 0, sp_box_nil()); })");
       return 1;
     }
-    if (sp_streq(name, "__enum_sizeless") && argc == 2) {
-      if (repr_as_ty(c, argv[0]) == TY_ENUMERATOR) {
-        int ti = ++g_tmp;
-        buf_puts(b, "({ "); emit_root_boxed_node(c, argv[1], ti, " ", b);
-        buf_puts(b, "sp_enum_sizeless_copy("); emit_expr(c, argv[0], b); buf_printf(b, ", _t%d); })", ti);
-      }
-      else if (repr_as_ty(c, argv[0]) == TY_POLY && repr_as_ty(c, id) == TY_POLY) {
-        if (emit_boxed_each_enum(c, id, argv[0], NULL, argv[1], b)) return 1;
-        int te = ++g_tmp, ti = ++g_tmp;
-        buf_puts(b, "({ "); emit_root_boxed_node(c, argv[0], te, " ", b); emit_root_boxed_node(c, argv[1], ti, " ", b);
-        buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_ENUMERATOR && _t%d.v.p) ? sp_box_nullable_obj((void *)sp_enum_sizeless_copy((sp_Enumerator *)_t%d.v.p, _t%d), SP_BUILTIN_ENUMERATOR) : _t%d; })", te, te, te, te, ti, te);
-      }
-      else emit_expr(c, argv[0], b);
+    if (sp_streq(name, "__enum_sizeless") && argc == 3) {
+      const char *lab = nt_str(nt, id, "enum_label");
+      int ea = argv[0], er = nt_kind(nt, ea) == NK_CallNode ? nt_ref(nt, ea, "receiver") : -1;
+      int boxed = repr_as_ty(c, ea) == TY_POLY && repr_as_ty(c, id) == TY_POLY;
+      if (!lab || er < 0 || (!boxed && repr_as_ty(c, ea) != TY_ENUMERATOR)) { emit_expr(c, ea, b); return 1; }
+      if (boxed && emit_boxed_each_enum(c, id, ea, lab, argv[1], argv[2], b)) return 1;
+      int tv = ++g_tmp, te = ++g_tmp, ti = ++g_tmp, tn = ++g_tmp;
+      buf_puts(b, "({ "); emit_root_boxed_node(c, er, tv, " ", b);
+      if (repr_of(c, er).kind == RK_BOXED) emit_walk_check(c, ea, tv, lab, b);
+      emit_root_boxed_node(c, ea, te, " ", b);
+      emit_root_boxed_node(c, argv[1], ti, " ", b); emit_root_boxed_node(c, argv[2], tn, " ", b);
+      if (boxed) buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_ENUMERATOR && _t%d.v.p) ? sp_box_nullable_obj((void *)", te, te, te);
+      buf_printf(b, "sp_poly_enum_find_or((sp_Enumerator *)_t%d.v.p, _t%d, SPL(\"%s\"), _t%d, _t%d)", te, tv, lab, ti, tn);
+      if (boxed) buf_printf(b, ", SP_BUILTIN_ENUMERATOR) : _t%d", te);
+      buf_puts(b, "; })");
       return 1;
     }
     if (sp_streq(name, "__enum_named") && argc == 2) {
@@ -7963,7 +7977,7 @@ static int emit_internal_enum_helper_call(Compiler *c, int id, int recv, const c
     if (sp_streq(name, "__enum_named") && argc == 1) {
       const char *lab = nt_str(nt, id, "enum_label");
       if (lab && repr_as_ty(c, argv[0]) == TY_POLY && repr_as_ty(c, id) == TY_POLY) {
-        if (emit_boxed_each_enum(c, id, argv[0], lab, -1, b)) return 1;
+        if (emit_boxed_each_enum(c, id, argv[0], lab, -1, -1, b)) return 1;
         int te = ++g_tmp;
         buf_puts(b, "({ "); emit_root_boxed_node(c, argv[0], te, " ", b);
         buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_ENUMERATOR && _t%d.v.p) ? sp_box_nullable_obj((void *)sp_enum_named((sp_Enumerator *)_t%d.v.p, SPL(\"%s\")), SP_BUILTIN_ENUMERATOR) : _t%d; })", te, te, te, te, lab, te);
@@ -21065,6 +21079,12 @@ static void emit_user_nosize_mark(Compiler *c, int id, const char *nm, int tv, i
 }
 
 
+/* Is node n a Hash, or an object of a Hash subclass (which stands on its Hash)? */
+static int hash_or_sub_node(Compiler *c, int n) {
+  if (n < 0) return 0;
+  TyKind t = repr_as_ty(c, n);
+  return ty_is_hash(t) || (ty_is_object(t) && comp_ary_is_hash(c, ty_object_class(t)));
+}
 /* A blockless iterator answers an external Enumerator rather than iterating:
    the wrappers for each, reverse_each, each_with_index, each_index, each_char,
    each_line, each_slice, each_cons, cycle, slice_before/after, the two hash
@@ -21221,7 +21241,10 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
     if (sp_streq(name, "each_entry")) {
       int te = ++g_tmp;
       buf_printf(b, "({ sp_Enumerator *_t%d = sp_enum_ary_each(", te);
-      emit_enum_maker_source(c, recv, b);
+      /* (an object of a Hash subclass, behind its to_a hop, is walked as the Hash it is) */
+      if (nt_kind(nt, recv) == NK_CallNode && nt_int(nt, recv, "made_to_a", 0) && hash_or_sub_node(c, nt_ref(nt, recv, "receiver")))
+        emit_boxed(c, nt_ref(nt, recv, "receiver"), b);
+      else emit_enum_maker_source(c, recv, b);
       buf_printf(b, ", 0); _t%d->meth = SPL(\"each_entry\"); _t%d; })", te, te);
       return 1;
     }
@@ -21361,7 +21384,7 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
   if (recv >= 0 && argc == 1 && nt_ref(nt, id, "block") < 0 && is_each_window(name) &&
       nt_kind(nt, recv) == NK_CallNode && nt_int(nt, recv, "made_to_a", 0) &&
       nt_name_is(nt, recv, SYM_TO_A) &&
-      nt_ref(nt, recv, "receiver") >= 0 && ty_is_hash(repr_as_ty(c, nt_ref(nt, recv, "receiver")))) {
+      hash_or_sub_node(c, nt_ref(nt, recv, "receiver"))) {
     int th = ++g_tmp, te = ++g_tmp;
     buf_puts(b, "({ "); emit_root_boxed_node(c, nt_ref(nt, recv, "receiver"), th, " ", b);
     buf_printf(b, "sp_Enumerator *_t%d = sp_Enumerator_new_%s(_t%d, ", te, sp_streq(name, "each_slice") ? "slices" : "cons", th);

@@ -642,7 +642,7 @@ static void emit_obj_conv_call_mi(Compiler *c, int cid, int def, int mi, int by_
 static void emit_obj_conv_call(Compiler *c, int op, int def, const char *conv, int by_value, const char *recv, Buf *b) {
   TyKind ot = repr_of(c, op).as_ty;
   int cid = ty_is_object(ot) ? ty_object_class(ot) : def;
-  int mi = cplan_implied_target(c, ic_operand_host(c, op), op, cid, conv, 0, NULL);
+  int mi = scope_unspliced_fn(c, cplan_implied_target(c, ic_operand_host(c, op), op, cid, conv, 0, NULL));
   if (mi < 0) {
     buf_puts(b, "(sp_raise_cls(\"TypeError\", \"no implicit conversion\"), NULL)");
     return;
@@ -15166,13 +15166,14 @@ static int emit_hash_enum_redispatch(Compiler *c, int id, const NodeTable *nt,
     view_unwind(v);
     return ok;
   }
-  if (nt_name_is(nt, id, SYM_EACH_WITH_INDEX) && nt_ref(nt, id, "block") >= 0) {
+  if ((nt_name_is(nt, id, SYM_EACH_WITH_INDEX) || (sp_streq(name, "reverse_each") && ty_is_hash(repr_as_ty(c, id)))) &&
+      nt_ref(nt, id, "block") >= 0) {
     Buf db = {0};
     emit_call(c, id, &db);
     buf_printf(b, "({ (void)(%s); ", db.p ? db.p : "0");
     free(db.p);
     view_unwind(v);
-    emit_expr(c, recv, b);   /* each_with_index returns the original Hash */
+    emit_expr(c, recv, b);   /* each_with_index and reverse_each return the original Hash */
     buf_puts(b, "; })");
   } else {
     emit_call(c, id, b);
@@ -20532,6 +20533,11 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
             if (rt_boxed) buf_puts(b, ")");
           }
           else if (arm->flag == 3) {
+            if (rt != TY_INT_ARRAY && argc == 1 && (repr_of(c, argv[0]).big || repr_of(c, argv[0]).kind == RK_BOXED)) {
+              if (rt_boxed) buf_puts(b, "sp_box_poly_array(");
+              buf_puts(b, "sp_poly_int_digits_v("); emit_boxed(c, recv, b); buf_puts(b, ", "); emit_boxed(c, argv[0], b); buf_puts(b, rt_boxed ? "))" : ")");
+              return 1;
+            }
             if (rt_boxed) buf_puts(b, "sp_box_int_array(");
             else if (rt == TY_POLY_ARRAY) buf_puts(b, "sp_IntArray_to_poly(");
             buf_puts(b, "sp_poly_int_digits("); emit_boxed(c, recv, b); buf_puts(b, ", ");

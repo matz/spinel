@@ -3624,7 +3624,7 @@ static pthread_mutex_t sp_bt_line_lock = PTHREAD_MUTEX_INITIALIZER;
    full; what does not fit is asked each time, as before. */
 #define SP_BT_LINE_CACHE 4096   /* a power of two */
 typedef struct { void *addr; int line; char *file; } sp_bt_line_ent;
-static sp_bt_line_ent sp_bt_line_cache[SP_BT_LINE_CACHE];
+static SP_BIG_BSS sp_bt_line_ent sp_bt_line_cache[SP_BT_LINE_CACHE];
 static int sp_bt_line_cached = 0;
 
 static sp_bt_line_ent *sp_bt_line_slot(void *addr) {   /* under the lock */

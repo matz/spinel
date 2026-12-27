@@ -13693,10 +13693,12 @@ static TyKind infer_env_store_result(Compiler *c, int argc, const int *argv) {
    infer_call_inner asks before its Kernel arms); 0 where neither does. */
 static int an_bare_type(Compiler *c, int id, const char *name, TyKind *out) {
   const NodeTable *nt = c->nt;
-  if (nt_ref(nt, id, "receiver") >= 0) return 0;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return 0;
   /* (a call the owner raises for, cplan_bare_raises_at, stands for the raise's placeholder: nil boxed,
      emit_raise_placeholder's for a call with no type) */
   if (cplan_bare_raises_at(c, id, ie_class_of(c, id))) return *out = TY_POLY, 1;
+  if (recv >= 0) return 0;
   int vis = nt_str(nt, id, "vis_enforce") != NULL;
   if (vis || nt_ref(nt, id, "block") >= 0) return 0;
   int bmi = call_target(c, id, -1, name, CT_TOP | CT_INCLUDED, NULL);

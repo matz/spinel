@@ -8018,8 +8018,8 @@ void sp_File_set_close_on_exec(sp_File *f, sp_bool on) {
   if (fl >= 0) fcntl(fd, F_SETFD, on ? (fl | FD_CLOEXEC) : (fl & ~FD_CLOEXEC));
   sp_io_fd_unuse(f);
 }
-/* IO#fcntl(cmd, arg=0): the raw descriptor command. */
-sp_int sp_File_fcntl(sp_File *f, sp_int cmd, sp_int arg) {SP_GC_ROOT(f);
+/* fcntl(cmd, arg); or, for nb 0 or 1, F_SETFL of the open file's own flags with O_NONBLOCK cleared or set */
+static sp_int sp_io_fcntl_nb(sp_File *f, sp_int cmd, sp_int arg, int nb) {SP_GC_ROOT(f);
   SP_IO_OPEN(f);
   /* O_NONBLOCK set on the file stdout is on: the bytes in stdio's buffer
      are written first, and a full pipe is waited for in the scheduler, so
@@ -8047,7 +8047,12 @@ sp_int sp_File_fcntl(sp_File *f, sp_int cmd, sp_int arg) {SP_GC_ROOT(f);
      blocked, and the other end's reader could be that same thread */
   int fd = sp_io_fd_use(f);
   if (cmd == F_SETFL) sp_io_nb_lock();
-  int r = fcntl(fd, (int)cmd, (long)arg);
+  int r = 0;
+  if (nb >= 0) {
+    r = fcntl(fd, F_GETFL);
+    arg = nb ? (r | O_NONBLOCK) : (r & ~O_NONBLOCK);
+  }
+  if (r >= 0) r = fcntl(fd, (int)cmd, (long)arg);
   int fe = errno;
   unsigned int clear_gen = 0;
   if (clear && r >= 0) {
@@ -8078,6 +8083,9 @@ sp_int sp_File_fcntl(sp_File *f, sp_int cmd, sp_int arg) {SP_GC_ROOT(f);
   }
   return (sp_int)r;
 }
+/* IO#fcntl(cmd, arg=0): the raw descriptor command. */
+sp_int sp_File_fcntl(sp_File *f, sp_int cmd, sp_int arg) { return sp_io_fcntl_nb(f, cmd, arg, -1); }
+void sp_io_set_nonblock(sp_File *f, int on) { sp_io_fcntl_nb(f, F_SETFL, on ? O_NONBLOCK : 0, on != 0); }
 /* IO#pwrite(str, offset): write without moving the file position. */
 sp_int sp_File_pwrite_n(sp_File *f, const char *s, size_t n, sp_int off) {
   SP_GC_ROOT(f); SP_GC_ROOT_STR(s);

@@ -628,6 +628,9 @@ const char *sp_io_fd_mode(int fd);
 sp_bool sp_File_close_on_exec_p(sp_File *f);
 void sp_File_set_close_on_exec(sp_File *f, sp_bool on);
 sp_int sp_File_fcntl(sp_File *f, sp_int cmd, sp_int arg);
+void sp_io_set_nonblock(sp_File *f, int on);   /* O_NONBLOCK of the open file, its other flags left as they are */
+size_t sp_io_ioctl_len(sp_int req);   /* the bytes ioctl(2) may read or write at the argument of the request */
+int sp_io_ioctl(sp_File *f, sp_int req, sp_int n, char *buf);   /* ioctl(2) with buf, or with n where buf is NULL */
 sp_int sp_File_pwrite(sp_File *f, const char *s, sp_int off);
 sp_int sp_File_pwrite_bin(sp_File *f, const char *s, sp_int off);
 sp_int sp_File_pwrite_n(sp_File *f, const char *s, size_t n, sp_int off);

@@ -5136,6 +5136,7 @@ static int widen_ivar_array_params(Compiler *c, const IvarWriteIndex *ivw, int c
 /* The same for every ivar another write made the general Array (`@c = [1, "s"]`, an instance_variable_set): a parameter
    it is assigned hands over its callers' Array itself, not a copy converted to the slot's kind. */
 static int ivar_node_class(Compiler *c, int id);
+static int widen_general_pattern_subjects(Compiler *c);
 /* Does a call by the name of method s pass its parameter pn a parameter an RBS signature types (or one handed on from
    there)? Its caller's Array cannot widen, and a widened parameter would be refused it. */
 static int param_from_rbs_caller(Compiler *c, Scope *s, const char *pn, int depth) {
@@ -10085,7 +10086,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
     changed |= iwcu_fold_slot(c, nt, &ivw_ix, id, recv, &st, slot, slot_lv, slot_reset, watch_nm, watch_cls);
   }
   wbas_share_end();
-  if (!g_infer_optimistic) changed |= widen_general_ivar_params(c);
+  if (!g_infer_optimistic) changed |= widen_general_ivar_params(c) | widen_general_pattern_subjects(c);
   return changed | any;
 }
 
@@ -20577,6 +20578,58 @@ static int widen_masgn_elem_sources(Compiler *c, int rhs, int at, int mw, TyKind
   }
   return ch;
 }
+/* The value whose arrays a pattern binds its target t to (`case v in [x, *]`, `in {k: x}`, `in x`, `in P => x`, and
+   the same of `v => pattern`): *at is PAT_WHOLE where t takes the subject itself, PAT_ELEM where it takes some element
+   or a value of its Hash, else the element's index. -1 for a target further in, or past a constant's deconstruct. */
+enum { PAT_WHOLE = -2, PAT_ELEM = -1 };
+static int pattern_target_subject(Compiler *c, int t, int *at) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  *at = PAT_WHOLE;
+  if (!par) return -1;
+  for (int n = t, up; (up = n >= 0 && n < nt->count ? par[n] : -1) >= 0; n = up) {
+    switch (nt_kind(nt, up)) {
+    case NK_CapturePatternNode: case NK_AssocNode: case NK_StatementsNode: case NK_IfNode: case NK_UnlessNode:
+    case NK_AlternationPatternNode: case NK_ParenthesesNode:
+      continue;
+    case NK_ArrayPatternNode: case NK_HashPatternNode: {
+      int rn = 0;
+      const int *rq = nt_kind(nt, up) == NK_ArrayPatternNode ? nt_arr(nt, up, "requireds", &rn) : NULL;
+      if (*at != PAT_WHOLE || n == nt_ref(nt, up, "rest") || nt_ref(nt, up, "constant") >= 0) return -1;
+      *at = PAT_ELEM;
+      for (int i = 0; i < rn; i++) if (rq[i] == n) *at = i;
+      continue;
+    }
+    case NK_InNode:
+      if (n != nt_ref(nt, up, "pattern") || par[up] < 0 || nt_kind(nt, par[up]) != NK_CaseMatchNode) return -1;
+      return nt_ref(nt, par[up], "predicate");
+    case NK_MatchRequiredNode: case NK_MatchPredicateNode:
+      return n == nt_ref(nt, up, "pattern") ? nt_ref(nt, up, "value") : -1;
+    default: return -1;
+    }
+  }
+  return -1;
+}
+static int widen_pattern_target_sources(Compiler *c, int t, TyKind elem, int depth) {
+  int at, v = pattern_target_subject(c, t, &at);
+  if (v < 0) return 0;
+  if (at == PAT_WHOLE) return widen_boxed_array_sources(c, v, elem, depth + 1);
+  return at >= 0 ? widen_boxed_elem_sources_at(c, v, at, elem, depth + 1) : widen_boxed_elem_sources(c, v, elem, depth + 1);
+}
+/* A local that a store made the general Array and a pattern binds to a typed one, whole (`case a in x`): that array
+   widens where it is built, as the local takes it by reference. */
+static int widen_general_pattern_subjects(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int changed = 0;
+  NT_FOREACH_KIND(nt, NK_LocalVariableTargetNode, t) {
+    int at, v = pattern_target_subject(c, t, &at);
+    if (v < 0 || at != PAT_WHOLE) continue;
+    LocalVar *lv = scope_local(comp_scope_of(c, t), nt_str(nt, t, "name"));
+    TyKind vt = infer_type(c, v);
+    if (lv && lv->type == TY_POLY_ARRAY && ty_is_array(vt) && vt != TY_POLY_ARRAY && !ty_is_ptr_array(vt)) changed |= widen_arg_array(c, v);
+  }
+  return changed;
+}
 static int widen_boxed_local_sources(Compiler *c, Scope *sc, const char *nm, LocalVar *lv,
                                      TyKind elem, int depth) {
   const NodeTable *nt = c->nt;
@@ -20662,6 +20715,7 @@ static int widen_boxed_local_sources(Compiler *c, Scope *sc, const char *nm, Loc
     int rhs = -1, at = -1, mw = -1;
     int tv = masgn_target_value(c, ts[i], &rhs, &at, &mw);
     if (tv == MTV_ELEM && rhs >= 0) ch |= widen_masgn_elem_sources(c, rhs, at, mw, elem, depth, 0);
+    if (tv == MTV_NONE) ch |= widen_pattern_target_sources(c, ts[i], elem, depth);
     if (tv < 0) { all = 0; continue; }
     ch |= wbls_take(c, sc, nm, tv, elem, depth, wl, &nl, &all);
   }

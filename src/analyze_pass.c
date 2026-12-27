@@ -20353,6 +20353,52 @@ static int bp_holder_out_of_sight(Compiler *c, int holder) {
     if (targets[i] >= 0 && targets[i] < c->nscopes && c->scopes[targets[i]].blk_param) return 1;
   return 0;
 }
+/* The calls that may run a Proc and hand it something a store could widen: each `call`, `[]` and `yield` with a receiver
+   and an argument that is no plain literal, as widen_unseen_proc_call_args visits them. Not looked for per ask: it is
+   asked at every block parameter a walk meets, and most calls of `[]` in a program hand a literal key or index. */
+static struct {
+  const NodeTable *nt; int count; unsigned ver; unsigned long edits;
+  int n, cap, gcap; int *id; unsigned *gen; unsigned char *runs;
+} upc;
+static int upc_plain_literal(const NodeTable *nt, int v) {
+  switch (nt_kind(nt, v)) {
+    case NK_IntegerNode: case NK_FloatNode: case NK_SymbolNode: case NK_StringNode:
+    case NK_NilNode: case NK_TrueNode: case NK_FalseNode: return 1;
+    default: return 0;
+  }
+}
+static void upc_index(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  if (upc.nt == nt && upc.count == nt->count && upc.ver == nt->version && upc.edits == nt->edits) return;
+  upc.nt = nt; upc.count = nt->count; upc.ver = nt->version; upc.edits = nt->edits;
+  upc.n = 0;
+  static const char *const runs[] = { "call", "[]", "yield" };
+  for (int q = 0; q < 3; q++)
+    for (int u = an_calls_named_first(c, runs[q]); u >= 0; u = an_calls_named_next(u)) {
+      if (nt_ref(nt, u, "receiver") < 0 || !sp_streq(nt_str(nt, u, "name"), runs[q])) continue;
+      int ac = 0, other = 0; const int *av = nt_call_args(nt, u, &ac);
+      for (int i = 0; i < ac && !other; i++) other = !upc_plain_literal(nt, av[i]);
+      if (!other) continue;
+      SP_VEC_ENSURE(upc.id, upc.cap, upc.n + 1, 256);
+      upc.id[upc.n++] = u;
+    }
+  if (upc.gcap < upc.n) {
+    upc.gcap = upc.cap;
+    upc.gen = sp_xrealloc(upc.gen, sizeof *upc.gen * (size_t)upc.gcap);
+    upc.runs = sp_xrealloc(upc.runs, (size_t)upc.gcap);
+  }
+  for (int i = 0; i < upc.n; i++) upc.gen[i] = 0;
+}
+/* May entry i's receiver be a Proc? Kept for the generation, in which no type the walk reads changes (wbas_touch) */
+static int upc_runs_proc(Compiler *c, int i) {
+  if (upc.gen[i] == wbas_gen) return upc.runs[i];
+  unsigned gen = wbas_gen;
+  int r = nt_ref(c->nt, upc.id[i], "receiver");
+  TyKind rt = infer_type(c, r);
+  int runs = rt == TY_PROC || rt == TY_CURRY || (rt == TY_POLY && cls_fact_may_hold_builtin(c, r, CORE_PROC));
+  if (gen == wbas_gen) { upc.gen[i] = gen; upc.runs[i] = (unsigned char)runs; }
+  return runs;
+}
 /* #10058's rule where a block's or a literal's runs are out of sight (bp_holder_out_of_sight): the arrays a call
    running a Proc (`f.call(a)`, `f[a]`, `f.yield(a)` on a Proc, a curried one or a boxed value that may be a Proc) hands in the
    parameter's place are the general Array where they are built, as the arrays any path inference does not
@@ -20367,20 +20413,18 @@ static int widen_unseen_proc_call_args(Compiler *c, Scope *sc, const char *nm, T
     for (int i = 0; i < np; i++) seen |= pos[i] == bp_ix.pos[e];
     if (!seen) pos[np++] = bp_ix.pos[e];
   }
-  static const char *const runs[] = { "call", "[]", "yield" };
-  for (int q = 0; q < 3 && np; q++)
-    for (int u = an_calls_named_first(c, runs[q]); u >= 0; u = an_calls_named_next(u)) {
-      int r = nt_ref(nt, u, "receiver");
-      if (r < 0 || !sp_streq(nt_str(nt, u, "name"), runs[q])) continue;
-      TyKind rt = infer_type(c, r);
-      if (rt != TY_PROC && rt != TY_CURRY && (rt != TY_POLY || !cls_fact_may_hold_builtin(c, r, CORE_PROC))) continue;
-      int ac = 0; const int *av = nt_call_args(nt, u, &ac);
-      for (int i = 0; i < np; i++) {
-        int splat = 0;
-        for (int k = 0; k <= pos[i] && k < ac; k++) splat |= nt_kind(nt, av[k]) == NK_SplatNode;
-        if (!splat && pos[i] < ac) ch |= widen_boxed_array_sources(c, av[pos[i]], elem, depth + 1);
-      }
+  if (np) upc_index(c);
+  for (int e = 0; np && e < upc.n; e++) {
+    int ac = 0; const int *av = nt_call_args(nt, upc.id[e], &ac);
+    int may = 0;
+    for (int i = 0; i < np && !may; i++) may = pos[i] < ac && !upc_plain_literal(nt, av[pos[i]]);
+    if (!may || !upc_runs_proc(c, e)) continue;
+    for (int i = 0; i < np; i++) {
+      int splat = 0;
+      for (int k = 0; k <= pos[i] && k < ac; k++) splat |= nt_kind(nt, av[k]) == NK_SplatNode;
+      if (!splat && pos[i] < ac) ch |= widen_boxed_array_sources(c, av[pos[i]], elem, depth + 1);
     }
+  }
   return ch;
 }
 static int widen_block_param_arrays(Compiler *c, Scope *sc, const char *nm, TyKind elem, int depth) {

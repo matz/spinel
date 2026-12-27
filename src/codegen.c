@@ -5904,7 +5904,7 @@ static int cmf_walk(Compiler *c, int h, int d, int a, int b) {
   const char *an = nt_str(nt, a, "name"), *bn = nt_str(nt, b, "name");
   if ((an || bn) && !(an && bn && sp_streq(an, bn))) return 0;
   switch (k) {
-  case NK_SelfNode: case NK_YieldNode: case NK_DefNode: case NK_SingletonClassNode: case NK_ClassNode:
+  case NK_YieldNode: case NK_DefNode: case NK_SingletonClassNode: case NK_ClassNode:
   case NK_ModuleNode: case NK_InstanceVariableReadNode: case NK_InstanceVariableWriteNode:
   case NK_InstanceVariableOperatorWriteNode: case NK_InstanceVariableOrWriteNode:
   case NK_InstanceVariableAndWriteNode: case NK_InstanceVariableTargetNode: case NK_ForwardingSuperNode:

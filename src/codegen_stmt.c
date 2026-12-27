@@ -1253,16 +1253,491 @@ static int emit_warn_messages(Compiler *c, const int *argv, int argc, int kw_idx
   return wa;
 }
 
+enum {
+  OCO_NONE = 0,
+  OCO_PUTS, OCO_PRINT, OCO_P, OCO_PP,
+  OCO_PUTC, OCO_SYSTEM, OCO_PRINTF,
+  OCO_EXIT, OCO_EXIT_BANG, OCO_ABORT, OCO_SRAND, OCO_RAND, OCO_WARN
+};
+
+static int output_call_op(const char *s) {
+  static const struct { const char *name; int op; } rows[] = {
+    { "puts",   OCO_PUTS },
+    { "print",  OCO_PRINT },
+    { "p",      OCO_P },
+    { "pp",     OCO_PP },
+    { "putc",   OCO_PUTC },
+    { "system", OCO_SYSTEM },
+    { "printf", OCO_PRINTF },
+    { "exit",   OCO_EXIT },
+    { "exit!",  OCO_EXIT_BANG },
+    { "abort",  OCO_ABORT },
+    { "srand",  OCO_SRAND },
+    { "rand",   OCO_RAND },
+    { "warn",   OCO_WARN },
+  };
+  if (!s) return OCO_NONE;
+  for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++)
+    if (sp_streq(s, rows[i].name)) return rows[i].op;
+  return OCO_NONE;
+}
+
+static int warn_verbose_is_poly(Compiler *c) {
+  HolderRef vh;
+  return holder_gvar(c, "VERBOSE", &vh) && vh.r.as_ty == TY_POLY;
+}
+
+static void emit_output_putc(Compiler *c, int arg0, int io_frozen, Buf *b, int indent) {
+  Repr ar = repr_of(c, arg0);
+  TyKind at = ar.as_ty;
+  emit_indent(b, indent);
+  const char *chk = io_frozen ? "sp_io_stdout_check_frozen(); " : "";
+  if (at == TY_STRING) {
+    int ts = ++g_tmp;
+    buf_printf(b, "{ const char *_t%d = ", ts); emit_expr(c, arg0, b);
+    if (io_frozen) buf_printf(b, "; if (_t%d && sp_str_byte_len(_t%d)) { %s} sp_putc_str(_t%d); }\n", ts, ts, chk, ts);
+    else buf_printf(b, "; sp_putc_str(_t%d); }\n", ts);
+  } else if (ar.kind == RK_BOXED) {
+    int tv = ++g_tmp, ts = ++g_tmp;
+    buf_printf(b, "{ sp_RbVal _t%d = ", tv); emit_expr(c, arg0, b);
+    buf_printf(b, "; if (sp_rbval_is_string(_t%d)) { const char *_t%d = sp_rbval_string_bytes(_t%d); "
+                  "if (_t%d && sp_str_byte_len(_t%d)) { %ssp_putc_str(_t%d); } } "
+                  "else { int _c%d = (int)(sp_poly_arg_i(_t%d) & 0xff); %sputchar(_c%d); } }\n",
+               tv, ts, tv, ts, ts, chk, ts, tv, tv, chk, tv);
+  } else if (io_frozen) {
+    int ts = ++g_tmp;
+    buf_printf(b, "{ int _t%d = (int)((", ts);
+    emit_int_expr(c, arg0, b);
+    buf_printf(b, ") & 0xff); %sputchar(_t%d); }\n", chk, ts);
+  } else {
+    buf_puts(b, "putchar((int)(("); emit_int_expr(c, arg0, b); buf_puts(b, ") & 0xff));\n");
+  }
+}
+
+static void emit_output_printf(Compiler *c, const NodeTable *nt, const int *argv, int argc,
+                               int io_frozen, Buf *b, int indent) {
+  if (nt_kind(nt, argv[0]) == NK_SplatNode) {
+    int tpa = ++g_tmp, tfv = ++g_tmp;
+    emit_indent(b, indent);
+    buf_puts(b, "{ "); emit_root_new(b, "sp_PolyArray", tpa, "\n");
+    Buf ab = {0};
+    emit_push_format_arg_list(c, argv, argc, tpa, &ab);
+    emit_indent(b, indent);
+    buf_printf(b, "  %s\n", ab.p ? ab.p : "");
+    free(ab.p);
+    emit_indent(b, indent);
+    buf_printf(b, "  if (_t%d->len > 0) { sp_RbVal _t%d = sp_PolyArray_shift(_t%d); ", tpa, tfv, tpa);
+    emit_gc_root_tmp(c, TY_POLY, tfv, b);
+    buf_printf(b, " const char *_s = sp_str_format_polyarr(sp_poly_arg_str_chk(_t%d), _t%d);%s sp_print_str_bin(_s); } }\n",
+               tfv, tpa, io_frozen ? " if (sp_str_byte_len(_s)) sp_io_stdout_check_frozen();" : "");
+    return;
+  }
+  int tfp = ++g_tmp, tpa = ++g_tmp;
+  emit_indent(b, indent);
+  buf_puts(b, "{\n");
+  Buf ffb = {0};
+  emit_str_expr(c, argv[0], &ffb);
+  emit_indent(b, indent);
+  buf_puts(b, "  ");
+  emit_root_cstr(b, tfp, ffb.p ? ffb.p : "\"\"", "\n");
+  free(ffb.p);
+  emit_indent(b, indent);
+  buf_puts(b, "  "); emit_root_new(b, "sp_PolyArray", tpa, "\n");
+  for (int k = 1; k < argc; k++) {
+    Buf ab = {0};
+    emit_boxed(c, argv[k], &ab);
+    emit_indent(b, indent);
+    if (nt_kind(nt, argv[k]) == NK_SplatNode)
+      buf_printf(b, "  sp_PolyArray_append_all(_t%d, sp_poly_to_poly_array(%s));\n",
+                 tpa, ab.p ? ab.p : "sp_box_nil()");
+    else
+      buf_printf(b, "  sp_PolyArray_push(_t%d, %s);\n", tpa, ab.p ? ab.p : "sp_box_nil()");
+    free(ab.p);
+  }
+  emit_indent(b, indent);
+  if (io_frozen)
+    buf_printf(b, "  { const char *_s = %s(_t%d, _t%d); if (sp_str_byte_len(_s)) sp_io_stdout_check_frozen(); sp_print_str_bin(_s); } }\n",
+               str_format_fn(c, argv[0]), tfp, tpa);
+  else
+    buf_printf(b, "  sp_print_str_bin(%s(_t%d, _t%d)); }\n", str_format_fn(c, argv[0]), tfp, tpa);
+}
+
+static void emit_output_exit(Compiler *c, int is_bang, const int *argv, int argc, Buf *b, int indent) {
+  const char *xfn = is_bang ? "exit" : "sp_exit_raise";
+  emit_indent(b, indent);
+  if (argc == 0) { buf_printf(b, "%s(0);\n", xfn); return; }
+  Repr xtr = repr_of(c, argv[0]);
+  TyKind xt = xtr.as_ty;
+  if (xtr.kind == RK_BOXED) { buf_printf(b, "%s(sp_poly_exit_status(", xfn); emit_expr(c, argv[0], b); buf_puts(b, "));\n"); }
+  else if (xt == TY_BOOL) { buf_printf(b, "%s((", xfn); emit_expr(c, argv[0], b); buf_puts(b, ") ? 0 : 1);\n"); }
+  else { buf_printf(b, "%s((int)(", xfn); emit_int_expr(c, argv[0], b); buf_puts(b, "));\n"); }
+}
+
+typedef struct {
+  int kw_idx;
+  int msgs_held;
+  const char *cat_guard;
+  int cat_val;
+  int cat_dyn;
+  int up0;
+  long long upn;
+  char bad_cat[64];
+  int opt_go;
+  int opt_lv;
+  int to_text;
+  int text_msgs;
+} WarnEmitState;
+
+static void emit_output_warn_kw(Compiler *c, int id, const int *argv, int argc,
+                                Buf *b, int indent, WarnEmitState *w) {
+  if (argc <= 0) return;
+  int last = argv[argc - 1];
+  if (nt_kind(c->nt, last) != NK_KeywordHashNode) return;
+  w->kw_idx = argc - 1;
+  int en = 0; const int *elems = nt_arr(c->nt, last, "elements", &en);
+  if (!w->to_text && warn_opts_run_time(c->nt, last)) {
+    for (int e = 0; e < en; e++) {
+      const char *k = nt_kind(c->nt, elems[e]) == NK_AssocNode ? warn_plain_category(c->nt, nt_ref(c->nt, elems[e], "key")) : NULL;
+      int val = nt_ref(c->nt, elems[e], "value");
+      if (k && sp_streq(k, "uplevel") && val >= 0 && nt_kind(c->nt, val) == NK_IntegerNode)
+        w->upn = nt_int(c->nt, val, "value", 0);
+    }
+    w->msgs_held = emit_warn_messages(c, argv, argc, w->kw_idx, b, indent);
+    Buf vb = {0}, pb = {0};
+    Buf *sv_pre = g_pre; g_pre = &pb;
+    emit_boxed(c, last, &vb);
+    g_pre = sv_pre;
+    if (pb.p && pb.len) buf_puts(b, pb.p);
+    int tk = ++g_tmp;
+    w->opt_go = ++g_tmp; w->opt_lv = ++g_tmp;
+    int vnil = warn_verbose_is_poly(c);
+    emit_indent(b, indent);
+    buf_printf(b, "sp_RbVal _t%d = %s; ", tk, vb.p ? vb.p : "sp_box_nil()");
+    emit_gc_root_tmp(c, TY_POLY, tk, b); buf_puts(b, "\n");
+    emit_indent(b, indent);
+    buf_printf(b, "sp_int _t%d = -1; int _t%d = sp_warn_opts(_t%d, _t%d->len > 0, %s, &_t%d);\n",
+               w->opt_lv, w->opt_go, tk, w->msgs_held, vnil ? "&gv_VERBOSE" : "NULL", w->opt_lv);
+    free(vb.p); free(pb.p);
+    return;
+  }
+  for (int e = 0; e < en && !w->to_text && argc > 1 && !w->msgs_held; e++) {
+    int key = nt_kind(c->nt, elems[e]) == NK_AssocNode ? nt_ref(c->nt, elems[e], "key") : -1;
+    if (key >= 0 && nt_kind(c->nt, key) == NK_SymbolNode && sp_streq(nt_str(c->nt, key, "value"), "category") &&
+        !warn_plain_category(c->nt, nt_ref(c->nt, elems[e], "value")))
+      w->msgs_held = emit_warn_messages(c, argv, argc, w->kw_idx, b, indent);
+  }
+  for (int e = 0; e < en; e++) {
+    NodeKind ek = nt_kind(c->nt, elems[e]);
+    if (ek == NK_AssocSplatNode) {
+      int val = nt_ref(c->nt, elems[e], "value");
+      if (w->to_text) unsupported(c, elems[e], "warn(**opts) while $stderr can hold an object whose class has its own write");
+      if (val >= 0) { emit_indent(b, indent); buf_puts(b, "(void)("); emit_expr_for_effect(c, val, b); buf_puts(b, ");\n"); }
+      continue;
+    }
+    int key = nt_ref(c->nt, elems[e], "key");
+    int val = nt_ref(c->nt, elems[e], "value");
+    const char *kname = (nt_kind(c->nt, key) == NK_SymbolNode) ? nt_str(c->nt, key, "value") : NULL;
+    if (w->to_text) {
+      int known = kname && (sp_streq(kname, "uplevel") || sp_streq(kname, "category"));
+      for (int p = 0; p < e && known; p++) {
+        int pk = nt_kind(c->nt, elems[p]) == NK_AssocNode ? nt_ref(c->nt, elems[p], "key") : -1;
+        const char *pn = pk >= 0 && nt_kind(c->nt, pk) == NK_SymbolNode ? nt_str(c->nt, pk, "value") : NULL;
+        if (pn && sp_streq(pn, kname)) known = 0;
+      }
+      if (!known) unsupported(c, elems[e], "warn with an unknown or a repeated keyword while $stderr can hold an object whose class has its own write");
+    }
+    if (kname && sp_streq(kname, "uplevel")) {
+      int later = 0;
+      for (int q = e + 1; q < en && !later; q++) {
+        const char *qk = nt_kind(c->nt, elems[q]) == NK_AssocNode ? warn_plain_category(c->nt, nt_ref(c->nt, elems[q], "key")) : NULL;
+        later = qk && sp_streq(qk, "uplevel");
+      }
+      if (later && val >= 0 && nt_kind(c->nt, val) == NK_IntegerNode) continue;
+      if (val >= 0 && nt_kind(c->nt, val) == NK_IntegerNode && nt_int(c->nt, val, "value", -1) == 0)
+        w->up0 = 1;
+      else if (val >= 0 && nt_kind(c->nt, val) == NK_IntegerNode && nt_int(c->nt, id, "warn_upl", 0) > 0)
+        w->up0 = 1, w->upn = nt_int(c->nt, val, "value", 0);
+      else
+        unsupported(c, elems[e], "warn(uplevel:) in a lambda, a class body, a block given to another method or a yielding method, or with a level other than an Integer literal");
+    } else if (kname && sp_streq(kname, "category")) {
+      w->cat_guard = NULL; w->cat_val = 0; w->bad_cat[0] = 0;
+      const char *vname = warn_plain_category(c->nt, val);
+      if (vname && (sp_streq(vname, "deprecated") || sp_streq(vname, "experimental") ||
+                    sp_streq(vname, "performance") || sp_streq(vname, "strict_unused_block")))
+        w->cat_guard = vname;
+      else if (vname)
+        snprintf(w->bad_cat, sizeof w->bad_cat, "%s", vname);
+      else if (val >= 0) {
+        Buf vb = {0}, pb = {0};
+        Buf *sv_pre = g_pre; g_pre = &pb;
+        emit_boxed(c, val, &vb);
+        g_pre = sv_pre;
+        if (pb.p && pb.len) buf_puts(b, pb.p);
+        w->cat_val = ++g_tmp;
+        emit_indent(b, indent);
+        buf_printf(b, "sp_RbVal _t%d = %s; ", w->cat_val, vb.p ? vb.p : "sp_box_nil()");
+        emit_gc_root_tmp(c, TY_POLY, w->cat_val, b); buf_puts(b, "\n");
+        free(vb.p); free(pb.p);
+      }
+    } else if (val >= 0) {
+      emit_indent(b, indent); buf_puts(b, "(void)("); emit_expr_for_effect(c, val, b); buf_puts(b, ");\n");
+    }
+  }
+}
+
+static void emit_output_warn(Compiler *c, int id, const int *argv, int argc, Buf *b, int indent) {
+  WarnEmitState w = {0};
+  w.kw_idx = -1;
+  w.to_text = nt_int(c->nt, id, "warn_text", 0) == 3;
+  if (w.to_text && argc > 0 && nt_kind(c->nt, argv[0]) != NK_KeywordHashNode) {
+    w.text_msgs = ++g_tmp;
+    emit_indent(b, indent);
+    emit_root_boxed_node(c, argv[0], w.text_msgs, "\n", b);
+  }
+  emit_output_warn_kw(c, id, argv, argc, b, indent, &w);
+  if (w.cat_val) {
+    w.cat_dyn = ++g_tmp;
+    emit_indent(b, indent);
+    buf_printf(b, "const char *_t%d = sp_warn_opt_cat_name(_t%d); if (_t%d) (void)sp_warning_aref(_t%d);\n",
+               w.cat_dyn, w.cat_val, w.cat_dyn, w.cat_dyn);
+  }
+  HolderRef serr_h;
+  int serr_io = holder_gvar(c, "stderr", &serr_h) && serr_h.r.as_ty == TY_IO;
+  int redirect_boxed = -1;
+  if (std_stream_boxed(c, "$stderr")) {
+    int sio = comp_core_class(c, CORE_STRINGIO);
+    if (std_stream_foreign_writer(c)) {
+      if (argc > 0 && !w.to_text) unsupported(c, id, "warn while $stderr can hold an object whose class has its own write");
+    } else if (sio >= 0) {
+      redirect_boxed = sio;
+    }
+  }
+  const char *wfp = serr_io ? "gv_stderr" : "NULL";
+  char guard[96]; guard[0] = 0;
+  if (w.cat_guard) snprintf(guard, sizeof guard, "sp_warning_enabled(\"%s\")", w.cat_guard);
+  else if (w.cat_dyn) snprintf(guard, sizeof guard, "(!_t%d || sp_warning_aref(_t%d))", w.cat_dyn, w.cat_dyn);
+  else if (w.opt_go) snprintf(guard, sizeof guard, "_t%d", w.opt_go);
+  if (!w.opt_go && warn_verbose_is_poly(c)) {
+    size_t gl = strlen(guard);
+    snprintf(guard + gl, sizeof guard - gl, "%s!sp_poly_nil_p(gv_VERBOSE)", gl ? " && " : "");
+  }
+  Buf up_pre = {0};
+  int up_held = 0;
+  if (w.up0 && !w.bad_cat[0]) {
+    int first = -1;
+    for (int k = 0; k < argc && first < 0; k++) if (k != w.kw_idx) first = argv[k];
+    if (nt_int(c->nt, id, "warn_line", 0) <= 0)
+      unsupported(c, id, "warn(uplevel:) on a call with no recorded location");
+    else if (first >= 0 && nt_kind(c->nt, first) == NK_SplatNode)
+      unsupported(c, first, "warn(*msgs, uplevel:) (an empty splat prints no prefix)");
+    emit_warn_upl_prefix(c, id, w.upn, &up_pre);
+    Repr fr = repr_of(c, first);
+    TyKind ft = fr.as_ty;
+    if (first >= 0 && !w.to_text && !w.msgs_held && g_argov.n < MAX_ARG_OVERRIDE && subtree_has_side_effect(c, first) &&
+        !ty_is_nil_void_or_unknown(ft) && fr.kind != RK_STRUCT && fr.kind != RK_VOBJ) {
+      Buf fb = {0};
+      emit_expr(c, first, &fb);
+      int t = ++g_tmp;
+      emit_indent(b, indent);
+      emit_ctype(c, ft, b);
+      buf_printf(b, " _t%d = %s; ", t, fb.p ? fb.p : "");
+      emit_gc_root_tmp(c, ft, t, b);
+      buf_puts(b, "\n");
+      free(fb.p);
+      view_bind_temp(first, t);
+      up_held = 1;
+    }
+  }
+  if (w.to_text && !w.bad_cat[0]) {
+    if (w.text_msgs) {
+      emit_indent(b, indent);
+      if (guard[0]) buf_printf(b, "if (%s) ", guard);
+      buf_printf(b, "_wsink = sp_upl_warn_text(%s, _t%d);\n", up_pre.p ? up_pre.p : "sp_str_empty", w.text_msgs);
+    }
+    free(up_pre.p);
+    return;
+  }
+  if (w.opt_go) {
+    buf_printf(&up_pre, "(_t%d < 0 ? sp_str_empty : ", w.opt_lv);
+    if (nt_int(c->nt, id, "warn_line", 0) > 0) {
+      buf_printf(&up_pre, "_t%d == 0 ? ", w.opt_lv);
+      emit_warn_upl_prefix(c, id, 0, &up_pre);
+      buf_puts(&up_pre, " : ");
+    }
+    if (w.upn > 0 && nt_int(c->nt, id, "warn_upl", 0) > 0) {
+      buf_printf(&up_pre, "_t%d == %lld ? ", w.opt_lv, w.upn);
+      emit_warn_upl_prefix(c, id, w.upn, &up_pre);
+      buf_puts(&up_pre, " : ");
+    }
+    buf_puts(&up_pre, "sp_warn_upl_unknown())");
+  }
+  if (!up_pre.p && !w.bad_cat[0] && !w.to_text) {
+    int seen = 0;
+    for (int k = 0; k < argc && !w.msgs_held; k++) {
+      if (k == w.kw_idx) continue;
+      NodeKind mk = nt_kind(c->nt, argv[k]);
+      if (seen++ && mk != NK_StringNode && mk != NK_SymbolNode && mk != NK_IntegerNode && mk != NK_NilNode)
+        w.msgs_held = emit_warn_messages(c, argv, argc, w.kw_idx, b, indent);
+    }
+    if (w.msgs_held) buf_puts(&up_pre, "sp_str_empty");
+  }
+  if (up_pre.p) {
+    int wa = w.msgs_held;
+    emit_indent(b, indent); buf_puts(b, "{\n");
+    if (!wa) wa = emit_warn_messages(c, argv, argc, w.kw_idx, b, indent + 1);
+    emit_indent(b, indent + 1);
+    if (guard[0]) buf_printf(b, "if (%s) ", guard);
+    buf_printf(b, "{ const char *_wt = sp_upl_warn_text(%s, sp_box_poly_array(_t%d)); if (_wt) ", up_pre.p, wa);
+    if (redirect_boxed >= 0)
+      buf_printf(b, "{ sp_RbVal _ge = gv_stderr; if (_ge.tag == SP_TAG_OBJ && _ge.cls_id == %d)"
+                    " sp_StringIO_write((sp_StringIO *)_ge.v.p, _wt); else sp_upl_warn_write(_wt, sp_poly_warn_fp(_ge)); }", redirect_boxed);
+    else buf_printf(b, "sp_upl_warn_write(_wt, %s);", wfp);
+    buf_puts(b, " }\n");
+    emit_indent(b, indent); buf_puts(b, "}\n");
+    argc = 0;
+  }
+  for (int k = 0; k < argc && !w.msgs_held; k++) {
+    if (k == w.kw_idx || w.to_text) continue;
+    if (w.bad_cat[0]) {
+      emit_indent(b, indent); buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[k], b); buf_puts(b, ");\n");
+      continue;
+    }
+    Buf mb = {0};
+    emit_boxed(c, argv[k], &mb);
+    if (redirect_boxed >= 0 || serr_io) {
+      int wt3 = ++g_tmp, wts = ++g_tmp;
+      emit_indent(b, indent); buf_printf(b, "{ sp_RbVal _t%d = ", wt3);
+      buf_puts(b, mb.p ? mb.p : "sp_box_nil()");
+      buf_puts(b, "; ");
+      if (guard[0]) buf_printf(b, "if (%s) ", guard);
+      buf_printf(b, "{ const char *_t%d = sp_poly_warn_text(_t%d); ", wts, wt3);
+      emit_gc_root_tmp(c, TY_STRING, wts, b);
+      if (redirect_boxed >= 0)
+        buf_printf(b, " sp_RbVal _ge = gv_stderr; if (_ge.tag == SP_TAG_OBJ && _ge.cls_id == %d) "
+                      "sp_StringIO_write((sp_StringIO *)_ge.v.p, _t%d); "
+                      "else sp_upl_warn_write(_t%d, sp_poly_warn_fp(_ge)); } }\n", redirect_boxed, wts, wts);
+      else buf_printf(b, " sp_upl_warn_write(_t%d, %s); } }\n", wts, wfp);
+    } else if (guard[0]) {
+      int wt2 = ++g_tmp;
+      emit_indent(b, indent); buf_printf(b, "{ sp_RbVal _t%d = ", wt2);
+      buf_puts(b, mb.p ? mb.p : "sp_box_nil()");
+      buf_printf(b, "; if (%s) sp_poly_warn_line(_t%d, NULL); }\n", guard, wt2);
+    } else {
+      emit_indent(b, indent); buf_puts(b, "sp_poly_warn_line(");
+      buf_puts(b, mb.p ? mb.p : "sp_box_nil()");
+      buf_puts(b, ", NULL);\n");
+    }
+    free(mb.p);
+  }
+  if (w.bad_cat[0]) {
+    emit_indent(b, indent);
+    buf_puts(b, "sp_raise_cls(\"ArgumentError\", sp_sprintf(\"unknown category: %s\", ");
+    emit_str_literal(b, w.bad_cat);
+    buf_puts(b, "));\n");
+  }
+  if (up_held) view_unbind(g_argov.n - 1);
+  free(up_pre.p);
+}
+
+static int emit_output_rand(Compiler *c, const NodeTable *nt, const int *argv, int argc, Buf *b, int indent) {
+  int has_splat = 0;
+  for (int k = 0; k < argc; k++) {
+    NodeKind ak = nt_kind(nt, argv[k]);
+    if (ak == NK_SplatNode || ak == NK_KeywordHashNode) { has_splat = 1; break; }
+  }
+  if (has_splat) {
+    int tpa = ++g_tmp;
+    emit_indent(b, indent);
+    buf_puts(b, "{ "); emit_root_new(b, "sp_PolyArray", tpa, "\n");
+    for (int k = 0; k < argc; k++) {
+      Buf vb = {0}, pb = {0};
+      Buf *sv_pre = g_pre; g_pre = &pb;
+      emit_boxed(c, argv[k], &vb);
+      g_pre = sv_pre;
+      if (pb.p && pb.len) buf_puts(b, pb.p);
+      emit_indent(b, indent);
+      NodeKind ak = nt_kind(nt, argv[k]);
+      if (ak == NK_SplatNode)
+        buf_printf(b, "  sp_PolyArray_append_all(_t%d, sp_poly_to_poly_array(%s));\n",
+                   tpa, vb.p ? vb.p : "sp_box_nil()");
+      else if (ak == NK_KeywordHashNode) {
+        int tk = ++g_tmp;
+        buf_printf(b, "  { sp_RbVal _t%d = %s; ", tk, vb.p ? vb.p : "sp_box_nil()");
+        emit_gc_root_tmp(c, TY_POLY, tk, b);
+        buf_printf(b, " if (sp_poly_length(_t%d) > 0) sp_PolyArray_push(_t%d, _t%d); }\n", tk, tpa, tk);
+      } else
+        buf_printf(b, "  sp_PolyArray_push(_t%d, %s);\n", tpa, vb.p ? vb.p : "sp_box_nil()");
+      free(vb.p); free(pb.p);
+    }
+    emit_indent(b, indent);
+    buf_printf(b, "  if (_t%d->len > 1) sp_raise_arity(_t%d->len, 0, 1, NULL);\n", tpa, tpa);
+    emit_indent(b, indent);
+    buf_printf(b, "  if (_t%d->len == 0) (void)sp_krand_float(); else (void)sp_rand_poly(sp_random_default_get(), _t%d->data[0], 1); }\n",
+               tpa, tpa);
+    return 1;
+  }
+  if (argc > 1) {
+    emit_indent(b, indent);
+    buf_puts(b, "{\n");
+    for (int k = 0; k < argc; k++) {
+      Buf vb = {0}, pb = {0};
+      Buf *sv_pre = g_pre; g_pre = &pb;
+      emit_expr_for_effect(c, argv[k], &vb);
+      g_pre = sv_pre;
+      if (pb.p && pb.len) buf_puts(b, pb.p);
+      emit_indent(b, indent);
+      buf_printf(b, "  (void)(%s);\n", vb.p ? vb.p : "0");
+      free(vb.p); free(pb.p);
+    }
+    emit_indent(b, indent);
+    buf_printf(b, "  sp_raise_arity(%d, 0, 1, NULL); }\n", argc);
+    return 1;
+  }
+  if (argc == 1) {
+    if (nt_kind(nt, argv[0]) == NK_RangeNode) {
+      int lo = nt_ref(nt, argv[0], "left"), hi = nt_ref(nt, argv[0], "right");
+      if (lo < 0 || hi < 0) {
+        int ep = lo >= 0 ? lo : hi;
+        emit_indent(b, indent);
+        buf_puts(b, "{\n");
+        if (ep >= 0) {
+          Buf vb = {0}, pb = {0};
+          Buf *sv_pre = g_pre; g_pre = &pb;
+          emit_expr_for_effect(c, ep, &vb);
+          g_pre = sv_pre;
+          if (pb.p && pb.len) buf_puts(b, pb.p);
+          emit_indent(b, indent);
+          buf_printf(b, "  (void)(%s);\n", vb.p ? vb.p : "0");
+          free(vb.p); free(pb.p);
+        }
+        emit_indent(b, indent);
+        buf_puts(b, "  sp_raise_cls(\"Errno::EDOM\", \"Domain error - rand\"); }\n");
+        return 1;
+      }
+    }
+    Repr r0 = repr_of(c, argv[0]);
+    if (r0.as_ty == TY_NIL) {
+      emit_indent(b, indent);
+      buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[0], b);
+      buf_puts(b, "); (void)sp_krand_float();\n");
+      return 1;
+    }
+    if (r0.big) {
+      emit_indent(b, indent);
+      buf_puts(b, "(void)sp_rand_poly(sp_random_default_get(), "); emit_boxed(c, argv[0], b);
+      buf_puts(b, ", 1);\n");
+      return 1;
+    }
+  }
+  return 0;
+}
+
 /* See codegen_internal.h. */
 int emit_output_call(Compiler *c, int id, int recv, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   if (!name || recv >= 0 || (nt_str(nt, id, "vis_enforce") && !nt_int(nt, id, "kernel_mod_call", 0))) return 0;
-  /* Tail output calls bypass emit_call_stmt_fast_path. Under
-     --defer-refusals their refusal still belongs at the call. */
   refuse_prepass_at_emit(c, id);
-  /* a user method shadows the builtin: enclosing chain, undef, top-level def,
-     or Object/main mixin (cplan_kernel_output_reaches) */
   if (!cplan_kernel_output_reaches(c, id, name, g_cg.self.ie_class_id, g_cg.self.emitting_class_id)) return 0;
   refuse_unredirected_output(c, id);
   /* (`exit(1, 2)`: a count the function refuses raises after its operands, as in a value's place) */
@@ -1271,592 +1746,69 @@ int emit_output_call(Compiler *c, int id, int recv, Buf *b, int indent) {
     if (refused) { emit_indent(b, indent); buf_printf(b, "%s;\n", gb.p ? gb.p : ""); }
     free(gb.p);
     if (refused) return 1; }
-  int args = nt_ref(nt, id, "arguments");
   int argc = 0;
-  const int *argv = NULL;
-  if (args >= 0) argv = nt_arr(nt, args, "arguments", &argc);
-  /* in a program that freezes an IO, a bare output call checks a frozen
-     STDOUT after its operands, before a write: sp_puts_elems,
-     sp_splat_print and the p loop check for an element that writes bytes,
-     and p checks after its writes, since p flushes */
+  const int *argv = nt_call_args(nt, id, &argc);
+  int op = output_call_op(name);
   int io_frozen = emit_io_frozen(c);
-  if (io_frozen && sp_streq(name, "puts") && argc == 0) {
+  if (io_frozen && op == OCO_PUTS && argc == 0) {
     emit_indent(b, indent); buf_puts(b, "sp_io_stdout_check_frozen();\n");
   }
-
-  /* Kernel#p flushes stdout after writing, as CRuby's rb_p does: what it
-     printed is out before an exec replaces the process (puts, print and pp
-     leave theirs in the buffer, as CRuby's do) */
-  int p_flush = sp_streq(name, "p") && argc >= 1;
-  if (is_print_display_name(name)) {
-    if (emit_output_spilled(c, id, name, argc, argv, b, indent)) {
-      if (p_flush) { emit_indent(b, indent); buf_puts(b, "fflush(stdout);\n"); }
-      return 1;
-    }
-  }
-  if (sp_streq(name, "puts")) {
-    if (argc == 0) { emit_indent(b, indent); buf_puts(b, "putchar('\\n');\n"); return 1; }
-    for (int k = 0; k < argc; k++) emit_puts_one(c, argv[k], b, indent);
-    return 1;
-  }
-  if (sp_streq(name, "print")) {
-    for (int k = 0; k < argc; k++) emit_print_one(c, argv[k], b, indent);
-    if (g_cgp.uses_ors) { emit_indent(b, indent); buf_puts(b, "sp_print_ors();\n"); }
-    return 1;
-  }
-  if (is_inspect_print(name)) {
-    for (int k = 0; k < argc; k++) emit_p_one(c, id, argv[k], b, indent);
-    if (io_frozen && sp_streq(name, "p")) { emit_indent(b, indent); buf_puts(b, "sp_io_stdout_check_frozen();\n"); }
+  int p_flush = op == OCO_P && argc >= 1;
+  if (op >= OCO_PUTS && op <= OCO_PP && emit_output_spilled(c, id, name, argc, argv, b, indent)) {
     if (p_flush) { emit_indent(b, indent); buf_puts(b, "fflush(stdout);\n"); }
     return 1;
   }
-  if (sp_streq(name, "putc") && argc == 1) {
-    /* Kernel#putc: an int writes (byte & 0xff); a string writes its first char. */
-    Repr ar = repr_of(c, argv[0]);
-    TyKind at = ar.as_ty;
-    emit_indent(b, indent);
-    /* (in a program that freezes an IO, the byte is held, then STDOUT checked) */
-    const char *chk = io_frozen ? "sp_io_stdout_check_frozen(); " : "";
-    if (at == TY_STRING) {
-      int ts = ++g_tmp;
-      buf_printf(b, "{ const char *_t%d = ", ts); emit_expr(c, argv[0], b);
-      if (io_frozen) buf_printf(b, "; if (_t%d && sp_str_byte_len(_t%d)) { %s} sp_putc_str(_t%d); }\n", ts, ts, chk, ts);
-      else buf_printf(b, "; sp_putc_str(_t%d); }\n", ts);
-    }
-    /* a boxed value may be a String (`putc(*a)`'s element), whose first
-       character is written, or an Integer, whose low byte is */
-else if (ar.kind == RK_BOXED) {
-      int tv = ++g_tmp, ts = ++g_tmp;
-      buf_printf(b, "{ sp_RbVal _t%d = ", tv); emit_expr(c, argv[0], b);
-      buf_printf(b, "; if (sp_rbval_is_string(_t%d)) { const char *_t%d = sp_rbval_string_bytes(_t%d); "
-                    "if (_t%d && sp_str_byte_len(_t%d)) { %ssp_putc_str(_t%d); } } "
-                    "else { int _c%d = (int)(sp_poly_arg_i(_t%d) & 0xff); %sputchar(_c%d); } }\n",
-                 tv, ts, tv, ts, ts, chk, ts, tv, tv, chk, tv);
-    }
-else if (io_frozen) {
-      int ts = ++g_tmp;
-      buf_printf(b, "{ int _t%d = (int)((", ts);
-      emit_int_expr(c, argv[0], b);
-      buf_printf(b, ") & 0xff); %sputchar(_t%d); }\n", chk, ts);
-    }
-else {
-      buf_puts(b, "putchar((int)(("); emit_int_expr(c, argv[0], b); buf_puts(b, ") & 0xff));\n");
-    }
+  switch (op) {
+  case OCO_PUTS:
+    if (argc == 0) { emit_indent(b, indent); buf_puts(b, "putchar('\\n');\n"); return 1; }
+    for (int k = 0; k < argc; k++) emit_puts_one(c, argv[k], b, indent);
     return 1;
-  }
-  if (sp_streq(name, "system") && argc >= 1) {
-    emit_indent(b, indent);
-    buf_puts(b, "(void)");
+  case OCO_PRINT:
+    for (int k = 0; k < argc; k++) emit_print_one(c, argv[k], b, indent);
+    if (g_cgp.uses_ors) { emit_indent(b, indent); buf_puts(b, "sp_print_ors();\n"); }
+    return 1;
+  case OCO_P:
+  case OCO_PP:
+    for (int k = 0; k < argc; k++) emit_p_one(c, id, argv[k], b, indent);
+    if (io_frozen && op == OCO_P) { emit_indent(b, indent); buf_puts(b, "sp_io_stdout_check_frozen();\n"); }
+    if (p_flush) { emit_indent(b, indent); buf_puts(b, "fflush(stdout);\n"); }
+    return 1;
+  case OCO_PUTC:
+    if (argc != 1) return 0;
+    emit_output_putc(c, argv[0], io_frozen, b, indent);
+    return 1;
+  case OCO_SYSTEM:
+    if (argc < 1) return 0;
+    emit_indent(b, indent); buf_puts(b, "(void)");
     emit_system_call(c, id, argv, argc, b);
     buf_puts(b, ";\n");
     return 1;
-  }
-  /* `printf(*args)`: the format is the splat's first element, and an empty
-     one prints nothing -- the format slot below reads argv[0] as a String */
-  if (is_printf_name(name) && argc >= 1 && nt_kind(nt, argv[0]) == NK_SplatNode) {
-    int tpa = ++g_tmp, tfv = ++g_tmp;
-    emit_indent(b, indent);
-    buf_printf(b, "{ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);\n", tpa, tpa);
-    Buf ab; memset(&ab, 0, sizeof ab);
-    emit_push_format_arg_list(c, argv, argc, tpa, &ab);
-    emit_indent(b, indent);
-    buf_printf(b, "  %s\n", ab.p ? ab.p : "");
-    free(ab.p);
-    emit_indent(b, indent);
-    /* (counted: a NUL the format makes is written; a frozen stdout refuses a non-empty write, as below) */
-    buf_printf(b, "  if (_t%d->len > 0) { sp_RbVal _t%d = sp_PolyArray_shift(_t%d); SP_GC_ROOT_RBVAL(_t%d);"
-                  " const char *_s = sp_str_format_polyarr(sp_poly_arg_str_chk(_t%d), _t%d);%s sp_print_str_bin(_s); } }\n",
-               tpa, tfv, tpa, tfv, tfv, tpa, io_frozen ? " if (sp_str_byte_len(_s)) sp_io_stdout_check_frozen();" : "");
+  case OCO_PRINTF:
+    if (argc < 1) return 0;
+    emit_output_printf(c, nt, argv, argc, io_frozen, b, indent);
     return 1;
-  }
-  if (is_printf_name(name) && argc >= 1) {
-    /* A conversion C's printf does not have (%b/%B binary: glibc 2.35+ only,
-       a literal 'b' elsewhere) routes through the Ruby formatter (the same
-       engine String#% / format use), which renders it portably. */
-    {
-      /* Every conversion goes through the Ruby formatter -- the same engine
-         String#% and format use. Handing the arguments to C's printf meant a
-         Symbol or nil reached %s as a raw slot and printed `(null)` or an
-         address, and %p / %<name> / %{name} have no C meaning at all. */
-      {
-        int tfp = ++g_tmp, tpa = ++g_tmp;
-        emit_indent(b, indent);
-        buf_puts(b, "{\n");
-        Buf ffb; memset(&ffb, 0, sizeof ffb);
-        emit_str_expr(c, argv[0], &ffb);
-        emit_indent(b, indent);
-        buf_puts(b, "  ");
-        emit_root_cstr(b, tfp, ffb.p ? ffb.p : "\"\"", "\n");
-        free(ffb.p);
-        emit_indent(b, indent);
-        buf_printf(b, "  sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);\n", tpa, tpa);
-        for (int k = 1; k < argc; k++) {
-          Buf ab; memset(&ab, 0, sizeof ab);
-          emit_boxed(c, argv[k], &ab);
-          emit_indent(b, indent);
-          /* a splat contributes its ELEMENTS, not one array argument (#3957) */
-          if (nt_kind(nt, argv[k]) == NK_SplatNode)
-            buf_printf(b, "  sp_PolyArray_append_all(_t%d, sp_poly_to_poly_array(%s));\n",
-                       tpa, ab.p ? ab.p : "sp_box_nil()");
-          else
-            buf_printf(b, "  sp_PolyArray_push(_t%d, %s);\n", tpa, ab.p ? ab.p : "sp_box_nil()");
-          free(ab.p);
-        }
-        emit_indent(b, indent);
-        buf_printf(b, io_frozen ? "  { const char *_s = %s(_t%d" : "  fputs(%s(_t%d", str_format_fn(c, argv[0]), tfp);
-        if (io_frozen) buf_printf(b, ", _t%d); if (sp_str_byte_len(_s)) sp_io_stdout_check_frozen(); fputs(_s, stdout); } }\n", tpa);
-        else buf_printf(b, ", _t%d), stdout); }\n", tpa);
-        return 1;
-      }
-    }
-    /* Kernel#printf: printf(fmt, args...) with %d/%i/%x/%o/%u rewritten to ll forms */
-    emit_indent(b, indent);
-    buf_puts(b, "printf(");
-    if (nt_kind(nt, argv[0]) == NK_StringNode) {
-      const char *lit = nt_str(nt, argv[0], "unescaped");
-      if (!lit) lit = nt_str(nt, argv[0], "content");
-      if (!lit) lit = "";
-      /* Build a rewritten format string with ll-qualified integer specifiers */
-      Buf fmtb; memset(&fmtb, 0, sizeof fmtb);
-      for (const char *p = lit; *p; ) {
-        if (*p == '%') {
-          buf_puts(&fmtb, "%"); p++;
-          while (*p == '-' || *p == '+' || *p == ' ' || *p == '#' || *p == '0' ||
-                 (*p >= '1' && *p <= '9') || *p == '.') { buf_printf(&fmtb, "%c", (unsigned char)*p); p++; }
-          if (*p == 'd' || *p == 'i') { buf_puts(&fmtb, "lld"); p++; }
-          else if (*p == 'x') { buf_puts(&fmtb, "llx"); p++; }
-          else if (*p == 'X') { buf_puts(&fmtb, "llX"); p++; }
-          else if (*p == 'o') { buf_puts(&fmtb, "llo"); p++; }
-          else if (*p == 'u') { buf_puts(&fmtb, "llu"); p++; }
-          else if (*p) { buf_printf(&fmtb, "%c", (unsigned char)*p); p++; }
-        }
-        else { buf_printf(&fmtb, "%c", (unsigned char)*p); p++; }
-      }
-      buf_puts(b, "\"");
-      emit_c_escaped(b, fmtb.p ? fmtb.p : "");
-      buf_puts(b, "\"");
-      free(fmtb.p);
-    }
-    else { emit_expr(c, argv[0], b); }
-    for (int k = 1; k < argc; k++) {
-      buf_puts(b, ", ");
-      TyKind at = repr_of(c, argv[k]).as_ty;
-      if (at == TY_INT) { buf_puts(b, "(long long)"); emit_expr(c, argv[k], b); }
-      else emit_expr(c, argv[k], b);
-    }
-    buf_puts(b, ");\n");
+  case OCO_EXIT:
+  case OCO_EXIT_BANG:
+    emit_output_exit(c, op == OCO_EXIT_BANG, argv, argc, b, indent);
     return 1;
-  }
-
-  if (is_exit_name(name)) {
-    /* exit raises a rescuable SystemExit (#2761); exit! terminates directly.
-       A boolean status maps true -> 0, false -> 1, as in CRuby. */
-    const char *xfn = sp_streq(name, "exit!") ? "exit" : "sp_exit_raise";
-    emit_indent(b, indent);
-    if (argc == 0) buf_printf(b, "%s(0);\n", xfn);
-    else {
-      /* a poly status (e.g. a widened attr read or poly-hash get) must be
-         unboxed -- (int)(sp_RbVal) is a struct cast, a cc error. */
-      Repr xtr = repr_of(c, argv[0]);
-      TyKind xt = xtr.as_ty;
-      if (xtr.kind == RK_BOXED) { buf_printf(b, "%s(sp_poly_exit_status(", xfn); emit_expr(c, argv[0], b); buf_puts(b, "));\n"); }
-      else if (xt == TY_BOOL) { buf_printf(b, "%s((", xfn); emit_expr(c, argv[0], b); buf_puts(b, ") ? 0 : 1);\n"); }
-      else { buf_printf(b, "%s((int)(", xfn); emit_int_expr(c, argv[0], b); buf_puts(b, "));\n"); }
-    }
-    return 1;
-  }
-  if (sp_streq(name, "abort")) {
-    /* abort raises a rescuable SystemExit(1) after writing to stderr (#3077) */
+  case OCO_ABORT:
     emit_indent(b, indent);
     emit_abort_call(c, argc >= 1 ? argv[0] : -1, b);
     buf_puts(b, ";\n");
     return 1;
-  }
-  if (sp_streq(name, "srand")) {
+  case OCO_SRAND:
     emit_indent(b, indent);
     if (argc == 0) buf_puts(b, "(void)sp_kernel_srand(sp_Random_new_seed());\n");
     else { buf_puts(b, "(void)sp_kernel_srand("); emit_seed_expr(c, argv[0], b); buf_puts(b, ");\n"); }
     return 1;
-  }
-  if (sp_streq(name, "rand") && argc >= 1) {
-    /* stmt-level rand: evaluate for side effects; result unused. An endless/
-       beginless range still raises Errno::EDOM (#2544), so keep that raise. */
-    NodeKind rak = nt_kind(nt, argv[0]);
-    if (rak == NK_RangeNode &&
-        (nt_ref(nt, argv[0], "left") < 0 || nt_ref(nt, argv[0], "right") < 0)) {
-      emit_indent(b, indent);
-      buf_puts(b, "sp_raise_cls(\"Errno::EDOM\", \"Domain error - rand\");\n");
-      return 1;
-    }
-    /* a non-finite Float bound still raises FloatDomainError even when the
-       result is unused (#3049) */
-    if (repr_of(c, argv[0]).as_ty == TY_FLOAT) {
-      int tf = ++g_tmp;
-      emit_indent(b, indent);
-      buf_printf(b, "{ sp_float _t%d = ", tf); emit_float_expr(c, argv[0], b);
-      buf_printf(b, "; if (!isfinite(_t%d)) sp_raise_cls(\"FloatDomainError\","
-                    " isnan(_t%d) ? \"NaN\" : _t%d < 0 ? \"-Infinity\" : \"Infinity\"); }\n", tf, tf, tf);
-      return 1;
-    }
-    /* a boxed bound may hold a Float that is not finite, or a value no rand takes: it runs as the value form's
-       sp_rand_poly, which raises those */
-    if (repr_of(c, argv[0]).kind == RK_BOXED) {
-      emit_indent(b, indent);
-      buf_puts(b, "(void)sp_rand_poly(sp_random_default_get(), "); emit_boxed(c, argv[0], b); buf_puts(b, ", 1);\n");
-      return 1;
-    }
-    /* a boxed bound is checked where it is read: a NaN or Infinity Float, a
-       String, a negative number raise as the call with a used value does */
-    if (repr_of(c, argv[0]).kind == RK_BOXED) {
-      emit_indent(b, indent); buf_puts(b, "(void)("); emit_expr(c, id, b); buf_puts(b, ");\n");
-      return 1;
-    }
-    emit_indent(b, indent); buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, ");\n");
+  case OCO_RAND:
+    return emit_output_rand(c, nt, argv, argc, b, indent);
+  case OCO_WARN:
+    emit_output_warn(c, id, argv, argc, b, indent);
     return 1;
+  default:
+    return 0;
   }
-  if (sp_streq(name, "warn")) {
-    /* Kernel#warn(*msgs, uplevel:, category:): positional messages go to stderr
-       with a trailing newline. The trailing keyword hash carries options:
-         - a forwarded `**opts` (AssocSplat) is an options bundle: evaluate the
-           splat values for side effects and otherwise ignore them;
-         - `category:` selects a warning category, gated at run time through
-           the Warning flags (sp_warning_*, lib/sp_cold.c): a category the
-           program disabled -- or :deprecated/:performance, off by default --
-           prints nothing, while `Warning[cat] = true` re-enables it. The
-           messages are evaluated for side effects either way, and an unknown
-           literal category raises CRuby's ArgumentError;
-         - `uplevel: 0` prefixes the first line with the location of the warn
-           call itself ("file:line: warning: "), known where it is written; a
-           higher level is the line of a builtin iterator's call around it
-           (warn_upl 3), a caller's location, which the frames
-           mark_warn_uplevel marks record at run time (warn_upl 1,
-           sp_upl_prefix), or CRuby's "warning: " alone past the main
-           program's top level (warn_upl 2). Elsewhere, any prefix could be
-           a wrong location, so that loud-rejects. */
-    int kw_idx = -1;
-    int msgs_held = 0;              /* the Array that holds the messages, run ahead of the keywords */
-    const char *cat_guard = NULL;   /* literal known category: runtime-gated */
-    int cat_val = 0;                /* tmp holding a category only the run time knows */
-    int cat_dyn = 0;                /* tmp holding its name, NULL for no category */
-    int up0 = 0;                    /* uplevel: 0 -- the call's own location */
-    long long upn = 0;              /* uplevel: n >= 1, where warn_upl is set */
-    char bad_cat[64]; bad_cat[0] = 0;   /* literal unknown category: ArgumentError */
-    int opt_go = 0, opt_lv = 0;     /* options the run time reads: tmps holding whether to print, and the level */
-    /* the text alone, for the write of $stderr's own object
-       (desugar_std_stream_bare_warn): the messages are one Array, which runs
-       ahead of the keywords. The options of a `**opts` would be passed
-       over, so it is refused. */
-    int to_text = nt_int(c->nt, id, "warn_text", 0) == 3, text_msgs = 0;
-    if (to_text && argc > 0 && nt_kind(c->nt, argv[0]) != NK_KeywordHashNode) {
-      text_msgs = ++g_tmp;
-      emit_indent(b, indent); buf_printf(b, "sp_RbVal _t%d = ", text_msgs);
-      emit_boxed(c, argv[0], b);
-      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);\n", text_msgs);
-    }
-    if (argc > 0) {
-      int last = argv[argc - 1];
-      NodeKind lk = nt_kind(c->nt, last);
-      if (lk == NK_KeywordHashNode) {
-        kw_idx = argc - 1;
-        int en = 0; const int *elems = nt_arr(c->nt, last, "elements", &en);
-        /* a `**`, or a keyword warn lacks: the keywords go into one Hash,
-           after the messages, which sp_warn_opts reads. A caller's level is
-           known where it is written alone */
-        if (!to_text && warn_opts_run_time(c->nt, last)) {
-          for (int e = 0; e < en; e++) {
-            const char *k = nt_kind(c->nt, elems[e]) == NK_AssocNode ? warn_plain_category(c->nt, nt_ref(c->nt, elems[e], "key")) : NULL;
-            int val = nt_ref(c->nt, elems[e], "value");
-            if (k && sp_streq(k, "uplevel") && val >= 0 && nt_kind(c->nt, val) == NK_IntegerNode)
-              upn = nt_int(c->nt, val, "value", 0);
-          }
-          msgs_held = emit_warn_messages(c, argv, argc, kw_idx, b, indent);
-          Buf vb = {0, 0, 0}, pb = {0, 0, 0};
-          Buf *sv_pre = g_pre; g_pre = &pb;
-          emit_boxed(c, last, &vb);
-          g_pre = sv_pre;
-          if (pb.p && pb.len) buf_puts(b, pb.p);
-          int tk = ++g_tmp;
-          opt_go = ++g_tmp; opt_lv = ++g_tmp;
-          HolderRef vh;
-          int vnil = holder_gvar(c, "VERBOSE", &vh) && vh.r.as_ty == TY_POLY;
-          emit_indent(b, indent);
-          buf_printf(b, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", tk, vb.p ? vb.p : "sp_box_nil()", tk);
-          emit_indent(b, indent);
-          buf_printf(b, "sp_int _t%d = -1; int _t%d = sp_warn_opts(_t%d, _t%d->len > 0, %s, &_t%d);\n", opt_lv, opt_go, tk,
-                     msgs_held, vnil ? "&gv_VERBOSE" : "NULL", opt_lv);
-          free(vb.p); free(pb.p);
-          en = 0;
-        }
-        /* a category only the run time knows may raise, which CRuby does
-           after the messages ran: they go into one Array ahead of it */
-        for (int e = 0; e < en && !to_text && argc > 1 && !msgs_held; e++) {
-          int key = nt_kind(c->nt, elems[e]) == NK_AssocNode ? nt_ref(c->nt, elems[e], "key") : -1;
-          if (key >= 0 && nt_kind(c->nt, key) == NK_SymbolNode && sp_streq(nt_str(c->nt, key, "value"), "category") &&
-              !warn_plain_category(c->nt, nt_ref(c->nt, elems[e], "value")))
-            msgs_held = emit_warn_messages(c, argv, argc, kw_idx, b, indent);
-        }
-        for (int e = 0; e < en; e++) {
-          NodeKind ek = nt_kind(c->nt, elems[e]);
-          if (ek == NK_AssocSplatNode) {
-            int val = nt_ref(c->nt, elems[e], "value");
-            if (to_text) unsupported(c, elems[e], "warn(**opts) while $stderr can hold an object whose class has its own write");
-            if (val >= 0) { emit_indent(b, indent); buf_puts(b, "(void)("); emit_expr_for_effect(c, val, b); buf_puts(b, ");\n"); }
-            continue;
-          }
-          int key = nt_ref(c->nt, elems[e], "key");
-          int val = nt_ref(c->nt, elems[e], "value");
-          NodeKind kk = nt_kind(c->nt, key);
-          const char *kname = (kk == NK_SymbolNode) ? nt_str(c->nt, key, "value") : NULL;
-          /* (an unknown keyword is an ArgumentError, and a repeated one's
-             last value counts: neither is told apart below) */
-          if (to_text) {
-            int known = kname && (sp_streq(kname, "uplevel") || sp_streq(kname, "category"));
-            for (int p = 0; p < e && known; p++) {
-              int pk = nt_kind(c->nt, elems[p]) == NK_AssocNode ? nt_ref(c->nt, elems[p], "key") : -1;
-              const char *pn = pk >= 0 && nt_kind(c->nt, pk) == NK_SymbolNode ? nt_str(c->nt, pk, "value") : NULL;
-              if (pn && sp_streq(pn, kname)) known = 0;
-            }
-            if (!known) unsupported(c, elems[e], "warn with an unknown or a repeated keyword while $stderr can hold an object whose class has its own write");
-          }
-          if (kname && sp_streq(kname, "uplevel")) {
-            /* (of a repeated keyword the last value counts, whose frame
-               mark_warn_uplevel looked for) */
-            int later = 0;
-            for (int q = e + 1; q < en && !later; q++) {
-              const char *qk = nt_kind(c->nt, elems[q]) == NK_AssocNode ? warn_plain_category(c->nt, nt_ref(c->nt, elems[q], "key")) : NULL;
-              later = qk && sp_streq(qk, "uplevel");
-            }
-            if (later && val >= 0 && nt_kind(c->nt, val) == NK_IntegerNode) continue;
-            if (val >= 0 && nt_kind(c->nt, val) == NK_IntegerNode && nt_int(c->nt, val, "value", -1) == 0)
-              up0 = 1;
-            else if (val >= 0 && nt_kind(c->nt, val) == NK_IntegerNode && nt_int(c->nt, id, "warn_upl", 0) > 0)
-              up0 = 1, upn = nt_int(c->nt, val, "value", 0);
-            else
-              unsupported(c, elems[e], "warn(uplevel:) in a lambda, a class body, a block given to another method or a yielding method, or with a level other than an Integer literal");
-          }
-          else if (kname && sp_streq(kname, "category")) {
-            /* the category gates printing through the runtime Warning flags
-               (sp_warning_*, settable via Warning[cat] = ...); an unknown
-               literal category is CRuby's ArgumentError, raised after the
-               positional messages evaluate */
-            /* (of a repeated keyword the last value counts) */
-            cat_guard = NULL; cat_val = 0; bad_cat[0] = 0;
-            const char *vname = warn_plain_category(c->nt, val);
-            if (vname && (sp_streq(vname, "deprecated") || sp_streq(vname, "experimental") ||
-                          sp_streq(vname, "performance") || sp_streq(vname, "strict_unused_block")))
-              cat_guard = vname;
-            else if (vname)
-              snprintf(bad_cat, sizeof bad_cat, "%s", vname);
-            else if (val >= 0) {
-              /* (its prelude here, after the messages; read once the other
-                 keywords ran) */
-              Buf vb = {0, 0, 0}, pb = {0, 0, 0};
-              Buf *sv_pre = g_pre; g_pre = &pb;
-              emit_boxed(c, val, &vb);
-              g_pre = sv_pre;
-              if (pb.p && pb.len) buf_puts(b, pb.p);
-              cat_val = ++g_tmp;
-              emit_indent(b, indent);
-              buf_printf(b, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", cat_val, vb.p ? vb.p : "sp_box_nil()", cat_val);
-              free(vb.p); free(pb.p);
-            }
-          }
-          else if (val >= 0) { emit_indent(b, indent); buf_puts(b, "(void)("); emit_expr_for_effect(c, val, b); buf_puts(b, ");\n"); }
-        }
-      }
-    }
-    if (cat_val) {
-      /* validate now (unknown raises), read the flag at each print */
-      cat_dyn = ++g_tmp;
-      emit_indent(b, indent);
-      buf_printf(b, "const char *_t%d = sp_warn_opt_cat_name(_t%d); if (_t%d) (void)sp_warning_aref(_t%d);\n",
-                 cat_dyn, cat_val, cat_dyn, cat_dyn);
-    }
-    /* When the program stores a StringIO into `$stderr` (#3113), its slot is
-       boxed and holds the standard stream until then: the message goes to
-       whichever it holds at the call (nil: never assigned). The only non-IO
-       it can hold is a StringIO unless the program has another class with a
-       write, whose own write warn would have to call: the plain calls reach
-       it through desugar_std_stream_bare_warn, for which a warn_text 3 makes
-       the text alone, and any other that reaches here with a message (a
-       block argument, `...`) is refused. No message writes nothing. */
-    HolderRef serr_h;
-    int serr_io = holder_gvar(c, "stderr", &serr_h) && serr_h.r.as_ty == TY_IO;
-    int redirect_boxed = -1;
-    if (std_stream_boxed(c, "$stderr")) {
-      int sio = comp_core_class(c, CORE_STRINGIO);
-      if (std_stream_foreign_writer(c)) {
-        if (argc > 0 && !to_text) unsupported(c, id, "warn while $stderr can hold an object whose class has its own write");
-      }
-      else if (sio >= 0) redirect_boxed = sio;
-    }
-    /* ...and to the handle it holds when that is an IO (`$stderr = $stdout`,
-       a File): the stream its own puts writes to */
-    const char *wfp = serr_io ? "gv_stderr" : "NULL";
-    /* the runtime gate expression, when a category was given */
-    char guard[96]; guard[0] = 0;
-    if (cat_guard) snprintf(guard, sizeof guard, "sp_warning_enabled(\"%s\")", cat_guard);
-    else if (cat_dyn) snprintf(guard, sizeof guard, "(!_t%d || sp_warning_aref(_t%d))", cat_dyn, cat_dyn);
-    else if (opt_go) snprintf(guard, sizeof guard, "_t%d", opt_go);
-    /* A nil `$VERBOSE` (ruby -W0) silences warn, whatever the category. Only
-       a program that can set it nil has the boxed slot to test.
-       (sp_warn_opts was given it, ahead of a level whose conversion may
-       change it) */
-    HolderRef verb_h;
-    if (!opt_go && holder_gvar(c, "VERBOSE", &verb_h) && verb_h.r.as_ty == TY_POLY) {
-      size_t gl = strlen(guard);
-      snprintf(guard + gl, sizeof guard - gl, "%s!sp_poly_nil_p(gv_VERBOSE)", gl ? " && " : "");
-    }
-    /* uplevel: -- "file:line: warning: " ahead of the first message, where
-       the message goes and under the same category gate */
-    Buf up_pre; memset(&up_pre, 0, sizeof up_pre);   /* the prefix's C expression */
-    if (up0 && !bad_cat[0]) {
-      /* a call the parser did not stamp has no location to print, and a
-         splatted first message may be empty, where CRuby prints nothing at
-         all: neither may print a prefix it cannot vouch for */
-      int first = -1;
-      for (int k = 0; k < argc && first < 0; k++) if (k != kw_idx) first = argv[k];
-      if (nt_int(c->nt, id, "warn_line", 0) <= 0)
-        unsupported(c, id, "warn(uplevel:) on a call with no recorded location");
-      else if (first >= 0 && nt_kind(c->nt, first) == NK_SplatNode)
-        unsupported(c, first, "warn(*msgs, uplevel:) (an empty splat prints no prefix)");
-    }
-    /* CRuby evaluates the messages before warn prints anything: the first
-       one is held in a rooted temp ahead of the prefix, so a message that
-       raises leaves no prefix behind */
-    int up_held = 0;
-    if (up0 && !bad_cat[0]) {
-      emit_warn_upl_prefix(c, id, upn, &up_pre);
-      int first = -1;
-      for (int k = 0; k < argc && first < 0; k++) if (k != kw_idx) first = argv[k];
-      Repr fr = repr_of(c, first);
-      TyKind ft = fr.as_ty;
-      if (first >= 0 && !to_text && !msgs_held && g_argov.n < MAX_ARG_OVERRIDE && subtree_has_side_effect(c, first) &&
-          !ty_is_nil_void_or_unknown(ft) &&
-          fr.kind != RK_STRUCT && fr.kind != RK_VOBJ) {
-        Buf fb; memset(&fb, 0, sizeof fb);
-        emit_expr(c, first, &fb);
-        int t = ++g_tmp;
-        emit_indent(b, indent);
-        emit_ctype(c, ft, b);
-        buf_printf(b, " _t%d = %s; ", t, fb.p ? fb.p : "");
-        emit_gc_root_tmp(c, ft, t, b);
-        buf_puts(b, "\n");
-        free(fb.p);
-        view_bind_temp(first, t);
-        up_held = 1;
-      }
-    }
-    if (to_text && !bad_cat[0]) {
-      if (text_msgs) {
-        emit_indent(b, indent);
-        if (guard[0]) buf_printf(b, "if (%s) ", guard);
-        buf_printf(b, "_wsink = sp_upl_warn_text(%s, _t%d);\n", up_pre.p ? up_pre.p : "sp_str_empty", text_msgs);
-      }
-      free(up_pre.p);
-      return 1;
-    }
-    if (opt_go) {
-      buf_printf(&up_pre, "(_t%d < 0 ? sp_str_empty : ", opt_lv);
-      if (nt_int(c->nt, id, "warn_line", 0) > 0) {
-        buf_printf(&up_pre, "_t%d == 0 ? ", opt_lv);
-        emit_warn_upl_prefix(c, id, 0, &up_pre);
-        buf_puts(&up_pre, " : ");
-      }
-      if (upn > 0 && nt_int(c->nt, id, "warn_upl", 0) > 0) {
-        buf_printf(&up_pre, "_t%d == %lld ? ", opt_lv, upn);
-        emit_warn_upl_prefix(c, id, upn, &up_pre);
-        buf_puts(&up_pre, " : ");
-      }
-      buf_puts(&up_pre, "sp_warn_upl_unknown())");
-    }
-    /* CRuby evaluates and renders every message before it writes any, to
-       the $stderr there is then: where one after the first runs code, they
-       are written as below, with no prefix */
-    if (!up_pre.p && !bad_cat[0] && !to_text) {
-      int seen = 0;
-      for (int k = 0; k < argc && !msgs_held; k++) {
-        if (k == kw_idx) continue;
-        NodeKind mk = nt_kind(c->nt, argv[k]);
-        if (seen++ && mk != NK_StringNode && mk != NK_SymbolNode && mk != NK_IntegerNode && mk != NK_NilNode)
-          msgs_held = emit_warn_messages(c, argv, argc, kw_idx, b, indent);
-      }
-      if (msgs_held) buf_puts(&up_pre, "sp_str_empty");
-    }
-    /* with a prefix: the messages, evaluated in order, go into one Array,
-       and the prefix and their lines are one write, which another thread's
-       write cannot split */
-    if (up_pre.p) {
-      int wa = msgs_held;
-      emit_indent(b, indent); buf_puts(b, "{\n");
-      if (!wa) wa = emit_warn_messages(c, argv, argc, kw_idx, b, indent + 1);
-      emit_indent(b, indent + 1);
-      if (guard[0]) buf_printf(b, "if (%s) ", guard);
-      buf_printf(b, "{ const char *_wt = sp_upl_warn_text(%s, sp_box_poly_array(_t%d)); if (_wt) ", up_pre.p, wa);
-      if (redirect_boxed >= 0)
-        buf_printf(b, "{ sp_RbVal _ge = gv_stderr; if (_ge.tag == SP_TAG_OBJ && _ge.cls_id == %d)"
-                      " sp_StringIO_write((sp_StringIO *)_ge.v.p, _wt); else sp_upl_warn_write(_wt, sp_poly_warn_fp(_ge)); }", redirect_boxed);
-      else buf_printf(b, "sp_upl_warn_write(_wt, %s);", wfp);
-      buf_puts(b, " }\n");
-      emit_indent(b, indent); buf_puts(b, "}\n");
-      argc = 0;
-    }
-    /* (here held messages have an unknown category, which raises below) */
-    for (int k = 0; k < argc && !msgs_held; k++) {
-      if (k == kw_idx || to_text) continue;
-      if (bad_cat[0]) {
-        emit_indent(b, indent); buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[k], b); buf_puts(b, ");\n");
-        continue;
-      }
-      Buf mb = {0, 0, 0};   /* the message, boxed */
-      emit_boxed(c, argv[k], &mb);
-      if (redirect_boxed >= 0 || serr_io) {
-        /* rendered as warn renders it, ahead of reading the slot, which the
-           message's to_s may set: into the StringIO the slot holds, else onto
-           the stream it holds (the standard one while never assigned) */
-        int wt3 = ++g_tmp;
-        emit_indent(b, indent); buf_printf(b, "{ sp_RbVal _t%d = ", wt3);
-        buf_puts(b, mb.p ? mb.p : "sp_box_nil()");
-        buf_puts(b, "; ");
-        if (guard[0]) buf_printf(b, "if (%s) ", guard);
-        buf_printf(b, "{ const char *_wt = sp_poly_warn_text(_t%d); SP_GC_ROOT_STR(_wt); ", wt3);
-        if (redirect_boxed >= 0)
-          buf_printf(b, "sp_RbVal _ge = gv_stderr; if (_ge.tag == SP_TAG_OBJ && _ge.cls_id == %d) "
-                        "sp_StringIO_write((sp_StringIO *)_ge.v.p, _wt); "
-                        "else sp_upl_warn_write(_wt, sp_poly_warn_fp(_ge)); } }\n", redirect_boxed);
-        else buf_printf(b, "sp_upl_warn_write(_wt, %s); } }\n", wfp);
-        free(mb.p);
-        continue;
-      }
-      /* every message renders like puts: an Array writes one line per element,
-         anything else its to_s, and a message already ending in a newline does
-         not get a second one (#3728) */
-      if (guard[0]) {
-        /* the message still evaluates when the category is off */
-        int wt2 = ++g_tmp;
-        emit_indent(b, indent); buf_printf(b, "{ sp_RbVal _t%d = ", wt2);
-        buf_puts(b, mb.p ? mb.p : "sp_box_nil()");
-        buf_printf(b, "; if (%s) sp_poly_warn_line(_t%d, NULL); }\n", guard, wt2);
-        free(mb.p);
-        continue;
-      }
-      emit_indent(b, indent); buf_puts(b, "sp_poly_warn_line(");
-      buf_puts(b, mb.p ? mb.p : "sp_box_nil()");
-      buf_puts(b, ", NULL);\n");
-      free(mb.p);
-    }
-    if (bad_cat[0]) {
-      emit_indent(b, indent);
-      /* the category text is Ruby-sourced: emit it as an escaped literal */
-      buf_puts(b, "sp_raise_cls(\"ArgumentError\", sp_sprintf(\"unknown category: %s\", ");
-      emit_str_literal(b, bad_cat);
-      buf_puts(b, "));\n");
-    }
-    if (up_held) view_unbind(g_argov.n - 1);
-    free(up_pre.p);
-    return 1;
-  }
-  return 0;
 }
 
 /* ---- assignment ---- */

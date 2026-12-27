@@ -31267,6 +31267,26 @@ static int lr_feat_body_inert(const NodeTable *nt, int hb) {
    hook that never writes its parameter, its super mixes the module into the includer, which raises nothing, so no
    rescue clause runs, and the hook's value is not used: the hook left unrun is the mixin itself. */
 static int lr_feat_stmt_quiet(const NodeTable *nt, int s);
+/* (the compiler whose program may define its own `binding` or `block_given?`, for lr_feat_stmt_quiet) */
+static Compiler *lr_fq_c;
+/* Is super s plain: no block, and no argument other than a local read (`super`, `super(base)`)? `super(log(base))`
+   runs log, and `super(nil)` mixes the module into another receiver */
+static int lr_feat_super_plain(const NodeTable *nt, int s) {
+  if (nt_ref(nt, s, "block") >= 0) return 0;
+  if (nt_kind(nt, s) != NK_SuperNode) return 1;
+  int ar = nt_ref(nt, s, "arguments"), an = 0;
+  const int *av = ar >= 0 ? nt_arr(nt, ar, "arguments", &an) : NULL;
+  for (int i = 0; i < an; i++) if (nt_kind(nt, av[i]) != NK_LocalVariableReadNode) return 0;
+  return 1;
+}
+/* Is every super of an inert hook body hb plain? */
+static int lr_feat_supers_plain(const NodeTable *nt, int hb) {
+  int n = 1;
+  const int *st = hb >= 0 && nt_kind(nt, hb) == NK_StatementsNode ? nt_arr(nt, hb, "body", &n) : &hb;
+  for (int i = 0; hb >= 0 && i < n; i++)
+    if (nt_is_super_kind(nt_kind(nt, st[i])) && !lr_feat_super_plain(nt, st[i])) return 0;
+  return 1;
+}
 static int lr_feat_list_quiet(const NodeTable *nt, int l) {
   if (l < 0) return 1;
   int n = 1;
@@ -31277,7 +31297,10 @@ static int lr_feat_list_quiet(const NodeTable *nt, int l) {
 static int lr_feat_stmt_quiet(const NodeTable *nt, int s) {
   if (s < 0) return 1;
   NodeKind k = nt_kind(nt, s);
-  if (lr_feat_body_inert(nt, s) || k == NK_StringNode || k == NK_LocalVariableReadNode) return 1;
+  if (nt_is_super_kind(k)) return lr_feat_super_plain(nt, s);
+  if (k == NK_NilNode || k == NK_TrueNode || k == NK_FalseNode || k == NK_SelfNode || k == NK_SymbolNode ||
+      k == NK_IntegerNode || k == NK_FloatNode || k == NK_RationalNode || k == NK_ImaginaryNode ||
+      k == NK_StringNode || k == NK_LocalVariableReadNode) return 1;
   if (k == NK_ReturnNode) {
     int ar = nt_ref(nt, s, "arguments"), an = 0;
     const int *av = ar >= 0 ? nt_arr(nt, ar, "arguments", &an) : NULL;
@@ -31287,26 +31310,30 @@ static int lr_feat_stmt_quiet(const NodeTable *nt, int s) {
   if (k == NK_RescueModifierNode) return lr_feat_stmt_quiet(nt, nt_ref(nt, s, "expression"));
   if (k == NK_ParenthesesNode) return lr_feat_list_quiet(nt, nt_ref(nt, s, "body"));
   /* (`block_given?` and `binding` with no receiver and no argument read the frame and change nothing; the mixin
-     passes no block, so `yield ... if block_given?` never yields) */
+     passes no block, so `yield ... if block_given?` never yields; a program that defines its own method of the name
+     may run it) */
   if (k == NK_CallNode && nt_ref(nt, s, "receiver") < 0 && nt_ref(nt, s, "block") < 0) {
     const char *nm = nt_str(nt, s, "name");
     int an = 0; nt_call_args(nt, s, &an);
-    if (an == 0 && (sp_streq(nm, "block_given?") || sp_streq(nm, "binding"))) return 1;
+    if (an == 0 && (sp_streq(nm, "block_given?") || sp_streq(nm, "binding")) && lr_fq_c && !elab_names_method(lr_fq_c, nm)) return 1;
   }
   if ((k == NK_IfNode || k == NK_UnlessNode) && nt_ref(nt, s, k == NK_IfNode ? "subsequent" : "else_clause") < 0) {
     int pr = nt_ref(nt, s, "predicate");
     if (k == NK_IfNode && pr >= 0 && nt_kind(nt, pr) == NK_CallNode && nt_ref(nt, pr, "receiver") < 0 &&
-        sp_streq(nt_str(nt, pr, "name"), "block_given?")) return 1;
+        sp_streq(nt_str(nt, pr, "name"), "block_given?") && lr_fq_c && !elab_names_method(lr_fq_c, "block_given?")) return 1;
     return 0;   /* (another condition may skip a super, which then mixes nothing in) */
   }
   if (k == NK_BeginNode && nt_ref(nt, s, "else_clause") < 0 && nt_ref(nt, s, "ensure_clause") < 0)
     return lr_feat_list_quiet(nt, nt_ref(nt, s, "statements"));
   return 0;
 }
-static int lr_feat_body_quiet(const NodeTable *nt, int hb, const char *param) {
-  if (lr_feat_body_inert(nt, hb)) return 1;
+static int lr_feat_body_quiet(Compiler *c, const NodeTable *nt, int hb, const char *param) {
+  if (lr_feat_body_inert(nt, hb) && lr_feat_supers_plain(nt, hb)) return 1;
   if (!param || lr_feat_writes_local(nt, hb, param)) return 0;
-  return lr_feat_list_quiet(nt, hb);
+  lr_fq_c = c;
+  int q = lr_feat_list_quiet(nt, hb);
+  lr_fq_c = NULL;
+  return q;
 }
 /* A feature hook the mixin at node leaves unrun, where CRuby runs it, and whose body does more than its supers:
    NotImplementedError where the statement runs. In a block of Class.new or Struct.new (the hook is expanded only in
@@ -31338,7 +31365,7 @@ static int lr_feat_ext_marks(Compiler *c, int mod, const char *name, LoadPoint p
 static void lr_feat_left_raise(Compiler *c, const LrEvent *v, int node, int hb, int is_builder, const LrDef *sole,
                                LoadPoint p, LrSpans *out) {
   NodeTable *nt = (NodeTable *)c->nt;
-  if (lr_feat_body_inert(nt, hb) || v->mod < 0 || v->mod >= c->nclasses) return;
+  if ((lr_feat_body_inert(nt, hb) && lr_feat_supers_plain(nt, hb)) || v->mod < 0 || v->mod >= c->nclasses) return;
   char mark[48] = "";
   /* (an extend that gives the module the hook, which the record cannot place: the marks after the extends of the
      module whose module may define it, desugar_feature_hook_removes, tell whether one ran) */
@@ -31885,7 +31912,7 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
          `base.send(:include, M)`, any other statement) */
       int own_left = mxn && mcn && !(lr_defines(c->lrec, mxn) && an_user_method_reaches(c, mxn, 1)) &&
                      !(lr_defines(c->lrec, mcn) && an_user_method_reaches(c, mcn, 1)) &&
-                     !lr_feat_body_quiet(nt, hb, param) && !lr_feat_concern_marks(nt, hb);
+                     !lr_feat_body_quiet(c, nt, hb, param) && !lr_feat_concern_marks(nt, hb);
       if (out && out->n == spans0 && ((own_left && (self_hook || sclass_hook || (ext_hook && v->cls != v->mod))) || ((self_hook || sclass_hook) && lr_hook_calls_self_toplevel(nt, hb, 0))) &&
           v->mod >= 0 && v->mod < c->nclasses) {
         const char *mn = class_ruby_name(c, v->mod);

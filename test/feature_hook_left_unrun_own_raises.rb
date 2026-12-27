@@ -150,8 +150,18 @@ module Quiet4
   end
   def q4 = :q4
 end
-class A9; include Quiet1; include Quiet2; include Quiet3; include Quiet4; end
-p [A9.new.q1, A9.new.q2, A9.new.q3, A9.new.q4]
+module Quiet5
+  def self.append_features(base)
+    begin
+      super
+    rescue TypeError
+    end
+    1.5
+  end
+  def q5 = :q5
+end
+class A9; include Quiet1; include Quiet2; include Quiet3; include Quiet4; include Quiet5; end
+p [A9.new.q1, A9.new.q2, A9.new.q3, A9.new.q4, A9.new.q5]
 
 # a hook of only its super is run as the mixin, quietly
 module OnlySuper
@@ -165,4 +175,18 @@ module OnlySuper
 end
 class A7; include OnlySuper; end
 p A7.new.only
+
+# a super with a call as its argument runs that call, which the hook left unrun drops
+def note(b) = ($log << :note; b)
+module ArgSuper
+  def self.append_features(base)
+    super(note(base))
+  end
+  def arg = :arg
+end
+begin
+  class A10; include ArgSuper; end
+rescue NotImplementedError => e
+  puts e.message
+end
 p $log

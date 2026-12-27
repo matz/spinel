@@ -1810,17 +1810,21 @@ else {
       }
       Buf mb = {0, 0, 0};   /* the message, boxed */
       emit_boxed(c, argv[k], &mb);
-      if (redirect_boxed >= 0) {
-        /* rendered as warn renders it, into the StringIO the slot holds, else
-           onto the stream it holds (the standard one while never assigned) */
+      if (redirect_boxed >= 0 || serr_io) {
+        /* rendered as warn renders it, ahead of reading the slot, which the
+           message's to_s may set: into the StringIO the slot holds, else onto
+           the stream it holds (the standard one while never assigned) */
         int wt3 = ++g_tmp;
         emit_indent(b, indent); buf_printf(b, "{ sp_RbVal _t%d = ", wt3);
         buf_puts(b, mb.p ? mb.p : "sp_box_nil()");
-        buf_printf(b, "; sp_RbVal _ge = gv_stderr; ");
+        buf_puts(b, "; ");
         if (guard[0]) buf_printf(b, "if (%s) ", guard);
-        buf_printf(b, "{ if (_ge.tag == SP_TAG_OBJ && _ge.cls_id == %d) "
-                      "sp_StringIO_write((sp_StringIO *)_ge.v.p, sp_poly_warn_text(_t%d)); "
-                      "else sp_poly_warn_line(_t%d, sp_poly_warn_fp(_ge)); } }\n", redirect_boxed, wt3, wt3);
+        buf_printf(b, "{ const char *_wt = sp_poly_warn_text(_t%d); SP_GC_ROOT_STR(_wt); ", wt3);
+        if (redirect_boxed >= 0)
+          buf_printf(b, "sp_RbVal _ge = gv_stderr; if (_ge.tag == SP_TAG_OBJ && _ge.cls_id == %d) "
+                        "sp_StringIO_write((sp_StringIO *)_ge.v.p, _wt); "
+                        "else sp_upl_warn_write(_wt, sp_poly_warn_fp(_ge)); } }\n", redirect_boxed);
+        else buf_printf(b, "sp_upl_warn_write(_wt, %s); } }\n", wfp);
         free(mb.p);
         continue;
       }
@@ -1832,13 +1836,13 @@ else {
         int wt2 = ++g_tmp;
         emit_indent(b, indent); buf_printf(b, "{ sp_RbVal _t%d = ", wt2);
         buf_puts(b, mb.p ? mb.p : "sp_box_nil()");
-        buf_printf(b, "; if (%s) sp_poly_warn_line(_t%d, %s); }\n", guard, wt2, wfp);
+        buf_printf(b, "; if (%s) sp_poly_warn_line(_t%d, NULL); }\n", guard, wt2);
         free(mb.p);
         continue;
       }
       emit_indent(b, indent); buf_puts(b, "sp_poly_warn_line(");
       buf_puts(b, mb.p ? mb.p : "sp_box_nil()");
-      buf_printf(b, ", %s);\n", wfp);
+      buf_puts(b, ", NULL);\n");
       free(mb.p);
     }
     if (bad_cat[0]) {

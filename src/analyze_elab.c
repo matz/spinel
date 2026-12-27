@@ -9188,6 +9188,29 @@ static int lr_block_def(Compiler *c, int n, int *blocks, int any) {
   return -1;
 }
 
+/* Does def write its block parameter bp, named bn, in its body or its
+   parameters? Every ask of a block passed on in the def reads it, and it
+   walks the whole def, so the table keeps it (NtBlockParams) */
+static int lr_block_param_written(const NodeTable *nt, int def, int bp, const char *bn) {
+  struct NtBlockParams *b = nt->block_params;
+  if (!b) b = ((NodeTable *)nt)->block_params = sp_xcalloc(1, sizeof *b);
+  unsigned long edits = nt->edits - nt->int_edits;
+  if (!b->cur || b->ver != nt->version || b->edits != edits) {
+    if (++b->cur > UINT_MAX / 2) { memset(b->mark, 0, sizeof *b->mark * (size_t)b->cap); b->cur = 1; }
+    b->ver = nt->version; b->edits = edits;
+  }
+  if (bp >= b->cap) {
+    int cap = b->cap > 0 ? b->cap : 1024;
+    while (cap <= bp) cap *= 2;
+    b->mark = sp_xrealloc(b->mark, sizeof *b->mark * (size_t)cap);
+    memset(b->mark + b->cap, 0, sizeof *b->mark * (size_t)(cap - b->cap));
+    b->cap = cap;
+  }
+  if (b->mark[bp] / 2 != b->cur)
+    b->mark[bp] = b->cur * 2 + (lr_local_written(nt, nt_ref(nt, def, "body"), bn) || lr_local_written(nt, nt_ref(nt, def, "parameters"), bn));
+  return b->mark[bp] & 1;
+}
+
 /* Is block argument n (`&b`, `&`) the block its def was called with,
    passed on as it came: of the def's block parameter (lr_block_def), the
    anonymous one, or a named one the def never writes? That block is the
@@ -9206,7 +9229,7 @@ static int lr_block_passed_on(Compiler *c, int n, int any) {
   /* (read at the depth of the def's scope: a block between that declares
      the name holds its own) */
   return bn && nt_kind(nt, e) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, e, "name"), bn) &&
-         nt_int(nt, e, "depth", 0) == blocks && !lr_local_written(nt, nt_ref(nt, def, "body"), bn) && !lr_local_written(nt, pn, bn);
+         nt_int(nt, e, "depth", 0) == blocks && !lr_block_param_written(nt, def, bp, bn);
 }
 
 /* What may node n, run, do (lr_body_defines): 0 nothing, LR_OPAQUE_WRITES

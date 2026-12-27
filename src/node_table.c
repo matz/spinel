@@ -2270,6 +2270,7 @@ void nt_free(NodeTable *nt) {
   }
   free(nt->pm_sym_map);
   nt_sym_free(nt->syms);
+  if (nt->block_params) { free(nt->block_params->mark); free(nt->block_params); }
   if (nt->builders) { free(nt->builders->call); free(nt->builders->module); free(nt->builders->stamp); free(nt->builders); }
   free(nt->ffi_libs);
   free(nt);

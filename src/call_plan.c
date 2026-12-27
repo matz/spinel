@@ -30124,6 +30124,11 @@ static int cplan_block_conv_user_reaches(Compiler *c, int blk, int fe, TyKind ft
     return (k != NK_FalseNode && builtin_has_to_proc(c, blk, fe, "TrueClass")) ||
            (k != NK_TrueNode && builtin_has_to_proc(c, blk, fe, "FalseClass"));
   }
+  /* (a class or a module by its name: its own side's to_proc, or Class's, Module's or Object's) */
+  if (ft == TY_CLASS && nt_is_const_ref_kind(nt_kind(c->nt, fe)) && !class_recv_is_dynamic(c, fe)) {
+    int k = const_node_class_index(c, fe);
+    return (k >= 0 && call_target(c, -1, k, "to_proc", CT_CMETHOD, NULL) >= 0) || builtin_has_to_proc(c, blk, fe, "Class");
+  }
   return builtin_has_to_proc(c, blk, fe, conv_cls_name_of(c, ft));
 }
 /* See call_plan.h. */

@@ -4745,7 +4745,9 @@ static void emit_nil_class_ask(int mod, int yes, Buf *b) {
 }
 
 /* One case/in's pattern emission context, made by emit_case_match and passed down its condition, binding and
-   message emitters: stmt, the case statement's buffer, where its arms' conditions go, and decl, the
+   message emitters: elem_ty, the static type of the element a typed Array's check boxed for its sub-pattern
+   (TY_UNKNOWN elsewhere), whose matcher is called with it only where its parameter takes that type
+   (when_eqq_param_ok); stmt, the case statement's buffer, where its arms' conditions go, and decl, the
    declarations of its checks' temps (pm_check_tmp_new), put ahead of it at its own level (indent), where its arms
    and its failed match's message walk both see them; checks, the saved answers of checks that run the program's
    code (a qualifier and its deconstructed value, a find window, or a pin's answer),
@@ -4756,6 +4758,7 @@ typedef struct {
   int window, left, right;   /* first element temp and named rest slices of an accepted find */
 } PmCheck;
 typedef struct {
+  TyKind elem_ty;
   Buf *stmt, *decl;
   int indent, replay;
   int array_subject, array_cache;  /* lazy #deconstruct result for this case subject */
@@ -6210,7 +6213,7 @@ static int pm_eq_scalar(TyKind k);
 static int emit_pm_range_test(Compiler *c, int pat, int t, TyKind pt, Buf *b);
 static void emit_pm_pin_check(Compiler *c, PmCx *px, int ex, int t, TyKind pt, Buf *b) {
   (void)px;
-  if (emit_when_user_eq(c, ex, t, pt, TY_UNKNOWN, b)) return;
+  if (emit_when_user_eq(c, ex, t, pt, px ? px->elem_ty : TY_UNKNOWN, b)) return;
   /* a pinned Range covers, as a range pattern does */
   if (repr_of(c, ex).kind != RK_BOXED && ty_is_range(repr_of(c, ex).as_ty)) { emit_pm_range_test(c, ex, t, pt, b); return; }
   /* A pinned Regexp matches via === (Regexp#===), not equality: the pinned
@@ -6466,7 +6469,7 @@ static int emit_pm_cond_const(Compiler *c, PmCx *px, int pat, NodeKind pk, int t
   const char *ra = resolve_class_alias(c, cn2);
   int aliased = ra && !sp_streq(ra, cn2);
   if (ra) cn2 = ra;
-  if (emit_when_class_cmethod_eq(c, pat, t, pt, TY_UNKNOWN, b)) return 1;
+  if (emit_when_class_cmethod_eq(c, pat, t, pt, px ? px->elem_ty : TY_UNKNOWN, b)) return 1;
   if (pt == TY_POLY) {
     char tmp[32]; snprintf(tmp, sizeof tmp, "_t%d", t);
     if (!emit_poly_class_when(c, pat, tmp, b)) buf_puts(b, "0");
@@ -6722,6 +6725,9 @@ static int emit_pm_cond_array(Compiler *c, PmCx *px, const NodeTable *nt, int pa
   char boxed[64];
   snprintf(boxed, sizeof boxed, "sp_box_%s_array(_t%d)", lo, t);
   buf_printf(b, "(_t%d && sp_poly_length(%s) %s %lldLL", t, boxed, has_rest ? ">=" : "==", (long long)(apn + npost));
+  /* (each element is boxed for its sub-pattern, but is of the array's element type: PmCx.elem_ty) */
+  TyKind sety = px ? px->elem_ty : TY_UNKNOWN;
+  if (px) px->elem_ty = ty_array_elem(pt);
   for (int i = 0; i < apn; i++) {
     Buf e = {0};
     buf_printf(&e, "sp_poly_index_poly(%s, sp_box_int(%dLL))", boxed, i);
@@ -6735,6 +6741,7 @@ static int emit_pm_cond_array(Compiler *c, PmCx *px, const NodeTable *nt, int pa
     emit_pm_typed_elem_subcond(c, px, posts[j], e.p, b);
     free(e.p);
   }
+  if (px) px->elem_ty = sety;
   buf_puts(b, ")");
   return 1;
 }
@@ -8710,7 +8717,7 @@ void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int valu
   int else_clause = nt_ref(nt, id, "else_clause");
   TyKind rt = value_cr < 0 ? TY_UNKNOWN : repr_as_ty(c, id);
   int res_oint = value_cr >= 0 && cond_res_oint(c, id, rt);
-  PmCx pmx = { .stmt = b, .decl = &decl, .indent = indent }, *px = &pmx;
+  PmCx pmx = { .elem_ty = TY_UNKNOWN, .stmt = b, .decl = &decl, .indent = indent }, *px = &pmx;
 
   int t = ++g_tmp, lbl = ++g_tmp, th = -1;
   Repr pr = repr_of(c, pred);

@@ -23815,6 +23815,57 @@ static int walk_row_yield_kept(Compiler *c, int s, int r, TyKind row, int depth)
   }
   return 1;
 }
+/* The names one walk has found to keep the row (walk_row_param_kept answered 1), each walked once however many copies of
+   it there are. Emptied by each walk's first ask, as a round's types decide it. */
+static struct { int n, cap; struct WalkRowKept { int s, local; TyKind row; const char *nm; } *v; } walk_row_kept;
+static int walk_row_kept_has(int s, const char *nm, TyKind row, int local) {
+  for (int i = 0; i < walk_row_kept.n; i++) {
+    const struct WalkRowKept *k = &walk_row_kept.v[i];
+    if (k->s == s && k->row == row && k->local == local && sp_streq(k->nm, nm)) return 1;
+  }
+  return 0;
+}
+static void walk_row_kept_add(int s, const char *nm, TyKind row, int local) {
+  if (walk_row_kept.n == walk_row_kept.cap) {
+    walk_row_kept.cap = walk_row_kept.cap ? walk_row_kept.cap * 2 : 16;
+    walk_row_kept.v = sp_xrealloc(walk_row_kept.v, sizeof *walk_row_kept.v * (size_t)walk_row_kept.cap);
+  }
+  walk_row_kept.v[walk_row_kept.n++] = (struct WalkRowKept){ s, local, row, nm };
+}
+/* May the value of n be the value of its parent p: the last of a statement list, a conditional's arm and not its test,
+   either side of a `||`, the right one of a `&&` (the left is its value only where it is nil or false)? */
+static int walk_row_value_of(const NodeTable *nt, int n, int p) {
+  switch (nt_kind(nt, p)) {
+  case NK_StatementsNode: {
+    int bn = 0;
+    const int *b = nt_arr(nt, p, "body", &bn);
+    return bn > 0 && b[bn - 1] == n;
+  }
+  case NK_IfNode: case NK_UnlessNode: return nt_ref(nt, p, "predicate") != n;
+  case NK_AndNode: return nt_ref(nt, p, "left") != n;
+  case NK_OrNode: case NK_ElseNode: case NK_ParenthesesNode: return 1;
+  default: return 0;
+  }
+}
+/* Do the locals the value of node n is written to keep it a typed row: written as it is (`x = row`), or as what a `||`,
+   a conditional or parentheses may answer (`x = row || []`)? nm is the local n reads, if any; `local` as
+   walk_row_param_kept takes it for a plain write, 1 for the others, whose slot is no typed row's. */
+static int walk_row_written_kept(Compiler *c, int n, const char *nm, TyKind row, int depth, int local) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (; n >= 0; local = 1) {
+    for (int w = comp_lwrite_of_value(c, n); w >= 0; w = comp_lwrite_next(c, w)) {
+      const char *wn = nt_str(nt, w, "name");
+      if (nt_kind(nt, w) != NK_LocalVariableWriteNode || !wn || (nm && sp_streq(wn, nm))) continue;
+      if (walk_row_kept_has(c->nscope[w], wn, row, local)) continue;
+      if (depth >= 4 || !walk_row_param_kept(c, c->nscope[w], wn, row, depth + 1, local)) return 0;
+      walk_row_kept_add(c->nscope[w], wn, row, local);
+    }
+    int p = par && n < nt->count ? par[n] : -1;
+    n = p >= 0 && walk_row_value_of(nt, n, p) ? p : -1;
+  }
+  return 1;
+}
 static int walk_row_param_kept(Compiler *c, int s, const char *nm, TyKind row, int depth, int local) {
   const NodeTable *nt = c->nt;
   TyKind et = row == TY_INT_ARRAY ? TY_INT : TY_FLOAT;
@@ -23825,11 +23876,7 @@ static int walk_row_param_kept(Compiler *c, int s, const char *nm, TyKind row, i
     /* the value of a local's write (`x = row`, or the program block's
        parameter an inlined each_with_index binds): that local's reads
        decide too */
-    for (int w = comp_lwrite_of_value(c, r); w >= 0; w = comp_lwrite_next(c, w)) {
-      const char *wn = nt_str(nt, w, "name");
-      if (nt_kind(nt, w) != NK_LocalVariableWriteNode || !wn || sp_streq(wn, nm)) continue;
-      if (depth >= 4 || !walk_row_param_kept(c, c->nscope[w], wn, row, depth + 1, 1)) return 0;
-    }
+    if (!walk_row_written_kept(c, r, nm, row, depth, 1)) return 0;
     int p = comp_recv_parent(c, r);
     if (p < 0 && !walk_row_yield_kept(c, s, r, row, depth)) return 0;
     const char *cn = p >= 0 && nt_kind(nt, p) == NK_CallNode ? nt_str(nt, p, "name") : NULL;
@@ -23900,6 +23947,7 @@ static int oa_walk_arm(Compiler *c, OaCtx *ctx, int id, int recv, int S) {
     int bs = pn ? c->nscope[blk] : -1;
     if (!pn || bs < 0 || block_param_is_multi(c, blk, pi)) sl[S].row_mut = 3;
     else {
+      walk_row_kept.n = 0;
       if (!walk_row_param_kept(c, bs, pn, TY_INT_ARRAY, 0, 0)) sl[S].row_mut |= 1;
       if (!walk_row_param_kept(c, bs, pn, TY_FLOAT_ARRAY, 0, 0)) sl[S].row_mut |= 2;
     }
@@ -23964,6 +24012,11 @@ static void oa_row_use(Compiler *c, OaCtx *ctx, int S, int rd) {
   const NodeTable *nt = c->nt;
   OAS *sl = ctx->sl;
   int p = ctx->par[rd];
+  /* a local that takes the row, as a walk's block parameter does: a store of another kind through a second name of it
+     (`r = t[0]; q = r; q << "s"`) went to a widened copy and was lost */
+  walk_row_kept.n = 0;
+  if (!walk_row_written_kept(c, rd, NULL, TY_INT_ARRAY, 0, 0)) sl[S].row_mut |= 1;
+  if (!walk_row_written_kept(c, rd, NULL, TY_FLOAT_ARRAY, 0, 0)) sl[S].row_mut |= 2;
   if (p < 0 || nt_kind(nt, p) != NK_CallNode || nt_ref(nt, p, "receiver") != rd) {
     if (!oa_is_walk_disc(c, ctx, rd)) sl[S].row_escape = 1;
     return;

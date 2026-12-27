@@ -1,4 +1,8 @@
 # A module prepended to Kernel that defines a function of Kernel's: a bare call runs it, and its super runs Kernel's own.
+# (a module's own singleton method of the name is on no chain of the calls)
+module Helper
+  def self.puts(*) = nil
+end
 module N
   def puts(*a)
     super("n:", *a)

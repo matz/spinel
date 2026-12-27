@@ -54533,7 +54533,8 @@ static int kmx_alone(const NodeTable *nt, const char *an, const char *dn) {
     const int *bs = b >= 0 && nt_kind(nt, b) == NK_StatementsNode && !sp_streq(nt_str(nt, cp, "name"), an) ? nt_arr(nt, b, "body", &bn) : NULL;
     for (int j = 0; j < bn; j++) {
       int d = nt_kind(nt, bs[j]) == NK_DefNode ? bs[j] : kr_worded_def(nt, bs[j]);
-      if (d >= 0 && sp_streq(nt_str(nt, d, "name"), dn)) return 0;
+      /* (another module's own `def self.puts` is on no chain of the call's; Kernel's is what the rewritten super calls) */
+      if (d >= 0 && sp_streq(nt_str(nt, d, "name"), dn) && (nt_ref(nt, d, "receiver") < 0 || sp_streq(nt_str(nt, cp, "name"), "Kernel"))) return 0;
     }
   }
   return reads == hdr + 1;

@@ -4999,6 +4999,15 @@ void emit_const_slot_read(Compiler *c, int id, const LocalVar *lv, const char *k
   const NodeTable *nt = c->nt;
   int mod = (int)nt_int(nt, id, "cmx_mod", 0) - 1;
   int cls = (int)nt_int(nt, id, "cmx_cls", 0) - 1;
+  /* (the builtin of the name where the write has not run, cmx_bi with no module: the slot boxed or a Class) */
+  if (!slot && mod < 0 && lv && const_has_flag(lv) && nt_int(nt, id, "cmx_bi", 0) && (lv->type == TY_POLY || lv->type == TY_CLASS)) {
+    buf_printf(b, "(cst_%s__set ? (", lv->name);
+    emit_const_slot_value(c, id, lv, key, slot, own, b);
+    buf_puts(b, lv->type == TY_POLY ? ") : sp_box_class(" : ") : (");
+    emit_builtin_class_value(c, nt_str(nt, id, "name"), b);
+    buf_puts(b, "))");
+    return;
+  }
   if (!slot && mod >= 0 && cls >= 0 && mod < c->nclasses && cls < c->nclasses) {
     const LocalVar *alt = const_mixin_fallback_slot(c, id);
     /* (the builtin class of the name where the class does not hold the module, cmx_bi: the slot boxed or a Class) */

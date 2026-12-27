@@ -1,0 +1,7 @@
+["alph", "a", "beta", "", "gamm", "a", "delt", "a"]
+["one", "two", "n=3"]
+[97, 98]
+["x", "y"]
+[65, 66]
+["p", "q"]
+limit0: ArgumentError

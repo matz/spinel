@@ -29353,8 +29353,8 @@ static int lr_feat_writes_after_supers(const NodeTable *nt, int hb, const char *
 }
 /* Is a statement of the hook's body a write of its parameter, alone or under a modifier's condition (`base = x`,
    `base = x if c`), with a statement holding a super after it: 1; one that holds a write of it elsewhere and no
-   super (`c && (base = x)`): 2; a write in a begin, an if/else, a case, a loop or a multiple assignment, or in the
-   statement of a super ahead of it, is read as the first */
+   super (`c && (base = x)`): 2; a write in a begin, an if/else, a case or case/in, a loop or a multiple assignment,
+   a compound write (`base ||= x`), or a write in the statement of a super ahead of it, is read as the first */
 static int lr_feat_stmt_write_then_super(NodeTable *nt, int hb, const char *param) {
   int n = 0;
   const int *st = nt_kind(nt, hb) == NK_StatementsNode ? nt_arr(nt, hb, "body", &n) : &hb;
@@ -29370,8 +29370,7 @@ static int lr_feat_stmt_write_then_super(NodeTable *nt, int hb, const char *para
       if (wrote == 2) two = 1;
       /* (a write after the statement's super runs ahead of a later super, `begin; super; base = x; end; super`,
          also after an expression write: `c && (base = x); begin; super; base += x; end; super`) */
-      if (sw) { wrote = 1; continue; }
-      if (two) return 2;
+      if (sw) wrote = 1;
       continue;
     }
     int w = s;
@@ -29385,9 +29384,11 @@ static int lr_feat_stmt_write_then_super(NodeTable *nt, int hb, const char *para
         !lr_feat_self_write(nt, w, param)) wrote = 1;
     else if (wrote != 1 && (lr_feat_param_span(nt, s, param, &first_w, &last_s), first_w != LLONG_MAX && last_s < 0))
       /* (a statement that runs the write as one of its own statements, `begin; base = x; end`, an if/else, a case,
-         a loop, a multiple assignment, is read as a plain write) */
-      wrote = k == NK_BeginNode || k == NK_IfNode || k == NK_UnlessNode || k == NK_CaseNode || k == NK_WhileNode ||
-              k == NK_UntilNode || k == NK_MultiWriteNode ? 1 : 2;
+         a loop, a multiple assignment, or a compound write of the parameter, is read as a plain write) */
+      wrote = k == NK_BeginNode || k == NK_IfNode || k == NK_UnlessNode || k == NK_CaseNode || k == NK_CaseMatchNode ||
+              k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode || k == NK_MultiWriteNode ||
+              k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode ||
+              k == NK_LocalVariableOperatorWriteNode ? 1 : 2;
   }
   return two ? 2 : 0;
 }

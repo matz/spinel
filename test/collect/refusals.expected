@@ -4340,6 +4340,14 @@ spinel: test/reject/mixin_feature_hook_assigns_param_after_super_then_super.rb:1
 spinel: test/reject/mixin_feature_hook_assigns_param_before_super.rb:14: a mixin hook that assigns to its parameter ahead of its super
 == test/reject/mixin_feature_hook_assigns_param_before_super.rb [promote] rc=1
 spinel: test/reject/mixin_feature_hook_assigns_param_before_super.rb:14: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_compound_between_supers.rb [default] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_compound_between_supers.rb:14: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_compound_between_supers.rb [promote] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_compound_between_supers.rb:14: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_expr_write_then_compound.rb [default] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_expr_write_then_compound.rb:15: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_expr_write_then_compound.rb [promote] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_expr_write_then_compound.rb:15: a mixin hook that assigns to its parameter ahead of its super
 == test/reject/mixin_feature_hook_assigns_param_expr_write_then_trailing_write.rb [default] rc=1
 spinel: test/reject/mixin_feature_hook_assigns_param_expr_write_then_trailing_write.rb:18: a mixin hook that assigns to its parameter ahead of its super
 == test/reject/mixin_feature_hook_assigns_param_expr_write_then_trailing_write.rb [promote] rc=1
@@ -4352,6 +4360,10 @@ spinel: test/reject/mixin_feature_hook_assigns_param_in_begin.rb:14: a mixin hoo
 spinel: test/reject/mixin_feature_hook_assigns_param_in_case_else_super.rb:15: a mixin hook that assigns to its parameter ahead of its super
 == test/reject/mixin_feature_hook_assigns_param_in_case_else_super.rb [promote] rc=1
 spinel: test/reject/mixin_feature_hook_assigns_param_in_case_else_super.rb:15: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_case_in.rb [default] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_case_in.rb:15: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_case_in.rb [promote] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_case_in.rb:15: a mixin hook that assigns to its parameter ahead of its super
 == test/reject/mixin_feature_hook_assigns_param_in_if_else.rb [default] rc=1
 spinel: test/reject/mixin_feature_hook_assigns_param_in_if_else.rb:14: a mixin hook that assigns to its parameter ahead of its super
 == test/reject/mixin_feature_hook_assigns_param_in_if_else.rb [promote] rc=1

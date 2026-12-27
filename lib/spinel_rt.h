@@ -5108,8 +5108,8 @@ sp_RbVal sp_poly_hash_probe(sp_RbVal h, sp_RbVal k, sp_bool *found);
 static SP_INLINE sp_RbVal sp_poly_hash_get_pair_val(sp_RbVal h, sp_RbVal key, sp_bool *found) {
   return sp_poly_hash_probe(h, key, found);
 }
-SP_NORETURN SP_COLD static void sp_raise_poly_nomethod(const char *m, sp_RbVal v);  /* fwd */
-SP_NORETURN SP_COLD static void sp_raise_poly_nomethod0(const char *m, sp_RbVal v);  /* fwd */
+SP_NORETURN SP_COLD void sp_raise_poly_nomethod(const char *m, sp_RbVal v);  /* fwd */
+SP_NORETURN SP_COLD void sp_raise_poly_nomethod0(const char *m, sp_RbVal v);  /* fwd */
 /* A collection method reached through a boxed receiver that is nil, a number
    or a boolean: none of those classes define it, and the helpers that answered
    as though nil were an empty collection (`nil[0]` nil, `nil.empty?` true,
@@ -5599,9 +5599,7 @@ static SP_INLINE void sp_poly_hash_check_mutable(sp_RbVal v) {
 /* Numeric queries / rounding on a poly value: dispatch on the runtime tag the
    way CRuby dispatches on the class. A tag whose class does not define the
    method raises CRuby's NoMethodError (e.g. `1.nan?`, `"x".abs`). */
-SP_NORETURN SP_COLD static void sp_raise_poly_nomethod(const char *m, sp_RbVal v) {
-  sp_raise_cls("NoMethodError", sp_nomethod_msg(m, v));
-}
+SP_NORETURN SP_COLD void sp_raise_poly_nomethod(const char *m, sp_RbVal v);   /* lib/sp_poly_cold.c */
 /* The receiver of a boxed `=~` or `!~`: a number, a boolean or another builtin object has no =~ (Object#=~ is
    gone, and Object#!~ calls =~), so only a String, a Symbol, a Regexp, nil and a program's object pass */
 static SP_UNUSED void sp_poly_match_recv_chk(sp_RbVal a) {
@@ -5622,9 +5620,7 @@ static SP_UNUSED void sp_poly_match_operand_chk(sp_RbVal a, sp_RbVal b, int own)
    NoMethodError's receiver is the value and its args an empty list, as the
    typed nil receiver's (sp_nil_recv) */
 SP_COLD const char *sp_nomethod_msg_args(const char *m, sp_RbVal v, sp_int n, sp_RbVal *args);
-SP_NORETURN SP_COLD static void sp_raise_poly_nomethod0(const char *m, sp_RbVal v) {
-  sp_raise_cls("NoMethodError", sp_nomethod_msg_args(m, v, 0, NULL));
-}
+SP_NORETURN SP_COLD void sp_raise_poly_nomethod0(const char *m, sp_RbVal v);   /* lib/sp_poly_cold.c */
 /* An Enumerable method (sum, inject) given arguments on a boxed Object.new
    or BasicObject.new with no elements of its own: Object has no such
    method, CRuby's NoMethodError with the call's arguments, raised before an
@@ -5649,10 +5645,7 @@ static SP_INLINE int sp_poly_plain_obj_miss(sp_RbVal v, const char *m) {
          sp_poly_plain_obj_misses(v, m);
 }
 /* ...and its raise, naming the n arguments: it does not return */
-SP_NORETURN SP_COLD SP_NOINLINE static SP_UNUSED void sp_poly_plain_obj_raise(const char *m, sp_RbVal v, sp_int n, sp_RbVal *args) {
-  sp_raise_nomethod(sp_nomethod_msg_args(m, v, n, args));
-  abort();
-}
+SP_NORETURN SP_COLD void sp_poly_plain_obj_raise(const char *m, sp_RbVal v, sp_int n, sp_RbVal *args);   /* lib/sp_poly_cold.c */
 /* CRuby-shaped NoMethodError text for an unresolved call on a runtime value
    (sp_nomethod_msg, declared above): nil/true/false read as themselves, a class
    or module as "class <Name>" or "module <Name>", anything else as "an instance
@@ -5684,15 +5677,9 @@ SP_COLD sp_RbVal sp_raise_method_name_error(const char *msg);
    leaving and keeps nothing alive across it. */
 SP_COLD const char *sp_nomethod_msg_args(const char *m, sp_RbVal v, sp_int n, sp_RbVal *args);
 SP_COLD const char *sp_reduce_missing_op_msg(sp_sym id, sp_RbVal recv, sp_RbVal arg);
-SP_NORETURN SP_COLD SP_NOINLINE static void sp_nil_recv_raise(const char *m) {
-  sp_raise_nomethod(sp_nomethod_msg_args(m, sp_box_nil(), 0, NULL));
-  abort();
-}
+SP_NORETURN SP_COLD void sp_nil_recv_raise(const char *m);   /* lib/sp_poly_cold.c */
 /* ...naming the call's n arguments (NoMethodError#args) */
-SP_NORETURN SP_COLD SP_NOINLINE static SP_UNUSED void sp_nil_recv_raise_args(const char *m, sp_int n, sp_RbVal *args) {
-  sp_raise_nomethod(sp_nomethod_msg_args(m, sp_box_nil(), n, args));
-  abort();
-}
+SP_NORETURN SP_COLD void sp_nil_recv_raise_args(const char *m, sp_int n, sp_RbVal *args);   /* lib/sp_poly_cold.c */
 /* #succ / #next on a boxed receiver. Every kind that answers them has its own
    answer: an Integer counts up, a String or Symbol takes the succ sequence,
    and an Enumerator pulls its next value (#next only). Routing all of them
@@ -12975,7 +12962,8 @@ static SP_NORETURN SP_COLD SP_UNUSED void sp_raise_bare(void) {
 }
 
 /* A dispatcher's raise of NoMethodError for a call that finds no method,
-   out of line so the call that does not raise carries nothing for it: the
+   out of line (in lib/sp_poly_cold.c) so the call that does not raise
+   carries nothing for it: the
    error names the method and holds the receiver and the call's arguments,
    the n that follow (passed as values, so the caller keeps no array for
    them), or a rest dispatcher's rest array and keywords (a non-empty hash is
@@ -12995,23 +12983,11 @@ SP_NORETURN SP_COLD void sp_raise_super_nomethod_args(sp_Class cls, const char *
    sp_raise_cls_cz). */
 #define SP_CAUSE_STAGE(cz) (sp_explicit_cause = (cz), sp_explicit_cause_set = 1)
 SP_NORETURN SP_COLD void sp_raise_nomethod_va(int czset, void *cz, const char *msg, sp_RbVal name, sp_RbVal recv, sp_int n, va_list ap);
-SP_NORETURN SP_COLD SP_NOINLINE static void sp_raise_nomethod_call(const char *msg, sp_RbVal name, sp_RbVal recv, sp_int n, ...) {
-  va_list ap;
-  va_start(ap, n);
-  sp_raise_nomethod_va(0, NULL, msg, name, recv, n, ap);
-}
-SP_NORETURN SP_COLD SP_NOINLINE static void sp_raise_nomethod_call_cz(void *cz, const char *msg, sp_RbVal name, sp_RbVal recv, sp_int n, ...) {
-  va_list ap;
-  va_start(ap, n);
-  sp_raise_nomethod_va(1, cz, msg, name, recv, n, ap);
-}
+SP_NORETURN SP_COLD void sp_raise_nomethod_call(const char *msg, sp_RbVal name, sp_RbVal recv, sp_int n, ...);
+SP_NORETURN SP_COLD void sp_raise_nomethod_call_cz(void *cz, const char *msg, sp_RbVal name, sp_RbVal recv, sp_int n, ...);
 SP_NORETURN SP_COLD void sp_raise_nomethod_rest_c(int czset, void *cz, const char *msg, sp_RbVal name, sp_RbVal recv, sp_RbVal rest, sp_RbVal kw);
-SP_NORETURN SP_COLD SP_NOINLINE static void sp_raise_nomethod_call_rest(const char *msg, sp_RbVal name, sp_RbVal recv, sp_RbVal rest, sp_RbVal kw) {
-  sp_raise_nomethod_rest_c(0, NULL, msg, name, recv, rest, kw);
-}
-SP_NORETURN SP_COLD SP_NOINLINE static void sp_raise_nomethod_call_rest_cz(void *cz, const char *msg, sp_RbVal name, sp_RbVal recv, sp_RbVal rest, sp_RbVal kw) {
-  sp_raise_nomethod_rest_c(1, cz, msg, name, recv, rest, kw);
-}
+SP_NORETURN SP_COLD void sp_raise_nomethod_call_rest(const char *msg, sp_RbVal name, sp_RbVal recv, sp_RbVal rest, sp_RbVal kw);
+SP_NORETURN SP_COLD void sp_raise_nomethod_call_rest_cz(void *cz, const char *msg, sp_RbVal name, sp_RbVal recv, sp_RbVal rest, sp_RbVal kw);
 /* e.message as the String handle it holds (sp_Exception.msg_h), from the
    shared dispatch's stored message, which tells a message given from one
    never given (sp_exc_msg_absent). A message given is kept as the

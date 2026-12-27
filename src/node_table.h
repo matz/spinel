@@ -72,7 +72,10 @@ typedef struct {
   const char *key;
   const char *old_val;
   const char *new_val;
+  size_t old_val_len;
   SpSymId old_sym;
+  int old_const_id;
+  unsigned old_const_id_gen;
   unsigned char old_pooled;
 } NtStrSwap;
 #define NT_STR_SWAPS_MAX 16
@@ -176,6 +179,10 @@ typedef struct {
   /* Bumped only when an existing node changes NodeKind, nodes are swapped,
      or the table is truncated (not on pure appends or string edits). */
   unsigned kind_retype_ver;
+  /* Bumped only when nki_drop runs (node swap or truncation), and per-kind
+     when a node is retyped into kind k (kind_join_ver[k], allocated lazily). */
+  unsigned kind_drop_ver;
+  unsigned *kind_join_ver;
   /* Bumped only when a local-variable write/target node is created, cloned,
      retyped to/from, renamed, swapped, or truncated. */
   unsigned lvw_ver;
@@ -347,6 +354,7 @@ typedef struct {
      node reset or name edit */
   int *const_id;
   int const_id_cap;
+  unsigned const_id_gen;
   /* Target node ids kept from dropped self-alias constant path writes
      (desugar_constant_path_self_alias), so readers don't scan all NK_NilNode. */
   int *dropped_targets, ndropped_targets, cdropped_targets;
@@ -665,6 +673,9 @@ const int *nt_nodes_of_kind(const NodeTable *nt, NodeKind k, int *count);
 /* Generation counter for kind `k`'s id list: bumped whenever a node of kind
    `k` is added, removed, retyped, swapped, or renumbered. */
 unsigned nt_kind_gen(const NodeTable *nt, NodeKind k);
+static inline unsigned nt_kind_join_ver(const NodeTable *nt, NodeKind k) {
+  return (nt->kind_join_ver && k >= 0 && k < NK__COUNT) ? nt->kind_join_ver[k] : 0;
+}
 
 /* Iterate the ids of kind KIND (ascending), binding each to a fresh `int IDV`:
      NT_FOREACH_KIND(nt, NK_CallNode, id) { ... use id ... }

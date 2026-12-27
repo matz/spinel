@@ -12605,6 +12605,12 @@ static int bam_resolve_imcap(Compiler *c, int id, int recv, BamPlan *p) {
     p->rt = ty_object(k);
     return 1;
   }
+  /* (a method the class has from the Enumerable or Comparable it includes) */
+  if (k >= 0 && k < c->nclasses && !c->classes[k].is_builtin_const && !comp_class_is_module(c, &c->classes[k]) &&
+      call_target(c, id, k, sym, CT_CAPTURE, NULL) < 0 && bam_object_mixin(c, id, k, sym)) {
+    p->rt = ty_object(k);
+    return 1;
+  }
   if (k < 0 || k >= c->nclasses || !c->classes[k].is_builtin_const) return 0;
   if (call_target(c, id, k, sym, CT_CAPTURE, NULL) >= 0) return 0;
   int bid = builtin_class_id(c->classes[k].name);

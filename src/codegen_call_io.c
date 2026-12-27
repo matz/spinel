@@ -1671,6 +1671,7 @@ static void emit_poly_io_print(Compiler *c, int id, const NodeTable *nt, const P
       buf_puts(b, "); ");
     }
   }
+  if (!is_puts2 && g_cgp.uses_ors) buf_printf(b, "sp_poly_print_ors_to(_t%d); ", trv);
   emit_poly_io_nil_tail(c, id, b);
 }
 

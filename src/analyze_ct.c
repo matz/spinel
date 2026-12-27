@@ -1596,7 +1596,7 @@ static int ct_macro_core_changed(Compiler *c, HostStep *h, const CtRan *ran, int
 }
 
 /* the frame the macro runs in: self is class cls at point p */
-typedef struct { Compiler *c; int cls; LoadPoint p; HostStep *h; int cdepth, more; } CtMacroHost;
+typedef struct { Compiler *c; int cls; LoadPoint p; HostStep *h; int cdepth, more, past; } CtMacroHost;   /* past: a call the record does not follow ran in the class ahead (elab_opaque_before_bar_state) */
 static struct CtMacroFacts *ct_macro_facts(Compiler *c, HostStep *h);
 static CtConstIdx *ct_const_idx(const NodeTable *nt, int count);
 static int ct_runs_after(const NodeTable *nt, const int *parent, const CtLoopAt *at, int id);
@@ -2320,6 +2320,7 @@ static int ct_macro_def(void *host, const char *meth) {
   const char *name = meth;
   LoadPoint p = m->p;
   if (m->more && elab_name_body_any(m->c, meth, m->cls)) return -1;
+  if (m->past && !elab_name_stays(m->c, meth)) return -1;
   if (o == ELAB_YES && ct_object_answers(m->c, m->cls, name, p, d)) return -1;
   for (int i = 0; m->more && o == ELAB_YES && d->kind == LR_ALIAS && !d->may && d->target && i < 4; i++) {
     int own = d->owner, sg = own < 0 ? -1 : ct_alias_side(m->c, own, name, p, d);
@@ -5205,12 +5206,12 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
   LoadPoint p = elab_point_of(c, call);
   if (cls >= 0 && ct_ffi_decl_note(c, h, call, cls, p)) return -1;
   if (cls < 0 || (!elab_class_provisional(c, cls) && (is_builtin_class_name(c->classes[cls].name) || is_builtin_module_name(c->classes[cls].name))) ||
-      elab_opaque_before_bar_state(c, cls, p, &opaque_writes) != ELAB_NO || elab_body_visibility_at(c, call) != BVIS_PUBLIC ||
+      elab_opaque_before_bar_state(c, cls, p, name, &opaque_writes) != ELAB_NO || elab_body_visibility_at(c, call) != BVIS_PUBLIC ||
       elab_method_at(c, cls, "method_added", 1, p, NULL) != ELAB_NO)
     return -1;
   /* run it: self the class, the parameters the call's values; the macros
      it calls in turn run in frames of their own */
-  CtMacroHost mh = { c, cls, p, h, 0, more };
+  CtMacroHost mh = { c, cls, p, h, 0, more, opaque_writes > 1 };
   CtEnv e; memset(&e, 0, sizeof e);
   e.more = more;
   e.self_name = class_ruby_name(c, cls); e.self_core = ct_macro_core; e.self_macro = ct_macro_def; e.self_responds = ct_macro_responds; e.self_const = ct_macro_const;

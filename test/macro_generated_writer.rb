@@ -1,6 +1,6 @@
 # A class method a macro defines from a lambda, writing the state, called
-# outside the class body: a later macro reading the state is left as written
-# (a run-time public_send, refused), not expanded with the state unchanged.
+# outside the class body: a later macro that reads the state sees what it
+# wrote.
 module Setters
   def setter(n) = define_singleton_method(n, -> { @kind = :box })
 end

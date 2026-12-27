@@ -2929,17 +2929,19 @@ static int super_ref_write(Compiler *c, int ref, int *n) {
         }
       if (cnt > 0 || s < 0) { *n = cnt; one = cnt == 1 ? w1 : -1; break; }
     }
-  if (any) { *n = 2; return -1; }
+  /* (only for a name the program writes as a constant: a plain class name keeps its name) */
+  if (any && *n > 0) { *n = 2; return -1; }
   return one;
 }
 /* ...and the reference a chain of such constants ends at (`W = T`, `T = S`: the read of S); *alias says whether the
    chain ends at a constant given another value, or written more than once */
-static int super_ref_target(Compiler *c, int ref, int *alias) {
+static int super_ref_target(Compiler *c, int ref, int *alias, int *followed) {
   const NodeTable *nt = c->nt;
-  *alias = 0;
+  *alias = 0; *followed = 0;
   for (int d = 0; d < 16; d++) {
     int n = 0, w = super_ref_write(c, ref, &n);
     if (n == 0) return ref;
+    *followed = 1;
     int v = w >= 0 && nt_kind(nt, w) == NK_ConstantWriteNode ? nt_ref(nt, w, "value") : -1;
     /* (a constant whose one write makes a class, `St = Struct.new(:a)`, names that class) */
     if (v >= 0 && (class_def_is_record_call(nt, v) || class_def_builder(nt, w) >= 0)) return ref;
@@ -2954,11 +2956,13 @@ static int super_ref_target(Compiler *c, int ref, int *alias) {
    class names are compared. 1 the same, 0 different, -1 where a constant whose class only the run picks may hold
    either. */
 static int super_refs_same(Compiler *c, int h, int a, int b) {
-  int aa = 0, ab = 0;
-  int ta = super_ref_target(c, a, &aa), tb = super_ref_target(c, b, &ab);
+  int aa = 0, ab = 0, fa = 0, fb = 0;
+  int ta = super_ref_target(c, a, &aa, &fa), tb = super_ref_target(c, b, &ab, &fb);
   if (aa || ab) return -1;
   const char *sn = key_name(c, ta), *fn = key_name(c, tb);
   if (!sn || !fn) return -1;
+  /* (two names that are no constants the program writes: by their names) */
+  if (!fa && !fb) return sp_streq(sn, fn);
   int named = sp_streq(sn, fn), same = elab_super_refs_same(c, h, a, b);
   /* (the two lookups must agree that the classes are the same: the record's, and the chain of writes by name) */
   if (named) return same == 0 ? -1 : 1;
@@ -2973,7 +2977,16 @@ static int header_superclass_mismatch(Compiler *c, int id) {
   /* (CRuby compares the classes: `T = S` then `class C < T` over `class C < S` is the same superclass) */
   /* (-1, a constant whose class only the run picks, `X = c ? S : U`: the declaration check refuses the program,
      check_class_redeclarations) */
-  return super_refs_same(c, id, sc, fs) == 0;
+  int same = super_refs_same(c, id, sc, fs);
+  /* (a path header, `class M::E < X`, which check_class_redeclarations does not judge: refused here) */
+  int cp = nt_ref(nt, id, "constant_path");
+  if (same < 0 && cp >= 0 && nt_kind(nt, cp) == NK_ConstantPathNode) {
+    char msg[512];
+    snprintf(msg, sizeof msg, "superclass mismatch for class %s: the superclass is a constant whose class only the "
+             "run picks (written more than once, or given a value that is not a class)", nt_str(nt, cp, "name"));
+    unsupported_feature(c, id, msg);
+  }
+  return same == 0;
 }
 
 /* Is the constant leaf named by nothing but its write w and the header h, and are constants not read by a name the

@@ -3125,6 +3125,14 @@ void poly_specials_n(Compiler *c, int id, const char *name, int argc, const int 
           if (nmi >= 0 && native_takes(&c->native_methods[nmi], n)) { ncand++; break; }
         }
       }
+      /* a lone splat goes whole to a binding that is all :rest, as the plan's
+         arm and its emission take it (`io.print(*parts)` on a boxed StringIO) */
+      else if (kw_pos && kwh < 0 && argc == 1 && nt_kind(nt, argv[0]) == NK_SplatNode && c->classes[k].instantiated) {
+        for (int i = 0; i < c->n_native_methods; i++) {
+          const NativeMethod *m = &c->native_methods[i];
+          if (m->class_id == nk && m->kind == 0 && m->rest && m->nargs == 0 && sp_streq(m->name, name)) { ncand++; break; }
+        }
+      }
       continue;
     }
     int mi = cplan_method_target(c, id, k, name, 0, NULL);

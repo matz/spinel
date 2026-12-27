@@ -2185,6 +2185,7 @@ typedef struct {
   /* cplan_hold_self_only_facts: 0 off, 1 on and not gathered yet, 2 held */
   int self_only_hold;
   struct AnRatRewriteCache *an_rat_rw;
+  struct AnInferCaches *an_infer;
   /* per node, 1 once warn_unrouted_call has warned of it */
   unsigned char *unrouted_warned;
   int unrouted_warned_n;
@@ -4229,7 +4230,7 @@ void class_pin_ivar_nilable(ClassInfo *ci, const char *name);
 
 void analyze_caches_free(Compiler *c);              /* analyze.c */
 void an_rat_rw_free(Compiler *c);                   /* analyze_infer.c */
-void analyze_infer_caches_free(const Compiler *c);    /* analyze_infer.c */
+void analyze_infer_caches_free(Compiler *c);        /* analyze_infer.c */
 void analyze_scope_caches_free(const Compiler *c);    /* analyze_scope.c */
 void analyze_desugar_caches_free(const Compiler *c);  /* analyze_desugar.c */
 void analyze_pass_caches_free(const Compiler *c);     /* analyze_pass.c */

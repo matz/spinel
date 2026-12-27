@@ -5010,6 +5010,31 @@ static int sce_program_reflects_scoped(const Compiler *c, const NodeTable *nt, S
   /* the aliases, undefs and calls naming one, which place nothing */
   return sce_program_defines_nodefs(nt, sce_name_reflective);
 }
+/* May a const_set or remove_const write constant sn: one naming sn, one whose name is not in the text (also the
+   name of const_set as a value, an_const_set_any), or a send-family call whose name is not a literal? The names
+   written and the unnamed case are gathered once per node table while its count and version hold. */
+static int sce_reflect_may_write(const NodeTable *nt, const char *sn) {
+  static const NodeTable *memo_nt;
+  static NtStamp memo_st;
+  static int memo_count = -1, memo_any;
+  static SpStrSet memo_names;
+  if (memo_nt != nt || memo_count != nt->count || !nt_stamp_holds(nt, memo_st, 0)) {
+    sp_strset_clear_owned(&memo_names);
+    const int *par = nt_parents((NodeTable *)nt);
+    int any = an_const_set_any(nt, par, nt->count);
+    NT_FOREACH_KIND(nt, NK_CallNode, w) {
+      if (any) break;
+      const char *cn = nt_str(nt, w, "name"), *set = NULL;
+      if (!cn) continue;
+      if (an_const_set_call(nt, w, &set)) { if (!set) any = 1; else sp_strset_add_copy(&memo_names, set, 16); continue; }
+      if (!is_send_family(cn)) continue;
+      int ac = 0; const int *av = nt_call_args(nt, w, &ac);
+      if (ac == 0 || !an_literal_name(nt, av[0])) any = 1;
+    }
+    memo_nt = nt; memo_st = nt_stamp(nt); memo_count = nt->count; memo_any = any;
+  }
+  return memo_any || sp_strset_has(&memo_names, sn);
+}
 /* The one write that gives superclass constant `sn` a value, where the program writes sn once and has no class or
    module body of that name (a body's name is the class the body makes, `Mid`, whatever a module's `Mid = Plain`
    holds); -1 for none */
@@ -5020,6 +5045,9 @@ static int sce_single_write(const SceIx *x, const NodeTable *nt, const char *sn)
     w = x->cwrites.node[i];
   }
   if (w < 0 || nt_kind(nt, w) != NK_ConstantWriteNode || anh_find(&x->defs.h, sn) >= 0) return -1;
+  /* (a const_set or remove_const may write sn too: one of sn, one whose name is not in the text, or a send-family
+     call whose name is not a literal) */
+  if (sce_reflect_may_write(nt, sn)) return -1;
   return w;
 }
 /* The constant a superclass constant `sn` holds where its one write is a plain constant (`Alias = HookBase`):

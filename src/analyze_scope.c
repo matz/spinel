@@ -3040,9 +3040,36 @@ static int super_refs_one_read(Compiler *c, int a, int b) {
                                  NK_ConstantPathOperatorWriteNode, NK_ConstantPathTargetNode };
   if (!super_ref_text_same(nt, a, b)) return 0;
   const int *par = nt_parents(nt);
-  if (super_lex_scope(c, super_lex_owner(nt, par, a)) != super_lex_scope(c, super_lex_owner(nt, par, b))) return 0;
+  /* (the whole nesting, not only the nearest body: `module A; module M` and `module A::M` look up from different
+     bodies) */
+  for (int oa = super_lex_owner(nt, par, a), ob = super_lex_owner(nt, par, b);; oa = super_lex_owner(nt, par, oa),
+       ob = super_lex_owner(nt, par, ob)) {
+    if (super_lex_scope(c, oa) != super_lex_scope(c, ob)) return 0;
+    if (oa < 0 || ob < 0) break;
+  }
   const char *nm = nt_str(nt, a, "name");
   int lo = a < b ? a : b, hi = a < b ? b : a;
+  /* (a `class nm` or `module nm` between the two reads binds the name in its body, as a write does) */
+  static const NodeKind hk[] = { NK_ClassNode, NK_ModuleNode };
+  for (size_t k = 0; k < sizeof hk / sizeof hk[0]; k++)
+    NT_FOREACH_KIND(nt, hk[k], w) {
+      if (w <= lo || w >= hi) continue;
+      int cp = nt_ref(nt, w, "constant_path");
+      const char *wn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+      if (!wn || sp_streq(wn, nm)) return 0;
+    }
+  /* (a const_set or remove_const of nm between them, or one whose name is not in the text, or a send-family or
+     `method` call whose name is not a literal; the name of const_set as a value anywhere) */
+  if (an_const_set_any(nt, par, nt->count)) return 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, w) {
+    if (w <= lo || w >= hi) continue;
+    const char *cn = nt_str(nt, w, "name"), *set = NULL;
+    if (!cn) continue;
+    if (an_const_set_call(nt, w, &set)) { if (!set || sp_streq(set, nm)) return 0; continue; }
+    if (!is_send_family(cn) && !sp_streq(cn, "method")) continue;
+    int ac = 0; const int *av = nt_call_args(nt, w, &ac);
+    if (ac == 0 || !an_literal_name(nt, av[0])) return 0;
+  }
   for (size_t k = 0; k < sizeof wk / sizeof wk[0]; k++)
     NT_FOREACH_KIND(nt, wk[k], w) {
       if (w <= lo || w >= hi) continue;

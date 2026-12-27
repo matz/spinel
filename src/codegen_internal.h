@@ -552,6 +552,7 @@ typedef struct {
   int sn_proc_node;
   int sn_skip;
   int one_elem_raw;
+  int poly_new_skip;
 } CgCallArmState;
 
 typedef struct {

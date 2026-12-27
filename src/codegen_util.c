@@ -1831,6 +1831,7 @@ CgEmitState g_cg = {
     .sn_proc_node = -1,
     .sn_skip = -1,
     .one_elem_raw = -1,
+    .poly_new_skip = -1,
   },
 };
 

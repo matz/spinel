@@ -4522,7 +4522,7 @@ sp_bool sp_io_responds_core(sp_File *f, const char *m, int typed, int has_consol
   static const char *const iom[] = { "<<", "advise", "autoclose?", "binmode",
     "binmode?", "close", "close_on_exec?", "close_read", "close_write", "closed?",
     "each", "each_byte", "each_char", "each_line", "eof", "eof?", "external_encoding", "fcntl",
-    "fdatasync", "fileno", "flush", "fsync", "getbyte", "getc", "gets", "isatty",
+    "fdatasync", "fileno", "flush", "fsync", "getbyte", "getc", "gets", "ioctl", "isatty",
     "lineno", "path", "pos", "pos=", "pread", "print", "printf", "putc", "puts",
     "pwrite", "read", "read_nonblock", "readbyte", "readchar", "readline",
     "readlines", "readpartial", "rewind", "seek", "set_encoding", "stat", "sync",
@@ -20761,6 +20761,53 @@ sp_String *sp_io_read_nonblock_buffer(sp_File *f, sp_int n, sp_RbVal buffer,
     return NULL;
   }
   return out ? out : sp_String_new_shared(bytes);
+}
+
+/* set_bin leaves the String empty where its buffer cannot grow */
+static void sp_ioctl_set_buf(sp_String *s, const char *buf, size_t n) {
+  sp_String_set_bin(s, sp_str_from_bytes(buf, n));
+  if ((size_t)s->len != n) sp_raise_cls("NoMemoryError", "failed to allocate memory");
+}
+/* IO#ioctl(request, arg = 0). A String is the request's argument in place: it grows to the length of the request
+   and one byte more, as in CRuby, and a call that wrote over that last byte wrote past the String. The call works
+   on a copy, which another thread cannot resize meanwhile. */
+sp_int sp_File_ioctl(sp_File *f, sp_RbVal request, sp_RbVal arg) {
+  SP_GC_ROOT(f);
+  SP_GC_ROOT_RBVAL(arg);
+  if (f && f->mode && (strcmp(f->mode, "stat") == 0 || strcmp(f->mode, "lstat") == 0))
+    sp_raise_poly_nomethod("ioctl", sp_box_obj(f, SP_BUILTIN_IO));
+  sp_int req = sp_poly_arg_int_chk_w(request, 1), n = 0, r;
+  sp_String *s = NULL;
+  SP_GC_ROOT(s);
+  if (sp_rbval_is_string(arg)) s = (sp_String *)arg.v.p;
+  else if (sp_poly_is_user_obj(arg) && arg.v.p && sp_obj_to_str_fn) s = sp_obj_to_str_handle((int)arg.cls_id, arg.v.p);
+  if (!s) {
+    if (sp_poly_truthy(arg)) n = arg.tag == SP_TAG_BOOL ? 1 : sp_poly_arg_int_chk(arg);
+    r = sp_io_ioctl(f, req, n, NULL);
+  }
+  else {
+    if (sp_String_is_immutable(s)) sp_raise_frozen_str(s->data);
+    size_t len = (size_t)s->len, need = sp_io_ioctl_len(req) + 1, total = len < need ? need : len;
+    char *buf = sp_str_alloc(total);
+    SP_GC_ROOT_STR(buf);
+    memset(buf, 0, total + 1);
+    memcpy(buf, s->data, len);
+    buf[total - 1] = 17;
+    sp_ioctl_set_buf(s, buf, total);
+    r = sp_io_ioctl(f, req, 0, buf);
+    int e = errno, over = buf[total - 1] != 17;
+    if (r >= 0 && !over) buf[total - 1] = 0;
+    sp_ioctl_set_buf(s, buf, total);
+    if (r >= 0 && over) sp_raise_cls("ArgumentError", "return value overflowed string");
+    errno = e;
+  }
+  if (r < 0) sp_io_raise_path_errno(f, "finish_narg");
+  return r;
+}
+sp_int sp_File_ioctl_args(sp_File *f, sp_PolyArray *a) {
+  SP_GC_ROOT(a);
+  sp_arity_check(a->len, 1, 2, NULL);
+  return sp_File_ioctl(f, a->data[0], a->len > 1 ? a->data[1] : sp_box_nil());
 }
 
 /* recvfrom_nonblock with its positional arguments gathered in `a` (a splat's

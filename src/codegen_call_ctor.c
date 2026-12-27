@@ -1246,10 +1246,10 @@ void emit_stat_handle_only(int th, const char *name, Buf *b) {
 }
 
 /* The descriptor controls a boxed IO answers, at CRuby's arities: pos=, lineno= and
-   flock one argument, sysseek and fcntl one or two, advise one to three. */
+   flock one argument, sysseek, fcntl and ioctl one or two, advise one to three. */
 int boxed_desc_control_arity(const char *name, int argc) {
   if (sp_streq(name, "pos=") || sp_streq(name, "lineno=") || sp_streq(name, "flock")) return argc == 1;
-  if (sp_streq(name, "sysseek") || sp_streq(name, "fcntl")) return argc >= 1 && argc <= 2;
+  if (sp_streq(name, "sysseek") || sp_streq(name, "fcntl") || sp_streq(name, "ioctl")) return argc >= 1 && argc <= 2;
   if (sp_streq(name, "advise")) return argc >= 1 && argc <= 3;
   return 0;
 }

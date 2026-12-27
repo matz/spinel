@@ -236,7 +236,7 @@ static void pa_arm_text(Compiler *c, const PolyArm *a, char *out, size_t n) {
                                      "default merge", "default aref2", "default aref/fetch",
                                      "block map!", "subclass re-entry", "array re-entry",
                                      "array re-entry (receiver)", "face str-bang", "io-timeout", "queue max=",
-                                     "enum-inline" };
+                                     "enum-inline", "io-ioctl" };
   /* (one label per family, in the enum's order: a family added without one shifted every label after it) */
   _Static_assert(sizeof fam / sizeof fam[0] == PB_NFAMILIES, "pa_arm_text's fam[] and the PB_ families differ");
   char kb[48];
@@ -3967,7 +3967,7 @@ static int emit_poly_root_default_kw(Compiler *c, int id, int recv, const char *
 }
 
 enum {
-  PCN_NONE = 0, PCN_TIMEOUT_SET, PCN_MAX_SET, PCN_READ_NB, PCN_READPARTIAL,
+  PCN_NONE = 0, PCN_IOCTL, PCN_TIMEOUT_SET, PCN_MAX_SET, PCN_READ_NB, PCN_READPARTIAL,
   PCN_SETSOCKOPT, PCN_WRITE, PCN_SYSWRITE, PCN_PUTS_PRINT, PCN_PUTC, PCN_PRINTF, PCN_SEEK_READ,
   PCN_PUSH, PCN_SHL, PCN_INCLUDE_P, PCN_KEY_P, PCN_RINDEX, PCN_FIND_INDEX
 };
@@ -4128,6 +4128,18 @@ static void emit_poly_cases_io_read(Compiler *c, int cop, int flag, const char *
 static void emit_poly_cases_io_write(Compiler *c, int id, int cop, int flag, const char *name,
                                      int kwh, int splat_a, const PolyTemps *T, const PolyKw *kw, Buf *b) {
   switch (cop) {
+  case PCN_IOCTL:
+    if (kwh < 0) {
+      poly_obs_builtin(PB_IO_IOCTL);
+      int tf = ++g_tmp;
+      buf_printf(b, " case SP_BUILTIN_IO: { sp_File *_t%d = (sp_File *)_t%d.v.p; ", tf, T->tv);
+      int tl = poly_case_own_value_list(c, T, kw, b);
+      char call[80];
+      snprintf(call, sizeof call, "sp_File_ioctl_args(_t%d, _t%d)", tf, tl);
+      poly_emit_int_ret_assign(c, id, T->ret, T->tr, call, b);
+      buf_puts(b, "break; }");
+    }
+    break;
   case PCN_TIMEOUT_SET:
     if (T->argc == 1 && kwh < 0 && splat_a < 0) {
       poly_obs_builtin(PB_IO_TIMEOUT);
@@ -4699,7 +4711,7 @@ static void emit_poly_cases_pred(Compiler *c, int id, const PolyTemps *T, const 
 void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecialsN *ps, const PolyTemps *T,
                        const PolyKw *kw, int splat_a, int is_aref, int is_fetch, Buf *b) {
   static const PolyNameArm k_cases_n[] = {
-    {"timeout=", PCN_TIMEOUT_SET, NULL, 0}, {"max=", PCN_MAX_SET, NULL, 0}, {"read_nonblock", PCN_READ_NB, NULL, 0},
+    {"ioctl", PCN_IOCTL, NULL, 0}, {"timeout=", PCN_TIMEOUT_SET, NULL, 0}, {"max=", PCN_MAX_SET, NULL, 0}, {"read_nonblock", PCN_READ_NB, NULL, 0},
     {"readpartial", PCN_READPARTIAL, NULL, 0}, {"sysread", PCN_READPARTIAL, NULL, 1},
     {"setsockopt", PCN_SETSOCKOPT, NULL, 0}, {"write", PCN_WRITE, NULL, 0}, {"syswrite", PCN_SYSWRITE, NULL, 0},
     {"puts", PCN_PUTS_PRINT, NULL, 1}, {"print", PCN_PUTS_PRINT, NULL, 0}, {"putc", PCN_PUTC, NULL, 0},
@@ -4721,7 +4733,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
   case PCN_READ_NB: case PCN_READPARTIAL: case PCN_SEEK_READ:
     emit_poly_cases_io_read(c, cop, flag, name, ps->kwh, splat_a, T, b);
     break;
-  case PCN_TIMEOUT_SET: case PCN_MAX_SET: case PCN_SETSOCKOPT: case PCN_WRITE:
+  case PCN_IOCTL: case PCN_TIMEOUT_SET: case PCN_MAX_SET: case PCN_SETSOCKOPT: case PCN_WRITE:
   case PCN_SYSWRITE: case PCN_PUTS_PRINT: case PCN_PUTC: case PCN_PRINTF:
     emit_poly_cases_io_write(c, id, cop, flag, name, ps->kwh, splat_a, T, kw, b);
     break;

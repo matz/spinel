@@ -344,6 +344,14 @@ static int refl_name_cells(Compiler *c, const ReflNames *r, int i, CplanCells *c
   return cplan_list_cells(c, r->at - 1, ac, r->at_side, r->v[i], r->vis_mask ? r->vis_mask : 3, cs) &&
          cplan_cells_testable(c, cs);
 }
+/* Push the `n` names gathered in `names` (each with its NUL after it) onto list ta, in one call: a boxed receiver's
+   list is written out for each class it can be, and a push per name was most of such a line. */
+static void refl_flush_names(int ta, Buf *names, int *n, Buf *b) {
+  if (!*n) return;
+  buf_printf(b, "sp_PolyArray_push_names(_t%d, \"%s\", %d); ", ta, names->p, *n);
+  names->len = 0;
+  *n = 0;
+}
 /* Emit the listed names of `r` as a PolyArray of symbols. Interned at run
    time: a name the source never spells is not in the generated symbol
    table. A name of the program's is left out where the call plan proves
@@ -352,11 +360,14 @@ static int refl_name_cells(Compiler *c, const ReflNames *r, int i, CplanCells *c
 void refl_emit_sym_array(Compiler *c, int cid, ReflNames *r, Buf *b) {
   mtab_build_enter(c);
   int ta = ++g_tmp;
+  int run = 0;
+  Buf names; memset(&names, 0, sizeof names);
   buf_puts(b, "({ "); emit_root_new(b, "sp_PolyArray", ta, " ");
   for (int i = 0; i < r->n; i++) {
     CplanCells cs;
     int guarded, cells = refl_name_cells(c, r, i, &cs, &guarded);
     if (guarded) {
+      refl_flush_names(ta, &names, &run, b);
       buf_puts(b, "if (");
       emit_guarded_presence(c, &cs, b);
       buf_printf(b, " & %d) ", r->vis_mask);
@@ -375,6 +386,7 @@ void refl_emit_sym_array(Compiler *c, int cid, ReflNames *r, Buf *b) {
         if (!cs.els) continue;
       }
       else {
+        refl_flush_names(ta, &names, &run, b);
         buf_puts(b, "if (");
         int open = emit_cells_test(c, &cs, cs.els, b);
         buf_printf(b, "%d", cs.els);
@@ -391,10 +403,18 @@ void refl_emit_sym_array(Compiler *c, int cid, ReflNames *r, Buf *b) {
     if (!guarded && !cells && r->at && (r->at_side & CT_OWN) && !(r->at_side & CT_CMETHOD) && !(r->show[i] & (REFL_ROW | REFL_OWN)) &&
         elab_own_defs_all_after(c, r->at_cls, r->v[i], r->at - 1))
       continue;
+    if (!guarded) {
+      emit_c_escaped(&names, r->v[i]);
+      buf_puts(&names, "\\000");
+      run++;
+      continue;
+    }
     buf_printf(b, "sp_PolyArray_push(_t%d, sp_box_sym(sp_sym_intern(", ta);
     emit_str_literal(b, r->v[i]);
     buf_puts(b, "))); ");
   }
+  refl_flush_names(ta, &names, &run, b);
+  free(names.p);
   buf_printf(b, "_t%d; })", ta);
   mtab_build_leave(c);
 }

@@ -16353,6 +16353,15 @@ int poly_reentry_arm(Compiler *c, int id, TyKind kind, int tv, Buf *b) {
       view_bind(recv, "%s", rd.p);
       int fv = view_push_typed_face(c, recv, kind, 0);
       TyKind got = cg_arm_type(c, id);
+      /* (a name the program's classes answer too, an Enumerable's, is read as they all answer together, a box
+         (enum_own), where the arm's text is the kind's own method alone: a Range's blockless find is its
+         Enumerator, which went to the arms unboxed beside the boxed ones) */
+      if (got == TY_POLY && nt_int(c->nt, id, "enum_own", 0)) {
+        an_pure_read_begin();
+        TyKind own = an_builtin_answer(c, id);
+        an_pure_read_end();
+        if (!ty_is_unknown_or_void(own)) got = own;
+      }
       if (got == TY_POLY || ty_is_unknown_or_void(got)) emit_boxed(c, id, &out);
       else {
         int vg = view_push(c, id, got);

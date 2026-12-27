@@ -10904,8 +10904,8 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
          generated one of that name, so its own return type is the answer
          (#3794), and so does a member accessor: Struct.new(:members) reads
          the member, not the member names -- mirrors the same guard in the
-         emitter */
-      !call_answers(c, -1, ty_object_class(rt), name, 0, NULL)) {
+         emitter (a call marked the builtin's own passes it by) */
+      !call_answers(c, id, ty_object_class(rt), name, 0, NULL)) {
     ClassInfo *sc = &c->classes[ty_object_class(rt)];
     if (sp_streq(name, "with") && sc->is_data) { *out = rt; return 1; }  /* copy-update returns the same type */
     if (sp_streq(name, "to_a") || sp_streq(name, "values") ||

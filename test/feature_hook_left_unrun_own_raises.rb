@@ -139,8 +139,19 @@ module Quiet3
   end
   def q3 = :q3
 end
-class A9; include Quiet1; include Quiet2; include Quiet3; end
-p [A9.new.q1, A9.new.q2, A9.new.q3]
+module Quiet4
+  def self.append_features(base)
+    begin
+      super
+    rescue TypeError
+    end
+    yield base if block_given?
+    binding
+  end
+  def q4 = :q4
+end
+class A9; include Quiet1; include Quiet2; include Quiet3; include Quiet4; end
+p [A9.new.q1, A9.new.q2, A9.new.q3, A9.new.q4]
 
 # a hook of only its super is run as the mixin, quietly
 module OnlySuper

@@ -5,6 +5,6 @@ Inner.append_features cannot be expanded where Inner is mixed in, and is not run
 ExtRes.append_features cannot be expanded where ExtRes is mixed in, and is not run
 PrepRes.prepend_features cannot be expanded where PrepRes is mixed in, and is not run
 ExtSelf.append_features cannot be expanded where ExtSelf is mixed in, and is not run
-[:q1, :q2, :q3]
+[:q1, :q2, :q3, :q4]
 :only
 []

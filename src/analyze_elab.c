@@ -31286,6 +31286,19 @@ static int lr_feat_stmt_quiet(const NodeTable *nt, int s) {
   }
   if (k == NK_RescueModifierNode) return lr_feat_stmt_quiet(nt, nt_ref(nt, s, "expression"));
   if (k == NK_ParenthesesNode) return lr_feat_list_quiet(nt, nt_ref(nt, s, "body"));
+  /* (`block_given?` and `binding` with no receiver and no argument read the frame and change nothing; the mixin
+     passes no block, so `yield ... if block_given?` never yields) */
+  if (k == NK_CallNode && nt_ref(nt, s, "receiver") < 0 && nt_ref(nt, s, "block") < 0) {
+    const char *nm = nt_str(nt, s, "name");
+    int an = 0; nt_call_args(nt, s, &an);
+    if (an == 0 && (sp_streq(nm, "block_given?") || sp_streq(nm, "binding"))) return 1;
+  }
+  if ((k == NK_IfNode || k == NK_UnlessNode) && nt_ref(nt, s, k == NK_IfNode ? "subsequent" : "else_clause") < 0) {
+    int pr = nt_ref(nt, s, "predicate");
+    if (k == NK_IfNode && pr >= 0 && nt_kind(nt, pr) == NK_CallNode && nt_ref(nt, pr, "receiver") < 0 &&
+        sp_streq(nt_str(nt, pr, "name"), "block_given?")) return 1;
+    return 0;   /* (another condition may skip a super, which then mixes nothing in) */
+  }
   if (k == NK_BeginNode && nt_ref(nt, s, "else_clause") < 0 && nt_ref(nt, s, "ensure_clause") < 0)
     return lr_feat_list_quiet(nt, nt_ref(nt, s, "statements"));
   return 0;

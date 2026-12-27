@@ -46369,11 +46369,24 @@ static int mark_pattern_nil_binds(Compiler *c, NnMarkSig *g) {
   return changed;
 }
 
-static void mark_nullable_int_locals(Compiler *c) {
+static int nn_ret_wants_mark(const Scope *s) {
+  return !s->ret_nullable_int &&
+         (ty_is_int_or_float(s->ret) || (ty_is_untyped(s->ret) && s->yields));
+}
+
+static int nn_lv_wants_mark(const LocalVar *lv, int allow_poly) {
+  return lv && !lv->nullable_int &&
+         (ty_is_int_or_float(lv->type) || (allow_poly && lv->type == TY_POLY));
+}
+
+static int nn_mark_lv(Compiler *c, NnMarkSig *sig, const Scope *sc, LocalVar *lv) {
+  lv->nullable_int = 1;
+  nn_mark_now(c, sig, sc);
+  return 1;
+}
+
+static void mark_nullable_seeds(Compiler *c) {
   const NodeTable *nt = c->nt;
-  int *cm_cls = NULL, cm_cap = 0;
-  NnMarkSig nn_sig = { 0 };
-  nn_marks_take(c, &nn_sig);
   /* A scalar local a read can reach before any write starts as its nil and
      carries it (du_read_maybe_unset); the rounds below spread the mark */
   {
@@ -46389,7 +46402,7 @@ static void mark_nullable_int_locals(Compiler *c) {
       Scope *rs = nm ? comp_scope_of(c, r) : NULL;
       LocalVar *lv = rs ? scope_local(rs, nm) : NULL;
       if (!lv || lv->is_param || lv->is_block_param || lv->maybe_unset ||
-          (!ty_is_int_or_float(lv->type))) continue;
+          !ty_is_int_or_float(lv->type)) continue;
       if (du_read_maybe_unset(c, r, nm)) { lv->maybe_unset = 1; lv->nullable_int = 1; }
     }
   }
@@ -46401,8 +46414,7 @@ static void mark_nullable_int_locals(Compiler *c) {
      program (scale-test). The rule in the rounds would set the same. */
   for (int mi = 1; mi < c->nscopes; mi++) {
     Scope *s = &c->scopes[mi];
-    if (s->ret_nullable_int || (!ty_is_int_or_float(s->ret) &&
-        !((ty_is_untyped(s->ret)) && s->yields))) continue;
+    if (!nn_ret_wants_mark(s)) continue;
     int tail = scope_body_last(c, mi);
     if (tail >= 0 && for_each_value_position(nt, tail, VPS_ALL, nn_nil_only_leaf, c))
       s->ret_nullable_int = 1;
@@ -46413,8 +46425,7 @@ static void mark_nullable_int_locals(Compiler *c) {
     /* nullable_int is the SCALAR nil-flag property; a nilable string is
        recorded by ret_rbs_nilable alone (its nil is NULL, not a nil flag),
        so it must not seed this flag. */
-    if (c->scopes[mi].ret_rbs_nilable &&
-        (ty_is_int_or_float(c->scopes[mi].ret)))
+    if (c->scopes[mi].ret_rbs_nilable && ty_is_int_or_float(c->scopes[mi].ret))
       c->scopes[mi].ret_nullable_int = 1;
   /* A Float ivar initialize need not assign holds the constructor's nil seed
      (its nil byte, emit_ivar_nil_inits) until its first write, so a local
@@ -46434,6 +46445,404 @@ static void mark_nullable_int_locals(Compiler *c) {
           !ivar_assigned_in_initialize(c, k, ci->ivars[iv]))
         { ci->ivar_nullable_int[iv] = 1; comp_touch_class(ci->idx); }
   }
+}
+
+static int mark_nullable_returns_and_writes(Compiler *c, NnMarkSig *sig) {
+  const NodeTable *nt = c->nt;
+  int changed = 0;
+  /* A method whose own return expression can be nil hands it to every
+     caller. Without this, only an --rbs-seeded signature made a method
+     nilable, so `def pass(x) = x.p_` silently laundered the nil into a
+     plain int at the caller (#3505). */
+  for (int mi = 1; mi < c->nscopes; mi++) {
+    Scope *s = &c->scopes[mi];
+    /* (a yielding method's boxed or untyped return too: a call site
+       narrows it to a number, its block's, and asks this mark) */
+    if (!nn_ret_wants_mark(s)) continue;
+    int tail = scope_body_last(c, mi);
+    /* a body with rescue / else / ensure clauses: any arm's value */
+    if (tail < 0 && s->body >= 0 && nt_kind(nt, s->body) == NK_BeginNode) tail = s->body;
+    if (tail >= 0 && nullable_int_value(c, tail)) {
+      s->ret_nullable_int = 1; nn_mark_now(c, sig, s); changed = 1; continue;
+    }
+    /* A singleton override delegates to its parent on #dup or before the
+       definition runs: if the parent returns a nullable Integer/Float of
+       the same kind, the override must return sp_oint/sp_ofloat too. */
+    if (ty_is_int_or_float(s->ret) && s->class_id >= 0 && !c->classes[s->class_id].is_value_type) {
+      const Scope *ps = sg_override_parent(c, s);
+      if (ps && ps->ret == s->ret && (ps->ret_nullable_int || ps->ret_rbs_nilable)) {
+        s->ret_nullable_int = 1; nn_mark_now(c, sig, s); changed = 1;
+      }
+    }
+  }
+  /* an explicit `return e` exits the method just as its tail does. Blocks
+     share the enclosing method's scope, so a `return` inside one attributes
+     to the method it returns from. */
+  NT_FOREACH_KIND(nt, NK_ReturnNode, id) {
+    Scope *rs = comp_scope_of(c, id);
+    int rmi = rs ? (int)(rs - c->scopes) : -1;
+    if (rmi < 1 || rmi >= c->nscopes) continue;
+    Scope *s = &c->scopes[rmi];
+    if (!nn_ret_wants_mark(s)) continue;
+    if (nullable_int_value(c, id)) { s->ret_nullable_int = 1; nn_mark_now(c, sig, s); changed = 1; }
+  }
+  if (sg_override_nullable_rets(c)) changed = 1;
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind wk = nt_kind(nt, id);
+    if (wk != NK_LocalVariableWriteNode && wk != NK_LocalVariableAndWriteNode &&
+        wk != NK_LocalVariableOrWriteNode) continue;
+    int v = nt_ref(nt, id, "value");
+    const char *ln = nt_str(nt, id, "name");
+    if (v < 0 || !ln) continue;
+    Scope *sc = comp_scope_of(c, id);
+    LocalVar *lv = sc ? scope_local(sc, ln) : NULL;
+    if (!nn_lv_wants_mark(lv, 0)) continue;
+    /* An outright `i = nil` on a slot the other writes make an int leaves
+       nil in it just as a search miss does, and so does a local
+       only nil is written to, here or through `&&=` / `||=`; a boxed value
+       (`z = f(nil)` answering poly) can be nil too, and unboxes into the
+       slot with it */
+    if (nullable_int_value(c, v) || infer_type(c, v) == TY_POLY)
+      changed |= nn_mark_lv(c, sig, sc, lv);
+  }
+  if (mark_pattern_nil_binds(c, sig)) changed = 1;
+  /* A proc's Integer / Float parameter: a call with fewer arguments, or a
+     nil one, binds nil, so the slot holds its nil beside the value (the
+     proc function binds `(argc > k) ? ... : nil`). */
+  for (int id = 0; id < nt->count; id++) {
+    if (!is_proc_create(c, id)) continue;
+    Scope *ps = comp_scope_of(c, id);
+    for (int k = 0; k < 16; k++) {
+      const char *pn = proc_param_name(c, id, k);
+      if (!pn) break;
+      LocalVar *plv = ps ? scope_local(ps, pn) : NULL;
+      if (!nn_lv_wants_mark(plv, 0)) continue;
+      changed |= nn_mark_lv(c, sig, ps, plv);
+    }
+  }
+  /* A global written from such a value carries it to every reader, just as
+     a local does: `$g = a[i]` boxed the sentinel as a number (a Float's
+     printed NaN) wherever $g was read. */
+  NT_FOREACH_KIND(nt, NK_GlobalVariableWriteNode, id) {
+    int v = nt_ref(nt, id, "value");
+    const char *gn = nt_str(nt, id, "name");
+    const char *rn = gn ? comp_resolve_gvar(c, gn + 1) : NULL;
+    LocalVar *g = rn ? comp_gvar(c, rn) : NULL;
+    if (v < 0 || !nn_lv_wants_mark(g, 0)) continue;
+    if (nullable_int_value(c, v) || infer_type(c, v) == TY_POLY) {
+      g->nullable_int = 1; comp_touch_global(); sig->gv = nn_gvar_marks(c); changed = 1;
+    }
+  }
+  /* A PARAMETER whose DEFAULT is the nil literal carries nil on
+     every defaulted call even when each explicit call site passes a real
+     number -- the number is what narrowed the slot to sp_int, and the
+     call-site propagation below never sees the default. `of(path,
+     line = nil)` stored the old nil sentinel boxed as an Integer: truthy, non-nil?,
+     class Integer, while inspect still said nil (#4212). Only the boxing
+     has to know, as everywhere in this family. */
+  for (int si2 = 1; si2 < c->nscopes; si2++) {
+    Scope *sc2 = &c->scopes[si2];
+    if (!sc2->pdefault) continue;
+    for (int pk2 = 0; pk2 < sc2->nparams; pk2++) {
+      int dv2 = sc2->pdefault[pk2];
+      if (dv2 < 0) continue;
+      LocalVar *p2 = sc2->pnames[pk2] ? scope_local(sc2, sc2->pnames[pk2]) : NULL;
+      if (!nn_lv_wants_mark(p2, 0)) continue;
+      /* ... and so does any default that can be nil (`b = xs.first`, an
+         ivar initialize never assigns): the slot holds its nil beside the value */
+      if (nt_kind(nt, dv2) != NK_NilNode && !nullable_int_value(c, dv2)) continue;
+      changed |= nn_mark_lv(c, sig, sc2, p2);
+    }
+  }
+  /* A block's optional or keyword parameter whose default can be nil
+     (`|k: @d|` under an instance_exec whose receiver has no @d) binds
+     that nil whenever the call leaves it out */
+  for (int q = 0; q < 2; q++) {
+    NodeKind pk = q ? NK_OptionalKeywordParameterNode : NK_OptionalParameterNode;
+    NT_FOREACH_KIND(nt, pk, id) {
+      int dv = nt_ref(nt, id, "value");
+      const char *pn = nt_str(nt, id, "name");
+      if (dv < 0 || !pn) continue;
+      Scope *ps = comp_scope_of(c, id);
+      LocalVar *pv = ps ? scope_local(ps, pn) : NULL;
+      if (!nn_lv_wants_mark(pv, 0)) continue;
+      if (nt_kind(nt, dv) != NK_NilNode && !nullable_int_value(c, dv)) continue;
+      changed |= nn_mark_lv(c, sig, ps, pv);
+    }
+  }
+  return changed;
+}
+
+static int mark_nullable_array_elems(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int changed = 0;
+  /* An int/float ARRAY local holding such a value hands it to every element
+     read and to the block parameter of every iteration over it. The array's
+     C element type is unchanged: only the boxing has to know (#3505). */
+  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, id) {
+    int v = nt_ref(nt, id, "value");
+    if (v < 0) continue;
+    const char *nm = nt_str(nt, id, "name");
+    LocalVar *lv = nullable_elem_local(c, id, nm);
+    /* the value is the array itself, however it was built: a literal, an
+       alias of another marked local, a chain, a method that returns one */
+    if (lv && nullable_int_elem_expr(c, v)) { lv->nullable_int_elem |= NIE_MARKED; changed = 1; }
+    /* ... and a marked local marks the array it was assigned from
+       (`b = a; b << nil` puts the nil in a) */
+    Scope *ws = comp_scope_of(c, id);
+    LocalVar *wl = ws && nm ? scope_local(ws, nm) : NULL;
+    if (wl && ty_is_num_array(wl->type)) {
+      if (wl->nullable_int_elem & NIE_STORED) changed |= mark_elem_slot(c, v, nie_alias_bits(wl->nullable_int_elem));
+      if (!(wl->nullable_int_elem & NIE_REACH) && elem_nil_reach_expr(c, v)) { wl->nullable_int_elem |= NIE_REACH; changed = 1; }
+    }
+  }
+  /* the same slot written through an ivar, by `=`, `||=` or `&&=` */
+  static const NodeKind iv_writes[] = { NK_InstanceVariableWriteNode, NK_InstanceVariableOrWriteNode,
+                                        NK_InstanceVariableAndWriteNode };
+  for (int q = 0; q < 3; q++)
+  NT_FOREACH_KIND(nt, iv_writes[q], id) {
+    int v = nt_ref(nt, id, "value");
+    if (v < 0) continue;
+    ClassInfo *ci = NULL;
+    int iv = nullable_elem_ivar(c, id, &ci);
+    if (iv < 0) continue;
+    if (!ty_is_num_array(ci->ivar_types[iv])) continue;
+    /* (a marked ivar marks the array it was assigned from, as a local does) */
+    if (ci->ivar_nullable_int_elem[iv] & NIE_STORED) changed |= mark_elem_slot(c, v, nie_alias_bits(ci->ivar_nullable_int_elem[iv]));
+    if (!(ci->ivar_nullable_int_elem[iv] & NIE_REACH) && elem_nil_reach_expr(c, v)) { ci->ivar_nullable_int_elem[iv] |= NIE_REACH; changed = 1; }
+    if (!(ci->ivar_nullable_int_elem[iv] & NIE_MARKED) && nullable_int_elem_expr(c, v)) { ci->ivar_nullable_int_elem[iv] |= NIE_MARKED; changed = 1; }
+  }
+  /* A mutation that stores such a value -- or copies in an array that can
+     hold one -- marks the array it mutates, whether it names a local, an
+     ivar or the ivar an object call hands out (`k.arr << v`, `k.arr[i] = v`). */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv >= 0 && nullable_elem_mutation(c, id))
+      changed |= mark_elem_slot(c, recv, NIE_MARKED | NIE_STORED | NIE_REACH | (nullable_elem_gap_shown(c, id) ? NIE_GAP : 0));
+  }
+  changed |= mark_boxed_arrays(c);
+  return changed;
+}
+
+static int mark_nullable_iter_and_case(Compiler *c, NnMarkSig *sig) {
+  const NodeTable *nt = c->nt;
+  int changed = 0;
+  /* `ks.each { |k| h[k] = ... }`: the block parameter IS the element
+     (elem_block_params). A poly parameter is marked too: the typed
+     emitters (map, select, reject, inject, ...) shadow it with the
+     element's type, which then holds the nil. */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int blk = nt_ref(nt, id, "block"), recv = -1;
+    int np = elem_block_params(c, id, &recv);
+    if (!np || !nullable_int_elem_expr(c, recv)) continue;
+    Scope *bsc = comp_scope_of(c, blk);
+    for (int pk = 0; pk < np; pk++) {
+      const char *pnm = block_param_name(c, blk, pk);
+      LocalVar *plv = pnm && bsc ? scope_local(bsc, pnm) : NULL;
+      if (!nn_lv_wants_mark(plv, 1)) continue;
+      changed |= nn_mark_lv(c, sig, bsc, plv);
+    }
+  }
+  changed |= mark_block_param_arrays(c);
+  /* `a.zip(b) { |x, y| }`: x is an element of a, y one of b; so are a
+     product's `|x, y|` (product_block_binds_elems). A zip's y is also
+     nil past b's end when b is shorter than a, which no type tells. */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *znm = nt_str(nt, id, "name");
+    int blk = nt_ref(nt, id, "block"), recv = nt_ref(nt, id, "receiver");
+    if (!znm || blk < 0 || recv < 0) continue;
+    int zip = sp_streq(znm, "zip");
+    if (!zip && !(sp_streq(znm, "product") && product_block_binds_elems(c, blk))) continue;
+    int zn; const int *zv = nt_call_args(nt, id, &zn);
+    Scope *bsc = comp_scope_of(c, blk);
+    for (int pk = 0; pk <= zn; pk++) {
+      const char *pnm = block_param_name(c, blk, pk);
+      LocalVar *plv = pnm && bsc ? scope_local(bsc, pnm) : NULL;
+      /* (a boxed array may hold nil anywhere: its element is read with
+         its nil, as a boxed key or a tap's boxed receiver is) */
+      int src = pk ? zv[pk - 1] : recv;
+      if (!nn_lv_wants_mark(plv, 0) ||
+          (!(zip && pk) && !nullable_int_elem_expr(c, src) && infer_type(c, src) != TY_POLY)) continue;
+      changed |= nn_mark_lv(c, sig, bsc, plv);
+    }
+  }
+  /* `h.fetch(k) { |key| }`, `h.delete(k) { |key| }`: a missing key is handed to the block, so a key
+     that can be nil reaches it as nil (the typed slot unwrapped it with a
+     TypeError) */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *fnm = nt_str(nt, id, "name");
+    int blk = nt_ref(nt, id, "block"), recv = nt_ref(nt, id, "receiver");
+    if (!fnm || !(sp_streq(fnm, "fetch") || sp_streq(fnm, "delete")) || blk < 0 || recv < 0 || nt_kind(nt, blk) != NK_BlockNode ||
+        !ty_is_hash(infer_type(c, recv)))
+      continue;
+    int fn; const int *fv = nt_call_args(nt, id, &fn);
+    /* (a boxed key can hold nil too: --int-overflow=promote boxes every
+       Integer local) */
+    if (fn != 1 || !(nullable_int_value(c, fv[0]) || infer_type(c, fv[0]) == TY_POLY)) continue;
+    Scope *bsc = comp_scope_of(c, blk);
+    const char *pnm = block_param_name(c, blk, 0);
+    LocalVar *plv = pnm && bsc ? scope_local(bsc, pnm) : NULL;
+    if (!nn_lv_wants_mark(plv, 0)) continue;
+    changed |= nn_mark_lv(c, sig, bsc, plv);
+  }
+  /* a nil value stored into a typed Integer-valued Hash, and the walks that
+     bind it (D3b-ii) */
+  if (mark_hash_nil_values(c)) changed = 1;
+  /* `x.then { |y| }`, `x.tap { |y| }`: the block parameter IS the receiver,
+     nil included. A boxed receiver (every Integer local under
+     --int-overflow=promote) is unboxed into it with its nil kept in the
+     nil flag (emit_tap_then_expr), so it can leave one there too. */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *tn = nt_str(nt, id, "name");
+    int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
+    if (!tn || recv < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
+    if (!is_tap_alias(tn)) continue;
+    /* (a numbered parameter or `it` is the parameter too) */
+    const char *pnm = block_param_name(c, blk, 0);
+    Scope *bsc = pnm ? comp_scope_of(c, blk) : NULL;
+    LocalVar *plv = bsc ? scope_local(bsc, pnm) : NULL;
+    if (!nn_lv_wants_mark(plv, 0)) continue;
+    if (nullable_int_value(c, recv) || infer_type(c, recv) == TY_POLY)
+      changed |= nn_mark_lv(c, sig, bsc, plv);
+  }
+  /* `for x in a` takes an element as `a.each { |x| }` does: a nil one of an Integer or Float Array is x's */
+  NT_FOREACH_KIND(nt, NK_ForNode, id) {
+    int idx = nt_ref(nt, id, "index"), coll = nt_ref(nt, id, "collection");
+    if (idx < 0 || coll < 0) continue;
+    /* (the first variable of `for x, y in a` takes the element) */
+    if (nt_kind(nt, idx) == NK_MultiTargetNode) {
+      int ln = 0; const int *lefts = nt_arr(nt, idx, "lefts", &ln);
+      if (ln < 1) continue;
+      idx = lefts[0];
+    }
+    const char *nm = nt_str(nt, idx, "name");
+    Scope *fsc = nm ? comp_scope_of(c, idx) : NULL;
+    LocalVar *lv = fsc ? scope_local(fsc, nm) : NULL;
+    if (!nn_lv_wants_mark(lv, 0)) continue;
+    coll = nt_paren_single(c->nt, coll);
+    if (ty_is_num_array(infer_type(c, coll)) && nullable_int_elem_expr(c, coll))
+      changed |= nn_mark_lv(c, sig, fsc, lv);
+  }
+  /* `case v when obj`: obj's === takes the subject, nil included, as a call's parameter takes its argument */
+  NT_FOREACH_KIND(nt, NK_CaseNode, id) {
+    int pred = nt_ref(nt, id, "predicate");
+    if (pred < 0 || !nullable_int_value(c, pred)) continue;
+    int nw = 0; const int *whens = nt_arr(nt, id, "conditions", &nw);
+    for (int k = 0; k < nw; k++) {
+      int wc = 0; const int *wconds = nt_arr(nt, whens[k], "conditions", &wc);
+      for (int j = 0; j < wc; j++) {
+        LocalVar *plv = when_eqq_param(c, whens[k], wconds[j]);
+        if (!plv || plv->rbs_seeded || !nn_lv_wants_mark(plv, 0)) continue;
+        changed |= nn_mark_lv(c, sig, NULL, plv);
+      }
+    }
+  }
+  /* `a.each_slice(n) { |w, x| }` and `a.each_cons(n) { |w, x| }` bind a
+     row's elements: a parameter past a short last row or past n is nil,
+     and so is any parameter when an element can be nil or the row is
+     boxed (every element of a poly array can be). Only a literal n over a
+     literal array it divides, with no parameter past n, has no nil. */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *rn2 = nt_str(nt, id, "name");
+    int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block"), win = id;
+    if (!rn2 || recv < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
+    /* ... and so does an iteration over the rows it hands on
+       (`a.each_cons(2).map { |w, x| }`, `a.each_cons(2).with_index(1).map { |(w, x), i| }`) */
+    int via_wi = 0;
+    if (strbuf_elem_first_iterator(rn2) && !sp_streq(rn2, "each_with_index") &&
+        !sp_streq(rn2, "each_with_object") && nt_kind(nt, recv) == NK_CallNode &&
+        nt_ref(nt, recv, "block") < 0 && nt_str(nt, recv, "name")) {
+      win = recv;
+      rn2 = nt_str(nt, win, "name");
+      recv = nt_ref(nt, win, "receiver");
+      if (recv < 0) continue;
+      if (sp_streq(rn2, "with_index") && nt_kind(nt, recv) == NK_CallNode &&
+          nt_ref(nt, recv, "block") < 0 && nt_str(nt, recv, "name")) {
+        via_wi = 1;
+        win = recv;
+        rn2 = nt_str(nt, win, "name");
+        recv = nt_ref(nt, win, "receiver");
+        if (recv < 0) continue;
+      }
+    }
+    int cons = sp_streq(rn2, "each_cons");
+    if (!cons && !sp_streq(rn2, "each_slice")) continue;
+    int ca = nt_ref(nt, win, "arguments");
+    int an = 0; const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &an) : NULL;
+    if (an != 1) continue;
+    int multi = block_param_is_multi(c, blk, 0);
+    if (via_wi && !multi) continue;
+    int pn = multi ? block_param_multi_count(c, blk, 0) : 0;
+    if (!multi) while (block_param_name(c, blk, pn)) pn++;
+    if (pn < 2 && !multi) continue;
+    long long n = nt_kind(nt, av[0]) == NK_IntegerNode ? nt_int(nt, av[0], "value", 0) : 0;
+    int en = -1;
+    if (nt_kind(nt, recv) == NK_ArrayNode) {
+      const int *els = nt_arr(nt, recv, "elements", &en);
+      for (int e = 0; els && e < en; e++) if (nt_kind(nt, els[e]) == NK_SplatNode) en = -1;
+    }
+    int any_nil = nullable_int_elem_expr(c, recv) || infer_type(c, recv) == TY_POLY_ARRAY;
+    int full_rows = n > 0 && (cons || (en >= 0 && en % n == 0));
+    Scope *bsc = comp_scope_of(c, blk);
+    for (int pk = 0; pk < pn; pk++) {
+      const char *pnm = multi ? block_param_multi_leaf(c, blk, 0, pk) : block_param_name(c, blk, pk);
+      LocalVar *plv = pnm && bsc ? scope_local(bsc, pnm) : NULL;
+      if (!nn_lv_wants_mark(plv, 0)) continue;
+      int past_n = n > 0 ? pk >= n : pk > 0;   /* a size not written out may be 1 */
+      if (any_nil || past_n || (pk > 0 && !full_rows))
+        changed |= nn_mark_lv(c, sig, bsc, plv);
+    }
+  }
+  changed |= nullable_table_row_params(c);
+  return changed;
+}
+
+static int mark_nullable_cvars(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int changed = 0;
+  /* ... and through a class variable */
+  NT_FOREACH_KIND(nt, NK_ClassVariableWriteNode, id) {
+    int v = nt_ref(nt, id, "value");
+    ClassInfo *ci = NULL;
+    int cv = v >= 0 ? cvar_slot(c, id, &ci) : -1;
+    if (cv < 0 || ci->cvar_nullable_int[cv]) continue;
+    if (!ty_is_int_or_float(ci->cvar_types[cv])) continue;
+    if (nullable_int_value(c, v)) { ci->cvar_nullable_int[cv] = 1; changed = 1; }
+  }
+  /* ... and `K.class_variable_set(:@@x, v)` with the name written out
+     (the slot infer_cvar_types declares for it) */
+  for (int id = an_calls_named_first(c, "class_variable_set"); id >= 0; id = an_calls_named_next(id)) {
+    int recv = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
+    int cci = recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode ? const_node_class_index(c, recv) : -1;
+    int an; const int *av = nt_call_args(nt, id, &an);
+    NodeKind ak = cci >= 0 && an == 2 && av ? nt_kind(nt, av[0]) : NK_NilNode;
+    const char *cvn = ak == NK_SymbolNode ? nt_str(nt, av[0], "value")
+                    : ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+    if (!cvn || !cvar_name_ok(cvn)) continue;
+    ClassInfo *ci = &c->classes[comp_cvar_owner(c, cci, cvn)];
+    int cv = comp_cvar_index(ci, cvn);
+    if (cv < 0 || ci->cvar_nullable_int[cv] || !ty_is_int_or_float(ci->cvar_types[cv])) continue;
+    if (nullable_int_value(c, av[1])) { ci->cvar_nullable_int[cv] = 1; changed = 1; }
+  }
+  /* `@@x ||= v` reads the slot before any write set it: that read is nil,
+     so the slot holds a nil (the `||=` / `&&=` test is on it) */
+  static const NodeKind cvar_op_writes[] = { NK_ClassVariableOrWriteNode, NK_ClassVariableAndWriteNode };
+  for (int q = 0; q < 2; q++)
+  NT_FOREACH_KIND(nt, cvar_op_writes[q], id) {
+    ClassInfo *ci = NULL;
+    int cv = cvar_slot(c, id, &ci);
+    if (cv < 0 || ci->cvar_nullable_int[cv]) continue;
+    if (!ty_is_int_or_float(ci->cvar_types[cv])) continue;
+    ci->cvar_nullable_int[cv] = 1; changed = 1;
+  }
+  return changed;
+}
+
+static void mark_nullable_int_locals(Compiler *c) {
+  int *cm_cls = NULL, cm_cap = 0;
+  NnMarkSig nn_sig = { 0 };
+  nn_marks_take(c, &nn_sig);
+  mark_nullable_seeds(c);
   /* Method returns propagate through this fixpoint too (a pass-through method
      is nilable because its callee is), so the cap has to clear a chain of
      them rather than the single hop the local marking used to need. Every
@@ -46468,375 +46877,11 @@ static void mark_nullable_int_locals(Compiler *c) {
     em_reset();   /* the marking walks' memo lasts a round */
     nn_compute(c, (int)round);
     nie_boxed_store = boxed_nil_store(c);
-    /* A method whose own return expression can be nil hands it to every
-       caller. Without this, only an --rbs-seeded signature made a method
-       nilable, so `def pass(x) = x.p_` silently laundered the nil into a
-       plain int at the caller (#3505). */
-    for (int mi = 1; mi < c->nscopes; mi++) {
-      Scope *s = &c->scopes[mi];
-      /* (a yielding method's boxed or untyped return too: a call site
-         narrows it to a number, its block's, and asks this mark) */
-      if (s->ret_nullable_int || (!ty_is_int_or_float(s->ret) &&
-          !((ty_is_untyped(s->ret)) && s->yields))) continue;
-      int tail = scope_body_last(c, mi);
-      /* a body with rescue / else / ensure clauses: any arm's value */
-      if (tail < 0 && s->body >= 0 && nt_kind(nt, s->body) == NK_BeginNode) tail = s->body;
-      if (tail >= 0 && nullable_int_value(c, tail)) { s->ret_nullable_int = 1; nn_mark_now(c, &nn_sig, s); changed = 1; continue; }
-      /* A singleton override delegates to its parent on #dup or before the
-         definition runs: if the parent returns a nullable Integer/Float of
-         the same kind, the override must return sp_oint/sp_ofloat too. */
-      if (ty_is_int_or_float(s->ret) && s->class_id >= 0 && !c->classes[s->class_id].is_value_type) {
-        const Scope *ps = sg_override_parent(c, s);
-        if (ps && ps->ret == s->ret && (ps->ret_nullable_int || ps->ret_rbs_nilable)) {
-          s->ret_nullable_int = 1; nn_mark_now(c, &nn_sig, s); changed = 1;
-        }
-      }
-    }
-    /* an explicit `return e` exits the method just as its tail does. Blocks
-       share the enclosing method's scope, so a `return` inside one attributes
-       to the method it returns from. */
-    NT_FOREACH_KIND(nt, NK_ReturnNode, id) {
-      Scope *rs = comp_scope_of(c, id);
-      int rmi = rs ? (int)(rs - c->scopes) : -1;
-      if (rmi < 1 || rmi >= c->nscopes) continue;
-      Scope *s = &c->scopes[rmi];
-      if (s->ret_nullable_int || (!ty_is_int_or_float(s->ret) &&
-          !((ty_is_untyped(s->ret)) && s->yields))) continue;
-      if (nullable_int_value(c, id)) { s->ret_nullable_int = 1; nn_mark_now(c, &nn_sig, s); changed = 1; }
-    }
-    if (sg_override_nullable_rets(c)) changed = 1;
-    for (int id = 0; id < nt->count; id++) {
-      NodeKind wk = nt_kind(nt, id);
-      if (wk != NK_LocalVariableWriteNode && wk != NK_LocalVariableAndWriteNode &&
-          wk != NK_LocalVariableOrWriteNode) continue;
-      int v = nt_ref(nt, id, "value");
-      const char *ln = nt_str(nt, id, "name");
-      if (v < 0 || !ln) continue;
-      Scope *sc = comp_scope_of(c, id);
-      LocalVar *lv = sc ? scope_local(sc, ln) : NULL;
-      if (!lv || (!ty_is_int_or_float(lv->type)) || lv->nullable_int) continue;
-      /* An outright `i = nil` on a slot the other writes make an int leaves
-         nil in it just as a search miss does, and so does a local
-         only nil is written to, here or through `&&=` / `||=`; a boxed value
-         (`z = f(nil)` answering poly) can be nil too, and unboxes into the
-         slot with it */
-      if (nullable_int_value(c, v) || infer_type(c, v) == TY_POLY) {
-        lv->nullable_int = 1; nn_mark_now(c, &nn_sig, sc); changed = 1;
-      }
-    }
-    if (mark_pattern_nil_binds(c, &nn_sig)) changed = 1;
-    /* A proc's Integer / Float parameter: a call with fewer arguments, or a
-       nil one, binds nil, so the slot holds its nil beside the value (the
-       proc function binds `(argc > k) ? ... : nil`). */
-    for (int id = 0; id < nt->count; id++) {
-      if (!is_proc_create(c, id)) continue;
-      Scope *ps = comp_scope_of(c, id);
-      for (int k = 0; k < 16; k++) {
-        const char *pn = proc_param_name(c, id, k);
-        if (!pn) break;
-        LocalVar *plv = ps ? scope_local(ps, pn) : NULL;
-        if (!plv || (!ty_is_int_or_float(plv->type)) || plv->nullable_int) continue;
-        plv->nullable_int = 1; nn_mark_now(c, &nn_sig, ps); changed = 1;
-      }
-    }
-    /* A global written from such a value carries it to every reader, just as
-       a local does: `$g = a[i]` boxed the sentinel as a number (a Float's
-       printed NaN) wherever $g was read. */
-    NT_FOREACH_KIND(nt, NK_GlobalVariableWriteNode, id) {
-      int v = nt_ref(nt, id, "value");
-      const char *gn = nt_str(nt, id, "name");
-      const char *rn = gn ? comp_resolve_gvar(c, gn + 1) : NULL;
-      LocalVar *g = rn ? comp_gvar(c, rn) : NULL;
-      if (v < 0 || !g || (!ty_is_int_or_float(g->type)) || g->nullable_int) continue;
-      if (nullable_int_value(c, v) || infer_type(c, v) == TY_POLY) { g->nullable_int = 1; comp_touch_global(); nn_sig.gv = nn_gvar_marks(c); changed = 1; }
-    }
-    /* A PARAMETER whose DEFAULT is the nil literal carries nil on
-       every defaulted call even when each explicit call site passes a real
-       number -- the number is what narrowed the slot to sp_int, and the
-       call-site propagation below never sees the default. `of(path,
-       line = nil)` stored the old nil sentinel boxed as an Integer: truthy, non-nil?,
-       class Integer, while inspect still said nil (#4212). Only the boxing
-       has to know, as everywhere in this family. */
-    for (int si2 = 1; si2 < c->nscopes; si2++) {
-      Scope *sc2 = &c->scopes[si2];
-      if (!sc2->pdefault) continue;
-      for (int pk2 = 0; pk2 < sc2->nparams; pk2++) {
-        int dv2 = sc2->pdefault[pk2];
-        if (dv2 < 0) continue;
-        LocalVar *p2 = sc2->pnames[pk2] ? scope_local(sc2, sc2->pnames[pk2]) : NULL;
-        if (!p2 || (!ty_is_int_or_float(p2->type)) || p2->nullable_int) continue;
-        /* ... and so does any default that can be nil (`b = xs.first`, an
-           ivar initialize never assigns): the slot holds its nil beside the value */
-        if (nt_kind(nt, dv2) != NK_NilNode && !nullable_int_value(c, dv2)) continue;
-        p2->nullable_int = 1; nn_mark_now(c, &nn_sig, sc2); changed = 1;
-      }
-    }
-    /* A block's optional or keyword parameter whose default can be nil
-       (`|k: @d|` under an instance_exec whose receiver has no @d) binds
-       that nil whenever the call leaves it out */
-    for (int q = 0; q < 2; q++) {
-      NodeKind pk = q ? NK_OptionalKeywordParameterNode : NK_OptionalParameterNode;
-      NT_FOREACH_KIND(nt, pk, id) {
-        int dv = nt_ref(nt, id, "value");
-        const char *pn = nt_str(nt, id, "name");
-        if (dv < 0 || !pn) continue;
-        Scope *ps = comp_scope_of(c, id);
-        LocalVar *pv = ps ? scope_local(ps, pn) : NULL;
-        if (!pv || (!ty_is_int_or_float(pv->type)) || pv->nullable_int) continue;
-        if (nt_kind(nt, dv) != NK_NilNode && !nullable_int_value(c, dv)) continue;
-        pv->nullable_int = 1; nn_mark_now(c, &nn_sig, ps); changed = 1;
-      }
-    }
-    /* An int/float ARRAY local holding such a value hands it to every element
-       read and to the block parameter of every iteration over it. The array's
-       C element type is unchanged: only the boxing has to know (#3505). */
-    NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, id) {
-      int v = nt_ref(nt, id, "value");
-      if (v < 0) continue;
-      LocalVar *lv = nullable_elem_local(c, id, nt_str(nt, id, "name"));
-      /* the value is the array itself, however it was built: a literal, an
-         alias of another marked local, a chain, a method that returns one */
-      if (lv && nullable_int_elem_expr(c, v)) { lv->nullable_int_elem |= NIE_MARKED; changed = 1; }
-      /* ... and a marked local marks the array it was assigned from
-         (`b = a; b << nil` puts the nil in a) */
-      Scope *ws = comp_scope_of(c, id);
-      LocalVar *wl = ws && nt_str(nt, id, "name") ? scope_local(ws, nt_str(nt, id, "name")) : NULL;
-      if (wl && (ty_is_num_array(wl->type))) {
-        if (wl->nullable_int_elem & NIE_STORED) changed |= mark_elem_slot(c, v, nie_alias_bits(wl->nullable_int_elem));
-        if (!(wl->nullable_int_elem & NIE_REACH) && elem_nil_reach_expr(c, v)) { wl->nullable_int_elem |= NIE_REACH; changed = 1; }
-      }
-    }
-    /* the same slot written through an ivar, by `=`, `||=` or `&&=` */
-    static const NodeKind iv_writes[] = { NK_InstanceVariableWriteNode, NK_InstanceVariableOrWriteNode,
-                                          NK_InstanceVariableAndWriteNode };
-    for (int q = 0; q < 3; q++)
-    NT_FOREACH_KIND(nt, iv_writes[q], id) {
-      int v = nt_ref(nt, id, "value");
-      if (v < 0) continue;
-      ClassInfo *ci = NULL;
-      int iv = nullable_elem_ivar(c, id, &ci);
-      if (iv < 0) continue;
-      if (!ty_is_num_array(ci->ivar_types[iv])) continue;
-      /* (a marked ivar marks the array it was assigned from, as a local does) */
-      if (ci->ivar_nullable_int_elem[iv] & NIE_STORED) changed |= mark_elem_slot(c, v, nie_alias_bits(ci->ivar_nullable_int_elem[iv]));
-      if (!(ci->ivar_nullable_int_elem[iv] & NIE_REACH) && elem_nil_reach_expr(c, v)) { ci->ivar_nullable_int_elem[iv] |= NIE_REACH; changed = 1; }
-      if (!(ci->ivar_nullable_int_elem[iv] & NIE_MARKED) && nullable_int_elem_expr(c, v)) { ci->ivar_nullable_int_elem[iv] |= NIE_MARKED; changed = 1; }
-    }
-    /* A mutation that stores such a value -- or copies in an array that can
-       hold one -- marks the array it mutates, whether it names a local, an
-       ivar or the ivar an object call hands out (`k.arr << v`, `k.arr[i] = v`). */
-    NT_FOREACH_KIND(nt, NK_CallNode, id) {
-      int recv = nt_ref(nt, id, "receiver");
-      if (recv >= 0 && nullable_elem_mutation(c, id))
-        changed |= mark_elem_slot(c, recv, NIE_MARKED | NIE_STORED | NIE_REACH | (nullable_elem_gap_shown(c, id) ? NIE_GAP : 0));
-    }
-    changed |= mark_boxed_arrays(c);
-    /* `ks.each { |k| h[k] = ... }`: the block parameter IS the element
-       (elem_block_params). A poly parameter is marked too: the typed
-       emitters (map, select, reject, inject, ...) shadow it with the
-       element's type, which then holds the nil. */
-    NT_FOREACH_KIND(nt, NK_CallNode, id) {
-      int blk = nt_ref(nt, id, "block"), recv = -1;
-      int np = elem_block_params(c, id, &recv);
-      if (!np || !nullable_int_elem_expr(c, recv)) continue;
-      Scope *bsc = comp_scope_of(c, blk);
-      for (int pk = 0; pk < np; pk++) {
-        const char *pnm = block_param_name(c, blk, pk);
-        LocalVar *plv = pnm && bsc ? scope_local(bsc, pnm) : NULL;
-        if (!plv || (plv->type != TY_INT && plv->type != TY_FLOAT && plv->type != TY_POLY) ||
-            plv->nullable_int) continue;
-        plv->nullable_int = 1; nn_mark_now(c, &nn_sig, bsc); changed = 1;
-      }
-    }
-    changed |= mark_block_param_arrays(c);
-    /* `a.zip(b) { |x, y| }`: x is an element of a, y one of b; so are a
-       product's `|x, y|` (product_block_binds_elems). A zip's y is also
-       nil past b's end when b is shorter than a, which no type tells. */
-    NT_FOREACH_KIND(nt, NK_CallNode, id) {
-      const char *znm = nt_str(nt, id, "name");
-      int blk = nt_ref(nt, id, "block"), recv = nt_ref(nt, id, "receiver");
-      if (!znm || blk < 0 || recv < 0) continue;
-      int zip = sp_streq(znm, "zip");
-      if (!zip && !(sp_streq(znm, "product") && product_block_binds_elems(c, blk))) continue;
-      int zn; const int *zv = nt_call_args(nt, id, &zn);
-      Scope *bsc = comp_scope_of(c, blk);
-      for (int pk = 0; pk <= zn; pk++) {
-        const char *pnm = block_param_name(c, blk, pk);
-        LocalVar *plv = pnm && bsc ? scope_local(bsc, pnm) : NULL;
-        /* (a boxed array may hold nil anywhere: its element is read with
-           its nil, as a boxed key or a tap's boxed receiver is) */
-        int src = pk ? zv[pk - 1] : recv;
-        if (!plv || (!ty_is_int_or_float(plv->type)) || plv->nullable_int ||
-            (!(zip && pk) && !nullable_int_elem_expr(c, src) && infer_type(c, src) != TY_POLY)) continue;
-        plv->nullable_int = 1; nn_mark_now(c, &nn_sig, bsc); changed = 1;
-      }
-    }
-    /* `h.fetch(k) { |key| }`, `h.delete(k) { |key| }`: a missing key is handed to the block, so a key
-       that can be nil reaches it as nil (the typed slot unwrapped it with a
-       TypeError) */
-    NT_FOREACH_KIND(nt, NK_CallNode, id) {
-      const char *fnm = nt_str(nt, id, "name");
-      int blk = nt_ref(nt, id, "block"), recv = nt_ref(nt, id, "receiver");
-      if (!fnm || !(sp_streq(fnm, "fetch") || sp_streq(fnm, "delete")) || blk < 0 || recv < 0 || nt_kind(nt, blk) != NK_BlockNode ||
-          !ty_is_hash(infer_type(c, recv)))
-        continue;
-      int fn; const int *fv = nt_call_args(nt, id, &fn);
-      /* (a boxed key can hold nil too: --int-overflow=promote boxes every
-         Integer local) */
-      if (fn != 1 || !(nullable_int_value(c, fv[0]) || infer_type(c, fv[0]) == TY_POLY)) continue;
-      Scope *bsc = comp_scope_of(c, blk);
-      const char *pnm = block_param_name(c, blk, 0);
-      LocalVar *plv = pnm && bsc ? scope_local(bsc, pnm) : NULL;
-      if (!plv || (!ty_is_int_or_float(plv->type)) || plv->nullable_int) continue;
-      plv->nullable_int = 1; nn_mark_now(c, &nn_sig, bsc); changed = 1;
-    }
-    /* a nil value stored into a typed Integer-valued Hash, and the walks that
-       bind it (D3b-ii) */
-    if (mark_hash_nil_values(c)) changed = 1;
-    /* `x.then { |y| }`, `x.tap { |y| }`: the block parameter IS the receiver,
-       nil included. A boxed receiver (every Integer local under
-       --int-overflow=promote) is unboxed into it with its nil kept in the
-       nil flag (emit_tap_then_expr), so it can leave one there too. */
-    NT_FOREACH_KIND(nt, NK_CallNode, id) {
-      const char *tn = nt_str(nt, id, "name");
-      int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
-      if (!tn || recv < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
-      if (!is_tap_alias(tn)) continue;
-      /* (a numbered parameter or `it` is the parameter too) */
-      const char *pnm = block_param_name(c, blk, 0);
-      Scope *bsc = pnm ? comp_scope_of(c, blk) : NULL;
-      LocalVar *plv = bsc ? scope_local(bsc, pnm) : NULL;
-      if (!plv || (!ty_is_int_or_float(plv->type)) || plv->nullable_int) continue;
-      if (nullable_int_value(c, recv) || infer_type(c, recv) == TY_POLY) { plv->nullable_int = 1; nn_mark_now(c, &nn_sig, bsc); changed = 1; }
-    }
-    /* `for x in a` takes an element as `a.each { |x| }` does: a nil one of an Integer or Float Array is x's */
-    NT_FOREACH_KIND(nt, NK_ForNode, id) {
-      int idx = nt_ref(nt, id, "index"), coll = nt_ref(nt, id, "collection");
-      if (idx < 0 || coll < 0) continue;
-      /* (the first variable of `for x, y in a` takes the element) */
-      if (nt_kind(nt, idx) == NK_MultiTargetNode) {
-        int ln = 0; const int *lefts = nt_arr(nt, idx, "lefts", &ln);
-        if (ln < 1) continue;
-        idx = lefts[0];
-      }
-      const char *nm = nt_str(nt, idx, "name");
-      Scope *fsc = nm ? comp_scope_of(c, idx) : NULL;
-      LocalVar *lv = fsc ? scope_local(fsc, nm) : NULL;
-      if (!lv || !ty_is_int_or_float(lv->type) || lv->nullable_int) continue;
-      coll = nt_paren_single(c->nt, coll);
-      if (ty_is_num_array(infer_type(c, coll)) && nullable_int_elem_expr(c, coll)) { lv->nullable_int = 1; changed = 1; }
-    }
-    /* `case v when obj`: obj's === takes the subject, nil included, as a call's parameter takes its argument */
-    NT_FOREACH_KIND(nt, NK_CaseNode, id) {
-      int pred = nt_ref(nt, id, "predicate");
-      if (pred < 0 || !nullable_int_value(c, pred)) continue;
-      int nw = 0; const int *whens = nt_arr(nt, id, "conditions", &nw);
-      for (int k = 0; k < nw; k++) {
-        int wc = 0; const int *wconds = nt_arr(nt, whens[k], "conditions", &wc);
-        for (int j = 0; j < wc; j++) {
-          LocalVar *plv = when_eqq_param(c, whens[k], wconds[j]);
-          if (!plv || plv->rbs_seeded || !ty_is_int_or_float(plv->type) || plv->nullable_int) continue;
-          plv->nullable_int = 1; nn_mark_now(c, &nn_sig, NULL); changed = 1;
-        }
-      }
-    }
-    /* `a.each_slice(n) { |w, x| }` and `a.each_cons(n) { |w, x| }` bind a
-       row's elements: a parameter past a short last row or past n is nil,
-       and so is any parameter when an element can be nil or the row is
-       boxed (every element of a poly array can be). Only a literal n over a
-       literal array it divides, with no parameter past n, has no nil. */
-    NT_FOREACH_KIND(nt, NK_CallNode, id) {
-      const char *rn2 = nt_str(nt, id, "name");
-      int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block"), win = id;
-      if (!rn2 || recv < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
-      /* ... and so does an iteration over the rows it hands on
-         (`a.each_cons(2).map { |w, x| }`, `a.each_cons(2).with_index(1).map { |(w, x), i| }`) */
-      int via_wi = 0;
-      if (strbuf_elem_first_iterator(rn2) && !sp_streq(rn2, "each_with_index") &&
-          !sp_streq(rn2, "each_with_object") && nt_kind(nt, recv) == NK_CallNode &&
-          nt_ref(nt, recv, "block") < 0 && nt_str(nt, recv, "name")) {
-        win = recv;
-        rn2 = nt_str(nt, win, "name");
-        recv = nt_ref(nt, win, "receiver");
-        if (recv < 0) continue;
-        if (sp_streq(rn2, "with_index") && nt_kind(nt, recv) == NK_CallNode &&
-            nt_ref(nt, recv, "block") < 0 && nt_str(nt, recv, "name")) {
-          via_wi = 1;
-          win = recv;
-          rn2 = nt_str(nt, win, "name");
-          recv = nt_ref(nt, win, "receiver");
-          if (recv < 0) continue;
-        }
-      }
-      int cons = sp_streq(rn2, "each_cons");
-      if (!cons && !sp_streq(rn2, "each_slice")) continue;
-      int ca = nt_ref(nt, win, "arguments");
-      int an = 0; const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &an) : NULL;
-      if (an != 1) continue;
-      int multi = block_param_is_multi(c, blk, 0);
-      if (via_wi && !multi) continue;
-      int pn = multi ? block_param_multi_count(c, blk, 0) : 0;
-      if (!multi) while (block_param_name(c, blk, pn)) pn++;
-      if (pn < 2 && !multi) continue;
-      long long n = nt_kind(nt, av[0]) == NK_IntegerNode ? nt_int(nt, av[0], "value", 0) : 0;
-      int en = -1;
-      if (nt_kind(nt, recv) == NK_ArrayNode) {
-        const int *els = nt_arr(nt, recv, "elements", &en);
-        for (int e = 0; els && e < en; e++) if (nt_kind(nt, els[e]) == NK_SplatNode) en = -1;
-      }
-      int any_nil = nullable_int_elem_expr(c, recv) || infer_type(c, recv) == TY_POLY_ARRAY;
-      int full_rows = n > 0 && (cons || (en >= 0 && en % n == 0));
-      Scope *bsc = comp_scope_of(c, blk);
-      for (int pk = 0; pk < pn; pk++) {
-        const char *pnm = multi ? block_param_multi_leaf(c, blk, 0, pk) : block_param_name(c, blk, pk);
-        LocalVar *plv = pnm && bsc ? scope_local(bsc, pnm) : NULL;
-        if (!plv || (!ty_is_int_or_float(plv->type)) || plv->nullable_int) continue;
-        int past_n = n > 0 ? pk >= n : pk > 0;   /* a size not written out may be 1 */
-        if (any_nil || past_n || (pk > 0 && !full_rows)) { plv->nullable_int = 1; nn_mark_now(c, &nn_sig, bsc); changed = 1; }
-      }
-    }
-    changed |= nullable_table_row_params(c);
+    changed |= mark_nullable_returns_and_writes(c, &nn_sig);
+    changed |= mark_nullable_array_elems(c);
+    changed |= mark_nullable_iter_and_case(c, &nn_sig);
     changed |= mark_nullable_ivar_struct_round(c);
-    /* ... and through a class variable */
-    NT_FOREACH_KIND(nt, NK_ClassVariableWriteNode, id) {
-      int v = nt_ref(nt, id, "value");
-      ClassInfo *ci = NULL;
-      int cv = v >= 0 ? cvar_slot(c, id, &ci) : -1;
-      if (cv < 0 || ci->cvar_nullable_int[cv]) continue;
-      if (!ty_is_int_or_float(ci->cvar_types[cv])) continue;
-      if (nullable_int_value(c, v)) { ci->cvar_nullable_int[cv] = 1; changed = 1; }
-    }
-    /* ... and `K.class_variable_set(:@@x, v)` with the name written out
-       (the slot infer_cvar_types declares for it) */
-    for (int id = an_calls_named_first(c, "class_variable_set"); id >= 0; id = an_calls_named_next(id)) {
-      int recv = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
-      int cci = recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode ? const_node_class_index(c, recv) : -1;
-      int an; const int *av = nt_call_args(nt, id, &an);
-      NodeKind ak = cci >= 0 && an == 2 && av ? nt_kind(nt, av[0]) : NK_NilNode;
-      const char *cvn = ak == NK_SymbolNode ? nt_str(nt, av[0], "value")
-                      : ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
-      if (!cvn || !cvar_name_ok(cvn)) continue;
-      ClassInfo *ci = &c->classes[comp_cvar_owner(c, cci, cvn)];
-      int cv = comp_cvar_index(ci, cvn);
-      if (cv < 0 || ci->cvar_nullable_int[cv] || !ty_is_int_or_float(ci->cvar_types[cv])) continue;
-      if (nullable_int_value(c, av[1])) { ci->cvar_nullable_int[cv] = 1; changed = 1; }
-    }
-    /* `@@x ||= v` reads the slot before any write set it: that read is nil,
-       so the slot holds a nil (the `||=` / `&&=` test is on it) */
-    NT_FOREACH_KIND(nt, NK_ClassVariableOrWriteNode, id) {
-      ClassInfo *ci = NULL;
-      int cv = cvar_slot(c, id, &ci);
-      if (cv < 0 || ci->cvar_nullable_int[cv]) continue;
-      if (!ty_is_int_or_float(ci->cvar_types[cv])) continue;
-      ci->cvar_nullable_int[cv] = 1; changed = 1;
-    }
-    NT_FOREACH_KIND(nt, NK_ClassVariableAndWriteNode, id) {
-      ClassInfo *ci = NULL;
-      int cv = cvar_slot(c, id, &ci);
-      if (cv < 0 || ci->cvar_nullable_int[cv]) continue;
-      if (!ty_is_int_or_float(ci->cvar_types[cv])) continue;
-      ci->cvar_nullable_int[cv] = 1; changed = 1;
-    }
+    changed |= mark_nullable_cvars(c);
     changed |= mark_nullable_param_block_round(c, imeth, nimeth, &cm_cls, &cm_cap);
     nn_marks_moved(c, &nn_sig);
     if (!changed) { converged = 1; break; }

@@ -23420,6 +23420,19 @@ static void oa_uf_union(OAS *sl, int a, int b) {
    row joins it to this, and the component stays the boxed table. */
 #define OA_CLS_PIA (-1002)
 #define OA_CLS_IS_ROW(x) (OA_CLS_IS_NESTED(x) || (x) == OA_CLS_PIA)
+/* Does the builtin part of node's facts name classes some path of the program's gives it? One of any builtin class is a
+   walk with no answer; and so is the Array of a builtin's own call (`queue[i]`, which a Range index would slice). */
+static int oa_builtin_part_named(Compiler *c, int node, const ClsSet *s) {
+  int n = 0, all = 1;
+  for (int k = 0; k <= CLS_BK_OTHER; k++) { if (cls_bk_has(s, k)) n += k != CORE_ARRAY; else all = 0; }
+  if (all) return 0;
+  if (nt_kind(c->nt, node) == NK_CallNode) {
+    /* (an attribute's read is its writes, whose Array no slice gives) */
+    const char *nm = nt_str(c->nt, node, "name");
+    return an_user_defines_method(c, nm) || (n > 0 && nt_ref(c->nt, node, "arguments") < 0 && an_user_defines_or_reads(c, nm));
+  }
+  return n > 0;
+}
 /* What a boxed value's class facts say of the class of a pointer array it
    is put in: the one class of the program's it is an instance of, -2 for a
    value that is no object of the program or is one of several classes, and
@@ -23436,7 +23449,9 @@ static int oa_boxed_class_of(Compiler *c, int node) {
      pushed into it were read as Skips. */
   int k = cls_set_next(s, -1);
   if (s->n != 1 || k >= c->nclasses) return -2;
-  if (builtin) return -1;
+  /* (a builtin part that names its classes is a value seen on some path, `n == 1 ? 9 : self`: the pointer array held it
+     as nil. One of any builtin class is a walk with no answer, and no evidence.) */
+  if (builtin) return oa_builtin_part_named(c, node, s) ? -2 : -1;
   return k;
 }
 /* the single user-object class of a node's value, a nested scalar-array
@@ -23715,6 +23730,7 @@ static int oa_own_elem(Compiler *c, OAS *sl, int S, int node, const int *read_sl
   return any;
 }
 static int oa_elem_evidence(Compiler *c, OAS *sl, int S, int node, const int *read_slot) {
+  int whole = node;
   /* a sequence's value is its last statement's (`t << (f; x)`): the rows
      before it are run for their effects, and are no element */
   while (node >= 0 && nt_kind(c->nt, node) == NK_ParenthesesNode) {
@@ -23736,6 +23752,8 @@ static int oa_elem_evidence(Compiler *c, OAS *sl, int S, int node, const int *re
     ec = nt_kind(c->nt, node) == NK_LocalVariableReadNode ? oa_local_write_evidence(c, node) : oa_obj_class_of(c, node);
   }
   else ec = oa_obj_class_of(c, node);
+  /* (a call a pass split into a sequence, a method_missing's among them, keeps its class facts on the sequence) */
+  if (ec == -1 && boxed && whole != node && oa_boxed_class_of(c, whole) == -2) ec = -2;
   if (ec == -1 && node >= 0 && nt_kind(c->nt, node) == NK_CallNode) {
     int A = oa_elem_recv_slot(c, node, read_slot, comp_parent_map(c), c->nt->count, NULL, 0);
     if (A >= 0 && A != S && ty_is_obj_array(sl[A].old_pin)) {

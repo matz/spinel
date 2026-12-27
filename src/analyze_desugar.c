@@ -14815,6 +14815,8 @@ int desugar_ostruct_member_shadow(Compiler *c) {
       if (rheld) { rr[i] = ast_lvar_read(nt, rn); nt_node_set_int(nt, rr[i], "depth", 0); }
       else rr[i] = nt_clone_subtree(nt, recv);
     }
+    /* (the call without its receiver, which the member test holds: the receiver may be all of a chain) */
+    nt_node_set_ref(nt, id, "receiver", -1);
     int kept = nt_clone_subtree(nt, id);
     if (kept < 0) break;
     nt_node_set_int(nt, kept, "ostruct_kept", 1);

@@ -7112,6 +7112,14 @@ static void cf_super(CF *f, int v, NodeKind k) {
     cf_class_reflection_answer(f, v, cf_every_class(f));
     return;
   }
+  /* a super in a method_missing that reaches BasicObject's raises NoMethodError: it answers no value. (A subclass
+     of a builtin that has one, OpenStruct or a Delegator, reaches that one, and a module's any class's.) */
+  if (!anc_user && !s->is_cmethod && sp_streq(name, METHOD_MISSING_NAME) && s->class_id >= 0 && s->class_id < c->nclasses &&
+      !comp_class_is_module(c, &c->classes[s->class_id])) {
+    int own = 0;
+    const char *root = comp_super_builtin_root(c, s->class_id, &own);
+    if (root && !own && (sp_streq(root, "Object") || sp_streq(root, "BasicObject"))) return;
+  }
   if (!anc_user && !(s->is_cmethod && sp_streq(name, "new"))) {
     int ik = s->is_cmethod ? -1 : cf_inst_class(f, mi);
     /* Object#freeze and #itself answer self, which a reopened Array, Hash or String does not hold as an object of

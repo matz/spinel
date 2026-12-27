@@ -42,3 +42,10 @@ ints[0] = [10, 20]
 floats[1] = [10.5, 20.5]
 p ints[0][1]
 p floats[1][0]
+
+# a value read out of an Array of mixed values: its class is not named by any
+# path, so the array stays narrowed and its slot takes the boxed pointer
+held = [Box.new(5), 9]
+kept = [Box.new(1), Box.new(2)]
+kept[1] = held[0]
+p kept[0].v, kept[1].v, kept.length

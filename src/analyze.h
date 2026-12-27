@@ -551,6 +551,8 @@ int elab_own_undef_at(Compiler *c, int cls, const char *name, LoadPoint p);
 /* Does cls's own instance history of name hold an undef or a removal, at any point (1 where the record is not made
    yet)? */
 int elab_own_has_undef(Compiler *c, int cls, const char *name);
+/* ...an undef only, not a removal (1 where the record is not made yet)? */
+int elab_own_has_undef_only(Compiler *c, int cls, const char *name);
 /* May any class's or module's own history of name hold an undef or a removal (elab_own_has_undef of some class; 1
    where the record is not made yet)? */
 int elab_name_may_be_gone(Compiler *c, const char *name);

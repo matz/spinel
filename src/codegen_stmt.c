@@ -1365,7 +1365,7 @@ static void emit_output_printf(Compiler *c, const NodeTable *nt, const int *argv
 static void emit_output_exit(Compiler *c, int is_bang, const int *argv, int argc, Buf *b, int indent) {
   const char *xfn = is_bang ? "exit" : "sp_exit_raise";
   emit_indent(b, indent);
-  if (argc == 0) { buf_printf(b, "%s(0);\n", xfn); return; }
+  if (argc == 0) { buf_printf(b, "%s(%d);\n", xfn, is_bang); return; }
   Repr xtr = repr_of(c, argv[0]);
   TyKind xt = xtr.as_ty;
   if (xtr.kind == RK_BOXED) { buf_printf(b, "%s(sp_poly_exit_status(", xfn); emit_expr(c, argv[0], b); buf_puts(b, "));\n"); }

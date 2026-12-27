@@ -10,3 +10,5 @@ config_string:NoMethodError
 99
 cls_other:NoMethodError
 clock_ok
+arg
+arg

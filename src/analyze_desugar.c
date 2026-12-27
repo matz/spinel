@@ -1372,13 +1372,14 @@ static int cve_recv_class_value(Compiler *c, int recv) {
   int k = cls_set_next(s, -1);
   return k >= c->cls_fact_ncls;
 }
-static int cve_rewrite(Compiler *c, int n, const int *par, int depth) {
+static int cve_rewrite(Compiler *c, int n, int depth) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (n < 0 || n >= c->node_cap || depth > 256) return 0;
   NodeKind k = nt_kind(nt, n);
   if (nt_is_class_mod_def_kind(k) || k == NK_LambdaNode) return 0;
   int changed = 0;
-  if (k == NK_InstanceVariableReadNode && par[n] >= 0) {
+  int up = k == NK_InstanceVariableReadNode ? comp_parent_map(c)[n] : -1;
+  if (up >= 0) {
     const char *iv = nt_str(nt, n, "name");
     if (!iv) return 0;
     int base = nt->count;
@@ -1386,7 +1387,7 @@ static int cve_rewrite(Compiler *c, int n, const int *par, int depth) {
     nt_node_set_int(nt, sn, "ie_self", 1);
     int sym = ast_sym(nt, iv);
     int call = ast_call(nt, sn, "instance_variable_get", ast_args(nt, &sym, 1));
-    nt_replace_child(nt, par[n], n, call);
+    nt_replace_child(nt, up, n, call);
     comp_stamp_nodes_from(c, base, n);
     return 1;
   }
@@ -1421,16 +1422,21 @@ static int cve_rewrite(Compiler *c, int n, const int *par, int depth) {
       }
     }
   }
-  int ch;
-  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch);)
-    if (ch != skip) changed |= cve_rewrite(c, ch, par, depth + 1);
+  /* (the children first: a read rewritten in a list of n's replaces the list) */
+  int ch, nk = 0, cap = 0, *kids = NULL;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch);) {
+    SP_VEC_ENSURE(kids, cap, nk + 1, 8);
+    kids[nk++] = ch;
+  }
+  for (int i = 0; i < nk; i++)
+    if (kids[i] != skip) changed |= cve_rewrite(c, kids[i], depth + 1);
+  free(kids);
   return changed;
 }
 int desugar_class_value_eval_blocks(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, n0 = nt->count;
   int *calls, ncalls = an_calls_named_if(c, is_eval_exec_family, n0, &calls);
-  const int *par = NULL;
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode || nt_int(nt, id, "cve_done", 0)) continue;
@@ -1447,9 +1453,8 @@ int desugar_class_value_eval_blocks(Compiler *c) {
         nt_subtree_has_kind(nt, body, NK_InstanceVariableOrWriteNode) ||
         nt_subtree_has_kind(nt, body, NK_InstanceVariableAndWriteNode) ||
         nt_subtree_has_kind(nt, body, NK_InstanceVariableTargetNode)) continue;
-    if (!par) par = comp_parent_map(c);
     nt_node_set_int(nt, id, "cve_done", 1);
-    changed |= cve_rewrite(c, body, par, 0);
+    changed |= cve_rewrite(c, body, 0);
   }
   free(calls);
   return changed;
@@ -48796,8 +48801,9 @@ static void bx_blank_versions(NodeTable *nt, int d) {
    after it takes the ordinary path. The new
    head; or, where d may run within a def, a block or a lambda, or its
    order against a version is unknown, -1 with every version blanked */
-static int bx_insert_opaque(Compiler *c, BxAnchor *A, const int *par, int head, int d) {
+static int bx_insert_opaque(Compiler *c, BxAnchor *A, int head, int d) {
   NodeTable *nt = (NodeTable *)c->nt;
+  const int *par = nt_parents(nt);
   int ok = 1, newer = -1, v = head, at = d;
   /* (its point: the statement of its file's top level that holds it) */
   for (int a = par[d]; a >= 0 && ok; a = par[a]) {
@@ -49133,7 +49139,6 @@ static int bx_register_reopen_def(Compiler *c, BiRoots *br, BxTables *T, int def
 
 static void bx_mark_unseen_reopens(Compiler *c, BxAnchor *A, BxTables *T, int xcount, const unsigned char *bx_seen) {
   NodeTable *nt = (NodeTable *)c->nt;
-  const int *par = nt_parents(nt);
   /* A def of the core class's method the walk did not reach (in a reopen under
      an `if` or in a block, wrapped in `private`, or in a file with no anchor)
      may replace the copied method where the walk cannot tell: join versions as
@@ -49142,6 +49147,7 @@ static void bx_mark_unseen_reopens(Compiler *c, BxAnchor *A, BxTables *T, int xc
     if (nt_kind(nt, d) != NK_DefNode || bx_seen[d] || nt_ref(nt, d, "receiver") >= 0 ||
         nt_int(nt, d, "node_bi", 0)) continue;
     const char *name = nt_str(nt, d, "name");
+    const int *par = nt_parents(nt);   /* (asked again for each def: bx_insert_opaque adds nodes) */
     int ct = par[d];
     while (ct >= 0 && !nt_is_scope_owner_kind(nt_kind(nt, ct)) && nt_kind(nt, ct) != NK_ProgramNode) ct = par[ct];
     if (!name || ct < 0 || !class_def_opens_frame(nt, ct)) continue;
@@ -49157,10 +49163,10 @@ static void bx_mark_unseen_reopens(Compiler *c, BxAnchor *A, BxTables *T, int xc
     }
     int bi = sp_builtin_extra_name_index(bx, name);
     if (bi >= 0 && T->gdef[bx] && T->gdef[bx][bi] >= 0)
-      T->gdef[bx][bi] = bx_insert_opaque(c, A, par, T->gdef[bx][bi], d);
+      T->gdef[bx][bi] = bx_insert_opaque(c, A, T->gdef[bx][bi], d);
     for (int m = 0; m < T->odef_n[bx]; m++)
       if (T->odef_def[bx][m] >= 0 && sp_streq(T->odef_name[bx][m], name))
-        T->odef_def[bx][m] = bx_insert_opaque(c, A, par, T->odef_def[bx][m], d);
+        T->odef_def[bx][m] = bx_insert_opaque(c, A, T->odef_def[bx][m], d);
   }
 }
 

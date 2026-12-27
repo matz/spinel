@@ -3347,39 +3347,6 @@ int subtree_writes_var(Compiler *c, int id, const char *nm, int kind) {
   return 0;
 }
 
-/* An operator op-assigned to a local of class cid2 that a switch arm can
-   call directly: one parameter, no block (yielded, or a `&` parameter named
-   or not), and an answer of cid2's class or one below (emit_op_assign_lv) */
-static int opa_fits(Compiler *c, const Scope *s, int cid2) {
-  TyKind r = (TyKind)s->ret;
-  return s->nparams == 1 && !s->yields && !s->blk_param && ty_is_object(r) &&
-         (ty_object_class(r) == cid2 || is_descendant(c, ty_object_class(r), cid2));
-}
-/* Does class k, strictly below cid2, answer op with an operator of its own
-   (not mi2, the class's) that fits and takes the argument (of type p2t) as
-   it is or boxed? *ks and *kdef: that operator and its class */
-static int opa_arm(Compiler *c, int id, const char *op, int cid2, int k, int mi2, TyKind p2t,
-                   Scope **ks, int *kdef) {
-  if (k == cid2 || !is_descendant(c, k, cid2)) return 0;
-  MethodLookup kl = { .def_class = -1 };
-  int km = call_target(c, id, k, op, 0, &kl);
-  if (km < 0 || km == mi2 || kl.def_class < 0) return 0;
-  /* (a private or protected one raises; the class's call keeps its answer) */
-  if (cplan_method_vis(c, id, k, op, 0, NULL) != SP_VIS_PUBLIC) return 0;
-  Scope *s = &c->scopes[km];
-  LocalVar *kp = s->nparams >= 1 ? scope_local(s, s->pnames[0]) : NULL;
-  if (!kp || !(kp->type == p2t || (kp->type == TY_POLY && p2t != TY_POLY)) || !opa_fits(c, s, cid2)) return 0;
-  /* (an Integer or Float the class's operator takes with its nil beside it
-     goes only to one that takes it so too, or boxed; a plain one is lifted
-     in the arm) */
-  Scope *bs = &c->scopes[mi2];
-  LocalVar *bp = bs->nparams >= 1 ? scope_local(bs, bs->pnames[0]) : NULL;
-  if (bp && slot_is_oint(bp) && kp->type != TY_POLY && !(kp->type == p2t && slot_is_oint(kp))) return 0;
-  if (ks) *ks = s;
-  if (kdef) *kdef = kl.def_class;
-  return 1;
-}
-
 /* The read side of a local's `x OP= v`. Ruby reads x before it evaluates v,
    but the arms below spell the read as `lval` beside the rhs, and C leaves
    the order of the two unspecified: `x += (x = 100.0; 2.25)` became
@@ -3568,22 +3535,6 @@ void emit_named_op_write(Compiler *c, int id, int value, Buf *b) {
   free(ref.p);
 }
 
-/* A user-defined OP in target OP= rhs takes the same argument as a
-   method call. Finish its prelude before opening the temporary's
-   declaration, since a nested call can emit statements of its own. */
-static int emit_op_assign_argument(Compiler *c, Scope *m, LocalVar *param, int rhs) {
-  int t = ++g_tmp;
-  Buf value = {0};
-  if (param) emit_arg_or_default(c, m, 0, rhs, &value);
-  else emit_expr(c, rhs, &value);
-  emit_indent(g_pre, g_indent);
-  if (param) emit_slot_ctype(c, param, g_pre);
-  else emit_ctype(c, repr_as_ty(c, rhs), g_pre);
-  buf_printf(g_pre, " _t%d = %s;\n", t, value.p);
-  free(value.p);
-  return t;
-}
-
 static void emit_op_assign_lv(Compiler *c, int id, Buf *b, int indent,
                               const char *lval) {
   const NodeTable *nt = c->nt;
@@ -3751,58 +3702,6 @@ static void emit_op_assign_lv(Compiler *c, int id, Buf *b, int indent,
     }
     if (k && (vt == t || rhs_empty_lit) && emit_array_op_assign(c, lval, t, op, v, b))
       return;
-  }
-  if (ty_is_object(t)) {
-    MethodLookup ml = { .def_class = -1 };
-    int cid2 = ty_object_class(t);
-    int mi2 = call_target(c, id, cid2, op, 0, &ml);
-    if (mi2 >= 0) {
-      Scope *ms2 = &c->scopes[mi2];
-      LocalVar *p2 = ms2->nparams >= 1 ? scope_local(ms2, ms2->pnames[0]) : NULL;
-      TyKind p2t = p2 ? p2->type : repr_as_ty(c, v);
-      /* A class below with an operator of its own: the object may be of
-         that class. A switch on the class the object is gives an arm to
-         each such class whose operator takes the argument as the class's
-         does (or boxed) and answers an object the local holds; the class's
-         own objects, and the rest, take the class's operator as before */
-      int narms = 0;
-      if (p2 && ml.def_class >= 0 && cplan_overridden(c, cid2, op, 0) && !comp_ty_value_obj(c, t) &&
-          !class_is_exc_subclass(c, cid2) && opa_fits(c, ms2, cid2))
-        for (int k = 0; k < c->nclasses; k++) narms += opa_arm(c, id, op, cid2, k, mi2, p2t, NULL, NULL);
-      const char *rd = lv_op_assign_src(c, lval, t, cap, rtn, sizeof rtn);
-      int atmp2 = emit_op_assign_argument(c, ms2, p2, v);
-      int p2o = p2 && slot_is_oint(p2);
-      /* (the answer cast to the local's class where it is an object of a
-         class below it, `def -(o) = Silver.new` into a Coin local) */
-      TyKind mr = (TyKind)ms2->ret;
-      int below = ty_is_object(mr) && ty_object_class(mr) != cid2 && is_descendant(c, ty_object_class(mr), cid2);
-      char cast[300] = "";
-      if (below || narms) snprintf(cast, sizeof cast, "(sp_%s *)", c->classes[cid2].c_name);
-      if (narms) {
-        /* (the switch reads the object's class: a nil local raises the
-           NoMethodError `x + 1` raises, after the argument has run) */
-        buf_printf(b, "if (SP_UNLIKELY(!(%s))) sp_nil_recv_raise(\"%s\"); ", rd, op);
-        buf_puts(b, "switch ("); emit_obj_dispatch_key(c, cid2, rd, b); buf_puts(b, ") {");
-        for (int k = 0; k < c->nclasses; k++) {
-          Scope *ks = NULL; int kdef = -1;
-          if (!opa_arm(c, id, op, cid2, k, mi2, p2t, &ks, &kdef)) continue;
-          LocalVar *kp = scope_local(ks, ks->pnames[0]);
-          char at[32]; snprintf(at, sizeof at, "_t%d", atmp2);
-          Buf ab; memset(&ab, 0, sizeof ab);
-          if (kp->type == TY_POLY && p2o) buf_printf(&ab, "%s(%s)", oint_box(p2t), at);
-          else if (kp->type == TY_POLY && p2t != TY_POLY) emit_boxed_repr(c, repr_rendered(c, p2t, repr_of_slot(c, p2).handle), at, &ab);
-          else if (slot_is_oint(kp) && !p2o) buf_printf(&ab, "%s(%s)", oint_of(p2t), at);
-          buf_printf(b, " case %d: %s = %s%s((sp_%s *)%s, %s); break;", k, lval, cast,
-                     mc_method(c, ks), c->classes[kdef].c_name, rd, ab.p ? ab.p : at);
-          free(ab.p);
-        }
-        buf_puts(b, " default: ");
-      }
-      buf_printf(b, "%s = %s%s((sp_%s *)%s, _t%d);", lval, cast, mc_method(c, ms2),
-                 c->classes[ml.def_class].c_name, rd, atmp2);
-      buf_puts(b, narms ? " break; }\n" : "\n");
-      return;
-    }
   }
   /* Poly local (e.g. an int seeded then widened by a float op): defer the
      arithmetic to the runtime's tag-dispatching sp_poly_<op>. */
@@ -21848,104 +21747,6 @@ static void emit_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, const 
   buf_puts(b, "\n");
 }
 
-/* `@ivar OP= rhs` on a poly ivar when a reachable instantiated user class
-   defines `OP` (and no String/Array/Hash subclass intercepts it). Snapshots
-   `@ivar` before evaluating `rhs` and roots the staged RHS temp for any
-   reference-bearing type. Returns 1 if emitted. */
-static int emit_ivar_op_poly_user(Compiler *c, int id, const char *ref, int ref_snap,
-                                  const char *op, int ival, Buf *b, int indent) {
-  int poly_defcls = -1, poly_mi = -1;
-  for (int ci = 0; ci < c->nclasses; ci++) {
-    if (!c->classes[ci].instantiated) continue;
-    MethodLookup ml = { .def_class = -1 };
-    int mi2 = call_target(c, id, ci, op, 0, &ml);
-    if (mi2 >= 0 && !c->scopes[mi2].reachable) continue;
-    if (mi2 >= 0) { poly_mi = mi2; poly_defcls = ml.def_class; break; }
-  }
-  if (poly_mi < 0 || poly_defcls < 0 || bsub_op_call(c, id, op)) return 0;
-
-  char saved[32];
-  const char *rd = ref_snap ? ref : lv_op_assign_src(c, ref, TY_POLY, 1, saved, sizeof saved);
-
-  Repr rhstr = repr_of(c, ival);
-  TyKind rhst = rhstr.as_ty;
-  Scope *pms = &c->scopes[poly_mi];
-  LocalVar *pp = pms->nparams >= 1 ? scope_local(pms, pms->pnames[0]) : NULL;
-  Repr ppr = (pp && pp->type != TY_UNKNOWN) ? repr_of_slot(c, pp) : rhstr;
-  TyKind paramt = ppr.as_ty;
-  int paramt_h = ppr.handle;
-  if (paramt == TY_UNKNOWN) { paramt = TY_INT; paramt_h = 0; }
-  int iatmp = ++g_tmp;
-  const char *pnum = sp_streq(op, "+") ? "sp_poly_add" : sp_streq(op, "-") ? "sp_poly_sub"
-                   : sp_streq(op, "*") ? "sp_poly_mul" : sp_streq(op, "/") ? "sp_poly_div"
-                   : sp_streq(op, "%") ? "sp_poly_mod" : sp_streq(op, "|") ? "sp_poly_bor"
-                   : sp_streq(op, "&") ? "sp_poly_band" : sp_streq(op, "^") ? "sp_poly_bxor"
-                   : sp_streq(op, "<<") ? "sp_poly_shl" : sp_streq(op, ">>") ? "sp_poly_shr"
-                   : sp_streq(op, "**") ? "sp_poly_pow_recv" : NULL;
-  Buf irv = {0};
-  TyKind tmpt = paramt;
-  int tmpt_h = paramt_h;
-  if (paramt != TY_POLY && (rhst != paramt || paramt_h) && pnum) { tmpt = TY_POLY; tmpt_h = 0; }
-  if (tmpt == TY_POLY && rhstr.kind != RK_BOXED) {
-    emit_boxed(c, ival, &irv);
-  } else if (tmpt != TY_POLY && rhstr.kind == RK_BOXED) {
-    Buf rvb = {0};
-    emit_expr(c, ival, &rvb);
-    emit_unbox_repr(c, repr_rendered(c, paramt, paramt_h), rvb.p ? rvb.p : "sp_box_nil()", &irv);
-    free(rvb.p);
-  } else if (tmpt_h) {
-    emit_strbuf_handle_of(c, ival, &irv);
-  } else {
-    emit_expr(c, ival, &irv);
-  }
-  Buf *pre = g_pre ? g_pre : b;
-  int pre_ind = g_pre ? g_indent : indent;
-  emit_indent(pre, pre_ind);
-  emit_repr_ctype(c, repr_rendered(c, tmpt, tmpt_h), pre);
-  buf_printf(pre, " _t%d = %s;\n", iatmp, irv.p ? irv.p : "");
-  free(irv.p);
-  emit_gc_root_tmp_lines_h(c, tmpt, tmpt_h, iatmp, pre_ind, pre);
-
-  char uarg[96];
-  if (tmpt == paramt && tmpt_h == paramt_h) {
-    snprintf(uarg, sizeof uarg, "_t%d", iatmp);
-  } else {
-    char itn[24]; snprintf(itn, sizeof itn, "_t%d", iatmp);
-    Buf ub = {0};
-    emit_unbox_repr(c, repr_rendered(c, paramt, paramt_h), itn, &ub);
-    snprintf(uarg, sizeof uarg, "%s", ub.p ? ub.p : itn);
-    free(ub.p);
-  }
-  int pval = c->classes[poly_defcls].is_value_type;
-  emit_indent(b, indent);
-  if (pnum) buf_printf(b, "%s = ((%s).tag == SP_TAG_OBJ && (%s).cls_id == %d) ? ",
-                       ref, rd, rd, poly_defcls);
-  else buf_printf(b, "%s = ", ref);
-  Buf opc = {0};
-  buf_printf(&opc, "%s(%s(sp_%s *)(%s).v.p, %s)",
-             mc_method(c, pms), pval ? "*" : "",
-             c->classes[poly_defcls].c_name, rd, uarg);
-  if (pms->ret != TY_UNKNOWN) {
-    emit_boxed_ret_call(c, pms, opc.p, b);
-  } else if (pval) {
-    buf_printf(b, "sp_box_vobj_%s(%s)", c->classes[poly_defcls].c_name, opc.p);
-  } else {
-    buf_printf(b, "sp_box_nullable_obj((void *)(%s), %d)", opc.p, poly_defcls);
-  }
-  free(opc.p);
-  if (pnum) {
-    buf_printf(b, " : %s(%s, ", pnum, rd);
-    if (tmpt == TY_POLY) buf_printf(b, "_t%d", iatmp);
-    else {
-      char itn[24]; snprintf(itn, sizeof itn, "_t%d", iatmp);
-      emit_boxed_text(c, paramt, itn, b);
-    }
-    buf_puts(b, ")");
-  }
-  buf_puts(b, ";\n");
-  return 1;
-}
-
 /* `@ivar OP= rhs` statement. */
 static void emit_ivar_op_write_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt) {
   const char *op = nt_str(nt, id, "binary_operator");
@@ -22044,30 +21845,13 @@ static void emit_ivar_op_write_stmt(Compiler *c, int id, Buf *b, int indent, con
       buf_puts(b, ";\n");
     }
   } else if (op && ty_is_object(vt)) {
-    MethodLookup ml = { .def_class = -1 };
-    int icid = ty_object_class(vt);
-    int imi = call_target(c, id, icid, op, 0, &ml);
-    if (imi >= 0) {
-      Scope *ims = &c->scopes[imi];
-      LocalVar *ip = ims->nparams >= 1 ? scope_local(ims, ims->pnames[0]) : NULL;
-      char saved[32];
-      const char *rd = ref_snap ? ref : lv_op_assign_src(c, ref, vt, 1, saved, sizeof saved);
-      int iatmp = emit_op_assign_argument(c, ims, ip, ival);
-      emit_indent(b, indent);
-      buf_printf(b, "%s = %s((sp_%s *)%s, _t%d);\n",
-                 ref, mc_method(c, ims), c->classes[ml.def_class].c_name, rd, iatmp);
-    } else {
-      emit_indent(b, indent);
+    free(guard.p); free(slot.p);
+    unsupported(c, id, "ivar op= on an object, whose slot does not keep the answer");
+  } else if (op && vt == TY_POLY) {
+    emit_indent(b, indent);
+    if (!emit_poly_op_assign(c, ref, op, ival, 1, b)) {
       buf_printf(b, "%s %s= ", ref, op);
       emit_expr(c, ival, b); buf_puts(b, ";\n");
-    }
-  } else if (op && vt == TY_POLY) {
-    if (!emit_ivar_op_poly_user(c, id, ref, ref_snap, op, ival, b, indent)) {
-      emit_indent(b, indent);
-      if (!emit_poly_op_assign(c, ref, op, ival, 1, b)) {
-        buf_printf(b, "%s %s= ", ref, op);
-        emit_expr(c, ival, b); buf_puts(b, ";\n");
-      }
     }
   } else {
     emit_indent(b, indent);

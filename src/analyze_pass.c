@@ -38955,7 +38955,7 @@ static void cr_collect_name_versions(Compiler *c, int id, const char *nm, char *
   if (nm && ct_version_marked(c, nm)) ct_version_classes(c, id, nm, cr_mark_version, &m);
 }
 static void cr_collect_versions(Compiler *c, const NodeTable *nt, int id, char ***out, int *n, int *cap) {
-  const char *names[2];
+  const char *names[CALL_NAMES_MAX];
   CrMarks m = { out, n, cap };
   /* a copy of an object: the initialize_copy entry it runs where it may meet none (cplan_copy_hook_fn), which no call
      names */

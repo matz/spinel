@@ -1,0 +1,22 @@
+{"y" => "1", "y" => :s}
+2
+true
+"1"
+nil
+{"y" => "1", "y" => :s}
+true
+{"y" => "1", "y" => :s}
+true
+{"y" => "1"}
+true
+2
+true
+3
+2
+{b: 2}
+true
+true
+true
+{"b" => 2}
+false
+2

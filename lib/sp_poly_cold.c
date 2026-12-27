@@ -23764,8 +23764,12 @@ sp_RbVal sp_poly_kept_result(sp_RbVal orig, sp_PolyArray *kept) {
   if (!(orig.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(orig.cls_id)))
     return sp_box_poly_array(kept);
   SP_GC_ROOT(kept);   /* walked below, across the hash allocation and its growth */
+  /* (one of a Hash comparing by identity does so too, and keeps its equal keys apart) */
+  sp_bool ident = orig.cls_id == SP_BUILTIN_POLY_POLY_HASH ? ((sp_PolyPolyHash *)orig.v.p)->ident
+                : orig.cls_id == SP_BUILTIN_SYM_POLY_HASH ? ((sp_SymPolyHash *)orig.v.p)->ident : FALSE;
   sp_PolyPolyHash *h = sp_PolyPolyHash_new();
   SP_GC_ROOT(h);
+  h->ident = ident;
   for (sp_int i = 0; kept && i < kept->len; i++) {
     sp_RbVal pair = kept->data[i];
     sp_PolyPolyHash_set(h, sp_poly_arr_get(pair, 0), sp_poly_arr_get(pair, 1));

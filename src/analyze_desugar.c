@@ -25793,14 +25793,88 @@ static int print_is_builtin(Compiler *c, int id, int recv) {
   for (int i = 0; i < n; i++) if (call_answers(c, id, ds[i], "print", CT_CMETHOD, NULL)) return 0;
   return 1;
 }
+/* May the program give $_ a value: does it read $_ (a frame that reads it
+   has its gets write it), write it, or call a gets or readline? */
+static int program_may_set_lastline(Compiler *c) {
+  if (comp_reads_lastline(c)) return 1;
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_GlobalVariableWriteNode, g) {
+    const char *gn = nt_str(nt, g, "name");
+    if (gn && (sp_streq(gn, "$_") || sp_streq(gn, "$LAST_READ_LINE"))) return 1;
+  }
+  return an_calls_named_first(c, "gets") >= 0 || an_calls_named_first(c, "readline") >= 0;
+}
+/* A print whose one argument is a splat prints $_ when the splat is empty,
+   as a print with no arguments does: `print(*a)` is
+     (__pls = [*a]; __pls.empty? ? print($_) : print(*__pls))
+   with a receiver read once first, into __plr, as CRuby evaluates it before
+   the arguments. The call itself is the second arm, marked so that it is
+   rewritten once. Only in a program that may give $_ a value: elsewhere $_
+   is nil and prints nothing, as the empty splat does. */
+static void print_splat_last_line(Compiler *c, int id, int recv, int splat, int **parent) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (!*parent) *parent = an_parent_map(nt);
+  if (!*parent || (*parent)[id] < 0) return;
+  int par = (*parent)[id], mark = nt->count;
+  Scope *sc = comp_scope_of(c, id);
+  char rn[48], tn[48];
+  snprintf(rn, sizeof rn, "__plr_%d", id);
+  snprintf(tn, sizeof tn, "__pls_%d", id);
+  int st[4], ns = 0;
+  if (recv >= 0) st[ns++] = an_temp_node(nt, sc, rn, recv);
+  st[ns++] = an_temp_node(nt, sc, tn, ast_array(nt, &splat, 1));
+  int rd = fwd_new_node_like(nt, id, "GlobalVariableReadNode");
+  nt_node_set_str(nt, rd, "name", "$_");
+  int empty_call = fwd_new_node_like(nt, id, "CallNode");
+  nt_node_set_str(nt, empty_call, "name", "print");
+  nt_node_set_ref(nt, empty_call, "receiver", recv >= 0 ? an_temp_node(nt, sc, rn, -1) : -1);
+  nt_node_set_ref(nt, empty_call, "arguments", ast_args(nt, &rd, 1));
+  nt_node_set_ref(nt, empty_call, "block", -1);
+  int sp = fwd_new_node_like(nt, id, "SplatNode");
+  nt_node_set_ref(nt, sp, "expression", an_temp_node(nt, sc, tn, -1));
+  nt_node_set_ref(nt, id, "receiver", recv >= 0 ? an_temp_node(nt, sc, rn, -1) : -1);
+  nt_node_set_ref(nt, id, "arguments", ast_args(nt, &sp, 1));
+  nt_node_set_int(nt, id, "lastline_splat", 1);
+  int els = fwd_new_node_like(nt, id, "ElseNode");
+  nt_node_set_ref(nt, els, "statements", ast_stmts(nt, &id, 1));
+  int ifn = fwd_new_node_like(nt, id, "IfNode");
+  /* (the builtin's empty?, whatever a reopening of Array gives the name) */
+  int none = ast_call(nt, an_temp_node(nt, sc, tn, -1), "empty?", -1);
+  nt_mark_builtin_call(nt, none);
+  nt_node_set_ref(nt, ifn, "predicate", none);
+  nt_node_set_ref(nt, ifn, "statements", ast_stmts(nt, &empty_call, 1));
+  nt_node_set_ref(nt, ifn, "subsequent", els);
+  st[ns++] = ifn;
+  int paren = ast_paren(nt, ast_stmts(nt, st, ns));
+  nt_replace_child(nt, par, id, paren);
+  comp_gvar_intern(c, "_");
+  comp_stamp_scope_from(c, mark, id);
+  long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+  for (int j = mark; j < nt->count; j++) {
+    if (!nt_int(nt, j, "node_line", 0)) nt_node_set_int(nt, j, "node_line", line);
+    if (!nt_int(nt, j, "node_file", 0)) nt_node_set_int(nt, j, "node_file", file);
+  }
+}
 int desugar_print_last_line(Compiler *c) {
   unsigned long long work = nt_work_now();
   NodeTable *nt = (NodeTable *)c->nt;
-  int changed = 0, own = -1;
+  int changed = 0, own = -1, may_set = -1, *parent = NULL;
   for (int id = an_calls_named_first(c, "print"); id >= 0; id = an_calls_named_next(id)) {
     int argc = 0;
-    nt_call_args(nt, id, &argc);
-    if (argc != 0 || nt_ref(nt, id, "block") >= 0) continue;
+    const int *argv = nt_call_args(nt, id, &argc);
+    if (nt_ref(nt, id, "block") >= 0) continue;
+    int splat = -1;
+    /* (a bare print of a splat in a program that assigns $stdout goes through the stream's write, $_ for an empty
+       one: desugar_std_stream_bare_output's sbo_splat_output, whose call it marks kernel_out. Asked of the writes
+       themselves: std_stream_assigned answers from $stdout's type, which an early round has not settled.) */
+    int std_written = nt_int(nt, id, "kernel_out", 0) || (nt_ref(nt, id, "receiver") < 0 && gvar_has_write(c, "stdout"));
+    /* (not `io&.print(*a)`: a nil receiver skips the splat and the print, which the rewrite would evaluate) */
+    if (argc == 1 && nt_kind(nt, argv[0]) == NK_SplatNode && !nt_int(nt, id, "lastline_splat", 0) && !std_written &&
+        !nt_safe_nav(nt, id)) {
+      if (may_set < 0) may_set = program_may_set_lastline(c);
+      if (may_set) splat = argv[0];
+    }
+    if (argc != 0 && splat < 0) continue;
     int recv = nt_ref(nt, id, "receiver");
     if (recv >= 0) {
       TyKind rt = infer_type(c, recv);
@@ -25813,6 +25887,7 @@ int desugar_print_last_line(Compiler *c) {
     Scope *sc = comp_scope_of(c, id);
     if (sc && !sc->reachable) continue;
     if (own && !print_is_builtin(c, id, recv)) continue;
+    if (splat >= 0) { print_splat_last_line(c, id, recv, splat, &parent); changed = 1; continue; }
     int mark = nt->count;
     int rd = fwd_new_node_like(nt, id, "GlobalVariableReadNode");
     nt_node_set_str(nt, rd, "name", "$_");
@@ -25823,6 +25898,7 @@ int desugar_print_last_line(Compiler *c) {
     comp_stamp_scope_from(c, mark, id);
     changed = 1;
   }
+  free(parent);
   nt_work_step("desugar_print_last_line", work);
   return changed;
 }

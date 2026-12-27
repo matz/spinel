@@ -13280,6 +13280,12 @@ static int emit_object_clamp(Compiler *c, int id, Buf *b, const NodeTable *nt,
     emit_poly_clamp1(c, recv, argv[0], b);
     return 1;
   }
+  /* (a boxed argument, or a Range of the program's objects, or of Strings, Floats or Times, its ends read as the boxed
+     clamp reads them) */
+  if (nt_kind(nt, argv[0]) != NK_SplatNode && (repr_of(c, argv[0]).kind == RK_BOXED || (ty_is_range(ak) && ak != TY_RANGE))) {
+    emit_poly_clamp1(c, recv, argv[0], b);
+    return 1;
+  }
   if (repr_range_value(c, argv[0])) {
     buf_puts(b, "sp_obj_clamp_range(");
     emit_boxed(c, recv, b); buf_puts(b, ", ");

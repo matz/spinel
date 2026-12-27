@@ -60268,7 +60268,8 @@ static void desugar_ivar_reflection_self_recv(Compiler *c) {
    method (to_h) or an unsupported bare call (with) (#3226). Skip names the
    class shadows with a member accessor or a user method -- those already
    resolve. The SelfNode inherits the call's scope so self infers as the
-   instance (mirrors the instance_variable_get rewrite above). */
+   instance (mirrors the instance_variable_get rewrite above). Likewise
+   Comparable's named methods in a class that includes it. */
 static void desugar_struct_builtin_self_recv(Compiler *c) {
   /* Data and Struct expose different inherited surfaces: `with` is Data-only,
      while to_a/values/size/length/dig/each_pair are Struct-only. Rewriting a
@@ -60279,9 +60280,10 @@ static void desugar_struct_builtin_self_recv(Compiler *c) {
   static const char *const struct_native[] = {
     "to_h", "to_a", "values", "members", "size", "length",
     "dig", "deconstruct", "deconstruct_keys", "each_pair", NULL };
+  static const char *const comparable_native[] = { "clamp", "between?", NULL };
   NodeTable *ntm = (NodeTable *)c->nt;
   int nend = ntm->count;
-  int *self_ids = NULL, *self_scopes = NULL, npend = 0, cap = 0;
+  int *self_ids = NULL, *self_scopes = NULL, *splats = NULL, npend = 0, cap = 0, nsplat = 0;
   for (int id = 0; id < nend; id++) {
     if (nt_kind(ntm, id) != NK_CallNode) continue;
     if (nt_ref(ntm, id, "receiver") >= 0) continue;
@@ -60289,16 +60291,21 @@ static void desugar_struct_builtin_self_recv(Compiler *c) {
     if (!nm) continue;
     Scope *s = comp_scope_of(c, id);
     if (!s || s->is_cmethod || s->class_id < 0 || s->class_id >= c->nclasses) continue;
-    if (!c->classes[s->class_id].is_struct) continue;
-    const char *const *native = c->classes[s->class_id].is_data ? data_native : struct_native;
-    int is_native = 0;
-    for (int t = 0; native[t]; t++) if (sp_streq(nm, native[t])) { is_native = 1; break; }
-    if (!is_native) continue;
-    /* a member accessor of that name beats the inherited builtin */
-    const char *mn = ivar_name_of(nm);
-    if (comp_ivar_index(&c->classes[s->class_id], mn) >= 0) continue;
+    int comparable = str_in(nm, comparable_native) && class_is_comparable(c, s->class_id);
+    if (!comparable) {
+      if (!c->classes[s->class_id].is_struct) continue;
+      if (!str_in(nm, c->classes[s->class_id].is_data ? data_native : struct_native)) continue;
+      /* a member accessor of that name beats the inherited builtin */
+      if (comp_ivar_index(&c->classes[s->class_id], ivar_name_of(nm)) >= 0) continue;
+    }
     /* a user method of that name is dispatched directly, not as self.builtin */
     if (call_target(c, id, s->class_id, nm, 0, NULL) >= 0) continue;
+    int an = 0;
+    const int *av = nt_call_args(ntm, id, &an);
+    if (comparable && nt_argv_has_splat(ntm, av, an)) {
+      splats = sp_xrealloc(splats, (size_t)(nsplat + 1) * sizeof(int));
+      splats[nsplat++] = id;
+    }
     int sid = nt_new_node(ntm, "SelfNode");
     nt_set_self_receiver(ntm, id, sid);
     if (npend == cap) { cap = cap ? cap * 2 : 8;
@@ -60308,7 +60315,9 @@ static void desugar_struct_builtin_self_recv(Compiler *c) {
   }
   if (ntm->count != nend) comp_grow_node_arrays(c);
   for (int k = 0; k < npend; k++) c->nscope[self_ids[k]] = self_scopes[k];
-  free(self_ids); free(self_scopes);
+  /* (a splat is spread by the receiver, which the call had none of until now) */
+  for (int k = 0; k < nsplat; k++) expand_static_splat_args(c, splats[k], splats[k] + 1);
+  free(self_ids); free(self_scopes); free(splats);
 }
 /* (a growing list, not a fixed 64: a forward past the cap went unrecorded, and its forwarder was inlined with no block to hand on) */
 static void fwd_edge_add(int **from, int **to, int *n, int *cap, int f, int t) {

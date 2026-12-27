@@ -1821,8 +1821,9 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       }
     }
     if (sp_streq(name, "clamp") && argc == 1 &&
-        (infer_type(c, argv[0]) == TY_RANGE || (nt_kind(nt, argv[0]) != NK_SplatNode &&
-                                                cplan_clamp_arg_no_range(rt, infer_type(c, argv[0])))) &&
+        (ty_is_range(infer_type(c, argv[0])) ||
+         (nt_kind(nt, argv[0]) != NK_SplatNode &&
+          (infer_type(c, argv[0]) == TY_POLY || cplan_clamp_arg_no_range(rt, infer_type(c, argv[0]))))) &&
         class_is_comparable(c, cid) && !call_answers(c, id, cid, name, 0, NULL)) {
       int und = cplan_undef_at(c, id, cid, name);
       if (!(und > 0 || (und < 0 && cplan_undef_stops(c, id, cid, name)))) {

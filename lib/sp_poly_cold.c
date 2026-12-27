@@ -10792,24 +10792,27 @@ sp_Enumerator *sp_Enumerator_new_ewi(sp_RbVal arr, sp_int off) {
   if (SP_UNLIKELY(arr.tag == SP_TAG_NIL)) sp_nil_recv("each_with_index");
   /* an Array's pairs are laid out from it as it is walked (sp_enum_ary_new) */
   if (sp_enum_ary_recv(arr) || sp_enum_hash_recv(arr)) return sp_enum_ary_new(arr, SP_ENUM_ARY_PAIRS, off, SPL("each_with_index"));
+  if (arr.tag == SP_TAG_OBJ && arr.cls_id == SP_BUILTIN_STR_RANGE && arr.v.p && off == 0) return sp_srange_ewi(arr);
   /* a boxed generator, endless Enumerator or open-ended Range pairs as it is
      pulled (a beginless one raises then) */
   if (sp_poly_io_lines_p(arr)) {
+    SP_GC_ROOT_RBVAL(arr);
     sp_Enumerator *r = sp_Enumerator_with_index(sp_io_each_enumerator((sp_File *)arr.v.p, SPL("each_line")), off);
     r->meth = SPL("each_with_index");
-    return r;
+    return sp_enum_set_insp(r, arr, r->meth, 0, sp_box_nil());
   }
   if (arr.tag == SP_TAG_OBJ && arr.v.p &&
       ((arr.cls_id == SP_BUILTIN_ENUMERATOR &&
         (((sp_Enumerator *)arr.v.p)->gen || ((sp_Enumerator *)arr.v.p)->endless ||
          sp_enum_live((sp_Enumerator *)arr.v.p))) ||
        (arr.cls_id == SP_BUILTIN_RANGE && (((sp_Range *)arr.v.p)->noend || ((sp_Range *)arr.v.p)->nobeg)))) {
+    SP_GC_ROOT_RBVAL(arr);
     sp_Enumerator *src = arr.cls_id == SP_BUILTIN_ENUMERATOR ? (sp_Enumerator *)arr.v.p
                                                              : sp_Enumerator_new_from(arr);
     sp_Enumerator *r = sp_Enumerator_with_index(src, off);
-    if (arr.cls_id == SP_BUILTIN_RANGE) return sp_enum_with_src(r, arr, SPL("each_with_index"));   /* it inspects as the Range's */
+    if (arr.cls_id == SP_BUILTIN_RANGE) r = sp_enum_with_src(r, arr, SPL("each_with_index"));
     r->meth = SPL("each_with_index");
-    return r;
+    return sp_enum_set_insp(r, arr, r->meth, 0, sp_box_nil());   /* it inspects as the receiver's */
   }
   /* ...and so is a program Enumerable, whose #each runs only as far as the
      pairs are read */
@@ -17968,7 +17971,10 @@ sp_Enumerator *sp_poly_window_enum(sp_RbVal v, sp_int n, sp_bool cons) { return 
    walk with a proc answers), else made by the eager constructor over the walk */
 static sp_Enumerator *sp_regroup_walked(sp_Enumerator *src, sp_RbVal v, sp_int n, sp_bool cons, sp_bool lazy) {
   SP_GC_ROOT(src); SP_GC_ROOT_RBVAL(v);
-  if (!lazy) return sp_Enumerator_regroup(src, n, cons);
+  if (!lazy) {
+    sp_Enumerator *g = sp_Enumerator_regroup(src, n, cons);
+    return sp_enum_set_insp(g, v, g->meth, 0, sp_box_nil());   /* (it inspects over the receiver, not its walk) */
+  }
   if (n < 1) sp_raise_cls("ArgumentError", cons ? "invalid size" : "invalid slice size");
   sp_Enumerator *r = sp_Enumerator_regroup_over(src, n, cons, v); SP_GC_ROOT(r);
   if (src->items && !src->gen && !src->endless) {
@@ -18131,7 +18137,7 @@ const char *sp_enum_inspect(sp_Enumerator *e) {
   /* a generator Enumerator whose creator recorded its receiver (a String
      Range's step with a Float stride, an endless String Range's each) prints
      that receiver */
-  if ((e->gen && !e->has_src) || e->gen_label)
+  if ((e->gen && !e->has_src && e->source.tag == SP_TAG_NIL) || e->gen_label)
     return sp_sprintf("#<Enumerator: #<Enumerator::Generator:0x%016llx>:each>",
                       (unsigned long long)(uintptr_t)e);
   /* a product shows its factors, as CRuby's Enumerator::Product does */
@@ -23650,7 +23656,6 @@ sp_Enumerator *sp_enum_upto_cmp_raise(sp_RbVal recv, sp_RbVal lim, int up) {
   e->meth = up ? SPL("upto") : SPL("downto");
   return sp_enum_set_insp(e, recv, e->meth, 1, lim);
 }
-int sp_enum_cmp_raise_p(const sp_Enumerator *e) { return e && e->gen == sp_enum_cmp_raise_gen; }
 void sp_range_nobeg_gen(sp_Fiber *f) { (void)f; sp_range_nil_begin_raise(); }
 void sp_endless_range_gen(sp_Fiber *f) {
   sp_endless_range_cap *cap = (sp_endless_range_cap *)f->user_data;
@@ -24193,8 +24198,6 @@ static void sp_srange_each_gen(sp_Fiber *f) {
   sp_str_upto_each(sp_srange_first(r), sp_srange_last(r), r.excl, sp_srange_each_yield, &r);
   f->yielded_value = cap->box;   /* the walk answers the Range */
 }
-/* Is e a bounded String Range's walk (sp_srange_each)? */
-int sp_srange_each_p(const sp_Enumerator *e) { return e && e->gen == sp_srange_each_gen; }
 sp_Enumerator *sp_srange_each(sp_RbVal box) {
   SP_GC_ROOT_RBVAL(box);
   sp_StrRange r = sp_srange_value(box.v.p);
@@ -24259,7 +24262,10 @@ sp_Enumerator *sp_frange_enum_named(sp_RbVal box, const char *meth) {
 sp_Enumerator *sp_srange_ewi(sp_RbVal box) {
   SP_GC_ROOT_RBVAL(box);
   sp_StrRange r = sp_srange_value(box.v.p);
-  if (!r.last) return sp_enum_size_nil(sp_Enumerator_ewi(sp_Enumerator_new_from(box)));
+  if (!r.last) {
+    sp_Enumerator *w = sp_enum_size_nil(sp_Enumerator_ewi(sp_Enumerator_new_from(box)));
+    return sp_enum_set_insp(w, box, SPL("each_with_index"), 0, sp_box_nil());
+  }
   sp_StrArray *a = sp_srange_to_a(r); SP_GC_ROOT(a);
   sp_Enumerator *e = sp_enum_size_nil(sp_Enumerator_new_ewi(sp_box_str_array(a), 0));
   /* (its #inspect names the Range, as CRuby's does) */
@@ -24269,9 +24275,13 @@ sp_Enumerator *sp_srange_ewi(sp_RbVal box) {
 sp_Enumerator *sp_srange_regroup(sp_RbVal box, sp_int n, sp_bool cons) {
   SP_GC_ROOT_RBVAL(box);
   sp_StrRange r = sp_srange_value(box.v.p);
-  if (!r.last) return sp_enum_size_nil(sp_Enumerator_regroup(sp_Enumerator_new_from(box), n, cons));
-  sp_StrArray *a = sp_srange_to_a(r); SP_GC_ROOT(a);
-  return sp_enum_size_nil(cons ? sp_Enumerator_new_cons(sp_box_str_array(a), n) : sp_Enumerator_new_slices(sp_box_str_array(a), n));
+  sp_Enumerator *e;
+  if (!r.last) e = sp_Enumerator_regroup(sp_Enumerator_new_from(box), n, cons);
+  else {
+    sp_StrArray *a = sp_srange_to_a(r); SP_GC_ROOT(a);
+    e = cons ? sp_Enumerator_new_cons(sp_box_str_array(a), n) : sp_Enumerator_new_slices(sp_box_str_array(a), n);
+  }
+  return sp_enum_set_insp(sp_enum_size_nil(e), box, e->meth, 0, sp_box_nil());
 }
 sp_File *sp_poly_each_io(sp_RbVal v, const char *meth) {
   if (v.tag != SP_TAG_OBJ || v.cls_id != SP_BUILTIN_IO || !v.v.p) return NULL;

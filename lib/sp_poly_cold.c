@@ -16846,7 +16846,7 @@ sp_RbVal sp_kernel_hash(sp_RbVal v) { v = sp_arr_res(v);
   if (sp_poly_is_user_obj(v)) {
     sp_RbVal a = sp_box_nil();
     SP_GC_ROOT_RBVAL(v);
-    if (sp_obj_conv_fn && sp_obj_conv_fn((int)v.cls_id, v.v.p, 5, &a))
+    if (sp_obj_conv_fn && sp_obj_conv_fn((int)v.cls_id, v.v.p, 5, &a) && a.tag != SP_TAG_NIL)   /* (nil: no conversion) */
       return sp_check_to_hash(a, NULL, v);
   }
   sp_raise_cls("TypeError", sp_sprintf("can't convert %s into Hash", sp_poly_class_name(v)));

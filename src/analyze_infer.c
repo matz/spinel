@@ -5440,7 +5440,11 @@ static TyKind kconv_hash_kind(Compiler *c, int id, int arg) {
   /* an object answers through its own #to_hash (#3721) */
   if (ty_is_object(at)) {
     int hci2 = ty_object_class(at), hmi = cplan_implied_target(c, id, arg, hci2, "to_hash", 0, NULL);
-    if (hmi >= 0) return (TyKind)c->scopes[hmi].ret;
+    if (hmi >= 0) {
+      /* (an answer that is not known to be a Hash: the run time checks it) */
+      TyKind ret = (TyKind)c->scopes[hmi].ret;
+      return ret == TY_UNKNOWN || ty_is_hash(ret) ? ret : TY_POLY;
+    }
   }
   if (at == TY_POLY) return TY_POLY;             /* nil-or-hash decided at runtime */
   return TY_POLY_POLY_HASH;                      /* Hash(nil) / Hash([]) -> {} */

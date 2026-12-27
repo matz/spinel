@@ -733,6 +733,11 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
       int hci = ty_object_class(at);
       MethodLookup hml = { .def_class = -1 };
       int hmi = cplan_implied_target(c, id, av[0], hci, "to_hash", 0, &hml), hdef = hml.def_class;
+      /* (an answer that is not known to be a Hash is checked, kconv_hash_kind) */
+      if (!ty_is_hash((TyKind)c->scopes[hmi].ret)) {
+        buf_puts(b, "sp_kernel_hash("); emit_boxed(c, av[0], b); buf_puts(b, ")");
+        return 1;
+      }
       /* (one whose parameters all have defaults: called with them, as the bridge calls it) */
       if (c->scopes[hmi].nparams != 0 && conv_takes_no_args(c, hmi)) {
         /* (a reopening of Numeric takes its self boxed) */

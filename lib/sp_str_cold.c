@@ -389,6 +389,13 @@ sp_bool sp_const_initial_p(const char *s) {
   sp_utf8_decode(s, &cp);
   return sp_uc_upper_or_title(cp);
 }
+/* The constant path s names from Object, without the `::` it may start with. One with a name missing ("::", "::::A",
+   "::A::") is left as it is: no constant's. */
+const char *sp_const_path_top(const char *s) {
+  size_t n = s ? sp_str_byte_len(s) : 0;
+  if (n < 3 || s[0] != ':' || s[1] != ':' || s[2] == ':' || s[n - 1] == ':') return s;
+  return sp_str_byteslice(s, 2, (sp_int)n - 2);
+}
 
 /* A symbol prints without quotes when its name is a plain identifier (an
    @ivar / @@cvar / $gvar, or a bare name optionally ending in ? ! =) or a

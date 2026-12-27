@@ -38,3 +38,9 @@ rescue NoMethodError => e
 end
 show { call(odd[i - 1], (ARGV[0] || "age\0x").to_sym) }
 show { odd[0].age }
+# ...and a member of such a name is not the member its start names
+nul = [OpenStruct.new, Req.new, nil]
+show { call(nul[i - 1], (ARGV[0] || "age\0x=").to_sym, 9) }
+show { call(nul[i - 1], (ARGV[0] || "age").to_sym) }
+show { call(nul[i - 1], (ARGV[0] || "age\0x").to_sym) }
+show { nul[0].respond_to?((ARGV[0] || "age").to_sym) }

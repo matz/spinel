@@ -4648,7 +4648,7 @@ sp_bool sp_OpenStruct_responds(sp_OpenStruct *o, const char *m) {
   if (o && o->tbl)
     for (sp_int i = 0; i < SP_HLEN(o->tbl); i++) {
       const char *k = sp_sym_to_s_frozen(o->tbl->order[i]);
-      if (k && strlen(k) == bn && !memcmp(k, m, bn)) return 1;
+      if (k && sp_str_byte_len(k) == bn && !memcmp(k, m, bn)) return 1;   /* (a name can hold a zero byte) */
     }
   if (sp_str_in_list(m, own) || sp_str_in_list(m, sp_gen_responds_object)) return 1;
   if (n > 1 && m[n - 1] == '!') {

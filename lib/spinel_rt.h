@@ -6255,6 +6255,7 @@ static SP_O0_INLINE SP_UNUSED sp_int sp_poly_seed_arg(sp_RbVal v) {
   return sp_poly_to_int_arg(v);
 }
 sp_IntArray *sp_poly_int_digits(sp_RbVal v, sp_int base);
+sp_PolyArray *sp_poly_int_digits_v(sp_RbVal v, sp_RbVal base);
 static SP_O0_INLINE sp_int sp_poly_int_bit(sp_RbVal v, sp_int i) {
   if (v.tag == SP_TAG_INT) return sp_int_bit(v.v.i, i);
   if (v.tag != SP_TAG_BIGINT) sp_raise_poly_nomethod("[]", v);

@@ -2685,6 +2685,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_INT,   "gcd",         0, 127, BF_ANY,      TY_INT,         BOPE_NONE },
   { TY_INT,   "lcm",         1,   1, BF_ANY,      TY_INT,         BOPE_INT_GCD_LCM, "lcm", 0, 0, BOPF_INFERRED },
   { TY_INT,   "lcm",         0, 127, BF_ANY,      TY_INT,         BOPE_NONE },
+  { TY_INT,   "gcdlcm",      1,   1, BF_ANY,      TY_POLY_ARRAY,  BOPE_TEMPLATE, "sp_poly_int_gcdlcm(sp_box_int($r), $b0)", BOP_K(TY_BIGINT) | BOP_K(TY_POLY), 0, BOPF_INFERRED },
   { TY_INT,   "gcdlcm",      1,   1, BF_ANY,      TY_INT_ARRAY,   BOPE_INT_GCDLCM, NULL, 0, 0, BOPF_INFERRED },
   { TY_INT,   "digits",      0,   0, BF_ANY,      TY_INT_ARRAY,   BOPE_TEMPLATE, "sp_int_digits($r, 10)" },
   { TY_INT,   "digits",      1,   1, BF_ANY,      TY_INT_ARRAY,   BOPE_INT_DIGITS, NULL, 0, 0, BOPF_INFERRED },

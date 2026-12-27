@@ -20264,6 +20264,26 @@ sp_IntArray *sp_poly_int_digits(sp_RbVal v, sp_int base) {
   free(buf);
   return r;
 }
+/* The same with a base known only at run time, or a Bignum: a digit of one may be a Bignum itself */
+sp_PolyArray *sp_poly_int_digits_v(sp_RbVal v, sp_RbVal base) {
+  SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(base);
+  if (v.tag != SP_TAG_INT && v.tag != SP_TAG_BIGINT) sp_raise_poly_nomethod("digits", v);
+  if (v.tag == SP_TAG_INT ? v.v.i < 0 : sp_bigint_sign((sp_Bigint *)v.v.p) < 0) sp_raise_cls("Math::DomainError", "out of domain");
+  if (base.tag != SP_TAG_BIGINT || sp_bigint_fits_int((sp_Bigint *)base.v.p)) {
+    sp_int b = base.tag == SP_TAG_BIGINT ? (sp_int)sp_bigint_to_int((sp_Bigint *)base.v.p) : sp_poly_to_int_arg(base);
+    sp_IntArray *w = sp_poly_int_digits(v, b); SP_GC_ROOT(w);
+    return sp_IntArray_to_poly(w);
+  }
+  if (sp_bigint_sign((sp_Bigint *)base.v.p) < 0) sp_raise_cls("ArgumentError", "negative radix");
+  sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
+  if (v.tag == SP_TAG_INT) { sp_PolyArray_push(r, v); return r; }
+  sp_Bigint *n = (sp_Bigint *)v.v.p; SP_GC_ROOT(n);
+  do {
+    sp_PolyArray_push(r, sp_box_bigint(sp_bigint_mod(n, (sp_Bigint *)base.v.p)));
+    n = sp_bigint_div(n, (sp_Bigint *)base.v.p);
+  } while (sp_bigint_sign(n) > 0);
+  return r;
+}
 
 SP_UNUSED sp_int sp_int_bit_range_of(sp_int n, sp_Range r) {
   if (r.nobeg) {

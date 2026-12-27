@@ -75075,13 +75075,15 @@ int desugar_param_default_assigns_local_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int def = id;
   int ps[256]; int np = rd_params(nt, def, ps, 256);
-  /* (an inline RBS signature pins a parameter's type, so the Symbol that marks an omitted argument would not
-     fit it: such a method keeps these defaults at the call site, as before) */
-  int pinned = nt_int(nt, def, "rbs_line", 0) != 0;
-  for (int i = 0; i < np && !pinned; i++) {
+  /* (an RBS signature, inline or from an --rbs file, can pin a parameter's type, so the Symbol that marks an
+     omitted argument would not fit it: under one, the defaults only a callee or an earlier default needs stay at
+     the call site, as before; the --rbs signatures are applied later, so any --rbs counts for every method) */
+  int pinned = nt_int(nt, def, "rbs_line", 0) != 0 || (g_opt_rbs_seed && *g_opt_rbs_seed);
+  for (int i = 0; i < np; i++) {
     NodeKind k = nt_kind(nt, ps[i]);
     if ((k == NK_OptionalParameterNode || k == NK_OptionalKeywordParameterNode) &&
-        (pdl_needs_frame(nt, def, nt_ref(nt, ps[i], "value"), 0) || pdl_needs_callee(nt, nt_ref(nt, ps[i], "value"))))
+        (pdl_needs_frame(nt, def, nt_ref(nt, ps[i], "value"), 0) ||
+         (!pinned && pdl_needs_callee(nt, nt_ref(nt, ps[i], "value")))))
       return pdl_move_defaults(nt, def, NULL);
   }
   if (!pinned && pdl_reads_earlier_default_local(nt, ps, np)) return pdl_move_defaults(nt, def, NULL);

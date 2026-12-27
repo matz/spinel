@@ -35,7 +35,7 @@ static int fx_xpin_on_path(const char *name) {
   if (!path) return 0;
   size_t len = strlen(name);
   while (*path) {
-    const char *end = strchr(path, ':');
+    const char *end = strchr(path, FX_PATH_SEP);
     size_t n = end ? (size_t)(end - path) : strlen(path);
     char file[4096];
     if (n > 0 && n + 1 + len < sizeof file) {

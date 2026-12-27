@@ -1058,9 +1058,9 @@ static const char *fx_path_clean(const char *path) {
   size_t len[n / 2 + 1];
   size_t rl = fx_path_root_len(path);   /* "/" or "C:/": kept, and ".." stops there */
   for (const char *p = path + rl; *p;) {
-    while (*p == '/') p++;
+    while (FX_IS_DIR_SEP(*p)) p++;
     const char *s = p;
-    while (*p && *p != '/') p++;
+    while (*p && !FX_IS_DIR_SEP(*p)) p++;
     size_t l = (size_t)(p - s);
     if (l == 0 || (l == 1 && s[0] == '.')) continue;
     if (l == 2 && s[0] == '.' && s[1] == '.') {
@@ -1073,6 +1073,7 @@ static const char *fx_path_clean(const char *path) {
   }
   char *out = sp_str_alloc_nogc(n + 1);
   memcpy(out, path, rl);
+  if (rl) out[rl - 1] = '/';   /* "C:\" as "C:/": the segments join with "/" too */
   size_t o = rl;
   for (size_t i = 0; i < nseg; i++) {
     if (i) out[o++] = '/';
@@ -1494,7 +1495,7 @@ static void fx_gem_path_find(const char *name, const char *ext, char *best, size
   if (fx_ngem_paths < 0) {
     fx_ngem_paths = 0;
     for (const char *r = fx_gem_roots(); *r;) {
-      size_t n = strcspn(r, ":");
+      size_t n = strcspn(r, FX_PATH_SEP_S);
       if (n) {
         fx_gem_paths_read(r, (int)n, "");
         fx_gem_paths_read(r, (int)n, "/default");
@@ -1527,12 +1528,12 @@ static const char *fx_gem_roots(void) {
   if ((home && *home) || (path && *path)) {
     size_t n = (home ? strlen(home) : 0) + (path ? strlen(path) : 0) + 2;
     roots = malloc(n);
-    snprintf(roots, n, "%s:%s", home ? home : "", path ? path : "");
+    snprintf(roots, n, "%s" FX_PATH_SEP_S "%s", home ? home : "", path ? path : "");
     return roots;
   }
   char buf[4096];
   size_t n = 0;
-  FILE *p = popen("ruby -e 'print Gem.path.join(\":\")' 2>/dev/null", "r");
+  FILE *p = popen("ruby -e \"print Gem.path.join(File::PATH_SEPARATOR)\" 2>/dev/null", "r");
   if (p) {
     n = fread(buf, 1, sizeof buf - 1, p);
     if (pclose(p)) n = 0;
@@ -1568,7 +1569,7 @@ static const char *fx_gem_lib_find(const char *name) {
   int rb = nl > 3 && !strcmp(name + nl - 3, ".rb");
   char best[PATH_MAX] = "", base[NAME_MAX + 1] = "", file[PATH_MAX];
   for (const char *r = fx_gem_roots(); *r;) {
-    size_t n = strcspn(r, ":");
+    size_t n = strcspn(r, FX_PATH_SEP_S);
     char gems[PATH_MAX];
     DIR *d = n && (size_t)snprintf(gems, sizeof gems, "%.*s/gems", (int)n, r) < sizeof gems ? opendir(gems) : NULL;
     for (struct dirent *e; d && (e = readdir(d));) {

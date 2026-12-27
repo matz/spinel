@@ -684,7 +684,7 @@ static void fx_builtin_consts(void) {
   SP_GC_ROOT_RBVAL(sep);
   fx_const_set(file, sp_sym_intern("SEPARATOR"), sep);
   fx_const_set(file, sp_sym_intern("Separator"), sep);
-  fx_const_set(file, sp_sym_intern("PATH_SEPARATOR"), fx_frozen_cstr(":"));
+  fx_const_set(file, sp_sym_intern("PATH_SEPARATOR"), fx_frozen_cstr(FX_PATH_SEP_S));
   /* the null device is IO's, and File's through it; the File of Fluxpinel is
      no subclass of IO, so both are set, as the seek whences above */
   fx_const_set(ios[0], sp_sym_intern("NULL"), fx_frozen_cstr("/dev/null"));
@@ -886,7 +886,9 @@ static void fx_tty_mode(int fd, fx_tty_state *saved, int kind, sp_RbVal kw) {
     int min = -1, time = -1, intr = 0;
     if (kw.tag != SP_TAG_NIL) fx_tty_opts(kw, &min, &time, &intr);
     m &= ~(unsigned long)(FX_CON_LINE_INPUT | FX_CON_ECHO_INPUT);
-    if (!intr) m &= ~(unsigned long)FX_CON_PROCESSED_INPUT;
+    /* set, not kept: an outer raw (or a raw!) has cleared it */
+    if (intr) m |= FX_CON_PROCESSED_INPUT;
+    else m &= ~(unsigned long)FX_CON_PROCESSED_INPUT;
     m |= FX_CON_VT_INPUT;
   } else {
     m &= ~(unsigned long)FX_CON_ECHO_INPUT;

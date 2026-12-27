@@ -19,7 +19,7 @@
 libs, *names = ARGV
 abort "usage: ruby tools/gem_dirs.rb LIBS NAME..." if names.empty?
 
-first = ENV.fetch("GEM_DIRS_FIRST", "").split(":").reject(&:empty?)
+first = ENV.fetch("GEM_DIRS_FIRST", "").split(File::PATH_SEPARATOR).reject(&:empty?)
 as = ENV.fetch("GEM_DIRS_AS", "")
 found, missing = names.partition { |name| Dir.exist?(File.join(libs, name, "lib")) }
 unless missing.empty?
@@ -28,4 +28,4 @@ end
 dirs = found.map { |name| File.join(as.empty? ? libs : as, name, "lib") }
 
 puts "/* the lib directories of the libraries of --irb (tools/gem_dirs.rb) */"
-puts "#define FX_GEM_DIRS #{(first + dirs).join(':').inspect}" unless dirs.empty?
+puts "#define FX_GEM_DIRS #{(first + dirs).join(File::PATH_SEPARATOR).inspect}" unless dirs.empty?

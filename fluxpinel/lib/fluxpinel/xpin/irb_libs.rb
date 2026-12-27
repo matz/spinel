@@ -42,7 +42,7 @@ module Fluxpinel
       # binary, for the end of $LOAD_PATH.
       def define
         dirs = NAMES.map { |name| "#{Program::ROOT}/#{DIR}/#{name}/lib" }
-        "-DFX_IRB_LIBS=#{dirs.join(':').inspect}".shellescape
+        "-DFX_IRB_LIBS=#{dirs.join(File::PATH_SEPARATOR).inspect}".shellescape
       end
 
       private

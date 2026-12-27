@@ -239,6 +239,24 @@ static inline size_t fx_path_root_len(const char *p) {
 }
 #define fx_path_abs(p) (fx_path_root_len(p) > 0)
 
+/* a separator of the segments of a path: "\" too on Windows */
+#ifdef _WIN32
+#define FX_IS_DIR_SEP(c) ((c) == '/' || (c) == '\\')
+#else
+#define FX_IS_DIR_SEP(c) ((c) == '/')
+#endif
+
+/* The separator of a list of paths (RUBYLIB, GEM_PATH, PATH and the lists
+   of the build): File::PATH_SEPARATOR, ";" on Windows, where ":" is in a
+   drive path. */
+#ifdef _WIN32
+#define FX_PATH_SEP ';'
+#define FX_PATH_SEP_S ";"
+#else
+#define FX_PATH_SEP ':'
+#define FX_PATH_SEP_S ":"
+#endif
+
 struct FxFrame;
 
 /* The frames of one fiber that are live, outermost first, by serial. Each

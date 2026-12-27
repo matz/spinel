@@ -115,7 +115,7 @@ static const char fx_irb_src[] =
 static void fx_load_path_add(const char *list, int at) {
   if (!list) return;
   for (const char *p = list; *p;) {
-    const char *end = strchr(p, ':');
+    const char *end = strchr(p, FX_PATH_SEP);
     size_t n = end ? (size_t)(end - p) : strlen(p);
     if (n) {
       const char *dir = sp_str_dup(sp_sprintf("%.*s", (int)n, p));

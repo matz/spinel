@@ -4441,4 +4441,6 @@ int cplan_ivar_nil_recv_guard(Compiler *c, int id, int *recv_out);
 int cplan_nil_recv_guard(Compiler *c, int id, int *recv_out);
 int cplan_nil_guard_reads_once(const NodeTable *nt, int grecv);
 
+/* The binding of native class nk's method name that takes any arguments, all of them :rest; NULL for none */
+const NativeMethod *cplan_native_all_rest(const Compiler *c, int nk, const char *name);
 #endif

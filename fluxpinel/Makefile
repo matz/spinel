@@ -8,7 +8,8 @@
 #   make        build build/fluxpinel
 #   make test   run test/*.rb under CRuby and Fluxpinel and compare, once as is
 #               and once under the GC stress and verify modes of spinel, and
-#               run the cases of the command line (test/cli.rb), `spinel
+#               run the cases of the command line (test/cli.rb), a binary
+#               that moved with its files (test/relocate.rb), `spinel
 #               run` and `spinel irb` (test/spinel_run.rb), the sessions of
 #               IRB (test/irb.rb) and IRB on a pseudo terminal
 #               (test/irb_tty.rb)
@@ -542,6 +543,7 @@ test: $(BUILD)/fluxpinel $(NAMES) ensure-kit park-audit
 	ruby test/console.rb $(BUILD)/fluxpinel test/console
 	SPINEL_GC_STRESS=2 SPINEL_GC_VERIFY=1 ruby test/console.rb $(BUILD)/fluxpinel test/console
 	ruby test/cli.rb $(BUILD)/fluxpinel
+	ruby test/relocate.rb $(BUILD)/fluxpinel $(SPINEL)
 	ruby test/spinel_run.rb $(SPINEL)/bin/spinel $(BUILD)/fluxpinel
 	ruby test/irb.rb $(BUILD)/fluxpinel test/irb $(IRB_LIBS_DIR)
 	ruby test/ripper.rb $(BUILD)/fluxpinel test/ripper

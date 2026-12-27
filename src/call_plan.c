@@ -31923,11 +31923,11 @@ static int super_guard_entry(Compiler *c, int id, int t) {
                        comp_scope_user_name(m), ver_call_n(c, id, comp_scope_user_name(m)), guard_miss_face(c, id, t, to, n));
   return i >= 0 ? c->ver_entries[i].scope : -1;
 }
-/* (a builtin's class exists before the program's first reopening of it, so an object of cls, the guard's class, or of
-   a class below it may be made ahead of the reopening k's undef or word, `z = Z.new([1]); class Array; undef_method
-   :first; end`, which elab_closed_early does not ask of a reopening: 1 where one may) */
+/* (elab_closed_early asks of the objects of k, the closing class, and of a builtin's reopening asks only its body's
+   start; but an object of cls, the guard's class, or of a class below it, may be made ahead of k's undef or word,
+   `z = Z.new([1]); class Array; undef_method :first; end`, and a question of the class, `Z.method_defined?(:first)`,
+   may be asked there: 1 where either may) */
 static int guard_closed_late(Compiler *c, int cls, int k, const char *name) {
-  if (!builtin_class_id(c->classes[k].name)) return 0;
   ElabVersion vs[VER_MAX_ARMS];
   int nv = elab_chain_versions(c, k, 0, name, vs, VER_MAX_ARMS), nd = 0;
   const int *ds = comp_descendants(c, cls, &nd);
@@ -31935,8 +31935,11 @@ static int guard_closed_late(Compiler *c, int cls, int k, const char *name) {
   for (int i = 0; i < nv; i++) {
     if (elab_version_owner(c, &vs[i]) != k || (vs[i].v->kind != LR_UNDEF && vs[i].v->kind != LR_VIS)) continue;
     LoadPoint p = elab_point_of(c, vs[i].v->node);
-    if (p.region < 0 || elab_class_live_at(c, cls, 0, p)) return 1;
-    for (int d = 0; d < nd; d++) if (elab_class_live_at(c, ds[d], 0, p)) return 1;
+    if (p.region < 0) return 1;
+    for (int sg = 0; sg < 2; sg++) {
+      if (elab_class_live_at(c, cls, sg, p)) return 1;
+      for (int d = 0; d < nd; d++) if (elab_class_live_at(c, ds[d], sg, p)) return 1;
+    }
   }
   return 0;
 }

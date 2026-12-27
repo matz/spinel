@@ -11878,8 +11878,11 @@ static int obj_response_vis(Compiler *c, int cid, const char *qm, int id) {
   /* (Object's own entry, reached through the chain, is a guard class's method: no program object's) */
   if (found && root_guard_hides(c, cid, qm)) found = 0;
   if (!found && uni) return SP_VIS_PUBLIC;
-  /* an Array (Hash) subclass instance answers Array's (Hash's) names (#7449) */
-  if (!found && comp_ty_ary_root(c, ty_object(cid)) >= 0 && comp_arysub_builtin_name(c, -1, cid, qm)) return SP_VIS_PUBLIC;
+  /* an Array (Hash) subclass instance answers Array's (Hash's) names (#7449), by the class's visibility word there */
+  if (!found && comp_ty_ary_root(c, ty_object(cid)) >= 0 && comp_arysub_builtin_name(c, -1, cid, qm)) {
+    int mv = mixin_name_vis(c, id, cid, qm);
+    return mv >= 0 ? mv : SP_VIS_PUBLIC;
+  }
   /* Both a native class and its subclasses answer the public bindings.
      A source visibility declaration applies just as it does to a def. */
   int nk = comp_native_binding_class(c, cid, qm);
@@ -39165,7 +39168,9 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
   for (int u = 0; !resolved && !own_uni && uni[u]; u++) if (sp_streq(qm, uni[u])) { yes = resolved = 1; break; }
   if (!resolved && recv >= 0 && comp_ty_ary_root(c, rt) >= 0 &&
       comp_arysub_builtin_name(c, -1, ty_object_class(rt), qm) &&
-      !(cplan_undefined(c, ty_object_class(rt), 0, qm) && (id < 0 || cplan_undef_at(c, id, ty_object_class(rt), qm) != 0)))
+      !(cplan_undefined(c, ty_object_class(rt), 0, qm) && (id < 0 || cplan_undef_at(c, id, ty_object_class(rt), qm) != 0)) &&
+      /* (a name the class's word closes is the object branch's below: `private :upcase`) */
+      mixin_name_vis(c, id, ty_object_class(rt), qm) <= SP_VIS_PUBLIC)
     { yes = resolved = 1; }
   if (!resolved && foldable && include_all && recv >= 0 &&
       !(ty_is_object(rt) && call_target(c, id, ty_object_class(rt), RESPOND_TO_NAME, CT_METHODS, NULL) >= 0)) {

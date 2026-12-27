@@ -825,6 +825,7 @@ void class_unpin_ivar(ClassInfo *ci, const char *name);
 /* 1 if a seed still pins the slot against a value of type `vt`; a Hash
    keyed by boxed values reaching a Hash the seed keys by one class drops
    the seed (see seed_form_gives_way in analyze.c) */
+int rbs_ivar_pins_drop_class_side(Compiler *c);
 int class_ivar_pin_holds(Compiler *c, ClassInfo *ci, const char *name, TyKind vt);
 int param_seed_holds(Compiler *c, LocalVar *lv, TyKind at);
 int param_seed_takes_bigint(LocalVar *lv, TyKind at);

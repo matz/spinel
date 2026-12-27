@@ -29174,17 +29174,20 @@ static int emit_call_recv_held_first(Compiler *c, int id, Buf *b) {
 /* Is call id an ordinary explicit-receiver call (not on self, not a send)
    whose builtin-typed receiver's reopened class declares the name private
    or protected? A class with its own method_missing is left as it was. */
-static int builtin_reopen_call_closed(Compiler *c, int id) {
+int builtin_reopen_call_closed(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
   const char *nm = nt_str(nt, id, "name");
   if (recv < 0 || !nm || g_arm.builtin_arm) return 0;
-  /* a `&.` call is refused in its guard's non-nil arm: a nil receiver
-     answers nil */
-  if (sn_guard_pending(c, id)) return 0;
   /* public_send refuses a closed method on self too */
   if (!nt_vis_enforce(nt, id) && an_call_vis_exempt(nt, id, recv)) return 0;
-  int ci = cplan_builtin_reopen_vis_class(c, id, repr_as_ty(c, recv), nm);
+  TyKind rt = repr_as_ty(c, recv);
+  int ci = cplan_builtin_reopen_vis_class(c, id, rt, nm);
+  /* (a String, Array or Hash subclass's word on a method it inherits, `private :upcase`: its instance is read as the
+     builtin value from here on, whose own visibility is public) */
+  if (ci < 0 && ty_is_object(rt) && comp_ty_ary_root(c, rt) >= 0 && !cplan_builtin_call(c, id) &&
+      cplan_method_vis(c, id, ty_object_class(rt), nm, 0, NULL) != SP_VIS_PUBLIC)
+    ci = ty_object_class(rt);
   return ci >= 0 && !cplan_has_method_missing(c, id, ci, 0);
 }
 /* Does a call of this name write or remove a method by the name it is handed? */
@@ -29369,7 +29372,9 @@ static void emit_call_inner(Compiler *c, int id, Buf *b) {
      an explicit receiver (`class Integer; private def sec = 1; end; 5.sec`):
      NoMethodError, as CRuby raises it. The builtin arms and the reopen's
      own call path below never ask the visibility, so the method ran. */
-  if (builtin_reopen_call_closed(c, id)) {
+  /* (a `&.` call is refused in its guard's non-nil arm: a nil receiver answers nil) */
+  int closed = builtin_reopen_call_closed(c, id);
+  if (closed && !sn_guard_pending(c, id)) {
     /* (a boxed call boxes the refusal's placeholder of the call's type) */
     int bx = repr_of(c, id).kind == RK_BOXED && repr_as_ty(c, id) != TY_POLY;
     Buf vb; memset(&vb, 0, sizeof vb);
@@ -29399,7 +29404,7 @@ static void emit_call_inner(Compiler *c, int id, Buf *b) {
       buf_puts(b, ")");
       return;
     } }
-  if (emit_arysub_call(c, id, b)) return;   /* Array's, on an Array subclass instance (#7449) */
+  if (!(closed && sn_guard_pending(c, id)) && emit_arysub_call(c, id, b)) return;   /* Array's, on an Array subclass instance (#7449) */
   /* Hash.new's `capacity:` value runs after the Hash is built (defined in
      the guards below), whichever arm builds it */
   if (emit_hash_new_capacity_wrap(c, id, b, 0)) return;

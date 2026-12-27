@@ -13626,7 +13626,7 @@ static const MdWalk *md_walk(Compiler *c, const int *par, int no_obj, LoadPoint 
     }
     /* (`o.x += 1`, `o.x ||= 1`, `o.x, y = ...`: the reader's and the writer's calls) */
     else if (k == NK_CallOperatorWriteNode || k == NK_CallOrWriteNode || k == NK_CallAndWriteNode || k == NK_CallTargetNode) {
-      const char *rn = nt_str(nt, id, "read_name");
+      const char *rn = k == NK_CallTargetNode ? NULL : nt_str(nt, id, "name");
       nm = nt_str(nt, id, k == NK_CallTargetNode ? "name" : "write_name");
       if (rn) {
         int def = -1, runs = md_site_runs(c, par, id, before_p, &def);

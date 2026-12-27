@@ -55040,10 +55040,15 @@ static void lower_builtin_supers(Compiler *c) {
     if (!spread && path == BSP_ARRAY && (sh & SAS_SPLAT) && enum_each_args_name(mname)) range[0] = range[1] = 0, spread = 1;
     /* (Enumerable's methods carry no owner counts: the site's copy gives them) */
     if (!spread && path == BSP_PREPENDED && ecopy >= 0 && ((sh & SAS_SPLAT) || bare)) {
-      int cpn = nt_ref(nt, ecopy, "parameters"), crn = 0, con = 0;
-      if (cpn >= 0) { nt_arr(nt, cpn, "requireds", &crn); nt_arr(nt, cpn, "optionals", &con); }
-      if (cpn < 0 || (nt_ref(nt, cpn, "rest") < 0 && nt_ref(nt, cpn, "keywords") < 0)) {
-        range[0] = crn - 1; range[1] = crn - 1 + con; spread = 1;   /* (self is the copy's first parameter) */
+      int cpn = nt_ref(nt, ecopy, "parameters"), crn = 0, con = 0, ckn = 0, cpn_posts = 0;
+      if (cpn >= 0) {
+        nt_arr(nt, cpn, "requireds", &crn);
+        nt_arr(nt, cpn, "optionals", &con);
+        nt_arr(nt, cpn, "keywords", &ckn);
+        nt_arr(nt, cpn, "posts", &cpn_posts);
+      }
+      if (cpn >= 0 && crn > 0 && nt_ref(nt, cpn, "rest") < 0 && ckn == 0 && nt_ref(nt, cpn, "keyword_rest") < 0) {
+        range[0] = crn + cpn_posts - 1; range[1] = crn + cpn_posts - 1 + con; spread = 1;   /* (self is the copy's first parameter) */
       }
     }
     /* (an Object method that reads no block is handed none: the block a bare super passes reaches no one, and
@@ -62211,7 +62216,7 @@ static int an_pass_leave(Compiler *c, const char *name, AnPassFrame *f, int ran,
    pass that rewrites or makes nodes, whose work the first rounds did and whose new nodes every later phase walks) */
 static int g_an_infer_only = 0;
 static int an_pass_makes_nodes(const char *nm) {
-  static const char *const pre[] = { "desugar_", "make_", "lower_", "rewrite_", "give_", "expand_", "pad_", NULL };
+  static const char *const pre[] = { "desugar_", "make_", "lower_", "rewrite_", "give_", "expand_", "pad_", "fold_", NULL };
   for (int i = 0; pre[i]; i++) if (!strncmp(nm, pre[i], strlen(pre[i]))) return 1;
   return 0;
 }
@@ -62500,13 +62505,14 @@ static int desugar_ewi_block_answer(Compiler *c);
 static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
   /* (ahead of the rebinding marks: a literal's stamped self is a self read
      of the block it is nested in, which an instance_exec may run) */
-  if (!c->an.pbs_ran || c->nt->version != c->an.pbs_nt_ver || c->nt->edits != c->an.pbs_nt_edits) {
+  if (!g_an_infer_only && (!c->an.pbs_ran || c->nt->version != c->an.pbs_nt_ver || c->nt->edits != c->an.pbs_nt_edits)) {
     AN_STEP_V("proc_binding_selves", proc_binding_selves(c));
     c->an.pbs_ran = 1;
     c->an.pbs_nt_ver = c->nt->version;
     c->an.pbs_nt_edits = c->nt->edits;
   }
-  AN_STEP_V("mark_ie_rebindable_literals", mark_ie_rebindable_literals(c));
+  if (!g_an_infer_only)
+    AN_STEP_V("mark_ie_rebindable_literals", mark_ie_rebindable_literals(c));
   /* Two rounds. The proc-form clones are made between them: knowing which
      methods a poly dispatch will name needs settled receiver types, and the
      clones' own bodies then need inferring like any other. The second round is
@@ -62844,7 +62850,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
         c->an.final_bind_pass = 0;
       }
       /* (then a Method of a receiver no round typed: its wrapper takes the boxed value) */
-      if (!ch && !bam_open_ran) {
+      if (!ch && !bam_open_ran && !g_an_infer_only) {
         bam_open_ran = 1;
         c->an.bam_open_recv_boxed = 1;
         ch = desugar_builtin_method_obj(c);

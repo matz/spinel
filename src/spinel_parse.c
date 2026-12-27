@@ -3377,8 +3377,18 @@ static int flatten_control_node(pm_node_type_t t, const pm_node_t *node, int id,
 static int flatten_node(const pm_node_t *node) {
   if (!node) return -1;
 
-  int id = node_counter++;
   pm_node_type_t t = PM_NODE_TYPE(node);
+  if (t == PM_IMPLICIT_NODE)
+    return flatten(((pm_implicit_node_t *)node)->value);
+  if (t == PM_SHAREABLE_CONSTANT_NODE)
+    return flatten(((pm_shareable_constant_node_t *)node)->write);
+  if (t == PM_MISSING_NODE) {
+    fprintf(stderr, "spinel_parse: internal error: MissingNode reached flatten() at byte offset %td; parse error not in error_list\n",
+            node->location.start - g_parser->start);
+    exit(1);
+  }
+
+  int id = node_counter++;
   if (!g_flat_builtin && g_flat_sites.g && !g_require_unread)
     sp_note_load_site(t, node);
   int in_bi = g_flat_builtin && t != PM_PROGRAM_NODE && node != g_flat.top_stmts;
@@ -3387,20 +3397,6 @@ static int flatten_node(const pm_node_t *node) {
     emit_int(id, "node_bi", g_bi_base + 1);
   }
   flat_stamp_location(id, node);
-
-  if (t == PM_IMPLICIT_NODE) {
-    node_counter--;
-    return flatten(((pm_implicit_node_t *)node)->value);
-  }
-  if (t == PM_SHAREABLE_CONSTANT_NODE) {
-    node_counter--;
-    return flatten(((pm_shareable_constant_node_t *)node)->write);
-  }
-  if (t == PM_MISSING_NODE) {
-    fprintf(stderr, "spinel_parse: internal error: MissingNode reached flatten() at byte offset %td; parse error not in error_list\n",
-            node->location.start - g_parser->start);
-    exit(1);
-  }
 
   if (!flatten_struct_node(t, node, id, in_bi) &&
       !flatten_literal_node(t, node, id, in_bi) &&

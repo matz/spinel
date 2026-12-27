@@ -79081,12 +79081,17 @@ int desugar_inherited_new_words(Compiler *c) {
     ok = nvis_class_plain(nt, par, n0, k, &late);
     /* (a word the program defines itself is no builtin's) */
     NT_FOREACH_KIND(nt, NK_DefNode, d) if (sp_streq(nt_str(nt, d, "name"), "public_class_method")) ok = 0;
-    NT_FOREACH_KIND(nt, NK_AliasMethodNode, d) if (sp_streq(an_literal_name(nt, nt_ref(nt, d, "new_name")), "public_class_method")) ok = 0;
+    NT_FOREACH_KIND(nt, NK_AliasMethodNode, d) {
+      const char *ln = an_literal_name(nt, nt_ref(nt, d, "new_name"));
+      if (ln && sp_streq(ln, "public_class_method")) ok = 0;
+    }
     NT_FOREACH_KIND(nt, NK_CallNode, d) {
       const char *dn = nt_str(nt, d, "name");
       int an = 0; const int *av = nt_call_args(nt, d, &an);
-      if (an && (sp_streq(dn, "alias_method") || sp_streq(dn, "define_method") || sp_streq(dn, "define_singleton_method")) &&
-          sp_streq(an_literal_name(nt, av[0]), "public_class_method")) ok = 0;
+      if (!an || !dn || !(sp_streq(dn, "alias_method") || sp_streq(dn, "define_method") || sp_streq(dn, "define_singleton_method"))) continue;
+      /* (a name made at run time is left to the builtin word, as elsewhere) */
+      const char *ln = an_literal_name(nt, av[0]);
+      if (ln && sp_streq(ln, "public_class_method")) ok = 0;
     }
     /* the class's words on `new`: each a public_class_method of it alone */
     int *words = sp_xmalloc(sizeof(int) * (size_t)n0), nw = 0;

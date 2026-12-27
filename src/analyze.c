@@ -57762,20 +57762,18 @@ static int send_decl_send_family(const char *cn) {
    calls methods that are not written out (`===` for a when, `to_s` for an interpolation, `each` for a for loop,
    `initialize` for new): literals, locals, self, ivars, if/unless/and/or, an interpolated string, and calls to
    puts, print, p, inspect, to_s, ==, !=, !, nil?, and first, last, size, length or [] on the rest parameter. A
-   name such a call runs (its own name, and to_s, inspect, == as it reaches them) must have no binding in the
+   name such a call runs (its own name, and to_s, inspect, ==, exception as it reaches them) must have no binding in the
    program. */
 static int send_decl_quiet(const NodeTable *nt, int n, const char *rest, int depth) {
   /* (an output call also runs the stream's write, `$stdout` may be the program's object; an inspect may run to_s,
-     as Exception#inspect does) */
-  static const struct { const char *name, *runs[5]; int on_rest; } calls[] = {
-    { "puts", { "to_s", "inspect", "to_ary", "write", NULL }, 0 }, { "print", { "to_s", "write", NULL, NULL, NULL }, 0 },
-    { "p", { "inspect", "to_s", "write", NULL, NULL }, 0 }, { "inspect", { "inspect", "to_s", NULL, NULL, NULL }, 0 },
-    { "to_s", { "to_s", "inspect", NULL, NULL, NULL }, 0 }, { "==", { "==", NULL, NULL, NULL, NULL }, 0 },
-    { "!=", { "!=", "==", NULL, NULL, NULL }, 0 }, { "!", { "!", NULL, NULL, NULL, NULL }, 0 },
-    { "nil?", { "nil?", NULL, NULL, NULL, NULL }, 0 }, { "first", { NULL, NULL, NULL, NULL, NULL }, 1 },
-    { "last", { NULL, NULL, NULL, NULL, NULL }, 1 }, { "size", { NULL, NULL, NULL, NULL, NULL }, 1 },
-    { "length", { NULL, NULL, NULL, NULL, NULL }, 1 }, { "[]", { NULL, NULL, NULL, NULL, NULL }, 1 },
-    { NULL, { NULL, NULL, NULL, NULL, NULL }, 0 } };
+     as Exception#inspect does; Exception#== asks the other value for exception, message and backtrace) */
+  static const struct { const char *name, *runs[6]; int on_rest; } calls[] = {
+    { "puts", { "to_s", "inspect", "to_ary", "write" }, 0 }, { "print", { "to_s", "write" }, 0 },
+    { "p", { "inspect", "to_s", "write" }, 0 }, { "inspect", { "inspect", "to_s" }, 0 },
+    { "to_s", { "to_s", "inspect" }, 0 }, { "==", { "==", "exception", "message", "backtrace" }, 0 },
+    { "!=", { "!=", "==", "exception", "message", "backtrace" }, 0 }, { "!", { "!" }, 0 },
+    { "nil?", { "nil?" }, 0 }, { "first", { NULL }, 1 }, { "last", { NULL }, 1 }, { "size", { NULL }, 1 },
+    { "length", { NULL }, 1 }, { "[]", { NULL }, 1 }, { NULL, { NULL }, 0 } };
   if (n < 0) return 1;
   if (depth > 64) return 0;
   switch (nt_kind(nt, n)) {
@@ -57788,15 +57786,15 @@ static int send_decl_quiet(const NodeTable *nt, int n, const char *rest, int dep
     case NK_LocalVariableWriteNode:
       if (rest && nt_str(nt, n, "name") && sp_streq(nt_str(nt, n, "name"), rest)) return 0;
       break;
-    case NK_InterpolatedStringNode: case NK_EmbeddedStatementsNode:
-      if (send_decl_bindings(nt, "to_s")) return 0;
+    case NK_InterpolatedStringNode: case NK_EmbeddedStatementsNode:   /* (Array#to_s runs each element's inspect) */
+      if (send_decl_bindings(nt, "to_s") || send_decl_bindings(nt, "inspect")) return 0;
       break;
     case NK_CallNode: {
       const char *cn = nt_str(nt, n, "name");
       int i = 0;
       while (cn && calls[i].name && !sp_streq(cn, calls[i].name)) i++;
       if (!cn || !calls[i].name || nt_ref(nt, n, "block") >= 0 || send_decl_bindings(nt, cn)) return 0;
-      for (int j = 0; j < 5; j++) if (calls[i].runs[j] && send_decl_bindings(nt, calls[i].runs[j])) return 0;
+      for (int j = 0; j < 6; j++) if (calls[i].runs[j] && send_decl_bindings(nt, calls[i].runs[j])) return 0;
       int rv = nt_ref(nt, n, "receiver");
       if (calls[i].on_rest && (!rest || rv < 0 || nt_kind(nt, rv) != NK_LocalVariableReadNode ||
                                !nt_str(nt, rv, "name") || !sp_streq(nt_str(nt, rv, "name"), rest))) return 0;

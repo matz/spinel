@@ -15763,6 +15763,71 @@ static int emit_eq_builtin_tail_arms(Compiler *c, int id, const NodeTable *nt, i
   return 0;
 }
 
+/* Negate the Ruby truthiness of the class dispatch for `==` on receiver `recv`
+   (class `ecid`, base method `eqm2`). A boolean answer is negated directly, a
+   boxed one (including Integer under --int-overflow=promote) goes through
+   sp_poly_truthy, nullable values test their nil form, and concrete values
+   that are never nil or false run for effects and yield false. */
+static void emit_negated_eq_dispatch(Compiler *c, int id, int recv, TyKind rt,
+                                     int ecid, int eqm2, Buf *b) {
+  const NodeTable *nt = c->nt;
+  Scope *m = &c->scopes[eqm2];
+  TyKind dret = dispatch_ret_over(c, ecid, "==", 0, eqm2, repr_method_ret_ty(m), -1);
+  int args = nt_ref(nt, id, "arguments");
+  Buf selfb = emit_cmp_self(c, recv, rt, NULL);
+  if (dret == TY_BOOL) {
+    buf_puts(b, "(!");
+    emit_delegated_dispatch(c, id, recv, ecid, "==", selfb.p, args, -1, b);
+    buf_puts(b, ")");
+  }
+  else if (dret == TY_POLY) {
+    buf_puts(b, "(!sp_poly_truthy(");
+    emit_delegated_dispatch(c, id, recv, ecid, "==", selfb.p, args, -1, b);
+    buf_puts(b, "))");
+  }
+  else if (dret == TY_NIL) {
+    buf_puts(b, "((void)(");
+    emit_delegated_dispatch(c, id, recv, ecid, "==", selfb.p, args, -1, b);
+    buf_puts(b, "), (sp_bool)1)");
+  }
+  else if (oint_kind(dret)) {
+    int root_oci = comp_core_class(c, CORE_OBJECT);
+    int has_base = !(ecid != root_oci && (m->class_id < 0 || m->class_id == root_oci));
+    int form = cplan_dispatch_form(c, cplan_builtin_call(c, id) ? -1 : id, ecid, "==", has_base);
+    if (form < CP_SWITCH && !m->yields && method_ret_is_oint(m)) {
+      buf_puts(b, "((");
+      emit_delegated_dispatch(c, id, recv, ecid, "==", selfb.p, args, -1, b);
+      buf_puts(b, ").nil)");
+    }
+    else {
+      buf_puts(b, "((void)(");
+      emit_delegated_dispatch(c, id, recv, ecid, "==", selfb.p, args, -1, b);
+      buf_puts(b, "), (sp_bool)0)");
+    }
+  }
+  else if (dret == TY_SYMBOL) {
+    buf_puts(b, "((");
+    emit_delegated_dispatch(c, id, recv, ecid, "==", selfb.p, args, -1, b);
+    buf_puts(b, ") == (sp_sym)-1)");
+  }
+  else if (dret == TY_CLASS) {
+    buf_puts(b, "(sp_class_nil_p(");
+    emit_delegated_dispatch(c, id, recv, ecid, "==", selfb.p, args, -1, b);
+    buf_puts(b, "))");
+  }
+  else if (cond_ty_null_is_nil(dret) && !comp_ty_value_obj(c, dret)) {
+    buf_puts(b, "((");
+    emit_delegated_dispatch(c, id, recv, ecid, "==", selfb.p, args, -1, b);
+    buf_puts(b, ") == 0)");
+  }
+  else {
+    buf_puts(b, "((void)(");
+    emit_delegated_dispatch(c, id, recv, ecid, "==", selfb.p, args, -1, b);
+    buf_puts(b, "), (sp_bool)0)");
+  }
+  free(selfb.p);
+}
+
 static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = view_call_name(c, id);
@@ -15911,11 +15976,7 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
       int eqm2 = cplan_implied_target(c, id, recv, ecid, "==", 0, NULL);
       if (eqm2 >= 0) {
         if (emit_eq_on_nil_slot(c, id, recv, argv[0], ecid, "==", eqm2, 0, b)) return 1;
-        Buf selfb = emit_cmp_self(c, recv, rt, NULL);
-        buf_puts(b, "(!");
-        emit_delegated_dispatch(c, id, recv, ecid, "==", selfb.p, nt_ref(nt, id, "arguments"), -1, b);
-        buf_puts(b, ")");
-        free(selfb.p);
+        emit_negated_eq_dispatch(c, id, recv, rt, ecid, eqm2, b);
         return 1;
       }
     }

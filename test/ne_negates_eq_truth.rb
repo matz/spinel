@@ -111,9 +111,43 @@ class TypedTimeEq
   def ==(o) = 1
   def !=(o) = super
 end
+class TypedTimeZero
+  attr_reader :hits
+  def initialize = (@hits = 0)
+  # @rbs (Time) -> Integer
+  def ==(o)
+    @hits += 1
+    0
+  end
+  def !=(o) = super
+end
+class TypedTimeOpt
+  def initialize(ok) = (@ok = ok)
+  # @rbs (Time) -> Integer?
+  def ==(o) = (@ok ? 0 : nil)
+  def !=(o) = super
+end
+class TypedTimeNil
+  attr_reader :hits
+  def initialize = (@hits = 0)
+  # @rbs (Time) -> nil
+  def ==(o)
+    @hits += 1
+    nil
+  end
+  def !=(o) = super
+end
 p TypedSelfEq.new.ne_self(TypedSelfSub.new)
 p TypedSelfSub.new.ne_self(TypedSelfEq.new)
 p(TypedTimeEq.new != Time.at(0))
+tz = TypedTimeZero.new
+p(tz != Time.at(0))
+p tz.hits
+p(TypedTimeOpt.new(true) != Time.at(0))
+p(TypedTimeOpt.new(false) != Time.at(0))
+tn = TypedTimeNil.new
+p(tn != Time.at(0))
+p tn.hits
 
 # A subclass's == given by an alias alone, and by a module alone
 class AliasBase

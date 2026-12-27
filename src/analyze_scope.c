@@ -1305,6 +1305,8 @@ static int collect_dm_each_unroll(Compiler *c, int id, const WalkCtx *w) {
     names[k] = mname;
   }
   if (scope_idx >= 0 && scope_idx < c->nscopes) scope_local_intern(&c->scopes[scope_idx], bv);
+  /* (its block is the first element's from here on: no run of a macro reads it as the loop's, ct_exec_call) */
+  nt_node_set_int((NodeTable *)nt, dc, "dm_unrolled", 1);
   /* Snapshot element node ids and variable name before mutating NodeTable.
      Clone dblk for k > 0 BEFORE substituting into kblks[0] == dblk so every
      method starts from the untouched template and no orphaned AST remains. */

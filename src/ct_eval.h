@@ -89,6 +89,10 @@ typedef enum { CT_CV_ALWAYS = 0, CT_CV_UNDEFINED, CT_CV_VALUE_OR_UNDEFINED, CT_C
 /* a local: its value, the statement that last wrote it (-1: a parameter)
    and how many writes ran */
 typedef struct { char *name; CtVal v; int wr, nw; } CtLocal;
+/* a local a define_method in a loop's block may read: its value where the
+   define_method ran, how often it had been written, whether its round is over
+   (done) and whether a later statement of that round wrote it (lost) */
+typedef struct { char *name; Mv v; int nw, done, lost; } CtRound;
 
 typedef struct {
   CtFxKind k; int site; char *name; int cls, names, block, frame, sg;
@@ -103,6 +107,8 @@ typedef struct {
   /* a residual or a local write: the frame's locals as they stood when
      it ran, in the frame's order (names not owned) */
   CtLocal *snap; int nsnap;
+  /* a define_method in the blocks of `loops` loops: the locals there */
+  CtRound *round; int nround, loops;
 } CtFx;
 
 /* a core method the evaluation ran: on an instance of `cls`, or (a class

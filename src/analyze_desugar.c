@@ -66606,20 +66606,38 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
        Object or Kernel mixes in, hides a public one behind it, Kernel's, so the call stays missing: where such a
        module holds the name so, the hook keeps the call, as before. A module only another builtin mixes in,
        String's, stands on no class object's path) */
-    int maybe = -1, maybe_ext = 0;
+    int maybe = -1, maybe_ext = 0, ext_first = -1;
+    /* (a module an `extend` puts on the class object's own singleton path, ahead of Class, Module and Object, an
+       extend of the class or of a class above it, `class Object; extend Q; end` for every class, holds the name
+       first: a private or protected method, or an undef, there sends an explicit call to the hook. A public one
+       answers the call itself, and so does a private one for a send, which ignores visibility: this rewrite lowers
+       neither, so the call is refused (ext_first). An extend the record shows has not run at the call does not count;
+       one that may have run makes the call refused below (maybe)) */
+    int blind = nt_str(nt, id, "send_blind") != NULL;
+    for (int m = 0; m < c->nclasses && !stop; m++) {
+      if (!comp_class_is_module(c, &c->classes[m])) continue;
+      int mv = elab_method_vis_at(c, m, nm, 0, cp);
+      int undef = name_list_has(c->classes[m].undefs, c->classes[m].nundefs, nm);
+      if (mv < 0 && !undef) continue;
+      int ext = mm_extend_on_class_path(c, k, m, first, cp);
+      if (ext == 2 && maybe < 0) { maybe = m; maybe_ext = 1; }
+      if (ext != 1) continue;
+      if (!undef && (mv == SP_VIS_PUBLIC || blind)) { if (ext_first < 0) ext_first = m; }
+      else stop = 1;
+    }
+    if (ext_first >= 0) {
+      char msg[320];
+      snprintf(msg, sizeof msg, "a class-side call of `%s` with a class-side method_missing, where the `%s` of module %s, "
+               "which an extend places on the class object's lookup path, answers first", nm, nm,
+               c->classes[ext_first].name ? c->classes[ext_first].name : "?");
+      unsupported_feature_collect(c, id, msg);
+      return 1;
+    }
     for (int m = 0; m < c->nclasses && !stop; m++) {
       if (!comp_class_is_module(c, &c->classes[m])) continue;
       /* (the path is not asked first: it reads every class of the program for each module, and few modules hold a
          name privately) */
       int mv = elab_method_vis_at(c, m, nm, 0, cp);
-      /* (a module an `extend` puts on the class object's own singleton path, ahead of Class, Module and Object, an
-         extend of the class or of a class above it, `class Object; extend Q; end` for every class: its method comes
-         first at any visibility. A private one sends the call to the hook; a public one answers itself, which this
-         rewrite does not lower, so the hook keeps the call there too, as before. Not where the record shows the extend has
-         not run at the call) */
-      int ext = mv >= 0 ? mm_extend_on_class_path(c, k, m, first, cp) : 0;
-      if (ext == 1) { stop = 1; break; }
-      if (ext == 2 && maybe < 0) { maybe = m; maybe_ext = 1; }
       if (mv != SP_VIS_PRIVATE && mv != SP_VIS_PROTECTED) continue;
       int on = module_on_class_object_path(c, m, ownd, first);
       if (on == 1) stop = 1;

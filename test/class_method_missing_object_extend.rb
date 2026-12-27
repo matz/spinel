@@ -41,3 +41,12 @@ class Other
 end
 p Sub.zop
 p Other.zop
+
+# an undef in the extended module stops the lookup there too
+module U2
+  def zup = 3
+  undef_method :zup
+end
+class Object; def zup = "obj zup"; end
+class Object; extend U2; end
+p Other.zup

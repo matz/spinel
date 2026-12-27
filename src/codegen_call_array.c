@@ -1634,7 +1634,12 @@ int emit_op_array_assoc(Compiler *c, const BopCtx *x, Buf *b) {
 
 /* The runtime's number for a combination, a permutation or a repeated form (sp_enum_ary_combinator) */
 int combinator_kind(const char *name) {
-  return sp_streq(name, "permutation") ? 0 : sp_streq(name, "combination") ? 1 : sp_streq(name, "repeated_permutation") ? 2 : 3;
+  static const char *const k_combs[4] = {
+    "permutation", "combination", "repeated_permutation", "repeated_combination"
+  };
+  for (int i = 0; i < 4; i++)
+    if (sp_streq(name, k_combs[i])) return i;
+  return -1;
 }
 
 /* Array#combination / #permutation and their repeated forms without a block */

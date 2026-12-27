@@ -20867,12 +20867,13 @@ static int emit_call_stmt_decl_noop(Compiler *c, int id, Buf *b, int indent, con
       (is_include_name(nm) || is_prepend_name(nm) || is_extend_name(nm)) &&
       call_in_def_body(nt, id) && diagnose_unsupported_call(c, id)) return 1;
   if (!((recv < 0 || sc_attr) && nm && !nt_int(nt, id, "mixin_own_call", 0) && !nt_int(nt, id, "attr_own_call", 0) &&
-        !(recv < 0 && bare_word_runs_own_def(c, id, nm)) &&
         (sp_streq(nm, "include") || sp_streq(nm, "extend") || sp_streq(nm, "prepend") ||
          sp_streq(nm, "module_function") || sp_streq(nm, "private") || sp_streq(nm, "protected") ||
          sp_streq(nm, "public") || sp_streq(nm, "attr_reader") || sp_streq(nm, "attr_writer") ||
          sp_streq(nm, "attr_accessor") || sp_streq(nm, "attr") ||
-         (nt_int(nt, id, "mixin_by_record", 0) && is_send_family(nm)))))
+         (nt_int(nt, id, "mixin_by_record", 0) && is_send_family(nm))) &&
+        /* (asked last: only a word's bare call looks up the def it is in) */
+        !(recv < 0 && bare_word_runs_own_def(c, id, nm))))
     return 0;
   int fan = 0;
   const int *fav = nt_call_args(nt, id, &fan);

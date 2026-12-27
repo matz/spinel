@@ -13226,7 +13226,9 @@ static void emit_proc_parameter(void *data, const char *kind, const char *name) 
 
 /* A block `&:name` spells (sym_proc_block, sym_proc_yield_block's stp_arity): made a Proc, it is the Symbol's
    lambda, of arity -2, whose parameters are [[:req], [:rest]] (sym_proc_lambda) */
+/* ...and so is the arm `proc { |x| x.name }` a boxed value takes where it is that Symbol (sym_arm, psb_symbol_proc) */
 static int proc_is_symbol_block(const NodeTable *nt, int create) {
+  if (nt_kind(nt, create) == NK_CallNode) return nt_int(nt, nt_ref(nt, create, "block"), "sym_arm", 0) != 0;
   return nt_kind(nt, create) == NK_BlockNode && (nt_int(nt, create, "sym_proc_block", 0) || nt_int(nt, create, "stp_arity", 0));
 }
 static void emit_proc_metadata(Compiler *c, int create, const char *pid, int lambda,
@@ -15064,7 +15066,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   if (fsh >= 0) buf_puts(b, "sp_proc_shape_from(");
   if (!has_env && (!re_lex || !g_pre || g_bridge_dflt)) {
     buf_printf(b, "sp_proc_new_meta((void *)_proc_%s, NULL, NULL, %d, %s, %d, %s)",
-               tid, meta.arity, is_lambda || proc_is_symbol_block(nt, create) ? "TRUE" : "FALSE", meta.count, meta.args);
+               tid, meta.arity, is_lambda || proc_is_symbol_block(nt, create) || (tblk >= 0 && nt_int(nt, tblk, "hash_proc", 0)) ? "TRUE" : "FALSE", meta.count, meta.args);
   }
   else {
     /* Allocate + populate the cap struct in the enclosing statement's prelude
@@ -15126,7 +15128,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
     int records = g_cgp.records_re_home && re_lex && g_pre && !symbol && line > 0;
     if (records) buf_puts(b, "sp_proc_rehome(");
     buf_printf(b, "sp_proc_new_meta((void *)_proc_%s, %s, _proc_cap_scan_%s, %d, %s, %d, %s)",
-               tid, cv, tid, meta.arity, is_lambda || proc_is_symbol_block(nt, create) ? "TRUE" : "FALSE", meta.count, meta.args);
+               tid, cv, tid, meta.arity, is_lambda || proc_is_symbol_block(nt, create) || (tblk >= 0 && nt_int(nt, tblk, "hash_proc", 0)) ? "TRUE" : "FALSE", meta.count, meta.args);
     if (records) buf_printf(b, ", %s->_rehome)", cv);
   }
   if (tramp) buf_puts(b, ")");

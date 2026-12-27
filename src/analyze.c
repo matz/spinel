@@ -15596,7 +15596,10 @@ static int desugar_hash_block_arg(Compiler *c) {
       nt_node_set_ref(nt, blk, "expression", tp);
       comp_stamp_scope_from(c, base, id);
     }
-    else wrap_one_param_block(c, id, "__bhp", ex, "[]");
+    else {
+      wrap_one_param_block(c, id, "__bhp", ex, "[]");
+      if (nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode) nt_node_set_int(nt, nt_ref(nt, id, "block"), "hash_proc", 1);   /* (made a Proc, a lambda) */
+    }
     changed = 1;
   }
   free(calls);
@@ -52345,6 +52348,7 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
         char pfx[64];
         snprintf(pfx, sizeof pfx, "__psym_%s_%d", comp_node_tag(c, id), j);
         int pr = mk ? psb_symbol_lambda(c, sc, id, syms.v[j]) : psb_symbol_proc(c, sc, syms.v[j], nv, pfx);
+        if (!mk) nt_node_set_int(nt, nt_ref(nt, pr, "block"), "sym_arm", 1);
         /* :name == __psym_N */
         int sy = ast_sym(nt, syms.v[j]);
         int rv = psb_local(nt, "LocalVariableReadNode", vn);

@@ -4809,6 +4809,9 @@ static int emit_each_split(Compiler *c, int id, int as_value, Buf *b, int indent
   int t = ++g_tmp;
   Buf rb; memset(&rb, 0, sizeof rb);
   emit_expr(c, recv, &rb);
+  /* (unbound to the mark: an arm that leaves a binding of its own behind, an
+     argument's that ran first, must not keep the receiver read as _t) */
+  int vmark = g_argov.n;
   view_bind_temp(recv, t);
   Buf ib, db, dp;
   memset(&ib, 0, sizeof ib); memset(&db, 0, sizeof db); memset(&dp, 0, sizeof dp);
@@ -4834,7 +4837,7 @@ static int emit_each_split(Compiler *c, int id, int as_value, Buf *b, int indent
     emit_each_split_arm(c, id, 0, as_value, &db, indent + 2);
     g_pre = sv_pre;
   }
-  view_unbind(g_argov.n - 1);
+  view_unbind(vmark);
   /* a block `index` runs find_index's copy: an instance of a class of the program has no index to walk
      (a Struct, a Set) nor has nil, unless the program defines one */
   const char *iwn = enum_walk_name(c, id, recv, NULL);
@@ -4951,6 +4954,7 @@ int emit_iter_value_expr(Compiler *c, int id, Buf *b) {
      splice only when it handles the shape, else leave the node to the
      later handlers untouched */
   int ta = ++g_tmp;
+  int vmark = g_argov.n;   /* (as emit_each_split's: the receiver's initializer below reads it unbound) */
   view_bind_temp(recv, ta);
   Buf body; memset(&body, 0, sizeof body);
   /* a boxed `each` answers from the walk it runs (sp_poly_each_walk_answer) */
@@ -4959,7 +4963,7 @@ int emit_iter_value_expr(Compiler *c, int id, Buf *b) {
   int ok = emit_iteration_stmt(c, id, &body, 0);
   int walked = twres && g_enum_walk_res == 0;
   g_enum_walk_res = 0;
-  view_unbind(g_argov.n - 1);
+  view_unbind(vmark);
   if (!ok) { free(body.p); return 0; }
   /* The original receiver is read twice, once under the hop and once as the
      answer */

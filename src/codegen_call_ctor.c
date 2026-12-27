@@ -5228,15 +5228,20 @@ static int emit_thread_family_new(Compiler *c, int id, const char *cn, int argc,
   int thread = is_thread_const_name(cn), fiber = sp_streq(cn, "Fiber");
   if (!thread && !fiber && !sp_streq(cn, "Enumerator")) return 0;
   int block = nt_ref(c->nt, id, "block") >= 0;
+  /* (the arguments that run ahead of a raise are read by nothing after it: their bindings end here, or a
+     binding of the enclosing emitter's popped by count would be left in place of one of theirs) */
+  int vmark = g_argov.n;
   if (fiber) emit_fiber_constructor(c, id, argc, argv, block, b);
   else if (!block) {
     if (argc) emit_args_run(c, argv, argc);
     emit_missing_constructor_block(c, id, thread, b);
+    view_unbind(vmark);
   }
   else if (thread) emit_thread_constructor(c, id, argc, argv, b);
   else if (argc > 1 && !nt_argv_has_splat(c->nt, argv, argc) && !kwh_only_spreads(c->nt, argv[argc - 1])) {
     emit_args_run(c, argv, argc);
     buf_printf(b, "(sp_raise_arity(%d, 0, 1, 0), %s)", argc, default_value_from_compiler(c, repr_as_ty(c, id)));
+    view_unbind(vmark);
   }
   else emit_fiber_new(c, id, b, 1, argc ? argv[0] : -1);
   return 1;
@@ -6729,11 +6734,13 @@ static int emit_planned_constructor(Compiler *c, int id, int ci, CtorPlan cp, in
   case CK_MODULE:
     /* A module has no `new`: `M.new(v)` is CRuby's NoMethodError, once
        the arguments have run in source order. */
-    emit_args_run(c, argv, argc);
-    buf_puts(b, "(");
-    buf_printf(b, "sp_raise_cls(\"NoMethodError\", \"undefined method 'new' for module %s\")",
-               class_ruby_name(c, ci) ? class_ruby_name(c, ci) : c->classes[ci].name);
-    emit_raise_placeholder(c, id, b);
+    { int vmark = g_argov.n;   /* (as emit_thread_family_new's) */
+      emit_args_run(c, argv, argc);
+      buf_puts(b, "(");
+      buf_printf(b, "sp_raise_cls(\"NoMethodError\", \"undefined method 'new' for module %s\")",
+                 class_ruby_name(c, ci) ? class_ruby_name(c, ci) : c->classes[ci].name);
+      emit_raise_placeholder(c, id, b);
+      view_unbind(vmark); }
     return 1;
   default: return 0;
   }
@@ -6785,13 +6792,17 @@ static void emit_missing_constructor(Compiler *c, int id, int recv, const char *
      one (a literal or a `&x`, which emit_call_proc_literal_arms serves)
      CRuby's ArgumentError, its arguments run first */
   if (cn && sp_streq(cn, "Proc")) {
+    int vmark = g_argov.n;   /* (as emit_thread_family_new's) */
     if (argc) emit_args_run(c, argv, argc);
     buf_printf(b, "(sp_raise_cls(\"ArgumentError\", \"tried to create Proc object without a block\"), %s)", ndflt);
+    view_unbind(vmark);
   }
   else if (cn && (module || builtin_class_id(cn) != 0)) {
+    int vmark = g_argov.n;
     if (argc) emit_args_run(c, argv, argc);
     buf_printf(b, "(sp_raise_cls(\"NoMethodError\", \"undefined method 'new' for %s %s\"), %s)",
                module ? "module" : "class", cn, ndflt);
+    view_unbind(vmark);
   }
   else if (!cn || (nt_kind(nt, recv) == NK_ConstantPathNode && nt_ref(nt, recv, "parent") >= 0)) {
     /* As for a missing rescue operand, name the first unresolved part,

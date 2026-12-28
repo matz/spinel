@@ -590,10 +590,6 @@ static size_t fn_weight(const char *t, size_t st, size_t en) {
   return w;
 }
 
-static int cmpstr(const void *a, const void *b) {
-  return strcmp(*(const char *const *)a, *(const char *const *)b);
-}
-
 /* Read one word of a unit pragma ([A-Za-z0-9_], as unit_sanitize leaves
    it) at t[*i..en) into out. 0 when there is none or it is too long. */
 static int pragma_word(const char *t, size_t *i, size_t en, char *out) {
@@ -818,15 +814,15 @@ static int cs_lex(const char *t, size_t n, Item **items, int *nitems, UnitPragma
       if (it[k].keep_inline) pin[np2++] = it[k].name;
       if (it[k].keep_inline == 3) pfi[npf++] = it[k].name;
     }
-    qsort(pin, (size_t)np2, sizeof *pin, cmpstr);
-    qsort(pfi, (size_t)npf, sizeof *pfi, cmpstr);
+    qsort(pin, (size_t)np2, sizeof *pin, sp_str_ptr_cmp);
+    qsort(pfi, (size_t)npf, sizeof *pfi, sp_str_ptr_cmp);
     for (int k = 0; k < nit; k++) {
       if (it[k].kind != IT_FN) continue;
       if (it[k].keep_inline == 2) { it[k].keep_inline = 0; continue; }
       const char *key = it[k].name;
-      if (it[k].keep_inline != 3 && npf && bsearch(&key, pfi, (size_t)npf, sizeof *pfi, cmpstr))
+      if (it[k].keep_inline != 3 && npf && bsearch(&key, pfi, (size_t)npf, sizeof *pfi, sp_str_ptr_cmp))
         it[k].keep_inline = 3;
-      else if (!it[k].keep_inline && np2 && bsearch(&key, pin, (size_t)np2, sizeof *pin, cmpstr))
+      else if (!it[k].keep_inline && np2 && bsearch(&key, pin, (size_t)np2, sizeof *pin, sp_str_ptr_cmp))
         it[k].keep_inline = 1;
     }
     free(pin);
@@ -911,7 +907,7 @@ int c_split(const char *pre_path, const char *out_dir, int nparts,
   int ninl = 0;
   const char **inl = sp_xmalloc(sizeof(char *) * (size_t)(nit + 1));
   for (int k = 0; k < nit; k++) if (it[k].kind == IT_FN && it[k].keep_inline) inl[ninl++] = it[k].name;
-  qsort(inl, (size_t)ninl, sizeof *inl, cmpstr);
+  qsort(inl, (size_t)ninl, sizeof *inl, sp_str_ptr_cmp);
 
   snprintf(hdr_path, hdr_sz, "%s/sp_split.h", out_dir);
   FILE *h = fopen(hdr_path, "wb");
@@ -952,7 +948,7 @@ int c_split(const char *pre_path, const char *out_dir, int nparts,
         break;
       case IT_PROTO: {
         const char *key = x->name;
-        int keep = bsearch(&key, inl, (size_t)ninl, sizeof *inl, cmpstr) != NULL;
+        int keep = bsearch(&key, inl, (size_t)ninl, sizeof *inl, sp_str_ptr_cmp) != NULL;
         out_sync(&oh, t, x);
         if (keep) fwrite(t + x->st, 1, x->en - x->st, oh.f);
         else put_stripped(oh.f, t, x->st, x->en, 1);
@@ -1508,11 +1504,6 @@ static void put_decl(FILE *f, const Split *S, const CsDecl *d) {
   if (d->kind == DK_FN) { put_stripped(f, S->t, x->st, x->body, 1); fputs(";\n", f); }
   else if (d->kind == DK_PROTO) { put_stripped(f, S->t, x->st, x->en, 1); fputc('\n', f); }
   else put_var_decl(f, S->t, x->st, x->en, d->k, d->name);
-}
-
-static int cmpint(const void *a, const void *b) {
-  int x = *(const int *)a, y = *(const int *)b;
-  return (x > y) - (x < y);
 }
 
 /* The table entries named in [st, en) (outside literals) that this scan has
@@ -2189,7 +2180,7 @@ static int cs_write_headers(Split *S, CSplitResult *res) {
     if (x->kind == IT_FN && x->keep_inline) {
       npin = 0; S->stamp++;
       cs_refs(S, x->st, x->en, &pins, &npin, &pcap);
-      qsort(pins, (size_t)npin, sizeof *pins, cmpint);
+      qsort(pins, (size_t)npin, sizeof *pins, sp_int_cmp);
       if (npin) out_sync(o, t, x);
       for (int j = 0; j < npin; j++) {
         put_decl(o->f, S, &S->decl[pins[j]]); S->decl[pins[j]].pinned = 1;
@@ -2306,7 +2297,7 @@ static int cs_write_unit(Split *S, int ui, CSplitUnit *cu, const CSplitUnit *don
     if (u->kind != UK_RT) {   /* the imports this item is the first to name */
       nimp = 0;
       cs_refs(S, x->st, x->en, &imp, &nimp, &icap);
-      qsort(imp, (size_t)nimp, sizeof *imp, cmpint);
+      qsort(imp, (size_t)nimp, sizeof *imp, sp_int_cmp);
       for (int d = 0; d < nimp; d++) put_decl(f, S, &S->decl[imp[d]]);
       if (nimp) o.line = -1;
     }

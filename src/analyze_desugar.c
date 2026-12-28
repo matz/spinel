@@ -17878,13 +17878,9 @@ static int pre_nt_in_block(NodeTable *nt, int id) {
   return 0;
 }
 
-static int pre_nt_name_cmp(const void *a, const void *b) {
-  return strcmp(*(const char *const *)a, *(const char *const *)b);
-}
-
 /* Is `leaf` in the sorted name array `set`? */
 static int pre_nt_const_assigned(const char **set, int count, const char *leaf) {
-  return leaf && count > 0 && bsearch(&leaf, set, (size_t)count, sizeof *set, pre_nt_name_cmp) != NULL;
+  return leaf && count > 0 && bsearch(&leaf, set, (size_t)count, sizeof *set, sp_str_ptr_cmp) != NULL;
 }
 
 static int pre_nt_is_safe_ctor(NodeTable *nt, int val) {
@@ -18227,9 +18223,9 @@ static const char **pre_nt_assigned_consts(NodeTable *nt, int n0, int *count) {
     set[n++] = wn;
   }
 
-  if (nroots > 1) qsort(roots, (size_t)nroots, sizeof *roots, pre_nt_name_cmp);
+  if (nroots > 1) qsort(roots, (size_t)nroots, sizeof *roots, sp_str_ptr_cmp);
   for (;;) {
-    if (n > 1) qsort(set, (size_t)n, sizeof *set, pre_nt_name_cmp);
+    if (n > 1) qsort(set, (size_t)n, sizeof *set, sp_str_ptr_cmp);
     for (int i = 0; i < naliases; i++) aliases[i].grounded = 0;
     for (int prog = 1; prog; ) {
       prog = 0;
@@ -18264,7 +18260,7 @@ static const char **pre_nt_assigned_consts(NodeTable *nt, int n0, int *count) {
   }
   free(aliases);
 
-  if (n > 1) qsort(set, (size_t)n, sizeof *set, pre_nt_name_cmp);
+  if (n > 1) qsort(set, (size_t)n, sizeof *set, sp_str_ptr_cmp);
   *count = n;
   return set;
 }
@@ -24797,7 +24793,6 @@ static int dmb_has_own_super(const NodeTable *nt, int node) {
 /* The names of the methods a call may hand a block, gathered once: a call of the name which passes one, a Symbol
    or String of the name, and a `super` in a method of the name. A computed `send` or `method` may be any name. */
 typedef struct { const char **names; int n, cap, any; } DmbBlockNames;
-static int dmb_name_cmp(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
 static void dmb_block_names(const NodeTable *nt, DmbBlockNames *out) {
   for (int id = 0; id < nt->count && !out->any; id++) {
     NodeKind k = nt_kind(nt, id);
@@ -24823,13 +24818,13 @@ static void dmb_block_names(const NodeTable *nt, DmbBlockNames *out) {
     SP_VEC_ENSURE(out->names, out->cap, out->n + 1, 16);
     out->names[out->n++] = name;
   }
-  if (out->n > 1) qsort(out->names, (size_t)out->n, sizeof *out->names, dmb_name_cmp);
+  if (out->n > 1) qsort(out->names, (size_t)out->n, sizeof *out->names, sp_str_ptr_cmp);
 }
 /* Can no call hand the def named `name` a block? (a name Ruby calls itself leaves that unknown) */
 static int dmb_no_call_passes_block(const DmbBlockNames *b, const char *name) {
   if (!name || b->any || sp_streq(name, "initialize") || sp_streq(name, "each") || sp_streq(name, "method_missing"))
     return 0;
-  return !b->n || !bsearch(&name, b->names, (size_t)b->n, sizeof *b->names, dmb_name_cmp);
+  return !b->n || !bsearch(&name, b->names, (size_t)b->n, sizeof *b->names, sp_str_ptr_cmp);
 }
 /* A `define_method` block asks `block_given?` of the frame it is written in, which the method made from it does
    not see: a class body's and the top level's have no block, and neither has a def's which no call hands one. */
@@ -41632,9 +41627,6 @@ static int md_in_other_class(Compiler *c, const int *par, int id) {
    prepend of another class, sorted: noted in one pass, so that each module
    with a to_a or to_ary is one lookup. */
 typedef struct { const char **names; int n, built, const_get; } MdUsed;
-static int md_name_cmp(const void *a, const void *b) {
-  return strcmp(*(const char *const *)a, *(const char *const *)b);
-}
 static void md_note_used(Compiler *c, const int *par, MdUsed *u) {
   const NodeTable *nt = c->nt;
   u->built = 1;
@@ -41660,7 +41652,7 @@ static void md_note_used(Compiler *c, const int *par, MdUsed *u) {
       u->names[u->n++] = n;
     }
   }
-  if (u->n) qsort(u->names, (size_t)u->n, sizeof *u->names, md_name_cmp);
+  if (u->n) qsort(u->names, (size_t)u->n, sizeof *u->names, sp_str_ptr_cmp);
 }
 /* Is module ci only ever named by an include or a prepend of another class? */
 static int md_module_elsewhere(Compiler *c, const int *par, int ci, MdUsed *u) {
@@ -41669,7 +41661,7 @@ static int md_module_elsewhere(Compiler *c, const int *par, int ci, MdUsed *u) {
   for (const char *p; mn && (p = strstr(mn, "__")) && p[2];) mn = p + 2;
   if (!u->built) md_note_used(c, par, u);
   if (u->const_get) return 0;
-  return !mn || !u->n || !bsearch(&mn, u->names, (size_t)u->n, sizeof *u->names, md_name_cmp);
+  return !mn || !u->n || !bsearch(&mn, u->names, (size_t)u->n, sizeof *u->names, sp_str_ptr_cmp);
 }
 /* May a MatchData's to_ary or to_a be other than the builtin's? A def of one
    of the names (or method_missing) in a module, a singleton, MatchData, or
@@ -48411,10 +48403,6 @@ static int poly_recv_cmethod_answers(Compiler *c, int id, const char *qn) {
   }
   return 0;
 }
-static int des_int_cmp(const void *a, const void *b) {
-  int x = *(const int *)a, y = *(const int *)b;
-  return (x > y) - (x < y);
-}
 static struct {
   const NodeTable *nt;
   int count, nenum;
@@ -48649,7 +48637,7 @@ static void bec_cache_sync(Compiler *c, NodeTable *nt, int n0) {
     }
   }
   if (bec_cache.ncalls > 1) {
-    qsort(bec_cache.calls, (size_t)bec_cache.ncalls, sizeof(int), des_int_cmp);
+    qsort(bec_cache.calls, (size_t)bec_cache.ncalls, sizeof(int), sp_int_cmp);
     int out = 0;
     for (int i = 0; i < bec_cache.ncalls; i++)
       if (i == 0 || bec_cache.calls[i] != bec_cache.calls[i - 1])
@@ -57101,9 +57089,8 @@ typedef struct {
   unsigned char *file; int nfile;   /* per file: 0 not followed, 1 being followed, 2 runs nothing, 3 runs code */
   const char **autos; int nautos;   /* the names of the autoloads whose load may raise a LoadError */
 } LerrCx;
-static int lerr_str_cmp(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
 static int lerr_has(const char *const *v, int n, const char *x) {
-  return x && n > 0 && bsearch(&x, v, (size_t)n, sizeof *v, lerr_str_cmp) != NULL;
+  return x && n > 0 && bsearch(&x, v, (size_t)n, sizeof *v, sp_str_ptr_cmp) != NULL;
 }
 static void lerr_push(const char ***v, int *n, int *cap, const char *x) {
   if (!x) return;
@@ -57332,10 +57319,10 @@ int desugar_dead_load_error_rescue(Compiler *c) {
   int acap = 0;
   NT_FOREACH_KIND(nt, NK_LoadNode, ld)
     if (prog_autoload_may_raise_load_error(c, ld)) lerr_push(&cx.autos, &cx.nautos, &acap, nt_str(nt, ld, "au_name"));
-  if (cx.nautos) qsort(cx.autos, (size_t)cx.nautos, sizeof *cx.autos, lerr_str_cmp);
+  if (cx.nautos) qsort(cx.autos, (size_t)cx.nautos, sizeof *cx.autos, sp_str_ptr_cmp);
   if (hook_named) cx.nh = -1;
-  if (cx.nnames) qsort(cx.names, (size_t)cx.nnames, sizeof *cx.names, lerr_str_cmp);
-  if (cx.nconsts) qsort(cx.consts, (size_t)cx.nconsts, sizeof *cx.consts, lerr_str_cmp);
+  if (cx.nnames) qsort(cx.names, (size_t)cx.nnames, sizeof *cx.names, sp_str_ptr_cmp);
+  if (cx.nconsts) qsort(cx.consts, (size_t)cx.nconsts, sizeof *cx.consts, sp_str_ptr_cmp);
   cx.nfile = nt_nroots(nt);
   cx.file = calloc((size_t)cx.nfile + 1, 1);
   NT_FOREACH_KIND(nt, NK_BeginNode, id) {
@@ -63703,10 +63690,6 @@ static int cvce_block_arg(Compiler *c, NodeTable *nt, int id, const char *to, Ty
   cvce_guard_ahead(c, nt, id, to, shared, w, nw);
   return 1;
 }
-static int cvce_cmp_int(const void *a, const void *b) {
-  int x = *(const int *)a, y = *(const int *)b;
-  return (x > y) - (x < y);
-}
 /* May a method of the program's own be the one a call of nm on a value of type rt, or its rewrite to the name `to`,
    runs? (the rewrite runs on a Module alone: a boxed value is tested ahead of it) */
 static int cvce_own_eval(const NodeTable *nt, int n0, const char *nm, const char *to, TyKind rt, EvalDefs *own) {
@@ -63735,7 +63718,7 @@ int desugar_class_value_class_eval(Compiler *c) {
       }
       cands[nc++] = id;
     }
-  if (nc > 1) qsort(cands, (size_t)nc, sizeof(int), cvce_cmp_int);
+  if (nc > 1) qsort(cands, (size_t)nc, sizeof(int), sp_int_cmp);
   for (int ci = 0; ci < nc; ci++) {
     int id = cands[ci];
     if (nt_kind(nt, id) != NK_CallNode) continue;
@@ -70814,10 +70797,6 @@ static int mm_set_next_bit(const ClsSet *s, const unsigned long long *bits, int 
    conditional or sequence with a nil position, an element read of an Array
    or a Hash, a local some write of its scope gives such a value, or a call
    of a method of the program's whose body answers one. */
-static int mm_nil_vp_special(VoWalk *w, const VpLeaf *leaf, int depth, void *ud) {
-  (void)w; (void)depth; (void)ud;
-  return leaf->kind == VPK_NIL ? 1 : 0;
-}
 
 /* The class whose class method call n runs, for a receiver written as a constant or `self.class`, or self in a class method
    (*self 1: a subclass's own may run there); -1 for another receiver. */
@@ -70911,7 +70890,7 @@ static int mm_value_may_be_nil(Compiler *c, int n) {
     .capped_val = 0,
     .cycle_val = 0,
     .on_node = mm_value_may_be_nil_node,
-    .on_vp_special = mm_nil_vp_special
+    .on_vp_special = vo_special_nil
   };
   return vo_walk_run(c, &cfg, n, c);
 }
@@ -70954,7 +70933,7 @@ int call_answer_may_be_nil(Compiler *c, int v) {
     .capped_val = 0,
     .cycle_val = 0,
     .on_node = mm_answer_may_be_nil_node,
-    .on_vp_special = mm_nil_vp_special
+    .on_vp_special = vo_special_nil
   };
   return vo_walk_run(c, &cfg, v, c);
 }
@@ -71551,7 +71530,7 @@ static int nil_count_may_be_nil(Compiler *c, int n) {
     .capped_val = 0,
     .cycle_val = 0,
     .on_node = nil_count_node,
-    .on_vp_special = mm_nil_vp_special
+    .on_vp_special = vo_special_nil
   };
   return vo_walk_run(c, &cfg, n, c);
 }
@@ -74588,10 +74567,6 @@ int desugar_builtin_qualified_const_reads(Compiler *c) {
    builtin method of the class and no method the class's bodies define, are
    the builtin value's own (`self.split`). Also handles statements spliced
    into the reopening later by the walk. */
-static int rbself_id_cmp(const void *a, const void *b) {
-  int x = *(const int *)a, y = *(const int *)b;
-  return (x > y) - (x < y);
-}
 int desugar_builtin_reopen_self_calls_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int owner = lc->owner;
@@ -74617,7 +74592,7 @@ int desugar_builtin_reopen_self_calls_at(Compiler *c, LowerCtx *lc, int id) {
       SP_VEC_ENSURE(cds, ccd, ncd + 1, 32);
       cds[ncd++] = d;
     }
-  if (ncd > 1) qsort(cds, (size_t)ncd, sizeof *cds, rbself_id_cmp);
+  if (ncd > 1) qsort(cds, (size_t)ncd, sizeof *cds, sp_int_cmp);
   for (int ci = 0; ci < ncd; ci++) {
     int m2 = cds[ci];
     const char *cn2 = class_def_key(c, m2);
@@ -75729,16 +75704,12 @@ static void cbi_lower_op_write_at(NodeTable *nt, int node) {
     }
   }
 }
-static int cbi_ivar_op_write_kind(NodeKind k) {
-  return k == NK_InstanceVariableOperatorWriteNode || k == NK_InstanceVariableOrWriteNode ||
-         k == NK_InstanceVariableAndWriteNode;
-}
 void cbi_lower_op_writes(NodeTable *nt, int node) {
   if (node < 0) return;
   NodeKind k = nt_kind(nt, node);
   if (nt_is_scope_owner_kind(k))
     return;
-  if (cbi_ivar_op_write_kind(k)) cbi_lower_op_write_at(nt, node);
+  if (nt_is_ivar_compound_write(k)) cbi_lower_op_write_at(nt, node);
   int nr = nt_num_refs(nt, node);
   for (int i = 0; i < nr; i++) cbi_lower_op_writes(nt, nt_ref_at(nt, node, i));
   int na = nt_num_arrs(nt, node);
@@ -77528,7 +77499,6 @@ static const char *sgiv_resolve(SgivConsts *t, const char *name, const SgivCref 
 }
 /* Is there a constant of this name in some class or module? One inherited from a superclass is found
    before the top level's. (The last segments are sorted once, when first asked) */
-static int sgiv_tail_cmp(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
 static int sgiv_nested_named(SgivConsts *t, const char *name) {
   if (!t->tails) {
     t->tails = sgiv_hold(t, sp_xmalloc(sizeof *t->tails * (size_t)(t->n + 1)));
@@ -77537,9 +77507,9 @@ static int sgiv_nested_named(SgivConsts *t, const char *name) {
       for (const char *q = p; (q = strstr(q, "::")); q += 2) last = q + 2;
       if (last) t->tails[t->ntails++] = last;
     }
-    qsort(t->tails, (size_t)t->ntails, sizeof *t->tails, sgiv_tail_cmp);
+    qsort(t->tails, (size_t)t->ntails, sizeof *t->tails, sp_str_ptr_cmp);
   }
-  return bsearch(&name, t->tails, (size_t)t->ntails, sizeof *t->tails, sgiv_tail_cmp) != NULL;
+  return bsearch(&name, t->tails, (size_t)t->ntails, sizeof *t->tails, sp_str_ptr_cmp) != NULL;
 }
 static void sgiv_sclasses(SgivConsts *t, NodeTable *nt, int id, const SgivCref *cr, int in_def, int *changed) {
   if (id < 0) return;
@@ -77730,7 +77700,6 @@ int desugar_singleton_reflect_attrs(Compiler *c) {
   return changed;
 }
 
-static int biv_name_cmp(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
 /* rbself_module_host_in's strict answer for every module, from one walk of
    the program: asked per module, its walks (the reads of the name, every
    include, prepend and extend, the class body each is in, whether that
@@ -77820,7 +77789,7 @@ static int biv_nested(const NodeTable *nt, const int *parent, int id) {
   return 0;
 }
 static int biv_has(const char **v, int n, const char *name) {
-  return n && name && bsearch(&name, v, (size_t)n, sizeof(*v), biv_name_cmp) != NULL;
+  return n && name && bsearch(&name, v, (size_t)n, sizeof(*v), sp_str_ptr_cmp) != NULL;
 }
 static void biv_hosts_build(const Compiler *c, NodeTable *nt, int n0, BivHosts *h) {
   memset(h, 0, sizeof *h);
@@ -77863,8 +77832,8 @@ static void biv_hosts_build(const Compiler *c, NodeTable *nt, int n0, BivHosts *
       }
   }
   if (h->nmix > 1) qsort(h->mix, (size_t)h->nmix, sizeof *h->mix, biv_mix_cmp);
-  if (h->nown > 1) qsort(h->own, (size_t)h->nown, sizeof *h->own, biv_name_cmp);
-  if (h->nmf > 1) qsort(h->mf, (size_t)h->nmf, sizeof *h->mf, biv_name_cmp);
+  if (h->nown > 1) qsort(h->own, (size_t)h->nown, sizeof *h->own, sp_str_ptr_cmp);
+  if (h->nmf > 1) qsort(h->mf, (size_t)h->nmf, sizeof *h->mf, sp_str_ptr_cmp);
   h->rn = sp_xmalloc(sizeof(*h->rn) * (size_t)(h->nmix ? h->nmix : 1));
   h->reads = sp_xcalloc((size_t)(h->nmix ? h->nmix : 1), sizeof(int));
   for (int i = 0; i < h->nmix; i++)
@@ -77875,7 +77844,7 @@ static void biv_hosts_build(const Compiler *c, NodeTable *nt, int n0, BivHosts *
     if (k == NK_ModuleNode) { int cp = nt_ref(nt, id, "constant_path"); nm = cp >= 0 ? key_name(c, cp) : NULL; d = -1; }
     else if (nt_is_const_ref_kind(k)) { nm = nt_str(nt, id, "name"); d = 1; }
     if (!nm) continue;
-    const char **at = bsearch(&nm, h->rn, (size_t)h->nr, sizeof(*h->rn), biv_name_cmp);
+    const char **at = bsearch(&nm, h->rn, (size_t)h->nr, sizeof(*h->rn), sp_str_ptr_cmp);
     if (at) h->reads[at - h->rn] += d;
   }
 }
@@ -77884,7 +77853,7 @@ static void biv_hosts_free(BivHosts *h) {
 }
 /* rbself_module_host_in(c, nt, n0, mod, 1), from the index */
 static const char *biv_host_of(NodeTable *nt, const BivHosts *h, const char *mod) {
-  const char **at = mod && h->nr ? bsearch(&mod, h->rn, (size_t)h->nr, sizeof(*h->rn), biv_name_cmp) : NULL;
+  const char **at = mod && h->nr ? bsearch(&mod, h->rn, (size_t)h->nr, sizeof(*h->rn), sp_str_ptr_cmp) : NULL;
   if (!at) return NULL;
   int lo = 0, hi = h->nmix;
   while (lo < hi) { int md = (lo + hi) / 2; if (strcmp(h->mix[md].name, mod) < 0) lo = md + 1; else hi = md; }
@@ -78435,9 +78404,9 @@ static void smiv_lower_op_writes(NodeTable *nt, int node) {
   if (nt_is_scope_owner_kind(k)) return;
   if (k == NK_DefinedNode) {
     int v = nt_ref(nt, node, "value");
-    if (v >= 0 && cbi_ivar_op_write_kind(nt_kind(nt, v))) { smiv_lower_op_writes(nt, nt_ref(nt, v, "value")); return; }
+    if (v >= 0 && nt_is_ivar_compound_write(nt_kind(nt, v))) { smiv_lower_op_writes(nt, nt_ref(nt, v, "value")); return; }
   }
-  if (cbi_ivar_op_write_kind(k) && biv_names_has(g_biv_only, nt_str(nt, node, "name"))) cbi_lower_op_write_at(nt, node);
+  if (nt_is_ivar_compound_write(k) && biv_names_has(g_biv_only, nt_str(nt, node, "name"))) cbi_lower_op_write_at(nt, node);
   int nr = nt_num_refs(nt, node);
   for (int i = 0; i < nr; i++) smiv_lower_op_writes(nt, nt_ref_at(nt, node, i));
   int na = nt_num_arrs(nt, node);
@@ -83091,7 +83060,7 @@ int desugar_builtin_reopen_self_cmethods(Compiler *c) {
     SP_VEC_ENSURE(hdr, chdr, nhdr + 1, 32);
     hdr[nhdr++] = n;
   }
-  if (nhdr > 1) qsort(hdr, (size_t)nhdr, sizeof *hdr, rbself_id_cmp);
+  if (nhdr > 1) qsort(hdr, (size_t)nhdr, sizeof *hdr, sp_int_cmp);
   struct { const char *cn; int skip; BscmNames t; } *by = NULL;
   int nby = 0, cby = 0;
   for (int h = 0; h < nhdr; h++) {
@@ -87830,12 +87799,6 @@ static void feat_ck_name_forward(Compiler *c, int d) {
   comp_stamp_scope_from(c, base, nt_ref(nt, d, "body"));
   for (int i = base; i < nt->count; i++) nt_copy_loc(nt, i, d);
 }
-static int feat_ck_in_tree(const NodeTable *nt, const int *par, int id) {
-  if (id < 0 || !par) return 0;
-  int q = id;
-  while (par[q] >= 0) q = par[q];
-  return nt_kind(nt, q) == NK_ProgramNode;
-}
 /* Is node r `K.new`, an object that is no class or module? It needs no check, and stays the receiver the
    call is typed by */
 static int feat_ck_instance(const NodeTable *nt, int r) {
@@ -87933,7 +87896,7 @@ int desugar_feat_name_checks(Compiler *c) {
     if (ac < 1 || nt_kind(nt, av[0]) != NK_ForwardingArgumentsNode) continue;
     int d = id;
     if (!par) par = comp_parent_map(c);
-    if (!feat_ck_in_tree(nt, par, id)) continue;
+    if (!nt_in_program_tree(nt, par, id)) continue;
     while (d >= 0 && nt_kind(nt, d) != NK_DefNode) d = par[d];
     if (d >= 0) { feat_ck_name_forward(c, d); par = NULL; }
   }
@@ -87941,7 +87904,7 @@ int desugar_feat_name_checks(Compiler *c) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *cks = nt_str(nt, id, "feat_ck"), *cn = nt_str(nt, id, "name");
     if (!cks || !cn) continue;
-    if (!feat_ck_in_tree(nt, comp_parent_map(c), id)) continue;
+    if (!nt_in_program_tree(nt, comp_parent_map(c), id)) continue;
     int ac = 0, rc = nt_ref(nt, id, "receiver");
     const int *av = nt_call_args(nt, id, &ac);
     if (ac < 1) continue;

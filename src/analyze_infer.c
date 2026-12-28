@@ -2478,10 +2478,6 @@ static int table_lv_slot(const LocalVar *lv) {
   if (!g_tlv.keys[h]) { g_tlv.n++; g_tlv.keys[h] = lv; }
   return (int)h;
 }
-static int table_dep_cmp(const void *a, const void *b) {
-  int x = *(const int *)a, y = *(const int *)b;
-  return (x > y) - (x < y);
-}
 /* The owners a walk read (deps[0..n), repeats allowed), each once, as a
    slice of the pool: its length in *nd (-1: TLV_ANY among them), its
    offset returned */
@@ -2494,7 +2490,7 @@ static int table_lv_deps(const int *deps, int n, int *nd_out) {
   }
   int *d = g_tlv.pool + g_tlv.npool, nd = 0;
   memcpy(d, deps, sizeof *d * (size_t)n);
-  qsort(d, (size_t)n, sizeof *d, table_dep_cmp);
+  qsort(d, (size_t)n, sizeof *d, sp_int_cmp);
   for (int i = 0; i < n; i++) if (!nd || d[nd - 1] != d[i]) d[nd++] = d[i];
   if (nd && d[0] == TLV_ANY) { *nd_out = -1; return g_tlv.npool; }
   int ofs = g_tlv.npool;
@@ -3124,7 +3120,6 @@ static void nnodes_free(NameNodes *x) {
   memset(x, 0, sizeof *x);
   x->count = -1;
 }
-static int nnodes_cmp(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
 static void nnodes_add(NameNodes *x, const char *nm, int id) {
   int i = anh_find(&x->names, nm);
   if (i < 0) {
@@ -3162,7 +3157,7 @@ static int *nnodes_of(NameNodes *x, const char *nm, int *count) {
   return r;
 }
 static void nnodes_sort(NameNodes *x) {
-  for (int i = 0; i < x->names.n; i++) qsort(x->ids[i], (size_t)x->n[i], sizeof(int), nnodes_cmp);
+  for (int i = 0; i < x->names.n; i++) qsort(x->ids[i], (size_t)x->n[i], sizeof(int), sp_int_cmp);
 }
 static int *const_writes_of(Compiler *c, const NodeTable *nt, const char *cname, int *count) {
   AnInferCaches *ic = an_infer_caches(c);
@@ -16479,11 +16474,6 @@ static int ssv_local(VoWalk *w, SsvCtx *ctx, int v, int depth) {
   return vo_pred_leave(vo_walk_memo(w), &fr, ok && (saw || saw_target));
 }
 
-static int ssv_vp_special(VoWalk *w, const VpLeaf *leaf, int depth, void *ud) {
-  (void)w; (void)depth; (void)ud;
-  return leaf->kind == VPK_NIL ? 1 : 0; /* nil is a valid bounded stream value */
-}
-
 static VoAction ssv_value_node(VoWalk *w, int v, int depth, void *ud) {
   SsvCtx *ctx = ud;
   Compiler *c = ctx->c;
@@ -16547,7 +16537,7 @@ static int ssv_value(Compiler *c, int v, char *set) {
     .capped_val = 0,
     .cycle_val = 0,
     .on_node = ssv_value_node,
-    .on_vp_special = ssv_vp_special
+    .on_vp_special = vo_special_nil
   };
   return vo_walk_run(c, &cfg, v, &ctx);
 }

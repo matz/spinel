@@ -3743,10 +3743,6 @@ static void lv_writes_free(LvWrites *ix) {
   free(ix->key); free(ix->head); free(ix->next);
   memset(ix, 0, sizeof *ix);
 }
-static int lv_writes_id_cmp(const void *a, const void *b) {
-  int x = *(const int *)a, y = *(const int *)b;
-  return x < y ? -1 : x > y;
-}
 static void lv_writes_build(Compiler *c, LvWrites *ix) {
   const NodeTable *nt = c->nt;
   free(ix->key); free(ix->head); free(ix->next);
@@ -3760,7 +3756,7 @@ static void lv_writes_build(Compiler *c, LvWrites *ix) {
     }
     if (nw > prev) nkinds++;
   }
-  if (nkinds > 1) qsort(ws, (size_t)nw, sizeof(int), lv_writes_id_cmp);
+  if (nkinds > 1) qsort(ws, (size_t)nw, sizeof(int), sp_int_cmp);
   int nb = 16;
   while (nb < 2 * nw) nb *= 2;
   ix->nb = nb;
@@ -26700,10 +26696,6 @@ static int infer_conditional_writer_param(Compiler *c, int id) {
   return slot_take(c, pv, infer_type(c, val), val);
 }
 
-static int ipt_id_cmp(const void *a, const void *b) {
-  int x = *(const int *)a, y = *(const int *)b;
-  return (x > y) - (x < y);
-}
 /* Keep source order across the kinds that bind parameters. Renaming a
    call cannot change its membership. An append extends the same index;
    a rewrite or a different table starts it over. */
@@ -26891,7 +26883,7 @@ static int ipt_work_next(Compiler *c, IptWork *w, const int **ids, int *nids) {
       int id = w->calls[j].id;
       if (ipt_forwards_params(c, id)) w->list[w->nlist++] = id;
     }
-  qsort(w->list, (size_t)w->nlist, sizeof(int), ipt_id_cmp);
+  qsort(w->list, (size_t)w->nlist, sizeof(int), sp_int_cmp);
   w->budget -= w->nlist;
   /* the scopes these calls may bind: every method of their names, each
      bucket once */
@@ -32269,10 +32261,6 @@ int desugar_open_block_ensure(Compiler *c) {
   return changed;
 }
 
-static int ds_int_cmp(const void *a, const void *b) {
-  int x = *(const int *)a, y = *(const int *)b;
-  return (x > y) - (x < y);
-}
 static int ds_maybe_dir_recv_kind(NodeKind rk, int has_dir_reopen) {
   return !(rk == NK_StringNode || rk == NK_IntegerNode || rk == NK_FloatNode || rk == NK_SymbolNode ||
            rk == NK_ArrayNode || rk == NK_HashNode || rk == NK_TrueNode || rk == NK_FalseNode ||
@@ -32387,7 +32375,7 @@ static void ds_rebuild_cache(Compiler *c, int n0, unsigned shape, unsigned cpgen
     }
   }
   if (ds_cache.ncalls > 1) {
-    qsort(ds_cache.calls, (size_t)ds_cache.ncalls, sizeof(int), ds_int_cmp);
+    qsort(ds_cache.calls, (size_t)ds_cache.ncalls, sizeof(int), sp_int_cmp);
     int out = 0;
     for (int i = 0; i < ds_cache.ncalls; i++)
       if (i == 0 || ds_cache.calls[i] != ds_cache.calls[i - 1])

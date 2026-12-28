@@ -2714,10 +2714,6 @@ static int cvar_write_in_body(Compiler *c, const int *par, int id) {
   return 0;
 }
 
-static int cvar_name_cmp(const void *a, const void *b) {
-  return strcmp(*(const char *const *)a, *(const char *const *)b);
-}
-
 /* Is each class variable `nm` of the program set by such a statement? A
    read of one that is takes no check. The names that are not are listed
    once, at the first question (all asked while emitting C). */
@@ -2746,11 +2742,11 @@ static int cvar_surely_set(Compiler *c, const char *nm) {
       free(set[i]);
     }
     free(set);
-    if (c->cvar_unset.n) qsort(c->cvar_unset.names, (size_t)c->cvar_unset.n, sizeof *c->cvar_unset.names, cvar_name_cmp);
+    if (c->cvar_unset.n) qsort(c->cvar_unset.names, (size_t)c->cvar_unset.n, sizeof *c->cvar_unset.names, sp_str_ptr_cmp);
     c->cvar_unset.built = 1;
   }
   return !c->cvar_unset.n ||
-         !bsearch(&nm, c->cvar_unset.names, (size_t)c->cvar_unset.n, sizeof *c->cvar_unset.names, cvar_name_cmp);
+         !bsearch(&nm, c->cvar_unset.names, (size_t)c->cvar_unset.n, sizeof *c->cvar_unset.names, sp_str_ptr_cmp);
 }
 
 /* Does the program ask whether class variable `nm` ("@@x") is set yet --
@@ -2758,7 +2754,6 @@ static int cvar_surely_set(Compiler *c, const char *nm) {
    `class_variable_get(:@@x)`, which raises while it is not? Only such a
    cvar carries a cvar_<C>_<x>__set flag, so every other program's writes
    stay plain stores. */
-static int probed_name_cmp(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
 static const char cvar_probed_any[] = "";
 /* the name node k asks about, cvar_probed_any for a computed one, or NULL */
 static const char *cvar_probed_at(const NodeTable *nt, int k) {
@@ -2802,10 +2797,10 @@ int cvar_defined_probed(Compiler *c, const char *nm) {
       }
       names[n++] = s;
     }
-    if (n > 1) qsort(names, (size_t)n, sizeof *names, probed_name_cmp);
+    if (n > 1) qsort(names, (size_t)n, sizeof *names, sp_str_ptr_cmp);
     k_nt = nt; k_count = nt->count; k_edits = nt->edits; k_st = nt_stamp(nt);
   }
-  return any || (n > 0 && bsearch(&nm, names, (size_t)n, sizeof *names, probed_name_cmp) != NULL);
+  return any || (n > 0 && bsearch(&nm, names, (size_t)n, sizeof *names, sp_str_ptr_cmp) != NULL);
 }
 
 /* May a read of `nm` find it unset: no class body surely assigns it, or a
@@ -2971,10 +2966,6 @@ void emit_cvar_name_error(Compiler *c, int cid, const char *nm, Buf *b) {
   emit_cvar_name_error_staged(c, cid, nm, "sp_exc_stage_name", b);
 }
 
-static int cvar_written_cmp(const void *a, const void *b) {
-  return strcmp(*(const char *const *)a, *(const char *const *)b);
-}
-
 /* Does the program write a Symbol of class variable name `nm`, as the
    variable or as `:nm`? The names are listed once, at the first question. */
 static int cvar_name_written(Compiler *c, const char *nm) {
@@ -2991,11 +2982,11 @@ static int cvar_name_written(Compiler *c, const char *nm) {
       SP_VEC_ENSURE(c->cvar_written.names, cap, c->cvar_written.n + 1, 8);
       c->cvar_written.names[c->cvar_written.n++] = v;
     }
-    if (c->cvar_written.n) qsort(c->cvar_written.names, (size_t)c->cvar_written.n, sizeof *c->cvar_written.names, cvar_written_cmp);
+    if (c->cvar_written.n) qsort(c->cvar_written.names, (size_t)c->cvar_written.n, sizeof *c->cvar_written.names, sp_str_ptr_cmp);
     c->cvar_written.built = 1;
   }
   return c->cvar_written.n &&
-         bsearch(&nm, c->cvar_written.names, (size_t)c->cvar_written.n, sizeof *c->cvar_written.names, cvar_written_cmp);
+         bsearch(&nm, c->cvar_written.names, (size_t)c->cvar_written.n, sizeof *c->cvar_written.names, sp_str_ptr_cmp);
 }
 
 /* NameError#name is the Symbol of the name where there is one, else the
@@ -5783,10 +5774,6 @@ static int plain_int_op(Compiler *c, int id, const char *nm) {
     }
   return 0;
 }
-static int plain_expr_vp_special(VoWalk *w, const VpLeaf *leaf, int depth, void *ud) {
-  (void)w; (void)leaf; (void)depth; (void)ud;
-  return 0; /* VPK_NIL (missing else / empty branch) or VPK_GAVE_UP -> may be nil */
-}
 
 static int plain_local_walk(VoWalk *w, Compiler *c, Scope *s, const char *name, int depth) {
   LocalVar *lv = s && name ? scope_local(s, name) : NULL;
@@ -5850,7 +5837,7 @@ static VoAction plain_expr_node(VoWalk *w, int n, int depth, void *ud) {
     return (val >= 0 && vo_walk_node(w, val, depth + 1)) ? VO_STOP_1 : VO_STOP_0;
   }
   /* VP joins: plain when the join itself has TY_INT repr, every value position
-     is a plain INT, and no branch implicitly yields nil (plain_expr_vp_special). */
+     is a plain INT, and no branch implicitly yields nil (vo_special_none). */
   case NK_ParenthesesNode: case NK_StatementsNode: case NK_ElseNode:
   case NK_IfNode: case NK_UnlessNode: case NK_CaseNode: case NK_CaseMatchNode:
   case NK_BeginNode: case NK_RescueModifierNode: case NK_AndNode: case NK_OrNode:
@@ -5908,7 +5895,7 @@ int int_value_plain(Compiler *c, int node) {
     .capped_val = 0,
     .cycle_val = 1,
     .on_node = plain_expr_node,
-    .on_vp_special = plain_expr_vp_special
+    .on_vp_special = vo_special_none
   };
   return vo_walk_run(c, &cfg, node, c);
 }

@@ -243,6 +243,11 @@ void anh_add(ANameHash *st, const char *nm) {
   st->n++;
 }
 void anh_free(ANameHash *st) { free(st->key); free(st->next); free(st->tab); }
+void anh_free_owned(ANameHash *st) {
+  for (int i = 0; i < st->n; i++) free((char *)st->key[i]);
+  anh_free(st);
+  memset(st, 0, sizeof *st);
+}
 /* dst, empty, holds src's names: the same keys (pointers src's owner keeps
    alive), chains and order, so each ask answers as src does */
 void anh_copy(ANameHash *dst, const ANameHash *src) {
@@ -939,7 +944,6 @@ static int cr_live_descends(Compiler *c, int k, int anc) {
    ascending, into lv->desc: the walk down the subclass links in place of a
    chain walk from every class of the program. -1 when the class table has
    grown since the links were made. */
-static int cr_desc_cmp(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
 static int cr_live_desc(CrLive *lv, int anc) {
   Compiler *c = lv->c;
   if (lv->kid_n != c->nclasses || !lv->desc || anc < 0 || anc >= c->nclasses) return -1;
@@ -948,7 +952,7 @@ static int cr_live_desc(CrLive *lv, int anc) {
   for (int i = 0; i < n; i++)
     for (int k = lv->kid_first[lv->desc[i]]; k >= 0; k = lv->kid_next[k])
       if (lv->desc_seen[k] != stamp) { lv->desc_seen[k] = stamp; lv->desc[n++] = k; }
-  qsort(lv->desc, (size_t)n, sizeof(int), cr_desc_cmp);
+  qsort(lv->desc, (size_t)n, sizeof(int), sp_int_cmp);
   return n;
 }
 
@@ -4773,11 +4777,6 @@ static void qc_build_reverse_flags(Compiler *c) {
 static void qc_free_reverse_flags(void) {
   free(qc_cpath_parent); qc_cpath_parent = NULL;
   free(qc_def_cpath); qc_def_cpath = NULL;
-}
-
-static int qc_int_order(const void *a, const void *b) {
-  int x = *(const int *)a, y = *(const int *)b;
-  return x < y ? -1 : x > y;
 }
 
 /* Is the program's write a before node b in the source (same file)? */
@@ -21709,10 +21708,6 @@ static int desugar_yielder_block_arg(Compiler *c) {
   return changed;
 }
 
-static int cmp_int_asc_scp(const void *a, const void *b) {
-  return *(const int *)a - *(const int *)b;
-}
-
 /* `recv.slice_before(pat)` / `slice_after(pat)` where `pat` is a Proc, a
    Method or a curried one -> `recv.slice_before(&pat)`: the pattern is
    asked `pat === element`, which calls it with the element, as the block
@@ -21740,7 +21735,7 @@ static int desugar_slice_callable_pattern(Compiler *c) {
       cids[n++] = id;
     }
   }
-  if (n > 1) qsort(cids, (size_t)n, sizeof cids[0], cmp_int_asc_scp);
+  if (n > 1) qsort(cids, (size_t)n, sizeof cids[0], sp_int_cmp);
   for (int ci = 0; ci < n; ci++) {
     int id = cids[ci];
     if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) continue;
@@ -22493,7 +22488,6 @@ static int gem_glob_names(const char *pre, size_t pl, const char *suf, const cha
   for (size_t i = pl; i < fl - sl; i++) if (feat[i] == '/') return 0;
   return 1;
 }
-static int gem_name_order(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
 /* The files `glob` (pre*suf) names in a directory of the load path that are no file of the program: RubyGems would
    find them and the compiled program does not, so the compiler names them. */
 static void gem_glob_left_out(Compiler *c, int id, const char *glob, const char *pre, size_t pl, const char *suf) {
@@ -22532,7 +22526,7 @@ static void gem_glob_left_out(Compiler *c, int id, const char *glob, const char 
     closedir(d);
   }
   if (n) {
-    qsort(names, (size_t)n, sizeof *names, gem_name_order);
+    qsort(names, (size_t)n, sizeof *names, sp_str_ptr_cmp);
     const char *file = nt_file_path(nt, (int)nt_int(nt, id, "node_file", 0));
     fprintf(stderr, "warning: %s:%lld: Gem.%s(\"%s\") does not find what the program does not require:", file ? file : "-",
             nt_int(nt, id, "node_line", 0), nt_str(nt, id, "name"), glob);
@@ -33865,10 +33859,6 @@ static TyKind ekh_locked_iter_param_elem(Compiler *c, int key) {
 /* (set while the class structure is built, ahead of any inference: a write
    of no type yet says nothing then, and the mark it would pin only widens) */
 static int g_eh_pre_infer = 0;
-static int eh_int_cmp(const void *a, const void *b) {
-  int x = *(const int *)a, y = *(const int *)b;
-  return (x > y) - (x < y);
-}
 enum { EKH_DIRECT = 0, EKH_IVAR = 1, EKH_LOCAL = 2 };
 typedef struct {
   int recv;
@@ -34032,7 +34022,7 @@ static void ekh_sites_ensure(Compiler *c) {
       added_iw = 1;
     }
   }
-  if (added_iw && ncands > 1) qsort(cands, (size_t)ncands, sizeof(int), eh_int_cmp);
+  if (added_iw && ncands > 1) qsort(cands, (size_t)ncands, sizeof(int), sp_int_cmp);
   /* (a key operation on self in a reopened Hash's instance method is one on
      the receiver of each call of the method: those follow the key
      operations, each with the call's receiver in via_recv) */
@@ -35488,10 +35478,6 @@ static const NodeTable *cw_nt; static unsigned cw_ver; static int cw_count, cw_n
 static int *cw_off;            /* per scope: start in cw_names, cw_off[ns] the end */
 static const char **cw_names;
 
-static int cw_cmp(const void *a, const void *b) {
-  return strcmp(*(const char *const *)a, *(const char *const *)b);
-}
-
 static void cw_build(Compiler *c) {
   const NodeTable *nt = c->nt;
   static const NodeKind K[] = { NK_InstanceVariableWriteNode, NK_InstanceVariableOperatorWriteNode,
@@ -35524,7 +35510,7 @@ static void cw_build(Compiler *c) {
     free(fill);
   }
   for (int s = 0; s < ns; s++)
-    qsort(cw_names + cw_off[s], (size_t)(cw_off[s + 1] - cw_off[s]), sizeof(char *), cw_cmp);
+    qsort(cw_names + cw_off[s], (size_t)(cw_off[s + 1] - cw_off[s]), sizeof(char *), sp_str_ptr_cmp);
   cw_nt = nt; cw_ver = nt->version; cw_count = nt->count; cw_ns = ns;
 }
 
@@ -35535,7 +35521,7 @@ static int scope_seeds_ivar(Compiler *c, int mi, const char *ivname) {
   if (mi < 0 || mi >= cw_ns) return 0;
   const char *key = ivname;
   return bsearch(&key, cw_names + cw_off[mi], (size_t)(cw_off[mi + 1] - cw_off[mi]),
-                 sizeof(char *), cw_cmp) != NULL;
+                 sizeof(char *), sp_str_ptr_cmp) != NULL;
 }
 
 /* Does any `initialize` in ci's chain write @<name>? A ctor that exists but
@@ -36059,10 +36045,6 @@ static int an_class_dynamic_new_risk(Compiler *c, int cid);
    that scan. Collected up front: the walk can rebuild the by-name lists. */
 static int an_alias_name(Compiler *c, const char *nm);
 static int *ao_next; static const char **ao_new;
-static int sb_int_cmp(const void *a, const void *b) {
-  int x = *(const int *)a, y = *(const int *)b;
-  return (x > y) - (x < y);
-}
 /* v[0..n), made of nr ascending runs starting at run[0..nr) (run[nr] == n),
    in ascending order: adjacent runs merged pairwise until one is left. v
    is freed; the merged copy is returned. */
@@ -36131,7 +36113,7 @@ int *an_scope_call_candidates(Compiler *c, Scope *m, int *n) {
   }
   run[nnames] = cnt;
   anh_free(&seen); free(all);
-  if (!runs_sorted) qsort(v, (size_t)cnt, sizeof(int), sb_int_cmp);
+  if (!runs_sorted) qsort(v, (size_t)cnt, sizeof(int), sp_int_cmp);
   else if (nnames > 1) v = sb_merge_runs(v, cnt, run, nnames);
   free(run);
   *n = cnt;
@@ -40423,11 +40405,6 @@ static int nested_elem_nilable_w(Compiler *c, VoWalk *w, int v, int depth) {
   return vo_pred_leave(memo, &fr, res);
 }
 
-static int nullable_elem_vp_special(VoWalk *w, const VpLeaf *leaf, int depth, void *ud) {
-  (void)w; (void)depth; (void)ud;
-  return leaf->kind == VPK_GAVE_UP ? 1 : 0;
-}
-
 /* Can the Array method `mi` answers, at its tail or a `return`, hold a nil? */
 static int method_elem_nilable(Compiler *c, VoWalk *w, int mi, int depth) {
   if (vo_walk_node(w, scope_body_last(c, mi), depth + 1)) return 1;
@@ -40587,7 +40564,7 @@ static int nullable_int_elem_expr_at(Compiler *c, int v, int start_depth) {
     .cycle_val = 0,
     .exact_cap = 1,
     .on_node = nullable_elem_on_node,
-    .on_vp_special = nullable_elem_vp_special,
+    .on_vp_special = vo_special_gave_up,
   };
   return vo_walk_run(c, &cfg, v, c);
 }
@@ -46690,7 +46667,7 @@ static int mark_nullable_param_block_round(Compiler *c, const NamedMethod *imeth
           }
           cm_cls[nk++] = sk;
         }
-        if (nk > 1) qsort(cm_cls, (size_t)nk, sizeof(int), qc_int_order);
+        if (nk > 1) qsort(cm_cls, (size_t)nk, sizeof(int), sp_int_cmp);
         for (int j = 0; j < nk; j++) {
           if (j > 0 && cm_cls[j] == cm_cls[j - 1]) continue;
           int cmi = call_target(c, id, cm_cls[j], cn, CT_OWN | CT_CMETHOD, NULL);   /* an inherited one is its definer's */
@@ -52671,7 +52648,6 @@ static int psb_call_may_reach(Compiler *c, int call, const Scope *sc) {
    is not followed, and the value is taken as a Symbol made at run time
    (dyn), which the split tests for where it runs: one that parameter's
    calls pass converts as any other. */
-static int psb_int_cmp(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
 static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth);
 /* The argument at pos of the call that opened the current guess (spec_call), when it is a call of sc's name: 0 where it
    is a call of another name, whose argument the calls of sc's name hand on */
@@ -52770,7 +52746,7 @@ static void psb_param_args(Compiler *c, int node, const char *vn, int elems, Psb
     psb_vec_push(&calls, &nc, &cap, cbuf, k);
     nb++;
   }
-  if (nb) qsort(calls, (size_t)nc, sizeof *calls, psb_int_cmp);
+  if (nb) qsort(calls, (size_t)nc, sizeof *calls, sp_int_cmp);
   for (int ci = 0; ci < nc; ci++) {
     int call = calls[ci];
     const char *cnm = nt_str(nt, call, "name");
@@ -52948,7 +52924,7 @@ static void psb_collect_ivar(Compiler *c, const char *vn, int cls, int elems, Ps
     if (!wn || !sp_streq(wn, vn) || ws < 0 || ws >= c->nscopes || c->scopes[ws].class_id != cls) continue;
     psb_vec_push(&ws_arr, &nw, &wcap, wbuf, w);
   }
-  if (nw > 1) qsort(ws_arr, (size_t)nw, sizeof *ws_arr, psb_int_cmp);
+  if (nw > 1) qsort(ws_arr, (size_t)nw, sizeof *ws_arr, sp_int_cmp);
   for (int i = 0; i < nw; i++)
     psb_collect(c, nt_ref(nt, ws_arr[i], "value"), elems, s, depth + 1);
   if (ws_arr != wbuf) free(ws_arr);
@@ -53039,7 +53015,7 @@ static void psb_collect_local(Compiler *c, int node, int elems, PsbSyms *s, int 
     if (!wn || !sp_streq(wn, vn)) continue;
     psb_vec_push(&ws_arr, &nw, &wcap, wbuf, w);
   }
-  if (nw > 1) qsort(ws_arr, (size_t)nw, sizeof *ws_arr, psb_int_cmp);
+  if (nw > 1) qsort(ws_arr, (size_t)nw, sizeof *ws_arr, sp_int_cmp);
   for (int i = 0; i < nw; i++)
     psb_collect(c, nt_ref(nt, ws_arr[i], "value"), elems, s, depth + 1);
   if (ws_arr != wbuf) free(ws_arr);
@@ -53299,7 +53275,7 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
       if (!wn || !sp_streq(wn, cn)) continue;
       psb_vec_push(&ws_arr, &nw, &wcap, wbuf, w);
     }
-    if (nw > 1) qsort(ws_arr, (size_t)nw, sizeof *ws_arr, psb_int_cmp);
+    if (nw > 1) qsort(ws_arr, (size_t)nw, sizeof *ws_arr, sp_int_cmp);
     for (int i = 0; i < nw; i++)
       psb_collect(c, nt_ref(nt, ws_arr[i], "value"), elems, s, depth + 1);
     if (ws_arr != wbuf) free(ws_arr);
@@ -69994,10 +69970,6 @@ int an_written_call(const Compiler *c, int id) {
    `(__envr = e; __envr.fetch("X"))`. It runs once, in its place, and the
    call is one on a variable that holds ENV (env_value_recv). Asked once the
    receiver's type has settled to TY_ENV. */
-static int an_int_cmp(const void *a, const void *b) {
-  int x = *(const int *)a, y = *(const int *)b;
-  return (x > y) - (x < y);
-}
 /* Blockless ENV calls that never return ENV, yield ENV to a block, or capture
    ENV into a Method/Enumerator. Any other use of ENV conservatively sets
    *has_val = 1 in an_env_flow_info. */
@@ -70055,7 +70027,7 @@ void an_env_flow_info(Compiler *c, int n0, int *has_lit, int *has_val,
     }
   }
   if (nc > 1) {
-    qsort(lc, (size_t)nc, sizeof(int), an_int_cmp);
+    qsort(lc, (size_t)nc, sizeof(int), sp_int_cmp);
     int w = 1;
     for (int i = 1; i < nc; i++) if (lc[i] != lc[w - 1]) lc[w++] = lc[i];
     nc = w;

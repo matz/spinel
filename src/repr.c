@@ -2348,10 +2348,6 @@ static void repr_dump_line(const Compiler *c, ReprLines *ls, const char *where, 
   ls->v[ls->n++] = strdup(line);
 }
 
-static int repr_line_cmp(const void *a, const void *b) {
-  return strcmp(*(char *const *)a, *(char *const *)b);
-}
-
 /* A method's name as the dump prints it: Class#m, Class.m for a class
    method, <main> for the top level, and a mark for each copy of a method
    another scope also emits. */
@@ -2409,7 +2405,7 @@ char *repr_dump(const Compiler *c) {
                    repr_elem_nil(r.elem, c->consts[k].nullable_int_elem & NIE_MARKED, c->consts[k].obj_elem_may_nil),
                    c->consts[k].arr_or_nil == 1 && c->consts[k].type == TY_POLY);
   }
-  qsort(ls.v, (size_t)ls.n, sizeof *ls.v, repr_line_cmp);
+  qsort(ls.v, (size_t)ls.n, sizeof *ls.v, sp_str_ptr_cmp);
   size_t len = 1;
   for (int k = 0; k < ls.n; k++) len += strlen(ls.v[k]) + 1;
   char *out = malloc(len), *o = out;

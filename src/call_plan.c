@@ -7389,7 +7389,6 @@ static int ver_cside_steps_at(const struct VerCsideStep *st, int k, const int *o
 /* The classes whose class-side chain holds a version of name, ascending, *n of them: kept by name, as
    ver_next_class keeps the instance side's, so a reader of a name only the run knows asks no walk of every class
    for each name (cplan_respond_runtime_cside_each) */
-static int ver_int_cmp(const void *a, const void *b);
 static const int *ver_cside_classes(Compiler *c, const char *name, int *n) {
   struct VerChain *m = ver_chain_sync(c);
   int ix = anh_find(&m->names, name);
@@ -7440,7 +7439,7 @@ static const int *ver_cside_classes(Compiler *c, const char *name, int *n) {
         l->ccls[l->cn++] = j < 0 ? own[i] : ds[j];
       }
     }
-    qsort(l->ccls, (size_t)l->cn, sizeof *l->ccls, ver_int_cmp);
+    qsort(l->ccls, (size_t)l->cn, sizeof *l->ccls, sp_int_cmp);
     int m = 0;
     for (int i = 0; i < l->cn; i++)
       if ((!m || l->ccls[m - 1] != l->ccls[i]) && l->ccls[i] < c->nclasses &&
@@ -8203,14 +8202,10 @@ static int builtin_own_method(Compiler *c, int ci, const char *name) {
    history of the name holds an undef or a removal at all, then the answers by name, kept while the classes and the
    histories and mixins are the same (their count and elab_hgen); the keys are copies) */
 static struct { const Compiler *c; const LoadRecord *lrec; int ncls; unsigned long hgen; ANameHash yes, no; } g_bmu;
-static void bmu_names_free(ANameHash *h) {
-  for (int i = 0; i < h->n; i++) free((char *)h->key[i]);
-  anh_free(h); memset(h, 0, sizeof *h);
-}
 static int builtin_module_undef(Compiler *c, const char *name) {
   if (!elab_name_may_be_gone(c, name)) return 0;
   if (g_bmu.c != c || g_bmu.lrec != c->lrec || g_bmu.ncls != c->nclasses || g_bmu.hgen != elab_hgen(c)) {
-    bmu_names_free(&g_bmu.yes); bmu_names_free(&g_bmu.no);
+    anh_free_owned(&g_bmu.yes); anh_free_owned(&g_bmu.no);
     g_bmu.c = c; g_bmu.lrec = c->lrec; g_bmu.ncls = c->nclasses; g_bmu.hgen = elab_hgen(c);
   }
   if (anh_has(&g_bmu.yes, name)) return 1;
@@ -15098,7 +15093,6 @@ int cplan_list_omits(Compiler *c, int id, int cls, unsigned side, const char *na
 /* See call_plan.h. A chain lookup from class cls answers a scope owned by cls or one of its ancestors (chain_lookup:
    an alias resumes at an ancestor, and the walk is up the parents), so only those scopes are asked, in the order every
    scope was. The names are noted after the walk, outside the question's bracket: the reader's own reads stay its own. */
-static int scope_id_cmp(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
 static int scope_ids_uniq(int *v, int n) {
   int w = 0;
   for (int i = 0; i < n; i++) if (!w || v[w - 1] != v[i]) v[w++] = v[i];
@@ -15156,7 +15150,7 @@ void cplan_chain_names(Compiler *c, int cls, CplanNameFn fn, void *ud) {
   }
   free(core);
   own = cand;
-  qsort(cand, (size_t)ncand, sizeof *cand, scope_id_cmp);
+  qsort(cand, (size_t)ncand, sizeof *cand, sp_int_cmp);
   ncand = scope_ids_uniq(cand, ncand);
   mtab_enter(c);
   for (int q = 0; q < ncand; q++) {
@@ -19046,7 +19040,6 @@ static void capt_add(Compiler *c, const char *name) {
   }
   c->capt_names[c->ncapt++] = name;
 }
-static int capt_name_cmp(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
 /* A receiverless capture in the instance_eval of a value that is no object of the program's: its self's
    class is not the one the raise would name */
 static NtWalkAction capt_mark_cb(const NodeTable *nt, int id, int depth, void *ud) {
@@ -19101,10 +19094,10 @@ static void capt_collect(Compiler *c) {
       else c->capt_state = 2;
     }
   }
-  if (c->ncapt) qsort(c->capt_names, (size_t)c->ncapt, sizeof *c->capt_names, capt_name_cmp);
+  if (c->ncapt) qsort(c->capt_names, (size_t)c->ncapt, sizeof *c->capt_names, sp_str_ptr_cmp);
 }
 static int capt_has(Compiler *c, const char *name) {
-  return c->ncapt && bsearch(&name, c->capt_names, (size_t)c->ncapt, sizeof *c->capt_names, capt_name_cmp) != NULL;
+  return c->ncapt && bsearch(&name, c->capt_names, (size_t)c->ncapt, sizeof *c->capt_names, sp_str_ptr_cmp) != NULL;
 }
 
 int cplan_capture_never_made(Compiler *c, int id) {
@@ -20527,11 +20520,8 @@ typedef struct SelfOnlyFacts {
   signed char *settled;               /* override_settled per scope: 0 unknown, 1 no, 2 yes */
   int rdynamic;   /* a computed name given to a Class receiver the analysis does not pin */
 } SelfOnlyFacts;
-static int sof_cmp(const void *a, const void *b) {
-  return strcmp(*(const char *const *)a, *(const char *const *)b);
-}
 static int sof_count(const char **v, int n, const char *nm) {
-  const char **at = n ? bsearch(&nm, v, (size_t)n, sizeof *v, sof_cmp) : NULL;
+  const char **at = n ? bsearch(&nm, v, (size_t)n, sizeof *v, sp_str_ptr_cmp) : NULL;
   if (!at) return 0;
   const char **lo = at, **hi = at;
   while (lo > v && strcmp(lo[-1], nm) == 0) lo--;
@@ -20662,9 +20652,9 @@ static const SelfOnlyFacts *self_only_gather(Compiler *c) {
           sof_scan_call(nt, id, fp);
         }
       }
-      if (fp->nsup != old_sup) qsort(fp->sup, (size_t)fp->nsup, sizeof *fp->sup, sof_cmp);
-      if (fp->nnamed != old_named) qsort(fp->named, (size_t)fp->nnamed, sizeof *fp->named, sof_cmp);
-      if (fp->nbnamed != old_bnamed) qsort(fp->bnamed, (size_t)fp->nbnamed, sizeof *fp->bnamed, sof_cmp);
+      if (fp->nsup != old_sup) qsort(fp->sup, (size_t)fp->nsup, sizeof *fp->sup, sp_str_ptr_cmp);
+      if (fp->nnamed != old_named) qsort(fp->named, (size_t)fp->nnamed, sizeof *fp->named, sp_str_ptr_cmp);
+      if (fp->nbnamed != old_bnamed) qsort(fp->bnamed, (size_t)fp->nbnamed, sizeof *fp->bnamed, sp_str_ptr_cmp);
       fp->nscopes = c->nscopes;
       fp->nt_count = nt->count;
       nt_sof_watch((NodeTable *)nt);
@@ -20713,9 +20703,9 @@ static const SelfOnlyFacts *self_only_gather(Compiler *c) {
   for (int qi = 0; sof_call_names[qi]; qi++)
     for (int id = an_calls_named_first(c, sof_call_names[qi]); id >= 0; id = an_calls_named_next(id))
       sof_scan_call(nt, id, fp);
-  if (fp->nsup) qsort(fp->sup, (size_t)fp->nsup, sizeof *fp->sup, sof_cmp);
-  if (fp->nnamed) qsort(fp->named, (size_t)fp->nnamed, sizeof *fp->named, sof_cmp);
-  if (fp->nbnamed) qsort(fp->bnamed, (size_t)fp->nbnamed, sizeof *fp->bnamed, sof_cmp);
+  if (fp->nsup) qsort(fp->sup, (size_t)fp->nsup, sizeof *fp->sup, sp_str_ptr_cmp);
+  if (fp->nnamed) qsort(fp->named, (size_t)fp->nnamed, sizeof *fp->named, sp_str_ptr_cmp);
+  if (fp->nbnamed) qsort(fp->bnamed, (size_t)fp->nbnamed, sizeof *fp->bnamed, sp_str_ptr_cmp);
   nt_sof_watch((NodeTable *)nt);
   return fp;
 }
@@ -34488,7 +34478,6 @@ static int other_answers(Compiler *c, int cls, int sg, const char *name, int cer
    names in an entry shared by every call (shared: an open history's),
    which does not see the call's form; initialize's what Class#new finds
    past the versions (ver_init_else_kind) */
-static int ver_name_cmp(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
 static void ver_anh_add(ANameHash *h, const char *name) {
   if (name && !anh_has(h, name)) anh_add(h, name);
 }
@@ -34930,7 +34919,6 @@ static int ver_bydef_cmp(const void *a, const void *b) {
   unsigned long long x = *(const unsigned long long *)a, y = *(const unsigned long long *)b;
   return x < y ? -1 : x > y;
 }
-static int ver_int_cmp(const void *a, const void *b) { return (*(const int *)a > *(const int *)b) - (*(const int *)a < *(const int *)b); }
 static void ver_mixers_build(VerNamedAsks *q) {
   Compiler *c = q->c;
   int nm = 0, nk = c->nclasses + 1;
@@ -34958,7 +34946,7 @@ static int ver_name_read(const VerNamedAsks *q, const char *name, int sg) {
 }
 /* the first deferred history of name, the others of the name after it, or NULL */
 static struct VerDefer *ver_defer_first(Compiler *c, const char *name) {
-  struct VerDefer *d = c->nver_defer && name ? bsearch(&name, c->ver_defer, (size_t)c->nver_defer, sizeof *d, ver_name_cmp) : NULL;
+  struct VerDefer *d = c->nver_defer && name ? bsearch(&name, c->ver_defer, (size_t)c->nver_defer, sizeof *d, sp_str_ptr_cmp) : NULL;
   while (d && d > c->ver_defer && sp_streq(d[-1].name, name)) d--;
   return d;
 }
@@ -35083,7 +35071,7 @@ static void ver_named_one(void *arg, int cls, int sg, const char *name) {
     for (int e = ks[h] >= 0 ? q->mh[ks[h]] : -1, m = 0; e >= 0 || m < nd; e >= 0 ? (e = q->mn[e]) : m++)
       if (q->seen[(y = e >= 0 ? q->mk[e] : d[m]) + 1] != q->stamp) { q->seen[y + 1] = q->stamp; wide |= y < 0; ks[nk++] = y; }
   }
-  if (!wide) qsort(ks, (size_t)nk, sizeof *ks, ver_int_cmp);
+  if (!wide) qsort(ks, (size_t)nk, sizeof *ks, sp_int_cmp);
   for (int i = 0; i < nv; i++) {   /* (the sides of the classes that hold a copy of a version, under any spelling) */
     unsigned long long key = (unsigned long long)(unsigned)c->scopes[to[i]].def_node << 32;
     int lo = 0, hi = c->nscopes;
@@ -36859,7 +36847,7 @@ void ver_entries_build(Compiler *c) {
   /* the open histories' entries first: the table answers them, and no call
      of their names asks an entry of the chain behind them */
   ver_named_asks(c, 0);
-  if (c->nver_defer) qsort(c->ver_defer, (size_t)c->nver_defer, sizeof *c->ver_defer, ver_name_cmp);
+  if (c->nver_defer) qsort(c->ver_defer, (size_t)c->nver_defer, sizeof *c->ver_defer, sp_str_ptr_cmp);
   /* (the asks below make and rename no scope: Compiler.ver_asking) */
   comp_ver_asking(c, 1);
   /* A subclass's super_method may be the only reader of the parent.
@@ -37390,7 +37378,7 @@ static void guard_presence_cells_keep(Compiler *c) {
     if (qm) qs[nq++] = qm;
     else any = 1;
   }
-  qsort(qs, (size_t)nq, sizeof *qs, ver_name_cmp);
+  qsort(qs, (size_t)nq, sizeof *qs, sp_str_ptr_cmp);
   /* (each guarded copy's name and class, by name: a class whose chain holds the copy is its class or one below it) */
   for (int s = 0; s < c->nscopes; s++) {
     const char *nm = c->scopes[s].mixin_guarded && c->scopes[s].class_id >= 0 ? comp_scope_user_name(&c->scopes[s]) : NULL;
@@ -37398,7 +37386,7 @@ static void guard_presence_cells_keep(Compiler *c) {
   }
   qsort(g, (size_t)ng, sizeof *g, guard_copy_cmp);
   for (int i = 0, j; i < ng; i = j) {
-    int asked = any || bsearch(&g[i].name, qs, (size_t)nq, sizeof *qs, ver_name_cmp);
+    int asked = any || bsearch(&g[i].name, qs, (size_t)nq, sizeof *qs, sp_str_ptr_cmp);
     stamp++;
     for (j = i; j < ng && sp_streq(g[j].name, g[i].name); j++) {
       int nd = 0;

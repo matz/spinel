@@ -29635,11 +29635,6 @@ static int ffi_binding_receiver(Compiler *c, const int *par, int i, const char *
   return 0;
 }
 
-/* strcmp over two `const char *` slots, for qsort / bsearch */
-static int cstr_ptr_cmp(const void *a, const void *b) {
-  return strcmp(*(const char *const *)a, *(const char *const *)b);
-}
-
 static void scan_prologue_features(Compiler *c) {
   const NodeTable *nt = c->nt;
   int *cpar = NULL;
@@ -29811,10 +29806,10 @@ static void scan_prologue_features(Compiler *c) {
       SP_VEC_ENSURE(vals, cap, nv + 1, 16);
       vals[nv++] = v;
     }
-    if (dsl_only && nv) qsort(vals, (size_t)nv, sizeof *vals, cstr_ptr_cmp);
+    if (dsl_only && nv) qsort(vals, (size_t)nv, sizeof *vals, sp_str_ptr_cmp);
     for (int k = 0; k < c->nsymbols && dsl_only; k++)
       if (!c->symbols[k] || !nv ||
-          !bsearch(&c->symbols[k], vals, (size_t)nv, sizeof *vals, cstr_ptr_cmp)) dsl_only = 0;
+          !bsearch(&c->symbols[k], vals, (size_t)nv, sizeof *vals, sp_str_ptr_cmp)) dsl_only = 0;
     free(vals);
     if (!dsl_only) g_cgp.uses_symbols = 1;
   }

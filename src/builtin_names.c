@@ -3388,7 +3388,6 @@ const char *builtin_next_class_answering(int *i, const char *m) {
   }
   return NULL;
 }
-static int self_fact_cmp(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
 /* See builtin_names.h. Kernel's module functions and Object's surface
    answer on every self; the facts' Object, BasicObject and Kernel methods
    too, Module's on a module or class, Class's on a class. A binary search
@@ -3408,9 +3407,9 @@ int builtin_self_method_known(const char *name, int kind) {
     n[kind] = 0;
     for (int i = 0; i < N; i++)
       if (builtin_name_in(self_fact_rows[i].cls, owners[kind])) names[kind][n[kind]++] = self_fact_rows[i].m;
-    qsort(names[kind], (size_t)n[kind], sizeof names[kind][0], self_fact_cmp);
+    qsort(names[kind], (size_t)n[kind], sizeof names[kind][0], sp_str_ptr_cmp);
   }
-  return bsearch(&name, names[kind], (size_t)n[kind], sizeof names[kind][0], self_fact_cmp) != NULL;
+  return bsearch(&name, names[kind], (size_t)n[kind], sizeof names[kind][0], sp_str_ptr_cmp) != NULL;
 }
 
 const char EXTEND_NAME[] = "extend";

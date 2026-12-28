@@ -698,7 +698,6 @@ LocalVar *comp_const_at(Compiler *c, int node) {
 }
 
 static int const_node_class_index_tree(Compiler *c, int id);
-static int hdr_cp_cmp(const void *a, const void *b) { int x = *(const int *)a, y = *(const int *)b; return (x > y) - (x < y); }
 /* Is id a class or module header's constant_path? */
 static int const_node_names_header(Compiler *c, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -718,11 +717,11 @@ static int const_node_names_header(Compiler *c, int id) {
     int n = 0;
     for (int i = 0; i < ncl; i++) v[n++] = nt_ref(nt, cl[i], "constant_path");
     for (int i = 0; i < nmo; i++) v[n++] = nt_ref(nt, mo[i], "constant_path");
-    qsort(v, (size_t)n, sizeof(int), hdr_cp_cmp);
+    qsort(v, (size_t)n, sizeof(int), sp_int_cmp);
     c->hdr_cp = v; c->hdr_cp_n = n;
     c->hdr_cp_ver = nt->const_ver;
   }
-  return bsearch(&id, c->hdr_cp, (size_t)c->hdr_cp_n, sizeof(int), hdr_cp_cmp) != NULL;
+  return bsearch(&id, c->hdr_cp, (size_t)c->hdr_cp_n, sizeof(int), sp_int_cmp) != NULL;
 }
 /* The class or module of the program constant node id names, as the load
    record resolves it: a reference where it stands (elab_class_ref_at), a
@@ -5076,11 +5075,6 @@ static ConstDefinedPresence const_defined_presence_in(Compiler *c, int rk, const
 /* Does this receiver denote a Hash built by a blockless `Hash.new` (or an
    empty Hash literal)? Such a hash carries no default block. Traces a local's
    writes the way hash_new_default_arg does (#3568). */
-static int hash_new_blockless_vp_special(VoWalk *w, const VpLeaf *leaf, int depth, void *ud) {
-  (void)w; (void)leaf; (void)depth; (void)ud;
-  return 0; /* VPK_NIL / VPK_GAVE_UP -> not provably a blockless Hash */
-}
-
 static VoAction hash_new_blockless_node(VoWalk *w, int node, int depth, void *ud) {
   Compiler *c = ud;
   const NodeTable *nt = c->nt;
@@ -5144,7 +5138,7 @@ int hash_new_blockless(Compiler *c, int recv) {
     .capped_val = 0,
     .cycle_val = 0,
     .on_node = hash_new_blockless_node,
-    .on_vp_special = hash_new_blockless_vp_special
+    .on_vp_special = vo_special_none
   };
   return vo_walk_run(c, &cfg, recv, c);
 }
@@ -10268,11 +10262,6 @@ static int param_handed_computed_name(VoWalk *w, Compiler *c, int arg, const cha
   return r;
 }
 
-static int send_name_vp_special(VoWalk *w, const VpLeaf *leaf, int depth, void *ud) {
-  (void)w; (void)depth; (void)ud;
-  return leaf->kind == VPK_GAVE_UP ? 1 : 0;
-}
-
 static VoAction send_name_is_computed_node(VoWalk *w, int node, int depth, void *ud) {
   Compiler *c = ud;
   const NodeTable *nt = c->nt;
@@ -10427,7 +10416,7 @@ int an_send_name_is_computed(Compiler *c, int arg) {
     .capped_val = 0,
     .cycle_val = 0,
     .on_node = send_name_is_computed_node,
-    .on_vp_special = send_name_vp_special
+    .on_vp_special = vo_special_gave_up
   };
   unsigned held = c->send_name_waits_from;
   c->send_name_waits_from = c->send_name_waits;
@@ -10842,11 +10831,6 @@ int an_super_backtick_shape(Compiler *c, int id, const Scope *s, int *arg) {
   return 2;
 }
 
-static int sp_sym_word_char(char ch) {
-  return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-         (ch >= '0' && ch <= '9') || ch == '_';
-}
-
 /* The method name a `&:name` / `&(:name)` / `&:"name"` / `&:name.to_proc`
    BlockArgumentNode lowers to `{ |_spx| _spx.name }` for; NULL for any
    other node (such as `&:+` or `&blk`). Matches spinel_parse.c's
@@ -10869,7 +10853,7 @@ const char *nt_sym_proc_name(const NodeTable *nt, int id) {
   if (n == 0 || strlen(s) != n) return NULL;
   int word = 1;
   for (size_t i = 0; i < n; i++)
-    if (!sp_sym_word_char(s[i]) && s[i] != '?' && s[i] != '!' && (unsigned char)s[i] < 0x80)
+    if (!sp_word_char(s[i]) && s[i] != '?' && s[i] != '!' && (unsigned char)s[i] < 0x80)
       word = 0;
   if (!word && !(n == 2 && (s[0] == '-' || s[0] == '+') && s[1] == '@') && !(n == 1 && s[0] == '~'))
     return NULL;
@@ -14233,11 +14217,6 @@ int dedit_edit_call(Compiler *c, int id) {
    write of which in its scope gives them (not a parameter), or the answer
    of the method the call plan binds a call to, whose body's values and
    returns give them. */
-static int dedit_vis_vp_special(VoWalk *w, const VpLeaf *leaf, int depth, void *ud) {
-  (void)w; (void)leaf; (void)depth; (void)ud;
-  return 0; /* VPK_NIL / VPK_GAVE_UP -> not a visibility name */
-}
-
 typedef struct { Compiler *c; int words; } DeditVisWalk;
 static VoAction dedit_vis_node(VoWalk *w, int n, int depth, void *ud) {
   DeditVisWalk *vw = ud;
@@ -14322,7 +14301,7 @@ int dedit_vis_values(Compiler *c, int v) {
     .capped_val = 0,
     .cycle_val = 0,
     .on_node = dedit_vis_node,
-    .on_vp_special = dedit_vis_vp_special
+    .on_vp_special = vo_special_none
   };
   DeditVisWalk vw = { c, 0 };
   return vo_walk_run(c, &cfg, v, &vw) ? vw.words : 0;

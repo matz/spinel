@@ -212,26 +212,7 @@ static void make_temp_path(char *out, size_t sz, const char *tag, int n, const c
   snprintf(out, sz, "%s%cspinel_%s_%d_%d%s", sp_driver_temp_dir(), PATH_SEP, tag, proc_id(), n, ext);
 }
 
-/* The file a bare command name runs, found on PATH as the shell finds it:
-   where the system names no executable path of the process (OpenBSD has no
-   /proc), a compiler run from PATH has only that name in argv[0]. */
-static int sp_path_lookup(const char *name, char *out, size_t outsz) {
-  const char *path = getenv("PATH");
-  if (!name || strchr(name, '/') || !path) return 0;
-  for (;;) {
-    const char *end = strchr(path, ':');
-    size_t len = end ? (size_t)(end - path) : strlen(path);
-    struct stat st;
-    /* (an empty entry is the current directory; a candidate must be a
-       regular executable file) */
-    int n = len ? snprintf(out, outsz, "%.*s/%s", (int)len, path, name) : snprintf(out, outsz, "./%s", name);
-    if (n > 0 && n < (int)outsz && stat(out, &st) == 0 && S_ISREG(st.st_mode) && access(out, X_OK) == 0)
-      return 1;
-    if (!end) break;
-    path = end + 1;
-  }
-  return 0;
-}
+/* sp_path_lookup is defined in spinel_parse.c (declared in node_table.h). */
 
 /* Directory containing this executable (no trailing separator). */
 static void exe_dir(const char *argv0, char *out, size_t outsz) {

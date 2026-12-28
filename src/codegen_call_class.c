@@ -9849,7 +9849,6 @@ static const char *dedit_ruby_name(const char *n, char *buf, size_t sz) {
   snprintf(buf, sz, "%.*s", (int)(h - n), n);
   return buf;
 }
-static int dedit_cmp(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 
 /* Is instance method s guarded (see above)? Not a version entry the C does not write (scope_entry_unwritten) */
 static int dedit_guard_scope(Compiler *c, const Scope *s) {
@@ -9942,7 +9941,7 @@ static void dedit_settle(Compiler *c) {
   g_de.names = (char **)sp_xcalloc((size_t)h.n + 1, sizeof(char *));
   for (int i = 0; i < h.n; i++) g_de.names[g_de.nnames++] = (char *)h.key[i];
   anh_free(&h);
-  qsort(g_de.names, (size_t)g_de.nnames, sizeof(char *), dedit_cmp);
+  qsort(g_de.names, (size_t)g_de.nnames, sizeof(char *), sp_str_ptr_cmp);
 }
 /* Does the program have a run-time undef? Read where the code is written. */
 int dedit_on(Compiler *c) {
@@ -9953,7 +9952,7 @@ int dedit_on(Compiler *c) {
 static int dedit_cell(Compiler *c, const char *n) {
   dedit_settle(c);
   if (!n || !g_de.nnames) return -1;
-  char **hit = (char **)bsearch(&n, g_de.names, (size_t)g_de.nnames, sizeof(char *), dedit_cmp);
+  char **hit = (char **)bsearch(&n, g_de.names, (size_t)g_de.nnames, sizeof(char *), sp_str_ptr_cmp);
   return hit ? (int)(hit - g_de.names) : -1;
 }
 /* May a remove by a run-time name take instance method s away (its class is one a remove may run on)? */

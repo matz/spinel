@@ -1979,11 +1979,6 @@ static int array_src_holds_range(VoWalk *w, Compiler *c, int recv, int depth) {
   return 0;
 }
 
-static int range_vp_special(VoWalk *w, const VpLeaf *leaf, int depth, void *ud) {
-  (void)w; (void)depth; (void)ud;
-  return leaf->kind == VPK_GAVE_UP ? 1 : 0;
-}
-
 /* The writes of `iv` that can store a Range: a literal of another kind cannot. The list of the last name asked
    is kept while the node table stands, so K reads through one reader do not walk its K writes each. */
 static int ivar_range_writes(const NodeTable *nt, const char *iv, const int **out, const char **stable) {
@@ -2098,7 +2093,7 @@ static int walk_range_source(Compiler *c, int node, VoNodeFn visit) {
     .capped_val = 1,
     .cycle_val = 0,
     .on_node = visit,
-    .on_vp_special = range_vp_special
+    .on_vp_special = vo_special_gave_up
   };
   return vo_walk_run(c, &cfg, node, c);
 }
@@ -2342,7 +2337,7 @@ int value_may_be_non_int(Compiler *c, int node) {
     .capped_val = 1,
     .cycle_val = 0,
     .on_node = non_int_value_node,
-    .on_vp_special = range_vp_special
+    .on_vp_special = vo_special_gave_up
   };
   return vo_walk_run(c, &cfg, node, c);
 }
@@ -3264,7 +3259,6 @@ static int smx_scan_top(Compiler *c, const char *name, int side) {
   }
   return best;
 }
-static int smx_int_cmp(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
 /* See compiler.h. */
 static int *smx_scopes_named(Compiler *c, const char *name, int *n, int user) {
   *n = 0;
@@ -3282,7 +3276,7 @@ static int *smx_scopes_named(Compiler *c, const char *name, int *n, int user) {
     out[(*n)++] = s;
   }
   /* (a scope is entered once per name, so none is listed twice) */
-  if (*n > 1) qsort(out, (size_t)*n, sizeof *out, smx_int_cmp);
+  if (*n > 1) qsort(out, (size_t)*n, sizeof *out, sp_int_cmp);
   return out;
 }
 /* See compiler.h. */
@@ -3742,7 +3736,7 @@ int comp_chain_classes(Compiler *c, const char *name, int is_cm, int **out, int 
     }
   }
   if (cnt > 1) {
-    qsort(v, (size_t)cnt, sizeof *v, smx_int_cmp);
+    qsort(v, (size_t)cnt, sizeof *v, sp_int_cmp);
     int m = 1;
     for (int i = 1; i < cnt; i++) if (v[i] != v[m - 1]) v[m++] = v[i];
     cnt = m;
@@ -6579,7 +6573,6 @@ void name_owners_free(Compiler *c) {
   free(m->key); free(m->head); free(m->ent_cls); free(m->ent_next); free(m->always); free(m->sc_head); free(m->sc_next); free(m->mark); free(m);
   c->name_owners = NULL;
 }
-static int owner_int_cmp(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
 static void name_owner_add(struct NameOwners *m, const char *name, int cls) {
   int ix = anh_find(&m->names, name);
   if (ix < 0) {
@@ -6671,7 +6664,7 @@ int comp_name_owner_classes(Compiler *c, const char *name, unsigned flags, int *
     }
   }
   if (cnt == 0) { free(res); return 1; }
-  if (cnt > 1) qsort(res, (size_t)cnt, sizeof *res, owner_int_cmp);
+  if (cnt > 1) qsort(res, (size_t)cnt, sizeof *res, sp_int_cmp);
   *out = res; *n = cnt;
   return 1;
 }
@@ -7451,7 +7444,6 @@ static int **desc_lists; static int *desc_counts; static int desc_nclasses = -1;
 /* (each class's subclasses by its parent link, made with the lists: a
    list is the walk down them, sorted, where it read every class's chain) */
 static int *desc_kid_first, *desc_kid_next;
-static int desc_int_cmp(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
 const int *comp_descendants(Compiler *c, int cid, int *n) {
   if (cid < 0 || cid >= c->nclasses) { *n = 0; return NULL; }
   if (desc_nclasses != c->nclasses) {
@@ -7479,7 +7471,7 @@ const int *comp_descendants(Compiler *c, int cid, int *n) {
         SP_VEC_ENSURE(v, cap, cnt + 1, 8);
         v[cnt++] = k;
       }
-    if (cnt > 1) qsort(v, (size_t)cnt, sizeof *v, desc_int_cmp);
+    if (cnt > 1) qsort(v, (size_t)cnt, sizeof *v, sp_int_cmp);
     if (!v) v = sp_xmalloc(sizeof *v);   /* a non-NULL sentinel for "computed, empty" */
     desc_lists[cid] = v; desc_counts[cid] = cnt;
   }

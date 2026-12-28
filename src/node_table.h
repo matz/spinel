@@ -942,6 +942,20 @@ void nt_sof_watch(NodeTable *nt);
 void nt_mdx_watch(NodeTable *nt);
 /* ...and for the feature-hook scan (feat_mark). */
 void nt_feat_watch(NodeTable *nt, int mark);
+/* True for `@x op= v`, `@x ||= v`, or `@x &&= v`. */
+static inline int nt_is_ivar_compound_write(NodeKind k) {
+  return k == NK_InstanceVariableOperatorWriteNode ||
+         k == NK_InstanceVariableOrWriteNode ||
+         k == NK_InstanceVariableAndWriteNode;
+}
+/* Is node `id` attached to a live program root (not in a detached clone or
+   discarded branch)? */
+static inline int nt_in_program_tree(const NodeTable *nt, const int *par, int id) {
+  if (id < 0 || !par) return 0;
+  int q = id;
+  while (par[q] >= 0) q = par[q];
+  return nt_kind(nt, q) == NK_ProgramNode;
+}
 /* Start watching the nodes below the count for the load record (elab_mark). */
 void nt_elab_watch(NodeTable *nt);
 /* Reset elab_low_edit after an incremental lr_points_extend. */
@@ -1954,4 +1968,5 @@ extern int sp_builtin_enum_names_n;
 int sp_builtin_extra_names_n(int idx);
 int sp_builtin_extra_name_index(int idx, const char *name);
 NodeTable *sp_parse_file(const char *source_file, const char *argv0);
+int sp_path_lookup(const char *name, char *out, size_t outsz);
 #endif

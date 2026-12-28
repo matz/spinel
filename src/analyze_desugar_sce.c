@@ -6495,15 +6495,9 @@ static struct {
   char *cn;
 } g_bib;
 
-static void bib_clear_hash(ANameHash *h) {
-  for (int i = 0; i < h->n; i++) free((char *)h->key[i]);
-  anh_free(h);
-  memset(h, 0, sizeof *h);
-}
-
 static void bib_reset(void) {
-  bib_clear_hash(&g_bib.mod_names);
-  bib_clear_hash(&g_bib.cls_names);
+  anh_free_owned(&g_bib.mod_names);
+  anh_free_owned(&g_bib.cls_names);
   free(g_bib.cn); g_bib.cn = NULL;
   g_bib.done_mod = g_bib.done_cls = 0;
 }
@@ -6525,7 +6519,7 @@ static int bib_user_defines(Compiler *c, const char *cn, const char *nm) {
   }
   g_bib.done_mod = c->nscopes;
   if (!g_bib.cn || !sp_streq(g_bib.cn, cn)) {
-    bib_clear_hash(&g_bib.cls_names);
+    anh_free_owned(&g_bib.cls_names);
     free(g_bib.cn); g_bib.cn = sp_xstrdup(cn);
     g_bib.done_cls = 0;
   }
@@ -6929,17 +6923,12 @@ int an_forwardable_delegator_kind(const char *nm, int *plural, int *single) {
   return 1;
 }
 
-static int fw_word_char(char ch) {
-  return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-         (ch >= '0' && ch <= '9') || ch == '_';
-}
-
 static int fw_str_method_name(const char *s, size_t n) {
   size_t e = n;
   if (e > 1 && (s[e - 1] == '?' || s[e - 1] == '!' || s[e - 1] == '=')) e--;
   if (e == 0 || (s[0] >= '0' && s[0] <= '9')) return 0;
   for (size_t i = 0; i < e; i++)
-    if (!fw_word_char(s[i]) && (unsigned char)s[i] < 0x80) return 0;
+    if (!sp_word_char(s[i]) && (unsigned char)s[i] < 0x80) return 0;
   return 1;
 }
 
@@ -6949,7 +6938,7 @@ static int fw_splat_elem_name(const char *s, size_t n) {
   size_t e = n;
   if (e > 1 && (s[e - 1] == '?' || s[e - 1] == '!' || s[e - 1] == '=')) e--;
   if (e == 0) return 0;
-  for (size_t i = 0; i < e; i++) if (!fw_word_char(s[i])) return 0;
+  for (size_t i = 0; i < e; i++) if (!sp_word_char(s[i])) return 0;
   return 1;
 }
 
@@ -6964,7 +6953,7 @@ static int fw_recv_valid(const char *s, size_t n) {
     size_t ml = n - dot - 1;
     size_t me = ml > 1 && (m[ml - 1] == '?' || m[ml - 1] == '!') ? ml - 1 : ml;
     if (me == 0 || (m[0] >= '0' && m[0] <= '9')) return 0;
-    for (size_t j = 0; j < me; j++) if (!fw_word_char(m[j])) return 0;
+    for (size_t j = 0; j < me; j++) if (!sp_word_char(m[j])) return 0;
     return fw_recv_valid(s, dot) ? 1 : 0;
   }
   size_t last = 0;
@@ -6973,7 +6962,7 @@ static int fw_recv_valid(const char *s, size_t n) {
     const char *t = s + last + 2;
     size_t tl = n - last - 2;
     if (tl == 0 || t[0] < 'A' || t[0] > 'Z') return 0;
-    for (size_t j = 0; j < tl; j++) if (!fw_word_char(t[j])) return 0;
+    for (size_t j = 0; j < tl; j++) if (!sp_word_char(t[j])) return 0;
     return fw_recv_valid(s, last) == 2 ? 2 : 0;
   }
   if (n > 2 && s[0] == ':' && s[1] == ':')
@@ -6981,7 +6970,7 @@ static int fw_recv_valid(const char *s, size_t n) {
   size_t i = s[0] == '@' ? 1 : 0, e = n;
   if (i == 0 && n > 1 && (s[n - 1] == '?' || s[n - 1] == '!')) e = n - 1;
   if (i >= e || (s[i] >= '0' && s[i] <= '9')) return 0;
-  for (size_t k = i; k < e; k++) if (!fw_word_char(s[k])) return 0;
+  for (size_t k = i; k < e; k++) if (!sp_word_char(s[k])) return 0;
   if (i == 0 && s[0] >= 'A' && s[0] <= 'Z' && e == n) return 2;
   return 1;
 }
@@ -7090,12 +7079,12 @@ static int fw_build_def(NodeTable *nt, const char *r, size_t rl, const char *met
   int ps = fw_new_at(nt, "ParametersNode", at);
   nt_node_set_ref(nt, d, "parameters", ps);
   int body;
-  if (al > 1 && als[al - 1] == '=' && fw_word_char(als[al - 2])) {
+  if (al > 1 && als[al - 1] == '=' && sp_word_char(als[al - 2])) {
     int vp = fw_new_at(nt, "RequiredParameterNode", at);
     nt_node_set_str(nt, vp, "name", "_fw_v");
     nt_node_set_arr(nt, ps, "requireds", &vp, 1);
     nt_node_set_str(nt, d, "locals", "_fw_v");
-    int target_writer = ml > 1 && meth[ml - 1] == '=' && fw_word_char(meth[ml - 2]);
+    int target_writer = ml > 1 && meth[ml - 1] == '=' && sp_word_char(meth[ml - 2]);
     body = fw_new_call(nt, fw_build_recv(nt, r, rl, at), meth, fw_new_lvar(nt, "_fw_v", at), 0, at);
     if (target_writer) nt_set_attr_write(nt, body, 1);
   } else {

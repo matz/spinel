@@ -59612,17 +59612,61 @@ static void incl_push(int s, int **out, int *no, int *cap) {
   (*out)[(*no)++] = s;
 }
 
+static int incl_blk_no_params(const NodeTable *nt, int blk) {
+  int bp = nt_ref(nt, blk, "parameters");
+  if (bp < 0) return 1;
+  if (nt_kind(nt, bp) != NK_BlockParametersNode) return 0;
+  int bln = 0;
+  nt_arr(nt, bp, "locals", &bln);
+  return nt_ref(nt, bp, "parameters") < 0 && bln == 0;
+}
+static int incl_exec_args_plain(const NodeTable *nt, const int *av, int ac) {
+  for (int i = 0; i < ac; i++) {
+    NodeKind k = nt_kind(nt, av[i]);
+    if (k == NK_SplatNode || k == NK_ForwardingArgumentsNode || k == NK_BlockArgumentNode) return 0;
+    if (k == NK_KeywordHashNode) {
+      int en = 0; const int *es = nt_arr(nt, av[i], "elements", &en);
+      for (int j = 0; j < en; j++)
+        if (nt_kind(nt, es[j]) != NK_AssocNode) return 0;
+    }
+  }
+  return 1;
+}
+/* Evaluate exec-family arguments ahead of the unwrapped block body so side
+   effects run in source order before the body statements. */
+static void incl_emit_exec_args(const NodeTable *nt, const int *av, int ac,
+                                int **out, int *no, int *cap) {
+  for (int i = 0; i < ac; i++) {
+    if (nt_kind(nt, av[i]) == NK_KeywordHashNode) {
+      int en = 0; const int *es = nt_arr(nt, av[i], "elements", &en);
+      for (int j = 0; j < en; j++) {
+        int key = nt_ref(nt, es[j], "key"), val = nt_ref(nt, es[j], "value");
+        if (key >= 0 && nt_kind(nt, key) != NK_SymbolNode) incl_push(key, out, no, cap);
+        if (val >= 0) incl_push(val, out, no, cap);
+      }
+    } else {
+      incl_push(av[i], out, no, cap);
+    }
+  }
+}
+
 void incl_emit_stmt(const NodeTable *nt, int s, int **out, int *no, int *cap, char **frame) {
   if (nt_kind(nt, s) == NK_CallNode && nt_ref(nt, s, "receiver") < 0) {
     const char *nm = nt_str(nt, s, "name");
     int blk = nt_ref(nt, s, "block");
+    int ac = 0;
+    const int *av = nt_call_args(nt, s, &ac);
+    int exec_args_ok = ac == 0 ||
+                       ((is_class_exec_name(nm) || sp_streq(nm, "instance_exec")) &&
+                        incl_exec_args_plain(nt, av, ac));
     /* (a block that takes parameters is not unwrapped: its statements
        read them, and unwrapped they read nothing, `base.class_exec(7) {
        |n| define_method(:seven) { n } }` answering nil. The statement
        stays the call it is, on the includer for self, where the row for a
        class_exec with arguments binds them: desugar_body_class_exec_args_at) */
     if (nm && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode &&
-        is_eval_exec_family(nm) && nt_ref(nt, blk, "parameters") < 0) {
+        is_eval_exec_family(nm) && incl_blk_no_params(nt, blk) && exec_args_ok) {
+      if (ac > 0) incl_emit_exec_args(nt, av, ac, out, no, cap);
       const char *bl = nt_str(nt, blk, "locals");
       if (frame && *frame && bl && *bl) *frame = incl_frame_add(*frame, bl);
       int bb = nt_ref(nt, blk, "body");
@@ -59668,6 +59712,22 @@ void incl_detach_shell(NodeTable *nt, int node, const int *out, int no) {
   if (k == NK_StatementsNode) stmts = node;
   else if (k == NK_CallNode && nt_ref(nt, node, "receiver") < 0 && nt_str(nt, node, "name") &&
            is_eval_exec_family(nt_str(nt, node, "name"))) {
+    int args = nt_ref(nt, node, "arguments");
+    if (args >= 0 && nt_kind(nt, args) == NK_ArgumentsNode) {
+      int an = 0; const int *av = nt_arr(nt, args, "arguments", &an);
+      for (int i = 0; i < an; i++) {
+        if (nt_kind(nt, av[i]) == NK_KeywordHashNode) {
+          int en = 0; const int *es = nt_arr(nt, av[i], "elements", &en);
+          for (int j = 0; j < en; j++) {
+            nt_node_set_ref(nt, es[j], "key", -1);
+            nt_node_set_ref(nt, es[j], "value", -1);
+          }
+          nt_node_set_arr(nt, av[i], "elements", NULL, 0);
+        }
+      }
+      nt_node_set_arr(nt, args, "arguments", NULL, 0);
+      nt_node_set_ref(nt, node, "arguments", -1);
+    }
     int blk = nt_ref(nt, node, "block");
     stmts = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1;
     if (stmts >= 0 && nt_kind(nt, stmts) != NK_StatementsNode) stmts = -1;

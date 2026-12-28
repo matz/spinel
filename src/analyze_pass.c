@@ -7803,6 +7803,14 @@ static int local_table_row(Compiler *c, int v, int depth) {
     return iv >= 0 && !c->classes[cls].ivar_oa_seed[iv] && !class_ivar_pinned(&c->classes[cls], nt_str(nt, t, "name")) &&
            ty_is_ptr_array(infer_type(c, t));
   }
+  /* (a row of a row, `rows[0][0]`) */
+  if (t >= 0 && t != v && depth < 4 && nt_kind(nt, t) == NK_CallNode && elem_read_call(nt, t))
+    return ty_is_ptr_array(infer_type(c, t)) && local_table_row(c, t, depth + 1);
+  /* (a row of the table a method answers, `keep(rows, a)[0]`) */
+  if (t >= 0 && t != v && nt_kind(nt, t) == NK_CallNode && !cplan_builtin_call(c, t)) {
+    int mi = backprop_call_target(c, t);
+    return mi >= 0 && !c->scopes[mi].ret_rbs_seeded && ty_is_ptr_array(infer_type(c, t));
+  }
   const char *nm = t >= 0 && nt_kind(nt, t) == NK_LocalVariableReadNode ? nt_str(nt, t, "name") : NULL;
   Scope *sc = nm ? comp_scope_of(c, t) : NULL;
   LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
@@ -7840,8 +7848,11 @@ static int push_escape_widen(Compiler *c, int id, int recv, int is_push, TyKind 
      for a value of a kind the run time decides too (widen_local_array_stores) */
   if (rt == TY_POLY)
     return push_widens_arrays(c->nt, id, vt) ? widen_boxed_array_sources(c, recv, vt, 0) : 0;
-  if (vt == TY_POLY || !ty_is_array(rt) || rt == TY_POLY_ARRAY || ty_is_ptr_array(rt)) return 0;
+  if (!ty_is_array(rt) || rt == TY_POLY_ARRAY || ty_is_ptr_array(rt)) return 0;
   TyKind el = ty_array_elem(rt);
+  /* (a value of a kind the run time decides, into a row of a table: as a boxed row takes one) */
+  if (vt == TY_POLY)
+    return local_table_row(c, recv, 0) && push_widens_arrays(c->nt, id, vt) ? widen_boxed_array_sources(c, recv, vt, 0) : 0;
   if (el == vt || !push_widens_arrays(c->nt, id, vt)) return 0;
   if (widen_arg_array(c, recv)) return 1;
   /* (a row of a table: where the rows a method was handed are built, `keep(rows, a); rows[0] << "s"`) */
@@ -19441,6 +19452,8 @@ int widen_arg_array(Compiler *c, int arg) {
 const char *block_param_name(Compiler *c, int block, int idx);
 static int widen_boxed_elem_sources(Compiler *c, int r, TyKind elem, int depth);
 static int widen_call_value_elem_sources(Compiler *c, int r, int ix, TyKind elem, int depth);
+static int widen_stored_sources(Compiler *c, int r, TyKind elem, int depth, int level);
+static int widen_callee_stores(Compiler *c, int r, TyKind elem, int depth);
 static int widen_boxed_sub_elem_sources(Compiler *c, int r, int k, TyKind elem, int depth);
 static int widen_param_elem_sources(Compiler *c, int r, int ix, TyKind elem, int depth);
 static int widen_boxed_elem_sources_at(Compiler *c, int r, int ix, TyKind elem, int depth);
@@ -21999,6 +22012,16 @@ static int widen_call_value_elem_sources(Compiler *c, int r, int ix, TyKind elem
   if (depth > 6) return 0;
   int n = call_answer_nodes(c, r, src, 0, 32, 0);
   for (int i = 0; i < n; i++) ch |= widen_boxed_elem_sources_at(c, src[i], ix, elem, depth + 1);
+  /* (and what the method stores in a parameter it answers, read above as the call's argument for it:
+     `def keep(rows, a); rows << a; rows; end`) */
+  int mi = n > 0 ? backprop_call_target(c, nt_paren_single(c->nt, r)) : -1, lv[16];
+  int nl = mi >= 0 ? method_value_leaves_or_nil(c, mi, lv, 16) : 0;
+  for (int i = 0; i < nl; i++) {
+    int base = push_chain_base(c, lv[i]);
+    if (base != lv[i]) ch |= widen_boxed_elem_sources(c, base, elem, depth + 1);   /* (`= rows << a`, whose value is rows) */
+    else if (unassigned_param_read(c, &c->scopes[mi], lv[i]) >= 0)
+      ch |= widen_stored_sources(c, lv[i], elem, depth + 1, 0) | widen_callee_stores(c, lv[i], elem, depth + 1);
+  }
   return ch;
 }
 /* The arrays method mi answers at the call v (widen_boxed_array_sources_1).
@@ -22274,6 +22297,7 @@ static int widen_handed_on_elem_sources(Compiler *c, int r, TyKind elem, int dep
     }
     return ch;
   }
+  if (!elem_read_call(nt, r)) return widen_call_value_elem_sources(c, r, ELEM_ANY, elem, depth + 1);
   /* (`h.to_a[0]`) */
   int in = elem_read_call(nt, r) ? nt_paren_single(nt, nt_ref(nt, r, "receiver")) : -1;
   if (in >= 0 && elem_hand_on(c, in) == HO_NESTED) ch = widen_boxed_elem_sources(c, nt_ref(nt, in, "receiver"), elem, depth + 1);
@@ -22456,6 +22480,9 @@ static int widen_caller_elem_sources(Compiler *c, int r, TyKind elem, int depth)
     int x = container_arg_node(c, call, si, sc, pi);
     if (x >= 0 && cplan_targets_has(c, call, si) > 0) ch |= widen_boxed_elem_sources(c, x, elem, depth + 1);
   }
+  /* (and the default a call that leaves it out takes, `def use(rows = [[0]])`) */
+  int dv = sc->pdefault ? sc->pdefault[pi] : -1;
+  if (dv >= 0) ch |= widen_boxed_elem_sources(c, dv, elem, depth + 1);
   return ch;
 }
 /* What holds node n, past parentheses around it alone, or -1. */

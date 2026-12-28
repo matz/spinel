@@ -52499,6 +52499,8 @@ static int psb_arm(const VpLeaf *leaf, void *ud) {
    the block or lambda of call (PsbBindKind) */
 typedef struct { int scope; const char *name; int call, src, path, rest, kind; } PsbIterParam;
 typedef struct { int kind; const char *name; int call; } PsbMut;
+/* a call that runs the callable a variable holds (psb_calls_of): the read's kind and name, its place in the walk's order */
+typedef struct { int kind; const char *name; int seq, call; } PsbRun;
 struct PsbIndex {
   const NodeTable *nt;
   NtStamp st;
@@ -52513,6 +52515,9 @@ struct PsbIndex {
   PsbMut *pmu;
   int pmu_n, pmu_cap;
   int pmu_built;
+  PsbRun *prn;
+  int prn_n, prn_cap;
+  int prn_built;
   int untraced_built;
   int any_dyn_ivar_set;
   ANameHash untraced_ivars;   /* "@x" from InstanceVariableTargetNode / instance_variable_set */
@@ -52533,6 +52538,13 @@ static int psb_mut_cmp(const void *a, const void *b) {
   if (r) return r;
   return x->call < y->call ? -1 : x->call > y->call;
 }
+static int psb_run_cmp(const void *a, const void *b) {
+  const PsbRun *x = a, *y = b;
+  if (x->kind != y->kind) return x->kind < y->kind ? -1 : 1;
+  int r = strcmp(x->name, y->name);
+  if (r) return r;
+  return x->seq < y->seq ? -1 : x->seq > y->seq;
+}
 /* (a mutation's receiver through parentheses: their last statement, `(nil; b).fill { :pred }`) */
 static int psb_recv_tail(const NodeTable *nt, int rv) {
   for (int hop = 0; rv >= 0 && nt_kind(nt, rv) == NK_ParenthesesNode && hop < 16; hop++) {
@@ -52546,6 +52558,7 @@ static void psb_idx_clear(struct PsbIndex *ix) {
   if (!ix) return;
   free(ix->pip);
   free(ix->pmu);
+  free(ix->prn);
   anh_free(&ix->untraced_ivars);
   anh_free(&ix->untraced_attrs);
   memset(ix, 0, sizeof *ix);
@@ -52761,6 +52774,31 @@ static struct PsbIndex *psb_mutation_calls(Compiler *c) {
       ix->pmu[ix->pmu_n++] = (PsbMut){ (int)rk, rn, w };
     }
   if (ix->pmu_n > 1) qsort(ix->pmu, (size_t)ix->pmu_n, sizeof *ix->pmu, psb_mut_cmp);
+  return ix;
+}
+/* ...with the calls that run a callable, by the variable that is their receiver */
+static struct PsbIndex *psb_run_calls(Compiler *c) {
+  static const char *const runs[] = { "call", "()", "yield", "===", "[]", NULL };
+  struct PsbIndex *ix = psb_idx(c);
+  if (ix->prn_built) return ix;
+  ix->prn_built = 1;
+  const NodeTable *nt = c->nt;
+  for (int k = 0; runs[k]; k++)
+    for (int call = an_calls_named_first(c, runs[k]); call >= 0; call = an_calls_named_next(call)) {
+      int rv = nt_kind(nt, call) == NK_CallNode ? nt_ref(nt, call, "receiver") : -1;
+      const char *rn = NULL;
+      switch (nt_kind(nt, rv)) {
+      case NK_LocalVariableReadNode: case NK_ConstantReadNode: case NK_InstanceVariableReadNode: case NK_GlobalVariableReadNode:
+        rn = nt_str(nt, rv, "name");
+        break;
+      default: break;
+      }
+      if (!rn) continue;
+      SP_VEC_ENSURE(ix->prn, ix->prn_cap, ix->prn_n + 1, 256);
+      ix->prn[ix->prn_n] = (PsbRun){ (int)nt_kind(nt, rv), rn, ix->prn_n, call };
+      ix->prn_n++;
+    }
+  if (ix->prn_n > 1) qsort(ix->prn, (size_t)ix->prn_n, sizeof *ix->prn, psb_run_cmp);
   return ix;
 }
 static struct PsbIndex *psb_untraced_index(Compiler *c) {
@@ -53182,15 +53220,22 @@ static void psb_passed(Compiler *c, int call, int path, PsbSyms *s, int depth) {
 }
 /* the calls of the callable the variable `name` holds, a node of kind rk reading it */
 static void psb_calls_of(Compiler *c, NodeKind rk, const char *name, int sc, int path, PsbSyms *s, int depth) {
-  static const char *const runs[] = { "call", "()", "yield", "===", "[]", NULL };
-  const NodeTable *nt = c->nt;
-  for (int k = 0; name && runs[k]; k++)
-    for (int call = an_calls_named_first(c, runs[k]); call >= 0; call = an_calls_named_next(call)) {
-      int rv = nt_kind(nt, call) == NK_CallNode ? nt_ref(nt, call, "receiver") : -1;
-      if (rv < 0 || nt_kind(nt, rv) != rk || !sp_streq(nt_str(nt, rv, "name"), name)) continue;
-      if (rk == NK_LocalVariableReadNode && psb_node_scope(c, call) != sc) continue;
-      psb_passed(c, call, path, s, depth);
-    }
+  if (!name) return;
+  struct PsbIndex *ix = psb_run_calls(c);
+  int lo = 0, hi = ix->prn_n, n = 0;
+  while (lo < hi) {
+    int mid = lo + (hi - lo) / 2;
+    if (ix->prn[mid].kind < (int)rk || (ix->prn[mid].kind == (int)rk && strcmp(ix->prn[mid].name, name) < 0)) lo = mid + 1;
+    else hi = mid;
+  }
+  /* (copied out: the walk may rebuild the index) */
+  int cbuf[16], *calls = cbuf, cap = 16;
+  for (int i = lo; i < ix->prn_n && ix->prn[i].kind == (int)rk && sp_streq(ix->prn[i].name, name); i++) {
+    if (rk == NK_LocalVariableReadNode && psb_node_scope(c, ix->prn[i].call) != sc) continue;
+    psb_vec_push(&calls, &n, &cap, cbuf, ix->prn[i].call);
+  }
+  for (int i = 0; i < n; i++) psb_passed(c, calls[i], path, s, depth);
+  if (calls != cbuf) free(calls);
 }
 static void psb_collect_passed(Compiler *c, const PsbIterParam *p, int path, PsbSyms *s, int depth);
 static void psb_collect_bound(Compiler *c, const PsbIterParam *p, int elems, PsbSyms *s, int depth) {

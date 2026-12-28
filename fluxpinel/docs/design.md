@@ -505,6 +505,13 @@ The walker evaluates the prism AST directly (`src/walk.c`).
   functions that park and checks each call of them (`make park-audit`).
   The host build thus keeps the workers of the kernel. The standalone command sets `SPINEL_WORKERS=1`, since the walker
   runs all its Ruby code, one thread at a time.
+- **Files that load.** A `require` holds a mutex on its file while the
+  file runs, and an autoload one on its constant. Another thread locks
+  the mutex to wait and then looks again. Until the file of an autoload
+  has run, the constant that it defines belongs to the loading fiber
+  (and the walk of an Enumerator there), and another thread still finds
+  an autoload. A wait on the loading thread itself, or two threads that
+  wait for each other, raise as a Mutex does.
 - **Blocking calls.** I/O, `sleep`, and a wait on a Queue or a Mutex park
   a green thread in the scheduler. A call that blocks in the OS stops
   every thread until it returns. An example is an `ffi_func` call that

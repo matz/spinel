@@ -338,6 +338,15 @@ static void fx_park_restore(const FxPark *p);
     fx_park_restore(&_fx_park);                                                        \
   } while (0)
 
+/* Whether the fiber of this uid is the running one, or the one that walks an
+   Enumerator there (each, map): CRuby runs that walk on the fiber itself.
+   Out of line: a caller would look up the thread-local fiber at its entry. */
+static __attribute__((noinline)) int fx_load_mine(unsigned long long uid) {
+  const sp_Fiber *f = sp_fiber_current;
+  while (f && f->uid != uid && f->walk) f = f->resumer;
+  return (f ? f->uid : 0) == uid;
+}
+
 /* The same, for a wait whose result is a value of the heap (a String, a
    handle, an Array): the lock can park on its way back, and a collection in
    that park frees what no root names. root is the SP_GC_ROOT* of the result,
@@ -353,6 +362,18 @@ static void fx_park_restore(const FxPark *p);
     fx_lock_set_depth(_fx_n);                                                          \
     fx_park_restore(&_fx_park);                                                        \
   } while (0)
+
+/* Waits until the fiber that loads a file, which holds m, is done with it */
+static void fx_load_wait(sp_mutex *m) {
+  SP_GC_SAVE();
+  SP_GC_ROOT(m);
+  /* (in a trap proc too, as the walker lock is taken) */
+  sp_thread *th = sp_Thread_current();
+  unsigned char in_trap = th ? th->in_trap : 0;
+  if (in_trap) th->in_trap = 0;
+  FX_UNLOCKED((sp_Mutex_lock(m), sp_Mutex_unlock(m)));
+  if (in_trap) th->in_trap = in_trap;
+}
 
 /* A safepoint poll of the walker: a collection or a preemption parks the
    thread, and another thread of the walker may run meanwhile. */

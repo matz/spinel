@@ -1153,15 +1153,68 @@ static void fx_feats_seen(sp_StrArray *feats) {
   fx_feats_seen_len = feats->len;
   fx_feats_seen_sum = fx_feats_sum(feats);
 }
-static int fx_source_held(const char *real) {
+static const FxSource *fx_source_held(const char *real) {
   sp_StrArray *feats = sp_get_loaded_features();
   if (feats) fx_feats_seen(feats);
   for (int i = 0; i < L.nsources; i++) {
     const FxSource *s = L.sources[i];
     if (!s->loaded || strcmp(s->real, real)) continue;
-    if (s->loaded != 2 || fx_feature_listed(feats, s->path)) return 1;
+    if (s->loaded != 2 || fx_feature_listed(feats, s->path)) return s;
   }
-  return 0;
+  return NULL;
+}
+
+/* Set where the last require waited for the thread that ran its file */
+static int fx_load_waited;
+
+/* Waits while another thread, or another fiber, runs the file: the require
+   that asks then finds it loaded, or runs it where it raised. Answers
+   whether the file is held. A raise in the wait frees real and feature. */
+static int fx_source_wait(char *real, char *feature) {
+  const FxSource *s;
+  int waited = 0;
+  while ((s = fx_source_held(real)) && s->lock && !fx_load_mine(s->fiber)) {
+    const int depth = fx_fs()->depth;
+    FX_TRY_PUSH();
+    if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+      fx_load_wait(s->lock);
+      sp_exc_top--;
+    } else {
+      FX_TRY_LANDED(depth);
+      free(feature);
+      free(real);
+      if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
+      fx_reraise(fx_caught());
+    }
+    waited = 1;
+  }
+  fx_load_waited = waited;
+  return s != NULL;
+}
+
+/* Gives up the lock of a source that has run, or raised */
+static void fx_source_unlock(FxSource *s) {
+  sp_mutex *m = s->lock;
+  s->lock = NULL;
+  sp_Mutex_unlock(m);
+}
+
+/* In the child of a fork, the files and autoloads that the threads it does
+   not have were loading: a require or a read runs them again, as in CRuby */
+static void fx_load_forked(void) {
+  const sp_thread *self = sp_Thread_current();
+  for (int i = 0; i < L.nsources; i++) {
+    FxSource *s = L.sources[i];
+    if (s->lock && s->lock->owner != self) { s->lock = NULL; s->loaded = 0; }
+  }
+  for (FxLoading **at = &fx_loadings, *p; (p = *at);) {
+    if (p->lock->owner == self) { at = &p->next; continue; }
+    FxConst *k = fx_const_own(p->of, p->c.name);
+    if (k && k->loading == p) k->loading = NULL;
+    *at = p->next;
+    free(p->real);
+    free(p);
+  }
 }
 
 /* Set while the file of a library CRuby has before the program (fx_require_lib's preloaded) loads */
@@ -1189,6 +1242,14 @@ static SP_NORETURN void fx_raise_cext(char *real, char *buf, const char *require
   sp_raise_cls("LoadError", msg);
 }
 
+/* Whether two names of a require are one but for the .rb at the end */
+static int fx_same_feature(const char *a, const char *b) {
+  size_t n = strlen(a), m = strlen(b);
+  if (n > 3 && !strcmp(a + n - 3, ".rb")) n -= 3;
+  if (m > 3 && !strcmp(b + m - 3, ".rb")) m -= 3;
+  return n == m && !strncmp(a, b, n);
+}
+
 /* required: the name of the require that runs the file, or NULL */
 static int fx_load_once_as(char *real, char *feature, const char *extra, const char *required) {
   const int preloaded = fx_load_preloaded;   /* (a require inside the file is its own) */
@@ -1206,8 +1267,14 @@ static int fx_load_once_as(char *real, char *feature, const char *extra, const c
       return 0;
     }
 #endif
+  /* the file of the autoload whose require this is (fx_autoload_running_here) */
+  for (FxLoading *p = fx_loadings; p; p = p->next)
+    if (fx_load_mine(p->fiber)) {
+      if (!p->real && (!required || fx_same_feature(required, p->path))) p->real = strdup(real);
+      break;
+    }
   /* a listed feature path answers false whatever file it names now (a link retargeted since) */
-  if (fx_source_held(real) || (feature && fx_feature_listed(sp_get_loaded_features(), feature))) {
+  if (fx_source_wait(real, feature) || (feature && fx_feature_listed(sp_get_loaded_features(), feature))) {
     free(feature);
     free(real);
     return 0;
@@ -1235,14 +1302,19 @@ static int fx_load_once_as(char *real, char *feature, const char *extra, const c
   if (err) fx_raise_syntax(err, feature ? feature : real);
   s->file = 1;
   s->loaded = 1;
+  s->lock = sp_Mutex_new();
+  s->fiber = sp_fiber_current_uid();
+  (void)sp_Mutex_try_lock(s->lock);   /* (a new mutex: taken at once) */
   const int depth = fx_fs()->depth;
   FX_TRY_PUSH();
   if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
     fx_run_source(s);
     sp_exc_top--;
+    fx_source_unlock(s);   /* (the waiters run at this thread's next wait, after the lines below) */
   } else {
     FX_TRY_LANDED(depth);
     s->loaded = 0;
+    fx_source_unlock(s);
     if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
     fx_reraise(fx_caught());
   }
@@ -1724,22 +1796,24 @@ static sp_RbVal fx_require_lib_run(const char *name) {
     const int pre = fx_lib_in(sp_sprintf("%.*s", (int)nl, name), preloaded);
     fx_load_preloaded = pre;
     int ran = fx_load_once_as(real, NULL, has_extra ? extra : NULL, name);
+    /* (a require that waited for the package waits for the add-on below as well) */
+    const int after = ran || fx_load_waited;
     /* pty: PTY.open and the block form of PTY.spawn, which the package
        leaves out for the typing of a compiled program (lib/fluxpinel/pty.rb) */
-    if (ran && !strcmp(name, "pty")) fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/pty.rb")), NULL);
+    if (after && !strcmp(name, "pty")) fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/pty.rb")), NULL);
     /* etc: Etc.nprocessors, which the package does not have (lib/fluxpinel/etc.rb) */
-    if (ran && !strcmp(name, "etc")) fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/etc.rb")), NULL);
+    if (after && !strcmp(name, "etc")) fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/etc.rb")), NULL);
     /* pp: #pretty_print on the core classes and Object (lib/fluxpinel/pp.rb) */
-    if (ran && nl == 2 && !strncmp(name, "pp", 2)) fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/pp.rb")), NULL);
+    if (after && nl == 2 && !strncmp(name, "pp", 2)) fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/pp.rb")), NULL);
     /* strscan: StringScanner::Version and Id (lib/fluxpinel/strscan.rb) */
-    if (ran && !strcmp(name, "strscan")) fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/strscan.rb")), NULL);
+    if (after && !strcmp(name, "strscan")) fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/strscan.rb")), NULL);
     /* openssl: OpenSSL::KDF.pbkdf2_hmac with its loop in C (lib/fluxpinel/openssl.rb) */
-    if (ran && !strcmp(name, "openssl")) fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/openssl.rb")), NULL);
+    if (after && !strcmp(name, "openssl")) fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/openssl.rb")), NULL);
     /* json, strscan: the error classes the runtime raises by name, as constants of the package's module */
-    if (ran && nl == 4 && !strncmp(name, "json", 4)) fx_pkg_exc_consts("JSON", (const char *const[]){ "JSONError", "ParserError", "GeneratorError", "NestingError", NULL });
-    if (ran && nl == 7 && !strncmp(name, "strscan", 7)) fx_pkg_exc_consts("StringScanner", (const char *const[]){ "Error", NULL });
+    if (after && nl == 4 && !strncmp(name, "json", 4)) fx_pkg_exc_consts("JSON", (const char *const[]){ "JSONError", "ParserError", "GeneratorError", "NestingError", NULL });
+    if (after && nl == 7 && !strncmp(name, "strscan", 7)) fx_pkg_exc_consts("StringScanner", (const char *const[]){ "Error", NULL });
     /* json: #to_json on the core classes and Object, which AOT rewrites to the walk (lib/fluxpinel/json.rb) */
-    if (ran && nl == 4 && !strncmp(name, "json", 4)) fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/json.rb")), NULL);
+    if (after && nl == 4 && !strncmp(name, "json", 4)) fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/json.rb")), NULL);
     /* psych: load and dump objects of the program after the package loads;
        a require after one that raised in them runs them again */
     if (nl == 5 && !strncmp(name, "psych", 5) && fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/psych.rb")), NULL)) ran = 1;
@@ -1756,7 +1830,7 @@ static sp_RbVal fx_require_lib_run(const char *name) {
       if (part && fx_load_once(part, NULL)) ran = 1;
     }
     /* did_you_mean: DidYouMean::Correctable, which the package leaves out (lib/fluxpinel/did_you_mean.rb) */
-    if (ran && nl == 12 && !strncmp(name, "did_you_mean", 12)) fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/did_you_mean.rb")), NULL);
+    if (after && nl == 12 && !strncmp(name, "did_you_mean", 12)) fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/did_you_mean.rb")), NULL);
     if (!ran || pre) return sp_box_bool(0);
     return L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
   }
@@ -1810,11 +1884,11 @@ static sp_RbVal fx_require_lib_run(const char *name) {
   sp_raise_load_error(name);
 }
 
-/* Whether a require runs the file of the feature now. */
+/* Whether a require of the running fiber runs the file of the feature now. */
 static int fx_feature_running(const char *feat) {
   for (int i = 0; i < L.nsources; i++) {
     const FxSource *s = L.sources[i];
-    if (s->loaded == 1 && (!strcmp(s->path, feat) || !strcmp(s->real, feat))) return 1;
+    if (s->loaded == 1 && s->lock && fx_load_mine(s->fiber) && (!strcmp(s->path, feat) || !strcmp(s->real, feat))) return 1;
   }
   return 0;
 }
@@ -1841,11 +1915,12 @@ static const char *fx_load_path_real(sp_StrArray *lp, sp_int i) {
 
 /* Whether the file that an autoload names has run, or runs now: its source is loaded.
    A path that is absolute or begins with ./ or ../ names the file; any
-   other name is found as require finds it, in $LOAD_PATH. */
-static int fx_autoload_provided_in(const char *path, int quiet) {
+   other name is found as require finds it, in $LOAD_PATH. running: only a
+   file that a require of the running fiber runs counts. */
+static int fx_autoload_provided_in(const char *path, int quiet, int running) {
   path = sp_sprintf("%s", path);   /* (a to_path of $LOAD_PATH can take the autoload away) */
   SP_GC_ROOT_STR(path);
-  sp_StrArray *feats = sp_get_loaded_features();
+  sp_StrArray *feats = running ? NULL : sp_get_loaded_features();
   if (fx_path_abs(path) || fx_path_explicit_rel(path)) {
     size_t n = strlen(path);
     const char *file = n > 3 && !strcmp(path + n - 3, ".rb") ? path : sp_sprintf("%s.rb", path);
@@ -1870,9 +1945,47 @@ static int fx_autoload_provided_in(const char *path, int quiet) {
   }
   return 0;
 }
-static int fx_autoload_provided(const char *path) { return fx_autoload_provided_in(path, 0); }
+static int fx_autoload_provided(const char *path) { return fx_autoload_provided_in(path, 0, 0); }
 /* ...as the autoload is defined: CRuby calls no to_path of $LOAD_PATH there, and a bad entry does not raise */
-static int fx_autoload_provided_quiet(const char *path) { return fx_autoload_provided_in(path, 1); }
+static int fx_autoload_provided_quiet(const char *path) { return fx_autoload_provided_in(path, 1, 0); }
+
+/* Whether path names the file that the autoload runs, however it is written:
+   "./x" and "x" for /dir/x.rb. (No to_path of $LOAD_PATH is called.) Where a
+   require of the program gave the file another name, p->real is not known,
+   and a file that the loading fiber runs counts. */
+static int fx_autoload_same(const FxLoading *p, const char *path) {
+  SP_GC_SAVE();
+  SP_GC_ROOT_STR(path);
+  const size_t n = strlen(path);
+  const char *ext = n > 3 && !strcmp(path + n - 3, ".rb") ? "" : ".rb";
+  char *real = NULL;
+  if (fx_path_abs(path) || fx_path_explicit_rel(path)) real = fx_real_path(sp_sprintf("%s%s", path, ext));
+  else {
+    sp_StrArray *lp = fx_load_path_strings();
+    SP_GC_ROOT(lp);
+    for (sp_int i = 0; lp && i < lp->len && !real; i++) {
+      const char *rd = sp_StrArray_get(lp, i) ? fx_load_path_real(lp, i) : NULL;
+      if (rd) real = fx_real_path(sp_sprintf("%s/%s%s", rd, path, ext));
+    }
+  }
+  int same = real && p->real && !strcmp(real, p->real);
+  for (int i = 0; real && !p->real && !same && i < L.nsources; i++)
+    same = L.sources[i]->lock && L.sources[i]->fiber == p->fiber && !strcmp(L.sources[i]->real, real);
+  free(real);
+  return same;
+}
+
+/* Whether a require of the running fiber runs the file that the autoload of
+   path loads in another fiber: the file that the require there found, or
+   before that a file that path names under $LOAD_PATH */
+static int fx_autoload_running_here(const FxLoading *p, const char *path) {
+  if (!p->real) return fx_autoload_provided_in(path, 1, 1);
+  for (int i = 0; i < L.nsources; i++) {
+    const FxSource *s = L.sources[i];
+    if (s->lock && fx_load_mine(s->fiber) && !strcmp(s->real, p->real)) return 1;
+  }
+  return 0;
+}
 
 /* After the file of an autoload ran (fx_const_load). RbConfig of spinel's
    builtins describes a compiled program, which has no Ruby of its own: its

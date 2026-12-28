@@ -42987,9 +42987,13 @@ static VoAction enum_not_generator_node(VoWalk *w, int n, int depth, void *ud) {
     if (blk < 0 && r >= 0 && nt_ref(nt, n, "arguments") < 0 && sp_streq(nm, "cycle") && ty_is_array(infer_type(c, r)))
       return VO_STOP_0;
     if (!ew_no_gsub && enum_gsub_walk(c, n)) return VO_STOP_0;
-    if (blk < 0 && r >= 0 && (is_each_window(nm) || is_each_name(nm)) && infer_type(c, r) == TY_RANGE) {
+    if (blk < 0 && r >= 0 && (is_each_window(nm) || is_each_name(nm))) {
       int rg = nt_paren_single(nt, r);
-      if (nt_kind(nt, rg) == NK_RangeNode && nt_ref(nt, rg, "right") < 0) return VO_STOP_0;
+      TyKind rty = infer_type(c, r);
+      Scope *rsc = nt_kind(nt, rg) == NK_SelfNode ? comp_scope_of(c, rg) : NULL;
+      if ((rty == TY_RANGE && nt_kind(nt, rg) == NK_RangeNode && nt_ref(nt, rg, "right") < 0) ||
+          (rsc && (rty == TY_RANGE || (rty == TY_POLY && rsc->class_id == comp_core_class(c, CORE_RANGE)))))
+        return VO_STOP_0;
     }
     /* a method of the program's: what it answers (VO_FOLLOW_CALLS) */
     int tg[CPT_MAX];
@@ -43232,6 +43236,7 @@ int desugar_enum_walk_calls(Compiler *c) {
     nt_node_set_ref(nt, id, "arguments", nargs);
     nt_node_set_ref(nt, id, "receiver", -1);
     nt_node_set_str(nt, id, "name", hn);
+    nt_clear_builtin_call(nt, id);
     comp_grow_node_arrays(c);
     c->nscope[nargs] = c->nscope[id];
     changed = 1;

@@ -47224,14 +47224,17 @@ static void zsuper_refuse(Compiler *c, int id, Scope *s) {
    `{ |x| yield x }` for each, each_pair, each_key and each_value, which yield one value, and `{ |k, v| yield k, v }`
    for select, reject and their like. The yield gives its values to the caller's block beside the method's other
    yields, and is the method's block where it is written as a function. -1 for another method. */
-static int hash_walk_super_block(Compiler *c, int id, const Scope *s, const char *mname) {
+static int hash_walk_super_block(Compiler *c, int id, Scope *s, const char *mname) {
   static const char *const one[] = { "each", "each_pair", "each_key", "each_value", NULL };
   static const char *const two[] = { "select", "filter", "reject", "select!", "filter!", "reject!", "keep_if", "delete_if", NULL };
   NodeTable *nt = (NodeTable *)c->nt;
-  if (s->class_id < 0 || s->blk_param || comp_arysub_builtin(c, s->class_id) != CORE_HASH) return -1;
+  if (s->class_id < 0 || s->blk_param) return -1;
   int n = 0;
-  for (int i = 0; one[i]; i++) if (sp_streq(mname, one[i])) n = 1;
-  for (int i = 0; two[i]; i++) if (sp_streq(mname, two[i])) n = 2;
+  if (comp_arysub_builtin(c, s->class_id) == CORE_HASH && scope_has_yield_node(c, s)) {
+    for (int i = 0; one[i]; i++) if (sp_streq(mname, one[i])) n = 1;
+    for (int i = 0; two[i]; i++) if (sp_streq(mname, two[i])) n = 2;
+  }
+  else if (s->class_id == comp_core_class(c, CORE_RANGE) && sp_streq(mname, "sum")) n = 1;
   if (!n) return -1;
   int blk = arysub_node(c, "BlockNode", id), bp = arysub_node(c, "BlockParametersNode", id);
   int pn = arysub_node(c, "ParametersNode", id), args = arysub_node(c, "ArgumentsNode", id);
@@ -47370,14 +47373,14 @@ static void lower_super_call(Compiler *c, int id, Scope *s, const char *mname, i
      `block_given?`. A method that names no block takes a synthetic `&blk`
      to hold it, as a bare super into a parent's `&blk` does
      (an_phase_class_structure). */
-  if (!s->blk_param && !scope_has_yield_node(c, s)) {
+  int fwd = hash_walk_super_block(c, id, s, mname);
+  int own = fwd >= 0;
+  if (!own && !s->blk_param && !scope_has_yield_node(c, s)) {
     s->blk_param = sp_xstrdup("__sblk__");
     LocalVar *sblk = scope_local_intern(s, s->blk_param);
     if (sblk) { lv_set_type(sblk, TY_PROC); sblk->is_param = 1; }
   }
   NodeTable *wnt = (NodeTable *)nt;
-  int fwd = hash_walk_super_block(c, id, s, mname);
-  int own = fwd >= 0;
   if (!own) fwd = arysub_node(c, "BlockArgumentNode", id);
   if (fwd < 0) return;
   if (!own && s->blk_param && s->blk_param[0]) {
@@ -47762,7 +47765,9 @@ static void lower_builtin_supers(Compiler *c) {
     for (int n = id; elems && n < m0; n = n == id ? pre : n + 1) {
       if (nt_kind(nt, n) != NK_CallNode || !nt_str(nt, n, "name") || !sp_streq(nt_str(nt, n, "name"), mn)) continue;
       if (n != id && (!sp_streq(mn, "sum") || !cplan_builtin_call(c, n))) continue;
-      int toa = an_interpose_recv_call(c, n, "to_a", -1);
+      int nb = nt_ref(nt, n, "block");
+      int lazy_sum = sp_streq(mn, "sum") && nb >= 0 && nt_kind(nt, nb) == NK_BlockNode && !nt_str(nt, nb, "sym_proc");
+      int toa = an_interpose_recv_call(c, n, lazy_sum ? "each" : "to_a", -1);
       if (toa >= 0) nt_mark_builtin_call(nt, toa);
       if (!sp_streq(mn, "sum")) nt_node_set_str(nt, n, "name", "include?");
     }

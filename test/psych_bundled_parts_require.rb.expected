@@ -1,0 +1,15 @@
+["constant", "constant", true]
+["constant", "constant", "constant"]
+["method", "method"]
+Psych::Nodes::Document
+[Psych::Nodes::Mapping, [Psych::Nodes::Scalar, Psych::Nodes::Scalar, Psych::Nodes::Scalar, Psych::Nodes::Sequence]]
+["name", "skill", "tags"]
+["one", "two"]
+["k", "v"]
+[true, 42, 1.5, "text"]
+{"nested" => {"list" => [1, "two"]}}
+---
+a:
+- 1
+- 2
+[false, false, false, false]

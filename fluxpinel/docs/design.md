@@ -552,7 +552,9 @@ The walker evaluates the prism AST directly (`src/walk.c`).
     segment of the name selects the package. The file runs once, and its
     `<name>.share.rb` follows it when that file exists.
     After loading the Psych package, Fluxpinel loads
-    `lib/fluxpinel/psych.rb` to read and write Ruby objects as YAML.
+    `lib/fluxpinel/psych.rb` to read and write Ruby objects as YAML, and the
+    package's `psych_nodes.rb` and `psych_scalar_scanner.rb` (the node/event
+    API and scalar scanner, which ride `require "psych"` as CRuby's do).
   - A feature of the runtime (`socket`, `ostruct`, `monitor`, `time`,
     `io/console`) and a core capability (`thread`, `fiber`, `rbconfig`,
     ...) load nothing. The require answers false. `io/console` turns on

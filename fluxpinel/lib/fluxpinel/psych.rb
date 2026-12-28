@@ -4,8 +4,8 @@
 # A compiled program cannot make an object of a class it reads as text, so
 # spinel's psych package raises for a tag that builds one and for a value
 # that is dumped under a tag. Fluxpinel loads this file after the package
-# (src/load.c). The parser and the emitter are the package's, over nodes
-# here (Psych::Nodes), with the anchor, the tag and the style of each. The
+# (src/load.c). The parser and the emitter are the package's, over its
+# nodes (Psych::Nodes), with the anchor, the tag and the style of each. The
 # visitors follow Psych::Visitors::ToRuby and YAMLTree of CRuby's psych
 # 5.3.1. A source with no tag, anchor or alias keeps to the package's
 # parser, which builds the values as it reads.
@@ -19,84 +19,6 @@ module Psych
   end
 
   SET_INITIALIZE = ::Set.instance_method(:initialize)
-
-  module Nodes
-    class Node
-      attr_accessor :anchor, :tag
-      attr_reader :children
-
-      def scalar? = false
-      def sequence? = false
-      def mapping? = false
-      def alias? = false
-    end
-
-    class Scalar < Node
-      ANY = 0
-      PLAIN = 1
-      SINGLE_QUOTED = 2
-      DOUBLE_QUOTED = 3
-      LITERAL = 4
-      FOLDED = 5
-
-      attr_accessor :value, :plain, :quoted, :style
-
-      def initialize(value, anchor = nil, tag = nil, plain = true, quoted = false, style = ANY)
-        @value = value
-        @anchor = anchor
-        @tag = tag
-        @plain = plain
-        @quoted = quoted
-        @style = style
-      end
-
-      def scalar? = true
-    end
-
-    class Sequence < Node
-      ANY = 0
-      BLOCK = 1
-      FLOW = 2
-
-      attr_accessor :implicit, :style
-
-      def initialize(anchor = nil, tag = nil, implicit = true, style = BLOCK)
-        @children = []
-        @anchor = anchor
-        @tag = tag
-        @implicit = implicit
-        @style = style
-      end
-
-      def sequence? = true
-    end
-
-    class Mapping < Node
-      ANY = 0
-      BLOCK = 1
-      FLOW = 2
-
-      attr_accessor :implicit, :style
-
-      def initialize(anchor = nil, tag = nil, implicit = true, style = BLOCK)
-        @children = []
-        @anchor = anchor
-        @tag = tag
-        @implicit = implicit
-        @style = style
-      end
-
-      def mapping? = true
-    end
-
-    class Alias < Node
-      def initialize(anchor)
-        @anchor = anchor
-      end
-
-      def alias? = true
-    end
-  end
 
   # What an object's encode_with fills in and its init_with reads.
   class Coder

@@ -11481,6 +11481,11 @@ static void presence_asks(Compiler *c, int id, CtClassFn fn, void *arg) {
   if (rn && (nt_int(nt, id, "public_capture", 0) || is_public_method_lookup(rn)) &&
       !sp_streq(rn, "public_instance_method")) {
     const char *qm = method_sym_arg(c, id);
+    /* (a boxed receiver's capture is a wrapper by the time its cells are kept, ver_cells_settle: the cells are of
+       the name the wrapper captures) */
+    int mi = qm ? cplan_method_call(c, id).mi : -1;
+    int wd = mi >= 0 ? c->scopes[mi].def_node : -1;
+    if (wd >= 0 && nt_str(nt, wd, "bam_sym")) qm = nt_str(nt, wd, "bam_sym");
     if (!qm || !(elab_method_body_word(c, qm, 0) || elab_method_vis_gated(c, qm))) return;
     int ci = capture_inst_recv_class(c, id, NULL);
     if (ci >= 0) fn(c, id, qm, ci, 0, arg);
@@ -19054,6 +19059,15 @@ static int capture_cells_tell(Compiler *c, int id, int ci, const char *sym) {
   for (int k = 0; k < 3; k++)
     if (!cplan_capture_presence(c, id, ci, 0, sym, masks[k], &cs) || !cplan_cells_testable(c, &cs)) return 0;
   return 1;
+}
+/* See call_plan.h. */
+int cplan_capture_arm_closed(Compiler *c, int id, int cls, int mi, const char *sym) {
+  int run = c->scopes[mi].entry || elab_method_vis_gated(c, sym) || elab_method_body_word(c, sym, 0);
+  if (run && !cplan_rt_family(c, cls) && !capture_absent_hooked(c, cls, 0) && !comp_class_is_module(c, &c->classes[cls]) &&
+      capture_cells_tell(c, id, cls, sym))
+    return CP_CLOSED_RUN;
+  int v = cplan_method_vis(c, id, cls, sym, 0, NULL);
+  return v == SP_VIS_PRIVATE || v == SP_VIS_PROTECTED ? v : 0;
 }
 static int cplan_capture_closed(Compiler *c, int id, int mi, int sg, short *cls) {
   const char *sym = nt_int(c->nt, id, "public_capture", 0) ? method_sym_arg(c, id) : NULL;

@@ -67872,10 +67872,36 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
   return 1;
 }
 
+/* The classes a class-side method_missing may answer for, ascending, *n of them (the caller's to free): those whose
+   class chain has one, or holds a version of one. Every class where a class object's own chain, Class's, Module's,
+   Object's or Kernel's, has a hook, which answers for each. A survey of every class, with no call behind it: its reads
+   stand in a bracket */
+static int *mm_class_hook_classes(Compiler *c, int *n) {
+  static const int roots[] = { CORE_CLASS, CORE_CLASS_REOPEN, CORE_MODULE, CORE_OBJECT, CORE_KERNEL };
+  int *out = sp_xmalloc(sizeof *out * (size_t)(c->nclasses + 1)), nr = -1, all = 0;
+  mtab_enter(c);
+  const int *resp = comp_name_responders_nodep(c, METHOD_MISSING_NAME, 1, &nr);
+  int ver = ct_version_named(c, METHOD_MISSING_NAME);
+  ElabVersion vs[VER_MAX_ARMS];
+  for (size_t i = 0; i < sizeof roots / sizeof *roots && !all; i++) {
+    int k = comp_core_class(c, roots[i]);
+    all = k >= 0 && k < c->nclasses &&
+          (comp_method_in_chain(c, k, METHOD_MISSING_NAME, NULL) >= 0 || elab_chain_versions(c, k, 0, METHOD_MISSING_NAME, vs, VER_MAX_ARMS) != 0);
+  }
+  all |= nr < 0 || comp_method_index(c, METHOD_MISSING_NAME) >= 0;
+  *n = 0;
+  for (int k = 0, i = 0; k < c->nclasses; k++) {
+    while (i < nr && resp[2 * i] < k) i++;
+    if (all || (i < nr && resp[2 * i] == k) || (ver && elab_chain_versions(c, k, 1, METHOD_MISSING_NAME, vs, VER_MAX_ARMS) != 0))
+      out[(*n)++] = k;
+  }
+  mtab_leave(c);
+  return out;
+}
 /* A call on a local holding class values (`def call(k) = k.saved(3)`, k A or Other), of a name some of those
    classes lack but answer by a class-side method_missing of their own: the classes that miss into miss[], their
    number (up to cap). The call's other classes keep the call as it is. */
-static int mm_class_value_misses(Compiler *c, int id, int r, const char *nm, int *miss, int cap, const int **parentp) {
+static int mm_class_value_misses(Compiler *c, int id, int r, const char *nm, const int *hooks, int nhooks, int *miss, int cap, const int **parentp) {
   /* (a local typed as no class value, the Proc of a `&func`, holds none whatever its facts allow: its arm would
      call method_missing on the Proc, which the emitter refuses) */
   TyKind rt = infer_type(c, r);
@@ -67889,7 +67915,8 @@ static int mm_class_value_misses(Compiler *c, int id, int r, const char *nm, int
   comp_name_responders_nodep(c, nm, 1, &nown);
   if (nown == 0 && !ct_version_named(c, nm) && !an_user_defines_method(c, nm)) return 0;
   int n = 0, ncls = c->cls_fact_ncls;
-  for (int k = 0; k < ncls && k < c->nclasses; k++) {
+  for (int h = 0; h < nhooks && hooks[h] < ncls; h++) {
+    int k = hooks[h];
     if (!cls_set_has(rs, k + ncls)) continue;
     const ClassInfo *ki = &c->classes[k];
     if (!ki->name || ki->is_singleton_of || ki->is_native_class || ki->core_slot >= 0 || ki->is_builtin_const) continue;
@@ -67970,7 +67997,7 @@ int desugar_missing_cmethod_calls(Compiler *c) {
   if (n_cm_mm == 0 && !ct_version_named(c, "method_missing")) return 0;
   int n = 0, changed = 0, nhit = 0, *hit = NULL, n0 = nt->count;
   const int *parent = NULL;
-  int vhit[64], vmiss[64][8], vnmiss[64], nvhit = 0;
+  int vhit[64], vmiss[64][8], vnmiss[64], nvhit = 0, *hooks = NULL, nhooks = 0;
   const int *ids = nt_nodes_of_kind(nt, NK_CallNode, &n);
   for (int i = 0; i < n; i++) {
     int id = ids[i], r = nt_ref(nt, id, "receiver");
@@ -67979,7 +68006,8 @@ int desugar_missing_cmethod_calls(Compiler *c) {
     if (nm && r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode && !is_method_missing_method(nm) &&
         !nt_int(nt, id, "mm_split", 0) && !nt_int(nt, id, "defined_ask", 0) && !nt_int(nt, id, "dyn_arm", 0) &&
         !nt_safe_nav(nt, id) && !nt_int(nt, id, "attr_write", 0) && !nt_send_blind(nt, id) && nvhit < 64) {
-      int nmiss = mm_class_value_misses(c, id, r, nm, vmiss[nvhit], 8, &parent);
+      if (!hooks) hooks = mm_class_hook_classes(c, &nhooks);
+      int nmiss = mm_class_value_misses(c, id, r, nm, hooks, nhooks, vmiss[nvhit], 8, &parent);
       if (nmiss > 0) { vnmiss[nvhit] = nmiss; vhit[nvhit++] = id; }
       continue;
     }
@@ -68050,6 +68078,7 @@ int desugar_missing_cmethod_calls(Compiler *c) {
     hit[nhit++] = id;
   }
   if (parent) nt_parents_unpin(nt);
+  free(hooks);
   /* (the rewrites once the walk is done: they add nodes) */
   int *wparent = NULL;
   for (int i = 0; i < nhit; i++) {

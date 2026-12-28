@@ -1789,8 +1789,11 @@ static const char *scope_reader_ivar(const Compiler *c, const Scope *s) {
   return ivn && ivn[0] == '@' ? ivn : NULL;
 }
 
-static const char *mixin_sig_ret(Compiler *c, int def_node);
+static const char *mixin_sig_ret(Compiler *c, const Scope *o);
 static int inline_tok_same(const char *a, const char *b);
+static int scope_is_mixin_copy(const Scope *s) {
+  return s && (s->is_include_copy || s->is_extend_copy || s->is_prepend_copy || s->origin_module_ci);
+}
 /* Does the copy s of a module's reader, with return `ret`, stand beside a
    copy of another module's reader of the same variable name on the class's
    other side (one from `extend`, one from `include`) whose signature has
@@ -1806,10 +1809,10 @@ static int mixin_reader_sides_clash(Compiler *c, const Scope *s, const char *ret
   for (int si = 1; si < c->nscopes; si++) {
     const Scope *o = &c->scopes[si];
     if (o == s || o->class_id != s->class_id || !o->is_cmethod == !s->is_cmethod || o->def_node == s->def_node) continue;
-    if (!o->is_include_copy && !o->is_extend_copy && !o->is_prepend_copy && !o->origin_module_ci) continue;
+    if (!scope_is_mixin_copy(o)) continue;
     const char *oiv = scope_reader_ivar(c, o);
     if (!oiv || !sp_streq(oiv, iv)) continue;
-    const char *oret = mixin_sig_ret(c, o->def_node);
+    const char *oret = mixin_sig_ret(c, o);
     int on = 0;
     TyKind ot = oret ? parse_seed_type(c, oret, &on, NULL) : TY_UNKNOWN;
     if ((ty_is_hash(ot) || ty_is_array(ot)) && !on && !inline_tok_same(ret, oret)) return 1;
@@ -2325,7 +2328,7 @@ static int g_nmixd = 0;
    node, read ahead of the inline pass (seed_file_rets): an inline signature
    is applied before the file is, and a module reader's inline return is
    held against a --rbs return on the class's other side all the same. */
-typedef struct { int def_node; char *ret; } SeedFileRet;
+typedef struct { int si; int def_node; char *ret; } SeedFileRet;
 static SeedFileRet *g_seed_rets = NULL;
 static int g_n_seed_rets = 0, g_seed_rets_read = 0;
 static void seed_file_rets(Compiler *c) {
@@ -2351,6 +2354,7 @@ static void seed_file_rets(Compiler *c) {
     Scope *ms = find_method_scope(c, cur_ci, a1, cm);
     if (!ms || ms->def_node < 0) continue;
     SP_VEC_ENSURE(g_seed_rets, cap, g_n_seed_rets + 1, 8);
+    g_seed_rets[g_n_seed_rets].si = (int)(ms - c->scopes);
     g_seed_rets[g_n_seed_rets].def_node = ms->def_node;
     g_seed_rets[g_n_seed_rets++].ret = sp_xstrdup(a2);
   }
@@ -2362,20 +2366,30 @@ static void seed_file_rets_free(void) {
   free(g_seed_rets);
   g_seed_rets = NULL; g_n_seed_rets = 0; g_seed_rets_read = 0;
 }
-static const char *mixin_sig_ret(Compiler *c, int def_node) {
-  if (def_node < 0) return NULL;
-  /* (an inline signature that is not applied, one with a type no class of
-     the program has, is no signature of the method) */
-  const char *r = nt_str(c->nt, def_node, "rbs_ret");
-  if (r) {
-    Scope *ms = NULL; char bad[128];
-    if (inline_def_applicable(c, c->nt, def_node, &ms, bad, sizeof bad) == INLINE_DEF_APPLIES) return r;
-  }
-  for (int i = 0; i < g_nmixd; i++)
-    if (c->scopes[g_mixd[i].si].def_node == def_node && g_mixd[i].ret) return g_mixd[i].ret;
+/* Return type declared for mixin copy o: a copy-specific signature on o
+   wins over the originating module method's inline or --rbs signature;
+   copy-specific signatures on sibling classes are ignored. */
+static const char *mixin_sig_ret(Compiler *c, const Scope *o) {
+  if (!o || o->def_node < 0) return NULL;
+  int osi = (int)(o - c->scopes);
   seed_file_rets(c);
   for (int i = 0; i < g_n_seed_rets; i++)
-    if (g_seed_rets[i].def_node == def_node) return g_seed_rets[i].ret;
+    if (g_seed_rets[i].si == osi) return g_seed_rets[i].ret;
+  /* (an inline signature that is not applied, one with a type no class of
+     the program has, is no signature of the method) */
+  const char *r = nt_str(c->nt, o->def_node, "rbs_ret");
+  if (r) {
+    Scope *ms = NULL; char bad[128];
+    if (inline_def_applicable(c, c->nt, o->def_node, &ms, bad, sizeof bad) == INLINE_DEF_APPLIES) return r;
+  }
+  for (int i = 0; i < g_nmixd; i++) {
+    const Scope *ms = &c->scopes[g_mixd[i].si];
+    if (!scope_is_mixin_copy(ms) && ms->def_node == o->def_node && g_mixd[i].ret) return g_mixd[i].ret;
+  }
+  for (int i = 0; i < g_n_seed_rets; i++) {
+    const Scope *ms = &c->scopes[g_seed_rets[i].si];
+    if (!scope_is_mixin_copy(ms) && g_seed_rets[i].def_node == o->def_node) return g_seed_rets[i].ret;
+  }
   return NULL;
 }
 

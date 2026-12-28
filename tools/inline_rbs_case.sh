@@ -335,6 +335,17 @@ if $CC -O0 -Ilib $RBS_SEED_STRICT "$tmp/w.c" "$SP_RT_LIB" $LDFLAGS $PLATFORM_LIB
   "$tmp/wu" > "$tmp/wu.out" 2>"$tmp/wu.err"; rc=$?; [ $rc -eq 0 ] || { echo "inline-rbs-test: FAIL (mixin_reader_sides_unapplied exited $rc; CRuby exits 0)"; ok=0; };
   cmp -s "$tmp/wu.out" $IRB/mixin_reader_sides_unapplied.expected || { echo "inline-rbs-test: FAIL (mixin_reader_sides_unapplied output differs from CRuby)"; ok=0; };
 else echo "inline-rbs-test: FAIL (mixin_reader_sides_unapplied: C did not compile)"; ok=0; fi;
+"$SPINEL" $IRB/mixin_reader_copy_specific.rb --rbs $IRB/sig/mixin_reader_copy_specific -c --no-line-map -o "$tmp/w.c" >"$tmp/w.err" 2>&1 || { echo "inline-rbs-test: FAIL (mixin_reader_copy_specific did not compile)"; sed -n 1,5p "$tmp/w.err"; ok=0; };
+if grep -q "is not applied to its copy in C" "$tmp/w.err"; then echo "inline-rbs-test: FAIL (mixin_reader_copy_specific: copy-specific signature on D caused clash warning on C)"; sed -n 1,5p "$tmp/w.err"; ok=0; fi;
+if $CC -O0 -Ilib $RBS_SEED_STRICT "$tmp/w.c" "$SP_RT_LIB" $LDFLAGS $PLATFORM_LIBS -lm -o "$tmp/wc" 2>/dev/null; then
+  "$tmp/wc" > "$tmp/wc.out" 2>"$tmp/wc.err"; rc=$?; [ $rc -eq 0 ] || { echo "inline-rbs-test: FAIL (mixin_reader_copy_specific exited $rc; CRuby exits 0)"; ok=0; };
+  cmp -s "$tmp/wc.out" $IRB/mixin_reader_copy_specific.expected || { echo "inline-rbs-test: FAIL (mixin_reader_copy_specific output differs from CRuby)"; ok=0; };
+else echo "inline-rbs-test: FAIL (mixin_reader_copy_specific: C did not compile)"; ok=0; fi;
+if "$SPINEL" --strict-rbs $IRB/mixin_reader_copy_specific_bad.rb --rbs $IRB/sig/mixin_reader_copy_specific -c --no-line-map -o "$tmp/wb.c" >"$tmp/wb.err" 2>&1; then
+  echo "inline-rbs-test: FAIL (mixin_reader_copy_specific_bad: IntShelf pin was dropped for C#items)"; ok=0;
+elif ! grep -q "parameter n of items is declared Integer" "$tmp/wb.err"; then
+  echo "inline-rbs-test: FAIL (mixin_reader_copy_specific_bad: unexpected strict-rbs error)"; sed -n 1,5p "$tmp/wb.err"; ok=0;
+fi;
 "$SPINEL" $IRB/reader_sides_agree.rb --strict-rbs -c --no-line-map -o "$tmp/w.c" >"$tmp/w.err" 2>&1 || { echo "inline-rbs-test: FAIL (reader_sides_agree: a class-method reader and an instance reader of one type were refused)"; sed -n 1,5p "$tmp/w.err"; ok=0; };
 if $CC -O0 -Ilib $RBS_SEED_STRICT "$tmp/w.c" "$SP_RT_LIB" $LDFLAGS $PLATFORM_LIBS -lm -o "$tmp/wx" 2>/dev/null; then
   "$tmp/wx" > "$tmp/wx.out" 2>"$tmp/wx.err"; rc=$?; [ $rc -eq 0 ] || { echo "inline-rbs-test: FAIL (reader_sides_agree exited $rc; CRuby exits 0)"; ok=0; };

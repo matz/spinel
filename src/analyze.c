@@ -30815,13 +30815,6 @@ static int pf_cmethod_super_wanted(Compiler *c, int t) {
   return 0;
 }
 
-/* Does a method of m's name call super? Its proc form's may run m. */
-static int pf_super_named(Compiler *c, const Scope *m) {
-  for (int k = an_scopes_named_first(c, m->name); k >= 0; k = an_scopes_named_next(c, m->name, k))
-    if (cr_scope_has_super(c, k)) return 1;
-  return 0;
-}
-
 int make_yield_proc_forms(Compiler *c) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
   NodeTable *nt = (NodeTable *)c->nt;
@@ -30945,12 +30938,13 @@ int make_yield_proc_forms(Compiler *c) {
     /* (a top-level version a Method object may take while it is the live
        one, before a later def replaces it: the object calls its clone) */
     int obj_version = src->class_id < 0 && src->replaced && pf_method_obj(c, src->name);
-    /* A version entry that yields where a super may run it, or whose
-       parameters are the versions' own (no `*r, **k` of ver_call_arity),
-       has a clone of its own: a call reaching it unspliced (a proc form's
-       super, a boxed receiver's dispatch arm) passes its block on to the
-       version current at the call, as the spliced entry does */
-    int own_entry = src->entry == ENTRY_DISPATCH && ((src->yields && pf_super_named(c, src)) || pf_entry_plain_params(nt, src->def_node));
+    /* A version entry that yields, or whose parameters are the versions'
+       own (no `*r, **k` of ver_call_arity), has a clone of its own: a call
+       reaching it unspliced (a proc form's super, a boxed receiver's
+       dispatch arm, a self whose subclasses run another method) passes its
+       block on to the version current at the call, as the spliced entry
+       does. The clone of the name is the last version's */
+    int own_entry = src->entry == ENTRY_DISPATCH && (src->yields || pf_entry_plain_params(nt, src->def_node));
     /* (and a version a later def replaces, which a call bound by its version runs: a boxed receiver's arm passes it the
        block as a proc, and the clone of the name is another version's; an initialize's are init_version's) */
     int bound_version = src->replaced && other_caller && src->class_id >= 0 && !is_initialize_name(src->name);

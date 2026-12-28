@@ -76,3 +76,61 @@ module Pe
 end
 K = Class.new { include Pa; include Pb; include Pc; include Pd; include Pe }
 p [K.new.a, K.new.b, K.new.c, K.new.d, K.new.e]
+
+# a super into an extended module's own hook that only passes it on (Matz), a proc default passed as the block
+# (Matz), the optional parameter that takes the class, a Rational or Complex default, `return super rescue nil`,
+# and a return after the super in a begin or parentheses: the mixin goes on
+module Fwd
+  def append_features(base) = super
+end
+module Qa
+  extend Fwd
+  def self.append_features(base) = super
+  def qa = :qa
+end
+module Qb
+  def self.append_features(base, b = proc { 1 }) = super(base, &b)
+  def qb = :qb
+end
+module Qc
+  def self.append_features(base = ($log << :never)); super(base); end
+  def qc = :qc
+end
+module Qd
+  def self.append_features(base, x = 1r, y: 2i); super(base); end
+  def qd = :qd
+end
+module Qe
+  def self.append_features(base); return super rescue nil; end
+  def qe = :qe
+end
+module Qf
+  def self.append_features(base); begin; super(base); return; end; end
+  def qf = :qf
+end
+module Qg
+  def self.append_features(base); (super(base); return); end
+  def qg = :qg
+end
+L = Class.new { include Qa; include Qb; include Qc; include Qd; include Qe; include Qf; include Qg }
+p [L.new.qa, L.new.qb, L.new.qc, L.new.qd, L.new.qe, L.new.qf, L.new.qg], $log
+
+# a bare super with an optional or keyword parameter: CRuby raises ArgumentError at the include
+module Bo
+  def self.append_features(base, x = nil) = super
+  def f = :f
+end
+begin
+  C4 = Class.new { include Bo }
+rescue NotImplementedError => e
+  puts e.message
+end
+module Bk
+  def self.append_features(base, strict: false) = super
+  def f = :f
+end
+begin
+  C5 = Class.new { include Bk }
+rescue NotImplementedError => e
+  puts e.message
+end

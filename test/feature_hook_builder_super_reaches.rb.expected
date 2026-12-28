@@ -4,3 +4,7 @@ Ext.append_features is not run for a mixin in a block of Class.new or Struct.new
 Dflt.append_features is not run for a mixin in a block of Class.new or Struct.new; mix Dflt in a class body
 []
 [:a, :b, :c, :d, :e]
+[:qa, :qb, :qc, :qd, :qe, :qf, :qg]
+[]
+Bo.append_features is not run for a mixin in a block of Class.new or Struct.new; mix Bo in a class body
+Bk.append_features is not run for a mixin in a block of Class.new or Struct.new; mix Bk in a class body

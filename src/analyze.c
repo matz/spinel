@@ -10338,6 +10338,8 @@ static int with_object_index_at(Compiler *c, int id) {
     pre[npre] = ast_lvar_write(nt, in, sum);
     nt_decl_in(nt, pre[npre++], blk);
   }
+  /* (`redo` runs the body again, not these) */
+  for (int i = 0; i < npre; i++) nt_node_set_int(nt, pre[i], "bs_prologue", 1);
   if (npre) {
     int body = nt_ref(nt, blk, "body"), bn = 0;
     int list = nt_kind(nt, body) == NK_StatementsNode;   /* (else none, or a `do ... rescue ... end`'s begin) */

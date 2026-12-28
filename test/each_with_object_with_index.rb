@@ -54,3 +54,16 @@ p Pairs.new.each_with_object([]).with_index(1) { |((a, b), m), i| m << [a, b, i]
 
 # a memo of nothing yet: other kinds of value
 p [1, "b", nil].each_with_object({}).with_index { |(e, h), n| (h[e.class] ||= []) << [e, n] }
+
+# an empty block answers nil to the each that yields
+class Walk
+  include Enumerable
+  attr_reader :got
+  def each
+    @got = [(yield 1), (yield 2)]
+    self
+  end
+end
+w = Walk.new
+p w.each_with_object([]).with_index(4) { |(x, m), i| }, w.got
+p w.each_with_object([]).with_index { |pair, i| }, w.got

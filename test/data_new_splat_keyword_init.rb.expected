@@ -34,3 +34,7 @@ private method 'new' called for class Hidden
 private method 'new' called for class Hidden
 #<data Hidden x=5, y=1>
 #<data Hidden x=5, y=6>
+#<data Hidden x=1, y=1>
+#<data Hidden x=1, y=2>
+#<data Hidden x=7, y=1>
+wrong number of arguments (given 3, expected 0..2)

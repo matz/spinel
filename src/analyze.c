@@ -6699,8 +6699,8 @@ void desugar_data_positional_new_at(Compiler *c, const int *ids, int n, int sent
     /* Only the builtin Data constructor converts positional arguments to
        member keywords. A program's new or [] receives the original call. */
     if (cplan_user_new(c, id, ci) >= 0 || cplan_hook_target(c, id, ci, "initialize", NULL) < 0) continue;
-    /* (a private `new` raises NoMethodError whatever the count) */
-    if (splat && !cplan_cmethod_visible(c, id, ci, "new")) continue;
+    /* (a private `new` raises NoMethodError whatever the count; `D[*a]` asks for `[]`) */
+    if (splat && !cplan_cmethod_visible(c, id, ci, nt_int(nt, id, "index_ctor", 0) ? "[]" : "new")) continue;
     take[ntake].id = id;
     take[ntake].splat = splat;
     take[ntake++].dc = dc;

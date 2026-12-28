@@ -76,3 +76,10 @@ rescue NoMethodError => e
   puts e.message
 end
 p Hidden.make(5), Hidden.make(5, 6)
+# (`[]` is public still)
+p Hidden[*[1]], Hidden[*[1, 2]], Hidden[7]
+begin
+  Hidden[*[1, 2, 3]]
+rescue ArgumentError => e
+  puts e.message
+end

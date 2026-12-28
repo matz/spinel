@@ -16069,6 +16069,14 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
      row's name arrives, so the buffer cannot truncate. */
   char name[128];
   snprintf(name, sizeof name, "%s", nt_str(nt, id, "name"));
+  /* The program's own String method of the name (`class String; def concat`) answers what it answers and changes the
+     String itself: nothing is written back, and its value is not the receiver's. */
+  if (kind == PF_STRING && (flags & PF_MUT)) {
+    MethodLookup ml = { .def_class = -1 };
+    int sci = comp_core_class(c, CORE_STRING);
+    if (sci >= 0 && cplan_method_target(c, id, sci, name, 0, &ml) >= 0 && ml.def_class == sci)
+      flags &= ~(unsigned)(PF_MUT | PF_VAL_SELF);
+  }
   int recv = nt_ref(nt, id, "receiver");
   int has_blk = nt_ref(nt, id, "block") >= 0;
   int live_read = kind == PF_ARRAY && (flags & PF_ARRAY_LIVE) && box;

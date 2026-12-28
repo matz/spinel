@@ -3594,9 +3594,13 @@ void emit_poly_prearms_n(Compiler *c, int id, const char *name, const PolySpecia
      its argument must be a String: another class is CRuby's TypeError,
      and a boxed one is checked at run time. */
   if (is_include) if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_INCLUDE, -1, TY_UNKNOWN, PC_SAME);
+  /* (a reopened String's own is a class arm of the switch) */
+  int inc_str_own = is_include && core_reopen_answers(c, id, CORE_STRING, name);
   if (is_include && pop != PRN_INCLUDE_P) {
-    buf_puts(b, "if ("); emit_str_kind_test(c, name, str_own_vis(c, id), b, "_t%d", tv);
-    buf_printf(b, ") sp_raise_poly_nomethod(\"%s\", _t%d);\nelse ", name, tv);
+    if (!inc_str_own) {
+      buf_puts(b, "if ("); emit_str_kind_test(c, name, str_own_vis(c, id), b, "_t%d", tv);
+      buf_printf(b, ") sp_raise_poly_nomethod(\"%s\", _t%d);\nelse ", name, tv);
+    }
     /* key? and has_key? are Hash methods: an Array or a Range raises
        NoMethodError, where the include? arms below returned its membership */
     /* (each family's guard stands apart: a reopened Array's key? leaves a
@@ -3621,6 +3625,7 @@ void emit_poly_prearms_n(Compiler *c, int id, const char *name, const PolySpecia
   }
   /* (a String narrowed out of a boxed slot is held as that box: the boxed
      arm below reads it) */
+  else if (inc_str_own) { }
   else if (is_include && repr_as_ty(c, argv[0]) == TY_STRING && atmp_ty[0] != TY_POLY)
     { buf_puts(b, "if ("); emit_str_kind_test(c, name, str_own_vis(c, id), b, "_t%d", tv);
       buf_printf(b, ") { _t%d = %ssp_str_include(sp_poly_recv_s(_t%d, \"include?\"), %s)%s; }\nelse ",

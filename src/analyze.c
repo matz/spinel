@@ -57624,6 +57624,34 @@ static int masgn_sub_aset_may_reach(Compiler *c, int t, int ev) {
    which dropped a member's store through a box, and refused one on a
    receiver typed as the Struct. So does one a class over a builtin may
    answer with its own (masgn_sub_aset_may_reach). */
+/* May the program bind `[]=` again after its def: an alias to it, or an alias_method or define_method of it or
+   of a name not written out (the multiple assignment's target then cannot tell which `[]=` runs) */
+static int aset_may_rebind(const NodeTable *nt) {
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a)
+    if (lit_name_is(nt, nt_ref(nt, a, "new_name"), "[]=")) return 1;
+  for (int call = 0; call < nt->count; call++)
+    if (nt_kind(nt, call) == NK_CallNode && dyn_def_binds_name(nt, call, "[]=")) return 1;
+  return 0;
+}
+/* Does each reopened Array's and Hash's `[]=` take just its key and its value: two required parameters, and no
+   optional, rest, post or keyword one (a block parameter is fine) */
+static int reopened_asets_plain(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  for (int m = 0; m < c->nscopes; m++) {
+    int k = c->scopes[m].class_id, d = c->scopes[m].def_node;
+    if (k < 0 || d < 0 || !c->scopes[m].name || !sp_streq(c->scopes[m].name, "[]=")) continue;
+    const char *kn = c->classes[k].name;
+    if (!kn || !is_builtin_reopen(kn) || !(sp_streq(kn, "Array") || sp_streq(kn, "Hash"))) continue;
+    int pn = nt_ref(nt, d, "parameters"), rn = 0, on = 0, qn = 0, kw = 0;
+    if (pn < 0) return 0;
+    nt_arr(nt, pn, "requireds", &rn); nt_arr(nt, pn, "optionals", &on); nt_arr(nt, pn, "posts", &qn);
+    nt_arr(nt, pn, "keywords", &kw);
+    if (rn != 2 || on || qn || kw || nt_ref(nt, pn, "rest") >= 0 || nt_ref(nt, pn, "keyword_rest") >= 0) return 0;
+    int rq = 0; const int *rv = nt_arr(nt, pn, "requireds", &rq);
+    for (int i = 0; i < rq; i++) if (nt_kind(nt, rv[i]) != NK_RequiredParameterNode) return 0;
+  }
+  return 1;
+}
 static void mark_struct_aset_targets(Compiler *c) {
   const NodeTable *nt = c->nt;
   NT_FOREACH_KIND(nt, NK_IndexTargetNode, t) {
@@ -57647,8 +57675,9 @@ static void mark_struct_aset_targets(Compiler *c) {
       if (c->scopes[m].def_node < 0 || !elab_def_before_call(c, t, c->scopes[m].def_node)) { own = 0; break; }
       if (!own) { omi = m; own = 1; }
     }
-    /* (a program that may take a `[]=` away keeps the builtin store, as before) */
-    if (own && oa_name_may_be_removed(c, "[]=")) own = 0;
+    /* (a program that may take a `[]=` away keeps the builtin store, as before, and so does one that may bind
+       `[]=` again, or a reopened `[]=` that takes other than its two plain parameters) */
+    if (own && (oa_name_may_be_removed(c, "[]=") || aset_may_rebind(nt) || !reopened_asets_plain(c))) own = 0;
     if (own) {
       nt_node_set_int((NodeTable *)nt, t, "struct_aset", 1);
       nt_node_set_int((NodeTable *)nt, t, "reopen_aset", omi + 1);   /* (1 + the method's scope) */

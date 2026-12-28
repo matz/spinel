@@ -21,3 +21,13 @@ class CMade
 end
 p CextAsk.ask(Box.new)
 CMade.new
+# (a subclass runs the allocator it inherits, and so does allocate: each made
+# here is reached by that one way alone)
+class CSub < CMade
+  def self.made = puts(Mv.v)
+end
+class CAlloc < CMade
+  def self.made = puts(Mv.v)
+end
+CSub.new
+CAlloc.allocate

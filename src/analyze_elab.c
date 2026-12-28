@@ -21065,8 +21065,22 @@ static int lr_rta_non_obj_core_sub(LrRta *t, int k) {
   }
   return 0;
 }
+/* Does making an instance of class k run a C extension's allocator, its own or
+   one it inherits? The allocator is handed the class and may call back on it,
+   so there the class is a value, though no Ruby of the program passes it on.
+   Asked of the manifest's classes by name: their layout marks are not set yet. */
+static int lr_rta_cext_allocates(Compiler *c, int k) {
+  for (int d = 0; k >= 0 && d <= c->nclasses && c->n_cext_classes; d++, k = c->classes[k].parent) {
+    const char *n = class_ruby_name(c, k);
+    for (int q = 0; n && q < c->n_cext_classes; q++)
+      if (c->cext_classes[q].allocator >= 0 && sp_streq(c->cext_classes[q].path, n)) return 1;
+  }
+  return 0;
+}
 static void lr_rta_bop_cb(LrRta *t, int id, const char *name, int rc) {
   if (!name) return;
+  if (rc >= LR_MAIN && (is_new_name(name) || sp_streq(name, "allocate")) && lr_rta_cext_allocates(t->c, rc))
+    lr_rta_cval(t, rc);
   int x = lr_name_ix(t->r, name);
   if (x >= 0 && (t->nflags[x] & LR_NF_CEXT)) {
     lr_rta_all(t, 1);

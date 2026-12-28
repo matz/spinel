@@ -18822,6 +18822,8 @@ static int demr_rewrite_to_set(Compiler *c, NodeTable *nt, int id, DemrRecvTy *r
   if (!tsr || recv < 0) return 0;
   TyKind rt = demr_recv_ty(c, rty);
   if (rt == TY_UNKNOWN && g_infer_optimistic) return 0;   /* not yet known */
+  /* (a program's reopened Array or Hash with a to_set of its own answers the call) */
+  if (comp_builtin_kind_reopen_mi(c, id, rt, "to_set") >= 0) return 0;
   /* a program's Enumerable#to_set answers every receiver but a Set */
   if (an_enum_prog_method(c, "to_set") &&
       (ty_is_hash(rt) || ty_is_array(rt) || rt == TY_RANGE || rt == TY_FLOAT_RANGE ||

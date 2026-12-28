@@ -1,0 +1,16 @@
+true
+3
+-2
+false
+3
+[:own, 1]
+[:own, 0]
+true
+"A"
+[:own, 1]
+[2, 3]
+true
+2
+-2
+"B"
+2

@@ -5537,6 +5537,35 @@ preprocess_pattern(mrb_state *mrb, const char *src, mrb_int len,
 }
 
 /*
+ * Is `src` the whole body of a group: the text between a "(?:" and a ")" that
+ * closes it? In "(?i:a)(b)" the text between the two ends is "a)(b", whose
+ * first ')' closes the group early. Asked of a pattern that compiles, so an
+ * unmatched ')' is all there is to find; `extended` is whether x is on where
+ * the text begins, for a ')' in a `#` comment.
+ */
+mrb_bool
+mrb_re_group_body_p(mrb_state *mrb, const char *src, mrb_int len, mrb_bool extended)
+{
+  const char *p = preprocess_pattern(mrb, src, len, extended, &len);
+  const char *end = p + len;
+  uint32_t class_depth = 0;
+  mrb_int depth = 0;
+
+  while (p < end) {
+    int pad;
+    const char *skip = skip_uninterpreted(p, end, &class_depth, &pad);
+    if (skip) {
+      p = skip;
+      continue;
+    }
+    if (*p == '(') depth++;
+    else if (*p == ')' && depth-- == 0) return FALSE;
+    p++;
+  }
+  return depth == 0 && class_depth == 0;
+}
+
+/*
  * Does the pattern declare a named group anywhere? Answering this before the
  * parser starts is what lets compile_atom() demote a plain (...) that comes
  * before the named group that causes the demotion.

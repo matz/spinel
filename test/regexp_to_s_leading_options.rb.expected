@@ -1,0 +1,47 @@
+"(?i-mx:a)"
+"(?i-mx:a)"
+"(?i-mx:a)"
+"/(?i)a/"
+"(?i)a"
+0
+"(?mi-x:a)"
+"(?mi-x:a)"
+"(?i-mx:(?m:a))"
+"(?mix:a)"
+"(?-mix:a)"
+"(?mx-i:a)"
+"(?m-ix:a)"
+"(?i-mx:)"
+"(?i-mx:)"
+"(?i-mx:a|b)"
+"(?i-mx:a|b)"
+"(?i-mx:(a)(b))"
+"(?i-mx:a\\/b)"
+"(?i-mx:a\\/b)"
+"(?-mix:(?i:a)b)"
+"(?-mix:(?i:a)(b))"
+"(?-mix:(?i:a)|(?m:b))"
+"(?-mix:(?i:a)*)"
+"(?-mix:(?i:a)\\))"
+"(?-mix:a(?i)b)"
+"(?-mix:(?i:a)(?#c))"
+"(?i-mx:a\\))"
+"(?i-mx:[)])"
+"(?i-mx:[[:alpha:])]\\))"
+"(?i-mx:a(?#:\\)))"
+"(?x-mi:a # )\n)"
+"(?ix-m:a # )\n)"
+"(?-mix:(?x)(?i:a) # ))"
+"(?x-mi:(?-x:a#)(b))"
+"(?-mix:(?i)(?=a))"
+"(?-mix:(?i)(?<n>a))"
+"(?-mix:(?=a))"
+"(?i-mx:(?>a))"
+/(?i-mx:a)b/
+"(?i-mx:a)"
+/(?i-mx:a)|(?-mix:b)/
+/x|(?i-mx:a)/
+(?i-mx:a)
+1
+true
+false

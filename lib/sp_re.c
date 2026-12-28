@@ -2074,9 +2074,7 @@ sp_PolyArray *sp_re_match_data(mrb_regexp_pattern *pat, const char *str) {
    builder available is sp_sprintf -- whose %s ends at a NUL, so a pattern
    holding one rendered short. They belong on this side anyway: the engine is
    a port from mruby-regexp and these are spinel's own surface. */
-static void sp_re_append_escaped_source(sp_String *b, void *vpat) {
-  const char *src = sp_re_source(vpat);
-  size_t n = sp_re_source_len(vpat);
+static void sp_re_append_escaped_source(sp_String *b, const char *src, size_t n) {
   size_t run = 0;
   for (size_t i = 0; i < n; i++) {
     unsigned char c = (unsigned char)src[i];
@@ -2116,7 +2114,7 @@ const char *sp_re_inspect_str(void *vpat) {
   uint32_t f = sp_re_raw_flags(vpat);
   sp_String *b = sp_String_new(""); SP_GC_ROOT(b);
   sp_String_append(b, "/");
-  sp_re_append_escaped_source(b, vpat);
+  sp_re_append_escaped_source(b, sp_re_source(vpat), sp_re_source_len(vpat));
   sp_String_append(b, "/");
   if (f & SP_RE_F_DOTALL)     sp_String_append(b, "m");
   if (f & SP_RE_F_IGNORECASE) sp_String_append(b, "i");
@@ -2126,7 +2124,8 @@ const char *sp_re_inspect_str(void *vpat) {
 }
 
 static void sp_re_append_to_s(sp_String *b, void *vpat) {
-  uint32_t f = sp_re_raw_flags(vpat);
+  uint32_t f, len;
+  const char *src = sp_re_to_s_source(vpat, &len, &f);
   char hdr[12];
   int n = 0;
   hdr[n++] = '('; hdr[n++] = '?';
@@ -2141,7 +2140,7 @@ static void sp_re_append_to_s(sp_String *b, void *vpat) {
   }
   hdr[n++] = ':';
   sp_fd_append_len(b, hdr, n);
-  sp_re_append_escaped_source(b, vpat);
+  sp_re_append_escaped_source(b, src, len);
   sp_fd_append_len(b, ")", 1);
 }
 

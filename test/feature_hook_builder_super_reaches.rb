@@ -228,7 +228,7 @@ rescue NotImplementedError => e
 end
 # Defaults that run no code: a read of a parameter, defined?, parentheses of literals
 module Dv
-  def self.append_features(base, x = base, y = defined?(zz), z = (1; 2)) = super(base)
+  def self.append_features(base, x = base, y = defined?(@zz), z = (1; 2)) = super(base)
   def dv = :dv
 end
 C14 = Class.new { include Dv }

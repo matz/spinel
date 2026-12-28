@@ -1,0 +1,80 @@
+NoMethodError
+"private method 'pr\"i\nv' called for an instance of C"
+NoMethodError
+"protected method 'pro\\t' called for an instance of C"
+NoMethodError
+"undefined method 'gone\n' for an instance of C"
+NoMethodError
+"super: no superclass method 'up\"' for an instance of C"
+NoMethodError
+"private method 'c\"p' called for class C"
+"undefined method 'no\"ne' for main"
+5
+private method 'ééééééééééééééééééééééééééééééééééééééééééééééééééééééé"' called for an instance of #<Class:0x>
+NameError
+"wrong constant name a\"b"
+NameError
+"wrong constant name l\nz"
+#<struct S :"a\"b"=1, ok=2, :q?=3>
+{"a\"b": 1, ok: 2, q?: 3}
+[:"a\"b", :ok, :q?]
+ArgumentError
+"unknown keyword: :\"q\\\"z\""
+ArgumentError
+"unknown keywords: :\"a b\", :\"l\\nz\""
+ArgumentError
+"unknown keyword: \"s\""
+ArgumentError
+"unknown keyword: \"capacity\""
+ArgumentError
+"unknown keywords: \"a\\\\b\", :c"
+ArgumentError
+"unknown keywords: :aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, :bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb, :cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc, :dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+{"s" => 1}
+"uncaught throw :plain"
+:plain
+"uncaught throw :\"q\\\"\\n\""
+:"q\"\n"
+"uncaught throw :\"a b\""
+:"a b"
+"uncaught throw :ok?"
+:ok?
+NameError
+"wrong constant name A\"b"
+NameError
+"wrong constant name L\nz"
+NoMethodError
+"private method 'c\"p' called for class C"
+NoMethodError
+"undefined method 'c\"p' for class D"
+ArgumentError
+"missing keyword: :\"a\\\"b\""
+#<data E :"a\"b"=1, :"c\x01"=2, é=3>
+[1, {"x\"y\\": 1}]
+[3, {"l\nz": 2}]
+ArgumentError
+"unknown keywords: \"s\\u0001\", :\"t\\x01\", :\"é\\u0001\""
+missing keyword: :"b c"
+unknown keyword: :"n m"
+missing keywords: :"q\"r", :é
+missing keywords: :"b c", :"q\"r", :é
+missing keywords: :"q\"r", :é
+missing keywords: :"b c", :"q\"r", :é
+missing keywords: :"b c", :"q\"r"
+1
+2
+undefined method '名前名前名前名前名前名前名前名前名前名前名前名前名前名前名前名前名前名前名前名前名前名前名前名前名前名前名前名前名前名前名前名前名前名前名前名前名前名前名前名前' for class Lacks
+3
+4
+undefined method '%' for class Lacks
+1
+1
+undefined method 'a%s%s' for class Lacks
+wrong constant name Nope%s%d
+unknown keyword: "a"
+unknown keyword: :a
+unknown keywords: "a", :a
+wrong constant name Z"q
+wrong constant name z
+'a"b' is not allowed as an instance variable name
+'@a"b' is not allowed as an instance variable name

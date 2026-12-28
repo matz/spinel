@@ -158,8 +158,8 @@ module Fluxpinel
       def roots
         @roots ||= begin
           named = [ENV["GEM_HOME"], ENV["GEM_PATH"]].compact.reject(&:empty?)
-          text = named.empty? ? IO.popen("ruby -e 'print Gem.path.join(\":\")' 2>/dev/null", &:read) : named.join(":")
-          text.split(":").reject(&:empty?).select { |d| File.directory?(d) }
+          text = named.empty? ? IO.popen("ruby -e \"print Gem.path.join(File::PATH_SEPARATOR)\" 2>/dev/null", &:read) : named.join(File::PATH_SEPARATOR)
+          text.split(File::PATH_SEPARATOR).reject(&:empty?).select { |d| File.directory?(d) }
         end
       end
 

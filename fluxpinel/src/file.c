@@ -1052,8 +1052,8 @@ static int fx_dir_glob(const char *name, int argc, sp_RbVal *argv, const FxBlock
     const char *bs = sp_rbval_is_string(base) ? sp_poly_arg_str_chk(base) : NULL;
     if (ps && memchr(ps, 0, sp_str_byte_len(ps))) sp_raise_cls("ArgumentError", "nul-separated glob pattern is deprecated");
     if (ps && (base.tag == SP_TAG_NIL || bs) &&
-        (fx_path_embedded(ps) || (bs && fx_path_embedded(bs) && ps[0] != '/')))
-      one = fx_embed_glob(ps, ps[0] == '/' ? NULL : bs, flags.tag == SP_TAG_INT ? sp_poly_to_i(flags) : 0);
+        (fx_path_embedded(ps) || (bs && fx_path_embedded(bs) && !fx_path_abs(ps))))
+      one = fx_embed_glob(ps, fx_path_abs(ps) ? NULL : bs, flags.tag == SP_TAG_INT ? sp_poly_to_i(flags) : 0);
     else
       one = sp_dir_glob_keywords(p, base, flags, fg, sort, sg);
     for (sp_int j = 0; one && j < one->len; j++) fx_strs_push(a, sp_StrArray_get(one, j));

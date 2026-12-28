@@ -239,11 +239,11 @@ disambiguating field is `name`, plus the recv / args / block triple.
 | `LocalVariableReadNode`           | `name` (S), `depth` (I)                    |
 | `LocalVariableWriteNode`          | `name` (S), `depth` (I), `value` (R)       |
 | `LocalVariableTargetNode`         | `name` (S), `depth` (I) -- LHS of `MultiWriteNode` |
-| `LocalVariableOperatorWriteNode`  | `name` (S), `depth` (I), `value` (R), `operator` (S) |
+| `LocalVariableOperatorWriteNode`  | `name` (S), `depth` (I), `value` (R), `binary_operator` (S) |
 | `LocalVariableOrWriteNode` / `LocalVariableAndWriteNode` | `name` (S), `depth` (I), `value` (R) |
 | `InstanceVariableReadNode`        | `name` (S)                                 |
 | `InstanceVariableWriteNode`       | `name` (S), `value` (R)                    |
-| `InstanceVariableOperatorWriteNode` | (same triple, plus `operator` S)         |
+| `InstanceVariableOperatorWriteNode` | `name` (S), `value` (R), `binary_operator` (S) |
 | `ClassVariableReadNode` / `ClassVariableWriteNode` | `name` (S), `value` (R) |
 | `GlobalVariableReadNode` / `GlobalVariableWriteNode` | `name` (S), `value` (R) |
 | `ConstantReadNode`                | `name` (S)                                 |
@@ -302,8 +302,8 @@ declaration with two slots (`local-name`).
 
 | Node                              | Fields used                                |
 |-----------------------------------|--------------------------------------------|
-| `IndexOrWriteNode` / `IndexAndWriteNode` / `IndexOperatorWriteNode` | `receiver` (R), `arguments` (R), `value` (R), plus `operator` for op-write |
-| `CallOperatorWriteNode` / `CallAndWriteNode` / `CallOrWriteNode` | `receiver` (R), `read_name` (S), `write_name` (S), `value` (R), `operator` (S) -- `obj.x op= v` shape |
+| `IndexOrWriteNode` / `IndexAndWriteNode` / `IndexOperatorWriteNode` | `receiver` (R), `arguments` (R), `value` (R), plus `binary_operator` (S) for op-write |
+| `CallOperatorWriteNode` / `CallAndWriteNode` / `CallOrWriteNode` | `receiver` (R), `name` (S), `write_name` (S), `value` (R), plus `binary_operator` (S) for op-write -- `obj.x op= v` shape |
 | (`a[i]` reads itself parse as a `CallNode` with `name == "[]"`. The `*OrWrite` / `*AndWrite` / `*OperatorWrite` nodes only appear for the assignment shape.) |
 
 ### Pattern matching
@@ -372,7 +372,7 @@ fields:
   `LocalVariableReadNode`, etc.
 - `content` -- the literal text of `StringNode` / `SymbolNode` /
   `RegularExpressionNode`.
-- `operator` -- `+=`, `-=`, `*=`, etc. on the op-write nodes.
+- `binary_operator` -- `+`, `-`, `*`, etc. on the op-write nodes.
 - `pattern` -- regex source for `RegularExpressionNode`.
 
 ### `I <id> <field> <int>`

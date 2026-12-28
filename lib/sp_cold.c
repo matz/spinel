@@ -7546,6 +7546,15 @@ void sp_sig_poll_raise(void) {
   if (sp_sig_default_raiser) sp_sig_default_raiser(no);
   abort();
 }
+extern SP_TLS void *sp_pending_exc_obj;
+/* The raise of the default SIGINT / SIGTERM (see sp_sig_default_handler in
+   spinel_rt.h, which installs it as sp_sig_default_raiser). */
+SP_NORETURN void sp_sig_default_raise(int no) {
+  sp_sig_async_ok = 0;
+  if (no == SIGINT) sp_raise_cls("Interrupt", sp_exc_no_msg);   /* the message is empty, as the interrupt CRuby raises for the signal */
+  sp_pending_exc_obj = sp_signal_exc_new(sp_box_int((sp_int)no));
+  sp_raise_cls("SignalException", "SIGTERM");
+}
 #ifdef SP_THREADS
 static int sp_sig_wake[2] = { -1, -1 };
 /* SPINEL_WORKERS=1 (sp_sig_thread_start): the trap thread runs only when
@@ -7585,8 +7594,13 @@ void sp_sig_c_handler(int no) {
 #ifdef SP_THREADS
   int wfd = SP_ATOMIC_LOAD(&sp_sig_wake[1], __ATOMIC_ACQUIRE);
   if (wfd >= 0) { char b = 0; ssize_t w = write(wfd, &b, 1); (void)w; }
-  if (wfd < 0 || SP_ATOMIC_LOAD(&sp_sig_flag_main_too, __ATOMIC_RELAXED))
-    SP_ATOMIC_STORE(&sp_sig_pending_flag, 1, __ATOMIC_RELEASE);   /* no thread yet: as below */
+  if (wfd < 0 || SP_ATOMIC_LOAD(&sp_sig_flag_main_too, __ATOMIC_RELAXED)) {
+    /* no thread yet: as below. A program that sets no trap polls the safe
+       points' flag alone, and sp_safepoint runs what is pending on main
+       (this order: sp_recompute_safepoint_flag, lib/sp_sched.c) */
+    SP_ATOMIC_STORE(&sp_sig_pending_flag, 1, __ATOMIC_SEQ_CST);
+    SP_ATOMIC_STORE(&sp_safepoint_flag, 1, __ATOMIC_SEQ_CST);
+  }
   if (wfd < 0 && sp_sig_trap_inline > 0 && !sp_sched_other_threads_live()) sp_sig_trap_inline_run();
 #else
   SP_ATOMIC_STORE(&sp_sig_pending_flag, 1, __ATOMIC_RELEASE);

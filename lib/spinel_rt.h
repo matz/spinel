@@ -5108,8 +5108,8 @@ sp_RbVal sp_poly_hash_probe(sp_RbVal h, sp_RbVal k, sp_bool *found);
 static SP_INLINE sp_RbVal sp_poly_hash_get_pair_val(sp_RbVal h, sp_RbVal key, sp_bool *found) {
   return sp_poly_hash_probe(h, key, found);
 }
-SP_NORETURN SP_COLD static void sp_raise_poly_nomethod(const char *m, sp_RbVal v);  /* fwd */
-SP_NORETURN SP_COLD static void sp_raise_poly_nomethod0(const char *m, sp_RbVal v);  /* fwd */
+SP_NORETURN SP_COLD void sp_raise_poly_nomethod(const char *m, sp_RbVal v);  /* fwd */
+SP_NORETURN SP_COLD void sp_raise_poly_nomethod0(const char *m, sp_RbVal v);  /* fwd */
 /* A collection method reached through a boxed receiver that is nil, a number
    or a boolean: none of those classes define it, and the helpers that answered
    as though nil were an empty collection (`nil[0]` nil, `nil.empty?` true,
@@ -5158,22 +5158,22 @@ static SP_O0_INLINE SP_UNUSED int sp_poly_names_have(const char *const *names, c
 static SP_O0_INLINE SP_UNUSED int sp_poly_root_defines(const char *m) {
   return sp_poly_names_have(sp_poly_root_lacks_names, m);
 }
-/* `[]` on a boxed value: nil, a number but an Integer, a boolean, a Range
-   and a builtin with no #size but a Thread, a Proc or a Method have none,
-   and CRuby raises NoMethodError, where the reads answered nil. */
-static SP_O0_INLINE sp_RbVal sp_poly_index_chk(sp_RbVal v) {
-  sp_poly_coll_chk(v, "[]");
-  if (v.tag != SP_TAG_OBJ || sp_poly_root_defines("[]")) return v;
+/* `[]` on a boxed value: nil, a number but an Integer, a boolean, a Range,
+   a class, and a builtin with no #size but a Thread, a Proc or a Method have
+   none: CRuby raises NoMethodError. */
+static SP_O0_INLINE SP_UNUSED int sp_poly_lacks_index(sp_RbVal v) {
+  if (v.tag == SP_TAG_NIL || v.tag == SP_TAG_INT || v.tag == SP_TAG_FLT || v.tag == SP_TAG_BIGINT || v.tag == SP_TAG_BOOL) return 1;
+  if ((v.tag != SP_TAG_OBJ && v.tag != SP_TAG_CLASS) || sp_poly_root_defines("[]")) return 0;
+  /* (the dispatch has the arms of the classes with a `[]` of their own) */
+  if (v.tag == SP_TAG_CLASS) return 1;
   switch (v.cls_id) {
     case SP_BUILTIN_THREAD: case SP_BUILTIN_PROC: case SP_BUILTIN_CURRY: case SP_BUILTIN_METHOD:
-      return v;
+      return 0;
     case SP_BUILTIN_RANGE: case SP_BUILTIN_FLOAT_RANGE: case SP_BUILTIN_STR_RANGE:
-    case SP_BUILTIN_TIME_RANGE: case SP_BUILTIN_OBJ_RANGE:
-      sp_raise_poly_nomethod("[]", v);
-      return v;
+    case SP_BUILTIN_TIME_RANGE: case SP_BUILTIN_OBJ_RANGE: case SP_BUILTIN_IO:
+      return 1;
     default:
-      if (sp_poly_sizeless_builtin(v)) sp_raise_poly_nomethod("[]", v);
-      return v;
+      return sp_poly_sizeless_builtin(v);
   }
 }
 /* 1 when a reopened Enumerator or Enumerable defines m (or a method_missing
@@ -5588,9 +5588,7 @@ SP_COLD void sp_exc_stage_val(sp_RbVal v);
 SP_COLD void sp_raise_frozen_obj(sp_RbVal v, const char *what);
 sp_RbVal sp_reopen_ahead(sp_RbVal v, const char *cls, sp_RbVal mark);   /* lib/sp_poly_cold.c */
 sp_bool sp_feat_base_same(sp_RbVal base, sp_RbVal given, const char *hook);   /* lib/sp_poly_cold.c */
-static SP_O0_INLINE SP_NOINLINE SP_COLD void sp_raise_frozen_hash_at(void *h, int cls_id) {
-  sp_raise_frozen_obj(sp_box_obj(h, cls_id), (&("\xff" "can't modify frozen Hash")[1]));
-}
+SP_COLD void sp_raise_frozen_hash_at(void *h, int cls_id);   /* lib/sp_poly_cold.c */
 /* Builtin boxed Hash mutators check before lookup, layout checks or writes. */
 static SP_INLINE void sp_poly_hash_check_mutable(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id) && sp_gc_is_frozen(v.v.p))
@@ -5599,9 +5597,7 @@ static SP_INLINE void sp_poly_hash_check_mutable(sp_RbVal v) {
 /* Numeric queries / rounding on a poly value: dispatch on the runtime tag the
    way CRuby dispatches on the class. A tag whose class does not define the
    method raises CRuby's NoMethodError (e.g. `1.nan?`, `"x".abs`). */
-SP_NORETURN SP_COLD static void sp_raise_poly_nomethod(const char *m, sp_RbVal v) {
-  sp_raise_cls("NoMethodError", sp_nomethod_msg(m, v));
-}
+SP_NORETURN SP_COLD void sp_raise_poly_nomethod(const char *m, sp_RbVal v);   /* lib/sp_poly_cold.c */
 /* The receiver of a boxed `=~` or `!~`: a number, a boolean or another builtin object has no =~ (Object#=~ is
    gone, and Object#!~ calls =~), so only a String, a Symbol, a Regexp, nil and a program's object pass */
 static SP_UNUSED void sp_poly_match_recv_chk(sp_RbVal a) {
@@ -5622,9 +5618,7 @@ static SP_UNUSED void sp_poly_match_operand_chk(sp_RbVal a, sp_RbVal b, int own)
    NoMethodError's receiver is the value and its args an empty list, as the
    typed nil receiver's (sp_nil_recv) */
 SP_COLD const char *sp_nomethod_msg_args(const char *m, sp_RbVal v, sp_int n, sp_RbVal *args);
-SP_NORETURN SP_COLD static void sp_raise_poly_nomethod0(const char *m, sp_RbVal v) {
-  sp_raise_cls("NoMethodError", sp_nomethod_msg_args(m, v, 0, NULL));
-}
+SP_NORETURN SP_COLD void sp_raise_poly_nomethod0(const char *m, sp_RbVal v);   /* lib/sp_poly_cold.c */
 /* An Enumerable method (sum, inject) given arguments on a boxed Object.new
    or BasicObject.new with no elements of its own: Object has no such
    method, CRuby's NoMethodError with the call's arguments, raised before an
@@ -5649,10 +5643,7 @@ static SP_INLINE int sp_poly_plain_obj_miss(sp_RbVal v, const char *m) {
          sp_poly_plain_obj_misses(v, m);
 }
 /* ...and its raise, naming the n arguments: it does not return */
-SP_NORETURN SP_COLD SP_NOINLINE static SP_UNUSED void sp_poly_plain_obj_raise(const char *m, sp_RbVal v, sp_int n, sp_RbVal *args) {
-  sp_raise_nomethod(sp_nomethod_msg_args(m, v, n, args));
-  abort();
-}
+SP_NORETURN SP_COLD void sp_poly_plain_obj_raise(const char *m, sp_RbVal v, sp_int n, sp_RbVal *args);   /* lib/sp_poly_cold.c */
 /* CRuby-shaped NoMethodError text for an unresolved call on a runtime value
    (sp_nomethod_msg, declared above): nil/true/false read as themselves, a class
    or module as "class <Name>" or "module <Name>", anything else as "an instance
@@ -5684,15 +5675,9 @@ SP_COLD sp_RbVal sp_raise_method_name_error(const char *msg);
    leaving and keeps nothing alive across it. */
 SP_COLD const char *sp_nomethod_msg_args(const char *m, sp_RbVal v, sp_int n, sp_RbVal *args);
 SP_COLD const char *sp_reduce_missing_op_msg(sp_sym id, sp_RbVal recv, sp_RbVal arg);
-SP_NORETURN SP_COLD SP_NOINLINE static void sp_nil_recv_raise(const char *m) {
-  sp_raise_nomethod(sp_nomethod_msg_args(m, sp_box_nil(), 0, NULL));
-  abort();
-}
+SP_NORETURN SP_COLD void sp_nil_recv_raise(const char *m);   /* lib/sp_poly_cold.c */
 /* ...naming the call's n arguments (NoMethodError#args) */
-SP_NORETURN SP_COLD SP_NOINLINE static SP_UNUSED void sp_nil_recv_raise_args(const char *m, sp_int n, sp_RbVal *args) {
-  sp_raise_nomethod(sp_nomethod_msg_args(m, sp_box_nil(), n, args));
-  abort();
-}
+SP_NORETURN SP_COLD void sp_nil_recv_raise_args(const char *m, sp_int n, sp_RbVal *args);   /* lib/sp_poly_cold.c */
 /* #succ / #next on a boxed receiver. Every kind that answers them has its own
    answer: an Integer counts up, a String or Symbol takes the succ sequence,
    and an Enumerator pulls its next value (#next only). Routing all of them
@@ -7881,11 +7866,7 @@ sp_RbVal sp_PolyArray_delete_found(sp_PolyArray *a, sp_RbVal v, int *matched);
    for a string array), which stored a wrong value and said nothing (#4481).
    CRuby's Array would hold the value; the typed array cannot, and refusing
    is the one answer that never lies about what is in it. */
-SP_NORETURN SP_COLD static void sp_raise_typed_elem(sp_RbVal v, const char *kind) {
-  sp_exc_stage_recv(v);
-  sp_raise_cls("TypeError", sp_sprintf("cannot store %s into an Array[%s]: a typed array holds one kind of element",
-                                       sp_poly_class_name(v), kind));
-}
+SP_NORETURN SP_COLD void sp_raise_typed_elem(sp_RbVal v, const char *kind);   /* lib/sp_poly_cold.c */
 static SP_O0_INLINE sp_oint sp_poly_elem_i(sp_RbVal v) {
   if (v.tag == SP_TAG_INT) return sp_oint_of(v.v.i);
   if (v.tag == SP_TAG_NIL) return sp_oint_nil();
@@ -7917,11 +7898,7 @@ static SP_O0_INLINE const char *sp_poly_elem_s(sp_RbVal v) {
    Loud, as sp_poly_typed_hash_store_miss is, not a key or value converted
    to the variant's kind ("z" stored as 0). A typed key or value has no nil:
    a hash that stores one is poly (the analysis widens it). */
-SP_NORETURN SP_COLD static void sp_raise_typed_hash_part(sp_RbVal v, const char *part, const char *kind) {
-  sp_exc_stage_recv(v);
-  sp_raise_cls("TypeError", sp_sprintf("cannot store %s as a %s of a hash Spinel typed with %s %ss (the hash was not widened for this store)",
-                                       sp_poly_class_name(v), part, kind, part));
-}
+SP_NORETURN SP_COLD void sp_raise_typed_hash_part(sp_RbVal v, const char *part, const char *kind);   /* lib/sp_poly_cold.c */
 static SP_O0_INLINE sp_int sp_poly_hval_i(sp_RbVal v) {
   if (v.tag == SP_TAG_INT) return v.v.i;
   sp_raise_typed_hash_part(v, "value", "Integer");
@@ -9362,6 +9339,7 @@ static SP_O0_INLINE sp_bool sp_OpenStruct_has(sp_OpenStruct *o, sp_sym k){
   return o&&o->tbl&&sp_SymPolyHash_has_key(o->tbl,k);
 }
 sp_bool sp_OpenStruct_responds(sp_OpenStruct *o, const char *m);   /* lib/sp_poly_cold.c */
+sp_bool sp_OpenStruct_send_missing(sp_RbVal v, sp_sym name, int argc, const sp_RbVal *argv, sp_RbVal *out);   /* likewise */
 /* the member test a call of a name an OpenStruct answers itself makes first
    (desugar_ostruct_member_shadow): v an OpenStruct with the member k */
 static inline sp_bool sp_ostruct_member_p(sp_RbVal v, sp_RbVal k) {
@@ -9401,6 +9379,10 @@ sp_sym sp_sym_intern_n(const char *s, size_t n);
 static sp_sym sp_sym_intern(const char *s);
 static sp_sym sp_sym_intern_n(const char *s, size_t n);
 #endif
+/* The Symbols of the n names at s, each with a NUL after it, onto a (a list of methods). */
+static SP_UNUSED SP_NOINLINE void sp_PolyArray_push_names(sp_PolyArray *a, const char *s, int n) {
+  for (; n > 0; n--, s += strlen(s) + 1) sp_PolyArray_push(a, sp_box_sym(sp_sym_intern(s)));
+}
 /* An end or a member of a String Range as a value: the String, or in a
    Range of Symbols (sym) the Symbol of that name; nil for an absent end. */
 sp_sym sp_thread_local_key_bytes(const char *key);
@@ -12447,34 +12429,46 @@ SP_CONSTRUCTOR static void sp_exc_depths_agree(void) {
    sp_exc_ctx_save/load, which assumes a single active stack -- true at N=1, but
    with N>1 every OS worker runs a fiber concurrently, so each needs its own.
    Empty (plain static, byte-identical) in the single-threaded build. */
+#ifndef SP_TLS_GROUP
 extern SP_TLS jmp_buf sp_exc_stack[SP_EXC_STACK_MAX];
 extern SP_TLS const char *sp_exc_msg[SP_EXC_STACK_MAX];
+#endif
 /* GC-root watermark at each handler's entry: a raise longjmps past the
    __attribute__((cleanup)) pops of SP_GC_ROOT locals in the unwound frames,
    so the landing restores sp_gc_nroots from the popped slot. A side array
    (not a per-region C local) so protected regions add no stack locals --
    an extra local per region measurably shifts hot-function frames. */
+#ifndef SP_TLS_GROUP
 extern SP_TLS int sp_exc_rootmark[SP_EXC_STACK_MAX];
+#endif
 #ifdef SP_CEXT
 extern SP_TLS sp_cext_arena_mark sp_exc_cextmark[SP_EXC_STACK_MAX];
 #endif
+#ifndef SP_TLS_GROUP
 extern SP_TLS volatile int sp_exc_top;
 extern SP_TLS const char *sp_exc_cls[SP_EXC_STACK_MAX];
+#endif
 extern SP_TLS volatile const char *sp_last_exc_cls;
 /* The raised exception OBJECT, carried alongside (cls,msg) so a user
    exception subclass keeps its ivars across raise -> rescue (#1415).
    NULL for a bare string/builtin raise, which reconstructs on catch.
    sp_pending_exc_obj is set by sp_raise_exc just before the longjmp and
    consumed into the per-frame slot by sp_raise_cls. */
+#ifndef SP_TLS_GROUP
 extern SP_TLS void *sp_exc_obj[SP_EXC_STACK_MAX];
 extern SP_TLS void *sp_pending_exc_obj;
+#endif
 /* The exception currently being handled (set by a rescue body), and the cause
    captured for the next raised exception -- Exception#cause threads the former
    into a newly raised exception's `cause` field. */
+#ifndef SP_TLS_GROUP
 extern SP_TLS void *sp_pending_cause;
+#endif
 /* The exception unwinding through an `ensure` body: a raise from inside that
    body takes it as its cause, the way a raise inside a rescue takes $! (#3745). */
+#ifndef SP_TLS_GROUP
 extern SP_TLS void *sp_inflight_cause;
+#endif
 static inline void sp_inflight_restore(void **p) { sp_inflight_cause = *p; }
 /* An exception passing on (a rescue that does not match it, a modifier
    rescue that catches StandardError only): sp_raise_cls raises it again from
@@ -12483,18 +12477,24 @@ static inline void sp_inflight_restore(void **p) { sp_inflight_cause = *p; }
    method and up, never the statement that raised (#5084). The pass-through
    sets this so the raise keeps the snapshot it already has, and the cause
    it was raised with. */
+#ifndef SP_TLS_GROUP
 extern SP_TLS int sp_bt_keep;
+#endif
 /* `raise ..., cause: exc`: the explicit cause overrides the implicit
    currently-handled exception for exactly one raise. The `_set` flag records
    that a cause: was given at all, so `cause: nil` suppresses the implicit cause
    rather than reading as "no cause given" (#2990). */
+#ifndef SP_TLS_GROUP
 extern SP_TLS void *sp_explicit_cause;
 extern SP_TLS int sp_explicit_cause_set;
+#endif
 /* Set by an ensure that resumes an exception it ran for: the propagation
    goes on, not a new raise, so the exception keeps the cause it was raised
    with, nil among them, where a raise in a rescue clause takes the handled
    one (#8375). */
+#ifndef SP_TLS_GROUP
 extern SP_TLS int sp_reraise_continues;
+#endif
 /* The exception handled at each active rescue-body depth (CRuby's per-rescue
    errinfo). The "currently handled" exception -- what Exception#cause threads --
    is the innermost: sp_rescue_sp>0 ? sp_exc_handling[sp_rescue_sp-1] : NULL. A
@@ -12502,12 +12502,16 @@ extern SP_TLS int sp_reraise_continues;
    already popped, so nested rescue bodies share an sp_exc_top. Pushed on rescue
    entry; popped on every exit -- fall-through, return/break/next/retry (codegen
    pops sp_rescue_sp), and raise-out (the landing restores sp_rescue_mark). */
+#ifndef SP_TLS_GROUP
 extern SP_TLS void *sp_exc_handling[SP_EXC_STACK_MAX];
 extern SP_TLS int sp_rescue_sp;
+#endif
 /* sp_rescue_sp captured at each begin frame's arm, restored on that frame's
    exception landing so a rescue body that exits by raising doesn't leak its push
    (a side array beside the handler stack, mirroring sp_exc_rootmark). */
+#ifndef SP_TLS_GROUP
 extern SP_TLS int sp_rescue_mark[SP_EXC_STACK_MAX];
+#endif
 /* The container-walk path's depth (sp_inspect.h) at each handler's arm. Any
    non-local exit out of a guarded walk -- a raise, a throw, a break out of a
    block, a proc's non-local return -- longjmps past the sp_poly_recur_pop calls,
@@ -12521,7 +12525,9 @@ extern SP_TLS int sp_rescue_mark[SP_EXC_STACK_MAX];
    a runtime call (sp_exc_check_depth, sp_catch_check_depth, sp_brk_push), so
    only the proc-return home -- a struct the method builds on its own C stack --
    needs a line in generated code. */
+#ifndef SP_TLS_GROUP
 extern SP_TLS int sp_poly_recur_mark[SP_EXC_STACK_MAX];
+#endif
 /* sp_poly_recur_unwind and sp_cur_handled: lib/sp_exc_ctx.h */
 /* `$!`: the exception being handled. A thread or fiber being killed
    unwinds through its ensures by the kill signal, which is no exception to
@@ -12627,8 +12633,11 @@ static SP_O0_INLINE sp_StrArray *sp_caller(sp_int start, sp_bool have_len, sp_in
    can clear it -- an exception raised inside an ensure during an unwind
    supersedes that unwind. The machinery that uses it lives further down. */
 struct sp_proc_home;
-extern SP_TLS int sp_unwind_kind, sp_unwind_target, sp_unwind_exc_top;  /* per-worker (see sp_exc_stack) */
+extern SP_TLS int sp_unwind_target;  /* per-worker (see sp_exc_stack) */
+#ifndef SP_TLS_GROUP
+extern SP_TLS int sp_unwind_kind, sp_unwind_exc_top;
 extern SP_TLS struct sp_proc_home *sp_unwind_home;  /* PROCRET target (THROW uses sp_unwind_target) */
+#endif
 SP_NORETURN void sp_unwind_resume(void);
 /* forward: materialize the exception object for a raise that carried none
    (a bare `raise "msg"` / `raise Cls, msg` / builtin runtime raise), so `$!`
@@ -12936,7 +12945,7 @@ sp_RbVal (*sp_exc_loc_frame_fn)(void *) = NULL;
 /* Kernel#exit: raises a rescuable SystemExit carrying the status; with no
    handler in scope and no at_exit hook to read it as `$!`, it terminates
    directly (#2761). exit! stays direct. */
-static void sp_raise_exc(volatile sp_Exception *ve);   /* defined below */
+SP_NORETURN void sp_raise_exc(volatile sp_Exception *ve);   /* lib/sp_exc.c */
 SP_NORETURN SP_COLD static void sp_exit_raise(int status) {
   if (sp_exc_top > 0 || sp_at_exit_armed) {
     sp_Exception *e = sp_exc_new("SystemExit", "exit");
@@ -12966,37 +12975,12 @@ SP_NORETURN SP_COLD static void sp_abort_raise(const char *msg) {
   if (msg) { fputs(msg, stderr); fputc('\n', stderr); }
   sp_abort_raise_written(msg);
 }
-/* The TypeError a raise makes when its operands are not an exception: it is
-   not the exception the raise names, so an explicit `cause:` the raise
-   staged is not its cause. Its cause is the exception being handled, as in
-   CRuby. */
-SP_NORETURN SP_COLD static void sp_raise_operand_type(const char *msg) {
-  sp_explicit_cause = NULL; sp_explicit_cause_set = 0;
-  sp_raise_cls("TypeError", msg);
-}
-static SP_O0_INLINE void sp_raise_exc(volatile sp_Exception *ve) {
-  sp_sig_async_ok = 0;   /* see sp_raise_cls */
-  sp_Exception *e = (sp_Exception *)ve;
-  /* `raise nil`, or a raise of an Exception slot that holds nil */
-  if (!e) sp_raise_operand_type("exception class/object expected");
-  /* A frozen exception given a backtrace (set_backtrace) is raised as an
-     unfrozen copy, which takes the cause, as CRuby raises it; one with no
-     backtrace is raised itself and takes none */
-  if ((e->backtrace || e->raise_site) && sp_gc_is_frozen(e)) {
-    sp_Exception *src = e; SP_GC_ROOT(src);
-    sp_Exception *cp = sp_exc_dup(src); SP_GC_ROOT(cp);
-    /* the ivars kept in a table beside the object (instance_variable_set
-       by a computed name) go with the copy, as sp_exc_exception's do */
-    if (sp_exc_bivar_copy_fn) sp_exc_bivar_copy_fn(src, cp);
-    sp_gc_wb((void *)cp);
-    e = cp;
-  }
-  /* Carry the object so a user subclass keeps its ivars across the
-     longjmp; sp_raise_cls moves it into the current frame's slot. */
-  sp_pending_exc_obj = (void *)e;
-  /* a message never given is the class name, as #message answers it */
-  sp_raise_cls(e->cls_name, sp_exc_raise_msg(e));
-}
+/* The TypeError a raise makes when its operands are not an exception
+   (sp_raise_operand_type), and the raise of an exception object
+   (sp_raise_exc). Both are in lib/sp_exc.c: a program that raised an object
+   compiled its own copy. */
+SP_NORETURN SP_COLD void sp_raise_operand_type(const char *msg);
+SP_NORETURN void sp_raise_exc(volatile sp_Exception *ve);
 /* An ensure may be unwinding a different exception from the one
    caught by the surrounding rescue. Raise the active object, including
    the ordinary copy rules for a frozen exception with a backtrace. */
@@ -13008,7 +12992,8 @@ static SP_NORETURN SP_COLD SP_UNUSED void sp_raise_bare(void) {
 }
 
 /* A dispatcher's raise of NoMethodError for a call that finds no method,
-   out of line so the call that does not raise carries nothing for it: the
+   out of line (in lib/sp_poly_cold.c) so the call that does not raise
+   carries nothing for it: the
    error names the method and holds the receiver and the call's arguments,
    the n that follow (passed as values, so the caller keeps no array for
    them), or a rest dispatcher's rest array and keywords (a non-empty hash is
@@ -13028,23 +13013,11 @@ SP_NORETURN SP_COLD void sp_raise_super_nomethod_args(sp_Class cls, const char *
    sp_raise_cls_cz). */
 #define SP_CAUSE_STAGE(cz) (sp_explicit_cause = (cz), sp_explicit_cause_set = 1)
 SP_NORETURN SP_COLD void sp_raise_nomethod_va(int czset, void *cz, const char *msg, sp_RbVal name, sp_RbVal recv, sp_int n, va_list ap);
-SP_NORETURN SP_COLD SP_NOINLINE static void sp_raise_nomethod_call(const char *msg, sp_RbVal name, sp_RbVal recv, sp_int n, ...) {
-  va_list ap;
-  va_start(ap, n);
-  sp_raise_nomethod_va(0, NULL, msg, name, recv, n, ap);
-}
-SP_NORETURN SP_COLD SP_NOINLINE static void sp_raise_nomethod_call_cz(void *cz, const char *msg, sp_RbVal name, sp_RbVal recv, sp_int n, ...) {
-  va_list ap;
-  va_start(ap, n);
-  sp_raise_nomethod_va(1, cz, msg, name, recv, n, ap);
-}
+SP_NORETURN SP_COLD void sp_raise_nomethod_call(const char *msg, sp_RbVal name, sp_RbVal recv, sp_int n, ...);
+SP_NORETURN SP_COLD void sp_raise_nomethod_call_cz(void *cz, const char *msg, sp_RbVal name, sp_RbVal recv, sp_int n, ...);
 SP_NORETURN SP_COLD void sp_raise_nomethod_rest_c(int czset, void *cz, const char *msg, sp_RbVal name, sp_RbVal recv, sp_RbVal rest, sp_RbVal kw);
-SP_NORETURN SP_COLD SP_NOINLINE static void sp_raise_nomethod_call_rest(const char *msg, sp_RbVal name, sp_RbVal recv, sp_RbVal rest, sp_RbVal kw) {
-  sp_raise_nomethod_rest_c(0, NULL, msg, name, recv, rest, kw);
-}
-SP_NORETURN SP_COLD SP_NOINLINE static void sp_raise_nomethod_call_rest_cz(void *cz, const char *msg, sp_RbVal name, sp_RbVal recv, sp_RbVal rest, sp_RbVal kw) {
-  sp_raise_nomethod_rest_c(1, cz, msg, name, recv, rest, kw);
-}
+SP_NORETURN SP_COLD void sp_raise_nomethod_call_rest(const char *msg, sp_RbVal name, sp_RbVal recv, sp_RbVal rest, sp_RbVal kw);
+SP_NORETURN SP_COLD void sp_raise_nomethod_call_rest_cz(void *cz, const char *msg, sp_RbVal name, sp_RbVal recv, sp_RbVal rest, sp_RbVal kw);
 /* e.message as the String handle it holds (sp_Exception.msg_h), from the
    shared dispatch's stored message, which tells a message given from one
    never given (sp_exc_msg_absent). A message given is kept as the
@@ -13174,19 +13147,9 @@ SP_NORETURN SP_COLD static void sp_raise_u_cz(void *cz, const char *msg) {
   SP_CAUSE_STAGE(cz); sp_exc_user_raise = 1; sp_raise_cls("RuntimeError", msg);
 }
 /* A typed raise using a String message keeps its object for Exception#message.
-   The boxed dummy result lets this diverging call feed any expression slot. */
-SP_NORETURN SP_COLD static sp_RbVal sp_raise_cls_handle(const char *cls, sp_String *msg) {
-#if defined(SP_EXC_ABORT) && !defined(SP_EXC_ABORT_REPORT)
-  /* nothing can rescue it: no object to keep, print and trap (sp_raise_cls) */
-  sp_raise_cls(cls, msg ? sp_strbuf_read(msg) : NULL);
-#endif
-  SP_GC_ROOT(msg);
-  sp_Exception *e = sp_exc_new_for_catch(cls, sp_exc_msg_given(sp_strbuf_read(msg)));
-  /* (the program's `raise KeyError, msg` records no key or receiver: #key raises, as in CRuby) */
-  e->has_key = 0; e->has_recv = 0;
-  sp_raise_exc((sp_Exception *)sp_exc_attach_msg(e, msg));
-  SP_UNREACHABLE();
-}
+   The boxed dummy result lets this diverging call feed any expression slot.
+   In lib/sp_poly_cold.c. */
+SP_NORETURN SP_COLD sp_RbVal sp_raise_cls_handle(const char *cls, sp_String *msg);
 /* `C.new(m)` with a boxed m, e the exception built with its text: a String is the message itself, held as its
    handle, as a typed one is (sp_exc_attach_msg), so `e.message.equal?(m)` and a later `m << x` show it; anything
    else keeps the text e was built with */
@@ -13314,17 +13277,23 @@ void sp_bigint_raise_zerodiv(const char *msg);
 
 /* The catch/throw stack, SP_CATCH_STACK_MAX deep (sp_exc_ctx.h): the same
    jmp_buf cost as the handler stack above, defined in lib/sp_exc.c too. */
+#ifndef SP_TLS_GROUP
 extern SP_TLS jmp_buf sp_catch_stack[SP_CATCH_STACK_MAX];   /* per-worker (see sp_exc_stack) */
 extern SP_TLS const char *sp_catch_tag[SP_CATCH_STACK_MAX];
+#endif
 /* 0 = name tag (symbol/string, matched by content); 1 = object tag (matched
    by pointer identity, CRuby's non-symbol tag semantics) */
+#ifndef SP_TLS_GROUP
 extern SP_TLS unsigned char sp_catch_tag_kind[SP_CATCH_STACK_MAX];
+#endif
 /* boxed value channel, like sp_brk_val: any thrown value carries faithfully */
 extern SP_TLS sp_RbVal sp_catch_val[SP_CATCH_STACK_MAX];
+#ifndef SP_TLS_GROUP
 extern SP_TLS int sp_catch_exc_top[SP_CATCH_STACK_MAX];  /* exception depth at each catch's entry */
 extern SP_TLS int sp_catch_rootmark[SP_CATCH_STACK_MAX]; /* GC-root watermark at entry (see sp_exc_rootmark) */
 extern SP_TLS int sp_catch_recur_mark[SP_CATCH_STACK_MAX]; /* walk-path depth at entry (see sp_poly_recur_mark) */
 extern SP_TLS volatile int sp_catch_top;
+#endif
 /* Guard a catch push, like sp_exc_check_depth: the arm's first store is
    sp_catch_tag[sp_catch_top], so this runs in front of it -- which also makes
    it the one place every catch arm passes through, so the walk path's depth is
@@ -13404,7 +13373,7 @@ static SP_O0_INLINE void sp_throw(const char *tag, int kind, sp_RbVal val) {
   sp_exc_stage_val(val);
   if (kind) sp_raise_cls("UncaughtThrowError", "uncaught throw");
   sp_exc_stage_key(sp_box_sym(sp_sym_intern(tag)));
-  sp_raise_cls("UncaughtThrowError", sp_sprintf("uncaught throw :%s", tag));
+  sp_raise_cls("UncaughtThrowError", sp_sprintf("uncaught throw %s", sp_sym_inspect_name(tag)));
 }
 
 /* ---- valued `break` from a block (CRuby's TAG_BREAK) ----------------------
@@ -13430,13 +13399,17 @@ static SP_O0_INLINE void sp_throw(const char *tag, int kind, sp_RbVal val) {
 #ifndef SP_BRK_STACK_MAX
 #define SP_BRK_STACK_MAX 1024
 #endif
+#ifndef SP_TLS_GROUP
 extern SP_TLS jmp_buf *sp_brk_stack;              /* lazily allocated */
+#endif
 extern SP_TLS sp_RbVal *sp_brk_val;
+#ifndef SP_TLS_GROUP
 extern SP_TLS sp_int *sp_brk_serial;
 extern SP_TLS int *sp_brk_exc_top;                /* sp_exc_top at scope entry */
 extern SP_TLS int *sp_brk_recur_mark;            /* walk-path depth at scope entry (see sp_poly_recur_mark) */
 extern SP_TLS void **sp_brk_re_top;              /* $~ frame live at scope entry (sp_re_frame_top) */
 extern SP_TLS volatile int sp_brk_top;
+#endif
 /* shared counter (not SP_TLS) so serials are globally unique; see
    sp_proc_home_seq for the same shape */
 static sp_int sp_brk_seq = 1;
@@ -13526,7 +13499,9 @@ static SP_O0_INLINE SP_NORETURN void sp_brk_throw(sp_int serial, sp_RbVal v) {
    the exception stack. sp_proc_home_seq stays a single shared counter so home ids
    are globally unique across workers (a lambda may be called on a different
    worker than it was created on); the bump is atomic in the threaded build. */
+#ifndef SP_TLS_GROUP
 extern SP_TLS sp_proc_home *sp_proc_ret_head;
+#endif
 static sp_int sp_proc_home_seq = 0;
 static SP_O0_INLINE sp_int sp_proc_home_next(void) {
 #ifdef SP_THREADS
@@ -13656,7 +13631,7 @@ static SP_O0_INLINE void sp_publish_worker_roots(void) {
      reaches it every cycle). Unpublished, a collection elsewhere frees it and
      the owning worker's next collection marks a freed pointer. */
   _sp_gc_root_push((void **)((uintptr_t)&_sp_proc_poly_ret | (uintptr_t)1));
-  for (int i = 0; i < 16; i++)
+  for (int i = 0; i < SP_PROC_ARG_SLOTS; i++)
     _sp_gc_root_push((void **)((uintptr_t)&_sp_proc_poly_args[i] | (uintptr_t)1));
   _sp_gc_root_push((void **)&_sp_proc_poly_wide);
 }
@@ -13855,6 +13830,7 @@ sp_bool sp_sockopt_bool(sp_SockOpt *o);
 sp_PolyArray *sp_sockopt_linger(sp_SockOpt *o);
 sp_PolyArray *sp_sock_ip_address_list(void);
 sp_PolyArray *sp_sock_ifaddr_rows(void);
+sp_RbVal sp_sock_cmsg(sp_RbVal q);
 const char *sp_addrinfo_ip_address(sp_Addrinfo *a);
 sp_int sp_addrinfo_ip_port(sp_Addrinfo *a);
 const char *sp_addrinfo_unix_path(sp_Addrinfo *a);
@@ -15913,12 +15889,7 @@ extern volatile int sp_sig_pending_flag;
 extern volatile int sp_sig_default_pending[2];
 extern void (*sp_sig_default_raiser)(int);
 void sp_sig_poll_raise(void);   /* returns while sp_sig_default_pending[0] and sp_sig_default_pending[1] are 0, as after a collection a safe point was asked to run (sp_gc_poll_due) */
-static SP_O0_INLINE SP_UNUSED SP_NORETURN void sp_sig_default_raise(int no) {
-  sp_sig_async_ok = 0;
-  if (no == SIGINT) sp_raise_cls("Interrupt", sp_exc_no_msg);   /* the message is empty, as the interrupt CRuby raises for the signal */
-  sp_pending_exc_obj = sp_signal_exc_new(sp_box_int((sp_int)no));
-  sp_raise_cls("SignalException", "SIGTERM");
-}
+SP_NORETURN void sp_sig_default_raise(int no);   /* lib/sp_cold.c */
 /* Raised at once only inside a blocking call (SP_SIG_BLOCKING): anywhere
    else the program may be inside malloc, the collector or stdio, whose state
    a raise would leave half-updated (#9222), so the signal is recorded for

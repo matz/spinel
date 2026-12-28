@@ -19,6 +19,4 @@ p go(l[n + 1], (ARGV[0] || "size").to_sym)
 p go(l[n + 8], (ARGV[0] || "size").to_sym)
 p go(l[n + 7], :method)
 p go(l[n], :method, :append).call(3)
-p l[n + 3].method(%i[sort max][n]).call
-p l[n + 3].method(%w[sort max][n + 1]).call
-p l[n + 1].method("up" + "case").call
+[[3, :sort], [3, "max"], [1, "up" + "case"]].each { |i, m| p l[n + i].method(m).call }

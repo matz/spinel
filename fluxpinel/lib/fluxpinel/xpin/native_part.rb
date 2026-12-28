@@ -51,7 +51,7 @@ module Fluxpinel
       # the packages
       def self.sources_text(files, dirs)
         rows = files.map { |f| "  #{f.inspect},\n" }
-        path = dirs.empty? ? "" : "#define FX_XPIN_LOAD_PATH #{dirs.join(':').inspect}\n"
+        path = dirs.empty? ? "" : "#define FX_XPIN_LOAD_PATH #{dirs.join(File::PATH_SEPARATOR).inspect}\n"
         "#define FX_KERNEL_SOURCES 1\n#{path}static const char *const fx_kernel_sources[] = {\n#{rows.join}  0\n};\n"
       end
 

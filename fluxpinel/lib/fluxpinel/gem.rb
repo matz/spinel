@@ -11,7 +11,7 @@
 module Gem
   # The gem directories. GEM_PATH comes before GEM_HOME, as in RubyGems.
   def self.path
-    dirs = __fx_gem_roots__.split(":")
+    dirs = __fx_gem_roots__.split(File::PATH_SEPARATOR)
     dirs.rotate! unless [ENV["GEM_HOME"], ENV["GEM_PATH"]].all? { |v| v.nil? || v.empty? }
     dirs.reject(&:empty?).uniq
   end

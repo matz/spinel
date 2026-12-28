@@ -424,3 +424,18 @@ int holder_static_handle_buf(Compiler *c, int node, Buf *b) {
     return 0;
   return holder_slot_buf(c, &h, b);
 }
+
+int main_ivars_ordered(Compiler *c) {
+  static const NodeTable *seen_nt;
+  static int seen_count = -1, ans;
+  if (seen_nt == c->nt && seen_count == c->nt->count) return ans;
+  static const char *const names[] = { "instance_variables", "remove_instance_variable" };
+  ans = 0;
+  for (int i = 0; i < 2 && !ans; i++)
+    for (int id = an_calls_named_first(c, names[i]); id >= 0 && !ans; id = an_calls_named_next(id)) {
+      int r = nt_ref(c->nt, id, "receiver");
+      ans = r >= 0 && comp_ntype(c, r) == TY_POLY;
+    }
+  seen_nt = c->nt; seen_count = c->nt->count;
+  return ans;
+}

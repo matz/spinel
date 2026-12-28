@@ -129,6 +129,42 @@ rand(*min_a)
 r_min = rand(*min_a)
 p [:int_min_ok, r_min.is_a?(Integer) && r_min >= 0 && r_min < 9223372036854775808]
 
+srand(42)
+n_min64 = ARGV.empty? ? (-9223372036854775807 - 1) : 1
+rand(n_min64)
+a_min64 = rand(1000)
+srand(42)
+v_min64 = rand(n_min64)
+b_min64 = rand(1000)
+srand(42)
+_x = rand(9223372036854775808)
+c_min64 = rand(1000)
+p [:int_min64_dyn, a_min64 == c_min64, b_min64 == c_min64, v_min64.is_a?(Integer) && v_min64 >= 0 && v_min64 < 9223372036854775808]
+
+srand(42)
+n_min32 = ARGV.empty? ? (-2147483647 - 1) : 1
+rand(n_min32)
+a_min32 = rand(1000)
+srand(42)
+v_min32 = rand(n_min32)
+b_min32 = rand(1000)
+srand(42)
+_x = rand(2147483648)
+c_min32 = rand(1000)
+p [:int_min32_dyn, a_min32 == c_min32, b_min32 == c_min32, v_min32.is_a?(Integer) && v_min32 >= 0 && v_min32 < 2147483648]
+
+srand(42)
+n_zero = ARGV.empty? ? 0 : 1
+rand(n_zero)
+a_zero = rand(1000)
+srand(42)
+v_zero = rand(n_zero)
+b_zero = rand(1000)
+srand(42)
+_x = rand
+c_zero = rand(1000)
+p [:int_zero_dyn, a_zero == c_zero, b_zero == c_zero, v_zero.is_a?(Float) && v_zero >= 0.0 && v_zero < 1.0]
+
 $stdout.freeze
 ok1 = false
 begin

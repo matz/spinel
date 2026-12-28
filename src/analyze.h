@@ -660,6 +660,9 @@ int elab_class_live_at(Compiler *c, int cls, int sg, LoadPoint p);
    only the run time knows? Made once for every history, as the record
    stands (a later entry asks it again). 0 before the record is made. */
 int elab_history_open(Compiler *c, int cls, int sg, const char *name);
+/* Does Object hold a def of name written inside a statement of a reopened Kernel's body, which Kernel's own lists
+   and queries name too (kr_object_arms)? */
+int elab_kernel_inner(Compiler *c, const char *name);
 /* ...does cls's own history of `name` hold a visibility word (`private :name`, a section), whose cell
    the run writes? */
 int elab_history_vis_word(Compiler *c, int cls, int sg, const char *name);
@@ -919,8 +922,11 @@ int elab_method_defs_only(Compiler *c, const char *name);
    instance method of a builtin module among those, or of Object's (Kernel's) table? Not a def only another class
    has, nor the module object's own methods (`name`, `instance_methods`), which the word does not find */
 int elab_module_has_method(Compiler *c, int mod, const char *nm);
+int elab_object_has_method(Compiler *c, const char *nm);   /* ...and does Object, by the record: a def of main's or of a reopened Object or Kernel, or a module either includes, wherever it stands? */
 /* does class cls's own body undef or remove name */
 int elab_removes_name(Compiler *c, int cls, const char *name);
+/* ...or a method's body, or a block? */
+int elab_takes_name(Compiler *c, int cls, const char *name);
 /* Does class cls, or a module it includes or prepends, undef instance method name, wherever that runs? */
 int elab_class_undefs(Compiler *c, int cls, const char *name, unsigned char *memo);
 /* Can a module included or prepended by cls supply name through its chain? */
@@ -1763,6 +1769,17 @@ void elab_builder_note(Compiler *c, int node, int kind, int site_def);
 /* nt_swap_nodes, and the record's entries of the two nodes trade places
    with their contents */
 void elab_swap_nodes(Compiler *c, int a, int b);
+/* Is `node` lexically inside a deferred method-defined guard (`defer_md_guard`
+   or `md_guard_elsif`) without an intervening def/lambda/block boundary? */
+static inline int an_in_md_guard(const NodeTable *nt, const int *par, int node) {
+  if (!par || node < 0 || node >= nt->count) return 0;
+  for (int p = par[node]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_DefNode || k == NK_LambdaNode || k == NK_BlockNode) return 0;
+    if (nt_is_cond_kind(k) && (nt_int(nt, p, "defer_md_guard", 0) || nt_int(nt, p, "md_guard_elsif", 0))) return 1;
+  }
+  return 0;
+}
 /* what constant reference ref (a ConstantReadNode or ConstantPathNode)
    names, read where statement `site` stands: ELAB_NO when it names no
    constant there and the record sees every write of the name there can
@@ -2130,6 +2147,13 @@ int nullable_int_value_for(Compiler *c, int id, int builtin_call);
    method answering nil or a reader over a scalar field), not counting the
    nil a safe-navigation guard adds. */
 int an_poly_dispatch_nullable(Compiler *c, int id, const char *name);
+/* Does an arm of the switch a call with a block takes, its method mi or an
+   override below class cid, take a block that can answer nil, so that the
+   call's value may be that nil? */
+int an_dispatch_hands_block_nil(Compiler *c, int call, int cid, int mi, const char *name);
+/* Is instance method mi an override: of a method its class inherits, or of
+   Object's or a top-level def's? */
+int an_scope_overrides(Compiler *c, int mi);
 /* 1: the typed Integer-valued Hash `node` evaluates to (TY_STR_INT_HASH /
    TY_INT_INT_HASH) may hold a nil VALUE; 0 for every other kind and for
    node < 0 (DESIGN.md D3b-ii) */
@@ -2238,6 +2262,7 @@ TyKind block_store_value_ty(Compiler *c, int body, int tail, TyKind joined, TyKi
    array). Excludes range-native methods (each/map/select/sum/min/count-no-arg). */
 int range_enum_redispatch(Compiler *c, int id);
 int hash_enum_redispatch(Compiler *c, int id);
+int range_hop_maybe_open(Compiler *c, int n);   /* a to_a put in front of a Range that may have an open side? */
 int prog_may_own_name(const NodeTable *nt, const char *nm, int an);   /* may the program give an object its own nm? */
 int an_reopen_owner(Compiler *c, int id, int cn);   /* a builtin class reopen's method of the call's name, or -1 */
 int an_reopen_owner_named(Compiler *c, int id, int cn, const char *name);
@@ -2292,6 +2317,9 @@ TyKind infer_uncached(Compiler *c, int id);
 /* infer_type answered node id as an Array subclass instance's Array (#7449) */
 void an_ary_viewed_mark(Compiler *c, int id);
 int an_ary_viewed(Compiler *c, int id);
+/* Does a class below k answer the op-write id's `[]` or `[]=` with its own,
+   ahead of the builtin's k has? */
+int an_ixw_user_below(Compiler *c, int id, int k);
 /* Pin/read the receiver node the inference should answer as `kind` while
    codegen re-enters a typed emitter for a boxed receiver (the face table in
    types.h). Node -1 clears the pin. */
@@ -2697,5 +2725,12 @@ int an_calls_named_next(int id);
 int ie_forwards_block_tail(Compiler *c, int node);
 int an_user_method_kinds(Compiler *c, const char *name);
 const char *builtin_class_of_type(TyKind t);
+
+/* A Lazy held as a value: whether the program calls `lazy`; what tells the driver that a compile met a chain no loop
+   takes in, `refused` refusals after its start, whose `lazy` stands at file and line; and that the second compile
+   writes the one there as a Lazy (NULL: they are all told) */
+int lazy_program_calls(const NodeTable *nt);
+void lazy_retry_note(int refused, const char *file, int line);
+void lazy_retry_placed(const char *file, int line);
 
 #endif

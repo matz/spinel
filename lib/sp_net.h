@@ -107,7 +107,10 @@ int sp_net_recv_from_addr_now(int fd, char *buf, int cap, int flags, char *addrb
 ssize_t sp_net_recvmsg_now(int fd, char *buf, size_t cap, int flags, void *ctl, size_t *ctllen, int *rflags,
                            char *addrbuf, int addrcap, int *port_out, int *fam_out);
 void sp_net_close_rights(void *ctl, size_t ctllen, int peek);
-ssize_t sp_net_sendmsg_now(int fd, const char *data, size_t len, int flags, const char *sa, size_t salen);
+int sp_net_cmsg_next(void *ctl, size_t ctllen, void **at, int *level, int *type, const char **data, size_t *len);
+size_t sp_net_cmsg_put(void *at, int level, int type, const char *data, size_t len);
+ssize_t sp_net_sendmsg_now(int fd, const char *data, size_t len, int flags, const char *sa, size_t salen,
+                           const void *ctl, size_t ctllen);
 
 /* ---- UNIX-domain stream sockets ---- */
 int sp_net_unix_listen(const char *path, int backlog);

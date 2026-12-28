@@ -317,7 +317,7 @@ static int kernel_fn_reaches(Compiler *c, int id, int recv, const char *name) {
     }
   }
   /* (a public_send is held to the function's visibility: Kernel's are private) */
-  if (nt_str(nt, id, "vis_enforce")) return 0;
+  if (nt_vis_enforce(nt, id)) return 0;
   /* (nor a send's arm on self that its guard picks for the subclasses defining the name: the function is its
      other branch, dsend_kernel_else, desugar_dynamic_send) */
   if (nt_ref(nt, id, "dsend_kernel_guard") >= 0) return 0;
@@ -917,11 +917,11 @@ int emit_op_kernel_rand(Compiler *c, const BopCtx *x, Buf *b) {
       buf_puts(b, "), 1)");
       return 1;
     }
-    /* rand(Bignum bound): a uniform Bigint in [0, bound) off the shared
+    /* rand(Bignum bound): a uniform Bigint in [0, |bound|) off the shared
        default stream (#3058) */
     if (repr_of(c, av[0]).big) {
-      buf_puts(b, "sp_bigint_rand(sp_random_default_get(), ");
-      emit_expr(c, av[0], b); buf_puts(b, ")");
+      buf_puts(b, "sp_bigint_rand(sp_random_default_get(), sp_bigint_abs_v(");
+      emit_expr(c, av[0], b); buf_puts(b, "))");
       return 1;
     }
     /* a boxed argument draws by its run-time kind: a Range or Float Range
@@ -937,7 +937,7 @@ int emit_op_kernel_rand(Compiler *c, const BopCtx *x, Buf *b) {
       return 1;
     }
     ReprKind a0k = repr_of(c, av[0]).kind;
-    if (a0k == RK_BOXED || (a0k == RK_OPT && !nt_str(nt, id, "vis_enforce"))) {
+    if (a0k == RK_BOXED || (a0k == RK_OPT && !nt_vis_enforce(nt, id))) {
       buf_puts(b, "sp_rand_poly(sp_random_default_get(), "); emit_boxed(c, av[0], b); buf_puts(b, ", 1)");
       return 1;
     }
@@ -947,10 +947,12 @@ int emit_op_kernel_rand(Compiler *c, const BopCtx *x, Buf *b) {
     int tn = ++g_tmp;
     buf_printf(b, "({ sp_int _t%d = ", tn);
     emit_int_expr(c, av[0], b);
-    buf_printf(b, "; if (_t%d < 0) _t%d = -_t%d; _t%d > 0"
-                  " ? sp_box_int(sp_krand_below(_t%d))"
-                  " : sp_box_float(sp_krand_float()); })",
-               tn, tn, tn, tn, tn);
+    buf_printf(b, "; _t%d == INTPTR_MIN"
+                  " ? sp_rand_poly(sp_random_default_get(), sp_box_int(_t%d), 1)"
+                  " : (_t%d == 0"
+                  " ? sp_box_float(sp_krand_float())"
+                  " : sp_box_int(sp_krand_below(_t%d < 0 ? -_t%d : _t%d))); })",
+               tn, tn, tn, tn, tn, tn);
     return 1;
   }
   case KRAND_SRAND:
@@ -1474,6 +1476,9 @@ int emit_op_kernel_output(Compiler *c, const BopCtx *x, Buf *b) {
          box, as such a call's own value is) */
       else if (ty_is_unknown_or_void(at) && ty_is_unknown_or_void(repr_of(c, id).as_ty)) buf_puts(b, tv);
       else if (oint_kind(at) && repr_opt_producer(c, id)) buf_printf(b, "%s(%s)", oint_unbox(at), tv);
+      /* (an object boxed just above needs no check of its class, which a program with no other boxed value lacks) */
+      else if (ty_is_object(at) && repr_as_ty(c, argv[0]) == at && c->classes[ty_object_class(at)].ary_root <= 0)
+        buf_printf(b, "%s(%s *)%s.v.p%s", comp_ty_value_obj(c, at) ? "(*" : "(", class_ctype(c, ty_object_class(at)), tv, ")");
       else emit_unbox_text(c, at, tv, b);
       buf_puts(b, "; })");
       return 1;
@@ -1553,6 +1558,455 @@ int emit_op_kernel_output(Compiler *c, const BopCtx *x, Buf *b) {
   return 1;
 }
 
+static int emit_kflow_int_temp(Compiler *c, int node) {
+  int tmp = ++g_tmp;
+  Buf nb = {0};
+  emit_int_expr(c, node, &nb);
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "sp_int _t%d = %s;\n", tmp, nb.p ? nb.p : "0");
+  free(nb.p);
+  return tmp;
+}
+
+static int emit_kflow_caller(Compiler *c, int id, int recv, int argc, const int *argv, Buf *b) {
+  /* Kernel#caller / caller(start) / caller(start, len) -> the current stack
+     (method-granularity, via sp_caller_now). Bare `caller` is `caller(1)`.
+     Also accepts caller(0..n) / caller(0...n) -- a Range literal with
+     integer endpoints -- and rewrites it to the (start, len) form. */
+  if (recv >= 0) return 0;
+  /* Range literal: caller(lo..hi) or caller(lo...hi) -> caller(lo, len). */
+  if (argc == 1 && nt_kind(c->nt, argv[0]) == NK_RangeNode) {
+    int rid = argv[0];
+    int left = nt_ref(c->nt, rid, "left");
+    int right = nt_ref(c->nt, rid, "right");
+    int excl = nt_range_excl(c->nt, rid);
+    if (left >= 0 && right >= 0) {
+      Repr ltyr = repr_of(c, left);
+      Repr rtyr = repr_of(c, right);
+      /* A boxed endpoint (a value out of a poly slot; under
+         --int-overflow=promote every Integer local and method answer)
+         is read through the checked unbox, which raises CRuby's TypeError
+         for a non-Integer, where the gate refused the program (#4766). */
+      if ((ltyr.as_ty == TY_INT || ltyr.kind == RK_BOXED) &&
+          (rtyr.as_ty == TY_INT || rtyr.kind == RK_BOXED)) {
+        /* Evaluate left and right into temps in source order so a
+           side-effecting endpoint (e.g. caller(foo()..bar())) runs each
+           call exactly once, left before right. */
+        int lt = emit_kflow_int_temp(c, left);
+        int rt = emit_kflow_int_temp(c, right);
+        buf_printf(b, "sp_caller(_t%d, 1, (_t%d - _t%d%s))", lt, rt, lt, excl ? "" : " + 1");
+        return 1;
+      }
+    }
+    unsupported_feature(c, id,
+      "caller(Range) only supports Range literals with integer endpoints "
+      "(e.g. caller(0..5)); pass start and length instead: caller(start, len)");
+  }
+  /* Non-literal Range argument: compile error instead of a runtime
+     crash with "no implicit conversion of Range into Integer". */
+  if (argc >= 1 && repr_of(c, argv[0]).range == TY_INT)
+    unsupported_feature(c, id,
+      "caller(Range) only supports Range literals with integer endpoints "
+      "(e.g. caller(0..5)); pass start and length instead: caller(start, len)");
+  buf_puts(b, "sp_caller(");
+  if (argc >= 1) emit_int_expr(c, argv[0], b); else buf_puts(b, "1");
+  if (argc == 2) { buf_puts(b, ", 1, "); emit_int_expr(c, argv[1], b); }
+  else buf_puts(b, ", 0, 0");
+  buf_puts(b, ")");
+  return 1;
+}
+
+static int emit_kflow_loop(Compiler *c, int id, int recv, Buf *b) {
+  /* (Kernel#loop with or without a block: cplan_kernel_loop is the block form) */
+  if (recv >= 0 || !cplan_bare_kernel(c, id)) return 0;
+  int blk = nt_ref(c->nt, id, "block");
+  if (blk < 0) {
+    /* blockless `loop` is an infinite Enumerator yielding nil (#3236). The
+       full `loop.with_index.<terminal>` chain over an infinite generator is not
+       wired yet (it is unsupported for endless ranges too), but the bare
+       Enumerator and its #next / #first / #take / #each work. */
+    buf_puts(b, "sp_loop_enum()");
+    return 1;
+  }
+  TyKind bt = repr_as_ty(c, id);
+  /* a value-less `break` (or none at all) makes the loop's value nil:
+     ride the poly slot so the nil default is the result */
+  if (bt == TY_UNKNOWN || bt == TY_NIL) bt = TY_POLY;
+  int t = ++g_tmp;
+  emit_indent(g_pre, g_indent); emit_ctype(c, bt, g_pre);
+  buf_printf(g_pre, " _t%d = %s;\n", t,
+             bt == TY_RANGE ? "(sp_Range){0}" : default_value_from_compiler(c, bt));
+  /* rooted like the while form's: a `break <v>` stores it here and then
+     runs the ensure bodies it leaves, which may allocate */
+  if (ty_gc_holds_refs(c, bt)) {
+    emit_indent(g_pre, g_indent);
+    emit_gc_root_tmp_refs_h(c, bt, 1, t, g_pre);
+    buf_puts(g_pre, "\n");
+  }
+  /* Kernel#loop rescues StopIteration to terminate; wrap in a setjmp,
+     unless nothing in the body can raise one (loop_may_stop) */
+  int frame = loop_may_stop(c, id), ind = g_indent + (frame ? 1 : 0);
+  if (frame) {
+    emit_indent(g_pre, g_indent); buf_puts(g_pre, "sp_exc_enter();\n");
+    emit_indent(g_pre, g_indent); buf_puts(g_pre, "if (setjmp(sp_exc_stack[sp_exc_top-1]) == 0) {\n");
+  }
+  emit_indent(g_pre, ind); buf_puts(g_pre, "for (;;) {\n");
+  /* The frame this loop opened is live for its body: a `return` from
+     inside must pop it (see the statement-form loop). The break base is
+     taken AFTER the bump -- a `break` leaves through the code below the
+     loop, which pops that frame itself. */
+  if (frame) g_cg.fn.exc_frame_depth++;
+  CgLoopState sv_loop = cg_loop_enter();
+  g_cg.loop.brk_ser_var = NULL;  /* break here targets this loop */
+  g_cg.loop.res_poly = (bt == TY_POLY);   /* box a scalar `break <v>` into the poly slot */
+  char lb_buf[32]; snprintf(lb_buf, sizeof lb_buf, "_t%d", t);
+  g_cg.loop.break_var = lb_buf;
+  g_cg.loop.break_ty = bt;
+  int lbody = kernel_loop_body(c, id, blk);
+  /* (it may run for good, as the statement form's: another thread, a signal and the exit wait on its polls) */
+  emit_loop_polls(c, lbody, g_pre, ind + 1, 1, g_loop_poll.poll_nest + 1, 0);
+  emit_stmts(c, lbody, g_pre, ind + 1);
+  if (frame) g_cg.fn.exc_frame_depth--;
+  cg_loop_leave(sv_loop);
+  emit_indent(g_pre, ind); buf_puts(g_pre, "}\n");
+  if (frame) {
+    emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "SP_EXC_POP(1);\n");
+    emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
+    emit_indent(g_pre, g_indent); buf_puts(g_pre, "else {\n");
+    emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "sp_exc_top--;\n");
+    emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "sp_gc_nroots = sp_exc_rootmark[sp_exc_top]; sp_rescue_sp = sp_rescue_mark[sp_exc_top];\n");
+    /* a non-local unwind (a break to a scope outside the loop) passes
+       through, as in the statement form (codegen_iter.c) */
+    emit_indent(g_pre, g_indent + 1);
+    buf_puts(g_pre, "if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();\n");
+    emit_indent(g_pre, g_indent + 1);
+    buf_puts(g_pre, "if (!sp_exc_cls_matches((const char *)sp_last_exc_cls, \"StopIteration\")) { sp_pending_exc_obj = sp_exc_obj[sp_exc_top]; sp_bt_keep = 1; sp_raise_cls(sp_exc_cls[sp_exc_top], sp_exc_msg[sp_exc_top]); }\n");
+    /* the loop's value is the exhausted iteration's result (#3588) */
+    if (bt == TY_POLY) {
+      emit_indent(g_pre, g_indent + 1);
+      buf_printf(g_pre, "if (sp_exc_obj[sp_exc_top]) _t%d = ((sp_Exception *)sp_exc_obj[sp_exc_top])->result;\n", t);
+    }
+    emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
+  }
+  buf_printf(b, "_t%d", t);
+  return 1;
+}
+
+static void emit_kflow_catch_bind_param(Compiler *c, int arg, const char *pnm,
+                                        LocalVar *lv, int is_handle) {
+  Buf vb = {0};
+  if (lv->type == TY_POLY) emit_boxed(c, arg, &vb);
+  else if (is_handle) emit_strbuf_value(c, arg, &vb);
+  else emit_expr(c, arg, &vb);
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "lv_%s = %s;\n", rename_local(pnm), vb.p ? vb.p : "");
+  free(vb.p);
+}
+
+static int emit_kflow_catch_tag(Compiler *c, int blk, int argc, const int *argv, int t) {
+  const NodeTable *nt = c->nt;
+  int tag_kind = 0;
+  /* a tag the block takes that is neither a literal nor a variable read
+     (`catch(Pt.new) { |t| t }`): run it once into the parameter and make
+     the tag of that, as emit_catch_tag makes one of the value; the
+     parameter was left nil, and a method called on it segfaulted */
+  const char *ctp0 = argc == 1 ? block_param_name(c, blk, 0) : NULL;
+  NodeKind ctk = argc == 1 ? nt_kind(nt, argv[0]) : NK_NONE;
+  Scope *ccbs = ctp0 ? comp_scope_of(c, blk) : NULL;
+  LocalVar *cclv = ccbs ? scope_local(ccbs, ctp0) : NULL;
+  TyKind cpt = cclv ? cclv->type : TY_UNKNOWN;
+  int cpth = cclv ? repr_of_slot(c, cclv).handle : 0;
+  int plain_tag = ctk == NK_SymbolNode || ctk == NK_StringNode ||
+                  ctk == NK_IntegerNode || ctk == NK_LocalVariableReadNode;
+  int expr_tag = ctp0 && cclv && (!plain_tag || (ctk == NK_StringNode && cpth)) &&
+                 (cpt == TY_POLY || ty_is_object(cpt) || cpt == TY_INT || cpt == TY_SYMBOL || cpt == TY_STRING);
+  if (expr_tag) {
+    const char *lv = rename_local(ctp0);
+    emit_kflow_catch_bind_param(c, argv[0], ctp0, cclv, cpth);
+    emit_indent(g_pre, g_indent);
+    if (cpt == TY_POLY) {
+      buf_printf(g_pre, "sp_catch_tag[sp_catch_top] = sp_catch_tag_of(lv_%s, &sp_catch_tag_kind[sp_catch_top]);\n", lv);
+      tag_kind = -1;
+    }
+    else if (ty_is_object(cpt)) {
+      buf_printf(g_pre, "sp_catch_tag[sp_catch_top] = lv_%s ? (const char *)(void *)lv_%s : (const char *)&sp_catch_nil_tag;\n", lv, lv);
+      tag_kind = 1;
+    }
+    else if (cpt == TY_INT) {
+      buf_printf(g_pre, "sp_catch_tag[sp_catch_top] = (const char *)(intptr_t)(lv_%s);\n", lv);
+      tag_kind = 1;
+    }
+    else if (cpt == TY_SYMBOL) {
+      buf_printf(g_pre, "sp_catch_tag[sp_catch_top] = sp_sym_to_s(lv_%s);\n", lv);
+      tag_kind = 0;
+    }
+    else if (cpth) {
+      buf_printf(g_pre, "sp_catch_tag[sp_catch_top] = (const char *)(void *)lv_%s;\n", lv);
+      tag_kind = 3;
+    }
+    else {
+      buf_printf(g_pre, "sp_catch_tag[sp_catch_top] = lv_%s;\n", lv);
+      tag_kind = 2;
+    }
+  }
+  else if (argc == 1) {
+    Buf tgb = {0};
+    tag_kind = emit_catch_tag(c, argv[0], &tgb);
+    emit_indent(g_pre, g_indent);
+    if (tag_kind < 0)   /* a boxed tag: its kind is the value's, decided at run time */
+      buf_printf(g_pre, "sp_catch_tag[sp_catch_top] = sp_catch_tag_of(%s, &sp_catch_tag_kind[sp_catch_top]);\n", tgb.p ? tgb.p : "sp_box_nil()");
+    else
+      buf_printf(g_pre, "sp_catch_tag[sp_catch_top] = %s;\n", tgb.p ? tgb.p : "");
+    free(tgb.p);
+    /* the block takes the tag it was given (a literal, or a variable
+       read again: neither runs anything) */
+    if (ctp0 && plain_tag && cclv && cclv->type != TY_UNKNOWN)
+      emit_kflow_catch_bind_param(c, argv[0], ctp0, cclv, cpth);
+  }
+  else {
+    /* `catch { |tag| ... }`: mint a fresh, content-unique heap tag per
+       entry (CRuby mints a new Object; a serial-unique name string gives
+       the same only-this-invocation matching). Rooted for the body's
+       duration -- the body can allocate. */
+    int th = ++g_tmp;
+    emit_indent(g_pre, g_indent);
+    /* (the tag is a handle, which the block parameter holds and a
+       throw hands on as one, so the catch registers the handle itself,
+       matched by identity as a handle) */
+    buf_printf(g_pre, "sp_String *_t%d = sp_String_new_shared(sp_sprintf(\"#<catch:%%lld>\", (long long)++sp_catch_seq)); ", th);
+    emit_gc_root_tmp_h(c, TY_STRING, 1, th, g_pre);
+    buf_puts(g_pre, "\n");
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "const char *_ctag%d = (const char *)(void *)_t%d; (void)_ctag%d;\n", t, th, t);
+    emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_catch_tag[sp_catch_top] = _ctag%d;\n", t);
+    /* matched by identity, as the block parameter holding this very tag
+       is: a copy of it (`tag.dup`) is another object */
+    tag_kind = 3;
+    const char *bp0 = block_param_name(c, blk, 0);
+    if (bp0) {
+      Scope *csc = comp_scope_of(c, blk);
+      LocalVar *clv = csc ? scope_local(csc, bp0) : NULL;
+      emit_indent(g_pre, g_indent);
+      /* (one representation: in the parameter slot's face) */
+      Repr crp = repr_of_slot(c, clv);
+      int clh = crp.handle;
+      /* (a slot the body also writes another kind to holds the tag boxed,
+         its handle itself) */
+      if (crp.kind == RK_BOXED)
+        buf_printf(g_pre, "lv_%s = sp_box_obj(_t%d, SP_BUILTIN_STRBUF);\n", rename_local(bp0), th);
+      else
+        buf_printf(g_pre, "lv_%s = %s_t%d%s;\n", rename_local(bp0),
+                   str_handle_face_open(clh), th, str_handle_face_close(clh));
+    }
+  }
+  return tag_kind;
+}
+
+static int emit_kflow_catch(Compiler *c, int id, int recv, int argc, const int *argv, Buf *b) {
+  /* catch(:tag) { ... [throw :tag, val] ... } as expression: a setjmp scope
+     whose value is the block's last expression, or the thrown value. */
+  if (recv >= 0 || !cplan_bare_kernel(c, id)) return 0;
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block");
+  if (blk < 0) return 0;
+  TyKind bt = repr_of(c, id).as_ty;
+  /* NIL: a body whose tail is a break-less loop; ride the int slot (0). */
+  int was_nil_typed = bt == TY_UNKNOWN || bt == TY_VOID || bt == TY_NIL;
+  if (was_nil_typed) bt = TY_INT;
+  int ptr = proc_slot_is_ptr(bt);
+  int t = ++g_tmp;
+  /* a number answer that can be nil (a thrown nil, a nullable tail, a
+     bare `throw` into a nil-typed catch riding the int slot) is held
+     with its nil beside the value */
+  int opt_prod = repr_opt_producer(c, id);
+  int c_oint = oint_kind(bt) && (was_nil_typed || opt_prod);
+  emit_indent(g_pre, g_indent);
+  if (c_oint) buf_printf(g_pre, "%s _t%d = %s;\n", oint_ctype(bt), t, oint_nil(bt));
+  else { emit_ctype(c, bt, g_pre); buf_printf(g_pre, " _t%d = %s;\n", t, default_value_from_compiler(c, bt)); }
+  /* the temp holds the value until the surrounding expression reads it,
+     past whatever an operand after this one hoists (the begin value's
+     temp, emit_expr); in front of the catch, so the landing's watermark
+     restore keeps the root. A catch that is its statement, all that a write
+     stores or a return's one value is read at once and takes none. */
+  if (ty_gc_holds_refs(c, bt) && !hoisted_value_is_stmt(c, id)) {
+    emit_indent(g_pre, g_indent); emit_gc_root_tmp_refs(c, bt, t, g_pre); buf_puts(g_pre, "\n");
+  }
+  emit_indent(g_pre, g_indent); buf_puts(g_pre, "sp_catch_check_depth();\n");
+  int tag_kind = emit_kflow_catch_tag(c, blk, argc, argv, t);
+  if (tag_kind >= 0) {
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "sp_catch_tag_kind[sp_catch_top] = %d;\n", tag_kind);
+  }
+  emit_indent(g_pre, g_indent);
+  buf_puts(g_pre, "sp_catch_val[sp_catch_top] = sp_box_nil();\n");
+  /* record the exception-handler depth at this catch's entry so a `throw`
+     can run intervening `ensure` blocks before delivering here. */
+  emit_indent(g_pre, g_indent); buf_puts(g_pre, "sp_catch_exc_top[sp_catch_top] = sp_exc_top;\n");
+  emit_indent(g_pre, g_indent); buf_puts(g_pre, "sp_catch_rootmark[sp_catch_top] = sp_gc_nroots;\n");
+  emit_indent(g_pre, g_indent); buf_puts(g_pre, "sp_catch_top++;\n");
+  emit_jump_handler_save(g_pre, g_indent, t);
+  /* A throw can leave a method with a Proc return home at this same
+     exception depth. Restore the chain that was live at catch entry. */
+  emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_proc_home *_cph%d = sp_proc_ret_head;\n", t);
+  emit_indent(g_pre, g_indent);
+  buf_puts(g_pre, "if (setjmp(sp_catch_stack[sp_catch_top-1]) == 0) {\n");
+  /* the entry is dropped on any way out of the block but the throw's
+     longjmp (sp_catch_scope_end): a `return` there leaves past the pop */
+  emit_indent(g_pre, g_indent + 1);
+  buf_printf(g_pre, "int SP_CLEANUP(sp_catch_scope_end) _ccg%d = sp_catch_top - 1; (void)_ccg%d;\n", t, t);
+  /* a bare break in a catch body keeps today's C-break behavior */
+  const char *sv_cser = g_cg.loop.brk_ser_var; g_cg.loop.brk_ser_var = NULL;
+  int body = nt_ref(nt, blk, "body");
+  int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+  emit_block_lead(c, body, bn - 1, g_pre, g_indent + 1);
+  if (bn > 0) {
+    int last = bb[bn - 1];
+    int last_throw = cplan_kernel_diverges(c, last, g_cg.self.ie_class_id, g_cg.self.emitting_class_id);
+    Repr lr = repr_of(c, last);
+    TyKind lt = lr.as_ty;
+    /* TY_NIL includes a tail `loop { throw ... }` (a break-less loop
+       infers nil): it produces no value to store, only effects. */
+    if (last_throw || lt == TY_VOID || lt == TY_UNKNOWN || lt == TY_NIL) {
+      emit_stmt(c, last, g_pre, g_indent + 1);
+    }
+    else {
+      /* build the value into its own buffer first: emitting it straight
+         into g_pre let a nested construct (another catch) append ITS
+         statements in the middle of the assignment (#3706) */
+      Buf cvb = {0};
+      int sv_ind = g_indent; g_indent = g_indent + 1;
+      if (bt == TY_POLY && lr.kind != RK_BOXED) emit_boxed(c, last, &cvb);
+      else if (c_oint) emit_oint_expr(c, last, bt, &cvb);
+      else if (bt != TY_POLY && lr.kind == RK_BOXED) {
+        Buf ub = {0}; emit_expr(c, last, &ub);
+        emit_unbox_text(c, bt, ub.p ? ub.p : "sp_box_nil()", &cvb);
+        free(ub.p);
+      }
+      /* (an object of a class below the catch's value's: the store spells the cast) */
+      else emit_expr_slot(c, last, bt, &cvb);
+      g_indent = sv_ind;
+      emit_indent(g_pre, g_indent + 1);
+      buf_printf(g_pre, "_t%d = %s;\n", t, cvb.p ? cvb.p : "0");
+      free(cvb.p);
+    }
+  }
+  emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "sp_catch_top--;\n");
+  g_cg.loop.brk_ser_var = sv_cser;
+  emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
+  emit_indent(g_pre, g_indent); buf_puts(g_pre, "else {\n");
+  emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "sp_catch_top--;\n");
+  emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "sp_gc_nroots = sp_catch_rootmark[sp_catch_top];\n");
+  emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_proc_ret_head = _cph%d;\n", t);
+  emit_jump_handler_restore(g_pre, g_indent + 1, t);
+  emit_indent(g_pre, g_indent + 1);
+  /* a kind with an unbox of its own reads through it (emit_unbox_text): a
+     String thrown as a mutable String's box carries the handle, not the
+     bytes, and an Array box may hold another kind */
+  if (ptr && !ty_traits_of(bt)) {
+    buf_printf(g_pre, "_t%d = (", t); emit_ctype(c, bt, g_pre);
+    buf_printf(g_pre, ")sp_catch_val[sp_catch_top].v.p;\n");
+  }
+  else if (bt == TY_POLY) {
+    buf_printf(g_pre, "_t%d = sp_catch_val[sp_catch_top];\n", t);
+  }
+  else if (c_oint) {
+    buf_printf(g_pre, "_t%d = %s(sp_catch_val[sp_catch_top]);\n", t, oint_unbox(bt));
+  }
+  else {
+    buf_printf(g_pre, "_t%d = ", t);
+    emit_unbox_nilable_text(c, bt, "sp_catch_val[sp_catch_top]", g_pre);
+    buf_puts(g_pre, ";\n");
+  }
+  emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
+  /* a nil-typed catch held its slot as the oint only to take a bare
+     throw's nil: its consumer reads the int slot as before */
+  if (c_oint && !opt_prod) buf_printf(b, "_t%d.v", t);
+  else buf_printf(b, "_t%d", t);
+  return 1;
+}
+
+static int emit_kflow_throw(Compiler *c, int id, int recv, int argc, const int *argv, Buf *b) {
+  /* throw :tag[, val] -> non-local jump to the matching catch scope. */
+  if (recv >= 0) return 0;
+  int tag_kind = 0;
+  Buf tb = {0};
+  if (argc >= 1) tag_kind = emit_catch_tag(c, argv[0], &tb);
+  else buf_puts(&tb, "(&(\"\\xff\")[1])");
+  /* (a throw read as a value, `"#{throw :x}"`, is its type's zero, or
+     nil, after the jump that never returns) */
+  TyKind vt = repr_as_ty(c, id);
+  buf_puts(b, "({ ");
+  if (tag_kind < 0) buf_printf(b, "sp_throw_boxed(%s, ", tb.p ? tb.p : "sp_box_nil()");
+  else buf_printf(b, "sp_throw(%s, %d, ", tb.p ? tb.p : "", tag_kind);
+  free(tb.p);
+  if (argc >= 2) emit_boxed(c, argv[1], b);
+  else buf_puts(b, "sp_box_nil()");
+  buf_puts(b, ")");
+  buf_printf(b, "; %s; })", vt == TY_VOID || vt == TY_UNKNOWN || vt == TY_NIL ? "sp_box_nil()" : raise_tail_value_c(c, vt));
+  return 1;
+}
+
+static int emit_kflow_backtick(Compiler *c, int id, int recv, const char *name,
+                               const int *argv, Buf *b) {
+  const NodeTable *nt = c->nt;
+  /* `("cmd"): Kernel#` itself, which a backtick literal is beside a def of
+     ` (desugar_user_backtick), where self does not reach that def (nor a
+     module the top level includes or main extends, as inference asks), and
+     Kernel.`("cmd"), and self's in a poly self dispatch's builtin default */
+  if (nt_kind(nt, argv[0]) == NK_SplatNode ||
+      repr_of(c, argv[0]).as_ty != TY_STRING ||
+      !(recv < 0 ? !cplan_has_method(c, id, -1, name, CT_INCLUDED)
+                 : an_kernel_backtick_recv(c, id, recv, 0, view_builtin_arm_call(id))))
+    return 0;
+  /* self in the default can be a BasicObject subclass's instance, which
+     has no Kernel#`: it raises, as CRuby does */
+  Buf gb = {0};
+  if (recv >= 0 && view_builtin_arm_call(id)) {
+    Buf rb = {0};
+    emit_expr(c, recv, &rb);
+    const char *rv = rb.p ? rb.p : "sp_box_nil()";
+    int nbl = 0, *bl = an_blank_slates_lacking(c, "`", &nbl);
+    for (int i = 0; i < nbl; i++)
+      buf_printf(&gb, "%s(%s.tag == SP_TAG_OBJ && %s.cls_id == %d)", gb.p ? " || " : "", rv, rv, bl[i]);
+    free(bl);
+    if (gb.p)
+      buf_printf(b, "((%s) ? ((void)sp_raise_nomethod(sp_nomethod_msg(\"`\", %s)), (const char *)NULL) : ", gb.p, rv);
+    free(rb.p);
+  }
+  buf_puts(b, "sp_backtick(");
+  emit_str_expr(c, argv[0], b);
+  buf_puts(b, gb.p ? "))" : ")");
+  free(gb.p);
+  return 1;
+}
+
+static int emit_kflow_trap(Compiler *c, int id, int recv, int argc, const int *argv, Buf *b) {
+  /* trap(...) / Signal.trap(...): install the handler (a string command or a
+     proc/block), validate the designator, and return the previous handler
+     (#2736, #2737, #2749). */
+  if (argc < 1) return 0;
+  const NodeTable *nt = c->nt;
+  int is_trap = (recv < 0);
+  if (!is_trap && nt_is_const_ref_kind(nt_kind(nt, recv))) {
+    const char *rn = nt_str(nt, recv, "name");
+    if (rn && sp_streq(rn, "Signal")) is_trap = 1;
+  }
+  if (!is_trap) return 0;
+  g_cgp.uses_symbols = 1;   /* :INT designators resolve through the sym table */
+  buf_puts(b, "sp_signal_trap(");
+  emit_boxed(c, argv[0], b);
+  buf_puts(b, ", ");
+  if (nt_ref(nt, id, "block") >= 0) {
+    buf_puts(b, "sp_box_proc(");
+    emit_proc_literal(c, id, b);
+    buf_puts(b, ")");
+  }
+  else if (argc >= 2) emit_boxed(c, argv[1], b);
+  else buf_puts(b, "sp_box_str_new((&(\"\\xff\" \"DEFAULT\")[1]))");
+  buf_puts(b, ")");
+  return 1;
+}
+
 /* Kernel#caller, #caller_locations, #loop, #catch, #throw, `, #system and #trap (BOPE_KERNEL_FLOW, stage 1) */
 int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
   enum {
@@ -1569,69 +2023,14 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
     {"system",           KFLOW_SYSTEM},
     {"trap",             KFLOW_TRAP},
   };
-  const NodeTable *nt = c->nt;
   int id = x->id, recv = x->recv, argc = x->argc;
   const char *name = x->name;
   uint8_t op = KERNEL_OP_FIND(k_flow_ops, name);
   if (!op) return 0;
-  const int *argv = call_args(nt, id, &argc);
+  const int *argv = call_args(c->nt, id, &argc);
   switch (op) {
   case KFLOW_CALLER:
-    /* Kernel#caller / caller(start) / caller(start, len) -> the current stack
-       (method-granularity, via sp_caller_now). Bare `caller` is `caller(1)`.
-       Also accepts caller(0..n) / caller(0...n) -- a Range literal with
-       integer endpoints -- and rewrites it to the (start, len) form. */
-    if (recv >= 0) return 0;
-    /* Range literal: caller(lo..hi) or caller(lo...hi) -> caller(lo, len). */
-    if (argc == 1 &&
-        nt_kind(c->nt, argv[0]) == NK_RangeNode) {
-      int rid = argv[0];
-      int left = nt_ref(c->nt, rid, "left");
-      int right = nt_ref(c->nt, rid, "right");
-      int excl = nt_range_excl(c->nt, rid);
-      Repr ltyr = repr_of(c, left >= 0 ? left : -1);
-      TyKind lty = left >= 0 ? ltyr.as_ty : TY_UNKNOWN;
-      Repr rtyr = repr_of(c, right >= 0 ? right : -1);
-      TyKind rty = right >= 0 ? rtyr.as_ty : TY_UNKNOWN;
-      /* A boxed endpoint (a value out of a poly slot; under
-         --int-overflow=promote every Integer local and method answer)
-         is read through the checked unbox, which raises CRuby's TypeError
-         for a non-Integer, where the gate refused the program (#4766). */
-      if (left >= 0 && right >= 0 &&
-          (lty == TY_INT || ltyr.kind == RK_BOXED) && (rty == TY_INT || rtyr.kind == RK_BOXED)) {
-        /* Evaluate left and right into temps in source order so a
-           side-effecting endpoint (e.g. caller(foo()..bar())) runs each
-           call exactly once, left before right. */
-        int lt = ++g_tmp, rt = ++g_tmp;
-        Buf lb; memset(&lb, 0, sizeof lb); emit_int_expr(c, left, &lb);
-        emit_indent(g_pre, g_indent);
-        buf_printf(g_pre, "sp_int _t%d = %s;\n", lt, lb.p ? lb.p : "0");
-        free(lb.p);
-        Buf rb; memset(&rb, 0, sizeof rb); emit_int_expr(c, right, &rb);
-        emit_indent(g_pre, g_indent);
-        buf_printf(g_pre, "sp_int _t%d = %s;\n", rt, rb.p ? rb.p : "0");
-        free(rb.p);
-        buf_printf(b, "sp_caller(_t%d, 1, (_t%d - _t%d%s))", lt, rt, lt,
-                   excl ? "" : " + 1");
-        return 1;
-      }
-      unsupported_feature(c, id,
-        "caller(Range) only supports Range literals with integer endpoints "
-        "(e.g. caller(0..5)); pass start and length instead: caller(start, len)");
-    }
-    /* Non-literal Range argument: compile error instead of a runtime
-       crash with "no implicit conversion of Range into Integer". */
-    if (argc >= 1 && repr_of(c, argv[0]).range == TY_INT)
-      unsupported_feature(c, id,
-        "caller(Range) only supports Range literals with integer endpoints "
-        "(e.g. caller(0..5)); pass start and length instead: caller(start, len)");
-    buf_puts(b, "sp_caller(");
-    if (argc >= 1) emit_int_expr(c, argv[0], b); else buf_puts(b, "1");
-    if (argc == 2) { buf_puts(b, ", 1, "); emit_int_expr(c, argv[1], b); }
-    else buf_puts(b, ", 0, 0");
-    buf_puts(b, ")");
-    return 1;
-
+    return emit_kflow_caller(c, id, recv, argc, argv, b);
   case KFLOW_CALLER_LOCATIONS:
     /* caller_locations: no runtime frame stack in AOT builds (as with `caller`),
        so this is an empty array of locations -- an Array, never nil. The (start,
@@ -1640,403 +2039,28 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
        tripping -Wunused-value. */
     if (recv >= 0) return 0;
     buf_puts(b, "(");
-    for (int ai = 0; ai < argc; ai++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[ai], b); buf_puts(b, "), "); }
+    for (int ai = 0; ai < argc; ai++) {
+      buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[ai], b); buf_puts(b, "), ");
+    }
     buf_puts(b, "sp_PolyArray_new())");
     return 1;
-
-  case KFLOW_LOOP: {
-    /* (Kernel#loop with or without a block: cplan_kernel_loop is the block form) */
-    if (recv >= 0 || !cplan_bare_kernel(c, id)) return 0;
-    int blk = nt_ref(nt, id, "block");
-    if (blk >= 0) {
-      TyKind bt = repr_as_ty(c, id);
-      /* a value-less `break` (or none at all) makes the loop's value nil:
-         ride the poly slot so the nil default is the result */
-      if (bt == TY_UNKNOWN || bt == TY_NIL) bt = TY_POLY;
-      int t = ++g_tmp;
-      emit_indent(g_pre, g_indent); emit_ctype(c, bt, g_pre);
-      buf_printf(g_pre, " _t%d = %s;\n", t,
-                 bt == TY_RANGE ? "(sp_Range){0}" : default_value_from_compiler(c, bt));
-      /* rooted like the while form's: a `break <v>` stores it here and then
-         runs the ensure bodies it leaves, which may allocate */
-      if (ty_gc_holds_refs(c, bt)) {
-        emit_indent(g_pre, g_indent);
-        emit_gc_root_tmp_refs_h(c, bt, 1, t, g_pre);
-        buf_puts(g_pre, "\n");
-      }
-      /* Kernel#loop rescues StopIteration to terminate; wrap in a setjmp,
-         unless nothing in the body can raise one (loop_may_stop) */
-      int frame = loop_may_stop(c, id), ind = g_indent + (frame ? 1 : 0);
-      if (frame) {
-        emit_indent(g_pre, g_indent); buf_puts(g_pre, "sp_exc_enter();\n");
-        emit_indent(g_pre, g_indent); buf_puts(g_pre, "if (setjmp(sp_exc_stack[sp_exc_top-1]) == 0) {\n");
-      }
-      emit_indent(g_pre, ind); buf_puts(g_pre, "for (;;) {\n");
-      /* The frame this loop opened is live for its body: a `return` from
-         inside must pop it (see the statement-form loop). The break base is
-         taken AFTER the bump -- a `break` leaves through the code below the
-         loop, which pops that frame itself. */
-      if (frame) g_cg.fn.exc_frame_depth++;
-      CgLoopState sv_loop = cg_loop_enter();
-      g_cg.loop.brk_ser_var = NULL;  /* break here targets this loop */
-      g_cg.loop.res_poly = (bt == TY_POLY);   /* box a scalar `break <v>` into the poly slot */
-      char lb_buf[32]; snprintf(lb_buf, sizeof lb_buf, "_t%d", t);
-      g_cg.loop.break_var = lb_buf;
-      g_cg.loop.break_ty = bt;
-      int lbody = kernel_loop_body(c, id, blk);
-      /* (it may run for good, as the statement form's: another thread, a signal and the exit wait on its polls) */
-      emit_loop_polls(c, lbody, g_pre, ind + 1, 1, g_loop_poll.poll_nest + 1, 0);
-      emit_stmts(c, lbody, g_pre, ind + 1);
-      if (frame) g_cg.fn.exc_frame_depth--;
-      cg_loop_leave(sv_loop);
-      emit_indent(g_pre, ind); buf_puts(g_pre, "}\n");
-      if (frame) {
-        emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "SP_EXC_POP(1);\n");
-        emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
-        emit_indent(g_pre, g_indent); buf_puts(g_pre, "else {\n");
-        emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "sp_exc_top--;\n");
-        emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "sp_gc_nroots = sp_exc_rootmark[sp_exc_top]; sp_rescue_sp = sp_rescue_mark[sp_exc_top];\n");
-        /* a non-local unwind (a break to a scope outside the loop) passes
-           through, as in the statement form (codegen_iter.c) */
-        emit_indent(g_pre, g_indent + 1);
-        buf_puts(g_pre, "if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();\n");
-        emit_indent(g_pre, g_indent + 1);
-        buf_puts(g_pre, "if (!sp_exc_cls_matches((const char *)sp_last_exc_cls, \"StopIteration\")) { sp_pending_exc_obj = sp_exc_obj[sp_exc_top]; sp_bt_keep = 1; sp_raise_cls(sp_exc_cls[sp_exc_top], sp_exc_msg[sp_exc_top]); }\n");
-        /* the loop's value is the exhausted iteration's result (#3588) */
-        if (bt == TY_POLY) {
-          emit_indent(g_pre, g_indent + 1);
-          buf_printf(g_pre, "if (sp_exc_obj[sp_exc_top]) _t%d = ((sp_Exception *)sp_exc_obj[sp_exc_top])->result;\n", t);
-        }
-        emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
-      }
-      buf_printf(b, "_t%d", t);
-      return 1;
-    }
-    /* blockless `loop` is an infinite Enumerator yielding nil (#3236). The
-       full `loop.with_index.<terminal>` chain over an infinite generator is not
-       wired yet (it is unsupported for endless ranges too), but the bare
-       Enumerator and its #next / #first / #take / #each work. */
-    buf_puts(b, "sp_loop_enum()");
-    return 1;
-  }
-
-  case KFLOW_CATCH: {
-    /* catch(:tag) { ... [throw :tag, val] ... } as expression: a setjmp scope
-       whose value is the block's last expression, or the thrown value. */
-    if (recv >= 0 || !cplan_bare_kernel(c, id)) return 0;
-    int blk = nt_ref(nt, id, "block");
-    if (blk < 0) return 0;
-    TyKind bt = repr_of(c, id).as_ty;
-    /* NIL: a body whose tail is a break-less loop; ride the int slot (0). */
-    int was_nil_typed = bt == TY_UNKNOWN || bt == TY_VOID || bt == TY_NIL;
-    if (was_nil_typed) bt = TY_INT;
-    int ptr = proc_slot_is_ptr(bt);
-    int t = ++g_tmp;
-    /* a number answer that can be nil (a thrown nil, a nullable tail, a
-       bare `throw` into a nil-typed catch riding the int slot) is held
-       with its nil beside the value */
-    int c_oint = oint_kind(bt) && (was_nil_typed || repr_opt_producer(c, id));
-    emit_indent(g_pre, g_indent);
-    if (c_oint) buf_printf(g_pre, "%s _t%d = %s;\n", oint_ctype(bt), t, oint_nil(bt));
-    else { emit_ctype(c, bt, g_pre); buf_printf(g_pre, " _t%d = %s;\n", t, default_value_from_compiler(c, bt)); }
-    /* the temp holds the value until the surrounding expression reads it,
-       past whatever an operand after this one hoists (the begin value's
-       temp, emit_expr); in front of the catch, so the landing's watermark
-       restore keeps the root. A catch that is its statement, all that a write
-       stores or a return's one value is read at once and takes none. */
-    if (ty_gc_holds_refs(c, bt) && !hoisted_value_is_stmt(c, id)) { emit_indent(g_pre, g_indent); emit_gc_root_tmp_refs(c, bt, t, g_pre); buf_puts(g_pre, "\n"); }
-    emit_indent(g_pre, g_indent); buf_puts(g_pre, "sp_catch_check_depth();\n");
-    int tag_kind = 0;
-    /* a tag the block takes that is neither a literal nor a variable read
-       (`catch(Pt.new) { |t| t }`): run it once into the parameter and make
-       the tag of that, as emit_catch_tag makes one of the value; the
-       parameter was left nil, and a method called on it segfaulted */
-    const char *ctp0 = argc == 1 ? block_param_name(c, blk, 0) : NULL;
-    NodeKind ctk = argc == 1 ? nt_kind(nt, argv[0]) : NK_NONE;
-    Scope *ccbs = ctp0 ? comp_scope_of(c, blk) : NULL;
-    LocalVar *cclv = ccbs ? scope_local(ccbs, ctp0) : NULL;
-    TyKind cpt = cclv ? cclv->type : TY_UNKNOWN;
-    int expr_tag = ctp0 && cclv &&
-                   ((ctk != NK_SymbolNode && ctk != NK_StringNode && ctk != NK_IntegerNode &&
-                     ctk != NK_LocalVariableReadNode) ||
-                    (ctk == NK_StringNode && repr_of_slot(c, cclv).handle)) &&
-                   (cpt == TY_POLY || ty_is_object(cpt) || cpt == TY_INT || cpt == TY_SYMBOL || cpt == TY_STRING);
-    if (expr_tag) {
-      const char *lv = rename_local(ctp0);
-      int cpth = repr_of_slot(c, cclv).handle;
-      Buf vb; memset(&vb, 0, sizeof vb);
-      if (cpt == TY_POLY) emit_boxed(c, argv[0], &vb);
-      else if (cpth) emit_strbuf_value(c, argv[0], &vb);
-      else emit_expr(c, argv[0], &vb);
-      emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "lv_%s = %s;\n", lv, vb.p ? vb.p : "");
-      free(vb.p);
-      emit_indent(g_pre, g_indent);
-      if (cpt == TY_POLY) {
-        buf_printf(g_pre, "sp_catch_tag[sp_catch_top] = sp_catch_tag_of(lv_%s, &sp_catch_tag_kind[sp_catch_top]);\n", lv);
-        tag_kind = -1;
-      }
-      else if (ty_is_object(cpt)) {
-        buf_printf(g_pre, "sp_catch_tag[sp_catch_top] = lv_%s ? (const char *)(void *)lv_%s : (const char *)&sp_catch_nil_tag;\n", lv, lv);
-        tag_kind = 1;
-      }
-      else if (cpt == TY_INT) {
-        buf_printf(g_pre, "sp_catch_tag[sp_catch_top] = (const char *)(intptr_t)(lv_%s);\n", lv);
-        tag_kind = 1;
-      }
-      else if (cpt == TY_SYMBOL) {
-        buf_printf(g_pre, "sp_catch_tag[sp_catch_top] = sp_sym_to_s(lv_%s);\n", lv);
-        tag_kind = 0;
-      }
-      else if (cpth) {
-        buf_printf(g_pre, "sp_catch_tag[sp_catch_top] = (const char *)(void *)lv_%s;\n", lv);
-        tag_kind = 3;
-      }
-      else {
-        buf_printf(g_pre, "sp_catch_tag[sp_catch_top] = lv_%s;\n", lv);
-        tag_kind = 2;
-      }
-    }
-    else if (argc == 1) {
-      Buf tgb; memset(&tgb, 0, sizeof tgb);
-      tag_kind = emit_catch_tag(c, argv[0], &tgb);
-      emit_indent(g_pre, g_indent);
-      if (tag_kind < 0)   /* a boxed tag: its kind is the value's, decided at run time */
-        buf_printf(g_pre, "sp_catch_tag[sp_catch_top] = sp_catch_tag_of(%s, &sp_catch_tag_kind[sp_catch_top]);\n", tgb.p ? tgb.p : "sp_box_nil()");
-      else
-        buf_printf(g_pre, "sp_catch_tag[sp_catch_top] = %s;\n", tgb.p ? tgb.p : "");
-      free(tgb.p);
-      /* the block takes the tag it was given (a literal, or a variable
-         read again: neither runs anything) */
-      const char *tp0 = block_param_name(c, blk, 0);
-      NodeKind tk = nt_kind(nt, argv[0]);
-      if (tp0 && (tk == NK_SymbolNode || tk == NK_StringNode || tk == NK_IntegerNode ||
-                  tk == NK_LocalVariableReadNode)) {
-        Scope *cbs = comp_scope_of(c, blk);
-        LocalVar *clv = cbs ? scope_local(cbs, tp0) : NULL;
-        if (clv && clv->type != TY_UNKNOWN) {
-          Buf vb; memset(&vb, 0, sizeof vb);
-          if (clv->type == TY_POLY) emit_boxed(c, argv[0], &vb);
-          else if (repr_of_slot(c, clv).handle) emit_strbuf_value(c, argv[0], &vb);
-          else emit_expr(c, argv[0], &vb);
-          emit_indent(g_pre, g_indent);
-          buf_printf(g_pre, "lv_%s = %s;\n", rename_local(tp0), vb.p ? vb.p : "");
-          free(vb.p);
-        }
-      }
-    }
-    else {
-      /* `catch { |tag| ... }`: mint a fresh, content-unique heap tag per
-         entry (CRuby mints a new Object; a serial-unique name string gives
-         the same only-this-invocation matching). Rooted for the body's
-         duration -- the body can allocate. */
-      emit_indent(g_pre, g_indent);
-      /* (the tag is a handle, which the block parameter holds and a
-         throw hands on as one, so the catch registers the handle itself,
-         matched by identity as a handle) */
-      buf_printf(g_pre, "sp_String *_ctagh%d = sp_String_new_shared(sp_sprintf(\"#<catch:%%lld>\", (long long)++sp_catch_seq)); SP_GC_ROOT(_ctagh%d);\n", t, t);
-      emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "const char *_ctag%d = (const char *)(void *)_ctagh%d; (void)_ctag%d;\n", t, t, t);
-      emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_catch_tag[sp_catch_top] = _ctag%d;\n", t);
-      /* matched by identity, as the block parameter holding this very tag
-         is: a copy of it (`tag.dup`) is another object */
-      tag_kind = 3;
-      const char *bp0 = block_param_name(c, blk, 0);
-      if (bp0) {
-        Scope *csc = comp_scope_of(c, blk);
-        LocalVar *clv = csc ? scope_local(csc, bp0) : NULL;
-        emit_indent(g_pre, g_indent);
-        /* (one representation: in the parameter slot's face) */
-        Repr crp = repr_of_slot(c, clv);
-        int clh = crp.handle;
-        /* (a slot the body also writes another kind to holds the tag boxed,
-           its handle itself) */
-        if (crp.kind == RK_BOXED)
-          buf_printf(g_pre, "lv_%s = sp_box_obj(_ctagh%d, SP_BUILTIN_STRBUF);\n", rename_local(bp0), t);
-        else
-          buf_printf(g_pre, "lv_%s = %s_ctagh%d%s;\n", rename_local(bp0),
-                     str_handle_face_open(clh), t, str_handle_face_close(clh));
-      }
-    }
-    if (tag_kind >= 0) {
-      emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "sp_catch_tag_kind[sp_catch_top] = %d;\n", tag_kind);
-    }
-    emit_indent(g_pre, g_indent);
-    buf_puts(g_pre, "sp_catch_val[sp_catch_top] = sp_box_nil();\n");
-    /* record the exception-handler depth at this catch's entry so a `throw`
-       can run intervening `ensure` blocks before delivering here. */
-    emit_indent(g_pre, g_indent); buf_puts(g_pre, "sp_catch_exc_top[sp_catch_top] = sp_exc_top;\n");
-    emit_indent(g_pre, g_indent); buf_puts(g_pre, "sp_catch_rootmark[sp_catch_top] = sp_gc_nroots;\n");
-    emit_indent(g_pre, g_indent); buf_puts(g_pre, "sp_catch_top++;\n");
-    emit_jump_handler_save(g_pre, g_indent, t);
-    /* A throw can leave a method with a Proc return home at this same
-       exception depth. Restore the chain that was live at catch entry. */
-    emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_proc_home *_cph%d = sp_proc_ret_head;\n", t);
-    emit_indent(g_pre, g_indent);
-    buf_puts(g_pre, "if (setjmp(sp_catch_stack[sp_catch_top-1]) == 0) {\n");
-    /* the entry is dropped on any way out of the block but the throw's
-       longjmp (sp_catch_scope_end): a `return` there leaves past the pop */
-    emit_indent(g_pre, g_indent + 1);
-    buf_printf(g_pre, "int SP_CLEANUP(sp_catch_scope_end) _ccg%d = sp_catch_top - 1; (void)_ccg%d;\n", t, t);
-    /* a bare break in a catch body keeps today's C-break behavior */
-    const char *sv_cser = g_cg.loop.brk_ser_var; g_cg.loop.brk_ser_var = NULL;
-    int body = nt_ref(nt, blk, "body");
-    int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
-    emit_block_lead(c, body, bn - 1, g_pre, g_indent + 1);
-    if (bn > 0) {
-      int last = bb[bn - 1];
-      int last_throw = cplan_kernel_diverges(c, last, g_cg.self.ie_class_id, g_cg.self.emitting_class_id);
-      Repr lr = repr_of(c, last);
-      TyKind lt = lr.as_ty;
-      /* TY_NIL includes a tail `loop { throw ... }` (a break-less loop
-         infers nil): it produces no value to store, only effects. */
-      if (last_throw || lt == TY_VOID || lt == TY_UNKNOWN || lt == TY_NIL) {
-        emit_stmt(c, last, g_pre, g_indent + 1);
-      }
-      else {
-        /* build the value into its own buffer first: emitting it straight
-           into g_pre let a nested construct (another catch) append ITS
-           statements in the middle of the assignment (#3706) */
-        Buf cvb; memset(&cvb, 0, sizeof cvb);
-        int sv_ind = g_indent; g_indent = g_indent + 1;
-        if (bt == TY_POLY && lr.kind != RK_BOXED) emit_boxed(c, last, &cvb);
-        else if (c_oint) emit_oint_expr(c, last, bt, &cvb);
-        else if (bt != TY_POLY && lr.kind == RK_BOXED) {
-          Buf ub = {0}; emit_expr(c, last, &ub);
-          emit_unbox_text(c, bt, ub.p ? ub.p : "sp_box_nil()", &cvb);
-          free(ub.p);
-        }
-        /* (an object of a class below the catch's value's: the store spells the cast) */
-        else emit_expr_slot(c, last, bt, &cvb);
-        g_indent = sv_ind;
-        emit_indent(g_pre, g_indent + 1);
-        buf_printf(g_pre, "_t%d = %s;\n", t, cvb.p ? cvb.p : "0");
-        free(cvb.p);
-      }
-    }
-    emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "sp_catch_top--;\n");
-    g_cg.loop.brk_ser_var = sv_cser;
-    emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
-    emit_indent(g_pre, g_indent); buf_puts(g_pre, "else {\n");
-    emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "sp_catch_top--;\n");
-    emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "sp_gc_nroots = sp_catch_rootmark[sp_catch_top];\n");
-    emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_proc_ret_head = _cph%d;\n", t);
-    emit_jump_handler_restore(g_pre, g_indent + 1, t);
-    emit_indent(g_pre, g_indent + 1);
-    /* a kind with an unbox of its own reads through it (emit_unbox_text): a
-       String thrown as a mutable String's box carries the handle, not the
-       bytes, and an Array box may hold another kind */
-    if (ptr && !ty_traits_of(bt)) {
-      buf_printf(g_pre, "_t%d = (", t); emit_ctype(c, bt, g_pre);
-      buf_printf(g_pre, ")sp_catch_val[sp_catch_top].v.p;\n");
-    }
-    else if (bt == TY_POLY) {
-      buf_printf(g_pre, "_t%d = sp_catch_val[sp_catch_top];\n", t);
-    }
-    else if (c_oint) {
-      buf_printf(g_pre, "_t%d = %s(sp_catch_val[sp_catch_top]);\n", t, oint_unbox(bt));
-    }
-    else {
-      buf_printf(g_pre, "_t%d = ", t);
-      emit_unbox_nilable_text(c, bt, "sp_catch_val[sp_catch_top]", g_pre);
-      buf_puts(g_pre, ";\n");
-    }
-    emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
-    /* a nil-typed catch held its slot as the oint only to take a bare
-       throw's nil: its consumer reads the int slot as before */
-    if (c_oint && !repr_opt_producer(c, id)) buf_printf(b, "_t%d.v", t);
-    else buf_printf(b, "_t%d", t);
-    return 1;
-  }
-
-  case KFLOW_THROW: {
-    /* throw :tag[, val] -> non-local jump to the matching catch scope. */
-    if (recv >= 0) return 0;
-    int tag_kind = 0;
-    Buf tb; memset(&tb, 0, sizeof tb);
-    if (argc >= 1) tag_kind = emit_catch_tag(c, argv[0], &tb);
-    else buf_puts(&tb, "(&(\"\\xff\")[1])");
-    /* (a throw read as a value, `"#{throw :x}"`, is its type's zero, or
-       nil, after the jump that never returns) */
-    TyKind vt = repr_as_ty(c, id);
-    buf_puts(b, "({ ");
-    if (tag_kind < 0) buf_printf(b, "sp_throw_boxed(%s, ", tb.p ? tb.p : "sp_box_nil()");
-    else buf_printf(b, "sp_throw(%s, %d, ", tb.p ? tb.p : "", tag_kind);
-    free(tb.p);
-    if (argc >= 2) emit_boxed(c, argv[1], b);
-    else buf_puts(b, "sp_box_nil()");
-    buf_puts(b, ")");
-    buf_printf(b, "; %s; })", vt == TY_VOID || vt == TY_UNKNOWN || vt == TY_NIL ? "sp_box_nil()" : raise_tail_value_c(c, vt));
-    return 1;
-  }
-
+  case KFLOW_LOOP:
+    return emit_kflow_loop(c, id, recv, b);
+  case KFLOW_CATCH:
+    return emit_kflow_catch(c, id, recv, argc, argv, b);
+  case KFLOW_THROW:
+    return emit_kflow_throw(c, id, recv, argc, argv, b);
   case KFLOW_BACKTICK:
-    /* `("cmd"): Kernel#` itself, which a backtick literal is beside a def of
-       ` (desugar_user_backtick), where self does not reach that def (nor a
-       module the top level includes or main extends, as inference asks), and
-       Kernel.`("cmd"), and self's in a poly self dispatch's builtin default */
-    if (nt_kind(nt, argv[0]) != NK_SplatNode &&
-        repr_of(c, argv[0]).as_ty == TY_STRING &&
-        (recv < 0 ? !cplan_has_method(c, id, -1, name, CT_INCLUDED)
-                  : an_kernel_backtick_recv(c, id, recv, 0, view_builtin_arm_call(id)))) {
-      /* self in the default can be a BasicObject subclass's instance, which
-         has no Kernel#`: it raises, as CRuby does */
-      Buf gb; memset(&gb, 0, sizeof gb);
-      if (recv >= 0 && view_builtin_arm_call(id)) {
-        Buf rb; memset(&rb, 0, sizeof rb);
-        emit_expr(c, recv, &rb);
-        const char *rv = rb.p ? rb.p : "sp_box_nil()";
-        int nbl = 0, *bl = an_blank_slates_lacking(c, "`", &nbl);
-        for (int i = 0; i < nbl; i++)
-          buf_printf(&gb, "%s(%s.tag == SP_TAG_OBJ && %s.cls_id == %d)", gb.p ? " || " : "", rv, rv, bl[i]);
-        free(bl);
-        if (gb.p) {
-          buf_printf(b, "((%s) ? ((void)sp_raise_nomethod(sp_nomethod_msg(\"`\", %s)), (const char *)NULL) : ", gb.p, rv);
-        }
-        free(rb.p);
-      }
-      buf_puts(b, "sp_backtick(");
-      emit_str_expr(c, argv[0], b);
-      buf_puts(b, gb.p ? "))" : ")");
-      free(gb.p);
-      return 1;
-    }
-    return 0;
-
+    return emit_kflow_backtick(c, id, recv, name, argv, b);
   case KFLOW_SYSTEM:
     /* system(cmd, ...) expr: run, and answer true, false or nil */
     if (recv >= 0) return 0;
     emit_system_call(c, id, argv, argc, b);
     return 1;
-
-  case KFLOW_TRAP: {
-    /* trap(...) / Signal.trap(...): install the handler (a string command or a
-       proc/block), validate the designator, and return the previous handler
-       (#2736, #2737, #2749). */
-    if (argc < 1) return 0;
-    int is_trap = (recv < 0);
-    if (!is_trap && nt_is_const_ref_kind(nt_kind(nt, recv))) {
-      const char *rn = nt_str(nt, recv, "name");
-      if (rn && sp_streq(rn, "Signal")) is_trap = 1;
-    }
-    if (!is_trap) return 0;
-    g_cgp.uses_symbols = 1;   /* :INT designators resolve through the sym table */
-    buf_puts(b, "sp_signal_trap(");
-    emit_boxed(c, argv[0], b);
-    buf_puts(b, ", ");
-    if (nt_ref(nt, id, "block") >= 0) {
-      buf_puts(b, "sp_box_proc(");
-      emit_proc_literal(c, id, b);
-      buf_puts(b, ")");
-    }
-    else if (argc >= 2) emit_boxed(c, argv[1], b);
-    else buf_puts(b, "sp_box_str_new((&(\"\\xff\" \"DEFAULT\")[1]))");
-    buf_puts(b, ")");
-    return 1;
-  }
-
-  default: return 0;
+  case KFLOW_TRAP:
+    return emit_kflow_trap(c, id, recv, argc, argv, b);
+  default:
+    return 0;
   }
 }
 

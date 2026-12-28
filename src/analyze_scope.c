@@ -1310,6 +1310,8 @@ static int collect_dm_each_unroll(Compiler *c, int id, const WalkCtx *w) {
     names[k] = mname;
   }
   if (scope_idx >= 0 && scope_idx < c->nscopes) scope_local_intern(&c->scopes[scope_idx], bv);
+  /* (its block is the first element's from here on: no run of a macro reads it as the loop's, ct_exec_call) */
+  nt_node_set_int((NodeTable *)nt, dc, "dm_unrolled", 1);
   /* Snapshot element node ids and variable name before mutating NodeTable.
      Clone dblk for k > 0 BEFORE substituting into kblks[0] == dblk so every
      method starts from the untouched template and no orphaned AST remains. */
@@ -2610,7 +2612,7 @@ static int method_never_named(Compiler *c, const char *name) {
   static const NodeKind opw[] = { NK_CallOperatorWriteNode, NK_CallOrWriteNode, NK_CallAndWriteNode };
   for (size_t i = 0; i < sizeof opw / sizeof *opw; i++)
     NT_FOREACH_KIND(nt, opw[i], k) {
-      const char *r = nt_str(nt, k, "read_name"), *w = nt_str(nt, k, "write_name");
+      const char *r = nt_str(nt, k, "name"), *w = nt_str(nt, k, "write_name");
       if ((r && sp_streq(r, name)) || (w && sp_streq(w, name))) return 0;
     }
   NT_FOREACH_KIND(nt, NK_SymbolNode, k) {
@@ -3770,6 +3772,441 @@ static void dm_block_keywords_to_rest(Compiler *c, int blk) {
   comp_grow_node_arrays(c);
 }
 
+static int walk_scope_singleton_class(Compiler *c, int id, WalkCtx *wp) {
+  int scope_idx = wp->scope, class_id = wp->cls;
+  /* `class << self` inside a class body defines class methods on the
+     enclosing class; `class << Const` (a constant naming a class/module)
+     defines them on that named class instead. A singleton-class block on an
+     arbitrary object (`class << obj`) has no per-object dispatch here, so
+     only the resolvable receivers are special-cased; anything else falls
+     through to the generic walk and is rejected loudly during codegen. */
+  int target_class = class_id;
+  int supported = 0, native_reopen = 0;
+  int sexpr = nt_ref(c->nt, id, "expression");
+  NodeKind exk = nt_kind(c->nt, sexpr);
+  if (exk == NK_SelfNode) {
+    supported = 1;
+    /* inside an instance method, self is whichever instance runs it, and
+       the body's defs are that one object's, which stand here as class
+       methods no call on the object reaches: marked, and a call that
+       would reach one is refused (refuse_self_singleton_calls, #11157) */
+    Scope *es = scope_idx >= 0 ? &c->scopes[scope_idx] : NULL;
+    if (es && es->def_node >= 0 && nt_kind(c->nt, es->def_node) == NK_DefNode && !es->is_cmethod && class_id >= 0) {
+      int sb = nt_ref(c->nt, id, "body"), nsb = 0;
+      const int *sbs = sb >= 0 && nt_kind(c->nt, sb) == NK_StatementsNode ? nt_arr(c->nt, sb, "body", &nsb) : NULL;
+      for (int i = 0; i < nsb; i++)
+        if (nt_kind(c->nt, sbs[i]) == NK_DefNode) nt_node_set_int((NodeTable *)c->nt, sbs[i], "sg_self_in_method", 1);
+    }
+  }
+  else if (nt_is_const_ref_kind(exk)) {
+    elab_place_path(c, id, sexpr, &wp->pos);   /* (the record names the class there) */
+    int ci = singleton_const_class(c, sexpr, class_id);
+    native_reopen = ci == -2;
+    if (ci >= 0 || native_reopen) {
+      target_class = ci >= 0 ? ci : -1;
+      supported = 1;
+    }
+  }
+  if (!supported) return 0;
+  /* the load record still places the receiver, which this walk does
+     not enter, and a body with rescue clauses, whose statements it
+     does not register */
+  elab_walk_rest(c, sexpr, elab_child(c, id, sexpr, &wp->pos));
+  int sbody = nt_ref(c->nt, id, "body");
+  if (sbody >= 0) {
+    nt_node_set_int((NodeTable *)c->nt, sbody, "singleton_body", 1);
+    WalkCtx bw = *wp;
+    bw.pos = elab_child(c, id, sbody, &wp->pos);
+    if (nt_kind(c->nt, sbody) != NK_StatementsNode) elab_walk_rest(c, sbody, bw.pos);
+    /* read again at each step: the hooks its definitions call are
+       spliced after them (elab_fire_after) */
+    for (int k = 0;; k++) {
+      int n = 0;
+      const int *stmts = nt_arr(c->nt, sbody, "body", &n);
+      if (k >= n) break;
+      int s = stmts[k];
+      const char *sty = nt_type(c->nt, s);
+      if (!sty) continue;
+      sclass_walk_child(c, sbody, s, &bw, target_class, 0, native_reopen ? sexpr : -1, class_id);
+      if (nt_kind(c->nt, sbody) == NK_StatementsNode) elab_fire_after(c, sbody, k);
+    }
+    c->nscope[id] = scope_idx;
+    c->nscope[sbody] = scope_idx;
+  }
+  return 1;
+}
+
+static int walk_scope_class_or_mod(Compiler *c, int id, NodeKind ty_k, WalkCtx *wp, int *child_class_out) {
+  int class_id = wp->cls;
+  int cp = nt_ref(c->nt, id, "constant_path");
+  int alias = elab_header_entity(c, id, &wp->pos);
+  if ((ty_k == NK_ClassNode || ty_k == NK_ModuleNode) && header_reopen_raises(c, id)) {
+    walk_scope_in(c, id, *wp);   /* the raise the header became */
+    return 1;
+  }
+  const char *cname = cp >= 0 ? key_name(c, cp) : NULL;
+  int cls_toplevel = class_id < 0 && cp >= 0 &&
+                     nt_kind(c->nt, cp) == NK_ConstantReadNode;
+  /* An earlier pass mangles a nested name to `Outer__Inner`: test the leaf. */
+  const char *cls_leaf = cname;
+  if (cname && !cls_toplevel) {
+    for (const char *q = strstr(cname, "__"); q; q = strstr(q + 1, "__")) cls_leaf = q + 2;
+  }
+  /* `module String` reopening a builtin CLASS is CRuby's TypeError; reject
+     with that message instead of colliding with the runtime's sp_<Name> C
+     type (a raw C error). A lexically nested or path-qualified
+     `module A::Encoding` names a fresh constant in CRuby, but the generated
+     C type is the bare tail name and still collides -- refuse that loudly
+     too, as unsupported rather than TypeError. */
+  if (ty_k == NK_ModuleNode && cname &&
+      ((is_builtin_class_name(cname) && !is_builtin_module_name(cname) && !qc_rule_nested(c, id)) ||
+       (is_untabled_native_class_name(cls_leaf) && !header_qualified(c, id, cp, wp->cblock)))) {
+    int ln = (int)nt_int(c->nt, id, "node_line", 0);
+    const char *file = c->nt->source_file ? c->nt->source_file : "source.rb";
+    /* (CRuby's TypeError where the header stands) */
+    if (cls_toplevel) {
+      char msg[300];
+      snprintf(msg, sizeof msg, "%s is not a module", cname);
+      header_becomes_raise(c, id, "TypeError", msg);
+      walk_scope_in(c, id, *wp);
+      return 1;
+    }
+    fprintf(stderr, "spinel: %s:%d: unsupported module name '%s': "
+                    "collides with the builtin class of that name\n", file, ln, cname);
+    exit(1);
+  }
+  /* The reverse: `class Comparable` reopens a builtin MODULE as a class,
+     which CRuby refuses with a TypeError. So does `class ::Comparable`
+     anywhere, and a `class Kernel` in a Class.new block, which opens no
+     constant scope of its own. Any other nested or path-qualified name
+     (`R::Warning`) is a fresh constant, whose generated C name carries its
+     namespace, so it is a class like any other. */
+  int names_root = cls_toplevel ||
+                   (cp >= 0 && nt_kind(c->nt, cp) == NK_ConstantPathNode && nt_ref(c->nt, cp, "parent") < 0) ||
+                   (cp >= 0 && nt_kind(c->nt, cp) == NK_ConstantReadNode && class_id >= 0 && wp->cblock);
+  if (ty_k == NK_ClassNode && cname && is_builtin_module_const_name(cls_leaf) && names_root) {
+    /* (CRuby's TypeError where the header stands, with its line for a builtin's definition) */
+    char msg[300];
+    snprintf(msg, sizeof msg, "%s is not a class\n:: previous definition of %s was here", cls_leaf, cls_leaf);
+    header_becomes_raise(c, id, "TypeError", msg);
+    walk_scope_in(c, id, *wp);
+    return 1;
+  }
+  /* `class CONST` where CONST aliases an existing class reopens that class:
+     the alias is the write the load record holds of the header's name in
+     its owner, before it (elab_header_entity). Rewrite the AST name so
+     every later pass (registration, includes) agrees. */
+  if (cname && alias >= 0) {
+    g_alias_header = 1;
+    const char *real = resolve_alias_value(c, nt_ref(c->nt, alias, "value"));
+    g_alias_header = 0;
+    if (real && ty_k == NK_ClassNode && cls_toplevel && is_builtin_module_const_name(real)) {
+      /* (CRuby's TypeError where the header stands, with the line of the alias's write) */
+      const char *fp = nt_file_path(c->nt, (int)nt_int(c->nt, alias, "node_file", 0));
+      char msg[700];
+      snprintf(msg, sizeof msg, "%s is not a class\n%s:%lld: previous definition of %s was here", cname,
+               fp && *fp ? fp : "source.rb", nt_int(c->nt, alias, "node_line", 0), cname);
+      header_becomes_raise(c, id, "TypeError", msg);
+      walk_scope_in(c, id, *wp);
+      return 1;
+    }
+    if (real) {
+      char buf[256]; snprintf(buf, sizeof buf, "%s", real);  /* copy: set frees cname */
+      nt_set_str((NodeTable *)c->nt, cp, "name", buf);
+      cname = key_name(c, cp);
+      cls_leaf = cname;  /* the old leaf pointed into the freed name */
+    }
+  }
+  if (ty_k == NK_ClassNode && cname)
+    refuse_native_class_reopen(c, id, id, cp, class_id, wp->cblock, cls_leaf);
+  *child_class_out = elab_rec_open(c, id, cp, cname, NULL, class_cref(c, class_id, wp->cblock));
+  return 0;
+}
+
+static int walk_scope_def(Compiler *c, int id, int class_id) {
+  const char *name = nt_str(c->nt, id, "name");
+  Scope *s = comp_scope_new(c, name, id);
+  int new_idx = c->nscopes - 1;
+  elab_def_scope(c, id, new_idx);
+  { s->body = nt_ref(c->nt, id, "body"); comp_touch_scope(s->idx); }
+  { s->class_id = class_id; comp_touch_scope_shape(c, s->idx); }   /* instance method of the enclosing class */
+  /* `def self.foo` / `def Klass.foo`: a class (singleton) method. */
+  int defrecv = nt_ref(c->nt, id, "receiver");
+  if (defrecv >= 0) {
+    { s->is_cmethod = 1; comp_touch_scope_shape(c, s->idx); }
+    defrecv = nt_def_receiver(c->nt, defrecv);
+    /* `def Klass.foo` with an explicit constant receiver (typically defined
+       outside the class body, where the enclosing class_id is -1) attaches
+       to that class's singleton chain rather than becoming a top-level free
+       function. `def self.foo` keeps the enclosing class. */
+    if (nt_is_const_ref_kind(nt_kind(c->nt, defrecv))) {
+      int rci = singleton_const_class(c, defrecv, class_id);
+      if (rci >= 0) { s->class_id = rci; comp_touch_scope_shape(c, s->idx); }
+      else if (rci == -2) singleton_reopen_mark(c, id, defrecv, class_id);
+    }
+  }
+  if (def_takes_forwarding(c->nt, id)) s->params_later = 1;   /* (scope_forwarding_params) */
+  else collect_def_params(c, id, s);
+  return new_idx;
+}
+
+static void walk_scope_define_method(Compiler *c, int id, WalkCtx *wp, int *child_out) {
+  int scope_idx = wp->scope, class_id = wp->cls, dead = wp->dead;
+  /* define_method(:literal_name) { ... }: register as a method scope.
+     At class scope it becomes an instance method; at top level a free
+     function (class_id stays -1), matching `def`. */
+  const char *dm_cn = nt_str(c->nt, id, "name");
+  int dm_recv = nt_ref(c->nt, id, "receiver");
+  if (is_define_method_name(dm_cn) && (scope_idx > 0 || wp->direct >= 0) &&
+      (dm_recv < 0 || nt_kind(c->nt, dm_recv) == NK_SelfNode)) {
+    int an = nt_ref(c->nt, id, "arguments"), ac = 0;
+    const int *av = an >= 0 ? nt_arr(c->nt, an, "arguments", &ac) : NULL;
+    /* `&` of a Proc that desugar_define_method_proc_arg did not turn into
+       the call's block (a constant, a parameter, a call's result): the
+       body is a value only the run time holds */
+    int bk = nt_ref(c->nt, id, "block");
+    int bx = bk >= 0 && nt_kind(c->nt, bk) == NK_BlockArgumentNode ? nt_ref(c->nt, bk, "expression") : -2;
+    int proc_ref = ac == 1 && bx != -2 && (bx < 0 || nt_kind(c->nt, bx) != NK_SymbolNode);
+    /* so is a body held in a local and passed as the second argument in a
+       class body (`reader = lambda { ... }; define_method(:a, reader)`):
+       compiled as a plain proc of the body it sat in, its ivars read the
+       class's slots where the defined method's read the instance's. A
+       Method or UnboundMethod a call answers (`define_method(:esc,
+       ERB::Escape.instance_method(:html_escape))`, Rack::Utils) is left to
+       the routes that take it, as before. (In a method body the
+       define_method is refused as one; see codegen's "in a method body"
+       rule) */
+    if (ac == 2 && bx == -2 && scope_idx == 0 && nt_kind(c->nt, av[1]) == NK_LocalVariableReadNode) proc_ref = 1;
+    if (ac > 0 && (proc_ref || (nt_kind(c->nt, av[0]) != NK_SymbolNode && nt_kind(c->nt, av[0]) != NK_StringNode)) &&
+        !an_user_method_reaches(c, dm_cn, scope_idx == 0 || c->scopes[scope_idx].is_cmethod)) {
+      NodeTable *nt = (NodeTable *)c->nt;
+      int hook = !proc_ref && in_method_hook(c, scope_idx), umk_kept = umk_edit_begin(c, id);
+      int ds = detached_scope(c);
+      file_detached(c, nt_ref(nt, id, "block"), ds, 0);
+      /* (in a method hook the call raises where it runs, after its arguments: they stay the method's) */
+      if (hook) {
+        nt_node_set_int(nt, id, "dm_hook", 1);
+        nt_node_set_ref(nt, id, "dm_held", an);
+      }
+      else file_detached(c, an, ds, 0);
+      nt_node_set_int(nt, id, "define_method_name", proc_ref ? 2 : 1);
+      if (!proc_ref) ct_note_computed_definer(c);
+      /* what the call was, for a class-body macro whose body it is
+         (ct_macro_form): its name, arguments and block */
+      nt_node_set_str(nt, id, "dm_name", dm_cn);
+      nt_node_set_int(nt, id, "dm_args", an);
+      nt_node_set_int(nt, id, "dm_block", bk);
+      nt_node_set_str(nt, id, "name", "raise");
+      nt_node_set_ref(nt, id, "receiver", -1);
+      nt_node_set_ref(nt, id, "block", -1);
+      nt_node_set_ref(nt, id, "arguments", -1);
+      umk_edit_end(c, umk_kept);
+      dm_cn = nt_str(nt, id, "name");
+    }
+  }
+  int dm_is_dm  = dm_cn && sp_streq(dm_cn, "define_method") &&
+                  (dm_recv < 0 || (nt_kind(c->nt, dm_recv) == NK_SelfNode &&
+                                   class_id >= 0 && (scope_idx == 0 || c->scopes[scope_idx].is_cmethod) &&
+                                   !an_user_method_reaches(c, "define_method", 1)));
+  int dm_is_dsm = dm_cn && sp_streq(dm_cn, "define_singleton_method");
+  /* define_singleton_method registers a class method on the resolved target:
+     a class constant receiver, `self` in a class body, or no receiver (the
+     enclosing class). An arbitrary-instance singleton has no compile-time
+     class, so it is not registered (the later call rejects). */
+  int dm_cmethod = dm_is_dm && wp->dm_sclass, dm_cls = class_id, dm_ok = dm_is_dm;
+  if (dm_is_dsm) {
+    dm_cmethod = 1;
+    NodeKind dsm_rk = nt_kind(c->nt, dm_recv);
+    if (dm_recv < 0) dm_cls = class_id;
+    else if (nt_is_const_ref_kind(dsm_rk)) {
+      elab_place_path(c, id, dm_recv, &wp->pos);   /* (the record names the class there) */
+      dm_cls = singleton_const_class(c, dm_recv, class_id);
+    }
+    else if (dsm_rk == NK_SelfNode) dm_cls = class_id;
+    else dm_cls = -1;
+    dm_ok = dm_cls >= 0 || dm_cls == -2;
+    int own_answers = dm_ok && own_dsm_answers(c, scope_idx, id, dm_cls, 1);
+    if (own_answers) dm_ok = 0;
+    /* (refused where it runs, late_mixin_limit) */
+    int on_value = !own_answers && dsm_on_evaled_value(c, id);
+    if (on_value) nt_node_set_int((NodeTable *)c->nt, id, "dsm_on_value", 1);
+    /* On main, at a file's top level outside any class body (no receiver
+       or `self`): main's singleton method, as a top-level `def self.m`
+       makes one, a class method of no class */
+    if (!dm_ok && class_id < 0 && (dm_recv < 0 || dsm_rk == NK_SelfNode) &&
+        prog_is_top_scope(c, &c->scopes[scope_idx]) && !dsm_block_needs_def(c->nt, id) &&
+        !an_own_dsm_on_main(c))   /* (nor where the program's own runs instead) */
+      dm_ok = 1;
+    if (on_value) dm_ok = 0;
+    if (dm_cls == -2) {
+      singleton_reopen_mark(c, id, dm_recv, class_id);
+      dm_cls = -1;
+    }
+    /* A const or variable receiver that is NOT a class is an object
+       singleton method: still create the scope (as an instance method,
+       class_id deferred to -1), so register_singleton_defs can reattach it
+       to the synthesized subclass. A method's own parameter holds what its
+       callers pass, never one `new` that pass traces: nothing would
+       reattach the scope, and left at the top level it answers a bare call
+       and `respond_to?` at main, where CRuby defines the method on the
+       receiver at run time (`def self.included(base)` in a hook). */
+    if (!dm_ok && !own_answers && dm_recv >= 0 && !recv_is_method_param(c, dm_recv, scope_idx) &&
+        (dsm_rk == NK_ConstantReadNode || dsm_rk == NK_LocalVariableReadNode ||
+         dsm_rk == NK_InstanceVariableReadNode || dsm_rk == NK_ClassVariableReadNode ||
+         dsm_rk == NK_GlobalVariableReadNode)) {
+      dm_ok = 1; dm_cmethod = 0; dm_cls = -1;
+    }
+  }
+  /* A define_method in a method's body defines its method when that method
+     runs. When nothing in the program calls the method (minitest's
+     `make_my_diffs_pretty!` replaces `mu_pp` this way), the method it
+     would define does not exist: registering it would answer every call
+     of that name from the start, in place of the method that does. */
+  /* A define_method in a branch that never runs (`if false`) defines
+     nothing, so nothing is registered for it. */
+  if (dead && dm_is_dm) dm_ok = 0;
+  /* Nor does one whose self is an object, in a define_method's block
+     (an_object_definer_missing): it is CRuby's NoMethodError. */
+  if (dm_ok && dm_is_dm && an_object_definer_missing(c, id, &c->scopes[scope_idx])) dm_ok = 0;
+  int dm_in_def = dm_ok && dm_is_dm && scope_idx > 0 && c->scopes[scope_idx].def_node >= 0 &&
+                  nt_kind(c->nt, c->scopes[scope_idx].def_node) == NK_DefNode;
+  /* A method a host can call through --ext-class (one an exported class
+     answers, of a shape the thunk calls) runs though nothing in the
+     program names it: its define_method stays registered as an
+     --ext-entry's does (method_never_named). */
+  if (dm_in_def && !ext_scope_host_callable(c, scope_idx) && method_never_named(c, c->scopes[scope_idx].name))
+    dm_ok = 0;
+  if (!dm_ok) return;
+  int dm_na; const int *dm_argv = nt_call_args(c->nt, id, &dm_na);
+  if (dm_na < 1) return;
+  NodeKind dm_ak = nt_kind(c->nt, dm_argv[0]);
+  const char *dm_mname = dm_ak == NK_SymbolNode ? nt_str(c->nt, dm_argv[0], "value")
+                       : dm_ak == NK_StringNode ? nt_str(c->nt, dm_argv[0], "content") : NULL;
+  int dm_blk = nt_ref(c->nt, id, "block");
+  /* Explicit `self.define_method` bypasses desugar_define_method_keywords,
+     so do not silently drop keyword parameters: leave unregistered to refuse. */
+  if (dm_is_dm && dm_recv >= 0 && dm_blk >= 0) {
+    int dm_pn0 = nt_ref(c->nt, dm_blk, "parameters");
+    int dm_ps0 = dm_pn0 >= 0 && nt_kind(c->nt, dm_pn0) == NK_BlockParametersNode
+               ? nt_ref(c->nt, dm_pn0, "parameters") : -1;
+    int dm_kn0 = 0;
+    if (dm_ps0 >= 0) (void)nt_arr(c->nt, dm_ps0, "keywords", &dm_kn0);
+    if (dm_kn0 > 0) dm_blk = -1;
+  }
+  /* (one that replaces the method it stands in, of a module's: under a name of its own, dsm_memo_form) */
+  if (dm_mname && dm_is_dsm && scope_idx > 0 && dsm_memo_form(c, id, c->scopes[scope_idx].def_node, c->scopes[scope_idx].body))
+    dm_mname = dsm_memo_name(dm_mname);
+  if (!dm_mname || dm_blk < 0) return;
+  nt_rekey_scope((NodeTable *)c->nt, dm_blk, dm_blk, dm_blk);   /* the block is a method's body: its variables are the method's own, plain */
+  Scope *dm_s = comp_scope_new(c, dm_mname, id);
+  int dm_new_idx = c->nscopes - 1;
+  elab_def_scope(c, id, dm_new_idx);
+  { dm_s->body = nt_ref(c->nt, dm_blk, "body"); comp_touch_scope(dm_s->idx); }
+  /* the block is a method's body from here on: its `next` is a `return` */
+  method_body_next_to_return((NodeTable *)c->nt, dm_s->body);
+  { dm_s->class_id = dm_cls; comp_touch_scope_shape(c, dm_s->idx); }
+  { dm_s->is_cmethod = dm_cmethod; comp_touch_scope_shape(c, dm_s->idx); }
+  /* the block's params are the defined method's params (e.g. the
+     `&:to_s`-rewritten `{ |_spx| _spx.to_s }`'s _spx), all of
+     them: a define_method that desugar_define_method_keywords
+     leaves as a call (one nested in a `begin`, an `if` or an
+     iterator's block, or in a method's body) keeps its rest, post,
+     keyword-rest and `&block` parameters, as the def that row
+     makes of a body's own statement does. A defined method takes
+     its parameters with METHOD semantics, so a defaulted one is a
+     real parameter with that default, and the required count is
+     what a call must supply (#3752). Keyword parameters stay out:
+     the call sites bind them from a DefNode's parameters, which
+     this scope has not, so such a block registers its required and
+     optional ones only, as before. */
+  dm_block_keywords_to_rest(c, dm_blk);
+  int dm_pn = nt_ref(c->nt, dm_blk, "parameters");
+  int dm_ps = dm_pn >= 0 && nt_kind(c->nt, dm_pn) == NK_BlockParametersNode
+            ? nt_ref(c->nt, dm_pn, "parameters") : -1;
+  int dm_rn = 0, dm_kn = 0;
+  if (dm_ps >= 0) {
+    (void)nt_arr(c->nt, dm_ps, "requireds", &dm_rn);
+    (void)nt_arr(c->nt, dm_ps, "keywords", &dm_kn);
+  }
+  if (dm_kn == 0) collect_def_params(c, dm_pn, dm_s);
+  else collect_positional_params(c, dm_ps, dm_s);
+  dm_s->nrequired = dm_rn;
+  scope_env_link(c, dm_s, scope_idx, dm_blk);
+  *child_out = dm_new_idx;
+}
+
+static int walk_scope_call(Compiler *c, int id, WalkCtx *wp, int proc, int *child_out, int *child_class_out) {
+  int scope_idx = wp->scope, class_id = wp->cls, dead = wp->dead;
+  /* `Thread.attr_accessor :x`: the reopening it means, in its place and
+     walked next, or at its file's end (handle_attr_form) */
+  {
+    int first = handle_attr_form(c, id, wp->slot ? wp->pos.list : -1, wp->slot - 1, wp->slot && !dead, wp->pos.file >= 0 ? wp->pos.file : 0);
+    if (first >= 0) { walk_scope_in(c, first, *wp); return 1; }
+    if (first == -2) return 1;
+  }
+  /* Top-level explicit-receiver mixin on a builtin class/module
+     (`String.prepend(M)`, `::Math.singleton_class.prepend(M)`), or
+     bare top-level `include M` (Object.include) in any unconditionally
+     loaded file: ensure the builtin ClassInfo exists before the load
+     record records the statement. */
+  if (wp->slot && !dead && class_id < 0 && wp->pos.file >= 0 && scope_idx == c->file_scope[wp->pos.file] &&
+      wp->pos.list >= 0 && wp->pos.list == prog_root_stmts(c, wp->pos.file)) {
+    const char *bleaf = builtin_explicit_mixin_name(c->nt, id, NULL);
+    if (bleaf) {
+      elab_ensure_builtin_mixin_class(c, id, bleaf);
+    } else if (!wp->pos.may && !wp->pos.partial && !prog_load_deferred(c, wp->pos.file) &&
+               toplevel_include_object_eligible(c, id)) {
+      elab_ensure_builtin_mixin_class(c, id, "Object");
+      nt_node_set_int((NodeTable *)c->nt, id, "toplevel_include_object", 1);
+    }
+  }
+  /* a class-body macro the walk runs: what it defines stands in its
+     place, walked from the first statement on */
+  if (wp->slot && class_id >= 0 && !dead) {
+    int first = ct_macro_form(c, id, wp->pos.list, wp->slot - 1);
+    if (first >= 0) { walk_scope_in(c, first, *wp); return 1; }
+    /* and a table loop that makes no class (#10791) */
+    first = ct_table_loop_form(c, id, wp->pos.list, wp->slot - 1);
+    if (first >= 0) { walk_scope_in(c, first, *wp); return 1; }
+  }
+  /* a block the call hands to a method that drops it never runs
+     (elab_block_never_runs): what it holds defines nothing, as the dead
+     arm of a literal condition does not (desugar_engine_branches), so
+     the walk leaves its body out */
+  if (!dead && elab_block_never_runs(c, id, wp->direct)) {
+    int blk = nt_ref(c->nt, id, "block");
+    nt_subtree_blank((NodeTable *)c->nt, nt_ref(c->nt, blk, "body"));
+    nt_node_set_ref((NodeTable *)c->nt, blk, "body", -1);
+  }
+  /* `Klass.class_eval/module_eval { defs }` (and the bare/`self.` forms in a
+     class body) reopens the class: its block body's `def` and `define_method`
+     become instance methods on it, exactly like a `class Klass ... end` reopen.
+     Set child_class to the target so the generic recursion below registers them
+     there (and register_locals interns any ivars first assigned inside those
+     methods). The walk's direct class gives the enclosing class for bare/self
+     receivers. */
+  {
+    int ce_ci = class_eval_reopen_class(c, id, wp->direct);
+    if (ce_ci >= 0) *child_class_out = ce_ci;
+  }
+  /* [lits].each { |v| define_method("m_#{v}") { body } } -- unroll into one
+     method per element. Handled wholesale; skip the generic recursion so
+     the inner define_method isn't also processed as a normal call. */
+  if (class_id >= 0 && collect_dm_each_unroll(c, id, wp)) { elab_walk_rest(c, id, wp->pos); return 1; }
+  /* compiler_state_int/str/sa/ia :fields -- declare ivars + synthesize the
+     init/dump/set methods (the metaprogramming is native, not define_method).
+     Only direct class/module body statements placed in the load record
+     qualify (never non-frame blocks, skipped blocks, method bodies, or
+     post-elab cloned method re-walks). */
+  if (wp->slot && !dead && proc < 0 && wp->pos.e >= 0 && wp->pos.kind == EP_SPINE &&
+      !wp->pos.blk && !wp->pos.skip && class_id >= 0 && collect_compiler_state(c, id, class_id)) {
+    elab_walk_rest(c, id, wp->pos);
+    return 1;
+  }
+  walk_scope_define_method(c, id, wp, child_out);
+  return 0;
+}
+
 __attribute__((noinline)) static int walk_scope_enter(Compiler *c, int id, WalkCtx *wp, WalkCtx *kids, int *bblk) {
   WalkCtx w = *wp;
   if (id < 0 || id >= c->nt->count) return 0;
@@ -3784,89 +4221,27 @@ __attribute__((noinline)) static int walk_scope_enter(Compiler *c, int id, WalkC
   c->nscope[id] = scope_idx;
   c->node_cbody[id] = w.cbody;
   dm_keywords_to_def(c, id, &w);
+  NodeKind ty_k = nt_kind(c->nt, id);
   int refused_builder = nt_int(c->nt, id, "class_new_capture", 0) || elab_builder_kind(c, id) != EB_NONE;
-  if (proc >= 0 && nt_kind(c->nt, id) == NK_CallNode &&
+  if (proc >= 0 && ty_k == NK_CallNode &&
       (refused_builder || is_ivar_access(nt_str(c->nt, id, "name"))))
     nt_node_set_int((NodeTable *)c->nt, id, "refusal_proc", proc);
-  if (dead && nt_kind(c->nt, id) == NK_CallNode) {
+  if (dead && ty_k == NK_CallNode) {
     const char *name = nt_str(c->nt, id, "name");
     const char *sent = call_sent_name(c->nt, id, NULL);
     if (refused_builder || is_define_method_name(name) || is_ivar_access(name) ||
         (sent && is_mixin_call(sent)))
       nt_node_set_int((NodeTable *)c->nt, id, "refusal_dead", 1);
   }
-  if (nt_kind(c->nt, id) == NK_DefNode) proc = -1;
+  if (ty_k == NK_DefNode) proc = -1;
   else if (is_proc_create(c, id)) proc = id;
-  NodeKind ty_k = nt_kind(c->nt, id);
   int child = scope_idx;
   int child_class = class_id, builder_class = -1;
   if (ty_k == NK_LoadNode) elab_walk_site(c, id, &w.pos);   /* a require that places its file runs it here */
 
   /* `class << self; def X; ...; end; end` -- treat body defs as class methods. */
-  if (ty_k == NK_SingletonClassNode) {
-    /* `class << self` inside a class body defines class methods on the
-       enclosing class; `class << Const` (a constant naming a class/module)
-       defines them on that named class instead. A singleton-class block on an
-       arbitrary object (`class << obj`) has no per-object dispatch here, so
-       only the resolvable receivers are special-cased; anything else falls
-       through to the generic walk and is rejected loudly during codegen. */
-    int target_class = class_id;
-    int supported = 0, native_reopen = 0;
-    int sexpr = nt_ref(c->nt, id, "expression");
-    NodeKind exk = nt_kind(c->nt, sexpr);
-    if (exk == NK_SelfNode) {
-      supported = 1;
-      /* inside an instance method, self is whichever instance runs it, and
-         the body's defs are that one object's, which stand here as class
-         methods no call on the object reaches: marked, and a call that
-         would reach one is refused (refuse_self_singleton_calls, #11157) */
-      Scope *es = scope_idx >= 0 ? &c->scopes[scope_idx] : NULL;
-      if (es && es->def_node >= 0 && nt_kind(c->nt, es->def_node) == NK_DefNode && !es->is_cmethod && class_id >= 0) {
-        int sb = nt_ref(c->nt, id, "body"), nsb = 0;
-        const int *sbs = sb >= 0 && nt_kind(c->nt, sb) == NK_StatementsNode ? nt_arr(c->nt, sb, "body", &nsb) : NULL;
-        for (int i = 0; i < nsb; i++)
-          if (nt_kind(c->nt, sbs[i]) == NK_DefNode) nt_node_set_int((NodeTable *)c->nt, sbs[i], "sg_self_in_method", 1);
-      }
-    }
-    else if (nt_is_const_ref_kind(nt_kind(c->nt, sexpr))) {
-      elab_place_path(c, id, sexpr, &w.pos);   /* (the record names the class there) */
-      int ci = singleton_const_class(c, sexpr, class_id);
-      native_reopen = ci == -2;
-      if (ci >= 0 || native_reopen) {
-        target_class = ci >= 0 ? ci : -1;
-        supported = 1;
-      }
-    }
-    if (supported) {
-      /* the load record still places the receiver, which this walk does
-         not enter, and a body with rescue clauses, whose statements it
-         does not register */
-      elab_walk_rest(c, sexpr, elab_child(c, id, sexpr, &w.pos));
-      int sbody = nt_ref(c->nt, id, "body");
-      if (sbody >= 0) {
-        nt_node_set_int((NodeTable *)c->nt, sbody, "singleton_body", 1);
-        WalkCtx bw = w;
-        bw.pos = elab_child(c, id, sbody, &w.pos);
-        if (nt_kind(c->nt, sbody) != NK_StatementsNode) elab_walk_rest(c, sbody, bw.pos);
-        /* read again at each step: the hooks its definitions call are
-           spliced after them (elab_fire_after) */
-        for (int k = 0;; k++) {
-          int n = 0;
-          const int *stmts = nt_arr(c->nt, sbody, "body", &n);
-          if (k >= n) break;
-          int s = stmts[k];
-          const char *sty = nt_type(c->nt, s);
-          if (!sty) continue;
-          sclass_walk_child(c, sbody, s, &bw, target_class, 0, native_reopen ? sexpr : -1, class_id);
-          if (nt_kind(c->nt, sbody) == NK_StatementsNode) elab_fire_after(c, sbody, k);
-        }
-        c->nscope[id] = scope_idx;
-        c->nscope[sbody] = scope_idx;
-      }
-      return 0;
-    }
-    /* Unsupported receiver: fall through to the generic walk below. */
-  }
+  if (ty_k == NK_SingletonClassNode && walk_scope_singleton_class(c, id, &w))
+    return 0;
 
   if (ty_k == NK_ClassNode) superclass_maker_check(c, id);
   if ((ty_k == NK_ClassNode || class_def_builder(c->nt, id) >= 0) && class_superclass_missing(c, id)) {
@@ -3874,88 +4249,7 @@ __attribute__((noinline)) static int walk_scope_enter(Compiler *c, int id, WalkC
     return 0;
   }
   if (nt_is_class_or_mod_kind(ty_k)) {
-    int cp = nt_ref(c->nt, id, "constant_path");
-    int alias = elab_header_entity(c, id, &w.pos);
-    if ((ty_k == NK_ClassNode || ty_k == NK_ModuleNode) && header_reopen_raises(c, id)) {
-      walk_scope_in(c, id, w);   /* the raise the header became */
-      return 0;
-    }
-    const char *cname = cp >= 0 ? key_name(c, cp) : NULL;
-    int cls_toplevel = class_id < 0 && cp >= 0 &&
-                       nt_kind(c->nt, cp) == NK_ConstantReadNode;
-    /* An earlier pass mangles a nested name to `Outer__Inner`: test the leaf. */
-    const char *cls_leaf = cname;
-    if (cname && !cls_toplevel) {
-      for (const char *q = strstr(cname, "__"); q; q = strstr(q + 1, "__")) cls_leaf = q + 2;
-    }
-    /* `module String` reopening a builtin CLASS is CRuby's TypeError; reject
-       with that message instead of colliding with the runtime's sp_<Name> C
-       type (a raw C error). A lexically nested or path-qualified
-       `module A::Encoding` names a fresh constant in CRuby, but the generated
-       C type is the bare tail name and still collides -- refuse that loudly
-       too, as unsupported rather than TypeError. */
-    if (ty_k == NK_ModuleNode && cname &&
-        ((is_builtin_class_name(cname) && !is_builtin_module_name(cname) && !qc_rule_nested(c, id)) ||
-         (is_untabled_native_class_name(cls_leaf) && !header_qualified(c, id, cp, w.cblock)))) {
-      int ln = (int)nt_int(c->nt, id, "node_line", 0);
-      const char *file = c->nt->source_file ? c->nt->source_file : "source.rb";
-      /* (CRuby's TypeError where the header stands) */
-      if (cls_toplevel) {
-        char msg[300];
-        snprintf(msg, sizeof msg, "%s is not a module", cname);
-        header_becomes_raise(c, id, "TypeError", msg);
-        walk_scope_in(c, id, w);
-        return 0;
-      }
-      fprintf(stderr, "spinel: %s:%d: unsupported module name '%s': "
-                      "collides with the builtin class of that name\n", file, ln, cname);
-      exit(1);
-    }
-    /* The reverse: `class Comparable` reopens a builtin MODULE as a class,
-       which CRuby refuses with a TypeError. So does `class ::Comparable`
-       anywhere, and a `class Kernel` in a Class.new block, which opens no
-       constant scope of its own. Any other nested or path-qualified name
-       (`R::Warning`) is a fresh constant, whose generated C name carries its
-       namespace, so it is a class like any other. */
-    int names_root = cls_toplevel ||
-                     (cp >= 0 && nt_kind(c->nt, cp) == NK_ConstantPathNode && nt_ref(c->nt, cp, "parent") < 0) ||
-                     (cp >= 0 && nt_kind(c->nt, cp) == NK_ConstantReadNode && class_id >= 0 && w.cblock);
-    if (nt_kind(c->nt, id) == NK_ClassNode && cname && is_builtin_module_const_name(cls_leaf) && names_root) {
-      /* (CRuby's TypeError where the header stands, with its line for a builtin's definition) */
-      char msg[300];
-      snprintf(msg, sizeof msg, "%s is not a class\n:: previous definition of %s was here", cls_leaf, cls_leaf);
-      header_becomes_raise(c, id, "TypeError", msg);
-      walk_scope_in(c, id, w);
-      return 0;
-    }
-    /* `class CONST` where CONST aliases an existing class reopens that class:
-       the alias is the write the load record holds of the header's name in
-       its owner, before it (elab_header_entity). Rewrite the AST name so
-       every later pass (registration, includes) agrees. */
-    if (cname && alias >= 0) {
-      g_alias_header = 1;
-      const char *real = resolve_alias_value(c, nt_ref(c->nt, alias, "value"));
-      g_alias_header = 0;
-      if (real && nt_kind(c->nt, id) == NK_ClassNode && cls_toplevel && is_builtin_module_const_name(real)) {
-        /* (CRuby's TypeError where the header stands, with the line of the alias's write) */
-        const char *fp = nt_file_path(c->nt, (int)nt_int(c->nt, alias, "node_file", 0));
-        char msg[700];
-        snprintf(msg, sizeof msg, "%s is not a class\n%s:%lld: previous definition of %s was here", cname,
-                 fp && *fp ? fp : "source.rb", nt_int(c->nt, alias, "node_line", 0), cname);
-        header_becomes_raise(c, id, "TypeError", msg);
-        walk_scope_in(c, id, w);
-        return 0;
-      }
-      if (real) {
-        char buf[256]; snprintf(buf, sizeof buf, "%s", real);  /* copy: set frees cname */
-        nt_set_str((NodeTable *)c->nt, cp, "name", buf);
-        cname = key_name(c, cp);
-        cls_leaf = cname;  /* the old leaf pointed into the freed name */
-      }
-    }
-    if (nt_kind(c->nt, id) == NK_ClassNode && cname)
-      refuse_native_class_reopen(c, id, id, cp, class_id, w.cblock, cls_leaf);
-    child_class = elab_rec_open(c, id, cp, cname, NULL, class_cref(c, class_id, w.cblock));
+    if (walk_scope_class_or_mod(c, id, ty_k, &w, &child_class)) return 0;
   }
   /* `X = Class.new(S) do ... end`, `A::B = Module.new do ... end`: the class
      is made at the write, as a header's, and the block is walked with the
@@ -3972,284 +4266,10 @@ __attribute__((noinline)) static int walk_scope_enter(Compiler *c, int id, WalkC
     builder_class = record_write_class(c, id, w.hdr);
   }
   else if (ty_k == NK_DefNode) {
-    const char *name = nt_str(c->nt, id, "name");
-    Scope *s = comp_scope_new(c, name, id);
-    int new_idx = c->nscopes - 1;
-    elab_def_scope(c, id, new_idx);
-    { s->body = nt_ref(c->nt, id, "body"); comp_touch_scope(s->idx); }
-    { s->class_id = class_id; comp_touch_scope_shape(c, s->idx); }   /* instance method of the enclosing class */
-    /* `def self.foo` / `def Klass.foo`: a class (singleton) method. */
-    int defrecv = nt_ref(c->nt, id, "receiver");
-    if (defrecv >= 0) {
-      { s->is_cmethod = 1; comp_touch_scope_shape(c, s->idx); }
-      defrecv = nt_def_receiver(c->nt, defrecv);
-      /* `def Klass.foo` with an explicit constant receiver (typically defined
-         outside the class body, where the enclosing class_id is -1) attaches
-         to that class's singleton chain rather than becoming a top-level free
-         function. `def self.foo` keeps the enclosing class. */
-      if (nt_is_const_ref_kind(nt_kind(c->nt, defrecv))) {
-        int rci = singleton_const_class(c, defrecv, class_id);
-        if (rci >= 0) { s->class_id = rci; comp_touch_scope_shape(c, s->idx); }
-        else if (rci == -2) singleton_reopen_mark(c, id, defrecv, class_id);
-      }
-    }
-    if (def_takes_forwarding(c->nt, id)) s->params_later = 1;   /* (scope_forwarding_params) */
-    else collect_def_params(c, id, s);
-    child = new_idx;
+    child = walk_scope_def(c, id, class_id);
   }
   else if (ty_k == NK_CallNode) {
-    /* `Thread.attr_accessor :x`: the reopening it means, in its place and
-       walked next, or at its file's end (handle_attr_form) */
-    {
-      int first = handle_attr_form(c, id, w.slot ? w.pos.list : -1, w.slot - 1, w.slot && !dead, w.pos.file >= 0 ? w.pos.file : 0);
-      if (first >= 0) { walk_scope_in(c, first, w); return 0; }
-      if (first == -2) return 0;
-    }
-    /* Top-level explicit-receiver mixin on a builtin class/module
-       (`String.prepend(M)`, `::Math.singleton_class.prepend(M)`), or
-       bare top-level `include M` (Object.include) in any unconditionally
-       loaded file: ensure the builtin ClassInfo exists before the load
-       record records the statement. */
-    if (w.slot && !dead && class_id < 0 && w.pos.file >= 0 && scope_idx == c->file_scope[w.pos.file] &&
-        w.pos.list >= 0 && w.pos.list == prog_root_stmts(c, w.pos.file)) {
-      const char *bleaf = builtin_explicit_mixin_name(c->nt, id, NULL);
-      if (bleaf) {
-        elab_ensure_builtin_mixin_class(c, id, bleaf);
-      } else if (!w.pos.may && !w.pos.partial && !prog_load_deferred(c, w.pos.file) &&
-                 toplevel_include_object_eligible(c, id)) {
-        elab_ensure_builtin_mixin_class(c, id, "Object");
-        nt_node_set_int((NodeTable *)c->nt, id, "toplevel_include_object", 1);
-      }
-    }
-    /* a class-body macro the walk runs: what it defines stands in its
-       place, walked from the first statement on */
-    if (w.slot && class_id >= 0 && !dead) {
-      int first = ct_macro_form(c, id, w.pos.list, w.slot - 1);
-      if (first >= 0) { walk_scope_in(c, first, w); return 0; }
-      /* and a table loop that makes no class (#10791) */
-      first = ct_table_loop_form(c, id, w.pos.list, w.slot - 1);
-      if (first >= 0) { walk_scope_in(c, first, w); return 0; }
-    }
-    /* a block the call hands to a method that drops it never runs
-       (elab_block_never_runs): what it holds defines nothing, as the dead
-       arm of a literal condition does not (desugar_engine_branches), so
-       the walk leaves its body out */
-    if (!dead && elab_block_never_runs(c, id, w.direct)) {
-      int blk = nt_ref(c->nt, id, "block");
-      nt_subtree_blank((NodeTable *)c->nt, nt_ref(c->nt, blk, "body"));
-      nt_node_set_ref((NodeTable *)c->nt, blk, "body", -1);
-    }
-    /* `Klass.class_eval/module_eval { defs }` (and the bare/`self.` forms in a
-       class body) reopens the class: its block body's `def` and `define_method`
-       become instance methods on it, exactly like a `class Klass ... end` reopen.
-       Set child_class to the target so the generic recursion below registers them
-       there (and register_locals interns any ivars first assigned inside those
-       methods). The walk's direct class gives the enclosing class for bare/self
-       receivers. */
-    {
-      int ce_ci = class_eval_reopen_class(c, id, w.direct);
-      if (ce_ci >= 0) child_class = ce_ci;
-    }
-    /* [lits].each { |v| define_method("m_#{v}") { body } } -- unroll into one
-       method per element. Handled wholesale; skip the generic recursion so
-       the inner define_method isn't also processed as a normal call. */
-    if (class_id >= 0 && collect_dm_each_unroll(c, id, &w)) { elab_walk_rest(c, id, w.pos); return 0; }
-    /* compiler_state_int/str/sa/ia :fields -- declare ivars + synthesize the
-       init/dump/set methods (the metaprogramming is native, not define_method).
-       Only direct class/module body statements placed in the load record
-       qualify (never non-frame blocks, skipped blocks, method bodies, or
-       post-elab cloned method re-walks). */
-    if (w.slot && !dead && proc < 0 && w.pos.e >= 0 && w.pos.kind == EP_SPINE &&
-        !w.pos.blk && !w.pos.skip && class_id >= 0 && collect_compiler_state(c, id, class_id)) {
-      elab_walk_rest(c, id, w.pos);
-      return 0;
-    }
-    /* define_method(:literal_name) { ... }: register as a method scope.
-       At class scope it becomes an instance method; at top level a free
-       function (class_id stays -1), matching `def`. */
-    const char *dm_cn = nt_str(c->nt, id, "name");
-    int dm_recv = nt_ref(c->nt, id, "receiver");
-    if (is_define_method_name(dm_cn) && (scope_idx > 0 || w.direct >= 0) &&
-        (dm_recv < 0 || nt_kind(c->nt, dm_recv) == NK_SelfNode)) {
-      int an = nt_ref(c->nt, id, "arguments"), ac = 0;
-      const int *av = an >= 0 ? nt_arr(c->nt, an, "arguments", &ac) : NULL;
-      /* `&` of a Proc that desugar_define_method_proc_arg did not turn into
-         the call's block (a constant, a parameter, a call's result): the
-         body is a value only the run time holds */
-      int bk = nt_ref(c->nt, id, "block");
-      int bx = bk >= 0 && nt_kind(c->nt, bk) == NK_BlockArgumentNode ? nt_ref(c->nt, bk, "expression") : -2;
-      int proc_ref = ac == 1 && bx != -2 && (bx < 0 || nt_kind(c->nt, bx) != NK_SymbolNode);
-      /* so is a body held in a local and passed as the second argument in a
-         class body (`reader = lambda { ... }; define_method(:a, reader)`):
-         compiled as a plain proc of the body it sat in, its ivars read the
-         class's slots where the defined method's read the instance's. A
-         Method or UnboundMethod a call answers (`define_method(:esc,
-         ERB::Escape.instance_method(:html_escape))`, Rack::Utils) is left to
-         the routes that take it, as before. (In a method body the
-         define_method is refused as one; see codegen's "in a method body"
-         rule) */
-      if (ac == 2 && bx == -2 && scope_idx == 0 && nt_kind(c->nt, av[1]) == NK_LocalVariableReadNode) proc_ref = 1;
-      if (ac > 0 && (proc_ref || (nt_kind(c->nt, av[0]) != NK_SymbolNode && nt_kind(c->nt, av[0]) != NK_StringNode)) &&
-          !an_user_method_reaches(c, dm_cn, scope_idx == 0 || c->scopes[scope_idx].is_cmethod)) {
-        NodeTable *nt = (NodeTable *)c->nt;
-        int hook = !proc_ref && in_method_hook(c, scope_idx), umk_kept = umk_edit_begin(c, id);
-        int ds = detached_scope(c);
-        file_detached(c, nt_ref(nt, id, "block"), ds, 0);
-        /* (in a method hook the call raises where it runs, after its arguments: they stay the method's) */
-        if (hook) {
-          nt_node_set_int(nt, id, "dm_hook", 1);
-          nt_node_set_ref(nt, id, "dm_held", an);
-        }
-        else file_detached(c, an, ds, 0);
-        nt_node_set_int(nt, id, "define_method_name", proc_ref ? 2 : 1);
-        /* what the call was, for a class-body macro whose body it is
-           (ct_macro_form): its name, arguments and block */
-        nt_node_set_str(nt, id, "dm_name", dm_cn);
-        nt_node_set_int(nt, id, "dm_args", an);
-        nt_node_set_int(nt, id, "dm_block", bk);
-        nt_node_set_str(nt, id, "name", "raise");
-        nt_node_set_ref(nt, id, "receiver", -1);
-        nt_node_set_ref(nt, id, "block", -1);
-        nt_node_set_ref(nt, id, "arguments", -1);
-        umk_edit_end(c, umk_kept);
-        dm_cn = nt_str(nt, id, "name");
-      }
-    }
-    int dm_is_dm  = dm_cn && sp_streq(dm_cn, "define_method") &&
-                    (dm_recv < 0 || (nt_kind(c->nt, dm_recv) == NK_SelfNode &&
-                                     class_id >= 0 && (scope_idx == 0 || c->scopes[scope_idx].is_cmethod) &&
-                                     !an_user_method_reaches(c, "define_method", 1)));
-    int dm_is_dsm = dm_cn && sp_streq(dm_cn, "define_singleton_method");
-    /* define_singleton_method registers a class method on the resolved target:
-       a class constant receiver, `self` in a class body, or no receiver (the
-       enclosing class). An arbitrary-instance singleton has no compile-time
-       class, so it is not registered (the later call rejects). */
-    int dm_cmethod = dm_is_dm && w.dm_sclass, dm_cls = class_id, dm_ok = dm_is_dm;
-    if (dm_is_dsm) {
-      dm_cmethod = 1;
-      NodeKind dsm_rk = nt_kind(c->nt, dm_recv);
-      if (dm_recv < 0) dm_cls = class_id;
-      else if (nt_is_const_ref_kind(dsm_rk)) {
-        elab_place_path(c, id, dm_recv, &w.pos);   /* (the record names the class there) */
-        dm_cls = singleton_const_class(c, dm_recv, class_id);
-      }
-      else if (dsm_rk == NK_SelfNode) dm_cls = class_id;
-      else dm_cls = -1;
-      dm_ok = dm_cls >= 0 || dm_cls == -2;
-      int own_answers = dm_ok && own_dsm_answers(c, scope_idx, id, dm_cls, 1);
-      if (own_answers) dm_ok = 0;
-      /* (refused where it runs, late_mixin_limit) */
-      int on_value = !own_answers && dsm_on_evaled_value(c, id);
-      if (on_value) nt_node_set_int((NodeTable *)c->nt, id, "dsm_on_value", 1);
-      /* On main, at a file's top level outside any class body (no receiver
-         or `self`): main's singleton method, as a top-level `def self.m`
-         makes one, a class method of no class */
-      if (!dm_ok && class_id < 0 && (dm_recv < 0 || dsm_rk == NK_SelfNode) &&
-          prog_is_top_scope(c, &c->scopes[scope_idx]) && !dsm_block_needs_def(c->nt, id) &&
-          !an_own_dsm_on_main(c))   /* (nor where the program's own runs instead) */
-        dm_ok = 1;
-      if (on_value) dm_ok = 0;
-      if (dm_cls == -2) {
-        singleton_reopen_mark(c, id, dm_recv, class_id);
-        dm_cls = -1;
-      }
-      /* A const or variable receiver that is NOT a class is an object
-         singleton method: still create the scope (as an instance method,
-         class_id deferred to -1), so register_singleton_defs can reattach it
-         to the synthesized subclass. A method's own parameter holds what its
-         callers pass, never one `new` that pass traces: nothing would
-         reattach the scope, and left at the top level it answers a bare call
-         and `respond_to?` at main, where CRuby defines the method on the
-         receiver at run time (`def self.included(base)` in a hook). */
-      if (!dm_ok && !own_answers && dm_recv >= 0 && !recv_is_method_param(c, dm_recv, scope_idx) &&
-          (dsm_rk == NK_ConstantReadNode || dsm_rk == NK_LocalVariableReadNode ||
-           dsm_rk == NK_InstanceVariableReadNode || dsm_rk == NK_ClassVariableReadNode ||
-           dsm_rk == NK_GlobalVariableReadNode)) {
-        dm_ok = 1; dm_cmethod = 0; dm_cls = -1;
-      }
-    }
-    /* A define_method in a method's body defines its method when that method
-       runs. When nothing in the program calls the method (minitest's
-       `make_my_diffs_pretty!` replaces `mu_pp` this way), the method it
-       would define does not exist: registering it would answer every call
-       of that name from the start, in place of the method that does. */
-    /* A define_method in a branch that never runs (`if false`) defines
-       nothing, so nothing is registered for it. */
-    if (dead && dm_is_dm) dm_ok = 0;
-    /* Nor does one whose self is an object, in a define_method's block
-       (an_object_definer_missing): it is CRuby's NoMethodError. */
-    if (dm_ok && dm_is_dm && an_object_definer_missing(c, id, &c->scopes[scope_idx])) dm_ok = 0;
-    int dm_in_def = dm_ok && dm_is_dm && scope_idx > 0 && c->scopes[scope_idx].def_node >= 0 &&
-                    nt_kind(c->nt, c->scopes[scope_idx].def_node) == NK_DefNode;
-    /* A method a host can call through --ext-class (one an exported class
-       answers, of a shape the thunk calls) runs though nothing in the
-       program names it: its define_method stays registered as an
-       --ext-entry's does (method_never_named). */
-    if (dm_in_def && !ext_scope_host_callable(c, scope_idx) && method_never_named(c, c->scopes[scope_idx].name))
-      dm_ok = 0;
-    if (dm_ok) {
-      int dm_na; const int *dm_argv = nt_call_args(c->nt, id, &dm_na);
-      if (dm_na >= 1) {
-        NodeKind dm_ak = nt_kind(c->nt, dm_argv[0]);
-        const char *dm_mname = NULL;
-        if (dm_ak == NK_SymbolNode)
-          dm_mname = nt_str(c->nt, dm_argv[0], "value");
-        else if (dm_ak == NK_StringNode)
-          dm_mname = nt_str(c->nt, dm_argv[0], "content");
-        int dm_blk = nt_ref(c->nt, id, "block");
-        /* Explicit `self.define_method` bypasses desugar_define_method_keywords,
-           so do not silently drop keyword parameters: leave unregistered to refuse. */
-        if (dm_is_dm && dm_recv >= 0 && dm_blk >= 0) {
-          int dm_pn0 = nt_ref(c->nt, dm_blk, "parameters");
-          int dm_ps0 = dm_pn0 >= 0 && nt_kind(c->nt, dm_pn0) == NK_BlockParametersNode
-                     ? nt_ref(c->nt, dm_pn0, "parameters") : -1;
-          int dm_kn0 = 0;
-          if (dm_ps0 >= 0) (void)nt_arr(c->nt, dm_ps0, "keywords", &dm_kn0);
-          if (dm_kn0 > 0) dm_blk = -1;
-        }
-        /* (one that replaces the method it stands in, of a module's: under a name of its own, dsm_memo_form) */
-        if (dm_mname && dm_is_dsm && scope_idx > 0 && dsm_memo_form(c, id, c->scopes[scope_idx].def_node, c->scopes[scope_idx].body))
-          dm_mname = dsm_memo_name(dm_mname);
-        if (dm_mname && dm_blk >= 0) {
-          nt_rekey_scope((NodeTable *)c->nt, dm_blk, dm_blk, dm_blk);   /* the block is a method's body: its variables are the method's own, plain */
-          Scope *dm_s = comp_scope_new(c, dm_mname, id);
-          int dm_new_idx = c->nscopes - 1;
-          elab_def_scope(c, id, dm_new_idx);
-          { dm_s->body = nt_ref(c->nt, dm_blk, "body"); comp_touch_scope(dm_s->idx); }
-          /* the block is a method's body from here on: its `next` is a `return` */
-          method_body_next_to_return((NodeTable *)c->nt, dm_s->body);
-          { dm_s->class_id = dm_cls; comp_touch_scope_shape(c, dm_s->idx); }
-          { dm_s->is_cmethod = dm_cmethod; comp_touch_scope_shape(c, dm_s->idx); }
-          /* the block's params are the defined method's params (e.g. the
-             `&:to_s`-rewritten `{ |_spx| _spx.to_s }`'s _spx), all of
-             them: a define_method that desugar_define_method_keywords
-             leaves as a call (one nested in a `begin`, an `if` or an
-             iterator's block, or in a method's body) keeps its rest, post,
-             keyword-rest and `&block` parameters, as the def that row
-             makes of a body's own statement does. A defined method takes
-             its parameters with METHOD semantics, so a defaulted one is a
-             real parameter with that default, and the required count is
-             what a call must supply (#3752). Keyword parameters stay out:
-             the call sites bind them from a DefNode's parameters, which
-             this scope has not, so such a block registers its required and
-             optional ones only, as before. */
-          dm_block_keywords_to_rest(c, dm_blk);
-          int dm_pn = nt_ref(c->nt, dm_blk, "parameters");
-          int dm_ps = dm_pn >= 0 && nt_kind(c->nt, dm_pn) == NK_BlockParametersNode
-                    ? nt_ref(c->nt, dm_pn, "parameters") : -1;
-          int dm_rn = 0, dm_kn = 0;
-          if (dm_ps >= 0) {
-            (void)nt_arr(c->nt, dm_ps, "requireds", &dm_rn);
-            (void)nt_arr(c->nt, dm_ps, "keywords", &dm_kn);
-          }
-          if (dm_kn == 0) collect_def_params(c, dm_pn, dm_s);
-          else collect_positional_params(c, dm_ps, dm_s);
-          dm_s->nrequired = dm_rn;
-          scope_env_link(c, dm_s, scope_idx, dm_blk);
-          child = dm_new_idx;
-        }
-      }
-    }
+    if (walk_scope_call(c, id, &w, proc, &child, &child_class)) return 0;
   }
   else if (nt_is_cond_kind(ty_k) && w.slot &&
            (w.direct >= 0 || (prog_is_top_scope(c, &c->scopes[scope_idx]) && class_id < 0)) &&
@@ -5921,7 +5941,7 @@ static int sg_single_new_write(Compiler *c, const char *name, int bk,
   /* $_ is a method frame's own (desugar_lastline_frame_local): a write in
      another frame is another variable's, and a `def $_.m` at the top level
      and one in a method each trace their own frame's one `new` */
-  int *ll_par = bk == SG_GVAR && (sp_streq(name, "$_") || sp_streq(name, "$LAST_READ_LINE")) ? an_parent_map(nt) : NULL;
+  const int *ll_par = bk == SG_GVAR && (sp_streq(name, "$_") || sp_streq(name, "$LAST_READ_LINE")) ? nt_parents_pin(nt) : NULL;
   int ll_frame = ll_par ? ll_frame_def(nt, ll_par, use) : -1;
   for (int kd = 0; kd < NK__COUNT; kd++) {
     NodeKind k = (NodeKind)kd;
@@ -5947,7 +5967,7 @@ static int sg_single_new_write(Compiler *c, const char *name, int bk,
       write = w;
     }
   }
-  free(ll_par);
+  if (ll_par) nt_parents_unpin(nt);
   if (count != 1) return -1;
   if (bk == SG_LOCAL && nt_kind(nt, write) != NK_LocalVariableWriteNode) return -1;
   if (bk == SG_IVAR && nt_kind(nt, write) != NK_InstanceVariableWriteNode) return -1;
@@ -10885,8 +10905,8 @@ int infer_global_const_types(Compiler *c) {
       if (rk != NK_ConstantReadNode) continue;
       lv = comp_const_at(c, crecv);
       if (!lv || lv->type != TY_UNKNOWN) continue;
-      /* (a constant holding a class, `Row = Struct.new(:v)` not yet typed: its `<<` is the class's) */
-      if (is_push && an_holds_class_value(c, crecv)) continue;
+      /* (a constant holding a class, `Row = Struct.new(:v)` not yet typed: its `<<` and `[]=` are the class's) */
+      if (an_holds_class_value(c, crecv)) continue;
       int cac; const int *cav = nt_call_args(nt, id, &cac);
       if (cac < (is_iset ? 2 : 1) || !cav) continue;
       /* the stored value is the last argument: `push(v)` / `[]=(i, v)` */
@@ -16862,11 +16882,17 @@ static int cmethod_needs_specialization_own(Compiler *c, int mi, int ci, int def
    class the copy is for in more than the call that reaches the override.
    Codegen folds such a copy into mi (cm_fold_plan). With sibling_ok, a copy
    made for a sibling's copy it calls is one too: codegen folds it only where
-   that sibling's copy folded into the method mi's call binds. */
-int cmethod_copy_for_override_only(Compiler *c, int mi, int ci, int def_cls, int sibling_ok) {
+   that sibling's copy folded into the method mi's call binds. With new_ok,
+   one that builds the class with the bare `new` its body ends in is one too:
+   codegen folds it only where the original's `new` builds each class the
+   copy is for; with new_ok 2, one that does wherever that `new` is. */
+static int body_tail_is_bare_new(const NodeTable *nt, int body);
+int cmethod_copy_for_override_only(Compiler *c, int mi, int ci, int def_cls, int sibling_ok, int new_ok) {
   int has_new = 0;
   int own = cmethod_needs_specialization_own(c, mi, ci, def_cls, &has_new);
-  if (has_new || (!own && !(sibling_ok && cmethod_calls_specialized_sibling(c, mi, ci, def_cls, 0)))) return 0;
+  if ((has_new && new_ok < 2 && !(new_ok && body_tail_is_bare_new(c->nt, c->scopes[mi].body))) ||
+      (!own && !(sibling_ok && cmethod_calls_specialized_sibling(c, mi, ci, def_cls, 0))))
+    return 0;
   const NodeTable *nt = c->nt;
   for (int id = sn_next(c, mi, -1); id >= 0; id = sn_next(c, mi, id)) {
     if (allocate_super_reaches_class(c, id)) return 0;
@@ -21028,6 +21054,106 @@ static int sg_writer_class(Compiler *c, int id, int recv) {
   return -1;
 }
 
+/* Is `name`'s pin on class k an instance's declaration (`@x: T`) and not the
+   class object's own (a class method's seeded return, which is its ivar)? */
+static int ivar_pin_is_instances(Compiler *c, int k, const char *name) {
+  int inst = 0;
+  for (; k >= 0 && k < c->nclasses; k = c->classes[k].parent) {
+    ClassInfo *ci = &c->classes[k];
+    for (int i = 0; i < ci->n_rbs_orig_ivars; i++) {
+      if (!sp_streq(ci->rbs_orig_ivars[i], name)) continue;
+      if (ci->rbs_orig_ivar_cls[i]) return 0;
+      inst = 1;
+    }
+  }
+  return inst;
+}
+
+/* The class object of k reads its own ivar `name` (v -2), or writes value node
+   v to it (-1: a value with no node of its own, a multiple assignment's):
+   drop an instance's pin on the name unless the pinned form holds what the
+   class object's variable holds. A form with no nil does not, as the variable
+   reads nil until it is written; nor does a container, as what is put in it
+   later is not declared either. The pin goes from every class that shares the
+   slot's layout: a subclass takes its copy of the parent's late. */
+static int class_side_use_unpins(Compiler *c, int k, const char *name, int v) {
+  int top = -1;
+  for (int p = k; p >= 0 && p < c->nclasses; p = c->classes[p].parent)
+    if (class_ivar_pinned(&c->classes[p], name)) top = p;
+  if (top < 0 || !ivar_pin_is_instances(c, k, name)) return 0;
+  int iv = comp_ivar_index(&c->classes[top], name);
+  if (iv < 0) return 0;
+  TyKind slot = c->classes[top].ivar_types[iv];
+  if (nil_write_type(slot) == slot) {
+    TyKind vt = v >= 0 ? infer_type(c, v) : TY_POLY;
+    if (v == -2 || (vt == slot && !ty_is_array(slot) && !ty_is_hash(slot))) return 0;
+    if (vt == TY_NIL && class_ivar_pin_nilable(&c->classes[top], name)) return 0;
+  }
+  int nd = 0;
+  const int *ds = comp_descendants(c, top, &nd);
+  for (int q = -1; q < nd; q++) {
+    ClassInfo *ci = &c->classes[q < 0 ? top : ds[q]];
+    int at = comp_ivar_index(ci, name);
+    if (at < 0 || !class_ivar_pinned(ci, name)) continue;
+    class_unpin_ivar(ci, name);
+    ivar_set_type(ci, at, TY_UNKNOWN);
+  }
+  return 1;
+}
+
+/* `@x: T` in RBS declares the variable of an instance; the class object's own
+   of the name (a class method's or a class body's `@x`) is another variable,
+   declared `self.@x`. The two share the class's one type entry for the name,
+   so an instance's pin was held against the class object's writes: a right
+   annotation was refused, or a boxed value was forced into the pinned form.
+   A class-side use the pin does not fit drops it, on the settled types, and
+   the entry takes what the writes of both sides give it. 1 when one did. */
+int rbs_ivar_pins_drop_class_side(Compiler *c) {
+  int any = 0;
+  for (int k = 0; k < c->nclasses && !any; k++) any = c->classes[k].n_rbs_pin_ivars > 0;
+  if (!any) return 0;
+  const NodeTable *nt = c->nt;
+  int dropped = 0;
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (nt_is_ivar_kind(k)) {
+      const char *nm = nt_str(nt, id, "name");
+      int cid;
+      if (nm && holder_ivar_side(c, id, &cid) == IVS_CLASS)
+        dropped |= class_side_use_unpins(c, cid, nm, k == NK_InstanceVariableReadNode ? -2 : nt_ref(nt, id, "value"));
+      continue;
+    }
+    if (k != NK_CallNode) continue;
+    const char *nm = nt_str(nt, id, "name");
+    int recv = nt_ref(nt, id, "receiver"), an = 0;
+    int args = nt_ref(nt, id, "arguments");
+    const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+    size_t ln = nm ? strlen(nm) : 0;
+    if (!av || !ln) continue;
+    if (an == 2 && sp_streq(nm, "instance_variable_set")) {
+      const char *sym = nt_str(nt, av[0], nt_kind(nt, av[0]) == NK_SymbolNode ? "value" : "content");
+      int cid = -1;
+      if (!sym || sym[0] != '@') continue;
+      if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
+        if (holder_ivar_side(c, id, &cid) == IVS_CLASS) dropped |= class_side_use_unpins(c, cid, sym, av[1]);
+      }
+      else if ((cid = sg_writer_class(c, id, recv)) >= 0) dropped |= class_side_use_unpins(c, cid, sym, av[1]);
+      else if (infer_type(c, recv) == TY_CLASS) {
+        for (int q = 0; q < c->nclasses; q++)
+          if (comp_class_ivar_index(&c->classes[q], sym) >= 0) dropped |= class_side_use_unpins(c, q, sym, av[1]);
+      }
+    }
+    else if (an == 1 && recv >= 0 && ln > 1 && ln < 200 && nm[ln - 1] == '=') {
+      int cid = sg_writer_class(c, id, recv);
+      char base[208];
+      snprintf(base, sizeof base, "%.*s", (int)(ln - 1), nm);
+      if (cid >= 0 && comp_is_sg_writer(&c->classes[cid], base) && comp_is_sg_civ(&c->classes[cid], base))
+        dropped |= class_side_use_unpins(c, cid, ivar_name_of(base), av[0]);
+    }
+  }
+  return dropped;
+}
+
 /* Unify an ivar slot's type with a written value's, keeping a slot that only
    ever holds an Array an ARRAY.
 
@@ -21576,24 +21702,34 @@ int pivs_arr_stores_widened(Compiler *c) { return c->pivs ? c->pivs->arr_stores_
 /* 1 when an Array parameter's store waited for the re-narrow, which is
    still to decide it (pivs_settle_hash_stores) */
 int pivs_arr_stores_pending(Compiler *c) { return c->pivs && c->pivs->arr_stores_held && !c->pivs->stores_settled; }
-/** @brief Infer ivar types, including writes through uniquely resolved boxed attr-writer families. */
-int infer_ivar_types(Compiler *c) {
-  const NodeTable *nt = c->nt;
-  int changed = 0;
-  NilWrites nilw = {0};
-  StructAsetIx aset = {0};
-  if (c->pivs) c->pivs->sweep++;
-  /* a subclass of an Array, a Hash or a builtin exception that keeps some
-     ivars in the object-keyed map, as its builtin's reopening does
-     (desugar_builtin_ivars' biv_shared): its instances' names live in the
-     map as a computed set's do */
-  for (int k = 0; k < c->nclasses; k++) {
-    int dn = c->classes[k].def_node;
-    if (dn >= 0 && nt_pass_flag(nt, dn, NT_PF_BIV_SHARED) && !c->classes[k].computed_ivar_set) {
-      c->classes[k].computed_ivar_set = 1;
-      changed = 1;
-    }
+static int ivar_toplevel_track(Compiler *c, int *changed) {
+  int old_nc = c->nclasses;
+  int cid = comp_toplevel_class_make(c);
+  if (c->nclasses != old_nc) *changed = 1;
+  return cid;
+}
+
+static int ivar_intern_track(ClassInfo *ci, const char *nm, int side, int *changed) {
+  int old_ni = ci->nivars;
+  int iv = comp_ivar_intern(ci, nm, side);
+  if (ci->nivars != old_ni) *changed = 1;
+  return iv;
+}
+
+static void ivar_apply_attr_write(Compiler *c, int cid, const char *ivname,
+                                  int val_node, TyKind vt, NilWrites *nilw, int *changed) {
+  ClassInfo *ci = &c->classes[cid];
+  int iv = comp_ivar_index(ci, ivname);
+  if (iv < 0 || class_ivar_pin_holds(c, ci, ivname, vt)) return;
+  if (vt == TY_NIL) {
+    if (nilw) nil_write_note(nilw, cid, ci->ivars[iv]);
+    return;
   }
+  TyKind merged = ty_unify(ci->ivar_types[iv], empty_container_write(c, val_node, vt, ci->ivar_types[iv]));
+  if (merged != ci->ivar_types[iv]) { ivar_set_type(ci, iv, merged); *changed = 1; }
+}
+
+static int iiv_ensure_cache(const NodeTable *nt, const int **out_ids) {
   static struct {
     const NodeTable *nt;
     NtStamp st;
@@ -21616,10 +21752,9 @@ int infer_ivar_types(Compiler *c) {
       if (!keep && k == NK_CallNode) {
         const char *cn = nt_str(nt, id, "name");
         if (cn) {
-          const char *sb = NULL;
           keep = sp_streq(cn, "instance_variable_set") || is_store_alias(cn) ||
                  is_hash_merge_bang(cn) || sp_streq(cn, "replace") ||
-                 (nt_ref(nt, id, "receiver") >= 0 && (sb = setter_base(cn)) != NULL);
+                 (nt_ref(nt, id, "receiver") >= 0 && setter_base(cn) != NULL);
         }
       }
       if (!keep) continue;
@@ -21636,422 +21771,443 @@ int infer_ivar_types(Compiler *c) {
     iiv_cache.count = nt->count;
     iiv_cache.edits = nt->edits;
   }
-  for (int ii = 0; ii < iiv_cache.n; ii++) {
-    int id = iiv_cache.ids[ii];
-    const char *ty = nt_type(nt, id);
+  *out_ids = iiv_cache.ids;
+  return iiv_cache.n;
+}
+
+/* A top-level method that only READS an ivar (never assigned anywhere)
+   gets no slot from the write pass and none from register_locals (which
+   interns reads only for a real class scope), so the read can't be
+   lowered. An unassigned ivar is always nil in Ruby: register a slot for
+   it in the Toplevel pseudo-class (or the enclosing class body), leaving
+   its type unpinned so it stays a nil-valued poly.
+   A multiple assignment's target too: `@a, @b = pair` at the top level
+   wrote a slot nothing had registered. */
+static void infer_ivar_read_or_target(Compiler *c, int id, NodeKind ty_k, int *changed) {
+  const NodeTable *nt = c->nt;
+  Scope *s = comp_scope_of(c, id);
+  /* (register_locals lays out the reads and targets of a class's own
+     scopes, but not the targets of a block instance_eval/exec rebinds) */
+  if (s->class_id >= 0 && !(ty_k == NK_InstanceVariableTargetNode && ie_class_of(c, id) != -1)) return;
+  const char *nm = nt_str(nt, id, "name");
+  if (!nm) return;
+  /* the object it names (ivar_node_classes): an instance_eval block's
+     read is its receiver's, which lays out only the ivars written to
+     it (a read of another is nil), and its multiple assignment
+     target is a write to it */
+  if (ie_pending_node(c, id)) return;  /* (its receiver's class is next round's) */
+  int cl[64], side, n = 0;
+  if (ty_k == NK_InstanceVariableTargetNode) n = ivar_node_classes(c, id, cl, 64, &side, NULL);
+  else {
+    int cid;
+    side = holder_ivar_side(c, id, &cid);
+    if (side && cid >= 0) cl[n++] = cid;
+  }
+  if (side == IVS_INST && ty_k == NK_InstanceVariableReadNode) return;
+  if (!n && ie_class_of(c, id) < -1) return;   /* (a boxed receiver whose classes are not known) */
+  if (!n) {
+    cl[n++] = ivar_toplevel_track(c, changed);
+    side = IVS_CLASS;
+  }
+  for (int q = 0; q < n; q++)
+    ivar_intern_track(&c->classes[cl[q]], nm, side, changed);
+}
+
+static TyKind infer_ivar_op_write_type(Compiler *c, ClassInfo *ci, int iv, const char *nm,
+                                       int id, TyKind vt) {
+  const NodeTable *nt = c->nt;
+  const char *op = nt_str(nt, id, "binary_operator");
+  TyKind slot = ci->ivar_types[iv];
+  /* `@x |= v`, `&=`, `^=` on a slot nothing has typed yet: the slot is nil
+     there, and NilClass#| answers true, #& false, #^ v's truthiness -- not
+     an Integer. Taking v's type made it an int slot, and `nil | 256` ORed
+     the nil sentinel's bits into a large negative number (#5470). `<<=`
+     and `>>=` the same: nil has no shift, and the int slot shifted the
+     sentinel where CRuby raises NoMethodError. */
+  if (slot == TY_UNKNOWN && !class_ivar_pinned(ci, nm) && op && is_int_bit_op(op))
+    vt = TY_POLY;
+  /* For operator-write (@b += rhs), vt is the RHS type, not the result type.
+     When the slot holds a user object, the result is the method's return type. */
+  if (ty_is_object(slot)) {
+    int cid2 = ty_object_class(slot);
+    int mi2 = op ? call_target(c, id, cid2, op, 0, NULL) : -1;
+    vt = (mi2 >= 0 && c->scopes[mi2].ret != TY_UNKNOWN) ? c->scopes[mi2].ret : slot;
+  }
+  /* An Array slot's `*= n` repeats it, and `|=` `&=` `-=` `+=` with an
+     array of its own kind combine two of them: the result is the slot's
+     own array type. Unifying the RHS instead made `@a *= 2` an Integer
+     write, boxed the slot, and every `|=` on it went to the integer
+     bit operator (#4833). */
+  else if (ty_is_array(slot) || slot == TY_POLY_ARRAY) {
+    if (op && ((sp_streq(op, "*") && vt == TY_INT) ||
+               ((sp_streq(op, "|") || sp_streq(op, "&") || sp_streq(op, "-") ||
+                 sp_streq(op, "+")) && vt == slot)))
+      vt = slot;
+  }
+  /* `@x **= e` on an Integer slot: the power's own result, a boxed value
+     where the exponent may be negative */
+  if (slot == TY_INT && vt == TY_INT)
+    vt = infer_op_assign_type(c, TY_INT, id);
+  /* A numeric slot's arithmetic op-write (+ - * / % **) answers the two
+     operands' promotion, as a local's does (infer_op_assign_type):
+     `@wins = 0.0` bumped by `@wins += 1` stays a Float. Unifying the
+     Integer operand instead boxed the slot and every read of it. A shift
+     or bitwise op-write keeps the operand's type: a Float has none of
+     those methods, and its boxed slot raises NoMethodError as CRuby does. */
+  else if (ty_is_numeric(slot) && (ty_is_numeric(vt) || vt == TY_POLY) && is_arith_op(op))
+    vt = infer_op_assign_type(c, slot, id);
+  /* A Time slot's `+= n` / `-= n` with a numeric operand answers a Time
+     (Time + Integer / Float); unifying the RHS boxed the slot to poly
+     and `@t.hour` after it had no arm (the logger gem's Period). */
+  else if (slot == TY_TIME && op && is_add_sub(op) && ty_is_numeric(vt))
+    vt = TY_TIME;
+  return vt;
+}
+
+static void infer_ivar_direct_write(Compiler *c, int id, NodeKind ty_k, NilWrites *nilw, int *changed) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int vnode = nt_ref(nt, id, "value");
+  TyKind vt = infer_type(c, vnode);
+  /* A nil write doesn't pin the ivar type, but it can box it (see
+     nil_write_type). `@a = @b = nil`: the chain writes nil to every
+     target; don't let the inner slot's unified type (from its other
+     writes) pin this ivar. */
+  int nil_write = ty_k != NK_InstanceVariableOperatorWriteNode &&
+                  (vt == TY_NIL || comp_nil_chain_bottom(nt, vnode) >= 0);
+  /* `@prev = prev` from a `prev = nil` parameter no call supplies
+     writes the nil it always is; the parameter itself stays boxed. Not
+     inside an instance_eval/exec block (one receiver class or several),
+     whose writes the receiver's class takes */
+  if (!nil_write && ty_k == NK_InstanceVariableWriteNode && vt == TY_POLY && ie_class_of(c, id) == -1 &&
+      nil_param_read(c, vnode)) {
+    nil_write = 1; vt = TY_NIL;
+  }
+  if (vt == TY_POLY && ivar_nullable_int_ternary(c, vnode) == TY_INT) vt = TY_INT;
+  Scope *s = comp_scope_of(c, id);
+  if (!nm || ie_pending_node(c, id)) return;
+  /* the object the write stores into (holder_ivar_side): an instance in
+     an instance method or of an instance_eval/exec block's receiver
+     (Phlex's `object.instance_exec { @content = block }` in `self.new`),
+     the class itself in a class method or a class or module body (with
+     the blocks written there), main at the top level */
+  int cls_id2, side = holder_ivar_side(c, id, &cls_id2);
+  /* a method's own ivar: its transplanted copies write their classes' */
+  int own = cls_id2 >= 0 && cls_id2 == s->class_id;
+  if (nil_write) {
+    nil_write_note(nilw, cls_id2 >= 0 ? cls_id2 : c->toplevel_class, nm);
+    /* a class body's `@x = nil` declares the class-level slot (a setting
+       an accessor answers until a write: `class << self; attr_accessor
+       :engine; end` reads civ_, and the slot was never declared) */
+    if (cls_id2 >= 0 && side == IVS_CLASS)
+      ivar_intern_track(&c->classes[cls_id2], nm, IVS_CLASS, changed);
+    /* the transplanted copies of this method (see below) */
+    if (own && s->def_node >= 0) {
+      for (int si = comp_def_newest(c, s->def_node); si >= 0; si = comp_def_older(c, si)) {
+        Scope *ts = &c->scopes[si];
+        if (ts->class_id == s->class_id || ts->class_id < 0) continue;
+        nil_write_note(nilw, ts->class_id, nm);
+      }
+    }
+    return;
+  }
+  if (vt == TY_NIL) return;
+  /* An instance_eval/exec block on a poly receiver writes each class it
+     can be. */
+  int pk[64], pside, poly, npk = ivar_node_classes(c, id, pk, 64, &pside, &poly);
+  if (poly) {
+    /* (a boxed receiver whose classes are not known has no class to write) */
+    for (int q = 0; ty_k != NK_InstanceVariableOperatorWriteNode && q < npk; q++) {
+      ClassInfo *pci = &c->classes[pk[q]];
+      int piv = ivar_intern_track(pci, nm, pside, changed);
+      if (class_ivar_pinned(pci, nm) || pci->ivar_int_table[piv]) continue;
+      TyKind pvt = empty_container_write(c, vnode, vt, pci->ivar_types[piv]);
+      TyKind pm = ty_unify(pci->ivar_types[piv], pvt);
+      if (pm != pci->ivar_types[piv]) { ivar_set_type(pci, piv, pm); *changed = 1; }
+    }
+    if (ty_k != NK_InstanceVariableOperatorWriteNode || !npk) return;
+  }
+  if (cls_id2 < 0) {
+    /* Top-level method: track ivars in the Toplevel pseudo-class */
+    cls_id2 = ivar_toplevel_track(c, changed);
+    side = IVS_CLASS;
+  }
+  ClassInfo *ci = &c->classes[cls_id2];
+  int iv = ivar_intern_track(ci, nm, side, changed);
+  if (ty_k == NK_InstanceVariableOperatorWriteNode)
+    vt = infer_ivar_op_write_type(c, ci, iv, nm, id, vt);
+  else
+    vt = empty_container_write(c, vnode, vt, ci->ivar_types[iv]);
+  /* A narrowed int table is pinned: its own write reads TY_POLY_ARRAY,
+     and the two array kinds unify to the plain poly SCALAR -- re-deriving
+     it here would replace the narrowed type with something strictly
+     worse, and a parameter bound from `@t[k][j]` would take poly for
+     good (parameters only widen). */
+  if (!class_ivar_pin_holds(c, ci, nm, vt) && !ci->ivar_int_table[iv]) {
+    TyKind merged = ivar_merge_with_write(ci->ivar_types[iv], vt);
+    if (merged != ci->ivar_types[iv]) { ivar_set_type(ci, iv, merged); *changed = 1; }
+  }
+  /* Propagate to transplanted copies (module included into a class).
+     Body nodes still point to the module scope, so cls_id2 is the module.
+     Any scope sharing the same def_node but with a different class_id is
+     a transplanted copy that must see the same ivar type. */
+  if (own && s->def_node >= 0) {
+    int sdef = s->def_node;
+    int orig_cid = s->class_id;
+    for (int si = comp_def_newest(c, sdef); si >= 0; si = comp_def_older(c, si)) {
+      Scope *ts = &c->scopes[si];
+      if (ts->class_id == orig_cid || ts->class_id < 0) continue;
+      ClassInfo *tc = &c->classes[ts->class_id];
+      if (class_ivar_pinned(tc, nm)) continue;
+      int tiv = ivar_intern_track(tc, nm, ts->is_cmethod ? IVS_CLASS : IVS_INST, changed);
+      if (tc->ivar_int_table[tiv]) continue;
+      TyKind tmerged = ivar_merge_with_write(tc->ivar_types[tiv], vt);
+      if (tmerged != tc->ivar_types[tiv]) { ivar_set_type(tc, tiv, tmerged); *changed = 1; }
+    }
+  }
+}
+
+static void infer_ivar_super_set(Compiler *c, int id, NodeKind ty_k, NilWrites *nilw, int *changed) {
+  const NodeTable *nt = c->nt;
+  Scope *ss = comp_scope_of(c, id);
+  if (!ss || !ss->is_cmethod || ss->class_id < 0 || !ss->name) return;
+  const Scope *st = comp_super_site(c, ss);
+  const char *un = comp_super_name(c, cplan_super_start(c, st), st);
+  if (!un || !sp_streq(un, "instance_variable_set")) return;
+  if ((BsuperArm)cplan_user(c, id).bsuper != BSUP_IVAR_SET) return;
+  if (!c->bivar_table) { c->bivar_table = 1; *changed = 1; }
+  TyKind vt = TY_POLY;
+  if (ty_k == NK_SuperNode) {
+    int sargs = nt_ref(nt, id, "arguments"), san = 0;
+    const int *sav = sargs >= 0 ? nt_arr(nt, sargs, "arguments", &san) : NULL;
+    if (san == 2 && sav) vt = infer_type(c, sav[1]);
+  }
+  else if (ss->nparams >= 2 && ss->pnames[1]) {
+    LocalVar *lv = scope_local(ss, ss->pnames[1]);
+    if (lv && lv->type != TY_UNKNOWN) vt = lv->type;
+  }
+  if (vt == TY_UNKNOWN) vt = TY_POLY;
+  int all_cls = ss->class_id == comp_core_class(c, CORE_MODULE) ||
+                ss->class_id == comp_core_class(c, CORE_CLASS_REOPEN);
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!all_cls && k != ss->class_id && !is_descendant(c, k, ss->class_id)) continue;
+    ClassInfo *ck = &c->classes[k];
+    for (int iv = 0; iv < ck->nivars; iv++) {
+      const char *fn = ck->ivars[iv];
+      if (!fn || fn[0] != '@' || !comp_ivar_on(ck, iv, IVS_CLASS)) continue;
+      if (vt == TY_NIL) nil_write_note(nilw, k, fn);
+      else if (!class_ivar_pinned(ck, fn)) {
+        TyKind merged = ivar_merge_with_write(ck->ivar_types[iv], vt);
+        if (merged != ck->ivar_types[iv]) { ivar_set_type(ck, iv, merged); *changed = 1; }
+      }
+    }
+  }
+}
+
+/* Poly/unknown receiver -- e.g. `cell` read from a poly array/hash
+   (`@cells.each_value { |cell| cell.neighbours = ... }`). The static
+   class is unknown, but if exactly ONE effective attr-writer family
+   owns a matching ivar, attribute the write to that family. Inherited
+   writers are copied onto every subclass, so count the highest class
+   whose effective writer is still an attribute, not each copy. An
+   explicit writer method breaks the family: call_target keeps
+   that override out of the synthesized-attribute candidates. (Skip
+   when unrelated families remain ambiguous; widening a same-named
+   ivar there would be unsound to attribute.) ty_unify only widens. */
+static void infer_ivar_poly_attr_writer(Compiler *c, const char *base, const char *ivname,
+                                        int val_node, TyKind vt, int *changed) {
+  int only = -1;
+  MethodLookup wml = { .def_class = -1 };
+  for (int ci2 = 0; ci2 < c->nclasses; ci2++) {
+    ClassInfo *candidate = &c->classes[ci2];
+    /* (the ivar first: few classes hold one of the name, and the target is a lookup up the chain) */
+    if (comp_ivar_index(candidate, ivname) < 0 || comp_class_is_module(c, candidate) ||
+        !call_attr_target(c, -1, ci2, base, CT_WRITER, &wml))
+      continue;
+
+    /* inherit_members copies the parent's writer onto each child. Walk
+       the effective chain to its highest attribute owner so siblings
+       and deeper descendants count as one family. A method override
+       stops the walk; a later attr declaration below it starts a new
+       family. */
+    int family = ci2;
+    for (int parent = candidate->parent; parent >= 0;
+         parent = c->classes[parent].parent) {
+      if (!call_attr_target(c, -1, parent, base, CT_WRITER, &wml))
+        break;
+      family = parent;
+    }
+
+    if (only >= 0 && only != family) { only = -2; break; } /* ambiguous */
+    only = family;
+  }
+  /* ...but a value no family's slot can hold as it is typed (a String
+     into a member set to Integers elsewhere, a Hash into one set to an
+     Array) widens each, which ty_unify only boxes: the receiver may be
+     any of them, and the write was dropped from its dispatch arm or
+     stored uncast */
+  if (only == -2) {
+    for (int ci2 = 0; ci2 < c->nclasses; ci2++) {
+      ClassInfo *candidate = &c->classes[ci2];
+      int iv = comp_ivar_index(candidate, ivname);
+      if (iv < 0 || class_ivar_pinned(candidate, ivname) || candidate->ivar_types[iv] == TY_UNKNOWN ||
+          comp_class_is_module(c, candidate) || !call_attr_target(c, -1, ci2, base, CT_WRITER, &wml))
+        continue;
+      TyKind cur = candidate->ivar_types[iv];
+      TyKind merged = ty_unify(cur, empty_container_write(c, val_node, vt, cur));
+      /* (an Array into an Array member, a Hash into a Hash one, keeps
+         its slot: an element of another kind widens the container
+         where it is stored, not the member to a box) */
+      int same_box = (ty_is_array(vt) && ty_is_array(cur)) || (ty_is_hash(vt) && ty_is_hash(cur));
+      if (merged == TY_POLY && cur != TY_POLY && !same_box) { ivar_set_type(candidate, iv, merged); *changed = 1; }
+    }
+    return;
+  }
+  if (only >= 0) ivar_apply_attr_write(c, only, ivname, val_node, vt, NULL, changed);
+}
+
+static void infer_ivar_call_write(Compiler *c, int id, NodeKind ty_k, NilWrites *nilw,
+                                  StructAsetIx *aset, int *changed) {
+  const NodeTable *nt = c->nt;
+  int is_call = ty_k == NK_CallNode;
+  if (is_call && nt_name_is(nt, id, SYM_INSTANCE_VARIABLE_SET)) {
+    if (infer_ivar_set_call(c, id, nilw)) *changed = 1;
+    return;
+  }
+  if (is_call && is_store_alias(nt_str(nt, id, "name"))) {
+    if (infer_hash_aset_call(c, id)) *changed = 1;
+    if (infer_struct_aset_call(c, id, nilw, aset)) *changed = 1;
+    return;
+  }
+  if (is_call && (nt_name_is2(nt, id, SYM_MERGE_BANG, SYM_UPDATE) || sp_streq(nt_str(nt, id, "name"), "replace"))) {
+    if (infer_hash_aset_call(c, id)) *changed = 1;
+    return;
+  }
+  /* attr-writer assignment: obj.x = v  (CallNode "x="), and `obj.x ||= v`, `&&=` and `op=`, which call it too */
+  const char *nm = nt_str(nt, id, is_call ? "name" : "write_name");
+  int recv = nt_ref(nt, id, "receiver");
+  const char *base = NULL;
+  if (!nm || recv < 0 || !(base = setter_base(nm))) return;
+  int an, wv = nt_ref(nt, id, "value");
+  const int *argv = is_call ? nt_call_args(nt, id, &an) : &wv;
+  if (is_call ? an < 1 : wv < 0) return;
+  TyKind vt = infer_type(c, argv[0]);
+  /* (`o.n += 1.5` on an Integer's slot: what the operator answers; any other operator's answer is left to the
+     write) */
+  if (ty_k == NK_CallOperatorWriteNode) {
+    const char *rn = nt_str(nt, id, "name");
+    TyKind crt = infer_type(c, recv);
+    int riv = rn && ty_is_object(crt) ? comp_attr_ivar_index(&c->classes[ty_object_class(crt)], rn) : -1;
+    TyKind st = riv >= 0 ? c->classes[ty_object_class(crt)].ivar_types[riv] : TY_UNKNOWN;
+    if (!ty_is_numeric(st) || !is_arith_op(nt_str(nt, id, "binary_operator")) ||
+        !(ty_is_numeric(vt) || vt == TY_POLY || op_assign_widens(nt, id, vt))) return;
+    vt = infer_op_assign_type(c, st, id);
+  }
+  const char *ivname = ivar_name_of(base);
+  int sgc = sg_writer_class(c, id, recv);
+  if (sgc >= 0 && comp_is_sg_writer(&c->classes[sgc], base)) {
+    if (comp_is_sg_civ(&c->classes[sgc], base))
+      ivar_apply_attr_write(c, sgc, ivname, argv[0], vt, nilw, changed);
+    return;
+  }
+  TyKind rt = infer_type(c, recv);
+  if (rt == TY_POLY || rt == TY_CLASS) {
+    for (int ci2 = 0; ci2 < c->nclasses; ci2++) {
+      const char *wbase = NULL;
+      /* (not asked of a class with no such writer: the ask resolves the name's aliases first) */
+      if (!c->classes[ci2].nsg_writers || !comp_sg_writer_reached(c, ci2, nm, &wbase)) continue;
+      if (!comp_is_sg_civ(&c->classes[ci2], wbase)) continue;
+      ivar_apply_attr_write(c, ci2, ivar_name_of(wbase), argv[0], vt, nilw, changed);
+    }
+  }
+  if (vt == TY_NIL) {
+    /* a nil write doesn't pin the ivar type, but it can box it: the
+       receiver's class (or subclasses defining the writer when the base
+       class does not), or every class this writer could reach */
+    if (ty_is_object(rt)) {
+      int rcid = ty_object_class(rt);
+      ClassInfo *ci = &c->classes[rcid];
+      if (comp_is_writer(ci, base)) {
+        int iv = comp_ivar_index(ci, ivname);
+        if (iv >= 0) nil_write_note(nilw, rcid, ci->ivars[iv]);
+      }
+      else {
+        int nd = 0;
+        const int *ds = comp_descendants(c, rcid, &nd);
+        for (int q = 0; q < nd; q++) {
+          ClassInfo *dc = &c->classes[ds[q]];
+          int div = comp_is_writer(dc, base) ? comp_ivar_index(dc, ivname) : -1;
+          if (div >= 0) nil_write_note(nilw, ds[q], dc->ivars[div]);
+        }
+      }
+    }
+    else {
+      for (int ci2 = 0; ci2 < c->nclasses; ci2++) {
+        int iv = comp_is_writer(&c->classes[ci2], base) ? comp_ivar_index(&c->classes[ci2], ivname) : -1;
+        if (iv >= 0) nil_write_note(nilw, ci2, c->classes[ci2].ivars[iv]);
+      }
+    }
+    return;
+  }
+  if (ty_is_object(rt)) {
+    /* concrete receiver: attribute to its class. */
+    int rcid = ty_object_class(rt);
+    ClassInfo *ci = &c->classes[rcid];
+    if (!comp_is_writer(ci, base)) {
+      /* a class whose subclasses define the writer (`b.v = x` with b
+         typed Base, Left and Right each `attr_accessor :v`): the value
+         reaches each of theirs the call's dispatch takes */
+      int nd = 0;
+      const int *ds = comp_descendants(c, rcid, &nd);
+      for (int q = 0; q < nd; q++) {
+        if (!comp_is_writer(&c->classes[ds[q]], base)) continue;
+        ivar_apply_attr_write(c, ds[q], ivname, argv[0], vt, NULL, changed);
+      }
+      return;
+    }
+    ivar_apply_attr_write(c, rcid, ivname, argv[0], vt, NULL, changed);
+  }
+  else {
+    infer_ivar_poly_attr_writer(c, base, ivname, argv[0], vt, changed);
+  }
+}
+
+/** @brief Infer ivar types, including writes through uniquely resolved boxed attr-writer families. */
+int infer_ivar_types(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int changed = 0;
+  NilWrites nilw = {0};
+  StructAsetIx aset = {0};
+  if (c->pivs) c->pivs->sweep++;
+  /* a subclass of an Array, a Hash or a builtin exception that keeps some
+     ivars in the object-keyed map, as its builtin's reopening does
+     (desugar_builtin_ivars' biv_shared): its instances' names live in the
+     map as a computed set's do */
+  for (int k = 0; k < c->nclasses; k++) {
+    int dn = c->classes[k].def_node;
+    if (dn >= 0 && nt_pass_flag(nt, dn, NT_PF_BIV_SHARED) && !c->classes[k].computed_ivar_set) {
+      c->classes[k].computed_ivar_set = 1;
+      changed = 1;
+    }
+  }
+  const int *ids = NULL;
+  int nids = iiv_ensure_cache(nt, &ids);
+  for (int ii = 0; ii < nids; ii++) {
+    int id = ids[ii];
+    if (!nt_type(nt, id) || store_unchanged(c, id)) continue;
     NodeKind ty_k = nt_kind(nt, id);
-    if (!ty || store_unchanged(c, id)) continue;
-    /* A top-level method that only READS an ivar (never assigned anywhere)
-       gets no slot from the write pass and none from register_locals (which
-       interns reads only for a real class scope), so the read can't be
-       lowered. An unassigned ivar is always nil in Ruby: register a slot for
-       it in the Toplevel pseudo-class (or the enclosing class body), leaving
-       its type unpinned so it stays a nil-valued poly. */
-    /* a multiple assignment's target too: `@a, @b = pair` at the top level
-       wrote a slot nothing had registered */
-    if (ty_k == NK_InstanceVariableReadNode || ty_k == NK_InstanceVariableTargetNode) {
-      Scope *s = comp_scope_of(c, id);
-      /* (register_locals lays out the reads and targets of a class's own
-         scopes, but not the targets of a block instance_eval/exec rebinds) */
-      if (s->class_id >= 0 && !(ty_k == NK_InstanceVariableTargetNode && ie_class_of(c, id) != -1)) continue;
-      const char *nm = nt_str(nt, id, "name");
-      if (!nm) continue;
-      /* the object it names (ivar_node_classes): an instance_eval block's
-         read is its receiver's, which lays out only the ivars written to
-         it (a read of another is nil), and its multiple assignment
-         target is a write to it */
-      if (ie_pending_node(c, id)) continue;  /* (its receiver's class is next round's) */
-      int cl[64], side, n = 0;
-      if (ty_k == NK_InstanceVariableTargetNode) n = ivar_node_classes(c, id, cl, 64, &side, NULL);
-      else {
-        int cid;
-        side = holder_ivar_side(c, id, &cid);
-        if (side && cid >= 0) cl[n++] = cid;
-      }
-      if (side == IVS_INST && ty_k == NK_InstanceVariableReadNode) continue;
-      if (!n && ie_class_of(c, id) < -1) continue;   /* (a boxed receiver whose classes are not known) */
-      if (!n) {
-        int old_nc = c->nclasses;
-        cl[n++] = comp_toplevel_class_make(c);
-        side = IVS_CLASS;
-        if (c->nclasses != old_nc) changed = 1;
-      }
-      for (int q = 0; q < n; q++) {
-        ClassInfo *ci = &c->classes[cl[q]];
-        int old_ni = ci->nivars;
-        comp_ivar_intern(ci, nm, side);
-        if (ci->nivars != old_ni) changed = 1;
-      }
-      continue;
-    }
-    if (ty_k == NK_InstanceVariableWriteNode ||
-        ty_k == NK_InstanceVariableOrWriteNode ||
-        ty_k == NK_InstanceVariableAndWriteNode ||
-        ty_k == NK_InstanceVariableOperatorWriteNode) {
-      const char *nm = nt_str(nt, id, "name");
-      int vnode = nt_ref(nt, id, "value");
-      TyKind vt = infer_type(c, vnode);
-      /* A nil write doesn't pin the ivar type, but it can box it (see
-         nil_write_type). `@a = @b = nil`: the chain writes nil to every
-         target; don't let the inner slot's unified type (from its other
-         writes) pin this ivar. */
-      int nil_write = ty_k != NK_InstanceVariableOperatorWriteNode &&
-                      (vt == TY_NIL || comp_nil_chain_bottom(nt, vnode) >= 0);
-      /* `@prev = prev` from a `prev = nil` parameter no call supplies
-         writes the nil it always is; the parameter itself stays boxed. Not
-         inside an instance_eval/exec block (one receiver class or several),
-         whose writes the receiver's class takes */
-      if (!nil_write && ty_k == NK_InstanceVariableWriteNode && vt == TY_POLY && ie_class_of(c, id) == -1 &&
-          nil_param_read(c, vnode)) {
-        nil_write = 1; vt = TY_NIL;
-      }
-      if (vt == TY_POLY && ivar_nullable_int_ternary(c, vnode) == TY_INT) vt = TY_INT;
-      Scope *s = comp_scope_of(c, id);
-      if (!nm || ie_pending_node(c, id)) continue;
-      /* the object the write stores into (holder_ivar_side): an instance in
-         an instance method or of an instance_eval/exec block's receiver
-         (Phlex's `object.instance_exec { @content = block }` in `self.new`),
-         the class itself in a class method or a class or module body (with
-         the blocks written there), main at the top level */
-      int cls_id2, side = holder_ivar_side(c, id, &cls_id2);
-      /* a method's own ivar: its transplanted copies write their classes' */
-      int own = cls_id2 >= 0 && cls_id2 == s->class_id;
-      if (nil_write) {
-        nil_write_note(&nilw, cls_id2 >= 0 ? cls_id2 : c->toplevel_class, nm);
-        /* a class body's `@x = nil` declares the class-level slot (a setting
-           an accessor answers until a write: `class << self; attr_accessor
-           :engine; end` reads civ_, and the slot was never declared) */
-        if (cls_id2 >= 0 && side == IVS_CLASS) {
-          int old_cn = c->classes[cls_id2].nivars;
-          comp_ivar_intern(&c->classes[cls_id2], nm, IVS_CLASS);
-          if (c->classes[cls_id2].nivars != old_cn) changed = 1;
-        }
-        /* the transplanted copies of this method (see below) */
-        if (own && s->def_node >= 0) {
-          for (int si = comp_def_newest(c, s->def_node); si >= 0; si = comp_def_older(c, si)) {
-            Scope *ts = &c->scopes[si];
-            if (ts->class_id == s->class_id || ts->class_id < 0) continue;
-            nil_write_note(&nilw, ts->class_id, nm);
-          }
-        }
-        continue;
-      }
-      if (vt == TY_NIL) continue;
-      /* An instance_eval/exec block on a poly receiver writes each class it
-         can be. */
-      int pk[64], pside, poly, npk = ivar_node_classes(c, id, pk, 64, &pside, &poly);
-      if (poly) {
-        /* (a boxed receiver whose classes are not known has no class to write) */
-        for (int q = 0; ty_k != NK_InstanceVariableOperatorWriteNode && q < npk; q++) {
-          ClassInfo *pci = &c->classes[pk[q]];
-          int old_pn = pci->nivars;
-          int piv = comp_ivar_intern(pci, nm, pside);
-          if (pci->nivars != old_pn) changed = 1;
-          if (class_ivar_pinned(pci, nm) || pci->ivar_int_table[piv]) continue;
-          TyKind pvt = empty_container_write(c, vnode, vt, pci->ivar_types[piv]);
-          TyKind pm = ty_unify(pci->ivar_types[piv], pvt);
-          if (pm != pci->ivar_types[piv]) { ivar_set_type(pci, piv, pm); changed = 1; }
-        }
-        if (ty_k != NK_InstanceVariableOperatorWriteNode || !npk) continue;
-      }
-      if (cls_id2 < 0) {
-        /* Top-level method: track ivars in the Toplevel pseudo-class */
-        int old_nc = c->nclasses;
-        cls_id2 = comp_toplevel_class_make(c);
-        side = IVS_CLASS;
-        if (c->nclasses != old_nc) changed = 1;  /* new class created, need another pass */
-      }
-      ClassInfo *ci = &c->classes[cls_id2];
-      int old_ni = ci->nivars;
-      int iv = comp_ivar_intern(ci, nm, side);
-      if (ci->nivars != old_ni) changed = 1;  /* new ivar registered, need another pass */
-      /* `@x |= v`, `&=`, `^=` on a slot nothing has typed yet: the slot is nil
-         there, and NilClass#| answers true, #& false, #^ v's truthiness -- not
-         an Integer. Taking v's type made it an int slot, and `nil | 256` ORed
-         the nil sentinel's bits into a large negative number (#5470). `<<=`
-         and `>>=` the same: nil has no shift, and the int slot shifted the
-         sentinel where CRuby raises NoMethodError. */
-      if (ty_k == NK_InstanceVariableOperatorWriteNode && ci->ivar_types[iv] == TY_UNKNOWN &&
-          !class_ivar_pinned(ci, nm)) {
-        const char *bo = nt_str(nt, id, "binary_operator");
-        if (bo && is_int_bit_op(bo)) vt = TY_POLY;
-      }
-      /* For operator-write (@b += rhs), vt is the RHS type, not the result type.
-         When the slot holds a user object, the result is the method's return type. */
-      if (ty_k == NK_InstanceVariableOperatorWriteNode && ty_is_object(ci->ivar_types[iv])) {
-        const char *op2 = nt_str(nt, id, "binary_operator");
-        int cid2 = ty_object_class(ci->ivar_types[iv]);
-        int mi2 = op2 ? call_target(c, id, cid2, op2, 0, NULL) : -1;
-        if (mi2 >= 0 && c->scopes[mi2].ret != TY_UNKNOWN)
-          vt = c->scopes[mi2].ret;
-        else
-          vt = ci->ivar_types[iv];  /* keep existing type, don't widen */
-      }
-      /* An Array slot's `*= n` repeats it, and `|=` `&=` `-=` `+=` with an
-         array of its own kind combine two of them: the result is the slot's
-         own array type. Unifying the RHS instead made `@a *= 2` an Integer
-         write, boxed the slot, and every `|=` on it went to the integer
-         bit operator (#4833). */
-      else if (ty_k == NK_InstanceVariableOperatorWriteNode &&
-               (ty_is_array(ci->ivar_types[iv]) || ci->ivar_types[iv] == TY_POLY_ARRAY)) {
-        const char *op2 = nt_str(nt, id, "binary_operator");
-        if (op2 && ((sp_streq(op2, "*") && vt == TY_INT) ||
-                    ((sp_streq(op2, "|") || sp_streq(op2, "&") || sp_streq(op2, "-") ||
-                      sp_streq(op2, "+")) && vt == ci->ivar_types[iv])))
-          vt = ci->ivar_types[iv];
-      }
-      /* `@x **= e` on an Integer slot: the power's own result, a boxed value
-         where the exponent may be negative */
-      if (ty_k == NK_InstanceVariableOperatorWriteNode && ci->ivar_types[iv] == TY_INT && vt == TY_INT)
-        vt = infer_op_assign_type(c, TY_INT, id);
-      /* A numeric slot's arithmetic op-write (+ - * / % **) answers the two
-         operands' promotion, as a local's does (infer_op_assign_type):
-         `@wins = 0.0` bumped by `@wins += 1` stays a Float. Unifying the
-         Integer operand instead boxed the slot and every read of it. A shift
-         or bitwise op-write keeps the operand's type: a Float has none of
-         those methods, and its boxed slot raises NoMethodError as CRuby does. */
-      else if (ty_k == NK_InstanceVariableOperatorWriteNode && ty_is_numeric(ci->ivar_types[iv]) &&
-               (ty_is_numeric(vt) || vt == TY_POLY) &&
-               is_arith_op(nt_str(nt, id, "binary_operator")))
-        vt = infer_op_assign_type(c, ci->ivar_types[iv], id);
-      if (ty_k != NK_InstanceVariableOperatorWriteNode)
-        vt = empty_container_write(c, vnode, vt, ci->ivar_types[iv]);
-      /* A Time slot's `+= n` / `-= n` with a numeric operand answers a Time
-         (Time + Integer / Float); unifying the RHS boxed the slot to poly
-         and `@t.hour` after it had no arm (the logger gem's Period). */
-      else if (ty_k == NK_InstanceVariableOperatorWriteNode && ci->ivar_types[iv] == TY_TIME) {
-        const char *op2 = nt_str(nt, id, "binary_operator");
-        if (op2 && (is_add_sub(op2)) &&
-            (ty_is_numeric(vt)))
-          vt = TY_TIME;
-      }
-      /* A narrowed int table is pinned: its own write reads TY_POLY_ARRAY,
-         and the two array kinds unify to the plain poly SCALAR -- re-deriving
-         it here would replace the narrowed type with something strictly
-         worse, and a parameter bound from `@t[k][j]` would take poly for
-         good (parameters only widen). */
-      if (!class_ivar_pin_holds(c, ci, nm, vt) && !ci->ivar_int_table[iv]) {
-        TyKind merged = ivar_merge_with_write(ci->ivar_types[iv], vt);
-        if (merged != ci->ivar_types[iv]) { ivar_set_type(ci, iv, merged); changed = 1; }
-      }
-      /* Propagate to transplanted copies (module included into a class).
-         Body nodes still point to the module scope, so cls_id2 is the module.
-         Any scope sharing the same def_node but with a different class_id is
-         a transplanted copy that must see the same ivar type. */
-      if (own && s->def_node >= 0) {
-        int sdef = s->def_node;
-        int orig_cid = s->class_id;
-        for (int si = comp_def_newest(c, sdef); si >= 0; si = comp_def_older(c, si)) {
-          Scope *ts = &c->scopes[si];
-          if (ts->class_id == orig_cid || ts->class_id < 0) continue;
-          ClassInfo *tc = &c->classes[ts->class_id];
-          if (class_ivar_pinned(tc, nm)) continue;
-          int tiv = comp_ivar_intern(tc, nm, ts->is_cmethod ? IVS_CLASS : IVS_INST);
-          if (tc->ivar_int_table[tiv]) continue;
-          TyKind tmerged = ivar_merge_with_write(tc->ivar_types[tiv], vt);
-          if (tmerged != tc->ivar_types[tiv]) { ivar_set_type(tc, tiv, tmerged); changed = 1; }
-        }
-      }
-    }
-    else if (nt_is_super_kind(ty_k)) {
-      Scope *ss = comp_scope_of(c, id);
-      if (!ss || !ss->is_cmethod || ss->class_id < 0 || !ss->name) continue;
-      const Scope *st = comp_super_site(c, ss);
-      const char *un = comp_super_name(c, cplan_super_start(c, st), st);
-      if (!un || !sp_streq(un, "instance_variable_set")) continue;
-      if ((BsuperArm)cplan_user(c, id).bsuper != BSUP_IVAR_SET) continue;
-      if (!c->bivar_table) { c->bivar_table = 1; changed = 1; }
-      TyKind vt = TY_POLY;
-      if (ty_k == NK_SuperNode) {
-        int sargs = nt_ref(nt, id, "arguments"), san = 0;
-        const int *sav = sargs >= 0 ? nt_arr(nt, sargs, "arguments", &san) : NULL;
-        if (san == 2 && sav) vt = infer_type(c, sav[1]);
-      }
-      else if (ss->nparams >= 2 && ss->pnames[1]) {
-        LocalVar *lv = scope_local(ss, ss->pnames[1]);
-        if (lv && lv->type != TY_UNKNOWN) vt = lv->type;
-      }
-      if (vt == TY_UNKNOWN) vt = TY_POLY;
-      int all_cls = ss->class_id == comp_core_class(c, CORE_MODULE) ||
-                    ss->class_id == comp_core_class(c, CORE_CLASS_REOPEN);
-      for (int k = 0; k < c->nclasses; k++) {
-        if (!all_cls && k != ss->class_id && !is_descendant(c, k, ss->class_id)) continue;
-        ClassInfo *ck = &c->classes[k];
-        for (int iv = 0; iv < ck->nivars; iv++) {
-          const char *fn = ck->ivars[iv];
-          if (!fn || fn[0] != '@' || !comp_ivar_on(ck, iv, IVS_CLASS)) continue;
-          if (vt == TY_NIL) nil_write_note(&nilw, k, fn);
-          else if (!class_ivar_pinned(ck, fn)) {
-            TyKind merged = ivar_merge_with_write(ck->ivar_types[iv], vt);
-            if (merged != ck->ivar_types[iv]) { ivar_set_type(ck, iv, merged); changed = 1; }
-          }
-        }
-      }
-      continue;
-    }
-    else if (ty_k == NK_CallNode || ty_k == NK_CallOrWriteNode || ty_k == NK_CallAndWriteNode ||
-             ty_k == NK_CallOperatorWriteNode) {
-      int is_call = ty_k == NK_CallNode;
-      if (is_call && nt_name_is(nt, id, SYM_INSTANCE_VARIABLE_SET)) {
-        if (infer_ivar_set_call(c, id, &nilw)) changed = 1;
-        continue;
-      }
-      if (is_call && is_store_alias(nt_str(nt, id, "name"))) {
-        if (infer_hash_aset_call(c, id)) changed = 1;
-        if (infer_struct_aset_call(c, id, &nilw, &aset)) changed = 1;
-        continue;
-      }
-      if (is_call && (nt_name_is2(nt, id, SYM_MERGE_BANG, SYM_UPDATE) || sp_streq(nt_str(nt, id, "name"), "replace"))) {
-        if (infer_hash_aset_call(c, id)) changed = 1;
-        continue;
-      }
-      /* attr-writer assignment: obj.x = v  (CallNode "x="), and `obj.x ||= v`, `&&=` and `op=`, which call it too */
-      const char *nm = nt_str(nt, id, is_call ? "name" : "write_name");
-      int recv = nt_ref(nt, id, "receiver");
-      const char *base = NULL;
-      if (!nm || recv < 0 || !(base = setter_base(nm))) continue;
-      int an, wv = nt_ref(nt, id, "value");
-      const int *argv = is_call ? nt_call_args(nt, id, &an) : &wv;
-      if (is_call ? an < 1 : wv < 0) continue;
-      TyKind vt = infer_type(c, argv[0]);
-      /* (`o.n += 1.5` on an Integer's slot: what the operator answers; any other operator's answer is left to the
-         write) */
-      if (ty_k == NK_CallOperatorWriteNode) {
-        const char *rn = nt_str(nt, id, "name");
-        TyKind crt = infer_type(c, recv);
-        int riv = rn && ty_is_object(crt) ? comp_attr_ivar_index(&c->classes[ty_object_class(crt)], rn) : -1;
-        TyKind st = riv >= 0 ? c->classes[ty_object_class(crt)].ivar_types[riv] : TY_UNKNOWN;
-        if (!ty_is_numeric(st) || !is_arith_op(nt_str(nt, id, "binary_operator")) ||
-            !(ty_is_numeric(vt) || vt == TY_POLY || op_assign_widens(nt, id, vt))) continue;
-        vt = infer_op_assign_type(c, st, id);
-      }
-      const char *ivname = ivar_name_of(base);
-      int sgc = sg_writer_class(c, id, recv);
-      if (sgc >= 0 && comp_is_sg_writer(&c->classes[sgc], base)) {
-        ClassInfo *ci = &c->classes[sgc];
-        int iv = comp_is_sg_civ(ci, base) ? comp_ivar_index(ci, ivname) : -1;
-        if (iv < 0 || class_ivar_pin_holds(c, ci, ivname, vt)) continue;
-        if (vt == TY_NIL) { nil_write_note(&nilw, sgc, ci->ivars[iv]); continue; }
-        TyKind merged = ty_unify(ci->ivar_types[iv], empty_container_write(c, argv[0], vt, ci->ivar_types[iv]));
-        if (merged != ci->ivar_types[iv]) { ivar_set_type(ci, iv, merged); changed = 1; }
-        continue;
-      }
-      TyKind rt = infer_type(c, recv);
-      if (rt == TY_POLY || rt == TY_CLASS) {
-        for (int ci2 = 0; ci2 < c->nclasses; ci2++) {
-          const char *wbase = NULL;
-          if (!comp_sg_writer_reached(c, ci2, nm, &wbase)) continue;
-          ClassInfo *wci = &c->classes[ci2];
-          if (!comp_is_sg_civ(wci, wbase)) continue;
-          const char *wivn = ivar_name_of(wbase);
-          int wiv = comp_ivar_index(wci, wivn);
-          if (wiv < 0 || class_ivar_pin_holds(c, wci, wivn, vt)) continue;
-          if (vt == TY_NIL) { nil_write_note(&nilw, ci2, wci->ivars[wiv]); continue; }
-          TyKind merged = ty_unify(wci->ivar_types[wiv], empty_container_write(c, argv[0], vt, wci->ivar_types[wiv]));
-          if (merged != wci->ivar_types[wiv]) { ivar_set_type(wci, wiv, merged); changed = 1; }
-        }
-      }
-      if (vt == TY_NIL) {
-        /* a nil write doesn't pin the ivar type, but it can box it: the
-           receiver's class, or every class this writer could reach */
-        for (int ci2 = 0; ci2 < c->nclasses; ci2++) {
-          if (ty_is_object(rt) && ci2 != ty_object_class(rt)) continue;
-          int iv = comp_is_writer(&c->classes[ci2], base) ? comp_ivar_index(&c->classes[ci2], ivname) : -1;
-          if (iv >= 0) nil_write_note(&nilw, ci2, c->classes[ci2].ivars[iv]);
-        }
-        continue;
-      }
-      if (ty_is_object(rt)) {
-        /* concrete receiver: attribute to its class. */
-        ClassInfo *ci = &c->classes[ty_object_class(rt)];
-        if (!comp_is_writer(ci, base)) {
-          /* a class whose subclasses define the writer (`b.v = x` with b
-             typed Base, Left and Right each `attr_accessor :v`): the value
-             reaches each of theirs the call's dispatch takes */
-          int nd = 0;
-          const int *ds = comp_descendants(c, ty_object_class(rt), &nd);
-          for (int q = 0; q < nd; q++) {
-            ClassInfo *dc = &c->classes[ds[q]];
-            if (!comp_is_writer(dc, base)) continue;
-            int div = comp_ivar_index(dc, ivname);
-            if (div < 0 || class_ivar_pin_holds(c, dc, ivname, vt)) continue;
-            TyKind dm = ty_unify(dc->ivar_types[div], empty_container_write(c, argv[0], vt, dc->ivar_types[div]));
-            if (dm != dc->ivar_types[div]) { ivar_set_type(dc, div, dm); changed = 1; }
-          }
-          continue;
-        }
-        int iv = comp_ivar_index(ci, ivname);
-        if (iv < 0 || class_ivar_pin_holds(c, ci, ivname, vt)) continue;
-        TyKind merged = ty_unify(ci->ivar_types[iv], empty_container_write(c, argv[0], vt, ci->ivar_types[iv]));
-        if (merged != ci->ivar_types[iv]) { ivar_set_type(ci, iv, merged); changed = 1; }
-      }
-      else {
-        /* Poly/unknown receiver -- e.g. `cell` read from a poly array/hash
-           (`@cells.each_value { |cell| cell.neighbours = ... }`). The static
-           class is unknown, but if exactly ONE effective attr-writer family
-           owns a matching ivar, attribute the write to that family. Inherited
-           writers are copied onto every subclass, so count the highest class
-           whose effective writer is still an attribute, not each copy. An
-           explicit writer method breaks the family: call_target keeps
-           that override out of the synthesized-attribute candidates. (Skip
-           when unrelated families remain ambiguous; widening a same-named
-           ivar there would be unsound to attribute.) ty_unify only widens. */
-        int only = -1;
-        MethodLookup wml = { .def_class = -1 };
-        for (int ci2 = 0; ci2 < c->nclasses; ci2++) {
-          ClassInfo *candidate = &c->classes[ci2];
-          if (comp_class_is_module(c, candidate) ||
-              !call_attr_target(c, -1, ci2, base, CT_WRITER, &wml) ||
-              comp_ivar_index(candidate, ivname) < 0)
-            continue;
-
-          /* inherit_members copies the parent's writer onto each child. Walk
-             the effective chain to its highest attribute owner so siblings
-             and deeper descendants count as one family. A method override
-             stops the walk; a later attr declaration below it starts a new
-             family. */
-          int family = ci2;
-          for (int parent = candidate->parent; parent >= 0;
-               parent = c->classes[parent].parent) {
-            if (!call_attr_target(c, -1, parent, base, CT_WRITER, &wml))
-              break;
-            family = parent;
-          }
-
-          if (only >= 0 && only != family) { only = -2; break; } /* ambiguous */
-          only = family;
-        }
-        /* ...but a value no family's slot can hold as it is typed (a String
-           into a member set to Integers elsewhere, a Hash into one set to an
-           Array) widens each, which ty_unify only boxes: the receiver may be
-           any of them, and the write was dropped from its dispatch arm or
-           stored uncast */
-        if (only == -2) {
-          for (int ci2 = 0; ci2 < c->nclasses; ci2++) {
-            ClassInfo *candidate = &c->classes[ci2];
-            if (comp_class_is_module(c, candidate) ||
-                !call_attr_target(c, -1, ci2, base, CT_WRITER, &wml))
-              continue;
-            int iv = comp_ivar_index(candidate, ivname);
-            if (iv < 0 || class_ivar_pinned(candidate, ivname) || candidate->ivar_types[iv] == TY_UNKNOWN) continue;
-            TyKind cur = candidate->ivar_types[iv];
-            TyKind merged = ty_unify(cur, empty_container_write(c, argv[0], vt, cur));
-            /* (an Array into an Array member, a Hash into a Hash one, keeps
-               its slot: an element of another kind widens the container
-               where it is stored, not the member to a box) */
-            int same_box = (ty_is_array(vt) && ty_is_array(cur)) || (ty_is_hash(vt) && ty_is_hash(cur));
-            if (merged == TY_POLY && cur != TY_POLY && !same_box) { ivar_set_type(candidate, iv, merged); changed = 1; }
-          }
-          continue;
-        }
-        if (only < 0) continue;
-        ClassInfo *ci = &c->classes[only];
-        int iv = comp_ivar_index(ci, ivname);
-        if (iv < 0 || class_ivar_pin_holds(c, ci, ivname, vt)) continue;
-        TyKind merged = ty_unify(ci->ivar_types[iv], empty_container_write(c, argv[0], vt, ci->ivar_types[iv]));
-        if (merged != ci->ivar_types[iv]) { ivar_set_type(ci, iv, merged); changed = 1; }
-      }
-    }
+    if (ty_k == NK_InstanceVariableReadNode || ty_k == NK_InstanceVariableTargetNode)
+      infer_ivar_read_or_target(c, id, ty_k, &changed);
+    else if (ty_k == NK_InstanceVariableWriteNode ||
+             ty_k == NK_InstanceVariableOrWriteNode ||
+             ty_k == NK_InstanceVariableAndWriteNode ||
+             ty_k == NK_InstanceVariableOperatorWriteNode)
+      infer_ivar_direct_write(c, id, ty_k, &nilw, &changed);
+    else if (nt_is_super_kind(ty_k))
+      infer_ivar_super_set(c, id, ty_k, &nilw, &changed);
+    else if (ty_k == NK_CallNode || ty_k == NK_CallOrWriteNode ||
+             ty_k == NK_CallAndWriteNode || ty_k == NK_CallOperatorWriteNode)
+      infer_ivar_call_write(c, id, ty_k, &nilw, &aset, &changed);
   }
   free(aset.mty); free(aset.structs);
   if (!g_store_before) implicit_nil_writes_note(c, &nilw);

@@ -42,8 +42,12 @@
   #include <mach-o/dyld.h>
 #endif
 #include <sys/wait.h>
+#if defined(__linux__)
+#include <sys/prctl.h>
+#endif
 #include <sys/stat.h>
 #include <errno.h>
+#include <signal.h>
 #include <fcntl.h>
 #include <dirent.h>
 #include <spawn.h>
@@ -746,10 +750,12 @@ static int analysis_dump_flag(const char *a) {
   if (sp_streq(a, "--dump-implicit")) return g_dump_implicit = 1;
   return sp_streq(a, "--dump-load-record") ? (g_dump_load_record = 1) : 0;
 }
+static int lazy_retry_child(void);
 /* --rbs: the seed file the extractor wrote, removed however the compile
    ends -- a return from main, or a dump flag's exit from inside the
    analysis (--dump-load-record, --dump-traits, --dump-repr) */
 static void rbs_seed_remove(void) {
+  if (lazy_retry_child()) return;
   if (g_opt_rbs_seed) remove(g_opt_rbs_seed);
 }
 static int run_table_mode(const NodeTable *nt, int mode) {
@@ -1427,6 +1433,175 @@ typedef struct {
   int n_run_args;
 } CliOpts;
 
+/* A Lazy that no loop takes in (codegen_call_lazy.c's refuse_unfused_lazy) needs builtins/enumerator_lazy.rb, which
+   changes the parse. That is known at the end of the compile alone, and the analysis cannot be undone, so a program
+   that calls `lazy` is compiled in a child process, as every program is. Where that child meets such a chain ahead of
+   any other refusal, this process, which still stands behind the parse, has a second child parse again with the class
+   and compile that. The second one's answer is taken when it gets as far as its C; otherwise the first one's is: its
+   refusal, in its words, or, where it had only left a raise at the chain, the compile without the class, which this
+   process then makes. What a child writes to stderr is kept until its code generation is over, and what is left of it
+   when the child ends, however it ends, this process writes. The RBS seed file is this process's to remove. */
+#if defined(_WIN32)
+static int lazy_retry_child(void) { return 0; }
+void lazy_retry_note(int refused, const char *file, int line) { (void)refused; (void)file; (void)line; }
+void lazy_retry_placed(const char *file, int line) { (void)file; (void)line; }
+static int lazy_retry_begin(const NodeTable *nt, const CliOpts *o) { (void)nt; (void)o; return 0; }
+static void lazy_retry_compiled(int ok) { (void)ok; }
+static void lazy_retry_parsed(void) { }
+#else
+static struct { int child, met, words, keep, tell; } g_lzr = { 0, 0, -1, -1, -1 };
+/* The chains the first child met, by the file and the line of their `lazy` (line 0: one it could not tell) */
+typedef struct { unsigned file; int line; } LazyRetryAt;
+static LazyRetryAt g_lzr_at[64];
+static int g_lzr_nat;
+static unsigned lazy_retry_file(const char *f) {
+  unsigned h = 2166136261u;
+  for (; f && *f; f++) h = (h ^ (unsigned char)*f) * 16777619u;
+  return h;
+}
+static int lazy_retry_child(void) { return g_lzr.child; }
+/* Write what a child kept, once */
+static void lazy_retry_say(int from) {
+  char buf[4096];
+  ssize_t n;
+  if (lseek(from, 0, SEEK_SET) < 0) return;
+  while ((n = read(from, buf, sizeof buf)) > 0)
+    for (ssize_t at = 0, w; at < n; at += w) if ((w = write(2, buf + at, (size_t)(n - at))) <= 0) return;
+  if (ftruncate(from, 0) != 0) return;
+}
+/* The second parse is over: its warnings are the first one's, which stand */
+static void lazy_retry_parsed(void) {
+  fflush(stderr);
+  if (g_lzr.keep >= 0 && ftruncate(g_lzr.words, 0) == 0) lseek(g_lzr.words, 0, SEEK_SET);
+}
+static void lazy_retry_tell(const char *file, int line) {
+  LazyRetryAt at = { lazy_retry_file(file), line };
+  if (g_lzr.tell >= 0 && write(g_lzr.tell, &at, sizeof at) != (ssize_t)sizeof at) return;
+}
+/* The second child writes the chain of the `lazy` at file and line as a Lazy; NULL: that was the last. Where the first
+   child met one that is not among them, this compile would end at it too: it ends ahead of the analysis. */
+void lazy_retry_placed(const char *file, int line) {
+  if (g_lzr.child != 2) return;
+  unsigned h = lazy_retry_file(file);
+  for (int i = 0; i < g_lzr_nat; i++) {
+    if (file && g_lzr_at[i].file == h && g_lzr_at[i].line == line) g_lzr_at[i].line = 0;
+    if (!file && g_lzr_at[i].line) exit(1);
+  }
+}
+/* The code generator met a chain no loop takes in. The second child ends at one: what it would leave there is what
+   the first one has. */
+void lazy_retry_note(int refused, const char *file, int line) {
+  if (g_lzr.child == 1 && (g_lzr.met || !refused)) { g_lzr.met = 1; lazy_retry_tell(file, line); }
+  else if (g_lzr.child == 2) exit(1);
+}
+/* The code generation is over: this child's stderr is stderr again. (The first child gets here after such a chain
+   where it leaves a raise at it.) */
+static void lazy_retry_compiled(int ok) {
+  if (g_lzr.child == 1 && g_lzr.met) exit(ok ? 0 : 1);
+  if (g_lzr.child == 2 && ok) lazy_retry_tell(NULL, 0);
+  if (!ok || g_lzr.keep < 0) return;
+  fflush(stderr);
+  dup2(g_lzr.keep, 2);
+  close(g_lzr.keep);
+  g_lzr.keep = -1;
+  lazy_retry_say(g_lzr.words);
+}
+/* A signal that ends this process ends the child first */
+static const int lazy_retry_sigs[] = { SIGINT, SIGTERM, SIGHUP, SIGQUIT };
+#define LAZY_RETRY_NSIG ((int)(sizeof lazy_retry_sigs / sizeof lazy_retry_sigs[0]))
+static volatile sig_atomic_t g_lzr_pid, g_lzr_sig;
+static void lazy_retry_on_signal(int sig) {
+  g_lzr_sig = sig;
+  if (g_lzr_pid > 0) kill((pid_t)g_lzr_pid, sig);
+}
+/* End as the child did */
+static void lazy_retry_end(int status) {
+  rbs_seed_remove();
+  int sig = WIFSIGNALED(status) ? WTERMSIG(status) : 0;
+  if (sig) { signal(sig, SIG_DFL); raise(sig); }
+  _exit(WIFEXITED(status) ? WEXITSTATUS(status) : 1);
+}
+/* Child `which`: 0 in it; in this process its pid once it is over, `told` whether it told, or -1 for no child */
+static pid_t lazy_retry_fork(int which, int *words, int *told, int *status) {
+  int p[2];
+  FILE *f = tmpfile();
+  *words = f ? fcntl(fileno(f), F_DUPFD_CLOEXEC, 3) : -1;
+  if (f) fclose(f);
+  if (*words < 0) return -1;
+  if (pipe(p) != 0) { close(*words); return -1; }
+  fcntl(p[1], F_SETFD, FD_CLOEXEC);
+  fflush(stdout);
+  fflush(stderr);
+  struct sigaction sa, old[LAZY_RETRY_NSIG];
+  memset(&sa, 0, sizeof sa);
+  sa.sa_handler = lazy_retry_on_signal;
+  sa.sa_flags = SA_RESTART;
+  g_lzr_pid = 0;
+  g_lzr_sig = 0;
+  for (int i = 0; i < LAZY_RETRY_NSIG; i++) {
+    sigaction(lazy_retry_sigs[i], NULL, &old[i]);
+    if (old[i].sa_handler != SIG_IGN) sigaction(lazy_retry_sigs[i], &sa, NULL);
+  }
+  pid_t self = getpid(), pid = fork();
+  if (pid == 0) {
+    for (int i = 0; i < LAZY_RETRY_NSIG; i++) sigaction(lazy_retry_sigs[i], &old[i], NULL);
+#if defined(__linux__)
+    prctl(PR_SET_PDEATHSIG, SIGTERM);   /* (SIGKILL reaches no handler) */
+#endif
+    if (g_lzr_sig || getppid() != self) _exit(1);
+    close(p[0]);
+    g_lzr.child = which;
+    g_lzr.tell = p[1];
+    g_lzr.words = *words;
+    g_lzr.keep = fcntl(2, F_DUPFD_CLOEXEC, 3);
+    if (g_lzr.keep >= 0) dup2(*words, 2);
+    return 0;
+  }
+  close(p[1]);
+  if (pid > 0) {
+    LazyRetryAt at;
+    ssize_t n;
+    g_lzr_pid = pid;
+    if (g_lzr_sig) kill(pid, g_lzr_sig);
+    g_lzr_nat = 0;
+    *told = 0;
+    while ((n = read(p[0], &at, sizeof at)) > 0 || (n < 0 && errno == EINTR)) {
+      if (n != (ssize_t)sizeof at) continue;
+      *told = 1;
+      if (g_lzr_nat < (int)(sizeof g_lzr_at / sizeof g_lzr_at[0])) g_lzr_at[g_lzr_nat++] = at;
+    }
+    while (waitpid(pid, status, 0) < 0 && errno == EINTR) { }
+    g_lzr_pid = 0;
+  }
+  else close(*words);
+  close(p[0]);
+  for (int i = 0; i < LAZY_RETRY_NSIG; i++) sigaction(lazy_retry_sigs[i], &old[i], NULL);
+  if (pid > 0 && g_lzr_sig) {   /* stopped: whatever the child made of it */
+    lazy_retry_say(*words);
+    lazy_retry_end(WIFSIGNALED(*status) || *told == (which == 2) ? *status : g_lzr_sig);
+  }
+  return pid;
+}
+/* Whether this process, a child, is to parse again with the class */
+static int lazy_retry_begin(const NodeTable *nt, const CliOpts *o) {
+  int words, own, met = 0, made = 0, st = 0, st2 = 0;
+  if (o->dump_ast || !lazy_program_calls(nt)) return 0;
+  pid_t pid = lazy_retry_fork(1, &words, &met, &st);
+  if (pid <= 0) return 0;
+  if (!met) {
+    lazy_retry_say(words);
+    lazy_retry_end(st);
+  }
+  double t0 = sp_timing_now();
+  pid = lazy_retry_fork(2, &own, &made, &st2);
+  if (pid == 0) { g_lazy_values = 1; return 1; }
+  sp_timing_end(t0, "lazy_retry", made ? " taken=1" : " taken=0");
+  if (pid > 0 && (made || WIFSIGNALED(st2))) { lazy_retry_say(own); lazy_retry_end(st2); }
+  if (st != 0) { lazy_retry_say(words); lazy_retry_end(st); }
+  return 0;
+}
+#endif
+
 /* `spinel diff FILE.rb ...`, `spinel bisect FILE.rb ...`: the companion
    tool beside the compiler runs it (tools/diff.rb, built to
    bin/spinel-diff; tools/bisect.rb likewise); the arguments pass through
@@ -1459,6 +1634,11 @@ static int exec_interpreter(char **argv) {
   snprintf(bin, sizeof bin, "%s/fluxpinel", dir);
   argv[1] = sp_streq(argv[1], "irb") ? "irb" : "ruby";
   execv(bin, argv + 1);
+  /* the ./spinel of a checkout on Windows: a copy of bin/spinel, as the
+     ln -s of MSYS copies, so the interpreter is in bin/ under it */
+  char bin2[4200];
+  snprintf(bin2, sizeof bin2, "%s/bin/fluxpinel", dir);
+  execv(bin2, argv + 1);
   fprintf(stderr, "spinel: cannot run %s (build it with `make fluxpinel`)\n", bin);
   return 4;
 }
@@ -2551,15 +2731,17 @@ int main(int argc, char **argv) {
 
   /* -e: materialize the inline source as a temp .rb. */
   char eval_path[4096] = {0};
+  char *eval_text = NULL;
   if (o.eval_used) {
     make_temp_path(eval_path, sizeof eval_path, "eval", 0, ".rb");
     if (!write_text_file(eval_path, o.eval_src.p ? o.eval_src.p : "")) return 1;
+    eval_text = o.eval_src.p;
     snprintf(g_eval_cleanup_path, sizeof g_eval_cleanup_path, "%s", eval_path);
     atexit(cleanup_eval_temp);
     o.source = eval_path;
     g_opt_eval_path = eval_path;
   }
-  free(o.eval_src.p);
+  else free(o.eval_src.p);
 
   if (!o.source) { usage(); return 1; }
 #if defined(_WIN32)
@@ -2657,6 +2839,14 @@ int main(int argc, char **argv) {
   double tm_front = sp_timing_now();
   NodeTable *nt = sp_parse_file(o.source, argv[0]);
   cleanup_eval_temp();
+  if (nt && lazy_retry_begin(nt, &o)) {
+    nt_free(nt);
+    if (o.eval_used && !write_text_file(eval_path, eval_text ? eval_text : "")) return 1;
+    nt = sp_parse_file(o.source, argv[0]);
+    if (o.eval_used) remove(eval_path);
+    lazy_retry_parsed();
+  }
+  free(eval_text);
   if (!nt) {
     /* an inline RBS error has been reported at the annotation */
     if (!sp_inline_rbs_failed && !sp_parse_reported) fprintf(stderr, "spinel: parse failed for '%s'\n", o.source);
@@ -2682,6 +2872,7 @@ int main(int argc, char **argv) {
   }
   double tm_cg = sp_timing_now();
   char *csrc = codegen_program(nt);
+  lazy_retry_compiled(csrc != NULL);
   sp_timing_end(tm_cg, "codegen_program", "");
   /* (an emit mode compiles no read: nothing to tell) */
   if (csrc && !o.emit_rbs && !o.emit_types && !o.emit_symbol_map) codegen_embed_report_unused();

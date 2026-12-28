@@ -1,0 +1,11 @@
+A rqpk true true true
+B k false false false
+C pk false false false
+D pqk true true false
+E rqpdk true true true
+F krqpb true true true
+G rqpk true true true
+[R, Q, Both, A]
+[Behind, Q, D, Object]
+[R, Q, Both, Deep, E]
+[R, Q, Both]

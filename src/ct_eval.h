@@ -76,7 +76,8 @@ typedef enum {
   /* macro mode; frame: the macro frame (CtEnv.frames) the effect ran in */
   CT_FX_DEFINE_METHOD,  /* self's method name (sg: its singleton method), its body block (the call at site's) */
   CT_FX_ATTR,        /* the attr_* method name, of self (sg: of its singleton class), for attrs[0..nattrs);
-                        or the visibility word name, for the methods attrs name */
+                        or the visibility word name, for the methods attrs name;
+                        or self's alias_method, attrs its new name and its old one */
   CT_FX_LOCAL,       /* site wrote the frame's local name = val */
   CT_FX_RESIDUAL,    /* statement site, not followed: it runs as written */
   CT_FX_EVAL,        /* site, a class_eval / module_eval on self, runs text name as self's body's code (block: the call whose file and line it takes, or -1) */
@@ -90,6 +91,10 @@ typedef enum { CT_CV_ALWAYS = 0, CT_CV_UNDEFINED, CT_CV_VALUE_OR_UNDEFINED, CT_C
 /* a local: its value, the statement that last wrote it (-1: a parameter)
    and how many writes ran */
 typedef struct { char *name; CtVal v; int wr, nw; } CtLocal;
+/* a local a define_method in a loop's block may read: its value where the
+   define_method ran, how often it had been written, whether its round is over
+   (done) and whether a later statement of that round wrote it (lost) */
+typedef struct { char *name; Mv v; int nw, done, lost; } CtRound;
 
 typedef struct {
   CtFxKind k; int site; char *name; int cls, names, block, frame, sg;
@@ -104,6 +109,8 @@ typedef struct {
   /* a residual or a local write: the frame's locals as they stood when
      it ran, in the frame's order (names not owned) */
   CtLocal *snap; int nsnap;
+  /* a define_method in the blocks of `loops` loops: the locals there */
+  CtRound *round; int nround, loops;
 } CtFx;
 
 /* a core method the evaluation ran: on an instance of `cls`, or (a class

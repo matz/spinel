@@ -142,7 +142,7 @@ typedef enum {
   BSUP_IS_A,          /* Object#is_a? / #kind_of? */
   BSUP_INSTANCE_OF,   /* Object#instance_of? */
   BSUP_DATA_WITH,     /* Data#with */
-  BSUP_STRUCT_CONV,   /* Struct's and Data's to_h, members, deconstruct; Struct's to_a and values: from the members */
+  BSUP_STRUCT_CONV,   /* Struct's and Data's to_h, members, deconstruct; Struct's to_a, values, size and length: from the members */
   BSUP_STRUCT_AREF,   /* Struct#[]: the member the key resolves to */
   BSUP_STRUCT_ASET,   /* Struct#[]=: the member the key resolves to takes the value */
   BSUP_STRUCT_EQ,     /* Struct#== and Data#==: an object of the same class whose members are == */
@@ -312,6 +312,9 @@ int cplan_super_runs(Compiler *c, Scope *s, int *to);
 int cplan_super_method_target(Compiler *c, int mi);
 /* A definition or dispatch entry retained for a saved Method. */
 int cplan_versioned_capture(Compiler *c, int mi);
+/* Is scope e the version entry over a mixin's hidden copy that is a layer only for its module's undef or removal? It
+   stands in the class of the method whose super runs it, and is no def of that class's. */
+int cplan_entry_gone_only(Compiler *c, int e);
 /* Parent functions an escaped capture can hold, including versions
    of a redefined method or a method-body alias. Caller frees *out. */
 int cplan_capture_parents(Compiler *c, int mi, int **out);
@@ -1142,6 +1145,10 @@ extern int g_cplan_inferring;
    under a String bang during emission. Reads the node and active view
    without resolving types or methods. The plan of such a call is empty. */
 int cplan_builtin_call(const Compiler *c, int id);
+/* ... by its mark alone: what the class facts are built from, which may not ask them */
+int cplan_marked_builtin(const Compiler *c, int id);
+/* ...or is one the class facts alone leave the builtin's? */
+int cplan_facts_builtin(const Compiler *c, int id);
 /* Does a class of the program give `name` (at `argc`) an arm of a boxed
    receiver's dispatch, a def or a reader? Then a boxed call of it runs the
    dispatch, whose default arm keeps the builtin's answer for every other
@@ -1349,6 +1356,8 @@ int cplan_hook_at(Compiler *c, int id, int cid, const char *name);
 int ver_plain_arity(Compiler *c, int s, int blk_ok);
 /* Is method mi the to_ary, or the `__missing to_str`, desugar_missing_to_ary makes of a class's method_missing? */
 int cplan_made_to_ary(const Compiler *c, int mi);
+/* Is a value of type `at` converted only by the synthesized `to_ary` of its class's method_missing? */
+int cplan_type_made_to_ary(Compiler *c, TyKind at);
 /* The #to_ary a call node id makes on its operand op, an instance of class
    cid (rb_check_array_type), as cplan_implied_target answers it: -1 for an
    Array subclass, which is an Array already and never calls its own. */
@@ -2058,17 +2067,29 @@ int cplan_dispatch_form(Compiler *c, int call, int cid, const char *name, int ha
    name, CRuby runs that method for an instance of the descendant. 1 when the
    call is then a switch on self's class whose default arm runs root_mi
    (CP_PER_ARM: each arm binds the arguments by its own parameters). Only
-   for a bare call or `self.m` without a block (inside a block or a lambda
-   too, not one instance_exec runs), in an instance method of a class (not
-   a module), and a root_mi that does not yield; a descendant's reader or
-   yielding method keeps the old path, and so does a call in a block when
-   a descendant's method calls super into a top-level def. */
+   for a bare call or `self.m` (inside a block or a lambda too, not one
+   instance_exec runs), in an instance method of a class (not a module). A
+   call's block goes to the arms as a proc, a yielding method's to its proc
+   form. The old path stays for a descendant's reader, for a yielding
+   top-level def or override below one when the call has no block, and for
+   a descendant's super into a top-level def when the call is in a block.
+   A call with a block to a top-level def, or to a name every object
+   answers (`tap`), keeps it too where a descendant's super reaches the
+   top-level def, or a yielding method of Object's with its value read or
+   a block of its own; where the block has a redo of its own; where a
+   descendant removes the name; and where an override may run after the
+   call. An override that is undefined again has an arm that raises
+   NoMethodError. */
 int cplan_self_root_override(Compiler *c, int id, int scls, int root_mi);
+/* Does class cls have a descendant? Reads no method table. */
+int cplan_class_has_below(Compiler *c, int cls);
+/* Is super node id run for its effect, with no block of its own? */
+int cplan_super_dropped(Compiler *c, int id);
 /* The same switch for a call on another receiver, one typed as an instance
    of scls (`x.m` with x a Base, where Ints < Base defines m and the chain
    of Base reaches root_mi only at Object): CRuby runs the descendant's
    method for an instance of the descendant. Not for a self receiver
-   (cplan_self_root_override), a call with a block, or a builtin's own. */
+   (cplan_self_root_override) or a builtin's own. */
 int cplan_recv_root_override(Compiler *c, int id, int scls, int root_mi);
 /* Is call id's plan that switch on class scls (cplan_self_root_override,
    cplan_recv_root_override), its default arm a top-level def or Object's
@@ -2571,6 +2592,13 @@ int cplan_matchdata_reopen_boxed_rt(Compiler *c, int id, const char *name, int r
    with one visibility across them keeps the typed call (its refusal names
    the object's class at run time: emit_vis_refusal_x) */
 int cplan_subclass_vis_differs(Compiler *c, int id);
+/* a call on an object typed by a class whose builtin superclass (an Array
+   or a Hash subclass's, or Object) answers the name, while a descendant
+   overrides it: dispatched boxed (PB_SUBDISPATCH), where the typed call ran
+   the builtin's for every object */
+int cplan_sub_over_builtin(Compiler *c, int id);
+/* the same, for a receiver of type rt (the inference's) */
+int cplan_sub_over_builtin_rt(Compiler *c, int id, TyKind rt);
 /* The same, any subclass counted, instantiated or not: asked before
    instantiation is known (pf_wanted's proc-form clone). */
 int cplan_subclass_vis_may_differ(Compiler *c, int id);
@@ -2592,8 +2620,9 @@ int cplan_nil_scalar_boxed(Compiler *c, int id, const char *name, int recv, TyKi
    cplan_nil_scalar_reach, without checking receiver nullability), or -1. */
 int cplan_nil_scalar_target(Compiler *c, int id, const char *name, TyKind rt);
 /* ...and the same for an == on an object (type rt) where NilClass's public == of the program has another type than
-   the object's own: both answers are boxed */
+   the object's own: both answers are boxed. The _target variant also returns the object's own == scope (or -1). */
 int cplan_nil_object_eq_boxed(Compiler *c, int id, const char *name, TyKind rt);
+int cplan_nil_object_eq_target(Compiler *c, int id, const char *name, TyKind rt, int *own_out);
 /* the most splats the boxed default arm spreads into Object's method */
 #define POLY_OBJ_SPREAD_MAX 8
 int cplan_nil_scalar_form_ok(Compiler *c, int id, const char *name);
@@ -2923,6 +2952,8 @@ int cplan_undef_stops(Compiler *c, int id, int cls, const char *name);
 int cplan_self_class_new_kind(Compiler *c, int id, int k);
 /* Whether the load record places an active undef on the chain before this call. */
 int cplan_undef_before(Compiler *c, int id, int cls, const char *name);
+/* ...or before an instance of cls can run it? */
+int cplan_undef_first(Compiler *c, int id, int cls, const char *name);
 /* Does the record prove an undef of name on cls's chain has run where call id runs, with no def of the name
    since (cplan_undef_before, or cplan_undef_at's 1)? */
 int cplan_undef_proved(Compiler *c, int id, int cls, const char *name);
@@ -3881,6 +3912,8 @@ int cplan_class_builtin_has(Compiler *c, int ci, const char *name);
    has run. decl: the word stands as a declaration of a class's body (a bare statement), which tests no name the table does not find
    that some code makes: the record cannot place its provider, a mixin or an attribute under a condition or in a block */
 int cplan_word_elem_presence(Compiler *c, int id, int k, int vcid, const char *mn, int builtin, int decl, CplanPresArm *out);
+/* Has Object surely no method mn anywhere in the program, so that a visibility word of main (`private :nosuch`) raises NameError? */
+int cplan_main_word_name_absent(Compiler *c, const char *mn);
 /* Is call id (receiverless or on self, no block) of a Module method that no route took (no class method of the
    program's, no word the record reads) in a class method, where self is a class? The raise codegen makes of an
    unrouted self call names an instance of the class, which a class method's self is not: the call is refused, not
@@ -4464,4 +4497,26 @@ const NativeMethod *cplan_native_all_rest(const Compiler *c, int nk, const char 
 /* Is call id Kernel's print of a splat to $stdout (kernel_out), which writes through the write of an instance of
    class k (emit_poly_builtin_default) and calls no print it has? A native class with the native write prints itself. */
 int cplan_kernel_print_writes(Compiler *c, int id, const char *name, int k);
+
+/* Pure builtin-only answer type for an Enumerable arm marked `enum_own` whose
+   joined call type widened to TY_POLY alongside user class arms, or TY_UNKNOWN. */
+TyKind cplan_arm_enum_own_type(Compiler *c, int id);
+
+/* Layer 1 plan for a plain float-returning Math.* operation: resolves the
+   catalog C helper and whether any argument may be a Bignum or boxed value
+   requiring the sp_poly_math_* log helper. */
+typedef struct {
+  const char *c_fn;
+  const char *poly_c_fn;
+  unsigned char argc;
+  unsigned char poly_big_log;
+} CplanMathCall;
+int cplan_math_op(Compiler *c, const char *name, int argc, const int *argv, CplanMathCall *out);
+
+/* Does class `cls` own an instance method `name` whose def runs before `call_node`? */
+int cplan_own_def_before(Compiler *c, int cls, const char *name, int call_node);
+
+/* Does self at bare call `call` (the operand of `defined?`) have method `name`
+   defined directly on a reopened Object (including private)? */
+int cplan_defined_object_method(Compiler *c, int call, const char *name);
 #endif

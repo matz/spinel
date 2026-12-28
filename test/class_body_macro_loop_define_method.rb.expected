@@ -1,0 +1,36 @@
+false
+true
+false
+false
+[:dry_run!, :dry_run?, :verbose!, :verbose?]
+"HI X!"
+"YO BOB!"
+"3!"
+[:go, :a, 0, 0, [[1, 0, :go]]]
+[:go, :b, 1, 9, [[1, 1, :go]]]
+"c"
+"d"
+[:a, :x]
+[:a, :y]
+[:b, :x]
+[:b, :y]
+:c
+:d
+:e
+:f
+5
+nil
+:a
+:b
+:outer
+"<k_a>"
+"<k_b>"
+nil
+:a
+:b
+false
+early
+:disk
+:net
+:one
+:two

@@ -1314,10 +1314,10 @@ int boxed_printf_list_ok(Compiler *c, const int *argv, int argc) {
   return 1;
 }
 
-/* A Data's member names as a C array, for sp_data_new_check. */
-static void emit_data_members(ClassInfo *cls, Buf *b) {
+/* A Struct's or Data's member names as a C array, for the runtime's keyword checks. */
+void emit_member_names(const ClassInfo *cls, Buf *b) {
   buf_puts(b, "(const char *const[]){");
-  for (int a = 0; a < cls->nmembers; a++) buf_printf(b, "%s\"%s\"", a ? ", " : "", cls->ivars[a] + 1);
+  for (int a = 0; a < cls->nmembers; a++) buf_printf(b, "%s\"%s\"", a ? ", " : "", c_lit_text(cls->ivars[a] + 1));
   if (cls->nmembers == 0) buf_puts(b, "\"\"");
   buf_puts(b, "}");
 }
@@ -1337,7 +1337,7 @@ static void emit_struct_spread_new(Compiler *c, ClassInfo *cls, const char *arr,
   }
   else if (cls->is_data) {
     buf_printf(b, " if (_t%d != %d) sp_data_new_check(_t%d, sp_box_nil(), ", tln, cls->nmembers, tln);
-    emit_data_members(cls, b);
+    emit_member_names(cls, b);
     buf_printf(b, ", %d);", cls->nmembers);
   }
   else
@@ -1396,10 +1396,10 @@ static int splat_literal_elements(const NodeTable *nt, int op, const int **els) 
    written positionally. */
 static void emit_data_spread_kw(ClassInfo *cls, int ta, int kt, Buf *ab) {
   buf_printf(ab, " if (sp_poly_length(_t%d) > 0) { sp_data_new_check(_t%d->len, _t%d, ", kt, ta, kt);
-  emit_data_members(cls, ab);
+  emit_member_names(cls, ab);
   buf_printf(ab, ", %d);", cls->nmembers);
   for (int m = 0; m < cls->nmembers; m++)
-    buf_printf(ab, " sp_PolyArray_push(_t%d, sp_kw_member_val(_t%d, \"%s\"));", ta, kt, cls->ivars[m] + 1);
+    buf_printf(ab, " sp_PolyArray_push(_t%d, sp_kw_member_val(_t%d, \"%s\"));", ta, kt, c_lit_text(cls->ivars[m] + 1));
   buf_puts(ab, " }");
 }
 /* Keywords, in rooted temp `kt`, a Struct taking them (keyword_init: true,
@@ -1415,10 +1415,10 @@ static void emit_data_spread_kw(ClassInfo *cls, int ta, int kt, Buf *ab) {
 static void emit_struct_spread_kw(ClassInfo *cls, int kw_init, int ta, int kt, Buf *ab) {
   buf_printf(ab, " if (sp_poly_length(_t%d) > 0) { if (_t%d->len == 0) { _t%d = sp_kw_splat_check(_t%d, ",
              kt, ta, kt, kt);
-  emit_data_members(cls, ab);
+  emit_member_names(cls, ab);
   buf_printf(ab, ", %d, NULL, 0);", cls->nmembers);
   for (int m = 0; m < cls->nmembers; m++)
-    buf_printf(ab, " sp_PolyArray_push(_t%d, sp_kw_member_val(_t%d, \"%s\"));", ta, kt, cls->ivars[m] + 1);
+    buf_printf(ab, " sp_PolyArray_push(_t%d, sp_kw_member_val(_t%d, \"%s\"));", ta, kt, c_lit_text(cls->ivars[m] + 1));
   if (kw_init) buf_printf(ab, " }\nelse sp_raise_arity(_t%d->len + 1, 0, 0, NULL); }", ta);
   else buf_printf(ab, " }\nelse sp_PolyArray_push(_t%d, _t%d); }", ta, kt);
   if (kw_init) buf_printf(ab, "\nelse sp_arity_check(_t%d->len, 0, 0, NULL);", ta);
@@ -1919,13 +1919,17 @@ int struct_nil_fills(const ClassInfo *k) {
   return k->is_struct && !k->is_data && k->kw_init <= 0;
 }
 
-/* Appends the names to `out`, joined by ", ", each prefixed by `pre` (":"
-   for CRuby's missing-keyword list). */
-static void arity_names(char *out, size_t n, const char *pre, const char *const *names, int nn) {
+/* Appends the names to `out`, joined by ", ", each as #inspect writes the
+   Symbol (CRuby's missing-keyword list). */
+static void arity_names(char *out, size_t n, const char *const *names, int nn) {
+  Buf b = {0};
   for (int i = 0; i < nn; i++) {
-    size_t l = strlen(out);
-    snprintf(out + l, n - l, "%s%s%s", i ? ", " : "", pre, names[i]);
+    if (i) buf_puts(&b, ", ");
+    buf_kw_key(&b, names[i], strlen(names[i]), 1);
   }
+  size_t l = strlen(out);
+  snprintf(out + l, n - l, "%s", b.p ? b.p : "");
+  free(b.p);
 }
 
 /* The ArgumentError CRuby raises when class ci's constructor is given `argc`
@@ -1948,7 +1952,7 @@ int ctor_arity_error(Compiler *c, int ci, int initm, int argc, char *msg, size_t
         }
         if (argc < nm) {
           char names[512] = "";
-          arity_names(names, sizeof names, ":", (const char *const *)k->readers + argc, nm - argc);
+          arity_names(names, sizeof names, (const char *const *)k->readers + argc, nm - argc);
           kw_error_message(msg, n, "missing", nm - argc, names);
           return 1;
         }
@@ -2015,7 +2019,7 @@ int ctor_arity_error(Compiler *c, int ci, int initm, int argc, char *msg, size_t
   }
   if (nkw) {
     char names[512] = "";
-    arity_names(names, sizeof names, ":", kws, nkw);
+    arity_names(names, sizeof names, kws, nkw);
     kw_error_message(msg, n, "missing", nkw, names);
     return 1;
   }
@@ -2024,7 +2028,7 @@ int ctor_arity_error(Compiler *c, int ci, int initm, int argc, char *msg, size_t
     int nu = 0;
     for (int a = 0; a < argc && a < d->nmembers; a++) {
       if (callee_param_is_declared_kwarg(c, &c->scopes[initm], d->ivars[a] + 1)) continue;
-      char iv[300]; snprintf(iv, sizeof iv, ":%s", d->ivars[a] + 1);
+      char iv[300]; kw_key_inspect(d->ivars[a] + 1, 1, iv, sizeof iv);
       kw_names_add(names, sizeof names, &nu, iv);
     }
     if (nu) {
@@ -2055,7 +2059,7 @@ void ctor_arity_add(CtorArityArms *g, int ci, const char *msg) {
 void ctor_arity_emit(CtorArityArms *g, Buf *b) {
   for (int i = 0; i < g->narms; i++) {
     for (int j = 0; j < g->arms[i].ncis; j++) buf_printf(b, "case %d: ", g->arms[i].cis[j]);
-    buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"%s\"); break; ", g->arms[i].msg);
+    buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"%s\"); break; ", c_lit_text(g->arms[i].msg));
     free(g->arms[i].cis);
   }
   free(g->arms);
@@ -2106,7 +2110,7 @@ static int user_new_arity_arm(Compiler *c, Scope *ks, int ci, int argc, Buf *b) 
   char kw[256], am[512];
   scope_arity_kw_suffix(c, ks, kw, sizeof kw);
   arity_message(am, sizeof am, argc, req, ks->rest_idx >= 0 ? -1 : tot, kw);
-  buf_printf(b, "case %d: sp_raise_cls(\"ArgumentError\", \"%s\"); break; ", ci, am);
+  buf_printf(b, "case %d: sp_raise_cls(\"ArgumentError\", \"%s\"); break; ", ci, c_lit_text(am));
   return 1;
 }
 
@@ -3569,7 +3573,7 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
         if (has_spread || init_takes_keywords(c, initm) ||
             !ctor_arity_error(c, ci, initm, npos, am, sizeof am))
           snprintf(am, sizeof am, "wrong arguments for %s#initialize", c->classes[ci].name);
-        buf_printf(b, "case %d: sp_raise_cls(\"ArgumentError\", \"%s\"); break; ", ci, am);
+        buf_printf(b, "case %d: sp_raise_cls(\"ArgumentError\", \"%s\"); break; ", ci, c_lit_text(am));
       }
       continue;
     }
@@ -3931,11 +3935,9 @@ static int struct_kw_binds_late(Compiler *c, ClassInfo *cls, int kwh) {
    given; with -1 every key is in the hash. */
 static void emit_struct_kw_check(Compiler *c, ClassInfo *cls, int ht, int kwh) {
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "_t%d = sp_kw_splat_check(_t%d, (const char *const[]){", ht, ht);
-  for (int a = 0; a < cls->nmembers; a++) buf_printf(g_pre, "%s\"%s\"", a ? ", " : "", cls->ivars[a] + 1);
-  if (cls->nmembers == 0) buf_puts(g_pre, "\"\"");
-  buf_puts(g_pre, "}, ");
-  buf_printf(g_pre, "%d, (const unsigned char[]){", cls->nmembers);
+  buf_printf(g_pre, "_t%d = sp_kw_splat_check(_t%d, ", ht, ht);
+  emit_member_names(cls, g_pre);
+  buf_printf(g_pre, ", %d, (const unsigned char[]){", cls->nmembers);
   for (int a = 0; a < cls->nmembers; a++)
     buf_printf(g_pre, "%s%d", a ? ", " : "", kwh >= 0 && struct_kwarg_value(c, kwh, cls->ivars[a] + 1) >= 0);
   if (cls->nmembers == 0) buf_puts(g_pre, "0");
@@ -3949,17 +3951,18 @@ static void emit_struct_kw_check(Compiler *c, ClassInfo *cls, int ht, int kwh) {
    bits of the members it left nil; -1 when none */
 static int g_struct_kw_ht = -1;
 void emit_struct_kw_member(Compiler *c, ClassInfo *cls, int a, int ht, Buf *b) {
-  char gv[256];
-  snprintf(gv, sizeof gv, "sp_kw_member_val(_t%d, \"%s\")", ht, cls->ivars[a] + 1);
+  Buf gv = {0};
+  buf_printf(&gv, "sp_kw_member_val(_t%d, \"%s\")", ht, c_lit_text(cls->ivars[a] + 1));
   /* the generated constructor takes a number member plain: a member with a
      nil bit takes the value (its nil bit set after construction from the
      same hash), one without raises for nil */
   if (oint_kind(cls->ivar_types[a]) && ivar_has_nilbit(c, (int)(cls - c->classes), a)) {
-    buf_printf(b, "%s(%s).v", oint_unbox(cls->ivar_types[a]), gv);
+    buf_printf(b, "%s(%s).v", oint_unbox(cls->ivar_types[a]), gv.p);
     g_struct_kw_ht = ht;
   }
-  else if (oint_kind(cls->ivar_types[a])) emit_unbox_text(c, cls->ivar_types[a], gv, b);
-  else { TyKind ivt = cls->ivar_types[a]; emit_unbox_nilable_repr(c, repr_storage(c, ivt), gv, b); }
+  else if (oint_kind(cls->ivar_types[a])) emit_unbox_text(c, cls->ivar_types[a], gv.p, b);
+  else { TyKind ivt = cls->ivar_types[a]; emit_unbox_nilable_repr(c, repr_storage(c, ivt), gv.p, b); }
+  free(gv.p);
 }
 /* Argument arg run for its effect into b as a statement (then `inc`,
    when not NULL). The setup lines its emission hoists (g_pre) go into b
@@ -4152,8 +4155,10 @@ int emit_struct_new_early(Compiler *c, int ci, int argc, const int *argv, int kw
       Buf miss; memset(&miss, 0, sizeof miss);
       int nmiss = 0, sym_keys = nt_kwh_symbol_keys(nt, kwh);
       for (int a = 0; cls->is_data && sym_keys && a < cls->nmembers; a++)
-        if (struct_kwarg_value(c, kwh, cls->ivars[a] + 1) < 0)
-          buf_printf(&miss, "%s:%s", nmiss++ ? ", " : "", cls->ivars[a] + 1);
+        if (struct_kwarg_value(c, kwh, cls->ivars[a] + 1) < 0) {
+          if (nmiss++) buf_puts(&miss, ", ");
+          buf_kw_key(&miss, cls->ivars[a] + 1, strlen(cls->ivars[a] + 1), 1);
+        }
       /* The names go into a C string literal, escaped. Data names a key
          by its inspect, which quotes one that is not a plain identifier
          (`:"q\"z"`); that one is inspected at run time. */
@@ -4270,8 +4275,10 @@ int emit_struct_new_early(Compiler *c, int ci, int argc, const int *argv, int kw
         Buf miss; memset(&miss, 0, sizeof miss);
         int nmiss = 0;
         for (int a = 0; a < cls->nmembers; a++)
-          if (struct_kwarg_value(c, kwh, cls->ivars[a] + 1) < 0)
-            buf_printf(&miss, "%s:%s", nmiss++ ? ", " : "", cls->ivars[a] + 1);
+          if (struct_kwarg_value(c, kwh, cls->ivars[a] + 1) < 0) {
+            if (nmiss++) buf_puts(&miss, ", ");
+            buf_kw_key(&miss, cls->ivars[a] + 1, strlen(cls->ivars[a] + 1), 1);
+          }
         char km[1024];
         if (nmiss) { kw_error_message(km, sizeof km, "missing", nmiss, miss.p); buf_puts(&msg, km); }
         else buf_puts(&msg, "wrong number of arguments");
@@ -4498,7 +4505,7 @@ int emit_struct_new_call(Compiler *c, int id, int ci, int argc, const int *argv,
   for (int m = 0; kwht >= 0 && m < cls->nmembers; m++) {
     if (!oint_kind(cls->ivar_types[m]) || !ivar_has_nilbit(c, ci, m)) continue;
     char bs[200]; ivar_nilbit_set(c, ci, m, pfx, bs, sizeof bs);
-    buf_printf(b, "if (sp_kw_member_val(_t%d, \"%s\").tag == SP_TAG_NIL) %s; ", kwht, cls->ivars[m] + 1, bs);
+    buf_printf(b, "if (sp_kw_member_val(_t%d, \"%s\").tag == SP_TAG_NIL) %s; ", kwht, c_lit_text(cls->ivars[m] + 1), bs);
   }
   for (int k = 0; k < on; k++) {
     char bs[200]; ivar_nilbit_set(c, ci, omem[k], pfx, bs, sizeof bs);
@@ -5235,15 +5242,20 @@ static int emit_thread_family_new(Compiler *c, int id, const char *cn, int argc,
   int thread = is_thread_const_name(cn), fiber = sp_streq(cn, "Fiber");
   if (!thread && !fiber && !sp_streq(cn, "Enumerator")) return 0;
   int block = nt_ref(c->nt, id, "block") >= 0;
+  /* (the arguments that run ahead of a raise are read by nothing after it: their bindings end here, or a
+     binding of the enclosing emitter's popped by count would be left in place of one of theirs) */
+  int vmark = g_argov.n;
   if (fiber) emit_fiber_constructor(c, id, argc, argv, block, b);
   else if (!block) {
     if (argc) emit_args_run(c, argv, argc);
     emit_missing_constructor_block(c, id, thread, b);
+    view_unbind(vmark);
   }
   else if (thread) emit_thread_constructor(c, id, argc, argv, b);
   else if (argc > 1 && !nt_argv_has_splat(c->nt, argv, argc) && !kwh_only_spreads(c->nt, argv[argc - 1])) {
     emit_args_run(c, argv, argc);
     buf_printf(b, "(sp_raise_arity(%d, 0, 1, 0), %s)", argc, default_value_from_compiler(c, repr_as_ty(c, id)));
+    view_unbind(vmark);
   }
   else emit_fiber_new(c, id, b, 1, argc ? argv[0] : -1);
   return 1;
@@ -6736,11 +6748,13 @@ static int emit_planned_constructor(Compiler *c, int id, int ci, CtorPlan cp, in
   case CK_MODULE:
     /* A module has no `new`: `M.new(v)` is CRuby's NoMethodError, once
        the arguments have run in source order. */
-    emit_args_run(c, argv, argc);
-    buf_puts(b, "(");
-    buf_printf(b, "sp_raise_cls(\"NoMethodError\", \"undefined method 'new' for module %s\")",
-               class_ruby_name(c, ci) ? class_ruby_name(c, ci) : c->classes[ci].name);
-    emit_raise_placeholder(c, id, b);
+    { int vmark = g_argov.n;   /* (as emit_thread_family_new's) */
+      emit_args_run(c, argv, argc);
+      buf_puts(b, "(");
+      buf_printf(b, "sp_raise_cls(\"NoMethodError\", \"undefined method 'new' for module %s\")",
+                 class_ruby_name(c, ci) ? class_ruby_name(c, ci) : c->classes[ci].name);
+      emit_raise_placeholder(c, id, b);
+      view_unbind(vmark); }
     return 1;
   default: return 0;
   }
@@ -6792,13 +6806,17 @@ static void emit_missing_constructor(Compiler *c, int id, int recv, const char *
      one (a literal or a `&x`, which emit_call_proc_literal_arms serves)
      CRuby's ArgumentError, its arguments run first */
   if (cn && sp_streq(cn, "Proc")) {
+    int vmark = g_argov.n;   /* (as emit_thread_family_new's) */
     if (argc) emit_args_run(c, argv, argc);
     buf_printf(b, "(sp_raise_cls(\"ArgumentError\", \"tried to create Proc object without a block\"), %s)", ndflt);
+    view_unbind(vmark);
   }
   else if (cn && (module || builtin_class_id(cn) != 0)) {
+    int vmark = g_argov.n;
     if (argc) emit_args_run(c, argv, argc);
     buf_printf(b, "(sp_raise_cls(\"NoMethodError\", \"undefined method 'new' for %s %s\"), %s)",
                module ? "module" : "class", cn, ndflt);
+    view_unbind(vmark);
   }
   else if (!cn || (nt_kind(nt, recv) == NK_ConstantPathNode && nt_ref(nt, recv, "parent") >= 0)) {
     /* As for a missing rescue operand, name the first unresolved part,

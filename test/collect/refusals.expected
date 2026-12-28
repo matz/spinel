@@ -358,10 +358,6 @@ spinel: 1 refusal, nothing written
 == test/reject/array_eq_to_ary_spaceship_no_parameter.rb [promote] rc=1
 spinel: test/reject/array_eq_to_ary_spaceship_no_parameter.rb:7: unsupported equality: node N (CallNode `==`) recv=ArrayNode/ty18 argc=1 arg0ty1000
 spinel: 1 refusal, nothing written
-== test/reject/array_fresh_row_pushed_later.rb [default] rc=1
-spinel: test/reject/array_fresh_row_pushed_later.rb:7: an Array push given a String, which no conversion keeps in its sp_int slot
-spinel: 1 refusal, nothing written
-== test/reject/array_fresh_row_pushed_later.rb [promote] rc=0
 == test/reject/attr_accessor_local_in_singleton_class.rb [default] rc=1
 spinel: test/reject/attr_accessor_local_in_singleton_class.rb:6: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -2994,14 +2990,18 @@ spinel: 1 refusal, nothing written
 == test/reject/const_get_singleton_string_name_refused.rb [promote] rc=1
 spinel: test/reject/const_get_singleton_string_name_refused.rb:8: unsupported const_get of a constant that `class << self` sets (the singleton class's constant is not read yet): node N (CallNode `const_get`) recv=CallNode/ty48 argc=1 arg0ty6
 spinel: 1 refusal, nothing written
+== test/reject/const_path_call_parent_write.rb [default] rc=1
+spinel: test/reject/const_path_call_parent_write.rb:9: a constant path through a run-time value (`<value>::Type`) in a class or module definition or a rescue list, or through a call's answer as the target of a write or inside `defined?` of more than the path, is not supported when classes or modules in more than one scope are named Type (see docs/limitations.md)
+== test/reject/const_path_call_parent_write.rb [promote] rc=1
+spinel: test/reject/const_path_call_parent_write.rb:9: a constant path through a run-time value (`<value>::Type`) in a class or module definition or a rescue list, or through a call's answer as the target of a write or inside `defined?` of more than the path, is not supported when classes or modules in more than one scope are named Type (see docs/limitations.md)
 == test/reject/const_path_value_parent_middle_collides.rb [default] rc=1
 spinel: test/reject/const_path_value_parent_middle_collides.rb:9: a constant path through a run-time value (`<value>::...::Foo`) is not supported when a middle name of the path and Foo each name classes or modules in more than one scope (see docs/limitations.md)
 == test/reject/const_path_value_parent_middle_collides.rb [promote] rc=1
 spinel: test/reject/const_path_value_parent_middle_collides.rb:9: a constant path through a run-time value (`<value>::...::Foo`) is not supported when a middle name of the path and Foo each name classes or modules in more than one scope (see docs/limitations.md)
 == test/reject/const_path_value_parent_rescue.rb [default] rc=1
-spinel: test/reject/const_path_value_parent_rescue.rb:10: a constant path through a run-time value (`<value>::Err`) in a class or module definition, a rescue list or through a value other than a local, self or its class is not supported when classes or modules in more than one scope are named Err (see docs/limitations.md)
+spinel: test/reject/const_path_value_parent_rescue.rb:10: a constant path through a run-time value (`<value>::Err`) in a class or module definition or a rescue list, or through a call's answer as the target of a write or inside `defined?` of more than the path, is not supported when classes or modules in more than one scope are named Err (see docs/limitations.md)
 == test/reject/const_path_value_parent_rescue.rb [promote] rc=1
-spinel: test/reject/const_path_value_parent_rescue.rb:10: a constant path through a run-time value (`<value>::Err`) in a class or module definition, a rescue list or through a value other than a local, self or its class is not supported when classes or modules in more than one scope are named Err (see docs/limitations.md)
+spinel: test/reject/const_path_value_parent_rescue.rb:10: a constant path through a run-time value (`<value>::Err`) in a class or module definition or a rescue list, or through a call's answer as the target of a write or inside `defined?` of more than the path, is not supported when classes or modules in more than one scope are named Err (see docs/limitations.md)
 == test/reject/const_pick_predicate_computed.rb [default] rc=1
 spinel: test/reject/const_pick_predicate_computed.rb:17: class K < Impl: the superclass is a constant whose class is chosen at run time (a case, an if or a call); write the class it holds, or assign it a class constant
 == test/reject/const_pick_predicate_computed.rb [promote] rc=1
@@ -4044,29 +4044,17 @@ spinel: 1 refusal, nothing written
 == test/reject/lastline_singleton_uncalled_method_write.rb [promote] rc=1
 spinel: test/reject/lastline_singleton_uncalled_method_write.rb:9: singleton method on a receiver spinel cannot trace to one `new` of a user class or Object (a String, an Array, a parameter, a value read out of a collection, a class held in a variable): no call on it would reach the method
 spinel: 1 refusal, nothing written
-== test/reject/lazy_chain_forced_by_unfused_call.rb [default] rc=1
-spinel: test/reject/lazy_chain_forced_by_unfused_call.rb:5: unsupported a lazy chain forced by `each_slice` (an Enumerator::Lazy is fused into the call that forces it: first, to_a, force, or each { } or each_with_index { } after a stage such as map or select): node N (CallNode `each_slice`) recv=CallNode/ty0 argc=1 arg0ty3
+== test/reject/lazy_chain_beside_own_lazy.rb [default] rc=1
+spinel: test/reject/lazy_chain_beside_own_lazy.rb:10: unsupported a lazy chain held in an instance, class or global variable or a constant (an Enumerator::Lazy is fused into the call that forces it; keep the chain in a local or force it where it is built): node N (CallNode `lazy`) recv=ArrayNode/ty18 argc=0
 spinel: 1 refusal, nothing written
-== test/reject/lazy_chain_forced_by_unfused_call.rb [promote] rc=1
-spinel: test/reject/lazy_chain_forced_by_unfused_call.rb:5: unsupported a lazy chain forced by `each_slice` (an Enumerator::Lazy is fused into the call that forces it: first, to_a, force, or each { } or each_with_index { } after a stage such as map or select): node N (CallNode `each_slice`) recv=CallNode/ty0 argc=1 arg0ty3
+== test/reject/lazy_chain_beside_own_lazy.rb [promote] rc=1
+spinel: test/reject/lazy_chain_beside_own_lazy.rb:10: unsupported a lazy chain held in an instance, class or global variable or a constant (an Enumerator::Lazy is fused into the call that forces it; keep the chain in a local or force it where it is built): node N (CallNode `lazy`) recv=ArrayNode/ty18 argc=0
 spinel: 1 refusal, nothing written
-== test/reject/lazy_chain_in_global.rb [default] rc=1
-spinel: test/reject/lazy_chain_in_global.rb:3: unsupported a lazy chain held in an instance, class or global variable or a constant (an Enumerator::Lazy is fused into the call that forces it; keep the chain in a local or force it where it is built): node N (CallNode `lazy`) recv=ArrayNode/ty18 argc=0
+== test/reject/lazy_chain_forced_by_eager.rb [default] rc=1
+spinel: test/reject/lazy_chain_forced_by_eager.rb:5: unsupported a lazy chain forced by `eager` (an Enumerator::Lazy is fused into the call that forces it: first, to_a, force, or each { } or each_with_index { } after a stage such as map or select): node N (CallNode `eager`) recv=CallNode/ty0 argc=0
 spinel: 1 refusal, nothing written
-== test/reject/lazy_chain_in_global.rb [promote] rc=1
-spinel: test/reject/lazy_chain_in_global.rb:3: unsupported a lazy chain held in an instance, class or global variable or a constant (an Enumerator::Lazy is fused into the call that forces it; keep the chain in a local or force it where it is built): node N (CallNode `lazy`) recv=ArrayNode/ty18 argc=0
-spinel: 1 refusal, nothing written
-== test/reject/lazy_chain_in_ivar.rb [default] rc=1
-spinel: test/reject/lazy_chain_in_ivar.rb:8: unsupported a lazy chain held in an instance, class or global variable or a constant (an Enumerator::Lazy is fused into the call that forces it; keep the chain in a local or force it where it is built): node N (CallNode `lazy`) recv=ArrayNode/ty18 argc=0
-spinel: 1 refusal, nothing written
-== test/reject/lazy_chain_in_ivar.rb [promote] rc=1
-spinel: test/reject/lazy_chain_in_ivar.rb:8: unsupported a lazy chain held in an instance, class or global variable or a constant (an Enumerator::Lazy is fused into the call that forces it; keep the chain in a local or force it where it is built): node N (CallNode `lazy`) recv=ArrayNode/ty18 argc=0
-spinel: 1 refusal, nothing written
-== test/reject/lazy_each_slice_then_stage_endless.rb [default] rc=1
-spinel: test/reject/lazy_each_slice_then_stage_endless.rb:4: unsupported a lazy stage after each_slice or each_cons over a source that may not end (an endless Range, an Enumerator) is not supported yet: put the stage ahead of each_slice, or take a finite part of the source first (see docs/limitations.md): node N (CallNode `each_slice`) recv=CallNode/ty0 argc=1 arg0ty3
-spinel: 1 refusal, nothing written
-== test/reject/lazy_each_slice_then_stage_endless.rb [promote] rc=1
-spinel: test/reject/lazy_each_slice_then_stage_endless.rb:4: unsupported a lazy stage after each_slice or each_cons over a source that may not end (an endless Range, an Enumerator) is not supported yet: put the stage ahead of each_slice, or take a finite part of the source first (see docs/limitations.md): node N (CallNode `each_slice`) recv=CallNode/ty0 argc=1 arg0ty3
+== test/reject/lazy_chain_forced_by_eager.rb [promote] rc=1
+spinel: test/reject/lazy_chain_forced_by_eager.rb:5: unsupported a lazy chain forced by `eager` (an Enumerator::Lazy is fused into the call that forces it: first, to_a, force, or each { } or each_with_index { } after a stage such as map or select): node N (CallNode `eager`) recv=CallNode/ty0 argc=0
 spinel: 1 refusal, nothing written
 == test/reject/lazy_with_index_float_offset.rb [default] rc=1
 spinel: test/reject/lazy_with_index_float_offset.rb:4: unsupported a lazy with_index offset that is a Float (CRuby pairs the first element with it as it is): node N (FloatNode)
@@ -4532,10 +4520,6 @@ spinel: test/reject/object_builtin_alias_late_include.rb:9: K#old_to_s: alias of
 spinel: test/reject/object_builtin_alias_redefine.rb:6: K#old_to_s: alias of the builtin to_s that the class later overrides is not supported; see docs/limitations.md
 == test/reject/object_builtin_alias_redefine.rb [promote] rc=1
 spinel: test/reject/object_builtin_alias_redefine.rb:6: K#old_to_s: alias of the builtin to_s that the class later overrides is not supported; see docs/limitations.md
-== test/reject/object_builtin_alias_respond_to_redefine.rb [default] rc=1
-spinel: test/reject/object_builtin_alias_respond_to_redefine.rb:7: K#respond_to_without_dyn?: alias of the builtin respond_to? that the class later overrides is not supported; see docs/limitations.md
-== test/reject/object_builtin_alias_respond_to_redefine.rb [promote] rc=1
-spinel: test/reject/object_builtin_alias_respond_to_redefine.rb:7: K#respond_to_without_dyn?: alias of the builtin respond_to? that the class later overrides is not supported; see docs/limitations.md
 == test/reject/object_method_ivar_native_slot.rb [default] rc=1
 spinel: test/reject/object_method_ivar_native_slot.rb:4: unsupported instance variable write to a receiver without a writable slot: node N (CallNode `instance_variable_set`) recv=SelfNode/ty49 argc=2 arg0ty7
 spinel: 1 refusal, nothing written
@@ -5560,6 +5544,12 @@ spinel: test/reject/super_freeze_reopened_hash.rb:5: `super` in a `freeze` metho
 spinel: test/reject/super_freeze_reopened_string.rb:5: `super` in a `freeze` method of a reopened Array, Hash or String is unsupported
 == test/reject/super_freeze_reopened_string.rb [promote] rc=1
 spinel: test/reject/super_freeze_reopened_string.rb:5: `super` in a `freeze` method of a reopened Array, Hash or String is unsupported
+== test/reject/super_in_default_object_yielding_method.rb [default] rc=1
+spinel: test/reject/super_in_default_object_yielding_method.rb:12: a super in a parameter's default, into a yielding method of Object's is not supported
+spinel: 1 refusal, nothing written
+== test/reject/super_in_default_object_yielding_method.rb [promote] rc=1
+spinel: test/reject/super_in_default_object_yielding_method.rb:12: a super in a parameter's default, into a yielding method of Object's is not supported
+spinel: 1 refusal, nothing written
 == test/reject/super_in_reopened_exception_inspect.rb [default] rc=1
 spinel: test/reject/super_in_reopened_exception_inspect.rb:4: super in a reopened Exception method inspect, which reaches Object's or Kernel's method of the name, is not supported
 spinel: test/reject/super_in_reopened_exception_inspect.rb:6: unsupported puts argument: node N (CallNode `inspect`) recv=CallNode/ty17 argc=0
@@ -5614,6 +5604,12 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/super_itself_reopened_string.rb:4: `super` in an `itself` method of a reopened String is unsupported
 == test/reject/super_itself_reopened_string.rb [promote] rc=1
 spinel: test/reject/super_itself_reopened_string.rb:4: `super` in an `itself` method of a reopened String is unsupported
+== test/reject/super_value_object_yielding_method.rb [default] rc=1
+spinel: test/reject/super_value_object_yielding_method.rb:13: a super whose value is read, or with a block of its own, into a yielding method of Object's is not supported
+spinel: 1 refusal, nothing written
+== test/reject/super_value_object_yielding_method.rb [promote] rc=1
+spinel: test/reject/super_value_object_yielding_method.rb:13: a super whose value is read, or with a block of its own, into a yielding method of Object's is not supported
+spinel: 1 refusal, nothing written
 == test/reject/superclass_class_new_block_later.rb [default] rc=1
 spinel: test/reject/superclass_class_new_block_later.rb:6: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
 == test/reject/superclass_class_new_block_later.rb [promote] rc=1
@@ -6115,6 +6111,12 @@ spinel: 1 refusal, nothing written
 == test/reject/unsupported_node_kind.rb [promote] rc=1
 spinel: test/reject/unsupported_node_kind.rb:10: warning: regex literal in condition
 spinel: test/reject/unsupported_node_kind.rb:5: unsupported condition (non-bool): FlipFlopNode at test/reject/unsupported_node_kind.rb:5:8
+spinel: 1 refusal, nothing written
+== test/reject/visibility_word_in_begin_after_call.rb [default] rc=1
+spinel: test/reject/visibility_word_in_begin_after_call.rb:8: calling 'private_class_method' on a class is not supported in this form: CRuby's own method answers it
+spinel: 1 refusal, nothing written
+== test/reject/visibility_word_in_begin_after_call.rb [promote] rc=1
+spinel: test/reject/visibility_word_in_begin_after_call.rb:8: calling 'private_class_method' on a class is not supported in this form: CRuby's own method answers it
 spinel: 1 refusal, nothing written
 == test/reject/writer_hold_when_split_declines.rb [default] rc=1
 spinel: test/reject/writer_hold_when_split_declines.rb:75: a call of the class method 'title' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out

@@ -1,0 +1,17 @@
+1
+2
+3
+:mine
+NameError
+undefined method 'gone' for class 'E'
+:hidden
+:mine
+NameError
+undefined method 'gone' for class 'F'
+:hidden
+NameError
+undefined method 'key' for class 'RuntimeError'
+NameError
+undefined method 'gone' for class 'RuntimeError'
+NameError
+undefined method 'hidden' for class 'RuntimeError'

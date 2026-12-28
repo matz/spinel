@@ -336,6 +336,10 @@ int infer_numeric_call(Compiler *c, int id, TyKind rt, TyKind *out) {
      runtime accumulates int args, so completion typing covers int-returning
      procs; partial applications and other returns remain TY_CURRY). */
   if (rt == TY_PROC && sp_streq(name, "curry")) { *out = TY_CURRY; return 1; }
+  /* (a curried proc is a Proc: with no count it curries to itself, with one the count is collected ahead of it) */
+  if (rt == TY_CURRY && sp_streq(name, "curry") && (argc == 0 || (argc == 1 && nt_kind(nt, argv[0]) != NK_SplatNode))) {
+    *out = TY_CURRY; return 1;
+  }
   if (rt == TY_CURRY && is_proc_invoke(name)) {
     int complete = 0; TyKind cret = TY_UNKNOWN;
     int traced = curry_apply_info(c, id, &complete, &cret);
@@ -1309,7 +1313,7 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
         for (int i = from; i < to; i++) {
           TyKind at = infer_type(c, argv[i]);
           if (at == TY_UNKNOWN || (at == TY_NIL && rt != TY_STR_ARRAY) || at == ty_array_elem(rt)) continue;
-          comp_set_arr_want(c, recv, TY_POLY_ARRAY);
+          if (!an_read_only_inference()) comp_set_arr_want(c, recv, TY_POLY_ARRAY);
           *out = TY_POLY_ARRAY;
           return 1;
         }

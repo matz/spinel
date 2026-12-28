@@ -825,6 +825,7 @@ void class_unpin_ivar(ClassInfo *ci, const char *name);
 /* 1 if a seed still pins the slot against a value of type `vt`; a Hash
    keyed by boxed values reaching a Hash the seed keys by one class drops
    the seed (see seed_form_gives_way in analyze.c) */
+int rbs_ivar_pins_drop_class_side(Compiler *c);
 int class_ivar_pin_holds(Compiler *c, ClassInfo *ci, const char *name, TyKind vt);
 int param_seed_holds(Compiler *c, LocalVar *lv, TyKind at);
 int param_seed_takes_bigint(LocalVar *lv, TyKind at);
@@ -1410,7 +1411,7 @@ typedef struct LowerCtx {
   int parent_n, parent_live;
   unsigned parent_version;
   unsigned long parent_edits;
-  int prog_memo[5];         /* answers of the whole program a row asks for as needed: -1 until asked */
+  int prog_memo[6];         /* answers of the whole program a row asks for as needed: -1 until asked */
   int send_defined[2];      /* does the program define send, public_send, among its first send_scanned nodes */
   int send_scanned[2];
   /* spans (lower_span): code a step splices in after rows have run */
@@ -1473,6 +1474,9 @@ int host_splice(Compiler *c, HostStep *h, int owner, int body, int at, int n, co
 void host_end(Compiler *c, HostStep *h);
 int ct_table_loop_form(Compiler *c, int st, int list, int j);   /* analyze_ct.c: a table loop that makes no class, statement j of `list`, run under the walk (#10791): the statement now first in its place, or -1 */
 int ct_macro_form(Compiler *c, int call, int list, int j);   /* analyze_ct.c: class-body macro call `call`, statement j of `list`, run under the walk: the statement now first in its place, or -1 */
+/* The walk marked a define_method of a computed name (define_method_name 1), maybe after ct_macro_form first asked
+   whether the program has one. */
+void ct_note_computed_definer(Compiler *c);
 const char *handle_attr_decl(const NodeTable *nt, int call);   /* analyze_desugar.c: Thread or Fiber for a `Thread.attr_accessor :x` declaration, else NULL */
 int sc_declaration(const char *nm);   /* analyze_desugar.c: a declaration a class body makes by a call (attr_*, define_method, alias_method, a visibility word, a mixin, a removal) */
 int handle_attr_form(Compiler *c, int call, int list, int j, int now, int file);   /* analyze_desugar.c: `Thread.attr_accessor :x` reached by the walk (statement j of list, run there when now, in file): the reopening in its place (its first statement), -2 at the file's end, -1 none */
@@ -1665,6 +1669,7 @@ int undo_env_enum(Compiler *c);   /* a call on ENV's snapshot back onto its vari
    reads (setting *lit_shared = 1 if any ENV read has multiple parents). */
 void an_env_flow_info(Compiler *c, int n0, int *has_lit, int *has_val,
                       int *lit_shared, int **lit_calls, int *nlit_calls);
+int desugar_open_range_walk(Compiler *c);
 int desugar_obj_range_via_a(Compiler *c);
 int mixin_def_module(Compiler *c, Scope *src);   /* the module whose own method a copy is */
 int desugar_dir_surface(Compiler *c);
@@ -1717,6 +1722,7 @@ void analyze_cond_def_groups(Compiler *c);
 int desugar_vis_section_words(Compiler *c);   /* send(:private) -> private, EV == 5 ? private : public -> the arm */
 int desugar_vis_section_conds(Compiler *c);   /* private if c; def m -> v = 3 if c; def m; private :m if v == 3 */
 int desugar_and_or_defs(Compiler *c);
+int desugar_def_call_args(Compiler *c);
 int desugar_mixin_stand_ins(Compiler *c);
 int desugar_conditional_defs(Compiler *c);
 int desugar_feature_hook_removes(Compiler *c);
@@ -1830,9 +1836,14 @@ int anon_super_class(Compiler *c, int k);   /* k, or a class above it, has an an
 int desugar_toplevel_cond_include(Compiler *c);
 int desugar_kernel_name_ahead(Compiler *c);
 int desugar_kernel_mixins(Compiler *c);
+int desugar_kernel_body_frames(Compiler *c);
 int desugar_object_kernel_def_supers(Compiler *c);
+int desugar_cond_mixin_chain(Compiler *c);
+int desugar_mixin_above(Compiler *c);
+int desugar_mixin_brought_order(Compiler *c);
 int desugar_set_subclass_compat(Compiler *c, HostStep *h);
 int desugar_binding_eval_backref(Compiler *c);
+int desugar_lazy_values(Compiler *c);
 int desugar_step_kwargs(Compiler *c);
 int mark_step_values_use(Compiler *c);
 int an_step_answers_aseq(Compiler *c, int id);
@@ -1939,6 +1950,8 @@ int desugar_comparable_eql_aliases(Compiler *c);
 int desugar_object_method_aliases(Compiler *c);
 int desugar_computed_record_const(Compiler *c);
 int desugar_sclass_cond_builtin_aliases(Compiler *c);
+int desugar_record_instance_aliases(Compiler *c);
+int desugar_record_class_aliases(Compiler *c);
 int desugar_ext_forwarders(Compiler *c);
 const char *const *elab_prov_qualified_leaves(int *n);
 void elab_prov_free_leaves(void);
@@ -1992,6 +2005,7 @@ int desugar_range_reverse_each(Compiler *c);
 int desugar_kernel_yield_override(Compiler *c);
 int desugar_self_const_get(Compiler *c);
 int desugar_holder_block_self_const(Compiler *c);
+int an_kernel_fn_own_call(Compiler *c, int id, const char *name);   /* analyze.c: is call id of Kernel function name its own, whatever the program defines */
 int holder_subclass_defines(const NodeTable *nt, const char *holder, const char *name);
 int desugar_dynamic_const_get(Compiler *c);
 TyKind return_node_type(Compiler *c, int id);

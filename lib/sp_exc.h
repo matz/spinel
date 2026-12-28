@@ -273,7 +273,9 @@ extern void *(*sp_user_exc_reinit_fn)(const char *cls, const char *msg, void *ob
    (sp_user_exc_new). NULL when none runs for the class, and the runtime's own
    construction stands. NULL when the program has none. */
 extern void *(*sp_user_exc_new_fn)(const char *cls, sp_int argc, const sp_RbVal *av);
+#ifndef SP_TLS_GROUP
 extern SP_TLS int sp_exc_user_raise;   /* set by the raise a program wrote (sp_raise_cls_u / sp_raise_u) */
+#endif
 const char *sp_exc_to_s_fallback(sp_Exception *e);
 const char *sp_exc_to_s_text(sp_Exception *e);
 const char *sp_exc_inspect(void *p);   /* Exception's own #inspect: #<Cls: msg> */

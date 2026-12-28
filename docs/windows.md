@@ -174,6 +174,32 @@ run.
   sp_Kernel_s_triple
   ```
 
+## The interpreter (Fluxpinel)
+
+`make fluxpinel` builds the interpreter of `spinel run` and `spinel irb`
+in an MSYS2 UCRT64 shell, with `OS=Windows_NT` in the environment (a login
+shell, `bash -l`, drops it):
+
+```sh
+pacman -S --needed patch mingw-w64-ucrt-x86_64-libffi
+export OS=Windows_NT
+make deps && make && make fluxpinel
+./spinel run app.rb
+./spinel irb
+```
+
+The binary is linked statically, with libffi, OpenSSL and the shim, and
+exports its symbols for the shim's `dlsym` (an `ffi_func` with no
+`ffi_lib`). What differs from Linux:
+
+- `IO#raw` and `IO#noecho` set the console mode of the handle: `min:` and
+  `time:` have no equivalent and are ignored.
+- A package whose C is not linked into the binary is not compiled at run
+  time (Linux builds it into a shared object): its native functions are
+  missing.
+- `fork` and the other calls the shim does not provide raise as they do
+  in a compiled program.
+
 ## Tests
 
 `make test-corpus` runs the corpus as on Linux, from an MSYS2 shell. The

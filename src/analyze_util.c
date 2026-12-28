@@ -1393,7 +1393,7 @@ int const_seg_builtin(Compiler *c, int id) {
   snprintf(qn, sizeof qn, "%s::%s", pn, nm);
   if (builtin_const_name(qn)) return 1;
   /* (Math's constants through a program class that includes Math: Calc::PI) */
-  if ((sp_streq(nm, "PI") || sp_streq(nm, "E")) && comp_const_path_on_math(c, par)) return 1;
+  if (bop_math_const_c_expr(nm) && comp_const_path_on_math(c, par)) return 1;
   return builtin_const_name(pn) && infer_cext_builtin_constant(c, id);
 }
 /* Does the program define a class or module whose own name is `leaf`, nested
@@ -3476,6 +3476,32 @@ int an_lazy_next_call(const NodeTable *nt, int node) {
   return -1;
 }
 
+/* A constant whose value is a lazy chain has no slot, and a read of it is one of no constant */
+int lazy_constant_written(Compiler *c, const char *name) {
+  static const NodeKind writes[] = { NK_ConstantWriteNode, NK_ConstantPathWriteNode, NK_ConstantOrWriteNode, NK_ConstantPathOrWriteNode };
+  const NodeTable *nt = c->nt;
+  if (!name || an_calls_named_first(c, "lazy") < 0) return 0;
+  for (int k = 0; k < (int)(sizeof writes / sizeof writes[0]); k++)
+    NT_FOREACH_KIND(nt, writes[k], w) {
+      const char *wn = nt_str(nt, w, "name");
+      if (!wn && nt_ref(nt, w, "target") >= 0) wn = nt_str(nt, nt_ref(nt, w, "target"), "name");
+      if (wn && sp_streq(wn, name) && chain_is_lazy_valued(c, nt_ref(nt, w, "value"))) return 1;
+    }
+  return 0;
+}
+
+/* May the boxed value at node recv be something `lazy` answers for: an Array, a Hash, a Range, an Enumerator, a Set or
+   an object of a class of the program's that is Enumerable? Not where the facts do not bound its classes: of a value
+   that is none of those the call is a NoMethodError as it stands. */
+int lazy_source_reaches(Compiler *c, int recv) {
+  static const int cores[] = { CORE_ARRAY, CORE_HASH, CORE_RANGE, CORE_ENUMERATOR, -1 };
+  const ClsSet *s = cls_fact_node(c, recv);
+  if (!s || s->all || cls_bk_has(s, CLS_BK_OTHER)) return 0;
+  for (int i = 0; i < (int)(sizeof cores / sizeof cores[0]); i++) if (cls_fact_may_hold_builtin(c, recv, cores[i])) return 1;
+  for (int k = 0; k < c->nclasses; k++) if (!cls_fact_excludes(c, recv, k) && an_builtin_root_enum_each(c, k, "lazy")) return 1;
+  return 0;
+}
+
 /* each_slice and each_cons fuse only immediately before a terminal.
    Over a finite source desugaring can make the chain eager. */
 int an_lazy_past_window(const NodeTable *nt, int call) {
@@ -3690,7 +3716,9 @@ int lazy_method_chain(Compiler *c, int call) {
   }
   if (nt_kind(nt, ch) == NK_LocalVariableWriteNode) ch = nt_ref(nt, ch, "value");
   if (!chain_is_lazy_valued(c, ch)) return -1;
-  return lazy_chain_self_free(c, ch, 0) ? ch : -1;
+  if (!lazy_chain_self_free(c, ch, 0)) return -1;
+  /* (a `return` or a `__method__` in its blocks is the method's) */
+  return nt_subtree_has_kind(nt, ch, NK_ReturnNode) || nt_subtree_has_name(nt, ch, "__method__") ? -1 : ch;
 }
 int lazy_resolve_chain(Compiler *c, int n) {
   int a = lazy_alias_chain(c, n);
@@ -5641,7 +5669,7 @@ static int yvt_callee_index_scan(Compiler *c, int cid);
    names are aliases in some class, each ask resolved thousands of sites,
    and the asks of a round resolved the same site over and over: the
    resolution was 10% of a sampled window late in the fixpoint. */
-static int *yci_ans; static unsigned *yci_stamp; static int yci_cap;
+static int *yci_ans, *yci_recv; static unsigned *yci_stamp; static int yci_cap;
 static unsigned yci_gen = 1; static unsigned long yci_edits = (unsigned long)-1;
 static int yvt_callee_index(Compiler *c, int cid) {
   if (cid < 0 || !infer_memo_usable()) return yvt_callee_index_scan(c, cid);
@@ -5649,8 +5677,9 @@ static int yvt_callee_index(Compiler *c, int cid) {
   if (edits != yci_edits || cid >= yci_cap) {
     if (cid >= yci_cap) {
       int cap = c->nt->count > cid + 1 ? c->nt->count : cid + 1;
-      free(yci_ans); free(yci_stamp);
+      free(yci_ans); free(yci_recv); free(yci_stamp);
       yci_ans = sp_xmalloc(sizeof(int) * (size_t)cap);
+      yci_recv = sp_xmalloc(sizeof(int) * (size_t)cap);
       yci_stamp = sp_xcalloc((size_t)cap, sizeof(unsigned));
       yci_cap = cap;
     }
@@ -5661,12 +5690,19 @@ static int yvt_callee_index(Compiler *c, int cid) {
   int rmi = yvt_callee_index_scan(c, cid);
   /* the scan's inferences may have moved the memo on (a type found, a
      local interned): an answer from before that is not kept */
-  if (infer_memo_edits(c) == yci_edits) { yci_ans[cid] = rmi; yci_stamp[cid] = yci_gen; }
+  if (infer_memo_edits(c) == yci_edits) { yci_ans[cid] = rmi; yci_recv[cid] = nt_ref(c->nt, cid, "receiver"); yci_stamp[cid] = yci_gen; }
   return rmi;
 }
 /* The class `self.class`, or a class body's `self`, names at compile time; -1 for any other receiver. */
 static int yvt_self_class_ci(Compiler *c, int recv) {
   return nt_kind(c->nt, recv) == NK_SelfNode ? class_body_self_ci(c, recv) : self_class_static_ci(c, recv);
+}
+/* Is site `cid` known to call a method other than `mi`, which is no
+   initialize? Reads the kept callee alone, so that K methods of one name
+   asking each of the name's K sites do not read each site's fields. */
+static int yvt_kept_other(Compiler *c, int cid, int mi, int mi_init) {
+  return !mi_init && cid < yci_cap && yci_stamp[cid] == yci_gen && infer_memo_usable() &&
+         infer_memo_edits(c) == yci_edits && yci_ans[cid] != mi;
 }
 static int yvt_callee_index_scan(Compiler *c, int cid) {
   const NodeTable *nt = c->nt;
@@ -6139,6 +6175,7 @@ TyKind yield_value_type(Compiler *c, int mi) {
   c->an.yvt_mi_init = mi_init; c->an.yvt_mi_init_mi = mi;
   for (int ii; (ii = yvt_it_next(&yit)) >= 0; ) {
     int cid = y->ids[ii];
+    if (yvt_kept_other(c, cid, mi, mi_init) && (yci_recv[cid] < 0 || infer_type(c, yci_recv[cid]) != TY_POLY)) continue;
     if (!yvt_may_reach(c, ii, mi)) continue;
     /* skip calls inside method mi itself that hand its own block on, and,
        where the first site decides, those with a block of their own */
@@ -6183,9 +6220,11 @@ TyKind yield_value_type(Compiler *c, int mi) {
       if (ft == TY_VOID) ft = TY_NIL;
       /* (and a bound Method's wrapper, desugar_builtin_method_obj, whose
          `&__bam_b` is the block the Method's call is given: no site of its
-         own types it either) */
+         own types it either; and an override's that takes it as a proc may
+         be the block of a call that names the method it overrides) */
       int pf_here = ft == TY_UNKNOWN && emi >= 0 &&
-          (c->scopes[emi].is_proc_form || (c->scopes[emi].def_node >= 0 && nt_str(nt, c->scopes[emi].def_node, "bam_sym")));
+          (c->scopes[emi].is_proc_form || (!c->scopes[emi].yields && an_scope_overrides(c, emi)) ||
+           (c->scopes[emi].def_node >= 0 && nt_str(nt, c->scopes[emi].def_node, "bam_sym")));
       if (pf_here) pf_fwd = 1;
       if (first) {
         /* (a proc form's block is any caller's: boxed) */
@@ -6299,10 +6338,12 @@ int yield_block_tails(Compiler *c, int mi, int *out, int max) {
 
   const NodeTable *nt = c->nt;
   int n = 0;
+  int init = c->scopes[mi].name && is_initialize_name(c->scopes[mi].name);
   YvtIndex *y = yvt_get(c);
   YvtIt yit; yvt_it_init(c, &yit, mi);
   for (int ii; n < max && (ii = yvt_it_next(&yit)) >= 0; ) {
     int cid = y->ids[ii];
+    if (yvt_kept_other(c, cid, mi, init)) continue;
     int blk = nt_ref(nt, cid, "block");
     if (!yvt_may_reach(c, ii, mi)) continue;
     int fwd_args = y->fwd ? y->fwd[ii] : yvt_call_forwards_block(nt, cid);
@@ -10835,7 +10876,7 @@ const LowerRow *lower_row_nt(const NodeTable *nt, int id, int family) {
   int recv = nt_ref(nt, id, "receiver");
   const LowerRow *r;
   for (int i = 0; (r = lower_row_at(i)) != NULL; i++) {
-    if (r->family != family || !sp_streq(r->name, nm)) continue;
+    if (r->family != family || !sp_streq(r->name, nm) || !lower_row_loaded(r)) continue;
     if (r->recv == LR_RECV_NONE && recv >= 0) continue;
     if (r->recv == LR_RECV_SOME && recv < 0) continue;
     if (r->recv == LR_RECV_CONST && !lower_const_is(nt, recv, r->recv_name)) continue;
@@ -13668,7 +13709,7 @@ static const MdWalk *md_walk(Compiler *c, const int *par, int no_obj, LoadPoint 
     }
     /* (`o.x += 1`, `o.x ||= 1`, `o.x, y = ...`: the reader's and the writer's calls) */
     else if (k == NK_CallOperatorWriteNode || k == NK_CallOrWriteNode || k == NK_CallAndWriteNode || k == NK_CallTargetNode) {
-      const char *rn = nt_str(nt, id, "read_name");
+      const char *rn = k == NK_CallTargetNode ? NULL : nt_str(nt, id, "name");
       nm = nt_str(nt, id, k == NK_CallTargetNode ? "name" : "write_name");
       if (rn) {
         int def = -1, runs = md_site_runs(c, par, id, before_p, &def);
@@ -14030,13 +14071,13 @@ int an_recv_reads_self(const NodeTable *nt, int r) {
    send, a dispatch arm, or one the desugars let through? (A public_send,
    stamped vis_enforce, is asked by its callers on its own.) */
 int an_call_vis_exempt(const NodeTable *nt, int id, int recv) {
-  return an_recv_reads_self(nt, recv) || nt_int(nt, id, "self_call", 0) || nt_str(nt, id, "send_blind") ||
+  return an_recv_reads_self(nt, recv) || nt_int(nt, id, "self_call", 0) || nt_send_blind(nt, id) ||
          nt_int(nt, id, "dyn_arm", 0) || nt_ignore_visibility(nt, id);
 }
 
 /* See analyze.h. */
 int dedit_call_vis_exempt(const NodeTable *nt, int id) {
-  return !nt_str(nt, id, "vis_enforce") && an_call_vis_exempt(nt, id, nt_ref(nt, id, "receiver"));
+  return !nt_vis_enforce(nt, id) && an_call_vis_exempt(nt, id, nt_ref(nt, id, "receiver"));
 }
 
 /* Literal names belong to the load record. Only visibility accepts

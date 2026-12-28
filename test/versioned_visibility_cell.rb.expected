@@ -1,0 +1,38 @@
+private method 'm' called for an instance of A0
+false
+[:m]
+1
+1
+2
+2
+private method 'm' called for an instance of A1
+2
+5
+private method 'm' called for an instance of A1
+6
+private method 'm' called for an instance of A1
+private method 'm' called for an instance of A1
+2
+5
+private method 'm' called for an instance of A1
+private method 'm' called for an instance of A1
+[2]
+false
+true
+false
+true
+2
+private method 'm' called for an instance of A1
+protected method 'm' called for an instance of A2
+1
+protected method 'm' called for an instance of A3
+1
+private method 'm' called for an instance of P3
+private method 'm' called for an instance of P3
+protected method 'k' called for an instance of Q3
+[1, "private method 'z' called for an instance of Q3"]
+"mm m"
+1
+private method 'm' called for an instance of D4
+1
+private method 'k' called for an instance of E4

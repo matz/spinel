@@ -188,7 +188,6 @@ const char *ivar_set_mark(Compiler *c, int cid, const char *ivn, const char *obj
                           char *buf, size_t cap);
 const char *ivar_write_mark(Compiler *c, int w, char *buf, size_t cap);
 int civ_defined_probed(Compiler *c, const char *nm);
-int main_ivars_ordered(Compiler *c);
 int civ_slot_flagged(Compiler *c, int cid, const char *nm);
 const char *civ_set_mark(Compiler *c, int cid, const char *nm, char *buf, size_t cap);
 void emit_civ_slot_prelude(Buf *b);
@@ -553,6 +552,7 @@ typedef struct {
   int sn_proc_node;
   int sn_skip;
   int one_elem_raw;
+  int poly_new_skip;
 } CgCallArmState;
 
 typedef struct {
@@ -915,6 +915,9 @@ extern int g_nil_sub_argc;
 typedef struct { int *ids; int n, cap; } OrderRun;
 int missing_call_in_order(Compiler *c, int v, OrderRun *run);
 int missing_call_raised(Compiler *c, int v);
+/* Is node a call the tables prove no method answers (`[1].zork`), or a number's operator or a unary sign over one
+   (`1 + [1].zork`)? It raises NoMethodError, and nothing reads its value. */
+int operand_only_raises(Compiler *c, int node);
 /* Whether the subtree at `id` assigns the local `nm`: a write, an op-write
    or a multiple-assignment target by that name. */
 int iter_recv_bind_once(Compiler *c, int node);
@@ -1032,7 +1035,7 @@ extern CgFaceLive g_face_live;
    frame named by g_proc_return_home (a C expr reading the proc's capture). */
 int cmethod_takes_self_cls(Compiler *c, const Scope *s);
 int cmethod_needs_specialization(Compiler *c, int mi, int ci, int def_cls, int *has_new);   /* analyze_scope.c */
-int cmethod_copy_for_override_only(Compiler *c, int mi, int ci, int def_cls, int sibling_ok);             /* analyze_scope.c */
+int cmethod_copy_for_override_only(Compiler *c, int mi, int ci, int def_cls, int sibling_ok, int new_ok);            /* analyze_scope.c */
 int cmethod_copy_for_new_only(Compiler *c, int mi, int ci, int def_cls);                    /* analyze_scope.c */
 /* A copy of an inherited class method folded into the original it was made
    from (cm_fold_plan, codegen.c): the original takes the receiving class and,
@@ -1043,7 +1046,9 @@ int cm_fold_host_of(int si);   /* the original copy si folds into, -1 for none *
    How many it wrote */
 int cm_fold_emit_arms(Compiler *c, int id, Scope *encl, int smi, const char *key, Buf *b,
                       void (*emit_arm)(Compiler *, int, Scope *, int, int, Buf *));
-int cm_fold_marks_call(int id);   /* (SPINEL_CM_FOLD_CHECK) a call the check marks */
+int cm_fold_marks_call(int id);   /* a call the comparison of the two marks */
+/* The bare `new` at id of a fold host built class k in an arm of its switch on the receiving class */
+void cm_fold_new_arm(int id, int k);
 enum { CM_SELF_LIST = 2 };   /* (cmethod_takes_self_cls: for a bare list or query of the instance methods alone) */
 /* self, boxed, in method scope s of class s->class_id: a builtin's reopening holds it as the builtin's own value */
 void emit_reopen_self_boxed(Compiler *c, Scope *s, Buf *b);
@@ -1201,6 +1206,8 @@ typedef struct {
   Buf pd_defs;
 } CgProcBufs;
 extern CgProcBufs g_pbuf;
+void recv_tables_flush(void);   /* the tables Methods on boxed receivers read, to g_pbuf (emit_recv_table) */
+void recv_tables_reset(void);
 void pd_emit_used(const char *const *texts, int ntexts, Buf *protos, Buf *defs);
 /* The unit a function being emitted belongs to: its temps restart at _t1
    (unit_begin resets g_tmp), and a file-scope symbol a method makes while it
@@ -1316,20 +1323,9 @@ static inline const char *sig_poll_stmt(void) {
   return g_cgp.uses_traps ? "if (SP_UNLIKELY(SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_RELAXED))) sp_sig_run_pending()"
                       : "if (SP_UNLIKELY(SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_RELAXED))) sp_sig_poll_raise()";
 }
-int poll_scope_on_cycle(Compiler *c, int si);
-int poll_is_method_name(Compiler *c, const char *nm);
-int poll_pure_method(Compiler *c, int si);
-/* Can method si, or call n with its operands, never run a collection: no
-   allocation and no safe point on the way (codegen.c)? */
-int scope_cannot_collect(Compiler *c, int si);
-int call_cannot_collect(Compiler *c, int n);
-int poll_pure_loop(Compiler *c, int id);
-int poll_chunk_loop(Compiler *c, int id);
-int poll_chunk_body(Compiler *c, int body);
-int poll_pred_quiet(Compiler *c, int pred);
+#include "poll_plan.h"
 /* the passes a chunked loop runs between two polls (poll_chunk_loop) */
 #define SP_SIG_CHUNK 1024
-int poll_pure_iter(Compiler *c, int id);
 typedef struct {
   int quiet;          /* next emit_loop_body leaves polls to an enclosing loop */
   int polls_in_cond;  /* next emit_loop_body leaves polls to loop condition */
@@ -1490,6 +1486,8 @@ const char *emit_ctor_rt_arg(Compiler *c, int ci, const char *rtid, Buf *b);   /
 const char *ctor_rt_id(const char *cls, char *out, size_t n);
 int class_has_ctor(const ClassInfo *ci);   /* does the class get a sp_X_new (an object of it may exist) */
 int anon_class_text(Compiler *c, int ci, const char *obj, const char *head, Buf *b);
+char *nomethod_instance_head(int vis, const char *name);   /* the head anon_class_text takes; the caller frees it */
+void emit_member_names(const ClassInfo *cls, Buf *b);   /* a Struct's or Data's member names, as a C array */
 void emit_missing_operand(Compiler *c, int op, int t, Buf *b);
 void emit_block_arg_operand(Compiler *c, int id, int fe, Buf *b);   /* the `&expr` ahead of a raise (codegen_call.c) */
 void emit_raise_operands(Compiler *c, int m, int staged, int t0, Buf *b);
@@ -1780,7 +1778,9 @@ int scope_missing_kw_message(Compiler *c, const Scope *m, char *out, size_t n);
    a Symbol's shows bare. */
 void kw_key_inspect(const char *kn, int is_sym, char *out, size_t n);
 void kw_key_inspect_n(const char *kn, size_t len, int is_sym, char *out, size_t n);
+void buf_kw_key(Buf *b, const char *kn, size_t len, int is_sym);
 int sym_name_plain(const char *s);
+int sym_ident(const char *s, int suffix);
 /* True when `m`'s `**kwrest` takes a key of any class (TY_POLY_POLY_HASH):
    some call may bring it one that is no Symbol (bind_call_params). */
 int kwrest_any_key(Compiler *c, const Scope *m);
@@ -2064,6 +2064,7 @@ int obj_arm_calls_own_inspect(Compiler *c, int cid);
 int pp_leaves_own_inspect(Compiler *c, const char *name);
 void emit_param_cell_publish(Compiler *c, int blk, const char *pname, Buf *b, int indent);
 void emit_param_cell_fresh(Compiler *c, int blk, const char *pname, Buf *b, int indent);
+void emit_symbol_bind_cell_fresh(Compiler *c, LocalVar *lv, const char *name, Buf *b, int indent);
 void nameset_add(NameSet *s, const char *nm);
 /* Emit the C lvalue for local `name` in the current emission context: a
    captured var inside a proc body -> the cell in _cap; a cell local in its
@@ -2517,6 +2518,8 @@ int emit_late_mixin_limit(Compiler *c, int id, Buf *b);
 /* s as the text of a C string literal, escaped as emit_c_escaped escapes it:
    s itself when it needs no escape (see codegen_util.c) */
 const char *c_lit_text(const char *s);
+/* ...inside the format of a sp_sprintf the program runs: a `%` is doubled too */
+const char *c_fmt_text(const char *s);
 /* A poly RHS assigned into a scalar slot needs an unbox. The statement form
    (emit_assign) and the expression form (`x = v` in value position) share the
    rule; #3303 was the expression form missing it. Returns 1 when it emitted. */
@@ -3140,6 +3143,8 @@ void emit_str_kind_test(Compiler *c, const char *name, StrOwnVis vis, Buf *b, co
 /* a call Array answers on an Array subclass instance (#7449), as an
    expression or as a statement (codegen_call_array.c) */
 int emit_arysub_call(Compiler *c, int id, Buf *b);
+int builtin_reopen_call_closed(Compiler *c, int id);   /* a private or protected method of a builtin class, reopened or below, that call id names with a receiver */
+int word_in_sclass_body(Compiler *c, int id);   /* does a word stand in a `class << x` body that is emitted where it stands? */
 int emit_arysub_call_stmt(Compiler *c, int id, Buf *b, int indent);
 const char *class_builtin_superclass_name(Compiler *c, int i);   /* codegen.c */
 extern int g_cget_cls;   /* the class temp a shared const_get arm names in its message, or -1 (emit_dynamic_const_get) */
@@ -3386,7 +3391,10 @@ ViewMark view_mark(void);
    see whether a builtin answers it, and the gap of that call
    (emit_unrouted_gap) sets *gap_hit: the builtin declined it. A gap of
    another call in the arm's text (in a block the arm splices, an operand)
-   is that call's own raise, which the arm runs. arm_cls names the builtin
+   is that call's own raise, which the arm runs. facts_call is 1 + the id of a call emitted whole
+   as the builtin's because the class facts leave it alone
+   (cplan_builtin_call): a call in its operands or its block is no part
+   of that arm (emit_call_inner). arm_cls names the builtin
    class every value of a builtin arm is (String's pre-arm), NULL where the
    arm takes any builtin's value: the class whose lookup decides whether
    the arm's call reaches the program's Object method
@@ -3411,7 +3419,7 @@ ViewMark view_mark(void);
 typedef struct DsendFrame { int id, depth, via, *copies; const struct DsendFrame *up; } DsendFrame;
 typedef struct MasgnBack { int mw, n; const int *tv; } MasgnBack;
 struct SwitchRtId;
-typedef struct { int pd_skip, prbd_skip, builtin_arm, send_split, each_inline, each_dispatch, gap_watch; int *gap_hit; const char *arm_cls;
+typedef struct { int pd_skip, prbd_skip, builtin_arm, facts_call, send_split, each_inline, each_dispatch, gap_watch; int *gap_hit; const char *arm_cls;
                  const DsendFrame *dsend; int count_arm; struct SwitchRtId *rt_switch; const MasgnBack *masgn_back; int root_arm;
                  int blank_slate_id; int native_handle_node; int at_checked; int root_split; } ArmCtx;
 extern ArmCtx g_arm;
@@ -3865,6 +3873,8 @@ void emit_hash_merge_held(Compiler *c, const char *name, TyKind rt, int tr, int 
 int emit_hash_merge_sources(Compiler *c, int id, int recv, TyKind rt, Buf *b);
 int emit_hash_call(Compiler *c, int id, Buf *b);
 int emit_scalar_call(Compiler *c, int id, Buf *b);
+int emit_object_dispatch_call(Compiler *c, int id, Buf *b, int cid, int mi,
+                              const char *name, int recv, TyKind rt);
 int emit_object_call(Compiler *c, int id, Buf *b);
 int emit_native_object_protocol(Compiler *c, int id, Buf *b);
 /* The C test for "temp _t<tmp> of kind t holds nil" (want_nil) or "holds a
@@ -3934,6 +3944,7 @@ int emit_object_ivar_call(Compiler *c, int id, const char *name, int recv, TyKin
 const char *case_map_suffix(Compiler *c, int argc, const int *argv);
 int emit_op_poly_case_options(Compiler *c, const BopCtx *x, Buf *b);
 int user_defines_or_reads(Compiler *c, const char *name);
+int user_answers_call(Compiler *c, int id, const char *name);
 /* does an instance method of that name call super? (codegen_call.c) */
 int user_defines_calls_super(Compiler *c, const char *name);
 int user_plain_class_defines(Compiler *c, const char *name);
@@ -3977,6 +3988,9 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b);
    rescue's setjmp -- makes a local written before the throw and read after
    indeterminate unless declared volatile (see begin_volatile_names). */
 int brk_wrapper_light(Compiler *c, int id);
+/* The break scope of one arm of a switch, whose landing hands the value to
+   the light wrapper `to` around the switch; t numbers the scope's names. */
+void emit_brk_arm_scope(int t, const char *to, Buf *b);
 int brk_wrapper_surely_light(Compiler *c, int id);
 int is_enum_stream_walk(Compiler *c, int id);
 int is_enum_pull_walk(Compiler *c, int id);
@@ -4003,6 +4017,10 @@ void emit_obj_to_ary_call(Compiler *c, int mi, int defc, const char *v, Buf *b);
 int scope_has_return(Compiler *c, int scope_idx);
 int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr);
 int emit_inline_call(Compiler *c, int id, Buf *b, int indent);
+/* The default arm of the switch call id takes between top-level def mi and
+   its overrides: mi's body spliced with the call's block, its value in
+   _t<rtmp>. 0, with nothing written, where the splice declines. */
+int emit_root_arm_splice(Compiler *c, int id, int mi, Repr slot, int rtmp, Buf *b);
 int emit_poly_recv_block_dispatch(Compiler *c, int id, Buf *b, int indent);
 int emit_poly_recv_block_value(Compiler *c, int id, Buf *b);
 int is_block_call(Compiler *c, int id);

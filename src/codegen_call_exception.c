@@ -70,6 +70,13 @@ static void emit_exc_answer(Compiler *c, int id, const char *box, Buf *b) {
   else emit_unbox_repr(c, repr_rendered(c, t, h), box, b);
 }
 
+/* A text the runtime made (its bytes), in the representation selected for this call. */
+static void emit_exc_text_answer(Compiler *c, int id, const char *text, Buf *b) {
+  if (repr_of(c, id).kind == RK_BOXED) buf_printf(b, "sp_box_str_new(%s)", text);
+  else if (native_handle_wanted(c, id) || call_lifted_reads_bytes(c, id)) buf_printf(b, "sp_strface_h_bytes(%s)", text);
+  else buf_puts(b, text);
+}
+
 /* A written send can pass arguments and a block to a Ruby override.
    The ordinary dispatch binds them to the selected exception class.
    Its setup follows the receiver, inside the call's evaluation site. */
@@ -189,17 +196,23 @@ static int emit_exc_detailed_options(Compiler *c, int id, int recv, int argc, co
   int te = ++g_tmp, th = ++g_tmp;
   g_cgp.uses_symbols = 1;
   int sym = comp_sym_intern(c, "highlight");
+  Buf call = {0};
+  Buf *out = b;
+  b = &call;
   buf_printf(b, "({ sp_Exception *_e%d = sp_exc_detailed_receiver(_t%d); ", te, tr);
   buf_printf(b, "sp_bool _found%d; sp_bool _h%d = sp_exc_highlight_check("
                 "sp_poly_hash_get_pair_val(_t%d, sp_box_sym(%d), &_found%d)); ",
              th, th, kh, sym, th);
   buf_printf(b, "const char *_msg%d = %s(_e%d); ", te,
              exc_has_user_msg_override(c) ? "sp_user_exc_message" : "sp_exc_message", te);
-  int boxed = repr_of(c, id).kind == RK_BOXED;
+  int boxed = repr_of(c, id).kind == RK_BOXED || native_handle_wanted(c, id);
   if (boxed) buf_puts(b, "sp_box_str_new(");
   buf_printf(b, "_h%d ? sp_exc_detailed_highlight(_e%d, _msg%d) : "
                 "sp_exc_detailed_text(_e%d, _msg%d)", th, te, te, te, te);
   buf_puts(b, boxed ? "); })" : "; })");
+  if (boxed) emit_exc_answer(c, id, call.p, out);
+  else buf_puts(out, call.p);
+  free(call.p);
   return 1;
 }
 
@@ -318,6 +331,7 @@ static void emit_full_message_tail(Compiler *c, int id, int kh, Buf *b) {
 static void emit_exc_render_text(Compiler *c, int id, int recv, int is_sub, int full,
                                  int argc, const int *argv, Buf *b) {
   int t;
+  Buf text = {0};
   if (is_sub) {
     t = ++g_tmp;
     Buf rbm = expr_buf(c, recv);
@@ -331,15 +345,19 @@ static void emit_exc_render_text(Compiler *c, int id, int recv, int is_sub, int 
   }
   if (!full) {
     const char *mfn = exc_has_user_msg_override(c) ? "sp_user_exc_message" : "sp_exc_message";
-    buf_printf(b, "sp_exc_detailed_text(_t%d, %s(_t%d))", t, mfn, t);
+    buf_printf(&text, "sp_exc_detailed_text(_t%d, %s(_t%d))", t, mfn, t);
+    emit_exc_text_answer(c, id, text.p, b);
+    free(text.p);
     return;
   }
   /* full_message: its keywords (evaluated after the receiver) and, for an
      exception never raised, the place the call stands; the runtime asks for
      the text (#message, or the program's own detailed_message) */
   int kh = argc == 1 && nt_kind(c->nt, argv[0]) == NK_KeywordHashNode ? emit_full_message_keywords(c, argv[0]) : 0;
-  buf_printf(b, "sp_exc_full_message_kw((sp_Exception *)_t%d, ", t);
-  emit_full_message_tail(c, id, kh, b);
+  buf_printf(&text, "sp_exc_full_message_kw((sp_Exception *)_t%d, ", t);
+  emit_full_message_tail(c, id, kh, &text);
+  emit_exc_text_answer(c, id, text.p, b);
+  free(text.p);
 }
 
 static int exc_poly_acc_known(Compiler *c, const char *m) {
@@ -364,215 +382,138 @@ int exc_um_reentered(int id) { return id >= 0 && id == exc_um_skip; }
 int exc_um_state_reader(int id, const char *name) {
   return exc_um_reentered(id) && (sp_streq(name, "backtrace") || sp_streq(name, "cause"));
 }
-int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
-  if (recv < 0) return 0;
-  if (sp_streq(name, EXC_HOOKED_CALL)) {
-    /* (a receiver whose variable was found to hold another value too, after the call was written, is boxed) */
-    const char *rd = nt_str(nt, id, "exc_reader");
-    int exc = repr_of(c, recv).exc;
-    buf_printf(b, "%s%s(%s", exc ? "sp_exc_hooked" : "sp_exc_hooked_val", rd ? "_for" : "", exc ? "(sp_Exception *)(" : "");
-    if (exc) { emit_expr(c, recv, b); buf_puts(b, ")"); }
-    else emit_boxed(c, recv, b);
-    if (rd) buf_printf(b, ", \"%s\"", rd);
-    buf_puts(b, ")");
+static int hold_poly_rooted(Compiler *c, int node, int boxed, Buf *b) {
+  int orig = ++g_tmp;
+  int t = hold_operand(c, node, TY_POLY, boxed, orig, 1, " ", b);
+  if (t != orig && !view_held(node)) { emit_gc_root_tmp(c, TY_POLY, t, b); buf_puts(b, " "); }
+  return t;
+}
+
+static void emit_expr_effect_isolated(Compiler *c, int node, Buf *b) {
+  Buf pre = {0}, val = {0};
+  Buf *sv = cg_pre_capture(&pre);
+  emit_expr_for_effect(c, node, &val);
+  cg_pre_restore(sv);
+  buf_drain_to(&pre, b);
+  buf_printf(b, "(void)(%s); ", val.p ? val.p : "0");
+  free(val.p);
+}
+
+static void emit_poly_is_exc_test(int t, Buf *b) {
+  buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.v.p && (_t%d.cls_id == SP_BUILTIN_EXCEPTION"
+                " || sp_is_exc_subclass_cls(_t%d.cls_id)))", t, t, t, t);
+}
+
+static int emit_exc_subclass_arms(Compiler *c, int id, const NodeTable *nt, const char *name,
+                                  ExcMethod mk, int recv, int argc, const int *argv, TyKind rt, Buf *b) {
+  int xc = ty_object_class(rt);
+  if (is_object_copy(name) && argc == 0 && !cplan_has_method(c, id, xc, name, 0)) {
+    if (emit_exc_copy_with_hooks(c, id, recv, is_clone_name(name), b)) return 1;
+    buf_printf(b, "((sp_%s *)sp_exc_%s((sp_Exception *)(", c->classes[xc].c_name,
+               is_clone_name(name) ? "clone" : "dup");
+    emit_expr(c, recv, b);
+    buf_puts(b, ")))");
     return 1;
   }
-  ExcMethod mk = exc_method_kind(name);
-  if (is_exception_message(name) && (argc || nt_ref(nt, id, "block") >= 0) &&
-      repr_of(c, recv).exc && exc_has_user_msg_override(c) && emit_exc_bound_send(c, id, recv, b)) return 1;
-  if (mk == EXCM_DETAILED_MESSAGE && emit_exc_detailed_options(c, id, recv, argc, argv, b)) return 1;
-  /* A specialized rescue var (`rescue MyError => e`, MyError carrying ivars)
-     is typed as the subclass object so `e.<ivar>` reads work. Its
-     exception-shaped queries still route through the base sp_Exception helpers
-     (the struct's leading members mirror sp_Exception); the ivar readers fall
-     through to normal object dispatch below. */
-  Repr rr = repr_of(c, recv);
-  if (rr.exc && rr.as_ty != TY_EXCEPTION) {
-    int xc = ty_object_class(rr.as_ty);
-    /* dup/clone copy the whole subclass struct via the GC header size, so
-       mutating the copy's ivars leaves the original alone (#2772) */
-    if (is_object_copy(name) && argc == 0 && !cplan_has_method(c, id, xc, name, 0)) {
-      if (emit_exc_copy_with_hooks(c, id, recv, is_clone_name(name), b)) return 1;
-      buf_printf(b, "((sp_%s *)sp_exc_%s((sp_Exception *)(", c->classes[xc].c_name,
-                 is_clone_name(name) ? "clone" : "dup");
-      emit_expr(c, recv, b);
-      buf_puts(b, ")))");
-      return 1;
-    }
-    /* #inspect (#3713) and #cause (#3732) read off the leading sp_Exception */
-    if (emit_exc_acc_row(c, id, recv, name, argc, EXC_ACC_SUB, xc, b)) return 1;
-    /* the readers CRuby defines on one class of the hierarchy (#errno on
-       SystemCallError, #path on LoadError, #key on KeyError, ...): an
-       instance of a program's subclass is an sp_Exception, and the runtime
-       reader judges its class as it does a base-typed one's -- the call fell
-       to the object dispatch, which knew none of them */
-    const char *accfn = argc == 0 && nt_ref(nt, id, "block") < 0 ? exc_gated_acc_fn(name) : NULL;
-    if (accfn && !call_answers(c, id, xc, name, 0, NULL)) {
-      emit_exc_gated_acc(c, recv, name, accfn, b);
-      return 1;
-    }
-    /* An instance of a user exception subclass is an sp_Exception, so the
-       message-taking #exception and the value #== read off it too; only the
-       no-argument accessors had an arm and both were refused (#3870). */
-    if (argc == 1 && (mk == EXCM_EXCEPTION || (is_eq_or_eql(name) && repr_of(c, argv[0]).exc)) &&
-        !cplan_has_method(c, id, xc, name, 0) &&
-        /* (a class that includes Comparable and defines <=> answers == by it: that module comes before Exception) */
-        !(mk != EXCM_EXCEPTION && sp_streq(name, "==") && class_is_comparable(c, xc) && cplan_has_method(c, id, xc, "<=>", CT_METHODS))) {
-      if (mk == EXCM_EXCEPTION) { emit_exc_exception(c, recv, argv[0], b); return 1; }
-      buf_puts(b, "sp_exc_eq((sp_Exception *)("); emit_expr(c, recv, b);
-      buf_puts(b, "), (sp_Exception *)("); emit_expr(c, argv[0], b); buf_puts(b, "))");
-      return 1;
-    }
-    if (mk == EXCM_EXCEPTION && argc == 0 && !cplan_has_method(c, id, xc, name, 0)) {
-      emit_expr(c, recv, b);
-      return 1;
-    }
-    /* (the renderings' keywords, `highlight: false`, are taken and left
-       unread, as the base exception's are) */
-    if ((mk == EXCM_FULL_MESSAGE || mk == EXCM_DETAILED_MESSAGE) &&
-        (argc == 0 || (argc == 1 && nt_kind(nt, argv[0]) == NK_KeywordHashNode)) &&
-        !cplan_has_method(c, id, xc, name, 0)) {
-      emit_exc_render_text(c, id, recv, 1, mk == EXCM_FULL_MESSAGE, argc, argv, b);
-      return 1;
-    }
-    if (mk == EXCM_MESSAGE || mk == EXCM_TO_S || mk == EXCM_TO_STR) {
-      /* the class's OWN to_s answers whatever it answers -- a Symbol, say --
-         so it cannot go through the message helpers, whose result is a string
-         (#3714) */
-      /* only for the name the class itself defines: #message keeps the helper,
-         whose result type the call site is typed for */
-      CallPlan render = cplan_exception_render(c, id, xc);
-      if (render.mi >= 0) {
-        emit_exc_own_render(c, id, recv, xc, &render, b);
-        return 1;
-      }
-      Buf e = {0}; emit_expr(c, recv, &e);
-      emit_exc_result(c, id, name, e.p, b);
-      free(e.p);
-      return 1;
-    }
+  if (emit_exc_acc_row(c, id, recv, name, argc, EXC_ACC_SUB, xc, b)) return 1;
+  const char *accfn = argc == 0 && nt_ref(nt, id, "block") < 0 ? exc_gated_acc_fn(name) : NULL;
+  if (accfn && !call_answers(c, id, xc, name, 0, NULL)) {
+    emit_exc_gated_acc(c, recv, name, accfn, b);
+    return 1;
   }
+  if (argc == 1 && (mk == EXCM_EXCEPTION || (is_eq_or_eql(name) && repr_of(c, argv[0]).exc)) &&
+      !cplan_has_method(c, id, xc, name, 0) &&
+      !(mk != EXCM_EXCEPTION && sp_streq(name, "==") && class_is_comparable(c, xc) &&
+        cplan_has_method(c, id, xc, "<=>", CT_METHODS))) {
+    if (mk == EXCM_EXCEPTION) { emit_exc_exception(c, recv, argv[0], b); return 1; }
+    int t = ++g_tmp;
+    Buf pr = {0}, vr = {0}, pa = {0}, va = {0};
+    Buf *sv = cg_pre_capture(&pr); emit_expr(c, recv, &vr); cg_pre_restore(sv);
+    sv = cg_pre_capture(&pa); emit_expr(c, argv[0], &va); cg_pre_restore(sv);
+    buf_puts(b, "({ ");
+    buf_drain_to(&pr, b);
+    buf_printf(b, "sp_Exception *_t%d = (sp_Exception *)(%s); ", t, vr.p ? vr.p : "NULL");
+    emit_gc_root_tmp(c, TY_EXCEPTION, t, b); buf_puts(b, " ");
+    buf_drain_to(&pa, b);
+    buf_printf(b, "sp_exc_eq(_t%d, (sp_Exception *)(%s)); })", t, va.p ? va.p : "NULL");
+    free(vr.p); free(va.p);
+    return 1;
+  }
+  if (mk == EXCM_EXCEPTION && argc == 0 && !cplan_has_method(c, id, xc, name, 0)) {
+    emit_expr(c, recv, b);
+    return 1;
+  }
+  if ((mk == EXCM_FULL_MESSAGE || mk == EXCM_DETAILED_MESSAGE) &&
+      (argc == 0 || (argc == 1 && nt_kind(nt, argv[0]) == NK_KeywordHashNode)) &&
+      !cplan_has_method(c, id, xc, name, 0)) {
+    emit_exc_render_text(c, id, recv, 1, mk == EXCM_FULL_MESSAGE, argc, argv, b);
+    return 1;
+  }
+  if (mk == EXCM_MESSAGE || mk == EXCM_TO_S || mk == EXCM_TO_STR) {
+    CallPlan render = cplan_exception_render(c, id, xc);
+    if (render.mi >= 0) {
+      emit_exc_own_render(c, id, recv, xc, &render, b);
+      return 1;
+    }
+    Buf e = {0}; emit_expr(c, recv, &e);
+    emit_exc_result(c, id, name, e.p, b);
+    free(e.p);
+    return 1;
+  }
+  return 0;
+}
 
-  /* exception object methods */
-  /* Exception#backtrace: return the stored backtrace (attached by
-   * #set_backtrace), or fall back to the stack captured at the most recent
-   * raise. The base sp_Exception's `backtrace` field is mirrored by every
-   * user exception subclass struct (codegen emits it in the struct definition
-   * for ivar-bearing classes; nivars==0 subclasses are typedef'd to
-   * sp_Exception), so `_t->backtrace` is valid for both shapes. The chain
-   * check stands down for any class that defines its own #backtrace. */
-  if (mk == EXCM_BACKTRACE && argc == 0) {
-    Repr rrr = repr_of(c, recv);
-    /* (nor for a rescued value's own class, which the boxed dispatch asks, nor for a reopened builtin exception's own,
-       which the call's plan names) */
-    if (rrr.exc && !cplan_has_method(c, id, ty_object_class(rrr.as_ty), name, 0) &&
-        !(rrr.as_ty == TY_EXCEPTION && exc_um_skip != id && exc_user_method_name(c, id, name, argc)) &&
-        !(cplan_user(c, id).mi >= 0 && cplan_user(c, id).via == UC_REOPEN)) {
-      int t = ++g_tmp;
-      buf_printf(b, "({ sp_Exception *_t%d = (sp_Exception *)(", t);
-      emit_expr(c, recv, b);
-      buf_printf(b, "); sp_exc_backtrace(_t%d); })", t);
+static int exc_any_class_owns(Compiler *c, int id, const char *name, int check_attr) {
+  for (int k = 0; k < c->nclasses; k++)
+    if (cplan_has_method(c, id, k, name, CT_OWN) ||
+        (check_attr && call_attr_target(c, id, k, name, CT_ATTR, NULL)))
       return 1;
-    }
-  }
-  /* Exception#set_backtrace(bt): store the array on the exception so a
-   * later #backtrace returns it. The gate fires for both a bare exception
-   * receiver (TY_EXCEPTION) and a user exception subclass instance
-   * (TY_OBJECT of a class that inherits Exception), and stands down for
-   * a user class that defines its own set_backtrace. */
-  if (mk == EXCM_SET_BACKTRACE && argc == 1) {
-    Repr rrr = repr_of(c, recv);
-    if (rrr.exc && !cplan_has_method(c, id, ty_object_class(rrr.as_ty), name, 0)) {
-      int t = ++g_tmp;
-      buf_printf(b, "({ sp_Exception *_t%d = (sp_Exception *)((void*)(", t);
-      emit_expr(c, recv, b);
-      buf_printf(b, ")); sp_Exception_set_backtrace(_t%d, ", t);
-      /* the runtime stores a String Array: an Array whose kind only the
-         run time knows (a `callstack.map(&:to_s)` of an untyped
-         parameter) is converted from its box */
-      if (repr_of(c, argv[0]).elem == TY_STRING) { buf_puts(b, "sp_exc_backtrace_strs("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
-      else { buf_puts(b, "sp_exc_backtrace_arg("); emit_boxed(c, argv[0], b); buf_puts(b, ")"); }
-      buf_puts(b, "); })");
-      return 1;
-    }
-  }
-  /* ...and on a POLY receiver, an exception built from a Class known only at
-     run time (minitest's `ne = klass.new msg; ne.set_backtrace bt`): the
-     same store once the value is seen to be an exception, the NoMethodError
-     otherwise. Not where a program class defines the name. */
+  return 0;
+}
+
+static int emit_exc_poly_arms(Compiler *c, int id, const NodeTable *nt, const char *name,
+                              ExcMethod mk, int recv, int argc, const int *argv, Buf *b) {
+  if (nt_ref(nt, id, "block") >= 0) return 0;
   if (mk == EXCM_SET_BACKTRACE && argc == 1 &&
-      repr_as_ty(c, recv) == TY_POLY && nt_ref(nt, id, "block") < 0) {
-    int pu = 0;
-    for (int k = 0; k < c->nclasses && !pu; k++)
-      if (cplan_has_method(c, id, k, name, CT_OWN)) pu = 1;
-    if (!pu || g_arm.builtin_arm) {
-      int t = ++g_tmp, ta = ++g_tmp;
-      buf_printf(b, "({ sp_RbVal _t%d = ", t);
-      emit_expr(c, recv, b);
-      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", t, ta);
-      emit_boxed(c, argv[0], b);
-      buf_printf(b, "; if (!(_t%d.tag == SP_TAG_OBJ && _t%d.v.p && (_t%d.cls_id == SP_BUILTIN_EXCEPTION"
-                    " || sp_is_exc_subclass_cls(_t%d.cls_id)))) sp_raise_poly_nomethod(\"set_backtrace\", _t%d); "
-                    "sp_Exception_set_backtrace((sp_Exception *)_t%d.v.p, sp_exc_backtrace_arg(_t%d)); })",
-                 t, t, t, t, t, t, ta);
-      return 1;
-    }
+      (g_arm.builtin_arm || !exc_any_class_owns(c, id, name, 0))) {
+    buf_puts(b, "({ ");
+    int t = hold_poly_rooted(c, recv, 0, b);
+    int ta = hold_poly_rooted(c, argv[0], 1, b);
+    buf_puts(b, "if (!"); emit_poly_is_exc_test(t, b);
+    buf_printf(b, ") sp_raise_poly_nomethod(\"set_backtrace\", _t%d); "
+                  "sp_Exception_set_backtrace((sp_Exception *)_t%d.v.p, sp_exc_backtrace_arg(_t%d)); })",
+               t, t, ta);
+    return 1;
   }
-  /* #exception on a POLY receiver (an exception read out of a container):
-     the receiver itself with no argument or with itself, else a copy of it
-     carrying the argument as its message (sp_exc_exception), the message
-     taken as emit_exc_exception takes it for a typed receiver; NoMethodError
-     for a value that is no exception. Not where a program class defines or
-     reads the name. */
   if (mk == EXCM_EXCEPTION && argc <= 1 &&
-      repr_as_ty(c, recv) == TY_POLY && nt_ref(nt, id, "block") < 0) {
-    int pu = 0;
-    for (int k = 0; k < c->nclasses && !pu; k++)
-      if (cplan_has_method(c, id, k, name, CT_OWN) ||
-          call_attr_target(c, id, k, name, CT_ATTR, NULL)) pu = 1;
-    if (!pu || g_arm.builtin_arm) {
-      int t = ++g_tmp, ta = ++g_tmp;
-      buf_printf(b, "({ sp_RbVal _t%d = ", t);
-      emit_expr(c, recv, b);
-      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", t);
-      int sm = argc == 1 && repr_as_ty(c, argv[0]) == TY_STRING;
-      if (argc == 1 && !sm) {
-        emit_root_boxed_node(c, argv[0], ta, " ", b);
-      }
-      buf_printf(b, "if (!(_t%d.tag == SP_TAG_OBJ && _t%d.v.p && (_t%d.cls_id == SP_BUILTIN_EXCEPTION"
-                    " || sp_is_exc_subclass_cls(_t%d.cls_id)))) sp_raise_poly_nomethod(\"exception\", _t%d); ",
-                 t, t, t, t, t);
-      if (argc == 0) { buf_printf(b, "_t%d; })", t); return 1; }
-      if (!sm) buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.v.p == _t%d.v.p) ? _t%d : ", ta, ta, t, t);
-      /* a String message as the typed arm takes it: given (an empty one
-         stays empty), and held as the shared handle a variable carries; any other value through its #to_s, nil
-         being no message */
-      Buf mh; memset(&mh, 0, sizeof mh);
-      /* (any String message, `(a; s)` too, is held as its object: exc_msg_hold) */
-      int mk = -1, hm = sm && exc_msg_hold(c, argv[0], b, &mh, &mk);
-      buf_puts(b, "sp_box_obj(");
-      if (hm) buf_puts(b, "sp_exc_attach_msg(");
-      if (sm) {
-        buf_printf(b, "sp_exc_exception((sp_Exception *)_t%d.v.p, ", t);
-        buf_puts(b, "sp_exc_msg_given("); emit_expr(c, argv[0], b); buf_puts(b, ")");
-      } else buf_printf(b, "sp_exc_exception_poly((sp_Exception *)_t%d.v.p, _t%d", t, ta);
-      buf_puts(b, ")");
-      if (hm) buf_printf(b, ", %s)", mh.p);
-      buf_printf(b, ", _t%d.cls_id)", t);
-      if (hm) exc_msg_release(b, mk);
-      buf_puts(b, "; })");
-      free(mh.p);
-      return 1;
+      (g_arm.builtin_arm || !exc_any_class_owns(c, id, name, 1))) {
+    buf_puts(b, "({ ");
+    int t = hold_poly_rooted(c, recv, 0, b);
+    int sm = argc == 1 && repr_as_ty(c, argv[0]) == TY_STRING;
+    int ta = (argc == 1 && !sm) ? hold_poly_rooted(c, argv[0], 1, b) : -1;
+    buf_puts(b, "if (!"); emit_poly_is_exc_test(t, b);
+    buf_printf(b, ") sp_raise_poly_nomethod(\"exception\", _t%d); ", t);
+    if (argc == 0) { buf_printf(b, "_t%d; })", t); return 1; }
+    if (!sm) buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.v.p == _t%d.v.p) ? _t%d : ", ta, ta, t, t);
+    Buf mh = {0};
+    int hmk = -1, hm = sm && exc_msg_hold(c, argv[0], b, &mh, &hmk);
+    buf_puts(b, "sp_box_obj(");
+    if (hm) buf_puts(b, "sp_exc_attach_msg(");
+    if (sm) {
+      buf_printf(b, "sp_exc_exception((sp_Exception *)_t%d.v.p, sp_exc_msg_given(", t);
+      emit_expr(c, argv[0], b); buf_puts(b, ")");
+    } else {
+      buf_printf(b, "sp_exc_exception_poly((sp_Exception *)_t%d.v.p, _t%d", t, ta);
     }
+    buf_puts(b, ")");
+    if (hm) buf_printf(b, ", %s)", mh.p);
+    buf_printf(b, ", _t%d.cls_id)", t);
+    if (hm) exc_msg_release(b, hmk);
+    buf_puts(b, "; })");
+    free(mh.p);
+    return 1;
   }
-  /* exception accessors on a POLY receiver (an exception rescued into a
-     union-typed local): runtime unbox-and-delegate, but only when no user
-     class defines the name (which would need the poly method dispatch)
-     (#3120, #3122). That dispatch's builtin default arm, for a receiver
-     none of those classes own, lands here too. */
-  /* full_message(highlight:, order:) on a boxed value */
-  if (mk == EXCM_FULL_MESSAGE && recv >= 0 && argc == 1 && nt_kind(nt, argv[0]) == NK_KeywordHashNode &&
-      nt_ref(nt, id, "block") < 0 && repr_as_ty(c, recv) == TY_POLY &&
+  if (mk == EXCM_FULL_MESSAGE && argc == 1 && nt_kind(nt, argv[0]) == NK_KeywordHashNode &&
       (g_arm.builtin_arm || !(user_defines_or_reads(c, name) || cls_value_owns_name(c, id, name)))) {
     int tr = ++g_tmp;
     Buf rb = expr_buf(c, recv);
@@ -581,78 +522,70 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     free(rb.p);
     int kh = emit_full_message_keywords(c, argv[0]);
     int unwrap = repr_of(c, id).as_ty == TY_STRING;
-    if (unwrap) buf_puts(b, "sp_poly_to_s(");
-    buf_printf(b, "sp_poly_exc_full_message(_t%d, ", tr);
-    emit_full_message_tail(c, id, kh, b);
-    if (unwrap) buf_puts(b, ")");
+    Buf call = {0};
+    buf_printf(&call, "%ssp_poly_exc_full_message(_t%d, ", unwrap ? "sp_poly_to_s(" : "", tr);
+    emit_full_message_tail(c, id, kh, &call);
+    if (unwrap) { buf_puts(&call, ")"); emit_exc_text_answer(c, id, call.p, b); }
+    else buf_puts(b, call.p);
+    free(call.p);
     return 1;
   }
-  if (argc == 0 && nt_ref(nt, id, "block") < 0 &&
-      (exc_poly_acc_known(c, name) || (exc_um_skip == id && exc_um_only_acc(name))) &&
-      repr_as_ty(c, recv) == TY_POLY) {
-    int pu = user_defines_or_reads(c, name) || cls_value_owns_name(c, id, name);
-    if (!pu || g_arm.builtin_arm) {
-      if (is_class_name_name(name)) g_cgp.uses_symbols = 1;  /* may intern a recovered name */
-      /* a user exception's #to_s is what #message answers, so a boxed
-         exception goes through the override dispatcher */
-      if (mk == EXCM_MESSAGE &&
-          (exc_has_user_msg_override(c) || exc_has_nonstring_msg_override(c))) {
-        int t = ++g_tmp;
-        buf_printf(b, "({ sp_RbVal _t%d = ", t);
-        emit_expr(c, recv, b);
-        buf_printf(b, "; if (!(_t%d.tag == SP_TAG_OBJ && _t%d.v.p && (_t%d.cls_id == SP_BUILTIN_EXCEPTION"
-                     " || sp_is_exc_subclass_cls(_t%d.cls_id)))) (void)sp_poly_exc_acc_m(_t%d, \"message\"); ", t, t, t, t, t);
-        char ep[64]; snprintf(ep, sizeof ep, "_t%d.v.p", t);
-        emit_exc_result(c, id, name, ep, b);
-        buf_puts(b, "; })");
-        return 1;
-      }
-      /* the renderings read the overridden #message, as the typed receiver's do */
-      if (mk == EXCM_DETAILED_MESSAGE && exc_has_user_msg_override(c)) {
-        int t = ++g_tmp;
-        buf_printf(b, "({ sp_RbVal _t%d = ", t);
-        emit_expr(c, recv, b);
-        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_Exception *_e%d = (_t%d.tag == SP_TAG_OBJ && _t%d.v.p && "
-                      "(_t%d.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(_t%d.cls_id)))"
-                      " ? (sp_Exception *)_t%d.v.p : NULL; ", t, t, t, t, t, t, t);
-        buf_printf(b, "_e%d ? sp_exc_detailed_text(_e%d, sp_user_exc_message(_e%d))", t, t, t);
-        buf_printf(b, " : sp_poly_to_s(sp_poly_exc_acc_m(_t%d, \"%s\")); })", t, name);
-        return 1;
-      }
-      /* message and the two renderings infer TY_STRING: unwrap
-         the boxed accessor result */
-      Repr er = repr_of(c, id);
-      int unwrap_s = er.as_ty == TY_STRING;
-      if (unwrap_s) buf_puts(b, "sp_poly_to_s(");
-      if (mk == EXCM_FULL_MESSAGE) {
-        /* the place the call stands, for an exception never raised */
-        buf_puts(b, "sp_poly_exc_full_message(");
-        emit_expr(c, recv, b);
-        buf_puts(b, ", ");
-        emit_full_message_tail(c, id, 0, b);
-      } else {
-        buf_printf(b, "sp_poly_exc_acc_m(");
-        emit_expr(c, recv, b);
-        buf_printf(b, ", \"%s\")", name);
-      }
-      if (unwrap_s) buf_puts(b, ")");
+  if (argc == 0 && (exc_poly_acc_known(c, name) || (exc_um_skip == id && exc_um_only_acc(name))) &&
+      (g_arm.builtin_arm || !(user_defines_or_reads(c, name) || cls_value_owns_name(c, id, name)))) {
+    if (is_class_name_name(name)) g_cgp.uses_symbols = 1;
+    if (mk == EXCM_MESSAGE && (exc_has_user_msg_override(c) || exc_has_nonstring_msg_override(c))) {
+      int t = ++g_tmp;
+      buf_printf(b, "({ sp_RbVal _t%d = ", t); emit_expr(c, recv, b); buf_puts(b, "; ");
+      emit_gc_root_tmp(c, TY_POLY, t, b);
+      buf_puts(b, " if (!"); emit_poly_is_exc_test(t, b);
+      buf_printf(b, ") (void)sp_poly_exc_acc_m(_t%d, \"message\"); ", t);
+      char ep[64]; snprintf(ep, sizeof ep, "_t%d.v.p", t);
+      emit_exc_result(c, id, name, ep, b);
+      buf_puts(b, "; })");
       return 1;
     }
+    if (mk == EXCM_DETAILED_MESSAGE && exc_has_user_msg_override(c)) {
+      int t = ++g_tmp;
+      Buf text = {0};
+      buf_printf(&text, "({ sp_RbVal _t%d = ", t); emit_expr(c, recv, &text); buf_puts(&text, "; ");
+      emit_gc_root_tmp(c, TY_POLY, t, &text);
+      buf_printf(&text, " sp_Exception *_e%d = ", t); emit_poly_is_exc_test(t, &text);
+      buf_printf(&text, " ? (sp_Exception *)_t%d.v.p : NULL; "
+                    "_e%d ? sp_exc_detailed_text(_e%d, sp_user_exc_message(_e%d))"
+                    " : sp_poly_to_s(sp_poly_exc_acc_m(_t%d, \"%s\")); })",
+                 t, t, t, t, t, name);
+      emit_exc_text_answer(c, id, text.p, b);
+      free(text.p);
+      return 1;
+    }
+    int unwrap_s = repr_of(c, id).as_ty == TY_STRING;
+    Buf text = {0};
+    if (unwrap_s) buf_puts(&text, "sp_poly_to_s(");
+    if (mk == EXCM_FULL_MESSAGE) {
+      /* the place the call stands, for an exception never raised */
+      buf_puts(&text, "sp_poly_exc_full_message("); emit_expr(c, recv, &text);
+      buf_puts(&text, ", "); emit_full_message_tail(c, id, 0, &text);
+    } else {
+      buf_puts(&text, "sp_poly_exc_acc_m("); emit_expr(c, recv, &text); buf_printf(&text, ", \"%s\")", name);
+    }
+    if (unwrap_s) { buf_puts(&text, ")"); emit_exc_text_answer(c, id, text.p, b); }
+    else buf_puts(b, text.p);
+    free(text.p);
+    return 1;
   }
-  /* a method a program exception class defines, on a receiver
-     typed as a generic exception (a `rescue A, B => ex` binding, a
-     parameter it is passed to): the call re-enters with the receiver boxed
-     as the exception it is, and the poly dispatch keys it by its user class,
-     raising NoMethodError for any exception whose class lacks the method */
-  /* (=== asks the operator table, whose miss is Object#===: the dispatch by
-     class raises for one that has none of its own) */
-  if (exc_um_skip != id && argc == 1 && sp_streq(name, "===") && !nt_safe_nav(c->nt, id) &&
-      repr_as_ty(c, recv) == TY_EXCEPTION && exc_user_method_name(c, id, name, argc)) {
-    int tv = ++g_tmp;
-    buf_printf(b, "({ sp_RbVal _t%d = sp_box_nullable_obj((void *)(", tv);
-    emit_expr(c, recv, b);
-    buf_printf(b, "), SP_BUILTIN_EXCEPTION); SP_GC_ROOT_RBVAL(_t%d); ", tv);
-    Buf eq; memset(&eq, 0, sizeof eq);
+  return 0;
+}
+
+static int emit_exc_user_method_reenter(Compiler *c, int id, const char *name, int recv,
+                                        int argc, const int *argv, Buf *b) {
+  int tv = ++g_tmp;
+  buf_printf(b, "({ sp_RbVal _t%d = sp_box_nullable_obj((void *)(", tv);
+  emit_expr(c, recv, b);
+  buf_puts(b, "), SP_BUILTIN_EXCEPTION); ");
+  emit_gc_root_tmp(c, TY_POLY, tv, b);
+  buf_puts(b, " ");
+  if (argc == 1 && sp_streq(name, "===") && !nt_safe_nav(c->nt, id)) {
+    Buf eq = {0};
     buf_printf(&eq, "sp_poly_case_eq_val(_t%d, ", tv);
     emit_boxed(c, argv[0], &eq);
     buf_puts(&eq, ")");
@@ -661,230 +594,235 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     buf_puts(b, "; })");
     return 1;
   }
-  if (exc_um_skip != id && repr_as_ty(c, recv) == TY_EXCEPTION && exc_user_method_name(c, id, name, argc)) {
-    int tv = ++g_tmp;
-    buf_printf(b, "({ sp_RbVal _t%d = sp_box_nullable_obj((void *)(", tv);
-    emit_expr(c, recv, b);
-    buf_printf(b, "), SP_BUILTIN_EXCEPTION); SP_GC_ROOT_RBVAL(_t%d); ", tv);
-    int opt = exc_attr_written(c, name, argc) && repr_opt_producer(c, id);   /* (as the call is read, before its receiver is boxed) */
-    ViewMark vm = view_bind_typed_temp(c, recv, tv, TY_POLY);
-    int sv_skip = exc_um_skip; exc_um_skip = id;
-    /* `e.cause&.m`: the nil test is taken here, and the re-entry is past
-       it, as the safe-navigation guard's own second pass is; that guard
-       narrowed the boxed receiver back to the exception it had been */
-    int sn = nt_safe_nav(c->nt, id);
-    int sv_sn = g_cg.arm.sn_skip;
-    TyKind at = repr_as_ty(c, id);
-    /* an Integer / Float attribute that can be nil, and the `&.`'s answer, is an oint */
-    int so = oint_kind(at) && (sn ? repr_opt_producer(c, id) : opt);
-    if (sn) {
-      const char *nv = nil_value(at);
-      buf_printf(b, "_t%d.tag == SP_TAG_NIL ? %s : ", tv, so ? oint_nil(at) : nv ? nv : default_value_from_compiler(c, at));
-      g_cg.arm.sn_skip = id;
-      /* past the test the call is a plain one on the boxed exception */
-      nt_set_safe_nav((NodeTable *)c->nt, id, 0);
-    }
-    if (so) emit_oint_expr(c, id, at, b);
-    else emit_expr(c, id, b);
-    if (sn) nt_set_safe_nav((NodeTable *)c->nt, id, 1);
-    g_cg.arm.sn_skip = sv_sn;
-    exc_um_skip = sv_skip;
-    view_unwind(vm);
-    buf_puts(b, "; })");
+  int opt = exc_attr_written(c, name, argc) && repr_opt_producer(c, id);
+  ViewMark vm = view_bind_typed_temp(c, recv, tv, TY_POLY);
+  int sv_skip = exc_um_skip; exc_um_skip = id;
+  int sn = nt_safe_nav(c->nt, id);
+  int sv_sn = g_cg.arm.sn_skip;
+  TyKind at = repr_as_ty(c, id);
+  int so = oint_kind(at) && (sn ? repr_opt_producer(c, id) : opt);
+  if (sn) {
+    const char *nv = nil_value(at);
+    buf_printf(b, "_t%d.tag == SP_TAG_NIL ? %s : ", tv,
+               so ? oint_nil(at) : nv ? nv : default_value_from_compiler(c, at));
+    g_cg.arm.sn_skip = id;
+    nt_set_safe_nav((NodeTable *)c->nt, id, 0);
+  }
+  if (is_exception_full_message(name)) {   /* (its keywords' setup reads the boxed receiver) */
+    Buf call = {0}, pre = {0};
+    Buf *saved = g_pre;
+    g_pre = &pre;
+    emit_expr(c, id, &call);
+    g_pre = saved;
+    buf_printf(b, "({ %s%s; })", pre.p ? pre.p : "", call.p);
+    free(call.p); free(pre.p);
+  }
+  else if (so) emit_oint_expr(c, id, at, b);
+  else emit_expr(c, id, b);
+  if (sn) nt_set_safe_nav((NodeTable *)c->nt, id, 1);
+  g_cg.arm.sn_skip = sv_sn;
+  exc_um_skip = sv_skip;
+  view_unwind(vm);
+  buf_puts(b, "; })");
+  return 1;
+}
+
+static int emit_exc_reopened_arms(Compiler *c, int id, const char *name, ExcMethod mk,
+                                  int recv, int argc, TyKind rt, Buf *b) {
+  if (!cplan_exc_recv_reopened(c, id, rt, name)) return 0;
+  int xn;
+  CplanExcArm *xr = cplan_exc_arms(c, id, name, EXC_CALL, -1, &xn);
+  if (xn <= 0) { free(xr); return 0; }
+  int xt = ++g_tmp;
+  buf_printf(b, "({ sp_Exception *_t%d = (sp_Exception *)(", xt);
+  emit_expr(c, recv, b);
+  buf_puts(b, "); ");
+  if (operand_may_allocate(c, recv)) { emit_gc_root_tmp(c, TY_EXCEPTION, xt, b); buf_puts(b, " "); }
+  buf_printf(b, "if (!_t%d) sp_raise_nomethod(sp_nomethod_msg(\"%s\", sp_box_nil())); ", xt, name);
+  char xcls[48]; snprintf(xcls, sizeof xcls, "_t%d->cls_name", xt);
+  int pk = emit_exc_reopen_pick_head(c, xr, xn, xcls, b);
+  char xv[32]; snprintf(xv, sizeof xv, "_t%d", xt);
+  int xstate = exc_state_reader(c, id, name, argc);
+  if (!xstate) {
+    buf_printf(b, "if (_xi%d < 0) sp_raise_nomethod(sp_nomethod_msg(\"%s\", ", pk, name);
+    emit_boxed_text(c, TY_EXCEPTION, xv, b);
+    buf_puts(b, ")); ");
+  }
+  int xpoly = repr_of(c, id).kind == RK_BOXED;
+  int xread = !xpoly && !native_handle_wanted(c, id) && !call_lifted_reads_bytes(c, id);
+  if (xstate) {
+    char rd[64]; snprintf(rd, sizeof rd, "%s(_t%d)", mk == EXCM_BACKTRACE ? "sp_exc_backtrace" : "sp_exc_cause", xt);
+    buf_printf(b, "_xi%d < 0 ? ", pk);
+    if (!xpoly) buf_puts(b, rd);
+    else if (mk == EXCM_BACKTRACE) buf_printf(b, "sp_box_nullable_obj((void *)%s, SP_BUILTIN_STR_ARRAY)", rd);
+    else buf_printf(b, "sp_box_nullable_obj((void *)%s, SP_BUILTIN_EXCEPTION)", rd);
+    buf_puts(b, " : ");
+  }
+  for (int q = 0; q < xn; q++) {
+    int mi = xr[q].mi, pf = is_tap_alias(name) ? -1 : scope_proc_form_of(c, mi);
+    if (g_plan_check) ucall_observe(c, id, mi, xr[q].cls, 1);
+    if (pf >= 0) mi = pf;
+    if (q != xn - 1) buf_printf(b, "_xi%d == %d ? ", pk, q);
+    emit_exc_reopen_arm(c, id, mi, xv, NULL, xpoly && c->scopes[mi].ret != TY_POLY,
+                        xread && repr_method_ret_is_handle(&c->scopes[mi]), b);
+    if (q != xn - 1) buf_puts(b, " : ");
+  }
+  free(xr);
+  buf_puts(b, "; })");
+  return 1;
+}
+
+static int emit_exc_base_arms(Compiler *c, int id, const char *name, ExcMethod mk,
+                              int recv, int argc, const int *argv, Buf *b) {
+  if (emit_exception_object_accessor(c, id, recv, name, argc, b)) return 1;
+  if (argc == 1 && is_eq_or_eqq_name(name) && emit_native_object_protocol(c, id, b)) return 1;
+  if (emit_exc_acc_row(c, id, recv, name, argc, EXC_ACC_BASE, -1, b)) return 1;
+  if (argc == 0) {
+    const char *accfn = exc_gated_acc_fn(name);
+    if (accfn) { emit_exc_gated_acc(c, recv, name, accfn, b); return 1; }
+  }
+  switch (mk) {
+  case EXCM_EXCEPTION:
+    if (argc == 0) { emit_expr(c, recv, b); return 1; }
+    if (argc == 1) { emit_exc_exception(c, recv, argv[0], b); return 1; }
+    break;
+  case EXCM_MESSAGE:
+  case EXCM_TO_S:
+  case EXCM_TO_STR: {
+    int t = hoist_exc_recv(c, recv);
+    char e[48]; snprintf(e, sizeof e, "_t%d", t);
+    buf_printf(b, "(_t%d ? ", t);
+    emit_exc_result(c, id, name, e, b);
+    Repr r = repr_of(c, id);
+    TyKind rty = r.as_ty;
+    if (r.kind == RK_BOXED) buf_puts(b, " : sp_box_str_new(sp_str_frozen_empty))");
+    else if (native_handle_wanted(c, id) || call_lifted_reads_bytes(c, id))
+      buf_puts(b, " : sp_strface_h_bytes(sp_str_frozen_empty))");
+    else if (rty == TY_STRING) buf_puts(b, " : sp_str_frozen_empty)");
+    else buf_printf(b, " : %s)", oint_kind(rty) && repr_opt_producer(c, id)
+                                  ? oint_nil(rty) : default_value_from_compiler(c, rty));
     return 1;
   }
-  /* a method a reopening of a builtin exception class defined (`class
-     LoadError; def is_missing?`): the receiver is the runtime's sp_Exception --
-     base-typed, or a user subclass instance whose own chain lacks the method
-     or reaches it through the reopened parent. #message / #to_s take the
-     runtime's message dispatchers (sp_user_exc_message / sp_user_exc_to_s). */
-  if (mk != EXCM_MESSAGE && mk != EXCM_TO_S) {
-    TyKind xrt = repr_as_ty(c, recv);
-    if (cplan_exc_recv_reopened(c, id, xrt, name)) {
-      int xn;
-      CplanExcArm *xr = cplan_exc_arms(c, id, name, EXC_CALL, -1, &xn);
-      if (xn > 0) {
-        int xt = ++g_tmp;
-        buf_printf(b, "({ sp_Exception *_t%d = (sp_Exception *)(", xt);
-        emit_expr(c, recv, b);
-        /* rooted for the call where the receiver may be a fresh one
-           (`RuntimeError.new("x").tag`, operand_may_allocate): nothing else
-           holds it, and the definer it reaches may allocate before it reads
-           self (`"RT:" + super`) */
-        buf_puts(b, "); ");
-        if (operand_may_allocate(c, recv)) buf_printf(b, "SP_GC_ROOT(_t%d); ", xt);
-        /* (nil: an absent #cause, $! outside a rescue) */
-        buf_printf(b, "if (!_t%d) sp_raise_nomethod(sp_nomethod_msg(\"%s\", sp_box_nil())); ", xt, name);
-        char xcls[48]; snprintf(xcls, sizeof xcls, "_t%d->cls_name", xt);
-        int pk = emit_exc_reopen_pick_head(c, xr, xn, xcls, b);
-        /* a runtime class none of them is above has no such method, or the runtime's reader */
-        char xv[32]; snprintf(xv, sizeof xv, "_t%d", xt);
-        int xstate = exc_state_reader(c, id, name, argc);
-        if (!xstate) {
-          buf_printf(b, "if (_xi%d < 0) sp_raise_nomethod(sp_nomethod_msg(\"%s\", ", pk, name);
-          emit_boxed_text(c, TY_EXCEPTION, xv, b);
-          buf_puts(b, ")); ");
-        }
-        /* definers that answer different types meet as a boxed value */
-        int xpoly = repr_of(c, id).kind == RK_BOXED;
-        int xread = !xpoly && !native_handle_wanted(c, id) && !call_lifted_reads_bytes(c, id);
-        if (xstate) {
-          char rd[64]; snprintf(rd, sizeof rd, "%s(_t%d)", mk == EXCM_BACKTRACE ? "sp_exc_backtrace" : "sp_exc_cause", xt);
-          buf_printf(b, "_xi%d < 0 ? ", pk);
-          if (!xpoly) buf_puts(b, rd);
-          else if (mk == EXCM_BACKTRACE) buf_printf(b, "sp_box_nullable_obj((void *)%s, SP_BUILTIN_STR_ARRAY)", rd);
-          else buf_printf(b, "sp_box_nullable_obj((void *)%s, SP_BUILTIN_EXCEPTION)", rd);
-          buf_puts(b, " : ");
-        }
-        for (int q = 0; q < xn; q++) {
-          int mi = xr[q].mi, pf = is_tap_alias(name) ? -1 : scope_proc_form_of(c, mi);
-          if (g_plan_check) ucall_observe(c, id, mi, xr[q].cls, 1);   /* one definer's arm */
-          if (pf >= 0) mi = pf;
-          if (q != xn - 1) buf_printf(b, "_xi%d == %d ? ", pk, q);
-          emit_exc_reopen_arm(c, id, mi, xv, NULL, xpoly && c->scopes[mi].ret != TY_POLY,
-                              xread && repr_method_ret_is_handle(&c->scopes[mi]), b);
-          if (q != xn - 1) buf_puts(b, " : ");
-        }
-        free(xr);
-        buf_puts(b, "; })");
-        return 1;
+  case EXCM_FULL_MESSAGE:
+  case EXCM_DETAILED_MESSAGE:
+    emit_exc_render_text(c, id, recv, 0, mk == EXCM_FULL_MESSAGE, argc, argv, b);
+    return 1;
+  case EXCM_INSPECT: {
+    int t = hoist_exc_recv(c, recv);
+    buf_printf(b, "%s((void *)_t%d)", cplan_builtin_call(c, id) ? "sp_exc_inspect" : "sp_exc_inspect_v", t);
+    return 1;
+  }
+  case EXCM_CLASS: {
+    int t = hoist_exc_recv(c, recv);
+    if (g_cgp.needs_class_machinery)
+      buf_printf(b, "(_t%d ? sp_user_exc_class(sp_exc_class_name(_t%d)) : ", t, t);
+    else
+      buf_printf(b, "(_t%d ? ((sp_Class){(sp_int)-1, sp_exc_class_name(_t%d)}) : ", t, t);
+    emit_builtin_class_value(c, "NilClass", b); buf_puts(b, ")");
+    return 1;
+  }
+  case EXCM_EQUAL_P:
+    if (argc == 1) {
+      TyKind at = repr_as_ty(c, argv[0]);
+      if (at == TY_EXCEPTION) {
+        Buf rb = expr_buf(c, recv), ab = expr_buf(c, argv[0]);
+        buf_printf(b, "((void *)(%s) == (void *)(%s))", rb.p ? rb.p : "0", ab.p ? ab.p : "0");
+        free(rb.p); free(ab.p);
+      } else if (at == TY_NIL) {
+        Buf rb = expr_buf(c, recv);
+        buf_printf(b, "((void *)(%s) == NULL)", rb.p ? rb.p : "0");
+        free(rb.p);
+      } else {
+        buf_puts(b, "({ ");
+        emit_expr_effect_isolated(c, recv, b);
+        emit_expr_effect_isolated(c, argv[0], b);
+        buf_puts(b, "0; })");
       }
+      return 1;
+    }
+    break;
+  case EXCM_BACKTRACE:
+    buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), sp_backtrace_captured())");
+    return 1;
+  default:
+    break;
+  }
+  if (argc == 1 && is_kind_query(name)) {
+    char qbuf[192];
+    const char *cn = isa_exc_class_name(c, argv[0], qbuf, sizeof qbuf);
+    TyKind kt = repr_as_ty(c, argv[0]);
+    if (cn || kt == TY_CLASS || kt == TY_POLY) {
+      Buf rb = {0}, kb = {0};
+      if (cn) {
+        rb = expr_buf(c, recv);
+        buf_printf(&kb, "\"%s\"", cn);
+      } else {
+        buf_printf(&rb, "_t%d", hoist_exc_recv(c, recv));
+        buf_puts(&kb, kt == TY_CLASS ? "sp_class_to_s(sp_isa_class_arg(sp_box_class("
+                                     : "sp_class_to_s(sp_isa_class_arg(");
+        emit_expr(c, argv[0], &kb);
+        buf_puts(&kb, kt == TY_CLASS ? ")))" : "))");
+      }
+      if (is_instance_of_query(name))
+        buf_printf(b, "(strcmp(sp_exc_class_name(%s), %s) == 0)", rb.p ? rb.p : "", kb.p ? kb.p : "");
+      else
+        buf_printf(b, "sp_exc_is_a(%s, %s)", rb.p ? rb.p : "", kb.p ? kb.p : "");
+      free(rb.p); free(kb.p);
+      return 1;
     }
   }
-  if (repr_as_ty(c, recv) == TY_EXCEPTION) {
-    if (emit_exception_object_accessor(c, id, recv, name, argc, b)) return 1;
-    /* equal? and eql? are pointer identity; == and === are CRuby's value
-       equality (same class and message): Object's protocol arm, which also
-       unwraps a poly operand and stands down for a user subclass's own
-       definition */
-    if (argc == 1 && is_eq_or_eqq_name(name) && emit_native_object_protocol(c, id, b)) return 1;
-    /* simple exception wrappers: nil?, frozen?, freeze (#3004, #3709),
-       dup/clone (#2772), zero-arg inspect (#3713), cause */
-    if (emit_exc_acc_row(c, id, recv, name, argc, EXC_ACC_BASE, -1, b)) return 1;
-    /* class-gated introspection accessors (#2753-#2756, #2758, #2770, #4560) */
-    if (argc == 0) {
-      const char *accfn = exc_gated_acc_fn(name);
-      if (accfn) {
-        emit_exc_gated_acc(c, recv, name, accfn, b);
-        return 1;
-      }
-    }
-    switch (mk) {
-    case EXCM_EXCEPTION:
-      /* Exception#exception: no-arg returns the receiver; with a message it is
-         a copy carrying the new message (#2740) */
-      if (argc == 0) { emit_expr(c, recv, b); return 1; }
-      if (argc == 1) { emit_exc_exception(c, recv, argv[0], b); return 1; }
-      break;
-    case EXCM_MESSAGE:
-    case EXCM_TO_S:
-    case EXCM_TO_STR: {
-      /* NULL-guard: a nil $! (outside any rescue) has no message. */
-      int t = hoist_exc_recv(c, recv);
-      char e[48]; snprintf(e, sizeof e, "_t%d", t);
-      buf_printf(b, "(_t%d ? ", t);
-      emit_exc_result(c, id, name, e, b);
-      Repr r = repr_of(c, id);
-      if (r.kind == RK_BOXED) buf_puts(b, " : sp_box_str_new(sp_str_frozen_empty))");
-      else if (native_handle_wanted(c, id) || call_lifted_reads_bytes(c, id))
-        buf_puts(b, " : sp_strface_h_bytes(sp_str_frozen_empty))");
-      else if (r.as_ty == TY_STRING) buf_puts(b, " : sp_str_frozen_empty)");
-      else buf_printf(b, " : %s)", oint_kind(r.as_ty) && repr_opt_producer(c, id)
-                                    ? oint_nil(r.as_ty) : default_value_from_compiler(c, r.as_ty));
-      return 1;
-    }
-    case EXCM_FULL_MESSAGE:
-    case EXCM_DETAILED_MESSAGE:
-      emit_exc_render_text(c, id, recv, 0, mk == EXCM_FULL_MESSAGE, argc, argv, b);
-      return 1;
-    case EXCM_INSPECT: {
-      /* #<ClassName: message>, or "nil" for a nil $! (outside any rescue). */
-      int t = hoist_exc_recv(c, recv);
-      /* an empty message renders as the bare class name (#3713) */
-      buf_printf(b, "%s((void *)_t%d)", cplan_builtin_call(c, id) ? "sp_exc_inspect" : "sp_exc_inspect_v", t);
-      return 1;
-    }
-    case EXCM_CLASS: {  /* a Class carried by name (complete for every exception class) */
-      /* a nil $! (outside any rescue) is NilClass, matching the sibling nil-guards. */
-      int t = hoist_exc_recv(c, recv);
-      /* a class of the program carries its own id (sp_user_exc_class), so
-         #superclass and #ancestors walk past a user parent */
-      if (g_cgp.needs_class_machinery) {
-        buf_printf(b, "(_t%d ? sp_user_exc_class(sp_exc_class_name(_t%d)) : ", t, t);
-        emit_builtin_class_value(c, "NilClass", b); buf_puts(b, ")");
-      }
-      else {
-        buf_printf(b, "(_t%d ? ((sp_Class){(sp_int)-1, sp_exc_class_name(_t%d)}) : ", t, t);
-        emit_builtin_class_value(c, "NilClass", b); buf_puts(b, ")");
-      }
-      return 1;
-    }
-    case EXCM_EQUAL_P:
-      /* object identity: the same raised object compares equal to $! / a `=> e`
-         binding, since both now point at the one materialized exception. */
-      if (argc == 1) {
-        /* Only an exception arg can share identity with the receiver; nil compares
-           against a NULL pointer. Any other type is a struct or scalar that can't
-           be cast to void* (a -Werror break) and can never be the same object. */
-        TyKind at = repr_as_ty(c, argv[0]);
-        if (at == TY_EXCEPTION) {
-          Buf rb = expr_buf(c, recv), ab = expr_buf(c, argv[0]);
-          buf_printf(b, "((void *)(%s) == (void *)(%s))", rb.p ? rb.p : "0", ab.p ? ab.p : "0");
-          free(rb.p); free(ab.p);
-        }
-        else if (at == TY_NIL) {
-          Buf rb = expr_buf(c, recv);
-          buf_printf(b, "((void *)(%s) == NULL)", rb.p ? rb.p : "0");
-          free(rb.p);
-        }
-        else {
-          buf_puts(b, "0");
-        }
-        return 1;
-      }
-      break;
-    case EXCM_BACKTRACE:
-      /* the stack captured at the most recent raise (sp_bt_buf); the substrate
-         is live in --debug builds and empty in release, same as Kernel#caller. */
-      buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), sp_backtrace_captured())");
-      return 1;
-    default:
-      break;
-    }
-    if (argc == 1 && is_kind_query(name)) {
-      /* a constant, by the name its exceptions carry (isa_exc_class_name) */
-      char qbuf[192];
-      const char *cn = isa_exc_class_name(c, argv[0], qbuf, sizeof qbuf);
-      /* ...or a Class value (`e.is_a?(klass)`), by the name the class
-         carries; a value that is no Class or Module (nil, or a boxed
-         String) is CRuby's TypeError */
-      TyKind kt = repr_as_ty(c, argv[0]);
-      if (cn || kt == TY_CLASS || kt == TY_POLY) {
-        Buf rb = {0}, kb = {0};
-        if (cn) {
-          rb = expr_buf(c, recv);
-          buf_printf(&kb, "\"%s\"", cn);
-        }
-        else {
-          /* the receiver is read into a temporary first: the class argument
-             may assign it, and C leaves the order of call arguments open */
-          buf_printf(&rb, "_t%d", hoist_exc_recv(c, recv));
-          buf_puts(&kb, kt == TY_CLASS ? "sp_class_to_s(sp_isa_class_arg(sp_box_class("
-                                       : "sp_class_to_s(sp_isa_class_arg(");
-          emit_expr(c, argv[0], &kb);
-          buf_puts(&kb, kt == TY_CLASS ? ")))" : "))");
-        }
-        /* instance_of? is an exact-class test, not an ancestor walk: an
-           ArgumentError is not instance_of?(StandardError) (#3013) */
-        if (is_instance_of_query(name))
-          buf_printf(b, "(strcmp(sp_exc_class_name(%s), %s) == 0)", rb.p ? rb.p : "", kb.p ? kb.p : "");
-        else
-          buf_printf(b, "sp_exc_is_a(%s, %s)", rb.p ? rb.p : "", kb.p ? kb.p : "");
-        free(rb.p); free(kb.p);
-        return 1;
-      }
-    }
+  return 0;
+}
+
+int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
+  if (recv < 0) return 0;
+  Repr rr = repr_of(c, recv);
+  TyKind rt = rr.as_ty;
+  if (sp_streq(name, EXC_HOOKED_CALL)) {
+    const char *rd = nt_str(nt, id, "exc_reader");
+    buf_printf(b, "%s%s(%s", rr.exc ? "sp_exc_hooked" : "sp_exc_hooked_val", rd ? "_for" : "",
+               rr.exc ? "(sp_Exception *)(" : "");
+    if (rr.exc) { emit_expr(c, recv, b); buf_puts(b, ")"); }
+    else emit_boxed(c, recv, b);
+    if (rd) buf_printf(b, ", \"%s\"", rd);
+    buf_puts(b, ")");
+    return 1;
   }
+  ExcMethod mk = exc_method_kind(name);
+  if (is_exception_message(name) && (argc || nt_ref(nt, id, "block") >= 0) &&
+      rr.exc && exc_has_user_msg_override(c) && emit_exc_bound_send(c, id, recv, b)) return 1;
+  if (mk == EXCM_DETAILED_MESSAGE && emit_exc_detailed_options(c, id, recv, argc, argv, b)) return 1;
+  if (rr.exc && rt != TY_EXCEPTION &&
+      emit_exc_subclass_arms(c, id, nt, name, mk, recv, argc, argv, rt, b)) return 1;
+  if (mk == EXCM_BACKTRACE && argc == 0 && rr.exc &&
+      !cplan_has_method(c, id, ty_object_class(rt), name, 0) &&
+      !(rt == TY_EXCEPTION && exc_um_skip != id && exc_user_method_name(c, id, name, argc)) &&
+      !(cplan_user(c, id).mi >= 0 && cplan_user(c, id).via == UC_REOPEN)) {
+    int t = ++g_tmp;
+    buf_printf(b, "({ sp_Exception *_t%d = (sp_Exception *)(", t); emit_expr(c, recv, b);
+    buf_printf(b, "); sp_exc_backtrace(_t%d); })", t);
+    return 1;
+  }
+  if (mk == EXCM_SET_BACKTRACE && argc == 1 && rr.exc &&
+      !cplan_has_method(c, id, ty_object_class(rt), name, 0)) {
+    int t = ++g_tmp;
+    buf_printf(b, "({ sp_Exception *_t%d = (sp_Exception *)((void*)(", t); emit_expr(c, recv, b);
+    buf_puts(b, ")); "); emit_gc_root_tmp(c, TY_EXCEPTION, t, b);
+    buf_printf(b, " sp_Exception_set_backtrace(_t%d, ", t);
+    if (repr_of(c, argv[0]).elem == TY_STRING) {
+      buf_puts(b, "sp_exc_backtrace_strs("); emit_expr(c, argv[0], b); buf_puts(b, ")");
+    } else {
+      buf_puts(b, "sp_exc_backtrace_arg("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+    }
+    buf_puts(b, "); })");
+    return 1;
+  }
+  if (rt == TY_POLY && emit_exc_poly_arms(c, id, nt, name, mk, recv, argc, argv, b)) return 1;
+  if (rt == TY_EXCEPTION && exc_um_skip != id && exc_user_method_name(c, id, name, argc) &&
+      emit_exc_user_method_reenter(c, id, name, recv, argc, argv, b)) return 1;
+  if (mk != EXCM_MESSAGE && mk != EXCM_TO_S &&
+      emit_exc_reopened_arms(c, id, name, mk, recv, argc, rt, b)) return 1;
+  if (rt == TY_EXCEPTION && emit_exc_base_arms(c, id, name, mk, recv, argc, argv, b)) return 1;
   return 0;
 }
 
@@ -1017,15 +955,6 @@ static void raise_site_label(Compiler *c, int id, char *out, size_t cap) {
   else if (blocks > 1) snprintf(out, cap, "block (%d levels) in %s", blocks, frame);
   else snprintf(out, cap, "%s", frame);
 }
-static void raise_site_cstr(Buf *b, const char *s) {
-  buf_puts(b, "\"");
-  for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
-    if (*p == '"' || *p == '\\') buf_printf(b, "\\%c", *p);
-    else if (*p < 0x20 || *p >= 0x7f || *p == '?') buf_printf(b, "\\%03o", *p);
-    else buf_printf(b, "%c", *p);
-  }
-  buf_puts(b, "\"");
-}
 /* The raise point's frame for node id, as `SP_RS(file, line, label)`: label
    is the builtin method's that raises (`Integer#/`), or NULL for the frame the
    code runs in. Answers 0, writing nothing, where none is kept: a --debug
@@ -1058,11 +987,7 @@ int emit_source_site(Compiler *c, int id, const char *label, Buf *b) {
   char lab[512];
   if (label) snprintf(lab, sizeof lab, "%s", label);
   else raise_site_label(c, id, lab, sizeof lab);
-  buf_puts(b, "SP_RS(");
-  raise_site_cstr(b, path);
-  buf_printf(b, ", %d, ", ln);
-  raise_site_cstr(b, lab);
-  buf_puts(b, ")");
+  buf_printf(b, "SP_RS(\"%s\", %d, \"%s\")", c_lit_text(path), ln, c_lit_text(lab));
   return 1;
 }
 /* The opening of Hash#fetch's KeyError raise for the fetch at node id:

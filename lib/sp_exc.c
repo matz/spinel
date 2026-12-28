@@ -1654,13 +1654,17 @@ const char *(*sp_user_exc_message_fn)(sp_Exception *) = NULL;
 const char *(*sp_user_exc_detailed_fn)(sp_Exception *, int, sp_RbVal) = NULL;
 void *(*sp_user_exc_reinit_fn)(const char *cls, const char *msg, void *obj) = NULL;
 void *(*sp_user_exc_new_fn)(const char *cls, sp_int argc, const sp_RbVal *av) = NULL;
+#ifndef SP_TLS_GROUP
 SP_TLS int sp_exc_user_raise = 0;
+#endif
 /* The raise point's frame (sp_alloc.h): stored by the point, taken by the
    raise, and kept as the last raise's for the rescue that lands and the
    report of one nothing rescues. A raise that keeps the frames it had (a
    re-raise, an ensure resuming) keeps the last one too. */
+#ifndef SP_TLS_GROUP
 SP_TLS const sp_raise_site_t *sp_raise_site = NULL;
 SP_TLS const sp_raise_site_t *sp_raise_last_site = NULL;
+#endif
 const sp_raise_site_t sp_raise_site_none = { NULL, 0, NULL };
 SP_TLS int sp_exc_bt_arg_locations = 0;
 SP_TLS void *sp_exc_bt_arg_locs = NULL;
@@ -1929,16 +1933,23 @@ SP_NORETURN void sp_exc_abort_trap(void) {
    compiled into every program. Per worker (SP_TLS) in the threaded build. */
 #include "sp_alloc.h"   /* sp_str_empty */
 const int SP_EXC_DEPTHS_SYM(SP_EXC_STACK_MAX, SP_CATCH_STACK_MAX) = 1;
+#ifndef SP_TLS_GROUP
 SP_TLS_BIG jmp_buf sp_exc_stack[SP_EXC_STACK_MAX];
 SP_TLS const char *sp_exc_msg[SP_EXC_STACK_MAX];
 SP_TLS int sp_exc_rootmark[SP_EXC_STACK_MAX];
+#endif
 #ifdef SP_CEXT
 SP_TLS sp_cext_arena_mark sp_exc_cextmark[SP_EXC_STACK_MAX];
 #endif
+#ifndef SP_TLS_GROUP
 SP_TLS volatile int sp_exc_top = 0;
+#endif
 SP_TLS int sp_exc_mm_why;
+#ifndef SP_TLS_GROUP
 SP_TLS const char *sp_exc_cls[SP_EXC_STACK_MAX];
+#endif
 SP_TLS volatile const char *sp_last_exc_cls = sp_str_empty;
+#ifndef SP_TLS_GROUP
 SP_TLS void *sp_exc_obj[SP_EXC_STACK_MAX];
 SP_TLS void *sp_pending_exc_obj = NULL;
 SP_TLS void *sp_pending_cause = NULL;
@@ -1948,10 +1959,12 @@ SP_TLS void *sp_explicit_cause = NULL;
 SP_TLS int sp_explicit_cause_set = 0;
 SP_TLS int sp_reraise_continues = 0;
 SP_TLS void *sp_exc_handling[SP_EXC_STACK_MAX];
+#endif
 /* Set while the bottom of the handler stack is the exception an at_exit hook
    or END block started with, not one it handles. It belongs to the fiber
    running the hook, so it travels with the handler stack: a thread or fiber
    that runs during the hook starts without it. */
+#ifndef SP_TLS_GROUP
 SP_TLS int sp_at_exit_inherited = 0;
 SP_TLS int sp_rescue_sp = 0;
 SP_TLS int sp_rescue_mark[SP_EXC_STACK_MAX];
@@ -1960,25 +1973,32 @@ SP_TLS void *sp_re_frame_top = NULL;
 SP_TLS void (*sp_re_unwind_hook)(int to_catch, int idx) = NULL;
 SP_TLS void (*sp_re_unwind_to_hook)(void *top) = NULL;
 SP_TLS int sp_unwind_kind = SP_UNWIND_NONE;
+#endif
 SP_TLS int sp_unwind_target = -1;
+#ifndef SP_TLS_GROUP
 SP_TLS int sp_unwind_exc_top = 0;
 SP_TLS struct sp_proc_home *sp_unwind_home = NULL;
 SP_TLS_BIG jmp_buf sp_catch_stack[SP_CATCH_STACK_MAX];
 SP_TLS const char *sp_catch_tag[SP_CATCH_STACK_MAX];
 SP_TLS unsigned char sp_catch_tag_kind[SP_CATCH_STACK_MAX];
+#endif
 SP_TLS_BIG sp_RbVal sp_catch_val[SP_CATCH_STACK_MAX];
+#ifndef SP_TLS_GROUP
 SP_TLS int sp_catch_exc_top[SP_CATCH_STACK_MAX];
 SP_TLS int sp_catch_rootmark[SP_CATCH_STACK_MAX];
 SP_TLS int sp_catch_recur_mark[SP_CATCH_STACK_MAX];
 SP_TLS volatile int sp_catch_top = 0;
 SP_TLS jmp_buf *sp_brk_stack;
+#endif
 SP_TLS sp_RbVal *sp_brk_val;
+#ifndef SP_TLS_GROUP
 SP_TLS sp_int *sp_brk_serial;
 SP_TLS int *sp_brk_exc_top;
 SP_TLS int *sp_brk_recur_mark;
 SP_TLS void **sp_brk_re_top;
 SP_TLS volatile int sp_brk_top = 0;
 SP_TLS sp_proc_home *sp_proc_ret_head = NULL;
+#endif
 
 /* Grow a per-fiber snapshot buffer to hold at least `need` elements.
    The first allocation sizes to `need` (a fiber typically holds a single
@@ -2320,15 +2340,25 @@ static void sp_handler_stacks_unwind(void) {
   while (sp_brk_top > 0 && sp_brk_exc_top[sp_brk_top - 1] >= sp_exc_top)
     sp_brk_top--;
 }
+/* The quote closing the method name that opens at q1. A method name may hold
+   a quote (:"a'b"), so in a "... method 'NAME' for ..." message it is the last
+   one before " for " (" called for "), not the next one; elsewhere the next. */
+static const char *sp_exc_name_close(const char *msg, const char *q1) {
+  const char *close = NULL;
+  if (q1 - msg >= 7 && memcmp(q1 - 7, "method ", 7) == 0)
+    for (const char *p = q1 + 1; (p = strchr(p, '\'')); p++)
+      if (strncmp(p + 1, " for ", 5) == 0 || strncmp(p + 1, " called for ", 12) == 0) close = p;
+  return close ? close : strchr(q1 + 1, '\'');
+}
 /* Build the carried NameError/NoMethodError with #name recovered from the
-   message's first quoted token (see sp_raise_cls, #2758). */
+   message's quoted method name (see sp_raise_cls, #2758). */
 static void *sp_exc_recover_named(const char *cls, const char *msg) {
   /* the name as a span of the message, of whatever length it has: a name
      past a fixed buffer's size is still the name #name answers */
   const char *np = NULL;
   size_t n = 0;
   const char *q1 = strchr(msg, '\'');
-  const char *q2 = q1 ? strchr(q1 + 1, '\'') : NULL;
+  const char *q2 = q1 ? sp_exc_name_close(msg, q1) : NULL;
   if (q2 && q2 > q1 + 1) {
     np = q1 + 1;
     n = (size_t)(q2 - q1 - 1);
@@ -2838,6 +2868,38 @@ SP_NORETURN SP_COLD void sp_raise_cls(const char *cls, const char *msg) {
     exit(status);
 #endif
   } }
+
+/* The TypeError a raise makes when its operands are not an exception: it is
+   not the exception the raise names, so an explicit `cause:` the raise
+   staged is not its cause. Its cause is the exception being handled, as in
+   CRuby. */
+SP_NORETURN SP_COLD void sp_raise_operand_type(const char *msg) {
+  sp_explicit_cause = NULL; sp_explicit_cause_set = 0;
+  sp_raise_cls("TypeError", msg);
+}
+SP_NORETURN void sp_raise_exc(volatile sp_Exception *ve) {
+  sp_sig_async_ok = 0;   /* see sp_raise_cls */
+  sp_Exception *e = (sp_Exception *)ve;
+  /* `raise nil`, or a raise of an Exception slot that holds nil */
+  if (!e) sp_raise_operand_type("exception class/object expected");
+  /* A frozen exception given a backtrace (set_backtrace) is raised as an
+     unfrozen copy, which takes the cause, as CRuby raises it; one with no
+     backtrace is raised itself and takes none */
+  if ((e->backtrace || e->raise_site) && sp_gc_is_frozen(e)) {
+    sp_Exception *src = e; SP_GC_ROOT(src);
+    sp_Exception *cp = sp_exc_dup(src); SP_GC_ROOT(cp);
+    /* the ivars kept in a table beside the object (instance_variable_set
+       by a computed name) go with the copy, as sp_exc_exception's do */
+    if (sp_exc_bivar_copy_fn) sp_exc_bivar_copy_fn(src, cp);
+    sp_gc_wb((void *)cp);
+    e = cp;
+  }
+  /* Carry the object so a user subclass keeps its ivars across the
+     longjmp; sp_raise_cls moves it into the current frame's slot. */
+  sp_pending_exc_obj = (void *)e;
+  /* a message never given is the class name, as #message answers it */
+  sp_raise_cls(e->cls_name, sp_exc_raise_msg(e));
+}
 
 /* Raise StopIteration carrying the iteration's return value as #result. Built as
    a carried object so a `rescue StopIteration => e` binding reads e.result; a

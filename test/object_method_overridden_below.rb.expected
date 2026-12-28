@@ -1,0 +1,55 @@
+Plain
+[false, false, true]
+false
+Plain
+Plain
+true
+Plain
+[false, true, false]
+4
+1
+:out
+[:odd, :any, true]
+:odd
+Integer
+Odd
+false
+String
+[[:is, Comparable], false, 0]
+[:@v, 4]
+0
+3
+Integer
+Integer
+[false, false, true]
+false
+Symbol
+:own
+true
+Twice
+[false, false, false]
+4
+2
+:out
+Same
+[false, false, true]
+false
+Same
+Same
+true
+Same
+[false, false, false]
+4
+1
+:out
+[true, 2, [], Enumerator]
+:left
+:back
+2
+"#<Base:>"
+"#<Base:>"
+"hidden"
+"shown"
+"#<Late:>"
+"late"
+"#<Base:>"

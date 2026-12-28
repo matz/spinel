@@ -1,0 +1,23 @@
+twice: 6
+partial: 6
+partial of two: 6
+partial, both at once: 6
+three times: 6
+too many: wrong number of arguments (given 4, expected 3)
+nil: 6
+proc: 6
+strings: "ab"
+in a variable: [6, 6]
+arity and lambda?: [-1, true, false]
+the first is not changed: 6
+count: 6
+count, collected: 6
+count, a rest: 6
+count, more than is left: 6
+count, too many: wrong number of arguments (given 6, expected 3)
+count in a variable: 6
+parameter: 6
+parameter, a lambda too: [6, 6]
+parameter with a count: 6
+element: [6, 6, 6]
+another Proc: [[false, 6], [false, 6], [false, 6], [false, 6]]

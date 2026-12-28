@@ -60,6 +60,38 @@ static void ct_fx_clear(CtFx *f) {
   for (int i = 0; i < f->nattrs; i++) free(f->attrs[i]);
   free(f->attrs);
   free(f->snap);
+  for (int i = 0; i < f->nround; i++) free(f->round[i].name);
+  free(f->round);
+}
+
+/* define_method f runs in a loop's block: its own block runs later, and reads
+   the locals of this round (the loop's parameter is a new one each round) */
+static void ct_fx_round(const CtEnv *e, CtFx *f) {
+  f->loops = e->blk;
+  f->round = sp_xcalloc((size_t)e->nloc + 1, sizeof *f->round);
+  for (int i = 0; i < e->nloc; i++) {
+    CtRound *r = &f->round[f->nround++];
+    r->name = ct_strdup(e->loc[i].name);
+    r->nw = e->loc[i].nw;
+    if (e->loc[i].v.k == CT_VALUE && !e->loc[i].v.stale) r->v = e->loc[i].v.mv;
+    else r->lost = 1;
+  }
+}
+/* A round of a loop is over: the locals of its block, the loop's parameters
+   (own) and those from nloc0 on, stay as they are for the effects from nfx0 on. */
+static void ct_round_over(CtEnv *e, int nfx0, int nloc0, const char *const *own, int nown) {
+  for (int i = nfx0; i < e->nfx; i++) {
+    CtFx *f = &e->fx[i];
+    for (int k = 0; f->frame == e->frame && k < f->nround; k++) {
+      CtRound *r = &f->round[k];
+      int at = -1, mine = 0;
+      for (int j = 0; j < e->nloc && at < 0; j++) if (!strcmp(e->loc[j].name, r->name)) at = j;
+      if (r->done || at < 0) continue;
+      r->lost |= e->loc[at].nw != r->nw;
+      for (int j = 0; j < nown && !mine; j++) mine = !strcmp(own[j], r->name);
+      r->done = mine || at >= nloc0;
+    }
+  }
 }
 
 /* f's statement runs where it stands: the locals it reads then */
@@ -1237,13 +1269,15 @@ static int ct_more_stmt(const NodeTable *nt, CtEnv *e, int call, const char *nam
       e->dead = 0;
       for (int j = 0; j < sn && !e->returning; j++) if (!ct_exec_one(nt, e, body[j]) || e->dead || e->raised) { e->dead = 1; return 0; }
       e->dead = 1;
+      const char *own[2] = { nt_str(nt, req[0], "name"), wi ? nt_str(nt, req[1], "name") : NULL };
+      ct_round_over(e, nfx0, nloc0, own, rn);
       /* (a round that changes the list the loop walks) */
       Mv now;
       if (!e->returning && (!ct_value(nt, e, rv, &now) || now.k != MV_ARR || now.n != arr.n)) return 0;
       for (int q = 0; !e->returning && q < arr.n; q++) if (!mv_eq(now.a[q], arr.a[q])) return 0;
     }
     e->blk--;
-    for (int i = nfx0; i < e->nfx; i++) if (e->fx[i].k == CT_FX_RESIDUAL || e->fx[i].k == CT_FX_DEFINE_METHOD) return 0;
+    for (int i = nfx0; i < e->nfx; i++) if (e->fx[i].k == CT_FX_RESIDUAL) return 0;
     ct_drop_locals(e, nloc0);
     for (int k = 0; k < rn && arr.n; k++) if (had[k]) *ct_local(e, nt_str(nt, req[k], "name")) = sv[k];
     e->dead = 0;
@@ -1303,11 +1337,14 @@ static int ct_exec_call(const NodeTable *nt, CtEnv *e, int call) {
       (on_sclass || ct_self_core(nt, e, call, name))) {
     Mv mn;
     if (!ct_value(nt, e, av[0], &mn) || (mn.k != MV_SYM && mn.k != MV_STR) || !mn.s[0]) return 0;
+    /* (a loop over a literal list, whose methods the scope walk made: collect_dm_each_unroll) */
+    if (nt_int(nt, call, "dm_unrolled", 0)) return 0;
     CtFx *f = ct_fx(e, CT_FX_DEFINE_METHOD, call);
     f->name = ct_strdup(mn.s);
     f->block = blk;
     f->sg = sg;
     f->lam = lam;
+    if (e->blk) ct_fx_round(e, f);
     return 1;
   }
   if (lam) { blk = -1; argc = 2; }
@@ -1377,7 +1414,7 @@ static int ct_exec_call(const NodeTable *nt, CtEnv *e, int call) {
     CtLocal *iv0 = niv0 ? sp_xmalloc(sizeof *iv0 * (size_t)niv0) : NULL;
     if (niv0 && !iv0) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
     if (niv0) memcpy(iv0, e->ivar, sizeof *iv0 * (size_t)niv0);
-    int nfx0 = e->nfx, ok = 1;
+    int nfx0 = e->nfx, nloc0 = e->nloc, ok = 1;
     e->blk++;
     for (int i = 0; i < arr.n && ok; i++) {
       if (!ct_step(e)) { ok = 0; break; }
@@ -1386,10 +1423,11 @@ static int ct_exec_call(const NodeTable *nt, CtEnv *e, int call) {
       ok = ct_env_set(e, pn[0], v);
       if (ok && wi) { v.mv = mv_nil(); v.mv.k = MV_INT; v.mv.i = i; ok = ct_env_set(e, pn[1], v); }
       for (int j = 0; j < sn && ok; j++) ok = ct_step(e) && nt_kind(nt, body[j]) == NK_CallNode && ct_exec_call(nt, e, body[j]);
+      if (ok) ct_round_over(e, nfx0, nloc0, pn, rn);
     }
     e->blk--;
-    /* (attr_* only: a define_method's block would read the loop variable after the loop) */
-    for (int i = nfx0; ok && i < e->nfx; i++) ok = e->fx[i].k == CT_FX_ATTR;
+    /* (what the loop's calls define; not a statement left as written, nor a local) */
+    for (int i = nfx0; ok && i < e->nfx; i++) ok = e->fx[i].k == CT_FX_ATTR || e->fx[i].k == CT_FX_DEFINE_METHOD;
     for (int k = 0; k < rn && arr.n > 0; k++) {
       CtLocal *o = ct_local(e, pn[k]);
       if (!o) continue;
@@ -1482,6 +1520,26 @@ static int ct_exec_call(const NodeTable *nt, CtEnv *e, int call) {
     f->name = ct_strdup(name);
     f->attrs = v;
     f->nattrs = n;
+    return 1;
+  }
+  /* self's alias_method, by names the frame computes */
+  if (e->self_macro && name && argc == 2 && blk < 0 && !strcmp(name, "alias_method") && ct_self_core(nt, e, call, name)) {
+    char **v = sp_xcalloc(2, sizeof *v);
+    int ok = 1;
+    for (int i = 0; i < 2 && ok; i++) {
+      Mv mn;
+      ok = ct_value(nt, e, av[i], &mn) && (mn.k == MV_SYM || mn.k == MV_STR) && mn.s[0];
+      if (ok) v[i] = ct_strdup(mn.s);
+    }
+    if (!ok) {
+      for (int i = 0; i < 2; i++) free(v[i]);
+      free(v);
+      return 0;
+    }
+    CtFx *f = ct_fx(e, CT_FX_ATTR, call);
+    f->name = ct_strdup(name);
+    f->attrs = v;
+    f->nattrs = 2;
     return 1;
   }
   /* self's body's code, as text the frame computes; the caller parses it

@@ -331,8 +331,10 @@ pkg_of = $(word 2,$(subst /, ,$(1)))
 PKG_TEST_TARGETS := $(foreach t,$(PKG_TESTS),$(TEST_RESULT_DIR)/pkg.$(call pkg_of,$(t)).$(notdir $(t:.rb=)).ok)
 PKG_ONDEMAND_TARGETS := $(foreach t,$(PKG_ONDEMAND_TESTS),$(TEST_RESULT_DIR)/pkg.$(call pkg_of,$(t)).$(notdir $(t:.rb=)).ok)
 pkg-ondemand-test: $(PKG_ONDEMAND_TARGETS)
-	@bad=$$(grep -L '^PASS$$' $(PKG_ONDEMAND_TARGETS)); \
-	if [ -n "$$bad" ]; then echo "pkg-ondemand-test: not passing: $$bad"; exit 1; fi; \
+	@bad=; for f in $(PKG_ONDEMAND_TARGETS); do \
+	  grep -qx PASS "$$f" 2>/dev/null || bad="$$bad $$f"; \
+	done; \
+	if [ -n "$$bad" ]; then echo "pkg-ondemand-test: not passing:$$bad"; exit 1; fi; \
 	echo "pkg-ondemand-test: $(words $(PKG_ONDEMAND_TARGETS)) pass ($(PKG_ONDEMAND))"
 .PHONY: pkg-ondemand-test
 
@@ -733,7 +735,7 @@ test: test-pch-flags-check lib/spinel_rt_responds_generated.h $(SPINEL_TIMEOUT) 
 # The actual run. rbs-test golden-checks the RBS extractor (cheap, C-only).
 # rbs-seed-test checks the seeds actually reach the analyzer (incl. nested
 # classes, #1417).
-test-run: int-min-test timing-test signal-default-test source-marker-test magic-comment-test rbs-test rbs-seed-test inline-rbs-test re-lit-test value-pos-test value-edges-check implied-calls-check implied-calls-test node-kinds-check package-facts-check reject-test cli-opts-test link-names-test openssl-link-test link-order-test reach-test defer-refusals-test check-stores-test backtrace-test gc-minor-test gc-phases-test gc-stress-test gc-none-test no-bigint-test no-alloc-report-test gc-nogc-poll-test threaded-render-test gc-locality-test byref-capture-test thread-puts-test ext-test ext-cruby-test test-corpus-summary
+test-run: int-min-test timing-test signal-default-test source-marker-test magic-comment-test rbs-test rbs-seed-test inline-rbs-test re-lit-test value-pos-test value-edges-check implied-calls-check implied-calls-test node-kinds-check package-facts-check reject-test cli-opts-test link-names-test detach-splice-test openssl-link-test link-order-test reach-test defer-refusals-test check-stores-test backtrace-test gc-minor-test gc-phases-test gc-stress-test gc-none-test no-bigint-test no-alloc-report-test gc-nogc-poll-test threaded-render-test gc-locality-test byref-capture-test thread-puts-test ext-test ext-cruby-test test-corpus-summary
 
 # The test/*.rb corpus (and the bundled packages') on its own, without the
 # C-side legs: what a 32-bit target runs (`make test-corpus CC='cc -m32'`),
@@ -981,6 +983,15 @@ ext-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SP_RT_PIC_LIB) $(SP_RT_MT_PIC
 	  elif grep -q 'SPINEL_USES_THREADS\|"detach"' "$$tmp/abp.c"; then \
 	    echo "ext-test: FAIL (--ext-class all exported builtins/process_detach.rb's Process.detach)"; ok=0; \
 	  fi; \
+	fi; \
+	if [ $$ok -eq 1 ]; then \
+	  if ! $(SPINEL) test/ext/numeric_sub.rb -c --no-line-map --ext-init Init_ext_numeric_sub \
+	      --ext-entry ExtNumeric.make --ext-class ExtNumeric::Meters -o "$$tmp/m.c" >/dev/null 2>&1; then \
+	    echo "ext-test: FAIL (--ext-class emission of a Numeric subclass)"; ok=0; \
+	  elif $(CC) -O1 -w $(PLATFORM_FLAGS) -Ilib -I"$$tmp" test/ext/numeric_sub_host.c "$$tmp/m.c" $(SP_RT_LIB) $(LDFLAGS) $(PLATFORM_LIBS) -lm -o "$$tmp/nshost" 2>"$$tmp/cc.err"; then \
+	    "$$tmp/nshost" > "$$tmp/out" 2>&1; rc=$$?; \
+	    cmp -s "$$tmp/out" test/ext/expected_numeric_sub && [ $$rc -eq 0 ] || { echo "ext-test: FAIL (Numeric subclass host output mismatch, or status $$rc)"; diff -u test/ext/expected_numeric_sub "$$tmp/out" || true; ok=0; }; \
+	  else echo "ext-test: FAIL (Numeric subclass host C did not compile)"; sed -n 1,6p "$$tmp/cc.err"; ok=0; fi; \
 	fi; \
 	if [ $$ok -eq 1 ]; then \
 	  if ! $(SPINEL) test/ext/methods_sub.rb -c --no-line-map --ext-init Init_ext_methods_sub \
@@ -1674,6 +1685,24 @@ link-names-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB)
 	else echo "link-names-test: FAIL (the program did not build next to mruby's names)"; sed -n 1,5p "$$tmp/b.out"; ok=0; fi; \
 	rm -rf "$$tmp"; \
 	[ $$ok = 1 ] && echo "link-names-test: pass" || exit 1
+
+# builtins/process_detach.rb starts a Thread, so the program links the threaded
+# runtime: it comes in for Process.detach, or for what may reach it through
+# Process by a name only the run knows, not for a method of the program's own
+# named detach (or pid) beside a computed send on a run-time constant. The C
+# goes in build/, read for the marker.
+.PHONY: detach-splice-test
+detach-splice-test: $(SPINEL)
+	@ok=1; mkdir -p build/detach-splice; \
+	if ! $(SPINEL) test/detach-splice/own_detach.rb -c --no-line-map -o build/detach-splice/own.c >build/detach-splice/own.out 2>&1; then \
+	  echo "detach-splice-test: FAIL (own_detach.rb: no C)"; sed -n 1,5p build/detach-splice/own.out; ok=0; \
+	elif grep -q 'SPINEL_USES_THREADS' build/detach-splice/own.c; then \
+	  echo "detach-splice-test: FAIL (a method named detach brought in Process.detach and its Thread)"; ok=0; fi; \
+	if ! $(SPINEL) test/detach-splice/process_detach.rb -c --no-line-map -o build/detach-splice/pd.c >build/detach-splice/pd.out 2>&1; then \
+	  echo "detach-splice-test: FAIL (process_detach.rb: no C)"; sed -n 1,5p build/detach-splice/pd.out; ok=0; \
+	elif ! grep -q 'SPINEL_USES_THREADS' build/detach-splice/pd.c; then \
+	  echo "detach-splice-test: FAIL (Process.detach did not bring in its Thread)"; ok=0; fi; \
+	[ $$ok = 1 ] && echo "detach-splice-test: pass" || exit 1
 
 # A program that requires openssl and calls nothing of its libssl half
 # (packages/openssl/sp_openssl_ssl.c, OpenSSL::NativeTLS) links neither that

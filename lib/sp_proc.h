@@ -78,6 +78,7 @@ static inline sp_Proc *sp_proc_self(sp_Proc *p, sp_RbVal self) { p->self_rb = se
 sp_Proc *sp_proc_new(void *fn, void *cap, void (*cap_scan)(void *));
 sp_int sp_proc_arity(sp_Proc *p);
 sp_bool sp_proc_lambda_p(sp_Proc *p);
+sp_Proc *sp_lambda_of(sp_Proc *p);
 const char *sp_proc_inspect(sp_Proc *p);
 const char *sp_proc_to_s(sp_Proc *p);
 const char *sp_curry_inspect(sp_Curry *c);
@@ -90,6 +91,7 @@ const char *sp_proc_lambda_params_text(sp_Proc *p);
 void sp_curry_scan(void *p);
 sp_Curry *sp_curry_new(sp_Proc *p);
 sp_Curry *sp_curry_new_n(sp_Proc *p, sp_int n, sp_int max);
+sp_Curry *sp_curry_copy(sp_Curry *c);
 sp_Curry *sp_curry_apply(sp_Curry *c, sp_RbVal arg);
 sp_Curry *sp_curry_apply_ary(sp_Curry *c, sp_PolyArray *args);
 

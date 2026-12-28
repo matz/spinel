@@ -44,5 +44,7 @@ end
 
 # A Mach-O symbol carries a leading underscore that the ELF symbol does not
 underscore = RUBY_PLATFORM.include?("darwin") ? "_" : ""
-flags = objs.uniq + syms.uniq.map { |s| "-Wl,-u,#{underscore}#{s}" } + libs.uniq.map { |l| "-l#{l}" }
+# libssl needs libcrypto: a static link (Windows) takes it after
+libs = libs.uniq.sort_by.with_index { |l, i| [l == "crypto" ? 1 : 0, i] }
+flags = objs.uniq + syms.uniq.map { |s| "-Wl,-u,#{underscore}#{s}" } + libs.map { |l| "-l#{l}" }
 puts flags.join(" ")

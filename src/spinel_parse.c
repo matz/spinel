@@ -743,7 +743,7 @@ static void sp_kw_names_scan(const pm_parser_t *p, const pm_node_t *root) {
 static const char *sp_local_held(const pm_parser_t *p, pm_constant_id_t cid) {
   const pm_constant_t *c = sp_pm_constant(p, cid);
   if (c->length <= NT_NAME_BOUND || sp_long_kw_name(c->start, c->length)) return NULL;
-  return nt_name_bounded((const char *)c->start, c->length, NULL);
+  return nt_name_bounded(out_nt, (const char *)c->start, c->length, NULL);
 }
 static void emit_local(int id, pm_constant_id_t name, int depth) {
   int d = nt_build_scope_at(out_nt, depth);
@@ -3377,8 +3377,18 @@ static int flatten_control_node(pm_node_type_t t, const pm_node_t *node, int id,
 static int flatten_node(const pm_node_t *node) {
   if (!node) return -1;
 
-  int id = node_counter++;
   pm_node_type_t t = PM_NODE_TYPE(node);
+  if (t == PM_IMPLICIT_NODE)
+    return flatten(((pm_implicit_node_t *)node)->value);
+  if (t == PM_SHAREABLE_CONSTANT_NODE)
+    return flatten(((pm_shareable_constant_node_t *)node)->write);
+  if (t == PM_MISSING_NODE) {
+    fprintf(stderr, "spinel_parse: internal error: MissingNode reached flatten() at byte offset %td; parse error not in error_list\n",
+            node->location.start - g_parser->start);
+    exit(1);
+  }
+
+  int id = node_counter++;
   if (!g_flat_builtin && g_flat_sites.g && !g_require_unread)
     sp_note_load_site(t, node);
   int in_bi = g_flat_builtin && t != PM_PROGRAM_NODE && node != g_flat.top_stmts;
@@ -3387,20 +3397,6 @@ static int flatten_node(const pm_node_t *node) {
     emit_int(id, "node_bi", g_bi_base + 1);
   }
   flat_stamp_location(id, node);
-
-  if (t == PM_IMPLICIT_NODE) {
-    node_counter--;
-    return flatten(((pm_implicit_node_t *)node)->value);
-  }
-  if (t == PM_SHAREABLE_CONSTANT_NODE) {
-    node_counter--;
-    return flatten(((pm_shareable_constant_node_t *)node)->write);
-  }
-  if (t == PM_MISSING_NODE) {
-    fprintf(stderr, "spinel_parse: internal error: MissingNode reached flatten() at byte offset %td; parse error not in error_list\n",
-            node->location.start - g_parser->start);
-    exit(1);
-  }
 
   if (!flatten_struct_node(t, node, id, in_bi) &&
       !flatten_literal_node(t, node, id, in_bi) &&
@@ -4900,7 +4896,7 @@ static int sp_pm_args_fit(const pm_call_node_t *c, int lo, int hi, unsigned flag
    `r`? lower_row_nt's question, of a parsed call: the graph decides its
    libraries before flattening. SPINEL_LOWER_ROWS_CHECK holds the two to
    one answer (sp_lower_rows_note, lower_rows_check). */
-static int sp_pm_row_fits(const pm_parser_t *p, const pm_call_node_t *c, const char *name, const LowerRow *r, int drop) {
+static int sp_pm_row_shape(const pm_parser_t *p, const pm_call_node_t *c, const char *name, const LowerRow *r, int drop) {
   if (strcmp(name, r->name) != 0) return 0;
   const pm_node_t *recv = c->receiver;
   if (r->recv == LR_RECV_NONE && recv) return 0;
@@ -4993,7 +4989,8 @@ static int sp_names_lowerings(SpNamesWalk *w, const pm_call_node_t *c, const cha
     any = 1;
     if (i < 64 && (w->seen_rows & (1ULL << i))) continue;
     if (drop < 0) drop = sp_pm_kwsplat_may_drop(c, w->defined);
-    if (sp_pm_row_fits(w->p, c, name, r, 0) || (drop && sp_pm_row_fits(w->p, c, name, r, 1))) {
+    /* (by its shape alone: a file read later may require the library the row asks for, so sp_graph_boot decides) */
+    if (sp_pm_row_shape(w->p, c, name, r, 0) || (drop && sp_pm_row_shape(w->p, c, name, r, 1))) {
       if (i < 64) w->seen_rows |= 1ULL << i;
       sp_names_add(w->s, sp_names_target_tag(r->target), r->target, strlen(r->target));
     }
@@ -5011,6 +5008,9 @@ static int sp_names_lowerings(SpNamesWalk *w, const pm_call_node_t *c, const cha
    row of a family is compared: the names the graph loads for a call are a
    superset of the rows' targets by construction (sp_names_add), and extra
    names are not this check's business. */
+static int sp_pm_row_fits(const pm_parser_t *p, const pm_call_node_t *c, const char *name, const LowerRow *r, int drop) {
+  return lower_row_loaded(r) && sp_pm_row_shape(p, c, name, r, drop);
+}
 static int g_lower_rows_check = -1;
 static void sp_lower_rows_note(const pm_node_t *node, int id) {
   if (g_lower_rows_check < 0) g_lower_rows_check = getenv("SPINEL_LOWER_ROWS_CHECK") != NULL;
@@ -7886,6 +7886,16 @@ static int sp_boot_lib_named(SpNames *facts, SpBootLib *b, int dyn) {
     if (e[0] == '!') continue;
     if (sp_names_has(facts, e)) return 1;
     if (!strcmp(e, "u:Queue") && sp_names_queue_alias_subclassed(facts)) return 1;
+    /* (a call on a constant, by a name the run knows: both its constant and its method spelled as literals) */
+    if (dyn && e[0] == 'r') {
+      const char *dot = strrchr(e + 2, '.');
+      char k[300];
+      if (!dot || (size_t)(dot - (e + 2)) + 3 > sizeof k) continue;
+      snprintf(k, sizeof k, "s:%.*s", (int)(dot - (e + 2)), e + 2);
+      if (!sp_names_has(facts, k)) continue;
+      snprintf(k, sizeof k, "s:%s", dot + 1);
+      if (sp_names_has(facts, k)) return 1;
+    }
     if (dyn && e[0] != 'l') {
       char k[300];
       snprintf(k, sizeof k, "s:%s", e + 2);
@@ -8051,9 +8061,12 @@ static int sp_graph_boot(SpLoadGraph *g, const char *source_file, SpNames *facts
     int dyn = sp_names_has(facts, "dyn");
     for (int i = 0; i < nlib && ok; i++) {
       SpBootLib *b = &libs[i];
-      if (b->loaded || !sp_boot_lib_named(facts, b, dyn)) continue;
+      if (b->loaded) continue;
+      if (!strcmp(b->lib, "builtins/enumerator_lazy") ? !g_lazy_values : !sp_boot_lib_named(facts, b, dyn)) continue;
       if (sp_names_has(facts, "w:Ruby") && !strcmp(b->lib, "builtins/ruby_module")) continue;
       if (sp_names_has(facts, "x:original_message") && !strcmp(b->lib, "builtins/did_you_mean")) continue;
+      /* (its names are a socket's: a file read by now, or a library loaded on a later round, requires that) */
+      if (!strcmp(b->lib, "builtins/socket_ancillary_data") && !sp_feature_required("socket")) continue;
       b->loaded = changed = 1;
       int from = g->nfile;
       if (b->rides) sp_graph_addon_load(g, b);

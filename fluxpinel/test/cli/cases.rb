@@ -27,6 +27,8 @@ CLI_CASES = [
   # the file of the program, and the arguments after it
   { args: ["args.rb", "a", "-e", "b"] },
   { args: ["--", "args.rb", "-x"] },
+  # a directory as the program is a LoadError, not an empty program
+  { args: ["."], err: true },
   # stdin
   { args: [], stdin: "p [$0, __FILE__, ARGV]\n" },
   { args: ["-", "a", "b"], stdin: "p [$0, __FILE__, ARGV]\n" },

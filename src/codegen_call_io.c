@@ -1380,6 +1380,9 @@ static void emit_poly_io_wrong_count(Compiler *c, int id, const PolyIoArm *pa, i
 static int poly_io_has_user_candidate(Compiler *c, int id, const char *name, int argc) {
   if (g_arm.builtin_arm) return 0;
   if (g_cg.fn.cls_tag_skip != id && cplan_boxed_cmethod(c, id, name)) return 1;
+  /* (a def in a body of Object or Kernel answers every value but an IO) */
+  int obj = comp_core_class(c, CORE_OBJECT);
+  if (obj >= 0 && cplan_has_method(c, id, obj, name, 0)) return 1;
   const char *wbase = setter_base(name);
   for (int k = 0; k < c->nclasses; k++) {
     if (c->classes[k].is_native_class) {

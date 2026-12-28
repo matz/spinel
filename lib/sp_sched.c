@@ -669,8 +669,20 @@ static inline double wslot_since(int w) {
   unsigned long long b = SP_ATOMIC_LOAD(&g_wslot[w].since_bits, __ATOMIC_RELAXED);
   double t; memcpy(&t, &b, sizeof t); return t;
 }
+/* Main's own code takes the signals at its safe points while no other worker
+   can run the trap thread: at SPINEL_WORKERS=1, and before the first thread. */
+extern volatile int sp_sig_pending_flag;
+static int sp_sig_main_takes(void);   /* defined after the scheduler state below */
+/* A signal left pending keeps the flag up for main. The flag is stored
+   before the pending one is read, and the handler stores them in the other
+   order, all four sequentially consistent: a signal that comes in between is
+   seen here, or its own store of the flag is the last. A green thread drops
+   the flag: main looks again when it runs. */
 static void sp_recompute_safepoint_flag(void) {   /* PRE: g_sched_lock held */
-  SP_SAFEPOINT_SET(g_stw_active || g_npreempt > 0);
+  int up = g_stw_active || g_npreempt > 0;
+  if (up || !sp_sig_main_takes()) { SP_SAFEPOINT_SET(up); return; }
+  SP_ATOMIC_STORE(&sp_safepoint_flag, 0, __ATOMIC_SEQ_CST);
+  if (SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_SEQ_CST)) SP_SAFEPOINT_SET(1);
 }
 /* Ask r, running on worker w, to yield at its next safepoint poll: at the end
    of its timeslice (the monitor) or for a woken thread (SPINEL_WAKE_PREEMPT).
@@ -790,20 +802,21 @@ static unsigned char g_native_out[SP_MAX_WORKERS];    /* out of the world, roots
 #define SP_OUT_NATIVE 2   /* in a blocking native call: a sweeper thread takes its lists */
 /* mode 0: everyone (shutdown). 1: a barrier being raised -- a worker out of
    the world is counted already and stays asleep. 2: a barrier released --
-   the idle ones are kicked so each sweeps its own young lists now, while
+   the idle ones with something to sweep are kicked so each does it now, while
    its cache is warm, rather than at its next wake or by a sweeper thread. */
+static unsigned char g_cs_has[SP_MAX_WORKERS];   /* the running concurrent sweep has a task of this slot's */
 static void sched_wake_all_workers(int mode) {   /* PRE: sched lock held */
   for (int i = 1; i < sp_active_workers; i++) {
     unsigned char out = SP_ATOMIC_LOAD(&g_native_out[i], __ATOMIC_RELAXED);
     if (mode == 1 && out) continue;
-    if (mode == 2 && out != SP_OUT_IDLE) continue;
+    if (mode == 2 && (out != SP_OUT_IDLE || !g_cs_has[i])) continue;
 #ifdef SP_EV_BACKEND
     if (g_wslot[i].evfd > 0) { sched_kick_worker(i); continue; }
 #endif
     sched_kick_worker(i);
   }
   { unsigned char out0 = SP_ATOMIC_LOAD(&g_native_out[0], __ATOMIC_RELAXED);
-    if (!((mode == 1 && out0) || (mode == 2 && out0 != SP_OUT_IDLE))) sched_wake_main(); }
+    if (!((mode == 1 && out0) || (mode == 2 && (out0 != SP_OUT_IDLE || !g_cs_has[0])))) sched_wake_main(); }
 }
 /* Wake the one worker that can run a thread pinned to `wid` (see home_wid).
    Main's worker (0) waits in its pump on the shared condvar, and a signal
@@ -1129,12 +1142,21 @@ static void sp_sched_pass(void);   /* main's Thread.pass sweep, which the preemp
 
 /* Safepoint poll body: codegen emits `if (sp_safepoint_flag) sp_safepoint();` at
    loop back-edges. Park if a stop-the-world is in progress, then yield if the
-   monitor flagged this green thread as over its timeslice (design §5). */
+   monitor flagged this green thread as over its timeslice (design §5). Then
+   main runs a signal the handler left to it, whose raise may leave from here:
+   the flag is worked out again at the next poll, so it is left up. */
+void sp_sig_run_pending(void);   /* lib/sp_cold.c */
 void sp_safepoint(void) {
 #ifdef SP_THREADS
   SCHED_LOCK();
   if (g_stw_active) sp_stw_park_locked();
   sp_safepoint_preempt();
+  if (sp_sig_main_takes() && SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_ACQUIRE)) {
+    SCHED_UNLOCK();
+    sp_sig_run_pending();
+    SCHED_LOCK();
+  }
+  sp_recompute_safepoint_flag();
   SCHED_UNLOCK();
 #endif
 }
@@ -1296,7 +1318,9 @@ static SP_TLS sp_thread *g_current = NULL;   /* per-worker: the green thread thi
    lock itself would mean reworking the off-cpu handshake (deferred, see git log).
    The runnable count (RUNNABLE_INC) is the total parked-runnable count across
    every queue, for the quiescence/deadlock predicate. */
+#ifndef SP_TLS_GROUP
 SP_TLS int sp_worker_id = 0;       /* this worker's run-queue slot (0 = main); both builds */
+#endif
 /* a line each, as each worker's queue is now pushed and popped without
    the scheduler lock, concurrently with its neighbours'. */
 typedef struct { sp_thread *head, *tail;
@@ -2909,8 +2933,11 @@ static void sp_sched_conc_start(int full) {
     int i = slots[k];
     g_cs_pro_head[i] = g_cs_pro_tail[i] = NULL;
     g_cs_obj[i] = sp_gc_wslot[i].young; sp_gc_wslot[i].young = NULL;
+    /* a slot with nothing to sweep has no task, so nobody is woken for it */
+    int has = nt;
     if (g_cs_obj[i]) g_cs_tasks[nt++] = (sp_sw_task){ CS_OBJ, (short)i };
-    g_cs_tasks[nt++] = (sp_sw_task){ CS_CHUNKS, (short)i };
+    if (!sp_slab_sweep_idle(i, full)) g_cs_tasks[nt++] = (sp_sw_task){ CS_CHUNKS, (short)i };
+    g_cs_has[i] = nt > has;
   }
   if (full) {
     g_cs_obj_old = sp_gc_old_detach();
@@ -2918,12 +2945,16 @@ static void sp_sched_conc_start(int full) {
   }
   sp_mutex_rt_lock(&g_cs_lock);
   if (sp_gc_ph_on) g_cs_t0 = sp_monotonic_now();
+  int theirs = 0;   /* the tasks a sweeper thread may take */
+  for (int i = 0; i < nt; i++) if (!g_cs_owner_env || !sp_cs_task_is_owned(&g_cs_tasks[i])) theirs++;
   g_cs_ntasks = nt; SP_ATOMIC_STORE(&g_cs_finished, 0, __ATOMIC_RELAXED);
   memset(g_cs_claimed, 0, (size_t)nt);
   SP_ATOMIC_STORE(&g_cs_unclaimed, nt, __ATOMIC_RELEASE);
   g_cs_pending = 1;
   g_cs_gen++;
-  pthread_cond_broadcast(&g_cs_go);
+  /* as many sweeper threads as there are tasks for them: most cycles leave
+     them none, and each one woken for nothing costs two switches */
+  for (int i = 0; i < theirs && i < g_cs_nsweepers; i++) pthread_cond_signal(&g_cs_go);
   sp_mutex_rt_unlock(&g_cs_lock);
 }
 /* Under the barrier, at the start of the next collection (or the end of an
@@ -3512,6 +3543,9 @@ static int sched_exit_spinners_only(int may_wait) {
 }
 
 #ifdef SP_THREADS
+static int sp_sig_main_takes(void) {
+  return (g_worker_cap == 0 || !g_workers_started) && (!g_current || g_current == &g_main_thread);
+}
 /* Cooperative preemption point (called from sp_safepoint with the lock held). If
    the monitor flagged the running green thread as over its timeslice, yield to
    the fiber that ran it (sp_sched_home) exactly as Thread.pass does for a

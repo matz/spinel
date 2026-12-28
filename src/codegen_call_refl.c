@@ -99,10 +99,16 @@ void refl_own_instance_methods(Compiler *c, int ci, int pub, int prot, int priv,
 /* main's defs, Object's methods: private until a word makes them public, as the root lookup has them where the
    list runs (r->at), private where the list has no point. With `kernel` 0 or 1, only those a reopened Kernel's def
    made (cplan_kernel_def: Kernel's methods, hoisted to main) or only the others; -1 every one. */
+/* Is sc a def inside a statement of a reopened Kernel's body, which is Object's only (kr_object_arms)? */
+static int refl_kernel_inner_def(Compiler *c, const Scope *sc) {
+  return sc->class_id >= 0 && sc->class_id == comp_core_class(c, CORE_OBJECT) && sc->def_node >= 0 &&
+         nt_int(c->nt, sc->def_node, "kernel_inner", 0);
+}
 static void refl_note_top_defs_of(Compiler *c, int pub, int prot, int priv, int kernel, ReflNames *r) {
   for (int s = 1; s < c->nscopes; s++) {
     const Scope *sc = &c->scopes[s];
-    if (sc->class_id >= 0 || sc->is_cmethod || sc->entry != ENTRY_NONE || sc->def_node < 0 || sc->is_proc_form ||
+    int inner = kernel == 1 && refl_kernel_inner_def(c, sc);
+    if ((sc->class_id >= 0 && !inner) || sc->is_cmethod || sc->entry != ENTRY_NONE || sc->def_node < 0 || sc->is_proc_form ||
         !sc->name || name_is_synth_method(c, sc->name))
       continue;
     int kd = kernel >= 0 && cplan_kernel_def(c, sc->name);
@@ -110,8 +116,10 @@ static void refl_note_top_defs_of(Compiler *c, int pub, int prot, int priv, int 
     /* (Kernel's def, public unless a word of the reopening says otherwise, where it has run) */
     int v = !r->at ? (kd ? SP_VIS_PUBLIC : -1)
           : kd ? elab_kernel_def_vis_at(c, r->at - 1, sc->name) : cplan_top_def_vis(c, r->at - 1, sc->name);
+    if (inner && r->at && v < 0) v = cplan_program_method_vis(c, r->at - 1, sc->class_id, sc->name, 0);
     if (kd && v < 0) continue;
-    refl_note(r, sc->name, refl_vis_wanted(v < 0 ? SP_VIS_PRIVATE : v, pub, prot, priv));
+    /* (listed where Object's entry is there: its statement may not have run) */
+    if (refl_note(r, sc->name, refl_vis_wanted(v < 0 ? SP_VIS_PRIVATE : v, pub, prot, priv)) && inner) r->show[r->n - 1] |= REFL_OBJ;
   }
 }
 static void refl_note_top_defs(Compiler *c, int pub, int prot, int priv, ReflNames *r) {
@@ -191,10 +199,7 @@ static void refl_object_methods_vis(Compiler *c, int cid, int pub, int prot, int
         CplanCells cs;
         if (!(o.show[i] & REFL_SHOWN) || !cplan_object_def_reaches(c, cid, o.v[i])) continue;
         int vm = r->vis_mask ? r->vis_mask : 3;
-        mtab_enter(c);
-        int mi = call_target(c, -1, k, o.v[i], CT_OWN, NULL);
-        mtab_leave(c);
-        int known = (mi >= 0 && elab_def_before_call(c, r->at - 1, c->scopes[mi].def_node)) ||
+        int known = cplan_own_def_before(c, k, o.v[i], r->at - 1) ||
                     (cplan_list_cells(c, r->at - 1, r->at_cls, r->at_side, o.v[i], vm, &cs) && cplan_cells_testable(c, &cs)) ||
                     (cplan_list_cells(c, r->at - 1, k, r->at_side, o.v[i], vm, &cs) && cplan_cells_testable(c, &cs));
         if (known && refl_note(r, o.v[i], 1)) r->show[r->n - 1] |= REFL_OBJ;
@@ -337,12 +342,23 @@ static int refl_name_cells(Compiler *c, const ReflNames *r, int i, CplanCells *c
   *guarded = r->at && r->vis_mask && !(r->at_side & CT_CMETHOD) && !(r->show[i] & REFL_OWN) &&
              cplan_guarded_presence(c, ac, r->v[i], (r->at_side & CT_OWN) != 0, cs);
   if (!r->at || *guarded || (r->show[i] & (REFL_ROW | REFL_OWN))) return 0;
+  /* (a def inside a statement of Kernel's body, in Kernel's list: Object's cells of it, refl_kernel_inner_def) */
+  if ((r->show[i] & REFL_OBJ) && r->at_cls >= 0 && r->at_cls == comp_core_class(c, CORE_KERNEL))
+    return cplan_list_cells(c, r->at - 1, ac, r->at_side, r->v[i], r->vis_mask ? r->vis_mask : 3, cs) && cplan_cells_testable(c, cs);
   /* (Object's own name: the cells the list's class reads of it, where its chain's record holds them, else Object's) */
   if ((r->show[i] & REFL_OBJ) && cplan_list_cells(c, r->at - 1, r->at_cls, r->at_side, r->v[i], r->vis_mask ? r->vis_mask : 3, cs) &&
       cplan_cells_testable(c, cs))
     return 1;
   return cplan_list_cells(c, r->at - 1, ac, r->at_side, r->v[i], r->vis_mask ? r->vis_mask : 3, cs) &&
          cplan_cells_testable(c, cs);
+}
+/* Push the `n` names gathered in `names` (each with its NUL after it) onto list ta, in one call: a boxed receiver's
+   list is written out for each class it can be, and a push per name was most of such a line. */
+static void refl_flush_names(int ta, Buf *names, int *n, Buf *b) {
+  if (!*n) return;
+  buf_printf(b, "sp_PolyArray_push_names(_t%d, \"%s\", %d); ", ta, names->p, *n);
+  names->len = 0;
+  *n = 0;
 }
 /* Emit the listed names of `r` as a PolyArray of symbols. Interned at run
    time: a name the source never spells is not in the generated symbol
@@ -352,11 +368,14 @@ static int refl_name_cells(Compiler *c, const ReflNames *r, int i, CplanCells *c
 void refl_emit_sym_array(Compiler *c, int cid, ReflNames *r, Buf *b) {
   mtab_build_enter(c);
   int ta = ++g_tmp;
+  int run = 0;
+  Buf names; memset(&names, 0, sizeof names);
   buf_puts(b, "({ "); emit_root_new(b, "sp_PolyArray", ta, " ");
   for (int i = 0; i < r->n; i++) {
     CplanCells cs;
     int guarded, cells = refl_name_cells(c, r, i, &cs, &guarded);
     if (guarded) {
+      refl_flush_names(ta, &names, &run, b);
       buf_puts(b, "if (");
       emit_guarded_presence(c, &cs, b);
       buf_printf(b, " & %d) ", r->vis_mask);
@@ -375,6 +394,7 @@ void refl_emit_sym_array(Compiler *c, int cid, ReflNames *r, Buf *b) {
         if (!cs.els) continue;
       }
       else {
+        refl_flush_names(ta, &names, &run, b);
         buf_puts(b, "if (");
         int open = emit_cells_test(c, &cs, cs.els, b);
         buf_printf(b, "%d", cs.els);
@@ -391,10 +411,18 @@ void refl_emit_sym_array(Compiler *c, int cid, ReflNames *r, Buf *b) {
     if (!guarded && !cells && r->at && (r->at_side & CT_OWN) && !(r->at_side & CT_CMETHOD) && !(r->show[i] & (REFL_ROW | REFL_OWN)) &&
         elab_own_defs_all_after(c, r->at_cls, r->v[i], r->at - 1))
       continue;
+    if (!guarded) {
+      emit_c_escaped(&names, r->v[i]);
+      buf_puts(&names, "\\000");
+      run++;
+      continue;
+    }
     buf_printf(b, "sp_PolyArray_push(_t%d, sp_box_sym(sp_sym_intern(", ta);
     emit_str_literal(b, r->v[i]);
     buf_puts(b, "))); ");
   }
+  refl_flush_names(ta, &names, &run, b);
+  free(names.p);
   buf_printf(b, "_t%d; })", ta);
   mtab_build_leave(c);
 }
@@ -700,7 +728,7 @@ void refl_core_instance_methods(Compiler *c, const char *cls, int vm, int inheri
     /* (Object's own: not the reopened Kernel's defs, which its table holds beside its own) */
     if (slot == CORE_OBJECT && !inherit)
       for (int s = 1; s < c->nscopes; s++)
-        if (c->scopes[s].class_id < 0 && c->scopes[s].name && cplan_kernel_def(c, c->scopes[s].name))
+        if ((c->scopes[s].class_id < 0 || refl_kernel_inner_def(c, &c->scopes[s])) && c->scopes[s].name && cplan_kernel_def(c, c->scopes[s].name))
           refl_note_row(r, c->scopes[s].name, 0);
     if (uk >= 0 && c->classes[uk].is_builtin_const && c->classes[uk].enclosing_class < 0)
       refl_own_instance_methods(c, uk, pub, prot, priv, 1, r);

@@ -1,0 +1,31 @@
+recv
+3
+recv
+arg v
+"v"
+recv
+arg 1
+arg 2
+NoMethodError: undefined method 'none' 
+recv
+arg 1
+ArgumentError: wrong number of arguments (given 1, expected 0)
+recv
+3
+recv
+arg 1
+{a: 1}
+{a: 1}
+nil
+7
+3
+NoMethodError: undefined method 'age' 
+NoMethodError: undefined method 'age' 
+"TEXT"
+nil
+NoMethodError: undefined method '+' 
+49000
+3
+"v"
+nil
+[3, "v"]

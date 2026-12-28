@@ -62,6 +62,8 @@ void sp_dsend_install(const sp_DsendTable *t);
 /* recv.send(name, *argv, &blk), or public_send with public_only. kwpos as a
    Method call's (1: no keywords, 2: the last argument is the keywords).
    argv is the caller's, rooted. */
+/* an OpenStruct's answer to a name none of the program's methods took (lib/sp_poly_cold.c) */
+sp_bool sp_OpenStruct_send_missing(sp_RbVal v, sp_sym name, int argc, const sp_RbVal *argv, sp_RbVal *out);
 sp_RbVal sp_dsend_dyn(sp_RbVal recv, sp_sym name, int argc, const sp_RbVal *argv, struct sp_Proc *blk, int kwpos, int public_only);
 
 #endif

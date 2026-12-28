@@ -1376,7 +1376,9 @@ static void sp_slab_avail_push(sp_slab_chunk *ch) {
 /* An explicit free, from anywhere: a payload its container dropped, a pooled
    header over the pool's cap, a malloc'd block. The slot leaves every
    generation and loses its marks; the chunk goes back on the owner's list. */
+#ifndef SP_TLS_GROUP
 SP_TLS unsigned long sp_slab_frees = 0;   /* this thread's explicit frees, counted (sp_gc_die_cb reads it around a recycler) */
+#endif
 #ifdef SP_BIG_MAP_MIN
 #define SP_SLAB_FREE_OUTSIDE(p) do { if (!sp_big_unmap(p)) free(p); } while (0)
 #else
@@ -1552,9 +1554,27 @@ void sp_slab_quarantine_trim(void) {
   }
   sp_slab_quar_bytes = 0;
 }
+#define SP_SLAB_IDLE_LOOK 64   /* chunks sp_slab_sweep_idle reads before it says "sweep" */
 void sp_slab_epoch_flip(void) {
   sp_slab_runs_release();
   sp_slab_epoch = sp_slab_epoch + 1;   /* under the barrier: nobody allocates or sweeps meanwhile */
+}
+/* Would sp_slab_sweep_worker find nothing in this worker's chunks? Read under
+   the barrier after the epoch flip, when no one else writes the flags. A full
+   cycle looks at every chunk with an old object, and its owner hands the empty
+   ones back afterwards, so there only a worker with no chunk is idle. A worker
+   with many chunks is left to the sweep: this walk is the collector's time. */
+int sp_slab_sweep_idle(int wid, int full) {
+  if (sp_slab_on <= 0 || wid < 0 || wid >= SP_SLAB_NWK) return 1;
+  if (sp_slab_verify_on) return 0;
+  unsigned pe = (sp_slab_epoch & 1) ^ 1;
+  int look = SP_SLAB_IDLE_LOOK;
+  for (sp_slab_chunk *ch = SP_ATOMIC_LOAD(&sp_slab_wk[wid].owned, __ATOMIC_ACQUIRE); ch; ch = ch->own_next) {
+    if (full || look-- == 0) return 0;
+    if (!ch->in_use) continue;
+    if (sf_load(&ch->has_young[pe]) || sf_load(&ch->has_mark) || sf_load(&ch->has_parked)) return 0;
+  }
+  return 1;
 }
 /* Every chunk one worker owns, in one pass over the bitmaps. The epoch to
    reclaim from is the one before the current; `full` frees the old

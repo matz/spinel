@@ -331,7 +331,7 @@ static void lower_scratch_reset(LowerCtx *lc) {
   /* a span's row keeps what the step's first span made it ask of the whole
      program: the program's names and answers (lower_settle drops them) */
   if (!lc->span) {
-    for (int i = 0; i < 5; i++) lc->prog_memo[i] = -1;
+    for (int i = 0; i < 6; i++) lc->prog_memo[i] = -1;
     lc->send_defined[0] = lc->send_defined[1] = 0;
     lc->send_scanned[0] = lc->send_scanned[1] = 0;
   }
@@ -406,6 +406,11 @@ static int lower_span_sites(Compiler *c, LowerCtx *lc, const Lowering *w);
    of its kinds, each a body owner, in ascending id, and the statements the
    owner's body held when it was reached, in order: a statement a visit
    inserts is not visited, one it moves is visited where it stood. */
+static int lower_id_cmp(const void *a, const void *b) {
+  int x = *(const int *)a, y = *(const int *)b;
+  return (x > y) - (x < y);
+}
+
 static int lower_sites(Compiler *c, LowerCtx *lc, const Lowering *w, int ask, int *first) {
   const NodeTable *nt = c->nt;
   KindSet set = kind_set_of(w);
@@ -417,8 +422,109 @@ static int lower_sites(Compiler *c, LowerCtx *lc, const Lowering *w, int ask, in
     return r ? r : nt->edits != edits;
   }
   if (lc->span && !ask) return lower_span_sites(c, lc, w);
-  for (int id = 0; id < end; id++)
-    if (lower_enters(nt, w, &set, id)) n += lower_site(c, lc, w, id, ask, first);
+  /* Collect every distinct NodeKind that lower_enters can match. */
+  enum { LOWER_SITE_MAX_KINDS = LW_MAX_KINDS + 8 };
+  NodeKind ks[LOWER_SITE_MAX_KINDS];
+  int nk = 0, overflow = 0;
+  for (int k = 0; k < LW_MAX_KINDS && w->kinds[k]; k++) {
+    int dup = 0;
+    for (int j = 0; j < nk; j++) if (ks[j] == w->kinds[k]) { dup = 1; break; }
+    if (!dup) ks[nk++] = w->kinds[k];
+  }
+  if (w->flags & LF_FRAMES) {
+    int ncdk = 0;
+    const NodeKind *cdk = class_def_kinds(&ncdk);
+    for (int k = 0; k < ncdk; k++) {
+      int dup = kind_set_has(&set, cdk[k]);
+      for (int j = 0; !dup && j < nk; j++) if (ks[j] == cdk[k]) dup = 1;
+      if (!dup) {
+        if (nk == LOWER_SITE_MAX_KINDS) { overflow = 1; break; }
+        ks[nk++] = cdk[k];
+      }
+    }
+  }
+  if (overflow) {
+    for (int id = 0; id < end; id++)
+      if (lower_enters(nt, w, &set, id)) n += lower_site(c, lc, w, id, ask, first);
+    return n;
+  }
+  if (nk == 0) return 0;
+  /* Single-kind fast path: iterate nt_nodes_of_kind directly without copying;
+     restart from id + 1 only if a visit drops the kind index or retypes a
+     node INTO ks[0] (leavers are already filtered live by lower_enters). */
+  if (nk == 1) {
+    int cur = 0;
+    while (cur < end) {
+      NtKindIter it = nt_kind_iter_begin(nt, ks[0]);
+      int lo = 0, hi = it.n;
+      while (lo < hi) {
+        int m = lo + (hi - lo) / 2;
+        if (it.ids[m] < cur) lo = m + 1; else hi = m;
+      }
+      unsigned dv0 = nt->kind_drop_ver;
+      unsigned jv0 = nt_kind_join_ver(nt, ks[0]);
+      int restarted = 0;
+      for (int i = lo; i < it.n; i++) {
+        int id = it.ids[i];
+        if (id >= end) break;
+        if (lower_enters(nt, w, &set, id)) n += lower_site(c, lc, w, id, ask, first);
+        if (nt->kind_drop_ver != dv0 || nt_kind_join_ver(nt, ks[0]) != jv0) {
+          cur = id + 1; restarted = 1; break;
+        }
+      }
+      nt_kind_iter_close(&it);
+      if (!restarted) break;
+    }
+    return n;
+  }
+  /* Multi-kind path: merge matching ids in [cur, end) in ascending id order. */
+  int sbuf[256], *hbuf = NULL, hcap = 0;
+  int cur = 0;
+  while (cur < end) {
+    int total = 0, nonempty = 0;
+    int *buf = sbuf, cap = (int)(sizeof sbuf / sizeof sbuf[0]);
+    for (int k = 0; k < nk; k++) {
+      int cnt = 0;
+      const int *ids = nt_nodes_of_kind(nt, ks[k], &cnt);
+      int lo = 0, hi = cnt;
+      while (lo < hi) {
+        int m = lo + (hi - lo) / 2;
+        if (ids[m] < cur) lo = m + 1; else hi = m;
+      }
+      int lo2 = lo, hi2 = cnt;
+      while (lo2 < hi2) {
+        int m = lo2 + (hi2 - lo2) / 2;
+        if (ids[m] < end) lo2 = m + 1; else hi2 = m;
+      }
+      int len = lo2 - lo;
+      if (len <= 0) continue;
+      if (total + len > cap) {
+        int need = total + len;
+        if (need > hcap) SP_VEC_ENSURE(hbuf, hcap, need, 512);
+        if (buf == sbuf && total > 0) memcpy(hbuf, sbuf, sizeof(int) * (size_t)total);
+        buf = hbuf; cap = hcap;
+      }
+      memcpy(buf + total, ids + lo, sizeof(int) * (size_t)len);
+      total += len;
+      nonempty++;
+    }
+    if (total == 0) break;
+    if (nonempty > 1) qsort(buf, (size_t)total, sizeof(int), lower_id_cmp);
+    unsigned dv0 = nt->kind_drop_ver;
+    unsigned jv0[LOWER_SITE_MAX_KINDS];
+    for (int k = 0; k < nk; k++) jv0[k] = nt_kind_join_ver(nt, ks[k]);
+    int restarted = 0;
+    for (int i = 0; i < total; i++) {
+      int id = buf[i];
+      if (lower_enters(nt, w, &set, id)) n += lower_site(c, lc, w, id, ask, first);
+      int joined = nt->kind_drop_ver != dv0;
+      for (int k = 0; !joined && k < nk; k++)
+        if (nt_kind_join_ver(nt, ks[k]) != jv0[k]) joined = 1;
+      if (joined) { cur = id + 1; restarted = 1; break; }
+    }
+    if (!restarted) break;
+  }
+  free(hbuf);
   return n;
 }
 

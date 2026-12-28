@@ -45,6 +45,12 @@ sp_Proc *sp_proc_shape_from(sp_Proc *p, sp_RbVal v) {
 }
 sp_int sp_proc_arity(sp_Proc *p) { return p ? p->arity : 0; }
 sp_bool sp_proc_lambda_p(sp_Proc *p) { return p ? p->lambda_p : FALSE; }
+/* `lambda(&p)`: a lambda is answered as it is, a Proc a block made is refused, and so is no Proc */
+sp_Proc *sp_lambda_of(sp_Proc *p) {
+  if (!p) sp_raise_cls("ArgumentError", "tried to create Proc object without a block");
+  if (!p->lambda_p) sp_raise_cls("ArgumentError", "the lambda method requires a literal block");
+  return p;
+}
 /* Proc#inspect: CRuby prints "#<Proc:0xADDR file:line (lambda)>", the file
    and line of the block or lambda it was built from (sp_proc_at), a
    Symbol's to_proc its name; one with neither (a Method's to_proc, a
@@ -163,6 +169,15 @@ sp_Curry *sp_curry_new_n(sp_Proc *p, sp_int n, sp_int max) {
   sp_Curry *c = sp_curry_new(p);
   c->arity = n < 0 ? 0 : n;
   return c;
+}
+/* curry with no count on a curried proc: another with the arguments so far, as CRuby makes one */
+sp_Curry *sp_curry_copy(sp_Curry *c) {
+  if (!c) return NULL;
+  SP_GC_ROOT(c);
+  size_t size = sizeof(sp_Curry) + sizeof(sp_RbVal) * (size_t)c->nargs;   /* (c itself is as large) */
+  sp_Curry *n = (sp_Curry *)sp_gc_alloc(size, NULL, sp_curry_scan);
+  memcpy(n, c, size);
+  return n;
 }
 /* Each accumulated argument is stored boxed so a non-int arg (a String, an
    object, ...) keeps its type through the deferred call (#3183). */

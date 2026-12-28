@@ -1,0 +1,11 @@
+ensure
+private method 'a' called for class K
+private method 'c' called for an instance of K2
+2
+undefined method 'absent' for class '#<Class:K>'
+:absent
+undefined method 'gone' for class '#<Class:K>'
+undefined method 'nowhere' for class '#<Class:K>'
+undefined method 'nothing' for class 'K'
+undefined method 'lost' for class '#<Class:K>'
+5

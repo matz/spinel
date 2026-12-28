@@ -18,7 +18,22 @@
 
 #include "fluxpinel.h"
 #include <sys/ioctl.h>
+#ifdef _WIN32
+/* The console of Windows has no termios: IO#raw and IO#noecho set the mode
+   of the console handle. Only the calls the file makes are declared, as
+   <windows.h> would bring its own sockets next to the shim's. */
+#include <io.h>
+__declspec(dllimport) int __stdcall GetConsoleMode(void *h, unsigned long *mode);
+__declspec(dllimport) int __stdcall SetConsoleMode(void *h, unsigned long mode);
+#define FX_CON_PROCESSED_INPUT 0x0001
+#define FX_CON_LINE_INPUT      0x0002
+#define FX_CON_ECHO_INPUT      0x0004
+#define FX_CON_VT_INPUT        0x0200
+typedef unsigned long fx_tty_state;
+#else
 #include <termios.h>
+typedef struct termios fx_tty_state;
+#endif
 
 #define FX_IS(s) (!strcmp(name, (s)))
 
@@ -669,7 +684,7 @@ static void fx_builtin_consts(void) {
   SP_GC_ROOT_RBVAL(sep);
   fx_const_set(file, sp_sym_intern("SEPARATOR"), sep);
   fx_const_set(file, sp_sym_intern("Separator"), sep);
-  fx_const_set(file, sp_sym_intern("PATH_SEPARATOR"), fx_frozen_cstr(":"));
+  fx_const_set(file, sp_sym_intern("PATH_SEPARATOR"), fx_frozen_cstr(FX_PATH_SEP_S));
   /* the null device is IO's, and File's through it; the File of Fluxpinel is
      no subclass of IO, so both are set, as the seek whences above */
   fx_const_set(ios[0], sp_sym_intern("NULL"), fx_frozen_cstr("/dev/null"));
@@ -856,7 +871,36 @@ static void fx_tty_opts(sp_RbVal kw, int *min, int *time, int *intr) {
 
 /* Sets the mode kind (1 raw, 2 noecho) on fd and leaves the settings before
    it in *saved. */
-static void fx_tty_mode(int fd, struct termios *saved, int kind, sp_RbVal kw) {
+#ifdef _WIN32
+static void fx_tty_set(int fd, const fx_tty_state *st) {
+  SetConsoleMode((void *)_get_osfhandle(fd), *st);
+}
+
+/* min: and time: have no console mode; they are read and left. intr: keeps
+   Ctrl-C as a signal. */
+static void fx_tty_mode(int fd, fx_tty_state *saved, int kind, sp_RbVal kw) {
+  void *h = (void *)_get_osfhandle(fd);
+  if (h == (void *)-1 || !GetConsoleMode(h, saved)) { errno = ENOTTY; fx_tty_raise(); }
+  unsigned long m = *saved;
+  if (kind == 1) {
+    int min = -1, time = -1, intr = 0;
+    if (kw.tag != SP_TAG_NIL) fx_tty_opts(kw, &min, &time, &intr);
+    m &= ~(unsigned long)(FX_CON_LINE_INPUT | FX_CON_ECHO_INPUT);
+    /* set, not kept: an outer raw (or a raw!) has cleared it */
+    if (intr) m |= FX_CON_PROCESSED_INPUT;
+    else m &= ~(unsigned long)FX_CON_PROCESSED_INPUT;
+    m |= FX_CON_VT_INPUT;
+  } else {
+    m &= ~(unsigned long)FX_CON_ECHO_INPUT;
+  }
+  if (!SetConsoleMode(h, m)) { errno = ENOTTY; fx_tty_raise(); }
+}
+#else
+static void fx_tty_set(int fd, const fx_tty_state *st) {
+  tcsetattr(fd, TCSANOW, st);
+}
+
+static void fx_tty_mode(int fd, fx_tty_state *saved, int kind, sp_RbVal kw) {
   if (tcgetattr(fd, saved) != 0) fx_tty_raise();
   struct termios t = *saved;
   if (kind == 1) {
@@ -876,13 +920,14 @@ static void fx_tty_mode(int fd, struct termios *saved, int kind, sp_RbVal kw) {
   }
   if (tcsetattr(fd, TCSANOW, &t) != 0) fx_tty_raise();
 }
+#endif
 
 /* The block form: the block takes the IO, and the settings come back when
    the block ends, also by a raise or a jump. Answers the value of the
    block. */
 static sp_RbVal fx_tty_with(sp_RbVal r, int kind, sp_RbVal kw, const FxBlock *blk) {
   int fd = (int)sp_File_fileno((sp_File *)r.v.p);
-  struct termios saved;
+  fx_tty_state saved;
   fx_tty_mode(fd, &saved, kind, kw);
   sp_RbVal v = sp_box_nil();
   SP_GC_ROOT_RBVAL(v);
@@ -894,11 +939,11 @@ static sp_RbVal fx_tty_with(sp_RbVal r, int kind, sp_RbVal kw, const FxBlock *bl
     sp_exc_top--;
   } else {
     FX_TRY_LANDED(depth);
-    tcsetattr(fd, TCSANOW, &saved);
+    fx_tty_set(fd, &saved);
     if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
     fx_reraise(fx_caught());
   }
-  tcsetattr(fd, TCSANOW, &saved);
+  fx_tty_set(fd, &saved);
   return v;
 }
 
@@ -915,7 +960,7 @@ static int fx_io_console(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
   if (kw && !raw && !bang) sp_raise_cls("ArgumentError", "wrong number of arguments (given 1, expected 0)");
   sp_RbVal opts = kw ? argv[0] : sp_box_nil();
   if (bang) {
-    struct termios saved;
+    fx_tty_state saved;
     fx_tty_mode((int)sp_File_fileno((sp_File *)r.v.p), &saved, 1, opts);
     *out = r;
     return 1;
@@ -1115,9 +1160,11 @@ static int fx_io_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp
         size_t len = sp_str_byte_len(s);
 #ifdef IOCPARM_LEN
         size_t need = IOCPARM_LEN(req);
-#else
+#elif defined(_IOC_SIZE)
         size_t need = _IOC_SIZE(req);   /* 0 for the old requests of Linux (TIOCGWINSZ is 0x5413): 256 at least, as CRuby takes there */
         if (need < 256) need = 256;
+#else
+        size_t need = 256;   /* Windows: a request does not encode its length */
 #endif
         bin = sp_str_is_binary(s);
         slen = len < need + 1 ? need + 1 : len;

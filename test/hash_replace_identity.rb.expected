@@ -1,0 +1,12 @@
+symbol keys: [[:b], true]
+symbol keys, from a plain one: [{b: 2}, false]
+into an empty one: true
+from an empty one: true
+itself: true
+string keys, from a plain one: [false, 2, 2]
+array keys, from a plain one: [{[1] => 3}, false]
+array keys: [true, 1, nil]
+elements: [true, false, {d: 2}]
+parameter: [true, false, false]
+transform_values!: true
+update: false

@@ -14,7 +14,7 @@ IO#raw: Errno::ENOTTY: Not a character device
 IO#noecho: Errno::ENOTTY: Not a character device
 Socket.new: Errno::ENOSYS: Function not implemented - socket(2)
 Socket.getaddrinfo: Socket::ResolutionError: getaddrinfo: name resolution failed
-Dir.entries: Errno::ENOENT: No such file or directory @ dir_initialize - /
-Dir.new: Errno::ENOENT: No such file or directory @ dir_initialize - /
+Dir.entries: Errno::ENOSYS: Function not implemented @ dir_initialize - /
+Dir.new: Errno::ENOSYS: Function not implemented @ dir_initialize - /
 begin nested 8: :bottom
 begin nested 40: SystemStackError: stack level too deep

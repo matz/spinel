@@ -169,11 +169,11 @@ sources makes them read it.
 
 newlib declares calls whose definition it leaves to the board, such as
 `getcwd`, `getuid`, `pipe` and `sigaction`, and leaves out some the
-runtime calls, such as `getline` and `lstat`. `lib/newlib/sp_newlib.c`
+runtime calls, such as `getline`. `lib/newlib/sp_newlib.c`
 defines each one the runtime reaches as a weak function: it fails with
 `ENOSYS`, or answers as a board with no processes, users or signals does
-(`getuid` is 0, `sigprocmask` succeeds, `umask` is 022); `getline` and
-`lstat` call newlib's `__getline` and `stat`. Under picolibc, `getline`
+(`getuid` is 0, `sigprocmask` succeeds, `umask` is 022); `getline`
+calls newlib's `__getline`. Under picolibc, `getline`
 and `getdelim` name an inline reader of `lib/newlib/stdio.h` instead of
 picolibc's, which answers 0 rather than -1 at the end of the stream and can
 write a line's NUL one byte past its buffer.
@@ -184,7 +184,8 @@ them, where the environment does not declare them, so they need no archive:
 timers, and `gai_strerror` where `<netdb.h>` is missing or defines no
 `AI_PASSIVE`, or is lwIP's without `LWIP_NETDB_HAS_GAI_STRERROR`. The three
 read `gettimeofday`, so every clock is the wall clock and `sleep` spins on
-it; `gai_strerror` answers one message.
+it; `gai_strerror` answers one message. `lstat`, which newlib does not
+declare, is one too, and calls `stat`.
 
 Under `SP_NO_SIGNALS`, the runtime calls neither `signal` nor `sigprocmask`
 on the paths every library keeps. A library links without the archive under

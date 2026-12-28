@@ -10348,15 +10348,57 @@ static void sym_proc_lambda(Compiler *c, int id, const char *name, int name_arg)
   comp_grow_node_arrays(c);
 }
 
-/* Is call id Kernel's proc or Proc.new, with nothing but its block? The Proc it answers is the block itself. */
+/* The class or module body, or the def outside any, node n stands in, looking through the defs of a class body;
+   *block: a block is on the way. -1 for the top level */
+static int proc_home_of(Compiler *c, int n, int *block) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int def = -1;
+  for (int a = par[n]; a >= 0; a = par[a]) {
+    NodeKind k = nt_kind(nt, a);
+    if (nt_is_block_kind(k)) *block = 1;
+    else if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return a;
+    else if (k == NK_DefNode) def = a;
+  }
+  return def;
+}
+/* Is the bare `proc` or `lambda` id Kernel's though the program has a method of the name: is each one a def in the body of a plain
+   class, one written with no superclass, and does the call stand in no such class, no module, no block and no top-level
+   def, whose self might be such a class's object? Asked before the classes are known, of the text alone. */
+static int proc_off_its_classes(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int blk = 0, home = proc_home_of(c, id, &blk);
+  if (blk || (home >= 0 && nt_kind(nt, home) != NK_ClassNode)) return 0;
+  int hp = home >= 0 ? nt_ref(nt, home, "constant_path") : -1;
+  const char *hn = hp >= 0 ? nt_str(nt, hp, "name") : NULL;
+  if (home >= 0 && (!hn || nt_ref(nt, home, "superclass") >= 0 || is_builtin_reopen(hn))) return 0;
+  /* (a name the text spells may be given a method by define_method, alias_method or attr_reader; a splice makes more) */
+  NT_FOREACH_KIND(nt, NK_SymbolNode, s) if (nt_str(nt, s, "value") && sp_streq(nt_str(nt, s, "value"), nm)) return 0;
+  NT_FOREACH_KIND(nt, NK_StringNode, s) if (nt_str(nt, s, "content") && strstr(nt_str(nt, s, "content"), nm)) return 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    if (!nt_str(nt, d, "name") || !sp_streq(nt_str(nt, d, "name"), nm)) continue;
+    int db = 0, k = proc_home_of(c, d, &db), cp = k >= 0 && nt_kind(nt, k) == NK_ClassNode ? nt_ref(nt, k, "constant_path") : -1;
+    const char *cn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+    if (db || !cn || is_builtin_reopen(cn) || (hn && sp_streq(cn, hn))) return 0;
+    NT_FOREACH_KIND(nt, NK_ClassNode, o) {
+      int op = nt_ref(nt, o, "constant_path"), sup = nt_ref(nt, o, "superclass");
+      if (sup >= 0 && op >= 0 && nt_str(nt, op, "name") && sp_streq(nt_str(nt, op, "name"), cn)) return 0;
+    }
+  }
+  return 1;
+}
+/* Is call id Kernel's proc or lambda, or Proc.new, with nothing but its block? The Proc it answers to a lambda's is the
+   block itself. */
 static int block_makes_proc_call(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
   int recv = nt_ref(nt, id, "receiver"), ac = 0;
   nt_call_args(nt, id, &ac);
   if (!nm || ac > 0 || nt_safe_nav(nt, id)) return 0;
-  if (sp_streq(nm, "proc"))
-    return !an_user_defines_method(c, nm) && !ct_method_defined(nt, nm) && (recv < 0 || (nt_kind(nt, recv) == NK_ConstantReadNode && nt_name_is(nt, recv, SYM_KERNEL)));
+  if (sp_streq(nm, "proc") || sp_streq(nm, "lambda"))
+    return (recv < 0 || (nt_kind(nt, recv) == NK_ConstantReadNode && nt_name_is(nt, recv, SYM_KERNEL))) &&
+           ((!an_user_defines_method(c, nm) && !ct_method_defined(nt, nm)) || (recv < 0 && proc_off_its_classes(c, id)));
   return sp_streq(nm, "new") && recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode && sp_streq(nt_str(nt, recv, "name"), "Proc") &&
          const_node_class_index(c, recv) < 0 && !an_defines_for_class_value(c, nm);
 }
@@ -10369,7 +10411,7 @@ int desugar_sym_to_proc_lambda_at(Compiler *c, LowerCtx *lc, int id) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
-  /* (`proc(&:sym)` and `Proc.new(&:sym)` answer the Symbol's own lambda too) */
+  /* (`proc(&:sym)`, `lambda(&:sym)` and `Proc.new(&:sym)` answer the Symbol's own lambda too) */
   int ba = nt_call_block_arg(nt, id), bx = ba >= 0 ? nt_ref(nt, ba, "expression") : -1, bn = nt_ref(nt, id, "block");
   const char *bs = bx >= 0 && nt_kind(nt, bx) == NK_SymbolNode ? nt_str(nt, bx, "value")
                  : bn >= 0 && nt_int(nt, bn, "sym_proc_block", 0) ? nt_str(nt, bn, "stp_name") : NULL;   /* (LW_SYM_PROC_BLOCK's) */

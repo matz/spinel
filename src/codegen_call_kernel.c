@@ -752,6 +752,7 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
       else buf_printf(b, "(sp_%s *)(%s)%s)", c->classes[hdef].c_name, hs.p, blk);
       free(hs.p); free(hbox.p);
     }
+    else if (cplan_hash_conv_roots(c, id, av[0], at)) { buf_puts(b, "sp_kernel_hash("); emit_boxed(c, av[0], b); buf_puts(b, ")"); }
     else if (at == TY_NIL || empty_arr_lit) {
       /* result type is TY_POLY_POLY_HASH: emit the raw hash pointer */
       buf_puts(b, "((void)("); emit_expr_for_effect(c, av[0], b);

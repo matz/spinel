@@ -1,0 +1,31 @@
+plain: {of: "Plain"}
+sub: {of: "Sub"}
+own: {own: 1}
+string: {of: "String"}
+integer: {of: "Integer"}
+float: {of: "Float"}
+symbol: {of: "Symbol"}
+range: {of: "Range"}
+array: {of: "Array"}
+empty: {of: "Array"}
+literal: {}
+nil: {}
+hash: {a: 1}
+object: {of: "Object"}
+mixed: {of: "Plain"}
+mixed: {of: "Sub"}
+mixed: {own: 1}
+mixed: {of: "String"}
+mixed: {of: "Integer"}
+mixed: {of: "Float"}
+mixed: {of: "Symbol"}
+mixed: {of: "Range"}
+mixed: {of: "Array"}
+mixed: {of: "Array"}
+mixed: {}
+mixed: {}
+mixed: {a: 1}
+mixed: {of: "TrueClass"}
+mixed: {of: "Object"}
+{of: "Plain", more: 2}
+2

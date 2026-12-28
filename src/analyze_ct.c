@@ -3256,6 +3256,12 @@ static int ct_bind_read(CtBind *b, int id, int lv, int par, int gpar) {
     else if (b->blocks++) return 0;
     return 1;
   }
+  /* (self's method the macro took: the local, written in the call's statements) */
+  if (v && v->v.k == CT_METHOD && nt_kind(nt, par) != NK_DefinedNode) {
+    if (!ct_promote(b, l, nm)) return 0;
+    if (b->apply) nt_node_set_str(nt, id, "name", ct_promoted(b, b->frame, nm));
+    return 1;
+  }
   if (!v || v->v.k != CT_VALUE || nt_kind(nt, par) == NK_DefinedNode || nt_kind(nt, par) == NK_BlockArgumentNode)
     return 0;
   Mv mv = v->v.mv;
@@ -3523,11 +3529,15 @@ static int ct_tmp_read(const CtEnv *e, int tmp) {
   return 0;
 }
 
+/* is effect f a local's write of `instance_method(name)` itself, not of a local that holds one (`copy = orig`)? */
+static int ct_fx_takes_method(const CtFx *f) { return f->k == CT_FX_LOCAL && f->val.k == CT_METHOD && f->nfold > 0; }
+
 /* is effect f one the call's statements carry: a definition, a residual,
-   or the write of a promoted local */
+   the write of a promoted local, or a method taken, which raises where a
+   statement left as written has removed it, read or not */
 static int ct_fx_kept(const CtBind *b, const CtFx *f) {
   if (f->k == CT_FX_CODE) return !f->names || ct_tmp_read(b->e, f->cls);
-  return f->k != CT_FX_LOCAL || ct_promoted(b, f->frame, f->name) != NULL;
+  return f->k != CT_FX_LOCAL || ct_fx_takes_method(f) || ct_promoted(b, f->frame, f->name) != NULL;
 }
 
 static int ct_bind_fx(CtBind *b, Compiler *c, int list, const CtFx *f, int code) {
@@ -3629,11 +3639,11 @@ static int ct_fx_answers(const NodeTable *nt, const CtEnv *e, const CtFx *f) {
   return 1;
 }
 
-/* Is the method effect f, an alias_method, renames there for certain when it runs: one an earlier effect of the
-   call makes, one the record places in class cls at p, or, where the program has none of the name, one every
-   Object has (cls no BasicObject's)? Written back without it, the alias would not raise its NameError. */
-static int ct_alias_target_there(Compiler *c, const CtEnv *e, int f, int cls, LoadPoint p) {
-  const char *old = e->fx[f].attrs[1];
+/* Is the method `old`, which effect f renames (alias_method) or takes (instance_method), there for certain when it
+   runs: one an earlier effect of the call makes, one the record places in class cls at p, or, where the program has
+   none of the name, one every Object has (cls no BasicObject's)? Written back without it, the effect would not raise
+   its NameError. */
+static int ct_target_there(Compiler *c, const CtEnv *e, int f, const char *old, int cls, LoadPoint p) {
   for (int i = 0; i < f; i++) if (!e->fx[i].sg && !ct_fx_each_name(&e->fx[i], ct_name_is, &old)) return 1;
   const LrDef *d = NULL;
   int at = elab_method_at(c, cls, old, 0, p, &d);
@@ -3821,18 +3831,23 @@ static int ct_code_stmt(CtBind *b, int call, const CtFx *f) {
   return st;
 }
 
+/* each name f's code spells for the run (f->fold), as its Symbol in the clone `copy` of `code` */
+static void ct_write_folds(NodeTable *nt, const CtFx *f, int code, int copy) {
+  for (int i = 0; i < f->nfold; i++) {
+    int t = ct_twin(nt, code, copy, f->fold[i]);
+    if (t < 0) continue;
+    nt_node_reset(nt, t, "SymbolNode");
+    nt_node_set_str(nt, t, "value", f->foldv[i]);
+  }
+}
+
 static int ct_fx_stmt(CtBind *b, Compiler *c, int list, int call, const CtFx *f) {
   NodeTable *nt = b->nt;
   if (f->k == CT_FX_CODE) return ct_code_stmt(b, call, f);
   if (f->k == CT_FX_CVAR_SET) return ct_cvar_stmt(b, call, f);
   if (f->k == CT_FX_CONST_SET) {
     int w = ct_node_at(nt, "ConstantWriteNode", call), v = f->vcode ? nt_clone_subtree(nt, f->vcode - 1) : ct_value_node(nt, b->e, f->val);
-    for (int i = 0; i < f->nfold; i++) {   /* each known send name, as its Symbol */
-      int t = ct_twin(nt, f->vcode - 1, v, f->fold[i]);
-      if (t < 0) continue;
-      nt_node_reset(nt, t, "SymbolNode");
-      nt_node_set_str(nt, t, "value", f->foldv[i]);
-    }
+    ct_write_folds(nt, f, f->vcode - 1, v);
     if (f->vcode) ct_bind_fx(b, c, list, f, v);
     nt_node_set_str(nt, w, "name", f->name);
     nt_node_set_ref(nt, w, "value", v);
@@ -3873,8 +3888,12 @@ static int ct_fx_stmt(CtBind *b, Compiler *c, int list, int call, const CtFx *f)
   }
   if (f->k == CT_FX_RESIDUAL || f->k == CT_FX_LOCAL) {
     int st = nt_clone_subtree(nt, f->site);
+    ct_write_folds(nt, f, f->site, st);
     ct_bind_fx(b, c, list, f, f->k == CT_FX_LOCAL ? nt_ref(nt, st, "value") : st);
-    if (f->k == CT_FX_LOCAL) nt_node_set_str(nt, st, "name", ct_promoted(b, f->frame, f->name));
+    if (f->k != CT_FX_LOCAL) return st;
+    const char *to = ct_promoted(b, f->frame, f->name);
+    if (!to) return nt_ref(nt, st, "value");   /* (a method taken and not read: ct_fx_kept) */
+    nt_node_set_str(nt, st, "name", to);
     return st;
   }
   int n = f->k == CT_FX_DEFINE_METHOD ? 1 : f->nattrs;
@@ -5374,7 +5393,8 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
                 (k == CT_FX_CODE && ct_code_expr(nt, &e.fx[f]) >= 0) || k == CT_FX_DEFINE_METHOD || k == CT_FX_ATTR || k == CT_FX_LOCAL || k == CT_FX_RESIDUAL || k == CT_FX_EVAL ||
                 (k == CT_FX_CONST_SET && ct_macro_const_set_ok(c, &e, f, cls, p)));
     if (ok) ok = ct_fx_each_name(&e.fx[f], ct_name_unasked, c);
-    if (ok && k == CT_FX_ATTR && is_alias_method_name(e.fx[f].name)) ok = ct_alias_target_there(c, &e, f, cls, p);
+    if (ok && k == CT_FX_ATTR && is_alias_method_name(e.fx[f].name)) ok = ct_target_there(c, &e, f, e.fx[f].attrs[1], cls, p);
+    if (ok && ct_fx_takes_method(&e.fx[f])) ok = ct_target_there(c, &e, f, e.fx[f].foldv[0], cls, p);
     }
   if (ok) ok = (defs > 0 || raises || ct_ran_dm_refusal(nt, &e)) && !ct_macro_core_changed(c, h, e.ran, e.nran) && !ct_relied_redefined(c, nt, &e, tid, tn) &&
                !ct_ivar_outrun(c, &e);

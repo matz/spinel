@@ -357,7 +357,8 @@ static int ct_run_macro_as(const NodeTable *nt, CtEnv *e, int call, int def, CtV
 
 /* A macro on self called for its value (`kind` reading what `kind :box`
    kept): its frame runs, and must have no effect but its own locals'
-   writes, which no statement of the call carries. Not known where an
+   writes, which no statement of the call carries. A method taken is not
+   such a write: its lookup may raise. Not known where an
    argument, or an instance variable its body may read, holds a String a
    statement left as written handed on (`s << "z"; ... if short?`) */
 static int ct_macro_value(const NodeTable *nt, CtEnv *e, int call, int def, CtVal *out) {
@@ -365,7 +366,7 @@ static int ct_macro_value(const NodeTable *nt, CtEnv *e, int call, int def, CtVa
   for (int i = 0; i < e->nivar; i++) if (e->ivar[i].v.k == CT_VALUE && ct_mv_holds_rstr(e, e->ivar[i].v.mv)) return 0;
   int nfx = e->nfx, ok = ct_run_macro_as(nt, e, call, def, out) && !e->raised;
   e->raised = 0;
-  for (int i = nfx; ok && i < e->nfx; i++) ok = e->fx[i].k == CT_FX_LOCAL;
+  for (int i = nfx; ok && i < e->nfx; i++) ok = e->fx[i].k == CT_FX_LOCAL && e->fx[i].val.k != CT_METHOD;
   while (e->nfx > nfx) ct_fx_clear(&e->fx[--e->nfx]);
   if (!ok) memset(out, 0, sizeof *out);
   return ok;
@@ -1098,6 +1099,14 @@ int ct_macro_call(const NodeTable *nt, CtEnv *e, int call) {
   return def >= 0 && ct_run_macro(nt, e, call, def);
 }
 
+/* name argument `arg` is written as the Symbol `name` where f's code runs */
+static void ct_fold_name(CtFx *f, int arg, const char *name) {
+  f->fold = sp_xrealloc(f->fold, sizeof *f->fold * (size_t)(f->nfold + 1));
+  f->foldv = sp_xrealloc(f->foldv, sizeof *f->foldv * (size_t)(f->nfold + 1));
+  f->fold[f->nfold] = arg;
+  f->foldv[f->nfold++] = ct_strdup(name);
+}
+
 /* The sends on self in code `id` whose method name the run knows: each
    name argument is noted (f->fold), to be written as the Symbol where the
    code runs, which the send then names at compile time */
@@ -1110,13 +1119,8 @@ static void ct_fold_sends(const NodeTable *nt, CtEnv *e, CtFx *f, int id) {
     const int *av = ct_args(nt, id, &argc);
     Mv mn;
     if ((rv < 0 || nt_kind(nt, rv) == NK_SelfNode) && argc >= 1 && nt_kind(nt, av[0]) != NK_SymbolNode &&
-        ct_value(nt, e, av[0], &mn) && (mn.k == MV_SYM || mn.k == MV_STR) && mn.s[0] && mv_sym_plain(mn.s)) {
-      f->fold = sp_xrealloc(f->fold, sizeof *f->fold * (size_t)(f->nfold + 1));
-      f->foldv = sp_xrealloc(f->foldv,
-                             sizeof *f->foldv * (size_t)(f->nfold + 1));
-      f->fold[f->nfold] = av[0];
-      f->foldv[f->nfold++] = ct_strdup(mn.s);
-    }
+        ct_value(nt, e, av[0], &mn) && (mn.k == MV_SYM || mn.k == MV_STR) && mn.s[0] && mv_sym_plain(mn.s))
+      ct_fold_name(f, av[0], mn.s);
   }
   for (int i = 0, nr = nt_num_refs(nt, id); i < nr; i++) ct_fold_sends(nt, e, f, nt_ref_at(nt, id, i));
   for (int i = 0, na = nt_num_arrs(nt, id); i < na; i++) {
@@ -1124,6 +1128,16 @@ static void ct_fold_sends(const NodeTable *nt, CtEnv *e, CtFx *f, int id) {
     const int *v = nt_arr_at(nt, id, i, &n);
     for (int j = 0; j < n; j++) ct_fold_sends(nt, e, f, v[j]);
   }
+}
+
+/* Is node v `instance_method(name)` on self, Module's, with a name the run knows (*name)? */
+static int ct_self_instance_method(const NodeTable *nt, CtEnv *e, int v, Mv *name) {
+  int argc = 0;
+  if (!e->self_macro || v < 0 || nt_kind(nt, v) != NK_CallNode || nt_ref(nt, v, "block") >= 0) return 0;
+  const char *nm = nt_str(nt, v, "name");
+  const int *av = ct_args(nt, v, &argc);
+  return nm && !strcmp(nm, "instance_method") && argc == 1 && ct_self_core(nt, e, v, nm) && ct_value(nt, e, av[0], name) &&
+         (name->k == MV_SYM || name->k == MV_STR) && name->s[0] && mv_sym_plain(name->s);
 }
 
 /* a constant name const_set accepts and the program could have written */
@@ -1663,6 +1677,18 @@ static int ct_exec_one(const NodeTable *nt, CtEnv *e, int n) {
     const char *nm = nt_str(nt, n, "name");
     CtVal v;
     if (!nm || (nt_int(nt, n, "depth", 0) != 0 && !(e->more && nt_int(nt, n, "depth", 0) <= e->blk))) return 0;   /* a local of the scope around the block */
+    Mv mn;
+    if (nt_int(nt, n, "depth", 0) == 0 && !e->blk && ct_self_instance_method(nt, e, nt_ref(nt, n, "value"), &mn)) {
+      memset(&v, 0, sizeof v);
+      v.k = CT_METHOD;
+      CtFx *f = ct_fx(e, CT_FX_LOCAL, n);
+      int argc = 0;
+      f->name = ct_strdup(nm);
+      f->val = v;
+      ct_fold_name(f, ct_args(nt, nt_ref(nt, n, "value"), &argc)[0], mn.s);
+      ct_fx_snap(e, f);
+      return ct_env_write(e, nm, v, n);
+    }
     e->yields = e->more;
     int known = ct_eval(nt, e, nt_ref(nt, n, "value"), &v);
     e->yields = 0;

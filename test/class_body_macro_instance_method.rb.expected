@@ -1,0 +1,18 @@
+16
+16
+25
+2
+64
+64
+3
+15
+do_run/2
+do_stop/0
+"[do_run 3]"
+"[do_stop stopped]"
+do_run/-1
+"[do_stop stopped]!"
+"[do_run [do_run 7]]"
+"[do_run 7]"
+2
+4

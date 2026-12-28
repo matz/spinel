@@ -593,7 +593,7 @@ int a_call_lifts_block(Compiler *c, int id) {
   /* a builtin's name a class below the receiver's overrides is the boxed
      dispatch's (cplan_sub_over_builtin), its block one proc for every arm.
      (A pure read: the dispatch asks here with the receiver viewed boxed.) */
-  if (recv >= 0 && nt_ref(nt, id, "block") >= 0) {
+  if (recv >= 0 && nt_ref(nt, id, "block") >= 0 && an_user_defines_or_reads(c, name)) {
     an_pure_read_begin();
     int over = cplan_sub_over_builtin_rt(c, id, infer_type(c, recv));
     an_pure_read_end();

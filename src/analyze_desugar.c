@@ -23984,6 +23984,13 @@ int desugar_defined_sends(Compiler *c) {
   int changed = 0;
   NT_FOREACH_KIND(nt, NK_DefinedNode, d) {
     int v = nt_paren_single(nt, nt_ref(nt, d, "value"));
+    /* (`defined?((M)::A)` asks what `defined?(M::A)` does: the parentheses go before the path's names are bound) */
+    for (int q = v; nt_kind(nt, q) == NK_ConstantPathNode && nt_ref(nt, q, "parent") >= 0; q = nt_ref(nt, q, "parent")) {
+      int up = nt_ref(nt, q, "parent"), in = nt_paren_single(nt, up);
+      if (in < 0 || in == up) continue;
+      nt_node_set_ref(nt, q, "parent", in);
+      changed = 1;
+    }
     const char *nm = nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "name") : NULL;
     int recv = nt_ref(nt, v, "receiver"), an = 0;
     nt_call_args(nt, v, &an);

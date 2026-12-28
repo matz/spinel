@@ -5597,7 +5597,7 @@ static TyKind kconv_hash_kind(Compiler *c, int id, int arg) {
     int hci2 = ty_object_class(at), hmi = cplan_implied_target(c, id, arg, hci2, "to_hash", 0, NULL);
     if (hmi >= 0) return cplan_hash_conv_at_run(c, hmi) ? TY_POLY : (TyKind)c->scopes[hmi].ret;
   }
-  if (at == TY_POLY) return TY_POLY;             /* nil-or-hash decided at runtime */
+  if (at == TY_POLY || cplan_hash_conv_roots(c, id, arg, at)) return TY_POLY;   /* nil-or-hash decided at runtime */
   return TY_POLY_POLY_HASH;                      /* Hash(nil) / Hash([]) -> {} */
 }
 

@@ -18399,10 +18399,10 @@ static int class_has_obj_arm(Compiler *c, int i) {
   if (ci->instantiated) return 1;
   return ci->inst_below && !repr_dyn_cls(c, ty_object(i));
 }
-/* Does a value with no conversion of its own reach the program's #to_int, #to_str or #to_path at the roots? */
+/* Does a value with no conversion of its own reach the program's #to_int, #to_str, #to_path or #to_hash at the roots? */
 static int program_has_root_conv(Compiler *c) {
   return root_conv_arm_method(c, -1, "to_int") >= 0 || root_conv_arm_method(c, -1, "to_str") >= 0 ||
-         root_conv_arm_method(c, -1, "to_path") >= 0;
+         root_conv_arm_method(c, -1, "to_path") >= 0 || root_conv_arm_method(c, -1, "to_hash") >= 0;
 }
 static int program_has_obj_arm(Compiler *c) {
   for (int i = 0; i < c->nclasses; i++)
@@ -18578,7 +18578,7 @@ static void emit_root_conv_arms(Compiler *c, Buf *b, const char *mname, TyKind w
     buf_puts(b, want == TY_INT ? "*ok = 1; return sp_obj_to_int_answer(cls_id, r); }\n" : "return sp_poly_unbox_s(r); }\n");
   }
 }
-static const char *const root_conv_names[] = { "to_int", "to_str", "to_path" };
+static const char *const root_conv_names[] = { "to_int", "to_str", "to_path", "to_hash" };
 /* sp_root_conv_fn: a builtin value's conversion (main's and Object.new's included) through the roots' method, which
    CRuby's lookup reaches from a class with none of its own; a top-level def that reads self only on main, whose self
    its lowering takes */
@@ -18632,16 +18632,19 @@ int node_may_own_to_int(Compiler *c, int node) {
 }
 static void emit_root_conv_fn(Compiler *c, Buf *b) {
   buf_puts(b, "static sp_RbVal sp_root_conv_rt(int which, sp_RbVal self, int *found) {\n  *found = 1; switch (which) {\n");
-  for (int w = 0; w < 3; w++) {
+  for (int w = 0; w < 4; w++) {
     int rm = root_conv_arm_method(c, -1, root_conv_names[w]);
     if (rm < 0) continue;
     /* (3: a Rational's or Complex's own #to_int, which the runtime asks apart from the roots': those have the
        builtin's ahead of Object's) */
     if (!w && (prog_num_own_to_int(c, "Rational") || prog_num_own_to_int(c, "Complex"))) buf_puts(b, "    case 3:\n");
-    buf_printf(b, "    case %d: { ", w);
+    buf_printf(b, "    case %d: { ", w == 3 ? 4 : w);   /* (4: #to_hash, 3 being taken) */
     Buf gb = {0};
     if (emit_root_conv_guard(c, root_conv_names[w], &gb)) buf_printf(b, "if (!(%s)) break; ", gb.p);
     free(gb.p);
+    /* (Object's and Kernel's are not a BasicObject's) */
+    if (c->scopes[rm].class_id < 0 || c->scopes[rm].class_id != comp_core_class(c, CORE_BASIC_OBJECT))
+      buf_puts(b, "if (self.tag == SP_TAG_OBJ && self.cls_id == SP_BUILTIN_BASIC_OBJECT) break; ");
     int disp_ifn = root_conv_cond_disp_if(c, rm);
     if (disp_ifn >= 0) {
       /* (a top-level def under a condition: its dispatcher's else arm raises NoMethodError, which names main, where
@@ -18827,11 +18830,13 @@ static void emit_kconv_row(Compiler *c, int i, int w, int *rows, Buf *b) {
   CplanClassHook h = cplan_conv_bridge_hook(c, i, kconv_name(w), TY_UNKNOWN, 1, &reader);
   int tmi = h.mi, callee = h.def_class;
   if (callee < 0) {
-    /* (#to_int's and #to_str's rows: the roots', where the chain has none: emit_root_conv_arms) */
-    int rm = !reader.name && (w == 0 || w == 3) ? root_conv_arm_method(c, i, kconv_name(w)) : -1;
+    /* (#to_int's, #to_str's and #to_hash's rows: the roots', where the chain has none: emit_root_conv_arms) */
+    int ifn = -1, rm = !reader.name && (w == 0 || w == 3 || w == 5) ? root_conv_class_arm(c, i, kconv_name(w), &ifn) : -1;
     if (rm >= 0) {
       if ((*rows)++ == 0) buf_printf(b, "    case %d: switch (which) {\n", i);
-      buf_printf(b, "      case %d: if (out) { ", w);
+      buf_printf(b, "      case %d: ", w);
+      if (ifn >= 0) { buf_puts(b, "if (!"); emit_cond_disp_live(c, ifn, b); buf_puts(b, ") return 0; "); }
+      buf_puts(b, "if (out) { ");
       emit_root_conv_call(c, rm, "cls_id", b);
       buf_puts(b, "*out = r; } return 1;\n");
       return;

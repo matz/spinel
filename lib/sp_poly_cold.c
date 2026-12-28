@@ -17284,9 +17284,16 @@ sp_RbVal sp_kw_splat_conv(sp_RbVal v, int user_ok) {
 }
 
 sp_RbVal sp_kernel_hash(sp_RbVal v) { v = sp_arr_res(v);
-  if (v.tag == SP_TAG_NIL || (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id) && sp_poly_length(v) == 0))
-    return sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH);
+  if (v.tag == SP_TAG_NIL) return sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH);
   if (v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id)) return v;
+  /* (a builtin value's, a reopened Object's #to_hash, which CRuby asks before it takes an empty Array) */
+  if (SP_UNLIKELY(sp_root_conv_fn != NULL) && !sp_poly_is_user_obj(v)) {
+    sp_RbVal a;
+    SP_GC_ROOT_RBVAL(v);
+    if (sp_root_conv(v, 4, &a) && a.tag != SP_TAG_NIL) return sp_check_to_hash(a, NULL, v);
+  }
+  if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id) && sp_poly_length(v) == 0)
+    return sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH);
   if (sp_poly_is_user_obj(v)) {
     sp_RbVal a = sp_box_nil();
     SP_GC_ROOT_RBVAL(v);

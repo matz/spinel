@@ -4459,6 +4459,9 @@ int conv_takes_no_args(Compiler *c, int mi);
    raises for a parameter that has none, and checks what it answers? Where that is known to be a Hash and there is no
    parameter, it is called where it stands. */
 int cplan_hash_conv_at_run(Compiler *c, int mi);
+/* Does Kernel#Hash (call id) of argument arg, of type at, which has no #to_hash of its own class's, reach the program's
+   at the roots (a reopened Object's)? Not for nil and a Hash, which it answers first. */
+int cplan_hash_conv_roots(Compiler *c, int id, int arg, TyKind at);
 int conv_takes_one_arg(Compiler *c, int mi);
 /* A conversion can also reach a generated attribute reader. Its
    resolved attribute name and owner identify the field to read. */

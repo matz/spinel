@@ -41452,6 +41452,13 @@ int cplan_hash_conv_at_run(Compiler *c, int mi) {
   TyKind ret = (TyKind)c->scopes[mi].ret;
   return ret != TY_UNKNOWN && (!ty_is_hash(ret) || c->scopes[mi].nparams != 0);
 }
+/* See call_plan.h. */
+int cplan_hash_conv_roots(Compiler *c, int id, int arg, TyKind at) {
+  if (at == TY_NIL || at == TY_POLY || ty_is_hash(at) || nt_is_hash_kind(nt_kind(c->nt, arg))) return 0;
+  int cid = ty_is_object(at) ? ty_object_class(at) : -1;
+  if (cid >= 0 && (comp_ary_is_hash(c, cid) || cplan_implied_target(c, id, arg, cid, "to_hash", 0, NULL) >= 0)) return 0;
+  return cplan_conv_root_method(c, id, cid, "to_hash") >= 0;
+}
 
 /* Only a missing method permits a generated reader. Even a method
    the conversion cannot call takes precedence over an inherited reader. */

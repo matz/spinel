@@ -502,6 +502,28 @@ expect "carried-C with a wrapped CC" "40" "$(echo "$OUT" | tail -1)"
   if "$SPIN" build >/dev/null 2>&1; then fail "sigdump: an own sidecar beside the dump seeded nothing"; fi
 )
 
+# --- gems Bundler installed below the project seed no build ----------------------
+# Their signatures describe the CRuby copy of a package, and contradicted the one
+# spin.toml names. The project's own still count, also beside them under vendor/.
+(
+  cd "$WORK"
+  "$SPIN" new bundled >/dev/null
+  cd bundled
+  mkdir -p vendor/bundle/ruby/gems/x/sig vendor/own .bundle gems/y/sig
+  printf 'class (\n' > vendor/bundle/ruby/gems/x/sig/x.rbs
+  "$SPIN" build >/dev/null 2>&1 || fail "bundled gems: vendor/bundle seeded the build"
+  printf 'class (\n' > gems/y/sig/y.rbs
+  "$SPIN" clean >/dev/null
+  if "$SPIN" build >/dev/null 2>&1; then fail "bundled gems: a sidecar outside the bundle seeded nothing"; fi
+  BUNDLE_PATH="$PWD/gems" "$SPIN" build >/dev/null 2>&1 || fail "bundled gems: BUNDLE_PATH seeded the build"
+  "$SPIN" clean >/dev/null
+  printf -- '---\nBUNDLE_PATH: "gems"\n' > .bundle/config
+  "$SPIN" build >/dev/null 2>&1 || fail "bundled gems: the path in .bundle/config seeded the build"
+  printf 'class (\n' > vendor/own/own.rbs
+  "$SPIN" clean >/dev/null
+  if "$SPIN" build >/dev/null 2>&1; then fail "bundled gems: a sidecar beside vendor/bundle seeded nothing"; fi
+)
+
 # --- unresolved require is a hard error (spin sets SPINEL_STRICT_REQUIRE) ---------
 printf 'require "nosuchgem"\nputs 1\n' > bin/broken.rb
 if "$SPIN" build broken >/dev/null 2>"$WORK/gate.err"; then

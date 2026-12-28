@@ -21417,6 +21417,42 @@ static int widen_bam_call_elem_sources(Compiler *c, int v, TyKind elem, int dept
    whose own elements they are, or none. */
 enum { HO_NONE, HO_ELEM, HO_SAME, HO_NESTED };
 static int elem_hand_on(Compiler *c, int v);
+/* A row read out of a typed table that widen_arg_array does not follow, as one a parameter holds (`yield t[0]`), or a
+   local written such rows (`r = t[0]; yield r`): the rows are built as the general Array where the table's literals
+   are, as those an element iterator yields are (widen_iter_param_elems). */
+static int widen_typed_row_sources(Compiler *c, int v, TyKind elem, int depth) {
+  const NodeTable *nt = c->nt;
+  v = nt_paren_single(nt, v);
+  if (nt_kind(nt, v) == NK_CallNode && elem_read_call(nt, v)) {
+    int r = nt_ref(nt, v, "receiver"), an = 0;
+    const int *av = nt_call_args(nt, v, &an);
+    TyKind rt = r >= 0 ? infer_type(c, r) : TY_UNKNOWN;
+    if (!(ty_is_array(rt) || ty_is_hash(rt)) || (ty_is_array(rt) && an > 0 && value_may_be_range(c, av[0]))) return 0;
+    return widen_boxed_elem_sources_at(c, r, elem_read_index(c, v), elem, depth + 1);
+  }
+  if (nt_kind(nt, v) != NK_LocalVariableReadNode) return 0;
+  const char *nm = nt_str(nt, v, "name");
+  Scope *sc = nm ? comp_scope_of(c, v) : NULL;
+  LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
+  if (!lv || lv->is_param || lv->is_block_param || lv->rbs_seeded) return 0;
+  int ch = 0, si = (int)(sc - c->scopes);
+  /* (one walk of its writes for all its reads) */
+  if (wbas_local_seen(lv, elem, depth) || wb_active_has(WBA_A_LOCAL, si, lv, elem, TY_UNKNOWN, depth)) return 0;
+  unsigned gen = wbas_gen;
+  int pushed = wb_active_push(WBA_A_LOCAL, si, lv, elem, TY_UNKNOWN, depth);
+  for (int w = comp_lvw_first_valued(c, si, nm); w >= 0; w = comp_lvw_next_valued(c, w, si, nm)) {
+    /* (each arm of a conditional, and another local: `q = r`, through the memo of widen_boxed_array_sources) */
+    int l[16], n = value_leaves_ex(c, nt_ref(nt, w, "value"), l, 0, 16, VL_NIL);
+    for (int i = 0; i < n; i++) {
+      int x = nt_paren_single(nt, l[i]);
+      if ((nt_kind(nt, x) == NK_CallNode && elem_read_call(nt, x)) || nt_kind(nt, x) == NK_LocalVariableReadNode)
+        ch |= widen_boxed_array_sources(c, x, elem, depth + 1);
+    }
+  }
+  wb_active_pop(pushed);
+  if (!ch) wbas_local_note(lv, elem, depth, gen);
+  return ch;
+}
 static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int depth) {
   const NodeTable *nt = c->nt;
   /* Only once the optimistic rounds have settled: a slot is boxed for a
@@ -21462,6 +21498,7 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
     int outer = g_widen_arg_wrote;
     g_widen_arg_wrote = 0;
     int w = widen_arg_array(c, v);
+    if (!w) w = widen_typed_row_sources(c, v, elem, depth);
     if (w || g_widen_arg_wrote) wbas_touch();
     g_widen_arg_wrote |= outer;
     return w;

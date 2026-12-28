@@ -58649,6 +58649,22 @@ static int cn_module_macro_stmt(const NodeTable *nt, int d) {
       !is_module_new(nt_str(nt, mr, "name"), nt_str(nt, av[0], "name")) || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return -1;
   return ss[0];
 }
+static const char *cn_top_name(const NodeTable *nt, const int *parent, int cls);
+/* May a constant Module of the program's stand before the builtin's in some class or module? */
+static int cn_module_shadowed(const NodeTable *nt, const int *parent) {
+  static const NodeKind defs[] = { NK_ClassNode, NK_ModuleNode };
+  for (int i = 0; i < 2; i++) NT_FOREACH_KIND(nt, defs[i], d) {
+    int path = nt_ref(nt, d, "constant_path");
+    if (path >= 0 && nt_str_is(nt, path, "name", "Module") && !cn_top_name(nt, parent, d)) return 1;
+  }
+  static const NodeKind names[] = { NK_ConstantWriteNode, NK_ConstantOrWriteNode, NK_ConstantAndWriteNode, NK_ConstantOperatorWriteNode,
+                                    NK_ConstantTargetNode, NK_ConstantPathNode, NK_ConstantPathTargetNode };
+  for (size_t i = 0; i < sizeof names / sizeof *names; i++) NT_FOREACH_KIND(nt, names[i], w)
+    if (nt_str_is(nt, w, "name", "Module")) return 1;
+  NT_FOREACH_KIND(nt, NK_SymbolNode, y) if (nt_str_is(nt, y, "value", "Module")) return 1;
+  NT_FOREACH_KIND(nt, NK_StringNode, y) if (nt_str_is(nt, y, "content", "Module")) return 1;
+  return 0;
+}
 /* Does the statement read what its place in the source decides: a constant but Module, a class variable, or
    Module.nesting? A method defined in it reads them by that place too. */
 static int cn_reads_lexical_scope(const NodeTable *nt, int node) {
@@ -58661,23 +58677,25 @@ static int cn_reads_lexical_scope(const NodeTable *nt, int node) {
   return 0;
 }
 /* Does the statement mean the same in the class body as in the method: no return, yield, super or rest of the frame, no
-   write of a parameter? (`eval` reads the frame's locals by name.) */
-static int cn_macro_stmt_moves(const NodeTable *nt, int node, char *const *params, int np, int moved) {
+   write of a parameter? (`eval` reads the frame's locals by name.) in_method: node stands in the block of a
+   define_method, whose super is that method's; moved: the class the super looks above would change. */
+static int cn_macro_stmt_moves(const NodeTable *nt, int node, char *const *params, int np, int moved, int in_method) {
   static const char *const frame[] = { "binding", "__method__", "__callee__", "block_given?", "caller", "caller_locations",
                                        "local_variables", "eval" };
   NodeKind k = nt_kind(nt, node);
   const char *nm = nt_str(nt, node, "name");
   if (k == NK_ReturnNode || k == NK_YieldNode) return 0;
   if (k == NK_DefNode) return 1;
-  if ((k == NK_SuperNode || k == NK_ForwardingSuperNode) && moved) return 0;
+  if ((k == NK_SuperNode || k == NK_ForwardingSuperNode) && (moved || !in_method)) return 0;
   /* (on any receiver, `self.binding`, `Kernel.eval`, or a name a send is given) */
   const char *fn = k == NK_CallNode ? nm : k == NK_SymbolNode ? nt_str(nt, node, "value") : k == NK_StringNode ? nt_str(nt, node, "content") : NULL;
   if (fn)
     for (size_t i = 0; i < sizeof frame / sizeof *frame; i++) if (sp_streq(fn, frame[i])) return 0;
   if (nm && k != NK_CallNode && k != NK_LocalVariableReadNode && nt_is_lvar_kind(k))
     for (int i = 0; i < np; i++) if (sp_streq(nm, params[i])) return 0;
-  int ch;
-  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); ) if (!cn_macro_stmt_moves(nt, ch, params, np, moved)) return 0;
+  int ch, blk = k == NK_CallNode && nm && is_define_method_name(nm) ? nt_ref(nt, node, "block") : -1;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (!cn_macro_stmt_moves(nt, ch, params, np, moved, in_method || (blk >= 0 && ch == blk))) return 0;
   return 1;
 }
 /* Name the statement's reads of the method's parameters by the locals the class body holds them in. */
@@ -58690,13 +58708,18 @@ static void cn_macro_rename(NodeTable *nt, int node, int level, char *const *par
   int ch, in = level + (nt_is_block_kind(k) ? 1 : 0);
   for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); ) cn_macro_rename(nt, ch, in, params, held, np);
 }
-/* Mark the define_method and attr_* calls on self under node: they make methods of a module that is only included or
-   prepended, which no class object answers. */
+/* Mark the define_method and attr_* calls on self under node, a part of a new module's body: they make methods of a
+   module that is only included or prepended, which no class object answers. Not those where self may be another: in a
+   block but an iterator's. */
 static void cn_mark_calls(const NodeTable *nt, int node, unsigned char *skip) {
-  const char *nm = nt_kind(nt, node) == NK_CallNode && nt_ref(nt, node, "receiver") < 0 ? nt_str(nt, node, "name") : NULL;
-  if (nm && (is_define_method_name(nm) || is_attr_name(nm))) skip[node] = 1;
-  int ch;
-  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); ) cn_mark_calls(nt, ch, skip);
+  static const char *const iters[] = { "each", "each_with_index", "each_pair", "each_key", "each_value", "times", "map", NULL };
+  NodeKind k = nt_kind(nt, node);
+  const char *nm = k == NK_CallNode ? nt_str(nt, node, "name") : NULL;
+  if (k == NK_DefNode || k == NK_SingletonClassNode || k == NK_ClassNode || k == NK_ModuleNode) return;
+  if (nm && nt_ref(nt, node, "receiver") < 0 && (is_define_method_name(nm) || is_attr_name(nm))) skip[node] = 1;
+  int ch, blk = k == NK_CallNode ? nt_ref(nt, node, "block") : -1;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (ch != blk || (nm && str_in(nm, iters))) cn_mark_calls(nt, ch, skip);
 }
 static void cn_preorder(const NodeTable *nt, int node, int *order, int n0, int *at) {
   if (node < 0 || node >= n0 || order[node]) return;
@@ -58732,6 +58755,12 @@ static int cn_macro_reaches(const NodeTable *nt, const int *parent, const int *o
   int by_extend = recv < 0 && !sclass;
   if (by_extend ? nt_kind(nt, own) != NK_ModuleNode : nt_kind(nt, own) != NK_ClassNode) return 0;
   *moved = sclass || own != cls;
+  /* (an extend_object, or an extend, of the program's own may leave the class without the module) */
+  if (by_extend) {
+    NT_FOREACH_KIND(nt, NK_DefNode, q) if (nt_str_is(nt, q, "name", "extend_object") || nt_str_is(nt, q, "name", "extend")) return 0;
+    NT_FOREACH_KIND(nt, NK_SymbolNode, y) if (nt_str_is(nt, y, "value", "extend_object") || nt_str_is(nt, y, "value", "extend")) return 0;
+    NT_FOREACH_KIND(nt, NK_StringNode, y) if (nt_str_is(nt, y, "content", "extend_object") || nt_str_is(nt, y, "content", "extend")) return 0;
+  }
   for (int hops = 0; cn && hops < 64; hops++) {
     if (!by_extend && sp_streq(cn, on)) return 1;
     const char *sup = NULL;
@@ -58806,7 +58835,9 @@ static int cn_expand_module_macros(Compiler *c) {
   unsigned char *skip = sp_xcalloc((size_t)n0, 1);
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
     int st = d < n0 ? cn_module_macro_stmt(nt, d) : -1;
-    if (st >= 0) cn_mark_calls(nt, st, skip);
+    int n = 0;
+    const int *av = st >= 0 ? nt_call_args(nt, st, &n) : NULL;
+    if (n == 1) cn_mark_calls(nt, nt_ref(nt, nt_ref(nt, av[0], "block"), "body"), skip);
   }
   NT_FOREACH_KIND(nt, NK_ProgramNode, root) cn_preorder(nt, root, order, n0, &at);
   for (int id = 0; id < n0; id++) {
@@ -58839,7 +58870,8 @@ static int cn_expand_module_macros(Compiler *c) {
     }
     int *args = sp_xmalloc(sizeof *args * (size_t)(ac + 1));
     if (ac) memcpy(args, av, sizeof *args * (size_t)ac);
-    if (cn_macro_stmt_moves(nt, st, params, np, moved) && !(moved && cn_reads_lexical_scope(nt, st))) {
+    if (cn_macro_stmt_moves(nt, st, params, np, moved, 0) &&
+        !(moved && (cn_reads_lexical_scope(nt, st) || cn_module_shadowed(nt, parent)))) {
       int list = parent[id], ln = 0, k = 0;
       int copy = nt_clone_subtree(nt, st);
       cn_macro_rename(nt, copy, 0, params, held, np);

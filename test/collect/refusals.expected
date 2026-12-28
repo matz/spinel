@@ -4170,6 +4170,16 @@ spinel: test/reject/macro_module_new_scope.rb:15: Class.new or Module.new with a
 spinel: test/reject/macro_module_new_scope.rb:17: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
 spinel: test/reject/macro_module_new_scope.rb:22: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
 spinel: 8 refusals, nothing written
+== test/reject/macro_module_new_self.rb [default] rc=1
+spinel: test/reject/macro_module_new_self.rb:17: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: test/reject/macro_module_new_self.rb:20: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: test/reject/macro_module_new_self.rb:12: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: 3 refusals, nothing written
+== test/reject/macro_module_new_self.rb [promote] rc=1
+spinel: test/reject/macro_module_new_self.rb:17: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: test/reject/macro_module_new_self.rb:20: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: test/reject/macro_module_new_self.rb:12: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: 3 refusals, nothing written
 == test/reject/macro_named_by_string.rb [default] rc=1
 spinel: test/reject/macro_named_by_string.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_named_by_string.rb [promote] rc=1

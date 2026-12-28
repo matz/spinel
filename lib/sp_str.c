@@ -1767,6 +1767,13 @@ void sp_str_scan_check(const char *s, const char *pat) {
   sp_str_check_valid(s);
   sp_str_check_compatible_encoding(s, pat);
 }
+/* ...and of a pattern the block may have changed, ahead of each later search: 0 for one broken since, which is found
+   nowhere */
+sp_bool sp_str_scan_recheck(const char *s, const char *pat) {
+  if (sp_str_is_ascii7(pat)) return 1;
+  sp_str_check_compatible_encoding(s, pat);
+  return sp_str_is_binary(pat) || sp_str_valid_encoding(pat);
+}
 /* String-pattern String#scan. Regexp scans use sp_re_scan; this path handles
    a String argument, returning non-overlapping literal matches. The empty
    pattern matches at every UTF-8 character boundary, including both ends. */
@@ -1787,18 +1794,6 @@ sp_StrArray*sp_str_scan(const char*s,const char*pat){if(!s)sp_nil_recv("scan");
   while((f=sp_bytestr(p,(size_t)(pe-p),pat,pl))!=NULL){sp_str_piece(a,s,f,pl);last=f;p=f+pl;}
   if(sp_re_track_last){if(last)sp_re_set_lit_match(s,(sp_int)(last-s),(sp_int)(last-s+pl));else sp_re_clear_last_match();}
   return a;
-}
-/* One turn of `s.scan(pat) { }` whose block reads `$~`: sp_str_scan builds
-   the rows up front, so each turn finds its own match again from byte `pos`
-   and sets the registers to it (#3601). Answers where the next turn looks. */
-sp_int sp_str_scan_at(const char*s,const char*pat,sp_int pos){SP_GC_ROOT_STR(s);
-  size_t pl=sp_str_byte_len(pat),bl=sp_str_byte_len(s);
-  const char*f=pl?sp_bytestr(s+pos,bl-(size_t)pos,pat,pl):s+pos;
-  if(!f)return pos;
-  sp_int at=(sp_int)(f-s);
-  sp_re_set_lit_match(s,at,at+(sp_int)pl);
-  if(pl)return at+(sp_int)pl;
-  return f<s+bl?at+sp_utf8_advance(f):at+1;
 }
 /* `s.index(sub)` -- leftmost occurrence; returns a codepoint offset (not a
    byte offset), or -1 if not found. */

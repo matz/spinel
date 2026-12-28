@@ -1,0 +1,55 @@
+gone: ["a"]
+gone md: nil
+moves: [["a", "b", "b"], "b", "xaby"]
+moves inside md: [["a", "a", 1], ["b", "b", 2], ["b", "b", 4]]
+same: ["a", "xaby"]
+longer: ["a", "ab", "ab", "ab"]
+value: ["xabyb", ["a", "b", "b"]]
+rebound: ["a", "a"]
+in a method: ["a", "b", "b"]
+subject upcase: [["a"], "ABCABC"]
+subject swap: [["a"], "abczbc"]
+subject longer: RuntimeError: string modified
+subject encoding: [["a", "a"], #<Encoding:BINARY (ASCII-8BIT)>, 5]
+pattern encoding: ["a", "a"]
+empty: 4
+empty later: ["a", "", "", ""]
+mutate match: ["a!", "a!"]
+break: "bb"
+next: ["b"]
+no param: 2
+two params: [["b", nil], ["b", nil]]
+nested: [["ax", "ax"], "a"]
+inner match: ["a", 2]
+none: nil
+nil pattern: TypeError: wrong argument type nil (expected Regexp)
+numbered: ["a", "a"]
+it: ["a", "a"]
+frozen subject: true
+encodings: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+binary subject: [#<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:BINARY (ASCII-8BIT)>]
+boxed subject, moves: [["a", "b", "b"], 4]
+boxed subject, swap: ["a"]
+boxed subject, longer: RuntimeError: string modified
+boxed subject, match: ["a", "aba"]
+boxed subject, value: "abab"
+to_str pattern: ["a", "b", "b"]
+boxed subject, to_str pattern: [["a", 1], ["b", 2], ["b", 4]]
+wrong pattern: TypeError: wrong argument type Integer (expected Regexp)
+subject cleared: RuntimeError: string modified
+subject rebound: ["a", "a"]
+alias of the subject: RuntimeError: string modified
+break after a change: "ababc"
+many: 63000
+yield: ["b", "b"]
+binary pattern later: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+binary ascii later: ["a", "a"]
+broken later: [["a"], nil]
+boxed binary later: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+boxed broken later: [["a"], nil]
+subject binary later: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+subject broken later: [["a", "a", "a"], 4]
+broken both: ["x"]
+binary both later: ["a", "\xA9", "\xA9"]
+inner match, large: [200, 398]
+regexp, inner match, change: [["", "ac"], "ac"]

@@ -18,6 +18,8 @@ rules of one subject. Before a change, read the file of its subject:
 - [libraries.md](docs/guidelines/libraries.md): where a library lives.
 - [runtime.md](docs/guidelines/runtime.md): C code that uses the runtime
   of spinel.
+- [select.md](docs/guidelines/select.md): the rules of
+  `xpin compile --select`.
 
 ## Before a pull request
 

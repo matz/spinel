@@ -41460,6 +41460,7 @@ static int cca_sclass;
 /* cca_keep_obj: the value read is `Object::X` where a lexical frame holds its own Object */
 static int cca_keep_obj;
 static void cca_lookup(const char *lex, const char *path, int at, char *out, size_t cap);
+static void cca_lookup_in(const char *lex, const char *path, int at, char *out, size_t cap, char *outer, size_t ocap);
 /* The nodes in BEGIN bodies, sorted: a BEGIN body runs ahead of the rest of its file */
 static int *cca_pre, cca_npre;
 static int cca_pre_has(int node) {
@@ -41542,7 +41543,11 @@ static void cca_written(const NodeTable *nt, int cp, const char *cur, const char
   if (root) while (strncmp(t, "Object::", 8) == 0) t += 8;
   if (root || !cur[0]) snprintf(out, cap, "%s", t);
   else if (lex && cca_resolve && strstr(t, "::")) {
-    cca_lookup(lex, t, at, out, cap);
+    char outer[256];
+    cca_lookup_in(lex, t, at, out, cap, outer, sizeof outer);
+    /* (a first segment that only a write which may not run binds there: the write may go elsewhere, so it hides
+       nothing) */
+    if (outer[0]) sc_unsure = 1;
     /* (a first segment no lexical scope holds is looked up in the ancestors of the innermost one, then at the top
        level: where that scope has a superclass or a mixin, the top-level path is a guess, which hides no write) */
     if (sp_streq(out, t))
@@ -41671,36 +41676,43 @@ static void cca_walk(const NodeTable *nt, int id, const char *lex, int sure) {
     if (cv >= 0 || cca_fresh_value(nt, val)) cca_add(nt, to, cv, lex, id, sure && k == NK_ConstantPathWriteNode);
   }
   else if (k == NK_MultiWriteNode) {
-    /* (`R, S = Range, 1`: each constant target and the element at its place) */
-    int ln = 0, en = 0, val = nt_ref(nt, id, "value");
+    /* (`R, S = Range, 1`, `*a, R = 0, Own`, `R, *a = Own, 0`: each constant target and the element at its place;
+       a target past the elements takes nil) */
+    int ln = 0, rn = 0, en = 0, val = nt_ref(nt, id, "value");
     const int *lv = nt_arr(nt, id, "lefts", &ln);
+    const int *rv = nt_arr(nt, id, "rights", &rn);
     const int *ev = val >= 0 && nt_kind(nt, val) == NK_ArrayNode ? nt_arr(nt, val, "elements", &en) : NULL;
-    /* (a splat on either side, `R, S = *a, Range`, moves the elements: each target may take any constant there) */
-    int rn = 0;
-    nt_arr(nt, id, "rights", &rn);
-    int spl = nt_ref(nt, id, "rest") >= 0 || rn > 0;
+    /* (a splat among the elements, `R, S = *a, Range`, moves them: each target may take any constant there) */
+    int spl = 0;
     for (int j = 0; ev && j < en; j++) spl |= nt_kind(nt, ev[j]) == NK_SplatNode;
-    for (int i = 0; lv && ev && i < ln; i++) {
-      NodeKind tk = nt_kind(nt, lv[i]);
+    int nt_n = ln + rn;
+    for (int i = 0; ev && i < nt_n; i++) {
+      int tn = i < ln ? lv[i] : rv[i - ln];
+      NodeKind tk = nt_kind(nt, tn);
       if (tk != NK_ConstantTargetNode && tk != NK_ConstantPathTargetNode) continue;
       if (!spl) {
-        if (i >= en) continue;
+        /* (the element index: a left target's place, a right target's place from the end, past the left ones) */
+        int ei = i < ln ? i : en - rn + (i - ln);
+        if (i >= ln && ei < ln) ei = -1;
+        if (ei >= en) ei = -1;
         /* (`R, R = Range, Own` writes its targets in turn: a later target of the same path hides this one) */
         int later = 0;
-        for (int j = i + 1; j < ln && !later; j++) {
-          NodeKind jk = nt_kind(nt, lv[j]);
+        for (int j = i + 1; j < nt_n && !later; j++) {
+          int tj_n = j < ln ? lv[j] : rv[j - ln];
+          NodeKind jk = nt_kind(nt, tj_n);
           if (jk != NK_ConstantTargetNode && jk != NK_ConstantPathTargetNode) continue;
           char tj[128];
-          cca_written(nt, lv[j], cur, lex, id, tj, sizeof tj);
-          later = tj[0] && !cca_wr_unsure && sp_streq(tj, (cca_written(nt, lv[i], cur, lex, id, to, sizeof to), to));
+          cca_written(nt, tj_n, cur, lex, id, tj, sizeof tj);
+          later = tj[0] && !cca_wr_unsure && sp_streq(tj, (cca_written(nt, tn, cur, lex, id, to, sizeof to), to));
         }
         if (later) continue;
-        cca_written(nt, lv[i], cur, lex, id, to, sizeof to);
-        int cv = cca_const_value(nt, ev[i]);
-        if (cv >= 0 || cca_fresh_value(nt, ev[i])) cca_add(nt, to, cv, lex, id, sure);
+        cca_written(nt, tn, cur, lex, id, to, sizeof to);
+        if (ei < 0) { cca_add(nt, to, -1, lex, id, sure); continue; }   /* (nil: no builtin) */
+        int cv = cca_const_value(nt, ev[ei]);
+        if (cv >= 0 || cca_fresh_value(nt, ev[ei])) cca_add(nt, to, cv, lex, id, sure);
         continue;
       }
-      cca_written(nt, lv[i], cur, lex, id, to, sizeof to);
+      cca_written(nt, tn, cur, lex, id, to, sizeof to);
       for (int j = 0; j < en; j++) {
         int e = nt_kind(nt, ev[j]) == NK_SplatNode ? nt_ref(nt, ev[j], "expression") : ev[j];
         int cv = cca_const_value(nt, e);
@@ -41730,31 +41742,51 @@ static void cca_walk(const NodeTable *nt, int id, const char *lex, int sure) {
 }
 /* Does the program open a class or module at Ruby path p, or write a constant from a constant there, before
    node at runs (in the same file: ahead of it; in another file: anywhere)? */
+/* (1: a class opened there or a write that always runs; 2: only writes that may not run, so the name may still
+   be unbound there and the lookup may go on to the outer frames) */
 static int cca_names(const char *p, int at) {
-  int f = nt_int(cca_nt, at, "node_file", 0);
+  int f = nt_int(cca_nt, at, "node_file", 0), maybe = 0;
   for (int i = 0; i < cca_lno; i++)
     if (sp_streq(cca_lo[i].path, p) && (cca_ord(cca_lo[i].node) < cca_ord(at) || nt_int(cca_nt, cca_lo[i].node, "node_file", 0) != f)) return 1;
   for (int i = 0; i < cca_ln; i++)
-    if (sp_streq(cca_lv[i].to, p) && (cca_ord(cca_lv[i].node) < cca_ord(at) || nt_int(cca_nt, cca_lv[i].node, "node_file", 0) != f)) return 1;
-  return 0;
+    if (sp_streq(cca_lv[i].to, p) && (cca_ord(cca_lv[i].node) < cca_ord(at) || nt_int(cca_nt, cca_lv[i].node, "node_file", 0) != f)) {
+      if (cca_lv[i].sure) return 1;
+      maybe = 2;
+    }
+  return maybe;
 }
 /* The path a constant path read in lexical frames lex at node at reaches: its first segment is looked up in each
    frame, innermost first (`frame::name` the program defines by then), else at the top level */
-static void cca_lookup(const char *lex, const char *path, int at, char *out, size_t cap) {
+/* (outer, when given: the frames past a hit that only writes which may not run bind, else ""; the caller reads
+   the path there too) */
+static void cca_lookup_in(const char *lex, const char *path, int at, char *out, size_t cap, char *outer, size_t ocap) {
   char name[128];
   snprintf(name, sizeof name, "%s", path);
   const char *rest = strstr(path, "::");
   if (rest) name[rest - path] = '\0';
   char fr[256];
   snprintf(fr, sizeof fr, "%s", lex);
+  if (outer) outer[0] = '\0';
   while (fr[0]) {
     char *semi = strrchr(fr, ';');
     const char *ns = semi ? semi + 1 : fr;
     snprintf(out, cap, "%s::%s", ns, name);
-    if (cca_names(out, at)) { snprintf(out, cap, "%s::%s", ns, path); return; }
+    int hit = cca_names(out, at);
+    if (hit) {
+      snprintf(out, cap, "%s::%s", ns, path);
+      if (hit == 2 && outer) {
+        if (semi) *semi = '\0'; else fr[0] = '\0';
+        /* (";" alone stands for the top level, which has no frame) */
+        snprintf(outer, ocap, "%s", fr[0] ? fr : ";");
+      }
+      return;
+    }
     if (semi) *semi = '\0'; else fr[0] = '\0';
   }
   snprintf(out, cap, "%s", path);
+}
+static void cca_lookup(const char *lex, const char *path, int at, char *out, size_t cap) {
+  cca_lookup_in(lex, path, at, out, cap, NULL, 0);
 }
 /* The builtin that constant path `path` may hold when node `at` runs, through the aliases that may bind it then,
    or NULL. The candidates: in the same file, the writes ahead of at from the last sure one on (a sure write hides
@@ -41818,12 +41850,18 @@ static void cca_reach_1(const char *path, int at, int depth, int via) {
     if (same && (o >= oat || (has_sure && o < from_sure))) continue;
     any = 1;
     if (!cca_v[i].from[0]) continue;
-    char from[128];
-    if (cca_v[i].lex[0]) cca_lookup(cca_v[i].lex, cca_v[i].from, cca_v[i].node, from, sizeof from);
-    else snprintf(from, sizeof from, "%s", cca_v[i].from);
-    /* (`Object::Range` that no frame's own Object holds is the top level's) */
-    while (strncmp(from, "Object::", 8) == 0) memmove(from, from + 8, strlen(from + 8) + 1);
-    cca_reach(from, cca_v[i].node, depth + 1, 1);
+    char from[128], lx[256], outer[256];
+    snprintf(lx, sizeof lx, "%s", cca_v[i].lex);
+    /* (a frame whose name only a write that may not run binds: the outer frames may hold the name too) */
+    for (int step = 0; step < 32; step++) {
+      if (lx[0] && !sp_streq(lx, ";")) cca_lookup_in(lx, cca_v[i].from, cca_v[i].node, from, sizeof from, outer, sizeof outer);
+      else { snprintf(from, sizeof from, "%s", cca_v[i].from); outer[0] = '\0'; }
+      /* (`Object::Range` that no frame's own Object holds is the top level's) */
+      while (strncmp(from, "Object::", 8) == 0) memmove(from, from + 8, strlen(from + 8) + 1);
+      cca_reach(from, cca_v[i].node, depth + 1, 1);
+      if (!outer[0]) break;
+      snprintf(lx, sizeof lx, "%s", outer);
+    }
   }
   /* (the header itself names a builtin only through an alias, so at least one step; a sure write hides the
      builtin the name held before) */

@@ -43,5 +43,16 @@ R7 = Range
 class << self; class X7; ::R7 = Own7; end; end
 class R7; def to_a = [:own7]; end
 
+# a right target after a rest takes the last element, and a left target before a rest takes the first
+class Own8; end
+R8 = Range
+*rest8, R8 = 0, Own8
+class R8; def to_a = [:own8]; end
+class Own9; end
+R9 = Range
+R9, *rest9 = Own9, 0
+class R9; def to_a = [:own9]; end
+
 p [*(1..3)]
+p R8.new.to_a, R9.new.to_a
 p R3.new.to_a, R4.new.to_a, R7.new.to_a, M1::A.new.to_a, M2::A.new.to_a

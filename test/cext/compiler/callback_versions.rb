@@ -21,3 +21,7 @@ class CMade
 end
 p CextAsk.ask(Box.new)
 CMade.new
+# (a subclass runs the allocator it inherits, and so does allocate)
+class CSub < CMade; end
+CSub.new
+CMade.allocate

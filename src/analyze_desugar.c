@@ -26747,6 +26747,16 @@ static int ixw_missing_elem(Compiler *c, int id, TyKind rt) {
   return 0;
 }
 
+/* Does a class below k, one over a builtin's [] and []=, answer them with
+   its own? The op-write is then the calls, each dispatched on the object's
+   class (cplan_sub_over_builtin). */
+int an_ixw_user_below(Compiler *c, int id, int k) {
+  int n = 0;
+  const int *ds = comp_ary_root(c, k) >= 0 ? comp_descendants(c, k, &n) : NULL;
+  for (int i = 0; i < n; i++) if (ixw_user_class(c, id, ds[i])) return 1;
+  return 0;
+}
+
 int desugar_index_op_write_user(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   static const NodeKind ikinds[] = {
@@ -26768,7 +26778,7 @@ int desugar_index_op_write_user(Compiler *c) {
     if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)) continue;
     TyKind rt = infer_type(c, recv);
     int ci = ty_is_object(rt) ? ty_object_class(rt) : -1;
-    int user = rt == TY_THREAD || (ci >= 0 && ixw_user_class(c, id, ci)) ||
+    int user = rt == TY_THREAD || (ci >= 0 && (ixw_user_class(c, id, ci) || an_ixw_user_below(c, id, ci))) ||
                ((ty_is_hash(rt) || ty_is_array(rt)) &&
                 (comp_builtin_kind_reopen_mi(c, id, rt, "[]=") >= 0 || comp_builtin_kind_reopen_mi(c, id, rt, "[]") >= 0));
     /* a box that can hold such an object (a class with a construction
@@ -27011,7 +27021,7 @@ int desugar_to_h_block(Compiler *c) {
     TyKind rt = infer_type(c, recv);
     /* (an Array subclass instance whose to_h is Array's maps as its Array) */
     { TyKind sk = TY_UNKNOWN;
-      if (ty_is_object(rt) && comp_arysub_call(c, id, rt, &sk) && ty_is_array(sk)) rt = sk; }
+      if (ty_is_object(rt) && !cplan_sub_over_builtin_rt(c, id, rt) && comp_arysub_call(c, id, rt, &sk) && ty_is_array(sk)) rt = sk; }
     if (!ty_is_array(rt) && !ty_is_hash(rt) && rt != TY_RANGE && rt != TY_ENUMERATOR) continue;
     int base = nt->count;
     /* A Hash's to_h yields the key and the value as two values, where its
@@ -48397,6 +48407,22 @@ static void bec_collect_poly_arms(Compiler *c, const NodeTable *nt, int id, BecS
                                   EnumArmMemo *arms, int *defcls, int *exact) {
   s->ndef = 0;
   s->root_def = 0;
+  if (ty_is_object(s->rt) && !nt_int(nt, id, "enum_super", 0) && !cplan_builtin_call(c, id) && !cplan_pinned(c, id)) {
+    if (call_answers(c, id, ty_object_class(s->rt), s->qn, 0, NULL) || !comp_chain_builtin_answers(c, ty_object_class(s->rt), s->qn)) return;
+    /* a class whose descendant has a method of the name (cplan_sub_over_builtin):
+       that object runs its own */
+    int nd = 0;
+    const int *ds = comp_descendants(c, ty_object_class(s->rt), &nd);
+    for (int i = 0; i < nd; i++) {
+      int k = ds[i];
+      if (k == ty_object_class(s->rt) ||
+          !(comp_poly_arm_defines_n(c, k, s->qn, s->an) ||
+            (s->an == 0 && call_attr_target(c, id, k, s->qn, CT_ATTR, NULL)))) continue;
+      exact[s->ndef] = 0;
+      defcls[s->ndef++] = k;
+    }
+    return;
+  }
   if (s->rt != TY_POLY || nt_int(nt, id, "enum_super", 0)) return;
   int in_copy = nt_int(nt, id, "enum_in_copy", -1) >= 0;
   const ClsSet *held = cls_fact_node(c, s->recv);
@@ -77755,7 +77781,8 @@ int desugar_index_assign_value(Compiler *c) {
     if (recv >= 0 && !ty_is_object(rt)) rt = infer_type(c, recv);   /* a local's type lives in its scope slot */
     if (!user && ty_is_object(rt)) {
       int cid = ty_object_class(rt);
-      user = cid >= 0 && cid < c->nclasses && call_target(c, id, cid, "[]=", CT_METHODS, NULL) >= 0;
+      user = (cid >= 0 && cid < c->nclasses && call_target(c, id, cid, "[]=", CT_METHODS, NULL) >= 0) ||
+             cplan_sub_over_builtin_rt(c, id, rt);
     }
     else if (!user && (ty_is_hash(rt) || ty_is_array(rt)))
       user = an_reopen_owner(c, id, ty_is_hash(rt) ? CORE_HASH : CORE_ARRAY) >= 0;

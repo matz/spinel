@@ -1666,6 +1666,8 @@ int poly_block_call_needs_dispatch(Compiler *c, int id) {
      call routed here has them celled. */
   if (recv < 0 || repr_of(c, recv).kind != RK_BOXED) return 0;
   const char *name = nt_str(nt, id, "name");
+  /* (the default arm's own emission of Object's tap or then) */
+  if (iter_hands_recv(name) && view_builtin_arm_call(id)) return 0;
   /* (and the Array iterators the dispatch's default arm re-enters:
      poly_ary_blk_default_name; that arm's own emission is the builtin's) */
   /* the self of a program class's method is an object of the program's, which has no builtin
@@ -16809,6 +16811,7 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
                                    (wp.via == UC_REOPEN && wp.dispatch == CP_SWITCH) ||
                                    cplan_plan_root_switch(c, &wp, wp.owner_ci));
   int self_ret = wrecv >= 0 && !user_result && !an_lazy_each_fuses(c, id) &&
+                 !cplan_sub_over_builtin(c, id) &&
                  (brk_iter_returns_self(wname) ||
                   /* a Float range's step answers the range too */
                   (wname && sp_streq(wname, "step") && (repr_as_ty(c, wrecv) == TY_FLOAT_RANGE ||
@@ -24991,7 +24994,8 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
     }
   }
   if (!name) return 0;
-  if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) &&
+  /* (a self emitted boxed, emit_call_reboxed, is any boxed receiver) */
+  if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && g_subdispatch_id != id &&
       emit_unresolved_self(c, id, recv, name, argc, argv, rt, b)) return 1;
   if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode && emit_main_singleton_on_value(c, id, recv, name, argc, rt, b)) return 1;
   /* a public top-level def is Object's method, which CRuby runs on this receiver */
@@ -28994,7 +28998,8 @@ void emit_call_in_frame(Compiler *c, int id, Buf *b) {
   int nrv = nt_ref(c->nt, id, "receiver");
   if (nrv >= 0 && g_argov.n < MAX_ARG_OVERRIDE && g_subdispatch_id != id &&
       !(id != g_cg.loop.brk_skip_id && call_breaks(c, id)) &&
-      (cplan_nil_scalar_reach(c, id) || cplan_matchdata_reopen_boxed(c, id) || cplan_subclass_vis_differs(c, id))) {
+      (cplan_nil_scalar_reach(c, id) || cplan_matchdata_reopen_boxed(c, id) || cplan_subclass_vis_differs(c, id) ||
+       cplan_sub_over_builtin(c, id))) {
     emit_call_reboxed(c, id, nrv, b);
     return;
   }

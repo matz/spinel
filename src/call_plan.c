@@ -29370,6 +29370,43 @@ static int subclass_vis_differs_x(Compiler *c, int id, int any_subclass) {
   return differs;
 }
 
+/* A method of Object's the boxed dispatch has no arm for: a call of one
+   keeps Object's own emitter for every object of the class, though a class
+   below overrides the name. So does a block that leaves then, instance_eval
+   or their siblings by a break or a return, which their arm does not take, and
+   any block with a redo, which no proc runs again. */
+static int object_name_without_arm(Compiler *c, int id, const char *name) {
+  static const char *const names[] = {
+    "method", "public_method", "singleton_method", "methods", "public_methods", "private_methods",
+    "protected_methods", "singleton_methods", "singleton_class", "define_singleton_method", "extend", "to_enum",
+    "enum_for", "binding", NULL };
+  for (int i = 0; names[i]; i++) if (sp_streq(name, names[i])) return 1;
+  int blk = nt_ref(c->nt, id, "block");
+  int body = blk >= 0 && nt_kind(c->nt, blk) == NK_BlockNode ? nt_ref(c->nt, blk, "body") : -1;
+  unsigned jumps = is_then_alias(name) || is_instance_eval_family(name) ? VJ_BREAK | VJ_RETURN | VJ_REDO : VJ_REDO;
+  return body >= 0 && vp_first_jump(c->nt, body, jumps) >= 0;
+}
+/* See call_plan.h. */
+int cplan_sub_over_builtin_rt(Compiler *c, int id, TyKind rt) {
+  if (!ty_is_object(rt) || comp_ty_value_obj(c, rt)) return 0;
+  int cid = ty_object_class(rt), nd = 0;
+  comp_descendants(c, cid, &nd);
+  const char *name = nd ? nt_str(c->nt, id, "name") : NULL;
+  /* (a class over Array, Hash, String or another builtin keeps the
+     builtin's own emitters) */
+  const char *root = name ? comp_super_builtin_root(c, cid, NULL) : NULL;
+  if (!root || !sp_streq(root, "Object") || object_name_without_arm(c, id, name)) return 0;
+  /* (a method the program defines on Object is no builtin's: its own
+     dispatch takes the overrides) */
+  return cplan_subclass_dispatch(c, id, cid, name) && comp_chain_builtin_answers(c, cid, name) &&
+         cplan_root_method(c, id, "Object", name, NULL) < 0;
+}
+/* See call_plan.h. */
+int cplan_sub_over_builtin(Compiler *c, int id) {
+  int recv = nt_ref(c->nt, id, "receiver");
+  return recv >= 0 && cplan_sub_over_builtin_rt(c, id, comp_ntype(c, recv));
+}
+
 PolyPlan cplan_poly_sub(Compiler *c, int id) {
   PolyPlan sp = {0};
   sp.ntype = sp.ret = comp_ntype(c, id);

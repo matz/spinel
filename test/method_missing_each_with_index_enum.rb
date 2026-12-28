@@ -18,3 +18,15 @@ VALUES.each { |v| p Fwd.new(v).each_with_index.map { |x, i| i } }
 VALUES.each { |v| Fwd.new(v).each_with_index { |x, i| p [x, i] } }
 VALUES.each { |v| p Fwd.new(v).each_with_index.size, Fwd.new(v).each_with_index.next, Fwd.new(v).each_with_index }
 VALUES.each { |v| p Fwd.new(v).each_with_index.with_index(1).to_a }
+# a long Range is paired as it is pulled, and a Float Range raises when walked
+e = Fwd.new([1..300_000_000, 1][ARGV.size]).each_with_index
+p e
+p e.size
+p e.first(2)
+e = Fwd.new([1.0..2.0, 1][ARGV.size]).each_with_index
+p e.inspect
+begin
+  p e.to_a
+rescue TypeError => x
+  puts "TypeError: #{x.message}"
+end

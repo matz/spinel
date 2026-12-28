@@ -11212,6 +11212,7 @@ sp_Enumerator *sp_poly_each_enum_over(sp_RbVal v, sp_RbVal s, const char *m) {
   return sp_enum_src_size(e, v);
 }
 
+static sp_Enumerator *sp_range_long_enum(sp_RbVal arr, int rev);
 sp_Enumerator *sp_Enumerator_new_ewi(sp_RbVal arr, sp_int off) {
   if (SP_UNLIKELY(arr.tag == SP_TAG_NIL)) sp_nil_recv("each_with_index");
   /* an Array's pairs are laid out from it as it is walked (sp_enum_ary_new) */
@@ -11238,6 +11239,16 @@ sp_Enumerator *sp_Enumerator_new_ewi(sp_RbVal arr, sp_int off) {
     r->meth = SPL("each_with_index");
     return sp_enum_set_insp(r, arr, r->meth, 0, sp_box_nil());   /* it inspects as the receiver's */
   }
+  /* a Float Range raises once it is walked, as its each does */
+  if (arr.tag == SP_TAG_OBJ && arr.cls_id == SP_BUILTIN_FLOAT_RANGE && arr.v.p) return sp_frange_enum_named(arr, SPL("each_with_index"));
+  /* a long Integer Range's pairs are made as they are pulled too: listing them ran out of memory */
+  { sp_Enumerator *lr = sp_range_long_enum(arr, 0);
+    if (lr) {
+      SP_GC_ROOT_RBVAL(arr); SP_GC_ROOT(lr);
+      sp_Enumerator *r = sp_enum_with_src(sp_Enumerator_with_index(lr, off), arr, SPL("each_with_index"));
+      SP_GC_ROOT(r);
+      return sp_enum_set_insp(sp_enum_src_size(r, arr), arr, SPL("each_with_index"), 0, sp_box_nil());
+    } }
   /* ...and so is a program Enumerable, whose #each runs only as far as the
      pairs are read */
   { sp_RbVal g = sp_poly_user_gen(arr);

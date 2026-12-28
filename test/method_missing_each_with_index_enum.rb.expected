@@ -30,3 +30,8 @@
 [[[[:a, 1], 0], 1]]
 [[[1, 0], 1], [[2, 1], 2]]
 [[[3, 0], 1], [[4, 1], 2]]
+#<Enumerator: 1..300000000:each_with_index>
+300000000
+[[1, 0], [2, 1]]
+"#<Enumerator: 1.0..2.0:each_with_index>"
+TypeError: can't iterate from Float

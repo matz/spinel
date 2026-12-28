@@ -5333,10 +5333,12 @@ static void emit_method_array_adapter(const char *bk, const char *bop, Repr br, 
                                       int *bop_argc, int *bop_ret, int *bop_is_adapter,
                                       int *bop_thunk, char *bop_sig, Buf *b) {
   TyKind brt = br.as_ty;
-  *mi_legacy = g_promote_mode ? 0 : 1;
+  /* (a boxed Array's adapter takes and gives boxed values in either mode) */
+  int boxed = g_promote_mode || sp_streq(bk, "Poly");
+  *mi_legacy = boxed ? 0 : 1;
   *bop_is_adapter = 1;
   *bop_argc = (bop[0] == 's') ? 2 : 1;  /* set=2, get/push=1 */
-  if (g_promote_mode) {
+  if (boxed) {
     *mi_poly = 1;
     *mi_pfixed = *bop_argc;
   }
@@ -5344,7 +5346,7 @@ static void emit_method_array_adapter(const char *bk, const char *bop, Repr br, 
   int ki = sp_streq(bk, "Poly") ? 2 : br.elem == TY_INT ? 0 : 1;
   int oi = bop[0] == 'g' ? 0 : bop[0] == 's' ? 1 : 2;
   TyKind art = method_obj_adapter_ret(brt, sym);
-  *bop_ret = g_promote_mode ? 5 /* SP_BM_RET_POLY */
+  *bop_ret = boxed ? 5 /* SP_BM_RET_POLY */
            : art == TY_INT_ARRAY ? 2 /* SP_BM_RET_INT_ARRAY */
            : art == TY_STR_ARRAY ? 3 /* SP_BM_RET_STR_ARRAY */
            : art == TY_STRING    ? 11 /* SP_BM_RET_STRBUF */
@@ -5352,13 +5354,23 @@ static void emit_method_array_adapter(const char *bk, const char *bop, Repr br, 
   for (int _q = 0; _q < *bop_argc; _q++) abi_sig_token(TY_INT, bop_sig + 8 * _q);
   if (ki == 1 && oi == 1) abi_sig_token(TY_STRING, bop_sig + 8);
   else if (ki == 1 && oi == 2) abi_sig_token(TY_STRING, bop_sig);
-  else if (ki == 2) abi_sig_token(TY_POLY, bop_sig);
+  else if (ki == 2 && oi != 0) abi_sig_token(TY_POLY, bop_sig + (oi == 1 ? 8 : 0));
   bop_sig[8 * (*bop_argc)] = 0;
   if (!bam_done[ki][oi]) {
     bam_done[ki][oi] = 1;
     const char *uncast = (ki == 0) ? "" : "(const char *)(uintptr_t)";
-    if (ki == 2) {
-      /* a boxed Array's push (promote only): the value goes in as it is */
+    if (ki == 2 && oi == 0) {
+      buf_puts(&g_pbuf.proc_protos, "static sp_RbVal _bam_PolyArray_get(void *a, sp_RbVal i);\n");
+      buf_puts(&g_pbuf.procs, "static sp_RbVal _bam_PolyArray_get(void *a, sp_RbVal i) {\n"
+                              "  return sp_poly_index_poly(sp_box_poly_array((sp_PolyArray *)a), i);\n}\n");
+    } else if (ki == 2 && oi == 1) {
+      buf_puts(&g_pbuf.proc_protos, "static sp_RbVal _bam_PolyArray_set(void *a, sp_RbVal i, sp_RbVal v);\n");
+      buf_puts(&g_pbuf.procs, "static sp_RbVal _bam_PolyArray_set(void *a, sp_RbVal i, sp_RbVal v) {\n"
+                              "  if (i.tag == SP_TAG_OBJ && i.v.p && sp_poly_is_range_kind(i.cls_id))"
+                              " (void)sp_poly_splice_range(sp_box_poly_array((sp_PolyArray *)a), sp_range_ix_poly(i), v);\n"
+                              "  else sp_PolyArray_set((sp_PolyArray *)a, sp_poly_arg_int_chk(i), v);\n  return v;\n}\n");
+    } else if (ki == 2) {
+      /* a boxed Array's push: the value goes in as it is */
       buf_printf(&g_pbuf.proc_protos, "static sp_RbVal _bam_PolyArray_push(void *a, sp_RbVal v);\n");
       buf_puts(&g_pbuf.procs, "static sp_RbVal _bam_PolyArray_push(void *a, sp_RbVal v) {\n"
                               "  sp_PolyArray_push((sp_PolyArray *)a, v);\n"
@@ -5577,7 +5589,9 @@ static void emit_method_capture(Compiler *c, int id, Buf *b, const NodeTable *nt
   Repr br = repr_of(c, recv);
   const char *bk = ty_is_array(br.as_ty) ? array_kind(br.as_ty) : NULL;
   const char *bop = mi < 0 && bk && (br.elem == TY_INT || br.elem == TY_STRING) ? typed_array_adapter_op(sym) : NULL;
-  if (!bop && mi < 0 && g_promote_mode && br.as_ty == TY_POLY_ARRAY && sp_streq(sym, "push")) { bop = "push"; bk = "Poly"; }
+  /* (an Array the wrapper maker saw hold Integers, and left to the adapter, may be boxed by the end: a store the types
+     reached later, or --int-overflow=promote) */
+  if (!bop && mi < 0 && br.as_ty == TY_POLY_ARRAY && (bop = typed_array_adapter_op(sym)) != NULL) bk = "Poly";
   int in_c = 1;
   if (bop) builtin_method_params("Array", sym, &in_c);
   const char *pp = proc_params_arg(mi >= 0 ? method_proc_params(c, mi) : bop && in_c ? PROC_PARAMS_ARITY : PROC_PARAMS_LIST);

@@ -1,0 +1,27 @@
+[:P1, :N, :base]
+[:N]
+[:M]
+[C1, M, P1, N]
+[:N, :P2, :base]
+[:N]
+[:M]
+[C2, M, N, P2]
+[:C3, :Over, :P1, :N, :base]
+[:C4, :Over, :N, :P2, :base]
+[:P1, :N, :base]
+[C5, Deep, M, P1, N]
+[:N, :P2, :base]
+[C6, Deep, M, N, P2]
+[:P1, :N, :base]
+[:Over, :P1, :N, :base]
+[:N, :P2, :base]
+[:Over, :N, :P2, :base]
+[:N, :P2, :base]
+[C9, M, N, P2]
+[:P1, :N, :base]
+3
+true
+true
+true
+M
+[:Asks]

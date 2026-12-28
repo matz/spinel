@@ -84499,6 +84499,59 @@ static int cmw_holds_constants(NodeTable *nt, const char *name) {
   }
   return 0;
 }
+/* Does module name's own body, or one it includes, include module mod, where no condition stands? */
+static int cmw_includes(const CmwWord *v, int nv, const NodeTable *nt, const char *name, const char *mod, int depth) {
+  for (int i = 0; i < nv && depth < 16; i++) {
+    const char *hn = nt_kind(nt, v[i].hdr) == NK_ModuleNode ? class_def_bare_name(nt, v[i].hdr) : NULL;
+    if (hn && !v[i].cond && sp_streq(v[i].how, "include") && sp_streq(hn, name) &&
+        (sp_streq(v[i].name, mod) || cmw_includes(v, nv, nt, v[i].name, mod, depth + 1))) return 1;
+  }
+  return 0;
+}
+/* May module name define a method dn: by a def of it, or by a statement that is no def (an attribute, an alias)? */
+static int cmw_may_define(const NodeTable *nt, const char *name, const char *dn) {
+  NT_FOREACH_KIND(nt, NK_ModuleNode, m) {
+    const char *hn = class_def_bare_name(nt, m);
+    int bn = 0;
+    const int *b = hn && sp_streq(hn, name) ? nt_arr(nt, class_def_body(nt, m), "body", &bn) : NULL;
+    for (int i = 0; i < bn; i++) if (nt_kind(nt, b[i]) != NK_DefNode || sp_streq(nt_str(nt, b[i], "name"), dn)) return 1;
+  }
+  return 0;
+}
+/* Does a def of a name module name defines ask `defined?(super)`? With the module there or not as the run has it, the
+   method super reaches is not known at compile time, a refusal. */
+static int cmw_super_asked(const NodeTable *nt, const char *name) {
+  NT_FOREACH_KIND(nt, NK_DefinedNode, q) {
+    int e = nt_ref(nt, q, "value");
+    if (e < 0 || !nt_is_super_kind(nt_kind(nt, e))) continue;
+    NT_FOREACH_KIND(nt, NK_DefNode, d)
+      if (cmw_may_define(nt, name, nt_str(nt, d, "name")) && nt_subtree_contains(nt, d, q)) return 1;
+  }
+  return 0;
+}
+/* Does another body of the class of header m define a method module name may define? A call ahead of that body would find
+   its def in front of the module's guarded copy, where it finds a plain copy as it was. */
+static int cmw_redefined(const NodeTable *nt, int m, const char *name) {
+  const char *kn = class_def_bare_name(nt, m);
+  NT_FOREACH_KIND(nt, NK_ClassNode, o) {
+    const char *on = o != m ? class_def_bare_name(nt, o) : NULL;
+    int bn = 0;
+    const int *b = on && kn && sp_streq(on, kn) ? nt_arr(nt, class_def_body(nt, o), "body", &bn) : NULL;
+    for (int i = 0; i < bn; i++) if (nt_kind(nt, b[i]) != NK_DefNode || cmw_may_define(nt, name, nt_str(nt, b[i], "name"))) return 1;
+  }
+  return 0;
+}
+/* Has a class above header m, or m itself ahead of word at, the module mod by a word that always runs, its own or one
+   of a module that includes mod? */
+static int cmw_has_above(CmwWord *v, int nv, NodeTable *nt, int m, int at, const char *how, const char *mod) {
+  for (int q = 0; q < nv; q++) {
+    if (v[q].cond || !sp_streq(v[q].how, how) || nt_kind(nt, v[q].hdr) != NK_ClassNode || v[q].word >= at) continue;
+    if (!sp_streq(v[q].name, mod) && !cmw_includes(v, nv, nt, v[q].name, mod, 0)) continue;
+    const char *qn = class_def_bare_name(nt, v[q].hdr), *mn = class_def_bare_name(nt, m);
+    if (v[q].hdr == m || (qn && mn && sp_streq(qn, mn)) || (qn && cmw_below(nt, m, qn))) return 1;
+  }
+  return 0;
+}
 /* `include M` in a class whose superclass has `include M if c`: CRuby's does nothing where the superclass has M by then.
    The superclass's word sets a global, and the class's runs where it is not set. extend likewise. (A prepend adds the
    module whatever the superclass has.) */
@@ -84512,18 +84565,36 @@ int desugar_mixin_above(Compiler *c) {
   for (int j = 0; conds && j < nv; j++) {
     const char *kn = v[j].cond && nt_kind(nt, v[j].hdr) == NK_ClassNode && mo_def_is_toplevel(nt, v[j].hdr) ? class_def_bare_name(nt, v[j].hdr) : NULL;
     if (!kn || !cmx_plain_module(nt, v[j].name) || cmw_holds_constants(nt, v[j].name)) continue;
-    int ext = sp_streq(v[j].how, "extend");
+    int ext = sp_streq(v[j].how, "extend"), asked = -1;
     for (int i = 0; i < nv; i++) {
-      if (v[i].word <= v[j].word || !sp_streq(v[i].name, v[j].name) || !sp_streq(v[i].how, ext ? "extend" : "include") || !cmw_below(nt, v[i].hdr, kn)) continue;
+      if (v[i].word <= v[j].word || !sp_streq(v[i].how, ext ? "extend" : "include") || !cmw_below(nt, v[i].hdr, kn)) continue;
+      /* (one of a module that includes M: M's own word goes ahead of it, under the global, so M comes with the superclass
+         or with that word, and never with the module) */
+      int through = !sp_streq(v[i].name, v[j].name);
+      if (through) {
+        /* (an extend of such a module brings the copies whatever the class's own word did: left as it was) */
+        if (ext || !cmw_includes(v, nv, nt, v[i].name, v[j].name, 0) || cmw_has_above(v, nv, nt, v[i].hdr, v[i].word, v[i].how, v[j].name) || !cmx_plain_module(nt, v[i].name) || cmw_redefined(nt, v[i].hdr, v[j].name) ||
+            (asked >= 0 ? asked : (asked = cmw_super_asked(nt, v[j].name)))) continue;
+      }
       char g[48];
       snprintf(g, sizeof g, "$__spinel_cmx_%d", v[j].word);
       if (!nt_int(nt, v[j].word, "cmx_flag", 0)) {
         nt_node_set_int(nt, v[j].word, "cmx_flag", 1);
         cmx_insert(nt, v[j].list, v[j].word, 1, ast_gvar_write(nt, g, nt_new_node(nt, "TrueNode")));
       }
-      int un = fwd_new_node_like(nt, v[i].word, "UnlessNode"), w = v[i].word, st = ast_stmts(nt, &w, 1);
+      int un = fwd_new_node_like(nt, v[i].word, "UnlessNode"), w = v[i].word;
+      if (through) {
+        w = nt_clone_subtree(nt, v[j].word);
+        nt_node_set_int(nt, w, "cmx_flag", 0);
+      }
+      int st = ast_stmts(nt, &w, 1);
       nt_node_set_ref(nt, un, "predicate", ast_gvar_read(nt, g));
       nt_node_set_ref(nt, un, "statements", st);
+      if (through) {
+        cmx_insert(nt, v[i].list, v[i].word, 0, un);
+        changed = 1;
+        continue;
+      }
       int bn = 0; const int *b = nt_arr(nt, v[i].list, "body", &bn);
       int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
       for (int q = 0; q < bn; q++) nb[q] = b[q] == w ? un : b[q];

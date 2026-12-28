@@ -32789,6 +32789,13 @@ static int ver_else_runs_builtin(Compiler *c, int e) {
   return cplan_arm_text_else(c, e) ||
          (st >= 0 && (ct_pin_of(c, st) == CT_PIN_BUILTIN || nt_int(nt, st, "vk_obj_builtin_else", 0)));
 }
+/* Is e a guard's entry whose else arm answers by itself, as no method stands behind the copies? */
+static int ver_guard_finds_none(const Compiler *c, int e) {
+  int to[VER_MAX_ARMS + 1], n;
+  for (int i = 0; i < c->nver_entries; i++)
+    if (c->ver_entries[i].scope == e && c->ver_entries[i].guard == VER_ENTRY_GUARD) return (n = ver_entry_targets(c, e, to, NULL)) > 1 && to[n - 1] < 0;
+  return 0;
+}
 /* The arms of entry e that a super or a super_method reaches, in the order a lookup takes them, each under the test
    of its cells (cplan_method_arms): one that is the entry itself, or that finds no method (the method behind a guard's
    copies whose super reaches none, guard_behind_finds_none), is CPLAN_ARM_NONE. How many, into out (and tests, two
@@ -32796,6 +32803,8 @@ static int ver_else_runs_builtin(Compiler *c, int e) {
 static int super_entry_arms(Compiler *c, int e, int *out, int *tests) {
   int n = cplan_method_arms(c, e, -1, out, tests);
   for (int k = 0; k < n; k++) {
+    /* (the superclass's guard entry, whose arms stand here ahead of it: it is the else arm that finds no method) */
+    if (k > 0 && k == n - 1 && out[k] >= 0 && out[k] != e && ver_guard_finds_none(c, out[k])) out[k] = CPLAN_ARM_NONE;
     const Scope *m = out[k] >= 0 ? &c->scopes[out[k]] : NULL;
     if (!m || out[k] == e || guard_behind_finds_none(c, out[k], m->class_id, m->is_cmethod, comp_scope_user_name(m))) out[k] = CPLAN_ARM_NONE;
   }
@@ -35613,6 +35622,17 @@ int cplan_method_arms(Compiler *c, int e, int cap, int *out, int *tests) {
     }
     if (ns || m >= 2 * (VER_MAX_ARMS + 1)) continue;
     int sup = to[k] >= 0 && c->scopes[to[k]].super_behind ? cplan_super_target(c, -1, &c->scopes[to[k]], NULL) : -1;
+    /* (...which may be an entry of the superclass's own, over the copies an include there that may not run made: by
+       its arms in turn, its else arm the entry itself) */
+    ns = sup >= 0 && c->scopes[sup].entry && !c->scopes[sup].is_cmethod ? ver_entry_targets(c, sup, sub, st) : 0;
+    if (ns > 1 && m + ns < 2 * (VER_MAX_ARMS + 1)) {
+      for (int j = 0; j < ns; j++, m++) {
+        if (tests) tests[2 * m] = t[k], tests[2 * m + 1] = st[j];
+        int up = sub[j] >= 0 && c->scopes[sub[j]].super_behind ? cplan_super_target(c, -1, &c->scopes[sub[j]], NULL) : -1;
+        out[m] = up >= 0 ? up : sub[j] >= 0 ? sub[j] : sup;
+      }
+      continue;
+    }
     if (tests) tests[2 * m] = t[k], tests[2 * m + 1] = -1;
     out[m++] = sup >= 0 ? sup : to[k] >= 0 ? to[k] : ver_arm_undef(c, e, k) && cap >= 0 ? CPLAN_ARM_NONE : capture_else_arm(c, e, cap);
   }

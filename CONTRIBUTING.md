@@ -69,10 +69,11 @@ resolve it** and say how in the pull request. Many pull requests touch the same
 functions, so keep a branch small; a smaller one conflicts less and is quicker
 to take.
 
-**A pull request for Spinel does not need to change `fluxpinel/`.** When the
-Fluxpinel job on master fails, the author of the pull request has nothing to
-do. The maintainer of Fluxpinel fixes the failure. A pull request that changes
-`fluxpinel/` follows [fluxpinel/CONTRIBUTING.md](fluxpinel/CONTRIBUTING.md).
+**A pull request for Spinel does not need to change `fluxpinel/`.** Fluxpinel
+is a part of Spinel, and its job fails the run on a master push. When a change
+of Spinel breaks Fluxpinel, we fix it on our side as a problem of the two
+together. [fluxpinel/CONTRIBUTING.md](fluxpinel/CONTRIBUTING.md) gives the
+steps, and a pull request that changes `fluxpinel/` follows that document.
 
 ## Issues and pull requests
 

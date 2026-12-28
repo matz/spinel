@@ -51,10 +51,10 @@ Most failures have one of these causes:
   `tools/shadowed_known.txt`.
 
 A failure can have no line in the table: a test of `test/m3` that differs
-from CRuby is one. No list takes such a test off. Open an issue of
-[matz/spinel](https://github.com/matz/spinel) with the name of the test,
-the output of the check and the commit of spinel. The maintainer of
-Fluxpinel corrects it.
+from CRuby is one. No list takes such a test off. When you cannot fix it,
+open an issue of [matz/spinel](https://github.com/matz/spinel) with the
+name of the test, the output of the check and the commit of spinel. The
+maintainer of Fluxpinel corrects it.
 
 A fix of the interpreter is the better result. When the fix is not small,
 take the test off the list and go on. Name each test that left the list in

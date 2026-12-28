@@ -6,11 +6,14 @@ name: Fluxpinel
 # master tells which push did. A run on a pull request checks a change of
 # Fluxpinel before the merge.
 #
-# Nothing waits on it. It is a workflow of its own and not a required
-# check, so a failure does not stop a push or a merge. It runs on master
-# pushes, and on pull requests that change Fluxpinel, so it adds nothing
-# to the queue of the other pull requests. A pull request that changes
-# only the documents of Fluxpinel does not start it: no check reads them.
+# A failure fails the run, on a master push too: Fluxpinel is a part of
+# spinel, and a push that breaks Fluxpinel breaks spinel.
+# fluxpinel/CONTRIBUTING.md gives the steps for a red run.
+#
+# It is a workflow of its own. It runs on master pushes, and on pull
+# requests that change Fluxpinel, so it adds nothing to the queue of the
+# other pull requests. A pull request that changes only the documents of
+# Fluxpinel does not start it: no check reads them.
 
 on:
   push:
@@ -38,10 +41,6 @@ jobs:
   check:
     name: ubuntu-latest
     runs-on: ubuntu-latest
-    # On a master push a failure only marks the job and does not fail the
-    # run, as in windows.yml: the author of the push has nothing to do. A
-    # run on a pull request or by hand fails, for its author to see.
-    continue-on-error: ${{ github.event_name == 'push' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6

@@ -11847,6 +11847,7 @@ sp_PolyArray *sp_sock_addr_rl(sp_File *f, int peer, int rl) {
   if (rl < 0) rl = f->rev_lookup;
   int named = 0;
   if (rl && port > 0) {
+    sp_offload_ask();
     named = sp_net_sock_host(sp_io_fd_use(f), peer, host, (int)sizeof host) == 0;
     sp_io_fd_unuse(f);
   }

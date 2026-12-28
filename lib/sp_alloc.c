@@ -433,6 +433,9 @@ void *sp_gc_alloc_nogc(size_t sz, void (*fin)(void *), void (*scn)(void *)) {
    the one an allocation would have run, if it is still due */
 void sp_gc_poll_collect(void) {
 #ifndef SP_GC_NONE
+  /* at the end of the stack it is left to the next allocation: an overflow in
+     the collection would leave the world stopped */
+  if (SP_EXPECT(sp_stack_headroom_low_fn && sp_stack_headroom_low_fn(), 0)) return;
 #ifdef SP_THREADS
   if (sp_gc_collection_wanted()) sp_stw_collect();
 #else

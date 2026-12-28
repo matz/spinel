@@ -1,0 +1,10 @@
+{backtick: :ok}
+{system: :ok}
+{spawn: :ok}
+{thread: :ok}
+{trap: :ok}
+{connect: :ok}
+{accept: :ok}
+{sleep: :ok}
+{popen: :ok}
+{lookup: :ok}

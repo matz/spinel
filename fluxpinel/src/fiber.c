@@ -1079,14 +1079,17 @@ static sp_RbVal fx_synchronize(sp_mutex *m, const FxBlock *blk) {
   sp_RbVal v = sp_box_nil();
   SP_GC_ROOT_RBVAL(v);
   const int depth = fx_fs()->depth;
-  FX_UNLOCKED(sp_Mutex_lock(m));
+  volatile int held = 0;   /* the walker's lock, taken back after m, can raise */
   FX_TRY_PUSH();
   if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+    FX_UNLOCKED(sp_Mutex_lock(m); held = 1);
     v = fx_yield(blk, 0, NULL);
     sp_exc_top--;
   } else {
+    /* first, as the landing can raise again where the stack ran out */
+    if (held && sp_Mutex_owned(m)) { sp_Mutex_unlock(m); held = 0; }
     FX_TRY_LANDED(depth);
-    sp_Mutex_unlock(m);
+    if (held) sp_Mutex_unlock(m);   /* (its error: the block let go of m) */
     /* a throw or a proc return goes on to its target */
     if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
     fx_reraise(fx_caught());

@@ -245,19 +245,28 @@ static SP_COLD SP_NOINLINE void fx_load_path_enter(void);
 static SP_COLD SP_NOINLINE void fx_load_path_leave(void);
 static int fx_lock_depth(void);
 #endif
+/* The stack of a wait for the lock. An overflow in the wait left the thread
+   counted among the waiters and the lock's own lock taken, and one on the way
+   back from a Mutex#lock left the Mutex locked: who gives the lock up has
+   touched more than who takes it back. */
+static void fx_lock_room(size_t n) { for (size_t at = 4096; at <= n; at += 4096) sp_stack_touch(at); }
 static void fx_lock(void) {
   if (!fx_walker_lock) return;
   fx_lock_adopt();
   sp_thread *t = sp_Thread_current();
+  sp_thread *owner = SP_ATOMIC_LOAD(&fx_walker_lock->owner, __ATOMIC_RELAXED);
+  int is_main = t == sp_Thread_main();
+  if (owner != t) {
+    fx_lock_room(8192);
+    if (t && !is_main && t->nheld == t->held_cap) sp_Mutex_reserve();
+  }
   unsigned char in_trap = t ? t->in_trap : 0;
   if (in_trap) t->in_trap = 0;
-  sp_thread *owner = SP_ATOMIC_LOAD(&fx_walker_lock->owner, __ATOMIC_RELAXED);
   int waits = owner && owner != t;
-  int is_main = t == sp_Thread_main();
   if (waits) SP_ATOMIC_FETCH_ADD(&fx_lock_waiters, 1, __ATOMIC_RELAXED);
   if (waits && is_main) SP_ATOMIC_STORE(&fx_lock_main_waits, 1, __ATOMIC_RELEASE);
   if (t && owner != t) SP_ATOMIC_STORE(&t->lock_wait, 1, __ATOMIC_SEQ_CST);
-  sp_Mutex_lock(fx_walker_lock);
+  sp_Mutex_lock_with_room(fx_walker_lock);
   if (t && owner != t) SP_ATOMIC_STORE(&t->lock_wait, 0, __ATOMIC_SEQ_CST);
   if (is_main) SP_ATOMIC_STORE(&fx_lock_main_waits, 0, __ATOMIC_RELEASE);
   if (waits) {
@@ -299,6 +308,7 @@ static void fx_lock_wait_mark(int on) {
 /* Takes or gives up the lock until the running thread holds it n times. */
 static void fx_lock_set_depth(int n) {
   fx_lock_wait_mark(0);   /* a raise can have ended the wait (FX_TRY_LANDED comes here) */
+  if (fx_lock_depth() > n) fx_lock_room(12288);
   for (int d = fx_lock_depth(); d > n; d--) fx_unlock();
   for (int d = fx_lock_depth(); d < n; d++) fx_lock();
 }

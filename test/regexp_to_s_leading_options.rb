@@ -13,10 +13,14 @@ p(/(?i)a|b/.to_s, /(?i:a|b)/.to_s, /(?i:(a)(b))/.to_s, /(?i)a\/b/.to_s, %r{(?i:a
 p(/(?i:a)b/.to_s, /(?i:a)(b)/.to_s, /(?i:a)|(?m:b)/.to_s, /(?i:a)*/.to_s, /(?i:a)\)/.to_s)
 p(/a(?i)b/.to_s, /(?i:a)(?#c)/.to_s)
 
-# a ')' that closes nothing: escaped, in a class, in a comment
+# a parenthesis that opens or closes nothing: escaped, in a class, in a
+# comment, after \c, in a name
 p(/(?i:a\))/.to_s, /(?i:[)])/.to_s, /(?i:[[:alpha:])]\))/.to_s, /(?i:a(?#:\)))/.to_s)
 p(Regexp.new("(?x:a # )\n)").to_s, Regexp.new("(?i:a # )\n)", Regexp::EXTENDED).to_s)
 p(Regexp.new("(?x)(?i:a) # )").to_s, Regexp.new("(?-x:a#)(b)", Regexp::EXTENDED).to_s)
+p(Regexp.new("(?i:\\c))").to_s, Regexp.new("(?i:\\c()b\\c)").to_s, Regexp.new("(?i:\\C-(a)").to_s, Regexp.new("(?i:[\\c])])").to_s)
+p(Regexp.new("(?i:(?<n(>x))").to_s, Regexp.new("(?i:(?<n(>x))(?<m>c)").to_s, Regexp.new("(?i:(?'n('x))").to_s)
+p(Regexp.new("(?i:(?<n(>a)\\k<n(>)").to_s, Regexp.new("(?i:(?<n(>a)?(?(<n(>)b|c))").to_s, Regexp.new("(?i:(?<=a)b)").to_s)
 
 # another "(?" group after a toggle puts the toggle back
 p(/(?i)(?=a)/.to_s, /(?i)(?<n>a)/.to_s, /(?=a)/.to_s, /(?>a)/i.to_s)

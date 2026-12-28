@@ -16,6 +16,8 @@ rules of one subject. Before a change, read the file of its subject:
   compiled code and the interpreter.
 - [gems.md](docs/guidelines/gems.md): how Fluxpinel finds gems.
 - [libraries.md](docs/guidelines/libraries.md): where a library lives.
+- [runtime.md](docs/guidelines/runtime.md): C code that uses the runtime
+  of spinel.
 
 ## Before a pull request
 

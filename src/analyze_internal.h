@@ -2357,4 +2357,119 @@ int me_runs_after(Compiler *c, int a, int at, int *once);
 int me_body_defines(Compiler *c, const char *leaf, const char *m, int skip, int at);
 int me_body_defines_only_after(Compiler *c, const char *leaf, const char *m, int skip, int at);
 int cev_literal(const NodeTable *nt, int r);
+
+/* Per-Compiler caches owned by analyze.c (c->an_main); allocated lazily on
+   first use and released by an_main_caches_free(c) from analyze_caches_free. */
+typedef struct { const char *mn; unsigned hash; int single, at, row, v; } WrySlot;
+typedef struct { int s, local; TyKind row; const char *nm; } WalkRowKept;
+typedef struct { int *v, n, arms; } SoCalls;
+typedef struct { int k; char *ivn; int v; } IaiMemoSlot;
+
+typedef struct AnMainCaches {
+  struct { const NodeTable *nt; int count; unsigned version; ANameHash h; } made_spells;
+  struct {
+    const NodeTable *nt;
+    unsigned ver;
+    unsigned long edits;
+    int count;
+    uint32_t *gen;
+    int cap;
+    uint32_t cur;
+    int any;
+    int fallback;
+  } cr_sup;
+  struct { ANameHash h; const NodeTable *nt; int cnt; } enum_cls;
+  struct {
+    const NodeTable *nt;
+    unsigned table_gen, sidx_gen, shape_gen;
+    int nscopes, nclasses, total_aliases;
+    ANameHash names;
+  } demr_eun;
+  struct {
+    const NodeTable *nt;
+    NtStamp stamp;
+    int count;
+    unsigned long edits;
+    unsigned sidx_gen, scope_edit_gen;
+    int nscopes;
+    int *ids;
+    int n, cap;
+  } demr_cand;
+  struct {
+    int *of;
+    int n_of;
+    const NodeTable *nt;
+    unsigned ver;
+    unsigned long edits;
+  } wry_of;
+  struct {
+    WrySlot *tab;
+    int used, cap;
+    const NodeTable *nt;
+    unsigned ver;
+    unsigned long edits, ty_edits;
+    int count;
+  } wry_memo;
+  struct { int n, cap; WalkRowKept *v; } walk_row_kept;
+  struct {
+    const NodeTable *nt;
+    NtStamp st;
+    int count, nscopes;
+    unsigned long edits;
+    unsigned sc_edit, lgen;
+    LocalVar **out;
+    int n, cap;
+  } oa_wloc;
+  struct {
+    const NodeTable *nt;
+    NtStamp st;
+    int count, cap;
+    unsigned long edits;
+    unsigned char *in_blk;
+  } oa_ib;
+  struct {
+    ANameHash names;
+    int *top, *seen;
+    int ntop, cap, stamp_n;
+    unsigned stamp_gen, stamp_edit;
+  } top_def;
+  struct {
+    const NodeTable *nt;
+    int count, nscopes;
+    unsigned long edits;
+    unsigned gen;
+    ANameHash lit;
+    int *sup_sc, nsup_sc, cap_sup_sc;
+    unsigned char *memo;
+    int cap;
+    ANameHash names;
+    SoCalls *calls;
+    int ccalls;
+  } so_idx;
+  struct { signed char *risk; int n, count; } dyn_new_risk;
+  struct { IaiMemoSlot *tab; int cap, used, ncls, nsc; } iai_memo;
+  struct { ANameHash h; int any; const NodeTable *nt; int count; unsigned ver; } pw_held;
+} AnMainCaches;
+
+/* shared between analyze.c and analyze_obj_array.c */
+AnMainCaches *an_main_get(Compiler *c);
+int an_prog_string_name(const char *nm);
+int prog_defines_method_named(const NodeTable *nt, const char *nm);
+int qc_written_before(const NodeTable *nt, int a, int b);
+
+/* analyze_obj_array.c */
+extern int g_oa_after_fixpoint;
+int freeze_receiver(const NodeTable *nt, int v);
+void widen_ivars_read_into_poly(Compiler *c);
+void widen_ivars_from_pushed_params(Compiler *c);
+const char *bw_enum_copy_of(Compiler *c, int mi);
+void bw_sites_held_typed(Compiler *c, const int *sites, int ns, char *ok);
+int widen_bound_from_general_slots(Compiler *c);
+int narrow_int_table_ivars(Compiler *c, int in_round);
+int narrow_locals_from_arrays(Compiler *c);
+int enum_copy_site(Compiler *c, const Scope *sc);
+void an_unread_returns(Compiler *c);
+void settle_returned_tables(Compiler *c);
+int narrow_object_arrays_framed(Compiler *c);
+void analyze_obj_array_caches_free(void);
 #endif

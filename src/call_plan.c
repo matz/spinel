@@ -23713,7 +23713,9 @@ static int cls_value_program_silent(Compiler *c, int id, const char *name) {
     for (int i = 0; i < n; i++)
       if (cls_mm_reaches(c, id, &mm[i])) return 0;
   if (cplan_object_method_named(c, "method_missing")) return 0;
-  int argc = 0; nt_call_args(c->nt, id, &argc);
+  int argc = 0;
+  const int *argv = nt_call_args(c->nt, id, &argc);
+  if (comp_sg_counts_at_run(c->nt, name, argc, argv)) argc = name_is_plain_setter(name) ? 1 : 0;
   for (int k = 0; k < c->nclasses; k++) {
     if (cls_reopen_answers(c, id, k, name)) return 0;
     if (cplan_cls_own_sg_answers(c, id, k, name, argc)) return 0;

@@ -61754,6 +61754,7 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_SYM_PROC_BLOCK);
   lower_run(c, &lc, LW_FWD_SUPER_TO_REST);
   lower_run(c, &lc, LW_FORWARDABLE_DELEGATORS);
+  AN_STEP_V("desugar_class_list_evals", desugar_class_list_evals(c));   /* [A, B].each { |k| k.class_eval "def m = 1" } -> A.class_eval { def m = 1 }; B.class_eval { def m = 1 } */
   HostStep hs;
   /* class_eval "<text known now>" -> that code, grafted into the body. First,
      so every pass below reads the grafted code as it reads the program's */

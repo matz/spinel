@@ -3710,6 +3710,10 @@ int cls_fact_bounded(Compiler *c, int k);
    known, k is bounded, and k is not in it? A call on recv then never
    reaches k's method, so the binding and the dispatch may leave it out. */
 int cls_fact_excludes(Compiler *c, int recv, int k);
+/* ...and for a test that binds no method: a value only builtins reach
+   (`Encoding::UTF_8`), or none does, is ruled out too, where
+   cls_fact_excludes keeps every class for the call's binding */
+int cls_fact_never_holds(Compiler *c, int node, int k);
 /* ...or, for a native class (a package's native_struct, whose instances the
    pass follows from their native_new and their bindings' answers), the set
    is known and does not name it. Its native_methods hand an instance back
@@ -3945,6 +3949,9 @@ void       comp_add_sg_reader(ClassInfo *ci, const char *name);
 void       comp_add_sg_writer(ClassInfo *ci, const char *name);
 int        comp_is_sg_reader(ClassInfo *ci, const char *name);
 int        comp_is_sg_writer(ClassInfo *ci, const char *name);
+/* Does a call of a `class << self` accessor give a splat, whose count of arguments only the run tells
+   (`self.class.items(*rest)`)? A writer's takes a lone one */
+int        comp_sg_counts_at_run(const NodeTable *nt, const char *name, int argc, const int *argv);
 void       comp_add_alias(ClassInfo *ci, const char *new_name, const char *old_name);
 void       comp_add_alias_from(ClassInfo *ci, const char *new_name, const char *old_name, int from_cls);
 void       comp_add_sg_civ(ClassInfo *ci, const char *name);

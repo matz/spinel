@@ -14050,15 +14050,23 @@ int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred,
 
 /* The names the program may define, alias, undefine, remove or change the visibility of (md_pred_defined_in_ast),
    read once over the table and then over the nodes appended since, while no edit touches a node it read
-   (nt_mdx_watch): names, the literal ones; any, a site that may name any method (a name only the run gives) */
+   (nt_mdx_watch): names, the literal ones; any, a site that may name any method (a name only the run gives); send, a
+   send of a name only the run gives, which reaches the names the program spells (desugar_dynamic_send), so a call that
+   changes methods only where spelled, some literal is such a call's name */
 static struct {
   const NodeTable *nt;
   uint64_t table;
   unsigned retype;
   int to;
-  int any;
+  int any, send, spelled;
   SpStrSet names;
 } md_ix;
+/* Is nm a call that defines, copies, removes or hides a method it is given the name of? */
+static int md_changer_name(const char *nm) {
+  return nm && (is_define_method_name(nm) || sp_streq(nm, "define_singleton_method") || is_alias_method_name(nm) ||
+                sp_streq(nm, "remove_method") || sp_streq(nm, "undef_method") || visibility_of_name(nm) > 0 ||
+                class_method_vis_of_name(nm) > 0);
+}
 static void md_ix_free(const NodeTable *nt) {
   if (md_ix.nt == nt) {
     sp_strset_free_owned(&md_ix.names);
@@ -14120,12 +14128,15 @@ static void md_ix_node(const NodeTable *nt, int id) {
     } else if (is_send_family(cn) && ac >= 1) {
       const char *sn = nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value")
                      : nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
-      if (!sn) { md_ix.any = 1; return; }
-      if (is_send_family(sn) || is_define_method_name(sn) || sp_streq(sn, "define_singleton_method") ||
-          is_alias_method_name(sn) || sp_streq(sn, "remove_method") || sp_streq(sn, "undef_method") ||
-          visibility_of_name(sn) > 0 || class_method_vis_of_name(sn) > 0)
+      if (!sn) { md_ix.send = 1; return; }
+      if (is_send_family(sn) || md_changer_name(sn))
         for (int i = 1; i < ac; i++) md_ix_arg(nt, av[i]);
     }
+    return;
+  }
+  case NK_SymbolNode: case NK_StringNode: {
+    const char *v = nt_str(nt, id, nt_kind(nt, id) == NK_SymbolNode ? "value" : "content");
+    if (md_changer_name(v) || is_send_family(v)) md_ix.spelled = 1;
     return;
   }
   default:
@@ -14139,13 +14150,14 @@ int md_pred_defined_in_ast(const NodeTable *nt, const char *pred) {
   if (md_ix.nt != nt || md_ix.table != nt->sym_table_id || md_ix.retype != nt->kind_retype_ver || nt->mdx_touched ||
       nt->mdx_mark != md_ix.to || nt->count < md_ix.to) {
     sp_strset_clear_owned(&md_ix.names);
-    md_ix.nt = nt, md_ix.table = nt->sym_table_id, md_ix.retype = nt->kind_retype_ver, md_ix.any = 0;
+    md_ix.nt = nt, md_ix.table = nt->sym_table_id, md_ix.retype = nt->kind_retype_ver;
+    md_ix.any = md_ix.send = md_ix.spelled = 0;
     from = 0;
   }
   for (int id = from; id < nt->count; id++) md_ix_node(nt, id);
   md_ix.to = nt->count;
   nt_mdx_watch(w);
-  return md_ix.any || sp_strset_has(&md_ix.names, pred);
+  return md_ix.any || (md_ix.send && md_ix.spelled) || sp_strset_has(&md_ix.names, pred);
 }
 /* Does the runtime give class or module k, or one above it, an exception
    class nm that no source of the program writes (JSON::ParserError, which

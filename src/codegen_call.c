@@ -6564,7 +6564,8 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
       if (sock || !builtin_owner_named(bn)) bn = NULL;   /* (emit_sock_const_lookup has asked the table) */
     }
     TyKind rt = repr_as_ty(c, recv);
-    if (!bn && cm > 0 && nt_is_const_ref_kind(rk) && rt == TY_CLASS) {
+    /* (and self in a class method, `const_get(name)` with no receiver: the class it runs on) */
+    if (!bn && cm > 0 && (nt_is_const_ref_kind(rk) || rk == NK_SelfNode) && rt == TY_CLASS) {
       kv = ++g_tmp;
       buf_printf(b, "sp_Class _k%d = ", kv);
       emit_expr(c, recv, b);
@@ -32395,7 +32396,7 @@ void emit_push_format_arg_list(Compiler *c, const int *argv, int argc, int tpa, 
 
 /* The statements that run the arguments of a `class << self` reader's call and raise CRuby's
    ArgumentError where they come to any: a `*` or `**` counts what it holds when the call runs. */
-static void emit_sg_reader_arity(Compiler *c, const int *argv, int argc, Buf *b) {
+void emit_sg_reader_arity(Compiler *c, const int *argv, int argc, Buf *b) {
   const NodeTable *nt = c->nt;
   int tn = ++g_tmp;
   buf_printf(b, "sp_int _t%d = 0; ", tn);

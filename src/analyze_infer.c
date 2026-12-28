@@ -10101,7 +10101,9 @@ static int infer_class_value_cmethod_call(Compiler *c, int id, const NodeTable *
   }
   if (nblk > 0) { *out = TY_POLY; return 1; }
   if (recv_is_var && (ncc == 0 || ((nc > 0 || nwrong > 0) && !call_is_setter_assign(nt, id))) &&
-      cls_value_sg_accessor_any(c, name, argc)) {
+      (cls_value_sg_accessor_any(c, name, argc) ||
+       (ncc == 0 && comp_sg_counts_at_run(nt, name, argc, argv) &&
+        cls_value_sg_accessor_any(c, name, setter_base(name) ? 1 : 0)))) {
     *out = TY_POLY;
     return 1;
   }

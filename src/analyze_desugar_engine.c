@@ -1338,7 +1338,33 @@ static int mdfold_names(NodeTable *nt, int id, const char *m) {
   }
   return 0;
 }
-static int mdfold_answer_sure(NodeTable *nt, const int *parent, const char *m, int cond) {
+/* Does node id stand in the body of a class that is not cls, nor above it: `class Pattern; def match?` says nothing
+   of Regexp's match?. A module's body does not count (it may be mixed in above cls), nor code in a block, whose self
+   may be another, nor a class opened by a name the program also writes as a constant (`Re = Regexp; class Re`), but
+   as a new class (`Base = Class.new(Node)`). */
+static int mdfold_new_class(const NodeTable *nt, int v) {
+  int r = v >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_ref(nt, v, "receiver") : -1;
+  return r >= 0 && is_class_builder(nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL, nt_str(nt, v, "name"));
+}
+static int mdfold_apart(NodeTable *nt, const int *parent, int id, const char *cls) {
+  int cn = -1;
+  for (int p = parent[id]; p >= 0 && cn < 0; p = parent[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (nt_is_block_kind(k) || k == NK_SingletonClassNode || k == NK_ModuleNode) return 0;
+    if (k == NK_ClassNode) cn = p;
+  }
+  int cp = cn >= 0 ? nt_ref(nt, cn, "constant_path") : -1;
+  const char *nm = cp >= 0 && nt_is_const_ref_kind(nt_kind(nt, cp)) ? nt_str(nt, cp, "name") : NULL, *chain = core_class_ancestors(cls);
+  if (!nm || !chain || !*chain || sp_streq(nm, cls) || core_ancestry_contains(chain, nm)) return 0;
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w)
+    if (nt_str(nt, w, "name") && sp_streq(nt_str(nt, w, "name"), nm) && !mdfold_new_class(nt, nt_ref(nt, w, "value"))) return 0;
+  NT_FOREACH_KIND(nt, NK_ConstantPathWriteNode, w) {
+    int t = nt_ref(nt, w, "target");
+    if (t >= 0 && !mdfold_new_class(nt, nt_ref(nt, w, "value")) && nt_str(nt, t, "name") && sp_streq(nt_str(nt, t, "name"), nm)) return 0;
+  }
+  return 1;
+}
+static int mdfold_answer_sure(NodeTable *nt, const int *parent, const char *cls, const char *m, int cond) {
   static const char *const changers[] = { "remove_method", "undef_method", "alias_method", "define_method",
     "private", "public", "protected", "module_function", "private_class_method", "public_class_method",
     "attr", "attr_reader", "attr_writer", "attr_accessor", NULL };
@@ -1347,21 +1373,22 @@ static int mdfold_answer_sure(NodeTable *nt, const int *parent, const char *m, i
   for (int id = 0; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
     if (k == NK_DefNode && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), m) &&
-        !nt_within(parent, id, cond)) return 0;
+        !nt_within(parent, id, cond) && !mdfold_apart(nt, parent, id, cls)) return 0;
     if (k == NK_UndefNode) {
       int un = 0; const int *uv = nt_arr(nt, id, "names", &un);
       for (int i = 0; i < un; i++)
-        if (nt_str(nt, uv[i], "value") && sp_streq(nt_str(nt, uv[i], "value"), m)) return 0;
+        if (nt_str(nt, uv[i], "value") && sp_streq(nt_str(nt, uv[i], "value"), m) && !mdfold_apart(nt, parent, id, cls)) return 0;
     }
     if (k == NK_AliasMethodNode) {
       int nn = nt_ref(nt, id, "new_name"), on = nt_ref(nt, id, "old_name");
-      if ((nn >= 0 && nt_str(nt, nn, "value") && sp_streq(nt_str(nt, nn, "value"), m)) ||
-          (on >= 0 && nt_str(nt, on, "value") && sp_streq(nt_str(nt, on, "value"), m))) return 0;
+      if (((nn >= 0 && nt_str(nt, nn, "value") && sp_streq(nt_str(nt, nn, "value"), m)) ||
+           (on >= 0 && nt_str(nt, on, "value") && sp_streq(nt_str(nt, on, "value"), m))) && !mdfold_apart(nt, parent, id, cls)) return 0;
     }
     if (k != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     for (int i = 0; nm && changers[i]; i++)
-      if (sp_streq(nm, changers[i]) && mdfold_names(nt, id, m)) return 0;
+      if (sp_streq(nm, changers[i]) && mdfold_names(nt, id, m) &&
+          (nt_ref(nt, id, "receiver") >= 0 || !mdfold_apart(nt, parent, id, cls))) return 0;
   }
   return 1;
 }
@@ -1399,7 +1426,7 @@ static int mdfold_find_call(const Compiler *c, NodeTable *nt, const int *parent,
                     rk == NK_SelfNode ? mdfold_body_class(c, nt, parent, e) : NULL;
   if (!m || !cls || !(is_builtin_class_name(cls) || is_builtin_module_name(cls))) return -1;
   int v = core_method_vis(cls, m, ik == NK_TrueNode, NULL);
-  if (v <= 0 || !(v & mask) || !mdfold_answer_sure(nt, parent, m, cond) || md_pred_defined_in_ast(nt, nm)) return -1;
+  if (v <= 0 || !(v & mask) || !mdfold_answer_sure(nt, parent, cls, m, cond) || md_pred_defined_in_ast(nt, nm)) return -1;
   return e;
 }
 

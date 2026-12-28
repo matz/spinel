@@ -10305,6 +10305,11 @@ int cls_fact_excludes(Compiler *c, int recv, int k) {
   return 1;
 }
 /* See compiler.h. */
+int cls_fact_never_holds(Compiler *c, int node, int k) {
+  const ClsSet *s = cls_fact_node(c, node);
+  return s && cls_fact_bounded(c, k) && k < c->cls_fact_ncls && !cls_set_has(s, k);
+}
+/* See compiler.h. */
 int cls_fact_excludes_instance(Compiler *c, int recv, int k) {
   if (cls_fact_excludes(c, recv, k)) return 1;
   const ClsSet *s = cls_fact_node(c, recv);

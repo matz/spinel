@@ -328,6 +328,7 @@ void emit_call_body(Compiler *c, int id, Buf *b);
 void emit_ffi_callback_arg(Compiler *c, int cbidx, int argnode, Buf *out);
 void emit_ffi_num_arg(Compiler *c, int arg, TyKind at, const char *spec, int dbl, Buf *b);
 int emit_or_take_back(Compiler *c, int id, Buf *b, int (*fn)(Compiler *, int, Buf *));
+void emit_sg_reader_arity(Compiler *c, const int *argv, int argc, Buf *b);
 int emit_sg_accessor(Compiler *c, int id, int ci, const char *cn, const char *name, int argc, const int *argv, Buf *b);
 /* Does a value of class k answer call `call`'s `name` by a `class << self`
    accessor ahead of any class method of the name? And the arms of those

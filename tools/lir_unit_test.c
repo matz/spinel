@@ -462,6 +462,342 @@ static void lir_test_simplify(LirTally *t) {
   lir_func_free(fn);
 }
 
+static LirFunc *lir_pair_method(void) {
+  LirFunc *fn = lir_new_method();
+  int n = lir_local(fn, LIR_INT, "lv_n", 1), k = lir_local(fn, LIR_INT, "lv_k", 0);
+  int make = lir_callee(fn, "sp_make", POINTER, (int[]){ LIR_INT }, 1, 0);
+  int pick = lir_callee(fn, "sp_pick", POINTER, (int[]){ POINTER, POINTER }, 2, 0);
+  int mark = lir_callee(fn, "sp_mark", LIR_VOID, (int[]){ LIR_BOOL, LIR_INT }, 2, 1);
+  for (int b = 0; b < 3; b++) lir_block(fn, NULL, 0);
+  int first = lir_load(fn, 0, n, -1), a = lir_call(fn, 0, make, &first, 1, -1);
+  int x = lir_load(fn, 0, k, -1), again = lir_load(fn, 0, n, -1);
+  int m = lir_binop(fn, 0, LIR_ADD, "sp_int_add", again, lir_const_int(fn, 0, 1, -1), -1);
+  lir_store(fn, 0, k, m, -1);
+  int b = lir_call(fn, 0, make, &m, 1, -1), r = lir_call(fn, 0, pick, (int[]){ a, b }, 2, -1);
+  int less = lir_binop(fn, 0, LIR_LT, NULL, x, m, -1);
+  lir_branch(fn, 0, less, 1, 2, -1);
+  lir_return(fn, 1, r, -1);
+  lir_call(fn, 2, mark, (int[]){ less, m }, 2, -1);
+  lir_return(fn, 2, a, -1);
+  return fn;
+}
+
+enum { P_FIRST, P_A, P_X, P_AGAIN, P_ONE, P_M, P_B, P_R, P_LESS };
+
+static const char *lir_break_loop_plan(LirPlan *plan, int which) {
+  switch (which) {
+    case 0: plan->place[V_NODE] = LIR_INLINE; return "an edge's argument is computed while parameters are written";
+    case 1: plan->frame[0] = 99; return "the frame names a C local that does not exist";
+    case 2: plan->frame[0] = 0; return "the frame names a C local that holds no pointer";
+    case 3: plan->nframe = 0; return "a pointer is read after a collection it was not in the frame for";
+    case 4: plan->place[V_MADE] = LIR_INLINE; return "a step with an effect is moved into its reader";
+    case 5: plan->place[V_KEPT] = LIR_INLINE; return "a block's parameter has no place of its own";
+    case 6: plan->home[V_KEPT] = plan->home[V_NODE]; return "a block's parameter shares its C local";
+    case 7: plan->home[V_MADE] = -1; return "a kept value has no C local";
+    case 8: plan->home[V_MADE] = plan->home[V_NEXT]; return "a C local has another type than a value it holds";
+    case 9: plan->place[V_NEXT] = LIR_UNREAD; return "a value is read that is kept nowhere";
+    case 10: plan->frame_block = 9; return "the frame is set up in a block that does not exist";
+    case 11: plan->frame_block = 1; return "the frame is set up in a loop";
+    case 12: plan->place[V_ZERO] = 99; return "a value has an unknown place";
+    default: return NULL;
+  }
+}
+
+static const char *lir_break_pair_plan(LirFunc *fn, LirPlan *plan, int which) {
+  switch (which) {
+    case 0: plan->frame[1] = plan->frame[0]; return "the frame names a C local twice";
+    case 1: plan->nframe = 1; return "a pointer handed to a call that may collect is not in the frame";
+    case 2: plan->frame[0] = plan->frame[1]; plan->nframe = 1; return "a pointer is read after a collection it was not in the frame for";
+    case 3: plan->home[P_B] = plan->home[P_A]; return "a C local is written again before its value is read";
+    case 4: plan->home[P_R] = plan->home[P_A]; return "a value read in another block shares its C local";
+    case 5: plan->place[P_X] = LIR_INLINE; return "a local is read after a store its step came before";
+    case 6: plan->place[P_LESS] = LIR_INLINE; return "a value is computed in another block than its step's";
+    case 7: lir_change_operand(fn, 0, 5, 1, P_AGAIN); return "a value is computed twice";
+    default: return NULL;
+  }
+}
+
+/* Planner & independent GC root checker tests: pair, whole loop, loop param root,
+   cold/late frame_block placement, nesting limit, ivar-read ordering across a call,
+   and every broken-plan negative check. */
+static void lir_test_plan_and_roots(LirTally *t) {
+  /* 1. Pair method: a & b rooted; x kept before store; r not rooted. */
+  LirFunc *fn = lir_pair_method();
+  lir_expect(t, "pair verify", lir_verify(fn), NULL);
+  LirPlan *plan = lir_plan(fn);
+  lir_expect(t, "pair check_plan", lir_check_plan(fn, plan), NULL);
+  lir_expect_int(t, "pair nframe", plan->nframe, 2);
+  lir_expect_int(t, "pair frame_block", plan->frame_block, 0);
+  lir_expect_int(t, "pair x held", (int)plan->place[P_X], (int)LIR_HELD);
+  lir_plan_free(plan);
+  lir_func_free(fn);
+
+  /* 2. Whole loop method: only kept block param rooted. */
+  fn = lir_whole_method();
+  lir_expect(t, "whole verify", lir_verify(fn), NULL);
+  plan = lir_plan(fn);
+  lir_expect(t, "whole check_plan", lir_check_plan(fn, plan), NULL);
+  lir_expect_int(t, "whole nframe", plan->nframe, 1);
+  lir_plan_free(plan);
+  lir_func_free(fn);
+
+  /* 3. Parameter read after loop: rooted iff loop collects. */
+  for (int polls = 0; polls < 2; polls++) {
+    fn = lir_new_method();
+    int node = lir_local(fn, POINTER, "lv_node", 1), flag = lir_local(fn, LIR_BOOL, "lv_flag", 1);
+    int spin = lir_callee(fn, "sp_spin", LIR_VOID, NULL, 0, 1);
+    for (int b = 0; b < 4; b++) lir_block(fn, NULL, 0);
+    lir_jump(fn, 0, 1, NULL, 0);
+    lir_branch(fn, 1, lir_load(fn, 1, flag, -1), 2, 3, -1);
+    if (polls) lir_poll(fn, 2, "sp_poll()", -1);
+    else lir_call(fn, 2, spin, NULL, 0, -1);
+    lir_jump(fn, 2, 1, NULL, 0);
+    lir_return(fn, 3, lir_load(fn, 3, node, -1), -1);
+    lir_expect(t, "loop root verify", lir_verify(fn), NULL);
+    plan = lir_plan(fn);
+    lir_expect(t, "loop root check_plan", lir_check_plan(fn, plan), NULL);
+    lir_expect_int(t, "loop root nframe", plan->nframe, polls ? 1 : 0);
+    plan->nframe = 0;
+    lir_expect(t, "loop root dropped", lir_check_plan(fn, plan),
+               polls ? "a pointer is read after a collection it was not in the frame for" : NULL);
+    lir_plan_free(plan);
+    lir_func_free(fn);
+  }
+
+  /* 4. Cold frame placed in cold branch ahead of its loop, not at entry.
+        Also tests writing a framed local before the frame is set up, and
+        framing a parameter after an entry collection. */
+  for (int early = 0; early < 2; early++) {
+    fn = lir_new_method();
+    int node = lir_local(fn, POINTER, "lv_node", 1), flag = lir_local(fn, LIR_BOOL, "lv_flag", 1);
+    int make = lir_callee(fn, "sp_make", POINTER, (int[]){ LIR_INT }, 1, 0);
+    int pick = lir_callee(fn, "sp_pick", POINTER, (int[]){ POINTER, POINTER }, 2, 0);
+    for (int b = 0; b < 5; b++) lir_block(fn, NULL, 0);
+    if (early) lir_poll(fn, 0, "sp_poll()", -1);
+    lir_branch(fn, 0, lir_load(fn, 0, flag, -1), 1, 4, -1);
+    lir_jump(fn, 1, 2, NULL, 0);
+    lir_branch(fn, 2, lir_load(fn, 2, flag, -1), 3, 4, -1);
+    int one = lir_const_int(fn, 3, 1, -1);
+    int a = lir_call(fn, 3, make, &one, 1, -1), b = lir_call(fn, 3, make, &one, 1, -1);
+    lir_call(fn, 3, pick, (int[]){ a, b }, 2, -1);
+    lir_jump(fn, 3, 2, NULL, 0);
+    if (early) lir_return(fn, 4, lir_load(fn, 4, node, -1), -1);
+    else lir_return(fn, 4, lir_const_nil(fn, 4, POINTER, -1), -1);
+    lir_expect(t, "cold frame verify", lir_verify(fn), NULL);
+    plan = lir_plan(fn);
+    lir_expect(t, "cold frame check_plan", lir_check_plan(fn, plan), NULL);
+    lir_expect_int(t, "cold frame_block", plan->frame_block, early ? 0 : 1);
+    plan->frame_block = 3;
+    lir_expect(t, "cold frame in loop rejected", lir_check_plan(fn, plan), "the frame is set up in a loop");
+    plan->frame_block = 4;
+    lir_expect(t, "frame set up after write rejected", lir_check_plan(fn, plan),
+               "a C local the frame names is written before it is set up");
+    plan->frame_block = 5;
+    lir_expect(t, "frame set up nowhere rejected", lir_check_plan(fn, plan),
+               "the frame is set up in a block that does not exist");
+    if (early) {
+      plan->frame_block = 1;
+      lir_expect(t, "param framed after collection rejected", lir_check_plan(fn, plan),
+                 "the frame names a parameter after a collection");
+    }
+    lir_plan_free(plan);
+    lir_func_free(fn);
+  }
+
+  /* 5. Late frame after entry collection: step value, block parameter (also
+        tests rejecting a frame that clears its own block's parameter), and a
+        local cleared by the frame. */
+  for (int form = 0; form < 3; form++) {
+    fn = lir_new_method();
+    int flag = lir_local(fn, LIR_BOOL, "lv_flag", 1), loc = lir_local(fn, POINTER, "lv_loc", 0);
+    int make = lir_callee(fn, "sp_make", POINTER, (int[]){ LIR_INT }, 1, 0);
+    for (int b = 0; b < 4; b++) lir_block(fn, NULL, 0);
+    int one = lir_const_int(fn, 0, 1, -1);
+    lir_call(fn, 0, make, &one, 1, -1);
+    lir_branch(fn, 0, lir_load(fn, 0, flag, -1), 1, 3, -1);
+    int at = 1, kept = -1;
+    one = lir_const_int(fn, 1, 1, -1);
+    if (form == 2) kept = lir_load(fn, 1, loc, -1);
+    else kept = lir_call(fn, 1, make, &one, 1, -1);
+    if (form == 1) {
+      int type = POINTER;
+      at = lir_block(fn, &type, 1);
+      lir_jump(fn, 1, at, &kept, 1);
+      kept = lir_block_param(fn, at, 0);
+      one = lir_const_int(fn, at, 1, -1);
+    }
+    int again = lir_call(fn, at, make, &one, 1, -1);
+    if (form == 2) lir_store(fn, at, loc, again, -1);
+    lir_branch(fn, at, lir_load(fn, at, flag, -1), 2, 3, -1);
+    lir_return(fn, 2, kept, -1);
+    lir_return(fn, 3, lir_const_nil(fn, 3, POINTER, -1), -1);
+    lir_expect(t, "late frame verify", lir_verify(fn), NULL);
+    plan = lir_plan(fn);
+    lir_expect(t, "late frame check_plan", lir_check_plan(fn, plan), NULL);
+    lir_expect_int(t, "late frame_block == 1", plan->nframe && plan->frame_block == 1, 1);
+    if (form == 1) {
+      plan->frame_block = at;
+      lir_expect(t, "frame clears own block param rejected", lir_check_plan(fn, plan),
+                 "the frame clears a parameter of its block");
+    }
+    lir_plan_free(plan);
+    lir_func_free(fn);
+  }
+
+  /* 5b. A local cleared by the frame cannot be read ahead of frame_block. */
+  fn = lir_new_method();
+  int loc = lir_local(fn, POINTER, "lv_loc", 0);
+  int make_r = lir_callee(fn, "sp_make", POINTER, (int[]){ LIR_INT }, 1, 0);
+  for (int b = 0; b < 3; b++) lir_block(fn, NULL, 0);
+  lir_branch(fn, 0, lir_is_nil(fn, 0, lir_load(fn, 0, loc, -1), -1), 1, 2, -1);
+  int one_r = lir_const_int(fn, 1, 1, -1);
+  lir_store(fn, 1, loc, lir_call(fn, 1, make_r, &one_r, 1, -1), -1);
+  lir_call(fn, 1, make_r, &one_r, 1, -1);
+  lir_return(fn, 1, lir_load(fn, 1, loc, -1), -1);
+  lir_return(fn, 2, lir_const_nil(fn, 2, POINTER, -1), -1);
+  lir_expect(t, "read before frame verify", lir_verify(fn), NULL);
+  plan = lir_plan(fn);
+  lir_expect(t, "read before frame check_plan", lir_check_plan(fn, plan), NULL);
+  plan->frame_block = 1;
+  lir_expect(t, "frame set up after read rejected", lir_check_plan(fn, plan),
+             "a C local the frame clears is read before it is set up");
+  lir_plan_free(plan);
+  lir_func_free(fn);
+
+  /* 6. Ivar read ordering across a collecting call:
+        old = @x; replace(self); return old
+        Proves old stays before replace(self), is held in a C local, is rooted
+        across replace(self), and self is rooted as passed to replace(self).
+        Also checks that inlining old or dropping either root fails check_plan! */
+  fn = lir_new_method();
+  int self_loc = lir_local(fn, POINTER, "self", 1);
+  int iv_x = lir_ivar(fn, POINTER, POINTER, "iv_x");
+  int replace = lir_callee(fn, "sp_replace", LIR_VOID, (int[]){ POINTER }, 1, 0);
+  lir_block(fn, NULL, 0);
+  int s0 = lir_load(fn, 0, self_loc, -1);
+  int old = lir_load_ivar(fn, 0, iv_x, s0, -1);
+  int s1 = lir_load(fn, 0, self_loc, -1);
+  lir_call(fn, 0, replace, &s1, 1, -1);
+  lir_return(fn, 0, old, -1);
+  lir_expect(t, "ivar across call verify", lir_verify(fn), NULL);
+  plan = lir_plan(fn);
+  lir_expect(t, "ivar across call check_plan", lir_check_plan(fn, plan), NULL);
+  lir_expect_int(t, "ivar old held (not inlined)", (int)plan->place[old], (int)LIR_HELD);
+  lir_expect_int(t, "ivar across call nframe (self + old)", plan->nframe, 2);
+  /* Corrupt: try moving old (LIR_LOAD_IVAR) into its reader (after replace). */
+  plan->place[old] = LIR_INLINE;
+  lir_expect(t, "inlining ivar read refused", lir_check_plan(fn, plan),
+             "a step with an effect is moved into its reader");
+  plan->place[old] = LIR_HELD;
+  /* Corrupt: drop old's root (keep only self). */
+  plan->nframe = 1;
+  lir_expect(t, "dropping old ivar root refused", lir_check_plan(fn, plan),
+             "a pointer is read after a collection it was not in the frame for");
+  /* Corrupt: drop self's root (keep only old). */
+  plan->frame[0] = plan->frame[1];
+  lir_expect(t, "dropping self root passed to collecting call refused", lir_check_plan(fn, plan),
+             "a pointer handed to a call that may collect is not in the frame");
+  lir_plan_free(plan);
+  lir_func_free(fn);
+
+  /* 7. Gvar read ordering across a collecting call: old = $g; poll; return old. */
+  fn = lir_new_method();
+  int gv_g = lir_gvar(fn, POINTER, "gv_g", NULL);
+  lir_block(fn, NULL, 0);
+  int gold = lir_load_gvar(fn, 0, gv_g, -1);
+  lir_poll(fn, 0, "sp_poll()", -1);
+  lir_return(fn, 0, gold, -1);
+  lir_expect(t, "gvar across poll verify", lir_verify(fn), NULL);
+  plan = lir_plan(fn);
+  lir_expect(t, "gvar across poll check_plan", lir_check_plan(fn, plan), NULL);
+  lir_expect_int(t, "gvar old held", (int)plan->place[gold], (int)LIR_HELD);
+  lir_expect_int(t, "gvar old rooted", plan->nframe, 1);
+  plan->place[gold] = LIR_INLINE;
+  lir_expect(t, "inlining gvar read refused", lir_check_plan(fn, plan),
+             "a step with an effect is moved into its reader");
+  plan->place[gold] = LIR_HELD;
+  plan->nframe = 0;
+  lir_expect(t, "dropping gvar root refused", lir_check_plan(fn, plan),
+             "a pointer is read after a collection it was not in the frame for");
+  lir_plan_free(plan);
+  lir_func_free(fn);
+
+  /* 8. Deep expression nesting capped at LIR_MAX_NESTING; un-cutting rejected. */
+  fn = lir_func_new("nest");
+  lir_set_ret_type(fn, LIR_FLOAT);
+  int x = lir_local(fn, LIR_FLOAT, "lv_x", 1);
+  lir_block(fn, NULL, 0);
+  int cur = lir_load(fn, 0, x, -1);
+  for (int i = 0; i < LIR_MAX_NESTING + 4; i++)
+    cur = lir_binop(fn, 0, LIR_ADD, NULL, cur, lir_const_float(fn, 0, 1.0, -1), -1);
+  lir_return(fn, 0, cur, -1);
+  lir_expect(t, "nesting verify", lir_verify(fn), NULL);
+  plan = lir_plan(fn);
+  lir_expect(t, "nesting check_plan", lir_check_plan(fn, plan), NULL);
+  int held = -1, nheld = 0;
+  for (int v = 0; v < fn->nvalues; v++) if (plan->place[v] == LIR_HELD) { held = v; nheld++; }
+  lir_expect_int(t, "nesting cut once", nheld, 1);
+  if (held >= 0) plan->place[held] = LIR_INLINE;
+  lir_expect(t, "deep expression left whole rejected", lir_check_plan(fn, plan),
+             "an expression is nested past the limit");
+  lir_plan_free(plan);
+  lir_func_free(fn);
+
+  /* 9. All broken-plan negative tests (loop + pair). */
+  for (int pair = 0; pair < 2; pair++) {
+    const char *want = "";
+    for (int which = 0; want; which++) {
+      fn = pair ? lir_pair_method() : lir_whole_method();
+      plan = lir_plan(fn);
+      want = pair ? lir_break_pair_plan(fn, plan, which) : lir_break_loop_plan(plan, which);
+      if (want) lir_expect(t, "broken plan", lir_check_plan(fn, plan), want);
+      lir_plan_free(plan);
+      lir_func_free(fn);
+    }
+  }
+
+  /* 10. Rooted temporary home reused >256 times (must not wrap seen flag or overflow frame). */
+  fn = lir_new_method();
+  int mk = lir_callee(fn, "sp_mk", POINTER, NULL, 0, 0);
+  int use2 = lir_callee(fn, "sp_use2", LIR_VOID, (int[]){ POINTER, POINTER }, 2, 0);
+  lir_block(fn, NULL, 0);
+  for (int i = 0; i < 300; i++) {
+    int a = lir_call(fn, 0, mk, NULL, 0, -1);
+    int b = lir_call(fn, 0, mk, NULL, 0, -1);
+    lir_call(fn, 0, use2, (int[]){ a, b }, 2, -1);
+  }
+  lir_return(fn, 0, lir_const_nil(fn, 0, POINTER, -1), -1);
+  lir_expect(t, "300 reused rooted temps verify", lir_verify(fn), NULL);
+  plan = lir_plan(fn);
+  lir_expect(t, "300 reused rooted temps check_plan", lir_check_plan(fn, plan), NULL);
+  lir_expect_int(t, "300 reused rooted temps nhomes", plan->nhomes, 2);
+  lir_expect_int(t, "300 reused rooted temps nframe", plan->nframe, 2);
+  lir_plan_free(plan);
+  lir_func_free(fn);
+
+  /* 11. Join block reached by >256 edges from frame_block (lir_comes_back seen flag must not wrap). */
+  fn = lir_new_method();
+  int flag = lir_local(fn, LIR_BOOL, "lv_flag", 1);
+  int mk2 = lir_callee(fn, "sp_mk", POINTER, NULL, 0, 0);
+  int use1 = lir_callee(fn, "sp_use1", LIR_VOID, (int[]){ POINTER }, 1, 0);
+  int join = 261;
+  for (int i = 0; i <= join; i++) lir_block(fn, NULL, 0);
+  int p = lir_call(fn, 0, mk2, NULL, 0, -1);
+  for (int i = 0; i < join; i++) {
+    int cond = lir_load(fn, i, flag, -1);
+    if (i + 1 < join) lir_branch(fn, i, cond, i + 1, join, -1);
+    else lir_jump(fn, i, join, NULL, 0);
+  }
+  lir_call(fn, join, use1, &p, 1, -1);
+  lir_return(fn, join, p, -1);
+  lir_expect(t, "261-predecessor join verify", lir_verify(fn), NULL);
+  plan = lir_plan(fn);
+  lir_expect(t, "261-predecessor join check_plan", lir_check_plan(fn, plan), NULL);
+  lir_expect_int(t, "261-predecessor join frame_block", plan->frame_block, 0);
+  lir_plan_free(plan);
+  lir_func_free(fn);
+}
+
 
 int main(void) {
   LirTally t = { 0, 0 };
@@ -470,6 +806,7 @@ int main(void) {
   lir_test_verify(&t);
   lir_test_two_entries(&t);
   lir_test_simplify(&t);
+  lir_test_plan_and_roots(&t);
   printf("lir-unit-test: %d checks, %d failed\n", t.nchecks, t.nfailed);
   return t.nfailed ? 1 : 0;
 }

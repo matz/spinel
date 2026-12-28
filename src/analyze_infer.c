@@ -820,14 +820,41 @@ static void prepare_when_methods(Compiler *c) {
   }
 }
 
+/* The keywords of `x.m(*a, k: v)`, each written with a Symbol key: the node,
+   or -1 for a call of another shape. */
+int spread_written_keywords(const NodeTable *nt, int id) {
+  int argc = 0, ne = 0;
+  const int *av = nt_call_args(nt, id, &argc);
+  if (argc != 2 || nt_kind(nt, av[0]) != NK_SplatNode || nt_kind(nt, av[1]) != NK_KeywordHashNode) return -1;
+  const int *el = nt_arr(nt, av[1], "elements", &ne);
+  for (int e = 0; e < ne; e++)
+    if (nt_kind(nt, el[e]) != NK_AssocNode || nt_kind(nt, nt_ref(nt, el[e], "key")) != NK_SymbolNode) return -1;
+  return ne > 0 ? av[1] : -1;
+}
+
+/* Do those keywords count as an argument of a builtin `name`: no class that has it takes keywords, and CRuby hands
+   each a Hash (`first(k: 1)`)? */
+int spread_keywords_count(const char *name) {
+  const char *own[64];
+  int no = builtin_recv_owner_classes(name, own, 64);
+  for (int k = 0; k < no; k++)
+    if (builtin_kw_positional(own[k], name, 0) != 1) return 0;
+  return no > 0;
+}
+
 /* A source-site spread keeps the call's original identity, scope
    and visibility. Its parameters are the boxed elements of the list. */
 BuiltinSpread an_spread_operands(Compiler *c, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   BuiltinSpread sp = { .call = id, .recv = nt_ref(nt, id, "receiver"),
-                       .block = nt_ref(nt, id, "block"), .name = nt_str(nt, id, "name") };
+                       .block = nt_ref(nt, id, "block"), .kw = spread_written_keywords(nt, id),
+                       .name = nt_str(nt, id, "name") };
   for (int k = 0; k < 2; k++) sp.el[k] = ast_lvar_read(nt, "__spinel_splat_elem");
-  for (int n = 0; n < 3; n++) sp.args[n] = ast_args(nt, sp.el, n);
+  for (int n = 0; n < 3; n++) {
+    int av[3] = { sp.el[0], sp.el[1], sp.kw };
+    if (sp.kw >= 0) av[n] = sp.kw;
+    sp.args[n] = ast_args(nt, av, n + (sp.kw >= 0));
+  }
   comp_grow_node_arrays(c);
   for (int k = 0; k < 2; k++) {
     c->nscope[sp.el[k]] = c->nscope[id];
@@ -851,8 +878,9 @@ static void prepare_spread(Compiler *c, int id) {
   /* The caller can forward &b to a program method even when the
      builtin reader takes no block. Measure the actual builtin form. */
   if (sp.block >= 0 && builtin_read_ignores_block(name)) sp.block = -1;
-  sp.lo = lo < 0 ? 0 : lo;
-  sp.hi = hi;
+  int counted = sp.kw >= 0 && spread_keywords_count(name);
+  sp.lo = lo - counted < 0 ? 0 : lo - counted;
+  sp.hi = hi - counted;
   cplan_record_spread(c, sp);
 }
 

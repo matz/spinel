@@ -793,9 +793,11 @@ int cplan_is_entry_call(const Compiler *c, int id);
 int cplan_builtin_entry(const Compiler *c, int id, const char *name, BuiltinEntry *out);
 
 /* The fallback of a program dispatch can spread a source splat at
-   zero, one or two arguments. Keep those shapes local to the site. */
+   zero, one or two arguments. Keep those shapes local to the site.
+   kw: the written keywords after the splat (spread_written_keywords), which each
+   shape keeps as its last argument, or -1. */
 typedef struct {
-  int call, recv, block, lo, hi, el[2], args[3];
+  int call, recv, block, kw, lo, hi, el[2], args[3];
   const char *name;
   TyKind result[3];
 } BuiltinSpread;
@@ -803,6 +805,8 @@ void cplan_record_spread(Compiler *c, BuiltinSpread spread);
 BuiltinSpread *cplan_spread_at(Compiler *c, int index); /* analysis writer */
 const BuiltinSpread *cplan_spread(const Compiler *c, int id);
 BuiltinSpread an_spread_operands(Compiler *c, int id);
+int spread_written_keywords(const NodeTable *nt, int id);
+int spread_keywords_count(const char *name);
 
 /* Results of the builtin side of a call that also reaches program
    methods. Analysis records the unjoined answers before codegen. A view
@@ -4585,6 +4589,9 @@ int cplan_nil_guard_reads_once(const NodeTable *nt, int grecv);
 
 /* The binding of native class nk's method name that takes any arguments, all of them :rest; NULL for none */
 const NativeMethod *cplan_native_all_rest(const Compiler *c, int nk, const char *name);
+/* Do a call's splat arguments and keywords (kwh, -1 for none) go to a native class's bindings as one list? Keywords
+   do as its last element, a Hash, where the one splat is the last positional: the dispatch holds that list. */
+int cplan_native_splat_listed(const NodeTable *nt, const int *argv, int pos_argc, int kwh);
 /* Is call id Kernel's print of a splat to $stdout (kernel_out), which writes through the write of an instance of
    class k (emit_poly_builtin_default) and calls no print it has? A native class with the native write prints itself. */
 int cplan_kernel_print_writes(Compiler *c, int id, const char *name, int k);

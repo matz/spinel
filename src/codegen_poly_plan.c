@@ -1758,8 +1758,9 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
   int is_lengthlike = ps->lengthlike, is_empty = ps->empty, is_class_named = ps->class_named;
   int is_class_reflect = ps->class_reflect, is_ostruct = ps->ostruct, is_poly_to_a = ps->poly_to_a;
   int is_io_rewind = ps->io_rewind;
-  int sci = comp_core_class(c, CORE_STRING);
+  int sci = comp_core_class(c, CORE_STRING), yci = comp_core_class(c, CORE_SYMBOL);
   int str_reopen_owns = sci >= 0 && cplan_has_method(c, id, sci, name, 0);
+  int sym_reopen_owns = yci >= 0 && cplan_has_method(c, id, yci, name, 0);
   /* When the dispatch result feeds a poly context, tr is sp_RbVal, so the
      length-like answer is boxed */
   /* ...and an oint result slot (plan_slot_oint) takes it lifted */
@@ -1768,7 +1769,8 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
   const char *bclose = (ret == TY_POLY || lso) ? ")" : "";
   const char *ebopen = (ret == TY_POLY) ? "sp_box_bool(" : "";
   const char *ebclose = (ret == TY_POLY) ? ")" : "";
-  /* string/symbol-tagged poly values answer length/size directly */
+  /* string/symbol-tagged poly values answer length/size directly, one whose
+     reopening has the name in its arm below */
   if (is_lengthlike) {
     if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_LEN, -1, TY_UNKNOWN, PC_SAME);
     if (pop == P0_COUNT) {
@@ -1786,7 +1788,8 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
         buf_printf(b, ") _t%d = %ssp_poly_count(_t%d)%s; else ", tr, bopen, tv, bclose);
       }
     } else {
-      buf_printf(b, "if (_t%d.tag == SP_TAG_SYM) _t%d = %ssp_str_length(sp_sym_to_s((sp_sym)_t%d.v.i))%s; else ", tv, tr, bopen, tv, bclose);
+      if (!sym_reopen_owns)
+        buf_printf(b, "if (_t%d.tag == SP_TAG_SYM) _t%d = %ssp_str_length(sp_sym_to_s((sp_sym)_t%d.v.i))%s; else ", tv, tr, bopen, tv, bclose);
       if (!str_reopen_owns) {
         buf_puts(b, "if (");
         emit_str_kind_test(c, name, str_own_vis(c, id), b, "_t%d", tv);
@@ -1823,7 +1826,8 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
       emit_str_kind_test(c, name, str_own_vis(c, id), b, "_t%d", tv);
       buf_printf(b, ") _t%d = %ssp_str_length(sp_rbval_string_bytes(_t%d)) == 0%s; else ", tr, ebopen, tv, ebclose);
     }
-    buf_printf(b, "if (_t%d.tag == SP_TAG_SYM) _t%d = %sstrlen(sp_sym_to_s((sp_sym)_t%d.v.i)) == 0%s; else ", tv, tr, ebopen, tv, ebclose);
+    if (!sym_reopen_owns)
+      buf_printf(b, "if (_t%d.tag == SP_TAG_SYM) _t%d = %sstrlen(sp_sym_to_s((sp_sym)_t%d.v.i)) == 0%s; else ", tv, tr, ebopen, tv, ebclose);
   }
   /* a class-tagged poly value answers its name: `Base.subclasses` and
      `#ancestors` hand back boxed classes, so `.map { |c| c.name }` reaches

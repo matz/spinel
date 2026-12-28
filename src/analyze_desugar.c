@@ -50941,12 +50941,14 @@ static void alias_pair_names(const NodeTable *nt, int s, const char **nw, const 
   }
 }
 
-/* (in body `upto_body`, only the statements ahead of the `upto`th) */
-static int alias_class_defines_upto(const NodeTable *nt, const char *cls, const char *meth, int n0, int upto_body, int upto);
+/* (in body `upto_body`, only the statements ahead of the `upto`th, `at`, and in another opening of the class none the
+   load record proves to run after it: me_runs_after) */
+static int alias_class_defines_upto(Compiler *c, const NodeTable *nt, const char *cls, const char *meth, int n0, int upto_body, int upto, int at);
 static int alias_class_defines(const NodeTable *nt, const char *cls, const char *meth, int n0) {
-  return alias_class_defines_upto(nt, cls, meth, n0, -1, 0);
+  return alias_class_defines_upto(NULL, nt, cls, meth, n0, -1, 0, -1);
 }
-static int alias_class_defines_upto(const NodeTable *nt, const char *cls, const char *meth, int n0, int upto_body, int upto) {
+static int alias_class_defines_upto(Compiler *c, const NodeTable *nt, const char *cls, const char *meth, int n0, int upto_body, int upto, int at) {
+  int once = -1;
   for (int m = 0; m < n0; m++) {
     if (!class_def_is_class(nt, m)) continue;
     const char *cn = class_def_name(nt, m);
@@ -50955,13 +50957,13 @@ static int alias_class_defines_upto(const NodeTable *nt, const char *cls, const 
     int n = 0; const int *st = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
     if (body >= 0 && body == upto_body && upto < n) n = upto;
     for (int k = 0; k < n; k++) {
-      if (nt_kind(nt, st[k]) == NK_DefNode && nt_ref(nt, st[k], "receiver") < 0 &&
-          nt_str(nt, st[k], "name") && sp_streq(nt_str(nt, st[k], "name"), meth)) return 1;
+      int has = nt_kind(nt, st[k]) == NK_DefNode && nt_ref(nt, st[k], "receiver") < 0 &&
+                nt_str(nt, st[k], "name") && sp_streq(nt_str(nt, st[k], "name"), meth);
       /* an alias that binds the name here is a definition of it too: the
          forwarder would call that one, not the inherited body */
       const char *anw = NULL, *aod = NULL;
       alias_pair_names(nt, st[k], &anw, &aod);
-      if (anw && sp_streq(anw, meth)) return 1;
+      has |= anw && sp_streq(anw, meth);
       /* and so is an attr_reader / attr_accessor of the name here: the
          forwarder read it through the class's own view of the ivar, which
          a subclass's instances never write */
@@ -50971,10 +50973,11 @@ static int alias_class_defines_upto(const NodeTable *nt, const char *cls, const 
           int ac; const int *av = nt_call_args(nt, st[k], &ac);
           for (int a = 0; a < ac; a++) {
             const char *v = sym_or_str_literal(nt, av[a]);
-            if (v && sp_streq(v, meth)) return 1;
+            has |= v && sp_streq(v, meth);
           }
         }
       }
+      if (has && !(c && body != upto_body && me_runs_after(c, st[k], at, &once))) return 1;
     }
   }
   return 0;
@@ -52859,7 +52862,7 @@ static int alias_fwd_builtin(const char *cls) {
     if (sp_streq(cls, names[i])) return 1;
   return 0;
 }
-static int prim_alias_rewrite_stmt(NodeTable *nt, const char *cls, int body, int k, int s, int n0, int *repl) {
+static int prim_alias_rewrite_stmt(Compiler *c, NodeTable *nt, const char *cls, int body, int k, int s, int n0, int *repl) {
   const char *nw = NULL, *od = NULL;
   alias_pair_names(nt, s, &nw, &od);
   if (!nw || !od || strchr(nw, '#') || sp_streq(nw, od)) return 0;
@@ -52873,7 +52876,7 @@ static int prim_alias_rewrite_stmt(NodeTable *nt, const char *cls, int body, int
   if (ar > 8) return 0;
   /* (a def of the old name after the alias, `alias orig_abs abs; def abs`, leaves the alias the builtin's, as
      alias_rewrite_stmt's forwarder does: its call is the builtin's alone. One before it is the alias's own.) */
-  if (alias_class_defines_upto(nt, cls, od, n0, body, k)) return 0;
+  if (alias_class_defines_upto(c, nt, cls, od, n0, body, k, s)) return 0;
   int redef = alias_class_defines(nt, cls, od, n0);
   /* (...where every call of the alias's name hands positionals alone, the builtin's count where it is fixed, which
      the forwarder takes: a keyword (`unpack1(f, offset: 1)`), a splat or a block the builtin's call takes is left to it, and a
@@ -52911,7 +52914,7 @@ static int prim_alias_rewrite_stmt(NodeTable *nt, const char *cls, int body, int
    def *repl stands in its place. 2: s is the alias of a hidden name now,
    and the forwarder def *add follows it. An alias this has made (its
    hidden name carries a `#`) is not taken again. */
-static int alias_rewrite_stmt(NodeTable *nt, const char *cls, int body, int k, int s, int n0, int *repl, int *add) {
+static int alias_rewrite_stmt(Compiler *c, NodeTable *nt, const char *cls, int body, int k, int s, int n0, int *repl, int *add) {
   const char *nw = NULL, *od = NULL;
   alias_pair_names(nt, s, &nw, &od);
   if (nw && strchr(nw, '#')) return 0;
@@ -52924,7 +52927,7 @@ static int alias_rewrite_stmt(NodeTable *nt, const char *cls, int body, int k, i
      It becomes `def nw(*a, &b) = self.od(*a, &b)`, the call the builtin's
      alone. One defined before the alias is the class's own, as before. */
   if (alias_class_defines(nt, cls, od, n0)) {
-    if (alias_class_defines_upto(nt, cls, od, n0, body, k)) return 0;
+    if (alias_class_defines_upto(c, nt, cls, od, n0, body, k, s)) return 0;
     /* (a fixed count only: the builtin's call with a splat would reach the
        class's own method of the name) */
     const char *root = alias_builtin_root(nt, cls, od, n0);
@@ -53097,7 +53100,7 @@ static int alias_exc_mixin_gives(const NodeTable *nt, const char *cls, const cha
    called old again. It becomes `def old = super()`, whose super looks up the
    name the alias took (super_target): the method the alias binds.
    detailed_message and full_message hand their keywords on. 1 when *repl stands in s's place. */
-static int exc_alias_forwarder(NodeTable *nt, const char *cls, int body, int k, int s, int n0, int *repl) {
+static int exc_alias_forwarder(Compiler *c, NodeTable *nt, const char *cls, int body, int k, int s, int n0, int *repl) {
   static const char *const own[] = { "message", "to_s", "inspect", "backtrace", "cause", "detailed_message", "full_message" };
   const char *nw = NULL, *od = NULL;
   alias_pair_names(nt, s, &nw, &od);
@@ -53107,7 +53110,7 @@ static int exc_alias_forwarder(NodeTable *nt, const char *cls, int body, int k, 
   if (w == sizeof own / sizeof own[0]) return 0;
   const char *root = alias_exc_root(nt, cls, od, n0);
   /* (a method of the program's above is bound at registration, with its own parameters) */
-  if (!root || alias_class_defines_upto(nt, cls, od, n0, body, k) || alias_exc_reopen_has(nt, root, cls, od, n0, body) ||
+  if (!root || alias_class_defines_upto(c, nt, cls, od, n0, body, k, s) || alias_exc_reopen_has(nt, root, cls, od, n0, body) ||
       alias_exc_mixin_gives(nt, cls, root, od, n0)) return 0;
   const char *nwc = nt_name_hold(nt, nw), *odc = nt_name_hold(nt, od);
   int fd = fwd_new_node_like(nt, s, "DefNode"), ps = fwd_new_node_like(nt, s, "ParametersNode");
@@ -53166,7 +53169,7 @@ int desugar_body_inherited_alias_at(Compiler *c, LowerCtx *lc, int id) {
     const char *cnw = NULL, *cod = NULL; int car = 0;
     alias_pair_names(nt, bb[0], &cnw, &cod);
     if (!cnw || builtin_method_arity(cls, cnw, &car)) return 0;
-    if (!prim_alias_rewrite_stmt(nt, cls, lc->body, k, bb[0], nt->count, &repl)) return 0;
+    if (!prim_alias_rewrite_stmt(c, nt, cls, lc->body, k, bb[0], nt->count, &repl)) return 0;
     nt_node_set_arr(nt, bs, "body", &repl, 1);
     /* (a question about it by name answers as if the branch had run, as a
        lone conditional def's would: refused, cdef_refuse_reflection) */
@@ -53174,9 +53177,9 @@ int desugar_body_inherited_alias_at(Compiler *c, LowerCtx *lc, int id) {
     if (fnm) cdef_answer_reflection(c, (char *[]){ (char *)fnm }, NULL, NULL, 1);
     return 1;
   }
-  int did = prim ? prim_alias_rewrite_stmt(nt, cls, lc->body, k, id, nt->count, &repl)
-         : exc_alias_forwarder(nt, cls, lc->body, k, id, nt->count, &repl) ? 1
-         : exc ? 0 : alias_rewrite_stmt(nt, cls, lc->body, k, id, nt->count, &repl, &add);
+  int did = prim ? prim_alias_rewrite_stmt(c, nt, cls, lc->body, k, id, nt->count, &repl)
+         : exc_alias_forwarder(c, nt, cls, lc->body, k, id, nt->count, &repl) ? 1
+         : exc ? 0 : alias_rewrite_stmt(c, nt, cls, lc->body, k, id, nt->count, &repl, &add);
   if (!did) return 0;
   if (did == 1) nt_arr_replace(nt, lc->body, "body", k, repl);
   else nt_arr_insert(nt, lc->body, "body", k + 1, add);
@@ -75755,6 +75758,7 @@ static void both_walk(NodeTable *nt, int id, SpStrSet *side, SpStrSet *both, int
 int note_root_names_both(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   SpStrSet side[3] = {{0}};   /* a builtin class's, a module's, Object's or Kernel's */
+  SpStrSet guard[3] = {{0}}, none = {0};   /* (guard[0]: a guard class's names, collected as one side alone) */
   if (!c->both_names) c->both_names = sp_xcalloc(1, sizeof(SpStrSet));
   int n0 = nt->count;
   for (int m = 0; m < n0; m++) {
@@ -75767,8 +75771,12 @@ int note_root_names_both(Compiler *c) {
     int root = sp_streq(cn, "Object") || sp_streq(cn, "Kernel") || sp_streq(cn, "BasicObject");
     if (!root && !mod && builtin_core_class_slot(cn) < 0 && !is_builtin_class_name(cn)) continue;
     both_walk(nt, class_def_body(nt, m), side, c->both_names, root ? 2 : mod ? 1 : 0);
+    if (mo_guard_class(cn)) both_walk(nt, class_def_body(nt, m), guard, &none, 0);
   }
   for (int j = 0; j < 3; j++) sp_strset_free_owned(&side[j]);
+  if (!c->guard_names) c->guard_names = sp_xcalloc(1, sizeof(SpStrSet));
+  else sp_strset_free_owned((SpStrSet *)c->guard_names);
+  *(SpStrSet *)c->guard_names = guard[0];
   return 0;
 }
 
@@ -75840,6 +75848,7 @@ int desugar_object_method_builtin_overrides(Compiler *c) {
         if (no < 32) { ovr[no] = o->def; ovc[no] = o->cls; ocls[no] = o->g; no++; }
       }
       if (bad || no == 0) continue;
+      nt_node_set_int(nt, odef, "fold_own", 1);   /* (cplan_root_split0) */
       mo_fold_defaults(c, nt, odef, ovr, ocls, no);
       /* if is_a?(A) then A's body elsif ... else Object's body end */
       int obody = nt_ref(nt, odef, "body");

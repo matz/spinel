@@ -1553,6 +1553,12 @@ int elab_name_spelled(Compiler *c, const char *name, int except, int runs);
 int elab_sole_spelling(Compiler *c, const char *name, int except);
 /* is module mod in the ancestors of cls (of its singleton when sg) at p? */
 int elab_mixed_at(Compiler *c, int cls, int sg, int mod, LoadPoint p);
+/* Does the core Kernel's own method `name` come ahead of module mod's for the include of mod into class cls (main -1) at
+   statement stmt: Kernel's own include, or one that runs where Kernel includes mod already (and does not prepend it),
+   which leaves mod where it is among the ancestors, behind Kernel? (Not where mod makes aliases, whose originals keep their copies.) */
+int elab_kernel_fn_ahead(Compiler *c, int cls, int mod, const char *name, int stmt);
+/* ...for every include of mod the top level and Object have (0 with none) */
+int elab_object_kernel_fn_ahead(Compiler *c, int mod, const char *name);
 /* was a non-nil value written to the variable before p: a write that
    completed before p, on every path? (a constant: one the top level writes,
    Object's) */

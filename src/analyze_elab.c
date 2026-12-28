@@ -16670,9 +16670,45 @@ static int lr_search_own(Compiler *c, int cls, int sg, const char *name, LoadPoi
   if (o == ELAB_UNKNOWN && *unsure < LR_U_OWN) *unsure = LR_U_OWN;
   return ELAB_NO;
 }
+/* Has the program's Kernel mixins, and is name a method the core's Kernel has: may elab_kernel_fn_ahead hold for it? */
+static int lr_search_one(Compiler *c, int cls, int sg, const char *name, int mod, LoadPoint p, int late, int vis, const LrDef **out, int depth, int *unsure, unsigned how);
+static int lr_kernel_fn_mixed(Compiler *c, const char *name) {
+  int kc = name ? lr_core(c->lrec, CORE_KERNEL) : -1;
+  const LrClass *k = kc >= 0 ? lr_class(c->lrec, kc) : NULL;
+  return k && k->nmix && core_method_vis(core_class_name(CORE_KERNEL), name, 0, NULL);
+}
+/* See analyze.h. */
+int elab_kernel_fn_ahead(Compiler *c, int cls, int mod, const char *name, int stmt) {
+  if (!c->lrec || mod < 0 || mod >= c->nclasses || stmt < 0 || !lr_kernel_fn_mixed(c, name)) return 0;
+  const ClassInfo *m = &c->classes[mod];
+  if (m->naliases || cls < LR_MAIN) return 0;
+  int kc = lr_core(c->lrec, CORE_KERNEL);
+  if (cls == kc) return 1;
+  if (cls >= 0 && (comp_class_is_module(c, &c->classes[cls]) || class_is_blank_slate(c, cls))) return 0;
+  LoadPoint p = elab_point_of(c, stmt);
+  int unsure = 0;
+  /* (a module Kernel prepends, itself or by one that brings it, stands ahead of Kernel's own) */
+  return p.region >= 0 && lr_search(c, kc, 0, NULL, mod, p, 0, 0, NULL, 0) == ELAB_YES &&
+         lr_search_one(c, kc, 0, NULL, mod, p, 0, 0, NULL, 0, &unsure, LR_PREPENDS_ONLY) == ELAB_NO && !unsure;
+}
+/* See analyze.h. */
+int elab_object_kernel_fn_ahead(Compiler *c, int mod, const char *name) {
+  if (!c->lrec || !lr_kernel_fn_mixed(c, name)) return 0;
+  int host[2] = { LR_MAIN, lr_core(c->lrec, CORE_OBJECT) }, seen = 0;
+  for (int h = 0; h < 2; h++) {
+    const LrClass *k = h && host[h] < 0 ? NULL : lr_class(c->lrec, host[h]);
+    for (int i = 0; k && i < k->nmix; i++) {
+      if (k->mix[i].mod != mod || k->mix[i].kind != LR_INCLUDE) continue;
+      if (!elab_kernel_fn_ahead(c, host[h], mod, name, k->mix[i].node)) return 0;
+      seen = 1;
+    }
+  }
+  return seen;
+}
 static int lr_search_one_m(Compiler *c, int cls, int sg, const char *name, int mod, LoadPoint p, int late, int vis, const LrDef **out, int depth, int *unsure, unsigned how, LrModMemo *memo) {
   NT_WORK();
-  if (!(how & LR_AFTER_MAIN)) {
+  /* (a list of the ancestors does not say which mixin brought a module: the walk below asks each) */
+  if (!(how & LR_AFTER_MAIN) && (sg || !lr_kernel_fn_mixed(c, name))) {
     const LrChain *ch = lr_chain_at(c, cls, sg, p, late);
     if (ch && name && g_plan_check) lr_chain_holders_check(c, ch, cls, sg, name);
     if (ch) {
@@ -16867,6 +16903,7 @@ static int lr_search_mix_m(Compiler *c, int cls, int sg, LrClass *k, int i, cons
   int b = lr_mixed_before(c, m, p, late, elab_mixin_may(c, m));
   if (b == ELAB_NO) return ELAB_NO;
   int mc = lr_mixin_class(c, m);
+  if (!sg && name && m->kind == LR_INCLUDE && elab_kernel_fn_ahead(c, cls, mc, name, m->node)) return ELAB_NO;
   /* a module already among the ancestors where the mixin runs (an
      earlier mixin's, the superclass's) stays where it is */
   if (mc >= 0) {

@@ -2008,6 +2008,9 @@ static void infer_boxed_iter_param(Compiler *c, int block, TyKind yielded) {
   const char *param = block_param_name(c, block, 0);
   Scope *scope = param ? comp_scope_of(c, block) : NULL;
   LocalVar *slot = scope ? scope_local(scope, param) : NULL;
+  /* (a block's parameter, whose type its yields give: reset with the locals each round, `c << "!"` in the block made
+     it an Array again before this added the String, and the rounds never settled) */
+  if (slot) slot->is_block_param = 1;
   if (!slot || slot->type == TY_POLY || slot->type == yielded ||
       (yielded == TY_STRING && ty_is_string(slot->type))) return;
   lv_set_type(slot, slot->type == TY_UNKNOWN ? yielded : TY_POLY);

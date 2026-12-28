@@ -10245,6 +10245,32 @@ static int minmax_bare_self(Compiler *c, LowerCtx *lc, int id, const char *nm) {
   return self;
 }
 
+/* Each `break v` of the block of max(n) or min(n) marks the answer as its own, `break (flag = true; v)`: the value is the
+   whole call's, not the sort's below it, which reverse and first would go on from. */
+typedef struct { int id[64]; int n; } MinmaxBreaks;
+static int minmax_break_note(const NodeTable *nt, int jump, void *ud) {
+  (void)nt;
+  MinmaxBreaks *m = ud;
+  if (m->n == 64) return 1;
+  m->id[m->n++] = jump;
+  return 0;
+}
+static int minmax_mark_breaks(NodeTable *nt, int blk, const char *flag) {
+  MinmaxBreaks m = { { 0 }, 0 };
+  int body = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1;
+  if (body < 0 || vp_each_jump(nt, body, VJ_BREAK, minmax_break_note, &m)) return 0;
+  for (int i = 0; i < m.n; i++) {
+    int an = 0;
+    const int *av = nt_call_args(nt, m.id[i], &an);
+    int v = an == 0 ? nt_new_node(nt, "NilNode")
+          : an == 1 && nt_kind(nt, av[0]) != NK_SplatNode ? av[0] : ast_array(nt, av, an);
+    int two[2] = { ast_lvar_write(nt, flag, nt_new_node(nt, "TrueNode")), v };
+    int one = ast_paren(nt, ast_stmts(nt, two, 2));
+    nt_node_set_ref(nt, m.id[i], "arguments", ast_args(nt, &one, 1));
+  }
+  return m.n;
+}
+
 /* max(n) { cmp } / min(n) { cmp }: the n extremes by the comparator --
    sort { cmp } then take from the appropriate end (max descends). A block
    argument read off a local, a constant or a Symbol literal (`&pr`,
@@ -10266,8 +10292,7 @@ static int lower_minmax_n_block(Compiler *c, LowerCtx *lc, int id, const char *n
      answered the reverse of an Integer. The sort runs over the elements
      reversed, so with nothing a bare max's answer is the first of those
      that compare equal, as CRuby's is: `[1, 2].max(*[]) { 0 }` is 1. (to_a
-     first: a Range or a Hash has no reverse. CRuby's order among equal
-     elements in max(n)'s answer is its selection's, and not followed.)
+     first: a Range or a Hash has no reverse.)
      A count written as itself, `max(n)`, is read the same way, as `[n]`:
      `[1, 2].max(0) { raise }` is [] and max(nil) is a bare max too. */
   if (man != 1 || !mbty ||
@@ -10300,6 +10325,9 @@ static int lower_minmax_n_block(Compiler *c, LowerCtx *lc, int id, const char *n
   snprintf(kn, sizeof kn, "__minmax_n_%s", comp_node_tag(c, id));
   snprintf(rn, sizeof rn, "__minmax_r_%s", comp_node_tag(c, id));
   int hold = ast_lvar_write(nt, kn, ast_array(nt, &sp, 1));
+  /* (the sort keeps the n alone, taken as CRuby takes them: emit_sort_cmp_expr) */
+  nt_node_set_ref(nt, sortc, "nmin_count", ast_lvar_read(nt, kn));
+  nt_node_set_int(nt, sortc, "nmin_rev", !ismin);
   /* (nil itself, by identity, asked of nil: a count object whose == or
      nil? answers true is a count) */
   int n0 = ast_call(nt, ast_lvar_read(nt, kn), "first", -1);
@@ -10344,6 +10372,17 @@ static int lower_minmax_n_block(Compiler *c, LowerCtx *lc, int id, const char *n
   int fin = ast_call(nt, nt_ref(nt, id, "receiver"), "first", ast_args(nt, &ks, 1));
   nt_node_set_ref(nt, fin, "block", -1);
   minmax_copy_call_flags(nt, fin, id);
+  char bn[128], sn[128];
+  snprintf(bn, sizeof bn, "__minmax_b_%s", comp_node_tag(c, id));
+  snprintf(sn, sizeof sn, "__minmax_s_%s", comp_node_tag(c, id));
+  int flag = -1, sorted = -1;
+  if (minmax_mark_breaks(nt, mblk, bn)) {
+    int from = ismin ? fin : nt_ref(nt, fin, "receiver");
+    flag = ast_lvar_write(nt, bn, nt_new_node(nt, "FalseNode"));
+    sorted = ast_lvar_write(nt, sn, nt_ref(nt, from, "receiver"));
+    nt_node_set_ref(nt, from, "receiver", ast_lvar_read(nt, sn));
+    fin = minmax_if(nt, ast_lvar_read(nt, bn), ast_lvar_read(nt, sn), fin);
+  }
   int negchk = build_minmax_neg_check(nt, kn, rhold, rn, rr);
   /* (a block argument that is nil at run time, `r.max(*a, &b)` with none given, leaves the blockless call,
      which reads an open Range from its other end and has its own answer to a negative count) */
@@ -10359,11 +10398,12 @@ static int lower_minmax_n_block(Compiler *c, LowerCtx *lc, int id, const char *n
     fin = minmax_if(nt, ast_call(nt, nt_clone_subtree(nt, blkv), "nil?", -1), direct, fin);
     negchk = minmax_if(nt, ast_call(nt, nt_clone_subtree(nt, blkv), "nil?", -1), nt_new_node(nt, "NilNode"), negchk);
   }
-  int body[5], nb = 0;
+  int body[7], nb = 0;
   if (isnil < 0 && rhold >= 0) body[nb++] = rhold;
   body[nb++] = hold;
   body[nb++] = unnil;
   body[nb++] = negchk;
+  if (flag >= 0) { body[nb++] = flag; body[nb++] = sorted; }
   body[nb++] = fin;
   int run = ast_stmts(nt, body, nb);
   nt_node_reset_keep_loc(nt, id, "ParenthesesNode");

@@ -3186,6 +3186,10 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/conversion_hook_num_eq_alias_call_value.rb:14: comparing a number with a value of class Symbol, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
 == test/reject/conversion_hook_num_eq_alias_call_value.rb [promote] rc=1
 spinel: test/reject/conversion_hook_num_eq_alias_call_value.rb:14: comparing a number with a value of class Symbol, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/conversion_hook_num_eq_alias_def_after.rb [default] rc=1
+spinel: test/reject/conversion_hook_num_eq_alias_def_after.rb:6: comparing a number with a value of class String, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/conversion_hook_num_eq_alias_def_after.rb [promote] rc=1
+spinel: test/reject/conversion_hook_num_eq_alias_def_after.rb:6: comparing a number with a value of class String, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
 == test/reject/conversion_hook_num_eq_alias_maybe.rb [default] rc=1
 spinel: test/reject/conversion_hook_num_eq_alias_maybe.rb:13: comparing a number with a value of class Symbol, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
 == test/reject/conversion_hook_num_eq_alias_maybe.rb [promote] rc=1
@@ -3198,6 +3202,10 @@ spinel: test/reject/conversion_hook_num_eq_alias_or_write.rb:11: comparing a num
 spinel: test/reject/conversion_hook_num_eq_alias_singleton_header.rb:12: comparing a number with a value of class Symbol, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
 == test/reject/conversion_hook_num_eq_alias_singleton_header.rb [promote] rc=1
 spinel: test/reject/conversion_hook_num_eq_alias_singleton_header.rb:12: comparing a number with a value of class Symbol, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/conversion_hook_num_eq_object_alias_operand.rb [default] rc=1
+spinel: test/reject/conversion_hook_num_eq_object_alias_operand.rb:7: comparing a number with a value of class TrueClass, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/conversion_hook_num_eq_object_alias_operand.rb [promote] rc=1
+spinel: test/reject/conversion_hook_num_eq_object_alias_operand.rb:7: comparing a number with a value of class TrueClass, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
 == test/reject/conversion_hook_object_to_a.rb [default] rc=1
 spinel: test/reject/conversion_hook_object_to_a.rb:8: an implicit conversion through to_a of a value whose class only the run time knows, where the program redefines Object#to_a, is not supported: the conversion would not call it; call to_a explicitly here (see docs/limitations.md)
 == test/reject/conversion_hook_object_to_a.rb [promote] rc=1

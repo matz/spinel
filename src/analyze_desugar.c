@@ -41960,17 +41960,48 @@ static int cca_anc_may_hold(const char *lex, const char *from) {
   }
   return 0;
 }
+/* (an index of cca_v by written path: cca_phead, open-addressed, holds the first entry of each path, and
+   cca_pnext[i] the next entry of entry i's path, -1 at the end; so a query reads only the writes of its path) */
+static int *cca_phead, cca_phcap, *cca_pnext;
+static unsigned cca_phash(const char *path) {
+  unsigned h = 2166136261u;
+  for (const char *q = path; *q; q++) h = (h ^ (unsigned char)*q) * 16777619u;
+  return h;
+}
+static int cca_first_of(const char *path) {
+  if (!cca_phcap) return -1;
+  unsigned mask = (unsigned)cca_phcap - 1;
+  for (unsigned h = cca_phash(path) & mask; cca_phead[h] >= 0; h = (h + 1) & mask)
+    if (sp_streq(cca_v[cca_phead[h]].to, path)) return cca_phead[h];
+  return -1;
+}
+static void cca_index(void) {
+  free(cca_phead); free(cca_pnext);
+  cca_phcap = 64;
+  while (cca_phcap < 2 * cca_n) cca_phcap *= 2;
+  cca_phead = malloc(sizeof *cca_phead * (size_t)cca_phcap);
+  cca_pnext = malloc(sizeof *cca_pnext * (size_t)(cca_n ? cca_n : 1));
+  for (int i = 0; i < cca_phcap; i++) cca_phead[i] = -1;
+  unsigned mask = (unsigned)cca_phcap - 1;
+  /* (from the last entry back, so each chain runs in entry order) */
+  for (int i = cca_n - 1; i >= 0; i--) {
+    unsigned h = cca_phash(cca_v[i].to) & mask;
+    while (cca_phead[h] >= 0 && !sp_streq(cca_v[cca_phead[h]].to, cca_v[i].to)) h = (h + 1) & mask;
+    cca_pnext[i] = cca_phead[h];
+    cca_phead[h] = i;
+  }
+}
 static void cca_reach_1(const char *path, int at, int via) {
   /* (node order is run order, with the BEGIN bodies first: cca_ord) */
   int f = nt_int(cca_nt, at, "node_file", 0), oat = cca_ord(at), from_sure = 0, has_sure = 0, any = 0;
-  for (int i = 0; i < cca_n; i++) {
+  int first = cca_first_of(path);
+  for (int i = first; i >= 0; i = cca_pnext[i]) {
     int o = cca_ord(cca_v[i].node);
-    if (sp_streq(cca_v[i].to, path) && cca_v[i].sure && o < oat &&
+    if (cca_v[i].sure && o < oat &&
         nt_int(cca_nt, cca_v[i].node, "node_file", 0) == f && (!has_sure || o > from_sure))
       from_sure = o, has_sure = 1;
   }
-  for (int i = 0; i < cca_n; i++) {
-    if (!sp_streq(cca_v[i].to, path)) continue;
+  for (int i = first; i >= 0; i = cca_pnext[i]) {
     int same = nt_int(cca_nt, cca_v[i].node, "node_file", 0) == f, o = cca_ord(cca_v[i].node);
     if (same && (o >= oat || (has_sure && o < from_sure))) continue;
     any = 1;
@@ -42089,6 +42120,7 @@ static void cdef_note_conv_hooks(Compiler *c, NodeTable *nt, const CondDef *v, i
   }
   free(cca_lv); free(cca_lo);
   cca_lv = cca_v; cca_lo = cca_opened; cca_ln = cca_n; cca_lno = cca_no;
+  cca_index();
   for (int i = 0; i < n; i++) {
     /* (a top-level def is Object's) */
     if (v[i].def < 0 || v[i].cls < -1 || v[i].cm) continue;
@@ -42490,10 +42522,15 @@ static int chk_defines_eq(Compiler *c, int id, const char *cls, int operand) {
   int on_object = 0;
   for (int i = 0; i < chk_n; i++) {
     if (!sp_streq(chk_pairs[i][1], "==")) continue;
+    /* (a def through a constant alias, chk_maybe, only adds refusals: for the number's own ==, which then runs in
+       place of the refusal, it does not count; for an operand it answers yes where it is defined by then, and
+       otherwise leaves the checks below as they are) */
+    if (chk_maybe[i]) {
+      if (operand && sp_streq(chk_pairs[i][0], cls) && chk_own_def(c, id, cls, "==")) return 1;
+      continue;
+    }
     if (sp_streq(chk_pairs[i][0], "Object")) on_object = 1;
-    /* (for the number's own ==, which then runs in place of the refusal, only a def that is certainly its) */
-    if (!operand && chk_maybe[i]) continue;
-    if (sp_streq(chk_pairs[i][0], cls)) return chk_own_def_in(c, id, cls, "==", !operand) != 0;
+    if (sp_streq(chk_pairs[i][0], cls)) return chk_own_def_in(c, id, cls, "==", 1) != 0;
   }
   int k = comp_class_at_ruby_path(c, cls);
   if (k >= 0 && call_answers(c, -1, k, "==", CT_OWN, NULL)) return 1;

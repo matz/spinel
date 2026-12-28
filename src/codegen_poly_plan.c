@@ -5536,10 +5536,11 @@ int poly_redispatch_kind(Compiler *c, int id, const char *name, int argc) {
     PRD_NOBLK1   = 1 << 2, /* each_cons..repeated_permutation: block < 0, argc == 1, !user */
     PRD_BLK1     = 1 << 3, /* zip, each_cons, each_slice, repeated_*: block >= 0, argc == 1, !user */
     PRD_RET_RECV = 1 << 4, /* block >= 0 returns receiver (kind 2) */
+    PRD_BLKN     = 1 << 5, /* zip: block >= 0, any argc, !user */
   };
   static const PolyNameArm k_redispatch[] = {
     {"sort_by", 0, NULL, PRD_BLK_ANY}, {"sort", 0, NULL, PRD_BLK0}, {"min", 0, NULL, PRD_BLK0},
-    {"max", 0, NULL, PRD_BLK0}, {"zip", 0, NULL, PRD_BLK1},
+    {"max", 0, NULL, PRD_BLK0}, {"zip", 0, NULL, PRD_BLKN},
     {"combination", 0, NULL, PRD_NOBLK1}, {"permutation", 0, NULL, PRD_NOBLK1},
     {"each_cons", 0, NULL, PRD_NOBLK1 | PRD_BLK1 | PRD_RET_RECV},
     {"each_slice", 0, NULL, PRD_NOBLK1 | PRD_BLK1 | PRD_RET_RECV},
@@ -5551,7 +5552,7 @@ int poly_redispatch_kind(Compiler *c, int id, const char *name, int argc) {
   uint8_t f = ra->flag;
   int need_no_user = (blk >= 0 && argc == 0 && (f & PRD_BLK0)) ||
                      (blk < 0 && argc == 1 && (f & PRD_NOBLK1)) ||
-                     (blk >= 0 && argc == 1 && (f & PRD_BLK1));
+                     (blk >= 0 && argc == 1 && (f & PRD_BLK1)) || (blk >= 0 && (f & PRD_BLKN));
   if (!(blk >= 0 && (f & PRD_BLK_ANY)) && !(need_no_user && !user_defines_or_reads(c, name)))
     return 0;
   return (blk >= 0 && (f & PRD_RET_RECV)) ? 2 : 1;

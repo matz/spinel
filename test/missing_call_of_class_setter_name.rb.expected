@@ -1,0 +1,9 @@
+writer: undefined method 'only=' for main :only=
+accessor: undefined method 'both=' for main :both=
+member_set: undefined method 'member=' for main :member=
+writer: 4
+accessor: 5
+[4, 5]
+member_set: :done
+#<struct Pt member="six">
+other: undefined method 'only=' for an instance of Object :only=

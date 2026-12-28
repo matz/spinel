@@ -7743,15 +7743,25 @@ static int class_each_only_yields(Compiler *c, int id, int k) {
   return body >= 0 && !nt_subtree_has_kind(c->nt, body, NK_DefinedNode) && !an_subtree_asks_block_given(c->nt, body) &&
          each_surely_ends(c, body);
 }
-/* Does a class of the program that is no object of its own (a reopened String) answer the blockless each `ea`? */
-static int core_class_answers_each(Compiler *c, int ea) {
-  for (int k = 0; k < c->nclasses; k++)
-    if (is_builtin_reopen(c->classes[k].name) && call_target(c, ea, k, "each", 0, NULL) >= 0) return 1;
-  return 0;
-}
-/* The boxed value _t<tv> has no walk: the NoMethodError is lab's, where the each `ea` made for it would name its own */
+/* The boxed value _t<tv> has no walk: the NoMethodError is lab's, where the each `ea` made for it would name its own.
+   A value of a class of the program that is no object of its own (a reopened String), which gives it an each and
+   Enumerable, is walked by that one: it is left out by its class, and nothing is checked where one has no test for it. */
 static void emit_walk_check(Compiler *c, int ea, int tv, const char *lab, Buf *b) {
-  if (!core_class_answers_each(c, ea)) buf_printf(b, "sp_poly_walk_check(_t%d, \"%s\"); ", tv, lab);
+  char v[24];
+  Buf own = {0};
+  int em = elab_module_named(c, "Enumerable"), ob = comp_core_class(c, CORE_OBJECT);
+  /* (every value has Enumerable's methods where Object includes it) */
+  if (ob >= 0 && class_mixes_in(c, ob, em, 0)) return;
+  snprintf(v, sizeof v, "_t%d", tv);
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!is_builtin_reopen(c->classes[k].name) || !class_mixes_in(c, k, em, 0) ||
+        call_target(c, ea, k, "each", 0, NULL) < 0) continue;
+    if (own.len) buf_puts(&own, " || ");
+    if (!emit_poly_isa_test(c, c->classes[k].name, k, v, 0, &own)) { free(own.p); return; }
+  }
+  if (own.len) buf_printf(b, "if (!(%s)) ", own.p);
+  buf_printf(b, "sp_poly_walk_check(_t%d, \"%s\"); ", tv, lab);
+  free(own.p);
 }
 /* The blockless each `ea` of __enum_named and __enum_sizeless (whose `ifn` is its ifnone's call and `ifv` that ifnone; -1 for the first), on a boxed receiver that may
    be an object of the program's: CRuby makes the Enumerator without a call of its each. One whose each only yields is
@@ -7870,7 +7880,13 @@ static int emit_internal_enum_helper_call(Compiler *c, int id, int recv, const c
         return 1;
       }
       int te = ++g_tmp;
-      buf_printf(b, "({ sp_Enumerator *_t%d = ", te); emit_expr(c, argv[0], b);
+      buf_puts(b, "({ ");
+      if (repr_of(c, argv[1]).kind == RK_BOXED && nt_kind(nt, argv[1]) == NK_LocalVariableReadNode) {
+        int tv = ++g_tmp;
+        emit_root_boxed_node(c, argv[1], tv, " ", b);
+        emit_walk_check(c, id, tv, lab, b);
+      }
+      buf_printf(b, "sp_Enumerator *_t%d = ", te); emit_expr(c, argv[0], b);
       buf_printf(b, "; SP_GC_ROOT(_t%d); sp_enum_with_src(_t%d, ", te, te); emit_boxed(c, argv[1], b);
       buf_printf(b, ", SPL(\"%s\")); _t%d; })", lab, te);
       return 1;

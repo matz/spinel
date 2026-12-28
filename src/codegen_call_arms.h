@@ -151,7 +151,6 @@ int emit_int_operand_fail(Compiler *c, int id, int recv, int arg, int is_shift, 
 int exc_subclass_defines_cmp(Compiler *c);
 int obj_cmp_by_identity(TyKind t);
 int object_defines_cmp(Compiler *c);
-int any_class_defines(Compiler *c, const char *qm);
 int any_class_responds(Compiler *c, const char *qm);
 int class_struct_kind(Compiler *c, int cid);
 int class_value_arms(Compiler *c, int id, const char *qm, CplanPresList *l, int *asked);
@@ -316,8 +315,8 @@ void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int
                                int blk_tmp, int tr, TyKind ret, int slot_o, Buf *b);
 int cls_value_sg_accessor_any(Compiler *c, const char *name);
 int cls_sg_accessor_name_held(Compiler *c, const char *name);
-int cls_sg_accessor_any_kept(const char *name);
-void cls_sg_accessor_any_keep(const char *name, int ans);
+int cls_sg_accessor_any_kept(const Compiler *c, const char *name);
+void cls_sg_accessor_any_keep(Compiler *c, const char *name, int ans);
 int cls_value_sg_accessor_named(Compiler *c, const char *name, int argc);
 int cls_sg_args_ok(const NodeTable *nt, const char *name, int argc, const int *argv);
 int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *ktext, const char *name, int argc,

@@ -77,10 +77,7 @@ static void rf_walk(Compiler *c, int id, int env, int list) {
     for (int i = 0; i < n; i++) {
       int s = st[i];
       rf_walk(c, s, env, 0);
-      if (rf_is_using(nt, s)) {
-        nt_node_set_int(nt, s, "rf_using", 1);
-        env = rf_env_push(c, env, s);
-      }
+      if (rf_is_using(nt, s)) env = rf_env_push(c, env, s);
       st = nt_arr(nt, id, "body", &n);
     }
     return;

@@ -516,9 +516,8 @@ void nd_callee(Compiler *c, int id, int mi, int owner_ci, int add) {
 }
 /* Every refusal of this run, for --emit-types and the count at the end. */
 CgDiagList g_diag;
-int g_unsup_mute_lo, g_unsup_mute_hi;
 static int unsup_muted(const char *file, int line, const char *msg) {
-  for (int i = g_unsup_mute_lo; i < g_unsup_mute_hi && i < g_diag.n; i++) {
+  for (int i = g_unsup.mute_lo; i < g_unsup.mute_hi && i < g_diag.n; i++) {
     const SpDiag *d = &g_diag.items[i];
     if (d->line == line && !strcmp(d->msg, msg) && (!d->file == !file) && (!file || !strcmp(d->file, file))) return 1;
   }
@@ -905,7 +904,7 @@ static NtWalkAction subtree_allocates_cb(const NodeTable *nt, int id, int depth,
      time it is read where --int-overflow=promote holds it boxed
      (sp_promote_rat_box): `x - 0.5r` left x's fresh Rational unrooted. */
   if (k == NK_RationalNode)
-    return (nt_int(nt, id, "rat_big", 0) != 0 || (g_promote_mode && an_rat_boxed(id)))
+    return (nt_int(nt, id, "rat_big", 0) != 0 || (g_promote_mode && an_rat_boxed(c, id)))
            ? NT_WALK_STOP : NT_WALK_SKIP;
   return NT_WALK_CONTINUE;
 }
@@ -937,59 +936,6 @@ int operand_may_allocate(Compiler *c, int id) {
    or an index read of a container someone else may write) or an assignment.
    Ruby fixes argument evaluation to left-to-right; C leaves a call's operand
    order unspecified, so such arguments have to be sequenced into temps. */
-/* A builtin operator over scalars (`x + i`, `n < 3`) computes a value and
-   touches nothing reachable, so no sibling argument can observe when it ran.
-   It is a CallNode all the same, and counting it as an effect sequenced
-   `cell_get(cells, x + ix, y + iy)` into temps for an ordering nobody can
-   see -- 12% on the life benchmark. Gated on both the result and the
-   receiver being scalar, so a user class's own `+` and `Array#<<` are
-   effects as before. */
-int call_is_scalar_op(Compiler *c, int id) {
-  static const char *const OPS[] = {
-    "+","-","*","/","%","**","<",">","<=",">=","==","!=","<=>","&","|","^","<<",">>", NULL };
-  const char *nm = nt_str(c->nt, id, "name");
-  if (!nm) return 0;
-  int hit = 0;
-  for (int i = 0; OPS[i] && !hit; i++) if (sp_streq(nm, OPS[i])) hit = 1;
-  if (!hit) return 0;
-  if (nt_ref(c->nt, id, "block") >= 0) return 0;
-  int recv = nt_ref(c->nt, id, "receiver");
-  if (recv < 0) return 0;
-  TyKind rt = repr_as_ty(c, recv), vt = repr_as_ty(c, id);
-  int scalar_r = (rt == TY_INT || rt == TY_FLOAT || rt == TY_BOOL);
-  int scalar_v = (vt == TY_INT || vt == TY_FLOAT || vt == TY_BOOL);
-  return scalar_r && scalar_v;
-}
-/* call_is_scalar_op asks the receiver and the result, not the operand. An
-   Integer's or a Float's operator hands an operand of another class to that
-   operand's own coerce, to_int or ==, the program's code, so a reader asks
-   one of these too. */
-/* ...whose one operand is a number or a boolean: what a plain C value and a
-   format argument take, with no conversion that could allocate. */
-int scalar_op_over_scalars(Compiler *c, int id) {
-  int ac = 0;
-  const int *av = call_args(c->nt, id, &ac);
-  TyKind t = ac == 1 ? repr_as_ty(c, av[0]) : TY_UNKNOWN;
-  return call_is_scalar_op(c, id) && (t == TY_INT || t == TY_FLOAT || t == TY_BOOL);
-}
-/* ...of Integers and Floats alone, the receiver and every operand: the
-   operators the pure-argument walks take (arg_runs_nothing). */
-int scalar_op_over_numbers(Compiler *c, int id) {
-  if (!call_is_scalar_op(c, id) || repr_as_ty(c, nt_ref(c->nt, id, "receiver")) == TY_BOOL) return 0;
-  int ac = 0;
-  const int *av = call_args(c->nt, id, &ac);
-  for (int i = 0; i < ac; i++)
-    if (repr_as_ty(c, av[i]) != TY_INT && repr_as_ty(c, av[i]) != TY_FLOAT) return 0;
-  return 1;
-}
-/* ...whose operand reaches no method of the program's: `1 << obj` runs
-   obj.to_int and `1 | obj` obj.coerce, the calls the implicit-call table
-   names, when the program defines one and the operand may be its object
-   (ic_node_may_call_program). What the operand-order record and the pure
-   walk take. */
-int scalar_op_runs_no_code(Compiler *c, int id) {
-  return call_is_scalar_op(c, id) && !ic_node_may_call_program(c, id);
-}
 /* Can a builtin operator over scalars (call_is_scalar_op) raise? A
    quotient of two Integers and any modulo (a Float one too) raise
    ZeroDivisionError at a divisor that may be zero, which only a nonzero
@@ -1832,6 +1778,10 @@ CgEmitState g_cg = {
     .sn_skip = -1,
     .one_elem_raw = -1,
     .poly_new_skip = -1,
+    .cget_cls = -1,
+    .prot_guard_id = -1,
+    .case_opts_node = -1,
+    .paren_raised_node = -1,
   },
 };
 

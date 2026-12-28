@@ -9272,10 +9272,27 @@ static int lr_block_def(Compiler *c, int n, int *blocks, int any) {
 
 /* Does def write its block parameter bp, named bn, in its body or its
    parameters? Every ask of a block passed on in the def reads it, and it
-   walks the whole def, so the table keeps it (NtBlockParams) */
+   walks the whole def, so the table keeps it in NT_CACHE_BLOCK_PARAMS. */
+typedef struct {
+  unsigned *mark;
+  int cap;
+  unsigned cur;
+  unsigned ver;
+  unsigned long edits;
+} LrBlockParamsCache;
+
+static void lr_block_params_free(void *p) {
+  LrBlockParamsCache *b = (LrBlockParamsCache *)p;
+  free(b->mark);
+  free(b);
+}
+
 static int lr_block_param_written(const NodeTable *nt, int def, int bp, const char *bn) {
-  struct NtBlockParams *b = nt->block_params;
-  if (!b) b = ((NodeTable *)nt)->block_params = sp_xcalloc(1, sizeof *b);
+  LrBlockParamsCache *b = (LrBlockParamsCache *)nt_cache_get(nt, NT_CACHE_BLOCK_PARAMS);
+  if (!b) {
+    b = sp_xcalloc(1, sizeof *b);
+    nt_cache_set((NodeTable *)nt, NT_CACHE_BLOCK_PARAMS, b, lr_block_params_free);
+  }
   unsigned long edits = nt->edits - nt->int_edits;
   if (!b->cur || b->ver != nt->version || b->edits != edits) {
     if (++b->cur > UINT_MAX / 2) { memset(b->mark, 0, sizeof *b->mark * (size_t)b->cap); b->cur = 1; }

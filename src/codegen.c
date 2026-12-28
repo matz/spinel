@@ -538,7 +538,7 @@ void emit_boxed_param_arg(Compiler *c, const LocalVar *p, Repr param, const char
 int coerce_const_raise(const char *txt, const char *zero, Buf *b, int node) {
   /* (parentheses that end in one, `(f; zz)`, whose text leads with their
      first statement: emit_paren_value notes them) */
-  if (node >= 0 && node == g_paren_raised_node) {
+  if (node >= 0 && node == g_cg.arm.paren_raised_node) {
     buf_printf(b, "((void)(%s), %s)", txt, zero);
     return 1;
   }

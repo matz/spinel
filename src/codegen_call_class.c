@@ -2560,9 +2560,9 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
           int flagged = const_has_flag(cgv);
           if (flagged) {
             const char *cgq = cg_rk >= 0 && !is_object_root(c->classes[cg_rk].name) ? class_ruby_name(c, cg_rk) : NULL;
-            if (g_cget_cls >= 0)
+            if (g_cg.arm.cget_cls >= 0)
               buf_printf(b, "((cst_%s__set ? (void)0 : sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant %%s::%s\", sp_class_val_name(sp_box_class(_t%d))))), ",
-                         cg_key, c_fmt_text(cg_qm), g_cget_cls);
+                         cg_key, c_fmt_text(cg_qm), g_cg.arm.cget_cls);
             else
               buf_printf(b, "((cst_%s__set ? (void)0 : sp_raise_cls(\"NameError\", \"uninitialized constant %s%s%s\")), ",
                          cg_key, cgq ? cgq : "", cgq ? "::" : "", cg_qm);
@@ -2634,7 +2634,7 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
          it, not nil; #name is recovered from the message (#3034) */
       buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);
       buf_puts(b, "), sp_exc_stage_recv(");
-      if (g_cget_cls >= 0) buf_printf(b, "sp_box_class(_t%d)", g_cget_cls);
+      if (g_cg.arm.cget_cls >= 0) buf_printf(b, "sp_box_class(_t%d)", g_cg.arm.cget_cls);
       else emit_boxed(c, recv, b);
       buf_puts(b, "), ");
       const char *cg_wrong = const_get_wrong_segment(c, cg_rk, cg_qm);
@@ -2655,8 +2655,8 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
             (is_builtin_class_name(rcv_nm) || is_builtin_module_name(rcv_nm))) qn = rcv_nm;
         /* a reopened Object is a class of the program, but its constants are
            the top-level ones, named unqualified (#9468) */
-        if (g_cget_cls >= 0)
-          buf_printf(b, "sp_sprintf(\"uninitialized constant %%s::%s\", sp_class_val_name(sp_box_class(_t%d)))", c_fmt_text(cg_qm), g_cget_cls);
+        if (g_cg.arm.cget_cls >= 0)
+          buf_printf(b, "sp_sprintf(\"uninitialized constant %%s::%s\", sp_class_val_name(sp_box_class(_t%d)))", c_fmt_text(cg_qm), g_cg.arm.cget_cls);
         else if (qn && !sp_streq(qn, "Object")) {
           buf_printf(b, "\"uninitialized constant %s::%s\"", qn, c_lit_text(cg_qm));
         }
@@ -5057,7 +5057,7 @@ int cls_value_sg_accessor_any(Compiler *c, const char *name) {
   /* (not kept while a scope is moved for an instance_exec block: the move changes what blocks a lookup, as
      call_plan's memos skip it) */
   int moving = comp_scope_moving();
-  int kept = moving ? -1 : cls_sg_accessor_any_kept(name);
+  int kept = moving ? -1 : cls_sg_accessor_any_kept(c, name);
   if (kept >= 0) return kept;
   const char *base = setter_base(name);
   int setter = base != NULL;
@@ -5068,7 +5068,7 @@ int cls_value_sg_accessor_any(Compiler *c, const char *name) {
     if (setter ? comp_sg_writer_reached(c, k, name, NULL) : comp_is_sg_reader(&c->classes[k], rn ? rn : name))
       ans = 1;
   }
-  if (!moving) cls_sg_accessor_any_keep(name, ans);
+  if (!moving) cls_sg_accessor_any_keep(c, name, ans);
   return ans;
 }
 /* Does some class have a `class << self` accessor `name` (`x`, or `x=`) at

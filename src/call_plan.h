@@ -4519,4 +4519,12 @@ int cplan_own_def_before(Compiler *c, int cls, const char *name, int call_node);
 /* Does self at bare call `call` (the operand of `defined?`) have method `name`
    defined directly on a reopened Object (including private)? */
 int cplan_defined_object_method(Compiler *c, int call, const char *name);
+
+/* Does any program class define instance method, reader, writer, or native
+   binding `qm`? */
+int any_class_defines(Compiler *c, const char *qm);
+
+/* Does the program give a Hash a default block anywhere (`Hash.new { }`,
+   `default_proc=`)? Only such a Hash runs code on a missing key. */
+int prog_has_hash_default_block(Compiler *c);
 #endif

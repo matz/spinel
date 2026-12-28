@@ -1550,8 +1550,8 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
     /* a method that does not read its block, by the table of CRuby's */
     if (fx_block_ignored(recv, name)) {
       if (recv.tag != SP_TAG_CLASS) return fx_builtin_call_1(recv, name, argc, argv, NULL, out);
-      *out = fx_send(recv, name, argc, argv);
-      return 1;
+      if (fx_class_core(NULL, recv, name, argc, argv, NULL, out)) return 1;
+      return fx_builtin_call_1(recv, name, argc, argv, NULL, out);
     }
     if (fx_prelude_call(recv, name, argc, argv, blk, out)) return 1;
     /* a method of no builtin, with a hook that takes it */
@@ -1712,7 +1712,7 @@ static int fx_builtin_call_k(sp_RbVal recv, const char *name, int argc, sp_RbVal
   /* (a File::Stat has the methods of a stream in the table of the runtime) */
   if (SP_UNLIKELY(fx_is_stat(recv)) && !fx_rs_instance("File::Stat", name)) return 0;
   const int ckw = argc == 1 && !strcmp(name, "clone") && fx_is_hash(argv[0]) && argv[0].v.p == L.kwhash;
-  if (argc != ckw || blk || (strcmp(name, "dup") && strcmp(name, "clone")) ||
+  if (argc != ckw || (blk && !fx_block_ignored(recv, name)) || (strcmp(name, "dup") && strcmp(name, "clone")) ||
       !(fx_is_array(recv) || fx_is_hash(recv) || fx_is_string(recv) || fx_is_plain_time(recv)))
     return fx_builtin_call_h(recv, name, argc, argv, blk, out);
   /* the copy of an Array, a Hash, a String or a Time runs the initialize_dup or initialize_clone of the program, else its
@@ -1727,7 +1727,7 @@ static int fx_builtin_call_k(sp_RbVal recv, const char *name, int argc, sp_RbVal
   if (name[0] == 'c' && fz.tag == SP_TAG_NIL && fx_builtin_call_0(recv, "frozen?", 0, NULL, NULL, &tmp))
     was_frozen = sp_poly_truthy(tmp);
   const int refreeze = name[0] == 'c' && (fz.tag == SP_TAG_NIL ? was_frozen : fz.v.b);
-  if (!fx_builtin_call_h(recv, "dup", 0, NULL, blk, out)) return 0;
+  if (!fx_builtin_call_h(recv, "dup", 0, NULL, NULL, out)) return 0;
   SP_GC_ROOT_RBVAL(*out);
   if (name[0] == 'c') fx_singleton_copy(recv, *out);
   FxClass *lk = fx_lookup_class(*out);

@@ -2313,6 +2313,17 @@ static int strbuf_chain_user_target(Compiler *c, int v, int base, int splat) {
   return 0;
 }
 
+/* Does call id, or a call its receiver chain is made of (`s << a << b`), run NilClass's method of the name when its
+   receiver is nil (cplan_nil_scalar_reach)? */
+static int str_chain_reaches_nil_def(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (comp_core_class(c, CORE_NILCLASS) < 0) return 0;
+  for (int cur = nt_paren_single(nt, id); cur >= 0 && nt_kind(nt, cur) == NK_CallNode;
+       cur = nt_paren_single(nt, nt_ref(nt, cur, "receiver")))
+    if (cplan_nil_scalar_reach(c, cur)) return 1;
+  return 0;
+}
+
 /* Is v a parenthesized sequence whose value is nil (`(puts "side"; nil)`,
    `()`)? A String slot takes NULL for it, after the statements before the
    nil. */
@@ -24490,7 +24501,7 @@ static int emit_tail_iter_call(Compiler *c, int id, Buf *b, int indent, const No
 static int emit_tail_str_mutate_call(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt) {
   int srecv = nt_ref(nt, id, "receiver");
   const char *snm = nt_str(nt, id, "name");
-  if (srecv < 0 || !snm) return 0;
+  if (srecv < 0 || !snm || str_chain_reaches_nil_def(c, id)) return 0;
   int sself = (sp_streq(snm, "concat") || sp_streq(snm, "replace") ||
                sp_streq(snm, "insert") || sp_streq(snm, "prepend")) &&
               nt_kind(nt, srecv) == NK_LocalVariableReadNode;
@@ -25382,6 +25393,8 @@ static int emit_array_mutate_stmt_dispatch(Compiler *c, int id, Buf *b, int inde
   return emit_array_mutate_stmt_body(c, id, b, indent);
 }
 int emit_array_mutate_stmt(Compiler *c, int id, Buf *b, int indent) {
+  /* a String that may be nil, for a name the program's NilClass has: the value form dispatches it boxed */
+  if (str_chain_reaches_nil_def(c, id)) return 0;
   /* a String mutator on a String method answering its receiver or nil on a
      handle takes the value form, which holds that handle */
   if (push_stmt_takes_value_form(c, id)) return 0;

@@ -29812,6 +29812,9 @@ int cplan_nil_scalar_target(Compiler *c, int id, const char *name, TyKind rt) {
   if (id < 0 || nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id)) return -1;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || nil_scalar_never_nil(nt, recv)) return -1;
+  /* (a bang's transform, emitted as the plain call of the same node, and the boxed dispatch's arm for a builtin's value
+     read a receiver tested to be no nil) */
+  if (view_str_transform(c, id) || view_nil_tested(c, recv)) return -1;
   if (!name || !cplan_nil_scalar_form_ok(c, id, name)) return -1;
   int core = ty_is_string(rt) ? CORE_STRING
            : rt == TY_INT ? CORE_INTEGER : rt == TY_FLOAT ? CORE_FLOAT : -1;
@@ -29874,7 +29877,7 @@ int cplan_matchdata_reopen_boxed(Compiler *c, int id) {
 /* See call_plan.h. */
 int cplan_nil_scalar_boxed(Compiler *c, int id, const char *name, int recv, TyKind rt) {
   const NodeTable *nt = c->nt;
-  if (recv < 0 || nil_scalar_never_nil(nt, recv) || !cplan_nil_scalar_form_ok(c, id, name)) return 0;
+  if (recv < 0 || nil_scalar_never_nil(nt, recv) || view_nil_tested(c, recv) || !cplan_nil_scalar_form_ok(c, id, name)) return 0;
   /* (a block into Object's method of the name that yields keeps the old
      path, as cplan_nil_scalar_reach) */
   int oc = comp_core_class(c, CORE_OBJECT), nk = comp_core_class(c, CORE_NILCLASS);

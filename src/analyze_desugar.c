@@ -9629,7 +9629,12 @@ int desugar_reduce_proc_arg(Compiler *c) {
     /* `&method(:m)` / `&Mod.method(:m)` written in place: building the
        Method has no effect, so calling it per element answers as the one
        CRuby builds once */
-    int meth = xform || matcher || (iterp && is_scan_name(nm));
+    int fold_init = 0;
+    if (reduce) {
+      nt_call_args(nt, id, &fold_init);
+      fold_init = fold_init == 1 && !ty_is_array(infer_type(c, nt_ref(nt, id, "receiver")));
+    }
+    int meth = xform || matcher || (iterp && is_scan_name(nm)) || fold_init;
     if (!simple && meth && exk == NK_CallNode && exty &&
         sp_streq(nt_str(nt, ex, "name") ? nt_str(nt, ex, "name") : "", "method")) {
       int en; const int *eav = nt_call_args(nt, ex, &en);
@@ -9637,7 +9642,8 @@ int desugar_reduce_proc_arg(Compiler *c) {
     }
     TyKind ext = simple ? infer_type(c, ex) : TY_UNKNOWN;
     /* a Method (`&method(:m)`, held in a local) calls the same way, for the
-       one-parameter transforms, scan and match */
+       one-parameter transforms, scan and match, and for a fold from an initial value on any but an Array,
+       whose emitter takes it */
     if (!(ext == TY_PROC || (meth && ext == TY_METHOD))) continue;
     /* (a Method held under a name may be nil, where scan without a block answers its Array: left as it is) */
     if (iterp && ext == TY_METHOD && !(exk == NK_CallNode && exty && sp_streq(nt_str(nt, ex, "name") ? nt_str(nt, ex, "name") : "", "method"))) continue;

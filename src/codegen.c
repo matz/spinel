@@ -842,6 +842,7 @@ static void emit_obj_conv_call_inline(Compiler *c, int node, TyKind t, int def, 
   Buf hide = {0};
   int to_str = sp_streq(conv, "to_str");
   if ((to_str || to_int) && ty_is_object(t) && !comp_ty_value_obj(c, t)) conv_undef_test(c, ty_object_class(t), conv, &hide);
+  const char *held = c->classes[conv_held_class(c, ty_object_class(t), def)].c_name;
   if (fresh || may_nil || hide.len) {
     int tr = ++g_tmp;
     Buf pre, val;
@@ -852,7 +853,7 @@ static void emit_obj_conv_call_inline(Compiler *c, int node, TyKind t, int def, 
        which a conversion hold can move ahead of the enclosing call. */
     buf_puts(b, "({ ");
     buf_drain_to(&pre, b);
-    buf_printf(b, "sp_%s *_t%d = (sp_%s *)(%s", c->classes[def].c_name, tr, c->classes[def].c_name,
+    buf_printf(b, "sp_%s *_t%d = (sp_%s *)(%s", held, tr, held,
                val.p ? val.p : "");
     free(val.p);
     buf_puts(b, "); ");
@@ -887,7 +888,7 @@ static void emit_obj_conv_call_inline(Compiler *c, int node, TyKind t, int def, 
   {
     Buf self; memset(&self, 0, sizeof self);
     int by_value = comp_ty_value_obj(c, t);
-    if (!by_value) buf_printf(&self, "(sp_%s *)", c->classes[def].c_name);
+    if (!by_value) buf_printf(&self, "(sp_%s *)", held);
     buf_puts(&self, "(");
     emit_expr(c, node, &self);
     buf_puts(&self, ")");
@@ -19487,7 +19488,9 @@ static void emit_obj_to_str_bridge(Compiler *c, Buf *b) {
       h = conv_live_hook(c, k, "to_str", h);
       int def = h.def_class;
       char self[160];
-      snprintf(self, sizeof self, "%s((sp_%s *)p)", comp_ty_value_obj(c, ty_object(def)) ? "*" : "", display_self_struct(c, def));
+      /* (a method of a reopened Numeric takes its self boxed, and has no struct to cast to) */
+      if (repr_self_boxed(c, h.mi)) snprintf(self, sizeof self, "sp_box_obj(p, %d)", k);
+      else snprintf(self, sizeof self, "%s((sp_%s *)p)", comp_ty_value_obj(c, ty_object(def)) ? "*" : "", display_self_struct(c, def));
       emit_zero_arg_boxed_call(c, h.mi, self, b);
     }
     buf_puts(b, "; SP_GC_ROOT_RBVAL(r); return sp_str_cmp_conv(r, sp_box_obj(p, k)) ? r : sp_box_nil(); }\n");

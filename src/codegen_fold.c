@@ -15691,6 +15691,12 @@ int self_is_vptr(Compiler *c, int cid, const char *selfptr) {
   return comp_ty_value_obj(c, ty_object(cid)) && g_cg.self.self && sp_streq(selfptr, g_cg.self.self) &&
          g_cg.self.self_deref && sp_streq(g_cg.self.self_deref, "->");
 }
+/* The class whose struct a conversion's operand of class cid is held in, for a method that class def defines: def,
+   or cid where def is a reopened Numeric or another class whose methods take self boxed, which has none. */
+int conv_held_class(Compiler *c, int cid, int def) {
+  return cid >= 0 && def != cid && reopen_takes_boxed_self(c, def) ? cid : def;
+}
+
 /* Self of class cid, boxed for a method of class defcls that takes it so (Object's, Numeric's, Array's or Hash's
    reopening), into b; 0 where defcls's take no boxed self, or selfptr holds it boxed already. An Array or Hash
    subclass's instance is a typed pointer to its own struct, and a program class's instance one to its own, a value

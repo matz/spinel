@@ -25476,12 +25476,27 @@ static void emit_str_frozen_check(Compiler *c, int recv, Buf *b) {
    arguments ran (C leaves the order of a call's operands open). Answers
    that temp, or -1 with nothing emitted: the argument is rendered in the
    call. */
-static int str_mut_arg_first(Compiler *c, int arg, Buf *b) {
+/* Evaluate the argument, check that the receiver handle is mutable ahead of
+   #to_str coercion or TypeError, and root the coerced bytes ahead of reading
+   the receiver's buffer. Returns the temp with the bytes, or -1 when a plain
+   String argument can be rendered inline after the frozen check. */
+static int str_mut_arg_first(Compiler *c, int tb, int arg, Buf *b) {
   TyKind type = yield_site_type(c, arg);
-  if (!order_runs_code(c, arg) && type != TY_POLY && !ty_is_object(type)) return -1;
-  int t = ++g_tmp;
-  emit_root_str_node(c, arg, 0, t, " ", b);
-  return t;
+  if (ty_is_string(type)) {
+    if (!order_runs_code(c, arg)) {
+      buf_printf(b, "if (sp_String_is_immutable(_t%d)) sp_raise_frozen_str(_t%d->data); ", tb, tb);
+      return -1;
+    }
+    int t = ++g_tmp;
+    emit_root_str_node(c, arg, 0, t, " ", b);
+    buf_printf(b, "if (sp_String_is_immutable(_t%d)) sp_raise_frozen_str(_t%d->data); ", tb, tb);
+    return t;
+  }
+  int ta = ++g_tmp, ts = ++g_tmp;
+  emit_root_boxed_node(c, arg, ta, " ", b);
+  buf_printf(b, "if (sp_String_is_immutable(_t%d)) sp_raise_frozen_str(_t%d->data); ", tb, tb);
+  buf_printf(b, "const char *_t%d = sp_poly_arg_str_chk(_t%d); SP_GC_ROOT_STR(_t%d); ", ts, ta, ts);
+  return ts;
 }
 /* Open the mutator's block with the original receiver rooted. Even an
    implicit to_str can rebind its slot and collect the old String. */
@@ -25523,7 +25538,7 @@ static int str_mutate_reassign_arms(Compiler *c, Buf *b, int indent, const NodeT
           /* the argument, then the freeze, then a nil argument's TypeError,
              as CRuby checks them: a nil one was taken as nothing to do */
           int taR = ++g_tmp;
-          if (ty_is_string(yield_site_type(c, argv[0])) || ty_is_object(repr_as_ty(c, argv[0]))) {
+          if (ty_is_string(yield_site_type(c, argv[0]))) {
             buf_printf(b, "const char *_t%d = ", taR);
             emit_str_expr(c, argv[0], b);
             buf_printf(b, "; if (sp_String_is_immutable(_t%d)) sp_raise_frozen_str(_t%d->data); "
@@ -25538,7 +25553,7 @@ static int str_mutate_reassign_arms(Compiler *c, Buf *b, int indent, const NodeT
           }
           return 1;
         }
-        int taP = str_mut_arg_first(c, argv[0], b);
+        int taP = str_mut_arg_first(c, tbR, argv[0], b);
         buf_printf(b, "sp_String_set_bin(_t%d, sp_str_prepend_concat(", tbR);
         if (taP >= 0) buf_printf(b, "_t%d", taP); else emit_str_expr(c, argv[0], b);
         buf_printf(b, ", sp_String_cstr(_t%d))", tbR);
@@ -25577,7 +25592,7 @@ static int str_mutate_reassign_arms(Compiler *c, Buf *b, int indent, const NodeT
         const char *base3 = sp_streq(name, "delete_prefix!") ? "delete_prefix" : "delete_suffix";
         int tbD = begin_str_mutator(c, srefD.p, b, indent);
         free(srefD.p);
-        int taD = str_mut_arg_first(c, argv[0], b);
+        int taD = str_mut_arg_first(c, tbD, argv[0], b);
         buf_printf(b, "sp_String_set_bin(_t%d, sp_str_%s(sp_String_cstr(_t%d), ", tbD, base3, tbD);
         /* (a boxed argument reads as its string, TypeError for anything else) */
         if (taD >= 0) buf_printf(b, "_t%d", taD);
@@ -25589,10 +25604,30 @@ static int str_mutate_reassign_arms(Compiler *c, Buf *b, int indent, const NodeT
     }
     if (assignable && (sp_streq(name, "delete_prefix!") || sp_streq(name, "delete_suffix!")) && argc == 1) {
       const char *base = sp_streq(name, "delete_prefix!") ? "delete_prefix" : "delete_suffix";
-      emit_indent(b, indent); emit_str_frozen_check(c, recv, b); buf_puts(b, "\n");
-      emit_indent(b, indent); emit_recv_lvalue(c, recv, b); buf_printf(b, " = sp_str_%s(", base); emit_expr(c, recv, b); buf_puts(b, ", ");
-      if (repr_of(c, argv[0]).as_ty == TY_STRING) emit_expr(c, argv[0], b); else emit_str_expr(c, argv[0], b);
-      buf_puts(b, ");\n");
+      TyKind at = yield_site_type(c, argv[0]);
+      emit_indent(b, indent);
+      if (ty_is_string(at)) {
+        if (order_runs_code(c, argv[0])) {
+          int ta = ++g_tmp;
+          buf_puts(b, "{ "); emit_root_str_node(c, argv[0], 0, ta, " ", b);
+          emit_str_frozen_check(c, recv, b);
+          buf_puts(b, " "); emit_recv_lvalue(c, recv, b);
+          buf_printf(b, " = sp_str_%s(", base); emit_expr(c, recv, b);
+          buf_printf(b, ", _t%d); }\n", ta);
+        } else {
+          emit_str_frozen_check(c, recv, b); buf_puts(b, "\n");
+          emit_indent(b, indent); emit_recv_lvalue(c, recv, b);
+          buf_printf(b, " = sp_str_%s(", base); emit_expr(c, recv, b); buf_puts(b, ", ");
+          emit_expr(c, argv[0], b); buf_puts(b, ");\n");
+        }
+      } else {
+        int ta = ++g_tmp, ts = ++g_tmp;
+        buf_puts(b, "{ "); emit_root_boxed_node(c, argv[0], ta, " ", b);
+        emit_str_frozen_check(c, recv, b);
+        buf_printf(b, " const char *_t%d = sp_poly_arg_str_chk(_t%d); SP_GC_ROOT_STR(_t%d); ", ts, ta, ts);
+        emit_recv_lvalue(c, recv, b); buf_printf(b, " = sp_str_%s(", base);
+        emit_expr(c, recv, b); buf_printf(b, ", _t%d); }\n", ts);
+      }
       return 1;
     }
     /* concat(a, b, ...): append each argument in order (multi-arg `<<`). An

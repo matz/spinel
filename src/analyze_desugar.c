@@ -21502,7 +21502,7 @@ int desugar_interp_elided_to_s(Compiler *c) {
 static int unused_block_read(TyKind rt, const char *nm) {
   static const char *const ary[] = { "size", "length", "empty?", "join", "include?", "member?",
     "first", "last", "take", "drop", "at", "dig", "slice", "values_at", "pack", "reverse",
-    "rotate", "compact", "flatten", "to_a", "to_s", "inspect", "frozen?", NULL };
+    "rotate", "compact", "flatten", "to_a", "to_ary", "to_s", "inspect", "frozen?", NULL };
   static const char *const hsh[] = { "size", "length", "empty?", "key?", "has_key?", "include?",
     "member?", "value?", "has_value?", "keys", "values", "dig", "to_s", "inspect", "frozen?", NULL };
   static const char *const str[] = { "size", "length", "empty?", "bytesize", "include?",
@@ -21522,13 +21522,38 @@ static int unused_block_local_ok(Compiler *c, int e) {
   const char *n = nt_str(c->nt, e, "name");
   return s && n && s->blk_param && sp_streq(s->blk_param, n) && !an_block_param_written(c, s, n);
 }
+static int block_conversion_call(NodeTable *nt, int expr);
+/* Array#to_ary on a boxed receiver, `r.to_ary(&x)`: no other builtin has it, so the block comes off as it does where
+   the receiver is known to be an Array, unless a method_missing may take the name with it. An x that may be no
+   callable is converted ahead, `(__blk_conv(x); r).to_ary`, where r is a local */
+static int unused_block_to_ary(Compiler *c, int id, int recv, int blk) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  /* (a respond_to?'s probe call is never run, and its block tells the probe apart) */
+  if (nt_pass_flag(nt, id, NT_PF_RT_PROBE) || infer_type(c, recv) != TY_POLY || an_user_defines_or_reads(c, "to_ary") ||
+      comp_name_answered(c, METHOD_MISSING_NAME, 0)) return 0;
+  int e = nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  if (e >= 0 && nt_kind(nt, e) == NK_LocalVariableReadNode && !unused_block_local_ok(c, e)) {
+    if (infer_type(c, e) != TY_POLY || nt_kind(nt, recv) != NK_LocalVariableReadNode || nt_safe_nav(nt, id) ||
+        nt_ref(nt, id, "arguments") >= 0) return 0;
+    int base = nt->count, conv = block_conversion_call(nt, e);
+    if (conv < 0) return 0;
+    int st[2] = { conv, recv };
+    nt_node_set_ref(nt, id, "receiver", ast_paren(nt, ast_stmts(nt, st, 2)));
+    comp_stamp_scope_from(c, base, id);
+    c->uses_blk_conv = 1;
+  }
+  else if (e >= 0 && nt_kind(nt, e) != NK_LocalVariableReadNode && nt_kind(nt, e) != NK_NilNode &&
+           nt_kind(nt, e) != NK_SymbolNode) return 0;
+  nt_node_set_ref(nt, id, "block", -1);
+  return 1;
+}
 int desugar_unused_block_arg(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   static const char *const ALL_UBR[] = {
     "size", "length", "empty?", "join", "include?", "member?",
     "first", "last", "take", "drop", "at", "dig", "slice", "values_at", "pack", "reverse",
-    "rotate", "compact", "flatten", "to_a", "to_s", "inspect", "frozen?",
+    "rotate", "compact", "flatten", "to_a", "to_ary", "to_s", "inspect", "frozen?",
     "key?", "has_key?", "value?", "has_value?", "keys", "values",
     "bytesize", "start_with?", "end_with?", "upcase", "downcase", "strip",
     "super_method", "owner", "arity", "name", "original_name", "receiver", "unbind", "parameters",
@@ -21570,6 +21595,7 @@ int desugar_unused_block_arg(Compiler *c) {
       changed = 1;
       continue;
     }
+    if (sp_streq(nm, "to_ary") && unused_block_to_ary(c, id, recv, blk)) { changed = 1; continue; }
     if (nt_kind(nt, blk) == NK_BlockArgumentNode) {
       int e = nt_ref(nt, blk, "expression");
       NodeKind ek = e >= 0 ? nt_kind(nt, e) : NK_NONE;

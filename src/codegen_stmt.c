@@ -68,7 +68,7 @@ static int arg_static_nomethod(Compiler *c, int arg) {
   return unsup_message(c, arg, "call", g_cg.self.emitting_class_id, msg, sizeof msg) == CR_NOMETHOD;
 }
 /* See codegen_internal.h. */
-int operand_only_raises(Compiler *c, int node) {
+static int operand_raises(Compiler *c, int node, int nav) {
   const NodeTable *nt = c->nt;
   for (int d = 0; d < 64; d++) {
     node = nt_paren_single(nt, node);
@@ -77,13 +77,15 @@ int operand_only_raises(Compiler *c, int node) {
     const char *nm = nt_str(nt, node, "name");
     int recv = nt_ref(nt, node, "receiver"), argc = 0;
     const int *argv = nt_call_args(nt, node, &argc);
-    if (!nm || recv < 0) return 0;
+    if (!nm || recv < 0 || (!nav && nt_safe_nav(nt, node))) return 0;
     if (argc == 0 && is_unary_sign(nm)) node = recv;
     else if (argc == 1 && is_arith_op(nm) && ty_is_int_or_float(repr_as_ty(c, recv))) node = argv[0];
     else return 0;
   }
   return 0;
 }
+int operand_only_raises(Compiler *c, int node) { return operand_raises(c, node, 1); }
+int operand_always_raises(Compiler *c, int node) { return operand_raises(c, node, 0); }
 void emit_puts_one(Compiler *c, int arg, Buf *b, int indent) {
   /* a splat argument expands each element as its own argument */
   if (emit_splat_io(c, arg, "sp_splat_puts(", b, indent)) return;
@@ -4036,14 +4038,33 @@ void emit_cond(Compiler *c, int id, Buf *b) {
   if (ty_is_unknown_or_void(t) && nt_kind(c->nt, id) == NK_CallNode && nt_int(c->nt, id, "alias_recv", 0)) {
     buf_puts(b, "(("); emit_expr_for_effect(c, id, b); buf_puts(b, "), 0)"); return;
   }
-  /* ...and a call no method answers on a value of known type (`if [1].zork`): its NoMethodError */
-  if (t == TY_UNKNOWN && arg_static_nomethod(c, nt_paren_single(c->nt, id))) {
+  /* ...and a call no method answers on a value of known type (`if [1].zork`), also as an operand
+     (`if 1 + [1].zork`): its NoMethodError */
+  if (t == TY_UNKNOWN && operand_always_raises(c, id)) {
     buf_puts(b, "(("); emit_expr_for_effect(c, id, b); buf_puts(b, "), 0)"); return;
   }
   /* (a yield whose block only leaves, `yield(x) ? a : b`, takes neither arm) */
   if (t != TY_BOOL && yield_hands_no_value(c, id)) {
     buf_puts(b, "((void)("); emit_expr_for_effect(c, id, b); buf_puts(b, "), 0)");
     return;
+  }
+  /* ...or behind a `&.` (`if n&.+([1].zork)`): that, or the nil of a call not made, which is false too */
+  if (t == TY_UNKNOWN) {
+    int q = nt_paren_single(c->nt, id), an = 0;
+    const int *av = nt_kind(c->nt, q) == NK_CallNode && nt_safe_nav(c->nt, q) ? nt_call_args(c->nt, q, &an) : NULL;
+    if (an == 1 && is_arith_op(nt_str(c->nt, q, "name")) && ty_is_int_or_float(repr_as_ty(c, nt_ref(c->nt, q, "receiver"))) &&
+        operand_always_raises(c, av[0])) {
+      buf_puts(b, "(("); emit_expr_for_effect(c, id, b); buf_puts(b, "), 0)"); return;
+    }
+  }
+  /* ...or as the receiver of the calls around it (`if [1].zork.foo(x)`), of which none is made */
+  if (t == TY_UNKNOWN) {
+    int r = nt_paren_single(c->nt, id);
+    while (r >= 0 && nt_kind(c->nt, r) == NK_CallNode && repr_as_ty(c, r) == TY_UNKNOWN && !operand_always_raises(c, r))
+      r = nt_safe_nav(c->nt, r) ? -1 : nt_paren_single(c->nt, nt_ref(c->nt, r, "receiver"));
+    if (r >= 0 && operand_always_raises(c, r)) {
+      buf_puts(b, "(("); emit_expr_for_effect(c, r, b); buf_puts(b, "), 0)"); return;
+    }
   }
   if (t != TY_BOOL) unsupported(c, id, "condition (non-bool)");
   emit_expr(c, id, b);

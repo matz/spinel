@@ -892,6 +892,8 @@ int missing_call_raised(Compiler *c, int v);
 /* Is node a call the tables prove no method answers (`[1].zork`), or a number's operator or a unary sign over one
    (`1 + [1].zork`)? It raises NoMethodError, and nothing reads its value. */
 int operand_only_raises(Compiler *c, int node);
+/* ...with no `&.` on the way, whose nil receiver would skip the call that raises (`n&.+(a.zork)`) */
+int operand_always_raises(Compiler *c, int node);
 /* Whether the subtree at `id` assigns the local `nm`: a write, an op-write
    or a multiple-assignment target by that name. */
 int iter_recv_bind_once(Compiler *c, int node);

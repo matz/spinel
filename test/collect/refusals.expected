@@ -192,10 +192,18 @@ spinel: test/reject/alias_inherited_def_after_helper_load/sub.rb:2: load model: 
 spinel: test/reject/alias_inherited_def_after_lambda_args/sub.rb:2: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
 == test/reject/alias_inherited_def_after_lambda_args.rb [promote] rc=1
 spinel: test/reject/alias_inherited_def_after_lambda_args/sub.rb:2: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
+== test/reject/alias_inherited_def_after_object_method.rb [default] rc=1
+spinel: test/reject/alias_inherited_def_after_object_method/sub.rb:2: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
+== test/reject/alias_inherited_def_after_object_method.rb [promote] rc=1
+spinel: test/reject/alias_inherited_def_after_object_method/sub.rb:2: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
 == test/reject/alias_inherited_def_after_other_hook.rb [default] rc=1
 spinel: test/reject/alias_inherited_def_after_other_hook/sub.rb:2: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
 == test/reject/alias_inherited_def_after_other_hook.rb [promote] rc=1
 spinel: test/reject/alias_inherited_def_after_other_hook/sub.rb:2: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
+== test/reject/alias_inherited_def_after_own_include.rb [default] rc=1
+spinel: test/reject/alias_inherited_def_after_own_include/sub.rb:2: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
+== test/reject/alias_inherited_def_after_own_include.rb [promote] rc=1
+spinel: test/reject/alias_inherited_def_after_own_include/sub.rb:2: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
 == test/reject/alias_inherited_def_loaded_later.rb [default] rc=1
 spinel: test/reject/alias_inherited_def_loaded_later/sub.rb:2: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
 == test/reject/alias_inherited_def_loaded_later.rb [promote] rc=1

@@ -9064,6 +9064,13 @@ int program_builtin_may_to_str(Compiler *c) {
 static int program_names_to_str_symbol(Compiler *c) {
   return an_prog_names_method("to_str") || an_scopes_named_first(c, "method_missing") >= 0;
 }
+/* May a builtin element of a boxed match (`[3, "x"].any?(s)`, `grep`) have a to_str of the program's? Then
+   String#=== asks the element's ==, and Integer#== asks the pattern's. A to_str for a builtin, one made by an
+   alias or a computed name, or one a method_missing answers. Sets sp_builtin_to_str at start. (A Class element
+   with a class method to_str runs Object#==, which is false: the boxed path already answers that.) */
+int program_rt_may_to_str(Compiler *c) {
+  return program_builtin_may_to_str(c) || program_names_to_str_symbol(c);
+}
 /* May a case subject of type pt be an object with a to_str of the program's? A boxed or unknown subject: where the
    program defines any to_str. An object: where its class or one below it answers to_str. */
 static int when_subject_may_to_str(Compiler *c, int site, TyKind pt) {
@@ -9135,6 +9142,8 @@ static int emit_when_str_sub(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
     /* (an Integer or Float subject that can be nil carries its nil flag beside it: a nil s matches it there) */
     char oref[24];
     if (case_subject_oint(t, pt, oref, sizeof oref)) buf_printf(b, "(void)_t%d, _t%d == NULL && %s.nil", t, ta, oref);
+    /* (a builtin handle that is NULL for nil, such as a Regexp or `$!`: a nil s matches a nil subject) */
+    else if (ty_null_is_nil(pt)) buf_printf(b, "_t%d == NULL && _t%d == NULL", ta, t);
     else buf_printf(b, "(void)_t%d, 0", t);
   }
   buf_puts(b, "; })");

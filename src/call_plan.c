@@ -1481,10 +1481,21 @@ static int cplan_root_defs_cover(Compiler *c, int call, int cls, const char *nam
   const LrDef *d0 = vs[0].v;
   return !d0->may && nt_kind(c->nt, d0->node) == NK_DefNode && elab_def_before_call(c, call, d0->node) == 1;
 }
-/* Is scope s an entry whose else arm answers for none (VerEntry.absent 2)? */
-static int ver_scope_answers_none(const Compiler *c, int s) {
-  for (int i = 0; c->scopes[s].entry && i < c->nver_entries; i++)
-    if (c->ver_entries[i].scope == s && c->ver_entries[i].absent == 2) return 1;
+static int ct_after_point(Compiler *c, int id);
+/* Is scope s, the method of cls's `name` call `call` finds, an entry that answers at every state the call may meet: its
+   else arm answers for none (VerEntry.absent 2), or the record tells that a version is live wherever the call runs
+   (elab_call_span names no empty stretch)? */
+static int ver_scope_answers_all(Compiler *c, int call, int cls, const char *name, int s) {
+  if (!c->scopes[s].entry) return 0;
+  for (int i = 0; i < c->nver_entries; i++) {
+    if (c->ver_entries[i].scope != s) continue;
+    if (c->ver_entries[i].absent) return c->ver_entries[i].absent == 2;
+    const LrDef *ds[VER_MAX_ARMS];
+    int n = elab_call_span(c, call, cls, name, 0, ct_after_point(c, call), NULL, ds, VER_MAX_ARMS);
+    if (n < 1 || n > VER_MAX_ARMS) return 0;
+    for (int k = 0; k < n; k++) if (!ds[k]) return 0;
+    return 1;
+  }
   return 0;
 }
 /* A program's own method on builtin class root (CORE_OBJECT, CORE_NUMERIC,
@@ -1504,11 +1515,11 @@ static void cplan_root_reopen(Compiler *c, int call, const char *name, const cha
      only a name the builtin owns (Kernel's tap, frozen?) could tell apart,
      so that call keeps the builtin's, as before the def. One in a block the
      record runs at once (`[1].map { |o| o.tap }`) has its statement's
-     point, where the record answers below. The root's entry whose else
-     arm answers for none, the builtin's (VerEntry.absent 2), tells which at
+     point, where the record answers below. The root's entry that answers at
+     every state the call may meet (ver_scope_answers_all) tells which at
      run time wherever the call runs. */
   int rci = comp_core_class(c, root);
-  int mi = rci >= 0 ? call_target(c, call, rci, name, 0, NULL) : -1, told = mi >= 0 && ver_scope_answers_none(c, mi);
+  int mi = rci >= 0 ? call_target(c, call, rci, name, 0, NULL) : -1, told = mi >= 0 && ver_scope_answers_all(c, call, rci, name, mi);
   int in_clo = !told && cplan_root_keeps_builtin(c, call, cls, name);
   /* (...but not where the record proves the root's def, or an alias of a method to the name, the one version the call
      meets wherever it runs (cplan_window_version): a closure made once it has run, which nothing removes, runs after

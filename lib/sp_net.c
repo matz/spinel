@@ -214,8 +214,9 @@ static int sp_net_resolve(const char *host, const char *port,
 #endif
     char buf[NI_MAXHOST];
     if (host) {
-        if (strlen(host) >= sizeof buf) return sp_net_gai_error = EAI_NONAME;   /* longer than any DNS name */
-        strcpy(buf, host);
+        size_t hlen = strlen(host);
+        if (hlen >= sizeof buf) return sp_net_gai_error = EAI_NONAME;   /* longer than any DNS name */
+        memcpy(buf, host, hlen + 1);
         host = buf;
     }
     struct sp_net_resolve_job j = { host, port, hints, res, 0 };
@@ -1453,8 +1454,9 @@ int sp_net_getaddrinfo_hints(const char *host, int port, int family, int socktyp
    the caller waits, and the caller's String must not be read then. */
 int sp_net_service_port(const char *service, int socktype) {
     char svc[256];
-    if (!service || strlen(service) >= sizeof svc) { sp_net_gai_error = EAI_SERVICE; return -1; }
-    strcpy(svc, service);
+    size_t slen = service ? strlen(service) : 0;
+    if (!service || slen >= sizeof svc) { sp_net_gai_error = EAI_SERVICE; return -1; }
+    memcpy(svc, service, slen + 1);
     struct addrinfo hints, *res = NULL;
     memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_UNSPEC;

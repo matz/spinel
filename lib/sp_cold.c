@@ -929,8 +929,9 @@ static int sp_glob_disk_name(const char *path, char *out, size_t cap) { (void)pa
 #endif
 
 static void sp_glob_push(sp_StrArray *a, const char *path) {
-  char *copy = sp_str_alloc(strlen(path));
-  strcpy(copy, path);
+  size_t len = strlen(path);
+  char *copy = sp_str_alloc(len);
+  memcpy(copy, path, len + 1);
   sp_StrArray_push_e(a, sp_String_new_shared(copy));
 }
 
@@ -1114,12 +1115,15 @@ static void sp_glob_helper(const sp_glob_pat *g, const char *fsdir, const char *
     for (int i = first; i < g->ncomp; i++) n += strlen(g->comps[i]) + 1;
     char *rest = (char *)malloc(n);
     if (!rest) sp_oom_die();
-    rest[0] = 0;
+    size_t pos = 0;
     for (int i = first; i < g->ncomp; i++) {
-      if (i > first) strcat(rest, "/");
-      strcat(rest, g->comps[i]);
+      if (i > first) rest[pos++] = '/';
+      size_t clen = strlen(g->comps[i]);
+      memcpy(rest + pos, g->comps[i], clen);
+      pos += clen;
     }
-    if (g->dir_only) strcat(rest, "/");
+    if (g->dir_only) rest[pos++] = '/';
+    rest[pos] = '\0';
     sp_glob_brace_ctx b = { g, fsdir, outpath, skipdot, known };
     (void)sp_brace_expand(rest, 1, 0, sp_glob_brace_each, &b);
     free(rest);
@@ -3069,8 +3073,9 @@ static sp_StrArray *sp_dir_entries_bin(const char *path, int children, int bin) 
     const char *name = e->d_name;
     if (children && name[0] == '.' &&
         (name[1] == 0 || (name[1] == '.' && name[2] == 0))) continue;
-    char *copy = sp_str_alloc(strlen(name));
-    strcpy(copy, name);
+    size_t nlen = strlen(name);
+    char *copy = sp_str_alloc(nlen);
+    memcpy(copy, name, nlen + 1);
     if (bin) sp_str_mark_binary(copy);
     sp_StrArray_push_e(a, sp_String_new_shared(copy));
   }
@@ -3515,6 +3520,7 @@ static void sp_bt_exe_find(const char *name) {
     if (!realpath(name, sp_bt_exe_path)) sp_bt_exe_path[0] = 0;
     return;
   }
+  size_t nlen = strlen(name);
   /* execvp's search: an empty component (leading, trailing or doubled colon) is the current directory, and a
      directory or other non-regular file named name is passed over */
   const char *envpath = getenv("PATH");   /* unset: execvp searches _PATH_DEFPATH */
@@ -3525,10 +3531,10 @@ static void sp_bt_exe_find(const char *name) {
     size_t dlen = len ? len : 1;
     char cand[PATH_MAX];
     struct stat st;
-    if (dlen + 1 + strlen(name) < sizeof cand) {
+    if (dlen + 1 + nlen < sizeof cand) {
       memcpy(cand, dir, dlen);
       cand[dlen] = '/';
-      strcpy(cand + dlen + 1, name);
+      memcpy(cand + dlen + 1, name, nlen + 1);
       if (stat(cand, &st) == 0 && S_ISREG(st.st_mode) && access(cand, X_OK) == 0 && realpath(cand, sp_bt_exe_path)) return;
     }
     path = end ? end + 1 : NULL;
@@ -11879,7 +11885,13 @@ static const char *sp_enc_bytes_desc(const char *p, size_t n) {
                   : c == '\r' ? "\\r" : c == '\f' ? "\\f" : c == '\v' ? "\\v" : c == '\a' ? "\\a"
                   : c == '\b' ? "\\b" : c == 27 ? "\\e" : NULL;
     if (e) { memcpy(out + o, e, 2); o += 2; }
-    else if (c < 0x20 || c >= 0x7F) o += (size_t)sprintf(out + o, "\\x%02X", c);
+    else if (c < 0x20 || c >= 0x7F) {
+      static const char hex[] = "0123456789ABCDEF";
+      out[o++] = '\\';
+      out[o++] = 'x';
+      out[o++] = hex[c >> 4];
+      out[o++] = hex[c & 0xF];
+    }
     else out[o++] = (char)c;
   }
   out[o++] = '"';

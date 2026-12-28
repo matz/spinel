@@ -31382,6 +31382,20 @@ static int lr_feat_stmt_quiet(const NodeTable *nt, int s) {
     return lr_feat_list_quiet(nt, nt_ref(nt, s, "statements"));
   return 0;
 }
+/* Does node hold a super with a block literal (`super { ... }`)? */
+static int lr_feat_super_block_lit(const NodeTable *nt, int node) {
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_DefNode) return 0;
+  if (nt_is_super_kind(k)) {
+    int b = nt_ref(nt, node, "block");
+    if (b >= 0 && nt_kind(nt, b) == NK_BlockNode) return 1;
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (lr_feat_super_block_lit(nt, ch)) return 1;
+  return 0;
+}
 static int lr_feat_body_quiet(Compiler *c, const NodeTable *nt, int hb, const char *param) {
   const char *was = lr_fq_param;
   lr_fq_param = param;
@@ -31427,8 +31441,9 @@ static void lr_feat_left_raise(Compiler *c, const LrEvent *v, int node, int hb, 
                                LoadPoint p, LrSpans *out) {
   NodeTable *nt = (NodeTable *)c->nt;
   if ((lr_feat_body_inert(nt, hb) && lr_feat_supers_plain(nt, hb)) || v->mod < 0 || v->mod >= c->nclasses) return;
-  /* (in a builder's block too, a hook of only its supers mixes the module in and does nothing else) */
-  if (is_builder && lr_feat_body_quiet(c, nt, hb, lr_fq_param)) return;
+  /* (in a builder's block too, a hook of only its supers mixes the module in and does nothing else; not a super
+     with a block literal, which a program's own append_features up the module's singleton chain may call) */
+  if (is_builder && !lr_feat_super_block_lit(nt, hb) && lr_feat_body_quiet(c, nt, hb, lr_fq_param)) return;
   char mark[48] = "";
   /* (an extend that gives the module the hook, which the record cannot place: the marks after the extends of the
      module whose module may define it, desugar_feature_hook_removes, tell whether one ran) */
@@ -31875,14 +31890,12 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
   int hdr = ds && ds->frame >= 0 ? c->lrec->st[ds->frame].node : -1;
   int dr = dn >= 0 ? nt_ref(nt, dn, "receiver") : -1, hb = dn >= 0 ? nt_ref(nt, dn, "body") : -1;
   const char *param = rn == 1 ? nt_str(nt, rq[0], "name") : NULL;
-  /* (the name the includer binds for the quiet test: also a lone optional parameter, `(base = nil)`, whose default
-     the mixin's one argument leaves unused) */
-  int on = 0, pn = 0, kn = 0;
+  /* (the name the includer binds for the quiet test: also a first optional parameter, `(base = nil)`, whose default
+     the mixin's one argument leaves unused; not with a post parameter, which takes it first) */
+  int on = 0, pn = 0;
   const int *oq = ps >= 0 && rn == 0 ? nt_arr(nt, ps, "optionals", &on) : NULL;
-  if (oq) { nt_arr(nt, ps, "posts", &pn); nt_arr(nt, ps, "keywords", &kn); }
-  const char *qparam = param ? param :
-                       oq && on == 1 && pn == 0 && kn == 0 && nt_ref(nt, ps, "rest") < 0 && nt_ref(nt, ps, "keyword_rest") < 0 ?
-                       nt_str(nt, oq[0], "name") : NULL;
+  if (oq) nt_arr(nt, ps, "posts", &pn);
+  const char *qparam = param ? param : oq && on >= 1 && pn == 0 ? nt_str(nt, oq[0], "name") : NULL;
   int self_hook = dr >= 0 && nt_kind(nt, dr) == NK_SelfNode && hdr >= 0 && class_def_is_module(nt, hdr);
   int sclass_hook = dr < 0 && hdr >= 0 && nt_kind(nt, hdr) == NK_SingletonClassNode &&
                     lr_singleton_class(c, ds->frame) == v->mod;

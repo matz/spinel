@@ -305,9 +305,15 @@ module Qo4
   end
   def q4 = :q4
 end
-class A16; include Qo1; include Qo2; include Qo3; end
+module Qo5
+  def self.append_features(base = nil, *rest)
+    super(base)
+  end
+  def q5 = :q5
+end
+class A16; include Qo1; include Qo2; include Qo3; include Qo5; end
 K12 = Class.new { include Qo4 }
-p [A16.new.q1, A16.new.q2, A16.new.q3, K12.new.q4]
+p [A16.new.q1, A16.new.q2, A16.new.q3, K12.new.q4, A16.new.q5]
 # Still raise: the optional parameter written, a write after the super's block
 module Ro1
   def self.append_features(base = nil)

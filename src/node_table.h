@@ -391,6 +391,10 @@ typedef struct {
      owned by this NodeTable and freed in nt_free. */
   NtBoundName *bound_names;
   size_t bound_n, bound_cap;
+  size_t *bound_slots;   /* the held names' index, of bound_cap * 2 slots */
+  /* the table the last import took names from (its sym_table_id), and how many it had */
+  uint64_t bound_src;
+  size_t bound_src_n;
 } NodeTable;
 _Static_assert(sizeof(NodeTable) <= 1024, "NodeTable stays compact; scratch buffers are lazily allocated");
 

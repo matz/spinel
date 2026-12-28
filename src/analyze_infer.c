@@ -2908,7 +2908,6 @@ static int poly_double_index_int(Compiler *c, int id) {
    goes. The caller frees it. */
 int *an_parent_map(const NodeTable *nt) {
   int *parent = nt_parents_copy(nt);
-  if (!parent) return NULL;
 #ifdef SP_WORK_COUNT
   g_nt_work += (unsigned long long)nt->count;  /* a copy is still linear */
 #endif

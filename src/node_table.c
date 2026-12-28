@@ -1484,6 +1484,74 @@ void nt_dump(const NodeTable *nt, FILE *out) {
   }
 }
 
+/* Find the value node for keyword param named `kname` in a KeywordHashNode
+   `kwh`: the last one when the key is written twice, as CRuby binds it. */
+int kwh_lookup(const NodeTable *nt, int kwh, const char *kname) {
+  if (kwh < 0 || !kname) return -1;
+  int en = 0, v = -1;
+  const int *elems = nt_arr(nt, kwh, "elements", &en);
+  for (int e = 0; e < en; e++) {
+    int key = nt_ref(nt, elems[e], "key");
+    if (key < 0) continue;
+    NodeKind kk = nt_kind(nt, key);
+    const char *kn = (kk == NK_SymbolNode) ? nt_str(nt, key, "value") : NULL;
+    if (kn && sp_streq(kn, kname)) v = nt_ref(nt, elems[e], "value");
+  }
+  return v;
+}
+
+/* Does MatchData#named_captures(kwh) ask for String keys? Only when the
+   last symbolize_names: written is a literal false or nil (CRuby tests the
+   value with RTEST) and no `**` splat follows it in the hash, since a later
+   value binds the key again and wins: `(**opts, symbolize_names: false)`
+   is String keys, `(symbolize_names: false, **opts)` is read as Symbol keys
+   because opts may say true. A non-literal value is read as true, as it was
+   before the literal false arm (#3640): the key type is fixed at compile
+   time, so the analyzer (infer) and the codegen must agree, and both ask
+   here. */
+int kwh_named_captures_string_keys(const NodeTable *nt, int kwh) {
+  if (kwh < 0) return 0;
+  int en = 0, last = -1, splat_after = 0;
+  const int *elems = nt_arr(nt, kwh, "elements", &en);
+  for (int e = 0; e < en; e++) {
+    if (nt_kind(nt, elems[e]) == NK_AssocSplatNode) { if (last >= 0) splat_after = 1; continue; }
+    int key = nt_ref(nt, elems[e], "key");
+    if (key < 0 || nt_kind(nt, key) != NK_SymbolNode) continue;
+    const char *kn = nt_str(nt, key, "value");
+    if (kn && sp_streq(kn, "symbolize_names")) { last = nt_ref(nt, elems[e], "value"); splat_after = 0; }
+  }
+  if (last < 0 || splat_after) return 0;
+  NodeKind kvk = nt_kind(nt, last);
+  return kvk == NK_FalseNode || kvk == NK_NilNode;
+}
+
+/* 1 when `kwh` is a keyword list made only of `**` spreads (`m(**a, **b)`).
+   Such a list may be empty at run time, and an empty spread passes no
+   argument at all (`m(1, **{})` is `m(1)`). */
+int kwh_only_spreads(const NodeTable *nt, int kwh) {
+  if (kwh < 0 || nt_kind(nt, kwh) != NK_KeywordHashNode) return 0;
+  int en = 0; const int *el = nt_arr(nt, kwh, "elements", &en);
+  if (en == 0) return 0;
+  for (int e = 0; e < en; e++)
+    if (nt_kind(nt, el[e]) != NK_AssocSplatNode) return 0;
+  return 1;
+}
+
+/* True if the subtree at `id` reads a local variable named `name`. */
+int subtree_reads_local(const NodeTable *nt, int id, const char *name) {
+  if (id < 0 || !name) return 0;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_NONE) return 0;
+  if (k == NK_LocalVariableReadNode) {
+    const char *n = nt_str(nt, id, "name");
+    if (n && sp_streq(n, name)) return 1;
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); )
+    if (subtree_reads_local(nt, ch, name)) return 1;
+  return 0;
+}
+
 /* A walk that marks the nodes it collects begins: no mark an earlier one
    left looks current. */
 static void nt_mark_begin(NodeTable *nt) {

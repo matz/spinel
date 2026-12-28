@@ -14343,3 +14343,9 @@ int dedit_edit_used(Compiler *c) {
   NT_FOREACH_KIND(c->nt, NK_CallNode, id) if (dedit_edit_call(c, id)) return 1;
   return 0;
 }
+
+void arg_layout_free(ArgLayout *L) {
+  if (L->from != L->from_inline) free(L->from);
+  if (L->arg != L->arg_inline) free(L->arg);
+  L->from = NULL; L->arg = NULL;
+}

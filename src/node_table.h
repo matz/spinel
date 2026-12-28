@@ -1572,6 +1572,16 @@ static inline int nt_argv_has_forwarding(const NodeTable *nt, const int *argv, i
 static inline int nt_argv_kwh(const NodeTable *nt, const int *argv, int argc) {
   return argv && argc > 0 && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode ? argv[argc - 1] : -1;
 }
+/* Value node for keyword `kname` inside a KeywordHashNode, the last when the
+   key is written twice, or -1. */
+int kwh_lookup(const NodeTable *nt, int kwh, const char *kname);
+/* 1 when MatchData#named_captures(kwh) asks for String keys (literal false or
+   nil symbolize_names: with no later `**` splat). */
+int kwh_named_captures_string_keys(const NodeTable *nt, int kwh);
+/* 1 when `kwh` is a KeywordHashNode made solely of `**` spreads (`m(**a)`). */
+int kwh_only_spreads(const NodeTable *nt, int kwh);
+/* 1 when the subtree rooted at `id` reads a local variable named `name`. */
+int subtree_reads_local(const NodeTable *nt, int id, const char *name);
 /* Is the argument list exactly `(...)`? */
 static inline int nt_argv_only_forwarding(const NodeTable *nt, const int *argv, int argc) {
   return argv && argc == 1 && nt_kind(nt, argv[0]) == NK_ForwardingArgumentsNode;

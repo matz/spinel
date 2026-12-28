@@ -4221,6 +4221,16 @@ int call_is_cmethod_class_name(Compiler *c, int id);
    CT_NOFACE to omit visibility faces); `ml`, when non-NULL, receives the
    lookup metadata. Returns the scope index, or -1 for none. */
 int cplan_method_target(Compiler *c, int id, int cls, const char *name, unsigned flags, MethodLookup *ml);
+/* Number of distinct implementations of call `call`'s `name` across cid's
+   subtree (cid + all descendants). */
+int dispatch_impl_count(Compiler *c, int call, int cid, const char *name);
+/* Is proc-form clone `s` one some call can reach? */
+int proc_form_live(Compiler *c, int s);
+/* The scope whose function a call of method mi with no block runs where the
+   call is not spliced in: mi, a yielding one's live proc-form clone, or -1. */
+int scope_unspliced_fn(Compiler *c, int mi);
+int scope_needs_proc_form(Compiler *c, int s);
+int scope_has_callable_symbol(Compiler *c, int s);
 /* Does call `id` reach a method of `name` on class `cls` under the lookup
    `flags` (cplan_method_target >= 0)? */
 int cplan_has_method(Compiler *c, int id, int cls, const char *name, unsigned flags);

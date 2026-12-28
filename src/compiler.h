@@ -863,7 +863,7 @@ typedef struct {
   int fwd_target1;  /* a `def m(...)` the __fwd_N model binds (#1288): the
                        scope its `...` reaches, plus one; 0 if none */
   /* What the def's parameter list says, read off its ParametersNode by
-     scope_param_shape (codegen_fold.c) and kept while the node table has
+     scope_param_shape (compiler.c) and kept while the node table has
      no edit: a call's layout asks it of every candidate the call may reach. */
   const void *ps_nt;      /* the table it was read from; NULL until read */
   unsigned long ps_edits; /* ... at its edit count */
@@ -3985,12 +3985,22 @@ static inline int comp_capture_def_scope(const Compiler *c, int mi) {
   return nt_int(c->nt, dn, "capture_def_scope", 0);
 }
 int comp_scope_pf_clone(Compiler *c, const Scope *s);   /* the proc-form clone s runs, or -1 */
+void scope_param_shape(Compiler *c, Scope *m);
+int opt_before_required(Compiler *c, Scope *m);
+int arg_slot_for_param(Compiler *c, Scope *m, int idx, int argc);
+int callee_has_kwarg(Compiler *c, Scope *m, const char *name);
+int callee_param_is_declared_kwarg(Compiler *c, Scope *m, const char *name);
+int rest_packable_arm(Compiler *c, Scope *s);
+int cls_switch_rest_arm(Compiler *c, Scope *s);
+int callee_declares_kwargs(Compiler *c, Scope *m);
+int scope_proc_form_of(Compiler *c, int s);
+int scope_uses_ivars(Compiler *c, int mi);
 int an_dead_init_node(int id);     /* the value of a constant nothing reads, which is not built (analyze.c) */
 int an_dead_const_write(int id);   /* the write of one */
 int cg_program_has_const_reflection(Compiler *c);   /* constants found by name or enumeration (codegen_util.c) */
 int cg_expr_is_pure(Compiler *c, int id);   /* a value that is made and does nothing else (codegen_util.c) */
-int scope_written(Compiler *c, const Scope *s);   /* the C writes s out: reached, or a live proc-form clone (codegen_util.c) */
-int scope_entry_unwritten(Compiler *c, const Scope *s);   /* s is a version entry the C does not write (codegen_util.c) */
+int scope_written(Compiler *c, const Scope *s);   /* the C writes s out: reached, or a live proc-form clone (call_plan.c) */
+int scope_entry_unwritten(Compiler *c, const Scope *s);   /* s is a version entry the C does not write (call_plan.c) */
 int comp_super_is_class_new(Compiler *c, int id);
 int comp_proc_call_redefined(Compiler *c);
 int comp_proc_call_runs_itself(Compiler *c, int id, const char *name);

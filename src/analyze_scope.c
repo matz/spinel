@@ -3261,6 +3261,18 @@ static int super_late_mixin(Compiler *c, const NodeTable *nt, const int *par) {
   for (int f = 1; f < nt->nfile_roots && !v; f++) v = prog_load_deferred(c, f);
   if (!v) NT_FOREACH_KIND(nt, NK_CallNode, k) {
     const char *cn = nt_str(nt, k, "name");
+    /* (`send(:include, Mx)`, `method(:include).call(Mx)`: the sent name counts; a computed one may be any of them) */
+    if (cn && (is_send_or_method(cn) || sp_streq(cn, "public_method"))) {
+      const char *sn = NULL;
+      if (is_send_family(cn)) sn = call_sent_name(nt, k, NULL);
+      else {
+        int ac = 0;
+        const int *av = call_args(nt, k, &ac);
+        const char *one[1];
+        if (ac > 0 && sent_literal_names(nt, av[0], one, 0, 1) == 1) sn = one[0];
+      }
+      cn = sn ? sn : names[0];
+    }
     int hit = 0;
     for (int i = 0; cn && names[i] && !hit; i++) hit = sp_streq(cn, names[i]);
     if (!hit) continue;

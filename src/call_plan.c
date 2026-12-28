@@ -30388,22 +30388,10 @@ PolyPlan cplan_poly_sub(Compiler *c, int id) {
   }
   TyKind rt = comp_ntype(c, recv);
   if (!ty_is_object(rt) || comp_ty_value_obj(c, rt)) return cpoly_keep(c, sp);
-  int bcid = ty_object_class(rt);
-  for (int k = 0; k < c->nclasses; k++) {
-    if (k == bcid) continue;
-    int anc = 0;
-    for (int p2 = c->classes[k].parent; p2 >= 0; p2 = c->classes[p2].parent)
-      if (p2 == bcid) { anc = 1; break; }
-    if (anc && (call_answers(c, id, k, name, 0, NULL))) {
-      cpoly_family(&sp, &cap, PB_SUBDISPATCH);
-      return cpoly_keep(c, sp);
-    }
-  }
-  /* (a `name=` a subclass's public generated writer answers, where the
-     class answers none: the re-entry asks comp_subclass_answers, which
-     counts that writer) */
-  const char *wb = NULL;
-  if ((wb = setter_base(name)) != NULL && comp_subclass_answers(c, bcid, name))
+  /* Re-entry asks whether a subclass can answer the name. Resolving the
+     call at this site instead can hide an inherited method behind an undef
+     on the static receiver (time_subclass_reopened_self.rb). */
+  if (comp_subclass_answers(c, ty_object_class(rt), name))
     cpoly_family(&sp, &cap, PB_SUBDISPATCH);
   return cpoly_keep(c, sp);
 }

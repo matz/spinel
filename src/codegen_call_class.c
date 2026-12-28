@@ -4862,6 +4862,23 @@ static int emit_self_class_static_new(Compiler *c, int id, Buf *b, const NodeTab
       emit_ctor_site_alloc(c, id, cid, nt_ref(nt, id, "arguments"), rtid, b))
     return 1;
   if (cp.table_initm < 0 && cp.is_exc) { emit_exc_new_no_init(c, id, cid, argc, argv, b); return 1; }
+  if (cp.table_initm < 0 && argc > 0 && !cp.is_struct && !cp.is_native) {
+    if (c->classes[cid].nsub_root > 0 && ctor_args_selectable(c, argc, argv) &&
+        emit_native_sub_constructor(c, id, cid, argc, argv, b)) return 1;
+    /* (no initialize takes no argument: the count is checked as the call runs, in place, as the call may be one arm
+       of a send) */
+    Buf pre = {0};
+    CgPre saved = cg_pre_enter(&pre, 0);
+    int checked = emit_new_arity_check(c, id, cid, argc, argv, &pre);
+    cg_pre_leave(saved);
+    if (checked) {
+      buf_printf(b, "({ %ssp_%s_new(", pre.p ? pre.p : "", c->classes[cid].c_name);
+      emit_ctor_rt_arg(c, cid, rtid, b);
+      buf_puts(b, "); })");
+    }
+    free(pre.p);
+    if (checked) return 1;
+  }
   buf_printf(b, "sp_%s_new(", c->classes[cid].c_name);
   if (cp.table_initm >= 0) emit_ctor_new_args(c, id, cid, cp.table_initm, rtid, b);
   else {
@@ -5193,18 +5210,40 @@ int cls_sg_args_ok(const NodeTable *nt, const char *name, int argc, const int *a
   }
   return 1;
 }
+/* The value of `klass.x = v` runs once, after the receiver and ahead of the class's test, held in its own type for
+   the arm that stores it: written in each arm, its block's setup, which goes ahead of the arms, ran once per class,
+   and a class without the writer raised before the value ran. A read or a literal stays in the arms; what a splat
+   spreads is held as any dispatch's is. */
+static void hold_sg_value(Compiler *c, int id, int v, Buf *b) {
+  NodeKind k = nt_kind(c->nt, v);
+  if (view_held(v) || (k != NK_SplatNode && repr_of(c, v).untyped) || nt_is_lvar_or_ivar_read_kind(k) || k == NK_SelfNode || k == NK_IntegerNode ||
+      k == NK_FloatNode || k == NK_StringNode || k == NK_SymbolNode || k == NK_NilNode || k == NK_TrueNode ||
+      k == NK_FalseNode || k == NK_KeywordHashNode) return;
+  Buf pre = {0};
+  Buf *saved = cg_pre_capture(&pre);
+  if (k == NK_SplatNode) hoist_dispatch_args(c, nt_ref(c->nt, id, "arguments"), 0);
+  else hold_and_bind_pre(c, v, 1);
+  cg_pre_restore(saved);
+  buf_drain_to(&pre, b);
+}
 int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *ktext, const char *name, int argc,
                                   const int *argv, Buf *b) {
   const char *base = setter_base(name);
   int setter = base != NULL;
   int expected = setter ? 1 : 0;
   if (!cls_value_sg_accessor_any(c, name)) return 0;
-  if (!cls_sg_args_ok(c->nt, name, argc, argv)) return 0;
+  /* (a splat's count is told as the arm of the class runs) */
+  int counts = comp_sg_counts_at_run(c->nt, name, argc, argv);
+  if (!counts && !cls_sg_args_ok(c->nt, name, argc, argv)) return 0;
   int tk = ++g_tmp, tr = ++g_tmp;
   buf_printf(b, "({ sp_Class _t%d = ", tk);
   if (ktext) buf_puts(b, ktext);
   else emit_expr(c, recv, b);
-  buf_printf(b, "; sp_RbVal _t%d = sp_box_nil(); ", tr);
+  buf_puts(b, "; ");
+  /* (a caller that gives the class's text holds the arguments already) */
+  ViewMark held = view_mark();
+  if (setter && !ktext && argc == 1) hold_sg_value(c, id, argv[0], b);
+  buf_printf(b, "sp_RbVal _t%d = sp_box_nil(); ", tr);
   emit_super_blockarg_effect(c, id, b);
   int first = 1;
   for (int k = 0; k < c->nclasses; k++) {
@@ -5226,7 +5265,7 @@ int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *kte
                  vis == SP_VIS_PRIVATE ? "private" : "protected", c_lit_text(name), ck, cn ? cn : "?");
       continue;
     }
-    if (argc != expected) {
+    if (argc != expected && !counts) {
       buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected %d)\"); } ",
                  argc, expected);
       continue;
@@ -5236,6 +5275,7 @@ int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *kte
       emit_sg_accessor(c, id, k, cls->name, name, argc, argv, b);
       buf_puts(b, "; ");
     }
+    if (counts && !setter) emit_sg_reader_arity(c, argv, argc, b);
     buf_printf(b, "_t%d = ", tr);
     sg_slot_boxed(c, k, setter ? base : rn, b);
     buf_puts(b, "; } ");
@@ -5254,11 +5294,12 @@ int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *kte
     buf_printf(b, "%ssp_raise_cls(\"ArgumentError\", \"%s\"); _t%d; })", els, am, tr);
   } else {
     /* (a bare name on the self a rebinding gave the block, ie_rself_give_self) */
-    int bare = argc == 0 && nt_int(c->nt, id, "rself_vcall", 0);
+    int bare = argc == 0 && nt_pass_flag(c->nt, id, NT_PF_RSELF_VCALL);
     buf_printf(b, "%ssp_raise_cls(\"%s\", sp_str_concat3(\"undefined %s '%s' for class \", "
                   "sp_class_to_s(_t%d), \"\")); _t%d; })", els, bare ? "NameError" : "NoMethodError",
                bare ? "local variable or method" : "method", name, tk, tr);
   }
+  view_unwind(held);
   return 1;
 }
 static int emit_cls_value_sg_accessor(Compiler *c, int id, int recv, const char *name, int argc, const int *argv,
@@ -6734,7 +6775,7 @@ static int builtin_cls_reopen_answers(Compiler *c, int id, int recv, const char 
   return reopen_copy_cmethod(c, id, mm, name, 1) >= 0 && reopen_copy_cmethod(c, id, rc, name, 1) < 0;
 }
 const char *cls_value_raise_name(const NodeTable *nt, int id, const char *name) {
-  const char *wn = name && nt_int(nt, id, "mm_split", 0) && is_method_missing_method(name) ? nt_str(nt, id, "written_name") : NULL;
+  const char *wn = name && nt_pass_flag(nt, id, NT_PF_MM_SPLIT) && is_method_missing_method(name) ? nt_str(nt, id, "written_name") : NULL;
   return wn ? wn : name;
 }
 /* Keep the class and the arguments on the exception. Evaluate the
@@ -6831,7 +6872,7 @@ static int proc_value_may_rebind_self(Compiler *c) {
    answer it (cplan_const_cmethod_unanswered). */
 static int cmethod_self_call_class(Compiler *c, int id, int recv, int any, char *self_cls, size_t cap) {
   const NodeTable *nt = c->nt;
-  if (recv >= 0 && (nt_kind(nt, recv) != NK_SelfNode || nt_int(nt, recv, "ie_rself", 0) || nt_int(nt, recv, "ie_self", 0) ||
+  if (recv >= 0 && (nt_kind(nt, recv) != NK_SelfNode || nt_int(nt, recv, "ie_rself", 0) || nt_pass_flag(nt, recv, NT_PF_IE_SELF) ||
                     ie_class_of(c, recv) != -1)) return -1;
   /* (not in a block an instance_eval or a class_eval runs on another self) */
   if (ie_class_of(c, id) != -1 || ie_class_eval_target(c, id) != -2) return -1;
@@ -10280,7 +10321,7 @@ static int dedit_observer_kind(Compiler *c, int id) {
   /* (a method an edit closed is no public one) */
   /* (a literal public_method is a `method` that captures a public one, desugar_public_method) */
   if ((sp_streq(nm, "public_method") || sp_streq(nm, "public_instance_method") ||
-       ((sp_streq(nm, "method") || sp_streq(nm, "instance_method")) && nt_int(nt, id, "public_capture", 0))) && an == 1 &&
+       ((sp_streq(nm, "method") || sp_streq(nm, "instance_method")) && nt_pass_flag(nt, id, NT_PF_PUBLIC_CAPTURE))) && an == 1 &&
       (DEDIT_HAS(DEDIT_VIS) || DEDIT_HAS(DEDIT_ALIAS)))
     return 4;
   return 0;

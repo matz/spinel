@@ -770,6 +770,7 @@ static int fx_const_scoped(const FxClass *scope, sp_sym name, sp_RbVal *out);
 static __attribute__((noreturn)) void fx_const_missing(const FxClass *scope, sp_sym name);
 static sp_RbVal fx_const_missed(const FxClass *scope, sp_sym name);
 static sp_RbVal fx_ivar_get(sp_RbVal self, sp_sym name);          /* the objects section */
+static void fx_ivar_set(sp_RbVal self, sp_sym name, sp_RbVal v);
 static const char *fx_name_arg(sp_RbVal v);
 static const char *fx_gem_roots_read(void);   /* load.c */
 
@@ -2427,6 +2428,49 @@ static void fx_cvar_check_name(const char *n) {
     sp_raise_cls("NameError", sp_sprintf("'%s' is not allowed as a class variable name", n));
 }
 
+/* Whether k is Set (from packages/set) or a subclass of it. */
+static const FxClass *fx_set_base(const FxClass *k);
+static int fx_is_set_class(const FxClass *k) {
+  return fx_set_base(k) != NULL;
+}
+
+/* The class Set of packages/set that k is or inherits from, else NULL. */
+static const FxClass *fx_set_base(const FxClass *k) {
+  for (; k; k = k->super)
+    if (!k->is_module && k->name && !strcmp(k->name, "Set") && k->super == L.object &&
+        fx_const_own(k, sp_sym_intern("SubclassCompatible")) != NULL)
+      return k;
+  return NULL;
+}
+
+/* Initializes the internal ivars of a Set allocated without Set#initialize
+   (Set.allocate, Marshal.load, or a subclass whose initialize skips super).
+   With marshal set, @iter is -1 until the ivars of the `o` record arrive
+   (fx_set_fresh), and 0 after. */
+static void fx_set_init(sp_RbVal v, int marshal) {
+  SP_GC_ROOT_RBVAL(v);
+  sp_PolyArray *d = sp_PolyArray_new();
+  SP_GC_ROOT(d);
+  fx_ivar_set(v, sp_sym_intern("@data"), sp_box_poly_array(d));
+  sp_PolyArray *h = sp_PolyArray_new();
+  SP_GC_ROOT(h);
+  fx_ivar_set(v, sp_sym_intern("@hashes"), sp_box_poly_array(h));
+  fx_ivar_set(v, sp_sym_intern("@index"), sp_box_nil());
+  fx_ivar_set(v, sp_sym_intern("@ident"), sp_box_bool(0));
+  fx_ivar_set(v, sp_sym_intern("@iter"), sp_box_int(marshal ? -1 : 0));
+}
+
+/* Whether v is a Set that Marshal.load made, before the ivars of its `o`
+   record (@iter is -1). The call sets @iter to 0. */
+static int fx_set_fresh(sp_RbVal v) {
+  SP_GC_ROOT_RBVAL(v);
+  sp_sym it = sp_sym_intern("@iter");
+  sp_RbVal i = fx_ivar_get(v, it);
+  if (i.tag != SP_TAG_INT || i.v.i != -1) return 0;
+  fx_ivar_set(v, it, sp_box_int(0));
+  return 1;
+}
+
 static sp_RbVal fx_cvar_get(FxClass *c, sp_sym name) {
   FxConst *v = fx_cvar_find(c, name, NULL);
   if (!v)
@@ -3962,6 +4006,19 @@ static int fx_comparable(const char *op, sp_RbVal a, sp_RbVal b, sp_RbVal *out) 
      == by its bytes, whatever <=> the program wrote */
   if (eq && (!fx_is_a(a, comparable) || fx_is_string_class(fx_lookup_class(a)))) return 0;
   FxMethod *cmp = fx_find_method(fx_lookup_class(a), sp_sym_intern("<=>"));
+  /* plain Time falls through to its builtin compare unless <=> is reopened */
+  if (!tsub && a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_TIME) {
+    if (!cmp) return 0;
+    if (eq) {
+      if (b.tag == a.tag && b.v.p == a.v.p) { *out = sp_box_bool(1); return 1; }
+      *out = sp_box_bool(fx_time_eq_cmp(a, b, cmp));
+      return 1;
+    }
+  }
+  if (tsub && eq && cmp) {
+    *out = sp_box_bool(fx_time_eq_cmp(a, b, cmp));
+    return 1;
+  }
   if (!fx_is_a(a, comparable)) return 0;
   /* no <=> in the program: Object#<=>, 0 for the same object or for an
      == of the program that answers true (Comparable#== would come back
@@ -4010,6 +4067,13 @@ static sp_RbVal fx_hook_binop_u(const char *op, sp_RbVal a, sp_RbVal b, sp_bool 
     sp_RbVal other = fx_bsub_unview(b);
     *handled = TRUE;
     return fx_send(fx_bsub_unview(a), op, 1, &other);
+  }
+  /* an object that explicitly undefined == or != delegates through
+     method_missing (or raises NoMethodError) rather than falling back to
+     BasicObject#== identity */
+  if (!m && (!strcmp(op, "==") || !strcmp(op, "!=")) && fx_undef_in(fx_lookup_class(a), sp_sym_intern(op), 0)) {
+    *handled = TRUE;
+    return fx_send(a, op, 1, &b);
   }
   if (!m) {
     /* an Array has no <, <=, > or >= (a Hash has, as subset tests) */
@@ -4079,7 +4143,8 @@ static sp_RbVal fx_hook_binop(const char *op, sp_RbVal a, sp_RbVal b, sp_bool *h
       return r;
     }
   }
-  if (!fx_is_fx_object(a)) return sp_box_nil();
+  if (!fx_is_fx_object(a) && !(a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_TIME && a.v.p && !strcmp(op, "==")))
+    return sp_box_nil();
   FX_HOOKED(r = fx_hook_binop_u(op, a, b, handled));
   return r;
 }
@@ -4136,9 +4201,8 @@ static sp_RbVal fx_hook_eql_user(const char *op, sp_RbVal a, sp_RbVal b, sp_bool
 static sp_RbVal fx_hook_coerce_u(const char *op, sp_RbVal num, sp_RbVal obj, sp_bool *handled) {
   SP_GC_ROOT_RBVAL(num);
   SP_GC_ROOT_RBVAL(obj);
-  FxMethod *m = fx_find_method(fx_lookup_class(obj), sp_sym_intern("coerce"));
-  if (!m) return sp_box_nil();
-  sp_RbVal pair = fx_invoke(m, obj, 1, &num);
+  sp_RbVal pair;
+  if (!fx_check_funcall(obj, "coerce", 1, &num, &pair)) return sp_box_nil();
   SP_GC_ROOT_RBVAL(pair);
   /* a comparison goes on with a nil answer, as CRuby's does */
   if (pair.tag == SP_TAG_NIL && sp_coerce_cmp_op_p(op)) return sp_box_nil();
@@ -5853,6 +5917,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
         fx_gap(sp_sprintf("instance of a subclass of %s", s->name));
     sp_RbVal obj = fx_new_object(k);
     SP_GC_ROOT_RBVAL(obj);
+    if (fx_is_set_class(k)) fx_set_init(obj, 0);
     if (name[0] == 'n') {
       FxMethod *init = fx_find_method(k, sp_sym_intern("initialize"));
       if (init) {

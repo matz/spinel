@@ -7,10 +7,9 @@
 # Linux aarch64 and 2.3 MiB on macOS arm64, set by walk_scope_in, which
 # recurses per level. Run from the Spinel root.
 set -eu
+. "$(dirname "$0")/lib_test.sh"
 SPINEL=${SPINEL:-bin/spinel}
-mkdir -p build
-tmp=$(mktemp -d build/tree-walk-stack.XXXXXX)
-trap 'rm -rf "$tmp"' EXIT HUP INT TERM
+sp_mktemp_dir tmp tree-walk-stack build
 
 awk 'BEGIN {
   print "def pick(x)"; print "  if x == 0"; print "    0"
@@ -25,11 +24,7 @@ awk 'BEGIN {
 }' > "$tmp/top.rb"
 
 for f in method top; do
-  if ! (ulimit -s 6144 && exec "$SPINEL" "$tmp/$f.rb" -c -o "$tmp/$f.c") > "$tmp/$f.log" 2>&1; then
-    tail -5 "$tmp/$f.log"
-    echo "tree-walk-stack-test: FAIL (a 2500-arm elsif ladder ($f.rb) did not compile with a 6144 KiB stack)"
-    exit 1
-  fi
-  [ -s "$tmp/$f.c" ] || { echo "tree-walk-stack-test: FAIL (no C written for $f.rb)"; exit 1; }
+  sp_stack_compile tree-walk-stack-test 6144 "$tmp/$f.rb" "$tmp/$f.c" "$tmp/$f.log" \
+    "a 2500-arm elsif ladder ($f.rb) did not compile with a 6144 KiB stack" "no C written for $f.rb"
 done
 echo "tree-walk-stack-test: pass"

@@ -44,7 +44,7 @@ SP_COLD void sp_poly_recur_grow(int want) {
    insert may take a stale slot, and once the slots in use (live or stale) pass
    half the table it is rebuilt from the live frames at a quarter load. Nothing
    here runs until a walk is deeper than the scan budget. */
-typedef struct { const void *a, *b; int kind, frame; } sp_poly_recur_slot;
+typedef struct { const void *a, *b; int kind, b_tag, frame; } sp_poly_recur_slot;
 static SP_TLS sp_poly_recur_slot *sp_poly_recur_ix = NULL;
 static SP_TLS int sp_poly_recur_ixcap = 0;    /* a power of two, or 0 before first use */
 static SP_TLS int sp_poly_recur_ixused = 0;   /* slots holding a frame, live or stale */
@@ -58,22 +58,22 @@ SP_TLS int sp_poly_recur_ixtop = 0;
 #define SP_POLY_RECUR_HASH_M3 0x165667B19E3779F9ull
 #define SP_POLY_RECUR_IX_MIN  256   /* slots; an eighth full at the scan budget */
 /* Callers guarantee a built table: sp_poly_recur_index rebuilds before any probe. */
-static inline int sp_poly_recur_slot_of(int kind, const void *a, const void *b) {
+static inline int sp_poly_recur_slot_of(int kind, const void *a, const void *b, int b_tag) {
   uint64_t h = ((uint64_t)(uintptr_t)a >> 4) * SP_POLY_RECUR_HASH_M1
-             ^ ((uint64_t)(uintptr_t)b >> 4) * SP_POLY_RECUR_HASH_M2
-             ^ (uint64_t)kind * SP_POLY_RECUR_HASH_M3;
+             ^ (uint64_t)(uintptr_t)b * SP_POLY_RECUR_HASH_M2
+             ^ (((uint64_t)(uint32_t)kind << 32) | (uint32_t)b_tag) * SP_POLY_RECUR_HASH_M3;
   h ^= h >> 32;
   return (int)(h & (uint64_t)(sp_poly_recur_ixcap - 1));
 }
 static inline int sp_poly_recur_slot_live(const sp_poly_recur_slot *s) {
   if (s->frame >= sp_poly_recur_top) return 0;
   const sp_poly_recur_frame *f = &sp_poly_recur_stack[s->frame];
-  return f->a == s->a && f->b == s->b && f->kind == s->kind;
+  return f->a == s->a && f->b == s->b && f->b_tag == s->b_tag && f->kind == s->kind;
 }
 static void sp_poly_recur_ix_insert(int frame) {
   const sp_poly_recur_frame *f = &sp_poly_recur_stack[frame];
   int mask = sp_poly_recur_ixcap - 1;
-  int i = sp_poly_recur_slot_of(f->kind, f->a, f->b);
+  int i = sp_poly_recur_slot_of(f->kind, f->a, f->b, f->b_tag);
   for (;;) {
     sp_poly_recur_slot *s = &sp_poly_recur_ix[i];
     if (s->frame < 0) { sp_poly_recur_ixused++; break; }
@@ -83,6 +83,7 @@ static void sp_poly_recur_ix_insert(int frame) {
   sp_poly_recur_ix[i].a = f->a;
   sp_poly_recur_ix[i].b = f->b;
   sp_poly_recur_ix[i].kind = f->kind;
+  sp_poly_recur_ix[i].b_tag = f->b_tag;
   sp_poly_recur_ix[i].frame = frame;
 }
 SP_COLD static void sp_poly_recur_ix_rebuild(int frames) {
@@ -105,18 +106,21 @@ void sp_poly_recur_index(void) {
   for (int i = sp_poly_recur_ixtop; i < top; i++) sp_poly_recur_ix_insert(i);
   sp_poly_recur_ixtop = top;
 }
-int sp_poly_recur_seen_deep(int kind, const void *a, const void *b) {
+int sp_poly_recur_seen_deep_tagged(int kind, const void *a, const void *b, int b_tag) {
   /* a fiber switch (sp_exc_ctx_load) puts other frames under the index, and
      the first deep lookup of a worker finds no table at all */
   if (sp_poly_recur_ixcap == 0 || sp_poly_recur_ixtop < sp_poly_recur_top) sp_poly_recur_index();
   int mask = sp_poly_recur_ixcap - 1;
-  int i = sp_poly_recur_slot_of(kind, a, b);
+  int i = sp_poly_recur_slot_of(kind, a, b, b_tag);
   for (;;) {
     const sp_poly_recur_slot *s = &sp_poly_recur_ix[i];
     if (s->frame < 0) return 0;
-    if (s->a == a && s->b == b && s->kind == kind && sp_poly_recur_slot_live(s)) return 1;
+    if (s->a == a && s->b == b && s->b_tag == b_tag && s->kind == kind && sp_poly_recur_slot_live(s)) return 1;
     i = (i + 1) & mask;
   }
+}
+int sp_poly_recur_seen_deep(int kind, const void *a, const void *b) {
+  return sp_poly_recur_seen_deep_tagged(kind, a, b, SP_TAG_OBJ);
 }
 
 /* ---- the Set package's walks (prototypes and kinds in sp_inspect.h) ---- */

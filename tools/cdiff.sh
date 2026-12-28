@@ -19,6 +19,7 @@
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT" || exit 1
+. "$ROOT/tools/lib_test.sh"
 WORK=${TMPDIR:-/tmp}/spinel-cdiff.$$
 NEW=$ROOT/bin/spinel
 
@@ -32,7 +33,7 @@ else
   WT=$WORK/ref
   git worktree add --detach "$WT" "$REV" >/dev/null 2>&1 || {
     echo "cannot check out $REV" >&2; exit 2; }
-  ( cd "$WT" && make deps >/dev/null 2>&1; make -j"$(nproc)" >/dev/null 2>&1 ) || {
+  ( cd "$WT" && make deps >/dev/null 2>&1; make -j"$(sp_nproc)" >/dev/null 2>&1 ) || {
     echo "reference build failed" >&2; git worktree remove --force "$WT"; exit 2; }
   OLD=$WT/bin/spinel
 fi

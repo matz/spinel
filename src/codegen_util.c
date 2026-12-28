@@ -1896,96 +1896,111 @@ static int re_engine_flags(int pf) {
    depend only on the node table, which codegen extends in two places (each
    setting the new node's scope right away) and otherwise only renames call
    names in place, so the indexes are keyed on the table and its counts. */
-static const NodeTable *sn_nt; static int sn_count = -1, sn_nscopes = -1;
-static int **sn_lists, *sn_len, *sn_cap;
-static int **sn_ret, sn_nret, sn_cret;
-static int sn_empty_dummy;
-static void sn_retire_arr(int *arr) {
-  if (!arr) return;
-  SP_VEC_ENSURE(sn_ret, sn_cret, sn_nret + 1, 64);
-  sn_ret[sn_nret++] = arr;
-}
-static void sn_push(int si, int id) {
-  if (sn_len[si] == sn_cap[si]) {
-    int nc = sn_cap[si] ? sn_cap[si] * 2 : 8;
-    int *nw = sp_xmalloc(sizeof(int) * (size_t)nc);
-    if (sn_len[si]) memcpy(nw, sn_lists[si], sizeof(int) * (size_t)sn_len[si]);
-    sn_retire_arr(sn_lists[si]);
-    sn_lists[si] = nw;
-    sn_cap[si] = nc;
+typedef struct CgUtilCaches {
+  const NodeTable *sn_nt;
+  int sn_count, sn_nscopes;
+  int **sn_lists, *sn_len, *sn_cap;
+  int **sn_ret, sn_nret, sn_cret;
+  const NodeTable *bo_nt;
+  int bo_count;
+  int *bo_owner;
+} CgUtilCaches;
+
+static const int sn_empty_dummy = 0;
+
+static CgUtilCaches *cg_util_caches(Compiler *c) {
+  if (!c->cg_util) {
+    CgUtilCaches *u = sp_xcalloc(1, sizeof *u);
+    u->sn_count = -1;
+    u->sn_nscopes = -1;
+    u->bo_count = -1;
+    c->cg_util = u;
   }
-  sn_lists[si][sn_len[si]++] = id;
+  return c->cg_util;
+}
+static void sn_retire_arr(CgUtilCaches *u, int *arr) {
+  if (!arr) return;
+  SP_VEC_ENSURE(u->sn_ret, u->sn_cret, u->sn_nret + 1, 64);
+  u->sn_ret[u->sn_nret++] = arr;
+}
+static void sn_push(CgUtilCaches *u, int si, int id) {
+  if (u->sn_len[si] == u->sn_cap[si]) {
+    int nc = u->sn_cap[si] ? u->sn_cap[si] * 2 : 8;
+    int *nw = sp_xmalloc(sizeof(int) * (size_t)nc);
+    if (u->sn_len[si]) memcpy(nw, u->sn_lists[si], sizeof(int) * (size_t)u->sn_len[si]);
+    sn_retire_arr(u, u->sn_lists[si]);
+    u->sn_lists[si] = nw;
+    u->sn_cap[si] = nc;
+  }
+  u->sn_lists[si][u->sn_len[si]++] = id;
 }
 static void sn_build(Compiler *c) {
+  CgUtilCaches *u = cg_util_caches(c);
   const NodeTable *nt = c->nt;
   int ns = c->nscopes, n = nt->count;
-  if (sn_nt == nt && sn_nscopes == ns && sn_count >= 0 && n >= sn_count) {
-    for (int id = sn_count; id < n; id++) {
+  if (u->sn_nt == nt && u->sn_nscopes == ns && u->sn_count >= 0 && n >= u->sn_count) {
+    for (int id = u->sn_count; id < n; id++) {
       int si = id < c->node_cap ? c->nscope[id] : -1;
-      if (si >= 0 && si < ns) sn_push(si, id);
+      if (si >= 0 && si < ns) sn_push(u, si, id);
     }
-    sn_count = n;
+    u->sn_count = n;
     return;
   }
-  for (int i = 0; i < sn_nret; i++) free(sn_ret[i]);
-  sn_nret = 0;
-  if (sn_lists) {
-    for (int si = 0; si < sn_nscopes; si++) sn_retire_arr(sn_lists[si]);
-    free(sn_lists); free(sn_len); free(sn_cap);
+  for (int i = 0; i < u->sn_nret; i++) free(u->sn_ret[i]);
+  u->sn_nret = 0;
+  if (u->sn_lists) {
+    for (int si = 0; si < u->sn_nscopes; si++) sn_retire_arr(u, u->sn_lists[si]);
+    free(u->sn_lists); free(u->sn_len); free(u->sn_cap);
   }
   int nalloc = ns > 0 ? ns : 1;
-  sn_lists = sp_xcalloc((size_t)nalloc, sizeof(int *));
-  sn_len = sp_xcalloc((size_t)nalloc, sizeof(int));
-  sn_cap = sp_xcalloc((size_t)nalloc, sizeof(int));
-  if (!sn_lists || !sn_len || !sn_cap) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  u->sn_lists = sp_xcalloc((size_t)nalloc, sizeof(int *));
+  u->sn_len = sp_xcalloc((size_t)nalloc, sizeof(int));
+  u->sn_cap = sp_xcalloc((size_t)nalloc, sizeof(int));
   for (int id = 0; id < n; id++) {
     int si = id < c->node_cap ? c->nscope[id] : -1;
-    if (si >= 0 && si < ns) sn_cap[si]++;
+    if (si >= 0 && si < ns) u->sn_cap[si]++;
   }
   for (int si = 0; si < ns; si++)
-    if (sn_cap[si] > 0) sn_lists[si] = sp_xmalloc(sizeof(int) * (size_t)sn_cap[si]);
+    if (u->sn_cap[si] > 0) u->sn_lists[si] = sp_xmalloc(sizeof(int) * (size_t)u->sn_cap[si]);
   for (int id = 0; id < n; id++) {
     int si = id < c->node_cap ? c->nscope[id] : -1;
-    if (si >= 0 && si < ns) sn_lists[si][sn_len[si]++] = id;
+    if (si >= 0 && si < ns) u->sn_lists[si][u->sn_len[si]++] = id;
   }
-  sn_nt = nt; sn_count = n; sn_nscopes = ns;
+  u->sn_nt = nt; u->sn_count = n; u->sn_nscopes = ns;
 }
 const int *cg_scope_nodes(Compiler *c, int si, int *n) {
-  if (sn_nt != c->nt || sn_count != c->nt->count || sn_nscopes != c->nscopes) sn_build(c);
-  if (si < 0 || si >= sn_nscopes || !sn_lists[si]) { *n = 0; return &sn_empty_dummy; }
-  *n = sn_len[si];
-  return sn_lists[si];
+  CgUtilCaches *u = cg_util_caches(c);
+  if (u->sn_nt != c->nt || u->sn_count != c->nt->count || u->sn_nscopes != c->nscopes) sn_build(c);
+  if (si < 0 || si >= u->sn_nscopes || !u->sn_lists[si]) { *n = 0; return &sn_empty_dummy; }
+  *n = u->sn_len[si];
+  return u->sn_lists[si];
 }
 
-static const NodeTable *bo_nt; static int bo_count = -1;
-static int *bo_owner;
 int cg_block_owner(Compiler *c, int blk) {
+  CgUtilCaches *u = cg_util_caches(c);
   const NodeTable *nt = c->nt;
   /* nodes codegen appends only extend the map: each is above every node
      already in it, so the lowest owner of an older block cannot change */
-  if (bo_nt == nt && bo_count >= 0 && nt->count > bo_count) {
-    int *nb = realloc(bo_owner, sizeof(int) * (size_t)nt->count);
-    if (nb) {
-      bo_owner = nb;
-      for (int i = bo_count; i < nt->count; i++) bo_owner[i] = -1;
-      for (int o = bo_count; o < nt->count; o++) {
-        int b = nt_ref(nt, o, "block");
-        if (b >= 0 && b < nt->count && bo_owner[b] < 0) bo_owner[b] = o;
-      }
-      bo_count = nt->count;
+  if (u->bo_nt == nt && u->bo_count >= 0 && nt->count > u->bo_count) {
+    u->bo_owner = sp_xrealloc(u->bo_owner, sizeof(int) * (size_t)nt->count);
+    for (int i = u->bo_count; i < nt->count; i++) u->bo_owner[i] = -1;
+    for (int o = u->bo_count; o < nt->count; o++) {
+      int b = nt_ref(nt, o, "block");
+      if (b >= 0 && b < nt->count && u->bo_owner[b] < 0) u->bo_owner[b] = o;
     }
+    u->bo_count = nt->count;
   }
-  if (bo_nt != nt || bo_count != nt->count) {
-    free(bo_owner);
-    bo_owner = sp_xmalloc(sizeof(int) * (size_t)(nt->count > 0 ? nt->count : 1));
-    for (int i = 0; i < nt->count; i++) bo_owner[i] = -1;
+  if (u->bo_nt != nt || u->bo_count != nt->count) {
+    free(u->bo_owner);
+    u->bo_owner = sp_xmalloc(sizeof(int) * (size_t)(nt->count > 0 ? nt->count : 1));
+    for (int i = 0; i < nt->count; i++) u->bo_owner[i] = -1;
     for (int o = nt->count - 1; o >= 0; o--) {   /* descending: the lowest owner wins */
       int b = nt_ref(nt, o, "block");
-      if (b >= 0 && b < nt->count) bo_owner[b] = o;
+      if (b >= 0 && b < nt->count) u->bo_owner[b] = o;
     }
-    bo_nt = nt; bo_count = nt->count;
+    u->bo_nt = nt; u->bo_count = nt->count;
   }
-  return (blk >= 0 && blk < bo_count) ? bo_owner[blk] : -1;
+  return (blk >= 0 && blk < u->bo_count) ? u->bo_owner[blk] : -1;
 }
 
 struct CgMemoEnt { char *key; int tag; int val; CgMemoEnt *next; };
@@ -7453,20 +7468,21 @@ int scope_is_shadowed(Compiler *c, int s) {
     shadow_tab_build(c, raw);
   return c->shadow.tab[s];
 }
-void codegen_util_caches_free(const Compiler *c) {
+void codegen_util_caches_free(Compiler *c) {
   if (!c) return;
-  if (sn_nt == c->nt) {
-    for (int i = 0; i < sn_nret; i++) free(sn_ret[i]);
-    free(sn_ret); sn_ret = NULL; sn_nret = sn_cret = 0;
-    if (sn_lists) for (int si = 0; si < sn_nscopes; si++) free(sn_lists[si]);
-    free(sn_lists); free(sn_len); free(sn_cap);
-    sn_lists = NULL; sn_len = sn_cap = NULL;
-    sn_nt = NULL; sn_count = sn_nscopes = -1;
+  if (c->cg_util) {
+    CgUtilCaches *u = c->cg_util;
+    for (int i = 0; i < u->sn_nret; i++) free(u->sn_ret[i]);
+    free(u->sn_ret);
+    if (u->sn_lists) {
+      for (int si = 0; si < u->sn_nscopes; si++) free(u->sn_lists[si]);
+      free(u->sn_lists); free(u->sn_len); free(u->sn_cap);
+    }
+    free(u->bo_owner);
+    free(u);
+    c->cg_util = NULL;
   }
-  if (bo_nt == c->nt) {
-    free(bo_owner); bo_owner = NULL;
-    bo_nt = NULL; bo_count = -1;
-  }
+  free(g_one_face_node); g_one_face_node = NULL; g_one_face_cap = 0;
   for (int i = 0; i < mc_ren_n; i++) { free(mc_ren_name[i]); free(mc_ren_part[i]); }
   free(mc_ren_name); free(mc_ren_part);
   mc_ren_name = mc_ren_part = NULL; mc_ren_n = mc_ren_cap = 0;

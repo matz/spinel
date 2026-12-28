@@ -880,6 +880,8 @@ typedef struct sp_DsymTab {
 #endif
 /* The Symbol named by s[0,n), added to the pool when new. */
 sp_sym sp_dsym_intern(sp_DsymTab *t, const char *s, size_t n);
+/* the first id of a Symbol the run made, whose name the program's code does not hold; INT_MAX until there is one */
+extern int sp_dsym_first;
 void sp_dsym_mark(sp_DsymTab *t);
 extern void (*sp_json_hash_set_fn)(sp_RbVal, const char *, sp_RbVal);
 /* symbolize_names: the parsed tree with every Hash re-keyed by Symbol
@@ -959,6 +961,7 @@ extern sp_RbVal (*sp_obj_to_s_fn)(int cls_id, void *p, int *found);
 /* The program's own #to_s / #inspect of a reopened builtin (Integer, Range,
    nil, ...), for a boxed value of it; set only where the program reopens one. */
 extern sp_RbVal (*sp_builtin_display_fn)(sp_RbVal v, int inspect, int *found);
+extern sp_bool sp_display_to_s_first;
 /* CRuby's implicit conversion protocol on BOXED user objects: the runtime's
    Integer/String conversion sites (pack, typed-slot coercions) reach a
    compiled #to_int / #to_str through these. The default arm clears the

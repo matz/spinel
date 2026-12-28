@@ -26,6 +26,7 @@
 # Exit status: 0 all pass, 1 a failure.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+. "$ROOT/tools/lib_test.sh"
 cd "$ROOT" || exit 1
 
 MACRO_FORMS="test/class_macro_through_superclass.rb test/define_method_computed_name_implicit_rescue.rb
@@ -85,7 +86,7 @@ if [ "${1:-}" = --one ]; then
 fi
 
 SP=${1:-$ROOT/bin/spinel}
-JOBS=${ANALYSIS_FORMS_JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)}
+JOBS=${ANALYSIS_FORMS_JOBS:-$(sp_nproc)}
 out=$(mktemp -d "${TMPDIR:-/tmp}/spinel-aforms-out.XXXXXX") || exit 1
 trap 'rm -rf "$out"' EXIT
 

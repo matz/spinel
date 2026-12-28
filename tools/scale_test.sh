@@ -1491,7 +1491,8 @@ add_job case_ratio -s cg_methods boxed_aref_self_calls 100 200 "$BOXED_AREF_SELF
   "a call renamed by a boxed [] re-entry made the dispatch on self walk every method body: see self_only_facts"
 add_job case_ffi
 
-# Spawn SCALE_JOBS workers claiming jobs atomically via mkdir.
+# Spawn SCALE_JOBS workers, each claiming a job by creating its file (noclobber opens it exclusively). Not by mkdir:
+# uutils' mkdir looks first and can answer success to two callers, and a job run twice at once fails on its own files.
 w=0
 while [ "$w" -lt "$SCALE_JOBS" ] && [ "$w" -lt "$njobs" ]; do
   w=$((w + 1))
@@ -1502,7 +1503,7 @@ while [ "$w" -lt "$SCALE_JOBS" ] && [ "$w" -lt "$njobs" ]; do
     i=1
     while [ "$i" -le "$njobs" ]; do
       [ -f "$tmp/abort" ] && break
-      if mkdir "$tmp/claim_$i" 2>/dev/null; then
+      if ( set -C; : >"$tmp/claim_$i" ) 2>/dev/null; then
         jdir="$tmp/j_$i"
         mkdir -p "$jdir"
         ( . "$tmp/job_$i.sh" ) >"$tmp/j_$i.out" 2>&1 &

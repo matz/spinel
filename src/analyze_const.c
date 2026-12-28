@@ -1308,7 +1308,7 @@ typedef struct {
 } Bca;
 
 /* The builtin classes inside another one whose `new` is known by the path written, or NULL */
-static const char *bca_nested(const char *path) {
+const char *bca_nested(const char *path) {
   static const char *const paths[] = { "Enumerator::Product", "Enumerator::Chain", "File::Stat", NULL };
   for (int i = 0; paths[i]; i++) if (sp_streq(path, paths[i])) return paths[i];
   return NULL;
@@ -1622,18 +1622,22 @@ static void bca_walk(Bca *b, int id, int plain) {
     if (kc && !strstr(kc, "::")) bca_retarget(b, av[0]);
   }
 }
+/* Path node id and up, the read of its parent, as in, one of bca_nested's */
+void bca_spell_path(NodeTable *nt, int id, int up, const char *in) {
+  char outer[64];
+  const char *sep = strstr(in, "::");
+  snprintf(outer, sizeof outer, "%.*s", (int)(sep - in), in);
+  nt_node_set_str(nt, up, "name", outer);
+  nt_node_set_ref(nt, id, "parent", up);
+  nt_node_set_str(nt, id, "name", sep + 2);
+}
 /* `P` read as `Enumerator::Product`, whose whole path bca_retarget left as the name */
 static void bca_spell_nested(Bca *b) {
   NodeTable *nt = (NodeTable *)b->c->nt;
   for (int i = 0; i < b->nnested; i++) {
     int id = b->nested[i], up = nt_new_node(nt, "ConstantReadNode");
-    char outer[64];
-    const char *path = nt_str(nt, id, "name"), *sep = strstr(path, "::"), *in = bca_nested(path);
-    snprintf(outer, sizeof outer, "%.*s", (int)(sep - path), path);
-    nt_node_set_str(nt, up, "name", outer);
     nt_node_set_type(nt, id, "ConstantPathNode");
-    nt_node_set_ref(nt, id, "parent", up);
-    nt_node_set_str(nt, id, "name", strstr(in, "::") + 2);
+    bca_spell_path(nt, id, up, bca_nested(nt_str(nt, id, "name")));
   }
   free(b->nested);
 }

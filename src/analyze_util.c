@@ -2304,7 +2304,11 @@ const char *superclass_builtin_exc_name(const Compiler *c, const NodeTable *nt, 
   {
     const char *src = is_read ? leaf : const_key_at((Compiler *)c, sc);
     for (int d = 0; src && d <= c->nconsts; d++) {
-      src = const_alias_source((Compiler *)c, src);
+      int v = const_alias_value((Compiler *)c, src);
+      /* (one named by its path, `Err = JSON::ParserError`) */
+      const char *pn = v >= 0 && const_node_class_index((Compiler *)c, v) < 0 ? const_path_builtin_name(c, v) : NULL;
+      if (pn && is_builtin_exception_name(pn)) return pn;
+      src = v >= 0 ? const_key_at((Compiler *)c, v) : NULL;
       if (src && is_builtin_exception_name(src)) return src;
     }
   }
@@ -3205,7 +3209,7 @@ int class_body_self_ci(Compiler *c, int node) {
   if (nt_pass_flag(nt, node, NT_PF_SCLASS_VALUE) || nt_int(nt, node, "ie_rself", 0)) return -1;
   int iec = ie_class_eval_target(c, node);
   if (iec >= 0 && iec < c->nclasses && c->classes[iec].name) return iec;
-  if (nt_int(nt, node, "ie_self", 0)) return -1;
+  if (nt_pass_flag(nt, node, NT_PF_IE_SELF)) return -1;
   int k = self_class_body(c, node);
   return k >= 0 && k < c->nclasses && c->classes[k].name ? k : -1;
 }
@@ -5344,7 +5348,7 @@ int ie_forwards_block_tail(Compiler *c, int node) {
   if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode || !call_forwards_own_block(c, node)) return 0;
   /* (a site that binds its receiver to the Proc at run time splices no
      block: the method answers what its one function returns, boxed) */
-  if (nt_int(nt, node, "ie_usite", 0)) return 0;
+  if (nt_pass_flag(nt, node, NT_PF_IE_USITE)) return 0;
   /* on self, or on a receiver of one known class, whose self the block takes
      (a boxed receiver is dispatched by class at run time: the block's value
      there is that of each class's body) */
@@ -7958,7 +7962,7 @@ int is_proc_literal(Compiler *c, int id) {
    Kernel method? */
 static int proc_ctor_version_sure(Compiler *c, int v) {
   return v >= 0 && v < c->nscopes && c->scopes[v].def_node >= 0 &&
-         !nt_int(c->nt, c->scopes[v].def_node, "cond_lone_disp", 0);
+         !nt_pass_flag(c->nt, c->scopes[v].def_node, NT_PF_COND_LONE_DISP);
 }
 /* Does receiverless `proc { }` or `lambda { }` id bind Kernel's own method, not a def of the program's
    (`def lambda = nil`)? For each self the call runs with (every object, where the tree lists none), the bare-call
@@ -8834,7 +8838,7 @@ static int method_obj_lookup(Compiler *c, int node, int *cls, int *sg) {
          mixin's class method runs there (not a self an instance_eval
          rebinds); bare in a class body: that class */
       if (k < 0 && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && ie_class_of(c, node) == -1 &&
-          !(recv >= 0 && (nt_int(nt, recv, "ie_rself", 0) || nt_int(nt, recv, "ie_self", 0)))) {
+          !(recv >= 0 && (nt_int(nt, recv, "ie_rself", 0) || nt_pass_flag(nt, recv, NT_PF_IE_SELF)))) {
         const Scope *ss = comp_scope_of(c, node);
         if (ss && ss->is_cmethod && ss->class_id >= 0) k = ss->class_id;
         else if (recv < 0) { int cb = self_class_body(c, node); k = cb >= 0 && cb < c->nclasses && c->classes[cb].name ? cb : -1; }
@@ -8993,7 +8997,7 @@ int method_obj_self_family(Compiler *c, int node, int **cls_out, int **mi_out) {
   const char *sym = method_sym_arg(c, node);
   if (!sym || cplan_builtin_call(c, node) || method_user_override_recv(c, node)) return 0;
   /* (a public_method keeps its own path: its visibility check reads the capture's static target) */
-  if (nt_int(nt, node, "public_capture", 0)) return 0;
+  if (nt_pass_flag(nt, node, NT_PF_PUBLIC_CAPTURE)) return 0;
   int recv = nt_ref(nt, node, "receiver"), sk;
   if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
     Scope *ss = comp_scope_of(c, node);
@@ -9629,7 +9633,7 @@ int bam_struct_member(Compiler *c, int mi) {
   const NodeTable *nt = c->nt;
   int dn = mi >= 0 ? c->scopes[mi].def_node : -1;
   const char *sym = dn >= 0 ? nt_str(nt, dn, "bam_sym") : NULL, *own;
-  if (!sym || !nt_int(nt, dn, "bam_accessor", 0) || nt_int(nt, dn, "bam_src", -1) >= 0) return 0;
+  if (!sym || !nt_pass_flag(nt, dn, NT_PF_BAM_ACCESSOR) || nt_int(nt, dn, "bam_src", -1) >= 0) return 0;
   int ci = bam_owner(c, mi, &own);
   if (ci < 0 || !c->classes[ci].is_struct) return 0;
   const char *base = setter_base(sym);
@@ -9694,7 +9698,7 @@ int method_recv_stamped(Compiler *c, int recv) {
     int mi = method_write_target(c, w);
     int dn = mi >= 0 ? c->scopes[mi].def_node : -1;
     if (dn < 0 || (!bam_poly_wrapper(c, mi) &&
-         nt_str(nt, dn, "bam_sym") && !nt_int(nt, dn, "bam_accessor", 0) && cplan_missing_guard(c, mi) < 0)) return 0;
+         nt_str(nt, dn, "bam_sym") && !nt_pass_flag(nt, dn, NT_PF_BAM_ACCESSOR) && cplan_missing_guard(c, mi) < 0)) return 0;
     n++;
   }
   return n > 0;
@@ -14050,15 +14054,23 @@ int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred,
 
 /* The names the program may define, alias, undefine, remove or change the visibility of (md_pred_defined_in_ast),
    read once over the table and then over the nodes appended since, while no edit touches a node it read
-   (nt_mdx_watch): names, the literal ones; any, a site that may name any method (a name only the run gives) */
+   (nt_mdx_watch): names, the literal ones; any, a site that may name any method (a name only the run gives); send, a
+   send of a name only the run gives, which reaches the names the program spells (desugar_dynamic_send), so a call that
+   changes methods only where spelled, some literal is such a call's name */
 static struct {
   const NodeTable *nt;
   uint64_t table;
   unsigned retype;
   int to;
-  int any;
+  int any, send, spelled;
   SpStrSet names;
 } md_ix;
+/* Is nm a call that defines, copies, removes or hides a method it is given the name of? */
+static int md_changer_name(const char *nm) {
+  return nm && (is_define_method_name(nm) || sp_streq(nm, "define_singleton_method") || is_alias_method_name(nm) ||
+                sp_streq(nm, "remove_method") || sp_streq(nm, "undef_method") || visibility_of_name(nm) > 0 ||
+                class_method_vis_of_name(nm) > 0);
+}
 static void md_ix_free(const NodeTable *nt) {
   if (md_ix.nt == nt) {
     sp_strset_free_owned(&md_ix.names);
@@ -14120,12 +14132,15 @@ static void md_ix_node(const NodeTable *nt, int id) {
     } else if (is_send_family(cn) && ac >= 1) {
       const char *sn = nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value")
                      : nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
-      if (!sn) { md_ix.any = 1; return; }
-      if (is_send_family(sn) || is_define_method_name(sn) || sp_streq(sn, "define_singleton_method") ||
-          is_alias_method_name(sn) || sp_streq(sn, "remove_method") || sp_streq(sn, "undef_method") ||
-          visibility_of_name(sn) > 0 || class_method_vis_of_name(sn) > 0)
+      if (!sn) { md_ix.send = 1; return; }
+      if (is_send_family(sn) || md_changer_name(sn))
         for (int i = 1; i < ac; i++) md_ix_arg(nt, av[i]);
     }
+    return;
+  }
+  case NK_SymbolNode: case NK_StringNode: {
+    const char *v = nt_str(nt, id, nt_kind(nt, id) == NK_SymbolNode ? "value" : "content");
+    if (md_changer_name(v) || is_send_family(v)) md_ix.spelled = 1;
     return;
   }
   default:
@@ -14139,13 +14154,14 @@ int md_pred_defined_in_ast(const NodeTable *nt, const char *pred) {
   if (md_ix.nt != nt || md_ix.table != nt->sym_table_id || md_ix.retype != nt->kind_retype_ver || nt->mdx_touched ||
       nt->mdx_mark != md_ix.to || nt->count < md_ix.to) {
     sp_strset_clear_owned(&md_ix.names);
-    md_ix.nt = nt, md_ix.table = nt->sym_table_id, md_ix.retype = nt->kind_retype_ver, md_ix.any = 0;
+    md_ix.nt = nt, md_ix.table = nt->sym_table_id, md_ix.retype = nt->kind_retype_ver;
+    md_ix.any = md_ix.send = md_ix.spelled = 0;
     from = 0;
   }
   for (int id = from; id < nt->count; id++) md_ix_node(nt, id);
   md_ix.to = nt->count;
   nt_mdx_watch(w);
-  return md_ix.any || sp_strset_has(&md_ix.names, pred);
+  return md_ix.any || (md_ix.send && md_ix.spelled) || sp_strset_has(&md_ix.names, pred);
 }
 /* Does the runtime give class or module k, or one above it, an exception
    class nm that no source of the program writes (JSON::ParserError, which

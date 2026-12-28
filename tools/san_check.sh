@@ -26,13 +26,13 @@
 # signal's, and no report).
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+. "$ROOT/tools/lib_test.sh"
 cd "$ROOT" || exit 2
 SP=$ROOT/build/spinel-san
 [ -x "$SP" ] || { echo "san-check: build build/spinel-san first (make san-check)" >&2; exit 2; }
 VERBOSE=0
 [ "${1-}" = "-v" ] && { VERBOSE=1; shift; }
-# the Makefile's NPROC chain: nproc is GNU, macOS answers through sysctl
-JOBS=${SAN_CHECK_JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)}
+JOBS=${SAN_CHECK_JOBS:-$(sp_nproc)}
 LOGS=$(mktemp -d "${TMPDIR:-/tmp}/spinel-san-check.XXXXXX")
 trap 'rm -rf "$LOGS"' EXIT
 # The instrumented frames are several times the plain ones, and codegen

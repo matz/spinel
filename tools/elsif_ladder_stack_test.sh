@@ -6,16 +6,11 @@
 # other walks that recurse per level, and 4 MiB when ied_walk recursed.
 # Run from the Spinel root.
 set -eu
+. "$(dirname "$0")/lib_test.sh"
 SPINEL=${SPINEL:-bin/spinel}
 src=test/elsif_ladder_flat_deep.rb
-mkdir -p build
-tmp=$(mktemp -d build/elsif-ladder-stack.XXXXXX)
-trap 'rm -rf "$tmp"' EXIT HUP INT TERM
+sp_mktemp_dir tmp elsif-ladder-stack build
 
-if ! (ulimit -s 3072 && exec "$SPINEL" "$src" -c -o "$tmp/out.c") > "$tmp/out.log" 2>&1; then
-  tail -5 "$tmp/out.log"
-  echo "elsif-ladder-stack-test: FAIL ($src did not compile with a 3072 KiB stack)"
-  exit 1
-fi
-[ -s "$tmp/out.c" ] || { echo "elsif-ladder-stack-test: FAIL (no C written)"; exit 1; }
+sp_stack_compile elsif-ladder-stack-test 3072 "$src" "$tmp/out.c" "$tmp/out.log" \
+  "$src did not compile with a 3072 KiB stack"
 echo "elsif-ladder-stack-test: pass"

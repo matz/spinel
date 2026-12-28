@@ -6,7 +6,8 @@
 # fail on a violation by a listed pass -- a pass that came to read types
 # must leave the list.
 SPINEL=${SPINEL:-bin/spinel}
-JOBS=${JOBS:-$(nproc 2>/dev/null || echo 4)}
+. "$(dirname "$0")/lib_test.sh"
+JOBS=${JOBS:-$(sp_nproc)}
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/spinel-shadow.XXXXXX") || exit 2
 trap 'rm -rf "$tmp"' EXIT
 { ls benchmark/*.rb; ls test/*.rb | awk 'NR % 8 == 0'; } > "$tmp/list"

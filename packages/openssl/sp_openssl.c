@@ -1345,6 +1345,24 @@ static sp_int sp_openssl_bn_cmp_bigint_int(sp_Bigint *b, sp_int i) {
   return (bv > (int64_t)i) - (bv < (int64_t)i);
 }
 
+extern sp_Bigint *sp_bigint_abs_v(sp_Bigint *b);
+
+sp_int sp_openssl_bn_num_bits(sp_RbVal value) {
+  if (value.tag == SP_TAG_INT) {
+    uint64_t mag = value.v.i < 0 ? (uint64_t)0 - (uint64_t)value.v.i : (uint64_t)value.v.i;
+    return mag ? (sp_int)(64 - SP_CLZ64(mag)) : 0;
+  }
+  if (value.tag == SP_TAG_BIGINT && value.v.p) {
+    sp_Bigint *b = (sp_Bigint *)value.v.p;
+    SP_GC_ROOT(b);
+    int sn = sp_bigint_sign(b);
+    if (sn == 0) return 0;
+    if (sn < 0) b = sp_bigint_abs_v(b);
+    return sp_bigint_bit_length(b);
+  }
+  return 0;
+}
+
 sp_int sp_openssl_bn_compare(sp_RbVal left_value, sp_RbVal right_value) {
   if ((left_value.tag != SP_TAG_INT && left_value.tag != SP_TAG_BIGINT) ||
       (right_value.tag != SP_TAG_INT && right_value.tag != SP_TAG_BIGINT))

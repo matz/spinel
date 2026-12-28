@@ -7582,7 +7582,7 @@ static void cf_collect_dyn(CF *f) {
         if (nt_kind(nt, v0[i]) == NK_SymbolNode) cf_dyn_add(f, nt_str(nt, v0[i], "value"));
       int blk0 = nt_ref(nt, id, "block");
       if ((by_sym || sp_streq(cn, "each_with_object")) && blk0 >= 0 &&
-          nt_kind(nt, blk0) == NK_BlockNode && nt_int(nt, blk0, "sym_proc_block", 0))
+          nt_kind(nt, blk0) == NK_BlockNode && nt_pass_flag(nt, blk0, NT_PF_SYM_PROC_BLOCK))
         cf_dyn_add(f, nt_str(nt, blk0, "sym_proc"));
     }
     if (!is_method_name_reflection(cn)) continue;
@@ -10303,6 +10303,11 @@ int cls_fact_excludes(Compiler *c, int recv, int k) {
      number is a Class object's member there: cls_fact_ncls) */
   if (k >= c->cls_fact_ncls || cls_set_has(s, k)) return 0;
   return 1;
+}
+/* See compiler.h. */
+int cls_fact_never_holds(Compiler *c, int node, int k) {
+  const ClsSet *s = cls_fact_node(c, node);
+  return s && cls_fact_bounded(c, k) && k < c->cls_fact_ncls && !cls_set_has(s, k);
 }
 /* See compiler.h. */
 int cls_fact_excludes_instance(Compiler *c, int recv, int k) {

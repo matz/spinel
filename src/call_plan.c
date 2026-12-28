@@ -10426,7 +10426,27 @@ static int class_chain_has_cm_rm_undef(Compiler *c, int ci);
 static int ct_builtin_copy(const Compiler *c, const Scope *s) {
   return s->def_node >= 0 && nt_int(c->nt, s->def_node, "enum_bi", -1) >= 0;
 }
+/* Does call id on class cls, whose table answer mi is the def of a class of its chain, cls or one above, run before every
+   version the classes up to that one hold of `name`, where the next superclass's method is a mixin's guarded copy? The
+   record names that copy by its module's def, which is no function the call may bind past the guard: the call asks the
+   superclass, as the lookup goes on there. That superclass, else -1. */
+static int ct_guarded_above(Compiler *c, int id, int cls, const char *name, unsigned flags, int mi) {
+  if (id < 0 || cls < 0 || mi < 0 || (flags & (CT_TOP | CT_CMETHOD | CT_OWN | CT_IMPLIED))) return -1;
+  const Scope *m = &c->scopes[mi];
+  if (m->class_id < 0 || m->mixin_guarded || m->is_include_copy || m->is_prepend_copy || !is_descendant(c, cls, m->class_id)) return -1;
+  int up = c->classes[m->class_id].parent;
+  if (up < 0 || up == m->class_id || conditional_guard_method(c, up, name) < 0) return -1;
+  for (int k = cls, g = 0; k != up; k = c->classes[k].parent, g++)
+    if (k < 0 || g > c->nclasses || elab_call_own_method(c, id, k, name, 0, 1) != ELAB_NO) return -1;
+  return up;
+}
 static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigned flags, int mi, MethodLookup *ml) {
+  int up = ct_guarded_above(c, id, cls, name, flags, mi);
+  if (up >= 0) {
+    MethodLookup above = { .survey = ml->survey, .def_class = up };
+    int ui = call_target(c, id, up, name, flags, &above);
+    if (ui >= 0) { *ml = above; return ui; }
+  }
   /* (a presence reader's own ask, respond_to? or method_defined?, reads the visibility cells of the face entry an
      enforcing call there takes: presence_cells) */
   /* (a send whose name the run computes names no reader: call_sent_name is NULL for it) */
@@ -10615,6 +10635,12 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
     int ix = ver_entry_ix(c, VER_ENTRY_CHAIN, 0, rcls, sg, name, ar, face), own = ix;
     if (ix < 0 && face) ix = ver_entry_ix(c, VER_ENTRY_CHAIN, 0, rcls, sg, name, ar, VF_NONE);   /* (no face entry made: the entry every arm of which runs) */
     int many = n >= 2 || n == ELAB_SPAN_ANY;
+    /* (...nor one the build could make no method of, for a variable-like call that meets versions beside none: the arms
+       of the entry of no face tell them, where the table's answer is the last def whether or not it has run) */
+    if (many && face == VF_VCALL && ix >= 0 && c->ver_entries[ix].scope < 0) {
+      int any = ver_entry_ix(c, VER_ENTRY_CHAIN, 0, rcls, sg, name, ar, VF_NONE);
+      if (any >= 0 && c->ver_entries[any].scope >= 0) ix = any;
+    }
     int settled = at == ELAB_NO || elab_chain_settled(c, rcls, sg, name, w.from);
     const Scope *in = ask_scope(c, wat);
     /* (an entry only where the call takes it, in a body that may run; a
@@ -36090,6 +36116,13 @@ static void ver_need(Compiler *c, int id, const char *nm, int k, unsigned flags,
     int to[VER_MAX_ARMS], nc = 0;
     VerNeed w = { VER_ENTRY_CHAIN, rcls, sg, mi, ar, nm, ml.copies ? mixin_copies_module(c, mi, to, vs, &nc) + 1 : 0, face };
     if (ml.n >= 2 && !ver_need_has(c, arg, w)) ver_need_add(arg, w);
+    /* (a variable-like call's face may get no method where a mixin's guard stands on the chain, whose arms no NameError
+       ends: ct_version_at takes the entry of no face then) */
+    if (ml.n >= 2 && face == VF_VCALL && !sg && rcls >= 0 && c->classes[rcls].parent >= 0 &&
+        conditional_guard_method(c, c->classes[rcls].parent, nm) >= 0) {
+      w.face = VF_NONE;
+      if (!ver_need_has(c, arg, w)) ver_need_add(arg, w);
+    }
   }
   mtab_leave(c);
 }

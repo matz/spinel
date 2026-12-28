@@ -25,3 +25,7 @@ class D; def instance_variables = []; end
 class E; undef instance_variables; end
 p D.new.instance_variables
 begin; E.new.instance_variables; rescue NoMethodError => e; p e.message; end
+class N1; end
+p N1.new.nil?
+class N1; def nil? = :own; undef nil?; end
+begin; N1.new.nil?; rescue NoMethodError => e; p e.message; end

@@ -12,3 +12,5 @@ true
 [:@b]
 []
 "undefined method 'instance_variables' for an instance of E"
+false
+"undefined method 'nil?' for an instance of N1"

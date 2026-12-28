@@ -5,7 +5,6 @@
 #include "implicit_calls.h"
 #include "method_table_check.h"
 #include "value_origin.h"
-#include "repr.h"
 #include <errno.h>
 #include <limits.h>
 
@@ -8701,9 +8700,12 @@ int send_blind_recv_owns(Compiler *c, int call, int recv, TyKind srt, const char
   const char *bc = srt == TY_IO ? "IO" : core >= 0 ? core_class_name(core) : NULL;
   if (!bc) return 0;
   if (builtin_answers_ahead_of(bc, name, "Object")) return 1;
-  /* A receiver that may be nil (`$!`, a rescue variable that was never set) keeps the top-level def: the send has
-     no split for its nil, so nil would get the reopened class's method and raise NoMethodError. */
-  return !repr_of(c, recv).may_nil && send_reopen_owns(c, call, bc, name);
+  /* A receiver whose type keeps nil as a NULL pointer with no nil fact (an Exception: `$!`, a rescue variable that
+     was never set) may always be nil. It keeps the top-level def: the send has no split for nil, so nil would get
+     the reopened class's method and raise NoMethodError. */
+  const TyTraits *tr = ty_traits_of(srt);
+  if (tr && tr->null_is_nil && !nil_fact_tracked(srt)) return 0;
+  return send_reopen_owns(c, call, bc, name);
 }
 
 /* A receiverless call directly in a class body is sent to the class. */

@@ -1560,9 +1560,11 @@ static void sp_re_scan_record_match(mrb_regexp_pattern *pat, sp_re_scan_it *it,
   it->last_gen = sp_re_last_gen;
 }
 /* The bytes are the ones the last match was recorded over: a write in place
-   bumps the payload's generation, and one to a shared payload moves it. */
+   bumps the payload's generation, and one to a shared payload moves it. A
+   force_encoding does neither, so the match's own String is asked for its. */
 static int sp_re_scan_subject_same(const sp_re_scan_it *it) {
   const char *str = it->h->data;
+  if (sp_re_last_str && sp_str_is_binary(sp_re_last_str) != (int)it->h->binary) return 0;
   return str == it->data && (!it->kept_gen || sp_str_fd_gen((const sp_str_hdr *)sp_fd_base(str)) == it->hv);
 }
 /* Past the last match: `$~` is nil when there was none, and that match
@@ -1639,6 +1641,7 @@ static int sp_re_scan_next_str(const char *pat, sp_re_scan_it *it, sp_RbVal *out
   if (!h) sp_nil_recv("scan");
   SP_GC_ROOT(h); SP_GC_ROOT_STR(pat);
   if (it->started && h->len != it->len) sp_raise_cls("RuntimeError", "string modified");
+  if (!it->started) sp_str_scan_check(h->data, pat);
   it->started = 1;
   const char *str = h->data, *f = NULL;
   size_t pl = sp_str_byte_len(pat), len = (size_t)h->len;

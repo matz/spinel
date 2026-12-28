@@ -46,3 +46,28 @@ def same(table) = yield(table[0])
 ints = [[1], [2]]
 same(ints) { |r| r << 3 }
 p ints
+
+# through a second local, a conditional's arm, and a Hash
+def again(table)
+  a = table[0]
+  b = a
+  yield b
+end
+seconds = [[1, 2], [3]]
+again(seconds) { |r| r << "second" }
+p seconds
+
+def either(table, i)
+  r = i > 5 ? table[1] : table[0]
+  yield r
+end
+arms = [[1, 2], [3]]
+either(arms, 0) { |r| r << "arm" }
+p arms
+
+kept = [[1, 2], [3]]
+row = kept[0]
+same_row = row
+by_name = { a: same_row }
+by_name[:a] << "hash"
+p kept

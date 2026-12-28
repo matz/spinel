@@ -21416,8 +21416,13 @@ static int widen_typed_row_sources(Compiler *c, int v, TyKind elem, int depth) {
   if (!lv || lv->is_param || lv->is_block_param || lv->rbs_seeded) return 0;
   int ch = 0, si = (int)(sc - c->scopes);
   for (int w = comp_lvw_first_valued(c, si, nm); w >= 0; w = comp_lvw_next_valued(c, w, si, nm)) {
-    int x = nt_paren_single(nt, nt_ref(nt, w, "value"));
-    if (nt_kind(nt, x) == NK_CallNode && elem_read_call(nt, x)) ch |= widen_typed_row_sources(c, x, elem, depth + 1);
+    /* (each arm of a conditional, and another local: `q = r`, through the memo of widen_boxed_array_sources) */
+    int l[16], n = value_leaves_ex(c, nt_ref(nt, w, "value"), l, 0, 16, VL_NIL);
+    for (int i = 0; i < n; i++) {
+      int x = nt_paren_single(nt, l[i]);
+      if ((nt_kind(nt, x) == NK_CallNode && elem_read_call(nt, x)) || nt_kind(nt, x) == NK_LocalVariableReadNode)
+        ch |= widen_boxed_array_sources(c, x, elem, depth + 1);
+    }
   }
   return ch;
 }

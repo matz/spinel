@@ -70897,10 +70897,12 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
 
 /* The classes a class-side method_missing may answer for, ascending, *n of them (the caller's to free): those whose
    class chain has one, or holds a version of one. Every class where a class object's own chain, Class's, Module's,
-   Object's or Kernel's, has a hook, which answers for each */
+   Object's or Kernel's, has a hook, which answers for each. A survey of every class, with no call behind it: its reads
+   stand in a bracket */
 static int *mm_class_hook_classes(Compiler *c, int *n) {
   static const int roots[] = { CORE_CLASS, CORE_CLASS_REOPEN, CORE_MODULE, CORE_OBJECT, CORE_KERNEL };
   int *out = sp_xmalloc(sizeof *out * (size_t)(c->nclasses + 1)), nr = -1, all = 0;
+  mtab_enter(c);
   const int *resp = comp_name_responders_nodep(c, METHOD_MISSING_NAME, 1, &nr);
   int ver = ct_version_named(c, METHOD_MISSING_NAME);
   ElabVersion vs[VER_MAX_ARMS];
@@ -70916,6 +70918,7 @@ static int *mm_class_hook_classes(Compiler *c, int *n) {
     if (all || (i < nr && resp[2 * i] == k) || (ver && elab_chain_versions(c, k, 1, METHOD_MISSING_NAME, vs, VER_MAX_ARMS) != 0))
       out[(*n)++] = k;
   }
+  mtab_leave(c);
   return out;
 }
 /* A call on a local holding class values (`def call(k) = k.saved(3)`, k A or Other), of a name some of those

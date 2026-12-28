@@ -48566,11 +48566,13 @@ static int bec_prepare_call(Compiler *c, NodeTable *nt, int id, BecSite *s, int 
   const LowerRow *ixr = lower_row_nt(nt, id, LR_INDEX_BLOCK);
   if (ixr && builtin_enum_name_index(ixr->target) >= 0) {
     TyKind irt = infer_type(c, nt_ref(nt, id, "receiver"));
-    if (ty_is_array(irt) || ty_is_obj_array(irt)) {
+    /* (a program's reopened Array with an index of its own answers the call: no rename) */
+    int own_ix = comp_builtin_kind_reopen_mi(c, id, TY_POLY_ARRAY, "index") >= 0;
+    if (!own_ix && (ty_is_array(irt) || ty_is_obj_array(irt))) {
       nt_node_set_str(nt, id, "name", ixr->target);
       s->name = nt_str(nt, id, "name");
       *changed = 1;
-    } else if (irt == TY_POLY) {
+    } else if (!own_ix && irt == TY_POLY) {
       s->bname = ixr->target;
     }
   }

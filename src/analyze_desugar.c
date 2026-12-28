@@ -60286,13 +60286,16 @@ static void cn_host_body(Compiler *c, HostStep *h, int cls, int body) {
   host_splice(c, h, cls, body, 0, bn, NULL, NULL);
 }
 /* Is the Class.new or Module.new call `id` evaluated more than once: in a
-   method, a block, a lambda, a loop, or a begin that a `retry` runs again? */
-static int cn_site_repeats(const NodeTable *nt, const int *parent, int id) {
+   method, a block, a lambda, a loop, or, with `retried`, a begin that a
+   `retry` runs again? (A site that keeps one class for every evaluation,
+   class_new_static_repeat, is not marked for a retry: it may well run once,
+   and the mark refuses the program's other Class.new calls.) */
+static int cn_site_repeats(const NodeTable *nt, const int *parent, int id, int retried) {
   for (int p = parent[id]; p >= 0; p = parent[p]) {
     NodeKind pk = nt_kind(nt, p);
     if (nt_is_callable_kind(pk) ||
         nt_is_loop_kind(pk)) return 1;
-    if (pk == NK_BeginNode && nt_subtree_has_kind(nt, p, NK_RetryNode)) return 1;
+    if (retried && pk == NK_BeginNode && nt_subtree_has_kind(nt, p, NK_RetryNode)) return 1;
   }
   return 0;
 }
@@ -60307,7 +60310,7 @@ static int cn_site_repeats(const NodeTable *nt, const int *parent, int id) {
    cn_super_cores resolved before the pass edited the tree. */
 static int cn_rt_site_candidate(const NodeTable *nt, const int *parent, int id) {
   int par = parent[id];
-  if (!cn_site_repeats(nt, parent, id) || ct_in_walk_loop_block(nt, parent, id)) return 0;
+  if (!cn_site_repeats(nt, parent, id, 1) || ct_in_walk_loop_block(nt, parent, id)) return 0;
   return !(par >= 0 && nt_ref(nt, par, "value") == id &&
            (nt_kind(nt, par) == NK_ConstantWriteNode || nt_kind(nt, par) == NK_ConstantPathWriteNode));
 }
@@ -61235,7 +61238,7 @@ int desugar_class_new_blocks(Compiler *c, HostStep *h) {
     /* (a Struct.new or Data.define evaluated more than once keeps one class
        for every evaluation: register_rt_sites) */
     if (is_record_class_builder(rn, nm)) {
-      if (cn_site_repeats(nt, parent, id)) nt_node_set_int(nt, id, "class_new_static_repeat", 1);
+      if (cn_site_repeats(nt, parent, id, 0)) nt_node_set_int(nt, id, "class_new_static_repeat", 1);
       continue;
     }
     if (!is_new_name(nm)) continue;
@@ -61318,7 +61321,7 @@ int desugar_class_new_blocks(Compiler *c, HostStep *h) {
             if (hnm && sp_streq(hnm, wn)) { cw = 0; break; }
           }
       }
-      if (!rt && !cw && cn_site_repeats(nt, parent, id)) continue;
+      if (!rt && !cw && cn_site_repeats(nt, parent, id, 1)) continue;
       blk = fwd_new_node_like(nt, id, "BlockNode");
       if (blk < 0) continue;
       nt_node_set_ref(nt, id, "block", blk);
@@ -61368,7 +61371,7 @@ int desugar_class_new_blocks(Compiler *c, HostStep *h) {
     if (!reads_outer && par >= 0 && nt_ref(nt, par, "value") == id &&
         (nt_kind(nt, par) == NK_ConstantWriteNode || (!omitted && class_def_builder(nt, par) >= 0))) {
       if (nt_ref(nt, blk, "body") != body) nt_node_set_ref(nt, blk, "body", body);
-      if (!omitted && cn_site_repeats(nt, parent, id)) nt_node_set_int(nt, par, "class_new_static_repeat", 1);
+      if (!omitted && cn_site_repeats(nt, parent, id, 0)) nt_node_set_int(nt, par, "class_new_static_repeat", 1);
       cn_host_body(c, h, par, body);
       changed = 1;
       continue;
@@ -61417,7 +61420,7 @@ int desugar_class_new_blocks(Compiler *c, HostStep *h) {
         bare[nbare++].sup = sup_name ? sp_xstrdup(sup_name) : NULL;
       }
       /* (one class for every evaluation of a block: register_rt_sites) */
-      if (!rt && !omitted && cn_site_repeats(nt, parent, id)) nt_node_set_int(nt, cls, "class_new_static_repeat", 1);
+      if (!rt && !omitted && cn_site_repeats(nt, parent, id, 0)) nt_node_set_int(nt, cls, "class_new_static_repeat", 1);
       nt_node_set_int(nt, cls, "block_made_body", 1);
       rs = nt_arr(nt, host_st, "body", &rn2);
       int *out = sp_xmalloc(sizeof(int) * (size_t)(rn2 + 1));

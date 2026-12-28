@@ -37,3 +37,8 @@ rescue RuntimeError
   retry
 end
 p Conf.new.port, Conf.name, tries
+
+# and leaves the program's other classes made in a method as they were
+def make = Class.new
+a = make
+p a == make, a.new.class == a

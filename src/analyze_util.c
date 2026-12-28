@@ -8710,6 +8710,15 @@ int send_blind_recv_owns(Compiler *c, int call, int recv, TyKind srt, const char
   /* (so does an Integer or a Float that may be nil, `[1].find { }`: its may-nil form comes from its type, the same in
      both passes, and nil has no method of a reopened Numeric) */
   if (!nil_fact_tracked(srt) && repr_of(c, recv).may_nil) return 0;
+  /* A String, Symbol, Array or Hash keeps nil as a nil fact that the analysis refines between its passes. So only a
+     receiver that is never nil by its form takes the reopened class's method: a literal, or self (`"a".send(:m)`,
+     `[1].send(:m)`). Any other one, `a.find { }.send(:m)`, keeps the top-level def, as before. */
+  if (nil_fact_tracked(srt)) {
+    NodeKind rk2 = nt_kind(c->nt, recv);
+    if (rk2 != NK_StringNode && rk2 != NK_InterpolatedStringNode && rk2 != NK_SymbolNode && rk2 != NK_ArrayNode &&
+        rk2 != NK_HashNode && rk2 != NK_RegularExpressionNode && rk2 != NK_InterpolatedRegularExpressionNode &&
+        rk2 != NK_SelfNode) return 0;
+  }
   return send_reopen_owns(c, call, bc, name);
 }
 

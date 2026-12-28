@@ -21893,15 +21893,22 @@ void emit_plain_obj_miss_args(Compiler *c, int id, Buf *to, int indent) {
   if (!to && !g_pre) return;
   if (user_defines_or_reads(c, name) || user_defines_or_reads(c, "method_missing")) return;
   /* (a call emitted again into the same prelude, as a re-entered emitter
-     does, asks it once; a statement asks it ahead of itself, into to, and
-     its expression then not again) */
+     does, asks it once: the prelude still holds the check it wrote there; a
+     statement asks it ahead of itself, into to, and its expression then not
+     again) */
   static int stmt_id = -1, last_id = -1;
   static Buf *last_pre;
   static size_t last_off;
-  if (!to && (id == stmt_id || (last_id == id && last_pre == g_pre && g_pre->len > last_off))) return;
+  if (!to && id == stmt_id) return;
   int own = g_tmp;   /* (temps past it are the arguments' own, built ahead of the line) */
   Buf rb; memset(&rb, 0, sizeof rb);
   emit_expr(c, recv, &rb);
+  Buf test; memset(&test, 0, sizeof test);
+  buf_printf(&test, "if (SP_UNLIKELY(sp_poly_plain_obj_miss(%s, \"%s\"))) ", rb.p, name);
+  if (!to && last_id == id && last_pre == g_pre && g_pre->len >= last_off + test.len && !strncmp(g_pre->p + last_off, test.p, test.len)) {
+    free(rb.p); free(test.p);
+    return;
+  }
   Buf ab, build; memset(&ab, 0, sizeof ab); memset(&build, 0, sizeof build);
   /* (what an argument builds, an Array or Hash literal, is for the raise alone: inside the branch) */
   Buf *pre = g_pre;
@@ -21913,12 +21920,13 @@ void emit_plain_obj_miss_args(Compiler *c, int id, Buf *to, int indent) {
   g_pre = pre;
   /* (a re-entered emitter reads the receiver or an argument from a temp or
      a frame slot it binds further in, which the prelude cannot read yet) */
-  if (!miss_text_reads_vars(rb.p, own) || !miss_text_reads_vars(ab.p, own)) { free(rb.p); free(ab.p); free(build.p); return; }
+  if (!miss_text_reads_vars(rb.p, own) || !miss_text_reads_vars(ab.p, own)) { free(rb.p); free(ab.p); free(build.p); free(test.p); return; }
   if (to) stmt_id = id;
-  else last_id = id, last_pre = g_pre, last_off = g_pre->len;
   Buf *out = to ? to : g_pre;
   emit_indent(out, to ? indent : g_indent);
-  buf_printf(out, "if (SP_UNLIKELY(sp_poly_plain_obj_miss(%s, \"%s\"))) ", rb.p, name);
+  if (!to) last_id = id, last_pre = g_pre, last_off = g_pre->len;
+  buf_puts(out, test.p);
+  free(test.p);
   if (build.len) buf_printf(out, "{\n%s", build.p), emit_indent(out, to ? indent : g_indent);
   buf_printf(out, "sp_poly_plain_obj_raise(\"%s\", %s, %d, (sp_RbVal[]){%s});%s\n", name, rb.p, argc, ab.p, build.len ? " }" : "");
   free(build.p);

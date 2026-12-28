@@ -3463,7 +3463,7 @@ static int scg_const_arg_shape(const NodeTable *nt, int node) {
   int sc; const int *sv = nt_call_args(nt, node, &sc);
   if (sc != 1 || nt_kind(nt, sv[0]) != NK_SymbolNode) return 0;
   const char *sym = nt_str(nt, sv[0], "value");
-  return sym && (!strncmp(sym, "__spinel_cg_", 12) || !strncmp(sym, "__spinel_cgp_", 13) || !strncmp(sym, "__spinel_cgi_", 13));
+  return scg_getter_const(sym) != NULL;
 }
 static void reject_dynamic_mixin_args(Compiler *c) {
   const NodeTable *nt = c->nt;
@@ -3601,8 +3601,8 @@ static int dyn_class_ref(Compiler *c, int k, int *holder) {
    as m is. A parent that may not be read twice (a call's answer) is held
    in a local first (dyn_path_hold_root). `defined?(m::Foo)` is the same
    lookup, answering "constant" or nil. A path in a
-   class or module definition (its name or its superclass) or in a rescue
-   list stays refused (#10955). (A value
+   class or module definition (its name or its superclass), or one a write
+   is to, stays refused (#10955). (A value
    constant with a VALUE parent is read by a run-time switch on the
    parent's class, and a leaf one class has is that class.) */
 /* For the parent `m::Nest` of `m::Nest::Foo`: 1 when the path's root is a
@@ -4138,6 +4138,30 @@ static int dyn_arm_asked(NodeTable *nt, int a, int dq) {
   nt_node_set_ref(nt, d, "value", a);
   return d;
 }
+/* m::Foo that finds no Foo, for m with a const_missing of the program's (its own or a superclass's): `K >= m ?
+   m.const_missing(:Foo) : miss` for each class K that defines one (a module's own answers for the module alone; one
+   a module defines for what it extends, or Module itself, answers where m.is_a?(K)).
+   m is read again by dyn_parent_copy(par). */
+static int dyn_const_missing(Compiler *c, int par, const char *nm, int miss) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  for (int s = 0; s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    if (sc->class_id < 0 || sc->class_id >= c->nclasses || !sc->name || !sp_streq(sc->name, "const_missing")) continue;
+    int k = sc->class_id, sym = nt_new_node(nt, "SymbolNode"), els = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
+    nt_node_set_str(nt, sym, "value", nm);
+    int kc = te_const(nt, c->classes[k].name);
+    if (kc >= 0) comp_node_set_class(c, kc, k);
+    nt_node_set_ref(nt, els, "statements", te_stmts1(nt, miss));
+    int mc = dyn_parent_copy(nt, par);
+    int ask = !sc->is_cmethod ? te_call(nt, mc, "is_a?", te_args1(nt, kc), -1) :
+              te_call(nt, kc, comp_class_is_module(c, &c->classes[k]) ? "equal?" : ">=", te_args1(nt, mc), -1);
+    nt_node_set_ref(nt, ifn, "predicate", ask);
+    nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, te_call(nt, dyn_parent_copy(nt, par), "const_missing", te_args1(nt, sym), -1)));
+    nt_node_set_ref(nt, ifn, "subsequent", els);
+    miss = ifn;
+  }
+  return miss;
+}
 /* `x rescue nil` */
 static int dyn_rescue_nil(NodeTable *nt, int x) {
   int r = nt_new_node(nt, "RescueModifierNode");
@@ -4158,10 +4182,6 @@ static int dyn_path_hold_root(Compiler *c, int id, const unsigned char *keep, in
   while (nt_kind(nt, nt_ref(nt, below, "parent")) == NK_ConstantPathNode) below = nt_ref(nt, below, "parent");
   int root = nt_ref(nt, below, "parent"), pp = par[top];
   if (pp < 0 || (top < n0 && keep[top])) return -1;
-  /* (`tr()::Foo ||= 1` holds its path as the write's target) */
-  NodeKind pk = nt_kind(nt, pp);
-  if (pk == NK_ConstantPathWriteNode || pk == NK_ConstantPathOrWriteNode || pk == NK_ConstantPathAndWriteNode ||
-      pk == NK_ConstantPathOperatorWriteNode) return -1;
   int defd = id < n0 && defq[id] >= 0;
   if (!defd) for (int p = pp; p >= 0; p = par[p]) if (nt_kind(nt, p) == NK_DefinedNode) return -1;
   char v[48];
@@ -4205,10 +4225,13 @@ static void desugar_dyn_parent_class_leaf(Compiler *c) {
   NT_FOREACH_KIND(nt, NK_ModuleNode, id) {
     int r = nt_ref(nt, id, "constant_path"); if (r >= 0 && r < n0) keep[r] = 1;
   }
-  NT_FOREACH_KIND(nt, NK_RescueNode, id) {
-    int en = 0; const int *ev = nt_arr(nt, id, "exceptions", &en);
-    for (int i = 0; i < en; i++) if (ev[i] >= 0 && ev[i] < n0) keep[ev[i]] = 1;
-  }
+  /* (a write's target is no expression either: `m::Foo = 1`) */
+  static const NodeKind wk[] = { NK_ConstantPathWriteNode, NK_ConstantPathOrWriteNode, NK_ConstantPathAndWriteNode,
+                                 NK_ConstantPathOperatorWriteNode };
+  for (size_t w = 0; w < sizeof wk / sizeof *wk; w++)
+    NT_FOREACH_KIND(nt, wk[w], id) {
+      int r = nt_ref(nt, id, "target"); if (r >= 0 && r < n0) keep[r] = 2;
+    }
   int *defq = sp_xmalloc(sizeof(int) * ((size_t)n0 + 1));   /* the defined? that asks for the path itself */
   for (int i = 0; i < n0; i++) defq[i] = -1;
   NT_FOREACH_KIND(nt, NK_DefinedNode, id) {
@@ -4221,7 +4244,7 @@ static void desugar_dyn_parent_class_leaf(Compiler *c) {
     if (par < 0) continue;
     NodeKind pk = nt_kind(nt, par);
     /* (a constant parent names its class at compile time, unless it holds a value: `Par = (c ? Foo : nil)`) */
-    if (pk == NK_ConstantReadNode && (keep[id] || !dyn_value_const(c, par))) continue;
+    if (pk == NK_ConstantReadNode && (keep[id] == 1 || !dyn_value_const(c, par))) continue;
     if (pk == NK_ConstantPathNode && !dyn_path_value_root(c, par)) continue;
     const char *nm = nt_str(nt, id, "name");
     int nested = 0;
@@ -4253,8 +4276,8 @@ static void desugar_dyn_parent_class_leaf(Compiler *c) {
                  "a middle name of the path and %s each name classes or modules in more than one scope "
                  "(see docs/limitations.md)", nm, nm);
       else snprintf(msg, sizeof msg, "a constant path through a run-time value (`<value>::%s`) in a class or module "
-               "definition or a rescue list, or through a call's answer as the target of a write or inside "
-               "`defined?` of more than the path, is not supported when classes or modules in more than one scope are named %s (see docs/limitations.md)", nm, nm);
+               "definition or as the target of a write, or through a call's answer in the target of a write or "
+               "inside `defined?` of more than the path, is not supported when classes or modules in more than one scope are named %s (see docs/limitations.md)", nm, nm);
       unsupported_feature_collect(c, id, msg);
       continue;
     }
@@ -4367,7 +4390,7 @@ static void desugar_dyn_parent_class_leaf(Compiler *c) {
     nt_node_set_ref(nt, oif, "predicate", te_call(nt, dyn_parent_copy(nt, par), "equal?", te_args1(nt, te_const(nt, "Object")), -1));
     nt_node_set_ref(nt, oif, "statements", te_stmts1(nt, te_call(nt, -1, "raise", oargs, -1)));
     nt_node_set_ref(nt, oif, "subsequent", oels);
-    nt_node_set_ref(nt, mif, "statements", te_stmts1(nt, oif));
+    nt_node_set_ref(nt, mif, "statements", te_stmts1(nt, dq >= 0 ? oif : dyn_const_missing(c, par, nm, oif)));
     nt_node_set_ref(nt, mif, "subsequent", tels);
     int els = nt_new_node(nt, "ElseNode");
     if (dq >= 0) mif = nt_new_node(nt, "NilNode");
@@ -6740,13 +6763,14 @@ static void synth_hash_default(Compiler *c) {
 static int struct_iter_body(Compiler *c, int ci, const char *name) {
   NodeTable *nt = (NodeTable *)c->nt;
   ClassInfo *cls = &c->classes[ci];
-  int pair = sp_streq(name, "each_pair");
+  int pair = sp_streq(name, "each_pair"), index = sp_streq(name, "each_with_index");
   int *st = sp_xmalloc(sizeof(int) * (size_t)(cls->nmembers + 1)), n = 0;
   for (int j = 0; j < cls->nmembers; j++) {
     int v = ast_ivar_read(nt, cls->ivars[j]);
     if (pair) { int ya[2] = { ast_sym(nt, cls->ivars[j] + 1), v }; v = ast_array(nt, ya, 2); }
     int yn = nt_new_node(nt, "YieldNode");
-    nt_node_set_ref(nt, yn, "arguments", ast_args(nt, &v, 1));
+    int two[2] = { v, index ? nt_new_int(nt, j) : -1 };
+    nt_node_set_ref(nt, yn, "arguments", ast_args(nt, two, 1 + index));
     st[n++] = yn;
   }
   st[n++] = nt_new_node(nt, "SelfNode");
@@ -6791,7 +6815,18 @@ static int args_surely_some(const NodeTable *nt, int args) {
   }
   return 0;
 }
-/* A super in Struct class ci's own each or each_pair, written as Struct's method. A bare one (or `super()`) that hands
+/* `defined?(super)`, super node id one a builtin answers: its answer is written in its place */
+static int defined_super_answered(NodeTable *nt, int id) {
+  int d = nt_parents(nt)[id];
+  while (d >= 0 && (nt_kind(nt, d) == NK_ParenthesesNode || nt_kind(nt, d) == NK_StatementsNode)) d = nt_parents(nt)[d];
+  if (d < 0 || nt_kind(nt, d) != NK_DefinedNode) return 0;
+  nt_node_reset(nt, d, "StringNode");
+  nt_node_set_str(nt, d, "unescaped", "super");
+  nt_node_set_str(nt, d, "content", "super");
+  nt_str_freeze(nt, d);
+  return 1;
+}
+/* A super in Struct class ci's own each, each_pair or each_with_index, written as Struct's method. A bare one (or `super()`) that hands
    on the caller's block runs the iterator in place; one with a block of its own (or a `&` argument) calls it with that
    block and its arguments, of which it takes none, under a name of its own. One that hands on arguments and no block of
    its own gives them first to a method that takes none and does nothing, whose call checks their count. */
@@ -6819,7 +6854,7 @@ static void struct_iter_super_rewrite(Compiler *c, int ci, const char *name) {
     int id = ids[q];
     NodeKind k = nt_kind(nt, id);
     if (k != NK_SuperNode && k != NK_ForwardingSuperNode) continue;
-    if (comp_scope_of(c, id) != &c->scopes[mi]) continue;
+    if (comp_scope_of(c, id) != &c->scopes[mi] || defined_super_answered(nt, id)) continue;
     if (nt_ref(nt, id, "block") >= 0) {
       int first = nt->count, sc = id < c->node_cap ? c->nscope[id] : mi, args = nt_ref(nt, id, "arguments");
       if (k == NK_ForwardingSuperNode) {   /* (a bare one passes the method's own parameters on) */
@@ -7005,6 +7040,7 @@ static void synth_struct_each(Compiler *c) {
     if (cls->nmembers > 0) refuse_struct_each_super_below_written(c, ci);
     struct_iter_super_rewrite(c, ci, "each");
     struct_iter_super_rewrite(c, ci, "each_pair");
+    if (!struct_each_hand_written(c, ci)) struct_iter_super_rewrite(c, ci, "each_with_index");   /* (else Enumerable's would walk that each) */
     cls = &c->classes[ci];
     if (cls->nmembers == 0) continue;
     int own_each = struct_iter_written(c, ci, "each");
@@ -7259,6 +7295,15 @@ int an_builtin_sub_own_each(Compiler *c, int ci, const char *name) {
   const char *root = comp_super_builtin_root(c, ci, NULL);
   const char *owner = root ? builtin_super_owner(root, name, 0) : NULL;
   return owner && !sp_streq(owner, "Enumerable");
+}
+
+/* Is ci an Array subclass, and name a method Array has, its own or Enumerable's? */
+int an_array_sub_answers(Compiler *c, int ci, const char *name) {
+  int self = 0;
+  const char *root = ci >= 0 ? comp_super_builtin_root(c, ci, &self) : NULL;
+  if (!root || self || !sp_streq(root, "Array")) return 0;
+  const char *owner = builtin_super_owner(root, name, 0);
+  return owner && (sp_streq(owner, "Array") || sp_streq(owner, "Enumerable"));
 }
 
 typedef enum { EG_MIXIN, EG_RANGE_SUM, EG_SUM_SEED, EG_RANGE_EACH } EnumGuard;
@@ -55814,6 +55859,25 @@ static int reopen_enum_super(Compiler *c, const Scope *st, const char *mname, in
   *elems = slot != CORE_ARRAY && builtin_method_known(root, mname);
   return 1;
 }
+/* Is the super in method st of a Struct class one Enumerable (or Struct's own select, the same) answers: 1 over the
+   members, the Array's method over the builtin's to_a; 2 by the class's own each, for a method that answers the
+   receiver itself, and in a class whose each or to_a the program writes */
+static int struct_enum_super(Compiler *c, const Scope *st, const char *mname) {
+  static const char *const self_ans[] = { "each_entry", "each_with_index", "each_slice", "each_cons", "reverse_each", "each_with_object", NULL };
+  /* (to_a and to_h are Struct's own, each_with_index over the members struct_iter_super_rewrite wrote) */
+  static const char *const left[] = { "to_a", "to_h", "each_with_index", "lazy", NULL };
+  if (!st || st->class_id < 0 || core_method_vis("Enumerable", mname, 0, NULL) != 1) return 0;
+  for (int i = 0; left[i]; i++) if (sp_streq(left[i], mname)) return 0;
+  int rec = 0, n = 0;
+  for (int k = st->class_id; k >= 0 && k < c->nclasses && n < c->nclasses && !rec; k = c->classes[k].parent, n++) {
+    rec = c->classes[k].is_struct && !c->classes[k].is_data;
+    if (k == c->classes[k].parent) break;
+  }
+  if (!rec) return 0;
+  for (int i = 0; self_ans[i]; i++) if (sp_streq(self_ans[i], mname)) return 2;
+  return call_target(c, -1, st->class_id, "each", CT_METHODS, NULL) >= 0 ||
+         call_target(c, -1, st->class_id, "to_a", CT_METHODS, NULL) >= 0 ? 2 : 1;
+}
 /* The counts Enumerable's method name takes, with a block or without one, from the facts of a class that has it from
    Enumerable; 0 where they are not bounded (zip), and for a name some form of which no route answers (find and detect
    with an argument and no block, lazy), which a spread would refuse to compile */
@@ -55892,10 +55956,13 @@ static void lower_builtin_supers(Compiler *c) {
     int prog_enum = sp.mi < 0 && !s->is_cmethod && super_reaches_enum_reopen(c, st, mname, ecopy);
     if (prog_enum) path = BSP_NONE;
     int relems = 0, reopen_enum = path == BSP_NONE && sp.mi < 0 && !s->is_cmethod && mname && reopen_enum_super(c, st, mname, &relems);
+    int senum = path == BSP_NONE && !reopen_enum && sp.mi < 0 && !s->is_cmethod && mname ? struct_enum_super(c, st, mname) : 0;
+    if (senum) reopen_enum = 1, relems = senum == 1;
     int enum_super = path == BSP_NONE && sp.mi < 0 && !s->is_cmethod && mname &&
                      (comp_enum_reaches(c, st->class_id) || prog_enum || reopen_enum || an_builtin_root_enum_super(c, st->class_id, mname)) &&
                      (ecopy >= 0 || core_method_vis("Enumerable", mname, 0, NULL) == 1);   /* (not is_array_enum_method's Array-only extras: join) */
     if (path == BSP_NONE && !enum_super) continue;
+    if (enum_super && defined_super_answered(nt, id)) continue;
     int blk = nt_ref(nt, id, "block");
     int kfn = path == BSP_KERNEL;
     /* (a `super(...)` that passes what a bare super does, SAS_BARE, is spelled as one: the slots the calls' arity gave

@@ -4996,21 +4996,31 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p, int flags) {
     cplan_root_reopen(c, id, name, bn, CORE_OBJECT, p);
 }
 
+/* Does Object's method of name hold Rational's own (else Complex's), behind a guard of the class
+   (desugar_object_method_builtin_overrides)? */
+static int numeric_behind_object_fold(Compiler *c, const char *name, int rational) {
+  int oc = comp_core_class(c, CORE_OBJECT), om = oc >= 0 ? call_target(c, -1, oc, name, CT_OWN, NULL) : -1;
+  int od = om >= 0 ? c->scopes[om].def_node : -1;
+  return od >= 0 && nt_int(c->nt, od, rational ? "fold_rational" : "fold_complex", 0);
+}
+/* Is the program's method of name in Numeric one of a module it includes, which Numeric's own builtin is ahead of? */
+static int numeric_builtin_ahead(Compiler *c, const char *name) {
+  int nc = comp_core_class(c, CORE_NUMERIC), nm = nc >= 0 ? call_target(c, -1, nc, name, CT_OWN, NULL) : -1;
+  return nm >= 0 && c->scopes[nm].origin_module_ci && !c->scopes[nm].is_prepend_copy && core_method_vis("Numeric", name, 0, NULL) > 0;
+}
 /* See call_plan.h. */
 int cplan_numeric_reach(Compiler *c, int id, TyKind rt, const char *name) {
-  if (rt == TY_INT || rt == TY_FLOAT || rt == TY_BIGINT) return 1;
+  /* (Numeric's own builtin is ahead of a module Numeric includes) */
+  if (rt == TY_INT || rt == TY_FLOAT || rt == TY_BIGINT) return !name || !numeric_builtin_ahead(c, name);
   if ((rt != TY_RATIONAL && rt != TY_COMPLEX) || !name) return 0;
   const char *cls = core_class_name(core_of_type(rt));
   int nc = comp_core_class(c, CORE_NUMERIC), oc = comp_core_class(c, CORE_OBJECT);
   int own = comp_core_class(c, core_of_type(rt));
   if (own >= 0 && call_target(c, id, own, name, CT_OWN, NULL) >= 0) return 0;
-  int om = oc >= 0 ? call_target(c, -1, oc, name, CT_OWN, NULL) : -1, od = om >= 0 ? c->scopes[om].def_node : -1;
-  if (od >= 0 && nt_int(c->nt, od, rt == TY_RATIONAL ? "fold_rational" : "fold_complex", 0)) return 0;
+  if (numeric_behind_object_fold(c, name, rt == TY_RATIONAL)) return 0;
   if (nc < 0 || (oc >= 0 && root_guard_marked(c, name) && root_guard_admits(c, oc, name, cls))) return 0;
   if (core_method_vis("Numeric", name, 1, NULL) > 0 && core_method_vis(cls, name, 1, NULL) == 0) return 0;
-  /* (Numeric's own builtin is ahead of a module Numeric includes) */
-  int nm = nc >= 0 ? call_target(c, -1, nc, name, CT_OWN, NULL) : -1;
-  if (nm >= 0 && c->scopes[nm].origin_module_ci && !c->scopes[nm].is_prepend_copy && core_method_vis("Numeric", name, 0, NULL) > 0) return 0;
+  if (numeric_builtin_ahead(c, name)) return 0;
   return !cplan_call_enforces_vis(c, id) || cplan_method_vis(c, id, nc, name, 0, NULL) == SP_VIS_PUBLIC;
 }
 
@@ -7190,6 +7200,8 @@ struct VerChain {
   ElabStamp stamp;
   ANameHash names;
   struct VerNameClasses { char *name; int *cls, n, nclasses; int *ccls, cn, cnclasses; } *of;   /* [names.n]; ccls: the class side's (ver_cside_classes) */
+  struct VerCsideStep { int sup; unsigned char mixed; } *cstep;   /* [cstep_n]: ver_cside_steps */
+  int cstep_n;
   struct VerClassNames { int *ix, n, cap; } *by;   /* [by_n + 1]: ver_names_of_class */
   int by_n;
   unsigned by_shape;
@@ -7208,6 +7220,7 @@ void ver_chain_free(Compiler *c) {
     free(c->ver_chain->of[i].name); free(c->ver_chain->of[i].cls); free(c->ver_chain->of[i].ccls);
   }
   free(c->ver_chain->of);
+  free(c->ver_chain->cstep);
   anh_free(&c->ver_chain->names);
   free(c->ver_chain);
   c->ver_chain = NULL;
@@ -7320,6 +7333,26 @@ static int *ver_names_of_class(Compiler *c, int cls, int *n) {
   *n = k;
   return out;
 }
+/* Per class, the class its singleton chain goes on to, and whether a step of the chain holds more than the class side's
+   histories (elab_cside_step_mixed): with none that does and no history of a name on it, the chain finds what the tail
+   holds of the name, the same for every such class, and for every such module. */
+static const struct VerCsideStep *ver_cside_steps(Compiler *c, struct VerChain *m) {
+  if (m->cstep && m->cstep_n == c->nclasses) return m->cstep;
+  int n = c->nclasses;
+  m->cstep = sp_xrealloc(m->cstep, sizeof *m->cstep * (size_t)(n > 0 ? n : 1));
+  m->cstep_n = n;
+  for (int k = 0; k < n; k++) m->cstep[k].mixed = (unsigned char)elab_cside_step_mixed(c, k, &m->cstep[k].sup);
+  for (int k = 0; k < n; k++)
+    for (int s = m->cstep[k].sup, d = 0; !m->cstep[k].mixed && s >= 0; s = m->cstep[s].sup)
+      if (s >= n || ++d > n || m->cstep[s].mixed) m->cstep[k].mixed = 1;
+  return m->cstep;
+}
+/* does k's singleton chain step at one of own[0..no)? */
+static int ver_cside_steps_at(const struct VerCsideStep *st, int k, const int *own, int no) {
+  for (; no > 0 && k >= 0; k = st[k].sup)
+    for (int i = 0; i < no; i++) if (own[i] == k) return 1;
+  return 0;
+}
 /* The classes whose class-side chain holds a version of name, ascending, *n of them: kept by name, as
    ver_next_class keeps the instance side's, so a reader of a name only the run knows asks no walk of every class
    for each name (cplan_respond_runtime_cside_each) */
@@ -7343,17 +7376,28 @@ static const int *ver_cside_classes(Compiler *c, const char *name, int *n) {
     l->ccls = NULL;
     l->cn = 0;
     l->cnclasses = c->nclasses;
-    int no = elab_history_classes(c, name, 1, buf, 32);
+    int no = elab_history_classes_own(c, name, 1, buf, 32);
     if (no > 32) {
       own = sp_xmalloc(sizeof *own * (size_t)no);
-      no = elab_history_classes(c, name, 1, own, no);
+      no = elab_history_classes_own(c, name, 1, own, no);
     }
-    /* (where the list does not tell, every class is a candidate) */
-    int every = no < 0;
+    /* (where the list does not tell, every class is a candidate, but those whose chain reads only the tail, which one
+       class and one module answer for all: ver_cside_steps) */
+    int every = no < 0 || elab_history_classes(c, name, 1, NULL, 0) < 0;
     if (every) {
-      own = sp_xmalloc(sizeof *own * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
-      for (int k = 0; k < c->nclasses; k++) own[k] = k;
-      no = c->nclasses;
+      const struct VerCsideStep *st = ver_cside_steps(c, m);
+      int tail[2] = { -1, -1 }, na = 0, *all = sp_xmalloc(sizeof *all * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
+      for (int k = 0; k < c->nclasses; k++) {
+        int mod = comp_class_is_module(c, &c->classes[k]) ? 1 : 0;
+        if (no >= 0 && !st[k].mixed && !ver_cside_steps_at(st, k, own, no)) {
+          if (tail[mod] < 0) tail[mod] = elab_chain_versions(c, k, 1, name, vs, VER_MAX_ARMS) > 0;
+          if (!tail[mod]) continue;
+        }
+        all[na++] = k;
+      }
+      if (own != buf) free(own);
+      own = all;
+      no = na;
     }
     for (int i = 0; i < no; i++) {
       int nd = 0;
@@ -27377,7 +27421,7 @@ static int cpoly_arm_classes(Compiler *c, int id, const char *name, int *ks) {
 static int numeric_scalar_key(Compiler *c, int own, int numeric, const char *cls, const char *name) {
   if (name && builtin_method_known(cls, name)) return own;
   if (own >= 0 && (!name || call_target(c, -1, own, name, CT_METHODS, NULL) >= 0)) return own;
-  return numeric;
+  return name && numeric_builtin_ahead(c, name) ? own : numeric;
 }
 
 /* Rational and Complex have their own builtin identities. Only redirect
@@ -27385,6 +27429,7 @@ static int numeric_scalar_key(Compiler *c, int own, int numeric, const char *cls
    Complex undefines positive?. */
 static int numeric_object_key(Compiler *c, int numeric, int mi, const char *cls, const char *name) {
   if (builtin_method_known(cls, name) || core_method_undefined(cls, name)) return -1;
+  if (numeric_behind_object_fold(c, name, sp_streq(cls, "Rational")) || numeric_builtin_ahead(c, name)) return -1;
   int k = comp_builtin_class_named(c, cls);
   if (k >= 0 && k != numeric) {
     int t = call_target(c, -1, k, name, CT_METHODS, NULL);
@@ -29553,12 +29598,14 @@ static int subclass_vis_differs_x(Compiler *c, int id, int any_subclass) {
    below overrides the name. So does a block that leaves then, instance_eval
    or their siblings by a break or a return, which their arm does not take, and
    any block with a redo, which no proc runs again. */
-static int object_name_without_arm(Compiler *c, int id, const char *name) {
+static int object_name_without_arm(Compiler *c, int id, const char *root, const char *name) {
   static const char *const names[] = {
     "method", "public_method", "singleton_method", "methods", "public_methods", "private_methods",
     "protected_methods", "singleton_methods", "singleton_class", "define_singleton_method", "extend", "to_enum",
     "enum_for", "binding", NULL };
   for (int i = 0; names[i]; i++) if (sp_streq(name, names[i])) return 1;
+  /* (an Array's to_set and a String's each_grapheme_cluster, where a class has its own) */
+  if (root && sp_streq(root, "Array") ? sp_streq(name, "to_set") : root && sp_streq(root, "String") && sp_streq(name, "each_grapheme_cluster")) return 1;
   int blk = nt_ref(c->nt, id, "block");
   int body = blk >= 0 && nt_kind(c->nt, blk) == NK_BlockNode ? nt_ref(c->nt, blk, "body") : -1;
   unsigned jumps = is_then_alias(name) || is_instance_eval_family(name) ? VJ_BREAK | VJ_RETURN | VJ_REDO : VJ_REDO;
@@ -29570,10 +29617,7 @@ int cplan_sub_over_builtin_rt(Compiler *c, int id, TyKind rt) {
   int cid = ty_object_class(rt), nd = 0;
   comp_descendants(c, cid, &nd);
   const char *name = nd ? nt_str(c->nt, id, "name") : NULL;
-  /* (a class over Array, Hash, String or another builtin keeps the
-     builtin's own emitters) */
-  const char *root = name ? comp_super_builtin_root(c, cid, NULL) : NULL;
-  if (!root || !sp_streq(root, "Object") || object_name_without_arm(c, id, name)) return 0;
+  if (!name || object_name_without_arm(c, id, comp_super_builtin_root(c, cid, NULL), name)) return 0;
   /* (a method the program defines on Object is no builtin's: its own
      dispatch takes the overrides) */
   return cplan_subclass_dispatch(c, id, cid, name) && comp_chain_builtin_answers(c, cid, name) &&
@@ -31195,7 +31239,10 @@ static int ver_range_each(Compiler *c, int cls, int sg, const char *name) {
 static int ver_builtin_instance_answers(Compiler *c, int cls, const char *name, int ar) {
   const char *root = cls >= 0 ? cu_class_root(c, cls) : NULL;
   int a = 0;
-  if (!root || is_object_base_name(root) || !builtin_method_arity(root, name, &a)) return 0;
+  if (!root || is_object_base_name(root)) return 0;
+  /* (...or Enumerable's, for a class over Array or Hash) */
+  int en = !c->classes[cls].is_builtin_const && (sp_streq(root, "Array") || sp_streq(root, "Hash"));
+  if (!builtin_method_arity(root, name, &a) && !(en && builtin_enumerable_arity(name, &a))) return 0;
   return a == ar || (a < 0 && ar >= -a - 1);
 }
 /* ...or, for a class whose chain's builtin root is Object (no builtin class of its own above it) and has Kernel,
@@ -33735,6 +33782,24 @@ static int ver_named_else(Compiler *c, const VerNamed *w) {
     /* (a reopened core class's `new` is the builtin's, called on its constant as the program would write it:
        `class Thread; def self.new = ... if c` with no def run, Thread.new and its block) */
     int core_new = ctor && w->cls >= 0 && c->classes[w->cls].name && is_builtin_reopen(c->classes[w->cls].name);
+    /* (on an object of a class over Array, Hash or String: a call with the entry's block, where it was given one, and
+       one with none, as a super there is lowered) */
+    if (own && !c->classes[cls].is_builtin_const) {
+      int arm[2];
+      for (int i = 0; i <= (w->blk != 0); i++) {
+        arm[i] = disp_self_call(nt, name, ar, i);
+        nt_mark_builtin_call(nt, arm[i]);
+        /* (count, and these with no block, have an emitter of their own, bec_call_declined) */
+        int plain = sp_streq(name, "count") || (!i && (sp_streq(name, "find_index") || is_quantifier(name) || is_reduce_alias(name)));
+        int walk = !plain && an_builtin_root_enum_super(c, cls, name);
+        if (walk || (!plain && an_array_sub_answers(c, cls, name))) enum_send_copy_take(nt, arm[i]);
+        if (walk) nt_node_set_int(nt, arm[i], "enum_super", 1);
+      }
+      if (!w->blk) return arm[0];
+      int given = nt_new_node(nt, "LocalVariableReadNode");
+      nt_node_set_str(nt, given, "name", "__condb");
+      return disp_choose(nt, given, arm[1], arm[0]);
+    }
     int rec_aref = sg && is_aref_name(name) && elab_record_cmethod(c, w->cls, name);
     int call = rec_aref ? disp_forward_call(nt, "new", w->ar, w->blk)
                : (sg && !ctor) || own || str_reader ? disp_self_call(nt, name, ar, w->blk)
@@ -34162,6 +34227,9 @@ static int ver_else_block(Compiler *c, int cls, int sg, int last, int els, const
   /* (a builtin singleton method that takes a block: the entry hands the caller's on) */
   if (els == VK_BUILTIN && sg && (ver_builtin_cside(c, cls, name, ar).facts & BSF_BLOCK)) return 1;
   if (els == VK_BUILTIN && !sg && cls >= 0 && name && (is_tap_alias(name) || ver_range_each(c, cls, sg, name))) return 1;
+  /* (a class over Array, Hash or String: any of the builtin's that reads its block) */
+  if (els == VK_BUILTIN && !sg && cls >= 0 && name && !c->classes[cls].is_builtin_const && ver_builtin_instance_answers(c, cls, name, ar))
+    return !builtin_name_ignores_block(name);
   /* (a held method_missing's super is a call of its entry, which takes the block as a proc: ver_super_held) */
   if (els == VK_SUPER && (t = ver_super_held(c, sg, name, last)) >= 0) return c->scopes[t].blk_param || c->scopes[t].yields ? 1 : 0;
   if (els == VK_SUPER) t = ver_behind_target(c, -1, sg, name, last);

@@ -3607,10 +3607,7 @@ static int lr_scg_const_arg(Compiler *c, int node, int *core) {
   int sc; const int *sv = nt_call_args(nt, node, &sc);
   if (sc != 1 || nt_kind(nt, sv[0]) != NK_SymbolNode) return LR_UNKNOWN_CLASS;
   const char *sym = nt_str(nt, sv[0], "value");
-  const char *name = !sym ? NULL
-                   : !strncmp(sym, "__spinel_cg_", 12) ? sym + 12
-                   : !strncmp(sym, "__spinel_cgp_", 13) ? sym + 13
-                   : !strncmp(sym, "__spinel_cgi_", 13) ? sym + 13 : NULL;
+  const char *name = scg_getter_const(sym);
   if (!name || !*name) return LR_UNKNOWN_CLASS;
   int pc = lr_class_ref_at(c, rcv, NULL);
   if (pc < LR_MAIN) return LR_UNKNOWN_CLASS;
@@ -14173,6 +14170,19 @@ static int lr_core_object_known(Compiler *c, int a, const char *n) {
   if (!cn || is_object_base_name(cn) || sp_streq(cn, "Module") || sp_streq(cn, "Class") || builtin_method_known(cn, n)) return 0;
   return object_self_only_method(n);
 }
+/* ...or, for a program's class over Array, Hash or String, one of that class's own: a def of it, made after a call, is
+   late as on a program's class, and the entry's else arm calls the builtin's on self, as a super there does */
+static int lr_core_sub_known(Compiler *c, int a, const char *n) {
+  if (a < 0 || a >= c->nclasses || !n || c->classes[a].is_builtin_const || comp_class_is_module(c, &c->classes[a])) return 0;
+  /* (the record's superclasses, which it has before the class table is linked) */
+  for (int p = lr_super(c, a), d = 0; p >= 0 && !c->classes[p].is_builtin_const && d < lr_chain_bound(c); p = lr_super(c, a), d++) a = p;
+  const char *cn = comp_super_builtin_root(c, a, NULL);
+  if (!cn || !(sp_streq(cn, "Array") || sp_streq(cn, "Hash") || sp_streq(cn, "String"))) return 0;
+  /* (names a call the plan makes in the entry's else arm has no lowering for, with a block or none) */
+  static const char *const none[] = { "chunk_while", "slice_when", "cycle", "lazy", "each_line", "unicode_normalize", NULL };
+  if (str_in(n, none) || (sp_streq(cn, "Array") && sp_streq(n, "find_all")) || (sp_streq(cn, "Hash") && sp_streq(n, "to_h"))) return 0;
+  return (builtin_method_known(cn, n) || builtin_enumerable_owns(cn, n)) && !builtin_object_method_known(n);
+}
 static int lr_runs_in(const LoadRecord *r, int a, int b);
 /* May code of the program run between the first header of class cls and its first `new`, def d, both at sure points? A
    call there builds with the class's own constructor */
@@ -14194,7 +14204,7 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, 
   const LoadRecord *r = c->lrec;
   int cside = h->a >= 0 && h->b;
   int str_reader = !cside && h->a >= 0 && ((h->a == comp_core_class(c, CORE_STRING) && is_string_boxed_reader(x->name)) || lr_core_own_known(c, h->a, x->name) ||
-                                         lr_core_object_known(c, h->a, x->name));
+                                         lr_core_object_known(c, h->a, x->name) || lr_core_sub_known(c, h->a, x->name));
   /* (a method of a reopened Module or Class, which a class has on its own side: as that side's) */
   /* (nor Module's def of a method Class has, superclass, which no class reaches) */
   int of_class = !cside && h->a >= 0 && ((h->a == lr_core(r, CORE_MODULE) && !class_only_method(x->name)) || h->a == comp_core_class(c, CORE_CLASS_REOPEN));
@@ -15031,7 +15041,12 @@ const char *elab_version_name(Compiler *c, int i) {
 int elab_history_classes(Compiler *c, const char *name, int sg, int *out, int cap) {
   LoadRecord *r = c->lrec;
   /* (a module mixed onto a singleton brings its instance side's to the class side: no list by name tells those) */
-  if (!r || !r->recorded || !name || (sg && lr_singleton_mixed(r))) return -1;
+  if (!r || (sg && lr_singleton_mixed(r))) return -1;
+  return elab_history_classes_own(c, name, sg, out, cap);
+}
+int elab_history_classes_own(Compiler *c, const char *name, int sg, int *out, int cap) {
+  LoadRecord *r = c->lrec;
+  if (!r || !r->recorded || !name) return -1;
   lr_vers_index(r);
   const LrVers *x = lr_vers(r, name);
   int n = 0;
@@ -17008,6 +17023,13 @@ static int lr_core_reopening(Compiler *c, int cls) {
    reaches no top-level def format, whatever the program defines there. */
 static int lr_builtin_singleton_ends(Compiler *c, int cls, int sg, const char *name) {
   return sg && name && lr_core_reopening(c, cls) && builtin_singleton(c->classes[cls].name, name, BSG_CHAIN).owner;
+}
+int elab_cside_step_mixed(Compiler *c, int k, int *sup) {
+  *sup = lr_super(c, k);
+  const LrClass *x = c->lrec ? lr_class(c->lrec, k) : NULL;
+  if (!x || lr_core_reopening(c, k)) return 1;
+  for (int j = 0; j < x->nmix; j++) if (elab_mix_on_singleton(x->mix[j].kind)) return 1;
+  return 0;
 }
 /* The search of `name` (or, with name NULL, of module `mod`) along cls's
    ancestors at p (lr_search_one for each), then its superclass; for a
@@ -29233,9 +29255,7 @@ static int lr_feat_const_mixin(const NodeTable *nt, int node, const char **name)
   if (ac == 1 && !*name && nt_kind(nt, av[0]) == NK_CallNode && nt_ref(nt, av[0], "block") < 0 && nt_ref(nt, av[0], "arguments") < 0) {
     const char *hn = nt_str(nt, av[0], "name");
     int hr = nt_ref(nt, av[0], "receiver");
-    if (hn && (hr < 0 || nt_kind(nt, hr) == NK_SelfNode))
-      *name = !strncmp(hn, "__spinel_cg_", 12) ? hn + 12
-              : !strncmp(hn, "__spinel_cgp_", 13) || !strncmp(hn, "__spinel_cgi_", 13) ? hn + 13 : NULL;
+    if (hr < 0 || nt_kind(nt, hr) == NK_SelfNode) *name = scg_getter_const(hn);
   }
   return *name ? av[0] : -1;
 }
@@ -29578,9 +29598,7 @@ static const char *lr_cmod_def_read(const NodeTable *nt, int d, const char **eva
     /* (the call of its helper by now: desugar_self_const_get) */
     const char *hn = nt_str(nt, tv[0], "name");
     int hr = nt_ref(nt, tv[0], "receiver");
-    if (hn && (hr < 0 || nt_kind(nt, hr) == NK_SelfNode))
-      got = !strncmp(hn, "__spinel_cg_", 12) ? hn + 12
-            : !strncmp(hn, "__spinel_cgp_", 13) || !strncmp(hn, "__spinel_cgi_", 13) ? hn + 13 : NULL;
+    if (hr < 0 || nt_kind(nt, hr) == NK_SelfNode) got = scg_getter_const(hn);
   }
   if (!got || !sp_streq(got, name)) return NULL;
   const int *ev = es >= 0 ? nt_arr(nt, es, "body", &m) : NULL;

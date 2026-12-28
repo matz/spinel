@@ -1,0 +1,13 @@
+#<Ext::Err: one>
+read
+read
+#<Oth::Err: two>
+Ext::Err
+TypeError
+Oth::Err
+read
+uninitialized constant None::Err
+no exception
+read
+read
+3

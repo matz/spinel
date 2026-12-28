@@ -23657,6 +23657,14 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
       emit_super_unsupported(c, id, what, NULL, b);
       return;
     }
+    /* (Enumerable's lazy: the second compile of a program that holds a Lazy answers it, desugar_lazy_values) */
+    if (is_lazy_name(uname) && !g_unsup.probe && s->class_id >= 0) {
+      int rec = 0;
+      for (int k = s->class_id, n = 0; k >= 0 && k < c->nclasses && n < c->nclasses && !rec; k = c->classes[k].parent, n++)
+        rec = c->classes[k].is_struct && !c->classes[k].is_data;
+      if (rec || comp_enum_reaches(c, s->class_id))
+        lazy_retry_note(g_diag.n, nt_file_path(c->nt, (int)nt_int(c->nt, id, "node_file", 0)), (int)nt_int(c->nt, id, "node_line", 0));
+    }
     /* The raise never returns, so the trailing value only has to type-check
        in the slot. An UNRESOLVED super -- a module never included, so nothing
        says what it answers -- has no concrete type, and default_value's "0"

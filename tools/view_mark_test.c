@@ -4,7 +4,7 @@
 
 /* src/main.c's, which this program is linked without: nothing here compiles a program again. */
 void lazy_retry_note(int refused, const char *file, int line) { (void)refused; (void)file; (void)line; }
-void lazy_retry_placed(const char *file, int line) { (void)file; (void)line; }
+int lazy_retry_placed(const char *file, int line) { (void)file; (void)line; return 0; }
 
 int main(void) {
   enum { N = 65536 };

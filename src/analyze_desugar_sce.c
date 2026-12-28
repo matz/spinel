@@ -717,8 +717,7 @@ static Compiler *sce_enter(Compiler *c) { Compiler *was = g_sce_c; g_sce_c = c; 
    of one, desugar_self_const_get), or NULL */
 static const char *sce_getter_of(const char *name) {
   if (!name) return NULL;
-  if (!strncmp(name, "__spinel_cg_", 12)) return name + 12;
-  return !strncmp(name, "__spinel_cgp_", 13) ? name + 13 : NULL;
+  return !strncmp(name, "__spinel_cgi_", 13) ? NULL : scg_getter_const(name);
 }
 /* Does read `id` of a constant hand the list itself on: `NAMES.to_a`, or an `each` / `each_with_index` whose
    value something reads (`NAMES.each { }.clear`, `(if t; NAMES.each { }; end).clear`)? A change may then come

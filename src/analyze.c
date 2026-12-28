@@ -55785,6 +55785,25 @@ static int reopen_enum_super(Compiler *c, const Scope *st, const char *mname, in
   *elems = slot != CORE_ARRAY && builtin_method_known(root, mname);
   return 1;
 }
+/* Is the super in method st of a Struct class one Enumerable (or Struct's own select, the same) answers: 1 over the
+   members, the Array's method over the builtin's to_a; 2 by the class's own each, for a method that answers the
+   receiver itself, and in a class whose each or to_a the program writes */
+static int struct_enum_super(Compiler *c, const Scope *st, const char *mname) {
+  static const char *const self_ans[] = { "each_entry", "each_with_index", "each_slice", "each_cons", "reverse_each", "each_with_object", NULL };
+  /* (to_a and to_h are Struct's own, each_with_index has a def made for each Struct class) */
+  static const char *const left[] = { "to_a", "to_h", "each_with_index", "lazy", NULL };
+  if (!st || st->class_id < 0 || core_method_vis("Enumerable", mname, 0, NULL) != 1) return 0;
+  for (int i = 0; left[i]; i++) if (sp_streq(left[i], mname)) return 0;
+  int rec = 0, n = 0;
+  for (int k = st->class_id; k >= 0 && k < c->nclasses && n < c->nclasses && !rec; k = c->classes[k].parent, n++) {
+    rec = c->classes[k].is_struct && !c->classes[k].is_data;
+    if (k == c->classes[k].parent) break;
+  }
+  if (!rec) return 0;
+  for (int i = 0; self_ans[i]; i++) if (sp_streq(self_ans[i], mname)) return 2;
+  return call_target(c, -1, st->class_id, "each", CT_METHODS, NULL) >= 0 ||
+         call_target(c, -1, st->class_id, "to_a", CT_METHODS, NULL) >= 0 ? 2 : 1;
+}
 /* The counts Enumerable's method name takes, with a block or without one, from the facts of a class that has it from
    Enumerable; 0 where they are not bounded (zip), and for a name some form of which no route answers (find and detect
    with an argument and no block, lazy), which a spread would refuse to compile */
@@ -55863,10 +55882,21 @@ static void lower_builtin_supers(Compiler *c) {
     int prog_enum = sp.mi < 0 && !s->is_cmethod && super_reaches_enum_reopen(c, st, mname, ecopy);
     if (prog_enum) path = BSP_NONE;
     int relems = 0, reopen_enum = path == BSP_NONE && sp.mi < 0 && !s->is_cmethod && mname && reopen_enum_super(c, st, mname, &relems);
+    int senum = path == BSP_NONE && !reopen_enum && sp.mi < 0 && !s->is_cmethod && mname ? struct_enum_super(c, st, mname) : 0;
+    if (senum) reopen_enum = 1, relems = senum == 1;
     int enum_super = path == BSP_NONE && sp.mi < 0 && !s->is_cmethod && mname &&
                      (comp_enum_reaches(c, st->class_id) || prog_enum || reopen_enum || an_builtin_root_enum_super(c, st->class_id, mname)) &&
                      (ecopy >= 0 || core_method_vis("Enumerable", mname, 0, NULL) == 1);   /* (not is_array_enum_method's Array-only extras: join) */
     if (path == BSP_NONE && !enum_super) continue;
+    int asked = nt_parents(nt)[id];
+    while (enum_super && asked >= 0 && (nt_kind(nt, asked) == NK_ParenthesesNode || nt_kind(nt, asked) == NK_StatementsNode)) asked = nt_parents(nt)[asked];
+    if (enum_super && asked >= 0 && nt_kind(nt, asked) == NK_DefinedNode) {   /* (`defined?(super)`: there is one) */
+      nt_node_reset(nt, asked, "StringNode");
+      nt_node_set_str(nt, asked, "unescaped", "super");
+      nt_node_set_str(nt, asked, "content", "super");
+      nt_str_freeze(nt, asked);
+      continue;
+    }
     int blk = nt_ref(nt, id, "block");
     int kfn = path == BSP_KERNEL;
     /* (a `super(...)` that passes what a bare super does, SAS_BARE, is spelled as one: the slots the calls' arity gave

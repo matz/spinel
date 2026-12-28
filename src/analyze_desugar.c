@@ -12382,6 +12382,32 @@ int desugar_cond_visibility_attrs(Compiler *c) {
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }
+/* Does expression n end in a value no type is known of yet, though its other ends have one (`b ? a.map(&b) : a.map`,
+   an Enumerator only on the second)? A local is followed to its writes, one step. */
+static int chain_end_untyped(Compiler *c, int n, int local) {
+  const NodeTable *nt = c->nt;
+  if (n < 0) return 0;
+  switch (nt_kind(nt, n)) {
+  case NK_ParenthesesNode: return chain_end_untyped(c, nt_ref(nt, n, "body"), local);
+  case NK_ElseNode: return chain_end_untyped(c, nt_ref(nt, n, "statements"), local);
+  case NK_StatementsNode: {
+    int k = 0; const int *b = nt_arr(nt, n, "body", &k);
+    return k > 0 && chain_end_untyped(c, b[k - 1], local);
+  }
+  case NK_IfNode: case NK_UnlessNode:
+    return chain_end_untyped(c, nt_ref(nt, n, "statements"), local) ||
+           chain_end_untyped(c, nt_ref(nt, n, nt_kind(nt, n) == NK_IfNode ? "subsequent" : "else_clause"), local);
+  case NK_LocalVariableReadNode: {
+    const char *nm = nt_str(nt, n, "name");
+    if (!local || !nm) return 0;
+    NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w)
+      if (c->nscope[w] == c->nscope[n] && nt_str(nt, w, "name") && sp_streq(nt_str(nt, w, "name"), nm) &&
+          chain_end_untyped(c, nt_ref(nt, w, "value"), 0)) return 1;
+    return 0;
+  }
+  default: return nt_kind(nt, n) == NK_CallNode && infer_type(c, n) == TY_UNKNOWN;
+  }
+}
 int desugar_enumerable_chain(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -12423,7 +12449,7 @@ int desugar_enumerable_chain(Compiler *c) {
         typed = lv && lv->type == TY_ENUMERATOR;
       }
       if (!typed && !cls_fact_may_hold_builtin(c, recv, CORE_ENUMERATOR)) continue;
-      is_plus = infer_type(c, recv) == TY_ENUMERATOR &&
+      is_plus = infer_type(c, recv) == TY_ENUMERATOR && !chain_end_untyped(c, recv, 1) &&
                 /* (an empty literal has no type, nor has the parameter of a capture no call is seen of) */
                 (ak == NK_ArrayNode || infer_type(c, argv[0]) != TY_UNKNOWN || (typed && sp_streq(nt_str(nt, recv, "name"), "__bam_r"))) &&
                 cplan_builtin_reopen_def(c, id, "Enumerator", "+", NULL) < 0;

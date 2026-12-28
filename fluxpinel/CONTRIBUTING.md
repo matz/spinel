@@ -11,6 +11,8 @@ The directory [docs/guidelines](docs/guidelines) has the rules of the
 design, one file for each subject. Before a change, read the file of its
 subject:
 
+- [boundary.md](docs/guidelines/boundary.md): the boundary between
+  compiled code and the interpreter.
 - [gems.md](docs/guidelines/gems.md): how Fluxpinel finds gems.
 
 ## Before a pull request

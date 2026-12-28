@@ -10700,9 +10700,12 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
     vi = ct_def_version(c, rcls, name, sg, d, &dc);
     if (vi < 0 && (flags & CT_CAPTURE) && d && d->kind == LR_DEF && rcls >= 0) vi = comp_shadowed_body(c, rcls, sg, d->node, &dc);
   }
-  /* (not an undef's, unless a body's remove/undef that ran before p; nor on a class no call can run on yet) */
+  /* (not an undef's, unless a body's remove/undef that ran before p, or one a later def follows, which the tables no
+     longer show, for a call; nor on a class no call can run on yet) */
   else if (at == ELAB_NO)
-    none = ((late && (!d || (d->body && (d->kind == LR_UNDEF || d->kind == LR_REMOVE)))) || (removed && (!d || d->kind == LR_REMOVE))) &&
+    none = ((late && (!d || (d->body && (d->kind == LR_UNDEF || d->kind == LR_REMOVE)))) || (removed && (!d || d->kind == LR_REMOVE)) ||
+            (!sg && !(flags & CT_CAPTURE) && rcls >= 0 && d && d->kind == LR_UNDEF &&
+             !comp_is_undeffed_in_chain(c, rcls, name))) &&
            elab_class_live_at(c, rcls, on_class, p);
   else if (m.win == ELAB_YES) {
     n = m.n;

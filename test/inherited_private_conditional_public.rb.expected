@@ -1,0 +1,10 @@
+inherited, not run: private method 'off' called for an instance of Under1
+inherited, run: 3
+module, not run: private method 'moff' called for an instance of Under3
+module, run: 4
+public then private: private method 'both' called for an instance of Under5
+before the word: private method 'late' called for an instance of Under6
+after the word: 6
+public_send, not run: private method 'sent' called for an instance of Under7
+send, not run: 7
+the superclass: private method 'sent' called for an instance of Base7

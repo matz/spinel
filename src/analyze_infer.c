@@ -9388,10 +9388,11 @@ static int infer_string_recv_call(Compiler *c, int id, const NodeTable *nt, cons
          run time whether it captures, so take the shape that answers both:
          sp_re_scan_poly pushes the whole match when the pattern has no groups
          and a captures row when it does (#3389). */
-      if (infer_type(c, argv[0]) == TY_REGEX) { *out = TY_POLY_ARRAY; return 1; }
-      /* so is a BOXED pattern, a Regexp or a String only at run time, as the
-         poly-receiver rule already has it (sp_scan_boxed_poly) */
-      if (infer_type(c, argv[0]) == TY_POLY) { *out = TY_POLY_ARRAY; return 1; }
+      TyKind pt = infer_type(c, argv[0]);
+      /* Until a constant's type settles, a String array would make each
+         bind a whole capture row to its first parameter and nil to the rest. */
+      if (pt == TY_UNKNOWN && g_infer_optimistic) { *out = TY_UNKNOWN; return 1; }
+      if (pt == TY_REGEX || pt == TY_POLY) { *out = TY_POLY_ARRAY; return 1; }
       { *out = TY_STR_ARRAY; return 1; }
     }
     /* blockless gsub(pattern) and gsub!(pattern): an Enumerator of matches,

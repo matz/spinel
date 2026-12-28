@@ -27836,6 +27836,14 @@ static int env_box_str_key_arg(Compiler *c, int id, const char *nm) {
              k == NK_TrueNode || k == NK_FalseNode;
   return pure && repr_as_ty(c, a) != TY_STRING ? a : -1;
 }
+/* (a walk that answers its receiver: ENV itself, not the Hash that ENV's arm walked) */
+static int env_box_walk_answers_self(Compiler *c, int id, const char *n) {
+  static const char *const K[] = { "each", "each_pair", "each_key", "each_value", "each_entry", "each_with_index",
+                                   "reverse_each", "each_slice", "each_cons", NULL };
+  if (nt_ref(c->nt, id, "block") < 0 || repr_of(c, id).kind != RK_BOXED) return 0;
+  for (int i = 0; K[i]; i++) if (sp_streq(n, K[i])) return 1;
+  return 0;
+}
 static int emit_call_env_box_read(Compiler *c, int id, Buf *b) {
   int rv = nt_ref(c->nt, id, "receiver");
   const char *nm = nt_str(c->nt, id, "name");
@@ -27898,7 +27906,10 @@ static int emit_call_env_box_read(Compiler *c, int id, Buf *b) {
   if (ka >= 0) emit_boxed(c, ka, &kb);
   /* (ENV's own call takes the key's String: a Hash of the environment answers a Symbol's miss where ENV raises) */
   if (ka >= 0) buf_printf(b, "((void)sp_poly_arg_str_chk(%s), ", kb.p ? kb.p : "sp_box_nil()");
+  int self = env_box_walk_answers_self(c, id, nm), ts = self ? ++g_tmp : 0;
+  if (self) buf_printf(b, "({ sp_RbVal _t%d = ", ts);
   env_box_arm(c, id, rv, etext, b);
+  if (self) buf_printf(b, "; _t%d.tag == SP_TAG_OBJ && _t%d.v.p == _t%d.v.p ? %s : _t%d; })", ts, ts, te, rref, ts);
   if (ka >= 0) buf_puts(b, ")");
   free(kb.p);
   buf_puts(b, " : ");

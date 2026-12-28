@@ -17898,7 +17898,7 @@ sp_PolyArray *sp_poly_enum_recv_arr(sp_RbVal v, const char *nm) { v = sp_arr_res
   if (v.tag != SP_TAG_OBJ) sp_raise_nomethod(sp_nomethod_msg(nm, v));
   if (!(sp_poly_is_array_kind(v.cls_id) || sp_poly_is_hash_kind(v.cls_id) ||
         v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE || v.cls_id == SP_BUILTIN_OBJ_RANGE ||
-        (v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p) || sp_poly_io_lines_p(v))) {
+        (v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p) || v.cls_id == SP_BUILTIN_ENV || sp_poly_io_lines_p(v))) {
     sp_RbVal sv = sp_poly_struct_values(v);
     if (sv.tag == SP_TAG_OBJ && sv.cls_id == SP_BUILTIN_POLY_ARRAY) return (sp_PolyArray *)sv.v.p;
     sp_PolyArray *ue = sp_poly_user_elems(v);
@@ -19671,9 +19671,9 @@ void sp_poly_iter_check(sp_RbVal v, const char *m) { v = sp_arr_res(v);
   if (sp_poly_io_lines_p(v) && (strcmp(m, "each_pair") == 0 || strcmp(m, "each_key") == 0 || strcmp(m, "each_value") == 0 ||
                                 strcmp(m, "index") == 0))
     sp_raise_poly_nomethod(m, v);
-  /* nor does a Hash, a Range or an Enumerator */
+  /* nor does a Hash, a Range, an Enumerator or ENV */
   if (v.tag == SP_TAG_OBJ && v.v.p && (sp_poly_is_hash_kind(v.cls_id) || sp_poly_is_range_kind(v.cls_id) ||
-                                       v.cls_id == SP_BUILTIN_ENUMERATOR) &&
+                                       v.cls_id == SP_BUILTIN_ENUMERATOR || v.cls_id == SP_BUILTIN_ENV) &&
       strcmp(m, "index") == 0)
     sp_raise_poly_nomethod(m, v);
   sp_poly_walk_check(v, m);
@@ -19684,7 +19684,7 @@ void sp_poly_walk_check(sp_RbVal v, const char *m) {
   if (v.tag == SP_TAG_OBJ &&
       (v.cls_id >= 0 || sp_poly_is_array_kind(v.cls_id) ||
        sp_poly_is_hash_kind(v.cls_id) || sp_poly_is_range_kind(v.cls_id) || v.cls_id == SP_BUILTIN_ENUMERATOR ||
-       sp_poly_io_lines_p(v)))
+       v.cls_id == SP_BUILTIN_ENV || sp_poly_io_lines_p(v)))
     return;
   sp_raise_poly_nomethod(m, v);
 }
@@ -21553,6 +21553,7 @@ sp_int sp_sock_sendmsg_nb_args(sp_File *f, sp_PolyArray *a, sp_RbVal exc, sp_boo
 }
 
 sp_RbVal sp_poly_iter_walk(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENV) return sp_env_box_read(v);   /* its pairs as they are now */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_DIR && v.v.p)
     return sp_enum_walker_boxed(sp_dir_each_enumerator((sp_Dir *)v.v.p));
   if (sp_poly_io_lines_p(v)) return sp_enum_walker_boxed(sp_poly_io_as_lines(v));

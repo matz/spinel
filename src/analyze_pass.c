@@ -34690,18 +34690,22 @@ static int register_proc_numbered(Compiler *c, int create) {
 static const NodeTable *ple_nt = NULL;
 static int ple_ntc = -1;
 static char *ple_escaped = NULL;
-/* Writes whose value is a proc/lambda literal, collected once per build so
-   marking a bare local read doesn't rescan the whole node table per argument
-   (each such write is (scope, name) -> literal id). Proc-literal writes are
-   rare, so a flat list walked per mark is plenty. */
-static int *ple_pw = NULL;      /* quads: kind (0 local / 1 const / 2 ivar),
-                                   scope-or-class index, write node, literal */
-static int ple_npw = 0;
+/* What the writes store that may be a proc/lambda literal: the literal, or the read of a variable or constant that holds
+   one. Collected once per build so marking a bare local read doesn't rescan the whole node table per argument. The
+   entries of one name are linked, oldest first. */
+typedef struct { int kind /* 0 local / 1 const / 2 ivar */, idx /* its scope or class */, write, value, next, out; } PleHeld;
+static PleHeld *ple_held = NULL;
+static int ple_nheld = 0, ple_capheld = 0;
+static ANameHash ple_names;                       /* the names written ... */
+static int *ple_ends = NULL, ple_capends = 0;     /* ... and each one's first and last entry */
+static int *ple_todo = NULL, ple_captodo = 0;     /* the entries that escape (out), to follow (ple_entry_escapes) */
 /* Mark node `x` as escaping. If `x` is a bare local read of a proc, mark the
    proc LITERAL assigned to that local too: `f = ->(a){...}; g([f])` escapes the
    literal even though the container/arg holds a reference, not the literal
    itself (#3175). */
 static void ple_mark_escaped(Compiler *c, int x);
+static int ple_next_held(Compiler *c, int x, int after);
+static void ple_entry_escapes(Compiler *c, int i);
 /* Do ivar nodes `a` and `b` name the same slot (holder_of_node)? A module
    or class body's `@b = ->(c) { }` runs in a scope of no class, yet its
    @b is the one the body's singleton methods (`def self.b = @b`) read: the
@@ -34777,28 +34781,42 @@ static void ple_mark_escaped(Compiler *c, int x) {
      `A = ->(x){...}; run(A)` hands the lambda to a method that calls it, and
      the literal kept the no-evidence int default -- `x[0]` on an Array
      argument compiled as an integer bit read and answered 0 (#3968). */
-  int want_kind;
-  int want_idx = -1;
-  if (xk == NK_LocalVariableReadNode) {
-    Scope *sc = comp_scope_of(c, x);
-    if (!sc) return;
-    want_kind = 0; want_idx = (int)(sc - c->scopes);
-  }
-  else if (nt_is_const_ref_kind(xk)) want_kind = 1;
-  else if (xk == NK_InstanceVariableReadNode) {
-    Scope *sc = comp_scope_of(c, x);
-    want_kind = 2; want_idx = sc ? sc->class_id : -1;
-  }
-  else return;
-  const char *vn = key_name(c, x);
-  if (!vn) return;
-  for (int i = 0; i < ple_npw; i++) {
-    if (ple_pw[i * 4] != want_kind) continue;
-    const char *wn = nt_str(nt, ple_pw[i * 4 + 2], "name");
-    if (!wn || !sp_streq(wn, vn)) continue;
-    if (want_kind != 1 && ple_pw[i * 4 + 1] != want_idx &&
-        !(want_kind == 2 && (ivar_same_holder(c, ple_pw[i * 4 + 2], x) || ivar_inherited_holder(c, ple_pw[i * 4 + 2], x)))) continue;
-    ple_escaped[ple_pw[i * 4 + 3]] = 1;
+  for (int i = ple_next_held(c, x, -1); i >= 0; i = ple_next_held(c, x, i)) ple_entry_escapes(c, i);
+}
+/* Is entry e's write, of the name x reads, a write of the variable or constant x reads? */
+static int ple_held_read_by(Compiler *c, const PleHeld *e, int x) {
+  NodeKind xk = nt_kind(c->nt, x);
+  if (nt_is_const_ref_kind(xk)) return e->kind == 1;
+  Scope *sc = comp_scope_of(c, x);
+  if (xk == NK_LocalVariableReadNode) return e->kind == 0 && sc && e->idx == (int)(sc - c->scopes);
+  return xk == NK_InstanceVariableReadNode && e->kind == 2 &&
+         (e->idx == (sc ? sc->class_id : -1) || ivar_same_holder(c, e->write, x) || ivar_inherited_holder(c, e->write, x));
+}
+/* The entry after `after` (-1: the first) whose write is of the variable or constant x reads, or -1 */
+static int ple_next_held(Compiler *c, int x, int after) {
+  NodeKind xk = nt_kind(c->nt, x);
+  if (xk != NK_LocalVariableReadNode && xk != NK_InstanceVariableReadNode && !nt_is_const_ref_kind(xk)) return -1;
+  const char *vn = after < 0 ? key_name(c, x) : NULL;
+  int name = vn ? anh_find(&ple_names, vn) : -1;
+  int i = after >= 0 ? ple_held[after].next : name >= 0 ? ple_ends[name * 2] : -1;
+  while (i >= 0 && !ple_held_read_by(c, &ple_held[i], x)) i = ple_held[i].next;
+  return i;
+}
+/* Entry i's value escapes, and what every write stores of a name it reads: each entry once */
+static void ple_entry_escapes(Compiler *c, int i) {
+  if (ple_held[i].out) return;
+  ple_held[i].out = 1;
+  SP_VEC_ENSURE(ple_todo, ple_captodo, 1, 64);
+  ple_todo[0] = i;
+  for (int n = 1; n > 0; ) {
+    int v = ple_held[ple_todo[--n]].value;
+    ple_escaped[v] = 1;
+    for (int k = ple_next_held(c, v, -1); k >= 0; k = ple_next_held(c, v, k)) {
+      if (ple_held[k].out) continue;
+      ple_held[k].out = 1;
+      SP_VEC_ENSURE(ple_todo, ple_captodo, n + 1, 64);
+      ple_todo[n++] = k;
+    }
   }
 }
 /* The proc literals among the value positions of a value, and how many
@@ -34841,11 +34859,32 @@ static void ple_mark_tail_literals(Compiler *c, int tail) {
   for (int q = 0; q < pl.nlit; q++) ple_escaped[pl.lit[q]] = 1;
   free(pl.lit);
 }
-typedef struct { Compiler *c; int any; } PleNames;
-static int ple_name_leaf(const VpLeaf *leaf, void *ud) {
-  PleNames *p = ud;
+/* Write w stores value, a literal or a read */
+static void ple_add_held(Compiler *c, int kind, int w, int value) {
+  const char *wn = nt_str(c->nt, w, "name");
+  if (!wn) return;
+  int name = anh_find(&ple_names, wn);
+  if (name < 0) {
+    anh_add(&ple_names, wn);
+    name = ple_names.n - 1;
+    SP_VEC_ENSURE(ple_ends, ple_capends, name * 2 + 2, 64);
+    ple_ends[name * 2] = ple_ends[name * 2 + 1] = -1;
+  }
+  Scope *sc = comp_scope_of(c, w);
+  SP_VEC_ENSURE(ple_held, ple_capheld, ple_nheld + 1, 64);
+  ple_held[ple_nheld] = (PleHeld){ kind, kind == 0 ? (int)(sc - c->scopes) : kind == 2 && sc ? sc->class_id : -1, w, value, -1, 0 };
+  int last = ple_ends[name * 2 + 1];
+  if (last >= 0) ple_held[last].next = ple_nheld;
+  else ple_ends[name * 2] = ple_nheld;
+  ple_ends[name * 2 + 1] = ple_nheld++;
+}
+/* The reads a write's value may be: it stores what the variable or constant read holds */
+typedef struct { Compiler *c; int kind, w; } PleCopy;
+static int ple_copy_leaf(const VpLeaf *leaf, void *ud) {
+  PleCopy *p = ud;
   NodeKind k = leaf->kind == VPK_EXPR ? nt_kind(p->c->nt, leaf->node) : NK_NONE;
-  if (k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || nt_is_const_ref_kind(k)) p->any = 1;
+  if (k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || nt_is_const_ref_kind(k))
+    ple_add_held(p->c, p->kind, p->w, leaf->node);
   return 0;
 }
 static int ple_ivar_has_reader(Compiler *c, int w) {
@@ -34857,68 +34896,55 @@ static int ple_ivar_has_reader(Compiler *c, int w) {
     if (comp_is_reader(&c->classes[k], rn) && (k == h.cid || comp_ivar_index(&c->classes[k], h.name) >= 0)) return 1;
   return 0;
 }
+static void ple_free(void) {
+  free(ple_escaped); free(ple_held); free(ple_ends); free(ple_todo);
+  anh_free(&ple_names); ple_names = (ANameHash){0};
+  ple_escaped = NULL; ple_held = NULL; ple_ends = NULL; ple_todo = NULL;
+  ple_nheld = ple_capheld = ple_capends = ple_captodo = 0;
+  ple_nt = NULL; ple_ntc = -1;
+}
 static void ple_build(Compiler *c) {
   const NodeTable *nt = c->nt;
   int n = nt->count;
-  free(ple_escaped);
+  ple_free();
   ple_escaped = calloc((size_t)(n > 0 ? n : 1), 1);
   ple_nt = nt; ple_ntc = n;
   if (!ple_escaped) return;
   /* Collect proc-literal local writes first: ple_mark_escaped consults this
      instead of rescanning the table per marked argument. */
-  free(ple_pw); ple_pw = NULL; ple_npw = 0;
-  {
-    int cap = 0;
-    for (int w = 0; w < n; w++) {
-      NodeKind wk = nt_kind(nt, w);
-      int kind;   /* -1: a write nothing finds a literal through by name */
-      if (wk == NK_LocalVariableWriteNode) kind = 0;
-      else if (wk == NK_ConstantWriteNode || wk == NK_ConstantPathWriteNode) kind = 1;
-      else if (wk == NK_InstanceVariableWriteNode) kind = 2;
-      else if (wk == NK_GlobalVariableWriteNode || wk == NK_ClassVariableWriteNode) kind = -1;
-      else continue;
-      int val = nt_ref(nt, w, "value");
-      if (val < 0 || val >= n || nt_kind(nt, val) == NK_NONE) continue;
-      PleLeaves pl = { c, NULL, 0, 0, 0 };
-      for_each_value_position(nt, val, VP_AND_LEFT | VPS_ALL, ple_leaf, &pl);
-      Scope *sc = comp_scope_of(c, w);
-      for (int q = 0; q < pl.nlit; q++) {
-        /* one of several values of a join (`f && lambda { }`, `f ? lambda { } :
-           nil`): the slot is shared with values this scan cannot see, and is
-           called as a poly, as a `||=` fallback's is */
-        if (pl.nleaf > 1) ple_escaped[pl.lit[q]] = 1;
-        if (kind < 0 || (!sc && kind != 1)) continue;
-        if (ple_npw >= cap) {
-          cap = cap ? cap * 2 : 64;
-          ple_pw = sp_xrealloc(ple_pw, sizeof(int) * 4 * (size_t)cap);
-        }
-        ple_pw[ple_npw * 4] = kind;
-        ple_pw[ple_npw * 4 + 1] = kind == 0 ? (int)(sc - c->scopes)
-                                : kind == 2 ? (sc ? sc->class_id : -1) : -1;
-        ple_pw[ple_npw * 4 + 2] = w;
-        ple_pw[ple_npw * 4 + 3] = pl.lit[q];
-        ple_npw++;
-      }
-      free(pl.lit);
+  for (int w = 0; w < n; w++) {
+    NodeKind wk = nt_kind(nt, w);
+    int kind;   /* -1: a write nothing finds a literal through by name */
+    if (wk == NK_LocalVariableWriteNode) kind = 0;
+    else if (wk == NK_ConstantWriteNode || wk == NK_ConstantPathWriteNode) kind = 1;
+    else if (wk == NK_InstanceVariableWriteNode) kind = 2;
+    else if (wk == NK_GlobalVariableWriteNode || wk == NK_ClassVariableWriteNode) kind = -1;
+    else continue;
+    int val = nt_ref(nt, w, "value");
+    if (val < 0 || val >= n || nt_kind(nt, val) == NK_NONE) continue;
+    PleLeaves pl = { c, NULL, 0, 0, 0 };
+    for_each_value_position(nt, val, VP_AND_LEFT | VPS_ALL, ple_leaf, &pl);
+    int found = kind >= 0 && (comp_scope_of(c, w) || kind == 1);
+    for (int q = 0; q < pl.nlit; q++) {
+      /* one of several values of a join (`f && lambda { }`, `f ? lambda { } :
+         nil`): the slot is shared with values this scan cannot see, and is
+         called as a poly, as a `||=` fallback's is */
+      if (pl.nleaf > 1) ple_escaped[pl.lit[q]] = 1;
+      if (found) ple_add_held(c, kind, w, pl.lit[q]);
     }
+    if (found && pl.nleaf > pl.nlit) {
+      PleCopy copy = { c, kind, w };
+      for_each_value_position(nt, val, VP_AND_LEFT | VPS_ALL, ple_copy_leaf, &copy);
+    }
+    free(pl.lit);
   }
   /* An attr_reader answers its ivar as a method's tail does (`class << self;
      attr_reader :b; end` for a body's `@b = ->(c) { }`, or an instance's
      `attr_reader :b` for one `initialize` writes): the caller of `V.b` has
      the type-erased proc, so the literal escapes. An instance ivar's reader
      may be declared by any class that has the slot (a subclass's). */
-  for (int i = 0; i < ple_npw; i++)
-    if (ple_pw[i * 4] == 2 && ple_ivar_has_reader(c, ple_pw[i * 4 + 2])) ple_escaped[ple_pw[i * 4 + 3]] = 1;
-  /* (and the literal a name holds, written there: `@h = HANDLER` behind a reader hands out HANDLER's lambda) */
-  NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, w) {
-    int val = nt_ref(nt, w, "value");
-    if (val < 0 || val >= n) continue;
-    PleNames pn = { c, 0 };
-    for_each_value_position(nt, val, VP_AND_LEFT | VPS_ALL, ple_name_leaf, &pn);
-    if (!pn.any || !ple_ivar_has_reader(c, w)) continue;
-    PleMark m = { c, -1 };
-    for_each_value_position(nt, val, VP_AND_LEFT | VPS_ALL, ple_mark_leaf, &m);
-  }
+  for (int i = 0; i < ple_nheld; i++)
+    if (ple_held[i].kind == 2 && ple_ivar_has_reader(c, ple_held[i].write)) ple_entry_escapes(c, i);
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     int ca = nt_ref(nt, id, "arguments");
     if (ca < 0) continue;
@@ -42632,8 +42658,7 @@ void analyze_pass_caches_free(Compiler *c) {
   free(bsi_key.roots); free(bsi_key.nscope); free(bsi_key.def); free(bsi_key.blk);
   memset(&bsi_key, 0, sizeof bsi_key);
 
-  free(ple_escaped); free(ple_pw);
-  ple_escaped = NULL; ple_pw = NULL; ple_npw = 0; ple_nt = NULL; ple_ntc = -1;
+  ple_free();
 
   anh_free(&cr_set); memset(&cr_set, 0, sizeof cr_set);
   cr_set_arr = NULL; cr_set_n = 0; cr_set_last = NULL;

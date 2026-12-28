@@ -3449,7 +3449,7 @@ static int scg_const_arg_shape(const NodeTable *nt, int node) {
   int sc; const int *sv = nt_call_args(nt, node, &sc);
   if (sc != 1 || nt_kind(nt, sv[0]) != NK_SymbolNode) return 0;
   const char *sym = nt_str(nt, sv[0], "value");
-  return sym && (!strncmp(sym, "__spinel_cg_", 12) || !strncmp(sym, "__spinel_cgp_", 13) || !strncmp(sym, "__spinel_cgi_", 13));
+  return scg_getter_const(sym) != NULL;
 }
 static void reject_dynamic_mixin_args(Compiler *c) {
   const NodeTable *nt = c->nt;
@@ -3587,8 +3587,8 @@ static int dyn_class_ref(Compiler *c, int k, int *holder) {
    as m is. A parent that may not be read twice (a call's answer) is held
    in a local first (dyn_path_hold_root). `defined?(m::Foo)` is the same
    lookup, answering "constant" or nil. A path in a
-   class or module definition (its name or its superclass) or in a rescue
-   list stays refused (#10955). (A value
+   class or module definition (its name or its superclass), or one a write
+   is to, stays refused (#10955). (A value
    constant with a VALUE parent is read by a run-time switch on the
    parent's class, and a leaf one class has is that class.) */
 /* For the parent `m::Nest` of `m::Nest::Foo`: 1 when the path's root is a
@@ -4124,6 +4124,30 @@ static int dyn_arm_asked(NodeTable *nt, int a, int dq) {
   nt_node_set_ref(nt, d, "value", a);
   return d;
 }
+/* m::Foo that finds no Foo, for m with a const_missing of the program's (its own or a superclass's): `K >= m ?
+   m.const_missing(:Foo) : miss` for each class K that defines one (a module's own answers for the module alone; one
+   a module defines for what it extends, or Module itself, answers where m.is_a?(K)).
+   m is read again by dyn_parent_copy(par). */
+static int dyn_const_missing(Compiler *c, int par, const char *nm, int miss) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  for (int s = 0; s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    if (sc->class_id < 0 || sc->class_id >= c->nclasses || !sc->name || !sp_streq(sc->name, "const_missing")) continue;
+    int k = sc->class_id, sym = nt_new_node(nt, "SymbolNode"), els = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
+    nt_node_set_str(nt, sym, "value", nm);
+    int kc = te_const(nt, c->classes[k].name);
+    if (kc >= 0) comp_node_set_class(c, kc, k);
+    nt_node_set_ref(nt, els, "statements", te_stmts1(nt, miss));
+    int mc = dyn_parent_copy(nt, par);
+    int ask = !sc->is_cmethod ? te_call(nt, mc, "is_a?", te_args1(nt, kc), -1) :
+              te_call(nt, kc, comp_class_is_module(c, &c->classes[k]) ? "equal?" : ">=", te_args1(nt, mc), -1);
+    nt_node_set_ref(nt, ifn, "predicate", ask);
+    nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, te_call(nt, dyn_parent_copy(nt, par), "const_missing", te_args1(nt, sym), -1)));
+    nt_node_set_ref(nt, ifn, "subsequent", els);
+    miss = ifn;
+  }
+  return miss;
+}
 /* `x rescue nil` */
 static int dyn_rescue_nil(NodeTable *nt, int x) {
   int r = nt_new_node(nt, "RescueModifierNode");
@@ -4144,10 +4168,6 @@ static int dyn_path_hold_root(Compiler *c, int id, const unsigned char *keep, in
   while (nt_kind(nt, nt_ref(nt, below, "parent")) == NK_ConstantPathNode) below = nt_ref(nt, below, "parent");
   int root = nt_ref(nt, below, "parent"), pp = par[top];
   if (pp < 0 || (top < n0 && keep[top])) return -1;
-  /* (`tr()::Foo ||= 1` holds its path as the write's target) */
-  NodeKind pk = nt_kind(nt, pp);
-  if (pk == NK_ConstantPathWriteNode || pk == NK_ConstantPathOrWriteNode || pk == NK_ConstantPathAndWriteNode ||
-      pk == NK_ConstantPathOperatorWriteNode) return -1;
   int defd = id < n0 && defq[id] >= 0;
   if (!defd) for (int p = pp; p >= 0; p = par[p]) if (nt_kind(nt, p) == NK_DefinedNode) return -1;
   char v[48];
@@ -4191,10 +4211,13 @@ static void desugar_dyn_parent_class_leaf(Compiler *c) {
   NT_FOREACH_KIND(nt, NK_ModuleNode, id) {
     int r = nt_ref(nt, id, "constant_path"); if (r >= 0 && r < n0) keep[r] = 1;
   }
-  NT_FOREACH_KIND(nt, NK_RescueNode, id) {
-    int en = 0; const int *ev = nt_arr(nt, id, "exceptions", &en);
-    for (int i = 0; i < en; i++) if (ev[i] >= 0 && ev[i] < n0) keep[ev[i]] = 1;
-  }
+  /* (a write's target is no expression either: `m::Foo = 1`) */
+  static const NodeKind wk[] = { NK_ConstantPathWriteNode, NK_ConstantPathOrWriteNode, NK_ConstantPathAndWriteNode,
+                                 NK_ConstantPathOperatorWriteNode };
+  for (size_t w = 0; w < sizeof wk / sizeof *wk; w++)
+    NT_FOREACH_KIND(nt, wk[w], id) {
+      int r = nt_ref(nt, id, "target"); if (r >= 0 && r < n0) keep[r] = 2;
+    }
   int *defq = sp_xmalloc(sizeof(int) * ((size_t)n0 + 1));   /* the defined? that asks for the path itself */
   for (int i = 0; i < n0; i++) defq[i] = -1;
   NT_FOREACH_KIND(nt, NK_DefinedNode, id) {
@@ -4207,7 +4230,7 @@ static void desugar_dyn_parent_class_leaf(Compiler *c) {
     if (par < 0) continue;
     NodeKind pk = nt_kind(nt, par);
     /* (a constant parent names its class at compile time, unless it holds a value: `Par = (c ? Foo : nil)`) */
-    if (pk == NK_ConstantReadNode && (keep[id] || !dyn_value_const(c, par))) continue;
+    if (pk == NK_ConstantReadNode && (keep[id] == 1 || !dyn_value_const(c, par))) continue;
     if (pk == NK_ConstantPathNode && !dyn_path_value_root(c, par)) continue;
     const char *nm = nt_str(nt, id, "name");
     int nested = 0;
@@ -4239,8 +4262,8 @@ static void desugar_dyn_parent_class_leaf(Compiler *c) {
                  "a middle name of the path and %s each name classes or modules in more than one scope "
                  "(see docs/limitations.md)", nm, nm);
       else snprintf(msg, sizeof msg, "a constant path through a run-time value (`<value>::%s`) in a class or module "
-               "definition or a rescue list, or through a call's answer as the target of a write or inside "
-               "`defined?` of more than the path, is not supported when classes or modules in more than one scope are named %s (see docs/limitations.md)", nm, nm);
+               "definition or as the target of a write, or through a call's answer in the target of a write or "
+               "inside `defined?` of more than the path, is not supported when classes or modules in more than one scope are named %s (see docs/limitations.md)", nm, nm);
       unsupported_feature_collect(c, id, msg);
       continue;
     }
@@ -4353,7 +4376,7 @@ static void desugar_dyn_parent_class_leaf(Compiler *c) {
     nt_node_set_ref(nt, oif, "predicate", te_call(nt, dyn_parent_copy(nt, par), "equal?", te_args1(nt, te_const(nt, "Object")), -1));
     nt_node_set_ref(nt, oif, "statements", te_stmts1(nt, te_call(nt, -1, "raise", oargs, -1)));
     nt_node_set_ref(nt, oif, "subsequent", oels);
-    nt_node_set_ref(nt, mif, "statements", te_stmts1(nt, oif));
+    nt_node_set_ref(nt, mif, "statements", te_stmts1(nt, dq >= 0 ? oif : dyn_const_missing(c, par, nm, oif)));
     nt_node_set_ref(nt, mif, "subsequent", tels);
     int els = nt_new_node(nt, "ElseNode");
     if (dq >= 0) mif = nt_new_node(nt, "NilNode");

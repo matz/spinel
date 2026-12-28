@@ -15182,6 +15182,7 @@ void elab_mark_versions(Compiler *c) {
   LrScopeKey *keys = NULL;
   int nk = 0;
   if (!r || !r->recorded) return;
+  c->ver_mark_gen++;
   for (int s = 1; s < c->nscopes; s++) {
     Scope *sc = &c->scopes[s];
     if (sc->versioned || sc->replaced) { sc->versioned = sc->replaced = 0; comp_touch_scope(sc->idx); }
@@ -35812,6 +35813,7 @@ int elab_attr_mixed(Compiler *c, const ElabEntry *e) {
 /* See analyze.h. */
 void elab_attr_scope(Compiler *c, const ElabEntry *e, int scope) {
   LrHist *h = c->lrec ? lr_hist(c->lrec, e->cls, e->sg, e->name, 0) : NULL;
+  c->ver_mark_gen++;
   if (e->version) { h->v[e->version - 1].scope = scope; return; }
   for (int j = 0; h && j < h->n; j++)
     if (h->v[j].node == e->node && h->v[j].kind == e->kind) {

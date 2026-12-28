@@ -1945,6 +1945,7 @@ void cplan_root_ahead_free(Compiler *c) {
     free(c->root_ahead[i].name); free(c->root_ahead[i].bi); free(c->root_ahead[i].cls); free(c->root_ahead[i].listed);
   }
   if (c->both_names) { sp_strset_free_owned((SpStrSet *)c->both_names); free(c->both_names); c->both_names = NULL; }
+  if (c->guard_names) { sp_strset_free_owned((SpStrSet *)c->guard_names); free(c->guard_names); c->guard_names = NULL; }
   free(c->root_ahead); c->root_ahead = NULL; c->nroot_ahead = c->croot_ahead = 0;
 }
 /* See call_plan.h. */
@@ -2007,8 +2008,11 @@ int cplan_root_default(Compiler *c, int id, const char **ahead, int *ahead_ci, i
 int cplan_root_split0(Compiler *c, int id, TyKind ret) {
   const char *ahead[CPLAN_ROOT_AHEAD], *name = nt_str(c->nt, id, "name");
   int nahead = 0;
-  if (!name || sp_streq(name, "freeze") || root_name_both(c, name)) return 0;
+  if (!name || sp_streq(name, "freeze")) return 0;
   int mi = cplan_root_default(c, id, ahead, NULL, CPLAN_ROOT_AHEAD, &nahead);
+  /* (a method that holds a builtin class's def of the name as a branch, Rational's to_i, answers that class's values too) */
+  if (mi >= 0 && root_name_both(c, name) && ((c->guard_names && sp_strset_has((const SpStrSet *)c->guard_names, name)) || nt_int(c->nt, c->scopes[mi].def_node, "fold_own", 0)))
+    return 0;
   /* (a method that yields, or one with no value for a typed slot, stays with the plain default) */
   return mi >= 0 && nahead > 0 && !c->scopes[mi].yields && (ret == TY_POLY || !method_is_void(&c->scopes[mi]));
 }

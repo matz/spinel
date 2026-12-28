@@ -75687,6 +75687,7 @@ static void both_walk(NodeTable *nt, int id, SpStrSet *side, SpStrSet *both, int
 int note_root_names_both(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   SpStrSet side[3] = {{0}};   /* a builtin class's, a module's, Object's or Kernel's */
+  SpStrSet guard[3] = {{0}}, none = {0};   /* (guard[0]: a guard class's names, collected as one side alone) */
   if (!c->both_names) c->both_names = sp_xcalloc(1, sizeof(SpStrSet));
   int n0 = nt->count;
   for (int m = 0; m < n0; m++) {
@@ -75699,8 +75700,12 @@ int note_root_names_both(Compiler *c) {
     int root = sp_streq(cn, "Object") || sp_streq(cn, "Kernel") || sp_streq(cn, "BasicObject");
     if (!root && !mod && builtin_core_class_slot(cn) < 0 && !is_builtin_class_name(cn)) continue;
     both_walk(nt, class_def_body(nt, m), side, c->both_names, root ? 2 : mod ? 1 : 0);
+    if (mo_guard_class(cn)) both_walk(nt, class_def_body(nt, m), guard, &none, 0);
   }
   for (int j = 0; j < 3; j++) sp_strset_free_owned(&side[j]);
+  if (!c->guard_names) c->guard_names = sp_xcalloc(1, sizeof(SpStrSet));
+  else sp_strset_free_owned((SpStrSet *)c->guard_names);
+  *(SpStrSet *)c->guard_names = guard[0];
   return 0;
 }
 
@@ -75772,6 +75777,7 @@ int desugar_object_method_builtin_overrides(Compiler *c) {
         if (no < 32) { ovr[no] = o->def; ovc[no] = o->cls; ocls[no] = o->g; no++; }
       }
       if (bad || no == 0) continue;
+      nt_node_set_int(nt, odef, "fold_own", 1);   /* (cplan_root_split0) */
       mo_fold_defaults(c, nt, odef, ovr, ocls, no);
       /* if is_a?(A) then A's body elsif ... else Object's body end */
       int obody = nt_ref(nt, odef, "body");

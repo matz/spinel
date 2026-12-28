@@ -6329,6 +6329,8 @@ static int emit_poly_array_map_bang(Compiler *c, int id, Buf *b, const NodeTable
 /* `poly.split` / `lines` / `each_line` on a boxed String value (#3186). */
 static int emit_poly_string_lines_split(Compiler *c, int id, Buf *b, const NodeTable *nt,
                                         const char *name, int recv, int argc, const int *argv, int blk) {
+  /* (a super's call is the builtin's, whatever the program defines under the name) */
+  int user_named = user_defines_or_reads(c, name) && !cplan_builtin_call(c, id);
   if (sp_streq(name, "split") && (argc == 0 || argc == 1 || argc == 2) && blk < 0) {
     int tv = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_expr(c, recv, b);
@@ -6340,7 +6342,7 @@ static int emit_poly_string_lines_split(Compiler *c, int id, Buf *b, const NodeT
   }
   if (sp_streq(name, "lines") && blk < 0 &&
       (argc == 0 || poly_lines_args(c, argc, argv)) && string_line_args(c, argc, argv) &&
-      !user_defines_or_reads(c, name)) {
+      !user_named) {
     int boxed = repr_of(c, id).kind == RK_BOXED;
     if (boxed) buf_puts(b, "sp_box_str_array(");
     emit_string_lines_array(c, recv, argc, argv, b);
@@ -6348,14 +6350,14 @@ static int emit_poly_string_lines_split(Compiler *c, int id, Buf *b, const NodeT
     return 1;
   }
   if (sp_streq(name, "each_line") && blk < 0 && string_line_args(c, argc, argv) &&
-      !user_defines_or_reads(c, name) && !poly_cls_value_owns(c, id, name)) {
+      !user_named && !poly_cls_value_owns(c, id, name)) {
     emit_string_line_enum(c, id, recv, argc, argv, b);
     return 1;
   }
   /* The boxed block form yields one line per step and returns self. */
   if (is_str_line_method(name) && nt_kind(nt, blk) == NK_BlockNode &&
       (argc == 0 || poly_lines_args(c, argc, argv)) && string_line_args(c, argc, argv) &&
-      !user_defines_or_reads(c, name)) {
+      !user_named) {
     int tr, ts, tc, n;
     emit_string_line_operands(c, recv, argc, argv, &tr, &ts, &tc, &n, b);
     int line = emit_string_line_loop_start(tr, ts, tc, n, name, b);

@@ -7327,7 +7327,7 @@ int an_builtin_root_enum_each(Compiler *c, int ci, const char *name) {
 int an_builtin_root_enum_super(Compiler *c, int ci, const char *name) {
   if (an_builtin_root_enum_each(c, ci, name)) return 1;
   if (comp_ary_is_hash(c, ci)) return an_builtin_root_enum(c, ci, name);
-  if (!comp_ary_is_array_proper(c, ci) || builtin_enum_name_index(name) < 0) return 0;
+  if (!comp_ary_is_array_proper(c, ci) || (builtin_enum_name_index(name) < 0 && !sp_streq(name, "to_set"))) return 0;
   return an_builtin_root_enum(c, ci, name) ||
          (!an_builtin_sub_each(c, ci) && (sp_streq(name, "take_while") || sp_streq(name, "drop_while") || sp_streq(name, "cycle")));
 }
@@ -18241,6 +18241,7 @@ static inline int demr_class_may_have_e2a(const DemrPass *ctx, int cid) {
   return ctx->class_has_e2a[cid];
 }
 
+static int demr_call_argc(const NodeTable *nt, int id);
 static int enum_stream_split(Compiler *c, int id, DemrPass *ctx);
 /* Does subtree n of a block jump by redo or retry outside a nested def, class or lambda? */
 static int to_h_block_jumps(const NodeTable *nt, int n) {
@@ -18255,10 +18256,20 @@ static int to_h_block_jumps(const NodeTable *nt, int n) {
 static int rewrite_poly_to_h_block(Compiler *c, int id, NodeTable *nt, const char *nm,
                                    DemrRecvTy *rty, DemrPass *ctx, int late) {
   if (!nm || !sp_streq(nm, "to_h") || nt_kind(nt, nt_ref(nt, id, "block")) != NK_BlockNode ||
-      nt_ref(nt, id, "arguments") >= 0) return 0;
+      demr_call_argc(nt, id) > 0) return 0;
   int trecv = nt_ref(nt, id, "receiver");
   if (trecv < 0) return 0;
   TyKind rt = rty ? demr_recv_ty(c, rty) : infer_type(c, trecv);
+  /* (a Hash subclass's object, where the builtin's to_h answers, a super's call among them: the Hash it holds first,
+     whose own to_h then takes the block) */
+  int own = cplan_builtin_call(c, id);
+  if (ty_is_object(rt) && comp_ary_is_hash(c, ty_object_class(rt)) && !nt_safe_nav(nt, id) &&
+      (own || call_target(c, id, ty_object_class(rt), "to_h", CT_METHODS, NULL) < 0)) {
+    int hash = an_interpose_recv_call(c, id, "to_h", -1);
+    if (hash < 0) return 0;
+    nt_mark_builtin_call(nt, hash);
+    return 1;
+  }
   if (rt != TY_POLY) return 0;
   for (int ci = 0; ci < c->nclasses; ci++)
     if (call_target(c, id, ci, "to_h", CT_OWN, NULL) >= 0) return 0;
@@ -56201,7 +56212,9 @@ static void lower_builtin_supers(Compiler *c) {
     const char *rname = st->class_id >= 0 ? c->classes[st->class_id].name : NULL;
     int prep_init = path == BSP_PREPENDED && is_initialize_name(mname) && builtin_init_mutable(rname);
     if (path == BSP_PREPENDED && is_initialize_name(mname) && !prep_init) continue;
-    if (!prep_init && !kfn && (sh & SAS_KW) && bare && !builtin_method_hands_keywords(sp.bowner, mname)) {
+    /* (String's line methods take their chomp written out, not from a `**k`) */
+    if (!prep_init && !kfn && (sh & SAS_KW) && bare &&
+        (!builtin_method_hands_keywords(sp.bowner, mname) || (is_str_line_method(mname) && s->kwrest_idx >= 0))) {
       assert(path != BSP_OBJECT);
       if (path == BSP_ARRAY)
         unsupported_feature(c, id, "a bare `super` from a method with keyword or `**` parameters into a builtin whose keyword "

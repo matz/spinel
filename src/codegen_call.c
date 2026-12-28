@@ -13877,6 +13877,9 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
       sp_streq(name, view_call_name(c, id)) && cplan_poly_arms(c, id).n == 0)
     return 0;
   if (recv < 0 || !rt_boxed) return 0;
+  /* A super into String's each_line or lines, whose self is boxed to keep a line that is the instance itself: the
+     builtin's loop (emit_poly_string_lines_split), with no class to pick */
+  if (is_str_line_method(name) && cplan_builtin_call(c, id)) return 0;
   if (argc == 0) return emit_poly_method_dispatch0(c, id, name, recv, argc, b);
   if (argc > 0) return emit_poly_method_dispatch_n(c, id, nt, name, recv, argc, argv, b);
   return 0;

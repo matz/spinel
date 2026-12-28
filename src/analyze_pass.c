@@ -34,7 +34,9 @@ static int boxed_store_widens(int how, int fit, TyKind arr) {
   TyKind e = ty_array_elem(arr);
   switch (how) {
   case BOXED_STORE_NUMERIC: return e == TY_INT || e == TY_FLOAT;
-  case BOXED_STORE_KIND: return vk_of_type(e) != fit;
+  /* (under promote a boxed Integer may be one past the word, which an
+     Array of Integers has no room for) */
+  case BOXED_STORE_KIND: return vk_of_type(e) != fit || (g_promote_mode && e == TY_INT);
   case BOXED_STORE_OPW_FLOAT: return e == TY_INT;
   default: return 1;
   }
@@ -7445,9 +7447,6 @@ static void bx_resolve_for(Compiler *c, BoxedSt *bx, int recv) {
 static int boxed_store_of(Compiler *c, int v, int *fit) {
   if (g_infer_optimistic) return BOXED_STORE_NONE;
   int k = value_kind(c, v);
-  /* (under promote a boxed Integer may be one past the word, which an
-     Array of Integers has no room for) */
-  if (g_promote_mode && k >= 0 && (k & VK_BASE_MASK) == TY_INT && infer_type(c, v) == TY_POLY) return BOXED_STORE_NUMERIC;
   if (k >= 0 && (k & VK_BASE_MASK) != VK_EMPTY) { *fit = k; return BOXED_STORE_KIND; }
   if (k == VK_UNSETTLED) return BOXED_STORE_NONE;
   return BOXED_STORE_ANY;
@@ -9538,8 +9537,123 @@ static int iwcu_param_boxed_idx_store(Compiler *c, Scope *lsc, LocalVar *lv, Iwc
   return changed;
 }
 
+static int layout_source_arg(Compiler *c, Scope *m, const int *argv, const ArgLayout *L, int i);
+/* The parameters and instance variables a walk back from an argument has
+   asked, each once (sc or cls, and the name). */
+typedef struct { struct { int sc, cls; const char *name; } at[64]; int n; } HashDeclWalk;
+static int hash_decl_enter(HashDeclWalk *w, int sc, int cls, const char *name) {
+  for (int i = 0; i < w->n; i++)
+    if (w->at[i].sc == sc && w->at[i].cls == cls && sp_streq(w->at[i].name, name)) return 0;
+  if (w->n == (int)(sizeof w->at / sizeof *w->at)) return 0;
+  w->at[w->n].sc = sc; w->at[w->n].cls = cls; w->at[w->n++].name = name;
+  return 1;
+}
+static int hash_declared(Compiler *c, int a, HashDeclWalk *w, int depth);
+static int hash_kept_kind(TyKind t) { return ty_is_hash(t) && t != TY_POLY_POLY_HASH; }
+/* ...an instance variable of class cls: declared, or written such a Hash,
+   by an assignment or through its writer */
+static int ivar_hash_declared(Compiler *c, int cls, const char *nm, HashDeclWalk *w, int depth) {
+  const NodeTable *nt = c->nt;
+  if (!nm || cls < 0 || !hash_decl_enter(w, -1, cls, nm)) return 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!class_ivar_pinned(&c->classes[k], nm)) continue;
+    int iv = comp_ivar_index(&c->classes[k], nm);
+    if (iv >= 0 && hash_kept_kind(c->classes[k].ivar_types[iv]) &&
+        (ivar_class_line(c, cls, k) || ivar_class_line(c, k, cls))) return 1;
+  }
+  vk_writes_build(c);
+  unsigned h = vk_name_hash(nm);
+  for (int i = vk_index_first(vk_writes.v, vk_writes.n, h); i < vk_writes.n && vk_writes.v[i].h == h; i++) {
+    int n = vk_writes.v[i].node;
+    if (vk_writes.v[i].vkind != 2 || nt_kind(nt, n) != NK_InstanceVariableWriteNode ||
+        !sp_streq(nt_str(nt, n, "name"), nm)) continue;
+    Scope *ws = comp_scope_of(c, n);
+    int wc = ws && ws->class_id >= 0 ? ws->class_id : c->toplevel_class;
+    if ((ivar_class_line(c, cls, wc) || ivar_class_line(c, wc, cls)) &&
+        hash_declared(c, nt_ref(nt, n, "value"), w, depth + 1)) return 1;
+  }
+  char setter[256];
+  snprintf(setter, sizeof setter, "%s=", nm + 1);
+  for (int id = an_calls_named_first(c, setter); id >= 0; id = an_calls_named_next(id)) {
+    int recv = nt_ref(nt, id, "receiver"), an = 0;
+    const int *av = nt_call_args(nt, id, &an);
+    TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
+    int k = ty_is_object(rt) ? ty_object_class(rt) : -1;
+    if (an == 1 && (k < 0 || ivar_class_line(c, cls, k) || ivar_class_line(c, k, cls)) &&
+        hash_declared(c, av[0], w, depth + 1)) return 1;
+  }
+  return 0;
+}
+/* ...parameter `nm` of `m`: declared, or handed such a Hash by a call */
+static int param_hash_declared(Compiler *c, Scope *m, const char *nm, HashDeclWalk *w, int depth) {
+  const NodeTable *nt = c->nt;
+  int mi = (int)(m - c->scopes), pi = -1, n = 0, found = 0;
+  LocalVar *lv = scope_local(m, nm);
+  if (lv && lv->rbs_seeded) return hash_kept_kind(lv->type);
+  if (!hash_decl_enter(w, mi, -1, nm)) return 0;
+  for (int i = 0; i < m->nparams && pi < 0; i++)
+    if (m->pnames[i] && sp_streq(m->pnames[i], nm)) pi = i;
+  const int *ids = pi >= 0 ? vk_call_candidates(c, mi, &n) : NULL;
+  for (int i = 0; i < n && !found; i++) {
+    if (nt_kind(nt, ids[i]) != NK_CallNode || backprop_call_target(c, ids[i]) != mi) continue;
+    int an = 0;
+    const int *av = nt_call_args(nt, ids[i], &an);
+    int kwh = an > 0 && nt_kind(nt, av[an - 1]) == NK_KeywordHashNode ? av[an - 1] : -1;
+    ArgLayout L;
+    arg_layout_untyped(c, m, av, kwh >= 0 ? an - 1 : an, kwh, &L);
+    int a = layout_source_arg(c, m, av, &L, pi);
+    arg_layout_free(&L);
+    found = a >= 0 && hash_declared(c, a, w, depth + 1);
+  }
+  return found;
+}
+/* Can the value `a` be a Hash of a declared kind, which no store widens? A
+   read is followed to what its variable is written or bound, and a call to
+   the instance variable its reader reads or to what its method answers. */
+static int hash_declared(Compiler *c, int a, HashDeclWalk *w, int depth) {
+  const NodeTable *nt = c->nt;
+  a = value_node_or_self(nt, a);
+  if (a < 0 || depth > 16) return 0;
+  NodeKind k = nt_kind(nt, a);
+  const char *nm = nt_str(nt, a, "name");
+  Scope *sc = comp_scope_of(c, a);
+  int own = sc && sc->class_id >= 0 ? sc->class_id : c->toplevel_class;
+  if (!nm) return 0;
+  if (k == NK_InstanceVariableReadNode) return ivar_hash_declared(c, own, nm, w, depth);
+  if (k == NK_LocalVariableReadNode && sc) {
+    LocalVar *lv = scope_local(sc, nm);
+    if (!lv || lv->is_block_param) return 0;
+    if (lv->is_param) return param_hash_declared(c, sc, nm, w, depth);
+    int si = (int)(sc - c->scopes);
+    if (!hash_decl_enter(w, si, -1, nm)) return 0;
+    for (int n = comp_lvw_first_sc(c, si, nm); n >= 0; n = comp_lvw_next_sc(c, n))
+      if (nt_kind(nt, n) == NK_LocalVariableWriteNode && comp_scope_of(c, n) == sc &&
+          sp_streq(nt_str(nt, n, "name"), nm) && hash_declared(c, nt_ref(nt, n, "value"), w, depth + 1)) return 1;
+    return 0;
+  }
+  if (k != NK_CallNode) return 0;
+  int mi = backprop_call_target(c, a);
+  if (mi >= 0) {
+    if (c->scopes[mi].ret_rbs_seeded) return hash_kept_kind(c->scopes[mi].ret);
+    int lv[16], n = method_value_leaves(c, mi, lv, 16);
+    for (int i = 0; i < n; i++) if (hash_declared(c, lv[i], w, depth + 1)) return 1;
+    return 0;
+  }
+  int recv = nt_ref(nt, a, "receiver");
+  TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
+  int cls = recv < 0 ? own : ty_is_object(rt) ? ty_object_class(rt) : -1;
+  MethodLookup ml = { .def_class = -1 };
+  if (cls < 0 || !call_attr_target(c, a, cls, nm, 0, &ml)) return 0;
+  return ivar_hash_declared(c, cls, ivar_name_of(nm), w, depth);
+}
+/* May the boxed value `v` be an Integer, for a Hash side of Integers? (One
+   not typed yet may.) */
+static int boxed_may_be_word(Compiler *c, int v, TyKind side) {
+  int fit = 0, how = side == TY_INT && v >= 0 ? boxed_store_of(c, v, &fit) : BOXED_STORE_NONE;
+  return side == TY_INT && (how != BOXED_STORE_KIND || fit == TY_INT);
+}
 /* Record index-write widening on a typed hash method parameter `lv`. */
-static int iwcu_param_hash_store(Compiler *c, LocalVar *lv, const IwcuStore *st) {
+static int iwcu_param_hash_store(Compiler *c, Scope *lsc, LocalVar *lv, const IwcuStore *st) {
   TyKind kt = st->kt, vt = st->vt;
   TyKind hkt = kt, hvt = vt;
   if (kt == TY_POLY && !st->is_merge) {
@@ -9558,6 +9672,11 @@ static int iwcu_param_hash_store(Compiler *c, LocalVar *lv, const IwcuStore *st)
     TyKind sv = vt == TY_POLY ? ty_hash_val(lv->type) : hvt;
     if (fold_evidence(&own, 0, 0, sk, sv) && own == lv->type) {
       if (pivs_hold_box_store(c)) return 0;
+      /* (under promote an Integer is boxed for the one past the word it may
+         be. A declared Hash of Integers, which nothing widens, takes each
+         that fits, and the store raises for one that does not) */
+      if (g_promote_mode && !lv->push_widened && (kt != TY_POLY || boxed_may_be_word(c, st->knode, sk)) &&
+          (vt != TY_POLY || boxed_may_be_word(c, st->vnode, sv)) && param_hash_declared(c, lsc, lv->name, &(HashDeclWalk){ .n = 0 }, 0)) return 0;
       if (!lv->push_widened) pivs_box_store_widened(c);
     }
   }
@@ -9601,7 +9720,7 @@ static int iwcu_param_store(Compiler *c, int id, Scope *lsc, LocalVar *lv, IwcuS
   if (st->is_idx_write && !st->is_push) {
     if (lv->type == TY_POLY) return changed | iwcu_param_boxed_idx_store(c, lsc, lv, st);
     if (!st->is_splice && ty_is_hash(lv->type) && lv->type != TY_POLY_POLY_HASH)
-      return changed | iwcu_param_hash_store(c, lv, st);
+      return changed | iwcu_param_hash_store(c, lsc, lv, st);
     return changed | iwcu_param_array_idx_store(c, lv, st);
   }
   if (st->is_push && !st->concat_scalar && (lv->type == TY_UNKNOWN || ty_is_array(lv->type))) {

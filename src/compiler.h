@@ -3700,6 +3700,11 @@ int cls_fact_excludes_instance(Compiler *c, int recv, int k);
 /* ...and as a Class object: may recv's value not be class k itself (a
    `new` on it then builds no k)? */
 int cls_fact_excludes_class_value(Compiler *c, int recv, int k);
+/* May the receiver recv of call hold class k of the program's, and has k a class method, or an accessor of
+   `class << self`, of the name? */
+int send_class_owns(Compiler *c, int call, int recv, int k, const char *name);
+/* ...for every class of the program's recv may hold: 0 none has, 1 some, 2 all */
+int send_classes_own(Compiler *c, int call, int recv, const char *name);
 /* (analyze_pass.c) Does call `id`'s receiver -- not self, not a constant --
    have a class fact that holds no Class object of a class or module that
    answers class method `nm` (comp_cmethod_candidates_at is empty)? Its call

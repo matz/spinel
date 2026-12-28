@@ -1,0 +1,27 @@
+5
+[:hid, 1]
+[:tot, 2]
+5
+[:hid, 1]
+[:tot, 2]
+top 5
+:top
+[:tophid, 1]
+[:tot, 2]
+top 5
+:top
+[:tophid, 1]
+[:tot, 2]
+top 5
+:top
+[:tophid, 1]
+[:tot, 2]
+top 5
+:top
+[:tophid, 1]
+[:tot, 2]
+top 5
+:top
+[:tophid, 1]
+[:tot, 2]
+private method 'hid' called for class Base

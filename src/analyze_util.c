@@ -8504,6 +8504,25 @@ int comp_self_call_mi(Compiler *c, int id, const char *name) {
   return mi;
 }
 
+/* See compiler.h. */
+int send_class_owns(Compiler *c, int call, int recv, int k, const char *name) {
+  if (c->classes[k].is_native_class || cls_fact_excludes_class_value(c, recv, k)) return 0;
+  if (call_target(c, call, k, name, CT_CMETHOD, NULL) >= 0) return 1;
+  const char *wb = setter_base(name);
+  for (int a = k; a >= 0; a = c->classes[a].parent)
+    if (wb ? comp_is_sg_writer(&c->classes[a], wb) : comp_is_sg_reader(&c->classes[a], name)) return 1;
+  return 0;
+}
+/* See compiler.h. */
+int send_classes_own(Compiler *c, int call, int recv, const char *name) {
+  int own = 0, lack = 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (send_class_owns(c, call, recv, k, name)) own = 1;
+    else if (!c->classes[k].is_native_class && !cls_fact_excludes_class_value(c, recv, k)) lack = 1;
+  }
+  return !own ? 0 : lack ? 1 : 2;
+}
+
 int send_blind_recv_owns(Compiler *c, int call, int recv, TyKind srt, const char *name) {
   MethodLookup ml = { .def_class = -1 };
   if (ty_is_object(srt)) {
@@ -8537,6 +8556,9 @@ int send_blind_recv_owns(Compiler *c, int call, int recv, TyKind srt, const char
     const BuiltinOp *row = bop_find(TY_CLASS, name, ac, nt_ref(c->nt, call, "block") >= 0);
     if (row && !(row->flags & BOPF_BASIC_OBJECT) && (!(row->flags & BOPF_CLASS_ONLY) || cplan_recv_class(c, call, recv))) return 1;
   }
+  /* (where only some class it may hold has the method: a boxed value takes the split's test, emit_send_blind, and an
+     unboxed class is boxed for it, desugar_send_class_recv) */
+  if ((srt == TY_POLY || (srt == TY_CLASS && ci < 0)) && send_classes_own(c, call, recv, name)) return 1;
   if (srt == TY_POLY) {
     /* any class's chain, from the by-name lists while the chain memo can
        be trusted, class by class otherwise */

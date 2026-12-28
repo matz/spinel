@@ -400,6 +400,9 @@ const char *repr_array_widen_fn(TyKind from);
    (`TY_INT_ARRAY` / `TY_FLOAT_ARRAY` / `TY_STR_ARRAY`), as one its holder
    keeps widened to the general `PolyArray` (`box_lift_arr`)? */
 int repr_array_box_lift(const Compiler *c, int node, TyKind t);
+/* Did the analysis mark `node`, a new typed Hash of kind `t`, as one its
+   box keeps as the general Hash (`box_lift_arr`, sp_PolyPolyHash_lift)? */
+int repr_hash_box_lift(const Compiler *c, int node, TyKind t);
 /* Runtime conversion helper from a typed Array (`Int`/`Float`/`Str`) to a
    general `PolyArray` (NULL for other kinds). When `str_handles` is nonzero,
    `TY_STR_ARRAY` uses `sp_StrArray_to_poly_handles`; otherwise

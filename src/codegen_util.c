@@ -5468,7 +5468,7 @@ void emit_text_conversion(Compiler *c, int node, Repr source, Repr dest, int how
       buf_printf(b, "({ %s _t%d = (%s); _t%d ? %s(_t%d) : NULL; })", ct, t, text, t, fn, t);
     }
     else {
-      buf_puts(b, "sp_poly_as_poly_poly_hash(");
+      buf_puts(b, "sp_PolyPolyHash_lift(");
       emit_boxed_text(c, from, text, b);
       buf_puts(b, ")");
     }

@@ -9892,6 +9892,8 @@ sp_RbVal sp_poly_get_str(sp_RbVal v, const char *key);
 sp_StrPolyHash *sp_StrPolyHash_from_poly(sp_RbVal src);
 sp_SymPolyHash *sp_SymPolyHash_from_poly(sp_RbVal src);
 sp_PolyPolyHash *sp_PolyPolyHash_from_poly(sp_RbVal src);
+/* v, a new Hash nothing else holds (or nil), as the general Hash: its identity mode and instance variables kept */
+sp_PolyPolyHash *sp_PolyPolyHash_lift(sp_RbVal v);
 /* A poly `each` receiver that is no collection has no `each` at all, which is
    CRuby's NoMethodError. Iterating it zero times instead answered the receiver
    silently, and the chain carried on: `5.each { }.size` printed 8, Integer#size

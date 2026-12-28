@@ -9663,8 +9663,14 @@ static int emit_arg_container_fill(Compiler *c, Scope *m, int idx, LocalVar *p, 
     free(ab.p); free(bx.p);
     return 1;
   }
-  /* Typed hash into a push_widened PolyPolyHash parameter: refuse un-widened copy */
+  /* Typed hash into a push_widened PolyPolyHash parameter: a new one nothing else holds (`f(@h.dup)`) is converted,
+     and a copy of one the caller keeps is refused */
   if (pt == TY_POLY_POLY_HASH && ty_is_hash(at) && at != TY_POLY_POLY_HASH && p && p->push_widened) {
+    if (an_is_fresh_hash_value(c, provided)) {
+      buf_puts(out, "sp_PolyPolyHash_lift(");
+      emit_boxed(c, provided, out); buf_puts(out, ")");
+      return 1;
+    }
     char msg[512];
     snprintf(msg, sizeof msg,
              "a typed Hash is passed to `%s`'s parameter `%s`, which the method stores keys or "

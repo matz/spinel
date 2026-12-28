@@ -2564,6 +2564,12 @@ spinel: 1 refusal, nothing written
 == test/reject/class_new_captured_default.rb [promote] rc=1
 spinel: test/reject/class_new_captured_default.rb:4: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
 spinel: 1 refusal, nothing written
+== test/reject/class_new_captured_defined.rb [default] rc=1
+spinel: test/reject/class_new_captured_defined.rb:4: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/class_new_captured_defined.rb [promote] rc=1
+spinel: test/reject/class_new_captured_defined.rb:4: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: 1 refusal, nothing written
 == test/reject/class_new_captured_local.rb [default] rc=1
 spinel: test/reject/class_new_captured_local.rb:5: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
 spinel: 1 refusal, nothing written
@@ -2581,6 +2587,12 @@ spinel: test/reject/class_new_captured_path.rb:5: Class.new or Module.new with a
 spinel: 1 refusal, nothing written
 == test/reject/class_new_captured_path.rb [promote] rc=1
 spinel: test/reject/class_new_captured_path.rb:5: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/class_new_captured_retried.rb [default] rc=1
+spinel: test/reject/class_new_captured_retried.rb:7: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/class_new_captured_retried.rb [promote] rc=1
+spinel: test/reject/class_new_captured_retried.rb:7: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
 spinel: 1 refusal, nothing written
 == test/reject/class_new_site_local_methods_order.rb [default] rc=1
 spinel: test/reject/class_new_site_local_methods_order.rb:13: unsupported call: node N (CallNode `instance_methods`) recv=LocalVariableReadNode/ty48 argc=1 arg0ty8

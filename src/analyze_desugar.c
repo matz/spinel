@@ -62188,9 +62188,177 @@ int desugar_class_new_singletons(Compiler *c) {
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }
+/* How the scope of a local uses its name: the one plain write, and the reads. */
+typedef struct { int write, nreads, read, other, unquoted; } CnLocalUse;
+/* Is every node of a literal one whose value holds no code: a number, Symbol, String, true, false or nil, or an Array or
+   Hash of these? */
+static int cn_plain_literal(const NodeTable *nt, int n) {
+  switch (nt_kind(nt, n)) {
+  case NK_IntegerNode: case NK_FloatNode: case NK_SymbolNode: case NK_StringNode: case NK_TrueNode: case NK_FalseNode: case NK_NilNode:
+    return 1;
+  case NK_ArrayNode: case NK_HashNode: case NK_AssocNode: {
+    int ch;
+    for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (!cn_plain_literal(nt, ch)) return 0;
+    return 1;
+  }
+  default: return 0;
+  }
+}
+/* Collect name's uses under node, which is not a scope of its own; quoted: node is all an interpolation holds. */
+static void cn_local_use(const NodeTable *nt, int node, const char *name, int quoted, CnLocalUse *u) {
+  if (node < 0) return;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_DefNode || nt_is_module_body_kind(k)) return;
+  const char *nm = nt_str(nt, node, "name");
+  if (k == NK_CallNode) u->other |= nm && sp_streq(nm, "binding") && nt_ref(nt, node, "receiver") < 0;
+  else if (nm && sp_streq(nm, name)) {
+    if (k == NK_LocalVariableReadNode) { u->nreads++; u->read = node; u->unquoted |= !quoted; }
+    else if (k == NK_LocalVariableWriteNode && u->write < 0) u->write = node;
+    else u->other = 1;
+  }
+  int ch, in = k == NK_EmbeddedStatementsNode || (quoted && k == NK_StatementsNode);
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); ) cn_local_use(nt, ch, name, in, u);
+}
+/* The uses of name in the scope around node id, into *u: 1 where its one binding is a plain write, a statement of a list
+   that holds id in a later statement. *once: no block, lambda or loop stands between that list and id. */
+static int cn_local_written_before(const NodeTable *nt, const int *parent, int id, const char *name, CnLocalUse *u, int *once) {
+  int top = parent[id];
+  while (top >= 0 && nt_kind(nt, top) != NK_DefNode && nt_kind(nt, top) != NK_ProgramNode && !nt_is_module_body_kind(nt_kind(nt, top))) top = parent[top];
+  if (top < 0) return 0;
+  *u = (CnLocalUse){ .write = -1, .read = -1 };
+  int ch;
+  for (NtChildIter ci = nt_children(nt, top); nt_child_next(nt, &ci, &ch); ) cn_local_use(nt, ch, name, 0, u);
+  if (u->write < 0 || u->other) return 0;
+  int list = parent[u->write], n = 0, st = id;
+  if (list < 0 || nt_kind(nt, list) != NK_StatementsNode) return 0;
+  *once = 1;
+  while (st >= 0 && parent[st] != list) {
+    st = parent[st];
+    NodeKind k = st >= 0 ? nt_kind(nt, st) : NK_NilNode;
+    if (nt_is_block_kind(k) || k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode) *once = 0;
+  }
+  if (st < 0) return 0;
+  const int *ss = nt_arr(nt, list, "body", &n);
+  for (int i = 0, seen = 0; i < n; i++) {
+    if (ss[i] == u->write) seen = 1;
+    else if (ss[i] == st) return seen;
+  }
+  return 0;
+}
+/* define_method's name, once its interpolated locals are the literals they held: `"#{"get"}_a"` is "get_a". */
+static void cn_fold_definer_name(NodeTable *nt, int call) {
+  int ac = 0, pn = 0;
+  const int *av = nt_call_args(nt, call, &ac);
+  NodeKind k = ac > 0 ? nt_kind(nt, av[0]) : NK_NilNode;
+  if (k != NK_InterpolatedStringNode && k != NK_InterpolatedSymbolNode) return;
+  const int *ps = nt_arr(nt, av[0], "parts", &pn);
+  char name[256];
+  size_t len = 0;
+  for (int i = 0; i < pn; i++) {
+    int p = ps[i], sn = 0;
+    if (nt_kind(nt, p) == NK_EmbeddedStatementsNode) {
+      int st = nt_ref(nt, p, "statements");
+      const int *ss = st >= 0 ? nt_arr(nt, st, "body", &sn) : NULL;
+      if (sn != 1) return;
+      p = ss[0];
+    }
+    NodeKind pk = nt_kind(nt, p);
+    const char *t = pk == NK_StringNode ? nt_str(nt, p, "content") : pk == NK_SymbolNode ? nt_str(nt, p, "value") : NULL;
+    /* (all the bytes: a NUL among them is no plain name's) */
+    size_t tl = t ? nt_str_len(nt, p, pk == NK_StringNode ? "content" : "value") : 0;
+    if (!t || len + tl >= sizeof name) return;
+    for (size_t j = 0; j < tl; j++)
+      if (!isalnum((unsigned char)t[j]) && t[j] != '_' && t[j] != '?' && t[j] != '!' && t[j] != '=') return;
+    memcpy(name + len, t, tl);
+    len += tl;
+  }
+  if (!len) return;
+  name[len] = 0;
+  if (is_define_method_name(name)) return;   /* (nor is a definer of the program's own made here) */
+  int id = av[0];
+  nt_node_reset_keep_loc(nt, id, "SymbolNode");
+  nt_node_set_str(nt, id, "value", name);
+}
+/* Does a local hold the name define_method? `define_method(name) { }` defines a method of that name once the literal is
+   put in (cn_inline_literals), which no question asked ahead of it sees. */
+static int cn_local_names_definer(const NodeTable *nt) {
+  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
+    int v = nt_ref(nt, w, "value");
+    NodeKind vk = nt_kind(nt, v);
+    const char *t = vk == NK_StringNode ? nt_str(nt, v, "content") : vk == NK_SymbolNode ? nt_str(nt, v, "value") : NULL;
+    if (t && sp_streq(t, "define_method")) return 1;
+  }
+  return 0;
+}
+/* Does call `id` stand in a begin that a `retry` may run again? The class body its block would become runs once. */
+static int cn_site_retried(const NodeTable *nt, const int *parent, int id) {
+  for (int p = parent[id]; p >= 0; p = parent[p])
+    if (nt_kind(nt, p) == NK_BeginNode && nt_subtree_has_kind(nt, p, NK_RetryNode)) return 1;
+  return 0;
+}
+/* A Class.new or Module.new block's read of an outer local that holds a literal reads the literal: the class body the
+   block becomes sees no local. A number, Symbol, true, false or nil has no identity to lose, nor has a String that is only
+   interpolated; an Array, Hash or other String is put there only for the one read the program has of it, which runs once
+   for each write. fold: a definer's name is folded, which the program's own define_method would be given as a Symbol. */
+static int cn_inline_literals(NodeTable *nt, const int *parent, int id, int par, int node, int level, int nested, int fold) {
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_DefNode || nt_is_module_body_kind(k)) return 0;
+  /* (`defined?(x)` of the local answers "local-variable", which no literal does) */
+  if (k == NK_DefinedNode && nt_kind(nt, nt_paren_single(nt, nt_ref(nt, node, "value"))) == NK_LocalVariableReadNode) return 0;
+  int changed = 0, once = 0;
+  if (k == NK_LocalVariableReadNode && nt_int(nt, node, "depth", 0) > level) {
+    CnLocalUse u;
+    if (!cn_local_written_before(nt, parent, id, nt_str(nt, node, "name"), &u, &once)) return 0;
+    int v = nt_ref(nt, u.write, "value");
+    if (v < 0 || !cn_plain_literal(nt, v)) return 0;
+    NodeKind vk = nt_kind(nt, v);
+    int held = vk == NK_ArrayNode || vk == NK_HashNode || (vk == NK_StringNode && u.unquoted);
+    if (held && (u.nreads != 1 || nested || !once)) return 0;
+    int copy = nt_clone_subtree(nt, v);
+    if (copy < 0) return 0;
+    nt_replace_child(nt, par, node, copy);
+    return 1;
+  }
+  int blk = nt_is_block_kind(k), loop = k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode, n = 0, ch;
+  int *kids = NULL, cap = 0;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); ) { SP_VEC_ENSURE(kids, cap, n + 1, 8); kids[n++] = ch; }
+  for (int i = 0; i < n; i++) changed |= cn_inline_literals(nt, parent, id, node, kids[i], level + blk, nested || blk || loop, fold);
+  free(kids);
+  /* (on self alone: on another receiver it may be a method of the program's own) */
+  int recv = k == NK_CallNode ? nt_ref(nt, node, "receiver") : -1;
+  if (fold && changed && k == NK_CallNode && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && nt_str(nt, node, "name") &&
+      is_define_method_name(nt_str(nt, node, "name"))) cn_fold_definer_name(nt, node);
+  return changed;
+}
+/* `mod = Module.new do ... end` and right after it `include mod`, the one read of mod: the module is written where it is
+   mixed in, as `include(Module.new do ... end)` is. */
+static int cn_inline_mixin_module(NodeTable *nt, int *parent, int id) {
+  int w = parent[id], once = 0, n = 0, ac = 0;
+  if (w < 0 || nt_kind(nt, w) != NK_LocalVariableWriteNode || nt_int(nt, w, "depth", 0) != 0) return 0;
+  int list = parent[w];
+  if (list < 0 || nt_kind(nt, list) != NK_StatementsNode) return 0;
+  const int *ss = nt_arr(nt, list, "body", &n);
+  int at = 0;
+  while (at < n && ss[at] != w) at++;
+  if (at + 1 >= n || nt_kind(nt, ss[at + 1]) != NK_CallNode) return 0;
+  int mix = ss[at + 1], recv = nt_ref(nt, mix, "receiver");
+  const char *nm = nt_str(nt, mix, "name"), *ln = nt_str(nt, w, "name");
+  if (!nm || !ln || !(is_include_name(nm) || is_extend_name(nm) || is_prepend_name(nm)) || nt_ref(nt, mix, "block") >= 0 ||
+      (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode && nt_kind(nt, recv) != NK_ConstantReadNode)) return 0;
+  const int *av = nt_call_args(nt, mix, &ac);
+  CnLocalUse u;
+  if (ac != 1 || nt_kind(nt, av[0]) != NK_LocalVariableReadNode || !cn_local_written_before(nt, parent, mix, ln, &u, &once) ||
+      u.write != w || u.nreads != 1 || u.read != av[0]) return 0;
+  int args = nt_ref(nt, mix, "arguments");
+  nt_replace_child(nt, args, av[0], id);
+  nt_node_reset_keep_loc(nt, w, "NilNode");
+  parent[id] = args;
+  return 1;
+}
 int desugar_class_new_blocks(Compiler *c, HostStep *h) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int n0 = nt->count, changed = 0, serial = 0, named = 0, hooks = 0;
+  int n0 = nt->count, changed = 0, serial = 0, named = 0, hooks = 0, fold = -1;
   ANameHash defnames = {0};   /* (the program's def names, for a run-time site's block: cn_rt_body) */
   struct { int host, is_module, cls; char *sup; } *bare = NULL;   /* the shared site classes of a held Class's blockless arms */
   int nbare = 0, cbare = 0;
@@ -62273,6 +62441,7 @@ int desugar_class_new_blocks(Compiler *c, HostStep *h) {
     if (!is_new_name(nm)) continue;
     int is_module = is_module_new(rn, nm);
     if (!is_module && !is_class_new(rn, nm)) continue;
+    if (is_module) changed |= cn_inline_mixin_module(nt, parent, id);
     int an = nt_ref(nt, id, "arguments");
     int ac = 0; const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
     int super_node = (!is_module && ac >= 1) ? av[0] : -1;
@@ -62386,6 +62555,10 @@ int desugar_class_new_blocks(Compiler *c, HostStep *h) {
           par = w;
         }
       }
+    }
+    if (!omitted && !cn_site_retried(nt, parent, id)) {
+      if (fold < 0) fold = !an_user_method_kinds(c, "define_method") && !cn_local_names_definer(nt);   /* (once: asking reads the program) */
+      changed |= cn_inline_literals(nt, parent, id, blk, body, 0, 0, fold);
     }
     /* a class body opens a scope of its own, a block does not: a body reading
        the surrounding locals stays a block */

@@ -41435,7 +41435,11 @@ void refuse_cond_core_mixins(Compiler *c) {
 static const char *const conv_hooks[] = { "to_a", "to_ary", "to_str", "to_hash", "to_proc", "==", NULL };
 static char (*chk_pairs)[3][32];   /* (and the def's visibility word, "" for none) */
 static int *chk_defs;   /* (and its def node) */
-static int chk_n, chk_cap, chk_dcap;
+/* (and 1 for a pair of a header that names an alias which may hold another builtin or no builtin where it runs
+   (`R = Integer; R = Float if c; class R`): the def may be that builtin's or not, so the pair may add a refusal
+   but hides none, nor says that the program's def is what runs) */
+static int *chk_maybe;
+static int chk_n, chk_cap, chk_dcap, chk_mcap;
 /* The constants of the program written from a constant (`Rng = Range`,
    `M::Range = ::Range`, `module M; Range = ::Range`): each as its Ruby path
    from the top level (`M::Range`), the constant it reads as written, the
@@ -41755,6 +41759,16 @@ static void cca_walk(const NodeTable *nt, int id, const char *lex, int sure) {
     int spl = 0;
     for (int j = 0; ev && j < en; j++) spl |= nt_kind(nt, ev[j]) == NK_SplatNode;
     int nt_n = ln + rn;
+    /* (each constant target's written path, once, and whether it is sure; "" for another target) */
+    char (*tp)[128] = ev && !spl && nt_n ? calloc((size_t)nt_n, sizeof *tp) : NULL;
+    char *tsure = tp ? calloc((size_t)nt_n, 1) : NULL;
+    for (int j = 0; tp && j < nt_n; j++) {
+      int tj_n = j < ln ? lv[j] : rv[j - ln];
+      NodeKind jk = nt_kind(nt, tj_n);
+      if (jk != NK_ConstantTargetNode && jk != NK_ConstantPathTargetNode) continue;
+      cca_written(nt, tj_n, cur, lex, id, tp[j], sizeof tp[j]);
+      tsure[j] = !cca_wr_unsure;
+    }
     for (int i = 0; ev && i < nt_n; i++) {
       int tn = i < ln ? lv[i] : rv[i - ln];
       NodeKind tk = nt_kind(nt, tn);
@@ -41767,14 +41781,7 @@ static void cca_walk(const NodeTable *nt, int id, const char *lex, int sure) {
         if (ei >= en) ei = -1;
         /* (`R, R = Range, Own` writes its targets in turn: a later target of the same path hides this one) */
         int later = 0;
-        for (int j = i + 1; j < nt_n && !later; j++) {
-          int tj_n = j < ln ? lv[j] : rv[j - ln];
-          NodeKind jk = nt_kind(nt, tj_n);
-          if (jk != NK_ConstantTargetNode && jk != NK_ConstantPathTargetNode) continue;
-          char tj[128];
-          cca_written(nt, tj_n, cur, lex, id, tj, sizeof tj);
-          later = tj[0] && !cca_wr_unsure && sp_streq(tj, (cca_written(nt, tn, cur, lex, id, to, sizeof to), to));
-        }
+        for (int j = i + 1; tp && j < nt_n && !later; j++) later = tp[j][0] && tsure[j] && sp_streq(tp[j], tp[i]);
         if (later) continue;
         cca_written(nt, tn, cur, lex, id, to, sizeof to);
         if (ei < 0) { cca_add(nt, to, -1, lex, id, sure); continue; }   /* (nil: no builtin) */
@@ -41793,6 +41800,8 @@ static void cca_walk(const NodeTable *nt, int id, const char *lex, int sure) {
       }
       cca_alt[0] = '\0';
     }
+    free(tp);
+    free(tsure);
   }
   else if (k == NK_CallNode && sp_streq(nt_str(nt, id, "name"), "const_set")) {
     /* (`const_set(:R, Range)`, `Object.const_set(:R, Range)`: the namespace's constant, or the top level's) */
@@ -41813,12 +41822,14 @@ static void cca_walk(const NodeTable *nt, int id, const char *lex, int sure) {
     }
   }
   /* (a statement list, the program, a class or module body, a parenthesized group (`(R = Own)`, as a used
-     `const_set(:R, Own)` lowers) run their statements in turn, and a plain write runs its value (`S = R = Own`);
+     `const_set(:R, Own)` lowers), a `begin` with no rescue and its ensure run their statements in turn, and a plain
+     write runs its value (`S = R = Own`);
      anything else may run what it holds once, more than once or not at all) */
   int keep = sure && (k == NK_StatementsNode || k == NK_ProgramNode || k == NK_ParenthesesNode ||
                       k == NK_ConstantWriteNode || k == NK_ConstantPathWriteNode || k == NK_LocalVariableWriteNode ||
                       k == NK_InstanceVariableWriteNode || k == NK_GlobalVariableWriteNode ||
-                      k == NK_ClassVariableWriteNode);
+                      k == NK_ClassVariableWriteNode || k == NK_EnsureNode ||
+                      (k == NK_BeginNode && nt_ref(nt, id, "rescue_clause") < 0));
   int ch;
   for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch);) cca_walk(nt, ch, lex, keep);
 }
@@ -41880,7 +41891,13 @@ static int cca_nm, cca_mcap;
 static int *cca_mix, cca_mixcap;   /* (an open-addressed index of cca_memo, -1 for an empty slot) */
 static char (*cca_found)[32];      /* the builtins one query reaches */
 static int cca_nf, cca_fcap;
-static void cca_reach_1(const char *path, int at, int depth, int via);
+static void cca_reach_1(const char *path, int at, int via);
+/* cca_other: a history the query searched may end at no builtin (a new class or module, a nil, a name no write
+   binds, or a constant an ancestor may hold), so the header may reopen no builtin */
+static int cca_other;
+/* (the states still to search, as cca_memo indexes: a long chain of aliases is searched in a loop, not by
+   recursion) */
+static int *cca_todo, cca_ntodo, cca_tcap;
 static unsigned cca_mhash(const char *path, int at, int via) {
   unsigned h = 2166136261u ^ (unsigned)at * 16777619u ^ (unsigned)via;
   for (const char *q = path; *q; q++) h = (h ^ (unsigned char)*q) * 16777619u;
@@ -41894,7 +41911,7 @@ static void cca_mix_put(int m) {
 /* (one query asks which builtins any history reaches: each state, a path asked at a node, is searched once, and
    a state seen again, also through a cycle across files, adds nothing, as its builtins are in the list already; a
    chain of `R = R if c` stays linear) */
-static void cca_reach(const char *path, int at, int depth, int via) {
+static void cca_reach(const char *path, int at, int via) {
   if (cca_mixcap) {
     unsigned mask = (unsigned)cca_mixcap - 1;
     for (unsigned h = cca_mhash(path, at, via) & mask; cca_mix[h] >= 0; h = (h + 1) & mask) {
@@ -41915,9 +41932,30 @@ static void cca_reach(const char *path, int at, int depth, int via) {
     for (int i = 0; i < cca_nm; i++) cca_mix_put(i);
   }
   else cca_mix_put(m);
-  cca_reach_1(path, at, depth, via);
+  SP_VEC_ENSURE(cca_todo, cca_tcap, cca_ntodo + 1, 16);
+  cca_todo[cca_ntodo++] = m;
 }
-static void cca_reach_1(const char *path, int at, int depth, int via) {
+/* Does a constant read by its bare first segment in frames lex, which no frame holds, maybe reach an ancestor's
+   constant instead of the top level's? The innermost frame has a superclass or a mixin, and the program names
+   a constant of that name below some other namespace (`module Mx; class MatchData`). */
+static int cca_anc_may_hold(const char *lex, const char *from) {
+  const char *cur = cca_cur(lex);
+  int anc = 0;
+  for (int i = 0; i < cca_lno && !anc; i++) anc = sp_streq(cca_lo[i].path, cur) && cca_lo[i].anc;
+  if (!anc) return 0;
+  char first[128];
+  snprintf(first, sizeof first, "%s", from);
+  char *sep = strstr(first, "::");
+  if (sep) *sep = '\0';
+  size_t fl = strlen(first);
+  for (int i = 0; i < cca_lno + cca_ln; i++) {
+    const char *q = i < cca_lno ? cca_lo[i].path : cca_lv[i - cca_lno].to;
+    size_t ql = strlen(q);
+    if (ql > fl + 2 && sp_streq(q + ql - fl, first) && q[ql - fl - 1] == ':' && q[ql - fl - 2] == ':') return 1;
+  }
+  return 0;
+}
+static void cca_reach_1(const char *path, int at, int via) {
   /* (node order is run order, with the BEGIN bodies first: cca_ord) */
   int f = nt_int(cca_nt, at, "node_file", 0), oat = cca_ord(at), from_sure = 0, has_sure = 0, any = 0;
   for (int i = 0; i < cca_n; i++) {
@@ -41931,7 +41969,7 @@ static void cca_reach_1(const char *path, int at, int depth, int via) {
     int same = nt_int(cca_nt, cca_v[i].node, "node_file", 0) == f, o = cca_ord(cca_v[i].node);
     if (same && (o >= oat || (has_sure && o < from_sure))) continue;
     any = 1;
-    if (!cca_v[i].from[0]) continue;
+    if (!cca_v[i].from[0]) { cca_other = 1; continue; }
     char from[128], lx[256], outer[256];
     snprintf(lx, sizeof lx, "%s", cca_v[i].lex);
     /* (a frame whose name only a write that may not run binds: the outer frames may hold the name too) */
@@ -41940,19 +41978,24 @@ static void cca_reach_1(const char *path, int at, int depth, int via) {
       else { snprintf(from, sizeof from, "%s", cca_v[i].from); outer[0] = '\0'; }
       /* (`Object::Range` that no frame's own Object holds is the top level's) */
       while (strncmp(from, "Object::", 8) == 0) memmove(from, from + 8, strlen(from + 8) + 1);
-      cca_reach(from, cca_v[i].node, depth + 1, 1);
+      /* (a name no frame holds, read in a frame with ancestors: an ancestor may hold it) */
+      if (lx[0] && !sp_streq(lx, ";") && sp_streq(from, cca_v[i].from) && cca_anc_may_hold(lx, from)) cca_other = 1;
+      cca_reach(from, cca_v[i].node, 1);
       if (!outer[0]) break;
       snprintf(lx, sizeof lx, "%s", outer);
     }
   }
   /* (the header itself names a builtin only through an alias, so at least one step; a sure write hides the
      builtin the name held before) */
-  if (via && !(any && has_sure) && !strstr(path, "::") && strlen(path) < 32 &&
+  if (any && has_sure) return;
+  if (via && !strstr(path, "::") && strlen(path) < 32 &&
       (is_builtin_class_name(path) || is_builtin_module_name(path) || is_object_base_name(path))) {
     for (int i = 0; i < cca_nf; i++) if (sp_streq(cca_found[i], path)) return;
     SP_VEC_ENSURE(cca_found, cca_fcap, cca_nf + 1, 4);
     snprintf(cca_found[cca_nf++], 32, "%s", path);
   }
+  /* (the name as it was before the writes: a class or module of the program, or none yet) */
+  else cca_other = 1;
 }
 /* The builtin classes and modules that def d's class or module node may
    reopen through a constant alias of one (`Rng = Range; class Rng`,
@@ -41973,8 +42016,16 @@ static int cdef_alias_builtins(const CondDef *d) {
   }
   path[n] = '\0';
   cca_nm = 0;
+  cca_other = 0;
+  cca_ntodo = 0;
   if (cca_mixcap) for (int i = 0; i < cca_mixcap; i++) cca_mix[i] = -1;
-  cca_reach(path, d->cls, 0, 0);
+  cca_reach(path, d->cls, 0);
+  while (cca_ntodo) {
+    int m = cca_todo[--cca_ntodo];
+    char sp[128];
+    snprintf(sp, sizeof sp, "%s", cca_memo[m].path);
+    cca_reach_1(sp, cca_memo[m].at, cca_memo[m].via);
+  }
   return cca_nf;
 }
 static void cdef_note_conv_hooks(Compiler *c, NodeTable *nt, const CondDef *v, int n) {
@@ -42046,6 +42097,7 @@ static void cdef_note_conv_hooks(Compiler *c, NodeTable *nt, const CondDef *v, i
        builtin itself, so the hook is the builtin's: one pair for each
        builtin the alias may hold there) */
     int nreal = v[i].cls >= 0 && cn && !cdef_def_in_builtin_class(c, &v[i]) ? cdef_alias_builtins(&v[i]) : 0;
+    int maybe = nreal > 1 || (nreal && cca_other);
     for (int r = 0; r < (nreal ? nreal : 1); r++) {
       const char *on = nreal ? cca_found[r] : cn;
       if (!on || strlen(on) >= 32 ||
@@ -42053,7 +42105,9 @@ static void cdef_note_conv_hooks(Compiler *c, NodeTable *nt, const CondDef *v, i
         continue;
       SP_VEC_ENSURE(chk_pairs, chk_cap, chk_n + 1, 8);
       SP_VEC_ENSURE(chk_defs, chk_dcap, chk_n + 1, 8);
+      SP_VEC_ENSURE(chk_maybe, chk_mcap, chk_n + 1, 8);
       chk_defs[chk_n] = v[i].def;
+      chk_maybe[chk_n] = maybe;
       snprintf(chk_pairs[chk_n][0], 32, "%s", on);
       snprintf(chk_pairs[chk_n][1], 32, "%s", dn);
       snprintf(chk_pairs[chk_n][2], 32, "%s", v[i].vis ? v[i].vis : "");
@@ -42063,11 +42117,15 @@ static void cdef_note_conv_hooks(Compiler *c, NodeTable *nt, const CondDef *v, i
 }
 /* The class whose reopening defines `hook` for a value of builtin class
    `cls`: cls itself, else Object, Kernel or BasicObject; NULL for none */
+/* (chk_sure_only: only the pairs whose def is certainly the class's, chk_maybe) */
+static int chk_sure_only;
 const char *conv_hook_owner(const char *cls, const char *hook) {
   static const char *const base[] = { "Object", "Kernel", "BasicObject", NULL };
-  for (int i = 0; i < chk_n; i++) if (sp_streq(chk_pairs[i][0], cls) && sp_streq(chk_pairs[i][1], hook)) return chk_pairs[i][0];
+  for (int i = 0; i < chk_n; i++)
+    if (sp_streq(chk_pairs[i][0], cls) && sp_streq(chk_pairs[i][1], hook) && !(chk_sure_only && chk_maybe[i])) return chk_pairs[i][0];
   for (int b = 0; base[b]; b++)
-    for (int i = 0; i < chk_n; i++) if (sp_streq(chk_pairs[i][0], base[b]) && sp_streq(chk_pairs[i][1], hook)) return base[b];
+    for (int i = 0; i < chk_n; i++)
+      if (sp_streq(chk_pairs[i][0], base[b]) && sp_streq(chk_pairs[i][1], hook) && !(chk_sure_only && chk_maybe[i])) return base[b];
   return NULL;
 }
 /* The builtin class a value of static kind t is, for the conversion hooks
@@ -42294,10 +42352,10 @@ static int chk_before_def(Compiler *c, int id, int dn) {
 /* The `name` the program defines in class cls's own reopening: 0 for none,
    or where call id runs ahead of every def of it,
    2 for one that is private or protected where call id runs, else 1. */
-static int chk_own_def(Compiler *c, int id, const char *cls, const char *name) {
+static int chk_own_def_in(Compiler *c, int id, const char *cls, const char *name, int sure) {
   int any = 0, shown = 0;
   for (int i = 0; i < chk_n; i++) {
-    if (!sp_streq(chk_pairs[i][0], cls) || !sp_streq(chk_pairs[i][1], name) ||
+    if (!sp_streq(chk_pairs[i][0], cls) || !sp_streq(chk_pairs[i][1], name) || (sure && chk_maybe[i]) ||
         chk_before_def(c, id, chk_defs[i])) continue;
     any = 1;
     if (!sp_streq(chk_pairs[i][2], "private") && !sp_streq(chk_pairs[i][2], "protected")) shown = 1;
@@ -42309,12 +42367,19 @@ static int chk_own_def(Compiler *c, int id, const char *cls, const char *name) {
   if (k >= 0 && call_answers(c, id, k, name, 0, NULL)) return cplan_method_vis(c, id, k, name, 0, NULL) == SP_VIS_PUBLIC ? 1 : 2;
   return shown ? 1 : 2;
 }
+/* (every pair, for a refusal; sure: only the pairs whose def is certainly the class's, chk_maybe) */
+static int chk_own_def(Compiler *c, int id, const char *cls, const char *name) {
+  return chk_own_def_in(c, id, cls, name, 0);
+}
 /* Has a value of class cls a public to_str of the program's? The nearest
-   def decides: a private one of cls's hides Object's. */
+   def decides: a private one of cls's hides Object's. (A def that may be cls's or not may be public, and hides
+   nothing: chk_maybe.) */
 static int chk_public_to_str(Compiler *c, int id, const char *cls) {
   const char *const from[] = { cls, "Object", "Kernel", "BasicObject" };
   for (int i = 0; i < 4; i++) {
     int d = chk_own_def(c, id, from[i], "to_str");
+    if (d == 1) return 1;
+    d = chk_own_def_in(c, id, from[i], "to_str", 1);
     if (d) return d == 1;
   }
   return 0;
@@ -42396,7 +42461,9 @@ static int chk_defines_eq(Compiler *c, int id, const char *cls, int operand) {
   for (int i = 0; i < chk_n; i++) {
     if (!sp_streq(chk_pairs[i][1], "==")) continue;
     if (sp_streq(chk_pairs[i][0], "Object")) on_object = 1;
-    if (sp_streq(chk_pairs[i][0], cls)) return chk_own_def(c, id, cls, "==") != 0;
+    /* (for the number's own ==, which then runs in place of the refusal, only a def that is certainly its) */
+    if (!operand && chk_maybe[i]) continue;
+    if (sp_streq(chk_pairs[i][0], cls)) return chk_own_def_in(c, id, cls, "==", !operand) != 0;
   }
   int k = comp_class_at_ruby_path(c, cls);
   if (k >= 0 && call_answers(c, -1, k, "==", CT_OWN, NULL)) return 1;
@@ -42503,7 +42570,7 @@ static void refuse_to_str_takers(Compiler *c) {
                                        sp_streq(nm, "member?") || sp_streq(nm, "index") || sp_streq(nm, "find_index") ||
                                        sp_streq(nm, "rindex"));
       /* (a program's own String#== is what == and != run) */
-      if (cmp && !(ty_is_string(rt) && !sp_streq(nm, "===") && chk_own_def(c, id, "String", "=="))) refuse_str_eq_operand(c, id, v1[0]);
+      if (cmp && !(ty_is_string(rt) && !sp_streq(nm, "===") && chk_own_def_in(c, id, "String", "==", 1))) refuse_str_eq_operand(c, id, v1[0]);
     }
     if (recv >= 0 && !rk) continue;
     unsigned pos = 0;
@@ -42681,11 +42748,15 @@ void refuse_conv_hook_sites(Compiler *c) {
      it raises where it runs (an Object#to_a is behind MatchData's own).
      Where the program may change either another way, the MatchData is
      wrapped as any value without them. */
+  /* (only a def that is certainly MatchData's, File's, IO's or Dir's: one through an alias that may hold another
+     class, chk_maybe, leaves Array() as it is) */
+  chk_sure_only = 1;
   const char *own = conv_hook_owner("MatchData", "to_a");
   c->md_array_own = conv_hook_owner("MatchData", "to_ary") || (own && sp_streq(own, "MatchData")) ? 1
                     : md_conversion_touched(c) ? 2 : 0;
   /* ...nor does that of a File, an IO or a Dir, which reads it */
   c->io_array_own = (array_conv_owned("File") ? 1 : 0) | (array_conv_owned("IO") ? 2 : 0) | (array_conv_owned("Dir") ? 4 : 0);
+  chk_sure_only = 0;
   refuse_num_eq_operands(c);
   if (!chk_n) { refuse_to_str_takers(c); return; }   /* (an exception class's own to_str) */
   const NodeTable *nt = c->nt;

@@ -3182,6 +3182,14 @@ spinel: 1 refusal, nothing written
 == test/reject/conversion_hook_nilclass_to_str.rb [promote] rc=1
 spinel: test/reject/conversion_hook_nilclass_to_str.rb:8: an implicit conversion through to_str of a value whose class only the run time knows, where the program redefines NilClass#to_str, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/conversion_hook_num_eq_alias_maybe.rb [default] rc=1
+spinel: test/reject/conversion_hook_num_eq_alias_maybe.rb:13: comparing a number with a value of class Symbol, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/conversion_hook_num_eq_alias_maybe.rb [promote] rc=1
+spinel: test/reject/conversion_hook_num_eq_alias_maybe.rb:13: comparing a number with a value of class Symbol, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/conversion_hook_num_eq_alias_or_write.rb [default] rc=1
+spinel: test/reject/conversion_hook_num_eq_alias_or_write.rb:11: comparing a number with a value of class Symbol, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/conversion_hook_num_eq_alias_or_write.rb [promote] rc=1
+spinel: test/reject/conversion_hook_num_eq_alias_or_write.rb:11: comparing a number with a value of class Symbol, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
 == test/reject/conversion_hook_object_to_a.rb [default] rc=1
 spinel: test/reject/conversion_hook_object_to_a.rb:8: an implicit conversion through to_a of a value whose class only the run time knows, where the program redefines Object#to_a, is not supported: the conversion would not call it; call to_a explicitly here (see docs/limitations.md)
 == test/reject/conversion_hook_object_to_a.rb [promote] rc=1
@@ -3342,6 +3350,10 @@ spinel: 1 refusal, nothing written
 == test/reject/conversion_hook_range_to_str.rb [promote] rc=1
 spinel: test/reject/conversion_hook_range_to_str.rb:8: an implicit conversion of a value of class Range through Range#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/conversion_hook_str_eq_alias_private_to_str.rb [default] rc=1
+spinel: test/reject/conversion_hook_str_eq_alias_private_to_str.rb:16: comparing a String with a value of class Integer, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/conversion_hook_str_eq_alias_private_to_str.rb [promote] rc=1
+spinel: test/reject/conversion_hook_str_eq_alias_private_to_str.rb:16: comparing a String with a value of class Integer, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
 == test/reject/conversion_hook_string_to_a.rb [default] rc=1
 spinel: test/reject/conversion_hook_string_to_a.rb:8: an implicit conversion of a value of class String through String#to_a, which the program redefines, is not supported: the conversion would not call it; call to_a explicitly here (see docs/limitations.md)
 == test/reject/conversion_hook_string_to_a.rb [promote] rc=1

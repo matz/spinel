@@ -57634,7 +57634,7 @@ static int aset_may_rebind(const NodeTable *nt) {
   return 0;
 }
 /* Does each reopened Array's and Hash's `[]=` take just its key and its value: two required parameters, and no
-   optional, rest, post or keyword one (a block parameter is fine) */
+   optional, rest, post or keyword one (a block parameter is fine), and sit in a parsed class body */
 static int reopened_asets_plain(Compiler *c) {
   const NodeTable *nt = c->nt;
   for (int m = 0; m < c->nscopes; m++) {
@@ -57642,6 +57642,20 @@ static int reopened_asets_plain(Compiler *c) {
     if (k < 0 || d < 0 || !c->scopes[m].name || !sp_streq(c->scopes[m].name, "[]=")) continue;
     const char *kn = c->classes[k].name;
     if (!kn || !is_builtin_reopen(kn) || !(sp_streq(kn, "Array") || sp_streq(kn, "Hash"))) continue;
+    /* (and sits in a `class Array` or `class Hash` body: a def in a lambda or a method body may not run where its
+       place says, so the target cannot tell if it is made) */
+    const int *par = comp_parent_map(c);
+    if (!par) return 0;
+    /* (a copy Spinel made of a def stands in no tree: its own def is asked) */
+    if (d >= nt->count || par[d] < 0) continue;
+    int p = par[d], g = 0;
+    for (; p >= 0 && g < 4096 && nt_kind(nt, p) != NK_ClassNode; p = par[p], g++) {
+      NodeKind pk = nt_kind(nt, p);
+      if (pk == NK_BlockNode || pk == NK_LambdaNode || pk == NK_DefNode || pk == NK_SingletonClassNode) return 0;
+    }
+    /* (a `class_eval` block becomes a class body before this runs, and the `if` or lambda around the call is not
+       kept with it: that class node is made after the defs it holds, where a parsed class comes before them) */
+    if (p < 0 || nt_kind(nt, p) != NK_ClassNode || p > d) return 0;
     int pn = nt_ref(nt, d, "parameters"), rn = 0, on = 0, qn = 0, kw = 0;
     if (pn < 0) return 0;
     nt_arr(nt, pn, "requireds", &rn); nt_arr(nt, pn, "optionals", &on); nt_arr(nt, pn, "posts", &qn);

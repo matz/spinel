@@ -9367,9 +9367,15 @@ int desugar_user_not_match(Compiler *c) {
     if (cid < 0 || call_target(c, id, cid, "=~", CT_METHODS, NULL) < 0) {
       /* Kernel#!~ is `!(a =~ b)`: where the program has no !~ of its own, and the receiver is none that keeps
          its own match (a String, a Symbol, a Regexp, nil, true or false) */
-      if (rt == TY_UNKNOWN || rt == TY_STRING || rt == TY_REGEX || rt == TY_NIL || rt == TY_BOOL) continue;
-      /* (a Symbol against a Regexp has no !~ arm, and its =~ does) */
-      if (rt == TY_SYMBOL) { int na = 0; const int *nv = nt_call_args(nt, id, &na); if (infer_type(c, nv[0]) != TY_REGEX) continue; }
+      if (rt == TY_UNKNOWN || rt == TY_REGEX || rt == TY_NIL || rt == TY_BOOL) continue;
+      /* (a Symbol against a Regexp has no !~ arm, and its =~ does; a String or a Symbol asks an operand with a =~ of
+         its own, desugar_user_match_operand) */
+      if (rt == TY_STRING || rt == TY_SYMBOL) {
+        int na = 0; const int *nv = nt_call_args(nt, id, &na);
+        TyKind at = infer_type(c, nv[0]);
+        if (!(rt == TY_SYMBOL && at == TY_REGEX) &&
+            !(ty_is_object(at) && call_target(c, id, ty_object_class(at), "=~", CT_METHODS, NULL) >= 0)) continue;
+      }
       if (own < 0) own = an_user_defines_method(c, "!~");
       if (own) continue;
       /* (a boxed receiver's own =~ is not reached by every operand: left as it was) */
@@ -9390,21 +9396,44 @@ int desugar_user_not_match(Compiler *c) {
    `obj =~ s`, and a Regexp's answer is the same both ways round. The swapped
    call takes the receiver's dispatch, which reaches the program's `=~`; the
    String receiver's arm matched only a Regexp, and its answer was refused as
-   a condition. Only operands whose reads have no effect swap, so the order
-   they run in is not seen. */
+   a condition. Only operands whose reads have no effect swap, or any operand
+   of a literal, so the order they run in is not seen. */
 static int match_operand_pure(const NodeTable *nt, int n) {
   NodeKind k = nt_kind(nt, n);
   return nt_is_lvar_or_ivar_read_kind(k) || k == NK_ConstantReadNode || k == NK_SelfNode ||
          k == NK_StringNode || k == NK_RegularExpressionNode || k == NK_SymbolNode || k == NK_NilNode;
 }
+/* Does a block or a proc of the same method assign the local that read reads from outside it? A call may then run it
+   and give the local another value. */
+static int match_local_rebound(Compiler *c, int read) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, read, "name");
+  const Scope *s = comp_scope_of(c, read);
+  for (int i = 0; nm && i < nt->count; i++)
+    if (nt_is_lvar_write_kind(nt_kind(nt, i)) && nt_int(nt, i, "depth", 0) > 0 && sp_streq(nt_str(nt, i, "name"), nm) &&
+        comp_scope_of(c, i) == s) return 1;
+  return !nm;
+}
+/* `Const.new` of such operands: with match_local_rebound, it leaves the caller's local as it was */
+static int match_operand_fresh(const NodeTable *nt, int n) {
+  if (nt_kind(nt, n) != NK_CallNode || nt_ref(nt, n, "block") >= 0 || !is_new_name(nt_str(nt, n, "name"))) return 0;
+  int r = nt_ref(nt, n, "receiver"), ac = 0;
+  if (r < 0 || nt_kind(nt, r) != NK_ConstantReadNode) return 0;
+  const int *av = nt_call_args(nt, n, &ac);
+  for (int i = 0; i < ac; i++) if (!match_operand_pure(nt, av[i])) return 0;
+  return 1;
+}
 int desugar_user_match_operand(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int user = 0;
+  int user = 0, sym_own = 0;   /* sym_own: a Symbol's =~ or to_s is the program's, which the rewrite would miss or run */
   /* every scope, not to the first: a String reopening's own =~ later in the
      table still keeps the call as written */
   for (int s = 0; s < c->nscopes; s++) {
     const Scope *sc = &c->scopes[s];
-    if (!sc->name || !sp_streq(sc->name, "=~") || sc->class_id < 0) continue;
+    if (!sc->name || sc->class_id < 0) continue;
+    int eq = sp_streq(sc->name, "=~");
+    if ((eq || sp_streq(sc->name, "to_s")) && !sc->is_cmethod && sp_streq(c->classes[sc->class_id].name, "Symbol")) sym_own = 1;
+    if (!eq) continue;
     /* (String's own =~ is an instance method: a `def self.=~` there answers String =~ x, not s =~ x) */
     if (sp_streq(c->classes[sc->class_id].name, "String")) { if (!sc->is_cmethod) return 0; continue; }
     user = 1;
@@ -9418,11 +9447,20 @@ int desugar_user_match_operand(Compiler *c) {
     if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) continue;
     int recv = nt_ref(nt, id, "receiver"), args = nt_ref(nt, id, "arguments"), n = 0;
     const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &n) : NULL;
-    if (recv < 0 || n != 1 || !match_operand_pure(nt, recv) || !match_operand_pure(nt, av[0])) continue;
+    if (recv < 0 || n != 1 || !match_operand_pure(nt, recv)) continue;
+    int lit = nt_kind(nt, recv) == NK_StringNode || nt_kind(nt, recv) == NK_SymbolNode;
+    if (!lit && !match_operand_pure(nt, av[0]) &&
+        !(nt_kind(nt, recv) == NK_LocalVariableReadNode && match_operand_fresh(nt, av[0]) &&
+          !match_local_rebound(c, recv))) continue;
     TyKind rt = infer_type(c, recv), at = infer_type(c, av[0]);
-    if (!ty_is_string(rt)) continue;
+    if ((!ty_is_string(rt) && rt != TY_SYMBOL) || (!ty_is_object(at) && at != TY_POLY && !match_operand_pure(nt, av[0]))) continue;
     if (at == TY_REGEX || at == TY_STRING || at == TY_NIL || nt_kind(nt, av[0]) == NK_RegularExpressionNode) continue;
     int arg = av[0];
+    /* (a Symbol hands its String on) */
+    if (rt == TY_SYMBOL) {
+      if (sym_own || !ty_is_object(at) || an_interpose_recv_call(c, id, "to_s", -1) < 0) continue;
+      recv = nt_ref(nt, id, "receiver");
+    }
     nt_node_set_arr(nt, args, "arguments", &recv, 1);
     nt_node_set_ref(nt, id, "receiver", arg);
     changed = 1;

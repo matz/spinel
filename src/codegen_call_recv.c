@@ -20950,13 +20950,16 @@ static int emit_poly_face_call(Compiler *c, int id, const NodeTable *nt, const c
   return 0;
 }
 
-/* `"a" !~ x`, `:a !~ x` with an x that is no String-like operand: `!(x =~ "a")`, which raises */
-static int not_match_no_regex(Compiler *c, const char *name, TyKind rt, int arg) {
-  if (!sp_streq(name, "!~")) return 0;
+/* `"a" =~ x`, `:a !~ x` with an x that is no String-like operand: `x =~ "a"`, which raises, or nil's nil */
+static int match_no_regex(Compiler *c, const char *name, TyKind rt, int arg) {
+  int eq = sp_streq(name, "=~");
+  if (!eq && !sp_streq(name, "!~")) return 0;
   /* (an Array or a Hash has no =~ of its own: the receiver raises) */
-  if (ty_is_array(rt) || ty_is_hash(rt)) return !an_user_defines_method(c, "=~");
+  if (ty_is_array(rt) || ty_is_hash(rt)) return !eq && !an_user_defines_method(c, "=~");
   if (!ty_is_string(rt) && rt != TY_SYMBOL) return 0;
   TyKind at = repr_as_ty(c, arg);
+  if (eq) return at != TY_UNKNOWN && at != TY_REGEX && !(ty_is_string(rt) && (ty_is_string(at) || at == TY_BOOL)) &&
+                 !(ty_is_object(at) && an_user_defines_method(c, "=~"));
   if (ty_is_object(at)) return !an_user_defines_method(c, "=~");
   return ty_is_numeric(at) || at == TY_SYMBOL || ty_is_array(at) || ty_is_hash(at) || ty_is_range(at) ||
          (rt == TY_SYMBOL && (at == TY_STRING || at == TY_NIL || at == TY_BOOL || at == TY_POLY));
@@ -21099,7 +21102,7 @@ static int emit_poly_mid_call(Compiler *c, int id, const NodeTable *nt, const ch
       if ((argc == 1 || match_at) && (mblk < 0 || mblk_unrun) &&
           !match_arm_user_claimed(c, id, name, rt, argc) &&
           (rt == TY_POLY || ((ty_is_string(rt)) &&
-                             repr_of(c, argv[0]).as_ty == TY_POLY) || not_match_no_regex(c, name, rt, argv[0]))) {
+                             repr_of(c, argv[0]).as_ty == TY_POLY) || match_no_regex(c, name, rt, argv[0]))) {
         if (arm->flag == 2)
           return emit_poly_match_index(c, id, name, recv, argv[0], b);
         if (rt == TY_POLY && argc == 1 && arm->flag == 1 &&

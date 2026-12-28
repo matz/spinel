@@ -11569,6 +11569,10 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
     if ((rrk == NK_RegularExpressionNode) ||
         (ark == NK_RegularExpressionNode) ||
         rt == TY_REGEX || a0t == TY_REGEX) { *out = TY_POLY; return 1; }
+    /* (`"a" =~ x` is `x =~ "a"` for another x: nil's answer is nil, and a value without =~ raises; true, false and a
+       String beside a String have rows of their own) */
+    if ((ty_is_string(rt) && a0t != TY_UNKNOWN && !ty_is_string(a0t) && a0t != TY_BOOL) ||
+        (rt == TY_SYMBOL && a0t != TY_UNKNOWN)) { *out = TY_POLY; return 1; }
   }
   if (sp_streq(name, "match") && recv >= 0 && (argc == 1 || argc == 2)) {
     TyKind a0t = argc > 0 ? infer_type(c, argv[0]) : TY_UNKNOWN;

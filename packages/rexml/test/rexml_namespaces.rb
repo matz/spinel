@@ -13,3 +13,14 @@ p r2.elements.to_a("a/*").size
 d = REXML::Document.new("<r><a/></r>")
 p d.elements["r"].name, d.elements["r/a"].name, d.elements["*"].name, d.elements.to_a.size
 p d.root.elements["r"]
+
+# A prefix may be used before the same tag declares it, as Inkscape writes its
+# files, beside an attribute of that name without a prefix.
+late = REXML::Document.new('<svg version="1.1" i:version="1.3" xmlns:i="urn:i"/>').root
+puts late.attributes["version"]
+puts late.attributes["i:version"]
+begin
+  REXML::Document.new('<a xmlns:x="u" xmlns:y="u" x:b="1" y:b="2"/>')
+rescue REXML::ParseException => e
+  puts e.message.lines.first
+end

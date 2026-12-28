@@ -1,0 +1,7 @@
+[:first, [], {k: 2}, nil]
+[:fetch, [1], {k: 2}, nil]
+[:first, [], {k: 2}, 4]
+[:first, [], {k: 2}, nil]
+[:first, [1, 2], {k: 3}, 4]
+[:last, [], {k: 2}, nil]
+[:last, [1, 2], {k: 3}, 4]

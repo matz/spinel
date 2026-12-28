@@ -1,0 +1,33 @@
+[[4, 1], {}, [:conv, 1]]
+[[4, 1], {}, 1]
+[[4, 1], {}, "1"]
+[[4, 1], {k: 3}, 1]
+NoMethodError
+[[], {}, 2]
+[[0, 2], {k: 1}, 1]
+[[4, 1], {}, [:conv, 2]]
+[[4, 1], {}, 2]
+[[4, 1], {}, "2"]
+[[4, 1], {k: 3}, 2]
+NoMethodError
+[[], {}, 3]
+[[0, 2], {k: 1}, 2]
+[:each_char, [4, "w"], {}, 7]
+[:each_char, [], {}, 7]
+[:each_char, [1, 3], {}, 8]
+[:each_char, [4, 5], {}, [:conv, 7]]
+[:each_char, [4, 5], {}, 7]
+[:each_slice, [4, "w"], {}, 7]
+[:each_slice, [], {}, 7]
+[:each_slice, [1, 3], {}, 8]
+[:each_slice, [4, 5], {}, [:conv, 7]]
+[:each_slice, [4, 5], {}, 7]
+[:step, [4, "w"], {}, 7]
+[:step, [], {}, 7]
+[:step, [1, 3], {}, 8]
+[:step, [4, 5], {}, [:conv, 7]]
+[:step, [4, 5], {}, 7]
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError

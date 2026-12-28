@@ -21367,15 +21367,13 @@ sp_StrStrHash *sp_StrIntHash_to_s_values(sp_StrIntHash *h) {
   return r;
 }
 
-sp_RbVal sp_fmt_named_ref(sp_PolyArray *a, const char *nm, char nclose, char *own) {
+sp_RbVal sp_fmt_named_ref(sp_PolyArray *a, const char *nm, char nclose) {
   sp_RbVal h = (a && a->len > 0) ? a->data[a->len - 1] : sp_box_nil();
   SP_GC_ROOT_RBVAL(h);
   /* a named reference reads the one argument, which must be a Hash: any other
      argument list is CRuby's ArgumentError, not a missing key */
-  if (!a || a->len != 1 || h.tag != SP_TAG_OBJ || !h.v.p || !sp_poly_is_hash_kind(h.cls_id)) {
-    free(own);
+  if (!a || a->len != 1 || h.tag != SP_TAG_OBJ || !h.v.p || !sp_poly_is_hash_kind(h.cls_id))
     sp_raise_cls("ArgumentError", "one hash required");
-  }
   size_t len = sp_str_byte_len(nm);
   sp_sym name = sp_sym_intern_n_fn(nm, len);
   sp_RbVal value;
@@ -21383,7 +21381,6 @@ sp_RbVal sp_fmt_named_ref(sp_PolyArray *a, const char *nm, char nclose, char *ow
   /* (CRuby's words end at a NUL in the name) */
   { const char *m = sp_sprintf(nclose == '}' ? "key{%s%s not found" : "key<%s%s not found", nm,
                                strlen(nm) < len ? "" : nclose == '}' ? "}" : ">");
-    free(own);
     sp_exc_stage_recv(h);
     sp_exc_stage_key(sp_box_sym(name));
     sp_raise_cls("KeyError", m); }

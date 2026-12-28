@@ -3079,6 +3079,10 @@ void emit_block_arg_check_staged(Compiler *c, int id, Buf *b);   /* codegen_call
    only reads or the arguments run nothing; 0 where both act. Nothing for one checked ahead already
    (emit_call_non_proc_block). */
 int emit_ignored_block_arg(Compiler *c, int id, Buf *b);   /* codegen_call.c */
+/* Hold the `&` argument `block` of a call as a rooted Proc temp inside the
+   call's expression, and answer the temp. An inlined body can resolve it to a
+   literal, a real proc parameter or no block at all (a NULL temp). */
+int emit_block_proc_temp(Compiler *c, int block, Buf *b);   /* codegen_call.c */
 void emit_block_given_test(Compiler *c, int id, Buf *b);   /* block_given?'s answer as a C condition (codegen_call_kernel.c) */
 int an_empty_container_kind(Compiler *c, int b);
 int an_empty_operand_kind(Compiler *c, int b);
@@ -4047,6 +4051,13 @@ int emit_inline_expr(Compiler *c, int id, Buf *b);
 void emit_fresh_str_elem_param(Compiler *c, int block, const char *param, const char *local,
                                const char *bytes, Buf *b);
 void emit_str_elem_param(Compiler *c, int block, const char *param, const char *local, const char *element, Buf *b);
+/* Bind the one value a builtin yields, C text `value` of the given type, to
+   the block's parameters: a first parameter `param` (`orig` as the program
+   spells it), a rest, or whatever else the block takes. A numeric walk's
+   value is one number even when the slot is boxed (a Rational, a wide
+   Integer, or a step with runtime-dependent types). */
+void emit_scalar_member(Compiler *c, int block, const char *orig, const char *param,
+                        TyKind type, const char *value, Buf *b, int indent);
 void emit_iter_param_assign(Compiler *c, int block, const char *p0_orig, const char *p0_ren, TyKind src_type, const char *src_expr, Buf *b, int indent);
 void emit_loop_body(Compiler *c, int body, Buf *b, int indent);
 int emit_iteration_stmt(Compiler *c, int id, Buf *b, int indent);

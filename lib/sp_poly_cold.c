@@ -9757,8 +9757,14 @@ sp_RbVal sp_splat_to_array(sp_RbVal v) { v = sp_arr_res(v);
     }
     return sp_box_poly_array(sp_poly_to_a_arr(v));
   }
-  /* a Float Range (a Float or nil begin) cannot iterate: its to_a raises */
+  /* a Float Range (a Float or nil begin) or Time Range cannot iterate: its to_a raises */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) sp_frange_iter_raise(*(sp_FloatRange *)v.v.p, 1);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME_RANGE &&
+      !(sp_bsub_cls_fn && sp_bsub_cls_fn(v) >= 0 && sp_poly_cls_has_to_a(v))) {
+    sp_TimeRange *tr = (sp_TimeRange *)v.v.p;
+    if (tr && !tr->last) sp_raise_cls("RangeError", "cannot convert endless range to an array");
+    sp_raise_cls("TypeError", tr && !tr->first ? "can't iterate from NilClass" : "can't iterate from Time");
+  }
   if (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE || v.cls_id == SP_BUILTIN_OBJ_RANGE ||
                               (v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p)))
     return sp_box_poly_array(sp_enum_items_from(v));
@@ -18070,7 +18076,7 @@ sp_PolyArray *sp_poly_values(sp_RbVal v) {
   return NULL;  /* unreachable: sp_raise_cls is noreturn */
 }
 
-sp_RbVal sp_poly_blk_conv(sp_RbVal v, int user_ok) {
+sp_RbVal sp_poly_blk_conv(sp_RbVal v) {
   if (v.tag == SP_TAG_NIL || v.tag == SP_TAG_SYM ||
       (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_PROC || v.cls_id == SP_BUILTIN_CURRY ||
                                v.cls_id == SP_BUILTIN_METHOD)))
@@ -18081,12 +18087,15 @@ sp_RbVal sp_poly_blk_conv(sp_RbVal v, int user_ok) {
   if (sp_poly_is_user_obj(v)) {
     sp_RbVal a = sp_box_nil();
     SP_GC_ROOT_RBVAL(v);
+    SP_GC_ROOT_RBVAL(a);
     if (sp_obj_conv_fn && sp_obj_conv_fn((int)v.cls_id, v.v.p, 6, &a)) {
       if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_PROC) return a;
       const char *cn = sp_poly_class_name(v);
-      sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Proc (%s#to_proc gives %s)", cn, cn, sp_poly_class_name(a)));
+      SP_GC_ROOT_STR(cn);
+      const char *an = sp_poly_class_name(a);
+      SP_GC_ROOT_STR(an);
+      sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Proc (%s#to_proc gives %s)", cn, cn, an));
     }
-    if (user_ok) return v;
   }
   (void)sp_poly_to_block(v);   /* a value with no conversion: its TypeError */
   return v;
@@ -21503,13 +21512,118 @@ sp_bool sp_poly_match_p_at_arg(sp_RbVal subject, mrb_regexp_pattern *pattern, sp
   SP_GC_ROOT_RBVAL(subject);
   SP_GC_ROOT_RBVAL(position);
   sp_RbVal boxed_pattern = sp_box_nullable_obj(pattern, SP_BUILTIN_REGEX);
+  if (subject.tag == SP_TAG_OBJ && subject.cls_id == SP_BUILTIN_REGEX) {
+    (void)sp_poly_arg_int_chk(position);
+    if (pattern) {
+      sp_RbVal args[] = {boxed_pattern, position};
+      sp_poly_match_check(subject, "match?", 2, args);
+    }
+    return FALSE;
+  }
   if (subject.tag != SP_TAG_SYM && !sp_rbval_is_string(subject)) {
     sp_RbVal args[] = {boxed_pattern, position};
     sp_poly_match_check(subject, "match?", 2, args);
     return FALSE;
   }
+  if (!pattern) sp_re_nil_pattern();
   sp_int offset = sp_poly_arg_int_chk(position);
   return sp_poly_match_p_at(subject, boxed_pattern, offset);
+}
+
+sp_MatchData *sp_poly_match_data_at_arg(sp_RbVal subject, mrb_regexp_pattern *pattern, sp_RbVal position) {
+  SP_GC_ROOT_RBVAL(subject);
+  SP_GC_ROOT_RBVAL(position);
+  sp_RbVal boxed_pattern = sp_box_nullable_obj(pattern, SP_BUILTIN_REGEX);
+  if (subject.tag == SP_TAG_OBJ && subject.cls_id == SP_BUILTIN_REGEX) {
+    (void)sp_poly_arg_int_chk(position);
+    if (pattern) {
+      sp_RbVal args[] = {boxed_pattern, position};
+      sp_poly_match_check(subject, "match", 2, args);
+    }
+    if (sp_re_track_last) sp_re_clear_last_match();
+    return NULL;
+  }
+  if (subject.tag != SP_TAG_SYM && !sp_rbval_is_string(subject)) {
+    sp_RbVal args[] = {boxed_pattern, position};
+    sp_poly_match_check(subject, "match", 2, args);
+    return NULL;
+  }
+  if (!pattern) sp_re_nil_pattern();
+  sp_int offset = sp_poly_arg_int_chk(position);
+  return sp_poly_match_data_at(subject, boxed_pattern, offset);
+}
+
+sp_MatchData *sp_poly_match_data_splat_arg(sp_RbVal subject, mrb_regexp_pattern *pattern, sp_PolyArray *rest) {
+  SP_GC_ROOT_RBVAL(subject);
+  SP_GC_ROOT(rest);
+  sp_int rlen = rest ? rest->len : 0;
+  sp_RbVal boxed_pattern = sp_box_nullable_obj(pattern, SP_BUILTIN_REGEX);
+  if (subject.tag == SP_TAG_OBJ && subject.cls_id == SP_BUILTIN_REGEX) {
+    if (rlen >= 2) sp_raise_arity(1 + rlen, 1, 2, NULL);
+    if (rlen == 1) (void)sp_poly_arg_int_chk(rest->data[0]);
+    if (pattern) {
+      sp_RbVal args[1] = {boxed_pattern};
+      sp_poly_match_check(subject, "match", 1, args);
+    }
+    if (sp_re_track_last) sp_re_clear_last_match();
+    return NULL;
+  }
+  if (subject.tag != SP_TAG_SYM && !sp_rbval_is_string(subject)) {
+    if (subject.tag == SP_TAG_OBJ && subject.cls_id == SP_BUILTIN_MATCHDATA && subject.v.p && rlen == 0) {
+      (void)sp_MatchData_match_poly((sp_MatchData *)subject.v.p, boxed_pattern);
+      return NULL;
+    }
+    sp_PolyArray *args = sp_PolyArray_new();
+    SP_GC_ROOT(args);
+    sp_PolyArray_push(args, boxed_pattern);
+    for (sp_int i = 0; i < rlen; i++) sp_PolyArray_push(args, rest->data[i]);
+    sp_poly_match_check(subject, "match", args->len, args->data);
+    return NULL;
+  }
+  if (!pattern) sp_re_nil_pattern();
+  if (rlen == 0) return sp_poly_match_data(subject, boxed_pattern);
+  if (rlen == 1) {
+    sp_int offset = sp_poly_arg_int_chk(rest->data[0]);
+    return sp_poly_match_data_at(subject, boxed_pattern, offset);
+  }
+  sp_raise_arity(1 + rlen, 1, 2, NULL);
+  return NULL;
+}
+
+sp_MatchData *sp_re_matchdata_at_arg(mrb_regexp_pattern *pattern, sp_RbVal subject, sp_RbVal pos) {
+  if (!pattern) sp_nil_recv("match");
+  SP_GC_ROOT_RBVAL(subject);
+  SP_GC_ROOT_RBVAL(pos);
+  sp_int off = sp_poly_arg_int_chk(pos);
+  if (subject.tag == SP_TAG_NIL) {
+    if (sp_re_track_last) sp_re_clear_last_match();
+    return NULL;
+  }
+  const char *s = sp_re_operand(subject, 1);
+  if (!s) {
+    if (sp_re_track_last) sp_re_clear_last_match();
+    return NULL;
+  }
+  return sp_re_matchdata_at(pattern, s, off);
+}
+
+sp_MatchData *sp_re_matchdata_splat_arg(mrb_regexp_pattern *pattern, sp_PolyArray *args) {
+  if (!pattern) sp_nil_recv("match");
+  SP_GC_ROOT(args);
+  sp_int len = args ? args->len : 0;
+  if (len < 1 || len > 2) sp_raise_arity(len, 1, 2, NULL);
+  if (len == 2) return sp_re_matchdata_at_arg(pattern, args->data[0], args->data[1]);
+  sp_RbVal subject = args->data[0];
+  if (subject.tag == SP_TAG_NIL) {
+    if (sp_re_track_last) sp_re_clear_last_match();
+    return NULL;
+  }
+  const char *s = sp_re_operand(subject, 1);
+  if (!s) {
+    if (sp_re_track_last) sp_re_clear_last_match();
+    return NULL;
+  }
+  return sp_re_matchdata(pattern, s);
 }
 
 sp_RbVal sp_PolyArray_max(sp_PolyArray *a) {

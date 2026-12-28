@@ -1473,7 +1473,7 @@ static int an_program_has_struct(Compiler *c) {
 }
 
 /* See call_plan.h. */
-int an_poly_scan_block_builtin(Compiler *c, int id) {
+int an_poly_str_block_builtin(Compiler *c, int id) {
   const char *nm = id >= 0 ? nt_str(c->nt, id, "name") : NULL;
   if (!nm) return 0;
   if (!an_user_defines_or_reads(c, nm)) return 1;
@@ -11654,7 +11654,8 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
     if (sp_streq(name, "!~") && argc == 1 && ty_is_string(infer_type(c, recv))) an_bop_find_arg(c, id, TY_STRING, name, argc, argv, 0);   /* (codegen reads the row) */
     *out = TY_BOOL; return 1;
   }
-  if (sp_streq(name, "match") && recv >= 0 && (argc == 1 || argc == 2)) {
+  if (sp_streq(name, "match") && recv >= 0 && match_takes_args(nt, argv, argc) &&
+      !(rt == TY_POLY && cplan_boxed_own_arm(c, name, argc))) {
     NodeKind rrk = nt_kind(nt, recv), ark = argc > 0 ? nt_kind(nt, argv[0]) : NK_NONE;
     if ((rrk == NK_RegularExpressionNode) ||
         (ark == NK_RegularExpressionNode))
@@ -11672,12 +11673,15 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
     if ((ty_is_string(rt) && a0t != TY_UNKNOWN && !ty_is_string(a0t) && a0t != TY_BOOL) ||
         (rt == TY_SYMBOL && a0t != TY_UNKNOWN)) { *out = TY_POLY; return 1; }
   }
-  if (sp_streq(name, "match") && recv >= 0 && (argc == 1 || argc == 2)) {
+  if (sp_streq(name, "match") && recv >= 0 && match_takes_args(nt, argv, argc) &&
+      !(rt == TY_POLY && cplan_boxed_own_arm(c, name, argc))) {
     TyKind a0t = argc > 0 ? infer_type(c, argv[0]) : TY_UNKNOWN;
     if (rt == TY_REGEX || a0t == TY_REGEX)
       { *out = nt_ref(nt, id, "block") >= 0 ? TY_POLY : TY_MATCHDATA; return 1; }
-    /* String#match with a String pattern (regexp source) -> MatchData */
-    if ((ty_is_string(rt)) && a0t == TY_STRING)
+    /* String#match with a String pattern (regexp source) or splatted args -> MatchData / block value */
+    if (ty_is_string(rt) && argc > 0 &&
+        (a0t == TY_STRING || nt_kind(nt, argv[0]) == NK_SplatNode ||
+         (a0t == TY_POLY && nt_ref(nt, id, "block") >= 0)))
       { *out = nt_ref(nt, id, "block") >= 0 ? TY_POLY : TY_MATCHDATA; return 1; }
     /* ...or an object, whose to_str gives the source or whose class is
        named in the TypeError (str_pattern_always_wrong) */
@@ -12863,7 +12867,10 @@ static int infer_block_iter_call(Compiler *c, int id, const NodeTable *nt, const
   if (recv >= 0 && rt == TY_POLY && argc > 0 && is_each_name(name) && nt_int(nt, id, "isp_kept", 0) &&
       nt_ref(nt, id, "block") >= 0)
     { *out = TY_POLY; return 1; }
-  if (recv >= 0 && rt == TY_POLY && argc == 0 && nt_call_has_block_arg(nt, id) &&
+  /* (... and with splats alone, whose elements the run counts; an argument
+     written out is one too many for the walk) */
+  if (recv >= 0 && rt == TY_POLY && nt_call_has_block_arg(nt, id) &&
+      (argc == 0 || nt_argv_splat_count(nt, nt_call_args(nt, id, NULL), argc) == argc) &&
       (is_each_name(name) || (poly_enum_op_for(name) && iter_boxed_answers_recv(name) && cplan_driver_answers_boxed(c, id))))
     { *out = TY_POLY; return 1; }
   /* (... and a walk that answers an Enumerator without a block, its block
@@ -17507,12 +17514,10 @@ static TyKind infer_splat_node(Compiler *c, const NodeTable *nt, int id) {
   if (inner < 0) return TY_UNKNOWN;
   NodeKind ik = nt_kind(nt, inner);
   if (nt_int(nt, inner, "splat_value", 0)) return TY_POLY_ARRAY;
-  if (ik == NK_RangeNode) {
-    int lo = nt_ref(nt, inner, "left");
-    if (infer_type(c, inner) == TY_POLY) return TY_POLY;   /* (a Range of any kind: infer_range_node) */
-    return (lo >= 0 && infer_type(c, lo) == TY_STRING) ? TY_STRING : TY_INT;
-  }
   TyKind it = infer_type(c, inner);
+  if (ik == NK_RangeNode)
+    return it == TY_STR_RANGE ? TY_STRING : it == TY_RANGE ? TY_INT :
+           it == TY_UNKNOWN ? TY_UNKNOWN : TY_POLY;
   if (ty_is_array(it)) return ty_array_elem(it);
   return TY_POLY;
 }

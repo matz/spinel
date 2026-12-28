@@ -4066,10 +4066,9 @@ int emit_iter_bind_rest(Compiler *c, int block, int np, TyKind elem_t,
   return 1;
 }
 
-/* A numeric walk yields one number even when the slot is boxed (a
-   Rational, a wide Integer, or a step with runtime-dependent types). */
-static void emit_scalar_member(Compiler *c, int block, const char *orig, const char *param,
-                               TyKind type, const char *value, Buf *b, int indent) {
+/* See codegen_internal.h. */
+void emit_scalar_member(Compiler *c, int block, const char *orig, const char *param,
+                        TyKind type, const char *value, Buf *b, int indent) {
   const char *rn = block_rest_name(c, block);
   if (block_needs_argument_binding(c, block) || (rn && block_rest_boxed(c, comp_scope_of(c, block), rn))) {
     Buf args = {0};

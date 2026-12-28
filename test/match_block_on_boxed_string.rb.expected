@@ -1,0 +1,11 @@
+"aa"
+"aa"
+"22"
+nil
+#<MatchData "a">
+"a"
+#<MatchData "a1" 1:"a">
+#<MatchData "b">
+[Array, String]
+[Array, MatchData, MatchData]
+["yy", "xx"]

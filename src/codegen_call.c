@@ -1443,7 +1443,7 @@ static void emit_block_arg_check(Compiler *c, int fe, const char *cn, Buf *b) {
   if (!cn) {
     buf_puts(b, "sp_poly_blk_conv(");
     emit_boxed(c, fe, b);
-    buf_printf(b, ", %d)", kw_splat_user_may_convert(c));
+    buf_puts(b, ")");
     return;
   }
   int tv = ++g_tmp;
@@ -18843,9 +18843,8 @@ static int emit_boxed_hash_face(Compiler *c, int id, int recv, const char *name,
   return 1;
 }
 
-/* Keep a forwarded block in the call expression. An inlined body can
-   resolve it to a literal, a real proc parameter or no block at all. */
-static int emit_enum_proc_temp(Compiler *c, int block, Buf *b) {
+/* See codegen_internal.h. */
+int emit_block_proc_temp(Compiler *c, int block, Buf *b) {
   int resolved = resolve_forwarded_block(c, block);
   Buf proc = {0};
   if (resolved >= 0) emit_block_proc_value(c, resolved, &proc);
@@ -18888,7 +18887,7 @@ static int emit_enum_proc_call(Compiler *c, int id, int recv, TyKind rt, const c
   int proc = literal ? hoist_call_block_proc(c, id) : -1;
   if (literal && proc < 0) return 0;
   buf_puts(&expr, "({ ");
-  if (!literal) proc = emit_enum_proc_temp(c, blk, &expr);
+  if (!literal) proc = emit_block_proc_temp(c, blk, &expr);
   if (!literal && rt != TY_POLY && an_fwd_block_may_be_nil(c, id)) emit_fwd_proc_nil_check(proc, name, &expr);
   emit_boxed(c, recv, &rb);
   emit_poly_iter_recv_reject(c, id, name, &rb, &expr, 0);

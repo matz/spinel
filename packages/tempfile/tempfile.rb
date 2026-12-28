@@ -291,6 +291,26 @@ class Tempfile
   def to_path = @tmpfile.to_path
   def closed? = @tmpfile.closed?
 
+  # CRuby's Tempfile inherits from DelegateClass(File), whose Delegator
+  # forwards ==, !=, eql? and hash to the wrapped File: tf == tf.open and
+  # tf == tf.to_io return true, and tf.to_io == tf returns false.
+  def ==(other)
+    return true if other.equal?(self)
+    @tmpfile == other
+  end
+
+  def !=(other)
+    return false if other.equal?(self)
+    @tmpfile != other
+  end
+
+  def eql?(other)
+    return true if other.equal?(self)
+    other.eql?(@tmpfile)
+  end
+
+  def hash = @tmpfile.hash
+
   # The IO surface, each method forwarded to the File with the arguments
   # it was given, answering what the File answers.
   def read(*args) = @tmpfile.read(*args)

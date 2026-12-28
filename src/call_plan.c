@@ -32497,6 +32497,8 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
   int undef_kept = 0;
   for (int k = 0; late && !sg && rcls == into && kind == VK_KEEP && nd && k < na; k++) undef_kept |= to[k] < 0;
   forms &= !undef_kept;
+  /* (so does one beside the answer from behind the versions, which runs until the undef: the call's form has an entry with both) */
+  for (int k = 0; (kind == VK_BUILTIN || kind == VK_SUPER || kind == VK_TEXT || kind == VK_IVAR) && k < na; k++) if (to[k] < 0) forms = 0;
   if (anyform) *anyform = forms;
   if (late && ver_face_raise(face) && forms) return -2;
   if (kind != VK_KEEP) els = ver_absent_else(c, kind, rcls, sg, name, dto, nd, ar, priv_else ? priv_else : ver_face_raise(face), &blk, &spliced);

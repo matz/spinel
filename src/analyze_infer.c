@@ -832,6 +832,8 @@ BuiltinSpread an_spread_operands(Compiler *c, int id) {
   for (int k = 0; k < 2; k++) {
     c->nscope[sp.el[k]] = c->nscope[id];
     comp_set_ntype(c, sp.el[k], TY_POLY);
+    /* (no local of the scope has the name: its read infers as this) */
+    comp_set_nilnarrow(c, sp.el[k], TY_POLY);
   }
   for (int n = 0; n < 3; n++) c->nscope[sp.args[n]] = c->nscope[id];
   return sp;

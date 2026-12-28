@@ -17620,6 +17620,14 @@ void enum_send_copy_take_own(NodeTable *nt, int call) {
   enum_send_copy_take(nt, call);
 }
 
+/* Is there a call named `name` other than the arms a send by a run-time name made? */
+static int dsend_calls_written(Compiler *c, const char *name) {
+  for (int id = an_calls_named_first(c, name); id >= 0; id = an_calls_named_next(id)) {
+    const char *nm = nt_kind(c->nt, id) == NK_CallNode ? nt_str(c->nt, id, "name") : NULL;
+    if (nm && sp_streq(nm, name) && !nt_int(c->nt, id, "dyn_arm", 0)) return 1;
+  }
+  return 0;
+}
 /* The closed set of method names a runtime-name send (and respond_to?)
    dispatches over: the symbol and string literals the program spells, and
    the methods it defines, ranked so the names that can be meant survive the
@@ -17788,6 +17796,10 @@ static char **dsend_candidates_ex(Compiler *c, int *out_n, int *out_ndef) {
     else if (nt_kind(nt, rr) == NK_ConstantReadNode) rci = const_node_class_index(c, rr);
     else if (nt_kind(nt, rr) != NK_ConstantPathNode) wide = 2;
     if (rci < 0 && wide != 2) continue;
+    /* (nor is an arm of a send by a run-time name the program's own listing, where the program neither spells nor
+       calls the list: a class's every builtin is an arm of `self.class.send(name)`, and one such send made every
+       method of the program a literal name. A send of what the arm would list has a computed name.) */
+    if (wide == 2 && nt_int(nt, id, "dyn_arm", 0) && !anh_has(&c->dsn.lits, rn) && !dsend_calls_written(c, rn)) continue;
     /* the listed classes' defs, attr readers and (as `x=`) writers */
     ANameHash listed, listed_w;
     memset(&listed, 0, sizeof listed); memset(&listed_w, 0, sizeof listed_w);

@@ -85144,6 +85144,7 @@ static int lzv_forced_in_place(const NodeTable *nt, int id) {
     if (!nm || is_lazy_name(nm) || sp_streq(nm, "flat_map") || sp_streq(nm, "collect_concat")) return 0;
     if (cur == id && (sp_streq(nm, "each") || sp_streq(nm, "eager"))) return 0;
     if (sp_streq(nm, "with_index") && nt_ref(nt, up, "block") >= 0) return 0;   /* (no loop takes its block in) */
+    if (is_with_object_alias(nm) && nt_ref(nt, up, "block") < 0) return 0;   /* (a stage, which no loop takes in) */
     if (an_lazy_terminal_fuses(nt, up)) return 1;
     if (is_each_window(nm)) return nt_ref(nt, up, "block") < 0 && !an_lazy_past_window(nt, up) && an_lazy_next_call(nt, up) >= 0;
     if (!lazy_stage_name(nm) && !is_with_index_alias(nm) && !sp_streq(nm, "zip"))
@@ -85154,7 +85155,7 @@ static int lzv_forced_in_place(const NodeTable *nt, int id) {
 }
 /* Is the chain that starts at `lazy` call id one that no call forces where it stands, and are its stages all of them
    the class's own? Then the class holds it, in the second compile (desugar_lazy_values). *indexed: a with_index of it
-   has a block, which no loop takes in. */
+   has a block, or an each_with_object has none, which no loop takes in. */
 int lazy_chain_held(const NodeTable *nt, int id, int *indexed) {
   static const char *const own[] = {
     "map", "collect", "select", "filter", "find_all", "reject", "filter_map", "flat_map", "collect_concat", "take",
@@ -85169,8 +85170,22 @@ int lazy_chain_held(const NodeTable *nt, int id, int *indexed) {
                  sp_streq(nm, "chunk_while") || sp_streq(nm, "slice_when"))) return 1;
     if (!str_in(nm, own)) return 0;
     if (sp_streq(nm, "with_index") && nt_ref(nt, up, "block") >= 0) *indexed = 1;
+    if (is_with_object_alias(nm)) {
+      if (nt_ref(nt, up, "block") >= 0) return 1;   /* (it forces the chain, and answers the memo) */
+      *indexed = 1;
+    }
     cur = up;
   }
+  return 0;
+}
+/* In the first compile: note each such chain with a stage that no loop takes in, ahead of the passes that read an
+   indexed walk as an eager one */
+int note_lazy_indexed_chains(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int indexed;
+  NT_FOREACH_KIND(nt, NK_CallNode, id)
+    if (lzv_call(nt, id) && lazy_chain_held(nt, id, &indexed) && indexed)
+      lazy_retry_note(0, nt_file_path(nt, (int)nt_int(nt, id, "node_file", 0)), (int)nt_int(nt, id, "node_line", 0));
   return 0;
 }
 /* `Enumerator::Lazy`, at node id's place */

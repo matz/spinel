@@ -1858,6 +1858,7 @@ int desugar_mixin_above(Compiler *c);
 int desugar_mixin_brought_order(Compiler *c);
 int desugar_set_subclass_compat(Compiler *c, HostStep *h);
 int desugar_binding_eval_backref(Compiler *c);
+int note_lazy_indexed_chains(Compiler *c);   /* a held Lazy with an indexed stage: a second compile */
 int desugar_lazy_values(Compiler *c);
 int desugar_step_kwargs(Compiler *c);
 int mark_step_values_use(Compiler *c);

@@ -10021,8 +10021,16 @@ static int lower_lazy_finite_window(NodeTable *nt, int id, const char *nm, int r
     int rgt = nt_ref(nt, lz_recv, "right");   /* endless (nil right) stays lazy */
     finite = rgt >= 0 && nt_kind(nt, rgt) == NK_IntegerNode;
   }
-  /* (the window is a lazy chain's first stage: lazy_stage, pr_in_untyped_block) */
   if (!finite) return 0;
+  /* (a stage after the window waits for the call that forces the chain: desugar_lazy_stateful_stage) */
+  int next = nt_ref(nt, id, "block") < 0 ? an_lazy_next_call(nt, id) : -1;
+  const char *nn = next >= 0 ? nt_str(nt, next, "name") : NULL;
+  if (nn && !an_lazy_terminal_fuses(nt, next) &&
+      (lazy_stage_name(nn) || is_with_index_alias(nn) || is_each_window(nn) || sp_streq(nn, "zip") ||
+       sp_streq(nn, "chunk_while") || sp_streq(nn, "slice_when") ||
+       (is_with_object_alias(nn) && nt_ref(nt, next, "block") < 0)))
+    return 0;
+  /* (the window is a lazy chain's first stage: lazy_stage, pr_in_untyped_block) */
   nt_node_set_ref(nt, id, "receiver", lz_recv);
   nt_node_set_int(nt, id, "lazy_stage", 1);
   return 1;
@@ -10519,6 +10527,9 @@ static int with_object_index_at(Compiler *c, int id) {
   if (rqn != 2 || on || pn || kn || nt_ref(nt, ps, "rest") >= 0 || nt_ref(nt, ps, "keyword_rest") >= 0 ||
       nt_ref(nt, ps, "block") >= 0 || nt_kind(nt, rq[1]) != NK_RequiredParameterNode)
     return 0;
+  /* (a Lazy's with_index is a stage, whose block runs once the chain is forced) */
+  for (int up = indexed ? src : -1; nt_kind(nt, up) == NK_CallNode; up = nt_ref(nt, up, "receiver"))
+    if (nt_name_is(nt, up, SYM_LAZY) || nt_str_is(nt, up, "name", "__sp_of")) return 0;
   int pair = rq[0], index = rq[1], nr = 0;
   if (nt_kind(nt, pair) == NK_MultiTargetNode) {
     nt_arr(nt, pair, "rights", &nr);
@@ -16077,8 +16088,6 @@ static int desugar_lazy_stateful_stage(Compiler *c) {
     int src = nt_ref(nt, id, "receiver");
     if (src < 0) continue;
     int indexed, held = lazy_chain_held(nt, id, &indexed);
-    if (held && indexed)
-      lazy_retry_note(0, nt_file_path(nt, (int)nt_int(nt, id, "node_file", 0)), (int)nt_int(nt, id, "node_line", 0));
     /* only a finite source: a typed array, or an array literal */
     TyKind st = infer_type(c, src);
     int finite = ty_is_array(st) ||
@@ -52704,6 +52713,7 @@ static void an_phase_desugar_register(Compiler *c) {
      Hash/Array subclass -> `def m(*__fwd_r, &__fwd_b)`, and Forwardable
      `def_delegator(s)` -> forwarding defs, all ahead of class_eval grafting
      so both initial and spliced bodies lower uniformly */
+  if (!g_lazy_values) note_lazy_indexed_chains(c);
   if (g_lazy_values) AN_STEP_V("desugar_lazy_values", desugar_lazy_values(c));   /* def l = a.lazy.map { } -> def l = Enumerator::Lazy.__sp_of(a).map { } */
   AN_STEP_V("desugar_path_exception_reopens", desugar_path_exception_reopens(c));   /* class Errno::ENOENT -> one word, as class KeyError */
   lower_run(c, &lc, LW_DEFINE_METHOD_ZSUPER);   /* define_method(:m) { super } -> define_method(:m) { raise RuntimeError, ... } */

@@ -66774,6 +66774,35 @@ static int mm_hooks_ready(Compiler *c, int k, LoadPoint p) {
   return 1;
 }
 static int pum_in(const char *m, const char *const *set);
+/* May a visibility word name a method the source does not spell, `public(n)`, `public(*names)` or
+   `send(:public, n)`? The record then cannot tell any name's visibility from the words it holds. */
+static int mm_vis_word_unread(Compiler *c) {
+  static const char *const words[] = { "private", "public", "protected", "module_function", "private_class_method",
+                                       "public_class_method", NULL };
+  static const char *const senders[] = { "send", "__send__", "public_send", NULL };
+  NodeTable *nt = c->nt;
+  int n = 0;
+  for (int w = 0; words[w]; w++)
+    for (int id = an_calls_named_first(c, words[w]); id >= 0; id = an_calls_named_next(id)) {
+      const int *av = nt_call_args(nt, id, &n);
+      for (int i = 0; i < n; i++)
+        if (!vis_arg_name(nt, av[i]) && nt_kind(nt, av[i]) != NK_DefNode) return 1;
+    }
+  for (int w = 0; senders[w]; w++)
+    for (int id = an_calls_named_first(c, senders[w]); id >= 0; id = an_calls_named_next(id)) {
+      const int *av = nt_call_args(nt, id, &n);
+      if (n < 1) continue;
+      const char *verb = vis_arg_name(nt, av[0]);
+      /* (a verb the source does not spell may be a visibility word too) */
+      if (!verb) return 1;
+      int is_word = 0;
+      for (int k = 0; words[k]; k++) if (!strcmp(verb, words[k])) is_word = 1;
+      if (!is_word) continue;
+      for (int i = 1; i < n; i++)
+        if (!vis_arg_name(nt, av[i]) && nt_kind(nt, av[i]) != NK_DefNode) return 1;
+    }
+  return 0;
+}
 static int mm_switch_hook_may_be(const NodeTable *nt) {
   static const char *const HOOKS[] = { "method_added", "singleton_method_added", "extended", "extend_object",
     "included", "append_features", "prepended", "prepend_features", "method_removed", "method_undefined",
@@ -66977,6 +67006,16 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
       if (ext != 1) continue;
       if (!undef && (mv == SP_VIS_PUBLIC || blind)) { if (ext_first < 0) ext_first = m; }
       else ext_hides = 1;
+    }
+    /* (a private holder, or one an extend under a condition may place, decides the call only where every word of the
+       name is one the record reads: a word whose name the source does not spell, `n = :x; public(n) if c`, in the
+       module or on a class of the path, may make it public: refused) */
+    if (ext_first < 0 && (ext_hides || maybe_ext) && mm_vis_word_unread(c)) {
+      char msg[320];
+      snprintf(msg, sizeof msg, "a class-side call of `%s` with a class-side method_missing, where an extended module "
+               "holds `%s` and a visibility word names a method the source does not spell", nm, nm);
+      unsupported_feature_collect(c, id, msg);
+      return 1;
     }
     /* (every module is read before a private one decides: the record's order of the extends is not asked, so a
        public module that may come first, `extend Q; extend R` with a public R, is refused whatever its place. So is

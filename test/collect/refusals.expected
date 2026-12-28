@@ -2574,6 +2574,14 @@ spinel: test/reject/class_method_missing_object_extend_under_if_rescued.rb:10: a
 spinel: test/reject/class_method_missing_object_extend_vis_unknown.rb:12: a class-side call of `x` with a class-side method_missing, where the `x` of module R, which an extend, where the record cannot tell its order or the method's state at the call, places on the class object's lookup path, may answer first
 == test/reject/class_method_missing_object_extend_vis_unknown.rb [promote] rc=1
 spinel: test/reject/class_method_missing_object_extend_vis_unknown.rb:12: a class-side call of `x` with a class-side method_missing, where the `x` of module R, which an extend, where the record cannot tell its order or the method's state at the call, places on the class object's lookup path, may answer first
+== test/reject/class_method_missing_object_extend_word_var_class.rb [default] rc=1
+spinel: test/reject/class_method_missing_object_extend_word_var_class.rb:8: a class-side call of `x` with a class-side method_missing, where an extended module holds `x` and a visibility word names a method the source does not spell
+== test/reject/class_method_missing_object_extend_word_var_class.rb [promote] rc=1
+spinel: test/reject/class_method_missing_object_extend_word_var_class.rb:8: a class-side call of `x` with a class-side method_missing, where an extended module holds `x` and a visibility word names a method the source does not spell
+== test/reject/class_method_missing_object_extend_word_var_cond.rb [default] rc=1
+spinel: test/reject/class_method_missing_object_extend_word_var_cond.rb:7: a class-side call of `x` with a class-side method_missing, where an extended module holds `x` and a visibility word names a method the source does not spell
+== test/reject/class_method_missing_object_extend_word_var_cond.rb [promote] rc=1
+spinel: test/reject/class_method_missing_object_extend_word_var_cond.rb:7: a class-side call of `x` with a class-side method_missing, where an extended module holds `x` and a visibility word names a method the source does not spell
 == test/reject/class_method_self_direct_word_barred.rb [default] rc=1
 spinel: test/reject/class_method_self_direct_word_barred.rb:8: calling 'private' on a class is not supported in this form: CRuby's own method answers it
 spinel: 1 refusal, nothing written

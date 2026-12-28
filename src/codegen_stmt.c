@@ -9751,7 +9751,9 @@ static int emit_case_typed_test(Compiler *c, int cond, int t, TyKind pt, Buf *b)
     emit_bigint_operand_ext(c, cond, b);
     buf_puts(b, ") == 0)");
   }
-  else if (by_value && (nt_kind(c->nt, cond) == NK_TrueNode || nt_kind(c->nt, cond) == NK_FalseNode)) {
+  /* true and false match only themselves: no subject of another class, a nil one included */
+  else if (pt != TY_POLY && pt != TY_BOOL && pt != TY_UNKNOWN &&
+           (nt_kind(c->nt, cond) == NK_TrueNode || nt_kind(c->nt, cond) == NK_FalseNode)) {
     buf_printf(b, "((void)_t%d, 0)", t);
   }
   /* a String Range covers no Range, itself included (its raw C compare did not build) */

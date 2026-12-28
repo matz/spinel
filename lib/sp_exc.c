@@ -2194,7 +2194,7 @@ void sp_exc_take_backtrace(sp_Exception *e) {
 }
 int sp_exc_signal_of(const char *cls, const char *msg, void *ending);   /* lib/sp_cold.c */
 void sp_exc_resignal(int no);   /* lib/sp_cold.c */
-int (*sp_at_exit_run_fn)(int) = NULL;
+int (*sp_at_exit_run_fn)(int) = sp_at_exit_run;
 /* lib/sp_sched.c: kills the other threads at an exit, once the hooks have run */
 void (*sp_exc_kill_threads_fn)(void) = NULL;
 /* the program's at_exit drain, which answers the status to exit with; then
@@ -2212,6 +2212,26 @@ void (*sp_exit_check_ints_fn)(void) = NULL;
    with an exception its hooks can read. A program without hooks reaches its
    end allocating nothing for it. */
 int sp_at_exit_armed = 0;
+#ifndef SP_AT_EXIT_MAX
+#define SP_AT_EXIT_MAX 256
+#endif
+static struct sp_Proc *sp_at_exit_hooks[SP_AT_EXIT_MAX];
+static sp_int sp_at_exit_count = 0;
+#ifdef SP_THREADS
+static pthread_mutex_t sp_at_exit_lock = PTHREAD_MUTEX_INITIALIZER;
+#define SP_AT_EXIT_LOCK()   sp_mutex_rt_lock(&sp_at_exit_lock)
+#define SP_AT_EXIT_UNLOCK() sp_mutex_rt_unlock(&sp_at_exit_lock)
+#else
+#define SP_AT_EXIT_LOCK()   ((void)0)
+#define SP_AT_EXIT_UNLOCK() ((void)0)
+#endif
+struct sp_Proc *sp_at_exit_push(struct sp_Proc *p) {
+  SP_AT_EXIT_LOCK();
+  sp_at_exit_hooks[sp_at_exit_count++] = p;
+  sp_at_exit_armed = 1;
+  SP_AT_EXIT_UNLOCK();
+  return p;
+}
 /* What the hooks read as `$!`: the exception ending the program, and after a
    hook that raises or exits, that hook's. */
 void *sp_at_exit_errinfo = NULL;
@@ -2305,6 +2325,9 @@ void sp_mark_rt_late_roots(const char *program_name, const char *ors) {
   sp_mark_string(sp_rs);
   sp_mark_string(sp_argf_inplace);
   sp_mark_string(ors);
+  SP_LATE_PHASE("globals:at-exit");
+  for (sp_int i = 0; i < sp_at_exit_count; i++)
+    if (sp_at_exit_hooks[i]) sp_gc_mark(sp_at_exit_hooks[i]);
 #undef SP_LATE_PHASE
 }
 /* A raise nothing takes as a rescue arm would have it: the object it carries,
@@ -3428,3 +3451,57 @@ SP_COLD int sp_at_exit_drain(int status, int (*pop)(sp_Proc **), void (*begin)(v
   sp_fin_run_exit();
   return st;
 }
+
+static void sp_at_exit_begin(void) {
+  sp_rescue_sp = 0; sp_at_exit_inherited = 0;
+  if (sp_at_exit_errinfo) {
+    sp_Exception *xe = (sp_Exception *)sp_at_exit_errinfo;
+    sp_rescue_push(xe);
+    sp_at_exit_inherited = 1;
+    sp_exc_take_backtrace(xe);
+  }
+}
+
+static int sp_at_exit_pop(sp_Proc **h) {
+  SP_AT_EXIT_LOCK();
+  sp_int n = sp_at_exit_count;
+  *h = n > 0 ? sp_at_exit_hooks[--sp_at_exit_count] : NULL;
+  SP_AT_EXIT_UNLOCK();
+  return n > 0;
+}
+
+SP_COLD int sp_at_exit_run(int status) {
+  return sp_at_exit_drain(status, sp_at_exit_pop, sp_at_exit_begin);
+}
+
+#ifdef SP_THREADS
+/* Stop-the-world support: push this worker's per-worker in-flight GC roots
+   onto its shadow stack so the collector marks them while the worker is parked
+   (sp_safepoint_publish_hook, lib/sp_sched.c). */
+void sp_publish_worker_roots(void) {
+  for (int i = 0; i <= sp_exc_top && i < SP_EXC_STACK_MAX; i++) {
+    if (sp_exc_obj[i]) _sp_gc_root_push((void **)&sp_exc_obj[i]);
+    if (sp_exc_msg[i]) _sp_gc_root_push((void **)((uintptr_t)&sp_exc_msg[i] | (uintptr_t)2));
+  }
+  if (sp_pending_exc_obj) _sp_gc_root_push((void **)&sp_pending_exc_obj);
+  if (sp_pending_cause) _sp_gc_root_push((void **)&sp_pending_cause);
+  if (sp_inflight_cause) _sp_gc_root_push((void **)&sp_inflight_cause);
+  sp_exc_clear_above_window();
+  for (int i = 0; i < sp_rescue_sp; i++)
+    if (sp_exc_handling[i]) _sp_gc_root_push((void **)&sp_exc_handling[i]);
+  for (sp_proc_home *h = sp_proc_ret_head; h; h = h->prev)
+    _sp_gc_root_push((void **)((uintptr_t)&h->val | (uintptr_t)1));
+  for (int i = 0; i < sp_brk_top; i++)
+    _sp_gc_root_push((void **)((uintptr_t)&sp_brk_val[i] | (uintptr_t)1));
+  for (int i = 0; i < sp_catch_top; i++)
+    _sp_gc_root_push((void **)((uintptr_t)&sp_catch_val[i] | (uintptr_t)1));
+  if (sp_explicit_cause) _sp_gc_root_push((void **)&sp_explicit_cause);
+  if (sp_pending_exc_flags & 1) _sp_gc_root_push((void **)((uintptr_t)&sp_pending_exc_recv | (uintptr_t)1));
+  if (sp_pending_exc_flags & 2) _sp_gc_root_push((void **)((uintptr_t)&sp_pending_exc_key | (uintptr_t)1));
+  if (sp_pending_exc_flags & 4) _sp_gc_root_push((void **)((uintptr_t)&sp_pending_exc_val | (uintptr_t)1));
+  _sp_gc_root_push((void **)((uintptr_t)&_sp_proc_poly_ret | (uintptr_t)1));
+  for (int i = 0; i < SP_PROC_ARG_SLOTS; i++)
+    _sp_gc_root_push((void **)((uintptr_t)&_sp_proc_poly_args[i] | (uintptr_t)1));
+  _sp_gc_root_push((void **)&_sp_proc_poly_wide);
+}
+#endif

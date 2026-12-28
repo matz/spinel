@@ -74,7 +74,12 @@ void sp_fiber_reraise_inject(const char *cls, const char *msg, void *obj);
    worker at the GC barrier (defined below, after the lock). At N=1 the flag is
    never set by another worker, so a single worker never parks here. */
 volatile int sp_safepoint_flag = 0;
-void (*sp_safepoint_publish_hook)(void) = NULL;   /* set by the generated TU (sp_sched.h) */
+#ifdef SP_THREADS
+void sp_publish_worker_roots(void);   /* lib/sp_exc.c */
+void (*sp_safepoint_publish_hook)(void) = sp_publish_worker_roots;
+#else
+void (*sp_safepoint_publish_hook)(void) = NULL;
+#endif
 
 /* ---- scheduler lock (design 3, Appendix B) ----
  * One mutex guards the scheduler metadata that is global: the global run queue,

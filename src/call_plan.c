@@ -527,8 +527,11 @@ int cplan_builtin_to_s_all_first(Compiler *c) {
                                      "MatchData", "Array", "Hash", "Regexp", "Rational", "Complex", "Proc", "String", NULL };
   /* (a BEGIN body runs ahead of every statement, wherever it stands) */
   NT_FOREACH_KIND(c->nt, NK_PreExecutionNode, u) { (void)u; return 0; }
-  for (int i = 0; cls[i]; i++)
+  for (int i = 0; cls[i]; i++) {
     if (cplan_builtin_overridden(c, cls[i], "to_s") && !cplan_builtin_to_s_runs_first(c, cls[i])) return 0;
+    /* (puts asks a value for to_ary before it asks for to_s) */
+    if (cplan_builtin_overridden(c, cls[i], "to_ary")) return 0;
+  }
   return 1;
 }
 /* See call_plan.h. */
@@ -546,6 +549,39 @@ int cplan_stream_writer_own(Compiler *c) {
     if (tier == SP_LIB_PACKAGE || tier == SP_LIB_BUILTIN) continue;
     for (int j = 0; names[j]; j++)
       if (sp_streq(s->name, names[j])) return 1;
+  }
+  /* (an alias, alias_method or define_method of the program's can also make
+     one of these names, with no scope of that name: any such call counts,
+     and so does one whose new name the scan cannot read) */
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, al) {
+    int tier = nt_file_tier(nt, (int)nt_int(nt, al, "node_file", -1));
+    if (tier == SP_LIB_PACKAGE || tier == SP_LIB_BUILTIN) continue;
+    const char *nn = nt_str(nt, nt_ref(nt, al, "new_name"), "value");
+    if (!nn) return 1;
+    for (int j = 0; names[j]; j++) if (sp_streq(nn, names[j])) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm) continue;
+    int n = 0;
+    const int *av = nt_call_args(nt, id, &n);
+    int first = 0;
+    if (sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send")) {
+      if (n < 1) continue;
+      NodeKind k0 = nt_kind(nt, av[0]);
+      nm = (k0 == NK_SymbolNode || k0 == NK_StringNode) ? nt_str(nt, av[0], k0 == NK_SymbolNode ? "value" : "unescaped") : NULL;
+      first = 1;
+    }
+    int tier = nt_file_tier(nt, (int)nt_int(nt, id, "node_file", -1));
+    if (tier == SP_LIB_PACKAGE || tier == SP_LIB_BUILTIN) continue;
+    if (!nm) return 1;
+    if (!sp_streq(nm, "alias_method") && !sp_streq(nm, "define_method")) continue;
+    if (n <= first) return 1;
+    NodeKind ak = nt_kind(nt, av[first]);
+    const char *nn = (ak == NK_SymbolNode || ak == NK_StringNode) ? nt_str(nt, av[first], ak == NK_SymbolNode ? "value" : "unescaped") : NULL;
+    if (!nn) return 1;
+    for (int j = 0; names[j]; j++) if (sp_streq(nn, names[j])) return 1;
   }
   return 0;
 }

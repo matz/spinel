@@ -364,6 +364,8 @@ static sp_RbVal fx_marshal_user_load(const char *name, sp_RbVal into, sp_RbVal d
 static const char *fx_marshal_cls_name(sp_RbVal v, int *module, const char **shown) {
   const FxClass *k = fx_class_value(v);
   if (k->singleton) sp_raise_cls("TypeError", "singleton class can't be dumped");
+  /* the kernel knows which of its classes have no name: the id of one has a text here all the same */
+  if (fx_kernel_cls(k->cls_id) && fx_marshal_kernel.cls_name) return fx_marshal_kernel.cls_name(v, module, shown);
   *module = k->is_module;
   *shown = k->name;
   return k->anon || k->tmpname ? NULL : k->name;

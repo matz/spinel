@@ -788,7 +788,8 @@ static int ct_call_values(const NodeTable *nt, CtEnv *e, int call, CtVal *pv, in
       for (int j = 0; j < en; j++) {
         int key = nt_kind(nt, el[j]) == NK_AssocNode ? nt_ref(nt, el[j], "key") : -1;
         const char *kname = nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
-        if (!kname || *nk >= CT_ARGS || !ct_arg_value(nt, e, nt_ref(nt, el[j], "value"), &kv[*nk])) return 0;
+        if (!kname || strlen(kname) != nt_str_len(nt, key, "value")) return 0;   /* (a NUL: ct_parts) */
+        if (*nk >= CT_ARGS || !ct_arg_value(nt, e, nt_ref(nt, el[j], "value"), &kv[*nk])) return 0;
         for (int q = 0; q < *nk; q++) if (strcmp(kn[q], kname) == 0) return 0;
         kn[(*nk)++] = kname;
       }

@@ -5068,10 +5068,11 @@ static int tpo_def_may_reach_main(const NodeTable *nt, const int *par, int d, in
 /* Is cn the setter `x=` of an x in names (tpo_call_makes_names's calls name the attribute)? */
 static int tpo_setter_in(const ANameHash *names, const char *cn) {
   size_t n = strlen(cn);
-  char base[256];
-  if (n < 2 || n > sizeof base || cn[n - 1] != '=') return 0;
-  memcpy(base, cn, n - 1); base[n - 1] = 0;
-  return anh_has(names, base);
+  if (n < 2 || cn[n - 1] != '=') return 0;
+  char *base = strndup(cn, n - 1);
+  int has = anh_has(names, base);
+  free(base);
+  return has;
 }
 /* A top-level def with a bare call, or one on self, of a name that only classes and modules of the program define:
    main has no such method, and an object of one of them has. On Object the def's call is asked of each self, and

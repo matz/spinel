@@ -923,7 +923,17 @@ sp_RbVal sp_StringIO_readlines(sp_StringIO *s) {SP_GC_ROOT(s);
    value's to_s; puts additionally flattens arrays (each element on its own
    line, via the generic container hooks) and terminates lines. A value kind
    this in-memory stream can't render raises rather than writing garbage. */
+extern sp_RbVal (*sp_builtin_display_fn)(sp_RbVal v, int inspect, int *found);   /* the runtime's */
+extern sp_bool sp_display_to_s_first;
 static int64_t sio_write_val(sp_StringIO *s, sp_RbVal v, int is_puts) {SP_GC_ROOT(s);SP_GC_ROOT_RBVAL(v);
+  /* a builtin class's to_s the program reopens (Integer's), as Kernel#puts
+     asks it (sp_poly_puts); an Array's elements are written each */
+  if (SP_UNLIKELY(sp_builtin_display_fn != NULL) && sp_display_to_s_first && !sp_rbval_is_string(v) && !(is_puts && sp_json_kind_fn && sp_json_kind_fn(v) == 1)) {
+    int found = 0;
+    sp_RbVal r = sp_builtin_display_fn(v, 0, &found);
+    const char *rt = found ? sp_rbval_string_bytes(r) : NULL;
+    if (rt) { SP_GC_ROOT_RBVAL(r); return sio_write_ln(s, rt, (int64_t)sp_str_byte_len(rt), is_puts); }
+  }
   char ibuf[24];
   const char *t = NULL;
   size_t n = 0;

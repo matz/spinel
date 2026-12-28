@@ -1386,6 +1386,25 @@ static int sp_puts_ary_enter(sp_RbVal *v) {
   return mark;
 }
 
+/* Range#to_s of an Integer Range: CRuby's converts each bound by its to_s,
+   so a program's reopened Integer#to_s (the boxed display hook) writes
+   them, when the reopening is made ahead of all code; else the digits (sp_range_str_raw) */
+static const char *sp_range_bound_to_s(sp_int x, int *found) {
+  *found = 0;
+  const char *s = sp_strface_b_box(sp_builtin_display_fn(sp_box_int(x), 0, found));
+  return *found && s ? s : sp_sprintf("%lld", (long long)x);
+}
+const char *sp_range_str(sp_Range r) {
+  if (SP_LIKELY(sp_builtin_display_fn == NULL) || !sp_display_to_s_first || r.fe || (r.nobeg && r.noend)) return sp_range_str_raw(r);
+  int fa = 0, fb = 0;
+  const char *a = r.nobeg ? "" : sp_range_bound_to_s(r.first, &fa);
+  SP_GC_ROOT_STR(a);
+  const char *b = r.noend ? "" : sp_range_bound_to_s(r.last, &fb);
+  SP_GC_ROOT_STR(b);
+  if (!fa && !fb) return sp_range_str_raw(r);
+  return sp_sprintf("%s%s%s", a, r.excl ? "..." : "..", b);
+}
+
 void sp_poly_puts(sp_RbVal v)
 { v = sp_arr_res(v);
   /* the program's reopened #to_s of a builtin; puts of an Array prints its elements */
@@ -10606,7 +10625,7 @@ void sp_MatchData_values_at_range(sp_PolyArray *out, sp_MatchData *m, sp_Range r
   sp_Range r = sp_range_ix(range);
   sp_int first = r.nobeg ? 0 : r.first;
   if (first < 0) first += count;
-  if (first < 0) sp_raise_cls("RangeError", sp_sprintf("%s out of range", sp_range_str(range)));
+  if (first < 0) sp_raise_cls("RangeError", sp_sprintf("%s out of range", sp_range_str_raw(range)));
   sp_int last = r.noend ? count - 1 : (r.last < 0 ? r.last + count : r.last);
   if (last < first || (last == first && !r.noend && r.excl)) return;
   if (!r.noend && r.excl) last--;
@@ -12434,7 +12453,7 @@ sp_RbVal sp_poly_splice_range(sp_RbVal recv, sp_Range r, sp_RbVal src) {
   sp_int first = r.first;
   if (r.nobeg) first = 0;      /* beginless */
   else if (first < 0) {
-    if (first < -alen) sp_raise_cls("RangeError", sp_sprintf("%s out of range", sp_range_str(r)));
+    if (first < -alen) sp_raise_cls("RangeError", sp_sprintf("%s out of range", sp_range_str_raw(r)));
     first += alen;
   }
   sp_int len;
@@ -13031,7 +13050,7 @@ sp_int sp_array_fill_range(sp_Range r0, sp_int *n) {
   sp_Range r = sp_range_ix(r0);
   sp_int len = *n, s = r.nobeg ? 0 : r.first, e;
   if (s < 0) {
-    if (s < -len) sp_raise_cls("RangeError", sp_sprintf("%s out of range", sp_range_str(r0)));
+    if (s < -len) sp_raise_cls("RangeError", sp_sprintf("%s out of range", sp_range_str_raw(r0)));
     s += len;
   }
   if (r.noend) e = len;
@@ -20764,7 +20783,7 @@ void sp_str_aset_range_span(sp_Range original, sp_int len, sp_int *first, sp_int
   sp_Range r = sp_range_ix(original);
   *first = r.nobeg ? 0 : (r.first < 0 ? r.first + len : r.first);
   if (*first < 0 || *first > len)
-    sp_raise_cls("RangeError", sp_sprintf("%s out of range", sp_range_str(original)));
+    sp_raise_cls("RangeError", sp_sprintf("%s out of range", sp_range_str_raw(original)));
   if (r.noend || r.last >= len) {
     *count = len - *first;
   } else {

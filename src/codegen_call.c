@@ -15697,7 +15697,7 @@ static void emit_splice_bounds(Compiler *c, TyKind rt, int ta, int tg,
     buf_printf(b, " if(_t%d->frozen)sp_raise_frozen_array_at(_t%d, %s);", ta, ta, array_frozen_cls(rt));
     buf_printf(b, " _t%d = sp_range_ix(_t%d);", tg, tg);
     buf_printf(b, " if(!_t%d.nobeg&&_t%d.first<-_al%d)"
-                  "sp_raise_cls(\"RangeError\",sp_sprintf(\"%%s out of range\",sp_range_str(_t%d)));",
+                  "sp_raise_cls(\"RangeError\",sp_sprintf(\"%%s out of range\",sp_range_str_raw(_t%d)));",
                tg, tg, tg, tg);
     /* a beginless range starts at 0, an endless one runs to the end */
     buf_printf(b, " sp_int _s%d = _t%d.nobeg?0:(_t%d.first<0?_t%d.first+_al%d:_t%d.first);",

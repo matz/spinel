@@ -330,6 +330,7 @@ static inline sp_bool sp_range_frange_eql(sp_Range r, sp_FloatRange f) {
 sp_bool sp_range_include(sp_Range *r, sp_int x);
 sp_bool sp_range_cover_f(sp_Range *r, sp_float x);
 const char *sp_range_str(sp_Range r);
+const char *sp_range_str_raw(sp_Range r);
 /* CRuby's rb_range_beg_len over a sequence of `len` (bytesplice's span): a
    beginless side from 0, an endless one to the end, a negative end from the
    end, the end clipped to `len`, a begin outside it a RangeError naming the
@@ -339,7 +340,7 @@ static inline void sp_range_beg_len(sp_Range r0, sp_int len, sp_int *bp, sp_int 
   sp_Range r=sp_range_ix(r0);
   sp_int b=r.nobeg?0:r.first,e=r.noend?len:r.last;
   if(b<0)b+=len;
-  if(b<0||b>len)sp_raise_cls("RangeError",sp_sprintf("%s out of range",sp_range_str(r0)));
+  if(b<0||b>len)sp_raise_cls("RangeError",sp_sprintf("%s out of range",sp_range_str_raw(r0)));
   /* the end is clipped before an inclusive one steps past it, so an end
      at the top of sp_int cannot overflow */
   if(!r.noend){if(e<0)e+=len;if(!r.excl&&e<len)e++;}

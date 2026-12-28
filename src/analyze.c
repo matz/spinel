@@ -57631,8 +57631,8 @@ static int aset_may_rebind(const NodeTable *nt) {
     int nn = nt_ref(nt, a, "new_name");
     if (nt_kind(nt, nn) != NK_SymbolNode || lit_name_is(nt, nn, "[]=")) return 1;   /* (or a name not written out) */
   }
-  for (int call = 0; call < nt->count; call++)
-    if (nt_kind(nt, call) == NK_CallNode && dyn_def_binds_name(nt, call, "[]=")) return 1;
+  NT_FOREACH_KIND(nt, NK_CallNode, call)
+    if (dyn_def_binds_name(nt, call, "[]=")) return 1;
   return 0;
 }
 /* May a visibility word change `[]=`: a private, protected or public that names it, a def of it, or a name not
@@ -57697,6 +57697,7 @@ static int reopened_asets_plain(Compiler *c) {
 }
 static void mark_struct_aset_targets(Compiler *c) {
   const NodeTable *nt = c->nt;
+  int prog_keeps_builtin = -1;   /* (the program-wide checks below, asked once: -1 until the first target asks) */
   NT_FOREACH_KIND(nt, NK_IndexTargetNode, t) {
     int ev = (int)nt_int(nt, t, "aset_ev", 0) - 1;
     if (ev < 0) continue;
@@ -57720,7 +57721,10 @@ static void mark_struct_aset_targets(Compiler *c) {
     }
     /* (a program that may take a `[]=` away keeps the builtin store, as before, and so does one that may bind
        `[]=` again or change its visibility, or a reopened `[]=` that takes other than its two plain parameters) */
-    if (own && (oa_name_may_be_removed(c, "[]=") || aset_may_rebind(nt) || aset_vis_may_change(c) || !reopened_asets_plain(c))) own = 0;
+    if (own && prog_keeps_builtin < 0)
+      prog_keeps_builtin = oa_name_may_be_removed(c, "[]=") || aset_may_rebind(nt) || aset_vis_may_change(c) ||
+                           !reopened_asets_plain(c);
+    if (own && prog_keeps_builtin) own = 0;
     if (own) {
       nt_node_set_int((NodeTable *)nt, t, "struct_aset", 1);
       nt_node_set_int((NodeTable *)nt, t, "reopen_aset", omi + 1);   /* (1 + the method's scope) */

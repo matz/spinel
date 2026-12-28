@@ -1,0 +1,8 @@
+80
+true
+overlong-host-rejected
+80
+svc-255-rejected
+svc-256-rejected
+"\x80" on US-ASCII
+"\xAB" on US-ASCII

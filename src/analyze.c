@@ -10477,6 +10477,107 @@ static void lower_str_each_with_index(Compiler *c, LowerCtx *lc, int id, int rec
   comp_grow_node_arrays(c);
 }
 
+/* `r.each_with_object(m).with_index(k) { |(x, memo), i| ... }` is
+   `r.each_with_index.each_with_object(m) { |(x, i), memo| i = i + k; ... }`:
+   the same elements, index and memo, which both answer. A block that takes
+   the pair whole, `|pair, i|`, is given one. The offset is a literal
+   Integer; a block of another shape, and a program that defines one of the
+   methods, keep the call. */
+static int with_object_index_at(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver");
+  if (!nm || recv < 0 || nt_kind(nt, recv) != NK_CallNode || nt_ref(nt, recv, "block") >= 0) return 0;
+  const char *rn = nt_str(nt, recv, "name");
+  int indexed = sp_streq(nm, "with_index");
+  if ((!indexed && !sp_streq(nm, "each_with_index")) || !rn || !is_with_object_alias(rn)) return 0;
+  int src = nt_ref(nt, recv, "receiver"), blk = nt_ref(nt, id, "block"), an = 0, mn = 0, rqn = 0, ln = 0;
+  const int *av = nt_call_args(nt, id, &an), *mv = nt_call_args(nt, recv, &mn);
+  if (src < 0 || nt_kind(nt, blk) != NK_BlockNode || nt_safe_nav(nt, id) || nt_safe_nav(nt, recv) ||
+      mn != 1 || nt_argv_has(nt, mv, mn, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING) ||
+      an > indexed || (an == 1 && nt_kind(nt, av[0]) != NK_IntegerNode))
+    return 0;
+  int bp = nt_ref(nt, blk, "parameters");
+  int ps = bp >= 0 && nt_kind(nt, bp) == NK_BlockParametersNode ? nt_ref(nt, bp, "parameters") : -1;
+  if (ps < 0) return 0;
+  int on = 0, pn = 0, kn = 0;
+  nt_arr(nt, ps, "optionals", &on);
+  nt_arr(nt, ps, "posts", &pn);
+  nt_arr(nt, ps, "keywords", &kn);
+  const int *rq = nt_arr(nt, ps, "requireds", &rqn);
+  if (rqn != 2 || on || pn || kn || nt_ref(nt, ps, "rest") >= 0 || nt_ref(nt, ps, "keyword_rest") >= 0 ||
+      nt_ref(nt, ps, "block") >= 0 || nt_kind(nt, rq[1]) != NK_RequiredParameterNode)
+    return 0;
+  int pair = rq[0], index = rq[1], nr = 0;
+  if (nt_kind(nt, pair) == NK_MultiTargetNode) {
+    nt_arr(nt, pair, "rights", &nr);
+    const int *lf = nt_arr(nt, pair, "lefts", &ln);
+    if (ln != 2 || nr || nt_ref(nt, pair, "rest") >= 0 || nt_kind(nt, lf[1]) != NK_RequiredParameterNode) return 0;
+  }
+  else if (nt_kind(nt, pair) != NK_RequiredParameterNode) return 0;
+  static const char *const own[] = { "each_with_object", "with_object", "each_with_index", "with_index", NULL };
+  for (int i = 0; own[i]; i++) if (prog_defines_method_named(nt, own[i])) return 0;
+  int pre[2], npre = 0, tup[2];
+  if (ln == 2) {
+    const int *lf = nt_arr(nt, pair, "lefts", &ln);
+    int in[2] = { lf[0], index };
+    tup[0] = pair; tup[1] = lf[1];
+    nt_node_set_arr(nt, pair, "lefts", in, 2);
+  }
+  else {
+    char xn[64], memon[64];
+    snprintf(xn, sizeof xn, "__woi_x_%s", comp_node_tag(c, id));
+    snprintf(memon, sizeof memon, "__woi_m_%s", comp_node_tag(c, id));
+    int x = nt_new_node(nt, "RequiredParameterNode"), m = nt_new_node(nt, "RequiredParameterNode");
+    nt_node_set_str(nt, x, "name", xn);
+    nt_node_set_str(nt, m, "name", memon);
+    int in[2] = { x, index }, both[2] = { ast_lvar_read(nt, xn), ast_lvar_read(nt, memon) };
+    tup[0] = nt_new_node(nt, "MultiTargetNode"); tup[1] = m;
+    nt_node_set_arr(nt, tup[0], "lefts", in, 2);
+    pre[npre] = ast_lvar_write(nt, nt_str(nt, pair, "name"), ast_array(nt, both, 2));
+    nt_decl_in(nt, pre[npre++], blk);
+  }
+  nt_node_set_arr(nt, ps, "requireds", tup, 2);
+  if (an == 1) {
+    const char *in = nt_str(nt, index, "name");
+    int read = ast_lvar_read(nt, in);
+    nt_decl_in(nt, read, blk);
+    int sum = ast_call_args(nt, read, "+", av, 1);
+    nt_mark_builtin_call(nt, sum);
+    pre[npre] = ast_lvar_write(nt, in, sum);
+    nt_decl_in(nt, pre[npre++], blk);
+  }
+  /* (`redo` runs the body again, not these) */
+  for (int i = 0; i < npre; i++) nt_node_set_int(nt, pre[i], "bs_prologue", 1);
+  if (npre) {
+    int body = nt_ref(nt, blk, "body"), bn = 0;
+    int list = nt_kind(nt, body) == NK_StatementsNode;   /* (else none, or a `do ... rescue ... end`'s begin) */
+    const int *bb = list ? nt_arr(nt, body, "body", &bn) : NULL;
+    int *out = sp_xmalloc(sizeof(int) * (size_t)(npre + bn + 1));
+    memcpy(out, pre, sizeof(int) * (size_t)npre);
+    if (bn) memcpy(out + npre, bb, sizeof(int) * (size_t)bn);
+    if (list) nt_node_set_arr(nt, body, "body", out, npre + bn);
+    else if (body >= 0) { out[npre] = body; nt_node_set_ref(nt, blk, "body", ast_stmts(nt, out, npre + 1)); }
+    else nt_node_set_ref(nt, blk, "body", ast_stmts(nt, out, npre));
+    free(out);
+  }
+  int memo = nt_ref(nt, recv, "arguments");
+  nt_node_set_str(nt, recv, "name", "each_with_index");
+  nt_node_set_ref(nt, recv, "arguments", -1);
+  nt_node_set_str(nt, id, "name", "each_with_object");
+  nt_node_set_ref(nt, id, "arguments", memo);
+  return 1;
+}
+/* ...ahead of desugar_builtins, which gives each call the copy of the
+   builtins/ definition its name has */
+int desugar_with_object_index(Compiler *c) {
+  int changed = 0, n0 = c->nt->count;
+  for (int id = 0; id < n0; id++)
+    if (nt_kind(c->nt, id) == NK_CallNode) changed |= with_object_index_at(c, id);
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
 /* Chained call-on-blockless-call rewrites: string each_*.with_index, eager
    Enumerable over each_char/each_line, take(n).to_a -> first(n), and
    each.with_object -> each_with_object. */
@@ -61812,6 +61913,7 @@ static void an_phase_desugar_register(Compiler *c) {
      the receiver-taking top-level functions before any scope is built */
   AN_STEP_V("split_kwsplat_calls", split_kwsplat_calls(c, 0));   /* r.sum(**kw) -> kw.empty? ? r.sum : r.sum(**kw) */
   if (getenv("SPINEL_LOWER_ROWS_CHECK")) lower_rows_check(c->nt);   /* both shapes of a split call (the table mode sees the parse only) */
+  AN_STEP_V("desugar_with_object_index", desugar_with_object_index(c));   /* r.each_with_object(m).with_index { |(x, m), i| } -> r.each_with_index.each_with_object(m) { |(x, i), m| } */
   AN_STEP_V("desugar_builtins", desugar_builtins(c));
   AN_STEP_V("desugar_reduce_runtime_symbol", desugar_reduce_runtime_symbol(c));   /* a.inject(i, s) -> a.inject(i) { |x, y| x.public_send(s, y) } */
   AN_STEP_V("desugar_to_enum_run_time_names", desugar_to_enum_run_time_names(c));   /* r.to_enum(n) -> Enumerator.new { r.__send__(n) } */

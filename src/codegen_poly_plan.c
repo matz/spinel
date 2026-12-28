@@ -1,5 +1,5 @@
 /* codegen_poly_plan.c -- the poly dispatch's arm families, moved out of
-   emit_poly_method_dispatch (codegen_call.c), and the --plan-check shadow
+   emit_poly_method_dispatch (codegen_call_poly.c), and the --plan-check shadow
    that holds the arms it writes against the resolver's (cplan_poly,
    call_plan.c; #7100 Phase C). */
 

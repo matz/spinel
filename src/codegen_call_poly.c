@@ -12,9 +12,7 @@
 #include "builtin_ops.h"
 #include "call_plan.h"
 #include "codegen_call_arms.h"
-#include "implicit_calls.h"
 #include "repr.h"
-#include "sp_strtab.h"
 
 static void emit_boxed_array_read(Compiler *c, int id, int receiver, const char *name, int count_node,
                                   const char *fn, BopEmit op, int default_count, Buf *b) {
@@ -1824,8 +1822,6 @@ int method_poly_abi(Compiler *c, int mi, int recv_bound, int *out_fixed, int *ou
    (cmethod_takes_self_cls) has one per class it is bound on, self_cls (the
    class `K.method(:m)` names: method_node_recv_class), `_bmt_<scope>_c<class>`,
    which passes that class first; with no self_cls it declines. */
-int emit_method_tramp_fn(Compiler *c, Scope *tm, int shift, const char *fname,
-                         int boxed_src, int self_cls, int *out_min, int *out_max);
 static char **g_bmt_name = NULL;   /* per (scope * 2 + rb): the thunk's name, "" when declined, NULL untried */
 static int *g_bmt_min = NULL, *g_bmt_max = NULL;
 static int g_bmt_cap = 0;
@@ -2077,33 +2073,29 @@ int emit_poly_callable_prearm(Compiler *c, int id, const char *name, int argc,
   /* Three passes in BOTH modes, keyed on the shared runtime ret kind: the
      nil (void) cast, the sp_int cast boxed by the stamp, and the sp_RbVal
      cast for a poly return. Only the ARGUMENT slots differ by mode (aty). */
-  for (int pi = 0; pi < 3; pi++) {
-    int pass = pi == 0 ? 2 : pi == 1 ? 0 : 1;   /* nil (void), int, poly */
-    const char *rty = pass == 2 ? "void" : (pass == 0) ? "sp_int" : "sp_RbVal";
-    const char *bo = (pass == 0) ? boxopen : "";
-    if (pass != 1)
-      buf_printf(&eb, pass == 2 ? "(((sp_BoundMethod *)_t%d.v.p)->legacy_ret == SP_BM_RET_NIL ? (" : "(((sp_BoundMethod *)_t%d.v.p)->legacy_ret != SP_BM_RET_POLY ? ", tv);
-    buf_printf(&eb, "%s((%s (*)(void *", bo, rty);
-    for (int k = 0; k < argc; k++) buf_printf(&eb, ", %s", aty);
-    buf_printf(&eb, "))(uintptr_t)((sp_BoundMethod *)_t%d.v.p)->fn)((void *)((sp_BoundMethod *)_t%d.v.p)->self", tv, tv);
-    for (int k = 0; k < argc; k++) { buf_puts(&eb, ", "); PA_MARG(k); }
-    buf_printf(&eb, ")%s", pass == 2 ? ", sp_box_nil())" : pass == 0 ? ")" : "");
-    buf_puts(&eb, pass != 1 ? " : " : "))");
-  }
-  buf_puts(&eb, " : ");
-  for (int pi = 0; pi < 3; pi++) {
-    int pass = pi == 0 ? 2 : pi == 1 ? 0 : 1;   /* nil (void), int, poly */
-    const char *rty = pass == 2 ? "void" : (pass == 0) ? "sp_int" : "sp_RbVal";
-    const char *bo = (pass == 0) ? boxopen : "";
-    if (pass != 1)
-      buf_printf(&eb, pass == 2 ? "(((sp_BoundMethod *)_t%d.v.p)->legacy_ret == SP_BM_RET_NIL ? (" : "(((sp_BoundMethod *)_t%d.v.p)->legacy_ret != SP_BM_RET_POLY ? ", tv);
-    buf_printf(&eb, "%s((%s (*)(", bo, rty);
-    for (int k = 0; k < argc; k++) buf_printf(&eb, "%s%s", k ? ", " : "", aty);
-    if (argc == 0) buf_puts(&eb, "void");
-    buf_printf(&eb, "))(uintptr_t)((sp_BoundMethod *)_t%d.v.p)->fn)(", tv);
-    for (int k = 0; k < argc; k++) { if (k) buf_puts(&eb, ", "); PA_MARG(k); }
-    buf_printf(&eb, ")%s", pass == 2 ? ", sp_box_nil())" : pass == 0 ? ")" : "");
-    buf_puts(&eb, pass != 1 ? " : " : "))");
+  for (int bound = 1; bound >= 0; bound--) {
+    if (!bound) buf_puts(&eb, " : ");
+    for (int pi = 0; pi < 3; pi++) {
+      int pass = pi == 0 ? 2 : pi == 1 ? 0 : 1;   /* nil (void), int, poly */
+      const char *rty = pass == 2 ? "void" : (pass == 0) ? "sp_int" : "sp_RbVal";
+      const char *bo = (pass == 0) ? boxopen : "";
+      if (pass != 1)
+        buf_printf(&eb, pass == 2 ? "(((sp_BoundMethod *)_t%d.v.p)->legacy_ret == SP_BM_RET_NIL ? (" : "(((sp_BoundMethod *)_t%d.v.p)->legacy_ret != SP_BM_RET_POLY ? ", tv);
+      buf_printf(&eb, "%s((%s (*)(", bo, rty);
+      if (bound) {
+        buf_puts(&eb, "void *");
+        for (int k = 0; k < argc; k++) buf_printf(&eb, ", %s", aty);
+        buf_printf(&eb, "))(uintptr_t)((sp_BoundMethod *)_t%d.v.p)->fn)((void *)((sp_BoundMethod *)_t%d.v.p)->self", tv, tv);
+        for (int k = 0; k < argc; k++) { buf_puts(&eb, ", "); PA_MARG(k); }
+      } else {
+        for (int k = 0; k < argc; k++) buf_printf(&eb, "%s%s", k ? ", " : "", aty);
+        if (argc == 0) buf_puts(&eb, "void");
+        buf_printf(&eb, "))(uintptr_t)((sp_BoundMethod *)_t%d.v.p)->fn)(", tv);
+        for (int k = 0; k < argc; k++) { if (k) buf_puts(&eb, ", "); PA_MARG(k); }
+      }
+      buf_printf(&eb, ")%s", pass == 2 ? ", sp_box_nil())" : pass == 0 ? ")" : "");
+      buf_puts(&eb, pass != 1 ? " : " : "))");
+    }
   }
   buf_puts(&eb, ")");
   /* Proc/Curry go through the callable helper, which raises NoMethodError for
@@ -2280,6 +2272,16 @@ static void emit_builtin_arm_boxed(Compiler *c, int id, Repr source, const char 
   free(t.p);
 }
 
+static int poly_prearm_args_fit(Compiler *c, int id, int argc, const int *argv,
+                                const TyKind *atmp_ty, const unsigned char *atmp_h) {
+  for (int a = 0; a < argc; a++)
+    if (poly_arm_reads_arg_temp(c, id, argv[a]) &&
+        (repr_as_ty(c, argv[a]) != atmp_ty[a] || (atmp_h && atmp_h[a])) &&
+        !poly_arg_held_oint(c, argv[a], atmp_ty[a]))
+      return 0;
+  return 1;
+}
+
 /* A genuine String reaching the poly method dispatch because a user class
    happens to own the name. The switch below has an arm per user class and
    none for a String, so the call raised NoMethodError for a method String has
@@ -2324,11 +2326,7 @@ static int emit_poly_str_prearm(Compiler *c, int id, int recv, const char *name,
      fallback a nil/void/unresolved argument takes, whose temp is an sp_RbVal
      the node's type does not describe. Decline those; one held boxed for
      its nil alone is read as its oint (bind_poly_arg_temp). */
-  for (int a = 0; a < argc; a++)
-    if (poly_arm_reads_arg_temp(c, id, argv[a]) &&
-        (repr_as_ty(c, argv[a]) != atmp_ty[a] || (atmp_h && atmp_h[a])) &&
-        !poly_arg_held_oint(c, argv[a], atmp_ty[a]))
-      return 0;
+  if (!poly_prearm_args_fit(c, id, argc, argv, atmp_ty, atmp_h)) return 0;
   /* The emitters read the node's own type to pick their shape, and this node
      was widened to poly to hold both answers. Restore the builtin-only type
      analyze recorded (`lstrip` lowers to a boxed value, `sub` to a raw
@@ -2435,11 +2433,7 @@ static int emit_poly_bigint_prearm(Compiler *c, int id, int argc, const int *arg
   if (argc > 0 && (!atmp || !atmp_ty)) return 0;
   /* (the arguments are read from the temps the dispatch evaluated them
      into, as the String pre-arm reads them) */
-  for (int a = 0; a < argc; a++)
-    if (poly_arm_reads_arg_temp(c, id, argv[a]) &&
-        (repr_as_ty(c, argv[a]) != atmp_ty[a] || (atmp_h && atmp_h[a])) &&
-        !poly_arg_held_oint(c, argv[a], atmp_ty[a]))
-      return 0;
+  if (!poly_prearm_args_fit(c, id, argc, argv, atmp_ty, atmp_h)) return 0;
   TyKind bt = repr_as_ty(c, bc);
   int slot_o = oint_kind(ret) && repr_opt_producer(c, id);
   if (bt == TY_UNKNOWN || (ret != TY_POLY && (bt != ret || slot_o))) return 0;
@@ -2494,7 +2488,6 @@ static int emit_poly_bigint_prearm(Compiler *c, int id, int argc, const int *arg
    only one of them runs. It declines where the emission is a raise token,
    which adds nothing over the default already there, and where the slot the
    switch assigns is typed for something the builtin answer is not. */
-void emit_poly_enum_for(Compiler *c, const char *val, Buf *b);   /* defined at emit_call */
 /* The methods every object has, which take no block: a forwarder
    (`def respond_to?(*, **, &) = target.respond_to?(*, **, &)`) hands them
    its arguments as one splatted list. */
@@ -2965,7 +2958,7 @@ static int kwh_values_held(const NodeTable *nt, int kwh) {
 /* A splatted key list (values_at, dig, ...) whose operand runs code: the
    default arm reads the list the dispatch already holds, which the ordinary
    re-entry would build a second time (`h.values_at(*ks.map { })`). */
-static int poly_default_splat_held(Compiler *c, int id, const char *name, int arg) {
+static int poly_default_splat_held(Compiler *c, const char *name, int arg) {
   return nt_kind(c->nt, arg) == NK_SplatNode && poly_splat_keyed(name) && !is_line_read(name) &&
          subtree_has_side_effect(c, arg);
 }
@@ -2983,7 +2976,7 @@ static int bi_default_probe(Compiler *c, int id, int recv, const char *name, int
   int spread = gathered || poly_default_obj_spreads(c, id, name) || root_mi >= 0;
   int last_splat = spread ? poly_last_splat(nt, argc, argv) : -1;
   for (int a = 0; a < argc; a++) {
-    if (nt_kind(nt, argv[a]) == NK_SplatNode && (spread || poly_default_splat_held(c, id, name, argv[a]))) {
+    if (nt_kind(nt, argv[a]) == NK_SplatNode && (spread || poly_default_splat_held(c, name, argv[a]))) {
       int ex = nt_ref(nt, argv[a], "expression");
       if (ex >= 0) view_bind_typed_temp(c, ex, atmp[a], spread ? TY_POLY_ARRAY : atmp_ty[a]);
       continue;
@@ -3165,7 +3158,7 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
     /* (a splat into Object's own method reads the list its temp holds:
        bi_default_probe; another argument with a side effect beside it
        would be read again, and declines) */
-    if (is_splat && (obj_spread || gathered || poly_default_splat_held(c, id, name, argv[a]))) continue;
+    if (is_splat && (obj_spread || gathered || poly_default_splat_held(c, name, argv[a]))) continue;
     if (obj_spread && ns_obj > 0 && subtree_has_side_effect(c, argv[a])) return 0;
     /* (one ahead of the last splat is read from its temp, bi_default_probe:
        a temp of another type than the argument is no value it can read) */
@@ -3419,7 +3412,7 @@ static const struct RootKinds *root_kinds_at(Compiler *c, const char *name, int 
     for (int i = 0; i < nahead && r < 0; i++)
       if (ahead_ci[i] >= 0 ? class_isa_user(c, k, ahead_ci[i]) : rk_is_a(up, ahead[i])) r = 0;
     root[k] = r != 0;
-    n[root[k]]++;
+    n[(unsigned char)root[k]]++;
   }
   e->odd_root = n[1] < n[0];
   if (n[e->odd_root] > 8) {
@@ -3676,17 +3669,21 @@ static int pd_lookup_or_add(const char *key, const char *nm_key, int *is_new) {
   return pd_tab[j].fn;
 }
 
+static void pd_ensure_def_cap(int fn) {
+  if (fn < pd_def_cap) return;
+  int nc = pd_def_cap ? pd_def_cap * 2 : 1024;
+  while (nc <= fn) nc *= 2;
+  pd_proto = sp_xrealloc(pd_proto, sizeof(char *) * (size_t)nc);
+  pd_def = sp_xrealloc(pd_def, sizeof(char *) * (size_t)nc);
+  for (int i = pd_def_cap; i < nc; i++) { pd_proto[i] = NULL; pd_def[i] = NULL; }
+  pd_def_cap = nc;
+}
+
 /* See codegen_internal.h. */
 const char *pd_helper(Compiler *c, const char *key, void (*make)(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *def), void *ud) {
   int is_new = 0;
   int fn = pd_lookup_or_add(key, key, &is_new);
-  if (fn >= pd_def_cap) {
-    int nc = pd_def_cap ? pd_def_cap * 2 : 1024;
-    while (nc <= fn) nc *= 2;
-    pd_proto = sp_xrealloc(pd_proto, sizeof(char *) * (size_t)nc);
-    pd_def = sp_xrealloc(pd_def, sizeof(char *) * (size_t)nc);
-    pd_def_cap = nc;
-  }
+  pd_ensure_def_cap(fn);
   if (is_new) {
     Buf pb; memset(&pb, 0, sizeof pb);
     Buf db; memset(&db, 0, sizeof db);
@@ -3916,13 +3913,7 @@ static int pd_hoist_h(Compiler *c, int id, const char *name, Buf *b, size_t from
     /* kept aside: a site can be written into a buffer the emitter then
        throws away, so only the functions the finished program calls are
        written out (pd_emit_used) */
-    if (fn >= pd_def_cap) {
-      int nc = pd_def_cap ? pd_def_cap * 2 : 1024;
-      while (nc <= fn) nc *= 2;
-      pd_proto = sp_xrealloc(pd_proto, sizeof(char *) * (size_t)nc);
-      pd_def = sp_xrealloc(pd_def, sizeof(char *) * (size_t)nc);
-      pd_def_cap = nc;
-    }
+    pd_ensure_def_cap(fn);
     Buf pb; memset(&pb, 0, sizeof pb);
     buf_puts(&pb, "static SP_UNUSED SP_NOINLINE ");
     buf_printf(&pb, sig.p, pd_fn_name(fn)); buf_puts(&pb, ";\n");
@@ -4071,13 +4062,7 @@ static int bi_generic_fn(Compiler *c, const char *name, BuiltinEntry entry) {
     snprintf(key, sizeof key, "bi:%s", name);
     int is_new = 0;
     fn = pd_lookup_or_add(key, key, &is_new);
-    if (fn >= pd_def_cap) {
-      int nc = pd_def_cap ? pd_def_cap * 2 : 1024;
-      while (nc <= fn) nc *= 2;
-      pd_proto = sp_xrealloc(pd_proto, sizeof(char *) * (size_t)nc);
-      pd_def = sp_xrealloc(pd_def, sizeof(char *) * (size_t)nc);
-      pd_def_cap = nc;
-    }
+    pd_ensure_def_cap(fn);
     Buf pb; memset(&pb, 0, sizeof pb);
     buf_printf(&pb, "static SP_UNUSED SP_NOINLINE sp_RbVal sp_pd_%s(sp_RbVal _sp_bi_self, sp_int _sp_bi_argc, "
                     "const sp_RbVal *_sp_bi_argv);\n", pd_fn_name(fn));
@@ -5587,7 +5572,7 @@ static void emit_poly_eval_kw_args(Compiler *c, int id, const NodeTable *nt, con
       D->atmp[pos_argc] = ++g_tmp;
       D->atmp_ty[pos_argc] = TY_SYM_POLY_HASH;
       buf_printf(b, "sp_SymPolyHash *_t%d = ", D->atmp[pos_argc]);
-      emit_kwh_sym_hash(c, &(PolyKw){ kwh, kwn, -1, kwels, kwtmp, kwty }, NULL, b);
+      emit_kwh_sym_hash(c, &(PolyKw){ .kwh = kwh, .kwn = kwn, .kwall = -1, .kwels = kwels, .kwtmp = kwtmp, .kwty = kwty }, NULL, b);
       buf_printf(b, "; SP_GC_ROOT(_t%d); ", D->atmp[pos_argc]);
     }
   }
@@ -5808,7 +5793,7 @@ static int emit_poly_method_dispatch_n(Compiler *c, int id, const NodeTable *nt,
   if (g_plan_check) { pa_resume(pa_frame); pa_flags(form); }
   { PolyUserArgs U = { argc, ps.pos_argc, ps.kwh, D.kw.kwall, D.kw.kwall_any, ps.kw_pos, ps.has_splat_arg,
                        D.splat_a, D.stk, D.is_setter_val, blk_tmp2, D.tv, D.tr, D.ret, argv, D.atmp, D.htmp,
-                       D.atmp_ty, D.atmp_h, &D.kw, &pform };
+                       D.atmp_ty, D.atmp_h, &D.kw, &pform, NULL };
     unsigned char *skip = NULL;
     if (attr_wr) {
       skip = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
@@ -5870,4 +5855,18 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
   if (argc == 0) return emit_poly_method_dispatch0(c, id, name, recv, argc, b);
   if (argc > 0) return emit_poly_method_dispatch_n(c, id, nt, name, recv, argc, argv, b);
   return 0;
+}
+
+void codegen_call_poly_caches_free(void) {
+  for (int i = 0; i < g_bmt_cap; i++) free(g_bmt_name[i]);
+  free(g_bmt_name); free(g_bmt_min); free(g_bmt_max);
+  g_bmt_name = NULL; g_bmt_min = g_bmt_max = NULL; g_bmt_cap = 0;
+  for (int i = 0; i < pd_cap; i++) free(pd_tab[i].key);
+  free(pd_tab); pd_tab = NULL; pd_cap = pd_count = 0;
+  for (int i = 0; i < pd_fns && i < pd_def_cap; i++) { free(pd_proto[i]); free(pd_def[i]); }
+  free(pd_proto); free(pd_def); pd_proto = pd_def = NULL; pd_def_cap = 0;
+  free(pd_name); free(pd_nhash); pd_name = NULL; pd_nhash = NULL; pd_name_cap = 0;
+  pd_fns = 0;
+  g_lift_recv = -1; g_lift_kinds = 0; g_spread_blk_arm = 0; g_root_body = 0;
+  pd_allow_alocal = 0; g_pd_ret_ctype = NULL; g_pd_extra = 0; g_pd_param_ctypes = NULL;
 }

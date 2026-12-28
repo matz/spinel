@@ -270,5 +270,6 @@ int  pd_hoist(Compiler *c, int id, const char *name, Buf *b, size_t from, unsign
 void pd_hoist_vis(Compiler *c, int id, const char *name, Buf *b, size_t from, unsigned long lm, int tv);
 void emit_vis_staged(const Buf *vc, const char *stage, Buf *b);
 int  poly_name_takes_handle(Compiler *c, const char *name);
+void codegen_call_poly_caches_free(void);
 
 #endif

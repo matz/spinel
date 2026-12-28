@@ -1385,7 +1385,7 @@ STR_SLOT_RE = sp_String[[:space:]]*\*
 .PHONY: infer-test
 infer-test: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extractor)
 	@SPINEL="$(SPINEL)" CC="$(CC)" RBS_INC="$(RBS_INC)" RBS_EXTRACT_TARGET="$(RBS_EXTRACT_TARGET)" \
-	  SPINEL_INT_BITS="$(SPINEL_INT_BITS)" FFI_AVAILABLE="$(FFI_AVAILABLE)" \
+	  SPINEL_INT_BITS="$(SPINEL_INT_BITS)" FFI_AVAILABLE="$(FFI_AVAILABLE)" OPENSSL_AVAILABLE="$(OPENSSL_AVAILABLE)" \
 	  INFER_JOBS="$(INFER_JOBS)" NPROC="$(NPROC)" sh tools/infer_test.sh
 
 # SP_COLLECT_ERRORS recovers from an unsupported construct with a longjmp, and

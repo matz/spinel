@@ -3099,6 +3099,24 @@ static int super_mixin_adds_no_constant(const NodeTable *nt, int k) {
       const char *rn = mc >= 0 ? nt_str(nt, mc, "name") : NULL;
       if (rn && sp_streq(rn, mn)) return 0;
     }
+    /* (`Comparable = Mx` makes the name another module; `Comparable::T = U` gives it a constant) */
+    static const NodeKind writes[] = { NK_ConstantWriteNode, NK_ConstantOrWriteNode, NK_ConstantAndWriteNode,
+                                       NK_ConstantOperatorWriteNode, NK_ConstantTargetNode };
+    for (size_t q = 0; q < sizeof writes / sizeof writes[0]; q++)
+      NT_FOREACH_KIND(nt, writes[q], w) {
+        const char *wn = nt_str(nt, w, "name");
+        if (wn && sp_streq(wn, mn)) return 0;
+      }
+    static const NodeKind paths[] = { NK_ConstantPathWriteNode, NK_ConstantPathOrWriteNode, NK_ConstantPathAndWriteNode,
+                                      NK_ConstantPathOperatorWriteNode, NK_ConstantPathTargetNode };
+    for (size_t q = 0; q < sizeof paths / sizeof paths[0]; q++)
+      NT_FOREACH_KIND(nt, paths[q], w) {
+        int t = nt_kind(nt, w) == NK_ConstantPathTargetNode ? w : nt_ref(nt, w, "target");
+        int pp = t >= 0 ? nt_ref(nt, t, "parent") : -1;
+        const char *pn = pp >= 0 ? nt_str(nt, pp, "name") : NULL;
+        const char *tn = t >= 0 ? nt_str(nt, t, "name") : NULL;
+        if ((pn && sp_streq(pn, mn)) || (tn && sp_streq(tn, mn)) || pp < 0) return 0;
+      }
   }
   return 1;
 }

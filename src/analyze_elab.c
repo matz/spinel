@@ -18736,10 +18736,8 @@ static int lr_hist_has_partial_vis(Compiler *c, const LrHist *h, const LrHist *t
     }
   return 0;
 }
-int elab_method_vis_gated(Compiler *c, const char *name) {
-  LoadRecord *r = c->lrec;
-  LrVers *x = r && r->recorded && name ? lr_vers(r, name) : NULL;
-  if (!x) return 0;
+static int lr_vers_vis_gated(Compiler *c, LrVers *x) {
+  const LoadRecord *r = c->lrec;
   if (!x->vgate) {
     int gated = 0, unm = 0;
     for (int i = x->first; i >= 0 && !gated; i = r->hist[i].nlink) {
@@ -18756,6 +18754,11 @@ int elab_method_vis_gated(Compiler *c, const char *name) {
     return gated;
   }
   return x->vgate == 2;
+}
+int elab_method_vis_gated(Compiler *c, const char *name) {
+  LoadRecord *r = c->lrec;
+  LrVers *x = r && r->recorded && name ? lr_vers(r, name) : NULL;
+  return x && lr_vers_vis_gated(c, x);
 }
 
 int elab_word_history_cell(Compiler *c, int cls, int sg, const char *name, int *vis) {
@@ -35352,14 +35355,36 @@ static int lr_hist_late_accessor(Compiler *c, const LrHist *h) {
 static int lr_hist_conv_reader(const LrHist *h) {
   return h->a >= 0 && !h->b && sp_streq(h->name, "to_ary");
 }
+static int lr_vers_cond_accessor(Compiler *c, const LrVers *x) {
+  LoadRecord *r = c->lrec;
+  lr_late_make(c);
+  for (int i = x->first; i >= 0; i = r->hist[i].nlink)
+    if (lr_hist_cond_accessor(c, &r->hist[i]) || lr_hist_late_accessor(c, &r->hist[i])) return 1;
+  return 0;
+}
+/* See analyze.h. (Asked of each name of the program at each site a run-time name reaches: one search of the name for
+   the five asks) */
+int elab_method_versioned(Compiler *c, const char *name) {
+  LoadRecord *r = c->lrec;
+  LrVers *x = r && r->recorded && name ? lr_vers(r, name) : NULL;
+  if (!x) return 0;
+  if (x->replaced || x->nver > 1) return 1;
+  lr_late_make(c);
+  if ((x->nver && x->late == 2) || lr_vers_vis_gated(c, x)) return 1;
+  return lr_vers_cond_accessor(c, x);
+}
+/* See analyze.h. */
+int elab_version_on_main(Compiler *c, int i) {
+  const LoadRecord *r = c->lrec;
+  for (int h = r && i >= 0 && i < r->nvers ? r->vers[i].first : -1; h >= 0; h = r->hist[h].nlink)
+    if (r->hist[h].a == LR_MAIN) return 1;
+  return 0;
+}
 /* See analyze.h. */
 int elab_method_cond_accessor(Compiler *c, const char *name) {
   LoadRecord *r = c->lrec;
   const LrVers *x = r && r->recorded && name ? lr_vers(r, name) : NULL;
-  if (x) lr_late_make(c);
-  for (int i = x ? x->first : -1; i >= 0; i = r->hist[i].nlink)
-    if (lr_hist_cond_accessor(c, &r->hist[i]) || lr_hist_late_accessor(c, &r->hist[i])) return 1;
-  return 0;
+  return x && lr_vers_cond_accessor(c, x);
 }
 /* See analyze.h. */
 int elab_hist_cond_accessor(Compiler *c, int hist) {

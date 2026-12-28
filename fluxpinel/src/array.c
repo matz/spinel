@@ -803,17 +803,25 @@ static const char *fx_hook_to_path(int cls_id, void *p) {
 
 /* The conversions of a program object that the runtime asks for by number
    (sp_obj_conv): 0 to_int, 1 to_i, 2 to_f, 3 to_str, 4 to_f of a Numeric
-   of the program (TypeError when it has none), 5 to_hash. Answers 0 when
-   the class has no such method; with out, the answer of the call. 10 asks
-   whether the object answers a public to_hash (Hash#==), and 13 asks
-   whether it answers a public to_str (String#==; 2 yes, -1 no), calling
-   neither. */
+   of the program (TypeError when it has none), 5 to_hash, 8 to_r. Returns 0
+   when the class defines none; with out, the result of the call. For 8 with
+   NULL out, returns 1 for a public to_r with default respond_to? and 2 when
+   visibility, respond_to? or method_missing needs row 11. 10 and 11 check a
+   public to_hash or to_r, and 13 checks a public to_str (String#==; 2 yes,
+   -1 no), calling none of the converters. */
 static int fx_hook_conv_u(int cls_id, void *p, int which, sp_RbVal *out) {
   static const char *const names[] = { "to_int", "to_i", "to_f", "to_str", "to_f", "to_hash" };
   sp_RbVal v = (which == 13 && cls_id == -1) ? *(const sp_RbVal *)p : sp_box_obj(p, cls_id);
   SP_GC_ROOT_RBVAL(v);
   if (which == 10) return fx_responds_to_conv(v, "to_hash");
+  if (which == 11) return fx_responds_to_conv(v, "to_r");
   if (which == 13) return fx_responds_to_conv(v, "to_str") ? 2 : -1;
+  if (which == 8) {
+    FxMethod *m = fx_hook_method(v, "to_r");
+    if (!m && !fx_hook_method(v, "method_missing")) return 0;
+    if (!out) return (m && m->vis == FX_VIS_PUBLIC && !fx_hook_method(v, "respond_to?")) ? 1 : 2;
+    return fx_check_funcall(v, "to_r", 0, NULL, out);
+  }
   if (which == 4 && !fx_is_a(v, fx_builtin("Numeric"))) return 0;
   FxMethod *m = fx_hook_method(v, names[which]);
   if (!m && which == 4)
@@ -824,7 +832,8 @@ static int fx_hook_conv_u(int cls_id, void *p, int which, sp_RbVal *out) {
 }
 
 static int fx_hook_conv(int cls_id, void *p, int which, sp_RbVal *out) {
-  if (which < 0 || (which > 5 && which != 10 && which != 13) || (cls_id >= 0 && fx_kernel_cls(cls_id))) return 0;
+  if (which < 0 || (which > 5 && which != 8 && which != 10 && which != 11 && which != 13) ||
+      (cls_id >= 0 && fx_kernel_cls(cls_id))) return 0;
   int r;
   FX_HOOKED(r = fx_hook_conv_u(cls_id, p, which, out));
   return r;

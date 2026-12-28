@@ -11,50 +11,78 @@
 #include "holder.h"
 #include "repr.h"
 
-static PollPlanEnv g_poll_env;
-static unsigned g_poll_gen;
-
-static inline int poll_sig_polls(void) {
-  return g_poll_env.uses_traps || !g_poll_env.uses_threads;
-}
-static inline int poll_scope_has_begin(Compiler *c, int si) {
-  return !g_poll_env.scope_has_begin || g_poll_env.scope_has_begin(c, si);
-}
-static inline int poll_dedit_on(Compiler *c) {
-  return !g_poll_env.dedit_on || g_poll_env.dedit_on(c);
-}
-static inline int poll_view_depth(void) {
-  return g_poll_env.view_depth ? g_poll_env.view_depth() : 0;
-}
-
-/* The program's methods by name, sorted (built once per compile): a call's
-   targets taken by name, without a pass over every scope per call. */
 typedef struct { const char *name; int scope; } PollName;
-static PollName *g_poll_names;
-static int g_poll_nnames, g_poll_names_n = -1;
-static unsigned char *g_poll_cyc;
-static int g_poll_cyc_n = -1;
-static unsigned char *g_pure_cand;
-/* methods that are pure but for those stores, which a chunked loop may call
-   where they are short (no loop, on no cycle) */
-static unsigned char *g_chunk_cand;
-static signed char *g_pure_short;   /* poll_scope_short's answers, -1 for none yet */
-static int g_pure_n = -1;
-static unsigned char *g_nc_cand;
-static int g_nc_n = -1;
 
-void poll_plan_set_env(const PollPlanEnv *env) {
-  if (env) g_poll_env = *env;
-  else memset(&g_poll_env, 0, sizeof g_poll_env);
-  g_poll_names_n = -1;
-  g_poll_cyc_n = -1;
-  g_pure_n = -1;
-  g_nc_n = -1;
-  g_poll_gen++;
+typedef struct PollPlanCaches {
+  PollPlanEnv env;
+  unsigned gen;
+  /* The program's methods by name, sorted (built once per compile): a call's
+     targets taken by name, without a pass over every scope per call. */
+  PollName *names;
+  int nnames, names_n;
+  unsigned char *cyc;
+  int cyc_n;
+  unsigned char *pure_cand;
+  /* methods that are pure but for those stores, which a chunked loop may call
+     where they are short (no loop, on no cycle) */
+  unsigned char *chunk_cand;
+  signed char *pure_short;   /* poll_scope_short's answers, -1 for none yet */
+  int pure_n;
+  unsigned char *nc_cand;
+  int nc_n;
+} PollPlanCaches;
+
+static PollPlanCaches *poll_plan_caches(Compiler *c) {
+  if (!c->poll_plan) {
+    PollPlanCaches *p = sp_xcalloc(1, sizeof *p);
+    p->names_n = -1;
+    p->cyc_n = -1;
+    p->pure_n = -1;
+    p->nc_n = -1;
+    c->poll_plan = p;
+  }
+  return c->poll_plan;
 }
 
-unsigned poll_plan_gen(void) {
-  return g_poll_gen;
+void poll_plan_free(Compiler *c) {
+  if (!c || !c->poll_plan) return;
+  PollPlanCaches *p = c->poll_plan;
+  free(p->names);
+  free(p->cyc);
+  free(p->pure_cand);
+  free(p->chunk_cand);
+  free(p->pure_short);
+  free(p->nc_cand);
+  free(p);
+  c->poll_plan = NULL;
+}
+
+static inline int poll_sig_polls(const PollPlanCaches *p) {
+  return p->env.uses_traps || !p->env.uses_threads;
+}
+static inline int poll_scope_has_begin(Compiler *c, const PollPlanCaches *p, int si) {
+  return !p->env.scope_has_begin || p->env.scope_has_begin(c, si);
+}
+static inline int poll_dedit_on(Compiler *c, const PollPlanCaches *p) {
+  return !p->env.dedit_on || p->env.dedit_on(c);
+}
+static inline int poll_view_depth(const PollPlanCaches *p) {
+  return p->env.view_depth ? p->env.view_depth() : 0;
+}
+
+void poll_plan_set_env(Compiler *c, const PollPlanEnv *env) {
+  PollPlanCaches *p = poll_plan_caches(c);
+  if (env) p->env = *env;
+  else memset(&p->env, 0, sizeof p->env);
+  p->names_n = -1;
+  p->cyc_n = -1;
+  p->pure_n = -1;
+  p->nc_n = -1;
+  p->gen++;
+}
+
+unsigned poll_plan_gen(const Compiler *c) {
+  return c && c->poll_plan ? c->poll_plan->gen : 0;
 }
 
 static int poll_name_cmp(const void *a, const void *b) {
@@ -63,23 +91,25 @@ static int poll_name_cmp(const void *a, const void *b) {
   return r ? r : x->scope - y->scope;
 }
 static void poll_names_build(Compiler *c) {
-  if (g_poll_names_n == c->nscopes) return;
-  free(g_poll_names);
-  g_poll_names = sp_xmalloc(sizeof(PollName) * (size_t)(c->nscopes + 1));
-  g_poll_nnames = 0;
+  PollPlanCaches *p = poll_plan_caches(c);
+  if (p->names_n == c->nscopes) return;
+  free(p->names);
+  p->names = sp_xmalloc(sizeof(PollName) * (size_t)(c->nscopes + 1));
+  p->nnames = 0;
   for (int t = 0; t < c->nscopes; t++)
     if (c->scopes[t].name && c->scopes[t].def_node >= 0)
-      g_poll_names[g_poll_nnames++] = (PollName){ c->scopes[t].name, t };
-  qsort(g_poll_names, (size_t)g_poll_nnames, sizeof(PollName), poll_name_cmp);
-  g_poll_names_n = c->nscopes;
+      p->names[p->nnames++] = (PollName){ c->scopes[t].name, t };
+  qsort(p->names, (size_t)p->nnames, sizeof(PollName), poll_name_cmp);
+  p->names_n = c->nscopes;
 }
-/* The first of the methods named nm in g_poll_names, and how many (*n) */
+/* The first of the methods named nm in p->names, and how many (*n) */
 static int poll_names_of(Compiler *c, const char *nm, int *n) {
   poll_names_build(c);
-  int lo = 0, hi = g_poll_nnames;
-  while (lo < hi) { int m = (lo + hi) / 2; if (strcmp(g_poll_names[m].name, nm) < 0) lo = m + 1; else hi = m; }
-  int e = lo, hi2 = g_poll_nnames;   /* the end of the name's run, by search too: a name every class defines is long */
-  while (e < hi2) { int m = (e + hi2) / 2; if (strcmp(g_poll_names[m].name, nm) <= 0) e = m + 1; else hi2 = m; }
+  const PollPlanCaches *p = c->poll_plan;
+  int lo = 0, hi = p->nnames;
+  while (lo < hi) { int m = (lo + hi) / 2; if (strcmp(p->names[m].name, nm) < 0) lo = m + 1; else hi = m; }
+  int e = lo, hi2 = p->nnames;   /* the end of the name's run, by search too: a name every class defines is long */
+  while (e < hi2) { int m = (e + hi2) / 2; if (strcmp(p->names[m].name, nm) <= 0) e = m + 1; else hi2 = m; }
   *n = e - lo;
   return lo;
 }
@@ -92,7 +122,7 @@ int poll_is_method_name(Compiler *c, const char *nm) {
 /* The methods call n may enter, for the call graph: the plan's list
    (cplan_entries, tg), or where it cannot list them every method of the
    names it bounds them by (cplan_entries_bound_names), as runs of
-   g_poll_names. */
+   p->names. */
 typedef struct { int tg[CPT_MAX], ntg, nrun, first[2], cnt[2]; } PollEntries;
 static int poll_entries(Compiler *c, int n, PollEntries *e) {
   e->nrun = 0;
@@ -104,41 +134,47 @@ static int poll_entries(Compiler *c, int n, PollEntries *e) {
   return all;
 }
 /* The i-th of the methods poll_entries found */
-static int poll_entry_at(const PollEntries *e, int i) {
+static int poll_entry_at(const PollPlanCaches *p, const PollEntries *e, int i) {
   if (e->ntg >= 0) return e->tg[i];
   for (int r = 0; r < e->nrun; i -= e->cnt[r++])
-    if (i < e->cnt[r]) return g_poll_names[e->first[r] + i].scope;
+    if (i < e->cnt[r]) return p->names[e->first[r] + i].scope;
   return -1;
 }
 
-static void poll_edge(int **ef, int **et, int *ne, int *cap, int from, int to) {
-  if (*ne == *cap) { *cap *= 2; *ef = sp_xrealloc(*ef, *cap * sizeof(int)); *et = sp_xrealloc(*et, *cap * sizeof(int)); }
-  if (!*ef || !*et) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-  (*ef)[*ne] = from; (*et)[*ne] = to; (*ne)++;
-}
 /* A call that reaches every method of its name (no plan names its
    targets) has one edge, to the name's hub: a node past the methods
-   (g_poll_hub_base + the name's first index in g_poll_names) with an edge
+   (hub_base + the name's first index in p->names) with an edge
    to each method of the name, made once. Reachability, and so every
    strongly connected component's methods, is what an edge per method
    gives, in edges linear in calls plus methods: a name every class
    defines (to_s) made calls x classes edges (#10546). */
-static int g_poll_hub_base;
-static unsigned char *g_poll_hub_made;
-static int poll_hub(Compiler *c, int first, int cnt, int **ef, int **et, int *ne, int *cap) {
-  (void)c;
-  int h = g_poll_hub_base + first;
-  if (!g_poll_hub_made[first]) {
-    g_poll_hub_made[first] = 1;
-    for (int k = 0; k < cnt; k++) poll_edge(ef, et, ne, cap, h, g_poll_names[first + k].scope);
+typedef struct {
+  int *ef, *et, ne, cap;
+  int hub_base;
+  unsigned char *hub_made;
+  unsigned char *dyn;
+} PollGraph;
+
+static void poll_edge(PollGraph *g, int from, int to) {
+  if (g->ne == g->cap) {
+    g->cap *= 2;
+    g->ef = sp_xrealloc(g->ef, (size_t)g->cap * sizeof(int));
+    g->et = sp_xrealloc(g->et, (size_t)g->cap * sizeof(int));
+  }
+  g->ef[g->ne] = from; g->et[g->ne] = to; g->ne++;
+}
+static int poll_hub(const PollPlanCaches *p, PollGraph *g, int first, int cnt) {
+  int h = g->hub_base + first;
+  if (!g->hub_made[first]) {
+    g->hub_made[first] = 1;
+    for (int k = 0; k < cnt; k++) poll_edge(g, h, p->names[first + k].scope);
   }
   return h;
 }
 /* Edges from method t to what the calls in block body n reach (a block
    nested in it runs inside the method it is handed to, which the caller's
    own walk accounts for). */
-static void poll_block_edges(Compiler *c, int n, int t, int **ef, int **et, int *ne, int *cap,
-                             unsigned char *dyn, int depth) {
+static void poll_block_edges(Compiler *c, PollPlanCaches *p, PollGraph *g, int n, int t, int depth) {
   const NodeTable *nt = c->nt;
   if (n < 0 || depth > 200) return;
   NodeKind k = nt_kind(nt, n);
@@ -147,23 +183,23 @@ static void poll_block_edges(Compiler *c, int n, int t, int **ef, int **et, int 
     const char *nm = nt_str(nt, n, "name");
     if (nm && (is_send_family(nm) ||
                sp_streq(nm, "call") || sp_streq(nm, "instance_exec") || sp_streq(nm, "instance_eval")))
-      dyn[t] = 1;
+      g->dyn[t] = 1;
     else if (nm) {
       PollEntries pe;
       int cnt = poll_entries(c, n, &pe);
       if (pe.ntg < 0) {   /* every method of the names it is bound by: one edge to each name's hub */
         for (int r = 0; r < pe.nrun; r++)
-          if (pe.cnt[r] > 0) poll_edge(ef, et, ne, cap, t, poll_hub(c, pe.first[r], pe.cnt[r], ef, et, ne, cap));
+          if (pe.cnt[r] > 0) poll_edge(g, t, poll_hub(p, g, pe.first[r], pe.cnt[r]));
       }
       else
         for (int i = 0; i < cnt; i++) {
-          poll_edge(ef, et, ne, cap, t, pe.tg[i]);
-          if (pe.tg[i] == t) g_poll_cyc[t] = 1;
+          poll_edge(g, t, pe.tg[i]);
+          if (pe.tg[i] == t) p->cyc[t] = 1;
         }
     }
   }
-  if (k == NK_YieldNode || ((nt_is_super_kind(k)) && !cplan_core_hook(c, n))) dyn[t] = 1;
-  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) poll_block_edges(c, _ch, t, ef, et, ne, cap, dyn, depth + 1); }
+  if (k == NK_YieldNode || ((nt_is_super_kind(k)) && !cplan_core_hook(c, n))) g->dyn[t] = 1;
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) poll_block_edges(c, p, g, _ch, t, depth + 1); }
 }
 /* Is method scope si on a cycle of the call graph: a call reaches the
    methods the plan says it enters where the receiver's type settles them
@@ -178,19 +214,25 @@ static void poll_block_edges(Compiler *c, int n, int t, int **ef, int **et, int 
    methods that reach it need not poll). Found once per compile, in time
    linear in the calls. */
 int poll_scope_on_cycle(Compiler *c, int si) {
-  if (g_poll_cyc_n != c->nscopes) {
+  PollPlanCaches *p = poll_plan_caches(c);
+  if (p->cyc_n != c->nscopes) {
     int ns = c->nscopes;
     const NodeTable *nt = c->nt;
-    free(g_poll_cyc); g_poll_cyc = sp_xcalloc((size_t)ns + 1, 1); g_poll_cyc_n = ns;
+    free(p->cyc); p->cyc = sp_xcalloc((size_t)ns + 1, 1); p->cyc_n = ns;
     unsigned char *dyn = sp_xcalloc(((size_t)ns + 1) * 2, 1);
     unsigned char *forwarded = dyn + ns + 1;
-    int cap = 1024, ne = 0; int *ef = sp_xmalloc(cap * sizeof(int)), *et = sp_xmalloc(cap * sizeof(int));
     /* the graph's nodes: the methods, then one hub per name (poll_hub) */
     poll_names_build(c);
-    g_poll_hub_base = ns;
-    int nv = ns + g_poll_nnames;
-    free(g_poll_hub_made); g_poll_hub_made = sp_xcalloc((size_t)g_poll_nnames + 1,
-                                                        1);
+    int nv = ns + p->nnames;
+    PollGraph g = {
+      .ef = sp_xmalloc(1024 * sizeof(int)),
+      .et = sp_xmalloc(1024 * sizeof(int)),
+      .ne = 0,
+      .cap = 1024,
+      .hub_base = ns,
+      .hub_made = sp_xcalloc((size_t)p->nnames + 1, 1),
+      .dyn = dyn,
+    };
     NT_FOREACH_KIND(nt, NK_CallNode, n) {
       int from = c->nscope[n];
       if (from < 0 || from >= ns) continue;
@@ -205,7 +247,7 @@ int poll_scope_on_cycle(Compiler *c, int si) {
       if (bk >= 0 && nt_kind(nt, bk) != NK_BlockNode) {
         dyn[from] = 1;
         int cn2, f2 = poll_names_of(c, nm, &cn2);
-        for (int k = 0; k < cn2; k++) forwarded[g_poll_names[f2 + k].scope] = 1;
+        for (int k = 0; k < cn2; k++) forwarded[p->names[f2 + k].scope] = 1;
         continue;
       }
       /* a literal block runs inside each method of the name that yields: an
@@ -215,30 +257,30 @@ int poll_scope_on_cycle(Compiler *c, int si) {
       int cnt = poll_entries(c, n, &pe);
       if (bk >= 0) {
         for (int k = 0; k < cnt; k++) {
-          int t = poll_entry_at(&pe, k);
+          int t = poll_entry_at(p, &pe, k);
           if (!c->scopes[t].yields) continue;
-          poll_block_edges(c, nt_ref(nt, bk, "body"), t, &ef, &et, &ne, &cap, dyn, 0);
+          poll_block_edges(c, p, &g, nt_ref(nt, bk, "body"), t, 0);
         }
       }
       if (pe.ntg < 0) {   /* every method of the names it is bound by, through each name's hub */
         for (int r = 0; r < pe.nrun; r++)
-          if (pe.cnt[r] > 0) poll_edge(&ef, &et, &ne, &cap, from, poll_hub(c, pe.first[r], pe.cnt[r], &ef, &et, &ne, &cap));
+          if (pe.cnt[r] > 0) poll_edge(&g, from, poll_hub(p, &g, pe.first[r], pe.cnt[r]));
         continue;
       }
       for (int k = 0; k < cnt; k++) {
-        poll_edge(&ef, &et, &ne, &cap, from, pe.tg[k]);
-        if (pe.tg[k] == from) g_poll_cyc[from] = 1;   /* calls itself */
+        poll_edge(&g, from, pe.tg[k]);
+        if (pe.tg[k] == from) p->cyc[from] = 1;   /* calls itself */
       }
     }
     NT_FOREACH_KIND(nt, NK_SuperNode, n) { int f = c->nscope[n]; if (f >= 0 && f < ns && !cplan_core_hook(c, n)) dyn[f] = 1; }
     NT_FOREACH_KIND(nt, NK_ForwardingSuperNode, n) { int f = c->nscope[n]; if (f >= 0 && f < ns && !cplan_core_hook(c, n)) dyn[f] = 1; }
     /* the edges by source (CSR), and their reverse */
-    int *off = sp_xcalloc((size_t)nv + 2, sizeof(int)), *adj = sp_xmalloc(sizeof(int) * (size_t)(ne + 1));
-    int *roff = sp_xcalloc((size_t)nv + 2, sizeof(int)), *radj = sp_xmalloc(sizeof(int) * (size_t)(ne + 1));
-    for (int e = 0; e < ne; e++) { off[ef[e] + 1]++; roff[et[e] + 1]++; }
+    int *off = sp_xcalloc((size_t)nv + 2, sizeof(int)), *adj = sp_xmalloc(sizeof(int) * (size_t)(g.ne + 1));
+    int *roff = sp_xcalloc((size_t)nv + 2, sizeof(int)), *radj = sp_xmalloc(sizeof(int) * (size_t)(g.ne + 1));
+    for (int e = 0; e < g.ne; e++) { off[g.ef[e] + 1]++; roff[g.et[e] + 1]++; }
     for (int v = 0; v < nv; v++) { off[v + 1] += off[v]; roff[v + 1] += roff[v]; }
     int *fill = sp_xcalloc((size_t)nv + 1, sizeof(int)), *rfill = sp_xcalloc((size_t)nv + 1, sizeof(int));
-    for (int e = 0; e < ne; e++) { adj[off[ef[e]] + fill[ef[e]]++] = et[e]; radj[roff[et[e]] + rfill[et[e]]++] = ef[e]; }
+    for (int e = 0; e < g.ne; e++) { adj[off[g.ef[e]] + fill[g.ef[e]]++] = g.et[e]; radj[roff[g.et[e]] + rfill[g.et[e]]++] = g.ef[e]; }
     /* Tarjan's components, without recursion */
     int *idx = sp_xmalloc(sizeof(int) * (size_t)(nv + 1)), *low = sp_xmalloc(sizeof(int) * (size_t)(nv + 1));
     int *stk = sp_xmalloc(sizeof(int) * (size_t)(nv + 1)), *cs = sp_xmalloc(sizeof(int) * (size_t)(nv + 1));
@@ -266,7 +308,7 @@ int poll_scope_on_cycle(Compiler *c, int si) {
           int size = 0, top = sp;
           do { int w = stk[--top]; size++; (void)w; } while (stk[top] != v);
           /* (a hub with one method in its component is that method calling its own name) */
-          while (1) { int w = stk[--sp]; on[w] = 0; if (size > 1 && w < ns) g_poll_cyc[w] = 1; if (w == v) break; }
+          while (1) { int w = stk[--sp]; on[w] = 0; if (size > 1 && w < ns) p->cyc[w] = 1; if (w == v) break; }
         }
         csp--;
         if (csp > 0) { int u = cs[csp - 1]; if (low[v] < low[u]) low[u] = low[v]; }
@@ -280,23 +322,23 @@ int poll_scope_on_cycle(Compiler *c, int si) {
        that invocation, not to another caller's literal block. Real dynamic
        calls in its body still propagate, and SCC edges still retain cycles. */
     for (int v = 0; v < ns; v++) {
-      if (forwarded[v]) g_poll_cyc[v] = 1;
+      if (forwarded[v]) p->cyc[v] = 1;
       if (dyn[v]) { seen[v] = 1; q[qt++] = v; }
     }
     while (qh < qt) {
       int v = q[qh++];
       /* a hub passes the walk on to the name's callers */
       if (v < ns) {
-        g_poll_cyc[v] = 1;
+        p->cyc[v] = 1;
         if (!c->scopes[v].yields) continue;
       }
       for (int k = roff[v]; k < roff[v + 1]; k++) if (!seen[radj[k]]) { seen[radj[k]] = 1; q[qt++] = radj[k]; }
     }
     free(q); free(seen); free(idx); free(low); free(stk); free(cs); free(ci); free(on);
     free(off); free(adj); free(roff); free(radj); free(fill); free(rfill);
-    free(ef); free(et); free(dyn);
+    free(g.hub_made); free(g.ef); free(g.et); free(dyn);
   }
-  return si >= 0 && si < g_poll_cyc_n ? g_poll_cyc[si] : 1;
+  return si >= 0 && si < p->cyc_n ? p->cyc[si] : 1;
 }
 
 /* ---- pure regions (#9222) ----
@@ -356,12 +398,15 @@ static int poll_pure_kids(Compiler *c, int n, int ret_ok, int stores) {
 static int poll_pure_targets(Compiler *c, const char *nm, int stores) {
   int cnt, first = poll_names_of(c, nm, &cnt);
   if (cnt == 0) return 0;
+  const PollPlanCaches *p = c->poll_plan;
+  if (!p || !p->pure_cand || (stores && !p->chunk_cand)) return 0;
   for (int k = 0; k < cnt; k++) {
-    int t = g_poll_names[first + k].scope;
-    if (!stores) { if (!g_pure_cand[t]) return 0; continue; }
+    int t = p->names[first + k].scope;
+    if (t < 0 || t >= p->pure_n) return 0;
+    if (!stores) { if (!p->pure_cand[t]) return 0; continue; }
     /* a chunked loop's call: one that may run long would be a pure region
        (or a poll) inside it, so only one that runs short all the way down */
-    if (!g_pure_cand[t] && !g_chunk_cand[t]) return 0;
+    if (!p->pure_cand[t] && !p->chunk_cand[t]) return 0;
     if (!poll_scope_short(c, t)) return 0;
   }
   return 1;
@@ -436,46 +481,47 @@ static int poll_pure_node(Compiler *c, int n, int ret_ok, int stores) {
     return 0;
   }
 }
-static int poll_pure_shape(Compiler *c, int si) {
+static int poll_pure_shape(Compiler *c, const PollPlanCaches *p, int si) {
   Scope *s = &c->scopes[si];
   if (s->def_node < 0 || !s->name || s->body < 0 || s->yields || s->is_proc_form || s->blk_param) return 0;
   if (s->rest_idx >= 0 || s->kwrest_idx >= 0 || s->nrequired != s->nparams) return 0;
   if (s->ret != TY_INT && s->ret != TY_FLOAT && s->ret != TY_BOOL) return 0;
   ScopeAbi abi = repr_scope_abi(c, si);
   if (abi.ret_void || sp_streq(s->name, "initialize")) return 0;   /* the wrapper returns the value */
-  if (poll_scope_has_begin(c, si) || abi.takes_self_cls) return 0;
+  if (poll_scope_has_begin(c, p, si) || abi.takes_self_cls) return 0;
   if (abi.takes_self) {
     const ClassInfo *ci = &c->classes[s->class_id];
     if (ci->is_value_type || ci->is_struct || ci->is_native_class || abi.self_kind != SA_SELF_PTR) return 0;
   }
   for (int i = 0; i < s->nparams; i++) {
-    LocalVar *p = scope_local(s, s->pnames[i]);
-    if (!p || p->is_cell || !poll_scalar_ty(p->type)) return 0;
+    LocalVar *lv = scope_local(s, s->pnames[i]);
+    if (!lv || lv->is_cell || !poll_scalar_ty(lv->type)) return 0;
   }
   return 1;
 }
 int poll_pure_method(Compiler *c, int si) {
-  if (g_promote_mode || !poll_sig_polls()) return 0;
-  if (g_pure_n != c->nscopes) {
+  PollPlanCaches *p = poll_plan_caches(c);
+  if (g_promote_mode || !poll_sig_polls(p)) return 0;
+  if (p->pure_n != c->nscopes) {
     int ns = c->nscopes;
-    free(g_pure_cand); g_pure_cand = sp_xcalloc((size_t)ns + 1, 1); g_pure_n = ns;
-    for (int t = 0; t < ns; t++) g_pure_cand[t] = (unsigned char)poll_pure_shape(c, t);
+    free(p->pure_cand); p->pure_cand = sp_xcalloc((size_t)ns + 1, 1); p->pure_n = ns;
+    for (int t = 0; t < ns; t++) p->pure_cand[t] = (unsigned char)poll_pure_shape(c, p, t);
     for (int changed = 1; changed; ) {
       changed = 0;
       for (int t = 0; t < ns; t++)
-        if (g_pure_cand[t] && !poll_pure_node(c, c->scopes[t].body, 1, 0)) { g_pure_cand[t] = 0; changed = 1; }
+        if (p->pure_cand[t] && !poll_pure_node(c, c->scopes[t].body, 1, 0)) { p->pure_cand[t] = 0; changed = 1; }
     }
-    free(g_pure_short); g_pure_short = sp_xmalloc((size_t)ns + 1);
-    memset(g_pure_short, -1, (size_t)ns + 1);
-    free(g_chunk_cand); g_chunk_cand = sp_xcalloc((size_t)ns + 1, 1);
-    for (int t = 0; t < ns; t++) g_chunk_cand[t] = (unsigned char)(!g_pure_cand[t] && poll_pure_shape(c, t));
+    free(p->pure_short); p->pure_short = sp_xmalloc((size_t)ns + 1);
+    memset(p->pure_short, -1, (size_t)ns + 1);
+    free(p->chunk_cand); p->chunk_cand = sp_xcalloc((size_t)ns + 1, 1);
+    for (int t = 0; t < ns; t++) p->chunk_cand[t] = (unsigned char)(!p->pure_cand[t] && poll_pure_shape(c, p, t));
     for (int changed = 1; changed; ) {
       changed = 0;
       for (int t = 0; t < ns; t++)
-        if (g_chunk_cand[t] && !poll_pure_node(c, c->scopes[t].body, 1, 1)) { g_chunk_cand[t] = 0; changed = 1; }
+        if (p->chunk_cand[t] && !poll_pure_node(c, c->scopes[t].body, 1, 1)) { p->chunk_cand[t] = 0; changed = 1; }
     }
   }
-  return !g_poll_env.uses_traps && si >= 0 && si < g_pure_n && g_pure_cand[si];
+  return !p->env.uses_traps && si >= 0 && si < p->pure_n && p->pure_cand[si];
 }
 /* Does node n hold a while / until loop? */
 static int poll_has_loop(const NodeTable *nt, int n) {
@@ -495,8 +541,11 @@ static int poll_calls_short(Compiler *c, int n) {
       nt_is_block_kind(k)) return 1;
   if (k == NK_CallNode) {
     const char *nm = nt_str(nt, n, "name");
-    int cnt, first = nm ? poll_names_of(c, nm, &cnt) : 0;
-    if (nm) for (int k = 0; k < cnt; k++) if (!poll_scope_short(c, g_poll_names[first + k].scope)) return 0;
+    if (nm) {
+      int cnt, first = poll_names_of(c, nm, &cnt);
+      const PollPlanCaches *p = c->poll_plan;
+      for (int i = 0; i < cnt; i++) if (!poll_scope_short(c, p->names[first + i].scope)) return 0;
+    }
   }
   { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (!poll_calls_short(c, _ch)) return 0; }
   return 1;
@@ -506,12 +555,13 @@ static int poll_calls_short(Compiler *c, int n) {
    one that reached a loop would run that method's pure region in the middle
    of a pass. On no cycle, t is not met again below itself. */
 static int poll_scope_short(Compiler *c, int t) {
-  if (t < 0 || t >= g_pure_n) return 0;
-  if (g_pure_short[t] >= 0) return g_pure_short[t];
-  g_pure_short[t] = 0;   /* met again while it is asked: not short */
+  PollPlanCaches *p = poll_plan_caches(c);
+  if (t < 0 || t >= p->pure_n) return 0;
+  if (p->pure_short[t] >= 0) return p->pure_short[t];
+  p->pure_short[t] = 0;   /* met again while it is asked: not short */
   int ok = !poll_scope_on_cycle(c, t) && !poll_has_loop(c->nt, c->scopes[t].body) &&
            poll_calls_short(c, c->scopes[t].body);
-  return g_pure_short[t] = (signed char)ok;
+  return p->pure_short[t] = (signed char)ok;
 }
 /* A pure method that may run long: on a call cycle or holding a loop. Only
    such a one is entered through the region-marking wrapper; a short one is
@@ -522,7 +572,8 @@ int poll_pure_wrapped(Compiler *c, int si) {
 }
 /* Is a while / until loop pure: its condition and body (no return) */
 int poll_pure_loop(Compiler *c, int id) {
-  if (g_promote_mode || !poll_sig_polls() || g_poll_env.uses_traps) return 0;
+  const PollPlanCaches *p = poll_plan_caches(c);
+  if (g_promote_mode || !poll_sig_polls(p) || p->env.uses_traps) return 0;
   (void)poll_pure_method(c, 0);
   const NodeTable *nt = c->nt;
   return poll_pure_node(c, nt_ref(nt, id, "predicate"), 0, 0) && poll_pure_node(c, nt_ref(nt, id, "statements"), 0, 0);
@@ -546,7 +597,8 @@ int poll_pred_quiet(Compiler *c, int pred) {
    turns down one with a break. A program with threads or finalizers polls
    for those at each pass anyway. */
 int poll_chunk_loop(Compiler *c, int id) {
-  if (g_promote_mode || !poll_sig_polls() || g_poll_env.uses_threads || g_poll_env.uses_finalizers) return 0;
+  const PollPlanCaches *p = poll_plan_caches(c);
+  if (g_promote_mode || !poll_sig_polls(p) || p->env.uses_threads || p->env.uses_finalizers) return 0;
   (void)poll_pure_method(c, 0);
   const NodeTable *nt = c->nt;
   int pred = nt_ref(nt, id, "predicate"), body = nt_ref(nt, id, "statements");
@@ -555,7 +607,8 @@ int poll_chunk_loop(Compiler *c, int id) {
 }
 /* May a loop that runs `body`, a block's, poll once per SP_SIG_CHUNK passes: a body as poll_chunk_loop asks for? */
 int poll_chunk_body(Compiler *c, int body) {
-  if (g_promote_mode || !poll_sig_polls() || g_poll_env.uses_threads || g_poll_env.uses_finalizers) return 0;
+  const PollPlanCaches *p = poll_plan_caches(c);
+  if (g_promote_mode || !poll_sig_polls(p) || p->env.uses_threads || p->env.uses_finalizers) return 0;
   (void)poll_pure_method(c, 0);
   return body < 0 || (!poll_has_loop(c->nt, body) && poll_pure_node(c, body, 0, 1));
 }
@@ -673,9 +726,10 @@ static int nc_call(Compiler *c, int n) {
      in its parameters' own slots */
   if (nt_ == 0 || an_user_defines_method(c, "method_missing")) return 0;
   if (!self_recv && !ty_is_object(rt)) return 0;
+  const PollPlanCaches *pp = c->poll_plan;
   for (int k = 0; k < nt_; k++) {
     int t = tg[k];
-    if (t < 0 || t >= g_nc_n || !g_nc_cand[t]) return 0;
+    if (t < 0 || t >= pp->nc_n || !pp->nc_cand[t]) return 0;
     Scope *s = &c->scopes[t];
     if (s->nparams != an) return 0;
     for (int i = 0; i < an; i++) {
@@ -718,7 +772,7 @@ static int nc_node(Compiler *c, int n) {
     return 0;
   }
 }
-static int nc_shape(Compiler *c, int si) {
+static int nc_shape(Compiler *c, const PollPlanCaches *p, int si) {
   Scope *s = &c->scopes[si];
   if (s->def_node < 0 || !s->name || s->body < 0 || s->yields || s->is_proc_form || s->blk_param || s->is_cmethod) return 0;
   if (s->rest_idx >= 0 || s->kwrest_idx >= 0 || s->nrequired != s->nparams || s->ps_nkw || s->fwd_target1) return 0;
@@ -727,7 +781,7 @@ static int nc_shape(Compiler *c, int si) {
   if (sp_streq(s->name, "initialize") || sp_streq(s->name, "inspect") || sp_streq(s->name, "to_s") ||
       sp_streq(s->name, "message") || sp_streq(s->name, "method_missing")) return 0;
   if (!method_is_void(s) && !nc_slot_ty(c, s->ret) && s->ret != TY_NIL) return 0;
-  if (poll_scope_has_begin(c, si) || poll_has_loop(c->nt, s->body)) return 0;
+  if (poll_scope_has_begin(c, p, si) || poll_has_loop(c->nt, s->body)) return 0;
   ScopeAbi abi = repr_scope_abi(c, si);
   if (abi.takes_self_cls) return 0;
   if (abi.takes_self) {
@@ -736,38 +790,40 @@ static int nc_shape(Compiler *c, int si) {
     if (ci->is_value_type || ci->is_struct || ci->is_native_class || ci->is_singleton_of || abi.self_kind != SA_SELF_PTR) return 0;
   }
   for (int i = 0; i < s->nparams; i++) {
-    LocalVar *p = scope_local(s, s->pnames[i]);
-    if (!p || p->is_cell || !nc_slot_ty(c, p->type)) return 0;
+    LocalVar *lv = scope_local(s, s->pnames[i]);
+    if (!lv || lv->is_cell || !nc_slot_ty(c, lv->type)) return 0;
   }
   /* the poll at the entry of a method on a call cycle */
-  if (poll_sig_polls() && poll_scope_on_cycle(c, si) && !poll_pure_method(c, si)) return 0;
+  if (poll_sig_polls(p) && poll_scope_on_cycle(c, si) && !poll_pure_method(c, si)) return 0;
   return 1;
 }
 /* Can method si never collect (above)? */
 int scope_cannot_collect(Compiler *c, int si) {
-  if (g_promote_mode || g_poll_env.uses_threads || g_poll_env.uses_finalizers || poll_dedit_on(c)) return 0;
-  if (g_nc_n != c->nscopes) {
+  PollPlanCaches *p = poll_plan_caches(c);
+  if (g_promote_mode || p->env.uses_threads || p->env.uses_finalizers || poll_dedit_on(c, p)) return 0;
+  if (p->nc_n != c->nscopes) {
     /* types under a view are one emission's: decide over the analysis's */
-    if (poll_view_depth() > 0) return 0;
+    if (poll_view_depth(p) > 0) return 0;
     int ns = c->nscopes;
-    free(g_nc_cand); g_nc_cand = sp_xcalloc((size_t)ns + 1, 1); g_nc_n = ns;
-    for (int t = 0; t < ns; t++) g_nc_cand[t] = (unsigned char)nc_shape(c, t);
+    free(p->nc_cand); p->nc_cand = sp_xcalloc((size_t)ns + 1, 1); p->nc_n = ns;
+    for (int t = 0; t < ns; t++) p->nc_cand[t] = (unsigned char)nc_shape(c, p, t);
     for (int changed = 1; changed; ) {
       changed = 0;
       for (int t = 0; t < ns; t++)
-        if (g_nc_cand[t] && !nc_node(c, c->scopes[t].body)) { g_nc_cand[t] = 0; changed = 1; }
+        if (p->nc_cand[t] && !nc_node(c, c->scopes[t].body)) { p->nc_cand[t] = 0; changed = 1; }
     }
   }
-  return si >= 0 && si < g_nc_n && g_nc_cand[si];
+  return si >= 0 && si < p->nc_n && p->nc_cand[si];
 }
 int poll_plan_nc_ready(Compiler *c) {
   (void)scope_cannot_collect(c, -1);
-  return g_nc_n == c->nscopes;
+  return c->poll_plan && c->poll_plan->nc_n == c->nscopes;
 }
 /* Can call n (its receiver and arguments with it) never collect? */
 int call_cannot_collect(Compiler *c, int n) {
   (void)scope_cannot_collect(c, -1);
-  if (g_nc_n != c->nscopes || g_promote_mode || g_poll_env.uses_threads || g_poll_env.uses_finalizers) return 0;
+  const PollPlanCaches *p = c->poll_plan;
+  if (!p || p->nc_n != c->nscopes || g_promote_mode || p->env.uses_threads || p->env.uses_finalizers) return 0;
   return nc_call(c, n);
 }
 /* Is a statement an Integer or Float counting iterator whose block is pure
@@ -776,7 +832,8 @@ int call_cannot_collect(Compiler *c, int n) {
    scalars, with no allocation, so the whole statement is a pure loop, marked
    around as a pure while is. reverse_each is not one (it builds an Array). */
 int poll_pure_iter(Compiler *c, int id) {
-  if (g_promote_mode || !poll_sig_polls() || g_poll_env.uses_traps) return 0;
+  const PollPlanCaches *p = poll_plan_caches(c);
+  if (g_promote_mode || !poll_sig_polls(p) || p->env.uses_traps) return 0;
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id)) return 0;
   const char *nm = nt_str(nt, id, "name");

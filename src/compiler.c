@@ -840,6 +840,7 @@ void comp_free(Compiler *c) {
   codegen_caches_free(c);
   codegen_call_caches_free(c);
   codegen_poly_plan_caches_free(c);
+  poll_plan_free(c);
   analyze_cls_caches_free(c);
   analyze_util_caches_free(c);
   an_new_call_idx_free(c);

@@ -8027,17 +8027,19 @@ static char **g_nc_names;
 static int g_nc_nnames = -1;
 static int g_nc_names_n = -1;
 static unsigned g_nc_names_gen;
+static const Compiler *g_nc_names_c;
 static int nc_name_cmp(const void *x, const void *y) { return strcmp(*(char *const *)x, *(char *const *)y); }
 static int gc_calls_nc_method(Compiler *c, const char *id, size_t n) {
-  unsigned gen = poll_plan_gen();
-  if (g_nc_nnames < 0 || g_nc_names_n != c->nscopes || g_nc_names_gen != gen) {
+  unsigned gen = poll_plan_gen(c);
+  if (g_nc_names_c != c || g_nc_nnames < 0 || g_nc_names_n != c->nscopes || g_nc_names_gen != gen) {
     for (int i = 0; i < g_nc_nnames; i++) free(g_nc_names[i]);
-    free(g_nc_names); g_nc_names = NULL; g_nc_nnames = -1;
+    free(g_nc_names); g_nc_names = NULL; g_nc_nnames = -1; g_nc_names_c = NULL;
     if (!poll_plan_nc_ready(c)) return 0;
     g_nc_names = sp_xcalloc((size_t)c->nscopes + 1, sizeof *g_nc_names);
     g_nc_nnames = 0;
     g_nc_names_n = c->nscopes;
     g_nc_names_gen = gen;
+    g_nc_names_c = c;
     for (int t = 0; t < c->nscopes; t++)
       if (scope_cannot_collect(c, t) && !mc_version_unkept(&c->scopes[t]))
         g_nc_names[g_nc_nnames++] = strdup(mc_method(c, &c->scopes[t]));
@@ -29656,7 +29658,7 @@ static void scan_prologue_features(Compiler *c) {
     .dedit_on = dedit_on,
     .view_depth = view_depth,
   };
-  poll_plan_set_env(&penv);
+  poll_plan_set_env(c, &penv);
   if (g_cgp.records_re_home && nt->count > 0) {
     g_cgp.dflt_home = sp_xcalloc((size_t)nt->count, 1);
     g_cgp.dflt_home_n = nt->count;
@@ -35710,5 +35712,10 @@ void codegen_caches_free(Compiler *c) {
     free(cg->range_rat_mark);
     free(cg);
     c->cg_caches = NULL;
+  }
+  if (g_nc_names_c == c) {
+    for (int i = 0; i < g_nc_nnames; i++) free(g_nc_names[i]);
+    free(g_nc_names); g_nc_names = NULL;
+    g_nc_nnames = g_nc_names_n = -1; g_nc_names_gen = 0; g_nc_names_c = NULL;
   }
 }

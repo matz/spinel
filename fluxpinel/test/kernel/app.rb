@@ -466,3 +466,16 @@ module FxKernel
     o
   end
 end
+
+# Marshal in the kernel (test/host/marshal_beside_kernel.rb).
+module FxKernel
+  class Crate
+    attr_reader :item
+
+    def initialize(item) = @item = item
+  end
+
+  def self.dumped(value) = Marshal.dump(value)
+
+  def self.loaded(data) = Marshal.load(data)
+end

@@ -400,8 +400,9 @@ static void fx_marshal_init(void) {
   if (!sp_marshal_v.raise) sp_marshal_v.raise = sp_marv_raise;
   sp_marshal_v.records = 1;
   sp_marshal_v.exceptions = 1;
-  if (!sp_marshal_v.cls_name) sp_marshal_v.cls_name = fx_marshal_cls_name;
-  if (!sp_marshal_v.cls_of_name) sp_marshal_v.cls_of_name = fx_marshal_cls_of_name;
+  /* (those of a kernel that uses Marshal know its own classes only) */
+  sp_marshal_v.cls_name = fx_marshal_cls_name;
+  sp_marshal_v.cls_of_name = fx_marshal_cls_of_name;
   sp_marshal_v.hash_kwflagged = fx_r2k_flagged;
   sp_marshal_v.hash_kwflag = fx_marshal_kwflag;
   sp_marshal_v.obj_dump = fx_marshal_obj_dump;

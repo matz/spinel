@@ -1046,6 +1046,7 @@ enum { CM_SELF_LIST = 2 };   /* (cmethod_takes_self_cls: for a bare list or quer
 /* self, boxed, in method scope s of class s->class_id: a builtin's reopening holds it as the builtin's own value */
 void emit_reopen_self_boxed(Compiler *c, Scope *s, Buf *b);
 int self_is_vptr(Compiler *c, int cid, const char *selfptr);
+int conv_held_class(Compiler *c, int cid, int def);
 int emit_arm_self_boxed(Compiler *c, int cid, int defcls, const char *selfptr, int vptr, Buf *b);
 void emit_class_self_boxed(Compiler *c, int cls, int mi, const char *self, Buf *b);
 /* A receiver value already known at the call site, independent of the static owner. */

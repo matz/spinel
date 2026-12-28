@@ -659,8 +659,10 @@ void emit_obj_container_conv(Compiler *c, int node, int def, const char *conv, B
     int tr = ++g_tmp;
     char rv[32];
     snprintf(rv, sizeof rv, "_t%d", tr);
-    buf_printf(b, "({ sp_%s *_t%d = (sp_%s *)(%s); SP_GC_ROOT(_t%d); ", c->classes[def].c_name, tr,
-               c->classes[def].c_name, r.p ? r.p : "NULL", tr);
+    TyKind ot = repr_of(c, node).as_ty;
+    const char *held = c->classes[conv_held_class(c, ty_is_object(ot) ? ty_object_class(ot) : def, def)].c_name;
+    buf_printf(b, "({ sp_%s *_t%d = (sp_%s *)(%s); SP_GC_ROOT(_t%d); ", held, tr,
+               held, r.p ? r.p : "NULL", tr);
     emit_obj_conv_call(c, node, def, conv, 0, rv, b);
     buf_puts(b, "; })");
   }

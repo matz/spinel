@@ -1,5 +1,6 @@
-# A call in a method body that may run before a later extend of Object:
-# refused.
+# A call in a method body that runs before a later extend of Object: the
+# call asks at run time whether the extend has run, and Object's public
+# method answers.
 class Object; def blorp = "obj"; end
 module Q; private def blorp = 1; end
 class K

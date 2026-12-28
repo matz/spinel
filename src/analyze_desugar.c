@@ -66523,17 +66523,21 @@ static int mm_cmethod_hook_call(Compiler *c, int id, int k, const char *nm, cons
    none counts for the call) */
 static const int *mm_cur_parent;
 static int mm_saw_soft, mm_saw_hard;
-/* (a rescue around the extend, in its body, could catch the raise and run on as if the extend had not been made) */
+/* (a rescue around the extend could catch the raise and run on as if the extend had not been made: one in its class
+   body, or one around the class body, `begin; class Object; extend Q if c; end; rescue NotImplementedError; end`. An
+   extend in a file another file requires may have such a rescue around the require, so only the main file's count) */
 static int mm_extend_rescued(Compiler *c, int n) {
   const NodeTable *nt = c->nt;
   const int *par = mm_cur_parent;
-  if (!par) return 1;
-  for (int x = par[n], d = 0; x >= 0 && d < 4096; x = par[x], d++) {
+  if (!par || n < 0) return 1;
+  int top = n;
+  for (int x = par[n], d = 0; x >= 0 && d < 1 << 20; x = par[x], d++) {
     int k = nt_kind(nt, x);
-    if (k == NK_RescueModifierNode || (k == NK_BeginNode && nt_ref(nt, x, "rescue_clause") >= 0)) return 1;
-    if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode || k == NK_DefNode) break;
+    if (k == NK_RescueModifierNode || (k == NK_BeginNode && nt_ref(nt, x, "rescue_clause") >= 0) || k == NK_DefNode ||
+        nt_is_block_kind(k) || k == NK_LambdaNode) return 1;
+    top = x;
   }
-  return 0;
+  return top != nt_root(nt, 0);
 }
 /* 0 where some extend that mixes m into u is not one of a class body under a condition with no rescue around it; 2
    where each such extend is marked to raise (mm_ext_raise) or raises already (mm_ext_done); else 1, and with mark set,
@@ -66545,7 +66549,7 @@ static int mm_extend_cond_only(Compiler *c, int u, int m, int mark) {
   for (int i = 0; i < nmx; i++) {
     if (mx[i].kind != LR_EXTEND) continue;
     int mod = elab_mixin_module(c, &mx[i]);
-    if (mod < 0 || mod >= c->nclasses || !comp_mixes_in(c, mod, m, 0)) {
+    if (mod < 0 || mod >= c->nclasses || !comp_mixes_in(c, mod, m, 1)) {
       if (mod < 0) return 0;
       continue;
     }
@@ -66562,7 +66566,7 @@ static int mm_extend_cond_only(Compiler *c, int u, int m, int mark) {
   for (int i = 0; mark && i < nmx; i++) {
     if (mx[i].kind != LR_EXTEND) continue;
     int mod = elab_mixin_module(c, &mx[i]);
-    if (comp_mixes_in(c, mod, m, 0) && !nt_int(nt, mx[i].node, "mm_ext_raise", 0) && !nt_int(nt, mx[i].node, "mm_ext_done", 0))
+    if (mod >= 0 && comp_mixes_in(c, mod, m, 1) && !nt_int(nt, mx[i].node, "mm_ext_raise", 0) && !nt_int(nt, mx[i].node, "mm_ext_done", 0))
       nt_node_set_int((NodeTable *)nt, mx[i].node, "mm_ext_raise", mod + 1);
   }
   return 1;
@@ -66581,7 +66585,7 @@ static int mm_extend_at(Compiler *c, int u, int m, LoadPoint p, LoadPoint from) 
 static int mm_extend_at_1(Compiler *c, int u, int m, LoadPoint p, LoadPoint from) {
   const ClassInfo *ui = &c->classes[u];
   for (int e = 0; e < ui->nextended_mods; e++)
-    if (comp_mixes_in(c, ui->extended_mods[e], m, 0)) {
+    if (comp_mixes_in(c, ui->extended_mods[e], m, 1)) {
       if (p.region < 0) {
         if (from.region >= 0 && elab_mixed_at(c, u, 1, m, from) == ELAB_YES) return 1;
         return elab_mixed_at(c, u, 1, m, p) == ELAB_NO ? 0 : 2;
@@ -66591,11 +66595,11 @@ static int mm_extend_at_1(Compiler *c, int u, int m, LoadPoint p, LoadPoint from
     }
   return 0;
 }
-/* (a holder's history, and that of each module it mixes in, whose method it may answer with) */
+/* (a holder's history, and that of each module it mixes in, a prepended one too, whose method it may answer with) */
 static int mm_changes_after(Compiler *c, int m, const char *nm, LoadPoint from) {
   if (elab_own_changes_after(c, m, nm, from)) return 1;
   for (int u = 0; u < c->nclasses; u++)
-    if (u != m && comp_class_is_module(c, &c->classes[u]) && comp_mixes_in(c, m, u, 0) &&
+    if (u != m && comp_class_is_module(c, &c->classes[u]) && comp_mixes_in(c, m, u, 1) &&
         elab_own_changes_after(c, u, nm, from)) return 1;
   return 0;
 }
@@ -66603,7 +66607,7 @@ static int mm_core_mixes_in(Compiler *c, int m) {
   static const int cores[] = { CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT, CORE_MODULE, CORE_CLASS };
   for (int i = 0; i < 5; i++) {
     int u = comp_core_class(c, cores[i]);
-    if (u >= 0 && u < c->nclasses && u != m && comp_mixes_in(c, u, m, 0)) return 1;
+    if (u >= 0 && u < c->nclasses && u != m && comp_mixes_in(c, u, m, 1)) return 1;
   }
   return 0;
 }
@@ -66629,18 +66633,143 @@ static int mm_extend_on_class_path(Compiler *c, int k, int m, int module_recv, L
 }
 /* Mark to raise each extend under a condition that puts module m on class or module k's class-object path
    (mm_extend_cond_only): 1 where one was marked */
+/* (the classes as mm_extend_on_class_path reads them: Object stands on no path of a `class K < BasicObject`) */
 static int mm_mark_cond_extends(Compiler *c, int k, int m, int module_recv) {
-  int oc = comp_core_class(c, CORE_OBJECT), bc = comp_core_class(c, CORE_BASIC_OBJECT), any = 0;
+  int oc = comp_core_class(c, CORE_OBJECT), bc = comp_core_class(c, CORE_BASIC_OBJECT), any = 0, seen_o = 0, seen_b = 0;
   for (int u = k, d = 0; u >= 0 && u < c->nclasses && d < c->nclasses; u = c->classes[u].parent, d++) {
     any |= mm_extend_cond_only(c, u, m, 1) == 1;
+    seen_o |= u == oc; seen_b |= u == bc;
     if (module_recv || u == c->classes[u].parent) break;
   }
   if (!module_recv)
     for (int i = 0; i < 2; i++) {
       int u = i ? bc : oc;
-      if (u >= 0 && u < c->nclasses) any |= mm_extend_cond_only(c, u, m, 1) == 1;
+      if ((i ? seen_b : seen_o || seen_b || class_is_blank_slate(c, k) == 1) || u < 0 || u >= c->nclasses) continue;
+      any |= mm_extend_cond_only(c, u, m, 1) == 1;
     }
   return any;
+}
+/* (the classes whose extends place a module on class or module k's class-object path, as mm_extend_on_class_path
+   reads them, Object and BasicObject added for a class: up to cap, their number) */
+static int mm_path_classes(Compiler *c, int k, int module_recv, int *path, int cap) {
+  int np = 0;
+  for (int u = k, d = 0; u >= 0 && u < c->nclasses && d < c->nclasses && np < cap - 2; u = c->classes[u].parent, d++) {
+    path[np++] = u;
+    if (module_recv || u == c->classes[u].parent) break;
+  }
+  if (!module_recv) {
+    int oc = comp_core_class(c, CORE_OBJECT), bc = comp_core_class(c, CORE_BASIC_OBJECT);
+    for (int i = 0; i < 2; i++) {
+      int u = i ? bc : oc, dup = u < 0 || u >= c->nclasses;
+      for (int j = 0; j < np && !dup; j++) dup = path[j] == u;
+      if (!dup) path[np++] = u;
+    }
+  }
+  return np;
+}
+/* Is every extend that places module m on class or module k's class-object path one of Object's or BasicObject's, made
+   where Object, Kernel, BasicObject or Module (Class too, for a class) surely mixes m in already: CRuby's extend then adds no copy of m, and
+   m stands behind them on the path (`class Object; include Q; end` and then `class Object; extend Q; end`)? */
+static int mm_extend_noop(Compiler *c, int k, int m, int module_recv) {
+  static const int cores[] = { CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT, CORE_MODULE, CORE_CLASS };
+  int path[64], any = 0, np = mm_path_classes(c, k, module_recv, path, 64);
+  int oc = comp_core_class(c, CORE_OBJECT), bc = comp_core_class(c, CORE_BASIC_OBJECT);
+  for (int i = 0; i < np; i++) {
+    int nmx = 0;
+    const LrMixin *mx = elab_class_mixins(c, path[i], &nmx);
+    for (int j = 0; j < nmx; j++) {
+      if (mx[j].kind != LR_EXTEND) continue;
+      int mod = elab_mixin_module(c, &mx[j]);
+      if (mod < 0 || mod >= c->nclasses) return 0;
+      if (!comp_mixes_in(c, mod, m, 1)) continue;
+      /* (only Object's and BasicObject's: the call plan reads a class's own extend of such a module as a copy ahead) */
+      if (path[i] != oc && path[i] != bc) return 0;
+      LoadPoint p = mx[j].node >= 0 ? elab_point_of(c, mx[j].node) : (LoadPoint){ -1, -1, -1 };
+      if (p.region < 0 || mx[j].unplaced || mx[j].body > 0) return 0;
+      int held = 0;
+      for (int q = 0; q < 5 && !held; q++) {
+        int cu = comp_core_class(c, cores[q]);
+        if (cu < 0 || cu >= c->nclasses || (module_recv && cores[q] == CORE_CLASS)) continue;
+        held = elab_mixed_at(c, cu, 0, m, p) == ELAB_YES;
+      }
+      if (!held) return 0;
+      any = 1;
+    }
+  }
+  return any;
+}
+/* (the statement of a class or module body, or of the main file's top level, that holds node n, where n stands alone
+   there or as the argument of a visibility word, and each body around it is a class's or a module's, under no
+   condition: -1 for another) */
+static int mm_plain_statement(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  const int *par = mm_cur_parent;
+  if (!par || n < 0 || elab_point_may(c, n) || elab_point_partial(c, n)) return -1;
+  int x = n;
+  while (par[x] >= 0 && nt_kind(nt, par[x]) != NK_StatementsNode) {
+    int p = par[x], k = nt_kind(nt, p);
+    const char *w = k == NK_CallNode ? nt_str(nt, p, "name") : NULL;
+    if (k == NK_ArgumentsNode ||
+        (w && nt_ref(nt, p, "receiver") < 0 && nt_ref(nt, p, "block") < 0 &&
+         (sp_streq(w, "private") || sp_streq(w, "public") || sp_streq(w, "protected") || sp_streq(w, "module_function")))) {
+      x = p;
+      continue;
+    }
+    return -1;
+  }
+  if (par[x] < 0) return -1;
+  int top = x;
+  for (int y = par[x]; y >= 0; y = par[y]) {
+    int k = nt_kind(nt, y);
+    if (k != NK_StatementsNode && k != NK_ClassNode && k != NK_ModuleNode && k != NK_ProgramNode) return -1;
+    top = y;
+  }
+  return top == nt_root(nt, 0) ? x : -1;
+}
+/* A call in a body (no point of its own) that may run before or after one change, the sole one after the point that
+   makes the body, which takes the call from Object's public method to the hook: the module's one extend onto the
+   path, or the module's one entry of the name (`module Q; private def blorp = 1; end`). The statement of that change,
+   where a mark after it tells the call at run time which side it runs on (mm_switch_rewrite); -1 where the call has
+   no such change. Object, Kernel, BasicObject, Module and Class keep the name as they hold it at that point. */
+static int mm_late_switch(Compiler *c, int k, int m, const char *nm, LoadPoint from, int module_recv) {
+  static const int cores[] = { CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT, CORE_MODULE, CORE_CLASS };
+  if (from.region < 0 || mm_core_mixes_in(c, m)) return -1;
+  for (int q = 0; q < 5; q++) {
+    int u = comp_core_class(c, cores[q]);
+    if (u >= 0 && u < c->nclasses && elab_own_changes_after(c, u, nm, from)) return -1;
+  }
+  int oc = comp_core_class(c, CORE_OBJECT);
+  if (oc < 0 || oc >= c->nclasses || elab_method_at(c, oc, nm, 0, from, NULL) != ELAB_YES) return -1;
+  /* (a module m mixes in holds no entry of the name) */
+  for (int u = 0; u < c->nclasses; u++) {
+    int l = -1;
+    if (u != m && comp_class_is_module(c, &c->classes[u]) && comp_mixes_in(c, m, u, 1) &&
+        elab_own_entries(c, u, nm, from, &l) != 0) return -1;
+  }
+  int late_def = -1, ne = elab_own_entries(c, m, nm, from, &late_def);
+  if (ne < 0) return -1;
+  int path[64], next = 0, late_ext = -1, np = mm_path_classes(c, k, module_recv, path, 64);
+  for (int i = 0; i < np; i++) {
+    int nmx = 0;
+    const LrMixin *mx = elab_class_mixins(c, path[i], &nmx);
+    for (int j = 0; j < nmx; j++) {
+      if (mx[j].kind != LR_EXTEND) continue;
+      int mod = elab_mixin_module(c, &mx[j]);
+      if (mod < 0 || mod >= c->nclasses) return -1;
+      if (!comp_mixes_in(c, mod, m, 1)) continue;
+      if (mod != m || mx[j].cond || mx[j].body > 0 || mx[j].unplaced || mx[j].may || mx[j].node < 0 ||
+          elab_mixin_block_run(c, &mx[j]) != ELAB_MIXBLK_NONE) return -1;
+      int at = elab_cmp(elab_point_of(c, mx[j].node), from);
+      if (at == PROG_UNKNOWN || at == PROG_SAME) return -1;
+      next++;
+      if (at == PROG_AFTER) late_ext = mx[j].node;
+    }
+  }
+  /* (the one extend after the point, the module's history all ahead of it; or the extends all ahead of it and the
+     module's one entry after it: before the change, Object's public method answers) */
+  if (late_ext >= 0 && next == 1 && late_def < 0) return mm_plain_statement(c, late_ext);
+  if (late_ext < 0 && late_def >= 0 && ne == 1 && next >= 1) return mm_plain_statement(c, late_def);
+  return -1;
 }
 static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *nm, const int *parent) {
   const NodeTable *nt = c->nt;
@@ -66715,6 +66844,7 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
        neither, so the call is refused (ext_first). An extend the record shows has not run at the call does not count;
        one that may have run makes the call refused below (maybe)) */
     int blind = nt_str(nt, id, "send_blind") != NULL, ext_hides = 0, ext_first_maybe = 0, ext_first_soft = 0, maybe_soft = 0;
+    int nmaybe = 0, other_on = 0;
     LoadPoint cfrom = cp.region < 0 ? elab_point_from(c, id) : cp;
     for (int m = 0; m < c->nclasses && !stop; m++) {
       if (!comp_class_is_module(c, &c->classes[m])) continue;
@@ -66730,11 +66860,14 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
       if (ext == 1 && cp.region < 0 && (undef || cfrom.region < 0 || elab_method_vis_at(c, m, nm, 0, cfrom) != mv ||
                                         mm_changes_after(c, m, nm, cfrom))) ext = 2;
       /* (a module that Object, Kernel, BasicObject, Module or Class already mixes in stands behind them on the class
-         object's path, and CRuby's extend of it is then a no-op: the record does not say which came first) */
+         object's path, and CRuby's extend of it is then a no-op: so where the record shows each extend made after
+         such a mixin, mm_extend_noop, the extend places nothing; else the record does not say which came first) */
+      if (ext && mm_core_mixes_in(c, m) && mm_extend_noop(c, k, m, first)) ext = 0;
       if (ext == 1 && mm_core_mixes_in(c, m)) ext = 2;
       /* (a protected holder answers a caller whose self is kind of the module, which this rewrite cannot read) */
       int prot = !undef && mv == SP_VIS_PROTECTED;
       if (prot && ext >= 1 && ext_first < 0) { ext_first = m; ext_first_maybe = 2; }
+      if (ext == 2) nmaybe++;
       if (ext == 2 && maybe < 0) { maybe = m; maybe_ext = 1; maybe_soft = soft; }
       /* (a public holder an extend under a condition places ahead may answer first on the runs where it ran) */
       if (ext == 2 && !undef && (mv == SP_VIS_PUBLIC || blind) && ext_first < 0) { ext_first = m; ext_first_maybe = 1; ext_first_soft = soft; }
@@ -66769,6 +66902,7 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
       int mv = elab_method_vis_at(c, m, nm, 0, cp);
       if (mv != SP_VIS_PRIVATE && mv != SP_VIS_PROTECTED) continue;
       int on = module_on_class_object_path(c, m, ownd, first);
+      if (on && m != maybe) other_on = 1;
       if (on == 1) stop = 1;
       else if (on && maybe < 0) maybe = m;
     }
@@ -66790,6 +66924,13 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
          cannot follow both, so the call is refused) */
       if (maybe >= 0 && maybe_ext && maybe_soft && mm_mark_cond_extends(c, k, maybe, first))
         return mm_class_call_missing(c, id, r, k, nm, parent);
+      /* (a call in a body that one later change takes to the hook, the only module in question: it asks at run time
+         whether that change has run, mm_late_switch) */
+      if (maybe >= 0 && maybe_ext && nmaybe == 1 && !other_on && cp.region < 0 && r >= 0 &&
+          nt_is_const_ref_kind(nt_kind(nt, r)) && !nt_int(nt, id, "attr_write", 0) && !blind) {
+        int st = mm_late_switch(c, k, maybe, nm, cfrom, first);
+        if (st >= 0) { nt_node_set_int((NodeTable *)nt, id, "mm_switch", st + 1); return 1; }
+      }
       if (maybe >= 0) {
         char msg[320];
         snprintf(msg, sizeof msg, "a class-side call of `%s` with a class-side method_missing, where %s `%s` of "
@@ -66829,6 +66970,47 @@ static int *mm_class_hook_classes(Compiler *c, int *n) {
   }
   mtab_leave(c);
   return out;
+}
+/* ...rewritten: `$__spinel_mmswN ? K.method_missing(:blorp) : K.blorp`, where `$__spinel_mmswN = true` follows the
+   statement of the change (mm_late_switch) */
+static int mm_switch_rewrite(Compiler *c, NodeTable *nt, int id, const int *parent) {
+  int st = nt_int(nt, id, "mm_switch", 0) - 1, r = nt_ref(nt, id, "receiver"), mark = nt->count;
+  nt_node_set_int(nt, id, "mm_switch", 0);
+  if (st < 0 || !parent || parent[id] < 0 || parent[st] < 0 || nt_kind(nt, parent[st]) != NK_StatementsNode) return 0;
+  char g[48];
+  snprintf(g, sizeof g, "$__spinel_mmsw%d", st);
+  comp_gvar_intern(c, g + 1);   /* (the globals were gathered before this pass, register_globals_consts) */
+  if (!nt_int(nt, st, "mm_sw_mark", 0)) {
+    int list = parent[st], bn = 0, m = 0;
+    const int *b = nt_arr(nt, list, "body", &bn);
+    int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
+    for (int q = 0; q < bn; q++) {
+      nb[m++] = b[q];
+      if (b[q] == st) nb[m++] = ast_gvar_write(nt, g, nt_new_node(nt, "TrueNode"));
+    }
+    nt_node_set_arr(nt, list, "body", nb, m);
+    free(nb);
+    nt_node_set_int(nt, st, "mm_sw_mark", 1);
+  }
+  int mr = nt_clone_subtree(nt, r);
+  cls_fact_same(c, mr, r);
+  int mm = mm_call(c, nt, id, mr, nt_str(nt, id, "name"), mm_copy(nt, nt_ref(nt, id, "arguments")),
+                   mm_copy(nt, nt_ref(nt, id, "block")), MM_WHY_NONE);
+  nt_node_set_int(nt, mm, "mm_split", 1);
+  int p = parent[id];
+  /* (the mark is nil until the change runs: `$__spinel_mmswN.equal?(true)`, a bool) */
+  int q = fwd_new_node_like(nt, id, "CallNode"), qa = fwd_new_node_like(nt, id, "ArgumentsNode"), t = nt_new_node(nt, "TrueNode");
+  nt_node_set_arr(nt, qa, "arguments", &t, 1);
+  nt_node_set_str(nt, q, "name", "equal?");
+  nt_node_set_ref(nt, q, "receiver", ast_gvar_read(nt, g));
+  nt_node_set_ref(nt, q, "arguments", qa);
+  nt_mark_builtin_call(nt, q);
+  int ifn = mm_if_call(nt, id, q, mm, id, NULL);
+  nt_replace_child(nt, p, id, ifn);
+  nt_node_set_int(nt, id, "mm_split", 1);
+  comp_grow_node_arrays(c);
+  comp_stamp_scope_from(c, mark, id);
+  return 1;
 }
 /* A call on a local holding class values (`def call(k) = k.saved(3)`, k A or Other), of a name some of those
    classes lack but answer by a class-side method_missing of their own: the classes that miss into miss[], their
@@ -67181,6 +67363,7 @@ int desugar_missing_cmethod_calls(Compiler *c) {
   int *wparent = NULL;
   for (int i = 0; i < nhit; i++) {
     int id = hit[i], mark = nt->count;
+    if (nt_int(nt, id, "mm_switch", 0)) { changed |= mm_switch_rewrite(c, nt, id, parent); continue; }
     int args = nt_ref(nt, id, "arguments");
     /* (the assignment's value first: the hold wraps the call and replaces its last argument) */
     if (nt_int(nt, id, "attr_write", 0) && !nt_send_blind(nt, id)) {

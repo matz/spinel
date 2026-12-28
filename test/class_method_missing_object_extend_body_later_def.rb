@@ -1,5 +1,5 @@
 # A call in a method body, made after the extend of Object but before the
-# extended module gets its private method: refused.
+# extended module gets its private method: Object's public method answers.
 class Object; def blorp = "obj"; end
 module Q; end
 class Object; extend Q; end

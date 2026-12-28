@@ -37823,6 +37823,23 @@ int elab_own_changes_after(Compiler *c, int cls, const char *name, LoadPoint fro
   }
   return 0;
 }
+/* See analyze.h. */
+int elab_own_entries(Compiler *c, int cls, const char *name, LoadPoint from, int *late) {
+  LoadRecord *r = c->lrec;
+  *late = -1;
+  if (!r || !r->recorded || !name || cls < 0 || cls >= c->nclasses || from.region < 0) return -1;
+  const LrHist *h = lr_hist(r, cls, 0, name, 0);
+  int n = 0;
+  for (int j = 0; h && j < h->n; j++) {
+    const LrDef *v = &h->v[j];
+    if (v->unplaced || v->body || v->may || v->node < 0) return -1;
+    int at = elab_cmp(elab_point_of(c, v->node), from);
+    if (at == PROG_UNKNOWN || at == PROG_SAME) return -1;
+    if (at == PROG_AFTER) { if (*late >= 0) return -1; *late = v->node; }
+    n++;
+  }
+  return n;
+}
 /* An aliased constructor can create an object before the first
    construction lr_rta recognizes. Use the statements' run counts as
    well, including any inherited hook on the header itself. */

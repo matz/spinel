@@ -1305,7 +1305,10 @@ static int fx_load_once_as(char *real, char *feature, const char *extra, const c
   }
   FxSource *s;
   const char *err = fx_parse(feature ? feature : real, real, buf, len, &s);
-  if (err) fx_raise_syntax(err, feature ? feature : real);
+  if (err) {
+    SP_GC_ROOT_STR(err);
+    fx_raise_syntax(err, sp_str_dup_external(feature ? feature : real));
+  }
   s->file = 1;
   s->loaded = 1;
   s->lock = sp_Mutex_new();

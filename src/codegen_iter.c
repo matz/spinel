@@ -984,8 +984,6 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
       return 1;
     }
     free(vb.p);
-    if (!as_expr || g_pre != NULL)
-      emit_protected_self_closed_ahead(c, id, as_expr ? g_pre : b, as_expr ? g_indent : indent);
   }
 
   InlineFwdBlock fb;
@@ -1009,6 +1007,9 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   if (reenters && g_inline_depth < SP_INLINE_DEPTH_MAX && pfm >= 0) { free(fb.yprocbuf.p); return 0; }
   if (reenters)
     unsupported_feature(c, id, "a method that uses its block (yield or block.call) and calls itself recursively (inlining cannot terminate; no standalone function to fall back to)");
+  int sv_prot_argov = -1;
+  if (!as_expr || g_pre != NULL)
+    emit_protected_self_closed_ahead_staged(c, id, g_pre ? g_pre : b, g_pre ? g_indent : indent, &sv_prot_argov);
   g_inline_mi[g_inline_depth] = it.mi; g_inline_id[g_inline_depth] = id; g_inline_blk[g_inline_depth] = g_cg.yield.block_id;
   if (g_plan_check) ucall_observe(c, id, it.mi, it.recv_class >= 0 ? it.recv_class : it.cm_class, 0);
   g_inline_depth++;
@@ -1064,6 +1065,7 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   g_cg.fn.current_scope_is_lowered = saved_low;
   g_cg.fn.lowered_blk_name = saved_lbn;
   view_bind_unpark(c, parked);
+  if (sv_prot_argov >= 0) view_unbind(sv_prot_argov);
   if (g_inline_depth > 0) g_inline_depth--;
   free(fb.yprocbuf.p);
   return 1;

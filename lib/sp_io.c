@@ -4346,6 +4346,10 @@ sp_File *sp_sock_unix_server(const char *path) {SP_GC_ROOT_STR(path);
   int fd = sp_net_unix_listen(path, 0);   /* 0: SOMAXCONN, as CRuby */
   if (fd < 0) sp_sock_raise_errno_path("connect(2)", path);
   sp_File *f = sp_io_fdopen_sock(fd, SPL("unixserver"));
+  /* a server keeps the path it was given, also once it is closed */
+  SP_GC_ROOT(f);
+  const char *kept = sp_str_retained(sp_sprintf("%s", path ? path : ""));
+  sp_gc_wb((void *)f); f->path = kept;
   return f;
 }
 sp_File *sp_sock_unix_connect(const char *path) {SP_GC_ROOT_STR(path);
@@ -5319,6 +5323,7 @@ const char *sp_sock_unix_path_of(sp_File *f) {SP_GC_ROOT(f);
   const char *k = sp_io_kind_name(f);
   if (strcmp(k, "UNIXSocket") != 0 && strcmp(k, "UNIXServer") != 0) return sp_str_empty;
   SP_IO_OPEN(f);
+  if (f->path) return f->path;   /* a server's, as it was given */
   char buf[256];
   buf[0] = '\0';
   int fd = sp_io_fd_use(f);
@@ -7813,9 +7818,18 @@ sp_RbVal sp_sock_sysaccept_answer(sp_File *f) {SP_GC_ROOT(f);
   return sp_box_poly_array(r.pair);
 }
 
+/* A TCP or UDP socket's #inspect with its own end's address, as CRuby's
+   IPSocket#inspect: "#<TCPSocket:fd 5, AF_INET, 127.0.0.1, 80>" */
+static const char *sp_sock_ip_inspect(const char *cls, int fd) {
+  extern int sp_net_sock_ip(int fd, int peer, char *ipbuf, int cap);
+  char ip[128];
+  int port = sp_net_sock_ip(fd, 0, ip, (int)sizeof ip);
+  if (port < 0) return sp_sprintf("#<%s:fd %d>", cls, fd);
+  return sp_sprintf("#<%s:fd %d, %s, %s, %d>", cls, fd, strchr(ip, ':') ? "AF_INET6" : "AF_INET", ip, port);
+}
 /* `#<File:/etc/passwd>` for a path-backed handle, `#<IO:<STDOUT>>` for a
    standard stream. The path is what tells the two apart, the same way #class
-   renders them (a stream's path is bracketed). */
+   renders them (a stream's path is bracketed). A socket has its own class. */
 const char *sp_File_inspect(sp_File *f) {SP_GC_ROOT(f);
   /* A NULL handle IS nil -- the readiness family answers one on timeout -- so
      it inspects as nil, the way sp_io_kind_name already names it NilClass. It
@@ -7826,7 +7840,7 @@ const char *sp_File_inspect(sp_File *f) {SP_GC_ROOT(f);
   const char *stat = sp_stat_inspect(f);
   if (stat) return stat;
   const char *p = f->path ? f->path : "";
-  const char *cls = f->is_file || (p[0] && p[0] != '<') ? "File" : "IO";
+  const char *cls = sp_io_kind_name(f);
   const int named = p[0] || f->is_file == 2;
   if (!f->fp || f->closed) return named ? sp_sprintf("#<%s:%s (closed)>", cls, p)
                           : sp_sprintf("#<%s:(closed)>", cls);
@@ -7836,8 +7850,10 @@ const char *sp_File_inspect(sp_File *f) {SP_GC_ROOT(f);
     FILE *fp = sp_io_try_use(f);
     if (!fp) return sp_sprintf("#<%s:(closed)>", cls);
     int fd = fileno(fp);
+    const char *s = f->is_sock && (strncmp(cls, "TCP", 3) == 0 || strncmp(cls, "UDP", 3) == 0)
+                  ? sp_sock_ip_inspect(cls, fd) : sp_sprintf("#<%s:fd %d>", cls, fd);
     sp_io_unuse(f);
-    return sp_sprintf("#<%s:fd %d>", cls, fd);
+    return s;
   }
   return sp_sprintf("#<%s:%s>", cls, p);
 }

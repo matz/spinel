@@ -15,7 +15,9 @@ def code(status)
   status.respond_to?(:exitstatus) ? status.exitstatus : status
 end
 p code($?), code(7), code("x")
-pid = fork { sleep 5 }
+# (the child waits for the signal, or for the end of this process)
+r, w = IO.pipe
+pid = fork { w.close; r.read }
 Process.kill(:TERM, pid)
 _, st = Process.wait2(pid)
 p code(st)

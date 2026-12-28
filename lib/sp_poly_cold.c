@@ -5578,12 +5578,24 @@ sp_bool sp_poly_eq_slow(sp_RbVal a, sp_RbVal b) { a = sp_arr_res(a); b = sp_arr_
                      sp_obj_conv_fn((int)b.cls_id, b.v.p, 10, NULL) && sp_poly_user_cmp("==", b, a, &_u))
       return sp_poly_truthy(_u); }
   /* String#== with an operand that is no String asks whether the operand
-     has #to_str, and then answers `operand == string`; to_str is not called
-     (ActiveModel::Name#==) */
+     responds publicly to #to_str (row 13 when provided, else class probe),
+     and then returns `operand == string`; to_str is not called. Row 13 can
+     run the respond_to? of the program, which can collect, so a and b have
+     roots. */
   { sp_RbVal _u; int _f = 0;
-    if (sp_rbval_is_string(a) && sp_poly_is_user_obj(b) && b.v.p && sp_obj_to_str_fn &&
-        sp_obj_to_str_fn((int)b.cls_id, NULL, &_f).tag == SP_TAG_BOOL &&
-        sp_poly_user_cmp("==", b, a, &_u)) return sp_poly_truthy(_u); }
+    if (sp_rbval_is_string(a)) {
+      SP_GC_ROOT_RBVAL(a);
+      SP_GC_ROOT_RBVAL(b);
+      if (sp_poly_is_user_obj(b) && b.v.p) {
+        int _has = sp_obj_conv_fn ? sp_obj_conv_fn((int)b.cls_id, b.v.p, 13, NULL) : 0;
+        if ((_has > 0 || (_has == 0 && sp_obj_to_str_fn && sp_obj_to_str_fn((int)b.cls_id, NULL, &_f).tag == SP_TAG_BOOL)) &&
+            sp_poly_user_cmp("==", b, a, &_u)) return sp_poly_truthy(_u);
+      } else if (b.tag == SP_TAG_CLASS && b.cls_id != SP_CLASS_BY_NAME && sp_obj_conv_fn &&
+                 sp_obj_conv_fn(-1, &b, 13, NULL) > 0 && sp_class_eq_fn) {
+        sp_bool _ce = FALSE;
+        if (sp_class_eq_fn(b, a, &_ce)) return _ce;
+      }
+    } }
   /* shared-mutable string handle (#3227): == is content equality, against
      either another handle or a plain string */
   { const char *_sa = (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_STRBUF) ? sp_String_cstr((sp_String *)a.v.p) : NULL;
@@ -22599,6 +22611,14 @@ void sp_poly_puts_line_to(sp_RbVal recv, sp_RbVal line, const char *txt, size_t 
   if (n > 0) av[ac++] = line;
   if (need_nl) av[ac++] = nl;
   sp_poly_write_through(recv, "puts", ac, av);
+}
+
+sp_bool sp_poly_p_line_to(sp_RbVal recv, sp_RbVal text) {
+  if (recv.tag != SP_TAG_OBJ || recv.cls_id == SP_BUILTIN_IO || !recv.v.p || !sp_user_write_hook) return FALSE;
+  SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(text);
+  sp_RbVal av[2] = { text, sp_box_str_new(sp_str_dup(SPL("\n"))) };
+  SP_GC_ROOT_RBVAL(av[1]);
+  return sp_user_write_hook(recv, 2, av);
 }
 
 sp_StrArray *sp_dir_glob_keywords(sp_RbVal pattern, sp_RbVal base, sp_RbVal flags,

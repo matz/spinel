@@ -10115,13 +10115,120 @@ static int build_minmax_neg_check(NodeTable *nt, const char *kn, int rhold, cons
   return minmax_if(nt, judged, nraise, -1);
 }
 
+/* May the program give a class a method `nm`, or take it away, by a name it hands a call (`define_method(:min)`,
+   `def_delegators :@a, :min`, `undef_method :min`) or by an alias or an undef? Any call given the name counts, but
+   not a `&:min`. */
+static int minmax_name_handed(const NodeTable *nt, const char *nm) {
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a)
+    if (lit_name_is(nt, nt_ref(nt, a, "new_name"), nm)) return 1;
+  NT_FOREACH_KIND(nt, NK_UndefNode, u) {
+    int n = 0;
+    const int *ns = nt_arr(nt, u, "names", &n);
+    for (int i = 0; i < n; i++) if (lit_name_is(nt, ns[i], nm)) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, call) {
+    int n = 0;
+    const int *av = nt_call_args(nt, call, &n);
+    for (int i = 0; i < n; i++) if (lit_name_is(nt, av[i], nm)) return 1;
+    if (dyn_def_binds_name(nt, call, nm)) return 1;
+  }
+  return 0;
+}
+/* Does a class's or a module's body include Enumerable (def NULL), or hold a def of the method def? */
+static int minmax_body_has(const NodeTable *nt, int body, const char *def) {
+  int n = 0;
+  const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  for (int i = 0; i < n; i++) {
+    const char *sn = nt_str(nt, st[i], "name");
+    if (def) {
+      if (nt_kind(nt, st[i]) == NK_DefNode && nt_ref(nt, st[i], "receiver") < 0 && sp_streq(sn, def)) return 1;
+      continue;
+    }
+    if (nt_kind(nt, st[i]) != NK_CallNode || nt_ref(nt, st[i], "receiver") >= 0 || !sn || !sp_streq(sn, "include")) continue;
+    int ac = 0;
+    const int *av = nt_call_args(nt, st[i], &ac);
+    for (int a = 0; a < ac; a++) if (nt_kind(nt, av[a]) == NK_ConstantReadNode && nt_str_is(nt, av[a], "name", "Enumerable")) return 1;
+  }
+  return 0;
+}
+/* Is `K = <sup>` or `class K < <sup>`, by what is written, a class whose instances are Enumerable: Array, Hash or
+   Struct above it, or an include of Enumerable in a body of it or of a class above it? */
+static int minmax_sup_enumerable(const NodeTable *nt, int sup, int depth) {
+  if (sup < 0 || depth > 16) return 0;
+  if (nt_kind(nt, sup) == NK_CallNode) {
+    int r = nt_ref(nt, sup, "receiver");
+    return r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode && nt_str_is(nt, r, "name", "Struct") && nt_str_is(nt, sup, "name", "new");
+  }
+  const char *sn = nt_is_const_ref_kind(nt_kind(nt, sup)) ? nt_str(nt, sup, "name") : NULL;
+  if (!sn) return 0;
+  if (sp_streq(sn, "Array") || sp_streq(sn, "Hash")) return 1;
+  NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+    const char *kn = class_def_name(nt, k);
+    if (kn && sp_streq(kn, sn) &&
+        (minmax_body_has(nt, class_def_body(nt, k), NULL) || minmax_sup_enumerable(nt, nt_ref(nt, k, "superclass"), depth + 1)))
+      return 1;
+  }
+  return 0;
+}
+/* A bare `min(n) { }` (max's too) in an instance method of a class whose instances are Enumerable, or of a module: a
+   call on self, which is written out so that the lowering to sort below takes it as it takes `self.min(n) { }`. One
+   the class's own def answers, or that the program may answer by a name it hands a call, stays bare. The new self, or
+   -1. */
+static int minmax_bare_self(Compiler *c, LowerCtx *lc, int id, const char *nm) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const int *par = lower_parents(c, lc);
+  int d = par[id];
+  while (d >= 0 && nt_kind(nt, d) != NK_DefNode && !nt_is_class_mod_def_kind(nt_kind(nt, d))) d = par[d];
+  if (d < 0 || nt_kind(nt, d) != NK_DefNode || nt_ref(nt, d, "receiver") >= 0) return -1;
+  int k = par[d];
+  while (k >= 0 && !nt_is_block_kind(nt_kind(nt, k)) && nt_kind(nt, k) != NK_LambdaNode && nt_kind(nt, k) != NK_DefNode &&
+         !nt_is_class_mod_def_kind(nt_kind(nt, k))) k = par[k];
+  if (k < 0) return -1;
+  int body, enumerable;
+  if (nt_kind(nt, k) == NK_ClassNode) {
+    const char *kn = class_def_name(nt, k);
+    body = class_def_body(nt, k);
+    enumerable = minmax_body_has(nt, body, NULL) || minmax_sup_enumerable(nt, nt_ref(nt, k, "superclass"), 0);
+    /* (another body of the class) */
+    NT_FOREACH_KIND(nt, NK_ClassNode, o) {
+      const char *on = class_def_name(nt, o);
+      if (o == k || !on || !kn || !sp_streq(on, kn)) continue;
+      if (minmax_body_has(nt, class_def_body(nt, o), nm)) return -1;
+      enumerable |= minmax_body_has(nt, class_def_body(nt, o), NULL) || minmax_sup_enumerable(nt, nt_ref(nt, o, "superclass"), 0);
+    }
+  }
+  else if (nt_kind(nt, k) == NK_ModuleNode) {
+    const char *kn = class_def_name(nt, k);
+    body = class_def_body(nt, k);
+    /* (an `extend self` module's self may be a module, with a method of the name from anywhere) */
+    enumerable = kn && !sp_streq(kn, "Kernel") && !prog_may_own_name(nt, nm, -1);
+  }
+  else if (nt_kind(nt, k) == NK_BlockNode) {
+    /* (`Class.new(Array) do`, `Struct.new(:a) do`) */
+    int call = par[k], r = call >= 0 && nt_kind(nt, call) == NK_CallNode ? nt_ref(nt, call, "receiver") : -1, ac = 0;
+    if (r < 0 || nt_kind(nt, r) != NK_ConstantReadNode || !nt_str_is(nt, call, "name", "new")) return -1;
+    const int *av = nt_call_args(nt, call, &ac);
+    body = nt_ref(nt, k, "body");
+    enumerable = nt_str_is(nt, r, "name", "Struct") ||
+                 (nt_str_is(nt, r, "name", "Class") && (minmax_body_has(nt, body, NULL) || (ac == 1 && minmax_sup_enumerable(nt, av[0], 0))));
+  }
+  else return -1;
+  if (!enumerable || minmax_body_has(nt, body, nm) || minmax_name_handed(nt, nm)) return -1;
+  int self = nt_new_node(nt, "SelfNode");
+  if (self < 0) return -1;
+  nt_copy_loc(nt, self, id);
+  nt_set_self_receiver(nt, id, self);
+  comp_grow_node_arrays(c);
+  return self;
+}
+
 /* max(n) { cmp } / min(n) { cmp }: the n extremes by the comparator --
    sort { cmp } then take from the appropriate end (max descends). A block
    argument read off a local, a constant or a Symbol literal (`&pr`,
    `&:<=>`) goes to the sort the same way, which serves it as its own. */
 static int lower_minmax_n_block(Compiler *c, LowerCtx *lc, int id, const char *nm, int recv) {
   NodeTable *nt = (NodeTable *)c->nt;
-  if (!is_minmax_query(nm) || recv < 0 || nt_ref(nt, id, "block") < 0) return 0;
+  if (!is_minmax_query(nm) || nt_ref(nt, id, "block") < 0) return 0;
   int margs = nt_ref(nt, id, "arguments");
   int man = 0;
   if (margs >= 0) nt_arr(nt, margs, "arguments", &man);
@@ -10143,7 +10250,7 @@ static int lower_minmax_n_block(Compiler *c, LowerCtx *lc, int id, const char *n
   if (man != 1 || !mbty ||
       !(mbk == NK_BlockNode || mek == NK_LocalVariableReadNode ||
         mek == NK_ConstantReadNode || mek == NK_SymbolNode) ||
-      nt_int(nt, id, "minmax_kept", 0))
+      nt_int(nt, id, "minmax_kept", 0) || (recv < 0 && (recv = minmax_bare_self(c, lc, id, nm)) < 0))
     return 0;
   int own = minmax_n_branch(c, lc, id, recv, nm);
   if (own == -2) return 1;
@@ -15397,8 +15504,7 @@ static int desugar_str_range_methods(Compiler *c) {
 int desugar_sym_to_proc_call_at(Compiler *c, LowerCtx *lc, int id) {
   (void)lc;
   NodeTable *nt = (NodeTable *)c->nt;
-  const char *nm = nt_str(nt, id, "name");
-  if (!nm || !is_call_or_yield(nm)) return 0;
+  if (!nt_name_has(nt, id, BN_CALL_OR_YIELD)) return 0;
   int tp = nt_ref(nt, id, "receiver");
   if (tp < 0 || nt_kind(nt, tp) != NK_CallNode) return 0;
   const char *tpn = nt_str(nt, tp, "name");
@@ -17730,6 +17836,12 @@ static int sbo_own_print(Compiler *c) {
     if (call_target(c, -1, k, "print", 0, NULL) >= 0 || call_attr_target(c, -1, k, "print", CT_ATTR, NULL)) return 1;
   return 0;
 }
+/* Does a class of the program have a write, which an object in $stdout may answer? */
+static int sbo_own_write(Compiler *c) {
+  for (int k = 0; k < c->nclasses; k++)
+    if (call_target(c, -1, k, "write", 0, NULL) >= 0) return 1;
+  return 0;
+}
 /* `puts(*a, b)` -> `(t = [*a, b]; $stdout.puts(*t))`: the arguments are evaluated before $stdout is read. A print
    that may be left with none prints $_: `(t = [*a]; t = t.empty? ? [$_] : t; $stdout.print(*t))`. The statements go
    in stm, which holds three; their count, 0 for none. */
@@ -17784,6 +17896,7 @@ static int desugar_std_stream_bare_output(Compiler *c) {
   int n0 = nt->count;
   static const char *const calls_of[] = { "puts", "print", "p", "printf", "putc", NULL };
   int *calls, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
+  int own_write = ncalls > 0 && sbo_own_write(c);
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0) continue;
@@ -17856,7 +17969,7 @@ static int desugar_std_stream_bare_output(Compiler *c) {
       }
       else if (is_p) {
         /* every argument is evaluated before anything prints */
-        int reads[16], writes[16];
+        int reads[16], writes[16], texts[16];
         for (int k = 0; k < argc && ok; k++) {
           /* `p k: 1` prints the Hash */
           if (nt_kind(nt, argv[k]) == NK_KeywordHashNode) nt_node_set_type(nt, argv[k], "HashNode");
@@ -17889,15 +18002,42 @@ static int desugar_std_stream_bare_output(Compiler *c) {
           int nl = nt_new_frozen_str_like(nt, -1, "\n");   /* (an operand of the `+`: read, never handed out) */
           if (nl < 0) { ok = 0; break; }
           int insp = sbo_call(nt, r1, "inspect", NULL, 0, id);
+          /* An object of the program's takes the text and the newline as two
+             arguments of its write (or two calls, by its arity):
+               t = x.inspect; __p_line_to($stdout, t) ? nil : $stdout.write(t + "\n") */
+          int took = -1;
+          texts[k] = -1;
+          if (own_write && insp >= 0) {
+            char tn[64];
+            snprintf(tn, sizeof tn, "__sbo_%s_i%d", comp_node_tag(c, id), k);
+            int tw = nt_new_node(nt, "LocalVariableWriteNode"), t1 = nt_new_node(nt, "LocalVariableReadNode");
+            if (tw < 0 || t1 < 0) { ok = 0; break; }
+            nt_node_set_str(nt, tw, "name", tn);
+            nt_node_set_ref(nt, tw, "value", insp);
+            nt_node_set_int(nt, tw, "depth", 0);
+            nt_node_set_str(nt, t1, "name", tn);
+            nt_node_set_int(nt, t1, "depth", 0);
+            insp = nt_clone_subtree(nt, t1);
+            int la[2] = { sbo_stdout_read(c, id), t1 };
+            took = sbo_call(nt, -1, "__p_line_to", la, 2, id);
+            if (insp < 0 || took < 0) { ok = 0; break; }
+            nt_mark_builtin_call(nt, took);
+            scope_local_intern(sc, tn);
+            texts[k] = tw;
+          }
           int text = insp >= 0 ? sbo_call(nt, insp, "+", &nl, 1, id) : -1;
           int wr = text >= 0 ? sbo_call(nt, sbo_stdout_read(c, id), "write", &text, 1, id) : -1;
+          if (wr >= 0 && took >= 0) wr = disp_choose(nt, took, nt_new_node(nt, "NilNode"), wr);
           if (wr < 0) { ok = 0; break; }
           if (w >= 0) stm[ns++] = w;
           writes[k] = wr;
           reads[k] = r2;
         }
         if (!ok) continue;
-        for (int k = 0; k < argc; k++) stm[ns++] = writes[k];
+        for (int k = 0; k < argc; k++) {
+          if (texts[k] >= 0) stm[ns++] = texts[k];
+          stm[ns++] = writes[k];
+        }
         /* and flushes an IO it wrote to, as Kernel#p does */
         int isio = nt_new_node(nt, "ConstantReadNode");
         if (isio < 0) continue;
@@ -47850,6 +47990,26 @@ static void lower_zsuper_assigned_rest(Compiler *c) {
   free(par0);
 }
 
+/* Does the program write an undef of `nm`, in any class, module or singleton class (`undef zip`, `undef_method :zip`,
+   `S.send(:undef_method, :zip)`)? */
+static int name_undef_written(const NodeTable *nt, const char *nm) {
+  int n = 0;
+  NT_FOREACH_KIND(nt, NK_UndefNode, u) {
+    const int *ns = nt_arr(nt, u, "names", &n);
+    for (int i = 0; i < n; i++) if (lit_name_is(nt, ns[i], nm)) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, call) {
+    const int *av = nt_call_args(nt, call, &n);
+    int undef = nt_str_is(nt, call, "name", "undef_method"), named = 0;
+    for (int i = 0; i < n; i++) {
+      undef |= lit_name_is(nt, av[i], "undef_method");
+      named |= lit_name_is(nt, av[i], nm);
+    }
+    if (undef && named) return 1;
+  }
+  return 0;
+}
+
 /* A receiverless call in an Array subclass's instance method of a name its
    class chain does not define but Array does (`size`, `each { }`, `first`):
    Array's method on self, spelled with self as the receiver, as
@@ -47864,7 +48024,16 @@ static void rewrite_array_subclass_self_call(Compiler *c, int id) {
   MethodLookup ml = { .def_class = -1 };
   int ro = comp_arysub_reopen(c, k);
   if ((call_target(c, id, k, nm, 0, &ml) >= 0 && (ro < 0 || ml.def_class != ro)) || ml.kind == ML_ATTR) return;
-  if (!comp_arysub_builtin_name(c, id, k, nm)) return;
+  if (!comp_arysub_builtin_name(c, id, k, nm)) {
+    /* (one Hash takes from Enumerable, `zip(x)`, where the program undefines no method of the name: a class below may
+       have, and the builtin would still answer there. One with a splat keeps the path that lays the splat out) */
+    const char *how = NULL;
+    int an = 0;
+    const int *av = nt_call_args(c->nt, id, &an);
+    if (!comp_ary_is_hash(c, k) || core_method_vis("Hash", nm, 1, &how) != 1 || !how || !sp_streq(how, "Enumerable") ||
+        elab_name_has_undef(c, nm) || name_undef_written(c->nt, nm)) return;
+    for (int i = 0; i < an; i++) if (nt_kind(c->nt, av[i]) == NK_SplatNode) return;
+  }
   int self = arysub_node(c, "SelfNode", id);
   if (self >= 0) nt_node_set_ref((NodeTable *)c->nt, id, "receiver", self);
 }

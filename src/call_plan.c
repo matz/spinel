@@ -187,6 +187,13 @@ struct CplanMemo {
     int built_for, any_ivset;
     unsigned built_base_ver;
   } ivar_memo;
+  /* ct_removed_at name set across classes/modules (stamped on nt + shape + nclasses) */
+  struct {
+    ANameHash names;
+    const NodeTable *nt;
+    unsigned shape, nt_ver;
+    int ncls, has_mod, built;
+  } rm_names;
 };
 
 static struct CplanMemo *cplan_memo(Compiler *c) {
@@ -336,6 +343,7 @@ void cplan_memo_free(Compiler *c) {
   free(m->bm_cand.cand);
   free(m->mcv.head); free(m->mcv.next);
   anh_free(&m->ivar_memo.memo); anh_free(&m->ivar_memo.other);
+  anh_free(&m->rm_names.names);
   for (int i = 0; i < m->rtr_n; i++) cplan_rtr_free(&m->rtr[i]);
   free(m->rtr);
   for (int i = 0; i < m->nbuiltin; i++) {
@@ -14946,14 +14954,41 @@ int cplan_cmethod_gone(Compiler *c, int id, int cls, const char *name) {
 /* Has a remove_method of `name` on cls's chain (ClassInfo.removes) run where instance call id runs, leaving no
    method of the name behind it, as the record proves at the call (elab_method_at: none, the last change a remove)?
    A builtin a class descends from may still answer the name: its caller asks that (comp_arysub_call). */
+static int cplan_name_has_remove(Compiler *c, const char *name, int *has_mod) {
+  struct CplanMemo *cm = cplan_memo(c);
+  unsigned shape = comp_class_shape_gen();
+  if (!cm->rm_names.built || cm->rm_names.nt != c->nt || cm->rm_names.nt_ver != c->nt->version ||
+      cm->rm_names.shape != shape || cm->rm_names.ncls != c->nclasses) {
+    anh_free(&cm->rm_names.names);
+    memset(&cm->rm_names.names, 0, sizeof cm->rm_names.names);
+    int hm = 0;
+    for (int k = 0; k < c->nclasses; k++) {
+      ClassInfo *ci = &c->classes[k];
+      if (!ci->nremoves) continue;
+      if (comp_class_is_module(c, ci)) hm = 1;
+      for (int i = 0; i < ci->nremoves; i++)
+        if (ci->removes[i]) anh_add(&cm->rm_names.names, ci->removes[i]);
+    }
+    cm->rm_names.nt = c->nt;
+    cm->rm_names.nt_ver = c->nt->version;
+    cm->rm_names.shape = shape;
+    cm->rm_names.ncls = c->nclasses;
+    cm->rm_names.has_mod = hm;
+    cm->rm_names.built = 1;
+  }
+  if (has_mod) *has_mod = cm->rm_names.has_mod;
+  return name && anh_has(&cm->rm_names.names, name);
+}
 static int ct_removed_at(Compiler *c, int id, int cls, const char *name, unsigned flags) {
   if ((flags & (CT_CMETHOD | CT_OWN)) == CT_CMETHOD) return ct_cmethod_gone_at(c, id, cls, name);
   if (!c->has_removes || id < 0 || cls < 0 || cls >= c->nclasses || (flags & (CT_CMETHOD | CT_TOP))) return 0;
+  int has_mod = 0;
+  if (!cplan_name_has_remove(c, name, &has_mod)) return 0;
   int any = 0;
   for (int k = cls; k >= 0 && !any; k = c->classes[k].parent)
     any = c->classes[k].nremoves && name_list_has(c->classes[k].removes, c->classes[k].nremoves, name);
   /* (or a module's, which the chain may include: the record reads whether it does) */
-  for (int k = 0; k < c->nclasses && !any && !(flags & CT_OWN); k++)
+  for (int k = 0; has_mod && k < c->nclasses && !any && !(flags & CT_OWN); k++)
     any = comp_class_is_module(c, &c->classes[k]) && c->classes[k].nremoves &&
           name_list_has(c->classes[k].removes, c->classes[k].nremoves, name);
   if (!any) return 0;
@@ -19958,11 +19993,17 @@ static int cplan_capture_closed(Compiler *c, int id, int mi, int sg, short *cls)
   /* (a class side's on self or bare in a class method too, as its readers ask it: cells_reader_class) */
   int rc = sym && mi >= 0 && sg && capture_cells_shape(c->nt, id) ? cells_reader_class(c, id) : -2;
   if (ci < 0 && rc >= 0) ci = rc;
-  if (rc > -2 && elab_method_body_word(c, sym, 1) && (rc < 0 || elab_method_vis_at(c, rc, sym, 1, elab_point_of(c, id)) < 0)) {
+  /* (a word a class body runs under a condition, too: asked of the cells where they tell it, and the method kept
+     where they do not, where one a method body's word sets is refused, CP_CLOSED_UNTOLD) */
+  int body = rc > -2 && elab_method_body_word(c, sym, 1), word = rc >= 0 && mi >= 0 && elab_method_vis_gated(c, sym);
+  if ((body || word) && (rc < 0 || elab_method_vis_at(c, rc, sym, 1, elab_point_of(c, id)) < 0)) {
     CplanCells cs;
-    *cls = (short)rc;
-    return rc >= 0 && cplan_cmethod_presence(c, id, rc, sym, 7, 0, &cs) && cplan_cells_testable(c, &cs) &&
-           !cplan_class_builtin_has(c, rc, sym) && cplan_capture_names(c, id, rc, 1, sym, 0) == CP_ABSENT_SG ? CP_CLOSED_RUN : CP_CLOSED_UNTOLD;
+    int told = rc >= 0 && cplan_cmethod_presence(c, id, rc, sym, 7, 0, &cs) && cplan_cells_testable(c, &cs) &&
+               !cplan_class_builtin_has(c, rc, sym) && cplan_capture_names(c, id, rc, 1, sym, 0) == CP_ABSENT_SG;
+    if (told || body) {
+      *cls = (short)rc;
+      return told ? CP_CLOSED_RUN : CP_CLOSED_UNTOLD;
+    }
   }
   int may_nil = 0;
   if (sym && ci < 0 && !sg) ci = capture_inst_recv_class(c, id, &may_nil);
@@ -38055,7 +38096,7 @@ static int ver_cells_reader(Compiler *c, int id, int written, const char **qm, i
   int pc = cap ? cells_reader_class(c, id) : is_respond_to_name(nm) ? cplan_presence_class(c, id) : -1;
   if (mask) *mask = pc >= 0 && !cap ? respond_to_vis_mask(c->nt, id) : 0;
   *qm = pc >= 0 && (!written || scope_written(c, comp_scope_of(c, id))) ? method_sym_arg(c, id) : NULL;
-  if (*qm && cap && !elab_method_body_word(c, *qm, 1)) *qm = NULL;
+  if (*qm && cap && !elab_method_body_word(c, *qm, 1) && !elab_method_vis_gated(c, *qm)) *qm = NULL;
   return *qm ? pc : -1;
 }
 /* (...and a respond_to? of a name only the run knows reads, of each class whose class object it may ask, the cells

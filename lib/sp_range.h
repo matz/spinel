@@ -210,6 +210,26 @@ static inline sp_IntArray *sp_range_to_ia(sp_Range r){
   }
   return sp_IntArray_from_range_step(r.first,r.last,s,r.excl);
 }
+/* A walk that gathers from the Range itself (map, select, reject), so that an endless one runs until its block leaves:
+   the number of passes, the member of pass i, the room to make for the results ahead of it, and the end of an endless
+   walk, whose next member the word does not hold. */
+static inline sp_int sp_range_gather_count(sp_Range r){
+  if(r.nobeg)sp_raise_cls("TypeError","can't iterate from NilClass");
+  if(r.noend)r.excl=0;   /* (its last is the word's top, which `(n...)` walks too) */
+  return sp_range_count(r);
+}
+/* ...the counter's start (sp_range_count_from: 0 but for a walk of more passes than a 32-bit word counts) */
+static inline sp_int sp_range_gather_from(sp_Range r){
+  if(r.noend)r.excl=0;
+  return sp_range_count_from(r);
+}
+static inline sp_int sp_range_gather_at(sp_Range r, sp_int i){
+  return (sp_int)((uintptr_t)r.first+((uintptr_t)i-(uintptr_t)sp_range_gather_from(r))*(uintptr_t)sp_range_step(r));
+}
+static inline sp_int sp_range_gather_room(sp_Range r, sp_int n){return r.noend?0:n>65536?65536:n;}
+static inline void sp_range_gather_end(sp_Range r, const char *m){
+  if(r.noend)sp_raise_cls("RangeError",sp_sprintf("integer overflow in Range#%s",m));
+}
 /* Range#first(n) of an Integer Range, n checked: the first n elements, or
    all of them when it has fewer. An endless range walked past 2**63 - 1
    reaches an Integer the word does not hold, a RangeError (as an

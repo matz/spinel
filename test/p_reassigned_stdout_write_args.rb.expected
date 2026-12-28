@@ -1,0 +1,51 @@
+Rest [["1", "\n"]] 1
+Rest [["\"a\"", "\n"], ["nil", "\n"]] ["a", nil]
+Rest [["[1, :b]", "\n"]] [1, :b]
+Rest [] nil
+Rest [["{k: 1}", "\n"]] {k: 1}
+Rest [["two\nlines\n", "\n"]] two
+lines
+Rest [["", "\n"]] 
+One ["1", "\n"] 1
+One ["\"a\"", "\n", "nil", "\n"] ["a", nil]
+One ["[1, :b]", "\n"] [1, :b]
+One [] nil
+One ["{k: 1}", "\n"] {k: 1}
+One ["two\nlines\n", "\n"] two
+lines
+One ["", "\n"] 
+Opt [["1", "\n"]] 1
+Opt [["\"a\"", "\n"], ["nil", "\n"]] ["a", nil]
+Opt [["[1, :b]", "\n"]] [1, :b]
+Opt [] nil
+Opt [["{k: 1}", "\n"]] {k: 1}
+Opt [["two\nlines\n", "\n"]] two
+lines
+Opt [["", "\n"]] 
+Two [["1", "\n"]] 1
+Two [["\"a\"", "\n"], ["nil", "\n"]] ["a", nil]
+Two [["[1, :b]", "\n"]] [1, :b]
+Two [] nil
+Two [["{k: 1}", "\n"]] {k: 1}
+Two [["two\nlines\n", "\n"]] two
+lines
+Two [["", "\n"]] 
+Three [] "wrong number of arguments (given 2, expected 3)"
+Three [] "wrong number of arguments (given 2, expected 3)"
+Three [] "wrong number of arguments (given 2, expected 3)"
+Three [] nil
+Three [] "wrong number of arguments (given 2, expected 3)"
+Three [] "wrong number of arguments (given 2, expected 3)"
+Three [] "wrong number of arguments (given 2, expected 3)"
+Inherits [["1", "\n"]] 1
+Inherits [["\"a\"", "\n"], ["nil", "\n"]] ["a", nil]
+Inherits [["[1, :b]", "\n"]] [1, :b]
+Inherits [] nil
+Inherits [["{k: 1}", "\n"]] {k: 1}
+Inherits [["two\nlines\n", "\n"]] two
+lines
+Inherits [["", "\n"]] 
+Rest ["inspect 1", ["loud1", "\n"], "inspect 2", ["loud2", "\n"]] nil
+Rest [] nil
+[["swapped", "\n"]]
+"1\n\"x\"\n"

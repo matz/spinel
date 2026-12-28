@@ -56157,7 +56157,9 @@ static void lower_builtin_supers(Compiler *c) {
     const char *rname = st->class_id >= 0 ? c->classes[st->class_id].name : NULL;
     int prep_init = path == BSP_PREPENDED && is_initialize_name(mname) && builtin_init_mutable(rname);
     if (path == BSP_PREPENDED && is_initialize_name(mname) && !prep_init) continue;
-    if (!prep_init && !kfn && (sh & SAS_KW) && bare && !builtin_method_hands_keywords(sp.bowner, mname)) {
+    /* (String's line methods take their chomp written out, not from a `**k`) */
+    if (!prep_init && !kfn && (sh & SAS_KW) && bare &&
+        (!builtin_method_hands_keywords(sp.bowner, mname) || (is_str_line_method(mname) && s->kwrest_idx >= 0))) {
       assert(path != BSP_OBJECT);
       if (path == BSP_ARRAY)
         unsupported_feature(c, id, "a bare `super` from a method with keyword or `**` parameters into a builtin whose keyword "

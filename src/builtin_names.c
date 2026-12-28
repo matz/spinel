@@ -2652,6 +2652,8 @@ int builtin_method_takes_keywords(const char *owner, const char *m) {
 int builtin_method_hands_keywords(const char *owner, const char *m) {
   /* (Exception's two read theirs from a rest, which the parameters do not name) */
   if (owner && sp_streq(owner, "Exception") && m && (sp_streq(m, "detailed_message") || sp_streq(m, "full_message"))) return 1;
+  /* (so do String's each_line and lines: chomp) */
+  if (owner && sp_streq(owner, "String") && m && is_str_line_method(m)) return 1;
   return builtin_method_takes_keywords(owner, m) || is_send_family(m);
 }
 /* See builtin_names.h. */

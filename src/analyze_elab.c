@@ -1383,6 +1383,7 @@ static int lr_defers(Compiler *c, const int *par, int p) {
 }
 
 static void lr_chain_bump_gen(LoadRecord *r);
+static int elab_static_req_target(const NodeTable *nt, int ld);
 /* The record's statements, walked from the roots (reg: by the scope walk,
    registering as it goes), then every other node's point */
 static void elab_points_walk(Compiler *c, int reg) {
@@ -1952,8 +1953,9 @@ typedef struct {
   int *first_req_seq;
   /* first_site[f]: the first statement of the main region (region 0) holding
      a load that may run file f (a load in a method body stands at its def's
-     statement), INT_MAX when none does, -1 when one stands elsewhere or a
-     load of a computed path may name any file */
+     statement, one of a computed path, which may name any file, at the
+     statement it runs no earlier than: runs_from), INT_MAX when none does,
+     -1 when one stands elsewhere */
   int *first_site;
 } ElabReqCache;
 static ElabReqCache g_req_cache;
@@ -1980,9 +1982,12 @@ static void elab_req_cache_ensure(Compiler *c, const LoadRecord *r) {
   for (int f = 0; f < nr; f++) g_req_cache.first_site[f] = INT_MAX;
   NT_FOREACH_KIND(nt, NK_LoadNode, ld) {
     int eld = ld < r->n ? r->at[ld] : -1, here = eld >= 0 && r->st[eld].region == 0 ? eld : -1;
-    if (prog_load_open(nt, ld)) {
-      for (int f = 0; f < nr; f++) g_req_cache.first_site[f] = -1;
-      break;
+    if (prog_load_open(nt, ld)) {   /* (any file, from the statement it runs no earlier than) */
+      int from = (int)nt_int(nt, ld, "runs_from", -1), e = from >= 0 && from < r->n ? r->at[from] : -1;
+      int at = e >= 0 && r->st[e].node == from && r->st[e].region == 0 ? e : -1;
+      for (int f = 0; f < nr; f++)
+        if (at < g_req_cache.first_site[f]) g_req_cache.first_site[f] = at;
+      continue;
     }
     int nc = prog_load_ncand(nt, ld), tf = (int)nt_int(nt, ld, "target_file", -1);
     for (int k = -1; k < nc; k++) {
@@ -2095,13 +2100,17 @@ static void elab_req_cache_ensure(Compiler *c, const LoadRecord *r) {
   free(uncond);
 }
 
+/* The statement whose file and region those of point e are: its own, or the last one recorded for the point just past
+   it, which a mixin's or a def's hook is asked at under the walk (elab_fire_after) and no statement has taken yet. */
+static const LrStmt *elab_point_stmt(const LoadRecord *r, int e) { return &r->st[e < r->nst ? e : r->nst - 1]; }
+
 /* Does `eb`'s file unconditionally `require` / `require_relative` `ea`'s file
    (directly or transitively) at a top-level statement strictly before `eb`,
    with no require cycle back to `eb`'s file? If so, `ea` is guaranteed to run
    before `eb` even when the two files sit in separate unplaced regions. */
 static int elab_req_before(Compiler *c, const LoadRecord *r, int ea, int eb) {
   const NodeTable *nt = c->nt;
-  int fa = r->st[ea].file, fb = r->st[eb].file;
+  int fa = elab_point_stmt(r, ea)->file, fb = elab_point_stmt(r, eb)->file;
   int nr = nt_nroots(nt);
   if (fa <= 0 || fb < 0 || fa == fb || fa >= nr || fb >= nr) return 0;
   elab_req_cache_ensure(c, r);
@@ -2109,9 +2118,9 @@ static int elab_req_before(Compiler *c, const LoadRecord *r, int ea, int eb) {
   if (req_seq >= eb) return 0;
   int root = nt_root(nt, fb);
   int eroot = root >= 0 && root < r->n ? r->at[root] : -1;
-  if (eroot < 0 || r->st[eroot].region != r->st[eb].region) return 0;
+  if (eroot < 0 || r->st[eroot].region != elab_point_stmt(r, eb)->region) return 0;
   const int *par = comp_parent_map(c);
-  if (elab_in_pre_or_post_exec(nt, par, r->st[ea].node) || elab_in_pre_or_post_exec(nt, par, r->st[eb].node))
+  if (elab_in_pre_or_post_exec(nt, par, elab_point_stmt(r, ea)->node) || elab_in_pre_or_post_exec(nt, par, elab_point_stmt(r, eb)->node))
     return 0;
   return 1;
 }
@@ -2122,13 +2131,13 @@ static int elab_req_before(Compiler *c, const LoadRecord *r, int ea, int eb) {
    runs before every statement of the file. Not a statement of a BEGIN or an
    END block, which runs at another time than its place (as elab_req_before). */
 static int elab_loaded_after(Compiler *c, const LoadRecord *r, int ea, int eb) {
-  int fb = r->st[eb].file, nr = nt_nroots(c->nt);
-  if (fb <= 0 || fb >= nr || r->st[ea].region != 0 || r->st[eb].region == 0) return 0;
+  int fb = elab_point_stmt(r, eb)->file, nr = nt_nroots(c->nt);
+  if (fb <= 0 || fb >= nr || elab_point_stmt(r, ea)->region != 0 || elab_point_stmt(r, eb)->region == 0) return 0;
   elab_req_cache_ensure(c, r);
   int first = g_req_cache.first_site[fb];
   if (first < 0 || first == INT_MAX || ea >= first) return 0;
   const int *par = comp_parent_map(c);
-  return !elab_in_pre_or_post_exec(c->nt, par, r->st[ea].node) && !elab_in_pre_or_post_exec(c->nt, par, r->st[eb].node);
+  return !elab_in_pre_or_post_exec(c->nt, par, elab_point_stmt(r, ea)->node) && !elab_in_pre_or_post_exec(c->nt, par, elab_point_stmt(r, eb)->node);
 }
 
 /* The record's order of two nodes: by the points of their statements

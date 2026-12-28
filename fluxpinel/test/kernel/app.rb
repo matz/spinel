@@ -426,3 +426,43 @@ module FileTest
   def self.kernel_mark = :file_test
   def self.kernel_sum(a, b = 10) = a + b
 end
+
+# subclasses of builtin classes (test/host/builtin_subclass.rb)
+module FxKernel
+  class Word < String
+    attr_reader :parts
+    def initialize(name, parts)
+      super("#{name}(#{parts.join(' ')})")
+      @parts = parts
+    end
+
+    def count_with(n = 1) = parts.size + n
+    def each_part = parts.each { |x| yield x }
+    def to_s = "word #{super}"
+  end
+
+  class Rows < Array
+    attr_accessor :title
+    def total = sum { |x| x }
+  end
+
+  class Opts < Hash
+    def flag?(k) = self[k] == true
+  end
+
+  def self.word = Word.new("a", %w[one two])
+  def self.word?(x) = x.is_a?(Word) ? x.parts.size : -1
+
+  def self.rows
+    r = Rows.new
+    r << 1 << 2
+    r.title = "t"
+    r
+  end
+
+  def self.opts
+    o = Opts.new
+    o[:v] = true
+    o
+  end
+end

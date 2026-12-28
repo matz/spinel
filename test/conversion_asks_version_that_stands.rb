@@ -83,3 +83,19 @@ class Order
   def method_missing(name, *args) = name == :to_int ? 8 : super
 end
 p int(w)
+
+# (a class opened bare, and later with its superclass)
+class Bare
+  def method_missing(name, *args) = name == :to_int ? 1 : super
+  def respond_to_missing?(name, all = false) = name == :to_int || super
+end
+w = Bare.new
+p int(w)
+class Bare
+  def method_missing(name, *args) = name == :to_int ? 2 : super
+end
+p int(w)
+class Bare < Object
+  def other = 1
+end
+p int(w)

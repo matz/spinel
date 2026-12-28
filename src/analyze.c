@@ -14836,6 +14836,13 @@ static int conv_mm_body(Compiler *c, int k, const char *x, int q, int asked) {
   int yes = disp_choose(nt, answer, conv_mm_body(c, k, x, q + 1, 1), conv_mm_none(nt));
   return live < 0 ? yes : disp_choose(nt, live, yes, conv_mm_body(c, k, x, q + 1, asked));
 }
+/* The node that makes class k: its first header, which is not the def_node of a class opened bare and reopened with a
+   superclass (elab_rec_open), or the builder it is made by */
+static int conv_mm_class_made(Compiler *c, int k) {
+  int def = c->classes[k].def_node, first = -1;
+  if (def >= 0 && class_def_builder(c->nt, def) < 0) elab_class_opening_body(c, k, 0, &first);
+  return first >= 0 ? first : def;
+}
 static int desugar_conv_method_missing(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, nsc = c->nscopes;
@@ -14873,7 +14880,8 @@ static int desugar_conv_method_missing(Compiler *c) {
       int body = conv_mm_body(c, k, x, 0, 0);
       mm = &c->scopes[s];
       int def = disp_def_build(nt, mm->def_node, hname, 0, 0, 0, NULL, 0, body);
-      if (ci->def_node >= 0) nt_node_set_int(nt, def, "runs_from", ci->def_node + 1);   /* (its calls meet the versions that stand once there may be an instance) */
+      int made = conv_mm_class_made(c, k);
+      if (made >= 0) nt_node_set_int(nt, def, "runs_from", made + 1);   /* (its calls meet the versions that stand once there may be an instance) */
       synth_def_scope(c, k, hname, def, 0);
       c->has_conv_mm = 1;
       if ((rtm || rt) && sp_streq(x, "to_r")) {

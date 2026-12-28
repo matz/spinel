@@ -1513,6 +1513,11 @@ sp_String *sp_sym_to_s_new(sp_sym id)
   return s;
 }
 
+/* Is v an object of BasicObject's, or of a class under it, that has no to_s? */
+int sp_poly_lacks_to_s(sp_RbVal v) {
+  if (v.tag != SP_TAG_OBJ || (v.cls_id < 0 && v.cls_id != SP_BUILTIN_BASIC_OBJECT)) return 0;
+  return sp_blank_slate_fn ? sp_blank_slate_fn(v.cls_id, "to_s") : v.cls_id == SP_BUILTIN_BASIC_OBJECT;
+}
 /* Object#to_s when a user override returns a non-String. */
 const char *sp_obj_to_s_fallback(sp_RbVal v)
 {
@@ -1714,8 +1719,10 @@ static const char *sp_poly_to_s_impl(sp_RbVal v, size_t *length)
             if (sp_is_exc_subclass_cls(v.cls_id))
               return sp_display_counted_bytes(sp_exc_message((volatile struct sp_Exception_s *)v.v.p), length);
             if (v.v.p == sp_main_obj) return SPL("main");
+            if (sp_poly_lacks_to_s(v)) sp_raise_poly_nomethod("to_s", v);
             return sp_obj_to_s_fallback(v);
           }
+          if (sp_poly_lacks_to_s(v)) sp_raise_poly_nomethod("to_s", v);
           /* a builtin container kind with no explicit arm above (the hash
              variants): to_s is its inspect */
           if (sp_poly_is_hash_kind(v.cls_id)) return sp_poly_inspect_builtin(v);   /* (not a subclass's own inspect) */

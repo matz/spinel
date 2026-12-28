@@ -17240,17 +17240,13 @@ static void emit_subclass_order(Compiler *c, Buf *b) {
   for (int k = 0; k < c->nclasses; k++)
     if (an_class_presence_is_read(c, k)) buf_printf(b, "    case %d: return sp_class_order_%d;\n", k, k);
   buf_puts(b, "    default: return 0;\n  }\n}\n"
+              "static int sp_subclass_newer(const void *pa, const void *pb) {\n"
+              "  sp_int ia = ((const sp_RbVal *)pa)->cls_id, ib = ((const sp_RbVal *)pb)->cls_id;\n"
+              "  long long ka = sp_subclass_key(ia), kb = sp_subclass_key(ib);\n"
+              "  if (ka != kb) return ka > kb ? -1 : 1;\n"
+              "  return ia > ib ? -1 : ia < ib ? 1 : 0;\n}\n"
               "static void sp_subclasses_newest_first(sp_PolyArray *a) {\n"
-              "  for (sp_int i = 1; i < a->len; i++) {\n"
-              "    sp_RbVal v = a->data[i]; long long kv = sp_subclass_key(v.cls_id);\n"
-              "    sp_int j = i;\n"
-              "    for (; j > 0; j--) {\n"
-              "      long long kp = sp_subclass_key(a->data[j - 1].cls_id);\n"
-              "      if (kp > kv || (kp == kv && a->data[j - 1].cls_id > v.cls_id)) break;\n"
-              "      a->data[j] = a->data[j - 1];\n"
-              "    }\n"
-              "    a->data[j] = v;\n"
-              "  }\n}\n");
+              "  if (a->len > 1) qsort(a->data, (size_t)a->len, sizeof a->data[0], sp_subclass_newer);\n}\n");
 }
 
 /* Class#subclasses' entry for the program's class k, pushed onto the

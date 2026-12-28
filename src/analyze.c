@@ -340,7 +340,7 @@ static ANameHash g_written, g_written_twice, g_by_name_words, g_symbol_names, g_
 /* the names a word that gives, takes away, renames or hides a method spells
    (an alias, an undef, define_method, a visibility word, also sent) */
 static ANameHash g_meta_names;
-static int g_written_by_value, g_meta_by_value;
+static int g_written_by_value, g_meta_by_value, g_given_by_value;
 static void an_written_add(ANameHash *st, const char *nm) {
   if (nm && !anh_has(st, nm)) anh_add(st, sp_xstrdup(nm));
 }
@@ -492,7 +492,10 @@ static void an_note_written_names(Compiler *c) {
           /* (`send(:define_method, :m)`: the word sent names them) */
           if (how == AN_CALLS && an > 0 && nt_kind(nt, av[0]) == NK_SymbolNode) { mh = an_by_name_how(nt_str(nt, av[0], "value")); m0 = 1; }
           if (mh == AN_GIVES || mh == AN_GIVES_ALL || mh == AN_RENAMES || mh == AN_VIS)
-            for (int i = m0; i < an; i++) an_meta_name_add(nt, av[i]); }
+            for (int i = m0; i < an; i++) an_meta_name_add(nt, av[i]);
+          /* (`send(:define_method, n)`: the first argument sent is the name) */
+          if (m0 && (mh == AN_GIVES || mh == AN_GIVES_ALL || mh == AN_RENAMES) && (an < 2 || nt_kind(nt, av[1]) != NK_SymbolNode))
+            g_given_by_value = 1; }
         int lit_blk = nt_kind(nt, blk) == NK_BlockNode;
         int by_value_before = by_value;
         by_value = 0;
@@ -540,6 +543,7 @@ static void an_note_written_names(Compiler *c) {
             break;
         }
         if (by_value && (how == AN_GIVES || how == AN_GIVES_ALL || how == AN_RENAMES || how == AN_VIS)) g_meta_by_value = 1;
+        if (by_value && (how == AN_GIVES || how == AN_GIVES_ALL || how == AN_RENAMES)) g_given_by_value = 1;
         if (by_value && (how == AN_MIX || how == AN_MIX_HOOK)) { mixes = 1; by_value = 0; }
         if (by_value && is_file_load_name(nt_str(nt, id, "name"))) { loads = 1; by_value = 0; }
         by_value |= by_value_before;
@@ -599,6 +603,10 @@ int an_name_run_spelled(Compiler *c, const char *nm) {
    computes? */
 int an_prog_meta_by_value(void) {
   return g_meta_by_value;
+}
+/* ...define or rename one so (a visibility word gives no class a method)? */
+int an_prog_gives_by_value(void) {
+  return g_given_by_value;
 }
 
 static int cr_class_is_ancestor(Compiler *c, int sup, int cls) {
@@ -45486,9 +45494,8 @@ static void widen_nullable_keyed_hash_literals(Compiler *c) {
   static const NodeKind cw[] = { NK_ConstantWriteNode, NK_ConstantPathWriteNode };   /* (`K::X = v` too) */
   for (int k = 0; k < 2; k++)
   NT_FOREACH_KIND(nt, cw[k], id) {
-    const char *cn = const_key_at(c, id);
-    int v = nt_ref(nt, id, "value");
-    LocalVar *cv = cn ? comp_const(c, cn) : NULL;
+    int v = nt_ref(nt, id, "value"), at = k == 1 ? nt_ref(nt, id, "target") : id;
+    LocalVar *cv = at >= 0 ? comp_const_at(c, at) : NULL;   /* (a path's by its target, as the slot's type is) */
     if (!cv || v < 0 || (!ty_is_int_or_float(cv->type))) continue;
     /* (under promote a path write's value may be boxed already) */
     if (!nullable_int_value(c, v) && !(k == 1 && infer_type(c, v) == TY_POLY)) continue;
@@ -45502,9 +45509,8 @@ static void widen_nullable_keyed_hash_literals(Compiler *c) {
     again = 0;
     for (int k = 0; k < 2; k++)
     NT_FOREACH_KIND(nt, cw[k], id) {
-      const char *cn = const_key_at(c, id);
-      int v = nt_paren_single(nt, nt_ref(nt, id, "value"));
-      LocalVar *cv = cn ? comp_const(c, cn) : NULL;
+      int v = nt_paren_single(nt, nt_ref(nt, id, "value")), at = k == 1 ? nt_ref(nt, id, "target") : id;
+      LocalVar *cv = at >= 0 ? comp_const_at(c, at) : NULL;
       if (!cv || v < 0 || (!ty_is_int_or_float(cv->type))) continue;
       NodeKind vk = nt_kind(nt, v);
       if (!nt_is_const_ref_kind(vk)) continue;
@@ -61221,6 +61227,7 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_CONST_SET_WRITE);            /* M.const_set(:N, v) -> M::N = v, a constant write to every pass */
   AN_STEP_V("desugar_table_loop_const_sets", desugar_table_loop_const_sets(c)); /* %w[A B].each { |n| const_set(n, Class.new(P)) } -> one copy per entry, ahead of the builder lowering */
   lower_run(c, &lc, LW_CONST_SET_WRITE);            /* ...and the copies' const_set("A", v) -> A = v */
+  AN_STEP_V("desugar_value_path_write", desugar_value_path_write(c));   /* m::X = v, m a value -> a write of each class's X under m.equal? */
   lower_run(c, &lc, LW_TOP_CONST_PATH_WRITE);       /* ::N = v, Object::N = v at the top level -> N = v */
   lower_run(c, &lc, LW_CONST_PICKED_VALUE);         /* ...and their values: const_set(:N, (nil; v)) -> N = v, as N = (nil; v) */
   AN_STEP_V("desugar_builtin_class_alias_reads", desugar_builtin_class_alias_reads(c));   /* K = Range; K.new(1, 3) -> Range.new(1, 3) */

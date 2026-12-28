@@ -4732,6 +4732,32 @@ int const_path_value_or_class(Compiler *c, int k, const char *nm, const int *can
   free(L);
   return r;
 }
+/* The value constants NM in K's chain, in the lookup's order, for a read
+   whose first holder may not have been written yet: up to the first that
+   needs no such test, a class, or one of another stored form. Their
+   indexes in c->consts go to out; the count. */
+int const_value_chain(Compiler *c, int k, const char *nm, int *out, int cap) {
+  if (k < 0 || k >= c->nclasses || !nm || cap < 1) return 0;
+  int *cands, ncands = comp_const_tail_cands(c, nm, &cands);
+  enum { CAP = 1024 };
+  CpvEnt *L = sp_xmalloc(sizeof *L * CAP);
+  int n = cpv_order(c, k, L, CAP, 0, 0), m = 0;
+  for (int i = -1; i < n && m < cap; i++) {
+    if (i >= 0 && (L[i].kind == CPV_HEAD || L[i].m == k)) continue;
+    int o = i < 0 ? k : L[i].m, v = cpv_own(c, o, nm, cands, ncands), seen = 0;
+    if (v < 0) {
+      if (class_nested_leaf(c, o, nm) >= 0) break;
+      continue;
+    }
+    for (int j = 0; j < m; j++) seen |= out[j] == v;
+    if (seen) continue;
+    out[m++] = v;
+    if (!const_has_flag(&c->consts[v])) break;
+  }
+  free(L);
+  free(cands);
+  return m;
+}
 /* The class or module `m::NM` names when m holds K: one nested under NM in
    K's chain, walked as const_path_value_const walks it (-1 for none) */
 int const_path_value_class(Compiler *c, int k, const char *nm) {
@@ -14329,4 +14355,10 @@ void an_replace_child(Compiler *c, int parent, int old, int with) {
     for (int q = 0; ds->pdefault && q < ds->nparams; q++)
       if (ds->pdefault[q] == old) ds->pdefault[q] = with;
   }
+}
+
+void arg_layout_free(ArgLayout *L) {
+  if (L->from != L->from_inline) free(L->from);
+  if (L->arg != L->arg_inline) free(L->arg);
+  L->from = NULL; L->arg = NULL;
 }

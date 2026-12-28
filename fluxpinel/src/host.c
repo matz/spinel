@@ -202,10 +202,11 @@ static int fx_extm_scope_live(sp_int scope) {
    kernel. Only the thread of the call writes the record (live). Answers
    the value of the block or of the jump, and the jump in *ctl. */
 static sp_RbVal fx_extm_block_yield(FxExtmBlock *xb, int live, int argc, sp_RbVal *argv, const sp_RbVal *self,
-                                    FxCtl *ctl) {
+                                    int mod, FxCtl *ctl) {
   /* self: the receiver of a compiled instance_eval or instance_exec, or
-     NULL */
-  sp_RbVal r = self ? fx_yield_instance(&xb->proc->b, self, argc, argv, NULL) : fx_yield(&xb->proc->b, argc, argv);
+     NULL. mod: the call is a compiled class_eval */
+  sp_RbVal r = self ? fx_yield_instance(&xb->proc->b, self, mod, argc, argv, NULL)
+                    : fx_yield(&xb->proc->b, argc, argv);
   *ctl = L.ctl;
   if (L.ctl == FX_CTL_NONE) return r;
   if (live) {
@@ -227,7 +228,10 @@ static sp_int fx_extm_block_fn(void *cap, sp_int argc, sp_int *args) {
   SP_GC_ROOT(xb);
   /* the self that a compiled instance_eval bound (sp_ie_bind): taken
      first, before anything enters another Proc */
-  const int bound = sp_ie_rself_bound();  sp_RbVal self = sp_ie_rself(sp_box_nil());
+  const int bound = sp_ie_rself_bound();
+  /* (set when the binding is that of a compiled class_eval) */
+  const int mod = sp_ie_class_take();
+  sp_RbVal self = sp_ie_rself(sp_box_nil());
   SP_GC_ROOT_RBVAL(self);
   /* the channel of the arguments serves the next call of a Proc too */
   sp_RbVal argv[SP_PROC_ARG_SLOTS];
@@ -239,7 +243,7 @@ static sp_int fx_extm_block_fn(void *cap, sp_int argc, sp_int *args) {
   const int live = fx_extm_scope_live(xb->scope);
   sp_RbVal r = sp_box_nil();
   FxCtl ctl = FX_CTL_NONE;
-  FX_LOCKED(r = fx_extm_block_yield(xb, live, n, argv, bound ? &self : NULL, &ctl));
+  FX_LOCKED(r = fx_extm_block_yield(xb, live, n, argv, bound ? &self : NULL, mod, &ctl));
   if (ctl == FX_CTL_RETURN && !live) sp_raise_cls("LocalJumpError", "unexpected return");
   /* the runtime raises LocalJumpError (break from proc-closure) for a
      scope that is not live */

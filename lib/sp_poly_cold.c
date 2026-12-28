@@ -19699,6 +19699,15 @@ sp_PolyPolyHash *sp_PolyPolyHash_from_poly(sp_RbVal src) {
   return h;
 }
 #undef SP_HASH_CONV_KEEP_DEFAULT
+sp_PolyPolyHash *sp_PolyPolyHash_lift(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_POLY_POLY_HASH) return (sp_PolyPolyHash *)v.v.p;
+  if (v.tag == SP_TAG_NIL || !v.v.p || !sp_poly_is_hash_kind(v.cls_id)) return NULL;
+  SP_GC_ROOT_RBVAL(v);
+  sp_PolyPolyHash *h = sp_PolyPolyHash_from_poly(v); SP_GC_ROOT(h);
+  if (sp_poly_hash_ident(v)) { h->ident = TRUE; if (h->len > 0) sp_PolyPolyHash_rehash(h); }
+  sp_bivar_copy(v, sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH));
+  return h;
+}
 
 sp_bool sp_poly_equal(sp_RbVal a, sp_RbVal b) {
   a = sp_arr_res(a); b = sp_arr_res(b);

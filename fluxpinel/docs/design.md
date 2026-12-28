@@ -2404,6 +2404,9 @@ by name. `make host` passes `KERNEL_EXT_CLASS`, which is `all` by default.
   Fluxpinel keeps each hook of the kernel and sets its own. The hook of Fluxpinel
   handles a class of Fluxpinel (`cls_id >= FX_CLS_BASE`) and calls the hook
   of the kernel for a class of the kernel (`0 <= cls_id < FX_CLS_BASE`).
+  For a comparison and a binary operator on an object of the kernel, the
+  hook of Fluxpinel first asks the operator that a script defines on the
+  class. It calls the hook of the kernel when the script defines none.
   With no kernel, the kept hooks are NULL, so one source serves both
   builds.
 

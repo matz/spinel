@@ -4778,7 +4778,7 @@ static const LocalVar *const_resolved_value_slot(Compiler *c, int id, int owner,
 typedef struct { const LocalVar *lv; int site, mod, compatible; } ConstFallback;
 static ConstFallback *const_fallbacks(Compiler *c, int id, const LocalVar *lv, int *count) {
   *count = 0;
-  if (!lv || id < 0 || nt_kind(c->nt, id) != NK_ConstantReadNode ||
+  if (!lv || id < 0 || !nt_is_const_ref_kind(nt_kind(c->nt, id)) ||
       (!const_has_flag(lv) && !nt_int(c->nt, id, "cmx_mod", 0))) return NULL;
   int n;
   ElabConstFallback *owners = elab_const_fallbacks(c, id, lv->name, &n);
@@ -5441,7 +5441,7 @@ void emit_text_conversion(Compiler *c, int node, Repr source, Repr dest, int how
       buf_printf(b, "({ %s _t%d = (%s); _t%d ? %s(_t%d) : NULL; })", ct, t, text, t, fn, t);
     }
     else {
-      buf_puts(b, "sp_poly_as_poly_poly_hash(");
+      buf_puts(b, "sp_PolyPolyHash_lift(");
       emit_boxed_text(c, from, text, b);
       buf_puts(b, ")");
     }
@@ -6970,17 +6970,7 @@ static void emit_hash_key_value(Compiler *c, int key, TyKind kt, Buf *b) {
   }
   else emit_expr(c, key, b);
 }
-/* 1 when `kwh` is a keyword list made only of `**` spreads (`m(**a, **b)`).
-   Such a list may be empty at run time, and an empty spread passes no
-   argument at all (`m(1, **{})` is `m(1)`). */
-int kwh_only_spreads(const NodeTable *nt, int kwh) {
-  if (kwh < 0 || nt_kind(nt, kwh) != NK_KeywordHashNode) return 0;
-  int en = 0; const int *el = nt_arr(nt, kwh, "elements", &en);
-  if (en == 0) return 0;
-  for (int e = 0; e < en; e++)
-    if (nt_kind(nt, el[e]) != NK_AssocSplatNode) return 0;
-  return 1;
-}
+/* kwh_only_spreads is defined in node_table.c. */
 /* Walk a String `<<` chain (`(s << a) << b`) down to its base, peeling
    parens. Stores in *chain an array (the caller's to free) of each link's
    argument, outermost first, of any length: a chain the walk stopped short
@@ -7890,22 +7880,9 @@ int typed_array_src_held(Compiler *c, int node) {
   if (node < 0) return 0;
   return read_is_held(c, node) || nt_kind(c->nt, node) == NK_ArrayNode;
 }
-/* The proc-form clone of scope `s`, or -1. Made in analyze (make_yield_proc_forms):
-   a second scope on the same class holding an independently typed copy of the
-   body whose yields answer poly, linked from `s` (Scope.pf_clone). */
-int scope_proc_form_of(Compiler *c, int s) {
-  if (s < 0 || s >= c->nscopes) return -1;
-  Scope *sc = &c->scopes[s];
-  return sc->yields ? comp_scope_pf_clone(c, sc) : -1;
-}
-/* The scope whose function a call of method mi with no block runs where the call is not spliced in (a runtime
-   hook's dispatch switch): mi, or a yielding one's proc-form clone, which has the function and takes the block as its
-   last parameter; -1 for a yielding one with no clone written out. */
-int scope_unspliced_fn(Compiler *c, int mi) {
-  if (mi < 0 || mi >= c->nscopes || !c->scopes[mi].yields) return mi;
-  int pf = scope_proc_form_of(c, mi);
-  return pf >= 0 && proc_form_live(c, pf) ? pf : -1;
-}
+/* scope_proc_form_of and scope_uses_ivars are defined in compiler.c;
+   scope_unspliced_fn, proc_form_live, scope_written, scope_entry_unwritten,
+   scope_needs_proc_form, and scope_has_callable_symbol are in call_plan.c. */
 /* See codegen_internal.h. */
 const char *bsub_op_fn(Compiler *c, const char *op, const char *pf) {
   static const char *const T[][2] = {
@@ -7931,88 +7908,6 @@ int bsub_op_call(Compiler *c, int id, const char *name) {
     if (ro < 0 || ml.def_class != ro) return 1;
   }
   return 0;
-}
-/* Is proc form `s` one some call can reach? The poly dispatch that names it
-   is emitted after the reachability pass, so the clone's own flag cannot say;
-   but its source method is reached by name wherever a call could take the
-   clone, and a source nothing calls leaves the clone dead, with callees the
-   pass rightly left out: emitted anyway, it named functions that were never
-   written (#5117). */
-int proc_form_live(Compiler *c, int s) {
-  Scope *pf = &c->scopes[s];
-  if (pf->pf_unrun) return 0;   /* (no call runs it: pf_settle_blk_cell_clones) */
-  if (!pf->is_proc_form || pf->reachable) return 1;
-  int si = proc_form_source(c, s);
-  /* A block capture or recursive yield can turn the source into a
-     callable function after cloning. Calls then use that function
-     directly (scope_proc_form_of), including a forwarded block. */
-  /* (but a prepend's or an include's copy, `__prep <n> m` or `__inc <n> m`: the super of the method in front of it
-     names the clone, emit_super_shadow) */
-  if (si < 0 || (c->scopes[si].reachable && (c->scopes[si].yields || c->scopes[si].shadow != SHADOW_NONE))) return 1;
-  /* A version entry made for the arguments of some calls has no clone of its
-     own and runs the one of the entry of its name (pf_by_name): a call it
-     answers names that clone though nothing reaches the entry it was made
-     from. */
-  const Scope *src = &c->scopes[si];
-  /* (a method a prepend's or an include's copy of its name may stand in front of, a late include's among them, whose
-     copy is made after the call was planned: the copy's clone hands the block on by its super, emit_super_shadow) */
-  if (src->reachable && src->name)
-    for (int i = 0; i < c->nshadow_copies; i++) {
-      const Scope *x = &c->scopes[c->shadow_copies[i]];
-      if (x->reachable && x->shadow_user && sp_streq(x->shadow_user, src->name)) return 1;
-    }
-  if (src->entry && src->name)
-    for (int e = an_scopes_named_first(c, src->name); e >= 0; e = an_scopes_named_next(c, src->name, e))
-      if (c->scopes[e].entry && c->scopes[e].reachable && c->scopes[e].pf_by_name && comp_scope_pf_clone(c, &c->scopes[e]) == s) return 1;
-  return 0;
-}
-/* Does the C write scope s out: kept by reachability, or a proc-form clone emission writes (proc_form_live)? Code in
-   no scope, a file's top level, is written. The one answer of every reader that asks whether the C has a scope's body:
-   a call in a body it does not write calls nothing, and a cell only such a body reads is read by none. Not
-   Scope.unwritten, which marks a method the compiler wrote and the program did not (super_behind): such a method may
-   well be written. */
-int scope_written(Compiler *c, const Scope *s) {
-  return !s || s->reachable || (s->is_proc_form && proc_form_live(c, (int)(s - c->scopes)));
-}
-/* Is s a version entry the C does not write (scope_written): one no call binds. The plan makes the entries before it
-   knows which a call binds, so such an entry runs nothing: its arms call nothing, its name's method-edit row is its
-   method's, and its cell reads are read by none but a Method's maker that captures it. A method the C does not write
-   is no such entry: an undef by a run-time name still takes it away, and the readers that count its calls keep them,
-   as they keep any code's of the program's. */
-int scope_entry_unwritten(Compiler *c, const Scope *s) {
-  return s && s->entry != ENTRY_NONE && !scope_written(c, s);
-}
-int scope_needs_proc_form(Compiler *c, int s) {
-  int pf = scope_proc_form_of(c, s);
-  return pf >= 0 && proc_form_live(c, pf);   /* a clone that is not emitted is not called */
-}
-/* A module whose instance methods a TOP-LEVEL `include` makes callable: the
-   bare-call path emits a direct call to the module's own function, so that
-   function has to exist even though including the module into a class also
-   copied it away (#3795). */
-/* Whether method `mi`'s own body reads or writes an instance variable, in any
-   form: a multiple-assignment target and `&&=` included. The top-level
-   include path asks it twice, to inline and to refuse, and the two lists it
-   replaced drifted apart once already. */
-int scope_uses_ivars(Compiler *c, int mi) {
-  const NodeTable *nt = c->nt;
-  for (int nid = 0; nid < nt->count; nid++) {
-    if (c->nscope[nid] != mi) continue;
-    switch (nt_kind(nt, nid)) {
-      case NK_InstanceVariableReadNode: case NK_InstanceVariableWriteNode:
-      case NK_InstanceVariableOperatorWriteNode: case NK_InstanceVariableOrWriteNode:
-      case NK_InstanceVariableAndWriteNode: case NK_InstanceVariableTargetNode:
-        return 1;
-      default: break;
-    }
-  }
-  return 0;
-}
-
-int scope_has_callable_symbol(Compiler *c, int s) {
-  if (s < 0 || s >= c->nscopes) return 0;
-  Scope *sc = &c->scopes[s];
-  return comp_scope_may_run(c, s) && !sc->yields && !scope_is_shadowed(c, s);
 }
 /* What a keyword flag's value says at compile time: 1 for a literal Ruby
    treats as true (true, a number, a String, a Symbol, a container -- any
@@ -10550,7 +10445,16 @@ static void cp_process_read_node(Compiler *c, const int *par, int id, CpLeafInde
     int dyn = par_id >= 0 && (!nt_is_const_ref_kind(nt_kind(nt, par_id)) ||
                               const_path_on_class_value(c, id, repr_as_ty(c, par_id)));
     if (dyn || (!hit && const_node_class_index(c, id) < 0))
-      cp_mark_leaf_live(lix, nt_str(nt, id, "name"), pruned, wl, wl_tail);
+    {
+      const char *leaf = nt_str(nt, id, "name");
+      cp_mark_leaf_live(lix, leaf, pruned, wl, wl_tail);
+      static const char *const tails[] = { "_sp_of", "_sp_on" };   /* (vpw_aside's) */
+      for (int i = 0; i < 2 && leaf; i++) {
+        char k[300];
+        snprintf(k, sizeof k, "%s%s", leaf, tails[i]);
+        cp_mark_leaf_live(lix, k, pruned, wl, wl_tail);
+      }
+    }
   }
   else if (!hit && const_node_class_index(c, id) < 0) {
     const char *nm = nt_str(nt, id, "name");

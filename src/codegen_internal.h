@@ -1046,6 +1046,7 @@ enum { CM_SELF_LIST = 2 };   /* (cmethod_takes_self_cls: for a bare list or quer
 /* self, boxed, in method scope s of class s->class_id: a builtin's reopening holds it as the builtin's own value */
 void emit_reopen_self_boxed(Compiler *c, Scope *s, Buf *b);
 int self_is_vptr(Compiler *c, int cid, const char *selfptr);
+int conv_held_class(Compiler *c, int cid, int def);
 int emit_arm_self_boxed(Compiler *c, int cid, int defcls, const char *selfptr, int vptr, Buf *b);
 void emit_class_self_boxed(Compiler *c, int cls, int mi, const char *self, Buf *b);
 /* A receiver value already known at the call site, independent of the static owner. */
@@ -1291,6 +1292,7 @@ typedef struct {
   int has_dyn_syms, obj_range_used, iter_collect_emitted, iter_collect_max_emitted, obj_deconstruct_pm_proto;
   int gen_obj_hash, gen_obj_to_json, gen_obj_to_h, gen_obj_struct_values;
   int gen_cls_answers, gen_obj_with, gen_obj_hashkey, gen_obj_valeq;
+  int subclass_order;   /* order slots beside the presence flags hold the order classes were made (cplan_subclass_order) */
   int re_init_needed, exc_reinit_hook; /* exc_reinit_hook: builtin exc reopened with initialize (sp_user_exc_reinit) */
   unsigned char *pruned_consts, *pruned_const_nodes;
   int pruned_consts_n, pruned_const_nodes_n, pruned_const_any;
@@ -1465,6 +1467,11 @@ void emit_obj_class_id(Compiler *c, int ci, const char *obj, Buf *b);
 void emit_obj_class_value(Compiler *c, int ci, const char *obj, Buf *b);   /* the same, as an sp_Class */
 /* Class#subclasses' entry for class k onto the PolyArray arr (codegen.c) */
 void emit_subclass_push(Compiler *c, int k, const char *arr, const char *when, Buf *b);
+/* Is class k a class builder's write (`K = Class.new(Base) { ... }`) whose
+   presence a read asks? Class#subclasses lists it from the start of the
+   write (sp_class_listed_N), while a read of K waits for the write's end
+   (sp_class_present_N). */
+int class_listed_at_builder(Compiler *c, int k);
 /* Kernel#to_s or #inspect (want_inspect) of an object of program class cid,
    the builtin's own text whatever the program defines: #<Name:0x...>, and
    for inspect the default ivar walk (sp_obj_kernel_inspect). obj is the C
@@ -1552,7 +1559,7 @@ int  emit_iteration_stmt(Compiler *c, int id, Buf *b, int indent);
 void emit_loop_body(Compiler *c, int body, Buf *b, int indent);
 int  emit_loop_polls(Compiler *c, int body, Buf *b, int indent, int uncounted, int nest, int latch);
 int  next_is_block_value(Compiler *c, int next);
-int  subtree_reads_local(const NodeTable *nt, int id, const char *name);
+/* subtree_reads_local is declared in node_table.h. */
 int  emit_inline_call(Compiler *c, int id, Buf *b, int indent);
 int  emit_inline_expr(Compiler *c, int id, Buf *b);
 void emit_cond(Compiler *c, int id, Buf *b);
@@ -2579,7 +2586,7 @@ int hoisted_value_is_stmt(Compiler *c, int id);
    the node the chain bottoms out at. Returns the link count. */
 int str_append_chain(Compiler *c, int recv, int **chain, int *base);
 int emit_string_handle_append(Compiler *c, int id, Buf *b, const char *name, int recv, int argc, const int *argv);
-int kwh_only_spreads(const NodeTable *nt, int kwh);
+/* kwh_only_spreads is declared in node_table.h. */
 int elem_param_is_handle(Compiler *c, const LocalVar *lv, TyKind et);
 const char *int_arith_fn(const char *op);
 const char *bigint_arith_fn(const char *op);
@@ -2615,16 +2622,16 @@ const char *iv_c(const char *name);  /* ivar/member name -> valid C field id (#3
    where the last definition wins, matching comp_method_in_class. A top-level
    `def` is shadowed by a later top-level `def` of the same name. */
 int scope_is_shadowed(Compiler *c, int s);
-int  scope_needs_proc_form(Compiler *c, int s);
-int  scope_proc_form_of(Compiler *c, int s);
+int  scope_needs_proc_form(Compiler *c, int s);   /* call_plan.c */
+/* scope_proc_form_of is declared in compiler.h. */
 int  expr_is_held_ref(Compiler *c, int node);   /* a read of a held object: no root needed */
 /* Reads kept by their existing frame slot across later argument evaluation. */
 int read_of_fixed_param(Compiler *c, int node);
 int read_unbound_in_stmt(Compiler *c, int node);
 int read_unbound_by_call(Compiler *c, int node, int call);   /* ...and by the call's own arguments and block */
 int  typed_array_src_held(Compiler *c, int node);   /* a typed Array held while it is boxed */
-int  proc_form_live(Compiler *c, int s);
-int  scope_unspliced_fn(Compiler *c, int mi);   /* the scope whose function a hook's call of mi with no block runs: mi, a yielding one's proc-form clone, or -1 */
+int  proc_form_live(Compiler *c, int s);   /* call_plan.c */
+int  scope_unspliced_fn(Compiler *c, int mi);   /* call_plan.c: the scope whose function a hook's call of mi with no block runs: mi, a yielding one's proc-form clone, or -1 */
 /* Does boxed operator call id (named name) go by sp_poly_bsub_op: a subclass
    of String, Array or Hash of the program defines the operator, which the
    builtin's helper would pass by? Not a call bound to the builtin's own (a
@@ -2636,8 +2643,8 @@ const char *bsub_op_fn(Compiler *c, const char *op, const char *pf);
 int  ctor_init_proc_form(Compiler *c, int cid);
 /* codegen_call.c: a Struct's yielding initialize given a proc it splices (see there) */
 int  ctor_struct_proc_block(Compiler *c, int id, int ci);
-int scope_has_callable_symbol(Compiler *c, int s);
-int scope_uses_ivars(Compiler *c, int mi);
+int scope_has_callable_symbol(Compiler *c, int s);   /* call_plan.c */
+/* scope_uses_ivars is declared in compiler.h. */
 int emit_forwarded_proc_arg(Compiler *c, int blk_node, Buf *b);
 const char *forwarded_real_proc(int blk0, int blk);
 int emit_block_arg_proc(Compiler *c, int fe, Buf *b);
@@ -2805,13 +2812,12 @@ int arg_read_boxes_cell(Compiler *c, TyKind pt, int provided);
 void emit_rooted_conversion_h(Compiler *c, TyKind pt, int pt_h, const char *expr, Buf *out);
 void emit_rooted_conversion(Compiler *c, TyKind pt, const char *expr, Buf *out);
 int prelude_is_held_decls(const char *p);
-int arg_slot_for_param(Compiler *c, Scope *m, int idx, int argc);
+/* arg_slot_for_param and opt_before_required are declared in compiler.h. */
 /* 1 when a parameter default reads an earlier parameter: it must be evaluated
    with that parameter bound (see emit_args_filled). */
 int default_refs_earlier_param(Compiler *c, Scope *m);
 /* Does parameter i's default read (or write) a parameter before it? */
 int default_refs_earlier_param_at(Compiler *c, Scope *m, int i);
-int opt_before_required(Compiler *c, Scope *m);
 int arg_layout_param_node(Compiler *c, Scope *m, int call, int i, int *spread);
 void emit_pd_param_bind(Compiler *c, Scope *m, int i, int uid, const char *val, char *name, size_t cap);
 void emit_pd_cell_copyback(Compiler *c, Scope *m, int uid, char names[][64]);
@@ -2822,19 +2828,11 @@ void emit_obj_upcast_prefix(Compiler *c, TyKind slot, TyKind val, Buf *b);
    object of a class below the slot's, neither of them a value type?
    (codegen_stmt.c) */
 int slot_takes_subclass(Compiler *c, TyKind slot, TyKind val);
-/* Value node for keyword `name` inside a KeywordHashNode, the last when the
-   key is written twice, or -1. */
-int kwh_lookup(const NodeTable *nt, int kwh, const char *kname);
-/* named_captures(kwh) with String keys: a literal false/nil symbolize_names:
-   and no ** splat beside it (codegen_fold.c) */
-int kwh_named_captures_string_keys(const NodeTable *nt, int kwh);
+/* kwh_lookup and kwh_named_captures_string_keys are declared in node_table.h. */
 const char *encode_opt_unread(const NodeTable *nt, const int *els, int en);   /* codegen_call_recv.c */
 int enc_const_path(const NodeTable *nt, int n);   /* Encoding::X (codegen_call_recv.c) */
-int callee_has_kwarg(Compiler *c, Scope *m, const char *name);
-int callee_param_is_declared_kwarg(Compiler *c, Scope *m, const char *name);
-int rest_packable_arm(Compiler *c, Scope *s);
-int cls_switch_rest_arm(Compiler *c, Scope *s);
-int callee_declares_kwargs(Compiler *c, Scope *m);
+/* callee_has_kwarg, callee_param_is_declared_kwarg, rest_packable_arm,
+   cls_switch_rest_arm, and callee_declares_kwargs are declared in compiler.h. */
 int is_fresh_array(Compiler *c, int v);
 /* True when the keyword hash `kwh` passes keywords from more than one source
    that may carry the same key -- two `**` operands, a literal Symbol key
@@ -3147,7 +3145,7 @@ int class_isa_user(Compiler *c, int k, int cid);  /* codegen_call.c */
 int class_is_user_numeric(Compiler *c, int cid);  /* codegen.c */
 void emit_numeric_subclass_arms(Compiler *c, const char *v, int exact, Buf *b);  /* codegen_call.c */
 void emit_exc_box_isa_arms(Compiler *c, int cid, const char *v, int exact, int *first, Buf *b);  /* codegen_call.c */
-int dispatch_impl_count(Compiler *c, int call, int cid, const char *name);
+int dispatch_impl_count(Compiler *c, int call, int cid, const char *name);   /* call_plan.c */
 /* do a dispatch switch's arms bind the call's arguments differently (each
    arm then lays them out itself)? the plan's CP_PER_ARM */
 int dispatch_arms_disagree(Compiler *c, int call, int cid, const char *name);

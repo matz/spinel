@@ -1031,7 +1031,7 @@ static int emit_ie_nonobj_block_arg(Compiler *c, int id, const NodeTable *nt, in
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "if (!_t%d) sp_raise_cls(\"%s\", \"%s\");\n", tp, nexec ? "LocalJumpError" : "ArgumentError",
                nexec ? "no block given" : "wrong number of arguments (given 0, expected 1..3)");
-    char ref[64]; snprintf(ref, sizeof ref, "sp_ie_bind(_t%d, _t%d)", tp, tr);
+    char ref[64]; snprintf(ref, sizeof ref, "%s(_t%d, _t%d)", ie_bind_fn(nt, id), tp, tr);
     const char *sv = g_cg.yield.proc_ref; g_cg.yield.proc_ref = ref;
     if (nexec) emit_yield_proc_call(c, id, t, b, g_indent, 1);
     else {

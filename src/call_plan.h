@@ -849,6 +849,9 @@ const BuiltinClassOp *cplan_builtin_class_row(Compiler *c, int id, const char *c
    (Compiler.rt_identity_per_eval). ci -1: does the
    program have any such class? */
 int cplan_rt_site(const Compiler *c, int ci);
+/* Do the presence flags of the program's classes hold the order they were made in, so Class#subclasses lists them
+   newest first (g_cgp.subclass_order)? */
+int cplan_subclass_order(Compiler *c);
 /* ...is ci or a class below it one (ClassInfo.rt_family)? */
 int cplan_rt_family(const Compiler *c, int ci);
 /* What a Class.new or Module.new evaluated more than once answers
@@ -3930,6 +3933,9 @@ int cplan_class_builtin_has(Compiler *c, int ci, const char *name);
    has run. decl: the word stands as a declaration of a class's body (a bare statement), which tests no name the table does not find
    that some code makes: the record cannot place its provider, a mixin or an attribute under a condition or in a block */
 int cplan_word_elem_presence(Compiler *c, int id, int k, int vcid, const char *mn, int builtin, int decl, CplanPresArm *out);
+/* Does call id, a visibility word, surely run on main: at the top level, or in blocks there that keep its self, a
+   builtin's or one given to a method of the program's that only yields to it or calls it (elab_name_keeps_block_self)? */
+int cplan_word_runs_on_main(Compiler *c, int id);
 /* Has Object surely no method mn anywhere in the program, so that a visibility word of main (`private :nosuch`) raises NameError? */
 int cplan_main_word_name_absent(Compiler *c, const char *mn);
 /* Is call id (receiverless or on self, no block) of a Module method that no route took (no class method of the
@@ -4218,6 +4224,16 @@ int call_is_cmethod_class_name(Compiler *c, int id);
    CT_NOFACE to omit visibility faces); `ml`, when non-NULL, receives the
    lookup metadata. Returns the scope index, or -1 for none. */
 int cplan_method_target(Compiler *c, int id, int cls, const char *name, unsigned flags, MethodLookup *ml);
+/* Number of distinct implementations of call `call`'s `name` across cid's
+   subtree (cid + all descendants). */
+int dispatch_impl_count(Compiler *c, int call, int cid, const char *name);
+/* Is proc-form clone `s` one some call can reach? */
+int proc_form_live(Compiler *c, int s);
+/* The scope whose function a call of method mi with no block runs where the
+   call is not spliced in: mi, a yielding one's live proc-form clone, or -1. */
+int scope_unspliced_fn(Compiler *c, int mi);
+int scope_needs_proc_form(Compiler *c, int s);
+int scope_has_callable_symbol(Compiler *c, int s);
 /* Does call `id` reach a method of `name` on class `cls` under the lookup
    `flags` (cplan_method_target >= 0)? */
 int cplan_has_method(Compiler *c, int id, int cls, const char *name, unsigned flags);

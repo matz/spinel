@@ -2558,6 +2558,22 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
         }
         if (!(cg_inherit && cgv && cg_mm < 0 && emit_const_get_mixin(c, id, cg_rk, cg_qm, cgv, b))) {
           int flagged = const_has_flag(cgv);
+          int chain[32], ncn = flagged && cg_inherit && cg_rk >= 0 && g_cg.arm.cget_cls < 0 && cg_mm < 0 && cg_rk != comp_core_class(c, CORE_OBJECT) &&
+                               !native_handle_wanted(c, id) ? const_value_chain(c, cg_rk, cg_qm, chain, 32) : 0;
+          /* (one not written yet goes on to the next holder in the chain) */
+          int nalt = 0;
+          for (int j = 1; j < ncn && sp_streq(c->consts[chain[0]].name, cg_key); j++) {
+            const LocalVar *nx = &c->consts[chain[j]];
+            Repr xr = repr_of_slot(c, nx);
+            if (nx->type != cgv->type || xr.kind != cgh.r.kind || xr.handle != cgh.r.handle || xr.big != cgh.r.big) break;
+            buf_printf(b, "(cst_%s__set ? ", cg_key);
+            if (cgh.r.handle) str_read_named_handle(b, "cst_", cg_key);
+            else buf_printf(b, "cst_%s", cg_key);
+            buf_puts(b, " : ");
+            nalt++;
+            cgv = (LocalVar *)nx; cg_key = nx->name; cgh.r = xr;
+            flagged = const_has_flag(cgv);
+          }
           if (flagged) {
             const char *cgq = cg_rk >= 0 && !is_object_root(c->classes[cg_rk].name) ? class_ruby_name(c, cg_rk) : NULL;
             if (g_cg.arm.cget_cls >= 0)
@@ -2570,6 +2586,7 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
           if (cgv && cgh.r.handle && !native_handle_wanted(c, id)) str_read_named_handle(b, "cst_", cg_key);
           else buf_printf(b, "cst_%s", cg_key);
           if (flagged) buf_puts(b, ")");
+          for (int j = 0; j < nalt; j++) buf_puts(b, ")");
         }
         if (cg_guard) buf_puts(b, ")");
         if (cg_mg) buf_puts(b, ")");
@@ -5407,6 +5424,12 @@ static int listed_const_class(Compiler *c, int ci, const char *shown) {
   }
   return -1;
 }
+/* The test that no earlier name of the list, the same constant of a class
+   ahead in the chain whose write may not have run, stands for name k */
+static void constant_listed_unset(const char *const *names, const char *const *shown, int k, Buf *b) {
+  for (int j = 0; j < k; j++)
+    if (sp_streq(shown[j], shown[k])) buf_printf(b, " if (!cst_%s__set)", names[j]);
+}
 static void emit_class_constants_push_from(Compiler *c, int ci, int inherit, int ta, int skip_errno, Buf *b) {
   /* (the list has no fixed size: a full buffer is read again at twice the size) */
   int cap = 128, n;
@@ -5422,6 +5445,7 @@ static void emit_class_constants_push_from(Compiler *c, int ci, int inherit, int
      generated name table and the symbol would render empty */
   for (int k = 0; k < n; k++) {
     if (skip_errno && errno_const_listed(shown[k])) continue;
+    constant_listed_unset(names, shown, k, b);
     /* a constant not assigned yet is not listed */
     HolderRef ch;
     if (holder_const_slot(c, -1, names[k], &ch) && const_has_flag(ch.lv)) buf_printf(b, " if (cst_%s__set)", names[k]);
@@ -7820,6 +7844,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         char arr[24]; snprintf(arr, sizeof arr, "_t%d", ta);
         emit_subclass_push(c, k, arr, NULL, b);
       }
+      if (g_cgp.subclass_order) buf_printf(b, " sp_subclasses_newest_first(_t%d);", ta);
       buf_printf(b, " _t%d; })", ta);
       return 1;
     }

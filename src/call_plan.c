@@ -13206,6 +13206,104 @@ int call_is_cmethod_class_name(Compiler *c, int id) {
 int cplan_method_target(Compiler *c, int id, int cls, const char *name, unsigned flags, MethodLookup *ml) {
   return call_target(c, id, cls, name, flags, ml);
 }
+
+/* Number of distinct implementations of call `call`'s `name` across cid's
+   subtree (cid + all descendants). >1 means a self/obj call needs runtime
+   dispatch. A subclass's alias may name another method of the class that
+   defines `name`, so the methods are told apart, not only their classes. */
+int dispatch_impl_count(Compiler *c, int call, int cid, const char *name) {
+  int impls[256], mis[256], n = 0;
+  if (cid < 0 || cid >= c->nclasses) return 0;
+  /* cid and its descendants (comp_descendants, less the unreferenced ones
+     is_descendant leaves out), not every class with its parent chain: the
+     count does not depend on the order */
+  int nd = 0;
+  const int *ds = comp_descendants(c, cid, &nd);
+  for (int di = -1; di < nd; di++) {
+    int k = di < 0 ? cid : ds[di];
+    if (di >= 0 && c->classes[k].unreferenced) continue;
+    MethodLookup ml = { .def_class = -1 };
+    int mi = cplan_method_target(c, call, k, name, 0, &ml);
+    if (mi < 0) continue;
+    int seen = 0;
+    for (int j = 0; j < n; j++) if (impls[j] == ml.def_class && mis[j] == mi) seen = 1;
+    if (!seen && n < 256) { impls[n] = ml.def_class; mis[n++] = mi; }
+  }
+  return n;
+}
+
+/* The scope whose function a call of method mi with no block runs where the call is not spliced in (a runtime
+   hook's dispatch switch): mi, or a yielding one's proc-form clone, which has the function and takes the block as its
+   last parameter; -1 for a yielding one with no clone written out. */
+int scope_unspliced_fn(Compiler *c, int mi) {
+  if (mi < 0 || mi >= c->nscopes || !c->scopes[mi].yields) return mi;
+  int pf = scope_proc_form_of(c, mi);
+  return pf >= 0 && proc_form_live(c, pf) ? pf : -1;
+}
+
+/* Is proc form `s` one some call can reach? The poly dispatch that names it
+   is emitted after the reachability pass, so the clone's own flag cannot say;
+   but its source method is reached by name wherever a call could take the
+   clone, and a source nothing calls leaves the clone dead, with callees the
+   pass rightly left out: emitted anyway, it named functions that were never
+   written (#5117). */
+int proc_form_live(Compiler *c, int s) {
+  Scope *pf = &c->scopes[s];
+  if (pf->pf_unrun) return 0;   /* (no call runs it: pf_settle_blk_cell_clones) */
+  if (!pf->is_proc_form || pf->reachable) return 1;
+  int si = proc_form_source(c, s);
+  /* A block capture or recursive yield can turn the source into a
+     callable function after cloning. Calls then use that function
+     directly (scope_proc_form_of), including a forwarded block. */
+  /* (but a prepend's or an include's copy, `__prep <n> m` or `__inc <n> m`: the super of the method in front of it
+     names the clone, emit_super_shadow) */
+  if (si < 0 || (c->scopes[si].reachable && (c->scopes[si].yields || c->scopes[si].shadow != SHADOW_NONE))) return 1;
+  /* A version entry made for the arguments of some calls has no clone of its
+     own and runs the one of the entry of its name (pf_by_name): a call it
+     answers names that clone though nothing reaches the entry it was made
+     from. */
+  const Scope *src = &c->scopes[si];
+  /* (a method a prepend's or an include's copy of its name may stand in front of, a late include's among them, whose
+     copy is made after the call was planned: the copy's clone hands the block on by its super, emit_super_shadow) */
+  if (src->reachable && src->name)
+    for (int i = 0; i < c->nshadow_copies; i++) {
+      const Scope *x = &c->scopes[c->shadow_copies[i]];
+      if (x->reachable && x->shadow_user && sp_streq(x->shadow_user, src->name)) return 1;
+    }
+  if (src->entry && src->name)
+    for (int e = an_scopes_named_first(c, src->name); e >= 0; e = an_scopes_named_next(c, src->name, e))
+      if (c->scopes[e].entry && c->scopes[e].reachable && c->scopes[e].pf_by_name && comp_scope_pf_clone(c, &c->scopes[e]) == s) return 1;
+  return 0;
+}
+
+/* Does the C write scope s out: kept by reachability, or a proc-form clone emission writes (proc_form_live)? Code in
+   no scope, a file's top level, is written. The one answer of every reader that asks whether the C has a scope's body:
+   a call in a body it does not write calls nothing, and a cell only such a body reads is read by none. Not
+   Scope.unwritten, which marks a method the compiler wrote and the program did not (super_behind): such a method may
+   well be written. */
+int scope_written(Compiler *c, const Scope *s) {
+  return !s || s->reachable || (s->is_proc_form && proc_form_live(c, (int)(s - c->scopes)));
+}
+
+/* Is s a version entry the C does not write (scope_written): one no call binds. The plan makes the entries before it
+   knows which a call binds, so such an entry runs nothing: its arms call nothing, its name's method-edit row is its
+   method's, and its cell reads are read by none but a Method's maker that captures it. A method the C does not write
+   is no such entry: an undef by a run-time name still takes it away, and the readers that count its calls keep them,
+   as they keep any code's of the program's. */
+int scope_entry_unwritten(Compiler *c, const Scope *s) {
+  return s && s->entry != ENTRY_NONE && !scope_written(c, s);
+}
+
+int scope_needs_proc_form(Compiler *c, int s) {
+  int pf = scope_proc_form_of(c, s);
+  return pf >= 0 && proc_form_live(c, pf);   /* a clone that is not emitted is not called */
+}
+
+int scope_has_callable_symbol(Compiler *c, int s) {
+  if (s < 0 || s >= c->nscopes) return 0;
+  Scope *sc = &c->scopes[s];
+  return comp_scope_may_run(c, s) && !sc->yields && !scope_is_shadowed(c, s);
+}
 /* See call_plan.h. */
 int cplan_has_method(Compiler *c, int id, int cls, const char *name, unsigned flags) {
   return call_target(c, id, cls, name, flags, NULL) >= 0;
@@ -13354,6 +13452,20 @@ static int ct_runs_on_main(Compiler *c, int id) {
   return self_is_main(c, id) && (prog_is_top_scope(c, s) || s->is_cmethod);
 }
 int cplan_runs_on_main(Compiler *c, int id) { return ct_runs_on_main(c, id); }
+/* See call_plan.h. */
+int cplan_word_runs_on_main(Compiler *c, int id) {
+  if (ct_runs_on_main(c, id)) return 1;
+  if (!self_is_main(c, id) || !prog_is_top_scope(c, comp_scope_of(c, id))) return 0;
+  const NodeTable *nt = c->nt;
+  for (int q = ct_block_self_call(c, id); q >= 0; q = ct_block_self_call(c, q)) {
+    const char *nm = nt_kind(nt, q) == NK_CallNode ? nt_str(nt, q, "name") : NULL;
+    int rv = nt_ref(nt, q, "receiver");
+    /* (a send's own name is no method of the program's) */
+    if (!nm || is_block_self_call(rv >= 0 && nt_kind(nt, rv) == NK_ConstantReadNode ? nt_str(nt, rv, "name") : NULL, nm) ||
+        !elab_name_keeps_block_self(c, nm)) return 0;
+  }
+  return 1;
+}
 int cplan_block_self_call(Compiler *c, int id) { return ct_block_self_call(c, id); }
 /* Is call id written in an instance method of a class, outside any block whose self another object may be: its self
    is an instance of the class or of one below it? */
@@ -16532,6 +16644,55 @@ const BuiltinClassOp *cplan_builtin_class_row(Compiler *c, int id, const char *c
   return cop;
 }
 
+/* See call_plan.h. A program that may define its own method named
+   subclasses (a def, an alias, or a name spelled as a Symbol or String a
+   definer may take) keeps the old order unless each subclasses call names
+   its class by a constant and finds that class's own method defined
+   wherever the call may run: Spinel takes a class method defined later as
+   the answer of an earlier call, and the old order hid that in a few
+   programs (an own `super.reverse`). */
+int cplan_subclass_order(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int calls = 0, own = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (nm && sp_streq(nm, "subclasses")) calls = 1;
+  }
+  NT_FOREACH_KIND(nt, NK_DefNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (nm && sp_streq(nm, "subclasses")) own = 1;
+  }
+  if (!calls) return 0;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, al) {
+    const char *an = nt_str(nt, nt_ref(nt, al, "new_name"), "value");
+    if (!an || sp_streq(an, "subclasses")) own = 1;
+  }
+  /* (a spelled name counts where a definer that takes one is called) */
+  static const char *const definers[] = { "define_method", "define_singleton_method", "alias_method", "attr", "attr_reader",
+                                          "attr_writer", "attr_accessor", "instance_eval", "class_eval", "module_eval",
+                                          "class_exec", "module_exec", "instance_exec", "eval", NULL };
+  int definer = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    for (int k = 0; nm && definers[k] && !definer; k++) definer = sp_streq(nm, definers[k]);
+    if (definer) break;
+  }
+  NodeKind sk[] = { NK_SymbolNode, NK_StringNode, NK_InterpolatedSymbolNode };
+  for (int k = 0; k < 3 && !own && definer; k++) NT_FOREACH_KIND(nt, sk[k], id) {
+    const char *v = sk[k] == NK_SymbolNode ? nt_str(nt, id, "value") : sk[k] == NK_StringNode ? nt_str(nt, id, "content") : NULL;
+    if (sk[k] == NK_InterpolatedSymbolNode || (v && sp_streq(v, "subclasses"))) { own = 1; break; }
+  }
+  if (!own) return 1;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !sp_streq(nm, "subclasses")) continue;
+    int r = nt_ref(nt, id, "receiver");
+    int cls = r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) ? const_node_class_index(c, r) : -1;
+    if (cls < 0 || !elab_cmethod_before_call(c, id, cls, "subclasses")) return 0;
+  }
+  return 1;
+}
+
 /* See call_plan.h. */
 int cplan_rt_site(const Compiler *c, int ci) {
   if (ci < 0) return c->has_rt_classes;
@@ -17384,7 +17545,7 @@ static int class_builtin_has_method(Compiler *c, int cid, const char *m) {
 int cplan_main_word_name_absent(Compiler *c, const char *mn) {
   if (builtin_method_answers("Object", mn, 1) || kernel_private_method(mn) || object_private_method_name(mn) ||
       is_initialize_family(mn)) return 0;
-  return !an_prog_meta_by_value() && !elab_runs_unseen(c) && !elab_object_has_method(c, mn);
+  return !an_prog_gives_by_value() && !elab_runs_unseen(c) && !elab_object_has_method(c, mn);
 }
 int cplan_word_elem_presence(Compiler *c, int id, int k, int vcid, const char *mn, int builtin, int decl, CplanPresArm *out) {
   const NodeTable *nt = c->nt;
@@ -33210,7 +33371,17 @@ int cplan_send_row(Compiler *c, int cls, const char *name, int singleton, CplanS
   int builtin = 0;
   if (singleton) comp_resolve_cm_alias_ex(c, cls, name, &builtin);
   else comp_resolve_alias_ex(c, cls, name, NULL, &builtin);
-  int answers = mi >= 0 || ml.kind == ML_ATTR || guarded || builtin;
+  /* A `class << self` attr_accessor's reader or writer, which send_definition does not find: the site reads it, unless
+     a def of a class nearer to cls comes first. */
+  int sg = 0;
+  if (singleton) {
+    const char *wb = setter_base(name);
+    for (int k = cls; k >= 0 && !sg; k = c->classes[k].parent) {
+      sg = wb ? comp_is_sg_writer(&c->classes[k], wb) : comp_is_sg_reader(&c->classes[k], name);
+      if (mi >= 0 && k == ml.def_class) break;
+    }
+  }
+  int answers = mi >= 0 || ml.kind == ML_ATTR || guarded || builtin || sg;
   if (!row) { mtab_leave(c); return answers; }
   int vis = cplan_method_vis(c, -1, cls, name, singleton ? CPV_CMETHOD : 0, NULL);
   int undef = !singleton && cplan_undefined(c, cls, 0, name);
@@ -33219,7 +33390,7 @@ int cplan_send_row(Compiler *c, int cls, const char *name, int singleton, CplanS
   *row = (CplanSendRow){ .mi = -1, .vis = vis, .guarded = guarded };
   if (!singleton && send_row_removed(c, cls, name)) row->kind = CP_SEND_SITE;
   else if (undef && !guarded) row->kind = CP_SEND_NONE;
-  else if (builtin) row->kind = CP_SEND_SITE;
+  else if (builtin || sg) row->kind = CP_SEND_SITE;
   else if (ml.kind == ML_ATTR) {
     row->kind = CP_SEND_ATTR;
     row->writer = writer;

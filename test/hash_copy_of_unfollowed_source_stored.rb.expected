@@ -1,0 +1,46 @@
+["s", {a: true, b: nil, "x" => 1, 5 => :s, c: true}]
+["t", {a: true, b: nil}]
+{a: true, b: nil}
+1
+{q: 1}
+["u", {q: 1, "x" => 1, 5 => :s, c: true}]
+{q: 1}
+{a: 1, b: 2, "x" => 1, 5 => :s, c: true}
+{a: 1, b: 2, "x" => 1, 5 => :s, c: true}
+{a: 1, b: 2, z: 2, "x" => 1, 5 => :s, c: true}
+{a: 1, b: 2, "x" => 1, 5 => :s, c: true}
+{a: 1, "x" => 1, 5 => :s, c: true}
+{b: 2, "x" => 1, 5 => :s, c: true}
+{a: 1, "x" => 1, 5 => :s, c: true}
+{b: 2, "x" => 1, 5 => :s, c: true}
+{a: 1, b: 2, "x" => 1, 5 => :s, c: true}
+{a: 2, b: 3, "x" => 1, 5 => :s, c: true}
+{"k" => "v", "x" => 1, 5 => :s, c: true}
+{a: 1, b: 2}
+{a: 1, b: 2, "x" => 1, 5 => :s, c: true}
+{a: 1, b: 2, "x" => 1, 5 => :s, c: true}
+{a: 1, b: 2}
+{"k" => "v"}
+{"k" => :new}
+[0, :new]
+{a: 1, b: 2, "k" => :new}
+{a: 1, b: 2, z: 2, 7 => :new}
+{"k" => "v", sym: :new}
+{b: 2, nil => :new}
+{a: 1, b: 2}
+{"k" => "v"}
+7
+{a: 1, "x" => 1, 5 => :s, c: true}
+7
+{a: 1}
+[:none, :made]
+4
+true
+nil
+1
+true
+FrozenError
+{a: 1, "x" => 1, 5 => :s, c: true}
+{a: 1}
+"n"
+"n"

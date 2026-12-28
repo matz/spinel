@@ -4921,6 +4921,24 @@ static int emit_poly_plan_default_n(Compiler *c, int id, const char *name, int k
    String#index, find_index, then the builtin surface or the raise); for a
    name a builtin answers by its own kind, that name's (first(n), delete,
    dig, values_at, merge, `[]` and fetch). */
+/* The raise of the `each` of builtins/enumerable.rb's copy on its own receiver (`tally` is `__enum_tally(v)`), where no
+   arm took the value: it has none of Enumerable's methods, so the error names the one the program called
+   (enum_walk_name). An instance of a class that includes Enumerable and has no each lacks the each itself. 0 for any
+   other call. */
+static int emit_enum_copy_miss_raise(Compiler *c, int id, const char *name, int tv, Buf *b) {
+  const char *wn = enum_walk_name(c, id, nt_ref(c->nt, id, "receiver"), name);
+  if (sp_streq(wn, name)) return 0;
+  Buf in; memset(&in, 0, sizeof in);
+  for (int k = 0; k < c->nclasses; k++) {
+    if (comp_class_is_module(c, &c->classes[k]) || !comp_enum_reaches(c, k) || call_target(c, id, k, name, 0, NULL) >= 0) continue;
+    buf_printf(&in, "%s_t%d.cls_id == %d", in.p ? " || " : "", tv, k);
+  }
+  if (in.p) buf_printf(b, " sp_raise_nomethod(sp_nomethod_msg(_t%d.tag == SP_TAG_OBJ && (%s) ? \"%s\" : \"%s\", _t%d)); break;",
+                       tv, in.p, name, c_lit_text(wn), tv);
+  else buf_printf(b, " sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", c_lit_text(wn), tv);
+  free(in.p);
+  return 1;
+}
 /* The raise of a dispatch's default no arm took (the receiver in _t<tv>): NoMethodError for the name. For the
    method_missing a call was split into (cls_value_raise_name), on a value whose class has none, the miss of the
    call as written, its name and its arguments past the name's, as CRuby's BasicObject#method_missing gives it. The error
@@ -4930,6 +4948,7 @@ static void emit_poly_miss_raise(Compiler *c, int id, const char *name, const Po
   int argc = T->argc, from = wn != name;
   if (argc < 1 || T->pos_argc != argc || !T->atmp || !T->atmp_ty ||
       nt_argv_has(c->nt, T->argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)) {
+    if (sp_streq(name, "each") && emit_enum_copy_miss_raise(c, id, name, tv, b)) return;
     buf_printf(b, " sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", c_lit_text(name), tv);
     return;
   }
@@ -5476,8 +5495,11 @@ void emit_poly_last_default(Compiler *c, int id, int recv, const char *name, int
   if (!kept && done == 0 && argc == 0 && nt_ref(c->nt, id, "block") < 0 && (rself_vcall || cplan_bare_default_nameerror(c, id)))
     buf_printf(b, " default: sp_raise_cls(\"NameError\", sp_stage_recv_msg(sp_sprintf(\"undefined local variable or method '%%s' "
                   "for %%s\", \"%s\", sp_nomethod_recv_desc(_t%d)), _t%d)); break;", name, tv, tv);
-  else if (!kept && done == 0)
-    buf_printf(b, " default: sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", c_lit_text(name), tv);
+  else if (!kept && done == 0) {
+    buf_puts(b, " default:");
+    if (!(sp_streq(name, "each") && emit_enum_copy_miss_raise(c, id, name, tv, b)))
+      buf_printf(b, " sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", c_lit_text(name), tv);
+  }
 }
 
 /* Does a call on a poly receiver re-enter as an Array call, its elements

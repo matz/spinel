@@ -842,6 +842,7 @@ static void emit_obj_conv_call_inline(Compiler *c, int node, TyKind t, int def, 
   Buf hide = {0};
   int to_str = sp_streq(conv, "to_str");
   if ((to_str || to_int) && ty_is_object(t) && !comp_ty_value_obj(c, t)) conv_undef_test(c, ty_object_class(t), conv, &hide);
+  const char *held = c->classes[conv_held_class(c, ty_object_class(t), def)].c_name;
   if (fresh || may_nil || hide.len) {
     int tr = ++g_tmp;
     Buf pre, val;
@@ -852,7 +853,7 @@ static void emit_obj_conv_call_inline(Compiler *c, int node, TyKind t, int def, 
        which a conversion hold can move ahead of the enclosing call. */
     buf_puts(b, "({ ");
     buf_drain_to(&pre, b);
-    buf_printf(b, "sp_%s *_t%d = (sp_%s *)(%s", c->classes[def].c_name, tr, c->classes[def].c_name,
+    buf_printf(b, "sp_%s *_t%d = (sp_%s *)(%s", held, tr, held,
                val.p ? val.p : "");
     free(val.p);
     buf_puts(b, "); ");
@@ -887,7 +888,7 @@ static void emit_obj_conv_call_inline(Compiler *c, int node, TyKind t, int def, 
   {
     Buf self; memset(&self, 0, sizeof self);
     int by_value = comp_ty_value_obj(c, t);
-    if (!by_value) buf_printf(&self, "(sp_%s *)", c->classes[def].c_name);
+    if (!by_value) buf_printf(&self, "(sp_%s *)", held);
     buf_puts(&self, "(");
     emit_expr(c, node, &self);
     buf_puts(&self, ")");
@@ -2794,10 +2795,13 @@ static void emit_boxed_ptr_repr(Compiler *c, int node, TyKind t, const Repr *tr,
   if (ty_is_hash(t)) {
     /* Nullable C pointer, kept in step with emit_boxed_text (#4134). */
     const char *hid = hash_box_cls(t);
+    int lift = hid && repr_hash_box_lift(c, node, t);
+    if (lift) buf_puts(b, "sp_box_nullable_obj((void *)sp_PolyPolyHash_lift(");
     if (hid) {
       buf_puts(b, "sp_box_nullable_obj((void *)(");
       emit_expr(c, node, b);
       buf_printf(b, "), %s)", hid);
+      if (lift) buf_puts(b, "), SP_BUILTIN_POLY_POLY_HASH)");
       RC(RF_NULLABLE, RW_NONE);
       return;
     }
@@ -17211,6 +17215,44 @@ static void emit_obj_to_json_dispatch(Compiler *c, Buf *b) {
   else buf_puts(b, "    default: return NULL;\n  }\n}\n");
 }
 
+/* See codegen_internal.h. */
+int class_listed_at_builder(Compiler *c, int k) {
+  int d = c->classes[k].def_node;
+  NodeKind dk = d >= 0 ? nt_kind(c->nt, d) : NK_NONE;
+  return (dk == NK_ConstantWriteNode || dk == NK_ConstantPathWriteNode) && an_class_presence_is_read(c, k);
+}
+
+/* The order of the classes the program makes, for Class#subclasses
+   (g_cgp.subclass_order): a class's order slot (sp_class_order_N, beside
+   its presence flag, which stays 0 or 1) holds the number of classes made
+   at run time before it ran, above the bit that marks a class made at run
+   time, above the count of headers run before it. So a class made at run
+   time, whose key is its own index there with that bit, comes after every
+   header that ran before it, and before every header that ran after it.
+   sp_subclasses_newest_first sorts a list by that key, newest first; a
+   class with no flag (it is always there) keeps its place by its id, after
+   every class with a flag. */
+static void emit_subclass_order(Compiler *c, Buf *b) {
+  int rt = 0;
+  for (int k = 0; k < c->nclasses && !rt; k++) rt = cplan_rt_site(c, k);
+  buf_printf(b, "static long long sp_class_order_seq;\n"
+                "static long long sp_class_order_next(void) { return ((long long)%s << 33) | ++sp_class_order_seq; }\n",
+             rt ? "sp_rtclass_made()" : "0");
+  buf_puts(b, "static long long sp_subclass_key(sp_int id) {\n");
+  if (rt) buf_puts(b, "  if (sp_rtclass_id_p(id)) return ((long long)(id - SP_RTCLASS_BASE) << 33) | (1LL << 32);\n");
+  buf_puts(b, "  switch (id) {\n");
+  for (int k = 0; k < c->nclasses; k++)
+    if (an_class_presence_is_read(c, k)) buf_printf(b, "    case %d: return sp_class_order_%d;\n", k, k);
+  buf_puts(b, "    default: return 0;\n  }\n}\n"
+              "static int sp_subclass_newer(const void *pa, const void *pb) {\n"
+              "  sp_int ia = ((const sp_RbVal *)pa)->cls_id, ib = ((const sp_RbVal *)pb)->cls_id;\n"
+              "  long long ka = sp_subclass_key(ia), kb = sp_subclass_key(ib);\n"
+              "  if (ka != kb) return ka > kb ? -1 : 1;\n"
+              "  return ia > ib ? -1 : ia < ib ? 1 : 0;\n}\n"
+              "static void sp_subclasses_newest_first(sp_PolyArray *a) {\n"
+              "  if (a->len > 1) qsort(a->data, (size_t)a->len, sizeof a->data[0], sp_subclass_newer);\n}\n");
+}
+
 /* Class#subclasses' entry for the program's class k, pushed onto the
    PolyArray arr: the class boxed by id (a class-side dispatch switches on
    it, and sp_class_to_s names it), listed once its header has run (the
@@ -17230,7 +17272,7 @@ void emit_subclass_push(Compiler *c, int k, const char *arr, const char *when, B
   int present = an_class_presence_is_read(c, k);
   if (when || present)
     buf_printf(b, " if (%s%s", when ? when : "", when && present ? " && " : "");
-  if (present) buf_printf(b, "sp_class_present_%d", k);
+  if (present) buf_printf(b, "sp_class_%s_%d", class_listed_at_builder(c, k) ? "listed" : "present", k);
   if (when || present) buf_puts(b, ")");
   buf_printf(b, " sp_PolyArray_push(%s, sp_box_class(((sp_Class){%d, NULL})));", arr, k);
 }
@@ -17289,7 +17331,7 @@ static void emit_cls_answers_dispatch(Compiler *c, Buf *b) {
       if (c->classes[k].is_singleton_of) continue;   /* a singleton class is not listed */
       emit_subclass_push(c, k, "a", NULL, b);
     }
-    buf_puts(b, " return a;\n");
+    buf_puts(b, g_cgp.subclass_order ? " sp_subclasses_newest_first(a); return a;\n" : " return a;\n");
   }
   buf_puts(b, "    default: break;\n  }\n"
               "  if (v.tag == SP_TAG_CLASS) {\n"
@@ -19490,7 +19532,9 @@ static void emit_obj_to_str_bridge(Compiler *c, Buf *b) {
       h = conv_live_hook(c, k, "to_str", h);
       int def = h.def_class;
       char self[160];
-      snprintf(self, sizeof self, "%s((sp_%s *)p)", comp_ty_value_obj(c, ty_object(def)) ? "*" : "", display_self_struct(c, def));
+      /* (a method of a reopened Numeric takes its self boxed, and has no struct to cast to) */
+      if (repr_self_boxed(c, h.mi)) snprintf(self, sizeof self, "sp_box_obj(p, %d)", k);
+      else snprintf(self, sizeof self, "%s((sp_%s *)p)", comp_ty_value_obj(c, ty_object(def)) ? "*" : "", display_self_struct(c, def));
       emit_zero_arg_boxed_call(c, h.mi, self, b);
     }
     buf_puts(b, "; SP_GC_ROOT_RBVAL(r); return sp_str_cmp_conv(r, sp_box_obj(p, k)) ? r : sp_box_nil(); }\n");
@@ -23316,6 +23360,7 @@ static void emit_super_class_relation(Compiler *c, int id, Scope *s, BsuperArm a
       snprintf(when, sizeof when, "_t%d.cls_id == %d", tc, par);
       emit_subclass_push(c, k, arr, when, b);
     }
+    if (g_cgp.subclass_order) buf_printf(b, " sp_subclasses_newest_first(_t%d);", ta);
     if (sr.kind == RK_BOXED) buf_printf(b, " sp_box_poly_array(_t%d); })", ta);
     else buf_printf(b, " _t%d; })", ta);
   }
@@ -29718,6 +29763,7 @@ static void scan_prologue_features(Compiler *c) {
     if (!c->classes[i].instantiated) continue;
     if (c->classes[i].is_struct || c->classes[i].is_data) { g_cgp.gen_obj_to_h = 1; break; }
   }
+  g_cgp.subclass_order = cplan_subclass_order(c);
   /* A class-side name called on a boxed receiver: the sp_cls_* answers are
      generated for that program only, so every other program's C is as it was. */
   for (int nid = 0; nid < c->nt->count && !g_cgp.gen_cls_answers; nid++) {
@@ -34371,7 +34417,12 @@ static void emit_required_table(Compiler *c, Buf *b, const unsigned char *has) {
 /* The presence flag of each class a read asks (an_class_presence_is_read) */
 static void emit_class_presence_decls(Compiler *c, Buf *b) {
   for (int ci = 0; ci < c->nclasses; ci++)
-    if (an_class_presence_is_read(c, ci)) buf_printf(b, "static int sp_class_present_%d;\n", ci);
+    if (an_class_presence_is_read(c, ci)) {
+      buf_printf(b, "static int sp_class_present_%d;\n", ci);
+      if (class_listed_at_builder(c, ci)) buf_printf(b, "static int sp_class_listed_%d;\n", ci);
+      if (g_cgp.subclass_order) buf_printf(b, "static long long sp_class_order_%d;\n", ci);
+    }
+  if (g_cgp.subclass_order) emit_subclass_order(c, b);
 }
 static void emit_file_top_decls(Compiler *c, Buf *b) {
   int n = nt_nroots(c->nt);

@@ -18311,7 +18311,10 @@ static int masgn_call_store_as(Compiler *c, int tgt, int alt, const char *val, T
   TyKind rrt = repr_of(c, recv).as_ty;
   int vr = view_push(c, recv, rrt == TY_UNKNOWN ? TY_POLY : rrt);
   int rb = recv_tmp >= 0 ? view_bind_temp(recv, recv_tmp) : -1;
-  int kv = an == 2 ? view_push(c, av[0], repr_as_ty(c, av[0])) : -1;
+  /* (a reopened Array's or Hash's own `[]=` takes a key that is a number that may be nil, RK_OPT,
+     from its boxed temp, masgn_hoist_targets) */
+  int kbox = an == 2 && key_tmp >= 0 && nt_int(nt, tgt, "reopen_aset", 0) && repr_of(c, av[0]).kind == RK_OPT;
+  int kv = an == 2 ? view_push(c, av[0], kbox ? TY_POLY : repr_as_ty(c, av[0])) : -1;
   int kb = an == 2 && key_tmp >= 0 ? view_bind_temp(av[0], key_tmp) : -1;
   /* (an element held with its nil beside it, masgn_elem_temp, reaches method_missing, or a reopened Array's or
      Hash's own `[]=`, as that boxed oint) */
@@ -20134,7 +20137,9 @@ static void masgn_hoist_targets(Compiler *c, int id, MasgnTmps *mt) {
             || nt_kind(nt, k) != NK_NilNode ? TY_POLY : kr.as_ty;
       okt_h = okt == kr.as_ty ? kr.handle : 0;
     }
-    else if (ra >= 0 && rkt == TY_UNKNOWN) okt = TY_POLY;
+    /* (a key of no known type is held boxed, and so is a number that may be nil, RK_OPT:
+       its plain C value has no room for the nil) */
+    else if (ra >= 0 && (rkt == TY_UNKNOWN || repr_of(c, k).kind == RK_OPT)) okt = TY_POLY;
     int k2 = index ? masgn_target_key2(nt, flat[i]) : -1;
     if (k2 >= 0) obj_ix = 0;   /* a user `[]=` takes one key here */
     int arr_ix = index && (ty_is_array(rt) || ty_is_obj_array(rt));

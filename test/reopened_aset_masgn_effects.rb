@@ -70,3 +70,20 @@ a2 = {}
 a2[[2]], a2[nkey] = 3, 4
 p a2
 p $log
+
+# a key that is an Integer or nil, or a Float or nil, beside a key from a call
+def ikey = 3
+def okey(b) = (b ? 7 : nil)
+xi = (1 if ARGV.size > 5)
+xf = (1.5 if ARGV.size > 5)
+i2 = {}
+i2[ikey], i2[xi] = 1, 2
+i2[xi], i2[ikey] = 3, 4
+p i2
+f2 = {}
+f2[:s], f2[xf] = 1, 2
+p f2
+o2 = {}
+o2[S.new(4)], o2[okey(false)] = 1, 2
+o2[S.new(5)], o2[okey(true)] = 3, 4
+p o2

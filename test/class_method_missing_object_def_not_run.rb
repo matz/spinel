@@ -46,3 +46,14 @@ puts call_ke
 class KE; def self.method_missing(n, *a) = "mm:#{n}"; end
 class Object; def cm_l = "object l"; end
 puts call_ke
+
+# A private class-side hook answers too.
+class KG
+  class << self
+    private def method_missing(n, *a) = "private mm:#{n}"
+  end
+end
+def kg_call = KG.cm_p
+puts kg_call
+class Object; def cm_p = "object p"; end
+puts kg_call

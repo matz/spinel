@@ -70690,7 +70690,7 @@ static int mm_cside_hook_sure(Compiler *c, int k, const char *nm) {
   static const NodeKind lits[] = { NK_SymbolNode, NK_StringNode };
   for (int q = 0; q < 2; q++)
     NT_FOREACH_KIND(nt, lits[q], y) {
-      const char *v = nt_str(nt, y, q ? "unescaped" : "value");
+      const char *v = nt_str(nt, y, q ? "content" : "value");
       if (v && (sp_streq(v, nm) || is_method_missing_method(v))) return 0;
     }
   NT_FOREACH_KIND(nt, NK_AliasMethodNode, al) return 0;
@@ -70702,7 +70702,7 @@ static int mm_cside_hook_sure(Compiler *c, int k, const char *nm) {
       int an = 0;
       const int *av = nt_call_args(nt, cl, &an);
       NodeKind ak = an ? nt_kind(nt, av[0]) : NK_NilNode;
-      const char *v = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : ak == NK_StringNode ? nt_str(nt, av[0], "unescaped") : NULL;
+      const char *v = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
       if (v && !sp_streq(v, nm)) continue;
     }
     LoadPoint pf = elab_point_from(c, cl);

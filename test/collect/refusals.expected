@@ -5752,6 +5752,10 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/superclass_mismatch_path_header_run_time_constant.rb:9: superclass mismatch for class E: the superclass is a constant whose class only the run picks (written more than once, or given a value that is not a class)
 == test/reject/superclass_mismatch_path_header_run_time_constant.rb [promote] rc=1
 spinel: test/reject/superclass_mismatch_path_header_run_time_constant.rb:9: superclass mismatch for class E: the superclass is a constant whose class only the run picks (written more than once, or given a value that is not a class)
+== test/reject/superclass_mismatch_path_namespace_rebound.rb [default] rc=1
+spinel: test/reject/superclass_mismatch_path_namespace_rebound.rb:9: superclass mismatch for class C (B__Base here, A__Base at line 7)
+== test/reject/superclass_mismatch_path_namespace_rebound.rb [promote] rc=1
+spinel: test/reject/superclass_mismatch_path_namespace_rebound.rb:9: superclass mismatch for class C (B__Base here, A__Base at line 7)
 == test/reject/superclass_mismatch_reopen_by_path_other_nesting.rb [default] rc=1
 spinel: test/reject/superclass_mismatch_reopen_by_path_other_nesting.rb:12: superclass mismatch for class C (Base here, A__Base at line 8)
 == test/reject/superclass_mismatch_reopen_by_path_other_nesting.rb [promote] rc=1

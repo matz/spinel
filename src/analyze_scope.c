@@ -3066,7 +3066,7 @@ static const SuperEvt *super_events(const NodeTable *nt, int *out_n) {
         int t = nt_ref(nt, id, "target");
         if (!(name = t >= 0 ? nt_str(nt, t, "name") : NULL)) continue;
       } else continue;
-      if (n == cap) { cap = cap ? 2 * cap : 256; ev = realloc(ev, (size_t)cap * sizeof *ev); if (!ev) { cap = n = 0; break; } }
+      if (n == cap) { cap = cap ? 2 * cap : 256; ev = sp_xrealloc(ev, (size_t)cap * sizeof *ev); }
       ev[n].id = id; ev[n].kind = kind; ev[n].fid = (int)nt_int(nt, id, "node_file", 0); ev[n].name = name; n++;
     }
     memo_nt = nt; memo_st = nt_stamp(nt); memo_count = nt->count;
@@ -3141,6 +3141,11 @@ static int super_or_write_inert(Compiler *c, const int *par, int w, const char *
 static int super_refs_one_read(Compiler *c, int a, int b) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (!super_ref_text_same(nt, a, b)) return 0;
+  /* (a path, `M::Base`: each name of the path must be one read too, `M = B` between the reads rebinds it) */
+  if (nt_kind(nt, a) == NK_ConstantPathNode) {
+    int pa = nt_ref(nt, a, "parent"), pb = nt_ref(nt, b, "parent");
+    if (pa >= 0 && pb >= 0 && !super_refs_one_read(c, pa, pb)) return 0;
+  }
   const int *par = nt_parents(nt);
   /* (the whole nesting, not only the nearest body: `module A; module M` and `module A::M` look up from different
      bodies) */

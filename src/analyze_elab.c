@@ -40340,10 +40340,123 @@ static int lr_core_on_path(Compiler *c, int cls, int k) {
   }
   return 1;
 }
+/* Whether the visibility words and undef_method calls of the program mean what Ruby gives them: 0 where the program can
+   give one of them its own meaning (`def self.undef_method`, an alias, `define_method(:private)`, or a Symbol or String
+   that names one, or loads other code: `require`, `load`). */
+static int lr_core_words_plain(Compiler *c) {
+  static const char *const words[] = { "undef_method", "private", "protected", "public", NULL };
+  int ok = an_calls_named_first(c, "require") < 0 && an_calls_named_first(c, "require_relative") < 0 &&
+           an_calls_named_first(c, "load") < 0;
+  NT_FOREACH_KIND(c->nt, NK_DefNode, d) {
+    const char *nm = nt_str(c->nt, d, "name");
+    for (int w = 0; ok && nm && words[w]; w++) if (sp_streq(nm, words[w])) ok = 0;
+  }
+  NT_FOREACH_KIND(c->nt, NK_AliasMethodNode, a) ok = 0;
+  static const NodeKind lits[] = { NK_SymbolNode, NK_StringNode };
+  for (int q = 0; q < 2 && ok; q++)
+    NT_FOREACH_KIND(c->nt, lits[q], l) {
+      const char *v = an_literal_name(c->nt, l);
+      for (int w = 0; ok && v && words[w]; w++) if (sp_streq(v, words[w])) ok = 0;
+    }
+  return ok;
+}
+/* Whether every entry of h0 (and of its table twin) is a visibility word or an undef_method that surely runs where it stands: a plain call with
+   no receiver and no condition (an undef_method the parse made an undef, or an undef), a direct statement of a reopening's body, where that reopening is a direct top-level statement of the
+   program. Nothing can then skip it (`1.times { module Kernel; break; private :m; end }`, `throw` from a catch block), and
+   a raise ahead of it ends the program. Any other entry (a def, a define_method copy) is not read. */
+static int lr_core_entries_plain(Compiler *c, const LrHist *h0, LoadPoint p) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const int *par = nt_parents(nt);
+  const LrHist *hs[2] = { h0, lr_table_twin(c, h0) };
+  for (int j = 0; j < 2; j++) {
+  const LrHist *h = hs[j];
+  if (!h || (j && h == h0)) continue;
+  for (int i = 0; i < h->n; i++) {
+    const LrDef *d = &h->v[i];
+    int n = d->node;
+    if ((d->kind != LR_VIS && d->kind != LR_UNDEF) || d->may || d->unplaced || d->body || n < 0 || n >= nt->count ||
+        !(nt_kind(nt, n) == NK_CallNode ? nt_ref(nt, n, "receiver") < 0 : d->kind == LR_UNDEF && nt_kind(nt, n) == NK_UndefNode))
+      return 0;
+    int s1 = par[n], m = s1 >= 0 ? par[s1] : -1, s2 = m >= 0 ? par[m] : -1, top = s2 >= 0 ? par[s2] : -1;
+    if (s1 < 0 || nt_kind(nt, s1) != NK_StatementsNode || m < 0 || !nt_is_class_or_mod_kind(nt_kind(nt, m)) || s2 < 0 ||
+        nt_kind(nt, s2) != NK_StatementsNode || top < 0 || nt_kind(nt, top) != NK_ProgramNode)
+      return 0;
+    /* (and it runs before the guard's point: a guard in a body that runs later, `def mk = Class.new { include G }`
+       called after `module Kernel; public :m; end`, may see a later entry) */
+    if (elab_cmp(elab_point_of(c, d->node), p) != PROG_BEFORE) return 0;
+  }
+  }
+  return 1;
+}
+/* Whether the program writes name as a Symbol or a String other than as the name a visibility word, an undef_method
+   or a method_defined? form takes: `Struct.new(:m)`, `Data.define(:m)`, `attr_reader :m` and `define_method(:m)` can
+   make a method m below the core module, which the walk of the core table does not see. */
+static int lr_core_name_written(Compiler *c, const char *name) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const int *par = nt_parents(nt);
+  static const char *const ok[] = { "private", "public", "protected", "undef_method", "method_defined?", "public_method_defined?",
+                                    "private_method_defined?", "protected_method_defined?", NULL };
+  static const NodeKind lits[] = { NK_SymbolNode, NK_StringNode };
+  for (int q = 0; q < 2; q++)
+    NT_FOREACH_KIND(nt, lits[q], l) {
+      const char *v = an_literal_name(nt, l);
+      if (!v || !sp_streq(v, name)) continue;
+      /* (the name's holder: the call or undef whose argument list, or array of names, holds it) */
+      int a = par[l];
+      while (a >= 0 && (nt_kind(nt, a) == NK_ArgumentsNode || nt_kind(nt, a) == NK_ArrayNode)) a = par[a];
+      const char *cn = a >= 0 && nt_kind(nt, a) == NK_CallNode ? nt_str(nt, a, "name") : NULL;
+      int fine = a < 0 || nt_kind(nt, a) == NK_UndefNode;   /* (a < 0: a name list the compiler keeps outside the tree) */
+      for (int w = 0; cn && ok[w]; w++) if (sp_streq(cn, ok[w])) fine = 1;
+      if (!fine) return 1;
+    }
+  return 0;
+}
+/* Whether every visibility word and undef of name in the program runs before p, as a statement the record places: a
+   guard whose hook runs from a body (`def mk = Class.new { include G }`) can run after a later word,
+   `module Kernel; public :m; end` below the def, and the record's point for it does not show that. */
+static int lr_core_words_before(Compiler *c, const char *name, LoadPoint p) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  static const char *const words[] = { "private", "public", "protected", "undef_method", "module_function", "remove_method", NULL };
+  for (int w = 0; words[w]; w++)
+    for (int id = an_calls_named_first(c, words[w]); id >= 0; id = an_calls_named_next(id)) {
+      int n = 0, hit = 0;
+      const int *av = nt_call_args(nt, id, &n);
+      for (int i = 0; i < n && !hit; i++) {
+        const char *v = an_literal_name(nt, av[i]);
+        if (!v || sp_streq(v, name)) hit = 1;
+      }
+      if (hit && elab_cmp(elab_point_of(c, id), p) != PROG_BEFORE) return 0;
+    }
+  NT_FOREACH_KIND(nt, NK_UndefNode, u) {
+    int n = 0, hit = 0;
+    const int *av = nt_arr(nt, u, "names", &n);
+    for (int i = 0; i < n && !hit; i++) {
+      const char *v = an_literal_name(nt, av[i]);
+      if (!v || sp_streq(v, name)) hit = 1;
+    }
+    if (hit && elab_cmp(elab_point_of(c, u), p) != PROG_BEFORE) return 0;
+  }
+  /* (...and so does a def of the name at the top level or in a core reopening, `module Comparable; def clamp(*) = 1; end`
+     after an undef there) */
+  const int *par = nt_parents(nt);
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *nm = nt_str(nt, d, "name");
+    if (!nm || !sp_streq(nm, name)) continue;
+    int o = par[d];
+    while (o >= 0 && !nt_is_class_or_mod_kind(nt_kind(nt, o)) && nt_kind(nt, o) != NK_SingletonClassNode) o = par[o];
+    if ((o < 0 || (nt_is_class_or_mod_kind(nt_kind(nt, o)) && an_reopens_builtin(c, o))) && elab_cmp(elab_point_of(c, d), p) != PROG_BEFORE)
+      return 0;
+  }
+  return 1;
+}
 static int lr_defined_vis_at(Compiler *c, int cls, const char *name, LoadPoint p) {
   if (cls < 0 || cls >= c->nclasses || p.region < 0 || !lr_ready(c, p)) return -2;
   LrBVis b = { c, name, p, -1, -1, c->nclasses, 0, -1 };
   if (lr_bv_walk_from(c, &b, cls, 0) < 0) return -2;
+  int over = -1, gone = 0, others = 0;
+  const LrHist *oh = NULL;
+  const char *ow = NULL, *from = builtin_class_name_of_id(class_builtin_parent(c, cls));
+  core_method_vis(from ? from : "Object", name, 1, &ow);
   /* (the walk reads a builtin superclass's whole ancestry from the core table, so a visibility word or an undef in the
      program's reopening of a core class or module above it, `class Exception; private :message; end` under
      `class E < RuntimeError`, is not seen: where a reopening's own entries for the name change the table's answer, the record cannot say) */
@@ -40362,11 +40475,38 @@ static int lr_defined_vis_at(Compiler *c, int cls, const char *name, LoadPoint p
     int module = comp_class_is_module(c, &c->classes[k]);
     int t = core_method_vis(c->classes[k].name, name, !module, NULL);
     const LrHist *h = lr_hist(c->lrec, k, 0, name, 0);
+    int owns = ow && c->classes[k].name && sp_streq(ow, c->classes[k].name) && lr_core_on_path(c, cls, k);
+    /* (another reopening on the path with entries for the name, `class Array; public :min_by; end` under
+       `module Enumerable; private :min_by; end`, or `module Comparable; def singleton_method = 1; end` under a word in
+       Kernel, can hold its own copy nearer the class: then the owner's word is not the answer) */
+    if (!owns && h && h->n && lr_core_on_path(c, cls, k)) others = 1;
     if (t <= 0 || !h || !h->n) continue;
     int want = (t & 4) ? SP_VIS_PRIVATE : (t & 2) ? SP_VIS_PROTECTED : SP_VIS_PUBLIC;
-    if (elab_method_vis_at(c, k, name, 0, p) != want) return -2;
+    int at = elab_method_vis_at(c, k, name, 0, p);
+    /* (a visibility word in the reopening of the core module or class that owns the builtin method the walk found,
+       `module Kernel; private :singleton_method; end` above `class X`, gives that method the word's visibility: the
+       walk's builtin answer is the reopening's entry at p. A word whose run the record cannot place, or one in a
+       reopening that does not own the method, is not read) */
+    if (at == want) continue;
+    if (owns && at >= 0 && ((b.owner == k && b.vis == at) || (b.owner < 0 && b.vis == want))) {
+      over = at;
+      oh = h;
+      continue;
+    }
+    /* (...and a sure undef there, `module Comparable; undef_method :clamp; end` above `class X < String`, takes it
+       away: no method) */
+    const LrDef *ud = NULL;
+    int uo = owns && at < 0 ? lr_own(c, h, lr_table_twin(c, h), p, 0, 1, &ud) : ELAB_UNKNOWN;
+    if (uo == LR_STOP && ud && ud->kind == LR_UNDEF && !ud->may && !ud->body && !ud->unplaced && b.owner < 0 &&
+        (b.vis == want || b.vis < 0)) {
+      gone = 1;
+      oh = h;
+      continue;
+    }
+    return -2;
   }
-  return b.vis;
+  if ((gone || over >= 0) && (others || !lr_core_words_plain(c) || !oh || !lr_core_entries_plain(c, oh, p) || lr_core_name_written(c, name) || !lr_core_words_before(c, name, p))) return -2;
+  return gone ? -1 : over >= 0 ? over : b.vis;
 }
 /* The inherited visibility, -1 for an existing local method, or -2 if
    the load record cannot determine the method the word reaches. */

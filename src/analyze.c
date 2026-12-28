@@ -3613,17 +3613,18 @@ static int dyn_class_ref(Compiler *c, int k, int *holder) {
    of the middle step is itself a guess): the path is refused. */
 static int dyn_path_value_root(Compiler *c, int par) {
   const NodeTable *nt = c->nt;
-  int root_value = 0, guess = 0;
-  for (int p = par; ; ) {
-    if (nt_kind(nt, p) != NK_ConstantPathNode) { root_value = nt_kind(nt, p) != NK_ConstantReadNode; break; }
+  /* (the root first: the middle names are counted only for a path through
+     a value, where every class's name was read for each name of each path,
+     `::Ext::Base` among them) */
+  int p = par;
+  while (nt_kind(nt, p) == NK_ConstantPathNode && nt_ref(nt, p, "parent") >= 0) p = nt_ref(nt, p, "parent");
+  if (nt_kind(nt, p) == NK_ConstantPathNode || nt_kind(nt, p) == NK_ConstantReadNode) return 0;   /* (::Ext, Ext) */
+  for (p = par; nt_kind(nt, p) == NK_ConstantPathNode; p = nt_ref(nt, p, "parent")) {
     const char *mid = nt_str(nt, p, "name");
     int nested = 0;
-    if (mid && class_leaf_count(c, mid, &nested) >= 2 && nested) guess = 1;
-    p = nt_ref(nt, p, "parent");
-    if (p < 0) break;   /* ::Ext */
+    if (mid && class_leaf_count(c, mid, &nested) >= 2 && nested) return -1;
   }
-  if (!root_value) return 0;
-  return guess ? -1 : 1;
+  return 1;
 }
 /* The one class or module whose leaf name is nm (-1 for none or two) */
 static int dyn_holder_named(Compiler *c, const char *nm) {
@@ -4215,6 +4216,7 @@ static int dyn_path_hold_root(Compiler *c, int id, const unsigned char *keep, in
   return top == id ? in : id;
 }
 static void desugar_dyn_parent_class_leaf(Compiler *c) {
+  unsigned long long work = nt_work_now();   /* (spinel-work's step, make scale-test) */
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
   unsigned char *keep = sp_xcalloc((size_t)n0 + 1, 1);
@@ -4535,6 +4537,7 @@ static void desugar_dyn_parent_class_leaf(Compiler *c) {
   }
   dyn_anc_free(c, &danc);
   free(keep); free(todo); free(defq);
+  nt_work_step("desugar_dyn_parent_class_leaf", work);
 }
 
 /* ---- Block/lambda parameters ------------------------------------------

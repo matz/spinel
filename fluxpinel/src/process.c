@@ -666,6 +666,7 @@ static sp_int fx_fork_pid(void) {
   int pid;
   FX_UNLOCKED(pid = sp_sched_fork());
   if (pid < 0) sp_raise_cls(sp_errno_class_name(errno), strerror(errno));
+  if (pid == 0) fx_load_forked();
   return pid;
 }
 

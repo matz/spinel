@@ -40932,6 +40932,9 @@ static int write_has_alias_scan(Compiler *c) {
       if (!nm) return 1;
       first = 1;
     }
+    /* (Spinel's super_method does not find StringIO's write: a write that
+       reaches it this way must keep StringIO's own bytes, as master does) */
+    if (sp_streq(nm, "super_method")) return 1;
     int alias = sp_streq(nm, "alias_method");
     if (!alias && !sp_streq(nm, "remove_method") && !sp_streq(nm, "undef_method")) continue;
     /* (alias_method's old name is its second argument; remove_method and

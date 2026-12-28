@@ -46,3 +46,10 @@ a = BySend.new
 a.puts "x"
 a << "y"
 p a.string
+# A write that reaches StringIO's write through super_method.
+class BySuper < StringIO
+  def write(s) = method(:write).super_method.call(s)
+end
+y = BySuper.new
+y.puts "s"
+p y.string

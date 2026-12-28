@@ -8592,6 +8592,22 @@ static int send_some_class_owns(Compiler *c, int call, int recv, const char *nam
     if (send_class_owns(c, call, recv, k, name)) return 1;
   return 0;
 }
+/* `class NilClass; def foo` before `nil.send(:foo)`: the reopened class's method comes before Object's private
+   top-level def of the same name. bc is the receiver's builtin class. The walk goes up bc's builtin ancestors
+   (Integer, Numeric, Comparable) to Object. A reopening of a class below bc does not count: an Exception value can
+   be of any exception class, so only a reopening of Exception itself answers for every value. An undef of the name
+   on the way stops the walk: the send then keeps the top-level def, as before. */
+static int send_reopen_owns(Compiler *c, int call, const char *bc, const char *name) {
+  for (int i = 0; builtin_ancestor_at(bc, i); i++) {
+    const char *an = builtin_ancestor_at(bc, i);
+    if (sp_streq(an, "Object") || sp_streq(an, "Kernel") || sp_streq(an, "BasicObject")) break;
+    int k = comp_builtin_class_named(c, an);
+    if (k < 0) continue;
+    if (cplan_undefined(c, k, 0, name)) return 0;
+    if (call_target(c, call, k, name, 0, NULL) >= 0) return 1;
+  }
+  return 0;
+}
 
 int send_blind_recv_owns(Compiler *c, int call, int recv, TyKind srt, const char *name) {
   MethodLookup ml = { .def_class = -1 };
@@ -8648,13 +8664,20 @@ int send_blind_recv_owns(Compiler *c, int call, int recv, TyKind srt, const char
       if (call_answers(c, call, k, name, 0, &ml)) return 1;
     return 0;
   }
-  if (srt == TY_BOOL)
-    return builtin_answers_ahead_of("TrueClass", name, "Object") ||
-           builtin_answers_ahead_of("FalseClass", name, "Object");
+  if (srt == TY_BOOL) {
+    if (builtin_answers_ahead_of("TrueClass", name, "Object") || builtin_answers_ahead_of("FalseClass", name, "Object"))
+      return 1;
+    /* A reopened TrueClass answers only for true. A literal receiver has one class. Any other bool value
+       needs the method in both classes, or the send of the other value keeps the top-level def. */
+    NodeKind bk = nt_kind(c->nt, recv);
+    int t = bk != NK_FalseNode && send_reopen_owns(c, call, "TrueClass", name);
+    int f = bk != NK_TrueNode && send_reopen_owns(c, call, "FalseClass", name);
+    return bk == NK_TrueNode ? t : bk == NK_FalseNode ? f : t && f;
+  }
   if (srt == TY_CLASS) return 0;
   int core = core_of_type(srt);
   const char *bc = srt == TY_IO ? "IO" : core >= 0 ? core_class_name(core) : NULL;
-  return bc && builtin_answers_ahead_of(bc, name, "Object");
+  return bc && (builtin_answers_ahead_of(bc, name, "Object") || send_reopen_owns(c, call, bc, name));
 }
 
 /* A receiverless call directly in a class body is sent to the class. */

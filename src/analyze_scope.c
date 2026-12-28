@@ -1693,6 +1693,8 @@ static int cw_first(Compiler *c, const char *cname) {
       unsigned h = cwk_slot(k, cap);
       while (as->cwk.key[h] && !sp_streq(as->cwk.key[h], k)) h = (h + 1) & (unsigned)(cap - 1);
       if (!as->cwk.key[h]) { as->cwk.key[h] = k; as->cwk.id[h] = id; }
+      else if (prog_const_write_dead(c, id)) continue;   /* (a write that never runs is none) */
+      else if (as->cwk.id[h] >= 0 && prog_const_write_dead(c, as->cwk.id[h])) as->cwk.id[h] = id;
       else as->cwk.id[h] = -2;   /* reassigned: not a single-write class alias */
     }
     as->cwk.cnt = nt->count; as->cwk.ver = nt->version; as->cwk.gen = elab_const_keys_gen(c);
@@ -1716,12 +1718,13 @@ int resolve_class_alias_id(Compiler *c, const char *cname) {
    alias chain, which resolve_class_alias, answering only a class it
    knows, does not follow. NULL otherwise. */
 const char *const_alias_source(Compiler *c, const char *cname) {
-  const NodeTable *nt = c->nt;
-  int id = cw_first(c, cname);
-  if (id < 0) return NULL;
-  int v = nt_ref(nt, id, "value");
-  NodeKind vk = v >= 0 ? nt_kind(nt, v) : NK_NONE;
-  return nt_is_const_ref_kind(vk) ? const_key_at(c, v) : NULL;
+  int v = const_alias_value(c, cname);
+  return v >= 0 ? const_key_at(c, v) : NULL;
+}
+/* ...and that constant's node, -1 for none */
+int const_alias_value(Compiler *c, const char *cname) {
+  int id = cw_first(c, cname), v = id >= 0 ? nt_ref(c->nt, id, "value") : -1;
+  return v >= 0 && nt_is_const_ref_kind(nt_kind(c->nt, v)) ? v : -1;
 }
 
 /* resolve_class_alias through a chain of aliases (`B = A`, `A = Shout`):

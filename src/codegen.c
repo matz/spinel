@@ -4516,11 +4516,11 @@ static void cdefer_clear(void) {
 }
 
 /* The literals in a parameter default under `id`: emitted at the call site, where the frame live is not the
-   method's (dflt_home: emit_proc_literal_here) */
-static void mark_default_literals(NodeTable *nt, int id) {
-  if (id < 0) return;
+   method's (g_cgp.dflt_home: emit_proc_literal_here) */
+static void mark_default_literals(const NodeTable *nt, int id) {
+  if (id < 0 || id >= g_cgp.dflt_home_n) return;
   NodeKind k = nt_kind(nt, id);
-  if (k == NK_LambdaNode || (k == NK_CallNode && nt_ref(nt, id, "block") >= 0)) nt_node_set_int(nt, id, "dflt_home", 1);
+  if (k == NK_LambdaNode || (k == NK_CallNode && nt_ref(nt, id, "block") >= 0)) g_cgp.dflt_home[id] = 1;
   int ch;
   for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); ) mark_default_literals(nt, ch);
 }
@@ -14417,7 +14417,8 @@ static void emit_proc_rehome_fill(Compiler *c, int create, const char *cv) {
   /* (a literal in a parameter default has a frame nothing else reads, in a program that asks for it) */
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "%s->_rehome = %s();\n", cv,
-             g_cgp.records_re_home && nt_int(nt, create, "dflt_home", 0) ? "sp_re_home_detached" : "sp_re_home");
+             g_cgp.records_re_home && create >= 0 && create < g_cgp.dflt_home_n && g_cgp.dflt_home[create]
+               ? "sp_re_home_detached" : "sp_re_home");
   /* (the box may be new, and its allocation may have promoted the capture) */
   if (g_cgp.records_re_home) {
     emit_indent(g_pre, g_indent);
@@ -29440,8 +29441,12 @@ static void scan_prologue_features(Compiler *c) {
     .view_depth = view_depth,
   };
   poll_plan_set_env(&penv);
-  for (int i = 0; g_cgp.records_re_home && i < nt->count; i++)
-    if (nt_kind(nt, i) == NK_DefNode) mark_default_literals((NodeTable *)nt, nt_ref(nt, i, "parameters"));
+  if (g_cgp.records_re_home && nt->count > 0) {
+    g_cgp.dflt_home = sp_xcalloc((size_t)nt->count, 1);
+    g_cgp.dflt_home_n = nt->count;
+    for (int i = 0; i < nt->count; i++)
+      if (nt_kind(nt, i) == NK_DefNode) mark_default_literals(nt, nt_ref(nt, i, "parameters"));
+  }
   /* A non-empty symbol table needs the symbol runtime, unless it holds
      nothing but names an FFI directive's arguments spell (the analysis
      interns `ffi_func :f, [:int], :int`'s Symbols too) and no other Symbol

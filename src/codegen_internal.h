@@ -1278,12 +1278,15 @@ typedef struct {
   unsigned char *pruned_consts, *pruned_const_nodes;
   int pruned_consts_n, pruned_const_nodes_n, pruned_const_any;
   unsigned char *cycle_sizes;   /* by class, how the size hook answers its objects' (cycle_size_arm), where has_cycle_size */
+  unsigned char *dflt_home;     /* per-node mark: lambda/block inside a parameter default (records_re_home) */
+  int dflt_home_n;
 } CgProgFlags;
 extern CgProgFlags g_cgp;
 static inline void cg_prog_flags_reset(void) {
   free(g_cgp.pruned_consts);
   free(g_cgp.pruned_const_nodes);
   free(g_cgp.cycle_sizes);
+  free(g_cgp.dflt_home);
   memset(&g_cgp, 0, sizeof g_cgp);
   g_cgp.tu_poly_values = 1;
 }

@@ -4389,7 +4389,8 @@ typedef struct {
   const char *name;
   unsigned char has_def, reads_self, is_public, is_private, def_public, sub_public, late_public, seen_def, blocked, ie_called, captured,
                 cmethod_named, inst_named, late_called, foreign_called, self_via,
-                uses_ivar, sent, cond_def, hidden;   /* hidden: a def that goes to Object calls it, and a class has its own */
+                uses_ivar, sent, cond_def, hidden,   /* hidden: a def that goes to Object calls it, and a class has its own */
+                class_call;   /* calls a name that classes of the program define and main has not (tpo_mark_class_calls) */
 } TpoEntry;
 
 /* The entries by name, each at the index it was added at (desugar_top_public_object's one list, cleared as it
@@ -4847,7 +4848,7 @@ static int tpo_wrap_in_object(NodeTable *nt, int st, int bare_def, int sect) {
 static int tpo_should_promote(const TpoEntry *e) {
   if (!e || !e->has_def || e->blocked) return 0;
   if (builtin_object_method_known(e->name) || is_kernel_module_function(e->name)) return 0;
-  if (e->hidden) return 1;
+  if (e->hidden || e->class_call) return 1;
   if (e->uses_ivar)
     return e->captured || e->late_called || e->sent || (e->self_via && e->foreign_called);
   return (e->is_public && (e->reads_self || e->late_public)) ||
@@ -5014,12 +5015,25 @@ static int tpo_call_of_mixin(const NodeTable *nt, const int *par, int id, const 
   }
   return 0;
 }
-/* The top-level defs' names that a class or module has a method of by another way than a `def m` in its body: a class
-   method, or a name an attribute, a define_method, an alias or a Struct's member gives by a Symbol or a String */
-static void tpo_add_class_names(const NodeTable *nt, const TpoEntry *ents, int nent, ANameHash *names) {
+/* Does call id give a method the names its Symbols and Strings spell (an attribute, a define_method, an alias)? 2: to
+   the class it makes, a Struct's or a Data's members */
+static int tpo_call_makes_names(const NodeTable *nt, int id) {
   static const char *const words[] = { "attr", "attr_reader", "attr_writer", "attr_accessor", "define_method", "define_singleton_method",
                                        "alias_method", "def_delegator", "def_delegators", "def_instance_delegator",
                                        "def_instance_delegators", "new", "define", NULL };
+  const char *cn = nt_str(nt, id, "name");
+  if (!cn || !str_in(cn, words)) return 0;
+  int r = nt_ref(nt, id, "receiver");
+  if (sp_streq(cn, "new")) return r >= 0 && nt_str_is(nt, r, "name", "Struct") ? 2 : 0;
+  if (sp_streq(cn, "define")) return r >= 0 && nt_str_is(nt, r, "name", "Data") ? 2 : 0;
+  return 1;
+}
+static const char *tpo_name_arg(const NodeTable *nt, int a) {
+  return nt_kind(nt, a) == NK_SymbolNode ? nt_str(nt, a, "value") : nt_kind(nt, a) == NK_StringNode ? nt_str(nt, a, "content") : NULL;
+}
+/* The top-level defs' names that a class or module has a method of by another way than a `def m` in its body: a class
+   method, or a name an attribute, a define_method, an alias or a Struct's member gives by a Symbol or a String */
+static void tpo_add_class_names(const NodeTable *nt, const TpoEntry *ents, int nent, ANameHash *names) {
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
     const char *dn = nt_str(nt, d, "name");
     if (dn && nt_ref(nt, d, "receiver") >= 0 && tpo_find(ents, nent, dn) >= 0) anh_add(names, dn);
@@ -5029,18 +5043,97 @@ static void tpo_add_class_names(const NodeTable *nt, const TpoEntry *ents, int n
     if (an && tpo_find(ents, nent, an) >= 0) anh_add(names, an);
   }
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    const char *cn = nt_str(nt, id, "name");
-    if (!cn || !str_in(cn, words)) continue;
-    int r = nt_ref(nt, id, "receiver"), n = 0;
-    if (sp_streq(cn, "new") && (r < 0 || !nt_str_is(nt, r, "name", "Struct"))) continue;
-    if (sp_streq(cn, "define") && (r < 0 || !nt_str_is(nt, r, "name", "Data"))) continue;
-    const int *av = nt_call_args(nt, id, &n);
+    if (!tpo_call_makes_names(nt, id)) continue;
+    int n = 0; const int *av = nt_call_args(nt, id, &n);
     for (int i = 0; i < n; i++) {
-      const char *v = nt_kind(nt, av[i]) == NK_SymbolNode ? nt_str(nt, av[i], "value") :
-                      nt_kind(nt, av[i]) == NK_StringNode ? nt_str(nt, av[i], "content") : NULL;
+      const char *v = tpo_name_arg(nt, av[i]);
       if (v && tpo_find(ents, nent, v) >= 0) anh_add(names, v);
     }
   }
+}
+/* May main have what node d defines (a def, an alias, an attr_reader and kin) as a method: outside any class, in
+   Object, Kernel or BasicObject, in a singleton class, or in a module where the program mixes one in outside a class
+   (mixes)? */
+static int tpo_def_may_reach_main(const NodeTable *nt, const int *par, int d, int mixes) {
+  for (int p = par[d]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_ModuleNode && mixes) return 1;
+    if (k == NK_SingletonClassNode) return 1;
+    if (k != NK_ClassNode && k != NK_ModuleNode) continue;
+    const char *nm = nt_str(nt, nt_ref(nt, p, "constant_path"), "name");
+    return nm && (sp_streq(nm, "Object") || sp_streq(nm, "Kernel") || sp_streq(nm, "BasicObject"));
+  }
+  return 1;
+}
+/* Is cn the setter `x=` of an x in names (tpo_call_makes_names's calls name the attribute)? */
+static int tpo_setter_in(const ANameHash *names, const char *cn) {
+  size_t n = strlen(cn);
+  if (n < 2 || cn[n - 1] != '=') return 0;
+  char *base = strndup(cn, n - 1);
+  int has = anh_has(names, base);
+  free(base);
+  return has;
+}
+/* A top-level def with a bare call, or one on self, of a name that only classes and modules of the program define:
+   main has no such method, and an object of one of them has. On Object the def's call is asked of each self, and
+   raises NoMethodError for main's; the top-level lowering has no self to ask. Not a call in a block that may run with
+   another self. */
+static void tpo_mark_class_calls(Compiler *c, const int *par, TpoEntry *ents, int nent) {
+  const NodeTable *nt = c->nt;
+  int mixes = 0, rebinds = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *cn = nt_str(nt, id, "name");
+    if (!cn) continue;
+    if (is_instance_eval_family(cn) || is_class_eval_family(cn)) rebinds = 1;
+    if (mixes || (!sp_streq(cn, "include") && !sp_streq(cn, "extend") && !sp_streq(cn, "prepend"))) continue;
+    int in_cls = 0;
+    for (int q = par[id]; q >= 0 && !in_cls; q = par[q]) in_cls = tpo_holds_defs(nt, par, q);
+    mixes = !in_cls;
+  }
+  /* (set_class, set_main: the attributes with a setter) */
+  ANameHash of_class, of_main, set_class, set_main;
+  memset(&of_class, 0, sizeof of_class); memset(&of_main, 0, sizeof of_main);
+  memset(&set_class, 0, sizeof set_class); memset(&set_main, 0, sizeof set_main);
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (!dn) continue;
+    int in_cls = 0;
+    for (int q = par[d]; q >= 0 && !in_cls; q = par[q]) in_cls = tpo_holds_defs(nt, par, q);
+    anh_add(!in_cls || tpo_def_may_reach_main(nt, par, d, mixes) ? &of_main : &of_class, dn);
+  }
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
+    const char *an = nt_str(nt, nt_ref(nt, a, "new_name"), "value");
+    if (an) anh_add(tpo_def_may_reach_main(nt, par, a, mixes) ? &of_main : &of_class, an);
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int makes = tpo_call_makes_names(nt, id), n = 0;
+    if (!makes) continue;
+    const int *av = nt_call_args(nt, id, &n);
+    const char *mn = nt_str(nt, id, "name");
+    int cls = makes == 2 || !tpo_def_may_reach_main(nt, par, id, mixes);
+    int sets = sp_streq(mn, "attr_writer") || sp_streq(mn, "attr_accessor") || sp_streq(mn, "new");
+    for (int i = 0; i < n; i++) {
+      const char *v = tpo_name_arg(nt, av[i]);
+      if (!v) continue;
+      anh_add(cls ? &of_class : &of_main, v);
+      if (sets) anh_add(cls ? &set_class : &set_main, v);
+    }
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) continue;
+    const char *cn = nt_str(nt, id, "name");
+    if (!cn || !(anh_has(&of_class, cn) || tpo_setter_in(&set_class, cn)) ||
+        anh_has(&of_main, cn) || tpo_setter_in(&set_main, cn) || tpo_find(ents, nent, cn) >= 0 ||
+        core_method_name_any(cn) || builtin_object_method_known(cn) || is_kernel_module_function(cn)) continue;
+    int d = tpo_top_def_of(nt, par, id), blk = 0;
+    if (d < 0) continue;
+    for (int p = par[id]; p != d && !blk; p = par[p]) blk = nt_kind(nt, p) == NK_BlockNode || nt_kind(nt, p) == NK_LambdaNode;
+    if (blk && rebinds) continue;
+    int di = tpo_find(ents, nent, nt_str(nt, d, "name"));
+    if (di >= 0) ents[di].class_call = 1;
+  }
+  anh_free(&of_class); anh_free(&of_main); anh_free(&set_class); anh_free(&set_main);
 }
 static void tpo_mark_foreign_calls(Compiler *c, TpoEntry *ents, int nent) {
   const NodeTable *nt = c->nt;
@@ -5936,6 +6029,7 @@ int desugar_top_public_object(Compiler *c) {
         tpo_mark_ie_block_calls(nt, nt_ref(nt, bl, "body"), ents, nent, has_late && tpo_block_runs_late(nt, par, bl));
     }
   }
+  tpo_mark_class_calls(c, par, ents, nent);
   /* (a self-reading def a class body, a method or a block run on another self calls: self is that one, which a
      top-level def's lowering, taking main's, does not have) */
   tpo_mark_foreign_calls(c, ents, nent);

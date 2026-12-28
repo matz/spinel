@@ -21037,8 +21037,10 @@ int cplan_bare_selves(Compiler *c, int id, int *out, int cap) {
   }
   /* (a Kernel reopening's def hoisted to the top level, desugar_kernel_reopen: every call of its name binds its copy
      in Object's reopening, whose calls the owner asks for each self, so its own lowering runs with main's self alone,
-     in a block too, as top-level code's does, unless the block may run with another, bare_block_keeps_self) */
-  if (s->class_id < 0 && !s->is_cmethod && s->def_node >= 0 && nt_int(c->nt, s->def_node, "kernel_def", 0)) {
+     in a block too, as top-level code's does, unless the block may run with another, bare_block_keeps_self; so does the
+     copy of a top-level def that main's own calls run, tpo_copies) */
+  if (s->class_id < 0 && !s->is_cmethod && s->def_node >= 0 &&
+      (nt_int(c->nt, s->def_node, "kernel_def", 0) || tpo_shown_name(s->name) != s->name)) {
     if (!bare_block_keeps_self(c, id) || cap < 1) return -1;
     out[0] = BARE_SELF_MAIN;
     return 1;

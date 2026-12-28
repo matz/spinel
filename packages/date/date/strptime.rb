@@ -687,36 +687,16 @@ class Date
 
     def sp_complete_frags(hash, is_dt = false)
       # Fast path: detect :civil case (most common) without iterating all entries
+      # when no competing fragment key is present.
       k = nil
       a = nil
-      if hash.key?(:year) || hash.key?(:mon) || hash.key?(:mday)
-        civil_n = sp_count_keys(hash, [:year, :mon, :mday, :hour, :min, :sec])
-        # Check if any other pattern matches better
-        best_n = civil_n
-        skip_civil = false
-        if hash.key?(:jd) # jd entry has 1 element
-          skip_civil = true if 1 > best_n
-        end
-        if hash.key?(:yday) # ordinal [:year, :yday, :hour, :min, :sec]
-          ord_n = sp_count_keys(hash, [:year, :yday, :hour, :min, :sec])
-          skip_civil = true if ord_n > best_n
-        end
-        if hash.key?(:cwyear) || hash.key?(:cweek) || hash.key?(:cwday)
-          com_n = sp_count_keys(hash, [:cwyear, :cweek, :cwday, :hour, :min, :sec])
-          skip_civil = true if com_n > best_n
-        end
-        if hash.key?(:wnum0)
-          wn0_n = sp_count_keys(hash, [:year, :wnum0, :wday, :hour, :min, :sec])
-          skip_civil = true if wn0_n > best_n
-        end
-        if hash.key?(:wnum1)
-          wn1_n = sp_count_keys(hash, [:year, :wnum1, :wday, :hour, :min, :sec])
-          skip_civil = true if wn1_n > best_n
-        end
-        unless skip_civil
-          k = :civil
-          a = [:year, :mon, :mday, :hour, :min, :sec]
-        end
+      if (hash.key?(:year) || hash.key?(:mon) || hash.key?(:mday)) &&
+         !hash.key?(:jd) && !hash.key?(:yday) &&
+         !hash.key?(:cwyear) && !hash.key?(:cweek) && !hash.key?(:cwday) &&
+         !hash.key?(:wnum0) && !hash.key?(:wnum1) && !hash.key?(:wday)
+        best_n = sp_count_keys(hash, [:year, :mon, :mday, :hour, :min, :sec])
+        k = :civil
+        a = [:year, :mon, :mday, :hour, :min, :sec]
       end
 
       unless k
@@ -742,9 +722,6 @@ class Date
           hash[:year] ||= (today ||= Date.today).year
           hash[:yday] ||= 1
         when :civil
-          if hash[:year] && !hash[:mon] && !hash[:mday] && hash[:wday]
-            hash[:mday] = hash[:wday]
-          end
           # (each field by name, as today.__send__(sym) answers it)
           a.each do |sym|
             break unless hash[sym].nil?

@@ -10,26 +10,19 @@
 # SCM_RIGHTS (test/mcu/lwip_sockets.h).
 #   tools/mcu_defines_check.sh SPINEL CC "COPT" JOBS "RE_OBJ" "PLATFORM_OBJ" "PLATFORM_LIBS" "RT_MEMBERS"
 set -u
+. "$(dirname "$0")/lib_test.sh"
 spinel=$1 cc=$2 copt=$3 jobs=$4 re_obj=$5 platform_obj=$6 platform_libs=$7 members=$8
 defs="-DSP_NO_SLAB -DSP_NO_GC_PHASES"
 dir=build/mcu
-rm -rf $dir && mkdir -p $dir || exit 2
-# shellcheck disable=SC2086
-# (each member is passed as $1, not spliced in by -I: BSD xargs refuses an -I command over 255 bytes)
-if ! printf '%s\n' $members | xargs -P"$jobs" -n1 \
-     sh -c "$cc -c $copt $defs -Wno-all -Werror=implicit-function-declaration -Werror=return-type -Werror=incompatible-pointer-types -Werror=int-conversion -Ilib lib/\$1.c -o $dir/\$1.o || exit 255" sh; then
-  echo "mcu-defines-check: the runtime does not compile under $defs"; exit 1
-fi
+sp_rt_defines_build mcu-defines-check "$defs" "$dir" "$cc" "$copt" "$jobs" "$members" || exit $?
 # shellcheck disable=SC2086
 if ! $cc -c $copt $defs -D_GNU_SOURCE= -include test/mcu/lwip_sockets.h -Wno-all -Werror=implicit-function-declaration \
      -Ilib lib/sp_net.c -o $dir/lwip_sockets.obj; then
   echo "mcu-defines-check: lib/sp_net.c does not compile without SCM_RIGHTS"; exit 1
 fi
 prog=test/mcu/alloc_churn.rb
-"$spinel" $prog -S > $dir/prog.c || { echo "mcu-defines-check: spinel failed on $prog"; exit 1; }
-# shellcheck disable=SC2086
-$cc $copt $defs -Ilib $dir/prog.c $dir/*.o $re_obj $platform_obj $platform_libs -lm -lpthread -o $dir/prog \
-  || { echo "mcu-defines-check: $prog does not link against the runtime built under $defs"; exit 1; }
+sp_rt_defines_link mcu-defines-check "$spinel" "$defs" "$dir" "$cc" "$copt" "" \
+  "$dir/prog.c" "$dir/prog" "$re_obj" "$platform_obj" "$platform_libs" "$prog" || exit 1
 for env in "" "SPINEL_GC_STRESS=2 SPINEL_GC_VERIFY=1"; do
   # shellcheck disable=SC2086
   if ! env $env $dir/prog | cmp -s - $prog.expected; then

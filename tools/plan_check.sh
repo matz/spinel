@@ -23,12 +23,13 @@
 # (ucall-unrecorded) are reported, and join the failing set when they are.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+. "$ROOT/tools/lib_test.sh"
 cd "$ROOT" || exit 2
 FROM=""
 if [ "${1-}" = "--from-results" ]; then FROM=${2-}; shift 2 || exit 2; fi
 SP=$ROOT/bin/spinel
 [ -x "$SP" ] || { echo "plan-check: build bin/spinel first" >&2; exit 2; }
-JOBS=${PLAN_CHECK_JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)}
+JOBS=${PLAN_CHECK_JOBS:-$(sp_nproc)}
 OUT=$(mktemp "${TMPDIR:-/tmp}/spinel-plan-check.XXXXXX") || exit 2
 PARTS=$(mktemp -d "${TMPDIR:-/tmp}/spinel-plan-check-parts.XXXXXX") || { rm -f "$OUT"; exit 2; }
 trap 'rm -rf "$PARTS"; rm -f "$OUT"' EXIT

@@ -53,7 +53,7 @@ rescue NotImplementedError => e
 end
 p $log
 
-# a plain super, a super under rescue, and a nil default: the mixin goes on
+# a plain super, a super under rescue, literal defaults, `return super`, a return after the super: the mixin goes on
 module Pa
   def self.append_features(base) = super
   def a = :a
@@ -66,5 +66,13 @@ module Pc
   def self.append_features(base, x = nil); super(base); end
   def c = :c
 end
-K = Class.new { include Pa; include Pb; include Pc }
-p [K.new.a, K.new.b, K.new.c]
+module Pd
+  def self.append_features(base, opts = {}, strict: false); return super(base); end
+  def d = :d
+end
+module Pe
+  def self.append_features(base); super; return; end
+  def e = :e
+end
+K = Class.new { include Pa; include Pb; include Pc; include Pd; include Pe }
+p [K.new.a, K.new.b, K.new.c, K.new.d, K.new.e]

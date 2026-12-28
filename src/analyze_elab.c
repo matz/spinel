@@ -32874,8 +32874,8 @@ static int lr_feat_ext_marks(Compiler *c, int mod, const char *name, LoadPoint p
   }
   return t;
 }
-/* Is every optional parameter default of def dn, positional or keyword, the literal nil? Another default runs code at
-   the call, `extra = ($log << :default)` */
+/* Is every optional parameter default of def dn, positional or keyword, a literal that runs no code (nil, true, a
+   number, a Symbol, a String, an empty Hash or Array)? Another default runs code at the call, `extra = ($log << 1)` */
 static int lr_feat_opt_defaults_nil(const NodeTable *nt, int dn) {
   int ps = dn >= 0 ? nt_ref(nt, dn, "parameters") : -1;
   if (ps < 0) return 1;
@@ -32885,17 +32885,40 @@ static int lr_feat_opt_defaults_nil(const NodeTable *nt, int dn) {
     const int *v = nt_arr(nt, ps, arrs[a], &n);
     for (int i = 0; i < n; i++) {
       int d = nt_ref(nt, v[i], "value");
-      if (d >= 0 && nt_kind(nt, d) != NK_NilNode) return 0;
+      if (d < 0) continue;
+      NodeKind k = nt_kind(nt, d);
+      if (k == NK_NilNode || k == NK_TrueNode || k == NK_FalseNode || k == NK_IntegerNode || k == NK_FloatNode ||
+          k == NK_SymbolNode || k == NK_StringNode) continue;
+      if (k == NK_HashNode || k == NK_KeywordHashNode) { int en = 0; nt_arr(nt, d, "elements", &en); if (en == 0) continue; }
+      if (k == NK_ArrayNode) { int en = 0; nt_arr(nt, d, "elements", &en); if (en == 0) continue; }
+      return 0;
     }
   }
   return 1;
+}
+/* Does no `return` of hook body hb run before its super: a return only in a statement after one that holds the super,
+   or `return super`? A return in an if ahead of the super may skip it */
+static int lr_feat_super_before_return(const NodeTable *nt, int hb) {
+  int n = 1, seen = 0;
+  const int *st = hb >= 0 && nt_kind(nt, hb) == NK_StatementsNode ? nt_arr(nt, hb, "body", &n) : &hb;
+  for (int i = 0; hb >= 0 && i < n; i++) {
+    int s = st[i];
+    if (!seen && nt_subtree_has_kind(nt, s, NK_ReturnNode)) {
+      if (nt_kind(nt, s) != NK_ReturnNode) return 0;
+      int ar = nt_ref(nt, s, "arguments"), an = 0;
+      const int *av = ar >= 0 ? nt_arr(nt, ar, "arguments", &an) : NULL;
+      if (an != 1 || !nt_is_super_kind(nt_kind(nt, av[0]))) return 0;
+    }
+    if (lr_node_has_super(nt, s)) seen = 1;
+  }
+  return seen;
 }
 /* Does the builder's hook left unrun (hb, def dn) only mix the module in, as Module's own hook would: a super that
    surely runs (one there, no `return`: a bare one mixes nothing in, nor does an empty body), that reaches Module's own
    hook (no module the hook's owner extends answers it, lr_hook_super_live), and no parameter default that runs code
    or a required keyword, which raises ArgumentError at the call */
 static int lr_feat_builder_super_only(Compiler *c, const NodeTable *nt, const LrEvent *v, int hb, int dn, LoadPoint p) {
-  if (!lr_node_has_super(nt, hb) || nt_subtree_has_kind(nt, hb, NK_ReturnNode)) return 0;
+  if (!lr_node_has_super(nt, hb) || !lr_feat_super_before_return(nt, hb)) return 0;
   if (lr_hook_super_live(c, v->mod, v->name, p) || !lr_feat_opt_defaults_nil(nt, dn)) return 0;
   int ps = dn >= 0 ? nt_ref(nt, dn, "parameters") : -1, kn = 0;
   const int *kv = ps >= 0 ? nt_arr(nt, ps, "keywords", &kn) : NULL;

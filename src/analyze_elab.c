@@ -18886,6 +18886,43 @@ int elab_only_inherited_words(Compiler *c, int cls, const char *name) {
     if (h->v[j].inherited != ELAB_YES) return 0;
   return 1;
 }
+/* Is node a statement of the body that makes class cls, not of a later reopening's, with nothing ahead of it there
+   that could ask the class (defs, words, accessors, aliases and mixins alone)? */
+static int lr_first_body_word(Compiler *c, int cls, int node) {
+  static const char *const quiet[] = { "private", "public", "protected", "module_function", "attr_reader", "attr_writer",
+                                       "attr_accessor", "attr", "alias_method", "include", "prepend", "extend",
+                                       "private_class_method", "private_constant", NULL };
+  const NodeTable *nt = c->nt;
+  const int *par = lr_par(c, 0);
+  int made = cls >= 0 && cls < c->nclasses ? c->classes[cls].def_node : -1, st = node;
+  while (node >= 0 && !nt_is_class_or_mod_kind(nt_kind(nt, node))) node = par[node];
+  if (node < 0 || node != made) return 0;
+  int n = 0, body = class_def_body(nt, made);
+  const int *ss = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
+  while (st >= 0 && par[st] != body) st = par[st];
+  for (int i = 0; i < n; i++) {
+    if (ss[i] == st) return 1;
+    NodeKind k = nt_kind(nt, ss[i]);
+    if (k == NK_DefNode || k == NK_AliasMethodNode) continue;
+    if (k != NK_CallNode || nt_ref(nt, ss[i], "receiver") >= 0 || nt_ref(nt, ss[i], "block") >= 0 ||
+        !str_in(nt_str(nt, ss[i], "name"), quiet)) return 0;
+  }
+  return 0;
+}
+/* See analyze.h. */
+int elab_own_word_entry(Compiler *c, int cls, const char *name) {
+  LoadRecord *r = c->lrec;
+  const LrHist *h = r && r->recorded && name ? lr_hist(r, cls, 0, name, 0) : NULL;
+  int entry = ELAB_NO;
+  for (int j = 0; h && j < h->n; j++) {
+    const LrDef *v = &h->v[j];
+    if (v->unplaced || v->may || lr_word_gated(c, v)) return ELAB_NO;
+    if (v->absent) continue;
+    if (v->kind != LR_VIS) entry = ELAB_NO;
+    else if (entry != ELAB_YES && v->inherited != ELAB_YES && lr_first_body_word(c, cls, v->node)) entry = v->inherited == ELAB_NO ? ELAB_YES : ELAB_UNKNOWN;
+  }
+  return entry;
+}
 
 typedef struct {
   Compiler *c;

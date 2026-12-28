@@ -50954,8 +50954,11 @@ static int sa_is_class(NodeTable *nt, int like) {
 static int sa_defined(NodeTable *nt, int like, int recv, const char *nm, int depth, int own) {
   int a[2] = { sa_read(nt, like, nm, depth), own ? fwd_new_node_like(nt, like, "FalseNode") : -1 };
   int b[2] = { sa_read(nt, like, nm, depth), own ? fwd_new_node_like(nt, like, "FalseNode") : -1 };
-  return sa_or(nt, like, sa_call(nt, like, recv, "method_defined?", a, own ? 2 : 1),
-               sa_call(nt, like, recv >= 0 ? sa_const(nt, like, "Object") : -1, "private_method_defined?", b, own ? 2 : 1));
+  int open = sa_call(nt, like, recv, "method_defined?", a, own ? 2 : 1);
+  int priv = sa_call(nt, like, recv >= 0 ? sa_const(nt, like, "Object") : -1, "private_method_defined?", b, own ? 2 : 1);
+  /* (a word's entry, `private :m` of an inherited m, has no body of the class's to keep: emit_method_defined_query) */
+  if (own) { nt_node_set_int(nt, open, "md_def_only", 1); nt_node_set_int(nt, priv, "md_def_only", 1); }
+  return sa_or(nt, like, open, priv);
 }
 static int sa_if(NodeTable *nt, int like, int pred, int then, int els) {
   int i = fwd_new_node_like(nt, like, "IfNode");

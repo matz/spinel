@@ -2208,6 +2208,8 @@ typedef enum {
      PB_ENUM_PROC serves walk inline at the call (cplan_each_split) */
   PB_ENUM_INLINE,
   PB_IO_IOCTL,
+  /* fcntl, sysseek, flock or advise of a boxed IO beside a program's own */
+  PB_IO_DESC,
   PB_NFAMILIES
 } PolyFamily;
 

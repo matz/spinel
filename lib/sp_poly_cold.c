@@ -21241,6 +21241,39 @@ sp_int sp_File_ioctl_args(sp_File *f, sp_PolyArray *a) {
   return sp_File_ioctl(f, a->data[0], a->len > 1 ? a->data[1] : sp_box_nil());
 }
 
+/* fcntl, sysseek, flock or advise (`name`) of a boxed handle with its
+   arguments gathered in `a`: the IO's arm beside a program's own method of
+   the name. A File::Stat has none of them, and flock is File's alone. */
+sp_RbVal sp_File_desc_args(sp_File *f, const char *name, sp_PolyArray *a) {
+  SP_GC_ROOT(f); SP_GC_ROOT(a);
+  int lock = strcmp(name, "flock") == 0, adv = strcmp(name, "advise") == 0;
+  if ((f->mode && (strcmp(f->mode, "stat") == 0 || strcmp(f->mode, "lstat") == 0)) ||
+      (lock && strcmp(sp_io_kind_name(f), "File") != 0))
+    sp_raise_poly_nomethod(name, sp_box_obj(f, SP_BUILTIN_IO));
+  sp_arity_check(a->len, 1, lock ? 1 : adv ? 3 : 2, NULL);
+  sp_RbVal first = sp_PolyArray_get(a, 0);
+  if (adv) {
+    if (first.tag != SP_TAG_SYM) sp_raise_cls("TypeError", "advice must be a Symbol");
+    static const char *const kinds[] = { "normal", "sequential", "random", "willneed", "dontneed", "noreuse" };
+    const char *kind = sp_sym_to_s((sp_sym)first.v.i);
+    int k = 0;
+    while (k < 6 && strcmp(kind, kinds[k]) != 0) k++;
+    if (k == 6) sp_raise_cls("NotImplementedError", sp_sprintf("Unsupported advice: %s", sp_poly_inspect(first)));
+    sp_RbVal ov = a->len > 1 ? sp_PolyArray_get(a, 1) : sp_box_nil(), lv = a->len > 2 ? sp_PolyArray_get(a, 2) : sp_box_nil();
+    SP_GC_ROOT_RBVAL(lv);
+    sp_int off = sp_poly_nil_p(ov) ? 0 : sp_poly_arg_int_chk(ov), len = sp_poly_nil_p(lv) ? 0 : sp_poly_arg_int_chk(lv);
+    sp_File_advise(f, kind, off, len);
+    return sp_box_nil();
+  }
+  sp_int n = sp_poly_arg_int_chk(first);
+  if (lock) return sp_File_flock(f, n);
+  sp_RbVal second = a->len > 1 ? sp_PolyArray_get(a, 1) : sp_box_int(0);
+  if (name[0] == 's') return sp_box_int(sp_File_sysseek(f, n, sp_io_whence(second)));
+  /* (true is 1, and false and nil are 0) */
+  sp_int m = !sp_poly_truthy(second) ? 0 : second.tag == SP_TAG_BOOL ? 1 : sp_poly_arg_int_chk(second);
+  return sp_box_int(sp_File_fcntl(f, n, m));
+}
+
 /* recvfrom_nonblock with its positional arguments gathered in `a` (a splat's
    among them) and its `exception:` value: converted in the order CRuby
    converts them, the flags ahead of the length */

@@ -5309,6 +5309,14 @@ static void emit_method_self_capture(Compiler *c, int id, const NodeTable *nt, i
     const char *bsym = bam_builtin_sym(c, mi, NULL);
     if (bsym && ty_is_string(receiver_type))
       emit_guarded_public_capture(c, id, bsym, comp_core_class(c, CORE_STRING), -1, b);
+    /* (an exception held by its own type, as a block's read of `rescue => e` is, may be of any subclass: its class
+       answers for the name's visibility as a boxed receiver's does) */
+    if (bsym && receiver_type == TY_EXCEPTION) {
+      int tv = ++g_tmp;
+      buf_printf(b, "sp_RbVal _t%d = sp_box_nullable_obj(_t%d, SP_BUILTIN_EXCEPTION); SP_GC_ROOT_RBVAL(_t%d); ",
+                 tv, st->self_tmp, tv);
+      emit_boxed_public_capture_closed(c, id, bsym, tv, b);
+    }
   }
 }
 

@@ -6623,13 +6623,14 @@ static void synth_hash_default(Compiler *c) {
 static int struct_iter_body(Compiler *c, int ci, const char *name) {
   NodeTable *nt = (NodeTable *)c->nt;
   ClassInfo *cls = &c->classes[ci];
-  int pair = sp_streq(name, "each_pair");
+  int pair = sp_streq(name, "each_pair"), index = sp_streq(name, "each_with_index");
   int *st = sp_xmalloc(sizeof(int) * (size_t)(cls->nmembers + 1)), n = 0;
   for (int j = 0; j < cls->nmembers; j++) {
     int v = ast_ivar_read(nt, cls->ivars[j]);
     if (pair) { int ya[2] = { ast_sym(nt, cls->ivars[j] + 1), v }; v = ast_array(nt, ya, 2); }
     int yn = nt_new_node(nt, "YieldNode");
-    nt_node_set_ref(nt, yn, "arguments", ast_args(nt, &v, 1));
+    int two[2] = { v, index ? nt_new_int(nt, j) : -1 };
+    nt_node_set_ref(nt, yn, "arguments", ast_args(nt, two, 1 + index));
     st[n++] = yn;
   }
   st[n++] = nt_new_node(nt, "SelfNode");
@@ -6674,7 +6675,18 @@ static int args_surely_some(const NodeTable *nt, int args) {
   }
   return 0;
 }
-/* A super in Struct class ci's own each or each_pair, written as Struct's method. A bare one (or `super()`) that hands
+/* `defined?(super)`, super node id one a builtin answers: its answer is written in its place */
+static int defined_super_answered(NodeTable *nt, int id) {
+  int d = nt_parents(nt)[id];
+  while (d >= 0 && (nt_kind(nt, d) == NK_ParenthesesNode || nt_kind(nt, d) == NK_StatementsNode)) d = nt_parents(nt)[d];
+  if (d < 0 || nt_kind(nt, d) != NK_DefinedNode) return 0;
+  nt_node_reset(nt, d, "StringNode");
+  nt_node_set_str(nt, d, "unescaped", "super");
+  nt_node_set_str(nt, d, "content", "super");
+  nt_str_freeze(nt, d);
+  return 1;
+}
+/* A super in Struct class ci's own each, each_pair or each_with_index, written as Struct's method. A bare one (or `super()`) that hands
    on the caller's block runs the iterator in place; one with a block of its own (or a `&` argument) calls it with that
    block and its arguments, of which it takes none, under a name of its own. One that hands on arguments and no block of
    its own gives them first to a method that takes none and does nothing, whose call checks their count. */
@@ -6702,7 +6714,7 @@ static void struct_iter_super_rewrite(Compiler *c, int ci, const char *name) {
     int id = ids[q];
     NodeKind k = nt_kind(nt, id);
     if (k != NK_SuperNode && k != NK_ForwardingSuperNode) continue;
-    if (comp_scope_of(c, id) != &c->scopes[mi]) continue;
+    if (comp_scope_of(c, id) != &c->scopes[mi] || defined_super_answered(nt, id)) continue;
     if (nt_ref(nt, id, "block") >= 0) {
       int first = nt->count, sc = id < c->node_cap ? c->nscope[id] : mi, args = nt_ref(nt, id, "arguments");
       if (k == NK_ForwardingSuperNode) {   /* (a bare one passes the method's own parameters on) */
@@ -6888,6 +6900,7 @@ static void synth_struct_each(Compiler *c) {
     if (cls->nmembers > 0) refuse_struct_each_super_below_written(c, ci);
     struct_iter_super_rewrite(c, ci, "each");
     struct_iter_super_rewrite(c, ci, "each_pair");
+    if (!struct_each_hand_written(c, ci)) struct_iter_super_rewrite(c, ci, "each_with_index");   /* (else Enumerable's would walk that each) */
     cls = &c->classes[ci];
     if (cls->nmembers == 0) continue;
     int own_each = struct_iter_written(c, ci, "each");
@@ -55137,7 +55150,7 @@ static int reopen_enum_super(Compiler *c, const Scope *st, const char *mname, in
    receiver itself, and in a class whose each or to_a the program writes */
 static int struct_enum_super(Compiler *c, const Scope *st, const char *mname) {
   static const char *const self_ans[] = { "each_entry", "each_with_index", "each_slice", "each_cons", "reverse_each", "each_with_object", NULL };
-  /* (to_a and to_h are Struct's own, each_with_index has a def made for each Struct class) */
+  /* (to_a and to_h are Struct's own, each_with_index over the members struct_iter_super_rewrite wrote) */
   static const char *const left[] = { "to_a", "to_h", "each_with_index", "lazy", NULL };
   if (!st || st->class_id < 0 || core_method_vis("Enumerable", mname, 0, NULL) != 1) return 0;
   for (int i = 0; left[i]; i++) if (sp_streq(left[i], mname)) return 0;
@@ -55235,15 +55248,7 @@ static void lower_builtin_supers(Compiler *c) {
                      (comp_enum_reaches(c, st->class_id) || prog_enum || reopen_enum || an_builtin_root_enum_super(c, st->class_id, mname)) &&
                      (ecopy >= 0 || core_method_vis("Enumerable", mname, 0, NULL) == 1);   /* (not is_array_enum_method's Array-only extras: join) */
     if (path == BSP_NONE && !enum_super) continue;
-    int asked = nt_parents(nt)[id];
-    while (enum_super && asked >= 0 && (nt_kind(nt, asked) == NK_ParenthesesNode || nt_kind(nt, asked) == NK_StatementsNode)) asked = nt_parents(nt)[asked];
-    if (enum_super && asked >= 0 && nt_kind(nt, asked) == NK_DefinedNode) {   /* (`defined?(super)`: there is one) */
-      nt_node_reset(nt, asked, "StringNode");
-      nt_node_set_str(nt, asked, "unescaped", "super");
-      nt_node_set_str(nt, asked, "content", "super");
-      nt_str_freeze(nt, asked);
-      continue;
-    }
+    if (enum_super && defined_super_answered(nt, id)) continue;
     int blk = nt_ref(nt, id, "block");
     int kfn = path == BSP_KERNEL;
     /* (a `super(...)` that passes what a bare super does, SAS_BARE, is spelled as one: the slots the calls' arity gave

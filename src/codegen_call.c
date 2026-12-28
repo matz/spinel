@@ -25307,9 +25307,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
     int value_gap = cplan_missing_value_method(c, id, grt, name);
     /* (a Random asked for a method its reopening adds later has none here) */
     int random_later = grt == TY_RANDOM && name && !builtin_method_known("Random", name) && !builtin_object_method_known(name) &&
-                       comp_core_class(c, CORE_RANDOM) >= 0 && runs_before_each_def(c, id, comp_core_class(c, CORE_RANDOM), name) &&
-                       /* (a splat or keywords beside a block operand are not staged ahead of it below) */
-                       (nt_call_block_arg(nt, id) < 0 || !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS));
+                       comp_core_class(c, CORE_RANDOM) >= 0 && runs_before_each_def(c, id, comp_core_class(c, CORE_RANDOM), name);
     if (random_later || grt == TY_POLY || grt == TY_NIL || grt == TY_INT || grt == TY_UNKNOWN || value_gap ||
         /* (a call of a method that only raises: this one is never made) */
         grt == TY_VOID ||
@@ -25412,7 +25410,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
       else if (g_gate_raise) {
         Buf bo = {0};
         /* (a block argument that runs code, `x.nothing(2, &made)`, runs ahead of the raise) */
-        if (random_later || (nm && recv >= 0 && !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING)))
+        if (nm && recv >= 0 && !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING))
           gap_block_arg(c, id, &bo);
         if (bo.p && !random_later) emit_miss_after_block_arg(c, recv, nm, argc, argv, bo.p, dflt, b);
         else if (bo.p) emit_miss_after_block(c, id, recv, nm, argc, argv, bo.p, dflt, b);

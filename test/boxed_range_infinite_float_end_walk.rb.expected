@@ -1,0 +1,29 @@
+4
+6
+4
+4
+4
+4
+:none
+:none
+:none
+:none
+4
+9
+4
+4
+7
+[4, 3]
+[4, 0]
+4
+4
+[1, 2, 3]
+[1]
+10
+4
+3
+0
+true
+false
+TypeError: can't iterate from Float
+TypeError: can't iterate from NilClass

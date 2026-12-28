@@ -3776,6 +3776,9 @@ void cplan_send_arity_free(CplanSendArity *p);
    SP_VIS_PUBLIC. Caller frees. */
 typedef struct { int cls, singleton, mi, expected, vis; } CplanSendTarget;
 CplanSendTarget *cplan_send_arity_targets(Compiler *c, int id, const CplanSendArity *p, const char *name, int *n);
+/* Whether a dynamic send's receiver may be an OpenStruct whose missing-member
+   dispatch should run before raising NoMethodError. */
+int cplan_send_may_ostruct(Compiler *c, int recv);
 
 /* Guard cell numbers gating class `ci`'s singleton-ancestry membership in
    module `mod` via method-body `extend`: returns 0 if `ci` (or a superclass)

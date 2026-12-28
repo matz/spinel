@@ -145,8 +145,7 @@ void emit_null_guarded_call(Compiler *c, int recv, TyKind rt, const char *fn, co
 }
 
 const char *g_ext_init_name = NULL;
-const char *g_ext_entries = NULL;
-const char *g_ext_classes = NULL;      /* --ext-class: classes whose instance methods the library exports by name */
+/* g_ext_entries and g_ext_classes are defined in compiler.c. */
 const char *g_ext_target = NULL;       /* --ext cruby: generate the host shim */
 const char *g_ext_feature = NULL;      /* Init_<feature> / require name (from -o) */
 char *g_ext_header_text = NULL;
@@ -4527,11 +4526,11 @@ static void cdefer_clear(void) {
 }
 
 /* The literals in a parameter default under `id`: emitted at the call site, where the frame live is not the
-   method's (dflt_home: emit_proc_literal_here) */
-static void mark_default_literals(NodeTable *nt, int id) {
-  if (id < 0) return;
+   method's (g_cgp.dflt_home: emit_proc_literal_here) */
+static void mark_default_literals(const NodeTable *nt, int id) {
+  if (id < 0 || id >= g_cgp.dflt_home_n) return;
   NodeKind k = nt_kind(nt, id);
-  if (k == NK_LambdaNode || (k == NK_CallNode && nt_ref(nt, id, "block") >= 0)) nt_node_set_int(nt, id, "dflt_home", 1);
+  if (k == NK_LambdaNode || (k == NK_CallNode && nt_ref(nt, id, "block") >= 0)) g_cgp.dflt_home[id] = 1;
   int ch;
   for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); ) mark_default_literals(nt, ch);
 }
@@ -14428,7 +14427,8 @@ static void emit_proc_rehome_fill(Compiler *c, int create, const char *cv) {
   /* (a literal in a parameter default has a frame nothing else reads, in a program that asks for it) */
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "%s->_rehome = %s();\n", cv,
-             g_cgp.records_re_home && nt_int(nt, create, "dflt_home", 0) ? "sp_re_home_detached" : "sp_re_home");
+             g_cgp.records_re_home && create >= 0 && create < g_cgp.dflt_home_n && g_cgp.dflt_home[create]
+               ? "sp_re_home_detached" : "sp_re_home");
   /* (the box may be new, and its allocation may have promoted the capture) */
   if (g_cgp.records_re_home) {
     emit_indent(g_pre, g_indent);
@@ -14683,68 +14683,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
 }
 
 /* Emit the struct + the constructor (sp_<Class>_new) for one class. */
-/* Returns 1 if the class name shadows a built-in runtime type (no struct/new to emit). */
-int is_builtin_reopen(const char *name) {
-  return is_builtin_reopen_name(name) || io_family_name(name) ||
-         is_builtin_exception_name(name);
-}
-/* ...asked of class ci, once per class table (comp_class_shape_gen, as
-   class_is_exc_subclass keeps its answers): the poly block dispatch asks
-   it of every class for each call it weighs, and the share facts weigh
-   every boxed block call each time they are built. */
-static unsigned char *g_breopen;
-static int g_breopen_n = -1;
-static unsigned g_breopen_gen, g_breopen_pgen;
-static const Compiler *g_breopen_c;
-int class_is_builtin_reopen(Compiler *c, int ci) {
-  if (ci < 0 || ci >= c->nclasses) return 0;
-  if (g_breopen_c != c || g_breopen_n != c->nclasses || g_breopen_gen != comp_class_shape_gen() ||
-      g_breopen_pgen != comp_class_path_gen()) {
-    free(g_breopen);
-    g_breopen = calloc((size_t)c->nclasses + 1, 1);
-    g_breopen_n = c->nclasses; g_breopen_gen = comp_class_shape_gen(); g_breopen_pgen = comp_class_path_gen(); g_breopen_c = c;
-  }
-  if (g_breopen && g_breopen[ci]) return g_breopen[ci] == 2;
-  int yes = !comp_class_in_namespace(c, ci) && is_builtin_reopen(c->classes[ci].name);
-  if (g_breopen) g_breopen[ci] = (unsigned char)(yes ? 2 : 1);
-  return yes;
-}
-
-/* Returns 1 if n is a known built-in exception class name. */
-/* Returns 1 if user class ci (or any ancestor) directly inherits a builtin exception. */
-/* The answers, per class: 0 not asked yet, 1 no, 2 yes. The walk below reads
-   the class table (its parent links, or the superclass names where a link
-   is not yet made) and the superclass nodes, so the answers hold while the
-   table keeps its count and its shape (comp_class_shape_gen); the poly
-   dispatch asks for every class of every candidate list it resolves. */
-static unsigned char *g_excsub;
-static int g_excsub_n = -1;
-static unsigned g_excsub_gen;
-static const Compiler *g_excsub_c;
-int class_is_exc_subclass(Compiler *c, int ci) {
-  if (g_excsub_c != c || g_excsub_n != c->nclasses || g_excsub_gen != comp_class_shape_gen()) {
-    free(g_excsub);
-    g_excsub = sp_xcalloc((size_t)c->nclasses + 1, 1);
-    g_excsub_n = c->nclasses; g_excsub_gen = comp_class_shape_gen(); g_excsub_c = c;
-  }
-  int memo = g_excsub && ci >= 0 && ci < g_excsub_n;
-  if (memo && g_excsub[ci]) return g_excsub[ci] == 2;
-  int ans = 0;
-  for (int k = ci, guard = 0; k >= 0 && guard < 256; guard++) {
-    int sc = class_def_super(c->nt, c->classes[k].def_node);
-    const char *sn = sc >= 0 ? key_name(c, sc) : NULL;
-    if (superclass_builtin_exc_name(c, c->nt, sc)) { ans = 1; break; }
-    int next = c->classes[k].parent;
-    /* The parent links are not resolved yet when the rescue-arm specialization
-       asks, so a two-level chain (`class B < A; class A < StandardError`) ended
-       the walk at B. Follow the superclass by name instead (#3707). */
-    if (next < 0 && sn) next = const_node_class_index(c, sc);
-    if (next == k) break;
-    k = next;
-  }
-  if (memo) g_excsub[ci] = (unsigned char)(ans ? 2 : 1);
-  return ans;
-}
+/* is_builtin_reopen, class_is_builtin_reopen, class_is_exc_subclass live in compiler.c. */
 
 /* Can the program set an exception's @path, which LoadError#path answers
    (sp_exc_ivar_get_fn): an exception class of its own declares it, or it
@@ -14832,78 +14771,7 @@ int obj_default_name(Compiler *c, int ci, const char *obj, char *name, size_t nn
   return 0;
 }
 
-/* Build the full Ruby-style qualified name ("ActiveRecord::RecordNotFound") for
-   class index ci by walking enclosing_class up to the top level. */
-const char *class_ruby_name(Compiler *c, int ci) {
-  if (ci < 0 || ci >= c->nclasses) return NULL;
-  /* a synthesized singleton subclass answers with its parent's name (CRuby's
-     singleton class is invisible to #class / inspect / #name). */
-  ci = singleton_visible_ci(c, ci);
-  /* a native_struct declared under a qualified name ("IO::Buffer") carries
-     it here directly -- the class is leaf-keyed and has no enclosing-class
-     chain to rebuild the path from (see register_ffi_decls) */
-  if (c->classes[ci].ruby_name_cache) return c->classes[ci].ruby_name_cache;
-  /* builtins/queue.rb's classes show as the builtin each stands under */
-  const char *qb = comp_queue_wrapper(c, ci);
-  if (qb) return sp_streq(qb, "Queue") ? "Thread::Queue" : "Thread::SizedQueue";
-  /* collect ancestry. An encloser that carries its name (a class under a
-     builtin, `module Comparable::Ext`, or one whose leaf collided) gives the
-     whole path above it. */
-  int chain_buf[16], *chain = chain_buf, depth = 0, cap = 16;
-  for (int k = ci; k >= 0 && depth < 1024; ) {
-    if (depth >= cap) {
-      int ncap = cap * 2;
-      int *nc = sp_xmalloc(sizeof(int) * (size_t)ncap);
-      memcpy(nc, chain, sizeof(int) * (size_t)depth);
-      if (chain != chain_buf) free(chain);
-      chain = nc;
-      cap = ncap;
-    }
-    chain[depth++] = k;
-    if (k != ci && c->classes[k].ruby_name_cache) break;
-    k = c->classes[k].enclosing_class;
-    /* a reopened Object's constants are top-level ones: CRuby names
-       `class Object; B = Class.new; end` B, not Object::B */
-    if (k >= 0 && k == comp_core_class(c, CORE_OBJECT)) break;
-  }
-  if (depth == 1) { if (chain != chain_buf) free(chain); return c->classes[ci].name; } /* top-level: no qualification needed */
-  /* Built once and kept on the class. This used to answer out of a shared
-     static buffer, so the name was only good until the NEXT call -- and a
-     caller that took it, emitted an expression, and then wrote it into a
-     message got whichever class that expression asked about. It named the
-     wrong class in a TypeError, and made every `is_a?` compare its receiver
-     against itself (#4133). The name is derived from immutable class data, so
-     caching it is also less work. */
-  if (c->classes[ci].ruby_name_cache) { if (chain != chain_buf) free(chain); return c->classes[ci].ruby_name_cache; }
-  size_t total = 0;
-  int parts = 0;
-  for (int i = depth - 1; i >= 0; i--) {
-    const char *seg = elab_class_walk_name(c, chain[i]);
-    if (i == depth - 1 && i > 0 && c->classes[chain[i]].ruby_name_cache) seg = c->classes[chain[i]].ruby_name_cache;
-    else if (!seg) continue;
-    if (parts++) total += 2;
-    total += strlen(seg);
-  }
-  char *buf = sp_xmalloc(total + 1);
-  char *wp = buf;
-  parts = 0;
-  for (int i = depth - 1; i >= 0; i--) {
-    const char *seg = elab_class_walk_name(c, chain[i]);
-    if (i == depth - 1 && i > 0 && c->classes[chain[i]].ruby_name_cache) seg = c->classes[chain[i]].ruby_name_cache;
-    else if (!seg) continue;
-    if (parts++) { memcpy(wp, "::", 2); wp += 2; }
-    size_t sl = strlen(seg);
-    memcpy(wp, seg, sl);
-    wp += sl;
-  }
-  *wp = '\0';
-  c->classes[ci].ruby_name_cache = buf;
-  c->classes[ci].ruby_name_derived = 1;
-  if (depth > 1 && (c->classes[chain[depth - 1]].ruby_name_cache || strstr(buf, "__")))
-    comp_class_path_moved_at(ci);
-  if (chain != chain_buf) free(chain);
-  return c->classes[ci].ruby_name_cache;
-}
+/* class_ruby_name lives in compiler.c. */
 
 /* The C function (sp_<Class>_inspect / _to_s) that stringifies an object of
    class `cid`, or NULL when none applies (a plain object with no inspect/to_s).
@@ -23763,11 +23631,7 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
   emit_super_instance_target(c, id, s, mi, b);
 }
 
-/* The class at the root of the program's superclass chain. */
-int class_chain_root(Compiler *c, int cid) {
-  while (cid >= 0 && c->classes[cid].parent >= 0) cid = c->classes[cid].parent;
-  return cid;
-}
+/* class_chain_root lives in compiler.c. */
 
 /* A reopened builtin at the root supplies its own comparator, rather than
    its superclass's. Other callers of class_builtin_parent still ask for
@@ -29032,106 +28896,7 @@ int write_text_file(const char *path, const char *text) {
 }
 
 /* ---- top level ---- */
-
-/* The builtin class directly above a user class that has no user superclass:
-   Struct (-145) or Data (-146) for a Struct.new / Data.define class, the named
-   builtin for `class E < StandardError`, Object (-116) otherwise. This is the
-   row the generated sp_class_superclass table carries for the class, so the
-   runtime's is_a? walk and the compile-time case arm read one answer. */
-int class_builtin_superclass(Compiler *c, int i) {
-  if (i >= 0 && i < c->nclasses) {
-    unsigned cver = c->nt->const_ver, tgen = comp_table_gen, shape = comp_class_shape_gen();
-    int ckey = (elab_const_keys_gen(c) << 1) | (elab_is_recorded(c) != 0);
-    if (!c->cbs_memo.ans || c->cbs_memo.ncls != c->nclasses || c->cbs_memo.nconsts != c->nconsts ||
-        c->cbs_memo.const_ver != cver || c->cbs_memo.tgen != tgen || c->cbs_memo.shape != shape ||
-        c->cbs_memo.ckey_gen != ckey) {
-      free(c->cbs_memo.ans);
-      c->cbs_memo.ans = sp_xcalloc((size_t)c->nclasses, sizeof(int));
-      c->cbs_memo.ncls = c->nclasses;
-      c->cbs_memo.nconsts = c->nconsts;
-      c->cbs_memo.const_ver = cver;
-      c->cbs_memo.tgen = tgen;
-      c->cbs_memo.shape = shape;
-      c->cbs_memo.ckey_gen = ckey;
-    }
-    if (c->cbs_memo.ans[i]) return c->cbs_memo.ans[i];
-  }
-  int builtin_par = c->classes[i].is_struct ? (c->classes[i].is_data ? -146 : -145)
-                                            : -116;  /* Object */
-  int sc_node = class_def_super(c->nt, c->classes[i].def_node);
-  if (sc_node >= 0) {
-    NodeKind sc_k = nt_kind(c->nt, sc_node);
-    const char *sc_nm = (nt_is_const_ref_kind(sc_k)) ? key_name(c, sc_node) : NULL;
-    /* an exception path is read whole: the leaf of Math::DomainError,
-       "DomainError", has no id, and the class sat under Object */
-    const char *exc_nm = superclass_builtin_exc_name(c, c->nt, sc_node);
-    if (exc_nm) sc_nm = exc_nm;
-    /* a constant that holds a builtin (`Impl = ::Hash`), written once (const_single_write) */
-    int sc_top = sc_k == NK_ConstantReadNode || (sc_k == NK_ConstantPathNode && nt_ref(c->nt, sc_node, "parent") < 0);   /* (`Impl` or `::Impl`) */
-    int sc_cur = sc_node;
-    for (int d = 0; sc_nm && sc_top && builtin_class_id(sc_nm) == 0 && d < 8; d++) {
-      int sci = const_node_class_index(c, sc_cur);
-      if (sci >= 0 && !class_is_builtin_reopen(c, sci)) break;
-      int w = const_single_write(c, sc_nm), v = w >= 0 ? nt_ref(c->nt, w, "value") : -1;
-      sc_cur = v;
-      sc_k = v >= 0 ? nt_kind(c->nt, v) : NK_NONE;
-      sc_nm = nt_is_const_ref_kind(sc_k) ? key_name(c, v) : NULL;
-      sc_top = sc_k == NK_ConstantReadNode || (sc_k == NK_ConstantPathNode && nt_ref(c->nt, v, "parent") < 0);
-      /* (a qualified target names a builtin only as Thread's, as builtin_value_superclass reads one:
-         `Other::Hash` is another module's constant) */
-      if (sc_nm && !sc_top) {
-        int pp = nt_ref(c->nt, v, "parent");
-        const char *pn = pp >= 0 && nt_kind(c->nt, pp) == NK_ConstantReadNode ? nt_str(c->nt, pp, "name") : NULL;
-        if (!pn || !sp_streq(pn, "Thread")) sc_nm = NULL;
-      }
-    }
-    /* For a qualified constant path (e.g., M::Hash = ::BasicObject), resolve through
-       the load record first so the leaf name does not shadow a core alias. */
-    int resolved_core = 0;
-    if (!sc_top && !exc_nm && elab_is_recorded(c)) {
-      int core = -1;
-      (void)elab_class_ref_at(c, sc_node, &core);
-      if (core >= 0) {
-        int bid = builtin_class_id(core_class_name(core));
-        if (bid != 0) { builtin_par = bid; resolved_core = 1; }
-      }
-    }
-    if (!resolved_core && sc_nm) { int bid = builtin_class_id(sc_nm); if (bid != 0) builtin_par = bid; }
-    if (!resolved_core && builtin_par == -116 && elab_is_recorded(c)) {
-      int core = -1;
-      (void)elab_class_ref_at(c, sc_node, &core);
-      if (core >= 0) {
-        int bid = builtin_class_id(core_class_name(core));
-        if (bid != 0) builtin_par = bid;
-      }
-    }
-  }
-  if (i >= 0 && i < c->nclasses) c->cbs_memo.ans[i] = builtin_par;
-  return builtin_par;
-}
-
-/* The name of the builtin exception directly above user class `i` when that
-   exception has no builtin cls_id (LoadError, SystemCallError, Errno::*, ...),
-   else NULL. class_builtin_superclass has no id to answer for those and says
-   Object; the runtime knows them by name (sp_exc_parent_of_name carries their
-   chain), so the generated superclass table names them instead, and every
-   walk that goes through it -- #superclass, #ancestors, is_a?, Module#<,
-   Module#=== -- continues up the real exception chain. */
-const char *class_builtin_superclass_name(Compiler *c, int i) {
-  if (c->classes[i].is_struct) return NULL;
-  int sc_node = class_def_super(c->nt, c->classes[i].def_node);
-  if (sc_node < 0) return NULL;
-  const char *sc_nm = superclass_builtin_exc_name(c, c->nt, sc_node);
-  if (!sc_nm || builtin_class_id(sc_nm) != 0) return NULL;
-  return errno_canonical_name(sc_nm);
-}
-
-/* The builtin class above the whole user chain of `cid`: walk the user
-   superclasses to the root and answer that root's builtin superclass. */
-int class_builtin_parent(Compiler *c, int cid) {
-  int k = class_chain_root(c, cid);
-  return k >= 0 ? class_builtin_superclass(c, k) : -116;
-}
+/* class_builtin_superclass, class_builtin_superclass_name, class_builtin_parent live in compiler.c. */
 
 /* Does node i sit in a method codegen does not write out (one nothing
    reaches, scope_written)? Its code is no code of the program's, so
@@ -29790,8 +29555,12 @@ static void scan_prologue_features(Compiler *c) {
     .view_depth = view_depth,
   };
   poll_plan_set_env(&penv);
-  for (int i = 0; g_cgp.records_re_home && i < nt->count; i++)
-    if (nt_kind(nt, i) == NK_DefNode) mark_default_literals((NodeTable *)nt, nt_ref(nt, i, "parameters"));
+  if (g_cgp.records_re_home && nt->count > 0) {
+    g_cgp.dflt_home = sp_xcalloc((size_t)nt->count, 1);
+    g_cgp.dflt_home_n = nt->count;
+    for (int i = 0; i < nt->count; i++)
+      if (nt_kind(nt, i) == NK_DefNode) mark_default_literals(nt, nt_ref(nt, i, "parameters"));
+  }
   /* A non-empty symbol table needs the symbol runtime, unless it holds
      nothing but names an FFI directive's arguments spell (the analysis
      interns `ffi_func :f, [:int], :int`'s Symbols too) and no other Symbol
@@ -35816,13 +35585,5 @@ void codegen_caches_free(const Compiler *c) {
   if (g_sjn_nt == c->nt) {
     free(g_sjn_state); g_sjn_state = NULL;
     g_sjn_nscopes = 0; g_sjn_nt = NULL;
-  }
-  if (g_breopen_c == c) {
-    free(g_breopen); g_breopen = NULL;
-    g_breopen_n = -1; g_breopen_gen = 0; g_breopen_c = NULL;
-  }
-  if (g_excsub_c == c) {
-    free(g_excsub); g_excsub = NULL;
-    g_excsub_n = -1; g_excsub_gen = 0; g_excsub_c = NULL;
   }
 }

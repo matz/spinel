@@ -3855,8 +3855,16 @@ int        comp_cycle_object(Compiler *c, int recv);   /* the program object a c
 /* The one write of constant `name` in the program (a ConstantWriteNode), or -1 where it is written
    never or more than once: an alias (`Impl = ::Hash`, `Impl = Base`) is followed through it. */
 int        const_single_write(Compiler *c, const char *name);   /* analyze_scope.c */
-int        class_builtin_parent(Compiler *c, int cid);   /* codegen.c: the builtin class above the user chain of the class */
-int        class_is_exc_subclass(Compiler *c, int ci);   /* analyze.c */
+int        is_builtin_reopen(const char *name);
+int        class_is_builtin_reopen(Compiler *c, int ci);
+int        class_is_exc_subclass(Compiler *c, int ci);
+const char *class_ruby_name(Compiler *c, int ci);
+int        class_chain_root(Compiler *c, int cid);
+int        class_builtin_superclass(Compiler *c, int i);
+const char *class_builtin_superclass_name(Compiler *c, int i);
+int        class_builtin_parent(Compiler *c, int cid);
+int        class_is_comparable(Compiler *c, int cid);
+int        class_struct_kind(Compiler *c, int cid);
 /* By class id, whether an exception of the class runs a method_missing of the program's for a name it lacks, and in
    *other that of an exception none of the program's classes is above; *yields where such a hook yields. NULL where none
    does. The caller frees it. (analyze_desugar.c) */
@@ -4072,6 +4080,7 @@ const char *comp_resolve_alias_ex(Compiler *c, int class_id, const char *name, i
    YieldNode, one entry, many call sites -- #3784). Returns 0 when the node is
    not a yield in a spliced context. */
 extern int (*sp_yield_site_type_hook)(const Compiler *c, int id, TyKind *out);
+extern int g_scopes_settled;   /* analysis done: scope/class query caches may stay frozen */
 
 /* A node's type: see comp_ty_edits. The node's slots belong to its scope. */
 static inline void comp_touch_node(Compiler *c, int id) {

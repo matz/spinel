@@ -3565,3 +3565,32 @@ static NtWalkAction nt_param_binds_cb(const NodeTable *nt, int id, int depth, vo
 int nt_param_binds(const NodeTable *nt, int id, const char *name) {
   return nt_walk_preorder(nt, id, nt_param_binds_cb, (void *)name);
 }
+
+/* Reconstruct the written constant path of a ConstantPathNode / ConstantReadNode
+   into `out`, dropping a leading `Object::` (Object's constants are top-level,
+   #3976). Stops at any non-constant prefix (`BLOCK::CODE`). */
+void const_path_written(const NodeTable *nt, int id, char *out, size_t cap) {
+  const char *parts[16];
+  int n = 0, cur = id;
+  while (cur >= 0 && n < 16) {
+    const char *t = nt_type(nt, cur);
+    NodeKind k = nt_kind(nt, cur);
+    const char *nm = t ? nt_str(nt, cur, "name") : NULL;
+    /* a leaf renamed to the builtin class it aliases is shown as written */
+    if (nm && nt_str(nt, cur, "written_name")) nm = nt_str(nt, cur, "written_name");
+    if (!nm || !*nm) break;
+    if (k == NK_ConstantPathNode) { parts[n++] = nm; cur = nt_ref(nt, cur, "parent"); }
+    else if (k == NK_ConstantReadNode) { parts[n++] = nm; break; }
+    else break;
+  }
+  if (n > 1 && sp_streq(parts[n - 1], "Object")) n--;
+  size_t off = 0;
+  out[0] = 0;
+  for (int i = n - 1; i >= 0; i--) {
+    int w = snprintf(out + off, off < cap ? cap - off : 0, "%s%s",
+                     i == n - 1 ? "" : "::", parts[i]);
+    if (w < 0) break;
+    off += (size_t)w;
+    if (off >= cap) { out[cap - 1] = 0; break; }
+  }
+}

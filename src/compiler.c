@@ -725,6 +725,18 @@ static void comp_class_free(ClassInfo *ci) {
   free_str_vec(ci->included_mod_names, ci->nincluded_mod_names);
 }
 static void comp_static_caches_free(const Compiler *c);
+int (*sp_yield_site_type_hook)(const Compiler *c, int id, TyKind *out) = NULL;
+int g_scopes_settled = 0;
+const char *g_ext_entries = NULL;
+const char *g_ext_classes = NULL;      /* --ext-class: classes whose instance methods the library exports by name */
+static unsigned char *g_breopen;
+static int g_breopen_n = -1;
+static unsigned g_breopen_gen, g_breopen_pgen;
+static const Compiler *g_breopen_c;
+static unsigned char *g_excsub;
+static int g_excsub_n = -1;
+static unsigned g_excsub_gen;
+static const Compiler *g_excsub_c;
 
 void comp_free(Compiler *c) {
   if (!c) return;
@@ -3758,7 +3770,7 @@ static int chain_lookup_alias_pf(Compiler *c, int class_id, const char *name, in
   if (m < 0 || !c->scopes[m].pf_clone || !c->scopes[m].name || sp_streq(c->scopes[m].name, base)) return -1;
   return c->scopes[m].pf_clone - 1;
 }
-int class_builtin_parent(Compiler *c, int cid);   /* codegen.c */
+/* class_builtin_parent is declared in compiler.h. */
 /* The program's reopenings of the builtin classes and modules that root's builtin superclass descends from, in
    CRuby's lookup order, into out (at most cap); how many. A reopening that is a class of root's own chain is asked
    there already. */
@@ -10022,6 +10034,14 @@ static void comp_static_caches_free(const Compiler *c) {
     free(g_shn); g_shn = NULL;
     g_shn_cap = g_shn_n = g_shn_scopes = 0; g_shn_c = NULL;
   }
+  if (g_breopen_c == c) {
+    free(g_breopen); g_breopen = NULL;
+    g_breopen_n = -1; g_breopen_gen = 0; g_breopen_pgen = 0; g_breopen_c = NULL;
+  }
+  if (g_excsub_c == c) {
+    free(g_excsub); g_excsub = NULL;
+    g_excsub_n = -1; g_excsub_gen = 0; g_excsub_c = NULL;
+  }
 }
 
 /* ---- Core Compiler / Scope / Class queries (shared by analyzer and codegen) ---- */
@@ -10117,4 +10137,258 @@ int scope_is_initialize(const Scope *s) {
   size_t n = strlen(u);
   if (n > 3 && strcmp(u + n - 3, "#pf") == 0) n -= 3;
   return n == 10 && strncmp(u, "initialize", 10) == 0;
+}
+
+/* Returns 1 if the class name shadows a built-in runtime type (no struct/new to emit). */
+int is_builtin_reopen(const char *name) {
+  return is_builtin_reopen_name(name) || io_family_name(name) ||
+         is_builtin_exception_name(name);
+}
+/* ...asked of class ci, once per class table (comp_class_shape_gen, as
+   class_is_exc_subclass keeps its answers). */
+int class_is_builtin_reopen(Compiler *c, int ci) {
+  if (ci < 0 || ci >= c->nclasses) return 0;
+  if (g_breopen_c != c || g_breopen_n != c->nclasses || g_breopen_gen != comp_class_shape_gen() ||
+      g_breopen_pgen != comp_class_path_gen()) {
+    free(g_breopen);
+    g_breopen = calloc((size_t)c->nclasses + 1, 1);
+    g_breopen_n = c->nclasses; g_breopen_gen = comp_class_shape_gen(); g_breopen_pgen = comp_class_path_gen(); g_breopen_c = c;
+  }
+  if (g_breopen && g_breopen[ci]) return g_breopen[ci] == 2;
+  int yes = !comp_class_in_namespace(c, ci) && is_builtin_reopen(c->classes[ci].name);
+  if (g_breopen) g_breopen[ci] = (unsigned char)(yes ? 2 : 1);
+  return yes;
+}
+
+/* Returns 1 if user class ci (or any ancestor) directly inherits a builtin exception. */
+int class_is_exc_subclass(Compiler *c, int ci) {
+  if (g_excsub_c != c || g_excsub_n != c->nclasses || g_excsub_gen != comp_class_shape_gen()) {
+    free(g_excsub);
+    g_excsub = sp_xcalloc((size_t)c->nclasses + 1, 1);
+    g_excsub_n = c->nclasses; g_excsub_gen = comp_class_shape_gen(); g_excsub_c = c;
+  }
+  int memo = g_excsub && ci >= 0 && ci < g_excsub_n;
+  if (memo && g_excsub[ci]) return g_excsub[ci] == 2;
+  int ans = 0;
+  for (int k = ci, guard = 0; k >= 0 && guard < 256; guard++) {
+    int sc = class_def_super(c->nt, c->classes[k].def_node);
+    const char *sn = sc >= 0 ? key_name(c, sc) : NULL;
+    if (superclass_builtin_exc_name(c, c->nt, sc)) { ans = 1; break; }
+    int next = c->classes[k].parent;
+    /* The parent links are not resolved yet when the rescue-arm specialization
+       asks, so a two-level chain (`class B < A; class A < StandardError`) ended
+       the walk at B. Follow the superclass by name instead (#3707). */
+    if (next < 0 && sn) next = const_node_class_index(c, sc);
+    if (next == k) break;
+    k = next;
+  }
+  if (memo) g_excsub[ci] = (unsigned char)(ans ? 2 : 1);
+  return ans;
+}
+
+/* Build the full Ruby-style qualified name ("ActiveRecord::RecordNotFound") for
+   class index ci by walking enclosing_class up to the top level. */
+const char *class_ruby_name(Compiler *c, int ci) {
+  if (ci < 0 || ci >= c->nclasses) return NULL;
+  /* a synthesized singleton subclass answers with its parent's name (CRuby's
+     singleton class is invisible to #class / inspect / #name). */
+  ci = singleton_visible_ci(c, ci);
+  /* a native_struct declared under a qualified name ("IO::Buffer") carries
+     it here directly -- the class is leaf-keyed and has no enclosing-class
+     chain to rebuild the path from (see register_ffi_decls) */
+  if (c->classes[ci].ruby_name_cache) return c->classes[ci].ruby_name_cache;
+  /* builtins/queue.rb's classes show as the builtin each stands under */
+  const char *qb = comp_queue_wrapper(c, ci);
+  if (qb) return sp_streq(qb, "Queue") ? "Thread::Queue" : "Thread::SizedQueue";
+  /* collect ancestry. An encloser that carries its name (a class under a
+     builtin, `module Comparable::Ext`, or one whose leaf collided) gives the
+     whole path above it. */
+  int chain_buf[16], *chain = chain_buf, depth = 0, cap = 16;
+  for (int k = ci; k >= 0 && depth < 1024; ) {
+    if (depth >= cap) {
+      int ncap = cap * 2;
+      int *nc = sp_xmalloc(sizeof(int) * (size_t)ncap);
+      memcpy(nc, chain, sizeof(int) * (size_t)depth);
+      if (chain != chain_buf) free(chain);
+      chain = nc;
+      cap = ncap;
+    }
+    chain[depth++] = k;
+    if (k != ci && c->classes[k].ruby_name_cache) break;
+    k = c->classes[k].enclosing_class;
+    /* a reopened Object's constants are top-level ones: CRuby names
+       `class Object; B = Class.new; end` B, not Object::B */
+    if (k >= 0 && k == comp_core_class(c, CORE_OBJECT)) break;
+  }
+  if (depth == 1) { if (chain != chain_buf) free(chain); return c->classes[ci].name; } /* top-level: no qualification needed */
+  if (c->classes[ci].ruby_name_cache) { if (chain != chain_buf) free(chain); return c->classes[ci].ruby_name_cache; }
+  size_t total = 0;
+  int parts = 0;
+  for (int i = depth - 1; i >= 0; i--) {
+    const char *seg = elab_class_walk_name(c, chain[i]);
+    if (i == depth - 1 && i > 0 && c->classes[chain[i]].ruby_name_cache) seg = c->classes[chain[i]].ruby_name_cache;
+    else if (!seg) continue;
+    if (parts++) total += 2;
+    total += strlen(seg);
+  }
+  char *buf = sp_xmalloc(total + 1);
+  char *wp = buf;
+  parts = 0;
+  for (int i = depth - 1; i >= 0; i--) {
+    const char *seg = elab_class_walk_name(c, chain[i]);
+    if (i == depth - 1 && i > 0 && c->classes[chain[i]].ruby_name_cache) seg = c->classes[chain[i]].ruby_name_cache;
+    else if (!seg) continue;
+    if (parts++) { memcpy(wp, "::", 2); wp += 2; }
+    size_t sl = strlen(seg);
+    memcpy(wp, seg, sl);
+    wp += sl;
+  }
+  *wp = '\0';
+  c->classes[ci].ruby_name_cache = buf;
+  c->classes[ci].ruby_name_derived = 1;
+  if (depth > 1 && (c->classes[chain[depth - 1]].ruby_name_cache || strstr(buf, "__")))
+    comp_class_path_moved_at(ci);
+  if (chain != chain_buf) free(chain);
+  return c->classes[ci].ruby_name_cache;
+}
+
+/* The class at the root of the program's superclass chain. */
+int class_chain_root(Compiler *c, int cid) {
+  while (cid >= 0 && c->classes[cid].parent >= 0) cid = c->classes[cid].parent;
+  return cid;
+}
+
+/* The builtin class directly above a user class that has no user superclass:
+   Struct (-145) or Data (-146) for a Struct.new / Data.define class, the named
+   builtin for `class E < StandardError`, Object (-116) otherwise. */
+int class_builtin_superclass(Compiler *c, int i) {
+  if (i >= 0 && i < c->nclasses) {
+    unsigned cver = c->nt->const_ver, tgen = comp_table_gen, shape = comp_class_shape_gen();
+    int ckey = (elab_const_keys_gen(c) << 1) | (elab_is_recorded(c) != 0);
+    if (!c->cbs_memo.ans || c->cbs_memo.ncls != c->nclasses || c->cbs_memo.nconsts != c->nconsts ||
+        c->cbs_memo.const_ver != cver || c->cbs_memo.tgen != tgen || c->cbs_memo.shape != shape ||
+        c->cbs_memo.ckey_gen != ckey) {
+      free(c->cbs_memo.ans);
+      c->cbs_memo.ans = sp_xcalloc((size_t)c->nclasses, sizeof(int));
+      c->cbs_memo.ncls = c->nclasses;
+      c->cbs_memo.nconsts = c->nconsts;
+      c->cbs_memo.const_ver = cver;
+      c->cbs_memo.tgen = tgen;
+      c->cbs_memo.shape = shape;
+      c->cbs_memo.ckey_gen = ckey;
+    }
+    if (c->cbs_memo.ans[i]) return c->cbs_memo.ans[i];
+  }
+  int builtin_par = c->classes[i].is_struct ? (c->classes[i].is_data ? -146 : -145)
+                                            : -116;  /* Object */
+  int sc_node = class_def_super(c->nt, c->classes[i].def_node);
+  if (sc_node >= 0) {
+    NodeKind sc_k = nt_kind(c->nt, sc_node);
+    const char *sc_nm = (nt_is_const_ref_kind(sc_k)) ? key_name(c, sc_node) : NULL;
+    /* an exception path is read whole: the leaf of Math::DomainError,
+       "DomainError", has no id, and the class sat under Object */
+    const char *exc_nm = superclass_builtin_exc_name(c, c->nt, sc_node);
+    if (exc_nm) sc_nm = exc_nm;
+    /* a constant that holds a builtin (`Impl = ::Hash`), written once (const_single_write) */
+    int sc_top = sc_k == NK_ConstantReadNode || (sc_k == NK_ConstantPathNode && nt_ref(c->nt, sc_node, "parent") < 0);   /* (`Impl` or `::Impl`) */
+    int sc_cur = sc_node;
+    for (int d = 0; sc_nm && sc_top && builtin_class_id(sc_nm) == 0 && d < 8; d++) {
+      int sci = const_node_class_index(c, sc_cur);
+      if (sci >= 0 && !class_is_builtin_reopen(c, sci)) break;
+      int w = const_single_write(c, sc_nm), v = w >= 0 ? nt_ref(c->nt, w, "value") : -1;
+      sc_cur = v;
+      sc_k = v >= 0 ? nt_kind(c->nt, v) : NK_NONE;
+      sc_nm = nt_is_const_ref_kind(sc_k) ? key_name(c, v) : NULL;
+      sc_top = sc_k == NK_ConstantReadNode || (sc_k == NK_ConstantPathNode && nt_ref(c->nt, v, "parent") < 0);
+      /* (a qualified target names a builtin only as Thread's, as builtin_value_superclass reads one:
+         `Other::Hash` is another module's constant) */
+      if (sc_nm && !sc_top) {
+        int pp = nt_ref(c->nt, v, "parent");
+        const char *pn = pp >= 0 && nt_kind(c->nt, pp) == NK_ConstantReadNode ? nt_str(c->nt, pp, "name") : NULL;
+        if (!pn || !sp_streq(pn, "Thread")) sc_nm = NULL;
+      }
+    }
+    /* For a qualified constant path (e.g., M::Hash = ::BasicObject), resolve through
+       the load record first so the leaf name does not shadow a core alias. */
+    int resolved_core = 0;
+    if (!sc_top && !exc_nm && elab_is_recorded(c)) {
+      int core = -1;
+      (void)elab_class_ref_at(c, sc_node, &core);
+      if (core >= 0) {
+        int bid = builtin_class_id(core_class_name(core));
+        if (bid != 0) { builtin_par = bid; resolved_core = 1; }
+      }
+    }
+    if (!resolved_core && sc_nm) { int bid = builtin_class_id(sc_nm); if (bid != 0) builtin_par = bid; }
+    if (!resolved_core && builtin_par == -116 && elab_is_recorded(c)) {
+      int core = -1;
+      (void)elab_class_ref_at(c, sc_node, &core);
+      if (core >= 0) {
+        int bid = builtin_class_id(core_class_name(core));
+        if (bid != 0) builtin_par = bid;
+      }
+    }
+  }
+  if (i >= 0 && i < c->nclasses) c->cbs_memo.ans[i] = builtin_par;
+  return builtin_par;
+}
+
+/* The name of the builtin exception directly above user class `i` when that
+   exception has no builtin cls_id (LoadError, SystemCallError, Errno::*, ...),
+   else NULL. */
+const char *class_builtin_superclass_name(Compiler *c, int i) {
+  if (c->classes[i].is_struct) return NULL;
+  int sc_node = class_def_super(c->nt, c->classes[i].def_node);
+  if (sc_node < 0) return NULL;
+  const char *sc_nm = superclass_builtin_exc_name(c, c->nt, sc_node);
+  if (!sc_nm || builtin_class_id(sc_nm) != 0) return NULL;
+  return errno_canonical_name(sc_nm);
+}
+
+/* The builtin class above the whole user chain of `cid`: walk the user
+   superclasses to the root and answer that root's builtin superclass. */
+int class_builtin_parent(Compiler *c, int cid) {
+  int k = class_chain_root(c, cid);
+  return k >= 0 ? class_builtin_superclass(c, k) : -116;
+}
+
+int class_is_comparable(Compiler *c, int cid) {
+  if (cid < 0 || cid >= c->nclasses) return 0;
+  for (int cur = cid; cur >= 0; cur = c->classes[cur].parent) {
+    if (comp_comparable_reaches(c, cur)) return 1;
+    if (c->classes[cur].parent == cur) break;
+  }
+  /* Object's includes reach every class but a BasicObject descendant */
+  int oc = comp_core_class(c, CORE_OBJECT);
+  return oc >= 0 && !class_is_blank_slate(c, cid) && comp_comparable_reaches(c, oc);
+}
+
+/* 1 for a class whose chain reaches a Struct.new class, 2 for a Data.define
+   one, 0 otherwise. */
+int class_struct_kind(Compiler *c, int cid) {
+  for (int g = 0; cid >= 0 && cid < c->nclasses && g <= c->nclasses; g++) {
+    if (c->classes[cid].is_data) return 2;
+    if (c->classes[cid].is_struct) return 1;
+    cid = c->classes[cid].parent;
+  }
+  return 0;
+}
+
+/* Whether the subtree at `id` assigns the variable `nm` of `kind`: a
+   write, an or-write, an and-write, an op-write or a multiple-assignment
+   target of that name. */
+int subtree_writes_var(Compiler *c, int id, const char *nm, int kind) {
+  const NodeTable *nt = c->nt;
+  if (id < 0) return 0;
+  uint32_t want = kind == VW_LOCAL ? NTK_LOCAL : NTK_CONST_SLOT;
+  uint32_t t = nt_kind_traits(nt_kind(nt, id));
+  if ((t & want) && (t & NTK_ANY_WRITE)) {
+    int src = ((t & NTK_CPATH) && !(t & NTK_TARGET)) ? nt_ref(nt, id, "target") : id;
+    const char *wn = src >= 0 ? nt_str(nt, src, "name") : NULL;
+    if (wn && sp_streq(wn, nm)) return 1;
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); )
+    if (subtree_writes_var(c, ch, nm, kind)) return 1;
+  return 0;
 }

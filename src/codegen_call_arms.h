@@ -161,7 +161,7 @@ const char *ie_bind_fn(const NodeTable *nt, int id);
 int emit_ie_non_proc_block(Compiler *c, int id, int recv, int blk, Buf *b);
 int ie_body_ivar_write(const NodeTable *nt, int node);
 TyKind ie_splice_value_ty(Compiler *c, int node);
-int basicobject_own_method(const char *n);
+/* basicobject_own_method is declared in builtin_names.h. */
 void emit_poly_call2_ordered(Compiler *c, const char *fn, const char *lead, int recv, int arg, Buf *b);
 void emit_poly_cmp_ordered(Compiler *c, const char *fn, int recv, int arg, Buf *b);
 void emit_handle_inspect(Compiler *c, int recv, TyKind rt, Buf *b);
@@ -177,7 +177,7 @@ int exc_subclass_defines_cmp(Compiler *c);
 int obj_cmp_by_identity(TyKind t);
 int object_defines_cmp(Compiler *c);
 int any_class_responds(Compiler *c, const char *qm);
-int class_struct_kind(Compiler *c, int cid);
+/* class_struct_kind is declared in compiler.h. */
 int class_value_arms(Compiler *c, int id, const char *qm, CplanPresList *l, int *asked);
 int class_value_arms_yes(const CplanPresList *l);
 void class_value_responds(Compiler *c, const CplanPresList *l, int tv, Buf *b);

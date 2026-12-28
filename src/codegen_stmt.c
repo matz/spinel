@@ -3321,26 +3321,7 @@ int emit_poly_op_assign(Compiler *c, const char *lval, const char *op, int v,
   return 1;
 }
 
-/* Whether the subtree at `id` assigns the variable `nm` of `kind`: a
-   write, an or-write, an and-write, an op-write or a multiple-assignment
-   target of that name. A constant's path forms (`A::K = 1`, `::K += 1`,
-   `A::K, b = ...`) are the constant's kinds too: a path write's leaf is its
-   target's name, a path target's its own. */
-int subtree_writes_var(Compiler *c, int id, const char *nm, int kind) {
-  const NodeTable *nt = c->nt;
-  if (id < 0) return 0;
-  uint32_t want = kind == VW_LOCAL ? NTK_LOCAL : NTK_CONST_SLOT;
-  uint32_t t = nt_kind_traits(nt_kind(nt, id));
-  if ((t & want) && (t & NTK_ANY_WRITE)) {
-    int src = ((t & NTK_CPATH) && !(t & NTK_TARGET)) ? nt_ref(nt, id, "target") : id;
-    const char *wn = src >= 0 ? nt_str(nt, src, "name") : NULL;
-    if (wn && sp_streq(wn, nm)) return 1;
-  }
-  int ch;
-  for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); )
-    if (subtree_writes_var(c, ch, nm, kind)) return 1;
-  return 0;
-}
+/* subtree_writes_var lives in compiler.c. */
 
 /* The read side of a local's `x OP= v`. Ruby reads x before it evaluates v,
    but the arms below spell the read as `lval` beside the rhs, and C leaves

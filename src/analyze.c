@@ -11193,7 +11193,7 @@ const char *const *object_private_method_names(void);   /* codegen_call.c */
    its instances' alone: `class Q; def upcase` gives an Integer none; so is
    one in the reopened Class or Module, whose instances are classes, unless
    classes count as values too (classes). */
-const char *class_builtin_superclass_name(Compiler *c, int i);   /* codegen.c */
+/* class_builtin_superclass_name is declared in compiler.h. */
 /* Is class k one no builtin value is an object of: a plain class of the program's? */
 static int bam_plain_class(Compiler *c, int k) {
   const ClassInfo *ci = &c->classes[k];

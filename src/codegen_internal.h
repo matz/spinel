@@ -10,6 +10,7 @@
  * position implicit returns). Emits the same runtime ABI as the legacy
  * generator. Unsupported constructs abort loudly.
  */
+#include "sp_buf.h"
 #include "codegen.h"
 #include "compiler.h"
 #include "analyze.h"
@@ -25,24 +26,7 @@
 #include <stdarg.h>
 #include <setjmp.h>
 
-/* ---- output buffer ---- */
-
-typedef struct { char *p; size_t len, cap; } Buf;
-/* A span of a Buf's text: off, len bytes (buf_erase_ranges). */
-typedef struct { size_t off, len; } BufRange;
-
-/* Buffer ops (defined in codegen_util.c). Declared here, before the
-   inline emit_indent below uses buf_puts -- otherwise the inline body
-   references an undeclared function (clang errors, gcc warns). */
-void buf_reserve(Buf *b, size_t extra);
-void buf_putn(Buf *b, const char *s, size_t n);
-void buf_puts(Buf *b, const char *s);
-void buf_erase(Buf *b, size_t off, size_t n);
-void buf_erase_ranges(Buf *b, BufRange *r, int n);
-void buf_insert_at(Buf *b, size_t at, const char *text);   /* text into b at byte offset at */
-void buf_printf(Buf *b, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
-void buf_setf(Buf *b, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
-void buf_vsetf(Buf *b, const char *fmt, va_list ap);
+/* ---- output buffer (defined in sp_buf.h / sp_buf.c) ---- */
 
 static inline void emit_indent(Buf *b, int n) {
   static const char sp[64] =
@@ -132,9 +116,6 @@ static inline Buf *cg_pre_capture(Buf *fresh_pre) { Buf *sv = g_pre; g_pre = fre
 static inline void cg_pre_restore(Buf *sv) { g_pre = sv; }
 typedef enum { CE_EXPR, CE_BOXED, CE_INT } CgEmitMode;
 void emit_captured_init(Compiler *c, CgEmitMode mode, int node, const char *ctype, int tmp, Buf *b);
-static inline void buf_drain_to(Buf *src, Buf *dst) {
-  if (src->p) { buf_puts(dst, src->p); free(src->p); src->p = NULL; src->len = src->cap = 0; }
-}
 extern int  g_tmp;
 const char *raise_fn(const char *fn);
 
@@ -982,7 +963,7 @@ int emit_self_class_body(Compiler *c, int id);
 void emit_class_frozen_call(Compiler *c, int id, int recv, int body, int freeze, Buf *b);
 /* Class id of the scope currently being emitted (-1 if none). Used to resolve
    implicit self calls in included-module methods to the including class. */
-extern int g_scopes_settled;   /* analysis done: scope_is_shadowed caches (codegen_util.c) */
+/* g_scopes_settled is declared in compiler.h. */
 /* When inside an instance_eval block, the class id of the receiver (-1 outside).
    Used so InstanceVariableReadNode/WriteNode use g_self->iv_X instead of civ_Toplevel_X. */
 /* Set while emitting an instance_eval/exec splice in statement position: the
@@ -1300,12 +1281,15 @@ typedef struct {
   unsigned char *pruned_consts, *pruned_const_nodes;
   int pruned_consts_n, pruned_const_nodes_n, pruned_const_any;
   unsigned char *cycle_sizes;   /* by class, how the size hook answers its objects' (cycle_size_arm), where has_cycle_size */
+  unsigned char *dflt_home;     /* per-node mark: lambda/block inside a parameter default (records_re_home) */
+  int dflt_home_n;
 } CgProgFlags;
 extern CgProgFlags g_cgp;
 static inline void cg_prog_flags_reset(void) {
   free(g_cgp.pruned_consts);
   free(g_cgp.pruned_const_nodes);
   free(g_cgp.cycle_sizes);
+  free(g_cgp.dflt_home);
   memset(&g_cgp, 0, sizeof g_cgp);
   g_cgp.tu_poly_values = 1;
 }
@@ -3811,7 +3795,7 @@ void emit_concurrency_raise(Compiler *c, const char *rtext, int argc, const int 
                             const char *ctype, char pfx, const char *fn, Buf *b);
 /* Decode a CallNode's positional arguments: sets *argc and returns the argv
    array (NULL when the node has no arguments). Shared by the call emitters. */
-const int *call_args(const NodeTable *nt, int id, int *argc);
+/* call_args is an inline alias to nt_call_args in node_table.h. */
 int require_is_computed_any(Compiler *c);   /* codegen_call.c: any reachable computed require CallNode */
 int poly_shl_root_slot(Compiler *c, int recv);   /* the boxed local/ivar a << chain starts at, or -1 */
 /* Emit `node` into a fresh buffer and return it (caller reads .p, frees it).

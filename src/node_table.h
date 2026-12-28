@@ -1408,6 +1408,10 @@ NT_INLINE const int *nt_arr(const NodeTable *nt, int id, const char *key, int *o
 static inline const int *nt_call_args(const NodeTable *nt, int id, int *out_n) {
   return nt_arr(nt, nt_ref(nt, id, "arguments"), "arguments", out_n);
 }
+static inline const int *call_args(const NodeTable *nt, int id, int *argc) {
+  return nt_call_args(nt, id, argc);
+}
+void const_path_written(const NodeTable *nt, int id, char *out, size_t cap);
 /* The jump (nt_is_jump) that ends the body of the literal block `blk`, or -1:
    a block ending so never hands its call a value of the body's own. */
 static inline int nt_block_tail_jump(const NodeTable *nt, int blk) {

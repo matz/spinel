@@ -10162,7 +10162,7 @@ static int container_read_holds_computed(Compiler *c, int arg) {
    it raises TypeError (it is neither a Symbol nor a String) and names no
    method, so a caller's argument of that form makes no name computed
    (`build(Audit.new)` beside `build(:hello)`). */
-const char *class_builtin_superclass_name(Compiler *c, int i);   /* codegen.c */
+/* class_builtin_superclass_name is declared in compiler.h. */
 static int node_builds_unnamed_object(Compiler *c, int n) {
   const NodeTable *nt = c->nt;
   if (n < 0 || nt_kind(nt, n) != NK_CallNode || !nt_name_is(nt, n, SYM_NEW)) return 0;

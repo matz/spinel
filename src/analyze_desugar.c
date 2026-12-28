@@ -32071,7 +32071,7 @@ int desugar_value_callable_forwards(Compiler *c) {
       int ccn = ty_is_array(crt) || ty_is_obj_array(crt) ? CORE_ARRAY : ty_is_hash(crt) ? CORE_HASH :
                 crt == TY_RANGE || crt == TY_FLOAT_RANGE || crt == TY_STR_RANGE || crt == TY_TIME_RANGE ||
                 crt == TY_OBJ_RANGE ? CORE_RANGE : -1;
-      if (crt != TY_POLY && !(ccn >= 0 && an_reopen_owner(c, id, ccn) < 0) && prog_may_own_name(nt, name, -1)) continue;
+      if (crt != TY_POLY && !cplan_builtin_call(c, id) && !(ccn >= 0 && an_reopen_owner(c, id, ccn) < 0) && prog_may_own_name(nt, name, -1)) continue;
     }
     int cmp_nilable = !fi.anon && fi.ct == TY_POLY && cmp_name;
     if (cmp_nilable) fi.hoist = 0;

@@ -290,15 +290,25 @@ static int sp_process_dup_unnamed(int fd) {
     k = n + 1;
   }
 }
+static SP_NORETURN void sp_process_dup_fail(int *owned, int e) {
+  const char *cls = e == EBADF ? "Errno::EBADF" :
+                    e == EMFILE ? "Errno::EMFILE" :
+                    e == EINVAL ? "Errno::EINVAL" : "SystemCallError";
+  errno = e;
+  sp_process_spawn_fail(owned, cls, strerror(e));
+}
 int sp_process_dup_std(int fd, int slot, int *owned) {
   int n = fcntl(fd, F_DUPFD_CLOEXEC, sp_process_dup_floor);
   if (n < 0 && sp_process_dup_floor > 3 && (errno == EINVAL || errno == EMFILE)) n = sp_process_dup_unnamed(fd);
-  if (n < 0) sp_process_spawn_fail(owned, "Errno::EBADF", "Bad file descriptor");
+  if (n < 0) sp_process_dup_fail(owned, errno);
   if (owned[slot] >= 0) close(owned[slot]);
   owned[slot] = n;
   return n;
 }
 int sp_process_open_redirect_flags(const char *path, int flags, int perm, int slot, int *owned) {
+#ifdef O_CLOEXEC
+  flags |= O_CLOEXEC;
+#endif
   int fd = open(path, flags, (mode_t)perm);
   if (fd < 0) {
     int e = errno;
@@ -317,6 +327,20 @@ int sp_process_open_redirect_flags(const char *path, int flags, int perm, int sl
     errno = e;
     sp_process_spawn_fail(owned, cls, msg);
   }
+#ifndef _WIN32
+  /* Move above sp_process_dup_floor (>= 3) so a closed fd 0..2 or a parent fd
+     named by a later redirect is never reused by open(). */
+  if (fd < sp_process_dup_floor) {
+    int hi = fcntl(fd, F_DUPFD_CLOEXEC, sp_process_dup_floor);
+    if (hi < 0 && sp_process_dup_floor > 3 && (errno == EINVAL || errno == EMFILE))
+      hi = sp_process_dup_unnamed(fd);
+    int e = errno;
+    close(fd);
+    if (hi < 0) sp_process_dup_fail(owned, e);
+    fd = hi;
+  }
+#endif
+  if (owned[slot] >= 0) close(owned[slot]);
   owned[slot] = fd;
   return fd;
 }

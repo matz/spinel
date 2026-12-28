@@ -18,6 +18,8 @@
 #define sp_sym_intern_n sp_poly_cold_sym_intern_n
 #include "spinel_rt.h"
 
+extern sp_Bigint *sp_bigint_new_u64(uint64_t v);
+
 /* Integer#<< with runtime overflow mode (matches sp_int_shl + promote arm). */
 static sp_RbVal sp_poly_int_shl_m(sp_int a, sp_int n, int ov_mode) {
   const sp_int w = (sp_int)(sizeof(sp_int) * 8);
@@ -46,8 +48,9 @@ static sp_RbVal sp_poly_int_shl_m(sp_int a, sp_int n, int ov_mode) {
   return sp_box_int(r);
 }
 
-/* Big Rational + - * / with runtime overflow mode (matches SP_BRAT_BOX). */
-static sp_RbVal sp_poly_brat_op_m(int op, sp_RbVal a, sp_RbVal b, int ov_mode) {
+/* Big Rational + - * / with runtime overflow mode. */
+sp_RbVal sp_poly_brat_op_m(int op, sp_RbVal a, sp_RbVal b, int ov_mode) {
+  SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
   sp_Bigint *an, *ad, *bn, *bd;
   sp_poly_to_brat(a, &an, &ad); SP_GC_ROOT(an); SP_GC_ROOT(ad);
   sp_poly_to_brat(b, &bn, &bd); SP_GC_ROOT(bn); SP_GC_ROOT(bd);
@@ -74,7 +77,7 @@ static sp_RbVal sp_poly_idiv_m(sp_int a, sp_int b, int ov_mode) {
   if (b == 0) sp_raise_cls("ZeroDivisionError", "divided by 0");
   if (SP_UNLIKELY(b == -1 && a == INTPTR_MIN)) {
     if (ov_mode == SP_OV_WRAP) return sp_box_int(a);
-    if (ov_mode == SP_OV_PROMOTE) return sp_box_bigint(sp_bigint_abs_v(sp_bigint_new_int(a)));
+    if (ov_mode == SP_OV_PROMOTE) return sp_box_bigint(sp_bigint_new_u64((uint64_t)((uintptr_t)0 - (uintptr_t)a)));
     sp_raise_cls("RangeError", "integer overflow in /");
   }
   sp_int q = a / b, r = a % b;
@@ -82,7 +85,7 @@ static sp_RbVal sp_poly_idiv_m(sp_int a, sp_int b, int ov_mode) {
   return sp_box_int(q);
 }
 
-/* Small Rational + - * / with runtime overflow mode (matches SP_POLY_RAT_OP). */
+/* Small Rational + - * / with runtime overflow mode. */
 static sp_RbVal sp_poly_rat_op_m(int op, sp_RbVal a, sp_RbVal b, int ov_mode) {
   if (ov_mode == SP_OV_PROMOTE) {
     sp_Rational r;
@@ -97,45 +100,78 @@ static sp_RbVal sp_poly_rat_op_m(int op, sp_RbVal a, sp_RbVal b, int ov_mode) {
   }
 }
 
+static sp_float sp_poly_flt_op(int op, sp_float x, sp_float y) {
+  switch (op) {
+    case 0: return x + y;
+    case 1: return x - y;
+    case 2: return x * y;
+    default: return x / y;
+  }
+}
+
+/* Shared BigRational / small Rational / Bignum dispatch for + (0), - (1), * (2), / (3). */
+static int sp_poly_tower_num_op(int op, sp_RbVal a, sp_RbVal b, int ov_mode, sp_RbVal *out) {
+  if (sp_poly_brat_pair(a, b)) {
+    *out = (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT)
+      ? sp_box_float(sp_poly_flt_op(op, sp_poly_to_f(a), sp_poly_to_f(b)))
+      : sp_poly_brat_op_m(op, a, b, ov_mode);
+    return 1;
+  }
+  if (sp_poly_is_rational(a) || sp_poly_is_rational(b)) {
+    *out = (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT)
+      ? sp_box_float(sp_poly_flt_op(op, sp_poly_to_f_with_rational(a), sp_poly_to_f_with_rational(b)))
+      : sp_poly_rat_op_m(op, a, b, ov_mode);
+    return 1;
+  }
+  if (a.tag == SP_TAG_BIGINT || b.tag == SP_TAG_BIGINT) {
+    if (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT) {
+      *out = sp_box_float(sp_poly_flt_op(op, sp_poly_to_f(a), sp_poly_to_f(b)));
+      return 1;
+    }
+    SP_GC_ROOT_RBVAL(b);
+    sp_Bigint *ba = sp_poly_as_bigint(a); SP_GC_ROOT(ba);
+    sp_Bigint *bb = sp_poly_as_bigint(b); SP_GC_ROOT(bb);
+    sp_Bigint *r = op == 0 ? sp_bigint_add(ba, bb) : op == 1 ? sp_bigint_sub(ba, bb) :
+                   op == 2 ? sp_bigint_mul(ba, bb) : sp_bigint_div(ba, bb);
+    *out = sp_box_bigint(r);
+    return 1;
+  }
+  return 0;
+}
+
+static sp_RbVal sp_poly_mul_repeat(sp_RbVal a, sp_int n) {
+  if (sp_rbval_is_string(a))
+    return sp_rbval_string_bytes(a) ? sp_box_str_new(sp_str_repeat(sp_rbval_string_bytes(a), n)) : a;
+  return sp_box_poly_array(sp_poly_array_repeat(a, n));
+}
+
 /* ---- Arithmetic slow/cold tails (plain INT/FLT fast paths stay inline) --- */
 
 sp_RbVal sp_poly_add_cold(sp_RbVal a, sp_RbVal b, int ov_mode) {
-  /* a user object on either side belongs to the binop hook and the coerce
-     protocol, not to the tower branches below -- those match on the RECEIVER
-     kind and would convert the object to a number of that kind */
-  if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id) && b.tag == SP_TAG_OBJ && !sp_poly_is_array_kind(b.cls_id))
+  if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id) && b.tag == SP_TAG_OBJ && !sp_poly_is_array_kind(b.cls_id)) {
+    SP_GC_ROOT_RBVAL(a);
     b = sp_poly_ary_operand_strict(b);
+  }
   if (SP_UNLIKELY(sp_poly_is_user_obj(a) || sp_poly_is_user_obj(b)))
     return sp_poly_binop_bad("+", a, b);
-  /* Time arithmetic takes any real number of the tower -- an offset may be a
-     Rational or a Bignum -- so it answers before the guard below, which would
-     otherwise call the pair a coercion failure. */
   if (SP_UNLIKELY(a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_TIME && a.v.p)) {
-    if (b.tag == SP_TAG_INT) return sp_box_timev(sp_timev_add_i(*(sp_Time *)a.v.p, b.v.i));
-    /* a Rational exactly to the nanosecond (sp_timev_add_rat) */
+    sp_Time tv = *(sp_Time *)a.v.p;
+    if (b.tag == SP_TAG_INT) return sp_box_timev(sp_timev_add_i(tv, b.v.i));
     if (sp_poly_is_rational(b) && b.v.p)
-      return sp_box_timev(sp_timev_add_rat(*(sp_Time *)a.v.p, ((sp_Rational *)b.v.p)->num, ((sp_Rational *)b.v.p)->den, 0));
+      return sp_box_timev(sp_timev_add_rat(tv, ((sp_Rational *)b.v.p)->num, ((sp_Rational *)b.v.p)->den, 0));
     if (sp_poly_tower_p(b) && !(b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX))
-      return sp_box_timev(sp_timev_add_f(*(sp_Time *)a.v.p, sp_poly_to_d_with_rational(b)));
-    /* anything else is CRuby's TypeError, as on the typed path */
+      return sp_box_timev(sp_timev_add_f(tv, sp_poly_to_d_with_rational(b)));
     if (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_TIME) sp_raise_cls("TypeError", "time + time?");
     sp_raise_cls("TypeError", sp_sprintf("can't convert %s into an exact number", sp_poly_class_name(b)));
   }
   if (SP_UNLIKELY(sp_poly_tower_mismatch(a, b))) return sp_poly_binop_bad("+", a, b);
-  if ((a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_COMPLEX) || (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX))
-    return sp_box_complex(sp_complex_add(sp_poly_as_complex(a), sp_poly_as_complex(b)));
-  if (sp_poly_brat_pair(a, b)) {
-    if (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT) return sp_box_float(sp_poly_to_f(a) + sp_poly_to_f(b));
-    return sp_poly_brat_op_m(0, a, b, ov_mode);
+  if ((a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_COMPLEX) || (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX)) {
+    SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
+    sp_Complex ca = sp_poly_as_complex(a), cb = sp_poly_as_complex(b);
+    return sp_box_complex(sp_complex_add(ca, cb));
   }
-  if ((sp_poly_is_rational(a) || sp_poly_is_rational(b)) && a.tag != SP_TAG_FLT && b.tag != SP_TAG_FLT)
-    return sp_poly_rat_op_m(0, a, b, ov_mode);
-  if ((sp_poly_is_rational(a) || sp_poly_is_rational(b)) && (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT))
-    return sp_box_float(sp_poly_to_f_with_rational(a) + sp_poly_to_f_with_rational(b));
-  if (a.tag == SP_TAG_BIGINT || b.tag == SP_TAG_BIGINT) {
-    if (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT) return sp_box_float(sp_poly_to_f(a) + sp_poly_to_f(b));
-    return sp_box_bigint(sp_bigint_add(sp_poly_as_bigint(a), sp_poly_as_bigint(b)));
-  }
+  sp_RbVal r;
+  if (sp_poly_tower_num_op(0, a, b, ov_mode, &r)) return r;
   if (sp_rbval_is_string(a) && sp_rbval_is_string(b))
     return sp_box_str_new(sp_str_concat(sp_rbval_string_bytes(a), sp_rbval_string_bytes(b)));
   if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id) && b.tag == SP_TAG_OBJ && sp_poly_is_array_kind(b.cls_id)) {
@@ -149,37 +185,31 @@ sp_RbVal sp_poly_add_cold(sp_RbVal a, sp_RbVal b, int ov_mode) {
 }
 
 sp_RbVal sp_poly_sub_cold(sp_RbVal a, sp_RbVal b, int ov_mode) {
-  if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id) && b.tag == SP_TAG_OBJ && !sp_poly_is_array_kind(b.cls_id))
+  if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id) && b.tag == SP_TAG_OBJ && !sp_poly_is_array_kind(b.cls_id)) {
+    SP_GC_ROOT_RBVAL(a);
     b = sp_poly_ary_operand_strict(b);
+  }
   if (SP_UNLIKELY(sp_poly_is_user_obj(a) || sp_poly_is_user_obj(b)))
     return sp_poly_binop_bad("-", a, b);
-  /* see sp_poly_add: Time answers before the guard, and Time - Time is a Float count of seconds. */
   if (SP_UNLIKELY(a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_TIME && a.v.p)) {
+    sp_Time tv = *(sp_Time *)a.v.p;
     if (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_TIME && b.v.p)
-      return sp_box_float(sp_timev_sub_t(*(sp_Time *)a.v.p, *(sp_Time *)b.v.p));
-    if (b.tag == SP_TAG_INT) return sp_box_timev(sp_timev_sub_i(*(sp_Time *)a.v.p, b.v.i));
+      return sp_box_float(sp_timev_sub_t(tv, *(sp_Time *)b.v.p));
+    if (b.tag == SP_TAG_INT) return sp_box_timev(sp_timev_sub_i(tv, b.v.i));
     if (sp_poly_is_rational(b) && b.v.p)
-      return sp_box_timev(sp_timev_add_rat(*(sp_Time *)a.v.p, ((sp_Rational *)b.v.p)->num, ((sp_Rational *)b.v.p)->den, 1));
+      return sp_box_timev(sp_timev_add_rat(tv, ((sp_Rational *)b.v.p)->num, ((sp_Rational *)b.v.p)->den, 1));
     if (sp_poly_tower_p(b) && !(b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX))
-      return sp_box_timev(sp_timev_add_f(*(sp_Time *)a.v.p, -sp_poly_to_d_with_rational(b)));
+      return sp_box_timev(sp_timev_add_f(tv, -sp_poly_to_d_with_rational(b)));
     sp_raise_cls("TypeError", sp_sprintf("can't convert %s into an exact number", sp_poly_class_name(b)));
   }
   if (SP_UNLIKELY(sp_poly_tower_mismatch(a, b))) return sp_poly_binop_bad("-", a, b);
-  if ((a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_COMPLEX) || (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX))
-    return sp_box_complex(sp_complex_sub(sp_poly_as_complex(a), sp_poly_as_complex(b)));
-  if (sp_poly_brat_pair(a, b)) {
-    if (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT) return sp_box_float(sp_poly_to_f(a) - sp_poly_to_f(b));
-    return sp_poly_brat_op_m(1, a, b, ov_mode);
+  if ((a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_COMPLEX) || (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX)) {
+    SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
+    sp_Complex ca = sp_poly_as_complex(a), cb = sp_poly_as_complex(b);
+    return sp_box_complex(sp_complex_sub(ca, cb));
   }
-  if ((sp_poly_is_rational(a) || sp_poly_is_rational(b)) && a.tag != SP_TAG_FLT && b.tag != SP_TAG_FLT)
-    return sp_poly_rat_op_m(1, a, b, ov_mode);
-  if ((sp_poly_is_rational(a) || sp_poly_is_rational(b)) && (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT))
-    return sp_box_float(sp_poly_to_f_with_rational(a) - sp_poly_to_f_with_rational(b));
-  if (a.tag == SP_TAG_BIGINT || b.tag == SP_TAG_BIGINT) {
-    if (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT) return sp_box_float(sp_poly_to_f(a) - sp_poly_to_f(b));
-    return sp_box_bigint(sp_bigint_sub(sp_poly_as_bigint(a), sp_poly_as_bigint(b)));
-  }
-  /* two Arrays: the set difference, mirroring the concat branch sp_poly_add has (#3475). */
+  sp_RbVal r;
+  if (sp_poly_tower_num_op(1, a, b, ov_mode, &r)) return r;
   if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id) && b.tag == SP_TAG_OBJ && sp_poly_is_array_kind(b.cls_id)) {
     SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
     sp_PolyArray *pa = sp_poly_to_poly_array(a); SP_GC_ROOT(pa);
@@ -190,80 +220,64 @@ sp_RbVal sp_poly_sub_cold(sp_RbVal a, sp_RbVal b, int ov_mode) {
 }
 
 sp_RbVal sp_poly_mul_cold(sp_RbVal a, sp_RbVal b, int ov_mode) {
+  int a_rep = !sp_poly_is_user_obj(a) && (sp_rbval_is_string(a) || (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id)));
   if (SP_UNLIKELY(sp_poly_is_user_obj(a) || sp_poly_is_user_obj(b))) {
     SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
     const char *js = !sp_poly_is_user_obj(a) && a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id) ? sp_poly_check_str(b) : NULL;
     if (js) return sp_box_str_new(sp_poly_join(a, js));
-    return !sp_poly_is_user_obj(a) && (sp_rbval_is_string(a) || (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id)))
-      ? sp_poly_mul_cold(a, sp_box_int(sp_poly_arg_int_chk(b)), ov_mode)
-      : sp_poly_binop_bad("*", a, b);
+    return a_rep ? sp_poly_mul_repeat(a, sp_poly_arg_int_chk(b)) : sp_poly_binop_bad("*", a, b);
   }
   /* a Bignum count of a String's or an Array's repeat is the count's conversion RangeError */
-  if (SP_UNLIKELY(b.tag == SP_TAG_BIGINT) && (sp_rbval_is_string(a) || (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id))))
-    return sp_poly_mul_cold(a, sp_box_int(sp_poly_arg_int_chk(b)), ov_mode);
+  if (SP_UNLIKELY(b.tag == SP_TAG_BIGINT) && a_rep) {
+    SP_GC_ROOT_RBVAL(a);
+    return sp_poly_mul_repeat(a, sp_poly_arg_int_chk(b));
+  }
   if (SP_UNLIKELY(sp_poly_tower_mismatch(a, b))) return sp_poly_binop_bad("*", a, b);
   if ((a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_COMPLEX) || (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX)) {
-    /* a real side multiplies each part (Complex#* with a real) */
+    SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
     if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_COMPLEX) return sp_box_complex(sp_complex_mul_poly(sp_poly_as_complex(a), b));
     return sp_box_complex(sp_complex_lmul_poly(a, sp_poly_as_complex(b)));
   }
-  if (sp_poly_brat_pair(a, b)) {
-    if (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT) return sp_box_float(sp_poly_to_f(a) * sp_poly_to_f(b));
-    return sp_poly_brat_op_m(2, a, b, ov_mode);
+  sp_RbVal r;
+  if (sp_poly_tower_num_op(2, a, b, ov_mode, &r)) return r;
+  if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id) && sp_rbval_is_string(b))
+    return sp_box_str_new(sp_poly_join(a, sp_rbval_string_bytes(b) ? sp_rbval_string_bytes(b) : sp_str_empty));
+  if (a_rep) {
+    if (b.tag == SP_TAG_INT) return sp_poly_mul_repeat(a, b.v.i);
+    SP_GC_ROOT_RBVAL(a);
+    return sp_poly_mul_repeat(a, sp_poly_arg_int_chk(b));
   }
-  if ((sp_poly_is_rational(a) || sp_poly_is_rational(b)) && a.tag != SP_TAG_FLT && b.tag != SP_TAG_FLT)
-    return sp_poly_rat_op_m(2, a, b, ov_mode);
-  if ((sp_poly_is_rational(a) || sp_poly_is_rational(b)) && (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT))
-    return sp_box_float(sp_poly_to_f_with_rational(a) * sp_poly_to_f_with_rational(b));
-  if (a.tag == SP_TAG_BIGINT || b.tag == SP_TAG_BIGINT) {
-    if (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT) return sp_box_float(sp_poly_to_f(a) * sp_poly_to_f(b));
-    return sp_box_bigint(sp_bigint_mul(sp_poly_as_bigint(a), sp_poly_as_bigint(b)));
-  }
-  if (sp_rbval_is_string(a) && b.tag == SP_TAG_INT)
-    return sp_rbval_string_bytes(a) ? sp_box_str_new(sp_str_repeat(sp_rbval_string_bytes(a), b.v.i)) : a;
-  /* Array#*: an Integer repeats, a String joins (#4834). */
-  if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id)) {
-    if (sp_rbval_is_string(b))
-      return sp_box_str_new(sp_poly_join(a, sp_rbval_string_bytes(b) ? sp_rbval_string_bytes(b) : sp_str_empty));
-    if (b.tag == SP_TAG_INT) return sp_box_poly_array(sp_poly_array_repeat(a, b.v.i));
-  }
-  if (sp_rbval_is_string(a) || (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id)))
-    return sp_poly_mul_cold(a, sp_box_int(sp_poly_arg_int_chk(b)), ov_mode);
   return sp_poly_binop_bad("*", a, b);
 }
 
 sp_RbVal sp_poly_div_cold(sp_RbVal a, sp_RbVal b, int ov_mode) {
   if (SP_UNLIKELY(sp_poly_is_user_obj(a) || sp_poly_is_user_obj(b))) return sp_poly_binop_bad("/", a, b);
-  /* no number has no `/` (a Regexp, a Range): NoMethodError, not a conversion's TypeError */
   if (SP_UNLIKELY(!sp_poly_tower_p(a))) return sp_poly_binop_bad("/", a, b);
-  /* a number divided by nil / true / false is the coerce TypeError, not a division by 0 */
   if (SP_UNLIKELY(sp_poly_numeric_p(a) && (b.tag == SP_TAG_NIL || b.tag == SP_TAG_BOOL))) return sp_poly_binop_bad("/", a, b);
   if (SP_UNLIKELY(sp_poly_tower_mismatch(a, b))) return sp_poly_binop_bad("/", a, b);
-  /* Complex first: a Complex divided by a real divides each component (#3616). */
-  if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_COMPLEX)
+  if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_COMPLEX) {
+    SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
     return sp_box_complex(sp_complex_div_poly(sp_poly_as_complex(a), b));
-  if (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX)
-    return sp_box_complex(sp_complex_div_c(sp_poly_as_complex(a), sp_poly_as_complex(b)));
-  if (sp_poly_brat_pair(a, b)) {
-    if (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT) return sp_box_float(sp_poly_to_f(a) / sp_poly_to_f(b));
-    return sp_poly_brat_op_m(3, a, b, ov_mode);
   }
-  if ((sp_poly_is_rational(a) || sp_poly_is_rational(b)) && a.tag != SP_TAG_FLT && b.tag != SP_TAG_FLT)
-    return sp_poly_rat_op_m(3, a, b, ov_mode);
+  if (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX) {
+    SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
+    sp_Complex ca = sp_poly_as_complex(a), cb = sp_poly_as_complex(b);
+    return sp_box_complex(sp_complex_div_c(ca, cb));
+  }
+  sp_RbVal r;
+  if (sp_poly_tower_num_op(3, a, b, ov_mode, &r)) return r;
   if (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT)
     return sp_box_float(sp_poly_to_f_with_rational(a) / sp_poly_to_f_with_rational(b));
-  if (a.tag == SP_TAG_BIGINT || b.tag == SP_TAG_BIGINT)
-    return sp_box_bigint(sp_bigint_div(sp_poly_as_bigint(a), sp_poly_as_bigint(b)));
   return sp_poly_idiv_m(sp_poly_to_i(a), sp_poly_to_i(b), ov_mode);
 }
 
-sp_RbVal sp_poly_mod_slow_m(sp_RbVal a, sp_RbVal b, const sp_PolyModeOps *ops) {
+sp_RbVal sp_poly_mod_slow_m(sp_RbVal a, sp_RbVal b, sp_RbVal (*add)(sp_RbVal, sp_RbVal)) {
   if (SP_LIKELY(a.tag == SP_TAG_INT && b.tag == SP_TAG_INT)) return sp_box_int(sp_imod(a.v.i, b.v.i));
   if (a.tag == SP_TAG_OBJ && a.v.p && (a.cls_id == SP_BUILTIN_RANGE || a.cls_id == SP_BUILTIN_FLOAT_RANGE))
     return sp_poly_range_pct(a, b);
   /* a Range of objects (Dates) steps by its begin's own `+ n`, as its step(n) does */
   if (a.tag == SP_TAG_OBJ && a.v.p && a.cls_id == SP_BUILTIN_OBJ_RANGE)
-    return sp_orange_send_m((sp_ObjRange *)a.v.p, "%", 1, b, ops);
+    return sp_orange_send_m((sp_ObjRange *)a.v.p, "%", 1, b, add);
   if (a.tag == SP_TAG_OBJ && a.v.p && a.cls_id == SP_BUILTIN_STR_RANGE) return sp_poly_srange_pct(a, b);
   if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_FLT) return sp_box_float(sp_fmod(a.v.f, b.v.f));
   if (sp_rbval_is_string(a)) return sp_poly_str_mod(a, b);
@@ -284,26 +298,47 @@ sp_RbVal sp_poly_mod_slow_m(sp_RbVal a, sp_RbVal b, const sp_PolyModeOps *ops) {
     return sp_rat_mod_v(a, b, 0, NULL);
   if (sp_poly_is_rational(a) || sp_poly_is_rational(b))
     return sp_box_rational(sp_rational_mod(sp_poly_as_rational(a), sp_poly_as_rational(b)));
-  if (a.tag == SP_TAG_BIGINT || b.tag == SP_TAG_BIGINT)
-    return sp_box_bigint(sp_bigint_mod(sp_poly_as_bigint(a), sp_poly_as_bigint(b)));
+  if (a.tag == SP_TAG_BIGINT || b.tag == SP_TAG_BIGINT) {
+    SP_GC_ROOT_RBVAL(b);
+    sp_Bigint *ba = sp_poly_as_bigint(a); SP_GC_ROOT(ba);
+    sp_Bigint *bb = sp_poly_as_bigint(b); SP_GC_ROOT(bb);
+    return sp_box_bigint(sp_bigint_mod(ba, bb));
+  }
   if (!sp_poly_numeric_p(a) && !sp_poly_is_rational(a) && !sp_poly_is_brat(a)) sp_raise_poly_nomethod("%", a);
   return sp_box_int(sp_imod(sp_poly_to_i(a), sp_poly_to_i(b)));
 }
 
 /* ---- Shift and symbol-named binary operators ----------------------------- */
 
+/* Proc/Method composition for << (rev=0: a(b(x))) and >> (rev=1: b(a(x))). */
+static int sp_poly_try_compose(sp_RbVal a, sp_RbVal b, int rev, sp_RbVal *out) {
+  if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_PROC) {
+    if (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_PROC) {
+      *out = sp_box_proc(rev ? sp_proc_compose_v(b.v.p, a.v.p) : sp_proc_compose_v(a.v.p, b.v.p));
+      return 1;
+    }
+    if (!sp_poly_is_user_obj(b)) {
+      SP_GC_ROOT_RBVAL(a);
+      void *bp = sp_poly_to_proc_v(b);
+      *out = sp_box_proc(rev ? sp_proc_compose_v(bp, a.v.p) : sp_proc_compose_v(a.v.p, bp));
+      return 1;
+    }
+  }
+  if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_METHOD && a.v.p && !((sp_BoundMethod *)a.v.p)->unbound &&
+      !sp_poly_is_user_obj(b)) {
+    SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
+    void *ap = sp_poly_to_proc_v(a); SP_GC_ROOT(ap);
+    void *bp = sp_poly_to_proc_v(b);
+    *out = sp_box_proc(rev ? sp_proc_compose_v(bp, ap) : sp_proc_compose_v(ap, bp));
+    return 1;
+  }
+  return 0;
+}
+
 sp_RbVal sp_poly_shl_m(sp_RbVal a, sp_RbVal b, int ov_mode) {
   b = sp_arr_res(b);
-  /* Proc#<< composes the other way round: `f << g` calls g then f (#2880) */
-  if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_PROC) {
-    if (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_PROC)
-      return sp_box_proc(sp_proc_compose_v(a.v.p, b.v.p));
-    if (!sp_poly_is_user_obj(b)) return sp_box_proc(sp_proc_compose_v(a.v.p, sp_poly_to_proc_v(b)));
-  }
-  /* Method#<< composes as its lambda does (an UnboundMethod has no #<<) */
-  if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_METHOD && a.v.p && !((sp_BoundMethod *)a.v.p)->unbound &&
-      !sp_poly_is_user_obj(b))
-    return sp_box_proc(sp_proc_compose_v(sp_poly_to_proc_v(a), sp_poly_to_proc_v(b)));
+  sp_RbVal composed;
+  if (sp_poly_try_compose(a, b, 0, &composed)) return composed;
   /* a user class's own #<< comes before every builtin reading (#3502) */
   if (sp_poly_is_user_obj(a)) return sp_poly_binop_bad("<<", a, b);
   /* a generator's yielder captured by a proc */
@@ -335,6 +370,7 @@ sp_RbVal sp_poly_shl_m(sp_RbVal a, sp_RbVal b, int ov_mode) {
     }
     if (a.cls_id == SP_BUILTIN_STRBUF && a.v.p) return sp_poly_str_shl(a, b);
     if (a.cls_id == SP_BUILTIN_IO && a.v.p) {
+      SP_GC_ROOT_RBVAL(a);
       if (sp_rbval_is_string(b)) sp_File_write_bin((sp_File *)a.v.p, sp_rbval_string_bytes(b));
       else sp_File_write((sp_File *)a.v.p, sp_poly_to_s(b));
       return a;
@@ -346,25 +382,25 @@ sp_RbVal sp_poly_shl_m(sp_RbVal a, sp_RbVal b, int ov_mode) {
     if (a.cls_id >= 0) return sp_poly_binop_bad("<<", a, b);
   }
   if (a.tag != SP_TAG_INT && a.tag != SP_TAG_BIGINT) return sp_poly_binop_bad("<<", a, b);
-  if (a.tag == SP_TAG_BIGINT)
-    return sp_box_bigint(sp_bigint_shl((sp_Bigint *)a.v.p, sp_poly_bit_operand(b, 1)));
+  if (a.tag == SP_TAG_BIGINT) {
+    SP_GC_ROOT_RBVAL(a);
+    sp_int shift = sp_poly_bit_operand(b, 1);
+    return sp_box_bigint(sp_bigint_shl((sp_Bigint *)a.v.p, shift));
+  }
   return sp_poly_int_shl_m(sp_poly_to_i(a), sp_poly_bit_operand(b, 1), ov_mode);
 }
 
 sp_RbVal sp_poly_shr_slow_m(sp_RbVal a, sp_RbVal b, int ov_mode) {
-  if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_PROC) {
-    if (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_PROC)
-      return sp_box_proc(sp_proc_compose_v(b.v.p, a.v.p));
-    if (!sp_poly_is_user_obj(b)) return sp_box_proc(sp_proc_compose_v(sp_poly_to_proc_v(b), a.v.p));
-  }
-  if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_METHOD && a.v.p && !((sp_BoundMethod *)a.v.p)->unbound &&
-      !sp_poly_is_user_obj(b))
-    return sp_box_proc(sp_proc_compose_v(sp_poly_to_proc_v(b), sp_poly_to_proc_v(a)));
+  sp_RbVal composed;
+  if (sp_poly_try_compose(a, b, 1, &composed)) return composed;
   if (b.tag == SP_TAG_BIGINT && (a.tag == SP_TAG_INT || a.tag == SP_TAG_BIGINT) &&
       sp_bigint_sign((sp_Bigint *)b.v.p) > 0)
     return sp_box_int(sp_poly_negative_p(a) ? -1 : 0);
-  if (a.tag == SP_TAG_BIGINT)
-    return sp_box_bigint(sp_bigint_shr((sp_Bigint *)a.v.p, (int64_t)sp_poly_bit_operand(b, 1)));
+  if (a.tag == SP_TAG_BIGINT) {
+    SP_GC_ROOT_RBVAL(a);
+    int64_t shift = (int64_t)sp_poly_bit_operand(b, 1);
+    return sp_box_bigint(sp_bigint_shr((sp_Bigint *)a.v.p, shift));
+  }
   if (sp_poly_is_user_obj(a)) return sp_poly_binop_bad(">>", a, b);
   if (a.tag != SP_TAG_INT) return sp_poly_binop_bad(">>", a, b);
   sp_int v = sp_poly_to_i(a), s = sp_poly_bit_operand(b, 1);
@@ -447,6 +483,7 @@ sp_bool sp_poly_hash_rel(sp_RbVal a, sp_RbVal b, int rel) {
 }
 
 sp_int sp_poly_cmp_slow(sp_RbVal a, sp_RbVal b, sp_bool *comparable) {
+  SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
   if (a.tag == SP_TAG_CLASS && b.tag == SP_TAG_CLASS && sp_class_cmp_fn) {
     sp_RbVal _c = sp_class_cmp_fn(a, b);
     *comparable = _c.tag == SP_TAG_INT;
@@ -476,7 +513,6 @@ sp_int sp_poly_cmp_slow(sp_RbVal a, sp_RbVal b, sp_bool *comparable) {
   if (a.tag == SP_TAG_OBJ && (a.cls_id >= 0 || a.cls_id == SP_BUILTIN_MATCHDATA) && sp_obj_cmp_hook)
     return sp_obj_cmp_hook(a, b, comparable);
   if (SP_UNLIKELY(sp_poly_is_user_obj(b)) && sp_poly_tower_p(a) && !(a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_COMPLEX)) {
-    SP_GC_ROOT_RBVAL(a);
     sp_float _f;
     if (sp_poly_numeric_obj_f(b, &_f)) return sp_poly_cmp(a, sp_box_float(_f), comparable);
   }
@@ -502,7 +538,8 @@ sp_int sp_poly_cmp_slow(sp_RbVal a, sp_RbVal b, sp_bool *comparable) {
       return a.tag == SP_TAG_BIGINT ? _c : -_c;
     }
     if (!sp_poly_tower_p(a) || !sp_poly_tower_p(b)) { *comparable = FALSE; return 0; }
-    sp_Bigint *ba = sp_poly_as_bigint(a), *bb = sp_poly_as_bigint(b);
+    sp_Bigint *ba = sp_poly_as_bigint(a); SP_GC_ROOT(ba);
+    sp_Bigint *bb = sp_poly_as_bigint(b); SP_GC_ROOT(bb);
     if (ba && bb) { *comparable = TRUE; return sp_bigint_cmp(ba, bb); }
     if (sp_poly_numeric_p(a) && sp_poly_numeric_p(b)) {
       sp_float af = sp_poly_to_f(a), bf = sp_poly_to_f(b);
@@ -609,49 +646,50 @@ int sp_poly_lacks_cmp(sp_RbVal v) {
   return 0;
 }
 
-sp_bool sp_poly_lt_slow(sp_RbVal a, sp_RbVal b) {
-  SP_POLY_CLASS_CMP(<);
-  if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT) return a.v.i < b.v.i;
-  if (a.tag == SP_TAG_OBJ && a.v.p && sp_poly_is_hash_kind(a.cls_id)) return sp_poly_hash_rel(a, b, 0);
-  SP_POLY_USER_CMP("<"); SP_POLY_NIL_RECV("<"); sp_poly_recv_ck(a, "<"); SP_POLY_COERCE_CMP("<");
-  if ((sp_poly_num_is_nan(a) || sp_poly_num_is_nan(b)) && sp_poly_tower_p(a) && sp_poly_tower_p(b)) return FALSE;
-  sp_bool comparable; sp_int cmp = sp_poly_cmp(a, b, &comparable);
-  if (!comparable) sp_poly_cmp_fail(a, b);
-  return cmp < 0;
+/* Module#< / <= / > / >= on a boxed class. */
+static int sp_poly_class_ord(sp_RbVal a, sp_RbVal b, sp_int *r) {
+  if (a.tag != SP_TAG_CLASS || !sp_class_cmp_fn) return 0;
+  if (b.tag != SP_TAG_CLASS) sp_raise_cls("TypeError", "compared with non class/module");
+  sp_RbVal c = sp_class_cmp_fn(a, b);
+  if (c.tag != SP_TAG_INT) return -1;
+  *r = c.v.i;
+  return 1;
 }
 
-sp_bool sp_poly_le_slow(sp_RbVal a, sp_RbVal b) {
-  SP_POLY_CLASS_CMP(<=);
-  if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT) return a.v.i <= b.v.i;
-  if (a.tag == SP_TAG_OBJ && a.v.p && sp_poly_is_hash_kind(a.cls_id)) return sp_poly_hash_rel(a, b, 1);
-  SP_POLY_USER_CMP("<="); SP_POLY_NIL_RECV("<="); sp_poly_recv_ck(a, "<="); SP_POLY_COERCE_CMP("<=");
-  if ((sp_poly_num_is_nan(a) || sp_poly_num_is_nan(b)) && sp_poly_tower_p(a) && sp_poly_tower_p(b)) return FALSE;
-  sp_bool comparable; sp_int cmp = sp_poly_cmp(a, b, &comparable);
-  if (!comparable) sp_poly_cmp_fail(a, b);
-  return cmp <= 0;
+static sp_bool sp_poly_rel_match(sp_int cmp, int rel) {
+  switch (rel) {
+    case 0: return cmp < 0;
+    case 1: return cmp <= 0;
+    case 2: return cmp > 0;
+    default: return cmp >= 0;
+  }
 }
 
-sp_bool sp_poly_gt_slow(sp_RbVal a, sp_RbVal b) {
-  SP_POLY_CLASS_CMP(>);
-  if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT) return a.v.i > b.v.i;
-  if (a.tag == SP_TAG_OBJ && a.v.p && sp_poly_is_hash_kind(a.cls_id)) return sp_poly_hash_rel(a, b, 2);
-  SP_POLY_USER_CMP(">"); SP_POLY_NIL_RECV(">"); sp_poly_recv_ck(a, ">"); SP_POLY_COERCE_CMP(">");
+/* Shared slow path for < (0), <= (1), > (2), >= (3). */
+static sp_bool sp_poly_rel_slow(sp_RbVal a, sp_RbVal b, int rel, const char *op) {
+  SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
+  sp_int cr = 0;
+  int ck = sp_poly_class_ord(a, b, &cr);
+  if (ck) return ck > 0 && sp_poly_rel_match(cr, rel);
+  if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT)
+    return sp_poly_rel_match((a.v.i > b.v.i) - (a.v.i < b.v.i), rel);
+  if (a.tag == SP_TAG_OBJ && a.v.p && sp_poly_is_hash_kind(a.cls_id))
+    return sp_poly_hash_rel(a, b, rel);
+  SP_POLY_USER_CMP(op);
+  SP_POLY_NIL_RECV(op);
+  sp_poly_recv_ck(a, op);
+  SP_POLY_COERCE_CMP(op);
   if ((sp_poly_num_is_nan(a) || sp_poly_num_is_nan(b)) && sp_poly_tower_p(a) && sp_poly_tower_p(b)) return FALSE;
-  sp_bool comparable; sp_int cmp = sp_poly_cmp(a, b, &comparable);
+  sp_bool comparable;
+  sp_int cmp = sp_poly_cmp(a, b, &comparable);
   if (!comparable) sp_poly_cmp_fail(a, b);
-  return cmp > 0;
+  return sp_poly_rel_match(cmp, rel);
 }
 
-sp_bool sp_poly_ge_slow(sp_RbVal a, sp_RbVal b) {
-  SP_POLY_CLASS_CMP(>=);
-  if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT) return a.v.i >= b.v.i;
-  if (a.tag == SP_TAG_OBJ && a.v.p && sp_poly_is_hash_kind(a.cls_id)) return sp_poly_hash_rel(a, b, 3);
-  SP_POLY_USER_CMP(">="); SP_POLY_NIL_RECV(">="); sp_poly_recv_ck(a, ">="); SP_POLY_COERCE_CMP(">=");
-  if ((sp_poly_num_is_nan(a) || sp_poly_num_is_nan(b)) && sp_poly_tower_p(a) && sp_poly_tower_p(b)) return FALSE;
-  sp_bool comparable; sp_int cmp = sp_poly_cmp(a, b, &comparable);
-  if (!comparable) sp_poly_cmp_fail(a, b);
-  return cmp >= 0;
-}
+sp_bool sp_poly_lt_slow(sp_RbVal a, sp_RbVal b) { return sp_poly_rel_slow(a, b, 0, "<"); }
+sp_bool sp_poly_le_slow(sp_RbVal a, sp_RbVal b) { return sp_poly_rel_slow(a, b, 1, "<="); }
+sp_bool sp_poly_gt_slow(sp_RbVal a, sp_RbVal b) { return sp_poly_rel_slow(a, b, 2, ">"); }
+sp_bool sp_poly_ge_slow(sp_RbVal a, sp_RbVal b) { return sp_poly_rel_slow(a, b, 3, ">="); }
 
 /* ---- Standalone cold dispatch helpers ------------------------------------ */
 
@@ -675,6 +713,7 @@ sp_RbVal sp_range_num_end(sp_RbVal v) {
 
 sp_RbVal sp_poly_set_sym(sp_RbVal v, sp_sym key, sp_RbVal val) {
   v = sp_arr_res(v);
+  SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(val);
   if (sp_poly_is_warning(v)) { sp_warning_aset(sp_warning_sym_name(key), sp_poly_truthy(val)); return val; }
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_THREAD)
     return sp_Thread_tls_set((sp_thread *)v.v.p, key, val);
@@ -720,7 +759,7 @@ sp_RbVal sp_poly_mutex_sleep(sp_RbVal v, sp_bool has_t, sp_RbVal t) {
 #endif
 }
 
-int sp_orange_step_init_m(const sp_ObjRange *r, sp_RbVal n, int blk, const sp_PolyModeOps *ops) {
+int sp_orange_step_init_m(const sp_ObjRange *r, sp_RbVal n, int blk, sp_RbVal (*add)(sp_RbVal, sp_RbVal)) {
   SP_GC_ROOT(r); SP_GC_ROOT_RBVAL(n);
   if (r->first.tag == SP_TAG_NIL)
     sp_raise_cls("ArgumentError", blk ? "#step iteration for beginless ranges is meaningless"
@@ -729,20 +768,21 @@ int sp_orange_step_init_m(const sp_ObjRange *r, sp_RbVal n, int blk, const sp_Po
   int dir = sp_orange_step_cmp(r->first, r->last);
   if (dir == 2) return 0;
   if (dir == 0) return r->excl ? 0 : 3;
-  if (sp_orange_step_cmp(r->first, ops->add(r->first, n)) != dir) return 0;
+  if (sp_orange_step_cmp(r->first, add(r->first, n)) != dir) return 0;
   return -dir;
 }
 
-int sp_orange_step_next_m(const sp_ObjRange *r, sp_RbVal *v, sp_RbVal n, int st, const sp_PolyModeOps *ops) {
+int sp_orange_step_next_m(const sp_ObjRange *r, sp_RbVal *v, sp_RbVal n, int st, sp_RbVal (*add)(sp_RbVal, sp_RbVal)) {
+  SP_GC_ROOT(r);
   if (st == 3) return 0;
-  *v = ops->add(*v, n);
+  *v = add(*v, n);
   if (st == 2) return 2;
   int c = sp_orange_step_cmp(*v, r->last);
   if (c == -st) return st;
   return c == 0 && !r->excl ? 3 : 0;
 }
 
-sp_RbVal sp_orange_send_m(sp_ObjRange *r, const char *n, int argc, sp_RbVal a0, const sp_PolyModeOps *ops) {
+sp_RbVal sp_orange_send_m(sp_ObjRange *r, const char *n, int argc, sp_RbVal a0, sp_RbVal (*add)(sp_RbVal, sp_RbVal)) {
   SP_GC_ROOT(r);
   if (argc == 0) {
     if (!strcmp(n, "begin")) return r->first;
@@ -779,7 +819,7 @@ sp_RbVal sp_orange_send_m(sp_ObjRange *r, const char *n, int argc, sp_RbVal a0, 
       SP_GC_ROOT_RBVAL(a0);
       sp_PolyArray *items = sp_PolyArray_new(); SP_GC_ROOT(items);
       sp_RbVal x = r->first; SP_GC_ROOT_RBVAL(x);
-      for (int st = sp_orange_step_init_m(r, a0, 0, ops); st; st = sp_orange_step_next_m(r, &x, a0, st, ops))
+      for (int st = sp_orange_step_init_m(r, a0, 0, add); st; st = sp_orange_step_next_m(r, &x, a0, st, add))
         sp_PolyArray_push(items, x);
       sp_Enumerator *e = sp_Enumerator_new_from(sp_box_poly_array(items)); SP_GC_ROOT(e);
       const char *li = sp_poly_inspect(a0); SP_GC_ROOT_STR(li);

@@ -2459,27 +2459,12 @@ static SP_O0_INLINE void sp_poly_to_brat(sp_RbVal v, sp_Bigint **num, sp_Bigint 
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_BIG_RATIONAL) { sp_BigRational *r = (sp_BigRational *)v.v.p; *num = r->num; *den = r->den; return; }
   /* the denominator's allocation can collect the numerator written just
      above it, which nothing holds yet -- the caller's slot is the root */
-  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RATIONAL) { sp_Rational *r = (sp_Rational *)v.v.p; *num = sp_bigint_new_int(r->num); SP_GC_ROOT(*num); *den = sp_bigint_new_int(r->den); return; }
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RATIONAL) { sp_Rational *r = (sp_Rational *)v.v.p; sp_int d = r->den; *num = sp_bigint_new_int(r->num); SP_GC_ROOT(*num); *den = sp_bigint_new_int(d); return; }
   if (v.tag == SP_TAG_BIGINT) { *num = (sp_Bigint *)v.v.p; SP_GC_ROOT(*num); *den = sp_bigint_new_int(1); return; }
   *num = sp_bigint_new_int(v.tag == SP_TAG_INT ? v.v.i : 0); SP_GC_ROOT(*num); *den = sp_bigint_new_int(1);
 }
-/* Every intermediate here is a fresh Bigint and every helper below
-   allocates, so an unrooted one is collected by the next call in the
-   same expression: a big Rational read back as (0/0), and the arithmetic
-   segfaulted under SPINEL_GC_STRESS=1. Each operand is rooted as it is
-   read and each product before the next allocation. */
-/* A big Rational's box: under --int-overflow=promote one whose reduced
-   terms fit sp_int is the small Rational again (sp_box_brat_norm); in the
-   other modes a Bignum's Rational stays big, as it always has */
-#ifdef SP_INT_OVERFLOW_MODE_PROMOTE
-# define SP_BRAT_BOX sp_box_brat_norm
-#else
-# define SP_BRAT_BOX sp_box_brat
-#endif
-static SP_O0_INLINE sp_RbVal sp_brat_add_poly(sp_RbVal a, sp_RbVal b) { sp_Bigint *an,*ad,*bn,*bd; sp_poly_to_brat(a,&an,&ad); SP_GC_ROOT(an); SP_GC_ROOT(ad); sp_poly_to_brat(b,&bn,&bd); SP_GC_ROOT(bn); SP_GC_ROOT(bd); sp_Bigint *l = sp_bigint_mul(an,bd); SP_GC_ROOT(l); sp_Bigint *r = sp_bigint_mul(bn,ad); SP_GC_ROOT(r); sp_Bigint *num = sp_bigint_add(l,r); SP_GC_ROOT(num); return SP_BRAT_BOX(num, sp_bigint_mul(ad,bd)); }
-static SP_O0_INLINE sp_RbVal sp_brat_sub_poly(sp_RbVal a, sp_RbVal b) { sp_Bigint *an,*ad,*bn,*bd; sp_poly_to_brat(a,&an,&ad); SP_GC_ROOT(an); SP_GC_ROOT(ad); sp_poly_to_brat(b,&bn,&bd); SP_GC_ROOT(bn); SP_GC_ROOT(bd); sp_Bigint *l = sp_bigint_mul(an,bd); SP_GC_ROOT(l); sp_Bigint *r = sp_bigint_mul(bn,ad); SP_GC_ROOT(r); sp_Bigint *num = sp_bigint_sub(l,r); SP_GC_ROOT(num); return SP_BRAT_BOX(num, sp_bigint_mul(ad,bd)); }
-static SP_O0_INLINE sp_RbVal sp_brat_mul_poly(sp_RbVal a, sp_RbVal b) { sp_Bigint *an,*ad,*bn,*bd; sp_poly_to_brat(a,&an,&ad); SP_GC_ROOT(an); SP_GC_ROOT(ad); sp_poly_to_brat(b,&bn,&bd); SP_GC_ROOT(bn); SP_GC_ROOT(bd); sp_Bigint *num = sp_bigint_mul(an,bn); SP_GC_ROOT(num); return SP_BRAT_BOX(num, sp_bigint_mul(ad,bd)); }
-static SP_O0_INLINE sp_RbVal sp_brat_div_poly(sp_RbVal a, sp_RbVal b) { sp_Bigint *an,*ad,*bn,*bd; sp_poly_to_brat(a,&an,&ad); SP_GC_ROOT(an); SP_GC_ROOT(ad); sp_poly_to_brat(b,&bn,&bd); SP_GC_ROOT(bn); SP_GC_ROOT(bd); if (sp_bigint_sign(bn) == 0) sp_raise_cls("ZeroDivisionError", "divided by 0"); sp_Bigint *num = sp_bigint_mul(an,bd); SP_GC_ROOT(num); return SP_BRAT_BOX(num, sp_bigint_mul(ad,bn)); }
+/* Big Rational + - * / with runtime overflow mode (lib/sp_poly_ops.c). */
+sp_RbVal sp_poly_brat_op_m(int op, sp_RbVal a, sp_RbVal b, int ov_mode);
 /* Kernel#Rational's quotient of two operands read as Rationals (small or
    big), boxed: under --int-overflow=promote one whose reduced terms leave
    sp_int is the big Rational, as Rational#/ answers */
@@ -2490,7 +2475,7 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_rat_quo_v(sp_RbVal a, sp_RbVal b) {
     if (sp_rational_op_ck(3, sp_poly_as_rational(a), sp_poly_as_rational(b), &r)) return sp_box_rational(r);
   }
   SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
-  return sp_brat_div_poly(a, b);
+  return sp_poly_brat_op_m(3, a, b, SP_OV_PROMOTE);
 }
 #endif
 /* --int-overflow=promote conversions to a Rational (big Rational when terms leave sp_int) */
@@ -2521,28 +2506,17 @@ sp_RbVal sp_poly_kernel_rational_v_m(sp_RbVal a, sp_RbVal b, int argc, int stric
 static inline SP_UNUSED sp_RbVal sp_poly_kernel_rational_v(sp_RbVal a, sp_RbVal b, int argc, int strict1) { return sp_poly_kernel_rational_v_m(a, b, argc, strict1, SP_OV_MODE); }
 sp_RbVal sp_poly_brat_pow_m(sp_RbVal a, sp_int e, int ov);
 static inline sp_RbVal sp_poly_brat_pow(sp_RbVal a, sp_int e) { return sp_poly_brat_pow_m(a, e, SP_OV_MODE); }
-/* A small Rational's + - * / on boxed operands. Under --int-overflow=promote
-   a result whose reduced terms leave sp_int goes on as a big Rational, as an
-   Integer's goes on as a Bignum; otherwise it raises RangeError. */
 #ifdef SP_INT_OVERFLOW_MODE_PROMOTE
-static SP_O0_INLINE sp_RbVal sp_poly_rat_op(int op, sp_RbVal a, sp_RbVal b) {
-  sp_Rational r;
-  if (sp_rational_op_ck(op, sp_poly_as_rational(a), sp_poly_as_rational(b), &r)) return sp_box_rational(r);
-  switch (op) {
-  case 0: return sp_brat_add_poly(a, b);
-  case 1: return sp_brat_sub_poly(a, b);
-  case 2: return sp_brat_mul_poly(a, b);
-  default: return sp_brat_div_poly(a, b);
-  }
-}
-# define SP_POLY_RAT_OP(op, k, a, b) sp_poly_rat_op(k, a, b)
 /* a value the compiler holds boxed that a builtin rendered as an sp_Rational */
 static inline sp_RbVal sp_rbval_ident(sp_RbVal v) { return v; }
 # define sp_promote_rat_box(x) _Generic((x), sp_Rational: sp_box_rational, default: sp_rbval_ident)(x)
-#else
-# define SP_POLY_RAT_OP(op, k, a, b) sp_box_rational(sp_rational_##op(sp_poly_as_rational(a), sp_poly_as_rational(b)))
 #endif
-static SP_O0_INLINE int sp_brat_cmp_poly(sp_RbVal a, sp_RbVal b) { sp_Bigint *an,*ad,*bn,*bd; sp_poly_to_brat(a,&an,&ad); SP_GC_ROOT(an); SP_GC_ROOT(ad); sp_poly_to_brat(b,&bn,&bd); SP_GC_ROOT(bn); SP_GC_ROOT(bd); sp_Bigint *l = sp_bigint_mul(an,bd); SP_GC_ROOT(l); return sp_bigint_cmp(l, sp_bigint_mul(bn,ad)); }
+/* Every intermediate here is a fresh Bigint and every helper below
+   allocates, so an unrooted one is collected by the next call in the
+   same expression: a big Rational read back as (0/0), and the arithmetic
+   segfaulted under SPINEL_GC_STRESS=1. Each operand is rooted as it is
+   read and each product before the next allocation. */
+static SP_O0_INLINE int sp_brat_cmp_poly(sp_RbVal a, sp_RbVal b) { SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b); sp_Bigint *an,*ad,*bn,*bd; sp_poly_to_brat(a,&an,&ad); SP_GC_ROOT(an); SP_GC_ROOT(ad); sp_poly_to_brat(b,&bn,&bd); SP_GC_ROOT(bn); SP_GC_ROOT(bd); sp_Bigint *l = sp_bigint_mul(an,bd); SP_GC_ROOT(l); return sp_bigint_cmp(l, sp_bigint_mul(bn,ad)); }
 /* A failed boxed arithmetic dispatch must not manufacture Integer zero. Ruby
    distinguishes receivers with no such method from methods that reject the
    operand, so preserve that distinction at the dynamic fallback. */
@@ -5574,9 +5548,13 @@ static SP_INLINE sp_RbVal sp_poly_div(sp_RbVal a, sp_RbVal b) {
   return sp_poly_div_cold(a, b, SP_OV_MODE);
 }
 static SP_O0_INLINE sp_RbVal sp_poly_div_m(sp_RbVal a, sp_RbVal b);   /* fwd: Integer#div, defined below */
-struct sp_PolyModeOps;
-sp_RbVal sp_poly_mod_slow_m(sp_RbVal a, sp_RbVal b, const struct sp_PolyModeOps *ops);   /* lib/sp_poly_ops.c */
-static SP_INLINE sp_RbVal sp_poly_mod(sp_RbVal a, sp_RbVal b);
+sp_RbVal sp_poly_mod_slow_m(sp_RbVal a, sp_RbVal b, sp_RbVal (*add)(sp_RbVal, sp_RbVal));   /* lib/sp_poly_ops.c */
+static SP_INLINE sp_RbVal sp_poly_mod(sp_RbVal a, sp_RbVal b) {
+  if (SP_LIKELY(a.tag == SP_TAG_INT && b.tag == SP_TAG_INT))
+    return sp_box_int(sp_imod(a.v.i, b.v.i));
+  if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_FLT) return sp_box_float(sp_fmod(a.v.f, b.v.f));
+  return sp_poly_mod_slow_m(a, b, sp_poly_add);
+}
 typedef struct sp_PolyModeOps {
   int ov_mode;
   sp_RbVal (*add)(sp_RbVal, sp_RbVal);
@@ -5586,13 +5564,6 @@ typedef struct sp_PolyModeOps {
   sp_RbVal (*mod)(sp_RbVal, sp_RbVal);
   sp_RbVal (*abs)(sp_RbVal);
 } sp_PolyModeOps;
-static inline const sp_PolyModeOps *sp_poly_mode_ops(void);
-static SP_INLINE sp_RbVal sp_poly_mod(sp_RbVal a, sp_RbVal b) {
-  if (SP_LIKELY(a.tag == SP_TAG_INT && b.tag == SP_TAG_INT))
-    return sp_box_int(sp_imod(a.v.i, b.v.i));
-  if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_FLT) return sp_box_float(sp_fmod(a.v.f, b.v.f));
-  return sp_poly_mod_slow_m(a, b, sp_poly_mode_ops());
-}
 static inline const sp_PolyModeOps *sp_poly_mode_ops(void) {
   static const sp_PolyModeOps ops = {
     SP_OV_MODE, sp_poly_add, sp_poly_sub, sp_poly_mul, sp_poly_div, sp_poly_mod, sp_poly_abs
@@ -6455,20 +6426,8 @@ static SP_O0_INLINE void sp_poly_recv_ck(sp_RbVal v, const char *op) {
                        (strcmp(op, "between?") == 0 || strcmp(op, "clamp") == 0)))
     sp_raise_nomethod(sp_nomethod_msg(op, v));
 }
-/* Module#< / <= / > / >= on a boxed class: ordered by the class graph, and a
-   non-class operand raises as CRuby does. Two unrelated classes answer nil
-   there, which a bool result can only carry as false. */
-static SP_O0_INLINE int sp_poly_class_ord(sp_RbVal a, sp_RbVal b, sp_int *r) {
-  if (a.tag != SP_TAG_CLASS || !sp_class_cmp_fn) return 0;
-  if (b.tag != SP_TAG_CLASS) sp_raise_cls("TypeError", "compared with non class/module");
-  sp_RbVal c = sp_class_cmp_fn(a, b);
-  if (c.tag != SP_TAG_INT) return -1;
-  *r = c.v.i;
-  return 1;
-}
-#define SP_POLY_CLASS_CMP(REL) do { sp_int _r = 0; int _k = sp_poly_class_ord(a, b, &_r); if (_k) return _k > 0 && _r REL 0; } while (0)
-/* The Integer test can come ahead of SP_POLY_NIL_RECV and
-   SP_POLY_CLASS_CMP: they match a nil or a Class receiver only. */
+/* The Integer test can come ahead of SP_POLY_NIL_RECV and class ordering
+   (in lib/sp_poly_ops.c): they match a nil or a Class receiver only. */
 sp_bool sp_poly_lt_slow(sp_RbVal a, sp_RbVal b);   /* lib/sp_poly_ops.c */
 static SP_INLINE sp_bool sp_poly_lt(sp_RbVal a, sp_RbVal b) { if (SP_LIKELY(a.tag == SP_TAG_INT && b.tag == SP_TAG_INT)) return a.v.i < b.v.i; return sp_poly_lt_slow(a, b); }
 sp_bool sp_poly_le_slow(sp_RbVal a, sp_RbVal b);   /* lib/sp_poly_ops.c */
@@ -6763,9 +6722,9 @@ static SP_O0_INLINE sp_RbVal sp_box_rat_exact(sp_Bigint *n, sp_Bigint *d) {
    (7.divmod(Rational(-3, 2)) answered [-7, 0]; CRuby: [-5, (-1/2)]). */
 sp_RbVal sp_rat_mod_v(sp_RbVal a, sp_RbVal b, int trunc, sp_RbVal *qout);
 /* (lib/sp_poly_ops.c) */
-sp_RbVal sp_orange_send_m(sp_ObjRange *r, const char *n, int argc, sp_RbVal a0, const sp_PolyModeOps *ops);
+sp_RbVal sp_orange_send_m(sp_ObjRange *r, const char *n, int argc, sp_RbVal a0, sp_RbVal (*add)(sp_RbVal, sp_RbVal));
 static inline sp_RbVal sp_orange_send(sp_ObjRange *r, const char *n, int argc, sp_RbVal a0) {
-  return sp_orange_send_m(r, n, argc, a0, sp_poly_mode_ops());
+  return sp_orange_send_m(r, n, argc, a0, sp_poly_add);
 }
 /* A real number's %, modulo, div or divmod given a Complex: CRuby coerces
    the receiver to a Complex, which has none of them (NoMethodError on the
@@ -6776,7 +6735,7 @@ static SP_O0_INLINE void sp_poly_complex_divisor(sp_RbVal a, sp_RbVal b, const c
                   (sp_poly_numeric_p(a) || sp_poly_is_rat_kind(a))))
     sp_raise_poly_nomethod(sp_poly_is_rat_kind(a) ? "floor" : name, b);
 }
-/* sp_poly_mod_slow lives in lib/sp_poly_ops.c (declared above sp_poly_mod). */
+/* sp_poly_mod_slow_m lives in lib/sp_poly_ops.c (declared above sp_poly_mod). */
 /* Numeric#modulo: same computation as `%`, but a receiver with no such
    method spells the message with "modulo" (CRuby distinguishes the two
    call syntaxes) and, unlike `%`, a String has no modulo method at all
@@ -7165,7 +7124,7 @@ static SP_O0_INLINE sp_RbVal sp_poly_neg_slow(sp_RbVal a) {
   if (sp_poly_is_rational(a)) return sp_box_rational(sp_rational_neg(sp_poly_as_rational(a)));
   if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_COMPLEX)
     return sp_box_complex(sp_complex_neg(sp_poly_as_complex(a)));
-  if (sp_poly_is_brat(a)) return sp_brat_sub_poly(sp_box_int(0), a);
+  if (sp_poly_is_brat(a)) return sp_poly_brat_op_m(1, sp_box_int(0), a, SP_OV_MODE);
   /* String#-@ on a boxed String: its frozen, deduplicated form, as the typed
      path answers (it was negated as an Integer, answering 0) */
   if (sp_rbval_is_string(a)) return sp_box_str_new(sp_str_uminus_val(sp_rbval_string_bytes(a)));
@@ -13117,14 +13076,14 @@ sp_Enumerator *sp_orange_each_enum(sp_RbVal box, const char *m);
    1 or -1 the direction (the member in hand is yielded), 2 endless, 3 the
    member in hand is the last (the inclusive end). */
 int sp_orange_step_cmp(sp_RbVal a, sp_RbVal b);
-int sp_orange_step_init_m(const sp_ObjRange *r, sp_RbVal n, int blk, const sp_PolyModeOps *ops);
+int sp_orange_step_init_m(const sp_ObjRange *r, sp_RbVal n, int blk, sp_RbVal (*add)(sp_RbVal, sp_RbVal));
 static inline SP_UNUSED int sp_orange_step_init(const sp_ObjRange *r, sp_RbVal n, int blk) {
-  return sp_orange_step_init_m(r, n, blk, sp_poly_mode_ops());
+  return sp_orange_step_init_m(r, n, blk, sp_poly_add);
 }
 /* the member after v, and the state it is taken in */
-int sp_orange_step_next_m(const sp_ObjRange *r, sp_RbVal *v, sp_RbVal n, int st, const sp_PolyModeOps *ops);
+int sp_orange_step_next_m(const sp_ObjRange *r, sp_RbVal *v, sp_RbVal n, int st, sp_RbVal (*add)(sp_RbVal, sp_RbVal));
 static inline SP_UNUSED int sp_orange_step_next(const sp_ObjRange *r, sp_RbVal *v, sp_RbVal n, int st) {
-  return sp_orange_step_next_m(r, v, n, st, sp_poly_mode_ops());
+  return sp_orange_step_next_m(r, v, n, st, sp_poly_add);
 }
 /* sp_orange_send lives in lib/sp_poly_ops.c (declared above). */
 sp_bool sp_range_overlap_v(sp_RbVal a, sp_RbVal o);

@@ -77,8 +77,9 @@ still compiles against the single-threaded archive (e.g. the test harness's
 manual `cc` path), where the poll is an inert no-op.
 
 `sp_safepoint()` parks the worker at the GC barrier. A worker parking there also
-runs `sp_safepoint_publish_hook` (initialized to `sp_publish_worker_roots` in
-`lib/sp_exc.c` under `SP_THREADS`) to publish its per-worker in-flight roots —
+runs `sp_safepoint_publish_hook` (initialized in `lib/sp_sched.c` to
+`sp_publish_worker_roots`, defined in `lib/sp_exc.c`, under `SP_THREADS`) to
+publish its per-worker in-flight roots —
 pending exception objects, proc-return home values, and poly proc channels —
 onto its shadow stack so the collector marks them. The GC mark hook also roots
 every worker's root fiber and every live

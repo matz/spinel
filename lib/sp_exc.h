@@ -376,6 +376,7 @@ sp_int sp_exc_is_a(volatile sp_Exception *ve, const char *cn);
 SP_NORETURN SP_COLD void sp_stack_too_deep(void);
 
 struct sp_Proc;
+int sp_at_exit_is_armed(void);
 struct sp_Proc *sp_at_exit_push(struct sp_Proc *p);
 SP_COLD int sp_at_exit_run(int status);
 #ifdef SP_THREADS

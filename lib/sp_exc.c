@@ -2209,7 +2209,10 @@ void (*sp_exit_check_ints_fn)(void) = NULL;
 /* Set once a hook is registered: a raise nothing takes then ends the program
    with an exception its hooks can read. A program without hooks reaches its
    end allocating nothing for it. */
-int sp_at_exit_armed = 0;
+static int sp_at_exit_armed = 0;
+int sp_at_exit_is_armed(void) {
+  return SP_ATOMIC_LOAD(&sp_at_exit_armed, __ATOMIC_ACQUIRE);
+}
 static struct sp_Proc **sp_at_exit_hooks = NULL;
 static size_t sp_at_exit_count = 0;
 static size_t sp_at_exit_cap = 0;
@@ -2713,7 +2716,7 @@ SP_NORETURN SP_COLD void sp_raise_cls(const char *cls, const char *msg) {
      reads; with none of them to read it the raise skips them. The report reads
      it only through a #message or #to_s the program defines: one reading #key
      on an uncaught `{}.fetch(:a)` gets :a, as in CRuby */
-  int carried = sp_exc_top > 0 || SP_ATOMIC_LOAD(&sp_at_exit_armed, __ATOMIC_ACQUIRE) || sp_user_exc_message_fn != NULL || sp_user_exc_detailed_fn != NULL;
+  int carried = sp_exc_top > 0 || sp_at_exit_is_armed() || sp_user_exc_message_fn != NULL || sp_user_exc_detailed_fn != NULL;
   /* NameError/NoMethodError#name: the runtime raisers' messages carry the
      offending name as the first quoted token ("undefined method 'foo' for
      ..."); materialize the carried object with #name set so a rescue binding
@@ -2805,7 +2808,7 @@ SP_NORETURN SP_COLD void sp_raise_cls(const char *cls, const char *msg) {
   if (site_fresh) sp_raise_last_site = site;
   if (SP_EXC_UNWINDS && sp_exc_top > 0) { sp_exc_msg[sp_exc_top-1] = msg; sp_exc_cls[sp_exc_top-1] = cls; void *raised = sp_pending_exc_obj; sp_exc_obj[sp_exc_top-1] = raised; sp_pending_exc_obj = NULL; sp_pending_cause = sp_exc_raise_cause(cont, pass, raised); sp_inflight_cause = NULL; sp_explicit_cause = NULL; sp_explicit_cause_set = 0; sp_last_exc_cls = cls; sp_handler_stacks_unwind(); sp_poly_recur_unwind(); longjmp(sp_exc_stack[sp_exc_top-1], 1); }
   /* Nothing takes it, so it ends the program, and the at_exit hooks read it as `$!` */
-  if (SP_ATOMIC_LOAD(&sp_at_exit_armed, __ATOMIC_ACQUIRE) && strcmp(cls, "FiberKillSignal") != 0) {
+  if (sp_at_exit_is_armed() && strcmp(cls, "FiberKillSignal") != 0) {
     sp_pending_cause = sp_exc_raise_cause(cont, pass, sp_pending_exc_obj);   /* the marker's, across the allocation */
     sp_at_exit_errinfo = sp_exc_ending_obj(cls, msg, sp_pending_exc_obj, sp_pending_cause);
   }

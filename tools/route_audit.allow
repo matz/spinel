@@ -100,11 +100,11 @@ src/codegen_call.c poly_name_cmethod_claimed a name's presence as a class method
 src/codegen_call.c reopened_owns a name's presence in a reopened builtin
 src/codegen_call.c string_reopen_defines a name's presence in a reopened String
 src/codegen_call.c toplevel_def a name's presence at the top level
-src/codegen_call.c user_defines_or_reads a name's presence
+src/call_plan.c user_defines_or_reads a name's presence
 src/call_plan.c cplan_builtin_reopened_defines a name's presence in a reopened builtin
 src/codegen_call_operator.c kind_query_overridden a name's presence
 src/codegen_call_recv.c poly_class_defines a name's presence
-src/codegen_poly_plan.c recv_user_cdefines a name's presence as a class method
+src/call_plan.c recv_user_cdefines a name's presence as a class method
 src/codegen_stmt.c class_body_name_undefined a name's presence
 src/codegen_stmt.c hc_iob_binding a name's presence beside an IO::Buffer binding
 src/codegen_util.c plain_int_op a name's presence in a reopened Integer
@@ -294,7 +294,7 @@ src/analyze.c desugar_redef_version_calls the renaming of a redefined method's c
 src/analyze.c cr_live_weak which segment classes answer a constant call's name (class liveness)
 src/analyze.c cr_live_event which segment classes answer a constant call's name (class liveness)
 src/analyze.c class_takes_merge_argc whether the class's own merge takes the arguments
-src/codegen_call.c user_defines_or_reads_walk which classes define or read the name
+src/call_plan.c user_defines_or_reads_walk which classes define or read the name
 
 # Guard construction and callback reach read the table, not an ordinary call.
 src/analyze_pass.c cr_mark_implied the implicit-callback rows' method-table names

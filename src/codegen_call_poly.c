@@ -540,35 +540,6 @@ void emit_poly_fetch_absent(Compiler *c, int argc, const int *atmp, TyKind dty, 
   }
 }
 
-/* Names of the universal Object/Kernel predicates the poly switch supplies a
-   builtin default arm for (eql?, equal?, is_a?, kind_of?, instance_of?,
-   frozen?, nil?). Every value answers these, but the generic poly dispatch only
-   emits a user `case` arm per class that defines the name -- a poly value that
-   is a builtin scalar (or an object of a class without the override) otherwise
-   fell through to "undefined method '<m>' for poly" at runtime, the dominant
-   real gap under the ruby/spec harness (`x.should.eql?(y)` and friends). */
-int poly_pred_kind(const char *name, int argc) {
-  if (!name) return 0;
-  /* zero?/positive?/negative? are numeric rather than universal, but they take
-     the same default arm: a user class defining one of them makes this switch
-     the only path, and a Float or Integer reaching it must still answer its own
-     sign instead of the empty default. sp_poly_zero_p and friends raise
-     NoMethodError for a tag that has no sign, as CRuby does. */
-  if (argc == 0) return (sp_streq(name, "frozen?") || sp_streq(name, "nil?") ||
-                         sp_streq(name, "zero?") || sp_streq(name, "positive?") ||
-                         sp_streq(name, "negative?") ||
-                         /* the rest of the numeric predicates: a class merely
-                            defining `finite?` took this switch for every
-                            union-typed number in the program, and the Float
-                            or Integer reaching it raised (#4651, #4650) */
-                         sp_streq(name, "finite?") || sp_streq(name, "nan?") ||
-                         sp_streq(name, "real?") || sp_streq(name, "integer?")) ? 1 : 0;
-  if (argc == 1) return (sp_streq(name, "eql?") || sp_streq(name, "equal?") ||
-                         sp_streq(name, "is_a?") || sp_streq(name, "kind_of?") ||
-                         sp_streq(name, "instance_of?")) ? 1 : 0;
-  return 0;
-}
-
 /* Can the value of node, held as t, be a nil that t's slot keeps as NULL
    (a Symbol's as its nil id)? A user object's is asked by its own arms. */
 /* (a Time is nil only in a local no write has reached, or one a write of

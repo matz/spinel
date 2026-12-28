@@ -4154,19 +4154,11 @@ CodegenCallCaches *cg_call_caches(Compiler *c) {
   if (!c->cg_call_caches) {
     CodegenCallCaches *cc = sp_xcalloc(1, sizeof *cc);
     cc->cdn_count = -1;
-    cc->udrc_nscopes = -1;
-    cc->udrc_nclasses = -1;
     cc->pvr_nclasses = -1;
     cc->eval_count = -1;
     c->cg_call_caches = cc;
   }
   return c->cg_call_caches;
-}
-
-static void udrc_clear(CodegenCallCaches *cc) {
-  for (int i = 0; i < cc->udrc_cap; i++) free(cc->udrc_name ? cc->udrc_name[i] : NULL);
-  free(cc->udrc_name); free(cc->udrc_ans);
-  cc->udrc_name = NULL; cc->udrc_ans = NULL; cc->udrc_cap = cc->udrc_n = 0;
 }
 
 static void sdefs_clear_entries(CodegenCallCaches *cc) {
@@ -4495,27 +4487,6 @@ int string_reopen_defines(Compiler *c, int id, const char *name) {
   return si >= 0 && call_answers(c, id, si, name, 0, NULL);
 }
 
-static int user_defines_or_reads_walk(Compiler *c, const char *name) {
-  /* Instance reachability only: a CLASS method of the same name is reached
-     through a Class-valued receiver and can never answer an instance call, so
-     counting it made a String receiver decline the String method and bind to
-     `def self.<name>` instead (#3520). */
-  int ans = 0;
-  mtab_enter(c);   /* (a scan of every class, as the candidates are) */
-  for (int uk = 0; uk < c->nclasses && !ans; uk++)
-    ans = comp_method_in_chain(c, uk, name, NULL) >= 0 && uk_class_can_be_reached(c, uk);
-  /* A top-level method is private on Object, so no explicit receiver can reach
-     it and it never owns a name here -- the twin in analyze_infer.c carries the
-     reasoning. */
-  for (int uk = 0; uk < c->nclasses && !ans; uk++)
-    ans = comp_reader_in_chain(c, uk, name, NULL) && uk_class_can_be_reached(c, uk);
-  mtab_leave(c);
-  return ans;
-}
-/* The answer per name, kept on Compiler.cg_call_caches while the scope index
-   is frozen and neither the class shape nor the counts move: each ask walked
-   every class of the program, and the emitters ask it at each call site, which
-   grew with the square of the program (8% of a scale-400 compile). */
 /* Does an instance method named `name` that a builtin value can reach
    call super: one of a builtin class's reopening, of a class below a
    builtin, of a module (which a builtin can include) or of the top level?
@@ -4551,41 +4522,6 @@ int user_plain_class_defines(Compiler *c, const char *name) {
     if (k >= 0 && k < c->nclasses && !core && !comp_class_is_module(c, &c->classes[k]) && comp_plain_class(c, k)) return 1;
   }
   return 0;
-}
-
-int user_defines_or_reads(Compiler *c, const char *name) {
-  if (comp_name_is_shadow_copy(c, name, SHADOW_PREP)) return 0;
-  if (g_arm.builtin_arm) return 0;
-  if (!name || !comp_scope_index_is_frozen()) return user_defines_or_reads_walk(c, name);
-  CodegenCallCaches *cc = cg_call_caches(c);
-  if (cc->udrc_gen != comp_scope_index_gen() || cc->udrc_shape != comp_class_shape_gen() ||
-      cc->udrc_nscopes != c->nscopes || cc->udrc_nclasses != c->nclasses) {
-    udrc_clear(cc);
-    cc->udrc_gen = comp_scope_index_gen(); cc->udrc_shape = comp_class_shape_gen();
-    cc->udrc_nscopes = c->nscopes; cc->udrc_nclasses = c->nclasses;
-  }
-  if (cc->udrc_n * 2 >= cc->udrc_cap) {
-    int ocap = cc->udrc_cap; char **on = cc->udrc_name; unsigned char *oa = cc->udrc_ans;
-    cc->udrc_cap = ocap ? ocap * 2 : 256;
-    cc->udrc_name = sp_xcalloc((size_t)cc->udrc_cap, sizeof(char *));
-    cc->udrc_ans = sp_xcalloc((size_t)cc->udrc_cap, 1);
-    for (int i = 0; i < ocap; i++) {
-      if (!on[i]) continue;
-      unsigned j = sp_strhash(on[i]) & (unsigned)(cc->udrc_cap - 1);
-      while (cc->udrc_name[j]) j = (j + 1) & (unsigned)(cc->udrc_cap - 1);
-      cc->udrc_name[j] = on[i]; cc->udrc_ans[j] = oa[i];
-    }
-    free(on); free(oa);
-  }
-  unsigned j = sp_strhash(name) & (unsigned)(cc->udrc_cap - 1);
-  while (cc->udrc_name[j]) {
-    if (sp_streq(cc->udrc_name[j], name)) return cc->udrc_ans[j];
-    j = (j + 1) & (unsigned)(cc->udrc_cap - 1);
-  }
-  int ans = user_defines_or_reads_walk(c, name);
-  cc->udrc_name[j] = sp_xstrdup(name);
-  cc->udrc_ans[j] = (unsigned char)ans; cc->udrc_n++;
-  return ans;
 }
 
 /* A class method of `name` on one of the Class values the boxed receiver of
@@ -7280,16 +7216,6 @@ void emit_exc_args_super(Compiler *c, int id, const char *self_text, int attrs, 
                 "sp_exc_attrs_super(%s, _t%d->len, _t%d->data, sp_box_nil()); })",
              tk, tk, ta, tk, self_text, ta, ta);
 }
-/* Is `name` a builtin exception whose initialize takes arguments of its own
-   (SystemExit's status, SignalException's signal, ...), not a message alone? */
-static const char *const exc_own_args_names[] = { "SystemExit", "UncaughtThrowError", "SignalException",
-                                                   "Interrupt", "NoMatchingPatternKeyError", NULL };
-int exc_init_takes_own_args(const char *name) {
-  for (int i = 0; name && exc_own_args_names[i]; i++) if (sp_streq(name, exc_own_args_names[i])) return 1;
-  return 0;
-}
-/* The i-th of those classes, NULL past the last */
-const char *exc_init_own_args_name(int i) { return exc_own_args_names[i]; }
 /* Does a `super` from the reopening of the builtin exception `name` reach
    an initialize that takes keywords (receiver:)? NoMethodError's does: its
    superclass is NameError. Those of KeyError, NameError and FrozenError
@@ -13479,38 +13405,6 @@ int emit_num_step_bad_step(Compiler *c, int id, Buf *b) {
    open, and never when the program owns the name -- a def in the enclosing
    chain, at top level or in a reopened builtin, a singleton def or accessor on
    the constant, a module's own method behind `extend self`. */
-/* See codegen_internal.h. */
-const char *bop_spec_class(TyKind k) {
-  if (k == BOP_ANY_ARRAY || (k >= 0 && ty_is_array(k))) return "Array";
-  if (k == BOP_ANY_HASH || (k >= 0 && ty_is_hash(k))) return "Hash";
-  switch (k) {
-  case TY_STRING: return "String";
-  case TY_INT: case TY_BIGINT: return "Integer";
-  case TY_FLOAT: return "Float";
-  case TY_SYMBOL: return "Symbol";
-  case TY_RANGE: case TY_FLOAT_RANGE: case TY_STR_RANGE: case TY_TIME_RANGE: case TY_OBJ_RANGE: return "Range";
-  case TY_TIME: return "Time";
-  case TY_COMPLEX: return "Complex";
-  case TY_RATIONAL: return "Rational";
-  case TY_REGEX: return "Regexp";
-  case TY_MATCHDATA: return "MatchData";
-  case TY_PROC: return "Proc";
-  case TY_METHOD: return "Method";
-  case TY_RANDOM: return "Random";
-  case TY_IO: return "File";
-  case TY_DIR: return "Dir";
-  case TY_FIBER: return "Fiber";
-  case TY_THREAD: return "Thread";
-  case TY_QUEUE: return "Queue";
-  case TY_MUTEX: return "Mutex";
-  case TY_CONDVAR: return "ConditionVariable";
-  case TY_ENUMERATOR: return "Enumerator";
-  case TY_EXCEPTION: return "Exception";
-  case TY_CLASS: return "Class";
-  case TY_NIL: return "NilClass";
-  default: return NULL;
-  }
-}
 /* rows whose count includes a keyword hash the positional arity table does
    not count */
 static const char *const bop_arity_kw_rows[][2] = {
@@ -30242,7 +30136,6 @@ void codegen_call_caches_free(Compiler *c) {
     free(cc->cdn_ids);
     for (int i = 0; i < cc->bi_n; i++) free(cc->bi_tab[i].name);
     free(cc->bi_tab);
-    udrc_clear(cc);
     sdefs_clear_entries(cc);
     free(cc->sdefs); free(cc->sdefs_head);
     free(cc->pvr_name);

@@ -51,15 +51,6 @@ static uint8_t iter_op_flags(IterOp op) {
   }
 }
 
-static int iter_name_in(const char *s, const char *const *tbl, size_t n) {
-  if (!s) return 0;
-  for (size_t i = 0; i < n; i++)
-    if (sp_streq(s, tbl[i])) return 1;
-  return 0;
-}
-
-#define ITER_NAME_IN(s, tbl)  iter_name_in((s), (tbl), sizeof(tbl) / sizeof((tbl)[0]))
-
 static int iter_is_filter_reject(const char *s) {
   IterOp op = iter_op_of_name(s);
   return op == ITER_OP_DELETE_IF || op == ITER_OP_REJECT_BANG;
@@ -3393,122 +3384,6 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
    pointer via g_inline_recv_expr. Returns 1 if handled. */
 /* the call whose builtin default arm is being emitted: it must not come
    back here and build the same switch again */
-/* Does a statement-level block call on a poly receiver take the block
-   dispatch (#2448), and through which user classes? Their count into cand
-   (at most max), or 0 when the dispatch does not apply. Shared with the
-   resolver (cplan_poly_block). */
-enum {
-  PSI_CALL_RECV = 1 << 0,
-  PSI_STR_ITER  = 1 << 1,
-  PSI_IO_ITER   = 1 << 2
-};
-
-static uint8_t poly_stream_iter_flags(const char *s) {
-  switch (iter_op_of_name(s)) {
-  case ITER_OP_EACH_CHAR:
-  case ITER_OP_EACH_BYTE:
-  case ITER_OP_EACH_LINE:
-    return PSI_CALL_RECV | PSI_STR_ITER | PSI_IO_ITER;
-  case ITER_OP_EACH_GRAPHEME_CLUSTER:
-    return PSI_CALL_RECV | PSI_STR_ITER;
-  case ITER_OP_EACH_CODEPOINT:
-    return PSI_STR_ITER;
-  default:
-    return 0;
-  }
-}
-
-int poly_block_dispatch_cands(Compiler *c, int id, int *cand, int max) {
-  const NodeTable *nt = c->nt;
-  const char *name = nt_str(nt, id, "name");
-  int recv = nt_ref(nt, id, "receiver");
-  int block = nt_ref(nt, id, "block");
-  if (!name || recv < 0 || block < 0) return 0;
-  if (nt_kind(nt, block) != NK_BlockNode) return 0;
-  if (repr_of(c, recv).kind != RK_BOXED) return 0;
-  /* Only receivers whose poly value comes out of a BUILTIN container -- an
-     index read (`arr[i]`) or an element accessor (first/last/fetch/...) -- or
-     a plain local/ivar holding such. A constant (its own const-inline path),
-     or a USER method-call receiver (an accessor returning a class/object, with
-     its own direct / Stage-2 dispatch), must not be preempted by this runtime
-     cls_id switch (#2448). */
-  {
-    NodeKind rvk = nt_kind(nt, recv);
-    if (rvk == NK_NONE) return 0;
-    if (nt_is_lvar_or_ivar_read_kind(rvk)) {
-      /* ok: a plain variable holding a poly value */
-    }
-    else if (rvk == NK_CallNode) {
-      const char *rmn = nt_str(nt, recv, "name");
-      static const char *const CONT[] = {"[]", "first", "last", "fetch", "sample",
-        "dig", "shift", "pop", "min", "max", "at", NULL};
-      int ok = 0;
-      for (int i = 0; rmn && CONT[i]; i++) if (sp_streq(rmn, CONT[i])) { ok = 1; break; }
-      /* the receiver of that accessor must itself be a container, not a class */
-      if (ok) {
-        int rr = nt_ref(nt, recv, "receiver");
-        TyKind rrt = rr >= 0 ? repr_as_ty(c, rr) : TY_UNKNOWN;
-        if (!ty_is_array(rrt) && !ty_is_hash(rrt) && rrt != TY_POLY_ARRAY) ok = 0;
-      }
-      /* A String's own iterators take any call's poly answer as well
-         (`x.to_s.each_byte { }` where a user to_s answers it): the default
-         arm below serves the String, and the ordinary poly dispatch has no
-         String arm for a call with a block. The receiver is read once, into
-         the switch's temp. */
-      if (!ok && (poly_stream_iter_flags(name) & PSI_CALL_RECV))
-        ok = 1;
-      if (!ok) return 0;
-    }
-    else return 0;
-  }
-  /* single-param block only: a multi-param block forwarded to a builtin
-     hash `each` (a [k,v] pair) needs its params registered on the poly path,
-     which they are not yet -- gate to |x| so the un-handled multi-param case
-     falls through to the loud unsupported error, not a silent empty body. */
-  {
-    int np = 0; while (block_param_name(c, block, np)) np++;
-    /* A native Ruby target also takes a plain block that binds no values. */
-    if (np == 0) {
-      int npc = 0;
-      const PolyCand *pc = comp_poly_candidates(c, name, &npc);
-      if (!cplan_native_block_possible(c, id, pc, npc)) return 0;
-      if (block_rest_marker(c, block) || block_opt_name(c, block, 0) ||
-          block_post_name(c, block, 0)) return 0;
-    }
-    else if (np != 1 || block_rest_marker(c, block) || block_opt_name(c, block, 0) ||
-             block_post_name(c, block, 0)) return 0;
-  }
-  /* candidate user classes: instantiated, define m, and m yields or forwards a
-     block (a plain method wouldn't consume the block anyway) */
-  int nc = 0;
-  for (int k = 0; k < c->nclasses; k++) {
-    if (!c->classes[k].instantiated || class_is_builtin_reopen(c, k)) continue;
-    int km = cplan_method_target(c, id, k, name, 0, NULL);
-    if (km < 0) continue;
-    if (cplan_forwarded_yield_target(c, km) < 0) return 0;
-    /* More classes than the switch takes: one left out would reach the
-       default arm, which raises NoMethodError for a method it has. The
-       ordinary poly dispatch serves every class. */
-    if (nc == max) return 0;
-    cand[nc++] = k;
-  }
-  if (nc == 0) return 0;
-  /* a class method of the name: the value may be a Class, which only the
-     ordinary poly dispatch's class-side arms answer */
-  { int ncc = 0; comp_cmethod_candidates(c, name, &ncc); if (ncc > 0) return 0; }
-  /* names that a BUILTIN container also answers (each/map/...) are unsafe: a
-     poly value here can be an Array/Hash at run time, not one of our user
-     classes, and the cls_id switch would miss it silently. Only dispatch names
-     that are exclusively user methods. */
-  static const char *const BUILTIN_BLOCK_NAMES[] = {
-    "each", "each_pair", "each_with_index", "map", "select", "reject",
-    "each_value", "each_key", "find", "detect"
-  };
-  if (is_reduce_alias(name) || ITER_NAME_IN(name, BUILTIN_BLOCK_NAMES))
-    return 0;
-  return nc;
-}
-
 /* Does the builtin arm `text` raise NoMethodError for `name` other than as
    the last branch of a kind test (`if (<an Array>) ... else if (<a Hash>)
    ... else <raise>`, the builtin emission of a boxed receiver)? Then the
@@ -8518,50 +8393,6 @@ static int step_bind_recv(Compiler *c, int id, int recv, const char *cty, void (
    answer is the call's, and the statement form below drops it: at a
    method's tail the value form carries it (emit_stmt_tail_inner), and at a
    block's tail an inlined yield reads (emit_block_invoke). */
-/* Does call id hand a callable it forwards to the driver from a typed
-   Array, one the forward desugar did not reach because its slot was typed
-   after that pass (`@items = other.items` elsewhere, or an empty `[]` no
-   element types, read as an Array only after it: `xs = []; xs.each(&pr)`)?
-   The callable is the method's block parameter or a Proc, Method or Curry
-   value (`&->(x) { }`, `&method(:puts)`). Only where the
-   callable is never nil (an_fwd_block_may_be_nil, a guard such as `return
-   to_enum unless block` included): with none the call answers as written
-   blockless (an Enumerator, a count, a sum), which the driver does not
-   build, and the call stays unrouted. Any other local or instance variable typed as a callable, or boxed,
-   (`def go(v, f) = v.is_a?(Array) ? v.map(&f) : v`, v an Array only under
-   its guard, so the desugar saw a boxed receiver and kept the `&f`) is
-   taken too, and the driver's emitters raise for a nil the desugar's own
-   test left (emit_fwd_proc_nil_check). */
-static int self_method_object(Compiler *c, int ex) {
-  const NodeTable *nt = c->nt;
-  if (nt_kind(nt, ex) != NK_CallNode || nt_ref(nt, ex, "block") >= 0) return 0;
-  const char *nm = nt_str(nt, ex, "name");
-  int recv = nt_ref(nt, ex, "receiver"), argc = 0;
-  const int *argv = nt_call_args(nt, ex, &argc);
-  return nm && sp_streq(nm, "method") && !an_user_defines_method(c, "method") && argc == 1 && nt_kind(nt, argv[0]) == NK_SymbolNode &&
-         (recv < 0 || nt_kind(nt, recv) == NK_SelfNode);
-}
-static int fwd_block_typed_callable(Compiler *c, int id) {
-  int blk = nt_ref(c->nt, id, "block");
-  int ex = blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode ? nt_ref(c->nt, blk, "expression") : -1;
-  /* (only a read, or self's own `method(:m)`: the driver evaluates its callable before the receiver) */
-  if (ex < 0 || an_fwd_block_is_named_param(c, id) ||
-      (nt_kind(c->nt, ex) != NK_LocalVariableReadNode && nt_kind(c->nt, ex) != NK_InstanceVariableReadNode &&
-       !self_method_object(c, ex)))
-    return 0;
-  Repr xr = repr_of(c, ex);
-  return xr.kind == RK_BOXED || xr.ty == TY_PROC || xr.ty == TY_METHOD || xr.ty == TY_CURRY;   /* (a boxed one is converted as it is for a boxed receiver) */
-}
-int fwd_typed_ary_to_driver(Compiler *c, int id) {
-  int recv = nt_ref(c->nt, id, "receiver");
-  /* (the driver takes no positional argument: `a.each(1, &blk)` is not its call) */
-  if (recv < 0 || nt_ref(c->nt, id, "arguments") >= 0 ||
-      !ty_is_array(repr_as_ty(c, recv)) ||
-      (!((an_fwd_block_is_named_param(c, id) || an_fwd_block_callable_value(c, id)) && !an_fwd_block_may_be_nil(c, id)) &&
-       !fwd_block_typed_callable(c, id)))
-    return 0;
-  return repr_of(c, recv).kind != RK_BOXED;
-}
 int iter_fwd_proc_to_driver(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int rfb = resolve_forwarded_block(c, nt_ref(nt, id, "block"));

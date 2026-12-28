@@ -2768,6 +2768,7 @@ int oa_args_plain(const NodeTable *nt, int id);
 int ie_trace_bodies(Compiler *c, int x, int *out, int cap, int depth);
 int file_stat_nil_call(Compiler *c, int v);
 int init_accepts_kw_call(Compiler *c, int initm, const int *argv, int argc);
+int dsend_env_mode(void);
 
 /* Analyzer queries shared with codegen (analyze*.c) */
 const int *comp_parent_map(Compiler *c);

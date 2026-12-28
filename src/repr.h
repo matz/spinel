@@ -294,6 +294,7 @@ TyKind comp_recv_type(Compiler *c, int recv);
 int one_str_elem_call(Compiler *c, int v, TyKind rt);
 /* Can this element handle be read like a variable slot? */
 int repr_string_element_slot(Compiler *c, int v);
+int nil_method_result_fits(Scope *s, Repr want);
 
 /* R1 (--repr-check): the form a boxer gave a value, recorded at each of
    emit_boxed's and emit_boxed_text's returns, and the form repr_of predicts

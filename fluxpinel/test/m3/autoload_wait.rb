@@ -3,8 +3,11 @@ require "tmpdir"
 # While a thread runs the file of an autoload, the constant is the file's for
 # that thread. Another thread still has an autoload, and a read of it waits.
 # A file of this test stops at gate("name") until the test lets it go.
-$in = Hash.new { |h, k| h[k] = Thread::Queue.new }
-$out = Hash.new { |h, k| h[k] = Thread::Queue.new }
+# (Two threads can both ask for a queue that is not there yet: one is made.)
+$making = Mutex.new
+queue = ->(h, k) { $making.synchronize { h.fetch(k) { h[k] = Thread::Queue.new } } }
+$in = Hash.new(&queue)
+$out = Hash.new(&queue)
 $runs = Hash.new(0)
 def gate(name)
   $in[name] << true

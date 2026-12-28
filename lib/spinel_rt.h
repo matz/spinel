@@ -9821,6 +9821,8 @@ static SP_O0_INLINE sp_bool sp_poly_range_endless(sp_RbVal v) {
   return sp_poly_range_walks(v) && ((sp_Range *)v.v.p)->noend;
 }
 sp_RbVal sp_poly_range_walker(sp_RbVal v);
+/* What sum and zip walk by index: an Array or an endless Integer Range as it is, else its members as an Array */
+sp_RbVal sp_poly_index_walk(sp_RbVal v, const char *m);
 /* The walker of a generator or endless Enumerator; nil for anything else
    (the boxed select's walk, whose other receivers it renders as an Array) */
 static SP_O0_INLINE SP_UNUSED sp_RbVal sp_enum_walker_of(sp_RbVal v) {
@@ -9910,6 +9912,13 @@ static inline sp_RbVal sp_poly_each_elem(sp_RbVal a, sp_int i) {
     if (a.cls_id == SP_BUILTIN_FLT_ARRAY) return sp_FloatArray_box_elem((sp_FloatArray *)a.v.p, i);
   }
   return sp_poly_each_elem_slow(a, i);
+}
+/* The length and the elements of what sp_poly_index_walk answers */
+static inline sp_int sp_poly_index_len(sp_RbVal v) {
+  return SP_UNLIKELY(v.cls_id == SP_BUILTIN_RANGE) ? INTPTR_MAX : sp_poly_arr_len(v);
+}
+static inline sp_RbVal sp_poly_index_elem(sp_RbVal v, sp_int i) {
+  return SP_UNLIKELY(v.cls_id == SP_BUILTIN_RANGE) ? sp_poly_each_elem_slow(v, i) : sp_poly_arr_get(v, i);
 }
 /* Array#zip with no arguments: each element alone in a one-element array
    ([1, 2].zip -> [[1], [2]]), the degenerate case of zipping nothing (#3612). */

@@ -42,5 +42,5 @@ Base.rank = 1
   %w[rank name superclass hidden inst pair].each { |n| p ask(o, n) }
   p ask_public(o, "hidden"), ask_public(o, "rank")
   p set(o, "rank=", 9), o.settings.rank
-  p two(o, "pair"), list(o, "instance_methods")
+  p two(o, "pair"), list(o, "instance_methods").sort
 end

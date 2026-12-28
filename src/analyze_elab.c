@@ -1761,18 +1761,25 @@ static void lr_plan_par_fit(LoadRecord *r, int n0) {
   r->plan_par = p;
 }
 /* Inside the frame: node id, appended since the copy, placed where it was
-   first linked, or where the node it copies is; past a chain of 64 such
-   links the map as it is answers */
+   first linked, or where the node it copies is; a def or a body linked
+   nowhere (a method a pass made of nothing the program wrote) at no
+   statement, as the map as it is has it. Past a chain of 64 such links that
+   map answers */
 static int lr_plan_place(Compiler *c, int id, int depth) {
   LoadRecord *r = c->lrec;
   if (id < r->n && r->at[id] != -2) return 1;
   char how = 0; int a = 0, k = 0; unsigned pass = 0;
   int o = depth < 64 ? nt_origin(c->nt, id, &how, &a, &pass, &k) : -1;
-  if (o < 0 || !lr_plan_place(c, o, depth + 1)) return 0;
+  int made = o < 0 && depth < 64 && (nt_kind(c->nt, id) == NK_DefNode || nt_kind(c->nt, id) == NK_StatementsNode);
+  if (!made && (o < 0 || !lr_plan_place(c, o, depth + 1))) return 0;
   int cap = r->ncap, n0 = r->n;
   lr_fit(r, id + 1);
   if (r->ncap != cap || r->plan_par_move) lr_plan_par_fit(r, n0);
   for (int i = n0; i < r->n; i++) r->plan_par[i] = -1;
+  if (made) {
+    r->at[id] = r->plan_par[id] = -1; r->bits[id] = 0;
+    return 1;
+  }
   if (how == 'c') {   /* a clone stands where the node it copies stands */
     r->at[id] = r->at[o]; r->bits[id] = r->bits[o]; r->plan_par[id] = r->plan_par[o];
     return 1;
@@ -23452,6 +23459,15 @@ static int lr_send_helper_window(Compiler *c, LoadRecord *r, const int *par, int
   w->post = r->post;
   return 1;
 }
+/* A method's body runs at no statement that runs no code of the program's (lr_run_points): its window w from the first
+   that may, w's last when none does */
+static void lr_window_to_run(const LoadRecord *r, ElabWindow *w) {
+  if (lr_runs_in(r, w->from.seq, w->from.seq + 1)) return;
+  int lo = w->from.seq + 1, hi = w->to.seq;
+  while (lo < hi) { int mid = lo + (hi - lo) / 2; if (lr_runs_in(r, w->from.seq, mid) > 0) hi = mid; else lo = mid + 1; }
+  w->from.seq = lo - 1;
+}
+static int lr_live_from(Compiler *c, int cls, int sg, int region);
 int elab_call_window(Compiler *c, int id, ElabWindow *w) {
   LoadRecord *r = elab_fresh(c);
   int np;
@@ -23475,12 +23491,13 @@ int elab_call_window(Compiler *c, int id, ElabWindow *w) {
   if (r->recorded && r->nregion < 2 && made && made->idx > 0 && made->entry != ENTRY_NAMED &&
       (made->body == a || made->def_node == a)) {
     /* a method a pass made of nothing the program wrote (an Enumerable helper of a class's #each, a version entry): no
-       statement defines it, so its body may run anywhere in the load. Not the entry that stands for a conditional def
-       (ENTRY_NAMED): the mark it tests places its arms. */
-    lr_run_points(c);
-    w->from = (LoadPoint){ 0, 0, -1 };
+       statement defines it, so its body may run from where a call may run on its class (lr_live_from) to the end of the
+       load. Not the entry that stands for a conditional def (ENTRY_NAMED): the mark it tests places its arms. */
+    int live = lr_live_from(c, made->class_id, made->is_cmethod, 0);
     w->to = (LoadPoint){ 0, r->rend[0], -1 };
+    w->from = (LoadPoint){ 0, live < 0 ? 0 : live < w->to.seq ? live : w->to.seq - 1, -1 };
     w->post = r->post;
+    lr_window_to_run(r, w);
     return ELAB_YES;
   }
   if (!r->recorded || p.region < 0) return ELAB_UNKNOWN;
@@ -23525,13 +23542,7 @@ int elab_call_window(Compiler *c, int id, ElabWindow *w) {
              !lr_exit_in_load(c, r);
   if (nt_kind(c->nt, a) == NK_DefNode && run > w->from.seq)   /* nor before the body may first run (lr_rta) */
     w->from.seq = run < w->to.seq ? run : w->to.seq - 1;
-  if (nt_kind(c->nt, a) == NK_DefNode && !lr_runs_in(r, w->from.seq, w->from.seq + 1)) {
-    /* nor at a statement that runs no code of the program's (lr_run_points):
-       from the first that may, w's last when none does */
-    int lo = w->from.seq + 1, hi = w->to.seq;
-    while (lo < hi) { int mid = lo + (hi - lo) / 2; if (lr_runs_in(r, w->from.seq, mid) > 0) hi = mid; else lo = mid + 1; }
-    w->from.seq = lo - 1;
-  }
+  if (nt_kind(c->nt, a) == NK_DefNode) lr_window_to_run(r, w);
   return ELAB_YES;
 }
 

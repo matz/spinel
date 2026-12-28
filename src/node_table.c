@@ -1623,10 +1623,17 @@ static void nt_mark_begin(NodeTable *nt) {
   }
 }
 
+/* Does node id open a scope of its own: a block, a lambda, a def or a class body? */
+static int nt_owns_scope(const NodeTable *nt, int id) {
+  NodeKind k = nt_kind(nt, id);
+  return nt_is_block_kind(k) || nt_is_scope_owner_kind(k);
+}
 /* Collect the subtree node ids reachable from `id` via ref + array fields,
-   each marked as in the walk being made (a clone's, nt_subtree_ids'). */
-static void nt_subtree_collect(NodeTable *nt, int id, int **list, int *n, int *cap) {
+   each marked as in the walk being made (a clone's, nt_subtree_ids'); `outer`
+   stops at the scopes opened under it. */
+static void nt_subtree_collect(NodeTable *nt, int id, int outer, int **list, int *n, int *cap) {
   if (id < 0 || id >= nt->count || nt->aux[id].mark == nt->clone_gen) return;
+  if (outer && nt_owns_scope(nt, id)) return;
   nt->aux[id].mark = nt->clone_gen;
   SP_VEC_ENSURE(*list, *cap, *n + 1, 64);
   (*list)[(*n)++] = id;
@@ -1634,12 +1641,12 @@ static void nt_subtree_collect(NodeTable *nt, int id, int **list, int *n, int *c
   int nrefs = nt_node_ref_count(nd);
   for (int j = 0; j < nrefs; j++) {
     int loc = nt_node_ref_locate(nd, j);
-    nt_subtree_collect(nt, loc >= 0 ? nd->href[loc] : nd->r[-loc - 1].ref, list, n, cap);
+    nt_subtree_collect(nt, loc >= 0 ? nd->href[loc] : nd->r[-loc - 1].ref, outer, list, n, cap);
   }
   if (NT_HARR_TAG(nd))
-    for (int k = 0; k < nd->harr_n; k++) nt_subtree_collect(nt, nd->harr[k], list, n, cap);
+    for (int k = 0; k < nd->harr_n; k++) nt_subtree_collect(nt, nd->harr[k], outer, list, n, cap);
   for (int j = 0; j < nd->na; j++)
-    for (int k = 0; k < nd->a[j].n; k++) nt_subtree_collect(nt, nd->a[j].ids[k], list, n, cap);
+    for (int k = 0; k < nd->a[j].n; k++) nt_subtree_collect(nt, nd->a[j].ids[k], outer, list, n, cap);
 }
 
 /* A field's node id in the clone: its copy for a node of the subtree */
@@ -1652,7 +1659,7 @@ int *nt_subtree_ids(NodeTable *nt, const int *roots, int n, int *out) {
   int *list = sp_xmalloc(sizeof(int) * (size_t)cap);
   if (nt->count > 0) {
     nt_mark_begin(nt);
-    for (int i = 0; i < n; i++) nt_subtree_collect(nt, roots[i], &list, &sn, &cap);
+    for (int i = 0; i < n; i++) nt_subtree_collect(nt, roots[i], 0, &list, &sn, &cap);
   }
   *out = sn;
   return list;
@@ -1684,13 +1691,13 @@ void nt_subtree_blank(NodeTable *nt, int id) {
    point outside the subtree are kept verbatim. Returns the new root id, or
    -1 for a root outside the table. Grows nt->count; callers must resize parallel per-node
    arrays (Compiler.ntype / .nscope) to match afterward. */
-int nt_clone_subtree(NodeTable *nt, int root) {
+static int nt_clone_nodes(NodeTable *nt, int root, int outer) {
   if (root < 0 || root >= nt->count) return -1;
   int base = nt->count;
   nt_mark_begin(nt);
   int cap = 64, sn = 0;
   int *list = sp_xmalloc(sizeof(int) * (size_t)cap);
-  nt_subtree_collect(nt, root, &list, &sn, &cap);
+  nt_subtree_collect(nt, root, outer, &list, &sn, &cap);
   for (int i = 0; i < sn; i++) nt->aux[list[i]].to = base + i;
   /* by doubling, as nt_new_node grows it: a resize to the count each time
      copied the whole table per clone */
@@ -1800,6 +1807,13 @@ int nt_clone_subtree(NodeTable *nt, int root) {
   for (int i = 0; i < sn; i++) par_node(nt, base + i);
   free(list);
   return base;   /* the root is the first node collected */
+}
+
+int nt_clone_subtree(NodeTable *nt, int root) { return nt_clone_nodes(nt, root, 0); }
+
+/* See node_table.h */
+int nt_clone_outer(NodeTable *nt, int root) {
+  return root >= 0 && root < nt->count && nt_owns_scope(nt, root) ? root : nt_clone_nodes(nt, root, 1);
 }
 
 /* ---- synthetic node construction ---- */

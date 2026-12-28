@@ -25018,9 +25018,9 @@ int desugar_to_proc_block_arg(Compiler *c) {
         !(exk == NK_LocalVariableReadNode && nt_str(nt, ex, "name") &&
           strncmp(nt_str(nt, ex, "name"), "__tpconv_", 9) == 0)) {
       int base = nt->count;
-      int exclone = nt_clone_subtree(nt, ex);
-      if (exclone < 0) continue;
-      int conv = block_conversion_call(nt, exclone);
+      int ex_use = nt_clone_outer(nt, ex);
+      if (ex_use < 0) continue;
+      int conv = block_conversion_call(nt, ex_use);
       if (conv < 0) continue;
       if (exk == NK_LocalVariableReadNode && class_conv) {
         conv = boxed_class_conversion(c, id, nt_str(nt, ex, "name"), conv);
@@ -25065,10 +25065,10 @@ int desugar_to_proc_block_arg(Compiler *c) {
     int st = -1, idx = -1;
     if (!tp_enclosing_stmt(c, id, &st, &idx)) continue;  /* can't hoist -> leave (reject) */
     int base = nt->count;
-    int exclone = nt_clone_subtree(nt, ex);
+    int ex_use = nt_clone_outer(nt, ex);
     int tpcall = nt_new_node(nt, "CallNode");
-    if (exclone < 0 || tpcall < 0) continue;
-    nt_node_set_ref(nt, tpcall, "receiver", exclone);
+    if (ex_use < 0 || tpcall < 0) continue;
+    nt_node_set_ref(nt, tpcall, "receiver", ex_use);
     nt_node_set_str(nt, tpcall, "name", "to_proc");
     /* (`&nil` is no block: a nil value converts to none) */
     nt_set_safe_nav(nt, tpcall, 1);
@@ -29299,7 +29299,7 @@ int desugar_value_callable_forwards(Compiler *c) {
 
     if (((fi.hoist && nt_str(nt, id, "dyn_name")) || fill_nilable || fi.blk_nilable || cmp_nilable) &&
         nt_ref(nt, id, "block") == blk) {
-      int cl = nt_clone_subtree(nt, blk);
+      int cl = nt_clone_outer(nt, blk);
       if (cl < 0) continue;
       nt_node_set_ref(nt, id, "block", cl);
       blk = cl;

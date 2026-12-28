@@ -1,0 +1,43 @@
+3
+nil
+2
+nil
+3
+nil
+0
+2
+nil
+nil
+3.5
+nil
+nil
+3
+4.0
+nil
+3
+nil
+3
+nil
+4
+nil
+[4, 1]
+[nil, 1]
+"some"
+"none"
+"<4>"
+"<>"
+4
+5
+4
+nil
+5
+nil
+"int 4"
+"nil"
+block
+after
+nil
+block
+after
+3
+undefined method '+' for nil

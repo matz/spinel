@@ -9401,6 +9401,10 @@ sp_sym sp_sym_intern_n(const char *s, size_t n);
 static sp_sym sp_sym_intern(const char *s);
 static sp_sym sp_sym_intern_n(const char *s, size_t n);
 #endif
+/* The Symbols of the n names at s, each with a NUL after it, onto a (a list of methods). */
+static SP_UNUSED SP_NOINLINE void sp_PolyArray_push_names(sp_PolyArray *a, const char *s, int n) {
+  for (; n > 0; n--, s += strlen(s) + 1) sp_PolyArray_push(a, sp_box_sym(sp_sym_intern(s)));
+}
 /* An end or a member of a String Range as a value: the String, or in a
    Range of Symbols (sym) the Symbol of that name; nil for an absent end. */
 sp_sym sp_thread_local_key_bytes(const char *key);

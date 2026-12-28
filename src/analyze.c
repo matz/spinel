@@ -10139,13 +10139,120 @@ static int build_minmax_neg_check(NodeTable *nt, const char *kn, int rhold, cons
   return minmax_if(nt, judged, nraise, -1);
 }
 
+/* May the program give a class `nm`, or take it away, by a name it hands a call (`define_method(:min)`,
+   `def_delegators :@a, :min`, `undef_method :min`) or by an alias or an undef? Any call given the name counts, but
+   not a `&:min`. */
+static int minmax_name_handed(const NodeTable *nt, const char *nm) {
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a)
+    if (lit_name_is(nt, nt_ref(nt, a, "new_name"), nm)) return 1;
+  NT_FOREACH_KIND(nt, NK_UndefNode, u) {
+    int n = 0;
+    const int *ns = nt_arr(nt, u, "names", &n);
+    for (int i = 0; i < n; i++) if (lit_name_is(nt, ns[i], nm)) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, call) {
+    int n = 0;
+    const int *av = nt_call_args(nt, call, &n);
+    for (int i = 0; i < n; i++) if (lit_name_is(nt, av[i], nm)) return 1;
+    if (dyn_def_binds_name(nt, call, nm)) return 1;
+  }
+  return 0;
+}
+/* Does a class's or a module's body include Enumerable (def NULL), or hold a def of the method def? */
+static int minmax_body_has(const NodeTable *nt, int body, const char *def) {
+  int n = 0;
+  const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  for (int i = 0; i < n; i++) {
+    const char *sn = nt_str(nt, st[i], "name");
+    if (def) {
+      if (nt_kind(nt, st[i]) == NK_DefNode && nt_ref(nt, st[i], "receiver") < 0 && sp_streq(sn, def)) return 1;
+      continue;
+    }
+    if (nt_kind(nt, st[i]) != NK_CallNode || nt_ref(nt, st[i], "receiver") >= 0 || !sn || !sp_streq(sn, "include")) continue;
+    int ac = 0;
+    const int *av = nt_call_args(nt, st[i], &ac);
+    for (int a = 0; a < ac; a++) if (nt_kind(nt, av[a]) == NK_ConstantReadNode && nt_str_is(nt, av[a], "name", "Enumerable")) return 1;
+  }
+  return 0;
+}
+/* Is `K = <sup>` or `class K < <sup>`, by what is written, a class whose instances are Enumerable: Array, Hash or
+   Struct above it, or an include of Enumerable in a body of it or of a class above it? */
+static int minmax_sup_enumerable(const NodeTable *nt, int sup, int depth) {
+  if (sup < 0 || depth > 16) return 0;
+  if (nt_kind(nt, sup) == NK_CallNode) {
+    int r = nt_ref(nt, sup, "receiver");
+    return r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode && nt_str_is(nt, r, "name", "Struct") && nt_str_is(nt, sup, "name", "new");
+  }
+  const char *sn = nt_is_const_ref_kind(nt_kind(nt, sup)) ? nt_str(nt, sup, "name") : NULL;
+  if (!sn) return 0;
+  if (sp_streq(sn, "Array") || sp_streq(sn, "Hash")) return 1;
+  NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+    const char *kn = class_def_name(nt, k);
+    if (kn && sp_streq(kn, sn) &&
+        (minmax_body_has(nt, class_def_body(nt, k), NULL) || minmax_sup_enumerable(nt, nt_ref(nt, k, "superclass"), depth + 1)))
+      return 1;
+  }
+  return 0;
+}
+/* A bare `min(n) { }` (max's too) in an instance method of a class whose instances are Enumerable, or of a module: a
+   call on self, which is written out so that the lowering to sort below takes it as it takes `self.min(n) { }`. One
+   the class's own def answers, or that the program may answer by a name it hands a call, stays bare. The new self, or
+   -1. */
+static int minmax_bare_self(Compiler *c, LowerCtx *lc, int id, const char *nm) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const int *par = lower_parents(c, lc);
+  int d = par[id];
+  while (d >= 0 && nt_kind(nt, d) != NK_DefNode && !nt_is_class_mod_def_kind(nt_kind(nt, d))) d = par[d];
+  if (d < 0 || nt_kind(nt, d) != NK_DefNode || nt_ref(nt, d, "receiver") >= 0) return -1;
+  int k = par[d];
+  while (k >= 0 && !nt_is_block_kind(nt_kind(nt, k)) && nt_kind(nt, k) != NK_LambdaNode && nt_kind(nt, k) != NK_DefNode &&
+         !nt_is_class_mod_def_kind(nt_kind(nt, k))) k = par[k];
+  if (k < 0) return -1;
+  int body, enumerable;
+  if (nt_kind(nt, k) == NK_ClassNode) {
+    const char *kn = class_def_name(nt, k);
+    body = class_def_body(nt, k);
+    enumerable = minmax_body_has(nt, body, NULL) || minmax_sup_enumerable(nt, nt_ref(nt, k, "superclass"), 0);
+    /* (another body of the class) */
+    NT_FOREACH_KIND(nt, NK_ClassNode, o) {
+      const char *on = class_def_name(nt, o);
+      if (o == k || !on || !kn || !sp_streq(on, kn)) continue;
+      if (minmax_body_has(nt, class_def_body(nt, o), nm)) return -1;
+      enumerable |= minmax_body_has(nt, class_def_body(nt, o), NULL) || minmax_sup_enumerable(nt, nt_ref(nt, o, "superclass"), 0);
+    }
+  }
+  else if (nt_kind(nt, k) == NK_ModuleNode) {
+    const char *kn = class_def_name(nt, k);
+    body = class_def_body(nt, k);
+    /* (an `extend self` module's self may be a module, with a method of the name from anywhere) */
+    enumerable = kn && !sp_streq(kn, "Kernel") && !prog_may_own_name(nt, nm, -1);
+  }
+  else if (nt_kind(nt, k) == NK_BlockNode) {
+    /* (`Class.new(Array) do`, `Struct.new(:a) do`) */
+    int call = par[k], r = call >= 0 && nt_kind(nt, call) == NK_CallNode ? nt_ref(nt, call, "receiver") : -1, ac = 0;
+    if (r < 0 || nt_kind(nt, r) != NK_ConstantReadNode || !nt_str_is(nt, call, "name", "new")) return -1;
+    const int *av = nt_call_args(nt, call, &ac);
+    body = nt_ref(nt, k, "body");
+    enumerable = nt_str_is(nt, r, "name", "Struct") ||
+                 (nt_str_is(nt, r, "name", "Class") && (minmax_body_has(nt, body, NULL) || (ac == 1 && minmax_sup_enumerable(nt, av[0], 0))));
+  }
+  else return -1;
+  if (!enumerable || minmax_body_has(nt, body, nm) || minmax_name_handed(nt, nm)) return -1;
+  int self = nt_new_node(nt, "SelfNode");
+  if (self < 0) return -1;
+  nt_copy_loc(nt, self, id);
+  nt_set_self_receiver(nt, id, self);
+  comp_grow_node_arrays(c);
+  return self;
+}
+
 /* max(n) { cmp } / min(n) { cmp }: the n extremes by the comparator --
    sort { cmp } then take from the appropriate end (max descends). A block
    argument read off a local, a constant or a Symbol literal (`&pr`,
    `&:<=>`) goes to the sort the same way, which serves it as its own. */
 static int lower_minmax_n_block(Compiler *c, LowerCtx *lc, int id, const char *nm, int recv) {
   NodeTable *nt = (NodeTable *)c->nt;
-  if (!is_minmax_query(nm) || recv < 0 || nt_ref(nt, id, "block") < 0) return 0;
+  if (!is_minmax_query(nm) || nt_ref(nt, id, "block") < 0) return 0;
   int margs = nt_ref(nt, id, "arguments");
   int man = 0;
   if (margs >= 0) nt_arr(nt, margs, "arguments", &man);
@@ -10167,7 +10274,7 @@ static int lower_minmax_n_block(Compiler *c, LowerCtx *lc, int id, const char *n
   if (man != 1 || !mbty ||
       !(mbk == NK_BlockNode || mek == NK_LocalVariableReadNode ||
         mek == NK_ConstantReadNode || mek == NK_SymbolNode) ||
-      nt_int(nt, id, "minmax_kept", 0))
+      nt_int(nt, id, "minmax_kept", 0) || (recv < 0 && (recv = minmax_bare_self(c, lc, id, nm)) < 0))
     return 0;
   int own = minmax_n_branch(c, lc, id, recv, nm);
   if (own == -2) return 1;

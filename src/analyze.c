@@ -7299,7 +7299,7 @@ int an_builtin_root_enum_each(Compiler *c, int ci, const char *name) {
 int an_builtin_root_enum_super(Compiler *c, int ci, const char *name) {
   if (an_builtin_root_enum_each(c, ci, name)) return 1;
   if (comp_ary_is_hash(c, ci)) return an_builtin_root_enum(c, ci, name);
-  if (!comp_ary_is_array_proper(c, ci) || builtin_enum_name_index(name) < 0) return 0;
+  if (!comp_ary_is_array_proper(c, ci) || (builtin_enum_name_index(name) < 0 && !sp_streq(name, "to_set"))) return 0;
   return an_builtin_root_enum(c, ci, name) ||
          (!an_builtin_sub_each(c, ci) && (sp_streq(name, "take_while") || sp_streq(name, "drop_while") || sp_streq(name, "cycle")));
 }

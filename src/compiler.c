@@ -755,7 +755,6 @@ void comp_free(Compiler *c) {
   analyze_util_caches_free(c);
   an_new_call_idx_free(c);
   codegen_stmt_caches_free();
-  ysa_free();
   free(c->ts_site);
   free(c->hook_defs);
   for (int i = 0; i < 8; i++) free(c->mc_ring[i]);

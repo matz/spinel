@@ -478,12 +478,12 @@ void infer_memo_boundary(void) {
 /* Drop the kept answers derived at edit count `at` or later: read off a
    state a pass then put back (infer_write_types' reset locals), which the
    owners' versions, put back with it, no longer tell apart. */
-static void table_lv_forget_since(unsigned long at);
-void infer_memo_forget_since(unsigned long at) {
+static void table_lv_forget_since(Compiler *c, unsigned long at);
+void infer_memo_forget_since(Compiler *c, unsigned long at) {
   for (int id = 0; id < g_imemo_cap; id++)
     if (g_imemo_stamp[id] && g_imemo_deps[id].at >= at) g_imemo_stamp[id] = 0;
   for (int i = 0; i < g_grp_n; i++) g_grp_at[i] = 0;
-  table_lv_forget_since(at);
+  table_lv_forget_since(c, at);
 }
 static void imemo_mode_init(void) {
   const char *m = getenv("SPINEL_IMEMO");
@@ -505,7 +505,6 @@ static inline TyKind an_lv_type(const LocalVar *lv) {
 
 #define SP_NMEMO_SZ 16384
 static unsigned g_narrow_gen = 1;
-static struct { unsigned gen; uint64_t key; signed char val; } g_nmemo[SP_NMEMO_SZ];
 /* A user class owns this name as a method, a class method, or an attr / Struct
    / Data reader. The poly String shortcuts must decline to the general dispatch
    when it does, or a reader named after a String method answers that method's
@@ -1025,139 +1024,60 @@ void an_builtin_arm_facts(Compiler *c) {
   }
 }
 
-/* What call `id`, on a chain from a yield, answers at a site whose receiver
-   is `kind`, for a site the per-site table (ty_recv_builtin_result) does not
-   answer. Once a reopen answers one site (`class Array; def size = "arr";
-   end`), the other sites need their own answer too, or the yield stays typed
-   as one site and the other sites' values land in that site's slot: an
-   Array block and a String block wrote the String's Integer size into a
-   `const char *`, and an Integer#succ reopen ran for a String block. The
-   builtin surface answers them, through the face pin the poly-receiver
-   dispatch uses: the call re-inferred with its receiver pinned to `kind`.
-   Only where a reopen is in play on the chain, so a program without one
-   keeps the typing it had.
-   A poly answer that comes from a poly argument is not what the emitter
-   produces: it unboxes the argument and emits the concrete result of the
-   kind's builtin row (String#include? on a boxed argument is a bool), so
-   that row's result answers the site; with no such row the site declines.
-   Declined, the yield kept one site's typing and a String site's bool was
-   read as an Array reopen's Symbol (`:never` for "abc".include?("b")).
-   The answer is computed during analysis and recorded per (call, kind);
-   codegen (yield_builtin_method_site_type) and any inference asked after
-   analysis read the record, so the two agree and codegen re-infers nothing. */
-static int an_bop_records(Compiler *c, int id);  /* defined with an_bop_find */
-static struct { int node; TyKind kind, ans; const BuiltinOp *row; } *ysa_tab;
-static int ysa_n, ysa_cap;
-static int ysa_find(int id, TyKind kind) {
-  for (int i = 0; i < ysa_n; i++)
-    if (ysa_tab[i].node == id && ysa_tab[i].kind == kind) return i;
-  return -1;
-}
-void ysa_free(void) {
-  free(ysa_tab);
-  ysa_tab = NULL;
-  ysa_n = ysa_cap = 0;
-}
-/* The builtins whose answer at a yield site is typed per site for every
-   receiver kind, not only numeric ones. <=> answers an Integer or nil, which
-   a String or Array site gives where an Integer site gives a number: with
-   the first site's kind alone the yield stored the nil in an Integer slot
-   and raised TypeError at run time (K-031). sort and reverse answer their
-   receiver's own kind for an Array, and a String's reverse is a String: a
-   Hash or String site beside an Array site failed to compile (K-030b).
-   find_index answers an Integer or nil per site, not an element: a Hash
-   site's Integer beside an Array site's nil was read as an RbVal (T4).
-   cycle answers an Enumerator per site, so a Hash site's endless cycle
-   beside an Array site's is answered by each site's own kind (T4). */
-static int yield_site_per_kind_name(const char *name) {
-  return name && (sp_streq(name, "<=>") || sp_streq(name, "sort") || sp_streq(name, "reverse") ||
-                  sp_streq(name, "find_index") || sp_streq(name, "cycle"));
-}
-int an_yield_site_builtin_answer(Compiler *c, int id, TyKind kind, TyKind *out) {
-  const NodeTable *nt = c->nt;
-  int at = ysa_find(id, kind);
-  if (g_scopes_settled) {
-    if (at < 0 || ysa_tab[at].ans == TY_UNKNOWN) return 0;
-    *out = ysa_tab[at].ans;
-    /* the row the site's answer came from is the call's, as for any call a
-       row answers (the last site's stays, codegen emits the node per site) */
-    if (ysa_tab[at].row && an_bop_records(c, id)) c->bop_inf[id] = ysa_tab[at].row;
-    return 1;
-  }
-  /* The pinned re-inference can ask this chain's per-site question again
-     (promote's `+` asks whether its yield receiver is widened); that inner
-     ask is about the pinned kind already, so it declines. */
-  static int busy = 0;
-  if (busy || face_active()) return 0;
-  /* A numeric site is answered per site here even without a reopen on the
-     chain: `yield.**(2)` over an Integer block and a Float block typed the
-     yield as its first site's kind, so the Float site's value was read as
-     an Integer (`2.5 ** 2` printed 4), and `7 ** 2` printed 49.0 (K-030).
-     Only numeric kinds take this path: widening a yield over String or
-     Hash sites as well (`yield.inspect`) reaches emitters that do not yet
-     box a per-site answer into the poly slot, and fails to compile. */
-  /* A name in yield_site_per_kind_name is answered per site for every kind
-     too (see that function). Other names over non-numeric kinds still take
-     the old path: the emitter does not yet box every per-site answer into a
-     poly slot, so widening them fails to compile. */
-  /* An arm of a send of a computed name (dyn_name) is answered per site for
-     every name and kind: the send boxes what each arm emits. */
-  /* A boxed site (a block answering a String or an Array, or nil) is
-     answered per site too: its call is the boxed receiver's own, whose
-     answer the slot holds. Declined, the yield kept the other site's kind
-     and `yield.succ` stored the boxed site's value into an Integer. */
-  if (nt_kind(nt, id) != NK_CallNode || cplan_builtin_call(c, id) ||
-      !(comp_yield_chain_reopened(c, id) || ty_is_numeric(kind) || kind == TY_POLY ||
-        yield_site_per_kind_name(nt_str(nt, id, "name")) || nt_str(nt, id, "dyn_name"))) return 0;
-  int recv = nt_ref(nt, id, "receiver");
-  if (recv < 0) return 0;
-  busy = 1;
-  const BuiltinOp *rkeep = c->bop_inf[id];
-  c->bop_inf[id] = NULL;
-  an_face_push(recv, kind);
-  TyKind ft = infer_call(c, id);
-  an_face_pop();
-  /* a boxed site that the pinned inference leaves unanswered (slice!, sort!
-     on a value that may be an Array or nil) runs the boxed receiver's
-     dynamic dispatch, which answers boxed */
-  if (kind == TY_POLY && ft == TY_UNKNOWN) ft = TY_POLY;
-  busy = 0;
-  const BuiltinOp *srow = c->bop_inf[id];
-  c->bop_inf[id] = srow ? srow : rkeep;
-  if (ft == TY_VOID) ft = TY_UNKNOWN;
-  if (ft == TY_POLY) {
-    int ac; const int *av = nt_call_args(nt, id, &ac);
-    int poly_arg = 0;
-    for (int k = 0; k < ac && av; k++)
-      if (comp_ntype(c, av[k]) == TY_POLY) poly_arg = 1;
-    if (poly_arg) {
-      const BuiltinOp *op = bop_find(kind, nt_str(nt, id, "name"), ac, nt_ref(nt, id, "block") >= 0);
-      TyKind rr = op ? bop_result(op, kind) : TY_UNKNOWN;
-      ft = (rr == TY_POLY || rr == TY_VOID) ? TY_UNKNOWN : rr;
-    }
-  }
-  if (at < 0) {
-    SP_VEC_ENSURE(ysa_tab, ysa_cap, ysa_n + 1, 16);
-    at = ysa_n++;
-    ysa_tab[at].node = id; ysa_tab[at].kind = kind;
-  }
-  ysa_tab[at].ans = ft;
-  ysa_tab[at].row = srow;
-  if (ft == TY_UNKNOWN) return 0;
-  *out = ft;
-  return 1;
-}
-
 /* Per-Compiler analysis-inference caches, lazily allocated on c->an_infer and
    freed in analyze_infer_caches_free (comp_free). Moving them off file-static
    globals removes NodeTable/Compiler pointer-reuse ABA hazards and ensures
    every cache is reclaimed on teardown. */
+typedef struct { int node; TyKind kind, ans; const BuiltinOp *row; } AnYsaEntry;
+typedef struct { unsigned gen; uint64_t key; signed char val; } AnNarrowMemo;
+typedef struct { const LocalVar *lv; unsigned seq; } TlvRef;
+typedef struct {
+  unsigned gen; const NodeTable *nt; int cnt;
+  const LocalVar **keys; signed char *vals; unsigned long *stamp, *vat; unsigned *seq;
+  int *dofs, *dlen, *rofs, *rlen; unsigned *vis; int cap, n;
+  int *pool; int npool, poolcap;
+  TlvRef *rpool; int nrpool, rpoolcap;
+  unsigned nseq, vgen;
+  int *grp; unsigned long *gvat; int ngrp, gcap;   /* (a Tarjan group's members share one verdict: checked once for all) */
+  int *vstk, *vidx; int vcap;
+} AnTableLv;
+typedef struct {
+  const NodeTable *nt;
+  int count, ncls, arysub; unsigned version, shape; unsigned long edits;
+  int *lit, nlit, clit;      /* the Range literals with a side that is not written out */
+  int *made, nmade, cmade;   /* Range.new and a Range subclass's */
+  int inf_enum;              /* a call that may make an Enumerator whose size is Infinity */
+} AnOpenRangeCache;
+typedef struct {
+  const NodeTable *nt;
+  unsigned ver;
+  unsigned long edits;
+  int count;
+  int undef_any, take_any;   /* a name that is no literal: it may be any */
+  ANameHash undefs, takes, given, not_given;
+} AnProgramNames;
 typedef struct { int kind, owner; char *name; int cls; int bad; int writes; } HvSlot;
 typedef struct { unsigned ver; unsigned long edits; int count; ANameHash names; int **ids, *n, cap; } NameNodes;
 typedef struct { const char *name; int gone; } TimeName;
 typedef struct { const char *name; int cid; } TimeOwn;
 
 typedef struct AnInferCaches {
+  /* Per-(call, receiver kind) yield-site builtin answers */
+  AnYsaEntry *ysa;
+  int ysa_n, ysa_cap;
+
+  /* Narrowing query memo (lazily allocated SP_NMEMO_SZ table) */
+  AnNarrowMemo *nmemo;
+
+  /* Local-variable table-element verdicts */
+  AnTableLv tlv;
+
+  /* Open Range and infinite Enumerator site cache */
+  AnOpenRangeCache orc;
+
+  /* Whole-program undef / remove_method / undef_method name sets */
+  AnProgramNames names;
+
   /* Name-keyed answer memo + scope/name indexes for an_user_defines_or_reads */
   char **udr_names;
   signed char *udr_ans;
@@ -1278,6 +1198,125 @@ static AnInferCaches *an_infer_caches(Compiler *c) {
     c->an_infer = ic;
   }
   return c->an_infer;
+}
+
+/* What call `id`, on a chain from a yield, answers at a site whose receiver
+   is `kind`, for a site the per-site table (ty_recv_builtin_result) does not
+   answer. Once a reopen answers one site (`class Array; def size = "arr";
+   end`), the other sites need their own answer too, or the yield stays typed
+   as one site and the other sites' values land in that site's slot: an
+   Array block and a String block wrote the String's Integer size into a
+   `const char *`, and an Integer#succ reopen ran for a String block. The
+   builtin surface answers them, through the face pin the poly-receiver
+   dispatch uses: the call re-inferred with its receiver pinned to `kind`.
+   Only where a reopen is in play on the chain, so a program without one
+   keeps the typing it had.
+   A poly answer that comes from a poly argument is not what the emitter
+   produces: it unboxes the argument and emits the concrete result of the
+   kind's builtin row (String#include? on a boxed argument is a bool), so
+   that row's result answers the site; with no such row the site declines.
+   Declined, the yield kept one site's typing and a String site's bool was
+   read as an Array reopen's Symbol (`:never` for "abc".include?("b")).
+   The answer is computed during analysis and recorded per (call, kind);
+   codegen (yield_builtin_method_site_type) and any inference asked after
+   analysis read the record, so the two agree and codegen re-infers nothing. */
+static int an_bop_records(Compiler *c, int id);  /* defined with an_bop_find */
+static int ysa_find(const AnInferCaches *ic, int id, TyKind kind) {
+  for (int i = 0; i < ic->ysa_n; i++)
+    if (ic->ysa[i].node == id && ic->ysa[i].kind == kind) return i;
+  return -1;
+}
+/* The builtins whose answer at a yield site is typed per site for every
+   receiver kind, not only numeric ones. <=> answers an Integer or nil, which
+   a String or Array site gives where an Integer site gives a number: with
+   the first site's kind alone the yield stored the nil in an Integer slot
+   and raised TypeError at run time (K-031). sort and reverse answer their
+   receiver's own kind for an Array, and a String's reverse is a String: a
+   Hash or String site beside an Array site failed to compile (K-030b).
+   find_index answers an Integer or nil per site, not an element: a Hash
+   site's Integer beside an Array site's nil was read as an RbVal (T4).
+   cycle answers an Enumerator per site, so a Hash site's endless cycle
+   beside an Array site's is answered by each site's own kind (T4). */
+static int yield_site_per_kind_name(const char *name) {
+  return name && (sp_streq(name, "<=>") || sp_streq(name, "sort") || sp_streq(name, "reverse") ||
+                  sp_streq(name, "find_index") || sp_streq(name, "cycle"));
+}
+int an_yield_site_builtin_answer(Compiler *c, int id, TyKind kind, TyKind *out) {
+  const NodeTable *nt = c->nt;
+  if (g_scopes_settled) {
+    const AnInferCaches *ic = c->an_infer;
+    int at = ic ? ysa_find(ic, id, kind) : -1;
+    if (at < 0 || ic->ysa[at].ans == TY_UNKNOWN) return 0;
+    *out = ic->ysa[at].ans;
+    /* the row the site's answer came from is the call's, as for any call a
+       row answers (the last site's stays, codegen emits the node per site) */
+    if (ic->ysa[at].row && an_bop_records(c, id)) c->bop_inf[id] = ic->ysa[at].row;
+    return 1;
+  }
+  /* The pinned re-inference can ask this chain's per-site question again
+     (promote's `+` asks whether its yield receiver is widened); that inner
+     ask is about the pinned kind already, so it declines. */
+  static int busy = 0;
+  if (busy || face_active()) return 0;
+  /* A numeric site is answered per site here even without a reopen on the
+     chain: `yield.**(2)` over an Integer block and a Float block typed the
+     yield as its first site's kind, so the Float site's value was read as
+     an Integer (`2.5 ** 2` printed 4), and `7 ** 2` printed 49.0 (K-030).
+     Only numeric kinds take this path: widening a yield over String or
+     Hash sites as well (`yield.inspect`) reaches emitters that do not yet
+     box a per-site answer into the poly slot, and fails to compile. */
+  /* A name in yield_site_per_kind_name is answered per site for every kind
+     too (see that function). Other names over non-numeric kinds still take
+     the old path: the emitter does not yet box every per-site answer into a
+     poly slot, so widening them fails to compile. */
+  /* An arm of a send of a computed name (dyn_name) is answered per site for
+     every name and kind: the send boxes what each arm emits. */
+  /* A boxed site (a block answering a String or an Array, or nil) is
+     answered per site too: its call is the boxed receiver's own, whose
+     answer the slot holds. Declined, the yield kept the other site's kind
+     and `yield.succ` stored the boxed site's value into an Integer. */
+  if (nt_kind(nt, id) != NK_CallNode || cplan_builtin_call(c, id) ||
+      !(comp_yield_chain_reopened(c, id) || ty_is_numeric(kind) || kind == TY_POLY ||
+        yield_site_per_kind_name(nt_str(nt, id, "name")) || nt_str(nt, id, "dyn_name"))) return 0;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0) return 0;
+  AnInferCaches *ic = an_infer_caches(c);
+  int at = ysa_find(ic, id, kind);
+  busy = 1;
+  const BuiltinOp *rkeep = c->bop_inf[id];
+  c->bop_inf[id] = NULL;
+  an_face_push(recv, kind);
+  TyKind ft = infer_call(c, id);
+  an_face_pop();
+  /* a boxed site that the pinned inference leaves unanswered (slice!, sort!
+     on a value that may be an Array or nil) runs the boxed receiver's
+     dynamic dispatch, which answers boxed */
+  if (kind == TY_POLY && ft == TY_UNKNOWN) ft = TY_POLY;
+  busy = 0;
+  const BuiltinOp *srow = c->bop_inf[id];
+  c->bop_inf[id] = srow ? srow : rkeep;
+  if (ft == TY_VOID) ft = TY_UNKNOWN;
+  if (ft == TY_POLY) {
+    int ac; const int *av = nt_call_args(nt, id, &ac);
+    int poly_arg = 0;
+    for (int k = 0; k < ac && av; k++)
+      if (comp_ntype(c, av[k]) == TY_POLY) poly_arg = 1;
+    if (poly_arg) {
+      const BuiltinOp *op = bop_find(kind, nt_str(nt, id, "name"), ac, nt_ref(nt, id, "block") >= 0);
+      TyKind rr = op ? bop_result(op, kind) : TY_UNKNOWN;
+      ft = (rr == TY_POLY || rr == TY_VOID) ? TY_UNKNOWN : rr;
+    }
+  }
+  if (at < 0) {
+    SP_VEC_ENSURE(ic->ysa, ic->ysa_cap, ic->ysa_n + 1, 16);
+    at = ic->ysa_n++;
+    ic->ysa[at].node = id; ic->ysa[at].kind = kind;
+  }
+  ic->ysa[at].ans = ft;
+  ic->ysa[at].row = srow;
+  if (ft == TY_UNKNOWN) return 0;
+  *out = ft;
+  return 1;
 }
 
 /* Name-keyed answer memo, the same shape (and the same staleness argument) as
@@ -1526,7 +1565,7 @@ int an_live_user_defines_or_reads(Compiler *c, const char *name) {
   return ans;
 }
 
-void sp_narrow_memo_bump(void) { g_narrow_gen++; }
+void sp_narrow_memo_bump(void) { if (++g_narrow_gen == 0) g_narrow_gen = 1; }
 
 /* A Hash used directly as a receiver, argument, optional default or
    literal element has no local writes to pick a layout (#3823, #3878).
@@ -1782,15 +1821,19 @@ static uint64_t narrow_key(int which, int cid, const char *ivname) {
   for (const char *p = ivname; p && *p; p++) h = (h * UINT64_C(1099511628211)) ^ (unsigned char)*p;
   return h & UINT64_C(0x7fffffffffffffff);
 }
-static int narrow_memo_get(uint64_t key, int *hit) {
+static int narrow_memo_get(Compiler *c, uint64_t key, int *hit) {
+  AnInferCaches *ic = c->an_infer;
+  if (!ic || !ic->nmemo) { *hit = 0; return 0; }
   unsigned slot = (unsigned)(key % SP_NMEMO_SZ);
-  if (g_nmemo[slot].gen == g_narrow_gen && g_nmemo[slot].key == key) { *hit = 1; return g_nmemo[slot].val; }
+  if (ic->nmemo[slot].gen == g_narrow_gen && ic->nmemo[slot].key == key) { *hit = 1; return ic->nmemo[slot].val; }
   *hit = 0; return 0;
 }
-static void narrow_memo_put(uint64_t key, int val) {
+static void narrow_memo_put(Compiler *c, uint64_t key, int val) {
   if (an_pure_reads) return;
+  AnInferCaches *ic = an_infer_caches(c);
+  if (!ic->nmemo) ic->nmemo = sp_xcalloc(SP_NMEMO_SZ, sizeof *ic->nmemo);
   unsigned slot = (unsigned)(key % SP_NMEMO_SZ);
-  g_nmemo[slot].gen = g_narrow_gen; g_nmemo[slot].key = key; g_nmemo[slot].val = (signed char)val;
+  ic->nmemo[slot].gen = g_narrow_gen; ic->nmemo[slot].key = key; ic->nmemo[slot].val = (signed char)val;
 }
 
 /* Unify the value type of every break/next that leaves the spliced body
@@ -2316,7 +2359,6 @@ int an_unpack_lit_may_pad(const NodeTable *nt, int arg) {
    chain of locals would copy every earlier link's owners into each
    verdict); one visit budget for a table's whole check, charged per write
    and per boxed value visited. */
-typedef struct { const LocalVar *lv; unsigned seq; } TlvRef;
 typedef struct {
   int budget, depth, low, nvis;
   const LocalVar **hk; int *hv; int hcap, hn;
@@ -2366,33 +2408,32 @@ static void table_walk_free(TableWalk *tw) { free(tw->hk); free(tw->hv); free(tw
    kept verdicts it took (as the puts they were), and taken while none of
    those owners has moved since and each verdict it took stands, unchanged
    (a lookup that reads what the walk cannot name: while no type has moved). */
-static struct {
-  unsigned gen; const NodeTable *nt; int cnt;
-  const LocalVar **keys; signed char *vals; unsigned long *stamp, *vat; unsigned *seq;
-  int *dofs, *dlen, *rofs, *rlen; unsigned *vis; int cap, n;
-  int *pool; int npool, poolcap;
-  TlvRef *rpool; int nrpool, rpoolcap;
-  unsigned nseq, vgen;
-  int *grp; unsigned long *gvat; int ngrp, gcap;   /* (a Tarjan group's members share one verdict: checked once for all) */
-  int *vstk, *vidx; int vcap;
-} g_tlv;
 #define TLV_UNCHECKED ULONG_MAX
+static void table_lv_free(AnTableLv *tlv) {
+  free(tlv->keys); free(tlv->vals); free(tlv->stamp); free(tlv->vat); free(tlv->seq);
+  free(tlv->dofs); free(tlv->dlen); free(tlv->rofs); free(tlv->rlen); free(tlv->vis);
+  free(tlv->pool); free(tlv->rpool); free(tlv->grp); free(tlv->gvat);
+  free(tlv->vstk); free(tlv->vidx);
+}
 static void table_lv_sync(Compiler *c) {
-  if (g_tlv.gen == g_narrow_gen && g_tlv.nt == c->nt && g_tlv.cnt == c->nt->count) return;
-  if (g_tlv.cap) memset(g_tlv.keys, 0, sizeof *g_tlv.keys * (size_t)g_tlv.cap);
-  g_tlv.n = 0; g_tlv.npool = 0; g_tlv.nrpool = 0; g_tlv.ngrp = 0; g_tlv.gen = g_narrow_gen; g_tlv.nt = c->nt; g_tlv.cnt = c->nt->count;
+  AnTableLv *tlv = &an_infer_caches(c)->tlv;
+  if (tlv->gen == g_narrow_gen && tlv->nt == c->nt && tlv->cnt == c->nt->count) return;
+  if (tlv->cap) memset(tlv->keys, 0, sizeof *tlv->keys * (size_t)tlv->cap);
+  tlv->n = 0; tlv->npool = 0; tlv->nrpool = 0; tlv->ngrp = 0; tlv->gen = g_narrow_gen; tlv->nt = c->nt; tlv->cnt = c->nt->count;
 }
 /* (a state a pass put back, owners' versions with it: infer_memo_forget_since) */
-static void table_lv_forget_since(unsigned long at) {
-  for (int h = 0; h < g_tlv.cap; h++)
-    if (g_tlv.keys[h] && g_tlv.stamp[h] >= at)
-      g_tlv.dlen[h] = -1, g_tlv.stamp[h] = 0, g_tlv.vat[h] = TLV_UNCHECKED, g_tlv.gvat[g_tlv.grp[h]] = TLV_UNCHECKED;
+static void table_lv_forget_since(Compiler *c, unsigned long at) {
+  if (!c || !c->an_infer) return;
+  AnTableLv *tlv = &c->an_infer->tlv;
+  for (int h = 0; h < tlv->cap; h++)
+    if (tlv->keys[h] && tlv->stamp[h] >= at)
+      tlv->dlen[h] = -1, tlv->stamp[h] = 0, tlv->vat[h] = TLV_UNCHECKED, tlv->gvat[tlv->grp[h]] = TLV_UNCHECKED;
 }
-static int table_lv_find(const LocalVar *lv) {
-  if (!g_tlv.cap) return -1;
-  for (unsigned h = (unsigned)((uintptr_t)lv >> 4) & (unsigned)(g_tlv.cap - 1);; h = (h + 1) & (unsigned)(g_tlv.cap - 1)) {
-    if (!g_tlv.keys[h]) return -1;
-    if (g_tlv.keys[h] == lv) return (int)h;
+static int table_lv_find(const AnTableLv *tlv, const LocalVar *lv) {
+  if (!tlv->cap) return -1;
+  for (unsigned h = (unsigned)((uintptr_t)lv >> 4) & (unsigned)(tlv->cap - 1);; h = (h + 1) & (unsigned)(tlv->cap - 1)) {
+    if (!tlv->keys[h]) return -1;
+    if (tlv->keys[h] == lv) return (int)h;
   }
 }
 /* Does slot h's verdict stand: its owners unmoved, and every verdict it
@@ -2400,101 +2441,101 @@ static int table_lv_find(const LocalVar *lv) {
    a chain being as long as the program's; one that stands is not walked
    again until a type moves. */
 /* (checked at edit count e, itself or its group) */
-static int table_lv_checked(int h, unsigned long e) {
-  return g_tlv.vat[h] == e || g_tlv.gvat[g_tlv.grp[h]] == e;
+static int table_lv_checked(const AnTableLv *tlv, int h, unsigned long e) {
+  return tlv->vat[h] == e || tlv->gvat[tlv->grp[h]] == e;
 }
-static int table_lv_stands(int h0) {
+static int table_lv_stands(AnTableLv *tlv, int h0) {
   unsigned long e = comp_ty_edits;
-  if (table_lv_checked(h0, e)) return 1;
-  unsigned g = ++g_tlv.vgen;
+  if (table_lv_checked(tlv, h0, e)) return 1;
+  unsigned g = ++tlv->vgen;
   int n = 0;
   #define TLV_VPUSH(h) do { \
-    if (n == g_tlv.vcap) { \
-      g_tlv.vcap = g_tlv.vcap ? g_tlv.vcap * 2 : 64; \
-      g_tlv.vstk = sp_xrealloc(g_tlv.vstk, sizeof *g_tlv.vstk * (size_t)g_tlv.vcap); \
-      g_tlv.vidx = sp_xrealloc(g_tlv.vidx, sizeof *g_tlv.vidx * (size_t)g_tlv.vcap); \
+    if (n == tlv->vcap) { \
+      tlv->vcap = tlv->vcap ? tlv->vcap * 2 : 64; \
+      tlv->vstk = sp_xrealloc(tlv->vstk, sizeof *tlv->vstk * (size_t)tlv->vcap); \
+      tlv->vidx = sp_xrealloc(tlv->vidx, sizeof *tlv->vidx * (size_t)tlv->vcap); \
     } \
-    g_tlv.vstk[n] = (h); g_tlv.vidx[n++] = -1; g_tlv.vis[h] = g; } while (0)
+    tlv->vstk[n] = (h); tlv->vidx[n++] = -1; tlv->vis[h] = g; } while (0)
   TLV_VPUSH(h0);
   while (n) {
-    int t = g_tlv.vstk[n - 1];
-    if (g_tlv.vidx[n - 1] < 0) {
-      if (!imemo_owners_stand(g_tlv.dlen[t] > 0 ? g_tlv.pool + g_tlv.dofs[t] : NULL, g_tlv.dlen[t], g_tlv.stamp[t])) return 0;
-      g_tlv.vidx[n - 1] = 0;
+    int t = tlv->vstk[n - 1];
+    if (tlv->vidx[n - 1] < 0) {
+      if (!imemo_owners_stand(tlv->dlen[t] > 0 ? tlv->pool + tlv->dofs[t] : NULL, tlv->dlen[t], tlv->stamp[t])) return 0;
+      tlv->vidx[n - 1] = 0;
     }
-    if (g_tlv.vidx[n - 1] < g_tlv.rlen[t]) {
-      const TlvRef *r = &g_tlv.rpool[g_tlv.rofs[t] + g_tlv.vidx[n - 1]++];
-      int hr = table_lv_find(r->lv);
-      if (hr < 0 || g_tlv.seq[hr] != r->seq) return 0;
-      if (table_lv_checked(hr, e)) continue;   /* (stands: one two verdicts took, a diamond, checked once) */
-      if (g_tlv.vis[hr] == g) return 0;   /* (on the walk's stack: a cycle) */
+    if (tlv->vidx[n - 1] < tlv->rlen[t]) {
+      const TlvRef *r = &tlv->rpool[tlv->rofs[t] + tlv->vidx[n - 1]++];
+      int hr = table_lv_find(tlv, r->lv);
+      if (hr < 0 || tlv->seq[hr] != r->seq) return 0;
+      if (table_lv_checked(tlv, hr, e)) continue;   /* (stands: one two verdicts took, a diamond, checked once) */
+      if (tlv->vis[hr] == g) return 0;   /* (on the walk's stack: a cycle) */
       TLV_VPUSH(hr);
       continue;
     }
-    g_tlv.vat[t] = e; g_tlv.gvat[g_tlv.grp[t]] = e; n--;
+    tlv->vat[t] = e; tlv->gvat[tlv->grp[t]] = e; n--;
   }
   #undef TLV_VPUSH
   return 1;
 }
 /* The kept verdict of lv while it stands, noted as taken by the walk; -1
    when there is none */
-static int table_lv_get(const LocalVar *lv, TableWalk *tw) {
-  int h = table_lv_find(lv);
-  if (h < 0 || !table_lv_stands(h)) return -1;
+static int table_lv_get(AnTableLv *tlv, const LocalVar *lv, TableWalk *tw) {
+  int h = table_lv_find(tlv, lv);
+  if (h < 0 || !table_lv_stands(tlv, h)) return -1;
   if (tw->nrefs == tw->refcap) {
     tw->refcap = tw->refcap ? tw->refcap * 2 : 32;
     tw->refs = sp_xrealloc(tw->refs, sizeof *tw->refs * (size_t)tw->refcap);
   }
-  tw->refs[tw->nrefs++] = (TlvRef){ lv, g_tlv.seq[h] };
-  return g_tlv.vals[h];
+  tw->refs[tw->nrefs++] = (TlvRef){ lv, tlv->seq[h] };
+  return tlv->vals[h];
 }
-static int table_lv_slot(const LocalVar *lv) {
-  if (2 * (g_tlv.n + 1) > g_tlv.cap) {
-    int oc = g_tlv.cap; const LocalVar **ok = g_tlv.keys; signed char *ov = g_tlv.vals;
-    unsigned long *os = g_tlv.stamp, *ova = g_tlv.vat; unsigned *oq = g_tlv.seq, *ovi = g_tlv.vis;
-    int *oo = g_tlv.dofs, *ol = g_tlv.dlen, *oro = g_tlv.rofs, *orl = g_tlv.rlen, *og = g_tlv.grp;
-    g_tlv.cap = oc ? oc * 2 : 64; g_tlv.n = 0;
-    g_tlv.keys = sp_xcalloc((size_t)g_tlv.cap, sizeof *g_tlv.keys);
-    g_tlv.vals = sp_xcalloc((size_t)g_tlv.cap, sizeof *g_tlv.vals);
-    g_tlv.stamp = sp_xcalloc((size_t)g_tlv.cap, sizeof *g_tlv.stamp);
-    g_tlv.dofs = sp_xcalloc((size_t)g_tlv.cap, sizeof *g_tlv.dofs);
-    g_tlv.dlen = sp_xcalloc((size_t)g_tlv.cap, sizeof *g_tlv.dlen);
-    g_tlv.vat = sp_xcalloc((size_t)g_tlv.cap, sizeof *g_tlv.vat);
-    g_tlv.seq = sp_xcalloc((size_t)g_tlv.cap, sizeof *g_tlv.seq);
-    g_tlv.vis = sp_xcalloc((size_t)g_tlv.cap, sizeof *g_tlv.vis);
-    g_tlv.rofs = sp_xcalloc((size_t)g_tlv.cap, sizeof *g_tlv.rofs);
-    g_tlv.rlen = sp_xcalloc((size_t)g_tlv.cap, sizeof *g_tlv.rlen);
-    g_tlv.grp = sp_xcalloc((size_t)g_tlv.cap, sizeof *g_tlv.grp);
+static int table_lv_slot(AnTableLv *tlv, const LocalVar *lv) {
+  if (2 * (tlv->n + 1) > tlv->cap) {
+    int oc = tlv->cap; const LocalVar **ok = tlv->keys; signed char *ov = tlv->vals;
+    unsigned long *os = tlv->stamp, *ova = tlv->vat; unsigned *oq = tlv->seq, *ovi = tlv->vis;
+    int *oo = tlv->dofs, *ol = tlv->dlen, *oro = tlv->rofs, *orl = tlv->rlen, *og = tlv->grp;
+    tlv->cap = oc ? oc * 2 : 64; tlv->n = 0;
+    tlv->keys = sp_xcalloc((size_t)tlv->cap, sizeof *tlv->keys);
+    tlv->vals = sp_xcalloc((size_t)tlv->cap, sizeof *tlv->vals);
+    tlv->stamp = sp_xcalloc((size_t)tlv->cap, sizeof *tlv->stamp);
+    tlv->dofs = sp_xcalloc((size_t)tlv->cap, sizeof *tlv->dofs);
+    tlv->dlen = sp_xcalloc((size_t)tlv->cap, sizeof *tlv->dlen);
+    tlv->vat = sp_xcalloc((size_t)tlv->cap, sizeof *tlv->vat);
+    tlv->seq = sp_xcalloc((size_t)tlv->cap, sizeof *tlv->seq);
+    tlv->vis = sp_xcalloc((size_t)tlv->cap, sizeof *tlv->vis);
+    tlv->rofs = sp_xcalloc((size_t)tlv->cap, sizeof *tlv->rofs);
+    tlv->rlen = sp_xcalloc((size_t)tlv->cap, sizeof *tlv->rlen);
+    tlv->grp = sp_xcalloc((size_t)tlv->cap, sizeof *tlv->grp);
     for (int i = 0; i < oc; i++) if (ok[i]) {
-      int h = table_lv_slot(ok[i]);
-      g_tlv.vals[h] = ov[i]; g_tlv.stamp[h] = os[i]; g_tlv.dofs[h] = oo[i]; g_tlv.dlen[h] = ol[i];
-      g_tlv.vat[h] = ova[i]; g_tlv.seq[h] = oq[i]; g_tlv.vis[h] = ovi[i]; g_tlv.rofs[h] = oro[i]; g_tlv.rlen[h] = orl[i];
-      g_tlv.grp[h] = og[i];
+      int h = table_lv_slot(tlv, ok[i]);
+      tlv->vals[h] = ov[i]; tlv->stamp[h] = os[i]; tlv->dofs[h] = oo[i]; tlv->dlen[h] = ol[i];
+      tlv->vat[h] = ova[i]; tlv->seq[h] = oq[i]; tlv->vis[h] = ovi[i]; tlv->rofs[h] = oro[i]; tlv->rlen[h] = orl[i];
+      tlv->grp[h] = og[i];
     }
     free(ok); free(ov); free(os); free(oo); free(ol); free(ova); free(oq); free(ovi); free(oro); free(orl); free(og);
   }
-  unsigned h = (unsigned)((uintptr_t)lv >> 4) & (unsigned)(g_tlv.cap - 1);
-  while (g_tlv.keys[h] && g_tlv.keys[h] != lv) h = (h + 1) & (unsigned)(g_tlv.cap - 1);
-  if (!g_tlv.keys[h]) { g_tlv.n++; g_tlv.keys[h] = lv; }
+  unsigned h = (unsigned)((uintptr_t)lv >> 4) & (unsigned)(tlv->cap - 1);
+  while (tlv->keys[h] && tlv->keys[h] != lv) h = (h + 1) & (unsigned)(tlv->cap - 1);
+  if (!tlv->keys[h]) { tlv->n++; tlv->keys[h] = lv; }
   return (int)h;
 }
 /* The owners a walk read (deps[0..n), repeats allowed), each once, as a
    slice of the pool: its length in *nd (-1: TLV_ANY among them), its
    offset returned */
-static int table_lv_deps(const int *deps, int n, int *nd_out) {
+static int table_lv_deps(AnTableLv *tlv, const int *deps, int n, int *nd_out) {
   *nd_out = 0;
-  if (n <= 0) return g_tlv.npool;
-  if (g_tlv.npool + n > g_tlv.poolcap) {
-    while (g_tlv.npool + n > g_tlv.poolcap) g_tlv.poolcap = g_tlv.poolcap ? g_tlv.poolcap * 2 : 1024;
-    g_tlv.pool = sp_xrealloc(g_tlv.pool, sizeof *g_tlv.pool * (size_t)g_tlv.poolcap);
+  if (n <= 0) return tlv->npool;
+  if (tlv->npool + n > tlv->poolcap) {
+    while (tlv->npool + n > tlv->poolcap) tlv->poolcap = tlv->poolcap ? tlv->poolcap * 2 : 1024;
+    tlv->pool = sp_xrealloc(tlv->pool, sizeof *tlv->pool * (size_t)tlv->poolcap);
   }
-  int *d = g_tlv.pool + g_tlv.npool, nd = 0;
+  int *d = tlv->pool + tlv->npool, nd = 0;
   memcpy(d, deps, sizeof *d * (size_t)n);
   qsort(d, (size_t)n, sizeof *d, sp_int_cmp);
   for (int i = 0; i < n; i++) if (!nd || d[nd - 1] != d[i]) d[nd++] = d[i];
-  if (nd && d[0] == TLV_ANY) { *nd_out = -1; return g_tlv.npool; }
-  int ofs = g_tlv.npool;
-  g_tlv.npool += nd; *nd_out = nd;
+  if (nd && d[0] == TLV_ANY) { *nd_out = -1; return tlv->npool; }
+  int ofs = tlv->npool;
+  tlv->npool += nd; *nd_out = nd;
   return ofs;
 }
 static int table_ref_cmp(const void *a, const void *b) {
@@ -2504,39 +2545,39 @@ static int table_ref_cmp(const void *a, const void *b) {
 }
 /* The verdicts a walk took (refs[0..n), repeats allowed), each once, as a
    slice of the ref pool: its length in *nr, its offset returned */
-static int table_lv_refs(const TlvRef *refs, int n, int *nr_out) {
+static int table_lv_refs(AnTableLv *tlv, const TlvRef *refs, int n, int *nr_out) {
   *nr_out = 0;
-  if (n <= 0) return g_tlv.nrpool;
-  if (g_tlv.nrpool + n > g_tlv.rpoolcap) {
-    while (g_tlv.nrpool + n > g_tlv.rpoolcap) g_tlv.rpoolcap = g_tlv.rpoolcap ? g_tlv.rpoolcap * 2 : 256;
-    g_tlv.rpool = sp_xrealloc(g_tlv.rpool, sizeof *g_tlv.rpool * (size_t)g_tlv.rpoolcap);
+  if (n <= 0) return tlv->nrpool;
+  if (tlv->nrpool + n > tlv->rpoolcap) {
+    while (tlv->nrpool + n > tlv->rpoolcap) tlv->rpoolcap = tlv->rpoolcap ? tlv->rpoolcap * 2 : 256;
+    tlv->rpool = sp_xrealloc(tlv->rpool, sizeof *tlv->rpool * (size_t)tlv->rpoolcap);
   }
-  TlvRef *r = g_tlv.rpool + g_tlv.nrpool;
+  TlvRef *r = tlv->rpool + tlv->nrpool;
   int nr = 0;
   memcpy(r, refs, sizeof *r * (size_t)n);
   qsort(r, (size_t)n, sizeof *r, table_ref_cmp);
   for (int i = 0; i < n; i++) if (!nr || r[nr - 1].lv != r[i].lv || r[nr - 1].seq != r[i].seq) r[nr++] = r[i];
-  int ofs = g_tlv.nrpool;
-  g_tlv.nrpool += nr; *nr_out = nr;
+  int ofs = tlv->nrpool;
+  tlv->nrpool += nr; *nr_out = nr;
   return ofs;
 }
 /* Keep lv's verdict with its pool slice of scopes and the type edit count
    its walk began at */
 /* A new group's index, its check not made yet */
-static int table_lv_group(void) {
-  if (g_tlv.ngrp == g_tlv.gcap) {
-    g_tlv.gcap = g_tlv.gcap ? g_tlv.gcap * 2 : 256;
-    g_tlv.gvat = sp_xrealloc(g_tlv.gvat, sizeof *g_tlv.gvat * (size_t)g_tlv.gcap);
+static int table_lv_group(AnTableLv *tlv) {
+  if (tlv->ngrp == tlv->gcap) {
+    tlv->gcap = tlv->gcap ? tlv->gcap * 2 : 256;
+    tlv->gvat = sp_xrealloc(tlv->gvat, sizeof *tlv->gvat * (size_t)tlv->gcap);
   }
-  g_tlv.gvat[g_tlv.ngrp] = TLV_UNCHECKED;
-  return g_tlv.ngrp++;
+  tlv->gvat[tlv->ngrp] = TLV_UNCHECKED;
+  return tlv->ngrp++;
 }
-static void table_lv_put(const LocalVar *lv, int v, int ofs, int nd, int rofs, int nr, unsigned long stamp, int grp) {
-  int h = table_lv_slot(lv);
-  g_tlv.grp[h] = grp;
-  g_tlv.vals[h] = (signed char)v; g_tlv.stamp[h] = stamp;
-  g_tlv.dofs[h] = ofs; g_tlv.dlen[h] = nd; g_tlv.rofs[h] = rofs; g_tlv.rlen[h] = nr;
-  g_tlv.seq[h] = ++g_tlv.nseq; g_tlv.vat[h] = TLV_UNCHECKED;
+static void table_lv_put(AnTableLv *tlv, const LocalVar *lv, int v, int ofs, int nd, int rofs, int nr, unsigned long stamp, int grp) {
+  int h = table_lv_slot(tlv, lv);
+  tlv->grp[h] = grp;
+  tlv->vals[h] = (signed char)v; tlv->stamp[h] = stamp;
+  tlv->dofs[h] = ofs; tlv->dlen[h] = nd; tlv->rofs[h] = rofs; tlv->rlen[h] = nr;
+  tlv->seq[h] = ++tlv->nseq; tlv->vat[h] = TLV_UNCHECKED;
 }
 static int table_elem_int_returning_d(Compiler *c, int node, TableWalk *tw);
 static int table_elem_int_returning(Compiler *c, int node, TableWalk *tw) {
@@ -2570,9 +2611,10 @@ static const int *table_env_kids(Compiler *c) {
 }
 static int table_local_int_returning(Compiler *c, Scope *s, LocalVar *lv, const char *nm, TableWalk *tw) {
   const NodeTable *nt = c->nt;
+  AnTableLv *tlv = &an_infer_caches(c)->tlv;
   int *at = table_walk_slot(tw, lv, 0);
   if (at && *at >= 0) { if (*at < tw->low) tw->low = *at; return 2; }
-  int kept = table_lv_get(lv, tw);
+  int kept = table_lv_get(tlv, lv, tw);
   if (kept >= 0) return kept;
   if (tw->depth == 64) { tw->low = -1; return 0; }
   int me = tw->nvis++, outer_low = tw->low, d0 = tw->ndeps, r0 = tw->nrefs, outer_floor = tw->dfloor;
@@ -2612,13 +2654,13 @@ static int table_local_int_returning(Compiler *c, Scope *s, LocalVar *lv, const 
   if (tw->low >= me) {
     const LocalVar *m;
     int nd = 0, nr = 0;
-    int ofs = tw->budget >= 0 && !an_pure_reads ? table_lv_deps(tw->ndeps > d0 ? tw->deps + d0 : NULL, tw->ndeps - d0, &nd) : -1;
-    int rofs = ofs >= 0 ? table_lv_refs(tw->nrefs > r0 ? tw->refs + r0 : NULL, tw->nrefs - r0, &nr) : -1;
-    int grp = ofs >= 0 ? table_lv_group() : -1;
+    int ofs = tw->budget >= 0 && !an_pure_reads ? table_lv_deps(tlv, tw->ndeps > d0 ? tw->deps + d0 : NULL, tw->ndeps - d0, &nd) : -1;
+    int rofs = ofs >= 0 ? table_lv_refs(tlv, tw->nrefs > r0 ? tw->refs + r0 : NULL, tw->nrefs - r0, &nr) : -1;
+    int grp = ofs >= 0 ? table_lv_group(tlv) : -1;
     do {
       m = tw->stk[--tw->nstk];
       *table_walk_slot(tw, m, 0) = -1;
-      if (ofs >= 0) table_lv_put(m, k, ofs, nd, rofs, nr, st0, grp);
+      if (ofs >= 0) table_lv_put(tlv, m, k, ofs, nd, rofs, nr, st0, grp);
     } while (m != lv);
     tw->low = INT_MAX;
   }
@@ -2795,10 +2837,10 @@ static int ivar_array_elems_int_returning_impl(Compiler *c, int cid, const char 
 static int ivar_array_elems_int_returning(Compiler *c, int cid, const char *ivname) {
   IMEMO_DEP_GLOBAL();   /* (as ivar_array_elems_all_int_array) */
   uint64_t k = narrow_key(0, cid, ivname);
-  int hit; int v = narrow_memo_get(k, &hit);
+  int hit; int v = narrow_memo_get(c, k, &hit);
   if (hit) return v;
   v = ivar_array_elems_int_returning_impl(c, cid, ivname);
-  narrow_memo_put(k, v);
+  narrow_memo_put(c, k, v);
   return v;
 }
 
@@ -3371,7 +3413,7 @@ static int ivar_array_elems_all_int_array(Compiler *c, int cid, const char *ivna
      changes, as hv_value_class's, else it outlives a row widened since) */
   IMEMO_DEP_GLOBAL();
   uint64_t k = narrow_key(1, cid, ivname);
-  int hit; int v = narrow_memo_get(k, &hit);
+  int hit; int v = narrow_memo_get(c, k, &hit);
   if (hit) return v;
   for (int i = 0; i < g_allint_depth; i++)
     if (g_allint_scan[i].k == k) { g_allint_cycle = 1; return 0; }
@@ -3383,7 +3425,7 @@ static int ivar_array_elems_all_int_array(Compiler *c, int cid, const char *ivna
   g_allint_scan[g_allint_depth++].iv = ivname;
   v = ivar_array_elems_all_int_array_impl(c, cid, ivname);
   g_allint_depth--;
-  if (!g_allint_cycle || g_allint_depth == 0) narrow_memo_put(k, v);
+  if (!g_allint_cycle || g_allint_depth == 0) narrow_memo_put(c, k, v);
   g_allint_cycle |= outer_cycle;
   return v;
 }
@@ -3446,10 +3488,10 @@ static int const_array_elems_all_int_array_impl(Compiler *c, const char *cname) 
 int const_array_elems_all_int_array(Compiler *c, const char *cname) {
   IMEMO_DEP_GLOBAL();   /* (as ivar_array_elems_all_int_array) */
   uint64_t k = narrow_key(2, 0, cname);
-  int hit; int v = narrow_memo_get(k, &hit);
+  int hit; int v = narrow_memo_get(c, k, &hit);
   if (hit) return v;
   v = const_array_elems_all_int_array_impl(c, cname);
-  narrow_memo_put(k, v);
+  narrow_memo_put(c, k, v);
   return v;
 }
 
@@ -6970,22 +7012,22 @@ static TyKind infer_poly_user_widen(Compiler *c, int id, const NodeTable *nt, co
   if (!an_builtin_only && recv >= 0 && (nat_found || an_user_defines_or_reads(c, name))) {
     if (r == TY_POLY && an_poly_builtin_unset(c, id)) {
       uint64_t pk = narrow_key(4, id, "");
-      int phit; (void)narrow_memo_get(pk, &phit);
+      int phit; (void)narrow_memo_get(c, pk, &phit);
       if (!phit) {
         TyKind pbt = an_builtin_answer(c, id);
-        narrow_memo_put(pk, (int)pbt);
+        narrow_memo_put(c, pk, (int)pbt);
         an_record_poly_builtin_if_unset(c, id, pbt);
       }
     }
     if (!ty_is_untyped(r)) {
       uint64_t bk = narrow_key(3, id, "");
-      int bhit; int bcached = narrow_memo_get(bk, &bhit);
+      int bhit; int bcached = narrow_memo_get(c, bk, &bhit);
       TyKind bt;
       int btrust = bhit && ((TyKind)bcached == TY_UNKNOWN || (TyKind)bcached == TY_VOID || (TyKind)bcached == r);
       if (btrust) bt = (TyKind)bcached;
       else {
         bt = an_splat_count_join(c, id, an_builtin_answer(c, id));
-        narrow_memo_put(bk, (int)bt);
+        narrow_memo_put(c, bk, (int)bt);
       }
       an_record_poly_builtin_if_unset(c, id, bt);
       if (!ty_is_unknown_or_void(bt) && bt != r) return TY_POLY;
@@ -7332,9 +7374,9 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
   if (npc > 0 && !an_builtin_only && !g_infer_optimistic && recv >= 0 &&
       nt_ref(nt, id, "block") < 0 && (nat_found || an_user_defines_or_reads(c, name))) {
     uint64_t uk = narrow_key(5, id, "");
-    int uhit; int ucached = narrow_memo_get(uk, &uhit);
+    int uhit; int ucached = narrow_memo_get(c, uk, &uhit);
     TyKind ubt = uhit ? (TyKind)ucached : an_builtin_answer(c, id);
-    if (!uhit) narrow_memo_put(uk, (int)ubt);
+    if (!uhit) narrow_memo_put(c, uk, (int)ubt);
     if (!ty_is_unknown_or_void(ubt)) {
       an_record_poly_builtin_if_unset(c, id, ubt);
       *out = TY_POLY;
@@ -8239,6 +8281,11 @@ int an_program_makes_complex(Compiler *c, const NodeTable *nt) {
   }
   return mc = r;
 }
+/* Is a side of a Range literal closed as it is written? */
+static int an_range_side_written(const NodeTable *nt, int side) {
+  NodeKind k = side >= 0 ? nt_kind(nt, side) : NK_NilNode;
+  return k == NK_IntegerNode || k == NK_FloatNode || k == NK_StringNode;
+}
 /* The nodes that may make an endless or beginless Range, and whether the
    program writes an Enumerator of no fixed size: what the two questions
    below read of the tree and the classes. Every size and count on a boxed
@@ -8246,31 +8293,20 @@ int an_program_makes_complex(Compiler *c, const NodeTable *nt) {
    whole program made the work the product of the two. Kept while the tree
    (but for a node's int fields, which none of this reads) and the classes'
    shape stand. The sides' types are the fixpoint's and are read per ask. */
-static struct {
-  const Compiler *c; const NodeTable *nt;
-  int count, ncls, arysub; unsigned version, shape; unsigned long edits;
-  int *lit, nlit, clit;      /* the Range literals with a side that is not written out */
-  int *made, nmade, cmade;   /* Range.new and a Range subclass's */
-  int inf_enum;              /* a call that may make an Enumerator whose size is Infinity */
-} orc;
-/* Is a side of a Range literal closed as it is written? */
-static int an_range_side_written(const NodeTable *nt, int side) {
-  NodeKind k = side >= 0 ? nt_kind(nt, side) : NK_NilNode;
-  return k == NK_IntegerNode || k == NK_FloatNode || k == NK_StringNode;
-}
 static void an_open_range_sites(Compiler *c) {
   const NodeTable *nt = c->nt;
+  AnOpenRangeCache *orc = &an_infer_caches(c)->orc;
   unsigned shape = comp_class_shape_gen();
   unsigned long edits = nt->edits - nt->int_edits;
-  if (orc.c == c && orc.nt == nt && orc.count == nt->count && orc.version == nt->version && orc.edits == edits &&
-      orc.ncls == c->nclasses && orc.arysub == c->has_arysub && orc.shape == shape) return;
-  orc.nlit = orc.nmade = orc.inf_enum = 0;
+  if (orc->nt == nt && orc->count == nt->count && orc->version == nt->version && orc->edits == edits &&
+      orc->ncls == c->nclasses && orc->arysub == c->has_arysub && orc->shape == shape) return;
+  orc->nlit = orc->nmade = orc->inf_enum = 0;
   int n = 0;
   const int *ids = nt_nodes_of_kind(nt, NK_RangeNode, &n);
   for (int i = 0; i < n; i++) {
     if (an_range_side_written(nt, nt_ref(nt, ids[i], "left")) && an_range_side_written(nt, nt_ref(nt, ids[i], "right"))) continue;
-    SP_VEC_ENSURE(orc.lit, orc.clit, orc.nlit + 1, 16);
-    orc.lit[orc.nlit++] = ids[i];
+    SP_VEC_ENSURE(orc->lit, orc->clit, orc->nlit + 1, 16);
+    orc->lit[orc->nlit++] = ids[i];
   }
   for (int id = an_calls_named_first(c, "new"); id >= 0; id = an_calls_named_next(id)) {
     int r = nt_ref(nt, id, "receiver");
@@ -8280,19 +8316,19 @@ static void an_open_range_sites(Compiler *c) {
     for (int k = 0; !rng && c->has_arysub && k < c->nclasses; k++)
       rng = comp_ary_is_range(c, k) && c->classes[k].name && sp_streq(c->classes[k].name, cn);
     if (rng) {
-      SP_VEC_ENSURE(orc.made, orc.cmade, orc.nmade + 1, 16);
-      orc.made[orc.nmade++] = id;
+      SP_VEC_ENSURE(orc->made, orc->cmade, orc->nmade + 1, 16);
+      orc->made[orc->nmade++] = id;
     }
-    else if (!orc.inf_enum && sp_streq(cn, "Enumerator")) {
+    else if (!orc->inf_enum && sp_streq(cn, "Enumerator")) {
       int ac = 0; (void)nt_call_args(nt, id, &ac);
-      orc.inf_enum = ac >= 1;
+      orc->inf_enum = ac >= 1;
     }
   }
   static const char *const makers[] = { "loop", "cycle", "produce", "to_enum", "enum_for" };
-  for (size_t i = 0; !orc.inf_enum && i < sizeof makers / sizeof makers[0]; i++)
-    orc.inf_enum = an_calls_named_first(c, makers[i]) >= 0;
-  orc.c = c; orc.nt = nt; orc.count = nt->count; orc.version = nt->version; orc.edits = edits;
-  orc.ncls = c->nclasses; orc.arysub = c->has_arysub; orc.shape = shape;
+  for (size_t i = 0; !orc->inf_enum && i < sizeof makers / sizeof makers[0]; i++)
+    orc->inf_enum = an_calls_named_first(c, makers[i]) >= 0;
+  orc->nt = nt; orc->count = nt->count; orc->version = nt->version; orc->edits = edits;
+  orc->ncls = c->nclasses; orc->arysub = c->has_arysub; orc->shape = shape;
 }
 /* May the program make an Integer Range that is endless or beginless at
    run time, whose size and count are Infinity: a Range literal with an
@@ -8300,7 +8336,7 @@ static void an_open_range_sites(Compiler *c) {
    Float that is not written out (Float::INFINITY, a computed one), or a
    Range.new (of a Range subclass too) given such ends. Read from the
    stored types, which the fixpoint grows; only the nodes to ask are kept
-   (orc). */
+   (c->an_infer->orc). */
 static int an_range_side_may_open(Compiler *c, int side, int is_end, int infer) {
   if (side < 0) return 1;
   NodeKind k = nt_kind(c->nt, side);
@@ -8318,13 +8354,14 @@ int an_range_lit_may_open(Compiler *c, int rn) {
          an_range_side_may_open(c, nt_ref(c->nt, rn, "right"), 1, 1);
 }
 static int an_open_range_scan(Compiler *c, int infer) {
-  for (int i = 0; i < orc.nlit; i++) {
-    int rn = orc.lit[i];
+  const AnOpenRangeCache *orc = &an_infer_caches(c)->orc;
+  for (int i = 0; i < orc->nlit; i++) {
+    int rn = orc->lit[i];
     if (an_range_side_may_open(c, nt_ref(c->nt, rn, "left"), 0, infer) ||
         an_range_side_may_open(c, nt_ref(c->nt, rn, "right"), 1, infer)) return 1;
   }
-  for (int i = 0; i < orc.nmade; i++) {
-    int ac = 0; const int *av = nt_call_args(c->nt, orc.made[i], &ac);
+  for (int i = 0; i < orc->nmade; i++) {
+    int ac = 0; const int *av = nt_call_args(c->nt, orc->made[i], &ac);
     if (ac < 2 || an_range_side_may_open(c, av[0], 0, infer) || an_range_side_may_open(c, av[1], 1, infer)) return 1;
   }
   return 0;
@@ -8357,7 +8394,7 @@ int an_poly_size_may_be_inf(Compiler *c, int recv) {
 }
 int an_program_makes_infinite_enum(Compiler *c) {
   an_open_range_sites(c);
-  return orc.inf_enum || an_program_makes_open_range(c);
+  return an_infer_caches(c)->orc.inf_enum || an_program_makes_open_range(c);
 }
 enum {
   ACM_NO_SPLAT    = 1u << 0,
@@ -10535,27 +10572,24 @@ static int output_arg_inert(const NodeTable *nt, int a) {
    called) pass, and the answers of ct_method_defined. Every output call with a block asks, at each round of
    inference, so the tree is read once per state of it: the table's count, version and edits but an int field's,
    none of which decides a name. */
-static struct {
-  const NodeTable *nt;
-  unsigned ver;
-  unsigned long edits;
-  int count;
-  int undef_any, take_any;   /* a name that is no literal: it may be any */
-  ANameHash undefs, takes, given, not_given;
-} g_names;
-static void program_names_read(const NodeTable *nt) {
-  if (g_names.nt == nt && g_names.ver == nt->version && g_names.count == nt->count &&
-      g_names.edits == nt->edits - nt->int_edits) return;
-  anh_free(&g_names.undefs); anh_free(&g_names.takes); anh_free(&g_names.given); anh_free(&g_names.not_given);
-  memset(&g_names, 0, sizeof g_names);
-  g_names.nt = nt; g_names.ver = nt->version; g_names.count = nt->count; g_names.edits = nt->edits - nt->int_edits;
+static void program_names_free(AnProgramNames *pn) {
+  anh_free(&pn->undefs); anh_free(&pn->takes); anh_free(&pn->given); anh_free(&pn->not_given);
+}
+static void program_names_read(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  AnProgramNames *pn = &an_infer_caches(c)->names;
+  if (pn->nt == nt && pn->ver == nt->version && pn->count == nt->count &&
+      pn->edits == nt->edits - nt->int_edits) return;
+  program_names_free(pn);
+  memset(pn, 0, sizeof *pn);
+  pn->nt = nt; pn->ver = nt->version; pn->count = nt->count; pn->edits = nt->edits - nt->int_edits;
   NT_FOREACH_KIND(nt, NK_UndefNode, id) {
     int n = 0;
     const int *names = nt_arr(nt, id, "names", &n);
     for (int i = 0; i < n; i++) {
       const char *s = nt_str(nt, names[i], "value");
-      if (s) anh_add(&g_names.undefs, s);
-      else g_names.undef_any = 1;
+      if (s) anh_add(&pn->undefs, s);
+      else pn->undef_any = 1;
     }
   }
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
@@ -10571,28 +10605,32 @@ static void program_names_read(const NodeTable *nt) {
                       : k == NK_StringNode ? nt_str(nt, argv[i], "content") : NULL;
         int verb = s && (sp_streq(s, "undef_method") || sp_streq(s, "remove_method"));
         if (!pass) takes |= verb;
-        else if (!s) g_names.take_any = 1;
-        else if (!verb) anh_add(&g_names.takes, s);
+        else if (!s) pn->take_any = 1;
+        else if (!verb) anh_add(&pn->takes, s);
       }
     }
   }
 }
-static int undef_keyword_names(const NodeTable *nt, const char *name) {
-  program_names_read(nt);
-  return g_names.undef_any || anh_find(&g_names.undefs, name) >= 0;
+static int undef_keyword_names(Compiler *c, const char *name) {
+  program_names_read(c);
+  const AnProgramNames *pn = &an_infer_caches(c)->names;
+  return pn->undef_any || anh_find(&pn->undefs, name) >= 0;
 }
 /* does the program define or take away a method `name`, anywhere? */
-static int program_gives_or_takes(const NodeTable *nt, const char *name) {
-  if (undef_keyword_names(nt, name)) return 1;
-  if (anh_find(&g_names.given, name) >= 0) return 1;
-  if (anh_find(&g_names.not_given, name) >= 0) return 0;
-  int given = ct_method_defined(nt, name);
-  anh_add(given ? &g_names.given : &g_names.not_given, name);
+static int program_gives_or_takes(Compiler *c, const char *name) {
+  if (undef_keyword_names(c, name)) return 1;
+  AnProgramNames *pn = &an_infer_caches(c)->names;
+  if (anh_find(&pn->given, name) >= 0) return 1;
+  if (anh_find(&pn->not_given, name) >= 0) return 0;
+  int given = ct_method_defined(c->nt, name);
+  anh_add(given ? &pn->given : &pn->not_given, name);
   return given;
 }
 /* does the program take a method `name` away, anywhere: `undef`, undef_method or remove_method, sent or called? */
-static int program_takes_away(const NodeTable *nt, const char *name) {
-  return undef_keyword_names(nt, name) || g_names.take_any || anh_find(&g_names.takes, name) >= 0;
+static int program_takes_away(Compiler *c, const char *name) {
+  if (undef_keyword_names(c, name)) return 1;
+  const AnProgramNames *pn = &an_infer_caches(c)->names;
+  return pn->take_any || anh_find(&pn->takes, name) >= 0;
 }
 int an_output_block_ok(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
@@ -10601,8 +10639,8 @@ int an_output_block_ok(Compiler *c, int id) {
   const char *name = nt_str(nt, id, "name");
   int ci = comp_scope_of(c, id)->class_id;
   /* (warn also reaches the program's Warning.warn) */
-  if (root_reopen_holds(c, name) || program_takes_away(nt, name) ||
-      (sp_streq(name, "warn") && program_gives_or_takes(nt, name))) return 0;
+  if (root_reopen_holds(c, name) || program_takes_away(c, name) ||
+      (sp_streq(name, "warn") && program_gives_or_takes(c, name))) return 0;
   if (ci >= 0) {
     CplanPresence pr;
     cplan_presence(c, id, ci, CT_REACH, name, &pr);
@@ -10637,8 +10675,8 @@ int an_output_block_ok(Compiler *c, int id) {
     }
   /* (only a block written at the call is dropped once to_proc, proc or lambda is the program's to give or take) */
   if ((nt_int(nt, id, "block_arg", 0) || nt_kind(nt, blk) != NK_BlockNode) &&
-      (program_gives_or_takes(nt, "to_proc") || program_gives_or_takes(nt, "proc") ||
-       program_gives_or_takes(nt, "lambda"))) return 0;
+      (program_gives_or_takes(c, "to_proc") || program_gives_or_takes(c, "proc") ||
+       program_gives_or_takes(c, "lambda"))) return 0;
   if (nt_kind(nt, blk) == NK_BlockNode) return 1;
   int e = nt_ref(nt, blk, "expression");
   if (e < 0) return 0;
@@ -19097,6 +19135,11 @@ void analyze_infer_caches_free(Compiler *c) {
   free(g_blv_pin); g_blv_pin = NULL; g_infer_blv_pin = 0; g_blv_pin_cap = 0;
   AnInferCaches *ic = c->an_infer;
   if (!ic) return;
+  free(ic->ysa);
+  free(ic->nmemo);
+  table_lv_free(&ic->tlv);
+  free(ic->orc.lit); free(ic->orc.made);
+  program_names_free(&ic->names);
   for (int i = 0; i < ic->udr_n; i++) free(ic->udr_names[i]);
   free(ic->udr_names); free(ic->udr_ans); free(ic->udr_next); free(ic->udr_head);
   free(ic->udc_head); free(ic->udc_next);

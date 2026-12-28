@@ -21415,6 +21415,10 @@ static int widen_typed_row_sources(Compiler *c, int v, TyKind elem, int depth) {
   LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
   if (!lv || lv->is_param || lv->is_block_param || lv->rbs_seeded) return 0;
   int ch = 0, si = (int)(sc - c->scopes);
+  /* (one walk of its writes for all its reads) */
+  if (wbas_local_seen(lv, elem, depth) || wb_active_has(WBA_A_LOCAL, si, lv, elem, TY_UNKNOWN, depth)) return 0;
+  unsigned gen = wbas_gen;
+  int pushed = wb_active_push(WBA_A_LOCAL, si, lv, elem, TY_UNKNOWN, depth);
   for (int w = comp_lvw_first_valued(c, si, nm); w >= 0; w = comp_lvw_next_valued(c, w, si, nm)) {
     /* (each arm of a conditional, and another local: `q = r`, through the memo of widen_boxed_array_sources) */
     int l[16], n = value_leaves_ex(c, nt_ref(nt, w, "value"), l, 0, 16, VL_NIL);
@@ -21424,6 +21428,8 @@ static int widen_typed_row_sources(Compiler *c, int v, TyKind elem, int depth) {
         ch |= widen_boxed_array_sources(c, x, elem, depth + 1);
     }
   }
+  wb_active_pop(pushed);
+  if (!ch) wbas_local_note(lv, elem, depth, gen);
   return ch;
 }
 static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int depth) {

@@ -23834,6 +23834,8 @@ sp_RbVal sp_poly_reverse(sp_RbVal v) { v = sp_arr_res(v);
 }
 sp_PolyArray *sp_PolyArray_shuffle(sp_PolyArray *a) { if (SP_UNLIKELY(!a)) sp_nil_recv("shuffle"); sp_PolyArray *b = sp_PolyArray_dup(a); sp_PolyArray_shuffle_bang(b); return b; }
 sp_int sp_poly_order_cmp(sp_RbVal a, sp_RbVal b, sp_bool *ok) {
+  SP_GC_ROOT_RBVAL(a);
+  SP_GC_ROOT_RBVAL(b);
   sp_poly_bsub_ran = 0;
   sp_int r = sp_poly_cmp(a, b, ok);
   /* (not when a Time or Array subclass's own <=> gave nil) */
@@ -23843,6 +23845,30 @@ sp_int sp_poly_order_cmp(sp_RbVal a, sp_RbVal b, sp_bool *ok) {
   if (!*ok && sp_poly_complex_cmp_p(a, b)) {
     sp_oint o = sp_poly_complex_cmp(a, b);
     if (!o.nil) { *ok = TRUE; r = o.v; }
+  }
+  /* an infinite Float against a program object calls infinite? before coerce */
+  if (!*ok && SP_POLY_INFINITE_CMP_P(a, b)) {
+    sp_bool asked;
+    sp_oint o = sp_poly_spaceship_infinite(a, b, &asked);
+    if (asked) {
+      if (!o.nil) { *ok = TRUE; r = o.v; }
+      return r;
+    }
+  }
+  /* a number beside an object with #coerce compares through it, same as
+     Numeric#<=> */
+  if (!*ok) {
+    sp_RbVal u;
+    if (sp_poly_coerce_binop("<=>", a, b, &u)) {
+      sp_oint o = sp_sort_cmpint(u);
+      if (!o.nil) { *ok = TRUE; r = o.v; }
+    }
+  }
+  /* String#<=> against a program object calls the object's <=> (rb_invcmp) */
+  if (!*ok && sp_poly_is_user_obj(b) && sp_rbval_is_string(a)) {
+    sp_bool asked;
+    sp_oint o = sp_poly_str_invcmp(a, b, &asked);
+    if (asked && !o.nil) { *ok = TRUE; r = o.v; }
   }
   return r;
 }

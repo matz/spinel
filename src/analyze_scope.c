@@ -3120,8 +3120,8 @@ static int super_mixin_adds_no_constant(const NodeTable *nt, int k) {
   }
   return 1;
 }
-/* Is w a `nm ||= v` that cannot change nm: a plain write of nm that surely runs comes before it (by node id, in the
-   same file) in the same body? */
+/* Is w a `nm ||= v` that cannot change nm: a plain write of nm to a constant (a class, never nil or false) that
+   surely runs comes before it (by node id, in the same file) in the same body? */
 static int super_or_write_inert(Compiler *c, const int *par, int w, const char *nm) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, w) != NK_ConstantOrWriteNode) return 0;
@@ -3130,6 +3130,10 @@ static int super_or_write_inert(Compiler *c, const int *par, int w, const char *
     if (p >= w) break;
     const char *pn = nt_str(nt, p, "name");
     if (!pn || !sp_streq(pn, nm) || (int)nt_int(nt, p, "node_file", 0) != fw) continue;
+    /* (a nil or false value leaves `||=` free to write) */
+    int v = nt_ref(nt, p, "value");
+    if (v < 0 || nt_kind(nt, v) == NK_NilNode || nt_kind(nt, v) == NK_FalseNode || !nt_is_const_ref_kind(nt_kind(nt, v)))
+      continue;
     if (super_lex_scope(c, super_lex_owner(nt, par, p)) == sw && super_write_sure(c, par, p)) return 1;
   }
   return 0;

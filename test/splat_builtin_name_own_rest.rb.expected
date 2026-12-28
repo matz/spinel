@@ -96,3 +96,39 @@ NoMethodError: undefined method 'include?' for an instance of Integer
 NoMethodError: undefined method 'include?' for an instance of Integer
 NoMethodError: undefined method 'index' for an instance of Integer
 NoMethodError: undefined method 'index' for an instance of Integer
+[:include?, 1, {}]
+[:index, 1, 1, {}]
+NoMethodError: undefined method 'include?' for an instance of Integer
+NoMethodError: undefined method 'index' for an instance of Integer
+ArgumentError: wrong number of arguments (given 1, expected 0; required keyword: need)
+ArgumentError: wrong number of arguments (given 0, expected 1; required keyword: need)
+[:delete, [], :given]
+[:delete, [], :none]
+[:delete, [], :literal]
+[:delete, [1], :given]
+[:delete, [1], :none]
+[:delete, [1], :literal]
+[:delete, [1, 2], :given]
+[:delete, [1, 2], :none]
+[:delete, [1, 2], :literal]
+[:delete, [1, 2, 3], :given]
+[:delete, [1, 2, 3], :none]
+[:delete, [1, 2, 3], :literal]
+[:delete, [], :given]
+[:delete, [], :none]
+[:delete, [], :literal]
+[:delete, [1], :given]
+[:delete, [1], :none]
+[:delete, [1], :literal]
+[:delete, [1, 2], :given]
+[:delete, [1, 2], :none]
+[:delete, [1, 2], :literal]
+[:delete, [1, 2, 3], :given]
+[:delete, [1, 2, 3], :none]
+[:delete, [1, 2, 3], :literal]
+[:include?, [], :given]
+[:include?, [1], :given]
+[:include?, [1, 2], :given]
+[:include?, [1, 2, 3], :given]
+:given
+1

@@ -81,3 +81,36 @@ def do_index_kw(x, *a) = x.index(*a, k: 1)
   try { do_index_kw(x) }
   try { do_index_kw(x, 1, 2) }
 end
+
+# a keyword is no positional, a required one either
+class Need
+  def include?(need:, **k) = [:include?, need, k]
+  def index(a, need:, **k) = [:index, a, need, k]
+end
+def do_include_need(x, *a) = x.include?(*a, need: 1)
+def do_index_need(x, *a) = x.index(*a, need: 1)
+[Need.new, 3].each do |x|
+  try { do_include_need(x) }
+  try { do_index_need(x, 1) }
+end
+try { do_include_need(Need.new, 1) }
+try { do_index_need(Need.new) }
+
+# a block goes to the method for every count
+class Blk
+  def delete(*a, **k, &b) = [:delete, a, b ? b.call : :none]
+  def include?(*a, **k, &b) = [:include?, a, b ? b.call : :none]
+end
+class BlkRest
+  def delete(*a, &b) = [:delete, a, b ? b.call : :none]
+end
+def do_delete_block(x, *a, &b) = x.delete(*a, &b)
+def do_include_block(x, *a, &b) = x.include?(*a, &b)
+def do_delete_literal(x, *a) = x.delete(*a) { :literal }
+[Blk.new, BlkRest.new].each do |x|
+  LISTS.each do |a|
+    p do_delete_block(x, *a) { :given }, do_delete_block(x, *a), do_delete_literal(x, *a)
+  end
+end
+LISTS.each { |a| p do_include_block(Blk.new, *a) { :given } }
+p do_delete_block([1, 2], 5) { :given }, do_delete_block([1, 2], 1) { :given }

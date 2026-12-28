@@ -66753,6 +66753,26 @@ static int mm_switch_args_inert(const NodeTable *nt, int id) {
 /* May the program give some object a hook that runs inside a change's statement (method_added, extended, ...)? A def
    of such a name, the name as a Symbol or String anywhere (`define_singleton_method(:method_added)`, `alias`), or a
    call that may define a method by a name made at run time or run code from a String: 1 for any of them */
+/* Is every hook a call on class k may reach there at point p: each class-side method_missing of k or a class above
+   it defined before p by a def that surely runs, and no module's method_missing, which a later `extend` may place on
+   k's path (`module H; def method_missing ...; end` and `class K; extend H; end`)? 0 where the record cannot say */
+static int mm_hooks_ready(Compiler *c, int k, LoadPoint p) {
+  if (p.region < 0) return 0;
+  for (int s = an_scopes_named_first(c, "method_missing"); s >= 0; s = an_scopes_named_next(c, "method_missing", s)) {
+    int d = c->scopes[s].def_node, cl = c->scopes[s].class_id, above = 0;
+    if (!c->scopes[s].is_cmethod) {
+      if (cl >= 0 && cl < c->nclasses && comp_class_is_module(c, &c->classes[cl])) return 0;
+      continue;
+    }
+    for (int u = k, n = 0; u >= 0 && u < c->nclasses && n < c->nclasses && !above; u = c->classes[u].parent, n++) {
+      above = u == cl;
+      if (u == c->classes[u].parent) break;
+    }
+    if (!above && cl >= 0) continue;
+    if (d < 0 || elab_point_may(c, d) || elab_cmp(elab_point_of(c, d), p) != PROG_BEFORE) return 0;
+  }
+  return 1;
+}
 static int pum_in(const char *m, const char *const *set);
 static int mm_switch_hook_may_be(const NodeTable *nt) {
   static const char *const HOOKS[] = { "method_added", "singleton_method_added", "extended", "extend_object",
@@ -66772,7 +66792,7 @@ static int mm_switch_hook_may_be(const NodeTable *nt) {
    where a mark after it tells the call at run time which side it runs on (mm_switch_rewrite); -1 where the call has
    no such change. Object, Kernel, BasicObject, Module and Class keep the name as they hold it at that point. */
 static int mm_late_switch(Compiler *c, int k, int m, const char *nm, LoadPoint from, int module_recv) {
-  if (from.region < 0 || mm_core_mixes_in(c, m) || mm_hook_may_go(c->nt)) return -1;
+  if (from.region < 0 || mm_core_mixes_in(c, m) || mm_hook_may_go(c->nt) || !mm_hooks_ready(c, k, from)) return -1;
   /* (a hook the program defines may run inside the change's statement, between the def and its word, `private def`,
      or before the extend is done: the mark after the statement would be late for a call it makes) */
   if (mm_switch_hook_may_be(c->nt)) return -1;
@@ -66954,7 +66974,18 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
        public module that may come first, `extend Q; extend R` with a public R, is refused whatever its place. So is
        one that a private module ahead of it hides, `module Q; include Z; private def blorp; end`: a refusal, not a
        wrong result) */
-    if (ext_first < 0 && ext_hides) stop = 1;
+    if (ext_first < 0 && ext_hides) {
+      stop = 1;
+      /* (the extend's module sends the call to the hook: the hook must be there at the call, else CRuby raises
+         NoMethodError there, or a hook a later extend places answers) */
+      if (!mm_hooks_ready(c, k, cfrom)) {
+        char msg[320];
+        snprintf(msg, sizeof msg, "a class-side call of `%s` that an extended module's private `%s` sends to a "
+                 "class-side method_missing the record cannot show is defined at the call", nm, nm);
+        unsupported_feature_collect(c, id, msg);
+        return 1;
+      }
+    }
     /* (an extend under a condition the call would be refused for, `class Object; extend Q if c; end`, is a branch the
        program may never take: it raises NotImplementedError where it runs instead, and the call is asked again) */
     if (ext_first >= 0 && ext_first_maybe == 1 && ext_first_soft && mm_mark_cond_extends(c, k, ext_first, first))

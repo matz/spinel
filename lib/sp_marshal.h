@@ -116,6 +116,10 @@ typedef struct {
   sp_RbVal (*regexp_new)(const char *src, sp_int len, int opts, int encoded);
   sp_RbVal (*plain_new)(const char *clsname);
   void     (*plain_set)(sp_RbVal o, sp_RbVal iv);
+  /* set by a program that requires socket: Addrinfo's marshal_dump, and the
+     Addrinfo of what it answers */
+  sp_RbVal (*addrinfo_dump)(sp_RbVal v);
+  sp_RbVal (*addrinfo_load)(sp_RbVal data);
 } sp_marshal_vt;
 extern sp_marshal_vt sp_marshal_v;
 

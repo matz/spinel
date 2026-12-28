@@ -26729,6 +26729,8 @@ static void emit_tu_init_obj_and_marshal_hooks(Compiler *c, const TuInitFlags *f
       "  sp_marshal_v.raise = sp_marv_raise;\n"
       "  sp_marshal_v.cls_name = sp_mar_cls_name;\n"
       "  sp_marshal_v.cls_of_name = sp_mar_cls_of_name;\n");
+    if (sp_feature_required("socket"))
+      buf_puts(b, "  sp_marshal_v.addrinfo_dump = sp_addrinfo_mdump_boxed;\n  sp_marshal_v.addrinfo_load = sp_addrinfo_mload;\n");
   }
   if (g_cgp.gen_obj_hash)          buf_puts(b, "  sp_obj_to_hash_fn = sp_obj_to_hash;\n");
   if (g_cgp.gen_obj_to_json)       buf_puts(b, "  sp_obj_to_json_fn = sp_obj_to_json;\n");

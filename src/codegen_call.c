@@ -6503,7 +6503,12 @@ static int emit_sock_const_lookup(Compiler *c, int id, Buf *b) {
   int tn = ++g_tmp, tf = ++g_tmp;
   buf_puts(b, "({ ");
   emit_root_boxed_node(c, argv[0], tn, " ", b);
-  if (get) buf_printf(b, "const char *_t%d = sp_poly_to_s(_t%d); sp_sock_const_defined(_t%d) ? sp_box_int(sp_sock_const_get(_t%d)) : ", tf, tn, tf, tf);
+  if (get) {
+    /* (by builtin_const_table_fn, whose Socket part leaves a constant the program writes there to the arms) */
+    buf_printf(b, "sp_RbVal _t%d = sp_box_nil(); sp_pd_%s(", tf, builtin_const_table_fn(c));
+    emit_builtin_class_value(c, "Socket", b);
+    buf_printf(b, ", sp_poly_to_s(_t%d), 1, 0, &_t%d) ? _t%d : ", tn, tf, tf);
+  }
   else {
     buf_printf(b, "sp_bool _t%d = ", tf);
     if (argc == 2) emit_cond(c, argv[1], b); else buf_puts(b, "1");
@@ -6556,7 +6561,7 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
     if (nt_is_const_ref_kind(rk) && rk0 != CG_OBJECT && (rk0 < 0 || (rk0 < c->nclasses && c->classes[rk0].is_builtin_const))) {
       bn = const_node_builtin_name(c, recv);
       if (!bn && rk == NK_ConstantReadNode) bn = nt_str(nt, recv, "name");
-      if (!builtin_owner_named(bn)) bn = NULL;
+      if (sock || !builtin_owner_named(bn)) bn = NULL;   /* (emit_sock_const_lookup has asked the table) */
     }
     TyKind rt = repr_as_ty(c, recv);
     if (!bn && cm > 0 && nt_is_const_ref_kind(rk) && rt == TY_CLASS) {

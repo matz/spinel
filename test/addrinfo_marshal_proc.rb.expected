@@ -1,0 +1,9 @@
+#<Addrinfo: 127.0.0.2:81 TCP>
+to_str: #<Addrinfo: 127.0.0.1:80 TCP>
+nul: ArgumentError
+service: Socket::ResolutionError
+string service: Socket::ResolutionError
+integer: #<Addrinfo: 127.0.0.1:81 TCP>
+nil: #<Addrinfo: 127.0.0.1 TCP>
+object: TypeError
+symbol: TypeError

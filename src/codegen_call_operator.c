@@ -2389,15 +2389,15 @@ static int emit_op_cmp_arm(Compiler *c, int id, int recv, int arg0, TyKind rt, B
     int ta = ++g_tmp, tb = ++g_tmp;
     buf_puts(b, "({ "); emit_root_boxed_node(c, recv, ta, " ", b);
     emit_root_boxed_node(c, arg0, tb, " ", b);
-    buf_printf(b, "sp_poly_rb_equal(_t%d, _t%d) ? sp_box_int(0) : sp_box_nil(); })", ta, tb);
+    buf_printf(b, "sp_poly_rb_equal(_t%d, _t%d) ? sp_oint_of(0) : sp_oint_nil(); })", ta, tb);
   } else if (a0r.as_ty == rt) {
     int ta = ++g_tmp, tb = ++g_tmp;
     buf_printf(b, "({ sp_%s *_t%d = ", rci->c_name, ta); emit_expr(c, recv, b);
     buf_printf(b, "; sp_%s *_t%d = ", rci->c_name, tb); emit_expr(c, arg0, b);
-    buf_printf(b, "; _t%d == _t%d ? sp_box_int(0) : sp_box_nil(); })", ta, tb);
+    buf_printf(b, "; _t%d == _t%d ? sp_oint_of(0) : sp_oint_nil(); })", ta, tb);
   } else {
     buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), (void)(");
-    emit_boxed(c, arg0, b); buf_puts(b, "), sp_box_nil())");
+    emit_boxed(c, arg0, b); buf_puts(b, "), sp_oint_nil())");
   }
   return 1;
 }

@@ -29,3 +29,14 @@ rescue NoMethodError => e
   p e.name
 end
 p K.new.instance_eval { block_given? }
+
+# self&. in a block whose self is any value: the call is typed for every block_given? of the program
+class Bare < BasicObject
+  def block_given? = :custom
+end
+Bare.new
+p [:nil_self, nil.instance_eval { self&.block_given? }]
+p [:int_self, 1.instance_eval { self&.block_given? }]
+def held(x) = x.instance_eval { self&.block_given? ? :yes : :no }
+p [held(1), held(nil), held("s")]
+p [held(1) { }, held(nil) { }]

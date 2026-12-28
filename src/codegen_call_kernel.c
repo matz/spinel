@@ -1356,12 +1356,16 @@ int emit_op_kernel_introspect(Compiler *c, const BopCtx *x, Buf *b) {
        exactly when the caller passed a block, so test it directly. */
     if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return 0;
     int arg = nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockArgumentNode;
+    /* (a class of the program's that defines the name can leave the call boxed) */
+    int boxed = repr_of(c, id).kind == RK_BOXED;
+    if (boxed) buf_puts(b, "sp_box_bool(");
     if (arg) {
       buf_puts(b, "({ ");
       emit_ignored_block_arg(c, id, b);
     }
     emit_block_given_test(c, id, b);
     if (arg) buf_puts(b, "; })");
+    if (boxed) buf_puts(b, ")");
     return 1;
   }
 

@@ -4148,6 +4148,23 @@ typedef struct { int cls; const char *name; int ans; } CplanLaterWord;
 int cplan_query_later_words(Compiler *c, int id, int ci, int mask, CplanLaterWord **out);
 /* Is class method `nm` of class cls a module's alias, bound to the class's copy (alias_sg 2)? */
 int cplan_module_alias_bound(const Compiler *c, int cls, const char *nm);
+/* The initialize a `super` from the initialize of exception class `ci` reaches
+   among reopened builtin exception classes, or -1. */
+int exc_super_reopen_initialize(Compiler *c, int ci);
+/* Exception-only readers (`tag`, `reason`, `exit_value`) when no program method
+   or `method_missing` shares the name. */
+int exc_own_acc(Compiler *c, const char *name);
+/* True if any reachable user exception subclass or reopen overrides #message /
+   #to_s, #inspect, or returns a non-String from #message / #to_s. */
+int exc_has_user_msg_override(Compiler *c);
+int exc_has_user_inspect(Compiler *c);
+int exc_has_nonstring_msg_override(Compiler *c);
+/* 1 when class `cid` or an ancestor unconditionally includes/prepends `mod`. */
+int class_includes_module(Compiler *c, int cid, int mod);
+/* Reopened builtin-primitive class predicate and cached class-id lists. */
+int class_is_prim_reopen(Compiler *c, int k);
+const int *comp_prim_reopen_classes(Compiler *c, int *n);
+const int *comp_exc_subclasses(Compiler *c, int *n);
 /* Is class method `nm` of class cls (its own alone with own) defined only by defs that never run: each written in
    the body of a top-level method nothing calls, with no alias or accessor of the name. A list made after the
    analysis leaves such a name out, which no version cell of it says is live */

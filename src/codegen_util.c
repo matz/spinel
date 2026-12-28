@@ -23,14 +23,7 @@ Buf *g_pre = NULL;
    per-unit recovery point armed by the output driver (codegen.c), so one run
    surfaces every unsupported construct instead of aborting on the first. */
 CgUnsupState g_unsup = { .armed = 0 };
-/* Collection is how every compile runs: a refusal stopped the run at the
-   first one, and a program brought over from CRuby learned its gaps one
-   compile at a time. Now each unit's refusals are reported and the next
-   unit is emitted; the run still fails at the end (codegen_program), and
-   nothing is written. SP_COLLECT_ERRORS keeps its old meaning on top: the
-   gaps are dropped and the rest is emitted anyway, which is what the
-   collect-errors gate and a reduction want. */
-int collect_mode(void) { return 1; }
+/* collect_mode is defined in compiler.c. */
 /* --defer-refusals: a refused statement compiles to a raise of
    NotImplementedError (naming the refusal) where it stands, and a method
    refused outside its statements to one that raises when it is called; the
@@ -4876,16 +4869,7 @@ static void emit_const_slot_read_at(Compiler *c, int id, const LocalVar *lv, con
 /* native binding (Path B): map a spinel type spec to the C type at the ABI
    boundary. any -> the boxed value; string -> the runtime string; scalars
    pass by value. */
-/* Kinds whose C representation is a struct passed BY VALUE (see c_type_name).
-   A struct never implicitly converts to or from anything else in C, so a
-   parameter and an argument that disagree here can never be the same call --
-   unlike the numeric scalars, where int-into-float is an ordinary conversion. */
-int ty_is_struct_valued(TyKind t) {
-  /* a builtin kind's ty_traits row says (types.c); a user object's
-     by-value class is asked of the class (comp_ty_value_obj) */
-  const TyTraits *tr = ty_traits_of(t);
-  return tr ? tr->struct_valued : 0;
-}
+/* ty_is_struct_valued is defined in types.c. */
 
 const char *native_c_type(const char *spec) {
   if (!spec) return "void";
@@ -6810,45 +6794,8 @@ const char *bigint_arith_fn(const char *op) {
   if (sp_streq(op, "^"))  return "sp_bigint_xor";
   return NULL;
 }
-/* True if any user exception subclass overrides #message or #to_s, so the
-   default exception message/to_s path must dispatch to the user method rather
-   than reporting the stored message (which defaults to the class name). Only
-   an override reachability kept counts: the dispatcher has an arm for no
-   other (cplan_exc_text_hook). */
-int exc_has_user_msg_override(Compiler *c) {
-  for (int i = 0; i < c->nclasses; i++) {
-    if (!class_is_exc_subclass(c, i) && !class_is_exc_reopen(c, i)) continue;
-    for (int k = 0; k < 2; k++) {
-      if (cplan_exc_text_hook(c, i, k).mi >= 0) return 1;
-    }
-  }
-  return 0;
-}
-
-/* Does an exception class of the program's, or its reopening of a builtin
-   one, define #inspect (sp_user_exc_inspect)? */
-int exc_has_user_inspect(Compiler *c) {
-  for (int i = 0; i < c->nclasses; i++)
-    if ((class_is_exc_subclass(c, i) || class_is_exc_reopen(c, i)) && cplan_exc_inspect_hook(c, i).mi >= 0) return 1;
-  return 0;
-}
-
-/* An override that answers something other than a String: Exception#message
-   is #to_s, so such a class carries a non-string value out of #message and the
-   result must reach its caller in a box (#3868). This applies equally to a
-   builtin exception reopened by the program. */
-int exc_has_nonstring_msg_override(Compiler *c) {
-  for (int i = 0; i < c->nclasses; i++) {
-    if (!class_is_exc_subclass(c, i) && !class_is_exc_reopen(c, i)) continue;
-    for (int k = 0; k < 2; k++) {
-      int mi = cplan_method_target(c, -1, i, k ? "to_s" : "message", 0, NULL);
-      if (mi < 0) continue;
-      TyKind rk = (TyKind)c->scopes[mi].ret;
-      if (rk != TY_STRING && rk != TY_UNKNOWN) return 1;
-    }
-  }
-  return 0;
-}
+/* exc_has_user_msg_override, exc_has_user_inspect, and
+   exc_has_nonstring_msg_override are defined in call_plan.c. */
 
 /* The class an index-taking Array method was handed instead of an index, or
    NULL when the argument can serve as one. Ruby converts a Float through
@@ -8601,21 +8548,7 @@ void emit_arity_check(Buf *b, const char *given, int min, int max, const char *k
   if (kw && kw[0]) buf_printf(b, "\"%s\")", kw);
   else buf_puts(b, "NULL)");
 }
-/* Does method (or block) scope `m` say `**nil`? It refuses any keyword --
-   CRuby's "no keywords accepted", ahead of its count -- where a method
-   declaring no keyword parameter would take them as a positional Hash. */
-int scope_refuses_keywords(Compiler *c, const Scope *m) {
-  /* A `def w(...)` the __fwd_N model binds (a yielding parent reached by
-     `super(...)` or `new(...)`) hands every keyword on to its target, which
-     refuses them when it says `**nil`: the forwarder refuses them for it,
-     as its synthesized keyword params would carry them nowhere. */
-  for (int hops = 0; m && m->fwd_target1 > 0 && hops < 32; hops++) m = &c->scopes[m->fwd_target1 - 1];
-  if (!m || m->def_node < 0) return 0;
-  int pn = nt_ref(c->nt, m->def_node, "parameters");
-  if (pn >= 0 && nt_kind(c->nt, pn) == NK_BlockParametersNode) pn = nt_ref(c->nt, pn, "parameters");
-  int kr = pn >= 0 ? nt_ref(c->nt, pn, "keyword_rest") : -1;
-  return kr >= 0 && nt_kind(c->nt, kr) == NK_NoKeywordsParameterNode;
-}
+/* scope_refuses_keywords is defined in compiler.c. */
 
 /* ---- The keyword ArgumentErrors, one builder beside the arity one ----
    CRuby names the keywords a call gets wrong in one message each way
@@ -8627,15 +8560,7 @@ int scope_refuses_keywords(Compiler *c, const Scope *m) {
 void kw_error_message(char *out, size_t n, const char *kind, int count, const char *names) {
   snprintf(out, n, "%s keyword%s: %s", kind, count > 1 ? "s" : "", names);
 }
-/* Is the Symbol key of element `at` of the n keyword elements ELS given again by a later one? (the last one stands) */
-int kw_key_again(const NodeTable *nt, const int *els, int at, int n) {
-  const char *kn = nt_str(nt, nt_ref(nt, els[at], "key"), "value");
-  for (int i = at + 1; kn && i < n; i++) {
-    int key = nt_kind(nt, els[i]) == NK_AssocNode ? nt_ref(nt, els[i], "key") : -1;
-    if (key >= 0 && nt_kind(nt, key) == NK_SymbolNode && sp_streq(nt_str(nt, key, "value"), kn)) return 1;
-  }
-  return 0;
-}
+/* kw_key_again is defined in node_table.c. */
 /* Appends one name, already inspected, to such a list. */
 void kw_names_add(char *list, size_t n, int *count, const char *inspected) {
   size_t l = strlen(list);

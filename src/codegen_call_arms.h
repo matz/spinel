@@ -543,7 +543,6 @@ void emit_exc_exception(Compiler *c, int recv, int arg, Buf *b);
 int emit_exc_new_kw(Compiler *c, const char *cn, int argc, const int *argv, Buf *b);
 int emit_raise_nomethod_new(Compiler *c, int call, Buf *b);
 int disp_nomethod_out_of_line(Compiler *c, int call);   /* (codegen.c's value scan asks it too) */
-const char *exc_gated_acc_fn(const char *name);
 int hoist_exc_recv(Compiler *c, int recv);
 int ctor_init_takes_block(Compiler *c, int initm);
 int exc_builtin_reopen_initialize(Compiler *c, int id, const char *cn, int argc, const int *argv);

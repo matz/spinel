@@ -1974,6 +1974,164 @@ int exc_reopen_initialize_above(Compiler *c, const char *from, int inclusive, in
   }
   return -1;
 }
+
+/* The initialize a `super` from the initialize of exception class ci reaches
+   among those reopenings: a reopening continues at the builtin above it, a
+   class of the program at the builtin it descends from, inclusive. */
+int exc_super_reopen_initialize(Compiler *c, int ci) {
+  int reopen = class_is_exc_reopen(c, ci);
+  return exc_reopen_initialize_above(c, reopen ? c->classes[ci].name : exc_builtin_parent(c, ci), !reopen, ci);
+}
+
+/* The readers among exc_um_only_acc no builtin but an exception answers
+   (UncaughtThrowError#tag, LocalJumpError#reason and #exit_value): a poly
+   receiver takes the exception's reader, which fails for any other value
+   as the call would. Not where the program has a method of the name of its
+   own (a def, a singleton's attr_reader, an alias) or a method_missing: a
+   boxed value of its class may answer it. */
+int exc_own_acc(Compiler *c, const char *name) {
+  return name && (sp_streq(name, "tag") || sp_streq(name, "reason") || sp_streq(name, "exit_value")) &&
+         !an_user_method_kinds(c, name) && !an_user_method_kinds(c, "method_missing");
+}
+
+/* True if any user exception subclass overrides #message or #to_s, so the
+   default exception message/to_s path must dispatch to the user method rather
+   than reporting the stored message (which defaults to the class name). Only
+   an override reachability kept counts: the dispatcher has an arm for no
+   other (cplan_exc_text_hook). */
+int exc_has_user_msg_override(Compiler *c) {
+  for (int i = 0; i < c->nclasses; i++) {
+    if (!class_is_exc_subclass(c, i) && !class_is_exc_reopen(c, i)) continue;
+    for (int k = 0; k < 2; k++) {
+      if (cplan_exc_text_hook(c, i, k).mi >= 0) return 1;
+    }
+  }
+  return 0;
+}
+
+/* Does an exception class of the program's, or its reopening of a builtin
+   one, define #inspect (sp_user_exc_inspect)? */
+int exc_has_user_inspect(Compiler *c) {
+  for (int i = 0; i < c->nclasses; i++)
+    if ((class_is_exc_subclass(c, i) || class_is_exc_reopen(c, i)) && cplan_exc_inspect_hook(c, i).mi >= 0) return 1;
+  return 0;
+}
+
+/* An override that answers something other than a String: Exception#message
+   is #to_s, so such a class carries a non-string value out of #message and the
+   result must reach its caller in a box (#3868). This applies equally to a
+   builtin exception reopened by the program. */
+int exc_has_nonstring_msg_override(Compiler *c) {
+  for (int i = 0; i < c->nclasses; i++) {
+    if (!class_is_exc_subclass(c, i) && !class_is_exc_reopen(c, i)) continue;
+    for (int k = 0; k < 2; k++) {
+      int mi = cplan_method_target(c, -1, i, k ? "to_s" : "message", 0, NULL);
+      if (mi < 0) continue;
+      TyKind rk = (TyKind)c->scopes[mi].ret;
+      if (rk != TY_STRING && rk != TY_UNKNOWN) return 1;
+    }
+  }
+  return 0;
+}
+
+/* Does class `cid` (or any ancestor) include module `mod` (a class index,
+   or a builtin module's id): an include the load record holds on the class
+   -- in a class or module body, a Struct.new or Data.define block wherever
+   it stands, `K.include(M)` -- of the module the record resolved where it
+   stands (elab_mixin_module), so `include ::Helper` is not the Helper of
+   the module around it? One a condition stands between and the body
+   holding it (LrMixin.cond), which may not run, is left out, as the
+   ancestor tables leave it out. Each ask reads the record's mixins of the
+   classes on the chain, no more. Answers is_a?(Comparable) / is_a?(Enumerable) on
+   a statically-typed user instance (#2363); the runtime class tests of a
+   boxed value (class_isa_user), static_isa_cond (the folded `is_a?` of an
+   `if`, `unless` or ternary) and emit_obj_class_when (the typed class arm
+   of a `when` or `in`) read it too, so a module the class includes matches
+   there as well. */
+int class_includes_module(Compiler *c, int cid, int mod) {
+  if (mod == -1) return 0;
+  for (int cur = cid; cur >= 0 && cur < c->nclasses; cur = c->classes[cur].parent) {
+    int n = 0;
+    const LrMixin *mx = elab_class_mixins(c, cur, &n);
+    for (int i = 0; i < n; i++)
+      if ((mx[i].kind == LR_INCLUDE || mx[i].kind == LR_PREPEND) && !mx[i].cond && elab_mixin_module(c, &mx[i]) == mod) return 1;
+    if (c->classes[cur].parent == cur) break;
+  }
+  return 0;
+}
+
+/* A builtin-primitive reopen (`class String; def shout; ...`): its instances
+   exist without any user constructor, so the `.new` census behind
+   `instantiated` never marks it and its dispatch arm must not be dropped for
+   that (#4219). Limited to the primitive names the dispatch key can map a
+   runtime tag to. */
+static int class_is_prim_reopen_raw(Compiler *c, int k) {
+  const char *n = c->classes[k].name;
+  return sp_streq(n, "Integer") || sp_streq(n, "Float") ||
+         /* every Integer and Float is a Numeric's instance */
+         sp_streq(n, "Numeric") ||
+         sp_streq(n, "String") || sp_streq(n, "Symbol") ||
+         sp_streq(n, "NilClass") ||
+         sp_streq(n, "TrueClass") || sp_streq(n, "FalseClass") ||
+         sp_streq(n, "Time") || sp_streq(n, "Range") ||
+         sp_streq(n, "Array") || sp_streq(n, "Hash") ||
+         sp_streq(n, "Thread") || sp_streq(n, "Fiber") ||
+         sp_streq(n, "MatchData") || sp_streq(n, "Proc") || sp_streq(n, "Regexp") ||
+         /* (not one with an attribute reader: the runtime's struct has no field for it) */
+         ((sp_streq(n, "Enumerator") || sp_streq(n, "Random")) && !c->classes[k].nreaders) ||
+         /* an IO or socket reopening: its instances are the runtime's handles */
+         io_family_class(c, k) ||
+         /* a builtin exception's reopening: its instances are the runtime's */
+         class_has_exc_name(c, k);
+}
+
+static unsigned char *g_prim_memo;
+static int g_prim_memo_n = -1;
+static unsigned g_prim_memo_gen;
+static const Compiler *g_prim_memo_c;
+int class_is_prim_reopen(Compiler *c, int k) {
+  if (g_prim_memo_c != c || g_prim_memo_n != c->nclasses || g_prim_memo_gen != comp_class_shape_gen()) {
+    free(g_prim_memo); g_prim_memo = calloc((size_t)c->nclasses + 1, 1);
+    g_prim_memo_c = c; g_prim_memo_n = c->nclasses; g_prim_memo_gen = comp_class_shape_gen();
+  }
+  /* (only while the scope index is frozen: class names and nesting are
+     settled by then) */
+  if (!g_prim_memo || k < 0 || k >= g_prim_memo_n || !comp_scope_index_is_frozen()) return class_is_prim_reopen_raw(c, k);
+  if (!g_prim_memo[k]) g_prim_memo[k] = class_is_prim_reopen_raw(c, k) ? 2 : 1;
+  return g_prim_memo[k] == 2;
+}
+
+/* The classes class_is_prim_reopen answers for, and the ones
+   class_is_exc_subclass answers for, each as a list kept per class table
+   (the same stamps as their memos): a boxed dispatch's key asked every
+   candidate of its name whether it is one, at every dispatch (#10546). */
+typedef struct { int *ids, n, ncls; unsigned gen; const Compiler *c; } ClsListCache;
+static const int *cls_list_cache_get(Compiler *c, ClsListCache *cl, int (*pred)(Compiler *, int), int *n) {
+  if (cl->c != c || cl->ncls != c->nclasses || cl->gen != comp_class_shape_gen()) {
+    free(cl->ids);
+    cl->ids = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
+    cl->n = 0;
+    for (int k = 0; k < c->nclasses; k++) if (pred(c, k)) cl->ids[cl->n++] = k;
+    cl->c = c; cl->ncls = c->nclasses; cl->gen = comp_class_shape_gen();
+  }
+  *n = cl->n;
+  return cl->ids;
+}
+static void cls_list_cache_free(ClsListCache *cl, const Compiler *c) {
+  if (cl->c != c) return;
+  free(cl->ids);
+  *cl = (ClsListCache){ .ncls = -1 };
+}
+
+static ClsListCache g_prim_list = { .ncls = -1 };
+const int *comp_prim_reopen_classes(Compiler *c, int *n) {
+  return cls_list_cache_get(c, &g_prim_list, class_is_prim_reopen, n);
+}
+
+static ClsListCache g_excl_list = { .ncls = -1 };
+const int *comp_exc_subclasses(Compiler *c, int *n) {
+  return cls_list_cache_get(c, &g_excl_list, class_is_exc_subclass, n);
+}
 /* Only a method defined on the reopening itself contributes an arm.
    Inherited answers are selected by sp_exc_nearest_cls at run time. */
 static int exc_own_method(Compiler *c, int k, const char *name) {
@@ -17125,6 +17283,9 @@ static void mv_caches_free(Compiler *c) {
   mv_may_free(c);
   mv_fill_free(c->method_fill);
   c->method_fill = NULL;
+  if (g_prim_memo_c == c) { free(g_prim_memo); g_prim_memo = NULL; g_prim_memo_n = -1; g_prim_memo_gen = 0; g_prim_memo_c = NULL; }
+  cls_list_cache_free(&g_prim_list, c);
+  cls_list_cache_free(&g_excl_list, c);
 }
 /* The fill of the program as it stands: each read of a local is a source
    of its entry, and each bare super of every parameter of its method. A

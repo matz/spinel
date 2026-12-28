@@ -528,6 +528,8 @@ static inline int ty_is_builtin_ptr(TyKind t) {
   int n = 0; while (tr->ctype[n]) n++;
   return n > 0 && tr->ctype[n - 1] == '*';
 }
+/* Kinds whose C representation is a struct passed by value (ty_traits_of). */
+int ty_is_struct_valued(TyKind t);
 
 /* Checked compiler allocators: exit(1) with an OOM message on allocation failure. */
 void *sp_xmalloc(size_t n);

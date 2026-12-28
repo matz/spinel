@@ -1651,6 +1651,12 @@ static inline int nt_call_block_arg(const NodeTable *nt, int call) {
 static inline int nt_call_has_block_arg(const NodeTable *nt, int call) {
   return nt_call_block_arg(nt, call) >= 0;
 }
+/* Is the Symbol key of element `at` of the n keyword elements `els` given
+   again by a later one? (the last one stands) */
+int kw_key_again(const NodeTable *nt, const int *els, int at, int n);
+/* Does statement list `stmts` read local `nm` before unconditionally writing
+   it (1), unconditionally write it first (0), or neither (-1)? */
+int stmts_read_local_first(const NodeTable *nt, int stmts, const char *nm);
 /* The expression inside a run of parentheses that each hold exactly one
    statement: `((x))` is x. It answers the syntactic question, "is this one
    wrapped expression, and which?", so parentheses holding anything else

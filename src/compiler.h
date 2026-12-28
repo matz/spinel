@@ -3961,6 +3961,10 @@ static inline int comp_guard_named(const Scope *s) { return s->mixin_guarded && 
    user name): the unfrozen lookups' index of scopes by name enters it
    under it (smx, compiler.c). Every write of a scope's name calls it. */
 void comp_scope_note_name(Compiler *c, int s);
+/* Does method (or block) scope `m` say `**nil` (no keywords accepted)? */
+int scope_refuses_keywords(Compiler *c, const Scope *m);
+/* 1: refusals are collected per unit (always). */
+int collect_mode(void);
 /* The scopes whose user name (comp_scope_user_name) is name, ascending, *n of them in a list the caller frees
    (NULL for none): read from the scopes entered by name (smx), for a pass that asked every scope of the program
    its name per call. */

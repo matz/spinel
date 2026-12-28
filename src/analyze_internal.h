@@ -203,7 +203,7 @@ int io_library_count_refused(Compiler *c, int id, const struct BuiltinOp *op, co
 int is_handler_proc_block(Compiler *c, int id);
 int builtin_class_id(const char *name);
 int md_interp_can_be(const NodeTable *nt, int node, const char *cand);   /* analyze_util.c: can an interpolated String or Symbol spell cand */
-int class_is_prim_reopen(Compiler *c, int k);
+int class_is_prim_reopen(Compiler *c, int k);   /* call_plan.c */
 const char *elab_const_sole_key(Compiler *c, const char *leaf);
 int stdlib_name_from_source(const char *n);
 int builtin_class_parent_id(int id);
@@ -479,7 +479,7 @@ TyKind yield_aware_elem_ty(Compiler *c, int node);
 int an_user_defines_method(Compiler *c, const char *name);
 int an_prog_touches_method(Compiler *c, const char *name);
 int an_struct_members_of_class_value(Compiler *c, int recv, TyKind rt);
-int exc_super_reopen_initialize(Compiler *c, int ci);   /* codegen.c */
+int exc_super_reopen_initialize(Compiler *c, int ci);   /* call_plan.c */
 int an_rational_conv_maybe(Compiler *c);   /* the program may give an object a to_r or to_int Kernel#Rational calls (analyze_infer.c) */
 int an_rational_operand_own_conv(Compiler *c, TyKind t);   /* a Kernel#Rational operand that converts through its own to_r or to_int (analyze_infer.c) */
 int an_rational_operand_conv_free(Compiler *c, TyKind t);   /* a Kernel#Rational operand no number that no program #to_r or #to_int reaches (analyze_infer.c) */
@@ -969,7 +969,7 @@ int respond_to_missing_reaches(Compiler *c, int cls);
 /* ...answer respond_to? call id for an instance of cls: not the methods half
    the split keeps (rtm_or, desugar_respond_to_missing), and one reaches cls */
 int respond_to_missing_answers(Compiler *c, int id, int cls);
-int exc_has_nonstring_msg_override(Compiler *c);                 /* codegen_util.c */
+int exc_has_nonstring_msg_override(Compiler *c);                 /* call_plan.c */
 int interp_is_literal_fold(const NodeTable *nt, int id);         /* codegen_expr.c */
 int is_fresh_array(Compiler *c, int v);                          /* analyze_pass.c */
 int an_is_fresh_hash_value(Compiler *c, int node);               /* analyze_pass.c */
@@ -1050,7 +1050,7 @@ int step_kw_unknown(Compiler *c, NodeTable *nt, int id, int args);
 int step_kw_own_method(Compiler *c, int id);
 void kw_error_message(char *out, size_t n, const char *kind, int count, const char *names);
 void kw_names_add(char *list, size_t n, int *count, const char *inspected);
-int kw_key_again(const NodeTable *nt, const int *els, int at, int n);
+/* kw_key_again is declared in node_table.h. */
 void kw_key_inspect(const char *kn, int is_sym, char *out, size_t n);
 /* A range endpoint that is the infinite Float constant (analyze_infer.c). */
 int infer_end_is_float_inf(Compiler *c, int right);
@@ -2163,16 +2163,15 @@ void refuse_regexp_prepend_overrides(Compiler *c);   /* analyze_desugar.c: a pre
 /* Defined in codegen.c; the analyzer uses it to specialize/type a
    `rescue <UserExc> => e` binding (#1415). */
 int class_is_exc_subclass(Compiler *c, int ci);
-const int *comp_exc_subclasses(Compiler *c, int *n);
+const int *comp_exc_subclasses(Compiler *c, int *n);   /* call_plan.c */
 /* the native-binding registries' growth and `;`-merge (analyze_scope.c),
    shared with a bundled extension's __cext_link (analyze_cext.c) */
 void ffi_semi_append(char **slot, const char *add);
 void *ffi_grow(void *p, int n, int *cap, int init, size_t sz);
 int super_reaches_exc_text(Compiler *c, int id, int reopen);
 int exc_message_super_to_s(Compiler *c, int id, int *out, int cap);
-int exc_um_only_acc(const char *name);
-int exc_own_acc(Compiler *c, const char *name);
-const char *exc_gated_acc_fn(const char *name);
+/* exc_um_only_acc and exc_gated_acc_fn are declared in builtin_names.h. */
+int exc_own_acc(Compiler *c, const char *name);   /* call_plan.c */
 int exc_um_reentered(int id);
 int exc_um_state_reader(int id, const char *name);
 int an_exc_um_reentry(int id);
@@ -2225,7 +2224,6 @@ void cr_literal_locals_build(Compiler *c);
 void infer_subtree(Compiler *c, int id);   /* analyze_infer.c */
 
 /* Shared query helpers currently defined in codegen*.c */
-int collect_mode(void);
 int class_is_comparable(Compiler *c, int cid);
 /* callee_has_kwarg, callee_declares_kwargs, and callee_param_is_declared_kwarg
    are declared in compiler.h; kwh_only_spreads and subtree_reads_local are in

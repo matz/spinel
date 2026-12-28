@@ -1813,75 +1813,7 @@ int obj_class_unrelated(Compiler *c, int a, int b) {
    reopened Integer/Float/String/Symbol/nil method still dispatches), else to a
    sentinel matching no case -- this keeps a plain scalar (cls_id 0) from
    aliasing a regular user class that happens to occupy index 0. */
-/* A builtin-primitive reopen (`class String; def shout; ...`): its instances
-   exist without any user constructor, so the `.new` census behind
-   `instantiated` never marks it and its dispatch arm must not be dropped for
-   that (#4219). Limited to the primitive names the dispatch key below can map
-   a runtime tag to. */
-static int class_is_prim_reopen_raw(Compiler *c, int k);
-/* (kept per class under the class count and shape: a boxed call's arm key
-   asked it of every candidate class of its name, by name comparisons) */
-int class_is_prim_reopen(Compiler *c, int k) {
-  static unsigned char *memo; static int memo_n = -1; static unsigned memo_gen; static const Compiler *memo_c;
-  if (memo_c != c || memo_n != c->nclasses || memo_gen != comp_class_shape_gen()) {
-    free(memo); memo = calloc((size_t)c->nclasses + 1, 1);
-    memo_c = c; memo_n = c->nclasses; memo_gen = comp_class_shape_gen();
-  }
-  /* (only while the scope index is frozen: class names and nesting are
-     settled by then) */
-  if (!memo || k < 0 || k >= memo_n || !comp_scope_index_is_frozen()) return class_is_prim_reopen_raw(c, k);
-  if (!memo[k]) memo[k] = class_is_prim_reopen_raw(c, k) ? 2 : 1;
-  return memo[k] == 2;
-}
-/* The classes class_is_prim_reopen answers for, and the ones
-   class_is_exc_subclass answers for, each as a list kept per class table
-   (the same stamps as their memos): a boxed dispatch's key asked every
-   candidate of its name whether it is one, at every dispatch (#10546). */
-static int *g_prim_list, g_prim_n, g_prim_ncls = -1;
-static unsigned g_prim_gen; static const Compiler *g_prim_c;
-const int *comp_prim_reopen_classes(Compiler *c, int *n) {
-  if (g_prim_c != c || g_prim_ncls != c->nclasses || g_prim_gen != comp_class_shape_gen()) {
-    free(g_prim_list);
-    g_prim_list = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
-    g_prim_n = 0;
-    for (int k = 0; k < c->nclasses; k++) if (class_is_prim_reopen(c, k)) g_prim_list[g_prim_n++] = k;
-    g_prim_c = c; g_prim_ncls = c->nclasses; g_prim_gen = comp_class_shape_gen();
-  }
-  *n = g_prim_n;
-  return g_prim_list;
-}
-static int *g_excl_list, g_excl_n, g_excl_ncls = -1;
-static unsigned g_excl_gen; static const Compiler *g_excl_c;
-const int *comp_exc_subclasses(Compiler *c, int *n) {
-  if (g_excl_c != c || g_excl_ncls != c->nclasses || g_excl_gen != comp_class_shape_gen()) {
-    free(g_excl_list);
-    g_excl_list = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
-    g_excl_n = 0;
-    for (int k = 0; k < c->nclasses; k++) if (class_is_exc_subclass(c, k)) g_excl_list[g_excl_n++] = k;
-    g_excl_c = c; g_excl_ncls = c->nclasses; g_excl_gen = comp_class_shape_gen();
-  }
-  *n = g_excl_n;
-  return g_excl_list;
-}
-static int class_is_prim_reopen_raw(Compiler *c, int k) {
-  const char *n = c->classes[k].name;
-  return sp_streq(n, "Integer") || sp_streq(n, "Float") ||
-         /* every Integer and Float is a Numeric's instance */
-         sp_streq(n, "Numeric") ||
-         sp_streq(n, "String") || sp_streq(n, "Symbol") ||
-         sp_streq(n, "NilClass") ||
-         sp_streq(n, "TrueClass") || sp_streq(n, "FalseClass") ||
-         sp_streq(n, "Time") || sp_streq(n, "Range") ||
-         sp_streq(n, "Array") || sp_streq(n, "Hash") ||
-         sp_streq(n, "Thread") || sp_streq(n, "Fiber") ||
-         sp_streq(n, "MatchData") || sp_streq(n, "Proc") || sp_streq(n, "Regexp") ||
-         /* (not one with an attribute reader: the runtime's struct has no field for it) */
-         ((sp_streq(n, "Enumerator") || sp_streq(n, "Random")) && !c->classes[k].nreaders) ||
-         /* an IO or socket reopening: its instances are the runtime's handles */
-         io_family_class(c, k) ||
-         /* a builtin exception's reopening: its instances are the runtime's */
-         class_has_exc_name(c, k);
-}
+/* class_is_prim_reopen, comp_prim_reopen_classes, and comp_exc_subclasses are defined in call_plan.c. */
 
 /* Enumerator::ArithmeticSequence.instance_methods(false): a reopened
    Enumerator's method of one of these names is not an arithmetic sequence's */
@@ -4173,26 +4105,7 @@ int poly_name_cmethod_claimed(Compiler *c, const char *name) {
   return comp_name_answered(c, name, 1);
 }
 
-/* The class-gated readers the poly exception paths answer only for a call
-   exc_user_method_name sends through the boxed dispatch: elsewhere a poly
-   receiver of the name may be no exception at all (Thread#value,
-   Thread#status, File#path, Module#name), whose own arms must keep it. */
-int exc_um_only_acc(const char *name) {
-  static const char *const T[] = {
-    "path", "status", "success?", "reason", "exit_value", "tag", "value", "signo", "signm", "name", NULL };
-  for (int i = 0; T[i]; i++) if (sp_streq(name, T[i])) return 1;
-  return 0;
-}
-/* The readers among them no builtin but an exception answers
-   (UncaughtThrowError#tag, LocalJumpError#reason and #exit_value): a poly
-   receiver takes the exception's reader, which fails for any other value
-   as the call would. Not where the program has a method of the name of its
-   own (a def, a singleton's attr_reader, an alias) or a method_missing: a
-   boxed value of its class may answer it. */
-int exc_own_acc(Compiler *c, const char *name) {
-  return name && (sp_streq(name, "tag") || sp_streq(name, "reason") || sp_streq(name, "exit_value")) &&
-         !an_user_method_kinds(c, name) && !an_user_method_kinds(c, "method_missing");
-}
+/* exc_um_only_acc is defined in builtin_names.c; exc_own_acc is in call_plan.c. */
 /* analyze.c's an_class_can_be_reached, plus reopened builtin primitives: a
    class nothing can reach cannot own a name, and owning a name takes the
    BUILTIN away. A program that merely declared `Bucket#partition`, never
@@ -6957,38 +6870,7 @@ void emit_syserr_call(Compiler *c, int id, const char *fn, const char *lead,
   for (int a = 0; a < argc; a++) buf_printf(b, "%s_t%d", a ? ", " : "", t0 + a);
   buf_puts(b, "}); })");
 }
-/* The runtime reader of an exception accessor CRuby defines on one class
-   of the hierarchy (KeyError#key, SystemCallError#errno, LoadError#path,
-   ...): each raises NoMethodError on an exception off that class, judged by
-   the runtime class, so a base-typed receiver and an instance of a program's
-   subclass read the same way. NULL for any other name. */
-const char *exc_gated_acc_fn(const char *name) {
-  static const char *const T[][2] = {
-    {"key", "sp_exc_key_acc"}, {"receiver", "sp_exc_receiver_acc"}, {"matchee", "sp_exc_matchee_acc"},
-    {"args", "sp_exc_args_acc"}, {"reason", "sp_exc_reason_acc"},
-    {"exit_value", "sp_exc_exit_value_acc"}, {"tag", "sp_exc_tag_acc"},
-    {"value", "sp_exc_throw_value_acc"}, {"private_call?", "sp_exc_private_call_acc"},
-    {"status", "sp_exc_status_acc"}, {"success?", "sp_exc_success_acc"},
-    {"signo", "sp_exc_signo_acc"}, {"signm", "sp_exc_signm_acc"},
-    {"errno", "sp_exc_errno_acc"}, {"name", "sp_exc_name_acc"},
-    {"error_code", "sp_exc_error_code_acc"}, {"result", "sp_exc_result_acc"},
-    {"line", "sp_exc_parse_line_acc"}, {"column", "sp_exc_parse_column_acc"},
-    {"source_encoding_name", "sp_exc_enc_src_name_acc"},
-    {"destination_encoding_name", "sp_exc_enc_dst_name_acc"},
-    {"source_encoding", "sp_exc_enc_src_acc"},
-    {"destination_encoding", "sp_exc_enc_dst_acc"},
-    {"error_char", "sp_exc_enc_char_acc"},
-    {"error_bytes", "sp_exc_enc_bytes_acc"},
-    {"readagain_bytes", "sp_exc_enc_readagain_acc"},
-    {"incomplete_input?", "sp_exc_enc_incomplete_acc"},
-    /* LoadError#path: the feature of a require that loaded nothing, and
-       nil for a LoadError raised by hand, as in CRuby */
-    {"path", "sp_exc_path_acc"},
-    {NULL, NULL}
-  };
-  for (int i = 0; T[i][0]; i++) if (sp_streq(name, T[i][0])) return T[i][1];
-  return NULL;
-}
+/* exc_gated_acc_fn is defined in builtin_names.c. */
 /* `Cls.new(...)` / `Cls.exception(...)` on a builtin class `cn` of the
    SystemCallError family, or 0 off it */
 int emit_syserr_family_new(Compiler *c, int id, const char *cn, int argc, const int *argv, Buf *b) {
@@ -18230,31 +18112,7 @@ void emit_math_arg(Compiler *c, int node, Buf *out) {
   buf_puts(out, "sp_num_to_f("); emit_boxed(c, node, out); buf_puts(out, ")");
 }
 
-/* Does class `cid` (or any ancestor) include module `mod` (a class index,
-   or a builtin module's id): an include the load record holds on the class
-   -- in a class or module body, a Struct.new or Data.define block wherever
-   it stands, `K.include(M)` -- of the module the record resolved where it
-   stands (elab_mixin_module), so `include ::Helper` is not the Helper of
-   the module around it? One a condition stands between and the body
-   holding it (LrMixin.cond), which may not run, is left out, as the
-   ancestor tables leave it out. Each ask reads the record's mixins of the
-   classes on the chain, no more. Answers is_a?(Comparable) / is_a?(Enumerable) on
-   a statically-typed user instance (#2363); the runtime class tests of a
-   boxed value (class_isa_user), static_isa_cond (the folded `is_a?` of an
-   `if`, `unless` or ternary) and emit_obj_class_when (the typed class arm
-   of a `when` or `in`) read it too, so a module the class includes matches
-   there as well. */
-int class_includes_module(Compiler *c, int cid, int mod) {
-  if (mod == -1) return 0;
-  for (int cur = cid; cur >= 0 && cur < c->nclasses; cur = c->classes[cur].parent) {
-    int n = 0;
-    const LrMixin *mx = elab_class_mixins(c, cur, &n);
-    for (int i = 0; i < n; i++)
-      if ((mx[i].kind == LR_INCLUDE || mx[i].kind == LR_PREPEND) && !mx[i].cond && elab_mixin_module(c, &mx[i]) == mod) return 1;
-    if (c->classes[cur].parent == cur) break;
-  }
-  return 0;
-}
+/* class_includes_module is defined in call_plan.c. */
 
 /* Can this receiver only be a CORE value for `x.to_json`? A user class that
    defines its own to_json answers for its own instances (and for a poly slot

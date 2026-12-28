@@ -8729,6 +8729,31 @@ LocalVar *scope_local_intern(Scope *s, const char *name) {
   return lv;
 }
 
+/* Does method (or block) scope `m` say `**nil`? It refuses any keyword --
+   CRuby's "no keywords accepted", ahead of its count -- where a method
+   declaring no keyword parameter would take them as a positional Hash. */
+int scope_refuses_keywords(Compiler *c, const Scope *m) {
+  /* A `def w(...)` the __fwd_N model binds (a yielding parent reached by
+     `super(...)` or `new(...)`) hands every keyword on to its target, which
+     refuses them when it says `**nil`: the forwarder refuses them for it,
+     as its synthesized keyword params would carry them nowhere. */
+  for (int hops = 0; m && m->fwd_target1 > 0 && hops < 32; hops++) m = &c->scopes[m->fwd_target1 - 1];
+  if (!m || m->def_node < 0) return 0;
+  int pn = nt_ref(c->nt, m->def_node, "parameters");
+  if (pn >= 0 && nt_kind(c->nt, pn) == NK_BlockParametersNode) pn = nt_ref(c->nt, pn, "parameters");
+  int kr = pn >= 0 ? nt_ref(c->nt, pn, "keyword_rest") : -1;
+  return kr >= 0 && nt_kind(c->nt, kr) == NK_NoKeywordsParameterNode;
+}
+
+/* Collection is how every compile runs: a refusal stopped the run at the
+   first one, and a program brought over from CRuby learned its gaps one
+   compile at a time. Now each unit's refusals are reported and the next
+   unit is emitted; the run still fails at the end (codegen_program), and
+   nothing is written. SP_COLLECT_ERRORS keeps its old meaning on top: the
+   gaps are dropped and the rest is emitted anyway, which is what the
+   collect-errors gate and a reduction want. */
+int collect_mode(void) { return 1; }
+
 void comp_prep_chain_add(ClassInfo *ci, const char *from, const char *to) {
   if (ci->nprep_chain >= ci->cprep_chain) {
     ci->cprep_chain = ci->cprep_chain ? ci->cprep_chain * 2 : 4;

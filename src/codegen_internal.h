@@ -1423,9 +1423,9 @@ struct CplanExcArm;
 int emit_exc_reopen_pick_head(Compiler *c, const struct CplanExcArm *xr, int xn, const char *cls_expr, Buf *b);
 void emit_exc_reopen_arm(Compiler *c, int id, int mi, const char *self, Scope *super_from, int box, int read_bytes, Buf *b);
 int class_has_subclass(Compiler *c, int ocid);
-int exc_has_user_msg_override(Compiler *c);
-int exc_has_user_inspect(Compiler *c);
-int exc_has_nonstring_msg_override(Compiler *c);
+int exc_has_user_msg_override(Compiler *c);   /* call_plan.c */
+int exc_has_user_inspect(Compiler *c);        /* call_plan.c */
+int exc_has_nonstring_msg_override(Compiler *c);   /* call_plan.c */
 int fi_fiber_stack_risk(Compiler *c);
 const char *class_ruby_name(Compiler *c, int ci);
 /* codegen_call.c: is arg of call id an object whose class has no #coerce? */
@@ -1759,7 +1759,7 @@ int obj_to_a_any(Compiler *c, int host, int op);
 int obj_each_elems_text(Compiler *c, int cid, const char *v, char *out, size_t cap);   /* cid's #each walk, boxed */
 int enum_hook_skips(Compiler *c, int cid);   /* no arm for cid in the element hooks (sp_obj_to_a, sp_obj_each_a, sp_obj_each_gen) */
 void emit_arity_check(Buf *b, const char *given, int min, int max, const char *kw);
-int scope_refuses_keywords(Compiler *c, const Scope *m);
+/* scope_refuses_keywords is declared in compiler.h. */
 /* The keyword ArgumentErrors, `kind` "missing" or "unknown", naming `count`
    keywords already inspected and joined in `names` (codegen_util.c). */
 void kw_error_message(char *out, size_t n, const char *kind, int count, const char *names);
@@ -2102,7 +2102,7 @@ ShimShadow sb_held_shadow_cname(int tH);
    recovery (see g_unsup_recover) when one is armed, else exits. Marked noreturn so every caller's
    "this construct is unsupported" guard correctly treats the code after it as
    unreachable. */
-int collect_mode(void);            /* 1: refusals are collected per unit (always) */
+/* collect_mode is declared in compiler.h. */
 int collect_emit_anyway(void);     /* 1 under SP_COLLECT_ERRORS: emit the rest, exit 0 */
 int emit_types_on(void);           /* 1 under --emit-types */
 int refusals_go_on(void);          /* 1: a check that can go on past a refusal (the seal's) does */
@@ -2388,7 +2388,7 @@ const char *ffi_c_type(const char *spec);
 const char *ffi_cb_arg_ctype(const char *spec);
 void ffi_extern_name(Compiler *c, int fi, Buf *out);
 void ffi_fp_slot_name(Compiler *c, int fi, Buf *out);   /* a via_fp entry's pointer (#11362) */
-int ty_is_struct_valued(TyKind t);   /* see codegen_util.c: struct passed by value */
+/* ty_is_struct_valued is declared in types.h. */
 const char *native_c_type(const char *spec);
 const char *default_value(TyKind t);
 const char *default_value_from_compiler(Compiler *c, TyKind t);
@@ -3126,7 +3126,7 @@ const char *class_builtin_superclass_name(Compiler *c, int i);   /* codegen.c */
 int class_builtin_ancestor_public(Compiler *c, int k, const char *qm);   /* codegen_call.c */
 int class_builtin_parent(Compiler *c, int cid);      /* codegen.c */
 int class_chain_root(Compiler *c, int cid);   /* codegen.c: the topmost program class above cid */
-int class_includes_module(Compiler *c, int cid, int mod);
+int class_includes_module(Compiler *c, int cid, int mod);   /* call_plan.c */
 int an_class_includes_enumerable(Compiler *c, int ci);   /* analyze.c */
 int class_isa_user(Compiler *c, int k, int cid);  /* codegen_call.c */
 int class_is_user_numeric(Compiler *c, int cid);  /* codegen.c */
@@ -3855,8 +3855,8 @@ int emit_native_object_protocol(Compiler *c, int id, Buf *b);
    NULL pointer, a poly tag. Shared by the index-or/and-write forms. */
 void emit_slot_nil_test(Compiler *c, TyKind t, int tmp, int want_nil, Buf *b);
 int emit_native_case_eq(Compiler *c, int cond, TyKind subj_t, const char *subj_ref, Buf *b);
-int exc_um_only_acc(const char *name);
-int exc_own_acc(Compiler *c, const char *name);
+/* exc_um_only_acc is declared in builtin_names.h. */
+int exc_own_acc(Compiler *c, const char *name);   /* call_plan.c */
 int exc_um_reentered(int id);
 int exc_um_state_reader(int id, const char *name);
 int emit_value_recv_call(Compiler *c, int id, Buf *b);

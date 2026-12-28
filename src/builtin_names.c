@@ -2015,6 +2015,50 @@ int builtin_answers_ahead_of(const char *cls, const char *m, const char *root) {
   for (int i = 0; !below && i < t->nanc; i++) below = !strcmp(t->ancestors[i], root);
   return below && bmt_ancestors_have(t, m, 0, must, 0, root, NULL) != 0;
 }
+
+/* The class-gated readers the poly exception paths answer only for a call
+   exc_user_method_name sends through the boxed dispatch: elsewhere a poly
+   receiver of the name may be no exception at all (Thread#value,
+   Thread#status, File#path, Module#name), whose own arms must keep it. */
+int exc_um_only_acc(const char *name) {
+  static const char *const T[] = {
+    "path", "status", "success?", "reason", "exit_value", "tag", "value", "signo", "signm", "name", NULL };
+  for (int i = 0; T[i]; i++) if (sp_streq(name, T[i])) return 1;
+  return 0;
+}
+
+/* The runtime reader of an exception accessor CRuby defines on one class
+   of the hierarchy (KeyError#key, SystemCallError#errno, LoadError#path,
+   ...): each raises NoMethodError on an exception off that class, judged by
+   the runtime class, so a base-typed receiver and an instance of a program's
+   subclass read the same way. NULL for any other name. */
+const char *exc_gated_acc_fn(const char *name) {
+  static const char *const T[][2] = {
+    {"key", "sp_exc_key_acc"}, {"receiver", "sp_exc_receiver_acc"}, {"matchee", "sp_exc_matchee_acc"},
+    {"args", "sp_exc_args_acc"}, {"reason", "sp_exc_reason_acc"},
+    {"exit_value", "sp_exc_exit_value_acc"}, {"tag", "sp_exc_tag_acc"},
+    {"value", "sp_exc_throw_value_acc"}, {"private_call?", "sp_exc_private_call_acc"},
+    {"status", "sp_exc_status_acc"}, {"success?", "sp_exc_success_acc"},
+    {"signo", "sp_exc_signo_acc"}, {"signm", "sp_exc_signm_acc"},
+    {"errno", "sp_exc_errno_acc"}, {"name", "sp_exc_name_acc"},
+    {"error_code", "sp_exc_error_code_acc"}, {"result", "sp_exc_result_acc"},
+    {"line", "sp_exc_parse_line_acc"}, {"column", "sp_exc_parse_column_acc"},
+    {"source_encoding_name", "sp_exc_enc_src_name_acc"},
+    {"destination_encoding_name", "sp_exc_enc_dst_name_acc"},
+    {"source_encoding", "sp_exc_enc_src_acc"},
+    {"destination_encoding", "sp_exc_enc_dst_acc"},
+    {"error_char", "sp_exc_enc_char_acc"},
+    {"error_bytes", "sp_exc_enc_bytes_acc"},
+    {"readagain_bytes", "sp_exc_enc_readagain_acc"},
+    {"incomplete_input?", "sp_exc_enc_incomplete_acc"},
+    /* LoadError#path: the feature of a require that loaded nothing, and
+       nil for a LoadError raised by hand, as in CRuby */
+    {"path", "sp_exc_path_acc"},
+    {NULL, NULL}
+  };
+  for (int i = 0; T[i][0]; i++) if (sp_streq(name, T[i][0])) return T[i][1];
+  return NULL;
+}
 /* See builtin_names.h. */
 /* (not every table walked per ask: send_kernel_fn_of asks it of the same names on every inference) */
 typedef struct { char *m, *root; unsigned must; signed char ans; } BsaMemo;

@@ -14706,13 +14706,7 @@ static int exc_ivar_classes(Compiler *c) {
 }
 
 
-/* The initialize a `super` from the initialize of exception class ci reaches
-   among those reopenings: a reopening continues at the builtin above it, a
-   class of the program at the builtin it descends from, inclusive. */
-int exc_super_reopen_initialize(Compiler *c, int ci) {
-  int reopen = class_is_exc_reopen(c, ci);
-  return exc_reopen_initialize_above(c, reopen ? c->classes[ci].name : exc_builtin_parent(c, ci), !reopen, ci);
-}
+/* exc_super_reopen_initialize is defined in call_plan.c. */
 
 /* A method dispatch supplies its arms, the boxed class key uses the
    whole index of reopenings. Both use the same runtime ancestry walk. */

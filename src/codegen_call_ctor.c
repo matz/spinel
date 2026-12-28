@@ -4751,28 +4751,7 @@ static int emit_struct_new_call_members(Compiler *c, int id, int ci, int argc, c
     return 1;
 }
 
-/* Whether the subtree reads local `nm`, counting the read an operator,
-   `||=` or `&&=` write makes of its own target. */
-static int subtree_reads_local_nm(const NodeTable *nt, int id, const char *nm) {
-  if (id < 0) return 0;
-  NodeKind k = nt_kind(nt, id);
-  if (k == NK_LocalVariableReadNode || k == NK_LocalVariableOperatorWriteNode ||
-      k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode) {
-    const char *n = nt_str(nt, id, "name");
-    if (n && sp_streq(n, nm)) return 1;
-  }
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++)
-    if (subtree_reads_local_nm(nt, nt_ref_at(nt, id, i), nm)) return 1;
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++)
-      if (subtree_reads_local_nm(nt, ids[j], nm)) return 1;
-  }
-  return 0;
-}
-
+/* stmts_read_local_first is defined in node_table.c. */
 /* Whether a block needs its locals made fresh at the
    top of every run: a captured (cell-backed) parameter or local always does,
    since a block kept past its run holds the cell it was built with; an
@@ -4780,39 +4759,6 @@ static int subtree_reads_local_nm(const NodeTable *nt, int id, const char *nm) {
    a conditional first write). A block whose every local is first written by
    a plain top-level assignment is left as it was -- a reset there is a dead
    store. */
-static int masgn_targets_local_nm(const NodeTable *nt, int id, const char *nm) {
-  if (id < 0) return 0;
-  NodeKind k = nt_kind(nt, id);
-  if (k == NK_LocalVariableTargetNode) return nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), nm);
-  if (k == NK_SplatNode) return masgn_targets_local_nm(nt, nt_ref(nt, id, "expression"), nm);
-  if (k != NK_MultiWriteNode && k != NK_MultiTargetNode) return 0;
-  static const char *const sides[] = { "lefts", "rights" };
-  for (int s = 0; s < 2; s++) {
-    int n = 0; const int *ts = nt_arr(nt, id, sides[s], &n);
-    for (int i = 0; i < n; i++) if (masgn_targets_local_nm(nt, ts[i], nm)) return 1;
-  }
-  return masgn_targets_local_nm(nt, nt_ref(nt, id, "rest"), nm);
-}
-int stmts_read_local_first(const NodeTable *nt, int stmts, const char *nm) {
-  int bn = 0; const int *bb = stmts >= 0 ? nt_arr(nt, stmts, "body", &bn) : NULL;
-  for (int j = 0; j < bn; j++) {
-    if (nt_kind(nt, bb[j]) == NK_LocalVariableWriteNode && nt_str(nt, bb[j], "name") &&
-        sp_streq(nt_str(nt, bb[j], "name"), nm) &&
-        !subtree_reads_local_nm(nt, nt_ref(nt, bb[j], "value"), nm))
-      return 0;
-    if (nt_kind(nt, bb[j]) == NK_MultiWriteNode && masgn_targets_local_nm(nt, bb[j], nm) &&
-        !subtree_reads_local_nm(nt, bb[j], nm))
-      return 0;
-    if (nt_kind(nt, bb[j]) == NK_BeginNode && nt_ref(nt, bb[j], "rescue_clause") < 0 &&
-        nt_ref(nt, bb[j], "else_clause") < 0 && !subtree_reads_local_nm(nt, nt_ref(nt, bb[j], "ensure_clause"), nm)) {
-      int r = stmts_read_local_first(nt, nt_ref(nt, bb[j], "statements"), nm);
-      if (r >= 0) return r;
-      continue;
-    }
-    if (subtree_reads_local_nm(nt, bb[j], nm)) return 1;
-  }
-  return -1;
-}
 static int block_needs_fresh_locals(Compiler *c, int blk) {
   const NodeTable *nt = c->nt;
   int nloc = 0;

@@ -98,3 +98,46 @@ module Tree
   end
 end
 p Mixed.new.run(c)
+
+# The declared Hash is found through a default, an arm of a conditional and
+# any number of locals; a method that answers its own calls is read once.
+class Ways
+  # @rbs @a: Hash[Integer, Integer]
+  # @rbs @b: Hash[Integer, Integer]
+  # @rbs @c: Hash[Integer, Integer]
+
+  def initialize
+    @a = {0 => 0}
+    @b = {0 => 0}
+    @c = {0 => 0}
+  end
+
+  def default(ctx, h = @a) = h[1] = ctx.resid[0]
+  def arm(h, ctx) = h[1] = ctx.resid[1]
+  def local(h, ctx) = h[1] = ctx.resid[2]
+
+  def run(ctx)
+    default(ctx)
+    arm(ctx.resid.size > 5 ? {5 => 5} : @b, ctx)
+    h1 = @c
+    h2 = h1; h3 = h2; h4 = h3; h5 = h4; h6 = h5; h7 = h6; h8 = h7; h9 = h8
+    h10 = h9; h11 = h10; h12 = h11; h13 = h12; h14 = h13; h15 = h14; h16 = h15
+    h17 = h16; h18 = h17
+    local(h18, ctx)
+    [@a, @b, @c]
+  end
+end
+p Ways.new.run(c)
+
+def make(n)
+  return {0 => 0} if n <= 0
+  case n % 4
+  when 0 then make(n - 1)
+  when 1 then make(n - 1)
+  when 2 then make(n - 1)
+  else make(n - 1)
+  end
+end
+m = make(3)
+put(m, 1 << 70)
+p m

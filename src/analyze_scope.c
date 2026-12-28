@@ -12156,15 +12156,26 @@ static int mixin_reached_behind_own(Compiler *c, int ci, int sg, int own, int ms
    C compiler refused it. Returns 1 when it cloned any. */
 int scope_own_defaults(Compiler *c, int di) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int any = 0;
+  int any = 0, seen = 0, nopt = 0, pr = nt_ref(nt, c->scopes[di].def_node, "parameters");
+  if (pr >= 0) nt_arr(nt, pr, "optionals", &nopt);
   for (int p = 0; p < c->scopes[di].nparams; p++) {
     int od = c->scopes[di].pdefault ? c->scopes[di].pdefault[p] : -1;
     if (od < 0) continue;
+    /* (the positional ones come first, collect_def_params: neither the name, `def f(_x = 1, _x: 2)`, nor the default's node,
+       a copy's own in a copy of a copy, tells a keyword's) */
+    int kw = pr >= 0 && seen++ >= nopt;
     int nd = nt_clone_subtree(nt, od);
     if (nd < 0) continue;
     comp_grow_node_arrays(c);
     c->scopes[di].pdefault[p] = nd;
     walk_scope(c, nd, di, c->scopes[di].class_id);
+    /* (under a parameter node of its own, which no list holds: a pass that puts another expression in its place asks for a
+       parent, and passed over a default that had none, the one split for a method_missing among them) */
+    int own = nt_new_node(nt, kw ? "OptionalKeywordParameterNode" : "OptionalParameterNode");
+    nt_node_set_str(nt, own, "name", c->scopes[di].pnames[p]);
+    nt_node_set_ref(nt, own, "value", nd);
+    comp_grow_node_arrays(c);
+    c->nscope[own] = di;
     any = 1;
   }
   return any;

@@ -2180,6 +2180,9 @@ int exc_um_state_reader(int id, const char *name);
 int an_exc_um_reentry(int id);
 /* Defined in codegen_fold.c; 1 if class `k` is `anc` or a descendant of it. */
 int is_descendant(Compiler *c, int k, int anc);
+/* nt_replace_child, for an expression that may stand anywhere: where it is a parameter's default, the scope's record of it
+   (pdefault), which a call that leaves the parameter out evaluates, follows. */
+void an_replace_child(Compiler *c, int parent, int old, int with);
 int class_includes_module(Compiler *c, int cid, int mod);
 /* Defined in call_plan.c; distinct implementations of call `call`'s
    `name` across cid's subtree. */

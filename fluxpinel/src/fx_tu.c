@@ -25,6 +25,7 @@ static int fx_kernel_cls(sp_int cls_id) { return cls_id >= 0 && cls_id < FX_CLS_
    with no kernel. */
 static struct {
   const char *(*class_name)(sp_Class c);
+  const char *(*class_display)(sp_Class c);   /* set in a kernel that has a class with no name (Class.new) */
   void (*mark)(void);
   const char *(*obj_cls_name)(int cls_id);
   int (*bsub_cls)(sp_RbVal v);
@@ -464,6 +465,13 @@ static void fx_json_hash_set(sp_RbVal h, const char *k, sp_RbVal v) {
   sp_PolyPolyHash_set((sp_PolyPolyHash *)h.v.p, ks, v);
 }
 
+#ifdef FX_KERNEL
+/* How a class prints: the kernel prints its own, and knows no other. */
+static const char *fx_class_display(sp_Class c) {
+  return !c.name && fx_kernel_cls(c.cls_id) ? fx_kernel_hooks.class_display(c) : fx_class_to_s(c);
+}
+#endif
+
 /* The hooks of the runtime: Fluxpinel keeps those of the kernel and sets
    its own. Only fx_start calls it, so it runs once and no two threads run
    it: a second run would keep the hooks of Fluxpinel as those of the
@@ -471,6 +479,8 @@ static void fx_json_hash_set(sp_RbVal h, const char *k, sp_RbVal v) {
 void fx_tu_hooks(void) {
 #ifdef FX_KERNEL
   fx_kernel_hooks.class_name = sp_class_name_fn;
+  fx_kernel_hooks.class_display = sp_class_display_fn;
+  if (sp_class_display_fn) sp_class_display_fn = fx_class_display;
   fx_kernel_hooks.mark = sp_gc_mark_globals_hook;
   fx_kernel_hooks.obj_cls_name = sp_obj_cls_name_fn;
   fx_kernel_hooks.bsub_cls = sp_bsub_cls_fn;

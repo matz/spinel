@@ -14323,6 +14323,19 @@ int dedit_edit_used(Compiler *c) {
   return 0;
 }
 
+/* See analyze_internal.h. */
+void an_replace_child(Compiler *c, int parent, int old, int with) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  nt_replace_child(nt, parent, old, with);
+  NodeKind pk = nt_kind(nt, parent);
+  if (pk != NK_OptionalParameterNode && pk != NK_OptionalKeywordParameterNode) return;
+  for (int si = 0; si < c->nscopes; si++) {
+    Scope *ds = &c->scopes[si];
+    for (int q = 0; ds->pdefault && q < ds->nparams; q++)
+      if (ds->pdefault[q] == old) ds->pdefault[q] = with;
+  }
+}
+
 void arg_layout_free(ArgLayout *L) {
   if (L->from != L->from_inline) free(L->from);
   if (L->arg != L->arg_inline) free(L->arg);

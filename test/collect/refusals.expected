@@ -192,10 +192,18 @@ spinel: test/reject/alias_inherited_def_after_helper_load/sub.rb:2: load model: 
 spinel: test/reject/alias_inherited_def_after_lambda_args/sub.rb:2: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
 == test/reject/alias_inherited_def_after_lambda_args.rb [promote] rc=1
 spinel: test/reject/alias_inherited_def_after_lambda_args/sub.rb:2: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
+== test/reject/alias_inherited_def_after_object_method.rb [default] rc=1
+spinel: test/reject/alias_inherited_def_after_object_method/sub.rb:2: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
+== test/reject/alias_inherited_def_after_object_method.rb [promote] rc=1
+spinel: test/reject/alias_inherited_def_after_object_method/sub.rb:2: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
 == test/reject/alias_inherited_def_after_other_hook.rb [default] rc=1
 spinel: test/reject/alias_inherited_def_after_other_hook/sub.rb:2: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
 == test/reject/alias_inherited_def_after_other_hook.rb [promote] rc=1
 spinel: test/reject/alias_inherited_def_after_other_hook/sub.rb:2: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
+== test/reject/alias_inherited_def_after_own_include.rb [default] rc=1
+spinel: test/reject/alias_inherited_def_after_own_include/sub.rb:2: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
+== test/reject/alias_inherited_def_after_own_include.rb [promote] rc=1
+spinel: test/reject/alias_inherited_def_after_own_include/sub.rb:2: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
 == test/reject/alias_inherited_def_loaded_later.rb [default] rc=1
 spinel: test/reject/alias_inherited_def_loaded_later/sub.rb:2: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
 == test/reject/alias_inherited_def_loaded_later.rb [promote] rc=1
@@ -1076,6 +1084,12 @@ spinel: 2 refusals, nothing written
 spinel: test/reject/class_body_macro_loop_raises.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: test/reject/class_body_macro_loop_raises.rb:15: a call of the class method 'ok' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 2 refusals, nothing written
+== test/reject/class_body_macro_loop_to_ary.rb [default] rc=1
+spinel: test/reject/class_body_macro_loop_to_ary.rb:9: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_body_macro_loop_to_ary.rb [promote] rc=1
+spinel: test/reject/class_body_macro_loop_to_ary.rb:9: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/class_body_macro_loop_unknown_name.rb [default] rc=1
 spinel: test/reject/class_body_macro_loop_unknown_name.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: test/reject/class_body_macro_loop_unknown_name.rb:15: a call of the class method 'a' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
@@ -1084,6 +1098,14 @@ spinel: 2 refusals, nothing written
 spinel: test/reject/class_body_macro_loop_unknown_name.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: test/reject/class_body_macro_loop_unknown_name.rb:15: a call of the class method 'a' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 2 refusals, nothing written
+== test/reject/class_body_macro_name_helper_takes_method.rb [default] rc=1
+spinel: test/reject/class_body_macro_name_helper_takes_method.rb:5: warning: Module#instance_method is not supported (raises NotImplementedError when reached)
+spinel: test/reject/class_body_macro_name_helper_takes_method.rb:10: unsupported call: node N (CallNode `instance_method`) recv=-/ty-1 argc=1 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/class_body_macro_name_helper_takes_method.rb [promote] rc=1
+spinel: test/reject/class_body_macro_name_helper_takes_method.rb:5: warning: Module#instance_method is not supported (raises NotImplementedError when reached)
+spinel: test/reject/class_body_macro_name_helper_takes_method.rb:10: unsupported call: node N (CallNode `instance_method`) recv=-/ty-1 argc=1 arg0ty7
+spinel: 1 refusal, nothing written
 == test/reject/class_body_macro_object_singleton.rb [default] rc=1
 spinel: test/reject/class_body_macro_object_singleton.rb:4: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written

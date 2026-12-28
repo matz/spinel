@@ -57,6 +57,7 @@
    only, since each place's node is a new object (ct_objects_written_once).
    Anything else leaves the loop as written. */
 #include "sp_strtab.h"
+#include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -2409,6 +2410,38 @@ int ct_value_discarded(const NodeTable *nt, const int *parent, int id) {
     }
   }
 }
+/* Is `id` the value of a def alone, which no call that may run before the
+   point `at` reads: the program has one def of the name, spells the name only
+   to call it, and drops the answer of each such call (`names`, `NAMES.each
+   { .. }` as a macro's last statement)? */
+static int ct_answer_unread(const NodeTable *nt, const int *parent, int count, int id, const CtLoopAt *at) {
+  int d = parent[id];
+  for (; d >= 0 && nt_kind(nt, d) != NK_DefNode; d = parent[d])
+    switch (nt_kind(nt, d)) {
+    case NK_StatementsNode: case NK_IfNode: case NK_UnlessNode: case NK_ElseNode: case NK_ParenthesesNode: break;
+    case NK_BeginNode: break;
+    default: return 0;
+    }
+  const char *nm = at && d >= 0 ? nt_str(nt, d, "name") : NULL;
+  /* (a conversion, an operator and these run without a call that names them) */
+  if (!nm || !strncmp(nm, "to_", 3) || !(isalpha((unsigned char)nm[0]) || nm[0] == '_') || sp_streq(nm, "coerce") ||
+      sp_streq(nm, "method_missing") || sp_streq(nm, "const_missing") || sp_streq(nm, "each")) return 0;
+  for (int n = 0; n < count; n++) {
+    NodeKind k = nt_kind(nt, n);
+    if (k == NK_DefNode) { if (n != d && ct_eq(nt_str(nt, n, "name"), nm)) return 0; continue; }
+    if (k == NK_SymbolNode || k == NK_StringNode) {
+      if (ct_eq(nt_str(nt, n, k == NK_SymbolNode ? "value" : "content"), nm)) return 0;
+      continue;
+    }
+    const char *cn = k == NK_CallNode ? nt_str(nt, n, "name") : NULL;
+    if (!cn || (!sp_streq(cn, nm) && !is_send_or_method(cn)) || ct_runs_after(nt, parent, at, n)) continue;
+    if (sp_streq(cn, nm)) { if (!ct_value_discarded(nt, parent, n)) return 0; continue; }
+    int an = 0;
+    const int *av = nt_call_args(nt, n, &an);
+    if (an < 1 || (nt_kind(nt, av[0]) != NK_SymbolNode && nt_kind(nt, av[0]) != NK_StringNode)) return 0;
+  }
+  return 1;
+}
 /* Use `id` of the constant named leaf `name` (a node of the facts' map):
    1 a write of it, 0 a use that cannot change the object the constant
    holds, -1 one that may. A read may be the receiver of a method whose
@@ -2425,7 +2458,7 @@ int ct_value_discarded(const NodeTable *nt, const int *parent, int id) {
    ..`), whatever its name (ct_core_method_changed over the table's nodes
    [0, count)). */
 static int ct_const_use(const NodeTable *nt, const int *parent, int count, int id, const char *name, const char *cls,
-                        int containers, int str) {
+                        int containers, int str, const CtLoopAt *at) {
   switch (nt_kind(nt, id)) {
   case NK_ConstantWriteNode: case NK_ConstantOrWriteNode: case NK_ConstantAndWriteNode:
   case NK_ConstantOperatorWriteNode:
@@ -2448,7 +2481,7 @@ static int ct_const_use(const NodeTable *nt, const int *parent, int count, int i
     if (str && (sp_streq(m, "to_s") || sp_streq(m, "to_str"))) return stmt ? 0 : -1;   /* (`S.to_s.replace(..)`) */
     if (ct_const_scalar_call(m) && nt_ref(nt, p, "block") < 0) return 0;
     if (containers || !ct_const_element_call(m)) return -1;
-    if (ct_const_self_answer(m) && !stmt) return -1;
+    if (ct_const_self_answer(m) && !stmt && !ct_answer_unread(nt, parent, count, p, at)) return -1;
     return 0;
   }
   default: return 0;
@@ -2471,7 +2504,9 @@ static int ct_const_only_read(const NodeTable *nt, const int *parent, int count,
   const int *ids = ct_const_idx_ids(at->idx, name, &m);
   for (int k = 0; k < m; k++) {
     if (ct_runs_after(nt, parent, at, ids[k])) continue;
-    int u = ct_const_use(nt, parent, count, ids[k], name, cls, containers, str);
+    int u = ct_const_use(nt, parent, count, ids[k], name, cls, containers, str, at);
+    /* (no reader of a frozen object that holds none but such changes it) */
+    if (u < 0 && !mutable && (nt_kind(nt, ids[k]) == NK_ConstantReadNode || nt_kind(nt, ids[k]) == NK_ConstantPathNode)) u = 0;
     if (u < 0) return 0;
     if (u > 0) { writes++; mine |= ids[k] == w; }
   }
@@ -3256,6 +3291,12 @@ static int ct_bind_read(CtBind *b, int id, int lv, int par, int gpar) {
     else if (b->blocks++) return 0;
     return 1;
   }
+  /* (self's method the macro took: the local, written in the call's statements) */
+  if (v && v->v.k == CT_METHOD && nt_kind(nt, par) != NK_DefinedNode) {
+    if (!ct_promote(b, l, nm)) return 0;
+    if (b->apply) nt_node_set_str(nt, id, "name", ct_promoted(b, b->frame, nm));
+    return 1;
+  }
   if (!v || v->v.k != CT_VALUE || nt_kind(nt, par) == NK_DefinedNode || nt_kind(nt, par) == NK_BlockArgumentNode)
     return 0;
   Mv mv = v->v.mv;
@@ -3523,11 +3564,15 @@ static int ct_tmp_read(const CtEnv *e, int tmp) {
   return 0;
 }
 
+/* is effect f a local's write of `instance_method(name)` itself, not of a local that holds one (`copy = orig`)? */
+static int ct_fx_takes_method(const CtFx *f) { return f->k == CT_FX_LOCAL && f->val.k == CT_METHOD && f->nfold > 0; }
+
 /* is effect f one the call's statements carry: a definition, a residual,
-   or the write of a promoted local */
+   the write of a promoted local, or a method taken, which raises where a
+   statement left as written has removed it, read or not */
 static int ct_fx_kept(const CtBind *b, const CtFx *f) {
   if (f->k == CT_FX_CODE) return !f->names || ct_tmp_read(b->e, f->cls);
-  return f->k != CT_FX_LOCAL || ct_promoted(b, f->frame, f->name) != NULL;
+  return f->k != CT_FX_LOCAL || ct_fx_takes_method(f) || ct_promoted(b, f->frame, f->name) != NULL;
 }
 
 static int ct_bind_fx(CtBind *b, Compiler *c, int list, const CtFx *f, int code) {
@@ -3629,11 +3674,11 @@ static int ct_fx_answers(const NodeTable *nt, const CtEnv *e, const CtFx *f) {
   return 1;
 }
 
-/* Is the method effect f, an alias_method, renames there for certain when it runs: one an earlier effect of the
-   call makes, one the record places in class cls at p, or, where the program has none of the name, one every
-   Object has (cls no BasicObject's)? Written back without it, the alias would not raise its NameError. */
-static int ct_alias_target_there(Compiler *c, const CtEnv *e, int f, int cls, LoadPoint p) {
-  const char *old = e->fx[f].attrs[1];
+/* Is the method `old`, which effect f renames (alias_method) or takes (instance_method), there for certain when it
+   runs: one an earlier effect of the call makes, one the record places in class cls at p, or, where the program has
+   none of the name, one every Object has (cls no BasicObject's)? Written back without it, the effect would not raise
+   its NameError. */
+static int ct_target_there(Compiler *c, const CtEnv *e, int f, const char *old, int cls, LoadPoint p) {
   for (int i = 0; i < f; i++) if (!e->fx[i].sg && !ct_fx_each_name(&e->fx[i], ct_name_is, &old)) return 1;
   const LrDef *d = NULL;
   int at = elab_method_at(c, cls, old, 0, p, &d);
@@ -3821,18 +3866,23 @@ static int ct_code_stmt(CtBind *b, int call, const CtFx *f) {
   return st;
 }
 
+/* each name f's code spells for the run (f->fold), as its Symbol in the clone `copy` of `code` */
+static void ct_write_folds(NodeTable *nt, const CtFx *f, int code, int copy) {
+  for (int i = 0; i < f->nfold; i++) {
+    int t = ct_twin(nt, code, copy, f->fold[i]);
+    if (t < 0) continue;
+    nt_node_reset(nt, t, "SymbolNode");
+    nt_node_set_str(nt, t, "value", f->foldv[i]);
+  }
+}
+
 static int ct_fx_stmt(CtBind *b, Compiler *c, int list, int call, const CtFx *f) {
   NodeTable *nt = b->nt;
   if (f->k == CT_FX_CODE) return ct_code_stmt(b, call, f);
   if (f->k == CT_FX_CVAR_SET) return ct_cvar_stmt(b, call, f);
   if (f->k == CT_FX_CONST_SET) {
     int w = ct_node_at(nt, "ConstantWriteNode", call), v = f->vcode ? nt_clone_subtree(nt, f->vcode - 1) : ct_value_node(nt, b->e, f->val);
-    for (int i = 0; i < f->nfold; i++) {   /* each known send name, as its Symbol */
-      int t = ct_twin(nt, f->vcode - 1, v, f->fold[i]);
-      if (t < 0) continue;
-      nt_node_reset(nt, t, "SymbolNode");
-      nt_node_set_str(nt, t, "value", f->foldv[i]);
-    }
+    ct_write_folds(nt, f, f->vcode - 1, v);
     if (f->vcode) ct_bind_fx(b, c, list, f, v);
     nt_node_set_str(nt, w, "name", f->name);
     nt_node_set_ref(nt, w, "value", v);
@@ -3873,8 +3923,12 @@ static int ct_fx_stmt(CtBind *b, Compiler *c, int list, int call, const CtFx *f)
   }
   if (f->k == CT_FX_RESIDUAL || f->k == CT_FX_LOCAL) {
     int st = nt_clone_subtree(nt, f->site);
+    ct_write_folds(nt, f, f->site, st);
     ct_bind_fx(b, c, list, f, f->k == CT_FX_LOCAL ? nt_ref(nt, st, "value") : st);
-    if (f->k == CT_FX_LOCAL) nt_node_set_str(nt, st, "name", ct_promoted(b, f->frame, f->name));
+    if (f->k != CT_FX_LOCAL) return st;
+    const char *to = ct_promoted(b, f->frame, f->name);
+    if (!to) return nt_ref(nt, st, "value");   /* (a method taken and not read: ct_fx_kept) */
+    nt_node_set_str(nt, st, "name", to);
     return st;
   }
   int n = f->k == CT_FX_DEFINE_METHOD ? 1 : f->nattrs;
@@ -5275,9 +5329,16 @@ static int ct_may_write_text(const NodeTable *nt) {
   return 0;
 }
 /* Does the program make a method by a name it computes, in a method (define_method_name 1: refused unless a run of
-   the macro takes it)? */
+   the macro takes it), or an accessor by a block's variable? */
 static int ct_may_define_computed(const NodeTable *nt) {
-  NT_FOREACH_KIND(nt, NK_CallNode, n) if (nt_int(nt, n, "define_method_name", 0) == 1) return 1;
+  NT_FOREACH_KIND(nt, NK_CallNode, n) {
+    if (nt_int(nt, n, "define_method_name", 0) == 1) return 1;
+    const char *nm = nt_str(nt, n, "name");
+    if (!nm || strncmp(nm, "attr", 4)) continue;
+    int an = 0;
+    const int *av = nt_call_args(nt, n, &an);
+    if (an > 0 && nt_kind(nt, av[0]) == NK_LocalVariableReadNode) return 1;
+  }
   return 0;
 }
 /* See analyze_internal.h. */
@@ -5299,10 +5360,11 @@ int ct_macro_form(Compiler *c, int call, int list, int j) {
 }
 /* Does the run that CtEnv.more widened do what the call cannot do when the
    program runs: a text, a class variable by a computed name, or a method
-   made in a loop by one? Another call stays as it is without the second try. */
+   or an accessor made in a loop by one? Another call stays as it is without the second try. */
 static int ct_more_needed(const CtEnv *e) {
   for (int f = 0; f < e->nfx; f++)
-    if (e->fx[f].k == CT_FX_EVAL || e->fx[f].k == CT_FX_CVAR_SET || (e->fx[f].k == CT_FX_DEFINE_METHOD && e->fx[f].loops)) return 1;
+    if (e->fx[f].k == CT_FX_EVAL || e->fx[f].k == CT_FX_CVAR_SET ||
+        ((e->fx[f].k == CT_FX_DEFINE_METHOD || e->fx[f].k == CT_FX_ATTR) && e->fx[f].looped)) return 1;
   return 0;
 }
 /* ...with raise_plain, a raise the run reaches does not end it (CtEnv);
@@ -5374,7 +5436,8 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
                 (k == CT_FX_CODE && ct_code_expr(nt, &e.fx[f]) >= 0) || k == CT_FX_DEFINE_METHOD || k == CT_FX_ATTR || k == CT_FX_LOCAL || k == CT_FX_RESIDUAL || k == CT_FX_EVAL ||
                 (k == CT_FX_CONST_SET && ct_macro_const_set_ok(c, &e, f, cls, p)));
     if (ok) ok = ct_fx_each_name(&e.fx[f], ct_name_unasked, c);
-    if (ok && k == CT_FX_ATTR && is_alias_method_name(e.fx[f].name)) ok = ct_alias_target_there(c, &e, f, cls, p);
+    if (ok && k == CT_FX_ATTR && is_alias_method_name(e.fx[f].name)) ok = ct_target_there(c, &e, f, e.fx[f].attrs[1], cls, p);
+    if (ok && ct_fx_takes_method(&e.fx[f])) ok = ct_target_there(c, &e, f, e.fx[f].foldv[0], cls, p);
     }
   if (ok) ok = (defs > 0 || raises || ct_ran_dm_refusal(nt, &e)) && !ct_macro_core_changed(c, h, e.ran, e.nran) && !ct_relied_redefined(c, nt, &e, tid, tn) &&
                !ct_ivar_outrun(c, &e);

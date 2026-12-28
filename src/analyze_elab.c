@@ -26706,12 +26706,14 @@ static int lr_top_call_of(Compiler *c, const int *par, int call, int recv, int n
    or, for LR_ON_LITERAL, on an Array, a String or another literal (-1: on
    what is not known)? A class method of a class cls does not descend from,
    or an instance method of a class that is no builtin's reopening, does not
-   answer there. */
-enum { LR_ON_LITERAL = -2 };
+   answer there. LR_ON_OBJECT, on the class Object, and LR_ON_CLASS, on some
+   class or module: an instance method of a class of the program's own does
+   not answer there, nor, on Object, a class method of one. */
+enum { LR_ON_LITERAL = -2, LR_ON_OBJECT = -3, LR_ON_CLASS = -4 };
 static int lr_own_def_may_answer(Compiler *c, const char *name, int cls) {
   const NodeTable *nt = c->nt;
-  int kinds = an_user_method_kinds(c, name), lit = cls == LR_ON_LITERAL;
-  if (!kinds || (cls < 0 && !lit) || (kinds & UDM_ANY_SELF)) return kinds != 0;
+  int kinds = an_user_method_kinds(c, name), lit = cls == LR_ON_LITERAL, obj = cls == LR_ON_OBJECT || cls == LR_ON_CLASS;
+  if (!kinds || (cls < 0 && !lit && !obj) || (kinds & UDM_ANY_SELF)) return kinds != 0;
   /* (a define_method's or an attr_*'s is taken to answer) */
   NT_FOREACH_KIND(nt, NK_CallNode, d) {
     const char *dn = nt_str(nt, d, "name");
@@ -26728,6 +26730,11 @@ static int lr_own_def_may_answer(Compiler *c, const char *name, int cls) {
     while (s < c->nscopes && c->scopes[s].def_node != d) s++;
     int k = s < c->nscopes ? c->scopes[s].class_id : -1;
     if (k < 0 || comp_class_is_module(c, &c->classes[k])) return 1;
+    if (obj) {
+      if ((cls == LR_ON_CLASS && c->scopes[s].is_cmethod) || !c->classes[k].name || is_builtin_reopen(c->classes[k].name) ||
+          !an_instances_plain(c, k)) return 1;
+      continue;
+    }
     if (lit ? !c->scopes[s].is_cmethod && (!c->classes[k].name || is_builtin_reopen(c->classes[k].name))
             : !c->scopes[s].is_cmethod || is_descendant(c, cls, k)) return 1;
   }
@@ -26738,6 +26745,29 @@ static int lr_plain_literal(const NodeTable *nt, int n) {
   NodeKind k = nt_kind(nt, n);
   return k == NK_ArrayNode || k == NK_HashNode || k == NK_StringNode || k == NK_SymbolNode || k == NK_RegularExpressionNode ||
          k == NK_IntegerNode || k == NK_FloatNode;
+}
+/* Is self a class or module where node n stands: in the body of a class, a module or a `class << x`, and in no def? */
+static int lr_self_is_class(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (int p = par[n]; p >= 0; n = p, p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_DefNode) return 0;
+    if ((nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) && nt_ref(nt, p, "body") == n) return 1;
+  }
+  return 0;
+}
+/* What call `id` runs on, for lr_own_def_may_answer: a literal, the class Object, the class or module whose body it
+   stands in, or -1 for not known. `Object` is the builtin's where nothing in the source writes a constant of the name. */
+static int lr_call_on(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int on = nt_ref(nt, id, "receiver");
+  if (lr_plain_literal(nt, on)) return LR_ON_LITERAL;
+  if (!an_user_method_kinds(c, nt_str(nt, id, "name"))) return -1;
+  if (on < 0 || nt_kind(nt, on) == NK_SelfNode) return lr_self_is_class(c, id) ? LR_ON_CLASS : -1;
+  if (nt_kind(nt, on) != NK_ConstantReadNode && !(nt_kind(nt, on) == NK_ConstantPathNode && nt_ref(nt, on, "parent") < 0)) return -1;
+  const char *n = nt_str(nt, on, "name");
+  return n && sp_streq(n, "Object") && !elab_source_writes_const(c, n, 0) && !lr_tree_writes_const(nt, n) ? LR_ON_OBJECT : -1;
 }
 /* May statement `id` of a file, up to node `stop` in it, load a file other
    than by being a plain require: a load of its own inside it, a call of a
@@ -26778,7 +26808,7 @@ int lr_may_load(Compiler *c, int id, int stop, int cls, int depth) {
   if (k == NK_DefNode) return lr_may_load(c, nt_ref(nt, id, "receiver"), -1, -1, depth + 1);
   if (k == NK_LambdaNode) return 0;
   if (k == NK_LoadNode) return 1;
-  if (k == NK_CallNode && (!nm || lr_own_def_may_answer(c, nm, lr_plain_literal(nt, nt_ref(nt, id, "receiver")) ? LR_ON_LITERAL : -1)))
+  if (k == NK_CallNode && (!nm || lr_own_def_may_answer(c, nm, lr_call_on(c, id))))
     return 1;
   /* (a lambda's body, as ->'s, runs where it is called) */
   if (nm && nt_ref(nt, id, "receiver") < 0 && nt_ref(nt, id, "arguments") < 0 && (sp_streq(nm, "lambda") || sp_streq(nm, "proc")) &&

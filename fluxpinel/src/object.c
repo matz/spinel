@@ -927,6 +927,11 @@ static void fx_kernel_const_names(const FxClass *k, sp_PolyArray *a) {
 
 static FxClass *fx_class_by_id(sp_int cls_id) {
   if (cls_id >= FX_CLS_BASE && cls_id < FX_CLS_BASE + L.nclasses) return L.classes[cls_id - FX_CLS_BASE];
+  /* a singleton class that the kernel answered: that of the class here */
+  if (sp_sclass_id_p(cls_id)) {
+    FxClass *base = fx_class_by_id(sp_sclass_base_id(cls_id));
+    return base ? fx_meta_of(base) : NULL;
+  }
   int i = -100 - (int)cls_id;
   if (i >= 0 && i < FX_NBUILTIN_CLASSES) return fx_builtin(fx_builtin_class_names[i]);
   /* a class that only the runtime names, or a class of the kernel (host.c) */
@@ -3167,7 +3172,8 @@ static sp_RbVal fx_ivar_holder(sp_RbVal self) {
   }
   sp_RbVal holder = fx_new_object(fx_builtin("Object"));
   SP_GC_ROOT_RBVAL(holder);
-  sp_PolyArray_push(fx_class_ivars, self);
+  /* (by the class found, which a singleton class of the kernel has another id than) */
+  sp_PolyArray_push(fx_class_ivars, exc ? self : fx_class_box(c));
   sp_PolyArray_push(fx_class_ivars, holder);
   return holder;
 }

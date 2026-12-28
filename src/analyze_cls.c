@@ -8709,8 +8709,8 @@ static void cf_seed_scope_params(CF *f) {
       cf_add_set(f, be, cf_proc_set(f));   /* a Proc: its own methods answer */
     }
   }
-  /* The defaults of a method's copy (a module's in the class that includes it): the copy's own nodes, under no
-     parameter node that hands them on (cf_node, NK_OptionalParameterNode) */
+  /* The defaults of a method's copy (a module's in the class that includes it): the copy's own nodes, under a
+     parameter node no list of the def holds (scope_own_defaults) */
   for (int mi = 1; mi < c->nscopes; mi++) {
     const Scope *s = &c->scopes[mi];
     if (!s->pdefault || s->def_node < 0 || s->def_node >= nt->count || f->def_mi[s->def_node] == mi) continue;
@@ -8779,7 +8779,7 @@ static void cf_run_fixpoint(CF *f) {
       for (int mi = 1; mi < c->nscopes; mi++) {
         Scope *s = &c->scopes[mi];
         if (s->body >= 0 && !f->dead[mi]) cf_flow(f, cf_tail(f, s->body), f->ret_el[mi]);
-        /* (a copy's defaults are clones no parameter node holds, so the walk of the parameters passes them over) */
+        /* (a copy's defaults are clones no list of a def holds: the walk of the parameters passes them over) */
         if (s->pdefault && !f->dead[mi])
           for (int p = 0; p < s->nparams; p++) if (s->pdefault[p] >= 0) cf_flow(f, s->pdefault[p], cf_param_el(f, mi, p));
       }

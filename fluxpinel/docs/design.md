@@ -2411,6 +2411,10 @@ by name. `make host` passes `KERNEL_EXT_CLASS`, which is `all` by default.
   Fluxpinel keeps each hook of the kernel and sets its own. The hook of Fluxpinel
   handles a class of Fluxpinel (`cls_id >= FX_CLS_BASE`) and calls the hook
   of the kernel for a class of the kernel (`0 <= cls_id < FX_CLS_BASE`).
+  The text of a class (`sp_class_display_fn`) and the name of a class that
+  Marshal writes or looks up (`cls_name`, `cls_of_name`) work the same way:
+  the kernel answers for its own classes, those that it makes at run time
+  too, and Fluxpinel for the classes of a script.
   For a comparison and a binary operator on an object of the kernel, the
   hook of Fluxpinel first asks the operator that a script defines on the
   class. It calls the hook of the kernel when the script defines none.

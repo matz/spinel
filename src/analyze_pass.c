@@ -30661,7 +30661,7 @@ int desugar_class_eval_value(Compiler *c) {
       int items[2] = { id, sy };
       nt_node_set_arr(nt, st, "body", items, 2);
       nt_node_set_ref(nt, pr, "body", st);
-      nt_replace_child(nt, par, id, pr);
+      an_replace_child(c, par, id, pr);
       comp_grow_node_arrays(c);
       comp_stamp_nodes_from(c, sy, id);
       c->nscope[pr] = c->nscope[id]; c->nscope[st] = c->nscope[id];

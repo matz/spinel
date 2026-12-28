@@ -6470,7 +6470,7 @@ static void ver_kernel_guard(Compiler *c, VerKernHelps *hs, int id, int cls, con
         sub_own = 1;
     if (!sub_own) ver_pin(c, id, -2 /* CT_PIN_BUILTIN */, 0);
   }
-  nt_replace_child(nt, par, id, ifn);
+  an_replace_child(c, par, id, ifn);
   comp_grow_node_arrays(c);
   for (int j = base; j < nt->count; j++) c->nscope[j] = c->nscope[id];
   nt_node_set_int(nt, ifn, "node_line", (int)nt_int(nt, id, "node_line", 0));
@@ -21904,7 +21904,7 @@ static KernelFn kernel_reach(Compiler *c, int id, int priv) {
 static KernelFn kernel_block_given_self(Compiler *c, int id, int s, const char *nm) {
   if (s < 0) {
     int cs = bare_self_class_side(s);
-    if (cs >= 0 && class_side_undef(c, id, cs, nm) != 0) return KF_MISS;
+    if (cs >= 0 && elab_name_has_undef(c, nm) && class_side_undef(c, id, cs, nm) != 0) return KF_MISS;
     if (cplan_main_chain_step(c, id, nm) == EMC_STOP) return KF_MISS;
     int oc = comp_core_class(c, CORE_OBJECT), kc = comp_core_class(c, CORE_KERNEL);
     if ((oc >= 0 && cplan_undefined(c, oc, 0, nm)) || (kc >= 0 && cplan_undefined(c, kc, 0, nm)))
@@ -36639,7 +36639,7 @@ static void ver_main_undef_guards(Compiler *c) {
   }
   if (nat) qsort(at, (size_t)nat, sizeof *at, ver_guard_at_cmp);
   for (int g = 0; g < nat; g++) {
-    int id = at[g].id, top = at[g].top, na = 0, *pre = NULL, np = sd_hold_call_operands(c, id, &pre, 0);
+    int id = at[g].id, top = at[g].top, na = 0, base = nt->count, *pre = NULL, np = sd_hold_call_operands(c, id, &pre, 0);
     const char *name = nt_str(nt, id, "name");
     if (np < 0) { free(pre); continue; }   /* (left as the table answers it) */
     for (int i = 0, nv = elab_chain_versions(c, -1, 1, name, vs, VER_MAX_ARMS); i < nv; i++) {
@@ -36651,8 +36651,10 @@ static void ver_main_undef_guards(Compiler *c) {
     pre[np++] = disp_cell_guard(nt, arm, na, ver_no_method_raise(c, -1, 1, name, 0, nt_vcall(nt, id)));
     int pl = par[top], in_list = nt_kind(nt, pl) == NK_StatementsNode && par[pl] >= 0 && nt_kind(nt, par[pl]) != NK_EmbeddedStatementsNode;
     if (in_list) for (int k = 0; k < np; k++) ver_list_put(nt, pl, top, 0, pre[k]);
-    else nt_replace_child(nt, pl, top, disp_ahead(nt, pre, np, top));
+    else an_replace_child(c, pl, top, disp_ahead(nt, pre, np, top));
     free(pre);
+    comp_grow_node_arrays(c);
+    for (int j = base; j < nt->count; j++) c->nscope[j] = c->nscope[id];
     ver_need_history_guard(c, -1, 0, name);
   }
   free(at);
@@ -37767,7 +37769,7 @@ static void ver_publish_method_id(Compiler *c, const char *cell, int at) {
             n = 2;
           }
         }
-        nt_replace_child(nt, parent, at, disp_ahead(nt, writes, n, result));
+        an_replace_child(c, parent, at, disp_ahead(nt, writes, n, result));
         comp_grow_node_arrays(c);
         for (int j = start; j < nt->count; j++) c->nscope[j] = c->nscope[at];
         elab_record_write(c, g);

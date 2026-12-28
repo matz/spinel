@@ -4371,6 +4371,13 @@ EXC_PRIVATE_RESPONDS_LIMIT ?= 3.9
 # all whose chain reads only the shared tail (ver_cside_steps), 2.22x. The
 # counts repeat exactly, so the limit sits between them.
 EXTENDED_CLASS_RESPONDS_LIMIT ?= 2.35
+# N classes under two modules, each read four times through a path from the
+# top (test/scale/const_path_reads.sh), compiled to C at N=250 and N=500:
+# desugar_dyn_parent_class_leaf's counted work. Counting every class's name
+# for each name of each path, before asking whether the path's root holds a
+# value, grew as 3.96x at 2x the classes and paths; with the root asked first
+# (dyn_path_value_root) it is 2.00x. The limit sits between them.
+CONST_PATH_READS_LIMIT ?= 2.8
 # A chain of forty bangs over a String a method answers, compiled to C with
 # under a CPU-time limit, as the hash-literal fan-out is:
 # strbuf_bang_self_local asked each link once per path that reaches it,
@@ -4726,6 +4733,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	gen extended_class_responds 400 ecr1.rb; gen extended_class_responds 800 ecr2.rb; \
 	ecra=$$(sw -c -o "$$tmp/ecr1.c" "$$tmp/ecr1.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	ecrb=$$(sw -c -o "$$tmp/ecr2.c" "$$tmp/ecr2.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen const_path_reads 250 cpr1.rb; gen const_path_reads 500 cpr2.rb; \
+	cpra=$$(sws desugar_dyn_parent_class_leaf -c -o "$$tmp/cpr1.c" "$$tmp/cpr1.rb") && \
+	  cprb=$$(sws desugar_dyn_parent_class_leaf -c -o "$$tmp/cpr2.c" "$$tmp/cpr2.rb") || exit 1; \
 	ffi=; if [ -n "$(filter 32,$(SPINEL_INT_BITS))" ]; then \
 	  echo "scale-test: the FFI legs skipped (a 32-bit target: the ffi package lays out pointers and long as 64-bit)"; \
 	else \
@@ -5034,6 +5044,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	awk -v a="$$ecra" -v b="$$ecrb" -v lim="$(EXTENDED_CLASS_RESPONDS_LIMIT)" 'BEGIN { if (a <= 0) exit 1; r = b / a; \
 	  printf "scale-test: run-time respond_to? work at 2x the classes beside an extended one is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (an extend anywhere had every class asked for the versions of every name on its class side, see ver_cside_steps)"; exit 1; }; \
+	awk -v a="$$cpra" -v b="$$cprb" -v lim="$(CONST_PATH_READS_LIMIT)" 'BEGIN { if (a <= 0) exit 1; r = b / a; \
+	  printf "scale-test: constant path reads at 2x the classes and paths are %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (each constant path counted every class's name before its root was asked, see dyn_path_value_root)"; exit 1; }; \
 	awk -v a="$$cya" -v b="$$cyb" -v lim="$(CMETHOD_CYCLES_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: receiving-class work at 2x a cycle of bare class-method calls is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (a class method in a cycle of bare calls was worked out again on each path into it: see cm_self_cls_visit)"; exit 1; }; \

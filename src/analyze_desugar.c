@@ -266,7 +266,7 @@ static void bcv_nil_guard(Compiler *c, int id, int recv, int cr) {
   /* (a runtime-name send's arm keeps its name where the send's arms list it, and its class value's gate) */
   if (nt_str(nt, id, "dyn_name")) nt_node_set_str(nt, paren, "dyn_name", nt_str(nt, id, "dyn_name"));
   if (nt_int(nt, id, "dsend_class_only", 0)) nt_node_set_int(nt, paren, "dsend_class_only", 1);
-  nt_replace_child(nt, par, id, paren);
+  an_replace_child(c, par, id, paren);
   comp_grow_node_arrays(c);
   for (int j = base; j < nt->count; j++) c->nscope[j] = c->nscope[id];
   /* (the guarded value is the call's: what it can be is what the call could, which a call on it reads, as the
@@ -326,7 +326,7 @@ static int bcv_alias_guard(Compiler *c, int id, int recv) {
   nt_node_set_ref(nt, ifn, "statements", ast_stmts(nt, &id, 1));
   nt_node_set_ref(nt, ifn, "subsequent", kel);
   int paren = ast_paren(nt, ast_stmts(nt, &ifn, 1));
-  nt_replace_child(nt, par, id, paren);
+  an_replace_child(c, par, id, paren);
   comp_grow_node_arrays(c);
   for (int j = base; j < nt->count; j++) c->nscope[j] = c->nscope[id];
   comp_node_set_class(c, cls, ci);
@@ -1387,7 +1387,7 @@ static int cve_rewrite(Compiler *c, int n, int depth) {
     nt_node_set_int(nt, sn, "ie_self", 1);
     int sym = ast_sym(nt, iv);
     int call = ast_call(nt, sn, "instance_variable_get", ast_args(nt, &sym, 1));
-    nt_replace_child(nt, up, n, call);
+    an_replace_child(c, up, n, call);
     comp_stamp_nodes_from(c, base, n);
     return 1;
   }
@@ -9612,7 +9612,7 @@ int desugar_env_enum(Compiler *c) {
       {
         int st = fwd_new_node_like(nt, id, "StatementsNode"), par = fwd_new_node_like(nt, id, "ParenthesesNode");
         int body[2] = { qav[0], fwd_new_node_like(nt, id, "NilNode") };
-        nt_replace_child(nt, nt_parents(nt)[id], id, par);
+        an_replace_child(c, nt_parents(nt)[id], id, par);
         nt_node_set_arr(nt, st, "body", body, 2);
         nt_node_set_ref(nt, par, "body", st);
         comp_grow_node_arrays(c);
@@ -10855,7 +10855,7 @@ static int kfa_forward_shadowed(Compiler *c, const int *par, int s, const char *
   int w = fwd_new_call(nt, -1, resp ? "public" : "private", d);
   nt_node_set_int(nt, w, "node_line", nt_int(nt, s, "node_line", 0));
   nt_node_set_int(nt, w, "node_file", nt_int(nt, s, "node_file", 0));
-  nt_replace_child(nt, par[s], s, w);
+  an_replace_child(c, par[s], s, w);
   nt_node_reset(nt, s, "NilNode");   /* (in no tree now: the scans by kind for a maker of a name pass it) */
   return 1;
 }
@@ -12400,7 +12400,7 @@ int desugar_called_visibility_block(Compiler *c) {
                                                               : fwd_new_node_like(nt, call, "NilNode");
       if (nil < 0) continue;
       grown = 1;
-      nt_replace_child(nt, par, call, nil);
+      an_replace_child(c, par, call, nil);
       cvb_as_tap(nt, call, lam, blk);
       int *nb = malloc(sizeof(int) * (size_t)(bn + 1));
       if (!nb) continue;
@@ -14262,15 +14262,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
   if (inplace) {
     at = nt_new_node(nt, "ParenthesesNode");
     nt_node_set_ref(nt, at, "body", body);
-    nt_replace_child(nt, par, id, at);
-    /* (a parameter's default: the scope's record of it, which the call site evaluates, follows) */
-    NodeKind pk = nt_kind(nt, par);
-    if (pk == NK_OptionalParameterNode || pk == NK_OptionalKeywordParameterNode)
-      for (int si = 0; si < c->nscopes; si++) {
-        Scope *ds = &c->scopes[si];
-        for (int q = 0; ds->pdefault && q < ds->nparams; q++)
-          if (ds->pdefault[q] == id) ds->pdefault[q] = at;
-      }
+    an_replace_child(c, par, id, at);
   }
   else {
     sd_reset_keeping_arm(nt, id, "ParenthesesNode", 0);
@@ -25001,7 +24993,7 @@ int desugar_program_name_op_write(Compiler *c) {
     int w = fwd_new_node_like(nt, id, "GlobalVariableWriteNode");
     nt_node_set_str(nt, w, "name", nm);
     nt_node_set_ref(nt, w, "value", rhs);
-    nt_replace_child(nt, parent[id], id, w);
+    an_replace_child(c, parent[id], id, w);
     /* (the new nodes are in the op-write's scope) */
     comp_stamp_scope_from(c, mark, id);
     /* (the value moved under the new call or Or / And node: an op-write in it,
@@ -25096,7 +25088,7 @@ int desugar_argv_global(Compiler *c) {
     int mark = nt->count;
     int r = fwd_new_node_like(nt, g, "ConstantReadNode");
     nt_node_set_str(nt, r, "name", "ARGV");
-    nt_replace_child(nt, up, g, r);
+    an_replace_child(c, up, g, r);
     comp_stamp_scope_from(c, mark, g);
     changed = 1;
   }
@@ -25948,7 +25940,7 @@ int desugar_enum_no_each_call(Compiler *c) {
          still happens when the chain is built, before it is forced. */
       nt_node_set_ref(nt, id, "receiver", each);
       if (parent >= 0)
-        nt_replace_child(nt, parent, top, disp_ahead(nt, body, nb, top));
+        an_replace_child(c, parent, top, disp_ahead(nt, body, nb, top));
     }
     else if (top != id && parent >= 0 && !lazy_enum && form != ENE_EMPTY) {
       /* Keep the result type expected by later calls in the chain.
@@ -25957,7 +25949,7 @@ int desugar_enum_no_each_call(Compiler *c) {
       body[nb++] = each;
       nt_node_set_int(nt, id, "ene_kept", 1);
       nt_node_set_ref(nt, id, "receiver", nt_clone_subtree(nt, r));
-      nt_replace_child(nt, parent, top, disp_ahead(nt, body, nb, top));
+      an_replace_child(c, parent, top, disp_ahead(nt, body, nb, top));
     }
     else if (nq > 0) {
       /* t.is_a?(K1) || ... ? (effects; K's answer) : t.<the call> */
@@ -26214,7 +26206,7 @@ int desugar_match_last_line(Compiler *c) {
       nt_node_set_ref(nt, call, "arguments", args);
       nt_node_set_ref(nt, call, "block", -1);
       nt_node_set_int(nt, g, "last_line", 0);
-      nt_replace_child(nt, parent[g], g, call);
+      an_replace_child(c, parent[g], g, call);
       comp_stamp_scope_from(c, mark, g);
       changed = 1;
       parent[g] = call;
@@ -26275,7 +26267,7 @@ int desugar_gets_sets_lastline(Compiler *c) {
       nt_node_set_ref(nt, top, "left", w);
       nt_node_set_ref(nt, top, "right", rc);
     }
-    nt_replace_child(nt, up, id, top);
+    an_replace_child(c, up, id, top);
     nt_node_set_int(nt, id, "sets_lastline", 1);
     comp_stamp_scope_from(c, mark, id);
     changed = 1;
@@ -26416,7 +26408,7 @@ int desugar_lastline_frame_local(Compiler *c) {
       int sn = fwd_new_node_like(nt, g, "StringNode");
       nt_node_set_str(nt, sn, "content", "global-variable");
       if (pdn < 0) continue;
-      nt_replace_child(nt, pdn, pg, sn);
+      an_replace_child(c, pdn, pg, sn);
       comp_stamp_scope_from(c, mark, g);
       changed = 1;
       continue;
@@ -26441,7 +26433,7 @@ int desugar_lastline_frame_local(Compiler *c) {
       if (nt_str(nt, g, "operator")) nt_node_set_str(nt, with, "operator", nt_str(nt, g, "operator"));
       nt_node_set_int(nt, with, "ll_local", 1);
     }
-    nt_replace_child(nt, pg, g, with);
+    an_replace_child(c, pg, g, with);
     comp_stamp_scope_from(c, mark, g);
     if (nt_kind(nt, g) != NK_CallNode) nt_node_reset_keep_loc(nt, g, "NilNode");
     changed = 1;
@@ -28025,7 +28017,7 @@ static int to_proc_gives_no_proc(Compiler *c) {
     int base = nt->count;
     int conv = rt == TY_CLASS ? class_to_proc_no_proc(nt, id, recv) : block_conversion_call(nt, recv);
     if (conv < 0) continue;
-    nt_replace_child(nt, par, id, conv);
+    an_replace_child(c, par, id, conv);
     comp_stamp_nodes_from(c, base, id);
     if (rt != TY_CLASS) c->uses_blk_conv = 1;
     changed = 1;
@@ -60645,7 +60637,7 @@ int desugar_class_body_values_at(Compiler *c, LowerCtx *lc, int id) {
     int st = nt_new_node(nt, "StatementsNode"), pr = fwd_new_node_like(nt, id, "ParenthesesNode"), seq[2] = { id, v };
     nt_node_set_arr(nt, st, "body", seq, 2);
     nt_node_set_ref(nt, pr, "body", st);
-    nt_replace_child(nt, p, id, pr);
+    an_replace_child(c, p, id, pr);
   }
   return 1;
 }
@@ -68608,7 +68600,7 @@ int desugar_user_send_others(Compiler *c) {
     nt_node_set_arr(nt, st, "body", body, nb);
 #undef US_RECV
     nt_node_set_ref(nt, par, "body", st);
-    nt_replace_child(nt, p, id, par);
+    an_replace_child(c, p, id, par);
     nt_node_set_int(nt, id, "us_split", 1);
     changed = 1;
   }
@@ -69442,7 +69434,7 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
     nt_node_set_int(nt, raise, "mm_super_raise", 1);   /* (a hand-on to BasicObject's, as the super was: cplan_mm_answers) */
     int p = sp_par[i];
     if (p < 0) continue;
-    nt_replace_child(nt, p, sp, raise);
+    an_replace_child(c, p, sp, raise);
     changed = 1;
   }
   if (!changed) return 0;
@@ -69757,7 +69749,7 @@ int desugar_super_method_missing(Compiler *c) {
       int sp_p = parent[sp];
       nt_parents_unpin(nt);
       if (sp_p < 0) continue;
-      nt_replace_child(nt, sp_p, sp, call);
+      an_replace_child(c, sp_p, sp, call);
       comp_grow_node_arrays(c);
       for (int j = mark; j < nt->count; j++) {
         c->nscope[j] = c->nscope[sp];
@@ -69884,7 +69876,7 @@ static void mm_hold_written_value(Compiler *c, NodeTable *nt, int id, int a, int
   free(av);
   int st = fwd_new_node_like(nt, id, "StatementsNode"), par = fwd_new_node_like(nt, id, "ParenthesesNode");
   int body[2] = { id, local_read_like(nt, id, vh) };
-  nt_replace_child(nt, parent[id], id, par);
+  an_replace_child(c, parent[id], id, par);
   nt_node_set_arr(nt, st, "body", body, 2);
   nt_node_set_ref(nt, par, "body", st);
   parent[id] = st;
@@ -69910,7 +69902,7 @@ static void self_kfn_nil_guard(Compiler *c, NodeTable *nt, int id) {
   int th = fwd_new_node_like(nt, id, "StatementsNode"), es = fwd_new_node_like(nt, id, "StatementsNode");
   int el = fwd_new_node_like(nt, id, "ElseNode"), ifn = fwd_new_node_like(nt, id, "IfNode");
   int st = fwd_new_node_like(nt, id, "StatementsNode"), par = fwd_new_node_like(nt, id, "ParenthesesNode");
-  nt_replace_child(nt, up, id, par);
+  an_replace_child(c, up, id, par);
   nt_node_set_arr(nt, th, "body", &niln, 1);
   nt_node_set_arr(nt, es, "body", &id, 1);
   nt_node_set_ref(nt, el, "statements", es);
@@ -70653,7 +70645,7 @@ static int mm_class_value_split(Compiler *c, NodeTable *nt, int id, const int *m
                    mm_copy(nt, nt_ref(nt, id, "block")), MM_WHY_NONE);
   nt_node_set_int(nt, mm, "mm_split", 1);
   int ifn = mm_if_call(nt, id, pred, mm, id, NULL);
-  nt_replace_child(nt, p, id, ifn);
+  an_replace_child(c, p, id, ifn);
   nt_node_set_int(nt, id, "mm_split", 1);
   comp_grow_node_arrays(c);
   comp_stamp_scope_from(c, mark, id);
@@ -72561,7 +72553,7 @@ static int mm_rewrite_whole(Compiler *c, MmPass *mp, MmSite *s) {
       nt_node_set_str(nt, mm, "dyn_name", s->nm);
       if (nt_int(nt, id, "dsend_no_block", 0)) nt_node_set_int(nt, mm, "dsend_no_block", 1);
     }
-    nt_replace_child(nt, mp->parent[id], id, mm);
+    an_replace_child(c, mp->parent[id], id, mm);
     mm_relower_all_misses(c, nt, s, 0);
     comp_grow_node_arrays(c);
     /* (the moved receiver, arguments and block now stand under the new nodes) */
@@ -72771,7 +72763,7 @@ static int mm_emit_split(Compiler *c, MmPass *mp, MmSite *s) {
   }
   int clones[sizeof s->miss / sizeof s->miss[0] + sizeof s->vmiss / sizeof s->vmiss[0] + 10], ncl = 0, es = -1;
   int replacement = mm_build_split_expr(c, mp, s, hold, held, pre, npre, clones, &ncl, &es);
-  nt_replace_child(nt, p, id, replacement);
+  an_replace_child(c, p, id, replacement);
   free(pre);
   mp->parent[id] = es;
   /* the new nodes stand in id's scope, and each copy of the receiver holds what it holds */
@@ -73212,7 +73204,7 @@ static int mm_why_put(Compiler *c, NodeTable *nt, int id, int p, const char *row
   pre[np++] = set;
   int seq = disp_ahead(nt, pre, np, id);
   if (put) *put = seq;
-  nt_replace_child(nt, p, id, seq);
+  an_replace_child(c, p, id, seq);
   free(pre);
   comp_grow_node_arrays(c);
   for (int j = mark; j < nt->count; j++) {
@@ -85774,7 +85766,7 @@ int desugar_class_eval_value_hoist(Compiler *c) {
     if (sy < 0) continue;
     nt_node_set_str(nt, sy, "value", nt_str(nt, bb[bn - 1], "name"));
     nt_copy_loc(nt, sy, id);
-    nt_replace_child(nt, par[id], id, sy);
+    an_replace_child(c, par[id], id, sy);
     int *nb = sp_xmalloc(sizeof(int) * (size_t)(ln + 1));
     lb = nt_arr(nt, list, "body", &ln);
     memcpy(nb, lb, sizeof(int) * (size_t)at);
@@ -85837,7 +85829,7 @@ int desugar_class_eval_value_tail(Compiler *c) {
     int items[2] = { id, tcall };
     nt_node_set_arr(nt, st, "body", items, 2);
     nt_node_set_ref(nt, pr, "body", st);
-    nt_replace_child(nt, up, id, pr);
+    an_replace_child(c, up, id, pr);
     changed = 1;
   }
   if (changed) comp_grow_node_arrays(c);

@@ -1280,7 +1280,8 @@ static int cr_live_admitted(CrLive *lv, int k, const char *nm) {
 /* Reach scope t, or hold it for its class: a singleton method until a call
    that can run it (bound: a call resolved to it, once its class is named),
    an instance method until an instance can exist */
-/* What the mark being taken is: a call's, a "\x09<scope>" one, a guess
+/* What the mark being taken is: a call's, a miscall's ("\x09<scope>", or
+   "\x04<count>m <name>" for a scope that cannot take the count), a guess
    ("\x02<name>", "\x0b<scope>"), or none, a held scope let through */
 enum { CR_BY_CALL, CR_BY_MISCALL, CR_BY_SEND, CR_BY_RETRY };
 static int g_cr_by;
@@ -1290,11 +1291,19 @@ static int cr_reach_settled(const Compiler *c, int t) {
   const Scope *sc = &c->scopes[t];
   return sc->reachable && (g_cr_by == CR_BY_MISCALL || sc->reach_called || (g_cr_by == CR_BY_SEND && sc->reach_sent));
 }
+/* Is each mark held scope t has had a miscall? (every call that can run it
+   leaves a mark of its own, held or not, or it is reached with the scope that
+   runs it) */
+static int cr_held_miscalled(const CrLive *lv, int t) {
+  const Scope *sc = &lv->c->scopes[t];
+  return sc->reach_miscalled && !sc->reach_called && !sc->reach_sent && !lv->by_name[t];
+}
 static void cr_live_reach_as(CrLive *lv, int t, int bound) {
   Compiler *c = lv->c;
   Scope *sc = &c->scopes[t];
   /* (asked at the mark, held or not: a held scope let through later by
-     another way counts as called, which only keeps its refusals) */
+     another way than its miscalls counts as called, which only keeps its
+     refusals) */
   int first_call = g_cr_by != CR_BY_MISCALL && !sc->reach_called && !sc->reach_sent;
   if (g_cr_by == CR_BY_MISCALL) sc->reach_miscalled = 1;
   else if (g_cr_by == CR_BY_SEND) sc->reach_sent = 1;
@@ -1377,7 +1386,7 @@ static void cr_live_retry(CrLive *lv, int *head) {
     int bound = lv->pend_mark[t] == 2;
     lv->pend_mark[t] = 0;
     int by = g_cr_by;
-    g_cr_by = CR_BY_RETRY;
+    g_cr_by = cr_held_miscalled(lv, t) ? CR_BY_MISCALL : CR_BY_RETRY;
     cr_live_reach_as(lv, t, bound);
     g_cr_by = by;
   }
@@ -1487,7 +1496,13 @@ static void cr_live_all(CrLive *lv) {
     lv->pend_c[k] = -2;   /* every singleton method is reached as before */
   }
   for (int t = 0; t < lv->c->nscopes; t++)
-    if (lv->pend_mark[t]) { lv->pend_mark[t] = 0; cr_live_reach_as(lv, t, 1); }
+    if (lv->pend_mark[t]) {
+      int by = g_cr_by;
+      if (cr_held_miscalled(lv, t)) g_cr_by = CR_BY_MISCALL;
+      lv->pend_mark[t] = 0;
+      cr_live_reach_as(lv, t, 1);
+      g_cr_by = by;
+    }
 }
 
 /* Does a user/reopened method on Object, Kernel, BasicObject, Module,
@@ -1916,11 +1931,16 @@ static void cr_live_end(CrLive *lv) {
 
 /* The scopes of a name, from `first` along `link`, that can take `argc`
    positional arguments: a call by name with a count the call shows
-   ("\x04<count> <name>", compute_reachable) */
-static void cr_reach_counted(CrLive *lv, int first, const int *link, int argc, int on_instance) {
-  for (int t = first; t >= 0; t = link[t])
-    if (cr_name_reaches(lv->c, t, on_instance) && !cr_reach_settled(lv->c, t) && cplan_def_takes_argc(lv->c, t, argc))
-      cr_live_reach(lv, t);
+   ("\x04<count> <name>", compute_reachable). With all, the others too: as
+   only miscalled where the count raises before the body runs (cr_miscalls) */
+static void cr_reach_counted(CrLive *lv, int first, const int *link, int argc, int on_instance, int all) {
+  for (int t = first; t >= 0; t = link[t]) {
+    if (all && !on_instance ? lv->c->scopes[t].replaced : !cr_name_reaches(lv->c, t, on_instance)) continue;
+    if (!all && !cplan_def_takes_argc(lv->c, t, argc)) continue;
+    if (all && cr_miscalls(lv->c, t, argc)) g_cr_by = CR_BY_MISCALL;
+    if (!cr_reach_settled(lv->c, t)) cr_live_reach(lv, t);
+    g_cr_by = CR_BY_CALL;
+  }
 }
 
 /* Whether a class or module anywhere extends module `mod`, directly or
@@ -2426,7 +2446,8 @@ static void cr_mark_dyn(CrReachCtx *R, const char *dn) {
    (comp_scope_only_sent). "\x02<name>" is a runtime-name send's arm.
    "\x03<name>" is a call on a known instance (excluding class methods).
    "\x05<name>" is a call on a class or module (class-side scopes only).
-   "\x04<count> [\x03]<name>" restricts by known positional argument count.
+   "\x04<count> [\x03]<name>" restricts by known positional argument count,
+   and "\x04<count>m [\x03]<name>" reaches the rest as only miscalled.
    "\x06<name>\x1f<mark>" parks a forwarding method_missing arm until <name>
    arrives; "\x07" opens all parked arms; "\x08" suppresses fw_seen recording.
    None of these reaches a replaced method version, which only bound "\x01"
@@ -2503,7 +2524,7 @@ static void cr_mark_name1(CrReachCtx *R, const char *mn) {
       const char *sk = sp_namef(&skn, "\x04%s", nm);
       cr_cn_add(R, mn);
       cr_cn_add(R, sk);
-      cr_reach_counted(&R->lv, cr_sn_first(R, nm + in), R->sn_link, atoi(mn + 1), in);
+      cr_reach_counted(&R->lv, cr_sn_first(R, nm + in), R->sn_link, atoi(mn + 1), in, nm[-2] == 'm');
     }
     break;
   }

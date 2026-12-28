@@ -39791,7 +39791,7 @@ static int cr_call_argc(const NodeTable *nt, int id) {
    before the body of mi runs? Not said of a method with an anonymous `*`,
    `**` or `...` (a parameter of no name, or a generated `__` one): a direct
    call of it is not judged (rest_shortfall_required) and runs the body. */
-static int cr_miscalls(Compiler *c, int mi, int argc) {
+int cr_miscalls(Compiler *c, int mi, int argc) {
   const Scope *m = &c->scopes[mi];
   if (argc < 0 || cplan_def_takes_argc(c, mi, argc)) return 0;
   for (int i = 0; i < m->nparams; i++)
@@ -39829,15 +39829,19 @@ static int cr_add_targets(Compiler *c, int id, int sup, char ***out, int *n, int
   return ntg;
 }
 
-/* "\x04<count> <mark>" for a call whose argument count is known and whose
-   targets the plan lists (cr_add_targets): the scopes of the name that can
-   take the count are reached by name. NULL for a call whose targets the
-   plan cannot list: it reaches every scope of the name. */
+/* The mark by name of a call whose argument count is known. "\x04<count>
+   <mark>" where the plan lists its targets (cr_add_targets): the scopes of the name that can
+   take the count are reached by name. Where the plan cannot list them (more
+   than CPT_MAX, a receiver of no type), "\x04<count>m <mark>": every scope of
+   the name is reached, one that cannot take the count as only miscalled. NULL
+   for a call that does not show its count: it reaches every scope of the
+   name. */
 static const char *cr_count_name(Compiler *c, const NodeTable *nt, int id, const char *mark,
                                  SpName *buf, char ***out, int *n, int *ncap) {
   int argc = cr_call_argc(nt, id);
-  if (argc < 0 || cr_add_targets(c, id, 0, out, n, ncap) == CPT_UNKNOWN) return NULL;
-  return sp_namef(buf, "\x04%d %s", argc, mark);
+  if (argc < 0) return NULL;
+  int listed = cr_add_targets(c, id, 0, out, n, ncap) != CPT_UNKNOWN;
+  return sp_namef(buf, "\x04%d%s %s", argc, listed ? "" : "m", mark);
 }
 
 /* See compiler.h. */
@@ -40176,7 +40180,8 @@ static int cr_collect_node_marks(Compiler *c, const NodeTable *nt, int id,
   }
   /* Once the types are settled, a plain name, or one on a known instance,
      reaches the scopes of that name that can take the call's argument count
-     (cr_count_name, compute_reachable). A 0-argument `r.attribute` kept a
+     (cr_count_name, compute_reachable), and past the targets the plan
+     lists the others as only miscalled. A 0-argument `r.attribute` kept a
      2-parameter `attribute` alive, and with it a define_method whose name
      is not literal. */
   /* A class body's call on self that the plan binds to one class method

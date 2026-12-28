@@ -1,0 +1,32 @@
+2
+7
+[1, 1]
+3
+go: undefined method 'only' for main :only [4]
+paren: undefined method 'bare' for main :bare []
+keyword: "undefined method 'pair' for main"
+with_block: undefined method 'each_of' for main :each_of [1]
+on_self: undefined method 'only' for main :only [1]
+attr: undefined method 'slot' for main :slot []
+define_method: undefined method 'made' for main :made [2]
+alias: undefined method 'other' for main :other []
+member: undefined method 'member' for main :member []
+class_method: undefined method 'on_class' for main :on_class []
+of_module: undefined method 'in_module' for main :in_module [7]
+used: undefined method 'only' for main :only [1]
+assigned: undefined method 'only' for main :only [8]
+in_block: undefined method 'only' for main :only [1]
+outer: undefined method 'only' for main :only [4]
+cond: :not_called
+cond: undefined method 'only' for main :only [9]
+rescued: ["undefined method 'only' for main", :only, [10]]
+with_ivar: undefined method 'only' for main :only [1]
+[4, 5, 6, 7, 4]
+sent: 8
+computed: [2, 2]
+method: 8
+attr: nil
+define_method: 2
+alias: 7
+member: "six"
+other: undefined method 'only' for an instance of Object :only [4]

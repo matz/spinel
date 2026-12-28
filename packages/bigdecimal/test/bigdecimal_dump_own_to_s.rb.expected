@@ -1,0 +1,12 @@
+2.0
+18:0.15e1
+true
+false
+true
+true
+true
+ArgumentError: invalid value for BigDecimal(): ""
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of true into String
+TypeError: no implicit conversion of Integer into String
+TypeError: load failed: invalid character in the marshaled string

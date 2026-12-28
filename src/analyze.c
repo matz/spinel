@@ -49867,20 +49867,19 @@ static int splat_disp_resolve(Compiler *c, int id, const int *argv, int argc,
 
 /* Account for one user scope's positional/keyword/rest arity in the dispatch
    range. Returns 0 when the scope cannot be covered by fixed-length arms. */
-static int splat_widen_one_scope(const NodeTable *nt, const Scope *s, SplatDispPlan *P) {
+static int splat_widen_one_scope(Compiler *c, const NodeTable *nt, Scope *s, SplatDispPlan *P) {
   if (s->rest_idx >= 0 && (P->odyn || !P->ex_local || (splat_builtin_arity(P->cnm) < 0 && !P->str_any)))
     return 0;
   if (s->rest_idx >= 0) P->urest = 1;
   P->nuser++;
   int pn = s->def_node >= 0 ? nt_ref(nt, s->def_node, "parameters") : -1, kn = 0;
   if (pn >= 0) nt_arr(nt, pn, "keywords", &kn);
-  if (kn > 0) P->ukw = 1;
-  int req = 0;
-  for (int p = 0; p < s->nparams; p++)
-    if (s->pdefault && s->pdefault[p] < 0 && p != s->rest_idx) req++;
+  if (kn > 0 || s->kwrest_idx >= 0) P->ukw = 1;
+  /* (a keyword, required or not, and a `**kw` are no positionals: neither count takes them) */
+  int req, npos;
+  positional_arity(c, s, &req, &npos);
   if (req < P->lo) P->lo = req;
-  /* (a `**kw` is no positional: the counts the arity message names stop at the last positional) */
-  int npos = s->kwrest_idx >= 0 ? s->nparams - 1 : s->nparams;
+  if (s->rest_idx >= 0) npos++;
   if (npos > P->hi) P->hi = npos;
   return 1;
 }
@@ -49932,10 +49931,10 @@ static int splat_disp_widen_user_scopes(Compiler *c, SplatDispPlan *P) {
       for (int ti = 0; ti < ntgt; ti++) {
         int tm = to[ti];
         if (tm < 0 || tm == si) continue;
-        const Scope *ts = &c->scopes[tm];
+        Scope *ts = &c->scopes[tm];
         if (ts->name && sp_streq(ts->name, cnm)) continue;
         if (ts->entry != ENTRY_NONE || ts->kwrest_idx >= 0) return 0;
-        if (!splat_widen_one_scope(nt, ts, P)) return 0;
+        if (!splat_widen_one_scope(c, nt, ts, P)) return 0;
       }
       continue;
     }
@@ -49947,9 +49946,16 @@ static int splat_disp_widen_user_scopes(Compiler *c, SplatDispPlan *P) {
         P->variadic = 2;
         continue;
       }
-      if (!sp_streq(cnm, "[]")) return 0;
+      /* (a name of splat_builtin_arity's is read to the builtin's count where the dispatch declines: the
+         method would get a nil for an element there is not, or lose one there is. A call with a `**` operand
+         is left to the `**` split.) */
+      int cn = 0;
+      const int *cv = nt_call_args(nt, id, &cn);
+      int kwh = nt_argv_kwh(nt, cv, cn);
+      if (!sp_streq(cnm, "[]") &&
+          (splat_builtin_arity(cnm) < 0 || P->odyn || (kwh >= 0 && nt_hash_has_splat(nt, kwh)))) return 0;
     }
-    if (!splat_widen_one_scope(nt, s, P)) return 0;
+    if (!splat_widen_one_scope(c, nt, s, P)) return 0;
   }
   if (P->hi > 8) return 0;
   if (P->urest) { P->mhi = P->hi; P->hi = 8; }
@@ -50171,7 +50177,7 @@ static int splat_disp_build_len_arm(Compiler *c, const SplatDispPlan *P, const i
   }
   int cl = splat_disp_new_call(c, P, 1, 1);
   nt_node_set_ref(nt, cl, "block",
-                  P->fwd_blk && !(P->del_blk && m != 1) ? nt_clone_subtree(nt, P->blk) :
+                  P->fwd_blk && !(P->del_blk && m != 1 && !P->nuser) ? nt_clone_subtree(nt, P->blk) :
                   P->vob ? (m == 0 ? P->blk : P->vob_test && P->bxl ? nt_clone_subtree(nt, P->blk) : -1) :
                   P->blk >= 0 && (m == 1 || P->odyn || P->dyn_blk || P->ctor >= 0) ?
                   (P->bxh >= 0 || P->dyn_blk || P->ctor_convert ? nt_clone_subtree(nt, P->blk) : P->blk) : -1);

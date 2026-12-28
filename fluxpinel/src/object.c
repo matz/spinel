@@ -264,12 +264,21 @@ static int fx_class_hook_name(const FxClass *k, const char *name) {
   return 0;
 }
 
+/* Generated singleton APIs of a Struct.new / Data.define record class. */
+static int fx_record_smethod_name(int record, const char *s) {
+  if (!record) return 0;
+  if (!strcmp(s, "new") || !strcmp(s, "[]") || !strcmp(s, "members") || !strcmp(s, "inspect")) return 1;
+  return record == FX_REC_STRUCT && !strcmp(s, "keyword_init?");
+}
+
 static int fx_builtin_anc_has(const FxClass *k, sp_sym name);
 static int fx_undef_in(const FxClass *k, sp_sym name, int singleton);
+static int fx_record_smethod_defined(const FxClass *k, sp_sym name, int inherit);
 static int fx_basic_private(const char *name);
 /* Whether CRuby has a builtin method of the name for the class or module k itself. */
 static int fx_builtin_smethod(const FxClass *k, const char *name) {
   const sp_sym s = sp_sym_intern(name);
+  if (fx_record_smethod_defined(k, s, 1)) return 1;
   while (k && k->cls_id >= FX_CLS_BASE && !k->is_module) k = k->super;
   if (!k) k = L.object;
   if (fx_row_own_singleton(k->name, name)) return 1;   /* (ahead of Class and Module: Struct.new) */
@@ -352,6 +361,29 @@ static FxClass *fx_meta_of(FxClass *k);
 static FxEntry *fx_entry_up(const FxEntry *e);
 static const FxMethodTable *fx_entry_table(const FxEntry *e);
 static int fx_entry_meta(const FxEntry *e);
+static int fx_record_smethod_has(const FxClass *mod, sp_sym name) {
+  const FxClass *att = mod->attached;
+  return att && fx_record_smethod_name(att->record, sp_sym_to_s(name));
+}
+
+/* Whether k's singleton chain resolves name to a generated record singleton
+   method before a user definition, undef, or builtin module method.
+   When inherit is 0, checks k's own singleton class alone. */
+static int fx_record_smethod_defined(const FxClass *k, sp_sym name, int inherit) {
+  if (!k) return 0;
+  if (!inherit)
+    return fx_record_smethod_name(k->record, sp_sym_to_s(name)) && !fx_table_get(&k->smethods, name);
+  const FxClass *rk = fx_record_of(k);
+  if (!rk || !fx_record_smethod_name(rk->record, sp_sym_to_s(name))) return 0;
+  for (const FxEntry *e = fx_meta_of((FxClass *)k)->chain; e && fx_entry_meta(e); e = fx_entry_up(e)) {
+    if (e->bare) continue;
+    if (fx_table_get(fx_entry_table(e), name)) return 0;
+    if (fx_record_smethod_has(e->mod, name)) return 1;
+    if (fx_builtin_module_has(e->mod, name)) return 0;
+  }
+  return 0;
+}
+
 static int fx_builtin_entry_has(const FxClass *mod, sp_sym name);
 static int fx_undef_in(const FxClass *k, sp_sym name, int singleton) {
   if (!L.nundefs) return 0;
@@ -362,6 +394,7 @@ static int fx_undef_in(const FxClass *k, sp_sym name, int singleton) {
       if (e->bare) continue;
       const FxMethod *m = fx_table_get(fx_entry_table(e), name);
       if (m) return m->kind == FX_M_UNDEF;
+      if (fx_record_smethod_has(e->mod, name)) return 0;
       if (e->mod->is_module && fx_builtin_entry_has(e->mod, name)) return 0;
     }
     return 0;
@@ -1831,6 +1864,8 @@ static FxMethod *fx_find_smethod(const FxClass *c, sp_sym name) {
     if (e->bare) continue;
     FxMethod *m = fx_table_get(fx_entry_table(e), name);
     if (m) return m->kind == FX_M_UNDEF ? NULL : m;
+    /* a generated record class's own singleton APIs shadow parent overrides */
+    if (fx_record_smethod_has(e->mod, name)) return NULL;
     /* a builtin module has the method: it answers, not a later entry */
     if (fx_builtin_module_has(e->mod, name)) return NULL;
   }
@@ -1908,6 +1943,7 @@ static FxMethod *fx_find_super(const FxClass *c, const FxMethod *m, const FxEntr
       *found = e;
       return s->kind == FX_M_UNDEF ? NULL : s;
     }
+    if (c->attached && fx_record_smethod_has(e->mod, name)) return NULL;
     if (fx_builtin_module_has(e->mod, name)) return NULL;
     /* a builtin class's own native method comes before modules included in
        that class (or later ancestors), unless overridden in the class's table */
@@ -4426,6 +4462,8 @@ static sp_RbVal fx_respond_to_as(sp_RbVal r, sp_RbVal a, sp_RbVal all, int hook_
   const char *mn = fx_name_arg(a);
   sp_sym s = sp_sym_intern(mn);
   FxMethod *pm = r.tag == SP_TAG_CLASS ? fx_find_smethod(fx_class_value(r), s) : NULL;
+  if (r.tag == SP_TAG_CLASS && !pm && fx_record_smethod_defined(fx_class_value(r), s, 1))
+    return sp_box_bool(1);
   /* an undef of the name hides the builtin answers, and the hook still runs for it, as in CRuby */
   const int hidden = !pm && fx_undef_hides(r, s);
   if (!pm && !hidden) pm = fx_find_method(fx_lookup_class(r), s);
@@ -5727,12 +5765,15 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
       const int inherit = argc == 1 || sp_poly_truthy(argv[1]);
       FxMethod *m = inherit ? fx_find_smethod(k->attached, ms) : fx_table_get(&k->attached->smethods, ms);
       if (m && m->kind == FX_M_UNDEF) m = NULL;
+      int vis = m ? (int)m->vis : fx_record_smethod_defined(k->attached, ms, inherit) ? FX_VIS_PUBLIC : -1;
       /* past the singleton classes, the methods of Module or Class: of the program, then the builtin ones */
-      const int up = inherit && !m && !fx_undef_in(k->attached, ms, 1);
+      const int up = inherit && vis < 0 && !fx_undef_in(k->attached, ms, 1);
       const FxClass *of = fx_builtin(k->attached->is_module ? "Module" : "Class");
-      if (up) m = fx_find_method(of, ms);
-      int vis = m ? (int)m->vis : -1;
-      if (!m && (up || (!inherit && k->attached->cls_id < FX_CLS_BASE && !fx_table_get(&k->attached->smethods, ms))) &&
+      if (up) {
+        m = fx_find_method(of, ms);
+        if (m) vis = (int)m->vis;
+      }
+      if (vis < 0 && (up || (!inherit && k->attached->cls_id < FX_CLS_BASE && !fx_table_get(&k->attached->smethods, ms))) &&
           !(up && fx_undef_in(of, ms, 0))) {
         /* (a builtin class has its own first, Kernel.puts and File.open, and Integer has no new) */
         const FxClass *own = k->attached;

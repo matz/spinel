@@ -22548,7 +22548,15 @@ void emit_poly_vis_precheck(Compiler *c, int id, int tv, const char *stage, Buf 
         emit_poly_dispatch_key(c, tv, 1, 1, poly_exc_cand(c, vnm), b);
         buf_printf(b, "; (void)_t%d; ", tk);
       }
-      buf_printf(b, "if (_t%d == %d", tk, k);
+      int num = k == comp_core_class(c, CORE_NUMERIC);
+      buf_printf(b, "if (%s_t%d == %d", num ? "(" : "", tk, k);
+      if (num) {   /* (the key names no Rational and no Complex, which a named call's does) */
+        CplanNumericKeys keys = cplan_numeric_keys(c, vnm);
+        if (keys.rational == k)
+          buf_printf(b, " || (_t%d.tag == SP_TAG_OBJ && (_t%d.cls_id == SP_BUILTIN_RATIONAL || _t%d.cls_id == SP_BUILTIN_BIG_RATIONAL))", tv, tv, tv);
+        if (keys.complex_key == k) buf_printf(b, " || (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_COMPLEX)", tv, tv);
+        buf_puts(b, ")");
+      }
       if (nt_safe_nav(nt, id)) buf_printf(b, " && _t%d.tag != SP_TAG_NIL", tv);
       buf_printf(b, ") { sp_exc_stage_recv(_t%d); %s", tv, stage);
       emit_vis_raise_boxed(vis, vnm, tv, b);

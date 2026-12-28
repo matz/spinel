@@ -4996,21 +4996,31 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p, int flags) {
     cplan_root_reopen(c, id, name, bn, CORE_OBJECT, p);
 }
 
+/* Does Object's method of name hold Rational's own (else Complex's), behind a guard of the class
+   (desugar_object_method_builtin_overrides)? */
+static int numeric_behind_object_fold(Compiler *c, const char *name, int rational) {
+  int oc = comp_core_class(c, CORE_OBJECT), om = oc >= 0 ? call_target(c, -1, oc, name, CT_OWN, NULL) : -1;
+  int od = om >= 0 ? c->scopes[om].def_node : -1;
+  return od >= 0 && nt_int(c->nt, od, rational ? "fold_rational" : "fold_complex", 0);
+}
+/* Is the program's method of name in Numeric one of a module it includes, which Numeric's own builtin is ahead of? */
+static int numeric_builtin_ahead(Compiler *c, const char *name) {
+  int nc = comp_core_class(c, CORE_NUMERIC), nm = nc >= 0 ? call_target(c, -1, nc, name, CT_OWN, NULL) : -1;
+  return nm >= 0 && c->scopes[nm].origin_module_ci && !c->scopes[nm].is_prepend_copy && core_method_vis("Numeric", name, 0, NULL) > 0;
+}
 /* See call_plan.h. */
 int cplan_numeric_reach(Compiler *c, int id, TyKind rt, const char *name) {
-  if (rt == TY_INT || rt == TY_FLOAT || rt == TY_BIGINT) return 1;
+  /* (Numeric's own builtin is ahead of a module Numeric includes) */
+  if (rt == TY_INT || rt == TY_FLOAT || rt == TY_BIGINT) return !name || !numeric_builtin_ahead(c, name);
   if ((rt != TY_RATIONAL && rt != TY_COMPLEX) || !name) return 0;
   const char *cls = core_class_name(core_of_type(rt));
   int nc = comp_core_class(c, CORE_NUMERIC), oc = comp_core_class(c, CORE_OBJECT);
   int own = comp_core_class(c, core_of_type(rt));
   if (own >= 0 && call_target(c, id, own, name, CT_OWN, NULL) >= 0) return 0;
-  int om = oc >= 0 ? call_target(c, -1, oc, name, CT_OWN, NULL) : -1, od = om >= 0 ? c->scopes[om].def_node : -1;
-  if (od >= 0 && nt_int(c->nt, od, rt == TY_RATIONAL ? "fold_rational" : "fold_complex", 0)) return 0;
+  if (numeric_behind_object_fold(c, name, rt == TY_RATIONAL)) return 0;
   if (nc < 0 || (oc >= 0 && root_guard_marked(c, name) && root_guard_admits(c, oc, name, cls))) return 0;
   if (core_method_vis("Numeric", name, 1, NULL) > 0 && core_method_vis(cls, name, 1, NULL) == 0) return 0;
-  /* (Numeric's own builtin is ahead of a module Numeric includes) */
-  int nm = nc >= 0 ? call_target(c, -1, nc, name, CT_OWN, NULL) : -1;
-  if (nm >= 0 && c->scopes[nm].origin_module_ci && !c->scopes[nm].is_prepend_copy && core_method_vis("Numeric", name, 0, NULL) > 0) return 0;
+  if (numeric_builtin_ahead(c, name)) return 0;
   return !cplan_call_enforces_vis(c, id) || cplan_method_vis(c, id, nc, name, 0, NULL) == SP_VIS_PUBLIC;
 }
 
@@ -27377,7 +27387,7 @@ static int cpoly_arm_classes(Compiler *c, int id, const char *name, int *ks) {
 static int numeric_scalar_key(Compiler *c, int own, int numeric, const char *cls, const char *name) {
   if (name && builtin_method_known(cls, name)) return own;
   if (own >= 0 && (!name || call_target(c, -1, own, name, CT_METHODS, NULL) >= 0)) return own;
-  return numeric;
+  return name && numeric_builtin_ahead(c, name) ? own : numeric;
 }
 
 /* Rational and Complex have their own builtin identities. Only redirect
@@ -27385,6 +27395,7 @@ static int numeric_scalar_key(Compiler *c, int own, int numeric, const char *cls
    Complex undefines positive?. */
 static int numeric_object_key(Compiler *c, int numeric, int mi, const char *cls, const char *name) {
   if (builtin_method_known(cls, name) || core_method_undefined(cls, name)) return -1;
+  if (numeric_behind_object_fold(c, name, sp_streq(cls, "Rational")) || numeric_builtin_ahead(c, name)) return -1;
   int k = comp_builtin_class_named(c, cls);
   if (k >= 0 && k != numeric) {
     int t = call_target(c, -1, k, name, CT_METHODS, NULL);

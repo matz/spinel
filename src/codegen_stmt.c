@@ -68,7 +68,7 @@ static int arg_static_nomethod(Compiler *c, int arg) {
   return unsup_message(c, arg, "call", g_cg.self.emitting_class_id, msg, sizeof msg) == CR_NOMETHOD;
 }
 /* See codegen_internal.h. */
-int operand_only_raises(Compiler *c, int node) {
+static int operand_raises(Compiler *c, int node, int nav) {
   const NodeTable *nt = c->nt;
   for (int d = 0; d < 64; d++) {
     node = nt_paren_single(nt, node);
@@ -77,13 +77,15 @@ int operand_only_raises(Compiler *c, int node) {
     const char *nm = nt_str(nt, node, "name");
     int recv = nt_ref(nt, node, "receiver"), argc = 0;
     const int *argv = nt_call_args(nt, node, &argc);
-    if (!nm || recv < 0) return 0;
+    if (!nm || recv < 0 || (!nav && nt_safe_nav(nt, node))) return 0;
     if (argc == 0 && is_unary_sign(nm)) node = recv;
     else if (argc == 1 && is_arith_op(nm) && ty_is_int_or_float(repr_as_ty(c, recv))) node = argv[0];
     else return 0;
   }
   return 0;
 }
+int operand_only_raises(Compiler *c, int node) { return operand_raises(c, node, 1); }
+int operand_always_raises(Compiler *c, int node) { return operand_raises(c, node, 0); }
 void emit_puts_one(Compiler *c, int arg, Buf *b, int indent) {
   /* a splat argument expands each element as its own argument */
   if (emit_splat_io(c, arg, "sp_splat_puts(", b, indent)) return;

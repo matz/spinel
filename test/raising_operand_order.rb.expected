@@ -1,0 +1,23 @@
+add: [1, 2] undefined method 'nosuch' for an instance of Array
+sub: [1, 2] undefined method 'nosuch' for an instance of Array
+mul: [1, 2] undefined method 'nosuch' for an instance of Array
+div: [1, 2] undefined method 'nosuch' for an instance of Array
+mod: [1, 2] undefined method 'nosuch' for an instance of Array
+lt: [1, 2] undefined method 'nosuch' for an instance of Array
+eq: [1, 2] undefined method 'nosuch' for an instance of Array
+float: [1, 2] undefined method 'nosuch' for an instance of Array
+float mul: [1, 2] undefined method 'nosuch' for an instance of Array
+shift: [1, 2] undefined method 'nosuch' for an instance of Array
+and bits: [1, 2] undefined method 'nosuch' for an instance of Array
+pow: [1, 2] undefined method 'nosuch' for an instance of Array
+nested: [1, 2, 3] undefined method 'nosuch' for an instance of Array
+arg: [1, 2] undefined method 'nosuch' for an instance of Array
+call arg: [1, 2] undefined method 'nosuch' for an instance of Array
+no effect right: [1] undefined method 'nosuch' for an instance of Array
+good: [1, 2] no raise
+local kept: [1, 2] undefined method 'nosuch' for an instance of Array
+arg raise deep: [1, 2] undefined method 'nosuch' for an instance of Array
+ivar: [1, 2] undefined method 'nosuch' for an instance of Array
+interp: [1, 2] undefined method 'nosuch' for an instance of Array
+chain: [1, 2] undefined method 'nosuch' for an instance of Array
+condition: [1, 2] undefined method 'nosuch' for an instance of Array

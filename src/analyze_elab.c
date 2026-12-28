@@ -37026,6 +37026,25 @@ int elab_closed_early(Compiler *c, int cls, const char *name) {
   }
   return words > 0;
 }
+/* See analyze.h. */
+int elab_closing_words_late(Compiler *c, int k, const char *name, int cls) {
+  LoadRecord *r = c->lrec;
+  const LrHist *h = r && r->recorded && name ? lr_hist(r, k, 0, name, 0) : NULL;
+  int nd = 0;
+  const int *ds = comp_descendants(c, cls, &nd);
+  for (int j = 0; h && j < h->n; j++) {
+    const LrDef *v = &h->v[j];
+    if (v->kind != LR_UNDEF && v->kind != LR_VIS) continue;
+    if (v->unplaced || v->body) return 1;
+    LoadPoint p = elab_point_of(c, v->node);
+    if (p.region < 0) return 1;
+    for (int sg = 0; sg < 2; sg++) {
+      if (elab_class_live_at(c, cls, sg, p)) return 1;
+      for (int d = 0; d < nd; d++) if (elab_class_live_at(c, ds[d], sg, p)) return 1;
+    }
+  }
+  return 0;
+}
 /* An aliased constructor can create an object before the first
    construction lr_rta recognizes. Use the statements' run counts as
    well, including any inherited hook on the header itself. */

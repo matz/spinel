@@ -32729,6 +32729,59 @@ static Compiler *lr_fq_c;
 /* (the hook's parameter, which a plain super passes on; a `return` seen ahead of the statement asked) */
 static const char *lr_fq_param;
 static int lr_fq_ret;
+/* (the hook def whose supers lr_feat_super_plain reads, -1 where not known) */
+static int lr_fq_dn = -1;
+static const char *lr_feat_class_param_name(const NodeTable *nt, int dn);
+static int lr_fq_name_is(const NodeTable *nt, int node, const char *x) {
+  const char *n = node >= 0 ? nt_str(nt, node, "name") : NULL;
+  return n && x && sp_streq(n, x);
+}
+/* (is x an optional parameter of the hook def lr_fq_dn whose default is `[base]` of the parameter that takes the
+   class: `*x` then passes the class on, `def self.append_features(base, args = [base]) = super(*args)`) */
+static int lr_feat_opt_holds_class(const NodeTable *nt, const char *x) {
+  int ps = lr_fq_dn >= 0 ? nt_ref(nt, lr_fq_dn, "parameters") : -1, n = 0;
+  const char *cp = lr_fq_dn >= 0 ? lr_feat_class_param_name(nt, lr_fq_dn) : NULL;
+  if (ps < 0 || !cp || !x || sp_streq(x, cp)) return 0;
+  const int *v = nt_arr(nt, ps, "optionals", &n);
+  for (int i = 0; i < n; i++) {
+    if (!lr_fq_name_is(nt, v[i], x)) continue;
+    int d = nt_ref(nt, v[i], "value"), en = 0;
+    if (d < 0 || nt_kind(nt, d) != NK_ArrayNode) return 0;
+    const int *ev = nt_arr(nt, d, "elements", &en);
+    return en == 1 && nt_kind(nt, ev[0]) == NK_LocalVariableReadNode && lr_fq_name_is(nt, ev[0], cp);
+  }
+  return 0;
+}
+/* Does `*x`, `**x` or `&x` (form 0, 1 or 2) of the local x, in a super of the hook def lr_fq_dn, pass on what
+   Module's hook takes? The mixin passes one class. So the parameter that takes it gives one value to `*base`, and
+   `**base` or `&base` raises TypeError. A rest gives its values to `*r`, a keyword rest none to `**k`, a block
+   parameter nil to `&b`. Any other parameter holds its default: `[]` for `*o`, `{}` for `**o`, nil for `&o`.
+   `def self.append_features(base, b = 1) = super(base, &b)` raises TypeError in CRuby */
+static int lr_feat_fwd_local_ok(const NodeTable *nt, const char *x, int form) {
+  if (lr_fq_dn < 0) return 1;
+  int ps = nt_ref(nt, lr_fq_dn, "parameters");
+  if (!x || ps < 0) return 0;
+  const char *cp = lr_feat_class_param_name(nt, lr_fq_dn);
+  if (cp && sp_streq(x, cp)) return form == 0;
+  int r = nt_ref(nt, ps, "rest"), kr = nt_ref(nt, ps, "keyword_rest"), b = nt_ref(nt, ps, "block");
+  if (r >= 0 && nt_kind(nt, r) == NK_RestParameterNode && lr_fq_name_is(nt, r, x)) return form == 0;
+  if (kr >= 0 && nt_kind(nt, kr) == NK_KeywordRestParameterNode && lr_fq_name_is(nt, kr, x)) return form == 1;
+  if (b >= 0 && lr_fq_name_is(nt, b, x)) return form == 2;
+  const char *arrs[] = { "optionals", "keywords" };
+  for (int a = 0; a < 2; a++) {
+    int n = 0;
+    const int *v = nt_arr(nt, ps, arrs[a], &n);
+    for (int i = 0; i < n; i++) {
+      if (!lr_fq_name_is(nt, v[i], x)) continue;
+      int d = nt_ref(nt, v[i], "value"), dn = 0;
+      NodeKind dk = d >= 0 ? nt_kind(nt, d) : NK_NONE;
+      if (form == 0 && dk == NK_ArrayNode) { nt_arr(nt, d, "elements", &dn); return dn == 0 || lr_feat_opt_holds_class(nt, x); }
+      if (form == 1 && dk == NK_HashNode) { nt_arr(nt, d, "elements", &dn); return dn == 0; }
+      return form == 2 && dk == NK_NilNode;
+    }
+  }
+  return 0;
+}
 /* Is node a, an argument of a super, the hook's parameter as it came: `base`, `*a`, `**kw`, `&blk` of a local
    (the parameter itself where the hook has one)? */
 static int lr_feat_super_arg_plain(const NodeTable *nt, int a) {
@@ -32739,7 +32792,8 @@ static int lr_feat_super_arg_plain(const NodeTable *nt, int a) {
     if (e >= 0 && k == NK_SplatNode && nt_kind(nt, e) == NK_ArrayNode) { nt_arr(nt, e, "elements", &en); return en == 0; }
     /* (`&nil` passes no block) */
     if (e >= 0 && k == NK_BlockArgumentNode && nt_kind(nt, e) == NK_NilNode) return 1;
-    return e < 0 || nt_kind(nt, e) == NK_LocalVariableReadNode;
+    return e < 0 || (nt_kind(nt, e) == NK_LocalVariableReadNode &&
+                     lr_feat_fwd_local_ok(nt, nt_str(nt, e, "name"), k == NK_SplatNode ? 0 : 2));
   }
   if (k == NK_KeywordHashNode) {
     int en = 0;
@@ -32747,7 +32801,8 @@ static int lr_feat_super_arg_plain(const NodeTable *nt, int a) {
     for (int i = 0; i < en; i++) {
       if (nt_kind(nt, ev[i]) != NK_AssocSplatNode) return 0;
       int v = nt_ref(nt, ev[i], "value");
-      if (v >= 0 && nt_kind(nt, v) != NK_LocalVariableReadNode) return 0;
+      if (v >= 0 && (nt_kind(nt, v) != NK_LocalVariableReadNode || !lr_feat_fwd_local_ok(nt, nt_str(nt, v, "name"), 1)))
+        return 0;
     }
     return 1;
   }
@@ -32771,13 +32826,14 @@ static int lr_feat_super_plain(const NodeTable *nt, int s) {
          passes one argument, so `def append_features(base, *a) = super(*a)` passes none) */
       int e = nt_ref(nt, av[i], "expression");
       if (e >= 0 && nt_kind(nt, e) == NK_ArrayNode) continue;
-      if (!lr_fq_param || (e >= 0 && sp_streq(nt_str(nt, e, "name"), lr_fq_param))) spl++;
+      if (!lr_fq_param || (e >= 0 && (sp_streq(nt_str(nt, e, "name"), lr_fq_param) ||
+                                      lr_feat_opt_holds_class(nt, nt_str(nt, e, "name"))))) spl++;
     }
     else if (k == NK_ForwardingArgumentsNode) spl++;
   }
-  /* (Module#append_features takes one class: the parameter once, or a splat that may hold it; `super(base, base)` or
-     `super(*[])` raises ArgumentError) */
-  return pos == 1 || (pos == 0 && spl > 0);
+  /* (Module#append_features takes one class: the parameter once, or one splat that may hold it; `super(base, base)`,
+     `super(*args, *args)` or `super(*[])` raises ArgumentError) */
+  return (pos == 1 && spl == 0) || (pos == 0 && spl == 1);
 }
 /* Is every super of an inert hook body hb plain? */
 static int lr_feat_supers_plain(const NodeTable *nt, int hb) {
@@ -32959,7 +33015,13 @@ static int lr_feat_value_literal(const NodeTable *nt, int d) {
     for (int i = 0; i < en; i++) {
       NodeKind ek = nt_kind(nt, ev[i]);
       if (ek == NK_AssocNode) {
-        if (!lr_feat_value_literal(nt, nt_ref(nt, ev[i], "key")) || !lr_feat_value_literal(nt, nt_ref(nt, ev[i], "value"))) return 0;
+        /* (a key is hashed: `{ self => 1 }` calls the module's own `hash`. Only a key whose hash runs no code of the
+           program: nil, true, false, a number, a Symbol or a String) */
+        int ky = nt_ref(nt, ev[i], "key");
+        NodeKind kk = ky >= 0 ? nt_kind(nt, ky) : NK_NONE;
+        if (kk != NK_NilNode && kk != NK_TrueNode && kk != NK_FalseNode && kk != NK_IntegerNode && kk != NK_FloatNode &&
+            kk != NK_SymbolNode && kk != NK_StringNode) return 0;
+        if (!lr_feat_value_literal(nt, nt_ref(nt, ev[i], "value"))) return 0;
       } else if (k == NK_ArrayNode && ek != NK_SplatNode && ek != NK_AssocSplatNode) {
         if (!lr_feat_value_literal(nt, ev[i])) return 0;
       } else return 0;
@@ -32995,6 +33057,21 @@ static int lr_feat_opt_defaults_nil(Compiler *c, const NodeTable *nt, int dn) {
 /* (statement s in the order it runs: a begin, parentheses or a rescue modifier is read through, `return super rescue
    nil`, `begin; super(base); return; end`; any other statement holds a return only after a super has run. 0 where a
    return may run first) */
+/* (operand a of a return, read through parentheses and their statements: a super there surely runs; any other
+   operand that holds a super, `return (c ? super : nil)`, only after one has run) */
+static int lr_feat_ret_operand(const NodeTable *nt, int a, int depth, int *seen) {
+  if (a < 0) return 1;
+  NodeKind k = nt_kind(nt, a);
+  if (depth < 64 && k == NK_ParenthesesNode) return lr_feat_ret_operand(nt, nt_ref(nt, a, "body"), depth + 1, seen);
+  if (depth < 64 && k == NK_StatementsNode) {
+    int m = 0;
+    const int *b = nt_arr(nt, a, "body", &m);
+    for (int i = 0; i < m; i++) if (!lr_feat_ret_operand(nt, b[i], depth + 1, seen)) return 0;
+    return 1;
+  }
+  if (nt_is_super_kind(k)) { *seen = 1; return 1; }
+  return *seen || !lr_node_has_super(nt, a);
+}
 static int lr_feat_sbr_walk(const NodeTable *nt, int s, int *seen) {
   if (s < 0) return 1;
   NodeKind k = nt_kind(nt, s);
@@ -33026,20 +33103,8 @@ static int lr_feat_sbr_walk(const NodeTable *nt, int s, int *seen) {
   if (k == NK_ReturnNode) {
     int ar = nt_ref(nt, s, "arguments"), an = 0;
     const int *av = ar >= 0 ? nt_arr(nt, ar, "arguments", &an) : NULL;
-    /* (`return (super(base))`, through any depth of parentheses around the one statement) */
-    int a0 = an == 1 ? av[0] : -1;
-    for (int g = 0; a0 >= 0 && g < 64; g++) {
-      NodeKind ak = nt_kind(nt, a0);
-      if (ak == NK_ParenthesesNode) { a0 = nt_ref(nt, a0, "body"); continue; }
-      if (ak == NK_StatementsNode) {
-        int m = 0;
-        const int *b = nt_arr(nt, a0, "body", &m);
-        a0 = m == 1 ? b[0] : -1;
-        continue;
-      }
-      break;
-    }
-    if (a0 >= 0 && nt_is_super_kind(nt_kind(nt, a0))) *seen = 1;
+    /* (its operands run first, each in order: `return super`, `return (super(base))`, `return (super(base); nil)`) */
+    for (int i = 0; i < an; i++) if (!lr_feat_ret_operand(nt, av[i], 0, seen)) return 0;
     return *seen;
   }
   if (!*seen && nt_subtree_has_kind(nt, s, NK_ReturnNode)) return 0;
@@ -33089,14 +33154,20 @@ static const char *lr_feat_class_param_name(const NodeTable *nt, int dn) {
   if (nreq == 1) return nt_kind(nt, rq[0]) == NK_RequiredParameterNode ? nt_str(nt, rq[0], "name") : NULL;
   return nreq == 0 && nopt > 0 ? nt_str(nt, op[0], "name") : NULL;
 }
-static int lr_feat_hook_forwards(Compiler *c, const NodeTable *nt, int hb, int dn) {
-  if (!lr_feat_takes_one(nt, dn)) return 0;
-  if (!lr_node_has_super(nt, hb) || !lr_feat_super_before_return(nt, hb)) return 0;
+/* (do def dn's parameters take the mixin's one class quietly: no default that runs code, no required keyword, and no
+   bare super that passes an extra parameter on. `def self.append_features(base, x = log(:d)) = super(base)` runs log
+   in CRuby, and a required keyword raises ArgumentError) */
+static int lr_feat_params_quiet(Compiler *c, const NodeTable *nt, int hb, int dn) {
   if (!lr_feat_opt_defaults_nil(c, nt, dn) || lr_feat_bare_super_extra(nt, hb, dn)) return 0;
   int ps = dn >= 0 ? nt_ref(nt, dn, "parameters") : -1, kn = 0;
   const int *kv = ps >= 0 ? nt_arr(nt, ps, "keywords", &kn) : NULL;
   for (int i = 0; i < kn; i++) if (nt_kind(nt, kv[i]) == NK_RequiredKeywordParameterNode) return 0;
   return 1;
+}
+static int lr_feat_hook_forwards(Compiler *c, const NodeTable *nt, int hb, int dn) {
+  if (!lr_feat_takes_one(nt, dn)) return 0;
+  if (!lr_node_has_super(nt, hb) || !lr_feat_super_before_return(nt, hb)) return 0;
+  return lr_feat_params_quiet(c, nt, hb, dn);
 }
 /* (does the hook def d, of a module xm that the hook's owner extends, only pass the mixin on with its super, as the
    builder's hook does: one plain def that surely ran, in a module with no mixin of its own, whose body is inert and
@@ -33110,10 +33181,13 @@ static int lr_feat_ext_hook_forwards(Compiler *c, int xm, const LrDef *d) {
   /* (its supers pass on its own parameter that takes the class, not the outer hook's: `def append_features(target,
      base = nil) = super(base)` passes nil) */
   const char *was = lr_fq_param;
+  int was_dn = lr_fq_dn;
   lr_fq_param = lr_feat_class_param_name(nt, d->node);
+  lr_fq_dn = d->node;
   int ok = lr_feat_body_inert(nt, hb) && lr_feat_supers_plain(nt, hb) && !lr_feat_super_block_lit(nt, hb) &&
            lr_feat_hook_forwards(c, nt, hb, d->node);
   lr_fq_param = was;
+  lr_fq_dn = was_dn;
   return ok;
 }
 /* Does every other def of v's hook that may be the one the mixin at p runs, back to the last entry that surely ran,
@@ -33137,10 +33211,13 @@ static int lr_feat_hist_defs_ok(Compiler *c, const LrEvent *v, int dn, LoadPoint
     if (e->node != dn) {
       int hb = nt_ref(nt, e->node, "body");
       const char *was = lr_fq_param;
+      int was_dn = lr_fq_dn;
       lr_fq_param = lr_feat_class_param_name(nt, e->node);
+      lr_fq_dn = e->node;
       int ok = lr_feat_hook_forwards(c, nt, hb, e->node) && !lr_feat_super_block_lit(nt, hb) &&
                ((lr_feat_body_inert(nt, hb) && lr_feat_supers_plain(nt, hb)) || lr_feat_body_quiet(c, nt, hb, lr_fq_param));
       lr_fq_param = was;
+      lr_fq_dn = was_dn;
       if (!ok) return 0;
     }
     if (!e->may) break;
@@ -33194,6 +33271,8 @@ static void lr_feat_left_raise(Compiler *c, const LrEvent *v, int node, int hb, 
   if (is_builder && (lr_feat_has_kind(nt, hb, NK_RescueModifierNode) || lr_feat_has_kind(nt, hb, NK_RescueNode)) &&
       lr_prog_may_freeze(c))
     goto feat_raise;
+  /* (the hook left unrun skips its parameters' defaults too: one that runs code makes the statement raise) */
+  if (!lr_feat_params_quiet(c, nt, hb, dn)) goto feat_raise;
   if (lr_feat_body_inert(nt, hb) && lr_feat_supers_plain(nt, hb) &&
       (!is_builder || lr_feat_builder_super_only(c, nt, v, hb, dn, p))) return;
   /* (in a builder's block too, a hook of only its supers mixes the module in and does nothing else; not a super
@@ -33751,6 +33830,7 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
       if (hb >= 0 && param && target_cls >= 0) lr_feat_scan_unproven_deps(r, nt, hb, target_cls, node, param);
       int spans0 = out ? out->n : 0;
       lr_fq_param = qparam;   /* (for the plain-super test of lr_feat_left_raise: `super(base)` passes the class on) */
+      lr_fq_dn = dn;
       lr_feat_left_raise(c, v, node, hb, dn, is_builder, sole, p, out);
       lr_fq_param = NULL;
       /* (the module's own hook, `def self.append_features(base)`, that calls a
@@ -33762,7 +33842,9 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
          `base.send(:include, M)`, any other statement) */
       int own_left = mxn && mcn && !(lr_defines(c->lrec, mxn) && an_user_method_reaches(c, mxn, 1)) &&
                      !(lr_defines(c->lrec, mcn) && an_user_method_reaches(c, mcn, 1)) &&
-                     !lr_feat_body_quiet(c, nt, hb, qparam) && !lr_feat_concern_marks(nt, hb);
+                     (!lr_feat_body_quiet(c, nt, hb, qparam) || !lr_feat_params_quiet(c, nt, hb, dn)) &&
+                     !lr_feat_concern_marks(nt, hb);
+      lr_fq_dn = -1;
       if (out && out->n == spans0 && ((own_left && (self_hook || sclass_hook || (ext_hook && v->cls != v->mod))) || ((self_hook || sclass_hook) && lr_hook_calls_self_toplevel(nt, hb, 0))) &&
           v->mod >= 0 && v->mod < c->nclasses) {
         const char *mn = class_ruby_name(c, v->mod);

@@ -1665,7 +1665,7 @@ static const FxBlock *fx_make_block(FxFrame *f, const pm_node_t *bn, FxBlock *li
      for it. A to_proc of the program is called; a value with none is a
      TypeError, as is a to_proc that answers no Proc. A Hash's to_proc
      is the lambda of fx_hash_core. */
-  if (fx_find_method(fx_lookup_class(v), fx_name_sym("to_proc")) || fx_is_hash(v)) {
+  if (fx_find_hook(v, "to_proc") || fx_is_hash(v)) {
     sp_RbVal pv = fx_send(v, "to_proc", 0, NULL);
     if (L.ctl != FX_CTL_NONE) return NULL;
     pv = fx_proc_in(pv);

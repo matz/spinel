@@ -1,0 +1,4 @@
+[:message, :message=, :other, :other=]
+[:to_s]
+[:cause]
+"own x"

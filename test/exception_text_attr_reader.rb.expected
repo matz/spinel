@@ -1,0 +1,23 @@
+"read a"
+4
+"#<Read: Read>"
+"read a"
+"read b"
+nil
+"attr b"
+"read b"
+"up read b"
+:message
+"b"
+"set"
+"set!"
+"d"
+:why
+["here"]
+nil
+"x"
+0
+Read
+"read f"
+[:code, :message]
+"read g"

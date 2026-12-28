@@ -18,6 +18,7 @@ int enum_block_alone(const NodeTable *nt, int call);
 int *an_build_parent_index(const NodeTable *nt, int n0);
 int call_block_shared(const NodeTable *nt, int id, int blk);
 void cdef_stmt_arms(const NodeTable *nt, int n, int **out, int *nout);
+int disp_missing_call(Compiler *c, int recv, const char *nm, const int *argv, int argc);
 int dsend_poly_builtin_classes(Compiler *c, const char **out, int cap);
 EnumNameAlias *ena_find(const char *nm);
 int enum_name_alias_checks(Compiler *c);

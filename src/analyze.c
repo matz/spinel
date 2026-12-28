@@ -36402,7 +36402,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_reopened_op_write", desugar_reopened_op_write(c));          /* v += x with Integer#+ reopened -> v = v + x */
   AN_STEP_V("desugar_rescue_eqq", desugar_rescue_eqq(c));   /* rescue M, M with its own === -> rescue M === $! */
   /* builtins/integer.rb, float.rb, comparable.rb: the same idea, one more
-     container per file (analyze_desugar.c's sp_bx_* table) */
+     container per file (analyze_desugar_builtins.c's sp_bx_* table) */
   AN_STEP_V("desugar_builtin_scalar_defs", desugar_builtin_scalar_defs(c));
   prog_settle_files(c);                  /* (a file no live require reaches is dropped; one a nested require places is placed) */
   lower_run(c, &lc, LW_SINGLETON_CLASS_DEFINE_METHOD); /* singleton_class.define_method -> define_singleton_method */
@@ -37646,7 +37646,7 @@ static void an_phase_pre_fixpoint(Compiler *c) {
        their per-call-site copies, and enumerator.rb's `__enumw_<m>`) is
        never in value position: its name
        would only add a string per call site to the symbol table. The
-       Integer/Float/Comparable containers (analyze_desugar.c's sp_bx_*
+       Integer/Float/Comparable containers (analyze_desugar_builtins.c's sp_bx_*
        tables) share this same "generic def cloned per call site" shape
        enumerable.rb pioneered, but this exclusion was never extended to
        them -- invisible for Integer/Float's narrower methods, but a

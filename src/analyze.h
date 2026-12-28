@@ -1797,7 +1797,7 @@ int elab_header_core_owner(const Compiler *c, int node);
 const char *key_name(const Compiler *c, int n);
 const char *const_path_builtin_name(const Compiler *c, int n);   /* analyze_util.c: the builtin a constant path names whole, or NULL */
 /* Does the program define `===` on Class or Module, which every `K === v`
-   with K a class calls (analyze_desugar.c)? */
+   with K a class calls (analyze_desugar_builtins.c)? */
 int class_case_eq_defined(Compiler *c, int pred);
 /* ...and the class a class builder's write opens (`X = Struct.new(:a) do`,
    `k = Data.define(:a) do`), -1 for a write no builder made a class at */
@@ -2182,9 +2182,9 @@ TyKind an_poly_concrete(Compiler *c, int id, const char *name, TyKind t);
 TyKind infer_type(Compiler *c, int id);
 #endif
 /* Does a receiver of type `rt` have a real method named `name`, among the
-   per-call-site-cloned generic Enumerable names (analyze_desugar.c's
+   per-call-site-cloned generic Enumerable names (analyze_desugar_builtins.c's
    builtin_enum_name_index list) or transform_keys!/transform_values!?
-   Used by rt_probe_answer (analyze_desugar.c) for a respond_to? probe on
+   Used by rt_probe_answer (analyze_desugar_builtins.c) for a respond_to? probe on
    one of these names, which the one-shot rewrites that actually type
    them never reach (K-026 cause A). */
 int rt_probe_answer(Compiler *c, int id, int *yes);   /* the respond_to? probes' answer: 1 when a probe types or a builtin receiver has the name (*yes); 0 where none was synthesized */

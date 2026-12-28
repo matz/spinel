@@ -6,12 +6,12 @@
 # spliced ahead of it (spinel_parse.c's sp_splice_builtin_extras), and the
 # analyzer rewrites every definition into a top-level function that takes
 # the receiver as its first parameter, the same mechanism
-# builtins/enumerable.rb uses (analyze_desugar.c, desugar_builtin_scalar_defs
+# builtins/enumerable.rb uses (analyze_desugar_builtins.c, desugar_builtin_scalar_defs
 # / desugar_builtin_scalar_calls). A run-time-typed (poly) receiver is NOT
 # rewritten onto these definitions: it keeps using the existing runtime
 # dispatch (sp_poly_int_*, lib/spinel_rt.h), which already answers every
 # name below correctly for both a small Integer and a Bignum -- see the
-# mechanism's own comment in analyze_desugar.c for why duplicating that
+# mechanism's own comment in analyze_desugar_builtins.c for why duplicating that
 # split was not worth the added rewrite surface.
 #
 # A method that is never called never reaches the generated C. Write these

@@ -15113,7 +15113,7 @@ static int cvb_name_may_split(const char *nm) {
 }
 /* NoMethodError for a receiver held for dispatch. The message names
    its actual class, and the exception keeps the arguments of the miss. */
-static int disp_missing_call(Compiler *c, int recv, const char *nm, const int *argv, int argc) {
+int disp_missing_call(Compiler *c, int recv, const char *nm, const int *argv, int argc) {
   NodeTable *nt = (NodeTable *)c->nt;
   char head[160];
   snprintf(head, sizeof head, "undefined method '%s' for ", nm);
@@ -60607,7 +60607,6 @@ static int mm_call(Compiler *c, NodeTable *nt, int id, int r, const char *nm, in
 static int mm_new_type_pred(NodeTable *nt, int id, int rr, const char *pred_name, const char *cls_name);
 static int mm_or_pred(NodeTable *nt, int id, int acc, int q);
 static int mm_bin_node(NodeTable *nt, int id, const char *kind, int l, int r);
-static int mm_if_call(NodeTable *nt, int id, int pred, int yes, int no, int *else_stmts);
 /* The method_missing of the program's that answers instances of class k, or k itself (cm), at call id; -1 for none */
 static int mm_side_user(Compiler *c, int id, int k, int cm) {
   return cm ? call_target(c, id, k, "method_missing", CT_CMETHOD, NULL) : mm_user(c, id, k);
@@ -74662,6 +74661,7 @@ void analyze_desugar_caches_free(Compiler *c) {
   free(ad->bec.calls); free(ad->bec.in_default); free(ad->bec.chained);
   free(ad->bec_direct.ids);
   free(ad->bsc.calls);
+  for (int i = 0; i < ad->bx_seq.len; i++) free(ad->bx_seq.name[i]);
   anh_free(&ad->bs_def_runs.yes);
   anh_free(&ad->bs_def_runs.no);
   free(ad->mm_super.memo);

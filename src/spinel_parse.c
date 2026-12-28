@@ -4563,7 +4563,7 @@ static void sp_lib_dir(const char *exe_path, char *lib_dir, size_t lib_dir_n);
    The names builtins/enumerable.rb defines: the analyzer rewrites a call to
    one of them on an Enumerable receiver into a call of the top-level
    function the definition becomes (desugar_builtins). Stored as a heap copy
-   so analyze_desugar.c can append user-defined Enumerable methods. */
+   so analyze_desugar_builtins.c can append user-defined Enumerable methods. */
 char **sp_builtin_enum_names = NULL;
 int sp_builtin_enum_names_n = 0;
 
@@ -4571,7 +4571,7 @@ int sp_builtin_enum_names_n = 0;
    Same load-if-mentioned idea as enumerable.rb above, generalized to a
    small table so a new container is one more row here plus its own file
    under builtins/ and its own desugar container/prefix in
-   analyze_desugar.c (desugar_builtin_scalar_defs / _calls). Two
+   analyze_desugar_builtins.c (desugar_builtin_scalar_defs / _calls). Two
    differences from enumerable.rb, both because these are optional and
    younger: (1) a missing file is not an error -- a container with no
    builtins/<name>.rb yet simply is not loaded, whereas enumerable.rb's
@@ -4596,7 +4596,7 @@ static SpBuiltinExtra sp_builtin_extras[] = {
 };
 #define SP_BUILTIN_EXTRA_N ((int)(sizeof(sp_builtin_extras) / sizeof(sp_builtin_extras[0])))
 
-/* Accessors for analyze_desugar.c (desugar_builtin_scalar_defs/_calls):
+/* Accessors for analyze_desugar_builtins.c (desugar_builtin_scalar_defs/_calls):
    sp_builtin_extras is static to this file, and its `names` arrays are
    populated lazily when boot libraries are scanned, which by the time
    analysis runs has already happened for every extra a program's source

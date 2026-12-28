@@ -2,7 +2,7 @@
 # Ruby (builtins/comparable.rb) for a CONCRETE Integer, Bignum or Float
 # receiver. The one-argument (Range) clamp, a String receiver and a user
 # class with its own `<=>` all stay on the pre-existing C emitters -- see
-# the SP_BX_COMPARABLE receiver rule in analyze_desugar.c for the two gaps
+# the SP_BX_COMPARABLE receiver rule in analyze_desugar_builtins.c for the two gaps
 # that rule the last two out.
 
 # between?

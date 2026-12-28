@@ -636,7 +636,7 @@ static int enum_reopen_is_late(const NodeTable *nt) {
   int all = 0, ahead = 0;
   NT_FOREACH_KIND(nt, NK_ModuleNode, md) all += enum_own_reopening(nt, md);
   if (!all || enum_prog_has_hooks(nt, 1) || nt_nroots(nt) < 1) return 1;
-  NT_FOREACH_KIND(nt, NK_PreExecutionNode, pre) return 1;
+  NT_FOREACH_KIND(nt, NK_PreExecutionNode, pre) { (void)pre; return 1; }
   char *seen = sp_xcalloc((size_t)nt_nroots(nt), 1);
   seen[0] = 1;
   (void)enum_leading(nt, 0, seen, !enum_prog_has_hooks(nt, 0), &ahead);
@@ -2506,13 +2506,15 @@ static const LowerRow *enum_walk_row_unbroken(const NodeTable *nt, int id) {
    method of the program's what it answers; anything else is not known to
    be one. */
 static int enum_gen_param(VoWalk *w, Compiler *c, const Scope *sc, int pi, int depth);
-/* Set while the walk asks of a boxed receiver (enum_walk_steps_code_poly): a value of a type that is no Enumerator
-   takes the call as written, so it is no other Enumerator */
-static int ew_poly_walk;
 static int enum_is_a_named(Compiler *c, const char *rn, const char *cls);
-/* Set while the walk asks for a call whose helper answers a gsub's steps less well than the emitters do
-   (enum_walk_gsub_kept), so a gsub is no generator to it */
-static int ew_no_gsub;
+/* Walk context for enum_not_generator_node:
+   - poly_walk: asking of a boxed receiver; any non-Enumerator concrete type takes the call as written
+   - no_gsub: the call's helper answers a gsub's steps less well than the emitters do (enum_walk_gsub_kept) */
+typedef struct {
+  Compiler *c;
+  int poly_walk;
+  int no_gsub;
+} EnumWalkCtx;
 /* Is n a blockless gsub or gsub!, whose steps run the substitution (sp_gsub_run_pull), or the pairs of one
    (`s.gsub(re).with_index`)? */
 static int enum_gsub_walk(Compiler *c, int n) {
@@ -2540,9 +2542,10 @@ static int enum_walk_gsub_kept(const NodeTable *nt, int id, const char *hn) {
   return an != 1 || nt_kind(nt, av[0]) != NK_IntegerNode || nt_int(nt, av[0], "value", 0) <= 0;
 }
 static VoAction enum_not_generator_node(VoWalk *w, int n, int depth, void *ud) {
-  Compiler *c = (Compiler *)ud;
+  const EnumWalkCtx *ew = (const EnumWalkCtx *)ud;
+  Compiler *c = ew->c;
   const NodeTable *nt = c->nt;
-  if (ew_poly_walk) {
+  if (ew->poly_walk) {
     TyKind t = infer_type(c, n);
     if (t != TY_POLY && t != TY_ENUMERATOR && t != TY_UNKNOWN) return VO_STOP_0;
   }
@@ -2573,7 +2576,7 @@ static VoAction enum_not_generator_node(VoWalk *w, int n, int depth, void *ud) {
         call_target(c, n, -1, nm, CT_TOP, NULL) < 0) return VO_STOP_0;
     if (blk < 0 && r >= 0 && nt_ref(nt, n, "arguments") < 0 && sp_streq(nm, "cycle") && ty_is_array(infer_type(c, r)))
       return VO_STOP_0;
-    if (!ew_no_gsub && enum_gsub_walk(c, n)) return VO_STOP_0;
+    if (!ew->no_gsub && enum_gsub_walk(c, n)) return VO_STOP_0;
     if (blk < 0 && r >= 0 && (is_each_window(nm) || is_each_name(nm))) {
       int rg = nt_paren_single(nt, r);
       TyKind rty = infer_type(c, r);
@@ -2627,7 +2630,8 @@ static int enum_gen_param(VoWalk *w, Compiler *c, const Scope *sc, int pi, int d
    either way, with their element types kept, and so do the Enumerators
    whose block form is not a walk of their steps (a blockless take_while's,
    a to_enum of a method of several values). */
-static int enum_walk_steps_code(Compiler *c, int recv) {
+static int enum_walk_steps_code(Compiler *c, int recv, int poly_walk, int no_gsub) {
+  EnumWalkCtx ctx = { c, poly_walk, no_gsub };
   VoConfig cfg = {
     .flags = VO_FOLLOW_VP | VO_VP_FOLLOW_RETURN | VO_FOLLOW_LOCALS | VO_LOCAL_PLAIN_ONLY | VO_LOCAL_BAIL_OP | VO_FOLLOW_CALLS,
     .max_depth = 8,
@@ -2638,14 +2642,7 @@ static int enum_walk_steps_code(Compiler *c, int recv) {
     .on_node = enum_not_generator_node,
     .on_vp_special = NULL
   };
-  return !vo_walk_run(c, &cfg, recv, c);
-}
-/* The same question of a boxed receiver: is every Enumerator it may hold a generator's, or one with no end? */
-static int enum_walk_steps_code_poly(Compiler *c, int recv) {
-  ew_poly_walk = 1;
-  int r = enum_walk_steps_code(c, recv);
-  ew_poly_walk = 0;
-  return r;
+  return !vo_walk_run(c, &cfg, recv, &ctx);
 }
 
 /* The helpers a boxed receiver's call takes by enum_walk_poly_split: the forms whose emitter reads a boxed value
@@ -2825,7 +2822,7 @@ int desugar_enum_walk_calls(Compiler *c) {
     int args = nt_ref(nt, id, "arguments");
     int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
     TyKind rt = infer_type(c, recv);
-    ew_no_gsub = enum_walk_gsub_kept(nt, id, hn);
+    int no_gsub = enum_walk_gsub_kept(nt, id, hn);
     /* a boxed receiver that may hold an Enumerator the walk takes, and whose Enumerators are all generators or
        endless ones (with a breaking block too: any other keeps its path): a test of the value at the run */
     /* (zip's helper reads the other side by index: an Array, which the run tells of a boxed one) */
@@ -2837,7 +2834,7 @@ int desugar_enum_walk_calls(Compiler *c) {
     if (rt == TY_POLY && enum_walk_poly_helper(hn) && !nt_int(nt, id, "enum_walk_kept", 0) && cls_fact_may_hold_builtin(c, recv, CORE_ENUMERATOR) &&
         !nt_str(nt, nt_ref(nt, id, "block"), "sym_proc") &&
         comp_builtin_kind_reopen_mi(c, id, TY_ENUMERATOR, nt_str(nt, id, "name")) < 0 &&
-        enum_walk_steps_code_poly(c, recv) &&
+        enum_walk_steps_code(c, recv, 1, no_gsub) &&
         call_target(c, -1, -1, hn, CT_TOP | CT_SHARED, NULL) >= 0) {
       if (enum_walk_poly_split(c, id, hn, ary_arg)) changed = 1;
       continue;
@@ -2847,7 +2844,7 @@ int desugar_enum_walk_calls(Compiler *c) {
        its own way, nor a name the program gives Enumerator itself) */
     if (stepped && (nt_str(nt, nt_ref(nt, id, "block"), "sym_proc") ||
                     comp_builtin_kind_reopen_mi(c, id, TY_ENUMERATOR, nt_str(nt, id, "name")) >= 0 ||
-                    !enum_walk_steps_code(c, recv))) continue;
+                    !enum_walk_steps_code(c, recv, 0, no_gsub))) continue;
     if (call_target(c, -1, -1, hn, CT_TOP | CT_SHARED, NULL) < 0) continue;
     if (ary_arg) {
       if (enum_walk_poly_split(c, id, hn, 1)) changed = 1;
@@ -7169,7 +7166,7 @@ static int bx_name_removed(Compiler *c, const char *name) {
 static void bx_instantiate_call_sites(Compiler *c, BxAnchor *A, const BxTables *T, int n0,
                                       int **nb, int *nbn, int *cap) {
   NodeTable *nt = (NodeTable *)c->nt;
-  static char *seq_name[256]; static int seq_n[256]; static int nseq = 0;   /* across calls, as above */
+  AnDesugarCaches *ad = ad_caches(c);
   /* one copy per call site, exactly as desugar_builtins does for enumerable.rb
      (a shared definition would carry the union of every call site's argument
      types onto every site). The program's own sites come in prog_sort order;
@@ -7272,10 +7269,11 @@ static void bx_instantiate_call_sites(Compiler *c, BxAnchor *A, const BxTables *
         /* numbered per method in source order, as desugar_builtins numbers its copies */
         char base[224]; snprintf(base, sizeof base, "%s%s", sp_bx_prefix[bx], cn0);
         int seq = -1;
-        for (int si = 0; si < nseq; si++) if (sp_streq(seq_name[si], base)) { seq = seq_n[si]++; break; }
-        if (seq < 0 && nseq < (int)(sizeof seq_n / sizeof seq_n[0])) {
-          seq_name[nseq] = sp_xstrdup(base);
-          seq = 0; seq_n[nseq++] = 1;
+        for (int si = 0; si < ad->bx_seq.len; si++)
+          if (sp_streq(ad->bx_seq.name[si], base)) { seq = ad->bx_seq.n[si]++; break; }
+        if (seq < 0 && ad->bx_seq.len < (int)(sizeof ad->bx_seq.n / sizeof ad->bx_seq.n[0])) {
+          ad->bx_seq.name[ad->bx_seq.len] = sp_xstrdup(base);
+          seq = 0; ad->bx_seq.n[ad->bx_seq.len++] = 1;
         }
         char cn[256];
         if (seq >= 0) snprintf(cn, sizeof cn, "%s__%d", base, seq);

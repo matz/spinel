@@ -116,6 +116,8 @@ typedef struct AnDesugarCaches {
   struct { const NodeTable *nt; int *ids, n, cap, upto; } bec_direct;
   /* desugar_builtin_scalar_calls */
   struct { AdNtStamp stamp; int *calls, ncalls, ccalls; } bsc;
+  /* bx_instantiate_call_sites */
+  struct { char *name[256]; int n[256]; int len; } bx_seq;
   /* bs_def_may_run_block */
   struct { AdNtStamp stamp; ANameHash yes, no; } bs_def_runs;
   /* method_missing super memos, send gather, copy map */

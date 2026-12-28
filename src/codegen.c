@@ -33155,8 +33155,8 @@ static void emit_sym_rt(Compiler *c, Buf *b) {
                      ns, ns > 0 ? "sp_sym_names[id]" : "sp_str_empty", ns, ns, ns);
     /* The final static table sets the boundary. Like CRuby, report a
        dynamic name without a method ID through Symbol#name's frozen handle. */
-    buf_printf(b, "static sp_RbVal sp_sym_missing_name(sp_int id){return id < %d ? sp_box_sym(id)"
-                  " : sp_box_nullable_obj(sp_sym_name_handle((sp_sym)id), SP_BUILTIN_STRBUF); }\n", ns);
+    buf_printf(b, "static sp_RbVal sp_sym_missing_name(sp_int id)"
+                  "{return sp_sym_missing_name_in(&sp_sym_name_tab,&sp_fstr_tab,&sp_fzl_lits,id,%d);}\n", ns);
     /* sp_sym_intern keeps strlen semantics for its argument: generated code
        calls it with BARE C literals, which have no marker byte in front, and
        asking sp_str_byte_len for one reads past the object. A caller that HAS

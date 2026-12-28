@@ -1264,6 +1264,17 @@ int comp_class_owned_const(Compiler *c, int k, const char *nm, const int *cands,
   }
   return -1;
 }
+/* The slot of a constant NM a write through a value held aside (desugar_value_path_write), or its _sp_of, _sp_on */
+const LocalVar *const_aside_slot(Compiler *c, const char *nm, const char *tail) {
+  int k = nm ? comp_class_at_ruby_path(c, "SpinelPathConst") : -1;
+  if (k < 0) return NULL;
+  char leaf[300];
+  snprintf(leaf, sizeof leaf, "%s%s", nm, tail);
+  int *cands, n = comp_const_tail_cands(c, leaf, &cands);
+  int is_cls = 0, ci = const_path_value_or_class(c, k, leaf, cands, n, &is_cls);
+  free(cands);
+  return ci >= 0 && !is_cls ? &c->consts[ci] : NULL;
+}
 /* Constants are looked up by name on every read the analysis types, and a
    large program has thousands: a hash over the names, rebuilt when the table
    grows or moves (its names are unique, interned by comp_const_intern). */

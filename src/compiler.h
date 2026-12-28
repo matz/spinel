@@ -3017,6 +3017,7 @@ int comp_gvar_is_interp_flag(const char *name);
 LocalVar *comp_const(Compiler *c, const char *name);
 int comp_const_tail_cands(Compiler *c, const char *nm, int **out);
 int comp_class_owned_const(Compiler *c, int k, const char *nm, const int *cands, int ncands);
+const LocalVar *const_aside_slot(Compiler *c, const char *nm, const char *tail);   /* compiler.c: a constant held aside (vpw_aside) */
 const char *comp_class_ruby_leaf(const Compiler *c, int k);
 /* a class's enclosing class changed: the class path table is old */
 void comp_class_path_moved(void);
@@ -3370,6 +3371,7 @@ int        const_get_value_guard(Compiler *c, int recv, int rk, const char *cgn,
 int        const_path_value_const(Compiler *c, int k, const char *nm, const int *cands, int ncands); /* what `m::NM` reads for m = class K: K's chain, not Object's (-1: NameError) */
 const LocalVar *const_value_path_top(Compiler *c, const char *nm); /* the top-level NM `Object::NM` reads through a value, or NULL */
 int        const_path_value_class(Compiler *c, int k, const char *nm); /* the class nested as NM in K's chain, -1 for none */
+int        const_value_chain(Compiler *c, int k, const char *nm, int *out, int cap); /* the value constants a read tries in turn */
 int        const_path_value_or_class(Compiler *c, int k, const char *nm, const int *cands, int ncands, int *cls); /* the first of either in K's chain */
 int        const_written_through_value(Compiler *c, const char *nm); /* `m::NM = v` / const_set with m a value: no chain can be read for NM */
 const char *time_strict_parser_call(Compiler *c, int id);

@@ -1,0 +1,28 @@
+1
+1
+1
+true
+false
+"constant"
+[:SIZE]
+[]
+"mixed"
+"mixed"
+"constant"
+1
+"constant"
+1
+"constant"
+uninitialized constant Kid::SIZE
+uninitialized constant Low::GONE
+nil
+[]
+uninitialized constant Low::GONE
+0
+0
+"constant"
+0
+4
+0
+4
+[:SIDES]

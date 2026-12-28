@@ -38777,6 +38777,16 @@ ElabConstFallback *elab_const_fallbacks(Compiler *c, int node, const char *curre
   /* Lexical owners precede the innermost class's ancestors. An
      explicit Object is lexical even below BasicObject. */
   int first = LR_UNKNOWN_CLASS;
+  LrWalker w = { .own = lr_const_fallback_owner, .mixin = lr_const_fallback_mixin, .path = &f.path };
+  /* `C::X` asks C and its ancestors, short of Object */
+  if (nt_kind(c->nt, node) == NK_ConstantPathNode) {
+    int pn = nt_ref(c->nt, node, "parent");
+    first = pn >= 0 && nt_is_const_ref_kind(nt_kind(c->nt, pn)) ? const_node_class_index(c, pn) : LR_UNKNOWN_CLASS;
+    if (first < 0 || first == comp_core_class(c, CORE_OBJECT)) return NULL;
+    f.below_object = 1;
+    if (!lr_const_fallback_owner(&f, first, 0)) lr_walk(c, &w, &f, first, 0, 0);
+    goto done;
+  }
   int hc = (int)nt_int(c->nt, node, "hook_cref", 0) - 1, switched = 0;
   for (int g = lr_cref_step(c, r->st[p.seq].frame, hc, &switched); g >= 0;
        g = lr_cref_step(c, r->st[g].frame, hc, &switched)) {
@@ -38788,7 +38798,6 @@ ElabConstFallback *elab_const_fallbacks(Compiler *c, int node, const char *curre
   }
   /* Start with the first lexical owner's mixins. The ordinary ancestor
      walk also visits each inherited owner's mixins before its parent. */
-  LrWalker w = { .own = lr_const_fallback_owner, .mixin = lr_const_fallback_mixin, .path = &f.path };
   if (first >= 0) {
     f.below_object = class_below_object(c, first);
     if (!lr_walk(c, &w, &f, first, 0, 0) && !f.below_object) lr_const_fallback_owner(&f, LR_MAIN, 0);

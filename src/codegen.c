@@ -5755,10 +5755,16 @@ static void emit_iter_collect_max_proc(void) {
 
 /* The class's #each in a form that takes a real block, or -1. A `def each(&b)`
    already does; a `def each; ...yield...; end` has a proc-form clone (#3399). */
+/* Is the walk at site the call's own `each`, which runs the receiver's #each and never its #to_a? */
+static int iter_walks_own_each(Compiler *c, int site) {
+  return nt_kind(c->nt, site) == NK_CallNode && nt_name_is(c->nt, site, SYM_EACH);
+}
 static int iter_each_proc_form(Compiler *c, int site, int k) {
   /* (the walk asks every class of the program: one no definition answers `each` asks nothing of the record) */
   MethodLookup kml = { .def_class = -1 };
-  int mi = comp_name_responder(c, k, "each", 0) >= 0 ? cplan_implied_target(c, site, -1, k, "each", 0, &kml) : -1;
+  int own = iter_walks_own_each(c, site);
+  int mi = comp_name_responder(c, k, "each", 0) < 0 ? -1
+         : own ? call_target(c, site, k, "each", CT_METHODS, &kml) : cplan_implied_target(c, site, -1, k, "each", 0, &kml);
   if (mi < 0 && kml.why == MLW_RECORD) return -1;
   /* an #each reopened on Object reaches every instance, but a user class's
      chain does not name Object: the poly dispatch serves it as its default
@@ -5768,7 +5774,7 @@ static int iter_each_proc_form(Compiler *c, int site, int k) {
     int oc = comp_core_class(c, CORE_OBJECT);
     MethodLookup oml = { .def_class = -1 };
     if (oc >= 0 && oc != k) {
-      mi = cplan_implied_target(c, site, -1, oc, "each", 0, &oml);
+      mi = own ? call_target(c, site, oc, "each", CT_METHODS, &oml) : cplan_implied_target(c, site, -1, oc, "each", 0, &oml);
       if (oml.def_class != oc) mi = -1;
     }
   }
@@ -5948,7 +5954,7 @@ static void iter_norm_arms(Compiler *c, int site, int tv, Buf *b) {
     if (!c->classes[k].instantiated) continue;
     /* (an Array or Hash subclass's box is its builtin's, which the walk reads) */
     if (g_iter_norm_max && comp_ary_root(c, k) >= 0 && !an_range_sub_own_each(c, k)) continue;
-    int mi = cplan_implied_target(c, site, -1, k, "to_a", 0, NULL);
+    int mi = iter_walks_own_each(c, site) ? -1 : cplan_implied_target(c, site, -1, k, "to_a", 0, NULL);
     /* a to_a forwarding its block has a proc-form clone; that is the emitted
        function for a call from poly dispatch (#3399) */
     { int pfi = mi >= 0 ? scope_proc_form_of(c, mi) : -1; if (pfi >= 0) mi = pfi; }

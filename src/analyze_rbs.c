@@ -3174,7 +3174,7 @@ static void strict_rbs_check_ivars(Compiler *c) {
                                      &reported, &nreported, &marks, &nmarks);
     }
     else if (nk == NK_CallNode) {
-      if (nt_int(nt, id, "rt_probe", 0)) continue;
+      if (nt_pass_flag(nt, id, NT_PF_RT_PROBE)) continue;
       const Scope *in = comp_scope_of(c, id);
       if (in && in->name && !in->reachable) continue;
       const char *nm = nt_str(nt, id, "name");
@@ -3442,7 +3442,7 @@ static void strict_rbs_check_calls(Compiler *c) {
   char _sn1[192], _sn2[192];
   unsigned char *param_reported = sp_xcalloc((size_t)(c->nscopes > 0 ? c->nscopes : 1) * 64, 1);
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    if (nt_int(nt, id, "rt_probe", 0)) continue;
+    if (nt_pass_flag(nt, id, NT_PF_RT_PROBE)) continue;
     const char *name = nt_str(nt, id, "name");
     if (!name) continue;
     const Scope *in = comp_scope_of(c, id);
@@ -3890,7 +3890,7 @@ void check_seed_contradictions(Compiler *c) {
      mapping in doubt, and a false error breaks a working build. */
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     /* a respond_to? probe (`recv.m(recv)`) is analysis-only and never emitted */
-    if (nt_int(nt, id, "rt_probe", 0)) continue;
+    if (nt_pass_flag(nt, id, NT_PF_RT_PROBE)) continue;
     const char *name = nt_str(nt, id, "name");
     if (!name) continue;
     /* not every call: one in a method codegen drops as dead is never emitted, and its arguments carry only what no caller bound */

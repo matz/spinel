@@ -3204,7 +3204,7 @@ int class_body_self_ci(Compiler *c, int node) {
   if (nt_pass_flag(nt, node, NT_PF_SCLASS_VALUE) || nt_int(nt, node, "ie_rself", 0)) return -1;
   int iec = ie_class_eval_target(c, node);
   if (iec >= 0 && iec < c->nclasses && c->classes[iec].name) return iec;
-  if (nt_int(nt, node, "ie_self", 0)) return -1;
+  if (nt_pass_flag(nt, node, NT_PF_IE_SELF)) return -1;
   int k = self_class_body(c, node);
   return k >= 0 && k < c->nclasses && c->classes[k].name ? k : -1;
 }
@@ -5343,7 +5343,7 @@ int ie_forwards_block_tail(Compiler *c, int node) {
   if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode || !call_forwards_own_block(c, node)) return 0;
   /* (a site that binds its receiver to the Proc at run time splices no
      block: the method answers what its one function returns, boxed) */
-  if (nt_int(nt, node, "ie_usite", 0)) return 0;
+  if (nt_pass_flag(nt, node, NT_PF_IE_USITE)) return 0;
   /* on self, or on a receiver of one known class, whose self the block takes
      (a boxed receiver is dispatched by class at run time: the block's value
      there is that of each class's body) */
@@ -7957,7 +7957,7 @@ int is_proc_literal(Compiler *c, int id) {
    Kernel method? */
 static int proc_ctor_version_sure(Compiler *c, int v) {
   return v >= 0 && v < c->nscopes && c->scopes[v].def_node >= 0 &&
-         !nt_int(c->nt, c->scopes[v].def_node, "cond_lone_disp", 0);
+         !nt_pass_flag(c->nt, c->scopes[v].def_node, NT_PF_COND_LONE_DISP);
 }
 /* Does receiverless `proc { }` or `lambda { }` id bind Kernel's own method, not a def of the program's
    (`def lambda = nil`)? For each self the call runs with (every object, where the tree lists none), the bare-call
@@ -8833,7 +8833,7 @@ static int method_obj_lookup(Compiler *c, int node, int *cls, int *sg) {
          mixin's class method runs there (not a self an instance_eval
          rebinds); bare in a class body: that class */
       if (k < 0 && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && ie_class_of(c, node) == -1 &&
-          !(recv >= 0 && (nt_int(nt, recv, "ie_rself", 0) || nt_int(nt, recv, "ie_self", 0)))) {
+          !(recv >= 0 && (nt_int(nt, recv, "ie_rself", 0) || nt_pass_flag(nt, recv, NT_PF_IE_SELF)))) {
         const Scope *ss = comp_scope_of(c, node);
         if (ss && ss->is_cmethod && ss->class_id >= 0) k = ss->class_id;
         else if (recv < 0) { int cb = self_class_body(c, node); k = cb >= 0 && cb < c->nclasses && c->classes[cb].name ? cb : -1; }
@@ -8992,7 +8992,7 @@ int method_obj_self_family(Compiler *c, int node, int **cls_out, int **mi_out) {
   const char *sym = method_sym_arg(c, node);
   if (!sym || cplan_builtin_call(c, node) || method_user_override_recv(c, node)) return 0;
   /* (a public_method keeps its own path: its visibility check reads the capture's static target) */
-  if (nt_int(nt, node, "public_capture", 0)) return 0;
+  if (nt_pass_flag(nt, node, NT_PF_PUBLIC_CAPTURE)) return 0;
   int recv = nt_ref(nt, node, "receiver"), sk;
   if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
     Scope *ss = comp_scope_of(c, node);
@@ -9628,7 +9628,7 @@ int bam_struct_member(Compiler *c, int mi) {
   const NodeTable *nt = c->nt;
   int dn = mi >= 0 ? c->scopes[mi].def_node : -1;
   const char *sym = dn >= 0 ? nt_str(nt, dn, "bam_sym") : NULL, *own;
-  if (!sym || !nt_int(nt, dn, "bam_accessor", 0) || nt_int(nt, dn, "bam_src", -1) >= 0) return 0;
+  if (!sym || !nt_pass_flag(nt, dn, NT_PF_BAM_ACCESSOR) || nt_int(nt, dn, "bam_src", -1) >= 0) return 0;
   int ci = bam_owner(c, mi, &own);
   if (ci < 0 || !c->classes[ci].is_struct) return 0;
   const char *base = setter_base(sym);
@@ -9693,7 +9693,7 @@ int method_recv_stamped(Compiler *c, int recv) {
     int mi = method_write_target(c, w);
     int dn = mi >= 0 ? c->scopes[mi].def_node : -1;
     if (dn < 0 || (!bam_poly_wrapper(c, mi) &&
-         nt_str(nt, dn, "bam_sym") && !nt_int(nt, dn, "bam_accessor", 0) && cplan_missing_guard(c, mi) < 0)) return 0;
+         nt_str(nt, dn, "bam_sym") && !nt_pass_flag(nt, dn, NT_PF_BAM_ACCESSOR) && cplan_missing_guard(c, mi) < 0)) return 0;
     n++;
   }
   return n > 0;

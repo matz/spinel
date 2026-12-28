@@ -4966,9 +4966,9 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
       }
       if (ne >= 0) res = "constant";
     }
-    /* `sym.to_proc` was lowered to a lambda before this point (the
-       "stp_arity" mark): it is still the Symbol's method, not an iterator */
-    else if (vk == NK_CallNode && nt_int(nt, v, "stp_arity", 0))
+    /* `sym.to_proc` was lowered to a lambda before this point
+       (NT_PF_STP_ARITY): it is still the Symbol's method, not an iterator */
+    else if (vk == NK_CallNode && nt_pass_flag(nt, v, NT_PF_STP_ARITY))
       res = "method";
     /* an iterator is an expression, whatever it calls */
     else if (vk == NK_CallNode && nt_kind(nt, nt_ref(nt, v, "block")) == NK_BlockNode)

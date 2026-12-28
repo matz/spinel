@@ -5254,7 +5254,7 @@ int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *kte
     buf_printf(b, "%ssp_raise_cls(\"ArgumentError\", \"%s\"); _t%d; })", els, am, tr);
   } else {
     /* (a bare name on the self a rebinding gave the block, ie_rself_give_self) */
-    int bare = argc == 0 && nt_int(c->nt, id, "rself_vcall", 0);
+    int bare = argc == 0 && nt_pass_flag(c->nt, id, NT_PF_RSELF_VCALL);
     buf_printf(b, "%ssp_raise_cls(\"%s\", sp_str_concat3(\"undefined %s '%s' for class \", "
                   "sp_class_to_s(_t%d), \"\")); _t%d; })", els, bare ? "NameError" : "NoMethodError",
                bare ? "local variable or method" : "method", name, tk, tr);
@@ -6734,7 +6734,7 @@ static int builtin_cls_reopen_answers(Compiler *c, int id, int recv, const char 
   return reopen_copy_cmethod(c, id, mm, name, 1) >= 0 && reopen_copy_cmethod(c, id, rc, name, 1) < 0;
 }
 const char *cls_value_raise_name(const NodeTable *nt, int id, const char *name) {
-  const char *wn = name && nt_int(nt, id, "mm_split", 0) && is_method_missing_method(name) ? nt_str(nt, id, "written_name") : NULL;
+  const char *wn = name && nt_pass_flag(nt, id, NT_PF_MM_SPLIT) && is_method_missing_method(name) ? nt_str(nt, id, "written_name") : NULL;
   return wn ? wn : name;
 }
 /* Keep the class and the arguments on the exception. Evaluate the
@@ -6831,7 +6831,7 @@ static int proc_value_may_rebind_self(Compiler *c) {
    answer it (cplan_const_cmethod_unanswered). */
 static int cmethod_self_call_class(Compiler *c, int id, int recv, int any, char *self_cls, size_t cap) {
   const NodeTable *nt = c->nt;
-  if (recv >= 0 && (nt_kind(nt, recv) != NK_SelfNode || nt_int(nt, recv, "ie_rself", 0) || nt_int(nt, recv, "ie_self", 0) ||
+  if (recv >= 0 && (nt_kind(nt, recv) != NK_SelfNode || nt_int(nt, recv, "ie_rself", 0) || nt_pass_flag(nt, recv, NT_PF_IE_SELF) ||
                     ie_class_of(c, recv) != -1)) return -1;
   /* (not in a block an instance_eval or a class_eval runs on another self) */
   if (ie_class_of(c, id) != -1 || ie_class_eval_target(c, id) != -2) return -1;
@@ -10280,7 +10280,7 @@ static int dedit_observer_kind(Compiler *c, int id) {
   /* (a method an edit closed is no public one) */
   /* (a literal public_method is a `method` that captures a public one, desugar_public_method) */
   if ((sp_streq(nm, "public_method") || sp_streq(nm, "public_instance_method") ||
-       ((sp_streq(nm, "method") || sp_streq(nm, "instance_method")) && nt_int(nt, id, "public_capture", 0))) && an == 1 &&
+       ((sp_streq(nm, "method") || sp_streq(nm, "instance_method")) && nt_pass_flag(nt, id, NT_PF_PUBLIC_CAPTURE))) && an == 1 &&
       (DEDIT_HAS(DEDIT_VIS) || DEDIT_HAS(DEDIT_ALIAS)))
     return 4;
   return 0;

@@ -283,9 +283,10 @@ typedef struct {
      which version leaves out. infer_type keeps an earlier query's answers
      only while neither it nor version has moved (#8852). */
   unsigned long edits;
-  /* The part of edits nt_node_set_int made: a cache of what no int field
-     decides (the tree's shape and names) keeps its answer across them, as
-     a re-entry that sets a flag on its call and puts it back makes. */
+  /* The part of edits nt_node_set_int and nt_pass_flag_{set,clear} made:
+     a cache of what no int field or pass flag decides (the tree's shape and
+     names) keeps its answer across them, as a re-entry that sets a flag on
+     its call and puts it back makes. */
   unsigned long int_edits;
   /* The nodes edited since nt_edited_reset, NT_EDITED_MAX at most; past
      that, or an edit no one node of the table names (a version moved from
@@ -1283,6 +1284,22 @@ static inline void nt_set_attr_write(NodeTable *nt, int id, int on) {
 #define NT_PF_DIR_AREF            (UINT64_C(1) << 13)  /* a Dir.glob call written as Dir[] */
 #define NT_PF_YIELDER_WAIT        (UINT64_C(1) << 14)  /* recheck << after constructor registration */
 #define NT_PF_TO_H_PAIRS          (UINT64_C(1) << 15)  /* a to_h lowered from a Hash's, a Range's or an Enumerator's block form */
+#define NT_PF_PUBLIC_CAPTURE      (UINT64_C(1) << 16)
+#define NT_PF_RT_PROBE            (UINT64_C(1) << 17)
+#define NT_PF_MM_SPLIT            (UINT64_C(1) << 18)
+#define NT_PF_COND_LONE_DISP      (UINT64_C(1) << 19)
+#define NT_PF_IE_SELF             (UINT64_C(1) << 20)
+#define NT_PF_DISP_MADE           (UINT64_C(1) << 21)
+#define NT_PF_MIXIN_BY_RECORD     (UINT64_C(1) << 22)
+#define NT_PF_COND_DISPATCH       (UINT64_C(1) << 23)
+#define NT_PF_ENUM_SUPER          (UINT64_C(1) << 24)
+#define NT_PF_COND_ARM            (UINT64_C(1) << 25)
+#define NT_PF_STP_ARITY           (UINT64_C(1) << 26)
+#define NT_PF_IE_USITE            (UINT64_C(1) << 27)
+#define NT_PF_RSELF_VCALL         (UINT64_C(1) << 28)
+#define NT_PF_COND_LONE           (UINT64_C(1) << 29)
+#define NT_PF_SYM_PROC_BLOCK      (UINT64_C(1) << 30)
+#define NT_PF_BAM_ACCESSOR        (UINT64_C(1) << 31)
 void nt_pass_flag_set(NodeTable *nt, int id, uint64_t flag);
 void nt_pass_flag_clear(NodeTable *nt, int id, uint64_t flag);
 /* Gives dst every pass flag src has, for a copy made field by field. */

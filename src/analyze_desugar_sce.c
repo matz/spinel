@@ -8436,7 +8436,7 @@ static void as_collect(AliasStale *s, const AsCref *cref, const char *key, int s
       as_collect(s, &r, key, 1, nt_ref(nt, st[i], "body"));
       free(meta.p);
     }
-    else if (!s->gather && (!key || !(as_attr(nt, d) || (nt_kind(nt, d) == NK_DefNode && !nt_int(nt, d, "cond_arm", 0)) ||
+    else if (!s->gather && (!key || !(as_attr(nt, d) || (nt_kind(nt, d) == NK_DefNode && !nt_pass_flag(nt, d, NT_PF_COND_ARM)) ||
                                       as_define_method(nt, d, &(const char *){ NULL }) >= 0 || as_runtime_alias(nt, st[i]) >= 0))) {
       as_note_conditional(s, cref, key, side, st[i]);
     }

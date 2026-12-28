@@ -1218,7 +1218,7 @@ int emit_ie_proc(Compiler *c, int id, int recv, int self_cls, int blk, int tramp
   long long ptr = nt_int(nt, id, "ie_param_traced", 0);
   int pparam = ptr > 0 && fe >= 0 && !tramp && repr_as_ty(c, fe) == TY_PROC &&
                !(fn && es->blk_param && sp_streq(fn, es->blk_param));
-  if (pparam && ptr == 1 && nt_int(nt, id, "ie_usite", 0)) return 0;
+  if (pparam && ptr == 1 && nt_pass_flag(nt, id, NT_PF_IE_USITE)) return 0;
   if (pparam && ptr == 1)
     unsupported_feature(c, id, "instance_exec/instance_eval of a proc parameter some call site hands a value spinel cannot trace to a proc literal");
   if (pparam && rc >= 0 && !c->classes[rc].is_value_type) rb = -2;
@@ -1227,7 +1227,7 @@ int emit_ie_proc(Compiler *c, int id, int recv, int self_cls, int blk, int tramp
      value's class at run time, as against a typed receiver's */
   int poly = rc < 0 && self_cls < 0 && !tramp && rt == TY_POLY && repr_of(c, recv).kind == RK_BOXED &&
              fn && es->blk_param && sp_streq(fn, es->blk_param) && !c->an.ie_own_procs &&
-             !nt_int(nt, id, "ie_usite", 0) && nt_kind(nt, recv) != NK_SelfNode;
+             !nt_pass_flag(nt, id, NT_PF_IE_USITE) && nt_kind(nt, recv) != NK_SelfNode;
   if (poly && (rb < 0 || rb != blk)) return 0;
   if (poly) goto emit;
   if (rc < 0 || c->classes[rc].is_value_type || (rb >= 0 && rb != blk) || (rb == -1 && !g_cg.yield.proc_ref) ||
@@ -24622,7 +24622,7 @@ static void emit_missing_value(Compiler *c, int id, int recv, TyKind rt, const c
   else nm = name;
   /* (a variable-like call on the self a rebinding gave a literal, ie_rself_give_self: CRuby's NameError, naming
      that self, as emit_poly_last_default's arm has it) */
-  if (nm == name && argc == 0 && recv >= 0 && nt_int(nt, id, "rself_vcall", 0) &&
+  if (nm == name && argc == 0 && recv >= 0 && nt_pass_flag(nt, id, NT_PF_RSELF_VCALL) &&
       nt_ref(nt, id, "block") < 0) {
     int t = ++g_tmp;
     /* (a boxed answer leads with the sp_raise_nomethod token the coercions know: its argument raises first) */
@@ -24808,7 +24808,7 @@ static void emit_receiver_miss(Compiler *c, int id, int recv, TyKind grt, const 
     self_named = nd > 0;
   }
   /* (a name written bare in an instance_eval block is the NameError emit_missing_value raises) */
-  int bare = argc == 0 && nt_int(nt, id, "rself_vcall", 0) && nt_ref(nt, id, "block") < 0;
+  int bare = argc == 0 && nt_pass_flag(nt, id, NT_PF_RSELF_VCALL) && nt_ref(nt, id, "block") < 0;
   if (grt == TY_POLY || grt == TY_BOOL || value_gap || self_named || bare) {
     emit_missing_value(c, id, recv, grt, name, dflt, b);
     return;
@@ -33343,7 +33343,7 @@ int emit_bind_call_target(Compiler *c, int id, int recv, const CallPlan *plan, c
      whose slot no wrapper parameter types, still takes no arm here. */
   if (c->scopes[target].class_id < 0) {
     if (!bam_builtin_sym(c, target, NULL) &&
-        !nt_int(c->nt, c->scopes[target].def_node, "bam_accessor", 0)) return 0;
+        !nt_pass_flag(c->nt, c->scopes[target].def_node, NT_PF_BAM_ACCESSOR)) return 0;
     /* a boxed receiver's wrapper takes its obj and its arguments in two
        PolyArray holders: the direct call has no shape that fills them --
        `u.bind(obj).call` goes through the Method, whose self slot does */
@@ -35245,7 +35245,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
     return;
   }
   if (emit_call_cls_value_untaken(c, id, b)) return;
-  if (is_lazy_name(name) && nt_int(nt, id, "enum_super", 0)) refuse_unfused_lazy(c, id, rt);
+  if (is_lazy_name(name) && nt_pass_flag(nt, id, NT_PF_ENUM_SUPER)) refuse_unfused_lazy(c, id, rt);
   unsupported(c, id, "call");
 }
 

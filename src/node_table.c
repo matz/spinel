@@ -847,7 +847,7 @@ void nt_pass_flag_set(NodeTable *nt, int id, uint64_t flag) {
     if ((flag & NT_PF_BUILTIN_ONLY) && !(nt->pass_flags[id] & NT_PF_BUILTIN_ONLY))
       nt->builtin_marks++;
     nt->pass_flags[id] |= flag;
-    nt->edits++; nt_note_edited(nt, id);
+    nt->edits++; nt->int_edits++; nt_note_edited(nt, id);
   }
 }
 
@@ -857,7 +857,7 @@ void nt_pass_flag_clear(NodeTable *nt, int id, uint64_t flag) {
     if ((flag & NT_PF_BUILTIN_ONLY) && (nt->pass_flags[id] & NT_PF_BUILTIN_ONLY) && nt->builtin_marks > 0)
       nt->builtin_marks--;
     nt->pass_flags[id] &= ~flag;
-    nt->edits++; nt_note_edited(nt, id);
+    nt->edits++; nt->int_edits++; nt_note_edited(nt, id);
   }
 }
 
@@ -3326,9 +3326,11 @@ int nt_nodes_equal(const NodeTable *nt, int a, int b) {
   const SpNode *x = &nt->nodes[a], *y = &nt->nodes[b];
   int nra = nt_num_refs(nt, a), nrb = nt_num_refs(nt, b);
   int naa = nt_num_arrs(nt, a), nab = nt_num_arrs(nt, b);
+  uint64_t pfa = nt->pass_flags && a < nt->pass_flags_cap ? nt->pass_flags[a] : 0;
+  uint64_t pfb = nt->pass_flags && b < nt->pass_flags_cap ? nt->pass_flags[b] : 0;
   if (x->kind != y->kind || x->ns != y->ns || x->ni != y->ni || x->posmask != y->posmask || nra != nrb ||
       naa != nab || x->name_sym != y->name_sym || x->cflags != y->cflags || x->cmask != y->cmask ||
-      x->himask != y->himask ||
+      pfa != pfb || x->himask != y->himask ||
       ((x->himask & NT_HI_DECL) && x->decl != y->decl) ||
       ((x->himask & NT_HI_DEPTH) && x->depth != y->depth) ||
       ((x->himask & (NT_HI_VALUE | NT_HI_FLAGS)) && x->hval != y->hval)) return 0;

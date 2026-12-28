@@ -35,3 +35,29 @@ NoMethodError: undefined method 'fcntl' for nil
 1
 false
 6
+2
+3
+TypeError: no implicit conversion of Symbol into Integer
+TypeError: no implicit conversion from nil to integer
+nil
+nil
+to_int
+to_int
+""
+NotImplementedError: Unsupported advice: :none
+0
+1
+0
+0
+"sysseek 2 SET"
+"sysseek 1 CUR"
+"sysseek 0 NONE"
+"sysseek 0 "
+"advise normal  0"
+"advise normal 0 "
+"advise"
+"advise none 3 0"
+"fcntl 2 true"
+"fcntl 1 0"
+"fcntl 2 false"
+"fcntl 1 "

@@ -56,3 +56,28 @@ g = File.open(__FILE__)
 f.flock(File::LOCK_EX)
 [g, Count.new].each { |io| p io.flock(File::LOCK_EX | File::LOCK_NB) }
 f.flock(File::LOCK_UN)
+
+# whence as a Symbol, bounds of nil, an advice of no name, and the arguments
+# of fcntl that are no Integer
+class Loud
+  def to_int = (puts("to_int"); 0)
+end
+[f, Wrap.new].each do |io|
+  try { io.sysseek(2, :SET) }
+  try { io.sysseek(1, :CUR) }
+  try { io.sysseek(0, :NONE) }
+  try { io.sysseek(0, nil) }
+  try { io.advise(:normal, nil) }
+  try { io.advise(:normal, 0, nil) }
+  try { io.advise(:willneed, Loud.new, Loud.new).to_s[0, 6] }
+  begin
+    p io.advise(:none, 3)
+    io.advise(:none, Loud.new)
+  rescue NotImplementedError => e
+    puts "#{e.class}: #{e.message}"
+  end
+  try { io.fcntl(F_SETFD, true) }
+  try { io.fcntl(F_GETFD) }
+  try { io.fcntl(F_SETFD, false) }
+  try { io.fcntl(F_GETFD, nil) }
+end

@@ -25,6 +25,7 @@ static int fx_kernel_cls(sp_int cls_id) { return cls_id >= 0 && cls_id < FX_CLS_
    with no kernel. */
 static struct {
   const char *(*class_name)(sp_Class c);
+  const char *(*class_display)(sp_Class c);   /* set in a kernel that has a class with no name (Class.new) */
   void (*mark)(void);
   const char *(*obj_cls_name)(int cls_id);
   int (*bsub_cls)(sp_RbVal v);
@@ -245,19 +246,28 @@ static SP_COLD SP_NOINLINE void fx_load_path_enter(void);
 static SP_COLD SP_NOINLINE void fx_load_path_leave(void);
 static int fx_lock_depth(void);
 #endif
+/* The stack of a wait for the lock. An overflow in the wait left the thread
+   counted among the waiters and the lock's own lock taken, and one on the way
+   back from a Mutex#lock left the Mutex locked: who gives the lock up has
+   touched more than who takes it back. */
+static void fx_lock_room(size_t n) { for (size_t at = 4096; at <= n; at += 4096) sp_stack_touch(at); }
 static void fx_lock(void) {
   if (!fx_walker_lock) return;
   fx_lock_adopt();
   sp_thread *t = sp_Thread_current();
+  sp_thread *owner = SP_ATOMIC_LOAD(&fx_walker_lock->owner, __ATOMIC_RELAXED);
+  int is_main = t == sp_Thread_main();
+  if (owner != t) {
+    fx_lock_room(8192);
+    if (t && !is_main && t->nheld == t->held_cap) sp_Mutex_reserve();
+  }
   unsigned char in_trap = t ? t->in_trap : 0;
   if (in_trap) t->in_trap = 0;
-  sp_thread *owner = SP_ATOMIC_LOAD(&fx_walker_lock->owner, __ATOMIC_RELAXED);
   int waits = owner && owner != t;
-  int is_main = t == sp_Thread_main();
   if (waits) SP_ATOMIC_FETCH_ADD(&fx_lock_waiters, 1, __ATOMIC_RELAXED);
   if (waits && is_main) SP_ATOMIC_STORE(&fx_lock_main_waits, 1, __ATOMIC_RELEASE);
   if (t && owner != t) SP_ATOMIC_STORE(&t->lock_wait, 1, __ATOMIC_SEQ_CST);
-  sp_Mutex_lock(fx_walker_lock);
+  sp_Mutex_lock_with_room(fx_walker_lock);
   if (t && owner != t) SP_ATOMIC_STORE(&t->lock_wait, 0, __ATOMIC_SEQ_CST);
   if (is_main) SP_ATOMIC_STORE(&fx_lock_main_waits, 0, __ATOMIC_RELEASE);
   if (waits) {
@@ -299,6 +309,7 @@ static void fx_lock_wait_mark(int on) {
 /* Takes or gives up the lock until the running thread holds it n times. */
 static void fx_lock_set_depth(int n) {
   fx_lock_wait_mark(0);   /* a raise can have ended the wait (FX_TRY_LANDED comes here) */
+  if (fx_lock_depth() > n) fx_lock_room(12288);
   for (int d = fx_lock_depth(); d > n; d--) fx_unlock();
   for (int d = fx_lock_depth(); d < n; d++) fx_lock();
 }
@@ -454,6 +465,13 @@ static void fx_json_hash_set(sp_RbVal h, const char *k, sp_RbVal v) {
   sp_PolyPolyHash_set((sp_PolyPolyHash *)h.v.p, ks, v);
 }
 
+#ifdef FX_KERNEL
+/* How a class prints: the kernel prints its own, and knows no other. */
+static const char *fx_class_display(sp_Class c) {
+  return !c.name && fx_kernel_cls(c.cls_id) ? fx_kernel_hooks.class_display(c) : fx_class_to_s(c);
+}
+#endif
+
 /* The hooks of the runtime: Fluxpinel keeps those of the kernel and sets
    its own. Only fx_start calls it, so it runs once and no two threads run
    it: a second run would keep the hooks of Fluxpinel as those of the
@@ -461,6 +479,8 @@ static void fx_json_hash_set(sp_RbVal h, const char *k, sp_RbVal v) {
 void fx_tu_hooks(void) {
 #ifdef FX_KERNEL
   fx_kernel_hooks.class_name = sp_class_name_fn;
+  fx_kernel_hooks.class_display = sp_class_display_fn;
+  if (sp_class_display_fn) sp_class_display_fn = fx_class_display;
   fx_kernel_hooks.mark = sp_gc_mark_globals_hook;
   fx_kernel_hooks.obj_cls_name = sp_obj_cls_name_fn;
   fx_kernel_hooks.bsub_cls = sp_bsub_cls_fn;

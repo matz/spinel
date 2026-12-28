@@ -307,6 +307,7 @@ sp_int sp_ffi_call(sp_int cif, sp_int fn, sp_int avalues, sp_int rvalue) {
    declared blocking (#11350). The arguments are already marshaled into C
    memory; the call touches no Ruby object. */
 sp_int sp_ffi_call_blocking(sp_int cif, sp_int fn, sp_int avalues, sp_int rvalue) {
+  SP_STACK_ASK(0);
   sp_ffi_frame fr = { 0 };
   sp_ffi_cur = &fr;
   errno = sp_ffi_errno_v;

@@ -6329,6 +6329,8 @@ static int emit_poly_array_map_bang(Compiler *c, int id, Buf *b, const NodeTable
 /* `poly.split` / `lines` / `each_line` on a boxed String value (#3186). */
 static int emit_poly_string_lines_split(Compiler *c, int id, Buf *b, const NodeTable *nt,
                                         const char *name, int recv, int argc, const int *argv, int blk) {
+  /* (a super's call is the builtin's, whatever the program defines under the name) */
+  int user_named = user_defines_or_reads(c, name) && !cplan_builtin_call(c, id);
   if (sp_streq(name, "split") && (argc == 0 || argc == 1 || argc == 2) && blk < 0) {
     int tv = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_expr(c, recv, b);
@@ -6340,7 +6342,7 @@ static int emit_poly_string_lines_split(Compiler *c, int id, Buf *b, const NodeT
   }
   if (sp_streq(name, "lines") && blk < 0 &&
       (argc == 0 || poly_lines_args(c, argc, argv)) && string_line_args(c, argc, argv) &&
-      !user_defines_or_reads(c, name)) {
+      !user_named) {
     int boxed = repr_of(c, id).kind == RK_BOXED;
     if (boxed) buf_puts(b, "sp_box_str_array(");
     emit_string_lines_array(c, recv, argc, argv, b);
@@ -6348,14 +6350,14 @@ static int emit_poly_string_lines_split(Compiler *c, int id, Buf *b, const NodeT
     return 1;
   }
   if (sp_streq(name, "each_line") && blk < 0 && string_line_args(c, argc, argv) &&
-      !user_defines_or_reads(c, name) && !poly_cls_value_owns(c, id, name)) {
+      !user_named && !poly_cls_value_owns(c, id, name)) {
     emit_string_line_enum(c, id, recv, argc, argv, b);
     return 1;
   }
   /* The boxed block form yields one line per step and returns self. */
   if (is_str_line_method(name) && nt_kind(nt, blk) == NK_BlockNode &&
       (argc == 0 || poly_lines_args(c, argc, argv)) && string_line_args(c, argc, argv) &&
-      !user_defines_or_reads(c, name)) {
+      !user_named) {
     int tr, ts, tc, n;
     emit_string_line_operands(c, recv, argc, argv, &tr, &ts, &tc, &n, b);
     int line = emit_string_line_loop_start(tr, ts, tc, n, name, b);
@@ -14494,31 +14496,10 @@ TyKind emit_range_step_array(Compiler *c, int id, Buf *b) {
   return is_float ? TY_FLOAT_ARRAY : TY_INT_ARRAY;
 }
 
-/* Table-driven method dispatch for Range and 0-arg boxed receiver arms. */
-typedef struct {
-  const char *method;
-  uint8_t op;
-  int8_t min_argc;
-  int8_t max_argc; /* < 0 for unbounded */
-  const char *fn;
-  uint8_t flag;
-} RecvArm;
-
-static const RecvArm *recv_arm_find(const RecvArm *tbl, size_t n, const char *s, int argc) {
-  if (!s) return NULL;
-  for (size_t i = 0; i < n; i++) {
-    if (argc >= tbl[i].min_argc && (tbl[i].max_argc < 0 || argc <= tbl[i].max_argc) &&
-        sp_streq(s, tbl[i].method))
-      return &tbl[i];
-  }
-  return NULL;
-}
-#define RECV_ARM_FIND(tbl, s, argc) recv_arm_find((tbl), sizeof(tbl) / sizeof((tbl)[0]), (s), (argc))
-
 static int emit_str_range_call(Compiler *c, int id, const NodeTable *nt, const char *name,
                                int recv, int argc, const int *argv, TyKind rt, Buf *b) {
   enum { SR_MEMB = 1, SR_NIL_P, SR_EQ, SR_TO_A };
-  static const RecvArm srange_arms[] = {
+  static const CallArmRow srange_arms[] = {
     { "include?", SR_MEMB,  1, 1, "sp_srange_include", 0 },
     { "member?",  SR_MEMB,  1, 1, "sp_srange_include", 0 },
     { "===",      SR_MEMB,  1, 1, "sp_srange_cover",   0 },
@@ -14536,7 +14517,7 @@ static int emit_str_range_call(Compiler *c, int id, const NodeTable *nt, const c
      made: when that may allocate, the temp's two ends are rooted first */
   int hold = argc == 1 && !subtree_is_pure_read(c, recv) &&
              operand_may_allocate(c, argv[0]);
-  const RecvArm *arm = RECV_ARM_FIND(srange_arms, name, argc);
+  const CallArmRow *arm = CALL_ARM_FIND(srange_arms, name, argc);
   if (arm) {
     switch (arm->op) {
     case SR_MEMB: {
@@ -14633,7 +14614,7 @@ static void emit_range_endless_step_enum(Compiler *c, int recv, int is_float, in
 static int emit_float_range_call(Compiler *c, int id, const NodeTable *nt, const char *name,
                                  int recv, int argc, const int *argv, TyKind rt, Buf *b) {
   enum { FR_STEP = 1, FR_OVERLAP, FR_END, FR_MAX, FR_SIZE, FR_KIND, FR_EQUAL_P, FR_TO_A };
-  static const RecvArm frange_arms[] = {
+  static const CallArmRow frange_arms[] = {
     { "step",         FR_STEP,    0, 1, NULL, 0 },
     { "overlap?",     FR_OVERLAP, 1, 1, NULL, 0 },
     { "end",          FR_END,     0, 0, NULL, 1 },
@@ -14665,7 +14646,7 @@ static int emit_float_range_call(Compiler *c, int id, const NodeTable *nt, const
       return 1;
     }
   }
-  const RecvArm *arm = RECV_ARM_FIND(frange_arms, name, argc);
+  const CallArmRow *arm = CALL_ARM_FIND(frange_arms, name, argc);
   if (arm) {
     switch (arm->op) {
     case FR_STEP:
@@ -14913,7 +14894,7 @@ static void emit_range_lit_ends(Compiler *c, int recv, Buf *b) {
 /* Range literal special cases: beginless/endless bounds, Float begin raises,
    and String-endpoint range accessors. */
 static int emit_range_lit_specials(Compiler *c, int id, const NodeTable *nt, int recv,
-                                   int argc, const int *argv, int block, const RecvArm *arm, Buf *b) {
+                                   int argc, const int *argv, int block, const CallArmRow *arm, Buf *b) {
   int rn = range_lit_node(c, recv);
   if (rn < 0) return 0;
   int lo = nt_ref(nt, rn, "left"), hi = nt_ref(nt, rn, "right");
@@ -15072,7 +15053,7 @@ static void emit_range_minmax_n(Compiler *c, int recv, int arg, int want_min, Bu
 }
 
 static void emit_range_known_op(Compiler *c, int id, const NodeTable *nt, int recv,
-                                int argc, const int *argv, const RecvArm *arm, Buf *b) {
+                                int argc, const int *argv, const CallArmRow *arm, Buf *b) {
   /* size/count on a string-literal range: no integer size -> nil, skip creating sp_Range */
   if ((arm->op == RNG_SIZE || arm->op == RNG_COUNT) && argc == 0) {
     int rn = nt_paren_single(c->nt, recv);
@@ -15301,7 +15282,7 @@ static int emit_range_enum_redispatch(Compiler *c, int id, const NodeTable *nt,
                                       int recv, int argc, const int *argv, Buf *b) {
   if (nt_ref(nt, id, "block") < 0) {
     enum { RE_CYCLE = 1, RE_EACH_ENTRY, RE_REV_EACH };
-    static const RecvArm range_enum_arms[] = {
+    static const CallArmRow range_enum_arms[] = {
       { "cycle",        RE_CYCLE,      1, 1, NULL, 0 },
       { "each_entry",   RE_EACH_ENTRY, 0, 0, NULL, 0 },
       { "select",       RE_EACH_ENTRY, 0, 0, NULL, 0 },
@@ -15312,7 +15293,7 @@ static int emit_range_enum_redispatch(Compiler *c, int id, const NodeTable *nt,
       { "find_index",   RE_EACH_ENTRY, 0, 0, NULL, 0 },
       { "reverse_each", RE_REV_EACH,   0, 0, NULL, 0 },
     };
-    const RecvArm *earm = RECV_ARM_FIND(range_enum_arms, nt_str(nt, id, "name"), argc);
+    const CallArmRow *earm = CALL_ARM_FIND(range_enum_arms, nt_str(nt, id, "name"), argc);
     if (earm) {
       switch (earm->op) {
       case RE_CYCLE: {
@@ -15396,7 +15377,7 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
   if (rt == TY_FLOAT_RANGE && emit_float_range_call(c, id, nt, name, recv, argc, argv, rt, b)) return 1;
   /* Integer Range methods (evaluate the range once into a temp) */
   if (rt == TY_RANGE) {
-    static const RecvArm range_arms[] = {
+    static const CallArmRow range_arms[] = {
       { "to_a",         RNG_TO_A,     0, -1, NULL, 1 },
       { "entries",      RNG_TO_A,     0, -1, NULL, 0 },
       { "include?",     RNG_MEMB,     0, -1, NULL, 1 },
@@ -15427,7 +15408,7 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
       { "to_s",         RNG_TEXT,     0,  0, NULL, 0 },
       { "inspect",      RNG_TEXT,     0,  0, NULL, 1 },
     };
-    const RecvArm *arm = RECV_ARM_FIND(range_arms, name, argc);
+    const CallArmRow *arm = CALL_ARM_FIND(range_arms, name, argc);
     if (arm) {
       int block = nt_ref(nt, id, "block");
       if (argc == 0 && block < 0 &&
@@ -16090,6 +16071,14 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
      row's name arrives, so the buffer cannot truncate. */
   char name[128];
   snprintf(name, sizeof name, "%s", nt_str(nt, id, "name"));
+  /* The program's own String method of the name (`class String; def concat`) answers what it answers and changes the
+     String itself: nothing is written back, and its value is not the receiver's. */
+  if (kind == PF_STRING && (flags & PF_MUT)) {
+    MethodLookup ml = { .def_class = -1 };
+    int sci = comp_core_class(c, CORE_STRING);
+    if (sci >= 0 && cplan_method_target(c, id, sci, name, 0, &ml) >= 0 && ml.def_class == sci)
+      flags &= ~(unsigned)(PF_MUT | PF_VAL_SELF);
+  }
   int recv = nt_ref(nt, id, "receiver");
   int has_blk = nt_ref(nt, id, "block") >= 0;
   int live_read = kind == PF_ARRAY && (flags & PF_ARRAY_LIVE) && box;
@@ -17341,7 +17330,7 @@ static int emit_poly0_to_sym(Compiler *c, int id, const char *name, int recv,
 
 /* Numeric queries / rounding / Range endpoints on a poly value. */
 static int emit_poly0_num_query(Compiler *c, int id, const char *name, int recv,
-                                int argc, const RecvArm *arm, Buf *b, int *out) {
+                                int argc, const CallArmRow *arm, Buf *b, int *out) {
   int nf = (arm->flag == 1);
   if (!g_arm.builtin_arm && cplan_poly_query_instance(c, id, name, argc)) return 0;
   if (nf && !g_arm.builtin_arm && g_cg.fn.cls_tag_skip != id && cplan_any_cmethod_at(c, id, name)) {
@@ -17465,7 +17454,7 @@ static void emit_poly0_each_str_num(Compiler *c, int id, int recv, const char *n
 
 /* each_char / each_byte / each_codepoint (with or without block) on a poly value. */
 static int emit_poly0_each_str(Compiler *c, int id, const NodeTable *nt, const char *name,
-                               int recv, const RecvArm *arm, Buf *b) {
+                               int recv, const CallArmRow *arm, Buf *b) {
   int eblk = nt_ref(nt, id, "block");
   if (user_defines_or_reads(c, name)) return 0;
   if (eblk >= 0) {
@@ -17557,7 +17546,7 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     P0_ENC_PRED, P0_STR_OWNED_FN, P0_CHR, P0_STR_ARR, P0_EACH_STR,
     P0_FREEZE, P0_TO_H_SUBJ, P0_TO_H_BLK
   };
-  static const RecvArm poly0_arms[] = {
+  static const CallArmRow poly0_arms[] = {
     { "dig",                P0_DIG,          0, 0, NULL,                         0 },
     { "nil?",               P0_NIL_P,        0, 0, NULL,                         0 },
     { "to_a",               P0_TO_A,         0, 0, NULL,                         1 },
@@ -17637,7 +17626,7 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     { "__to_h_key_subject", P0_TO_H_SUBJ,    0, 0, "sp_poly_to_h_key_subject",   0 },
     { "__to_h_blk",         P0_TO_H_BLK,     0, 0, "sp_poly_to_h_blk",           0 },
   };
-  const RecvArm *arm = RECV_ARM_FIND(poly0_arms, name, 0);
+  const CallArmRow *arm = CALL_ARM_FIND(poly0_arms, name, 0);
   if (!arm) {
     if (!emit_poly0_builtin_op_fallback(c, id, recv, rt, name, b)) return 0;
     *out = 1; return 1;
@@ -19021,13 +19010,6 @@ static void emit_ivar_set_answer(Compiler *c, int id, const char *ivn, Buf *b) {
   else buf_printf(b, "%s; })", ivn);
 }
 
-/* does a class of the program define a class method `name`
-   (`def self.instance_variable_set`), which a class value's call reaches? */
-static int civ_cmethod_defined(Compiler *c, const char *name) {
-  int n = 0;
-  comp_cmethod_candidates(c, name, &n);
-  return n > 0;
-}
 /* Does class-value ivar call id on recv reach a program override (singleton,
    Module/Class reopen, or Object/Kernel/BasicObject reopen) rather than the
    builtin? */
@@ -19037,7 +19019,7 @@ static int civ_class_call_overridden(Compiler *c, int id, int recv, const char *
       class_reopen_cmethod(c, id, -1, name) >= 0) return 1;
   int ci = class_recv_static_ci(c, recv);
   if (ci >= 0) return cplan_has_method(c, id, ci, name, CT_CMETHOD) || cplan_cmethod_undef_at(c, id, ci, name);
-  return civ_cmethod_defined(c, name);
+  return comp_cmethod_defined(c, name);
 }
 /* does an instantiated class of the program define its own
    instance_variable_get (or _set)? Its instances take the program's
@@ -20430,7 +20412,7 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
     PPF_COMPARE_BY_ID = 1, PPF_METHODS_REFL, PPF_CONSTANTS, PPF_CLASS_VARS,
     PPF_SLICE, PPF_INT_OP, PPF_OVERLAP, PPF_TO_A_BOXED, PPF_START_END_0
   };
-  static const RecvArm pre_face_arms[] = {
+  static const CallArmRow pre_face_arms[] = {
     { "compare_by_identity", PPF_COMPARE_BY_ID, 0, -1, NULL,                  0 },
     { "methods",             PPF_METHODS_REFL,  0,  1, NULL,                  0 },
     { "public_methods",      PPF_METHODS_REFL,  0,  1, NULL,                  0 },
@@ -20457,7 +20439,7 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
     { "start_with?",         PPF_START_END_0,   0,  0, NULL,                  0 },
     { "end_with?",           PPF_START_END_0,   0,  0, NULL,                  0 },
   };
-  const RecvArm *arm = RECV_ARM_FIND(pre_face_arms, name, argc);
+  const CallArmRow *arm = CALL_ARM_FIND(pre_face_arms, name, argc);
   if (arm) {
     switch (arm->op) {
     case PPF_COMPARE_BY_ID: {
@@ -20790,7 +20772,7 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
    once every poly-receiver emitter of its own has declined the name. */
 static int emit_poly_face_call(Compiler *c, int id, const NodeTable *nt, const char **name_p,
                                int recv, int argc, const int *argv, Buf *b) {
-  static const RecvArm step_arms[] = {
+  static const CallArmRow step_arms[] = {
     { "step", 1, 0, 2, NULL, 0 },
     { "%",    1, 1, 2, NULL, 1 },
   };
@@ -20805,7 +20787,7 @@ static int emit_poly_face_call(Compiler *c, int id, const NodeTable *nt, const c
                  : ty_poly_face_owners(name, argc, has_blk, nt_call_args_plain(nt, id), 0);
   unsigned kinds = own & PF_OWNERS;
   if (own & PF_STR_BANG) { emit_face_str_bang(c, id, own, b); return 1; }
-  const RecvArm *step_arm = RECV_ARM_FIND(step_arms, name, argc);
+  const CallArmRow *step_arm = CALL_ARM_FIND(step_arms, name, argc);
   /* one owner an argument rules out takes the switch's misfit arm: the
      re-entry's typed emitter declines the argument, and the call fell
      to NoMethodError where CRuby raises the conversion's TypeError */
@@ -20941,7 +20923,7 @@ static int emit_poly_mid_call(Compiler *c, int id, const NodeTable *nt, const ch
   enum {
     PM_STR_XFORM = 1, PM_NIL_CONV, PM_MATCH, PM_CASE_EQ, PM_ENC_NAME
   };
-  static const RecvArm mid_arms[] = {
+  static const CallArmRow mid_arms[] = {
     { "squeeze",        PM_STR_XFORM, 1, 1, "squeeze_chars", 0 },
     { "tr",             PM_STR_XFORM, 2, 2, "tr",            0 },
     { "to_h",           PM_NIL_CONV,  0, 0, NULL,            0 },
@@ -20955,7 +20937,7 @@ static int emit_poly_mid_call(Compiler *c, int id, const NodeTable *nt, const ch
     { "===",            PM_CASE_EQ,   1, 1, NULL,            0 },
     { "name",           PM_ENC_NAME,  0, 0, NULL,            0 },
   };
-  const RecvArm *arm = RECV_ARM_FIND(mid_arms, name, argc);
+  const CallArmRow *arm = CALL_ARM_FIND(mid_arms, name, argc);
   if (arm) {
     switch (arm->op) {
     case PM_STR_XFORM:
@@ -21165,7 +21147,7 @@ static int emit_poly_mid_call(Compiler *c, int id, const NodeTable *nt, const ch
 static int emit_poly_post_num_call(Compiler *c, int id, const NodeTable *nt, const char *name,
                                    int recv, int argc, const int *argv, Buf *b) {
   enum { PN_SCAN = 1, PN_DEL_AFFIX, PN_DIG, PN_NUM1 };
-  static const RecvArm post_num_arms[] = {
+  static const CallArmRow post_num_arms[] = {
     { "scan",          PN_SCAN,      1,  1, NULL,                0 },
     { "delete_prefix", PN_DEL_AFFIX, 1,  1, NULL,                0 },
     { "delete_suffix", PN_DEL_AFFIX, 1,  1, NULL,                0 },
@@ -21177,7 +21159,7 @@ static int emit_poly_post_num_call(Compiler *c, int id, const NodeTable *nt, con
     { "coerce",        PN_NUM1,      1,  1, "sp_poly_coerce",    0 },
     { "quo",           PN_NUM1,      1,  1, "sp_poly_quo",       0 },
   };
-  const RecvArm *arm = RECV_ARM_FIND(post_num_arms, name, argc);
+  const CallArmRow *arm = CALL_ARM_FIND(post_num_arms, name, argc);
   if (!arm) return 0;
   switch (arm->op) {
   case PN_SCAN:
@@ -21303,7 +21285,7 @@ static int emit_poly_post_call0_arms(Compiler *c, int id, const NodeTable *nt, c
     PC_CYCLE = 1, PC_MERGE, PC_JUST, PC_STR_SEP, PC_UNPACK, PC_BYTESLICE,
     PC_SCRUB, PC_ENCODE, PC_WITH, PC_GETBYTE, PC_UNPACK1
   };
-  static const RecvArm post_call0_arms[] = {
+  static const CallArmRow post_call0_arms[] = {
     { "cycle",         PC_CYCLE,     0, 1, NULL,            0 },
     { "merge",         PC_MERGE,     1, -1, NULL,           0 },
     { "ljust",         PC_JUST,      1, 2, "ljust",         0 },
@@ -21320,7 +21302,7 @@ static int emit_poly_post_call0_arms(Compiler *c, int id, const NodeTable *nt, c
     { "getbyte",       PC_GETBYTE,   1, 1, NULL,            0 },
     { "unpack1",       PC_UNPACK1,   1, 1, NULL,            0 },
   };
-  const RecvArm *arm = RECV_ARM_FIND(post_call0_arms, name, argc);
+  const CallArmRow *arm = CALL_ARM_FIND(post_call0_arms, name, argc);
   if (arm) {
     switch (arm->op) {
     case PC_CYCLE: {
@@ -21550,14 +21532,14 @@ static int emit_poly_post_call0_arms(Compiler *c, int id, const NodeTable *nt, c
 static int emit_poly_tail_call(Compiler *c, int id, const NodeTable *nt, const char *name,
                                int recv, int argc, const int *argv, Buf *b) {
   enum { PT_JOIN = 1, PT_CLAMP, PT_REPLACE, PT_PACK, PT_DELETE };
-  static const RecvArm tail_arms[] = {
+  static const CallArmRow tail_arms[] = {
     { "join",    PT_JOIN,    0, -1, NULL, 0 },
     { "clamp",   PT_CLAMP,   1,  2, NULL, 0 },
     { "replace", PT_REPLACE, 1,  1, NULL, 0 },
     { "pack",    PT_PACK,    1,  1, NULL, 0 },
     { "delete",  PT_DELETE,  1,  1, NULL, 0 },
   };
-  const RecvArm *arm = RECV_ARM_FIND(tail_arms, name, argc);
+  const CallArmRow *arm = CALL_ARM_FIND(tail_arms, name, argc);
   if (arm) {
     switch (arm->op) {
     case PT_JOIN:
@@ -21926,14 +21908,14 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
      had no arm at all and raised NoMethodError naming Regexp (#3961). */
   if (recv >= 0 && rt == TY_POLY && nt_ref(nt, id, "block") < 0 &&
       !user_defines_or_reads(c, name) && g_argov.n < MAX_ARG_OVERRIDE) {
-    static const RecvArm rxo_arms[] = {
+    static const CallArmRow rxo_arms[] = {
       { "source",         1, 0, 0, NULL, 0 },
       { "options",        1, 0, 0, NULL, 0 },
       { "casefold?",      1, 0, 0, NULL, 0 },
       { "named_captures", 1, 0, 0, NULL, 0 },
       { "names",          1, 0, 0, NULL, 1 },
     };
-    const RecvArm *rxa = RECV_ARM_FIND(rxo_arms, name, argc);
+    const CallArmRow *rxa = CALL_ARM_FIND(rxo_arms, name, argc);
     int want_rx = rxa != NULL;
     /* (a class the receiver holds has a class method of the name: the method's
        call, or for a local with a boxed result the Regexp's where the value is

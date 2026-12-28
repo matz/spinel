@@ -59,6 +59,8 @@ breaks a check", describe how the parts work.
    Fluxpinel does not answer. Without the call, the behavior of a
    compiled class changes. A change of the behavior of a hook is a
    change of the boundary ([boundary.md](boundary.md)).
+   `make guideline-audit` finds a hook that does not save the earlier
+   function.
 9. **A change of `lib` for Fluxpinel does not change the behavior of a
    program that has no interpreter, and that program does not become
    slow.** The correction of a defect is the exception (rule 10). Say in

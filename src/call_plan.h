@@ -3776,6 +3776,9 @@ void cplan_send_arity_free(CplanSendArity *p);
    SP_VIS_PUBLIC. Caller frees. */
 typedef struct { int cls, singleton, mi, expected, vis; } CplanSendTarget;
 CplanSendTarget *cplan_send_arity_targets(Compiler *c, int id, const CplanSendArity *p, const char *name, int *n);
+/* Whether a dynamic send's receiver may be an OpenStruct whose missing-member
+   dispatch should run before raising NoMethodError. */
+int cplan_send_may_ostruct(Compiler *c, int recv);
 
 /* Guard cell numbers gating class `ci`'s singleton-ancestry membership in
    module `mod` via method-body `extend`: returns 0 if `ci` (or a superclass)
@@ -4145,6 +4148,23 @@ typedef struct { int cls; const char *name; int ans; } CplanLaterWord;
 int cplan_query_later_words(Compiler *c, int id, int ci, int mask, CplanLaterWord **out);
 /* Is class method `nm` of class cls a module's alias, bound to the class's copy (alias_sg 2)? */
 int cplan_module_alias_bound(const Compiler *c, int cls, const char *nm);
+/* The initialize a `super` from the initialize of exception class `ci` reaches
+   among reopened builtin exception classes, or -1. */
+int exc_super_reopen_initialize(Compiler *c, int ci);
+/* Exception-only readers (`tag`, `reason`, `exit_value`) when no program method
+   or `method_missing` shares the name. */
+int exc_own_acc(Compiler *c, const char *name);
+/* True if any reachable user exception subclass or reopen overrides #message /
+   #to_s, #inspect, or returns a non-String from #message / #to_s. */
+int exc_has_user_msg_override(Compiler *c);
+int exc_has_user_inspect(Compiler *c);
+int exc_has_nonstring_msg_override(Compiler *c);
+/* 1 when class `cid` or an ancestor unconditionally includes/prepends `mod`. */
+int class_includes_module(Compiler *c, int cid, int mod);
+/* Reopened builtin-primitive class predicate and cached class-id lists. */
+int class_is_prim_reopen(Compiler *c, int k);
+const int *comp_prim_reopen_classes(Compiler *c, int *n);
+const int *comp_exc_subclasses(Compiler *c, int *n);
 /* Is class method `nm` of class cls (its own alone with own) defined only by defs that never run: each written in
    the body of a top-level method nothing calls, with no alias or accessor of the name. A list made after the
    analysis leaves such a name out, which no version cell of it says is live */
@@ -4439,6 +4459,9 @@ int conv_takes_no_args(Compiler *c, int mi);
    raises for a parameter that has none, and checks what it answers? Where that is known to be a Hash and there is no
    parameter, it is called where it stands. */
 int cplan_hash_conv_at_run(Compiler *c, int mi);
+/* Does Kernel#Hash (call id) of argument arg, of type at, which has no #to_hash of its own class's, reach the program's
+   at the roots (a reopened Object's)? Not for nil and a Hash, which it answers first. */
+int cplan_hash_conv_roots(Compiler *c, int id, int arg, TyKind at);
 int conv_takes_one_arg(Compiler *c, int mi);
 /* A conversion can also reach a generated attribute reader. Its
    resolved attribute name and owner identify the field to read. */

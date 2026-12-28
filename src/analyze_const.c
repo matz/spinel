@@ -533,9 +533,6 @@ typedef struct { int call, owner; const char *leaf; } CrCall;
 static int cr_name_cmp(const void *a, const void *b) {
   return strcmp(((const CrName *)a)->leaf, ((const CrName *)b)->leaf);
 }
-static int cr_str_cmp(const void *a, const void *b) {
-  return strcmp(*(const char *const *)a, *(const char *const *)b);
-}
 static CrName *cr_find(CrName *names, int nn, const char *leaf) {
   CrName key = { .leaf = leaf };
   return bsearch(&key, names, (size_t)nn, sizeof *names, cr_name_cmp);
@@ -637,7 +634,7 @@ static void an_const_removals(Compiler *c) {
     SP_VEC_ENSURE(supers, scap, nsup + 1, 8);
     supers[nsup++] = const_key_leaf(sn);
   }
-  if (nsup) qsort(supers, (size_t)nsup, sizeof *supers, cr_str_cmp);
+  if (nsup) qsort(supers, (size_t)nsup, sizeof *supers, sp_str_ptr_cmp);
   int known = cr_uses(c, names, nn);
   for (int i = 0; i < ncalls && known; i++) {
     int owner = calls[i].owner;
@@ -648,7 +645,7 @@ static void an_const_removals(Compiler *c) {
     if (owner >= 0 && !comp_class_is_module(c, &c->classes[owner])) {
       const char *on = class_ruby_name(c, owner);
       const char *ol = on ? const_key_leaf(on) : NULL;
-      if (any_super || (nsup && (!ol || bsearch(&ol, supers, (size_t)nsup, sizeof *supers, cr_str_cmp)))) continue;
+      if (any_super || (nsup && (!ol || bsearch(&ol, supers, (size_t)nsup, sizeof *supers, sp_str_ptr_cmp)))) continue;
     }
     c->consts[at].const_early = 1;
     c->consts[at].const_removed = 1;

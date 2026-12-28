@@ -1258,6 +1258,14 @@ int is_builtin_reopen_name(const char *name) {
   return 0;
 }
 
+/* BasicObject's own instance methods (the spinel-relevant surface). */
+int basicobject_own_method(const char *n) {
+  static const char *const B[] = { "==", "!=", "!", "equal?", "instance_eval",
+    "instance_exec", "__send__", "__id__", "initialize", "method_missing", NULL };
+  for (int i = 0; B[i]; i++) if (sp_streq(n, B[i])) return 1;
+  return 0;
+}
+
 int io_output_buffer_pos(const char *n) {
   if (!n) return -1;
   if (sp_streq(n, "pread")) return 2;
@@ -2007,6 +2015,50 @@ int builtin_answers_ahead_of(const char *cls, const char *m, const char *root) {
   for (int i = 0; !below && i < t->nanc; i++) below = !strcmp(t->ancestors[i], root);
   return below && bmt_ancestors_have(t, m, 0, must, 0, root, NULL) != 0;
 }
+
+/* The class-gated readers the poly exception paths answer only for a call
+   exc_user_method_name sends through the boxed dispatch: elsewhere a poly
+   receiver of the name may be no exception at all (Thread#value,
+   Thread#status, File#path, Module#name), whose own arms must keep it. */
+int exc_um_only_acc(const char *name) {
+  static const char *const T[] = {
+    "path", "status", "success?", "reason", "exit_value", "tag", "value", "signo", "signm", "name", NULL };
+  for (int i = 0; T[i]; i++) if (sp_streq(name, T[i])) return 1;
+  return 0;
+}
+
+/* The runtime reader of an exception accessor CRuby defines on one class
+   of the hierarchy (KeyError#key, SystemCallError#errno, LoadError#path,
+   ...): each raises NoMethodError on an exception off that class, judged by
+   the runtime class, so a base-typed receiver and an instance of a program's
+   subclass read the same way. NULL for any other name. */
+const char *exc_gated_acc_fn(const char *name) {
+  static const char *const T[][2] = {
+    {"key", "sp_exc_key_acc"}, {"receiver", "sp_exc_receiver_acc"}, {"matchee", "sp_exc_matchee_acc"},
+    {"args", "sp_exc_args_acc"}, {"reason", "sp_exc_reason_acc"},
+    {"exit_value", "sp_exc_exit_value_acc"}, {"tag", "sp_exc_tag_acc"},
+    {"value", "sp_exc_throw_value_acc"}, {"private_call?", "sp_exc_private_call_acc"},
+    {"status", "sp_exc_status_acc"}, {"success?", "sp_exc_success_acc"},
+    {"signo", "sp_exc_signo_acc"}, {"signm", "sp_exc_signm_acc"},
+    {"errno", "sp_exc_errno_acc"}, {"name", "sp_exc_name_acc"},
+    {"error_code", "sp_exc_error_code_acc"}, {"result", "sp_exc_result_acc"},
+    {"line", "sp_exc_parse_line_acc"}, {"column", "sp_exc_parse_column_acc"},
+    {"source_encoding_name", "sp_exc_enc_src_name_acc"},
+    {"destination_encoding_name", "sp_exc_enc_dst_name_acc"},
+    {"source_encoding", "sp_exc_enc_src_acc"},
+    {"destination_encoding", "sp_exc_enc_dst_acc"},
+    {"error_char", "sp_exc_enc_char_acc"},
+    {"error_bytes", "sp_exc_enc_bytes_acc"},
+    {"readagain_bytes", "sp_exc_enc_readagain_acc"},
+    {"incomplete_input?", "sp_exc_enc_incomplete_acc"},
+    /* LoadError#path: the feature of a require that loaded nothing, and
+       nil for a LoadError raised by hand, as in CRuby */
+    {"path", "sp_exc_path_acc"},
+    {NULL, NULL}
+  };
+  for (int i = 0; T[i][0]; i++) if (sp_streq(name, T[i][0])) return T[i][1];
+  return NULL;
+}
 /* See builtin_names.h. */
 /* (not every table walked per ask: send_kernel_fn_of asks it of the same names on every inference) */
 typedef struct { char *m, *root; unsigned must; signed char ans; } BsaMemo;
@@ -2652,6 +2704,8 @@ int builtin_method_takes_keywords(const char *owner, const char *m) {
 int builtin_method_hands_keywords(const char *owner, const char *m) {
   /* (Exception's two read theirs from a rest, which the parameters do not name) */
   if (owner && sp_streq(owner, "Exception") && m && (sp_streq(m, "detailed_message") || sp_streq(m, "full_message"))) return 1;
+  /* (so do String's each_line and lines: chomp) */
+  if (owner && sp_streq(owner, "String") && m && is_str_line_method(m)) return 1;
   return builtin_method_takes_keywords(owner, m) || is_send_family(m);
 }
 /* See builtin_names.h. */
@@ -3388,7 +3442,6 @@ const char *builtin_next_class_answering(int *i, const char *m) {
   }
   return NULL;
 }
-static int self_fact_cmp(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
 /* See builtin_names.h. Kernel's module functions and Object's surface
    answer on every self; the facts' Object, BasicObject and Kernel methods
    too, Module's on a module or class, Class's on a class. A binary search
@@ -3408,9 +3461,9 @@ int builtin_self_method_known(const char *name, int kind) {
     n[kind] = 0;
     for (int i = 0; i < N; i++)
       if (builtin_name_in(self_fact_rows[i].cls, owners[kind])) names[kind][n[kind]++] = self_fact_rows[i].m;
-    qsort(names[kind], (size_t)n[kind], sizeof names[kind][0], self_fact_cmp);
+    qsort(names[kind], (size_t)n[kind], sizeof names[kind][0], sp_str_ptr_cmp);
   }
-  return bsearch(&name, names[kind], (size_t)n[kind], sizeof names[kind][0], self_fact_cmp) != NULL;
+  return bsearch(&name, names[kind], (size_t)n[kind], sizeof names[kind][0], sp_str_ptr_cmp) != NULL;
 }
 
 const char EXTEND_NAME[] = "extend";

@@ -307,6 +307,8 @@ static int node_is_oint_call_user(Compiler *c, const NodeTable *nt, int node, co
   }
   if (mi < 0 && !io_bi && r >= 0 && !ty_is_object(rt))
     mi = cplan_reopen_target(c, *kp);
+  /* (an object whose class's chain has none: the one at the roots, Object's) */
+  if (mi < 0 && !io_bi && r >= 0 && ty_is_object(rt) && cplan_root_reopen_call(c, node, kp)) mi = kp->mi;
   if (mi < 0 && !io_bi && r < 0 && self_is_main(c, node)) {
     int em = call_target(c, node, -1, nm, CT_TOP | CT_INCLUDED, NULL);
     if (em >= 0 && c->scopes[em].class_id >= 0 && comp_class_is_module(c, &c->classes[c->scopes[em].class_id]))
@@ -2348,10 +2350,6 @@ static void repr_dump_line(const Compiler *c, ReprLines *ls, const char *where, 
   ls->v[ls->n++] = strdup(line);
 }
 
-static int repr_line_cmp(const void *a, const void *b) {
-  return strcmp(*(char *const *)a, *(char *const *)b);
-}
-
 /* A method's name as the dump prints it: Class#m, Class.m for a class
    method, <main> for the top level, and a mark for each copy of a method
    another scope also emits. */
@@ -2409,7 +2407,7 @@ char *repr_dump(const Compiler *c) {
                    repr_elem_nil(r.elem, c->consts[k].nullable_int_elem & NIE_MARKED, c->consts[k].obj_elem_may_nil),
                    c->consts[k].arr_or_nil == 1 && c->consts[k].type == TY_POLY);
   }
-  qsort(ls.v, (size_t)ls.n, sizeof *ls.v, repr_line_cmp);
+  qsort(ls.v, (size_t)ls.n, sizeof *ls.v, sp_str_ptr_cmp);
   size_t len = 1;
   for (int k = 0; k < ls.n; k++) len += strlen(ls.v[k]) + 1;
   char *out = malloc(len), *o = out;

@@ -267,7 +267,7 @@ static void emit_def_fact(Compiler *c, int mi, DefFactFn f, void *ud, Buf *b) {
   if (na) { g_rtab_local = 1; buf_puts(b, "("); }
   for (int k = 0; k < na; k++) {
     buf_puts(b, "(");
-    emit_expr(c, preds[k], b);
+    emit_cond(c, preds[k], b);
     buf_puts(b, ") ? ");
     f(c, arms[k], b, ud);
     buf_puts(b, " : ");
@@ -340,7 +340,7 @@ void emit_scope_parameters_pushes(Compiler *c, int mi, int tr4, Buf *b) {
   MethodParam *v;
   int arms[COND_ARMS_MAX], preds[COND_ARMS_MAX], els, na = cond_dispatch_arms(c, mi, arms, preds, COND_ARMS_MAX, &els);
   for (int k = 0; k <= na; k++) {
-    if (k < na) { buf_puts(b, " if ("); emit_expr(c, preds[k], b); buf_puts(b, ") {"); }
+    if (k < na) { buf_puts(b, " if ("); emit_cond(c, preds[k], b); buf_puts(b, ") {"); }
     int n = scope_method_params(c, k < na ? arms[k] : na && els >= 0 ? els : mi, &v);
     emit_method_params_pushes(v, n, tr4, b);
     free(v);
@@ -4599,7 +4599,7 @@ static void emit_captured_fn(Compiler *c, int mi, Buf *b) {
   if (!na) { buf_puts(b, "(sp_int)(uintptr_t)&"); buf_puts(b, mc_method(c, &c->scopes[mi])); return; }
   for (int k = 0; k < na; k++) {
     buf_puts(b, "((");
-    emit_expr(c, preds[k], b);
+    emit_cond(c, preds[k], b);
     buf_printf(b, ") ? (sp_int)(uintptr_t)&%s : ", mc_method(c, &c->scopes[arms[k]]));
   }
   buf_printf(b, "(sp_int)(uintptr_t)&%s", mc_method(c, &c->scopes[mi]));

@@ -11,6 +11,28 @@
 #include "builtin_ops.h"
 #include "call_plan.h"
 
+/* Compact table-driven lookup shared by Array, Range, and boxed receiver
+   dispatch arms (codegen_call_array.c, codegen_call_recv.c). */
+typedef struct {
+  const char *method;
+  uint8_t op;
+  int8_t min_argc;
+  int8_t max_argc; /* < 0 for unbounded */
+  const char *fn;
+  uint8_t flag;
+} CallArmRow;
+
+static inline const CallArmRow *call_arm_find(const CallArmRow *tbl, size_t n, const char *s, int argc) {
+  if (!s) return NULL;
+  for (size_t i = 0; i < n; i++) {
+    if (argc >= tbl[i].min_argc && (tbl[i].max_argc < 0 || argc <= tbl[i].max_argc) &&
+        sp_streq(s, tbl[i].method))
+      return &tbl[i];
+  }
+  return NULL;
+}
+#define CALL_ARM_FIND(tbl, s, argc) call_arm_find((tbl), sizeof(tbl) / sizeof((tbl)[0]), (s), (argc))
+
 int array_fill_boxes_handle(Compiler *c, int id, int fill);
 /* main's own `to_s` or `inspect` (cplan_main_text_call): main's text, the
    String sp_poly_to_s answers for main, with no dispatch and no box for its
@@ -29,6 +51,7 @@ int emit_call_print_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const
 int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt);
 int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt, TyKind a0);
 int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const char *name, int recv, int argc, const int *argv, TyKind rt);
+void emit_cmethod_arm_call(Compiler *c, int id, int mi, int cls, const char *recv_val, int blk_tmp, Buf *b);
 int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv);
 int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv);
 int cls_reader_is_boxed(Compiler *c, int id);
@@ -138,7 +161,7 @@ const char *ie_bind_fn(const NodeTable *nt, int id);
 int emit_ie_non_proc_block(Compiler *c, int id, int recv, int blk, Buf *b);
 int ie_body_ivar_write(const NodeTable *nt, int node);
 TyKind ie_splice_value_ty(Compiler *c, int node);
-int basicobject_own_method(const char *n);
+/* basicobject_own_method is declared in builtin_names.h. */
 void emit_poly_call2_ordered(Compiler *c, const char *fn, const char *lead, int recv, int arg, Buf *b);
 void emit_poly_cmp_ordered(Compiler *c, const char *fn, int recv, int arg, Buf *b);
 void emit_handle_inspect(Compiler *c, int recv, TyKind rt, Buf *b);
@@ -154,7 +177,7 @@ int exc_subclass_defines_cmp(Compiler *c);
 int obj_cmp_by_identity(TyKind t);
 int object_defines_cmp(Compiler *c);
 int any_class_responds(Compiler *c, const char *qm);
-int class_struct_kind(Compiler *c, int cid);
+/* class_struct_kind is declared in compiler.h. */
 int class_value_arms(Compiler *c, int id, const char *qm, CplanPresList *l, int *asked);
 int class_value_arms_yes(const CplanPresList *l);
 void class_value_responds(Compiler *c, const CplanPresList *l, int tv, Buf *b);
@@ -178,6 +201,8 @@ int emit_respond_to_by_cls(Compiler *c, int id, int recv, int cid, int nil_obj, 
 int emit_respond_to_exc_cls(Compiler *c, int recv, const char *qm, int argc, const int *argv, Buf *b);
 int refl_member_of_struct_superclass(Compiler *c, int ci, const char *m);
 void emit_cell_match(Compiler *c, const char *cell, int value, Buf *b);
+/* Is version cell `cell` an Integer's own global, `static sp_int gv_<cell>`, not a boxed or an optional one? */
+int cell_is_plain_int(Compiler *c, const char *cell);
 void emit_instance_arm_match(Compiler *c, const CplanInstanceArm *a, Buf *b);
 struct CplanCells;
 void emit_guarded_presence(Compiler *c, const struct CplanCells *cells, Buf *b);
@@ -454,6 +479,8 @@ void refl_module_instance_methods_vis(Compiler *c, int m, int pub, int prot, int
 void refl_module_own_methods(Compiler *c, int m, int pub, int prot, int priv, ReflNames *r);
 void refl_core_instance_methods(Compiler *c, const char *cls, int vm, int inherit, ReflNames *r);
 void refl_emit_sym_array(Compiler *c, int cid, ReflNames *r, Buf *b);
+/* The tables of names those lists read, which finish_program_text writes ahead of the program's text */
+void refl_tables_emit(Buf *out);
 /* How many names of r that array may list: one shown, or one whose
    presence or visibility the run tells (a name the plan then omits counts
    too). */
@@ -516,7 +543,6 @@ void emit_exc_exception(Compiler *c, int recv, int arg, Buf *b);
 int emit_exc_new_kw(Compiler *c, const char *cn, int argc, const int *argv, Buf *b);
 int emit_raise_nomethod_new(Compiler *c, int call, Buf *b);
 int disp_nomethod_out_of_line(Compiler *c, int call);   /* (codegen.c's value scan asks it too) */
-const char *exc_gated_acc_fn(const char *name);
 int hoist_exc_recv(Compiler *c, int recv);
 int ctor_init_takes_block(Compiler *c, int initm);
 int exc_builtin_reopen_initialize(Compiler *c, int id, const char *cn, int argc, const int *argv);

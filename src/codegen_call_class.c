@@ -3350,8 +3350,8 @@ int emit_cmethod_setter_assign(Compiler *c, int id, Buf *b) {
 /* A selected class method binds its own arguments. Keep defaults,
    splat gathers, arity checks and their roots inside the arm that runs.
    The receiver and any shared block have already been evaluated. */
-static void emit_cmethod_arm_call(Compiler *c, int id, int mi, int cls, const char *recv_val,
-                                  int blk_tmp, Buf *b) {
+void emit_cmethod_arm_call(Compiler *c, int id, int mi, int cls, const char *recv_val,
+                           int blk_tmp, Buf *b) {
   Scope *m = &c->scopes[mi];
   Buf pre = {0}, call = {0};
   CgPre saved = cg_pre_enter(&pre, 0);
@@ -4511,7 +4511,8 @@ static int emit_class_value_new_zero_arms(Compiler *c, int id, Buf *b, const Nod
     if (comp_class_is_module(c, &c->classes[ci])) continue;   /* a module has no `new` (#3965) */
     if (emit_new_vis_arm(c, id, ci, 0, b)) continue;
     if (emit_user_new_arm(c, id, ci, 0, NULL, 1, rt2, kv, b)) continue;
-    if (cplan_cv_ctor_builds(c, id, ci) && emit_inherited_new_arm(c, id, ci, 0, NULL, rt2, b)) continue;
+    /* (Time's own `new` answers the current time, not a blank object) */
+    if ((cplan_cv_ctor_builds(c, id, ci) || comp_ary_is_time(c, ci)) && emit_inherited_new_arm(c, id, ci, 0, NULL, rt2, b)) continue;
     int initm = cplan_new_arm_initialize(c, id, ci);
     { char am[256];
       if (!c->classes[ci].is_native_class && ctor_arity_error(c, ci, initm, 0, am, sizeof am)) {
@@ -6807,21 +6808,96 @@ int emit_call_const_cmethod_unanswered(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
+/* Does the class k reach class value receiver recv at call id? */
+static int class_value_reaches_ci(Compiler *c, int id, int recv, int k) {
+  return id >= 0 ? poly_cls_value_reaches(c, id, k) : cls_value_reaches(c, recv, k);
+}
+/* A class value's own class method for the equality name: 1 when the class
+   answers name itself, 2 when only `==` does and the call is `!=`. Static
+   receivers resolve through their class; a value resolved at run time asks
+   the classes it may hold. */
+static int class_value_eq_own(Compiler *c, int id, int recv, const char *name, int neg) {
+  int ci = class_recv_static_ci(c, recv);
+  if (ci >= 0) {
+    if (call_target(c, id, ci, name, CT_CMETHOD, NULL) >= 0) return 1;
+    if (neg && call_target(c, id, ci, "==", CT_CMETHOD, NULL) >= 0) return 2;
+    return 0;
+  }
+  if (!class_recv_is_dynamic(c, recv)) {
+    const CallPlan pl = cplan_user(c, id);
+    return pl.mi >= 0 && pl.via == UC_CMETH ? 1 : 0;
+  }
+  int n = 0;
+  const PolyCand *cc = comp_cmethod_candidates(c, name, &n);
+  for (int i = 0; i < n; i++)
+    if (!is_builtin_reopen(c->classes[cc[i].cls].name) && class_value_reaches_ci(c, id, recv, cc[i].cls)) return 1;
+  if (neg) {
+    cc = comp_cmethod_candidates(c, "==", &n);
+    for (int i = 0; i < n; i++)
+      if (!is_builtin_reopen(c->classes[cc[i].cls].name) && class_value_reaches_ci(c, id, recv, cc[i].cls)) return 2;
+  }
+  return 0;
+}
+/* `cls != arg` through the class's own `==`, negated as BasicObject#!= does. */
+static int emit_class_value_ne_by_eq(Compiler *c, int id, Buf *b, int ci, int mi) {
+  if (mi < 0 || !c->scopes[mi].reachable) return 0;
+  nd_callee(c, id, mi, ci, 0);
+  if (g_plan_check) ucall_observe(c, id, mi, ci, 0);
+  Buf cb; memset(&cb, 0, sizeof cb);
+  emit_cmethod_arm_call(c, id, mi, ci, NULL, -1, &cb);
+  const char *call = cb.p ? cb.p : "0";
+  Scope *ms = &c->scopes[mi];
+  TyKind mret = (TyKind)ms->ret;
+  Repr wr = repr_of(c, id);
+  if (wr.kind != RK_BOXED && wr.as_ty != TY_POLY && wr.as_ty != TY_BOOL) wr.kind = RK_BOXED;
+  if (wr.kind == RK_BOXED) buf_puts(b, "sp_box_bool(");
+  if (method_is_void(ms)) buf_printf(b, "((void)(%s), TRUE)", call);
+  else if (mret == TY_BOOL) buf_printf(b, "(!%s)", call);
+  else if (mret == TY_POLY) buf_printf(b, "(!sp_poly_truthy(%s))", call);
+  else {
+    int qt = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", qt);
+    emit_boxed_ret_call(c, ms, call, b);
+    buf_printf(b, "; !sp_poly_truthy(_t%d); })", qt);
+  }
+  if (wr.kind == RK_BOXED) buf_puts(b, ")");
+  free(cb.p);
+  return 1;
+}
 /* A class is one object per name. For a boxed operand, also recognize
    the nil class sentinel returned by BasicObject.superclass. */
 static int emit_class_value_equality(Compiler *c, int id, Buf *b, const char *name, int recv, int arg, int t) {
   TyKind at = repr_as_ty(c, arg);
   int neg = sp_streq(name, "!=");
-  if (at != TY_CLASS) {
-    /* A compiler identity guard can acquire a typed operand when
-       a method with a mixed receiver is specialized. */
-    int identity = is_equal_name(name);
-    if (at != TY_POLY && !(identity && cplan_builtin_call(c, id))) return 0;
-    /* A class's own comparison takes precedence over Module's. */
-    int ncm = 0;
-    if (!identity) comp_cmethod_candidates(c, name, &ncm);
-    if (neg && ncm == 0) comp_cmethod_candidates(c, "==", &ncm);
-    if (ncm) return 0;
+  /* A compiler identity guard can acquire a typed operand when
+     a method with a mixed receiver is specialized. */
+  int identity = is_equal_name(name);
+  if (identity) {
+    if (at != TY_CLASS && at != TY_POLY && !cplan_builtin_call(c, id)) return 0;
+  }
+  else {
+    /* A class's own comparison takes precedence over Module's, for the
+       class the receiver names now or the classes it may hold at run time.
+       A class with none keeps Module's identity answer, as do the other
+       classes of the program beside a class that defines one. */
+    int own = class_value_eq_own(c, id, recv, name, neg);
+    if (own == 1) return 0;
+    if (own == 2) {
+      int ci = class_recv_static_ci(c, recv);
+      if (ci >= 0)
+        return emit_class_value_ne_by_eq(c, id, b, ci, call_target(c, id, ci, "==", CT_CMETHOD, NULL));
+      /* a class held at run time: the generated class eq hook answers its
+         `==`, negated as BasicObject#!= does. */
+      int cl = ++g_tmp, rv = ++g_tmp, res = ++g_tmp;
+      buf_printf(b, "({ sp_Class _cl%d = ", cl); emit_expr(c, recv, b);
+      buf_printf(b, "; sp_RbVal _t%d = sp_box_class(_cl%d); SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = sp_poly_eq_value(_t%d, ",
+                 rv, cl, rv, res, rv);
+      emit_boxed(c, arg, b);
+      buf_printf(b, ", 1); ");
+      if (repr_of(c, id).kind == RK_BOXED) buf_printf(b, "_t%d; })", res);
+      else buf_printf(b, "sp_poly_truthy(_t%d); })", res);
+      return 1;
+    }
   }
   buf_printf(b, "({ sp_Class _cl%d = ", t); emit_expr(c, recv, b);
   if (at == TY_CLASS) {
@@ -7649,6 +7725,21 @@ static int emit_cls_value_cmethod_switch(Compiler *c, int id, const NodeTable *n
       }
       else if (!rdef9 && fallback.kind == CF_NONE && (slot9 == TY_BOOL || slot9 == TY_POLY) && cplan_asks_respond_to_missing(c, id))
         buf_printf(b, " default: _t%d = %s; break;", tr9, slot9 == TY_POLY ? "sp_box_bool(0)" : "0");
+      /* A class without its own == answers Module's identity comparison. */
+      else if (!rdef9 && argc == 1 && !splat9 && !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS) &&
+               (sp_streq(name, "==") || sp_streq(name, "!=") || sp_streq(name, "eql?")) &&
+               (slot9 == TY_BOOL || slot9 == TY_POLY)) {
+        int eqv = ++g_tmp;
+        buf_printf(b, " default: { sp_RbVal _t%d = ", eqv);
+        emit_boxed(c, argv[0], b);
+        buf_printf(b, "; _t%d = ", tr9);
+        if (slot9 == TY_POLY) buf_puts(b, "sp_box_bool(");
+        buf_printf(b, "%s(_t%d.tag == SP_TAG_NIL ? _t%d.cls_id == SP_CLASS_NIL_ID "
+                      ": _t%d.tag == SP_TAG_CLASS && sp_class_eq(_t%d, sp_unbox_class(_t%d)))",
+                   sp_streq(name, "!=") ? "!" : "", eqv, tk9, eqv, tk9, eqv);
+        if (slot9 == TY_POLY) buf_puts(b, ")");
+        buf_puts(b, "; break; }");
+      }
       else if (!rdef9) buf_printf(b, " default: %s; break;", rraise9.p);
       free(rraise9.p);
       emit_cls_switch_slot_close(c, id, tr9, slot9_h, b);
@@ -9759,7 +9850,6 @@ static const char *dedit_ruby_name(const char *n, char *buf, size_t sz) {
   snprintf(buf, sz, "%.*s", (int)(h - n), n);
   return buf;
 }
-static int dedit_cmp(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 
 /* Is instance method s guarded (see above)? Not a version entry the C does not write (scope_entry_unwritten) */
 static int dedit_guard_scope(Compiler *c, const Scope *s) {
@@ -9852,7 +9942,7 @@ static void dedit_settle(Compiler *c) {
   g_de.names = (char **)sp_xcalloc((size_t)h.n + 1, sizeof(char *));
   for (int i = 0; i < h.n; i++) g_de.names[g_de.nnames++] = (char *)h.key[i];
   anh_free(&h);
-  qsort(g_de.names, (size_t)g_de.nnames, sizeof(char *), dedit_cmp);
+  qsort(g_de.names, (size_t)g_de.nnames, sizeof(char *), sp_str_ptr_cmp);
 }
 /* Does the program have a run-time undef? Read where the code is written. */
 int dedit_on(Compiler *c) {
@@ -9863,7 +9953,7 @@ int dedit_on(Compiler *c) {
 static int dedit_cell(Compiler *c, const char *n) {
   dedit_settle(c);
   if (!n || !g_de.nnames) return -1;
-  char **hit = (char **)bsearch(&n, g_de.names, (size_t)g_de.nnames, sizeof(char *), dedit_cmp);
+  char **hit = (char **)bsearch(&n, g_de.names, (size_t)g_de.nnames, sizeof(char *), sp_str_ptr_cmp);
   return hit ? (int)(hit - g_de.names) : -1;
 }
 /* May a remove by a run-time name take instance method s away (its class is one a remove may run on)? */

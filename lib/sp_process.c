@@ -97,6 +97,8 @@
    flush is done out of the world, as a blocking native call is: the flush
    touches no Ruby object. */
 #ifdef SP_THREADS
+extern int sp_stack_lacks(size_t frames);   /* lib/sp_fiber.c */
+extern SP_NORETURN void sp_stack_too_deep(void);
 extern void sp_native_enter(void);   /* lib/sp_sched.c; see the note at the top on this TU's includes */
 extern void sp_native_leave(void);
 #endif
@@ -504,6 +506,10 @@ static void spawn_opts_read(sp_RbVal opts_box, sp_spawn_opts *o, int *owned) {
   owned[0] = owned_mask & 1 ? o->in_fd : -1;
   owned[1] = owned_mask & 2 ? o->out_fd : -1;
   owned[2] = owned_mask & 4 ? o->err_fd : -1;
+#ifdef SP_THREADS
+  /* (the redirects are open by now, and exec_prog holds a path) */
+  if (sp_stack_lacks(5120)) { close_owned(owned); sp_stack_too_deep(); }
+#endif
 
   o->pgroup = 0;
   if (opts->data[3].tag == SP_TAG_NIL) o->pgroup = 0;
@@ -795,14 +801,11 @@ static const char *spawn_errno_class(int e) {
 }
 
 typedef struct {
-  const char *prog;
+  const char *prog;          /* named by a failure; it may point inside argv */
   const char *target;
   char **argv;
   char **envp;
   const char *search_path;
-  /* The program name of a split command line, kept past free(argv) for the
-     error an exec failure reports (words[0] points inside argv). */
-  char prog_copy[4096];
 } sp_spawn_cmd;
 
 /* Resolve cmd + args + env into argv/envp/target/search_path for both
@@ -863,12 +866,7 @@ static void spawn_prepare_cmd_env(sp_RbVal cmd, sp_RbVal args_box,
       free(argv);
       sp_process_spawn_fail(owned, "Errno::ENOENT", sp_errf_path(ENOENT, prog));
     }
-    target = argv[0];
-    size_t pl = strlen(target);
-    if (pl >= sizeof out->prog_copy) pl = sizeof out->prog_copy - 1;
-    memcpy(out->prog_copy, target, pl);
-    out->prog_copy[pl] = '\0';
-    prog = out->prog_copy;
+    prog = target = argv[0];
   } else {
     if (na < 0 || (uint64_t)na > SIZE_MAX / sizeof(char *) - 4)
       sp_process_spawn_fail(owned, "NoMemoryError", "out of memory");
@@ -971,13 +969,14 @@ sp_int sp_process_spawn(sp_RbVal cmd, sp_RbVal args_box,
     posix_spawn_file_actions_destroy(&fa);
     posix_spawnattr_destroy(&at);
     close_owned(owned);
+    const char *msg = rc != 0 ? sp_errf_path(rc, c.prog) : NULL;
     free(c.argv);
     free(c.envp);
     if (rc != 0) {
       /* $? reads the 127 a failed exec exits with under the fork path */
       sp_last_status = 127 << 8;
       errno = rc;
-      sp_raise_cls(spawn_errno_class(rc), sp_errf_path(rc, c.prog));
+      sp_raise_cls(spawn_errno_class(rc), msg);
     }
     return (sp_int)pid;
   }
@@ -1097,8 +1096,8 @@ sp_int sp_process_spawn(sp_RbVal cmd, sp_RbVal args_box,
   do { got = SP_SIG_BLOCKING(read(err_pipe[0], fail, sizeof fail)); } while (got < 0 && errno == EINTR);
   sp_fiber_undefer_inject();
   close(err_pipe[0]);
-  free(c.argv);
-  if (got > 0) {
+  if (got <= 0) free(c.argv);
+  else {
     /* The child failed to exec: it wrote its errno and is exiting 127.
        It is reaped here before the raise, as CRuby does, so a failed
        spawn leaves no zombie and no stray pid for a later waitpid2(-1)
@@ -1117,10 +1116,11 @@ sp_int sp_process_spawn(sp_RbVal cmd, sp_RbVal args_box,
          before it forks, so $? stays as it was) */
       if (r == pid && fail[1] < 2) { sp_last_status = st; sp_last_pid = (int)pid; } }
     sp_sig_hold_end();
+    const char *msg = sp_errf_path(fail[0], fail[1] == 1 && chdir_to ? chdir_to :
+                                            fail[1] >= 2 && fail[1] - 2 < o.nx && o.xpath[fail[1] - 2] ? o.xpath[fail[1] - 2] : c.prog);
+    free(c.argv);
     errno = fail[0];
-    sp_raise_cls(spawn_errno_class(errno),
-                 sp_errf_path(errno, fail[1] == 1 && chdir_to ? chdir_to :
-                                     fail[1] >= 2 && fail[1] - 2 < o.nx && o.xpath[fail[1] - 2] ? o.xpath[fail[1] - 2] : c.prog));
+    sp_raise_cls(spawn_errno_class(errno), msg);
   }
   sp_sig_hold_end();
   return (sp_int)pid;
@@ -1163,10 +1163,11 @@ void sp_process_exec(sp_RbVal cmd, sp_RbVal args_box, sp_RbVal opts_box) {
   environ = env_was;
   const char *at = applied != 0 && which == 1 ? o.chdir_to :
                    applied != 0 && which >= 2 && o.xpath[which - 2] ? o.xpath[which - 2] : c.prog;
+  const char *msg = sp_errf_path(e, at);
   free(c.argv);
   free(c.envp);
   errno = e;
-  sp_process_spawn_fail(owned, spawn_errno_class(e), sp_errf_path(e, at));
+  sp_process_spawn_fail(owned, spawn_errno_class(e), msg);
 }
 
 /* The wait itself lives in the scheduler (sp_sched_wait_child): a blocking

@@ -131,7 +131,7 @@ static TyKind seed_builtin_kind(const char *name) {
    Recorded here because the '?' is gone by the time the type is returned. */
 static int seed_obj_array_class(Compiler *c, const char *tok);
 static int seed_nested_array_req(const char *tok);
-int class_builtin_parent(Compiler *c, int cid);   /* codegen.c */
+/* class_builtin_parent is declared in compiler.h. */
 
 /* objunion_A|B (`A | B`, with a trailing '?' for `(A | B)?`): the slot
    holds an object of one of those classes. Where they are all the program's

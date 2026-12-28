@@ -48,6 +48,7 @@
 #include "sp_str.h"
 #include "sp_string.h"
 #include "sp_system.h" /* sp_last_status for backtick */
+#include "sp_sched.h"  /* SP_STACK_ASK */
 #include "sp_format.h" /* sp_float_to_rational for sp_float_denominator/numerator */
 #include <sys/select.h>  /* IO.select and the IO#wait_* readiness family */
 #include <poll.h>        /* POLLIN/POLLOUT for the scheduler park behind them */
@@ -2886,6 +2887,7 @@ sp_int sp_file_write(const char *path, const char *data) {SP_GC_ROOT_STR(path);S
    "not found" and the answer was "". */
 extern const char *sp_errno_class_name(int e);   /* lib/sp_exc.c: the Errno:: class for a C errno */
 const char *sp_backtick(const char *cmd) {SP_GC_ROOT_STR(cmd);
+  SP_STACK_ASK(2048);
   int via_shell = sp_cmdline_shell_p(cmd);
   char **words = NULL;
   if (!via_shell) {
@@ -4354,6 +4356,7 @@ sp_int sp_File_sysseek(sp_File *f, sp_int off, sp_int whence) {
    world while we wait, like a `blocking: true` FFI call, and the GC
    doesn't wait for us. EINTR retries instead of failing. */
 sp_RbVal sp_File_flock(sp_File *f, sp_int op) {
+  SP_STACK_ASK(2048);
   int fd = sp_io_fd_use(f);
   int r;
   if (op & LOCK_NB) {
@@ -4420,6 +4423,7 @@ int sp_io_ioctl(sp_File *f, sp_int req, sp_int n, char *buf) {
     return -1;
   }
 #endif
+  SP_STACK_ASK(2048);
   int fd = sp_io_fd_use(f);
   /* a request may wait (TIOCDRAIN), so a GC goes on without this thread, as in flock */
   int others = sp_sched_other_threads_live();
@@ -4723,6 +4727,7 @@ static int sp_fifo_opened(int fd) {
    anyway. With one alive the thread sleeps until the descriptor turns
    readable (below). */
 static int sp_fifo_open_read(const char *path, int fl, int perm) {
+  SP_STACK_ASK(2048);
   if (!sp_sched_other_threads_live()) {
     /* (a trap proc runs while the open waits, and the default SIGINT /
        SIGTERM raises in it: SP_SIG_TRAPWAIT) */
@@ -4815,6 +4820,7 @@ int sp_open_fifo_aware(const char *path, int fl, int perm) {
   if (stat(path, &st) != 0 || !S_ISFIFO(st.st_mode) || (fl & O_NONBLOCK))
     return open(path, fl, (mode_t)perm);
   if ((fl & O_ACCMODE) == O_RDONLY) return sp_fifo_open_read(path, fl, perm);
+  SP_STACK_ASK(2048);
   for (int spans = 0;; spans = 1) {
     int fd = open(path, fl | O_NONBLOCK, (mode_t)perm);
     if (fd >= 0) {
@@ -8039,6 +8045,7 @@ void sp_sig_threads_default(void (*raiser)(int)) {
   }
 }
 sp_RbVal sp_signal_trap(sp_RbVal sig, sp_RbVal handler) {SP_GC_ROOT_RBVAL(sig);SP_GC_ROOT_RBVAL(handler);
+  SP_STACK_ASK(4096);   /* (it can start the trap thread) */
   int no = sp_signal_resolve(sig);
   if (no == SIGKILL || no == SIGSTOP)
     sp_raise_cls("Errno::EINVAL",

@@ -942,6 +942,20 @@ void nt_sof_watch(NodeTable *nt);
 void nt_mdx_watch(NodeTable *nt);
 /* ...and for the feature-hook scan (feat_mark). */
 void nt_feat_watch(NodeTable *nt, int mark);
+/* True for `@x op= v`, `@x ||= v`, or `@x &&= v`. */
+static inline int nt_is_ivar_compound_write(NodeKind k) {
+  return k == NK_InstanceVariableOperatorWriteNode ||
+         k == NK_InstanceVariableOrWriteNode ||
+         k == NK_InstanceVariableAndWriteNode;
+}
+/* Is node `id` attached to a live program root (not in a detached clone or
+   discarded branch)? */
+static inline int nt_in_program_tree(const NodeTable *nt, const int *par, int id) {
+  if (id < 0 || !par) return 0;
+  int q = id;
+  while (par[q] >= 0) q = par[q];
+  return nt_kind(nt, q) == NK_ProgramNode;
+}
 /* Start watching the nodes below the count for the load record (elab_mark). */
 void nt_elab_watch(NodeTable *nt);
 /* Reset elab_low_edit after an incremental lr_points_extend. */
@@ -1394,6 +1408,10 @@ NT_INLINE const int *nt_arr(const NodeTable *nt, int id, const char *key, int *o
 static inline const int *nt_call_args(const NodeTable *nt, int id, int *out_n) {
   return nt_arr(nt, nt_ref(nt, id, "arguments"), "arguments", out_n);
 }
+static inline const int *call_args(const NodeTable *nt, int id, int *argc) {
+  return nt_call_args(nt, id, argc);
+}
+void const_path_written(const NodeTable *nt, int id, char *out, size_t cap);
 /* The jump (nt_is_jump) that ends the body of the literal block `blk`, or -1:
    a block ending so never hands its call a value of the body's own. */
 static inline int nt_block_tail_jump(const NodeTable *nt, int blk) {
@@ -1633,6 +1651,12 @@ static inline int nt_call_block_arg(const NodeTable *nt, int call) {
 static inline int nt_call_has_block_arg(const NodeTable *nt, int call) {
   return nt_call_block_arg(nt, call) >= 0;
 }
+/* Is the Symbol key of element `at` of the n keyword elements `els` given
+   again by a later one? (the last one stands) */
+int kw_key_again(const NodeTable *nt, const int *els, int at, int n);
+/* Does statement list `stmts` read local `nm` before unconditionally writing
+   it (1), unconditionally write it first (0), or neither (-1)? */
+int stmts_read_local_first(const NodeTable *nt, int stmts, const char *nm);
 /* The expression inside a run of parentheses that each hold exactly one
    statement: `((x))` is x. It answers the syntactic question, "is this one
    wrapped expression, and which?", so parentheses holding anything else
@@ -1954,4 +1978,5 @@ extern int sp_builtin_enum_names_n;
 int sp_builtin_extra_names_n(int idx);
 int sp_builtin_extra_name_index(int idx, const char *name);
 NodeTable *sp_parse_file(const char *source_file, const char *argv0);
+int sp_path_lookup(const char *name, char *out, size_t outsz);
 #endif

@@ -55,6 +55,9 @@ cd "$ROOT" || exit 2
 # desugar_conv_method_missing: whether a class with a method_missing defines a conversion (to_int, to_str, ...), its
 # respond_to_missing?, or the helper it synthesized in an earlier round, a survey of the program's classes for the
 # conversion bridges' switch, which no call names.
+# class_eq_arm_scope: the scope of a class's own class method `==`, one arm of the boxed class-value equality
+# switch (sp_class_eq_dispatch), asked once for every class of the program with no call behind it; no call names the
+# class's `==`.
 FUNCS="
 src/call_plan.c:comp_proc_method_redefined
 src/compiler.c:cls_names_itself
@@ -92,6 +95,7 @@ src/analyze_pass.c:boxed_store_hash_subclass_evidence
 src/analyze_pass.c:propagate_prep_params
 src/codegen.c:class_has_user_binop
 src/codegen.c:class_gen_valeq
+src/codegen.c:class_eq_arm_scope
 src/codegen.c:emit_obj_cmp_dispatch
 src/codegen.c:emit_class_cmp_user_dispatch
 src/codegen.c:prepare_obj_cmp_dispatch

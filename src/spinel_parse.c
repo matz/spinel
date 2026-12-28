@@ -998,9 +998,7 @@ static int sp_program_guard(pm_node_t *node) {
   return entry == eq ? 1 : 2;
 }
 
-static int sp_word_char(char ch) {
-  return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_';
-}
+/* sp_word_char is in types.h. */
 
 /* The node a block argument's proc is read from: `:name.to_proc`'s Symbol,
    as the proc is the one `&:name` passes, and any other node itself. */
@@ -4561,7 +4559,7 @@ int sp_builtin_extra_name_index(int idx, const char *name) {
 /* The file a bare command name runs, found on PATH as the shell finds it:
    where the system names no executable path of the process (OpenBSD has no
    /proc), a compiler run from PATH has only that name in argv[0]. */
-static int sp_path_lookup(const char *name, char *out, size_t outsz) {
+int sp_path_lookup(const char *name, char *out, size_t outsz) {
   const char *path = getenv("PATH");
   if (!name || strchr(name, '/') || !path) return 0;
   for (;;) {

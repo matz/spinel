@@ -7282,9 +7282,14 @@ int an_builtin_root_enum_each(Compiler *c, int ci, const char *name) {
   return an_builtin_sub_each(c, ci) && an_builtin_root_enum(c, ci, name);
 }
 /* Is a super of name in Hash or Array subclass ci Enumerable's walk of the object itself: where the class has an #each
-   of the program's, and in any Hash subclass, whose object the builtin Hash's own forms of those names do not take? */
+   of the program's, and in any Hash or Array subclass, whose object the builtin's own forms of those names do not take?
+   So are an Array's take_while, drop_while and cycle, which are written as Enumerable's, over its own elements. */
 int an_builtin_root_enum_super(Compiler *c, int ci, const char *name) {
-  return an_builtin_root_enum_each(c, ci, name) || (comp_ary_is_hash(c, ci) && an_builtin_root_enum(c, ci, name));
+  if (an_builtin_root_enum_each(c, ci, name)) return 1;
+  if (comp_ary_is_hash(c, ci)) return an_builtin_root_enum(c, ci, name);
+  if (!comp_ary_is_array_proper(c, ci) || builtin_enum_name_index(name) < 0) return 0;
+  return an_builtin_root_enum(c, ci, name) ||
+         (!an_builtin_sub_each(c, ci) && (sp_streq(name, "take_while") || sp_streq(name, "drop_while") || sp_streq(name, "cycle")));
 }
 /* Is ci such a subclass, and does the builtin it stands on define name itself (Array#find_index, Hash#any?), which
    walks the elements, not the subclass's #each? A name the builtin's tables do not hold (a helper of a builtin
@@ -10385,15 +10390,57 @@ static void sym_proc_lambda(Compiler *c, int id, const char *name, int name_arg)
   comp_grow_node_arrays(c);
 }
 
-/* Is call id Kernel's proc or Proc.new, with nothing but its block? The Proc it answers is the block itself. */
+/* The class or module body, or the def outside any, node n stands in, looking through the defs of a class body;
+   *block: a block is on the way. -1 for the top level */
+static int proc_home_of(Compiler *c, int n, int *block) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int def = -1;
+  for (int a = par[n]; a >= 0; a = par[a]) {
+    NodeKind k = nt_kind(nt, a);
+    if (nt_is_block_kind(k)) *block = 1;
+    else if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return a;
+    else if (k == NK_DefNode) def = a;
+  }
+  return def;
+}
+/* Is the bare `proc` or `lambda` id Kernel's though the program has a method of the name: is each one a def in the body of a plain
+   class, one written with no superclass, and does the call stand in no such class, no module, no block and no top-level
+   def, whose self might be such a class's object? Asked before the classes are known, of the text alone. */
+static int proc_off_its_classes(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int blk = 0, home = proc_home_of(c, id, &blk);
+  if (blk || (home >= 0 && nt_kind(nt, home) != NK_ClassNode)) return 0;
+  int hp = home >= 0 ? nt_ref(nt, home, "constant_path") : -1;
+  const char *hn = hp >= 0 ? nt_str(nt, hp, "name") : NULL;
+  if (home >= 0 && (!hn || nt_ref(nt, home, "superclass") >= 0 || is_builtin_reopen(hn))) return 0;
+  /* (a name the text spells may be given a method by define_method, alias_method or attr_reader; a splice makes more) */
+  NT_FOREACH_KIND(nt, NK_SymbolNode, s) if (nt_str(nt, s, "value") && sp_streq(nt_str(nt, s, "value"), nm)) return 0;
+  NT_FOREACH_KIND(nt, NK_StringNode, s) if (nt_str(nt, s, "content") && strstr(nt_str(nt, s, "content"), nm)) return 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    if (!nt_str(nt, d, "name") || !sp_streq(nt_str(nt, d, "name"), nm)) continue;
+    int db = 0, k = proc_home_of(c, d, &db), cp = k >= 0 && nt_kind(nt, k) == NK_ClassNode ? nt_ref(nt, k, "constant_path") : -1;
+    const char *cn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+    if (db || !cn || is_builtin_reopen(cn) || (hn && sp_streq(cn, hn))) return 0;
+    NT_FOREACH_KIND(nt, NK_ClassNode, o) {
+      int op = nt_ref(nt, o, "constant_path"), sup = nt_ref(nt, o, "superclass");
+      if (sup >= 0 && op >= 0 && nt_str(nt, op, "name") && sp_streq(nt_str(nt, op, "name"), cn)) return 0;
+    }
+  }
+  return 1;
+}
+/* Is call id Kernel's proc or lambda, or Proc.new, with nothing but its block? The Proc it answers to a lambda's is the
+   block itself. */
 static int block_makes_proc_call(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
   int recv = nt_ref(nt, id, "receiver"), ac = 0;
   nt_call_args(nt, id, &ac);
   if (!nm || ac > 0 || nt_safe_nav(nt, id)) return 0;
-  if (sp_streq(nm, "proc"))
-    return !an_user_defines_method(c, nm) && !ct_method_defined(nt, nm) && (recv < 0 || (nt_kind(nt, recv) == NK_ConstantReadNode && nt_name_is(nt, recv, SYM_KERNEL)));
+  if (sp_streq(nm, "proc") || sp_streq(nm, "lambda"))
+    return (recv < 0 || (nt_kind(nt, recv) == NK_ConstantReadNode && nt_name_is(nt, recv, SYM_KERNEL))) &&
+           ((!an_user_defines_method(c, nm) && !ct_method_defined(nt, nm)) || (recv < 0 && proc_off_its_classes(c, id)));
   return sp_streq(nm, "new") && recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode && sp_streq(nt_str(nt, recv, "name"), "Proc") &&
          const_node_class_index(c, recv) < 0 && !an_defines_for_class_value(c, nm);
 }
@@ -10406,7 +10453,7 @@ int desugar_sym_to_proc_lambda_at(Compiler *c, LowerCtx *lc, int id) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
-  /* (`proc(&:sym)` and `Proc.new(&:sym)` answer the Symbol's own lambda too) */
+  /* (`proc(&:sym)`, `lambda(&:sym)` and `Proc.new(&:sym)` answer the Symbol's own lambda too) */
   int ba = nt_call_block_arg(nt, id), bx = ba >= 0 ? nt_ref(nt, ba, "expression") : -1, bn = nt_ref(nt, id, "block");
   const char *bs = bx >= 0 && nt_kind(nt, bx) == NK_SymbolNode ? nt_str(nt, bx, "value")
                  : bn >= 0 && nt_int(nt, bn, "sym_proc_block", 0) ? nt_str(nt, bn, "stp_name") : NULL;   /* (LW_SYM_PROC_BLOCK's) */
@@ -17208,6 +17255,7 @@ static int desugar_kernel_recv(Compiler *c) {
     int process_fn = sp_streq(rn, "Process") &&
                      (sp_streq(mn, "fork") || sp_streq(mn, "exit") || sp_streq(mn, "exit!") || sp_streq(mn, "abort"));
     if ((!kernel_fn && !process_fn) || cplan_const_user(c, id, recv, 1).mi >= 0) continue;
+    if (kernel_fn && is_kernel_open_name(mn) && kernel_open_as_file(c, id)) { changed = 1; continue; }
     /* not a respond_to? probe (desugar_respond_to_probe), whose receiver is
        the asking call's own node: blanked here, `Kernel.respond_to?(:puts)`
        asked it of nil */
@@ -19886,6 +19934,14 @@ static int enum_sub_defines(Compiler *c, int ci, const char *name) {
   }
   return 0;
 }
+/* ...a method of the name itself, its own or a mixin's? */
+static int enum_sub_answers(Compiler *c, int ci, const char *name) {
+  int nd = 0;
+  const int *ds = comp_descendants(c, ci, &nd);
+  for (int i = 0; i < nd; i++)
+    if (ds[i] != ci && !c->classes[ds[i]].unreferenced && call_target(c, -1, ds[i], name, CT_METHODS, NULL) >= 0) return 1;
+  return 0;
+}
 
 /* A blockless each_slice(n) or each_cons(n), or find_index(value) or
    find_index { }: an Enumerator, or a search, that reads the receiver's
@@ -21004,6 +21060,10 @@ static int demr_desugar_implicit_self(Compiler *c, NodeTable *nt, int id,
   /* (a class whose method_missing answers each, synth_enum_to_a: its each is that method_missing's) */
   if (sp_streq(nm, "each") && call_target(c, id, ocid, "each", CT_METHODS, NULL) < 0) return 0;
   if (!esup && !comp_enum_answers_first(c, id, ocid, qn)) return 0;
+  /* (a class further down with its own method of the name: self may be its object, as an explicit self is asked; not of
+     a name the dispatch there has no arm of Enumerable's for) */
+  if (!esup && enum_sub_answers(c, ocid, qn) && !str_in(qn, (const char *const[]){ "reverse_each", "lazy", "to_set", NULL }))
+    return demr_attach_self_recv(c, nt, id);
   /* (an undef of the name that has run at the call: the call's NoMethodError, as for an explicit receiver) */
   if (cplan_enum_undefined(c, id, ocid, qn) && !enum_sub_defines(c, ocid, qn)) return enum_unrename(nt, id);
   /* (one given arguments for #each takes self for its receiver, and the
@@ -42059,6 +42119,101 @@ static int nn_number_args(Compiler *c, int id, int int_only, int eq_lits) {
   return 1;
 }
 
+static int nn_name_at(const char *nm, const char *const *set, int from) {
+  for (int i = from; set[i]; i++) if (sp_streq(nm, set[i])) return i;
+  return -1;
+}
+/* Does the program define a method nm, on any class or side? Asked of the methods themselves: the facts can be
+   computed while the analysis derives a builtin-only answer, under which an_user_defines_method answers no. A
+   class's singleton methods (`def self.raise`) count too: a receiverless call in a class method finds them first. */
+static int nn_program_defines(Compiler *c, const char *nm) {
+  if (comp_method_index(c, nm) >= 0) return 1;
+  int n0 = -1, n1 = -1, own = 0;
+  comp_name_responders_nodep(c, nm, 0, &n0);
+  if (n0 > 0) return 1;
+  comp_name_responders_nodep(c, nm, 1, &n1);
+  if (n1 > 0) return 1;
+  for (int k = 0; (n0 < 0 || n1 < 0) && k < c->nclasses && !own; k++)
+    own = (n0 < 0 && comp_method_in_chain(c, k, nm, NULL) >= 0) ||
+          (n1 < 0 && comp_cmethod_in_chain(c, k, nm, NULL) >= 0);
+  return own;
+}
+/* The methods of String nil has none of, called with no argument: on a nil each raises NoMethodError, so a local
+   String it was called on is not nil once it has returned, and it runs none of the program's code. Then the tests
+   of a Hash's key, which run none either where the key is a builtin's. Read only for the keys a store may write
+   (nn_unmarked). */
+static const char *const nn_plain_names[] = {
+  "downcase!", "upcase!", "capitalize!", "swapcase!", "strip!", "lstrip!", "rstrip!", "chomp!", "chop!", "squeeze!",
+  "succ!", "next!", "reverse!", "downcase", "upcase", "capitalize", "swapcase", "strip", "lstrip", "rstrip", "chomp",
+  "chop", "squeeze", "succ", "next", "reverse", "size", "length", "bytesize", "empty?", "to_sym", "intern",
+  "has_key?", "key?", "include?", "member?", NULL };
+#define NN_PLAIN_KEY 32   /* the first of the key tests */
+/* Does the program have a class for builtin slot that the record holds as no reopening (elab_core_class_unrecorded),
+   whose singleton may give its values a method no def shows? Not one made only for singleton methods written `def
+   Kernel.URI(x) = URI.of(x)`, none of which calls on self, or reads the class by its name, to define one. */
+static int nn_core_may_define(Compiler *c, int slot) {
+  if (!elab_core_class_unrecorded(c, slot)) return 0;
+  const NodeTable *nt = c->nt;
+  static const NodeKind on_self[] = { NK_SelfNode, NK_CallNode, NK_SuperNode, NK_ForwardingSuperNode, NK_YieldNode, NK_ConstantReadNode, NK_ConstantPathNode };
+  int k = comp_core_class(c, slot), defs = 0;
+  for (int s = 0; s < c->nscopes; s++) {
+    const Scope *m = &c->scopes[s];
+    if (m->class_id != k) continue;
+    if (!m->is_cmethod || nt_kind(nt, m->def_node) != NK_DefNode || !nt_is_const_ref_kind(nt_kind(nt, nt_ref(nt, m->def_node, "receiver")))) return 1;
+    defs++;
+  }
+  for (size_t q = 0; defs && q < sizeof on_self / sizeof on_self[0]; q++)
+    NT_FOREACH_KIND(nt, on_self[q], id) {
+      const Scope *m = comp_scope_of(c, id);
+      if (!m || m->class_id != k) continue;
+      if (on_self[q] == NK_CallNode ? nt_ref(nt, id, "receiver") < 0 :
+          !nt_is_const_ref_kind(on_self[q]) || (sp_streq(nt_str(nt, id, "name"), c->classes[k].name) && nt_ref(nt, m->def_node, "receiver") != id)) return 1;
+    }
+  return !defs;
+}
+/* May the program answer nm on a value of builtin class cls, on nil among them: by a method of that name anywhere, by
+   method_missing, or by a class of these the record does not hold? */
+static int nn_name_answered(Compiler *c, const char *nm, const char *cls, int slot) {
+  const int above[] = { CORE_NILCLASS, CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT, slot };
+  for (size_t i = 0; i < sizeof above / sizeof above[0]; i++) if (nn_core_may_define(c, above[i])) return 1;
+  const char *const asked[] = { nm, METHOD_MISSING_NAME };
+  for (int i = 0; i < 2; i++)
+    if (elab_main_answers(c, asked[i]) || elab_reopen_answers(c, "NilClass", asked[i]) || elab_reopen_answers(c, cls, asked[i])) return 1;
+  return nn_program_defines(c, nm);
+}
+static signed char nn_plain_ans[sizeof nn_plain_names / sizeof nn_plain_names[0]];   /* 0 not asked, 1 yes, -1 the program may answer it */
+static int nn_name_plain(Compiler *c, const char *nm, int from) {
+  int i = nn_name_at(nm, nn_plain_names, from);
+  if (i < 0) return 0;
+  if (!nn_plain_ans[i]) {
+    int dep = imemo_dep_on;
+    imemo_dep_on = 0;
+    int str = i < NN_PLAIN_KEY;
+    nn_plain_ans[i] = nn_name_answered(c, nm, str ? "String" : "Hash", str ? CORE_STRING : CORE_HASH) ? -1 : 1;
+    imemo_dep_on = dep;
+  }
+  return nn_plain_ans[i] > 0;
+}
+/* `s.downcase!` on a local String: the call returns only where s is not nil */
+static int nn_string_call(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  return nn_unmarked && nt_kind(nt, recv) == NK_LocalVariableReadNode && comp_ntype(c, recv) == TY_STRING &&
+         nt_ref(nt, id, "arguments") < 0 && nt_ref(nt, id, "block") < 0 && !nt_safe_nav(nt, id) &&
+         nn_name_plain(c, nt_str(nt, id, "name"), 0);
+}
+/* `h.has_key?(k)`, the keys Strings, Symbols or Integers of a class the program does not reopen */
+static int nn_key_test(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  TyKind ht = comp_ntype(c, nt_ref(nt, id, "receiver"));
+  if (!nn_unmarked || !ty_is_hash(ht) || nt_ref(nt, id, "block") >= 0) return 0;
+  TyKind kt = ty_hash_key(ht);
+  int an, core = core_of_type(kt); const int *av = nt_call_args(nt, id, &an);
+  if (an != 1 || (kt != TY_STRING && kt != TY_SYMBOL && kt != TY_INT) || core < 0 || comp_core_class(c, core) >= 0) return 0;
+  LocalVar *lv = nt_kind(nt, av[0]) == NK_LocalVariableReadNode ? nn_local_of(c, av[0]) : NULL;
+  return (lv ? lv->type : comp_ntype(c, av[0])) == kt && nn_name_plain(c, nt_str(nt, id, "name"), NN_PLAIN_KEY);
+}
+
 /* A call that cannot run Ruby code or change an array's length: an
    operator on numbers with numbers, an element read at Integers, a size. */
 static int nn_pure_call(Compiler *c, int id) {
@@ -42067,6 +42222,7 @@ static int nn_pure_call(Compiler *c, int id) {
   int recv = nt_ref(nt, id, "receiver");
   if (!nm || recv < 0 || nt_ref(nt, id, "block") >= 0) return 0;
   TyKind rt = comp_ntype(c, recv);
+  if (nn_unmarked && (nn_string_call(c, id) || nn_key_test(c, id))) return 1;
   if (ty_is_int_or_float(rt)) {
     static const char *const ops[] = { "+", "-", "*", "/", "<", "<=", ">", ">=", "==", "!=", "<=>",
                                        "&", "|", "^", "%", "~", "<<", ">>", "nil?", "!", "-@", "abs", NULL };
@@ -42094,11 +42250,6 @@ static const char *const nn_named[] = { "raise", "exit", "abort",
                                         "each", "each_with_index", "each_index", "times", "upto", "downto",
                                         "step", "loop", "each_slice", "each_cons", "reverse_each", "tap", NULL };
 #define NN_NAMED_ITER 3
-static int nn_name_at(const char *nm, const char *const *set, int from) {
-  for (int i = from; set[i]; i++) if (sp_streq(nm, set[i])) return i;
-  return -1;
-}
-
 static void nn_visit(Compiler *c, int id, NNF *f, int ctx);
 
 /* A slot read directly at node r, whose nil a use has just raised on: an
@@ -42148,6 +42299,7 @@ static void nn_used(Compiler *c, int call, NNF *f, int ctx, int amark) {
   static const char *const local_ops[] = { "<", "<=", ">", ">=", "+", "-", "*", "/", NULL };
   const char *nm = nt_str(nt, call, "name");
   int recv = nt_ref(nt, call, "receiver");
+  if (recv >= 0 && nn_string_call(c, call)) { nn_used_slot(c, recv, f); return; }
   if (!nm || recv < 0 || nt_ref(nt, call, "block") >= 0 || nt_safe_nav(nt, call) || nn_operators_open)
     return;
   TyKind rt = comp_ntype(c, recv);
@@ -43099,31 +43251,9 @@ static void nn_global_flags_sync(Compiler *c) {
        imemo_dep_global() on a miss, which would taint an enclosing infer_type. */
     int saved_imemo_dep = imemo_dep_on;
     imemo_dep_on = 0;
-    /* the names of nn_named the program defines methods for, asked of the
-       methods themselves: the facts can be computed while the analysis
-       derives a builtin-only answer, under which an_user_defines_method
-       answers no. A class's singleton methods (`def self.raise`) count too:
-       a receiverless call in a class method finds them first. */
     nn_user_named = 0;
-    for (int i = 0; nn_named[i]; i++) {
-      const char *nm = nn_named[i];
-      int own = comp_method_index(c, nm) >= 0;
-      if (!own) {
-        int n0 = -1, n1 = -1;
-        comp_name_responders_nodep(c, nm, 0, &n0);
-        if (n0 > 0) own = 1;
-        else {
-          comp_name_responders_nodep(c, nm, 1, &n1);
-          if (n1 > 0) own = 1;
-          else if (n0 < 0 || n1 < 0) {
-            for (int k = 0; k < c->nclasses && !own; k++)
-              own = (n0 < 0 && comp_method_in_chain(c, k, nm, NULL) >= 0) ||
-                    (n1 < 0 && comp_cmethod_in_chain(c, k, nm, NULL) >= 0);
-          }
-        }
-      }
-      if (own) nn_user_named |= 1u << i;
-    }
+    for (int i = 0; nn_named[i]; i++) if (nn_program_defines(c, nn_named[i])) nn_user_named |= 1u << i;
+    memset(nn_plain_ans, 0, sizeof nn_plain_ans);
     imemo_dep_on = saved_imemo_dep;
     /* reflection that reads or writes an ivar by name, or an Array reopened by
        the program, leaves no ivar slot to reason about */
@@ -44818,7 +44948,7 @@ static int widen_nil_keyed_stores(Compiler *c) {
       if (!for_each_value_position(nt, av[0], NIL_KEY_VP, nil_key_leaf, &k)) continue;
       memset(k.mseen, 0, (size_t)c->nscopes);
       k.nl = 0;
-      changed |= widen_hash_arg_for_store(c, r, TY_POLY, TY_UNKNOWN);
+      { int w9 = widen_hash_arg_for_store(c, r, TY_POLY, TY_UNKNOWN); if (w9 && getenv("DBGR")) fprintf(stderr, "\nDBGW node %d line %d recv %s %s scope %s\n", id, (int)nt_int(nt, id, "line", 0), (sp_kind_names[nt_kind(nt, r) - 1]), nt_str(nt, r, "name"), comp_scope_of(c, id) ? comp_scope_of(c, id)->name : "-"); changed |= w9; }
     }
   free(k.mseen); free(k.lseen);
   nn_unmarked = 0;
@@ -49463,7 +49593,9 @@ static void splat_disp_hold_operands(Compiler *c, SplatDispPlan *P, const int *a
   }
   int has_kwh = nt_argv_kwh(nt, argv, argc) >= 0;
   P->trow = has_kwh ? kwt_arm_row(c, id, P->cnm) : -1;
-  if (!P->ukw && P->trow < 0 && (P->nuser > 0 || (P->ctor != 1 && !builtin_name_takes_keywords(P->cnm))) &&
+  /* (File.open's and File.new's keywords stay keywords: a Hash after the path would be the mode) */
+  int file_kw = P->const_own && is_open_constructor(P->cnm) && nt_str_is(nt, nt_ref(nt, id, "receiver"), "name", "File");
+  if (!P->ukw && P->trow < 0 && !file_kw && (P->nuser > 0 || (P->ctor != 1 && !builtin_name_takes_keywords(P->cnm))) &&
       argc > 1 && has_kwh) {
     snprintf(P->knm, sizeof P->knm, "__splk%s", comp_node_tag(c, id));
     int ar = splat_operand_read(c, nt, P->anm, P->adepth, P->aview);
@@ -63226,6 +63358,7 @@ static int an_pass_leave(Compiler *c, const char *name, AnPassFrame *f, int ran,
   if (an_shadow_on()) an_shadow_end(c, f->shadow_slot, r, f->tree_slot >= 0);
   else if (ran && f->tree_slot >= 0) an_tree_ran(c, f->tree_slot);
   if (sp_timing_on()) an_pass_note(name, f->t0, r != 0);
+  if (r && getenv("DBGR")) fprintf(stderr, " %s", name);
   return r;
 }
 #define AN_PASS(nm, call) \
@@ -63872,6 +64005,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic, int infer_only) {
   for (int iter = 0; iter < rc.cap; iter++) {
     cmr_opt_iter(fp_opt);
     g_fixpoint_total_rounds++;
+    { static double t9; double n9 = sp_timing_now(); static unsigned long e9; if (getenv("DBGR")) fprintf(stderr, "\nDBGR prev %.0fms edits %lu | round %d iter %d opt %d pf %d infer_only %d:", n9 - t9, comp_ty_edits - e9, g_fixpoint_total_rounds, iter, g_infer_optimistic, pf_round, g_an_infer_only); t9 = n9; e9 = comp_ty_edits; }
     if (iter + 1 > g_fixpoint_rounds) g_fixpoint_rounds = iter + 1;
     g_infer_round = iter + 1;
     an_reach_live_update(c);   /* (the methods this round infers: an_reach_skips) */

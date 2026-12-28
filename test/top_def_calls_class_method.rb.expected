@@ -1,0 +1,21 @@
+A x
+B x
+B x
+top x
+top x
+["3!", "6!"]
+[4, 7]
+11
+2
+<attr>
+<alias>
+<define_method>
+<module>
+<member>
+<class method>
+<Class.new>
+<singleton>
+<top>
+[2, 1, :a, :a, :a]
+[2, 1]
+private method 'helper' called for an instance of A

@@ -1,0 +1,14 @@
+{"cookie" => ["b", "e"], "a" => ["c d"]}
+"b; e"
+Array
+[]
+"no field"
+:raised
+{"a" => 1, nil => 1}
+:raised
+{"b" => 2, nil => 2}
+{"A" => 3, nil => 3}
+{"A" => 4, nil => 4}
+{nil => 5}
+{"A" => 6, nil => 7}
+[{"a" => 8}, "undefined method 'chomp!' for nil"]

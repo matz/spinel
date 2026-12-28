@@ -1675,6 +1675,7 @@ int desugar_open_range_walk(Compiler *c);
 int desugar_obj_range_via_a(Compiler *c);
 int mixin_def_module(Compiler *c, Scope *src);   /* the module whose own method a copy is */
 int desugar_dir_surface(Compiler *c);
+int kernel_open_as_file(Compiler *c, int id);
 int desugar_open_block_ensure(Compiler *c);
 int local_write_binds_value(NodeKind k);
 int desugar_enumerable_chain(Compiler *c);

@@ -1801,25 +1801,27 @@ different questions about the same character on purpose. The ASCII build
 (see the fold note above) leaves the type table out, and a bracket then holds
 its ASCII set alone, which the boundary reads too.
 
-**Unicode properties are the POSIX names, the general categories and the
-emoji properties.** `\p{name}` holds the characters with the property, and
-`\P{name}` or `\p{^name}` the ones without it, inside a class or outside one.
+**Unicode properties are the POSIX names, the general categories, the scripts
+and some of the binary properties.** `\p{name}` holds the characters with the
+property, and `\P{name}` or `\p{^name}` the ones without it, inside a class or
+outside one.
 The POSIX names (`Alpha`, `Alnum`, `Word`, `Space`, `Upper`, `Lower`, `Digit`,
 `Punct`, `Graph`, `Print`, `Blank`, `Cntrl`, `XDigit`, `ASCII`) are the brackets
 under another spelling, `/i` included, except that `\p{Punct}` leaves out the
 nine ASCII symbols `$`, `+`, `<`, `=`, `>`, `^`, `` ` ``, `|` and `~` that
-`[[:punct:]]` holds, as CRuby does. The
-general categories are the thirty two-letter ones (`\p{Lu}` .. `\p{Cn}`) and
+`[[:punct:]]` holds, as CRuby does. `Alphabetic`, `Uppercase`, `Lowercase` and
+`White_Space` are `Alpha`, `Upper`, `Lower` and `Space` by their Unicode names.
+The general categories are the thirty two-letter ones (`\p{Lu}` .. `\p{Cn}`) and
 the first letter alone for a group (`\p{L}`, `\p{M}`, `\p{N}`, `\p{P}`,
-`\p{S}`, `\p{Z}`, `\p{C}`); the emoji properties are `Emoji`,
-`Emoji_Presentation` and `Extended_Pictographic`; `XID_Start` and
-`XID_Continue` are the identifier properties. Names match as CRuby
-matches them: case, `_`, `-` and spaces make no difference. Under `/i` a
+`\p{S}`, `\p{Z}`, `\p{C}`), with `Any` for all of them and `Assigned` for all
+but `Cn`; the emoji properties are `Emoji`, `Emoji_Presentation` and
+`Extended_Pictographic`; `ID_Start`, `ID_Continue`, `XID_Start` and
+`XID_Continue` are the identifier properties. Names match as CRuby matches them: case, `_`, `-` and spaces make no difference. Under `/i` a
 property folds as the class of its members would (`/\p{Lu}/i` holds "e"), and
 a negated one follows CRuby: `\P{Lu}` under `/i` holds no cased letter, while
-`[\P{Lu}]` holds them all. A script (`\p{Han}`), a binary property
-(`\p{Alphabetic}`), an age, a block and every other name raise `RegexpError`
-naming the property, and a property cannot end a range (`[a-\p{L}]`). The
+`[\P{Lu}]` holds them all. Another binary property (`\p{Math}`), an age, a
+block and every other name raise `RegexpError` naming the property, and a
+property cannot end a range (`[a-\p{L}]`). The
 tables come from the Unicode 17.0.0 database (`lib/regexp/re_prop.h`, about
 18KB); the ASCII build (see the fold note above) leaves them out, answers the
 POSIX names from ASCII as its brackets do, and refuses the categories and the

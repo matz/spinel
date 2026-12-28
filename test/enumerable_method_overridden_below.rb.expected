@@ -1,0 +1,35 @@
+[2, 4, 6]
+[2, 3]
+6
+[1, 3, [1, 2, 3], 1]
+true
+6
+2
+{1 => 1, 2 => 1, 3 => 1}
+[[2, 3], [1]]
+Bag
+:self
+[:map, [2, 4, 6]]
+:select
+nil
+[:min, 3, [3, 2, 1], 1]
+"maybe"
+50
+2
+{}
+[[2, 3], [1]]
+Loud
+[2, 9]
+[:map, [2, 4, 6]]
+:select
+:hidden
+[:min, :max, [3, 2, 1], :first]
+"maybe"
+50
+false
+{}
+[false, true]
+Still
+[2, 9]
+4
+nil

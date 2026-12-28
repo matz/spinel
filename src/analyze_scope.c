@@ -12332,6 +12332,8 @@ static int mixin_method_behind(Compiler *c, int ci, const char *name, int like, 
   { c->scopes[e].reachable = 1; comp_touch_scope(c->scopes[e].idx); }
   c->scopes[e].super_behind = builtin_arity < 0;
   c->scopes[e].unwritten = 1;
+  /* (Kernel's functions are private: a call on a receiver written out finds none it may call) */
+  if (ci == comp_core_class(c, CORE_OBJECT) && is_kernel_module_function(name)) comp_method_vis_set(&c->classes[ci], shadow, SP_VIS_PRIVATE);
   c->an.inc_did_clone = 1;
   return e;
 }
@@ -17949,6 +17951,20 @@ static int prepend_after_call(Compiler *c, int ci, int body) {
   for (int i = 0; i < bn && bb[i] != first; i++) if (body_stmt_calls(nt, bb[i])) return 1;
   return 0;
 }
+/* Object stands before any body of the program's reopens it: does a statement ahead of node s, a header of it at its
+   file's top level, run a call (other than a require of another file)? */
+static int object_called_ahead(Compiler *c, int ci, int s) {
+  const NodeTable *nt = c->nt;
+  int f, rank, bn = 0;
+  if (ci != comp_core_class(c, CORE_OBJECT)) return 0;
+  elab_top_place(c, s, &f, &rank);
+  const int *bb = f >= 0 ? nt_arr(nt, prog_root_stmts(c, f), "body", &bn) : NULL;
+  for (int i = 0; i < bn && bb[i] != s; i++) {
+    if (nt_kind(nt, bb[i]) == NK_CallNode && nt_ref(nt, bb[i], "receiver") < 0 && is_require_name(nt_str(nt, bb[i], "name"))) continue;
+    if (body_stmt_calls(nt, bb[i])) return 1;
+  }
+  return 0;
+}
 static int prepend_late_stmt(Compiler *c, int ci, int body, int only_stmt, int nested, int string_readers, unsigned kinds) {
   const NodeTable *nt = c->nt;
   int nb = 0;
@@ -17961,7 +17977,7 @@ static int prepend_late_stmt(Compiler *c, int ci, int body, int only_stmt, int n
   int core_string = string_readers && ci == comp_core_class(c, CORE_STRING);
   /* The first body can run a call before its own prepend as well. */
   if (nb >= 1 && ob[0].body == body && nt_kind(nt, ob[0].node) == NK_ClassNode &&
-      (core_string || prepend_after_call(c, ci, body))) {
+      (core_string || prepend_after_call(c, ci, body) || object_called_ahead(c, ci, ob[0].node))) {
     int s = ob[0].node, f, rank, cp = nt_ref(nt, s, "constant_path");
     elab_top_place(c, s, &f, &rank);
     if (cp >= 0 && (nt_is_const_ref_kind(nt_kind(nt, cp))) && f >= 0 &&
@@ -18121,6 +18137,15 @@ static int conditional_prepend_cell(Compiler *c, int ci, int mod, int placement)
   return cell;
 }
 
+/* Does the copy a prepend puts in Object take a guard for `name`, with a stand-in behind it that is Kernel's function or
+   no method? A top-level def of the name, or one Kernel's reopenings have, is what the call finds instead: the record's
+   own order of the two tells */
+static int object_prepend_guards(Compiler *c, int ci, const char *name) {
+  if (ci != comp_core_class(c, CORE_OBJECT) || comp_method_index(c, name) >= 0) return 0;
+  if (core_method_vis(core_class_name(CORE_OBJECT), name, 1, NULL) > 0) return 1;
+  int kc = comp_core_class(c, CORE_KERNEL);
+  return kc < 0 || !elab_chain_mixin_has_method(c, kc, name);
+}
 static void process_prepend_body(Compiler *c, int ci, int body, int only_stmt) {
   const NodeTable *nt = c->nt;
   int ordinary_late = prepend_late_stmt(c, ci, body, only_stmt, 1, 0, 1u << LR_PREPEND);
@@ -18234,7 +18259,8 @@ static void process_prepend_body(Compiler *c, int ci, int body, int only_stmt) {
         int active_mi = sc->shadow || prev >= 0 ? -1 : comp_method_in_class(c, ci, method_name);
         int str_reader = ci == comp_core_class(c, CORE_STRING) && is_string_boxed_reader(method_name);
         int guard = here && !sc->shadow && prev < 0 &&
-                    (active_mi >= 0 || str_reader || mx[j].conditional || !is_builtin_reopen(c->classes[ci].name)),
+                    (active_mi >= 0 || str_reader || mx[j].conditional || !is_builtin_reopen(c->classes[ci].name) ||
+                     object_prepend_guards(c, ci, method_name)),
             behind = active_mi;
         /* A later prepend's cell selects the builtin or inherited method
            behind the copy until the prepend runs. */

@@ -4187,11 +4187,12 @@ static int behind_kernel_fn_takes(Compiler *c, int id, const Scope *s, const cha
   return argc < 0 || !(kernel_fn_few_refuses(uname, argc, exp, sizeof exp) || (argc == 0 && str_in(uname, some)));
 }
 static BsuperPath cplan_super_path(Compiler *c, int id, const Scope *s, const Scope *st, const char *uname, const char *bowner) {
-  /* (the stand-in a version entry's else arm calls for the call made before a later include or prepend too: a
-     call with an explicit receiver, which no private function answers, has raised by the entry's visibility at that
-     point, guard_visibility_at) */
+  /* (the stand-in a version entry's else arm calls for the call made before a later include or prepend too: a call
+     with an explicit receiver, which no private function answers, has raised by the entry's visibility at that point,
+     guard_visibility_at. Object's own stand-in is private itself, mixin_method_behind) */
   if (builtin_owner_kind(bowner) == BOWN_KERNEL && kernel_fn_super_path(uname) &&
-      (!st->super_behind || (behind_kernel_fn_takes(c, id, s, uname) && !behind_reached_from_outside(c, st, uname))))
+      (!st->super_behind || st->class_id == comp_core_class(c, CORE_OBJECT) ||
+       (behind_kernel_fn_takes(c, id, s, uname) && !behind_reached_from_outside(c, st, uname))))
     return BSP_KERNEL;
   int self = 0;
   const char *root = comp_super_builtin_root(c, st->class_id, &self);

@@ -571,11 +571,14 @@ static void sce_declare(Compiler *c, const NodeTable *t, int stmts_in, const int
 }
 
 /* Parse `text`, the eval at site, in frame fr and graft its statements into
-   nt; up and k name its own locals apart (SceText). 0, or -1 when it does
-   not parse or reads what the graft cannot keep; -2 for a text left to the
-   walk. */
+   nt; up and k name its own locals apart (SceText). When `only_defs` is
+   non-NULL, record whether every top-level statement is a receiverless `def`
+   (and outside SCE_STEP return -1 without grafting when not). 0, or -1 when
+   it does not parse or reads what the graft cannot keep; -2 for a text left
+   to the walk. */
 static int sce_graft(Compiler *c, const SceFrame *fr, SceText *up, int k, const char *text, int site,
-                     const LoadPoint *at, int **out, int *n) {
+                     const LoadPoint *at, int **out, int *n, int *only_defs) {
+  if (only_defs) *only_defs = 0;
   NodeTable *nt = (NodeTable *)c->nt;
   /* a macro's text runs where the macro was called (at), with the load
      record made: the line argument's `+` or `-` is Integer's, which the
@@ -603,6 +606,18 @@ static int sce_graft(Compiler *c, const SceFrame *fr, SceText *up, int k, const 
   NodeTable *tmp = sp_parse_snippet_in(text, &sf);
   free(sv); free(dflt);
   if (!tmp) return -1;
+  int prog = tmp->root_id;
+  int stmts = prog >= 0 ? nt_ref(tmp, prog, "statements") : -1;
+  int sn = 0; const int *ss = stmts >= 0 ? nt_arr(tmp, stmts, "body", &sn) : NULL;
+  if (only_defs) {
+    /* Is each top-level statement a def with no receiver? Such a text runs
+       nothing as the loop goes, so it cannot change a later element's guard. */
+    int od = 1;
+    for (int i = 0; od && i < sn; i++)
+      od = nt_kind(tmp, ss[i]) == NK_DefNode && nt_ref(tmp, ss[i], "receiver") < 0;
+    *only_defs = od;
+    if (!od && sce_where != SCE_STEP) { nt_free(tmp); return -1; }
+  }
   /* each node is the text's, which runs where the eval stood (node_eval):
      the load record places it as it places the program's own code */
   for (int i = 0; i < tmp->count; i++) {
@@ -610,9 +625,6 @@ static int sce_graft(Compiler *c, const SceFrame *fr, SceText *up, int k, const 
     if (path) nt_node_set_str(tmp, i, "node_eval_file", path);
   }
   w.path = tmp->source_file; w.line = sf.line; w.base = base;
-  int prog = tmp->root_id;
-  int stmts = prog >= 0 ? nt_ref(tmp, prog, "statements") : -1;
-  int sn = 0; const int *ss = stmts >= 0 ? nt_arr(tmp, stmts, "body", &sn) : NULL;
   if (sce_where == SCE_STEP && sce_names_only) {   /* (a later text of a loop: its names alone) */
     sce_text_names_note(tmp, sce_step_stmt);
     nt_free(tmp);
@@ -669,7 +681,7 @@ static int sce_graft(Compiler *c, const SceFrame *fr, SceText *up, int k, const 
         inf.n = fr->n + 1;
       }
       char *itext = sce_text(nt, str, NULL, NULL, 0);
-      ok = itext && sce_graft(c, &inf, &w, i, itext, id, at, out, n) >= 0;
+      ok = itext && sce_graft(c, &inf, &w, i, itext, id, at, out, n, NULL) >= 0;
       free(itext);
     }
   }
@@ -5885,18 +5897,6 @@ static int sce_program_defs_name(const NodeTable *nt, const char *nm, const int 
   }
   return 0;
 }
-/* Is each top-level statement of text a def with no receiver? Such a text runs nothing as the loop goes, so it
-   cannot change what a later element's guard is answered. */
-static int sce_text_only_defs(const char *text) {
-  SnipFrame sf = { .line = 1, .path = "(eval)" };
-  NodeTable *in = sp_parse_snippet_in(text, &sf);
-  if (!in) return 0;
-  int stmts = in->root_id >= 0 ? nt_ref(in, in->root_id, "statements") : -1, n = 0, ok = 1;
-  const int *st = stmts >= 0 ? nt_arr(in, stmts, "body", &n) : NULL;
-  for (int i = 0; ok && i < n; i++) ok = nt_kind(in, st[i]) == NK_DefNode && nt_ref(in, st[i], "receiver") < 0;
-  nt_free(in);
-  return ok;
-}
 /* Is the value of the loop statement st used: as the last statement of a class or module body whose value is
    read or tested (`x = class B; ...; end`, `if (class B; ...; end)`)? The graft leaves that body another value
    than the loop's list. */
@@ -6124,7 +6124,7 @@ static int sce_body(Compiler *c, HostStep *h, int owner, int body, int at, int n
     sce_step_stmt = st;
     if (str >= 0) {
       char *text = sce_text(nt, str, NULL, NULL, 0);
-      if (text) { ok = sce_graft(c, &fr, NULL, -1, text, st, NULL, &ins, &nins) >= 0; free(text); }
+      if (text) { ok = sce_graft(c, &fr, NULL, -1, text, st, NULL, &ins, &nins, NULL) >= 0; free(text); }
     }
     else if (each) {
       /* CONST.each do |v| class_eval "..." end, or %w(a b).each */
@@ -6200,11 +6200,12 @@ static int sce_body(Compiler *c, HostStep *h, int owner, int body, int at, int n
           /* the first step grafts nothing (-2), and reads each text of the
              loop for its names: a text it cannot make or parse leaves the
              statement unreadable to the load record */
-          if (guard >= 0 && text && !sce_text_only_defs(text)) ok = 0;
+          int only_defs = 1;
           sce_names_only = sce_where == SCE_STEP && texts++ > 0;
-          int r = text ? sce_graft(c, &bfr, NULL, e, text, guard >= 0 ? guard : ss[0], NULL, &ins, &nins) : -1;
+          int r = text ? sce_graft(c, &bfr, NULL, e, text, guard >= 0 ? guard : ss[0], NULL, &ins, &nins,
+                                   guard >= 0 ? &only_defs : NULL) : -1;
           sce_names_only = 0;
-          if (r < 0) ok = 0;
+          if (r < 0 || (guard >= 0 && !only_defs)) ok = 0;
           if (sce_where == SCE_STEP && r != -2) sce_text_names_fail(st);
           free(text);
         }
@@ -6367,7 +6368,7 @@ static int sce_graft_text_run(Compiler *c, HostStep *h, int owner, const char *t
   if (f->gate < 0) f->gate = sce_program_reflects_scoped(c, nt, &f->ix, &f->scoped);
   if (f->gate > 0 || (f->scoped.n > 0 && sce_scoped_reaches(&f->ix, nt, &f->scoped, owner))) return -1;
   SceFrame fr = { NULL, 0 };
-  int r = sce_graft(c, &fr, NULL, -1, text, site, &at, out, n);
+  int r = sce_graft(c, &fr, NULL, -1, text, site, &at, out, n, NULL);
   comp_grow_node_arrays(c);
   return r;
 }

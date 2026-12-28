@@ -258,6 +258,12 @@ size_t sp_fiber_guard(void);
 #define SP_STACK_MARGIN (64 * 1024)
 #endif
 int sp_stack_headroom_low(void);
+int sp_stack_short(size_t n);   /* less than n bytes are left */
+void sp_on_spare_stack(void (*fn)(void *), void *arg);
+/* Reads the stack n bytes below this frame, n no more than the 4 KB a guard
+   can be. Ahead of a lock whose holder calls little, it brings an overflow
+   there forward, to where nothing is held. */
+static inline void sp_stack_touch(size_t n) { (void)*(volatile char *)((char *)__builtin_frame_address(0) - n); }
 #ifndef SP_TLS_GROUP
 extern SP_TLS char *sp_thread_stack_hi;
 #endif

@@ -16,6 +16,7 @@ void *sp_cext_allocv(VALUE *handle, size_t size, size_t count) {
 }
 void sp_cext_native_unregister(void) {}
 void sp_fiber_fire_inject_if_pending(void) {}
+void sp_stack_ask(size_t frames) { (void)frames; }
 static int total;
 static void *run(void *unused) {
     (void)unused;

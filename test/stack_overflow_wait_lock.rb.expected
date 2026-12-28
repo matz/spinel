@@ -1,0 +1,23 @@
+{pending: [true]}
+{pop: [true]}
+{pop_timeout: [true]}
+{push: [true]}
+{sized: [true]}
+{mutex: [true]}
+{monitor: [true]}
+{wait: [true]}
+{join: [true]}
+{value: [true]}
+{sleep: [true]}
+{pass: [true]}
+{select: [true]}
+{gc: [true]}
+3
+7
+{unlock: [true]}
+{exit: [true]}
+{give: [true]}
+{tried: [false, false, false]}
+{close: [:closed]}
+{popen: [:waited]}
+{spawn: 0}

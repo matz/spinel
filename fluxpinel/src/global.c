@@ -986,6 +986,7 @@ static sp_RbVal fx_popen_close(sp_RbVal io) {
   SP_GC_ROOT_RBVAL(io);
   sp_RbVal pid = fx_popen_pid(io);
   sp_File *f = (sp_File *)io.v.p;
+  if (pid.tag == SP_TAG_INT) SP_STACK_ASK(2048);   /* (the wait below) */
   if (!sp_File_closed_p(f)) FX_UNLOCKED(sp_File_close(f));
   if (pid.tag == SP_TAG_INT) {
     sp_PolyPolyHash_delete((sp_PolyPolyHash *)L.popens.v.p, io);

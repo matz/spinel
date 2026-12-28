@@ -35,6 +35,15 @@ extern char **environ;
 
 static int sp_system_run(const char *prog, int argc, const char *const *argv, char **envp);
 
+/* The room for a command, asked for ahead of the argv and envp of system and
+   the files a spawn's redirections open, which a raise after them would leak. */
+void sp_command_ask(void) {
+#ifdef SP_THREADS
+  extern void sp_stack_ask(size_t frames);   /* lib/sp_fiber.c */
+  sp_stack_ask(3072);
+#endif
+}
+
 int sp_system_args(int argc, const char *const *argv) {
   return sp_system_envp(argc, argv, NULL);
 }

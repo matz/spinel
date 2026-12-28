@@ -276,12 +276,24 @@ extern volatile int sp_safepoint_flag;
 #define SP_SAFEPOINT_SET(v) (sp_safepoint_flag = (v))
 #endif
 void sp_safepoint(void);
+void sp_stack_ask(size_t frames);   /* lib/sp_fiber.c; see SP_STACK_ASK */
+int sp_stack_lacks(size_t frames);   /* whether sp_stack_ask would raise */
 /* A blocking native call (an ffi_func declared `blocking: true`) is bracketed
    by these: the worker leaves the world, so a collection raised while the
    call runs does not wait for it, and a collection in progress is waited out
    on the way back. The call must touch no Ruby object. No-ops without the
    threaded runtime or before the worker pool exists. */
 #ifdef SP_THREADS
+/* What takes a use of a handle, opens a descriptor or holds back a #raise and
+   then waits, or leaves the world, asks for the stack here before the first
+   of these, and raises SystemStackError with nothing to undo. `frames` is what
+   the frames from here down to the wait take, so the check of the wait itself
+   finds its margin. */
+#define SP_STACK_ASK(frames) sp_stack_ask(frames)
+#define SP_STACK_TOUCH() ((void)*(volatile char *)((char *)__builtin_frame_address(0) - 4096))   /* the least sp_sched_finish needs */
+/* Runs what may not stop halfway, a close, on the alternate signal stack
+   where little of this one is left. fn neither raises, parks nor collects. */
+void sp_sched_finish(void (*fn)(void *), void *arg);
 void sp_native_enter(void);
 #ifdef SP_CEXT
 int sp_cext_native_register(void (*)(void *), void *, int);
@@ -293,6 +305,9 @@ void sp_native_leave(void);
 int sp_native_callback_enter(void);
 void sp_native_callback_leave(int depth);
 #else
+#define SP_STACK_ASK(frames) ((void)0)
+#define SP_STACK_TOUCH() ((void)0)
+static inline void sp_sched_finish(void (*fn)(void *), void *arg) { fn(arg); }
 static inline void sp_native_enter(void) {}
 static inline void sp_native_leave(void) {}
 static inline int sp_native_callback_enter(void) { return 0; }
@@ -306,8 +321,10 @@ static inline void sp_native_callback_leave(int depth) { (void)depth; }
    no offload threads) fn runs in place. */
 #if defined(SP_THREADS) && !defined(_WIN32)
 void sp_offload_call(void (*fn)(void *), void *arg);
+void sp_offload_ask(void);   /* SP_STACK_ASK for a caller of sp_offload_call, whose own check then passes */
 #else
 static inline void sp_offload_call(void (*fn)(void *), void *arg) { fn(arg); }
+static inline void sp_offload_ask(void) {}
 #endif
 
 /* Optional hook the generated TU installs so a worker parking at a safepoint
@@ -376,6 +393,8 @@ sp_mutex  *sp_Monitor_new(void);              /* a Mutex with reentrancy on */
 const char *sp_Mutex_class_name(sp_mutex *m); /* "Monitor" or "Thread::Mutex" */
 const char *sp_Queue_class_name(sp_queue *q);  /* "Thread::SizedQueue" or "Thread::Queue" */
 void       sp_Mutex_lock(sp_mutex *m);
+void       sp_Mutex_reserve(void);
+void       sp_Mutex_lock_with_room(sp_mutex *m);   /* after sp_Mutex_reserve, with the stack of a wait */
 void       sp_sched_trap_enter(void);   /* sp_trap_call runs a trap proc */
 void       sp_sched_trap_leave(void);
 void       sp_Mutex_unlock(sp_mutex *m);

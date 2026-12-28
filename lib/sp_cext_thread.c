@@ -142,6 +142,7 @@ void sp_cext_lock_resume(unsigned depth) { (void)depth; }
 void *rb_thread_call_without_gvl(void *(*function)(void *), void *data,
                                   rb_unblock_function_t *unblock, void *unblock_data) {
     void *result = NULL;
+    SP_STACK_ASK(2048);
 #ifdef SP_THREADS
     int repeat=unblock==RUBY_UBF_IO;
     pthread_t native_thread=pthread_self();

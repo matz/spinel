@@ -34101,6 +34101,13 @@ static int subclass_defines(Compiler *c, int ci, const char *nm) {
   return 0;
 }
 
+/* Is call id's one argument the splat of the method's own rest, `m(*a)` in `def f(*a)`? */
+static int spl_own_rest_only(Compiler *c, int id) {
+  int an = 0; const int *av = nt_call_args(c->nt, id, &an);
+  int sv = an == 1 && nt_kind(c->nt, av[0]) == NK_SplatNode ? nt_ref(c->nt, av[0], "expression") : -1;
+  return sv >= 0 && nt_kind(c->nt, sv) == NK_LocalVariableReadNode && comp_scope_rest_param_is(comp_scope_of(c, id), nt_str(c->nt, sv, "name"));
+}
+static int spl_sub_leaves_builtin(Compiler *c, int id, int k, const char *nm);
 int desugar_enumerable_via_to_a(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -34134,6 +34141,8 @@ int desugar_enumerable_via_to_a(Compiler *c) {
         call_target(c, id, ty_object_class(rt), "each", 0, NULL) < 0)
       sub = 1, rt = TY_POLY_POLY_HASH;
     if (!ty_is_hash(rt) && rt != TY_RANGE) continue;
+    /* (`each_slice(*a, &b)`, spread first: its arm with no block is the Enumerator over the object) */
+    if (sub && spl_own_rest_only(c, id) && spl_sub_leaves_builtin(c, id, ty_object_class(comp_ntype(c, recv)), nm)) continue;
     if (how == 3 && (!sub || nt_kind(nt, nt_ref(nt, id, "block")) != NK_BlockArgumentNode ||
                      (sp_streq(nm, "each_with_index") && nt_ref(nt, id, "arguments") >= 0))) continue;
     /* a run grouping with a block over a Range reads the Range as the
@@ -47158,6 +47167,11 @@ static const char *spl_alias_fwd_class(Compiler *c, int k, const char *nm) {
   if (!cls && !comp_ary_is_time(c, k) && !comp_ary_is_range(c, k)) cls = "Array";
   return cls;
 }
+/* Is call id of nm on an instance of class k, a subclass of Array, Hash or String, the builtin's own, in k and in each
+   class below it? */
+static int spl_sub_leaves_builtin(Compiler *c, int id, int k, const char *nm) {
+  return k >= 0 && comp_ary_root(c, k) >= 0 && comp_arysub_name_is_array(c, id, k, nm) && !comp_subclass_answers(c, k, nm);
+}
 /* `Time.new(*six, "+09:00")`, `Time.new(2001, *rest)`: a splat beside other arguments is the one splat of the list
    they make, `Time.new(*[*six, "+09:00"])`, which the count then lays out. The keywords stay after it. 1 when made. */
 static int spl_time_new_one_list(Compiler *c, int id) {
@@ -47245,9 +47259,9 @@ int desugar_builtin_splat_forward(Compiler *c) {
                     : rt == TY_RANGE || rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE ? "Range"
                     : ty_is_object(rt) && comp_ary_is_time(c, ty_object_class(rt)) &&
                       cplan_builtin_call(c, id) ? "Time"
-                    /* (a builtin alias's forwarder in a subclass of Array, Hash or
-                       String, `def sl(*a, &b) = slice(*a, &b)`: the builtin's) */
-                    : ty_is_object(rt) && nt_int(nt, id, "alias_fwd", 0) ? spl_alias_fwd_class(c, ty_object_class(rt), nm)
+                    /* (an instance of a subclass of Array, Hash or String, of a name it leaves to the builtin, as a
+                       builtin alias's forwarder there, `def sl(*a, &b) = slice(*a, &b)`, always does) */
+                    : ty_is_object(rt) && (nt_int(nt, id, "alias_fwd", 0) || spl_sub_leaves_builtin(c, id, ty_object_class(rt), nm)) ? spl_alias_fwd_class(c, ty_object_class(rt), nm)
                     : NULL;
     /* CRuby's own counts (builtin_arity.inc, dumped from ruby itself); Time.new's,
        which it does not list, as CRuby's message gives them */
@@ -56643,12 +56657,6 @@ int desugar_builtin_alias_calls(Compiler *c) {
       nt_node_set_int(nt, id, "alias_call_recv", recv);
     }
     nt_node_set_str(nt, id, "name", sp_xstrdup(od));
-    /* a splat the expansion left whole under the alias's name (it is no
-       builtin's) spreads now, as the builtin's own call does: unspread, the
-       builtin took the Array as its one argument (`h.get(*[:a])` looked up
-       the key [:a]) */
-    { int an = 0; const int *av = nt_call_args(nt, id, &an);
-      if (nt_argv_has_splat(nt, av, an)) expand_static_splat_args(c, id, id + 1); }
     /* a receiverless one is self's (the subclass rewrite gave the bare
        calls their self before this ran), and no longer a bare identifier */
     if (recv < 0) {
@@ -56662,9 +56670,11 @@ int desugar_builtin_alias_calls(Compiler *c) {
         c->nscope[sf] = c->nscope[id];
       }
     }
-    /* a splat the call passes is the builtin's now: it dispatches on the
-       length as the builtin's own call does (`d.sl(*a)`, sl an alias of
-       slice, took the one-argument read for every count) */
+    /* a splat the call passes is the builtin's now, and was left whole
+       under the alias's name: it dispatches on the length as the builtin's
+       own call does, once its self is written (`d.sl(*a)`, sl an alias of
+       slice, took the one-argument read for every count, and
+       `h.get(*[:a])` looked up the key [:a]) */
     {
       int sac = 0; const int *sav = nt_call_args(nt, id, &sac);
       if (nt_argv_has_splat(nt, sav, sac)) expand_static_splat_args(c, id, id + 1);

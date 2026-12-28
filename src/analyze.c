@@ -47836,6 +47836,15 @@ int class_is_string_sub(Compiler *c, int k) {
   }
   return 0;
 }
+/* Does class k, one under Array, Hash or String, leave the name to the builtin, as call id finds it? Asked of the
+   superclass written, for the splats spread before the classes' storage is on record. */
+static int splat_class_leaves_builtin(Compiler *c, int id, int k, const char *name) {
+  const char *root = comp_super_builtin_root(c, k, NULL);
+  if (!root || !(sp_streq(root, "Array") || sp_streq(root, "Hash") || sp_streq(root, "String")) ||
+      !builtin_answers_ahead_of(root, name, "Object")) return 0;
+  MethodLookup ml = { .def_class = -1 };
+  return call_target(c, id, k, name, 0, &ml) < 0 && !ml.unsure && !comp_name_reader_any(c, name);
+}
 static int splat_recv_is_builtin_subclass(Compiler *c, int id, const char *name) {
   int r = nt_ref(c->nt, id, "receiver");
   if (r < 0 || r >= c->node_cap) return 0;
@@ -47847,7 +47856,8 @@ static int splat_recv_is_builtin_subclass(Compiler *c, int id, const char *name)
     if (s && !s->is_cmethod) k = s->class_id;
   }
   else if (ty_is_object(comp_ntype(c, r))) k = ty_object_class(comp_ntype(c, r));
-  return k >= 0 && comp_arysub_name_is_array(c, id, k, name);
+  return k >= 0 && (comp_arysub_name_is_array(c, id, k, name) ||
+                    (comp_ary_root(c, k) < 0 && splat_class_leaves_builtin(c, id, k, name) && !comp_subclass_answers(c, k, name)));
 }
 /* The argument counts a builtin takes, over every builtin receiver that has
    the method: `fetch` is Hash's and Array's (key, default), `[]` is Hash's
@@ -50107,6 +50117,39 @@ static int keep_yielder_args(Compiler *c, int id) {
   return 1;
 }
 
+/* Is call id, bare or on self in the body of an instance method and in no block there (whose self an instance_eval may
+   move), of a method its class has from the program (`def count(*a)`, `def many(*a) = count(*a)`)? The method takes
+   the splat as it is: read into a builtin's counts of the name, an empty list was handed on as one nil. */
+static int splat_own_class_method(Compiler *c, int id, const char *name) {
+  const NodeTable *nt = c->nt;
+  int r = nt_ref(nt, id, "receiver");
+  if ((r >= 0 && nt_kind(nt, r) != NK_SelfNode) || id >= c->node_cap) return 0;
+  Scope *s = comp_scope_of(c, id);
+  if (!s || !s->name || s->is_cmethod || s->class_id < 0 || comp_class_is_module(c, &c->classes[s->class_id])) return 0;
+  const int *par = comp_parent_map(c);
+  for (int a = par[id]; a >= 0 && nt_kind(nt, a) != NK_DefNode; a = par[a]) if (nt_is_block_kind(nt_kind(nt, a))) return 0;
+  MethodLookup ml = { .def_class = -1 };
+  int mi = call_target(c, id, s->class_id, name, 0, &ml);
+  return mi >= 0 && !ml.unsure && ml.def_class >= 0 && c->classes[ml.def_class].core_slot < 0 &&
+         c->scopes[mi].rest_idx >= 0;
+}
+/* A bare call with a splat in an instance method of a class under Array, Hash or String, of a name the builtin answers
+   (`def go(*a, &b) = each_with_index(*a, &b)`): the self it is a call on, written out, so that it is spread into the
+   builtin's counts as `self.each_with_index(*a, &b)` is. A Kernel function's name stays a bare call. */
+static void splat_bare_builtin_self(Compiler *c, int id, const char *name) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int lo, hi;
+  if (nt_ref(nt, id, "receiver") >= 0 || nt_int(nt, id, "kernel_recv", 0) || id >= c->node_cap) return;
+  Scope *s = comp_scope_of(c, id);
+  if (!s || !s->name || s->is_cmethod || s->class_id < 0 || builtin_kernel_fn_span(name, 0, &lo, &hi) ||
+      kernel_fn_few_counts(name, &lo, &hi) || call_target(c, id, -1, name, CT_TOP, NULL) >= 0) return;
+  if (!splat_class_leaves_builtin(c, id, s->class_id, name)) return;
+  int base = nt->count, self = nt_new_node(nt, "SelfNode");
+  nt_node_set_ref(nt, id, "receiver", self);
+  nt_node_set_int(nt, id, "self_call", 1);
+  comp_stamp_nodes_from(c, base, id);
+}
+
 void expand_static_splat_args(Compiler *c, int from, int count) {
   NodeTable *nt = (NodeTable *)c->nt;
   MtabMark mt_pass = mtab_mark(c);
@@ -50138,6 +50181,8 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
        expand only where the length is static. */
     const char *cnm = nt_str(nt, id, "name");
     if (!cnm) continue;
+    if (splat_own_class_method(c, id, cnm)) continue;
+    splat_bare_builtin_self(c, id, cnm);
     if (sp_streq(cnm, "printf")) { splat_printf_as_format(c, id, argv, argc, sp_at); continue; }
     /* A yielder checks its own push count after spreading the arguments.
        The general boxed dispatch falls back to one argument on a miss. */

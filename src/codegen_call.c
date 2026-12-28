@@ -24031,7 +24031,15 @@ static int emit_cls_accessor_only(Compiler *c, int id, int recv, const char *nm,
   int ok = emit_cls_value_sg_accessor_of(c, id, recv, kt, nm, argc, argv, &sg);
   if (ok) {
     emit_cls_other_value(c, id, recv, tv, 0, &other);
-    buf_printf(b, "((_t%d.tag == SP_TAG_CLASS) ? %s : %s)", tv, sg.p, other.p ? other.p : "sp_box_nil()");
+    buf_printf(b, "((_t%d.tag == SP_TAG_CLASS", tv);
+    /* (a send of a top-level def's name: Object's method answers for a class without the accessor) */
+    if (nt_send_blind(nt, id) && cplan_user(c, id).send_fallback >= 0) {
+      buf_puts(b, " && (0");
+      for (int k = 0; k < c->nclasses; k++)
+        if (send_class_owns(c, id, recv, k, nm)) buf_printf(b, " || _t%d.cls_id == %d", tv, k);
+      buf_puts(b, ")");
+    }
+    buf_printf(b, ") ? %s : %s)", sg.p, other.p ? other.p : "sp_box_nil()");
   }
   free(other.p);
   free(sg.p);
@@ -24124,6 +24132,8 @@ static void emit_boxed_cmethods(Compiler *c, int id, int recv, const char *nm, i
             (argc == 0 && nt_ref(nt, id, "block") < 0 && g_cgp.gen_cls_answers &&
              is_record_block_self_cmethod(nm))))
     cls_raise = NULL;
+  /* a send of a top-level def's name: Object's method answers for a class without one of its own */
+  else if (other.len && nt_send_blind(nt, id) && cplan_user(c, id).send_fallback >= 0) cls_raise = NULL;
   char *hcall = NULL;
   if (blk_tmp < 0 && !setter_val && cls_raise && cls_dispatch_can_share(nt, id, argc, argv))
     hcall = share_cls_dispatch(c, id, nm, b->p + arms_at, cls_raise, tv, targ0, targ1, arms_lm);

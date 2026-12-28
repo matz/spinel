@@ -6996,6 +6996,14 @@ int emit_send_blind(Compiler *c, int id, Buf *b) {
           buf_puts(b, "); })");
         }
         else buf_puts(b, "(((0)");
+        /* a class value whose class has a class method of the name takes the dispatch, which runs it */
+        int ncls = 0;
+        for (int k = 0; k < c->nclasses; k++) {
+          if (!send_class_owns(c, id, srcv, k, nt_str(c->nt, id, "name"))) continue;
+          if (ncls++) buf_printf(b, " || _t%d.cls_id == %d", tv, k);
+          else buf_printf(b, " || (_t%d.tag == SP_TAG_CLASS && (_t%d.cls_id == %d", tv, tv, k);
+        }
+        if (ncls) buf_puts(b, "))");
         /* a builtin value whose class below Object answers the name
            (Integer#to_s) takes the dispatch too: its method comes before
            the top-level def */

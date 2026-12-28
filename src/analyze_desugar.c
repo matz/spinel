@@ -21651,8 +21651,30 @@ static int desugar_nested_sends(Compiler *c) {
   return nat > 0;
 }
 static void dtop_shared_reset(void);
+/* `k.send(:m)` where k is a class no node names, some class it may be has a class method m, and m is a top-level def's
+   name too: `[k, nil][0].send(:m)`, as only a boxed receiver's call tells the class at run time. */
+static int desugar_send_class_recv(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode || !nt_send_marks(nt, id, NT_CF_SEND_BLIND)) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    const char *name = nt_str(nt, id, "name");
+    if (recv < 0 || !name || nt_kind(nt, recv) == NK_SelfNode || nt_ref(nt, id, "block") >= 0 ||
+        infer_type(c, recv) != TY_CLASS || dsend_class_recv(c, id, recv) >= 0 ||
+        call_target(c, id, -1, name, CT_TOP, NULL) < 0 || send_classes_own(c, id, recv, name) != 1) continue;
+    int base = nt->count, pair[2] = { recv, nt_new_node(nt, "NilNode") }, zero = ast_int(nt, 0);
+    int box = ast_call_args(nt, ast_array(nt, pair, 2), "[]", &zero, 1);
+    nt_mark_builtin_call(nt, box);   /* (not the program's own Array#[]) */
+    nt_node_set_ref(nt, id, "receiver", box);
+    comp_stamp_nodes_from(c, base, id);
+    changed = 1;
+  }
+  return changed;
+}
 int desugar_dynamic_send(Compiler *c) {
   int changed = dsend_drop_vis_block(c);
+  changed |= desugar_send_class_recv(c);
   changed |= desugar_nested_sends(c);
   dsn_memo_begin(c);
   dtop_shared_reset();

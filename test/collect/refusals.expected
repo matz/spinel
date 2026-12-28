@@ -3278,6 +3278,12 @@ spinel: 1 refusal, nothing written
 == test/reject/conversion_hook_trueclass_to_str.rb [promote] rc=1
 spinel: test/reject/conversion_hook_trueclass_to_str.rb:8: an implicit conversion of a value of class TrueClass through TrueClass#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/copy_hook_conditional_basic_object_super.rb [default] rc=1
+spinel: test/reject/copy_hook_conditional_basic_object_super.rb:19: a def under a condition only the run time decides, of a name another method answers (a builtin's, another def's or an accessor's), is not supported: which one answers when the branch did not run is not known at compile time; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/copy_hook_conditional_basic_object_super.rb [promote] rc=1
+spinel: test/reject/copy_hook_conditional_basic_object_super.rb:19: a def under a condition only the run time decides, of a name another method answers (a builtin's, another def's or an accessor's), is not supported: which one answers when the branch did not run is not known at compile time; see docs/limitations.md
+spinel: 1 refusal, nothing written
 == test/reject/core_kernel_name_alias_and_def.rb [default] rc=1
 spinel: test/reject/core_kernel_name_alias_and_def.rb:5: a bare call of a Kernel function's name that one core class aliases to a builtin method and another definition names too is not supported
 == test/reject/core_kernel_name_alias_and_def.rb [promote] rc=1

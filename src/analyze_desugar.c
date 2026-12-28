@@ -1077,6 +1077,8 @@ int desugar_copy_hook_supers(Compiler *c) {
     if (!sp_streq(s->name, "initialize_dup") && !sp_streq(s->name, "initialize_clone")) continue;
     int k = s->class_id, p = c->classes[k].parent;
     if (p >= 0 && call_target(c, -1, p, s->name, 0, NULL) >= 0) continue;
+    /* (a class below BasicObject with no Kernel has no such method above it: the super raises NoMethodError) */
+    if (!comp_class_is_module(c, &c->classes[k]) && cplan_class_kernel(c, k) == KERN_LACKS) continue;
     /* (self's own class picks it: a subclass's initialize_copy is reached from here too) */
     int copy = call_target(c, -1, k, "initialize_copy", 0, NULL) >= 0;
     for (int d = 0; d < c->nclasses && !copy; d++)
@@ -37203,6 +37205,7 @@ int disp_when_fixed_arity(Compiler *c, int call, int arity, int builtin_keywords
    self with the original, where a class of self's has one (copy), and self. It takes the original alone, another
    count being CRuby's ArgumentError; keywords count as one more argument of initialize_dup. initialize_clone's are not
    passed on, nor checked (CRuby takes a freeze: of true, false or nil alone). */
+static int disp_builtin_eq(NodeTable *nt, int l, int r);
 int disp_kernel_copy_hook(Compiler *c, const char *name, int ar, int copy) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (ar >= 0 && ar != 1) return disp_raise_arity(c, nt_new_int(nt, ar), 1);
@@ -37224,8 +37227,9 @@ int disp_kernel_copy_hook(Compiler *c, const char *name, int ar, int copy) {
       int none = fwd_new_call(nt, cdef_local(nt, "LocalVariableReadNode", "__condk"), "empty?", -1);
       nt_mark_builtin_call(nt, none);
       given = fwd_new_call(nt, given, "+", disp_choose(nt, none, nt_new_int(nt, 0), nt_new_int(nt, 1)));
+      nt_mark_builtin_call(nt, given);
     }
-    int one = fwd_new_call(nt, nt_clone_subtree(nt, given), "==", nt_new_int(nt, 1));
+    int one = disp_builtin_eq(nt, nt_clone_subtree(nt, given), nt_new_int(nt, 1));
     run = disp_choose(nt, one, run, disp_raise_arity(c, given, 1));
   }
   /* (a super here finds a method: defined?(super), ver_else_runs_builtin) */

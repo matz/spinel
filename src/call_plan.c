@@ -4236,7 +4236,9 @@ static BsuperArm cplan_super_instance_arm(Compiler *c, int id, const Scope *s, c
   }
   int exc = class_is_exc_subclass(c, cid) || class_is_exc_reopen(c, cid);
   if (exc && is_initialize_name(uname)) return BSUP_EXC_INIT;
-  if (is_initialize_hook_name(uname) && !is_initialize_name(uname)) return BSUP_COPY_HOOK;
+  /* (Kernel's: a class below BasicObject with no Kernel has none, and the super raises NoMethodError) */
+  if (is_initialize_hook_name(uname) && !is_initialize_name(uname))
+    return !comp_class_is_module(c, ci) && cplan_class_kernel(c, cid) == KERN_LACKS ? BSUP_NONE : BSUP_COPY_HOOK;
   if (builtin_owner_kind(bowner) == BOWN_STRUCT && is_initialize_name(uname)) return BSUP_STRUCT_INIT;
   /* BasicObject#initialize takes no arguments: a bare super's are the method's parameters, none, or a rest's
      elements, whose count the run tells; a count it cannot take is CRuby's ArgumentError, and one the run gives
@@ -35257,10 +35259,11 @@ static int ver_named_kind(Compiler *c, const VerNamedAsks *q, int cls, int sg, c
      core's hook raises nothing). (Not super: an entry of a subclass, whose
      history is its superclass's, would reach that history's version.) */
   if (sg && cls >= 0 && ar == 1 && !blk && is_definition_hook_name(name)) return farther ? VK_KEEP : VK_NOOP;
-  /* (the copy hook, initialize_copy, with no version run: Kernel's, which does nothing a copy shows) */
-  if (!sg && cls >= 0 && ar == 1 && !blk && is_initialize_copy_name(name)) return farther ? VK_KEEP : VK_NOOP;
-  /* (initialize_dup or initialize_clone with no version run: Kernel's, which calls initialize_copy) */
-  if (!sg && cls >= 0 && is_copy_hook_caller_name(name)) return farther ? VK_KEEP : VK_COPY;
+  /* (a copy hook with no version run: Kernel's, initialize_copy, which does nothing a copy shows, or initialize_dup or
+     initialize_clone, which calls initialize_copy. A class below BasicObject with no Kernel has none of them) */
+  int caller = is_copy_hook_caller_name(name);
+  if (!sg && cls >= 0 && (caller || (ar == 1 && !blk && is_initialize_copy_name(name))))
+    return farther || cplan_class_kernel(c, cls) == KERN_LACKS ? VK_KEEP : caller ? VK_COPY : VK_NOOP;
   if (!sg && cls >= 0 && is_initialize_name(name)) return ver_init_else_kind(c, cls, to, nv, farther);
   for (int i = 0; q && i < nv; i++) if (to[i] < q->nsup && q->sup[to[i]]) return VK_KEEP;
   if (cls >= 0 && (st = ver_behind_target(c, last >= 0 ? elab_version_owner(c, &cv[last]) : -1, sg, name, to[nv - 1])) >= 0) {

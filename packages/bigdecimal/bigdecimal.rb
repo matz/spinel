@@ -1209,10 +1209,18 @@ class BigDecimal < Numeric
   end
 
   def self._load(str)
-    str = str.to_str if str.respond_to?(:to_str)
-    raise TypeError, "no implicit conversion of #{[nil, true, false].include?(str) ? str.inspect : str.class} into String" unless str.is_a?(String)
-    raise TypeError, "load failed: invalid character in the marshaled string" unless str.empty? || str.match?(/\A\d*:/)
-    BigDecimal.__convert(str.partition(":").last, -1)
+    s = String.new(str)
+    raise ArgumentError, "string contains null byte" if s.include?("\0")
+    n = s.bytesize
+    i = 0
+    while i < n
+      b = s.getbyte(i)
+      break if b == 58
+      raise TypeError, "load failed: invalid character in the marshaled string" unless __digit?(b)
+      i += 1
+    end
+    rest = i + 1 < n ? s.byteslice(i + 1, n - i - 1) : ""
+    __chk(__parse(rest), false)
   end
 
   # Digits after the decimal point, trailing zeros not counted.

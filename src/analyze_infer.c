@@ -14550,7 +14550,8 @@ static int infer_cmethod_self_refl_call(Compiler *c, const NodeTable *nt, int id
     Scope *self = comp_scope_of(c, id);
     if (self && self->is_cmethod && self->class_id >= 0) { *out = TY_STRING; return 1; }
   }
-  if (argc <= 1 && (sp_streq(name, "instance_methods") || sp_streq(name, "public_instance_methods"))) {
+  if (argc <= 1 && (sp_streq(name, "instance_methods") || sp_streq(name, "public_instance_methods") ||
+                    sp_streq(name, "private_instance_methods") || sp_streq(name, "protected_instance_methods"))) {
     const Scope *cm;
     int ci = cplan_self_list_class(c, id, recv, name, &cm);
     if (ci >= 0 && !comp_class_is_module(c, &c->classes[ci])) { *out = TY_POLY; return 1; }

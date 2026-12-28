@@ -64,3 +64,22 @@ class Both
   def method_missing(name, *args) = name == :to_int ? 8 : super
 end
 p int(z), $asked
+
+# (a method_missing given after the last respond_to?, and an object made before the first)
+class Order
+  def method_missing(name, *args) = name == :to_int ? 7 : super
+end
+w = Order.new
+p int(w)
+class Order
+  def respond_to?(*args) = args.size == 2
+end
+p int(w)
+class Order
+  def respond_to?(name) = name == :to_int
+end
+p int(w)
+class Order
+  def method_missing(name, *args) = name == :to_int ? 8 : super
+end
+p int(w)

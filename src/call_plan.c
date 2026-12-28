@@ -6941,11 +6941,16 @@ int cplan_kern_site_by_class(Compiler *c, int scope) {
     if (c->scopes[di].env_host - 1 == scope && cplan_env_per_class_ok(c, c->scopes[di].def_node)) return 1;
   return 0;
 }
-/* Is scope s a version held under a condition (a lone def, cond_lone) of an instance-side name a Kernel row answers behind
-   it (ver_kernel_row_behind)? Its entry's else arm is the row, which takes the call's count itself, whether or not the
-   version takes it: the entry is at the call's count, and each arm's call raises the ArgumentError its own count meets */
-static int ver_held_row(Compiler *c, const Scope *s) {
-  return s->def_node >= 0 && !s->is_cmethod && nt_pass_flag(c->nt, s->def_node, NT_PF_COND_LONE) && ver_kernel_row_behind(c, s->class_id, s->name);
+static int ver_object_builtin_answers(Compiler *c, int cls, const char *name, int ar, int blk);
+/* Is scope s an instance method that a call of n arguments finds a builtin behind where no version has run: a Kernel
+   row (ver_kernel_row_behind), of a version held under a condition (a lone def, cond_lone), or a method every object has
+   (ver_object_builtin_answers)? Its entry's else arm is the builtin, which takes the call's count itself, whether or not
+   the version takes it: the entry is at the call's count, and each arm's call raises the ArgumentError its own count
+   meets */
+static int ver_builtin_behind(Compiler *c, const Scope *s, int n) {
+  if (n < 0 || s->def_node < 0 || s->is_cmethod) return 0;
+  return (nt_pass_flag(c->nt, s->def_node, NT_PF_COND_LONE) && ver_kernel_row_behind(c, s->class_id, s->name)) ||
+         ver_object_builtin_answers(c, s->class_id, comp_scope_user_name(s), n, s->yields || s->blk_param);
 }
 static int ver_arity(Compiler *c, int id, const int *to, int nto) {
   int n = ver_call_n(c, id, nto > 0 ? comp_scope_user_name(&c->scopes[to[0]]) : NULL);
@@ -6953,13 +6958,13 @@ static int ver_arity(Compiler *c, int id, const int *to, int nto) {
   const int *av = a >= 0 ? nt_arr(c->nt, a, "arguments", &ac) : NULL;
   /* not the versions' required ones: a boxed receiver's arm cannot gather a splat into __cond0.. (arg_layout_gathers) */
   if (nt_argv_has(c->nt, av, ac, NT_ARG_SPLAT)) return -1;
-  int ar = nto > 0 ? ver_plain_arity(c, to[0], 0) : -1, fits = 1, held = 0;
+  int ar = nto > 0 ? ver_plain_arity(c, to[0], 0) : -1, fits = 1, builtin = 0;
   for (int i = 0; i < nto; i++) {
     if (ver_plain_arity(c, to[i], 0) != ar) ar = -1;
     fits &= ver_takes(c, to[i], n);
-    held |= ver_held_row(c, &c->scopes[to[i]]);
+    builtin |= ver_builtin_behind(c, &c->scopes[to[i]], n);
   }
-  return ar >= 0 ? ar : fits || (held && n >= 0) ? n : -1;
+  return ar >= 0 && (ar == n || !builtin) ? ar : fits || builtin ? n : -1;
 }
 /* Does call id run the method `name` with its own arguments: a super, a call
    by the name, a send-family call of it (ver_call_n drops the name)? Not a

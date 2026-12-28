@@ -34848,6 +34848,15 @@ int elab_cmethod_vis_over(Compiler *c, int cls, const char *name, const ElabWind
 }
 
 /* See analyze.h. */
+int elab_method_vis_over(Compiler *c, int cls, const char *name, const ElabWindow *w) {
+  if (!c->lrec || !c->lrec->recorded || w->never || cls < 0 || lr_chain_open(c, cls)) return -1;
+  int *seen = NULL;
+  int v = lr_run_vis(c, cls, 0, name, w, 0, &seen);
+  free(seen);
+  return v == LR_RV_NONE ? ELAB_VIS_NONE : v >= 0 ? v : -1;
+}
+
+/* See analyze.h. */
 int elab_own_defs_all_after(Compiler *c, int cls, const char *name, int node) {
   LoadRecord *r = c->lrec;
   LoadPoint p = elab_point_of(c, node);

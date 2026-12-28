@@ -12252,6 +12252,24 @@ static int cside_many_defs(Compiler *c, int cls, const char *name, const MethodL
     if (vs[i].v->kind != LR_DEF && vs[i].v->kind != LR_COPY) return 0;
   return 1;
 }
+static int uni_vis_over_public(Compiler *c, int id, int cid, const char *qm);
+/* Is reader id a respond_to? of one of Object's public names that class cls's chain (a program class's, no module's)
+   defines or sets a word on, where the record cannot tell the name's visibility over every point the call may run at
+   (a call in a method body, `def q = respond_to?(:to_s)`, ahead of a later `private def to_s`)? Then the version
+   cells answer at the run, Object's public method where none has run. */
+static int uni_def_late(Compiler *c, int id, int cls, int sg, int own, const char *name) {
+  if (sg || own || id < 0 || cls < 0 || cls >= c->nclasses || c->classes[cls].is_singleton_of ||
+      comp_class_is_module(c, &c->classes[cls]) || c->classes[cls].is_builtin_const) return 0;
+  if (nt_kind(c->nt, id) != NK_CallNode || !is_respond_to_name(nt_str(c->nt, id, "name"))) return 0;
+  int uni = 0;
+  for (int u = 0; !uni && respond_universal[u]; u++) uni = sp_streq(name, respond_universal[u]);
+  if (!uni) return 0;
+  /* (not where a class of the chain sets a word on a method it inherits, `class B < A; private :to_s; end`: that word
+     is no version of the chain's, so no cell tells where it has run) */
+  for (int k = cls, g = 0; k >= 0 && k < c->nclasses && g <= c->nclasses; k = c->classes[k].parent, g++)
+    if (elab_history_vis_word(c, k, 0, name) && call_target(c, -1, k, name, CT_OWN, NULL) < 0) return 0;
+  return !uni_vis_over_public(c, id, cls, name);
+}
 static int presence_target_cells(Compiler *c, int id, int e, const MethodLookup *ml, int cls, int sg, const char *name, int mask, int own, CplanCells *out) {
   if (ml->kind == ML_ENTRY || entry_named_reads_cells(c, e)) return presence_cells(c, id, e, cls, sg, name, mask, own, out);
   if (sg && cside_many_defs(c, cls, name, ml)) return presence_cells_of(c, cls, 1, name, mask, own, VER_FINDS_NONE, 1, out);
@@ -12259,6 +12277,8 @@ static int presence_target_cells(Compiler *c, int id, int e, const MethodLookup 
   /* (a module's own where the table answers, its versions more than one: their cells all the same, pres_module_cells) */
   int mod_cells = !sg && pres_module_cells(c, id, e, ml, cls, name);
   if (koc < 0 && ((ml->kind != ML_METHOD && !(ml->kind == ML_TABLE && mod_cells)) || e < 0)) return 0;
+  if (koc < 0 && !mod_cells && uni_def_late(c, id, cls, sg, own, name))
+    return presence_cells_of(c, cls, 0, name, mask, 0, VER_FINDS_PUBLIC, 1, out);
   if ((!mod_cells && !elab_method_body_word(c, name, sg) && !elab_method_vis_gated(c, name)) ||
       (koc < 0 && elab_method_vis_at(c, cls, name, sg, elab_point_of(c, id)) >= 0))
     return 0;
@@ -12656,6 +12676,18 @@ static int mixin_name_vis(Compiler *c, int id, int cid, const char *qm) {
   return vis;
 }
 
+/* Is one of Object's public names, which class cid's chain defines or a word of the chain's sets, public on cid over
+   every point call id may run at, as the record has it: none of those entries has run there (Object's own method
+   answers), or the last one ahead leaves it public and none may run inside? 0 where the record cannot tell. */
+static int uni_vis_over_public(Compiler *c, int id, int cid, const char *qm) {
+  if (id < 0 || cid < 0) return 0;
+  int framed = elab_plan_enter(c, id);
+  ElabWindow w;
+  int v = elab_call_window(c, id, &w) == ELAB_YES ? elab_method_vis_over(c, cid, qm, &w) : -1;
+  if (framed) elab_plan_leave(c);
+  return v == ELAB_VIS_NONE || v == SP_VIS_PUBLIC;
+}
+
 /* Preserve private versus protected through lookup. Only respond_to?
    collapses both to a single include_all answer. -1 means absent. */
 static int obj_response_vis(Compiler *c, int cid, const char *qm, int id) {
@@ -12674,6 +12706,9 @@ static int obj_response_vis(Compiler *c, int cid, const char *qm, int id) {
   for (int u = 0; !uni && respond_universal[u]; u++) uni = sp_streq(qm, respond_universal[u]);
   /* (a singleton class keeps it: a #dup of its object has the parent's class, and the slot keeps the static id) */
   if (uni && (c->classes[cid].is_singleton_of || call_target(c, -1, cid, qm, CT_METHODS, NULL) < 0)) return SP_VIS_PUBLIC;
+  /* (...and where the record proves that no def or word of the chain's has run anywhere the call may run, or that the
+     ones that have leave it public: a later `def ==` with a `private :==`, `p o.respond_to?(:==)` ahead of them) */
+  if (uni && uni_vis_over_public(c, id, cid, qm)) return SP_VIS_PUBLIC;
   CplanPresence pr;
   /* (where the record proves none of the program's live at the call, the builtin tiers below answer) */
   PresenceKind pk = presence_at(c, id, cid, CT_REACH, qm, &pr);
@@ -40614,6 +40649,8 @@ static int rto_subtree_def_unplaced(Compiler *c, int id, int cid, const char *qm
   for (int k = 0; k < c->nclasses; k++) {
     if (!(k == cid || cplan_slot_may_hold(c, k, cid)) || c->classes[k].is_singleton_of ||
         call_target(c, -1, k, qm, CT_METHODS, NULL) < 0) continue;
+    /* (not where the record proves the name public on k wherever the call may run: uni_vis_over_public) */
+    if (uni_vis_over_public(c, id, k, qm)) continue;
     CplanPresence pr;
     if (presence_at(c, id, k, CT_REACH, qm, &pr) == PR_TABLE && pr.vis != SP_VIS_PUBLIC) return 1;
   }

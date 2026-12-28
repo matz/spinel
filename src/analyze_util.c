@@ -5,6 +5,7 @@
 #include "implicit_calls.h"
 #include "method_table_check.h"
 #include "value_origin.h"
+#include "repr.h"
 #include <errno.h>
 #include <limits.h>
 
@@ -8597,6 +8598,21 @@ static int send_some_class_owns(Compiler *c, int call, int recv, const char *nam
    (Integer, Numeric, Comparable) to Object. A reopening of a class below bc does not count: an Exception value can
    be of any exception class, so only a reopening of Exception itself answers for every value. An undef of the name
    on the way stops the walk: the send then keeps the top-level def, as before. */
+/* The def d stands in a parsed `class X` body: no block, lambda, method or `class << self` body holds it there.
+   Spinel turns a `class_eval` block into a class body before this runs and does not keep the `if`, the block or the
+   lambda around the call. That class node is made after the defs it holds, where a parsed class comes before them. */
+static int def_in_parsed_class_body(Compiler *c, int d) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  if (!par || d < 0 || d >= nt->count || par[d] < 0) return 0;
+  int p = par[d], g = 0;
+  for (; p >= 0 && g < 4096 && nt_kind(nt, p) != NK_ClassNode; p = par[p], g++) {
+    NodeKind pk = nt_kind(nt, p);
+    if (pk == NK_BlockNode || pk == NK_LambdaNode || pk == NK_DefNode || pk == NK_SingletonClassNode) return 0;
+  }
+  return p >= 0 && nt_kind(nt, p) == NK_ClassNode && p < d;
+}
+
 static int send_reopen_owns(Compiler *c, int call, const char *bc, const char *name) {
   for (int i = 0; builtin_ancestor_at(bc, i); i++) {
     const char *an = builtin_ancestor_at(bc, i);
@@ -8604,7 +8620,13 @@ static int send_reopen_owns(Compiler *c, int call, const char *bc, const char *n
     int k = comp_builtin_class_named(c, an);
     if (k < 0) continue;
     if (cplan_undefined(c, k, 0, name)) return 0;
-    if (call_target(c, call, k, name, 0, NULL) >= 0) return 1;
+    /* (the def must be made before the send may first run, in a parsed class body: a def later in the same
+       block, one under a condition, or one in a `class_eval` block leaves the top-level def as the answer) */
+    int mi = call_target(c, call, k, name, 0, NULL);
+    if (mi >= 0) {
+      int d = c->scopes[mi].def_node;
+      return d >= 0 && def_in_parsed_class_body(c, d) && elab_def_before_call(c, call, d);
+    }
   }
   return 0;
 }
@@ -8677,7 +8699,11 @@ int send_blind_recv_owns(Compiler *c, int call, int recv, TyKind srt, const char
   if (srt == TY_CLASS) return 0;
   int core = core_of_type(srt);
   const char *bc = srt == TY_IO ? "IO" : core >= 0 ? core_class_name(core) : NULL;
-  return bc && (builtin_answers_ahead_of(bc, name, "Object") || send_reopen_owns(c, call, bc, name));
+  if (!bc) return 0;
+  if (builtin_answers_ahead_of(bc, name, "Object")) return 1;
+  /* A receiver that may be nil (`$!`, a rescue variable that was never set) keeps the top-level def: the send has
+     no split for its nil, so nil would get the reopened class's method and raise NoMethodError. */
+  return !repr_of(c, recv).may_nil && send_reopen_owns(c, call, bc, name);
 }
 
 /* A receiverless call directly in a class body is sent to the class. */

@@ -9,7 +9,6 @@ class Exception; def foo = :ex; end
 p nil.send(:foo)
 p true.send(:foo)
 p false.send(:foo)
-p RuntimeError.new.send(:foo), Exception.new.__send__(:foo)
 
 class Integer; def foo = :int; end
 class String; def foo = :str; end

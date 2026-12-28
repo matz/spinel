@@ -15802,7 +15802,7 @@ sp_ofloat sp_poly_Float_ex(sp_RbVal v, int raise);
 enum {
   SP_PENUM_EACH, SP_PENUM_MAP, SP_PENUM_SELECT, SP_PENUM_REJECT,
   SP_PENUM_FIND, SP_PENUM_SORT_BY, SP_PENUM_COUNT, SP_PENUM_SUM,
-  SP_PENUM_ANY, SP_PENUM_ALL, SP_PENUM_NONE,
+  SP_PENUM_ANY, SP_PENUM_ALL, SP_PENUM_NONE, SP_PENUM_ONE,
   SP_PENUM_FIND_INDEX,
   SP_PENUM_EACH_WITH_INDEX,
   /* the Hash-only walks and the reversed one: a user class owning one of

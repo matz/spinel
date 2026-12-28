@@ -26785,7 +26785,7 @@ sp_RbVal sp_poly_enum_proc_add(sp_RbVal recv, int op, sp_Proc *blk, sp_RbVal (*a
       return sp_enum_gen_each((sp_Enumerator *)recv.v.p, blk);
     first_of_pair = sp_poly_yields_pair(recv) && blk && blk->arity == 1 &&
       (op == SP_PENUM_MAP || op == SP_PENUM_FIND_INDEX || op == SP_PENUM_COUNT ||
-       op == SP_PENUM_ANY || op == SP_PENUM_ALL || op == SP_PENUM_NONE);
+       op == SP_PENUM_ANY || op == SP_PENUM_ALL || op == SP_PENUM_NONE || op == SP_PENUM_ONE);
     /* a `|*r|` block of map takes the values spread */
     spread_pair = sp_poly_yields_pair(recv) && blk && blk->arity < 0 && op == SP_PENUM_MAP;
     walk = sp_poly_iter_walk(recv);
@@ -26794,7 +26794,7 @@ sp_RbVal sp_poly_enum_proc_add(sp_RbVal recv, int op, sp_Proc *blk, sp_RbVal (*a
     if (sp_enum_is_walker(walk) &&
         (op == SP_PENUM_EACH || op == SP_PENUM_EACH_WITH_INDEX || op == SP_PENUM_FIND ||
          op == SP_PENUM_FIND_INDEX || op == SP_PENUM_ANY || op == SP_PENUM_ALL ||
-         op == SP_PENUM_NONE || (io_lines && (op == SP_PENUM_MAP || op == SP_PENUM_COUNT)))) {
+         op == SP_PENUM_NONE || op == SP_PENUM_ONE || (io_lines && (op == SP_PENUM_MAP || op == SP_PENUM_COUNT)))) {
       SP_GC_ROOT_RBVAL(walk);
       sp_PolyArray *mapped = op == SP_PENUM_MAP ? sp_PolyArray_new() : NULL; SP_GC_ROOT(mapped);
       sp_int k = 0;
@@ -26810,12 +26810,14 @@ sp_RbVal sp_poly_enum_proc_add(sp_RbVal recv, int op, sp_Proc *blk, sp_RbVal (*a
           case SP_PENUM_ANY: if (sp_poly_truthy(SP_PENUM_TEST(blk, a))) { sp_enum_walk_close(walk); return sp_box_bool(TRUE); } break;
           case SP_PENUM_ALL: if (!sp_poly_truthy(SP_PENUM_TEST(blk, a))) { sp_enum_walk_close(walk); return sp_box_bool(FALSE); } break;
           case SP_PENUM_NONE: if (sp_poly_truthy(SP_PENUM_TEST(blk, a))) { sp_enum_walk_close(walk); return sp_box_bool(FALSE); } break;
+          case SP_PENUM_ONE: if (sp_poly_truthy(SP_PENUM_TEST(blk, a)) && ++k > 1) { sp_enum_walk_close(walk); return sp_box_bool(FALSE); } break;
           case SP_PENUM_MAP: sp_PolyArray_push(mapped, sp_penum_call1(blk, a)); break;
           case SP_PENUM_COUNT: if (sp_poly_truthy(sp_penum_call1(blk, a))) k++; break;
         }
       }
       if (op == SP_PENUM_MAP) return sp_box_poly_array(mapped);
       if (op == SP_PENUM_COUNT) return sp_box_int(k);
+      if (op == SP_PENUM_ONE) return sp_box_bool(k == 1);
       /* each answers what the Enumerator's walk does (its body's value, or
          its source), each_with_index the Enumerator */
       if (op == SP_PENUM_EACH) return sp_poly_each_walk_answer(recv, walk);
@@ -26962,6 +26964,11 @@ sp_RbVal sp_poly_enum_proc_add(sp_RbVal recv, int op, sp_Proc *blk, sp_RbVal (*a
         if (op == SP_PENUM_NONE && t) return sp_box_bool(FALSE);
       }
       return sp_box_bool(op != SP_PENUM_ANY);
+    }
+    case SP_PENUM_ONE: {
+      sp_int k = 0;
+      for (sp_int i = 0; k < 2 && i < SP_PENUM_LEN; i++) if (sp_poly_truthy(SP_PENUM_TEST(blk, SP_PENUM_AT(i)))) k++;
+      return sp_box_bool(k == 1);
     }
     case SP_PENUM_COUNT: {
       sp_int k = 0;

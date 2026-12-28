@@ -9657,7 +9657,7 @@ const char *poly_enum_op_for(const char *name) {
     {"sort_by","SP_PENUM_SORT_BY"},
     {"count","SP_PENUM_COUNT"},
     {"sum","SP_PENUM_SUM"}, {"any?","SP_PENUM_ANY"}, {"all?","SP_PENUM_ALL"},
-    {"none?","SP_PENUM_NONE"},
+    {"none?","SP_PENUM_NONE"}, {"one?","SP_PENUM_ONE"},
     /* each_entry walks what each walks on every builtin receiver; the rest
        are the Hash-only walks, the reversed one and uniq. Without them a poly
        receiver reaching a user class's yielding method of the name was folded

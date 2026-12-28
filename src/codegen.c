@@ -26589,7 +26589,7 @@ static void emit_tu_init_display_and_cmp_hooks(Compiler *c, const TuInitFlags *f
   if (f->hash_inspect)          buf_puts(b, "  sp_hash_user_inspect_fn = sp_hash_user_inspect;\n");
   if (f->builtin_display)       buf_puts(b, "  sp_builtin_display_fn = sp_builtin_display;\n");
   /* (each reopened to_s is made ahead of the program's code: StringIO's writes and Range#to_s may take it) */
-  if (f->builtin_display && cplan_builtin_to_s_all_first(c)) buf_puts(b, "  sp_display_to_s_first = 1;\n");
+  if (f->builtin_display && cplan_builtin_to_s_all_first(c) && !cplan_stream_writer_own(c)) buf_puts(b, "  sp_display_to_s_first = 1;\n");
   /* A C stack that ran out becomes a catchable SystemStackError: the fault
      handler in the runtime archive cannot reach this TU's exception stack,
      so hand it the raise (see sp_raise_stack_overflow). */

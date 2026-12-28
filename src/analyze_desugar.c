@@ -24327,19 +24327,6 @@ static int interp_owned_type(const int *own, TyKind t, int arr) {
     if (own[j] && (arr || interp_names[j] != CORE_ARRAY) && interp_part_of_core(t, interp_names[j])) return 1;
   return 0;
 }
-/* Is recv a StringIO (a native class with puts and write bindings, or a
-   subclass of one) whose binding of nm answers the call: its puts, print,
-   write and << convert an argument by to_s as an IO's do. Each reopened
-   to_s of a builtin runs first (cplan_builtin_to_s_all_first). */
-static int interp_native_stream(Compiler *c, int recv, const char *nm) {
-  TyKind t = infer_type(c, recv);
-  /* (a reopened to_s that may run later than a write: the write keeps the
-     builtin text, as before) */
-  if (!ty_is_object(t) || !cplan_builtin_to_s_all_first(c)) return 0;
-  int k = ty_object_class(t), r = comp_native_answer_class(c, k, nm);
-  return r >= 0 && comp_native_method_find(c, r, nm, 0, 0) >= 0 && comp_native_method_find(c, r, "puts", 0, 0) >= 0 &&
-         comp_native_method_find(c, r, "write", 0, 0) >= 0;
-}
 /* Is call id a writer that converts its arguments by to_s: Kernel's puts or
    print (not one of the program's), or puts, print, write or << on an IO
    ($stdout, STDERR)? 2 for puts. */
@@ -24350,8 +24337,7 @@ static int interp_to_s_writer(Compiler *c, int id) {
   if (!nm || nt_ref(nt, id, "block") >= 0) return 0;
   int put = sp_streq(nm, "puts");
   if (!put && !sp_streq(nm, "print") && (recv < 0 || (!sp_streq(nm, "write") && !sp_streq(nm, "<<")))) return 0;
-  if (recv < 0 ? std_stream_bare_call_own(c, id, nm) : (infer_type(c, recv) != TY_IO && !interp_native_stream(c, recv, nm)))
-    return 0;
+  if (recv < 0 ? std_stream_bare_call_own(c, id, nm) : infer_type(c, recv) != TY_IO) return 0;
   return put ? 2 : 1;
 }
 /* `<expr>.to_s`, a new call in expr's scope */

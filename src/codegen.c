@@ -2795,10 +2795,13 @@ static void emit_boxed_ptr_repr(Compiler *c, int node, TyKind t, const Repr *tr,
   if (ty_is_hash(t)) {
     /* Nullable C pointer, kept in step with emit_boxed_text (#4134). */
     const char *hid = hash_box_cls(t);
+    int lift = hid && repr_hash_box_lift(c, node, t);
+    if (lift) buf_puts(b, "sp_box_nullable_obj((void *)sp_PolyPolyHash_lift(");
     if (hid) {
       buf_puts(b, "sp_box_nullable_obj((void *)(");
       emit_expr(c, node, b);
       buf_printf(b, "), %s)", hid);
+      if (lift) buf_puts(b, "), SP_BUILTIN_POLY_POLY_HASH)");
       RC(RF_NULLABLE, RW_NONE);
       return;
     }

@@ -23687,7 +23687,18 @@ static void widen_boxed_param_arg(Compiler *c, LocalVar *p, int anode, TyKind at
     TyKind sv = p->boxed_store_val != TY_UNKNOWN ? p->boxed_store_val : ty_hash_val(at);
     int fits = (p->boxed_store_key == TY_UNKNOWN && p->boxed_store_val == TY_UNKNOWN) ||
                fold_evidence(&folded, 0, 0, sk, sv);
-    if (src_misfit || !fits || folded != at) *changed |= widen_arg_hash(c, anode);
+    if (src_misfit || !fits || folded != at) {
+      int w = widen_arg_hash(c, anode);
+      /* a new Hash whose source cannot be followed (`f(@h.dup)`): held by the parameter's box alone, it is boxed as
+         the general Hash (box_lift_arr) */
+      int lift = nt_paren_single(c->nt, anode);
+      if (!w && !g_infer_optimistic && lift >= 0 && lift < c->node_cap && !c->box_lift_arr[lift] &&
+          an_is_fresh_hash_value(c, anode)) {
+        c->box_lift_arr[lift] = 1;
+        *changed = 1;
+      }
+      *changed |= w;
+    }
   }
   /* ...and a boxed parameter of the caller handed on as it came holds
      those Hashes too: the stores are recorded on it, for its own callers */
@@ -24622,6 +24633,24 @@ void seed_unsupplied_nil_defaults(Compiler *c) {
     }
   }
 }
+/* Does call v on a Hash answer a new Hash the builtin makes from its receiver: a copy (`h.dup`, `h.merge(x)`) or a
+   part of it (`h.select { }`, `h.slice(:a)`)? Not where a method of the program answers it, nor with a block that may
+   break or next out with another Hash. */
+static int hash_call_copies(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, v, "name");
+  int r = nt_ref(nt, v, "receiver"), blk = nt_ref(nt, v, "block"), argc = 0;
+  TyKind rt = nm && r >= 0 ? infer_type(c, r) : TY_UNKNOWN;
+  if (!ty_is_hash(rt) || cplan_user_fresh(c, v).mi >= 0) return 0;
+  if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode &&
+      ie_block_break_next_ty(c, nt_ref(nt, blk, "body")) != TY_UNKNOWN) return 0;
+  nt_call_args(nt, v, &argc);
+  const BuiltinOp *op = bop_find(bop_family_of(rt), nm, argc, blk >= 0);
+  if (!op) return 0;
+  if (op->flags & BOPF_COPY_CLASS) return 1;
+  return sp_streq(nm, "slice") || sp_streq(nm, "except") ||
+         (blk >= 0 && (is_select_reject(nm) || sp_streq(nm, "transform_values")));
+}
 /* 1 iff `node` provably evaluates to a freshly allocated (unaliased) Hash
    (want_hash=1) or Array (want_hash=0) or nil, so widening it through a
    copying runtime converter keeps Ruby's aliasing semantics intact. */
@@ -24644,6 +24673,7 @@ static int fresh_container_value_rec(Compiler *c, int node, int want_hash, int *
     }
     return 1;
   }
+  if (k == NK_CallNode && want_hash && hash_call_copies(c, node)) return 1;
   if (k != NK_CallNode || nt_ref(nt, node, "block") >= 0) return 0;
   const char *nm = nt_str(nt, node, "name");
   int recv = nt_ref(nt, node, "receiver");

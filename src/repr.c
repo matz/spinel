@@ -1719,6 +1719,12 @@ int repr_array_box_lift(const Compiler *c, int node, TyKind t) {
          v >= 0 && v < c->node_cap && c->box_lift_arr[v];
 }
 
+int repr_hash_box_lift(const Compiler *c, int node, TyKind t) {
+  if (!c || !c->nt || !ty_is_hash(t) || t == TY_POLY_POLY_HASH || !c->box_lift_arr) return 0;
+  node = nt_paren_single(c->nt, node);
+  return node >= 0 && node < c->node_cap && c->box_lift_arr[node];
+}
+
 const char *repr_array_to_poly_fn(TyKind t, int str_handles) {
   switch (t) {
     case TY_INT_ARRAY:   return "sp_IntArray_to_poly";

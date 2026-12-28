@@ -40665,6 +40665,24 @@ int disp_self_class_is(Compiler *c, int ci) {
   nt_mark_builtin_call(nt, test);
   return test;
 }
+/* `self.equal?(K)` for class ci, the test that self is the class object K itself (the builtin's equal?) */
+int disp_self_is_class(Compiler *c, int ci) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int k = sus_class_const(c, ci);
+  if (k < 0) return -1;
+  int test = fwd_new_call(nt, nt_new_node(nt, "SelfNode"), "equal?", k);
+  nt_mark_builtin_call(nt, test);
+  return test;
+}
+/* `K.method_missing(:name, <the forwarded arguments>)` for class ci, its class-side hook's call (disp_method_missing_call) */
+int disp_class_method_missing_call(Compiler *c, int ci, const char *name, int ar, int why) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int k = sus_class_const(c, ci);
+  if (k < 0) return -1;
+  int call = disp_method_missing_call(nt, name, ar, 0, why);
+  nt_node_set_ref(nt, call, "receiver", k);
+  return call;
+}
 /* `(<st[0]>; ...; <expr>)` */
 int disp_ahead(NodeTable *nt, const int *st, int n, int expr) {
   int s = nt_new_node(nt, "StatementsNode"), p = nt_new_node(nt, "ParenthesesNode");
@@ -70568,8 +70586,9 @@ static void mm_retarget_class_call(Compiler *c, NodeTable *nt, int id, int args,
 }
 
 /* A receiver with a hook still answers its builtin and user methods. */
-/* May the program take a method_missing away: an undef, remove_method or undef_method that can name it? */
-static int mm_hook_may_go(const NodeTable *nt) {
+/* May the program take a method_missing away: an undef, remove_method or undef_method that can name it? With sends,
+   also a send of one of those, or a send or call whose name it does not write out */
+static int mm_hook_may_go(const NodeTable *nt, int sends) {
   int n = 0;
   NT_FOREACH_KIND(nt, NK_UndefNode, u) {
     const int *av = nt_arr(nt, u, "names", &n);
@@ -70580,8 +70599,16 @@ static int mm_hook_may_go(const NodeTable *nt) {
   }
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *cn = nt_str(nt, id, "name");
+    if (!cn && sends) return 1;
+    const int *av = cn ? nt_call_args(nt, id, &n) : NULL;
+    /* (with sends: a send of undef_method or remove_method, or of a name it does not write out, too) */
+    if (cn && sends && is_send_family(cn) && n > 0) {
+      NodeKind k = nt_kind(nt, av[0]);
+      const char *v = k == NK_SymbolNode ? nt_str(nt, av[0], "value") : k == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+      if (!v) return 1;
+      cn = v; av++; n--;
+    }
     if (!cn || (!sp_streq(cn, "remove_method") && !sp_streq(cn, "undef_method"))) continue;
-    const int *av = nt_call_args(nt, id, &n);
     for (int i = 0; i < n; i++) {
       NodeKind k = nt_kind(nt, av[i]);
       const char *s = k == NK_SymbolNode ? nt_str(nt, av[i], "value") : k == NK_StringNode ? nt_str(nt, av[i], "content") : NULL;
@@ -70647,7 +70674,42 @@ static int mm_body_hook_call(Compiler *c, int id, int k, const char *nm, const i
   int d = mi >= 0 ? c->scopes[mi].def_node : -1;
   return d >= 0 && nt_kind(nt, d) == NK_DefNode && !mm_scope_has_super(c, mi) &&
          !nt_int(nt, c->scopes[mi].body, "mm_super_raise", 0) && mm_def_ran_before(nt, parent, d, id) &&
-         !mm_extend_behind(c, parent, d, id, k) && !mm_hook_may_go(nt);
+         !mm_extend_behind(c, parent, d, id, k) && !mm_hook_may_go(nt, 0);
+}
+/* Is k's class-side method_missing there, as the one def it is at the load's end, from every point where a call
+   that can reach Object's method nm can first run: each call of the name and each send whose name it does not
+   write out, wherever it stands (a method body's from the def that makes that method, elab_point_from)? Object's
+   entry for nm is one function that all of them reach with self K, so its arm for K must hold for each. */
+static int mm_cside_hook_sure(Compiler *c, int k, const char *nm) {
+  const NodeTable *nt = c->nt;
+  LoadPoint end = { -1, -1, -1 };
+  const LrDef *last = NULL;
+  if (mm_hook_may_go(nt, 1) || elab_method_at(c, k, "method_missing", 1, end, &last) != ELAB_YES || !last) return 0;
+  /* (a name the program writes as a Symbol or a String, `:foo.to_proc`, `K.method(:foo)`, `alias_method
+     :method_missing, :x`, reaches the entry or the hook by a way no call of the name shows) */
+  static const NodeKind lits[] = { NK_SymbolNode, NK_StringNode };
+  for (int q = 0; q < 2; q++)
+    NT_FOREACH_KIND(nt, lits[q], y) {
+      const char *v = nt_str(nt, y, q ? "unescaped" : "value");
+      if (v && (sp_streq(v, nm) || is_method_missing_method(v))) return 0;
+    }
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, al) return 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, cl) {
+    const char *cn = nt_str(nt, cl, "name");
+    if (!cn) return 0;
+    if (!sp_streq(cn, nm)) {
+      if (!is_send_family(cn) && !sp_streq(cn, "method") && !sp_streq(cn, "public_method") && !sp_streq(cn, "instance_method")) continue;
+      int an = 0;
+      const int *av = nt_call_args(nt, cl, &an);
+      NodeKind ak = an ? nt_kind(nt, av[0]) : NK_NilNode;
+      const char *v = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : ak == NK_StringNode ? nt_str(nt, av[0], "unescaped") : NULL;
+      if (v && !sp_streq(v, nm)) continue;
+    }
+    LoadPoint pf = elab_point_from(c, cl);
+    const LrDef *d = NULL;
+    if (pf.region < 0 || elab_method_at(c, k, "method_missing", 1, pf, &d) != ELAB_YES || d != last) return 0;
+  }
+  return 1;
 }
 static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *nm, const int *parent) {
   const NodeTable *nt = c->nt;
@@ -70723,11 +70785,18 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
       if (on == 1) stop = 1;
       else if (on && maybe < 0) maybe = m;
     }
-    /* (a def that may not run, one under an `if`, leaves the call missing on the run where it did not: the
-       rewritten call has no class-side hook to fall back to, so only a def the record proves ran answers first) */
-    if (!stop && oc >= 0 && oc < c->nclasses &&
-        mm_answers(c, id, oc, nm, 0) && !mm_kernel_closed(c, id, oc, nm) &&
-        elab_method_at(c, oc, nm, 0, cp, NULL) == ELAB_YES) {
+    /* (a def that the record proves is made, as a method body's call sees it, answers first. Such a call may still
+       run before the def: Object's entry then has an arm for no version made yet that hands a class object to its
+       own class-side hook (ver_end_cside_mm_arms), where the record proves that hook, its last def, is there from
+       where any call of the name can first run, nothing in the program may take a method_missing away
+       (mm_cside_hook_sure, cplan_cside_mm_note), and the hook is one an arm can call (cplan_cside_mm_hook_ok). A def
+       that may not run, one under an `if`, leaves the call missing: the rewritten call has no class-side hook to
+       fall back to) */
+    int om = !stop && oc >= 0 && oc < c->nclasses && mm_answers(c, id, oc, nm, 0) && !mm_kernel_closed(c, id, oc, nm)
+             ? elab_method_at(c, oc, nm, 0, cp, NULL) : ELAB_NO;
+    if (om == ELAB_YES && cp.region < 0 && cplan_cside_mm_hook_ok(c, k) && mm_cside_hook_sure(c, k, nm))
+      cplan_cside_mm_note(k, nm);
+    if (om == ELAB_YES) {
       /* (a private module that only a mixin into Class under a condition places on the path, `class Class; include
          Q if ...; end`, hides the public method on the runs where the include ran and not on the others: the rewrite
          cannot follow both, so the call is refused) */

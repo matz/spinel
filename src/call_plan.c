@@ -32097,6 +32097,8 @@ static int ver_else_block(Compiler *c, int cls, int sg, int last, int els, const
 static int ver_super_held(Compiler *c, int sg, const char *name, int last);
 static int ver_end_mm_arms(Compiler *c, int cls, int sg, const char *name, int ar, int *blk, int *spliced, int end_here, int els_to, int last,
                            int els, int why);
+static int ver_end_cside_mm_arms(Compiler *c, int cls, int sg, const char *name, int ar, int blk, int end_here, int els_to,
+                                 int els, int why);
 /* Is name a text of exception class cls that Exception answers until the program's first version of it runs? */
 static int ver_exc_text(Compiler *c, int cls, const char *name) {
   return cls >= 0 && class_is_exc_subclass(c, cls) && (is_to_s_name(name) || is_exception_message(name));
@@ -32268,6 +32270,8 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
   if (anyform) *anyform = forms;
   if (late && ver_face_raise(face) && forms) return -2;
   if (kind != VK_KEEP) els = ver_absent_else(c, kind, rcls, sg, name, dto, nd, ar, priv_else ? priv_else : ver_face_raise(face), &blk, &spliced);
+  /* (no method yet, and no hook of rcls's: a class object's own class-side hook takes the call) */
+  if (kind == VK_NOMETHOD && !priv_else && els >= 0) els = ver_end_cside_mm_arms(c, rcls, sg, name, ar, blk, 1, -1, els, ver_face_raise(face));
   if (absent) *absent = els >= 0 || undef_kept;
   *finds = ver_else_finds(c, priv_else ? VK_BASIC_MM : kind, rcls, sg, name, nd > 0 ? vs[0].v->vis : SP_VIS_PUBLIC, nd ? dto[nd - 1] : -1);
   int cellv = 0;   /* (a face arm that reads a visibility cell: an entry for one version too) */
@@ -32911,6 +32915,66 @@ static int pos_guard(Compiler *c, int g, int ar, int face) {
    class. A `self.` or parenthesised call keeps the arm, master's answer, right once the def has run: until the arm
    can test a presence cell of the def, dropping it would trade that for the answer before. With no else arm yet, any
    other receiver runs els_to, pinned */
+/* ...and the arms of class objects for an instance method of Object's (or Kernel's) where the lookup past its versions
+   ends with none: a class is an Object too, so `K.m` on a class K whose class side has no m reaches Object's entry, and
+   while no version of m is made yet, CRuby hands the call to K's class-side method_missing. Each class or module of
+   the program whose class side has such a hook, there for each such call (cplan_cside_mm_note), gets an arm,
+   `if equal?(K) then K.method_missing(:m, ...)`, ahead of
+   els (`class K; def self.method_missing ...; end; def go = K.m; go; class Object; def m ...` runs the hook first). A
+   hook that takes a block parameter or yields, or a call that hands a block, gets no arm: those stay as before. */
+/* The classes whose class-side hook a call of Object's method may reach while no version of it is made, with the
+   name: noted by the class-side method_missing rewrite where the record proves the hook is there from where the call
+   can first run (mm_class_call_missing) */
+static struct { int ci; const char *name; } *g_cside_mm;
+static int g_ncside_mm, g_cside_mm_cap;
+void cplan_cside_mm_note(int ci, const char *name) {
+  for (int i = 0; i < g_ncside_mm; i++)
+    if (g_cside_mm[i].ci == ci && sp_streq(g_cside_mm[i].name, name)) return;
+  if (g_ncside_mm == g_cside_mm_cap) {
+    g_cside_mm_cap = g_cside_mm_cap ? g_cside_mm_cap * 2 : 8;
+    g_cside_mm = sp_xrealloc(g_cside_mm, sizeof *g_cside_mm * (size_t)g_cside_mm_cap);
+  }
+  g_cside_mm[g_ncside_mm].ci = ci;
+  g_cside_mm[g_ncside_mm++].name = name;
+}
+/* Can an arm of Object's entry call class ci's class-side hook: one with no block parameter that does not yield (the
+   arm hands no block), and no dispatcher over the arms of a hook under a condition, whose no-arm answer raises for
+   method_missing itself (the record counts it as defined, so it is no proof the hook is there)? */
+int cplan_cside_mm_hook_ok(Compiler *c, int ci) {
+  int own = cplan_mm_owner(c, -1, ci, 1).hook;
+  if (own < 0 || (c->scopes[own].blk_param && c->scopes[own].blk_param[0]) || c->scopes[own].yields) return 0;
+  int hd = c->scopes[own].def_node;
+  return hd >= 0 && !nt_int(c->nt, hd, "cond_dispatch", 0) && !nt_int(c->nt, hd, "cond_lone_disp", 0);
+}
+static int cside_mm_noted(int ci, const char *name) {
+  for (int i = 0; i < g_ncside_mm; i++)
+    if (g_cside_mm[i].ci == ci && sp_streq(g_cside_mm[i].name, name)) return 1;
+  return 0;
+}
+static int ver_end_cside_mm_arms(Compiler *c, int cls, int sg, const char *name, int ar, int blk, int end_here, int els_to,
+                                 int els, int why) {
+  if (sg || !end_here || blk || cls < 0 || is_method_missing_method(name)) return els;
+  if (cls != comp_core_class(c, CORE_OBJECT) && cls != comp_core_class(c, CORE_KERNEL)) return els;
+  NodeTable *nt = (NodeTable *)c->nt;
+  for (int k = c->nclasses - 1; k >= 0; k--) {
+    const ClassInfo *ki = &c->classes[k];
+    if (!ki->name || ki->is_singleton_of || ki->is_native_class || ki->core_slot >= 0 || ki->is_builtin_const || ki->unreferenced) continue;
+    if (!cside_mm_noted(k, name) || !cplan_cside_mm_hook_ok(c, k)) continue;
+    /* (a name Class or Module answers on k's class side is theirs, ahead of Object's: no arm) */
+    if (core_method_vis(comp_class_is_module(c, ki) ? "Module" : "Class", name, 1, NULL)) continue;
+    int test = disp_self_is_class(c, k);
+    if (test < 0) continue;
+    comp_sym_intern(c, name);
+    int call = disp_class_method_missing_call(c, k, name, ar, why);
+    if (call < 0) continue;
+    if (els < 0) {
+      els = disp_forward_call(nt, c->scopes[els_to].name, ar, 0);
+      ver_pin(c, els, els_to, 0);
+    }
+    els = disp_choose(nt, test, call, els);
+  }
+  return els;
+}
 static int ver_end_mm_arms(Compiler *c, int cls, int sg, const char *name, int ar, int *blk, int *spliced, int end_here, int els_to, int last,
                            int els, int why) {
   int nd = 0;
@@ -32948,7 +33012,7 @@ static int ver_end_mm_arms(Compiler *c, int cls, int sg, const char *name, int a
     }
     els = disp_choose((NodeTable *)c->nt, test, call, els);
   }
-  return els;
+  return ver_end_cside_mm_arms(c, cls, sg, name, ar, *blk, end_here, els_to, els, why);
 }
 /* The entry over the versions of position t (pos_versions), a layer of a
    lookup: an if-chain over the cells of their histories, nearest first,

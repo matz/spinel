@@ -20041,8 +20041,8 @@ static int emit_marshal_class_row(Compiler *c, int i, MarRows *R, Buf *b) {
   if (load) buf_printf(b, "__builtin_offsetof(sp_%s, cls_id), ", ci->c_name); else buf_puts(b, "0, ");
   if (load && ci->ary_root > 0) buf_printf(b, "(void *(*)(void))sp_%s__alloc, { NULL } };\n", ci->c_name);
   else if (load)
-    buf_printf(b, "NULL, { &sp_%s_pool_head, &sp_%s_pool_count, &sp_%s_pool_pops, sp_%s_pool_recycle, sizeof(sp_%s), %s%s%s } };\n",
-               ci->c_name, ci->c_name, ci->c_name, ci->c_name, ci->c_name,
+    buf_printf(b, "NULL, { &sp_pool_of_%s, sizeof(sp_%s), %s%s%s } };\n",
+               ci->c_name, ci->c_name,
                class_needs_scan(ci) ? "sp_" : "", class_needs_scan(ci) ? ci->c_name : "NULL",
                class_needs_scan(ci) ? "__gc_scan" : "");
   else buf_puts(b, "NULL, { NULL } };\n");

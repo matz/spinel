@@ -3463,7 +3463,6 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
         int mi = call_target(c, id, k, "==", CT_CMETHOD, NULL);
         if (mi < 0 || mi >= c->nscopes || !c->scopes[mi].reachable ||
             !scope_has_callable_symbol(c, mi) || c->scopes[mi].yields) continue;
-        if (cplan_method_vis(c, id, k, "==", CPV_CMETHOD, NULL) != SP_VIS_PUBLIC) continue;
         neq_k[neq_n] = k; neq_mi[neq_n++] = mi;
       }
     }

@@ -24679,7 +24679,9 @@ static void emit_class_eq_dispatch(Compiler *c, Buf *b) {
     Buf call; memset(&call, 0, sizeof call);
     buf_printf(&call, "%s(", mc_method(c, m));
     if (cmethod_takes_self_cls(c, m)) buf_puts(&call, "sp_unbox_class(a), ");
-    buf_puts(&call, argbuf); buf_puts(&call, ")");
+    buf_puts(&call, argbuf);
+    emit_cmethod_block_arg(c, -1, m, -1, &call);
+    buf_puts(&call, ")");
     buf_printf(b, "    case %d: { ", k);
     if (guard[0]) buf_printf(b, "if (!(%s)) break; ", guard);
     if (method_is_void(m)) buf_printf(b, "(void)(%s); *eq = FALSE; return 1; }\n", call.p);
@@ -25769,7 +25771,7 @@ static void emit_struct_valeq_body(Compiler *c, ClassInfo *ci, Buf *b) {
     emit_member_boxed_text(c, ci, i, "_a->", fa, &ea);
     emit_member_boxed_text(c, ci, i, "_b->", fb, &eb);
     if (i) buf_puts(b, " && ");
-    emit_member_cmp_text(c, ci, i, g_cgp.prim_eq_open ? "sp_poly_rb_equal" : "sp_poly_eq", ea.p ? ea.p : fa, eb.p ? eb.p : fb, b);
+    emit_member_cmp_text(c, ci, i, "sp_poly_rb_equal", ea.p ? ea.p : fa, eb.p ? eb.p : fb, b);
     free(ea.p); free(eb.p);
   }
   buf_puts(b, ";");

@@ -922,6 +922,7 @@ int elab_method_defs_only(Compiler *c, const char *name);
    instance method of a builtin module among those, or of Object's (Kernel's) table? Not a def only another class
    has, nor the module object's own methods (`name`, `instance_methods`), which the word does not find */
 int elab_module_has_method(Compiler *c, int mod, const char *nm);
+int elab_object_has_method(Compiler *c, const char *nm);   /* ...and does Object, by the record: a def of main's or of a reopened Object or Kernel, or a module either includes, wherever it stands? */
 /* does class cls's own body undef or remove name */
 int elab_removes_name(Compiler *c, int cls, const char *name);
 /* ...or a method's body, or a block? */

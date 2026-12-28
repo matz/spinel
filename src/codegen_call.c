@@ -17504,6 +17504,27 @@ static int vis_word_eval_class(Compiler *c, int id) {
   int rv = call >= 0 && class_eval_block(nt, call) == p ? nt_ref(nt, call, "receiver") : -1;
   return rv >= 0 && nt_is_const_ref_kind(nt_kind(nt, rv)) ? const_node_class_index(c, rv) : -1;
 }
+/* ...for a word main runs, `private :nosuch` or `private def self.m`, which acts on Object: the first literal name
+   Object has no method of raises */
+static int emit_main_word_absent(Compiler *c, int id, int skip, const char *cw, Buf *b) {
+  const NodeTable *nt = c->nt;
+  if (nt_ref(nt, id, "receiver") >= 0 || !cplan_runs_on_main(c, id) || word_in_sclass_body(c, id)) return 0;
+  int n = 0;
+  const int *av = nt_call_args(nt, id, &n);
+  av += skip, n -= skip;
+  if (n == 1 && nt_kind(nt, av[0]) == NK_ArrayNode) av = nt_arr(nt, av[0], "elements", &n);
+  for (int i = 0; i < n; i++) {
+    int def = nt_kind(nt, av[i]) == NK_DefNode;
+    const char *mn = def ? nt_str(nt, av[i], "name") : vis_arg_name(nt, av[i]);
+    if (!mn || (def && nt_ref(nt, av[i], "receiver") < 0)) return 0;
+    if (!cplan_main_word_name_absent(c, mn)) continue;
+    if (*cw) buf_printf(b, "(%s, ", cw);
+    emit_word_missing(c, mn, 0, 0, -1, b);
+    if (*cw) buf_puts(b, ")");
+    return 1;
+  }
+  return 0;
+}
 static int emit_vis_word_absent_x(Compiler *c, int id, const char *cw, int decl, int on, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *cs = *cw ? ", " : "", *ct = *cw ? "; " : "";
@@ -17519,6 +17540,7 @@ static int emit_vis_word_absent_x(Compiler *c, int id, const char *cw, int decl,
   else sw = -1;
   if (!cm && on < 0) on = vis_word_eval_class(c, id);
   int vcid = sw >= 0 ? sw : cm ? vis_decl_class(c, id) : on >= 0 ? on : g_cg.self.class_body_id >= 0 ? g_cg.self.class_body_id : (comp_scope_of(c, id) ? comp_scope_of(c, id)->class_id : -1);
+  if (vcid < 0 && !cm) return emit_main_word_absent(c, id, skip, cw, b);
   int vargs = vcid >= 0 ? nt_ref(nt, id, "arguments") : -1, van = 0;
   const int *vav = vargs >= 0 ? nt_arr(nt, vargs, "arguments", &van) : NULL;
   if (vav) vav += skip, van -= skip;
@@ -17588,7 +17610,7 @@ static int emit_vis_word_absent_x(Compiler *c, int id, const char *cw, int decl,
 /* ...the NameError a visibility word raises for a name no method of the class has where it runs (the class side's is its
    singleton class's: `#<Class:K>`, a module's too) */
 static void emit_word_missing(Compiler *c, const char *mn, int cm, int mod, int vcid, Buf *b) {
-  const char *cn = class_ruby_name(c, vcid) ? class_ruby_name(c, vcid) : c->classes[vcid].name;
+  const char *cn = vcid < 0 ? "Object" : class_ruby_name(c, vcid) ? class_ruby_name(c, vcid) : c->classes[vcid].name;
   buf_puts(b, "sp_raise_cls(\"NameError\", \"undefined method '");
   emit_c_escaped(b, mn);
   buf_puts(b, cm ? "' for class '#<Class:" : mod ? "' for module '" : "' for class '");

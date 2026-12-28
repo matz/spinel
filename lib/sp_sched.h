@@ -327,10 +327,11 @@ static inline void sp_offload_call(void (*fn)(void *), void *arg) { fn(arg); }
 static inline void sp_offload_ask(void) {}
 #endif
 
-/* Optional hook the generated TU installs so a worker parking at a safepoint
-   also publishes its per-worker in-flight GC roots that live in the TU (pending
-   exception objects, proc-return home values) onto its shadow stack, for the
-   stop-the-world collector to mark. NULL when the program has none. */
+/* Hook called when a worker parks at a safepoint to publish its per-worker
+   in-flight GC roots (pending exception objects, proc-return home values,
+   poly proc channels) onto its shadow stack for the stop-the-world collector.
+   Initialized to sp_publish_worker_roots (lib/sp_exc.c) under SP_THREADS,
+   and NULL in the single-threaded build. */
 extern void (*sp_safepoint_publish_hook)(void);
 
 /* ---- Queue (thread-safe FIFO) ----

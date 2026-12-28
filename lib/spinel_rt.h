@@ -12511,11 +12511,11 @@ SP_NORETURN void sp_unwind_resume(void);
    tag is used because the sp_Exception typedef is defined further down; the
    result is stored as a void* in sp_exc_obj[]. */
 struct sp_Exception_s;
-/* forward: run the registered at_exit hooks and answer the exit status the
-   program should end with -- `status` is what the path that called it would
-   have used, and a hook that exits or raises replaces it (see the drain it
-   hands the table to, lib/sp_exc.c). Every path below that ends the process
-   the way CRuby's `exit`, `abort` or an uncaught raise does calls it first.
+/* sp_at_exit_run (lib/sp_exc.h) runs the registered at_exit hooks and answers
+   the exit status the program should end with -- `status` is what the path that
+   called it would have used, and a hook that exits or raises replaces it. Every
+   path below that ends the process the way CRuby's `exit`, `abort` or an
+   uncaught raise does calls it first.
    The name keeps the table's own sp_at_exit_ prefix on purpose: mc_top
    (src/codegen_util.c) reserves the first underscore-separated segment of
    every runtime symbol against a top-level `def`, and the table already
@@ -12525,7 +12525,6 @@ struct sp_Exception_s;
    reason: `exc` is reserved already, where a name built on its verb would
    newly reserve that verb. The list is built by scanning these sources for
    sp_ tokens, comments included, so a comment must not spell one either. */
-extern int (*sp_at_exit_run_fn)(int);   /* lib/sp_exc.c: the raise's way to the hooks */
 extern void (*sp_exit_check_ints_fn)(void);   /* lib/sp_exc.c: set by the scheduler */
 extern void (*sp_exc_kill_threads_fn)(void);   /* lib/sp_exc.c: set by the scheduler */
 extern int sp_at_exit_armed;            /* lib/sp_exc.c */
@@ -12812,7 +12811,7 @@ sp_RbVal (*sp_exc_loc_frame_fn)(void *) = NULL;
    directly (#2761). exit! stays direct. */
 SP_NORETURN void sp_raise_exc(volatile sp_Exception *ve);   /* lib/sp_exc.c */
 SP_NORETURN SP_COLD static void sp_exit_raise(int status) {
-  if (sp_exc_top > 0 || sp_at_exit_armed) {
+  if (sp_exc_top > 0 || SP_ATOMIC_LOAD(&sp_at_exit_armed, __ATOMIC_ACQUIRE)) {
     sp_Exception *e = sp_exc_new("SystemExit", "exit");
     SP_GC_ROOT(e);
     e->result = sp_box_int((sp_int)status);
@@ -12826,7 +12825,7 @@ SP_NORETURN SP_COLD static void sp_exit_raise(int status) {
    SystemExit with status 1 carrying that message (#3077). */
 /* abort whose message the caller has written, to a $stderr of the program */
 SP_NORETURN SP_COLD static void sp_abort_raise_written(const char *msg) {
-  if (sp_exc_top > 0 || sp_at_exit_armed) {
+  if (sp_exc_top > 0 || SP_ATOMIC_LOAD(&sp_at_exit_armed, __ATOMIC_ACQUIRE)) {
     sp_Exception *e = sp_exc_new("SystemExit", msg ? msg : "exit");
     SP_GC_ROOT(e);
     e->result = sp_box_int((sp_int)1);

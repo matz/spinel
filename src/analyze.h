@@ -1852,6 +1852,13 @@ int elab_own_defs_all_after(Compiler *c, int cls, const char *name, int node);
    on the class's side of the chain, where a word equal to what its class inherits at the word makes none, as CRuby has
    it; -1 where an entry inside w may change it, or the record cannot tell */
 int elab_cmethod_vis_over(Compiler *c, int cls, const char *name, const ElabWindow *w);
+/* ...and instance method `name`'s visibility on cls over window w: ELAB_VIS_NONE where no entry of the program's
+   (a def, an alias, a visibility word) on cls's chain, its mixins' included, has run ahead of w or may run inside
+   it, so that a builtin's method answers (Object's to_s); -1 where an entry inside w may change it, or the record
+   cannot tell. (A visibility word on a class or module with no def of the name there is no entry of the record's:
+   the caller asks about it apart) */
+enum { ELAB_VIS_NONE = -2 };
+int elab_method_vis_over(Compiler *c, int cls, const char *name, const ElabWindow *w);
 /* ... when no change of it follows: elab_method_vis_at's answer at p, or -1
    where an entry of the name's histories along cls's superclass chain at or
    after p (one in another region too, whose order is not known, and an

@@ -2310,39 +2310,35 @@ int emit_boxed_step_binds(Compiler *c, int blk, const char *vals, Buf *b, int in
   return 1;
 }
 
-void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
-                      Buf *b, int indent, int as_expr, BiRen *bi) {
-  const NodeTable *nt = c->nt;
-  Scope *bsc = comp_scope_of(c, blk);
-  /* A trailing kwargs hash (`k: 1`, `**h`) goes to a block that declares
-     keyword params, a **kwrest or `**nil`, never to its positionals: CRuby
-     binds `yield(k: 1)` into `|a, k:|` as a = nil. It stays positional only
-     for a block that takes no keywords. */
-  int ykw = -1, nokw = block_no_keywords(c, blk);
-  if (nt_argv_kwh(nt, yargs, yc) >= 0 &&
-      (block_keyword_name(c, blk, 0) || block_kwrest_name(c, blk) || nokw)) {
-    ykw = yargs[yc - 1];
-    yc--;
+/* Emit the runtime check that auto-splats a lone PolyArray element held in
+   `_t<splat_tmp>` (optionally guarded on null `_t<splat_tmp>` or empty `**h`
+   keyword spreads when `ie_kw` is set). */
+static void emit_poly_array_autosplat_check(Compiler *c, int splat_tmp, int null_check,
+                                            int ie_kw, int ykw) {
+  emit_indent(g_pre, g_indent);
+  if (null_check) buf_printf(g_pre, "if (_t%d && _t%d->len == 1", splat_tmp, splat_tmp);
+  else buf_printf(g_pre, "if (_t%d->len == 1", splat_tmp);
+  if (ie_kw) {
+    int kn = 0; const int *kv = nt_arr(c->nt, ykw, "elements", &kn);
+    for (int e = 0; kv && e < kn; e++) {
+      Buf hb = {0};
+      emit_boxed(c, nt_ref(c->nt, kv[e], "value"), &hb);
+      buf_printf(g_pre, " && sp_poly_length(%s) == 0", hb.p ? hb.p : "sp_box_nil()");
+      free(hb.p);
+    }
   }
-  /* CRuby's argument distribution needs the parameter shape up front:
-     P pre-required, O optionals, Q post-required, R any rest marker
-     (`*name`, bare `*`, or the implicit rest of a trailing comma `|a, |`).
-     Requireds (pre and post) bind first, optionals take what remains
-     left-to-right, a rest collects the leftover middle, extras drop. */
-  int P = 0; while (block_param_name(c, blk, P)) P++;
-  int O = 0; while (block_opt_name(c, blk, O)) O++;
-  int Q = 0; while (block_post_name(c, blk, Q)) Q++;
-  int R = block_rest_marker(c, blk);
-  /* CRuby runs every value before it binds any, and the binds below run in
-     the parameters' order, the block's defaults among them: keywords out
-     of that order, an optional's default that runs ahead of a later post's
-     value (`yield(1, lit(2))` into `|a, b = lit(9), c|`), two values with
-     an effect, one's setup draining ahead of the other's bind
-     (`yield(lit(1), **h(x))`), and a read a later value or a default can
-     change (`yield(@v, **h(x))`, `yield(k: @v)` into `|a = (@v = 9), k:|`)
-     run the values first, in source order, into temps the binds read (the
-     caller restores g_argov.n). A value no later one can change stays
-     where it is. */
+  buf_printf(g_pre, ") { sp_RbVal _e = sp_PolyArray_get(_t%d, 0); "
+                    "if (_e.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_e.cls_id)) "
+                    "_t%d = sp_poly_to_poly_array(_e); }\n",
+             splat_tmp, splat_tmp);
+}
+
+/* Pre-evaluate yielded arguments in source order into temps when parameter
+   binding order (out-of-order keywords, optional defaults ahead of posts, or
+   side effects / aliasing) could otherwise observe the wrong order. */
+static void emit_block_binds_hoist_order(Compiler *c, int blk, const int *yargs, int yc,
+                                         int ykw, int P, int O, int Q, int R) {
+  const NodeTable *nt = c->nt;
   int nk = 0; while (block_keyword_name(c, blk, nk)) nk++;
   int *dfl = sp_xmalloc(sizeof(int) * (size_t)(O + nk + 1)), nd = 0;
   for (int oi = 0; oi < O; oi++) dfl[nd++] = block_opt_default(c, blk, oi);
@@ -2356,11 +2352,18 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
       emit_args_before(c, yargs, yc + (ykw >= 0), dfl, nd, g_pre);
   }
   free(dfl);
-  /* `yield(*arr)`: a single splat spreads the array across the block params
-     (auto-splat). Evaluate it once into a rooted temp and bind each param (and
-     any rest param) from its elements rather than from the splat AST node. */
-  int splat_tmp = -1; TyKind splat_at = TY_UNKNOWN;
-  int splat_sure = 0;   /* leading elements the splatted array surely holds */
+}
+
+/* Prepare gathered-splat (`*splat_tmp_out >= 0`) or runtime poly-splat
+   (`*poly_splat_tmp_out >= 0`) temps for yielded args that cannot bind
+   position-by-position statically. */
+static void emit_block_binds_prepare_splat(Compiler *c, int blk, const int *yargs, int yc, int ykw,
+                                           int P, int O, int Q, int R, BiRen *bi,
+                                           int *splat_tmp_out, TyKind *splat_at_out,
+                                           int *splat_sure_out, int *poly_splat_tmp_out) {
+  const NodeTable *nt = c->nt;
+  int splat_tmp = -1, splat_sure = 0, poly_splat_tmp = -1;
+  TyKind splat_at = TY_UNKNOWN;
   /* Keywords the block's keywords take turn the auto-splat off, empty ones
      too: CRuby spreads a lone Array only for a yield that passed none, bar
      the only-leading-requireds block, which takes no keywords (the `**h`
@@ -2378,17 +2381,16 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
   if (ie_kw) emit_args_before(c, yargs, yc + 1, NULL, 0, g_pre);
   int lone_splat_typed = 0;
   if (yc == 1 && yargs && nt_kind(nt, yargs[0]) == NK_SplatNode) {
-    TyKind lt = repr_as_ty(c, nt_ref(nt, yargs[0], "expression"));
-    lone_splat_typed = ty_is_array(lt) || lt == TY_POLY_ARRAY;
+    Repr lr = repr_of(c, nt_ref(nt, yargs[0], "expression"));
+    lone_splat_typed = lr.elem != TY_UNKNOWN && !ty_is_object(lr.elem);
   }
   /* A boxed value auto-splatted into a block with optionals, posts or a
      rest is gathered like a splat, so those bind by the distribution: bound
      by index, `yield(x)` with x = [1, 2, 3] into `|a, b = 5, c|` answered
      [1, 5, nil]. Leading requireds alone keep the lighter per-index read
-     below. */
-  /* An object of the program's, or a String, yielded alone converts through
-     its own to_ary, as a boxed one does (its parameters' row): it is boxed,
-     and the Array its to_ary answers splats */
+     below. An object of the program's, or a String, yielded alone converts
+     through its own to_ary, as a boxed one does (its parameters' row): it is
+     boxed, and the Array its to_ary answers splats. */
   int yobj_to_ary = 0;
   if (autosplat && yc == 1 && yargs && nt_kind(nt, yargs[0]) != NK_SplatNode) {
     Repr yr = repr_of(c, yargs[0]);
@@ -2402,8 +2404,6 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
   int boxed_spread = autosplat && yc == 1 && yargs && nt_kind(nt, yargs[0]) != NK_SplatNode &&
                      (repr_of(c, yargs[0]).kind == RK_BOXED || yobj_to_ary) &&
                      (O > 0 || Q > 0 || block_rest_name(c, blk));
-  int poly_splat_tmp = -1;   /* a boxed yielded value splatted at run time */
-  TyKind self_ty = TY_UNKNOWN;
   /* One step of a boxed or Enumerator receiver, which a builtins/ method
      yields packed as one value where CRuby hands the block every value the
      step yielded (builtin_yield_self_pair): an optional, a post or a rest
@@ -2422,18 +2422,13 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
     splat_tmp = emit_spread_args(c, yargs, yc);
     /* instance_exec (bi NULL) drops an empty `**h` before it yields, so
        its auto-splat is the usual one */
-    if (yc == 2 && (!bi ? autosplat : block_lead_only(c, blk))) {
-      emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "if (_t%d->len == 1) { sp_RbVal _e = sp_PolyArray_get(_t%d, 0); "
-                        "if (_e.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_e.cls_id)) "
-                        "_t%d = sp_poly_to_poly_array(_e); }\n",
-                 splat_tmp, splat_tmp, splat_tmp);
-    }
+    if (yc == 2 && (!bi ? autosplat : block_lead_only(c, blk)))
+      emit_poly_array_autosplat_check(c, splat_tmp, 0, 0, -1);
   }
   else if (step_ty != TY_UNKNOWN) {
     splat_at = TY_POLY_ARRAY;
     splat_tmp = ++g_tmp;
-    Buf pb2; memset(&pb2, 0, sizeof pb2); emit_boxed(c, yargs[0], &pb2);
+    Buf pb2 = {0}; emit_boxed(c, yargs[0], &pb2);
     if (step_item) {
       int tstep = ++g_tmp;
       emit_indent(g_pre, g_indent);
@@ -2453,13 +2448,7 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
     }
     free(pb2.p);
     emit_lone_yield_to_ary(c, blk, splat_tmp, g_pre, g_indent);
-    if (autosplat) {
-      emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "if (_t%d->len == 1) { sp_RbVal _e = sp_PolyArray_get(_t%d, 0); "
-                        "if (_e.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_e.cls_id)) "
-                        "_t%d = sp_poly_to_poly_array(_e); }\n",
-                 splat_tmp, splat_tmp, splat_tmp);
-    }
+    if (autosplat) emit_poly_array_autosplat_check(c, splat_tmp, 0, 0, -1);
   }
   /* A splat beside other yielded values spreads by a length only the run
      time knows, as a method call's gather does (arg_layout): the values go
@@ -2490,21 +2479,7 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
       }
       else buf_erase(g_pre, at, g_pre->len - at);   /* no class converts: take the read back */
     }
-    if (autosplat) {
-      emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "if (_t%d->len == 1", splat_tmp);
-      int kn = 0; const int *kv = ie_kw ? nt_arr(nt, ykw, "elements", &kn) : NULL;
-      for (int e = 0; kv && e < kn; e++) {
-        Buf hb; memset(&hb, 0, sizeof hb);
-        emit_boxed(c, nt_ref(nt, kv[e], "value"), &hb);
-        buf_printf(g_pre, " && sp_poly_length(%s) == 0", hb.p ? hb.p : "sp_box_nil()");
-        free(hb.p);
-      }
-      buf_printf(g_pre, ") { sp_RbVal _e = sp_PolyArray_get(_t%d, 0); "
-                        "if (_e.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_e.cls_id)) "
-                        "_t%d = sp_poly_to_poly_array(_e); }\n",
-                 splat_tmp, splat_tmp);
-    }
+    if (autosplat) emit_poly_array_autosplat_check(c, splat_tmp, 0, ie_kw, ykw);
   }
   if (splat_tmp < 0 && yc == 1 && yargs) {
     int inner = -1;
@@ -2520,6 +2495,7 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
     /* an empty `[]`, untyped, spreads nothing (block_site_place) */
     if (inner == yargs[0] && ty_is_untyped(at) && is_empty_array_lit(nt, inner)) at = TY_POLY_ARRAY;
     int obj_to_ary = yobj_to_ary && inner >= 0 && inner == yargs[0];
+    TyKind self_ty = TY_UNKNOWN;
     /* A BOXED yielded value can be an array too, and CRuby splats it just the
        same. Only a statically typed array was splatted, so a method yielding
        what it read out of a boxed container -- Set#each over its element array
@@ -2527,7 +2503,7 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
        (#3944). Decide it at run time. */
     if ((ar.kind == RK_BOXED || obj_to_ary) && inner >= 0) {
       poly_splat_tmp = ++g_tmp;
-      Buf pb2; memset(&pb2, 0, sizeof pb2);
+      Buf pb2 = {0};
       if (obj_to_ary) emit_boxed(c, inner, &pb2); else emit_expr(c, inner, &pb2);
       emit_indent(g_pre, g_indent);
       emit_root_rbval(g_pre, poly_splat_tmp, pb2.p, "\n");
@@ -2555,7 +2531,7 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
          lone parameter takes the first of a step that yielded several (or
          the projected item itself for item-yielding methods). */
       poly_splat_tmp = ++g_tmp;
-      Buf pb2; memset(&pb2, 0, sizeof pb2); emit_boxed(c, yargs[0], &pb2);
+      Buf pb2 = {0}; emit_boxed(c, yargs[0], &pb2);
       emit_indent(g_pre, g_indent);
       emit_root_rbval(g_pre, poly_splat_tmp, pb2.p, "\n");
       emit_indent(g_pre, g_indent);
@@ -2577,13 +2553,14 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
     else if (ty_is_array(at) || ar.elem == TY_POLY) {
       splat_at = at;
       splat_tmp = ++g_tmp;
-      Buf sb; memset(&sb, 0, sizeof sb);
+      Buf sb = {0};
       if (!emit_empty_literal_as(c, inner, at, &sb)) emit_expr(c, inner, &sb);
       emit_indent(g_pre, g_indent);
       emit_ctype(c, at, g_pre);
       buf_printf(g_pre, " _t%d = %s;\n", splat_tmp, sb.p ? sb.p : "");
       emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", splat_tmp);
+      emit_gc_root_tmp(c, at, splat_tmp, g_pre);
+      buf_puts(g_pre, "\n");
       free(sb.p);
       /* a local whose length nothing can change holds every element of the
          literal it was assigned (splat_local_sure_lit): the parameters those
@@ -2595,21 +2572,19 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
       }
       /* the one value a splat leaves is auto-splatted, as a lone yielded
          Array is: `yield(*[[1, 2]])` into `|a, b|` binds 1 and 2 */
-      if (inner != yargs[0] && ar.elem == TY_POLY && autosplat) {
-        emit_indent(g_pre, g_indent);
-        buf_printf(g_pre, "if (_t%d && _t%d->len == 1) { sp_RbVal _e = sp_PolyArray_get(_t%d, 0); "
-                          "if (_e.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_e.cls_id)) "
-                          "_t%d = sp_poly_to_poly_array(_e); }\n",
-                   splat_tmp, splat_tmp, splat_tmp, splat_tmp);
-      }
+      if (inner != yargs[0] && ar.elem == TY_POLY && autosplat)
+        emit_poly_array_autosplat_check(c, splat_tmp, 1, 0, -1);
     }
   }
-  if (splat_tmp >= 0) {
-    emit_block_binds_gathered(c, blk, splat_tmp, splat_at, splat_sure, ykw, yargs && yc > 0 ? yargs[0] : blk,
-                              b, indent, as_expr, bi);
-    return;
-  }
-  Buf bprbuf; memset(&bprbuf, 0, sizeof bprbuf);
+  *splat_tmp_out = splat_tmp;
+  *splat_at_out = splat_at;
+  *splat_sure_out = splat_sure;
+  *poly_splat_tmp_out = poly_splat_tmp;
+}
+
+static void emit_block_binds_req(Compiler *c, int blk, Scope *bsc, const int *yargs, int yc,
+                                 int poly_splat_tmp, Buf *b, int indent, int as_expr, BiRen *bi) {
+  Buf bprbuf = {0};
   for (int k = 0; ; k++) {
     const char *bp = block_param_name(c, blk, k);
     if (!bp) break;
@@ -2621,11 +2596,10 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
     const char *bpr = bprbuf.p;
     if (!as_expr) emit_indent(b, indent);
     buf_printf(b, "lv_%s = ", bpr);
+    LocalVar *bl = bsc ? scope_local(bsc, bp) : NULL;
+    if (!bl && bsc) bl = scope_local(bsc, bpr);
     if (poly_splat_tmp >= 0) {
-      LocalVar *bl = bsc ? scope_local(bsc, bp) : NULL;
-      if (!bl && bsc) bl = scope_local(bsc, bpr);
-      Repr br = bl ? repr_of_slot(c, bl) : (Repr){ .as_ty = TY_UNKNOWN };
-      TyKind bt = br.as_ty; int bh = br.handle;
+      Repr br = repr_of_slot(c, bl);
       char psrc[160];
       if (k == 0)
         snprintf(psrc, sizeof psrc, "(_fs%d ? sp_poly_index_poly(_t%d, sp_box_int(0)) : _t%d)",
@@ -2633,7 +2607,7 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
       else
         snprintf(psrc, sizeof psrc, "(_fs%d ? sp_poly_index_poly(_t%d, sp_box_int(%d)) : sp_box_nil())",
                  poly_splat_tmp, poly_splat_tmp, k);
-      if (ty_is_untyped(bt)) buf_puts(b, psrc);
+      if (br.kind == RK_BOXED || br.untyped) buf_puts(b, psrc);
       else emit_unbox_repr(c, br, psrc, b);
     }
     else if (k < yc) {
@@ -2641,9 +2615,7 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
          or `{}` (untyped) given its poly form, as every arm binds a value;
          a parameter that is the shared handle takes a handle yielded to it
          itself (yield_splice_handles) */
-      LocalVar *bl = bsc ? scope_local(bsc, bp) : NULL;
-      if (!bl && bsc) bl = scope_local(bsc, bpr);
-      Buf hb; memset(&hb, 0, sizeof hb);
+      Buf hb = {0};
       if (repr_of_slot(c, bl).handle && emit_handle_var_ref(c, yargs[k], b)) {}
       /* a boxed parameter takes the handle's own box, or nil when the
          variable holds none (the handle is NULL for a nil) */
@@ -2653,8 +2625,6 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
       free(hb.p);
     }
     else {
-      LocalVar *bl = scope_local(bsc, bp);
-      if (!bl && bsc) bl = scope_local(bsc, bpr);
       TyKind bt = bl ? bl->type : TY_INT;
       /* a parameter the yield leaves out is nil: an oint slot holds that */
       if (bl && oint_kind(bt) && slot_is_oint(bl)) buf_puts(b, oint_nil(bt));
@@ -2663,14 +2633,13 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
     buf_puts(b, as_expr ? "; " : ";\n");
   }
   free(bprbuf.p);
-  /* Distribution counts: the yields are direct, so they resolve statically
-     from yc (a splat's gather binds by emit_block_binds_gathered). */
-  int ot_static = 0, ps_static = 0;
-  block_fill(P, O, Q, R, yc, &ot_static, &ps_static);
-  const char *brest = block_rest_name(c, blk);
-  /* Optional block params (`|a, b=10|`): bind from the args left over after
-     the requireds (pre AND post) are satisfied, else the declared default. */
-  Buf oprbuf; memset(&oprbuf, 0, sizeof oprbuf);
+}
+
+/* Optional block params (`|a, b=10|`): bind from the args left over after
+   the requireds (pre AND post) are satisfied, else the declared default. */
+static void emit_block_binds_opt(Compiler *c, int blk, Scope *bsc, const int *yargs,
+                                 int P, int ot_static, Buf *b, int indent, int as_expr, BiRen *bi) {
+  Buf oprbuf = {0};
   for (int oi = 0; ; oi++) {
     const char *op = block_opt_name(c, blk, oi);
     if (!op) break;
@@ -2679,7 +2648,7 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
     bi_method_side(bi);
     const char *opr = oprbuf.p;
     LocalVar *ol = bsc ? scope_local(bsc, op) : NULL;
-    TyKind ot = ol ? repr_of_slot(c, ol).as_ty : TY_UNKNOWN;
+    TyKind ot = ol ? ol->type : TY_UNKNOWN;
     int dv = block_opt_default(c, blk, oi);
     int yi = P + oi;
     const char *odflt = ot == TY_RANGE ? "(sp_Range){0}" : default_value_from_compiler(c, ot);
@@ -2700,12 +2669,18 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
     buf_puts(b, as_expr ? "; " : ";\n");
   }
   free(oprbuf.p);
-  /* A trailing rest parameter (`|*a|`) collects the yielded arguments past the
-     requireds into a fresh array. */
-  int rest_tmp = -1; Buf rest_lv; memset(&rest_lv, 0, sizeof rest_lv);
+}
+
+/* Build trailing rest array (if any), bind post-required params, and evaluate
+   any dropped excess arguments for side effects (#3209). Returns rest temp id. */
+static int emit_block_binds_rest_and_post(Compiler *c, int blk, Scope *bsc, const int *yargs, int yc,
+                                          int P, int Q, int ot_static, int ps_static,
+                                          Buf *rest_lv, Buf *b, int indent, int as_expr, BiRen *bi) {
+  const char *brest = block_rest_name(c, blk);
+  int rest_tmp = -1;
   if (brest) {
     bi_block_side(bi);
-    buf_setf(&rest_lv, "%s", rename_local(brest));
+    buf_setf(rest_lv, "%s", rename_local(brest));
     bi_method_side(bi);
     /* Build into a fresh temp, assign the rest param LAST: a yielded arg can
        reference the same (renamed) C slot the rest param occupies -- e.g. a
@@ -2714,9 +2689,7 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
        first made the push read the fresh empty array as its own element. */
     int trest = ++g_tmp;
     if (!as_expr) emit_indent(b, indent);
-    buf_printf(b, "sp_PolyArray *_t%d = sp_PolyArray_new();%s", trest, as_expr ? " " : "\n");
-    if (!as_expr) emit_indent(b, indent);
-    buf_printf(b, "SP_GC_ROOT(_t%d);%s", trest, as_expr ? " " : "\n");
+    emit_root_new(b, "sp_PolyArray", trest, as_expr ? " " : "\n");
     for (int j = P + ot_static; j < yc - Q; j++) {
       if (!as_expr) emit_indent(b, indent);
       buf_printf(b, "sp_PolyArray_push(_t%d, ", trest);
@@ -2728,7 +2701,7 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
   /* Post-required params (`|a, *b, c, d|`): bind after the pre/optional/rest
      consumption point, left-to-right; missing positions bind the slot nil. */
   if (Q > 0) {
-    Buf qprbuf; memset(&qprbuf, 0, sizeof qprbuf);
+    Buf qprbuf = {0};
     for (int qi = 0; qi < Q; qi++) {
       const char *qp = block_post_name(c, blk, qi);
       if (!qp) continue;   /* anonymous post: consumes a slot, binds nothing */
@@ -2762,12 +2735,60 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
        the dropped ones are those past the posts: counted back from the end,
        a post's own value ran twice and the last extra never did */
     for (int j = ps_static + Q; j < yc; j++) {
-      Buf vb; memset(&vb, 0, sizeof vb); emit_expr_for_effect(c, yargs[j], &vb);
+      Buf vb = {0}; emit_expr_for_effect(c, yargs[j], &vb);
       if (!as_expr) emit_indent(b, indent);
       buf_printf(b, "(void)(%s)%s", vb.p ? vb.p : "0", as_expr ? "; " : ";\n");
       free(vb.p);
     }
   }
+  return rest_tmp;
+}
+
+void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
+                      Buf *b, int indent, int as_expr, BiRen *bi) {
+  const NodeTable *nt = c->nt;
+  Scope *bsc = comp_scope_of(c, blk);
+  /* A trailing kwargs hash (`k: 1`, `**h`) goes to a block that declares
+     keyword params, a **kwrest or `**nil`, never to its positionals: CRuby
+     binds `yield(k: 1)` into `|a, k:|` as a = nil. It stays positional only
+     for a block that takes no keywords. */
+  int ykw = -1, nokw = block_no_keywords(c, blk);
+  if (nt_argv_kwh(nt, yargs, yc) >= 0 &&
+      (block_keyword_name(c, blk, 0) || block_kwrest_name(c, blk) || nokw)) {
+    ykw = yargs[yc - 1];
+    yc--;
+  }
+  /* CRuby's argument distribution needs the parameter shape up front:
+     P pre-required, O optionals, Q post-required, R any rest marker
+     (`*name`, bare `*`, or the implicit rest of a trailing comma `|a, |`).
+     Requireds (pre and post) bind first, optionals take what remains
+     left-to-right, a rest collects the leftover middle, extras drop. */
+  int P = 0; while (block_param_name(c, blk, P)) P++;
+  int O = 0; while (block_opt_name(c, blk, O)) O++;
+  int Q = 0; while (block_post_name(c, blk, Q)) Q++;
+  int R = block_rest_marker(c, blk);
+  /* CRuby runs every value before it binds any, and the binds below run in
+     the parameters' order, the block's defaults among them: hoist values in
+     source order when evaluation order matters (the caller restores g_argov.n). */
+  emit_block_binds_hoist_order(c, blk, yargs, yc, ykw, P, O, Q, R);
+  int splat_tmp = -1, splat_sure = 0, poly_splat_tmp = -1;
+  TyKind splat_at = TY_UNKNOWN;
+  emit_block_binds_prepare_splat(c, blk, yargs, yc, ykw, P, O, Q, R, bi,
+                                 &splat_tmp, &splat_at, &splat_sure, &poly_splat_tmp);
+  if (splat_tmp >= 0) {
+    emit_block_binds_gathered(c, blk, splat_tmp, splat_at, splat_sure, ykw, yargs && yc > 0 ? yargs[0] : blk,
+                              b, indent, as_expr, bi);
+    return;
+  }
+  emit_block_binds_req(c, blk, bsc, yargs, yc, poly_splat_tmp, b, indent, as_expr, bi);
+  /* Distribution counts: the yields are direct, so they resolve statically
+     from yc (a splat's gather binds by emit_block_binds_gathered). */
+  int ot_static = 0, ps_static = 0;
+  block_fill(P, O, Q, R, yc, &ot_static, &ps_static);
+  emit_block_binds_opt(c, blk, bsc, yargs, P, ot_static, b, indent, as_expr, bi);
+  Buf rest_lv = {0};
+  int rest_tmp = emit_block_binds_rest_and_post(c, blk, bsc, yargs, yc, P, Q, ot_static, ps_static,
+                                                &rest_lv, b, indent, as_expr, bi);
   emit_block_binds_close(c, blk, ykw, bsc, rest_tmp, rest_lv.p, b, indent, as_expr, bi);
   free(rest_lv.p);
 }

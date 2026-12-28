@@ -330,3 +330,6 @@ src/analyze_scope.c body_extend_module_removes_in comp_cmethod_in_class registra
 src/call_plan.c behind_reached_from_outside comp_method_in_class call-plan internal checking whether a class holds an own def shadowing a stand-in behind a later include
 src/call_plan.c guard_behind_closed comp_method_in_class call-plan internal checking whether a visibility guard's copies or entry stand ahead of a closed builtin method
 src/codegen_call_method.c cmethod_step_unmodeled comp_method_in_class checks whether an extended module along a class-method capture's parent chain defines the name with another body
+src/analyze_scope.c object_prepend_guards comp_method_index whether a top-level def of the name stands behind the copy Object's prepend makes, asked as the copy is registered
+src/analyze_util.c send_name_on_a_class comp_name_responders whether any class has a class method of the name at all, before each class is asked through call_target
+src/compiler.c comp_own_sub_classes which builtin subclasses answer the name, for the candidate owners of a boxed receiver

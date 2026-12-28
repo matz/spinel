@@ -54730,7 +54730,7 @@ static int ria_taken_after(Compiler *c, int s, const char *od, char **up, int nu
   const int *par = nt_parents((NodeTable *)nt);
   int after = 0, by_module = 0;
   for (int id = 0; id < n0; id++) {
-    if (id == s || !ria_makes(nt, id, od)) continue;
+    if (id == s || nt_int(nt, id, "node_bi", 0) || !ria_makes(nt, id, od)) continue;   /* (Comparable's own, in builtins/) */
     int p = par[id], sing = 0;
     while (p >= 0 && !class_def_opens_frame(nt, p) && class_def_record(nt, p) < 0) { sing |= nt_kind(nt, p) == NK_SingletonClassNode; p = par[p]; }
     if (p < 0 || sing) continue;   /* (Object's own is behind the builtin) */
@@ -54748,6 +54748,38 @@ static int ria_taken_after(Compiler *c, int s, const char *od, char **up, int nu
     if (cn && (sp_streq(cn, "include") || sp_streq(cn, "prepend")) && ria_ahead(nt, par, s, id) != 1) return 0;
   }
   return after;
+}
+/* The same for an alias of Enumerable's or Comparable's method in a class that includes the module, itself or by a
+   class above it (up[], ria_record's chain): does a body of the chain include it ahead of alias s? Not where the
+   chain ends in a class that is not the program's. */
+static int ria_mixes(Compiler *c, int s, const char *od, char **up, int nup, int n0) {
+  const NodeTable *nt = c->nt;
+  int ar = 0;
+  const char *mod = is_comparable_module_method(od) ? "Comparable" : builtin_enumerable_arity(od, &ar) && !sp_streq(od, "lazy") ? "Enumerable" : NULL;
+  if (!mod || nup == RIA_CHAIN) return 0;
+  const int *par = nt_parents((NodeTable *)nt);
+  int mixed = 0;
+  for (int m = 0; m < n0; m++) {
+    if (!class_def_is_class(nt, m)) continue;
+    const char *k = ria_key(c, m);
+    int at = 0, sup = class_def_super(nt, m);
+    while (k && at < nup && !sp_streq(up[at], k)) at++;
+    if (!k || at == nup) continue;
+    if (sup >= 0 && at == nup - 1) {
+      const char *sn = nt_kind(nt, sup) == NK_ConstantReadNode ? nt_str(nt, sup, "name") : NULL;
+      if (!sn || !sp_streq(sn, "Object")) return 0;
+    }
+    int n = 0, body = class_def_body(nt, m);
+    const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+    for (int i = 0; i < n && !mixed; i++) {
+      const char *cn = nt_kind(nt, st[i]) == NK_CallNode && nt_ref(nt, st[i], "receiver") < 0 ? nt_str(nt, st[i], "name") : NULL;
+      if (!cn || !sp_streq(cn, "include")) continue;
+      int ac = 0; const int *av = nt_call_args(nt, st[i], &ac);
+      for (int a = 0; a < ac && !mixed; a++)
+        mixed = nt_kind(nt, av[a]) == NK_ConstantReadNode && sp_streq(nt_str(nt, av[a], "name"), mod) && ria_ahead(nt, par, st[i], s) == 1;
+    }
+  }
+  return mixed;
 }
 static int ria_forwarder(NodeTable *nt, int s, const char *nw, const char *od, int argc) {
   static const char *const pn[] = { "__ra0", "__ra1" };
@@ -54774,6 +54806,49 @@ static int ria_forwarder(NodeTable *nt, int s, const char *nw, const char *od, i
   nt_node_set_ref(nt, fd, "receiver", -1);
   nt_node_set_int(nt, fd, "alias_forwarder", 1);
   return fd;
+}
+/* `def old(*a, &b) = to_a.select(*a, &b)`: the alias of an Enumerable method in a Struct class, which the Struct's own
+   members answer. Not a method that answers the receiver, but for each itself:
+   `if b then to_a.each(*a, &b); self else to_a.each(*a, &b) end`. */
+static int ria_struct_enum(Compiler *c, const char *od, char **up, int nup, int n0) {
+  const NodeTable *nt = c->nt;
+  const int *par = nt_parents((NodeTable *)nt);
+  static const char *const self_ans[] = { "each_entry", "each_with_index", "each_slice", "each_cons", "reverse_each", "each_with_object", "lazy", NULL };
+  int ar = 0, each = sp_streq(od, "each");
+  if (!each && !builtin_enumerable_arity(od, &ar)) return 0;
+  for (int i = 0; self_ans[i]; i++) if (sp_streq(self_ans[i], od)) return 0;
+  for (int id = 0; id < n0; id++) {
+    if (nt_int(nt, id, "node_bi", 0) || !((!each && ria_makes(nt, id, "each")) || ria_makes(nt, id, "to_a"))) continue;
+    int p = par[id], at = 0;
+    while (p >= 0 && !class_def_opens_frame(nt, p) && class_def_record(nt, p) < 0) p = par[p];
+    if (p < 0) continue;
+    const char *k = ria_key(c, p);
+    while (k && at < nup && !sp_streq(up[at], k)) at++;
+    if (!k || at < nup || class_def_is_module(nt, p) || sp_streq(k, "Struct")) return 0;   /* (the class's, or a module's it may mix in) */
+  }
+  return 1;
+}
+static void ria_struct_enum_body(NodeTable *nt, int fd, const char *od) {
+  int ps = nt_ref(nt, fd, "parameters"), bp = fwd_new_node_like(nt, fd, "BlockParameterNode");
+  nt_node_set_str(nt, bp, "name", "__rab");
+  nt_node_set_ref(nt, ps, "block", bp);
+  int sp = fwd_new_node_like(nt, fd, "SplatNode"), ba = fwd_new_node_like(nt, fd, "BlockArgumentNode"), args = fwd_new_node_like(nt, fd, "ArgumentsNode");
+  nt_node_set_ref(nt, sp, "expression", local_read_like(nt, fd, "__ras"));
+  nt_node_set_ref(nt, ba, "expression", local_read_like(nt, fd, "__rab"));
+  nt_node_set_arr(nt, args, "arguments", &sp, 1);
+  int call = fwd_new_call(nt, ast_call(nt, -1, "to_a", -1), od, -1);
+  nt_node_set_ref(nt, call, "arguments", args);
+  nt_node_set_ref(nt, call, "block", ba);
+  if (sp_streq(od, "each")) {
+    int st[2] = { nt_clone_subtree(nt, call), fwd_new_node_like(nt, fd, "SelfNode") };
+    int f = fwd_new_node_like(nt, fd, "IfNode"), el = fwd_new_node_like(nt, fd, "ElseNode");
+    nt_node_set_ref(nt, f, "predicate", local_read_like(nt, fd, "__rab"));
+    nt_node_set_ref(nt, f, "statements", ast_stmts(nt, st, 2));
+    nt_node_set_ref(nt, el, "statements", ast_stmts(nt, &call, 1));
+    nt_node_set_ref(nt, f, "subsequent", el);
+    call = f;
+  }
+  nt_node_set_arr(nt, nt_ref(nt, fd, "body"), "body", &call, 1);
 }
 /* What a record class made by call rec answers to its own `members` or `keyword_init?`, as an expression; -1 where the
    call does not spell it */
@@ -54882,7 +54957,7 @@ int desugar_record_class_aliases(Compiler *c) {
 }
 int desugar_record_instance_aliases(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int n0 = nt->count, changed = 0;
+  int n0 = nt->count, changed = 0, ear = 0;
   for (int m = 0; m < n0; m++) {
     if (!class_def_is_class(nt, m) && class_def_record(nt, m) < 0) continue;
     int body = class_def_body(nt, m), n = 0, kind = -1, nup = 0, made = -1;
@@ -54891,10 +54966,13 @@ int desugar_record_instance_aliases(Compiler *c) {
     for (int k = 0; k < n; k++) {
       const char *nw = NULL, *od = NULL;
       alias_pair_names(nt, st[k], &nw, &od);
-      if (!nw || !od || sp_streq(nw, od) || strchr(nw, '#') || ria_arity(od, 0) < 0) continue;
+      if (!nw || !od || sp_streq(nw, od) || strchr(nw, '#')) continue;
+      if (ria_arity(od, 0) < 0 && !sp_streq(od, "each") && !builtin_enumerable_arity(od, &ear) && !is_comparable_module_method(od)) continue;
       if (kind < 0) kind = ria_record(c, ria_key(c, m), n0, up, &nup, &made);
       int argc = kind ? ria_arity(od, kind == 2) : -1, bare = 0, named = 0;
-      if (argc < 0 || !ria_taken_after(c, st[k], od, up, nup, n0) || sca_name_taken(nt, od, n0)) continue;
+      int mixed = !kind && ria_mixes(c, st[k], od, up, nup, n0);   /* (its arguments by a rest) */
+      int senum = kind == 1 && argc < 0 && ria_struct_enum(c, od, up, nup, n0);
+      if ((argc < 0 && !mixed && !senum) || !ria_taken_after(c, st[k], od, up, nup, n0) || sca_name_taken(nt, od, n0)) continue;
       for (int j = 0; j < k; j++) {
         const char *w = nt_kind(nt, st[j]) == NK_CallNode && nt_ref(nt, st[j], "receiver") < 0 ? nt_str(nt, st[j], "name") : NULL;
         if (!w || !visibility_of_name(w)) continue;
@@ -54904,6 +54982,7 @@ int desugar_record_instance_aliases(Compiler *c) {
       }
       if (named) continue;
       int s = st[k], out2[2] = { ria_forwarder(nt, s, nw, od, argc), -1 };
+      if (senum) ria_struct_enum_body(nt, out2[0], nt_name_hold(nt, od));
       if (bare) {   /* (a bare `private` ahead is not the alias's: it has the visibility of the method it names) */
         int sym = fwd_new_node_like(nt, s, "SymbolNode");
         nt_node_set_str(nt, sym, "value", nt_str(nt, out2[0], "name"));

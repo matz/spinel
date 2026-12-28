@@ -4,7 +4,7 @@
 # LOOKUP only that lookup of the function is by name, with =NAME only the
 # lookups whose name argument is NAME.
 files: src/analyze_desugar_masgn.c
-files: src/analyze.c src/analyze_body_desugar.c src/analyze_capture.c src/analyze_cls.c src/analyze_desugar.c src/analyze_desugar_sce.c src/analyze_ie.c src/analyze_infer.c src/analyze_method_obj.c src/analyze_nullable.c src/analyze_obj_array.c
+files: src/analyze.c src/analyze_body_desugar.c src/analyze_capture.c src/analyze_cls.c src/analyze_desugar.c src/analyze_desugar_sce.c src/analyze_desugar_send.c src/analyze_ie.c src/analyze_infer.c src/analyze_method_obj.c src/analyze_nullable.c src/analyze_obj_array.c
 files: src/analyze_strict.c
 files: src/analyze_infer_recv.c src/analyze_nil.c src/analyze_pass.c
 files: src/analyze_narrow.c
@@ -47,7 +47,7 @@ src/analyze.c refuse_mixin_after_calls which classes and modules answer the name
 src/analyze_cls.c cf_arms which classes answer the name
 src/analyze_cls.c cf_byname which classes answer the name
 src/analyze_cls.c cf_kpred_classes which classes answer the name
-src/analyze_desugar.c dsend_name_is_helper which subclasses answer the name
+src/analyze_desugar_send.c dsend_name_is_helper which subclasses answer the name
 src/analyze_desugar.c user_block_method which classes answer the name
 src/analyze_infer.c an_user_ret_disagrees the return of every class's method of the name
 src/analyze_infer.c infer_poly_numeric_conc_fallback comp_name_responders which classes answer the name
@@ -210,9 +210,9 @@ src/compiler.c comp_super_shadow super, by its def's name
 
 # a Symbol argument's method (method(:m), a send's), not the name a call is
 # written with: no call is versioned by it
-src/analyze_desugar.c desugar_dynamic_send_inner a dynamic send's candidate names
-src/analyze_desugar.c dsend_class_names a dynamic send's candidate names
-src/analyze_desugar.c dsend_receiver_names_uncached a dynamic send's candidate names
+src/analyze_desugar_send.c desugar_dynamic_send_inner a dynamic send's candidate names
+src/analyze_desugar_send.c dsend_class_names a dynamic send's candidate names
+src/analyze_desugar_send.c dsend_receiver_names_uncached a dynamic send's candidate names
 src/analyze_scope.c pivs_callable_lit a Symbol argument's method
 src/analyze_util.c class_value_bind_call_gap a Symbol argument's method
 src/analyze_util.c class_value_bind_call_target a Symbol argument's method

@@ -18766,6 +18766,20 @@ const char *sp_enum_inspect(sp_Enumerator *e) {
   if (e->insp_meth) {
     const char *si = sp_poly_inspect(e->insp_src); SP_GC_ROOT_STR(si);
     if (e->insp_nargs == 1) return sp_sprintf("#<Enumerator: %s:%s(%s)>", si, e->insp_meth, sp_poly_inspect(e->insp_arg));
+    if (e->insp_nargs < 0 && sp_poly_length(e->insp_arg) > 0) {
+      /* insp_arg is the Array of arguments; the last element is the keyword Hash */
+      sp_int n = sp_poly_length(e->insp_arg);
+      const char *in = SPL("");
+      SP_GC_ROOT_STR(in);
+      for (sp_int i = 0; i < n; i++) {
+        const char *x = sp_poly_inspect(sp_poly_arr_get(e->insp_arg, i));
+        SP_GC_ROOT_STR(x);
+        if (i == n - 1 && sp_str_byte_len(x) >= 2 && x[0] == '{' && x[sp_str_byte_len(x) - 1] == '}')
+          x = sp_str_from_bytes(x + 1, sp_str_byte_len(x) - 2);
+        in = sp_sprintf("%s%s%s", in, i ? ", " : "", x);
+      }
+      return sp_sprintf("#<Enumerator: %s:%s(%s)>", si, e->insp_meth, in);
+    }
     if (e->insp_nargs > 1 && sp_poly_length(e->insp_arg) > 0) {   /* (insp_arg is their Array) */
       const char *as = sp_poly_inspect(e->insp_arg); SP_GC_ROOT_STR(as);
       const char *in = sp_str_sub_range(as, 1, sp_str_length(as) - 2);

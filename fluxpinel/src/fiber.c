@@ -409,6 +409,49 @@ static sp_int fx_toenum_size_fn(void *cap, sp_int argc, sp_int *args) {
   return 0;
 }
 
+static sp_RbVal fx_regroup_size_calc(sp_RbVal z, sp_int n, int cons) {
+  SP_GC_ROOT_RBVAL(z);
+  if (z.tag == SP_TAG_INT) {
+    sp_int v = z.v.i;
+    if (v <= 0) return sp_box_int(0);
+    return sp_box_int(cons ? (v >= n ? v - n + 1 : 0) : (v / n + (v % n != 0)));
+  }
+  if (z.tag == SP_TAG_BIGINT) {
+    sp_RbVal zero = sp_box_int(0), bn = sp_box_int(n);
+    if (sp_poly_truthy(fx_send(z, "<=", 1, &zero))) return zero;
+    if (cons) {
+      if (!sp_poly_truthy(fx_send(z, ">=", 1, &bn))) return zero;
+      sp_RbVal diff = fx_send(z, "-", 1, &bn);
+      SP_GC_ROOT_RBVAL(diff);
+      sp_RbVal one = sp_box_int(1);
+      return fx_send(diff, "+", 1, &one);
+    }
+    sp_RbVal one = sp_box_int(1);
+    sp_RbVal q = fx_send(z, "-", 1, &one);
+    SP_GC_ROOT_RBVAL(q);
+    q = fx_send(q, "/", 1, &bn);
+    SP_GC_ROOT_RBVAL(q);
+    return fx_send(q, "+", 1, &one);
+  }
+  if (z.tag == SP_TAG_FLT && isinf(z.v.f) && z.v.f > 0) return z;
+  return sp_box_nil();
+}
+
+static sp_RbVal fx_cycle_size_calc(sp_RbVal z, int bounded, sp_int cn) {
+  SP_GC_ROOT_RBVAL(z);
+  int inf = z.tag == SP_TAG_FLT && isinf(z.v.f) && z.v.f > 0;
+  if (z.tag != SP_TAG_INT && z.tag != SP_TAG_BIGINT && !inf) return sp_box_nil();
+  sp_RbVal zero = sp_box_int(0);
+  int z_le0 = (z.tag == SP_TAG_INT && z.v.i <= 0) ||
+              (z.tag == SP_TAG_BIGINT && sp_poly_truthy(fx_send(z, "<=", 1, &zero)));
+  if (z_le0) return zero;
+  if (!bounded) return sp_box_float(HUGE_VAL);
+  if (cn <= 0) return zero;
+  if (inf) return z;
+  sp_RbVal bn = sp_box_int(cn);
+  return fx_send(z, "*", 1, &bn);
+}
+
 static sp_int fx_regroup_size_fn(void *cap, sp_int argc, sp_int *args) {
   (void)argc;
   (void)args;
@@ -420,38 +463,7 @@ static sp_int fx_regroup_size_fn(void *cap, sp_int argc, sp_int *args) {
     sp_proc_ret_set(sp_box_nil());
     return 0;
   }
-  SP_GC_ROOT_RBVAL(z);
-  sp_RbVal r = sp_box_nil();
-  if (z.tag == SP_TAG_INT) {
-    sp_int v = z.v.i;
-    if (v <= 0) r = sp_box_int(0);
-    else if (s->cons) r = sp_box_int(v >= s->n ? v - s->n + 1 : 0);
-    else r = sp_box_int(v / s->n + (v % s->n != 0));
-  } else if (z.tag == SP_TAG_BIGINT) {
-    sp_RbVal zero = sp_box_int(0), bn = sp_box_int(s->n);
-    if (sp_poly_truthy(fx_send(z, "<=", 1, &zero))) {
-      r = zero;
-    } else if (s->cons) {
-      if (sp_poly_truthy(fx_send(z, ">=", 1, &bn))) {
-        sp_RbVal diff = fx_send(z, "-", 1, &bn);
-        SP_GC_ROOT_RBVAL(diff);
-        sp_RbVal one = sp_box_int(1);
-        r = fx_send(diff, "+", 1, &one);
-      } else {
-        r = zero;
-      }
-    } else {
-      sp_RbVal one = sp_box_int(1);
-      sp_RbVal q = fx_send(z, "-", 1, &one);
-      SP_GC_ROOT_RBVAL(q);
-      q = fx_send(q, "/", 1, &bn);
-      SP_GC_ROOT_RBVAL(q);
-      r = fx_send(q, "+", 1, &one);
-    }
-  } else if (z.tag == SP_TAG_FLT && isinf(z.v.f) && z.v.f > 0) {
-    r = z;
-  }
-  sp_proc_ret_set(r);
+  sp_proc_ret_set(fx_regroup_size_calc(z, s->n, s->cons));
   return 0;
 }
 
@@ -512,25 +524,17 @@ static sp_RbVal fx_to_enum_b(sp_RbVal recv, int argc, sp_RbVal *argv, const FxBl
   sp_gc_wb(d);
   d->args = a;
   d->size = sz;
-  const char *label = meth;
-  SP_GC_ROOT_STR(label);
-  if (argc > 1) {
-    const char *in = "";
-    SP_GC_ROOT_STR(in);
-    for (sp_int i = 0; i < a->len; i++) {
-      const char *x = sp_poly_inspect(a->data[i]);
-      SP_GC_ROOT_STR(x);
-      if (kw && i == a->len - 1) x = sp_str_from_bytes(x + 1, sp_str_byte_len(x) - 2);   /* the braces off the keywords */
-      in = sp_sprintf("%s%s%s", in, i ? ", " : "", x);
-    }
-    label = sp_sprintf("%s(%s)", meth, in);
-  }
   sp_RbVal size = sp_box_nil();
   SP_GC_ROOT_RBVAL(size);
   if (sz) size = sp_box_proc(sp_proc_new((void *)fx_toenum_size_fn, d, sp_bm_cap_scan));
   sp_Enumerator *e = sp_Enumerator_new_gen(fx_fiber_body, d, size);
   SP_GC_ROOT(e);
-  sp_enum_with_src(e, recv, label);
+  sp_enum_with_src(e, recv, meth);
+  if (a->len > 0) {
+    if (kw) sp_enum_set_insp(e, recv, d->meth, -a->len, sp_box_poly_array(a));
+    else if (a->len == 1) sp_enum_set_insp(e, recv, d->meth, 1, a->data[0]);
+    else sp_enum_set_insp(e, recv, d->meth, a->len, sp_box_poly_array(a));
+  }
   e->yields_pair = SP_PAIR_PACKED;
   return sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
 }
@@ -539,10 +543,19 @@ static sp_RbVal fx_to_enum(sp_RbVal recv, int argc, sp_RbVal *argv) {
   return fx_to_enum_b(recv, argc, argv, NULL);
 }
 
-/* Enumerator#size of a blockless call: the size of the receiver, or of the Enumerator under a with_index */
+/* Enumerator#size of a blockless call: the size of the receiver, adjusted for
+   each_slice, each_cons and cycle */
 static sp_int fx_recv_size_fn(void *cap, sp_int argc, sp_int *argv) {
   (void)argc; (void)argv;
   const FxFiberData *d = (const FxFiberData *)cap;
+  SP_GC_ROOT(d);
+  int is_cycle = !strcmp(d->meth, "cycle");
+  int cyc_bounded = 0;
+  sp_int cyc_n = 0;
+  if (is_cycle && d->args && d->args->len == 1 && d->args->data[0].tag != SP_TAG_NIL) {
+    cyc_bounded = 1;
+    cyc_n = sp_poly_arg_int_chk(d->args->data[0]);
+  }
   sp_RbVal r = d->recv, n;
   if (fx_is_range(r)) {
     const sp_Range *g = (const sp_Range *)r.v.p;
@@ -554,6 +567,13 @@ static sp_int fx_recv_size_fn(void *cap, sp_int argc, sp_int *argv) {
     }
   } else if (fx_is_hash(r) && !strncmp(d->meth, "transform_", 10)) n = sp_box_int(sp_poly_length(r));
   else n = fx_send(r, "size", 0, NULL);
+  SP_GC_ROOT_RBVAL(n);
+  if (!strcmp(d->meth, "each_slice") || !strcmp(d->meth, "each_cons")) {
+    if (d->args && d->args->len == 1 && d->args->data[0].tag == SP_TAG_INT)
+      n = fx_regroup_size_calc(n, d->args->data[0].v.i, !strcmp(d->meth, "each_cons"));
+  } else if (is_cycle) {
+    n = fx_cycle_size_calc(n, cyc_bounded, cyc_n);
+  }
   sp_proc_ret_set(n);
   return 0;
 }

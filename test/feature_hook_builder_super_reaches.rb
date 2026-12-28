@@ -226,13 +226,3 @@ begin
 rescue NotImplementedError => e
   puts e.message
 end
-# In a class body, a hook that writes a literal to a local nothing reads, beside its super, mixes the module in
-module Nx
-  def self.append_features(base, opt = nil)
-    x = 1
-    super(base)
-  end
-  def nx = :nx
-end
-class C13; include Nx; end
-p C13.new.nx

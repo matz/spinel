@@ -1347,7 +1347,7 @@ void emit_expr_for_effect(Compiler *c, int node, Buf *b);
 int const_path_root_call(const NodeTable *nt, int n);
 void emit_path_root_effect(Compiler *c, int root, Buf *b);
 void emit_boxed_path_parent(Compiler *c, int par, Buf *b);
-/* Can evaluating `node` run none of the program's own code (codegen_call.c)?
+/* Can evaluating `node` run none of the program's own code (codegen_call_poly.c)?
    It may allocate, but writes no variable and calls no method of the
    program's, implicitly or explicitly. A constant that autoloads, or may be
    unset (a NameError), is not inert. */
@@ -2211,7 +2211,7 @@ void emit_native_sub_copy(Compiler *c, int id, int cid, const char *name, int bn
 void emit_native_sub_copy_hook(Compiler *c, int id, int cid, const char *name, int ts, int td, int tz, Buf *b);
 void emit_init_copy_call(Compiler *c, int id, Scope *m, const char *self, int pi, const char *arg0,
                          int freeze, const char *mode, Buf *b);
-/* a call on a boxed receiver dispatched by the receiver's class (codegen_call.c) */
+/* a call on a boxed receiver dispatched by the receiver's class (codegen_call_poly.c) */
 int emit_poly_method_dispatch(Compiler *c, int id, Buf *b);
 void emit_str_cmp_conv(Compiler *c, int node, int tmp, Buf *b);
 void emit_str_cmp_prologue(Compiler *c, const char *rtxt, int operand,
@@ -2490,7 +2490,7 @@ void emit_array_frozen_checked(Compiler *c, int recv, TyKind rt, Buf *b);
    count whose own checks (a negative count's) come after CRuby's. */
 void emit_index_after_frozen(Compiler *c, int arg, int t, TyKind rt, int always, Buf *b);
 /* Is arg an index that converts, and so may raise or run a #to_int: anything
-   but a plain Integer (codegen_call.c) */
+   but a plain Integer (codegen_call_poly.c) */
 int poly_index_converts(Compiler *c, int node);
 void emit_fresh_lift_recv(Compiler *c, int recv, Buf *b);
 int call_unanswered_boxed(Compiler *c, int id);
@@ -4507,10 +4507,10 @@ typedef struct { int id, got; } CgFaceOint;
 extern CgFaceOint g_face_oint;
 typedef struct { int recv, cls; } CgTimesubView;
 extern CgTimesubView g_timesub_view;
-/* codegen_call.c: a helper function made once by key (the dispatch functions' table, sp_pd_*): its name after
+/* codegen_call_poly.c: a helper function made once by key (the dispatch functions' table, sp_pd_*): its name after
    `sp_pd_`; on the first ask make fills its prototype and definition */
 const char *pd_helper(Compiler *c, const char *key, void (*make)(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *def), void *ud);
-/* codegen_call.c: move the switch region b[from..] (see pd_hoist) into a dispatch function shared by every
+/* codegen_call_poly.c: move the switch region b[from..] (see pd_hoist) into a dispatch function shared by every
    site whose region reads the same, its result temp tr declared ret_ctype and its parameters the temps pid,
    declared the C types pct; 1 when moved (the region is now `T _t<tr> = sp_pd_<name>(...);`), 0 when it stays */
 int pd_hoist_typed(Compiler *c, int id, const char *name, Buf *b, size_t from, unsigned long lm, int tr,
@@ -4535,7 +4535,7 @@ int exc_attrs_family_name(const char *cn);
 void emit_exc_new_runtime_args(Compiler *c, int id, int ci, const char *builtin, int argc, const int *argv, Buf *b);
 int emit_syserr_family_new(Compiler *c, int id, const char *cn, int argc, const int *argv, Buf *b);
 void emit_raise_placeholder(Compiler *c, int id, Buf *b);
-/* shared by codegen_call.c and codegen_call_nil.c (a call on a receiver that may be nil) */
+/* shared by codegen_call.c, codegen_call_poly.c, and codegen_call_nil.c (a call on a receiver that may be nil) */
 void nil_recv_raise_text(Compiler *c, int id, char *out, size_t n);
 int emit_nil_target_call(Compiler *c, int id, Buf *b);
 int later_operand_runs(Compiler *c, const int *ops, int n, int kwh, int k);

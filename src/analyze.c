@@ -37871,6 +37871,14 @@ static int pf_wanted(Compiler *c, const char *name, const Scope *asker) {
       asker->class_id == comp_core_class(c, CORE_HASH) &&
       sp_streq(name, "==") && an_calls_named_first(c, "<=>") >= 0)
     return 1;
+  /* `a != b` runs a's == with no block spliced in (emit_delegated_dispatch): on a receiver that may be of the
+     asker's class or one below or above it */
+  if (asker && !asker->is_cmethod && asker->class_id >= 0 && is_eqeq_name(name))
+    for (int id = an_calls_named_first(c, "!="); id >= 0; id = an_calls_named_next(id)) {
+      TyKind t = nt_ref(nt, id, "receiver") >= 0 ? infer_type(c, nt_ref(nt, id, "receiver")) : TY_UNKNOWN;
+      int k = ty_is_object(t) ? ty_object_class(t) : asker->class_id;
+      if (k == asker->class_id || is_descendant(c, k, asker->class_id) || is_descendant(c, asker->class_id, k)) return 1;
+    }
   return pf_calls_want(c, name, asker);
 }
 

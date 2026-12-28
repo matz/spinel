@@ -6732,7 +6732,7 @@ static void emit_poly_combination_param(Compiler *c, int block, const char *pn,
 }
 
 typedef struct {
-  uint8_t op;
+  IterOp op;
   uint8_t allow_zero_argc;
   const char *int_fn;
   const char *poly_fn;

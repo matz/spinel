@@ -925,13 +925,14 @@ sp_RbVal sp_StringIO_readlines(sp_StringIO *s) {SP_GC_ROOT(s);
    this in-memory stream can't render raises rather than writing garbage. */
 extern sp_RbVal (*sp_builtin_display_fn)(sp_RbVal v, int inspect, int *found);   /* the runtime's */
 extern sp_bool sp_display_to_s_first;
-static int64_t sio_write_val(sp_StringIO *s, sp_RbVal v, int is_puts) {SP_GC_ROOT(s);SP_GC_ROOT_RBVAL(v);
+/* ary_asked: puts already asked this value for to_ary (once, as CRuby) */
+static int64_t sio_write_val_a(sp_StringIO *s, sp_RbVal v, int is_puts, int ary_asked) {SP_GC_ROOT(s);SP_GC_ROOT_RBVAL(v);
   /* a builtin class's to_s the program reopens (Integer's), as Kernel#puts
      asks it (sp_poly_puts); an Array's elements are written each */
   if (SP_UNLIKELY(sp_builtin_display_fn != NULL) && sp_display_to_s_first && !sp_rbval_is_string(v) && !(is_puts && sp_json_kind_fn && sp_json_kind_fn(v) == 1)) {
     /* (puts asks an object for to_ary first, also an instance of a
        subclass of the program's: CRuby writes that Array's lines) */
-    if (is_puts && v.tag == SP_TAG_OBJ && v.v.p) { sp_RbVal a = sp_poly_puts_operand(v); if (a.v.p != v.v.p) return sio_write_val(s, a, 1); }
+    if (is_puts && v.tag == SP_TAG_OBJ && v.v.p) { sp_RbVal a = sp_poly_puts_operand(v); if (a.v.p != v.v.p) return sio_write_val_a(s, a, 1, 0); ary_asked = 1; }
     int found = 0;
     sp_RbVal r = sp_builtin_display_fn(v, 0, &found);
     const char *rt = found ? sp_rbval_string_bytes(r) : NULL;
@@ -963,7 +964,7 @@ static int64_t sio_write_val(sp_StringIO *s, sp_RbVal v, int is_puts) {SP_GC_ROO
     case SP_TAG_NIL: break;  /* puts nil -> bare newline; print nil -> nothing */
     default:
       /* puts asks an object of the program's for to_ary first, as CRuby's does */
-      if (is_puts) { sp_RbVal a = sp_poly_puts_operand(v); if (a.v.p != v.v.p) return sio_write_val(s, a, 1); }
+      if (is_puts && !ary_asked) { sp_RbVal a = sp_poly_puts_operand(v); if (a.v.p != v.v.p) return sio_write_val_a(s, a, 1, 0); }
       if (is_puts && sp_json_kind_fn && sp_json_kind_fn(v) == 1) {
         /* an Array that holds itself is one "[...]" line, as Kernel#puts
            writes it (sp_poly_puts), not an endless flattening */
@@ -971,7 +972,7 @@ static int64_t sio_write_val(sp_StringIO *s, sp_RbVal v, int is_puts) {SP_GC_ROO
         int pm = sp_poly_recur_push(SP_POLY_RECUR_PUTS, v.v.p, NULL);
         int64_t w = 0;
         sp_int len = sp_json_len_fn(v);
-        for (sp_int i = 0; i < len; i++) w += sio_write_val(s, sp_json_aref_fn(v, i), 1);
+        for (sp_int i = 0; i < len; i++) w += sio_write_val_a(s, sp_json_aref_fn(v, i), 1, 0);
         sp_poly_recur_pop(pm);
         return w;  /* elements each terminated their own line */
       }
@@ -983,6 +984,8 @@ static int64_t sio_write_val(sp_StringIO *s, sp_RbVal v, int is_puts) {SP_GC_ROO
   if (!t) { t = ""; n = 0; }
   return sio_write_ln(s, t, (int64_t)n, is_puts);
 }
+
+static int64_t sio_write_val(sp_StringIO *s, sp_RbVal v, int is_puts) { return sio_write_val_a(s, v, is_puts, 0); }
 
 /* print asks for the write side before its values, which may write
    nothing (print(nil)), as CRuby's does; puts does not ask for an empty one */

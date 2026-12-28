@@ -4454,8 +4454,8 @@ static int defined_path_privatized(Compiler *c, const char *nm) {
   }
   return 0;
 }
-/* A parent the switch may run as it is: a local, an instance variable,
-   self, or a call with no arguments on one of them (or on no receiver).
+/* A parent the switch may run as it is: a local, an instance or global
+   variable, self, or a call with no arguments on one of them (or on no receiver).
    Any other one (a constant, a call on a constant that may be missing)
    is defined? only if it is itself, which the path below asks. */
 /* A constant (path) every segment of which names a class the program has:
@@ -4476,7 +4476,7 @@ static int defined_const_known(Compiler *c, const NodeTable *nt, int r) {
 static int defined_value_parent(Compiler *c, const NodeTable *nt, int par) {
   for (int n = 0; par >= 0 && n < 16; n++) {
     switch (nt_kind(nt, par)) {
-      case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode: case NK_SelfNode:
+      case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode: case NK_GlobalVariableReadNode: case NK_SelfNode:
         return 1;
       case NK_CallNode: {
         int r = nt_ref(nt, par, "receiver");
@@ -4500,13 +4500,29 @@ static int defined_value_parent(Compiler *c, const NodeTable *nt, int par) {
 static void emit_defined_label(Buf *b, const char *s) {
   emit_str_literal_n(b, s, strlen(s), 1);
 }
+static int defined_value_path_of(Compiler *c, int v, int par, const char *nm, Buf *b);
 /* (see the ConstantPathNode arm of emit_defined_expr) */
 static int defined_value_path(Compiler *c, int v, Buf *b) {
   const NodeTable *nt = c->nt;
   int par = nt_ref(nt, v, "parent");
   const char *nm = key_name(c, v);
   if (par < 0 || !nm) return 0;
+  /* (`$m::In::B`: read only where `$m::In` is defined, asked first; a variable's read runs twice unseen) */
+  int root = par, deep = 0;
+  while (root >= 0 && nt_kind(nt, root) == NK_ConstantPathNode && deep < 16) root = nt_ref(nt, root, "parent"), deep++;
+  NodeKind rk = nt_kind(nt, root);
+  if (deep > 0 && root >= 0 && (rk == NK_GlobalVariableReadNode || nt_is_lvar_or_ivar_read_kind(rk)) && !defined_const_known(c, nt, par)) {
+    Buf first = {0}, then = {0};
+    int ok = defined_value_path(c, par, &first) && defined_value_path_of(c, v, par, nm, &then);
+    if (ok) buf_printf(b, "(%s ? %s : NULL)", first.p, then.p);
+    free(first.p); free(then.p);
+    return ok;
+  }
   if (!defined_value_parent(c, nt, par)) return 0;
+  return defined_value_path_of(c, v, par, nm, b);
+}
+/* ...the last name nm of path v, looked up in what its parent par reads */
+static int defined_value_path_of(Compiler *c, int v, int par, const char *nm, Buf *b) {
   Repr pr = repr_of(c, par);
   if (pr.as_ty != TY_CLASS && pr.as_ty != TY_POLY) return 0;
   if (const_written_through_value(c, nm) || defined_path_privatized(c, nm)) return 0;
@@ -4568,6 +4584,7 @@ static int defined_value_path(Compiler *c, int v, Buf *b) {
       emit_defined_label(b, "constant"); buf_puts(b, "; break;");
     }
     else {
+      if (!topc && topcls && an_class_presence_is_read(c, tck)) { buf_puts(b, " if ("); emit_class_present(c, tck, b); buf_puts(b, ")"); }
       buf_printf(b, " _t%d_r = ", tk);
       emit_defined_label(b, "constant"); buf_puts(b, "; break;");
     }

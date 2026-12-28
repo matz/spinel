@@ -20477,7 +20477,8 @@ typedef struct {
   Compiler *c; LoadRecord *r;
   int s, n, *key, *ustart, *ulist, *stack, nstack, *hnext, *hfirst, *pend, npend, *hq, nhq;
   unsigned char *hreach, *hn, *rq, *sub, *ext, *seen, *rbits;   /* (rbits: by region, LR_RG_*; hn: by history, how many times it was reached, to 255; seen: by def node, then by handler's block + n) */
-  int allinst, cb, allcls, any, anycore, builders, ncname, allreg;
+  int allinst, cb, allcls, any, anycore, builders, ncname, allreg, vdone, any_time, nthr;
+  const char **thr;
   LrRtaName *cname;
   int *kid, *kids;   /* the classes by superclass: kids[kid[p + 1] .. kid[p + 2]) are p's (main's at p = LR_MAIN) */
   int *vfirst, *vlate;   /* the versions made at each statement of region 0, as pairs of a history and an index: vlate[2 * k], vlate[2 * k + 1] for k in vfirst[s] .. vfirst[s + 1] */
@@ -20660,9 +20661,18 @@ static void lr_rta_reach(LrRta *t, int hi) {
   for (int j = 0; j < h->n; j++)
     if (lr_rta_made_at(t, &h->v[j]) <= t->s) lr_rta_version(t, h, &h->v[j]);
 }
-/* The versions statement t->s makes of histories a call has reached already */
+/* The versions made by statement t->s of histories a call has reached
+   already. A statement that runs no code of the program's (LrStmt.runs) calls
+   none of them: they wait (vdone) for the next that may, where the code
+   reached before may run again and meet them. In a repeat, whose earlier
+   statements run after t->s too, at one holding a node appended since the runs
+   were read, and once code may run beside the load (any_time), at once. */
 static void lr_rta_late(LrRta *t) {
-  for (int k = t->vfirst[t->s]; k < t->vfirst[t->s + 1]; k++) {
+  const LrStmt *e = &t->r->st[t->s];
+  int hi = t->ustart[t->s + 1], from = t->vdone;
+  if (!t->any_time && !e->runs && e->rep < 0 && !(hi > t->ustart[t->s] && t->ulist[hi - 1] >= t->r->n)) return;
+  t->vdone = t->s + 1;
+  for (int k = t->vfirst[from]; k < t->vfirst[t->s + 1]; k++) {
     const LrHist *h = &t->r->hist[t->vlate[2 * k]];
     if (t->hreach[t->vlate[2 * k]]) lr_rta_version(t, h, &h->v[t->vlate[2 * k + 1]]);
   }
@@ -20999,7 +21009,60 @@ static void lr_rta_symbol_value(LrRta *t, int v, int held, int depth) {
   LrSymLeaf u = { t, held, depth };
   for_each_value_position(t->c->nt, v, VP_AND_LEFT | VPS_ALL, lr_rta_symbol_leaf, &u);
 }
+/* The last names of the program's subclasses of Thread, theirs too: making one starts a thread as Thread.new does */
+static int lr_rta_thread_name(const LrRta *t, const char *nm) {
+  int hit = nm && is_thread_const_name(nm);
+  for (int i = 0; nm && !hit && i < t->nthr; i++) hit = sp_streq(t->thr[i], nm);
+  return hit;
+}
+static void lr_rta_thread_names(LrRta *t) {
+  const NodeTable *nt = t->c->nt;
+  int n = 0;
+  const int *v = nt_nodes_of_kind(nt, NK_ClassNode, &n);
+  t->thr = sp_xmalloc(sizeof *t->thr * (size_t)(n + 1));
+  for (int more = 1; more;) {
+    more = 0;
+    for (int i = 0; i < n; i++) {
+      int sup = nt_ref(nt, v[i], "superclass");
+      const char *nm = sup >= 0 && nt_is_const_ref_kind(nt_kind(nt, sup)) && lr_rta_thread_name(t, nt_str(nt, sup, "name")) ?
+                       lr_written_name(nt, nt_ref(nt, v[i], "constant_path")) : NULL;
+      if (nm && !lr_rta_thread_name(t, nm)) { t->thr[t->nthr++] = nm; more = 1; }
+    }
+  }
+}
+/* May code of the program's run beside the load once node id has: does it start a thread, set a signal handler or a
+   finalizer (is_async_code_entry, define_finalizer), or hand on what may, the module or class that has the word or a word
+   or a constant no literal names? A Fiber's or a kept Proc's body resumes at a call, which the statement it is in runs. */
+static int lr_rta_beside(const LrRta *t, int id) {
+  Compiler *c = t->c;
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, id);
+  const char *nm = nt_str(nt, id, k == NK_SymbolNode ? "value" : k == NK_StringNode ? "content" : "name");
+  if (!nm) return 0;
+  if (k == NK_SymbolNode || k == NK_StringNode) return is_async_code_entry(NULL, nm) || sp_streq(nm, "define_finalizer");
+  if (nt_is_const_ref_kind(k)) {
+    if (!lr_rta_thread_name(t, nm) && !sp_streq(nm, "Signal") && !sp_streq(nm, "ObjectSpace")) return 0;
+    static const char *const reads[] = { "current", "main", "list", "pass", "abort_on_exception", "abort_on_exception=",
+                                         "report_on_exception", "report_on_exception=", "signame", "garbage_collect",
+                                         "count_objects", NULL };
+    int p = comp_parent_map(c)[id];
+    NodeKind pk = p >= 0 ? nt_kind(nt, p) : NK_ProgramNode;
+    /* (a class or module header names it, or opens a subclass of it) */
+    return !(nt_is_const_ref_kind(pk) || nt_is_class_or_mod_kind(pk) ||
+             (pk == NK_CallNode && nt_ref(nt, p, "receiver") == id && str_in(nt_str(nt, p, "name"), reads)));
+  }
+  if (k != NK_CallNode) return 0;
+  int ac = 0, used = 0, rv = nt_ref(nt, id, "receiver");
+  const int *av = nt_call_args(nt, id, &ac);
+  if (is_async_code_entry(NULL, nm) || sp_streq(nm, "define_finalizer")) return 1;
+  /* (`new` on self, in a subclass's own method) */
+  if (t->nthr && is_async_code_entry("Thread", nm) && (rv < 0 || nt_kind(nt, rv) == NK_SelfNode)) return 1;
+  if (is_send_family(nm) || is_method_object_maker(nm)) return ac && !(is_send_family(nm) ? call_sent_name(nt, id, &used) : vis_arg_name(nt, av[0]));
+  const char *cn = is_const_reaching_name(nm) && ac ? vis_arg_name(nt, av[0]) : NULL;
+  return is_const_reaching_name(nm) && (!cn || lr_rta_thread_name(t, cn) || strstr(cn, "Thread") || strstr(cn, "Signal") || strstr(cn, "ObjectSpace"));
+}
 static void lr_rta_node(LrRta *t, int id) {
+  if (!t->any_time) t->any_time = lr_rta_beside(t, id);
   const NodeTable *nt = t->c->nt;
   const char *nm, *by;
   NodeKind k = nt_kind(nt, id);
@@ -21580,6 +21643,7 @@ static void lr_rta(Compiler *c) {
     if (class_def_is_record_call(c->nt, b)) t.builders = 1;
   lr_rta_names(&t);
   lr_rta_late_init(&t);
+  lr_rta_thread_names(&t);
   lr_rta_add(&t, LR_MAIN);
   for (int k = 0; k < c->nclasses; k++) if (c->classes[k].is_builtin_const) lr_rta_add(&t, k);
   if (comp_core_class(c, CORE_CLASS_REOPEN) >= 0) lr_rta_add(&t, comp_core_class(c, CORE_CLASS_REOPEN));   /* (Class's own methods: each class is an instance) */
@@ -21612,7 +21676,7 @@ static void lr_rta(Compiler *c) {
   }
   lr_rta_extents(&t);
   lr_rta_past_decls(c);
-  free(t.key); free(t.hreach); free(t.cname); free(t.kid); free(t.vfirst); free(t.vlate);
+  free(t.key); free(t.hreach); free(t.cname); free(t.kid); free(t.vfirst); free(t.vlate); free(t.thr);
 }
 
 /* Add to each statement that loads a file of another region (lr_load_regions)

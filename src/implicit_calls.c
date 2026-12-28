@@ -230,6 +230,20 @@ static int ic_calls(Compiler *c, int id, IcSink *s, IcMode mode) {
        on) and sends names it computes: any callback name, as for a core name
        the table does not cover */
     if (c->ic && c->ic->has_cext && anh_has(&c->ic->cext, name)) return IC_ANY;
+    /* Queue.new(items) converts items through to_a (rb_convert_type). */
+    if (nk == NK_CallNode && sp_streq(name, "new") && (s->roles & BCR_ARG)) {
+      int an; const int *av = nt_call_args(nt, id, &an);
+      if (call_plain_argc(c, id) == 1 || (an == 1 && nt_argv_has_splat(nt, av, an))) {
+        int rv = nt_ref(nt, id, "receiver");
+        if (rv >= 0 && nt_is_const_ref_kind(nt_kind(nt, rv))) {
+          const char *rn = key_name(c, rv);
+          if (rn && (sp_streq(rn, "Queue") || sp_streq(rn, "Thread::Queue")))
+            ic_push(s, "to_a", id, BCR_ARG, 0, NULL);
+        } else if (!ic_plain_receiver(c, id)) {
+          ic_push(s, "to_a", id, BCR_ARG, 0, NULL);
+        }
+      }
+    }
     /* SizedQueue#max= converts its argument with to_int (rb_num2long). The
        rows probe Queue, whose class has no max=, so the table has no row */
     if (nk == NK_CallNode && sp_streq(name, "max=") && (s->roles & BCR_ARG)) {
@@ -335,7 +349,7 @@ int ic_core_callback(const char *name, int class_side) {
 
 int ic_extra_callbacks(const char *name, const char **out, int cap) {
   static const struct { const char *name; const char *cbs[3]; } tbl[] = {
-    { "new",                 { "<=>", "to_path", NULL } },
+    { "new",                 { "<=>", "to_path", "to_a" } },
     { "find",                { "call", NULL, NULL } },
     { "detect",              { "call", NULL, NULL } },
     { "printf",              { "to_int", "to_i", "to_f" } },

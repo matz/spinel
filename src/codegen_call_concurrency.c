@@ -163,14 +163,13 @@ int emit_op_condvar_wait(Compiler *c, const BopCtx *x, Buf *b) {
 }
 
 /* Queue.new, and Queue.new(items): a Queue that starts with the elements
-   of items, an Array (desugar_queue_new_items wrote the call of to_a), or
-   nil for none */
+   of items converted through to_a (sp_queue_init_items). */
 void emit_queue_new(Compiler *c, int argc, const int *argv, Buf *b) {
   if (argc != 1) { buf_puts(b, "sp_Queue_new()"); return; }
   int ta = ++g_tmp, tq = ++g_tmp, ti = ++g_tmp;
-  buf_printf(b, "({ sp_PolyArray *_t%d = sp_poly_to_a_arr_as(", ta);
+  buf_printf(b, "({ sp_PolyArray *_t%d = sp_queue_init_items(", ta);
   emit_boxed(c, argv[0], b);
-  buf_printf(b, ", \"to_a\", 1); SP_GC_ROOT(_t%d); sp_queue *_t%d = sp_Queue_new(); SP_GC_ROOT(_t%d); "
+  buf_printf(b, "); SP_GC_ROOT(_t%d); sp_queue *_t%d = sp_Queue_new(); SP_GC_ROOT(_t%d); "
                 "for (sp_int _t%d = 0; _t%d < sp_PolyArray_length(_t%d); _t%d++) "
                 "sp_Queue_push(_t%d, sp_PolyArray_get(_t%d, _t%d)); _t%d; })",
              ta, tq, tq, ti, ti, ta, ti, tq, ta, ti, tq);

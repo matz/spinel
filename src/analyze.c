@@ -16865,48 +16865,6 @@ static int hash_new_capacity_pure(Compiler *c, int n, int depth) {
   return 0;
 }
 
-/* Queue.new(items) converts items with to_a, as CRuby's Queue#initialize
-   does: written as the call items.to_a, so a program class's own to_a is
-   the method called. An Array or nil literal is left as it is. */
-static int desugar_queue_new_items(Compiler *c) {
-  NodeTable *nt = (NodeTable *)c->nt;
-  if (!nt_sym_lookup(nt, "Queue", 5)) return 0;
-  int changed = 0, n0 = nt->count;
-  static const char *const new_names[] = { "new", NULL };
-  int *calls, ncalls = an_calls_named_any(c, new_names, n0, &calls);
-  for (int q = 0; q < ncalls; q++) {
-    int id = calls[q];
-    if (nt_kind(nt, id) != NK_CallNode || !nt_name_is(nt, id, SYM_NEW)) continue;
-    int r = nt_ref(nt, id, "receiver");
-    const char *rn = r >= 0 ? key_name(c, r) : NULL;
-    if (!rn || (!sp_streq(rn, "Queue") && !sp_streq(rn, "Thread::Queue")) ||
-        nt_ref(nt, id, "block") >= 0) continue;
-    int ci = const_node_class_index(c, r);
-    if (ci >= 0 && !is_builtin_reopen(c->classes[ci].name)) continue;
-    int argsn = nt_ref(nt, id, "arguments"), an = 0;
-    const int *av = argsn >= 0 ? nt_arr(nt, argsn, "arguments", &an) : NULL;
-    if (an != 1) continue;
-    int arg = av[0];
-    NodeKind ak = nt_kind(nt, arg);
-    const char *an0 = ak == NK_CallNode ? nt_str(nt, arg, "name") : NULL;
-    if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_ArrayNode || ak == NK_NilNode ||
-        (an0 && sp_streq(an0, "to_a") && nt_ref(nt, arg, "arguments") < 0)) continue;
-    int call = nt_new_node(nt, "CallNode");
-    if (call < 0) continue;
-    nt_node_set_str(nt, call, "name", "to_a");
-    nt_node_set_int(nt, call, "node_line", nt_int(nt, arg, "node_line", 0));
-    nt_node_set_int(nt, call, "node_file", nt_int(nt, arg, "node_file", 0));
-    nt_replace_child(nt, argsn, arg, call);
-    nt_node_set_ref(nt, call, "receiver", arg);
-    comp_grow_node_arrays(c);
-    c->nscope[call] = c->nscope[id];
-    if (c->node_cbody) c->node_cbody[call] = c->node_cbody[id];
-    changed = 1;
-  }
-  free(calls);
-  return changed;
-}
-
 static int sd_hold(Compiler *c, NodeTable *nt, Scope *sc, int id, const char *pfx, int k, int value, int *pre, int *npre);
 static int blockarg_plain_read(const NodeTable *nt, int e);
 static int kwb_explicit_split(NodeTable *nt, const char *kname, const char *dflt, int h, Scope *sc, int *pre, int copy);
@@ -55026,7 +54984,6 @@ static const AnFixpointPass an_fp_passes[] = {
   FP_MUT(expand_literal_splat_args, ANPF_NONE),  /* builtin/proc m(*[a,b]) -> m(a, b) */
   FP_MUT(desugar_tail_return, ANPF_NONE),
   FP_MUT(desugar_hash_new_capacity, ANPF_NONE),  /* Hash.new(capacity: n) -> Hash.new */
-  FP_MUT(desugar_queue_new_items, ANPF_NONE),  /* Queue.new(x) -> Queue.new(x.to_a) */
   FP_MUT(desugar_builtin_new_init_args, ANPF_NONE),  /* an empty initialize on a builtin: its `new` is the empty value */
   FP_MUT(pad_unsupplied_params, ANPF_NONE),  /* under-supplied call: placeholder param type */
   FP_MUT(desugar_builtin_super_method, ANPF_NONE),  /* m.super_method behind a builtin -> its capture */

@@ -41436,9 +41436,8 @@ static const char *const conv_hooks[] = { "to_a", "to_ary", "to_str", "to_hash",
 static char (*chk_pairs)[3][32];   /* (and the def's visibility word, "" for none) */
 static int *chk_defs;   /* (and its def node) */
 /* (and, for a pair of a header that names an alias, how sure the def is the builtin's: 1 where the alias may hold
-   another builtin or no builtin where it runs (`R = Integer; R = Float if c; class R`), 2 where only an ancestor's
-   constant may stand in for the builtin (`include Mx; MD = MatchData`, Mx has its own MatchData), 3 where the
-   search finds no other value; 0 for a header that names the builtin itself. The search reads no value that is no
+   another builtin or no builtin where it runs (`R = Integer; R = Float if c; class R`), 2 where the search finds
+   no other value; 0 for a header that names the builtin itself. The search reads no value that is no
    constant, no write in a method, and no visibility word that may not run, so an alias pair only adds refusals:
    it hides none, and does not say that the program's def is what runs) */
 static int *chk_maybe;
@@ -41840,8 +41839,22 @@ static void cca_walk(const NodeTable *nt, int id, const char *lex, int sure) {
    node at runs (in the same file: ahead of it; in another file: anywhere)? */
 /* (1: a class opened there or a write that always runs; 2: only writes that may not run, so the name may still
    be unbound there and the lookup may go on to the outer frames) */
+static int cca_indexed;   /* (the path indexes below are built: the queries, after the walks) */
+static int cca_first_of(const char *path);
+static int cca_first_opened(const char *path);
+static int *cca_pnext, *cca_onext;
 static int cca_names(const char *p, int at) {
   int f = nt_int(cca_nt, at, "node_file", 0), maybe = 0;
+  if (cca_indexed) {
+    for (int i = cca_first_opened(p); i >= 0; i = cca_onext[i])
+      if (cca_ord(cca_lo[i].node) < cca_ord(at) || nt_int(cca_nt, cca_lo[i].node, "node_file", 0) != f) return 1;
+    for (int i = cca_first_of(p); i >= 0; i = cca_pnext[i])
+      if (cca_ord(cca_lv[i].node) < cca_ord(at) || nt_int(cca_nt, cca_lv[i].node, "node_file", 0) != f) {
+        if (cca_lv[i].sure) return 1;
+        maybe = 2;
+      }
+    return maybe;
+  }
   for (int i = 0; i < cca_lno; i++)
     if (sp_streq(cca_lo[i].path, p) && (cca_ord(cca_lo[i].node) < cca_ord(at) || nt_int(cca_nt, cca_lo[i].node, "node_file", 0) != f)) return 1;
   for (int i = 0; i < cca_ln; i++)
@@ -41898,8 +41911,6 @@ static void cca_reach_1(const char *path, int at, int via);
 /* cca_other: a history the query searched may end at no builtin (a new class or module, a nil, a name no write
    binds, or a constant an ancestor may hold), so the header may reopen no builtin */
 static int cca_other;
-/* cca_other_anc: only an ancestor's constant that a bare value may read makes the query unsure (cca_anc_may_hold) */
-static int cca_other_anc;
 /* (the states still to search, as cca_memo indexes: a long chain of aliases is searched in a loop, not by
    recursion) */
 static int *cca_todo, cca_ntodo, cca_tcap;
@@ -41916,7 +41927,33 @@ static void cca_mix_put(int m) {
 /* (one query asks which builtins any history reaches: each state, a path asked at a node, is searched once, and
    a state seen again, also through a cycle across files, adds nothing, as its builtins are in the list already; a
    chain of `R = R if c` stays linear) */
+/* (cca_span: for a path, a file, via and the last write of the path that always runs ahead (sure, -1 for none),
+   the latest place a state of this query searched: a state of the same key at an earlier place reads a part of
+   the same writes, from that sure one on, and adds nothing. A chain of `R = R if c` headers then costs one pass
+   per header.) */
+typedef struct { char path[128]; int file, via, sure, ord; } CcaSpan;
+static CcaSpan *cca_span;
+static int cca_nspan, cca_scap;
+static int cca_span_find(const char *path, int file, int via, int sure) {
+  for (int i = 0; i < cca_nspan; i++)
+    if (cca_span[i].file == file && cca_span[i].via == via && cca_span[i].sure == sure && sp_streq(cca_span[i].path, path)) return i;
+  return -1;
+}
+static int cca_first_of(const char *path);
+static int *cca_psnext, *cca_psfirst;
+/* The place of the last write of path that always runs, in file f ahead of place oat, or -1 */
+static int cca_from_sure(const char *path, int f, int oat) {
+  int first = cca_first_of(path), best = -1;
+  for (int i = first >= 0 ? cca_psfirst[first] : -1; i >= 0; i = cca_psnext[i]) {
+    int o = cca_ord(cca_v[i].node);
+    if (o < oat && o > best && nt_int(cca_nt, cca_v[i].node, "node_file", 0) == f) best = o;
+  }
+  return best;
+}
 static void cca_reach(const char *path, int at, int via) {
+  int af = nt_int(cca_nt, at, "node_file", 0), aord = cca_ord(at);
+  int sp = cca_span_find(path, af, via, cca_from_sure(path, af, aord));
+  if (sp >= 0 && aord <= cca_span[sp].ord) return;
   if (cca_mixcap) {
     unsigned mask = (unsigned)cca_mixcap - 1;
     for (unsigned h = cca_mhash(path, at, via) & mask; cca_mix[h] >= 0; h = (h + 1) & mask) {
@@ -41940,29 +41977,9 @@ static void cca_reach(const char *path, int at, int via) {
   SP_VEC_ENSURE(cca_todo, cca_tcap, cca_ntodo + 1, 16);
   cca_todo[cca_ntodo++] = m;
 }
-/* Does a constant read by its bare first segment in frames lex, which no frame holds, maybe reach an ancestor's
-   constant instead of the top level's? The innermost frame has a superclass or a mixin, and the program names
-   a constant of that name below some other namespace (`module Mx; class MatchData`). */
-static int cca_anc_may_hold(const char *lex, const char *from) {
-  const char *cur = cca_cur(lex);
-  int anc = 0;
-  for (int i = 0; i < cca_lno && !anc; i++) anc = sp_streq(cca_lo[i].path, cur) && cca_lo[i].anc;
-  if (!anc) return 0;
-  char first[128];
-  snprintf(first, sizeof first, "%s", from);
-  char *sep = strstr(first, "::");
-  if (sep) *sep = '\0';
-  size_t fl = strlen(first);
-  for (int i = 0; i < cca_lno + cca_ln; i++) {
-    const char *q = i < cca_lno ? cca_lo[i].path : cca_lv[i - cca_lno].to;
-    size_t ql = strlen(q);
-    if (ql > fl + 2 && sp_streq(q + ql - fl, first) && q[ql - fl - 1] == ':' && q[ql - fl - 2] == ':') return 1;
-  }
-  return 0;
-}
 /* (an index of cca_v by written path: cca_phead, open-addressed, holds the first entry of each path, and
    cca_pnext[i] the next entry of entry i's path, -1 at the end; so a query reads only the writes of its path) */
-static int *cca_phead, cca_phcap, *cca_pnext;
+static int *cca_phead, cca_phcap, *cca_ohead, cca_ohcap;
 static unsigned cca_phash(const char *path) {
   unsigned h = 2166136261u;
   for (const char *q = path; *q; q++) h = (h ^ (unsigned char)*q) * 16777619u;
@@ -41972,34 +41989,75 @@ static int cca_first_of(const char *path) {
   if (!cca_phcap) return -1;
   unsigned mask = (unsigned)cca_phcap - 1;
   for (unsigned h = cca_phash(path) & mask; cca_phead[h] >= 0; h = (h + 1) & mask)
-    if (sp_streq(cca_v[cca_phead[h]].to, path)) return cca_phead[h];
+    if (sp_streq(cca_lv[cca_phead[h]].to, path)) return cca_phead[h];
+  return -1;
+}
+int cca_first_opened(const char *path) {
+  if (!cca_ohcap) return -1;
+  unsigned mask = (unsigned)cca_ohcap - 1;
+  for (unsigned h = cca_phash(path) & mask; cca_ohead[h] >= 0; h = (h + 1) & mask)
+    if (sp_streq(cca_lo[cca_ohead[h]].path, path)) return cca_ohead[h];
   return -1;
 }
 static void cca_index(void) {
+  free(cca_ohead); free(cca_onext);
+  cca_ohcap = 64;
+  while (cca_ohcap < 2 * cca_lno) cca_ohcap *= 2;
+  cca_ohead = malloc(sizeof *cca_ohead * (size_t)cca_ohcap);
+  cca_onext = malloc(sizeof *cca_onext * (size_t)(cca_lno ? cca_lno : 1));
+  for (int i = 0; i < cca_ohcap; i++) cca_ohead[i] = -1;
+  for (int i = cca_lno - 1; i >= 0; i--) {
+    unsigned h = cca_phash(cca_lo[i].path) & ((unsigned)cca_ohcap - 1);
+    while (cca_ohead[h] >= 0 && !sp_streq(cca_lo[cca_ohead[h]].path, cca_lo[i].path)) h = (h + 1) & ((unsigned)cca_ohcap - 1);
+    cca_onext[i] = cca_ohead[h];
+    cca_ohead[h] = i;
+  }
   free(cca_phead); free(cca_pnext);
   cca_phcap = 64;
-  while (cca_phcap < 2 * cca_n) cca_phcap *= 2;
+  while (cca_phcap < 2 * cca_ln) cca_phcap *= 2;
   cca_phead = malloc(sizeof *cca_phead * (size_t)cca_phcap);
-  cca_pnext = malloc(sizeof *cca_pnext * (size_t)(cca_n ? cca_n : 1));
+  cca_pnext = malloc(sizeof *cca_pnext * (size_t)(cca_ln ? cca_ln : 1));
   for (int i = 0; i < cca_phcap; i++) cca_phead[i] = -1;
   unsigned mask = (unsigned)cca_phcap - 1;
   /* (from the last entry back, so each chain runs in entry order) */
-  for (int i = cca_n - 1; i >= 0; i--) {
-    unsigned h = cca_phash(cca_v[i].to) & mask;
-    while (cca_phead[h] >= 0 && !sp_streq(cca_v[cca_phead[h]].to, cca_v[i].to)) h = (h + 1) & mask;
+  for (int i = cca_ln - 1; i >= 0; i--) {
+    unsigned h = cca_phash(cca_lv[i].to) & mask;
+    while (cca_phead[h] >= 0 && !sp_streq(cca_lv[cca_phead[h]].to, cca_lv[i].to)) h = (h + 1) & mask;
     cca_pnext[i] = cca_phead[h];
     cca_phead[h] = i;
+  }
+  /* (the sure writes of each path, chained the same way: cca_psfirst at the path's first entry) */
+  free(cca_psnext); free(cca_psfirst);
+  cca_psnext = malloc(sizeof *cca_psnext * (size_t)(cca_ln ? cca_ln : 1));
+  cca_psfirst = malloc(sizeof *cca_psfirst * (size_t)(cca_ln ? cca_ln : 1));
+  for (int h = 0; h < cca_phcap; h++) {
+    int last = -1, head = cca_phead[h];
+    if (head < 0) continue;
+    cca_psfirst[head] = -1;
+    for (int i = head; i >= 0; i = cca_pnext[i]) {
+      if (!cca_lv[i].sure) continue;
+      cca_psnext[i] = -1;
+      if (last < 0) cca_psfirst[head] = i; else cca_psnext[last] = i;
+      last = i;
+    }
   }
 }
 static void cca_reach_1(const char *path, int at, int via) {
   /* (node order is run order, with the BEGIN bodies first: cca_ord) */
   int f = nt_int(cca_nt, at, "node_file", 0), oat = cca_ord(at), from_sure = 0, has_sure = 0, any = 0;
-  int first = cca_first_of(path);
-  for (int i = first; i >= 0; i = cca_pnext[i]) {
-    int o = cca_ord(cca_v[i].node);
-    if (cca_v[i].sure && o < oat &&
-        nt_int(cca_nt, cca_v[i].node, "node_file", 0) == f && (!has_sure || o > from_sure))
-      from_sure = o, has_sure = 1;
+  int first = cca_first_of(path), fs = cca_from_sure(path, f, oat);
+  if (fs >= 0) from_sure = fs, has_sure = 1;
+  {
+    int sp = cca_span_find(path, f, via, fs);
+    /* (a state of the same key at a later place, searched since this one was queued, read these writes too) */
+    if (sp >= 0 && oat <= cca_span[sp].ord) return;
+    if (sp < 0) {
+      SP_VEC_ENSURE(cca_span, cca_scap, cca_nspan + 1, 8);
+      sp = cca_nspan++;
+      snprintf(cca_span[sp].path, sizeof cca_span[sp].path, "%s", path);
+      cca_span[sp].file = f; cca_span[sp].via = via; cca_span[sp].sure = fs; cca_span[sp].ord = oat;
+    }
+    else if (oat > cca_span[sp].ord) cca_span[sp].ord = oat;
   }
   for (int i = first; i >= 0; i = cca_pnext[i]) {
     int same = nt_int(cca_nt, cca_v[i].node, "node_file", 0) == f, o = cca_ord(cca_v[i].node);
@@ -42014,8 +42072,6 @@ static void cca_reach_1(const char *path, int at, int via) {
       else { snprintf(from, sizeof from, "%s", cca_v[i].from); outer[0] = '\0'; }
       /* (`Object::Range` that no frame's own Object holds is the top level's) */
       while (strncmp(from, "Object::", 8) == 0) memmove(from, from + 8, strlen(from + 8) + 1);
-      /* (a name no frame holds, read in a frame with ancestors: an ancestor may hold it) */
-      if (lx[0] && !sp_streq(lx, ";") && sp_streq(from, cca_v[i].from) && cca_anc_may_hold(lx, from)) cca_other_anc = 1;
       cca_reach(from, cca_v[i].node, 1);
       if (!outer[0]) break;
       snprintf(lx, sizeof lx, "%s", outer);
@@ -42052,7 +42108,8 @@ static int cdef_alias_builtins(const CondDef *d) {
   }
   path[n] = '\0';
   cca_nm = 0;
-  cca_other = cca_other_anc = 0;
+  cca_other = 0;
+  cca_nspan = 0;
   cca_ntodo = 0;
   if (cca_mixcap) for (int i = 0; i < cca_mixcap; i++) cca_mix[i] = -1;
   cca_reach(path, d->cls, 0);
@@ -42067,6 +42124,7 @@ static int cdef_alias_builtins(const CondDef *d) {
 static void cdef_note_conv_hooks(Compiler *c, NodeTable *nt, const CondDef *v, int n) {
   chk_n = 0;
   cca_n = cca_no = cca_nm = 0;
+  cca_indexed = 0;
   cca_nt = nt;
   cca_sclass = cca_keep_obj = 0;
   cca_own_cs = ct_method_defined_for_class_values(nt, nt_parents(nt), "const_set");
@@ -42101,6 +42159,8 @@ static void cdef_note_conv_hooks(Compiler *c, NodeTable *nt, const CondDef *v, i
   if (cca_lv) memcpy(cca_lv, cca_v, sizeof *cca_lv * (size_t)cca_n);
   if (cca_lo) memcpy(cca_lo, cca_opened, sizeof *cca_lo * (size_t)cca_no);
   cca_ln = cca_n; cca_lno = cca_no;
+  cca_index();
+  cca_indexed = 1;
   /* (each walk reads the paths the walk before found, until they stay the same: `module C; Q::K = 1; module Q;
      K::R = Range` needs the top-level Q::K to place K::R) */
   for (int pass = 0; pass < 8; pass++) {
@@ -42117,10 +42177,12 @@ static void cdef_note_conv_hooks(Compiler *c, NodeTable *nt, const CondDef *v, i
     if (cca_lv) memcpy(cca_lv, cca_v, sizeof *cca_lv * (size_t)cca_n);
     if (cca_lo) memcpy(cca_lo, cca_opened, sizeof *cca_lo * (size_t)cca_no);
     cca_ln = cca_n; cca_lno = cca_no;
+    cca_index();
   }
   free(cca_lv); free(cca_lo);
   cca_lv = cca_v; cca_lo = cca_opened; cca_ln = cca_n; cca_lno = cca_no;
   cca_index();
+  cca_indexed = 1;
   for (int i = 0; i < n; i++) {
     /* (a top-level def is Object's) */
     if (v[i].def < 0 || v[i].cls < -1 || v[i].cm) continue;
@@ -42134,7 +42196,7 @@ static void cdef_note_conv_hooks(Compiler *c, NodeTable *nt, const CondDef *v, i
        builtin itself, so the hook is the builtin's: one pair for each
        builtin the alias may hold there) */
     int nreal = v[i].cls >= 0 && cn && !cdef_def_in_builtin_class(c, &v[i]) ? cdef_alias_builtins(&v[i]) : 0;
-    int maybe = nreal > 1 || (nreal && cca_other) ? 1 : nreal && cca_other_anc ? 2 : nreal ? 3 : 0;
+    int maybe = nreal > 1 || (nreal && cca_other) ? 1 : nreal ? 2 : 0;
     for (int r = 0; r < (nreal ? nreal : 1); r++) {
       const char *on = nreal ? cca_found[r] : cn;
       if (!on || strlen(on) >= 32 ||

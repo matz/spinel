@@ -2458,7 +2458,6 @@ int prog_defines_method_named(const NodeTable *nt, const char *nm);
 int qc_written_before(const NodeTable *nt, int a, int b);
 
 /* analyze_obj_array.c */
-extern int g_oa_after_fixpoint;
 int freeze_receiver(const NodeTable *nt, int v);
 void widen_ivars_read_into_poly(Compiler *c);
 void widen_ivars_from_pushed_params(Compiler *c);
@@ -2469,7 +2468,9 @@ int narrow_int_table_ivars(Compiler *c, int in_round);
 int narrow_locals_from_arrays(Compiler *c);
 int enum_copy_site(Compiler *c, const Scope *sc);
 void an_unread_returns(Compiler *c);
+int oa_name_may_be_removed(Compiler *c, const char *sn);
 void settle_returned_tables(Compiler *c);
 int narrow_object_arrays_framed(Compiler *c);
+int narrow_object_arrays_post_fixpoint(Compiler *c);
 void analyze_obj_array_caches_free(void);
 #endif

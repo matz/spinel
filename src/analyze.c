@@ -58473,9 +58473,7 @@ static void an_phase_late_widen(Compiler *c, NodeTypes *promote_before) {
      the node cache is finalized so the rebuild below propagates the new element
      types to every `arr[i]` / `arr[i].field` site. */
   AN_STEP_V("narrow_int_table_ivars", narrow_int_table_ivars(c, 0));
-  g_oa_after_fixpoint = 1;
-  AN_STEP_V("narrow_object_arrays", narrow_object_arrays_framed(c));
-  g_oa_after_fixpoint = 0;
+  AN_STEP_V("narrow_object_arrays", narrow_object_arrays_post_fixpoint(c));
   AN_STEP_V("settle_returned_tables", settle_returned_tables(c));
   AN_STEP_V("narrow_locals_from_arrays", narrow_locals_from_arrays(c));
   /* after the locals: a parameter can be fed an element the local rule has

@@ -2146,7 +2146,7 @@ static void emit_expr_mode(Compiler *c, int id, int want_o, Buf *b) {
      temp, whatever its C type. */
   int slot = g_argov.n ? view_slot_for(id) : -1;
   int bound = slot >= 0;
-  if (!bound && g_promote_mode && id != g_rat_box_node && an_rat_boxed(id)) {
+  if (!bound && g_promote_mode && id != g_rat_box_node && an_rat_boxed(c, id)) {
     if (emit_promote_rat_exact(c, id, b)) return;
     /* A Rational settled as Float in a later round needs no boxing. */
     if (repr_as_ty(c, id) != TY_FLOAT) {
@@ -3825,16 +3825,15 @@ static int builtin_path_has_scope(Compiler *c, int id) {
    message would give, whose last segment is the constant's. 0 where the
    read is not in such a reader. */
 static int emit_scg_receiver_raise(Compiler *c, int id, const char *mn, Buf *b) {
-  Scope *rs = comp_scope_of(c, id);
-  const char *leaf = mn ? strrchr(mn, ':') : NULL;
-  if (!(rs && rs->is_cmethod && rs->name && !strncmp(rs->name, "__spinel_cg", 11) && leaf && leaf > mn &&
-        (rs->yields || cmethod_takes_self_cls(c, rs)))) return 0;
-  const_raise_open(b);
-  buf_puts(b, "sp_sprintf(\"uninitialized constant %s::");
-  emit_c_escaped(b, leaf + 1);
-  buf_printf(b, "\", %s(%s))", comp_class_base_display_fn(c), cmethod_self_cls(c, rs));
-  const_raise_close(b);
-  return 1;
+  Buf m; memset(&m, 0, sizeof m);
+  int in = emit_scg_receiver_msg(c, id, mn, &m);
+  if (in) {
+    const_raise_open(b);
+    buf_puts(b, m.p);
+    const_raise_close(b);
+  }
+  free(m.p);
+  return in;
 }
 
 static void emit_const_uninit_msg_on_class(Buf *b, int tk, int oid, int obj_k, const char *nm) {
@@ -7145,9 +7144,6 @@ static int emit_range_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, Nod
   return 1;
 }
 
-/* The parentheses whose emission last ended in a raise helper's call
-   (emit_paren_tail), or -1: see codegen_internal.h */
-int g_paren_raised_node = -1;
 static int g_paren_tail_raised;
 /* A parenthesized sequence answers its last expression. Across inlined
    copies, the sequence may need a box even when this tail is concrete.
@@ -7216,12 +7212,12 @@ static void emit_paren_value(Compiler *c, int id, Buf *b) {
   int tail = stmts[n - 1];
   Repr result = repr_of(c, id);
   g_paren_tail_raised = 0;
-  g_paren_raised_node = -1;
+  g_cg.arm.paren_raised_node = -1;
   if (n == 1) {
     buf_puts(b, "(");
     emit_paren_tail(c, result, n, tail, b);
     buf_puts(b, ")");
-    if (g_paren_tail_raised) g_paren_raised_node = id;
+    if (g_paren_tail_raised) g_cg.arm.paren_raised_node = id;
     return;
   }
 
@@ -7243,7 +7239,7 @@ static void emit_paren_value(Compiler *c, int id, Buf *b) {
   else buf_printf(b, "%s; })", text);
   free(value.p);
   /* (the leading statements may hold parentheses of their own) */
-  g_paren_raised_node = raised && !hoist ? id : -1;
+  g_cg.arm.paren_raised_node = raised && !hoist ? id : -1;
 }
 
 /* Does the instance_exec or class_eval block being spliced hold its self
@@ -7286,6 +7282,13 @@ static void emit_self_expr(Compiler *c, int id, Buf *b) {
   if (nt_int(c->nt, id, "ary_self", 0) && g_cg.self.self && sp_streq(g_cg.self.self, "self") &&
       repr_as_ty(c, id) == TY_POLY_ARRAY) {
     buf_puts(b, "sp_poly_to_poly_array(self)");
+    return;
+  }
+  if (nt_int(c->nt, id, "box_self", 0)) {   /* (self of a reopened Time or String, read as a boxed value: bsc_box_self) */
+    const Scope *bs = comp_scope_of(c, id);
+    int str = bs && bs->class_id >= 0 && bs->class_id == comp_core_class(c, CORE_STRING);
+    buf_printf(b, "%s(%s)", !str ? "sp_box_time" : repr_self_handle(c, (int)(bs - c->scopes)) ? "sp_strface_box_h" : "sp_box_str",
+               g_cg.self.self);
     return;
   }
   if (repr_self_shared(c, id)) {
@@ -7364,7 +7367,8 @@ static int masgn_hold_target_parts(Compiler *c, int id) {
     int target = tk == NK_IndexTargetNode || tk == NK_CallTargetNode;
     int args = tk == NK_IndexTargetNode ? nt_ref(nt, flat[i], "arguments") : -1, an = 0;
     const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
-    part[2 * i] = target ? nt_ref(nt, flat[i], "receiver") : -1;
+    part[2 * i] = target ? nt_ref(nt, flat[i], "receiver")
+                : tk == NK_ConstantPathTargetNode ? nt_ref(nt, flat[i], "parent") : -1;
     part[2 * i + 1] = an == 1 ? av[0] : -1;
     /* a `[]=` of nil or a number is one there is none of: its index is held boxed */
     TyKind recv_t = part[2 * i] >= 0 ? repr_as_ty(c, part[2 * i]) : TY_UNKNOWN;
@@ -7374,12 +7378,26 @@ static int masgn_hold_target_parts(Compiler *c, int id) {
     for (int p = 0; p < 2; p++) {
       int v = part[2 * i + p];
       how[2 * i + p] = v < 0 ? MP_LEAVE : masgn_target_part(c, id, v, p, scalar[i]);
+      /* (a class before `::X` is held boxed) */
+      if (how[2 * i + p] == MP_STUCK && tk == NK_ConstantPathTargetNode && repr_as_ty(c, v) == TY_CLASS) how[2 * i + p] = MP_HOLD;
       /* (nothing behind a part that never returns is reached) */
       if (ended) continue;
       if (how[2 * i + p] == MP_STUCK) stuck = 1;
       else if (how[2 * i + p] != MP_LEAVE && stuck) reordered = 1;
       ended = how[2 * i + p] == MP_NEVER_RETURNS;
     }
+  }
+  /* a part left in place, a plain read, is held too when a later one gives what it reads another value */
+  for (int j = 0; !stuck && j < 2 * nf; j++) {
+    if (part[j] < 0 || how[j] != MP_LEAVE) continue;
+    TyKind pt = repr_as_ty(c, part[j]);
+    int by_value = repr_of(c, part[j]).kind == RK_STRUCT || repr_of(c, part[j]).kind == RK_VOBJ;
+    if (pt != TY_NIL && ty_is_nil_void_or_unknown(pt)) continue;
+    if (by_value && nt_kind(nt, flat[j / 2]) != NK_ConstantPathTargetNode) continue;
+    for (int l = j + 1; l < 2 * nf; l++)
+      if (part[l] >= 0 && how[l] != MP_LEAVE && read_rebound_by(c, part[j], part[l])) {
+        how[j] = pt == TY_NIL ? MP_NIL : MP_HOLD; break;
+      }
   }
   /* (a `[]=` there is none of builds only with its parts ahead of the right side) */
   if (stuck && any_scalar) unsupported(c, id, "multiple assignment index target non-array/hash");
@@ -7400,7 +7418,7 @@ static int masgn_hold_target_parts(Compiler *c, int id) {
       view_bind(v, "sp_box_nil()");
       continue;
     }
-    int boxed = scalar[j / 2] && p == 1 && vt != TY_POLY;
+    int boxed = vt != TY_POLY && (p == 1 ? scalar[j / 2] : nt_kind(nt, flat[j / 2]) == NK_ConstantPathTargetNode);
     Buf vb; memset(&vb, 0, sizeof vb);
     if (boxed) { emit_boxed(c, v, &vb); vt = TY_POLY; }
     else emit_expr(c, v, &vb);

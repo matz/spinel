@@ -7546,7 +7546,9 @@ void sp_sig_poll_raise(void) {
   if (sp_sig_default_raiser) sp_sig_default_raiser(no);
   abort();
 }
+#ifndef SP_TLS_GROUP
 extern SP_TLS void *sp_pending_exc_obj;
+#endif
 /* The raise of the default SIGINT / SIGTERM (see sp_sig_default_handler in
    spinel_rt.h, which installs it as sp_sig_default_raiser). */
 SP_NORETURN void sp_sig_default_raise(int no) {
@@ -8174,6 +8176,10 @@ sp_RbVal sp_Enumerator_size(sp_Enumerator *e) {SP_GC_ROOT(e);
   if (e->is_chain && e->gen) {
     extern sp_RbVal sp_chain_size_of(const sp_Enumerator *e);   /* lib/sp_poly_cold.c */
     return sp_chain_size_of(e);
+  }
+  if (e->is_product) {
+    extern sp_RbVal sp_product_size_of(const sp_Enumerator *e);   /* lib/sp_poly_cold.c */
+    return sp_product_size_of(e);
   }
   /* a beginless Range's has no size, nor has one made over it, however deep
      (with_index, each_slice(2).each_cons(2)): its count raises as its walk does */

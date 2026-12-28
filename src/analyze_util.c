@@ -6930,8 +6930,7 @@ int block_given_tail_then_last(Compiler *c, int last) {
   if (!nt_is_cond_kind(k)) return -1;
   int pred = nt_ref(nt, last, "predicate");
   if (pred < 0 || nt_kind(nt, pred) != NK_CallNode || nt_ref(nt, pred, "receiver") >= 0) return -1;
-  const char *pn = nt_str(nt, pred, "name");
-  if (!pn || !sp_streq(pn, "block_given?")) return -1;
+  if (cplan_kernel_block_given_in_tree(c, pred) != KF_ALL) return -1;
   int sub = nt_ref(nt, last, k == NK_UnlessNode ? "else_clause" : "subsequent");
   if (sub < 0 || nt_kind(nt, sub) != NK_ElseNode) return -1;
   int ts = nt_ref(nt, k == NK_UnlessNode ? sub : last, "statements");
@@ -8674,18 +8673,23 @@ static int method_bound_object(Compiler *c, int node) {
   }
   return -1;
 }
+/* Is method mi a module's own instance method whose body calls super? */
+static int method_is_module_super(Compiler *c, int mi) {
+  if (mi < 0) return 0;
+  const Scope *m = &c->scopes[mi];
+  return !m->is_cmethod && m->class_id >= 0 && m->def_node >= 0 && comp_class_is_module(c, &c->classes[m->class_id]) &&
+         (nt_subtree_has_kind(c->nt, m->def_node, NK_SuperNode) || nt_subtree_has_kind(c->nt, m->def_node, NK_ForwardingSuperNode));
+}
 /* A module's method that calls super runs, bound to an object of a class the module is mixed into, as that
    class's copy: the module's own body has no superclass to reach */
 int method_bound_copy(Compiler *c, int node, int mi) {
-  const NodeTable *nt = c->nt;
   if (mi < 0) return mi;
   const Scope *m = &c->scopes[mi];
-  if (m->is_cmethod || m->class_id < 0 || m->def_node < 0 || !comp_class_is_module(c, &c->classes[m->class_id])) return mi;
+  if (!method_is_module_super(c, mi)) return mi;
   int obj = method_bound_object(c, node);
   if (obj < 0) return mi;
   TyKind t = infer_type(c, obj);
-  if (!ty_is_object(t) || !(nt_subtree_has_kind(nt, m->def_node, NK_SuperNode) ||
-                            nt_subtree_has_kind(nt, m->def_node, NK_ForwardingSuperNode))) return mi;
+  if (!ty_is_object(t)) return mi;
   /* (a module that defines the name again leaves the capture's version with no copy to tell it by) */
   for (int i = 0; i < c->nscopes; i++)
     if (i != mi && c->scopes[i].class_id == m->class_id && !c->scopes[i].is_cmethod && sp_streq(c->scopes[i].name, m->name)) return mi;
@@ -9242,6 +9246,11 @@ int method_recv_node(Compiler *c, int recv) {
   static const char *active_vn[32];
   static Scope *active_sc[32];
   static const char *active_ckey[32];
+  /* (a name written twice from the one before it doubles the work at each step of such a chain: past a bound the
+     lookup answers that it does not know) */
+  static int steps;
+  if (!depth) steps = 0;
+  if (++steps > 4096) return -1;
   /* A constant holding an UnboundMethod or Method: the same rules as a
      local, over every write of the constant entity (const_key_at). A
      conditional or computed write, or writes that name different methods,
@@ -9286,6 +9295,35 @@ int method_recv_node(Compiler *c, int recv) {
       }
     return seen ? found : -1;
   }
+  /* A local a define_method block reads from around it is a global of the compiler's (dmc_walk, `was_local`): the
+     same rules, over every write of it. */
+  if (rk == NK_GlobalVariableReadNode && nt_int(nt, recv, "was_local", 0) && depth < 32) {
+    const char *gn = nt_str(nt, recv, "name");
+    static const NodeKind other[4] = { NK_GlobalVariableOrWriteNode, NK_GlobalVariableAndWriteNode,
+                                       NK_GlobalVariableOperatorWriteNode, NK_GlobalVariableTargetNode };
+    for (int d = 0; d < depth; d++)
+      if (active_ckey[d] && gn && sp_streq(active_ckey[d], gn)) return -2;
+    for (int k = 0; k < 4; k++)
+      NT_FOREACH_KIND(nt, other[k], w)
+        if (nt_str(nt, w, "name") && gn && sp_streq(nt_str(nt, w, "name"), gn)) return -1;
+    int found = -1;
+    NT_FOREACH_KIND(nt, NK_GlobalVariableWriteNode, w) {
+      if (!gn || !nt_str(nt, w, "name") || !sp_streq(nt_str(nt, w, "name"), gn)) continue;
+      active_ckey[depth] = gn;
+      depth++;
+      int inner = method_recv_node(c, nt_ref(nt, w, "value"));
+      depth--;
+      active_ckey[depth] = NULL;
+      if (inner == -2) continue;
+      if (inner < 0) return -1;
+      /* (bound to an object, a module's method that calls super runs as the copy of the object's class, which the
+         Method knows and this lookup does not: only the unbound one, as `instance_method` gives it, is known) */
+      if (inner != nt_paren_single(nt, nt_ref(nt, w, "value")) && method_is_module_super(c, method_obj_target_mi(c, inner))) return -1;
+      if (found < 0) found = inner;
+      else if (inner != found && !method_nodes_same_target(c, found, inner)) return -1;
+    }
+    return found;
+  }
   if (rk == NK_LocalVariableReadNode && depth < 32) {
     const char *vn = nt_str(nt, recv, "name");
     Scope *sc = comp_scope_of(c, recv);
@@ -9312,6 +9350,7 @@ int method_recv_node(Compiler *c, int recv) {
       depth++;
       int inner = method_recv_node(c, val);
       depth--;
+      active_vn[depth] = NULL; active_sc[depth] = NULL;
       if (inner == -2) continue;
       if (inner < 0) return -1;
       if (found < 0) found = inner;

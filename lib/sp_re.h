@@ -255,6 +255,7 @@ const char *sp_re_source(void *pat);
 uint32_t sp_re_source_len(void *pat);   /* its byte length (may hold a NUL) */
 sp_int sp_re_source_hash(void *pat);    /* the hash of its bytes, as a String's (lib/sp_re.c) */
 sp_bool sp_re_src_linear_time(const char *src);   /* Regexp.linear_time? on a source string */
+const char *sp_re_to_s_source(void *pat, uint32_t *lenp, uint32_t *flagsp);   /* what #to_s writes, a leading (?i) read into the flags */
 const char *sp_re_inspect_str(void *pat);
 const char *sp_re_to_s_str(void *pat);
 sp_int sp_re_options(void *pat);

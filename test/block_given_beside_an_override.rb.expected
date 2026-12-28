@@ -1,0 +1,15 @@
+:no
+:yes
+false
+:yes
+:custom
+:custom
+:no
+:yes
+false
+:block_given?
+:custom
+[:nil_self, nil]
+[:int_self, false]
+[:no, :no, :no]
+[:yes, :no]

@@ -538,7 +538,7 @@ void emit_boxed_param_arg(Compiler *c, const LocalVar *p, Repr param, const char
 int coerce_const_raise(const char *txt, const char *zero, Buf *b, int node) {
   /* (parentheses that end in one, `(f; zz)`, whose text leads with their
      first statement: emit_paren_value notes them) */
-  if (node >= 0 && node == g_paren_raised_node) {
+  if (node >= 0 && node == g_cg.arm.paren_raised_node) {
     buf_printf(b, "((void)(%s), %s)", txt, zero);
     return 1;
   }
@@ -19498,6 +19498,12 @@ static void emit_obj_to_str_bridge(Compiler *c, Buf *b) {
 }
 /* See codegen_internal.h. */
 int obj_root_display_scope(Compiler *c, int site, int k, int inspect) {
+  /* (a class below a builtin that answers the name ahead of Object, `class A < Array`, takes the builtin's) */
+  if (k >= 0 && builtin_id_below_object_answers(class_builtin_parent(c, k), inspect ? "inspect" : "to_s")) return -1;
+  return obj_root_display_reached(c, site, k, inspect);
+}
+/* See codegen_internal.h. */
+int obj_root_display_reached(Compiler *c, int site, int k, int inspect) {
   int oc = comp_core_class(c, CORE_OBJECT);
   if (oc < 0 || k == oc || k < 0 || comp_ty_value_obj(c, ty_object(k))) return -1;
   int def = -1;
@@ -23651,6 +23657,14 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
       emit_super_unsupported(c, id, what, NULL, b);
       return;
     }
+    /* (Enumerable's lazy: the second compile of a program that holds a Lazy answers it, desugar_lazy_values) */
+    if (is_lazy_name(uname) && !g_unsup.probe && s->class_id >= 0) {
+      int rec = 0;
+      for (int k = s->class_id, n = 0; k >= 0 && k < c->nclasses && n < c->nclasses && !rec; k = c->classes[k].parent, n++)
+        rec = c->classes[k].is_struct && !c->classes[k].is_data;
+      if (rec || comp_enum_reaches(c, s->class_id))
+        lazy_retry_note(g_diag.n, nt_file_path(c->nt, (int)nt_int(c->nt, id, "node_file", 0)), (int)nt_int(c->nt, id, "node_line", 0));
+    }
     /* The raise never returns, so the trailing value only has to type-check
        in the slot. An UNRESOLVED super -- a module never included, so nothing
        says what it answers -- has no concrete type, and default_value's "0"
@@ -25202,9 +25216,10 @@ static int native_size_of(Compiler *c, int k, int *nc) {
 /* What class k's arm in sp_obj_size_dispatch does: call its method or a package's, read its attribute, answer a Struct's members, or
    refuse a size that is not one of these; NONE where the class has no size. */
 typedef enum { CYSZ_NONE, CYSZ_METHOD, CYSZ_ATTR, CYSZ_NATIVE, CYSZ_MEMBERS, CYSZ_REFUSED } CycleSize;
+static int g_size_of_any;   /* (a product, whose factor may be of a class that is no Enumerable) */
 static CycleSize cycle_size_arm(Compiler *c, int k) {
   int range = an_range_sub_own_each(c, k);   /* (its walks have Range's size, or the one it writes over it) */
-  if (!c->classes[k].instantiated || (!range && !comp_enum_reaches(c, k) && struct_members_of(c, k) < 0)) return CYSZ_NONE;
+  if (!c->classes[k].instantiated || (!range && !g_size_of_any && !comp_enum_reaches(c, k) && struct_members_of(c, k) < 0)) return CYSZ_NONE;
   int nc = -1, nm = native_size_of(c, k, &nc);
   if (nm >= 0)   /* (StringIO: the package's binding, or one the program writes over it) */
     return call_target(c, -1, k, "size", CT_METHODS | CT_SHARED, NULL) < 0 && sp_streq(c->native_methods[nm].ret, "int") ? CYSZ_NATIVE : CYSZ_REFUSED;
@@ -31166,7 +31181,9 @@ static void ext_emit_method_tables(Compiler *c, Buf *b) {
               "  /* a class value calls a singleton method, an object an instance method */\n"
               "  int singleton = recv.tag == SP_TAG_CLASS;\n"
               "  if (singleton ? recv.cls_id == SP_CLASS_BY_NAME : (recv.tag != SP_TAG_OBJ || !recv.v.p)) return 0;\n"
-              "  const sp_ext_method *m = sp_ext_methods((int)recv.cls_id);\n"
+              "  /* an instance of a subclass of a builtin class is boxed as the builtin */\n"
+              "  int cls = !singleton && recv.cls_id < 0 && sp_bsub_cls_fn ? sp_bsub_cls_fn(recv) : (int)recv.cls_id;\n"
+              "  const sp_ext_method *m = sp_ext_methods(cls);\n"
               "  if (!m) return 0;\n"
               "  /* a name can have a row for each count of arguments, and one of a\n"
               "     negative arity -(n + 1) that takes n arguments or more */\n"
@@ -34766,7 +34783,11 @@ static void prepare_program_hooks(Compiler *c) {
   for (int k = 0; k < c->nclasses; k++)
     if (cplan_unary_hook(c, k, "infinite?").mi >= 0) { g_cgp.has_user_infinite = 1; break; }
   int cycles = 0;
-  NT_FOREACH_KIND(c->nt, NK_CallNode, id) if (comp_cycle_asks_size(c, id, 1)) { cycles = 1; break; }
+  g_size_of_any = 0;
+  NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
+    if (!cycles && comp_cycle_asks_size(c, id, 1)) cycles = 1;
+    if (comp_product_asks_size(c, id, 1)) { g_size_of_any = 1; break; }
+  }
   if (cycles) cycle_size_owns_make(c);
   if (cycles && c->nclasses) {
     /* (each class's answer is settled here: a call's emission reads it) */

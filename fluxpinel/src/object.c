@@ -772,6 +772,16 @@ static sp_RbVal fx_ivar_get(sp_RbVal self, sp_sym name);          /* the objects
 static const char *fx_name_arg(sp_RbVal v);
 static const char *fx_gem_roots_read(void);   /* load.c */
 
+/* Whether name is a module that spinel's codegen answers by name (process.c,
+   marshal.c), or Errno, whose classes (Errno::ENOENT) the runtime names: the
+   table of the builtin classes has none of them. */
+static int fx_builtin_named_module(const char *name) {
+  static const char *const names[] = { "Process", "GC", "Errno", "Marshal", "FileTest", "Fcntl", "File::Constants" };
+  for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
+    if (!strcmp(name, names[i])) return 1;
+  return 0;
+}
+
 /* The FxClass of a builtin class name, made on first use, or NULL. */
 static FxClass *fx_builtin(const char *name) {
   /* the top-level names of the thread classes */
@@ -819,12 +829,8 @@ static FxClass *fx_builtin(const char *name) {
     if (errnum >= 0) fx_const_set(c, sp_sym_intern("Errno"), sp_box_int(errnum));
     return c;
   }
-  /* a module that spinel's codegen answers by name (process.c, marshal.c),
-     and Errno, whose classes (Errno::ENOENT) the runtime names: an id of
-     its own below the table too */
-  if (!id && (!strcmp(name, "Process") || !strcmp(name, "GC") || !strcmp(name, "Errno") || !strcmp(name, "Marshal") ||
-              !strcmp(name, "FileTest") ||
-              !strcmp(name, "Fcntl") || !strcmp(name, "File::Constants"))) {
+  /* an id of its own below the table too */
+  if (!id && fx_builtin_named_module(name)) {
     FxClass *c = fx_class_alloc(FX_EXC_CLS_BASE - L.nbuiltins, fx_name_dup(name), 1, NULL, NULL);
     fx_push_class(&L.builtins, &L.nbuiltins, &L.builtins_cap, c);
     if (name[0] == 'P') fx_process_consts(c);
@@ -1306,6 +1312,8 @@ static FxClass *fx_class_of(sp_RbVal v) {
   }
   const FxSubTail *sub = fx_bsub_tail(v);
   if (sub) return fx_class_by_id(sub->inst_id);
+  int ksub = fx_kernel_bsub(v);
+  if (ksub >= 0) return fx_class_by_id(ksub);
   FxClass **kept = fx_class_kept(v);
   if (kept && *kept) return *kept;
   const char *name = sp_poly_class_name(v);
@@ -2717,7 +2725,12 @@ static int fx_hook_bsub_cls(sp_RbVal v) {
     if (v.v.p == pl[0] || v.v.p == pl[1]) return -1;
   }
   const FxSubTail *t = fx_bsub_tail(v);
-  return t ? (int)t->inst_id : -1;
+  if (t) return (int)t->inst_id;
+  int k = fx_kernel_bsub(v);
+  /* (the operator hooks get the instance boxed under its class: fx_kernel_unview puts this box back) */
+  FxClass *kc = k >= 0 ? fx_class_by_id(k) : NULL;
+  if (kc) kc->kernel_box = sp_poly_is_range_kind(v.cls_id) ? SP_BUILTIN_RANGE_SUB : (int)v.cls_id;
+  return k;
 }
 
 /* The builtin class under k other than Object and BasicObject, or NULL. */
@@ -3559,7 +3572,7 @@ static SP_TLS char fx_display_skip;
 static sp_RbVal fx_display_builtin(sp_RbVal v, char which) {
   fx_display_own = v;
   fx_display_skip = which;
-  sp_RbVal r = which == 't' ? (fx_bsub_tail(v) ? sp_box_str_new(sp_poly_to_s(v)) : sp_poly_to_s_box(v)) : sp_box_str_new(sp_str_dup(sp_poly_inspect(v)));
+  sp_RbVal r = which == 't' ? (fx_bsub_tail(v) ? sp_box_str_new(sp_poly_to_s_builtin(v)) : sp_poly_to_s_box(v)) : sp_box_str_new(sp_str_dup(sp_poly_inspect_builtin(v)));
   fx_display_skip = 0;
   return r;
 }
@@ -3600,7 +3613,7 @@ static sp_RbVal fx_hook_display(sp_RbVal v, int inspect, int *found) {
                                                       sp_poly_is_range_kind(v.cls_id) || v.cls_id == SP_BUILTIN_MATCHDATA)))
     goto runtime;
   /* (a value of a builtin class itself, with no method of its own) */
-  if (!fx_display_plain && !fx_display_kernel && !fx_bsub_tail(v) && !fx_is_exc(v) && !(fx_singletons && fx_singleton_of(v, 0))) goto runtime;
+  if (!fx_display_plain && !fx_display_kernel && !fx_bsub_tail(v) && fx_kernel_bsub(v) < 0 && !fx_is_exc(v) && !(fx_singletons && fx_singleton_of(v, 0))) goto runtime;
   sp_RbVal r = sp_box_nil();
   if (!(v.tag == SP_TAG_OBJ && fx_kernel_cls(v.cls_id))) FX_HOOKED(r = fx_display_text(v, inspect, found));
   if (!*found && fx_display_kernel) r = fx_display_kernel(v, inspect, found);
@@ -3919,8 +3932,41 @@ static sp_RbVal fx_time_op_u(const char *op, sp_RbVal t, sp_RbVal v) {
   return fx_send(t, op, 1, &n);
 }
 
+/* An instance of a class of the kernel under a builtin class, which the runtime hands a hook boxed under its class,
+   as the program has it. Any other value comes back as it was. */
+static sp_RbVal fx_kernel_unview(sp_RbVal v) {
+  if (v.tag != SP_TAG_OBJ || !v.v.p || !fx_kernel_cls(v.cls_id)) return v;
+  const FxClass *k = fx_class_by_id(v.cls_id);
+  return k && k->kernel_box ? sp_box_obj(v.v.p, k->kernel_box) : v;
+}
+
+/* The method op of an object of the kernel that the script defines, in its class, a module or its singleton class;
+   NULL for one of the kernel's own, and for one of Object or above, which come after the builtin class's. */
+static FxMethod *fx_script_op(sp_RbVal a, const char *op) {
+  FxClass *k = fx_lookup_class(a);
+  FxMethod *m = k ? fx_find_method(k, sp_sym_intern(op)) : NULL;
+  if (!m || m->kind == FX_M_EXTM || m->kind == FX_M_ENTRY || m->owner == L.object ||
+      !strcmp(m->owner->name, "Kernel") || !strcmp(m->owner->name, "BasicObject")) return NULL;
+  return m;
+}
+static sp_RbVal fx_script_binop_u(const char *op, sp_RbVal a, sp_RbVal b, sp_bool *handled) {
+  a = fx_kernel_unview(a);
+  b = fx_kernel_unview(fx_bsub_unview(b));
+  SP_GC_ROOT_RBVAL(a);
+  SP_GC_ROOT_RBVAL(b);
+  FxMethod *m = fx_script_op(a, op);
+  if (!m) return sp_box_nil();
+  *handled = TRUE;
+  return fx_invoke(m, a, 1, &b);
+}
+
 static sp_RbVal fx_hook_binop(const char *op, sp_RbVal a, sp_RbVal b, sp_bool *handled) {
   *handled = FALSE;
+  if (a.tag == SP_TAG_OBJ && a.v.p && fx_kernel_cls(a.cls_id)) {
+    sp_RbVal own;
+    FX_HOOKED(own = fx_script_binop_u(op, a, b, handled));
+    if (*handled) return own;
+  }
   if (a.tag == SP_TAG_OBJ && fx_kernel_cls(a.cls_id) && fx_kernel_hooks.binop)
     return fx_kernel_hooks.binop(op, a, b, handled);
   sp_RbVal r;

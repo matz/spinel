@@ -1,0 +1,53 @@
+Stamp
+"Stamp"
+Stamp
+false
+[true, true, false, true]
+:stamp
+[Stamp, Stamp]
+:stamp
+Stamp
+2000
+4
+[Stamp, Stamp]
+Stamp
+32400
+Time
+"Time"
+Time
+true
+[false, true, true, false]
+:time
+[Time, Time]
+:time
+Time
+2000
+4
+[Time, Time]
+Time
+32400
+Late
+2001
+Late
+Stamp
+:stamp
+Stamp
+Time
+:time
+Time
+Stamp
+Time
+Stamp
+2
+Span
+Span
+false
+Range
+1..2
+true
+[true, false, :word]
+[false, true, :string]
+Word
+String
+"ab"
+"abc"

@@ -1,0 +1,17 @@
+"undefined method 'late' for class 'A'"
+:private
+2
+3
+"undefined method 'late' for class '#<Class:B>'"
+"undefined method 'late' for class '#<Class:B>'"
+"undefined method 'late' for class '#<Class:B>'"
+"undefined method 'late' for class '#<Class:B>'"
+4
+"undefined method 'late' for module 'M'"
+nil
+"undefined method 'late' for class 'D'"
+false
+nil
+:private
+:private
+6

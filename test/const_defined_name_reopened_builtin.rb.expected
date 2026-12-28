@@ -1,0 +1,24 @@
+true
+"aa"
+n: 2
+z: none
+[:WNOHANG, true]
+[:WUNTRACED, true]
+[:CLOCK_REALTIME, true]
+[:RLIM_INFINITY, true]
+[:Status, true]
+[:String, true]
+[:Zork, false]
+["SEPARATOR", true]
+["LOCK_EX", true]
+["Stat", true]
+["RDONLY", true]
+["Zork", false]
+[:PI, true]
+[:E, true]
+[:GOLDEN, true]
+[:DomainError, true]
+[:Zork, false]
+[true, false, false]
+[:GOLDEN, true, true]
+[:Zork, false, false]

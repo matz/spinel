@@ -2195,6 +2195,7 @@ typedef struct {
   /* cplan_hold_self_only_facts: 0 off, 1 on and not gathered yet, 2 held */
   int self_only_hold;
   struct AnRatRewriteCache *an_rat_rw;
+  struct AnInferCaches *an_infer;
   /* per node, 1 once warn_unrouted_call has warned of it */
   unsigned char *unrouted_warned;
   int unrouted_warned_n;
@@ -2359,6 +2360,7 @@ typedef struct {
      are not the ver_scope_face_n they were */
   unsigned char *ver_scope_face;
   int *ver_scope_entry;   /* (with it: 1 + the first entry whose scope each is, 0 for none) */
+  int *ver_scope_next;    /* (...and by entry: 1 + the next entry of the same scope, 0 for none) */
   int ver_scope_face_n, ver_scope_face_ns;
   /* per global (c->gvars' index, the first nver_cell_dropped of them): 1 for
      a version cell no emitted code reads, whose declaration and writes the C
@@ -3831,6 +3833,7 @@ int        comp_comparable_reaches(Compiler *c, int cid);
 int        comp_enum_reaches(Compiler *c, int cid);   /* Enumerable among its ancestors */
 int        comp_enum_prepended(Compiler *c, int cid);   /* Enumerable prepended by it or a superclass */
 int        comp_cycle_asks_size(Compiler *c, int id, int typed);   /* a blockless cycle that may ask an object's own size */
+int        comp_product_asks_size(Compiler *c, int id, int typed);   /* a product over an object that may have a size */
 int        comp_cycle_object(Compiler *c, int recv);   /* the program object a cycle's receiver walks, or -1 */
 /* The one write of constant `name` in the program (a ConstantWriteNode), or -1 where it is written
    never or more than once: an alias (`Impl = ::Hash`, `Impl = Base`) is followed through it. */
@@ -4253,7 +4256,7 @@ void class_pin_ivar_nilable(ClassInfo *ci, const char *name);
 
 void analyze_caches_free(Compiler *c);              /* analyze.c */
 void an_rat_rw_free(Compiler *c);                   /* analyze_infer.c */
-void analyze_infer_caches_free(const Compiler *c);    /* analyze_infer.c */
+void analyze_infer_caches_free(Compiler *c);        /* analyze_infer.c */
 void analyze_scope_caches_free(const Compiler *c);    /* analyze_scope.c */
 void analyze_desugar_caches_free(const Compiler *c);  /* analyze_desugar.c */
 void analyze_pass_caches_free(const Compiler *c);     /* analyze_pass.c */

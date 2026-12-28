@@ -2560,9 +2560,9 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
           int flagged = const_has_flag(cgv);
           if (flagged) {
             const char *cgq = cg_rk >= 0 && !is_object_root(c->classes[cg_rk].name) ? class_ruby_name(c, cg_rk) : NULL;
-            if (g_cget_cls >= 0)
+            if (g_cg.arm.cget_cls >= 0)
               buf_printf(b, "((cst_%s__set ? (void)0 : sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant %%s::%s\", sp_class_val_name(sp_box_class(_t%d))))), ",
-                         cg_key, c_fmt_text(cg_qm), g_cget_cls);
+                         cg_key, c_fmt_text(cg_qm), g_cg.arm.cget_cls);
             else
               buf_printf(b, "((cst_%s__set ? (void)0 : sp_raise_cls(\"NameError\", \"uninitialized constant %s%s%s\")), ",
                          cg_key, cgq ? cgq : "", cgq ? "::" : "", cg_qm);
@@ -2634,7 +2634,7 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
          it, not nil; #name is recovered from the message (#3034) */
       buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);
       buf_puts(b, "), sp_exc_stage_recv(");
-      if (g_cget_cls >= 0) buf_printf(b, "sp_box_class(_t%d)", g_cget_cls);
+      if (g_cg.arm.cget_cls >= 0) buf_printf(b, "sp_box_class(_t%d)", g_cg.arm.cget_cls);
       else emit_boxed(c, recv, b);
       buf_puts(b, "), ");
       const char *cg_wrong = const_get_wrong_segment(c, cg_rk, cg_qm);
@@ -2655,8 +2655,8 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
             (is_builtin_class_name(rcv_nm) || is_builtin_module_name(rcv_nm))) qn = rcv_nm;
         /* a reopened Object is a class of the program, but its constants are
            the top-level ones, named unqualified (#9468) */
-        if (g_cget_cls >= 0)
-          buf_printf(b, "sp_sprintf(\"uninitialized constant %%s::%s\", sp_class_val_name(sp_box_class(_t%d)))", c_fmt_text(cg_qm), g_cget_cls);
+        if (g_cg.arm.cget_cls >= 0)
+          buf_printf(b, "sp_sprintf(\"uninitialized constant %%s::%s\", sp_class_val_name(sp_box_class(_t%d)))", c_fmt_text(cg_qm), g_cg.arm.cget_cls);
         else if (qn && !sp_streq(qn, "Object")) {
           buf_printf(b, "\"uninitialized constant %s::%s\"", qn, c_lit_text(cg_qm));
         }
@@ -5057,7 +5057,7 @@ int cls_value_sg_accessor_any(Compiler *c, const char *name) {
   /* (not kept while a scope is moved for an instance_exec block: the move changes what blocks a lookup, as
      call_plan's memos skip it) */
   int moving = comp_scope_moving();
-  int kept = moving ? -1 : cls_sg_accessor_any_kept(name);
+  int kept = moving ? -1 : cls_sg_accessor_any_kept(c, name);
   if (kept >= 0) return kept;
   const char *base = setter_base(name);
   int setter = base != NULL;
@@ -5068,7 +5068,7 @@ int cls_value_sg_accessor_any(Compiler *c, const char *name) {
     if (setter ? comp_sg_writer_reached(c, k, name, NULL) : comp_is_sg_reader(&c->classes[k], rn ? rn : name))
       ans = 1;
   }
-  if (!moving) cls_sg_accessor_any_keep(name, ans);
+  if (!moving) cls_sg_accessor_any_keep(c, name, ans);
   return ans;
 }
 /* Does some class have a `class << self` accessor `name` (`x`, or `x=`) at
@@ -6335,6 +6335,13 @@ static int emit_recv_class_value(Compiler *c, int id, Buf *b, const NodeTable *n
       return 1;
     }
     if ((ty_is_string(rt)) && program_has_strsub(c)) {
+      buf_puts(b, "sp_poly_class_val(");
+      emit_boxed(c, recv, b);
+      buf_puts(b, ")");
+      return 1;
+    }
+    /* (so may a Time be, self in the program's Time above all: its subclass's instance is held as a Time) */
+    if (rt == TY_TIME && program_has_timesub(c)) {
       buf_puts(b, "sp_poly_class_val(");
       emit_boxed(c, recv, b);
       buf_puts(b, ")");
@@ -9176,8 +9183,7 @@ static int refl_md_asked_names(Compiler *c, ReflNames *out) {
 }
 /* Is m among r's names? */
 static int refl_names_has(const ReflNames *r, const char *m) {
-  for (int i = 0; i < r->n; i++) if (sp_streq(r->v[i], m)) return 1;
-  return 0;
+  return refl_find(r, m) >= 0;
 }
 /* The names the table holds rows for (emit_refl_method_defined), into rn; the names its callers ask, into asked,
    where every caller names its method by a literal (the return is 1), which the caller frees */
@@ -9190,12 +9196,11 @@ static int refl_md_table_names(Compiler *c, ReflNames *rn, ReflNames *asked) {
   for (int i = 0; i < c->n_native_methods; i++)
     if (c->native_methods[i].kind == 0) refl_note(rn, c->native_methods[i].name, 0);
   if (only) {
-    int w = 0;
-    for (int i = 0; i < rn->n; i++) {
-      if (refl_names_has(asked, rn->v[i])) { rn->v[w] = rn->v[i]; rn->show[w] = rn->show[i]; w++; }
-      else free(rn->v[i]);
-    }
-    rn->n = w;
+    ReflNames all = *rn;
+    memset(rn, 0, sizeof *rn);
+    for (int i = 0; i < all.n; i++)
+      if (refl_names_has(asked, all.v[i])) refl_note(rn, all.v[i], all.show[i]);
+    refl_free(&all);
   }
   return only;
 }
@@ -9376,7 +9381,7 @@ static void refl_md_top_defs(Compiler *c, int kernel, ReflNames *td, char **name
   int oc = comp_core_class(c, CORE_OBJECT);
   const NodeTable *nt = c->nt;
   memset(td, 0, sizeof *td);
-  ReflNames off = {0};   /* (names whose callers disagree, or that the record cannot tell) */
+  ReflNames off = {0};   /* (names whose callers disagree, that the record cannot tell, or that are none of main's) */
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
     if (!method_defined_vis_mask(nm ? nm : "")) continue;
@@ -9387,7 +9392,8 @@ static void refl_md_top_defs(Compiler *c, int kernel, ReflNames *td, char **name
     for (int ni = 0; ni < (lit ? 1 : nn + c->nscopes); ni++) {
     const char *qm = lit ? nt_str(nt, av[0], "value") : ni < nn ? names[ni] :
                      c->scopes[ni - nn].class_id < 0 && c->scopes[ni - nn].def_node >= 0 ? c->scopes[ni - nn].name : NULL;
-    if (!qm || refl_names_has(&off, qm) || !cplan_kernel_def(c, qm) != !kernel || !refl_md_main_has(c, qm)) continue;
+    if (!qm || refl_names_has(&off, qm)) continue;
+    if (!cplan_kernel_def(c, qm) != !kernel || !refl_md_main_has(c, qm)) { refl_note(&off, qm, 0); continue; }
     int v = -1;
     if (!kernel) v = elab_main_method_vis_at(c, id, qm);
     else {
@@ -9395,14 +9401,13 @@ static void refl_md_top_defs(Compiler *c, int kernel, ReflNames *td, char **name
       if (kv < 0 && oc >= 0 && call_target(c, -1, oc, qm, CT_OWN, NULL) >= 0) kv = cplan_program_method_vis(c, id, oc, qm, 0);
       v = kv >= 0 ? core_bit_of_vis(kv) : -1;
     }
-    int i = 0;
-    while (i < td->n && !sp_streq(td->v[i], qm)) i++;
-    if (v <= 0 || (i < td->n && td->show[i] != v)) {
+    int i = refl_find(td, qm);
+    if (v <= 0 || (i >= 0 && td->show[i] != v)) {
       refl_note(&off, qm, 0);
-      if (i < td->n) td->show[i] = 0;
+      if (i >= 0) td->show[i] = 0;
       continue;
     }
-    if (i == td->n && refl_note(td, qm, 0)) td->show[td->n - 1] = (unsigned char)v;
+    if (i < 0 && refl_note(td, qm, 0)) td->show[td->n - 1] = (unsigned char)v;
     }
   }
   refl_free(&off);

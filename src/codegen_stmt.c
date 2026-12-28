@@ -326,8 +326,9 @@ void emit_puts_one(Compiler *c, int arg, Buf *b, int indent) {
     buf_puts(b, t == TY_IO ? "puts(sp_io_to_s(" : "puts(sp_Dir_to_s("); emit_expr(c, arg, b);
     buf_puts(b, "));\n");
   }
-  else if (ty_is_object(t) && obj_root_display_scope(c, arg, ty_object_class(t), 0) >= 0) {
-    /* a reopened Object's to_s: the boxed render, whose arm calls it */
+  else if (ty_is_object(t) && obj_root_display_reached(c, arg, ty_object_class(t), 0) >= 0) {
+    /* a reopened Object's to_s: the boxed render, whose arm calls it (or a
+       builtin parent's to_s ahead of it, `class E < StandardError`) */
     buf_puts(b, "sp_poly_puts("); emit_boxed(c, arg, b); buf_puts(b, ");\n");
   }
   else if (ty_is_object(t)) {
@@ -2073,7 +2074,7 @@ void emit_route_recv_root(Compiler *c, int hr, int t, int argc, const int *argv,
 static void emit_nil_recv_operands(Compiler *c, int id, Buf *b) {
   static int inside;
   /* (a case mapping's options guard ran them ahead of this read) */
-  if (inside || g_case_opts_node == id) return;
+  if (inside || g_cg.arm.case_opts_node == id) return;
   int argc = 0, runs = 0;
   const int *argv = nt_call_args(c->nt, id, &argc);
   const char *name = nt_str(c->nt, id, "name");
@@ -2086,10 +2087,10 @@ static void emit_nil_recv_operands(Compiler *c, int id, Buf *b) {
   int mark = g_argov.n;
   CgPre sv = cg_pre_enter(b, g_indent);
   inside = 1;
-  g_nil_sub_argv = argv;
-  g_nil_sub_argc = sub ? argc : 0;
+  g_cg.arm.nil_sub_argv = argv;
+  g_cg.arm.nil_sub_argc = sub ? argc : 0;
   emit_args_run(c, argv, argc);
-  g_nil_sub_argc = 0;
+  g_cg.arm.nil_sub_argc = 0;
   inside = 0;
   cg_pre_leave(sv);
   view_unbind(mark);
@@ -4041,6 +4042,10 @@ void emit_cond(Compiler *c, int id, Buf *b) {
   if (ty_is_unknown_or_void(t) && nt_kind(c->nt, id) == NK_CallNode && nt_int(c->nt, id, "alias_recv", 0)) {
     buf_puts(b, "(("); emit_expr_for_effect(c, id, b); buf_puts(b, "), 0)"); return;
   }
+  /* ...and a call no method answers on a value of known type (`if [1].zork`): its NoMethodError */
+  if (t == TY_UNKNOWN && arg_static_nomethod(c, nt_paren_single(c->nt, id))) {
+    buf_puts(b, "(("); emit_expr_for_effect(c, id, b); buf_puts(b, "), 0)"); return;
+  }
   if (t != TY_BOOL) unsupported(c, id, "condition (non-bool)");
   emit_expr(c, id, b);
 }
@@ -4359,11 +4364,9 @@ int static_block_given_cond(Compiler *c, int pred) {
     if (comp_lvw_first_valued(c, (int)(ls - c->scopes), ln) >= 0) return -1;
   }
   else {
-    if (nt_kind(nt, pred) != NK_CallNode) return -1;
-    const char *nm = nt_str(nt, pred, "name");
-    if (!nm || !sp_streq(nm, "block_given?")) return -1;
-    int r = nt_ref(nt, pred, "receiver");
-    if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) return -1;
+    if (nt_ref(nt, pred, "block") >= 0 || nt_safe_nav(nt, pred)) return -1;
+    if (cplan_kernel_block_given(c, pred, g_cg.self.ie_class_id, g_cg.self.emitting_class_id) != KF_ALL)
+      return -1;
   }
   if (g_cg.yield.block_id >= 0) {
     /* the `{ |__fwd| yield __fwd }` a forwarded `&b` became stands for the
@@ -4419,8 +4422,10 @@ static int guard_discard_safe(Compiler *c, int n) {
       return guard_discard_safe(c, nt_ref(nt, n, "left")) && guard_discard_safe(c, nt_ref(nt, n, "right"));
     case NK_CallNode: {
       int rv = nt_ref(nt, n, "receiver");
-      /* (a receiverless block_given? reads the frame and runs nothing) */
-      if (rv < 0 && nt_ref(nt, n, "block") < 0 && sp_streq(nt_str(nt, n, "name"), "block_given?")) return 1;
+      /* (a plain receiverless Kernel#block_given? reads the frame and runs nothing) */
+      if (rv < 0 && nt_ref(nt, n, "block") < 0 &&
+          cplan_kernel_block_given(c, n, g_cg.self.ie_class_id, g_cg.self.emitting_class_id) == KF_ALL)
+        return 1;
       if (rv < 0 || !guard_discard_safe(c, rv) || nt_ref(nt, n, "block") >= 0) return 0;
       int ac = 0; const int *av = call_args(nt, n, &ac);
       for (int k = 0; k < ac; k++) if (!guard_discard_safe(c, av[k])) return 0;
@@ -17677,6 +17682,9 @@ static int masgn_target_writes(const NodeTable *nt, int t, int id) {
   return 0;
 }
 static void emit_const_target_class_name(Compiler *c, int tgt, const char *nm, Buf *b, int indent);
+static int cpath_recv_dynamic(Compiler *c, int recv, int value_is_class);
+static void emit_cpath_recv_check(int t, Buf *b, int indent);
+static void emit_cpath_recv_name(Compiler *c, const char *name, int t, Buf *b, int indent);
 /* Does node id hold a `break`, `next`, `return` or `redo` of the frame it stands in? */
 int masgn_part_jumps(const NodeTable *nt, int id) {
   if (id < 0) return 0;
@@ -18579,12 +18587,14 @@ static int masgn_store_h(Compiler *c, int id, const MasgnTmps *mt, int tgt, cons
     LocalVar *cv = h.lv;
     nm = cv->name;
     TyKind cvt = h.r.as_ty;
+    if (recv_tmp >= 0) emit_cpath_recv_check(recv_tmp, b, indent);
     emit_indent(b, indent);
     buf_printf(b, "cst_%s = ", nm);
     masgn_conv_h(c, id, cvt, h.r.handle, vt, vt_h, val, b);
     buf_puts(b, ";\n");
     emit_const_flag_set(cv, nm, b, indent);
-    if (cv->type == TY_CLASS) emit_const_target_class_name(c, tgt, nm, b, indent);
+    if (cv->type == TY_CLASS && recv_tmp >= 0) emit_cpath_recv_name(c, nm, recv_tmp, b, indent);
+    else if (cv->type == TY_CLASS) emit_const_target_class_name(c, tgt, nm, b, indent);
     return 1;
   }
   if (ty_k == NK_IndexTargetNode) {
@@ -19661,6 +19671,7 @@ static void masgn_typed_arr_lefts(const MasgnScalarCtx *M, TyKind st, TyKind ele
       if (!masgn_holder(c, M->id, tgt, &ch)) continue;
       LocalVar *cv_rt = ch.lv;
       const char *cnm_rt = cv_rt->name;
+      if (M->ttr[i] >= 0) emit_cpath_recv_check(M->ttr[i], b, M->indent);
       emit_indent(b, M->indent);
       char cgx[80]; typed_elem_getf(cgx, sizeof cgx, st, k, "_t%d, %dLL", tarr, i);
       buf_printf(b, "cst_%s = ", cnm_rt);
@@ -19669,7 +19680,8 @@ static void masgn_typed_arr_lefts(const MasgnScalarCtx *M, TyKind st, TyKind ele
       else buf_puts(b, cgx);
       buf_puts(b, ";\n");
       emit_const_flag_set(cv_rt, cnm_rt, b, M->indent);
-      if (cv_rt->type == TY_CLASS) emit_const_target_class_name(c, tgt, cnm_rt, b, M->indent);
+      if (cv_rt->type == TY_CLASS && M->ttr[i] >= 0) emit_cpath_recv_name(c, cnm_rt, M->ttr[i], b, M->indent);
+      else if (cv_rt->type == TY_CLASS) emit_const_target_class_name(c, tgt, cnm_rt, b, M->indent);
     } else {
       char gx[80], ix[32]; snprintf(ix, sizeof ix, "%dLL", i);
       int gt = masgn_elem_temp(c, M->id, tgt, st, elem, k, tarr, ix, M->indent, b, gx, sizeof gx,
@@ -20026,6 +20038,14 @@ int masgn_flat_targets(const NodeTable *nt, int node, int *out, int n) {
   }
   return n;
 }
+/* The receiver of a target `recv::X` that has to run, as the single write runs it; -1 for any other target. */
+static int masgn_cpath_recv(Compiler *c, int mw, int tgt) {
+  if (nt_kind(c->nt, tgt) != NK_ConstantPathTargetNode) return -1;
+  int recv = nt_ref(c->nt, tgt, "parent");
+  HolderRef h;
+  int is_class = masgn_holder(c, mw, tgt, &h) && h.lv->type == TY_CLASS;
+  return cpath_recv_dynamic(c, recv, is_class) ? recv : -1;
+}
 /* Ruby evaluates each target's receiver and index before any value, left
    to right -- `a[i], o.x = f, g` reads a, i and o, then f and g -- and
    assigns last. A receiver or index that is a plain read or literal
@@ -20055,13 +20075,16 @@ static void masgn_hoist_targets(Compiler *c, int id, MasgnTmps *mt) {
     masgn_target_parts(nt, flat[i], &r, &k);
     mt->recv[i] = mt->key[i] = mt->key2[i] = -1;
     if (!masgn_part_plain(c, id, r, flat, i) || !masgn_part_plain(c, id, k, flat, i) ||
-        !masgn_part_plain(c, id, masgn_target_key2(nt, flat[i]), flat, i)) hoist = 1;
+        !masgn_part_plain(c, id, masgn_target_key2(nt, flat[i]), flat, i) ||
+        masgn_cpath_recv(c, id, flat[i]) >= 0) hoist = 1;
   }
   if (!hoist) return;
   Buf *hb = g_pre;
   for (int i = 0; i < mt->n; i++) {
     int r, k;
     masgn_target_parts(nt, flat[i], &r, &k);
+    int cr = masgn_cpath_recv(c, id, flat[i]);
+    if (cr >= 0) { mt->recv[i] = masgn_hoist_part(c, cr, TY_POLY, hb); continue; }
     if (r < 0) continue;
     int index = nt_kind(nt, flat[i]) == NK_IndexTargetNode;
     Repr rr = repr_of(c, r);
@@ -24865,10 +24888,10 @@ static int emit_stmt_or_defer_as(Compiler *c, int st, Buf *b, int indent, int ta
        statements after it still run. What it refuses was reported by the
        try above, whose record makes way for its own. */
     int n1 = g_diag.n, sd1 = g_unsup.stmt_deferrals, dd1 = g_unsup.deferred_diags;
-    int mlo = g_unsup_mute_lo, mhi = g_unsup_mute_hi;
-    g_unsup_mute_lo = dm.ndiag0; g_unsup_mute_hi = n1;
+    int mlo = g_unsup.mute_lo, mhi = g_unsup.mute_hi;
+    g_unsup.mute_lo = dm.ndiag0; g_unsup.mute_hi = n1;
     int fine = defer_retry_finer(c, st, b, indent, tail);
-    g_unsup_mute_lo = mlo; g_unsup_mute_hi = mhi;
+    g_unsup.mute_lo = mlo; g_unsup.mute_hi = mhi;
     if (fine) {
       discard_refusals(dm.ndiag0, n1);
       g_unsup.stmt_deferrals = sd0 + (g_unsup.stmt_deferrals - sd1);

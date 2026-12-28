@@ -1,0 +1,19 @@
+own [:message]
+own [:message, :code]
+words [:message]
+singleton [:message]
+defined [:message]
+"Own"
+"Heir"
+"Extended"
+"x"
+"x"
+"x"
+"plain x"
+[]
+[]
+[]
+0
+[[:req]]
+1
+[[:req, :value]]

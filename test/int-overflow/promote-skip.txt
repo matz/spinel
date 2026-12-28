@@ -10,7 +10,3 @@
 # sp_poly_div family, whose ZeroDivisionError names no raise point
 # (docs/limitations.md).
 test/raise_frame_builtin.rb
-# A Rational is boxed here: Numeric's method runs ahead of Rational's own
-# where Object has one of the name too, that of a module Numeric includes
-# runs ahead of the builtin, and a private method of Numeric can be called.
-test/numeric_method_rational_order.rb

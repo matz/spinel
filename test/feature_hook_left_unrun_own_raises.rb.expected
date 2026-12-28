@@ -1,0 +1,20 @@
+ResSuper.append_features cannot be expanded where ResSuper is mixed in, and is not run
+[]
+EnsSuper.append_features cannot be expanded where EnsSuper is mixed in, and is not run
+Inner.append_features cannot be expanded where Inner is mixed in, and is not run
+ExtRes.append_features cannot be expanded where ExtRes is mixed in, and is not run
+PrepRes.prepend_features cannot be expanded where PrepRes is mixed in, and is not run
+ExtSelf.append_features cannot be expanded where ExtSelf is mixed in, and is not run
+[:q1, :q2, :q3, :q4, :q5]
+:only
+ArgSuper.append_features cannot be expanded where ArgSuper is mixed in, and is not run
+[:fw1, :fw2, :fw3, :fw4, :fw5]
+[:fw1, :fw6]
+:fw7
+Skip1.append_features cannot be expanded where Skip1 is mixed in, and is not run
+Skip2.append_features cannot be expanded where Skip2 is mixed in, and is not run
+Other1.append_features cannot be expanded where Other1 is mixed in, and is not run
+[]
+[:q1, :q2, :q3, :q4, :q5]
+Ro1.append_features cannot be expanded where Ro1 is mixed in, and is not run
+Ro2.append_features cannot be expanded where Ro2 is mixed in, and is not run

@@ -4748,7 +4748,7 @@ int emit_op_array_values_at(Compiler *c, const BopCtx *x, Buf *b) {
       buf_printf(b, " sp_int _t%d = _t%d.nobeg ? 0"
                     " : (_t%d.first < 0 ? _t%d.first + _t%d : _t%d.first);",
                  tlo, trng, trng, trng, tlen, trng);
-      buf_printf(b, " if (_t%d < 0) sp_raise_cls(\"RangeError\", sp_sprintf(\"%%s out of range\", sp_range_str(_t%d)));",
+      buf_printf(b, " if (_t%d < 0) sp_raise_cls(\"RangeError\", sp_sprintf(\"%%s out of range\", sp_range_str_raw(_t%d)));",
                  tlo, traw);
       buf_printf(b, " sp_int _t%d = _t%d.noend ? _t%d - 1"
                     " : ((_t%d.last < 0 ? _t%d.last + _t%d : _t%d.last) - (_t%d.excl ? 1 : 0));",

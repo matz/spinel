@@ -2071,6 +2071,18 @@ int cplan_overridden(Compiler *c, int cid, const char *name, int cmeth);
    reopening of an ancestor and for a version that never runs, and callers
    of either keep the one they were written against. */
 int cplan_builtin_overridden(Compiler *c, const char *cls, const char *name);
+/* Does every to_s that the program defines in builtin class cls (a reopening) come from a def
+   that runs ahead of all of the program's code? Then a value of cls converts by that to_s at
+   each run time: a hook in the runtime (the boxed display hook) takes it there, as CRuby does. */
+int cplan_builtin_to_s_runs_first(Compiler *c, const char *cls);
+/* ...for each builtin class whose to_s the program reopens */
+int cplan_builtin_to_s_all_first(Compiler *c);
+/* Does a module, a native stream class (a reopened StringIO) or a class
+   below one have a puts, print, write, <<, printf or putc of the
+   program's? Such a method (for example in a module prepended into
+   StringIO, or a subclass's write) may see a value before StringIO's own
+   write converts it, so the display hook stays off. */
+int cplan_stream_writer_own(Compiler *c);
 int cplan_dispatch_form(Compiler *c, int call, int cid, const char *name, int has_base);
 /* A bare call in an instance method of class scls whose own chain has no
    method of `name`, so it reaches root_mi: a top-level def or a method the

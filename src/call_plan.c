@@ -564,6 +564,126 @@ static int stmt_list_of(Compiler *c, int st, int *at) {
   for (*at = 0; *at < n; ++*at) if (v[*at] == st) return list;
   return -1;
 }
+/* Does top-level statement st of the program's first file run before any
+   code of the program's: only declarations stand ahead of it, or a
+   `require "lib"` (its LoadNode) while the program loads no other file of
+   its own? */
+static int top_stmt_runs_first(Compiler *c, int st) {
+  const NodeTable *nt = c->nt;
+  int at, list = stmt_list_of(c, st, &at), n;
+  if (list < 0 || comp_parent_map(c)[list] != nt_root(nt, 0)) return 0;
+  int own_files = 0;
+  for (int f = 1; f < nt->nfiles; f++) if (nt_file_tier(nt, f) == SP_LIB_NONE) own_files = 1;
+  const int *v = nt_arr(nt, list, "body", &n);
+  for (int i = 0; i < at; i++) {
+    if (stmt_declares(c, v[i], 0)) continue;
+    /* (a require of a library: its LoadNode with a literal path) */
+    if (own_files || nt_kind(nt, v[i]) != NK_LoadNode || !nt_str(nt, v[i], "path") || nt_int(nt, v[i], "autoload", 0) ||
+        nt_ref(nt, v[i], "argument") >= 0 || name_user_defined(c, "require"))
+      return 0;
+  }
+  return 1;
+}
+/* See call_plan.h. */
+int cplan_builtin_to_s_runs_first(Compiler *c, const char *cls) {
+  static const char *const hooks[] = { "method_added", "singleton_method_added", "inherited", "const_added", NULL };
+  for (int i = 0; hooks[i]; i++) if (name_user_defined(c, hooks[i])) return 0;
+  int k = comp_builtin_class_named(c, cls), found = 0;
+  /* (Object's or Kernel's own to_s answers for some builtin values too) */
+  if (cplan_builtin_overridden(c, "Object", "to_s") || cplan_builtin_overridden(c, "Kernel", "to_s")) return 0;
+  if (k < 0) return 0;
+  const NodeTable *nt = c->nt;
+  for (int j = 0, h = -1, b = elab_class_opening_body(c, k, 0, &h); b != -2; b = elab_class_opening_body(c, k, ++j, &h)) {
+    int n = 0;
+    const int *v = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &n) : NULL;
+    int mention = 0;
+    for (int i = 0; i < n; i++) {
+      int d = v[i];
+      NodeKind dk = nt_kind(nt, d);
+      if (dk == NK_DefNode && nt_ref(nt, d, "receiver") < 0 && sp_streq(nt_str(nt, d, "name"), "to_s")) {
+        /* (a to_s def that runs ahead of all of the program's code) */
+        for (int q = 0; q < i; q++) if (!stmt_declares(c, v[q], 0)) return 0;
+        if (nt_kind(nt, h) != NK_ClassNode || !module_header_declares(nt, h) || !top_stmt_runs_first(c, h)) return 0;
+        found = 1;
+      } else if (dk == NK_AliasMethodNode || (dk == NK_CallNode && sp_streq(nt_str(nt, d, "name"), "alias_method")) ||
+                 (dk != NK_DefNode && !stmt_declares(c, d, 0)))
+        mention = 1;
+    }
+    /* (any other statement in an opening may make a to_s the scan does not see) */
+    if (mention) return 0;
+    if (!v && b >= 0) return 0;
+  }
+  /* (each to_s method of the class's own is one of those defs: not one a
+     class_eval or define_method makes) */
+  int defs = 0;
+  for (int m = 0; m < c->nscopes; m++)
+    if (c->scopes[m].class_id == k && c->scopes[m].name && sp_streq(c->scopes[m].name, "to_s")) defs++;
+  return found && defs == found ? 1 : 0;
+}
+/* See call_plan.h. */
+int cplan_builtin_to_s_all_first(Compiler *c) {
+  static const char *const cls[] = { "Integer", "Float", "Symbol", "TrueClass", "FalseClass", "NilClass", "Range", "Time",
+                                     "MatchData", "Array", "Hash", "Regexp", "Rational", "Complex", "Proc", "String", NULL };
+  /* (a BEGIN body runs ahead of every statement, wherever it stands) */
+  NT_FOREACH_KIND(c->nt, NK_PreExecutionNode, u) { (void)u; return 0; }
+  for (int i = 0; cls[i]; i++) {
+    if (cplan_builtin_overridden(c, cls[i], "to_s") && !cplan_builtin_to_s_runs_first(c, cls[i])) return 0;
+    /* (puts asks a value for to_ary before it asks for to_s) */
+    if (cplan_builtin_overridden(c, cls[i], "to_ary")) return 0;
+  }
+  return 1;
+}
+/* See call_plan.h. */
+int cplan_stream_writer_own(Compiler *c) {
+  static const char *const names[] = { "puts", "print", "write", "<<", "printf", "putc", NULL };
+  for (int i = 0; i < c->nscopes; i++) {
+    const Scope *s = &c->scopes[i];
+    if (!s->name || s->class_id < 0 || s->class_id >= c->nclasses) continue;
+    const ClassInfo *k = &c->classes[s->class_id];
+    /* (a module, a reopened StringIO, or a class below one: StringIO#puts
+       hands such a class's write the value itself) */
+    if (!comp_class_is_module(c, k) && !k->is_native_class && k->nsub_root <= 0) continue;
+    /* (StringIO's own package and the builtins define these names too) */
+    int tier = s->def_node >= 0 ? nt_file_tier(c->nt, (int)nt_int(c->nt, s->def_node, "node_file", -1)) : SP_LIB_BUILTIN;
+    if (tier == SP_LIB_PACKAGE || tier == SP_LIB_BUILTIN) continue;
+    for (int j = 0; names[j]; j++)
+      if (sp_streq(s->name, names[j])) return 1;
+  }
+  /* (an alias, alias_method or define_method of the program's can also make
+     one of these names, with no scope of that name: any such call counts,
+     and so does one whose new name the scan cannot read) */
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, al) {
+    int tier = nt_file_tier(nt, (int)nt_int(nt, al, "node_file", -1));
+    if (tier == SP_LIB_PACKAGE || tier == SP_LIB_BUILTIN) continue;
+    const char *nn = nt_str(nt, nt_ref(nt, al, "new_name"), "value");
+    if (!nn) return 1;
+    for (int j = 0; names[j]; j++) if (sp_streq(nn, names[j])) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm) continue;
+    int n = 0;
+    const int *av = nt_call_args(nt, id, &n);
+    int first = 0;
+    if (sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send")) {
+      if (n < 1) continue;
+      NodeKind k0 = nt_kind(nt, av[0]);
+      nm = (k0 == NK_SymbolNode || k0 == NK_StringNode) ? nt_str(nt, av[0], k0 == NK_SymbolNode ? "value" : "unescaped") : NULL;
+      first = 1;
+    }
+    int tier = nt_file_tier(nt, (int)nt_int(nt, id, "node_file", -1));
+    if (tier == SP_LIB_PACKAGE || tier == SP_LIB_BUILTIN) continue;
+    if (!nm) return 1;
+    if (!sp_streq(nm, "alias_method") && !sp_streq(nm, "define_method")) continue;
+    if (n <= first) return 1;
+    NodeKind ak = nt_kind(nt, av[first]);
+    const char *nn = (ak == NK_SymbolNode || ak == NK_StringNode) ? nt_str(nt, av[first], ak == NK_SymbolNode ? "value" : "unescaped") : NULL;
+    if (!nn) return 1;
+    for (int j = 0; names[j]; j++) if (sp_streq(nn, names[j])) return 1;
+  }
+  return 0;
+}
 /* Does statement st of a body of class k, or of one above it, run before an
    instance of k can exist? Only declarations stand from the first opening of
    that class to st, and the program has no hook that runs in them. */

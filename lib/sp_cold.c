@@ -8719,16 +8719,20 @@ void sp_range_fend_max_raise(sp_Range r) {
 const char *sp_range_inspect(sp_Range r) {
   if (r.nobeg && r.noend)
     return r.excl ? (&("\xff" "nil...nil")[1]) : (&("\xff" "nil..nil")[1]);
-  return sp_range_str(r);
+  return sp_range_str_raw(r);
 }
-const char *sp_range_str(sp_Range r) {
+/* Range#to_s by the bounds' own digits (sp_range_str asks a reopened
+   Integer#to_s first); also the text of a RangeError, which CRuby writes
+   by inspect */
+const char *sp_range_str_raw(sp_Range r) {
   if (r.fe) {
     const char *dots = r.fe == 2 ? "..." : "..";
     return r.nobeg ? sp_sprintf("%s%s", dots, sp_float_to_s(r.fend))
                    : sp_sprintf("%lld%s%s", (long long)r.first, dots, sp_float_to_s(r.fend));
   }
   const char *dots = r.excl ? "..." : "..";
-  if (r.nobeg && r.noend) return dots;
+  /* (a marked literal: a caller may read its byte length) */
+  if (r.nobeg && r.noend) return r.excl ? SPL("...") : SPL("..");
   if (r.nobeg) return sp_sprintf("%s%lld", dots, (long long)r.last);
   if (r.noend)  return sp_sprintf("%lld%s", (long long)r.first, dots);
   return sp_sprintf("%lld%s%lld", (long long)r.first, dots, (long long)r.last);

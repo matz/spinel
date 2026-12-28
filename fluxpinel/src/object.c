@@ -3951,6 +3951,19 @@ static int fx_comparable(const char *op, sp_RbVal a, sp_RbVal b, sp_RbVal *out) 
      == by its bytes, whatever <=> the program wrote */
   if (eq && (!fx_is_a(a, comparable) || fx_is_string_class(fx_lookup_class(a)))) return 0;
   FxMethod *cmp = fx_find_method(fx_lookup_class(a), sp_sym_intern("<=>"));
+  /* plain Time falls through to its builtin compare unless <=> is reopened */
+  if (!tsub && a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_TIME) {
+    if (!cmp) return 0;
+    if (eq) {
+      if (b.tag == a.tag && b.v.p == a.v.p) { *out = sp_box_bool(1); return 1; }
+      *out = sp_box_bool(fx_time_eq_cmp(a, b, cmp));
+      return 1;
+    }
+  }
+  if (tsub && eq && cmp) {
+    *out = sp_box_bool(fx_time_eq_cmp(a, b, cmp));
+    return 1;
+  }
   if (!fx_is_a(a, comparable)) return 0;
   /* no <=> in the program: Object#<=>, 0 for the same object or for an
      == of the program that answers true (Comparable#== would come back
@@ -4068,7 +4081,8 @@ static sp_RbVal fx_hook_binop(const char *op, sp_RbVal a, sp_RbVal b, sp_bool *h
       return r;
     }
   }
-  if (!fx_is_fx_object(a)) return sp_box_nil();
+  if (!fx_is_fx_object(a) && !(a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_TIME && a.v.p && !strcmp(op, "==")))
+    return sp_box_nil();
   FX_HOOKED(r = fx_hook_binop_u(op, a, b, handled));
   return r;
 }

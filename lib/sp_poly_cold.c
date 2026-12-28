@@ -5466,6 +5466,19 @@ sp_bool sp_poly_eq_slow(sp_RbVal a, sp_RbVal b) { a = sp_arr_res(a); b = sp_arr_
     sp_bool eq;
     if (sp_class_eq_fn(b, a, &eq)) return eq;
   }
+  /* a Time whose reopening defines == or <=> (Comparable#==): call the hook
+     once per pair, so a reopened == that calls the builtin returns there */
+  if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_TIME && a.v.p && sp_user_binop_hook) {
+    SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
+    if (sp_poly_recur_mark_val(SP_POLY_RECUR_TIME_EQ, a.v.p, b)) return FALSE;
+    if (!sp_poly_recur_seen_val(SP_POLY_RECUR_EQ, a.v.p, b)) {
+      int _mark = sp_poly_recur_push_val(SP_POLY_RECUR_EQ, a.v.p, b);
+      sp_bool _h = FALSE;
+      sp_RbVal _u = sp_user_binop_hook("==", a, b, &_h);
+      sp_poly_recur_pop(_mark);
+      if (_h) return sp_poly_truthy(_u);
+    }
+  }
   /* a Time asks the <=> of a program object, 0 for equal (Comparable#== over Time#<=>); one that asks the Time
      back is not equal */
   if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_TIME && a.v.p && sp_poly_is_user_obj(b)) {

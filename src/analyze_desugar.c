@@ -75835,12 +75835,12 @@ int desugar_object_method_builtin_overrides(Compiler *c) {
       char osig[1024];
       if (!mo_params_sig(nt, odef, osig, sizeof osig)) continue;
       /* the overrides */
-      int ovr[32], ovc[32]; const char *ocls[32]; int no = 0, bad = 0;
+      int ovr[32], ovc[32]; const char *ocls[32]; int no = 0, bad = 0, left = 0;
       int lo = 0, hi = x.novr;
       while (lo < hi) { int mid = lo + (hi - lo) / 2; if (strcmp(x.ovr[mid].name, mname) < 0) lo = mid + 1; else hi = mid; }
       for (int e = lo; e < x.novr && sp_streq(x.ovr[e].name, mname); e++) {
         const MoOvr *o = &x.ovr[e];
-        if (sp_streq(o->g, "Proc") && mo_proc_aliases_builtin(nt, n0)) continue;
+        if (sp_streq(o->g, "Proc") && mo_proc_aliases_builtin(nt, n0)) { left = 1; continue; }
         if (mo_dispatch_arm(o->g) && !mo_vis_changed(&x, o->cn, mname)) continue;
         char sig[1024];
         if (!mo_params_sig(nt, o->def, sig, sizeof sig) || strcmp(sig, osig) != 0 ||
@@ -75849,6 +75849,17 @@ int desugar_object_method_builtin_overrides(Compiler *c) {
       }
       if (bad || no == 0) continue;
       nt_node_set_int(nt, odef, "fold_own", 1);   /* (cplan_root_split0) */
+      /* the classes whose def it holds, for the split default to send their values here (root_guard_classes) */
+      if (!left) {
+        char held[256];
+        size_t o = 0;
+        for (int q = 0; q < no; q++) {
+          int dup = 0;
+          for (int r = 0; r < q; r++) if (sp_streq(ocls[r], ocls[q])) dup = 1;
+          if (!dup) o += (size_t)snprintf(held + o, sizeof held - o, "%s%s", o ? "," : "", ocls[q]);
+        }
+        nt_node_set_str(nt, odef, "fold_classes", held);
+      }
       mo_fold_defaults(c, nt, odef, ovr, ocls, no);
       /* if is_a?(A) then A's body elsif ... else Object's body end */
       int obody = nt_ref(nt, odef, "body");

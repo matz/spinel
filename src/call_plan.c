@@ -2139,8 +2139,11 @@ int cplan_root_split0(Compiler *c, int id, TyKind ret) {
   if (!name || sp_streq(name, "freeze")) return 0;
   int mi = cplan_root_default(c, id, ahead, NULL, CPLAN_ROOT_AHEAD, &nahead);
   /* (a method that holds a builtin class's def of the name as a branch, Rational's to_i, answers that class's values too) */
-  if (mi >= 0 && root_name_both(c, name) && ((c->guard_names && sp_strset_has((const SpStrSet *)c->guard_names, name)) || nt_int(c->nt, c->scopes[mi].def_node, "fold_own", 0)))
-    return 0;
+  if (mi >= 0 && root_name_both(c, name) && ((c->guard_names && sp_strset_has((const SpStrSet *)c->guard_names, name)) || nt_int(c->nt, c->scopes[mi].def_node, "fold_own", 0))) {
+    /* (the default sends the values of the classes it holds there, where it knows them all) */
+    const char *held[8];
+    if (!root_guard_classes(c, name, held)) return 0;
+  }
   /* (a method that yields, or one with no value for a typed slot, stays with the plain default) */
   return mi >= 0 && nahead > 0 && !c->scopes[mi].yields && (ret == TY_POLY || !method_is_void(&c->scopes[mi]));
 }
@@ -12771,6 +12774,23 @@ int root_guard_admits(Compiler *c, int k, const char *qm, const char *bcls) {
 int root_guard_classes(Compiler *c, const char *qm, const char **out) {
   static const char *const G[] = { "Regexp", "Proc", "Date", "DateTime", "Rational", "Complex", NULL };
   int n = 0, oc = comp_core_class(c, CORE_OBJECT);
+  /* (Object's own def, which took those classes' as branches: desugar_object_method_builtin_overrides) */
+  int mi = oc >= 0 ? call_target(c, -1, oc, qm, CT_OWN, NULL) : -1;
+  const char *held = mi >= 0 ? nt_str(c->nt, c->scopes[mi].def_node, "fold_classes") : NULL;
+  if (held) {
+    static const char *const H[] = { "Hash", "Array", "TrueClass", "FalseClass", "Time", "Range",
+      "Regexp", "Proc", "Date", "DateTime", "Rational", "Complex", "Exception", NULL };   /* (mo_override_class's) */
+    for (const char *e = held; *e;) {
+      size_t l = strcspn(e, ",");
+      for (int g = 0; H[g]; g++) {
+        if (strlen(H[g]) != l || strncmp(H[g], e, l)) continue;
+        if (n >= 8) return 0;
+        out[n++] = H[g];
+      }
+      e += l + (e[l] == ',');
+    }
+    return n;
+  }
   if (!root_guard_marked(c, qm) || root_name_both(c, qm)) return 0;
   for (int g = 0; G[g]; g++) if (root_guard_admits(c, oc, qm, G[g])) out[n++] = G[g];
   return n;

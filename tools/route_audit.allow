@@ -4,7 +4,7 @@
 # LOOKUP only that lookup of the function is by name, with =NAME only the
 # lookups whose name argument is NAME.
 files: src/analyze_desugar_masgn.c
-files: src/analyze.c src/analyze_capture.c src/analyze_cls.c src/analyze_desugar.c src/analyze_desugar_sce.c src/analyze_ie.c src/analyze_infer.c
+files: src/analyze.c src/analyze_capture.c src/analyze_cls.c src/analyze_desugar.c src/analyze_desugar_sce.c src/analyze_ie.c src/analyze_infer.c src/analyze_obj_array.c
 files: src/analyze_strict.c
 files: src/analyze_infer_recv.c src/analyze_nil.c src/analyze_pass.c
 files: src/analyze_narrow.c
@@ -38,7 +38,7 @@ src/analyze_desugar.c enum_name_alias_check whether the receiver's class has a m
 src/analyze_desugar.c send_any_class_owns which classes answer a send-family name
 src/analyze_ie.c ie_poly_self_classes which classes answer the name
 src/analyze.c mixin_call_guarded which classes answer the name
-src/analyze.c oa_copy_name which classes define dup or clone (a program's own may answer anything)
+src/analyze_obj_array.c oa_copy_name which classes define dup or clone (a program's own may answer anything)
 src/analyze.c mixin_earlier_reaches which modules answer the name
 src/analyze.c refuse_mixin_after_calls which classes and modules answer the name
 src/analyze_cls.c cf_arms which classes answer the name
@@ -237,7 +237,7 @@ src/analyze.c desugar_builtin_method_obj a Symbol argument's method, and its wra
 src/analyze.c desugar_missing_method_obj a Symbol argument's helpers, found by their hidden names
 src/analyze.c desugar_kernel_method_block_arg a Symbol argument's method
 src/analyze.c dyn_method_prints a Symbol argument's method
-src/analyze.c oa_printer_takes_args whether the program defines a method of a printer's name
+src/analyze_obj_array.c oa_printer_takes_args whether the program defines a method of a printer's name
 src/analyze.c dyn_reach_value a String argument's method
 
 # a method, alias, member or mixin being registered, by its own name (an

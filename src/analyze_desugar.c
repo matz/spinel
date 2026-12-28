@@ -44041,7 +44041,9 @@ int desugar_builtin_splat_forward(Compiler *c) {
        builtin that reaches no such method takes the builtin's counts) */
     if (nt_int(nt, id, "spl_typed_wait", 0) && !g_infer_optimistic) {
       TyKind wt = infer_type(c, recv);
-      if ((ty_is_array(wt) || ty_is_obj_array(wt) || ty_is_hash(wt) || ty_is_string(wt)) &&
+      /* (a String's start_with? and end_with? spread a list of any length themselves) */
+      int affix = sp_streq(nm, "start_with?") || sp_streq(nm, "end_with?");
+      if ((ty_is_array(wt) || ty_is_obj_array(wt) || ty_is_hash(wt) || (ty_is_string(wt) && !affix)) &&
           !recv_may_reach_program_method(c, id, wt, nm)) {
         nt_node_set_int(nt, id, "spl_typed_wait", 0);
         nt_node_set_int(nt, id, "spl_recv_typed", 1);

@@ -10,6 +10,8 @@ class Own
   def key?(*a) = [:key?, a]
   def gsub(*a) = [:gsub, a]
   def join(*a) = [:join, a]
+  def start_with?(*a) = [:start_with?, a]
+  def end_with?(*a) = [:end_with?, a]
 end
 def try(l)
   r = begin; yield; rescue StandardError => e; e.class; end
@@ -64,3 +66,8 @@ class Held
   def go = [[7, 8].fetch(*@l), [7, 8].fetch(*(@l << 9)), @l]
 end
 p Held.new.go
+
+# a String takes any number of prefixes
+def many = ["z"] * 9 + ["a"]
+s = "aba"
+try("affix") { [s.start_with?(*many), s.end_with?(*many), s.start_with?(*strs), s.start_with?(*none), o.start_with?(*many), o.end_with?(*strs)] }

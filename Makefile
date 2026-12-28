@@ -127,53 +127,140 @@ SPINEL = bin/spinel
 # them recorded already, and the two cost nothing there. Not for a Windows
 # target, a cross-build from Linux included (CC=x86_64-w64-mingw32-gcc):
 # Windows has no libdl, and the probe would answer "no" there.
-SP_OSSL_PROBE_LIBS := $(if $(filter Windows_NT,$(OS))$(findstring -w64-mingw32-,$(CC)),,$(if $(filter Linux,$(shell uname -s)),-ldl -lpthread))
-SP_OSSL_PROBE = $(shell d=$$(mktemp -d) && printf '\043include <openssl/ssl.h>\nint main(void){return TLS_client_method()!=0;}\n' > $$d/p.c 2>/dev/null && $(CC) $(1) $$d/p.c -lssl -lcrypto $(SP_OSSL_PROBE_LIBS) -o $$d/p >/dev/null 2>&1 && $(CC) $(1) $(SEC_FLAGS) -fsyntax-only -Ilib -Ipackages/openssl packages/openssl/sp_openssl.c >/dev/null 2>&1 && echo yes; rm -rf $$d)
-OPENSSL_AVAILABLE := $(call SP_OSSL_PROBE,)
-ifneq ($(OPENSSL_AVAILABLE),yes)
-# `brew --prefix` first: it knows a non-default HOMEBREW_PREFIX, which the
-# default pair below does not. The pair is the fallback for a host with
-# the install but without brew on PATH (a CI image that untars it, say).
-# There too openssl@3 comes first, then the unversioned keg, then the last
-# versioned one: a host can have openssl@4 and no openssl@3.
+SP_HASH := \#
+sp_mk_sh_val = $(subst ','\'',$(subst $(SP_HASH),\$(SP_HASH),$(subst $$,$$$$,$(1))))
+sp_prepend_path = $(if $(findstring :$(1):,:$(2):),$(2),$(1)$(if $(2),:$(2)))
+SP_OSSL_PROBE_LIBS := $(if $(IS_WINDOWS),,$(if $(filter Linux,$(HOST_UNAME)),-ldl -lpthread))
+SP_ORIG_ENV_SH = $(if $(SP_ORIG_CPATH),CPATH='$(subst ','\'',$(SP_ORIG_CPATH))'; export CPATH,unset CPATH); $(if $(SP_ORIG_LIBRARY_PATH),LIBRARY_PATH='$(subst ','\'',$(SP_ORIG_LIBRARY_PATH))'; export LIBRARY_PATH,unset LIBRARY_PATH);
+SP_OSSL_PROBE = $(shell $(SP_ORIG_ENV_SH) d=$$(mktemp -d) && printf '\043include <openssl/ssl.h>\nint main(void){return TLS_client_method()!=0;}\n' > $$d/p.c 2>/dev/null && $(CC) $(1) $$d/p.c -lssl -lcrypto $(SP_OSSL_PROBE_LIBS) -o $$d/p >/dev/null 2>&1 && $(CC) $(1) $(SEC_FLAGS) -fsyntax-only -Ilib -Ipackages/openssl packages/openssl/sp_openssl.c >/dev/null 2>&1 && echo yes; rm -rf $$d)
 HOMEBREW_PREFIXES := /opt/homebrew /usr/local
-OPENSSL_PREFIX := $(firstword $(wildcard \
-    $(shell brew --prefix openssl@3 2>/dev/null) \
-    $(shell brew --prefix openssl 2>/dev/null) \
-    $(HOMEBREW_PREFIXES:%=%/opt/openssl@3) \
-    $(HOMEBREW_PREFIXES:%=%/opt/openssl)) \
-    $(foreach p,$(HOMEBREW_PREFIXES),$(lastword $(sort $(wildcard $(p)/opt/openssl@*)))))
-ifneq ($(OPENSSL_PREFIX),)
-OPENSSL_CPPFLAGS := -I$(OPENSSL_PREFIX)/include
-OPENSSL_LDFLAGS  := -L$(OPENSSL_PREFIX)/lib
-OPENSSL_AVAILABLE := $(call SP_OSSL_PROBE,$(OPENSSL_CPPFLAGS) $(OPENSSL_LDFLAGS))
-ifeq ($(OPENSSL_AVAILABLE),yes)
-# The compiler shells out to cc for a program's final link, and the -lssl
-# that openssl.rb's ffi_lib puts on that line needs the -L too. Exported
-# rather than threaded through each recipe because the link happens inside
-# `bin/spinel`, one process further down. Set ONLY on a host that needed a
-# prefix, so a default host's environment is untouched.
-export CPATH := $(OPENSSL_PREFIX)/include$(if $(CPATH),:$(CPATH))
-export LIBRARY_PATH := $(OPENSSL_PREFIX)/lib$(if $(LIBRARY_PATH),:$(LIBRARY_PATH))
-# LIBRARY_PATH is the LINKER's search path; it says nothing to the loader.
-# On macOS that is enough -- a Homebrew dylib's install name is absolute
-# (`otool -D` on libssl.dylib prints the keg path), so a linked binary
-# already knows where to find it at run time. An ELF host is the other way
-# round: the -L leaves no RUNPATH behind, so a package test would link and
-# then die at exec with `libssl.so.3: cannot open shared object file`. Same
-# reason as the two above for being an export rather than a flag -- the run
-# is a child process of the test recipe.
-export LD_LIBRARY_PATH := $(OPENSSL_PREFIX)/lib$(if $(LD_LIBRARY_PATH),:$(LD_LIBRARY_PATH))
-# The exports above live only as long as `make`: a `spinel` run afterwards
-# (or `spin build`) linked `-lssl` with no -L and failed with `library
-# 'ssl' not found` (#7191). The probed directory is recorded in the
-# compiler (spinel_rev.h), which puts it beside the package's -l flags.
-# Exported too: a `$(MAKE)` from a recipe (`make gate`) inherits the CPATH
-# and LIBRARY_PATH above, so its own first probe passes without a prefix
-# and this block is skipped there; it reads the directory from the
-# environment instead of rewriting spinel_rev.h with an empty one.
-export SPINEL_OPENSSL_LIBDIR := $(OPENSSL_PREFIX)/lib
+SP_PROBE_CACHE ?= build/.probe.mk
+
+ifeq (,$(SP_SKIP_PROBES))
+# Cache system library and compiler-flag probes in $(SP_PROBE_CACHE) keyed on
+# toolchain + target + caller search paths so repeated builds and sub-makes
+# skip redundant compile/link/brew/pkg-config probes. `make clean` removes it.
+ifeq ($(origin SP_ORIG_CPATH),undefined)
+  export SP_ORIG_CPATH := $(CPATH)
 endif
+ifeq ($(origin SP_ORIG_LIBRARY_PATH),undefined)
+  export SP_ORIG_LIBRARY_PATH := $(LIBRARY_PATH)
+endif
+SP_PROBE_VARS := OPENSSL_AVAILABLE OPENSSL_PREFIX OPENSSL_CPPFLAGS OPENSSL_LDFLAGS LIBFFI_CPPFLAGS LIBFFI_LIBDIR FFI_AVAILABLE SQLITE3_CFLAGS SQLITE3_LIBS SQLITE3_AVAILABLE RT_NO_SPEC_CALLS
+SP_PROBE_OVERRIDDEN := $(filter-out undefined file,$(foreach v,$(SP_PROBE_VARS),$(origin $(v))))
+SP_USE_PROBE_CACHE := $(if $(SP_PROBE_CACHE),$(if $(filter openssl-prefix-show,$(MAKECMDGOALS)),,$(if $(SP_PROBE_OVERRIDDEN),,1)))
+SP_PROBE_SRC_FILES := $(sort $(filter-out lib/spinel_rt_responds_generated.h,$(wildcard lib/*.h lib/spinel/*.h packages/openssl/*.[ch] packages/ffi/*.[ch])) $(PLATFORM_HDRS))
+SP_PROBE_KEY := $(if $(SP_USE_PROBE_CACHE),$(shell { printf '%s\n' '$(subst ','\'',$(CC)|$(SEC_FLAGS)|$(PLATFORM_FLAGS)|$(SPINEL_INT_BITS)|$(HOST_UNAME)|$(SP_ORIG_CPATH)|$(SP_ORIG_LIBRARY_PATH)|$(C_INCLUDE_PATH)|$(SDKROOT)|$(HOMEBREW_PREFIXES)|$(HOMEBREW_PREFIX)|$(PKG_CONFIG_PATH)|$(PKG_CONFIG_LIBDIR)|$(PATH))'; cat $(SP_PROBE_SRC_FILES) 2>/dev/null; } | cksum | awk '{print $$1 "-" $$2}'))
+SP_USE_PROBE_CACHE := $(if $(SP_PROBE_KEY),$(SP_USE_PROBE_CACHE))
+ifneq ($(SP_USE_PROBE_CACHE),)
+  -include $(SP_PROBE_CACHE)
+endif
+ifneq ($(if $(SP_USE_PROBE_CACHE),$(strip $(SP_CACHED_PROBE_KEY)),__no_cache__),$(if $(SP_USE_PROBE_CACHE),$(SP_PROBE_KEY),__force__))
+  OPENSSL_PREFIX :=
+  OPENSSL_CPPFLAGS :=
+  OPENSSL_LDFLAGS :=
+  OPENSSL_AVAILABLE := $(call SP_OSSL_PROBE,)
+  ifneq ($(OPENSSL_AVAILABLE),yes)
+    # `brew --prefix` first: it knows a non-default HOMEBREW_PREFIX, which the
+    # default pair below does not. The pair is the fallback for a host with
+    # the install but without brew on PATH (a CI image that untars it, say).
+    # There too openssl@3 comes first, then the unversioned keg, then the last
+    # versioned one: a host can have openssl@4 and no openssl@3.
+    OPENSSL_PREFIX := $(firstword $(wildcard \
+        $(shell brew --prefix openssl@3 2>/dev/null) \
+        $(shell brew --prefix openssl 2>/dev/null) \
+        $(HOMEBREW_PREFIXES:%=%/opt/openssl@3) \
+        $(HOMEBREW_PREFIXES:%=%/opt/openssl)) \
+        $(foreach p,$(HOMEBREW_PREFIXES),$(lastword $(sort $(wildcard $(p)/opt/openssl@*)))))
+    ifneq ($(OPENSSL_PREFIX),)
+      OPENSSL_CPPFLAGS := -I$(OPENSSL_PREFIX)/include
+      OPENSSL_LDFLAGS  := -L$(OPENSSL_PREFIX)/lib
+      OPENSSL_AVAILABLE := $(call SP_OSSL_PROBE,$(OPENSSL_CPPFLAGS) $(OPENSSL_LDFLAGS))
+    endif
+  endif
+  # ffi is glue over the SYSTEM libffi (and dlopen), so like openssl it is built
+  # only where the headers are: without its object `require "ffi"` is the
+  # builtin FFI DSL's, as before the package. -lffi reaches the link line
+  # through ffi.rb's ffi_lib. The probe compiles the real file.
+  LIBFFI_PREFIX := $(firstword $(wildcard $(shell brew --prefix libffi 2>/dev/null)))
+  LIBFFI_CPPFLAGS := $(shell pkg-config --cflags libffi 2>/dev/null)
+  LIBFFI_LIBDIR := $(patsubst -L%,%,$(firstword $(filter -L%,$(shell pkg-config --libs-only-L libffi 2>/dev/null))))
+  # No pkg-config entry: a Homebrew keg is still a known place to look.
+  ifeq ($(strip $(LIBFFI_CPPFLAGS)$(LIBFFI_LIBDIR)),)
+    ifneq ($(LIBFFI_PREFIX),)
+      LIBFFI_CPPFLAGS := -I$(LIBFFI_PREFIX)/include
+      LIBFFI_LIBDIR := $(LIBFFI_PREFIX)/lib
+    endif
+  endif
+  # The package lays out pointers and `long` as 64-bit: not on a 32-bit target.
+  ifeq ($(SPINEL_INT_BITS),32)
+    FFI_AVAILABLE := no
+  else
+    # The probe's scratch is under build/, not mktemp's: a sandboxed build whose
+    # temporary directory is not writable answered "no" here, and left sp_ffi.o
+    # unbuilt with no word of it (#12868). PID-unique directory avoids races under
+    # parallel sub-makes. PLATFORM_FLAGS: on Windows, the shim headers (lib/win32).
+    FFI_AVAILABLE := $(shell $(SP_ORIG_ENV_SH) d=build/.ffi-probe.$$$$ && mkdir -p $$d && printf 'int main(void){return 0;}\n' > $$d/p.c 2>/dev/null && $(CC) $$d/p.c $(if $(LIBFFI_LIBDIR),-L$(LIBFFI_LIBDIR)) -lffi -o $$d/p >/dev/null 2>&1 && $(CC) $(LIBFFI_CPPFLAGS) $(PLATFORM_FLAGS) -fsyntax-only -Ilib -Ipackages/ffi packages/ffi/sp_ffi.c >/dev/null 2>&1 && echo yes; rm -rf $$d)
+  endif
+  SQLITE3_CFLAGS := $(shell pkg-config --cflags sqlite3 2>/dev/null)
+  SQLITE3_LIBS := $(shell pkg-config --libs sqlite3 2>/dev/null || echo -lsqlite3)
+  SQLITE3_AVAILABLE := $(shell $(SP_ORIG_ENV_SH) d=$$(mktemp -d) && printf '\043include <sqlite3.h>\nint main(void){return sqlite3_libversion_number()==0;}\n' > $$d/p.c 2>/dev/null && $(CC) $(SQLITE3_CFLAGS) $$d/p.c $(SQLITE3_LIBS) -o $$d/p >/dev/null 2>&1 && echo yes; rm -rf $$d)
+  # GCC 16 at -O2 turns a call through a function pointer loaded from a structure
+  # into a direct reference to the function it guesses is stored there. The
+  # reference holds the function's section in the link: through a Hash's default
+  # proc, the startup hook sp_json_symbolize kept boxed equality and its Bignum
+  # arm in a program that uses neither (test/small-target/no_bigint_boxed.rb:
+  # 652 KB of text with --no-bigint, 353 without the references).
+  # Empty for a compiler that does not take the option.
+  RT_NO_SPEC_CALLS := $(shell $(CC) -Werror -fno-speculatively-call-stored-functions -x c -c /dev/null -o /dev/null >/dev/null 2>&1 && echo -fno-speculatively-call-stored-functions)
+  ifneq ($(SP_USE_PROBE_CACHE),)
+    SP_PROBE_SAVED := $(shell ( mkdir -p '$(subst ','\'',$(dir $(SP_PROBE_CACHE)))' && t='$(subst ','\'',$(SP_PROBE_CACHE)).tmp.'$$$$ && { \
+      printf 'SP_CACHED_PROBE_KEY := %s\n' '$(SP_PROBE_KEY)'; \
+      printf 'OPENSSL_AVAILABLE := %s\n' '$(call sp_mk_sh_val,$(OPENSSL_AVAILABLE))'; \
+      printf 'OPENSSL_PREFIX := %s\n' '$(call sp_mk_sh_val,$(OPENSSL_PREFIX))'; \
+      printf 'OPENSSL_CPPFLAGS := %s\n' '$(call sp_mk_sh_val,$(OPENSSL_CPPFLAGS))'; \
+      printf 'OPENSSL_LDFLAGS := %s\n' '$(call sp_mk_sh_val,$(OPENSSL_LDFLAGS))'; \
+      printf 'LIBFFI_CPPFLAGS := %s\n' '$(call sp_mk_sh_val,$(LIBFFI_CPPFLAGS))'; \
+      printf 'LIBFFI_LIBDIR := %s\n' '$(call sp_mk_sh_val,$(LIBFFI_LIBDIR))'; \
+      printf 'FFI_AVAILABLE := %s\n' '$(call sp_mk_sh_val,$(FFI_AVAILABLE))'; \
+      printf 'SQLITE3_CFLAGS := %s\n' '$(call sp_mk_sh_val,$(SQLITE3_CFLAGS))'; \
+      printf 'SQLITE3_LIBS := %s\n' '$(call sp_mk_sh_val,$(SQLITE3_LIBS))'; \
+      printf 'SQLITE3_AVAILABLE := %s\n' '$(call sp_mk_sh_val,$(SQLITE3_AVAILABLE))'; \
+      printf 'RT_NO_SPEC_CALLS := %s\n' '$(call sp_mk_sh_val,$(RT_NO_SPEC_CALLS))'; \
+    } > "$$t" && mv "$$t" '$(subst ','\'',$(SP_PROBE_CACHE))' || rm -f "$$t" ) 2>/dev/null)
+  endif
+endif
+ifeq ($(OPENSSL_AVAILABLE),yes)
+  ifneq ($(OPENSSL_PREFIX),)
+    # The compiler shells out to cc for a program's final link, and the -lssl
+    # that openssl.rb's ffi_lib puts on that line needs the -L too. Exported
+    # rather than threaded through each recipe because the link happens inside
+    # `bin/spinel`, one process further down. Set ONLY on a host that needed a
+    # prefix, so a default host's environment is untouched.
+    export CPATH := $(call sp_prepend_path,$(OPENSSL_PREFIX)/include,$(CPATH))
+    export LIBRARY_PATH := $(call sp_prepend_path,$(OPENSSL_PREFIX)/lib,$(LIBRARY_PATH))
+    # LIBRARY_PATH is the LINKER's search path; it says nothing to the loader.
+    # On macOS that is enough -- a Homebrew dylib's install name is absolute
+    # (`otool -D` on libssl.dylib prints the keg path), so a linked binary
+    # already knows where to find it at run time. An ELF host is the other way
+    # round: the -L leaves no RUNPATH behind, so a package test would link and
+    # then die at exec with `libssl.so.3: cannot open shared object file`. Same
+    # reason as the two above for being an export rather than a flag -- the run
+    # is a child process of the test recipe.
+    export LD_LIBRARY_PATH := $(call sp_prepend_path,$(OPENSSL_PREFIX)/lib,$(LD_LIBRARY_PATH))
+    # The exports above live only as long as `make`: a `spinel` run afterwards
+    # (or `spin build`) linked `-lssl` with no -L and failed with `library
+    # 'ssl' not found` (#7191). The probed directory is recorded in the
+    # compiler (spinel_rev.h), which puts it beside the package's -l flags.
+    export SPINEL_OPENSSL_LIBDIR := $(OPENSSL_PREFIX)/lib
+  endif
+endif
+# A libffi outside the default search path: the -lffi that ffi.rb's ffi_lib
+# puts on a program's link line, and the loader at run time, need the
+# directory too -- exported for the same reasons as OPENSSL_PREFIX's above.
+ifneq ($(LIBFFI_LIBDIR),)
+  export LIBRARY_PATH := $(call sp_prepend_path,$(LIBFFI_LIBDIR),$(LIBRARY_PATH))
+  export LD_LIBRARY_PATH := $(call sp_prepend_path,$(LIBFFI_LIBDIR),$(LD_LIBRARY_PATH))
 endif
 endif
 BUNDLED_NATIVE_OBJS = packages/json/sp_json.o packages/stringio/sp_stringio.o packages/strscan/sp_strscan.o packages/base64/sp_base64.o packages/tmpdir/sp_tmpdir.o packages/etc/sp_etc.o packages/syslog/sp_syslog.o packages/fcntl/sp_fcntl.o packages/rbconfig/sp_rbconfig.o packages/zlib/sp_zlib.o packages/pty/sp_pty.o
@@ -182,42 +269,8 @@ ifeq ($(OPENSSL_AVAILABLE),yes)
 # calls into it: see native_module_on_call in src/codegen.c)
 BUNDLED_NATIVE_OBJS += packages/openssl/sp_openssl.o packages/openssl/sp_openssl_ssl.o
 endif
-# Only the OpenSSL path above is recorded in the compiler. A build of
-# bin/spinel alone needs neither the ffi package nor the sqlite3 extension.
-ifneq ($(MAKECMDGOALS),$(SPINEL))
-# ffi is glue over the SYSTEM libffi (and dlopen), so like openssl it is built
-# only where the headers are: without its object `require "ffi"` is the
-# builtin FFI DSL's, as before the package. -lffi reaches the link line
-# through ffi.rb's ffi_lib. The probe compiles the real file.
-LIBFFI_PREFIX := $(firstword $(wildcard $(shell brew --prefix libffi 2>/dev/null)))
-LIBFFI_CPPFLAGS := $(shell pkg-config --cflags libffi 2>/dev/null)
-LIBFFI_LIBDIR := $(patsubst -L%,%,$(firstword $(filter -L%,$(shell pkg-config --libs-only-L libffi 2>/dev/null))))
-# No pkg-config entry: a Homebrew keg is still a known place to look.
-ifeq ($(strip $(LIBFFI_CPPFLAGS)$(LIBFFI_LIBDIR)),)
-ifneq ($(LIBFFI_PREFIX),)
-LIBFFI_CPPFLAGS := -I$(LIBFFI_PREFIX)/include
-LIBFFI_LIBDIR := $(LIBFFI_PREFIX)/lib
-endif
-endif
-# The probe's scratch is under build/, not mktemp's: a sandboxed build whose
-# temporary directory is not writable answered "no" here, and left sp_ffi.o
-# unbuilt with no word of it (#12868). PLATFORM_FLAGS: on Windows, the
-# headers of the shim (lib/win32), which sp_ffi.c reads through sp_sched.h.
-FFI_AVAILABLE := $(shell d=build/.ffi-probe && mkdir -p $$d && printf 'int main(void){return 0;}\n' > $$d/p.c 2>/dev/null && $(CC) $$d/p.c $(if $(LIBFFI_LIBDIR),-L$(LIBFFI_LIBDIR)) -lffi -o $$d/p >/dev/null 2>&1 && $(CC) $(LIBFFI_CPPFLAGS) $(PLATFORM_FLAGS) -fsyntax-only -Ilib -Ipackages/ffi packages/ffi/sp_ffi.c >/dev/null 2>&1 && echo yes; rm -f build/.ffi-probe/p build/.ffi-probe/p.c)
-# A libffi outside the default search path: the -lffi that ffi.rb's ffi_lib
-# puts on a program's link line, and the loader at run time, need the
-# directory too -- exported for the same reasons as OPENSSL_PREFIX's above.
-ifneq ($(LIBFFI_LIBDIR),)
-export LIBRARY_PATH := $(LIBFFI_LIBDIR)$(if $(LIBRARY_PATH),:$(LIBRARY_PATH))
-export LD_LIBRARY_PATH := $(LIBFFI_LIBDIR)$(if $(LD_LIBRARY_PATH),:$(LD_LIBRARY_PATH))
-endif
-# The package lays out pointers and `long` as 64-bit: not on a 32-bit target.
-ifeq ($(SPINEL_INT_BITS),32)
-FFI_AVAILABLE := no
-endif
 ifeq ($(FFI_AVAILABLE),yes)
 BUNDLED_NATIVE_OBJS += packages/ffi/sp_ffi.o
-endif
 endif
 # A package the target has no such facility for (pty on Windows, as CRuby
 # builds no ext/pty there): PLATFORM_NO_PKG_OBJS, set by win32.mk.
@@ -238,11 +291,6 @@ PKG_MT_FLAGS = -DSP_THREADS -ftls-model=initial-exec
 # archive and the libraries, which the driver and RUN_ONE_TEST link. racc's
 # cparse needs nothing of the system; sqlite3 is built where pkg-config
 # finds libsqlite3, and `require "sqlite3"` fails to load elsewhere.
-ifneq ($(MAKECMDGOALS),$(SPINEL))
-SQLITE3_CFLAGS := $(shell pkg-config --cflags sqlite3 2>/dev/null)
-SQLITE3_LIBS := $(shell pkg-config --libs sqlite3 2>/dev/null || echo -lsqlite3)
-SQLITE3_AVAILABLE := $(shell d=$$(mktemp -d) && printf '\043include <sqlite3.h>\nint main(void){return sqlite3_libversion_number()==0;}\n' > $$d/p.c 2>/dev/null && $(CC) $(SQLITE3_CFLAGS) $$d/p.c $(SQLITE3_LIBS) -o $$d/p >/dev/null 2>&1 && echo yes; rm -rf $$d)
-endif
 BUNDLED_CEXT_PKGS := racc
 ifeq ($(SQLITE3_AVAILABLE),yes)
 BUNDLED_CEXT_PKGS += sqlite3
@@ -273,36 +321,26 @@ GEMS_URL ?= https://rubygems.org
 GEMS_URL_SH = $(subst ','\'',$(GEMS_URL))
 GEMS_URL_SHOWN = $(if $(findstring @,$(GEMS_URL)),GEMS_URL,$(GEMS_URL_SH))
 
-# Download the pre-built Prism gem from rubygems.org and extract its C
-# sources (the .gem ships the generated headers -- no rake/bundler needed).
-vendor/prism/include/prism/diagnostic.h:
-	@mkdir -p vendor/prism
-	@echo 'Fetching prism v$(PRISM_VERSION) from $(GEMS_URL_SHOWN)...'
-	@tmpdir=$$(mktemp -d); \
-	 if curl -fsSL -o $$tmpdir/prism-$(PRISM_VERSION).gem '$(GEMS_URL_SH)/gems/prism-$(PRISM_VERSION).gem' && \
-	    tar -xf $$tmpdir/prism-$(PRISM_VERSION).gem -C $$tmpdir data.tar.gz && \
-	    tar -xzf $$tmpdir/data.tar.gz -C vendor/prism; then rm -rf $$tmpdir; \
-	 else rm -rf $$tmpdir; rm -f $@; \
-	   echo 'Error: could not fetch or unpack $(GEMS_URL_SHOWN)/gems/prism-$(PRISM_VERSION).gem.'; \
+# Download a pre-built gem from rubygems.org and extract its bundled C sources
+# (the .gem ships the generated headers -- no rake/bundler needed).
+# $(1)=gem name, $(2)=version, $(3)=sentinel header path
+define FETCH_GEM
+$(3):
+	@mkdir -p vendor/$(1)
+	@echo 'Fetching $(1) v$(2) from $$(GEMS_URL_SHOWN)...'
+	@tmpdir=$$$$(mktemp -d); \
+	 if curl -fsSL -o $$$$tmpdir/$(1)-$(2).gem '$$(GEMS_URL_SH)/gems/$(1)-$(2).gem' && \
+	    tar -xf $$$$tmpdir/$(1)-$(2).gem -C $$$$tmpdir data.tar.gz && \
+	    tar -xzf $$$$tmpdir/data.tar.gz -C vendor/$(1); then rm -rf $$$$tmpdir; \
+	 else rm -rf $$$$tmpdir; rm -f $$@; \
+	   echo 'Error: could not fetch or unpack $$(GEMS_URL_SHOWN)/gems/$(1)-$(2).gem.'; \
 	   echo "  Set GEMS_URL to a rubygems.org mirror, or put the gem's C sources"; \
-	   echo "  (include/ and src/ of prism v$(PRISM_VERSION)) in vendor/prism."; \
+	   echo "  (include/ and src/ of $(1) v$(2)) in vendor/$(1)."; \
 	   exit 1; fi
-	@test -f $@ && echo "prism v$(PRISM_VERSION) ready at vendor/prism"
-
-# Same shape: download the rbs gem and extract its bundled C parser.
-vendor/rbs/include/rbs/parser.h:
-	@mkdir -p vendor/rbs
-	@echo 'Fetching rbs v$(RBS_VERSION) from $(GEMS_URL_SHOWN)...'
-	@tmpdir=$$(mktemp -d); \
-	 if curl -fsSL -o $$tmpdir/rbs-$(RBS_VERSION).gem '$(GEMS_URL_SH)/gems/rbs-$(RBS_VERSION).gem' && \
-	    tar -xf $$tmpdir/rbs-$(RBS_VERSION).gem -C $$tmpdir data.tar.gz && \
-	    tar -xzf $$tmpdir/data.tar.gz -C vendor/rbs; then rm -rf $$tmpdir; \
-	 else rm -rf $$tmpdir; rm -f $@; \
-	   echo 'Error: could not fetch or unpack $(GEMS_URL_SHOWN)/gems/rbs-$(RBS_VERSION).gem.'; \
-	   echo "  Set GEMS_URL to a rubygems.org mirror, or put the gem's C sources"; \
-	   echo "  (include/ and src/ of rbs v$(RBS_VERSION)) in vendor/rbs."; \
-	   exit 1; fi
-	@test -f $@ && echo "rbs v$(RBS_VERSION) ready at vendor/rbs"
+	@test -f $$@ && echo "$(1) v$(2) ready at vendor/$(1)"
+endef
+$(eval $(call FETCH_GEM,prism,$(PRISM_VERSION),vendor/prism/include/prism/diagnostic.h))
+$(eval $(call FETCH_GEM,rbs,$(RBS_VERSION),vendor/rbs/include/rbs/parser.h))
 
 # A source archive that builds with no network: the tree at HEAD as git sees
 # it, plus the two vendored parsers `make deps` would otherwise fetch from
@@ -328,8 +366,10 @@ dist: deps
 	@ls -l build/dist/$(DIST_NAME).tar.xz
 
 # Run Ruby after exporting the library search paths it may need.
+ifneq ($(or $(if $(SP_SKIP_PROBES),,1),$(filter value-edges-% node-kinds-% implied-calls-%,$(MAKECMDGOALS))),)
 ifeq ($(origin PRISM_DIR),undefined)
   PRISM_DIR := $(shell ruby -rprism -e 'puts $$LOADED_FEATURES.grep(/prism/).first.sub(%r{/lib/.*}, "")' 2>/dev/null)
+endif
 endif
 
 # If PRISM_DIR ended up empty (no vendor/prism, no gem), halt with a clear
@@ -350,6 +390,8 @@ endif
 # archives, started empty after every rebuild and in every other checkout.
 # ZERO_AR_DATE=1 makes ar write zero instead; GNU ar ignores the variable.
 AR_DET = ZERO_AR_DATE=1
+# Replace $@ from $$t only when content changed, avoiding spurious rebuilds.
+UPDATE_IF_CHANGED = if cmp -s $$t $@; then rm -f $$t; else mv $$t $@; fi
 
 # ---- Prism static library ----
 
@@ -357,7 +399,7 @@ build/prism/.flags: FORCE
 	@mkdir -p build/prism
 	@t=$@.tmp.$$$$; \
 	printf '%s\n%s\n' '$(PRISM_FLAGS)' '$(PRISM_OBJ)' > $$t; \
-	if cmp -s $$t $@; then rm -f $$t; else mv $$t $@; fi
+	$(UPDATE_IF_CHANGED)
 
 build/libprism.a: $(PRISM_OBJ) build/prism/.flags
 	@mkdir -p build
@@ -394,7 +436,7 @@ $(addsuffix /implied_calls.o,$(SPINEL_OBJ_DIRS)): src/implied_calls.inc
 $(addsuffix /types.o,$(SPINEL_OBJ_DIRS)): src/ty_traits.inc
 $(addsuffix /value_pos.o,$(SPINEL_OBJ_DIRS)): src/value_pos_arms.inc src/value_pos_edges.inc
 
-build/csrc/analyze_desugar.o build/csrc-work/analyze_desugar.o build/csrc/codegen_call.o build/csrc-work/codegen_call.o: $(wildcard src/*_method_names.inc)
+build/csrc/analyze_desugar.o build/csrc/codegen_call.o: $(wildcard src/*_method_names.inc)
 SPINEL_OBJ  = build/csrc/node_table.o build/csrc/types.o build/csrc/sp_buf.o build/csrc/compiler.o \
                build/csrc/analyze_narrow_int.o \
                build/csrc/ffi_spec.o build/csrc/ct_value.o build/csrc/ct_eval.o build/csrc/analyze_ct.o build/csrc/analyze_supermaker.o build/csrc/analyze_unused_block.o \
@@ -417,6 +459,8 @@ SPINEL_HDRS += src/method_table_check.h
 SPINEL_OBJ  += build/csrc/method_table_check.o
 # Lowering of respond_to? calls and probes.
 SPINEL_OBJ  += build/csrc/analyze_desugar_respond_to.o
+# Compile-time engine, platform, constant-pick, and visibility-section branch folding.
+SPINEL_OBJ  += build/csrc/analyze_desugar_engine.o
 # The operand-order record (order_plan.c; --dump-order).
 SPINEL_HDRS += src/order_plan.h
 SPINEL_OBJ  += build/csrc/order_plan.o
@@ -431,7 +475,7 @@ SPINEL_OBJ  += build/csrc/sha256.o
 # --incremental's native step: preprocess, split into units, build.
 SPINEL_HDRS += src/unit_cache.h src/pre_const.h
 SPINEL_OBJ  += build/csrc/unit_cache.o build/csrc/pre_const.o
-# Instrumented builds still use the shared header list.
+# share-check builds still use the shared header list.
 SPINEL_HDRS += src/ast_build.h src/timing.h
 
 build/csrc:
@@ -488,7 +532,7 @@ build/csrc/spinel_rev.h: FORCE | build/csrc
 	{ echo "#define SPINEL_BUILD_REV \"$$r\""; \
 	  echo "#define SPINEL_RELEASE \"$$d\""; \
 	  echo "#define SPINEL_OPENSSL_LIBDIR \"$(SPINEL_OPENSSL_LIBDIR)\""; } > $$t; \
-	if cmp -s $$t $@; then rm -f $$t; else mv $$t $@; fi
+	$(UPDATE_IF_CHANGED)
 
 build/csrc/main.o: build/csrc/spinel_rev.h
 
@@ -543,7 +587,7 @@ build/csrc/sp_rt_names.h: lib/spinel_rt_responds_generated.h $(SP_RT_NAME_SRC) |
     | sed 's/^sp_//' | cut -d_ -f1 | grep -v '^cext$$'; echo rb; } \
 	    | sort -u | sed 's/.*/  "&",/'; \
 	  echo "  NULL"; echo "};"; } > $$t; \
-	if cmp -s $$t $@; then rm -f $$t; else mv $$t $@; fi
+	$(UPDATE_IF_CHANGED)
 
 build/csrc/codegen_util.o: build/csrc/sp_rt_names.h
 
@@ -553,9 +597,8 @@ export SP_RBS_CFG = $(INLINE_RBS_CFLAGS)
 build/csrc/.rbs-cfg: FORCE | build/csrc
 	@t=$@.tmp.$$$$; \
 	printf '%s\n' "$$SP_RBS_CFG" > $$t; \
-	if cmp -s $$t $@; then rm -f $$t; else mv $$t $@; fi
+	$(UPDATE_IF_CHANGED)
 
-SP_PARSE_HDRS = src/node_kinds.inc src/well_known_syms.inc src/builtin_names.h src/spinel_parse_internal.h src/ct_value.h src/pre_const.h src/node_table.h src/types.h $(PLATFORM_HDRS)
 SP_PARSE_COMMON_OBJ = build/csrc/spinel_parse.o build/csrc/prism_eval.o build/csrc/sp_snippet.o build/csrc/parse_errors.o
 SP_PARSE_OBJ = $(SP_PARSE_COMMON_OBJ) build/csrc/inline_rbs.o
 SP_PARSE_NO_RBS_OBJ = $(SP_PARSE_COMMON_OBJ) build/csrc/inline_rbs_no_rbs.o
@@ -599,6 +642,7 @@ build/csrc/re_lit_check.o: src/re_lit_check.c $(RE_HDRS) | build/csrc
 # files -- which is what made it look like the compiler was ignoring an edit.
 RE_SRC = lib/regexp/re_compile.c lib/regexp/re_exec.c lib/regexp/re_utf8.c lib/regexp/unicase.c lib/regexp/re_spinel.c
 RE_OBJ = $(patsubst lib/regexp/%.c,build/regexp/%.o,$(RE_SRC))
+RE_MT_OBJ = $(patsubst lib/regexp/%.c,build/mt/regexp/%.o,$(RE_SRC))
 
 $(SPINEL_NO_RBS): $(SPINEL_OBJ) $(SP_PARSE_NO_RBS_OBJ) build/csrc/re_lit_check.o $(RE_OBJ) $(PRISM_LIB) $(PLATFORM_OBJ)
 	$(CC) $(CFLAGS) $(SPINEL_OBJ) $(SP_PARSE_NO_RBS_OBJ) build/csrc/re_lit_check.o $(RE_OBJ) $(PRISM_LIB) $(PLATFORM_OBJ) $(PLATFORM_LIBS) -lm $(LDFLAGS) $(SPINEL_LDFLAGS) -o $@
@@ -610,7 +654,7 @@ $(SPINEL_NO_RBS): $(SPINEL_OBJ) $(SP_PARSE_NO_RBS_OBJ) build/csrc/re_lit_check.o
 # `make pgo` starts from a clean compiler tree and takes about three builds'
 # worth of time. PGO_CC=... names the compiler if CC is not a plain gcc/clang.
 PGO_DIR  = $(CURDIR)/build/pgo
-PGO_IS_CLANG := $(findstring clang,$(shell $(CC) --version 2>/dev/null))
+PGO_IS_CLANG := $(if $(filter 1,$(CC_IS_CLANG)),clang,)
 ifneq ($(PGO_IS_CLANG),)
 PGO_GEN  = -fprofile-instr-generate=$(PGO_DIR)/spinel-%p.profraw
 PGO_USE  = -fprofile-instr-use=$(PGO_DIR)/spinel.profdata
@@ -657,6 +701,34 @@ $(SPINEL): $(SPINEL_OBJ) $(SP_PARSE_OBJ) build/csrc/re_lit_check.o $(RE_OBJ) $(P
 	@# (the installed command is `spinel` too). Best-effort; gitignored.
 	@ln -sf $@ spinel 2>/dev/null || cp $@ spinel 2>/dev/null || true
 
+# backtrace(3) is libexecinfo's on the BSDs (not for a Windows target, common.mk's test), for a link
+# of the runtime archive outside bin/spinel (add_host_libs adds it there)
+PLATFORM_LIBS += $(if $(IS_WINDOWS),,$(if $(filter FreeBSD NetBSD OpenBSD,$(HOST_UNAME)),-lexecinfo))
+# dladdr is libdl's before glibc 2.34
+SPINEL_TRACE_LIBS = $(if $(filter Linux,$(HOST_UNAME)),-ldl)
+# dlopen for the ext tests' hosts: libdl, which OpenBSD and NetBSD have none of (libc's)
+DL_LIBS = $(if $(filter OpenBSD NetBSD,$(HOST_UNAME)),,-ldl)
+# a line's trailing CR dropped: sed's \r is a GNU extension (OpenBSD's reads
+# it as r), so the CR comes from printf
+STRIP_CR = LC_ALL=C sed "s/$$(printf "\r")\$$//"
+
+# Generate compile + header-dep + link rules for an instrumented compiler
+# variant (`build/spinel-work`, `build/spinel-trace`, `build/spinel-san`):
+# $(1)=binary, $(2)=objdir, $(3)=cflags, $(4)=extra_objs, $(5)=parse_objs,
+# $(6)=extra_ldflags (before objects), $(7)=extra_libs (after objects)
+SPINEL_VARIANT_OBJS :=
+define SPINEL_VARIANT_RULES
+SPINEL_VARIANT_OBJS += $$(patsubst build/csrc/%.o,$(2)/%.o,$$(SPINEL_OBJ)) $(4)
+$(2)/%.o: src/%.c | build/csrc
+	@mkdir -p $(2)
+	$$(CC) $$(CFLAGS) $$(SPINEL_DEPFLAGS) $(3) -Isrc -Ibuild/csrc -I$$(PRISM_INC) -c $$< -o $$@
+$(2)/main.o: build/csrc/spinel_rev.h
+$(2)/codegen_util.o: build/csrc/sp_rt_names.h
+$(2)/analyze_desugar.o $(2)/codegen_call.o: $$(wildcard src/*_method_names.inc)
+$(1): $$(patsubst build/csrc/%.o,$(2)/%.o,$$(SPINEL_OBJ)) $(4) $(5) build/csrc/re_lit_check.o $$(RE_OBJ) $$(PRISM_LIB) $$(INLINE_RBS_LIBS) $$(PLATFORM_OBJ)
+	$$(CC) $$(CFLAGS) $(6) $$^ $$(PLATFORM_LIBS) -lm $$(LDFLAGS) $$(SPINEL_LDFLAGS) $(7) -o $$@
+endef
+
 # The compiler again with SP_WORK_COUNT: every node access counts one unit and
 # the total is printed at exit (see NT_WORK in src/node_table.h). Only the
 # scaling test uses it; -O1 because the count does not depend on optimization.
@@ -667,17 +739,7 @@ SPINEL_WORK = build/spinel-work
 # that compare small differences (block conditions: about 15000 units at 2x)
 # past their limits. The generated C does not depend on it.
 SPINEL_WORK_RUN = $(shell setarch $$(uname -m) -R true >/dev/null 2>&1 && echo "setarch $$(uname -m) -R") $(SPINEL_WORK)
-SPINEL_WORK_OBJ = $(patsubst build/csrc/%.o,build/csrc-work/%.o,$(SPINEL_OBJ))
-build/csrc-work/%.o: src/%.c $(SPINEL_HDRS) | build/csrc
-	@mkdir -p build/csrc-work
-	$(CC) $(CFLAGS) -O1 -DSP_WORK_COUNT -Isrc -Ibuild/csrc -I$(PRISM_INC) -c $< -o $@
-# the generated headers, as for the plain objects above: without the second,
-# `make build/spinel-work` (or `make scale-test`) in a fresh tree compiled
-# codegen_util.c before sp_rt_names.h existed and stopped
-build/csrc-work/main.o: build/csrc/spinel_rev.h
-build/csrc-work/codegen_util.o: build/csrc/sp_rt_names.h
-$(SPINEL_WORK): $(SPINEL_WORK_OBJ) $(SP_PARSE_OBJ) build/csrc/re_lit_check.o $(RE_OBJ) $(PRISM_LIB) $(INLINE_RBS_LIBS)
-	$(CC) $(CFLAGS) $(SPINEL_WORK_OBJ) $(SP_PARSE_OBJ) build/csrc/re_lit_check.o $(RE_OBJ) $(PRISM_LIB) $(INLINE_RBS_LIBS) $(PLATFORM_LIBS) -lm $(LDFLAGS) -o $@
+$(eval $(call SPINEL_VARIANT_RULES,$(SPINEL_WORK),build/csrc-work,-O1 -DSP_WORK_COUNT,,$$(SP_PARSE_OBJ),,))
 
 # The compiler again with SP_EMIT_TRACE and -finstrument-functions, for
 # tools/emit_trace.rb: the C compiler calls a hook at every function entry and
@@ -688,26 +750,7 @@ $(SPINEL_WORK): $(SPINEL_WORK_OBJ) $(SP_PARSE_OBJ) build/csrc/re_lit_check.o $(R
 # and the regexp engine are linked as they are. Not built by default: the
 # hooks make it several times slower, so it is for looking at one program.
 SPINEL_TRACE = build/spinel-trace
-SPINEL_TRACE_OBJ = $(patsubst build/csrc/%.o,build/csrc-trace/%.o,$(SPINEL_OBJ)) build/csrc-trace/emit_trace.o
-build/csrc-trace/%.o: src/%.c $(SPINEL_HDRS) | build/csrc
-	@mkdir -p build/csrc-trace
-	$(CC) $(CFLAGS) -O1 -finstrument-functions -DSP_EMIT_TRACE -Isrc -Ibuild/csrc -I$(PRISM_INC) -c $< -o $@
-build/csrc-trace/main.o: build/csrc/spinel_rev.h
-build/csrc-trace/codegen_util.o: build/csrc/sp_rt_names.h
-build/csrc-trace/analyze_desugar.o build/csrc-trace/codegen_call.o: $(wildcard src/*_method_names.inc)
-# backtrace(3) is libexecinfo's on the BSDs (not for a Windows target, common.mk's test), for a link
-# of the runtime archive outside bin/spinel (add_host_libs adds it there)
-HOST_UNAME := $(shell uname -s)
-PLATFORM_LIBS += $(if $(filter Windows_NT,$(OS))$(findstring -w64-mingw32-,$(CC)),,$(if $(filter FreeBSD NetBSD OpenBSD,$(HOST_UNAME)),-lexecinfo))
-# dladdr is libdl's before glibc 2.34
-SPINEL_TRACE_LIBS = $(if $(filter Linux,$(shell uname -s)),-ldl)
-# dlopen for the ext tests' hosts: libdl, which OpenBSD and NetBSD have none of (libc's)
-DL_LIBS = $(if $(filter OpenBSD NetBSD,$(HOST_UNAME)),,-ldl)
-# a line's trailing CR dropped: sed's \r is a GNU extension (OpenBSD's reads
-# it as r), so the CR comes from printf
-STRIP_CR = LC_ALL=C sed "s/$$(printf "\r")\$$//"
-$(SPINEL_TRACE): $(SPINEL_TRACE_OBJ) $(SP_PARSE_OBJ) build/csrc/re_lit_check.o $(RE_OBJ) $(PRISM_LIB) $(INLINE_RBS_LIBS) $(PLATFORM_OBJ)
-	$(CC) $(CFLAGS) $(SPINEL_TRACE_OBJ) $(SP_PARSE_OBJ) build/csrc/re_lit_check.o $(RE_OBJ) $(PRISM_LIB) $(INLINE_RBS_LIBS) $(PLATFORM_OBJ) $(PLATFORM_LIBS) -lm $(LDFLAGS) $(SPINEL_LDFLAGS) $(SPINEL_TRACE_LIBS) -o $@
+$(eval $(call SPINEL_VARIANT_RULES,$(SPINEL_TRACE),build/csrc-trace,-O1 -finstrument-functions -DSP_EMIT_TRACE,build/csrc-trace/emit_trace.o,$$(SP_PARSE_OBJ),,$$(SPINEL_TRACE_LIBS)))
 
 # Keeps the trace build working: test/emit-trace/calls.rb holds two calls
 # whose arms are not about to move, a typed Array's push and an Integer +,
@@ -744,23 +787,20 @@ emit-trace-test: $(SPINEL_TRACE)
 # gate leg: the build takes minutes and so does the pass.
 SPINEL_SAN = build/spinel-san
 SAN_FLAGS = -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined
-SPINEL_SAN_OBJ = $(patsubst build/csrc/%.o,build/csrc-san/%.o,$(SPINEL_OBJ))
-build/csrc-san/%.o: src/%.c $(SPINEL_HDRS) | build/csrc
-	@mkdir -p build/csrc-san
-	$(CC) $(CFLAGS) $(SAN_FLAGS) -Isrc -Ibuild/csrc -I$(PRISM_INC) -c $< -o $@
-build/csrc-san/main.o: build/csrc/spinel_rev.h
-build/csrc-san/codegen_util.o: build/csrc/sp_rt_names.h
 SP_PARSE_SAN_COMMON_OBJ = $(patsubst build/csrc/%.o,build/csrc-san/%.o,$(SP_PARSE_COMMON_OBJ))
 SP_PARSE_SAN_OBJ = $(SP_PARSE_SAN_COMMON_OBJ) build/csrc-san/inline_rbs.o
 build/csrc-san/spinel_parse.o: src/boot_tables.inc
-$(SP_PARSE_SAN_COMMON_OBJ): build/csrc-san/%.o: src/%.c $(SP_PARSE_HDRS) $(PRISM_LIB) | build/csrc
+$(SP_PARSE_SAN_COMMON_OBJ): build/csrc-san/%.o: src/%.c $(PRISM_LIB) | build/csrc
 	@mkdir -p build/csrc-san
-	$(CC) $(CFLAGS) $(SAN_FLAGS) -Werror=return-type -Werror=implicit-function-declaration $(PRISM_FLAGS) -Isrc -I$(PRISM_INC) -c $< -o $@
-build/csrc-san/inline_rbs.o: src/inline_rbs.c src/rbs_map.h $(SP_PARSE_HDRS) $(PRISM_LIB) build/csrc/.rbs-cfg $(wildcard $(RBS_INC)/rbs/parser.h) | build/csrc
+	$(CC) $(CFLAGS) $(SPINEL_DEPFLAGS) $(SAN_FLAGS) -Werror=return-type -Werror=implicit-function-declaration $(PRISM_FLAGS) -Isrc -I$(PRISM_INC) -c $< -o $@
+build/csrc-san/inline_rbs.o: src/inline_rbs.c $(PRISM_LIB) build/csrc/.rbs-cfg $(wildcard $(RBS_INC)/rbs/parser.h) | build/csrc
 	@mkdir -p build/csrc-san
-	$(CC) $(CFLAGS) $(SAN_FLAGS) -Werror=return-type -Werror=implicit-function-declaration $(PRISM_FLAGS) -Isrc -I$(PRISM_INC) $(INLINE_RBS_CFLAGS) -c $< -o $@
-$(SPINEL_SAN): $(SPINEL_SAN_OBJ) $(SP_PARSE_SAN_OBJ) build/csrc/re_lit_check.o $(RE_OBJ) $(PRISM_LIB) $(INLINE_RBS_LIBS)
-	$(CC) $(CFLAGS) $(SAN_FLAGS) $(SPINEL_SAN_OBJ) $(SP_PARSE_SAN_OBJ) build/csrc/re_lit_check.o $(RE_OBJ) $(PRISM_LIB) $(INLINE_RBS_LIBS) $(PLATFORM_LIBS) -lm $(LDFLAGS) -o $@
+	$(CC) $(CFLAGS) $(SPINEL_DEPFLAGS) $(SAN_FLAGS) -Werror=return-type -Werror=implicit-function-declaration $(PRISM_FLAGS) -Isrc -I$(PRISM_INC) $(INLINE_RBS_CFLAGS) -c $< -o $@
+$(eval $(call SPINEL_VARIANT_RULES,$(SPINEL_SAN),build/csrc-san,$$(SAN_FLAGS),,$$(SP_PARSE_SAN_OBJ),$$(SAN_FLAGS),))
+SPINEL_VARIANT_OBJS += $(SP_PARSE_SAN_OBJ)
+SPINEL_VARIANT_DEPS := $(wildcard $(SPINEL_VARIANT_OBJS:.o=.d))
+$(filter-out $(SPINEL_VARIANT_DEPS:.d=.o),$(SPINEL_VARIANT_OBJS)): FORCE
+-include $(SPINEL_VARIANT_DEPS)
 
 .PHONY: san-check
 san-check: $(SPINEL_SAN)
@@ -818,6 +858,10 @@ rbs_extract: $(RBS_EXTRACT_BIN)
 $(RBS_EXTRACT_BIN): tools/spinel_rbs_extract.c build/csrc/rbs_map.o $(RBS_LIB) $(PLATFORM_OBJ)
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) -I$(RBS_INC) -Isrc tools/spinel_rbs_extract.c build/csrc/rbs_map.o $(RBS_LIB) $(PLATFORM_OBJ) $(PLATFORM_LIBS) -o $@
+
+# The extractor must sit beside $(SPINEL) before any --rbs check compiles.
+rbs-seed-extractor: $(SPINEL) $(RBS_EXTRACT_BIN)
+	@cp -f $(RBS_EXTRACT_BIN) $(dir $(SPINEL))spinel_rbs_extract
 endif
 
 # ---- Runtime library (regexp + bigint + …) ----
@@ -828,15 +872,8 @@ endif
 # word boundaries, without the case, type and property tables (a category or
 # an emoji property is then refused).
 RE_CASE_FLAGS ?=
-# GCC 16 at -O2 turns a call through a function pointer loaded from a structure
-# into a direct reference to the function it guesses is stored there. The
-# reference holds the function's section in the link: through a Hash's default
-# proc, the startup hook sp_json_symbolize kept boxed equality and its Bignum
-# arm in a program that uses neither (test/small-target/no_bigint_boxed.rb:
-# 652 KB of text with --no-bigint, 353 without the references).
-# Empty for a compiler that does not take the option.
-RT_NO_SPEC_CALLS := $(shell $(CC) -Werror -fno-speculatively-call-stored-functions -x c -c /dev/null -o /dev/null >/dev/null 2>&1 && echo -fno-speculatively-call-stored-functions)
 # On every object of the host's runtime, and on none built by emcc or for WASI.
+# RT_NO_SPEC_CALLS is probed (and cached) in the probe block near the top.
 RT_WERROR = -Werror=implicit-function-declaration -Werror=return-type $(RT_NO_SPEC_CALLS)
 
 build/regexp/%.o: lib/regexp/%.c $(RE_HDRS)
@@ -864,26 +901,20 @@ PKG_NATIVE_HDRS = lib/spinel/runtime.h lib/sp_string.h lib/sp_dtoa.h lib/sp_allo
 PKG_CPPFLAGS_openssl = $(OPENSSL_CPPFLAGS)
 PKG_CPPFLAGS_ffi = $(LIBFFI_CPPFLAGS)
 PKG_NATIVE_PKGS = json openssl ffi stringio strscan base64 tmpdir etc syslog fcntl rbconfig pty zlib
-define PKG_OBJ_RULES
-packages/$(1)/sp_$(1).o: packages/$(1)/sp_$(1).c $$(wildcard packages/$(1)/*.h) $$(PKG_NATIVE_HDRS)
+# Compile one package source packages/$(1)/$(2).c in all four host variants:
+# plain, threaded (_mt), PIC (_pic), and threaded PIC (_mt_pic).
+define PKG_SRC_RULES
+packages/$(1)/$(2).o: packages/$(1)/$(2).c $$(wildcard packages/$(1)/*.h) $$(PKG_NATIVE_HDRS)
 	$$(CC) -c $$(COPT) -Wno-all $$(SEC_FLAGS) $$(RT_WERROR) $$(PKG_CPPFLAGS_$(1)) -Ilib -Ipackages/$(1) $$< -o $$@
-packages/$(1)/sp_$(1)_mt.o: packages/$(1)/sp_$(1).c $$(wildcard packages/$(1)/*.h) $$(PKG_NATIVE_HDRS)
+packages/$(1)/$(2)_mt.o: packages/$(1)/$(2).c $$(wildcard packages/$(1)/*.h) $$(PKG_NATIVE_HDRS)
 	$$(CC) -c $$(COPT) -Wno-all $$(SEC_FLAGS) $$(RT_WERROR) $$(PKG_MT_FLAGS) $$(PKG_CPPFLAGS_$(1)) -Ilib -Ipackages/$(1) $$< -o $$@
-endef
-$(foreach p,$(PKG_NATIVE_PKGS),$(eval $(call PKG_OBJ_RULES,$(p))))
-# A package's further C file, packages/<p>/sp_<p>_<part>.c, built the same
-# four ways as the package's own (openssl's libssl half, sp_openssl_ssl.c)
-define PKG_PART_RULES
-packages/$(1)/sp_$(1)_$(2).o: packages/$(1)/sp_$(1)_$(2).c $$(wildcard packages/$(1)/*.h) $$(PKG_NATIVE_HDRS)
-	$$(CC) -c $$(COPT) -Wno-all $$(SEC_FLAGS) $$(RT_WERROR) $$(PKG_CPPFLAGS_$(1)) -Ilib -Ipackages/$(1) $$< -o $$@
-packages/$(1)/sp_$(1)_$(2)_mt.o: packages/$(1)/sp_$(1)_$(2).c $$(wildcard packages/$(1)/*.h) $$(PKG_NATIVE_HDRS)
-	$$(CC) -c $$(COPT) -Wno-all $$(SEC_FLAGS) $$(RT_WERROR) $$(PKG_MT_FLAGS) $$(PKG_CPPFLAGS_$(1)) -Ilib -Ipackages/$(1) $$< -o $$@
-packages/$(1)/sp_$(1)_$(2)_pic.o: packages/$(1)/sp_$(1)_$(2).c $$(wildcard packages/$(1)/*.h) $$(PKG_NATIVE_HDRS)
+packages/$(1)/$(2)_pic.o: packages/$(1)/$(2).c $$(wildcard packages/$(1)/*.h) $$(PKG_NATIVE_HDRS)
 	$$(CC) -c $$(COPT) -Wno-all $$(SEC_FLAGS) $$(RT_WERROR) $$(PIC_DEF) $$(PKG_CPPFLAGS_$(1)) -Ilib -Ipackages/$(1) $$< -o $$@
-packages/$(1)/sp_$(1)_$(2)_mt_pic.o: packages/$(1)/sp_$(1)_$(2).c $$(wildcard packages/$(1)/*.h) $$(PKG_NATIVE_HDRS)
+packages/$(1)/$(2)_mt_pic.o: packages/$(1)/$(2).c $$(wildcard packages/$(1)/*.h) $$(PKG_NATIVE_HDRS)
 	$$(CC) -c $$(COPT) -Wno-all $$(SEC_FLAGS) $$(RT_WERROR) $$(MT_PIC_DEF) $$(PKG_CPPFLAGS_$(1)) -Ilib -Ipackages/$(1) $$< -o $$@
 endef
-$(eval $(call PKG_PART_RULES,openssl,ssl))
+$(foreach p,$(PKG_NATIVE_PKGS),$(eval $(call PKG_SRC_RULES,$(p),sp_$(p))))
+$(eval $(call PKG_SRC_RULES,openssl,sp_openssl_ssl))
 
 build/sp_cold.o: lib/sp_cold.c | lib/spinel_rt_responds_generated.h
 	@mkdir -p build
@@ -902,35 +933,43 @@ RT_MEMBERS = sp_bigint sp_crypto sp_pack sp_time sp_core sp_net sp_system sp_gc 
 
 # Opt-in runtime for carried C extensions. The regular archive has no hook
 # branches or extension state, preserving its instruction stream.
-.PHONY: cext-runtime cext-gc-test
+.PHONY: cext-runtime cext-gc-test cext-compiler-test cext-threads-test
 cext-runtime: lib/libspinel_cext_rt.a
-build/cext/sp_gc.o: lib/sp_gc.c $(RT_HDRS)
-	@mkdir -p $(@D)
-	$(CC) -c $(COPT) $(SEC_FLAGS) -DSP_CEXT -Ilib $< -o $@
-build/cext/sp_cext.o: lib/sp_cext.c lib/sp_cext.h include/ruby.h $(RT_HDRS)
-	@mkdir -p $(@D)
-	$(CC) -c $(COPT) $(SEC_FLAGS) -DSP_CEXT -Iinclude -Ilib $< -o $@
-build/cext/sp_poly_cold.o: lib/sp_poly_cold.c $(RT_HDRS) include/ruby.h
+CEXT_HDRS = $(RT_HDRS) lib/sp_cext.h include/ruby.h include/ruby/thread.h
+CEXT_EXTRA_MEMBERS = sp_cext sp_cext_exc sp_cext_bridge sp_cext_thread
+build/cext/%.o: lib/%.c $(CEXT_HDRS)
 	@mkdir -p $(@D)
 	$(CC) -c $(COPT) $(SEC_FLAGS) -DSP_CEXT -Iinclude -Ilib $< -o $@
-
-build/cext/sp_cext_bridge.o: lib/sp_cext_bridge.c lib/sp_cext.h include/ruby.h $(RT_HDRS)
-	@mkdir -p build/cext
-	$(CC) -c $(COPT) $(SEC_FLAGS) -DSP_CEXT -Iinclude -Ilib $< -o $@
-
-build/cext/sp_cext_thread.o: lib/sp_cext_thread.c lib/sp_cext.h include/ruby.h include/ruby/thread.h $(RT_HDRS)
-	@mkdir -p build/cext
-	$(CC) -c $(COPT) $(SEC_FLAGS) -DSP_CEXT -Iinclude -Ilib $< -o $@
-
-build/cext/sp_cext_exc.o: lib/sp_cext_exc.c lib/sp_cext.h include/ruby.h $(RT_HDRS)
-	@mkdir -p $(@D)
-	$(CC) -c $(COPT) $(SEC_FLAGS) -DSP_CEXT -Iinclude -Ilib $< -o $@
-build/cext/sp_exc.o: lib/sp_exc.c $(RT_HDRS) include/ruby.h
-	@mkdir -p $(@D)
-	$(CC) -c $(COPT) $(SEC_FLAGS) -DSP_CEXT -Iinclude -Ilib $< -o $@
-lib/libspinel_cext_rt.a: $(RE_OBJ) $(addprefix build/,$(addsuffix .o,$(filter-out sp_gc sp_exc sp_poly_cold,$(RT_MEMBERS)))) build/cext/sp_poly_cold.o build/cext/sp_gc.o build/cext/sp_exc.o build/cext/sp_cext.o build/cext/sp_cext_exc.o build/cext/sp_cext_bridge.o build/cext/sp_cext_thread.o $(PLATFORM_OBJ)
+lib/libspinel_cext_rt.a: $(RE_OBJ) $(addprefix build/,$(addsuffix .o,$(filter-out sp_gc sp_exc sp_poly_cold,$(RT_MEMBERS)))) $(addprefix build/cext/,sp_poly_cold.o sp_gc.o sp_exc.o $(addsuffix .o,$(CEXT_EXTRA_MEMBERS))) $(PLATFORM_OBJ)
 	@rm -f $@
 	$(AR_DET) ar rcs $@ $^
+
+# Threaded extensions are an opt-in runtime; ordinary MT objects stay unchanged.
+build/cext-mt/%.o: lib/%.c $(CEXT_HDRS)
+	@mkdir -p $(@D)
+	$(CC) -c $(COPT) -Wno-all $(SEC_FLAGS) $(MT_DEF) -DSP_CEXT -Iinclude -Ilib -Ilib/regexp -Ilib/regexp/shim $< -o $@
+lib/libspinel_cext_rt_mt.a: $(RE_MT_OBJ) $(addprefix build/cext-mt/,$(addsuffix .o,$(RT_MEMBERS) $(CEXT_EXTRA_MEMBERS))) $(PLATFORM_MT_OBJ)
+	@rm -f $@
+	$(AR_DET) ar rcs $@ $^
+
+define CEXT_RUN_WITH_CRUBY
+r=$$(sh tools/gate-ruby) || { echo "$(1): skipped (no Ruby 4.0 or later; set GATE_RUBY)"; exit 0; }; \
+RH=$$("$$r" -rrbconfig -e 'print RbConfig::CONFIG["rubyhdrdir"]'); \
+if [ ! -f "$$RH/ruby.h" ]; then echo "$(1): skipped (no ruby.h)"; exit 0; fi; \
+$(2)
+endef
+
+# Its output is checked against CRuby's, so it needs a Ruby 4.0 (GATE_RUBY or
+# PATH) and is skipped without one.
+cext-compiler-test: $(SPINEL) lib/libspinel_rt.a lib/libspinel_cext_rt.a
+	@$(call CEXT_RUN_WITH_CRUBY,$@,CC="$(CC)" "$$r" test/cext/compiler-test.rb && CC="$(CC)" "$$r" test/cext/send-test.rb && CC="$(CC)" "$$r" test/cext/api-test.rb)
+
+# The lock test needs only a C compiler; threads-test.rb checks against CRuby,
+# so it needs a Ruby 4.0 (GATE_RUBY or PATH) and is skipped without one.
+cext-threads-test: $(SPINEL) lib/libspinel_cext_rt.a lib/libspinel_cext_rt_mt.a
+	$(CC) -O2 -DSP_CEXT -DSP_THREADS -Iinclude -Ilib test/cext/threads/lock.c lib/sp_cext_thread.c -pthread -o build/cext/cxl-lock-test
+	./build/cext/cxl-lock-test
+	@$(call CEXT_RUN_WITH_CRUBY,$@,CC="$(CC)" "$$r" test/cext/threads-test.rb)
 cext-gc-test: lib/libspinel_cext_rt.a
 	$(CC) -O1 -g -DSP_CEXT -Iinclude -Ilib test/cext/handles.c $< $(LDFLAGS) $(PLATFORM_LIBS) -lm -o build/cext/handles-test
 	./build/cext/handles-test
@@ -1021,7 +1060,6 @@ endef
 # TLS reads a single segment-relative load.
 SP_RT_MT_LIB = lib/libspinel_rt_mt.a
 MT_DEF = -DSP_THREADS -ftls-model=initial-exec
-RE_MT_OBJ = $(patsubst lib/regexp/%.c,build/mt/regexp/%.o,$(RE_SRC))
 $(eval $(call RT_VARIANT_RULES,$(SP_RT_MT_LIB),build/mt,$$(COPT),$$(MT_DEF),,$$(PLATFORM_MT_OBJ)))
 
 # ---- Runtime variants for --gc=none (-DSP_GC_NONE) ----
@@ -1041,16 +1079,8 @@ $(eval $(call RT_VARIANT_RULES,$(SP_RT_MT_NOGC_LIB),build/mt-nogc,$$(COPT),$$(MT
 # uncaught report (backtrace, the exception's #message, at_exit) first.
 SP_RT_NOEXC_LIB = lib/libspinel_rt_noexc.a
 SP_RT_NOEXC_REPORT_LIB = lib/libspinel_rt_noexc_report.a
-build/noexc/%.o: lib/%.c $(RT_HDRS)
-	@mkdir -p $(@D)
-	$(CC) -c $(COPT) -Wno-all $(SEC_FLAGS) $(RT_WERROR) -DSP_EXC_ABORT -Ilib -Ilib/regexp -Ilib/regexp/shim $< -o $@
-build/noexc-report/%.o: lib/%.c $(RT_HDRS)
-	@mkdir -p $(@D)
-	$(CC) -c $(COPT) -Wno-all $(SEC_FLAGS) $(RT_WERROR) -DSP_EXC_ABORT -DSP_EXC_ABORT_REPORT -Ilib -Ilib/regexp -Ilib/regexp/shim $< -o $@
-$(SP_RT_NOEXC_LIB): $(RE_OBJ) $(addprefix build/noexc/,$(addsuffix .o,$(RT_MEMBERS))) $(PLATFORM_OBJ)
-	$(AR_DET) ar rcs $@ $^
-$(SP_RT_NOEXC_REPORT_LIB): $(RE_OBJ) $(addprefix build/noexc-report/,$(addsuffix .o,$(RT_MEMBERS))) $(PLATFORM_OBJ)
-	$(AR_DET) ar rcs $@ $^
+$(eval $(call RT_VARIANT_RULES,$(SP_RT_NOEXC_LIB),build/noexc,$$(COPT),-DSP_EXC_ABORT,,$$(PLATFORM_OBJ),$$(RE_OBJ)))
+$(eval $(call RT_VARIANT_RULES,$(SP_RT_NOEXC_REPORT_LIB),build/noexc-report,$$(COPT),-DSP_EXC_ABORT -DSP_EXC_ABORT_REPORT,,$$(PLATFORM_OBJ),$$(RE_OBJ)))
 # Not part of `all`: two more compiles of every runtime unit, which only a
 # host --exceptions=abort build links. `install` ships them,
 # exceptions-abort-test builds them, and spinel names this target when one
@@ -1082,18 +1112,7 @@ $(eval $(call RT_VARIANT_RULES,$(SP_RT_MT_PIC_LIB),build/mt-pic,$$(COPT),$$(MT_P
 
 runtime-pic: $(SP_RT_MT_PIC_LIB)
 
-# The bundled packages' objects the same two ways: a library that requires
-# one names packages/<p>/sp_<p>.o in its C (SPINEL_LINK_OBJ), and a shared
-# object links packages/<p>/sp_<p>_pic.o in its place, or sp_<p>_mt_pic.o
-# when it uses threads. Each is compiled as the package's own rule compiles
-# it (above), sharing PKG_NATIVE_HDRS and PKG_CPPFLAGS_<p>.
-define PKG_PIC_RULES
-packages/$(1)/sp_$(1)_pic.o: packages/$(1)/sp_$(1).c $$(wildcard packages/$(1)/*.h) $$(PKG_NATIVE_HDRS)
-	$$(CC) -c $$(COPT) -Wno-all $$(SEC_FLAGS) $$(RT_WERROR) $$(PIC_DEF) $$(PKG_CPPFLAGS_$(1)) -Ilib -Ipackages/$(1) $$< -o $$@
-packages/$(1)/sp_$(1)_mt_pic.o: packages/$(1)/sp_$(1).c $$(wildcard packages/$(1)/*.h) $$(PKG_NATIVE_HDRS)
-	$$(CC) -c $$(COPT) -Wno-all $$(SEC_FLAGS) $$(RT_WERROR) $$(MT_PIC_DEF) $$(PKG_CPPFLAGS_$(1)) -Ilib -Ipackages/$(1) $$< -o $$@
-endef
-$(foreach p,$(sort $(patsubst packages/%/,%,$(dir $(BUNDLED_NATIVE_OBJS)))),$(eval $(call PKG_PIC_RULES,$(p))))
+# Bundled package PIC objects (compile rules generated above by PKG_SRC_RULES).
 BUNDLED_NATIVE_PIC_OBJS = $(BUNDLED_NATIVE_OBJS:.o=_pic.o)
 BUNDLED_NATIVE_MT_PIC_OBJS = $(BUNDLED_NATIVE_OBJS:.o=_mt_pic.o)
 
@@ -1103,13 +1122,7 @@ runtime-pic: $(BUNDLED_NATIVE_PIC_OBJS) $(BUNDLED_NATIVE_MT_PIC_OBJS)
 # Not built by default (TSan slows the build and binary); `make tsan-archive` on demand.
 SP_RT_MT_TSAN_LIB = lib/libspinel_rt_mt_tsan.a
 TSAN_DEF = $(MT_DEF) -fsanitize=thread -g
-RE_MT_TSAN_OBJ = $(patsubst lib/regexp/%.c,build/mt-tsan/regexp/%.o,$(RE_SRC))
-$(eval $(call RT_VARIANT_RULES,$(SP_RT_MT_TSAN_LIB),build/mt-tsan,-O1,$$(TSAN_DEF),, ))
-
-RT_DEP_OBJS := $(foreach dir,$(RT_DEP_DIRS),$(patsubst lib/%.c,$(dir)/%.o,$(wildcard lib/*.c)))
-RT_DEPS := $(wildcard $(RT_DEP_OBJS:.o=.d))
-$(filter-out $(RT_DEPS:.d=.o),$(RT_DEP_OBJS)): FORCE
--include $(RT_DEPS)
+$(eval $(call RT_VARIANT_RULES,$(SP_RT_MT_TSAN_LIB),build/mt-tsan,-O1,$$(TSAN_DEF),,))
 
 tsan-archive: $(SP_RT_MT_TSAN_LIB)
 
@@ -1137,16 +1150,9 @@ RT_SAN_PKG_MT_OBJS = $(patsubst packages/%.o,$(RT_SAN_DIR)/packages-mt/%.o,$(BUN
 # SEC_FLAGS, with the sanitizers and -O0 -g
 RT_SAN_CFLAGS = $(filter-out -O% -g%,$(CFLAGS)) $(filter-out -O%,$(RT_SAN_FLAGS)) -O0 $(SEC_FLAGS)
 
-# Specific before generic, as in the mt pair above.
-$(RT_SAN_DIR)/regexp/%.o: lib/regexp/%.c $(RE_HDRS)
-	@mkdir -p $(@D)
-	$(CC) -c $(RT_SAN_COPT) $(SEC_FLAGS) $(RE_CASE_FLAGS) -Ilib/regexp -Ilib/regexp/shim $< -o $@
-$(RT_SAN_DIR)/mt/regexp/%.o: lib/regexp/%.c $(RE_HDRS)
-	@mkdir -p $(@D)
-	$(CC) -c $(RT_SAN_COPT) $(SEC_FLAGS) $(RE_CASE_FLAGS) $(MT_DEF) -Ilib/regexp -Ilib/regexp/shim $< -o $@
-$(RT_SAN_DIR)/mt/%.o: lib/%.c $(RT_HDRS)
-	@mkdir -p $(@D)
-	$(CC) -c $(RT_SAN_COPT) -Wno-all $(SEC_FLAGS) $(MT_DEF) -Ilib -Ilib/regexp -Ilib/regexp/shim $< -o $@
+# More-specific subdirectories (mt/, packages/, packages-mt/) precede generic
+# $(RT_SAN_DIR)/%.o for GNU Make 3.81 pattern matching.
+$(eval $(call RT_VARIANT_RULES,$(SP_RT_MT_SAN_LIB),$(RT_SAN_DIR)/mt,$$(RT_SAN_COPT),$$(MT_DEF),,))
 # a package's C beside its own headers, with the system headers openssl and
 # ffi are glue over (the flags of each package's rule above, together)
 $(RT_SAN_DIR)/packages/%.o: packages/%.c $(RT_HDRS)
@@ -1155,14 +1161,12 @@ $(RT_SAN_DIR)/packages/%.o: packages/%.c $(RT_HDRS)
 $(RT_SAN_DIR)/packages-mt/%.o: packages/%.c $(RT_HDRS)
 	@mkdir -p $(@D)
 	$(CC) -c $(RT_SAN_COPT) -Wno-all $(SEC_FLAGS) $(PKG_MT_FLAGS) $(OPENSSL_CPPFLAGS) $(LIBFFI_CPPFLAGS) -Ilib -I$(<D) $< -o $@
-$(RT_SAN_DIR)/%.o: lib/%.c $(RT_HDRS)
-	@mkdir -p $(@D)
-	$(CC) -c $(RT_SAN_COPT) -Wno-all $(SEC_FLAGS) -Ilib -Ilib/regexp -Ilib/regexp/shim $< -o $@
+$(eval $(call RT_VARIANT_RULES,$(SP_RT_SAN_LIB),$(RT_SAN_DIR),$$(RT_SAN_COPT),,,))
 
-$(SP_RT_SAN_LIB): $(patsubst lib/regexp/%.c,$(RT_SAN_DIR)/regexp/%.o,$(RE_SRC)) $(addprefix $(RT_SAN_DIR)/,$(addsuffix .o,$(RT_MEMBERS)))
-	$(AR_DET) ar rcs $@ $^
-$(SP_RT_MT_SAN_LIB): $(patsubst lib/regexp/%.c,$(RT_SAN_DIR)/mt/regexp/%.o,$(RE_SRC)) $(addprefix $(RT_SAN_DIR)/mt/,$(addsuffix .o,$(RT_MEMBERS)))
-	$(AR_DET) ar rcs $@ $^
+RT_DEP_OBJS := $(foreach dir,$(RT_DEP_DIRS),$(patsubst lib/%.c,$(dir)/%.o,$(wildcard lib/*.c)))
+RT_DEPS := $(wildcard $(RT_DEP_OBJS:.o=.d))
+$(filter-out $(RT_DEPS:.d=.o),$(RT_DEP_OBJS)): FORCE
+-include $(RT_DEPS)
 
 # The programs `make test` leaves out on this host and in this mode (the
 # complement of its TESTS and PKG_TESTS, a short list) go to the script by
@@ -1244,7 +1248,7 @@ build/spin_version.rb: build/csrc/spinel_rev.h
 	@t=$@.tmp.$$$$; \
 	{ echo "SPIN_RELEASE = \"$$(sed -n 's/^#define SPINEL_RELEASE "\(.*\)"/\1/p' build/csrc/spinel_rev.h)\""; \
 	  echo "SPIN_BUILD_REV = \"$$(sed -n 's/^#define SPINEL_BUILD_REV "\(.*\)"/\1/p' build/csrc/spinel_rev.h)\""; } > $$t; \
-	if cmp -s $$t $@; then rm -f $$t; else mv $$t $@; fi
+	$(UPDATE_IF_CHANGED)
 
 bin/spin: tools/spin.rb tools/spin/toml.rb build/spin_version.rb $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(RBS_EXTRACT_TARGET) $(TOOL_LINK_OBJS)
 	$(TOOL_SPINEL) -I build tools/spin.rb -o bin/spin
@@ -1257,12 +1261,34 @@ bin/spinel-%: tools/%.rb tools/tool_common.rb $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_
 	@mkdir -p bin
 	$(TOOL_SPINEL) $< -o $@
 bin/spinel-bisect: tools/bisect_search.rb
+bin/spinel-cext-build: tools/cext-record.rb tools/cext-extconf.rb tools/spin/toml.rb tools/cext/recorder.c tools/cext/recorder.h include/ruby.h lib/libspinel_cext_rt.a lib/libspinel_cext_rt_mt.a
 
-# The builds, gate driver and OpenSSL prefix probes need no corpus scan.
-# gate-legs and any mixed invocation with a test goal still load all tests.
-ifneq ($(filter-out all deps regexp $(SPINEL) $(SPINEL_TIMEOUT) gate gate-full openssl-prefix-show \
+# The builds, gate driver, non-corpus verifiers and OpenSSL prefix probes need
+# no corpus scan. gate-legs and any mixed invocation with a test goal still load
+# mk/test.mk.
+SP_NO_TEST_MK_GOALS := $(SP_NON_BUILD_GOALS) all deps regexp $(SPINEL) $(SPINEL_NO_RBS) \
+    $(SPINEL_WORK) $(SPINEL_TRACE) $(SPINEL_SAN) $(SPINEL_TIMEOUT) $(RBS_EXTRACT_BIN) rbs_extract \
+    tools bin/spin $(TOOL_BINS) bundled-cext pgo dist install fluxpinel \
+    gate gate-full gate-nightly check openssl-prefix-show \
     $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SP_RT_NOGC_LIB) $(SP_RT_MT_NOGC_LIB) \
-    $(SPINEL_DEP_OBJS) build/csrc/re_lit_check.o,$(MAKECMDGOALS)),)
+    $(SP_RT_NOEXC_LIB) $(SP_RT_NOEXC_REPORT_LIB) $(SP_RT_PIC_LIB) $(SP_RT_MT_PIC_LIB) $(SP_RT_MT_TSAN_LIB) \
+    lib/libspinel_cext_rt.a lib/libspinel_cext_rt_mt.a lib/libspinel_cext_rec.a \
+    noexc-runtimes runtime-pic tsan-archive cext-runtime cext-recorder \
+    cext-header-test cext-gc-test cext-exceptions-test cext-compiler-test cext-threads-test cext-recorder-test cext-build-test \
+    wasm-rt wasm-test emscripten-rt emscripten-test newlib-test \
+    infer-test infer-test-1 infer-test-2 infer-test-3 scale-test \
+    decl-test ty-setter-check traits-check-test bop-arity-check-test bop-features-check-test \
+    bop-share-check-test bop-callbacks-test value-pos-test value-origin-test implied-calls-test \
+    lower-rows-check poly-cold-test mcu-defines-check float32-check emit-trace-test \
+    alloc-report-test collect-errors-test refusals-corpus-test source-marker-test magic-comment-test \
+    load-graph-test parse-warnings-test parse-errors-test signal-default-test signal-safe-test \
+    timing-test shadow-check plan-check-test method-table-check repr-check-test arm-check-test \
+    run-scale-test share-verify-test spin-check boxed-arms-check respond-to-audit \
+    process-clock-test process-fork-fail-test thread-exit-status-test imemo-shadow-test imemo-shadow-corpus \
+    runtime-gvar-check line-map-check unit-stability-test exceptions-abort-test incremental-test incremental-bench \
+    doctor-test bisect-test reduce-test diff-test run-test \
+    $(SPINEL_DEP_OBJS) build/csrc/re_lit_check.o
+ifneq ($(filter-out $(SP_NO_TEST_MK_GOALS),$(MAKECMDGOALS)),)
 include mk/test.mk
 endif
 include mk/integration.mk
@@ -2951,36 +2977,7 @@ infer-test-3: $(SPINEL) $(SP_RT_LIB)
 # every message test/reject/ and test/collect/ print, in both overflow modes,
 # with test/collect/refusals.expected.
 collect-errors-test: $(SPINEL)
-	@tmp=$$(mktemp -d /tmp/spinel-collect.XXXXXX); ok=1; \
-	src=test/collect/gap_inside_capturing_proc.rb; \
-	SP_COLLECT_ERRORS=1 $(SPINEL) "$$src" -c --no-line-map -o "$$tmp/g.c" >"$$tmp/g.err" 2>&1; rc=$$?; \
-	if [ $$rc -ne 0 ]; then echo "collect-errors-test: FAIL (rc=$$rc; a unit abandoned by the longjmp left a global pointing into its dead frame)"; sed -n 1,3p "$$tmp/g.err"; rm -rf "$$tmp"; exit 1; fi; \
-	grep -q 'unsupported class variable read' "$$tmp/g.err" || { echo "collect-errors-test: FAIL (the gap was not reported at all, so nothing was recovered from)"; ok=0; }; \
-	sed -n '/^static inline .* sp_b(.* lv_scheme) {/,/^}/p' "$$tmp/g.c" >"$$tmp/b.c"; \
-	[ -s "$$tmp/b.c" ] || { echo "collect-errors-test: FAIL (the unit after the abandoned one was not emitted)"; ok=0; }; \
-	grep -q 'return ' "$$tmp/b.c" || { echo "collect-errors-test: FAIL (the unit after the abandoned one lost its return)"; ok=0; }; \
-	! grep -q '_sp_proc_poly_ret' "$$tmp/b.c" || { echo "collect-errors-test: FAIL (a plain method inherited the abandoned proc's return funnel)"; ok=0; }; \
-	! grep -q '_cap)->c_x' "$$tmp/b.c" || { echo "collect-errors-test: FAIL (a plain method read its local through the abandoned proc's capture struct)"; ok=0; }; \
-	seed=test/collect/seed; \
-	SP_COLLECT_ERRORS=1 $(SPINEL) -c --rbs "$$seed" "$$seed/main.rb" -o "$$tmp/s.c" >"$$tmp/s.err" 2>&1; rc=$$?; \
-	[ $$rc -ne 0 ] || { echo "collect-errors-test: FAIL (a contradicted --rbs seed was collected and then emitted anyway)"; ok=0; }; \
-	n=$$(grep -c 'seed contradicted' "$$tmp/s.err"); \
-	[ "$$n" -eq 2 ] || { echo "collect-errors-test: FAIL (collect mode reported $$n of 2 contradicted seeds)"; ok=0; }; \
-	$(SPINEL) -c --rbs "$$seed" "$$seed/main.rb" -o "$$tmp/s2.c" >"$$tmp/s2.err" 2>&1; rc=$$?; \
-	n=$$(grep -c 'seed contradicted' "$$tmp/s2.err"); \
-	[ "$$n" -eq 2 ] || { echo "collect-errors-test: FAIL (without the flag the run reported $$n of 2 contradictions: every compile collects)"; ok=0; }; \
-	[ $$rc -ne 0 ] || { echo "collect-errors-test: FAIL (a contradicted seed was emitted without the flag)"; ok=0; }; \
-	$(SPINEL) "$$src" -c --no-line-map -o "$$tmp/g2.c" >"$$tmp/g2.err" 2>&1; rc=$$?; \
-	[ $$rc -ne 0 ] || { echo "collect-errors-test: FAIL (a program with a gap compiled without the flag)"; ok=0; }; \
-	[ ! -f "$$tmp/g2.c" ] || { echo "collect-errors-test: FAIL (a refused program's C was written)"; ok=0; }; \
-	grep -q 'refusal, nothing written' "$$tmp/g2.err" || { echo "collect-errors-test: FAIL (the run did not close with the refusal count)"; ok=0; }; \
-	$(SPINEL) "$$src" --emit-rbs -o "$$tmp/g.rbs" >"$$tmp/g3.err" 2>&1; rc=$$?; \
-	[ $$rc -eq 1 ] || { echo "collect-errors-test: FAIL (--emit-rbs on a refused program exited $$rc, not 1)"; ok=0; }; \
-	[ ! -f "$$tmp/g.rbs" ] || { echo "collect-errors-test: FAIL (--emit-rbs wrote a refused program's RBS)"; ok=0; }; \
-	grep -q 'unsupported class variable read' "$$tmp/g3.err" || { echo "collect-errors-test: FAIL (--emit-rbs did not report the refusal)"; ok=0; }; \
-	rm -rf "$$tmp"; \
-	tools/refusals.sh || ok=0; \
-	if [ $$ok -eq 1 ]; then echo "collect-errors-test: pass"; else exit 1; fi
+	@SPINEL="$(SPINEL)" sh tools/collect_errors_test.sh
 
 # The refusals the corpus prints (tools/refusals.sh --corpus): only the
 # programs that refuse are listed. It compiles the whole corpus twice, so it
@@ -2992,78 +2989,11 @@ refusals-corpus-test: $(SPINEL)
 # when the program dies) instead of sleeping a second: under the gate's load
 # a new binary can take longer than that to start.
 alloc-report-test: $(SPINEL) $(SP_RT_LIB)
-	@tmp=$$(mktemp -d /tmp/spinel-alloc.XXXXXX); ok=1; \
-	$(SPINEL) test/alloc-report/sites.rb -o "$$tmp/sites" >/dev/null 2>&1 || { echo "alloc-report-test: FAIL (compile)"; exit 1; }; \
-	SPINEL_ALLOC_REPORT="$$tmp/t.folded" "$$tmp/sites" > "$$tmp/t.out" 2>&1; \
-	grep -q '^done$$' "$$tmp/t.out" || { echo "alloc-report-test: FAIL (program output)"; ok=0; }; \
-	grep -qE '^alloc;[A-Za-z(][^;]* [0-9]+$$' "$$tmp/t.folded" || { echo "alloc-report-test: FAIL (no per-type alloc line)"; sed -n 1,5p "$$tmp/t.folded"; ok=0; }; \
-	grep -qE '^# bytes ' "$$tmp/t.folded" || { echo "alloc-report-test: FAIL (no bytes line)"; ok=0; }; \
-	SPINEL_ALLOC_REPORT="$$tmp/s.folded" SPINEL_ALLOC_SITES=1 "$$tmp/sites" > "$$tmp/s.out" 2>&1; \
-	grep -q '^done$$' "$$tmp/s.out" || { echo "alloc-report-test: FAIL (program output with sites)"; ok=0; }; \
-	if grep -qE '^alloc;.+;[A-Za-z(][^;]* [0-9]+$$' "$$tmp/s.folded"; then :; \
-	else grep -qE '^alloc;[A-Za-z(][^;]* [0-9]+$$' "$$tmp/s.folded" || { echo "alloc-report-test: FAIL (sites run produced neither shape)"; sed -n 1,5p "$$tmp/s.folded"; ok=0; }; fi; \
-	grep -qE '^alloc;[^;]*String [0-9]+$$' "$$tmp/t.folded" || { echo "alloc-report-test: FAIL (no String line without sites)"; ok=0; }; \
-	grep -qE '^# bytes .*String [0-9]+$$' "$$tmp/t.folded" || { echo "alloc-report-test: FAIL (no String bytes line)"; ok=0; }; \
-	if grep -qE '^alloc;.+;[A-Za-z(][^;]* [0-9]+$$' "$$tmp/s.folded"; then \
-	  grep -qE '^alloc;.+;String [0-9]+$$' "$$tmp/s.folded" || { echo "alloc-report-test: FAIL (String has no site while other types do)"; grep String "$$tmp/s.folded" | head -2; ok=0; }; \
-	fi; \
-	if [ "$$(uname -s)" = Linux ]; then \
-	  $(SPINEL) test/alloc-report/site_names.rb --profile -o "$$tmp/sn" >/dev/null 2>&1 || { echo "alloc-report-test: FAIL (compile site_names --profile)"; exit 1; }; \
-	  SPINEL_ALLOC_REPORT="$$tmp/sn.folded" SPINEL_ALLOC_SITES=1 "$$tmp/sn" > "$$tmp/sn.out" 2>&1; \
-	  grep -q '^700$$' "$$tmp/sn.out" || { echo "alloc-report-test: FAIL (site_names output)"; ok=0; }; \
-	  grep -qE '^alloc;Tree#walk;String [0-9]+$$' "$$tmp/sn.folded" || { echo "alloc-report-test: FAIL (a --profile site was not named by its Ruby method)"; sed -n 1,8p "$$tmp/sn.folded"; ok=0; }; \
-	  ! grep -qE '^(alloc;|# bytes )[^;]*\(\+0x' "$$tmp/sn.folded" || { echo "alloc-report-test: FAIL (an unstripped binary still reported a raw address)"; grep -E '\(\+0x' "$$tmp/sn.folded" | head -3; ok=0; }; \
-	  mv "$$tmp/sn.symbols.json" "$$tmp/sn.map"; \
-	  SPINEL_ALLOC_REPORT="$$tmp/snc.folded" SPINEL_ALLOC_SITES=1 "$$tmp/sn" >/dev/null 2>&1; \
-	  grep -qE '^alloc;sp_Tree_walk[^;]*;String [0-9]+$$' "$$tmp/snc.folded" || { echo "alloc-report-test: FAIL (without the symbol map a site was not named by its C function)"; sed -n 1,8p "$$tmp/snc.folded"; ok=0; }; \
-	  if command -v strip >/dev/null 2>&1; then \
-	    if cp "$$tmp/sn" "$$tmp/sns" && strip "$$tmp/sns"; then \
-	      SPINEL_ALLOC_REPORT="$$tmp/sns.folded" SPINEL_ALLOC_SITES=1 "$$tmp/sns" > "$$tmp/sns.out" 2>&1; \
-	      grep -q '^700$$' "$$tmp/sns.out" && grep -qE '^alloc;.+;String [0-9]+$$' "$$tmp/sns.folded" || { echo "alloc-report-test: FAIL (a stripped binary lost its site rows)"; sed -n 1,5p "$$tmp/sns.folded"; ok=0; }; \
-	    else echo "alloc-report-test: FAIL (could not make the stripped copy)"; ok=0; fi; \
-	  fi; \
-	fi; \
-	$(SPINEL) test/alloc-report/straight_append.rb -o "$$tmp/sa" >/dev/null 2>&1 || { echo "alloc-report-test: FAIL (compile straight_append)"; exit 1; }; \
-	SPINEL_ALLOC_REPORT="$$tmp/sa.folded" "$$tmp/sa" > "$$tmp/sa.out" 2>&1; \
-	grep -q '^960$$' "$$tmp/sa.out" || { echo "alloc-report-test: FAIL (straight_append wrong length)"; ok=0; }; \
-	awk '/^# bytes .*String /{n=$$NF} END{ if (n == "" || n+0 > 5000) exit 1 }' "$$tmp/sa.folded" || { echo "alloc-report-test: FAIL (straight-line appends allocate a multiple of the result: quadratic is back)"; grep String "$$tmp/sa.folded"; ok=0; }; \
-	grep -q '^alloc;(unattributed) ' "$$tmp/s.folded" && { echo "alloc-report-test: FAIL (the stats table saturated on a normal run)"; ok=0; }; \
-	$(CC) $(CFLAGS) -DSP_ALLOC_STATS=2 -Ilib -c lib/sp_alloc.c -o "$$tmp/sm.o" 2>/dev/null || { echo "alloc-report-test: FAIL (compile small-table sp_alloc)"; exit 1; }; \
-	cp $(SP_RT_LIB) "$$tmp/sm.a" && ar d "$$tmp/sm.a" sp_alloc.o 2>/dev/null && ar r "$$tmp/sm.a" "$$tmp/sm.o" 2>/dev/null; \
-	$(SPINEL) test/alloc-report/sites.rb -c --no-line-map -o "$$tmp/sm.c" >/dev/null 2>&1; \
-	$(CC) $(CFLAGS) -Ilib "$$tmp/sm.c" "$$tmp/sm.a" $(LDFLAGS) $(PLATFORM_LIBS) -lm $(GC_FLAGS) -o "$$tmp/sm" 2>/dev/null || { echo "alloc-report-test: FAIL (link small-table binary)"; exit 1; }; \
-	SPINEL_ALLOC_REPORT="$$tmp/sm.folded" SPINEL_ALLOC_SITES=1 "$$tmp/sm" >/dev/null 2>&1; \
-	grep -q '^alloc;(unattributed) ' "$$tmp/sm.folded" || { echo "alloc-report-test: FAIL (a saturated table said nothing about it)"; sed -n 1,8p "$$tmp/sm.folded"; ok=0; }; \
-	grep -q '^# note the stats table' "$$tmp/sm.folded" || { echo "alloc-report-test: FAIL (no note explaining the saturated run)"; ok=0; }; \
-	sat=$$(awk '/;\(no-scan\) /{print $$NF}' "$$tmp/sm.folded" | head -1); \
-	full=$$(awk '/;\(no-scan\) /{print $$NF}' "$$tmp/s.folded" | grep -x "$$sat" | head -1); \
-	[ -n "$$sat" ] && [ "$$full" = "$$sat" ] || { echo "alloc-report-test: FAIL (a saturated run changed a surviving row: $$sat is no count of the full run's)"; awk '/;\(no-scan\) /{print $$NF}' "$$tmp/s.folded"; ok=0; }; \
-	$(SPINEL) test/alloc-report/signal_dump.rb -o "$$tmp/sig" >/dev/null 2>&1 || { echo "alloc-report-test: FAIL (compile signal_dump)"; exit 1; }; \
-	waitfor() { n=0; while [ $$n -lt 100 ]; do eval "$$2" && return 0; kill -0 $$1 2>/dev/null || return 1; sleep 0.1; n=$$((n+1)); done; return 1; }; \
-	strings_in() { awk '/^alloc;.*String /{print $$NF; exit}' "$$1" 2>/dev/null; }; \
-	SPINEL_ALLOC_REPORT="$$tmp/sig.folded" "$$tmp/sig" > "$$tmp/sig.out" 2>&1 & \
-	sigpid=$$!; \
-	if waitfor $$sigpid 'grep -q ready "$$tmp/sig.out" 2>/dev/null'; then \
-	  kill -USR1 $$sigpid 2>/dev/null; waitfor $$sigpid '[ -n "$$(strings_in "$$tmp/sig.folded")" ]'; \
-	  kill -0 $$sigpid 2>/dev/null || { echo "alloc-report-test: FAIL (the signal ended the program instead of dumping)"; ok=0; }; \
-	  first=$$(strings_in "$$tmp/sig.folded"); \
-	  [ -n "$$first" ] || { echo "alloc-report-test: FAIL (no report from a running program)"; ok=0; }; \
-	  kill -USR1 $$sigpid 2>/dev/null; waitfor $$sigpid '[ "$$(strings_in "$$tmp/sig.folded")" -gt "$${first:-0}" ] 2>/dev/null'; \
-	  second=$$(strings_in "$$tmp/sig.folded"); \
-	  [ -n "$$second" ] && [ "$$second" -gt "$${first:-0}" ] || { echo "alloc-report-test: FAIL (the second signal did not re-dump a later table: $$first then $$second)"; ok=0; }; \
-	else echo "alloc-report-test: FAIL (signal_dump did not start within 10s)"; ok=0; fi; \
-	kill -9 $$sigpid 2>/dev/null; wait $$sigpid 2>/dev/null; \
-	$(SPINEL) test/alloc-report/signal_dump_idle.rb -o "$$tmp/idle" >/dev/null 2>&1 || { echo "alloc-report-test: FAIL (compile signal_dump_idle)"; exit 1; }; \
-	SPINEL_ALLOC_REPORT="$$tmp/idle.folded" "$$tmp/idle" > "$$tmp/idle.out" 2>&1 & \
-	idlepid=$$!; \
-	if waitfor $$idlepid '[ -s "$$tmp/idle.out" ]'; then \
-	  kill -USR1 $$idlepid 2>/dev/null; waitfor $$idlepid 'grep -qE "^alloc;.*String [0-9]+$$" "$$tmp/idle.folded" 2>/dev/null'; \
-	  kill -0 $$idlepid 2>/dev/null || { echo "alloc-report-test: FAIL (the signal ended the idle program)"; ok=0; }; \
-	  grep -qE '^alloc;.*String [0-9]+$$' "$$tmp/idle.folded" 2>/dev/null || { echo "alloc-report-test: FAIL (an idle program did not report when signalled: the dump is waiting for an allocation that will never come)"; ok=0; }; \
-	else echo "alloc-report-test: FAIL (signal_dump_idle did not start within 10s)"; ok=0; fi; \
-	kill -9 $$idlepid 2>/dev/null; wait $$idlepid 2>/dev/null; \
-	rm -rf "$$tmp"; \
-	if [ $$ok -eq 1 ]; then echo "alloc-report-test: pass"; else exit 1; fi
+	@SPINEL='$(subst ','\'',$(SPINEL))' CC='$(subst ','\'',$(CC))' \
+	  CFLAGS='$(subst ','\'',$(CFLAGS))' SP_RT_LIB='$(subst ','\'',$(SP_RT_LIB))' \
+	  LDFLAGS='$(subst ','\'',$(LDFLAGS))' PLATFORM_LIBS='$(subst ','\'',$(PLATFORM_LIBS))' \
+	  GC_FLAGS='$(subst ','\'',$(GC_FLAGS))' \
+	  sh tools/alloc_report_test.sh
 
 # spin end-to-end: scaffold/path-dep/git-dep/lock/vendor/offline/test,
 # hermetic under a mktemp dir (tools/spin_e2e.sh).
@@ -3112,77 +3042,14 @@ decl-test: $(SPINEL)
 # SIGINT with no trap: an Interrupt in the main thread (test/signal_default_interrupt.rb),
 # and when nothing rescues it the ensure runs and the process ends by SIGINT, a parent reads 130 (#7202).
 signal-default-test: $(SPINEL) $(SP_RT_LIB) $(SPINEL_TIMEOUT)
-	@tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-sigdef.XXXXXX"); ok=1; \
-	$(SPINEL) test/signal/interrupt_unrescued.rb -o "$$tmp/iu" >/dev/null 2>&1 || { echo "signal-default-test: FAIL (compile)"; ok=0; }; \
-	if [ $$ok -eq 1 ]; then \
-	  "$$tmp/iu" > "$$tmp/out" 2>/dev/null; rc=$$?; \
-	  [ "$$rc" -eq 130 ] || { echo "signal-default-test: FAIL (exit $$rc, want 130: ended by SIGINT)"; ok=0; }; \
-	  [ "$$(cat "$$tmp/out")" = "ensure ran" ] || { echo "signal-default-test: FAIL (the ensure did not run, or the program went on)"; ok=0; }; \
-	fi; \
-	$(SPINEL) test/signal/interrupt_tight_loop.rb -o "$$tmp/tl" >/dev/null 2>&1 || { echo "signal-default-test: FAIL (compile tight loop)"; ok=0; }; \
-	if [ $$ok -eq 1 ]; then \
-	  [ "$$($(TIMEOUT10) "$$tmp/tl" 2>/dev/null)" = "loop interrupted" ] || { echo "signal-default-test: FAIL (a SIGINT did not reach a loop with no call: #9222's poll)"; ok=0; }; \
-	fi; \
-	$(SPINEL) test/signal/interrupt_pure_iterator.rb -o "$$tmp/pi" >/dev/null 2>&1 || { echo "signal-default-test: FAIL (compile pure iterator)"; ok=0; }; \
-	if [ $$ok -eq 1 ]; then \
-	  [ "$$($(TIMEOUT10) "$$tmp/pi" 2>/dev/null | tr '\n' ' ')" = "each interrupted times interrupted " ] || { echo "signal-default-test: FAIL (a SIGINT did not reach a counting iterator with a pure block)"; ok=0; }; \
-	fi; \
-	$(SPINEL) test/signal/interrupt_chunked_store.rb -o "$$tmp/cs" >/dev/null 2>&1 || { echo "signal-default-test: FAIL (compile chunked store)"; ok=0; }; \
-	if [ $$ok -eq 1 ]; then \
-	  [ "$$($(TIMEOUT10) "$$tmp/cs" 2>/dev/null | tr '\n' ' ')" = "ivar advanced struct advanced attr advanced cell advanced ivar pair in step " ] || { echo "signal-default-test: FAIL (a rescue of a SIGINT in a scalar loop read a store from before the loop: chunked loop)"; ok=0; }; \
-	fi; \
-	$(SPINEL) test/signal/interrupt_rescue_locals.rb -o "$$tmp/rl" >/dev/null 2>&1 || { echo "signal-default-test: FAIL (compile rescue locals)"; ok=0; }; \
-	if [ $$ok -eq 1 ]; then \
-	  [ "$$($(TIMEOUT10) "$$tmp/rl" 2>/dev/null | tr '\n' ' ')" = "while in step def rescue in step ensure in step rescue => e passed it on nested while in step nested times in step else in step " ] || { echo "signal-default-test: FAIL (a rescue of a SIGINT in a scalar loop saw a pass half done: poll_rescue_frame)"; ok=0; }; \
-	fi; \
-	$(SPINEL) test/signal/trap_pure_loop.rb -o "$$tmp/tp" >/dev/null 2>&1 || { echo "signal-default-test: FAIL (compile trap pure loop)"; ok=0; }; \
-	if [ $$ok -eq 1 ]; then \
-	  $(TIMEOUT10) "$$tmp/tp" > "$$tmp/tp.out" 2>/dev/null; rc=$$?; \
-	  [ "$$rc" -eq 0 ] && [ "$$(tr '\n' ' ' < "$$tmp/tp.out")" = "while stopped method stopped times stopped recursion stopped nest stopped " ] || { echo "signal-default-test: FAIL (a trap's proc did not run in a loop that computes only on scalars: it runs at a poll; exit $$rc)"; ok=0; }; \
-	fi; \
-	$(SPINEL) test/signal/interrupt_recursion.rb -o "$$tmp/ir" >/dev/null 2>&1 || { echo "signal-default-test: FAIL (compile recursion)"; ok=0; }; \
-	if [ $$ok -eq 1 ]; then \
-	  [ "$$($(TIMEOUT10) "$$tmp/ir" 2>/dev/null)" = "recursion interrupted" ] || { echo "signal-default-test: FAIL (a SIGINT did not reach a recursion with no loop: the call graph lost its cycle, #9377)"; ok=0; }; \
-	fi; \
-	$(SPINEL) test/signal/interrupt_initialize_recursion.rb -o "$$tmp/iir" >/dev/null 2>&1 || { echo "signal-default-test: FAIL (compile initialize recursion)"; ok=0; }; \
-	if [ $$ok -eq 1 ]; then \
-	  [ "$$($(TIMEOUT10) "$$tmp/iir" 2>/dev/null)" = "recursion interrupted" ] || { echo "signal-default-test: FAIL (a SIGINT did not reach a recursion through new: the call graph lost the edge from new to initialize)"; ok=0; }; \
-	fi; \
-	$(SPINEL) test/signal/interrupt_class_value_new.rb -o "$$tmp/icv" >/dev/null 2>&1 || { echo "signal-default-test: FAIL (compile class value new)"; ok=0; }; \
-	if [ $$ok -eq 1 ]; then \
-	  [ "$$($(TIMEOUT10) "$$tmp/icv" 2>/dev/null)" = "recursion interrupted" ] || { echo "signal-default-test: FAIL (a SIGINT did not reach a recursion through new on a class value: the call graph lost the edge to every initialize)"; ok=0; }; \
-	fi; \
-	$(SPINEL) test/signal/interrupt_super_new_recursion.rb -o "$$tmp/isn" >/dev/null 2>&1 || { echo "signal-default-test: FAIL (compile super new recursion)"; ok=0; }; \
-	if [ $$ok -eq 1 ]; then \
-	  [ "$$($(TIMEOUT10) "$$tmp/isn" 2>/dev/null)" = "recursion interrupted" ] || { echo "signal-default-test: FAIL (a SIGINT did not reach a recursion through a program new's super)"; ok=0; }; \
-	fi; \
-	$(SPINEL) test/signal/interrupt_mixed_new_recursion.rb -o "$$tmp/imn" >/dev/null 2>&1 || { echo "signal-default-test: FAIL (compile mixed new recursion)"; ok=0; }; \
-	if [ $$ok -eq 1 ]; then \
-	  [ "$$($(TIMEOUT10) "$$tmp/imn" 2>/dev/null)" = "recursion interrupted" ] || { echo "signal-default-test: FAIL (a SIGINT did not reach a recursion through new on a class value that may take the builtin new: the call graph lost the edge to its initialize)"; ok=0; }; \
-	fi; \
-	$(SPINEL) test/signal/interrupt_dynamic_call.rb -o "$$tmp/idc" >/dev/null 2>&1 || { echo "signal-default-test: FAIL (compile dynamic call)"; ok=0; }; \
-	if [ $$ok -eq 1 ]; then \
-	  [ "$$($(TIMEOUT10) "$$tmp/idc" 2>/dev/null)" = "dynamic call interrupted" ] || { echo "signal-default-test: FAIL (a SIGINT did not reach a recursion through a proc's call made in a spliced yielder)"; ok=0; }; \
-	fi; \
-	rm -rf "$$tmp"; \
-	if [ $$ok -eq 1 ]; then echo "signal-default-test: pass"; else exit 1; fi
+	@SPINEL='$(subst ','\'',$(SPINEL))' SPINEL_TIMEOUT='$(subst ','\'',$(SPINEL_TIMEOUT))' \
+	  TIMEOUT10='$(subst ','\'',$(TIMEOUT10))' sh tools/signal_test.sh default
 
 # #9222, on demand (a run whose outcome is down to where a signal lands is not
 # a gate's): the reporter's allocating loop, 20 times, has to answer as CRuby
 # every time; a SIGINT reaches a program blocked in gets on a pipe.
 signal-safe-test: $(SPINEL) $(SP_RT_LIB) $(SPINEL_TIMEOUT)
-	@tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-sigsafe.XXXXXX"); ok=1; \
-	$(SPINEL) test/signal/interrupt_allocating.rb -o "$$tmp/ia" >/dev/null 2>&1 || { echo "signal-safe-test: FAIL (compile)"; ok=0; }; \
-	if [ $$ok -eq 1 ]; then for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do \
-	  [ "$$($(SPINEL_TIMEOUT) 20 "$$tmp/ia" 2>&1 | tr '\n' ' ')" = "rescued 5001 ensure 4892 " ] || { echo "signal-safe-test: FAIL (run $$i)"; ok=0; break; }; \
-	done; fi; \
-	printf 'begin; gets; rescue Interrupt; puts "gets interrupted"; end\n' > "$$tmp/g.rb"; \
-	$(SPINEL) "$$tmp/g.rb" -o "$$tmp/g" >/dev/null 2>&1 && mkfifo "$$tmp/ff" && \
-	{ sleep 30 > "$$tmp/ff" & w=$$!; "$$tmp/g" < "$$tmp/ff" > "$$tmp/g.out" 2>&1 & p=$$!; sleep 0.3; kill -INT $$p; \
-	  for k in 1 2 3 4 5 6 7 8 9 10; do kill -0 $$p 2>/dev/null || break; sleep 0.2; done; kill -9 $$p 2>/dev/null; kill $$w 2>/dev/null; \
-	  [ "$$(cat "$$tmp/g.out")" = "gets interrupted" ] || { echo "signal-safe-test: FAIL (a SIGINT did not leave a gets blocked on a pipe)"; ok=0; }; }; \
-	rm -rf "$$tmp"; \
-	if [ $$ok -eq 1 ]; then echo "signal-safe-test: pass"; else exit 1; fi
+	@SPINEL="$(SPINEL)" SPINEL_TIMEOUT="$(SPINEL_TIMEOUT)" sh tools/signal_test.sh safe
 
 timing-test: $(SPINEL)
 	@tools/timing_check.sh
@@ -3287,7 +3154,7 @@ gate-legs: $(if $(filter 0,$(GATE_RUBYSPEC)),,gate-rubyspec) gate-test gate-benc
 # the CI lanes have it (ci.yml's "Run tests"): gcc's -O1 prunes spinel_rt.h's
 # unreferenced statics and compiles faster than its -O0, while clang's -O1
 # optimizes every one of them.
-GATE_TEST_OPT ?= $(if $(filter clang,$(CC_KIND)),-O0,-O1)
+GATE_TEST_OPT ?= $(if $(filter 1,$(CC_IS_CLANG)),-O0,-O1)
 # The corpus sub-make uses the PCH files of that level. Build them once before
 # the leg starts, so the other legs that run beside it never read a PCH it writes.
 .PHONY: gate-pch
@@ -3371,20 +3238,7 @@ IMEMO_SHADOW_PROGRAMS = test/proc_curry_arity_arg.rb test/issue_3071.rb \
   test/route_object_ivar.rb test/new_block_yields_versioned_initialize.rb \
   test/yield_in_replaced_method_reopened_callee.rb
 imemo-shadow-test: $(SPINEL)
-	@tmp=$$(mktemp -d /tmp/spinel-imemo.XXXXXX); ok=1; \
-	gen () { sh test/scale/$$1.sh $$2 > "$$tmp/$$3" && test -s "$$tmp/$$3" || \
-	  { echo "imemo-shadow-test: FAIL (test/scale/$$1.sh $$2 failed or wrote no program)"; rm -rf "$$tmp"; exit 1; }; }; \
-	gen gen 100 g.rb; gen call_shapes 25 s.rb; \
-	gen str_chain 100 k.rb; gen hash_store_boxed 64 h.rb; \
-	set -- "$$tmp/g.rb" "$$tmp/s.rb" "$$tmp/k.rb" "$$tmp/h.rb" $(IMEMO_SHADOW_PROGRAMS); \
-	[ -f build/optcarrot-single.rb ] && set -- "$$@" build/optcarrot-single.rb; \
-	for f in "$$@"; do \
-	  o=$$(SPINEL_IMEMO=shadow $(SPINEL) -c -o "$$tmp/o.c" "$$f" 2>&1); \
-	  r=$$(echo "$$o" | sed -n 's/^imemo-shadow: [0-9]* kept answers, \([0-9]*\) differ$$/\1/p'); \
-	  if [ "$$r" != 0 ]; then echo "imemo-shadow-test: FAIL ($$f: $${r:-no report})"; echo "$$o" | grep 'kept .*, fresh' | head -5; ok=0; fi; \
-	done; \
-	rm -rf "$$tmp"; \
-	if [ $$ok -eq 1 ]; then echo "imemo-shadow-test: pass"; else exit 1; fi
+	@SPINEL="$(SPINEL)" sh tools/imemo_shadow_test.sh $(IMEMO_SHADOW_PROGRAMS)
 # The same check on every program of test/ (the cident lane runs it before a
 # push): tools/imemo_shadow_corpus.sh.
 imemo-shadow-corpus: $(SPINEL)
@@ -3397,7 +3251,7 @@ imemo-shadow-corpus: $(SPINEL)
 # their storage/view owners (compiler.c and codegen_view.c). A pointer that
 # drops the const is gcc's -Wdiscarded-qualifiers; clang takes that for an
 # unknown option and has the warning under a name of its own.
-TY_GUARD_QUAL := -Werror=discarded-qualifiers $(if $(filter clang,$(CC_KIND)),-Werror=incompatible-pointer-types-discards-qualifiers)
+TY_GUARD_QUAL := -Werror=discarded-qualifiers $(if $(filter 1,$(CC_IS_CLANG)),-Werror=incompatible-pointer-types-discards-qualifiers)
 # Monotonic ceilings for #7100 Layer 1 and #11391 architectural KPIs
 # (tools/arch_kpi.baseline). Fails if any bypass or legacy metric grows.
 arch-kpi-check:
@@ -3526,43 +3380,27 @@ value-origin-test: $(SPINEL)
 	then echo "value-origin-test: ok"; \
 	else echo "value-origin-test: FAIL"; exit 1; fi
 
-# The value edges (tools/value_edges.yml) against the pinned Prism gem's
-# config.yml (vendor/prism/config.yml, which `make deps` fetches): every node
-# kind and child field is annotated, the generated arms (src/value_pos_arms.inc)
-# are current and each hand-written arm exists, so a PRISM_VERSION bump that adds
-# a node kind or a field fails here until someone decides what it means. It is
-# one of test-run's legs. A build on the Prism gem's own tree (PRISM_DIR from
-# the gem) or with no Ruby skips it with a message, as rbs-seed-test skips
-# without vendor/rbs. value-edges-regen rewrites the generated file after an
-# edit of the annotation; neither needs more than a Ruby with its standard
-# yaml library.
+# Generated compiler table check/regen pairs. Each generator takes `--check`
+# and `--write`; $(3)=1 passes PRISM_CONFIG and requires $(PRISM_DIR)/config.yml
+# on `--check`, $(3)=2 passes PRISM_CONFIG without requiring config.yml.
 VALUE_EDGES_RUBY ?= ruby
-value-edges-check:
-	@if [ ! -f "$(PRISM_DIR)/config.yml" ]; then \
-	  echo "value-edges-check: skipped ($(PRISM_DIR)/config.yml not found; run 'make deps')"; \
-	elif ! command -v $(VALUE_EDGES_RUBY) >/dev/null 2>&1; then \
-	  echo "value-edges-check: skipped (no $(VALUE_EDGES_RUBY))"; \
+define GEN_TABLE_RULES
+$(1)-check:
+	@if [ "$(3)" = "1" ] && [ ! -f "$$(PRISM_DIR)/config.yml" ]; then \
+	  echo "$(1)-check: skipped ($$(PRISM_DIR)/config.yml not found; run 'make deps')"; \
+	elif ! command -v $$(VALUE_EDGES_RUBY) >/dev/null 2>&1; then \
+	  echo "$(1)-check: skipped (no $$(VALUE_EDGES_RUBY))"; \
 	else \
-	  PRISM_CONFIG="$(PRISM_DIR)/config.yml" $(VALUE_EDGES_RUBY) tools/gen_value_edges.rb --check; \
+	  $(if $(filter 1 2,$(3)),PRISM_CONFIG="$$(PRISM_DIR)/config.yml" )$$(VALUE_EDGES_RUBY) $(2) --check; \
 	fi
-value-edges-regen:
-	@$(VALUE_EDGES_RUBY) tools/gen_value_edges.rb --write
-
-# The implied calls (tools/implied_calls.yml): every node kind in
-# src/node_kinds.inc is either given its calls or listed as having none, each
-# field a row names is a field of its kind in Prism's config.yml (when
-# vendor/prism has one), and the generated rows (src/implied_calls.inc) are
-# current. A PRISM_VERSION bump that adds a node kind fails here until someone
-# decides what it implies. One of test-run's legs. It needs only a Ruby with its
-# standard yaml library, and is skipped without one.
-implied-calls-check:
-	@if ! command -v $(VALUE_EDGES_RUBY) >/dev/null 2>&1; then \
-	  echo "implied-calls-check: skipped (no $(VALUE_EDGES_RUBY))"; \
-	else \
-	  PRISM_CONFIG="$(PRISM_DIR)/config.yml" $(VALUE_EDGES_RUBY) tools/gen_implied_calls.rb --check; \
-	fi
-implied-calls-regen:
-	@PRISM_CONFIG="$(PRISM_DIR)/config.yml" $(VALUE_EDGES_RUBY) tools/gen_implied_calls.rb --write
+$(1)-regen:
+	@$(if $(filter 1 2,$(3)),PRISM_CONFIG="$$(PRISM_DIR)/config.yml" )$$(VALUE_EDGES_RUBY) $(2) --write
+endef
+$(eval $(call GEN_TABLE_RULES,value-edges,tools/gen_value_edges.rb,1))
+$(eval $(call GEN_TABLE_RULES,implied-calls,tools/gen_implied_calls.rb,2))
+$(eval $(call GEN_TABLE_RULES,node-kinds,tools/gen_node_kinds.rb,1))
+$(eval $(call GEN_TABLE_RULES,package-facts,tools/gen_package_facts.rb,0))
+$(eval $(call GEN_TABLE_RULES,boot-tables,tools/gen_boot_tables.rb,0))
 
 # nt_implied_calls on one program of every shape the table has a row for: the
 # calls --dump-implied-calls prints for test/implied-calls/shapes.rb are the
@@ -3575,47 +3413,6 @@ implied-calls-test: $(SPINEL)
 	if diff -u test/implied-calls/shapes.expected "$$tmp/out"; \
 	then echo "implied-calls-test: ok"; rm -rf "$$tmp"; \
 	else echo "implied-calls-test: FAIL"; rm -rf "$$tmp"; exit 1; fi
-
-# The node kinds (src/node_kinds.inc) against the same config.yml: Prism's node
-# types, sorted, and the compiler's own (tools/gen_node_kinds.rb). A PRISM_VERSION
-# bump that adds a node type fails here until `make node-kinds-regen` writes
-# it in. One of test-run's legs, and skipped on the same terms as
-# value-edges-check.
-node-kinds-check:
-	@if [ ! -f "$(PRISM_DIR)/config.yml" ]; then \
-	  echo "node-kinds-check: skipped ($(PRISM_DIR)/config.yml not found; run 'make deps')"; \
-	elif ! command -v $(VALUE_EDGES_RUBY) >/dev/null 2>&1; then \
-	  echo "node-kinds-check: skipped (no $(VALUE_EDGES_RUBY))"; \
-	else \
-	  PRISM_CONFIG="$(PRISM_DIR)/config.yml" $(VALUE_EDGES_RUBY) tools/gen_node_kinds.rb --check; \
-	fi
-node-kinds-regen:
-	@PRISM_CONFIG="$(PRISM_DIR)/config.yml" $(VALUE_EDGES_RUBY) tools/gen_node_kinds.rb --write
-
-# The pre-installed packages' facts (src/package_facts.inc: which CRuby has
-# loaded at boot, which ride a require as an add-on) against their manifests,
-# the facts' one source (tools/gen_package_facts.rb). A manifest edit fails
-# here until `make package-facts-regen` writes it in. One of test-run's legs.
-package-facts-check:
-	@if ! command -v $(VALUE_EDGES_RUBY) >/dev/null 2>&1; then \
-	  echo "package-facts-check: skipped (no $(VALUE_EDGES_RUBY))"; \
-	else \
-	  $(VALUE_EDGES_RUBY) tools/gen_package_facts.rb --check; \
-	fi
-package-facts-regen:
-	@$(VALUE_EDGES_RUBY) tools/gen_package_facts.rb --write
-
-# Pre-generated boot/add-on entry names and builtin container method names
-# (src/boot_tables.inc) so compiling a program does not speculatively parse
-# builtins/*.rb and boot packages. Fails when stale until `make boot-tables-regen`.
-boot-tables-check:
-	@if ! command -v $(VALUE_EDGES_RUBY) >/dev/null 2>&1; then \
-	  echo "boot-tables-check: skipped (no $(VALUE_EDGES_RUBY))"; \
-	else \
-	  $(VALUE_EDGES_RUBY) tools/gen_boot_tables.rb --check; \
-	fi
-boot-tables-regen:
-	@$(VALUE_EDGES_RUBY) tools/gen_boot_tables.rb --write
 
 # Graph mode decides a program's libraries from its parse, before the node
 # table exists, so it matches the lowering rows (builtin_names.c) on Prism's
@@ -3657,1421 +3454,15 @@ traits-check-test: $(SPINEL)
 	@$(SPINEL) --check-traits -c test/box_random_argf.rb -o /dev/null && \
 	 $(SPINEL) --check-traits --int-overflow=promote -c test/box_random_argf.rb -o /dev/null
 
-# The front end's scaling, measured as work rather than time: the counting
-# compiler analyzes one generated program at K units and at 4K, and the ratio
-# of the two work counts is compared with a limit. A linear front end gives 4;
-# a pass that rescans the node table per node, the regression that came back
-# four times before anyone profiled it (rubys/roundhouse#72), pushes it well
-# past. The count is deterministic, so the test does not depend on the
-# machine or its load. The pair is K=100 and K=400: at 25 -> 100 most of
-# what is still superlinear is too small to show, and real applications are
-# larger than either (rubys in #5035; lobsters is ~78K lines as emitted).
-# The limit sits just above today's ratio (4.68, down from 5.61 before the
-# #5035 fixes; 5.00 with the class facts; 5.21 since Strings are shared by
-# reference, #6765: the share walk, once measured only in a -c leg of its
-# own, now runs in every compile and adds about 0.2 at 4x, the next
-# superlinear pass to profile). Lower it as the remaining passes are fixed.
-SCALE_LIMIT ?= 5.4
-# Not a timed test: the #5718 per-hop rescan gave ~450x here, and a work count cannot drift with the machine.
-IE_FORWARD_LIMIT ?= 2.5
-# The code generator's scaling: the same two programs compiled to C (-c), where
-# the leg above stops after the analysis (--emit-rbs), so the count also holds
-# every pass the emission runs. gen.sh's C grows linearly (4.03x at 4x the
-# program) but the emission's work does not: the emission alone read 13.9x
-# and the whole compile 6.39x. Sampled every 4,096 units, about 470M of the
-# 1.16G units above 4x were walks of the program repeated per call site or per
-# method: singleton_def_of under arity_violation, whose table was cached but
-# rebuilt, a walk of the node table, whenever the emission had added a node
-# since the last call (401 rebuilds for 1,200 calls at 400 units; it is now
-# rebuilt from the declarations alone, which moved this leg's 6.51x to 6.33x),
-# fi_fiber_stack_risk under emit_method_signature (now scanning only
-# NK_ConstantReadNode and NK_CallNode and cached on Compiler as
-# fiber_risk_memo, with method_inline_force fixing its set once per program),
-# and scope_has_return's scan of NK_ReturnNode (now cached per scope on
-# Compiler as scope_ret_has, keyed on nt_kind_gen(NK_ReturnNode) and the scope
-# table). One walk of the node table per emitted method reads 7.66x. The count
-# does not see a scan that compares ids before names: scope_is_shadowed's scan
-# of every later scope, per class at every poly dispatch, was 11% of gen.sh
-# 400's instructions, and answering it from a table (285b5a8ba) moved this leg
-# from 6.40x to 6.39x. Dropping the share rule's wait rounds (#10325) cut the
-# work at both sizes (100: -7.5%, 400: -5.3%) and so raised the ratio from
-# 6.77x to 6.93x before those walks went. Today's ratio is 5.91x (605.2M ->
-# 3,576.7M units); the limit sits ~5% above to lock in the improvement.
-SCALE_CODEGEN_LIMIT ?= 6.2
-# The argument binder's and the block-parameter typing's scaling: the call
-# shapes they plan site by site (test/scale/call_shapes.sh), compiled to C at
-# N=25 and N=100 units. A buffer method a whole name group defines behind a
-# POLY seed, Strings lent to a parameter that appends, poly dispatch with
-# arguments that run, splat and keyword plans, yield(*row) into block
-# parameters, nullable locals, escaping blocks and writes past an array's
-# end: gen.sh has none of them, so a pass that walks the program per call
-# site of one costs it nothing. #6135's first an_local_has_alias, a walk of
-# the node table per call site of a lent parameter, leaves gen.sh at 6.39x
-# and reads 5.40x here (5.20x against 4.32x on its own base); a walk per
-# argument the binder runs first reads 4.98x. Today's 4.28x is what is left
-# once a diverging yield's typing stopped walking the table per yield (4.55x
-# before); the limit sits about 5% above, and the same two walks, put back on
-# top of that, read 5.19x and 4.73x. The count sees node accesses and name
-# compares, not a pass's scan of its own side table: #6183's handle registry,
-# scanned per lookup, took 4,798 steps at N=100 against a billion, which no
-# count or clock sees at a test's size.
-CALL_SHAPES_LIMIT ?= 4.5
-# A String built by a chain of appends and another by a chain of bangs
-# (test/scale/str_chain.sh), analyzed at 100 and 400 links. A pass that asks
-# infer_type of every node re-inferred the chain below each one, and the
-# ratio read 16.04x until an answer could outlive its query (#8852); 4.38x
-# since. The limit sits about 5% above. Since --emit-rbs runs the emission
-# too (#15070: a program the compile refuses writes no RBS), the count holds
-# the C emission's: each link diagnosed the receiver chain below it
-# (diagnose_unsupported_call), 7.50x, until a chain walked clean was kept
-# (cplan_limits_cleared); 4.17x since.
-STR_CHAIN_LIMIT ?= 4.6
-# Engine checks a desugar folds by id (test/scale/engine_folds.sh), at 4,000
-# and 8,000 checks, each fold retyping nodes in place. The kind index counts
-# the ids it copies and merges: moving a retyped node's id by shifting its
-# kind's ids, once per node, read 2.50x here; one merge per kind at the next
-# ask reads 2.00x.
-ENGINE_FOLDS_LIMIT ?= 2.2
-# A chain of N methods, each answering one of three calls of the one below,
-# and one store into a row of the table read through the top of the chain
-# (test/scale/answer_call_chain.sh), compiled to C at N=6 and N=12. The walk
-# from the store to the table's literals (container_literals) follows the
-# values each method answers; following a call again by every path to it
-# tripled the walk per link, 160x here (and a compile of more than a minute
-# at N=16). With each call followed once per walk (container_call_seen) the
-# ratio is 1.80x.
-ANSWER_CALL_CHAIN_LIMIT ?= 2.0
-# A class with an each and a map of its own, and a chain of 2N calls with a
-# block of those names on an Array (test/scale/block_call_chain.sh), compiled
-# to C at N=10 and N=20. Whether a call's block becomes a proc for an override
-# further down (a_call_lifts_block) reads the type of the chain below the
-# call. Read with no memo, each link read the links below it several times
-# over, exponential in the chain's length: N=4 took 2480 times the work of
-# N=2, and N=5 more than a minute, so N=20 is compiled under a CPU-time limit
-# first. With the answers kept (g_prmemo) the ratio is 2.70x.
-BLOCK_CALL_CHAIN_LIMIT ?= 3.1
-# A chain of N methods, each answering one of eight calls of the one below,
-# down to an object-Array ivar, with a nil push through the top of the chain
-# (test/scale/nil_elem_mark_chain.sh), compiled to C at N=4 and N=8. Without
-# value-origin deduplication in nf_elem_mark_back, revisiting each call per
-# path explodes by 8^N across the depth cap; with vo_walk_run the ratio stays
-# linear.
-NIL_ELEM_MARK_LIMIT ?= 2.2
-# A chain of N methods, each answering one of ten calls of the one below, down
-# to `false`, feeding the left operand of `||` under an inline RBS return
-# signature (test/scale/seed_value_chain.sh), compiled to C at N=3 and N=6.
-# Without VoMemo deduplication in seed_value_only, revisiting each callee per
-# path explodes by 10^N across the depth cap; with VoMemo the ratio stays linear.
-SEED_VALUE_CHAIN_LIMIT ?= 2.2
-# A method whose case expression has N nil arms and one Array arm, assigned
-# into a local N times before an element widening store
-# (test/scale/method_leaves_alias.sh), compiled to C at N=200 and N=400.
-# Without caching per-scope return leaves (comp_method_leaves), every call
-# site re-walks the N-arm body and reads 2.97x here; with the cache it reads
-# 1.97x. Later passes (an_method_backstops at 2.94x, an_post_fixpoint at
-# 3.30x) brought master to 2.29x; cutting an_cls_facts work by ~77-80%
-# (619k->143k at N=200, 1.19M->241k at N=400; 1.92x->1.69x) reduces total
-# work at both sizes (5.36M->4.88M, 12.27M->11.32M) and nudges the ratio to
-# 2.32x.
-METHOD_LEAVES_LIMIT ?= 2.4
-# K methods on Object, each called from its own reopening of Array
-# (test/scale/object_overrides.sh), compiled to C at K=200 and K=400. With a
-# walk of the program per Object def and reopening the ratio reads 7.6x; with
-# the reopenings indexed once it reads 2.4x.
-OBJECT_OVERRIDES_LIMIT ?= 3.0
-# A chain of N local reassignments, each selecting the previous local across
-# six case arms, down to two lambda literals passed as &p
-# (test/scale/proc_reach_dag.sh), compiled to C at N=4 and N=8. Without
-# value-origin deduplication in proc_literals_reaching, the work ratio explodes
-# past 160x; with vo_walk_run it stays linear.
-PROC_REACH_DAG_LIMIT ?= 2.2
-# A chain of N methods, each answering one of sixteen calls of the one below,
-# down to a boxed Array[Integer] / Integer union under an inline Array[Integer]
-# return signature (test/scale/arr_box_seed_dag.sh), compiled to C at N=2 and
-# N=4. Without VoWalk memoization in arr_box_other_form, revisiting each callee
-# per path explodes by 16^N across the depth cap; with vo_walk_run the ratio
-# stays linear.
-ARR_BOX_SEED_DAG_LIMIT ?= 2.2
-# A chain of N methods, each answering one of sixteen calls of the one below,
-# down to a non-nil Integer Array literal (test/scale/nullable_elem_dag.sh),
-# compiled to C at N=2 and N=4. Without VoWalk memoization in
-# nullable_int_elem_expr, revisiting each callee per path explodes by 16^N
-# across the depth cap; with vo_walk_run the ratio stays linear.
-NULLABLE_ELEM_DAG_LIMIT ?= 2.3
-# A chain of N methods, each answering one of sixteen calls of the one below,
-# down to an Integer Array literal pushed with a String
-# (test/scale/src_walk_dag.sh), compiled to C at N=2 and N=4. Without VoMemo
-# deduplication in SrcWalk, array_src_walk revisits each callee 16^N times in
-# check and apply passes; with VoMemo the ratio stays linear.
-SRC_WALK_DAG_LIMIT ?= 2.2
-# N copies of a chain of container reads ending in a send of the last
-# (test/scale/send_container_chain.sh), compiled at N=12 and N=24. The search
-# for a computed name (container_read_holds_computed_at) met each container
-# again by every write of the local that reads it: 13 s at 20 copies, 192 s at
-# 30. With each container searched once per query (g_crh_seen) the work is
-# linear in the copies.
-SEND_CONTAINER_CHAIN_LIMIT ?= 2.6
-# N distinct chains of container reads and N sends through copies of one chain
-# (test/scale/send_container_fanout.sh), compiled at N=50 and N=100. Each send
-# searched every container and each search walked every write, so the compile
-# grew as the cube of N (26 s at 100); the answer for a container is kept for
-# the pass.
-SEND_CONTAINER_FANOUT_LIMIT ?= 3.0
-# N receiver uses of a constant that aliases a class, among N classes of other
-# code (test/scale/alias_receivers.sh), compiled at 400 and 800 uses. Each use
-# asks the load record for the class its node names (const_node_class_index).
-# A pass that renamed each use to the class once asked after the previous
-# use's rename, which rebuilt the record's point map over the whole program
-# each time (799 rebuilds at 800 uses): 2.35x here, against 2.07x for the same
-# program with the class named directly.
-ALIAS_RECEIVERS_LIMIT ?= 2.2
-# N `rescue Alias` sites, each with a `raise Alias`, among N classes of other
-# code (test/scale/alias_raise_targets.sh), at 400 and 800 sites: the same
-# question, asked by the raise and the rescue arm (const_node_match_class).
-ALIAS_RAISE_LIMIT ?= 2.2
-# Computed sends nested in each other's arguments (test/scale/nested_sends.sh),
-# at 2 and 4 deep: with the argument under each arm of the send, the walks
-# met the innermost one once for each way to it, 585x.
-NESTED_SENDS_LIMIT ?= 1.6
-# Open method histories (test/scale/cond_defs.sh), compiled to C at K=200 and
-# K=400: K define_methods under a run-time condition and K defs in one
-# iterator's block of one class, and K classes with one of each. Each history
-# gets its entry and each version's statement its cell's write; the writes of
-# one statement list are placed in one rebuild of it, where one copy of the
-# list per write grew as K^2.
-COND_DEFS_LIMIT ?= 2.2
-# N methods made twice and called after each version, in a class with a
-# definer nothing calls (test/scale/uncalled_definer.sh), at N=200 and N=400.
-UNCALLED_DEFINER_LIMIT ?= 2.3
-# `...` forwarders of one name (test/scale/dot_forwarders.sh) in 200 and 400
-# classes: each walked the program for the def around each sibling's call,
-# 7.4x.
-DOT_FORWARDERS_LIMIT ?= 2.3
-# The same program at K=800 and K=3200, by the whole compile's work: a
-# parent map of the whole program rebuilt per history (nt_parents counts
-# its walk) read 13.5x by CPU time, where the program reads 5.8x to 6.7x
-# (the rest of the compiler grows faster than linearly in the K classes).
-# It was timed until the count saw the walk; a time ratio moved with the
-# machine's cores and load (#12183).
-COND_DEFS_CPU_LIMIT ?= 6.5
-# N classes each unrolling a loop over its own constant list
-# (test/scale/table_loop_consts.sh), compiled at N=200 and N=400.
-TABLE_LOOP_CONSTS_LIMIT ?= 2.8
-# N classes each with a method of one name that asks block_given? and is
-# reached by super (test/scale/yield_super_calls.sh), at N=200 and N=400.
-YIELD_SUPER_CALLS_LIMIT ?= 2.6
-# A Base with N subclasses and 200 methods calling two methods on one of
-# them, at N=400 and N=800 (test/scale/face_landings.sh), by the work of
-# the pre-fixpoint phase: the face each class a call may land on asks
-# (ct_face_for) looked up Object's method_missing and the top-level methods
-# once per class (3.27x; 1.97x without). Those lookups scan the scopes
-# (sm_scan counts each scope it reads); the line was timed until the count
-# saw them, and a time ratio moved with the machine's cores and load
-# (#12183).
-FACE_LANDINGS_LIMIT ?= 2.2
-# N classes under a chain of six, each calling four class methods the
-# chain's root defines in its body (test/scale/inherited_class_calls.sh), at
-# N=200 and N=800, by the class structure phase's work: before the scope
-# index is frozen each lookup of a call's name up the class's chain scanned
-# every scope (specialize_inherited_cls_new, comp_name_answered): 13.85x at
-# 4x the classes, linear with the incremental (name, class) hash index
-# (smx). smx_scan counts each entry it reads; the line was timed until
-# work counting covered those lookups, and a time ratio moved with the
-# machine's cores and load (#12183).
-INHERITED_CLASS_CALLS_LIMIT ?= 4.4
-# N `x = begin; k; rescue => e; 0; end` in one scope, every arm binding the
-# same name (test/scale/rescue_shared_name.sh), at N=200 and N=800, by the
-# class structure phase's work: type_rescue_bindings asked at every arm
-# whether an ordinary write reaches the name, over every binding of it and
-# each against every arm, and walked every begin to find a bare arm's own
-# (cubic: 800 arms took seconds, 1600 twenty): 61.43x at 4x the arms, and
-# 4.00x with the answer asked once per name and the begins read once.
-RESCUE_SHARED_NAME_LIMIT ?= 4.4
-# N nested classes, each of a leaf name of its own (test/scale/class_qualification.sh),
-# and ten calls per class, at N=400 and N=800: the work of the nested program
-# less the work of the same program with the classes at the top level, which
-# is what the classes cost, since the calls and the classes are the same.
-# qualify_colliding_classes looked for a native_struct declaration among every
-# call for each nested class; that extra work read 3.82x at 2x the classes
-# (27.6 M units at 800 classes, 1.95 M now), and reads 2.39x with the
-# declarations collected once. The limit sits between them. (The pairwise
-# comparison of the classes' leaves is the same in both programs and cancels,
-# so this leg does not measure it.)
-CLASS_QUAL_LIMIT ?= 3.1
-# N singleton defs on one class and sixteen arity-checked calls per def
-# (test/scale/singleton_defs.sh), compiled to C at N=400 and N=800. The check
-# of each call asks singleton_def_of whether the program defines the method on
-# the constant's singleton, sixteen times per call (fifteen inference passes
-# and the emission), and the list of the defs was scanned for each ask: 2.35x at 2x the defs (327 M of 1.2 G units
-# at 800), and 2.04x with the defs hashed. The other change to singleton_def_of,
-# rebuilding its table from the declarations and not from every node, is what
-# the codegen leg above sees (6.51x to 6.33x); this leg does not.
-SINGLETON_DEFS_LIMIT ?= 2.2
-UNPLACED_DEFINERS_LIMIT ?= 2.3
-# N Struct.new blocks of 128 calls each, beside sixteen top-level defs per
-# block (test/scale/struct_blocks.sh), analyzed at N=100 and N=200. The pass
-# that marks a block's class anonymous asks of every call in a block whether
-# the program defines a method of that name: a scan of the defs per call and
-# a node-table-sized buffer per block read 2.49x; the names hashed once and
-# one buffer for the pass, 2.13x, as a compiler without the asks reads. The
-# limit sits between them.
-STRUCT_BLOCKS_LIMIT ?= 2.3
-# N classes with method_missing against N plain ones (test/scale/mm_conversions.sh),
-# compiled to C at N=20 and N=40: the work of the 20 more classes with method_missing
-# over that of the 20 more plain ones. Each such class takes a helper for each
-# conversion (desugar_conv_method_missing), whose call of method_missing widens its
-# __send__ to each conversion's name: 0.62x without the helpers, 8.77x with them
-# called (not spliced, which read more), 9.83x with the to_ary of desugar_missing_to_ary
-# beside them, 8.71x once dsend_mm_param_names passes a send of a method_missing's own
-# name without asking the callers. Linear in N either way, so no ratio at 2x N sees them.
-# (At N=10 the classes without helpers read more than at N=20.)
-MM_CONVERSIONS_LIMIT ?= 10
-# Splices into one class (test/scale/splices.sh), compiled to C at K=200 and
-# K=400: an included hook whose class_eval block runs K class_eval texts in
-# its includer, and K texts in the class's own body, K over a constant list
-# and K over a literal list. The graft asked, per constant-list site, whether
-# a read of the constant changes it by scanning every constant and call of
-# the program, and read 2.09x; asked of an index kept for the step
-# (SceConsts), 2.03x. A whole-program rebuild per splice reads as K^2 here.
-SPLICES_LIMIT ?= 2.2
-# K modules that extend one Concern, each with a def in its included block, a
-# class for each and one that includes them all (test/scale/concern_hooks.sh),
-# compiled to C at K=100 and K=200. Each hook's edits rebuilt the call-name
-# index, and each spliced send was resolved before its name was read: 3.09x,
-# and 2.42x with the index mended and the name read first.
-CONCERN_HOOKS_LIMIT ?= 2.7
-# Classes that each write and read one instance variable name, on the class
-# and on an instance (test/scale/class_ivars.sh), at N=100 and N=200: 2.02x,
-# and 2.43x when a reader's variable was followed by its bare name over each
-# class's writes and a call on a named class was bound to each class.
-CLASS_IVARS_LIMIT ?= 2.2
-# Class-body macros (test/scale/class_macros.sh), compiled to C at N=100
-# and N=200 classes of ten calls each to a
-# superclass's define_method macro: the walk runs each call at its point and
-# splices the method it makes (ct_macro_form, host_splice). The pair reads
-# 2.00x; a per-splice rebuild of a parent map, the kind lists or the load
-# record reads as N^2.
-CLASS_MACROS_LIMIT ?= 2.2
-# One class of 2,000 such calls (test/scale/class_macros_one.sh) against the
-# same 4,000 define_methods written out, both under graph at one size: the
-# walk splices each call into the one body, and a row that visited the whole
-# body per splice cost the macro program 1.46x the written one; visited once
-# per body (lower_later), 1.03x. (K methods in one class cost more than
-# linearly in the analysis whichever way they are written, so the pair is
-# not K against 2K.)
-CLASS_MACROS_ONE_LIMIT ?= 1.2
-# One class of K macro calls that set per-class state and K that read it
-# (test/scale/class_macro_state.sh), under graph at K = 200 and 400: each
-# reading call follows the state from where the last call stood
-# (ct_class_state), so the body is followed once; from the body's start
-# at each call it reads as K^2.
-CLASS_MACRO_STATE_LIMIT ?= 2.2
-# N classes whose method keeps a block and N macro calls that leave a call
-# as written (test/scale/class_macro_left_calls.sh), compiled at N = 100 and
-# 200: what the code such a call may run touches is asked of a table made
-# once for the program (ct_macro_touches), 2.00x; walked again after each
-# expansion, 2.65x (3.00x at the next doubling).
-CLASS_MACRO_LEFT_CALLS_LIMIT ?= 2.2
-# One class of K instance variable writes and K macro calls in turn
-# (test/scale/class_macro_ivars.sh), under graph at K = 200 and 400: a
-# call's copy of the state that searched itself for each name read 5.7x.
-CLASS_MACRO_IVARS_LIMIT ?= 2.3
-# N classes that each write and read a constant SIZE and nest a class In
-# (test/scale/const_collisions.sh), at N = 400 and 800: the work of the
-# constant steps alone (prepare_class_headers, elab_prov_apply,
-# elab_header_owner, qualify_colliding_reads, elab_const_keys), which
-# spinel-work prints per step. The whole compile's work hid them, being more
-# than a hundred times theirs. The load record keys each write and read after
-# the walk from its entity (elab_const_keys), so they grow with N. A builder
-# B<i> = Class.new beside a header class B<i> is checked against the headers
-# and writes of its name (qc_refuse_conditional_builder): a scan of every one
-# for each builder is N^2. A class String::H<i> under a builtin parent is
-# checked against the other writes of its name (qualify_colliding_classes): a
-# scan of every write for each is N^2. The parent map's walk counts a unit per
-# node (an_parent_map), so a pass that rebuilds the map once per node reads
-# N^2 here too. The walk's lookup of a header's owner under a builtin's path
-# (elab_header_entity, counted as elab_header_owner) reads the classes
-# registered so far by name (LoadRecord) for each such header, not every class.
-# The read of that class (String::H<i>.h) asks the load record for it by the
-# Ruby path it spells (lr_class_by_core_path, lr_class_by_written_path_at),
-# and the class pass renames the reads it asks about
-# (qualify_colliding_reads): each of those was N^2, and each is an index or a
-# rename after the questions.
-CONST_COLLISIONS_LIMIT ?= 2.2
-# N methods that each read a constant an inner module writes under a condition
-# (test/scale/const_fall_out.sh), compiled to C at N=200 and N=400. Each read
-# rewritten before the next was asked rebuilt the load record per read; all
-# asked first, the whole compile's work is 2.00x (desugar_const_fall_out).
-CONST_FALL_OUT_LIMIT ?= 2.25
-# Module functions (test/scale/module_functions.sh), compiled to C at N=100
-# and N=200, in both load models: N modules of ten functions after a bare
-# `module_function`, N of ten copied by name, a class per pair that extends
-# both and defines a name on its singleton, and a loop that calls them. Each
-# copy is a singleton version the load record holds and the call plan maps to
-# the def's scope (ct_def_version); a pass that walks the record, the scopes
-# or the copies per copy or per call reads as N^2. The pair reads 2.28x at
-# N=100 and N=200 before copies are mapped (the rest of the compiler grows
-# faster than linearly in the classes, as COND_DEFS_CPU_LIMIT says); the
-# limit sits about 5% above. The same pair with each class reading both
-# names before its own defs (`read`) keeps each extend's copy behind the own
-# def, and the record asks every call of the name whether it meets the
-# module's version (elab_version_met): it reads 2.29x to 2.33x, against
-# 2.26x before those questions, so it takes the same limit. sm_scan counts
-# each scope it reads (#12183), which showed register_extends' copies
-# looking the class methods up by a scan of every scope, before the scope
-# index is frozen: 2.51x and 2.63x. Those lookups read the scopes of the
-# name now (smx, compiler.c), and the pairs read 2.20x and 2.24x.
-# Subsequent passes (notably an_class_structure at 3.54x) brought master to
-# 2.39x; cutting linear fixpoint work (-15M/-30M, 2.00x) nudges the ratio
-# to 2.404x even as total work drops at both sizes. Skipping settled call
-# sites in an_cls_facts (42.6M to 15.8M and 98.3M to 39.9M) takes 7 to 8%
-# off both sizes of the `read` pair and moves it from 2.444x to 2.466x: what
-# is left of its growth is an_class_structure's, where register_extends asks
-# the load record about every history of a name for each copy (lr_span_live).
-MODULE_FUNCTIONS_LIMIT ?= 2.5
-# N classes that each extend one module, read its method in the body and
-# then define it on their own singleton (test/scale/shadowed_extends.sh), at
-# N=400 and N=800: the work of that program less the work of the same
-# classes extending nothing and reading no method (`plain`), which is what
-# the extends, their copies and the shadowing questions cost. A question
-# that read every call of the name (elab_version_met before its readers
-# were filed by the classes their self may be, lr_readers) read 2.52x at 2x
-# the classes; filed, 2.21x, as the copies alone read without the
-# questions. The limit sits between them.
-SHADOWED_EXTENDS_LIMIT ?= 2.35
-# N classes, each given a module by `K.include(M)` at the top level, a
-# singleton module by `singleton_class.prepend(S)` in its body and a module
-# that extends itself (test/scale/explicit_mixins.sh), compiled to C at N=200
-# and N=400: the work of that program less the work of the same classes with
-# the modules' methods their own (`plain`), which is what the mixins and
-# their copies cost. The load record's cells, rewritten after each copy, read
-# 3.03x at 2x the classes, and 2.70x with the mixin passes held (elab_hold);
-# a walk of every node per top-level mixin (erm_declared_as) was most of
-# the rest: 2.42x with the names indexed once a pass, about what the plain
-# program itself grows by (2.36x). The limit sits between them.
-EXPLICIT_MIXINS_LIMIT ?= 2.55
-# N classes that each include a shared module and one of their own
-# (test/scale/include_copies.sh), compiled to C at N=200 and N=400: the work
-# of that program less the work of the same classes with the modules'
-# methods their own (`plain`), which is what the includes and their copies
-# cost. The rebound marks (ie_rebound_marks), asked after each method an
-# include copies, walked every call of the program again, as the table grew
-# with each copy: 3.08x at 2x the classes; 2.49x walking the instance_eval
-# and instance_exec calls alone (ie_rb_scan). The limit sits between them.
-INCLUDE_COPIES_LIMIT ?= 2.8
-# test/scale/dispatch_table_local.sh: a local stored at each of N table sites
-# costs over the same stores without it 1.11x at N=1000 and 1.23x at 2000
-# (growth 1.10, as master); walking the local's writes per store grew it 1.85.
-DISPATCH_TABLE_LOCAL_LIMIT ?= 1.4
-# N writes of one local, each the value of a call of another of the
-# program's N methods (test/scale/own_method_writes.sh), compiled to C at
-# N=400 and N=800: whether a called name is one def alone defines walked the
-# whole program per write, 2.76x; 2.03x with the names other forms define
-# read once (nb_other_names_fill).
-OWN_METHOD_WRITES_LIMIT ?= 2.2
-# N methods that each test their own block parameter as an if's condition
-# (test/scale/block_conditions.sh), compiled to C at N=200 and N=400: the
-# work of that program less the work of the same methods testing an
-# instance variable (`plain`), which is what the block_given? rewrite of
-# the class structure phase costs. The rewrite walked the whole table for
-# the method's writes and reads of the parameter, for each method: 4.00x at
-# 2x the methods; 2.00x with each scope's locals indexed once.
-BLOCK_CONDITIONS_LIMIT ?= 2.2
-# N call sites desugar_missing_method_calls asks of String's chain, N/2
-# mixins long, or splits (test/scale/missing_method_sites.sh), compiled to C
-# at N=400 and N=800: the pass's counted work (node accesses and name
-# compares; the relowering counts each listed send it visits). 3.76x at 2x
-# the sites where each split of a String arm rebuilt the load record's map
-# at the next site's undef ask, outside the plan frame; 2.37x with the
-# asks in the frame (#12542). 2.46x where each lookup along String's chain
-# asked every entry and each constant search walked every mixin; 2.25x
-# with the lookups reading the per-name index of the histories. The limit
-# sits just above.
-MISSING_METHOD_SITES_LIMIT ?= 2.35
-# N call sites asking String's chain, N/2 reopenings long, for a name only
-# String's method_missing answers, the modules holding other names
-# (test/scale/long_chain_asks.sh), compiled to C at N=400 and N=800:
-# desugar_missing_method_calls's counted work. 2.16x where the lookups
-# asked every chain entry and mixin, 2.05x with the per-name index.
-LONG_CHAIN_ASKS_LIMIT ?= 2.1
-# ...and the desugaring and registration steps' counted work on the same
-# programs (an_desugar_register), N/2 reopenings of String each including a
-# module: 3.56x where passes over a builtin's reopenings walked the table
-# or every reopening once per reopening, 2.17x with each found once.
-DESUGAR_REGISTER_REOPENS_LIMIT ?= 2.27
-# N classes with a method_missing that falls back to super, which makes the
-# run-time method_defined? table (test/scale/refl_method_table.sh), compiled
-# to C at N=200 and N=400: the table's own counted work
-# (cg_refl_method_defined). 3.74x at 2x the classes where every class was
-# asked for every name of every class; 2.40x where a class is asked only
-# for the names its chain may answer (#14182). The limit sits between them.
-REFL_METHOD_TABLE_LIMIT ?= 3.0
-# N classes without constants, each asked by const_get and const_defined?
-# with a computed name (test/scale/const_get_classes.sh), compiled to C at
-# N=100: the whole compile's counted work over that of the same calls on one
-# class. 7.73x where each class's calls had arms of their own, 1.00x where
-# the classes share one set.
-CONST_GET_CLASSES_LIMIT ?= 1.3
-# K layers of two class methods calling both of the next layer bare, the
-# last calling the first (test/scale/cmethod_cycles.sh), compiled to C at
-# K=20 and K=40: the whole compile's counted work, 1.98x where each group
-# of such calls is decided once (cm_self_cls_visit); a walk that worked a
-# method out again on each path into it grew as 2^K. Each compile runs
-# under a CPU-time limit, as the fan-out cases do, so such a walk fails the
-# case instead of running on.
-CMETHOD_CYCLES_LIMIT ?= 2.20
-# N classes whose each hands its block on to the each of what a method of
-# theirs answers, before that has a type, and a program `[]=` as the last
-# statement of a block of one of them (test/scale/block_forward_cycles.sh),
-# compiled to C at N=20 and N=40: the whole compile's counted work. Whether
-# the iterator throws the block's values away asks every each of the
-# program from each; a method whose answer rested on one still being asked
-# was searched again on each path into it, which grew as N! (a minute at
-# N=12); 2.18x with such a method held for the rest of the ask
-# (cplan_block_value_ignored). Each compile runs under a CPU-time limit.
-BLOCK_FORWARD_CYCLES_LIMIT ?= 2.6
-# N calls that each hand a local proc on as `&blk`
-# (test/scale/local_proc_forwards.sh), compiled to C at N=800 and N=1600: the
-# whole compile's counted work. Asked after each rewrite, the local's closure
-# writes and nils indexed the program again (see fwa_fill).
-LOCAL_PROC_FORWARDS_LIMIT ?= 2.3
-# N classes whose merge answers the merge of what it holds or an Array
-# literal, and a String pushed into what the outermost answers
-# (test/scale/merge_answer_cycles.sh), compiled to C at N=20 and N=40: the
-# whole compile's counted work. Every merge is a source of every merge call,
-# a cycle through all N; a boxed-Array source walk that kept no record for a
-# visit that came back to one still running walked the cycle again on each
-# path into it (152M at N=20, N=40 past a minute); 2.82x with the record
-# kept (widen_boxed_array_sources). Each compile runs under a CPU-time limit.
-MERGE_ANSWER_CYCLES_LIMIT ?= 3.5
-# N methods each reading `row[0]` off the elements of an Array local that
-# may hold a Struct class, an Array, or a class with its own `[]`, beside N
-# constants of a 300-element literal that grow the table
-# (test/scale/boxed_class_aref.sh), compiled to C at N=100 and N=200: the
-# methods' emission's counted work (cg_methods). The boxed `[]`
-# (emit_boxed_class_aref) re-enters its call under the name `new` and puts
-# the name and index_ctor back; the next boxed call then walked the whole
-# table to ask whether the program names BasicObject
-# (program_has_basic_object) and whether the Array's local is handed on
-# (pivs_local_escapes): 3.43x at 2x the methods, 3.02x and 3.20x with one
-# of the two kept across the re-entry, 2.08x with both. The limit sits
-# between them.
-BOXED_CLASS_AREF_LIMIT ?= 2.5
-# N instance methods of a class a subclass inherits, each reading `row[i]`
-# three times off a block parameter that may hold a Struct class, an Array
-# or a class with its own `[]`, each read beside a call of a method of its
-# own that the subclass overrides (test/scale/boxed_aref_self_calls.sh),
-# compiled to C at N=100 and N=200: the methods' emission's counted work
-# (cg_methods). The boxed `[]` re-enters its call under the name `new` and
-# puts it back; the dispatch on self after it asked
-# cplan_scope_runs_only_inherited, whose facts (self_only_facts) walked
-# every method's body again after any call's rename: 2.62x at 2x the
-# methods, 2.00x with the renames of names the facts do not read kept.
-BOXED_AREF_SELF_CALLS_LIMIT ?= 2.3
-# N classes of one body whose method appends to an ivar what a call of the
-# class's own method answers, that method calling a second and the second
-# a third (test/scale/mutator_arg_methods.sh), compiled to C at N=40 and
-# N=80: desugar_mutator_recv_rebind's counted work. It asks whether a
-# method the argument calls assigns the ivar, by name, to a depth of two
-# calls, and each name has N methods: 15.59x at 2x the classes
-# where each call of a name asked every method of the name again (N^3
-# bodies per append), 2.00x with a name's answer kept for the run
-# of the pass (mrr_callee_assigns). Each compile runs under a CPU-time limit.
-MUTATOR_ARG_METHODS_LIMIT ?= 2.6
-# N classes under one base with class methods named like Enumerable's, a
-# lookup answering any of them as a Class value, and N methods calling
-# select, find and count with a block on a boxed value that may hold one
-# (test/scale/boxed_class_enum_calls.sh), compiled to C at N=80 and N=160:
-# desugar_builtin_enum_calls' counted work. Each call it split into a
-# Module arm and the builtin's copy added nodes and moved the block, and
-# the next call's question whether its receiver may hold such a Class value
-# (poly_recv_cmethod_answers) built the receiver walk's indexes for the
-# whole program again: 3.75x at 2x the classes and methods; 2.22x with the
-# calls yet to come all asked at the first ask after a rewrite. Each call
-# then asked every class whether it takes an arm of its own, which was most
-# of the pass once its other steps were indexed: 2.87x; 1.95x with the
-# classes that may listed once per name (enum_arm_classes). The limit sits
-# between them.
-BOXED_CLASS_ENUM_CALLS_LIMIT ?= 2.8
-# N classes, each with a class method making ten calls through other
-# classes' constants, in a program that requires the ffi package and has a
-# module extending FFI::Library (test/scale/ffi_library_calls.sh), compiled
-# to C at N=400 and N=800: the work of the desugar-register and class
-# structure phases less the work of the same classes without the package
-# and the module (`plain`). Each question whether a name is such a module,
-# asked for each class definition and each call on a constant, walked the
-# whole table (ffi_library_module): 2.90x at 2x the classes; 1.77x with the
-# names found once for each state of the table. The limit sits between
-# them. Both FFI legs run where the counting compiler's C links
-# packages/ffi/sp_ffi.o (its link marker), whatever the header probe above
-# found, and a line names the reason where they don't.
-FFI_LIBRARY_CALLS_LIMIT ?= 2.3
-# N bare calls of a function a module extending FFI::Library attaches under
-# a name it computes, from a method of a class that includes the module
-# (test/scale/ffi_dynamic_calls.sh "N bare"), compiled to C at N=512 and
-# N=1024: the class structure phase's work. Each call the pass rewrites adds
-# nodes, and a question whether a class is such a module asked after it
-# walked the grown table: 2.26x at 2x the calls, or 1.88x where each class on
-# the reach was asked with a walk of its own; 1.30x with each class's answer
-# found once for the pass (rewrite_ffi_dynamic_calls). The limit sits
-# between them. (Calls on the module itself, `Dyn.abs(-1)`, also walk the
-# table in ffi_sclass_defines, as both did, so their ratio tells neither.)
-FFI_DYNAMIC_CALLS_LIMIT ?= 1.6
-# N methods exercising nullable-key/value Hash widening across literals,
-# local index stores (with a copy), and returned Hash literals
-# (test/scale/widen_nullable_hashes.sh), compiled to C at N=50 and N=100:
-# the reconcile-check phase's work. Rescanning escapes, writes, copies,
-# block parameters, and reads per Hash site grew as 3.53x at 2x the methods;
-# 2.00x with batched WnhSlots passes and indexed call/write/parent lookups.
-# The limit sits between them.
-WIDEN_NULLABLE_HASHES_LIMIT ?= 2.5
-# N live methods each appending to a String local with `<<`
-# (test/scale/string_shl_storage.sh), compiled to C at N=200 and N=400:
-# the storage phase's work. Checking each `<<` site walked the whole table
-# for the local's writes and earlier `<<` sites: 3.71x at 2x the methods;
-# 2.00x with an_calls_named_first("<<"), comp_lvw_first_sc, and a seen set.
-# The limit sits between them.
-STRING_SHL_STORAGE_LIMIT ?= 2.5
-# N classes whose ivar widens to poly under --int-overflow=promote while their
-# <=> reader widens in an_phase_reconcile_check
-# (test/scale/reconcile_widening.sh), compiled to C at N=100 and N=200: the
-# reconcile-check phase's work. Scanning all CallNodes per widened scope grew
-# as 3.11x at 2x N; walking each widened name's calls once per round with a
-# widened_sc[] bitmap keeps it linear (2.13x at 2x N).
-RECONCILE_WIDENING_LIMIT ?= 2.5
-# N methods each binding its own parameter to a row of one ivar's Arrays
-# (test/scale/container_literal_binds.sh), compiled to C at N=200 and N=400:
-# the method-backstops phase's work, where the bindings ask the literals the
-# rows may be. Kept only until the next binding that set a parameter's type,
-# their walks were asked again after each: 2.96x at 2x the methods; 2.00x
-# kept while what the walk reads stands (container_kept). Each method's
-# `x.size` on a boxed value also asks whether the program makes an endless
-# Range or an Enumerator of no fixed size: 3.82x where each ask walked every
-# call of the program for the nodes that may (an_open_range_sites).
-CONTAINER_LITERAL_BINDS_LIMIT ?= 2.3
-# N exclusive-arm `unless defined?(C_i)` guards
-# (test/scale/engine_absent_guards.sh), compiled to C at N=100 and N=200:
-# the desugar-register phase's work. Scanning the full table with
-# nt_subtree_contains per guard grew as 3.34x at 2x N; nt_parents / nt_within
-# and the lazy EngineAbsIx index keep it linear (2.10x at 2x N).
-ENGINE_ABSENT_GUARDS_LIMIT ?= 2.6
-# N class methods that each call `size`, a name an attr_reader makes, in a
-# block, and a class-body call of a method that calls them all, beside a
-# to_s that writes (test/scale/held_code_asks.sh), compiled to C at N=100
-# and N=200: the desugar-register phase's work. The load record asks what
-# each body may define while the call is asked; a builtin `size` may run the
-# program's stored code, a walk of every block (lr_held_code_defines), and
-# each dispatching node asks what the runtime may call back
-# (lr_callbacks_define). Each kept only while no def was asked, they were
-# asked again for each body and each node: 7.75x at 2x the methods; 1.97x
-# kept until the outermost def ask ends (lr_asked_drop). The limit sits
-# between them.
-HELD_CODE_ASKS_LIMIT ?= 2.3
-# N methods of five `k.class_eval { }` each, k a class only the run knows
-# (test/scale/class_value_class_evals.sh), compiled to C at N=200 and N=400:
-# each call asks whether the program defines a class_eval of its own, in every
-# round. Read off every node of the program that made the whole compile's work
-# 2.50x; asked once for a name in a pass it is 2.02x (program_defines_eval).
-CLASS_VALUE_CLASS_EVALS_LIMIT ?= 2.25
-# N classes with a method `score` each (half on a parent class with a
-# subclass) and N reading calls of another class's `score`
-# (test/scale/unread_name_sites.sh), compiled to C at N=200 and N=400: the
-# unread-returns phase's work. Each reading call asks of each `score`
-# whether its receiver may reach it, so the work is quadratic (3.80x at 2x
-# N); scanning every class for the method's class family per ask made it
-# cubic (7.75x, 20 s at N=2000), where its parent chain and subclass tree
-# are enough (cplan_value_may_reach).
-UNREAD_NAME_SITES_LIMIT ?= 5.0
-# N classes, 40 methods another class defines twice and 40 calls of
-# `k.method_defined?(m)` with k and m known only at run time
-# (test/scale/method_defined_readers.sh), compiled to C at N=200 and N=400:
-# the work before the fixpoint, where the presence survey asks which classes
-# hold a version of each name. Walking every class for each call and name
-# made it 1.78x; one kept list a name is 1.36x (ver_next_class).
-METHOD_DEFINED_READERS_LIMIT ?= 1.6
-# N classes that each call a macro of Module whose method_defined? takes a
-# name known only at run time (test/scale/class_method_defined.sh), compiled
-# to C at N=200 and N=400. Each class's copy of the call asked each versioned
-# name of the program, 2.67x at 2x the classes; the names that the class's
-# chain may hold (ver_names_of_class) are 2.01x.
-CLASS_METHOD_DEFINED_LIMIT ?= 2.3
-# N class-body macros, each a define_method of a computed name with a block
-# that calls nothing, each called once (test/scale/computed_definer_macros.sh),
-# compiled to C at N=200 and N=400: the desugar-register phase's work. The
-# scope walk makes each such define_method in a method body a NameError in
-# place, and the next one asks where the program defines a method of its
-# name (an_user_method_kinds), a table kept while the node table holds:
-# built again after each edit, 2.63x at 2x the macros; kept across an edit
-# that cuts nothing it holds (umk_edit_begin), 2.13x. The limit sits
-# between them.
-COMPUTED_DEFINER_MACROS_LIMIT ?= 2.4
-# N classes each handing a parameter to define_method
-# (test/scale/definer_param_names.sh), compiled at N=200 and N=400.
-DEFINER_PARAM_NAMES_LIMIT ?= 2.7
-# N classes that each define a method of one name, call it on a bare `new` in a
-# class method and define it again (test/scale/bare_new_versions.sh), compiled
-# to C at N=200 and N=400. Asking each such call of each class that defines the
-# name made it 5.8x; asking the class it stands in and those below it is 2.05x.
-BARE_NEW_VERSIONS_LIMIT ?= 2.5
-# N classes each writing its own ivar in initialize and calling NilClass
-# methods on a typed object local and ivar reader
-# (test/scale/nilable_object_nil_methods.sh), compiled to C at N=100 and N=200:
-# desugar_nilable_object_nil_methods' counted work. Scanning all AST nodes per
-# round and scanning all local writes, ivar writes, and `new` calls per
-# candidate grew as 3.08x at 2x N; indexing candidates by name, local writes by
-# (scope, name), ivar writes by name, and `new` calls by class keeps it linear
-# (1.99x at 2x N). The limit sits between them.
-NILABLE_OBJECT_NIL_METHODS_LIMIT ?= 2.5
-# One breaking Enumerator#map call (splicing __enumw_map) beside a short
-# fixpoint chain and N unrelated calls (test/scale/enum_walk_calls.sh),
-# compiled to C at N=200 and N=800: desugar_enum_walk_calls' counted work.
-# Scanning every CallNode per fixpoint round grew as 2.58x at 4x unrelated
-# calls; indexing LR_ENUM_WALK names and stamp-caching candidates keeps it
-# constant (1.00x). The limit sits between them.
-ENUM_WALK_CALLS_LIMIT ?= 1.8
-# A program defining its own `print` beside a 0-arg `print` call, a short
-# fixpoint chain, and N unrelated calls (test/scale/print_last_line.sh),
-# compiled to C at N=200 and N=800: desugar_print_last_line's counted work.
-# Scanning the whole AST in program_may_define_print per round grew as 3.83x
-# at 4x unrelated calls; indexing definer calls and stamp-caching the answer
-# keeps it constant (1.00x). The limit sits between them.
-PRINT_LAST_LINE_LIMIT ?= 1.8
-# N defs in one class (test/scale/alias_runtime_names.sh), and the same beside
-# an alias_method whose new name is known only at run time, compiled to C at
-# N=800 and N=1600: desugar_alias_runtime_names's counted work. Gathering the
-# names in a list searched per def grew as 3.9x at 2x; returning at once
-# without such a call, and hashing the names with one, grow as 2.00x. The
-# limit sits between them.
-ALIAS_RUNTIME_NAMES_LIMIT ?= 2.8
-# One slice_before(proc) call beside a short fixpoint chain and N unrelated
-# calls (test/scale/slice_callable_pattern.sh), compiled to C at N=200 and
-# N=800: desugar_slice_callable_pattern's counted work. Scanning every CallNode
-# per round grew as 3.77x at 4x unrelated calls; indexing slice_before and
-# slice_after via an_calls_named_first keeps it constant (1.00x). The limit
-# sits between them.
-SLICE_CALLABLE_PATTERN_LIMIT ?= 1.8
-# N exception classes with attribute writers and a method per class that writes
-# them on a rescued value (test/scale/exc_attr_writers.sh), compiled to C at
-# N=100 and N=200. Asking each class at each call whether the write reaches its
-# writer, over the program's call names again, grew as 6.40x at 2x the classes;
-# kept per name (exc_writer_classes) it is 2.78x. The limit sits between them.
-EXC_ATTR_WRITERS_LIMIT ?= 3.5
-# StandardError reopened with a method, N subclasses that make it private and
-# N respond_to? of its name on a rescued value
-# (test/scale/exc_private_responds.sh), compiled to C at N=100 and N=200.
-# Asking each class at each call, over the class bodies again, grew as 5.21x
-# at 2x the classes and calls; kept per name (cplan_exc_respond) it is 2.97x.
-# The limit sits between them.
-EXC_PRIVATE_RESPONDS_LIMIT ?= 3.9
-# N classes of a class method each, a respond_to? of a name only the run knows
-# on their class objects, and one class that extends a module
-# (test/scale/extended_class_responds.sh), compiled to C at N=400 and N=800.
-# The extend made every class a candidate for every name, each asked for the
-# versions its class side holds, 2.49x at 2x the classes; one class answers for
-# all whose chain reads only the shared tail (ver_cside_steps), 2.22x. The
-# counts repeat exactly, so the limit sits between them.
-EXTENDED_CLASS_RESPONDS_LIMIT ?= 2.35
-# N classes under two modules, each read four times through a path from the
-# top (test/scale/const_path_reads.sh), compiled to C at N=250 and N=500:
-# desugar_dyn_parent_class_leaf's counted work. Counting every class's name
-# for each name of each path, before asking whether the path's root holds a
-# value, grew as 3.96x at 2x the classes and paths; with the root asked first
-# (dyn_path_value_root) it is 2.00x. The limit sits between them.
-CONST_PATH_READS_LIMIT ?= 2.8
-# A chain of forty bangs over a String a method answers, compiled to C with
-# under a CPU-time limit, as the hash-literal fan-out is:
-# strbuf_bang_self_local asked each link once per path that reaches it,
-# exponential in the chain's length (25 links took more than ten minutes;
-# 40 take a fraction of a second once each link is answered once per query).
-# A chain of a hundred String appends, past the 64 links one emission
-# flattens, is compiled the same way: repr_of of each outer link asked
-# repr_of of the one below twice, so the compile doubled per link (more than
-# a minute at 65; a fraction of a second now).
-# A chain of sixty `concat` calls is compiled the same way, in both builds:
-# emit_recv_snapshot rendered each link's receiver (the whole chain below it)
-# to see whether its slot could be named, though that only matters when an
-# argument rebinds the receiver, and the call was then emitted with the
-# receiver again, so the compile doubled per link (ten seconds at 20 links,
-# more than a minute at 25; a fraction of a second now).
-# Each count is taken only from a compile that succeeded (sw): spinel-work
-# prints its count from an atexit handler, also when the compile fails, so
-# reading it alone would accept the ratio of a program that did not build.
+# Front-end and backend scaling suite (tools/scale_test.sh). Measures
+# deterministic compiler work counts with build/spinel-work at N and 2N/4N.
+# Export any *_LIMIT or SCALE_JOBS overrides set in config.mk / local.mk so
+# env, CLI, and file overrides all reach tools/scale_test.sh.
+$(foreach v,$(filter %_LIMIT SCALE_JOBS,$(.VARIABLES)),$(if $(filter file override,$(origin $(v))),$(eval export $(v))))
 scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS))
-	@sh test/scale/mixin_dag.sh $(SPINEL_WORK)
-	@tmp=$$(mktemp -d /tmp/spinel-scale.XXXXXX); \
-	gen () { sh test/scale/$$1.sh $$2 > "$$tmp/$$3" && test -s "$$tmp/$$3" || \
-	  { echo "scale-test: FAIL (test/scale/$$1.sh $$2 failed or wrote no program)"; rm -rf "$$tmp"; exit 1; }; }; \
-	sw () { o=$$($(SPINEL_WORK_RUN) "$$@" 2>&1); r=$$?; \
-	  if [ $$r -ne 0 ]; then echo "scale-test: FAIL (spinel-work exited $$r: $$*)" >&2; echo "$$o" | tail -3 >&2; return 1; fi; \
-	  echo "$$o" | sed -n 's/^spinel-work: \([1-9]\)/\1/p'; }; \
-	sws () { st="$$1"; shift; o=$$($(SPINEL_WORK_RUN) "$$@" 2>&1); r=$$?; \
-	  if [ $$r -ne 0 ]; then echo "scale-test: FAIL (spinel-work exited $$r: $$*)" >&2; echo "$$o" | tail -3 >&2; return 1; fi; \
-	  t=$$(echo "$$o" | awk -v st=" $$st " '$$1 == "spinel-work-step:" && index(st, " " $$2 " ") { t += $$3; seen[$$2] = 1 } \
-	    END { n = split(st, w, " "); for (i = 1; i <= n; i++) if (!(w[i] in seen)) { print w[i]; exit 1 } print t }') || \
-	  { echo "scale-test: FAIL (spinel-work printed no step $$t: $$*)" >&2; return 1; }; echo "$$t"; }; \
-	gen gen 100 a.rb; gen gen 400 b.rb; \
-	wa=$$(sw --emit-rbs -o "$$tmp/a.rbs" "$$tmp/a.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	wb=$$(sw --emit-rbs -o "$$tmp/b.rbs" "$$tmp/b.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	ca=$$(sw -c -o "$$tmp/a.c" "$$tmp/a.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	cb=$$(sw -c -o "$$tmp/b.c" "$$tmp/b.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen call_shapes 25 s1.rb; gen call_shapes 100 s4.rb; \
-	sa=$$(sw -c -o "$$tmp/s1.c" "$$tmp/s1.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	sb=$$(sw -c -o "$$tmp/s4.c" "$$tmp/s4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen pivs_aliases 64 p64.rb; gen pivs_aliases 128 p128.rb; \
-	pa=$$(sw -c -o "$$tmp/p64.c" "$$tmp/p64.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	pb=$$(sw -c -o "$$tmp/p128.c" "$$tmp/p128.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen hash_store_boxed 64 h64.rb; gen hash_store_boxed 128 h128.rb; \
-	ha=$$(sw -c -o "$$tmp/h64.c" "$$tmp/h64.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	hb=$$(sw -c -o "$$tmp/h128.c" "$$tmp/h128.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	( ulimit -t 20; $(SPINEL_WORK) -c -o "$$tmp/hls.c" test/scale/hash_literal_sources_fanout.rb ) >/dev/null 2>&1 || \
-	  { rm -rf "$$tmp"; echo "scale-test: FAIL (the hash-literal source walk revisited call sites along every path)"; exit 1; }; \
-	gen symbol_walk_mutations 3000 swm.rb; \
-	( ulimit -t 20; $(SPINEL_WORK) -c -o "$$tmp/swm.c" "$$tmp/swm.rb" ) >/dev/null 2>&1 || \
-	  { rm -rf "$$tmp"; echo "scale-test: FAIL (a Symbol walk read every container-changing call for each local it reached, see psb_mutations)"; exit 1; }; \
-	( ulimit -t 20; $(SPINEL_WORK) -c -o "$$tmp/bch.c" test/share/bang_chain_held_receiver.rb ) >/dev/null 2>&1 || \
-	  { rm -rf "$$tmp"; echo "scale-test: FAIL (a bang chain over a held receiver was asked once per path to each link, see strbuf_bang_self_local)"; exit 1; }; \
-	( ulimit -t 20; $(SPINEL_WORK) -c -o "$$tmp/acl.c" test/string_append_chain_long.rb ) >/dev/null 2>&1 || \
-	  { rm -rf "$$tmp"; echo "scale-test: FAIL (repr_of of a link of an append chain asked repr_of of the link below it twice, see repr_recv_boxed and strh_handle_call)"; exit 1; }; \
-	d=$$(awk '{ d = 0; m = 0; n = split($$0, ch, ""); for (i = 1; i <= n; i++) { if (ch[i] == "(" || ch[i] == "{") { d++; if (d > m) m = d } else if (ch[i] == ")" || ch[i] == "}") d-- } if (m > mx) mx = m } END { print mx + 0 }' "$$tmp/acl.c"); \
-	[ "$$d" -le 64 ] || \
-	  { rm -rf "$$tmp"; echo "scale-test: FAIL (a hundred-link append chain nests $$d levels deep in its C: the links past the 64th nested one inside the next, which clang's parser refuses, see str_append_chain)"; exit 1; }; \
-	( ulimit -t 20; $(SPINEL_WORK) -c -o "$$tmp/ccl.c" test/string_concat_chain_long.rb ) >/dev/null 2>&1 || \
-	  { rm -rf "$$tmp"; echo "scale-test: FAIL (a concat chain's receiver was emitted twice per link, see emit_recv_snapshot)"; exit 1; }; \
-	gen shovel_chain 3000 shc.rb; \
-	( ulimit -t 20; ulimit -s 8192 && $(SPINEL_WORK) -c -o "$$tmp/shc.c" "$$tmp/shc.rb" ) >"$$tmp/shc.log" 2>&1 || \
-	  { r=$$?; tail -5 "$$tmp/shc.log"; rm -rf "$$tmp"; echo "scale-test: FAIL (a 3000-link << chain did not compile with an 8 MiB stack, exit $$r; 139 is SIGSEGV, possibly a stack overflow from a walk that takes a frame per link of a receiver chain, see nn_visit_call_chain)"; exit 1; }; \
-	for f in poly_user_operator_nested_arg builtin_arm_results; do \
-	  ( ulimit -t 20; $(SPINEL_WORK) -c -o "$$tmp/$$f.c" test/$$f.rb ) >/dev/null 2>&1 || \
-	    { rm -rf "$$tmp"; echo "scale-test: FAIL (repeated inference of nested builtin arguments in $$f)"; exit 1; }; \
-	done; \
-	gen str_chain 100 k1.rb; gen str_chain 400 k4.rb; \
-	ka=$$(sw --emit-rbs -o "$$tmp/k1.rbs" "$$tmp/k1.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	kb=$$(sw --emit-rbs -o "$$tmp/k4.rbs" "$$tmp/k4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen engine_folds 4000 e4.rb; gen engine_folds 8000 e8.rb; \
-	ea=$$(sw -c -o "$$tmp/e4.c" "$$tmp/e4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	eb=$$(sw -c -o "$$tmp/e8.c" "$$tmp/e8.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen answer_call_chain 6 acc6.rb; gen answer_call_chain 12 acc12.rb; \
-	acca=$$(sw -c -o "$$tmp/acc6.c" "$$tmp/acc6.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	accb=$$(sw -c -o "$$tmp/acc12.c" "$$tmp/acc12.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen block_call_chain 10 bcc10.rb; gen block_call_chain 20 bcc20.rb; \
-	( ulimit -t 20; $(SPINEL_WORK) -c -o "$$tmp/bcc20.c" "$$tmp/bcc20.rb" ) >/dev/null 2>&1 || \
-	  { rm -rf "$$tmp"; echo "scale-test: FAIL (a chain of block calls read the links below each link again, see g_prmemo and a_call_lifts_block)"; exit 1; }; \
-	bcca=$$(sw -c -o "$$tmp/bcc10.c" "$$tmp/bcc10.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	bccb=$$(sw -c -o "$$tmp/bcc20.c" "$$tmp/bcc20.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen nil_elem_mark_chain 4 nem4.rb; gen nil_elem_mark_chain 8 nem8.rb; \
-	nema=$$(sw -c -o "$$tmp/nem4.c" "$$tmp/nem4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	nemb=$$(sw -c -o "$$tmp/nem8.c" "$$tmp/nem8.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen seed_value_chain 3 svc3.rb; gen seed_value_chain 6 svc6.rb; \
-	svca=$$(sw -c -o "$$tmp/svc3.c" "$$tmp/svc3.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	svcb=$$(sw -c -o "$$tmp/svc6.c" "$$tmp/svc6.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen method_leaves_alias 200 mla2.rb; gen method_leaves_alias 400 mla4.rb; \
-	mlaa=$$(sw -c -o "$$tmp/mla2.c" "$$tmp/mla2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	mlab=$$(sw -c -o "$$tmp/mla4.c" "$$tmp/mla4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen object_overrides 200 oo2.rb; gen object_overrides 400 oo4.rb; \
-	ooa=$$(sw -c -o "$$tmp/oo2.c" "$$tmp/oo2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	oob=$$(sw -c -o "$$tmp/oo4.c" "$$tmp/oo4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen proc_reach_dag 4 prd4.rb; gen proc_reach_dag 8 prd8.rb; \
-	prda=$$(sw -c -o "$$tmp/prd4.c" "$$tmp/prd4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	prdb=$$(sw -c -o "$$tmp/prd8.c" "$$tmp/prd8.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	abs=; if [ -f "$(RBS_INC)/rbs/parser.h" ]; then \
-	  gen arr_box_seed_dag 2 abs2.rb; gen arr_box_seed_dag 4 abs4.rb; \
-	  absa=$$(sw -c -o "$$tmp/abs2.c" "$$tmp/abs2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	  grep -q 'sp_IntArray \* sp_top(' "$$tmp/abs2.c" || { echo "scale-test: FAIL (counting compiler did not apply inline RBS seed for arr_box_seed_dag)"; rm -rf "$$tmp"; exit 1; }; \
-	  absb=$$(sw -c -o "$$tmp/abs4.c" "$$tmp/abs4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	  grep -q 'sp_IntArray \* sp_top(' "$$tmp/abs4.c" || { echo "scale-test: FAIL (counting compiler did not keep inline RBS seed for arr_box_seed_dag N=4)"; rm -rf "$$tmp"; exit 1; }; \
-	  abs=1; \
-	else echo "scale-test: arr_box_seed_dag skipped (no rbs parser)"; fi; \
-	gen nullable_elem_dag 2 ned2.rb; gen nullable_elem_dag 4 ned4.rb; \
-	neda=$$(sw -c -o "$$tmp/ned2.c" "$$tmp/ned2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	nedb=$$(sw -c -o "$$tmp/ned4.c" "$$tmp/ned4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen src_walk_dag 2 swd2.rb; gen src_walk_dag 4 swd4.rb; \
-	swda=$$(sw -c -o "$$tmp/swd2.c" "$$tmp/swd2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	swdb=$$(sw -c -o "$$tmp/swd4.c" "$$tmp/swd4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen send_container_chain 12 scc12.rb; gen send_container_chain 24 scc24.rb; \
-	scca=$$(sw -c -o "$$tmp/scc12.c" "$$tmp/scc12.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	sccb=$$(sw -c -o "$$tmp/scc24.c" "$$tmp/scc24.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen send_container_fanout 50 scf50.rb; gen send_container_fanout 100 scf100.rb; \
-	scfa=$$(sw -c -o "$$tmp/scf50.c" "$$tmp/scf50.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	scfb=$$(sw -c -o "$$tmp/scf100.c" "$$tmp/scf100.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen ie_forward_chain 2 f2.rb; gen ie_forward_chain 4 f4.rb; \
-	fa=$$(sw -c -o "$$tmp/f2.c" "$$tmp/f2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	fb=$$(sw -c -o "$$tmp/f4.c" "$$tmp/f4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen alias_receivers 400 r4.rb; gen alias_receivers 800 r8.rb; \
-	ra=$$(sw -c -o "$$tmp/r4.c" "$$tmp/r4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	rb=$$(sw -c -o "$$tmp/r8.c" "$$tmp/r8.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen alias_raise_targets 400 t4.rb; gen alias_raise_targets 800 t8.rb; \
-	ta=$$(sw -c -o "$$tmp/t4.c" "$$tmp/t4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	tb=$$(sw -c -o "$$tmp/t8.c" "$$tmp/t8.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen splices 200 x2.rb; gen splices 400 x4.rb; \
-	xa=$$(sw -c -o "$$tmp/x2.c" "$$tmp/x2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	xb=$$(sw -c -o "$$tmp/x4.c" "$$tmp/x4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen concern_hooks 100 cnh1.rb; gen concern_hooks 200 cnh2.rb; \
-	cnha=$$(sw -c -o "$$tmp/cnh1.c" "$$tmp/cnh1.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	cnhb=$$(sw -c -o "$$tmp/cnh2.c" "$$tmp/cnh2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen table_loop_consts 200 tl2.rb; gen table_loop_consts 400 tl4.rb; \
-	tla=$$(sw -c -o "$$tmp/tl2.c" "$$tmp/tl2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	tlb=$$(sw -c -o "$$tmp/tl4.c" "$$tmp/tl4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen yield_super_calls 200 ys2.rb; gen yield_super_calls 400 ys4.rb; \
-	ysa=$$(sw -c -o "$$tmp/ys2.c" "$$tmp/ys2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	ysb=$$(sw -c -o "$$tmp/ys4.c" "$$tmp/ys4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen class_ivars 100 civ1.rb; gen class_ivars 200 civ2.rb; \
-	civa=$$(sw -c -o "$$tmp/civ1.c" "$$tmp/civ1.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	civb=$$(sw -c -o "$$tmp/civ2.c" "$$tmp/civ2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen class_macros 100 m1.rb; gen class_macros 200 m2.rb; \
-	ma=$$(sw -c -o "$$tmp/m1.c" "$$tmp/m1.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	mb=$$(sw -c -o "$$tmp/m2.c" "$$tmp/m2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen class_macros_one "2000 written" o1.rb; gen class_macros_one 2000 o2.rb; \
-	oa=$$(sw -c -o "$$tmp/o1.c" "$$tmp/o1.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	ob=$$(sw -c -o "$$tmp/o2.c" "$$tmp/o2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen const_collisions 400 cc4.rb; gen const_collisions 800 cc8.rb; \
-	ccs="prepare_class_headers elab_prov_apply elab_header_owner qualify_colliding_reads elab_const_keys"; \
-	cca=$$(sws "$$ccs" -c -o "$$tmp/cc4.c" "$$tmp/cc4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	ccb=$$(sws "$$ccs" -c -o "$$tmp/cc8.c" "$$tmp/cc8.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen const_fall_out 200 cfo1.rb; gen const_fall_out 400 cfo2.rb; \
-	cfoa=$$(sw -c -o "$$tmp/cfo1.c" "$$tmp/cfo1.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	cfob=$$(sw -c -o "$$tmp/cfo2.c" "$$tmp/cfo2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen class_macro_state 200 cs2.rb; gen class_macro_state 400 cs4.rb; \
-	csa=$$(sw -c -o "$$tmp/cs2.c" "$$tmp/cs2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	csb=$$(sw -c -o "$$tmp/cs4.c" "$$tmp/cs4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen class_macro_ivars 200 cv2.rb; gen class_macro_ivars 400 cv4.rb; \
-	cva=$$(sw -c -o "$$tmp/cv2.c" "$$tmp/cv2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	cvb=$$(sw -c -o "$$tmp/cv4.c" "$$tmp/cv4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen class_macro_left_calls 100 ml1.rb; gen class_macro_left_calls 200 ml2.rb; \
-	mla=$$(sw -c -o "$$tmp/ml1.c" "$$tmp/ml1.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	mlb=$$(sw -c -o "$$tmp/ml2.c" "$$tmp/ml2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen dot_forwarders 200 df2.rb; gen dot_forwarders 400 df4.rb; \
-	dfa=$$(sw -c -o "$$tmp/df2.c" "$$tmp/df2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	dfb=$$(sw -c -o "$$tmp/df4.c" "$$tmp/df4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen nested_sends 2 nd2.rb; gen nested_sends 4 nd4.rb; \
-	nda=$$(sw -c -o "$$tmp/nd2.c" "$$tmp/nd2.rb") && ndb=$$(sw -c -o "$$tmp/nd4.c" "$$tmp/nd4.rb") && \
-	gen cond_defs 200 q2.rb; gen cond_defs 400 q4.rb; \
-	qa=$$(sw -c -o "$$tmp/q2.c" "$$tmp/q2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	qb=$$(sw -c -o "$$tmp/q4.c" "$$tmp/q4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen uncalled_definer 200 ud2.rb; gen uncalled_definer 400 ud4.rb; \
-	uda=$$(sw -c -o "$$tmp/ud2.c" "$$tmp/ud2.rb") && udb=$$(sw -c -o "$$tmp/ud4.c" "$$tmp/ud4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen class_qualification "400 nested" yn4.rb; gen class_qualification "800 nested" yn8.rb; \
-	gen class_qualification "400 top" yt4.rb; gen class_qualification "800 top" yt8.rb; \
-	yna=$$(sw --emit-rbs -o "$$tmp/yn4.rbs" "$$tmp/yn4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	ynb=$$(sw --emit-rbs -o "$$tmp/yn8.rbs" "$$tmp/yn8.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	yta=$$(sw --emit-rbs -o "$$tmp/yt4.rbs" "$$tmp/yt4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	ytb=$$(sw --emit-rbs -o "$$tmp/yt8.rbs" "$$tmp/yt8.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen singleton_defs 400 ud4.rb; gen singleton_defs 800 ud8.rb; \
-	uda=$$(sw -c -o "$$tmp/ud4.c" "$$tmp/ud4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	udb=$$(sw -c -o "$$tmp/ud8.c" "$$tmp/ud8.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen struct_blocks 100 sb1.rb; gen struct_blocks 200 sb2.rb; \
-	sba=$$(sw --emit-rbs -o "$$tmp/sb1.rbs" "$$tmp/sb1.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	sbb=$$(sw --emit-rbs -o "$$tmp/sb2.rbs" "$$tmp/sb2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen mm_conversions "20 mm" mcx2.rb; gen mm_conversions "40 mm" mcx4.rb; \
-	gen mm_conversions "20 plain" mcy2.rb; gen mm_conversions "40 plain" mcy4.rb; \
-	mcxa=$$(sw -c -o "$$tmp/mcx2.c" "$$tmp/mcx2.rb") && mcxb=$$(sw -c -o "$$tmp/mcx4.c" "$$tmp/mcx4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	mcya=$$(sw -c -o "$$tmp/mcy2.c" "$$tmp/mcy2.rb") && mcyb=$$(sw -c -o "$$tmp/mcy4.c" "$$tmp/mcy4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen module_functions 100 jf1.rb; gen module_functions 200 jf2.rb; \
-	jia=$$(sw -c -o "$$tmp/jf1.c" "$$tmp/jf1.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	jib=$$(sw -c -o "$$tmp/jf2.c" "$$tmp/jf2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen unplaced_definers 200 ue2.rb; gen unplaced_definers 400 ue4.rb; \
-	uea=$$(sw -c -o "$$tmp/ue2.c" "$$tmp/ue2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	ueb=$$(sw -c -o "$$tmp/ue4.c" "$$tmp/ue4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen shadowed_extends 400 se4.rb; gen shadowed_extends 800 se8.rb; \
-	gen shadowed_extends "400 plain" sp4.rb; gen shadowed_extends "800 plain" sp8.rb; \
-	sea=$$(sw -c -o "$$tmp/se4.c" "$$tmp/se4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	seb=$$(sw -c -o "$$tmp/se8.c" "$$tmp/se8.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	spa=$$(sw -c -o "$$tmp/sp4.c" "$$tmp/sp4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	spb=$$(sw -c -o "$$tmp/sp8.c" "$$tmp/sp8.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen explicit_mixins 200 em2.rb; gen explicit_mixins 400 em4.rb; \
-	gen explicit_mixins "200 plain" ep2.rb; gen explicit_mixins "400 plain" ep4.rb; \
-	ema=$$(sw -c -o "$$tmp/em2.c" "$$tmp/em2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	emb=$$(sw -c -o "$$tmp/em4.c" "$$tmp/em4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	epa=$$(sw -c -o "$$tmp/ep2.c" "$$tmp/ep2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	epb=$$(sw -c -o "$$tmp/ep4.c" "$$tmp/ep4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen module_functions "100 read" jr1.rb; gen module_functions "200 read" jr2.rb; \
-	jra=$$(sw -c -o "$$tmp/jr1.c" "$$tmp/jr1.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	jrb=$$(sw -c -o "$$tmp/jr2.c" "$$tmp/jr2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen include_copies 200 ic2.rb; gen include_copies 400 ic4.rb; \
-	gen include_copies "200 plain" ip2.rb; gen include_copies "400 plain" ip4.rb; \
-	ica=$$(sw -c -o "$$tmp/ic2.c" "$$tmp/ic2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	icb=$$(sw -c -o "$$tmp/ic4.c" "$$tmp/ic4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	ipa=$$(sw -c -o "$$tmp/ip2.c" "$$tmp/ip2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	ipb=$$(sw -c -o "$$tmp/ip4.c" "$$tmp/ip4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen dispatch_table_local 1000 dt1.rb; gen dispatch_table_local 2000 dt2.rb; \
-	gen dispatch_table_local "1000 plain" dp1.rb; gen dispatch_table_local "2000 plain" dp2.rb; \
-	dta=$$(sw -c -o "$$tmp/dt1.c" "$$tmp/dt1.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	dtb=$$(sw -c -o "$$tmp/dt2.c" "$$tmp/dt2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	dpa=$$(sw -c -o "$$tmp/dp1.c" "$$tmp/dp1.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	dpb=$$(sw -c -o "$$tmp/dp2.c" "$$tmp/dp2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen own_method_writes 400 om4.rb; gen own_method_writes 800 om8.rb; \
-	oma=$$(sw -c -o "$$tmp/om4.c" "$$tmp/om4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	omb=$$(sw -c -o "$$tmp/om8.c" "$$tmp/om8.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen block_conditions 200 bc2.rb; gen block_conditions 400 bc4.rb; \
-	gen block_conditions "200 plain" bp2.rb; gen block_conditions "400 plain" bp4.rb; \
-	bca=$$(sw -c -o "$$tmp/bc2.c" "$$tmp/bc2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	bcb=$$(sw -c -o "$$tmp/bc4.c" "$$tmp/bc4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	bpa=$$(sw -c -o "$$tmp/bp2.c" "$$tmp/bp2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	bpb=$$(sw -c -o "$$tmp/bp4.c" "$$tmp/bp4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen cond_defs 800 q8.rb; gen cond_defs 3200 q32.rb; \
-	qta=$$(sw -c -o "$$tmp/q8.c" "$$tmp/q8.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	qtb=$$(sw -c -o "$$tmp/q32.c" "$$tmp/q32.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen face_landings 400 fl4.rb; gen face_landings 800 fl8.rb; \
-	fla=$$(sws an_pre_fixpoint -c -o "$$tmp/fl4.c" "$$tmp/fl4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	flb=$$(sws an_pre_fixpoint -c -o "$$tmp/fl8.c" "$$tmp/fl8.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen inherited_class_calls 200 ih2.rb; gen inherited_class_calls 800 ih8.rb; \
-	iha=$$(sws an_class_structure -c -o "$$tmp/ih2.c" "$$tmp/ih2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	ihb=$$(sws an_class_structure -c -o "$$tmp/ih8.c" "$$tmp/ih8.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen rescue_shared_name 200 rsn2.rb; gen rescue_shared_name 800 rsn8.rb; \
-	rsna=$$(sws an_class_structure -c -o "$$tmp/rsn2.c" "$$tmp/rsn2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	rsnb=$$(sws an_class_structure -c -o "$$tmp/rsn8.c" "$$tmp/rsn8.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen missing_method_sites 400 mm4.rb; gen missing_method_sites 800 mm8.rb; \
-	mma=$$(sws desugar_missing_method_calls -c -o "$$tmp/mm4.c" "$$tmp/mm4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	mmb=$$(sws desugar_missing_method_calls -c -o "$$tmp/mm8.c" "$$tmp/mm8.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen long_chain_asks 400 lk4.rb; gen long_chain_asks 800 lk8.rb; \
-	lka=$$(sws desugar_missing_method_calls -c -o "$$tmp/lk4.c" "$$tmp/lk4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	lkb=$$(sws desugar_missing_method_calls -c -o "$$tmp/lk8.c" "$$tmp/lk8.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	drga=$$(sws an_desugar_register -c -o "$$tmp/lk4.c" "$$tmp/lk4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	drgb=$$(sws an_desugar_register -c -o "$$tmp/lk8.c" "$$tmp/lk8.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen const_get_classes "100 one" cgo.rb; gen const_get_classes 100 cgk.rb; \
-	cgo=$$(sw -c -o "$$tmp/cgo.c" "$$tmp/cgo.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	cgk=$$(sw -c -o "$$tmp/cgk.c" "$$tmp/cgk.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen refl_method_table 200 rt2.rb; gen refl_method_table 400 rt4.rb; \
-	rta=$$(sws cg_refl_method_defined -c -o "$$tmp/rt2.c" "$$tmp/rt2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	rtb=$$(sws cg_refl_method_defined -c -o "$$tmp/rt4.c" "$$tmp/rt4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen mutator_arg_methods 40 ma4.rb; gen mutator_arg_methods 80 ma8.rb; \
-	maa=$$(ulimit -t 20; sws desugar_mutator_recv_rebind -c -o "$$tmp/ma4.c" "$$tmp/ma4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	mab=$$(ulimit -t 20; sws desugar_mutator_recv_rebind -c -o "$$tmp/ma8.c" "$$tmp/ma8.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen cmethod_cycles 20 cy2.rb; gen cmethod_cycles 40 cy4.rb; \
-	cya=$$(ulimit -t 20; sw -c -o "$$tmp/cy2.c" "$$tmp/cy2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	cyb=$$(ulimit -t 20; sw -c -o "$$tmp/cy4.c" "$$tmp/cy4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen local_proc_forwards 800 lp8.rb; gen local_proc_forwards 1600 lp16.rb; \
-	lpfa=$$(sw -c -o "$$tmp/lp8.c" "$$tmp/lp8.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	lpfb=$$(sw -c -o "$$tmp/lp16.c" "$$tmp/lp16.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	awk -v a="$$lpfa" -v b="$$lpfb" -v lim="$(LOCAL_PROC_FORWARDS_LIMIT)" 'BEGIN { if (a <= 0 || b <= 0) exit 1; r = b / a; \
-	  printf "scale-test: work at 2x the local-proc block passes is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (a question about a forwarded local indexed the program again after each rewrite: see fwa_fill)"; rm -rf "$$tmp"; exit 1; }; \
-	gen block_forward_cycles 20 bf2.rb; gen block_forward_cycles 40 bf4.rb; \
-	bfa=$$(ulimit -t 20; sw -c -o "$$tmp/bf2.c" "$$tmp/bf2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	bfb=$$(ulimit -t 20; sw -c -o "$$tmp/bf4.c" "$$tmp/bf4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen merge_answer_cycles 20 mc2.rb; gen merge_answer_cycles 40 mc4.rb; \
-	mca=$$(ulimit -t 20; sw -c -o "$$tmp/mc2.c" "$$tmp/mc2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	mcb=$$(ulimit -t 20; sw -c -o "$$tmp/mc4.c" "$$tmp/mc4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen boxed_class_aref 100 ba1.rb; gen boxed_class_aref 200 ba2.rb; \
-	baa=$$(sws cg_methods -c -o "$$tmp/ba1.c" "$$tmp/ba1.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	bab=$$(sws cg_methods -c -o "$$tmp/ba2.c" "$$tmp/ba2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen boxed_aref_self_calls 100 bs1.rb; gen boxed_aref_self_calls 200 bs2.rb; \
-	bsa=$$(sws cg_methods -c -o "$$tmp/bs1.c" "$$tmp/bs1.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	bsb=$$(sws cg_methods -c -o "$$tmp/bs2.c" "$$tmp/bs2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen boxed_class_enum_calls 80 be1.rb; gen boxed_class_enum_calls 160 be2.rb; \
-	bea=$$(sws desugar_builtin_enum_calls -c -o "$$tmp/be1.c" "$$tmp/be1.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	beb=$$(sws desugar_builtin_enum_calls -c -o "$$tmp/be2.c" "$$tmp/be2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen widen_nullable_hashes 50 wnh5.rb; gen widen_nullable_hashes 100 wnh10.rb; \
-	wnha=$$(sws an_reconcile_check -c -o "$$tmp/wnh5.c" "$$tmp/wnh5.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	wnhb=$$(sws an_reconcile_check -c -o "$$tmp/wnh10.c" "$$tmp/wnh10.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen string_shl_storage 200 shl2.rb; gen string_shl_storage 400 shl4.rb; \
-	shla=$$(sws an_storage -c -o "$$tmp/shl2.c" "$$tmp/shl2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	shlb=$$(sws an_storage -c -o "$$tmp/shl4.c" "$$tmp/shl4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen reconcile_widening 100 rw1.rb; gen reconcile_widening 200 rw2.rb; \
-	rwa=$$(sws an_reconcile_check --int-overflow=promote -c -o "$$tmp/rw1.c" "$$tmp/rw1.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	rwb=$$(sws an_reconcile_check --int-overflow=promote -c -o "$$tmp/rw2.c" "$$tmp/rw2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen container_literal_binds 200 clb2.rb; gen container_literal_binds 400 clb4.rb; \
-	clba=$$(sws an_method_backstops -c -o "$$tmp/clb2.c" "$$tmp/clb2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	clbb=$$(sws an_method_backstops -c -o "$$tmp/clb4.c" "$$tmp/clb4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen type_clone_sites 60 tc1.rb; gen type_clone_sites 120 tc2.rb; \
-	tca=$$(sws make_type_clones -c -o "$$tmp/tc1.c" "$$tmp/tc1.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	tcb=$$(sws make_type_clones -c -o "$$tmp/tc2.c" "$$tmp/tc2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	grep -q 'pick119_ts1(' "$$tmp/tc2.c" || { echo "scale-test: missing type clone"; rm -rf "$$tmp"; exit 1; }; \
-	gen engine_absent_guards 100 eag1.rb; gen engine_absent_guards 200 eag2.rb; \
-	eaga=$$(sws an_desugar_register -c -o "$$tmp/eag1.c" "$$tmp/eag1.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	eagb=$$(sws an_desugar_register -c -o "$$tmp/eag2.c" "$$tmp/eag2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen held_code_asks 100 hca1.rb; gen held_code_asks 200 hca2.rb; \
-	hcaa=$$(sws an_desugar_register -c -o "$$tmp/hca1.c" "$$tmp/hca1.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	hcab=$$(sws an_desugar_register -c -o "$$tmp/hca2.c" "$$tmp/hca2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen class_value_class_evals 200 cce1.rb; gen class_value_class_evals 400 cce2.rb; \
-	ccea=$$(sw -c -o "$$tmp/cce1.c" "$$tmp/cce1.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	cceb=$$(sw -c -o "$$tmp/cce2.c" "$$tmp/cce2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen unread_name_sites 200 uns2.rb; gen unread_name_sites 400 uns4.rb; \
-	unsa=$$(sws an_unread_returns -c -o "$$tmp/uns2.c" "$$tmp/uns2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	unsb=$$(sws an_unread_returns -c -o "$$tmp/uns4.c" "$$tmp/uns4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen method_defined_readers 200 mdr1.rb; gen method_defined_readers 400 mdr2.rb; \
-	mdra=$$(sws an_pre_fixpoint -c -o "$$tmp/mdr1.c" "$$tmp/mdr1.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	mdrb=$$(sws an_pre_fixpoint -c -o "$$tmp/mdr2.c" "$$tmp/mdr2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen class_method_defined 200 cmd1.rb; gen class_method_defined 400 cmd2.rb; \
-	cmda=$$(sw -c -o "$$tmp/cmd1.c" "$$tmp/cmd1.rb") && cmdb=$$(sw -c -o "$$tmp/cmd2.c" "$$tmp/cmd2.rb") || exit 1; \
-	gen computed_definer_macros 200 cdm1.rb; gen computed_definer_macros 400 cdm2.rb; \
-	cdma=$$(sws an_desugar_register -c -o "$$tmp/cdm1.c" "$$tmp/cdm1.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	cdmb=$$(sws an_desugar_register -c -o "$$tmp/cdm2.c" "$$tmp/cdm2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen definer_param_names 200 dp2.rb; gen definer_param_names 400 dp4.rb; \
-	dpna=$$(sw -c -o "$$tmp/dp2.c" "$$tmp/dp2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	dpnb=$$(sw -c -o "$$tmp/dp4.c" "$$tmp/dp4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen bare_new_versions 200 bnv1.rb; gen bare_new_versions 400 bnv2.rb; \
-	bnva=$$(sw -c -o "$$tmp/bnv1.c" "$$tmp/bnv1.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	bnvb=$$(sw -c -o "$$tmp/bnv2.c" "$$tmp/bnv2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen nilable_object_nil_methods 100 nonm1.rb; gen nilable_object_nil_methods 200 nonm2.rb; \
-	nonma=$$(sws desugar_nilable_object_nil_methods -c -o "$$tmp/nonm1.c" "$$tmp/nonm1.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	nonmb=$$(sws desugar_nilable_object_nil_methods -c -o "$$tmp/nonm2.c" "$$tmp/nonm2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen enum_walk_calls 200 ewc1.rb; gen enum_walk_calls 800 ewc2.rb; \
-	ewca=$$(sws desugar_enum_walk_calls -c -o "$$tmp/ewc1.c" "$$tmp/ewc1.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	ewcb=$$(sws desugar_enum_walk_calls -c -o "$$tmp/ewc2.c" "$$tmp/ewc2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	grep -q '__enumw_map' "$$tmp/ewc2.c" || { echo "scale-test: missing __enumw_map rewrite"; rm -rf "$$tmp"; exit 1; }; \
-	gen output_block_calls 200 obc1.rb; gen output_block_calls 400 obc2.rb; \
-	obca=$$(sw -c -o "$$tmp/obc1.c" "$$tmp/obc1.rb") && obcb=$$(sw -c -o "$$tmp/obc2.c" "$$tmp/obc2.rb") || exit 1; \
-	gen print_last_line 200 pll1.rb; gen print_last_line 800 pll2.rb; \
-	plla=$$(sws desugar_print_last_line -c -o "$$tmp/pll1.c" "$$tmp/pll1.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	pllb=$$(sws desugar_print_last_line -c -o "$$tmp/pll2.c" "$$tmp/pll2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen alias_runtime_names 800 arn1.rb; gen alias_runtime_names 1600 arn2.rb; \
-	gen alias_runtime_names "800 run" arr1.rb; gen alias_runtime_names "1600 run" arr2.rb; \
-	arna=$$(sws desugar_alias_runtime_names -c -o "$$tmp/arn1.c" "$$tmp/arn1.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	arnb=$$(sws desugar_alias_runtime_names -c -o "$$tmp/arn2.c" "$$tmp/arn2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	arra=$$(sws desugar_alias_runtime_names -c -o "$$tmp/arr1.c" "$$tmp/arr1.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	arrb=$$(sws desugar_alias_runtime_names -c -o "$$tmp/arr2.c" "$$tmp/arr2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	grep -q '__al_stale' "$$tmp/arr2.c" || { echo "scale-test: missing alias_method run-time name flags"; rm -rf "$$tmp"; exit 1; }; \
-	gen slice_callable_pattern 200 scp1.rb; gen slice_callable_pattern 800 scp2.rb; \
-	scpa=$$(sws desugar_slice_callable_pattern -c -o "$$tmp/scp1.c" "$$tmp/scp1.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	scpb=$$(sws desugar_slice_callable_pattern -c -o "$$tmp/scp2.c" "$$tmp/scp2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen exc_attr_writers 100 eaw1.rb; gen exc_attr_writers 200 eaw2.rb; \
-	gen exc_private_responds 100 epr1.rb; gen exc_private_responds 200 epr2.rb; \
-	eawa=$$(sw -c -o "$$tmp/eaw1.c" "$$tmp/eaw1.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	eawb=$$(sw -c -o "$$tmp/eaw2.c" "$$tmp/eaw2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	epra=$$(sw -c -o "$$tmp/epr1.c" "$$tmp/epr1.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	eprb=$$(sw -c -o "$$tmp/epr2.c" "$$tmp/epr2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen extended_class_responds 400 ecr1.rb; gen extended_class_responds 800 ecr2.rb; \
-	ecra=$$(sw -c -o "$$tmp/ecr1.c" "$$tmp/ecr1.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	ecrb=$$(sw -c -o "$$tmp/ecr2.c" "$$tmp/ecr2.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	gen const_path_reads 250 cpr1.rb; gen const_path_reads 500 cpr2.rb; \
-	cpra=$$(sws desugar_dyn_parent_class_leaf -c -o "$$tmp/cpr1.c" "$$tmp/cpr1.rb") && \
-	  cprb=$$(sws desugar_dyn_parent_class_leaf -c -o "$$tmp/cpr2.c" "$$tmp/cpr2.rb") || exit 1; \
-	ffi=; if [ -n "$(filter 32,$(SPINEL_INT_BITS))" ]; then \
-	  echo "scale-test: the FFI legs skipped (a 32-bit target: the ffi package lays out pointers and long as 64-bit)"; \
-	else \
-	  gen ffi_library_calls 400 lc4.rb; gen ffi_library_calls 800 lc8.rb; \
-	  gen ffi_library_calls "400 plain" lp4.rb; gen ffi_library_calls "800 plain" lp8.rb; \
-	  gen ffi_dynamic_calls "512 bare" ld5.rb; gen ffi_dynamic_calls "1024 bare" ld10.rb; \
-	  lcs="an_desugar_register an_class_structure"; \
-	  lca=$$(sws "$$lcs" -c -o "$$tmp/lc4.c" "$$tmp/lc4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	  if grep -q '^/\* SPINEL_LINK_OBJ: .*packages/ffi/sp_ffi\.o \*/$$' "$$tmp/lc4.c"; then ffi=1; \
-	  else echo "scale-test: the FFI legs skipped (the counting compiler's C has no FFI link marker: the builtin FFI DSL answered)"; fi; \
-	fi; \
-	if [ -n "$$ffi" ]; then \
-	  lcb=$$(sws "$$lcs" -c -o "$$tmp/lc8.c" "$$tmp/lc8.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	  lpa=$$(sws "$$lcs" -c -o "$$tmp/lp4.c" "$$tmp/lp4.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	  lpb=$$(sws "$$lcs" -c -o "$$tmp/lp8.c" "$$tmp/lp8.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	  lda=$$(sws an_class_structure -c -o "$$tmp/ld5.c" "$$tmp/ld5.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	  ldb=$$(sws an_class_structure -c -o "$$tmp/ld10.c" "$$tmp/ld10.rb") || { rm -rf "$$tmp"; exit 1; }; \
-	fi; \
-	rm -rf "$$tmp"; \
-	if [ -z "$$mla" ] || [ -z "$$mlb" ] || [ -z "$$wa" ] || [ -z "$$wb" ] || [ -z "$$fa" ] || [ -z "$$fb" ] || [ -z "$$pa" ] || [ -z "$$pb" ] || \
-	   [ -z "$$ha" ] || [ -z "$$hb" ] || [ -z "$$ca" ] || [ -z "$$cb" ] || [ -z "$$sa" ] || [ -z "$$sb" ] || \
-	   [ -z "$$ka" ] || [ -z "$$kb" ] || [ -z "$$ea" ] || [ -z "$$eb" ] || [ -z "$$ra" ] || [ -z "$$rb" ] || [ -z "$$ta" ] || [ -z "$$tb" ] || \
-	   [ -z "$$xa" ] || [ -z "$$xb" ] || [ -z "$$ma" ] || [ -z "$$mb" ] || [ -z "$$oa" ] || [ -z "$$ob" ] || [ -z "$$qa" ] || [ -z "$$qb" ] || \
-	   [ -z "$$yna" ] || [ -z "$$ynb" ] || [ -z "$$yta" ] || [ -z "$$ytb" ] || \
-	   [ -z "$$uda" ] || [ -z "$$udb" ] || [ -z "$$sba" ] || [ -z "$$sbb" ] || \
-	   [ -z "$$jia" ] || [ -z "$$jib" ] || [ -z "$$uea" ] || [ -z "$$ueb" ] || \
-	   [ -z "$$jra" ] || [ -z "$$jrb" ] || [ -z "$$cnha" ] || [ -z "$$cnhb" ] || \
-	   [ -z "$$sea" ] || [ -z "$$seb" ] || [ -z "$$spa" ] || [ -z "$$spb" ] || \
-	   [ -z "$$cfoa" ] || [ -z "$$cfob" ] || \
-	   [ -z "$$ica" ] || [ -z "$$icb" ] || [ -z "$$ipa" ] || [ -z "$$ipb" ] || \
-	   [ -z "$$civa" ] || [ -z "$$civb" ] || \
-	   [ -z "$$bca" ] || [ -z "$$bcb" ] || [ -z "$$bpa" ] || [ -z "$$bpb" ] || [ -z "$$cya" ] || [ -z "$$cyb" ] || \
-	   [ -z "$$ysa" ] || [ -z "$$ysb" ] || \
-	   [ -z "$$bfa" ] || [ -z "$$bfb" ] || [ -z "$$mca" ] || [ -z "$$mcb" ] || [ -z "$$baa" ] || [ -z "$$bab" ] || [ -z "$$bsa" ] || [ -z "$$bsb" ] || [ -z "$$bea" ] || [ -z "$$beb" ] || [ -z "$$wnha" ] || [ -z "$$wnhb" ] || [ -z "$$shla" ] || [ -z "$$shlb" ] || [ -z "$$rwa" ] || [ -z "$$rwb" ] || [ -z "$$clba" ] || [ -z "$$clbb" ] || [ -z "$$eaga" ] || [ -z "$$eagb" ] || [ -z "$$hcaa" ] || [ -z "$$hcab" ] || [ -z "$$nema" ] || [ -z "$$nemb" ] || [ -z "$$svca" ] || [ -z "$$svcb" ] || [ -z "$$mlaa" ] || [ -z "$$mlab" ] || [ -z "$$prda" ] || [ -z "$$prdb" ] || [ -z "$$neda" ] || [ -z "$$nedb" ] || [ -z "$$swda" ] || [ -z "$$swdb" ] || [ -z "$$bnva" ] || [ -z "$$bnvb" ] || [ -z "$$cdma" ] || [ -z "$$cdmb" ] || [ -z "$$nonma" ] || [ -z "$$nonmb" ] || [ -z "$$ewca" ] || [ -z "$$ewcb" ] || [ -z "$$plla" ] || [ -z "$$pllb" ] || [ -z "$$scpa" ] || [ -z "$$scpb" ] || [ -z "$$eawa" ] || [ -z "$$eawb" ] || [ -z "$$epra" ] || [ -z "$$eprb" ] || [ -z "$$ecra" ] || [ -z "$$ecrb" ] || [ -z "$$arna" ] || [ -z "$$arnb" ] || [ -z "$$arra" ] || [ -z "$$arrb" ]; then \
-	  echo "scale-test: FAIL (the counting compiler reported no work count)"; exit 1; fi; \
-	if [ -n "$$abs" ] && { [ -z "$$absa" ] || [ -z "$$absb" ]; }; then \
-	  echo "scale-test: FAIL (the counting compiler reported no work count)"; exit 1; fi; \
-	awk -v a="$$obca" -v b="$$obcb" 'BEGIN { if (a <= 0 || b <= 0) { print "scale-test: FAIL (no work count for test/scale/output_block_calls.sh)"; exit 1 } \
-	  r = b / a; printf "scale-test: output-call block work at 2x the calls is %.2fx (limit 2.30)\n", r; exit (r > 2.30) }' || \
-	  { echo "scale-test: FAIL (each output call with a block walked the program's calls: see program_names_read)"; exit 1; }; \
-	awk -v a="$$ha" -v b="$$hb" 'BEGIN { r = b / a; \
-	  printf "scale-test: boxed Hash store work at 2x the methods is %.2fx (%d, %d units; limit 2.20)\n", r, a, b; exit (r > 2.20) }' || \
-	  { echo "scale-test: FAIL (a boxed Hash store rescanned unrelated method bodies)"; exit 1; }; \
-	awk -v a="$$pa" -v b="$$pb" 'BEGIN { r = b / a; \
-	  printf "scale-test: boxed-receiver alias work at 2x the writes is %.2fx (%d, %d units; limit 2.20)\n", r, a, b; exit (r > 2.20) }' || \
-	  { echo "scale-test: FAIL (the boxed-receiver walk revisited local writes along every alias path)"; exit 1; }; \
-	awk -v a="$$fa" -v b="$$fb" -v lim="$(IE_FORWARD_LIMIT)" 'BEGIN { r = b / a; \
-	  printf "scale-test: instance_eval forwarding work at 2x the wrappers is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (the instance_eval forwarding walk grew superlinearly in the wrapper classes, see build_ie_map)"; exit 1; }; \
-	awk -v a="$$ra" -v b="$$rb" -v lim="$(ALIAS_RECEIVERS_LIMIT)" 'BEGIN { r = b / a; \
-	  printf "scale-test: alias receiver work at 2x the uses is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (an alias receiver's ask rebuilt the load record, see const_node_class_index)"; exit 1; }; \
-	awk -v a="$$ta" -v b="$$tb" -v lim="$(ALIAS_RAISE_LIMIT)" 'BEGIN { r = b / a; \
-	  printf "scale-test: alias raise and rescue work at 2x the sites is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (a raised or rescued alias's ask rebuilt the load record, see const_node_match_class)"; exit 1; }; \
-	awk -v a="$$wa" -v b="$$wb" -v lim="$(SCALE_LIMIT)" 'BEGIN { r = b / a; \
-	  printf "scale-test: work at 4x the program is %.2fx (%d, %d units; linear 4.00, limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (the front end grew superlinearly: some pass rescans per node; profile per pass, see rubys/roundhouse#72)"; exit 1; }; \
-	awk -v a="$$ca" -v b="$$cb" -v lim="$(SCALE_CODEGEN_LIMIT)" 'BEGIN { r = b / a; \
-	  printf "scale-test: work at 4x the program, compiled to C, is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (the C emission grew superlinearly: some pass rescans per method or call site; compare the -c and --emit-rbs counts)"; exit 1; }; \
-	awk -v a="$$sa" -v b="$$sb" -v lim="$(CALL_SHAPES_LIMIT)" 'BEGIN { r = b / a; \
-	  printf "scale-test: call-shape work at 4x the units, compiled to C, is %.2fx (%d, %d units; linear 4.00, limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (a binding or block-typing pass grew superlinearly: it rescans per call site or argument, see test/scale/call_shapes.sh)"; exit 1; }; \
-	awk -v a="$$ka" -v b="$$kb" -v lim="$(STR_CHAIN_LIMIT)" 'BEGIN { r = b / a; \
-	  printf "scale-test: the analysis of a String chain at 4x the links is %.2fx (%d, %d units; linear 4.00, limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (the analysis grew superlinearly in the length of a chain: infer_type re-inferred the chain per node, see infer_memo_boundary and SPINEL_IMEMO=shadow, #8852)"; exit 1; }; \
-	awk -v a="$$ea" -v b="$$eb" -v lim="$(ENGINE_FOLDS_LIMIT)" 'BEGIN { r = b / a; \
-	  printf "scale-test: engine-check folds at 2x the checks are %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (retyping nodes grew superlinearly: the kind index moved ids per retyped node, see nki_apply_moves)"; exit 1; }; \
-	awk -v a="$$acca" -v b="$$accb" -v lim="$(ANSWER_CALL_CHAIN_LIMIT)" 'BEGIN { r = b / a; \
-	  printf "scale-test: the walk from a row store through 2x the methods answering calls is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (the walk from a row store followed a call once per path to it: see container_call_seen)"; exit 1; }; \
-	awk -v a="$$bcca" -v b="$$bccb" -v lim="$(BLOCK_CALL_CHAIN_LIMIT)" 'BEGIN { r = b / a; \
-	  printf "scale-test: a chain of block calls of names a class defines at 2x the links is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (a chain of block calls read the links below each link again, see g_prmemo and a_call_lifts_block)"; exit 1; }; \
-	awk -v a="$$nema" -v b="$$nemb" -v lim="$(NIL_ELEM_MARK_LIMIT)" 'BEGIN { r = b / a; \
-	  printf "scale-test: the nil-element back-mark walk through 2x the methods is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (nf_elem_mark_back revisited nodes exponentially across paths: see vo_walk_run)"; exit 1; }; \
-	awk -v a="$$svca" -v b="$$svcb" -v lim="$(SEED_VALUE_CHAIN_LIMIT)" 'BEGIN { r = b / a; \
-	  printf "scale-test: the seed value-only walk through 2x the methods is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (seed_value_only revisited nodes exponentially across paths: see VoMemo)"; exit 1; }; \
-	awk -v a="$$mlaa" -v b="$$mlab" -v lim="$(METHOD_LEAVES_LIMIT)" 'BEGIN { r = b / a; \
-	  printf "scale-test: whole-compile work at 2x method arms and callers is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (whole-compile work grew superlinearly, e.g. method_value_leaves rescanning per call site: see comp_method_leaves)"; exit 1; }; \
-	awk -v a="$$ooa" -v b="$$oob" -v lim="$(OBJECT_OVERRIDES_LIMIT)" 'BEGIN { r = b / a; \
-	  printf "scale-test: whole-compile work at 2x Object methods and Array reopenings is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (whole-compile work grew superlinearly, e.g. the program walked per Object def and reopening: see mo_index_build)"; exit 1; }; \
-	awk -v a="$$prda" -v b="$$prdb" -v lim="$(PROC_REACH_DAG_LIMIT)" 'BEGIN { r = b / a; \
-	  printf "scale-test: proc_literals_reaching through 2x the local-reassignment chain is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (proc_literals_reaching revisited locals exponentially across paths: see vo_walk_run)"; exit 1; }; \
-	[ -z "$$abs" ] || \
-	awk -v a="$$absa" -v b="$$absb" -v lim="$(ARR_BOX_SEED_DAG_LIMIT)" 'BEGIN { r = b / a; \
-	  printf "scale-test: the array-seed box-source walk through 2x the methods is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (arr_box_other_form revisited nodes exponentially across paths: see vo_walk_run)"; exit 1; }; \
-	awk -v a="$$neda" -v b="$$nedb" -v lim="$(NULLABLE_ELEM_DAG_LIMIT)" 'BEGIN { r = b / a; \
-	  printf "scale-test: the nullable-element expression walk through 2x the methods is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (nullable_int_elem_expr revisited nodes exponentially across paths: see vo_walk_run)"; exit 1; }; \
-	awk -v a="$$swda" -v b="$$swdb" -v lim="$(SRC_WALK_DAG_LIMIT)" 'BEGIN { r = b / a; \
-	  printf "scale-test: the container-source widening walk through 2x the methods is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (SrcWalk revisited nodes exponentially across paths: see VoMemo)"; exit 1; }; \
-	awk -v a="$$scca" -v b="$$sccb" -v lim="$(SEND_CONTAINER_CHAIN_LIMIT)" 'BEGIN { r = b / a; \
-	  printf "scale-test: the search for a computed send name at 2x the container chains is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (the search for a computed name searched a container once per path to it: see g_crh_seen)"; exit 1; }; \
-	awk -v a="$$scfa" -v b="$$scfb" -v lim="$(SEND_CONTAINER_FANOUT_LIMIT)" 'BEGIN { r = b / a; \
-	  printf "scale-test: the search for a computed send name at 2x the fanned-out container chains is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (the search for a computed name walked every container again for each send: see container_read_holds_computed)"; exit 1; }; \
-	awk -v a="$$xa" -v b="$$xb" -v lim="$(SPLICES_LIMIT)" 'BEGIN { r = b / a; \
-	  printf "scale-test: splice work at 2x the splices is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (a splice or a class_eval graft rescanned the program: see host_splice, lower_span and SceConsts)"; exit 1; }; \
-	awk -v a="$$cnha" -v b="$$cnhb" -v lim="$(CONCERN_HOOKS_LIMIT)" 'BEGIN { if (a <= 0 || b <= 0) exit 1; r = b / a; \
-	  printf "scale-test: Concern hook work at 2x the modules is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (an expanded hook read the program again: see desugar_class_value_class_eval, an_calls_named_first and lr_feat_name_called)"; exit 1; }; \
-	awk -v a="$$civa" -v b="$$civb" -v lim="$(CLASS_IVARS_LIMIT)" 'BEGIN { r = b / a; \
-	  printf "scale-test: instance variable work at 2x the classes is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (a reader of an instance variable read the writes of each class: see ivar_owner_write_ids)"; exit 1; }; \
-	awk -v a="$$ma" -v b="$$mb" -v lim="$(CLASS_MACROS_LIMIT)" 'BEGIN { r = b / a; \
-	  printf "scale-test: class-body macro work at 2x the calls is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (a class-body macro's splice rebuilt a whole-program fact: see ct_macro_form and host_splice)"; exit 1; }; \
-	awk -v a="$$oa" -v b="$$ob" -v lim="$(CLASS_MACROS_ONE_LIMIT)" 'BEGIN { r = b / a; \
-	  printf "scale-test: one class of macro calls against its methods written out is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (a row visited the whole class body per macro call: see lower_later and lower_span)"; exit 1; }; \
-	awk -v a="$$cca" -v b="$$ccb" -v lim="$(CONST_COLLISIONS_LIMIT)" 'BEGIN { r = b / a; \
-	  printf "scale-test: colliding constant work at 2x the classes is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (the colliding constants' steps grew superlinearly: see prepare_class_headers, elab_prov_apply, elab_header_owner, qualify_colliding_reads and elab_const_keys)"; exit 1; }; \
-	awk -v a="$$cfoa" -v b="$$cfob" -v lim="$(CONST_FALL_OUT_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
-	  printf "scale-test: constant fall-out work at 2x the reads is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (desugar_const_fall_out rebuilt the load record for each read it rewrote)"; exit 1; }; \
-	awk -v a="$$csa" -v b="$$csb" -v lim="$(CLASS_MACRO_STATE_LIMIT)" 'BEGIN { r = b / a; \
-	  printf "scale-test: class-body macro state work at 2x the calls is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (a macro call followed the class's state from the body's start: see ct_class_state)"; exit 1; }; \
-	awk -v a="$$cva" -v b="$$cvb" -v lim="$(CLASS_MACRO_IVARS_LIMIT)" 'BEGIN { r = b / a; \
-	  printf "scale-test: class-body macro work at 2x the instance variables is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (a macro call's copy of the class's state was searched for each name: see ct_ivs_copy)"; exit 1; }; \
-	awk -v a="$$mla" -v b="$$mlb" -v lim="$(CLASS_MACRO_LEFT_CALLS_LIMIT)" 'BEGIN { r = b / a; \
-	  printf "scale-test: class-body macro left call work at 2x the classes and calls is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (a macro call walked the program for what a call left as written touches: see ct_macro_touches)"; exit 1; }; \
-	awk -v a="$$dfa" -v b="$$dfb" -v lim="$(DOT_FORWARDERS_LIMIT)" 'BEGIN { \
-	  if (a <= 0 || b <= 0) { print "scale-test: FAIL (no work count for test/scale/dot_forwarders.sh)"; exit 2 } \
-	  r = b / a; \
-	  printf "scale-test: same-name forwarder work at 2x the classes is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
-	  { [ $$? -eq 2 ] || echo "scale-test: FAIL (each forwarder read the program again for its callers: see fwd_call_counts_but)"; exit 1; }; \
-	awk -v a="$$nda" -v b="$$ndb" -v lim="$(NESTED_SENDS_LIMIT)" 'BEGIN { r = b / a; \
-	  printf "scale-test: nested computed send work at 2x the depth is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (the arms of a send shared an argument that is a send itself: see desugar_nested_sends)"; exit 1; }; \
-	awk -v a="$$qa" -v b="$$qb" -v lim="$(COND_DEFS_LIMIT)" 'BEGIN { r = b / a; \
-	  printf "scale-test: open method history work at 2x the histories is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (the open histories' entries or their cell writes grew superlinearly: see ver_named_one and ver_cells_write)"; exit 1; }; \
-	awk -v a="$$uda" -v b="$$udb" -v lim="$(UNCALLED_DEFINER_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
-	  printf "scale-test: method versions beside an uncalled definer at 2x the methods is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (each call of a class body asked the defs of its callees again: see lr_opaque_unread)"; exit 1; }; \
-	awk -v na="$$yna" -v nb="$$ynb" -v ta="$$yta" -v tb="$$ytb" -v lim="$(CLASS_QUAL_LIMIT)" 'BEGIN { a = na - ta; b = nb - tb; \
-	  r = b / (a < 1 ? 1 : a); \
-	  printf "scale-test: nested class qualification work at 2x the classes is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (the work of the nested classes grew superlinearly: qualify_colliding_classes asked every call about each class's native_struct declaration, see qc_native_leaf_declared)"; exit 1; }; \
-	awk -v a="$$uda" -v b="$$udb" -v lim="$(SINGLETON_DEFS_LIMIT)" 'BEGIN { r = b / a; \
-	  printf "scale-test: singleton def check work at 2x the defs, compiled to C, is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (the arity check of a call scanned the singleton defs: see singleton_def_of)"; exit 1; }; \
-	awk -v a="$$uea" -v b="$$ueb" -v lim="$(UNPLACED_DEFINERS_LIMIT)" 'BEGIN { r = b / a; \
-	  printf "scale-test: unplaced definer work at 2x the bodies is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (the extents of the bodies without a load point, or a run predicate over them, grew superlinearly: see lr_extents and lr_in_body)"; exit 1; }; \
-	awk -v a="$$sba" -v b="$$sbb" -v lim="$(STRUCT_BLOCKS_LIMIT)" 'BEGIN { r = b / a; \
-	  printf "scale-test: Struct block anonymity work at 2x the blocks is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (the anonymity pass scanned the program per call of a Struct block: see block_only_declares)"; exit 1; }; \
-	awk -v ma="$$mcxa" -v mb="$$mcxb" -v pa="$$mcya" -v pb="$$mcyb" -v lim="$(MM_CONVERSIONS_LIMIT)" 'BEGIN { a = mb - ma; b = pb - pa; \
-	  if (a <= 0 || b <= 0) { printf "scale-test: FAIL (no growth measured for test/scale/mm_conversions.sh: %d, %d, %d, %d)\n", ma, mb, pa, pb; exit 2 } \
-	  r = a / b; \
-	  printf "scale-test: method_missing class work over a plain class is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { [ $$? -eq 2 ] || echo "scale-test: FAIL (a class with method_missing took more work for its conversions: see desugar_conv_method_missing)"; exit 1; }; \
-	awk -v a="$$jia" -v b="$$jib" -v lim="$(MODULE_FUNCTIONS_LIMIT)" 'BEGIN { r = b / a; \
-	  printf "scale-test: module function work at 2x the modules is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (a module function's copy or its mapping to the def grew superlinearly: see ct_def_version and mf_copy_entries)"; exit 1; }; \
-	awk -v a="$$jra" -v b="$$jrb" -v lim="$(MODULE_FUNCTIONS_LIMIT)" 'BEGIN { r = b / a; \
-	  printf "scale-test: kept extend copy work at 2x the modules is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (the calls that meet an extend's version were asked superlinearly: see elab_version_met)"; exit 1; }; \
-	awk -v na="$$sea" -v nb="$$seb" -v ta="$$spa" -v tb="$$spb" -v lim="$(SHADOWED_EXTENDS_LIMIT)" 'BEGIN { a = na - ta; b = nb - tb; \
-	  if (a <= 0 || b <= 0) { printf "scale-test: FAIL (the shadowing classes cost no more than the plain ones, %d - %d and %d - %d: the difference measures nothing; see test/scale/shadowed_extends.sh)\n", na, ta, nb, tb; exit 2 } \
-	  r = b / a; \
-	  printf "scale-test: shadowed extend work at 2x the classes is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { [ $$? -eq 2 ] || echo "scale-test: FAIL (each shadowing question read every call of the name: see lr_readers)"; exit 1; }; \
-	awk -v na="$$ema" -v nb="$$emb" -v ta="$$epa" -v tb="$$epb" -v lim="$(EXPLICIT_MIXINS_LIMIT)" 'BEGIN { a = na - ta; b = nb - tb; \
-	  if (a <= 0 || b <= 0) { printf "scale-test: FAIL (the mixed-in classes cost no more than the plain ones, %d - %d and %d - %d: the difference measures nothing; see test/scale/explicit_mixins.sh)\n", na, ta, nb, tb; exit 2 } \
-	  r = b / a; \
-	  printf "scale-test: explicit mixin work at 2x the classes is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { [ $$? -eq 2 ] || echo "scale-test: FAIL (the mixins grew superlinearly: a walk of the program per mixin statement, see erm_declared_as, or the load record's cells rewritten per copy, see elab_hold)"; exit 1; }; \
-	awk -v na="$$ica" -v nb="$$icb" -v ta="$$ipa" -v tb="$$ipb" -v lim="$(INCLUDE_COPIES_LIMIT)" 'BEGIN { a = na - ta; b = nb - tb; \
-	  if (a <= 0 || b <= 0) { printf "scale-test: FAIL (the including classes cost no more than the plain ones, %d - %d and %d - %d: the difference measures nothing; see test/scale/include_copies.sh)\n", na, ta, nb, tb; exit 2 } \
-	  r = b / a; \
-	  printf "scale-test: include copy work at 2x the classes is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { [ $$? -eq 2 ] || echo "scale-test: FAIL (the rebound marks walked every call of the program once per method an include copies: see ie_rb_scan)"; exit 1; }; \
-	awk -v na="$$dta" -v nb="$$dtb" -v ta="$$dpa" -v tb="$$dpb" -v lim="$(DISPATCH_TABLE_LOCAL_LIMIT)" 'BEGIN { \
-	  if (na == "" || nb == "" || ta <= 0 || tb <= 0) { print "scale-test: FAIL (no work measured for test/scale/dispatch_table_local.sh)"; exit 2 } \
-	  r = (nb / tb) / (na / ta); \
-	  printf "scale-test: dispatch-table local overhead at 2x the stores grows %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { [ $$? -eq 2 ] || echo "scale-test: FAIL (each store of a local into a dispatch table walked the local's every write: see table_local_int_returning)"; exit 1; }; \
-	awk -v a="$$oma" -v b="$$omb" -v lim="$(OWN_METHOD_WRITES_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
-	  printf "scale-test: own-method write work at 2x the writes is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (each write of a local from a method of the program walked every call for what may define the name: see nb_name_def_only)"; exit 1; }; \
-	awk -v na="$$bca" -v nb="$$bcb" -v ta="$$bpa" -v tb="$$bpb" -v lim="$(BLOCK_CONDITIONS_LIMIT)" 'BEGIN { a = na - ta; b = nb - tb; \
-	  if (a <= 0 || b <= 0) { printf "scale-test: FAIL (the block conditions cost no more than the plain ones, %d - %d and %d - %d: the difference measures nothing; see test/scale/block_conditions.sh)\n", na, ta, nb, tb; exit 2 } \
-	  r = b / a; \
-	  printf "scale-test: block condition work at 2x the methods is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { [ $$? -eq 2 ] || echo "scale-test: FAIL (the block_given? rewrite walked the whole table for each method's block parameter: see an_phase_class_structure)"; exit 1; }; \
-	awk -v a="$$tla" -v b="$$tlb" -v lim="$(TABLE_LOOP_CONSTS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
-	  printf "scale-test: table loop constant work at 2x the classes is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (each loop over a constant table walked the whole program for the constant: see dmu_name_clear)"; exit 1; }; \
-	awk -v a="$$ysa" -v b="$$ysb" -v lim="$(YIELD_SUPER_CALLS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
-	  printf "scale-test: yielding methods reached by super at 2x the classes is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (each yielding method walked the calls of its name or the supers: see pf_calls_want and yvt_sup_index)"; exit 1; }; \
-	awk -v a="$$qta" -v b="$$qtb" -v lim="$(COND_DEFS_CPU_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
-	  printf "scale-test: open method history work at 4x the histories is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (the open histories' asks or makes did work the count does not see once per history, such as a whole-program map: see ver_entries_build)"; exit 1; }; \
-	awk -v a="$$fla" -v b="$$flb" -v lim="$(FACE_LANDINGS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
-	  printf "scale-test: visibility face work at 2x the landing classes is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (each class a call may land on asked lookups that answer the same for every class: see ct_face_for)"; exit 1; }; \
-	awk -v a="$$iha" -v b="$$ihb" -v lim="$(INHERITED_CLASS_CALLS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
-	  printf "scale-test: inherited class method lookup work at 4x the classes is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (each class-body call scanned every scope per ancestor for its name: see smx_scan)"; exit 1; }; \
-	awk -v a="$$rsna" -v b="$$rsnb" -v lim="$(RESCUE_SHARED_NAME_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
-	  printf "scale-test: rescue binding work at 4x the arms of one name is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (each rescue arm asked again what its name's arms share, or walked every begin for its own: see type_rescue_bindings)"; exit 1; }; \
-	awk -v a="$$mma" -v b="$$mmb" -v lim="$(MISSING_METHOD_SITES_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
-	  printf "scale-test: missing-method split work at 2x the call sites is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (desugar_missing_method_calls's counted work grew faster than its call sites, as where an undef ask rebuilt the map per site outside the plan frame: see cplan_undef_at and cplan_undef_before)"; exit 1; }; \
-	awk -v a="$$lka" -v b="$$lkb" -v lim="$(LONG_CHAIN_ASKS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
-	  printf "scale-test: lookups along a long chain at 2x the sites is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (a lookup along a chain asked every entry or mixin for a name it does not hold: see lr_chain_holders and lr_mixins_plain)"; exit 1; }; \
-	awk -v a="$$drga" -v b="$$drgb" -v lim="$(DESUGAR_REGISTER_REOPENS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
-	  printf "scale-test: desugar and register work at 2x the reopenings of a builtin is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (a pass over a builtin's reopenings walked the table or every reopening once per reopening: see mo_def_is_toplevel, engine_lexically_nested and desugar_builtin_reopen_self_calls_at)"; exit 1; }; \
-	awk -v a="$$rta" -v b="$$rtb" -v lim="$(REFL_METHOD_TABLE_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
-	  printf "scale-test: method_defined? table work at 2x the classes is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (emit_refl_method_defined asked every class for every name of the table: see md_chain_class)"; exit 1; }; \
-	awk -v a="$$cgo" -v b="$$cgk" -v lim="$(CONST_GET_CLASSES_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
-	  printf "scale-test: computed const_get work on N classes is %.2fx that on one class (limit %.2f)\n", r, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (computed const_get calls on classes without constants had arms of their own: see cg_plain)"; exit 1; }; \
-	awk -v a="$$maa" -v b="$$mab" -v lim="$(MUTATOR_ARG_METHODS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
-	  printf "scale-test: mutator receiver rebind work at 2x the classes of one body is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (desugar_mutator_recv_rebind asked every method of a name again at each call of the name: see mrr_callee_assigns)"; exit 1; }; \
-	awk -v a="$$bea" -v b="$$beb" -v lim="$(BOXED_CLASS_ENUM_CALLS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
-	  printf "scale-test: boxed Enumerable call split work at 2x the classes and call sites is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (desugar_builtin_enum_calls asked whether a boxed receiver holds a Class value between its rewrites, each ask building the receiver walk's indexes again, or asked every class for an arm at each call: see poly_recv_cmethod_answers and enum_arm_classes)"; exit 1; }; \
-	awk -v a="$$wnha" -v b="$$wnhb" -v lim="$(WIDEN_NULLABLE_HASHES_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
-	  printf "scale-test: nullable Hash widening work at 2x the methods is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (widen_nullable_keyed_hash_literals rescanned the program per Hash site: see WnhSlots)"; exit 1; }; \
-	awk -v a="$$shla" -v b="$$shlb" -v lim="$(STRING_SHL_STORAGE_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
-	  printf "scale-test: frozen-string << check work at 2x the methods is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (an_phase_storage scanned the whole table per << call: see warn_frozen_string_shl)"; exit 1; }; \
-	awk -v a="$$rwa" -v b="$$rwb" -v lim="$(RECONCILE_WIDENING_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
-	  printf "scale-test: reconcile-check widening work at 2x the classes is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (an_phase_reconcile_check rescanned all CallNodes per widened scope)"; exit 1; }; \
-	awk -v a="$$clba" -v b="$$clbb" -v lim="$(CONTAINER_LITERAL_BINDS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
-	  printf "scale-test: container-literal work at 2x the parameter bindings is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (the container literals a binding asks were walked again after each parameter type set, see container_kept)"; exit 1; }; \
-	awk -v a="$$tca" -v b="$$tcb" 'BEGIN { if (a <= 0) exit 1; r = b / a; \
-	  printf "scale-test: type clone work at 2x the methods is %.2fx (limit 2.30)\n", r; exit (r > 2.30) }' || \
-	  { echo "scale-test: FAIL (make_type_clones scanned unrelated calls per method)"; exit 1; }; \
-	awk -v a="$$eaga" -v b="$$eagb" -v lim="$(ENGINE_ABSENT_GUARDS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
-	  printf "scale-test: engine-absent guard work at 2x the guards is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (desugar_engine_branches rescanned the table per guard: see EngineAbsIx)"; exit 1; }; \
-	awk -v a="$$hcaa" -v b="$$hcab" -v lim="$(HELD_CODE_ASKS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
-	  printf "scale-test: held-code ask work at 2x the methods is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (the load record walked the program's stored code, or asked what the runtime calls back, again for each body a def ask reads: see lr_asked_drop)"; exit 1; }; \
-	awk -v a="$$ccea" -v b="$$cceb" -v lim="$(CLASS_VALUE_CLASS_EVALS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
-	  printf "scale-test: class_eval on a class value work at 2x the methods is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (program_defines_name scanned every node for each class_eval on a class value)"; exit 1; }; \
-	awk -v a="$$unsa" -v b="$$unsb" -v lim="$(UNREAD_NAME_SITES_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
-	  printf "scale-test: unread-returns work at 2x the methods of a name and its reading calls is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (cplan_value_may_reach scanned every class for a method's class family per reading call)"; exit 1; }; \
-	awk -v a="$$mdra" -v b="$$mdrb" -v lim="$(METHOD_DEFINED_READERS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
-	  printf "scale-test: method_defined? survey work at 2x the classes is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (the presence survey walked every class for each method_defined? of a class value and each name: see ver_next_class)"; exit 1; }; \
-	awk -v a="$$cmda" -v b="$$cmdb" -v lim="$(CLASS_METHOD_DEFINED_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
-	  printf "scale-test: work at 2x the classes that ask their own method_defined? of a run-time name is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (each class asked each versioned name of the program: see ver_names_of_class)"; exit 1; }; \
-	awk -v a="$$cdma" -v b="$$cdmb" -v lim="$(COMPUTED_DEFINER_MACROS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
-	  printf "scale-test: computed definer macro work at 2x the macros is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (the scope walk scanned the program again for each define_method of a computed name it made a NameError: see umk_edit_begin)"; exit 1; }; \
-	awk -v a="$$dpna" -v b="$$dpnb" -v lim="$(DEFINER_PARAM_NAMES_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
-	  printf "scale-test: definer parameter name work at 2x the classes is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (each definer named by a parameter walked the whole program: see ct_names_build)"; exit 1; }; \
-	awk -v a="$$bnva" -v b="$$bnvb" -v lim="$(BARE_NEW_VERSIONS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
-	  printf "scale-test: bare-new version work at 2x the classes is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (a call on a bare new in a class method was asked of each class that defines its name: see ct_self_new_class)"; exit 1; }; \
-	awk -v a="$$nonma" -v b="$$nonmb" -v lim="$(NILABLE_OBJECT_NIL_METHODS_LIMIT)" 'BEGIN { if (a <= 0) exit 1; r = b / a; \
-	  printf "scale-test: nilable-object nil-method work at 2x the classes is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (desugar_nilable_object_nil_methods rescanned all AST nodes or local/ivar/new writes per candidate)"; exit 1; }; \
-	awk -v a="$$ewca" -v b="$$ewcb" -v lim="$(ENUM_WALK_CALLS_LIMIT)" 'BEGIN { if (a <= 0) exit 1; r = b / a; \
-	  printf "scale-test: enum-walk desugar work at 4x unrelated calls is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (desugar_enum_walk_calls rescanned all CallNodes per fixpoint round)"; exit 1; }; \
-	awk -v a="$$plla" -v b="$$pllb" -v lim="$(PRINT_LAST_LINE_LIMIT)" 'BEGIN { if (a <= 0) exit 1; r = b / a; \
-	  printf "scale-test: print-last-line desugar work at 4x unrelated calls is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (desugar_print_last_line rescanned the AST in program_may_define_print per round)"; exit 1; }; \
-	awk -v a="$$arna" -v b="$$arnb" -v c="$$arra" -v d="$$arrb" -v lim="$(ALIAS_RUNTIME_NAMES_LIMIT)" 'BEGIN { if (a <= 0 || c <= 0) exit 1; r = b / a; s = d / c; \
-	  printf "scale-test: run-time alias_method work at 2x the defs is %.2fx without one, %.2fx with one (limit %.2f)\n", r, s, lim; exit (r > lim || s > lim) }' || \
-	  { echo "scale-test: FAIL (desugar_alias_runtime_names gathered names without a run-time alias_method, or searched them in a list)"; exit 1; }; \
-	awk -v a="$$scpa" -v b="$$scpb" -v lim="$(SLICE_CALLABLE_PATTERN_LIMIT)" 'BEGIN { if (a <= 0) exit 1; r = b / a; \
-	  printf "scale-test: slice-callable-pattern desugar work at 4x unrelated calls is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (desugar_slice_callable_pattern scanned all CallNodes per fixpoint round)"; exit 1; }; \
-	awk -v a="$$eawa" -v b="$$eawb" -v lim="$(EXC_ATTR_WRITERS_LIMIT)" 'BEGIN { if (a <= 0) exit 1; r = b / a; \
-	  printf "scale-test: rescued-value attribute write work at 2x the exception classes is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (a write on a rescued value asked each exception class for its writer again, see exc_writer_classes)"; exit 1; }; \
-	awk -v a="$$epra" -v b="$$eprb" -v lim="$(EXC_PRIVATE_RESPONDS_LIMIT)" 'BEGIN { if (a <= 0) exit 1; r = b / a; \
-	  printf "scale-test: rescued-value respond_to? work at 2x the classes that make the method private is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (a respond_to? on a rescued value asked each exception class and class body again, see cplan_exc_respond)"; exit 1; }; \
-	awk -v a="$$ecra" -v b="$$ecrb" -v lim="$(EXTENDED_CLASS_RESPONDS_LIMIT)" 'BEGIN { if (a <= 0) exit 1; r = b / a; \
-	  printf "scale-test: run-time respond_to? work at 2x the classes beside an extended one is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (an extend anywhere had every class asked for the versions of every name on its class side, see ver_cside_steps)"; exit 1; }; \
-	awk -v a="$$cpra" -v b="$$cprb" -v lim="$(CONST_PATH_READS_LIMIT)" 'BEGIN { if (a <= 0) exit 1; r = b / a; \
-	  printf "scale-test: constant path reads at 2x the classes and paths are %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (each constant path counted every class's name before its root was asked, see dyn_path_value_root)"; exit 1; }; \
-	awk -v a="$$cya" -v b="$$cyb" -v lim="$(CMETHOD_CYCLES_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
-	  printf "scale-test: receiving-class work at 2x a cycle of bare class-method calls is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (a class method in a cycle of bare calls was worked out again on each path into it: see cm_self_cls_visit)"; exit 1; }; \
-	awk -v a="$$bfa" -v b="$$bfb" -v lim="$(BLOCK_FORWARD_CYCLES_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
-	  printf "scale-test: block-value work at 2x a cycle of each methods handing their block on is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (a method whose block-value answer rested on a cycle was searched again on each path into it: see cplan_block_value_ignored)"; exit 1; }; \
-	awk -v a="$$mca" -v b="$$mcb" -v lim="$(MERGE_ANSWER_CYCLES_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
-	  printf "scale-test: boxed-Array source work at 2x a cycle of merge methods answering each other is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (a boxed-Array source walk kept no record for a visit that came back to one still running and walked the cycle again on each path into it: see widen_boxed_array_sources)"; exit 1; }; \
-	awk -v a="$$baa" -v b="$$bab" -v lim="$(BOXED_CLASS_AREF_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
-	  printf "scale-test: boxed [] emission work at 2x the methods is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (a boxed [] re-entry made the next boxed call walk the whole table: see program_has_basic_object and pivs_local_escapes)"; exit 1; }; \
-	awk -v a="$$bsa" -v b="$$bsb" -v lim="$(BOXED_AREF_SELF_CALLS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
-	  printf "scale-test: boxed [] beside a dispatch on self at 2x the methods is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (a call renamed by a boxed [] re-entry made the dispatch on self walk every method body: see self_only_facts)"; exit 1; }; \
-	[ -z "$$ffi" ] || \
-	awk -v na="$$lca" -v nb="$$lcb" -v ta="$$lpa" -v tb="$$lpb" -v lim="$(FFI_LIBRARY_CALLS_LIMIT)" 'BEGIN { a = na - ta; b = nb - tb; \
-	  if (a <= 0 || b <= 0) { printf "scale-test: FAIL (the FFI programs cost no more than the plain ones, %d - %d and %d - %d: the difference measures nothing; see test/scale/ffi_library_calls.sh)\n", na, ta, nb, tb; exit 2 } \
-	  r = b / a; \
-	  printf "scale-test: FFI library module work at 2x the classes is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { [ $$? -eq 2 ] || echo "scale-test: FAIL (each question whether a name is an FFI library module walked the whole table: see ffi_library_module)"; exit 1; }; \
-	[ -z "$$ffi" ] || \
-	awk -v a="$$lda" -v b="$$ldb" -v lim="$(FFI_DYNAMIC_CALLS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
-	  printf "scale-test: dynamic FFI call work at 2x the calls is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (a question whether a class is an FFI library module, asked after each rewrite, walked the table again: see rewrite_ffi_dynamic_calls)"; exit 1; }
+	@SPINEL_WORK="$(SPINEL_WORK)" SPINEL_WORK_RUN="$(SPINEL_WORK_RUN)" \
+	  RBS_INC="$(RBS_INC)" SPINEL_INT_BITS="$(SPINEL_INT_BITS)" \
+	  sh tools/scale_test.sh
 
 .PHONY: bisect-test
 # `spinel bisect`, end to end. The search has its own corpus test
@@ -5127,19 +3518,7 @@ gate-nightly-legs: unit-stability-test
 # at_exit hook; a -g build gives the full report and runs the hook; rescue
 # is refused naming the flag.
 exceptions-abort-test: $(SPINEL) $(SP_RT_NOEXC_LIB) $(SP_RT_NOEXC_REPORT_LIB)
-	@tmp=$$(mktemp -d /tmp/spinel-exc-abort.XXXXXX); ok=1; t=test/exceptions_abort/raise_reports.rb; \
-	if ! $(SPINEL) --exceptions=abort $$t -o $$tmp/a >/dev/null 2>$$tmp/build; then echo "exceptions-abort-test: FAIL (build)"; head -3 $$tmp/build; ok=0; \
-	else $$tmp/a >$$tmp/out 2>$$tmp/err </dev/null; rc=$$?; \
-	  { [ $$rc -ne 0 ] && grep -qx 'before' $$tmp/out && ! grep -q 'at_exit ran' $$tmp/out && grep -qx 'ArgumentError: bad value 7' $$tmp/err; } || \
-	    { echo "exceptions-abort-test: FAIL (the raise did not print Class: message and trap, rc=$$rc)"; cat $$tmp/out $$tmp/err | head -4; ok=0; }; fi; \
-	if ! $(SPINEL) --exceptions=abort -g $$t -o $$tmp/g >/dev/null 2>$$tmp/build; then echo "exceptions-abort-test: FAIL (build -g)"; head -3 $$tmp/build; ok=0; \
-	else $$tmp/g >$$tmp/out 2>$$tmp/err </dev/null; rc=$$?; \
-	  { [ $$rc -ne 0 ] && grep -q 'at_exit ran' $$tmp/out && grep -q 'bad value 7 (ArgumentError)' $$tmp/err; } || \
-	    { echo "exceptions-abort-test: FAIL (-g: no full report or no at_exit, rc=$$rc)"; cat $$tmp/out $$tmp/err | head -4; ok=0; }; fi; \
-	printf 'begin\n  raise "x"\nrescue\nend\n' > $$tmp/r.rb; \
-	if $(SPINEL) --exceptions=abort $$tmp/r.rb -o $$tmp/r >/dev/null 2>$$tmp/build || ! grep -q 'exceptions=abort' $$tmp/build; then \
-	  echo "exceptions-abort-test: FAIL (rescue was not refused naming the flag)"; ok=0; fi; \
-	rm -rf "$$tmp"; [ $$ok = 1 ] && echo "exceptions-abort-test: pass" || exit 1
+	@SPINEL="$(SPINEL)" sh tools/exceptions_abort_test.sh
 gate-props: exceptions-abort-test
 
 # An --incremental build links the binary a from-scratch build gives, and a
@@ -5190,58 +3569,7 @@ doctor-test: $(SPINEL) bin/spinel-doctor
 
 gate-props: bisect-test
 bisect-test: $(SPINEL) bin/spinel-bisect
-	@ok=1; B=test/fixtures/bisect; f=test/gc_root_elided_array_slot.rb; \
-	TMPDIR=$$(mktemp -d /tmp/spinel-bisect-test.XXXXXX); export TMPDIR; \
-	fail() { echo "bisect-test: FAIL ($$1: rc=$$rc)"; echo "$$out"; ok=0; }; \
-	out=$$(CULPRITS='root-elide@Lut#load:@lut' $(SPINEL) bisect $$f --oracle-cmd $$B/oracle.sh 2>&1); rc=$$?; \
-	[ $$rc -eq 0 ] && echo "$$out" | grep -q '^spinel bisect: localized$$' && \
-	  [ "$$(echo "$$out" | grep '^key ')" = 'key root-elide@Lut#load:@lut' ] || fail "one decision"; \
-	out=$$(CULPRITS='root-frame@Sprites#place gc-save@Lut#load' $(SPINEL) bisect $$f --oracle-cmd $$B/oracle.sh 2>&1); rc=$$?; \
-	[ $$rc -eq 0 ] && [ "$$(echo "$$out" | grep '^key ' | sort | tr '\n' ' ')" = 'key gc-save@Lut#load key root-frame@Sprites#place ' ] || \
-	  fail "two decisions that are only wrong together"; \
-	out=$$($(SPINEL) bisect $$f --oracle-cmd $$B/oracle.sh 2>&1); rc=$$?; \
-	[ $$rc -eq 1 ] && echo "$$out" | grep -q '^spinel bisect: no keyed decision changes the answer$$' || fail "wrong with every decision denied"; \
-	out=$$(CULPRITS='root-elide@Lut#load:@lut' BREAKS='root-elide@Lut#load:@lut' WITH='gc-save@Lut#load' \
-	       $(SPINEL) bisect $$f --oracle-cmd $$B/oracle.sh 2>&1); rc=$$?; \
-	[ $$rc -eq 0 ] && [ "$$(echo "$$out" | grep '^key ' | sort | tr '\n' ' ')" = 'key gc-save@Lut#load key root-elide@Lut#load:@lut ' ] && \
-	  echo "$$out" | grep -q 'not judged$$' || fail "a culprit that cannot be judged without another key"; \
-	out=$$(CULPRITS='root-elide@Lut#load:@lut' BREAKS='gc-save@Lut#load' WITH='root-elide@Lut#load:@lut' \
-	       $(SPINEL) bisect $$f --oracle-cmd $$B/oracle.sh 2>&1); rc=$$?; \
-	[ $$rc -eq 0 ] && [ "$$(echo "$$out" | grep '^key ')" = 'key root-elide@Lut#load:@lut' ] && \
-	  echo "$$out" | grep -q 'denied the program could not be judged' || fail "the rest does not build without the culprit"; \
-	out=$$($(SPINEL) bisect $$f --oracle-cmd 'sleep 20 | cat' --timeout 1 2>&1); rc=$$?; \
-	[ $$rc -eq 3 ] && echo "$$out" | grep -q 'could not be judged' || fail "an oracle past the time limit tells nothing"; \
-	out=$$($(SPINEL) bisect $$f --expected $$f.expected 2>&1); rc=$$?; \
-	[ $$rc -eq 2 ] && echo "$$out" | grep -q '^spinel bisect: nothing to bisect$$' || fail "a program that is right"; \
-	out=$$($(SPINEL) bisect $$f 2>&1); rc=$$?; \
-	[ $$rc -eq 1 ] && echo "$$out" | grep -q 'does the same with every keyed decision denied' || fail "no oracle, a program no decision changes"; \
-	out=$$($(SPINEL) bisect $$f --oracle-cmd "{} | cmp -s - $$f.expected" 2>&1); rc=$$?; \
-	[ $$rc -eq 2 ] || fail "an oracle command handed the binary"; \
-	out=$$(SPINEL=$$B/fake_spinel.sh $(SPINEL) bisect $$B/fake.rb 2>&1); rc=$$?; \
-	[ $$rc -eq 0 ] && [ "$$(echo "$$out" | grep '^key ')" = 'key nn-read@fake.rb:2:5:x' ] && \
-	  echo "$$out" | grep -q 'does what the reference does' || fail "no oracle, one decision changes the output"; \
-	out=$$(SPINEL=$$B/fake_spinel.sh $(SPINEL) bisect $$B/fake.rb --expected $$B/fake.expected 2>&1); rc=$$?; \
-	[ $$rc -eq 0 ] && [ "$$(echo "$$out" | grep '^key ')" = 'key nn-read@fake.rb:2:5:x' ] && \
-	  echo "$$out" | grep -q 'wrong with every keyed decision denied as well' && \
-	  echo "$$out" | grep -q 'answers as it does with every keyed decision denied' && ! echo "$$out" | grep -q 'is right' || \
-	  fail "wrong either way, differently"; \
-	out=$$(FAKE_BREAK=1 SPINEL=$$B/fake_spinel.sh $(SPINEL) bisect $$B/fake.rb 2>&1); rc=$$?; \
-	[ $$rc -eq 3 ] && echo "$$out" | grep -q '^spinel bisect: inconclusive$$' && ! echo "$$out" | grep -q '^key ' || \
-	  fail "the deciding subset does not build"; \
-	out=$$(FAKE_UNSTEADY=1 SPINEL=$$B/fake_spinel.sh $(SPINEL) bisect $$B/fake.rb 2>&1); rc=$$?; \
-	[ $$rc -eq 3 ] && echo "$$out" | grep -q 'does not do the same twice' && ! echo "$$out" | grep -q '^key ' || \
-	  fail "a program that differs from run to run"; \
-	if command -v ruby >/dev/null 2>&1 && [ -x bin/spinel-diff ]; then \
-	  out=$$($(SPINEL) bisect test/fixtures/diff/same.rb --cruby 2>&1); rc=$$?; \
-	  [ $$rc -eq 2 ] || fail "--cruby on a program both runtimes agree on"; \
-	fi; \
-	out=$$($(SPINEL) bisect /nonexistent.rb 2>&1); rc=$$?; [ $$rc -eq 4 ] || fail "a missing file is the tool's own error, exit 4"; \
-	out=$$($(SPINEL) bisect $$f --no-such-option 2>&1); rc=$$?; [ $$rc -eq 4 ] || fail "an unknown option, exit 4"; \
-	out=$$(SPINEL=/nonexistent/spinel SPINEL_DIR= PATH=/nonexistent $(SPINEL) bisect $$f 2>&1); rc=$$?; \
-	[ $$rc -eq 4 ] || fail "no compiler, exit 4"; \
-	out=$$(ls -A "$$TMPDIR"); [ -z "$$out" ] || { rc=0; fail "scratch files left behind"; }; \
-	rm -rf "$$TMPDIR"; \
-	[ $$ok -eq 1 ] && echo "bisect-test: pass" || exit 1
+	@SPINEL_BIN="$(SPINEL)" sh tools/bisect_test.sh
 
 .PHONY: reduce-test
 gate-props: reduce-test
@@ -5262,38 +3590,7 @@ reduce-test: $(SPINEL) bin/spinel-reduce
 # this leg is the plumbing: the dispatch from `spinel diff`, the two runs,
 # the report, and the scratch cleanup.
 diff-test: $(SPINEL) bin/spinel-diff
-	@ok=1; \
-	if ! command -v ruby >/dev/null 2>&1; then echo "diff-test: skipped (needs ruby)"; exit 0; fi; \
-	TMPDIR=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-difftest.XXXXXX") || exit 1; export TMPDIR; \
-	mkdir -p "$$TMPDIR/work dir/bin" && ln -s "work dir/bin" "$$TMPDIR/link" || exit 1; \
-	src="$$TMPDIR/work dir/it's here.rb"; \
-	printf 'puts ENV["SPINEL_DIFF_REF"] || RUBY_ENGINE\n' > "$$src" || exit 1; \
-	printf '#!/bin/sh\nexport SPINEL_DIFF_REF=custom-ruby\nexec ruby "$$@"\n' > "$$TMPDIR/work dir/ref ruby" || exit 1; \
-	chmod +x "$$TMPDIR/work dir/ref ruby" || exit 1; \
-	out=$$(cd "$$TMPDIR" && TMPDIR="$$TMPDIR/work dir" "$(abspath $(SPINEL))" diff "$$src" --ruby "link/../ref ruby"); rc=$$?; \
-	[ $$rc -eq 1 ] && echo "$$out" | grep -q '^-custom-ruby$$' && echo "$$out" | grep -q '^+spinel$$' || \
-	  { echo "diff-test: FAIL (paths with spaces and an apostrophe: rc=$$rc)"; echo "$$out"; ok=0; }; \
-	out=$$($(SPINEL) diff test/fixtures/diff/same.rb); rc=$$?; \
-	[ $$rc -eq 0 ] && echo "$$out" | grep -q '^spinel diff: same$$' || { echo "diff-test: FAIL (same.rb: rc=$$rc)"; echo "$$out"; ok=0; }; \
-	out=$$($(SPINEL) diff test/fixtures/diff/frozen_literal.rb); rc=$$?; \
-	[ $$rc -eq 1 ] && echo "$$out" | grep -q '^spinel diff: exception-diff$$' && echo "$$out" | grep -q 'FrozenError' || { echo "diff-test: FAIL (frozen_literal.rb: rc=$$rc)"; echo "$$out"; ok=0; }; \
-	out=$$($(SPINEL) diff test/fixtures/diff/refused.rb); rc=$$?; \
-	[ $$rc -eq 2 ] && echo "$$out" | grep -q '^spinel diff: compile-error$$' || { echo "diff-test: FAIL (refused.rb: rc=$$rc)"; echo "$$out"; ok=0; }; \
-	out=$$($(SPINEL) diff test/fixtures/diff/confirmation.rb -- crash); rc=$$?; \
-	[ $$rc -eq 3 ] && echo "$$out" | grep -q '^spinel diff: crash$$' && echo "$$out" | grep -q 'second run).*SIGKILL' || { echo "diff-test: FAIL (confirmation crash: rc=$$rc)"; echo "$$out"; ok=0; }; \
-	out=$$($(SPINEL) diff test/fixtures/diff/confirmation.rb --timeout 15 -- timeout); rc=$$?; \
-	[ $$rc -eq 1 ] && echo "$$out" | grep -q '^spinel diff: timeout$$' && echo "$$out" | grep -q 'second run).*timed out' || { echo "diff-test: FAIL (confirmation timeout: rc=$$rc)"; echo "$$out"; ok=0; }; \
-	$(SPINEL) diff --emit-issue "$${TMPDIR:-/tmp}/spinel-diff-test.md" test/fixtures/diff/frozen_literal.rb >/dev/null; \
-	grep -q '^spinel diff: exception-diff$$' "$${TMPDIR:-/tmp}/spinel-diff-test.md" || { echo "diff-test: FAIL (--emit-issue wrote no report)"; ok=0; }; \
-	rm -f "$${TMPDIR:-/tmp}/spinel-diff-test.md"; \
-	ls "$$TMPDIR"/spinel-diff-* >/dev/null 2>&1 && { echo "diff-test: FAIL (scratch files left behind)"; ok=0; }; \
-	out=$$($(SPINEL) diff test/fixtures/diff/same.rb --keep-tmp) || ok=0; \
-	kept=$$(printf '%s\n' "$$out" | sed -n 's/^  scratch kept under //p'); \
-	$(SPINEL) diff test/fixtures/diff/same.rb >/dev/null && [ -n "$$kept" ] && [ -s "$$kept/same.rb.ref.out" ] || \
-	  { echo "diff-test: FAIL (second run lost the kept output)"; ok=0; }; \
-	$(SPINEL) diff /nonexistent.rb >/dev/null 2>&1; [ $$? -eq 4 ] || { echo "diff-test: FAIL (a missing file is the tool's own error, exit 4)"; ok=0; }; \
-	rm -rf "$$TMPDIR"; \
-	[ $$ok -eq 1 ] && echo "diff-test: pass" || exit 1
+	@SPINEL_BIN="$(SPINEL)" sh tools/diff_test.sh
 # `spinel run` and `spinel irb` start the interpreter beside the compiler
 # (src/main.c, exec_interpreter). The gate does not build the interpreter,
 # so a copy of the compiler in a directory of its own gets a script in the
@@ -5302,20 +3599,7 @@ diff-test: $(SPINEL) bin/spinel-diff
 # `make fluxpinel` and the status is 4.
 .PHONY: run-test
 run-test: $(SPINEL)
-	@D=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-runtest.XXXXXX"); ok=1; \
-	fail() { echo "run-test: FAIL ($$1: rc=$$rc)"; echo "$$out"; ok=0; }; \
-	cp $(SPINEL) $$D/spinel; \
-	for c in run irb; do \
-	  out=$$($$D/spinel $$c build a 2>&1); rc=$$?; \
-	  [ $$rc -eq 4 ] && echo "$$out" | grep -q 'build it with `make fluxpinel`' || fail "$$c with no interpreter"; \
-	done; \
-	printf '#!/bin/sh\necho "args: $$*"\nexit 7\n' > $$D/fluxpinel; chmod +x $$D/fluxpinel; \
-	for c in run irb; do \
-	  out=$$($$D/spinel $$c build -e 'p 1' -- x 2>&1); rc=$$?; \
-	  [ $$rc -eq 7 ] && [ "$$out" = "args: build -e p 1 -- x" ] || fail "$$c with the arguments and the status"; \
-	done; \
-	rm -rf "$$D"; \
-	[ $$ok -eq 1 ] && echo "run-test: pass" || exit 1
+	@SPINEL="$(SPINEL)" sh tools/run_test.sh
 gate-bench: bench
 gate-optcarrot: optcarrot
 gate-rubyboy: rubyboy
@@ -5466,34 +3750,3 @@ clean:
 	rm -rf build/ bin/
 	rm -f spinel
 	rm -rf packages/*/build/cext $(BUNDLED_CEXT_LOADERS)
-
-# Its output is checked against CRuby's, so it needs a Ruby 4.0 (GATE_RUBY or
-# PATH) and is skipped without one.
-.PHONY: cext-compiler-test
-cext-compiler-test: $(SPINEL) lib/libspinel_rt.a lib/libspinel_cext_rt.a
-	@r=$$(sh tools/gate-ruby) || { echo "cext-compiler-test: skipped (no Ruby 4.0 or later; set GATE_RUBY)"; exit 0; }; \
-	RH=$$("$$r" -rrbconfig -e 'print RbConfig::CONFIG["rubyhdrdir"]'); \
-	if [ ! -f "$$RH/ruby.h" ]; then echo "cext-compiler-test: skipped (no ruby.h)"; exit 0; fi; \
-	CC="$(CC)" "$$r" test/cext/compiler-test.rb && CC="$(CC)" "$$r" test/cext/send-test.rb && CC="$(CC)" "$$r" test/cext/api-test.rb
-
-# Threaded extensions are an opt-in runtime; ordinary MT objects stay unchanged.
-build/cext-mt/%.o: lib/%.c $(RT_HDRS) lib/sp_cext.h include/ruby.h include/ruby/thread.h
-	@mkdir -p $(@D)
-	$(CC) -c $(COPT) -Wno-all $(SEC_FLAGS) $(MT_DEF) -DSP_CEXT -Iinclude -Ilib -Ilib/regexp -Ilib/regexp/shim $< -o $@
-
-CEXT_MT_MEMBERS = $(RT_MEMBERS) sp_cext sp_cext_exc sp_cext_bridge sp_cext_thread
-lib/libspinel_cext_rt_mt.a: $(RE_MT_OBJ) $(addprefix build/cext-mt/,$(addsuffix .o,$(CEXT_MT_MEMBERS))) $(PLATFORM_MT_OBJ)
-	$(AR_DET) ar rcs $@ $^
-
-# The lock test needs only a C compiler; threads-test.rb checks against CRuby,
-# so it needs a Ruby 4.0 (GATE_RUBY or PATH) and is skipped without one.
-.PHONY: cext-threads-test
-cext-threads-test: $(SPINEL) lib/libspinel_cext_rt.a lib/libspinel_cext_rt_mt.a
-	$(CC) -O2 -DSP_CEXT -DSP_THREADS -Iinclude -Ilib test/cext/threads/lock.c lib/sp_cext_thread.c -pthread -o build/cext/cxl-lock-test
-	./build/cext/cxl-lock-test
-	@r=$$(sh tools/gate-ruby) || { echo "cext-threads-test: skipped (no Ruby 4.0 or later; set GATE_RUBY)"; exit 0; }; \
-	RH=$$("$$r" -rrbconfig -e 'print RbConfig::CONFIG["rubyhdrdir"]'); \
-	if [ ! -f "$$RH/ruby.h" ]; then echo "cext-threads-test: skipped (no ruby.h)"; exit 0; fi; \
-	CC="$(CC)" "$$r" test/cext/threads-test.rb
-
-bin/spinel-cext-build: tools/cext-record.rb tools/cext-extconf.rb tools/spin/toml.rb tools/cext/recorder.c tools/cext/recorder.h include/ruby.h lib/libspinel_cext_rt.a lib/libspinel_cext_rt_mt.a

@@ -1,0 +1,50 @@
+MyStr: 0.15e1
+MyStrOverrides: 0.15e1
+MyStrRaising: 0.15e1
+GoodToStr: 0.15e1
+GoodToStrSub: 0.15e1
+PrivToStr: 0.15e1
+PrivBrokenToStr: TypeError: can't convert PrivBrokenToStr to String (PrivBrokenToStr#to_str gives Integer)
+BasicPlain: TypeError: no implicit conversion of BasicPlain into String
+BasicWithToStr: 0.15e1
+BasicPrivToStr: 0.15e1
+BasicBrokenToStr: TypeError: can't convert BasicBrokenToStr to String (BasicBrokenToStr#to_str gives Integer)
+BrokenBasicReturn: TypeError: can't convert BrokenBasicReturn to String (BrokenBasicReturn#to_str gives BasicPlain)
+FakeIsAString: TypeError: no implicit conversion of FakeIsAString into String
+BrokenText: TypeError: can't convert BrokenText to String (BrokenText#to_str gives NilClass)
+BrokenInt: TypeError: can't convert BrokenInt to String (BrokenInt#to_str gives Integer)
+BrokenTrue: TypeError: can't convert BrokenTrue to String (BrokenTrue#to_str gives TrueClass)
+BrokenFalse: TypeError: can't convert BrokenFalse to String (BrokenFalse#to_str gives FalseClass)
+NoToStr: TypeError: no implicit conversion of NoToStr into String
+OddObj: TypeError: no implicit conversion of OddObj into String
+nil: TypeError: no implicit conversion of nil into String
+true: TypeError: no implicit conversion of true into String
+false: TypeError: no implicit conversion of false into String
+42: TypeError: no implicit conversion of Integer into String
+Object: TypeError: no implicit conversion of Object into String
+Symbol: TypeError: no implicit conversion of Symbol into String
+Hash: TypeError: no implicit conversion of Hash into String
+"18": ArgumentError: invalid value for BigDecimal(): ""
+"0": ArgumentError: invalid value for BigDecimal(): ""
+"": ArgumentError: invalid value for BigDecimal(): ""
+":": ArgumentError: invalid value for BigDecimal(): ""
+"18:": ArgumentError: invalid value for BigDecimal(): ""
+":1.5": 0.15e1
+"0:1.5": 0.15e1
+"18:0.15e1": 0.15e1
+"1.5": TypeError: load failed: invalid character in the marshaled string
+" 18:1.5": TypeError: load failed: invalid character in the marshaled string
+"18a:1.5": TypeError: load failed: invalid character in the marshaled string
+"18\n": TypeError: load failed: invalid character in the marshaled string
+"18\n:1.5": TypeError: load failed: invalid character in the marshaled string
+"18:x": ArgumentError: invalid value for BigDecimal(): "x"
+"\xFF:1.5": TypeError: load failed: invalid character in the marshaled string
+"\u0000:1.5": ArgumentError: string contains null byte
+"1\u0000:1.5": ArgumentError: string contains null byte
+"18:1\u0000.5": ArgumentError: string contains null byte
+"18:\u00001.5": ArgumentError: string contains null byte
+"\u0000": ArgumentError: string contains null byte
+"abc\u0000": ArgumentError: string contains null byte
+"18\u0000": ArgumentError: string contains null byte
+"\xFF\x00": ArgumentError: string contains null byte
+Marshal: -0.123456e3

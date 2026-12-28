@@ -19,6 +19,49 @@
 #include <limits.h>
 #include <stdlib.h>
 
+/* Per-Compiler caches owned by analyze_desugar_sce.c (c->an_sce); allocated
+   lazily on first use and released by analyze_sce_caches_free(c). */
+typedef struct AnSceCaches {
+  struct { const NodeTable *nt; int body, count, ans; unsigned version; unsigned long edits; } step_deleg;
+  struct { const NodeTable *nt; int count, n, cap; unsigned ver, kver; int *ids; } dmu_reflect;
+  struct { const NodeTable *nt; int upto; ANameHash names; } opens_cls;
+  struct { const NodeTable *nt; unsigned cver, kver; int n, cap; int *ids; } core_reopen;
+  struct {
+    const NodeTable *nt;
+    unsigned shape;
+    int nclasses, done_mod, done_cls;
+    ANameHash mod_names;
+    ANameHash cls_names;
+    char *cn;
+  } bib;
+} AnSceCaches;
+
+static AnSceCaches *an_sce_get(Compiler *c) {
+  if (!c->an_sce) {
+    c->an_sce = sp_xcalloc(1, sizeof *c->an_sce);
+    c->an_sce->step_deleg.body = -1;
+  }
+  return c->an_sce;
+}
+
+static void bib_reset(AnSceCaches *sc) {
+  anh_free_owned(&sc->bib.mod_names);
+  anh_free_owned(&sc->bib.cls_names);
+  free(sc->bib.cn); sc->bib.cn = NULL;
+  sc->bib.done_mod = sc->bib.done_cls = 0;
+}
+
+void analyze_sce_caches_free(Compiler *c) {
+  AnSceCaches *sc = c->an_sce;
+  if (!sc) return;
+  free(sc->dmu_reflect.ids);
+  anh_free(&sc->opens_cls.names);
+  free(sc->core_reopen.ids);
+  bib_reset(sc);
+  free(sc);
+  c->an_sce = NULL;
+}
+
 /* ---- a string class_eval whose text is known at compile time ----
    `class_eval <<-RUBY ... RUBY` in a class or module body, either plain or
    stamped out per element of a literal array:
@@ -165,6 +208,16 @@ static char *sce_text(const NodeTable *nt, int str, const char *var, const char 
     free(v);
   }
   return buf;
+}
+/* The literal text class_eval call `call` runs (the caller's to free), no interpolation in it; NULL for another */
+char *sce_known_text(const NodeTable *nt, int call) {
+  int an = 0, pn = 0; const int *av = NULL;
+  if (nt_ref(nt, call, "block") >= 0 || !sce_eval_args(nt, call, &av, &an)) return NULL;
+  NodeKind k = nt_kind(nt, av[0]);
+  if (k != NK_StringNode && k != NK_InterpolatedStringNode) return NULL;
+  const int *parts = k == NK_InterpolatedStringNode ? nt_arr(nt, av[0], "parts", &pn) : NULL;   /* (`<<~`: a part per line) */
+  for (int i = 0; i < pn; i++) if (nt_kind(nt, parts[i]) != NK_StringNode) return NULL;
+  return sce_text(nt, av[0], NULL, NULL, 0);
 }
 /* The operator of the `__LINE__ + k` / `__LINE__ - k` that is class_eval
    call site's third argument; NULL when it has another */
@@ -386,13 +439,15 @@ static int fw_try_delegator_loop(NodeTable *nt, const int *par, int par_n, int s
    (its count, version and edits): the step reads each text of a body for its defs and grafts none, so the
    texts of one body asked the same body over, once per text, the square of a class's texts
    (test/scale/splices.sh). */
-static int sce_step_body_delegator_def(const NodeTable *nt, int body) {
-  static struct { const NodeTable *nt; int body, count, ans; unsigned version; unsigned long edits; } m = { NULL, -1, 0, 0, 0, 0 };
-  if (m.nt != nt || m.body != body || m.count != nt->count || m.version != nt->version || m.edits != nt->edits) {
-    m.ans = fw_body_has_user_delegator_def(nt, body, 0);
-    m.nt = nt; m.body = body; m.count = nt->count; m.version = nt->version; m.edits = nt->edits;
+static int sce_step_body_delegator_def(Compiler *c, const NodeTable *nt, int body) {
+  AnSceCaches *sc = an_sce_get(c);
+  if (sc->step_deleg.nt != nt || sc->step_deleg.body != body || sc->step_deleg.count != nt->count ||
+      sc->step_deleg.version != nt->version || sc->step_deleg.edits != nt->edits) {
+    sc->step_deleg.ans = fw_body_has_user_delegator_def(nt, body, 0);
+    sc->step_deleg.nt = nt; sc->step_deleg.body = body; sc->step_deleg.count = nt->count;
+    sc->step_deleg.version = nt->version; sc->step_deleg.edits = nt->edits;
   }
-  return m.ans;
+  return sc->step_deleg.ans;
 }
 static void sce_declare_stmt(Compiler *c, const NodeTable *t, int stmts_in, int d, int stmt, int body_id, int allow_fw) {
   NodeKind k = nt_kind(t, d);
@@ -526,11 +581,14 @@ static void sce_declare(Compiler *c, const NodeTable *t, int stmts_in, const int
 }
 
 /* Parse `text`, the eval at site, in frame fr and graft its statements into
-   nt; up and k name its own locals apart (SceText). 0, or -1 when it does
-   not parse or reads what the graft cannot keep; -2 for a text left to the
-   walk. */
+   nt; up and k name its own locals apart (SceText). When `only_defs` is
+   non-NULL, record whether every top-level statement is a receiverless `def`
+   (and outside SCE_STEP return -1 without grafting when not). 0, or -1 when
+   it does not parse or reads what the graft cannot keep; -2 for a text left
+   to the walk. */
 static int sce_graft(Compiler *c, const SceFrame *fr, SceText *up, int k, const char *text, int site,
-                     const LoadPoint *at, int **out, int *n) {
+                     const LoadPoint *at, int **out, int *n, int *only_defs) {
+  if (only_defs) *only_defs = 0;
   NodeTable *nt = (NodeTable *)c->nt;
   /* a macro's text runs where the macro was called (at), with the load
      record made: the line argument's `+` or `-` is Integer's, which the
@@ -558,6 +616,18 @@ static int sce_graft(Compiler *c, const SceFrame *fr, SceText *up, int k, const 
   NodeTable *tmp = sp_parse_snippet_in(text, &sf);
   free(sv); free(dflt);
   if (!tmp) return -1;
+  int prog = tmp->root_id;
+  int stmts = prog >= 0 ? nt_ref(tmp, prog, "statements") : -1;
+  int sn = 0; const int *ss = stmts >= 0 ? nt_arr(tmp, stmts, "body", &sn) : NULL;
+  if (only_defs) {
+    /* Is each top-level statement a def with no receiver? Such a text runs
+       nothing as the loop goes, so it cannot change a later element's guard. */
+    int od = 1;
+    for (int i = 0; od && i < sn; i++)
+      od = nt_kind(tmp, ss[i]) == NK_DefNode && nt_ref(tmp, ss[i], "receiver") < 0;
+    *only_defs = od;
+    if (!od && sce_where != SCE_STEP) { nt_free(tmp); return -1; }
+  }
   /* each node is the text's, which runs where the eval stood (node_eval):
      the load record places it as it places the program's own code */
   for (int i = 0; i < tmp->count; i++) {
@@ -565,9 +635,6 @@ static int sce_graft(Compiler *c, const SceFrame *fr, SceText *up, int k, const 
     if (path) nt_node_set_str(tmp, i, "node_eval_file", path);
   }
   w.path = tmp->source_file; w.line = sf.line; w.base = base;
-  int prog = tmp->root_id;
-  int stmts = prog >= 0 ? nt_ref(tmp, prog, "statements") : -1;
-  int sn = 0; const int *ss = stmts >= 0 ? nt_arr(tmp, stmts, "body", &sn) : NULL;
   if (sce_where == SCE_STEP && sce_names_only) {   /* (a later text of a loop: its names alone) */
     sce_text_names_note(tmp, sce_step_stmt);
     nt_free(tmp);
@@ -579,7 +646,7 @@ static int sce_graft(Compiler *c, const SceFrame *fr, SceText *up, int k, const 
     int body_id = (pm && sce_step_stmt >= 0 && sce_step_stmt < c->nt->count) ? pm[sce_step_stmt] : -1;
     int allow_fw = 1;
     int body_user_def = (body_id >= 0 && nt_kind(c->nt, body_id) == NK_StatementsNode &&
-                         sce_step_body_delegator_def(c->nt, body_id)) ||
+                         sce_step_body_delegator_def(c, c->nt, body_id)) ||
                         (stmts >= 0 && nt_kind(tmp, stmts) == NK_StatementsNode &&
                          fw_body_has_user_delegator_def(tmp, stmts, 0));
     if (body_user_def) {
@@ -624,7 +691,7 @@ static int sce_graft(Compiler *c, const SceFrame *fr, SceText *up, int k, const 
         inf.n = fr->n + 1;
       }
       char *itext = sce_text(nt, str, NULL, NULL, 0);
-      ok = itext && sce_graft(c, &inf, &w, i, itext, id, at, out, n) >= 0;
+      ok = itext && sce_graft(c, &inf, &w, i, itext, id, at, out, n, NULL) >= 0;
       free(itext);
     }
   }
@@ -708,9 +775,9 @@ static int sce_map_shape(const NodeTable *nt, int v, const char **pv_out, int *e
   return 1;
 }
 static int core_method_redefined(const NodeTable *nt, const char *cls, const char *name);
-/* The compiler whose pass of this file is running (set by its entries, sce_enter): core_class_prepended
-   reads the calls by name from its index (a walk of every call per loop over a table, or per read of a
-   constant table, grew as the loops times the calls) */
+/* The compiler whose pass of this file is running (set by its entries, sce_enter):
+   core_class_prepended reads the calls by name from its index, and dmu_reflect_calls,
+   sce_opens_class, and sce_core_reopenings look up per-Compiler caches via an_sce_get(g_sce_c). */
 static Compiler *g_sce_c;
 static Compiler *sce_enter(Compiler *c) { Compiler *was = g_sce_c; g_sce_c = c; return was; }
 /* The constant that the getter `name` answers (`self.class::NAMES` is a call
@@ -1508,24 +1575,26 @@ static const char *const DMU_REFLECT[] = { "const_get", "const_set", "remove_con
 static int dmu_reflect_grows = 0;
 static const int *dmu_reflect_calls(const NodeTable *nt, int *n) {
   static const char *const *const R = DMU_REFLECT;
-  static struct { const NodeTable *nt; int count, n, cap; unsigned ver, kver; int *ids; } ix;
-  int grown = dmu_reflect_grows == 2 && ix.nt == nt && ix.count <= nt->count;
-  if (grown || ix.nt != nt || ix.count != nt->count || ix.ver != nt->version || ix.kver != nt->kind_retype_ver) {
-    int from = grown ? ix.count : 0;
-    if (!grown) ix.n = 0;
+  AnSceCaches *sc = an_sce_get(g_sce_c);
+  int grown = dmu_reflect_grows == 2 && sc->dmu_reflect.nt == nt && sc->dmu_reflect.count <= nt->count;
+  if (grown || sc->dmu_reflect.nt != nt || sc->dmu_reflect.count != nt->count ||
+      sc->dmu_reflect.ver != nt->version || sc->dmu_reflect.kver != nt->kind_retype_ver) {
+    int from = grown ? sc->dmu_reflect.count : 0;
+    if (!grown) sc->dmu_reflect.n = 0;
     for (int id = from; id < nt->count; id++) {
       if (nt_kind(nt, id) != NK_CallNode) continue;
       const char *nm = nt_str(nt, id, "name");
       /* (and the sends that may call one: dmu_const_reflected reads the name sent) */
       if (!nm || (!str_in(nm, R) && !sp_streq(nm, "send") && !sp_streq(nm, "__send__") && !sp_streq(nm, "public_send"))) continue;
-      SP_VEC_ENSURE(ix.ids, ix.cap, ix.n + 1, 16);
-      ix.ids[ix.n++] = id;
+      SP_VEC_ENSURE(sc->dmu_reflect.ids, sc->dmu_reflect.cap, sc->dmu_reflect.n + 1, 16);
+      sc->dmu_reflect.ids[sc->dmu_reflect.n++] = id;
     }
-    ix.nt = nt; ix.count = nt->count; ix.ver = nt->version; ix.kver = nt->kind_retype_ver;
+    sc->dmu_reflect.nt = nt; sc->dmu_reflect.count = nt->count;
+    sc->dmu_reflect.ver = nt->version; sc->dmu_reflect.kver = nt->kind_retype_ver;
     if (dmu_reflect_grows == 1) dmu_reflect_grows = 2;
   }
-  *n = ix.n;
-  return ix.ids;
+  *n = sc->dmu_reflect.n;
+  return sc->dmu_reflect.ids;
 }
 /* Does def d only answer a literal or an instance variable (`def get = @zone`): whatever it runs on is left as it
    is, and handed to no one? */
@@ -4098,17 +4167,20 @@ static int ccp_call_ahead(const NodeTable *nt, const int *par, int id, const cha
    nodes appended since, so an ask for each element of each loop walks no
    node. */
 static int sce_opens_class(const NodeTable *nt, const char *name) {
-  static const NodeTable *of;
-  static int upto;
-  static ANameHash names;
-  if (of != nt || upto > nt->count) { anh_free(&names); of = nt; upto = 0; }
-  for (; upto < nt->count; upto++) {
-    if (nt_kind(nt, upto) != NK_ClassNode) continue;
-    int cp = nt_ref(nt, upto, "constant_path");
-    const char *cn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
-    if (cn && !anh_has(&names, cn)) anh_add(&names, cn);
+  AnSceCaches *sc = an_sce_get(g_sce_c);
+  if (sc->opens_cls.nt != nt || sc->opens_cls.upto > nt->count) {
+    anh_free(&sc->opens_cls.names);
+    memset(&sc->opens_cls.names, 0, sizeof sc->opens_cls.names);
+    sc->opens_cls.nt = nt;
+    sc->opens_cls.upto = 0;
   }
-  return anh_has(&names, name);
+  for (; sc->opens_cls.upto < nt->count; sc->opens_cls.upto++) {
+    if (nt_kind(nt, sc->opens_cls.upto) != NK_ClassNode) continue;
+    int cp = nt_ref(nt, sc->opens_cls.upto, "constant_path");
+    const char *cn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+    if (cn && !anh_has(&sc->opens_cls.names, cn)) anh_add(&sc->opens_cls.names, cn);
+  }
+  return anh_has(&sc->opens_cls.names, name);
 }
 static int core_class_prepended(const NodeTable *nt, const char *cls) {
   const int *par = nt_parents((NodeTable *)nt);
@@ -4139,20 +4211,20 @@ static int core_class_prepended(const NodeTable *nt, const char *cls) {
    classes) */
 static const int *sce_core_reopenings(const NodeTable *nt, int *n) {
   static const char *const CORE[] = { "Array", "Hash", "String", "Symbol", NULL };
-  static struct { const NodeTable *nt; unsigned cver, kver; int n, cap; int *ids; } ix;
-  if (ix.nt != nt || ix.cver != nt->const_ver || ix.kver != nt->kind_retype_ver) {
-    ix.n = 0;
+  AnSceCaches *sc = an_sce_get(g_sce_c);
+  if (sc->core_reopen.nt != nt || sc->core_reopen.cver != nt->const_ver || sc->core_reopen.kver != nt->kind_retype_ver) {
+    sc->core_reopen.n = 0;
     NT_FOREACH_KIND(nt, NK_ClassNode, k) {
       int cp = nt_ref(nt, k, "constant_path");
       const char *cn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
       if (!cn || !str_in(cn, CORE)) continue;
-      SP_VEC_ENSURE(ix.ids, ix.cap, ix.n + 1, 8);
-      ix.ids[ix.n++] = k;
+      SP_VEC_ENSURE(sc->core_reopen.ids, sc->core_reopen.cap, sc->core_reopen.n + 1, 8);
+      sc->core_reopen.ids[sc->core_reopen.n++] = k;
     }
-    ix.nt = nt; ix.cver = nt->const_ver; ix.kver = nt->kind_retype_ver;
+    sc->core_reopen.nt = nt; sc->core_reopen.cver = nt->const_ver; sc->core_reopen.kver = nt->kind_retype_ver;
   }
-  *n = ix.n;
-  return ix.ids;
+  *n = sc->core_reopen.n;
+  return sc->core_reopen.ids;
 }
 static int core_method_redefined(const NodeTable *nt, const char *cls, const char *name) {
   if (!sce_opens_class(nt, cls)) return core_class_prepended(nt, cls);
@@ -5835,18 +5907,6 @@ static int sce_program_defs_name(const NodeTable *nt, const char *nm, const int 
   }
   return 0;
 }
-/* Is each top-level statement of text a def with no receiver? Such a text runs nothing as the loop goes, so it
-   cannot change what a later element's guard is answered. */
-static int sce_text_only_defs(const char *text) {
-  SnipFrame sf = { .line = 1, .path = "(eval)" };
-  NodeTable *in = sp_parse_snippet_in(text, &sf);
-  if (!in) return 0;
-  int stmts = in->root_id >= 0 ? nt_ref(in, in->root_id, "statements") : -1, n = 0, ok = 1;
-  const int *st = stmts >= 0 ? nt_arr(in, stmts, "body", &n) : NULL;
-  for (int i = 0; ok && i < n; i++) ok = nt_kind(in, st[i]) == NK_DefNode && nt_ref(in, st[i], "receiver") < 0;
-  nt_free(in);
-  return ok;
-}
 /* Is the value of the loop statement st used: as the last statement of a class or module body whose value is
    read or tested (`x = class B; ...; end`, `if (class B; ...; end)`)? The graft leaves that body another value
    than the loop's list. */
@@ -6074,7 +6134,7 @@ static int sce_body(Compiler *c, HostStep *h, int owner, int body, int at, int n
     sce_step_stmt = st;
     if (str >= 0) {
       char *text = sce_text(nt, str, NULL, NULL, 0);
-      if (text) { ok = sce_graft(c, &fr, NULL, -1, text, st, NULL, &ins, &nins) >= 0; free(text); }
+      if (text) { ok = sce_graft(c, &fr, NULL, -1, text, st, NULL, &ins, &nins, NULL) >= 0; free(text); }
     }
     else if (each) {
       /* CONST.each do |v| class_eval "..." end, or %w(a b).each */
@@ -6150,11 +6210,12 @@ static int sce_body(Compiler *c, HostStep *h, int owner, int body, int at, int n
           /* the first step grafts nothing (-2), and reads each text of the
              loop for its names: a text it cannot make or parse leaves the
              statement unreadable to the load record */
-          if (guard >= 0 && text && !sce_text_only_defs(text)) ok = 0;
+          int only_defs = 1;
           sce_names_only = sce_where == SCE_STEP && texts++ > 0;
-          int r = text ? sce_graft(c, &bfr, NULL, e, text, guard >= 0 ? guard : ss[0], NULL, &ins, &nins) : -1;
+          int r = text ? sce_graft(c, &bfr, NULL, e, text, guard >= 0 ? guard : ss[0], NULL, &ins, &nins,
+                                   guard >= 0 ? &only_defs : NULL) : -1;
           sce_names_only = 0;
-          if (r < 0) ok = 0;
+          if (r < 0 || (guard >= 0 && !only_defs)) ok = 0;
           if (sce_where == SCE_STEP && r != -2) sce_text_names_fail(st);
           free(text);
         }
@@ -6317,7 +6378,7 @@ static int sce_graft_text_run(Compiler *c, HostStep *h, int owner, const char *t
   if (f->gate < 0) f->gate = sce_program_reflects_scoped(c, nt, &f->ix, &f->scoped);
   if (f->gate > 0 || (f->scoped.n > 0 && sce_scoped_reaches(&f->ix, nt, &f->scoped, owner))) return -1;
   SceFrame fr = { NULL, 0 };
-  int r = sce_graft(c, &fr, NULL, -1, text, site, &at, out, n);
+  int r = sce_graft(c, &fr, NULL, -1, text, site, &at, out, n, NULL);
   comp_grow_node_arrays(c);
   return r;
 }
@@ -6483,60 +6544,44 @@ int desugar_included_self_class(Compiler *c, int body, const char *cn) {
 
 /* Whether the program defines instance method `nm` in the reopened builtin
    cn or in a module (which may be mixed into it): the bare call is left to
-   the ordinary resolution then. Incrementally cached in ANameHash tables so
-   repeated checks while walking cloned module methods stay O(1). */
-static struct {
-  const Compiler *c;
-  const NodeTable *nt;
-  unsigned shape;
-  int nclasses, done_mod, done_cls;
-  ANameHash mod_names;
-  ANameHash cls_names;
-  char *cn;
-} g_bib;
-
-static void bib_reset(void) {
-  anh_free_owned(&g_bib.mod_names);
-  anh_free_owned(&g_bib.cls_names);
-  free(g_bib.cn); g_bib.cn = NULL;
-  g_bib.done_mod = g_bib.done_cls = 0;
-}
-
+   the ordinary resolution then. Incrementally cached in ANameHash tables on
+   c->an_sce so repeated checks while walking cloned module methods stay O(1). */
 static int bib_user_defines(Compiler *c, const char *cn, const char *nm) {
+  AnSceCaches *sc = an_sce_get(c);
   unsigned shape = comp_class_shape_gen();
-  if (g_bib.c != c || g_bib.nt != c->nt || g_bib.shape != shape ||
-      g_bib.nclasses != c->nclasses || g_bib.done_mod > c->nscopes ||
-      c->scope_min_dirty < g_bib.done_mod) {
-    bib_reset();
-    g_bib.c = c; g_bib.nt = c->nt;
-    g_bib.shape = shape; g_bib.nclasses = c->nclasses;
+  if (sc->bib.nt != c->nt || sc->bib.shape != shape ||
+      sc->bib.nclasses != c->nclasses || sc->bib.done_mod > c->nscopes ||
+      c->scope_min_dirty < sc->bib.done_mod) {
+    bib_reset(sc);
+    sc->bib.nt = c->nt;
+    sc->bib.shape = shape; sc->bib.nclasses = c->nclasses;
   }
-  for (int k = g_bib.done_mod; k < c->nscopes; k++) {
+  for (int k = sc->bib.done_mod; k < c->nscopes; k++) {
     const Scope *s = &c->scopes[k];
     if (s->is_cmethod || !s->name || s->def_node < 0 || s->class_id < 0 || s->class_id >= c->nclasses) continue;
-    if (comp_class_is_module(c, &c->classes[s->class_id]) && !anh_has(&g_bib.mod_names, s->name))
-      anh_add(&g_bib.mod_names, sp_xstrdup(s->name));
+    if (comp_class_is_module(c, &c->classes[s->class_id]) && !anh_has(&sc->bib.mod_names, s->name))
+      anh_add(&sc->bib.mod_names, sp_xstrdup(s->name));
   }
-  g_bib.done_mod = c->nscopes;
-  if (!g_bib.cn || !sp_streq(g_bib.cn, cn)) {
-    anh_free_owned(&g_bib.cls_names);
-    free(g_bib.cn); g_bib.cn = sp_xstrdup(cn);
-    g_bib.done_cls = 0;
+  sc->bib.done_mod = c->nscopes;
+  if (!sc->bib.cn || !sp_streq(sc->bib.cn, cn)) {
+    anh_free_owned(&sc->bib.cls_names);
+    free(sc->bib.cn); sc->bib.cn = sp_xstrdup(cn);
+    sc->bib.done_cls = 0;
   }
-  for (int k = g_bib.done_cls; k < c->nscopes; k++) {
+  for (int k = sc->bib.done_cls; k < c->nscopes; k++) {
     const Scope *s = &c->scopes[k];
     if (s->is_cmethod || !s->name || s->def_node < 0 || s->class_id < 0 || s->class_id >= c->nclasses) continue;
     ClassInfo *k2 = &c->classes[s->class_id];
-    if (k2->name && sp_streq(k2->name, cn) && !anh_has(&g_bib.cls_names, s->name))
-      anh_add(&g_bib.cls_names, sp_xstrdup(s->name));
+    if (k2->name && sp_streq(k2->name, cn) && !anh_has(&sc->bib.cls_names, s->name))
+      anh_add(&sc->bib.cls_names, sp_xstrdup(s->name));
   }
-  g_bib.done_cls = c->nscopes;
+  sc->bib.done_cls = c->nscopes;
   c->scope_min_dirty = c->nscopes;
-  if (anh_has(&g_bib.cls_names, nm)) return 1;
+  if (anh_has(&sc->bib.cls_names, nm)) return 1;
   /* (Regexp's and MatchData's own shadows a module's copy, so a module's def
      of the name leaves the bare call the builtin's) */
   if (sp_streq(cn, "Regexp") || sp_streq(cn, "MatchData")) return 0;
-  return anh_has(&g_bib.mod_names, nm);
+  return anh_has(&sc->bib.mod_names, nm);
 }
 static int bib_walk(Compiler *c, int n, const char *cn) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -8436,7 +8481,7 @@ static void as_collect(AliasStale *s, const AsCref *cref, const char *key, int s
       as_collect(s, &r, key, 1, nt_ref(nt, st[i], "body"));
       free(meta.p);
     }
-    else if (!s->gather && (!key || !(as_attr(nt, d) || (nt_kind(nt, d) == NK_DefNode && !nt_int(nt, d, "cond_arm", 0)) ||
+    else if (!s->gather && (!key || !(as_attr(nt, d) || (nt_kind(nt, d) == NK_DefNode && !nt_pass_flag(nt, d, NT_PF_COND_ARM)) ||
                                       as_define_method(nt, d, &(const char *){ NULL }) >= 0 || as_runtime_alias(nt, st[i]) >= 0))) {
       as_note_conditional(s, cref, key, side, st[i]);
     }

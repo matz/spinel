@@ -22,6 +22,39 @@
 #include "builtin_names.h"
 #include "holder.h"
 
+/* Per-Compiler caches owned by analyze_ie.c (c->an_ie); allocated lazily on
+   first use and released by analyze_ie_caches_free(c). */
+typedef struct { int mi, key, val; } IeFwdMemoEntry;
+
+typedef struct AnIeCaches {
+  IeFwdMemoEntry *fwd_memo;
+  int fwd_memo_cap, fwd_memo_n;
+  struct {
+    ANameHash yes, no;
+    unsigned tgen, sgen, shape;
+    int ncls, nscp;
+    unsigned char init;
+  } ab;
+  ANameHash ief_names;
+  int ief_ready;
+} AnIeCaches;
+
+static AnIeCaches *an_ie_get(Compiler *c) {
+  if (!c->an_ie) c->an_ie = sp_xcalloc(1, sizeof *c->an_ie);
+  return c->an_ie;
+}
+
+void analyze_ie_caches_free(Compiler *c) {
+  AnIeCaches *ic = c->an_ie;
+  if (!ic) return;
+  free(ic->fwd_memo);
+  anh_free_owned(&ic->ab.yes);
+  anh_free_owned(&ic->ab.no);
+  anh_free(&ic->ief_names);
+  free(ic);
+  c->an_ie = NULL;
+}
+
 /* The instance_eval/exec self map is c->ie_map (compiler.h): for nodes inside
    an instance_eval/exec block, the receiver's class id; -1 elsewhere. Lets
    bare calls/ivar refs in the block resolve against the receiver's class
@@ -413,45 +446,44 @@ static int ie_forward_hops;
 static int ie_forward_object;   /* the trace went through a method of Object's */
 
 /* Not re-walked per call: a poly receiver re-walks every class's method at every hop, exponential in the hop depth. */
-static struct { int mi, key, val; } *ie_forward_memo;
-static int ie_forward_memo_cap, ie_forward_memo_n;
-
-static void ie_forward_memo_reset(void) {
-  free(ie_forward_memo);
-  ie_forward_memo = NULL;
-  ie_forward_memo_cap = ie_forward_memo_n = 0;
+static void ie_forward_memo_reset(Compiler *c) {
+  AnIeCaches *ic = c->an_ie;
+  if (!ic) return;
+  free(ic->fwd_memo);
+  ic->fwd_memo = NULL;
+  ic->fwd_memo_cap = ic->fwd_memo_n = 0;
 }
 
 static unsigned ie_forward_memo_hash(int mi, int key, int cap) {
   return ((unsigned)mi * 2654435761u ^ (unsigned)key * 40503u) & (unsigned)(cap - 1);
 }
 
-static int *ie_forward_memo_slot(int mi, int key) {
-  if (ie_forward_memo_n * 2 >= ie_forward_memo_cap) {
-    int cap = ie_forward_memo_cap ? ie_forward_memo_cap * 2 : 1024;
-    __typeof__(ie_forward_memo) grown = malloc(sizeof(*grown) * (size_t)cap);
-    if (!grown) return NULL;
+static int *ie_forward_memo_slot(Compiler *c, int mi, int key) {
+  AnIeCaches *ic = an_ie_get(c);
+  if (ic->fwd_memo_n * 2 >= ic->fwd_memo_cap) {
+    int cap = ic->fwd_memo_cap ? ic->fwd_memo_cap * 2 : 1024;
+    IeFwdMemoEntry *grown = sp_xmalloc(sizeof(*grown) * (size_t)cap);
     for (int i = 0; i < cap; i++) grown[i].mi = -1;
-    for (int i = 0; i < ie_forward_memo_cap; i++) {
-      if (ie_forward_memo[i].mi < 0) continue;
-      unsigned h = ie_forward_memo_hash(ie_forward_memo[i].mi, ie_forward_memo[i].key, cap);
+    for (int i = 0; i < ic->fwd_memo_cap; i++) {
+      if (ic->fwd_memo[i].mi < 0) continue;
+      unsigned h = ie_forward_memo_hash(ic->fwd_memo[i].mi, ic->fwd_memo[i].key, cap);
       while (grown[h].mi >= 0) h = (h + 1) & (unsigned)(cap - 1);
-      grown[h] = ie_forward_memo[i];
+      grown[h] = ic->fwd_memo[i];
     }
-    free(ie_forward_memo);
-    ie_forward_memo = grown;
-    ie_forward_memo_cap = cap;
+    free(ic->fwd_memo);
+    ic->fwd_memo = grown;
+    ic->fwd_memo_cap = cap;
   }
-  unsigned h = ie_forward_memo_hash(mi, key, ie_forward_memo_cap);
-  while (ie_forward_memo[h].mi >= 0) {
-    if (ie_forward_memo[h].mi == mi && ie_forward_memo[h].key == key) return &ie_forward_memo[h].val;
-    h = (h + 1) & (unsigned)(ie_forward_memo_cap - 1);
+  unsigned h = ie_forward_memo_hash(mi, key, ic->fwd_memo_cap);
+  while (ic->fwd_memo[h].mi >= 0) {
+    if (ic->fwd_memo[h].mi == mi && ic->fwd_memo[h].key == key) return &ic->fwd_memo[h].val;
+    h = (h + 1) & (unsigned)(ic->fwd_memo_cap - 1);
   }
-  ie_forward_memo[h].mi = mi;
-  ie_forward_memo[h].key = key;
-  ie_forward_memo[h].val = INT_MIN;
-  ie_forward_memo_n++;
-  return &ie_forward_memo[h].val;
+  ic->fwd_memo[h].mi = mi;
+  ic->fwd_memo[h].key = key;
+  ic->fwd_memo[h].val = INT_MIN;
+  ic->fwd_memo_n++;
+  return &ic->fwd_memo[h].val;
 }
 
 /* Joins class-target encodings from sibling forwards. The same class stays
@@ -547,25 +579,20 @@ static int ie_forward_find(Compiler *c, int node, const Scope *s, int self_cls, 
 /* Has a class below cls a method of the name? Read once for a class and a
    name, and kept while the tables of classes and methods stand. */
 static int ie_answered_below(Compiler *c, int cls, const char *name) {
-  static ANameHash yes, no;
-  static const Compiler *of;
-  static unsigned tgen, sgen, shape;
-  static int ncls, nscp;
-  if (of != c || tgen != comp_table_gen || sgen != comp_scope_index_gen() || shape != comp_class_shape_gen() ||
-      ncls != c->nclasses || nscp != c->nscopes) {
-    ANameHash *sets[2] = { &yes, &no };
-    for (int k = 0; k < 2; k++) {
-      for (int i = 0; i < sets[k]->n; i++) free((char *)sets[k]->key[i]);
-      anh_free(sets[k]); memset(sets[k], 0, sizeof *sets[k]);
-    }
-    of = c; tgen = comp_table_gen; sgen = comp_scope_index_gen(); shape = comp_class_shape_gen();
-    ncls = c->nclasses; nscp = c->nscopes;
+  AnIeCaches *ic = an_ie_get(c);
+  if (!ic->ab.init || ic->ab.tgen != comp_table_gen || ic->ab.sgen != comp_scope_index_gen() ||
+      ic->ab.shape != comp_class_shape_gen() || ic->ab.ncls != c->nclasses || ic->ab.nscp != c->nscopes) {
+    anh_free_owned(&ic->ab.yes);
+    anh_free_owned(&ic->ab.no);
+    ic->ab.init = 1;
+    ic->ab.tgen = comp_table_gen; ic->ab.sgen = comp_scope_index_gen(); ic->ab.shape = comp_class_shape_gen();
+    ic->ab.ncls = c->nclasses; ic->ab.nscp = c->nscopes;
   }
   char num[16]; snprintf(num, sizeof num, "%d ", cls);
   size_t nl = strlen(num), l = strlen(name);
   char *key = sp_xmalloc(nl + l + 1);
   memcpy(key, num, nl); memcpy(key + nl, name, l + 1);
-  if (anh_has(&yes, key) || anh_has(&no, key)) { int r = anh_has(&yes, key); free(key); return r; }
+  if (anh_has(&ic->ab.yes, key) || anh_has(&ic->ab.no, key)) { int r = anh_has(&ic->ab.yes, key); free(key); return r; }
   int n = 0, below = 0;
   const int *r = comp_name_responders_nodep(c, name, 0, &n);
   if (n >= 0) for (int i = 0; i < n && !below; i++) below = r[2 * i] != cls && is_descendant(c, r[2 * i], cls);
@@ -573,7 +600,7 @@ static int ie_answered_below(Compiler *c, int cls, const char *name) {
     int nd = 0; const int *ds = comp_descendants(c, cls, &nd);
     for (int i = 0; i < nd && !below; i++) below = comp_method_in_chain(c, ds[i], name, NULL) >= 0;
   }
-  anh_add(below ? &yes : &no, key);
+  anh_add(below ? &ic->ab.yes : &ic->ab.no, key);
   return below;
 }
 
@@ -618,10 +645,10 @@ static int ie_forward_target_at(Compiler *c, int call, int cls, int cm, const ch
   const Scope *s = &c->scopes[mi];
   if (!s->blk_param || s->body < 0) return -1;
   /* (memoized as the target and the rebind together, 2 * t + other) */
-  int *memo = ie_forward_memo_slot(mi, (cls + 1) * 16 + ie_forward_hops);
-  if (memo && *memo != INT_MIN) {
-    int val = *memo, *by = ie_forward_memo_slot(mi, -1 - ((cls + 1) * 16 + ie_forward_hops));
-    if (by && *by == 1) ie_forward_object = 1;
+  int *memo = ie_forward_memo_slot(c, mi, (cls + 1) * 16 + ie_forward_hops);
+  if (*memo != INT_MIN) {
+    int val = *memo, *by = ie_forward_memo_slot(c, mi, -1 - ((cls + 1) * 16 + ie_forward_hops));
+    if (*by == 1) ie_forward_object = 1;
     if (val >= 0) *rb |= val & 1;
     return val < 0 ? val : val >> 1;
   }
@@ -629,11 +656,9 @@ static int ie_forward_target_at(Compiler *c, int call, int cls, int cm, const ch
   ie_forward_object = 0;
   int t = ie_forward_find(c, s->body, s, cls, 0, &other, NULL);
   if (t == IE_FWD_AMBIG) t = -1;
-  memo = ie_forward_object ? ie_forward_memo_slot(mi, -1 - ((cls + 1) * 16 + ie_forward_hops)) : NULL;
-  if (memo) *memo = 1;
+  if (ie_forward_object) *ie_forward_memo_slot(c, mi, -1 - ((cls + 1) * 16 + ie_forward_hops)) = 1;
   ie_forward_object |= object;
-  memo = ie_forward_memo_slot(mi, (cls + 1) * 16 + ie_forward_hops);
-  if (memo) *memo = t < 0 ? t : 2 * t + other;
+  *ie_forward_memo_slot(c, mi, (cls + 1) * 16 + ie_forward_hops) = t < 0 ? t : 2 * t + other;
   if (t >= 0) *rb |= other;
   return t;
 }
@@ -1412,24 +1437,23 @@ static int ie_calls_into(Compiler *c, const int *readers, int nreaders, int *out
    build_ie_map, whose walk alone asks; a name in neither forwards nothing
    on any class, so a boxed receiver's call need not ask each class. `new`
    reaches an initialize and is always asked. */
-static ANameHash g_ief_names;
-static int g_ief_ready;
 static int ie_name_may_forward(Compiler *c, const char *nm) {
   if (!nm) return 0;
   if (sp_streq(nm, "new")) return 1;
-  if (!g_ief_ready) {
-    anh_free(&g_ief_names); memset(&g_ief_names, 0, sizeof g_ief_names);
+  AnIeCaches *ic = an_ie_get(c);
+  if (!ic->ief_ready) {
+    anh_free(&ic->ief_names); memset(&ic->ief_names, 0, sizeof ic->ief_names);
     for (int s = 0; s < c->nscopes; s++)
       if (c->scopes[s].name && c->scopes[s].blk_param && c->scopes[s].body >= 0 &&
-          !anh_has(&g_ief_names, c->scopes[s].name))
-        anh_add(&g_ief_names, c->scopes[s].name);
+          !anh_has(&ic->ief_names, c->scopes[s].name))
+        anh_add(&ic->ief_names, c->scopes[s].name);
     for (int k = 0; k < c->nclasses; k++)
       for (int a = 0; a < c->classes[k].naliases; a++)
-        if (!anh_has(&g_ief_names, c->classes[k].alias_new[a]))
-          anh_add(&g_ief_names, c->classes[k].alias_new[a]);
-    g_ief_ready = 1;
+        if (!anh_has(&ic->ief_names, c->classes[k].alias_new[a]))
+          anh_add(&ic->ief_names, c->classes[k].alias_new[a]);
+    ic->ief_ready = 1;
   }
-  return anh_has(&g_ief_names, nm);
+  return anh_has(&ic->ief_names, nm);
 }
 /* (*rb as ie_forward_target's, for the targets taken) */
 /* A forward to a boxed receiver's instance_eval/exec runs literal blk on the
@@ -1852,7 +1876,7 @@ static void ie_rself_give_self(Compiler *c, int n, int bound) {
       nt_node_set_ref(nt, pred, "block", -1);
       nt_set_self_receiver(nt, on_self, sn);
       /* (a self that answers none raises CRuby's NameError for the bare name, emit_poly_last_default) */
-      if (nt_vcall(nt, n)) nt_node_set_int(nt, on_self, "rself_vcall", 1);
+      if (nt_vcall(nt, n)) nt_pass_flag_set(nt, on_self, NT_PF_RSELF_VCALL);
       nt_set_vcall(nt, on_self, 0);
       nt_node_set_int(nt, on_maker, "rself_maker", 1);
       nt_node_set_arr(nt, st1, "body", &on_self, 1);
@@ -1873,7 +1897,7 @@ static void ie_rself_give_self(Compiler *c, int n, int bound) {
       c->nscope[sn] = c->nscope[n];
       if (c->node_cbody && n < c->node_cap && sn < c->node_cap) c->node_cbody[sn] = c->node_cbody[n];
       nt_set_self_receiver(nt, n, sn);
-      if (nt_vcall(nt, n)) nt_node_set_int(nt, n, "rself_vcall", 1);
+      if (nt_vcall(nt, n)) nt_pass_flag_set(nt, n, NT_PF_RSELF_VCALL);
       else if (bare && ie_rself_name_missing(c, nt_str(nt, n, "name")))
         nt_node_set_int(nt, n, "rself_missing", 1);
       nt_set_vcall(nt, n, 0);
@@ -2185,7 +2209,7 @@ static void ie_rself_nested_ask(Compiler *c, int n, const char *holder) {
   nt_node_set_ref(nt, ask, "arguments", args);
   nt_node_set_ref(nt, ask, "block", -1);
   nt_set_self_receiver(nt, own, ie_rself_holder_read(c, n, holder));
-  if (nt_vcall(nt, own)) nt_node_set_int(nt, own, "rself_vcall", 1);
+  if (nt_vcall(nt, own)) nt_pass_flag_set(nt, own, NT_PF_RSELF_VCALL);
   nt_set_vcall(nt, own, 0);
   nt_node_set_int(nt, top, "rself_maker", 1);
   nt_node_set_arr(nt, st1, "body", &own, 1);
@@ -2221,7 +2245,7 @@ static void ie_rself_nested_uses(Compiler *c, int n, int in_nested, const char *
       (nt_int(nt, n, "ie_nested_missing", 0) || nt_int(nt, n, "ie_nested_call", 0))) {
     if (nt_int(nt, n, "ie_nested_call", 0) == 2) { ie_rself_nested_ask(c, n, holder); return; }
     nt_set_self_receiver(nt, n, ie_rself_holder_read(c, n, holder));
-    if (nt_vcall(nt, n) || nt_int(nt, n, "ie_nested_missing", 0)) nt_node_set_int(nt, n, "rself_vcall", 1);
+    if (nt_vcall(nt, n) || nt_int(nt, n, "ie_nested_missing", 0)) nt_pass_flag_set(nt, n, NT_PF_RSELF_VCALL);
     nt_set_vcall(nt, n, 0);
     return;
   }
@@ -2376,7 +2400,7 @@ void proc_binding_selves(Compiler *c) {
         nt_ref(nt, lit, "binding_self") >= 0) continue;
     /* (the parser's block for `&:name` is Symbol#to_proc's, no block of
        the program's: its proc keeps no self, and the read raises) */
-    if (nt_int(nt, lit, "sym_proc_block", 0)) continue;
+    if (nt_pass_flag(nt, lit, NT_PF_SYM_PROC_BLOCK)) continue;
     int sn = ie_rself_new_self(c, lit);
     if (sn < 0) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
     nt_node_set_ref(nt, lit, "binding_self", sn);
@@ -2424,7 +2448,7 @@ void mark_ie_rebindable_literals(Compiler *c) {
   const NodeTable *nt = c->nt;
   int any = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) ie_self_recv_untraced(c, id);
-  NT_FOREACH_KIND(nt, NK_CallNode, id) if (ie_untraced_site(c, id)) { if (!nt_int(nt, id, "ie_usite", 0)) { nt_node_set_int((NodeTable *)nt, id, "ie_usite", 1); an_ie_usite_ver++; } any = 1; }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) if (ie_untraced_site(c, id)) { if (!nt_pass_flag(nt, id, NT_PF_IE_USITE)) { nt_pass_flag_set((NodeTable *)nt, id, NT_PF_IE_USITE); an_ie_usite_ver++; } any = 1; }
   if (any) ie_rself_mark_literals(c);
 }
 
@@ -2866,7 +2890,7 @@ static void ie_own_maker_calls(Compiler *c, int n, int mk) {
       c->nscope[sn] = c->nscope[n];
       if (c->node_cbody && n < c->node_cap && sn < c->node_cap) c->node_cbody[sn] = c->node_cbody[n];
       nt_set_self_receiver(nt, n, sn);
-      if (nt_vcall(nt, n)) nt_node_set_int(nt, n, "rself_vcall", 1);
+      if (nt_vcall(nt, n)) nt_pass_flag_set(nt, n, NT_PF_RSELF_VCALL);
       nt_set_vcall(nt, n, 0);
     }
   }
@@ -2970,8 +2994,8 @@ void build_ie_map(Compiler *c) {
   int *ccls_old = sp_xmalloc(sizeof(int) * (size_t)pend_n);
   int *ccls_pend = sp_xcalloc((size_t)pend_n, sizeof(int));
   int has_ccls_pend = 0;
-  ie_forward_memo_reset();
-  g_ief_ready = 0;
+  ie_forward_memo_reset(c);
+  if (c->an_ie) c->an_ie->ief_ready = 0;
   for (int i = 0; i < nt->count; i++) {
     pend[i] = -1;
     c->ie_map.own[i] = -1;
@@ -3028,7 +3052,7 @@ void build_ie_map(Compiler *c) {
          no class is marked on) */
       if (ty_is_object(rt) && nt_kind(nt, blk) == NK_BlockArgumentNode && is_instance_eval_family(nm) &&
           ie_body_on_class_value(c, ncl, ncl_n, ie_block_body(c, blk))) {
-        if (!pass && !nt_int(nt, id, "ie_usite", 0)) { nt_node_set_int((NodeTable *)nt, id, "ie_usite", 1); an_ie_usite_ver++; ie_rself_mark_literals(c); }
+        if (!pass && !nt_pass_flag(nt, id, NT_PF_IE_USITE)) { nt_pass_flag_set((NodeTable *)nt, id, NT_PF_IE_USITE); an_ie_usite_ver++; ie_rself_mark_literals(c); }
         continue;
       }
       cls = ie_recv_mark(c, id, rt);
@@ -3049,8 +3073,8 @@ void build_ie_map(Compiler *c) {
          the scope's self: its ivars wait for the receiver's class) */
       if (pass && rt == TY_UNKNOWN && is_instance_eval_family(nm) && nt_kind(nt, blk) == NK_BlockNode)
         mark_ie_flag(c, c->ie_map.pending, blk);
-      if ((cls == -1 || cls_ie >= -1) && !pass && !nt_int(nt, id, "ie_usite", 0) && ie_untraced_site(c, id)) {
-        nt_node_set_int((NodeTable *)nt, id, "ie_usite", 1); an_ie_usite_ver++;
+      if ((cls == -1 || cls_ie >= -1) && !pass && !nt_pass_flag(nt, id, NT_PF_IE_USITE) && ie_untraced_site(c, id)) {
+        nt_pass_flag_set((NodeTable *)nt, id, NT_PF_IE_USITE); an_ie_usite_ver++;
         ie_rself_mark_literals(c);
       }
       if (cls == -1) continue;
@@ -3075,7 +3099,7 @@ void build_ie_map(Compiler *c) {
          is marked to run on cls alone) */
       if (tr == 0) {
         ie_param_n = was;
-        if (!nt_int(nt, id, "ie_usite", 0)) { nt_node_set_int((NodeTable *)nt, id, "ie_usite", 1); an_ie_usite_ver++; ie_rself_mark_literals(c); }
+        if (!nt_pass_flag(nt, id, NT_PF_IE_USITE)) { nt_pass_flag_set((NodeTable *)nt, id, NT_PF_IE_USITE); an_ie_usite_ver++; ie_rself_mark_literals(c); }
       }
       if (tr >= 0) nt_node_set_int((NodeTable *)nt, id, "ie_param_traced", tr + 1);
       for (int i = was; rb && i < ie_param_n; i++) ie_rb_mark(nt, rb_new, rb_n, ie_param_marks[i][0], IE_RB_IN);
@@ -3088,7 +3112,7 @@ void build_ie_map(Compiler *c) {
         if (tb < 0) continue;
         /* (a class body's block that names an ivar: the class's own where
            the block is called, so it reads its self at run time) */
-        if (nt_int(nt, id, "ie_usite", 0) && nt_int(nt, tb, "ie_body_ivars", 0)) continue;
+        if (nt_pass_flag(nt, id, NT_PF_IE_USITE) && nt_int(nt, tb, "ie_body_ivars", 0)) continue;
         pend[tb] = pend[tb] == -1 || pend[tb] == cls ? cls : -2 - id;
         mark_ie_own(c, tb, pend[tb]);
         if (cls_ie >= -1) {

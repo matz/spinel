@@ -693,7 +693,7 @@ int call_block_reaches_no_method_missing(Compiler *c, int id) {
      that misses the name to its own, with the block, and the classes left answer the name. It is the builtin
      reader's, which leaves the block unused, where the block kept it: no row of the reader takes one, and the
      call answered an always-raise beside the method_missing's value) */
-  if (nt_int(nt, id, "mm_split", 0)) return 1;
+  if (nt_pass_flag(nt, id, NT_PF_MM_SPLIT)) return 1;
   /* (a method_missing of a class the receiver may be, or of a builtin's reopening, may take the block: where
      the receiver's classes are not known, any class's. Not a block that is nil at each call: none goes to a
      method_missing either, as `def s(o, m, *a, &b) = o.__send__(m, *a, &b)` called without one hands on; asked
@@ -859,6 +859,8 @@ BuiltinSpread an_spread_operands(Compiler *c, int id) {
   for (int k = 0; k < 2; k++) {
     c->nscope[sp.el[k]] = c->nscope[id];
     comp_set_ntype(c, sp.el[k], TY_POLY);
+    /* (no local of the scope has the name: its read infers as this) */
+    comp_set_nilnarrow(c, sp.el[k], TY_POLY);
   }
   for (int n = 0; n < 3; n++) c->nscope[sp.args[n]] = c->nscope[id];
   return sp;
@@ -5275,17 +5277,7 @@ static int time_may_be(const NodeTable *nt, int n) {
 static int time_program_node(const NodeTable *nt, int n) {
   if (nt_int(nt, n, "node_bi", 0)) return 0;
   int fid = (int)nt_int(nt, n, "node_file", -1);
-  if (nt_file_tier(nt, fid) != SP_LIB_NONE) return 0;
-  const char *path = nt_file_path(nt, fid), *cut = path ? strstr(path, "packages/") : NULL;
-  if (!cut) return 1;
-  const char *end = strchr(cut + 9, '/');
-  if (!end) return 1;
-  /* (the package file is named from the root, what it require_relatives may not be) */
-  for (int p = 0; nt_file_path(nt, p); p++) {
-    const char *in = strstr(nt_file_path(nt, p), "packages/");
-    if (in && nt_file_tier(nt, p) == SP_LIB_PACKAGE && strncmp(in, cut, (size_t)(end - cut + 1)) == 0) return 0;
-  }
-  return 1;
+  return nt_file_tier(nt, fid) == SP_LIB_NONE && !an_file_in_package(nt, fid);
 }
 /* Can the receiver of an `at` or `new` be Time or Range? Any but a constant that names another class: a
    local, a parameter or an alias the compiler does not follow may hold either. */
@@ -9388,10 +9380,11 @@ static int infer_string_recv_call(Compiler *c, int id, const NodeTable *nt, cons
          run time whether it captures, so take the shape that answers both:
          sp_re_scan_poly pushes the whole match when the pattern has no groups
          and a captures row when it does (#3389). */
-      if (infer_type(c, argv[0]) == TY_REGEX) { *out = TY_POLY_ARRAY; return 1; }
-      /* so is a BOXED pattern, a Regexp or a String only at run time, as the
-         poly-receiver rule already has it (sp_scan_boxed_poly) */
-      if (infer_type(c, argv[0]) == TY_POLY) { *out = TY_POLY_ARRAY; return 1; }
+      TyKind pt = infer_type(c, argv[0]);
+      /* Until a constant's type settles, a String array would make each
+         bind a whole capture row to its first parameter and nil to the rest. */
+      if (pt == TY_UNKNOWN && g_infer_optimistic) { *out = TY_UNKNOWN; return 1; }
+      if (pt == TY_REGEX || pt == TY_POLY) { *out = TY_POLY_ARRAY; return 1; }
       { *out = TY_STR_ARRAY; return 1; }
     }
     /* blockless gsub(pattern) and gsub!(pattern): an Enumerator of matches,
@@ -10108,7 +10101,9 @@ static int infer_class_value_cmethod_call(Compiler *c, int id, const NodeTable *
   }
   if (nblk > 0) { *out = TY_POLY; return 1; }
   if (recv_is_var && (ncc == 0 || ((nc > 0 || nwrong > 0) && !call_is_setter_assign(nt, id))) &&
-      cls_value_sg_accessor_any(c, name, argc)) {
+      (cls_value_sg_accessor_any(c, name, argc) ||
+       (ncc == 0 && comp_sg_counts_at_run(nt, name, argc, argv) &&
+        cls_value_sg_accessor_any(c, name, setter_base(name) ? 1 : 0)))) {
     *out = TY_POLY;
     return 1;
   }
@@ -11692,7 +11687,7 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
      method_missing is called for its name, as for a name without `?`) */
   /* (nor a respond_to? probe: its type says whether the receiver has the
      method, which the name alone does not, desugar_respond_to_probe) */
-  if (nl > 0 && name[nl - 1] == '?' && !dyn_arm_to_mm(c, id, recv, rt) && !nt_int(nt, id, "rt_probe", 0)) { *out = TY_BOOL; return 1; }
+  if (nl > 0 && name[nl - 1] == '?' && !dyn_arm_to_mm(c, id, recv, rt) && !nt_pass_flag(nt, id, NT_PF_RT_PROBE)) { *out = TY_BOOL; return 1; }
 
   if (sp_streq(name, "to_s") || sp_streq(name, "inspect") ||
       sp_streq(name, "chr") || sp_streq(name, "to_str")) { *out = TY_STRING; return 1; }
@@ -12589,7 +12584,7 @@ static int infer_block_kernel_call(Compiler *c, int id, const NodeTable *nt, con
     }
     if (!own_cm && nblk >= 0 && nt_kind(nt, nblk) == NK_BlockNode) ie_kind = 1;
     else if (!own_cm && rt == TY_CLASS && nblk >= 0 && nt_kind(nt, nblk) == NK_BlockArgumentNode) ie_kind = 1;
-    else if (nt_int(nt, id, "ie_usite", 0)) { *out = TY_POLY; return 1; }
+    else if (nt_pass_flag(nt, id, NT_PF_IE_USITE)) { *out = TY_POLY; return 1; }
   }
   if (!ie_kind && recv >= 0 && ty_is_object(rt) && nt_ref(nt, id, "block") >= 0)
     ie_kind = comp_trampoline_kind(c, call_target(c, id, ty_object_class(rt), name, 0, NULL)) != 0;
@@ -15600,7 +15595,8 @@ const char *builtin_const_owner_at(int i) {
 }
 int builtin_owner_named(const char *n) {
   for (int i = 0; n && BUILTIN_CONST_OWNERS[i]; i++) if (sp_streq(BUILTIN_CONST_OWNERS[i], n)) return 1;
-  return 0;
+  /* (Socket's constants are the run time's table, which builtin_const_table_fn asks) */
+  return n && sp_streq(n, "Socket") && sp_feature_required("socket");
 }
 int builtin_owners_of_const(Compiler *c, const char *nm, const char **owners, TyKind *tys, int max, TyKind *rt) {
   const char *const *own = BUILTIN_CONST_OWNERS;

@@ -4142,6 +4142,14 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/macro_lambda_assign.rb:5: warning: define_singleton_method with a name known only at run time, or through send, is not supported (raises NotImplementedError when reached)
 spinel: test/reject/macro_lambda_assign.rb:11: a call of the class method 'k' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 1 refusal, nothing written
+== test/reject/macro_loop_const_string_changed.rb [default] rc=1
+spinel: test/reject/macro_loop_const_string_changed.rb:4: warning: uninitialized constant STORED: defined nowhere in the program (raises NameError when reached)
+spinel: test/reject/macro_loop_const_string_changed.rb:8: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/macro_loop_const_string_changed.rb [promote] rc=1
+spinel: test/reject/macro_loop_const_string_changed.rb:4: warning: uninitialized constant STORED: defined nowhere in the program (raises NameError when reached)
+spinel: test/reject/macro_loop_const_string_changed.rb:8: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
 == test/reject/macro_named_by_string.rb [default] rc=1
 spinel: test/reject/macro_named_by_string.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_named_by_string.rb [promote] rc=1

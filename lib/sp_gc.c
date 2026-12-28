@@ -104,6 +104,9 @@ sp_RbVal (*sp_obj_with_fn)(sp_RbVal, sp_RbVal) = NULL;
 sp_RbVal (*sp_obj_inspect_fn)(int cls_id, void *p, int *found) = NULL;
 sp_RbVal (*sp_obj_to_s_fn)(int cls_id, void *p, int *found) = NULL;
 sp_RbVal (*sp_builtin_display_fn)(sp_RbVal v, int inspect, int *found) = NULL;
+/* set when each to_s the program reopens in a builtin is made ahead of all of its code: then
+   StringIO's writes and Range#to_s convert by sp_builtin_display_fn at each run time */
+sp_bool sp_display_to_s_first = 0;
 sp_int (*sp_obj_to_int_fn)(int cls_id, void *p, int *ok) = NULL;
 sp_RbVal (*sp_obj_to_str_fn)(int cls_id, void *p, int *found) = NULL;
 sp_RbVal (*sp_join_asked_fn)(int cls_id, void *p, int *found) = NULL;

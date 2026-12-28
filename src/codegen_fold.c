@@ -10040,7 +10040,7 @@ static int arity_recv_slot(Compiler *c, const Scope *m);
 int params_synthesized(Compiler *c, const Scope *m) {
   /* (a def a run-time condition chooses is called through its dispatcher, whose `__cond0, ...` are the callers'
      positionals, passed on to whichever def the condition picked: disp_def_build) */
-  if (m->def_node >= 0 && nt_int(c->nt, m->def_node, "cond_dispatch", 0)) return 0;
+  if (m->def_node >= 0 && nt_pass_flag(c->nt, m->def_node, NT_PF_COND_DISPATCH)) return 0;
   /* (an Enumerable copy's receiver slot is the call's receiver, judged as a
      required positional: arity_recv_slot) */
   int rs = arity_recv_slot(c, m);
@@ -12608,7 +12608,7 @@ static int method_is_sym_proc(Compiler *c, const Scope *m) {
   if (d < 0) return 0;
   int b = nt_kind(nt, d) == NK_CallNode ? nt_ref(nt, d, "block") : -1;
   return nt_int(nt, d, "sym_proc_method", 0) ||
-         (nt_kind(nt, b) == NK_BlockNode && nt_int(nt, b, "sym_proc_block", 0));
+         (nt_kind(nt, b) == NK_BlockNode && nt_pass_flag(nt, b, NT_PF_SYM_PROC_BLOCK));
 }
 
 /* The positional count a rest-parameter method requires, when a call that
@@ -12649,7 +12649,7 @@ static int rest_required_for(Compiler *c, Scope *m) {
 /* Conditional dispatchers forward real arguments, but can still answer
    no method. */
 static int arity_conditional_dispatch(Compiler *c, const Scope *m) {
-  return m && m->def_node >= 0 && nt_int(c->nt, m->def_node, "cond_lone_disp", 0);
+  return m && m->def_node >= 0 && nt_pass_flag(c->nt, m->def_node, NT_PF_COND_LONE_DISP);
 }
 
 /* Does m take its call's arguments one for one, its synthesized parameter

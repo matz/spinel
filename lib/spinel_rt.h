@@ -1295,14 +1295,11 @@ static inline sp_RbVal sp_env_box_read(sp_RbVal v) {
 }
 
 /* The in-flight exception state, the proc-return homes and the break and
-   throw values are marked by lib/sp_exc.c: it owns what they walk, and a
-   marker here was compiled into every program. The at_exit hooks are the
-   TU's own (the table is static below). */
+   throw values and registered at_exit hooks are marked by lib/sp_exc.c: it
+   owns what they walk, and markers here were compiled into every program. */
 void sp_mark_in_flight_exceptions(void);   /* lib/sp_exc.c */
 void sp_mark_proc_homes(void);   /* lib/sp_exc.c */
 void sp_mark_brk_vals(void);   /* lib/sp_exc.c */
-/* Mark the registered at_exit hooks; defined with the hook table further down. */
-static void sp_mark_at_exit_hooks(void);
 
 /* The global mark retains the String owners of regexp capture views. */
 /* sp_fiber_root.storage needs marking here because sp_fiber_root is
@@ -1355,11 +1352,9 @@ SP_COLD static SP_O0_INLINE void sp_re_mark_globals(void) {
   sp_sym_name_cache_mark(&sp_sym_name_tab);
   SP_GLB_PHASE("globals:exceptions");
   /* the exception stack, the proc-return homes, the break values, the main
-     fiber's storage and the global Strings, this unit's $0 and $\ among
-     them: lib/sp_exc.c, where sp_mark_string is compiled once */
+     fiber's storage, the global Strings (this unit's $0 and $\ among them),
+     and the at_exit hooks: lib/sp_exc.c */
   sp_mark_rt_late_roots(sp_program_name, sp_ors);
-  SP_GLB_PHASE("globals:at-exit");
-  sp_mark_at_exit_hooks();
   SP_GLB_PHASE("globals");
 #undef SP_GLB_PHASE
 }
@@ -12533,11 +12528,11 @@ SP_NORETURN void sp_unwind_resume(void);
    tag is used because the sp_Exception typedef is defined further down; the
    result is stored as a void* in sp_exc_obj[]. */
 struct sp_Exception_s;
-/* forward: run the registered at_exit hooks and answer the exit status the
-   program should end with -- `status` is what the path that called it would
-   have used, and a hook that exits or raises replaces it (see the drain it
-   hands the table to, lib/sp_exc.c). Every path below that ends the process
-   the way CRuby's `exit`, `abort` or an uncaught raise does calls it first.
+/* sp_at_exit_run (lib/sp_exc.h) runs the registered at_exit hooks and answers
+   the exit status the program should end with -- `status` is what the path that
+   called it would have used, and a hook that exits or raises replaces it. Every
+   path below that ends the process the way CRuby's `exit`, `abort` or an
+   uncaught raise does calls it first.
    The name keeps the table's own sp_at_exit_ prefix on purpose: mc_top
    (src/codegen_util.c) reserves the first underscore-separated segment of
    every runtime symbol against a top-level `def`, and the table already
@@ -12547,11 +12542,8 @@ struct sp_Exception_s;
    reason: `exc` is reserved already, where a name built on its verb would
    newly reserve that verb. The list is built by scanning these sources for
    sp_ tokens, comments included, so a comment must not spell one either. */
-static int sp_at_exit_run(int status);
-extern int (*sp_at_exit_run_fn)(int);   /* lib/sp_exc.c: the raise's way to the hooks */
 extern void (*sp_exit_check_ints_fn)(void);   /* lib/sp_exc.c: set by the scheduler */
 extern void (*sp_exc_kill_threads_fn)(void);   /* lib/sp_exc.c: set by the scheduler */
-extern int sp_at_exit_armed;            /* lib/sp_exc.c */
 void *sp_exc_ending_obj(const char *cls, const char *msg, void *obj, void *cause);   /* lib/sp_exc.c */
 /* A dynamic rescue operand can run another rescue using this same
    exception slot. Keep the original on the handled stack as $! while
@@ -12835,7 +12827,7 @@ sp_RbVal (*sp_exc_loc_frame_fn)(void *) = NULL;
    directly (#2761). exit! stays direct. */
 SP_NORETURN void sp_raise_exc(volatile sp_Exception *ve);   /* lib/sp_exc.c */
 SP_NORETURN SP_COLD static void sp_exit_raise(int status) {
-  if (sp_exc_top > 0 || sp_at_exit_armed) {
+  if (sp_exc_top > 0 || sp_at_exit_is_armed()) {
     sp_Exception *e = sp_exc_new("SystemExit", "exit");
     SP_GC_ROOT(e);
     e->result = sp_box_int((sp_int)status);
@@ -12849,7 +12841,7 @@ SP_NORETURN SP_COLD static void sp_exit_raise(int status) {
    SystemExit with status 1 carrying that message (#3077). */
 /* abort whose message the caller has written, to a $stderr of the program */
 SP_NORETURN SP_COLD static void sp_abort_raise_written(const char *msg) {
-  if (sp_exc_top > 0 || sp_at_exit_armed) {
+  if (sp_exc_top > 0 || sp_at_exit_is_armed()) {
     sp_Exception *e = sp_exc_new("SystemExit", msg ? msg : "exit");
     SP_GC_ROOT(e);
     e->result = sp_box_int((sp_int)1);
@@ -13471,62 +13463,8 @@ static SP_O0_INLINE void sp_proc_return(sp_int id, sp_RbVal v) {
    `next` or `break` (SP_CLEANUP on a pointer to the node); the landing pops
    it itself. */
 static inline void sp_proc_home_leave(sp_proc_home **h) { sp_proc_ret_head = (*h)->prev; }
-#ifdef SP_THREADS
-/* Stop-the-world support: push this worker's per-worker in-flight GC roots --
-   pending exception objects and proc-return home values, both thread-local --
-   onto its shadow stack so the collector marks them while the worker is parked
-   (sp_safepoint_publish_hook, sp_sched.c). The caller snapshots and then restores
-   the root-stack depth, exactly as sp_re_push_match_roots does for the regex
-   globals. Only in the threaded build (the single-threaded one never parks). */
-static SP_O0_INLINE void sp_publish_worker_roots(void) {
-  /* The window sp_mark_in_flight_exceptions marks for the collecting worker,
-     [0, sp_exc_top] with the slot a rescue arm has just popped, messages as
-     well as objects: published only below the top and without the messages,
-     a collection run by another worker freed a just-rescued exception's
-     message, and this worker's own next collection marked the freed String.
-     The slots above the window are cleared as the collecting worker clears
-     its own: the next push brings the one past it back into the window. */
-  for (int i = 0; i <= sp_exc_top && i < SP_EXC_STACK_MAX; i++) {
-    if (sp_exc_obj[i]) _sp_gc_root_push((void **)&sp_exc_obj[i]);
-    if (sp_exc_msg[i]) _sp_gc_root_push((void **)((uintptr_t)&sp_exc_msg[i] | (uintptr_t)2));   /* String root */
-  }
-  if (sp_pending_exc_obj) _sp_gc_root_push((void **)&sp_pending_exc_obj);
-  if (sp_pending_cause) _sp_gc_root_push((void **)&sp_pending_cause);
-  if (sp_inflight_cause) _sp_gc_root_push((void **)&sp_inflight_cause);
-  sp_exc_clear_above_window();
-  for (int i = 0; i < sp_rescue_sp; i++)
-    if (sp_exc_handling[i]) _sp_gc_root_push((void **)&sp_exc_handling[i]);
-  for (sp_proc_home *h = sp_proc_ret_head; h; h = h->prev)
-    _sp_gc_root_push((void **)((uintptr_t)&h->val | (uintptr_t)1));   /* sp_RbVal root */
-  for (int i = 0; i < sp_brk_top; i++)
-    _sp_gc_root_push((void **)((uintptr_t)&sp_brk_val[i] | (uintptr_t)1));
-  /* and the rest of what sp_mark_brk_vals marks for the collecting worker,
-     all of it thread-local too: the catch/throw values in flight, the
-     explicit cause, and the values a raise stages for its exception (a
-     NoMethodError's receiver and argument list) between the raise and the
-     handler that takes them */
-  for (int i = 0; i < sp_catch_top; i++)
-    _sp_gc_root_push((void **)((uintptr_t)&sp_catch_val[i] | (uintptr_t)1));
-  if (sp_explicit_cause) _sp_gc_root_push((void **)&sp_explicit_cause);
-  if (sp_pending_exc_flags & 1) _sp_gc_root_push((void **)((uintptr_t)&sp_pending_exc_recv | (uintptr_t)1));
-  if (sp_pending_exc_flags & 2) _sp_gc_root_push((void **)((uintptr_t)&sp_pending_exc_key | (uintptr_t)1));
-  if (sp_pending_exc_flags & 4) _sp_gc_root_push((void **)((uintptr_t)&sp_pending_exc_val | (uintptr_t)1));
-  /* The boxed proc calling-convention channel is per-worker too, and the
-     globals hook marks only the collecting worker's copy. Whatever a boxed
-     call last left in another worker's slots -- an argument, or a returned
-     object nothing else names any more -- is a root on that worker until its
-     next boxed call, exactly as it is on one worker (where the globals hook
-     reaches it every cycle). Unpublished, a collection elsewhere frees it and
-     the owning worker's next collection marks a freed pointer. */
-  _sp_gc_root_push((void **)((uintptr_t)&_sp_proc_poly_ret | (uintptr_t)1));
-  for (int i = 0; i < SP_PROC_ARG_SLOTS; i++)
-    _sp_gc_root_push((void **)((uintptr_t)&_sp_proc_poly_args[i] | (uintptr_t)1));
-  _sp_gc_root_push((void **)&_sp_proc_poly_wide);
-}
-SP_CONSTRUCTOR static void sp_install_safepoint_publish(void) {
-  sp_safepoint_publish_hook = sp_publish_worker_roots;
-}
-#endif
+/* sp_publish_worker_roots (SP_THREADS) lives in lib/sp_exc.c and is wired into
+   sp_safepoint_publish_hook directly in lib/sp_sched.c. */
 #if defined(SP_CEXT) && !defined(SPINEL_EXT_HOST)
 int sp_cext_unwinding(void) { return sp_unwind_kind != SP_UNWIND_NONE; }
 void sp_cext_resume_unwind(void) { sp_unwind_resume(); }
@@ -13682,6 +13620,7 @@ sp_File *sp_io_for_fd(sp_int fd, const char *mode, sp_bool autoclose);
 sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
 /* Addrinfo.tcp / .udp / .ip: a host name resolved (lib/sp_io.c) */
 sp_Addrinfo *sp_addrinfo_resolve(const char *host, sp_int port, sp_int stype);
+sp_Addrinfo *sp_addrinfo_resolve_port(const char *host, sp_RbVal port, sp_int stype);
 /* Addrinfo#ipv4_loopback? and the other address classes, by index (lib/sp_io.c) */
 sp_bool sp_addrinfo_is(sp_Addrinfo *a, int which);
 /* Addrinfo#family_addrinfo and Addrinfo.getaddrinfo (lib/sp_io.c) */
@@ -13700,6 +13639,9 @@ sp_int sp_sock_port_arg(sp_RbVal v);
 sp_int sp_sock_port_arg_st(sp_RbVal v, sp_int socktype);
 /* Addrinfo.new(sockaddr, family, socktype, protocol) (lib/sp_io.c) */
 sp_Addrinfo *sp_addrinfo_from(sp_RbVal sa, sp_RbVal family, sp_RbVal stype, sp_RbVal proto);
+sp_PolyArray *sp_addrinfo_mdump(sp_Addrinfo *a);
+sp_RbVal sp_addrinfo_mdump_boxed(sp_RbVal v);
+sp_RbVal sp_addrinfo_mload(sp_RbVal data);
 const char *sp_addrinfo_inspect(sp_Addrinfo *a);
 const char *sp_addrinfo_inspect_sockaddr(sp_Addrinfo *a);
 sp_Addrinfo *sp_addrinfo_unix(const char *path, sp_int stype);
@@ -13998,48 +13940,10 @@ sp_IntArray *sp_file_binread_bytes(const char *path);
    starting at `from` and removes them from `a`. IntArray uses its
    `start` field for an O(1) head peel (from == 0); the others
    shift the tail down to fill the hole. */
-/* at_exit hooks: a static LIFO of registered procs. Initialized
-   zero-len in BSS; sp_at_exit_run (below, with sp_proc_call) hands it
-   to the drain in lib/sp_exc.c, which drains it in reverse-registration
-   order on every path that ends the program the way CRuby runs the
-   hooks on.
-   The table is a GC root: the registering expression stores the Proc
-   here and drops it, so between `at_exit { }` and the hook actually
-   running this array is the only reference to the Proc and to the
-   environment it captured. */
-#ifndef SP_AT_EXIT_MAX
-#define SP_AT_EXIT_MAX 256
-#endif
-struct sp_Proc;
-static struct sp_Proc *sp_at_exit_hooks[SP_AT_EXIT_MAX];
-static sp_int sp_at_exit_count = 0;
-/* Threaded build: the table is shared by every worker, and on the exit, abort
-   and uncaught-raise paths the drain runs on main while the helper workers are
-   still executing green threads (CRuby keeps them alive across the hooks too),
-   so a thread registering a hook at that moment pushes while main pops. One
-   mutex around the push and the pop; the hook itself is called outside it,
-   since it may register another. No-op in the single-threaded build, the way
-   SP_HEAP_LOCK is, so that build compiles the code it did. */
-#ifdef SP_THREADS
-static pthread_mutex_t sp_at_exit_lock = PTHREAD_MUTEX_INITIALIZER;
-#define SP_AT_EXIT_LOCK()   sp_mutex_rt_lock(&sp_at_exit_lock)
-#define SP_AT_EXIT_UNLOCK() sp_mutex_rt_unlock(&sp_at_exit_lock)
-#else
-#define SP_AT_EXIT_LOCK()   ((void)0)
-#define SP_AT_EXIT_UNLOCK() ((void)0)
-#endif
-/* `at_exit { }`: the registering expression evaluates to the proc. */
-static inline struct sp_Proc *sp_at_exit_push(struct sp_Proc *p) {
-  SP_AT_EXIT_LOCK();
-  sp_at_exit_hooks[sp_at_exit_count++] = p;
-  SP_AT_EXIT_UNLOCK();
-  sp_at_exit_armed = 1;
-  return p;
-}
-static SP_O0_INLINE void sp_mark_at_exit_hooks(void) {
-  for (sp_int i = 0; i < sp_at_exit_count; i++)
-    if (sp_at_exit_hooks[i]) sp_gc_mark(sp_at_exit_hooks[i]);
-}
+/* `at_exit { }` hook table, push, GC mark, and drain live in lib/sp_exc.c
+   (declared in lib/sp_exc.h) so every TU (including --ext-init/--ext-host
+   and Fluxpinel host builds) shares one table instead of each keeping a
+   header-local static copy. */
 
 
 
@@ -14492,7 +14396,7 @@ void sp_Enumerator_scan(void *p);
    element taken). */
 sp_PolyArray *sp_enum_hash_side(sp_RbVal h, int keyside);
 sp_Enumerator *sp_Enumerator_new_gen(void (*gen)(sp_Fiber *), void *cap, sp_RbVal size);
-typedef struct { const char *cls; const char *msg; } sp_enum_raise_cap;
+typedef struct { const char *cls; const char *msg; const char *name; } sp_enum_raise_cap;
 void sp_enum_raise_gen(sp_Fiber *f);
 sp_Enumerator *sp_enum_raise_lazy(const char *cls, const char *msg);
 /* A blockless Integer#upto / #downto whose limit never compares with an
@@ -15591,32 +15495,7 @@ static inline sp_int sp_proc_yield(sp_Proc *p, sp_int argc, sp_int *args) {
   return sp_proc_call(p, argc, args);
 }
 
-/* A hook or END block starts with `$!` as the exception ending the program */
-static SP_O0_INLINE void sp_at_exit_begin(void) {
-  sp_rescue_sp = 0; sp_at_exit_inherited = 0;
-  if (sp_at_exit_errinfo) {
-    sp_Exception *xe = (sp_Exception *)sp_at_exit_errinfo;
-    sp_rescue_push(xe);
-    sp_at_exit_inherited = 1;
-    sp_exc_take_backtrace(xe);
-  }
-}
-/* Run the at_exit hooks (sp_at_exit_drain, lib/sp_exc.c, which documents
-   the drain) and answer the status the process should end with. The table is
-   this TU's own, so the drain takes its hooks through sp_at_exit_pop: the
-   most recently registered one, popped under the table's lock, or 0 once the
-   table is empty. Each hook is started by sp_at_exit_begin above. */
-static SP_O0_INLINE int sp_at_exit_pop(sp_Proc **h) {
-  SP_AT_EXIT_LOCK();
-  sp_int n = sp_at_exit_count;
-  *h = n > 0 ? sp_at_exit_hooks[--sp_at_exit_count] : NULL;
-  SP_AT_EXIT_UNLOCK();
-  return n > 0;
-}
-int sp_at_exit_drain(int status, int (*pop)(sp_Proc **), void (*begin)(void));   /* lib/sp_exc.c */
-SP_COLD static SP_O0_INLINE int sp_at_exit_run(int status) {
-  return sp_at_exit_drain(status, sp_at_exit_pop, sp_at_exit_begin);
-}
+/* sp_at_exit_run lives in lib/sp_exc.c (lib/sp_exc.h). */
 /* fork(2) for both forms, after flushing both output streams: on EAGAIN
    it sleeps a second and flushes and forks again, and on the first ENOMEM
    it collects and forks again, as CRuby's rb_fork_ruby does; another
@@ -15662,10 +15541,6 @@ SP_COLD static sp_RbVal sp_kernel_fork_plain(void) {
   int pid = sp_kernel_fork_pid();
   return pid == 0 ? sp_box_nil() : sp_box_int((sp_int)pid);
 }
-/* lib/sp_exc.c's raise drains the hooks through this */
-#ifndef SPINEL_EXT_HOST
-SP_CONSTRUCTOR static void sp_exc_install_at_exit(void) { sp_at_exit_run_fn = sp_at_exit_run; }
-#endif
 /* ---- Kernel#Integer / Kernel#Float on a user object ----
    CRuby's rb_convert_to_integer / rb_convert_to_float for an object of a
    user class: its #to_int, #to_str and #to_i (Integer) or its #to_f

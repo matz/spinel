@@ -660,6 +660,7 @@ const char *resolve_class_alias(Compiler *c, const char *cname);
 int resolve_class_alias_id(Compiler *c, const char *cname);
 const char *resolve_class_alias_chain(Compiler *c, const char *cname);
 const char *const_alias_source(Compiler *c, const char *cname);
+int const_alias_value(Compiler *c, const char *cname);
 void walk_scope(Compiler *c, int id, int scope_idx, int class_id);
 /* Where the load phase stands at a node (analyze_elab.c): the statement it
    is in (e, its seq; -1 where no record is made) and how that statement
@@ -1201,6 +1202,7 @@ int elab_inherited_word_vis(Compiler *c, int cls, const char *name, int node);
 int elab_explicit_vis_for_builtin_at(Compiler *c, int cls, const char *name, int own, LoadPoint p);
 int md_pred_defined_in_ast(const NodeTable *nt, const char *pred);
 int desugar_def_unless_method_defined(Compiler *c);
+int desugar_with_object_index(Compiler *c);
 int desugar_builtins(Compiler *c);
 int desugar_enum_walk_calls(Compiler *c);
 int desugar_catch_without_block(Compiler *c);
@@ -1287,6 +1289,8 @@ int desugar_socket_constants(Compiler *c);
 int desugar_file_constants(Compiler *c);
 int desugar_path_exception_reopens(Compiler *c);
 int desugar_hook_defs(Compiler *c);
+int desugar_class_list_evals(Compiler *c);
+char *sce_known_text(const NodeTable *nt, int call);   /* the literal text a class_eval call runs, NULL for another (freed by the caller) */
 int desugar_object_definers(Compiler *c);
 int refuse_instance_eval_defs(Compiler *c);
 int desugar_class_new_singletons(Compiler *c);
@@ -1435,6 +1439,11 @@ void lower_begin(Compiler *c, LowerCtx *lc);
 void lower_check_unreachable(Compiler *c, LowerCtx *lc, const char *row, int root);   /* SPINEL_LOWER_CHECK: no root reaches the subtree at root */
 void lower_say(LowerCtx *lc, const char *row, const char *what);   /* SPINEL_LOWER_CHECK: one finding of row's */
 int lower_run(Compiler *c, LowerCtx *lc, int row);   /* the nodes it rewrote */
+int lower_run_batch(Compiler *c, LowerCtx *lc, const int *rows, int nrows);   /* fused single-pass sweep over compatible contiguous rows */
+#define LOWER_BATCH(c, lc, ...) do { \
+  static const int _lb_rows[] = { __VA_ARGS__ }; \
+  lower_run_batch((c), (lc), _lb_rows, (int)(sizeof _lb_rows / sizeof _lb_rows[0])); \
+} while (0)
 int lower_row_once(Compiler *c, int row);   /* a row on a context of its own, for a pass the fixpoint repeats */
 int lower_row_visit_at(Compiler *c, int row, int id);    /* a row's visit at one node a later pass rewrote */
 int an_forwardable_delegator_kind(const char *nm, int *plural, int *single);
@@ -1752,6 +1761,10 @@ int disp_cell_any(NodeTable *nt, const DispArm *arm, int narm);
 int disp_choose(NodeTable *nt, int pred, int then, int els);
 int disp_case(NodeTable *nt, const int *when, const int *then, int n, int els);
 int disp_self_class_is(Compiler *c, int ci);
+int disp_self_is_class(Compiler *c, int ci);
+int disp_class_method_missing_call(Compiler *c, int ci, const char *name, int ar, int why);
+void cplan_cside_mm_note(int ci, const char *name);
+int cplan_cside_mm_hook_ok(Compiler *c, int ci);
 int disp_ahead(NodeTable *nt, const int *st, int n, int expr);
 /* The operands of call id that run code held in locals in CRuby's order,
    their writes into *pre, malloc'd with room for one more (analyze.c): how
@@ -2123,6 +2136,8 @@ int an_mark_kept_blocks(Compiler *c);
 void mark_proc_captures(Compiler *c);
 void mark_ie_subtree(Compiler *c, int node, int cls);
 void build_ie_map(Compiler *c);
+void analyze_sce_caches_free(Compiler *c);
+void analyze_ie_caches_free(Compiler *c);
 int ie_block_body(Compiler *c, int blk);
 /* The block an instance_eval / instance_exec call on a receiver other than
    self runs: its literal block, the block of a proc literal handed with `&`,
@@ -2241,6 +2256,7 @@ int scope_refuses_keywords(Compiler *c, const Scope *m);
 const char *proc_param_name(Compiler *c, int create, int idx);
 int proc_opt_count(Compiler *c, int create);
 int proc_post_count(Compiler *c, int create);
+void positional_arity(Compiler *c, Scope *m, int *required, int *total);
 int proc_has_rest(Compiler *c, int create);
 const char *proc_rest_name(Compiler *c, int create);
 /* shared by analyze_desugar.c and analyze_desugar_sce.c (a class body elaborated at compile time) */
@@ -2337,4 +2353,22 @@ static inline void sp_bits_free(SpBitset *b) {
 
 extern int g_fixpoint_total_rounds;
 int register_ie_block_ivars(Compiler *c);
+
+/* Shared helpers between analyze_desugar.c and analyze_desugar_engine.c. */
+typedef struct { int stmt; char *name; } ScePending;
+extern ScePending *g_sce_pend;
+extern int g_sce_npend;
+extern int me_order_skipped;
+int engine_const(const NodeTable *nt, int id, const char *name);
+int engine_lexically_nested(NodeTable *nt, int id);
+int engine_parent_is_object(NodeTable *nt, int path);
+int mo_def_is_toplevel(NodeTable *nt, int def);
+void pre_nt_record_dead_locals(NodeTable *nt, int cond_id, int dead_id);
+int me_leaf_defined(const NodeTable *nt, const char *leaf);
+int sce_pending_stmt_defines(const NodeTable *nt, int s, const char *m);
+int me_stmt_defines(const NodeTable *nt, int s, const char *m);
+int me_runs_after(Compiler *c, int a, int at, int *once);
+int me_body_defines(Compiler *c, const char *leaf, const char *m, int skip, int at);
+int me_body_defines_only_after(Compiler *c, const char *leaf, const char *m, int skip, int at);
+int cev_literal(const NodeTable *nt, int r);
 #endif

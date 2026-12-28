@@ -82,7 +82,12 @@ static FxSource *fx_source_of(const pm_node_t *n) {
 
 static int fx_line(const pm_node_t *n) {
   const pm_parser_t *p = &fx_source_of(n)->parser;
-  return pm_newline_list_line_column(&p->newline_list, n->location.start, p->start_line).line;
+  const uint8_t *at = n->location.start;
+  if (PM_NODE_TYPE_P(n, PM_CALL_NODE)) {
+    const pm_call_node_t *c = (const pm_call_node_t *)n;
+    if (c->message_loc.start) at = c->message_loc.start;
+  }
+  return pm_newline_list_line_column(&p->newline_list, at, p->start_line).line;
 }
 
 static void fx_unsupported(const pm_node_t *n, const char *what) {

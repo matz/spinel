@@ -959,6 +959,7 @@ extern sp_RbVal (*sp_obj_to_s_fn)(int cls_id, void *p, int *found);
 /* The program's own #to_s / #inspect of a reopened builtin (Integer, Range,
    nil, ...), for a boxed value of it; set only where the program reopens one. */
 extern sp_RbVal (*sp_builtin_display_fn)(sp_RbVal v, int inspect, int *found);
+extern sp_bool sp_display_to_s_first;
 /* CRuby's implicit conversion protocol on BOXED user objects: the runtime's
    Integer/String conversion sites (pack, typed-slot coercions) reach a
    compiled #to_int / #to_str through these. The default arm clears the

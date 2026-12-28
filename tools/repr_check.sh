@@ -22,10 +22,11 @@
 # repr_of that changes anything codegen reads next shows as differing C.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+. "$ROOT/tools/lib_test.sh"
 cd "$ROOT" || exit 2
 SP=$ROOT/bin/spinel
 [ -x "$SP" ] || { echo "repr-check: build bin/spinel first" >&2; exit 2; }
-JOBS=${REPR_CHECK_JOBS:-$(nproc)}
+JOBS=${REPR_CHECK_JOBS:-$(sp_nproc)}
 OUT=$(mktemp "${TMPDIR:-/tmp}/spinel-repr-check.XXXXXX")
 PARTS=$(mktemp -d "${TMPDIR:-/tmp}/spinel-repr-check-parts.XXXXXX")
 # one file per program: the parallel jobs' lines must not interleave. Each

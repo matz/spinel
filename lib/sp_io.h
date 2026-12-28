@@ -598,6 +598,7 @@ sp_int sp_sock_shutdown(sp_File *f, sp_int how);
 sp_int sp_sock_const(const char *n);
 sp_int sp_sock_const_get(const char *name);
 sp_bool sp_sock_const_defined(const char *n);
+int sp_sock_const_lookup(const char *name, int defined, sp_int *v);
 const char *sp_sock_const_at(size_t i, sp_int *v);
 const char *sp_sock_recv(sp_File *f, sp_int len);
 sp_PolyArray *sp_sock_recvfrom(sp_File *f, sp_int len);
@@ -789,5 +790,10 @@ extern sp_File *(*sp_user_to_io_hook)(sp_RbVal);
    FALSE when the object's class has no write the table can call. NULL
    when the program stores no such object. */
 extern sp_bool (*sp_user_write_hook)(sp_RbVal recv, int argc, sp_RbVal *argv);
+/* Is cls_id a class whose write the program defines below a native one
+   with a write (a StringIO subclass's own): its puts, print and << go
+   through that write (sp_user_write_hook), as CRuby's StringIO's do. NULL
+   when the program has no such class. */
+extern sp_bool (*sp_native_write_through)(sp_int cls_id);
 
 #endif

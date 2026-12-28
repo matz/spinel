@@ -8027,17 +8027,19 @@ static char **g_nc_names;
 static int g_nc_nnames = -1;
 static int g_nc_names_n = -1;
 static unsigned g_nc_names_gen;
+static const Compiler *g_nc_names_c;
 static int nc_name_cmp(const void *x, const void *y) { return strcmp(*(char *const *)x, *(char *const *)y); }
 static int gc_calls_nc_method(Compiler *c, const char *id, size_t n) {
-  unsigned gen = poll_plan_gen();
-  if (g_nc_nnames < 0 || g_nc_names_n != c->nscopes || g_nc_names_gen != gen) {
+  unsigned gen = poll_plan_gen(c);
+  if (g_nc_names_c != c || g_nc_nnames < 0 || g_nc_names_n != c->nscopes || g_nc_names_gen != gen) {
     for (int i = 0; i < g_nc_nnames; i++) free(g_nc_names[i]);
-    free(g_nc_names); g_nc_names = NULL; g_nc_nnames = -1;
+    free(g_nc_names); g_nc_names = NULL; g_nc_nnames = -1; g_nc_names_c = NULL;
     if (!poll_plan_nc_ready(c)) return 0;
     g_nc_names = sp_xcalloc((size_t)c->nscopes + 1, sizeof *g_nc_names);
     g_nc_nnames = 0;
     g_nc_names_n = c->nscopes;
     g_nc_names_gen = gen;
+    g_nc_names_c = c;
     for (int t = 0; t < c->nscopes; t++)
       if (scope_cannot_collect(c, t) && !mc_version_unkept(&c->scopes[t]))
         g_nc_names[g_nc_nnames++] = strdup(mc_method(c, &c->scopes[t]));
@@ -12795,7 +12797,7 @@ static void emit_proc_parameter(void *data, const char *kind, const char *name) 
 /* ...and so is the arm `proc { |x| x.name }` a boxed value takes where it is that Symbol (sym_arm, psb_symbol_proc) */
 static int proc_is_symbol_block(const NodeTable *nt, int create) {
   if (nt_kind(nt, create) == NK_CallNode) return nt_int(nt, nt_ref(nt, create, "block"), "sym_arm", 0) != 0;
-  return nt_kind(nt, create) == NK_BlockNode && (nt_int(nt, create, "sym_proc_block", 0) || nt_int(nt, create, "stp_arity", 0));
+  return nt_kind(nt, create) == NK_BlockNode && (nt_pass_flag(nt, create, NT_PF_SYM_PROC_BLOCK) || nt_pass_flag(nt, create, NT_PF_STP_ARITY));
 }
 static void emit_proc_metadata(Compiler *c, int create, const char *pid, int lambda,
                                int numbered, ProcMetadata *m) {
@@ -12815,7 +12817,7 @@ static void emit_proc_metadata(Compiler *c, int create, const char *pid, int lam
       emit_proc_parameter(m, "req", it ? NULL : name);
     }
   }
-  if (nt_int(c->nt, create, "stp_arity", 0) || proc_is_symbol_block(c->nt, create)) m->arity = -2;
+  if (nt_pass_flag(c->nt, create, NT_PF_STP_ARITY) || proc_is_symbol_block(c->nt, create)) m->arity = -2;
   if (!m->count) {
     snprintf(m->args, sizeof m->args, "NULL, NULL");
     return;
@@ -13904,7 +13906,7 @@ static void emit_lambda_arity_check(Compiler *c, int create, int lreq, int max, 
     emit_arity_check(pb, "argc", bn, bn, "");
     buf_puts(pb, ";\n    }\n");
   }
-  if (nt_int(nt, create, "stp_arity", 0) && lreq == 1)
+  if (nt_pass_flag(nt, create, NT_PF_STP_ARITY) && lreq == 1)
     buf_puts(pb, "    if (argc == 0) sp_raise_cls(\"ArgumentError\", \"no receiver given\");\n");
   buf_puts(pb, "    ");
   emit_arity_check(pb, "argc", lreq, max, kw);
@@ -19132,7 +19134,7 @@ static int obj_kernel_inspect_used(Compiler *c) {
     }
   NT_FOREACH_KIND(c->nt, NK_CallNode, cn) {
     const Scope *cs = comp_scope_of(c, cn);
-    if (nt_int(c->nt, cn, "rt_probe", 0) || (cs && cs->name && !scope_written(c, cs))) continue;
+    if (nt_pass_flag(c->nt, cn, NT_PF_RT_PROBE) || (cs && cs->name && !scope_written(c, cs))) continue;
     int r = nt_ref(c->nt, cn, "receiver");
     TyKind rt = r >= 0 ? repr_as_ty(c, r) : TY_UNKNOWN;
     if (cplan_builtin_call(c, cn) && nt_name_is(c->nt, cn, SYM_INSPECT) && ty_is_object(rt)) return 1;
@@ -25555,6 +25557,16 @@ static void emit_user_write_dispatch(Compiler *c, Buf *b) {
   buf_puts(b, "    default: return FALSE;\n  }\n}\n");
 }
 
+/* Generate sp_native_write_through_dispatch (sp_native_write_through): is
+   cls_id a class whose puts, print and << the StringIO package hands to
+   the object's own write (cplan_native_write_through)? */
+static void emit_native_write_through_dispatch(Compiler *c, Buf *b) {
+  buf_puts(b, "static sp_bool sp_native_write_through_dispatch(sp_int cls_id) {\n  switch (cls_id) {\n");
+  for (int k = 0; k < c->nclasses; k++)
+    if (c->classes[k].instantiated && cplan_native_write_through(c, k)) buf_printf(b, "    case %d:\n", k);
+  buf_puts(b, "      return TRUE;\n    default: return FALSE;\n  }\n}\n");
+}
+
 /* Generate sp_user_coerce_dispatch: a cls_id switch that runs the numeric
    coerce protocol from the ARGUMENT side. `5 + obj` is CRuby's
    `a, b = obj.coerce(5); a <op> b`; the static path already emits that
@@ -26394,6 +26406,8 @@ static void emit_tu_init_fwd_decls(Compiler *c, const TuInitFlags *f, Buf *b) {
     buf_puts(b, "static sp_File *sp_user_to_io_dispatch(sp_RbVal v);\n");
   if (g_cgp.has_user_write)
     buf_puts(b, "static sp_bool sp_user_write_dispatch(sp_RbVal a, int argc, sp_RbVal *argv);\n");
+  if (g_cgp.has_native_write)
+    buf_puts(b, "static sp_bool sp_native_write_through_dispatch(sp_int cls_id);\n");
   if (g_cgp.has_user_succ)
     buf_puts(b, "static sp_RbVal sp_obj_succ_dispatch(sp_RbVal v, int probe, sp_bool *ok);\n");
   if (g_cgp.has_user_infinite)
@@ -26542,6 +26556,8 @@ static void emit_tu_init_display_and_cmp_hooks(Compiler *c, const TuInitFlags *f
   if (f->str_inspect)           buf_puts(b, "  sp_str_user_inspect_fn = sp_str_user_inspect;\n");
   if (f->hash_inspect)          buf_puts(b, "  sp_hash_user_inspect_fn = sp_hash_user_inspect;\n");
   if (f->builtin_display)       buf_puts(b, "  sp_builtin_display_fn = sp_builtin_display;\n");
+  /* (each reopened to_s is made ahead of the program's code: StringIO's writes and Range#to_s may take it) */
+  if (f->builtin_display && cplan_builtin_to_s_all_first(c) && !cplan_stream_writer_own(c)) buf_puts(b, "  sp_display_to_s_first = 1;\n");
   /* A C stack that ran out becomes a catchable SystemStackError: the fault
      handler in the runtime archive cannot reach this TU's exception stack,
      so hand it the raise (see sp_raise_stack_overflow). */
@@ -26587,6 +26603,8 @@ static void emit_tu_init_display_and_cmp_hooks(Compiler *c, const TuInitFlags *f
     buf_puts(b, "  sp_user_to_io_hook = sp_user_to_io_dispatch;\n");
   if (g_cgp.has_user_write)
     buf_puts(b, "  sp_user_write_hook = sp_user_write_dispatch;\n");
+  if (g_cgp.has_native_write)
+    buf_puts(b, "  sp_native_write_through = sp_native_write_through_dispatch;\n");
   if (g_cgp.has_user_succ)
     buf_puts(b, "  SP_INSTALL_HOOK(sp_obj_succ_hook, sp_obj_succ_dispatch);\n");
   if (g_cgp.has_user_infinite)
@@ -26715,6 +26733,8 @@ static void emit_tu_init_obj_and_marshal_hooks(Compiler *c, const TuInitFlags *f
       "  sp_marshal_v.raise = sp_marv_raise;\n"
       "  sp_marshal_v.cls_name = sp_mar_cls_name;\n"
       "  sp_marshal_v.cls_of_name = sp_mar_cls_of_name;\n");
+    if (sp_feature_required("socket"))
+      buf_puts(b, "  sp_marshal_v.addrinfo_dump = sp_addrinfo_mdump_boxed;\n  sp_marshal_v.addrinfo_load = sp_addrinfo_mload;\n");
   }
   if (g_cgp.gen_obj_hash)          buf_puts(b, "  sp_obj_to_hash_fn = sp_obj_to_hash;\n");
   if (g_cgp.gen_obj_to_json)       buf_puts(b, "  sp_obj_to_json_fn = sp_obj_to_json;\n");
@@ -27932,7 +27952,7 @@ typedef struct {
 static int scope_is_made_entry(Compiler *c, const Scope *s) {
   if (!s) return 0;
   if (s->entry == ENTRY_DISPATCH || s->entry == ENTRY_NAMED) return 1;
-  return s->def_node >= 0 && nt_int(c->nt, s->def_node, "disp_made", 0) != 0;
+  return s->def_node >= 0 && nt_pass_flag(c->nt, s->def_node, NT_PF_DISP_MADE);
 }
 /* The method's name as the program wrote it: a conditional def's arm is
    `m#__condN` (desugar_conditional_defs), and reads as `m`. */
@@ -28782,7 +28802,7 @@ static char *build_types_json(Compiler *c) {
         entry_def = v >= 0 && !scope_is_made_entry(c, &c->scopes[v]);
       }
     if (!entry_def && c->nscope && c->nscope[id] >= 0 && c->nscope[id] < c->nscopes && scope_is_made_entry(c, &c->scopes[c->nscope[id]])) continue;
-    if (!entry_def && nt_int(nt, id, "disp_made", 0)) continue;
+    if (!entry_def && nt_pass_flag(nt, id, NT_PF_DISP_MADE)) continue;
     if (tn > 0) buf_puts(&b, ",\n");
     buf_puts(&b, "    {\"file\":\"");
     json_escape_into(&b, emit_file_path(c, fid));
@@ -29640,7 +29660,7 @@ static void scan_prologue_features(Compiler *c) {
     .dedit_on = dedit_on,
     .view_depth = view_depth,
   };
-  poll_plan_set_env(&penv);
+  poll_plan_set_env(c, &penv);
   if (g_cgp.records_re_home && nt->count > 0) {
     g_cgp.dflt_home = sp_xcalloc((size_t)nt->count, 1);
     g_cgp.dflt_home_n = nt->count;
@@ -34811,7 +34831,11 @@ static void prepare_program_hooks(Compiler *c) {
   for (int k = 0; k < c->nclasses && !g_cgp.has_user_to_io; k++) g_cgp.has_user_to_io = cplan_to_io_hook(c, -1, -1, k).mi >= 0;
   /* (a stream the program assigns may hold an object whose write a bare puts reaches) */
   int stream_assigned = std_stream_assigned(c, "$stdout") || std_stream_assigned(c, "$stderr");
-  if (stream_assigned)
+  /* (as a StringIO subclass's puts, print or << reaches its own write,
+     cplan_native_write_through) */
+  for (int k = 0; k < c->nclasses && !g_cgp.has_native_write; k++)
+    g_cgp.has_native_write = c->classes[k].instantiated && cplan_native_write_through(c, k);
+  if (stream_assigned || g_cgp.has_native_write)
     for (int k = 0; k < c->nclasses && !g_cgp.has_user_write; k++) g_cgp.has_user_write = cplan_write_hook(c, k).mi >= 0;
   g_cgp.exc_reinit_hook = exc_has_reopen_initialize(c);
   g_cgp.obj_range_used = c->nclasses && program_uses_object_range(c);
@@ -34967,6 +34991,7 @@ static void emit_program_dispatch(Compiler *c, Buf *body) {
   if (g_cgp.has_user_coerce) emit_user_coerce_dispatch(c, body);
   if (g_cgp.has_user_to_io) emit_user_to_io_dispatch(c, body);
   if (g_cgp.has_user_write) emit_user_write_dispatch(c, body);
+  if (g_cgp.has_native_write) emit_native_write_through_dispatch(c, body);
   if (g_cgp.has_user_succ) emit_obj_succ_dispatch(c, body);
   if (g_cgp.has_user_infinite) emit_obj_unary_dispatch(c, body, "sp_obj_infinite_dispatch", "infinite?");
   if (g_cgp.has_user_floor) emit_obj_unary_dispatch(c, body, "sp_obj_floor_dispatch", "floor");
@@ -35689,5 +35714,10 @@ void codegen_caches_free(Compiler *c) {
     free(cg->range_rat_mark);
     free(cg);
     c->cg_caches = NULL;
+  }
+  if (g_nc_names_c == c) {
+    for (int i = 0; i < g_nc_nnames; i++) free(g_nc_names[i]);
+    free(g_nc_names); g_nc_names = NULL;
+    g_nc_nnames = g_nc_names_n = -1; g_nc_names_gen = 0; g_nc_names_c = NULL;
   }
 }

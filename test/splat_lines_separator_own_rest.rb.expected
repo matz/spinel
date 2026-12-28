@@ -1,0 +1,21 @@
+[:lines, [], {}]
+[:lines, ["-"], {}]
+[:lines, [""], {}]
+[:lines, [nil], {}]
+[:lines, [1], {}]
+[:lines, ["a", "b"], {}]
+["a-b\n", "c-"]
+["a-", "b\nc-"]
+["a-b\nc-"]
+["a-b\nc-"]
+TypeError: no implicit conversion of Integer into String
+ArgumentError: wrong number of arguments (given 2, expected 0..1)
+[]
+[]
+[]
+[""]
+[]
+ArgumentError: wrong number of arguments (given 2, expected 0..1)
+NoMethodError: undefined method 'lines' for an instance of Integer
+["x,", "y", "z"]
+3

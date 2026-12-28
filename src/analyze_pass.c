@@ -974,7 +974,7 @@ static NewCallIndex *an_new_call_idx(Compiler *c) {
     }
     else if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
       Scope *cs = comp_scope_of(c, id);
-      int eval_rebound = (recv >= 0 && (nt_int(nt, recv, "ie_self", 0) || nt_int(nt, recv, "ie_rself", 0))) ||
+      int eval_rebound = (recv >= 0 && (nt_pass_flag(nt, recv, NT_PF_IE_SELF) || nt_int(nt, recv, "ie_rself", 0))) ||
                          call_in_eval_or_rself_block(nt, par, id);
       if (!eval_rebound && cs && cs->class_id >= 0 && cs->class_id < c->nclasses && cs->is_cmethod &&
           !comp_class_is_module(c, &c->classes[cs->class_id]) &&
@@ -2643,7 +2643,7 @@ static int shl_recv_answers_array(Compiler *c, int recv) {
 }
 
 static int push_widens_arrays(const NodeTable *nt, int call, TyKind t) {
-  return t != TY_UNKNOWN && !(t == TY_POLY && nt_int(nt, call, "rt_probe", 0));
+  return t != TY_UNKNOWN && !(t == TY_POLY && nt_pass_flag(nt, call, NT_PF_RT_PROBE));
 }
 
 /* ---- "this poly slot can hold a builtin container" ----
@@ -9463,7 +9463,7 @@ int an_bam_repin_capture(Compiler *c, int cap) {
   if (bsym && rpt != TY_UNKNOWN && rt != rpt && !ty_is_nil_void_or_unknown(rt) &&
       (rt == TY_STRING || ty_is_array(rt) || ty_is_hash(rt) || rt == TY_POLY) &&
       (rpt == TY_STRING || ty_is_array(rpt) || ty_is_hash(rpt) || (rt == TY_POLY && ty_is_object(rpt) &&
-        !nt_int(nt, c->scopes[mi].def_node, "bam_accessor", 0))) &&   /* (an accessor's keeps its class test, its NameError) */
+        !nt_pass_flag(nt, c->scopes[mi].def_node, NT_PF_BAM_ACCESSOR))) &&   /* (an accessor's keeps its class test, its NameError) */
       !((ty_is_array(rt) && ty_is_array(rpt)) || (ty_is_hash(rt) && ty_is_hash(rpt))) && !nt_int(nt, cap, "bam_remade", 0)) {
     nt_node_set_int((NodeTable *)nt, cap, "bam_remade", 1);
     nt_node_set_str((NodeTable *)nt, av[0], "value", bsym);
@@ -19365,8 +19365,9 @@ static int widen_array_sources(Compiler *c, int v) {
   /* (the check only reads: no array is widened unless every one can be) */
   int ch = 0;
   if (array_src_walk(c, v, 0, 0, &st, 0)) {
+    unsigned long was = comp_ty_edits;
     ch = array_src_walk(c, v, 0, 1, &st, 0);
-    g_widen_arg_wrote = 1;
+    if (ch || comp_ty_edits != was) g_widen_arg_wrote = 1;
   }
   src_walk_free(&st);
   return ch;
@@ -28212,11 +28213,14 @@ static void bind_boxed_receiver(Compiler *c, int id, int recv, const char *name,
    stream (sp_poly_puts_to) with any kind of value, as print hands its
    argument on as it is, so each takes a boxed value. */
 static int widen_stream_writer_params(Compiler *c) {
-  if (!std_stream_assigned(c, "$stdout") && !std_stream_assigned(c, "$stderr")) return 0;
-  char *set = sp_xcalloc((size_t)c->nclasses + 1, 1);
+  /* (and of a class whose puts, print and << go through its write,
+     cplan_native_write_through: a StringIO subclass's) */
+  int streams = std_stream_assigned(c, "$stdout") || std_stream_assigned(c, "$stderr");
+  char *set = streams ? sp_xcalloc((size_t)c->nclasses + 1, 1) : NULL;
   int bounded = set && std_stream_value_classes(c, set), changed = 0;
   for (int k = 0; k < c->nclasses; k++) {
-    if (!c->classes[k].instantiated || is_builtin_reopen(c->classes[k].name) || (bounded && !set[k])) continue;
+    if (!c->classes[k].instantiated || is_builtin_reopen(c->classes[k].name)) continue;
+    if (!cplan_native_write_through(c, k) && (!streams || (bounded && !set[k]))) continue;
     CplanWriteVersions w;
     if (!cplan_write_versions(c, k, &w)) {
       w.arm[0].scope = call_target(c, -1, k, "write", CT_METHODS | CT_SHARED, NULL);
@@ -29098,7 +29102,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
     /* Rebind only widened inputs after backstops have boxed unbound params. */
     if (before && !binding_inputs_changed(c, id, before)) continue;
     mtab_push_in(c, id);   /* (the call's own binding: what it asks of the tables is the call's) */
-    if (nt_int(nt, id, "rt_probe", 0)) continue;  /* analysis-only respond_to? probe:
+    if (nt_pass_flag(nt, id, NT_PF_RT_PROBE)) continue;  /* analysis-only respond_to? probe:
        its dummy-argument shape must not type real method params */
     const char *name = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
@@ -31340,7 +31344,7 @@ static int ie_subtree_self_calls_cls(Compiler *c, int root, const char *cls, int
   /* this self is the receiver, not main: `self.m` keeps its receiver even
      where a top-level def `m` exists (desugar_main_self_call) */
   if (k == NK_SelfNode) {
-    if (!nt_int(nt, root, "ie_self", 0)) nt_node_set_int(nt, root, "ie_self", 1);
+    if (!nt_pass_flag(nt, root, NT_PF_IE_SELF)) nt_pass_flag_set(nt, root, NT_PF_IE_SELF);
     return 0;
   }
   int changed = 0, skip = -1;
@@ -31364,12 +31368,12 @@ static int ie_subtree_self_calls_cls(Compiler *c, int root, const char *cls, int
         (answers || pub_send || (!ie_kernel_global(nm) && !top_obj))) {
       int sn = nt_new_node(nt, "SelfNode");
       if (sn < 0) return 0;
-      nt_node_set_int(nt, sn, "ie_self", 1);
+      nt_pass_flag_set(nt, sn, NT_PF_IE_SELF);
       comp_grow_node_arrays(c);
       c->nscope[sn] = c->nscope[root];
       nt_set_self_receiver(nt, root, sn);
       /* (a name written bare, which a receiver that answers none raises NameError for: emit_receiver_miss) */
-      if (nt_vcall(nt, root)) nt_node_set_int(nt, root, "rself_vcall", 1);
+      if (nt_vcall(nt, root)) nt_pass_flag_set(nt, root, NT_PF_RSELF_VCALL);
       changed = 1;
     }
     /* a receiver whose class the run time knows, one that may have a method
@@ -31393,7 +31397,7 @@ static int ie_subtree_self_calls_cls(Compiler *c, int root, const char *cls, int
       free(nv);
       comp_grow_node_arrays(c);
       c->nscope[sn] = c->nscope[sym] = c->nscope[na] = c->nscope[root];
-      nt_node_set_int(nt, sn, "ie_self", 1);
+      nt_pass_flag_set(nt, sn, NT_PF_IE_SELF);
       nt_node_set_str(nt, sym, "value", nm);
       nt_set_self_receiver(nt, root, sn);
       nt_node_set_str(nt, root, "name", "send");
@@ -31443,7 +31447,7 @@ static int ie_exc_ivars(Compiler *c, int n, int depth) {
   if (sn < 0 || sym < 0 || args < 0) { free(name); return changed; }
   comp_grow_node_arrays(c);
   c->nscope[sn] = c->nscope[sym] = c->nscope[args] = c->nscope[n];
-  nt_node_set_int(nt, sn, "ie_self", 1);
+  nt_pass_flag_set(nt, sn, NT_PF_IE_SELF);
   nt_node_set_str(nt, sym, "value", name);
   int av[2] = { sym, value };
   nt_node_set_arr(nt, args, "arguments", av, value >= 0 ? 2 : 1);
@@ -33116,7 +33120,7 @@ static int ds_desugar_dir_call(Compiler *c, int id, const char *nm, int recv) {
 int kernel_open_as_file(Compiler *c, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int recv = nt_ref(nt, id, "receiver");
-  if (nt_int(nt, id, "rt_probe", 0)) return 0;
+  if (nt_pass_flag(nt, id, NT_PF_RT_PROBE)) return 0;
   if (recv >= 0 ? nt_kind(nt, recv) != NK_ConstantReadNode || !is_kernel_module_name(key_name(c, recv)) || cplan_const_user(c, id, recv, 1).mi >= 0
                 : cplan_top_self_held(c, id) || !cplan_bare_kernel(c, id)) return 0;
   /* (a subclass of the class whose method calls it may have its own: the call is split by self's class first,
@@ -33635,7 +33639,7 @@ TyKind ewo_memo_elem_type(Compiler *c, int callid) {
 static int curry_base_is_wrapper(Compiler *c, int body) {
   Scope *s = body >= 0 ? comp_scope_of(c, body) : NULL;
   return s && s->name && (strncmp(s->name, "__bam_", 6) == 0 ||
-                          (s->def_node >= 0 && nt_int(c->nt, s->def_node, "cond_dispatch", 0)));
+                          (s->def_node >= 0 && nt_pass_flag(c->nt, s->def_node, NT_PF_COND_DISPATCH)));
 }
 int curry_count_max(Compiler *c, int recv) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -37433,7 +37437,7 @@ static int ibp_proc_call_and_case_sites(Compiler *c, const NodeTable *nt) {
     }
     if (best < 0) break;
     pc_cur[best] = an_calls_named_next(id);
-    if (nt_kind(nt, id) != NK_CallNode || nt_int(nt, id, "rt_probe", 0)) continue;
+    if (nt_kind(nt, id) != NK_CallNode || nt_pass_flag(nt, id, NT_PF_RT_PROBE)) continue;
     int recv = nt_ref(nt, id, "receiver");
     if (recv < 0) continue;
     TyKind rt = infer_type(c, recv);
@@ -40411,7 +40415,7 @@ static int cr_collect_node_marks(Compiler *c, const NodeTable *nt, int id,
      method nothing calls but a respond_to? names was emitted, its parameters
      widened to poly by the never-bound backstop, and a refusal in its body
      stopped the build. Its receiver is the respond_to?'s own, walked there. */
-  if (nt_kind(nt, id) == NK_CallNode && nt_int(nt, id, "rt_probe", 0)) return CR_SKIP;
+  if (nt_kind(nt, id) == NK_CallNode && nt_pass_flag(nt, id, NT_PF_RT_PROBE)) return CR_SKIP;
   /* Collect method name from CallNode, or operator name from op-assign nodes
      (e.g. `a += 1` → InstanceVariableOperatorWriteNode with binary_operator "+"). */
   const char *nm = NULL;

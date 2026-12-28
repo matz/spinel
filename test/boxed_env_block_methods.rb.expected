@@ -1,0 +1,115 @@
+each ["A", "1", "B", "2"]
+each1 [["A", "1"], ["B", "2"]]
+each ret true
+each_pair ["A", "1", "B", "2"]
+each_key ["A", "B"]
+each_value ["1", "2"]
+any? true
+any? 0 true
+all? false
+none? true
+count 0
+find ["B", "2"]
+map ["A1", "B2"]
+flat_map ["A", "1", "B", "2"]
+sort_by [["A", "1"], ["B", "2"]]
+select {"B" => "2"}
+reject {"A" => "1"}
+filter_map ["B"]
+partition [[["B", "2"]], [["A", "1"]]]
+each_with_index ["A", 0, "B", 1]
+each_with_object ["A", "B"]
+inject 2
+to_a [["A", "1"], ["B", "2"]]
+min_by ["A", "1"]
+each_slice [[["A", "1"]], [["B", "2"]]]
+self each true
+self each_pair true
+self each_key true
+self each_value true
+self each_entry true
+self each_with_index true
+self reverse_each true
+self each_slice true
+self each_cons true
+self &pr true
+self sym true
+self held true
+self noblock [["A", "1"], ["B", "2"]]
+self noblock pair [["A", "1"], ["B", "2"]]
+self noblock wi [["A", 0], ["B", 1]]
+each ["a", "b"]
+each1 [["a", "b"]]
+each ret true
+each_pair ["a", "b"]
+each_key ["a"]
+each_value ["b"]
+any? true
+any? 0 true
+all? true
+none? false
+count 1
+find ["a", "b"]
+map ["ab"]
+flat_map ["a", "b"]
+sort_by [["a", "b"]]
+select {}
+reject {"a" => "b"}
+filter_map []
+partition [[], [["a", "b"]]]
+each_with_index ["a", 0]
+each_with_object ["a"]
+inject 1
+to_a [["a", "b"]]
+min_by ["a", "b"]
+each_slice [[["a", "b"]]]
+self each true
+self each_pair true
+self each_key true
+self each_value true
+self each_entry true
+self each_with_index true
+self reverse_each true
+self each_slice true
+self each_cons true
+self &pr true
+self sym true
+self held true
+self noblock [["a", "b"]]
+self noblock pair [["a", "b"]]
+self noblock wi [["a", 0]]
+break "B"
+delete in each [2, 0]
+add in each [1, 2]
+find_index 0
+reverse_each ["N0", "Z"]
+each_entry [["Z", "9"], ["N0", "9"]]
+group_by {"9" => [["Z", "9"], ["N0", "9"]]}
+sum 18
+min_by ["Z", "9"]
+take_while [["Z", "9"], ["N0", "9"]]
+zip [[["Z", "9"], 1], [["N0", "9"], nil]]
+to_h {"9" => "N0"}
+each_cons [[["Z", "9"]], [["N0", "9"]]]
+each_slice [[["Z", "9"]], [["N0", "9"]]]
+cycle 5
+uniq [["Z", "9"]]
+each sym ["Z", "N0"]
+method Object
+break "B"
+find_index 0
+reverse_each ["B", "A"]
+each_entry [["A", "1"], ["B", "2"]]
+group_by {"1" => [["A", "1"]], "2" => [["B", "2"]]}
+sum 3
+min_by ["A", "1"]
+take_while [["A", "1"], ["B", "2"]]
+zip [[["A", "1"], 1], [["B", "2"], nil]]
+to_h {"1" => "A", "2" => "B"}
+each_cons [[["A", "1"]], [["B", "2"]]]
+each_slice [[["A", "1"]], [["B", "2"]]]
+cycle 5
+uniq [["A", "1"]]
+each sym ["A", "B"]
+method Hash
+no index

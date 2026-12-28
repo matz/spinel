@@ -12,10 +12,11 @@
 # The run fails on either, and when the C differs with the flag.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+. "$ROOT/tools/lib_test.sh"
 cd "$ROOT" || exit 2
 SP=$ROOT/bin/spinel
 [ -x "$SP" ] || { echo "arm-check: build bin/spinel first" >&2; exit 2; }
-JOBS=${ARM_CHECK_JOBS:-$(nproc)}
+JOBS=${ARM_CHECK_JOBS:-$(sp_nproc)}
 OUT=$(mktemp "${TMPDIR:-/tmp}/spinel-arm-check.XXXXXX")
 PARTS=$(mktemp -d "${TMPDIR:-/tmp}/spinel-arm-check-parts.XXXXXX")
 { ls test/*.rb benchmark/*.rb packages/*/test/*.rb 2>/dev/null

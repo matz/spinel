@@ -718,6 +718,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_ADDRINFO, "family_addrinfo", 3, 3, BF_ANY, TY_ADDRINFO, BOPE_TEMPLATE, "($j2sp_addrinfo_family(($r), $b0, $b1, 3))", 0, 0, 0, 0, "socket" },
   { TY_ADDRINFO, "ip_unpack", 0, 0, BF_ANY, TY_POLY_ARRAY, BOPE_TEMPLATE, "sp_addrinfo_ip_unpack($r)", 0, 0, 0, 0, "socket" },
   { TY_ADDRINFO, "ipv6_to_ipv4", 0, 0, BF_ANY, TY_POLY, BOPE_TEMPLATE, "sp_addrinfo_ipv6_to_ipv4($r)", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "marshal_dump", 0, 0, BF_ANY, TY_POLY_ARRAY, BOPE_TEMPLATE, "sp_addrinfo_mdump($r)", 0, 0, 0, 0, "socket" },
   { TY_ADDRINFO, "canonname", 0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "($r)->canonname", 0, 0, 0, 0, "socket" },
   { TY_ADDRINFO, "getnameinfo", 0, 0, BF_ANY, TY_POLY_ARRAY, BOPE_TEMPLATE, "sp_sock_getnameinfo(sp_box_addrinfo($r), sp_box_nil())", 0, 0, 0, 0, "socket" },
   { TY_ADDRINFO, "getnameinfo", 1, 1, BF_ANY, TY_POLY_ARRAY, BOPE_TEMPLATE, "sp_sock_getnameinfo(sp_box_addrinfo($r), $b0)", 0, 0, 0, 0, "socket" },
@@ -2206,7 +2207,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_IO, "fdatasync",      0, 127, BF_ANY, TY_INT,      BOPE_NONE },
   { TY_IO, "getbyte",        0, 127, BF_ANY, TY_INT,      BOPE_NONE },
   { TY_IO, "sysseek",        1,   1, BF_ANY, TY_INT,      BOPE_TEMPLATE, "sp_File_sysseek($r, $o0, 0)", TY_UNKNOWN },
-  { TY_IO, "sysseek",        2, 127, BF_ANY, TY_INT,      BOPE_TEMPLATE, "sp_File_sysseek($r, $o0, $i1)", TY_UNKNOWN },
+  { TY_IO, "sysseek",        2, 127, BF_ANY, TY_INT,      BOPE_TEMPLATE, "sp_File_sysseek($r, $o0, sp_io_whence($b1))", TY_UNKNOWN },
   { TY_IO, "sysseek",        0, 127, BF_ANY, TY_INT,      BOPE_NONE },
   { TY_IO, "size",           0,   0, BF_ANY, TY_INT,      BOPE_TEMPLATE, "sp_oint_arg(sp_stat_size($r))", TY_UNKNOWN },  /* nil only when the stat failed */
   { TY_IO, "size",           0, 127, BF_ANY, TY_INT,      BOPE_NONE },

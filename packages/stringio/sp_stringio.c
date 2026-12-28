@@ -459,12 +459,44 @@ sp_int sp_StringIO_pos(sp_StringIO *s) { return sio_sh(s)->pos; }
 sp_int sp_StringIO_size(sp_StringIO *s) { sio_sync(s); return s->len; }
 /* Binary-safe: a Ruby String may carry an embedded NUL (`[0].pack("C")`),
    so the operand is measured with its recorded length, not strlen. */
+/* A class with a write of the program's (a subclass's own, or one a reopened
+   StringIO defines): CRuby's StringIO#puts, #print and #<< hand each line,
+   or each argument, to the object's write (rb_io_puts, rb_io_print,
+   rb_io_addstr) and never write the bytes past it. The compiler answers
+   which classes have one (sp_native_write_through) and calls their write
+   (sp_user_write_hook); a write that cannot take the value raises, as
+   Kernel#puts's does (the compiler keeps such a write off this path). */
+extern sp_bool (*sp_native_write_through)(sp_int cls_id);
+extern sp_bool (*sp_user_write_hook)(sp_RbVal recv, int argc, sp_RbVal *argv);
+SP_NORETURN SP_COLD void sp_raise_poly_nomethod(const char *m, sp_RbVal v);
+void sp_poly_puts_to(sp_RbVal recv, sp_RbVal v);
+static int64_t sio_write_val(sp_StringIO *s, sp_RbVal v, int is_puts);
+static inline int sio_through(sp_StringIO *s) {
+  return SP_UNLIKELY(sp_native_write_through != NULL) && sp_user_write_hook && sp_native_write_through(s->cls_id);
+}
+/* one value handed to the object's write, as print hands it; a write that
+   declines the value raises, as puts's does (sp_poly_write_through), m
+   names the method that wrote */
+static void sio_thru_write(sp_StringIO *s, sp_RbVal v, const char *m) {SP_GC_ROOT(s); SP_GC_ROOT_RBVAL(v);
+  sp_RbVal recv = sp_box_obj(s, (int)s->cls_id);
+  if (!sp_user_write_hook(recv, 1, &v)) sp_raise_poly_nomethod(m, recv);
+}
+/* one argument of puts: its lines, each with its newline, through write */
+static void sio_thru_puts(sp_StringIO *s, sp_RbVal v) {SP_GC_ROOT(s); SP_GC_ROOT_RBVAL(v);
+  sp_poly_puts_to(sp_box_obj(s, (int)s->cls_id), v);
+}
+static void sio_thru_vals(sp_StringIO *s, sp_int n, sp_RbVal *v, int is_puts) {SP_GC_ROOT(s);
+  SP_GC_SAVE();
+  for (sp_int i = 0; i < n; i++) _sp_gc_root_push((void **)((uintptr_t)&v[i] | (uintptr_t)1));
+  for (sp_int i = 0; i < n; i++) { if (is_puts) sio_thru_puts(s, v[i]); else sio_thru_write(s, v[i], "print"); }
+}
+static void sio_thru_ors(sp_StringIO *s) {SP_GC_ROOT(s); if (sp_ors) sio_thru_write(s, sp_box_str_new(sp_ors), "print"); }
 sp_int sp_StringIO_write(sp_StringIO *s, const char *str) { return sio_write(s, str, (int64_t)sp_str_byte_len(str)); }
-void sp_StringIO_puts(sp_StringIO *s, const char *str) { sio_write_ln(s, str, (int64_t)sp_str_byte_len(str), 1); }
-void sp_StringIO_puts_empty(sp_StringIO *s) { sio_write(s, "\n", 1); }
+void sp_StringIO_puts(sp_StringIO *s, const char *str) {SP_GC_ROOT(s); if (sio_through(s)) { sio_thru_puts(s, sp_box_str_new(str)); return; } sio_write_ln(s, str, (int64_t)sp_str_byte_len(str), 1); }
+void sp_StringIO_puts_empty(sp_StringIO *s) {SP_GC_ROOT(s); if (sio_through(s)) { sio_thru_write(s, sp_box_str_new(SPL("\n")), "puts"); return; } sio_write(s, "\n", 1); }
 /* what #print writes last: `$\`, when the program assigned one */
 static void sio_print_ors(sp_StringIO *s) { if (sp_ors) sio_write(s, sp_ors, (int64_t)sp_str_byte_len(sp_ors)); }
-void sp_StringIO_print(sp_StringIO *s, const char *str) {SP_GC_ROOT(s); sio_write(s, str, (int64_t)sp_str_byte_len(str)); sio_print_ors(s); }
+void sp_StringIO_print(sp_StringIO *s, const char *str) {SP_GC_ROOT(s); if (sio_through(s)) { sio_thru_write(s, sp_box_str_new(str), "print"); sio_thru_ors(s); return; } sio_write(s, str, (int64_t)sp_str_byte_len(str)); sio_print_ors(s); }
 sp_int sp_StringIO_putc(sp_StringIO *s, sp_int ch) { char c = (char)(ch & 0xFF); sio_write(s, &c, 1); return ch; }
 /* Is the buffer binary: the shared handle's own mark, or a borrowed
    String's header */
@@ -623,7 +655,7 @@ sp_int sp_StringIO_lineno(sp_StringIO *s) { return sio_sh(s)->lineno; }
 sp_int sp_StringIO_zero(sp_StringIO *s) { (void)sio_sh(s); return 0; }
 
 /* << writes and returns the receiver (chainable), unlike write's byte count. */
-sp_StringIO *sp_StringIO_shl(sp_StringIO *s, const char *str) { sio_write(s, str, (int64_t)sp_str_byte_len(str)); return s; }
+sp_StringIO *sp_StringIO_shl(sp_StringIO *s, const char *str) {SP_GC_ROOT(s); if (sio_through(s)) { sio_thru_write(s, sp_box_str_new(str), "<<"); return s; } sio_write(s, str, (int64_t)sp_str_byte_len(str)); return s; }
 
 /* One line from the stream, read as CRuby's strio_getline reads it. `sep` NULL
    is nil (read to the end); "" is paragraph mode; a `limit` above zero ends
@@ -923,7 +955,21 @@ sp_RbVal sp_StringIO_readlines(sp_StringIO *s) {SP_GC_ROOT(s);
    value's to_s; puts additionally flattens arrays (each element on its own
    line, via the generic container hooks) and terminates lines. A value kind
    this in-memory stream can't render raises rather than writing garbage. */
-static int64_t sio_write_val(sp_StringIO *s, sp_RbVal v, int is_puts) {SP_GC_ROOT(s);SP_GC_ROOT_RBVAL(v);
+extern sp_RbVal (*sp_builtin_display_fn)(sp_RbVal v, int inspect, int *found);   /* the runtime's */
+extern sp_bool sp_display_to_s_first;
+/* ary_asked: puts already asked this value for to_ary (once, as CRuby) */
+static int64_t sio_write_val_a(sp_StringIO *s, sp_RbVal v, int is_puts, int ary_asked) {SP_GC_ROOT(s);SP_GC_ROOT_RBVAL(v);
+  /* a builtin class's to_s the program reopens (Integer's), as Kernel#puts
+     asks it (sp_poly_puts); an Array's elements are written each */
+  if (SP_UNLIKELY(sp_builtin_display_fn != NULL) && sp_display_to_s_first && !sp_rbval_is_string(v) && !(is_puts && sp_json_kind_fn && sp_json_kind_fn(v) == 1)) {
+    /* (puts asks an object for to_ary first, also an instance of a
+       subclass of the program's: CRuby writes that Array's lines) */
+    if (is_puts && v.tag == SP_TAG_OBJ && v.v.p) { sp_RbVal a = sp_poly_puts_operand(v); if (a.v.p != v.v.p) return sio_write_val_a(s, a, 1, 0); ary_asked = 1; }
+    int found = 0;
+    sp_RbVal r = sp_builtin_display_fn(v, 0, &found);
+    const char *rt = found ? sp_rbval_string_bytes(r) : NULL;
+    if (rt) { SP_GC_ROOT_RBVAL(r); return sio_write_ln(s, rt, (int64_t)sp_str_byte_len(rt), is_puts); }
+  }
   char ibuf[24];
   const char *t = NULL;
   size_t n = 0;
@@ -950,7 +996,7 @@ static int64_t sio_write_val(sp_StringIO *s, sp_RbVal v, int is_puts) {SP_GC_ROO
     case SP_TAG_NIL: break;  /* puts nil -> bare newline; print nil -> nothing */
     default:
       /* puts asks an object of the program's for to_ary first, as CRuby's does */
-      if (is_puts) { sp_RbVal a = sp_poly_puts_operand(v); if (a.v.p != v.v.p) return sio_write_val(s, a, 1); }
+      if (is_puts && !ary_asked) { sp_RbVal a = sp_poly_puts_operand(v); if (a.v.p != v.v.p) return sio_write_val_a(s, a, 1, 0); }
       if (is_puts && sp_json_kind_fn && sp_json_kind_fn(v) == 1) {
         /* an Array that holds itself is one "[...]" line, as Kernel#puts
            writes it (sp_poly_puts), not an endless flattening */
@@ -958,7 +1004,7 @@ static int64_t sio_write_val(sp_StringIO *s, sp_RbVal v, int is_puts) {SP_GC_ROO
         int pm = sp_poly_recur_push(SP_POLY_RECUR_PUTS, v.v.p, NULL);
         int64_t w = 0;
         sp_int len = sp_json_len_fn(v);
-        for (sp_int i = 0; i < len; i++) w += sio_write_val(s, sp_json_aref_fn(v, i), 1);
+        for (sp_int i = 0; i < len; i++) w += sio_write_val_a(s, sp_json_aref_fn(v, i), 1, 0);
         sp_poly_recur_pop(pm);
         return w;  /* elements each terminated their own line */
       }
@@ -971,15 +1017,17 @@ static int64_t sio_write_val(sp_StringIO *s, sp_RbVal v, int is_puts) {SP_GC_ROO
   return sio_write_ln(s, t, (int64_t)n, is_puts);
 }
 
+static int64_t sio_write_val(sp_StringIO *s, sp_RbVal v, int is_puts) { return sio_write_val_a(s, v, is_puts, 0); }
+
 /* print asks for the write side before its values, which may write
    nothing (print(nil)), as CRuby's does; puts does not ask for an empty one */
-void sp_StringIO_print_v1(sp_StringIO *s, sp_RbVal a) {SP_GC_ROOT(s); sio_check_writable(s); sio_write_val(s, a, 0); sio_print_ors(s); }
+void sp_StringIO_print_v1(sp_StringIO *s, sp_RbVal a) {SP_GC_ROOT(s); if (sio_through(s)) { sio_thru_vals(s, 1, &a, 0); sio_thru_ors(s); return; } sio_check_writable(s); sio_write_val(s, a, 0); sio_print_ors(s); }
 /* the later values stay rooted while an earlier one's write waits */
-void sp_StringIO_print_v2(sp_StringIO *s, sp_RbVal a, sp_RbVal b) {SP_GC_ROOT(s);SP_GC_ROOT_RBVAL(b); sio_check_writable(s); sio_write_val(s, a, 0); sio_write_val(s, b, 0); sio_print_ors(s); }
-void sp_StringIO_print_v3(sp_StringIO *s, sp_RbVal a, sp_RbVal b, sp_RbVal c2) {SP_GC_ROOT_RBVAL(b);SP_GC_ROOT_RBVAL(c2);SP_GC_ROOT(s); sio_check_writable(s); sio_write_val(s, a, 0); sio_write_val(s, b, 0); sio_write_val(s, c2, 0); sio_print_ors(s); }
-void sp_StringIO_puts_v1(sp_StringIO *s, sp_RbVal a) { sio_write_val(s, a, 1); }
-void sp_StringIO_puts_v2(sp_StringIO *s, sp_RbVal a, sp_RbVal b) {SP_GC_ROOT_RBVAL(b); sio_write_val(s, a, 1); sio_write_val(s, b, 1); }
-void sp_StringIO_puts_v3(sp_StringIO *s, sp_RbVal a, sp_RbVal b, sp_RbVal c2) {SP_GC_ROOT_RBVAL(b);SP_GC_ROOT_RBVAL(c2); sio_write_val(s, a, 1); sio_write_val(s, b, 1); sio_write_val(s, c2, 1); }
+void sp_StringIO_print_v2(sp_StringIO *s, sp_RbVal a, sp_RbVal b) {SP_GC_ROOT(s);SP_GC_ROOT_RBVAL(b); if (sio_through(s)) { sp_RbVal v[2] = { a, b }; sio_thru_vals(s, 2, v, 0); sio_thru_ors(s); return; } sio_check_writable(s); sio_write_val(s, a, 0); sio_write_val(s, b, 0); sio_print_ors(s); }
+void sp_StringIO_print_v3(sp_StringIO *s, sp_RbVal a, sp_RbVal b, sp_RbVal c2) {SP_GC_ROOT_RBVAL(b);SP_GC_ROOT_RBVAL(c2);SP_GC_ROOT(s); if (sio_through(s)) { sp_RbVal v[3] = { a, b, c2 }; sio_thru_vals(s, 3, v, 0); sio_thru_ors(s); return; } sio_check_writable(s); sio_write_val(s, a, 0); sio_write_val(s, b, 0); sio_write_val(s, c2, 0); sio_print_ors(s); }
+void sp_StringIO_puts_v1(sp_StringIO *s, sp_RbVal a) { if (sio_through(s)) { sio_thru_vals(s, 1, &a, 1); return; } sio_write_val(s, a, 1); }
+void sp_StringIO_puts_v2(sp_StringIO *s, sp_RbVal a, sp_RbVal b) {SP_GC_ROOT_RBVAL(b); if (sio_through(s)) { sp_RbVal v[2] = { a, b }; sio_thru_vals(s, 2, v, 1); return; } sio_write_val(s, a, 1); sio_write_val(s, b, 1); }
+void sp_StringIO_puts_v3(sp_StringIO *s, sp_RbVal a, sp_RbVal b, sp_RbVal c2) {SP_GC_ROOT_RBVAL(b);SP_GC_ROOT_RBVAL(c2); if (sio_through(s)) { sp_RbVal v[3] = { a, b, c2 }; sio_thru_vals(s, 3, v, 1); return; } sio_write_val(s, a, 1); sio_write_val(s, b, 1); sio_write_val(s, c2, 1); }
 /* print and puts past three arguments: the :rest binding hands over a count
    and the boxed arguments, each rooted while the ones before it are written */
 static int64_t sio_write_vals(sp_StringIO *s, sp_int n, sp_RbVal *v, int is_puts) {SP_GC_ROOT(s);
@@ -989,8 +1037,10 @@ static int64_t sio_write_vals(sp_StringIO *s, sp_int n, sp_RbVal *v, int is_puts
   for (sp_int i = 0; i < n; i++) w += sio_write_val(s, v[i], is_puts);
   return w;
 }
-void sp_StringIO_print_va(sp_StringIO *s, sp_int n, sp_RbVal *v) {SP_GC_ROOT(s); sio_check_writable(s); sio_write_vals(s, n, v, 0); sio_print_ors(s); }
-void sp_StringIO_puts_va(sp_StringIO *s, sp_int n, sp_RbVal *v) { if (n == 0) sp_StringIO_puts_empty(s); else sio_write_vals(s, n, v, 1); }  /* (puts(*[]) writes a newline, as puts does) */
+void sp_StringIO_print_va(sp_StringIO *s, sp_int n, sp_RbVal *v) {SP_GC_ROOT(s);
+  /* (print with no argument hands $_ to write, as CRuby's does: here nil) */
+  if (sio_through(s)) { sp_RbVal nil = sp_box_nil(); if (n == 0) sio_thru_vals(s, 1, &nil, 0); else sio_thru_vals(s, n, v, 0); sio_thru_ors(s); return; } sio_check_writable(s); sio_write_vals(s, n, v, 0); sio_print_ors(s); }
+void sp_StringIO_puts_va(sp_StringIO *s, sp_int n, sp_RbVal *v) { if (n == 0) sp_StringIO_puts_empty(s); else if (sio_through(s)) sio_thru_vals(s, n, v, 1); else sio_write_vals(s, n, v, 1); }  /* (puts(*[]) writes a newline, as puts does) */
 sp_int sp_StringIO_write_va(sp_StringIO *s, sp_int n, sp_RbVal *v) { if (n > 0) sio_check_writable(s); return sio_write_vals(s, n, v, 0); }  /* write(nil) writes nothing, but asks first */
 /* read(len, buffer) and argument lists use the same read operation. */
 const char *sp_StringIO_read_va(sp_StringIO *s, sp_int n, sp_RbVal *v) {

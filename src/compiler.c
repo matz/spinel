@@ -840,6 +840,7 @@ void comp_free(Compiler *c) {
   codegen_caches_free(c);
   codegen_call_caches_free(c);
   codegen_poly_plan_caches_free(c);
+  poll_plan_free(c);
   analyze_cls_caches_free(c);
   analyze_util_caches_free(c);
   an_new_call_idx_free(c);
@@ -5640,6 +5641,18 @@ void comp_add_sg_inh(ClassInfo *ci, const char *name) {
   ci->sg_inh[ci->nsg_inh++] = sp_xstrdup(name);
 }
 int comp_is_sg_reader(ClassInfo *ci, const char *name) { return name_list_has(ci->sg_readers, ci->nsg_readers, name); }
+/* See compiler.h. */
+int comp_sg_counts_at_run(const NodeTable *nt, const char *name, int argc, const int *argv) {
+  int splat = 0;
+  if (!name || !argv) return 0;
+  if (name_is_plain_setter(name)) return argc == 1 && nt_kind(nt, argv[0]) == NK_SplatNode && nt_ref(nt, argv[0], "expression") >= 0;
+  for (int i = 0; i < argc; i++) {
+    NodeKind k = nt_kind(nt, argv[i]);
+    if (k == NK_ForwardingArgumentsNode || (k == NK_SplatNode && nt_ref(nt, argv[i], "expression") < 0)) return 0;
+    splat |= k == NK_SplatNode;
+  }
+  return splat;
+}
 int comp_is_sg_writer(ClassInfo *ci, const char *name) { return name_list_has(ci->sg_writers, ci->nsg_writers, name); }
 
 void comp_add_alias_from(ClassInfo *ci, const char *new_name, const char *old_name, int alias_node) {
@@ -7333,7 +7346,7 @@ int comp_self_class_root(Compiler *c, int recv) {
   if (recv < 0 || nt_kind(nt, recv) != NK_CallNode || !nt_name_is(nt, recv, SYM_CLASS) ||
       nt_ref(nt, recv, "arguments") >= 0 || nt_ref(nt, recv, "block") >= 0) return -1;
   int self = nt_ref(nt, recv, "receiver");
-  if (self < 0 || nt_kind(nt, self) != NK_SelfNode || nt_int(nt, self, "ie_self", 0) ||
+  if (self < 0 || nt_kind(nt, self) != NK_SelfNode || nt_pass_flag(nt, self, NT_PF_IE_SELF) ||
       nt_int(nt, self, "ie_rself", 0)) return -1;
   const Scope *s = comp_scope_of(c, self);
   int k = s && !s->is_cmethod ? s->class_id : -1;

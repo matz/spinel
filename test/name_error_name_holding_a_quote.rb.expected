@@ -7,3 +7,18 @@ quote last: NoMethodError :"a'" undefined method 'a'' for an instance of Object
 quote first: NoMethodError :"'a" undefined method ''a' for an instance of Object
 the message's own words: NoMethodError :"a' for b" undefined method 'a' for b' for an instance of Object
 an ordinary name: NoMethodError :plain undefined method 'plain' for an instance of Object
+odd receiver: send: NoMethodError :plain undefined method 'plain' for an instance of X' for Y
+odd receiver: literal send: NoMethodError :plain undefined method 'plain' for an instance of X' for Y
+odd receiver: boxed send: NoMethodError :plain undefined method 'plain' for an instance of X' for Y
+odd receiver: public_send of a private: NoMethodError :hidden private method 'hidden' called for an instance of X' for Y
+odd receiver: a call: NoMethodError :plain undefined method 'plain' for an instance of X' for Y
+odd receiver: a quoted name: NoMethodError :"a'b" undefined method 'a'b' for an instance of X' for Y
+odd receiver: a name with the message's own words: NoMethodError :"a' for b" undefined method 'a' for b' for an instance of X' for Y
+odd class: send: NoMethodError :plain undefined method 'plain' for class X' for Y
+odd receiver: each: NoMethodError :each undefined method 'each' for an instance of X' for Y
+odd receiver: plus: NoMethodError :+ undefined method '+' for an instance of X' for Y
+main capture, the message's own words: :"a' for b"
+object capture, the message's own words: NameError :"a' for b" undefined method 'a' for b' for class 'Object'
+a later capture: :zzz
+the walk itself: NoMethodError :each undefined method 'each' for an instance of Object
+a later send: NoMethodError :plain undefined method 'plain' for an instance of Object

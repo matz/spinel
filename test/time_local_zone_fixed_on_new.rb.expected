@@ -1,0 +1,14 @@
+local: -18000 EST false 19:0:0.0
+mktime: -18000 EST false 19:0:0.0
+new: -18000 EST false 19:0:0.0
+str: -18000 EST false 19:0:0.0
+frac: -18000 EST false 19:0:1.500000000
+usec: -18000 EST false 19:0:1.500000000
+usec_f: -18000 EST false 19:0:1.500000500
+parse: -18000 EST false 19:0:0.0
+xml: -18000 EST false 19:0:0.250000000
+std: -18000 EST false 1:30:0.0
+dst: -14400 EDT true 1:30:0.0
+at: 0 UTC false 0:0:0.0
+dup: -18000 EST false 19:0:0.0
+plus: 0 UTC false 0:0:1.0

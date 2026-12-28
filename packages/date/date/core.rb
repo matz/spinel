@@ -1535,11 +1535,13 @@ class Date
     if Integer === step && instance_of?(Date) && limit.instance_of?(Date) && step != 0 && !@day_fraction && limit.day_fraction == 0
       limit_jd = limit.jd
       sg = @start
+      # (jd is an Integer here, but a boxed one where step is boxed: Integer()
+      # keeps @jd an unboxed one for every Date of the program)
       if step > 0
         jd = @jd
         while jd <= limit_jd
           obj = Date.allocate
-          obj.set_jd_start(jd, sg)
+          obj.set_jd_start(Integer(jd), sg)
           yield obj
           jd += step
         end
@@ -1547,7 +1549,7 @@ class Date
         jd = @jd
         while jd >= limit_jd
           obj = Date.allocate
-          obj.set_jd_start(jd, sg)
+          obj.set_jd_start(Integer(jd), sg)
           yield obj
           jd += step
         end

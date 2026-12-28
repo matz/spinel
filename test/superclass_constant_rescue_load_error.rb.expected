@@ -1,0 +1,14 @@
+1
+2
+JSON::ParserError
+"m"
+MyErr
+3
+Fast
+[3]
+Slow
+"r"
+RangeError
+4
+"g"
+JSON::GeneratorError

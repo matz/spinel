@@ -512,25 +512,17 @@ static sp_RbVal fx_to_enum_b(sp_RbVal recv, int argc, sp_RbVal *argv, const FxBl
   sp_gc_wb(d);
   d->args = a;
   d->size = sz;
-  const char *label = meth;
-  SP_GC_ROOT_STR(label);
-  if (argc > 1) {
-    const char *in = "";
-    SP_GC_ROOT_STR(in);
-    for (sp_int i = 0; i < a->len; i++) {
-      const char *x = sp_poly_inspect(a->data[i]);
-      SP_GC_ROOT_STR(x);
-      if (kw && i == a->len - 1) x = sp_str_from_bytes(x + 1, sp_str_byte_len(x) - 2);   /* the braces off the keywords */
-      in = sp_sprintf("%s%s%s", in, i ? ", " : "", x);
-    }
-    label = sp_sprintf("%s(%s)", meth, in);
-  }
   sp_RbVal size = sp_box_nil();
   SP_GC_ROOT_RBVAL(size);
   if (sz) size = sp_box_proc(sp_proc_new((void *)fx_toenum_size_fn, d, sp_bm_cap_scan));
   sp_Enumerator *e = sp_Enumerator_new_gen(fx_fiber_body, d, size);
   SP_GC_ROOT(e);
-  sp_enum_with_src(e, recv, label);
+  sp_enum_with_src(e, recv, meth);
+  if (a->len > 0) {
+    if (kw) sp_enum_set_insp(e, recv, d->meth, -a->len, sp_box_poly_array(a));
+    else if (a->len == 1) sp_enum_set_insp(e, recv, d->meth, 1, a->data[0]);
+    else sp_enum_set_insp(e, recv, d->meth, a->len, sp_box_poly_array(a));
+  }
   e->yields_pair = SP_PAIR_PACKED;
   return sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
 }

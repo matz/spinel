@@ -24,43 +24,17 @@ SP_RT_EM_NOEXC_REPORT_LIB = lib/wasm32-emscripten/libspinel_rt_noexc_report.a
 SP_RT_EM_NOGC_LIB = lib/wasm32-emscripten/libspinel_rt_nogc.a
 SP_RT_EM_NOEXC_NOGC_LIB = lib/wasm32-emscripten/libspinel_rt_noexc_nogc.a
 
-# $(call em_rt_variant,DIR,ARCHIVE,FLAGS): the objects of one archive under
-# build/DIR, compiled with FLAGS, and the archive itself.
-define em_rt_variant
-build/$(1)/regexp/%.o: lib/regexp/%.c $$(RE_HDRS)
-	@mkdir -p $$(@D)
-	$$(EMCC) -c $$(COPT) $$(CROSS_SEC_FLAGS) $$(RE_CASE_FLAGS) $(3) -Ilib/regexp -Ilib/regexp/shim $$< -o $$@
-
-build/$(1)/emscripten/%.o: lib/emscripten/%.c
-	@mkdir -p $$(@D)
-	$$(EMCC) -c $$(COPT) -Wno-all $$(CROSS_SEC_FLAGS) $(3) -Ilib $$< -o $$@
-
-build/$(1)/%.o: lib/%.c $$(RT_HDRS)
-	@mkdir -p $$(@D)
-	$$(EMCC) -c $$(COPT) -Wno-all $$(CROSS_SEC_FLAGS) $(3) -Ilib -Ilib/regexp -Ilib/regexp/shim $$< -o $$@
-
-$(2): $$(patsubst lib/regexp/%.c,build/$(1)/regexp/%.o,$$(RE_SRC)) \
-      $$(patsubst lib/emscripten/%.c,build/$(1)/emscripten/%.o,$$(EM_SHIM_SRC)) \
-      $$(addprefix build/$(1)/,$$(addsuffix .o,$$(RT_MEMBERS)))
-	@mkdir -p $$(@D)
-	rm -f $$@ && $$(EMAR) rcs $$@ $$^
-endef
-
-$(eval $(call em_rt_variant,wasm32-emscripten,$(SP_RT_EM_LIB),$(EM_CFLAGS)))
-$(eval $(call em_rt_variant,wasm32-emscripten-noexc,$(SP_RT_EM_NOEXC_LIB),$(EM_NOEXC_CFLAGS)))
-$(eval $(call em_rt_variant,wasm32-emscripten-noexc-report,$(SP_RT_EM_NOEXC_REPORT_LIB),$(EM_NOEXC_CFLAGS) -DSP_EXC_ABORT_REPORT))
-$(eval $(call em_rt_variant,wasm32-emscripten-nogc,$(SP_RT_EM_NOGC_LIB),$(EM_CFLAGS) $(NOGC_DEF)))
-$(eval $(call em_rt_variant,wasm32-emscripten-noexc-nogc,$(SP_RT_EM_NOEXC_NOGC_LIB),$(EM_NOEXC_CFLAGS) $(NOGC_DEF)))
+$(eval $(call CROSS_RT_VARIANT,EMCC,EMAR,emscripten,EM_SHIM_SRC,,wasm32-emscripten,$(SP_RT_EM_LIB),$(EM_CFLAGS),))
+$(eval $(call CROSS_RT_VARIANT,EMCC,EMAR,emscripten,EM_SHIM_SRC,,wasm32-emscripten-noexc,$(SP_RT_EM_NOEXC_LIB),$(EM_NOEXC_CFLAGS),))
+$(eval $(call CROSS_RT_VARIANT,EMCC,EMAR,emscripten,EM_SHIM_SRC,,wasm32-emscripten-noexc-report,$(SP_RT_EM_NOEXC_REPORT_LIB),$(EM_NOEXC_CFLAGS) -DSP_EXC_ABORT_REPORT,))
+$(eval $(call CROSS_RT_VARIANT,EMCC,EMAR,emscripten,EM_SHIM_SRC,,wasm32-emscripten-nogc,$(SP_RT_EM_NOGC_LIB),$(EM_CFLAGS) $(NOGC_DEF),))
+$(eval $(call CROSS_RT_VARIANT,EMCC,EMAR,emscripten,EM_SHIM_SRC,,wasm32-emscripten-noexc-nogc,$(SP_RT_EM_NOEXC_NOGC_LIB),$(EM_NOEXC_CFLAGS) $(NOGC_DEF),))
 
 # the bundled packages, as for wasm32-wasi: openssl is glue over a system
 # libssl, ffi over libffi, pty over a pseudo-terminal, none of which is here
 BUNDLED_NATIVE_EM_OBJS = $(patsubst %.o,%_em.o,$(filter-out packages/openssl/% packages/ffi/% packages/pty/%,$(BUNDLED_NATIVE_OBJS)))
 BUNDLED_NATIVE_EM_NOEXC_OBJS = $(patsubst %_em.o,%_em_noexc.o,$(BUNDLED_NATIVE_EM_OBJS))
-PKG_EM_HDRS = lib/spinel/runtime.h lib/sp_string.h lib/sp_dtoa.h lib/sp_alloc.h lib/sp_gc.h lib/sp_types.h lib/sp_setjmp.h
-packages/%_em.o: packages/%.c $(PKG_EM_HDRS)
-	$(EMCC) -c $(COPT) -Wno-all $(CROSS_SEC_FLAGS) $(EM_CFLAGS) -Ilib -I$(@D) $< -o $@
-packages/%_em_noexc.o: packages/%.c $(PKG_EM_HDRS)
-	$(EMCC) -c $(COPT) -Wno-all $(CROSS_SEC_FLAGS) $(EM_NOEXC_CFLAGS) -Ilib -I$(@D) $< -o $@
+$(eval $(call CROSS_PKG_RULES,em,EMCC,EM_CFLAGS,EM_NOEXC_CFLAGS,))
 
 emscripten-rt: $(SP_RT_EM_LIB) $(SP_RT_EM_NOEXC_LIB) $(SP_RT_EM_NOEXC_REPORT_LIB) $(SP_RT_EM_NOGC_LIB) $(SP_RT_EM_NOEXC_NOGC_LIB) \
                $(BUNDLED_NATIVE_EM_OBJS) $(BUNDLED_NATIVE_EM_NOEXC_OBJS)

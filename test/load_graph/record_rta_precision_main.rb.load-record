@@ -1,0 +1,36 @@
+load record: 16 points, 1 regions
+r0 #0 f0 ProgramNode line 8
+r0 #1 f0 ClassNode RtaPrecTarget line 8
+  r0 #2 f0 SingletonClassNode line 9
+    r0 #3 f0 CallNode private line 10
+    r0 #4 f0 DefNode helper_v line 12
+  r0 #5 f0 DefNode compute line 15
+  r0 #6 f0 DefNode [] line 16
+  r0 #7 f0 DefNode run line 17
+r0 #8 f0 LocalVariableWriteNode m line 20
+r0 #9 f0 LocalVariableWriteNode arr line 21
+r0 #10 f0 LocalVariableWriteNode x0 line 22
+r0 #11 f0 ClassNode RtaPrecTarget line 24
+  r0 #12 f0 DefNode compute line 25
+  r0 #13 f0 DefNode [] line 26
+  r0 #14 f0 DefNode run line 27
+r0 #15 f0 CallNode puts line 30
+class RtaPrecTarget: body#1 body#11
+entity RtaPrecTarget: owner main leaf RtaPrecTarget
+const RtaPrecTarget: write#1
+visibility in #2: vis#3 private
+RtaPrecTarget.helper_v: def#4 private end=yes
+RtaPrecTarget.compute: def#5 runs=#15 def#12 runs=#15 end=yes
+RtaPrecTarget.[]: def#6 runs=#15 def#13 runs=#15 end=yes
+RtaPrecTarget#run: def#7 runs=#15 def#14 runs=#15 end=yes
+versions RtaPrecTarget.compute: def#5..#12 seen=def#5, def#12..end seen=def#12; 2 of the name
+versions RtaPrecTarget.[]: def#6..#13 seen=def#6, def#13..end seen=def#13; 2 of the name
+versions RtaPrecTarget#run: def#7..#14 seen=def#7 idle, def#14..end seen=def#14; 2 of the name
+post: after #15
+extent def helper_v line 12: from=#15 sure=never count=many kept=no
+extent def compute line 15: from=#15 sure=never count=many kept=no
+extent def [] line 16: from=#15 sure=never count=many kept=no
+extent def run line 17: from=#15 sure=never count=many kept=no
+extent def compute line 25: from=#15 sure=never count=many kept=no
+extent def [] line 26: from=#15 sure=never count=many kept=no
+extent def run line 27: from=#15 sure=never count=many kept=no

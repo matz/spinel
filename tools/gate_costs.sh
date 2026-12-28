@@ -26,6 +26,7 @@
 set -u
 set -o pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+. "$ROOT/tools/lib_test.sh"
 cd "$ROOT" || exit 2
 NEW=$ROOT/bin/spinel
 [ -x "$NEW" ] || { echo "gate-costs: build bin/spinel first" >&2; exit 2; }
@@ -37,7 +38,7 @@ SHA=$(git rev-parse --verify -q "$REV^{commit}") || { echo "gate-costs: skipped 
 if [ "$SHA" = "$(git rev-parse HEAD)" ] && git diff --quiet HEAD -- src lib 2>/dev/null; then
   echo "gate-costs: skipped (this tree is the reference ${SHA:0:9})"; exit 0
 fi
-JOBS=${GATE_COST_JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu)}
+JOBS=${GATE_COST_JOBS:-$(sp_nproc)}
 REFT=$ROOT/build/costref/$SHA
 # one builder at a time per revision (flock on fd 8, dropped when we exit)
 mkdir -p "$ROOT/build/costref"

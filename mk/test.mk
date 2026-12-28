@@ -1653,6 +1653,9 @@ cli-opts-test: $(SPINEL) $(SPINEL_TIMEOUT)
 # A class nothing names keeps none of its methods (#10592): each program in
 # test/reach lists the functions its C must not mention (`# absent:`) and
 # the ones it must (`# present:`), and runs to its .expected.
+# What a package's unreached methods leave out of the analysis is the same
+# whether the program is named from the current directory or by its whole
+# path: the C is one.
 reach-test: $(SPINEL) $(SP_RT_LIB)
 	@ok=1; tmp=$$(mktemp -d /tmp/spinel-reach.XXXXXX); \
 	for t in test/reach/*.rb; do \
@@ -1665,6 +1668,12 @@ reach-test: $(SPINEL) $(SP_RT_LIB)
 	  if $(SPINEL) "$$t" -o "$$tmp/p" >"$$tmp/b.out" 2>&1 && "$$tmp/p" >"$$tmp/r.out" 2>&1 && cmp -s "$$tmp/r.out" "$$t.expected"; then :; \
 	  else echo "reach-test: FAIL ($$t did not build or printed other output)"; sed -n 1,5p "$$tmp/b.out" "$$tmp/r.out"; ok=0; fi; \
 	done; \
+	t=test/range_percent_date_boxed.rb; \
+	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/rel.c" >"$$tmp/b.out" 2>&1 && \
+	   $(SPINEL) "$(CURDIR)/$$t" -c --no-line-map -o "$$tmp/abs.c" >"$$tmp/b.out" 2>&1; then \
+	  sed 's#$(CURDIR)/##g' "$$tmp/rel.c" >"$$tmp/rel1.c"; sed 's#$(CURDIR)/##g' "$$tmp/abs.c" >"$$tmp/abs1.c"; \
+	  cmp "$$tmp/rel1.c" "$$tmp/abs1.c" || { echo "reach-test: FAIL ($$t: the C depends on how the file is named)"; ok=0; }; \
+	else echo "reach-test: FAIL ($$t: no C)"; sed -n 1,5p "$$tmp/b.out"; ok=0; fi; \
 	rm -rf "$$tmp"; \
 	[ $$ok = 1 ] && echo "reach-test: pass" || exit 1
 

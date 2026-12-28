@@ -49865,6 +49865,19 @@ static int splat_disp_resolve(Compiler *c, int id, const int *argv, int argc,
   return 1;
 }
 
+/* Does the keyword hash `kwh` with a `**` operand always hold a key: a written pair beside it, a `**{k: v}`, or the
+   branch split_kwsplat_calls runs for a hash that is not empty? */
+static int kwh_never_empty(const NodeTable *nt, int kwh) {
+  if (nt_int(nt, kwh, "kwsplit_full", 0)) return 1;
+  int ne = 0;
+  const int *el = nt_arr(nt, kwh, "elements", &ne);
+  for (int e = 0; e < ne; e++) {
+    if (nt_kind(nt, el[e]) != NK_AssocSplatNode) return 1;
+    int v = nt_ref(nt, el[e], "value"), vn = 0;
+    if (v >= 0 && nt_kind(nt, v) == NK_HashNode && nt_arr(nt, v, "elements", &vn) && vn > 0 && !nt_hash_has_splat(nt, v)) return 1;
+  }
+  return 0;
+}
 /* Account for one user scope's positional/keyword/rest arity in the dispatch
    range. Returns 0 when the scope cannot be covered by fixed-length arms. */
 static int splat_widen_one_scope(Compiler *c, const NodeTable *nt, Scope *s, SplatDispPlan *P) {
@@ -49947,13 +49960,13 @@ static int splat_disp_widen_user_scopes(Compiler *c, SplatDispPlan *P) {
         continue;
       }
       /* (a name of splat_builtin_arity's is read to the builtin's count where the dispatch declines: the
-         method would get a nil for an element there is not, or lose one there is. A call with a `**` operand
-         is left to the `**` split.) */
+         method would get a nil for an element there is not, or lose one there is. A `**` operand that may be
+         empty is left to the `**` split, whose branches come back here.) */
       int cn = 0;
       const int *cv = nt_call_args(nt, id, &cn);
       int kwh = nt_argv_kwh(nt, cv, cn);
       if (!sp_streq(cnm, "[]") &&
-          (splat_builtin_arity(cnm) < 0 || P->odyn || (kwh >= 0 && nt_hash_has_splat(nt, kwh)))) return 0;
+          (splat_builtin_arity(cnm) < 0 || P->odyn || (kwh >= 0 && nt_hash_has_splat(nt, kwh) && !kwh_never_empty(nt, kwh)))) return 0;
     }
     if (!splat_widen_one_scope(c, nt, s, P)) return 0;
   }
@@ -50051,9 +50064,11 @@ static void splat_disp_hold_operands(Compiler *c, SplatDispPlan *P, const int *a
       fargs[k] = kwb_explicit(nt, kwb_rows[P->krow][1], kwb_rows[P->krow][2], fargs[k], sc);
       continue;
     }
+    int never_empty = kwh_never_empty(nt, argv[k]);
     int as = nt_new_node(nt, "AssocSplatNode");
     nt_node_set_ref(nt, as, "value", fargs[k]);
     fargs[k] = nt_new_node(nt, "KeywordHashNode");
+    if (never_empty) nt_node_set_int(nt, fargs[k], "kwsplit_full", 1);
     nt_node_set_arr(nt, fargs[k], "elements", &as, 1);
   }
 }
@@ -50179,8 +50194,9 @@ static int splat_disp_build_len_arm(Compiler *c, const SplatDispPlan *P, const i
   nt_node_set_ref(nt, cl, "block",
                   P->fwd_blk && !(P->del_blk && m != 1 && !P->nuser) ? nt_clone_subtree(nt, P->blk) :
                   P->vob ? (m == 0 ? P->blk : P->vob_test && P->bxl ? nt_clone_subtree(nt, P->blk) : -1) :
-                  P->blk >= 0 && (m == 1 || P->odyn || P->dyn_blk || P->ctor >= 0) ?
-                  (P->bxh >= 0 || P->dyn_blk || P->ctor_convert ? nt_clone_subtree(nt, P->blk) : P->blk) : -1);
+                  /* (a method of the program's takes the block with any count) */
+                  P->blk >= 0 && (m == 1 || P->odyn || P->dyn_blk || P->ctor >= 0 || P->nuser) ?
+                  (P->bxh >= 0 || P->dyn_blk || P->ctor_convert || P->nuser ? nt_clone_subtree(nt, P->blk) : P->blk) : -1);
   if (nt_int(nt, id, "tf_wait", 0) == 1 && nt_ref(nt, cl, "block") >= 0) nt_node_set_int(nt, cl, "tf_wait", 1);
   nt_node_set_ref(nt, cl, "arguments", m > 0 ? ast_args(nt, args, m) : -1);
   if (m == 1 && nt_ref(nt, cl, "block") < 0 && !nt_int(nt, cl, "dyn_arm", 0) &&
@@ -51113,6 +51129,13 @@ static void split_kwsplat_calls(Compiler *c, int from) {
         ok &= nt_kind(nt, bk) == NK_BlockArgumentNode &&
               kwsplit_own_param(nt, par, n0, bk, nt_ref(nt, bk, "expression"), "block", NK_BlockParameterNode);
     }
+    /* (any other list of a name the splat dispatch reads to a builtin's count (splat_builtin_arity): held as `[*a]`
+       ahead of the hash, so both branches dispatch on its length. The splat is the last positional, as CRuby reads
+       one after the positionals that follow it.) */
+    int hold_list = !ok && own_splat && nspl0 == 1 && from == 0 && nt_kind(nt, args[n - 2]) == NK_SplatNode &&
+                    nt_ref(nt, args[n - 2], "expression") >= 0 && nt_ref(nt, id, "receiver") >= 0 &&
+                    anh_has(&kwrest, cnm) && splat_builtin_arity(cnm) >= 0;
+    if (hold_list) ok = 1;
     int ne = 0, el[16], dyn[16], ndyn = 0, full = 0, pairs = 0, splats = 0;
     const int *ev = nt_arr(nt, kh, "elements", &ne);
     if (!ev || ne < 1 || ne > 16) continue;
@@ -51207,7 +51230,8 @@ static void split_kwsplat_calls(Compiler *c, int from) {
     for (int i = 0; i < n - 1; i++)
       if (nt_kind(nt, args[i]) == NK_SplatNode) nspl++;
       else if (!splat_leaf_node(nt, args[i])) last_run = i;
-    if (nspl < 2) last_run = -1;   /* (CRuby 4.0 reads a call's one splat beside keywords after the positionals that follow it) */
+    if (hold_list) last_run = n;
+    else if (nspl < 2) last_run = -1;   /* (CRuby 4.0 reads a call's one splat beside keywords after the positionals that follow it) */
     for (int i = 0; i < n - 1; i++) {
       NodeKind ak = nt_kind(nt, args[i]);
       /* (the rest parameter, which no code reassigns: LW_REST_PARAM_WRITES) */

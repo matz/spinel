@@ -2126,11 +2126,13 @@ static int cmethod_step_unmodeled(Compiler *c, int k, int cm, int up, const char
     const int pf = scope_proc_form_of(c, up);
     if ((own || has_new) && !(cmethod_takes_self_cls(c, &c->scopes[pf >= 0 ? pf : up]) && cmethod_copy_for_new_only(c, up, k, stop))) return 1;
   }
+  mtab_enter(c);
   for (int j = c->scopes[cm].class_id, g = 0; j >= 0 && j != stop && g < c->nclasses; j = c->classes[j].parent, g++)
     for (int e = 0; e < c->classes[j].nextended_mods; e++) {
       int m = comp_method_in_class(c, c->classes[j].extended_mods[e], sym);
-      if (m >= 0 && c->scopes[m].def_node != c->scopes[cm].def_node) return 1;
+      if (m >= 0 && c->scopes[m].def_node != c->scopes[cm].def_node) { mtab_leave(c); return 1; }
     }
+  mtab_leave(c);
   return 0;
 }
 /* The parents of the wrapper `mi`, one per class that has the method, *n of them. NULL where there is none. The

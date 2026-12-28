@@ -131,6 +131,7 @@ extern SP_TLS unsigned char sp_pending_exc_flags;
 extern SP_TLS const char *sp_pending_exc_name;
 extern sp_RbVal (*sp_missing_name_fn)(sp_int);
 void sp_exc_stage_name_id(sp_int id);
+void sp_exc_stage_name_str(const char *nm);   /* NameError#name, a String */
 
 int sp_exc_cls_matches(const char *raised, const char *target);
 /* Does the builtin exception class `cid` descend from the builtin exception

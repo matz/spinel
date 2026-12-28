@@ -1,0 +1,49 @@
+true
+true
+true
+false
+true
+false
+true
+true
+true
+false
+true
+true
+false
+true
+true
+true
+false
+true
+["AA", true, true, false, false]
+[:AA, true, true, false, false]
+["String", true, true, false, false]
+["AF_INET", true, true, true, true]
+["NOPE", false, false, false, false]
+["Outer::BAR", true, true, false, false]
+["Constants::AF_INET", true, true, true, true]
+["::AA", true, true, true, true]
+["::NOPE", false, false, false, false]
+true
+1
+[Socket, true, true, false]
+[TCPSocket, true, true, false]
+[String, true, true, false]
+"wrong constant name lower"
+"lower"
+Socket
+"no implicit conversion of Integer into String"
+1
+1
+true
+true
+true
+true
+"uninitialized constant String::AF_INET"
+true
+true
+false
+true
+false
+true

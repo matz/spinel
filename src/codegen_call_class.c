@@ -1127,15 +1127,29 @@ static const char *builtin_const_defined_text(Compiler *c, int recv, int cls, co
   }
   char q[256];
   snprintf(q, sizeof q, "%s::%s", rn, nm);
-  int yes = builtin_class_id(q) != 0 || is_builtin_class_name(q) || is_builtin_module_name(q);
+  int yes = builtin_class_id(q) != 0 || is_builtin_class_name(q) || is_builtin_module_name(q) || is_builtin_exception_name(q);
   if (!yes && builtin_scoped_const_type(c, own && !sp_streq(rn, "Math") ? -1 : recv, rn, nm) != TY_UNKNOWN)
     yes = !(own && sp_streq(rn, "File") && !sp_streq(nm, "SEPARATOR") && !sp_streq(nm, "Separator") && !sp_streq(nm, "PATH_SEPARATOR") &&
             !sp_streq(nm, "ALT_SEPARATOR")) &&
           !(own && sp_streq(rn, "IO") && !(strncmp(nm, "SEEK_", 5) == 0 || sp_streq(nm, "READABLE") ||
                                            sp_streq(nm, "PRIORITY") || sp_streq(nm, "WRITABLE")));
+  /* (a socket class is an IO, whose constants and classes its lookup reaches) */
+  if (!yes && !own && cls < 0 && sp_feature_required("socket") && (is_socket_class_name(rn) || sp_streq(rn, "BasicSocket"))) {
+    snprintf(q, sizeof q, "IO::%s", nm);
+    yes = builtin_class_id(q) != 0 || is_builtin_class_name(q) || is_builtin_module_name(q) || is_builtin_exception_name(q) ||
+          builtin_scoped_const_type(c, -1, "IO", nm) != TY_UNKNOWN;
+  }
   if (!yes) return NULL;
   snprintf(buf, size, "1");
   return buf;
+}
+/* The class a path given to const_defined? on receiver class cls starts from: for a builtin the program does not
+   open, whose lookup ends in Object, Object, unless the first segment is a class of the builtin's own */
+static int const_defined_path_start(Compiler *c, int recv, int cls, const char *path, int own) {
+  const char *bn = own || cls > CG_UNTABLED ? NULL : const_node_builtin_name(c, recv), *e = path ? strstr(path, "::") : NULL;
+  char q[256];
+  if (!bn || !e || e == path || snprintf(q, sizeof q, "%s::%.*s", bn, (int)(e - path), path) >= (int)sizeof q) return cls;
+  return builtin_class_id(q) || is_builtin_class_name(q) || is_builtin_module_name(q) ? cls : CG_OBJECT;
 }
 /* Is a const_get / const_defined? inherit flag of kind K written as a
    literal (true, false, nil), so the compiler knows its truth? */
@@ -1246,7 +1260,7 @@ static int emit_const_defined_qual_path(Compiler *c, int cur, const char *path, 
    CLS: the answer as C, searching B's own constants alone where OWN. */
 static void emit_const_defined_answer(Compiler *c, int recv, int cls, const char *qm, int own, Buf *b) {
   if (qm && strstr(qm, "::") && cls != CG_NONE && !const_defined_basic_object_misses(c, recv, qm) &&
-      emit_const_defined_qual_path(c, cls, qm, own, 1, 0, b))
+      emit_const_defined_qual_path(c, const_defined_path_start(c, recv, cls, qm, own), qm, own, 1, 0, b))
     return;
   int yes = const_defined_from(c, cls, qm) && !const_defined_basic_object_misses(c, recv, qm);
   if (yes && own && cls != CG_NONE && !const_defined_own(c, cls, qm)) yes = 0;
@@ -2643,6 +2657,12 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
           return 1;
         }
       }
+      /* (Socket's constants are the system's: the run time's table answers, or raises its NameError) */
+      if (nt_kind(nt, recv) == NK_ConstantReadNode && nt_name_is(nt, recv, SYM_SOCKET) && sp_feature_required("socket") &&
+          !strstr(cg_qm, "::") && !const_name_is_wrong(cg_qm)) {
+        buf_printf(b, "sp_box_int(sp_sock_const_get(\"%s\"))", c_lit_text(cg_qm));
+        return 1;
+      }
       /* literal but unresolved: evaluate the receiver for side effects, then raise.
          CRuby qualifies "uninitialized constant" by a named module receiver
          (M::Missing) but not by Object/top-level; "wrong constant name" is never
@@ -2715,17 +2735,30 @@ static int emit_const_defined_call(Compiler *c, int id, Buf *b, int recv, int ar
   int path = recv >= 0 && nt_kind(nt, recv) == NK_ConstantPathNode;
   if (recv < 0 || argc < 1 || (path ? argc != 2 : nt_kind(nt, recv) != NK_ConstantReadNode) ||
       class_recv_user_cmethod(c, id, recv, "const_defined?") >= 0) return 0;
-  if (!path && nt_name_is(nt, recv, SYM_SOCKET) && sp_feature_required("socket")) {
+  if (!path && !g_cg.arm.sock_own && nt_name_is(nt, recv, SYM_SOCKET) && sp_feature_required("socket")) {
     if (argc > 2) return 0;
+    /* The table is Socket's own; with inherit, a name it lacks is asked of
+       the rest of the lookup (IO's, Object's). A wrong name has raised. */
+    const char *sn = vis_arg_name(nt, argv[0]);
+    int rest = sn && !const_name_is_wrong(sn);
     /* Hold the name across the flag. The runtime validates both literal
        and converted names after evaluation, preserving their byte length. */
     int tn = ++g_tmp;
     buf_puts(b, "({ ");
     emit_root_boxed_node(c, argv[0], tn, " ", b);
-    buf_printf(b, "sp_sock_const_defined_val(_t%d, ", tn);
+    int tf = ++g_tmp;
+    buf_printf(b, "sp_bool _t%d = ", tf);
     if (argc == 2) emit_cond(c, argv[1], b);
     else buf_puts(b, "1");
-    buf_puts(b, "); })");
+    buf_printf(b, "; sp_sock_const_defined_val(_t%d, _t%d)", tn, tf);
+    if (rest) {
+      buf_printf(b, " || (_t%d ? ", tf);
+      emit_const_defined_answer(c, recv, const_get_recv_class(c, id, recv), sn, 0, b);
+      buf_puts(b, " : ");
+      emit_const_defined_answer(c, recv, const_get_recv_class(c, id, recv), sn, 1, b);
+      buf_puts(b, ")");
+    }
+    buf_puts(b, "; })");
     return 1;
   }
   const char *qm = vis_arg_name(nt, argv[0]);
@@ -7308,7 +7341,7 @@ static int emit_cls_value_const_defined(Compiler *c, int id, const NodeTable *nt
   buf_printf(b, "((void)("); emit_expr_for_effect(c, recv, b);
   Buf qb = {0};
   if (lit0 && strstr(cn0, "::") && rk0c != CG_NONE && !(vci < 0 && const_defined_basic_object_misses(c, recv, cn0)) &&
-      emit_const_defined_qual_path(c, rk0c, cn0, 0, 1, 0, &qb)) {
+      emit_const_defined_qual_path(c, vci < 0 ? const_defined_path_start(c, recv, rk0c, cn0, 0) : rk0c, cn0, 0, 1, 0, &qb)) {
     buf_printf(b, "), %s)", qb.p);
     free(qb.p);
     return 1;

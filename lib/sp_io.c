@@ -4163,7 +4163,11 @@ sp_int sp_sock_const(const char *name) {
 
 sp_int sp_sock_const_get(const char *name) {
   const SpSockConst *entry = sp_sock_const_find(name);
-  if (!entry) sp_raise_cls("NameError", sp_sprintf("uninitialized constant Socket::%s", name));
+  if (!entry) {
+    const char *msg = sp_sprintf("uninitialized constant Socket::%s", name);
+    sp_exc_stage_recv(sp_box_class_name(SPL("Socket")));
+    sp_raise_cls("NameError", msg);
+  }
   return entry->value;
 }
 /* The name of the constant at I of the table, its value into *V; NULL past the end. */
@@ -4190,6 +4194,8 @@ sp_bool sp_sock_const_defined(const char *n) {
 
 static void sp_sock_wrong_name(const char *s) {
   const char *msg = sp_exc_cat(2, SPL("wrong constant name "), s);
+  sp_exc_stage_recv(sp_box_class_name(SPL("Socket")));
+  sp_exc_stage_name_str(s);
   sp_raise_cls("NameError", sp_exc_msg_given(msg));
 }
 

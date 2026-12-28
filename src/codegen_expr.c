@@ -3710,6 +3710,12 @@ static void bct_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *
     }
     buf_puts(def, "  return 0;\n }\n");
   }
+  /* (Socket's are the system's, in the run time's table) */
+  if (sp_feature_required("socket")) {
+    buf_puts(def, " if (sp_class_eq(k, ");
+    emit_builtin_class_value(c, "Socket", def);
+    buf_puts(def, ")) {\n  if (!sp_sock_const_defined(n)) return 0;\n  if (!def) *out = sp_box_int(sp_sock_const_get(n));\n  return 1;\n }\n");
+  }
   buf_puts(def, "  return 0;\n}\n");
   fzl_publish(literals);
 }

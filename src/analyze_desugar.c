@@ -7522,15 +7522,16 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
     if (!stash) continue;
     int recv = nt_ref(nt, id, "receiver");
     if (recv < 0) continue;
-    /* Socket's constants are the system's, not the program's: codegen asks its table by the name */
-    if (sp_streq(nm, "const_defined?") && nt_kind(nt, recv) == NK_ConstantReadNode &&
-        nt_name_is(nt, recv, SYM_SOCKET) && sp_feature_required("socket")) continue;
+    /* Socket's constants are the system's, not the program's: codegen asks its table by the name, and these arms,
+       which are Object's constants, where the inherit flag it holds is true (emit_sock_const_lookup) */
+    int sock = sp_streq(nm, "const_defined?") && nt_kind(nt, recv) == NK_ConstantReadNode &&
+               nt_name_is(nt, recv, SYM_SOCKET) && sp_feature_required("socket");
     if ((sp_streq(nm, "const_get") ? inst_get : inst_def) && !const_get_recv_is_module(c, id, recv)) continue;
     int args = nt_ref(nt, id, "arguments");
     if (args < 0) continue;
     int argc = 0; const int *argv = nt_arr(nt, args, "arguments", &argc);
     if (argc < 1 || !argv) continue;
-    int nrest = argc - 1;
+    int nrest = sock ? 0 : argc - 1;
     CgShared key;
     int shareable = cg_share_key(c, &pl, id, recv, nrest, nm, &key);
     /* a call given its arms in an earlier round offers them to the others */
@@ -7557,7 +7558,8 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
               (!nt_is_const_ref_kind(rvk0) || (rvk0 == NK_ConstantReadNode && builtin_owner_named(nt_str(nt, recv, "name"))));
     /* a const_defined? arm that does not build is dropped, which would answer
        false: only the one-argument form, whose arms all build, is taken */
-    if (sp_streq(nm, "const_defined?") && argc != 1) {
+    if (sock && (argc > 2 || (argc == 2 && (nt_kind(nt, argv[1]) == NK_FalseNode || nt_kind(nt, argv[1]) == NK_NilNode)))) continue;
+    if (sp_streq(nm, "const_defined?") && argc != 1 && !sock) {
       if (cbt && own_only && !nt_int(nt, id, "dyn_cbt", 0)) {
         free(cand); free(bstart); free(bk); free(atrk); bstart = bk = NULL; atrk = NULL;
         if (cg_cands_for_recv(c, &cs, const_get_recv_class(c, id, recv), 0, &cand, &bstart, &bk, &atrk) == 0) {
@@ -7633,6 +7635,18 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
           int dup = 0;
           for (int k = 0; k < ncand && !dup; k++) dup = sp_streq(cand[k], wn);
           if (!dup) cand[ncand++] = (char *)wn;
+        }
+      }
+      /* ...and the classes under it (JSON::ParserError) */
+      if (brn) {
+        size_t bl = strlen(brn);
+        cand = sp_xrealloc(cand, sizeof(char *) * (size_t)(ncand + nb + 1));
+        for (int w = 0; w < nb; w++) {
+          const char *wn = (br = builtin_class_at(w)) ? br->name : NULL;
+          if (!wn || strncmp(wn, brn, bl) || wn[bl] != ':' || wn[bl + 1] != ':' || strstr(wn + bl + 2, "::")) continue;
+          int dup = 0;
+          for (int k = 0; k < ncand && !dup; k++) dup = sp_streq(cand[k], wn + bl + 2);
+          if (!dup) cand[ncand++] = (char *)(wn + bl + 2);
         }
       }
     }

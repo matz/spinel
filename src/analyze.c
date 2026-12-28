@@ -56586,7 +56586,16 @@ static void rewrite_array_subclass_self_call(Compiler *c, int id) {
   MethodLookup ml = { .def_class = -1 };
   int ro = comp_arysub_reopen(c, k);
   if ((call_target(c, id, k, nm, 0, &ml) >= 0 && (ro < 0 || ml.def_class != ro)) || ml.kind == ML_ATTR) return;
-  if (!comp_arysub_builtin_name(c, id, k, nm)) return;
+  if (!comp_arysub_builtin_name(c, id, k, nm)) {
+    /* (one Hash takes from Enumerable, `zip(x)`, where no undef in the class takes it away. One with a splat keeps
+       the path that lays the splat out) */
+    const char *how = NULL;
+    int an = 0;
+    const int *av = nt_call_args(c->nt, id, &an);
+    if (!comp_ary_is_hash(c, k) || core_method_vis("Hash", nm, 1, &how) != 1 || !how || !sp_streq(how, "Enumerable") ||
+        cplan_undefined(c, k, 0, nm)) return;
+    for (int i = 0; i < an; i++) if (nt_kind(c->nt, av[i]) == NK_SplatNode) return;
+  }
   int self = arysub_node(c, "SelfNode", id);
   if (self >= 0) nt_node_set_ref((NodeTable *)c->nt, id, "receiver", self);
 }

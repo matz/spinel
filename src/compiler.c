@@ -8387,6 +8387,8 @@ static int main_call_site(Compiler *c, int call_id) {
    `def self.x`.) */
 static int toplevel_mod_method(Compiler *c, int k, const char *name, int mf_only) {
   int ci = c->toplevel_includes[k];
+  /* (Kernel's own function stands ahead of a module Kernel had before Object's include of it) */
+  if (!c->toplevel_extends[k] && elab_object_kernel_fn_ahead(c, ci, name)) return -1;
   int mi = call_target(c, -1, ci, name, CT_CAPTURE | CT_SHARED, NULL);
   if (mi >= 0) return mi;
   mi = call_target(c, -1, ci, name, CT_CMETHOD | CT_SHARED, NULL);

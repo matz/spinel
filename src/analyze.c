@@ -51262,6 +51262,16 @@ static void split_kwsplat_calls(Compiler *c, int from) {
        its to_proc adds is passed: the conversion runs, then the copy is built
        and tested. With any other `&` operand, or with two `**`, the Hash is
        built first. */
+    /* (the splat converts ahead of the block all the same: only an Array's elements are read after it) */
+    int late = -1;
+    if (list_late) {
+      int src = sd_hold(c, nt, hsc, id, "kwl", -1, nt_ref(nt, args[n - 2], "expression"), pre, &npre);
+      int kc = ast_const_read(nt, "Array"), sp = nt_new_node(nt, "SplatNode"), ary = nt_new_node(nt, "ArrayNode");
+      nt_node_set_ref(nt, sp, "expression", nt_clone_subtree(nt, src));
+      nt_node_set_arr(nt, ary, "elements", &sp, 1);
+      int is = sd_bcall(nt, "is_a?", nt_clone_subtree(nt, src), &kc, 1);
+      late = sd_hold(c, nt, hsc, id, "kwa", -1, sd_if(nt, is, src, ary), pre, &npre);
+    }
     if (simple) {
       int hc = sd_hold(c, nt, hsc, id, "kwh", -1, sd_bcall(nt, "__kw_hash", -1, (int[]){ nt_ref(nt, dyn[0], "value") }, 1), pre, &npre);
       nt_node_set_ref(nt, dyn[0], "value", hc);
@@ -51271,8 +51281,9 @@ static void split_kwsplat_calls(Compiler *c, int from) {
       c->uses_blk_conv = 1;
     }
     if (list_late) {
-      int ary = nt_new_node(nt, "ArrayNode"), sp = nt_new_node(nt, "SplatNode");
-      nt_node_set_arr(nt, ary, "elements", &args[n - 2], 1);
+      int ary = nt_new_node(nt, "ArrayNode"), sp = nt_new_node(nt, "SplatNode"), el = nt_new_node(nt, "SplatNode");
+      nt_node_set_ref(nt, el, "expression", late);
+      nt_node_set_arr(nt, ary, "elements", &el, 1);
       nt_node_set_ref(nt, sp, "expression", sd_hold(c, nt, hsc, id, "kws", n - 2, ary, pre, &npre));
       hargs[n - 2] = sp;
     }

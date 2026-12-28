@@ -11,3 +11,8 @@ p({ 1 => 2 }.delete(**h, &blk), { { k: 1 } => 3 }.delete(**h, &blk), { a: 1 }.de
 ints = { 1 => 2 }
 p del(ints, h, blk), del(ints, h, nil), ints
 p ints.delete(1, &blk), ints
+begin
+  del(ints.freeze, h, blk)
+rescue FrozenError => e
+  puts e.message
+end

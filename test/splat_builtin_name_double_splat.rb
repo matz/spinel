@@ -100,3 +100,29 @@ def del1(x, a, h, b) = x.delete(*a, **h, &b)
 none = ->(v) { [:none, v] }
 try("proc") { [del1([1], [5], {}, none), del1([1], [1], {}, nil), conv(own, [], {}, nil)] }
 try("proc hash") { [del1({ 1 => 2 }, [5], {}, none), del1({ 1 => 2 }, [1], {}, nil), del1({ 1 => 2 }, [], { k: 1 }, none)] }
+
+# but the splat is converted ahead of it: only an Array's elements are read after
+class Src
+  attr_accessor :v
+  def initialize(v) = @v = v
+  def to_a = [@v]
+end
+class Runs
+  def initialize(&f) = @f = f
+  def to_proc
+    @f.call
+    -> { :b }
+  end
+end
+class Held
+  attr_accessor :a
+  def initialize = @a = [1]
+  def go(x, h, b) = x.sub(*@a, **h, &b)
+end
+[{}, { k: 1 }].each do |h|
+  s = Src.new(1)
+  try("to_a #{h}") { conv(own, s, h, Runs.new { s.v = 9 }) }
+  i = Held.new
+  try("ivar #{h}") { [i.go(own, h, Runs.new { i.a << 2 }), i.go(own, h, Runs.new { i.a = [9] })] }
+  try("no array #{h}") { [conv(own, nil, h, Runs.new {}), conv(own, { a: 1 }, h, Runs.new {}), conv(own, 5, h, Runs.new {})] }
+end

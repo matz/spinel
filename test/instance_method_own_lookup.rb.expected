@@ -1,0 +1,3 @@
+[:mine, :inspect]
+[:mine, :to_s]
+[:module, :inspect]

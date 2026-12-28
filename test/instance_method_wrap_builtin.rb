@@ -68,3 +68,11 @@ class R
   define_method(:hash) { old.bind(self).call + 1 }
 end
 p R.new.hash
+
+# what the receiver runs before the capture still runs
+class Runs
+  def one = (puts("one"); Kernel.instance_method(:class)).bind_call(self)
+  def two = (puts("two"); Kernel.instance_method(:class)).bind(self).call
+  def paren = (Kernel.instance_method(:class)).bind_call(self)
+end
+p Runs.new.one, Runs.new.two, Runs.new.paren

@@ -43067,12 +43067,21 @@ int desugar_def_call_args(Compiler *c) {
   return changed;
 }
 static int def_at_top_level(const NodeTable *nt, int n0, int def);
+/* Does a statement of a class body define an instance method of this name? */
+static int body_defines(const NodeTable *nt, int body, const char *name) {
+  int bn = 0;
+  const int *b = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+  for (int i = 0; i < bn; i++)
+    if (nt_kind(nt, b[i]) == NK_DefNode && nt_ref(nt, b[i], "receiver") < 0 && sp_streq(nt_str(nt, b[i], "name"), name)) return 1;
+  return 0;
+}
 /* Can statement s of a class body, ahead of an instance_method(sym) in it, leave the class without a method sym of its
    own or a module's? (yes: a def of another name, a write of a value that makes no method, a declaration of literal
    names other than sym) */
 static int stmt_defines_other(const NodeTable *nt, int s, const char *sym) {
   NodeKind k = nt_kind(nt, s);
-  if (k == NK_DefNode) return nt_ref(nt, s, "receiver") >= 0 || !sp_streq(nt_str(nt, s, "name"), sym);
+  if (k == NK_DefNode)   /* (nor one that answers instance_method itself: `def self.instance_method(name)`) */
+    return nt_ref(nt, s, "receiver") >= 0 ? !sp_streq(nt_str(nt, s, "name"), "instance_method") : !sp_streq(nt_str(nt, s, "name"), sym);
   if (k == NK_LocalVariableWriteNode || k == NK_ConstantWriteNode || k == NK_InstanceVariableWriteNode) {
     int v = nt_ref(nt, s, "value");
     NodeKind vk = nt_kind(nt, v);
@@ -43114,11 +43123,14 @@ int desugar_root_instance_method(Compiler *c) {
       if (!sym || !builtin_object_method_known(sym)) continue;
       for (int j = 0; j < i && plain; j++) plain = stmt_defines_other(nt, b[j], sym);
       const char *cn = nt_str(nt, nt_ref(nt, m, "constant_path"), "name");
+      /* (a builtin class may have its own: String#to_s, Array#inspect) */
+      if (cn && (is_builtin_reopen(cn) || is_builtin_class_name(cn))) continue;
       for (int d = 0; d < n0 && plain && cn; d++) {
         NodeKind dk = nt_kind(nt, d);
         if (d != m && dk == NK_ClassNode) {
           const char *on = nt_str(nt, nt_ref(nt, d, "constant_path"), "name");
-          plain = on && !sp_streq(on, cn) && !is_object_base_name(on);
+          plain = on && !sp_streq(on, cn) && !is_object_base_name(on) &&
+                  !((sp_streq(on, "Module") || sp_streq(on, "Class")) && body_defines(nt, class_def_body(nt, d), "instance_method"));
         }
         else if (dk == NK_ModuleNode) {
           const char *on = nt_str(nt, nt_ref(nt, d, "constant_path"), "name");

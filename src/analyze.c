@@ -14016,7 +14016,12 @@ static int bam_self_root_call(Compiler *c, int id) {
   if (self < 0 || nt_kind(nt, self) != NK_SelfNode) return 0;
   for (int i = direct; i < an; i++)
     if (nt_kind(nt, av[i]) == NK_SplatNode || nt_kind(nt, av[i]) == NK_KeywordHashNode) return 0;
-  int cap = method_recv_node(c, um);
+  /* (self takes the receiver's place: only one that is the capture, or reads a variable, runs nothing of its own) */
+  um = nt_paren_single(nt, um);
+  int cap = um >= 0 ? method_recv_node(c, um) : -1;
+  NodeKind uk = um >= 0 ? nt_kind(nt, um) : NK_CallNode;
+  if (cap != um && uk != NK_ConstantReadNode && uk != NK_LocalVariableReadNode && uk != NK_InstanceVariableReadNode &&
+      uk != NK_ClassVariableReadNode && uk != NK_GlobalVariableReadNode) return 0;
   if (cap < 0 || !is_instance_method_name(nt_str(nt, cap, "name"))) return 0;
   int k = nt_ref(nt, cap, "receiver"), san = 0;
   const char *kn = k >= 0 && nt_kind(nt, k) == NK_ConstantReadNode ? nt_str(nt, k, "name") : NULL;

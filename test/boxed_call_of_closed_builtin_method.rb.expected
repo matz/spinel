@@ -1,0 +1,74 @@
+private method 'upcase' called for an instance of Text
+:upcase
+[]
+"B"
+:C
+undefined method 'downcase' for an instance of Text
+:downcase
+[]
+"b"
+private method 'size' called for an instance of List
+:size
+[]
+2
+3
+private method 'first' called for an instance of List
+:first
+[1]
+[3]
+private method 'map' called for an instance of List
+:map
+[]
+[5]
+private method 'key?' called for an instance of Table
+:key?
+[:a]
+true
+private method 'to_s' called for an instance of Plain
+:to_s
+[]
+private method 'to_s' called for an instance of Plain
+:to_s
+[]
+private method 'to_s' called for an instance of Below
+:to_s
+[]
+private method 'to_s' called for an instance of Below
+:to_s
+[]
+String
+String
+String
+String
+String
+String
+String
+NilClass
+private method 'to_s' called for an instance of Below
+:to_s
+[]
+String
+undefined method 'hash' for an instance of Plain
+:hash
+[]
+Integer
+private method 'then' called for an instance of Below
+:then
+[]
+Integer
+private method 'message' called for an instance of Failure
+:message
+[]
+"y"
+private method 'upcase' called for an instance of Text
+:upcase
+[]
+private method 'to_s' called for an instance of Plain
+:to_s
+[]
+private method 'then' called for an instance of Below
+:then
+[]
+1
+String
+String

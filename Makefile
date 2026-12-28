@@ -2707,7 +2707,7 @@ infer-test-3: $(SPINEL) $(SP_RT_LIB)
 	! grep -q 'did not converge' "$$tmp/bpc.err" || { echo "infer-test: FAIL (a boxed push into a local that is one of two other locals' Arrays pinned them again every round: the fixpoint ran to its cap)"; ok=0; }; \
 	$(SPINEL) test/empty_hash_default_any_key_group_converges.rb -c --no-line-map -o "$$tmp/ehd.c" >/dev/null 2>"$$tmp/ehd.err" || { echo "infer-test: FAIL (compile empty_hash_default_any_key_group_converges)"; ok=0; }; \
 	! grep -q 'did not converge' "$$tmp/ehd.err" || { echo "infer-test: FAIL (a parameter with an empty Hash default was narrowed and joined with its group's Hash of any key again every round: the fixpoint ran to its cap)"; ok=0; }; \
-	for f in defined_bare_builtin_method defined_on_basic_object_subclass boxed_string_each_char_in_place instance_exec_block_params_builtin_receiver block_self_boxed_receiver_two_arms forward_dots_empty_after_leading_param; do \
+	for f in defined_bare_builtin_method defined_on_basic_object_subclass boxed_string_each_char_in_place instance_exec_block_params_builtin_receiver block_self_boxed_receiver_two_arms forward_dots_empty_after_leading_param param_container_row_store; do \
 	  $(SPINEL) test/$$f.rb -c --no-line-map -o "$$tmp/cvg.c" >/dev/null 2>"$$tmp/cvg.err" || { echo "infer-test: FAIL (compile $$f)"; ok=0; }; \
 	  ! grep -q 'did not converge' "$$tmp/cvg.err" || { echo "infer-test: FAIL ($$f: two passes undid each other's work every round: the fixpoint ran to its cap)"; ok=0; }; \
 	done; \

@@ -20363,10 +20363,26 @@ static int widen_iter_elems_at(Compiler *c, int call, int r, const char *cn, int
   const NodeTable *nt = c->nt;
   if (r < 0 || !cn) return 0;
   if (is_reduce_alias(cn) && bi <= 1) return widen_fold_param_arrays(c, call, r, bi, elem, depth);
+  /* (a Hash's own pairs, as `h.reverse_each` is written out) */
+  while (nt_kind(nt, r) == NK_CallNode && nt_ref(nt, r, "receiver") >= 0 && nt_ref(nt, r, "arguments") < 0 &&
+         is_to_array_alias(nt_str(nt, r, "name")) && ty_is_hash(infer_type(c, nt_ref(nt, r, "receiver"))))
+    r = nt_ref(nt, r, "receiver");
   TyKind rt = infer_type(c, r), yt[2];
   int elem_at = -1, ny = 0;
-  if (ty_is_hash(rt))
-    elem_at = sp_streq(cn, "each_value") ? 0 : is_each_or_pair(cn) ? 1 : -1;
+  /* (an index beside the element of an iterator called without its block, `h.each_value.with_index { |v, i| }`) */
+  if ((is_with_index_alias(cn) || is_with_object_alias(cn)) && nt_kind(nt, r) == NK_CallNode && nt_ref(nt, r, "block") < 0 &&
+      nt_ref(nt, r, "receiver") >= 0 && bi == 0) {
+    int ir = nt_ref(nt, r, "receiver");
+    const char *in = nt_str(nt, r, "name");
+    TyKind it = infer_type(c, ir);
+    const IterRow *row = in ? iter_row(ty_is_hash(it) ? BOP_ANY_HASH : BOP_ANY_ARRAY, in, -1, 0) : NULL;
+    if (row && row->yield[0] == (ty_is_hash(it) ? YS_PAIR_VAL : YS_ELEM)) return widen_boxed_elem_sources(c, ir, elem, depth + 1);
+  }
+  if (ty_is_hash(rt)) {
+    const IterRow *hr = iter_row(BOP_ANY_HASH, cn, -1, 0);
+    if (hr && hr->nyield == 1 && hr->yield[0] == YS_PAIR) elem_at = 1;
+    else if (hr) for (int q = 0; q < hr->nyield && elem_at < 0; q++) if (hr->yield[q] == YS_PAIR_VAL) elem_at = q;
+  }
   else if ((ty_is_array(rt) || rt == TY_POLY) && (ny = ty_block_yield(TY_POLY_ARRAY, cn, yt, 2)) > 0) {
     /* not each_index, whose block takes an index */
     const IterRow *ir = iter_row(BOP_ANY_ARRAY, cn, -1, IRF_GAP_FWD);
@@ -20776,6 +20792,18 @@ static int widen_boxed_local_sources(Compiler *c, Scope *sc, const char *nm, Loc
       for (int i = 0; i < nf; i++)
         ch |= widen_boxed_elem_sources(c, nt_ref(nt, fs[i], "collection"), elem, depth + 1);
       if (fs != fbuf) free(fs);
+    }
+    /* (`for k, v in h` takes a pair, or a row, apart over its variables) */
+    NT_FOREACH_KIND(nt, NK_ForNode, f) {
+      int ix = nt_ref(nt, f, "index"), ln = 0;
+      if (ix < 0 || nt_kind(nt, ix) != NK_MultiTargetNode || comp_scope_of(c, f) != sc) continue;
+      const int *ls = nt_arr(nt, ix, "lefts", &ln);
+      int col = nt_ref(nt, f, "collection"), hash = ty_is_hash(infer_type(c, col));
+      for (int i = 0; i < ln; i++) {
+        if (nt_kind(nt, ls[i]) != NK_LocalVariableTargetNode || !sp_streq(nt_str(nt, ls[i], "name"), nm)) continue;
+        if (!hash) ch |= widen_boxed_sub_elem_sources(c, col, i, elem, depth + 1);
+        else if (i == 1) ch |= widen_boxed_elem_sources(c, col, elem, depth + 1);
+      }
     }
   }
   if (lv->is_block_param) return ch;
@@ -21476,6 +21504,10 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
   BoxedStoreKind bk = { 0, elem, TY_UNKNOWN, TY_UNKNOWN };
   { int done = 0, ch = widen_boxed_slot_ways(c, v, &bk, depth, &done);
     if (done) return ch; }
+  /* `h[k] ||= v` answers the element or v */
+  if (k == NK_IndexOrWriteNode || k == NK_IndexAndWriteNode)
+    return widen_boxed_array_sources(c, nt_ref(nt, v, "value"), elem, depth + 1) |
+           widen_boxed_elem_sources(c, nt_ref(nt, v, "receiver"), elem, depth + 1);
   if (k != NK_CallNode) return 0;
   { int ch = widen_bam_call_elem_sources(c, v, elem, depth);
     if (ch) return ch; }
@@ -21486,7 +21518,8 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
   const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
   if (elem_read_call(nt, v)) {
     int ch = 0;
-    if (is_aref_name(nm) && an == 1 && av && value_may_be_range(c, av[0]) &&
+    /* (a slice of an Array; a Hash's value at a Range key is an element) */
+    if (is_aref_name(nm) && an == 1 && av && value_may_be_range(c, av[0]) && !ty_is_hash(infer_type(c, r)) &&
         (cplan_builtin_call(c, v) || cplan_core_method(c, v, CORE_ARRAY, "[]") < 0)) {
       ch |= nt_kind(nt, r) == NK_SelfNode
               ? widen_reopen_self_arrays(c, comp_scope_of(c, r), elem, depth)
@@ -21698,11 +21731,13 @@ static int widen_param_elem_sources(Compiler *c, int r, int ix, TyKind elem, int
    wbas_seen's arrays one.) */
 static int widen_block_row_sources(Compiler *c, int r, TyKind elem, int depth);
 static int widen_handed_on_elem_sources(Compiler *c, int r, TyKind elem, int depth);
+static int widen_stored_elem_sources(Compiler *c, int r, TyKind elem, int depth);
 static int widen_boxed_elem_sources_at(Compiler *c, int r, int ix, TyKind elem, int depth) {
   if (ix == ELEM_ANY) return widen_boxed_elem_sources(c, r, elem, depth);
   if (depth > 6) return 0;
   return widen_param_elem_sources(c, r, ix, elem, depth) | widen_elem_literal_sources(c, r, elem, depth) |
-         widen_block_row_sources(c, r, elem, depth) | widen_handed_on_elem_sources(c, r, elem, depth);
+         widen_block_row_sources(c, r, elem, depth) | widen_handed_on_elem_sources(c, r, elem, depth) |
+         widen_stored_elem_sources(c, r, elem, depth);
 }
 
 /* The same for the arrays that are elements of the container `r` (the
@@ -21839,9 +21874,103 @@ static int widen_handed_on_elem_sources(Compiler *c, int r, TyKind elem, int dep
   if (in >= 0 && elem_hand_on(c, in) == HO_NESTED) ch = widen_boxed_elem_sources(c, nt_ref(nt, in, "receiver"), elem, depth + 1);
   return ch;
 }
+/* The Arrays held by the containers a splat hands to a call that stores their elements (`h.merge!(*hashes)`,
+   `r.concat(*lists)`): those of each element the splatted Array's literals show. */
+static int widen_splat_operand_elems(Compiler *c, int r, TyKind elem, int depth) {
+  const NodeTable *nt = c->nt;
+  int ch = 0;
+  if (r < 0 || depth > 6) return 0;
+  ContainerLiterals lits = {0};
+  container_literals(c, r, &lits, 0);
+  for (int q = 0; q < lits.count; q++) {
+    int en = 0;
+    const int *ev = nt_kind(nt, lits.items[q]) == NK_ArrayNode ? nt_arr(nt, lits.items[q], "elements", &en) : NULL;
+    for (int e = 0; e < en; e++)
+      ch |= nt_kind(nt, ev[e]) == NK_SplatNode ? widen_splat_operand_elems(c, nt_ref(nt, ev[e], "expression"), elem, depth + 1)
+                                               : widen_boxed_elem_sources(c, ev[e], elem, depth + 1);
+  }
+  free_container_literals(&lits);
+  return ch;
+}
+/* See compiler.h. */
+int container_fill_name(const char *name) {
+  return name && (is_store_alias(name) || is_hash_merge_bang(name) || row_store_shape(name) >= 0);
+}
+/* The Array values a call on a container stores into it (`h[k] = v`, `r << v`), widened where they are built: each
+   argument's own, or the elements of an argument whose elements it stores (`h.merge!(o)`, `r.concat(o)`). */
+static int widen_container_call_stores(Compiler *c, int call, TyKind elem, int depth) {
+  const NodeTable *nt = c->nt;
+  const char *cn = nt_str(nt, call, "name");
+  int an = 0, ch = 0;
+  const int *av = nt_call_args(nt, call, &an);
+  if (!cn || an < 1) return 0;
+  int shape = is_store_alias(cn) ? ROWS_INDEX : is_hash_merge_bang(cn) ? ROWS_ELEMS : row_store_shape(cn);
+  if (shape < 0 || shape == ROWS_NONE || (shape == ROWS_FILL && nt_ref(nt, call, "block") >= 0)) return 0;
+  int from = shape == ROWS_FROM1 ? 1 : shape == ROWS_INDEX ? an - 1 : 0, to = shape == ROWS_FILL ? 1 : an;
+  /* (`r[i, n] = o` and `r[range] = o` store the elements of o; a Hash takes a Range as a key) */
+  int recv = nt_ref(nt, call, "receiver"), hash = recv >= 0 && ty_is_hash(infer_type(c, recv));
+  int each = shape == ROWS_ELEMS || (shape == ROWS_INDEX && !hash && (an > 2 || (an == 2 && value_may_be_range(c, av[0]))));
+  for (int i = from; i < to; i++) {
+    int splat = nt_kind(nt, av[i]) == NK_SplatNode;
+    if (each && splat) { ch |= widen_splat_operand_elems(c, nt_ref(nt, av[i], "expression"), elem, depth + 1); continue; }
+    if (nt_kind(nt, av[i]) == NK_KeywordHashNode) {
+      int en = 0;
+      const int *el = nt_arr(nt, av[i], "elements", &en);
+      for (int e = 0; each && e < en; e++)
+        ch |= nt_kind(nt, el[e]) == NK_AssocSplatNode ? widen_boxed_elem_sources(c, nt_ref(nt, el[e], "value"), elem, depth + 1)
+                                                      : widen_boxed_array_sources(c, nt_ref(nt, el[e], "value"), elem, depth + 1);
+      continue;
+    }
+    ch |= each || splat ? widen_boxed_elem_sources(c, splat ? nt_ref(nt, av[i], "expression") : av[i], elem, depth + 1)
+                        : widen_boxed_array_sources(c, av[i], elem, depth + 1);
+  }
+  return ch;
+}
+/* The Arrays `Hash.new(a)` and `Hash.new { |h, k| h[k] = a }` answer for a key they do not hold. */
+static int widen_hash_default_sources(Compiler *c, int v, TyKind elem, int depth) {
+  const NodeTable *nt = c->nt;
+  v = nt_paren_single(nt, v);
+  if (v < 0 || nt_kind(nt, v) != NK_CallNode || !nt_name_is(nt, v, SYM_NEW)) return 0;
+  /* (`Hash.new(a)` has no type of its own) */
+  int hr = nt_paren_single(nt, nt_ref(nt, v, "receiver"));
+  if (hr < 0 || nt_kind(nt, hr) != NK_ConstantReadNode || !sp_streq(nt_str(nt, hr, "name"), "Hash")) return 0;
+  int an = 0, ch = 0, blk = nt_ref(nt, v, "block");
+  const int *av = nt_call_args(nt, v, &an);
+  if (an == 1 && nt_kind(nt, av[0]) != NK_KeywordHashNode) ch |= widen_boxed_array_sources(c, av[0], elem, depth + 1);
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return ch;
+  int cap = nt->count + 1, *lv = sp_xmalloc(sizeof *lv * (size_t)cap);
+  int n = value_leaves_ex(c, nt_ref(nt, blk, "body"), lv, 0, cap, VL_NIL);
+  for (int i = 0; i < n; i++) {
+    int l = value_node_or_self(nt, lv[i]);
+    if (l >= 0 && nt_kind(nt, l) == NK_CallNode && is_store_alias(nt_str(nt, l, "name"))) ch |= widen_container_call_stores(c, l, elem, depth);
+    else ch |= widen_boxed_array_sources(c, lv[i], elem, depth + 1);
+  }
+  free(lv);
+  return ch;
+}
+/* The same for the container the variable read `r` names, by any call in the program whose receiver names it, a `||=`
+   of an element, and the default a Hash written to it was made with. */
+static int widen_stored_elem_sources(Compiler *c, int r, TyKind elem, int depth) {
+  const NodeTable *nt = c->nt;
+  int ch = 0;
+  r = nt_paren_single(nt, r);
+  if (r < 0 || depth > 6) return 0;
+  ch |= widen_hash_default_sources(c, r, elem, depth);
+  for (int e = comp_vsite_first_of(c, VS_FILL, r); e >= 0; e = comp_vsite_next(c, e)) {
+    if (!comp_same_variable(c, comp_vsite_var(c, e), r)) continue;
+    int w = comp_vsite_node(c, e);
+    NodeKind k = nt_kind(nt, w);
+    if (k == NK_CallNode) ch |= widen_container_call_stores(c, w, elem, depth);
+    else if (k == NK_IndexOrWriteNode || k == NK_IndexAndWriteNode)
+      ch |= widen_boxed_array_sources(c, nt_ref(nt, w, "value"), elem, depth + 1);
+    else ch |= widen_hash_default_sources(c, nt_ref(nt, w, "value"), elem, depth);
+  }
+  return ch;
+}
 static int widen_boxed_elem_sources_1(Compiler *c, int r, TyKind elem, int depth) {
   return widen_param_elem_sources(c, r, ELEM_ANY, elem, depth) | widen_elem_literal_sources(c, r, elem, depth) |
-         widen_block_row_sources(c, r, elem, depth) | widen_handed_on_elem_sources(c, r, elem, depth);
+         widen_block_row_sources(c, r, elem, depth) | widen_handed_on_elem_sources(c, r, elem, depth) |
+         widen_stored_elem_sources(c, r, elem, depth);
 }
 /* The rows a builder's block answers, of the builders `r` can be
    (`Array.new(2) { Box.new(Array.new(2, 0)).v }`, a map's): each widened
@@ -35707,6 +35836,13 @@ static int infer_block_params_enum_arms(Compiler *c, const NodeTable *nt, int id
     }
     return changed | 2;
   }
+  /* enum.each_with_index.map { |(k, v), i| }: the pair reaches the block boxed, and what it is taken apart from is
+     its first value. Left untyped until the late widen, a `v.to_proc` in the block was not lowered */
+  if (rt == TY_ENUMERATOR && p0 && strncmp(p0, "__destr_", 8) == 0) {
+    Scope *ds = comp_scope_of(c, block);
+    LocalVar *dv = ds ? scope_local(ds, p0) : NULL;
+    if (dv && dv->type == TY_UNKNOWN && bp_widen(ds, p0, TY_POLY)) changed = 1;
+  }
   return changed;
 }
 
@@ -35922,6 +36058,12 @@ static int infer_bp_resolve_user_target(Compiler *c, const NodeTable *nt, int id
     if (mi < 0) mi = comp_self_call_mi(c, id, name);
   } else if (mi < 0) {
     TyKind rt0 = infer_type(c, recv);
+    /* a builtin's name a class below the receiver's overrides: one proc
+       for the override's yields and the builtin's (cplan_sub_over_builtin) */
+    if (cplan_sub_over_builtin_rt(c, id, rt0)) {
+      *out_changed |= block_params_box(c, block);
+      return 1;
+    }
     if (rt0 == TY_IO && cplan_io_block(c, id, name).yields) {
       *out_changed |= block_params_box(c, block);
       return 1;
@@ -36532,6 +36674,8 @@ static int ibp_instance_eval_tap_blocks(Compiler *c, const NodeTable *nt, int ha
         if (mi >= 0 && comp_trampoline_kind(c, mi) != 1) continue;
       }
     }
+    /* (a name a class below overrides is dispatched boxed: cplan_sub_over_builtin) */
+    if (cplan_sub_over_builtin_rt(c, id, rt)) rt = TY_POLY;
     Scope *bs = comp_scope_of(c, blk);
     int numbered = nt_kind(nt, pn) == NK_NumberedParametersNode;
     int rnp = 0;
@@ -36964,7 +37108,7 @@ int infer_block_params(Compiler *c) {
     { int r = infer_block_params_call_arms(c, nt, id, block, name, recv); changed |= r & 1; if (r & 2) continue; }
     if (recv < 0) continue;
     TyKind rt = infer_type(c, recv);
-    { TyKind ak; if (comp_arysub_call(c, id, rt, &ak)) rt = ak; }
+    { TyKind ak; if (cplan_sub_over_builtin_rt(c, id, rt)) rt = TY_POLY; else if (comp_arysub_call(c, id, rt, &ak)) rt = ak; }
     if (rt == TY_RANGE && g_infer_optimistic && range_lit_ends_pending(c, recv)) continue;
     if (rt == TY_RANGE && range_enum_redispatch(c, id)) rt = TY_INT_ARRAY;
     if (ty_is_hash(rt) && hash_enum_redispatch(c, id)) rt = TY_POLY_ARRAY;

@@ -3127,6 +3127,7 @@ void emit_str_kind_test(Compiler *c, const char *name, StrOwnVis vis, Buf *b, co
    expression or as a statement (codegen_call_array.c) */
 int emit_arysub_call(Compiler *c, int id, Buf *b);
 int builtin_reopen_call_closed(Compiler *c, int id);   /* a private or protected method of a builtin class, reopened or below, that call id names with a receiver */
+int word_in_sclass_body(Compiler *c, int id);   /* does a word stand in a `class << x` body that is emitted where it stands? */
 int emit_arysub_call_stmt(Compiler *c, int id, Buf *b, int indent);
 const char *class_builtin_superclass_name(Compiler *c, int i);   /* codegen.c */
 int class_builtin_ancestor_public(Compiler *c, int k, const char *qm);   /* codegen_call.c */

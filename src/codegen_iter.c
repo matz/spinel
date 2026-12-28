@@ -8564,7 +8564,11 @@ int is_enum_stream_walk(Compiler *c, int id) {
   int recv = nt_ref(nt, id, "receiver"), block = nt_ref(nt, id, "block");
   if (!name || !is_each_or_index(name) || recv < 0 || block < 0 ||
       nt_kind(nt, block) != NK_BlockNode) return 0;
+  /* (a pure read: the receiver may be viewed boxed, and its own type,
+     recorded here, stood over the view) */
+  an_pure_read_begin();
   int er = an_enum_each_source(c, recv);
+  an_pure_read_end();
   return er >= 0 && repr_as_ty(c, er) == TY_ENUMERATOR;
 }
 

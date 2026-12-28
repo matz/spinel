@@ -20747,7 +20747,7 @@ static int emit_alias_absent(Compiler *c, int id, Buf *b, int indent) {
 
 /* Is call id written in a `class << X` body, outside any def, block or class body nested in it (`class << K; if c
    then protected :m end; end`)? Its self is X's singleton class there, not main. */
-static int word_in_sclass_body(Compiler *c, int id) {
+int word_in_sclass_body(Compiler *c, int id) {
   const int *par = comp_parent_map(c);
   const NodeTable *nt = c->nt;
   for (int p = par ? par[id] : -1, d = 0; p >= 0 && d < 4096; p = par[p], d++) {
@@ -23041,6 +23041,12 @@ static void emit_invocation_stmt(Compiler *c, int id, Buf *b, int indent, NodeKi
     }
   }
 
+  /* a builtin's name a class below the receiver's overrides: the
+     dispatch's value form, not a statement form of the builtin's */
+  if (ty_k == NK_CallNode && cplan_sub_over_builtin(c, id)) {
+    emit_effect_stmt(c, id, b, indent);
+    return;
+  }
   /* a define_method or attr_* on self where self is an object (cplan_missing's CM_NOMETHOD_SELF) is its
      NoMethodError, not the declaration the forms below take it for */
   { char st[160];

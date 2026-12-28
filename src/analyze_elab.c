@@ -14189,7 +14189,7 @@ static int lr_hist_unsure_version(const LrHist *h) {
 static int lr_singleton_mixed(const LoadRecord *r);
 static int lr_builtin_singleton_ends(Compiler *c, int cls, int sg, const char *name);
 /* Is the late bit asked of history h of x's name, one of nh histories
-   that hold a version (lr_late_make)? *maker: asked of a Method's maker alone (an instance side's name a maker
+   that hold a version (lr_late_make)? *maker: asked of a Method's maker and of a call by the name (an instance side's name a maker
    captures, whose capture then takes the entry, which raises NameError where no version is live: a capture of
    the history's version made after them keeps the table's, whose owner and super_method it reports) */
 /* Is class a plain for name: a class of the program's below Object alone, no builtin's, Struct's, Data's or native
@@ -14600,7 +14600,7 @@ static void lr_late_make(Compiler *c) {
     int pa = 0, pac = 0, pk = -1;
     const char *pq = call_sent_name(c->nt, id, &pa);
     const int *pav = call_args(c->nt, id, &pac);
-    int mk = -1;   /* (and a Method's maker of a literal name, which a history the makers alone ask meets, lr_late_asked) */
+    int mk = -1;   /* (and a Method's maker of a literal name, which meets a captured name's history as a call of the name does, lr_late_asked) */
     if (pq && is_method_presence_query(pq) == 1 && pa < pac) {
       const char *qn = vis_arg_name(c->nt, pav[pa]), *bn = bam_wrapper_symbol(c->nt, pav[pa]) ? nt_str(c->nt, pav[pa], "bam_sym") : NULL;
       if (bn) qn = bn;   /* (a maker retargeted at a wrapper: the name the program captured) */
@@ -14633,7 +14633,7 @@ static void lr_late_make(Compiler *c) {
       if (dyn && (!x->pend || !anh_has(&lits, x->name))) continue;
       for (int h = x ? x->first : -1; h >= 0 && x->pend; h = r->hist[h].nlink) {
         LrHist *y = &r->hist[h];
-        if (y->late != 1 && !(y->late == 4 && (all ? mk >= 0 && sp_streq(x->name, nm[mk]) : k == mk) && !lr_site_ahead_of_class(c, y->a, id))) continue;
+        if (y->late != 1 && !(y->late == 4 && (all ? mk >= 0 && sp_streq(x->name, nm[mk]) : !dyn) && !lr_site_ahead_of_class(c, y->a, id))) continue;
         if (all) {
           if (ls == 1 && !(y->a >= 0 && y->b && lr_list_may_list(c, id, y->a))) continue;
           /* (a respond_to? of a runtime name: on a constant, the class side of a class on its chain; on another

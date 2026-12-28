@@ -10327,11 +10327,15 @@ int desugar_lister_flag_arg(Compiler *c) {
     comp_cmethod_candidates(c, nm, &ncc);
     if (an_user_defines_method(c, nm) || ncc > 0) continue;   /* (nor a `def self.methods` of the program's) */
     /* (a read of a variable or a constant only: a receiver that runs code is left as written, held, its class a
-       value's the facts may not bound, where the call on it is refused now; and self, a class body's, whose arms
-       the body's lowering does not see) */
+       value's the facts may not bound, where the call on it is refused now; and the self of a class's own method
+       asked for its (public) instance methods, but not a class body's, whose arms the body's lowering does not see, nor
+       another self, whose arms are no lister the emitters answer) */
     int recv = nt_ref(nt, id, "receiver");
     NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_SelfNode;
-    if (rk != NK_LocalVariableReadNode && rk != NK_InstanceVariableReadNode && rk != NK_ConstantReadNode) continue;
+    Scope *in = rk == NK_SelfNode ? comp_scope_of(c, id) : NULL;
+    if (rk != NK_LocalVariableReadNode && rk != NK_InstanceVariableReadNode && rk != NK_ConstantReadNode &&
+        !(in && in->is_cmethod && in->class_id >= 0 && in->def_node >= 0 && nt_kind(nt, in->def_node) == NK_DefNode &&
+          !comp_class_is_module(c, &c->classes[in->class_id]) && (sp_streq(nm, "instance_methods") || sp_streq(nm, "public_instance_methods")))) continue;
     int base = nt->count, *pre = NULL;
     int np = sd_hold_call_operands(c, id, &pre, 0);
     if (np < 0) { free(pre); continue; }

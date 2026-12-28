@@ -4494,7 +4494,8 @@ static int emit_class_value_new_zero_arms(Compiler *c, int id, Buf *b, const Nod
     if (comp_class_is_module(c, &c->classes[ci])) continue;   /* a module has no `new` (#3965) */
     if (emit_new_vis_arm(c, id, ci, 0, b)) continue;
     if (emit_user_new_arm(c, id, ci, 0, NULL, 1, rt2, kv, b)) continue;
-    if (cplan_cv_ctor_builds(c, id, ci) && emit_inherited_new_arm(c, id, ci, 0, NULL, rt2, b)) continue;
+    /* (Time's own `new` answers the current time, not a blank object) */
+    if ((cplan_cv_ctor_builds(c, id, ci) || comp_ary_is_time(c, ci)) && emit_inherited_new_arm(c, id, ci, 0, NULL, rt2, b)) continue;
     int initm = cplan_new_arm_initialize(c, id, ci);
     { char am[256];
       if (!c->classes[ci].is_native_class && ctor_arity_error(c, ci, initm, 0, am, sizeof am)) {

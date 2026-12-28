@@ -2425,10 +2425,13 @@ static const BuiltinNew *inherited_container(Compiler *c, int id, int ci) {
   ClassInfo *k = &c->classes[ci];
   if (comp_ary_root(c, ci) < 0) return NULL;
   int core = comp_arysub_builtin(c, ci);
-  if (core == CORE_STRING) {
+  if (core == CORE_STRING || core == CORE_TIME) {
     if (comp_class_is_module(c, k) || !class_has_ctor(k) || cplan_new_arm_initialize(c, id, ci) >= 0 ||
         cplan_user_new(c, id, ci) >= 0 || !dynamic_new_may_reach(c, id, ci)) return NULL;
   } else if (!cplan_cv_ctor_builds(c, id, ci)) return NULL;
+  /* (Time itself is built by the fallback, not by a kind of sp_builtin_class_new) */
+  static const BuiltinNew time_new = { CORE_TIME, 0 };
+  if (core == CORE_TIME) return &time_new;
   for (size_t i = 0; i < sizeof bnew / sizeof bnew[0]; i++)
     if (bnew[i].core == core) return &bnew[i];
   return NULL;
@@ -2437,8 +2440,8 @@ static const BuiltinNew *inherited_container(Compiler *c, int id, int ci) {
 static void emit_container_new_arm(Compiler *c, int id, int ci, const BuiltinNew *base, const char *argc,
                                    const char *pre, const char *argv, int kw, int rt2, Buf *b) {
   buf_printf(b, "case %d: { %s sp_RbVal _b = ", ci, pre ? pre : "");
-  if (kw) {
-    buf_puts(b, "sp_class_value_new_fallback_kw(sp_box_class(");
+  if (kw || base->core == CORE_TIME) {
+    buf_printf(b, "sp_class_value_new_fallback%s(sp_box_class(", kw ? "_kw" : "_blk");
     const char *name = core_class_name(base->core);
     emit_builtin_class_value(c, name, b);
     buf_printf(b, "), \"%s\", ", name);
@@ -2447,6 +2450,14 @@ static void emit_container_new_arm(Compiler *c, int id, int ci, const BuiltinNew
   int block = ctor_blk_tmp_of(id);
   if (block >= 0) buf_printf(b, "_t%d", block);
   else buf_puts(b, "NULL");
+  if (base->core == CORE_TIME) {
+    int t = ++g_tmp;
+    buf_printf(b, "); SP_GC_ROOT_RBVAL(_b); sp_Time *_t%d = (sp_Time *)sp_%s__alloc(); *_t%d = *(sp_Time *)_b.v.p; _t%d = sp_box_obj(_t%d, ",
+               t, c->classes[ci].c_name, t, rt2, t);
+    arysub_box_id(c, ty_object(ci), b);
+    buf_puts(b, "); } break; ");
+    return;
+  }
   if (base->core != CORE_STRING) {
     buf_puts(b, "); ");
     emit_cv_container_result(c, id, ci, rt2, b);
@@ -2473,7 +2484,7 @@ int emit_inherited_new_arm(Compiler *c, int id, int ci, int argc, const int *atm
     buf_puts(b, "); } break; ");
     return 1;
   }
-  const BuiltinNew *base = (argc || ctor_blk_tmp_of(id) >= 0) ? inherited_container(c, id, ci) : NULL;
+  const BuiltinNew *base = (argc || ctor_blk_tmp_of(id) >= 0 || comp_ary_is_time(c, ci)) ? inherited_container(c, id, ci) : NULL;
   if (!base && !class_is_exc_subclass(c, ci)) return 0;
   Buf av = {0};
   if (argc) {

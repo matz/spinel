@@ -2438,4 +2438,248 @@ done
 export XDG_CACHE_HOME="$WORK/cache" SPIN_ALLOW_NATIVE_BUILD="$SPIN_NATIVE_WAS"
 cd "$WORK"
 
+# --- offline with vendored copies ------------------------------------------------
+# `spin vendor` removed a vendored copy and then copied from it.
+VD="$WORK/vend"
+mkdir -p "$VD/dep" "$VD/app/bin"
+cd "$VD/dep"
+printf '[package]\nname = "dep"\nversion = "1.0.0"\n' > spin.toml
+printf 'module Dep\n  V = "vendored"\nend\n' > dep.rb
+git init -q && git add -A && git -c user.email=spin@e2e -c user.name=spin-e2e commit -qm v1
+cd "$VD/app"
+printf '[package]\nname = "app"\n\n[dependencies]\ndep = { git = "file://%s/dep" }\n' "$VD" > spin.toml
+printf 'require "dep"\nputs Dep::V\n' > bin/app.rb
+"$SPIN" vendor >/dev/null 2>&1 || fail "vendored copies: vendor"
+rm -rf "$XDG_CACHE_HOME/spin/packages"
+"$SPIN" lock >/dev/null 2>&1 || fail "vendored copies: lock"
+rm -rf "$XDG_CACHE_HOME/spin/packages"
+SPIN_OFFLINE=1 "$SPIN" vendor >/dev/null 2>&1 || fail "vendored copies: offline vendor"
+[ -f vendor/packages/dep-1.0.0/dep.rb ] || fail "offline vendor removed the copy it was copying from"
+expect "offline run after offline vendor" vendored "$(SPIN_OFFLINE=1 "$SPIN" run 2>/dev/null | tail -1)"
+V=vendor/packages
+[ "$(ls -A $V)" = "dep-1.0.0" ] || fail "vendor left its temporary copy: $(ls -A $V)"
+# a copy that stops half way leaves the old one, and nothing a search finds
+if [ "$(id -u)" != 0 ]; then
+  rm -rf "$XDG_CACHE_HOME/spin/packages"
+  mkdir -p $V/dep-1.0.0/shut && chmod 000 $V/dep-1.0.0/shut
+  if SPIN_OFFLINE=1 "$SPIN" vendor >/dev/null 2>&1; then fail "a copy that failed was vendored"; fi
+  chmod 755 $V/dep-1.0.0/shut
+  [ -f $V/dep-1.0.0/dep.rb ] || fail "a failed copy removed the old one"
+  for d in $V/dep-*; do [ "$d" = "$V/dep-1.0.0" ] || fail "a failed copy left $d"; done
+fi
+# stopped between the two renames: the copy set aside comes back
+rm -rf "$XDG_CACHE_HOME/spin/packages" $V/.dep-1.0.0.new
+mv $V/dep-1.0.0 $V/.dep-1.0.0.old
+expect "run after a stopped swap" vendored "$(SPIN_OFFLINE=1 "$SPIN" run 2>/dev/null | tail -1)"
+[ -f $V/dep-1.0.0/dep.rb ] || fail "the copy set aside did not come back"
+# in a vendor/packages that cannot be written the copy set aside stays there,
+# said in a warning
+if [ "$(id -u)" != 0 ]; then
+  "$SPIN" lock >/dev/null 2>&1 || fail "cache for a read-only vendor"
+  mv $V/dep-1.0.0 $V/.dep-1.0.0.old && chmod 555 $V
+  out=$("$SPIN" run 2>&1) || fail "a read-only vendor/packages: $out"
+  case "$out" in *"spin: warning: cannot restore"*) ;; *) fail "a read-only vendor/packages: $out" ;; esac
+  chmod 755 $V && mv $V/.dep-1.0.0.old $V/dep-1.0.0
+fi
+# a copy made by hand is taken when spin made none
+mv $V/dep-1.0.0 $V/dep-mine && rm $V/dep-mine/.spin-sha spin.lock
+rm -rf "$XDG_CACHE_HOME/spin/packages"
+expect "a hand-made copy, offline" vendored "$(SPIN_OFFLINE=1 "$SPIN" run 2>/dev/null | tail -1)"
+rm $V/dep-mine/spin.toml
+expect "a hand-made copy without spin.toml" vendored "$(SPIN_OFFLINE=1 "$SPIN" run 2>/dev/null | tail -1)"
+rm -rf $V/dep-mine spin.lock && "$SPIN" vendor >/dev/null 2>&1 || fail "vendor after a hand-made copy"
+# an emptied path dependency takes its version from its one copy
+mkdir -p "$VD/vlib" "$VD/vapp/bin"
+printf '[package]\nname = "vlib"\nversion = "1.2.0"\n' > "$VD/vlib/spin.toml"
+printf 'module Vlib\n  V = "1.2"\nend\n' > "$VD/vlib/vlib.rb"
+cd "$VD/vapp"
+printf '[dependencies]\nvlib = { path = "../vlib" }\n' > spin.toml
+printf 'require "vlib"\nputs Vlib::V\n' > bin/vapp.rb
+"$SPIN" vendor >/dev/null 2>&1 || fail "vendor of a versioned path dependency"
+rm -rf "$VD/vlib" && mkdir "$VD/vlib"
+expect "an emptied versioned path dependency runs" 1.2 "$("$SPIN" run 2>/dev/null | tail -1)"
+"$SPIN" vendor >/dev/null 2>&1 || fail "vendor of an emptied versioned path dependency"
+expect "its vendor/packages" vlib-1.2.0 "$(ls -A vendor/packages)"
+cp -R vendor/packages/vlib-1.2.0 vendor/packages/vlib-1.3.0
+sed 's/1\.2\.0/1.3.0/' vendor/packages/vlib-1.2.0/spin.toml > vendor/packages/vlib-1.3.0/spin.toml
+# with two copies neither is picked: the folder resolves as it is
+printf 'puts 1\n' > bin/vapp.rb
+expect "an emptied path dependency with two copies" 1 "$("$SPIN" run 2>/dev/null | tail -1)"
+"$SPIN" vendor >/dev/null 2>&1 || fail "vendor with two copies"
+[ -f vendor/packages/vlib-1.2.0/vlib.rb ] && [ -f vendor/packages/vlib-1.3.0/vlib.rb ] || fail "vendor with two copies removed one"
+rm -rf vendor
+# an empty folder with no copy, as a freshly made one, resolves as 0.0.0
+out=$("$SPIN" vendor 2>&1) || fail "vendor of an empty folder: $out"
+case "$out" in *"spin: warning: "*"is empty; not vendoring vlib"*) ;; *) fail "vendor of an empty folder: $out" ;; esac
+[ -z "$(ls -A vendor/packages 2>/dev/null)" ] || fail "an empty folder was vendored"
+rm -f spin.lock
+"$SPIN" lock >/dev/null 2>&1 || fail "lock of a freshly made path folder"
+grep -q '^version = "0.0.0"$' spin.lock || fail "a freshly made path folder: version"
+printf 'puts 1\n' > bin/vapp.rb
+expect "a freshly made path folder builds" 1 "$("$SPIN" run 2>/dev/null | tail -1)"
+for c in fetch tree list flags build; do "$SPIN" $c >/dev/null 2>&1 || fail "$c with a freshly made path folder"; done
+mkdir "$VD/new"
+"$SPIN" add new --path ../new >/dev/null 2>&1 || fail "add of a freshly made path folder"
+cd "$VD/app"
+# a path dependency is read live, whatever copy vendor/ holds
+mkdir -p "$VD/lib" "$VD/papp/bin"
+printf '[package]\nname = "lib"\n' > "$VD/lib/spin.toml"
+printf 'module Lib\n  V = "old"\nend\n' > "$VD/lib/lib.rb"
+cd "$VD/papp"
+printf '[package]\nname = "papp"\n\n[dependencies]\nlib = { path = "../lib" }\n' > spin.toml
+printf 'require "lib"\nputs Lib::V\n' > bin/papp.rb
+"$SPIN" vendor >/dev/null 2>&1 || fail "vendor of a path dependency"
+printf 'module Lib\n  V = "edited"\nend\n' > "$VD/lib/lib.rb"
+expect "a vendored path dependency is read live" edited "$("$SPIN" run 2>/dev/null | tail -1)"
+rm -rf "$VD/lib" && mkdir "$VD/lib"
+expect "an emptied path dependency builds from its copy" old "$("$SPIN" run 2>/dev/null | tail -1)"
+"$SPIN" vendor >/dev/null 2>&1 || fail "vendor with an emptied path dependency"
+expect "vendor keeps the copy of an emptied path dependency" old "$("$SPIN" run 2>/dev/null | tail -1)"
+# a package with a read-only folder is vendored again and again
+mkdir -p "$VD/ro/shut" "$VD/roapp/bin"
+printf '[package]\nname = "ro"\n' > "$VD/ro/spin.toml"
+: > "$VD/ro/ro.rb"; : > "$VD/ro/shut/a"; chmod 555 "$VD/ro/shut"
+cd "$VD/roapp"
+printf '[dependencies]\nro = { path = "../ro" }\n' > spin.toml
+printf 'puts 1\n' > bin/roapp.rb
+for i in 1 2 3; do
+  out=$("$SPIN" vendor 2>&1) || fail "vendor of a read-only folder, run $i: $out"
+  [ "$(ls -A vendor/packages)" = "ro-0.0.0" ] || fail "read-only folder, run $i left: $(ls -A vendor/packages)"
+done
+chmod -R u+w "$VD/ro" vendor
+cd "$WORK"
+
+# one package's name is the start of another's: "aa-*" finds aa-bb's copy too
+NP="$WORK/prefix"
+mkdir -p "$NP/app/bin"
+for n in aa aa-bb aa-0.0.0; do
+  m=$(echo "$n" | tr -- '-.' '__')
+  mkdir -p "$NP/$n" && cd "$NP/$n"
+  printf '[package]\nname = "%s"\n' "$n" > spin.toml
+  printf 'module M_%s\n  V = "%s"\nend\n' "$m" "$n" > "$n.rb"
+  git init -q && git add -A && git -c user.email=spin@e2e -c user.name=spin-e2e commit -qm v1
+done
+cd "$NP/app"
+printf '[dependencies]\naa = { git = "file://%s/aa" }\naa-bb = { git = "file://%s/aa-bb" }\naa-0.0.0 = { git = "file://%s/aa-0.0.0" }\n' "$NP" "$NP" "$NP" > spin.toml
+printf 'require "aa"\nrequire "aa-bb"\nrequire "aa-0.0.0"\nputs M_aa::V\nputs M_aa_bb::V\nputs M_aa_0_0_0::V\n' > bin/app.rb
+"$SPIN" vendor >/dev/null 2>&1 || fail "prefixed names: vendor"
+rm -rf spin.lock
+for cache in warm empty; do
+  [ "$cache" = empty ] && rm -rf "$XDG_CACHE_HOME/spin/packages"
+  out=$(SPIN_OFFLINE=1 "$SPIN" run 2>/dev/null | tail -3 | tr '\n' ' ')
+  expect "prefixed names, offline with no lock, $cache cache" "aa aa-bb aa-0.0.0 " "$out"
+done
+# a copy whose version was edited by hand is still that package's copy
+echo 'version = "2.0.0"' >> vendor/packages/aa-0.0.0/spin.toml
+rm -rf spin.lock
+out=$(SPIN_OFFLINE=1 "$SPIN" run 2>/dev/null | tail -3 | tr '\n' ' ')
+expect "a copy with an edited version, offline" "aa aa-bb aa-0.0.0 " "$out"
+cd "$WORK"
+
+# a project inside the library it depends on: the copy leaves vendor/packages out
+HL="$WORK/holds"
+mkdir -p "$HL/lib/examples/app/bin" "$HL/lib/examples/other" "$HL/dep"
+printf '[package]\nname = "lib"\n' > "$HL/lib/spin.toml"
+printf 'module Lib\n  V = "lib"\nend\n' > "$HL/lib/lib.rb"
+printf '[package]\nname = "zdep"\n' > "$HL/dep/spin.toml"
+: > "$HL/dep/zdep.rb"; : > "$HL/lib/.hidden"; : > "$HL/lib/examples/other/o"; ln -s lib.rb "$HL/lib/link"
+cd "$HL/lib/examples/app"
+printf '[dependencies]\nlib = { path = "../.." }\nzdep = { path = "%s/dep" }\n' "$HL" > spin.toml
+printf 'require "lib"\nputs Lib::V\n' > bin/app.rb
+chmod 555 "$HL/lib/examples"
+copy=vendor/packages/lib-0.0.0
+for i in 1 2; do
+  out=$("$SPIN" vendor 2>&1) || fail "vendor of a library that holds the project, run $i: $out"
+  [ -f $copy/lib.rb ] && [ -f $copy/.hidden ] && [ -L $copy/link ] && [ -f $copy/examples/other/o ] && [ -f $copy/examples/app/spin.toml ] || fail "held project, run $i: the copy is not whole"
+  [ -d $copy/examples/app/vendor ] && [ ! -e $copy/examples/app/vendor/packages ] || fail "held project, run $i: the copy holds vendor/packages"
+  [ -z "$(find $copy/examples -prune -perm -200)" ] || fail "held project, run $i: a folder's mode changed"
+  [ -d vendor/packages/zdep-0.0.0 ] || fail "held project, run $i: the next dependency was not vendored"
+done
+expect "a project inside its dependency runs" lib "$("$SPIN" run 2>/dev/null | tail -1)"
+# a vendor/packages that cannot be written ends in spin's own words
+if [ "$(id -u)" != 0 ]; then
+  chmod 555 vendor/packages
+  if out=$("$SPIN" vendor 2>&1); then fail "vendored into a read-only vendor/packages"; fi
+  case "$out" in *Errno::*) fail "a read-only vendor/packages inside the source: $out" ;; *"spin: cannot vendor lib: "*) ;; *) fail "a read-only vendor/packages inside the source: $out" ;; esac
+  chmod 755 vendor/packages
+fi
+chmod -R u+w "$HL/lib" vendor
+cd "$WORK"
+
+# a folder that names another package gives way to one that names this one
+HN="$WORK/named"
+mkdir -p "$HN/app/bin" "$HN/app/vendor/packages/aa-0.0.0" "$HN/app/vendor/packages/aa-mine"
+cd "$HN/app"
+printf '[package]\nname = "aa-bb"\n' > vendor/packages/aa-0.0.0/spin.toml
+printf 'module Aa\n  V = "bb"\nend\n' > vendor/packages/aa-0.0.0/aa.rb
+printf '[package]\nname = "aa"\n' > vendor/packages/aa-mine/spin.toml
+printf 'module Aa\n  V = "mine"\nend\n' > vendor/packages/aa-mine/aa.rb
+printf '[dependencies]\naa = { git = "file://%s/nowhere" }\n' "$HN" > spin.toml
+printf 'require "aa"\nputs Aa::V\n' > bin/app.rb
+expect "a folder naming another package gives way" mine "$(SPIN_OFFLINE=1 "$SPIN" run 2>/dev/null | tail -1)"
+# the build reads the copy the resolver took, also one that gives no name
+rm vendor/packages/aa-mine/spin.toml && rm -rf build spin.lock
+expect "and to a hand-made one with no name" mine "$(SPIN_OFFLINE=1 "$SPIN" run 2>/dev/null | tail -1)"
+
+# an emptied path dependency is built from its copy; what only the copy
+# declares is not resolved
+HE="$WORK/emptied"
+mkdir -p "$HE/lib" "$HE/app/bin"
+printf '[package]\nname = "lib"\n\n[dependencies]\nmissing = "*"\nhelper = { path = "../helper" }\n' > "$HE/lib/spin.toml"
+printf 'module Lib\n  V = "copy"\nend\n' > "$HE/lib/lib.rb"
+mkdir -p "$HE/helper" && printf '[package]\nname = "helper"\n' > "$HE/helper/spin.toml"
+cd "$HE/app"
+printf '[dependencies]\nlib = { path = "../lib" }\n' > spin.toml
+printf 'require "lib"\nputs Lib::V\n' > bin/app.rb
+mkdir -p vendor/packages && cp -R "$HE/lib" vendor/packages/lib-0.0.0
+rm -rf "$HE/lib" "$HE/helper" && mkdir "$HE/lib"
+expect "an emptied path dependency whose copy declares more" copy "$(SPIN_OFFLINE=1 SPIN_INDEX="file://$HE/none" XDG_CACHE_HOME="$HE/cache" "$SPIN" run 2>/dev/null | tail -1)"
+
+# the copy set aside is kept while nothing has taken its place
+if [ "$(id -u)" != 0 ]; then
+  mkdir -p "$HE/sib" && printf '[package]\nname = "sib"\n' > "$HE/sib/spin.toml" && : > "$HE/sib/sib.rb"
+  printf '[dependencies]\nsib = { path = "../sib" }\n' > spin.toml
+  rm -rf vendor spin.lock && "$SPIN" vendor >/dev/null 2>&1 || fail "vendor of sib"
+  V=vendor/packages
+  mv $V/sib-0.0.0 $V/.sib-0.0.0.old && chmod 555 $V
+  if out=$("$SPIN" vendor 2>&1); then fail "vendored over the only copy"; fi
+  chmod 755 $V
+  [ -f $V/.sib-0.0.0.old/sib.rb ] || fail "vendor removed the only copy of sib: $out"
+fi
+cd "$WORK"
+
+# an emptied path dependency beside another package's folder
+FC="$WORK/foreign"
+mkdir -p "$FC/aa" "$FC/app/bin" "$FC/app/vendor/packages/aa-0.0.0" "$FC/app/vendor/packages/aa-mine"
+cd "$FC/app"
+printf '[dependencies]\naa = { path = "../aa" }\n' > spin.toml
+printf 'require "aa"\nputs Aa::V\n' > bin/app.rb
+printf '[package]\nname = "aa-bb"\n' > vendor/packages/aa-0.0.0/spin.toml
+printf 'module Aa\n  V = "bb"\nend\n' > vendor/packages/aa-0.0.0/aa.rb
+printf '[package]\nname = "aa"\nversion = "1.0.0"\n' > vendor/packages/aa-mine/spin.toml
+printf 'module Aa\n  V = "mine"\nend\n' > vendor/packages/aa-mine/aa.rb
+expect "an emptied path dependency takes the folder that names it" mine "$("$SPIN" run 2>/dev/null | tail -1)"
+rm -rf vendor/packages/aa-mine vendor/packages/aa-0.0.0/aa.rb build spin.lock
+mv vendor/packages/aa-0.0.0 vendor/packages/aa-1.0.0
+printf 'version = "1.0.0"\n' >> vendor/packages/aa-1.0.0/spin.toml
+if out=$("$SPIN" run 2>&1); then fail "built from another package's copy"; fi
+case "$out" in "spin: dependency aa: "*" is a copy of aa-bb"*) ;; *) fail "only another package's copy: $out" ;; esac
+
+# the cached source a build resolved is not replaced by another package's folder
+FK="$WORK/keyed"
+mkdir -p "$FK/dep" "$FK/app/bin"
+cd "$FK/dep"
+printf '[package]\nname = "spinel-aa"\n' > spin.toml
+printf 'module Aa\n  V = "upstream"\nend\n' > aa.rb
+git init -q && git add -A && git -c user.email=spin@e2e -c user.name=spin-e2e commit -qm v1
+cd "$FK/app"
+printf '[dependencies]\naa = { git = "file://%s/dep" }\n' "$FK" > spin.toml
+printf 'require "aa"\nputs Aa::V\n' > bin/app.rb
+"$SPIN" lock >/dev/null 2>&1 || fail "lock of a dependency under another key"
+mkdir -p vendor/packages/aa-0.0.0
+printf '[package]\nname = "aa-bb"\n' > vendor/packages/aa-0.0.0/spin.toml
+printf 'module Aa\n  V = "bb"\nend\n' > vendor/packages/aa-0.0.0/aa.rb
+expect "another package's folder beside a cached source" upstream "$("$SPIN" run 2>/dev/null | tail -1)"
+cd "$WORK"
+
 echo "spin-e2e: ALL GREEN"

@@ -4125,9 +4125,8 @@ static sp_RbVal fx_hook_eql_user(const char *op, sp_RbVal a, sp_RbVal b, sp_bool
 static sp_RbVal fx_hook_coerce_u(const char *op, sp_RbVal num, sp_RbVal obj, sp_bool *handled) {
   SP_GC_ROOT_RBVAL(num);
   SP_GC_ROOT_RBVAL(obj);
-  FxMethod *m = fx_find_method(fx_lookup_class(obj), sp_sym_intern("coerce"));
-  if (!m) return sp_box_nil();
-  sp_RbVal pair = fx_invoke(m, obj, 1, &num);
+  sp_RbVal pair;
+  if (!fx_check_funcall(obj, "coerce", 1, &num, &pair)) return sp_box_nil();
   SP_GC_ROOT_RBVAL(pair);
   /* a comparison goes on with a nil answer, as CRuby's does */
   if (pair.tag == SP_TAG_NIL && sp_coerce_cmp_op_p(op)) return sp_box_nil();

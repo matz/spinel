@@ -7790,16 +7790,23 @@ static int push_chain_base(Compiler *c, int recv) {
   return recv;
 }
 static int elem_read_call(const NodeTable *nt, int v);
-/* Is `v` a row read out of a local that holds a table of Arrays (`rows[0]`, or `r` with `r = rows[0]`)? Not one a
-   signature types, whose rows are built at its kind, nor an instance variable's. */
+/* Is `v` a row read out of a local, a parameter or an instance variable that holds a table of Arrays (`rows[0]`, or `r`
+   with `r = rows[0]`)? Not of one a signature types, whose rows are built at its kind. */
 static int local_table_row(Compiler *c, int v, int depth) {
   const NodeTable *nt = c->nt;
   v = nt_paren_single(nt, v);
   int t = v >= 0 && nt_kind(nt, v) == NK_CallNode && elem_read_call(nt, v) ? nt_paren_single(nt, nt_ref(nt, v, "receiver")) : v;
+  if (t >= 0 && t != v && nt_kind(nt, t) == NK_InstanceVariableReadNode) {
+    Scope *is = comp_scope_of(c, t);
+    int cls = is ? is->class_id >= 0 ? is->class_id : c->toplevel_class : -1;
+    int iv = cls >= 0 ? comp_ivar_index(&c->classes[cls], nt_str(nt, t, "name")) : -1;
+    return iv >= 0 && !c->classes[cls].ivar_oa_seed[iv] && !class_ivar_pinned(&c->classes[cls], nt_str(nt, t, "name")) &&
+           ty_is_ptr_array(infer_type(c, t));
+  }
   const char *nm = t >= 0 && nt_kind(nt, t) == NK_LocalVariableReadNode ? nt_str(nt, t, "name") : NULL;
   Scope *sc = nm ? comp_scope_of(c, t) : NULL;
   LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
-  if (!lv || lv->is_param || lv->is_block_param || lv->rbs_seeded) return 0;
+  if (!lv || lv->is_block_param || lv->rbs_seeded || (lv->is_param && t == v)) return 0;
   if (t != v) return ty_is_ptr_array(lv->type);
   int si = (int)(sc - c->scopes), saw = 0;
   if (depth > 0) return 0;
@@ -9421,9 +9428,14 @@ static int boxed_call_idx_widen(Compiler *c, int id, int recv, int is_push, int 
                                 int is_splice, int is_fill, int splice_arr, int concat_scalar,
                                 TyKind kt, TyKind vt) {
   if (is_push || !is_idx_write || !(is_splice || kt == TY_INT || kt == TY_POLY) || concat_scalar ||
-      (is_splice && !is_fill && !splice_arr) || infer_type(c, recv) != TY_POLY)
+      (is_splice && !is_fill && !splice_arr))
     return 0;
-  TyKind el = splice_store_elem(is_splice, vt);
+  TyKind el = splice_store_elem(is_splice, vt), rt = infer_type(c, recv);
+  if (rt != TY_POLY) {
+    /* (a row of a table, `keep(rows, a); rows[0][1] = "s"`, as push_escape_widen widens one for a push) */
+    if (is_splice || g_infer_optimistic || el == TY_UNKNOWN || el == TY_POLY || el == TY_NIL || !ty_is_array(rt) ||
+        rt == TY_POLY_ARRAY || ty_is_ptr_array(rt) || ty_array_elem(rt) == el || !local_table_row(c, recv, 0)) return 0;
+  }
   return push_widens_arrays(c->nt, id, el) ? widen_boxed_array_sources(c, recv, el, 0) : 0;
 }
 

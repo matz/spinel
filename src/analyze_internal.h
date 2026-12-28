@@ -2334,4 +2334,22 @@ static inline void sp_bits_free(SpBitset *b) {
 
 extern int g_fixpoint_total_rounds;
 int register_ie_block_ivars(Compiler *c);
+
+/* Shared helpers between analyze_desugar.c and analyze_desugar_engine.c. */
+typedef struct { int stmt; char *name; } ScePending;
+extern ScePending *g_sce_pend;
+extern int g_sce_npend;
+extern int me_order_skipped;
+int engine_const(const NodeTable *nt, int id, const char *name);
+int engine_lexically_nested(NodeTable *nt, int id);
+int engine_parent_is_object(NodeTable *nt, int path);
+int mo_def_is_toplevel(NodeTable *nt, int def);
+void pre_nt_record_dead_locals(NodeTable *nt, int cond_id, int dead_id);
+int me_leaf_defined(const NodeTable *nt, const char *leaf);
+int sce_pending_stmt_defines(const NodeTable *nt, int s, const char *m);
+int me_stmt_defines(const NodeTable *nt, int s, const char *m);
+int me_runs_after(Compiler *c, int a, int at, int *once);
+int me_body_defines(Compiler *c, const char *leaf, const char *m, int skip, int at);
+int me_body_defines_only_after(Compiler *c, const char *leaf, const char *m, int skip, int at);
+int cev_literal(const NodeTable *nt, int r);
 #endif

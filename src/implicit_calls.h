@@ -107,6 +107,12 @@ int ic_block_value(const NodeTable *nt, int blk);
 /* Does program-method call `id` hand an object to a String parameter, which converts it through #to_str? */
 int ic_call_converts_to_str(Compiler *c, int id);
 
+/* Additional callbacks of builtin/helper name `name` not present in
+   bop_name_callbacks (compiler helpers, ENV/Queue/Socket conversions, and
+   oracle-probe omissions). Writes up to `cap` names into `out` and returns
+   the count. */
+int ic_extra_callbacks(const char *name, const char **out, int cap);
+
 /* the text --dump-implicit gives for a call of node `id` */
 void ic_cause(Compiler *c, int node, const IcCall *k, char *buf, size_t n);
 

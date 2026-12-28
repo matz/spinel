@@ -4399,8 +4399,9 @@ int cplan_clamp_arg_no_range(TyKind recv, TyKind arg);
 /* Conversion, Enumerable, `dig`, `to_str`, `instance_variables_to_inspect`,
    and `to_json` protocol hooks. */
 int conv_takes_no_args(Compiler *c, int mi);
-/* Does Kernel#Hash of an object leave its #to_hash mi to the run time (sp_kernel_hash), which fills its defaults and
-   checks what it answers? Where that is known to be a Hash and no default is to fill, it is called where it stands. */
+/* Does Kernel#Hash of an object leave its #to_hash mi to the run time (sp_kernel_hash), which fills its defaults,
+   raises for a parameter that has none, and checks what it answers? Where that is known to be a Hash and there is no
+   parameter, it is called where it stands. */
 int cplan_hash_conv_at_run(Compiler *c, int mi);
 int conv_takes_one_arg(Compiler *c, int mi);
 /* A conversion can also reach a generated attribute reader. Its

@@ -13888,12 +13888,16 @@ sp_RbVal sp_poly_hash_replace(sp_RbVal recv, sp_RbVal src, int keep_default) {
   sp_hash_iter_check_replace(recv.v.p, src.v.p);
   sp_PolyPolyHash *work = sp_poly_as_pp_hash(src, "replace");
   SP_GC_ROOT(work);
+  /* (replace takes the source's compare_by_identity as well; a Symbol-keyed copy above has lost it) */
+  sp_bool ident = sp_poly_hash_ident(src);
   if (recv.cls_id != SP_BUILTIN_POLY_POLY_HASH) {
     sp_poly_hash_writeback_ex(recv, work, !keep_default);
+    if (!keep_default && recv.cls_id == SP_BUILTIN_SYM_POLY_HASH) ((sp_SymPolyHash *)recv.v.p)->ident = ident;
     return recv;
   }
   sp_PolyPolyHash *h = (sp_PolyPolyHash *)recv.v.p;
   sp_PolyPolyHash_clear(h);
+  if (!keep_default) h->ident = ident;
   for (sp_int i = 0; i < SP_HLEN(work); i++) {
     sp_int j = work->order[i];
     sp_PolyPolyHash_set(h, work->keys[j], work->vals[j]);

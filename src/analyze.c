@@ -44562,6 +44562,21 @@ static int native_str_handle_read(Compiler *c, int a) {
   return 0;
 }
 
+/* could operand n set local ln: a write of it, a closure, binding or eval */
+static int native_str_operand_sets(const NodeTable *nt, int n, const char *ln, int depth) {
+  if (n < 0 || depth > 200) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode) return 1;
+  if ((k == NK_LocalVariableWriteNode || k == NK_LocalVariableTargetNode || k == NK_LocalVariableOperatorWriteNode ||
+       k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode) && ln && sp_streq(nt_str(nt, n, "name"), ln)) return 1;
+  if (k == NK_CallNode) {
+    const char *cn = nt_str(nt, n, "name");
+    if (cn && (sp_streq(cn, "binding") || sp_streq(cn, "eval") || sp_streq(cn, "local_variable_set"))) return 1;
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); ) if (native_str_operand_sets(nt, ch, ln, depth + 1)) return 1;
+  return 0;
+}
 static void mark_native_str_operands(Compiler *c) {
   const NodeTable *nt = c->nt;
   int fibers;
@@ -44578,14 +44593,25 @@ static void mark_native_str_operands(Compiler *c) {
     if (fibers && fi >= 0 && c->ffi_funcs[fi].offload) continue;
     int argc; const int *argv = nt_call_args(nt, n, &argc);
     int plain = 1, any = 0;
-    for (int i = 0; i < argc && plain; i++) {
+    for (int i = 0; i < argc; i++) {
       int h = native_str_handle_read(c, argv[i]);
       any |= h;
-      plain = h || native_str_operand_plain(c, argv[i]) || native_str_bytesize(c, argv[i]);
+      if (!h && !native_str_operand_plain(c, argv[i]) && !native_str_bytesize(c, argv[i])) plain = 0;
     }
-    if (!plain || !any) continue;
-    for (int i = 0; i < argc; i++)
-      if (native_str_handle_read(c, argv[i])) c->ffi_str_raw[argv[i]] = 1;
+    if (!any) continue;
+    for (int i = 0; i < argc; i++) {
+      if (!native_str_handle_read(c, argv[i])) continue;
+      /* beside operands that run code: a local's String is borrowed after them (the C reads it last), where none of
+         them writes the local or makes a closure that could; an ivar's, which their code could set, only beside plain
+         ones */
+      int ok = plain;
+      if (!ok && nt_kind(nt, argv[i]) == NK_LocalVariableReadNode) {
+        ok = 1;
+        const char *ln = nt_str(nt, argv[i], "name");
+        for (int j = 0; j < argc && ok; j++) if (j != i && native_str_operand_sets(nt, argv[j], ln, 0)) ok = 0;
+      }
+      if (ok) c->ffi_str_raw[argv[i]] = 1;
+    }
   }
 }
 

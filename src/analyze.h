@@ -660,6 +660,9 @@ int elab_class_live_at(Compiler *c, int cls, int sg, LoadPoint p);
    only the run time knows? Made once for every history, as the record
    stands (a later entry asks it again). 0 before the record is made. */
 int elab_history_open(Compiler *c, int cls, int sg, const char *name);
+/* Does Object hold a def of name written inside a statement of a reopened Kernel's body, which Kernel's own lists
+   and queries name too (kr_object_arms)? */
+int elab_kernel_inner(Compiler *c, const char *name);
 /* ...does cls's own history of `name` hold a visibility word (`private :name`, a section), whose cell
    the run writes? */
 int elab_history_vis_word(Compiler *c, int cls, int sg, const char *name);

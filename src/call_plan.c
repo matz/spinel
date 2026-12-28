@@ -10474,6 +10474,13 @@ static void pres_list_one(void *ud, const char *name, int vis) {
       (a->cls >= 0 && comp_class_is_module(a->c, &a->c->classes[a->cls]) && elab_history_first_unsure(a->c, a->cls, 0, name)))
     a->fn(a->c, a->id, name, a->cls, 0, a->arg);
 }
+/* ...the names of defs inside a statement of a reopened Kernel's body, Object's entries (kr_object_arms) */
+static void pres_list_kernel_inner(void *ud, const char *name, int vis) {
+  const PresListAsk *a = ud;
+  (void)vis;
+  if (elab_kernel_inner(a->c, name))
+    a->fn(a->c, a->id, name, a->cls, 0, a->arg);
+}
 static void pres_ask_one(Compiler *c, int id, const char *nm, int k, unsigned flags, void *arg) {
   const PresAsk *a = arg;
   (void)id;
@@ -10488,7 +10495,8 @@ static int list_own_reads_cells(Compiler *c, int id, int cls) {
   if (id >= 0 && cls >= 0 && list_own_class_value(c->nt, id)) return comp_class_may_be_value(c, cls);
   if (id < 0 || cls < 0 || list_cells_shape(c, id) != 2) return 0;
   int base = list_recv_static_ci(c, id), nd = 0;
-  if (base >= 0) return cls == base;
+  /* (Kernel's: Object's too, which holds the defs inside a statement of Kernel's body, pres_list_kernel_inner) */
+  if (base >= 0) return cls == base || (base == comp_core_class(c, CORE_KERNEL) && cls == comp_core_class(c, CORE_OBJECT));
   /* (one in a class method: the class self may be there, the method's class or one below it) */
   if ((base = list_cmethod_class(c, id)) < 0) return 0;
   if (cls == base) return 1;
@@ -10763,6 +10771,7 @@ static void reader_name_filter(Compiler *c, int id, const char *nm, int k, unsig
     if (os->n > 0 && !os->removed) f->fn(c, id, nm, oc, flags, f->arg);
   }
 }
+static int kernel_inner_def(Compiler *c, int r, int ci, const char *qm);
 /* The classes reader id, which names no one method (a chain's list, list_chain_shape, or a respond_to? of a name
    only the run knows), may ask name qm of, each handed to fn as a literal respond_to?'s are: a list of an
    object's methods (`x.methods`) or the respond_to?, the classes its receiver may hold; a list of a class's
@@ -10789,6 +10798,8 @@ static void reader_name_classes(Compiler *c, int id, const char *qm, CtClassFn f
     }
     ct_version_instance_classes(c, id, qm, pres_ask_one, &a);
   }
+  /* (Kernel's: a def inside a statement of its body is Object's entry) */
+  else if (r >= 0 && kernel_inner_def(c, r, class_recv_static_ci(c, r), qm)) reader_name_filter(c, id, qm, comp_core_class(c, CORE_OBJECT), 0, &f);
   else if (class_receiver_instances(c, id, r, qm, reader_name_filter, &f)) return;
   else if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) {   /* (a class the run gives: each class with versions of the name that a value may be) */
     int na = 0;
@@ -10904,6 +10915,14 @@ static int ver_history_reads_cells(const Compiler *c, const char *nm) {
   }
   return 0;
 }
+/* Is qm, asked of the constant r (class ci, -1 for none of the program's), a def inside a statement of a reopened
+   Kernel's body? It is Object's entry, with its cells (kr_object_arms) */
+static int kernel_inner_def(Compiler *c, int r, int ci, const char *qm) {
+  int oc = comp_core_class(c, CORE_OBJECT);
+  const char *rn = ci < 0 ? nt_str(c->nt, r, "name") : NULL;
+  if (oc < 0 || !qm || (ci >= 0 ? ci != comp_core_class(c, CORE_KERNEL) : !rn || builtin_core_class_slot(rn) != CORE_KERNEL)) return 0;
+  return elab_kernel_inner(c, qm);
+}
 /* Invoke fn for each class whose instance methods a method_defined? kin call
    `id` (receiver `r`, method name `rn`, queried symbol `qm`) may inspect.
    Shared by presence_asks and cplan_presence_list so cell keeping and cell
@@ -10914,7 +10933,7 @@ static void md_query_classes(Compiler *c, int id, int r, const char *rn, const c
      Object's cells, cplan_method_defined) */
   if (r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r))) {
     int ci = const_node_class_index(c, r);
-    if (object_def_reaches(c, ci, ci < 0 ? nt_str(nt, r, "name") : NULL, qm)) fn(c, id, qm, comp_core_class(c, CORE_OBJECT), 0, arg);
+    if (object_def_reaches(c, ci, ci < 0 ? nt_str(nt, r, "name") : NULL, qm) || kernel_inner_def(c, r, ci, qm)) fn(c, id, qm, comp_core_class(c, CORE_OBJECT), 0, arg);
   }
   if (r >= 0 && class_receiver_instances(c, id, r, qm, fn, arg)) return;
   if (r < 0 || nt_kind(nt, r) == NK_SelfNode) {
@@ -10982,6 +11001,10 @@ static void presence_asks(Compiler *c, int id, CtClassFn fn, void *arg) {
   if (list_cells_shape(c, id) == 2) {
     PresListAsk la = { c, id, list_recv_static_ci(c, id), fn, arg };
     if (list_own_reads_cells(c, id, la.cls)) cplan_list_candidates(c, la.cls, CT_OWN, pres_list_one, &la);
+    if (la.cls >= 0 && la.cls == comp_core_class(c, CORE_KERNEL) && comp_core_class(c, CORE_OBJECT) >= 0) {
+      PresListAsk lo = { c, id, comp_core_class(c, CORE_OBJECT), fn, arg };
+      cplan_list_candidates(c, lo.cls, CT_OWN, pres_list_kernel_inner, &lo);
+    }
     /* (one in a class method: of each class self may be there) */
     int cm = la.cls < 0 ? list_cmethod_class(c, id) : -1, nd = 0;
     const int *ds = cm >= 0 && !comp_class_is_module(c, &c->classes[cm]) ? comp_descendants(c, cm, &nd) : NULL;
@@ -11665,6 +11688,10 @@ int cplan_list_cells(Compiler *c, int id, int cls, unsigned side, const char *na
   /* (a list reads them in the shape its asks were made for, presence_asks: a class's own instance methods', or a
      chain's, of the names it asked) */
   if (ln && is_instance_method_list(ln) && own && !list_own_reads_cells(c, id, cls)) return 0;
+  /* (a def inside a statement of Kernel's body is Object's entry, but no name of Object's own: Kernel's own list reads
+     the chain's cells, presence_cells_of) */
+  if (own && !cm && cls >= 0 && cls == comp_core_class(c, CORE_OBJECT) && elab_kernel_inner(c, name) &&
+      list_recv_static_ci(c, id) == comp_core_class(c, CORE_KERNEL)) own = 0, side &= ~CT_OWN;
   if (chain && !((list_chain_shape(c->nt, id) || (own && list_own_object_shape(c->nt, id))) && reader_name_asks(c, id, cls, name))) return 0;
   /* (a builtin's class side, as the list lists it: cside_cells) */
   if (cm && ver_cside_reads(c, cls, name))
@@ -19305,7 +19332,10 @@ int cplan_method_defined(Compiler *c, int id, int recv, const char *qm, int inhe
   int ci = out->cls = const_node_class_index(c, recv);
   const char *rn = ci < 0 ? nt_str(c->nt, recv, "name") : NULL;
   int bits;
-  if (ci < 0) {
+  if (kernel_inner_def(c, recv, ci, qm)) {
+    if (md_class_answer(c, id, comp_core_class(c, CORE_OBJECT), qm, 1, mask, out, &bits)) return 1;
+  }
+  else if (ci < 0) {
     bits = cplan_builtin_method_vis(c, id, -1, rn, qm, inherit, 1);
     /* (counting the private ones, a top-level def Object holds, which the run may not have made yet where the query
        runs: main's cells, on Object or a builtin class under it that has no method by the name) */

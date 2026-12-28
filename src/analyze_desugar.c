@@ -3388,29 +3388,94 @@ static void cdef_stmt_arms(const NodeTable *nt, int n, int **out, int *nout) {
   if (nt_is_scope_owner_kind(k) || nt_is_block_kind(k)) return;
   { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) cdef_stmt_arms(nt, _ch, out, nout); }
 }
-/* In a `module Kernel` reopening, each arm of a conditional def that body
-   statement n holds becomes, where it stands, a def in a reopening of
-   ::Object: the dispatcher, hoisted with the bare defs, reaches it on its
-   self, from main or from an object of any class, once its branch has run. */
-static void kr_object_arms(NodeTable *nt, int n, const char **names, unsigned char *priv, int *nn) {
+/* Does block call n run its block with the self and the definition target of
+   the body around it (`1.times do def m; end end`)? */
+static int kr_block_keeps_target(const NodeTable *nt, int n) {
+  static const char *const other[] = { "class_eval", "module_eval", "class_exec", "module_exec", "instance_eval", "instance_exec",
+    "define_method", "define_singleton_method", "new", "define", "lambda", "proc", "refine", NULL };
+  return nt_kind(nt, n) == NK_CallNode && !str_in(nt_str(nt, n, "name"), other);
+}
+/* A branch the run time may skip: a def there is desugar_conditional_defs' */
+static int kr_is_branch(NodeKind k) {
+  return k == NK_IfNode || k == NK_UnlessNode || k == NK_CaseNode || k == NK_CaseMatchNode || k == NK_AndNode || k == NK_OrNode;
+}
+static int kr_kernel_name(const char *n) { return n && (is_kernel_module_function(n) || kernel_private_method(n)); }
+/* Does statement n of a Kernel body hold a def that is no statement of the
+   body (in a begin's rescue, in a block), which kr_object_arms moves? */
+static int kr_holds_inner_def(const NodeTable *nt, int n) {
+  int ch;
+  if (n < 0 || kr_is_branch(nt_kind(nt, n))) return 0;
+  if (nt_kind(nt, n) == NK_DefNode) return nt_ref(nt, n, "receiver") < 0 && !kr_kernel_name(nt_str(nt, n, "name"));
+  if (nt_is_scope_owner_kind(nt_kind(nt, n))) return 0;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
+    if ((!nt_is_block_kind(nt_kind(nt, ch)) || kr_block_keeps_target(nt, n)) && kr_holds_inner_def(nt, ch)) return 1;
+  return 0;
+}
+/* Does visibility word st name moved defs alone, by literals? */
+static int kr_names_only(const NodeTable *nt, int st, const char *const *names, int nn) {
+  int an = 0; const int *av = nt_call_args(nt, st, &an);
+  for (int a = 0; a < an; a++) {
+    const char *sn = vis_arg_name(nt, av[a]);
+    int hit = 0;
+    for (int j = 0; sn && j < nn; j++) hit |= sp_streq(names[j], sn);
+    if (!hit) return 0;
+  }
+  return an > 0;
+}
+/* In a `module Kernel` reopening, each def below body statement n becomes,
+   where it stands, a def in a reopening of ::Object, made under the word
+   `sect` set for the body: an arm of a conditional def, which the dispatcher,
+   hoisted with the bare defs, reaches on its self, from main or from an
+   object of any class, once its branch has run; or a def in a begin's part or
+   a block, which the program has once that has run. */
+static void kr_object_arms(NodeTable *nt, int n, const char **names, unsigned char *priv, int *nn, int sect, int plain) {
   if (n < 0) return;
   NodeKind k = nt_kind(nt, n);
-  if (nt_is_scope_owner_kind(k) || nt_is_block_kind(k)) return;
+  if (nt_is_scope_owner_kind(k)) return;
+  if (kr_is_branch(k)) plain = 0;
   if (k == NK_StatementsNode) {
     int bn = 0; const int *bb = nt_arr(nt, n, "body", &bn);
     for (int i = 0; i < bn; i++) {
-      int d = bb[i];
-      if (nt_kind(nt, d) != NK_DefNode || !nt_int(nt, d, "cond_arm", 0) || nt_ref(nt, d, "receiver") >= 0) {
-        kr_object_arms(nt, d, names, priv, nn);
+      int st = bb[i], wd = kr_worded_def(nt, st), d = wd >= 0 ? wd : st;
+      int arm = nt_int(nt, d, "cond_arm", 0), word = wd >= 0 ? visibility_of_name(nt_str(nt, st, "name")) : sect;
+      int isdef = nt_kind(nt, d) == NK_DefNode && nt_ref(nt, d, "receiver") < 0;
+      /* (a word that names defs moved above it goes with them) */
+      int names_moved = plain && !isdef && nt_kind(nt, st) == NK_CallNode && nt_ref(nt, st, "receiver") < 0 &&
+                        !kr_is_visibility_marker(nt, st) && visibility_of_name(nt_str(nt, st, "name")) && kr_names_only(nt, st, names, *nn);
+      /* (left as it is: a name Kernel has a function of, which a call ahead of the definition runs) */
+      if (!names_moved && (!isdef || (!arm && (!plain || kr_kernel_name(nt_str(nt, d, "name")))))) {
+        kr_object_arms(nt, st, names, priv, nn, sect, plain);
         continue;
       }
-      int oc = fwd_new_node_like(nt, d, "ClassNode");
-      int ocp = fwd_new_node_like(nt, d, "ConstantPathNode");
-      int ob = fwd_new_node_like(nt, d, "StatementsNode");
+      int made = st, mf = !arm && (word == BVIS_MODULE_FUNCTION || sect == BVIS_MODULE_FUNCTION);
+      if (names_moved) {
+        int an = 0; const int *av = nt_call_args(nt, st, &an);
+        word = visibility_of_name(nt_str(nt, st, "name"));
+        for (int a = 0; a < an; a++)
+          for (int j = 0; j < *nn; j++)
+            if (sp_streq(names[j], vis_arg_name(nt, av[a]))) priv[j] = word == BVIS_PRIVATE;
+      }
+      /* (a module function's instance method is private; the Kernel module's own is this one, called past its
+         privacy) */
+      else if (!arm && wd < 0 && (mf || word == BVIS_PRIVATE || word == BVIS_PROTECTED)) {
+        made = fwd_new_node_like(nt, d, "CallNode");
+        nt_node_set_str(nt, made, "name", word == BVIS_PROTECTED ? "protected" : "private");
+        nt_node_set_ref(nt, made, "receiver", -1);
+        nt_node_set_ref(nt, made, "arguments", ast_args(nt, &d, 1));
+      }
+      if (word == BVIS_MODULE_FUNCTION && made == st && !arm) nt_node_set_str(nt, made, "name", "private");
+      if (isdef && !arm) {
+        nt_node_set_int(nt, d, "kernel_def", 1);
+        nt_node_set_int(nt, d, "kernel_inner", 1);   /* (elab_kernel_inner asks for it) */
+        if (mf) nt_node_set_int(nt, d, "kernel_mf", 1);
+      }
+      int oc = fwd_new_node_like(nt, st, "ClassNode");
+      int ocp = fwd_new_node_like(nt, st, "ConstantPathNode");
+      int ob = fwd_new_node_like(nt, st, "StatementsNode");
       nt_node_set_ref(nt, ocp, "parent", -1);
       nt_node_set_str(nt, ocp, "name", core_class_name(CORE_OBJECT));
       nt_node_set_ref(nt, oc, "constant_path", ocp);
-      nt_node_set_arr(nt, ob, "body", &d, 1);
+      nt_node_set_arr(nt, ob, "body", &made, 1);
       nt_node_set_ref(nt, oc, "body", ob);
       bb = nt_arr(nt, n, "body", &bn);
       int *nb = sp_xmalloc(sizeof(int) * (size_t)bn);
@@ -3419,14 +3484,15 @@ static void kr_object_arms(NodeTable *nt, int n, const char **names, unsigned ch
       nt_node_set_arr(nt, n, "body", nb, bn);
       free(nb);
       bb = nt_arr(nt, n, "body", &bn);
-      if (*nn < KR_MAX && nt_str(nt, d, "name")) {
-        priv[*nn] = 1;
+      if (isdef && *nn < KR_MAX && nt_str(nt, d, "name")) {
+        priv[*nn] = arm || (word == BVIS_PRIVATE && !mf);
         names[(*nn)++] = nt_str(nt, d, "name");
       }
     }
     return;
   }
-  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) kr_object_arms(nt, _ch, names, priv, nn); }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); )
+      if (!nt_is_block_kind(nt_kind(nt, _ch)) || kr_block_keeps_target(nt, n)) kr_object_arms(nt, _ch, names, priv, nn, sect, plain); }
 }
 /* One file's top level (statements `top`): its `module Kernel` reopenings'
    defs hoisted, their names added to names[*nn], with priv[] set for a private one that is no module function,
@@ -3562,7 +3628,7 @@ static int kernel_reopen_top(const Compiler *c, NodeTable *nt, int top, const ch
     int body = nt_ref(nt, st, "body");
     int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
     for (int k = 0; k < bn; k++)
-      if ((nt_kind(nt, bb[k]) == NK_DefNode && nt_ref(nt, bb[k], "receiver") < 0) || kr_worded_def(nt, bb[k]) >= 0) hoisted++;
+      if ((nt_kind(nt, bb[k]) == NK_DefNode && nt_ref(nt, bb[k], "receiver") < 0) || kr_worded_def(nt, bb[k]) >= 0 || kr_holds_inner_def(nt, bb[k])) hoisted++;
   }
   if (!hoisted) return 0;
   int *tb = (int *)sp_xmalloc(sizeof(int) * (size_t)tn);
@@ -3646,7 +3712,7 @@ static int kernel_reopen_top(const Compiler *c, NodeTable *nt, int top, const ch
           objd[nobj++] = cl;
         }
       }
-      if (!marker) kr_object_arms(nt, d, names, priv, nn), rest[nrest++] = d;
+      if (!marker) kr_object_arms(nt, d, names, priv, nn, sect, 1), rest[nrest++] = d;
       /* (its copy in Object's reopening is the word now: left a word in no body, this one would be a change to the
          visibility of every name that the record cannot place, elab_method_vis_unplaced) */
       else nt_node_set_type(nt, d, "NilNode");

@@ -1,0 +1,36 @@
+[2, 3]
+[:g]
+[1, 2]
+[:g, :a]
+[1, [2]]
+[:g, :a, :b]
+nil
+[:g, :a, :b]
+true
+[:g, :a, :b]
+Outer::In
+[3]
+[:g, :a, :b, :k]
+[]
+[:g, :a, :b, :k, :c]
+{Outer::In => 1}
+[:g, :a, :b, :k, :c, :h]
+"uninitialized constant Outer::Nope"
+[:g, :a, :b, :k, :c, :h, :m]
+[[3], [4]]
+[:g, :a, :b, :k, :c, :h, :m, 3, 4]
+:hi
+[:y, "Y", :body]
+[:go, 1]
+M::F
+[:y, "Y", :body, :x]
+:hi
+[:w, "N::W"]
+:hi
+[:v, "V"]
+[:w]
+"x"
+[:w, :r]
+true
+[:w, :r, :i]
+[:w, :r, :i, :n]

@@ -9094,25 +9094,35 @@ static int program_name_on_builtin_side(Compiler *c, const char *nm) {
   }
   return 0;
 }
+/* May a rescued exception have a to_str of the program's, or a respond_to? or respond_to_missing? that may say yes
+   to it? Only instance methods of an exception subclass count: a class method answers for the Class value. */
+static int program_exc_may_to_str(Compiler *c) {
+  static const char *const names[] = { "to_str", "respond_to?", "respond_to_missing?" };
+  for (int h = 0; h < 3; h++)
+    for (int s = an_scopes_named_first(c, names[h]); s >= 0; s = an_scopes_named_next(c, names[h], s)) {
+      int k = c->scopes[s].class_id;
+      if (k < 0 || k >= c->nclasses || c->scopes[s].is_cmethod) continue;
+      if (class_is_exc_subclass(c, k)) return 1;
+    }
+  return 0;
+}
+/* May a value the runtime holds as a builtin handle get a to_str or a respond_to? yes of the program's? A class
+   method hook answers for a Class value. An exception subclass's own to_str or hook answers for `$!` and other
+   rescued values, which Spinel holds as Exception handles. */
+static int program_handle_may_to_str(Compiler *c) {
+  static const char *const hooks[] = { "respond_to?", "respond_to_missing?" };
+  for (int h = 0; h < 2; h++)
+    for (int s = an_scopes_named_first(c, hooks[h]); s >= 0; s = an_scopes_named_next(c, hooks[h], s)) {
+      int k = c->scopes[s].class_id;
+      if (k >= 0 && k < c->nclasses && c->scopes[s].is_cmethod) return 1;
+    }
+  return program_exc_may_to_str(c);
+}
 /* May a builtin element of a boxed match (`[3, "x"].any?(s)`, `grep`) have a to_str of the program's? Then
    String#=== asks the element's ==, and Integer#== asks the pattern's. A to_str for a builtin, one made by an
    alias or a computed name, or one a method_missing or a respond_to? hook answers. Sets sp_builtin_to_str at
    start. (A Class element with a class method to_str runs its class's ==: Object#==, which is false, unless the
    program has a class method ==.) */
-/* May a value the runtime holds as a builtin handle get a to_str or a respond_to? yes of the program's? A class
-   method hook answers for a Class value. An exception subclass's own to_str or hook answers for `$!` and other
-   rescued values, which Spinel holds as Exception handles. */
-static int program_handle_may_to_str(Compiler *c) {
-  static const char *const names[] = { "to_str", "respond_to?", "respond_to_missing?" };
-  for (int h = 0; h < 3; h++)
-    for (int s = an_scopes_named_first(c, names[h]); s >= 0; s = an_scopes_named_next(c, names[h], s)) {
-      int k = c->scopes[s].class_id;
-      if (k < 0 || k >= c->nclasses) continue;
-      if (h > 0 && c->scopes[s].is_cmethod) return 1;
-      if (!c->scopes[s].is_cmethod && class_is_exc_subclass(c, k)) return 1;
-    }
-  return 0;
-}
 int program_rt_may_to_str(Compiler *c) {
   if (program_builtin_may_to_str(c) || an_prog_names_method("to_str")) return 1;
   /* (a class method respond_to? hook, or an exception subclass's to_str or hook) */
@@ -9151,7 +9161,7 @@ static int when_subject_may_to_str(Compiler *c, int site, TyKind pt) {
   if ((pt == TY_POLY || pt == TY_UNKNOWN || pt == TY_CLASS || ty_is_object(pt)) && program_respond_hook_may_answer(c, 0))
     return 1;
   /* (a rescued value is an Exception handle: an exception subclass's to_str or hook may answer) */
-  if (pt == TY_EXCEPTION && program_handle_may_to_str(c)) return 1;
+  if (pt == TY_EXCEPTION && program_exc_may_to_str(c)) return 1;
   if (an_scopes_named_first(c, "to_str") < 0) return 0;
   if (pt == TY_POLY || pt == TY_UNKNOWN) return 1;
   if (program_builtin_may_to_str(c)) return 1;

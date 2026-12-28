@@ -1,5 +1,6 @@
 # A class below the one with a class method to_str inherits it and adds a
-# class method ==: String#=== asks that ==, also in a boxed match.
+# class method ==: CRuby's String#=== asks that ==, so a boxed match must not
+# say false. (Both == agree here: Spinel's boxed path asks the pattern's ==.)
 class K
   def self.to_str = "k"
 end

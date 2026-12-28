@@ -2952,9 +2952,7 @@ static int iow_scalar_fold(Compiler *c, TyKind et, const char *op, TyKind vt, in
   if (vt == TY_POLY) return 0;
   if (et == TY_INT && (is_shift_op(op)))
     fn = int_shift_fn(c, op, v);
-  else if (et == TY_INT) fn = int_arith_fn(op);
-  else if (et == TY_FLOAT && sp_streq(op, "%")) fn = vt == TY_INT ? "sp_fmod_intdiv" : "sp_fmod";
-  else if (et == TY_FLOAT && sp_streq(op, "**")) fn = "sp_float_pow";
+  else fn = bop_arith_c_fn(bop_arith_lookup(et, vt, op));
   if (!fn) return 0;
   buf_printf(b, "%s(%s, %s)", fn, slot, rhs);
   return 1;
@@ -3070,9 +3068,7 @@ int emit_scalar_op_assign(Compiler *c, const char *lval, TyKind t, const char *o
   int fop = t == TY_FLOAT && is_arith_op(op);
   /* Float `%` and `**` have no C operator: they take the helpers the binary
      form uses (floored modulo, a raising pow for a Complex result) */
-  const char *ffn = !fop ? NULL
-                  : sp_streq(op, "**") ? "sp_float_pow"
-                  : sp_streq(op, "%") ? (vt == TY_INT ? "sp_fmod_intdiv" : "sp_fmod") : NULL;
+  const char *ffn = fop ? bop_arith_c_fn(bop_arith_lookup(TY_FLOAT, vt, op)) : NULL;
   /* a Bignum's `<<=` / `>>=`: the binary shift's sp_bigint_shl / shr below */
   int bshift = t == TY_BIGINT && is_shift_op(op), bpow = t == TY_BIGINT && is_pow_op(op);
   if (!fn && !bitop && !fop && !bshift && !bpow) return 0;

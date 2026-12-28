@@ -3424,11 +3424,18 @@ int cplan_kernel_output_reaches(Compiler *c, int id, const char *name, int iec, 
 /* Is Kernel function call `id` (with receiver `recv`) unshadowed by self's
    chain, an undef, or a block-carrying top-level def? */
 int cplan_kernel_fn_unshadowed(Compiler *c, int id, int recv, int iec, int emc);
-/* Scope index of the top-level def that bare blockless non-yielding call `id`
-   dispatches to directly (unshadowed by self's chain, an undef, or a root-
-   override subclass switch), or -1. Sets *ecls_out to the effective enclosing
-   class id when non-NULL and a def is returned. */
-int cplan_bare_top_def(Compiler *c, int id, int iec, int emc, int *ecls_out);
+/* The top-level def that bare blockless non-yielding call `id` dispatches to
+   directly: unshadowed by self's chain, a class method's own Module#name, an
+   undef, or a root-override subclass switch. */
+typedef struct {
+  int mi;             /* the def's scope */
+  int ecls;           /* the class whose self makes the call, or -1 */
+  int run_time;       /* whether the def is live there is only known at the run: `live` tells it */
+  CplanTopLive live;
+} CplanBareTop;
+/* Does call `id` reach one (*out)? iec and emc are the classes the emitter
+   evaluates the call on (an instance_eval'd block's, a copied method's), or -1. */
+int cplan_bare_top_def(Compiler *c, int id, int iec, int emc, CplanBareTop *out);
 /* Does a bare call of `snm` inside singleton class body `sclass_node` reach a
    program method (top-level def, Object/Kernel/Module/Class/BasicObject
    reopening or mixin, or singleton def/extend/define_singleton_method inside

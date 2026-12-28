@@ -23011,21 +23011,25 @@ int cplan_kernel_fn_unshadowed(Compiler *c, int id, int recv, int iec, int emc) 
   return 1;
 }
 /* See call_plan.h. */
-int cplan_bare_top_def(Compiler *c, int id, int iec, int emc, int *ecls_out) {
+int cplan_bare_top_def(Compiler *c, int id, int iec, int emc, CplanBareTop *out) {
   const NodeTable *nt = c->nt;
   const char *bn = nt_str(nt, id, "name");
   int bmi = bn ? call_target(c, id, -1, bn, CT_TOP, NULL) : -1;
   if (bmi < 0 || nt_ref(nt, id, "receiver") >= 0 || nt_ref(nt, id, "block") >= 0 ||
       (bmi < c->nscopes && c->scopes[bmi].yields))
-    return -1;
+    return 0;
   Scope *esc = comp_scope_of(c, id);
   int ecls = iec >= 0 ? iec : esc ? esc->class_id : -1;
   if (cplan_kernel_owned(c, id, iec, emc) || cplan_kernel_undef_at(c, id, iec, emc))
-    return -1;
+    return 0;
   if (iec < 0 && (emc < 0 || emc == ecls) && cplan_root_switch(c, id, ecls))
-    return -1;
-  if (ecls_out) *ecls_out = ecls;
-  return bmi;
+    return 0;
+  if (iec < 0 && is_class_name_name(bn) && call_is_cmethod_class_name(c, id))
+    return 0;
+  out->mi = bmi;
+  out->ecls = ecls;
+  out->run_time = cplan_top_def_live(c, id, bn, &out->live);
+  return 1;
 }
 /* See call_plan.h. */
 int cplan_sclass_body_reaches_user(Compiler *c, int sclass_node, const char *snm) {

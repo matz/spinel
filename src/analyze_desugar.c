@@ -71648,8 +71648,8 @@ int desugar_dynamic_const_get(Compiler *c) {
     if (g < 0 && nt_kind(nt, recv) == NK_ConstantReadNode && is_builtin_toplevel_const(mn)) continue;
     const char *key = g >= 0 ? q.names.key[g] : mn;
     /* a builtin class or module the program opens again has its own constants too, which a table of the bodies
-       lacks: desugar_dynamic_const_get_arms has both */
-    if (g >= 0 && !strstr(key, "::") && is_builtin_toplevel_const(key)) continue;
+       lacks: desugar_dynamic_const_get_arms has both, for a call without the inherit flag */
+    if (an == 1 && g >= 0 && !strstr(key, "::") && is_builtin_toplevel_const(key)) continue;
     int first = -1;
     if (g >= 0)
       for (int m = q.head[g]; m >= 0 && first < 0; m = q.next[m]) { if (class_def_body(nt, m) >= 0) first = m; }

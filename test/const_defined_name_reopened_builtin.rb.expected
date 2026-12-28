@@ -20,3 +20,5 @@ z: none
 [:DomainError, true]
 [:Zork, false]
 [true, false, false]
+[:GOLDEN, true, true]
+[:Zork, false, false]

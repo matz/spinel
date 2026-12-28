@@ -35,3 +35,6 @@ lim(%w[n z])
 
 # a module of the program's with the name of a builtin one
 p Outer.names(%i[INNER WNOHANG Zork])
+
+# with the inherit flag: the program's own constants
+%i[GOLDEN Zork].each { |s| p [s, Math.const_defined?(s, false), Math.const_defined?(s, true)] }

@@ -1,0 +1,40 @@
+M::A::Type
+read
+read
+M::A::Type
+:b
+read
+read
+M::A::Type
+Type
+read
+W::In::Type
+read
+M::A::Type
+read
+read
+[:a, :b]
+[M::A::Type, M::B::Type]
+M::B::Type
+M::B::Type
+read
+5 is not a class/module
+read
+nil is not a class/module
+read
+uninitialized constant M::None::Type
+read
+read
+[M::A, M::A::Type, [], M::B::Type]
+[M::A, 1, [], 2]
+read
+M::A::Type
+4
+read
+read
+read
+2
+read
+read
+a
+M::B::Type

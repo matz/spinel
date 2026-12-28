@@ -66,6 +66,8 @@ TyKind emit_poly_arm_binding_type(Compiler *c, LocalVar *param, Buf *pre);
 void emit_poly_arm_args(Compiler *c, Scope *m, Scope *ms, const ArgLayout *L, const PolyArgs *A, const char *selfd, const char *lead, Buf *pre, Buf *cb);
 int poly_native_arm_call(Compiler *c, int k, const char *name, int n, const int *argv, const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, int tv, Buf *cb, TyKind *mret, int *mret_h);
 int emit_poly_native_arm_stmt(Compiler *c, const char *call, TyKind mret, int mret_h, TyKind ret, int so, int tr, int is_setter_val, Buf *b);
+int emit_poly_native_splat_arm(Compiler *c, int k, int nk, const char *name, int tv, int ta, int tr, TyKind ret, int so,
+                               int voidret, Buf *b);
 int  poly_arm_count(Compiler *c, Scope *m, int kwh, int pos_argc, int splat, char *exp, size_t n);
 int  poly_kw_splat_ok(Compiler *c, int el);
 int  poly_kw_any_key(Compiler *c, int kwh);
@@ -127,7 +129,7 @@ void emit_poly_cls_miss_raise(Compiler *c, int id, const char *name, int argc, c
 void emit_poly_class_row(Compiler *c, const char *name, const PolyTemps *T, Buf *b);
 int  emit_poly_callable_kwh_decl(Compiler *c, const char *name, const PolySpecialsN *ps, const PolyTemps *T,
                                  const PolyKw *kw, Buf *b);
-void emit_poly_prearms_n(Compiler *c, const char *name, const PolySpecialsN *ps, const PolyTemps *T, const PolyKw *kw, Buf *b);
+void emit_poly_prearms_n(Compiler *c, int id, const char *name, const PolySpecialsN *ps, const PolyTemps *T, const PolyKw *kw, Buf *b);
 void emit_poly_str_aset_prearm(Compiler *c, int recv, const PolySpecialsN *ps, const PolyTemps *T, Buf *b);
 void emit_poly_str_aset_recv(Compiler *c, int recv, const PolySpecialsN *ps, const int *argv, Buf *b);
 int emit_poly_dispatch_block(Compiler *c, int id, const char *name, int zero_arg, int callable_shape, Buf *b);

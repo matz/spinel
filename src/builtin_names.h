@@ -440,6 +440,7 @@ int cmethod_block_closes_handle(const char *cls, const char *n);
 
 static inline int is_succ_alias(const char *n) { return n && (sp_streq(n, "succ") || sp_streq(n, "next")); } /* next succ */
 
+static inline int is_io_desc_control(const char *n) { return n && (sp_streq(n, "fcntl") || sp_streq(n, "sysseek") || sp_streq(n, "flock") || sp_streq(n, "advise")); } /* the descriptor controls with an arm beside a program's own (PB_IO_DESC); ioctl has one of its own */
 static inline int is_io_offset_move(const char *n) { return n && (sp_streq(n, "pos=") || sp_streq(n, "sysseek")); } /* pos= sysseek: the descriptor-control calls (boxed_desc_control_arity) whose first argument is an offset, NUM2OFFT-converted */
 static inline int is_sort_family(const char *n) { return n && (sp_streq(n, "sort") || sp_streq(n, "sort!")); } /* sort sort! */
 static inline int is_hash_transform_bang(const char *n) { return n && (sp_streq(n, "transform_values!") || sp_streq(n, "transform_keys!")); }
@@ -1025,7 +1026,8 @@ enum {
   LR_BT_LOCATIONS,     /* desugar_backtrace_locations */
   LR_PRODUCE_SIZE,     /* desugar_enumerator_produce_at: a size: it converts at run time */
   LR_GETIFADDRS,       /* none: builtins/socket_ifaddr.rb defines Socket.getifaddrs itself */
-  LR_RANDOM_DRAWS      /* desugar_random_draws */
+  LR_RANDOM_DRAWS,     /* desugar_random_draws */
+  LR_RECVMSG           /* none: the runtime makes and reads the Socket::AncillaryData of the message calls */
 };
 /* the receiver: no condition, none, one, the constant recv_name, or a call
    named recv_name (on the constant recv_const when that is not NULL) */
@@ -1056,6 +1058,10 @@ typedef struct {
   const char *lib;                 /* the library that defines target, as a require names it */
 } LowerRow;
 const LowerRow *lower_row_at(int i);              /* the i-th row, NULL past the last */
+int sp_feature_required(const char *name);        /* spinel_parse.c */
+/* Does row `r` apply to the program? #recvmsg or #sendmsg is a socket's only where the
+   program requires that library: any class may have a method of the name. */
+static inline int lower_row_loaded(const LowerRow *r) { return r->family != LR_RECVMSG || sp_feature_required("socket"); }
 /* SPINEL_LOWER_ROWS_CHECK: the rows a call's parse matched travel on its node
    as a mask of row indices (`lr_rows`), so only this many rows are checked */
 #define LOWER_ROWS_MASK_BITS 63

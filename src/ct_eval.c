@@ -970,6 +970,14 @@ static int ct_bind_params(const NodeTable *nt, CtEnv *e, int def, const CtVal *p
     if (cb >= 0) { b.k = CT_BLOCK; b.node = cb; b.mv.k = MV_UNDEF; b.stale = 1; }
     else if (cb < -1) return 0;
     if (!ct_env_set(e, bname, b)) return 0;
+    /* (the Proc CRuby makes of it once: a block that reads it later, a define_method's, reads the local the call's
+       statements write it to, as an Array's: ct_param_holder) */
+    if (b.k == CT_BLOCK && e->self_macro) {
+      CtFx *f = ct_fx(e, CT_FX_LOCAL, bp);
+      f->name = ct_strdup(bname);
+      f->val = b;
+      ct_fx_snap(e, f);
+    }
   }
   /* a block the macro takes by no parameter: yield and block_given? are
      not followed */

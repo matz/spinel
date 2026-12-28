@@ -269,7 +269,8 @@ static int node_is_oint_call_user(Compiler *c, const NodeTable *nt, int node, co
       return 1;
     }
     if (mi < 0 && cplan_subclass_dispatch(c, node, cid, nm)) {
-      *ans = nullable_int_value(c, node);
+      int blk = nt_ref(nt, node, "block");
+      *ans = nullable_int_value(c, node) || (blk >= 0 && kp->mi >= 0 && an_dispatch_hands_block_nil(c, node, cid, kp->mi, nm));
       return 1;
     }
   }
@@ -311,13 +312,17 @@ static int node_is_oint_call_user(Compiler *c, const NodeTable *nt, int node, co
     if (em >= 0 && c->scopes[em].class_id >= 0 && comp_class_is_module(c, &c->classes[c->scopes[em].class_id]))
       mi = em;
   }
-  if (mi >= 0 && ty_is_untyped(c->scopes[mi].ret)) { *ans = nullable_int_value(c, node); return 1; }
-  if (mi >= 0) {
-    int dcid = -1;
+  /* (the class a dispatch to a subclass's override goes by: an object
+     receiver's, or an instance method's self's) */
+  int dcid = -1, dmi = mi >= 0 ? mi : cplan_plan_root_switch(c, kp, kp->owner_ci) ? kp->mi : -1;
+  if (dmi >= 0) {
     if (r >= 0 && ty_is_object(rt)) dcid = ty_object_class(rt);
     else if (r < 0) { Scope *self = comp_scope_of(c, node); if (self && !self->is_cmethod) dcid = self->class_id; }
-    if (dcid >= 0 && dispatch_answers_nil(c, node, dcid, nm, mi)) { *ans = 1; return 1; }
+    if (dcid >= 0 && nt_ref(nt, node, "block") >= 0 && oint_kind(comp_ntype(c, node)) &&
+        an_dispatch_hands_block_nil(c, node, dcid, dmi, nm)) { *ans = 1; return 1; }
   }
+  if (mi >= 0 && ty_is_untyped(c->scopes[mi].ret)) { *ans = nullable_int_value(c, node); return 1; }
+  if (mi >= 0 && dcid >= 0 && dispatch_answers_nil(c, node, dcid, nm, mi)) { *ans = 1; return 1; }
   if (r < 0) {
     Scope *self = comp_scope_of(c, node);
     if (self && self->is_cmethod && self->class_id >= 0 && cmethod_sibling_answers_nil(c, node, self->class_id, nm)) {
@@ -538,7 +543,13 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
   case NK_CallAndWriteNode:
     return node_is_oint_call_op_write(c, nt, node, k, ctx);
   case NK_CallNode: {
-    if (nt_safe_nav(nt, node) && ctx.sn_skip != node && sn_guard_pending(c, node)) return 1;
+    if (nt_safe_nav(nt, node) && ctx.sn_skip != node) {
+      if (sn_guard_pending(c, node)) return 1;
+      /* a yield is typed nil where this site's block answers nil: the call is
+         nil there with no guard, in the form the other sites' answers take */
+      int sr = nt_ref(nt, node, "receiver");
+      if (sr >= 0 && repr_as_ty(c, sr) == TY_NIL) return 1;
+    }
     const char *nm = view_call_name(c, node);
     if (!nm) return 0;
     int blk = nt_ref(nt, node, "block");
@@ -1168,7 +1179,8 @@ int repr_self_boxed(const Compiler *c, int scope) {
 }
 
 int repr_self_shared(const Compiler *c, int node) {
-  if (node < 0 || nt_kind(c->nt, node) != NK_SelfNode || nt_pass_flag(c->nt, node, NT_PF_SCLASS_VALUE)) return 0;
+  if (node < 0 || nt_kind(c->nt, node) != NK_SelfNode || nt_pass_flag(c->nt, node, NT_PF_SCLASS_VALUE) ||
+      nt_int(c->nt, node, "box_self", 0)) return 0;
   /* (a self an instance_eval block rebinds is its receiver, not the reopening's handle) */
   if (ie_rebound_node((Compiler *)c, node)) return 0;
   Scope *s = comp_scope_of((Compiler *)c, node);

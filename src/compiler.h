@@ -2195,6 +2195,7 @@ typedef struct {
   /* cplan_hold_self_only_facts: 0 off, 1 on and not gathered yet, 2 held */
   int self_only_hold;
   struct AnRatRewriteCache *an_rat_rw;
+  struct AnInferCaches *an_infer;
   /* per node, 1 once warn_unrouted_call has warned of it */
   unsigned char *unrouted_warned;
   int unrouted_warned_n;
@@ -2358,6 +2359,8 @@ typedef struct {
   /* by scope, 1 where an entry of that scope has a face (cplan_guarded_call_visibility), read again once the entries
      are not the ver_scope_face_n they were */
   unsigned char *ver_scope_face;
+  int *ver_scope_entry;   /* (with it: 1 + the first entry whose scope each is, 0 for none) */
+  int *ver_scope_next;    /* (...and by entry: 1 + the next entry of the same scope, 0 for none) */
   int ver_scope_face_n, ver_scope_face_ns;
   /* per global (c->gvars' index, the first nver_cell_dropped of them): 1 for
      a version cell no emitted code reads, whose declaration and writes the C
@@ -2822,7 +2825,9 @@ void ivar_order_forget(Compiler *c);
 int ivs_in_flight(const Compiler *c);
 unsigned ivs_flush_gen(const Compiler *c);
 void ivs_index_free(Compiler *c);
-typedef enum { VS_READ, VS_WRITE, VS_MUT, VS_RECV, VS_STORE, VS_NKINDS } VsKind;
+typedef enum { VS_READ, VS_WRITE, VS_MUT, VS_RECV, VS_STORE, VS_FILL, VS_NKINDS } VsKind;
+/* May a call of this name store its arguments, or their elements, in its receiver (VS_FILL)? (analyze_pass.c) */
+int container_fill_name(const char *name);
 /* Variable-site chains (compiler.c, see vsite_build): the entries of one
    site kind of the variable named by read kind `kind`
    (NK_LocalVariableReadNode, NK_InstanceVariableReadNode,
@@ -2835,6 +2840,9 @@ typedef enum { VS_READ, VS_WRITE, VS_MUT, VS_RECV, VS_STORE, VS_NKINDS } VsKind;
    the variable. */
 int comp_vsite_first(Compiler *c, VsKind k, NodeKind kind, const char *name, int key);
 int comp_vsite_next(const Compiler *c, int e);
+/* The first entry of the variable that read or write `var` names, and whether nodes a and b name one variable. */
+int comp_vsite_first_of(Compiler *c, VsKind k, int var);
+int comp_same_variable(Compiler *c, int a, int b);
 int comp_vsite_node(const Compiler *c, int e);
 int comp_vsite_var(const Compiler *c, int e);
 /* The call whose receiver node `n` is (through parentheses), or -1. */
@@ -2954,7 +2962,9 @@ extern const char *const dsend_miss_names_key[DSEND_MISS_MAX], *const dsend_miss
 extern int g_infer_round;    /* the fixpoint round in progress, for SlotWhy.round */
 LocalVar *scope_local_intern(Scope *s, const char *name);
 /* The name the program wrote for the slot lv, a parameter's (scope_add_param), a long one whole (nt_name_written) */
-static inline const char *lv_wname(const LocalVar *lv) { return nt_name_written(lv->wname ? lv->wname : lv->name); }
+static inline const char *lv_wname(const NodeTable *nt, const LocalVar *lv) {
+  return nt_name_written(nt, lv->wname ? lv->wname : lv->name);
+}
 void lv_set_wname(LocalVar *lv, const char *wname);
 const char *scope_local_wname(Compiler *c, int scope_idx, const LocalVar *lv);
 void local_names_check(Compiler *c);   /* --plan-check: slot-named nodes carry their written name */
@@ -3759,6 +3769,10 @@ const PolyCand *comp_cmethod_candidates(Compiler *c, const char *name, int *n);
 /* The same for the call `id`, less the classes/modules its receiver never
    holds as a class value (cls_fact_excludes_class_value). */
 const PolyCand *comp_cmethod_candidates_at(Compiler *c, int id, const char *name, int *n);
+/* Has the program a method or an attribute of call id's name, but none that an object or a class the receiver may hold
+   has (comp_poly_candidates_at, comp_cmethod_candidates_at)? No where closed(c, id, name) says the builtin of the
+   name may not be the answer all the same. */
+int comp_facts_leave_name(Compiler *c, int id, int (*row)(const char *), int (*closed)(Compiler *, int, const char *));
 /* Can class `k`'s class object be a value: held by a variable, a box or a
    container, so that a call on a receiver of no fixed class may reach its
    class methods? Not when the program only ever names it to call it, define
@@ -3819,6 +3833,7 @@ int        comp_comparable_reaches(Compiler *c, int cid);
 int        comp_enum_reaches(Compiler *c, int cid);   /* Enumerable among its ancestors */
 int        comp_enum_prepended(Compiler *c, int cid);   /* Enumerable prepended by it or a superclass */
 int        comp_cycle_asks_size(Compiler *c, int id, int typed);   /* a blockless cycle that may ask an object's own size */
+int        comp_product_asks_size(Compiler *c, int id, int typed);   /* a product over an object that may have a size */
 int        comp_cycle_object(Compiler *c, int recv);   /* the program object a cycle's receiver walks, or -1 */
 /* The one write of constant `name` in the program (a ConstantWriteNode), or -1 where it is written
    never or more than once: an alias (`Impl = ::Hash`, `Impl = Base`) is followed through it. */
@@ -4241,7 +4256,7 @@ void class_pin_ivar_nilable(ClassInfo *ci, const char *name);
 
 void analyze_caches_free(Compiler *c);              /* analyze.c */
 void an_rat_rw_free(Compiler *c);                   /* analyze_infer.c */
-void analyze_infer_caches_free(const Compiler *c);    /* analyze_infer.c */
+void analyze_infer_caches_free(Compiler *c);        /* analyze_infer.c */
 void analyze_scope_caches_free(const Compiler *c);    /* analyze_scope.c */
 void analyze_desugar_caches_free(const Compiler *c);  /* analyze_desugar.c */
 void analyze_pass_caches_free(const Compiler *c);     /* analyze_pass.c */

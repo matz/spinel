@@ -1,0 +1,73 @@
+1
+2
+1
+left
+A
+:done
+[2, 1.5, 2, false]
+2
+[4, 14]
+[10, [1, 2], [1, 1], 3, 1]
+1
+1
+9
+11
+left
+B
+:done
+[nil, nil, nil, true]
+nil
+[4, 86]
+[90, [9, 10], [11, 1], 27, 1]
+9
+9
+7
+out
+11
+out
+out
+out
+out
+out
+out
+out
+out
+out
+out
+out
+out
+out
+left
+C
+:done
+[nil, nil, nil, true]
+nil
+[4, 78]
+[70, [7, 8], [11, 1], 21, 1]
+7
+7
+1
+2
+1
+left
+A
+:done
+[2, 1.5, 2, false]
+2
+[4, 14]
+[10, [1, 2], [1, 1], 3, 1]
+1
+1
+1
+9
+3
+nil
+2
+2
+3
+4
+4
+5
+nil
+"5"
+nil

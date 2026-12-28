@@ -7,6 +7,14 @@ of the directory `fluxpinel`. The rules of the repository are in the
 see [docs/development.md](docs/development.md). For the design, see
 [docs/design.md](docs/design.md).
 
+The directory [docs/guidelines](docs/guidelines) has the rules of the
+design, one file for each subject. Before a change, read the file of its
+subject:
+
+- [boundary.md](docs/guidelines/boundary.md): the boundary between
+  compiled code and the interpreter.
+- [gems.md](docs/guidelines/gems.md): how Fluxpinel finds gems.
+
 ## Before a pull request
 
 Run these checks on your change, in the directory `fluxpinel`:

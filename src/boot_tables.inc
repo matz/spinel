@@ -83,7 +83,9 @@ static const char *const sp_gen_boot_builtins_object_space[] = {
   "c:ObjectSpace::Finalizers__", "m:define_finalizer", "m:undefine_finalizer"
 };
 static const char *const sp_gen_boot_builtins_process_detach[] = {
-  "l:__no_waiter_pid", "m:detach", "m:pid"
+  "m:pid", "r:Process.__send__", "r:Process.detach", "r:Process.method", "r:Process.methods",
+  "r:Process.public_method", "r:Process.public_send", "r:Process.respond_to?", "r:Process.send",
+  "r:Process.singleton_method", "r:Process.singleton_methods"
 };
 static const char *const sp_gen_boot_builtins_process_fork[] = {
   "l:__sp_kernel_fork", "m:_fork"
@@ -99,6 +101,9 @@ static const char *const sp_gen_boot_builtins_rbconfig[] = {
 };
 static const char *const sp_gen_boot_builtins_ruby_module[] = {
   "c:Ruby"
+};
+static const char *const sp_gen_boot_builtins_socket_ancillary_data[] = {
+  "c:Socket::AncillaryData", "l:__sp_ancdata"
 };
 static const char *const sp_gen_boot_builtins_socket_ifaddr[] = {
   "c:Socket::Ifaddr", "m:getifaddrs"
@@ -155,12 +160,13 @@ static const SpBootEntryTable sp_gen_boot_tables[] = {
   { "builtins/monitor_mixin", sp_gen_boot_builtins_monitor_mixin, 1 },
   { "builtins/numeric", sp_gen_boot_builtins_numeric, 1 },
   { "builtins/object_space", sp_gen_boot_builtins_object_space, 3 },
-  { "builtins/process_detach", sp_gen_boot_builtins_process_detach, 3 },
+  { "builtins/process_detach", sp_gen_boot_builtins_process_detach, 11 },
   { "builtins/process_fork", sp_gen_boot_builtins_process_fork, 2 },
   { "builtins/queue", sp_gen_boot_builtins_queue, 4 },
   { "builtins/random_draws", sp_gen_boot_builtins_random_draws, 1 },
   { "builtins/rbconfig", sp_gen_boot_builtins_rbconfig, 1 },
   { "builtins/ruby_module", sp_gen_boot_builtins_ruby_module, 1 },
+  { "builtins/socket_ancillary_data", sp_gen_boot_builtins_socket_ancillary_data, 2 },
   { "builtins/socket_ifaddr", sp_gen_boot_builtins_socket_ifaddr, 2 },
   { "builtins/socket_open", sp_gen_boot_builtins_socket_open, 1 },
   { "builtins/system_spawn", sp_gen_boot_builtins_system_spawn, 1 },

@@ -1,7 +1,7 @@
-# spinel: not-cruby -- a compile-time refusal
 # A class-method reader and an instance reader of @items with two return
 # types, the class-method reader first: the class lays out the class
-# object's variable and an instance's from one type, so the pair is refused.
+# object's variable and an instance's from one type, so neither return types
+# them and the program runs.
 class C
   #: () -> Array[String]
   def self.items = @items

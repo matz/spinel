@@ -218,7 +218,7 @@ static void bn_trait_init(void) {
     "__exc_class", "__rself_bound", "__cext_share_new_array", "__ie_bind", "__enum_chain", "__enum_chain_of", "__aseq_step",
     "__enum_pairs", "__enum_item",
     "__enum_count_int", "__enum_named", "__enum_sizeless", "__enum_each_answer",
-    "__enum_as_call");
+    "__enum_as_call", "__enum#boxed");
   BN_ADD(BN_CLASS_ONLY_METHOD, "new", "allocate", "attached_object", "subclasses", "superclass");
   BN_ADD(BN_FRESH_ARRAY_BUILTIN_NAME,
     "map", "collect", "flat_map", "collect_concat", "filter_map", "select", "filter", "reject", "sort",
@@ -361,7 +361,7 @@ static void bn_trait_init(void) {
     "rand", "srand", "sleep", "gets", "readline", "readlines", "loop", "lambda", "proc",
     "block_given?", "catch", "throw", "caller", "binding", "__method__", "global_variables",
     "require", "require_relative", "load", "warn", "system", "exec", "spawn", "fork",
-    "select", "trap",
+    "select", "trap", "open",
     "Integer", "Float", "String", "Array", "Hash", "Rational", "Complex");
   BN_ADD(BN_KERNEL_FN_USES_SELF, "binding", "puts", "print", "printf", "gets", "readline", "readlines");
   BN_ADD(BN_NUMERIC_OWNS,
@@ -3702,6 +3702,18 @@ static const LowerRow lower_rows[] = {
   /* Socket.getifaddrs: builtins/socket_ifaddr.rb defines it, with Socket::Ifaddr */
   { LR_GETIFADDRS, "getifaddrs", LR_RECV_CONST, "Socket", NULL, NULL, 0, 0, LR_NO_BLOCK, 0, 0, 0,
     "getifaddrs", "builtins/socket_ifaddr" },
+  /* sock.recvmsg / .recvmsg_nonblock, or a bare call in a socket's own method: their answer holds a
+     Socket::AncillaryData per control message */
+  { LR_RECVMSG, "recvmsg", LR_RECV_ANY, NULL, NULL, NULL, 0, -1, 0, 0, 0, 0,
+    "__sp_ancdata", "builtins/socket_ancillary_data" },
+  { LR_RECVMSG, "recvmsg_nonblock", LR_RECV_ANY, NULL, NULL, NULL, 0, -1, 0, 0, 0, 0,
+    "__sp_ancdata", "builtins/socket_ancillary_data" },
+  /* sock.sendmsg / .sendmsg_nonblock: a control may be any object with the methods level, type and data, which
+     that file asks for them */
+  { LR_RECVMSG, "sendmsg", LR_RECV_ANY, NULL, NULL, NULL, 0, -1, 0, 0, 0, 0,
+    "__sp_ancdata", "builtins/socket_ancillary_data" },
+  { LR_RECVMSG, "sendmsg_nonblock", LR_RECV_ANY, NULL, NULL, NULL, 0, -1, 0, 0, 0, 0,
+    "__sp_ancdata", "builtins/socket_ancillary_data" },
   /* to_set is Set.new(recv.to_a) */
   { LR_TO_SET, "to_set", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, 0, 0, 0, 0, "Set", "set" },
   /* gem "name": CRuby's Kernel#gem */
@@ -4412,7 +4424,7 @@ int is_pure_numeric_const(const char *mod, const char *name) {
     return sp_streq(name, "INFINITY") || sp_streq(name, "NAN") || sp_streq(name, "MAX") ||
            sp_streq(name, "MIN") || sp_streq(name, "EPSILON");
   if (sp_streq(mod, "Math"))
-    return sp_streq(name, "PI") || sp_streq(name, "E");
+    return bop_math_const_c_expr(name) != NULL;
   return 0;
 }
 

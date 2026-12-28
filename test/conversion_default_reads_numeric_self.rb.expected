@@ -1,0 +1,10 @@
+{Tagged => "tagged 4", extra: 3}
+{Tagged => "tagged 1234567", extra: 3}
+8.0
+4
+7
+"tagged 4"
+4
+["0", "tagged 4", "4"]
+{z: 0, Tagged => "tagged 4", extra: 3}
+[4, "tagged 4", 4]

@@ -116,7 +116,7 @@ extern SpBuildModes g_mode;
 #define g_gc_none      (g_mode.gc_none)
 #define g_plan_check   (g_mode.plan_check)
 #define g_arm_check    (g_mode.arm_check)
-int an_rat_boxed(int id);
+int an_rat_boxed(const Compiler *c, int id);
 int an_rat_value(Compiler *c, int n);
 int an_float_step_dynamic_limit(Compiler *c, int id);
 int an_int_step_boxed(Compiler *c, int id, int infer);
@@ -660,6 +660,9 @@ int elab_class_live_at(Compiler *c, int cls, int sg, LoadPoint p);
    only the run time knows? Made once for every history, as the record
    stands (a later entry asks it again). 0 before the record is made. */
 int elab_history_open(Compiler *c, int cls, int sg, const char *name);
+/* Does Object hold a def of name written inside a statement of a reopened Kernel's body, which Kernel's own lists
+   and queries name too (kr_object_arms)? */
+int elab_kernel_inner(Compiler *c, const char *name);
 /* ...does cls's own history of `name` hold a visibility word (`private :name`, a section), whose cell
    the run writes? */
 int elab_history_vis_word(Compiler *c, int cls, int sg, const char *name);
@@ -848,8 +851,13 @@ int elab_recv_may_be_class(Compiler *c, int id);
 const char *elab_version_name(Compiler *c, int i);
 /* ...the classes holding a history of `name` on side sg (1: the class side) with a version, out[0..cap), by the
    record's list of the name's histories: their count, which may pass cap; -1 with no record, or on the class
-   side where a module is mixed onto a singleton */
+   side where a module is mixed onto a singleton (elab_history_classes_own lists the histories there too) */
 int elab_history_classes(Compiler *c, const char *name, int sg, int *out, int cap);
+int elab_history_classes_own(Compiler *c, const char *name, int sg, int *out, int cap);
+/* ...does class k's own step of a singleton chain hold more than its histories: a module mixed onto its singleton, a
+   builtin's own singleton methods (a reopening), or no record of it at all; *sup, the class the chain goes on to
+   (below 0: the tail every class's chain shares, or every module's) */
+int elab_cside_step_mixed(Compiler *c, int k, int *sup);
 /* may a call of `name` reach a replaced version: does some class's (or
    main's) history of it hold more than one version, or an alias, which
    names the version it captured? */
@@ -919,8 +927,11 @@ int elab_method_defs_only(Compiler *c, const char *name);
    instance method of a builtin module among those, or of Object's (Kernel's) table? Not a def only another class
    has, nor the module object's own methods (`name`, `instance_methods`), which the word does not find */
 int elab_module_has_method(Compiler *c, int mod, const char *nm);
+int elab_object_has_method(Compiler *c, const char *nm);   /* ...and does Object, by the record: a def of main's or of a reopened Object or Kernel, or a module either includes, wherever it stands? */
 /* does class cls's own body undef or remove name */
 int elab_removes_name(Compiler *c, int cls, const char *name);
+/* ...or a method's body, or a block? */
+int elab_takes_name(Compiler *c, int cls, const char *name);
 /* Does class cls, or a module it includes or prepends, undef instance method name, wherever that runs? */
 int elab_class_undefs(Compiler *c, int cls, const char *name, unsigned char *memo);
 /* Can a module included or prepended by cls supply name through its chain? */
@@ -1396,6 +1407,10 @@ int elab_version_by_class(Compiler *c, const ElabVersion *ev);
 /* Does class cls undefine method name or give it a visibility in words of its own, each of which surely runs ahead of
    every call on an object of cls? */
 int elab_closed_early(Compiler *c, int cls, const char *name);
+/* Does an undef or visibility word of `name` in class k's own history (each one, word or undef) stand where an object
+   of cls, or of a class below it, or the class object of one, may already exist? 1 too where the record places one
+   nowhere. */
+int elab_closing_words_late(Compiler *c, int k, const char *name, int cls);
 /* Is stmt a statement of the body that made class cls, with none ahead of it there that runs a call? */
 int class_body_starts_to(Compiler *c, int cls, int stmt);
 /* A direct definition in the class's original body, before the header
@@ -1538,6 +1553,12 @@ int elab_name_spelled(Compiler *c, const char *name, int except, int runs);
 int elab_sole_spelling(Compiler *c, const char *name, int except);
 /* is module mod in the ancestors of cls (of its singleton when sg) at p? */
 int elab_mixed_at(Compiler *c, int cls, int sg, int mod, LoadPoint p);
+/* Does the core Kernel's own method `name` come ahead of module mod's for the include of mod into class cls (main -1) at
+   statement stmt: Kernel's own include, or one that runs where Kernel includes mod already (and does not prepend it),
+   which leaves mod where it is among the ancestors, behind Kernel? (Not where mod makes aliases, whose originals keep their copies.) */
+int elab_kernel_fn_ahead(Compiler *c, int cls, int mod, const char *name, int stmt);
+/* ...for every include of mod the top level and Object have (0 with none) */
+int elab_object_kernel_fn_ahead(Compiler *c, int mod, const char *name);
 /* was a non-nil value written to the variable before p: a write that
    completed before p, on every path? (a constant: one the top level writes,
    Object's) */
@@ -1763,6 +1784,17 @@ void elab_builder_note(Compiler *c, int node, int kind, int site_def);
 /* nt_swap_nodes, and the record's entries of the two nodes trade places
    with their contents */
 void elab_swap_nodes(Compiler *c, int a, int b);
+/* Is `node` lexically inside a deferred method-defined guard (`defer_md_guard`
+   or `md_guard_elsif`) without an intervening def/lambda/block boundary? */
+static inline int an_in_md_guard(const NodeTable *nt, const int *par, int node) {
+  if (!par || node < 0 || node >= nt->count) return 0;
+  for (int p = par[node]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_DefNode || k == NK_LambdaNode || k == NK_BlockNode) return 0;
+    if (nt_is_cond_kind(k) && (nt_int(nt, p, "defer_md_guard", 0) || nt_int(nt, p, "md_guard_elsif", 0))) return 1;
+  }
+  return 0;
+}
 /* what constant reference ref (a ConstantReadNode or ConstantPathNode)
    names, read where statement `site` stands: ELAB_NO when it names no
    constant there and the record sees every write of the name there can
@@ -2130,6 +2162,13 @@ int nullable_int_value_for(Compiler *c, int id, int builtin_call);
    method answering nil or a reader over a scalar field), not counting the
    nil a safe-navigation guard adds. */
 int an_poly_dispatch_nullable(Compiler *c, int id, const char *name);
+/* Does an arm of the switch a call with a block takes, its method mi or an
+   override below class cid, take a block that can answer nil, so that the
+   call's value may be that nil? */
+int an_dispatch_hands_block_nil(Compiler *c, int call, int cid, int mi, const char *name);
+/* Is instance method mi an override: of a method its class inherits, or of
+   Object's or a top-level def's? */
+int an_scope_overrides(Compiler *c, int mi);
 /* 1: the typed Integer-valued Hash `node` evaluates to (TY_STR_INT_HASH /
    TY_INT_INT_HASH) may hold a nil VALUE; 0 for every other kind and for
    node < 0 (DESIGN.md D3b-ii) */
@@ -2238,6 +2277,7 @@ TyKind block_store_value_ty(Compiler *c, int body, int tail, TyKind joined, TyKi
    array). Excludes range-native methods (each/map/select/sum/min/count-no-arg). */
 int range_enum_redispatch(Compiler *c, int id);
 int hash_enum_redispatch(Compiler *c, int id);
+int range_hop_maybe_open(Compiler *c, int n);   /* a to_a put in front of a Range that may have an open side? */
 int prog_may_own_name(const NodeTable *nt, const char *nm, int an);   /* may the program give an object its own nm? */
 int an_reopen_owner(Compiler *c, int id, int cn);   /* a builtin class reopen's method of the call's name, or -1 */
 int an_reopen_owner_named(Compiler *c, int id, int cn, const char *name);
@@ -2292,6 +2332,9 @@ TyKind infer_uncached(Compiler *c, int id);
 /* infer_type answered node id as an Array subclass instance's Array (#7449) */
 void an_ary_viewed_mark(Compiler *c, int id);
 int an_ary_viewed(Compiler *c, int id);
+/* Does a class below k answer the op-write id's `[]` or `[]=` with its own,
+   ahead of the builtin's k has? */
+int an_ixw_user_below(Compiler *c, int id, int k);
 /* Pin/read the receiver node the inference should answer as `kind` while
    codegen re-enters a typed emitter for a boxed receiver (the face table in
    types.h). Node -1 clears the pin. */
@@ -2703,6 +2746,6 @@ const char *builtin_class_of_type(TyKind t);
    writes the one there as a Lazy (NULL: they are all told) */
 int lazy_program_calls(const NodeTable *nt);
 void lazy_retry_note(int refused, const char *file, int line);
-void lazy_retry_placed(const char *file, int line);
+int lazy_retry_placed(const char *file, int line);
 
 #endif

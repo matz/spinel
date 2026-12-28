@@ -1,0 +1,34 @@
+/: undefined method 'nosuch' for an instance of String
+%: undefined method 'nosuch' for an instance of Array
+div: undefined method 'nosuch' for an instance of Array
+modulo: undefined method 'nosuch' for an instance of Array
+-@: undefined method 'nosuch' for an instance of Array
++@: undefined method 'nosuch' for an instance of Array
+1 + -@: undefined method 'nosuch' for an instance of Array
+==: undefined method 'nosuch' for an instance of Array
+!=: undefined method 'nosuch' for an instance of Array
+Float ==: undefined method 'nosuch' for an instance of Array
+String ==: undefined method 'nosuch' for an instance of Array
+Symbol ==: undefined method 'nosuch' for an instance of Array
+Array ==: undefined method 'nosuch' for an instance of Array
+true ==: undefined method 'nosuch' for an instance of Array
+== of a sum: undefined method 'nosuch' for an instance of Array
+condition: undefined method 'nosuch' for an instance of Array
+left
+right
+order: undefined method 'nosuch' for an instance of Array
+Array variable: undefined method 'nosuch' for an instance of Array
+Array element: undefined method 'nosuch' for an instance of Array
+<<: undefined method 'nosuch' for an instance of Array
+conditional: undefined method 'nosuch' for an instance of Array
+interpolation: undefined method 'nosuch' for an instance of Array
+"x"
+[1]
+{a: 1}
+#<K:
+1..2
+String block: undefined method 'nosuch' for an instance of Array
+Array block: undefined method 'nosuch' for an instance of Array
+Hash block: undefined method 'nosuch' for an instance of Array
+object block: undefined method 'nosuch' for an instance of Array
+Range block: undefined method 'nosuch' for an instance of Array

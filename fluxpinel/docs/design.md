@@ -552,7 +552,9 @@ The walker evaluates the prism AST directly (`src/walk.c`).
     segment of the name selects the package. The file runs once, and its
     `<name>.share.rb` follows it when that file exists.
     After loading the Psych package, Fluxpinel loads
-    `lib/fluxpinel/psych.rb` to read and write Ruby objects as YAML.
+    `lib/fluxpinel/psych.rb` to read and write Ruby objects as YAML, and the
+    package's `psych_nodes.rb` and `psych_scalar_scanner.rb` (the node/event
+    API and scalar scanner, which ride `require "psych"` as CRuby's do).
   - A feature of the runtime (`socket`, `ostruct`, `monitor`, `time`,
     `io/console`) and a core capability (`thread`, `fiber`, `rbconfig`,
     ...) load nothing. The require answers false. `io/console` turns on
@@ -2402,6 +2404,9 @@ by name. `make host` passes `KERNEL_EXT_CLASS`, which is `all` by default.
   Fluxpinel keeps each hook of the kernel and sets its own. The hook of Fluxpinel
   handles a class of Fluxpinel (`cls_id >= FX_CLS_BASE`) and calls the hook
   of the kernel for a class of the kernel (`0 <= cls_id < FX_CLS_BASE`).
+  For a comparison and a binary operator on an object of the kernel, the
+  hook of Fluxpinel first asks the operator that a script defines on the
+  class. It calls the hook of the kernel when the script defines none.
   With no kernel, the kept hooks are NULL, so one source serves both
   builds.
 

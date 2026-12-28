@@ -336,6 +336,10 @@ int infer_numeric_call(Compiler *c, int id, TyKind rt, TyKind *out) {
      runtime accumulates int args, so completion typing covers int-returning
      procs; partial applications and other returns remain TY_CURRY). */
   if (rt == TY_PROC && sp_streq(name, "curry")) { *out = TY_CURRY; return 1; }
+  /* (a curried proc is a Proc: with no count it curries to itself, with one the count is collected ahead of it) */
+  if (rt == TY_CURRY && sp_streq(name, "curry") && (argc == 0 || (argc == 1 && nt_kind(nt, argv[0]) != NK_SplatNode))) {
+    *out = TY_CURRY; return 1;
+  }
   if (rt == TY_CURRY && is_proc_invoke(name)) {
     int complete = 0; TyKind cret = TY_UNKNOWN;
     int traced = curry_apply_info(c, id, &complete, &cret);
@@ -2004,6 +2008,9 @@ static void infer_boxed_iter_param(Compiler *c, int block, TyKind yielded) {
   const char *param = block_param_name(c, block, 0);
   Scope *scope = param ? comp_scope_of(c, block) : NULL;
   LocalVar *slot = scope ? scope_local(scope, param) : NULL;
+  /* (a block's parameter, whose type its yields give: reset with the locals each round, `c << "!"` in the block made
+     it an Array again before this added the String, and the rounds never settled) */
+  if (slot) slot->is_block_param = 1;
   if (!slot || slot->type == TY_POLY || slot->type == yielded ||
       (yielded == TY_STRING && ty_is_string(slot->type))) return;
   lv_set_type(slot, slot->type == TY_UNKNOWN ? yielded : TY_POLY);

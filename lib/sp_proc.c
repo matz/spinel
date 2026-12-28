@@ -170,6 +170,15 @@ sp_Curry *sp_curry_new_n(sp_Proc *p, sp_int n, sp_int max) {
   c->arity = n < 0 ? 0 : n;
   return c;
 }
+/* curry with no count on a curried proc: another with the arguments so far, as CRuby makes one */
+sp_Curry *sp_curry_copy(sp_Curry *c) {
+  if (!c) return NULL;
+  SP_GC_ROOT(c);
+  size_t size = sizeof(sp_Curry) + sizeof(sp_RbVal) * (size_t)c->nargs;   /* (c itself is as large) */
+  sp_Curry *n = (sp_Curry *)sp_gc_alloc(size, NULL, sp_curry_scan);
+  memcpy(n, c, size);
+  return n;
+}
 /* Each accumulated argument is stored boxed so a non-int arg (a String, an
    object, ...) keeps its type through the deferred call (#3183). */
 sp_Curry *sp_curry_apply(sp_Curry *c, sp_RbVal arg) {

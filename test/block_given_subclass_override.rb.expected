@@ -1,0 +1,13 @@
+false
+true
+:c
+:c
+:block_given?
+"plain"
+2
+no block given (yield)
+false
+:single
+false
+"plain"
+"plain"

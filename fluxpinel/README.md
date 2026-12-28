@@ -534,8 +534,10 @@ A name that none of them has is the file of a gem of RubyGems.
 `GEM_HOME` and `GEM_PATH` name the directories of the gems. With
 neither, the `ruby` of `PATH` tells its directories. Fluxpinel takes the
 newest version that has the file, and adds its lib directory to
-`$LOAD_PATH`. It does not read the versions of a Gemfile, and it does not
-load a gem with a C extension. `--disable=gems` turns the gems off.
+`$LOAD_PATH`. It does not read the versions of a Gemfile. It does not
+load the C extension of a gem: the require of the extension is a
+LoadError, and the Ruby files of the gem load. `--disable=gems` turns the
+gems off.
 `Gem.find_files` lists the files of `$LOAD_PATH` and of each version of
 the gems in the same directories.
 

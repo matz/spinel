@@ -909,7 +909,7 @@ int zsuper_param_source(Compiler *c, Scope *s, Scope *pm, int j);         /* cod
 int param_fill_reads_safe(Compiler *c, Scope *m, const char *name, int provided); /* codegen_fold.c */
 int ivar_fill_reads_safe(Compiler *c, int cid, const char *ivname);              /* codegen_fold.c */
 void fill_check_kind(TyKind k);   /* codegen_fold.c: the kind the fill under check gives */
-int ty_runs_no_code(TyKind t);  /* codegen_call.c: a builtin reading such a value runs no program code */
+int ty_runs_no_code(TyKind t);  /* order_plan.c: a builtin reading such a value runs no program code */
 int refl_member_of_struct_superclass(Compiler *c, int ci, const char *m);  /* codegen_call.c */
 int subtree_reads_match_globals(Compiler *c, int root);  /* codegen_call_recv.c: $~, $1.. read there */
 int rest_packable_arm(Compiler *c, Scope *s);                    /* codegen_fold.c */
@@ -989,7 +989,7 @@ int kwh_named_captures_string_keys(const NodeTable *nt, int kwh);  /* codegen_fo
 int lazy_endpoint_is_infinite(Compiler *c, int right);           /* codegen_call.c */
 int scope_is_shadowed(Compiler *c, int s);                       /* codegen_util.c */
 int str_append_chain(Compiler *c, int recv, int **chain, int *base);  /* codegen_util.c */
-int subtree_may_reassign_state(Compiler *c, int id);             /* codegen_call.c */
+int subtree_may_reassign_state(Compiler *c, int id);             /* order_plan.c */
 int subtree_may_run_proc(Compiler *c, int id);                   /* codegen_call.c */
 /* The type a READ of ivar slot `iv` yields (a shared-mutable string slot
    reads as a plain String). Shared with the receiver-face helpers. */
@@ -1219,6 +1219,7 @@ int desugar_builtin_enum_calls(Compiler *c);
 int an_builtin_root_enum_each(Compiler *c, int ci, const char *name);
 int an_builtin_root_enum_super(Compiler *c, int ci, const char *name);
 int an_builtin_sub_own_each(Compiler *c, int ci, const char *name);   /* a Hash or Array subclass with a program #each, whose builtin defines name itself (analyze.c) */
+int an_array_sub_answers(Compiler *c, int ci, const char *name);
 int bam_boxed_reopen_clone(Compiler *c, int def_node, const char *name);
 int desugar_builtin_scalar_defs(Compiler *c);
 int desugar_builtin_scalar_calls(Compiler *c);
@@ -1506,6 +1507,7 @@ void sce_facts_free(struct SceFacts *f);
 int sce_graft_text(Compiler *c, HostStep *h, int owner, const char *text, int site, LoadPoint at, int **out, int *n);   /* a macro's computed class_eval text, grafted, not placed */
 int an_temp_node(NodeTable *nt, Scope *sc, const char *nm, int value);   /* analyze_desugar.c: a local temp's write of value, or (value < 0) its read */
 int bo_shallow_copy(NodeTable *nt, int id);   /* analyze.c: a copy of a call's fields in a fresh node, for the parentheses that run it in the call's place */
+const char *scg_getter_const(const char *name);   /* analyze_desugar.c: the constant a getter of desugar_self_const_get reads */
 int bo_may_act(Compiler *c, int e);   /* Can evaluating e have an observable effect, including a constant read that may raise? */
 int host_prewalk_shape(NodeTable *nt, const int *ids, int n);   /* a node of the span a pre-walk step reads, or -1 */
 enum { HPS_WALK = 1, HPS_NO_ALIAS = 2 };
@@ -1669,9 +1671,11 @@ int undo_env_enum(Compiler *c);   /* a call on ENV's snapshot back onto its vari
    reads (setting *lit_shared = 1 if any ENV read has multiple parents). */
 void an_env_flow_info(Compiler *c, int n0, int *has_lit, int *has_val,
                       int *lit_shared, int **lit_calls, int *nlit_calls);
+int desugar_open_range_walk(Compiler *c);
 int desugar_obj_range_via_a(Compiler *c);
 int mixin_def_module(Compiler *c, Scope *src);   /* the module whose own method a copy is */
 int desugar_dir_surface(Compiler *c);
+int kernel_open_as_file(Compiler *c, int id);
 int desugar_open_block_ensure(Compiler *c);
 int local_write_binds_value(NodeKind k);
 int desugar_enumerable_chain(Compiler *c);
@@ -1679,6 +1683,7 @@ int desugar_kernel_fn_aliases(Compiler *c);
 int desugar_enum_method_aliases(Compiler *c);
 int desugar_called_visibility_block(Compiler *c);
 int desugar_cond_visibility_attrs(Compiler *c);
+int desugar_exc_text_readers(Compiler *c);
 int desugar_local_class_eval_recv(Compiler *c);
 int desugar_called_class_lambda(Compiler *c);
 int desugar_guarded_mixins(Compiler *c);
@@ -1721,6 +1726,7 @@ void analyze_cond_def_groups(Compiler *c);
 int desugar_vis_section_words(Compiler *c);   /* send(:private) -> private, EV == 5 ? private : public -> the arm */
 int desugar_vis_section_conds(Compiler *c);   /* private if c; def m -> v = 3 if c; def m; private :m if v == 3 */
 int desugar_and_or_defs(Compiler *c);
+int desugar_def_call_args(Compiler *c);
 int desugar_mixin_stand_ins(Compiler *c);
 int desugar_conditional_defs(Compiler *c);
 int desugar_feature_hook_removes(Compiler *c);
@@ -2301,6 +2307,32 @@ void mark_ie_rebindable_literals(Compiler *c);
    after mark_ie_rebindable_literals: the block literals such a call hands a method_missing that takes a block,
    which it may keep and another instance_exec run, are rebindable as one handed a method of the name's is */
 void ie_rself_mark_mm_literals(Compiler *c);
+/* Compact growable per-node bitset for single-pass transient marks (avoids
+   allocating SpNode.i entries and bumping NodeTable.edits). */
+typedef struct { uint64_t *w; int nwords; } SpBitset;
+static inline int sp_bits_test(const SpBitset *b, int id) {
+  if (id < 0) return 0;
+  int wi = (int)((unsigned)id >> 6);
+  return wi < b->nwords && ((b->w[wi] >> ((unsigned)id & 63u)) & 1ull) != 0;
+}
+static inline void sp_bits_set(SpBitset *b, int id) {
+  if (id < 0) return;
+  int wi = (int)((unsigned)id >> 6);
+  if (wi >= b->nwords) {
+    int nw = b->nwords ? b->nwords * 2 : 16;
+    while (nw <= wi) nw *= 2;
+    b->w = (uint64_t *)sp_xrealloc(b->w, sizeof(uint64_t) * (size_t)nw);
+    memset(b->w + b->nwords, 0, sizeof(uint64_t) * (size_t)(nw - b->nwords));
+    b->nwords = nw;
+  }
+  b->w[wi] |= 1ull << ((unsigned)id & 63u);
+}
+static inline void sp_bits_free(SpBitset *b) {
+  free(b->w);
+  b->w = NULL;
+  b->nwords = 0;
+}
+
 extern int g_fixpoint_total_rounds;
 int register_ie_block_ivars(Compiler *c);
 #endif

@@ -735,7 +735,7 @@ test: test-pch-flags-check lib/spinel_rt_responds_generated.h $(SPINEL_TIMEOUT) 
 # The actual run. rbs-test golden-checks the RBS extractor (cheap, C-only).
 # rbs-seed-test checks the seeds actually reach the analyzer (incl. nested
 # classes, #1417).
-test-run: int-min-test timing-test signal-default-test source-marker-test magic-comment-test rbs-test rbs-seed-test inline-rbs-test re-lit-test value-pos-test value-edges-check implied-calls-check implied-calls-test node-kinds-check package-facts-check reject-test cli-opts-test link-names-test openssl-link-test link-order-test reach-test defer-refusals-test check-stores-test backtrace-test gc-minor-test gc-phases-test gc-stress-test gc-none-test no-bigint-test no-alloc-report-test gc-nogc-poll-test threaded-render-test gc-locality-test byref-capture-test thread-puts-test ext-test ext-cruby-test test-corpus-summary
+test-run: int-min-test timing-test signal-default-test source-marker-test magic-comment-test rbs-test rbs-seed-test inline-rbs-test re-lit-test value-pos-test value-edges-check implied-calls-check implied-calls-test node-kinds-check package-facts-check reject-test cli-opts-test link-names-test detach-splice-test openssl-link-test link-order-test reach-test defer-refusals-test check-stores-test backtrace-test gc-minor-test gc-phases-test gc-stress-test gc-none-test no-bigint-test no-alloc-report-test gc-nogc-poll-test threaded-render-test gc-locality-test byref-capture-test thread-puts-test ext-test ext-cruby-test test-corpus-summary
 
 # The test/*.rb corpus (and the bundled packages') on its own, without the
 # C-side legs: what a 32-bit target runs (`make test-corpus CC='cc -m32'`),
@@ -983,6 +983,15 @@ ext-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SP_RT_PIC_LIB) $(SP_RT_MT_PIC
 	  elif grep -q 'SPINEL_USES_THREADS\|"detach"' "$$tmp/abp.c"; then \
 	    echo "ext-test: FAIL (--ext-class all exported builtins/process_detach.rb's Process.detach)"; ok=0; \
 	  fi; \
+	fi; \
+	if [ $$ok -eq 1 ]; then \
+	  if ! $(SPINEL) test/ext/numeric_sub.rb -c --no-line-map --ext-init Init_ext_numeric_sub \
+	      --ext-entry ExtNumeric.make --ext-class ExtNumeric::Meters -o "$$tmp/m.c" >/dev/null 2>&1; then \
+	    echo "ext-test: FAIL (--ext-class emission of a Numeric subclass)"; ok=0; \
+	  elif $(CC) -O1 -w $(PLATFORM_FLAGS) -Ilib -I"$$tmp" test/ext/numeric_sub_host.c "$$tmp/m.c" $(SP_RT_LIB) $(LDFLAGS) $(PLATFORM_LIBS) -lm -o "$$tmp/nshost" 2>"$$tmp/cc.err"; then \
+	    "$$tmp/nshost" > "$$tmp/out" 2>&1; rc=$$?; \
+	    cmp -s "$$tmp/out" test/ext/expected_numeric_sub && [ $$rc -eq 0 ] || { echo "ext-test: FAIL (Numeric subclass host output mismatch, or status $$rc)"; diff -u test/ext/expected_numeric_sub "$$tmp/out" || true; ok=0; }; \
+	  else echo "ext-test: FAIL (Numeric subclass host C did not compile)"; sed -n 1,6p "$$tmp/cc.err"; ok=0; fi; \
 	fi; \
 	if [ $$ok -eq 1 ]; then \
 	  if ! $(SPINEL) test/ext/methods_sub.rb -c --no-line-map --ext-init Init_ext_methods_sub \
@@ -1676,6 +1685,24 @@ link-names-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB)
 	else echo "link-names-test: FAIL (the program did not build next to mruby's names)"; sed -n 1,5p "$$tmp/b.out"; ok=0; fi; \
 	rm -rf "$$tmp"; \
 	[ $$ok = 1 ] && echo "link-names-test: pass" || exit 1
+
+# builtins/process_detach.rb starts a Thread, so the program links the threaded
+# runtime: it comes in for Process.detach, or for what may reach it through
+# Process by a name only the run knows, not for a method of the program's own
+# named detach (or pid) beside a computed send on a run-time constant. The C
+# goes in build/, read for the marker.
+.PHONY: detach-splice-test
+detach-splice-test: $(SPINEL)
+	@ok=1; mkdir -p build/detach-splice; \
+	if ! $(SPINEL) test/detach-splice/own_detach.rb -c --no-line-map -o build/detach-splice/own.c >build/detach-splice/own.out 2>&1; then \
+	  echo "detach-splice-test: FAIL (own_detach.rb: no C)"; sed -n 1,5p build/detach-splice/own.out; ok=0; \
+	elif grep -q 'SPINEL_USES_THREADS' build/detach-splice/own.c; then \
+	  echo "detach-splice-test: FAIL (a method named detach brought in Process.detach and its Thread)"; ok=0; fi; \
+	if ! $(SPINEL) test/detach-splice/process_detach.rb -c --no-line-map -o build/detach-splice/pd.c >build/detach-splice/pd.out 2>&1; then \
+	  echo "detach-splice-test: FAIL (process_detach.rb: no C)"; sed -n 1,5p build/detach-splice/pd.out; ok=0; \
+	elif ! grep -q 'SPINEL_USES_THREADS' build/detach-splice/pd.c; then \
+	  echo "detach-splice-test: FAIL (Process.detach did not bring in its Thread)"; ok=0; fi; \
+	[ $$ok = 1 ] && echo "detach-splice-test: pass" || exit 1
 
 # A program that requires openssl and calls nothing of its libssl half
 # (packages/openssl/sp_openssl_ssl.c, OpenSSL::NativeTLS) links neither that
@@ -3700,9 +3727,13 @@ build/inline-rbs-results/%.res: FORCE | rbs-seed-extractor $(SP_RT_LIB) $(SPINEL
 	  if $(SPINEL) $(IRB)/mixin_reader_ivar.rb --rbs $(IRB)/sig/$$g -c --no-line-map -o "$$tmp/v.c" >"$$tmp/v.err" 2>&1; then echo "inline-rbs-test: FAIL ($$g: a module reader's --rbs return that disagrees with the class's ivar declaration compiled)"; ok=0; fi; \
 	  grep -q "contradicted: the return declaration of C#items disagrees with the declared type of C @items" "$$tmp/v.err" || { echo "inline-rbs-test: FAIL ($$g: the reader's return was not checked against the class's ivar declaration)"; sed -n 1,5p "$$tmp/v.err"; ok=0; }; \
 	done; \
-	for g in "mixin_reader_extend.rb --rbs $(IRB)/sig/mixin_reader_extend" "mixin_reader_extend_inline.rb --rbs $(IRB)/sig/mixin_reader_extend_inline" "mixin_reader_extend_inline_late.rb --rbs $(IRB)/sig/mixin_reader_extend_inline" mixin_reader_extend_inline_reader.rb reader_sides_class_first.rb reader_sides_instance_first.rb; do \
-	  if $(SPINEL) $(IRB)/$$g -c --no-line-map -o "$$tmp/w.c" >"$$tmp/w.err" 2>&1; then echo "inline-rbs-test: FAIL ($$g: a class object's and an instance's variable of one name, declared with two types, compiled)"; ok=0; fi; \
-	  grep -Eq "the type of C @items disagrees with (another annotation|the .rbs signature) at |contradicted: the return declaration of C.items disagrees with the declared type of C @items" "$$tmp/w.err" || { echo "inline-rbs-test: FAIL ($$g: the two declarations of @items were not compared)"; sed -n 1,5p "$$tmp/w.err"; ok=0; }; \
+	for g in "mixin_reader_extend.rb --rbs $(IRB)/sig/mixin_reader_extend" "mixin_reader_extend_inline.rb --rbs $(IRB)/sig/mixin_reader_extend_inline" "mixin_reader_extend_inline_late.rb --rbs $(IRB)/sig/mixin_reader_extend_inline" mixin_reader_extend_inline_reader.rb reader_sides_class_first.rb reader_sides_instance_first.rb "strict_setter_instance_side.rb --strict-rbs"; do \
+	  b=$${g%%.rb*}; \
+	  $(SPINEL) $(IRB)/$$g -c --no-line-map -o "$$tmp/w.c" >"$$tmp/w.err" 2>&1 || { echo "inline-rbs-test: FAIL ($$b: a class object's and an instance's variable of one name with two types were refused)"; sed -n 1,5p "$$tmp/w.err"; ok=0; continue; }; \
+	  if $(CC) -O0 -Ilib $(RBS_SEED_STRICT) "$$tmp/w.c" $(SP_RT_LIB) $(LDFLAGS) $(PLATFORM_LIBS) -lm -o "$$tmp/wz" 2>/dev/null; then \
+	    "$$tmp/wz" > "$$tmp/wz.out" 2>"$$tmp/wz.err"; rc=$$?; [ $$rc -eq 0 ] || { echo "inline-rbs-test: FAIL ($$b exited $$rc; CRuby exits 0)"; ok=0; }; \
+	    cmp -s "$$tmp/wz.out" $(IRB)/$$b.expected || { echo "inline-rbs-test: FAIL ($$b output differs from CRuby)"; ok=0; }; \
+	  else echo "inline-rbs-test: FAIL ($$b: C did not compile)"; ok=0; fi; \
 	done; \
 	$(SPINEL) $(IRB)/mixin_reader_extend_and_include.rb -c --no-line-map -o "$$tmp/w.c" >"$$tmp/w.err" 2>&1 || { echo "inline-rbs-test: FAIL (mixin_reader_extend_and_include: readers mixed in on the two sides with two return types were refused)"; sed -n 1,5p "$$tmp/w.err"; ok=0; }; \
 	[ "$$(grep -c "warning: inline RBS: the signature of .items. is not applied to its copy in C" "$$tmp/w.err")" = 2 ] || { echo "inline-rbs-test: FAIL (mixin_reader_extend_and_include: expected a warning for each of the two signatures)"; sed -n 1,5p "$$tmp/w.err"; ok=0; }; \
@@ -3727,9 +3758,6 @@ build/inline-rbs-results/%.res: FORCE | rbs-seed-extractor $(SP_RT_LIB) $(SPINEL
 	  "$$tmp/wx" > "$$tmp/wx.out" 2>"$$tmp/wx.err"; rc=$$?; [ $$rc -eq 0 ] || { echo "inline-rbs-test: FAIL (reader_sides_agree exited $$rc; CRuby exits 0)"; ok=0; }; \
 	  cmp -s "$$tmp/wx.out" $(IRB)/reader_sides_agree.expected || { echo "inline-rbs-test: FAIL (reader_sides_agree output differs from CRuby)"; ok=0; }; \
 	else echo "inline-rbs-test: FAIL (reader_sides_agree: C did not compile)"; ok=0; fi; \
-	if $(SPINEL) $(IRB)/strict_setter_instance_side.rb --strict-rbs -c --no-line-map -o "$$tmp/w.c" >"$$tmp/w.err" 2>&1; then echo "inline-rbs-test: FAIL (strict_setter_instance_side compiled)"; ok=0; fi; \
-	if grep -q -e '--strict-rbs:.*@items is declared' "$$tmp/w.err"; then echo "inline-rbs-test: FAIL (strict_setter_instance_side: an instance's writer was checked against the class object's declaration)"; sed -n 1,5p "$$tmp/w.err"; ok=0; fi; \
-	grep -q 'strict_setter_instance_side.rb:13: an attribute writer given a Array' "$$tmp/w.err" || { echo "inline-rbs-test: FAIL (strict_setter_instance_side: the write was not refused for its slot)"; sed -n 1,5p "$$tmp/w.err"; ok=0; }; \
 	if $(SPINEL) $(IRB)/strict_setter_class_side.rb --strict-rbs -c --no-line-map -o "$$tmp/w.c" >"$$tmp/w.err" 2>&1; then echo "inline-rbs-test: FAIL (strict_setter_class_side compiled)"; ok=0; fi; \
 	grep -q -e 'strict_setter_class_side.rb:9: --strict-rbs:.*@items is declared Array\[String\] at .*strict_setter_class_side.rb:5 but this assigns Array\[Integer\]' "$$tmp/w.err" || { echo "inline-rbs-test: FAIL (strict_setter_class_side: the class object's writer was not checked against its declaration)"; sed -n 1,5p "$$tmp/w.err"; ok=0; }; \
 	for g in mixin_hint_module_first mixin_hint_class_first; do \

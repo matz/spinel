@@ -1,0 +1,60 @@
+int: NoMethodError: undefined method '=~' for an instance of Integer
+float: NoMethodError: undefined method '=~' for an instance of Float
+symbol: TypeError: type mismatch: String given
+string: TypeError: type mismatch: String given
+nil: nil
+true: NoMethodError: undefined method '=~' for true
+array: NoMethodError: undefined method '=~' for an instance of Array
+hash: NoMethodError: undefined method '=~' for an instance of Hash
+own: [:mt, "ab"]
+plain: NoMethodError: undefined method '=~' for an instance of Plain
+sub: TypeError: type mismatch: String given
+to_str: NoMethodError: undefined method '=~' for an instance of ToS
+var int: NoMethodError: undefined method '=~' for an instance of Integer
+var own: [:mt, "ab"]
+boxed all: NoMethodError: undefined method '=~' for an instance of Integer
+boxed own: [[:mt, "ab"], 1]
+boxed int: NoMethodError: undefined method '=~' for an instance of Integer
+boxed str: TypeError: type mismatch: String given
+boxed nil: [nil, 1]
+sym recv int: NoMethodError: undefined method '=~' for an instance of Integer
+sym recv str: TypeError: type mismatch: String given
+sym recv own: [:mt, "ab"]
+sym recv nil: nil
+re int: TypeError: no implicit conversion of Integer into String
+re sym: 1
+re own: TypeError: no implicit conversion of Mt into String
+re to_str: 0
+nomatch int: NoMethodError: undefined method '=~' for an instance of Integer
+nomatch str: TypeError: type mismatch: String given
+nomatch own: false
+nomatch nil: true
+cond: 1
+nil recv: nil
+int recv: NoMethodError: undefined method '=~' for an instance of Integer
+int recv no: NoMethodError: undefined method '=~' for an instance of Integer
+sym nomatch own: false
+own nil answer: true
+own nil cond: 2
+order: [:r, :a]
+order lit: [:a, :e]
+clears: #<MatchData "b">
+clears raise: "b"
+var recv own: [:mt, "ab"]
+var sym own: [:mt, "ab"]
+method arg: NoMethodError: undefined method '=~' for an instance of Integer
+stmt: NoMethodError: undefined method '=~' for an instance of Integer
+stmt nil: 1
+if nil: 2
+and: true
+range: NoMethodError: undefined method '=~' for an instance of Range
+proc: NoMethodError: undefined method '=~' for an instance of Proc
+class: NoMethodError: undefined method '=~' for class Plain
+rat: NoMethodError: undefined method '=~' for an instance of Rational
+big: NoMethodError: undefined method '=~' for an instance of Integer
+ensure nil recv: nil
+param: [:mt, "ab"]
+changed before: [:mt, "abc"]
+in a loop: [[:mt, "a"], [:mt, "b"]]
+from outside: [[:mt, "x"]]
+same name elsewhere: [:mt, "ab"]

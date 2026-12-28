@@ -1,0 +1,16 @@
+call: NoMethodError :sec
+protected call: NoMethodError :pro
+public_send: NoMethodError :sec
+send: Integer
+public_method: NameError :sec
+method: Integer
+public_method of a protected: NameError :pro
+public_method of a public: Integer
+call: NoMethodError :sec
+protected call: NoMethodError :pro
+public_send: NoMethodError :sec
+send: Integer
+public_method: NameError :sec
+method: Integer
+public_method of a protected: NameError :pro
+public_method of a public: Integer

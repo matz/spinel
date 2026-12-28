@@ -2097,8 +2097,9 @@ int cplan_root_default(Compiler *c, int id, const char **ahead, int *ahead_ci, i
   /* (a top-level def is in no class's method table: allow it as root default when open and cell-free) */
   if (p.mi < 0 || p.vis_cell || !cplan_root_reopen_call(c, id, &p)) return -1;
   const struct RootAhead *e = cplan_root_ahead(c, id, name);
-  /* (a blank slate's instance reaches no Object method: its raise is the dispatch's) */
-  if (e->blank) return -1;
+  /* (a blank slate's instance reaches no Object method: its raise is the dispatch's, or the builtin default's that the
+     listed classes go on to) */
+  if (e->blank && is_object_method_name(name)) return -1;
   /* (a guard class's method of a name every Object has, `class Rational; def to_s`: any other value has the builtin's) */
   if (is_object_method_name(name) && root_guard_marked(c, name) && !root_name_both(c, name)) {
     if (ahead_ci) ahead_ci[0] = -1;
@@ -2129,6 +2130,16 @@ int cplan_root_default(Compiler *c, int id, const char **ahead, int *ahead_ci, i
      a top-level def has no Object class method, so it still takes the root default) */
   /* (a writer, `o.name = v`, has no builtin trial to land on: the root default takes it) */
   if (!*nahead && !e->any_below && c->scopes[p.mi].class_id >= 0 && !name_is_plain_setter(name)) return -1;
+  if (!e->blank) return p.mi;
+  if (!*nahead) return -1;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!class_is_blank_slate(c, k)) continue;
+    if (cplan_class_kernel(c, k) != KERN_LACKS && cplan_kernel_def(c, name)) return -1;   /* (Kernel's method may be one of its own) */
+    if (c->classes[k].parent >= 0 && class_is_blank_slate(c, c->classes[k].parent)) continue;
+    if (*nahead >= cap) return -1;
+    if (ahead_ci) ahead_ci[*nahead] = k;
+    ahead[(*nahead)++] = c->classes[k].name;
+  }
   return p.mi;
 }
 

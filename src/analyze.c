@@ -7399,8 +7399,7 @@ static int range_sub_enum_name(Compiler *c, int ci, const char *name) {
          an_range_sub_own_each(c, ci);
 }
 static int an_builtin_root_enum(Compiler *c, int ci, const char *name) {
-  const char *root = comp_super_builtin_root(c, ci, NULL);
-  const char *owner = root ? builtin_super_owner(root, name, 0) : NULL;
+  const char *owner = comp_builtin_owner(c, ci, name);
   return (owner && sp_streq(owner, "Enumerable")) || range_sub_enum_name(c, ci, name);
 }
 /* Is class k a subclass of Range (not a reopening of it) with an #each written below Range, which the Enumerable
@@ -7446,8 +7445,7 @@ int an_builtin_root_enum_super(Compiler *c, int ci, const char *name) {
 int an_builtin_sub_own_each(Compiler *c, int ci, const char *name) {
   /* (a prepended Enumerable answers ahead of the builtin: its method walks the subclass's #each) */
   if (!an_builtin_sub_each(c, ci) || comp_enum_prepended(c, ci)) return 0;
-  const char *root = comp_super_builtin_root(c, ci, NULL);
-  const char *owner = root ? builtin_super_owner(root, name, 0) : NULL;
+  const char *owner = comp_builtin_owner(c, ci, name);
   return owner && !sp_streq(owner, "Enumerable");
 }
 
@@ -14857,12 +14855,7 @@ static int desugar_conv_method_missing(Compiler *c) {
     if (!sp_streq(mm->name, METHOD_MISSING_NAME) &&
         ((!sp_streq(mm->name, RESPOND_TO_MISSING_NAME) && !sp_streq(mm->name, "respond_to?")) || call_target(c, -1, k, METHOD_MISSING_NAME, CT_METHODS | CT_SHARED, NULL) < 0)) continue;
     ClassInfo *ci = &c->classes[k];
-    if (!ci->name || ci->is_native_class || ci->core_slot >= 0 || comp_class_is_module(c, ci)) continue;
-    /* (a reopened Object is a class's root, not a builtin it is a kind of) */
-    int builtin = 0;
-    for (int r = k; r >= 0 && !builtin; r = c->classes[r].parent)
-      builtin = is_builtin_reopen(c->classes[r].name) && (r == k || r != comp_core_class(c, CORE_OBJECT));
-    if (builtin) continue;
+    if (!ci->name || ci->is_native_class || ci->core_slot >= 0 || comp_class_is_module(c, ci) || is_builtin_reopen(ci->name)) continue;
     int rtm = cplan_conv_asked(c, k, RESPOND_TO_MISSING_NAME, NULL) >= 0, rt = cplan_conv_asked(c, k, "respond_to?", NULL) >= 0;
     for (int w = 0; w < nn; w++) {
       const char *x = names[w];
@@ -14871,7 +14864,8 @@ static int desugar_conv_method_missing(Compiler *c) {
       snprintf(hname, sizeof hname, "__mmc %s", x);
       MethodLookup attr = { .def_class = -1 };
       if (w >= bridge ? !conv_mm_gone(c, k, x)
-                      : call_target(c, -1, k, x, CT_METHODS | CT_SHARED, NULL) >= 0 || call_attr_target(c, -1, k, x, 0, &attr)) continue;
+                      : call_target(c, -1, k, x, CT_METHODS | CT_SHARED, NULL) >= 0 || call_attr_target(c, -1, k, x, 0, &attr) ||
+                        comp_builtin_owner(c, k, x)) continue;
       /* (the helper this pass made in an earlier round) */
       if (call_target(c, -1, k, hname, CT_OWN | CT_SHARED, NULL) >= 0) continue;
       comp_sym_intern(c, x);

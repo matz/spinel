@@ -42292,9 +42292,12 @@ CplanClassHook cplan_enum_helper_hook(Compiler *c, int cid, const char *helper_n
 
 /* See call_plan.h. */
 CplanClassHook cplan_enum_to_a_hook(Compiler *c, int cid) {
-  /* (a Struct's, a Range's or another builtin's subclass has the #to_a of that) */
-  const char *root = comp_enum_reaches(c, cid) ? NULL : comp_super_builtin_root(c, cid, NULL);
-  if (root && (sp_streq(root, "Object") || sp_streq(root, "BasicObject"))) return (CplanClassHook){ -1, -1 };
+  if (!comp_enum_reaches(c, cid)) {
+    /* (a builtin's subclass has the #to_a of that, if any: Enumerable's for an IO's, and a Range's walks #each as well,
+       but a Time's or a Struct's does not) */
+    const char *owner = comp_builtin_owner(c, cid, "to_a");
+    if (!owner || (!sp_streq(owner, "Enumerable") && !sp_streq(owner, "Range"))) return (CplanClassHook){ -1, -1 };
+  }
   return cplan_enum_helper_hook(c, cid, "__enum_to_a");
 }
 

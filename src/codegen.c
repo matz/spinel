@@ -17642,8 +17642,7 @@ static void emit_conv_row_call(Compiler *c, CplanClassHook h, Buf *b) {
 static void emit_conv_row_mm(Compiler *c, int i, const char *name, const char *asked, Buf *b) {
   CplanCells live, gone;
   if (!cplan_conv_live_cells(c, i, name, &live)) return;
-  const ClassInfo *ci = &c->classes[i];
-  int to_a = sp_streq(name, "to_a"), undef = 0, builtin = to_a && (ci->ary_hash || ci->ary_range || ci->ary_time);
+  int to_a = sp_streq(name, "to_a"), undef = 0, builtin = to_a && comp_builtin_owner(c, i, "to_a") != NULL;
   gone = live;
   for (int j = 0; j < live.n; j++) undef |= gone.ans[j] = !live.ans[j];
   CplanClassHook below = to_a ? cplan_enum_to_a_hook(c, i) : (CplanClassHook){ -1, -1 };

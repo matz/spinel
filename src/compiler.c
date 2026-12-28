@@ -8928,6 +8928,11 @@ const char *comp_super_builtin_root(Compiler *c, int cid, int *self) {
   }
   return sc >= 0 ? NULL : "Object";
 }
+/* See compiler.h. */
+const char *comp_builtin_owner(Compiler *c, int cid, const char *name) {
+  const char *root = comp_super_builtin_root(c, cid, NULL);
+  return root ? builtin_super_owner(root, name, 0) : NULL;
+}
 /* The builtin whose method a `super` named uname in instance method scope s
    reaches once no program method answers it (the call plan's, for the plan
    to copy; see MethodLookup.bowner): the first ancestor of the chain's

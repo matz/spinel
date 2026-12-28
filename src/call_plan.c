@@ -41531,6 +41531,108 @@ int cplan_write_versions(Compiler *c, int k, CplanWriteVersions *out) {
   return out->n;
 }
 
+/* Do puts, print and << on an object of class k go through its write: k is
+   a native class with a write and a puts binding (StringIO) or a subclass of
+   one, and the write k answers is the program's (a subclass's def, or a
+   reopened StringIO's). CRuby's StringIO hands each line or argument to
+   that write; the package asks at run time (sp_native_write_through). */
+/* Does the program make another name for a write (`alias x write`,
+   alias_method(:x, :write)), or take a write away by a call the record
+   may not place (remove_method or undef_method, also through send, or
+   with a name that cannot be read)? Through another name the program's
+   write may call StringIO's, which would hand the bytes back to the
+   program's write again; a write taken away leaves StringIO's own. */
+static int write_has_alias_scan(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, al) {
+    const char *on = nt_str(nt, nt_ref(nt, al, "old_name"), "value");
+    if (!on || sp_streq(on, "write")) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm) continue;
+    int n = 0;
+    const int *av = nt_call_args(nt, id, &n);
+    int first = 0;
+    /* (send(:remove_method, ...) and its family: the name is the next
+       argument; a name that cannot be read may be any of them) */
+    if (sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send")) {
+      if (n < 1) continue;
+      NodeKind k0 = nt_kind(nt, av[0]);
+      if (k0 != NK_SymbolNode && k0 != NK_StringNode) return 1;
+      nm = nt_str(nt, av[0], k0 == NK_SymbolNode ? "value" : "unescaped");
+      if (!nm) return 1;
+      first = 1;
+    }
+    /* (Spinel's super_method does not find StringIO's write: a write that
+       reaches it this way must keep StringIO's own bytes, as master does) */
+    if (sp_streq(nm, "super_method")) return 1;
+    int alias = sp_streq(nm, "alias_method");
+    if (!alias && !sp_streq(nm, "remove_method") && !sp_streq(nm, "undef_method")) continue;
+    /* (alias_method's old name is its second argument; remove_method and
+       undef_method take any count of names) */
+    if (alias && n - first < 2) return 1;
+    for (int a = alias ? first + 1 : first; a < n && (!alias || a == first + 1); a++) {
+      NodeKind ak = nt_kind(nt, av[a]);
+      if (ak != NK_SymbolNode && ak != NK_StringNode) return 1;
+      const char *on = nt_str(nt, av[a], ak == NK_SymbolNode ? "value" : "unescaped");
+      if (!on || sp_streq(on, "write")) return 1;
+    }
+  }
+  return 0;
+}
+
+/* (one walk of the program for each compile) */
+static int write_has_alias(Compiler *c) {
+  static const Compiler *memo_c;
+  static int memo;
+  if (memo_c != c) { memo = write_has_alias_scan(c); memo_c = c; }
+  return memo;
+}
+/* Can the write at scope mi take each line or argument as StringIO hands
+   it: no required keyword, and no parameter the program's RBS types (the
+   analysis keeps such a type, so the write would decline the value) */
+static int write_takes_any_line(Compiler *c, int mi) {
+  Scope *m = &c->scopes[mi];
+  const NodeTable *nt = c->nt;
+  int pn = m->def_node >= 0 ? nt_ref(nt, m->def_node, "parameters") : -1;
+  int kn = 0;
+  const int *kws = pn >= 0 ? nt_arr(nt, pn, "keywords", &kn) : NULL;
+  for (int i = 0; kws && i < kn; i++) if (nt_kind(nt, kws[i]) == NK_RequiredKeywordParameterNode) return 0;
+  for (int i = 0; i < m->nparams; i++) {
+    LocalVar *p = m->pnames[i] ? scope_local(m, m->pnames[i]) : NULL;
+    if (p && p->rbs_seeded) return 0;
+  }
+  return 1;
+}
+
+int cplan_native_write_through(Compiler *c, int k) {
+  if (k < 0 || k >= c->nclasses) return 0;
+  int r = c->classes[k].is_native_class ? k : c->classes[k].nsub_root - 1;
+  if (r < 0 || comp_native_method_find(c, r, "write", 0, 0) < 0 || comp_native_method_find(c, r, "puts", 0, 0) < 0)
+    return 0;
+  CplanClassHook h = cplan_write_hook(c, k);
+  if (h.mi < 0) return 0;
+  /* an undef or remove_method of write on the way keeps StringIO's own
+     bytes: the hook would still call the removed body (master's answer) */
+  int reached = 0;
+  for (int q = k, n = 0; q >= 0 && n <= c->nclasses; q = c->classes[q].parent, n++) {
+    if (elab_takes_name(c, q, "write")) return 0;
+    if (q == r) { reached = 1; break; }
+  }
+  if (!reached) return 0;
+  if (h.def_class >= 0 && elab_takes_name(c, h.def_class, "write")) return 0;
+  /* (the write must be the one version an instance of k ever runs: one
+     def, made before any instance exists, not in a method or under a
+     condition, not taken away, and not from a mixin that may not run) */
+  ElabVersion vs[VER_MAX_ARMS];
+  int nv = hook_versions(c, k, "write", vs, VER_MAX_ARMS);
+  if (nv < 1 || nv > VER_MAX_ARMS || vs[0].v->kind != LR_DEF || !elab_version_at_creation(c, k, &vs[0])) return 0;
+  /* (a later private or public word on it changes no byte: StringIO calls a private write too) */
+  for (int i = 1; i < nv; i++) if (vs[i].hist == vs[0].hist && vs[i].v->kind != LR_VIS) return 0;
+  return write_takes_any_line(c, h.mi) && !write_has_alias(c);
+}
+
 CplanClassHook cplan_op_hook(Compiler *c, int k, const char *op, int ar) {
   int ent = cplan_hook_entry(c, k, op, ar);
   if (ent >= 0) return (CplanClassHook){ ent, k };

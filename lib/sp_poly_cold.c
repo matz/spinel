@@ -19907,7 +19907,11 @@ void sp_poly_puts_to(sp_RbVal recv, sp_RbVal v) { recv = sp_arr_res(recv); v = s
   /* an object answering to_ary with an Array is that Array's lines, as
      CRuby's rb_io_puts asks before it writes and as the IO path above asks
      (sp_File_puts_val); nil keeps the object's to_s, any other answer is
-     the conversion's TypeError. The fresh Array stays rooted in v. */
+     the conversion's TypeError. The fresh Array stays rooted in v. A
+     String, also a subclass's instance with its own to_ary, is never
+     asked: rb_io_puts writes it first. */
+  const char *str0 = sp_rbval_string_bytes(v);
+  if (str0) { sp_poly_puts_line_to(recv, v, str0, sp_str_byte_len(str0)); return; }
   v = sp_poly_puts_operand(v);
   if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) {
     /* one element per line, recursively; an Array holding itself prints

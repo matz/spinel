@@ -9810,10 +9810,16 @@ static SP_O0_INLINE sp_bool sp_poly_range_walks(sp_RbVal v) {
   return !r->nobeg && r->step == 0 && (!r->fe || r->noend);
 }
 sp_RbVal sp_dir_each_enumerator(sp_Dir *dir);
+/* An endless Integer Range in a box lists no items: it is walked as its each is, until the block leaves */
+static SP_O0_INLINE sp_bool sp_poly_range_endless(sp_RbVal v) {
+  return sp_poly_range_walks(v) && ((sp_Range *)v.v.p)->noend;
+}
+sp_RbVal sp_poly_range_walker(sp_RbVal v);
 /* The walker of a generator or endless Enumerator; nil for anything else
    (the boxed select's walk, whose other receivers it renders as an Array) */
 static SP_O0_INLINE SP_UNUSED sp_RbVal sp_enum_walker_of(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p) return sp_enum_walker_boxed(v);
+  if (sp_poly_range_endless(v)) return sp_poly_range_walker(v);
   return sp_box_nil();
 }
 /* sp_poly_iter_subject, but a generator or endless Enumerator as its walker
@@ -9824,6 +9830,7 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_iter_subject_w(sp_RbVal v) {
     sp_RbVal w = sp_enum_walker_boxed(v);
     if (w.tag != SP_TAG_NIL) return w;
   }
+  if (sp_poly_range_endless(v)) return sp_poly_range_walker(v);
   return sp_poly_iter_subject(v);
 }
 sp_RbVal sp_srange_endless_walker(sp_RbVal box);

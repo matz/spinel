@@ -13614,6 +13614,10 @@ sp_PolyArray *sp_poly_to_a_arr_as(sp_RbVal v, const char *m, int nil_ok) { v = s
   return NULL;
 }
 
+/* The walker of a boxed endless Integer Range (sp_poly_range_endless), which its each walks */
+sp_RbVal sp_poly_range_walker(sp_RbVal v) {
+  return sp_enum_walker_boxed(sp_box_obj(sp_poly_each_enum(v, "each"), SP_BUILTIN_ENUMERATOR));
+}
 /* The walker of the boxed endless String Range `box` (sp_poly_iter_walk):
    its members by succ, read as far as a block runs. */
 sp_RbVal sp_srange_endless_walker(sp_RbVal box) {

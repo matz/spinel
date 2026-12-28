@@ -55666,6 +55666,120 @@ static int sus_logic(NodeTable *nt, const char *kind, int left, int right) {
   nt_node_set_ref(nt, n, "right", right);
   return n;
 }
+/* The builtin class the program's class named leaf descends from ("Object" where it names no superclass), read off the
+   class headers as written; NULL where one is no constant, or a class on the way defines nm in a body of its own */
+static const char *late_undef_root(const NodeTable *nt, const char *leaf, const char *nm) {
+  for (int g = 0; leaf && g < 32; g++) {
+    if (is_builtin_reopen(leaf)) return leaf;
+    const char *up = NULL;
+    int seen = 0;
+    NT_FOREACH_KIND(nt, NK_ClassNode, d) {
+      const char *dn = rod_leaf(nt, nt_ref(nt, d, "constant_path"));
+      if (!dn || !sp_streq(dn, leaf)) continue;
+      seen = 1;
+      int sup = nt_ref(nt, d, "superclass"), body = nt_ref(nt, d, "body"), n = 0;
+      if (sup >= 0 && !(up = rod_leaf(nt, sup))) return NULL;
+      const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+      for (int i = 0; i < n; i++)
+        if (nt_kind(nt, st[i]) == NK_DefNode && nt_ref(nt, st[i], "receiver") < 0 && nt_str(nt, st[i], "name") &&
+            sp_streq(nt_str(nt, st[i], "name"), nm)) return NULL;
+    }
+    if (!seen) return NULL;
+    leaf = up ? up : "Object";
+    if (!up) return leaf;
+  }
+  return NULL;
+}
+/* Does the program take a Method of nm, or of a name it computes? Its owner is the builtin class's until the undef. */
+static int late_undef_captured(const NodeTable *nt, const char *nm) {
+  static const char *const takes[] = { "method", "public_method", "singleton_method", "instance_method", "public_instance_method", NULL };
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int an = 0;
+    const char *cn = nt_str(nt, id, "name");
+    if (!cn || !str_in(cn, takes)) continue;
+    const int *av = nt_call_args(nt, id, &an);
+    const char *v = an == 1 ? sym_or_str_literal(nt, av[0]) : NULL;
+    if (an == 1 && (!v || sp_streq(v, nm))) return 1;
+  }
+  return 0;
+}
+/* The class bodies that run once, on a straight line from the top of the program: in[d] for each ClassNode d */
+static void late_undef_bodies(const NodeTable *nt, int id, char *in, int depth) {
+  if (id < 0 || depth > 64) return;
+  int n = 0;
+  const int *st;
+  switch (nt_kind(nt, id)) {
+    case NK_ProgramNode: case NK_BeginNode: late_undef_bodies(nt, nt_ref(nt, id, "statements"), in, depth + 1); break;
+    case NK_StatementsNode:
+      st = nt_arr(nt, id, "body", &n);
+      for (int i = 0; i < n; i++) late_undef_bodies(nt, st[i], in, depth + 1);
+      break;
+    case NK_ClassNode: in[id] = 1; late_undef_bodies(nt, nt_ref(nt, id, "body"), in, depth + 1); break;
+    case NK_ModuleNode: late_undef_bodies(nt, nt_ref(nt, id, "body"), in, depth + 1); break;
+    default: break;
+  }
+}
+/* A later body of a class undefines a builtin's method the class inherits:
+     class T < Array; end; ...; class T; undef_method :sort; end
+   The calls ahead of it are the builtin's and those after it find none, but a history of an undef alone has no version
+   for an entry to tell apart, so every call was one or the other. A def goes ahead of the undef, which takes it away
+   before anything can call it:
+     class T; def sort(*) = raise; undef_method :sort; end
+   Not where a hook or a Method of the name would see it, nor of a name the compiler asks of the object itself. An exception class's text is
+   read by the runtime from its methods, so it is left as it is. */
+int desugar_later_undefs(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  static const char *const own[] = { "initialize", "method_missing", "respond_to?", "respond_to_missing?", "send", "__send__",
+    "public_send", "object_id", "__id__", "class", "singleton_class", "is_a?", "kind_of?", "instance_of?", "method", NULL };
+  int changed = 0, n0 = nt->count;
+  NT_FOREACH_KIND(nt, NK_DefNode, d)
+    if (nt_str(nt, d, "name") && sp_streq(nt_str(nt, d, "name"), "method_added")) return 0;
+  char *in = sp_xcalloc((size_t)n0 + 1, 1);
+  for (int i = 0; i < (nt->nfile_roots ? nt->nfile_roots : 1); i++) late_undef_bodies(nt, nt_root(nt, i), in, 0);
+  for (int d = 0; d < n0; d++) {
+    if (!in[d] || nt_ref(nt, d, "superclass") >= 0) continue;
+    const char *leaf = rod_leaf(nt, nt_ref(nt, d, "constant_path"));
+    int body = nt_ref(nt, d, "body"), n = 0, first = 1;
+    if (!leaf || is_builtin_reopen(leaf) || body < 0 || nt_kind(nt, body) != NK_StatementsNode) continue;
+    nt_arr(nt, body, "body", &n);
+    int *st = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
+    memcpy(st, nt_arr(nt, body, "body", &n), sizeof(int) * (size_t)n);
+    for (int i = 0; i < n; i++) {
+      int an = 0;
+      const char *cn = nt_kind(nt, st[i]) == NK_CallNode && nt_ref(nt, st[i], "receiver") < 0 ? nt_str(nt, st[i], "name") : NULL;
+      if (nt_kind(nt, st[i]) == NK_UndefNode) nt_arr(nt, st[i], "names", &an);
+      else if (cn && is_undef_method_name(cn)) nt_call_args(nt, st[i], &an);
+      if (an && first) {
+        first = 0;
+        int other = 0;
+        NT_FOREACH_KIND(nt, NK_ClassNode, o) {
+          const char *on = o != d ? rod_leaf(nt, nt_ref(nt, o, "constant_path")) : NULL;
+          other |= on && sp_streq(on, leaf);
+        }
+        if (!other) break;
+      }
+      for (int a = 0; a < an; a++) {
+        const int *av = cn ? nt_call_args(nt, st[i], &an) : nt_arr(nt, st[i], "names", &an);
+        const char *nm = sym_or_str_literal(nt, av[a]);
+        const char *root = nm && !str_in(nm, own) ? late_undef_root(nt, leaf, nm) : NULL;
+        if (!root || is_builtin_exception_name(root) || !builtin_instance_method_known(root, nm) ||
+            late_undef_captured(nt, nm)) continue;
+        int def = fwd_new_node_like(nt, st[i], "DefNode"), params = fwd_new_node_like(nt, st[i], "ParametersNode");
+        int rest = fwd_new_node_like(nt, st[i], "RestParameterNode"), gone = fwd_new_node_like(nt, st[i], "CallNode");
+        nt_node_set_str(nt, gone, "name", "raise");
+        nt_node_set_ref(nt, params, "rest", rest);
+        nt_node_set_str(nt, def, "name", nm);
+        nt_node_set_ref(nt, def, "parameters", params);
+        nt_node_set_ref(nt, def, "body", ast_stmts(nt, &gone, 1));
+        cmx_insert(nt, body, st[i], 0, def);
+        changed = 1;
+      }
+    }
+    free(st);
+  }
+  free(in);
+  return changed;
+}
 /* The global that says an undef of nm in a later body of class k has run, written after each of them; NULL where no such
    body has one as a statement of its own */
 static const char *undef_reopened_flag(Compiler *c, int k, const char *nm, char *buf, size_t cap) {

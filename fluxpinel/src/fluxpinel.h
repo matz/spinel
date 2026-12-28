@@ -253,17 +253,30 @@ static inline int fx_ivar_gone(sp_RbVal v) { return v.tag == SP_TAG_NIL && v.cls
 #define FX_IS_DIR_SEP(c) ((c) == '/')
 #endif
 
-/* The length of the root of an absolute path: 1 for "/", and on Windows 1
-   for "\" (the root of the current drive) and 3 for a drive ("C:/"); 0 for
-   a relative path. */
+/* The length of the root of an absolute path: 1 for "/"; 0 for a relative
+   path. On Windows, the roots of the runtime's File.expand_path (a
+   drive's "C:/", a share's "//server/share/", see sp_file_path_root_len),
+   and 1 for "\" too (the root of the current drive). */
 static inline size_t fx_path_root_len(const char *p) {
-  if (FX_IS_DIR_SEP(p[0])) return 1;
 #ifdef _WIN32
-  if ((p[0] | 32) >= 'a' && (p[0] | 32) <= 'z' && p[1] == ':' && FX_IS_DIR_SEP(p[2])) return 3;
+  size_t n = sp_file_path_root_len(p);
+  return n ? n : p[0] == '\\';
+#else
+  return p[0] == '/';
 #endif
-  return 0;
 }
 #define fx_path_abs(p) (fx_path_root_len(p) > 0)
+/* The length of a root (rl, from fx_path_root_len) as a path that is only
+   the root spells it: "//server/share" with no separator after it, as
+   File.expand_path does. */
+static inline size_t fx_path_root_shown(const char *p, size_t rl) {
+#ifdef _WIN32
+  return sp_file_path_root_shown(p, rl);
+#else
+  (void)p;
+  return rl;
+#endif
+}
 
 /* "./x" or "../x": a path from the working directory, which a require
    does not look for in $LOAD_PATH. ".\x" and "..\x" too on Windows, as in

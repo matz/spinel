@@ -358,6 +358,22 @@ static const char *sp_file_expand_path_tilde(const char *path, const char *base,
 #endif
   if (!home) home = "";
   if (!path) path = "";
+#if defined(_WIN32)
+  /* "C:x" starts at the base when the base is on drive C, else at the
+     working directory of drive C, as in CRuby */
+  if (sp_file_path_drive_rel(path)) {
+    const char *from = NULL;
+    if (base && base[0]) {
+      const char *b = sp_file_expand_path_tilde(base, NULL, tilde);
+      if (sp_file_path_root_len(b) == 3 && (b[0] | 32) == (path[0] | 32)) from = b;
+    }
+    char *dcwd = from ? NULL : sp_w32_drive_cwd(path[0]);
+    char root[4] = { path[0], ':', '/', 0 };
+    const char *r = sp_file_expand_path_tilde(path + 2, from ? from : dcwd ? dcwd : root, 0);
+    free(dcwd); free(hbuf); free(pbuf); free(bbuf);
+    return r;
+  }
+#endif
 
   /* raw, the path made absolute before it is normalized, is the parts
      joined. A ~user is looked up, and may raise, before anything is
@@ -372,7 +388,7 @@ static const char *sp_file_expand_path_tilde(const char *path, const char *base,
     parts[0] = home; parts[1] = path + 1;
   }
 #if defined(_WIN32)
-  else if (sp_file_path_root_len(path)) {   /* "/", or a drive's "C:/" */
+  else if (sp_file_path_root_len(path)) {   /* "/", a drive's "C:/" or a share's "//server/share/" */
 #else
   else if (path[0] == '/') {
 #endif
@@ -409,13 +425,22 @@ static const char *sp_file_expand_path_tilde(const char *path, const char *base,
   free(cwd);
 
 #if defined(_WIN32)
-  /* "/x" is the current drive's: Windows has no root above the drives */
+  /* "/x" is the current drive's (or share's): Windows has no root above
+     them. A path "/x" with a base on a drive or a share is on that one, as
+     in CRuby: a drive's path with no root ("D:base") names its drive too. */
   if (raw[0] == '/' && raw[1] != '/') {
-    char *drv = sp_file_getcwd();
-    if (sp_file_path_root_len(drv) == 3) {
-      char d[3] = { drv[0], ':', 0 };
-      const char *dp[2] = { d, raw };
-      char *t = sp_file_path_cat(dp, 2);
+    int own = path[0] == '/' && base && (sp_file_path_root_len(base) > 1 || sp_file_path_drive_rel(base));
+    char *drv = own ? NULL : sp_file_getcwd();
+    const char *from = own ? base : drv;
+    size_t rn = sp_file_path_root_len(from), k = 0;
+    if (sp_file_path_drive_rel(from)) k = 2;   /* "D:" */
+    else if (rn > 1) k = rn - (SP_FILE_PATH_SEP(from[rn - 1]) ? 1 : 0);   /* "C:", "//server/share" */
+    if (k) {
+      size_t rl = strlen(raw);
+      char *t = (char *)malloc(k + rl + 1);
+      if (!t) sp_oom_die();
+      memcpy(t, from, k);
+      memcpy(t + k, raw, rl + 1);
       free(raw);
       raw = t;
     }
@@ -427,12 +452,14 @@ static const char *sp_file_expand_path_tilde(const char *path, const char *base,
      output back to where the last kept segment began: its '/', or the
      root's end. */
   size_t rawlen = strlen(raw);
-  char *out = sp_str_alloc(rawlen + 1);
+  char *out = sp_str_alloc(rawlen + 2);   /* (+1: the separator after a share's root that raw leaves out) */
   size_t olen = 0;
 #if defined(_WIN32)
-  /* a drive's root ("C:/") as it is, then the segments */
+  /* a drive's root ("C:/") or a share's ("//server/share/") as it is,
+     then the segments */
   size_t rootn = sp_file_path_root_len(raw);
-  if (rootn > 1) { memcpy(out, raw, rootn - 1); olen = rootn - 1; }
+  int share = rootn > 2 && raw[0] == '/' && raw[1] == '/';
+  if (rootn > 1) { olen = rootn - (raw[rootn - 1] == '/' ? 1 : 0); memcpy(out, raw, olen); }
   out[olen++] = '/';
   const char *p = raw + rootn;
 #else
@@ -459,6 +486,9 @@ static const char *sp_file_expand_path_tilde(const char *path, const char *base,
     }
     p = q;
   }
+#if defined(_WIN32)
+  if (share && olen == root_end) olen--;   /* a share's root alone is "//server/share" */
+#endif
   out[olen] = 0;
   sp_str_set_len(out, olen);
   free(raw);
@@ -1298,9 +1328,16 @@ static void sp_dir_glob_one(const char *pattern, const char *base, sp_StrArray *
 #if defined(_WIN32)
   size_t rootn = sp_file_path_root_len(buf);
   int absolute = rootn > 0;
-  /* the root a walk starts from: "/", or a drive's "C:/" */
-  char root[4] = "/";
-  if (rootn > 1) { memcpy(root, buf, rootn); root[rootn] = 0; root[rootn - 1] = '/'; }
+  /* the root a walk starts from: "/", a drive's "C:/", or a share's
+     "//server/share/", with slashes */
+  char root[sizeof buf + 1] = "/";
+  if (rootn > 1) {
+    size_t k = rootn;
+    memcpy(root, buf, k);
+    if (!SP_FILE_PATH_SEP(root[k - 1])) root[k++] = '/';
+    root[k] = 0;
+    for (char *c = root; *c; c++) if (*c == '\\') *c = '/';
+  }
   char *p = buf + rootn;
 #else
   int absolute = (buf[0] == '/');
@@ -4555,7 +4592,9 @@ const char *sp_file_realdirpath(const char *path) { sp_file_path_nil(path);
   return sp_sprintf("%s/%s", buf, base);
 }
 #if defined(_WIN32)
-sp_bool sp_file_absolute_path_p(const char *path) { sp_file_path_nil(path); return sp_file_path_root_len(path) > 0; }  /* "/", "C:/" */
+/* "C:/" or "//server/share": "/x" is not, as in CRuby, since it names a
+   different file on each drive */
+sp_bool sp_file_absolute_path_p(const char *path) { sp_file_path_nil(path); return sp_file_path_root_len(path) > 1; }
 #else
 sp_bool sp_file_absolute_path_p(const char *path) { sp_file_path_nil(path); return path && path[0] == '/'; }  /* (#2988) */
 #endif
@@ -5396,24 +5435,29 @@ sp_bool sp_file_zero(const char *path) { sp_file_path_nil(path);
 const char *sp_file_dirname(const char *path) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
   size_t len = strlen(path);
   while (len > 1 && SP_DIRNAME_SEP(path[len - 1])) len--;
+#if defined(_WIN32)
+  /* A drive's root ("C:/", "C:/x") or a share's ("//server/share",
+     "//server/share/x") is the dirname of the root and of a name just
+     under it, spelled as File.expand_path spells the root alone. */
+  size_t rn = sp_file_path_root_len(path), rshown = sp_file_path_root_shown(path, rn);
+#define SP_DIRNAME_ROOT() do { char *r = sp_str_alloc((sp_int)rshown); memcpy(r, path, rshown); r[rshown] = 0; return r; } while (0)
+  if (rn > 1 && len <= rn) SP_DIRNAME_ROOT();
+#endif
   const char *s = NULL;
   for (size_t i = len; i > 0; i--) if (SP_DIRNAME_SEP(path[i - 1])) { s = path + i - 1; break; }
   if (!s) {
 #if defined(_WIN32)
-    /* a drive's root ("C:/", "C://") has only the separators the loop above
-       passed over: the dirname is the root itself */
-    size_t rn = sp_file_path_root_len(path);
-    if (rn > 1) { char *r = sp_str_alloc((sp_int)rn); memcpy(r, path, rn); r[rn] = 0; return r; }
+    /* "C:x" is in the working directory of drive C: "C:." */
+    if (sp_file_path_drive_rel(path)) { char *r = sp_str_alloc(3); r[0] = path[0]; r[1] = ':'; r[2] = '.'; r[3] = 0; return r; }
 #endif
     char *r = sp_str_alloc(1); r[0] = '.'; r[1] = 0; return r;
   }
   while (s > path && SP_DIRNAME_SEP(s[-1])) s--;
-  if (s == path) { char *r = sp_str_alloc(1); r[0] = '/'; r[1] = 0; return r; }
 #if defined(_WIN32)
-  /* the separator of a drive's root ("C:/x") stays: the dirname is the root */
-  { size_t rn = sp_file_path_root_len(path);
-    if (rn > 1 && (size_t)(s - path) < rn) { char *r = sp_str_alloc((sp_int)rn); memcpy(r, path, rn); r[rn] = 0; return r; } }
+  if (rn > 1 && (size_t)(s - path) < rn) SP_DIRNAME_ROOT();
+#undef SP_DIRNAME_ROOT
 #endif
+  if (s == path) { char *r = sp_str_alloc(1); r[0] = '/'; r[1] = 0; return r; }
   size_t n = (size_t)(s - path);
   char *buf = sp_str_alloc(n);
   memcpy(buf, path, n); buf[n] = 0;

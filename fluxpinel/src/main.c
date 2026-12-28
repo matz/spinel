@@ -801,7 +801,15 @@ int main(int argc, char **argv) {
   if (fx_opt.console) L.path = "(console)";
   else if (fx_irb) L.path = "irb";
   else if (fx_opt.code) L.path = "-e";
-  else if (i < argc) L.path = argv[i++];
+  else if (i < argc) {
+    L.path = argv[i++];
+#ifdef _WIN32
+    /* with slashes, as CRuby spells $0 and __FILE__ there: "X:\a.rb" is "X:/a.rb" */
+    char *s = strdup(L.path);
+    for (char *c = s; *c; c++) if (*c == '\\') *c = '/';
+    L.path = s;
+#endif
+  }
   else L.path = "-";
   L.args = argv + i;
   L.nargs = argc - i;

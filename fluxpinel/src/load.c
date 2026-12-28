@@ -1039,11 +1039,15 @@ static void fx_load_main_src(const char *path, const char *real, char *buf, size
   fx_run_main_source(fx_parse_main(path, real, buf, len));
 }
 
-/* The directory of a path, as a new C string. */
+/* The directory of a path, as a new C string. The root stays: the
+   directory of "C:/a.rb" is "C:/", and that of "//server/share/a.rb" is
+   "//server/share", as File.dirname answers. */
 static char *fx_dirname(const char *path) {
-  const char *slash = strrchr(path, '/');
-  if (!slash) return strdup(".");
-  if (slash == path) return strdup("/");
+  size_t rl = fx_path_root_len(path);
+  const char *slash = NULL;
+  for (const char *p = path + rl; *p; p++)
+    if (FX_IS_DIR_SEP(*p)) slash = p;
+  if (!slash) return rl ? strndup(path, fx_path_root_shown(path, rl)) : strdup(".");
   return strndup(path, (size_t)(slash - path));
 }
 
@@ -1057,7 +1061,7 @@ static const char *fx_path_clean(const char *path) {
   size_t n = strlen(path), nseg = 0;
   const char *seg[n / 2 + 1];
   size_t len[n / 2 + 1];
-  size_t rl = fx_path_root_len(path);   /* "/" or "C:/": kept, and ".." stops there */
+  size_t rl = fx_path_root_len(path);   /* "/", "C:/" or "//server/share/": kept, and ".." stops there */
   for (const char *p = path + rl; *p;) {
     while (FX_IS_DIR_SEP(*p)) p++;
     const char *s = p;
@@ -1073,9 +1077,10 @@ static const char *fx_path_clean(const char *path) {
     len[nseg++] = l;
   }
   char *out = sp_str_alloc_nogc(n + 1);
-  memcpy(out, path, rl);
-  if (rl) out[rl - 1] = '/';   /* "C:\" as "C:/": the segments join with "/" too */
-  size_t o = rl;
+  /* the root with slashes ("C:\" as "C:/"): the segments join with "/" too.
+     A root alone is as File.expand_path spells it ("//server/share"). */
+  for (size_t i = 0; i < rl; i++) out[i] = FX_IS_DIR_SEP(path[i]) ? '/' : path[i];
+  size_t o = nseg ? rl : fx_path_root_shown(out, rl);
   for (size_t i = 0; i < nseg; i++) {
     if (i) out[o++] = '/';
     memcpy(out + o, seg[i], len[i]);
@@ -1382,7 +1387,10 @@ static sp_RbVal fx_require(const pm_node_t *n, const char *arg, int rel) {
     shown = arg;
     if (rel) {
       char *dir = fx_dirname(path), *abs = realpath(dir, NULL);
-      shown = abs ? sp_sprintf("%s/%s", abs, path + strlen(dir) + 1) : path;
+      const char *name = path + strlen(dir);   /* (a root's dir, "C:/", has its separator) */
+      if (FX_IS_DIR_SEP(*name)) name++;
+      size_t al = abs ? strlen(abs) : 0;
+      shown = abs ? sp_sprintf(al && FX_IS_DIR_SEP(abs[al - 1]) ? "%s%s" : "%s/%s", abs, name) : path;
       free(dir);
       free(abs);
     }

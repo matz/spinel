@@ -156,20 +156,9 @@ src/analyze_desugar.c:desugar_quant_callable_pattern
 src/analyze.c:desugar_conv_method_missing
 "
 PRIM='comp_(method_in_class|cmethod_in_class|method_in_chain|cmethod_in_chain|self_method_in_chain|method_index|main_method|included_method_index|reader_in_chain|writer_in_chain|is_undeffed_in_chain|method_vis_in_chain)[[:space:]]*([(]|$)'
+. "$ROOT/tools/lib_test.sh"
 bad=0
-for ent in $FUNCS; do
-  f=${ent%%:*}; fn=${ent##*:}
-  [ -f "$f" ] || { echo "siteless-readers-check: $f: no such file"; bad=1; continue; }
-  out=$(awk -v fn="$fn" '
-    !inb && $0 ~ "^(static )?[a-z].*[ *]" fn "[(]" && $0 !~ /;$/ { inb = 1 }
-    inb { printf "%d: %s\n", NR, $0 }
-    inb && /^}/ { inb = 0; found = 1 }
-    END { if (!found) print "0: function not found" }' "$f" | grep -E "$PRIM|function not found")
-  if [ -n "$out" ]; then
-    printf '%s\n' "$out" | while IFS= read -r l; do echo "siteless-readers-check: $f:$fn:$l"; done
-    bad=1
-  fi
-done
+sp_check_c_funcs siteless-readers-check "$FUNCS" "$PRIM" || bad=1
 # the other direction: every function that asks the plan for a method scope with no site is on the list: by CT_SHARED, or
 # structurally, by a literal -1 passed in the position of a parameter named `site` (the reader's site node) of any
 # function that declares one (cplan_implied_target, the display and conversion readers, ...)

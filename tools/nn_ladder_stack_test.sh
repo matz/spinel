@@ -3,10 +3,9 @@
 # the default on Linux and macOS: the nullable-int analysis (nn_visit)
 # walks an elsif chain arm by arm in one C frame. Run from the Spinel root.
 set -eu
+. "$(dirname "$0")/lib_test.sh"
 SPINEL=${SPINEL:-bin/spinel}
-mkdir -p build
-tmp=$(mktemp -d build/nn-ladder-stack.XXXXXX)
-trap 'rm -rf "$tmp"' EXIT HUP INT TERM
+sp_mktemp_dir tmp nn-ladder-stack build
 
 awk 'BEGIN {
   print "def pick(x)"; print "  if x == 0"; print "    0"
@@ -15,10 +14,6 @@ awk 'BEGIN {
   print "p pick(1234), pick(9999)"
 }' > "$tmp/ladder.rb"
 
-if ! (ulimit -s 8192 && exec "$SPINEL" "$tmp/ladder.rb" -c -o "$tmp/out.c") > "$tmp/out.log" 2>&1; then
-  tail -5 "$tmp/out.log"
-  echo "nn-ladder-stack-test: FAIL (a 2500-arm elsif ladder did not compile with an 8192 KiB stack)"
-  exit 1
-fi
-[ -s "$tmp/out.c" ] || { echo "nn-ladder-stack-test: FAIL (no C written)"; exit 1; }
+sp_stack_compile nn-ladder-stack-test 8192 "$tmp/ladder.rb" "$tmp/out.c" "$tmp/out.log" \
+  "a 2500-arm elsif ladder did not compile with an 8192 KiB stack"
 echo "nn-ladder-stack-test: pass"

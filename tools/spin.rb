@@ -2312,6 +2312,32 @@ class Project
     f
   end
 
+  # Bundler's installed gems describe the CRuby copies. Packages selected
+  # by spin.toml supply their own signatures.
+  def bundled_gem_dirs(root)
+    paths = ["vendor/bundle", ENV["BUNDLE_PATH"].to_s]
+    config = File.join(root, ".bundle/config")
+    if File.file?(config)
+      File.read(config).split("\n").each do |line|
+        next unless line.start_with?("BUNDLE_PATH:")
+        path = line[12..-1].to_s.strip
+        if (path.start_with?('"') && path.end_with?('"')) || (path.start_with?("'") && path.end_with?("'"))
+          path = path[1...-1].to_s
+        end
+        paths.push(path)
+      end
+    end
+    dirs = []
+    paths.each do |path|
+      next if path == ""
+      dir = File.expand_path(path, root)
+      next unless File.directory?(dir)
+      real = File.realpath(dir)
+      dirs.push(real) if real.start_with?(root + "/")
+    end
+    dirs
+  end
+
   # Match the extractor's directory walk. A recursive glob skips directory
   # symlinks. Track ancestors along this path so a link back up cannot loop.
   # If we prune part of the tree, pass individual files to the extractor.
@@ -2320,6 +2346,7 @@ class Project
       real = File.realpath(dir)
       build = File.join(ancestors[0], "build")
       return false if ancestors.include?(real) || real == build || real.start_with?(build + "/")
+      return false if @bundled_gem_dirs.include?(real)
       entries = Dir.children(dir)
     rescue SystemCallError
       # Like the extractor, skip directories we cannot open.
@@ -2340,10 +2367,11 @@ class Project
     whole
   end
 
-  # Only the project's own build/ is disposable. Signatures under test/
-  # and in vendored packages still participate in builds and freshness checks.
+  # Skip build/ and installed gems. Keep test/ and other vendored signatures
+  # in both the build and its freshness checks.
   def each_rbs_tree
     root = File.realpath(@root)
+    @bundled_gem_dirs = bundled_gem_dirs(root)
     Dir.children(@root).sort.each do |name|
       next if name == "build" || name.start_with?(".")
       path = File.join(@root, name)

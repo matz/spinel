@@ -61553,6 +61553,225 @@ int desugar_hook_defs(Compiler *c) {
   return changed;
 }
 
+/* ---- a class_eval of definitions on classes the source names ----
+ *
+ *   [A, B::C].each do |k|
+ *     k.class_eval <<-RUBY, __FILE__, __LINE__ + 1       (or k.class_eval do def size = 1 end)
+ *       def size = 1
+ *     RUBY
+ *   end
+ *
+ * As a statement of the top level or of a class or module body, the loop is a
+ * class_eval of each class in turn, and one of a text that holds definitions
+ * alone, `A.class_eval "def size = 1"`, is that of a block with them:
+ *
+ *   A.class_eval do def size = 1 end
+ *   B::C.class_eval do def size = 1 end
+ *
+ * A text looks its constants up in the class first, a block does not: a text
+ * whose constant the class may hold, or only an ancestor may, is left as it
+ * was, as is one whose definitions read where they stand (`__LINE__`, a class
+ * variable, a binding). */
+/* The definitions block body or text body holds, which are all its statements, or 0 */
+static int cle_defs(const NodeTable *nt, int body) {
+  int n = 0; const int *b = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  for (int i = 0; i < n; i++)
+    if (nt_kind(nt, b[i]) != NK_DefNode || nt_ref(nt, b[i], "receiver") >= 0 || sce_defines(nt, nt_ref(nt, b[i], "body"))) return 0;
+  return n;
+}
+/* Does the program give the constant nm a value in a way the paths of h do not hold (`X ||= 1`, `X, Y = 1, 2`, const_set)? */
+static int cle_const_unplaced(HdCtx *h, const char *nm) {
+  const NodeTable *nt = h->nt;
+  for (int id = 0; id < h->n0; id++) {
+    int t = -1;
+    switch (nt_kind(nt, id)) {
+    case NK_ConstantOrWriteNode: case NK_ConstantAndWriteNode: case NK_ConstantOperatorWriteNode:
+    case NK_ConstantTargetNode: case NK_ConstantPathTargetNode:
+      t = id; break;
+    case NK_ConstantPathOrWriteNode: case NK_ConstantPathAndWriteNode: case NK_ConstantPathOperatorWriteNode:
+      t = nt_ref(nt, id, "target"); break;
+    case NK_CallNode: {
+      int an = 0; const int *av = hd_named(nt, id, "const_set") ? nt_call_args(nt, id, &an) : NULL;
+      const char *l = an > 0 ? sym_or_str_literal(nt, av[0]) : NULL;
+      if (an > 0 && (!l || sp_streq(l, nm))) return 1;
+      break;
+    }
+    default: break;
+    }
+    if (t >= 0 && hd_named(nt, t, nm)) return 1;
+  }
+  return 0;
+}
+static int cle_path_held(HdCtx *h, const char *scope, const char *nm) {
+  char full[1200];
+  snprintf(full, sizeof full, "%s::%s", scope, nm);
+  return anh_has(&h->ip.classes, full) || anh_has(&h->ip.values, full);
+}
+/* Does constant nm name one thing in a text run on class k and in a block at id? */
+static int cle_const_same(HdCtx *h, int id, const char *k, const char *nm) {
+  if (cle_path_held(h, k, nm) || cle_const_unplaced(h, nm)) return 0;
+  for (int s = hd_scope(h, id); s >= 0; s = hd_scope(h, s)) {
+    if (!h->qn[s]) return 0;
+    if (cle_path_held(h, h->qn[s], nm)) return 1;
+  }
+  size_t nl = strlen(nm);
+  for (int v = 0; v < 2; v++) {
+    const ANameHash *a = v ? &h->ip.values : &h->ip.classes;
+    for (int i = 0; i < a->n; i++) {
+      size_t l = strlen(a->key[i]);
+      if (l > nl + 2 && sp_streq(a->key[i] + l - nl, nm) && a->key[i][l - nl - 1] == ':') return 0;
+    }
+  }
+  return 1;
+}
+/* The full name of the class or module the constant x names: one the program opens, or one a constant it writes once
+   holds (`Base = Class.new(Node)`); NULL for another */
+static const char *cle_class_named(HdCtx *h, int x) {
+  const NodeTable *nt = h->nt;
+  const char *q = hd_class_named(h, x);
+  if (q) return q;
+  char seg[QC_MAXDEPTH + 1][QC_SEGW], full[1024];
+  int rooted = 0, n = qc_read_chain(nt, x, seg, &rooted), ns = 0, w = -1;
+  const char *scopes[IED_DEPTH + 1];
+  if (n <= 0) return NULL;
+  for (int s = rooted ? -1 : hd_scope(h, x); s >= 0 && ns < IED_DEPTH; s = hd_scope(h, s)) if (h->qn[s]) scopes[ns++] = h->qn[s];
+  if (ied_resolve(&h->ip, seg, n, scopes, ns, full, sizeof full) != 1 || cle_const_unplaced(h, seg[n - 1])) return NULL;
+  NT_FOREACH_KIND(nt, NK_ConstantPathWriteNode, id) if (hd_named(nt, nt_ref(nt, id, "target"), seg[n - 1])) return NULL;
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, id) {
+    if (id >= h->n0) break;
+    if (!hd_named(nt, id, seg[n - 1])) continue;
+    int s = hd_scope(h, id);
+    char at[1200];
+    if (s >= 0 && !h->qn[s]) return NULL;
+    snprintf(at, sizeof at, "%s%s%s", s >= 0 ? h->qn[s] : "", s >= 0 ? "::" : "", seg[n - 1]);
+    if (!sp_streq(at, full)) continue;
+    if (w >= 0) return NULL;
+    w = id;
+  }
+  int v = w >= 0 ? nt_ref(nt, w, "value") : -1;
+  if (v < 0 || nt_kind(nt, v) != NK_CallNode || !hd_named(nt, v, "new")) return NULL;
+  int r = nt_ref(nt, v, "receiver");
+  return r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode && hd_named(nt, r, "Class") ? ied_keep(&h->ip, full) : NULL;
+}
+/* May node of the text t run in a block at id, on class k, as in the text? */
+static int cle_text_ok(HdCtx *h, const NodeTable *t, int node, int id, const char *k) {
+  if (node < 0) return 1;
+  NodeKind nk = nt_kind(t, node);
+  if (nk == NK_SourceLineNode || nk == NK_SourceFileNode || nk == NK_SourceEncodingNode || nt_is_module_body_kind(nk)) return 0;
+  const char *nm = nt_str(t, node, "name");
+  if (nm && nm[0] == '@' && nm[1] == '@') return 0;
+  if (nk == NK_CallNode && nm && (sp_streq(nm, "binding") || sp_streq(nm, "eval") || sp_streq(nm, "nesting") ||
+                                  sp_streq(nm, "caller") || sp_streq(nm, "caller_locations") || hd_eval_name(nm))) return 0;
+  if (nk == NK_ConstantReadNode && (!nm || !cle_const_same(h, id, k, nm))) return 0;
+  int ch;
+  for (NtChildIter ci = nt_children(t, node); nt_child_next(t, &ci, &ch); ) if (!cle_text_ok(h, t, ch, id, k)) return 0;
+  return 1;
+}
+/* The class_eval call `ev`, its definitions a block's body, or a text's in *tmp (the caller's to free): the body, or -1 */
+static int cle_body(HdCtx *h, int ev, NodeTable **tmp) {
+  const NodeTable *nt = h->nt;
+  *tmp = NULL;
+  if (ev < 0 || nt_kind(nt, ev) != NK_CallNode || nt_safe_nav(nt, ev) || !is_class_eval_text_name(nt_str(nt, ev, "name"))) return -1;
+  int blk = nt_ref(nt, ev, "block"), body = -1;
+  if (blk >= 0) {
+    if (nt_kind(nt, blk) != NK_BlockNode || nt_ref(nt, blk, "parameters") >= 0 || nt_ref(nt, ev, "arguments") >= 0) return -1;
+    body = nt_ref(nt, blk, "body");
+    return cle_defs(nt, body) ? body : -1;
+  }
+  char *text = sce_known_text(nt, ev);
+  *tmp = text ? sp_parse_snippet(text) : NULL;
+  free(text);
+  if (!*tmp) return -1;
+  body = nt_ref(*tmp, (*tmp)->root_id, "statements");
+  return cle_defs(*tmp, body) ? body : -1;
+}
+/* `K.class_eval do <defs> end`, K a copy of the constant k and the definitions copies of body's */
+static int cle_call(HdCtx *h, int like, int k, int body) {
+  NodeTable *nt = h->nt;
+  int call = hd_import(h, "K.__spinel_hd_eval { :__spinel_hd_def }", like);
+  if (call < 0) return -1;
+  int r = nt_clone_subtree(nt, k);
+  nt_node_set_ref(nt, call, "receiver", r);
+  hd_fill(nt, call, body);
+  return call;
+}
+int desugar_class_list_evals(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, any = 0, changed = 0;
+  /* (a call the step may take: on a variable, or a text on a constant) */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int r = nt_ref(nt, id, "receiver");
+    if (r < 0 || !is_class_eval_text_name(nt_str(nt, id, "name"))) continue;
+    if (nt_kind(nt, r) == NK_LocalVariableReadNode || (nt_is_const_ref_kind(nt_kind(nt, r)) && nt_ref(nt, id, "arguments") >= 0)) { any = 1; break; }
+  }
+  if (!any || program_defines_name(nt, n0, "class_eval") || program_defines_name(nt, n0, "module_eval") ||
+      program_defines_name(nt, n0, "method_added")) return 0;
+  HdCtx h; memset(&h, 0, sizeof h);
+  h.c = c; h.nt = nt; h.n0 = n0;
+  h.parent = an_build_parent_index(nt, n0);
+  if (!h.parent) return 0;
+  h.qn = inh_qualified_names(nt, h.parent, n0, &h.qs);
+  h.ip.lex = sp_xcalloc((size_t)n0 + 1, sizeof(char *));
+  for (int r = 0; r < nt_nroots(nt); r++) ied_walk(nt, nt_root(nt, r), n0, &h.ip);
+  int each = -1;   /* (the program changes Array#each) */
+  for (int list = 0; list < n0 && h.qn; list++) {
+    int o = nt_kind(nt, list) == NK_StatementsNode ? h.parent[list] : -1;
+    if (o < 0 || !(nt_kind(nt, o) == NK_ProgramNode || (nt_is_class_or_mod_kind(nt_kind(nt, o)) && class_def_body(nt, o) == list))) continue;
+    int n = 0; const int *b0 = nt_arr(nt, list, "body", &n);
+    int *out = NULL, no = 0, hit = 0;
+    int *b = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
+    if (n > 0) memcpy(b, b0, sizeof(int) * (size_t)n);
+    for (int i = 0; i < n; i++) {
+      int st = b[i], ev = -1, nk = 0, loop = 0, r = nt_kind(nt, st) == NK_CallNode ? nt_ref(nt, st, "receiver") : -1;
+      const int *ks = NULL;
+      if (r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) && nt_ref(nt, st, "arguments") >= 0) { ev = st; ks = &r; nk = 1; }
+      else if (r >= 0 && nt_kind(nt, r) == NK_ArrayNode && nt_name_is(nt, st, SYM_EACH) && nt_ref(nt, st, "arguments") < 0 && !nt_safe_nav(nt, st)) {
+        int blk = nt_ref(nt, st, "block"), bp = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "parameters") : -1, bn = 0;
+        const int *bb = bp >= 0 && nt_ref(nt, blk, "body") >= 0 && nt_kind(nt, nt_ref(nt, blk, "body")) == NK_StatementsNode
+                        ? nt_arr(nt, nt_ref(nt, blk, "body"), "body", &bn) : NULL;
+        const char *pn = bn == 1 ? block_param_name(c, blk, 0) : NULL;
+        int er = pn && !block_param_name(c, blk, 1) && nt_kind(nt, bb[0]) == NK_CallNode ? nt_ref(nt, bb[0], "receiver") : -1;
+        if (er >= 0 && nt_kind(nt, er) == NK_LocalVariableReadNode && hd_named(nt, er, pn)) { ev = bb[0]; ks = nt_arr(nt, r, "elements", &nk); loop = 1; }
+      }
+      NodeTable *tmp = NULL;
+      int body = nk > 0 ? cle_body(&h, ev, &tmp) : -1, ok = body >= 0;
+      for (int j = 0; ok && j < nk; j++) {
+        const char *k = nt_is_const_ref_kind(nt_kind(nt, ks[j])) ? cle_class_named(&h, ks[j]) : NULL;
+        ok = k && (!tmp || cle_text_ok(&h, tmp, body, st, k));
+      }
+      if (ok && loop) {
+        if (each < 0) each = ct_table_each_changed(nt, h.parent, n0, "Array", "each");
+        ok = !each;
+      }
+      if (ok && tmp) {
+        int from = nt->count;
+        body = comp_import_subtree(c, tmp, body);
+        long long ln = nt_int(nt, ev, "node_line", 0), fl = nt_int(nt, ev, "node_file", 0);
+        for (int j = from; j < nt->count; j++) { nt_node_set_int(nt, j, "node_line", ln); nt_node_set_int(nt, j, "node_file", fl); }
+        ok = body >= 0;
+      }
+      if (tmp) nt_free(tmp);
+      int was = no;
+      for (int j = 0; ok && j < nk; j++) {
+        ks = loop ? nt_arr(nt, r, "elements", &nk) : &r;   /* (the copies move the table) */
+        int call = cle_call(&h, ev, ks[j], body);
+        if (call < 0) ok = 0; else xc_push(&out, &no, call);
+      }
+      if (!ok) { no = was; xc_push(&out, &no, st); continue; }
+      /* (the loop's value is the list, a class body's last statement) */
+      if (loop && i == n - 1 && nt_kind(nt, o) != NK_ProgramNode) xc_push(&out, &no, r);
+      hit = 1;
+    }
+    if (hit) { nt_node_set_arr(nt, list, "body", out, no); changed = 1; }
+    free(out); free(b);
+  }
+  if (h.qn) { for (int i = 0; i < n0; i++) { free(h.qn[i]); free(h.qs[i]); } free(h.qn); free(h.qs); }
+  ied_paths_free(&h.ip);
+  free(h.parent);
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
 /* ---- the qualified names of the program's classes ----
  *
  * A class or module header names its class by a path (`class A::Foo`,

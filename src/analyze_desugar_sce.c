@@ -166,6 +166,16 @@ static char *sce_text(const NodeTable *nt, int str, const char *var, const char 
   }
   return buf;
 }
+/* The literal text class_eval call `call` runs (the caller's to free), no interpolation in it; NULL for another */
+char *sce_known_text(const NodeTable *nt, int call) {
+  int an = 0, pn = 0; const int *av = NULL;
+  if (nt_ref(nt, call, "block") >= 0 || !sce_eval_args(nt, call, &av, &an)) return NULL;
+  NodeKind k = nt_kind(nt, av[0]);
+  if (k != NK_StringNode && k != NK_InterpolatedStringNode) return NULL;
+  const int *parts = k == NK_InterpolatedStringNode ? nt_arr(nt, av[0], "parts", &pn) : NULL;   /* (`<<~`: a part per line) */
+  for (int i = 0; i < pn; i++) if (nt_kind(nt, parts[i]) != NK_StringNode) return NULL;
+  return sce_text(nt, av[0], NULL, NULL, 0);
+}
 /* The operator of the `__LINE__ + k` / `__LINE__ - k` that is class_eval
    call site's third argument; NULL when it has another */
 static const char *sce_line_op(const NodeTable *nt, int site) {

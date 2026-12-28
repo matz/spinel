@@ -12253,6 +12253,14 @@ static int cside_many_defs(Compiler *c, int cls, const char *name, const MethodL
   return 1;
 }
 static int uni_vis_over(Compiler *c, int id, int cid, const char *qm);
+/* Does a class or module of the program set a visibility word on instance method `name` with no def of the name of its
+   own, `class B < A; private :to_s; end` or `module Comparable; private :==; end`? */
+static int uni_word_without_def(Compiler *c, const char *name) {
+  for (int k = 0; k < c->nclasses; k++)
+    if (!c->classes[k].is_singleton_of && elab_history_vis_word(c, k, 0, name) && call_target(c, -1, k, name, CT_OWN, NULL) < 0)
+      return 1;
+  return 0;
+}
 /* Is qm one of Object's public instance methods (respond_universal)? */
 static int is_respond_universal(const char *qm) {
   for (int u = 0; qm && respond_universal[u]; u++) if (sp_streq(qm, respond_universal[u])) return 1;
@@ -12271,10 +12279,9 @@ static int uni_def_late(Compiler *c, int id, int cls, int sg, int own, const cha
   /* (not where Object, Kernel or BasicObject defines, removes or undefines the name: then the builtin is not sure to
      answer where no version of the chain has run) */
   if (root_reopen_holds(c, name)) return 0;
-  /* (not where a class of the chain sets a word on a method it inherits, `class B < A; private :to_s; end`: that word
-     is no version of the chain's, so no cell tells where it has run) */
-  for (int k = cls, g = 0; k >= 0 && k < c->nclasses && g <= c->nclasses; k = c->classes[k].parent, g++)
-    if (elab_history_vis_word(c, k, 0, name) && call_target(c, -1, k, name, CT_OWN, NULL) < 0) return 0;
+  /* (not where a class or module sets a word on a method it does not define, `class B < A; private :to_s; end`: that
+     word is no version of a chain's, so no cell tells where it has run) */
+  if (uni_word_without_def(c, name)) return 0;
   return uni_vis_over(c, id, cls, name) == -1;
 }
 static int presence_target_cells(Compiler *c, int id, int e, const MethodLookup *ml, int cls, int sg, const char *name, int mask, int own, CplanCells *out) {
@@ -12691,6 +12698,9 @@ static int uni_vis_over(Compiler *c, int id, int cid, const char *qm) {
   /* (not where Object, Kernel or BasicObject defines, removes or undefines the name: the record of the chain alone
      does not tell then that the builtin answers) */
   if (root_reopen_holds(c, qm)) return -1;
+  /* (nor where a class or module of the program sets a word on the name with no def of its own, `module M; private
+     :to_s; end`: the word is no version of a chain's, so the record does not tell where it has run) */
+  if (uni_word_without_def(c, qm)) return -1;
   int framed = elab_plan_enter(c, id);
   ElabWindow w;
   int v = elab_call_window(c, id, &w) == ELAB_YES ? elab_method_vis_over(c, cid, qm, &w) : -1;

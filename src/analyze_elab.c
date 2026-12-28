@@ -33282,7 +33282,11 @@ static int lr_undef_presence(Compiler *c, int cls, int sg, const char *name, Loa
   if (!sg && comp_class_is_module(c, &c->classes[cls]))
     return builtin_owns_instance_method(class_ruby_name(c, cls), name);
   if (!sg && !lr_object_chain(c, cls)) return builtin_owns_instance_method("BasicObject", name);
-  return cplan_other_answers(c, cls, sg, name, 0);
+  /* (each superclass asked in turn: while the record is made, the question finds the builtin above cls's own header
+     alone, `class S < T` over `class T < Array`) */
+  for (int k = cls, n = 0; k >= 0 && k < c->nclasses && n < lr_chain_bound(c); k = lr_super(c, k), n++)
+    if (cplan_other_answers(c, k, sg, name, 0)) return 1;
+  return 0;
 }
 
 /* The body of a class method as it was captured, including a hook

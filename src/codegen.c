@@ -3250,20 +3250,121 @@ static int lv_is_write_or_target(NodeKind k) {
    (method-level) RescueNode -- one not nested in any BeginNode -- protects the
    whole body, in which case every local needs volatile and *out stays NULL. */
 static void begin_volatile_names_walk(Compiler *c, int si, char ***out, int *nout, int *all);
+
+struct BvnMemo { char **names; int n, all, done, ie_cls, emit_cls; };
+typedef struct { int a, b, n, trunc; int *ids; } FiMemo;
+
+typedef struct CodegenCaches {
+  /* begin_volatile_names memo */
+  const NodeTable *bvn_nt;
+  unsigned bvn_version;
+  int bvn_count, bvn_nscopes;
+  struct BvnMemo *bvn_of;
+  /* proc_local_needs_volatile memo */
+  const NodeTable *pvol_nt;
+  unsigned pvol_version;
+  int pvol_blk, pvol_n, pvol_cap, pvol_all;
+  char **pvol_names;
+  /* cmethod_takes_self_cls memo */
+  int8_t *cm_selfcls;
+  int cm_selfcls_n;
+  unsigned cm_selfcls_gen;
+  /* decide_method_site scratch buffer */
+  char *decide_site;
+  size_t decide_site_cap;
+  /* forced-inline (fi_*) state and scratch memos */
+  unsigned char *fi_state;   /* 0 unknown, 1 forced, 2 not, 3 trimmed by budget */
+  int fi_nscopes;
+  const NodeTable *fi_nt;
+  int *fi_nm_head, *fi_nm_next, *fi_nm_tail;
+  int fi_nm_nb, fi_nm_nscopes;
+  const Scope *fi_nm_scopes;
+  const char **fi_al_nm;
+  int *fi_al_cls, fi_nal, fi_al_nclasses;
+  const ClassInfo *fi_al_classes;
+  int fi_trunc;
+  FiMemo *fi_memo;
+  int fi_memo_cap, fi_memo_n, fi_memo_on;
+  unsigned char *fi_dseen;
+  /* method_noinline_sjlj memo */
+  const NodeTable *sjn_nt;
+  int sjn_nscopes;
+  char *sjn_state;           /* per scope: 1 = noinline, 2 = looked at, inlinable */
+  /* write-barrier class/ivar lookup caches */
+  int *wb_cls_slot;
+  unsigned wb_cls_cap, wb_cls_gen;
+  int wb_cls_n;
+  int *respelled_n;
+  char *const **respelled_list;
+  char *respelled_ans;
+  int respelled_cap;
+  char **wb_ref_keys;
+  unsigned char *wb_ref_ans;
+  unsigned wb_ref_cap, wb_ref_used, wb_ref_gen, wb_ref_tab;
+  int wb_ref_n;
+  /* cycle_size_owns_make table */
+  unsigned char *size_own;
+  /* why_slice last-read source file cache */
+  char *why_path, *why_text;
+  /* range_rat_walk marks */
+  unsigned char *range_rat_mark;
+  int range_rat_cap, range_rat_built;
+  /* pp_prints_by_rt and builtin_display_any memos */
+  int pp_rt_ncls, pp_rt_val;
+  int bi_disp_ncls, bi_disp_nsc, bi_disp_val;
+} CodegenCaches;
+
+static CodegenCaches *cg_caches(Compiler *c) {
+  if (!c->cg_caches) {
+    CodegenCaches *cg = sp_xcalloc(1, sizeof *cg);
+    cg->pvol_blk = -1;
+    cg->cm_selfcls_n = -1;
+    cg->fi_nm_nscopes = -1;
+    cg->fi_al_nclasses = -1;
+    cg->wb_cls_n = -1;
+    cg->wb_ref_n = -1;
+    cg->pp_rt_ncls = -1;
+    cg->bi_disp_ncls = -1;
+    cg->bi_disp_nsc = -1;
+    c->cg_caches = cg;
+  }
+  return c->cg_caches;
+}
+
+static void wb_ref_clear(CodegenCaches *cg) {
+  for (unsigned i = 0; i < cg->wb_ref_cap; i++) free(cg->wb_ref_keys[i]);
+  free(cg->wb_ref_keys); free(cg->wb_ref_ans);
+  cg->wb_ref_keys = NULL; cg->wb_ref_ans = NULL;
+  cg->wb_ref_cap = cg->wb_ref_used = 0;
+}
+
+static void bvn_clear(CodegenCaches *cg) {
+  for (int k = 0; k < cg->bvn_nscopes; k++) free(cg->bvn_of[k].names);
+  free(cg->bvn_of);
+  cg->bvn_of = NULL;
+  cg->bvn_nt = NULL; cg->bvn_version = 0; cg->bvn_count = 0; cg->bvn_nscopes = 0;
+}
+
+static void fi_memo_reset(CodegenCaches *cg, int on) {
+  for (int i = 0; i < cg->fi_memo_cap; i++) free(cg->fi_memo[i].ids);
+  free(cg->fi_memo);
+  cg->fi_memo = NULL;
+  cg->fi_memo_cap = cg->fi_memo_n = 0;
+  cg->fi_memo_on = on;
+}
+
 /* (not walked again per ask: each inlined local of a scope with a begin asked it of the same scope) */
-static struct { const Compiler *c; const NodeTable *nt; unsigned version; int count, nscopes;
-                struct BvnMemo { char **names; int n, all, done, ie_cls, emit_cls; } *of; } g_bvn;
 static void begin_volatile_names(Compiler *c, int si, char ***out, int *nout, int *all) {
+  CodegenCaches *cg = cg_caches(c);
   const NodeTable *nt = c->nt;
-  if (g_bvn.c != c || g_bvn.nt != nt || g_bvn.version != nt->version || g_bvn.count != nt->count ||
-      g_bvn.nscopes != c->nscopes) {
-    for (int k = 0; k < g_bvn.nscopes; k++) free(g_bvn.of[k].names);
-    free(g_bvn.of);
-    g_bvn.of = sp_xcalloc((size_t)(c->nscopes > 0 ? c->nscopes : 1), sizeof *g_bvn.of);
-    g_bvn.c = c; g_bvn.nt = nt; g_bvn.version = nt->version; g_bvn.count = nt->count; g_bvn.nscopes = c->nscopes;
+  if (cg->bvn_nt != nt || cg->bvn_version != nt->version || cg->bvn_count != nt->count ||
+      cg->bvn_nscopes != c->nscopes) {
+    bvn_clear(cg);
+    cg->bvn_of = sp_xcalloc((size_t)(c->nscopes > 0 ? c->nscopes : 1), sizeof *cg->bvn_of);
+    cg->bvn_nt = nt; cg->bvn_version = nt->version; cg->bvn_count = nt->count; cg->bvn_nscopes = c->nscopes;
   }
   if (si < 0 || si >= c->nscopes) { begin_volatile_names_walk(c, si, out, nout, all); return; }
-  struct BvnMemo *m = &g_bvn.of[si];
+  struct BvnMemo *m = &cg->bvn_of[si];
   /* (keyed on the emission context too: is_catch_call reads it, so a `catch` a class shadows is no setjmp there) */
   if (!m->done || m->ie_cls != g_cg.self.ie_class_id || m->emit_cls != g_cg.self.emitting_class_id) {
     free(m->names); m->names = NULL;
@@ -3343,19 +3444,17 @@ static void setjmp_written_names_under(Compiler *c, int id, int in, char ***name
    list holds the nodes' own name strings, so it is kept for one version of
    the table: a rename rewrites a name in place. */
 static int proc_local_needs_volatile(Compiler *c, int create, LocalVar *lv) {
-  static const NodeTable *for_nt = NULL;
-  static unsigned for_version = 0;
-  static int for_blk = -1, n = 0, cap = 0, all = 0;
-  static char **names = NULL;
   NodeKind k = nt_kind(c->nt, create);
   int blk = (nt_is_block_kind(k)) ? create : nt_ref(c->nt, create, "block");
   if (!lv || !lv->name) return 0;
   if (blk < 0) return inlined_local_needs_volatile(c, lv);
-  if (for_nt != c->nt || for_version != c->nt->version || for_blk != blk) {
-    for_nt = c->nt; for_version = c->nt->version; for_blk = blk; n = 0; all = 0;
-    setjmp_written_names_under(c, blk, 0, &names, &n, &cap, &all);
+  CodegenCaches *cg = cg_caches(c);
+  if (cg->pvol_nt != c->nt || cg->pvol_version != c->nt->version || cg->pvol_blk != blk) {
+    cg->pvol_nt = c->nt; cg->pvol_version = c->nt->version; cg->pvol_blk = blk;
+    cg->pvol_n = 0; cg->pvol_all = 0;
+    setjmp_written_names_under(c, blk, 0, &cg->pvol_names, &cg->pvol_n, &cg->pvol_cap, &cg->pvol_all);
   }
-  return all || name_list_has(names, n, lv->name);
+  return cg->pvol_all || name_list_has(cg->pvol_names, cg->pvol_n, lv->name);
 }
 
 
@@ -4665,10 +4764,9 @@ void emit_scope_decls_ends(Compiler *c, Scope *s, Buf *b, size_t *ends) {
    receiving class has to reach the body. It rides a leading `sp_Class _sp_cls`
    parameter, added only where it can matter: a class with no descendant can
    only ever be its own receiver, and a body that never mentions self does not
-   care. */
-static int8_t *g_cm_selfcls = NULL;
-static int g_cm_selfcls_n = -1;
-static unsigned g_cm_selfcls_gen;   /* the SelfNode generation the answers were read at: a pass that writes `self` into a body (`superclass`, `to_s`) changes them */
+   care. (Cached on Compiler.cg_caches->cm_selfcls, keyed on nscopes and the
+   SelfNode generation: a pass that writes `self` into a body (`superclass`,
+   `to_s`) changes them.) */
 /* The memo answers -1 (not worked out), 0 or 1. A method takes the class
    when its own body reads it or a class method it calls bare takes it, so
    the methods of a cycle of bare calls answer together: the walk decides
@@ -4820,8 +4918,9 @@ static void cm_self_cls_visit(Compiler *c, CmSelfClsWalk *w, int si) {
           int cmi = call_target(c, nid, s->class_id, nm, CT_CMETHOD, NULL);
           if (cmi < 0 || cmi == si || !cm_self_cls_node(&c->scopes[cmi])) continue;
           /* (a method of a group still open is on the stack: its answer is the group's, settled when it closes) */
-          if (g_cm_selfcls[cmi] < 0 && !w->ix[cmi]) cm_self_cls_visit(c, w, cmi);
-          if (g_cm_selfcls[cmi] >= 0) ans |= g_cm_selfcls[cmi];
+          int8_t *cm = c->cg_caches->cm_selfcls;
+          if (cm[cmi] < 0 && !w->ix[cmi]) cm_self_cls_visit(c, w, cmi);
+          if (cm[cmi] >= 0) ans |= cm[cmi];
           else if (w->low[cmi] < w->low[si]) w->low[si] = w->low[cmi];
         }
       }
@@ -4831,30 +4930,32 @@ static void cm_self_cls_visit(Compiler *c, CmSelfClsWalk *w, int si) {
   if (w->low[si] != w->ix[si]) return;
   int top = w->nstk, k = top;
   do { k--; ans |= w->acc[w->stk[k]]; } while (w->stk[k] != si);
-  for (int j = k; j < top; j++) g_cm_selfcls[w->stk[j]] = (int8_t)ans;
+  int8_t *cm = c->cg_caches->cm_selfcls;
+  for (int j = k; j < top; j++) cm[w->stk[j]] = (int8_t)ans;
   w->nstk = k;
 }
 int cmethod_takes_self_cls(Compiler *c, const Scope *s) {
+  CodegenCaches *cg = cg_caches(c);
   unsigned gen = nt_kind_gen(c->nt, NK_SelfNode);
   /* (the first answers stay where the table alone answers a list or query of the class, elab_lists_class_value) */
-  if (g_cm_selfcls_n != c->nscopes || (g_cm_selfcls_gen != gen && !elab_lists_class_value(c))) {
-    free(g_cm_selfcls);
-    g_cm_selfcls = (int8_t *)calloc((size_t)c->nscopes, 1);
-    g_cm_selfcls_n = c->nscopes;
-    g_cm_selfcls_gen = gen;
-    if (!g_cm_selfcls) { g_cm_selfcls_n = -1; return 0; }
-    for (int k = 0; k < c->nscopes; k++) g_cm_selfcls[k] = -1;
+  if (cg->cm_selfcls_n != c->nscopes || (cg->cm_selfcls_gen != gen && !elab_lists_class_value(c))) {
+    free(cg->cm_selfcls);
+    cg->cm_selfcls = (int8_t *)calloc((size_t)c->nscopes, 1);
+    cg->cm_selfcls_n = c->nscopes;
+    cg->cm_selfcls_gen = gen;
+    if (!cg->cm_selfcls) { cg->cm_selfcls_n = -1; return 0; }
+    for (int k = 0; k < c->nscopes; k++) cg->cm_selfcls[k] = -1;
   }
-  if (!g_cm_selfcls || !cm_self_cls_node(s)) return 0;
+  if (!cg->cm_selfcls || !cm_self_cls_node(s)) return 0;
   int si = (int)(s - c->scopes);
-  if (g_cm_selfcls[si] < 0) {
+  if (cg->cm_selfcls[si] < 0) {
     size_t n = (size_t)c->nscopes;
     CmSelfClsWalk w = { sp_xcalloc(n, sizeof(int)), sp_xcalloc(n, sizeof(int)), sp_xcalloc(n, sizeof(int)), 0, 0, sp_xcalloc(n, 1) };
     if (w.ix && w.low && w.stk && w.acc) cm_self_cls_visit(c, &w, si);
     free(w.ix); free(w.low); free(w.stk); free(w.acc);
-    if (g_cm_selfcls[si] < 0) return 0;
+    if (cg->cm_selfcls[si] < 0) return 0;
   }
-  return g_cm_selfcls[si];
+  return cg->cm_selfcls[si];
 }
 
 /* Folding the copies of an inherited class method. specialize_cmethod_for
@@ -6088,74 +6189,64 @@ static int method_inline_hint(Compiler *c, Scope *s) {
    super), and does not lie on a cycle in the call graph restricted to the
    other qualifying methods. A cycle needs every member to be forced, so
    dropping every member of every cycle leaves a set that cannot recurse. */
-static unsigned char *g_fi_state = NULL;   /* 0 unknown, 1 forced, 2 not, 3 trimmed by budget */
-static int g_fi_nscopes = 0;
-static const NodeTable *g_fi_nt = NULL;
-
 /* The scopes by name, each chain in ascending scope order: fi_callees is asked
    for every call of every body the cycle check walks, recursively, and a scan
    of all the scopes per ask made that check most of the C generation of a
    large program (campfire: 60 s of 77). Built once the scopes stop changing
    (the forced-inline set is decided after analysis) and rebuilt if their
    count moves. */
-static int *g_fi_nm_head, *g_fi_nm_next, *g_fi_nm_tail;
-static int g_fi_nm_nb, g_fi_nm_nscopes = -1;
-static const Scope *g_fi_nm_scopes;
-
 static int fi_first_scope_named(Compiler *c, const char *nm) {
-  if (g_fi_nm_nscopes != c->nscopes || g_fi_nm_scopes != c->scopes) {
-    free(g_fi_nm_head); free(g_fi_nm_next); free(g_fi_nm_tail);
+  CodegenCaches *cg = cg_caches(c);
+  if (cg->fi_nm_nscopes != c->nscopes || cg->fi_nm_scopes != c->scopes) {
+    free(cg->fi_nm_head); free(cg->fi_nm_next); free(cg->fi_nm_tail);
     int nb = 64;
     while (nb < c->nscopes * 2) nb *= 2;
-    g_fi_nm_head = (int *)malloc(sizeof(int) * (size_t)nb);
-    g_fi_nm_tail = (int *)malloc(sizeof(int) * (size_t)nb);
-    g_fi_nm_next = (int *)malloc(sizeof(int) * (size_t)(c->nscopes ? c->nscopes : 1));
-    if (!g_fi_nm_head || !g_fi_nm_tail || !g_fi_nm_next) {
-      free(g_fi_nm_head); free(g_fi_nm_next); free(g_fi_nm_tail);
-      g_fi_nm_head = g_fi_nm_next = g_fi_nm_tail = NULL;
-      g_fi_nm_nscopes = -1;
+    cg->fi_nm_head = (int *)malloc(sizeof(int) * (size_t)nb);
+    cg->fi_nm_tail = (int *)malloc(sizeof(int) * (size_t)nb);
+    cg->fi_nm_next = (int *)malloc(sizeof(int) * (size_t)(c->nscopes ? c->nscopes : 1));
+    if (!cg->fi_nm_head || !cg->fi_nm_tail || !cg->fi_nm_next) {
+      free(cg->fi_nm_head); free(cg->fi_nm_next); free(cg->fi_nm_tail);
+      cg->fi_nm_head = cg->fi_nm_next = cg->fi_nm_tail = NULL;
+      cg->fi_nm_nscopes = -1;
       return -2;   /* no index: the caller scans */
     }
-    for (int b = 0; b < nb; b++) g_fi_nm_head[b] = g_fi_nm_tail[b] = -1;
+    for (int b = 0; b < nb; b++) cg->fi_nm_head[b] = cg->fi_nm_tail[b] = -1;
     for (int si = 0; si < c->nscopes; si++) {
-      g_fi_nm_next[si] = -1;
+      cg->fi_nm_next[si] = -1;
       const char *sn = c->scopes[si].name;
       if (!sn) continue;
       unsigned b = sp_strhash(sn) & (unsigned)(nb - 1);
-      if (g_fi_nm_tail[b] < 0) g_fi_nm_head[b] = si;
-      else g_fi_nm_next[g_fi_nm_tail[b]] = si;
-      g_fi_nm_tail[b] = si;
+      if (cg->fi_nm_tail[b] < 0) cg->fi_nm_head[b] = si;
+      else cg->fi_nm_next[cg->fi_nm_tail[b]] = si;
+      cg->fi_nm_tail[b] = si;
     }
-    g_fi_nm_nb = nb;
-    g_fi_nm_nscopes = c->nscopes;
-    g_fi_nm_scopes = c->scopes;
+    cg->fi_nm_nb = nb;
+    cg->fi_nm_nscopes = c->nscopes;
+    cg->fi_nm_scopes = c->scopes;
   }
-  return g_fi_nm_head[sp_strhash(nm) & (unsigned)(g_fi_nm_nb - 1)];
+  return cg->fi_nm_head[sp_strhash(nm) & (unsigned)(cg->fi_nm_nb - 1)];
 }
 
 /* The classes' `alias new old` lines, flat, by the new name: a call of that
    name reaches the old method's scope, which the name chain above does not
    hold under it. Built with the same lifetime as that chain. */
-static const char **g_fi_al_nm;
-static int *g_fi_al_cls, g_fi_nal, g_fi_al_nclasses = -1;
-static const ClassInfo *g_fi_al_classes;
-
 static void fi_alias_index(Compiler *c) {
-  if (g_fi_al_nclasses == c->nclasses && g_fi_al_classes == c->classes) return;
-  free(g_fi_al_nm); free(g_fi_al_cls);
+  CodegenCaches *cg = cg_caches(c);
+  if (cg->fi_al_nclasses == c->nclasses && cg->fi_al_classes == c->classes) return;
+  free(cg->fi_al_nm); free(cg->fi_al_cls);
   int tot = 0;
   for (int k = 0; k < c->nclasses; k++) tot += c->classes[k].naliases;
-  g_fi_al_nm = (const char **)sp_xmalloc(sizeof(char *) * (size_t)(tot ? tot : 1));
-  g_fi_al_cls = (int *)sp_xmalloc(sizeof(int) * (size_t)(tot ? tot : 1));
-  g_fi_nal = 0;
-  for (int k = 0; g_fi_al_nm && g_fi_al_cls && k < c->nclasses; k++)
+  cg->fi_al_nm = (const char **)sp_xmalloc(sizeof(char *) * (size_t)(tot ? tot : 1));
+  cg->fi_al_cls = (int *)sp_xmalloc(sizeof(int) * (size_t)(tot ? tot : 1));
+  cg->fi_nal = 0;
+  for (int k = 0; k < c->nclasses; k++)
     for (int a = 0; a < c->classes[k].naliases; a++) {
       if (!c->classes[k].alias_new[a]) continue;
-      g_fi_al_nm[g_fi_nal] = c->classes[k].alias_new[a];
-      g_fi_al_cls[g_fi_nal++] = k;
+      cg->fi_al_nm[cg->fi_nal] = c->classes[k].alias_new[a];
+      cg->fi_al_cls[cg->fi_nal++] = k;
     }
-  g_fi_al_nclasses = c->nclasses;
-  g_fi_al_classes = c->classes;
+  cg->fi_al_nclasses = c->nclasses;
+  cg->fi_al_classes = c->classes;
 }
 
 /* Every user method a call could reach: by the receiver's class when it names
@@ -6186,12 +6277,13 @@ static void fi_callees_walk(Compiler *c, int callnode, int *out, int *n, int max
   }
   int first = fi_first_scope_named(c, nm);
   int indexed = first != -2;
+  const CodegenCaches *cg = c->cg_caches;
   /* (the receiver's class reaches one method of the name: asked once, not
      once per scope of the name, which a name every class overrides made
      the number of classes) */
   int tgt = -2;
   for (int si = indexed ? first : 0; si >= 0 && si < c->nscopes && *n < max;
-       si = indexed ? g_fi_nm_next[si] : si + 1) {
+       si = indexed ? cg->fi_nm_next[si] : si + 1) {
     Scope *m = &c->scopes[si];
     if (!m->name || !sp_streq(m->name, nm)) continue;
     /* (a builtin value runs a method of its reopened class, or Object's: `b.call` in the program's Proc#call) */
@@ -6219,9 +6311,9 @@ static void fi_callees_walk(Compiler *c, int callnode, int *out, int *n, int max
     }
   }
   fi_alias_index(c);
-  for (int a = 0; a < g_fi_nal && *n < max; a++) {
-    if (!sp_streq(g_fi_al_nm[a], nm)) continue;
-    int si = call_target(c, callnode, cid >= 0 ? cid : g_fi_al_cls[a], nm, 0, NULL);
+  for (int a = 0; a < cg->fi_nal && *n < max; a++) {
+    if (!sp_streq(cg->fi_al_nm[a], nm)) continue;
+    int si = call_target(c, callnode, cid >= 0 ? cid : cg->fi_al_cls[a], nm, 0, NULL);
     if (si < 0 || (builtin && !fi_builtin_value_method(c, &c->scopes[si]))) continue;
     int dup = 0;
     for (int q = 0; q < *n && !dup; q++) dup = out[q] == si;
@@ -6293,7 +6385,6 @@ static int fi_body_interpolates_boxed(Compiler *c, int id, int depth) {
   return 0;
 }
 
-static int g_fi_trunc;
 static void fi_collect_calls(Compiler *c, int body, int *out, int *n, int max, int depth);
 /* Anything in this subtree the emitter lowers through setjmp: a begin with
    a rescue or an ensure (a def's own rescue is one), a rescue modifier,
@@ -6348,11 +6439,12 @@ static void fi_callees(Compiler *c, int callnode, int *out, int *n, int max);
    3 while it is asked. */
 static int fi_spliced_unforceable(Compiler *c, int body, unsigned char *kept, int depth) {
   enum { FI_SPL_CALLS = 256, FI_SPL_CALLEES = 32, FI_SPL_DEPTH = 32 };
+  CodegenCaches *cg = cg_caches(c);
   int calls[FI_SPL_CALLS], cal[FI_SPL_CALLEES], nc = 0;
   if (depth > FI_SPL_DEPTH) return 1;
-  g_fi_trunc = 0;
+  cg->fi_trunc = 0;
   fi_collect_calls(c, body, calls, &nc, FI_SPL_CALLS, 0);
-  if (g_fi_trunc) return 1;
+  if (cg->fi_trunc) return 1;
   for (int i = 0; i < nc; i++) {
     int n2 = 0;
     fi_callees(c, calls[i], cal, &n2, FI_SPL_CALLEES);
@@ -6380,102 +6472,89 @@ static int fi_spliced_unforceable(Compiler *c, int body, unsigned char *kept, in
   return 0;
 }
 
-/* Set when the walk below stopped early. A truncated call list under-counts,
-   and every user of it is deciding whether something FITS, so the callers
-   treat a truncated answer as "does not fit" rather than trusting the short
-   count (a 350-arm elsif chain nests one level per arm, #3913). */
-static int g_fi_trunc;
-
-/* Collect every call node in a method's body subtree. */
+/* Collect every call node in a method's body subtree. Sets cg->fi_trunc
+   when stopped early: a truncated call list under-counts, and every user of
+   it is deciding whether something FITS, so callers treat a truncated answer
+   as "does not fit" rather than trusting the short count (#3913). */
 static void fi_collect_calls_walk(Compiler *c, int id, int *out, int *n, int max, int depth) {
   const NodeTable *nt = c->nt;
   if (id < 0) return;
-  if (depth > 4096 || *n >= max) { g_fi_trunc = 1; return; }
+  if (depth > 4096 || *n >= max) { cg_caches(c)->fi_trunc = 1; return; }
   if (nt_kind(nt, id) == NK_CallNode) out[(*n)++] = id;
   { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) fi_collect_calls_walk(c, _ch, out, n, max, depth + 1); }
 }
 
 /* Not re-walked per ask: fi_build's fixpoints re-list every body's calls and callees on each of up to 256 rounds. */
-typedef struct { int a, b, n, trunc; int *ids; } FiMemo;
-static FiMemo *g_fi_memo;
-static int g_fi_memo_cap, g_fi_memo_n, g_fi_memo_on;
-
-static void fi_memo_reset(int on) {
-  for (int i = 0; i < g_fi_memo_cap; i++) if (g_fi_memo[i].ids) free(g_fi_memo[i].ids);
-  free(g_fi_memo);
-  g_fi_memo = NULL;
-  g_fi_memo_cap = g_fi_memo_n = 0;
-  g_fi_memo_on = on;
-}
-
 static unsigned fi_memo_hash(int a, int b, int cap) {
   return ((unsigned)a * 2654435761u ^ (unsigned)b * 40503u) & (unsigned)(cap - 1);
 }
 
-static FiMemo *fi_memo_slot(int a, int b) {
-  if (g_fi_memo_n * 2 >= g_fi_memo_cap) {
-    int cap = g_fi_memo_cap ? g_fi_memo_cap * 2 : 1024;
+static FiMemo *fi_memo_slot(CodegenCaches *cg, int a, int b) {
+  if (cg->fi_memo_n * 2 >= cg->fi_memo_cap) {
+    int cap = cg->fi_memo_cap ? cg->fi_memo_cap * 2 : 1024;
     FiMemo *grown = (FiMemo *)calloc((size_t)cap, sizeof(FiMemo));
     if (!grown) return NULL;
     for (int i = 0; i < cap; i++) grown[i].n = -1;
-    for (int i = 0; i < g_fi_memo_cap; i++) {
-      if (g_fi_memo[i].n < 0) continue;
-      unsigned h = fi_memo_hash(g_fi_memo[i].a, g_fi_memo[i].b, cap);
+    for (int i = 0; i < cg->fi_memo_cap; i++) {
+      if (cg->fi_memo[i].n < 0) continue;
+      unsigned h = fi_memo_hash(cg->fi_memo[i].a, cg->fi_memo[i].b, cap);
       while (grown[h].n >= 0) h = (h + 1) & (unsigned)(cap - 1);
-      grown[h] = g_fi_memo[i];
+      grown[h] = cg->fi_memo[i];
     }
-    free(g_fi_memo);
-    g_fi_memo = grown;
-    g_fi_memo_cap = cap;
+    free(cg->fi_memo);
+    cg->fi_memo = grown;
+    cg->fi_memo_cap = cap;
   }
-  unsigned h = fi_memo_hash(a, b, g_fi_memo_cap);
-  while (g_fi_memo[h].n >= 0) {
-    if (g_fi_memo[h].a == a && g_fi_memo[h].b == b) return &g_fi_memo[h];
-    h = (h + 1) & (unsigned)(g_fi_memo_cap - 1);
+  unsigned h = fi_memo_hash(a, b, cg->fi_memo_cap);
+  while (cg->fi_memo[h].n >= 0) {
+    if (cg->fi_memo[h].a == a && cg->fi_memo[h].b == b) return &cg->fi_memo[h];
+    h = (h + 1) & (unsigned)(cg->fi_memo_cap - 1);
   }
-  g_fi_memo[h].a = a;
-  g_fi_memo[h].b = b;
-  return &g_fi_memo[h];
+  cg->fi_memo[h].a = a;
+  cg->fi_memo[h].b = b;
+  return &cg->fi_memo[h];
 }
 
-static int fi_memo_store(FiMemo *m, const int *ids, int n, int trunc) {
+static int fi_memo_store(CodegenCaches *cg, FiMemo *m, const int *ids, int n, int trunc) {
   m->ids = (int *)malloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
   if (!m->ids) return 0;
   memcpy(m->ids, ids, sizeof(int) * (size_t)n);
   m->n = n;
   m->trunc = trunc;
-  g_fi_memo_n++;
+  cg->fi_memo_n++;
   return 1;
 }
 
 static void fi_collect_calls(Compiler *c, int id, int *out, int *n, int max, int depth) {
-  if (!g_fi_memo_on || depth != 0 || *n != 0 || id < 0) { fi_collect_calls_walk(c, id, out, n, max, depth); return; }
-  FiMemo *m = fi_memo_slot(id, max);
+  CodegenCaches *cg = cg_caches(c);
+  if (!cg->fi_memo_on || depth != 0 || *n != 0 || id < 0) { fi_collect_calls_walk(c, id, out, n, max, depth); return; }
+  FiMemo *m = fi_memo_slot(cg, id, max);
   if (m && m->n >= 0) {
     memcpy(out, m->ids, sizeof(int) * (size_t)m->n);
     *n = m->n;
-    if (m->trunc) g_fi_trunc = 1;
+    if (m->trunc) cg->fi_trunc = 1;
     return;
   }
-  int sv = g_fi_trunc;
-  g_fi_trunc = 0;
+  int sv = cg->fi_trunc;
+  cg->fi_trunc = 0;
   fi_collect_calls_walk(c, id, out, n, max, depth);
-  int t = g_fi_trunc;
-  g_fi_trunc = sv | t;
-  if (m) fi_memo_store(m, out, *n, t);
+  int t = cg->fi_trunc;
+  cg->fi_trunc = sv | t;
+  if (m) fi_memo_store(cg, m, out, *n, t);
 }
 
 /* Not listed per `max`: a smaller one is a prefix of the full list, since the walk appends in scope order. */
 static void fi_callees(Compiler *c, int callnode, int *out, int *n, int max) {
   enum { FI_CALLEES_FULL = 65536 };
-  if (!g_fi_memo_on || *n != 0 || max > FI_CALLEES_FULL) { fi_callees_walk(c, callnode, out, n, max); return; }
-  FiMemo *m = fi_memo_slot(callnode, -1);
+  CodegenCaches *cg = cg_caches(c);
+  if (!cg->fi_memo_on || *n != 0 || max > FI_CALLEES_FULL) { fi_callees_walk(c, callnode, out, n, max); return; }
+  FiMemo *m = fi_memo_slot(cg, callnode, -1);
   if (m && m->n < 0) {
     int *full = (int *)malloc(sizeof(int) * FI_CALLEES_FULL);
     if (!full) { fi_callees_walk(c, callnode, out, n, max); return; }
     int fn = 0;
     fi_callees_walk(c, callnode, full, &fn, FI_CALLEES_FULL);
-    int ok = fi_memo_store(m, full, fn, 0);
+    int ok = fi_memo_store(cg, m, full, fn, 0);
     free(full);
     if (!ok) { fi_callees_walk(c, callnode, out, n, max); return; }
   }
@@ -6496,12 +6575,13 @@ static int fi_reaches(Compiler *c, int from, int target, unsigned char *seen,
    rescuing), so the walk follows a default's calls a few levels down. */
 static int fi_callee_defaults_unforceable_at(Compiler *c, int body, int depth) {
   if (depth > 8) return 1;
+  CodegenCaches *cg = cg_caches(c);
   int calls[512]; int nc = 0;
-  int sv_trunc = g_fi_trunc;
-  g_fi_trunc = 0;
+  int sv_trunc = cg->fi_trunc;
+  cg->fi_trunc = 0;
   fi_collect_calls(c, body, calls, &nc, 512, 0);
-  int cut = g_fi_trunc;
-  g_fi_trunc = sv_trunc;
+  int cut = cg->fi_trunc;
+  cg->fi_trunc = sv_trunc;
   if (cut) return 1;
   for (int i = 0; i < nc; i++) {
     const char *nm = nt_str(c->nt, calls[i], "name");
@@ -6531,9 +6611,6 @@ static int fi_callee_defaults_unforceable(Compiler *c, int body) {
   return fi_callee_defaults_unforceable_at(c, body, 0);
 }
 
-/* The methods whose defaults one search has walked (see fi_defaults_reach) */
-static unsigned char *g_fi_dseen;
-
 /* The calls a call to `callee` puts at its own site through the parameter
    defaults it fills in, and in turn those of the methods such a default
    calls, which omit arguments of their own (`def f(a = k)`, `def k(b = g)`):
@@ -6543,17 +6620,18 @@ static unsigned char *g_fi_dseen;
 static int fi_defaults_reach(Compiler *c, int callee, int target, unsigned char *seen,
                              unsigned char *cand, int depth) {
   if (depth > 64) return 1;
-  if (!g_fi_dseen || g_fi_dseen[callee]) return 0;
-  g_fi_dseen[callee] = 1;
+  CodegenCaches *cg = cg_caches(c);
+  if (!cg->fi_dseen || cg->fi_dseen[callee]) return 0;
+  cg->fi_dseen[callee] = 1;
   Scope *cs = &c->scopes[callee];
   for (int p = 0; cs->pdefault && p < cs->nparams; p++) {
     if (cs->pdefault[p] < 0) continue;
     int dcalls[64]; int nd = 0;
-    int sv_trunc = g_fi_trunc;
-    g_fi_trunc = 0;
+    int sv_trunc = cg->fi_trunc;
+    cg->fi_trunc = 0;
     fi_collect_calls(c, cs->pdefault[p], dcalls, &nd, 64, 0);
-    int cut = g_fi_trunc;
-    g_fi_trunc = sv_trunc;
+    int cut = cg->fi_trunc;
+    cg->fi_trunc = sv_trunc;
     if (cut) return 1;
     for (int d = 0; d < nd; d++) {
       int dcal[32]; int n3 = 0;
@@ -6582,12 +6660,13 @@ static int fi_op_write_reaches(Compiler *c, int from, int target, unsigned char 
     const char *op = nt_str(nt, ids[i], "binary_operator");
     if (!op || (t != TY_POLY && t != TY_UNKNOWN && !ty_is_object(t))) continue;
     fi_alias_index(c);
+    const CodegenCaches *cg = c->cg_caches;
     for (int si = 0; si < c->nscopes; si++) {
       Scope *m = &c->scopes[si];
       if (!m->name) continue;
       int hit = sp_streq(m->name, op);
-      for (int a = 0; !hit && a < g_fi_nal; a++)
-        hit = sp_streq(g_fi_al_nm[a], op) && call_target(c, ids[i], g_fi_al_cls[a], op, 0, NULL) == si;
+      for (int a = 0; !hit && a < cg->fi_nal; a++)
+        hit = sp_streq(cg->fi_al_nm[a], op) && call_target(c, ids[i], cg->fi_al_cls[a], op, 0, NULL) == si;
       if (!hit || !cand[si]) continue;
       if (si == target || fi_reaches(c, si, target, seen, cand, depth + 1)) return 1;
     }
@@ -6780,11 +6859,12 @@ static long fi_node_count(const NodeTable *nt, int n, int depth, long cap) {
 /* Every call in a body, however many: the buffer grows until the collection
    is not truncated (or cannot grow further, and then answers 0). */
 static int fi_all_calls(Compiler *c, int body, int **buf, int *cap, int *nc) {
+  CodegenCaches *cg = cg_caches(c);
   for (;;) {
     *nc = 0;
-    g_fi_trunc = 0;
+    cg->fi_trunc = 0;
     fi_collect_calls(c, body, *buf, nc, *cap, 0);
-    if (!g_fi_trunc) return 1;
+    if (!cg->fi_trunc) return 1;
     if (*cap >= (1 << 22)) return 0;
     int *nb = realloc(*buf, sizeof(int) * (size_t)(*cap) * 2);
     if (!nb) return 0;
@@ -6804,16 +6884,17 @@ static int fi_many_arm_copies(Compiler *c, int si) {
   return c->mih.arm_copies > FI_ARM_COPIES && f >= 0 && c->mih.arms[f] > 1 && c->mih.arms[f] == c->mih.calls[f] && !c->mih.bound[si];
 }
 static void fi_build(Compiler *c) {
+  CodegenCaches *cg = cg_caches(c);
   const NodeTable *nt = c->nt;
-  fi_memo_reset(1);
-  free(g_fi_state);
-  g_fi_state = (unsigned char *)calloc((size_t)(c->nscopes > 0 ? c->nscopes : 1), 1);
-  g_fi_nscopes = c->nscopes; g_fi_nt = nt;
-  if (!g_fi_state) { fi_memo_reset(0); return; }
+  fi_memo_reset(cg, 1);
+  free(cg->fi_state);
+  cg->fi_state = (unsigned char *)calloc((size_t)(c->nscopes > 0 ? c->nscopes : 1), 1);
+  cg->fi_nscopes = c->nscopes; cg->fi_nt = nt;
+  if (!cg->fi_state) { fi_memo_reset(cg, 0); return; }
   unsigned char *cand = (unsigned char *)calloc((size_t)(c->nscopes > 0 ? c->nscopes : 1), 1);
   /* no state rather than an all-zero one, so the next ask builds again */
   unsigned char *spliced = (unsigned char *)calloc((size_t)(c->nscopes > 0 ? c->nscopes : 1), 1);
-  if (!cand || !spliced) { free(cand); free(spliced); free(g_fi_state); g_fi_state = NULL; fi_memo_reset(0); return; }
+  if (!cand || !spliced) { free(cand); free(spliced); free(cg->fi_state); cg->fi_state = NULL; fi_memo_reset(cg, 0); return; }
   int ncand = 0;
   for (int si = 0; si < c->nscopes; si++) {
     Scope *m = &c->scopes[si];
@@ -6847,14 +6928,14 @@ static void fi_build(Compiler *c) {
      hint alone still applies. */
   if (ncand > 0 && ncand <= 2048) {
     unsigned char *seen = (unsigned char *)malloc((size_t)c->nscopes);
-    g_fi_dseen = (unsigned char *)malloc((size_t)c->nscopes);
+    cg->fi_dseen = (unsigned char *)malloc((size_t)c->nscopes);
     unsigned char *mm = NULL;
     for (int si = 0; si < c->nscopes && !mm; si++)
       if (fi_is_method_missing(c, si)) mm = (unsigned char *)malloc(2 * (size_t)c->nscopes);
-    for (int si = 0; si < c->nscopes && seen && g_fi_dseen; si++) {
+    for (int si = 0; si < c->nscopes && seen && cg->fi_dseen; si++) {
       if (!cand[si]) continue;
       memset(seen, 0, (size_t)c->nscopes);
-      memset(g_fi_dseen, 0, (size_t)c->nscopes);
+      memset(cg->fi_dseen, 0, (size_t)c->nscopes);
       if (fi_reaches(c, si, si, seen, cand, 0)) cand[si] = 0;   /* on a cycle */
       if (cand[si] && mm) {
         memset(mm, 0, 2 * (size_t)c->nscopes);
@@ -6862,7 +6943,7 @@ static void fi_build(Compiler *c) {
       }
     }
     free(seen);
-    free(g_fi_dseen); g_fi_dseen = NULL;
+    free(cg->fi_dseen); cg->fi_dseen = NULL;
     free(mm);
   }
   else {
@@ -6941,7 +7022,7 @@ static void fi_build(Compiler *c) {
             if (cand[si] == 1) {
               v = fi_own_frame(c, si);
               int nc = 0;
-              g_fi_trunc = 0;
+              cg->fi_trunc = 0;
               fi_collect_calls(c, c->scopes[si].body, calls, &nc, FI_CALLS_MAX, 0);
               for (int i = 0; i < nc; i++) {
                 int n2 = 0;
@@ -6959,10 +7040,10 @@ static void fi_build(Compiler *c) {
         for (int si = 0; si < c->nscopes; si++) {
           long tot = fi_own_frame(c, si);
           int nc = 0;
-          g_fi_trunc = 0;
+          cg->fi_trunc = 0;
           fi_collect_calls(c, c->scopes[si].body, calls, &nc, FI_CALLS_MAX, 0);
           /* a truncated list cannot say the total fits: stop forcing here */
-          int over = g_fi_trunc;
+          int over = cg->fi_trunc;
           for (int i = 0; i < nc; i++) {
             int n2 = 0;
             fi_callees(c, calls[i], cal, &n2, 32);
@@ -7050,9 +7131,9 @@ static void fi_build(Compiler *c) {
       free(size);
     }
   }
-  for (int si = 0; si < c->nscopes; si++) g_fi_state[si] = cand[si] == 1 ? 1 : cand[si] == 2 ? 3 : 2;
+  for (int si = 0; si < c->nscopes; si++) cg->fi_state[si] = cand[si] == 1 ? 1 : cand[si] == 2 ? 3 : 2;
   free(cand);
-  fi_memo_reset(0);
+  fi_memo_reset(cg, 0);
 }
 
 /* How a decision about a whole method is named in its key (src/decide.c):
@@ -7062,19 +7143,23 @@ static void fi_build(Compiler *c) {
    the compiler knows the class by: its last constant, or the whole path
    joined by `__` (A__Foo) when two classes share that. */
 static const char *decide_method_site(Compiler *c, Scope *s) {
-  static char *site = NULL; static size_t cap = 0;
   if (!g_decide_on) return "";
   if (!s->name) return "main";
+  CodegenCaches *cg = cg_caches(c);
   const char *cls = s->class_id >= 0 ? c->classes[s->class_id].name : "";
   size_t need = strlen(cls) + strlen(s->name) + 2;
-  if (need > cap) { cap = need * 2; site = sp_xrealloc(site, cap); }
-  snprintf(site, cap, "%s%s%s", cls, s->class_id >= 0 && s->is_cmethod ? "." : "#", s->name);
-  return site;
+  if (need > cg->decide_site_cap) {
+    cg->decide_site_cap = need * 2;
+    cg->decide_site = sp_xrealloc(cg->decide_site, cg->decide_site_cap);
+  }
+  snprintf(cg->decide_site, cg->decide_site_cap, "%s%s%s", cls, s->class_id >= 0 && s->is_cmethod ? "." : "#", s->name);
+  return cg->decide_site;
 }
 
 static int method_inline_force(Compiler *c, Scope *s) {
   if (!g_inline_hot) return 0;
   if (g_debug || g_incremental) return 0;
+  CodegenCaches *cg = cg_caches(c);
   const NodeTable *nt = c->nt;
   /* One set per program, fixed at the first ask: the prototypes'. It used to
      be rebuilt whenever the node table grew, and emitting the C grows it all
@@ -7083,12 +7168,12 @@ static int method_inline_force(Compiler *c, Scope *s) {
      hint's totals, so a later build could answer differently and leave a
      definition disagreeing with its own prototype. Now every definition agrees
      with its prototype; only a new table or a new scope count asks again. */
-  if (g_fi_nt != nt || g_fi_nscopes != c->nscopes || !g_fi_state)
+  if (cg->fi_nt != nt || cg->fi_nscopes != c->nscopes || !cg->fi_state)
     fi_build(c);
-  if (!g_fi_state) return 0;
+  if (!cg->fi_state) return 0;
   int si = (int)(s - c->scopes);
-  if (si < 0 || si >= g_fi_nscopes) return 0;
-  if (g_fi_state[si] != 1) return 0;
+  if (si < 0 || si >= cg->fi_nscopes) return 0;
+  if (cg->fi_state[si] != 1) return 0;
   return decide_fn("inline-force", decide_method_site(c, s), NULL);
 }
 
@@ -7096,9 +7181,10 @@ static int method_inline_force(Compiler *c, Scope *s) {
    or code-size blowup: omit the `inline` hint too so the C compiler does not
    cascade-inline a diamond call chain past the budget at -O2. */
 static int method_inline_trimmed(Compiler *c, Scope *s) {
-  if (!g_fi_state || g_fi_nt != c->nt || g_fi_nscopes != c->nscopes) return 0;
+  const CodegenCaches *cg = c->cg_caches;
+  if (!cg || !cg->fi_state || cg->fi_nt != c->nt || cg->fi_nscopes != c->nscopes) return 0;
   int si = (int)(s - c->scopes);
-  return si >= 0 && si < g_fi_nscopes && g_fi_state[si] == 3;
+  return si >= 0 && si < cg->fi_nscopes && cg->fi_state[si] == 3;
 }
 
 /* ---- wasm32: callees kept out of a function that holds a setjmp -----------
@@ -7122,9 +7208,6 @@ static int method_inline_trimmed(Compiler *c, Scope *s) {
    emitter, not the C compiler, and a method that holds a setjmp of its own
    is never inlined anyway. One set per program, built at the first ask as
    the forced set is, so a definition agrees with its prototype. */
-static const NodeTable *g_sjn_nt = NULL;
-static int  g_sjn_nscopes = 0;
-static char *g_sjn_state = NULL;   /* per scope: 1 = noinline, 2 = looked at, inlinable */
 /* the calls of scope si that the C compiler cannot fold into a few
    instructions: a named method or an index (an operator on a number is
    one) */
@@ -7160,10 +7243,11 @@ static int sjn_call_mi(Compiler *c, int id) {
   return mi >= 0 && mi < c->nscopes ? mi : -1;
 }
 static void sjn_build(Compiler *c) {
-  free(g_sjn_state);
-  g_sjn_nt = c->nt; g_sjn_nscopes = c->nscopes;
-  g_sjn_state = (char *)calloc((size_t)(c->nscopes > 0 ? c->nscopes : 1), 1);
-  if (!g_sjn_state) return;
+  CodegenCaches *cg = cg_caches(c);
+  free(cg->sjn_state);
+  cg->sjn_nt = c->nt; cg->sjn_nscopes = c->nscopes;
+  cg->sjn_state = (char *)calloc((size_t)(c->nscopes > 0 ? c->nscopes : 1), 1);
+  if (!cg->sjn_state) return;
   int ns = c->nscopes;
   for (int si = 0; si < ns; si++) {
     if (!scope_has_begin(c, si)) continue;
@@ -7171,24 +7255,25 @@ static void sjn_build(Compiler *c) {
     for (int k = 0; k < nids; k++) {
       if (nt_kind(c->nt, ids[k]) != NK_CallNode) continue;
       int mi = sjn_call_mi(c, ids[k]);
-      if (mi < 0 || mi == si || g_sjn_state[mi]) continue;
+      if (mi < 0 || mi == si || cg->sjn_state[mi]) continue;
       Scope *m = &c->scopes[mi];
       int keep = !m->name || m->body < 0 || m->is_ext_entry || m->yields ||
                  scope_has_begin(c, mi) || sjn_named_calls(c, mi) < 2;
-      g_sjn_state[mi] = keep ? 2 : 1;
+      cg->sjn_state[mi] = keep ? 2 : 1;
     }
   }
 }
 static int method_noinline_sjlj(Compiler *c, Scope *s) {
   if (!g_target_wasi || g_exc_abort) return 0;
   if (g_debug || g_incremental) return 0;
+  CodegenCaches *cg = cg_caches(c);
   /* fixed at the first ask for a table: the nodes and scopes codegen adds
      later are not counted, and a scope made after it is left alone */
-  if (!g_sjn_state || g_sjn_nt != c->nt) sjn_build(c);
-  if (!g_sjn_state) return 0;
+  if (!cg->sjn_state || cg->sjn_nt != c->nt) sjn_build(c);
+  if (!cg->sjn_state) return 0;
   int si = (int)(s - c->scopes);
-  if (si < 0 || si >= g_sjn_nscopes) return 0;
-  return g_sjn_state[si] == 1;
+  if (si < 0 || si >= cg->sjn_nscopes) return 0;
+  return cg->sjn_state[si] == 1;
 }
 
 /* The cls_id a fresh instance is stamped with. A synthesized singleton subclass
@@ -9436,27 +9521,27 @@ static unsigned wb_hash_n(const char *s, size_t n) {
    pass asks it at every function header, and a scan of every class per
    header was (methods x classes) on a large program (#10546). */
 static int wb_class_by_cname(Compiler *c, const char *nm, size_t n) {
-  static int *slot; static unsigned cap;
-  static const Compiler *memo_c; static int memo_n = -1; static unsigned memo_gen;
-  if (memo_c != c || memo_n != c->nclasses || memo_gen != comp_class_shape_gen()) {
+  CodegenCaches *cg = cg_caches(c);
+  if (cg->wb_cls_n != c->nclasses || cg->wb_cls_gen != comp_class_shape_gen()) {
     unsigned ncap = 64;
     while (ncap < (unsigned)c->nclasses * 2u + 2u) ncap *= 2;
-    free(slot); slot = sp_xcalloc(ncap, sizeof(int));
-    cap = ncap;
+    free(cg->wb_cls_slot); cg->wb_cls_slot = sp_xcalloc(ncap, sizeof(int));
+    cg->wb_cls_cap = ncap;
     /* from the last class down, so a name two classes share keeps the
        lower index, as the scan's first hit did */
     for (int k = c->nclasses - 1; k >= 0; k--) {
       const char *cn = c->classes[k].c_name;
       if (!cn) continue;
-      unsigned h = wb_hash_n(cn, strlen(cn)) & (cap - 1);
-      while (slot[h] && strcmp(c->classes[slot[h] - 1].c_name, cn) != 0) h = (h + 1) & (cap - 1);
-      slot[h] = k + 1;
+      unsigned h = wb_hash_n(cn, strlen(cn)) & (cg->wb_cls_cap - 1);
+      while (cg->wb_cls_slot[h] && strcmp(c->classes[cg->wb_cls_slot[h] - 1].c_name, cn) != 0)
+        h = (h + 1) & (cg->wb_cls_cap - 1);
+      cg->wb_cls_slot[h] = k + 1;
     }
-    memo_c = c; memo_n = c->nclasses; memo_gen = comp_class_shape_gen();
+    cg->wb_cls_n = c->nclasses; cg->wb_cls_gen = comp_class_shape_gen();
   }
-  for (unsigned h = wb_hash_n(nm, n) & (cap - 1); slot[h]; h = (h + 1) & (cap - 1)) {
-    const char *cn = c->classes[slot[h] - 1].c_name;
-    if (strlen(cn) == n && !strncmp(cn, nm, n)) return slot[h] - 1;
+  for (unsigned h = wb_hash_n(nm, n) & (cg->wb_cls_cap - 1); cg->wb_cls_slot[h]; h = (h + 1) & (cg->wb_cls_cap - 1)) {
+    const char *cn = c->classes[cg->wb_cls_slot[h] - 1].c_name;
+    if (strlen(cn) == n && !strncmp(cn, nm, n)) return cg->wb_cls_slot[h] - 1;
   }
   return -1;
 }
@@ -9465,22 +9550,23 @@ static int wb_class_by_cname(Compiler *c, const char *nm, size_t n) {
    long name's hash, a synthesized ivar)? Such a field is not found by the
    name lookup below. Kept per class while its ivar list stays the same. */
 static int class_has_respelled_ivar(Compiler *c, int k) {
-  static int *seen_n; static char *const **seen_list; static char *ans; static int cap;
-  if (k >= cap) {
+  CodegenCaches *cg = cg_caches(c);
+  if (k >= cg->respelled_cap) {
     int nc = c->nclasses > k + 1 ? c->nclasses : k + 1;
-    seen_n = sp_xrealloc(seen_n, sizeof(int) * (size_t)nc);
-    seen_list = sp_xrealloc(seen_list, sizeof(*seen_list) * (size_t)nc);
-    ans = sp_xrealloc(ans, (size_t)nc);
-    for (int i = cap; i < nc; i++) { seen_n[i] = -1; seen_list[i] = NULL; }
-    cap = nc;
+    cg->respelled_n = sp_xrealloc(cg->respelled_n, sizeof(int) * (size_t)nc);
+    cg->respelled_list = sp_xrealloc(cg->respelled_list, sizeof(*cg->respelled_list) * (size_t)nc);
+    cg->respelled_ans = sp_xrealloc(cg->respelled_ans, (size_t)nc);
+    for (int i = cg->respelled_cap; i < nc; i++) { cg->respelled_n[i] = -1; cg->respelled_list[i] = NULL; }
+    cg->respelled_cap = nc;
   }
   ClassInfo *ci = &c->classes[k];
-  if (seen_n[k] != ci->nivars || seen_list[k] != (char *const *)ci->ivars) {
-    ans[k] = 0;
-    for (int i = 0; i < ci->nivars && !ans[k]; i++) ans[k] = strcmp(iv_c(ci->ivars[i] + 1), ci->ivars[i] + 1) != 0;
-    seen_n[k] = ci->nivars; seen_list[k] = (char *const *)ci->ivars;
+  if (cg->respelled_n[k] != ci->nivars || cg->respelled_list[k] != (char *const *)ci->ivars) {
+    cg->respelled_ans[k] = 0;
+    for (int i = 0; i < ci->nivars && !cg->respelled_ans[k]; i++)
+      cg->respelled_ans[k] = strcmp(iv_c(ci->ivars[i] + 1), ci->ivars[i] + 1) != 0;
+    cg->respelled_n[k] = ci->nivars; cg->respelled_list[k] = (char *const *)ci->ivars;
   }
-  return ans[k];
+  return cg->respelled_ans[k];
 }
 
 /* `only` >= 0 restricts the question to that class, which is what the holder's
@@ -9533,33 +9619,32 @@ static int wb_field_is_ref_in(Compiler *c, int only, const char *fld, size_t n) 
    question is asked at every such store and the scan was (stores x classes)
    on a large program (#10546). */
 static int wb_field_is_ref(Compiler *c, const char *fld, size_t n) {
-  static char **keys; static unsigned char *ans; static unsigned cap, used;
-  static const Compiler *memo_c; static int memo_n = -1; static unsigned memo_gen, memo_tab;
-  if (memo_c != c || memo_n != c->nclasses || memo_gen != comp_class_shape_gen() || memo_tab != comp_table_gen) {
-    for (unsigned i = 0; i < cap; i++) free(keys[i]);
-    free(keys); free(ans); keys = NULL; ans = NULL; cap = 0; used = 0;
-    memo_c = c; memo_n = c->nclasses; memo_gen = comp_class_shape_gen(); memo_tab = comp_table_gen;
+  CodegenCaches *cg = cg_caches(c);
+  if (cg->wb_ref_n != c->nclasses || cg->wb_ref_gen != comp_class_shape_gen() || cg->wb_ref_tab != comp_table_gen) {
+    wb_ref_clear(cg);
+    cg->wb_ref_n = c->nclasses; cg->wb_ref_gen = comp_class_shape_gen(); cg->wb_ref_tab = comp_table_gen;
   }
   if (n >= 200) return wb_field_is_ref_in(c, -1, fld, n);
-  if ((used + 1) * 2 > cap) {
-    unsigned ncap = cap ? cap * 2 : 256;
+  if ((cg->wb_ref_used + 1) * 2 > cg->wb_ref_cap) {
+    unsigned ncap = cg->wb_ref_cap ? cg->wb_ref_cap * 2 : 256;
     char **nk = sp_xcalloc(ncap, sizeof(char *));
     unsigned char *na = sp_xcalloc(ncap, 1);
-    for (unsigned i = 0; i < cap; i++) {
-      if (!keys[i]) continue;
-      unsigned h = wb_hash_n(keys[i], strlen(keys[i])) & (ncap - 1);
+    for (unsigned i = 0; i < cg->wb_ref_cap; i++) {
+      if (!cg->wb_ref_keys[i]) continue;
+      unsigned h = wb_hash_n(cg->wb_ref_keys[i], strlen(cg->wb_ref_keys[i])) & (ncap - 1);
       while (nk[h]) h = (h + 1) & (ncap - 1);
-      nk[h] = keys[i]; na[h] = ans[i];
+      nk[h] = cg->wb_ref_keys[i]; na[h] = cg->wb_ref_ans[i];
     }
-    free(keys); free(ans); keys = nk; ans = na; cap = ncap;
+    free(cg->wb_ref_keys); free(cg->wb_ref_ans);
+    cg->wb_ref_keys = nk; cg->wb_ref_ans = na; cg->wb_ref_cap = ncap;
   }
-  unsigned h = wb_hash_n(fld, n) & (cap - 1);
-  for (; keys[h]; h = (h + 1) & (cap - 1))
-    if (strlen(keys[h]) == n && !strncmp(keys[h], fld, n)) return ans[h];
+  unsigned h = wb_hash_n(fld, n) & (cg->wb_ref_cap - 1);
+  for (; cg->wb_ref_keys[h]; h = (h + 1) & (cg->wb_ref_cap - 1))
+    if (strlen(cg->wb_ref_keys[h]) == n && !strncmp(cg->wb_ref_keys[h], fld, n)) return cg->wb_ref_ans[h];
   int r = wb_field_is_ref_in(c, -1, fld, n);
-  keys[h] = sp_xmalloc(n + 1);
-  memcpy(keys[h], fld, n); keys[h][n] = '\0';
-  ans[h] = (unsigned char)r; used++;
+  cg->wb_ref_keys[h] = sp_xmalloc(n + 1);
+  memcpy(cg->wb_ref_keys[h], fld, n); cg->wb_ref_keys[h][n] = '\0';
+  cg->wb_ref_ans[h] = (unsigned char)r; cg->wb_ref_used++;
   return r;
 }
 /* Does class `k` declare the emitted field `fld` (which carries the "iv_"
@@ -25141,7 +25226,6 @@ static int struct_members_of(Compiler *c, int k) {
    attribute of the first body, which runs before there is an object of it; SZ_MOVES where it is replaced, undefined,
    removed or an alias, or is defined under a condition or later. */
 enum { SZ_ABSENT, SZ_MOVES, SZ_STABLE };
-static unsigned char *g_size_own;
 static int own_size_state(Compiler *c, int j) {
   ElabVersion vs[8];
   int nv = elab_history_versions(c, j, 0, "size", vs, 8);
@@ -25161,13 +25245,15 @@ static int own_size_state(Compiler *c, int j) {
   return SZ_MOVES;
 }
 static void cycle_size_owns_make(Compiler *c) {
-  free(g_size_own);
-  g_size_own = sp_xcalloc((size_t)c->nclasses + 1, 1);
-  for (int j = 0; j < c->nclasses; j++) g_size_own[j] = (unsigned char)own_size_state(c, j);
+  CodegenCaches *cg = cg_caches(c);
+  free(cg->size_own);
+  cg->size_own = sp_xcalloc((size_t)c->nclasses + 1, 1);
+  for (int j = 0; j < c->nclasses; j++) cg->size_own[j] = (unsigned char)own_size_state(c, j);
 }
 /* ...by a module k includes or prepends, at any depth: one whose size moves, or that is mixed in late? pre: k's own
    prepends alone, for a k whose own size comes before what it includes. */
 static int mixin_size_moves(Compiler *c, int k, int pre, int late, int depth) {
+  const unsigned char *so = cg_caches(c)->size_own;
   int n = 0;
   const LrMixin *m = elab_class_mixins(c, k, &n);
   for (int i = 0; i < n; i++) {
@@ -25179,15 +25265,16 @@ static int mixin_size_moves(Compiler *c, int k, int pre, int late, int depth) {
       if (mn && is_builtin_module_name(mn)) continue;
       return 1;
     }
-    if (g_size_own[mod] == SZ_MOVES || (g_size_own[mod] && lt) || mixin_size_moves(c, mod, 0, lt, depth + 1)) return 1;
+    if (so[mod] == SZ_MOVES || (so[mod] && lt) || mixin_size_moves(c, mod, 0, lt, depth + 1)) return 1;
   }
   return 0;
 }
 /* May an object of class k answer another size than the one lookup finds (at class def) at some point of the run? */
 static int cycle_size_moves(Compiler *c, int k, int def) {
+  const unsigned char *so = cg_caches(c)->size_own;
   for (int h = 0; k >= 0 && k < c->nclasses && h < 64; k = c->classes[k].parent, h++) {
-    int own = g_size_own[k] == SZ_STABLE && k == def;
-    if (g_size_own[k] == SZ_MOVES || mixin_size_moves(c, k, own, 0, 0)) return 1;
+    int own = so[k] == SZ_STABLE && k == def;
+    if (so[k] == SZ_MOVES || mixin_size_moves(c, k, own, 0, 0)) return 1;
     if (own) return 0;
   }
   return 0;
@@ -27926,24 +28013,24 @@ static void each_widened_slot(Compiler *c, void (*fn)(Compiler *, const WidenedS
 
 /* The text of node `id` from its source file, one line, at most 48 chars. */
 static const char *why_slice(Compiler *c, int id, char *out, size_t cap) {
-  static char *cache_path; static char *cache_text;
   const NodeTable *nt = c->nt;
   out[0] = '\0';
   int ln = (int)nt_int(nt, id, "node_line", 0), col = (int)nt_int(nt, id, "node_col", 0);
   int eln = (int)nt_int(nt, id, "node_end_line", 0), ecol = (int)nt_int(nt, id, "node_end_col", 0);
   if (ln <= 0) return out;
+  CodegenCaches *cg = cg_caches(c);
   const char *path = emit_file_path(c, (int)nt_int(nt, id, "node_file", 0));
-  if (!cache_path || !sp_streq(cache_path, path)) {
+  if (!cg->why_path || !sp_streq(cg->why_path, path)) {
     FILE *f = fopen(path, "rb");
     if (!f) return out;
     fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
     char *t = malloc((size_t)n + 1);
     if (!t) { fclose(f); return out; }
     size_t got = fread(t, 1, (size_t)n, f); t[got] = '\0'; fclose(f);
-    free(cache_path); free(cache_text);
-    cache_path = sp_xstrdup(path); cache_text = t;
+    free(cg->why_path); free(cg->why_text);
+    cg->why_path = sp_xstrdup(path); cg->why_text = t;
   }
-  const char *p = cache_text; int at = 1;
+  const char *p = cg->why_text; int at = 1;
   while (at < ln && *p) { if (*p == '\n') at++; p++; }
   for (int i = 0; i < col && *p && *p != '\n'; i++) p++;
   const char *e = p;
@@ -30089,10 +30176,15 @@ static int range_rat_walk_dyn_def(Compiler *c) {
   return 0;
 }
 int range_rat_walk(Compiler *c, int rn) {
-  static Compiler *for_c; static unsigned char *mark; static int cap;
+  CodegenCaches *cg = cg_caches(c);
   const NodeTable *nt = c->nt;
-  if (for_c != c) {
-    for_c = c; free(mark); cap = nt->count; mark = sp_xcalloc((size_t)cap + 1, 1);
+  if (!cg->range_rat_built) {
+    cg->range_rat_built = 1;
+    free(cg->range_rat_mark);
+    cg->range_rat_cap = nt->count;
+    cg->range_rat_mark = sp_xcalloc((size_t)cg->range_rat_cap + 1, 1);
+    int cap = cg->range_rat_cap;
+    unsigned char *mark = cg->range_rat_mark;
     signed char own[sizeof range_rat_walk_names / sizeof *range_rat_walk_names];
     int each_own = range_rat_walk_own(c, "each") || range_rat_walk_dyn_def(c) ||
                    range_rat_walk_own_def(c, "Integer", "succ") || range_rat_walk_own_def(c, "Integer", "<=>");
@@ -30123,7 +30215,7 @@ int range_rat_walk(Compiler *c, int rn) {
     }
     free(dropped);
   }
-  return rn >= 0 && rn < cap && mark[rn];
+  return rn >= 0 && rn < cg->range_rat_cap && cg->range_rat_mark[rn];
 }
 
 static void reject_range_rational_bound(Compiler *c) {
@@ -33320,13 +33412,14 @@ int record_pp_skips_inspect(Compiler *c, int site, int cid) {
    its own #inspect (record_pp_skips_inspect). Then the program's own
    #inspect, #to_s and #message clear sp_pp_printing while they run. */
 int pp_prints_by_rt(Compiler *c) {
-  static Compiler *at; static int ncls = -1, val;
-  if (at == c && ncls == c->nclasses) return val;
-  at = c; ncls = c->nclasses;
-  val = cplan_builtin_inspect_hook(c, CORE_ARRAY) >= 0 ||
-        cplan_builtin_inspect_hook(c, CORE_HASH) >= 0;
+  CodegenCaches *cg = cg_caches(c);
+  if (cg->pp_rt_ncls == c->nclasses) return cg->pp_rt_val;
+  cg->pp_rt_ncls = c->nclasses;
+  int val = cplan_builtin_inspect_hook(c, CORE_ARRAY) >= 0 ||
+            cplan_builtin_inspect_hook(c, CORE_HASH) >= 0;
   if (!val && an_calls_named_first(c, "pp") >= 0)
     for (int i = 0; i < c->nclasses && !val; i++) val = record_pp_skips_inspect(c, -1, i);
+  cg->pp_rt_val = val;
   return val;
 }
 /* The arm of those hooks for a builtin class or module value (Integer,
@@ -33407,11 +33500,13 @@ int builtin_display_has(Compiler *c, const char *cls, int inspect) {
   return 0;
 }
 int builtin_display_any(Compiler *c) {
-  static Compiler *at; static int ncls = -1, nsc = -1, val;
-  if (at == c && ncls == c->nclasses && nsc == c->nscopes) return val;
-  at = c; ncls = c->nclasses; nsc = c->nscopes; val = 0;
+  CodegenCaches *cg = cg_caches(c);
+  if (cg->bi_disp_ncls == c->nclasses && cg->bi_disp_nsc == c->nscopes) return cg->bi_disp_val;
+  cg->bi_disp_ncls = c->nclasses; cg->bi_disp_nsc = c->nscopes;
+  int val = 0;
   for (int r = 0; builtin_display_rows[r].cls && !val; r++)
     val = builtin_display_mi(c, r, 0) >= 0 || builtin_display_mi(c, r, 1) >= 0;
+  cg->bi_disp_val = val;
   return val;
 }
 static void emit_builtin_display_hook(Compiler *c, Buf *b) {
@@ -35572,19 +35667,27 @@ char *codegen_program(const NodeTable *nt) {
   return b.p;
 }
 
-void codegen_caches_free(const Compiler *c) {
+void codegen_caches_free(Compiler *c) {
   if (!c) return;
-  if (g_fi_nt == c->nt) {
-    free(g_fi_state); g_fi_state = NULL;
-    g_fi_nscopes = 0; g_fi_nt = NULL;
-  }
-  if (g_fi_nm_scopes == c->scopes) {
-    free(g_fi_nm_head); free(g_fi_nm_next); free(g_fi_nm_tail);
-    g_fi_nm_head = g_fi_nm_next = g_fi_nm_tail = NULL;
-    g_fi_nm_nb = 0; g_fi_nm_nscopes = -1; g_fi_nm_scopes = NULL;
-  }
-  if (g_sjn_nt == c->nt) {
-    free(g_sjn_state); g_sjn_state = NULL;
-    g_sjn_nscopes = 0; g_sjn_nt = NULL;
+  if (c->cg_caches) {
+    CodegenCaches *cg = c->cg_caches;
+    bvn_clear(cg);
+    free(cg->pvol_names);
+    free(cg->cm_selfcls);
+    free(cg->decide_site);
+    free(cg->fi_state);
+    free(cg->fi_nm_head); free(cg->fi_nm_next); free(cg->fi_nm_tail);
+    free(cg->fi_al_nm); free(cg->fi_al_cls);
+    fi_memo_reset(cg, 0);
+    free(cg->fi_dseen);
+    free(cg->sjn_state);
+    free(cg->wb_cls_slot);
+    free(cg->respelled_n); free(cg->respelled_list); free(cg->respelled_ans);
+    wb_ref_clear(cg);
+    free(cg->size_own);
+    free(cg->why_path); free(cg->why_text);
+    free(cg->range_rat_mark);
+    free(cg);
+    c->cg_caches = NULL;
   }
 }

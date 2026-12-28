@@ -2251,6 +2251,8 @@ typedef struct {
     long arm_copies;   /* arms of the names with more than one */
     const NodeTable *nt;
   } mih;
+  struct CodegenCaches *cg_caches;           /* lazy per-Compiler caches (codegen.c) */
+  struct CodegenCallCaches *cg_call_caches;  /* lazy per-Compiler caches (codegen_call.c) */
   /* the classes a boxed receiver can be an instance of, per call, and the
      name indexes the walk that answers it reads (analyze_scope.c's
      poly_ivar_set_reaches), built on first use and freed with the compiler */
@@ -2719,8 +2721,8 @@ void dsn_free(Compiler *c);
 void ic_free(Compiler *c);   /* implicit_calls.c */
 void yvt_free(Compiler *c);  /* analyze_util.c */
 void codegen_util_caches_free(const Compiler *c);  /* codegen_util.c */
-void codegen_caches_free(const Compiler *c);       /* codegen.c */
-void codegen_call_caches_free(const Compiler *c);  /* codegen_call.c */
+void codegen_caches_free(Compiler *c);             /* codegen.c */
+void codegen_call_caches_free(Compiler *c);        /* codegen_call.c */
 void codegen_poly_plan_caches_free(const Compiler *c); /* codegen_poly_plan.c */
 void analyze_cls_caches_free(Compiler *c);         /* analyze_cls.c */
 void analyze_util_caches_free(Compiler *c);        /* analyze_util.c */

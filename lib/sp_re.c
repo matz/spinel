@@ -1553,7 +1553,8 @@ static void sp_re_scan_record_match(mrb_regexp_pattern *pat, sp_re_scan_it *it,
       it->kept_bin = (int)h->binary;
     }
   }
-  sp_re_set_last_match(pat, snap, caps, n);
+  if (pat) sp_re_set_last_match(pat, snap, caps, n);
+  else sp_re_set_lit_match(snap, caps[0], caps[1]);   /* (a String pattern) */
   it->kept_gen = hd ? sp_re_last_gen : 0;
   it->last_pos = it->pos;
   it->last_gen = sp_re_last_gen;
@@ -1623,6 +1624,7 @@ const char *sp_re_scan_next(mrb_regexp_pattern *pat, sp_re_scan_it *it) {
 /* ...and for a pattern only the run time knows: the next match as sp_re_scan_poly's element is, the whole
    match a String without groups, the row of groups with them. 0 past the last. */
 static sp_PolyArray *sp_re_scan_next_row_g(mrb_regexp_pattern *pat, sp_re_scan_it *it, int *grouped);
+static sp_RbVal sp_re_capture_box(const char *str, int start, int end);
 int sp_re_scan_next_box(mrb_regexp_pattern *pat, sp_re_scan_it *it, sp_RbVal *out) {
   int grouped = 0;
   sp_PolyArray *row = sp_re_scan_next_row_g(pat, it, &grouped);
@@ -1630,6 +1632,42 @@ int sp_re_scan_next_box(mrb_regexp_pattern *pat, sp_re_scan_it *it, sp_RbVal *ou
   /* (a match without groups: the row is the whole match alone) */
   *out = grouped ? sp_box_poly_array(row) : row->data[0];
   return 1;
+}
+/* ...and for a String pattern, its next occurrence in the String as it is then */
+static int sp_re_scan_next_str(const char *pat, sp_re_scan_it *it, sp_RbVal *out) {
+  sp_String *h = it->h;
+  if (!h) sp_nil_recv("scan");
+  SP_GC_ROOT(h); SP_GC_ROOT_STR(pat);
+  if (it->started && h->len != it->len) sp_raise_cls("RuntimeError", "string modified");
+  it->started = 1;
+  const char *str = h->data, *f = NULL;
+  size_t pl = sp_str_byte_len(pat), len = (size_t)h->len;
+  if (it->pos <= h->len) f = pl ? sp_bytestr(str + it->pos, len - (size_t)it->pos, pat, pl) : str + it->pos;
+  if (!f) {
+    it->pos = h->len + 1;
+    if (!sp_re_track_last) return 0;
+    /* (the last match stands while the String and the pattern are the ones that made it) */
+    if (it->found && it->last_gen == sp_re_last_gen && sp_re_scan_subject_same(it) &&
+        (size_t)(sp_re_caps[1] - sp_re_caps[0]) == pl && memcmp(str + sp_re_caps[0], pat, pl) == 0) return 0;
+    sp_re_clear_last_match();
+    if (it->found && it->last_pos <= h->len) {
+      f = pl ? sp_bytestr(str + it->last_pos, len - (size_t)it->last_pos, pat, pl) : str + it->last_pos;
+      if (f) sp_re_set_lit_match(str, (sp_int)(f - str), (sp_int)(f - str) + (sp_int)pl);
+    }
+    return 0;
+  }
+  int caps[2] = { (int)(f - str), (int)(f - str) + (int)pl };
+  it->found = 1;
+  if (sp_re_track_last) sp_re_scan_record_match(NULL, it, h, str, caps, 1);
+  *out = sp_re_capture_box(h->data, caps[0], caps[1]);
+  it->pos = pl ? caps[1] : f < str + len && !sp_str_is_binary(str) ? caps[0] + sp_utf8_advance(f) : caps[0] + 1;
+  it->data = h->data; it->len = h->len;
+  return 1;
+}
+/* A turn of a scan whose pattern is boxed, a Regexp or a String (sp_scan_pattern) */
+int sp_re_scan_next_boxed(sp_RbVal pat, sp_re_scan_it *it, sp_RbVal *out) {
+  if (pat.tag == SP_TAG_OBJ && pat.cls_id == SP_BUILTIN_REGEX) return sp_re_scan_next_box((mrb_regexp_pattern *)pat.v.p, it, out);
+  return sp_re_scan_next_str(sp_rbval_string_bytes(pat), it, out);
 }
 /* Each participating span makes its own mutable String, even when empty.
    Construct the handle directly from the byte span and its encoding. */

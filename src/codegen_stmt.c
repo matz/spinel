@@ -67,6 +67,23 @@ static int arg_static_nomethod(Compiler *c, int arg) {
   char msg[512];
   return unsup_message(c, arg, "call", g_cg.self.emitting_class_id, msg, sizeof msg) == CR_NOMETHOD;
 }
+/* See codegen_internal.h. */
+int operand_only_raises(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  for (int d = 0; d < 64; d++) {
+    node = nt_paren_single(nt, node);
+    if (node < 0 || nt_kind(nt, node) != NK_CallNode || repr_as_ty(c, node) != TY_UNKNOWN) return 0;
+    if (arg_static_nomethod(c, node)) return 1;
+    const char *nm = nt_str(nt, node, "name");
+    int recv = nt_ref(nt, node, "receiver"), argc = 0;
+    const int *argv = nt_call_args(nt, node, &argc);
+    if (!nm || recv < 0) return 0;
+    if (argc == 0 && is_unary_sign(nm)) node = recv;
+    else if (argc == 1 && is_arith_op(nm) && ty_is_int_or_float(repr_as_ty(c, recv))) node = argv[0];
+    else return 0;
+  }
+  return 0;
+}
 void emit_puts_one(Compiler *c, int arg, Buf *b, int indent) {
   /* a splat argument expands each element as its own argument */
   if (emit_splat_io(c, arg, "sp_splat_puts(", b, indent)) return;

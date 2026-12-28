@@ -2427,6 +2427,11 @@ static int emit_unresolved_text_into(Compiler *c, int node, Repr dest, const cha
     buf_printf(b, "((void)(%s), %s)", txt, (dest.handle) ? "(sp_String *)NULL" : raise_tail_value_c(c, target));
     is_tok = 1;
   }
+  /* A number's operator over a call that raises (`1 + a.zork`) is a C number, which another slot does not hold */
+  else if (!ty_is_untyped(target) && !ty_is_int_or_float(target) && operand_only_raises(c, node)) {
+    buf_printf(b, "((void)(%s), %s)", txt, (dest.handle) ? "(sp_String *)NULL" : raise_tail_value_c(c, target));
+    is_tok = 1;
+  }
   /* An untyped if or ternary is emitted boxed (its arms, a dispatch through
      method_missing and the NoMethodError of the call it stands for, settle
      no type): its sp_RbVal, unboxed into the typed slot */

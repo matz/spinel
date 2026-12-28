@@ -15554,6 +15554,11 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
     return 1;
   }
   if (emit_eq_builtin_tail_arms(c, id, nt, recv, argv[0], rt, a0r, a0, eq, b)) return 1;
+  /* (an operand that raises: nothing is compared) */
+  if (recv >= 0 && (operand_only_raises(c, argv[0]) || operand_only_raises(c, recv))) {
+    emit_voided_effects(c, recv, argv[0], 0, b);
+    return 1;
+  }
   unsupported(c, id, "equality");
   return 0;
 }

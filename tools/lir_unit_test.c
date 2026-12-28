@@ -376,6 +376,92 @@ static void lir_test_two_entries(LirTally *t) {
   lir_func_free(fn);
 }
 
+/* CFG simplification: jump threading, return folding, dead block removal,
+   nested joins, empty rings, and loop-first RPO ordering. */
+static void lir_test_simplify(LirTally *t) {
+  /* 1. Thread empty forwarding blocks, fold bare return block, drop dead block. */
+  LirFunc *fn = lir_func_new("join");
+  lir_set_ret_type(fn, LIR_INT);
+  int flag = lir_local(fn, LIR_BOOL, "lv_flag", 1);
+  for (int b = 0; b < 5; b++) lir_block(fn, NULL, 0);
+  int join = lir_block(fn, (int[]){ LIR_INT }, 1);
+  int out = lir_block(fn, (int[]){ LIR_INT }, 1);
+  int one = lir_const_int(fn, 0, 1, -1), two = lir_const_int(fn, 0, 2, -1);
+  lir_branch(fn, 0, lir_load(fn, 0, flag, -1), 1, 2, -1);
+  lir_jump(fn, 1, 3, NULL, 0);
+  lir_jump(fn, 2, join, &two, 1);
+  lir_jump(fn, 3, join, &one, 1);
+  lir_return(fn, 4, one, -1); /* unreachable */
+  int joined = lir_block_param(fn, join, 0);
+  int sum = lir_binop(fn, join, LIR_ADD, "sp_int_add", joined, joined, -1);
+  lir_jump(fn, join, out, &sum, 1);
+  lir_return(fn, out, lir_block_param(fn, out, 0), -1);
+  lir_simplify(fn);
+  lir_expect(t, "threading verify", lir_verify(fn), NULL);
+  lir_expect_int(t, "threading nblocks", fn->nblocks, 2);
+  lir_expect_int(t, "threading edge target", fn->blocks[0].term.edge.target, 1);
+  lir_expect_int(t, "threading other target", fn->blocks[0].term.other.target, 1);
+  lir_expect_int(t, "threading edge arg", lir_edge_args(fn, &fn->blocks[0].term.edge)[0], one);
+  lir_expect_int(t, "threading other arg", lir_edge_args(fn, &fn->blocks[0].term.other)[0], two);
+  lir_expect_int(t, "threading folded ret kind", (int)fn->blocks[1].term.kind, (int)LIR_RETURN);
+  lir_expect_int(t, "threading folded ret val", fn->blocks[1].term.value, sum);
+  lir_func_free(fn);
+
+  /* 2. Nested joins feeding a return fold all the way back to both arms. */
+  fn = lir_func_new("nested");
+  lir_set_ret_type(fn, LIR_INT);
+  flag = lir_local(fn, LIR_BOOL, "lv_flag", 1);
+  for (int b = 0; b < 3; b++) lir_block(fn, NULL, 0);
+  int inner = lir_block(fn, (int[]){ LIR_INT }, 1), outer = lir_block(fn, (int[]){ LIR_INT }, 1);
+  one = lir_const_int(fn, 0, 1, -1); two = lir_const_int(fn, 0, 2, -1);
+  lir_branch(fn, 0, lir_load(fn, 0, flag, -1), 1, 2, -1);
+  lir_poll(fn, 1, "sp_poll()", -1);
+  lir_jump(fn, 1, inner, &one, 1);
+  lir_poll(fn, 2, "sp_poll()", -1);
+  lir_jump(fn, 2, inner, &two, 1);
+  joined = lir_block_param(fn, inner, 0);
+  lir_jump(fn, inner, outer, &joined, 1);
+  lir_return(fn, outer, lir_block_param(fn, outer, 0), -1);
+  lir_simplify(fn);
+  lir_expect(t, "nested joins verify", lir_verify(fn), NULL);
+  lir_expect_int(t, "nested joins nblocks", fn->nblocks, 3);
+  lir_expect_int(t, "nested joins b1 ret", (int)fn->blocks[1].term.kind, (int)LIR_RETURN);
+  lir_expect_int(t, "nested joins b1 val", fn->blocks[1].term.value, one);
+  lir_expect_int(t, "nested joins b2 ret", (int)fn->blocks[2].term.kind, (int)LIR_RETURN);
+  lir_expect_int(t, "nested joins b2 val", fn->blocks[2].term.value, two);
+  lir_func_free(fn);
+
+  /* 3. Empty endless ring collapses to one self-looping block. */
+  fn = lir_func_new("ring");
+  for (int b = 0; b < 4; b++) lir_block(fn, NULL, 0);
+  for (int b = 0; b < 4; b++) lir_jump(fn, b, b == 3 ? 1 : b + 1, NULL, 0);
+  lir_simplify(fn);
+  lir_expect(t, "empty ring verify", lir_verify(fn), NULL);
+  lir_expect_int(t, "empty ring nblocks", fn->nblocks, 2);
+  lir_expect_int(t, "empty ring b0->b1", fn->blocks[0].term.edge.target, 1);
+  lir_expect_int(t, "empty ring b1->b1", fn->blocks[1].term.edge.target, 1);
+  lir_func_free(fn);
+
+  /* 4. Loop body (true edge) is ordered ahead of exit (false edge). */
+  fn = lir_func_new("order");
+  for (int b = 0; b < 4; b++) lir_block(fn, NULL, 0);
+  int truth = lir_const_bool(fn, 0, 1, -1);
+  lir_jump(fn, 0, 1, NULL, 0);
+  lir_branch(fn, 1, truth, 3, 2, -1);
+  lir_poll(fn, 2, "sp_after()", -1);
+  lir_return_void(fn, 2, -1);
+  lir_poll(fn, 3, "sp_poll()", -1);
+  lir_jump(fn, 3, 1, NULL, 0);
+  lir_simplify(fn);
+  lir_expect(t, "order verify", lir_verify(fn), NULL);
+  lir_expect_int(t, "order nblocks", fn->nblocks, 4);
+  lir_expect_int(t, "order true->b2", fn->blocks[1].term.edge.target, 2);
+  lir_expect_int(t, "order false->b3", fn->blocks[1].term.other.target, 3);
+  lir_expect_int(t, "order b2 jumps back to b1", fn->blocks[2].term.edge.target, 1);
+  lir_expect_int(t, "order b3 returns", (int)fn->blocks[3].term.kind, (int)LIR_RETURN_VOID);
+  lir_func_free(fn);
+}
+
 
 int main(void) {
   LirTally t = { 0, 0 };
@@ -383,6 +469,7 @@ int main(void) {
   lir_test_types_and_placing(&t);
   lir_test_verify(&t);
   lir_test_two_entries(&t);
+  lir_test_simplify(&t);
   printf("lir-unit-test: %d checks, %d failed\n", t.nchecks, t.nfailed);
   return t.nfailed ? 1 : 0;
 }

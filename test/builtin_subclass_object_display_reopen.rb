@@ -21,3 +21,11 @@ puts "#{S.new("q")}"
 p E.new("m")
 p Plain.new
 puts Plain.new
+# puts of a value typed as one of these classes
+class KE < KeyError; end
+puts E.new("e1")
+puts KE.new("k1")
+$stdout.puts E.new("e2")
+puts A.new([5, 6])
+puts H[7, 8]
+puts S.new("s2")

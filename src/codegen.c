@@ -20350,12 +20350,16 @@ static void emit_obj_to_str_bridge(Compiler *c, Buf *b) {
 }
 /* See codegen_internal.h. */
 int obj_root_display_scope(Compiler *c, int site, int k, int inspect) {
+  /* (a class below a builtin that answers the name ahead of Object, `class A < Array`, takes the builtin's) */
+  if (k >= 0 && builtin_id_below_object_answers(class_builtin_parent(c, k), inspect ? "inspect" : "to_s")) return -1;
+  return obj_root_display_reached(c, site, k, inspect);
+}
+/* See codegen_internal.h. */
+int obj_root_display_reached(Compiler *c, int site, int k, int inspect) {
   int oc = comp_core_class(c, CORE_OBJECT);
   if (oc < 0 || k == oc || k < 0 || comp_ty_value_obj(c, ty_object(k))) return -1;
   int def = -1;
   if (display_method_scope(c, site, k, inspect, &def) >= 0) return -1;
-  /* (a class below a builtin that answers the name ahead of Object, `class A < Array`, takes the builtin's) */
-  if (builtin_id_below_object_answers(class_builtin_parent(c, k), inspect ? "inspect" : "to_s")) return -1;
   MethodLookup ml = { .def_class = -1 };
   int om = call_target(c, site, oc, inspect ? "inspect" : "to_s", 0, &ml);
   return om >= 0 && c->scopes[om].class_id == oc && !c->scopes[om].yields && c->scopes[om].nparams == 0 &&

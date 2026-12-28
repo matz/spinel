@@ -1384,6 +1384,81 @@ static int lr_defers(Compiler *c, const int *par, int p) {
 
 static void lr_chain_bump_gen(LoadRecord *r);
 static int elab_static_req_target(const NodeTable *nt, int ld);
+/* Does the code under n, which runs while its file loads, only declare: modules, classes with no superclass (whose
+   `inherited` hook would run), defs, constants of literals, the words about methods, and loads by a path written out
+   (each file named goes on stack, once by stamp)? Nothing of it calls a method of the program's, and no def's body
+   runs. */
+typedef struct { int *stamp, *stack, ns, ask; } FileAsk;
+static int elab_load_declares(const NodeTable *nt, FileAsk *a, int n) {
+  if (n < 0) return 1;
+  int m = 0;
+  const int *v = NULL;
+  switch (nt_kind(nt, n)) {
+    case NK_DefNode: return nt_ref(nt, n, "receiver") < 0 || nt_kind(nt, nt_ref(nt, n, "receiver")) == NK_SelfNode;
+    case NK_IntegerNode: case NK_FloatNode: case NK_StringNode: case NK_SymbolNode:
+    case NK_NilNode: case NK_TrueNode: case NK_FalseNode: case NK_SelfNode: return 1;
+    case NK_ProgramNode: return elab_load_declares(nt, a, nt_ref(nt, n, "statements"));
+    case NK_StatementsNode: v = nt_arr(nt, n, "body", &m); break;
+    case NK_ArrayNode: v = nt_arr(nt, n, "elements", &m); break;
+    case NK_ModuleNode: return elab_load_declares(nt, a, nt_ref(nt, n, "body"));
+    case NK_ClassNode: return nt_ref(nt, n, "superclass") < 0 && elab_load_declares(nt, a, nt_ref(nt, n, "body"));
+    case NK_ConstantWriteNode: return elab_load_declares(nt, a, nt_ref(nt, n, "value"));
+    case NK_CallNode: {
+      const char *nm = nt_str(nt, n, "name");
+      int recv = nt_ref(nt, n, "receiver");
+      if (!nm || nt_ref(nt, n, "block") >= 0) return 0;
+      if (recv >= 0) return sp_streq(nm, "freeze") && nt_kind(nt, recv) != NK_CallNode && elab_load_declares(nt, a, recv);
+      if (!is_attr_name(nm) && !visibility_of_name(nm)) return 0;
+      v = nt_call_args(nt, n, &m);
+      break;
+    }
+    case NK_LoadNode: {
+      int t = elab_static_req_target(nt, n);
+      if (t < 0) return 0;
+      if (a->stamp[t] != a->ask) { a->stamp[t] = a->ask; a->stack[a->ns++] = t; }
+      return 1;
+    }
+    default: return 0;
+  }
+  for (int i = 0; i < m; i++)
+    if (!elab_load_declares(nt, a, v[i])) return 0;
+  return 1;
+}
+/* Has file t, which a require at file f's head names, run whole by the end of that require, whoever loads f: do it and
+   the files it loads only declare (elab_load_declares), f none of them? Another may load f in the middle of its own
+   run (`loop.rb` requiring its user, or calling a method that does), its classes yet to be made. */
+static int elab_head_req_first(const NodeTable *nt, FileAsk *a, int t, int f) {
+  if (!a->stamp) {
+    a->stamp = sp_xcalloc((size_t)nt_nroots(nt), sizeof(int));
+    a->stack = sp_xmalloc(sizeof(int) * (size_t)nt_nroots(nt));
+  }
+  a->ask++;
+  a->ns = 0;
+  a->stamp[t] = a->ask;
+  a->stack[a->ns++] = t;
+  while (a->ns > 0) {
+    int u = a->stack[--a->ns];
+    if (u == f || !elab_load_declares(nt, a, nt_root(nt, u))) return 0;
+  }
+  return 1;
+}
+/* A region for file f, which no load places, after one for each such file the requires at its head name and that run
+   whole there (elab_head_req_first): the walk knows their classes in f. Not for a require after
+   another statement, whose file may reopen a class f makes. */
+static void elab_unplaced_file(ElabWalk *w, int f, FileAsk *a) {
+  const NodeTable *nt = w->c->nt;
+  if (w->entered[f] || nt_root(nt, f) < 0) return;
+  int st = prog_root_stmts(w->c, f);
+  for (int k = 0; st >= 0; k++) {   /* (the walk may move the list) */
+    int n = 0;
+    const int *v = nt_arr(nt, st, "body", &n);
+    int t = k < n ? elab_static_req_target(nt, v[k]) : -1;
+    if (t < 0) break;
+    if (!w->entered[t] && elab_head_req_first(nt, a, t, f)) elab_unplaced_file(w, t, a);
+  }
+  w->region = w->r->nregion++;
+  elab_file(w, f, NULL);
+}
 /* The record's statements, walked from the roots (reg: by the scope walk,
    registering as it goes), then every other node's point */
 static void elab_points_walk(Compiler *c, int reg) {
@@ -1405,8 +1480,9 @@ static void elab_points_walk(Compiler *c, int reg) {
   for (int f = 0; f < r->nsite_load; f++) r->site_load[f] = -1, r->site_cut[f] = 0;
   if (reg) r->walk = &w;
   elab_file(&w, 0, NULL);
-  for (int f = 1; f < nroots; f++)   /* the files no load places, a region each */
-    if (!w.entered[f] && nt_root(nt, f) >= 0) { w.region = r->nregion++; elab_file(&w, f, NULL); }
+  FileAsk ask = { 0 };
+  for (int f = 1; f < nroots; f++) elab_unplaced_file(&w, f, &ask);   /* the files no load places, a region each */
+  free(ask.stamp); free(ask.stack);
   r->walk = NULL;
   if (reg) t0 = sp_timing_now();   /* the walk is the registration's; the map's own cost from here */
   lr_fit(r, nt->count);

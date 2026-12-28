@@ -5589,6 +5589,11 @@ static int an_reopen_head_call(Compiler *c, int id, int recv, TyKind *out) {
     return 0;
   }
   else if (cplan_root_reopen_call(c, id, &p)) *out = an_root_reopen_call(c, id, &p);
+  else if (ty_is_object(hrt) && !is_writer_name(name) && cplan_plan_root_switch(c, &p, ty_object_class(hrt))) {
+    TyKind sret = dispatch_ret_over(c, ty_object_class(hrt), name, 0, p.mi,
+                                    an_user_call(c, id, p.mi, UC_INST, ty_object_class(hrt)), id);
+    *out = !c->an.infer_ignore_brk && call_breaks(c, id) ? TY_POLY : sret;
+  }
   else return 0;
   return 1;
 }
@@ -5766,7 +5771,10 @@ TyKind an_user_call(Compiler *c, int id, int mi, int via, int owner_ci) {
   /* (so is a method whose `&b` a block of its body reads, which no call
      splices: the clone takes its parameters boxed, and answers what they
      make, `table.keys` of a boxed Hash a general Array) */
-  int pf = (via == UC_REOPEN || c->scopes[mi].blk_captured) && c->scopes[mi].yields ? scope_proc_form_of(c, mi) : -1;
+  /* (and so is a root method that is the default arm of a switch on class owner_ci, cplan_self_root_override) */
+  int root_arm = via == UC_INST && owner_ci >= 0 && owner_ci != c->scopes[mi].class_id &&
+                 (c->scopes[mi].class_id < 0 || c->scopes[mi].class_id == comp_core_class(c, CORE_OBJECT));
+  int pf = (via == UC_REOPEN || root_arm || c->scopes[mi].blk_captured) && c->scopes[mi].yields ? scope_proc_form_of(c, mi) : -1;
   return method_call_ret(c, pf >= 0 ? pf : mi, id);
 }
 
@@ -13752,8 +13760,12 @@ static int an_bare_type(Compiler *c, int id, const char *name, TyKind *out) {
   if (cplan_bare_raises_at(c, id, ie_class_of(c, id))) return *out = TY_POLY, 1;
   if (recv >= 0) return 0;
   int vis = nt_vis_enforce(nt, id);
-  if (vis || nt_ref(nt, id, "block") >= 0) return 0;
+  if (vis) return 0;
+  /* (with a block, only the switch on self's class below is typed here) */
+  const Scope *ksc = nt_ref(nt, id, "block") >= 0 ? comp_scope_of(c, id) : NULL;
+  if (nt_ref(nt, id, "block") >= 0 && (!ksc || ksc->class_id < 0 || !cplan_class_has_below(c, ksc->class_id))) return 0;
   int bmi = call_target(c, id, -1, name, CT_TOP | CT_INCLUDED, NULL);
+  if (ksc && (bmi < 0 || c->scopes[bmi].class_id >= 0 || !cplan_self_root_override(c, id, ksc->class_id, bmi))) return 0;
   int bvia = bmi >= 0 && c->scopes[bmi].class_id >= 0 && !c->scopes[bmi].is_cmethod ? UC_INCLUDED : UC_TOP;
   if (bmi >= 0) {
     Scope *bsc = comp_scope_of(c, id);
@@ -13770,8 +13782,10 @@ static int an_bare_type(Compiler *c, int id, const char *name, TyKind *out) {
        site and the definition disagreeing about the signature. */
     /* a top-level def a descendant of self's class overrides: the switch
        on self's class answers any of their returns (cplan_self_root_override) */
-    if (!shadowed && bvia == UC_TOP && bsc && biec < 0 && cplan_self_root_override(c, id, bcls, bmi))
-      return *out = dispatch_ret_over(c, bcls, name, 0, bmi, an_user_call(c, id, bmi, UC_INST, bcls), id), 1;
+    if (!shadowed && bvia == UC_TOP && bsc && biec < 0 && cplan_self_root_override(c, id, bcls, bmi)) {
+      TyKind sret = dispatch_ret_over(c, bcls, name, 0, bmi, an_user_call(c, id, bmi, UC_INST, bcls), id);
+      return *out = !c->an.infer_ignore_brk && call_breaks(c, id) ? TY_POLY : sret, 1;
+    }
     if (!shadowed && !(bmi < c->nscopes && c->scopes[bmi].yields))
       return *out = an_user_call(c, id, bmi, bvia, bvia == UC_TOP ? -1 : c->scopes[bmi].class_id), 1;
   }
@@ -17043,6 +17057,8 @@ static TyKind infer_super(Compiler *c, int id) {
   }
   /* (a yielding shadow is spliced as a parent is) */
   an_user_call_record(c, id, mi, UC_SUPER, ml.from);
+  /* (the stand-in behind a late mixin runs a yielding method of Object's in its proc form, whose value is boxed) */
+  if (st->super_behind && c->scopes[mi].yields && !s->is_cmethod && c->scopes[mi].class_id == comp_core_class(c, CORE_OBJECT)) return TY_POLY;
   return brk ? TY_POLY : super_target_ret(c, s, mi, id);
 }
 /* An exec or eval call on the own self of a class method or a class body,

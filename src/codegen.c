@@ -23043,10 +23043,15 @@ static void emit_super_class_object_target(Compiler *c, int id, Scope *s, int mi
   emit_super_call_tail(c, id, s, mi, 1, b);
 }
 
+/* Does super node id stand in the default of a parameter of s? */
+static int super_in_default(Compiler *c, int id, const Scope *s) {
+  for (int i = 0; s->pdefault && i < s->nparams; i++)
+    if (s->pdefault[i] >= 0 && nt_subtree_contains(c->nt, s->pdefault[i], id)) return 1;
+  return 0;
+}
 static void emit_super_instance_target(Compiler *c, int id, Scope *s, int mi, Buf *b) {
-  int defcls = c->scopes[mi].class_id;
-  int pf = defcls >= 0 && class_is_exc_reopen(c, defcls) ? scope_proc_form_of(c, mi) : -1;
-  if (pf >= 0) {
+  int defcls = c->scopes[mi].class_id, pf = scope_proc_form_of(c, mi);
+  if (pf >= 0 && defcls >= 0 && class_is_exc_reopen(c, defcls)) {
     Buf call = {0};
     buf_printf(&call, "%s((sp_Exception *)%s", mc_method(c, &c->scopes[pf]), g_cg.self.self);
     emit_super_call_tail(c, id, s, pf, 1, &call);
@@ -23054,6 +23059,27 @@ static void emit_super_instance_target(Compiler *c, int id, Scope *s, int mi, Bu
     free(call.p);
     return;
   }
+  /* (the stand-in behind a mixin that runs late, `= super`, answers what the proc form does) */
+  int from = proc_form_source(c, (int)(s - c->scopes));
+  if (pf >= 0 && defcls >= 0 && (from >= 0 ? &c->scopes[from] : s)->super_behind && repr_self_boxed(c, pf)) {
+    Buf call = {0};
+    buf_printf(&call, "%s(", mc_method(c, &c->scopes[pf]));
+    emit_reopen_self_boxed(c, s, &call);
+    emit_super_call_tail(c, id, s, pf, 1, &call);
+    emit_reopen_pf_result(c, id, pf, call.p, b);
+    free(call.p);
+    return;
+  }
+  /* (a yielding method of Object's, or a top-level def, has no function but its proc form) */
+  if (pf >= 0 && super_in_default(c, id, s)) {   /* (a default is filled in at the call, which has no block of the method's) */
+    emit_super_unsupported(c, id, "a super in a parameter's default, into a yielding method of Object's", NULL, b);
+    return;
+  }
+  if (pf >= 0 && !cplan_super_dropped(c, id)) {
+    emit_super_unsupported(c, id, "a super whose value is read, or with a block of its own, into a yielding method of Object's", NULL, b);
+    return;
+  }
+  if (pf >= 0) mi = pf;
   buf_printf(b, "%s(", mc_method(c, &c->scopes[mi]));
   /* A top-level def takes no self. */
   if (defcls < 0) {

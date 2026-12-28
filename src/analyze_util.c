@@ -5,6 +5,7 @@
 #include "implicit_calls.h"
 #include "method_table_check.h"
 #include "value_origin.h"
+#include "repr.h"
 #include <errno.h>
 #include <limits.h>
 
@@ -8624,7 +8625,8 @@ static int send_reopen_owns(Compiler *c, int call, const char *bc, const char *n
     int mi = call_target(c, call, k, name, 0, NULL);
     if (mi >= 0) {
       int d = c->scopes[mi].def_node;
-      return d >= 0 && def_in_parsed_class_body(c, d) && elab_def_before_call(c, call, d);
+      /* (a `super` in that method keeps the top-level def too: the send's plan does not follow the chain above it) */
+      return d >= 0 && !scope_calls_super(c, mi) && def_in_parsed_class_body(c, d) && elab_def_before_call(c, call, d);
     }
   }
   return 0;
@@ -8705,6 +8707,9 @@ int send_blind_recv_owns(Compiler *c, int call, int recv, TyKind srt, const char
      the reopened class's method and raise NoMethodError. */
   const TyTraits *tr = ty_traits_of(srt);
   if (tr && tr->null_is_nil && !nil_fact_tracked(srt)) return 0;
+  /* (so does an Integer or a Float that may be nil, `[1].find { }`: its may-nil form comes from its type, the same in
+     both passes, and nil has no method of a reopened Numeric) */
+  if (!nil_fact_tracked(srt) && repr_of(c, recv).may_nil) return 0;
   return send_reopen_owns(c, call, bc, name);
 }
 

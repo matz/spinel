@@ -19661,7 +19661,11 @@ static void emit_obj_inspect_dispatch(Compiler *c, Buf *b) {
       buf_printf(b, "    case %d: return sp_box_str_new(%s_inspect((%s *)p));\n", i, at, at);
       continue;
     }
-    continue;
+    /* (a blank slate's method_missing may answer to_s, which is not asked here: the default text, not the
+       NoMethodError of one that lacks both) */
+    if (class_is_blank_slate(c, i) && cplan_class_kernel(c, i) == KERN_LACKS &&
+        !cplan_class_answers_universal(c, i, "to_s") && cplan_has_method_missing(c, -1, i, 0))
+      buf_printf(b, "    case %d: return sp_box_str_new(sp_obj_to_s_fallback(sp_box_obj(p, %d)));\n", i, i);
   }
   buf_puts(b, "    default: *found = 0; return sp_box_nil();\n  }\n}\n");
   /* user #to_int / #to_str bridges: the runtime's implicit-conversion sites

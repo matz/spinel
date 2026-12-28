@@ -3339,6 +3339,7 @@ static inline sp_RbVal sp_poly_check_str_box(sp_RbVal v) {
   if (sp_root_conv_fn && v.tag != SP_TAG_CLASS && sp_root_conv(v, 1, &r)) return r;
   return sp_box_nil();
 }
+int sp_poly_lacks_to_s(sp_RbVal v);   /* lib/sp_poly_cold.c */
 static inline sp_RbVal sp_kernel_string_to_s_result(sp_RbVal v, sp_RbVal s) {
   SP_GC_ROOT_RBVAL(s);
   if (!sp_strface_b_box(s))
@@ -3350,6 +3351,9 @@ static inline sp_RbVal sp_kernel_string(sp_RbVal v) {
   SP_GC_ROOT_RBVAL(v);
   sp_RbVal s = sp_poly_check_str_box(v);
   if (!sp_poly_nil_p(s)) return s;
+  /* (a class with a method_missing has a text there, although it has no to_s) */
+  if (v.tag == SP_TAG_OBJ && sp_poly_lacks_to_s(v) && !sp_user_display_box(v, 0, &s))
+    sp_raise_cls("TypeError", sp_sprintf("can't convert %s into String", sp_poly_class_name(v)));
   return sp_kernel_string_to_s_result(v, sp_poly_to_s_box(v));
 }
 static SP_INLINE const char *sp_poly_check_str(sp_RbVal v) {

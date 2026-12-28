@@ -7508,8 +7508,8 @@ static void yields_self_through_blk(Compiler *c) {
       else if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode &&
                reads_own_blk_param(nt, s, nt_ref(nt, blk, "expression")) &&
                (recv < 0 || nt_kind(nt, recv) == NK_SelfNode)) {
-        for (int q = 0; q < c->nscopes; q++)
-          if (g_yso[q] && c->scopes[q].name && sp_streq(c->scopes[q].name, nm)) mask |= g_yso[q];
+        /* (the scopes of the name alone: asked of every scope, it was the calls that hand a block on times the scopes) */
+        for (int q = an_scopes_named_first(c, nm); q >= 0; q = an_scopes_named_next(c, nm, q)) mask |= g_yso[q];
       }
       int si = (int)(s - c->scopes);
       if (mask & ~g_yso[si]) { g_yso[si] |= mask; changed = 1; }

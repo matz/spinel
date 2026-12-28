@@ -17499,7 +17499,7 @@ static int vis_word_eval_class(Compiler *c, int id) {
    Object has no method of raises */
 static int emit_main_word_absent(Compiler *c, int id, int skip, const char *cw, Buf *b) {
   const NodeTable *nt = c->nt;
-  if (nt_ref(nt, id, "receiver") >= 0 || !cplan_runs_on_main(c, id) || word_in_sclass_body(c, id)) return 0;
+  if (nt_ref(nt, id, "receiver") >= 0 || !cplan_word_runs_on_main(c, id) || word_in_sclass_body(c, id)) return 0;
   int n = 0;
   const int *av = nt_call_args(nt, id, &n);
   av += skip, n -= skip;

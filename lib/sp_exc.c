@@ -2341,12 +2341,15 @@ static void sp_handler_stacks_unwind(void) {
     sp_brk_top--;
 }
 /* The quote closing the method name that opens at q1. A method name may hold
-   a quote (:"a'b"), so in a "... method 'NAME' for ..." message it is the last
-   one before " for " (" called for "), not the next one; elsewhere the next. */
+   a quote (:"a'b"), so in a "... method 'NAME' for ..." message it is the first
+   one before " for " (" called for "), not merely the next one; elsewhere the
+   next. The first, as the receiver's text follows and may hold the same words
+   (a class naming itself); a name holding them is staged by its raiser, which
+   has it (sp_nomethod_msg). */
 static const char *sp_exc_name_close(const char *msg, const char *q1) {
   const char *close = NULL;
   if (q1 - msg >= 7 && memcmp(q1 - 7, "method ", 7) == 0)
-    for (const char *p = q1 + 1; (p = strchr(p, '\'')); p++)
+    for (const char *p = q1 + 1; !close && (p = strchr(p, '\'')); p++)
       if (strncmp(p + 1, " for ", 5) == 0 || strncmp(p + 1, " called for ", 12) == 0) close = p;
   return close ? close : strchr(q1 + 1, '\'');
 }

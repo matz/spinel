@@ -34152,8 +34152,28 @@ static int lr_name_written(Compiler *c, const char *nm) {
 /* Is class j, nested in a namespace (`Views::Base`), out of reach of a bare read of its name whose lexical owner is
    in: in's path does not lie in j's namespace, and no include, prepend or extend of the program names the
    namespace's outermost module (which could bring its constants into an ancestor of the read's scope)? */
-static int lr_nested_out_of_reach(Compiler *c, int j, int in) {
-  const char *jp = class_ruby_name(c, j);
+static int lr_path_out_of_reach(Compiler *c, const char *jp, int in);
+static int lr_nested_out_of_reach(Compiler *c, int j, int in) { return lr_path_out_of_reach(c, class_ruby_name(c, j), in); }
+/* ...and may a header of the name nm that the record maps to no class yet (in a file the walk has not reached) make
+   one within that reach? */
+static int lr_unmapped_header_reached(Compiler *c, const char *nm, int in) {
+  const LoadRecord *r = c->lrec;
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (int i = lr_srcw_next(r, nt, nm, -1, 0); i >= 0; i = lr_srcw_next(r, nt, nm, i, 0)) {
+    int w = r->srcw[i].node, top = w;
+    if (w < 0 || !nt_is_class_or_mod_kind(nt_kind(nt, w)) || elab_header_class(c, w, NULL, NULL) >= 0) continue;
+    for (int p = par[w]; p >= 0; p = par[p]) if (nt_is_class_or_mod_kind(nt_kind(nt, p))) top = p;
+    const char *tn = class_def_name(nt, top);
+    if (!tn) return 1;
+    char path[600];
+    if (top == w) snprintf(path, sizeof path, "%s", tn);
+    else snprintf(path, sizeof path, "%s::%s", tn, nm);
+    if (!lr_path_out_of_reach(c, path, in)) return 1;
+  }
+  return 0;
+}
+static int lr_path_out_of_reach(Compiler *c, const char *jp, int in) {
   const char *sep = jp ? strstr(jp, "::") : NULL;
   if (!sep) return 0;
   const char *last = jp;
@@ -34245,6 +34265,7 @@ static int lr_ref_at(Compiler *c, int ref, int site, int *cls, const char **miss
       unreached = lr_nested_out_of_reach(c, j, in) ? 1 : -1;
     }
   int none_else = !scoped && unreached > 0 && ci < 0 && !lr_reopened(r, nm) && !lr_name_written(c, nm);
+  if (!scoped && ci < 0 && unreached >= 0 && lr_unmapped_header_reached(c, nm, in)) return ELAB_UNKNOWN;
   if (!none_else && ((ci >= 0 && (!kc || !kc->nopen)) || lr_reopened(r, nm) || !lr_const_seen(c, nm))) return ELAB_UNKNOWN;
   *miss = nm; *owner = in;
   return ELAB_NO;

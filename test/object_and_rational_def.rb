@@ -40,3 +40,17 @@ p [/a/, 1, "s"].map { |v| v.source }
 p [/a/, :a, "s", 5].map { |v| v.match?("a") }
 p [proc { |a| a }, 1, "s"].map { |v| v.arity }
 p [3r, 1, nil].map { |v| v.nil? }
+
+# the text of a value: the class's def for its own, Object's for what has none
+class Rational; def to_s = "r"; end
+class Regexp; def inspect = "x"; end
+class Object
+  def to_s = "o"
+  def inspect = "i"
+end
+puts 3r, 1, "s", Object.new
+p 3r.to_i, 3r.round(2), 3r.zero?, 2i.abs, 3r.to_s, 2i.to_s, /a/.source
+puts "#{3r} #{1} #{Object.new}"
+[3r, 1, Object.new].each { |v| puts v, "#{v}" }
+p(/a/, 1, Object.new, [/a/, 2i])
+puts [3r, Object.new, 1].join(",")

@@ -425,7 +425,7 @@ int cplan_builtin_overridden(Compiler *c, const char *cls, const char *name) {
     ClassInfo *ci = &c->classes[p[i].cls];
     if (ci->name && sp_streq(ci->name, cls)) return 1;
     /* a guard class's reopening moved onto Object (desugar_builtin_reopen_methods) stands for the class's own */
-    if (p[i].cls == comp_core_class(c, CORE_OBJECT) && root_guard_marked(c, name) && root_guard_admits(c, p[i].cls, name, cls)) return 1;
+    if (p[i].cls == comp_core_class(c, CORE_OBJECT) && root_guard_serves(c, p[i].cls, name, cls)) return 1;
     if (comp_class_is_module(c, ci) && cplan_module_put_ahead(c, p[i].cls)) return 1;
   }
   return 0;
@@ -1727,8 +1727,7 @@ static void cplan_root_reopen(Compiler *c, int call, const char *name, const cha
   /* (a call made of a yield or a `&x` runs the Proc, whatever `call` the program gives Proc) */
   if (call >= 0 && cls && sp_streq(cls, "Proc") && is_call_or_yield(name) && !nt_int(c->nt, call, "wr_call", 0)) return;
   /* (a guard class's own method, moved onto Object by desugar_builtin_reopen_methods, answers ahead of the builtin's) */
-  int guard_own = cls && root == CORE_OBJECT && comp_core_class(c, root) >= 0 && root_guard_marked(c, name) &&
-                  root_guard_admits(c, comp_core_class(c, root), name, cls);
+  int guard_own = cls && root == CORE_OBJECT && comp_core_class(c, root) >= 0 && root_guard_serves(c, comp_core_class(c, root), name, cls);
   if (!cls || (!guard_own && builtin_answers_ahead_of(cls, name, core_class_name(root)))) return;
   /* A call in a closure the record does not place has no place in the
      load: before the program's def it reaches the builtin's method, which
@@ -5491,7 +5490,7 @@ int cplan_numeric_reach(Compiler *c, int id, TyKind rt, const char *name) {
   int own = comp_core_class(c, core_of_type(rt));
   if (own >= 0 && call_target(c, id, own, name, CT_OWN, NULL) >= 0) return 0;
   if (numeric_behind_object_fold(c, name, rt == TY_RATIONAL)) return 0;
-  if (nc < 0 || (oc >= 0 && root_guard_marked(c, name) && root_guard_admits(c, oc, name, cls))) return 0;
+  if (nc < 0 || (oc >= 0 && root_guard_serves(c, oc, name, cls))) return 0;
   if (core_method_vis("Numeric", name, 1, NULL) > 0 && core_method_vis(cls, name, 1, NULL) == 0) return 0;
   if (numeric_builtin_ahead(c, name)) return 0;
   return !cplan_call_enforces_vis(c, id) || cplan_method_vis(c, id, nc, name, 0, NULL) == SP_VIS_PUBLIC;
@@ -12820,6 +12819,18 @@ int root_guard_classes(Compiler *c, const char *qm, const char **out) {
 }
 /* See call_plan.h. */
 int root_name_both(Compiler *c, const char *qm) { return c->both_names && sp_strset_has((const SpStrSet *)c->both_names, qm); }
+int root_guard_serves(Compiler *c, int oc, const char *qm, const char *cls) {
+  if (root_guard_marked(c, qm) && root_guard_admits(c, oc, qm, cls)) return 1;
+  /* (the other classes whose defs it may hold, Range, Hash, have rows of their own) */
+  static const char *const G[] = { "Regexp", "Proc", "Date", "DateTime", "Rational", "Complex", NULL };
+  int g = 0;
+  while (G[g] && !sp_streq(G[g], cls)) g++;
+  if (!G[g]) return 0;
+  const char *held[8];
+  int n = root_name_both(c, qm) ? root_guard_classes(c, qm, held) : 0;
+  for (int i = 0; i < n; i++) if (sp_streq(held[i], cls)) return 1;
+  return 0;
+}
 /* Is the method qm that program class cid's chain reaches Object's, moved from a guard class's reopening, so that an
    instance of cid is not one of its receivers? */
 int root_guard_hides(Compiler *c, int cid, const char *qm) {
@@ -28786,7 +28797,7 @@ static int numeric_object_key(Compiler *c, int numeric, int mi, const char *cls,
     if (p[i].mi < 0 && p[i].rdcls < 0) continue;
     const char *cn = c->classes[p[i].cls].name;
     if ((cn && sp_streq(cn, cls)) ||
-        (p[i].cls == obj && root_guard_marked(c, name) && root_guard_admits(c, obj, name, cls))) return -1;
+        (p[i].cls == obj && root_guard_serves(c, obj, name, cls))) return -1;
   }
   return numeric;
 }

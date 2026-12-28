@@ -21003,7 +21003,7 @@ static int interp_reopened_to_s_owners(Compiler *c, int *own) {
     int oc = comp_core_class(c, CORE_OBJECT);
     if (!own[k] && oc >= 0 && (interp_names[k] == CORE_REGEXP || interp_names[k] == CORE_RATIONAL || interp_names[k] == CORE_COMPLEX ||
                               interp_names[k] == CORE_PROC))
-      own[k] = root_guard_marked(c, "to_s") && root_guard_admits(c, oc, "to_s", core_class_name(interp_names[k]));
+      own[k] = root_guard_serves(c, oc, "to_s", core_class_name(interp_names[k]));
     any |= own[k];
   }
   return any;

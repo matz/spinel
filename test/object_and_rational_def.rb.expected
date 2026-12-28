@@ -10,3 +10,26 @@
 [:regexp, true, false, :object]
 [9, 4, 4]
 [:rational, :object, true]
+r
+1
+s
+o
+9
+92
+:rational
+9
+"r"
+"0+2i"
+"r"
+r 1 o
+r
+r
+1
+1
+o
+o
+x
+1
+i
+[x, (0+2i)]
+r,o,1

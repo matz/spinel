@@ -17287,7 +17287,8 @@ void emit_boxed_writer_arms_h(Compiler *c, const char *base, const char *nm,
                               const char *objp, const char *src, TyKind at, int at_h, int vnode,
                               int box_tv, int src_tv, int native_answer, int fresh, int back_tv,
                               int attr_only, int empty_lit, Buf *b) {
-  if (box_tv >= 0 && sp_streq(nm, "timeout=") && (!native_answer || at == TY_POLY)) {
+  /* (the general dispatch, which asks for the attributes' arms alone, writes its own: PCN_TIMEOUT_SET) */
+  if (box_tv >= 0 && !attr_only && sp_streq(nm, "timeout=") && (!native_answer || at == TY_POLY)) {
     int tf = ++g_tmp;
     buf_printf(b, " case SP_BUILTIN_IO: { sp_File *_t%d = (sp_File *)_t%d.v.p; ", tf, box_tv);
     emit_stat_handle_nomethod(tf, box_tv, nm, b);

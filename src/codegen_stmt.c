@@ -9064,16 +9064,60 @@ int program_builtin_may_to_str(Compiler *c) {
 static int program_names_to_str_symbol(Compiler *c) {
   return an_prog_names_method("to_str") || an_scopes_named_first(c, "method_missing") >= 0;
 }
-/* May a builtin element of a boxed match (`[3, "x"].any?(s)`, `grep`) have a to_str of the program's? Then
-   String#=== asks the element's ==, and Integer#== asks the pattern's. A to_str for a builtin, one made by an
-   alias or a computed name, or one a method_missing answers. Sets sp_builtin_to_str at start. (A Class element
-   with a class method to_str runs Object#==, which is false: the boxed path already answers that.) */
-int program_rt_may_to_str(Compiler *c) {
-  if (program_builtin_may_to_str(c) || an_prog_names_method("to_str")) return 1;
-  /* (a method_missing of a program class answers only for that class's objects, not for a builtin element) */
-  for (int s = an_scopes_named_first(c, "method_missing"); s >= 0; s = an_scopes_named_next(c, "method_missing", s)) {
+/* May a respond_to? or respond_to_missing? of the program's say yes to to_str for a value? Then String#=== asks
+   that value's ==. A hook made by an alias or a computed name may be anywhere. A hook of a program class answers
+   only for its objects: count it where that class or one below it makes objects. A class method hook answers for
+   the class. */
+static int program_respond_hook_may_answer(Compiler *c, int builtin_only) {
+  static const char *const hooks[] = { "respond_to?", "respond_to_missing?" };
+  for (int h = 0; h < 2; h++) {
+    if (an_prog_names_method(hooks[h])) return 1;
+    for (int s = an_scopes_named_first(c, hooks[h]); s >= 0; s = an_scopes_named_next(c, hooks[h], s)) {
+      int k = c->scopes[s].class_id;
+      if (k < 0 || k >= c->nclasses || class_is_builtin_reopen(c, k) || comp_class_is_module(c, &c->classes[k])) return 1;
+      if (builtin_only) continue;
+      if (c->scopes[s].is_cmethod || c->classes[k].instantiated) return 1;
+      int nd = 0;
+      const int *ds = comp_descendants(c, k, &nd);
+      for (int i = 0; i < nd; i++)
+        if (ds[i] >= 0 && ds[i] < c->nclasses && c->classes[ds[i]].instantiated) return 1;
+    }
+  }
+  return 0;
+}
+/* Is a method of this name defined where it may answer for a builtin value: in no program class, in a reopened
+   builtin or in a module? */
+static int program_name_on_builtin_side(Compiler *c, const char *nm) {
+  for (int s = an_scopes_named_first(c, nm); s >= 0; s = an_scopes_named_next(c, nm, s)) {
     int k = c->scopes[s].class_id;
     if (k < 0 || k >= c->nclasses || class_is_builtin_reopen(c, k) || comp_class_is_module(c, &c->classes[k])) return 1;
+  }
+  return 0;
+}
+/* May a builtin element of a boxed match (`[3, "x"].any?(s)`, `grep`) have a to_str of the program's? Then
+   String#=== asks the element's ==, and Integer#== asks the pattern's. A to_str for a builtin, one made by an
+   alias or a computed name, or one a method_missing or a respond_to? hook answers. Sets sp_builtin_to_str at
+   start. (A Class element with a class method to_str runs its class's ==: Object#==, which is false, unless the
+   program has a class method ==.) */
+int program_rt_may_to_str(Compiler *c) {
+  if (program_builtin_may_to_str(c) || an_prog_names_method("to_str")) return 1;
+  /* (a method_missing, respond_to? or respond_to_missing? of a program class answers only for that class's
+     objects, not for a builtin element) */
+  if (program_name_on_builtin_side(c, "method_missing") || program_respond_hook_may_answer(c, 1)) return 1;
+  /* (a Class element with a class method to_str: String#=== asks the element's ==. Where that class or one above
+     it has a class method ==, or the program has an == for a builtin, take the equality path, as before) */
+  for (int s = an_scopes_named_first(c, "to_str"); s >= 0; s = an_scopes_named_next(c, "to_str", s)) {
+    if (!c->scopes[s].is_cmethod) continue;
+    int k = c->scopes[s].class_id;
+    if (program_name_on_builtin_side(c, "==") || an_prog_names_method("==")) return 1;
+    for (int e = an_scopes_named_first(c, "=="); e >= 0; e = an_scopes_named_next(c, "==", e)) {
+      int k2 = c->scopes[e].class_id;
+      if (!c->scopes[e].is_cmethod || k2 < 0 || k2 >= c->nclasses) continue;
+      if (k2 == k) return 1;
+      int nd = 0;
+      const int *ds = comp_descendants(c, k2, &nd);
+      for (int i = 0; i < nd; i++) if (ds[i] == k) return 1;
+    }
   }
   return 0;
 }
@@ -9082,6 +9126,11 @@ int program_rt_may_to_str(Compiler *c) {
 static int when_subject_may_to_str(Compiler *c, int site, TyKind pt) {
   /* (a to_str made by an alias or answered by method_missing: any subject that is not a String may have it) */
   if (program_names_to_str_symbol(c)) return 1;
+  /* (a respond_to? hook: a boxed, unknown, object or Class subject may get its yes; a builtin subject only from
+     a hook for a builtin) */
+  if (program_respond_hook_may_answer(c, 1)) return 1;
+  if ((pt == TY_POLY || pt == TY_UNKNOWN || pt == TY_CLASS || ty_is_object(pt)) && program_respond_hook_may_answer(c, 0))
+    return 1;
   if (an_scopes_named_first(c, "to_str") < 0) return 0;
   if (pt == TY_POLY || pt == TY_UNKNOWN) return 1;
   if (program_builtin_may_to_str(c)) return 1;
@@ -9123,6 +9172,8 @@ static int emit_when_str_sub(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
   /* (a subject that may have a to_str of the program's: String#=== asks the subject's ==. Where s's class has an
      == of its own, the path below would call it, so refuse; else that path already answers as CRuby does) */
   if (!str_obj && pt != TY_STRING && when_subject_may_to_str(c, cond, pt)) {
+    /* (an Integer or Float subject's == asks s's == for a value that is no number: the path below does too) */
+    if (ty_is_numeric(pt)) return 0;
     MethodLookup em = { .def_class = -1 };
     if (cplan_implied_target(c, ic_operand_host(c, cond), cond, wcid, "==", 0, &em) < 0) return 0;
     unsupported_feature(c, cond, "a String subclass value with its own == as a case matcher where the subject may have the program's to_str");
@@ -9150,7 +9201,15 @@ static int emit_when_str_sub(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
     if (case_subject_oint(t, pt, oref, sizeof oref)) buf_printf(b, "(void)_t%d, _t%d == NULL && %s.nil", t, ta, oref);
     /* (a builtin handle that is NULL for nil, such as a Regexp or `$!`: a nil s matches a nil subject) */
     else if (ty_null_is_nil(pt)) buf_printf(b, "_t%d == NULL && _t%d == NULL", ta, t);
-    else buf_printf(b, "(void)_t%d, 0", t);
+    /* (else s matches the subject only where the subject is nil, such as a Symbol's nil: box it to ask) */
+    else {
+      int tb = ++g_tmp;
+      char sref2[24];
+      snprintf(sref2, sizeof sref2, "_t%d", t);
+      buf_printf(b, "_t%d == NULL && ({ sp_RbVal _t%d = ", ta, tb);
+      emit_boxed_text(c, pt, sref2, b);
+      buf_printf(b, "; _t%d.tag == SP_TAG_NIL; })", tb);
+    }
   }
   buf_puts(b, "; })");
   return 1;

@@ -28084,7 +28084,9 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
   /* (a find with no block is an Enumerator the call with its splat makes: an arm of one count has no form for a boxed
      receiver) */
   if (!with_block && splat_find_name(name)) return 0;
-  if (!builtin_name_arity_span(name, with_block, &l, &h) || h < 0 || h > l + 3) return 0;
+  /* (the probe that makes the tables skips Kernel#display, which writes; one the program has may take any count) */
+  if (sp_streq(name, "display") && an_name_binder_free(c, name)) l = 0, h = 1;
+  else if (!builtin_name_arity_span(name, with_block, &l, &h) || h < 0 || h > l + 3) return 0;
   if (!sub && splat_program_def_owns(c, id, name, l, h)) return 0;
   if (lo) *lo = l;
   if (hi) *hi = h;

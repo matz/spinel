@@ -1605,7 +1605,8 @@ static int hold_method_desc(Compiler *c, int id, int mi, const char *sym, int tb
 /* Method#owner of a boxed receiver's wrapper mi (bam_poly_wrapper) for builtin method sym, where no fact names the
    class or module that defines it: by the class the receiver _t<tbr> has at run time, the owner the builtin's
    table gives that class's sym (builtin_method_owner): a builtin class's by its test (BAM_RECV_TST) or its name,
-   a program class's by its builtin root (Data's, Struct's or Object's) where it has no sym of its own. A class a
+   a program class's by the class or module whose sym it runs, or its builtin root (Data's, Struct's or Object's)
+   where it has none. A builtin class a
    program's reopening answers for, or one the table gives no owner, takes Object's, or none (nil). */
 static const char *poly_owner_of(const char *cls, const char *sym) {
   /* (a true's or false's: the facts list the two classes' own methods under TrueClass) */
@@ -1633,6 +1634,22 @@ static void method_owner_table(Compiler *c, const void *ud, int tbr, Buf *b) {
     emit_method_owner_class(c, -1, cm, 0, b);
     buf_puts(b, " : ");
   }
+  /* (an object of a class of the program that has a sym of its own, or from an ancestor: that method's) */
+  int na = 0;
+  CplanClassArm *arms = site >= 0 ? cplan_capture_class_arms(c, site, sym, &na) : NULL;
+  for (int i = 0; i < na; i++) {
+    int accessor = arms[i].kind == CP_CARM_WRITER || arms[i].kind == CP_CARM_READER;
+    if (!accessor && (arms[i].kind != CP_CARM_METHOD || arms[i].mi < 0)) continue;
+    emit_bam_cls_test(c, tbr, arms[i].cls, b); buf_puts(b, " ? ");
+    if (accessor) {
+      CplanAccessor acc;
+      cplan_accessor_met(c, site, arms[i].cls, sym, &acc);
+      buf_printf(b, "((sp_Class){%d, NULL})", acc.owner >= 0 ? acc.owner : arms[i].cls);
+    }
+    else emit_method_owner_class(c, -1, arms[i].mi, 0, b);
+    buf_puts(b, " : ");
+  }
+  free(arms);
   const char *cown = class_value_builtin_owner(c, mi, sym);
   if (cown && !(fb && sp_streq(cown, fb))) {
     buf_printf(b, "_t%d.tag == SP_TAG_CLASS ? ", tbr);

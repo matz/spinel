@@ -29938,16 +29938,20 @@ SP_NOINLINE SP_COLD SP_NORETURN void sp_frange_iter_raise(sp_FloatRange r, int t
   sp_raise_cls("TypeError", "can't iterate from Float");
 }
 
-SP_NOINLINE SP_COLD SP_NORETURN void sp_frange_maxn_raise(sp_FloatRange r, sp_int n) {
-  if (r.omitted & SP_FRANGE_NO_END) sp_raise_cls("RangeError", "cannot get the maximum of endless range");
+static SP_INLINE SP_NORETURN void sp_frange_extrema_n_raise(sp_FloatRange r, sp_int n, int is_max) {
+  if (r.omitted & (is_max ? SP_FRANGE_NO_END : SP_FRANGE_NO_BEGIN))
+    sp_raise_cls("RangeError", is_max ? "cannot get the maximum of endless range"
+                                      : "cannot get the minimum of beginless range");
   if (n < 0) sp_raise_cls("ArgumentError", "negative array size (or size too big)");
   sp_frange_iter_raise(r, 0);
 }
 
+SP_NOINLINE SP_COLD SP_NORETURN void sp_frange_maxn_raise(sp_FloatRange r, sp_int n) {
+  sp_frange_extrema_n_raise(r, n, 1);
+}
+
 SP_NOINLINE SP_COLD SP_NORETURN void sp_frange_minn_raise(sp_FloatRange r, sp_int n) {
-  if (r.omitted & SP_FRANGE_NO_BEGIN) sp_raise_cls("RangeError", "cannot get the minimum of beginless range");
-  if (n < 0) sp_raise_cls("ArgumentError", "negative array size (or size too big)");
-  sp_frange_iter_raise(r, 0);
+  sp_frange_extrema_n_raise(r, n, 0);
 }
 
 SP_COLD const char *sp_stage_recv_args_msg(const char *msg, sp_RbVal recv, sp_int n, sp_RbVal *args) {
@@ -30075,9 +30079,8 @@ SP_NORETURN SP_COLD void sp_raise_poly_cz(void *cz, sp_RbVal v) {
 }
 
 sp_Exception *sp_exc_detailed_receiver(sp_RbVal v) {
-  if (v.tag == SP_TAG_OBJ && v.v.p &&
-      (v.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(v.cls_id)))
-    return (sp_Exception *)v.v.p;
+  sp_Exception *e = sp_poly_as_exc_or_null(v);
+  if (e) return e;
   sp_raise_nomethod(sp_nomethod_msg("detailed_message", v));
   return NULL;
 }
@@ -30116,8 +30119,7 @@ const char *sp_exc_full_message_kw(sp_Exception *e, const sp_raise_site_t *site,
 }
 
 sp_RbVal sp_poly_exc_acc_m(sp_RbVal v, const char *which) {
-  if (!(v.tag == SP_TAG_OBJ && v.v.p &&
-        (v.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(v.cls_id)))) {
+  if (!sp_poly_as_exc_or_null(v)) {
     SP_GC_ROOT_RBVAL(v);
     return sp_raise_nomethod(sp_nomethod_msg_args(which, v, 0, NULL));
   }
@@ -30125,10 +30127,9 @@ sp_RbVal sp_poly_exc_acc_m(sp_RbVal v, const char *which) {
 }
 
 sp_RbVal sp_poly_exc_full_message(sp_RbVal v, const sp_raise_site_t *site, sp_RbVal kw) {
-  if (!(v.tag == SP_TAG_OBJ && v.v.p &&
-        (v.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(v.cls_id))))
-    return sp_poly_exc_acc_m(v, "full_message");
-  sp_Exception *e = (sp_Exception *)v.v.p; SP_GC_ROOT(e);
+  sp_Exception *e = sp_poly_as_exc_or_null(v);
+  if (!e) return sp_poly_exc_acc_m(v, "full_message");
+  SP_GC_ROOT(e);
   return sp_box_str_new(sp_exc_full_message_kw(e, site, kw));
 }
 
@@ -30137,7 +30138,7 @@ SP_NOINLINE SP_COLD SP_NORETURN void sp_rbs_ary_fail(sp_RbVal v) {
 }
 
 SP_NOINLINE SP_COLD SP_NORETURN void sp_rbs_box_fail(sp_RbVal v, int kind) {
-  if (kind == 1) sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Array)", sp_poly_class_name(v)));
+  if (kind == 1) sp_rbs_ary_fail(v);
   sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String", sp_poly_class_name(v)));
 }
 
@@ -30147,29 +30148,26 @@ SP_NOINLINE SP_COLD SP_NORETURN void sp_rbs_tag_fail(sp_RbVal v, const char *wan
   sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected %s)", sp_poly_class_name(v), wantname));
 }
 
-sp_Rational sp_poly_kernel_rational1(sp_RbVal v) {
+static SP_INLINE sp_Rational sp_poly_kernel_rational1_impl(sp_RbVal v, int strict_obj) {
   if (SP_UNLIKELY(v.tag == SP_TAG_OBJ && v.cls_id >= 0)) {
     int had = 0;
     sp_Rational r = sp_kernel_rational_obj(v, 0, &had);
     if (had) return r;
-  }
-  if (sp_poly_no_rational(v))
-    sp_raise_cls("TypeError", sp_sprintf("can't convert %s into Rational",
-                                         v.tag == SP_TAG_BOOL ? (v.v.b ? "true" : "false") : sp_poly_class_name(v)));
-  return sp_poly_kernel_rational_arg(v);
-}
-
-sp_Rational sp_poly_kernel_rational1_conv(sp_RbVal v) {
-  if (SP_UNLIKELY(v.tag == SP_TAG_OBJ && v.cls_id >= 0)) {
-    int had = 0;
-    sp_Rational r = sp_kernel_rational_obj(v, 0, &had);
-    if (had) return r;
-    sp_raise_cls("TypeError", sp_sprintf("can't convert %s into Rational", sp_poly_class_name(v)));
+    if (strict_obj)
+      sp_raise_cls("TypeError", sp_sprintf("can't convert %s into Rational", sp_poly_class_name(v)));
   }
   if (SP_UNLIKELY(sp_poly_no_rational(v)))
     sp_raise_cls("TypeError", sp_sprintf("can't convert %s into Rational",
                                          v.tag == SP_TAG_BOOL ? (v.v.b ? "true" : "false") : sp_poly_class_name(v)));
   return sp_poly_kernel_rational_arg(v);
+}
+
+sp_Rational sp_poly_kernel_rational1(sp_RbVal v) {
+  return sp_poly_kernel_rational1_impl(v, 0);
+}
+
+sp_Rational sp_poly_kernel_rational1_conv(sp_RbVal v) {
+  return sp_poly_kernel_rational1_impl(v, 1);
 }
 
 sp_bool sp_srange_cover_poly(sp_RbVal recv, sp_RbVal x) {
@@ -30192,25 +30190,25 @@ sp_bool sp_srange_cover_poly(sp_RbVal recv, sp_RbVal x) {
   return r.excl ? (d < 0 || (d == 0 && o.excl)) : d <= 0;
 }
 
-void *sp_rangesub_initialize(void *p, int argc, sp_RbVal f, sp_RbVal l, sp_RbVal x) {
+static SP_INLINE void sp_range_init_argc_check(int argc) {
   if (argc < 2 || argc > 3) {
     char m[80];
     snprintf(m, sizeof m, "wrong number of arguments (given %d, expected 2..3)", argc);
     sp_raise_cls("ArgumentError", sp_str_dup_external(m));
   }
+}
+
+void *sp_rangesub_initialize(void *p, int argc, sp_RbVal f, sp_RbVal l, sp_RbVal x) {
+  sp_range_init_argc_check(argc);
   SP_GC_ROOT(p);
   sp_rangesub_set(p, sp_box_nil());
-  return sp_rangesub_set(p, sp_range_new_box(f, l, !(x.tag == SP_TAG_NIL || (x.tag == SP_TAG_BOOL && !x.v.b))));
+  return sp_rangesub_set(p, sp_range_new_box(f, l, sp_poly_truthy(x)));
 }
 
 sp_RbVal sp_range_initialize_poly(sp_RbVal r, int argc, sp_RbVal f, sp_RbVal l, sp_RbVal x) {
   if (r.tag != SP_TAG_OBJ || !r.v.p || !sp_poly_is_range_kind(r.cls_id)) sp_raise_nomethod(sp_nomethod_msg("initialize", r));
   if (sp_bsub_cls_fn && sp_bsub_cls_fn(r) >= 0) { sp_rangesub_initialize(r.v.p, argc, f, l, x); return sp_box_nil(); }
-  if (argc < 2 || argc > 3) {
-    char m[80];
-    snprintf(m, sizeof m, "wrong number of arguments (given %d, expected 2..3)", argc);
-    sp_raise_cls("ArgumentError", sp_str_dup_external(m));
-  }
+  sp_range_init_argc_check(argc);
   SP_GC_ROOT_RBVAL(r);
   if (sp_range_frozen(r)) {
     const char *ins = sp_poly_inspect(r);
@@ -30219,7 +30217,7 @@ sp_RbVal sp_range_initialize_poly(sp_RbVal r, int argc, sp_RbVal f, sp_RbVal l, 
   }
   sp_Range *p = (sp_Range *)r.v.p;
   if (r.cls_id != SP_BUILTIN_RANGE || !p->nobeg || !p->noend) sp_raise_cls("NameError", "'initialize' called twice");
-  sp_RbVal nb = sp_range_new_box(f, l, !(x.tag == SP_TAG_NIL || (x.tag == SP_TAG_BOOL && !x.v.b)));
+  sp_RbVal nb = sp_range_new_box(f, l, sp_poly_truthy(x));
   if (nb.cls_id != SP_BUILTIN_RANGE)
     sp_raise_cls("NotImplementedError",
                  "Range#initialize with ends that are not Integers, on a Range a value already holds, is not supported by spinel");
@@ -30353,12 +30351,10 @@ sp_RbVal sp_poly_clamp(sp_RbVal v, sp_RbVal lo, sp_RbVal hi) {
 sp_RbVal sp_poly_clamp_range(sp_RbVal v, sp_Range r) {
   SP_GC_ROOT_RBVAL(v);
   sp_poly_recv_ck(v, "clamp");
-  if (sp_range_excl_end(r) && (r.fe || r.noend == 0))
-    sp_raise_cls("ArgumentError", "cannot clamp with an exclusive range");
-  if (v.tag == SP_TAG_OBJ && !sp_poly_numeric_p(v)) return sp_obj_clamp_range(v, r);
-  return sp_num_clamp_open(v, r.nobeg ? sp_box_nil() : sp_box_int(r.first),
-                              r.fe ? sp_box_float(r.fend) :
-                              r.noend ? sp_box_nil() : sp_box_int(r.last));
+  sp_RbVal lo, hi;
+  sp_obj_clamp_range_bounds(r, &lo, &hi);
+  if (v.tag == SP_TAG_OBJ && !sp_poly_numeric_p(v)) return sp_obj_clamp(v, lo, hi);
+  return sp_num_clamp_open(v, lo, hi);
 }
 
 sp_Exception *sp_exc_exception_poly(sp_Exception *e, sp_RbVal m) {
@@ -30373,9 +30369,8 @@ sp_Exception *sp_exc_exception_poly(sp_Exception *e, sp_RbVal m) {
 
 void *sp_exc_check_cause_val(sp_RbVal v) {
   if (v.tag == SP_TAG_NIL) return NULL;
-  if (v.tag == SP_TAG_OBJ && v.v.p &&
-      (v.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(v.cls_id)))
-    return v.v.p;
+  sp_Exception *e = sp_poly_as_exc_or_null(v);
+  if (e) return e;
   sp_raise_cls("TypeError", "exception object expected");
   return NULL;
 }

@@ -3019,23 +3019,20 @@ sp_StrArray *sp_caller(sp_int start, sp_bool have_len, sp_int len) {
   for (sp_int i = from; i < to && i < full->len; i++) sp_StrArray_push_e(r, full->data[i]);
   return r;
 }
-SP_NORETURN SP_COLD void sp_exit_raise(int status) {
+static SP_INLINE SP_NORETURN void sp_exit_raise_impl(int status, const char *msg) {
   if (sp_exc_top > 0 || sp_at_exit_is_armed()) {
-    sp_Exception *e = sp_exc_new("SystemExit", "exit");
+    sp_Exception *e = sp_exc_new("SystemExit", msg);
     SP_GC_ROOT(e);
     e->result = sp_box_int((sp_int)status);
     sp_raise_exc((volatile sp_Exception *)e);
   }
   exit(sp_exc_at_exit(status));
 }
+SP_NORETURN SP_COLD void sp_exit_raise(int status) {
+  sp_exit_raise_impl(status, "exit");
+}
 SP_NORETURN SP_COLD void sp_abort_raise_written(const char *msg) {
-  if (sp_exc_top > 0 || sp_at_exit_is_armed()) {
-    sp_Exception *e = sp_exc_new("SystemExit", msg ? msg : "exit");
-    SP_GC_ROOT(e);
-    e->result = sp_box_int((sp_int)1);
-    sp_raise_exc((volatile sp_Exception *)e);
-  }
-  exit(sp_exc_at_exit(1));
+  sp_exit_raise_impl(1, msg ? msg : "exit");
 }
 SP_NORETURN SP_COLD void sp_abort_raise(const char *msg) {
   if (msg) { fputs(msg, stderr); fputc('\n', stderr); }
@@ -3051,8 +3048,7 @@ SP_NORETURN SP_COLD void sp_raise_cls_cz(void *cz, const char *cls, const char *
   sp_raise_cls(cls, msg);
 }
 SP_NORETURN SP_COLD void sp_raise_cz(void *cz, const char *msg) {
-  sp_explicit_cause = cz; sp_explicit_cause_set = 1;
-  sp_raise_cls("RuntimeError", msg);
+  sp_raise_cls_cz(cz, "RuntimeError", msg);
 }
 SP_NORETURN SP_COLD void sp_raise_cls_u(const char *cls, const char *msg) {
   sp_exc_user_raise = 1;
@@ -3064,13 +3060,10 @@ SP_NORETURN SP_COLD void sp_raise_cls_u_cz(void *cz, const char *cls, const char
   sp_raise_cls(cls, msg);
 }
 SP_NORETURN SP_COLD void sp_raise_u(const char *msg) {
-  sp_exc_user_raise = 1;
-  sp_raise_cls("RuntimeError", msg);
+  sp_raise_cls_u("RuntimeError", msg);
 }
 SP_NORETURN SP_COLD void sp_raise_u_cz(void *cz, const char *msg) {
-  sp_explicit_cause = cz; sp_explicit_cause_set = 1;
-  sp_exc_user_raise = 1;
-  sp_raise_cls("RuntimeError", msg);
+  sp_raise_cls_u_cz(cz, "RuntimeError", msg);
 }
 SP_NORETURN SP_COLD void sp_raise_exc_cz(void *cz, volatile sp_Exception *e) {
   sp_explicit_cause = cz; sp_explicit_cause_set = 1;

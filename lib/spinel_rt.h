@@ -1954,6 +1954,12 @@ static inline int sp_is_exc_subclass_cls(sp_int cls_id) {
     if (sp_exc_subclass_ids[i] == cls_id) return 1;
   return 0;
 }
+static inline sp_Exception *sp_poly_as_exc_or_null(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.v.p &&
+      (v.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(v.cls_id)))
+    return (sp_Exception *)v.v.p;
+  return NULL;
+}
 const char *sp_poly_to_s(sp_RbVal v);
 /* Symbol#to_s and #id2name return a distinct frozen String. */
 sp_String *sp_sym_to_s_new(sp_sym id);
@@ -12775,8 +12781,7 @@ void sp_exc_arm(jmp_buf b);   /* lib/sp_exc.c */
 void sp_exc_disarm(void);   /* lib/sp_exc.c */
 #if defined(SP_CEXT) && !defined(SPINEL_EXT_HOST)
 int sp_cext_exception_p(sp_RbVal v) {
-  return v.tag == SP_TAG_OBJ && v.v.p &&
-    (v.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(v.cls_id));
+  return sp_poly_as_exc_or_null(v) != NULL;
 }
 sp_RbVal sp_cext_box_exception(void *object) {
   sp_Exception *e = (sp_Exception *)object;

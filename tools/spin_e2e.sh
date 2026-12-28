@@ -2502,6 +2502,12 @@ if [ "$(id -u)" != 0 ]; then
   out=$("$SPIN" run 2>&1) || fail "a read-only vendor/packages: $out"
   case "$out" in *"spin: warning: cannot restore"*) ;; *) fail "a read-only vendor/packages: $out" ;; esac
   chmod 755 $V && mv $V/.dep-1.0.0.old $V/dep-1.0.0
+  # an execute-only vendor/packages warns on recovery and runs
+  chmod 111 $V
+  out=$("$SPIN" run 2>&1) || fail "an execute-only vendor/packages: $out"
+  case "$out" in *"spin: warning: cannot read"*) ;; *) fail "an execute-only vendor/packages: $out" ;; esac
+  expect "run with execute-only vendor/packages" vendored "$(printf '%s\n' "$out" | tail -1)"
+  chmod 755 $V
 fi
 # a copy made by hand is taken when spin made none
 mv $V/dep-1.0.0 $V/dep-mine && rm $V/dep-mine/.spin-sha spin.lock
@@ -2510,6 +2516,29 @@ expect "a hand-made copy, offline" vendored "$(SPIN_OFFLINE=1 "$SPIN" run 2>/dev
 rm $V/dep-mine/spin.toml
 expect "a hand-made copy without spin.toml" vendored "$(SPIN_OFFLINE=1 "$SPIN" run 2>/dev/null | tail -1)"
 rm -rf $V/dep-mine spin.lock && "$SPIN" vendor >/dev/null 2>&1 || fail "vendor after a hand-made copy"
+# when the exact-name copy has another commit, a hand-made copy stamped for
+# the locked commit is taken offline, while a copy for another package is rejected
+cd "$VD/dep"
+SHA_A=$(git rev-parse HEAD)
+printf 'module Dep\n  V = "commit-b"\nend\n' > dep.rb
+git add -A && git -c user.email=spin@e2e -c user.name=spin-e2e commit -qm v2
+cd "$VD/app"
+rm -rf $V/dep-1.0.0 spin.lock && "$SPIN" vendor >/dev/null 2>&1 && "$SPIN" lock >/dev/null 2>&1 || fail "vendor+lock commit B"
+mv $V/dep-1.0.0 $V/dep-mine
+mkdir -p $V/dep-1.0.0
+printf '[package]\nname = "dep"\nversion = "1.0.0"\n' > $V/dep-1.0.0/spin.toml
+printf 'module Dep\n  V = "commit-a"\nend\n' > $V/dep-1.0.0/dep.rb
+printf '%s\n' "$SHA_A" > $V/dep-1.0.0/.spin-sha
+rm -rf "$XDG_CACHE_HOME/spin/packages"
+expect "hand-made copy matches locked commit when exact copy is stale" commit-b "$(SPIN_OFFLINE=1 "$SPIN" run 2>/dev/null | tail -1)"
+printf '[package]\nname = "other"\nversion = "1.0.0"\n' > $V/dep-mine/spin.toml
+if SPIN_OFFLINE=1 "$SPIN" run >/dev/null 2>&1; then fail "a copy for another package matched the locked commit"; fi
+# an exact-name copy for another package (dep-2.0.0) is also rejected when dep-1.0.0 is stale
+mv $V/dep-mine $V/dep-2.0.0
+printf '[package]\nname = "other"\nversion = "2.0.0"\n' > $V/dep-2.0.0/spin.toml
+if out=$(SPIN_OFFLINE=1 "$SPIN" run 2>&1); then fail "dep-2.0.0 for another package matched the locked commit: $out"; fi
+case "$out" in *"--offline: dep not in cache or vendor"*) ;; *) fail "unexpected error for dep-2.0.0 naming other: $out" ;; esac
+rm -rf $V/dep-2.0.0 $V/dep-1.0.0 spin.lock && "$SPIN" vendor >/dev/null 2>&1 || fail "restore vendor after commit-b check"
 # an emptied path dependency takes its version from its one copy
 mkdir -p "$VD/vlib" "$VD/vapp/bin"
 printf '[package]\nname = "vlib"\nversion = "1.2.0"\n' > "$VD/vlib/spin.toml"
@@ -2524,11 +2553,22 @@ expect "an emptied versioned path dependency runs" 1.2 "$("$SPIN" run 2>/dev/nul
 expect "its vendor/packages" vlib-1.2.0 "$(ls -A vendor/packages)"
 cp -R vendor/packages/vlib-1.2.0 vendor/packages/vlib-1.3.0
 sed 's/1\.2\.0/1.3.0/' vendor/packages/vlib-1.2.0/spin.toml > vendor/packages/vlib-1.3.0/spin.toml
-# with two copies neither is picked: the folder resolves as it is
-printf 'puts 1\n' > bin/vapp.rb
-expect "an emptied path dependency with two copies" 1 "$("$SPIN" run 2>/dev/null | tail -1)"
+# with two copies neither is picked: the empty folder is selected, so requiring vlib fails
+rm -rf build
+if "$SPIN" run >"$WORK/vambig.out" 2>&1; then
+  fail "an emptied path dependency with two copies picked one: $(cat "$WORK/vambig.out")"
+fi
+grep -q 'vlib' "$WORK/vambig.out" || fail "two copies error omitted vlib: $(cat "$WORK/vambig.out")"
 "$SPIN" vendor >/dev/null 2>&1 || fail "vendor with two copies"
 [ -f vendor/packages/vlib-1.2.0/vlib.rb ] && [ -f vendor/packages/vlib-1.3.0/vlib.rb ] || fail "vendor with two copies removed one"
+# same when one of the two copies is vlib-0.0.0
+mv vendor/packages/vlib-1.3.0 vendor/packages/vlib-0.0.0
+sed 's/1\.3\.0/0.0.0/' vendor/packages/vlib-0.0.0/spin.toml > vendor/packages/vlib-0.0.0/spin.toml.tmp && mv vendor/packages/vlib-0.0.0/spin.toml.tmp vendor/packages/vlib-0.0.0/spin.toml
+rm -rf build
+if "$SPIN" run >"$WORK/vambig0.out" 2>&1; then
+  fail "an emptied path dependency with vlib-0.0.0 and vlib-1.2.0 picked one: $(cat "$WORK/vambig0.out")"
+fi
+grep -q 'vlib' "$WORK/vambig0.out" || fail "two copies including 0.0.0 error omitted vlib: $(cat "$WORK/vambig0.out")"
 rm -rf vendor
 # an empty folder with no copy, as a freshly made one, resolves as 0.0.0
 out=$("$SPIN" vendor 2>&1) || fail "vendor of an empty folder: $out"
@@ -2557,6 +2597,74 @@ rm -rf "$VD/lib" && mkdir "$VD/lib"
 expect "an emptied path dependency builds from its copy" old "$("$SPIN" run 2>/dev/null | tail -1)"
 "$SPIN" vendor >/dev/null 2>&1 || fail "vendor with an emptied path dependency"
 expect "vendor keeps the copy of an emptied path dependency" old "$("$SPIN" run 2>/dev/null | tail -1)"
+# a live path dependency uses its own .rbs signatures and excludes the stale vendored copy
+mkdir -p "$VD/rlib" "$VD/rapp/bin"
+printf '[package]\nname = "rlib"\n' > "$VD/rlib/spin.toml"
+printf 'module Rlib\n  def self.val\n    1\n  end\nend\n' > "$VD/rlib/rlib.rb"
+printf 'module Rlib\n  def self.val: () -> Integer\nend\n' > "$VD/rlib/rlib.rbs"
+cd "$VD/rapp"
+printf '[package]\nname = "rapp"\n\n[dependencies]\nrlib = { path = "../rlib" }\n' > spin.toml
+printf 'require "rlib"\nputs Rlib.val\n' > bin/rapp.rb
+"$SPIN" vendor >/dev/null 2>&1 || fail "vendor of a path dependency with rbs"
+printf 'module Rlib\n  def self.val\n    "live"\n  end\nend\n' > "$VD/rlib/rlib.rb"
+printf 'module Rlib\n  def self.val: () -> String\nend\n' > "$VD/rlib/rlib.rbs"
+sleep 1.1
+expect "live path dependency uses live rbs" live "$("$SPIN" run 2>/dev/null | tail -1)"
+sleep 1.1
+touch vendor/packages/rlib-0.0.0/rlib.rbs
+out=$("$SPIN" build 2>&1) || fail "build after touching stale vendored rbs: $out"
+case "$out" in *"(up to date)"*) ;; *) fail "touching stale vendored rbs rebuilt the executable: $out" ;; esac
+sleep 1.1
+printf 'module Rlib\n  def self.val: () -> Integer\nend\n' > "$VD/rlib/rlib.rbs"
+if "$SPIN" build >/dev/null 2>&1; then fail "editing live rbs did not recheck signatures"; fi
+# emptying the live path switches both source and signatures to the vendored copy
+rm -rf "$VD/rlib" && mkdir "$VD/rlib"
+expect "emptied path dependency uses vendored rbs" 1 "$("$SPIN" run 2>/dev/null | tail -1)"
+# nested dependencies: parent precedes parent/child; child's build/ and vendor/packages/ are excluded
+mkdir -p "$VD/nested/parent/child/build" "$VD/nested/parent/child/vendor/packages/x" "$VD/nested/app/bin"
+printf '[package]\nname = "aparent"\n' > "$VD/nested/parent/spin.toml"
+printf 'module Aparent\n  def self.val\n    "p"\n  end\nend\n' > "$VD/nested/parent/aparent.rb"
+printf 'module Aparent\n  def self.val: () -> String\nend\n' > "$VD/nested/parent/aparent.rbs"
+printf '[package]\nname = "zchild"\n' > "$VD/nested/parent/child/spin.toml"
+printf 'module Zchild\n  def self.val\n    "c"\n  end\nend\n' > "$VD/nested/parent/child/zchild.rb"
+printf 'module Zchild\n  def self.val: () -> String\nend\n' > "$VD/nested/parent/child/zchild.rbs"
+printf 'module Zchild\n  def self.val: () -> Integer\nend\n' > "$VD/nested/parent/child/build/bad.rbs"
+printf 'module Zchild\n  def self.val: () -> Integer\nend\n' > "$VD/nested/parent/child/vendor/packages/x/bad.rbs"
+cd "$VD/nested/app"
+printf '[package]\nname = "napp"\n\n[dependencies]\naparent = { path = "../parent" }\nzchild = { path = "../parent/child" }\n' > spin.toml
+printf 'require "aparent"\nrequire "zchild"\nputs Aparent.val + ":" + Zchild.val\n' > bin/napp.rb
+expect "nested dep excludes child build and vendor/packages" p:c "$("$SPIN" run 2>/dev/null | tail -1)"
+out=$("$SPIN" flags 2>&1) || fail "nested dep flags: $out"
+case "$out" in *zchild.rbs*) ;; *) fail "nested dep omitted zchild.rbs: $out" ;; esac
+case "$out" in *bad.rbs*) fail "nested dep included bad.rbs: $out" ;; esac
+# symlinked dependency build/ and vendor/packages/ exclusions are normalized before walking
+mkdir -p "$VD/symex/dep/vendor" "$VD/symex/ext_build" "$VD/symex/ext_vpkgs/x" "$VD/symex/app/bin"
+printf '[package]\nname = "sdep"\n' > "$VD/symex/dep/spin.toml"
+printf 'module Sdep\n  def self.val\n    "ok"\n  end\nend\n' > "$VD/symex/dep/sdep.rb"
+printf 'module Sdep\n  def self.val: () -> String\nend\n' > "$VD/symex/dep/sdep.rbs"
+printf 'module Sdep\n  def self.val: () -> Integer\nend\n' > "$VD/symex/ext_build/bad.rbs"
+printf 'module Sdep\n  def self.val: () -> Integer\nend\n' > "$VD/symex/ext_vpkgs/x/bad.rbs"
+ln -s "$VD/symex/ext_build" "$VD/symex/dep/build"
+ln -s "$VD/symex/ext_vpkgs" "$VD/symex/dep/vendor/packages"
+cd "$VD/symex/app"
+printf '[package]\nname = "sxapp"\n\n[dependencies]\nsdep = { path = "../dep" }\n' > spin.toml
+printf 'require "sdep"\nputs Sdep.val\n' > bin/sxapp.rb
+expect "symlinked dep build and vendor/packages excluded" ok "$("$SPIN" run 2>/dev/null | tail -1)"
+out=$("$SPIN" flags 2>&1) || fail "symlinked dep flags: $out"
+case "$out" in *sdep.rbs*) ;; *) fail "symlinked dep did not pass individual sdep.rbs: $out" ;; esac
+case "$out" in *bad.rbs*) fail "symlinked dep included bad.rbs: $out" ;; esac
+# a symlink path source is vendored as a real directory snapshot, preserving internal links
+mkdir -p "$VD/sreal" "$VD/sapp/bin"
+printf '[package]\nname = "slib"\n' > "$VD/sreal/spin.toml"
+printf 'module Slib\n  V = "snap"\nend\n' > "$VD/sreal/slib.rb"
+ln -s slib.rb "$VD/sreal/link"
+ln -s "$VD/sreal" "$VD/slink"
+cd "$VD/sapp"
+printf '[dependencies]\nslib = { path = "../slink" }\n' > spin.toml
+printf 'require "slib"\nputs Slib::V\n' > bin/sapp.rb
+"$SPIN" vendor >/dev/null 2>&1 || fail "vendor of a symlink path source"
+[ ! -L vendor/packages/slib-0.0.0 ] && [ -d vendor/packages/slib-0.0.0 ] || fail "symlink path source was vendored as a symlink"
+[ -f vendor/packages/slib-0.0.0/slib.rb ] && [ -L vendor/packages/slib-0.0.0/link ] || fail "symlink path source copy is not whole"
 # a package with a read-only folder is vendored again and again
 mkdir -p "$VD/ro/shut" "$VD/roapp/bin"
 printf '[package]\nname = "ro"\n' > "$VD/ro/spin.toml"
@@ -2702,6 +2810,18 @@ mkdir -p vendor/packages/aa-0.0.0
 printf '[package]\nname = "aa-bb"\n' > vendor/packages/aa-0.0.0/spin.toml
 printf 'module Aa\n  V = "bb"\nend\n' > vendor/packages/aa-0.0.0/aa.rb
 expect "another package's folder beside a cached source" upstream "$("$SPIN" run 2>/dev/null | tail -1)"
+
+# a path dependency rooted directly at vendor/packages keeps its own RBS
+VP="$WORK/vpkgs_root_dep"
+mkdir -p "$VP/app/bin" "$VP/app/vendor/packages"
+cd "$VP/app"
+printf '[dependencies]\ndep = { path = "vendor/packages" }\n' > spin.toml
+printf 'require "dep"\nputs Dep.val\n' > bin/app.rb
+printf 'module Dep\n  def self.val = "ok"\nend\n' > vendor/packages/dep.rb
+printf 'module Dep\n  def self.val: () -> String\nend\n' > vendor/packages/dep.rbs
+out=$("$SPIN" flags 2>&1) || fail "flags for path = vendor/packages: $out"
+case "$out" in *"--rbs"*"vendor/packages"*) ;; *) fail "vendor/packages path dep missing --rbs: $out" ;; esac
+expect "path = vendor/packages runs with its RBS" ok "$("$SPIN" run 2>/dev/null | tail -1)"
 cd "$WORK"
 
 echo "spin-e2e: ALL GREEN"

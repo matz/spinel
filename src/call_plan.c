@@ -3078,6 +3078,13 @@ static int super_mixin_first(Compiler *c, int cls, int par, const char *uname) {
   if (!above) return cmp ? comp_comparable_reaches(c, cls) : comp_enum_reaches(c, cls);
   return cmp ? comp_comparable_answers_first(c, -1, par, uname) : comp_enum_answers_first(c, -1, par, uname);
 }
+/* Is mi, the method the chain has for a super, the copy of a module the program includes in Kernel, of a name Kernel has
+   a function of? The function stands ahead of the module. */
+static int super_kernel_first(Compiler *c, int mi, const char *uname) {
+  const Scope *m = &c->scopes[mi];
+  return m->is_include_copy && m->class_id >= 0 && m->class_id == comp_core_class(c, CORE_KERNEL) &&
+         core_method_vis(core_class_name(CORE_KERNEL), uname, 0, NULL);
+}
 int cplan_super_target(Compiler *c, int id, const Scope *s0, MethodLookup *ml) {
   const Scope *s = comp_super_site(c, s0);
   const char *shadow = comp_super_shadow(c, s);
@@ -3123,7 +3130,7 @@ int cplan_super_target(Compiler *c, int id, const Scope *s0, MethodLookup *ml) {
     if (bm >= 0 && c->scopes[bm].entry && c->scopes[bm].yields) bm = c->scopes[bm].pf_clone - 1;
     if (bm >= 0 && (c->scopes[bm].entry || c->scopes[bm].is_proc_form)) { *ml = bl; mi = bm; }
   }
-  if (mi >= 0 && id >= 0 && !s->is_cmethod && super_mixin_first(c, s->class_id, par, uname)) {
+  if (mi >= 0 && !s->is_cmethod && (super_kernel_first(c, mi, uname) || (id >= 0 && super_mixin_first(c, s->class_id, par, uname)))) {
     *ml = (MethodLookup){ .kind = ML_NONE, .def_class = -1, .from = par, .bowner = comp_super_bowner(c, s, uname) };
     return -1;
   }

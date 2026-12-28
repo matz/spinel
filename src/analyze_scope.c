@@ -9661,24 +9661,33 @@ static void ffi_resolve_struct_specs(Compiler *c) {
   }
 }
 
-/* Register a ffi_func / ffi_const / ffi_buffer / ffi_read_* declared in
-   module bodies. Called during analyze_program before fixpoint. */
-/* A native_func is a module function of its module: a bare call to it in one
-   of the module's own singleton methods (`hexdigest(x)` in `def self.twice`)
-   is the call on the module, as `Hasher.hexdigest(x)` is (#7205). The
-   module's own def of that name, if it has one, is what the call reaches;
-   the def standing in for the native_func (desugar_native_func_defs) is not
-   one. */
-static void bare_native_func_calls(Compiler *c) {
+/* Does module `mod` declare `name` as a function of C: a native_func, an
+   ffi_func, or an accessor its ffi_buffer, ffi_read_*, ffi_write_* or
+   ffi_struct makes? */
+static int module_declares_c_func(Compiler *c, const char *mod, const char *name) {
+  int si, fi;
+  return comp_native_find(c, mod, name) >= 0 || ffi_find_func(c, mod, name) >= 0 || ffi_find_buf(c, mod, name) >= 0 ||
+         ffi_find_reader(c, mod, name) >= 0 || ffi_find_writer(c, mod, name) >= 0 ||
+         ffi_struct_method(c, mod, name, &si, &fi) != FFI_SM_NONE;
+}
+
+/* A function of C is a module function of its module: a bare call to it, or
+   one on self, in one of the module's own singleton methods (`hexdigest(x)`
+   in `def self.twice`) is the call on the module, as `Hasher.hexdigest(x)`
+   is (#7205). The module's own def of that name, if it has one, is what the
+   call reaches; the def standing in for a native_func
+   (desugar_native_func_defs) is not one. */
+static void bare_c_func_calls(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  if (c->n_native_funcs == 0) return;
+  if (c->n_native_funcs + c->n_ffi_funcs + c->n_ffi_bufs + c->n_ffi_readers + c->n_ffi_writers + c->n_ffi_structs == 0) return;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
-    if (!nm || nt_ref(nt, id, "receiver") >= 0) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    if (!nm || (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode)) continue;
     Scope *sc = comp_scope_of(c, id);
     if (!sc || !sc->is_cmethod || sc->class_id < 0) continue;
     const char *mod = c->classes[sc->class_id].name;
-    if (comp_native_find(c, mod, nm) < 0) continue;
+    if (!module_declares_c_func(c, mod, nm)) continue;
     int mi = call_target(c, id, sc->class_id, nm, CT_CMETHOD, NULL);
     if (mi >= 0 && !comp_scope_native_twin(c, mi)) continue;
     int cr = nt_new_node(nt, "ConstantReadNode");
@@ -10216,6 +10225,8 @@ static void ffi_reg_module_stmt(Compiler *c, int id, const char *mname, const ch
   if (!strncmp(dname, "ffi_write_", 10)) { ffi_reg_rw(c, mname, s, dname, args, an, 1); return; }
 }
 
+/* Register a ffi_func / ffi_const / ffi_buffer / ffi_read_* declared in
+   module bodies. Called during analyze_program before fixpoint. */
 void register_ffi_decls(Compiler *c) {
   const NodeTable *nt = c->nt;
   int ndk = 0; const NodeKind *dk = class_def_module_kinds(&ndk);
@@ -10236,7 +10247,7 @@ void register_ffi_decls(Compiler *c) {
       ffi_reg_module_stmt(c, id, mname, mod_feat, &native_cid, stmts[k]);
   }
   ffi_resolve_struct_specs(c);
-  bare_native_func_calls(c);
+  bare_c_func_calls(c);
 }
 
 /* Determine whether any ffi_callback is active in the program: every callback

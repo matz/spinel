@@ -10,11 +10,8 @@ TESTS := $(filter-out test/regexp_unicode_casefold.rb test/regexp_unicode_ctype.
 endif
 # Parser-incompatible: a program whose inline RBS annotations decide what
 # it prints (`# spinel: needs-rbs-parser` in its header) runs only where
-# the rbs C parser is fetched; without it the annotations are comments.
-ifeq ($(wildcard $(RBS_INC)/rbs/parser.h),)
-RBS_PARSER_SKIPPED := $(call rb_grep,-l '^\# spinel: needs-rbs-parser',test)
-TESTS := $(filter-out $(RBS_PARSER_SKIPPED),$(TESTS))
-endif
+# the rbs C parser is fetched; without it the annotations are comments
+# (filtered in the single marker pass below).
 # Mode-incompatible: int_overflow_raises pins raise-mode semantics; under
 # --int-overflow=promote the same code auto-promotes and output diverges.
 # float_to_int_out_of_range and float_to_int_boundary are the same case for
@@ -79,14 +76,8 @@ SP_OV_FLAG := --int-overflow=wrap
 SP_OV_DEFINE := -DSP_INT_OVERFLOW_MODE_WRAP
 else
 # `promote_*` tests overflow on purpose and only have defined output under
-# --int-overflow=promote; in raise/wrap mode they would (correctly) raise.
+# --int-overflow=promote; in raise mode they would (correctly) raise.
 TESTS := $(filter-out test/promote_%.rb,$(TESTS))
-ifeq ($(SPINEL_INT_OVERFLOW),wrap)
-# Drive the front-end and the C compile in wrap mode (#8331), as promote is
-# driven above.
-SP_OV_FLAG := --int-overflow=wrap
-SP_OV_DEFINE := -DSP_INT_OVERFLOW_MODE_WRAP
-endif
 endif
 # The tests a mode answers otherwise than its .expected, beyond the pins
 # above, are in the mode's skip file, under two headings: "By design" for a
@@ -97,52 +88,56 @@ ifneq ($(filter wrap promote,$(SPINEL_INT_OVERFLOW)),)
 INT_OV_SKIP := $(shell grep -v '^\#' test/int-overflow/$(SPINEL_INT_OVERFLOW)-skip.txt 2>/dev/null)
 TESTS := $(filter-out $(INT_OV_SKIP),$(TESTS))
 endif
-# A 32-bit target has a 32-bit Integer (lib/sp_types.h): a test that assumes
-# the 64-bit one (values or arithmetic past 2^31, `Integer#size == 8`, a
-# printed hash value, a 64-bit FFI width) says so in its first line and is
-# not run there. `make CC='cc -m32'` on a 64-bit host is such a target.
-ifeq ($(SPINEL_INT_BITS),32)
-INT64_SKIPPED := $(call rb_grep,-l '^\# spinel: int64',test packages/*/test)
-TESTS := $(filter-out $(INT64_SKIPPED),$(TESTS))
-endif
 # Host-incompatible: io_winsize_set sets a size on a /dev/ptmx master, which
 # Linux accepts; macOS takes a size on the pty's slave only, so TIOCSWINSZ on
 # the master fails with ENOTTY there -- under CRuby too -- and the test cannot
 # reach the slave without IO#ioctl or the pty library.
-ifeq ($(shell uname -s),Darwin)
+ifeq ($(HOST_UNAME),Darwin)
 TESTS := $(filter-out test/io_winsize_set.rb,$(TESTS))
-endif
-# A test whose subject only Linux gives (`# spinel: linux`): a connect to a
-# listener whose accept queue is full hangs there, as one to a dead host
-# does, where macOS refuses it at once; and only Linux holds a process to
-# chosen CPUs, for a test of what one that may use a single CPU does. Such
-# a test runs on Linux alone; master's Linux jobs and the ryzen9 lanes are
-# its check.
-ifneq ($(shell uname -s),Linux)
-LINUX_SKIPPED := $(call rb_grep,-l '^\# spinel: linux',test packages/*/test)
-TESTS := $(filter-out $(LINUX_SKIPPED),$(TESTS))
 endif
 # A test that opens an IPv6 socket (`# spinel: ipv6`) needs a host that has
 # IPv6. One booted with it off (ipv6.disable=1, as some containers and VMs
 # are) answers EAFNOSUPPORT to every AF_INET6 socket, under CRuby too, so such
 # a test is not run there and the corpus summary names it.
 IPV6_AVAILABLE := $(shell perl -MSocket -e 'socket(my $$s, AF_INET6, SOCK_STREAM, 0) or exit 1' 2>/dev/null && echo yes)
-ifneq ($(IPV6_AVAILABLE),yes)
-IPV6_SKIPPED := $(call rb_grep,-l '^\# spinel: ipv6',test)
-TESTS := $(filter-out $(IPV6_SKIPPED),$(TESTS))
-endif
-# A platform that cannot give some tests their subject lists them in
-# TEST_SKIP -- native Windows (win32.mk), for tests of what only a POSIX
-# system answers -- and they are not run there.
 # A test whose answer depends on how long something took (`# spinel: timing`
 # in its header: a timeout, or a wait measured against a clock) can fail on
 # a loaded machine with nothing wrong. TIMING_TESTS=0 leaves such tests out;
 # the batch gate passes it, so they do not hold a batch, and the runs after a
 # push (CI and the whole gate on ryzen9) keep them.
 TIMING_TESTS ?= 1
-ifeq ($(TIMING_TESTS),0)
-TESTS := $(filter-out $(call rb_grep,-l '^\# spinel: timing',test),$(TESTS))
+# Scan `# spinel:` skip markers across test/ and packages/*/test/ in at most
+# ONE pass (only for the markers actually active on this host/configuration).
+SP_ACTIVE_MARKERS :=
+ifeq ($(wildcard $(RBS_INC)/rbs/parser.h),)
+SP_ACTIVE_MARKERS += needs-rbs-parser
 endif
+ifeq ($(SPINEL_INT_BITS),32)
+SP_ACTIVE_MARKERS += int64
+endif
+ifneq ($(HOST_UNAME),Linux)
+SP_ACTIVE_MARKERS += linux
+endif
+ifneq ($(IPV6_AVAILABLE),yes)
+SP_ACTIVE_MARKERS += ipv6
+endif
+ifeq ($(TIMING_TESTS),0)
+SP_ACTIVE_MARKERS += timing
+endif
+ifneq ($(SP_ACTIVE_MARKERS),)
+SP_MARKER_RE := $(subst $(eval) ,|,$(strip $(SP_ACTIVE_MARKERS)))
+SP_MARKER_HITS := $(shell $(call rb_files,test packages/*/test) | xargs env LC_ALL=C grep -aE '^$(SP_HASH) spinel: ($(SP_MARKER_RE))($$|[^a-z0-9-])' /dev/null | sed -n 's/^\([^:]*\):$(SP_HASH) spinel: \([a-z0-9-]*\).*/\2:\1/p' | sort -u)
+RBS_PARSER_SKIPPED := $(patsubst needs-rbs-parser:%,%,$(filter needs-rbs-parser:test/%,$(SP_MARKER_HITS)))
+INT64_SKIPPED := $(patsubst int64:%,%,$(filter int64:%,$(SP_MARKER_HITS)))
+LINUX_SKIPPED := $(patsubst linux:%,%,$(filter linux:%,$(SP_MARKER_HITS)))
+IPV6_SKIPPED := $(patsubst ipv6:%,%,$(filter ipv6:test/%,$(SP_MARKER_HITS)))
+TIMING_TEST_SKIPPED := $(patsubst timing:%,%,$(filter timing:test/%,$(SP_MARKER_HITS)))
+TIMING_PKG_SKIPPED := $(patsubst timing:%,%,$(filter timing:packages/%,$(SP_MARKER_HITS)))
+TESTS := $(filter-out $(RBS_PARSER_SKIPPED) $(INT64_SKIPPED) $(LINUX_SKIPPED) $(IPV6_SKIPPED) $(TIMING_TEST_SKIPPED),$(TESTS))
+endif
+# A platform that cannot give some tests their subject lists them in
+# TEST_SKIP -- native Windows (win32.mk), for tests of what only a POSIX
+# system answers -- and they are not run there.
 ifneq ($(TEST_SKIP),)
 TESTS := $(filter-out $(TEST_SKIP),$(TESTS))
 endif
@@ -219,11 +214,11 @@ endif
 ifeq ($(SPINEL_INT_BITS),32)   # the same first-line marker as test/*.rb
 PKG_TESTS := $(filter-out $(INT64_SKIPPED),$(PKG_TESTS))
 endif
-ifneq ($(shell uname -s),Linux)   # and `# spinel: linux`, as for test/*.rb
+ifneq ($(HOST_UNAME),Linux)   # and `# spinel: linux`, as for test/*.rb
 PKG_TESTS := $(filter-out $(LINUX_SKIPPED),$(PKG_TESTS))
 endif
 ifeq ($(TIMING_TESTS),0)   # and `# spinel: timing`, as for test/*.rb
-PKG_TESTS := $(filter-out $(call rb_grep,-l '^\# spinel: timing',packages/*/test),$(PKG_TESTS))
+PKG_TESTS := $(filter-out $(TIMING_PKG_SKIPPED),$(PKG_TESTS))
 endif
 # sqlite3's tests need its extension, built only where libsqlite3 is
 ifneq ($(SQLITE3_AVAILABLE),yes)
@@ -404,7 +399,7 @@ TEST_INDIRECT_FLAGS := $(if $(TEST_INCLUDE_ENV),1,$(shell \
   done))
 TEST_PCH_KEY := $(if $(TEST_INDIRECT_FLAGS),,$(shell tools/result_cache.sh pch-key "$(CC)" "$(CC_VERSION)" "$(TEST_MANAGED_INCLUDE)" $(PCH_FLAGS) $(if $(filter clang,$(CC_KIND)),'$(subst ','\'',$(CURDIR))')))
 PCH_ROOT := build/pch/$(CC_KIND)-$(TEST_PCH_KEY)
-TEST_HOST_OS := $(shell uname -s)
+TEST_HOST_OS := $(HOST_UNAME)
 TEST_PCHS := $(if $(TEST_PCH_KEY),$(addsuffix /spinel_rt.h.gch,$(addprefix $(PCH_ROOT)/,plain nopoly novalues reopen)))
 SP_LIB_HDRS := $(wildcard lib/*.h) $(PLATFORM_HDRS)
 
@@ -448,8 +443,7 @@ PCH_USE = -I$$pchdir
 TEST_SINGLE_INVOKE :=
 endif
 
-# Host CPU count (Linux nproc, macOS sysctl), a safe fallback of 4.
-NPROC := $(shell nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
+# NPROC is defined once in common.mk.
 # Default the standalone suite to parallel: inject -j<nproc> ONLY when the
 # invocation supplied no job count of its own. Under `make -j gate` the leg
 # already inherits the jobserver (a -j is in MAKEFLAGS), so this stays empty and
@@ -2407,11 +2401,9 @@ CHECK_TEST_RESULTS = awk 'FNR == 1 && /^1$$/ { passed++; next } \
                            length { bad = 1 } \
                            END { if (bad || passed != ARGC - 1) exit 1 }'
 
-# These gate drivers and sub-makes never schedule gc-minor-test themselves.
-# Leave discovery to test-run. Any unlisted goal keeps the full graph.
-ifeq ($(filter-out gate-legs test test-corpus clean-test-results test-pch \
-                   test-corpus-summary test-corpus-results pkg-ondemand-test \
-                   bench optcarrot rubyboy compile-time-test rubyspec-gate,$(MAKECMDGOALS)),)
+# Only discover gc-minor-test fixtures when gc-minor-test (or test-run) is
+# requested; any other caller delegates cleanly to a sub-make.
+ifeq ($(filter gc-minor-test test-run build/gc-minor-results/%,$(MAKECMDGOALS)),)
 gc-minor-test:
 	+@$(MAKE) --no-print-directory gc-minor-test
 else
@@ -2720,20 +2712,24 @@ else
 # with its signatures, plain and under GC stress 1. An arm is for a check
 # that output cannot express (a refusal, a diagnostic, the C).
 # contradicted_returns checks a group of refusal fixtures, not one program.
-RBS_SEED_CHECKS := $(patsubst test/rbs-seed/%.rb,%,$(shell grep -l '^\# spinel: rbs-seed-check$$' test/rbs-seed/*.rb)) contradicted_returns
-RBS_SEED_RUN_CHECKS := $(patsubst test/rbs-seed/%.rb,%,$(shell grep -l '^\# spinel: rbs-seed-run$$' test/rbs-seed/*.rb))
-RBS_SEED_RESULTS := $(patsubst %,build/rbs-seed-results/%.res,$(RBS_SEED_CHECKS)) \
-                    $(patsubst %,build/rbs-seed-results/%.run,$(RBS_SEED_RUN_CHECKS))
 # Applying a directory of signatures finds each method and each earlier
 # declaration through an index; one of rbs-seed-test's legs.
 .PHONY: rbs-seed-scale-test
 rbs-seed-scale-test: rbs-seed-extractor
 	@SPINEL="$(SPINEL)" sh tools/rbs_seed_scale_test.sh
+# Only discover rbs-seed-test fixtures when rbs-seed-test (or test-run) is
+# requested; any other caller delegates cleanly to a sub-make.
+ifeq ($(filter rbs-seed-test test-run build/rbs-seed-results/%,$(MAKECMDGOALS)),)
+rbs-seed-test:
+	+@$(MAKE) --no-print-directory rbs-seed-test
+else
+RBS_SEED_CHECKS := $(patsubst test/rbs-seed/%.rb,%,$(shell grep -l '^\# spinel: rbs-seed-check$$' test/rbs-seed/*.rb)) contradicted_returns
+RBS_SEED_RUN_CHECKS := $(patsubst test/rbs-seed/%.rb,%,$(shell grep -l '^\# spinel: rbs-seed-run$$' test/rbs-seed/*.rb))
+RBS_SEED_RESULTS := $(patsubst %,build/rbs-seed-results/%.res,$(RBS_SEED_CHECKS)) \
+                    $(patsubst %,build/rbs-seed-results/%.run,$(RBS_SEED_RUN_CHECKS))
 rbs-seed-test: rbs-seed-scale-test $(RBS_SEED_RESULTS)
 	@$(CHECK_TEST_RESULTS) $(RBS_SEED_RESULTS) </dev/null && echo "$@: pass"
-# The extractor must sit beside $(SPINEL) before any check compiles.
-rbs-seed-extractor: $(SPINEL) $(RBS_EXTRACT_BIN)
-	@cp -f $(RBS_EXTRACT_BIN) $(dir $(SPINEL))spinel_rbs_extract
+endif
 # One check per job: each runs in its own temp dir, prints its FAIL lines
 # in one piece when done, and records 1 (pass) or 0 in its result file.
 build/rbs-seed-results/%.res: FORCE | rbs-seed-extractor $(SP_RT_LIB) $(SPINEL_TIMEOUT)

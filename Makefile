@@ -127,53 +127,140 @@ SPINEL = bin/spinel
 # them recorded already, and the two cost nothing there. Not for a Windows
 # target, a cross-build from Linux included (CC=x86_64-w64-mingw32-gcc):
 # Windows has no libdl, and the probe would answer "no" there.
-SP_OSSL_PROBE_LIBS := $(if $(filter Windows_NT,$(OS))$(findstring -w64-mingw32-,$(CC)),,$(if $(filter Linux,$(shell uname -s)),-ldl -lpthread))
-SP_OSSL_PROBE = $(shell d=$$(mktemp -d) && printf '\043include <openssl/ssl.h>\nint main(void){return TLS_client_method()!=0;}\n' > $$d/p.c 2>/dev/null && $(CC) $(1) $$d/p.c -lssl -lcrypto $(SP_OSSL_PROBE_LIBS) -o $$d/p >/dev/null 2>&1 && $(CC) $(1) $(SEC_FLAGS) -fsyntax-only -Ilib -Ipackages/openssl packages/openssl/sp_openssl.c >/dev/null 2>&1 && echo yes; rm -rf $$d)
-OPENSSL_AVAILABLE := $(call SP_OSSL_PROBE,)
-ifneq ($(OPENSSL_AVAILABLE),yes)
-# `brew --prefix` first: it knows a non-default HOMEBREW_PREFIX, which the
-# default pair below does not. The pair is the fallback for a host with
-# the install but without brew on PATH (a CI image that untars it, say).
-# There too openssl@3 comes first, then the unversioned keg, then the last
-# versioned one: a host can have openssl@4 and no openssl@3.
+SP_HASH := \#
+sp_mk_sh_val = $(subst ','\'',$(subst $(SP_HASH),\$(SP_HASH),$(subst $$,$$$$,$(1))))
+sp_prepend_path = $(if $(findstring :$(1):,:$(2):),$(2),$(1)$(if $(2),:$(2)))
+SP_OSSL_PROBE_LIBS := $(if $(IS_WINDOWS),,$(if $(filter Linux,$(HOST_UNAME)),-ldl -lpthread))
+SP_ORIG_ENV_SH = $(if $(SP_ORIG_CPATH),CPATH='$(subst ','\'',$(SP_ORIG_CPATH))'; export CPATH,unset CPATH); $(if $(SP_ORIG_LIBRARY_PATH),LIBRARY_PATH='$(subst ','\'',$(SP_ORIG_LIBRARY_PATH))'; export LIBRARY_PATH,unset LIBRARY_PATH);
+SP_OSSL_PROBE = $(shell $(SP_ORIG_ENV_SH) d=$$(mktemp -d) && printf '\043include <openssl/ssl.h>\nint main(void){return TLS_client_method()!=0;}\n' > $$d/p.c 2>/dev/null && $(CC) $(1) $$d/p.c -lssl -lcrypto $(SP_OSSL_PROBE_LIBS) -o $$d/p >/dev/null 2>&1 && $(CC) $(1) $(SEC_FLAGS) -fsyntax-only -Ilib -Ipackages/openssl packages/openssl/sp_openssl.c >/dev/null 2>&1 && echo yes; rm -rf $$d)
 HOMEBREW_PREFIXES := /opt/homebrew /usr/local
-OPENSSL_PREFIX := $(firstword $(wildcard \
-    $(shell brew --prefix openssl@3 2>/dev/null) \
-    $(shell brew --prefix openssl 2>/dev/null) \
-    $(HOMEBREW_PREFIXES:%=%/opt/openssl@3) \
-    $(HOMEBREW_PREFIXES:%=%/opt/openssl)) \
-    $(foreach p,$(HOMEBREW_PREFIXES),$(lastword $(sort $(wildcard $(p)/opt/openssl@*)))))
-ifneq ($(OPENSSL_PREFIX),)
-OPENSSL_CPPFLAGS := -I$(OPENSSL_PREFIX)/include
-OPENSSL_LDFLAGS  := -L$(OPENSSL_PREFIX)/lib
-OPENSSL_AVAILABLE := $(call SP_OSSL_PROBE,$(OPENSSL_CPPFLAGS) $(OPENSSL_LDFLAGS))
-ifeq ($(OPENSSL_AVAILABLE),yes)
-# The compiler shells out to cc for a program's final link, and the -lssl
-# that openssl.rb's ffi_lib puts on that line needs the -L too. Exported
-# rather than threaded through each recipe because the link happens inside
-# `bin/spinel`, one process further down. Set ONLY on a host that needed a
-# prefix, so a default host's environment is untouched.
-export CPATH := $(OPENSSL_PREFIX)/include$(if $(CPATH),:$(CPATH))
-export LIBRARY_PATH := $(OPENSSL_PREFIX)/lib$(if $(LIBRARY_PATH),:$(LIBRARY_PATH))
-# LIBRARY_PATH is the LINKER's search path; it says nothing to the loader.
-# On macOS that is enough -- a Homebrew dylib's install name is absolute
-# (`otool -D` on libssl.dylib prints the keg path), so a linked binary
-# already knows where to find it at run time. An ELF host is the other way
-# round: the -L leaves no RUNPATH behind, so a package test would link and
-# then die at exec with `libssl.so.3: cannot open shared object file`. Same
-# reason as the two above for being an export rather than a flag -- the run
-# is a child process of the test recipe.
-export LD_LIBRARY_PATH := $(OPENSSL_PREFIX)/lib$(if $(LD_LIBRARY_PATH),:$(LD_LIBRARY_PATH))
-# The exports above live only as long as `make`: a `spinel` run afterwards
-# (or `spin build`) linked `-lssl` with no -L and failed with `library
-# 'ssl' not found` (#7191). The probed directory is recorded in the
-# compiler (spinel_rev.h), which puts it beside the package's -l flags.
-# Exported too: a `$(MAKE)` from a recipe (`make gate`) inherits the CPATH
-# and LIBRARY_PATH above, so its own first probe passes without a prefix
-# and this block is skipped there; it reads the directory from the
-# environment instead of rewriting spinel_rev.h with an empty one.
-export SPINEL_OPENSSL_LIBDIR := $(OPENSSL_PREFIX)/lib
+SP_PROBE_CACHE ?= build/.probe.mk
+
+ifeq (,$(SP_SKIP_PROBES))
+# Cache system library and compiler-flag probes in $(SP_PROBE_CACHE) keyed on
+# toolchain + target + caller search paths so repeated builds and sub-makes
+# skip redundant compile/link/brew/pkg-config probes. `make clean` removes it.
+ifeq ($(origin SP_ORIG_CPATH),undefined)
+  export SP_ORIG_CPATH := $(CPATH)
 endif
+ifeq ($(origin SP_ORIG_LIBRARY_PATH),undefined)
+  export SP_ORIG_LIBRARY_PATH := $(LIBRARY_PATH)
+endif
+SP_PROBE_VARS := OPENSSL_AVAILABLE OPENSSL_PREFIX OPENSSL_CPPFLAGS OPENSSL_LDFLAGS LIBFFI_CPPFLAGS LIBFFI_LIBDIR FFI_AVAILABLE SQLITE3_CFLAGS SQLITE3_LIBS SQLITE3_AVAILABLE RT_NO_SPEC_CALLS
+SP_PROBE_OVERRIDDEN := $(filter-out undefined file,$(foreach v,$(SP_PROBE_VARS),$(origin $(v))))
+SP_USE_PROBE_CACHE := $(if $(SP_PROBE_CACHE),$(if $(filter openssl-prefix-show,$(MAKECMDGOALS)),,$(if $(SP_PROBE_OVERRIDDEN),,1)))
+SP_PROBE_SRC_FILES := $(sort $(filter-out lib/spinel_rt_responds_generated.h,$(wildcard lib/*.h lib/spinel/*.h packages/openssl/*.[ch] packages/ffi/*.[ch])) $(PLATFORM_HDRS))
+SP_PROBE_KEY := $(if $(SP_USE_PROBE_CACHE),$(shell { printf '%s\n' '$(subst ','\'',$(CC)|$(SEC_FLAGS)|$(PLATFORM_FLAGS)|$(SPINEL_INT_BITS)|$(HOST_UNAME)|$(SP_ORIG_CPATH)|$(SP_ORIG_LIBRARY_PATH)|$(C_INCLUDE_PATH)|$(SDKROOT)|$(HOMEBREW_PREFIXES)|$(HOMEBREW_PREFIX)|$(PKG_CONFIG_PATH)|$(PKG_CONFIG_LIBDIR)|$(PATH))'; cat $(SP_PROBE_SRC_FILES) 2>/dev/null; } | cksum | awk '{print $$1 "-" $$2}'))
+SP_USE_PROBE_CACHE := $(if $(SP_PROBE_KEY),$(SP_USE_PROBE_CACHE))
+ifneq ($(SP_USE_PROBE_CACHE),)
+  -include $(SP_PROBE_CACHE)
+endif
+ifneq ($(if $(SP_USE_PROBE_CACHE),$(strip $(SP_CACHED_PROBE_KEY)),__no_cache__),$(if $(SP_USE_PROBE_CACHE),$(SP_PROBE_KEY),__force__))
+  OPENSSL_PREFIX :=
+  OPENSSL_CPPFLAGS :=
+  OPENSSL_LDFLAGS :=
+  OPENSSL_AVAILABLE := $(call SP_OSSL_PROBE,)
+  ifneq ($(OPENSSL_AVAILABLE),yes)
+    # `brew --prefix` first: it knows a non-default HOMEBREW_PREFIX, which the
+    # default pair below does not. The pair is the fallback for a host with
+    # the install but without brew on PATH (a CI image that untars it, say).
+    # There too openssl@3 comes first, then the unversioned keg, then the last
+    # versioned one: a host can have openssl@4 and no openssl@3.
+    OPENSSL_PREFIX := $(firstword $(wildcard \
+        $(shell brew --prefix openssl@3 2>/dev/null) \
+        $(shell brew --prefix openssl 2>/dev/null) \
+        $(HOMEBREW_PREFIXES:%=%/opt/openssl@3) \
+        $(HOMEBREW_PREFIXES:%=%/opt/openssl)) \
+        $(foreach p,$(HOMEBREW_PREFIXES),$(lastword $(sort $(wildcard $(p)/opt/openssl@*)))))
+    ifneq ($(OPENSSL_PREFIX),)
+      OPENSSL_CPPFLAGS := -I$(OPENSSL_PREFIX)/include
+      OPENSSL_LDFLAGS  := -L$(OPENSSL_PREFIX)/lib
+      OPENSSL_AVAILABLE := $(call SP_OSSL_PROBE,$(OPENSSL_CPPFLAGS) $(OPENSSL_LDFLAGS))
+    endif
+  endif
+  # ffi is glue over the SYSTEM libffi (and dlopen), so like openssl it is built
+  # only where the headers are: without its object `require "ffi"` is the
+  # builtin FFI DSL's, as before the package. -lffi reaches the link line
+  # through ffi.rb's ffi_lib. The probe compiles the real file.
+  LIBFFI_PREFIX := $(firstword $(wildcard $(shell brew --prefix libffi 2>/dev/null)))
+  LIBFFI_CPPFLAGS := $(shell pkg-config --cflags libffi 2>/dev/null)
+  LIBFFI_LIBDIR := $(patsubst -L%,%,$(firstword $(filter -L%,$(shell pkg-config --libs-only-L libffi 2>/dev/null))))
+  # No pkg-config entry: a Homebrew keg is still a known place to look.
+  ifeq ($(strip $(LIBFFI_CPPFLAGS)$(LIBFFI_LIBDIR)),)
+    ifneq ($(LIBFFI_PREFIX),)
+      LIBFFI_CPPFLAGS := -I$(LIBFFI_PREFIX)/include
+      LIBFFI_LIBDIR := $(LIBFFI_PREFIX)/lib
+    endif
+  endif
+  # The package lays out pointers and `long` as 64-bit: not on a 32-bit target.
+  ifeq ($(SPINEL_INT_BITS),32)
+    FFI_AVAILABLE := no
+  else
+    # The probe's scratch is under build/, not mktemp's: a sandboxed build whose
+    # temporary directory is not writable answered "no" here, and left sp_ffi.o
+    # unbuilt with no word of it (#12868). PID-unique directory avoids races under
+    # parallel sub-makes. PLATFORM_FLAGS: on Windows, the shim headers (lib/win32).
+    FFI_AVAILABLE := $(shell $(SP_ORIG_ENV_SH) d=build/.ffi-probe.$$$$ && mkdir -p $$d && printf 'int main(void){return 0;}\n' > $$d/p.c 2>/dev/null && $(CC) $$d/p.c $(if $(LIBFFI_LIBDIR),-L$(LIBFFI_LIBDIR)) -lffi -o $$d/p >/dev/null 2>&1 && $(CC) $(LIBFFI_CPPFLAGS) $(PLATFORM_FLAGS) -fsyntax-only -Ilib -Ipackages/ffi packages/ffi/sp_ffi.c >/dev/null 2>&1 && echo yes; rm -rf $$d)
+  endif
+  SQLITE3_CFLAGS := $(shell pkg-config --cflags sqlite3 2>/dev/null)
+  SQLITE3_LIBS := $(shell pkg-config --libs sqlite3 2>/dev/null || echo -lsqlite3)
+  SQLITE3_AVAILABLE := $(shell $(SP_ORIG_ENV_SH) d=$$(mktemp -d) && printf '\043include <sqlite3.h>\nint main(void){return sqlite3_libversion_number()==0;}\n' > $$d/p.c 2>/dev/null && $(CC) $(SQLITE3_CFLAGS) $$d/p.c $(SQLITE3_LIBS) -o $$d/p >/dev/null 2>&1 && echo yes; rm -rf $$d)
+  # GCC 16 at -O2 turns a call through a function pointer loaded from a structure
+  # into a direct reference to the function it guesses is stored there. The
+  # reference holds the function's section in the link: through a Hash's default
+  # proc, the startup hook sp_json_symbolize kept boxed equality and its Bignum
+  # arm in a program that uses neither (test/small-target/no_bigint_boxed.rb:
+  # 652 KB of text with --no-bigint, 353 without the references).
+  # Empty for a compiler that does not take the option.
+  RT_NO_SPEC_CALLS := $(shell $(CC) -Werror -fno-speculatively-call-stored-functions -x c -c /dev/null -o /dev/null >/dev/null 2>&1 && echo -fno-speculatively-call-stored-functions)
+  ifneq ($(SP_USE_PROBE_CACHE),)
+    SP_PROBE_SAVED := $(shell ( mkdir -p '$(subst ','\'',$(dir $(SP_PROBE_CACHE)))' && t='$(subst ','\'',$(SP_PROBE_CACHE)).tmp.'$$$$ && { \
+      printf 'SP_CACHED_PROBE_KEY := %s\n' '$(SP_PROBE_KEY)'; \
+      printf 'OPENSSL_AVAILABLE := %s\n' '$(call sp_mk_sh_val,$(OPENSSL_AVAILABLE))'; \
+      printf 'OPENSSL_PREFIX := %s\n' '$(call sp_mk_sh_val,$(OPENSSL_PREFIX))'; \
+      printf 'OPENSSL_CPPFLAGS := %s\n' '$(call sp_mk_sh_val,$(OPENSSL_CPPFLAGS))'; \
+      printf 'OPENSSL_LDFLAGS := %s\n' '$(call sp_mk_sh_val,$(OPENSSL_LDFLAGS))'; \
+      printf 'LIBFFI_CPPFLAGS := %s\n' '$(call sp_mk_sh_val,$(LIBFFI_CPPFLAGS))'; \
+      printf 'LIBFFI_LIBDIR := %s\n' '$(call sp_mk_sh_val,$(LIBFFI_LIBDIR))'; \
+      printf 'FFI_AVAILABLE := %s\n' '$(call sp_mk_sh_val,$(FFI_AVAILABLE))'; \
+      printf 'SQLITE3_CFLAGS := %s\n' '$(call sp_mk_sh_val,$(SQLITE3_CFLAGS))'; \
+      printf 'SQLITE3_LIBS := %s\n' '$(call sp_mk_sh_val,$(SQLITE3_LIBS))'; \
+      printf 'SQLITE3_AVAILABLE := %s\n' '$(call sp_mk_sh_val,$(SQLITE3_AVAILABLE))'; \
+      printf 'RT_NO_SPEC_CALLS := %s\n' '$(call sp_mk_sh_val,$(RT_NO_SPEC_CALLS))'; \
+    } > "$$t" && mv "$$t" '$(subst ','\'',$(SP_PROBE_CACHE))' || rm -f "$$t" ) 2>/dev/null)
+  endif
+endif
+ifeq ($(OPENSSL_AVAILABLE),yes)
+  ifneq ($(OPENSSL_PREFIX),)
+    # The compiler shells out to cc for a program's final link, and the -lssl
+    # that openssl.rb's ffi_lib puts on that line needs the -L too. Exported
+    # rather than threaded through each recipe because the link happens inside
+    # `bin/spinel`, one process further down. Set ONLY on a host that needed a
+    # prefix, so a default host's environment is untouched.
+    export CPATH := $(call sp_prepend_path,$(OPENSSL_PREFIX)/include,$(CPATH))
+    export LIBRARY_PATH := $(call sp_prepend_path,$(OPENSSL_PREFIX)/lib,$(LIBRARY_PATH))
+    # LIBRARY_PATH is the LINKER's search path; it says nothing to the loader.
+    # On macOS that is enough -- a Homebrew dylib's install name is absolute
+    # (`otool -D` on libssl.dylib prints the keg path), so a linked binary
+    # already knows where to find it at run time. An ELF host is the other way
+    # round: the -L leaves no RUNPATH behind, so a package test would link and
+    # then die at exec with `libssl.so.3: cannot open shared object file`. Same
+    # reason as the two above for being an export rather than a flag -- the run
+    # is a child process of the test recipe.
+    export LD_LIBRARY_PATH := $(call sp_prepend_path,$(OPENSSL_PREFIX)/lib,$(LD_LIBRARY_PATH))
+    # The exports above live only as long as `make`: a `spinel` run afterwards
+    # (or `spin build`) linked `-lssl` with no -L and failed with `library
+    # 'ssl' not found` (#7191). The probed directory is recorded in the
+    # compiler (spinel_rev.h), which puts it beside the package's -l flags.
+    export SPINEL_OPENSSL_LIBDIR := $(OPENSSL_PREFIX)/lib
+  endif
+endif
+# A libffi outside the default search path: the -lffi that ffi.rb's ffi_lib
+# puts on a program's link line, and the loader at run time, need the
+# directory too -- exported for the same reasons as OPENSSL_PREFIX's above.
+ifneq ($(LIBFFI_LIBDIR),)
+  export LIBRARY_PATH := $(call sp_prepend_path,$(LIBFFI_LIBDIR),$(LIBRARY_PATH))
+  export LD_LIBRARY_PATH := $(call sp_prepend_path,$(LIBFFI_LIBDIR),$(LD_LIBRARY_PATH))
 endif
 endif
 BUNDLED_NATIVE_OBJS = packages/json/sp_json.o packages/stringio/sp_stringio.o packages/strscan/sp_strscan.o packages/base64/sp_base64.o packages/tmpdir/sp_tmpdir.o packages/etc/sp_etc.o packages/syslog/sp_syslog.o packages/fcntl/sp_fcntl.o packages/rbconfig/sp_rbconfig.o packages/zlib/sp_zlib.o packages/pty/sp_pty.o
@@ -182,42 +269,8 @@ ifeq ($(OPENSSL_AVAILABLE),yes)
 # calls into it: see native_module_on_call in src/codegen.c)
 BUNDLED_NATIVE_OBJS += packages/openssl/sp_openssl.o packages/openssl/sp_openssl_ssl.o
 endif
-# Only the OpenSSL path above is recorded in the compiler. A build of
-# bin/spinel alone needs neither the ffi package nor the sqlite3 extension.
-ifneq ($(MAKECMDGOALS),$(SPINEL))
-# ffi is glue over the SYSTEM libffi (and dlopen), so like openssl it is built
-# only where the headers are: without its object `require "ffi"` is the
-# builtin FFI DSL's, as before the package. -lffi reaches the link line
-# through ffi.rb's ffi_lib. The probe compiles the real file.
-LIBFFI_PREFIX := $(firstword $(wildcard $(shell brew --prefix libffi 2>/dev/null)))
-LIBFFI_CPPFLAGS := $(shell pkg-config --cflags libffi 2>/dev/null)
-LIBFFI_LIBDIR := $(patsubst -L%,%,$(firstword $(filter -L%,$(shell pkg-config --libs-only-L libffi 2>/dev/null))))
-# No pkg-config entry: a Homebrew keg is still a known place to look.
-ifeq ($(strip $(LIBFFI_CPPFLAGS)$(LIBFFI_LIBDIR)),)
-ifneq ($(LIBFFI_PREFIX),)
-LIBFFI_CPPFLAGS := -I$(LIBFFI_PREFIX)/include
-LIBFFI_LIBDIR := $(LIBFFI_PREFIX)/lib
-endif
-endif
-# The probe's scratch is under build/, not mktemp's: a sandboxed build whose
-# temporary directory is not writable answered "no" here, and left sp_ffi.o
-# unbuilt with no word of it (#12868). PLATFORM_FLAGS: on Windows, the
-# headers of the shim (lib/win32), which sp_ffi.c reads through sp_sched.h.
-FFI_AVAILABLE := $(shell d=build/.ffi-probe && mkdir -p $$d && printf 'int main(void){return 0;}\n' > $$d/p.c 2>/dev/null && $(CC) $$d/p.c $(if $(LIBFFI_LIBDIR),-L$(LIBFFI_LIBDIR)) -lffi -o $$d/p >/dev/null 2>&1 && $(CC) $(LIBFFI_CPPFLAGS) $(PLATFORM_FLAGS) -fsyntax-only -Ilib -Ipackages/ffi packages/ffi/sp_ffi.c >/dev/null 2>&1 && echo yes; rm -f build/.ffi-probe/p build/.ffi-probe/p.c)
-# A libffi outside the default search path: the -lffi that ffi.rb's ffi_lib
-# puts on a program's link line, and the loader at run time, need the
-# directory too -- exported for the same reasons as OPENSSL_PREFIX's above.
-ifneq ($(LIBFFI_LIBDIR),)
-export LIBRARY_PATH := $(LIBFFI_LIBDIR)$(if $(LIBRARY_PATH),:$(LIBRARY_PATH))
-export LD_LIBRARY_PATH := $(LIBFFI_LIBDIR)$(if $(LD_LIBRARY_PATH),:$(LD_LIBRARY_PATH))
-endif
-# The package lays out pointers and `long` as 64-bit: not on a 32-bit target.
-ifeq ($(SPINEL_INT_BITS),32)
-FFI_AVAILABLE := no
-endif
 ifeq ($(FFI_AVAILABLE),yes)
 BUNDLED_NATIVE_OBJS += packages/ffi/sp_ffi.o
-endif
 endif
 # A package the target has no such facility for (pty on Windows, as CRuby
 # builds no ext/pty there): PLATFORM_NO_PKG_OBJS, set by win32.mk.
@@ -238,11 +291,6 @@ PKG_MT_FLAGS = -DSP_THREADS -ftls-model=initial-exec
 # archive and the libraries, which the driver and RUN_ONE_TEST link. racc's
 # cparse needs nothing of the system; sqlite3 is built where pkg-config
 # finds libsqlite3, and `require "sqlite3"` fails to load elsewhere.
-ifneq ($(MAKECMDGOALS),$(SPINEL))
-SQLITE3_CFLAGS := $(shell pkg-config --cflags sqlite3 2>/dev/null)
-SQLITE3_LIBS := $(shell pkg-config --libs sqlite3 2>/dev/null || echo -lsqlite3)
-SQLITE3_AVAILABLE := $(shell d=$$(mktemp -d) && printf '\043include <sqlite3.h>\nint main(void){return sqlite3_libversion_number()==0;}\n' > $$d/p.c 2>/dev/null && $(CC) $(SQLITE3_CFLAGS) $$d/p.c $(SQLITE3_LIBS) -o $$d/p >/dev/null 2>&1 && echo yes; rm -rf $$d)
-endif
 BUNDLED_CEXT_PKGS := racc
 ifeq ($(SQLITE3_AVAILABLE),yes)
 BUNDLED_CEXT_PKGS += sqlite3
@@ -273,36 +321,26 @@ GEMS_URL ?= https://rubygems.org
 GEMS_URL_SH = $(subst ','\'',$(GEMS_URL))
 GEMS_URL_SHOWN = $(if $(findstring @,$(GEMS_URL)),GEMS_URL,$(GEMS_URL_SH))
 
-# Download the pre-built Prism gem from rubygems.org and extract its C
-# sources (the .gem ships the generated headers -- no rake/bundler needed).
-vendor/prism/include/prism/diagnostic.h:
-	@mkdir -p vendor/prism
-	@echo 'Fetching prism v$(PRISM_VERSION) from $(GEMS_URL_SHOWN)...'
-	@tmpdir=$$(mktemp -d); \
-	 if curl -fsSL -o $$tmpdir/prism-$(PRISM_VERSION).gem '$(GEMS_URL_SH)/gems/prism-$(PRISM_VERSION).gem' && \
-	    tar -xf $$tmpdir/prism-$(PRISM_VERSION).gem -C $$tmpdir data.tar.gz && \
-	    tar -xzf $$tmpdir/data.tar.gz -C vendor/prism; then rm -rf $$tmpdir; \
-	 else rm -rf $$tmpdir; rm -f $@; \
-	   echo 'Error: could not fetch or unpack $(GEMS_URL_SHOWN)/gems/prism-$(PRISM_VERSION).gem.'; \
+# Download a pre-built gem from rubygems.org and extract its bundled C sources
+# (the .gem ships the generated headers -- no rake/bundler needed).
+# $(1)=gem name, $(2)=version, $(3)=sentinel header path
+define FETCH_GEM
+$(3):
+	@mkdir -p vendor/$(1)
+	@echo 'Fetching $(1) v$(2) from $$(GEMS_URL_SHOWN)...'
+	@tmpdir=$$$$(mktemp -d); \
+	 if curl -fsSL -o $$$$tmpdir/$(1)-$(2).gem '$$(GEMS_URL_SH)/gems/$(1)-$(2).gem' && \
+	    tar -xf $$$$tmpdir/$(1)-$(2).gem -C $$$$tmpdir data.tar.gz && \
+	    tar -xzf $$$$tmpdir/data.tar.gz -C vendor/$(1); then rm -rf $$$$tmpdir; \
+	 else rm -rf $$$$tmpdir; rm -f $$@; \
+	   echo 'Error: could not fetch or unpack $$(GEMS_URL_SHOWN)/gems/$(1)-$(2).gem.'; \
 	   echo "  Set GEMS_URL to a rubygems.org mirror, or put the gem's C sources"; \
-	   echo "  (include/ and src/ of prism v$(PRISM_VERSION)) in vendor/prism."; \
+	   echo "  (include/ and src/ of $(1) v$(2)) in vendor/$(1)."; \
 	   exit 1; fi
-	@test -f $@ && echo "prism v$(PRISM_VERSION) ready at vendor/prism"
-
-# Same shape: download the rbs gem and extract its bundled C parser.
-vendor/rbs/include/rbs/parser.h:
-	@mkdir -p vendor/rbs
-	@echo 'Fetching rbs v$(RBS_VERSION) from $(GEMS_URL_SHOWN)...'
-	@tmpdir=$$(mktemp -d); \
-	 if curl -fsSL -o $$tmpdir/rbs-$(RBS_VERSION).gem '$(GEMS_URL_SH)/gems/rbs-$(RBS_VERSION).gem' && \
-	    tar -xf $$tmpdir/rbs-$(RBS_VERSION).gem -C $$tmpdir data.tar.gz && \
-	    tar -xzf $$tmpdir/data.tar.gz -C vendor/rbs; then rm -rf $$tmpdir; \
-	 else rm -rf $$tmpdir; rm -f $@; \
-	   echo 'Error: could not fetch or unpack $(GEMS_URL_SHOWN)/gems/rbs-$(RBS_VERSION).gem.'; \
-	   echo "  Set GEMS_URL to a rubygems.org mirror, or put the gem's C sources"; \
-	   echo "  (include/ and src/ of rbs v$(RBS_VERSION)) in vendor/rbs."; \
-	   exit 1; fi
-	@test -f $@ && echo "rbs v$(RBS_VERSION) ready at vendor/rbs"
+	@test -f $$@ && echo "$(1) v$(2) ready at vendor/$(1)"
+endef
+$(eval $(call FETCH_GEM,prism,$(PRISM_VERSION),vendor/prism/include/prism/diagnostic.h))
+$(eval $(call FETCH_GEM,rbs,$(RBS_VERSION),vendor/rbs/include/rbs/parser.h))
 
 # A source archive that builds with no network: the tree at HEAD as git sees
 # it, plus the two vendored parsers `make deps` would otherwise fetch from
@@ -328,8 +366,10 @@ dist: deps
 	@ls -l build/dist/$(DIST_NAME).tar.xz
 
 # Run Ruby after exporting the library search paths it may need.
+ifneq ($(or $(if $(SP_SKIP_PROBES),,1),$(filter value-edges-% node-kinds-% implied-calls-%,$(MAKECMDGOALS))),)
 ifeq ($(origin PRISM_DIR),undefined)
   PRISM_DIR := $(shell ruby -rprism -e 'puts $$LOADED_FEATURES.grep(/prism/).first.sub(%r{/lib/.*}, "")' 2>/dev/null)
+endif
 endif
 
 # If PRISM_DIR ended up empty (no vendor/prism, no gem), halt with a clear
@@ -350,6 +390,8 @@ endif
 # archives, started empty after every rebuild and in every other checkout.
 # ZERO_AR_DATE=1 makes ar write zero instead; GNU ar ignores the variable.
 AR_DET = ZERO_AR_DATE=1
+# Replace $@ from $$t only when content changed, avoiding spurious rebuilds.
+UPDATE_IF_CHANGED = if cmp -s $$t $@; then rm -f $$t; else mv $$t $@; fi
 
 # ---- Prism static library ----
 
@@ -357,7 +399,7 @@ build/prism/.flags: FORCE
 	@mkdir -p build/prism
 	@t=$@.tmp.$$$$; \
 	printf '%s\n%s\n' '$(PRISM_FLAGS)' '$(PRISM_OBJ)' > $$t; \
-	if cmp -s $$t $@; then rm -f $$t; else mv $$t $@; fi
+	$(UPDATE_IF_CHANGED)
 
 build/libprism.a: $(PRISM_OBJ) build/prism/.flags
 	@mkdir -p build
@@ -394,7 +436,7 @@ $(addsuffix /implied_calls.o,$(SPINEL_OBJ_DIRS)): src/implied_calls.inc
 $(addsuffix /types.o,$(SPINEL_OBJ_DIRS)): src/ty_traits.inc
 $(addsuffix /value_pos.o,$(SPINEL_OBJ_DIRS)): src/value_pos_arms.inc src/value_pos_edges.inc
 
-build/csrc/analyze_desugar.o build/csrc-work/analyze_desugar.o build/csrc/codegen_call.o build/csrc-work/codegen_call.o: $(wildcard src/*_method_names.inc)
+build/csrc/analyze_desugar.o build/csrc/codegen_call.o: $(wildcard src/*_method_names.inc)
 SPINEL_OBJ  = build/csrc/node_table.o build/csrc/types.o build/csrc/sp_buf.o build/csrc/compiler.o \
                build/csrc/analyze_narrow_int.o \
                build/csrc/ffi_spec.o build/csrc/ct_value.o build/csrc/ct_eval.o build/csrc/analyze_ct.o build/csrc/analyze_supermaker.o build/csrc/analyze_unused_block.o \
@@ -433,7 +475,7 @@ SPINEL_OBJ  += build/csrc/sha256.o
 # --incremental's native step: preprocess, split into units, build.
 SPINEL_HDRS += src/unit_cache.h src/pre_const.h
 SPINEL_OBJ  += build/csrc/unit_cache.o build/csrc/pre_const.o
-# Instrumented builds still use the shared header list.
+# share-check builds still use the shared header list.
 SPINEL_HDRS += src/ast_build.h src/timing.h
 
 build/csrc:
@@ -490,7 +532,7 @@ build/csrc/spinel_rev.h: FORCE | build/csrc
 	{ echo "#define SPINEL_BUILD_REV \"$$r\""; \
 	  echo "#define SPINEL_RELEASE \"$$d\""; \
 	  echo "#define SPINEL_OPENSSL_LIBDIR \"$(SPINEL_OPENSSL_LIBDIR)\""; } > $$t; \
-	if cmp -s $$t $@; then rm -f $$t; else mv $$t $@; fi
+	$(UPDATE_IF_CHANGED)
 
 build/csrc/main.o: build/csrc/spinel_rev.h
 
@@ -545,7 +587,7 @@ build/csrc/sp_rt_names.h: lib/spinel_rt_responds_generated.h $(SP_RT_NAME_SRC) |
     | sed 's/^sp_//' | cut -d_ -f1 | grep -v '^cext$$'; echo rb; } \
 	    | sort -u | sed 's/.*/  "&",/'; \
 	  echo "  NULL"; echo "};"; } > $$t; \
-	if cmp -s $$t $@; then rm -f $$t; else mv $$t $@; fi
+	$(UPDATE_IF_CHANGED)
 
 build/csrc/codegen_util.o: build/csrc/sp_rt_names.h
 
@@ -555,9 +597,8 @@ export SP_RBS_CFG = $(INLINE_RBS_CFLAGS)
 build/csrc/.rbs-cfg: FORCE | build/csrc
 	@t=$@.tmp.$$$$; \
 	printf '%s\n' "$$SP_RBS_CFG" > $$t; \
-	if cmp -s $$t $@; then rm -f $$t; else mv $$t $@; fi
+	$(UPDATE_IF_CHANGED)
 
-SP_PARSE_HDRS = src/node_kinds.inc src/well_known_syms.inc src/builtin_names.h src/spinel_parse_internal.h src/ct_value.h src/pre_const.h src/node_table.h src/types.h $(PLATFORM_HDRS)
 SP_PARSE_COMMON_OBJ = build/csrc/spinel_parse.o build/csrc/prism_eval.o build/csrc/sp_snippet.o build/csrc/parse_errors.o
 SP_PARSE_OBJ = $(SP_PARSE_COMMON_OBJ) build/csrc/inline_rbs.o
 SP_PARSE_NO_RBS_OBJ = $(SP_PARSE_COMMON_OBJ) build/csrc/inline_rbs_no_rbs.o
@@ -601,6 +642,7 @@ build/csrc/re_lit_check.o: src/re_lit_check.c $(RE_HDRS) | build/csrc
 # files -- which is what made it look like the compiler was ignoring an edit.
 RE_SRC = lib/regexp/re_compile.c lib/regexp/re_exec.c lib/regexp/re_utf8.c lib/regexp/unicase.c lib/regexp/re_spinel.c
 RE_OBJ = $(patsubst lib/regexp/%.c,build/regexp/%.o,$(RE_SRC))
+RE_MT_OBJ = $(patsubst lib/regexp/%.c,build/mt/regexp/%.o,$(RE_SRC))
 
 $(SPINEL_NO_RBS): $(SPINEL_OBJ) $(SP_PARSE_NO_RBS_OBJ) build/csrc/re_lit_check.o $(RE_OBJ) $(PRISM_LIB) $(PLATFORM_OBJ)
 	$(CC) $(CFLAGS) $(SPINEL_OBJ) $(SP_PARSE_NO_RBS_OBJ) build/csrc/re_lit_check.o $(RE_OBJ) $(PRISM_LIB) $(PLATFORM_OBJ) $(PLATFORM_LIBS) -lm $(LDFLAGS) $(SPINEL_LDFLAGS) -o $@
@@ -612,7 +654,7 @@ $(SPINEL_NO_RBS): $(SPINEL_OBJ) $(SP_PARSE_NO_RBS_OBJ) build/csrc/re_lit_check.o
 # `make pgo` starts from a clean compiler tree and takes about three builds'
 # worth of time. PGO_CC=... names the compiler if CC is not a plain gcc/clang.
 PGO_DIR  = $(CURDIR)/build/pgo
-PGO_IS_CLANG := $(findstring clang,$(shell $(CC) --version 2>/dev/null))
+PGO_IS_CLANG := $(if $(filter 1,$(CC_IS_CLANG)),clang,)
 ifneq ($(PGO_IS_CLANG),)
 PGO_GEN  = -fprofile-instr-generate=$(PGO_DIR)/spinel-%p.profraw
 PGO_USE  = -fprofile-instr-use=$(PGO_DIR)/spinel.profdata
@@ -659,6 +701,34 @@ $(SPINEL): $(SPINEL_OBJ) $(SP_PARSE_OBJ) build/csrc/re_lit_check.o $(RE_OBJ) $(P
 	@# (the installed command is `spinel` too). Best-effort; gitignored.
 	@ln -sf $@ spinel 2>/dev/null || cp $@ spinel 2>/dev/null || true
 
+# backtrace(3) is libexecinfo's on the BSDs (not for a Windows target, common.mk's test), for a link
+# of the runtime archive outside bin/spinel (add_host_libs adds it there)
+PLATFORM_LIBS += $(if $(IS_WINDOWS),,$(if $(filter FreeBSD NetBSD OpenBSD,$(HOST_UNAME)),-lexecinfo))
+# dladdr is libdl's before glibc 2.34
+SPINEL_TRACE_LIBS = $(if $(filter Linux,$(HOST_UNAME)),-ldl)
+# dlopen for the ext tests' hosts: libdl, which OpenBSD and NetBSD have none of (libc's)
+DL_LIBS = $(if $(filter OpenBSD NetBSD,$(HOST_UNAME)),,-ldl)
+# a line's trailing CR dropped: sed's \r is a GNU extension (OpenBSD's reads
+# it as r), so the CR comes from printf
+STRIP_CR = LC_ALL=C sed "s/$$(printf "\r")\$$//"
+
+# Generate compile + header-dep + link rules for an instrumented compiler
+# variant (`build/spinel-work`, `build/spinel-trace`, `build/spinel-san`):
+# $(1)=binary, $(2)=objdir, $(3)=cflags, $(4)=extra_objs, $(5)=parse_objs,
+# $(6)=extra_ldflags (before objects), $(7)=extra_libs (after objects)
+SPINEL_VARIANT_OBJS :=
+define SPINEL_VARIANT_RULES
+SPINEL_VARIANT_OBJS += $$(patsubst build/csrc/%.o,$(2)/%.o,$$(SPINEL_OBJ)) $(4)
+$(2)/%.o: src/%.c | build/csrc
+	@mkdir -p $(2)
+	$$(CC) $$(CFLAGS) $$(SPINEL_DEPFLAGS) $(3) -Isrc -Ibuild/csrc -I$$(PRISM_INC) -c $$< -o $$@
+$(2)/main.o: build/csrc/spinel_rev.h
+$(2)/codegen_util.o: build/csrc/sp_rt_names.h
+$(2)/analyze_desugar.o $(2)/codegen_call.o: $$(wildcard src/*_method_names.inc)
+$(1): $$(patsubst build/csrc/%.o,$(2)/%.o,$$(SPINEL_OBJ)) $(4) $(5) build/csrc/re_lit_check.o $$(RE_OBJ) $$(PRISM_LIB) $$(INLINE_RBS_LIBS) $$(PLATFORM_OBJ)
+	$$(CC) $$(CFLAGS) $(6) $$^ $$(PLATFORM_LIBS) -lm $$(LDFLAGS) $$(SPINEL_LDFLAGS) $(7) -o $$@
+endef
+
 # The compiler again with SP_WORK_COUNT: every node access counts one unit and
 # the total is printed at exit (see NT_WORK in src/node_table.h). Only the
 # scaling test uses it; -O1 because the count does not depend on optimization.
@@ -669,17 +739,7 @@ SPINEL_WORK = build/spinel-work
 # that compare small differences (block conditions: about 15000 units at 2x)
 # past their limits. The generated C does not depend on it.
 SPINEL_WORK_RUN = $(shell setarch $$(uname -m) -R true >/dev/null 2>&1 && echo "setarch $$(uname -m) -R") $(SPINEL_WORK)
-SPINEL_WORK_OBJ = $(patsubst build/csrc/%.o,build/csrc-work/%.o,$(SPINEL_OBJ))
-build/csrc-work/%.o: src/%.c $(SPINEL_HDRS) | build/csrc
-	@mkdir -p build/csrc-work
-	$(CC) $(CFLAGS) -O1 -DSP_WORK_COUNT -Isrc -Ibuild/csrc -I$(PRISM_INC) -c $< -o $@
-# the generated headers, as for the plain objects above: without the second,
-# `make build/spinel-work` (or `make scale-test`) in a fresh tree compiled
-# codegen_util.c before sp_rt_names.h existed and stopped
-build/csrc-work/main.o: build/csrc/spinel_rev.h
-build/csrc-work/codegen_util.o: build/csrc/sp_rt_names.h
-$(SPINEL_WORK): $(SPINEL_WORK_OBJ) $(SP_PARSE_OBJ) build/csrc/re_lit_check.o $(RE_OBJ) $(PRISM_LIB) $(INLINE_RBS_LIBS)
-	$(CC) $(CFLAGS) $(SPINEL_WORK_OBJ) $(SP_PARSE_OBJ) build/csrc/re_lit_check.o $(RE_OBJ) $(PRISM_LIB) $(INLINE_RBS_LIBS) $(PLATFORM_LIBS) -lm $(LDFLAGS) -o $@
+$(eval $(call SPINEL_VARIANT_RULES,$(SPINEL_WORK),build/csrc-work,-O1 -DSP_WORK_COUNT,,$$(SP_PARSE_OBJ),,))
 
 # The compiler again with SP_EMIT_TRACE and -finstrument-functions, for
 # tools/emit_trace.rb: the C compiler calls a hook at every function entry and
@@ -690,26 +750,7 @@ $(SPINEL_WORK): $(SPINEL_WORK_OBJ) $(SP_PARSE_OBJ) build/csrc/re_lit_check.o $(R
 # and the regexp engine are linked as they are. Not built by default: the
 # hooks make it several times slower, so it is for looking at one program.
 SPINEL_TRACE = build/spinel-trace
-SPINEL_TRACE_OBJ = $(patsubst build/csrc/%.o,build/csrc-trace/%.o,$(SPINEL_OBJ)) build/csrc-trace/emit_trace.o
-build/csrc-trace/%.o: src/%.c $(SPINEL_HDRS) | build/csrc
-	@mkdir -p build/csrc-trace
-	$(CC) $(CFLAGS) -O1 -finstrument-functions -DSP_EMIT_TRACE -Isrc -Ibuild/csrc -I$(PRISM_INC) -c $< -o $@
-build/csrc-trace/main.o: build/csrc/spinel_rev.h
-build/csrc-trace/codegen_util.o: build/csrc/sp_rt_names.h
-build/csrc-trace/analyze_desugar.o build/csrc-trace/codegen_call.o: $(wildcard src/*_method_names.inc)
-# backtrace(3) is libexecinfo's on the BSDs (not for a Windows target, common.mk's test), for a link
-# of the runtime archive outside bin/spinel (add_host_libs adds it there)
-HOST_UNAME := $(shell uname -s)
-PLATFORM_LIBS += $(if $(filter Windows_NT,$(OS))$(findstring -w64-mingw32-,$(CC)),,$(if $(filter FreeBSD NetBSD OpenBSD,$(HOST_UNAME)),-lexecinfo))
-# dladdr is libdl's before glibc 2.34
-SPINEL_TRACE_LIBS = $(if $(filter Linux,$(shell uname -s)),-ldl)
-# dlopen for the ext tests' hosts: libdl, which OpenBSD and NetBSD have none of (libc's)
-DL_LIBS = $(if $(filter OpenBSD NetBSD,$(HOST_UNAME)),,-ldl)
-# a line's trailing CR dropped: sed's \r is a GNU extension (OpenBSD's reads
-# it as r), so the CR comes from printf
-STRIP_CR = LC_ALL=C sed "s/$$(printf "\r")\$$//"
-$(SPINEL_TRACE): $(SPINEL_TRACE_OBJ) $(SP_PARSE_OBJ) build/csrc/re_lit_check.o $(RE_OBJ) $(PRISM_LIB) $(INLINE_RBS_LIBS) $(PLATFORM_OBJ)
-	$(CC) $(CFLAGS) $(SPINEL_TRACE_OBJ) $(SP_PARSE_OBJ) build/csrc/re_lit_check.o $(RE_OBJ) $(PRISM_LIB) $(INLINE_RBS_LIBS) $(PLATFORM_OBJ) $(PLATFORM_LIBS) -lm $(LDFLAGS) $(SPINEL_LDFLAGS) $(SPINEL_TRACE_LIBS) -o $@
+$(eval $(call SPINEL_VARIANT_RULES,$(SPINEL_TRACE),build/csrc-trace,-O1 -finstrument-functions -DSP_EMIT_TRACE,build/csrc-trace/emit_trace.o,$$(SP_PARSE_OBJ),,$$(SPINEL_TRACE_LIBS)))
 
 # Keeps the trace build working: test/emit-trace/calls.rb holds two calls
 # whose arms are not about to move, a typed Array's push and an Integer +,
@@ -746,23 +787,20 @@ emit-trace-test: $(SPINEL_TRACE)
 # gate leg: the build takes minutes and so does the pass.
 SPINEL_SAN = build/spinel-san
 SAN_FLAGS = -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined
-SPINEL_SAN_OBJ = $(patsubst build/csrc/%.o,build/csrc-san/%.o,$(SPINEL_OBJ))
-build/csrc-san/%.o: src/%.c $(SPINEL_HDRS) | build/csrc
-	@mkdir -p build/csrc-san
-	$(CC) $(CFLAGS) $(SAN_FLAGS) -Isrc -Ibuild/csrc -I$(PRISM_INC) -c $< -o $@
-build/csrc-san/main.o: build/csrc/spinel_rev.h
-build/csrc-san/codegen_util.o: build/csrc/sp_rt_names.h
 SP_PARSE_SAN_COMMON_OBJ = $(patsubst build/csrc/%.o,build/csrc-san/%.o,$(SP_PARSE_COMMON_OBJ))
 SP_PARSE_SAN_OBJ = $(SP_PARSE_SAN_COMMON_OBJ) build/csrc-san/inline_rbs.o
 build/csrc-san/spinel_parse.o: src/boot_tables.inc
-$(SP_PARSE_SAN_COMMON_OBJ): build/csrc-san/%.o: src/%.c $(SP_PARSE_HDRS) $(PRISM_LIB) | build/csrc
+$(SP_PARSE_SAN_COMMON_OBJ): build/csrc-san/%.o: src/%.c $(PRISM_LIB) | build/csrc
 	@mkdir -p build/csrc-san
-	$(CC) $(CFLAGS) $(SAN_FLAGS) -Werror=return-type -Werror=implicit-function-declaration $(PRISM_FLAGS) -Isrc -I$(PRISM_INC) -c $< -o $@
-build/csrc-san/inline_rbs.o: src/inline_rbs.c src/rbs_map.h $(SP_PARSE_HDRS) $(PRISM_LIB) build/csrc/.rbs-cfg $(wildcard $(RBS_INC)/rbs/parser.h) | build/csrc
+	$(CC) $(CFLAGS) $(SPINEL_DEPFLAGS) $(SAN_FLAGS) -Werror=return-type -Werror=implicit-function-declaration $(PRISM_FLAGS) -Isrc -I$(PRISM_INC) -c $< -o $@
+build/csrc-san/inline_rbs.o: src/inline_rbs.c $(PRISM_LIB) build/csrc/.rbs-cfg $(wildcard $(RBS_INC)/rbs/parser.h) | build/csrc
 	@mkdir -p build/csrc-san
-	$(CC) $(CFLAGS) $(SAN_FLAGS) -Werror=return-type -Werror=implicit-function-declaration $(PRISM_FLAGS) -Isrc -I$(PRISM_INC) $(INLINE_RBS_CFLAGS) -c $< -o $@
-$(SPINEL_SAN): $(SPINEL_SAN_OBJ) $(SP_PARSE_SAN_OBJ) build/csrc/re_lit_check.o $(RE_OBJ) $(PRISM_LIB) $(INLINE_RBS_LIBS)
-	$(CC) $(CFLAGS) $(SAN_FLAGS) $(SPINEL_SAN_OBJ) $(SP_PARSE_SAN_OBJ) build/csrc/re_lit_check.o $(RE_OBJ) $(PRISM_LIB) $(INLINE_RBS_LIBS) $(PLATFORM_LIBS) -lm $(LDFLAGS) -o $@
+	$(CC) $(CFLAGS) $(SPINEL_DEPFLAGS) $(SAN_FLAGS) -Werror=return-type -Werror=implicit-function-declaration $(PRISM_FLAGS) -Isrc -I$(PRISM_INC) $(INLINE_RBS_CFLAGS) -c $< -o $@
+$(eval $(call SPINEL_VARIANT_RULES,$(SPINEL_SAN),build/csrc-san,$$(SAN_FLAGS),,$$(SP_PARSE_SAN_OBJ),$$(SAN_FLAGS),))
+SPINEL_VARIANT_OBJS += $(SP_PARSE_SAN_OBJ)
+SPINEL_VARIANT_DEPS := $(wildcard $(SPINEL_VARIANT_OBJS:.o=.d))
+$(filter-out $(SPINEL_VARIANT_DEPS:.d=.o),$(SPINEL_VARIANT_OBJS)): FORCE
+-include $(SPINEL_VARIANT_DEPS)
 
 .PHONY: san-check
 san-check: $(SPINEL_SAN)
@@ -820,6 +858,10 @@ rbs_extract: $(RBS_EXTRACT_BIN)
 $(RBS_EXTRACT_BIN): tools/spinel_rbs_extract.c build/csrc/rbs_map.o $(RBS_LIB) $(PLATFORM_OBJ)
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) -I$(RBS_INC) -Isrc tools/spinel_rbs_extract.c build/csrc/rbs_map.o $(RBS_LIB) $(PLATFORM_OBJ) $(PLATFORM_LIBS) -o $@
+
+# The extractor must sit beside $(SPINEL) before any --rbs check compiles.
+rbs-seed-extractor: $(SPINEL) $(RBS_EXTRACT_BIN)
+	@cp -f $(RBS_EXTRACT_BIN) $(dir $(SPINEL))spinel_rbs_extract
 endif
 
 # ---- Runtime library (regexp + bigint + …) ----
@@ -830,15 +872,8 @@ endif
 # word boundaries, without the case, type and property tables (a category or
 # an emoji property is then refused).
 RE_CASE_FLAGS ?=
-# GCC 16 at -O2 turns a call through a function pointer loaded from a structure
-# into a direct reference to the function it guesses is stored there. The
-# reference holds the function's section in the link: through a Hash's default
-# proc, the startup hook sp_json_symbolize kept boxed equality and its Bignum
-# arm in a program that uses neither (test/small-target/no_bigint_boxed.rb:
-# 652 KB of text with --no-bigint, 353 without the references).
-# Empty for a compiler that does not take the option.
-RT_NO_SPEC_CALLS := $(shell $(CC) -Werror -fno-speculatively-call-stored-functions -x c -c /dev/null -o /dev/null >/dev/null 2>&1 && echo -fno-speculatively-call-stored-functions)
 # On every object of the host's runtime, and on none built by emcc or for WASI.
+# RT_NO_SPEC_CALLS is probed (and cached) in the probe block near the top.
 RT_WERROR = -Werror=implicit-function-declaration -Werror=return-type $(RT_NO_SPEC_CALLS)
 
 build/regexp/%.o: lib/regexp/%.c $(RE_HDRS)
@@ -866,26 +901,20 @@ PKG_NATIVE_HDRS = lib/spinel/runtime.h lib/sp_string.h lib/sp_dtoa.h lib/sp_allo
 PKG_CPPFLAGS_openssl = $(OPENSSL_CPPFLAGS)
 PKG_CPPFLAGS_ffi = $(LIBFFI_CPPFLAGS)
 PKG_NATIVE_PKGS = json openssl ffi stringio strscan base64 tmpdir etc syslog fcntl rbconfig pty zlib
-define PKG_OBJ_RULES
-packages/$(1)/sp_$(1).o: packages/$(1)/sp_$(1).c $$(wildcard packages/$(1)/*.h) $$(PKG_NATIVE_HDRS)
+# Compile one package source packages/$(1)/$(2).c in all four host variants:
+# plain, threaded (_mt), PIC (_pic), and threaded PIC (_mt_pic).
+define PKG_SRC_RULES
+packages/$(1)/$(2).o: packages/$(1)/$(2).c $$(wildcard packages/$(1)/*.h) $$(PKG_NATIVE_HDRS)
 	$$(CC) -c $$(COPT) -Wno-all $$(SEC_FLAGS) $$(RT_WERROR) $$(PKG_CPPFLAGS_$(1)) -Ilib -Ipackages/$(1) $$< -o $$@
-packages/$(1)/sp_$(1)_mt.o: packages/$(1)/sp_$(1).c $$(wildcard packages/$(1)/*.h) $$(PKG_NATIVE_HDRS)
+packages/$(1)/$(2)_mt.o: packages/$(1)/$(2).c $$(wildcard packages/$(1)/*.h) $$(PKG_NATIVE_HDRS)
 	$$(CC) -c $$(COPT) -Wno-all $$(SEC_FLAGS) $$(RT_WERROR) $$(PKG_MT_FLAGS) $$(PKG_CPPFLAGS_$(1)) -Ilib -Ipackages/$(1) $$< -o $$@
-endef
-$(foreach p,$(PKG_NATIVE_PKGS),$(eval $(call PKG_OBJ_RULES,$(p))))
-# A package's further C file, packages/<p>/sp_<p>_<part>.c, built the same
-# four ways as the package's own (openssl's libssl half, sp_openssl_ssl.c)
-define PKG_PART_RULES
-packages/$(1)/sp_$(1)_$(2).o: packages/$(1)/sp_$(1)_$(2).c $$(wildcard packages/$(1)/*.h) $$(PKG_NATIVE_HDRS)
-	$$(CC) -c $$(COPT) -Wno-all $$(SEC_FLAGS) $$(RT_WERROR) $$(PKG_CPPFLAGS_$(1)) -Ilib -Ipackages/$(1) $$< -o $$@
-packages/$(1)/sp_$(1)_$(2)_mt.o: packages/$(1)/sp_$(1)_$(2).c $$(wildcard packages/$(1)/*.h) $$(PKG_NATIVE_HDRS)
-	$$(CC) -c $$(COPT) -Wno-all $$(SEC_FLAGS) $$(RT_WERROR) $$(PKG_MT_FLAGS) $$(PKG_CPPFLAGS_$(1)) -Ilib -Ipackages/$(1) $$< -o $$@
-packages/$(1)/sp_$(1)_$(2)_pic.o: packages/$(1)/sp_$(1)_$(2).c $$(wildcard packages/$(1)/*.h) $$(PKG_NATIVE_HDRS)
+packages/$(1)/$(2)_pic.o: packages/$(1)/$(2).c $$(wildcard packages/$(1)/*.h) $$(PKG_NATIVE_HDRS)
 	$$(CC) -c $$(COPT) -Wno-all $$(SEC_FLAGS) $$(RT_WERROR) $$(PIC_DEF) $$(PKG_CPPFLAGS_$(1)) -Ilib -Ipackages/$(1) $$< -o $$@
-packages/$(1)/sp_$(1)_$(2)_mt_pic.o: packages/$(1)/sp_$(1)_$(2).c $$(wildcard packages/$(1)/*.h) $$(PKG_NATIVE_HDRS)
+packages/$(1)/$(2)_mt_pic.o: packages/$(1)/$(2).c $$(wildcard packages/$(1)/*.h) $$(PKG_NATIVE_HDRS)
 	$$(CC) -c $$(COPT) -Wno-all $$(SEC_FLAGS) $$(RT_WERROR) $$(MT_PIC_DEF) $$(PKG_CPPFLAGS_$(1)) -Ilib -Ipackages/$(1) $$< -o $$@
 endef
-$(eval $(call PKG_PART_RULES,openssl,ssl))
+$(foreach p,$(PKG_NATIVE_PKGS),$(eval $(call PKG_SRC_RULES,$(p),sp_$(p))))
+$(eval $(call PKG_SRC_RULES,openssl,sp_openssl_ssl))
 
 build/sp_cold.o: lib/sp_cold.c | lib/spinel_rt_responds_generated.h
 	@mkdir -p build
@@ -904,35 +933,43 @@ RT_MEMBERS = sp_bigint sp_crypto sp_pack sp_time sp_core sp_net sp_system sp_gc 
 
 # Opt-in runtime for carried C extensions. The regular archive has no hook
 # branches or extension state, preserving its instruction stream.
-.PHONY: cext-runtime cext-gc-test
+.PHONY: cext-runtime cext-gc-test cext-compiler-test cext-threads-test
 cext-runtime: lib/libspinel_cext_rt.a
-build/cext/sp_gc.o: lib/sp_gc.c $(RT_HDRS)
-	@mkdir -p $(@D)
-	$(CC) -c $(COPT) $(SEC_FLAGS) -DSP_CEXT -Ilib $< -o $@
-build/cext/sp_cext.o: lib/sp_cext.c lib/sp_cext.h include/ruby.h $(RT_HDRS)
-	@mkdir -p $(@D)
-	$(CC) -c $(COPT) $(SEC_FLAGS) -DSP_CEXT -Iinclude -Ilib $< -o $@
-build/cext/sp_poly_cold.o: lib/sp_poly_cold.c $(RT_HDRS) include/ruby.h
+CEXT_HDRS = $(RT_HDRS) lib/sp_cext.h include/ruby.h include/ruby/thread.h
+CEXT_EXTRA_MEMBERS = sp_cext sp_cext_exc sp_cext_bridge sp_cext_thread
+build/cext/%.o: lib/%.c $(CEXT_HDRS)
 	@mkdir -p $(@D)
 	$(CC) -c $(COPT) $(SEC_FLAGS) -DSP_CEXT -Iinclude -Ilib $< -o $@
-
-build/cext/sp_cext_bridge.o: lib/sp_cext_bridge.c lib/sp_cext.h include/ruby.h $(RT_HDRS)
-	@mkdir -p build/cext
-	$(CC) -c $(COPT) $(SEC_FLAGS) -DSP_CEXT -Iinclude -Ilib $< -o $@
-
-build/cext/sp_cext_thread.o: lib/sp_cext_thread.c lib/sp_cext.h include/ruby.h include/ruby/thread.h $(RT_HDRS)
-	@mkdir -p build/cext
-	$(CC) -c $(COPT) $(SEC_FLAGS) -DSP_CEXT -Iinclude -Ilib $< -o $@
-
-build/cext/sp_cext_exc.o: lib/sp_cext_exc.c lib/sp_cext.h include/ruby.h $(RT_HDRS)
-	@mkdir -p $(@D)
-	$(CC) -c $(COPT) $(SEC_FLAGS) -DSP_CEXT -Iinclude -Ilib $< -o $@
-build/cext/sp_exc.o: lib/sp_exc.c $(RT_HDRS) include/ruby.h
-	@mkdir -p $(@D)
-	$(CC) -c $(COPT) $(SEC_FLAGS) -DSP_CEXT -Iinclude -Ilib $< -o $@
-lib/libspinel_cext_rt.a: $(RE_OBJ) $(addprefix build/,$(addsuffix .o,$(filter-out sp_gc sp_exc sp_poly_cold,$(RT_MEMBERS)))) build/cext/sp_poly_cold.o build/cext/sp_gc.o build/cext/sp_exc.o build/cext/sp_cext.o build/cext/sp_cext_exc.o build/cext/sp_cext_bridge.o build/cext/sp_cext_thread.o $(PLATFORM_OBJ)
+lib/libspinel_cext_rt.a: $(RE_OBJ) $(addprefix build/,$(addsuffix .o,$(filter-out sp_gc sp_exc sp_poly_cold,$(RT_MEMBERS)))) $(addprefix build/cext/,sp_poly_cold.o sp_gc.o sp_exc.o $(addsuffix .o,$(CEXT_EXTRA_MEMBERS))) $(PLATFORM_OBJ)
 	@rm -f $@
 	$(AR_DET) ar rcs $@ $^
+
+# Threaded extensions are an opt-in runtime; ordinary MT objects stay unchanged.
+build/cext-mt/%.o: lib/%.c $(CEXT_HDRS)
+	@mkdir -p $(@D)
+	$(CC) -c $(COPT) -Wno-all $(SEC_FLAGS) $(MT_DEF) -DSP_CEXT -Iinclude -Ilib -Ilib/regexp -Ilib/regexp/shim $< -o $@
+lib/libspinel_cext_rt_mt.a: $(RE_MT_OBJ) $(addprefix build/cext-mt/,$(addsuffix .o,$(RT_MEMBERS) $(CEXT_EXTRA_MEMBERS))) $(PLATFORM_MT_OBJ)
+	@rm -f $@
+	$(AR_DET) ar rcs $@ $^
+
+define CEXT_RUN_WITH_CRUBY
+r=$$(sh tools/gate-ruby) || { echo "$(1): skipped (no Ruby 4.0 or later; set GATE_RUBY)"; exit 0; }; \
+RH=$$("$$r" -rrbconfig -e 'print RbConfig::CONFIG["rubyhdrdir"]'); \
+if [ ! -f "$$RH/ruby.h" ]; then echo "$(1): skipped (no ruby.h)"; exit 0; fi; \
+$(2)
+endef
+
+# Its output is checked against CRuby's, so it needs a Ruby 4.0 (GATE_RUBY or
+# PATH) and is skipped without one.
+cext-compiler-test: $(SPINEL) lib/libspinel_rt.a lib/libspinel_cext_rt.a
+	@$(call CEXT_RUN_WITH_CRUBY,$@,CC="$(CC)" "$$r" test/cext/compiler-test.rb && CC="$(CC)" "$$r" test/cext/send-test.rb && CC="$(CC)" "$$r" test/cext/api-test.rb)
+
+# The lock test needs only a C compiler; threads-test.rb checks against CRuby,
+# so it needs a Ruby 4.0 (GATE_RUBY or PATH) and is skipped without one.
+cext-threads-test: $(SPINEL) lib/libspinel_cext_rt.a lib/libspinel_cext_rt_mt.a
+	$(CC) -O2 -DSP_CEXT -DSP_THREADS -Iinclude -Ilib test/cext/threads/lock.c lib/sp_cext_thread.c -pthread -o build/cext/cxl-lock-test
+	./build/cext/cxl-lock-test
+	@$(call CEXT_RUN_WITH_CRUBY,$@,CC="$(CC)" "$$r" test/cext/threads-test.rb)
 cext-gc-test: lib/libspinel_cext_rt.a
 	$(CC) -O1 -g -DSP_CEXT -Iinclude -Ilib test/cext/handles.c $< $(LDFLAGS) $(PLATFORM_LIBS) -lm -o build/cext/handles-test
 	./build/cext/handles-test
@@ -1023,7 +1060,6 @@ endef
 # TLS reads a single segment-relative load.
 SP_RT_MT_LIB = lib/libspinel_rt_mt.a
 MT_DEF = -DSP_THREADS -ftls-model=initial-exec
-RE_MT_OBJ = $(patsubst lib/regexp/%.c,build/mt/regexp/%.o,$(RE_SRC))
 $(eval $(call RT_VARIANT_RULES,$(SP_RT_MT_LIB),build/mt,$$(COPT),$$(MT_DEF),,$$(PLATFORM_MT_OBJ)))
 
 # ---- Runtime variants for --gc=none (-DSP_GC_NONE) ----
@@ -1043,16 +1079,8 @@ $(eval $(call RT_VARIANT_RULES,$(SP_RT_MT_NOGC_LIB),build/mt-nogc,$$(COPT),$$(MT
 # uncaught report (backtrace, the exception's #message, at_exit) first.
 SP_RT_NOEXC_LIB = lib/libspinel_rt_noexc.a
 SP_RT_NOEXC_REPORT_LIB = lib/libspinel_rt_noexc_report.a
-build/noexc/%.o: lib/%.c $(RT_HDRS)
-	@mkdir -p $(@D)
-	$(CC) -c $(COPT) -Wno-all $(SEC_FLAGS) $(RT_WERROR) -DSP_EXC_ABORT -Ilib -Ilib/regexp -Ilib/regexp/shim $< -o $@
-build/noexc-report/%.o: lib/%.c $(RT_HDRS)
-	@mkdir -p $(@D)
-	$(CC) -c $(COPT) -Wno-all $(SEC_FLAGS) $(RT_WERROR) -DSP_EXC_ABORT -DSP_EXC_ABORT_REPORT -Ilib -Ilib/regexp -Ilib/regexp/shim $< -o $@
-$(SP_RT_NOEXC_LIB): $(RE_OBJ) $(addprefix build/noexc/,$(addsuffix .o,$(RT_MEMBERS))) $(PLATFORM_OBJ)
-	$(AR_DET) ar rcs $@ $^
-$(SP_RT_NOEXC_REPORT_LIB): $(RE_OBJ) $(addprefix build/noexc-report/,$(addsuffix .o,$(RT_MEMBERS))) $(PLATFORM_OBJ)
-	$(AR_DET) ar rcs $@ $^
+$(eval $(call RT_VARIANT_RULES,$(SP_RT_NOEXC_LIB),build/noexc,$$(COPT),-DSP_EXC_ABORT,,$$(PLATFORM_OBJ),$$(RE_OBJ)))
+$(eval $(call RT_VARIANT_RULES,$(SP_RT_NOEXC_REPORT_LIB),build/noexc-report,$$(COPT),-DSP_EXC_ABORT -DSP_EXC_ABORT_REPORT,,$$(PLATFORM_OBJ),$$(RE_OBJ)))
 # Not part of `all`: two more compiles of every runtime unit, which only a
 # host --exceptions=abort build links. `install` ships them,
 # exceptions-abort-test builds them, and spinel names this target when one
@@ -1084,18 +1112,7 @@ $(eval $(call RT_VARIANT_RULES,$(SP_RT_MT_PIC_LIB),build/mt-pic,$$(COPT),$$(MT_P
 
 runtime-pic: $(SP_RT_MT_PIC_LIB)
 
-# The bundled packages' objects the same two ways: a library that requires
-# one names packages/<p>/sp_<p>.o in its C (SPINEL_LINK_OBJ), and a shared
-# object links packages/<p>/sp_<p>_pic.o in its place, or sp_<p>_mt_pic.o
-# when it uses threads. Each is compiled as the package's own rule compiles
-# it (above), sharing PKG_NATIVE_HDRS and PKG_CPPFLAGS_<p>.
-define PKG_PIC_RULES
-packages/$(1)/sp_$(1)_pic.o: packages/$(1)/sp_$(1).c $$(wildcard packages/$(1)/*.h) $$(PKG_NATIVE_HDRS)
-	$$(CC) -c $$(COPT) -Wno-all $$(SEC_FLAGS) $$(RT_WERROR) $$(PIC_DEF) $$(PKG_CPPFLAGS_$(1)) -Ilib -Ipackages/$(1) $$< -o $$@
-packages/$(1)/sp_$(1)_mt_pic.o: packages/$(1)/sp_$(1).c $$(wildcard packages/$(1)/*.h) $$(PKG_NATIVE_HDRS)
-	$$(CC) -c $$(COPT) -Wno-all $$(SEC_FLAGS) $$(RT_WERROR) $$(MT_PIC_DEF) $$(PKG_CPPFLAGS_$(1)) -Ilib -Ipackages/$(1) $$< -o $$@
-endef
-$(foreach p,$(sort $(patsubst packages/%/,%,$(dir $(BUNDLED_NATIVE_OBJS)))),$(eval $(call PKG_PIC_RULES,$(p))))
+# Bundled package PIC objects (compile rules generated above by PKG_SRC_RULES).
 BUNDLED_NATIVE_PIC_OBJS = $(BUNDLED_NATIVE_OBJS:.o=_pic.o)
 BUNDLED_NATIVE_MT_PIC_OBJS = $(BUNDLED_NATIVE_OBJS:.o=_mt_pic.o)
 
@@ -1105,13 +1122,7 @@ runtime-pic: $(BUNDLED_NATIVE_PIC_OBJS) $(BUNDLED_NATIVE_MT_PIC_OBJS)
 # Not built by default (TSan slows the build and binary); `make tsan-archive` on demand.
 SP_RT_MT_TSAN_LIB = lib/libspinel_rt_mt_tsan.a
 TSAN_DEF = $(MT_DEF) -fsanitize=thread -g
-RE_MT_TSAN_OBJ = $(patsubst lib/regexp/%.c,build/mt-tsan/regexp/%.o,$(RE_SRC))
-$(eval $(call RT_VARIANT_RULES,$(SP_RT_MT_TSAN_LIB),build/mt-tsan,-O1,$$(TSAN_DEF),, ))
-
-RT_DEP_OBJS := $(foreach dir,$(RT_DEP_DIRS),$(patsubst lib/%.c,$(dir)/%.o,$(wildcard lib/*.c)))
-RT_DEPS := $(wildcard $(RT_DEP_OBJS:.o=.d))
-$(filter-out $(RT_DEPS:.d=.o),$(RT_DEP_OBJS)): FORCE
--include $(RT_DEPS)
+$(eval $(call RT_VARIANT_RULES,$(SP_RT_MT_TSAN_LIB),build/mt-tsan,-O1,$$(TSAN_DEF),,))
 
 tsan-archive: $(SP_RT_MT_TSAN_LIB)
 
@@ -1139,16 +1150,9 @@ RT_SAN_PKG_MT_OBJS = $(patsubst packages/%.o,$(RT_SAN_DIR)/packages-mt/%.o,$(BUN
 # SEC_FLAGS, with the sanitizers and -O0 -g
 RT_SAN_CFLAGS = $(filter-out -O% -g%,$(CFLAGS)) $(filter-out -O%,$(RT_SAN_FLAGS)) -O0 $(SEC_FLAGS)
 
-# Specific before generic, as in the mt pair above.
-$(RT_SAN_DIR)/regexp/%.o: lib/regexp/%.c $(RE_HDRS)
-	@mkdir -p $(@D)
-	$(CC) -c $(RT_SAN_COPT) $(SEC_FLAGS) $(RE_CASE_FLAGS) -Ilib/regexp -Ilib/regexp/shim $< -o $@
-$(RT_SAN_DIR)/mt/regexp/%.o: lib/regexp/%.c $(RE_HDRS)
-	@mkdir -p $(@D)
-	$(CC) -c $(RT_SAN_COPT) $(SEC_FLAGS) $(RE_CASE_FLAGS) $(MT_DEF) -Ilib/regexp -Ilib/regexp/shim $< -o $@
-$(RT_SAN_DIR)/mt/%.o: lib/%.c $(RT_HDRS)
-	@mkdir -p $(@D)
-	$(CC) -c $(RT_SAN_COPT) -Wno-all $(SEC_FLAGS) $(MT_DEF) -Ilib -Ilib/regexp -Ilib/regexp/shim $< -o $@
+# More-specific subdirectories (mt/, packages/, packages-mt/) precede generic
+# $(RT_SAN_DIR)/%.o for GNU Make 3.81 pattern matching.
+$(eval $(call RT_VARIANT_RULES,$(SP_RT_MT_SAN_LIB),$(RT_SAN_DIR)/mt,$$(RT_SAN_COPT),$$(MT_DEF),,))
 # a package's C beside its own headers, with the system headers openssl and
 # ffi are glue over (the flags of each package's rule above, together)
 $(RT_SAN_DIR)/packages/%.o: packages/%.c $(RT_HDRS)
@@ -1157,14 +1161,12 @@ $(RT_SAN_DIR)/packages/%.o: packages/%.c $(RT_HDRS)
 $(RT_SAN_DIR)/packages-mt/%.o: packages/%.c $(RT_HDRS)
 	@mkdir -p $(@D)
 	$(CC) -c $(RT_SAN_COPT) -Wno-all $(SEC_FLAGS) $(PKG_MT_FLAGS) $(OPENSSL_CPPFLAGS) $(LIBFFI_CPPFLAGS) -Ilib -I$(<D) $< -o $@
-$(RT_SAN_DIR)/%.o: lib/%.c $(RT_HDRS)
-	@mkdir -p $(@D)
-	$(CC) -c $(RT_SAN_COPT) -Wno-all $(SEC_FLAGS) -Ilib -Ilib/regexp -Ilib/regexp/shim $< -o $@
+$(eval $(call RT_VARIANT_RULES,$(SP_RT_SAN_LIB),$(RT_SAN_DIR),$$(RT_SAN_COPT),,,))
 
-$(SP_RT_SAN_LIB): $(patsubst lib/regexp/%.c,$(RT_SAN_DIR)/regexp/%.o,$(RE_SRC)) $(addprefix $(RT_SAN_DIR)/,$(addsuffix .o,$(RT_MEMBERS)))
-	$(AR_DET) ar rcs $@ $^
-$(SP_RT_MT_SAN_LIB): $(patsubst lib/regexp/%.c,$(RT_SAN_DIR)/mt/regexp/%.o,$(RE_SRC)) $(addprefix $(RT_SAN_DIR)/mt/,$(addsuffix .o,$(RT_MEMBERS)))
-	$(AR_DET) ar rcs $@ $^
+RT_DEP_OBJS := $(foreach dir,$(RT_DEP_DIRS),$(patsubst lib/%.c,$(dir)/%.o,$(wildcard lib/*.c)))
+RT_DEPS := $(wildcard $(RT_DEP_OBJS:.o=.d))
+$(filter-out $(RT_DEPS:.d=.o),$(RT_DEP_OBJS)): FORCE
+-include $(RT_DEPS)
 
 # The programs `make test` leaves out on this host and in this mode (the
 # complement of its TESTS and PKG_TESTS, a short list) go to the script by
@@ -1246,7 +1248,7 @@ build/spin_version.rb: build/csrc/spinel_rev.h
 	@t=$@.tmp.$$$$; \
 	{ echo "SPIN_RELEASE = \"$$(sed -n 's/^#define SPINEL_RELEASE "\(.*\)"/\1/p' build/csrc/spinel_rev.h)\""; \
 	  echo "SPIN_BUILD_REV = \"$$(sed -n 's/^#define SPINEL_BUILD_REV "\(.*\)"/\1/p' build/csrc/spinel_rev.h)\""; } > $$t; \
-	if cmp -s $$t $@; then rm -f $$t; else mv $$t $@; fi
+	$(UPDATE_IF_CHANGED)
 
 bin/spin: tools/spin.rb tools/spin/toml.rb build/spin_version.rb $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(RBS_EXTRACT_TARGET) $(TOOL_LINK_OBJS)
 	$(TOOL_SPINEL) -I build tools/spin.rb -o bin/spin
@@ -1259,12 +1261,34 @@ bin/spinel-%: tools/%.rb tools/tool_common.rb $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_
 	@mkdir -p bin
 	$(TOOL_SPINEL) $< -o $@
 bin/spinel-bisect: tools/bisect_search.rb
+bin/spinel-cext-build: tools/cext-record.rb tools/cext-extconf.rb tools/spin/toml.rb tools/cext/recorder.c tools/cext/recorder.h include/ruby.h lib/libspinel_cext_rt.a lib/libspinel_cext_rt_mt.a
 
-# The builds, gate driver and OpenSSL prefix probes need no corpus scan.
-# gate-legs and any mixed invocation with a test goal still load all tests.
-ifneq ($(filter-out all deps regexp $(SPINEL) $(SPINEL_TIMEOUT) gate gate-full openssl-prefix-show \
+# The builds, gate driver, non-corpus verifiers and OpenSSL prefix probes need
+# no corpus scan. gate-legs and any mixed invocation with a test goal still load
+# mk/test.mk.
+SP_NO_TEST_MK_GOALS := $(SP_NON_BUILD_GOALS) all deps regexp $(SPINEL) $(SPINEL_NO_RBS) \
+    $(SPINEL_WORK) $(SPINEL_TRACE) $(SPINEL_SAN) $(SPINEL_TIMEOUT) $(RBS_EXTRACT_BIN) rbs_extract \
+    tools bin/spin $(TOOL_BINS) bundled-cext pgo dist install fluxpinel \
+    gate gate-full gate-nightly check openssl-prefix-show \
     $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SP_RT_NOGC_LIB) $(SP_RT_MT_NOGC_LIB) \
-    $(SPINEL_DEP_OBJS) build/csrc/re_lit_check.o,$(MAKECMDGOALS)),)
+    $(SP_RT_NOEXC_LIB) $(SP_RT_NOEXC_REPORT_LIB) $(SP_RT_PIC_LIB) $(SP_RT_MT_PIC_LIB) $(SP_RT_MT_TSAN_LIB) \
+    lib/libspinel_cext_rt.a lib/libspinel_cext_rt_mt.a lib/libspinel_cext_rec.a \
+    noexc-runtimes runtime-pic tsan-archive cext-runtime cext-recorder \
+    cext-header-test cext-gc-test cext-exceptions-test cext-compiler-test cext-threads-test cext-recorder-test cext-build-test \
+    wasm-rt wasm-test emscripten-rt emscripten-test newlib-test \
+    infer-test infer-test-1 infer-test-2 infer-test-3 scale-test \
+    decl-test ty-setter-check traits-check-test bop-arity-check-test bop-features-check-test \
+    bop-share-check-test bop-callbacks-test value-pos-test value-origin-test implied-calls-test \
+    lower-rows-check poly-cold-test mcu-defines-check float32-check emit-trace-test \
+    alloc-report-test collect-errors-test refusals-corpus-test source-marker-test magic-comment-test \
+    load-graph-test parse-warnings-test parse-errors-test signal-default-test signal-safe-test \
+    timing-test shadow-check plan-check-test method-table-check repr-check-test arm-check-test \
+    run-scale-test share-verify-test spin-check boxed-arms-check respond-to-audit \
+    process-clock-test process-fork-fail-test thread-exit-status-test imemo-shadow-test imemo-shadow-corpus \
+    runtime-gvar-check line-map-check unit-stability-test exceptions-abort-test incremental-test incremental-bench \
+    doctor-test bisect-test reduce-test diff-test run-test \
+    $(SPINEL_DEP_OBJS) build/csrc/re_lit_check.o
+ifneq ($(filter-out $(SP_NO_TEST_MK_GOALS),$(MAKECMDGOALS)),)
 include mk/test.mk
 endif
 include mk/integration.mk
@@ -3289,7 +3313,7 @@ gate-legs: $(if $(filter 0,$(GATE_RUBYSPEC)),,gate-rubyspec) gate-test gate-benc
 # the CI lanes have it (ci.yml's "Run tests"): gcc's -O1 prunes spinel_rt.h's
 # unreferenced statics and compiles faster than its -O0, while clang's -O1
 # optimizes every one of them.
-GATE_TEST_OPT ?= $(if $(filter clang,$(CC_KIND)),-O0,-O1)
+GATE_TEST_OPT ?= $(if $(filter 1,$(CC_IS_CLANG)),-O0,-O1)
 # The corpus sub-make uses the PCH files of that level. Build them once before
 # the leg starts, so the other legs that run beside it never read a PCH it writes.
 .PHONY: gate-pch
@@ -3399,7 +3423,7 @@ imemo-shadow-corpus: $(SPINEL)
 # their storage/view owners (compiler.c and codegen_view.c). A pointer that
 # drops the const is gcc's -Wdiscarded-qualifiers; clang takes that for an
 # unknown option and has the warning under a name of its own.
-TY_GUARD_QUAL := -Werror=discarded-qualifiers $(if $(filter clang,$(CC_KIND)),-Werror=incompatible-pointer-types-discards-qualifiers)
+TY_GUARD_QUAL := -Werror=discarded-qualifiers $(if $(filter 1,$(CC_IS_CLANG)),-Werror=incompatible-pointer-types-discards-qualifiers)
 # Monotonic ceilings for #7100 Layer 1 and #11391 architectural KPIs
 # (tools/arch_kpi.baseline). Fails if any bypass or legacy metric grows.
 arch-kpi-check:
@@ -3528,43 +3552,27 @@ value-origin-test: $(SPINEL)
 	then echo "value-origin-test: ok"; \
 	else echo "value-origin-test: FAIL"; exit 1; fi
 
-# The value edges (tools/value_edges.yml) against the pinned Prism gem's
-# config.yml (vendor/prism/config.yml, which `make deps` fetches): every node
-# kind and child field is annotated, the generated arms (src/value_pos_arms.inc)
-# are current and each hand-written arm exists, so a PRISM_VERSION bump that adds
-# a node kind or a field fails here until someone decides what it means. It is
-# one of test-run's legs. A build on the Prism gem's own tree (PRISM_DIR from
-# the gem) or with no Ruby skips it with a message, as rbs-seed-test skips
-# without vendor/rbs. value-edges-regen rewrites the generated file after an
-# edit of the annotation; neither needs more than a Ruby with its standard
-# yaml library.
+# Generated compiler table check/regen pairs. Each generator takes `--check`
+# and `--write`; $(3)=1 passes PRISM_CONFIG and requires $(PRISM_DIR)/config.yml
+# on `--check`, $(3)=2 passes PRISM_CONFIG without requiring config.yml.
 VALUE_EDGES_RUBY ?= ruby
-value-edges-check:
-	@if [ ! -f "$(PRISM_DIR)/config.yml" ]; then \
-	  echo "value-edges-check: skipped ($(PRISM_DIR)/config.yml not found; run 'make deps')"; \
-	elif ! command -v $(VALUE_EDGES_RUBY) >/dev/null 2>&1; then \
-	  echo "value-edges-check: skipped (no $(VALUE_EDGES_RUBY))"; \
+define GEN_TABLE_RULES
+$(1)-check:
+	@if [ "$(3)" = "1" ] && [ ! -f "$$(PRISM_DIR)/config.yml" ]; then \
+	  echo "$(1)-check: skipped ($$(PRISM_DIR)/config.yml not found; run 'make deps')"; \
+	elif ! command -v $$(VALUE_EDGES_RUBY) >/dev/null 2>&1; then \
+	  echo "$(1)-check: skipped (no $$(VALUE_EDGES_RUBY))"; \
 	else \
-	  PRISM_CONFIG="$(PRISM_DIR)/config.yml" $(VALUE_EDGES_RUBY) tools/gen_value_edges.rb --check; \
+	  $(if $(filter 1 2,$(3)),PRISM_CONFIG="$$(PRISM_DIR)/config.yml" )$$(VALUE_EDGES_RUBY) $(2) --check; \
 	fi
-value-edges-regen:
-	@$(VALUE_EDGES_RUBY) tools/gen_value_edges.rb --write
-
-# The implied calls (tools/implied_calls.yml): every node kind in
-# src/node_kinds.inc is either given its calls or listed as having none, each
-# field a row names is a field of its kind in Prism's config.yml (when
-# vendor/prism has one), and the generated rows (src/implied_calls.inc) are
-# current. A PRISM_VERSION bump that adds a node kind fails here until someone
-# decides what it implies. One of test-run's legs. It needs only a Ruby with its
-# standard yaml library, and is skipped without one.
-implied-calls-check:
-	@if ! command -v $(VALUE_EDGES_RUBY) >/dev/null 2>&1; then \
-	  echo "implied-calls-check: skipped (no $(VALUE_EDGES_RUBY))"; \
-	else \
-	  PRISM_CONFIG="$(PRISM_DIR)/config.yml" $(VALUE_EDGES_RUBY) tools/gen_implied_calls.rb --check; \
-	fi
-implied-calls-regen:
-	@PRISM_CONFIG="$(PRISM_DIR)/config.yml" $(VALUE_EDGES_RUBY) tools/gen_implied_calls.rb --write
+$(1)-regen:
+	@$(if $(filter 1 2,$(3)),PRISM_CONFIG="$$(PRISM_DIR)/config.yml" )$$(VALUE_EDGES_RUBY) $(2) --write
+endef
+$(eval $(call GEN_TABLE_RULES,value-edges,tools/gen_value_edges.rb,1))
+$(eval $(call GEN_TABLE_RULES,implied-calls,tools/gen_implied_calls.rb,2))
+$(eval $(call GEN_TABLE_RULES,node-kinds,tools/gen_node_kinds.rb,1))
+$(eval $(call GEN_TABLE_RULES,package-facts,tools/gen_package_facts.rb,0))
+$(eval $(call GEN_TABLE_RULES,boot-tables,tools/gen_boot_tables.rb,0))
 
 # nt_implied_calls on one program of every shape the table has a row for: the
 # calls --dump-implied-calls prints for test/implied-calls/shapes.rb are the
@@ -3577,47 +3585,6 @@ implied-calls-test: $(SPINEL)
 	if diff -u test/implied-calls/shapes.expected "$$tmp/out"; \
 	then echo "implied-calls-test: ok"; rm -rf "$$tmp"; \
 	else echo "implied-calls-test: FAIL"; rm -rf "$$tmp"; exit 1; fi
-
-# The node kinds (src/node_kinds.inc) against the same config.yml: Prism's node
-# types, sorted, and the compiler's own (tools/gen_node_kinds.rb). A PRISM_VERSION
-# bump that adds a node type fails here until `make node-kinds-regen` writes
-# it in. One of test-run's legs, and skipped on the same terms as
-# value-edges-check.
-node-kinds-check:
-	@if [ ! -f "$(PRISM_DIR)/config.yml" ]; then \
-	  echo "node-kinds-check: skipped ($(PRISM_DIR)/config.yml not found; run 'make deps')"; \
-	elif ! command -v $(VALUE_EDGES_RUBY) >/dev/null 2>&1; then \
-	  echo "node-kinds-check: skipped (no $(VALUE_EDGES_RUBY))"; \
-	else \
-	  PRISM_CONFIG="$(PRISM_DIR)/config.yml" $(VALUE_EDGES_RUBY) tools/gen_node_kinds.rb --check; \
-	fi
-node-kinds-regen:
-	@PRISM_CONFIG="$(PRISM_DIR)/config.yml" $(VALUE_EDGES_RUBY) tools/gen_node_kinds.rb --write
-
-# The pre-installed packages' facts (src/package_facts.inc: which CRuby has
-# loaded at boot, which ride a require as an add-on) against their manifests,
-# the facts' one source (tools/gen_package_facts.rb). A manifest edit fails
-# here until `make package-facts-regen` writes it in. One of test-run's legs.
-package-facts-check:
-	@if ! command -v $(VALUE_EDGES_RUBY) >/dev/null 2>&1; then \
-	  echo "package-facts-check: skipped (no $(VALUE_EDGES_RUBY))"; \
-	else \
-	  $(VALUE_EDGES_RUBY) tools/gen_package_facts.rb --check; \
-	fi
-package-facts-regen:
-	@$(VALUE_EDGES_RUBY) tools/gen_package_facts.rb --write
-
-# Pre-generated boot/add-on entry names and builtin container method names
-# (src/boot_tables.inc) so compiling a program does not speculatively parse
-# builtins/*.rb and boot packages. Fails when stale until `make boot-tables-regen`.
-boot-tables-check:
-	@if ! command -v $(VALUE_EDGES_RUBY) >/dev/null 2>&1; then \
-	  echo "boot-tables-check: skipped (no $(VALUE_EDGES_RUBY))"; \
-	else \
-	  $(VALUE_EDGES_RUBY) tools/gen_boot_tables.rb --check; \
-	fi
-boot-tables-regen:
-	@$(VALUE_EDGES_RUBY) tools/gen_boot_tables.rb --write
 
 # Graph mode decides a program's libraries from its parse, before the node
 # table exists, so it matches the lowering rows (builtin_names.c) on Prism's
@@ -4062,34 +4029,3 @@ clean:
 	rm -rf build/ bin/
 	rm -f spinel
 	rm -rf packages/*/build/cext $(BUNDLED_CEXT_LOADERS)
-
-# Its output is checked against CRuby's, so it needs a Ruby 4.0 (GATE_RUBY or
-# PATH) and is skipped without one.
-.PHONY: cext-compiler-test
-cext-compiler-test: $(SPINEL) lib/libspinel_rt.a lib/libspinel_cext_rt.a
-	@r=$$(sh tools/gate-ruby) || { echo "cext-compiler-test: skipped (no Ruby 4.0 or later; set GATE_RUBY)"; exit 0; }; \
-	RH=$$("$$r" -rrbconfig -e 'print RbConfig::CONFIG["rubyhdrdir"]'); \
-	if [ ! -f "$$RH/ruby.h" ]; then echo "cext-compiler-test: skipped (no ruby.h)"; exit 0; fi; \
-	CC="$(CC)" "$$r" test/cext/compiler-test.rb && CC="$(CC)" "$$r" test/cext/send-test.rb && CC="$(CC)" "$$r" test/cext/api-test.rb
-
-# Threaded extensions are an opt-in runtime; ordinary MT objects stay unchanged.
-build/cext-mt/%.o: lib/%.c $(RT_HDRS) lib/sp_cext.h include/ruby.h include/ruby/thread.h
-	@mkdir -p $(@D)
-	$(CC) -c $(COPT) -Wno-all $(SEC_FLAGS) $(MT_DEF) -DSP_CEXT -Iinclude -Ilib -Ilib/regexp -Ilib/regexp/shim $< -o $@
-
-CEXT_MT_MEMBERS = $(RT_MEMBERS) sp_cext sp_cext_exc sp_cext_bridge sp_cext_thread
-lib/libspinel_cext_rt_mt.a: $(RE_MT_OBJ) $(addprefix build/cext-mt/,$(addsuffix .o,$(CEXT_MT_MEMBERS))) $(PLATFORM_MT_OBJ)
-	$(AR_DET) ar rcs $@ $^
-
-# The lock test needs only a C compiler; threads-test.rb checks against CRuby,
-# so it needs a Ruby 4.0 (GATE_RUBY or PATH) and is skipped without one.
-.PHONY: cext-threads-test
-cext-threads-test: $(SPINEL) lib/libspinel_cext_rt.a lib/libspinel_cext_rt_mt.a
-	$(CC) -O2 -DSP_CEXT -DSP_THREADS -Iinclude -Ilib test/cext/threads/lock.c lib/sp_cext_thread.c -pthread -o build/cext/cxl-lock-test
-	./build/cext/cxl-lock-test
-	@r=$$(sh tools/gate-ruby) || { echo "cext-threads-test: skipped (no Ruby 4.0 or later; set GATE_RUBY)"; exit 0; }; \
-	RH=$$("$$r" -rrbconfig -e 'print RbConfig::CONFIG["rubyhdrdir"]'); \
-	if [ ! -f "$$RH/ruby.h" ]; then echo "cext-threads-test: skipped (no ruby.h)"; exit 0; fi; \
-	CC="$(CC)" "$$r" test/cext/threads-test.rb
-
-bin/spinel-cext-build: tools/cext-record.rb tools/cext-extconf.rb tools/spin/toml.rb tools/cext/recorder.c tools/cext/recorder.h include/ruby.h lib/libspinel_cext_rt.a lib/libspinel_cext_rt_mt.a

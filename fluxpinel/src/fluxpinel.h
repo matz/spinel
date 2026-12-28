@@ -69,7 +69,8 @@ typedef struct {
   int matches;                /* whether the body can set $~: 0 not known yet, 1 no, 2 yes */
   unsigned gvar_gen;          /* fx_gvar_alias_gen when matches was computed */
   struct FxFfi *ffi;        /* FX_M_FFI: what ffi_func and its kin declared */
-  int entry;                  /* FX_M_ENTRY: the row of fx_kernel_entries (host.c) */
+  int entry;                  /* FX_M_ENTRY: the row of fx_kernel_entries (host.c). FX_M_EXTM: 1 + the class id of
+                                 the kernel for a builtin module that it opens again, else 0 */
   int argc;                   /* FX_M_EXTM: the arity of the row of the table */
   void *proc;                 /* FX_M_PROC: the FxProc of define_method; L.procs roots it */
   sp_sym builtin;             /* FX_M_BUILTIN: the builtin method that the entry calls
@@ -192,6 +193,8 @@ typedef struct FxClass {
                                        sp_ext_record (host.c), with members and nmembers
                                        above. record stays 0: an object of it is no
                                        FxObject, and new is the kernel's */
+  int kernel_box;                   /* the id that boxes an instance of a class of the kernel under Array, Hash,
+                                       String, Range or Time; 0 until one is seen (fx_hook_bsub_cls) */
   int native;                       /* a native class of a package (native_struct) or its
                                        subclass: an instance is a C struct of the package,
                                        not a FxObject, and keeps its ivars in sp_bivar */
@@ -772,6 +775,8 @@ static __attribute__((noreturn)) void fx_reraise(FxCaught c);
   do {                                                                                 \
     if (fx_lock_depth()) { stmt; } else FX_LOCKED(stmt);                               \
   } while (0)
+/* object.c: the operator that the script gives a class of the kernel */
+static sp_RbVal fx_script_binop_u(const char *op, sp_RbVal a, sp_RbVal b, sp_bool *handled);
 /* iter.c: Method values */
 static int fx_method_value_new(sp_RbVal r, sp_RbVal name, int public_only, sp_RbVal *out);
 static sp_RbVal fx_method_value_make(sp_RbVal recv, const FxMethod *m, sp_sym name, const FxClass *k, int unbound);

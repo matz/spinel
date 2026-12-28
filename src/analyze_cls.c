@@ -123,6 +123,11 @@ typedef struct CFShared {
   int *new_cm;            /* per class k: cached comp_cmethod_in_chain(c, k, "new", NULL), -2 uncomputed */
   int *init_n;            /* per class k: cached cf_inits count, -1 uncomputed */
   int (*init_mi)[VER_MAX_ARMS];
+  /* per class k: its to_a (comp_method_in_chain), whether a reader answers
+     it, and per Class object its class method to_a; made at the first
+     splat (cf_splat_to_a): a splat of a value of thousands of classes asked
+     each class's chain three times in every round */
+  int *to_a_mi, *to_a_cm; unsigned char *to_a_rd; int to_a_made;   /* (to_a_made: the class count + 1 they were made for) */
 } CFShared;
 /* per method, what binding a call's arguments asks at every call of its
    name in every round: which parameters are keywords, and each parameter's
@@ -181,9 +186,17 @@ typedef struct CF {
   CFEntry *ent; int ent_cap, ent_n;     /* (key, name) slots */
   int *own, *desc, *fam;                /* per class: {k + its singleton classes}, its subtree, its family key */
   unsigned char *mod;                   /* per class: a module */
+  unsigned char *fills;                 /* (directed) per class: self in its methods may hold elements (cf_self_fills) */
   unsigned char *has_super;             /* per scope: a super in it, which hands the block on */
   unsigned char *protocol;              /* per scope: the runtime may call it with its own arguments */
   unsigned char *dead;                  /* per scope: a protocol method of a runtime module the program never names (cf_mark_dead_protocols) */
+  /* what a splat of a value of each set spreads beside the value itself (cf_splat_plan): per pool index, 1 + where
+     its steps start in spl_ops (0: not made); a step is a kind (CF_SPL_*) and an element. A set is a pool entry no
+     load changes, and what the classes' to_a answer is fixed for the solve, so a splat met again in each round, and
+     another of the same set, takes the steps instead of asking each class of the set again */
+  int *spl_at, cspl_at;
+  int *spl_ops, nspl_ops, cspl_ops;
+  unsigned *spl_seen, spl_stamp; int cspl_seen;
   const char **dyn; int ndyn, cdyn;     /* method names a send, a method(:m) or a define_method names */
   ANameHash dyn_names;                  /* ...as a set: each method asks its name of them, and a scan per ask grew as the names times the methods */
   int dyn_all, all_ivars, has_mm;
@@ -3001,9 +3014,41 @@ static int cf_open_named(CF *f, const char *nm) {
   const CFByName *b = cf_byname(f, nm);
   return b->nro > 0 || b->ro_top;
 }
+/* May self in a method of k, a module or a reopened builtin class, be an Array, a Hash, a Struct or another object that holds elements? Yes where a class
+   that mixes k in is one, and where an `extend` of a value, or one of a module no constant names, gives k to any object. */
+static int cf_self_fills(CF *f, int k) {
+  Compiler *c = f->c;
+  if (!f->mod[k]) return !cf_scalar_builtin_class(c, k) && !(cf_open_self(f, k) && sp_streq(c->classes[k].name, "Numeric"));
+  const NodeTable *nt = f->nt;
+  if (cf_open_self(f, k) || cf_set_of(f, f->self_el[k]) == CF_ALL) return 1;
+  const ClsSet *ds = &f->pool[f->desc[k]];
+  if (ds->all || ds->os || ds->bv) return 1;
+  for (int j = cls_set_next(ds, -1); j >= 0; j = cls_set_next(ds, j)) {
+    if (j >= c->nclasses) continue;
+    const ClassInfo *ci = &c->classes[j];
+    if (cf_open_self(f, j) || ci->ary_root || ci->is_struct || ci->is_singleton_of || class_builtin_parent(c, j) != -116) return 1;   /* (-116: Object) */
+  }
+  for (int id = an_calls_named_first(c, "extend"); id >= 0; id = an_calls_named_next(id)) {
+    int rv = nt_ref(nt, id, "receiver"), an = 0;
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    /* (self is a class in a class's body or its own method; a constant may hold a value, `ITEMS.extend(Fill)`) */
+    const Scope *sc = comp_scope_of(c, id);
+    if (rv < 0 || nt_kind(nt, rv) == NK_SelfNode ? sc && sc->class_id >= 0 && (sc->def_node < 0 || sc->is_cmethod)
+                                                 : nt_is_const_ref_kind(nt_kind(nt, rv)) && const_node_class_index(c, rv) >= 0) continue;
+    const int *av = nt_call_args(nt, id, &an);
+    for (int a = 0; a < an; a++) {
+      int m = nt_is_const_ref_kind(nt_kind(nt, av[a])) ? const_node_class_index(c, av[a]) : -1;
+      if (m < 0 || comp_mixes_in(c, m, k, 1)) return 1;
+    }
+  }
+  return 0;
+}
 /* (directed) A method nm of a reopened builtin class or a module, run on recv_el: its self is what recv_el holds, so a
    store into self fills that. Where self is of known classes, only what the two hold is joined. */
 static void cf_open_self_meets(CF *f, int v, int recv_el, int k) {
+  /* (not `<<` of a module only plain objects mix in, Digest::Instance's, nor a number's `dup`: each joined every
+     receiver of a call of the name) */
+  if (!f->fills[k]) return;
   int se = f->self_el[k];
   if (cf_set_of(f, se) == CF_ALL) { cf_edge(f, recv_el, se); return; }
   int t = cf_entry(f, -(v + 2), "#os");
@@ -3169,6 +3214,81 @@ static int cf_member_el(CF *f, int x, const char *name);
    Class object has no to_a, so `[*K]` is [K]) and what the to_a of each
    class it may be answers: one the program defines, a Struct's members, or
    what its each yields. */
+static void cf_splat_to_a(CF *f) {
+  CFShared *sh = f->sh;
+  Compiler *c = f->c;
+  int ncl = c->nclasses;
+  if (sh->to_a_made == ncl + 1) return;
+  free(sh->to_a_mi); free(sh->to_a_cm); free(sh->to_a_rd);
+  sh->to_a_mi = sp_xmalloc(sizeof(int) * ((size_t)ncl + 1));
+  sh->to_a_cm = sp_xmalloc(sizeof(int) * ((size_t)ncl + 1));
+  sh->to_a_rd = sp_xcalloc((size_t)ncl + 1, 1);
+  for (int k = 0; k < ncl; k++) {
+    sh->to_a_mi[k] = comp_method_in_chain(c, k, "to_a", NULL);
+    sh->to_a_cm[k] = comp_cmethod_in_chain(c, k, "to_a", NULL);
+    sh->to_a_rd[k] = (unsigned char)(comp_reader_in_chain(c, k, "to_a", NULL) != 0);
+  }
+  sh->to_a_made = ncl + 1;
+}
+enum { CF_SPL_LOAD, CF_SPL_FLOW, CF_SPL_ALL, CF_SPL_END };
+static void cf_spl_op(CF *f, int op, int x) {
+  if (op == CF_SPL_LOAD || op == CF_SPL_FLOW) {   /* (each element once a plan: the classes of a set share most) */
+    if (x < 0) return;
+    if (x >= f->cspl_seen) {
+      int had = f->cspl_seen;
+      SP_VEC_ENSURE(f->spl_seen, f->cspl_seen, x + 1, 256);
+      memset(f->spl_seen + had, 0, sizeof *f->spl_seen * (size_t)(f->cspl_seen - had));
+    }
+    unsigned st = f->spl_stamp * 2 + (op == CF_SPL_FLOW);
+    if (f->spl_seen[x] == st + 1) return;
+    f->spl_seen[x] = st + 1;
+  }
+  SP_VEC_ENSURE(f->spl_ops, f->cspl_ops, f->nspl_ops + 2, 64);
+  f->spl_ops[f->nspl_ops++] = op;
+  f->spl_ops[f->nspl_ops++] = x;
+}
+/* The steps of a splat of a value of set rs, made at its first ask: for each class the set holds, what its to_a
+   answers (one the program defines, an attr_reader's, a method_missing's), a Struct's members, every class where an
+   each that tells nothing answers it, and a Class object's own to_a */
+static int cf_splat_plan(CF *f, int rs) {
+  if (rs < f->cspl_at && f->spl_at[rs]) return f->spl_at[rs] - 1;
+  Compiler *c = f->c;
+  const CFShared *sh = f->sh;
+  int at = f->nspl_ops;
+  f->spl_stamp++;
+  /* (the set by its index each step, as cf_each_yields reads it) */
+  for (int k = cls_set_next(&f->pool[rs], -1); k >= 0; k = cls_set_next(&f->pool[rs], k)) {
+    if (k >= c->nclasses) {   /* (a Class object, with a to_a of its own) */
+      int cm = sh->to_a_cm[k - c->nclasses];
+      if (cm >= 0) cf_spl_op(f, CF_SPL_LOAD, f->ret_el[cm]);
+      continue;
+    }
+    int tm = sh->to_a_mi[k], em = f->each_mi[k];
+    if (sh->to_a_rd[k]) {   /* (an attr_reader's, a Struct member's) */
+      cf_spl_op(f, CF_SPL_LOAD, cf_member_el(f, k, "to_a"));
+      if (tm < 0 || cf_prelude_scope(f, tm)) continue;
+    }
+    if (tm >= 0 && !cf_prelude_scope(f, tm)) { cf_spl_op(f, CF_SPL_LOAD, f->ret_el[tm]); continue; }
+    /* (a method_missing may answer to_a) */
+    if (tm < 0 && f->mm_mi[k] >= 0) cf_spl_op(f, CF_SPL_LOAD, f->ret_el[f->mm_mi[k]]);
+    if (c->classes[k].is_struct) {
+      for (int m = 0; m < c->classes[k].nreaders; m++) cf_spl_op(f, CF_SPL_FLOW, cf_member_el(f, k, c->classes[k].readers[m]));
+      continue;
+    }
+    /* (an each the prelude makes, or one nothing else calls, which is left
+       out of the walk, tells nothing of what a to_a built on it answers: a
+       Set's, an Enumerable's) */
+    if (em >= 0 && (f->dead[em] || cf_prelude_scope(f, em))) { cf_spl_op(f, CF_SPL_ALL, -1); break; }
+  }
+  cf_spl_op(f, CF_SPL_END, -1);
+  if (rs >= f->cspl_at) {
+    int had = f->cspl_at;
+    SP_VEC_ENSURE(f->spl_at, f->cspl_at, rs + 1, 256);
+    memset(f->spl_at + had, 0, sizeof *f->spl_at * (size_t)(f->cspl_at - had));
+  }
+  f->spl_at[rs] = at + 1;
+  return at;
+}
 static void cf_splat_parts(CF *f, int a, int el) {
   cf_load(f, a, el);
   int rs = a >= 0 ? cf_set_of(f, a) : CF_ALL;
@@ -3179,29 +3299,12 @@ static void cf_splat_parts(CF *f, int a, int el) {
   if (b->versioned)   /* (which of its bodies runs depends on when) */
     for (int i = 0; i < b->n; i++) cf_load(f, f->ret_el[b->mi[i]], el);
   cf_each_yields(f, a, el);
-  /* (the set by its index each step, as cf_each_yields reads it) */
-  for (int k = cls_set_next(&f->pool[rs], -1); k >= 0; k = cls_set_next(&f->pool[rs], k)) {
-    if (k >= c->nclasses) {   /* (a Class object, with a to_a of its own) */
-      int cm = comp_cmethod_in_chain(c, k - c->nclasses, "to_a", NULL);
-      if (cm >= 0) cf_load(f, f->ret_el[cm], el);
-      continue;
-    }
-    int tm = comp_method_in_chain(c, k, "to_a", NULL), em = f->each_mi[k];
-    if (comp_reader_in_chain(c, k, "to_a", NULL)) {   /* (an attr_reader's, a Struct member's) */
-      cf_load(f, cf_member_el(f, k, "to_a"), el);
-      if (tm < 0 || cf_prelude_scope(f, tm)) continue;
-    }
-    if (tm >= 0 && !cf_prelude_scope(f, tm)) { cf_load(f, f->ret_el[tm], el); continue; }
-    /* (a method_missing may answer to_a) */
-    if (tm < 0 && f->mm_mi[k] >= 0) cf_load(f, f->ret_el[f->mm_mi[k]], el);
-    if (c->classes[k].is_struct) {
-      for (int m = 0; m < c->classes[k].nreaders; m++) cf_flow(f, cf_member_el(f, k, c->classes[k].readers[m]), el);
-      continue;
-    }
-    /* (an each the prelude makes, or one nothing else calls, which is left
-       out of the walk, tells nothing of what a to_a built on it answers: a
-       Set's, an Enumerable's) */
-    if (em >= 0 && (f->dead[em] || cf_prelude_scope(f, em))) { cf_all(f, el); return; }
+  cf_splat_to_a(f);
+  for (int i = cf_splat_plan(f, rs); f->spl_ops[i] != CF_SPL_END; i += 2) {
+    int op = f->spl_ops[i], x = f->spl_ops[i + 1];
+    if (op == CF_SPL_LOAD) cf_load(f, x, el);
+    else if (op == CF_SPL_FLOW) cf_flow(f, x, el);
+    else { cf_all(f, el); return; }
   }
 }
 /* Does the Array literal or yield at v spread a value? What it spreads is
@@ -8222,6 +8325,7 @@ static void cf_shared_init(Compiler *c, CFShared *sh) {
 static void cf_shared_free(CFShared *sh) {
   free(sh->par);
   free(sh->mod); free(sh->fam); free(sh->each_mi); free(sh->mm_mi); free(sh->poison); free(sh->has_native);
+  free(sh->to_a_mi); free(sh->to_a_cm); free(sh->to_a_rd);
   free(sh->aref_cls); free(sh->exc_cls); free(sh->mm_cls); free(sh->nat_cls);
   free(sh->poison_cls); free(sh->data_cls); free(sh->struct_cls); free(sh->each_cls);
   free(sh->open);
@@ -8422,6 +8526,8 @@ static void cf_init_class_sets(CF *f) {
     if (cf_open_self(f, k) && cf_scalar_builtin_class(c, k)) cf_add_set(f, f->self_el[k], cf_bv_set(f));
     else if (cf_open_self(f, k)) cf_all(f, f->self_el[k]);
   }
+  f->fills = sp_xcalloc((size_t)ncl + 1, 1);
+  for (int k = 0; k < ncl && f->directed; k++) f->fills[k] = cf_self_fills(f, k);
   free(walk); free(seen);
   {
     int b = cf_tb(f, 1);
@@ -8740,10 +8846,10 @@ static void cf_free_state(CF *f, const char *flow_env) {
   free(f->pm);
   if (f->ret_pos) for (int mi = 0; mi <= c->nscopes; mi++) free(f->ret_pos[mi]);
   free(f->ret_n); free(f->ret_pos);
-  free(f->lv_el); free(f->nlv); free(f->ret_el); free(f->yval_el); free(f->yarg_el); free(f->has_super); free(f->protocol); free(f->dead); free(f->byname); free(f->proto_pend); free(f->dsend); free(f->dsend_pend); free(f->bn_names);
+  free(f->lv_el); free(f->nlv); free(f->ret_el); free(f->yval_el); free(f->yarg_el); free(f->has_super); free(f->protocol); free(f->dead); free(f->spl_at); free(f->spl_ops); free(f->spl_seen); free(f->byname); free(f->proto_pend); free(f->dsend); free(f->dsend_pend); free(f->bn_names);
   for (int q = 0; q < CF_PRN; q++) if (f->pr_built) { free(f->pr_mi[q]); free(f->pr_disp[q]); }
   sp_strint_free_owned(&f->okey);
-  free(f->def_mi); free(f->shd_head); free(f->shd_next); free(f->why); free(f->why_el); free(f->usz); free(f->uev); free(f->exec_esc); free(f->exec_blk); free(f->self_el); free(f->dm_open); free(f->own); free(f->desc); free(f->ivr_cls); free(f->dyn); anh_free(&f->dyn_names); free(f->yval_used);
+  free(f->def_mi); free(f->shd_head); free(f->shd_next); free(f->why); free(f->why_el); free(f->usz); free(f->uev); free(f->exec_esc); free(f->exec_blk); free(f->self_el); free(f->fills); free(f->dm_open); free(f->own); free(f->desc); free(f->ivr_cls); free(f->dyn); anh_free(&f->dyn_names); free(f->yval_used);
   for (int k = 0; k < f->ent_cap; k++) free((char *)f->ent[k].name);
   free(f->ent);
   free(f->data_hub); free(f->each_hub); free(f->pool_dh); free(f->pool_eh); free(f->pool_pr); free(f->pool_pr_e);

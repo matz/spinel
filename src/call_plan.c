@@ -2229,8 +2229,8 @@ static int exc_surface_name(const char *name) {
 /* The exception classes whose own writer `x.base = v` on a rescued value reaches, kept by base: those that have it for as
    long as an instance may exist and where no visibility word, undef or remove_method may change it (elab_name_restricted):
    any other write keeps its NoMethodError. None for a name an exception class of the program's has a method of too, whose
-   dispatch is the method's, nor a class with a reader of a name the runtime answers for an exception itself
-   (`attr_accessor :message`): that reader is the runtime's, which does not read what the writer stores. Nor one with a
+   dispatch is the method's, nor a class with an attribute reader of a name the runtime answers for an exception itself
+   (a def of it is the class's own): that reader is the runtime's, which does not read what the writer stores. Nor one with a
    private or protected reader, which an operator write would read unasked. The entries stand while the tree, the record,
    the scopes and the class tables do; cond lists the words that rule the name out by their receiver's type, which moves
    with none of these and is asked each time. */
@@ -2271,7 +2271,7 @@ static void exc_writers_make(Compiler *c, const char *base, ExcWriters *w) {
     if (some < 0 && (poly_exc_cand(c, setter) || (some = elab_name_restricted(c, setter, &w->cond, &w->ncond)) == ELAB_RESTRICTED)) break;
     if (!elab_instance_has(c, k, setter) || (some && elab_method_restricted(c, k, setter))) continue;
     if (call_answers(c, -1, k, base, 0, NULL)) {
-      if (exc_surface_name(base)) continue;
+      if (exc_surface_name(base) && call_target(c, -1, k, base, 0, NULL) < 0) continue;   /* (the nearest one's: an attribute may hide a def) */
       mtab_enter(c);   /* (the plan's own read: the reader's visibility in the table) */
       int vis = comp_method_vis_in_chain(c, k, base);
       mtab_leave(c);
@@ -27688,6 +27688,7 @@ static void cpoly_cases_n(Compiler *c, int id, const char *name, int argc, const
   if (ps->index) cpoly_family(p, cap, PB_INDEX_CASES);
   if (sp_streq(name, "timeout=") && argc == 1 && plain) cpoly_family(p, cap, PB_IO_TIMEOUT);
   if (sp_streq(name, "ioctl") && kwh < 0) cpoly_family(p, cap, PB_IO_IOCTL);
+  if (is_io_desc_control(name) && kwh < 0) cpoly_family(p, cap, PB_IO_DESC);
   if (sp_streq(name, "max=") && argc == 1 && plain) cpoly_family(p, cap, PB_QUEUE_SET_MAX);
   if (sp_streq(name, "read_nonblock") && ps->pos_argc == 1 && splat_a < 0) cpoly_family(p, cap, PB_IO_READ_NB);
   if ((sp_streq(name, "readpartial") || sp_streq(name, "sysread")) && argc == 1 && plain)
@@ -30953,7 +30954,10 @@ int cplan_nil(Compiler *c, int id) {
   int reader_tested = ((rlk == NK_CallNode || rlk == NK_LocalVariableReadNode) && why == NFW_IVAR && (ty_is_array(rt) || ty_is_obj_array(rt))) ||
                       cplan_nil_unset_object(c, id, r, rt, nm);
   op_write = op_write && (rk == NK_GlobalVariableReadNode || rk == NK_LocalVariableReadNode);
-  if (!cplan_nil_written(why) && !conv && !ivar_tested && !reader_tested && !op_write) return CN_NONE;
+  /* (a Method in a local a define_method block reads from around it, a global of the compiler's: its call goes to the
+     method the writes name (method_recv_node), which a write that did not run leaves unread) */
+  int captured_method = rk == NK_GlobalVariableReadNode && rt == TY_METHOD && nt_int(nt, r, "was_local", 0);
+  if (!cplan_nil_written(why) && !conv && !ivar_tested && !reader_tested && !op_write && !captured_method) return CN_NONE;
   /* an element read the facts keep within its array reads an element: it is
      nil only where the array holds one (NFW_ELEM_NIL), not past the end */
   if (why == NFW_ELEM && !conv && !ivar_tested && an_elem_read_in_bounds(c, r)) return CN_NONE;
@@ -41860,4 +41864,39 @@ int cplan_defined_object_method(Compiler *c, int call, const char *name) {
   int obj = comp_core_class(c, CORE_OBJECT);
   if (obj < 0 || call_target(c, call, obj, name, CT_OWN, NULL) < 0) return 0;
   return cplan_obj_responds(c, s && !s->is_cmethod && s->class_id >= 0 ? s->class_id : obj, name, call) != 0;
+}
+
+/* Does any user class's chain define qm (instance method, attr reader, or a
+   `m=` attr writer)? Lets a poly respond_to?(:qm) decide whether a runtime
+   cls_id check is needed instead of the union-wide static probe answer. */
+int any_class_defines(Compiler *c, const char *qm) {
+  const char *wbase = setter_base(qm);
+  int is_wr = wbase != NULL;
+  if (comp_name_answered(c, qm, 0) || comp_name_reader_any(c, qm) || (is_wr && comp_name_writer_any(c, wbase))) return 1;
+  for (int k = 0; k < c->nclasses; k++)
+    /* a native class's methods are its declared bindings, not scopes:
+       without this a native object in a poly slot answered false to
+       respond_to? for every method it has (#4504) */
+    if (c->classes[k].is_native_class && comp_native_method_find(c, k, qm, 0, 0) >= 0) return 1;
+  return 0;
+}
+
+int prog_has_hash_default_block(Compiler *c) {
+  static const Compiler *memo_c; static int memo;
+  if (memo_c == c) return memo;
+  memo_c = c; memo = 0;
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (memo) break;
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm) continue;
+    if (sp_streq(nm, "default_proc=")) { memo = 1; break; }
+    if (!sp_streq(nm, "new") || nt_ref(nt, id, "block") < 0) continue;
+    int r = nt_ref(nt, id, "receiver");
+    if (r < 0 || !nt_is_const_ref_kind(nt_kind(nt, r)) ||
+        const_recv_core_class(c, r) == CORE_HASH ||
+        const_node_class_ref(c, r) == CLASS_REF_NONE)
+      memo = 1;   /* a computed class or Hash alias may be Hash */
+  }
+  return memo;
 }

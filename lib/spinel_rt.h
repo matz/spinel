@@ -9816,6 +9816,7 @@ sp_String *sp_io_read_nonblock_buffer(sp_File *f, sp_int n, sp_RbVal buffer,
 /* ioctl(2) with an Integer, or with a String that the call reads and writes */
 sp_int sp_File_ioctl(sp_File *f, sp_RbVal request, sp_RbVal arg);
 sp_int sp_File_ioctl_args(sp_File *f, sp_PolyArray *a);
+sp_RbVal sp_File_desc_args(sp_File *f, const char *name, sp_PolyArray *a);
 /* recvfrom_nonblock(*a, exception: exc) of a Socket or a UDPSocket */
 sp_RbVal sp_sock_recvfrom_nb_args(sp_File *f, sp_PolyArray *a, sp_RbVal exc, sp_bool *wait);
 /* recvmsg(*a, scm_rights: rights), sendmsg(*a) and their _nonblock forms */
@@ -15233,16 +15234,13 @@ static SP_O0_INLINE const char *sp_enum_inspect_boxed(sp_RbVal v) { return sp_en
    returns the body value, which is discarded in favor of StopIteration. */
 sp_RbVal sp_enum_gen_pull(sp_Enumerator *e);
 /* Enumerator.product(*enums) / Enumerator::Product.new(*enums): an
-   Enumerator over the cartesian product, materialized as poly-array tuples in
-   row-major order (#2484), as Enumerable#chain is (sp_enum_chain_new). CRuby
-   walks each factor with each_entry, the later ones again for every prefix of
-   the earlier ones; so does this, through sp_enum_items_from, which re-runs
-   an Enumerator's generator each time: a factor that yields once (it keeps
-   its own state) gives its items under the first prefix only, as in CRuby.
-   No factors is the one empty tuple. An endless Range cannot be laid out,
-   and raises as its to_a does. */
-void sp_enum_product_rec(sp_PolyArray *out, const sp_RbVal *fs, sp_int n,
-                                sp_int k, sp_PolyArray *prefix);
+   Enumerator over the cartesian product, in row-major order (#2484), which
+   walks its factors as it is read. CRuby walks each factor with each_entry,
+   the later ones again for every prefix of the earlier ones; so does this,
+   re-running an Enumerator's generator each time: a factor that yields once
+   (it keeps its own state) gives its items under the first prefix only, as
+   in CRuby. No factors is the one empty tuple. */
+extern int sp_product_own_entry;
 /* `factors` is the caller's fresh array of the boxed factors, in order */
 sp_Enumerator *sp_enum_product_new(sp_PolyArray *factors);
 /* Enumerator.product takes no keywords: the keyword hash a call passes

@@ -4670,7 +4670,7 @@ static void emit_rat_kernel_arg(Compiler *c, int node, Buf *b) {
    sp_Rational raised RangeError. */
 static void emit_rat_kernel_div(Compiler *c, int id, const int *argv, Buf *b) {
   int t = ++g_tmp;
-  if (g_promote_mode && an_rat_boxed(id)) {
+  if (g_promote_mode && an_rat_boxed(c, id)) {
     for (int k = 0; k < 2; k++) {
       buf_printf(b, k ? "sp_RbVal _qb%d = " : "({ sp_RbVal _qa%d = ", t);
       if (repr_as_ty(c, argv[k]) == TY_COMPLEX) {
@@ -6386,7 +6386,7 @@ static void cgtl_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf 
                 "  return 0;\n}\n");
 }
 
-int g_cget_cls = -1;
+/* g_cg.arm.cget_cls holds the shared const_get arm's class temp (codegen_internal.h) */
 static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   int narm = 0; const int *arms = nt_arr(nt, id, "dyn_cget_arms", &narm);
@@ -6538,10 +6538,10 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
     Buf pre = {0, 0, 0}, body = {0, 0, 0};
     ArmProbe ap; arm_probe_begin(c, &ap, &pre);
     volatile int ok;
-    g_cget_cls = plain ? ts : -1;
+    g_cg.arm.cget_cls = plain ? ts : -1;
     if (setjmp(g_unsup.recover) == 0) { emit_expr(c, arm, &body); ok = 1; }
     else { ok = 0; arm_probe_dropped(&ap); }
-    g_cget_cls = -1;
+    g_cg.arm.cget_cls = -1;
     arm_probe_end(c, &ap, ok);
     if (ok) {
       buf_printf(b, "if (strcmp(_t%d, \"", t); emit_c_escaped(b, nm); buf_puts(b, "\") == 0");
@@ -17079,20 +17079,6 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
    class object inherits (`new` answered by classes, not modules). Shared
    by the explicit `Const.respond_to?(:m)` fold and the receiverless form
    inside a `def self.x` method (implicit self = the class object). */
-/* Does any user class's chain define qm (instance method, attr reader, or a
-   `m=` attr writer)? Lets a poly respond_to?(:qm) decide whether a runtime
-   cls_id check is needed instead of the union-wide static probe answer. */
-int any_class_defines(Compiler *c, const char *qm) {
-  const char *wbase = setter_base(qm);
-  int is_wr = wbase != NULL;
-  if (comp_name_answered(c, qm, 0) || comp_name_reader_any(c, qm) || (is_wr && comp_name_writer_any(c, wbase))) return 1;
-  for (int k = 0; k < c->nclasses; k++)
-    /* a native class's methods are its declared bindings, not scopes:
-       without this a native object in a poly slot answered false to
-       respond_to? for every method it has (#4504) */
-    if (c->classes[k].is_native_class && comp_native_method_find(c, k, qm, 0, 0) >= 0) return 1;
-  return 0;
-}
 /* (one id into v[0..n), once) */
 static void mixin_set_add(int **v, int *n, int *cap, int x) {
   for (int i = 0; i < *n; i++)
@@ -19651,7 +19637,7 @@ static int emit_poly_native_builtin_name(Compiler *c, int id, Buf *b) {
    (emit_brk_wrapped_call) and the check runs inside the wrapper: the
    wrapper hoists the call it re-enters into g_pre, ahead of the temp this
    check would declare around it. */
-int g_case_opts_node = -1;
+/* g_cg.arm.case_opts_node lives in g_cg.arm (codegen_internal.h) */
 /* The options of a call that splats them (`s.upcase(*opts)`, and a
    builtin's Method wrapper, `__bam_r.upcase(*__bam_a)`, which every call of
    the Method reaches) are known only at run time: gathered into one Array,
@@ -19695,9 +19681,9 @@ static void emit_case_opts_splat(Compiler *c, int id, int recv, TyKind rt, const
   { char tn[32]; snprintf(tn, sizeof tn, "_t%d", tv); emit_boxed_text(c, rt, tn, b); }
   buf_puts(b, "); ");
   view_bind_temp(recv, tv);
-  int sv = g_case_opts_node; g_case_opts_node = id;
+  int sv = g_cg.arm.case_opts_node; g_cg.arm.case_opts_node = id;
   emit_call(c, id, b);
-  g_case_opts_node = sv;
+  g_cg.arm.case_opts_node = sv;
   view_unbind(g_argov.n - 1);
   buf_puts(b, pick ? "; }); })" : "; })");
 }
@@ -19713,7 +19699,7 @@ static int case_name_left_builtin(Compiler *c, TyKind rt, const char *name) {
 }
 static int emit_case_opts_guard(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
-  if (g_case_opts_node == id || (id != g_cg.loop.brk_skip_id && call_breaks(c, id))) return 0;
+  if (g_cg.arm.case_opts_node == id || (id != g_cg.loop.brk_skip_id && call_breaks(c, id))) return 0;
   const char *name = view_call_name(c, id);
   int recv = nt_ref(nt, id, "receiver");
   if (!name || recv < 0) return 0;
@@ -19783,9 +19769,9 @@ static int emit_case_opts_guard(Compiler *c, int id, Buf *b) {
   else { char tn[32]; snprintf(tn, sizeof tn, "_t%d", tv); emit_boxed_text(c, rt, tn, b); }
   buf_printf(b, ")%s ", (plain && !rt_turkic) ? "," : ";");
   if (!plain || rt_turkic) view_bind_temp(recv, tv);
-  int sv = g_case_opts_node; g_case_opts_node = id;
+  int sv = g_cg.arm.case_opts_node; g_cg.arm.case_opts_node = id;
   emit_call(c, id, b);
-  g_case_opts_node = sv;
+  g_cg.arm.case_opts_node = sv;
   if (!plain || rt_turkic) view_unbind(g_argov.n - 1);
   buf_puts(b, rt_turkic ? "; }); })" : (plain ? ")" : "; })"));
   return 1;
@@ -22201,7 +22187,7 @@ void emit_protected_self_split(const char *cond, Buf *closed, Buf *cpre, Buf *op
 }
 /* A typed receiver's call of a protected method whose owner is below the caller's class: the call runs when self is an
    instance of the owner, else raises the protected NoMethodError. 1 when it wrote the call. */
-int g_prot_guard_id = -1;   /* the call whose open form is being written: its test of self is written already */
+/* g_cg.arm.prot_guard_id lives in g_cg.arm (codegen_internal.h) */
 /* The test of self call id needs (protected_self_cond) into cond, and its closed form (the raise) into closed, with
    the statements that form hoists into cpre; 0 where the call needs none. */
 /* A protected method refused on an explicit receiver in a block that runs with a self only the run tells (a Proc
@@ -22240,7 +22226,7 @@ static int protected_rself_cond(Compiler *c, int id, const CplanVisRefusal *vr, 
   return 1;
 }
 static int protected_self_closed(Compiler *c, int id, Buf *cond, Buf *closed, Buf *cpre) {
-  if (g_prot_guard_id == id || !g_cg.self.self) return 0;
+  if (g_cg.arm.prot_guard_id == id || !g_cg.self.self) return 0;
   /* (a `&.` call's nil test goes first: the guard re-enters on its non-nil path, sn_guard_pending) */
   if (sn_guard_pending(c, id)) return 0;
   CplanVisRefusal vr;
@@ -22302,7 +22288,7 @@ static void forwarding_closed_form(Compiler *c, int id, int cm_cls, int forced, 
 /* A private or protected refusal that a word on an inherited method makes only once it has run
    (cplan_forwarding_vis_cond): the refusal under the word's cells, the call as written otherwise */
 static int emit_forwarding_vis_guard(Compiler *c, int id, Buf *b) {
-  if (g_vis_skip_call == id || g_prot_guard_id == id || sn_guard_pending(c, id)) return 0;
+  if (g_vis_skip_call == id || g_cg.arm.prot_guard_id == id || sn_guard_pending(c, id)) return 0;
   CplanVisRefusal vr;
   cplan_call_vis(c, id, 0, &vr);
   char cond[256], pcond[512];
@@ -22367,12 +22353,12 @@ static int emit_protected_self_guard(Compiler *c, int id, Buf *b) {
   Buf cond = {0}, closed = {0}, cpre = {0}, open = {0}, opre = {0};
   if (!protected_self_closed(c, id, &cond, &closed, &cpre)) { free(cond.p); free(closed.p); free(cpre.p); return 0; }
   Buf *sv_pre = g_pre;
-  int sv_gid = g_prot_guard_id, sv_ro = g_prot_rself_open;
-  g_prot_guard_id = id;
+  int sv_gid = g_cg.arm.prot_guard_id, sv_ro = g_prot_rself_open;
+  g_cg.arm.prot_guard_id = id;
   g_prot_rself_open = id;
   g_pre = &opre;
   emit_call(c, id, &open);
-  g_prot_guard_id = sv_gid;
+  g_cg.arm.prot_guard_id = sv_gid;
   g_prot_rself_open = sv_ro;
   g_pre = sv_pre;
   emit_protected_self_split(cond.p, &closed, &cpre, &open, &opre, b);
@@ -26035,27 +26021,6 @@ int subtree_is_plain_value(Compiler *c, int id) {
   }
 }
 
-/* Does the program give a Hash a default block anywhere (`Hash.new { }`,
-   `default_proc=`)? Only such a Hash runs code on a missing key. */
-int prog_has_hash_default_block(Compiler *c) {
-  static const Compiler *memo_c; static int memo;
-  if (memo_c == c) return memo;
-  memo_c = c; memo = 0;
-  const NodeTable *nt = c->nt;
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    if (memo) break;
-    const char *nm = nt_str(nt, id, "name");
-    if (!nm) continue;
-    if (sp_streq(nm, "default_proc=")) { memo = 1; break; }
-    if (!sp_streq(nm, "new") || nt_ref(nt, id, "block") < 0) continue;
-    int r = nt_ref(nt, id, "receiver");
-    if (r < 0 || !nt_is_const_ref_kind(nt_kind(nt, r)) ||
-        const_recv_core_class(c, r) == CORE_HASH ||
-        const_node_class_ref(c, r) == CLASS_REF_NONE)
-      memo = 1;   /* a computed class or Hash alias may be Hash */
-  }
-  return memo;
-}
 /* Is this operand a call that only reads, and builds nothing: a typed
    Array's element or a plain slot's reader (subtree_is_pure_read), a Hash's
    value under a Symbol, String or Integer key that allocates nothing, in a
@@ -26081,45 +26046,6 @@ int operand_is_held_read(Compiler *c, int id) {
   return (kt == TY_SYMBOL || kt == TY_STRING || kt == TY_INT) && !operand_may_allocate(c, av[0]) &&
          !prog_has_hash_default_block(c);
 }
-/* Can evaluating this subtree store a new value into an ivar, a class
-   variable or a global? A write to one does, and so can anything that runs
-   Ruby code the subtree does not show -- a user method, a yield, a super.
-   A call that runs none (order_call_runs_no_code) cannot, recursively;
-   every other call counts, conservatively. */
-int node_may_reassign_state(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  NodeKind k = nt_kind(nt, id);
-  if (k == NK_NONE) return 0;
-  if (k == NK_YieldNode || k == NK_SuperNode || k == NK_ForwardingSuperNode) return 1;
-  if ((nt_is_var_write_kind(k) && !nt_is_lvar_only_write_kind(k)) ||
-      k == NK_InstanceVariableTargetNode || k == NK_ClassVariableTargetNode || k == NK_GlobalVariableTargetNode)
-    return 1;
-  if (k == NK_CallNode) {
-    MtabMark mt_was = mtab_push_in(c, id);   /* (the call's question, asked by a walk of its parent) */
-    int runs_code = !order_call_runs_no_code(c, id);
-    mtab_pop(c, mt_was);
-    if (runs_code) return 1;
-  }
-  return -1;
-}
-int subtree_may_reassign_state(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  if (id < 0) return 0;
-  int own = node_may_reassign_state(c, id);
-  if (own >= 0) return own;
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++)
-    if (subtree_may_reassign_state(c, nt_ref_at(nt, id, i))) return 1;
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int n = 0;
-    const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++)
-      if (subtree_may_reassign_state(c, ids[j])) return 1;
-  }
-  return 0;
-}
-
 /* Does the receiver of an element write (`a[i] = v`, `a[i] ||= v`, `a[i, n] = v`; `node` the write) need a root of
    its own while its operands (the index, the length, the value) run? Its temp is the container's only holder once
    an operand drops it (an assignment of the variable that held it, a delete).
@@ -26160,21 +26086,6 @@ int store_recv_needs_root(Compiler *c, int node, int recv, const int *ops, int n
    `({ T _t = recv; ... })`). */
 void emit_index_recv_root(Compiler *c, TyKind irt, int node, int ir, const int *ops, int nops, int ta, int held_ok, Buf *b) {
   if (store_recv_needs_root(c, node, ir, ops, nops, held_ok)) { emit_gc_root_tmp(c, irt, ta, b); buf_puts(b, " "); }
-}
-
-/* A value of a kind whose builtin methods run no Ruby code of the
-   program's: numbers, Strings, Symbols, their ranges and typed Arrays. A
-   Proc, an object, a boxed value or a container of them may call back into
-   the program (an element's #==, #to_s, #<=>). */
-int ty_runs_no_code(TyKind t) {
-  switch (t) {
-    case TY_NIL: case TY_INT: case TY_BIGINT: case TY_FLOAT: case TY_STRING:
-    case TY_SYMBOL: case TY_BOOL: case TY_RANGE: case TY_FLOAT_RANGE:
-    case TY_STR_RANGE: case TY_INT_ARRAY: case TY_FLOAT_ARRAY: case TY_STR_ARRAY:
-      return 1;
-    default:
-      return 0;
-  }
 }
 
 /* See codegen_internal.h. */

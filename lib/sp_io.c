@@ -8642,8 +8642,11 @@ void sp_File_advise(sp_File *f, const char *kind, sp_int off, sp_int len) {
   else if (!strcmp(kind, "willneed")) a = POSIX_FADV_WILLNEED;
   else if (!strcmp(kind, "dontneed")) a = POSIX_FADV_DONTNEED;
   else if (!strcmp(kind, "noreuse")) a = POSIX_FADV_NOREUSE;
-  posix_fadvise(sp_io_fd_use(f), (off_t)off, (off_t)len, a);
+  int e = posix_fadvise(sp_io_fd_use(f), (off_t)off, (off_t)len, a);   /* the error is the answer, not errno */
   sp_io_fd_unuse(f);
+  if (e && e != ENOSYS)
+    sp_raise_cls(sp_errno_class_name(e), sp_sprintf("%s - %s (%lld, %lld, %s)", strerror(e), f->path ? f->path : "",
+                                                    (long long)off, (long long)len, kind));
 #else
   (void)kind; (void)off; (void)len;
 #endif

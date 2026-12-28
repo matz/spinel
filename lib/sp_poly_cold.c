@@ -6796,7 +6796,7 @@ void sp_struct_key_miss(sp_RbVal key, sp_int nmembers, int dig, sp_RbVal recv) {
 }
 
 int sp_array_own_to_int; /* the program's Array has a #to_int: an Array index is left to the arms below */
-sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx) { recv = sp_arr_res(recv); idx = sp_arr_res(idx);
+sp_RbVal sp_poly_index_poly_cold(sp_RbVal recv, sp_RbVal idx) { recv = sp_arr_res(recv); idx = sp_arr_res(idx);
   /* a bare Object.new or BasicObject.new has no #[]: the NoMethodError naming
      the key, ahead of the arms below that would read it as an index */
   if (sp_poly_plain_obj_misses(recv, "[]")) sp_raise_nomethod(sp_nomethod_msg_args("[]", recv, 1, &idx));

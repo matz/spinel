@@ -13110,6 +13110,22 @@ int cplan_conv_responds(Compiler *c, int cls, const char *name) {
   return 1;
 }
 /* See call_plan.h. */
+int cplan_conv_may_be_gone(Compiler *c, int cls, const char *name) {
+  if (elab_method_versions(c, name) < 1 || comp_class_is_module(c, &c->classes[cls]) || conv_no_row(c, cls, name)) return 0;
+  return hook_may_lack(c, cls, name);
+}
+/* See call_plan.h. */
+CplanClassHook cplan_conv_mm_helper(Compiler *c, int cls, const char *name) {
+  CplanClassHook none = { -1, -1 };
+  if (!c->has_conv_mm) return none;
+  char hn[64];
+  snprintf(hn, sizeof hn, "__mmc %s", name);
+  MethodLookup hl = { .def_class = -1 };
+  int mi = call_target(c, -1, cls, hn, CT_METHODS | CT_SHARED, &hl);
+  if (mi < 0 || hl.def_class < 0 || !c->scopes[mi].reachable) return none;
+  return (CplanClassHook){ mi, hl.def_class };
+}
+/* See call_plan.h. */
 int cplan_conv_live_cells(Compiler *c, int ci, const char *name, CplanCells *out) {
   if (!c || ci < 0 || ci >= c->nclasses || !name || !out) return 0;
   ElabVersion vs[VER_MAX_ARMS];
@@ -42157,12 +42173,7 @@ CplanClassHook cplan_conv_bridge_hook(Compiler *c, int i, const char *mname, TyK
     MethodLookup attr = { .def_class = -1 };
     if (call_attr_target(c, -1, i, mname, 0, &attr)) return none;
     /* (else the method that calls a method_missing of the program for it, desugar_conv_method_missing) */
-    char hn[64];
-    snprintf(hn, sizeof hn, "__mmc %s", mname);
-    MethodLookup hl = { .def_class = -1 };
-    int hmi = call_target(c, -1, i, hn, CT_METHODS | CT_SHARED, &hl);
-    if (hmi < 0 || hl.def_class < 0 || !c->scopes[hmi].reachable) return none;
-    return (CplanClassHook){ hmi, hl.def_class };
+    return cplan_conv_mm_helper(c, i, mname);
   }
   if (ml.def_class < 0 || !c->scopes[tmi].reachable || !conv_takes_no_args(c, tmi)) return none;
   if (c->scopes[tmi].yields) {

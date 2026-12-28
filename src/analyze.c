@@ -14788,11 +14788,26 @@ static int conv_mm_wanted(Compiler *c) {
    It is as live as the conversion's name is (synth_stands_for); the bridge calls it where the class has no
    method of the name (cplan_conv_bridge_hook). Kernel#Rational asks respond_to?(:to_r) before it calls #to_int, so
    with a respond_to_missing? or a respond_to? of the program there is also
-     def `__mmc to_r?` = respond_to_missing?(:to_r, false)   # or respond_to?(:to_r) */
+     def `__mmc to_r?` = respond_to_missing?(:to_r, false)   # or respond_to?(:to_r)
+   A class that has a #to_a or #to_ary for a part of the run alone gets one too, which the switches of those two call
+   where the def has not run yet or is taken away (emit_conv_row_mm). */
+static const char *const conv_mm_gone_names[] = { "to_a", "to_ary", NULL };
+/* May an instance of class k, or of a class below it, be without the `name` its chain has a def of? */
+static int conv_mm_gone(Compiler *c, int k, const char *name) {
+  for (int i = 0; i < c->nclasses; i++)
+    if ((i == k || is_descendant(c, i, k)) && cplan_conv_may_be_gone(c, i, name)) return 1;
+  return 0;
+}
 static int desugar_conv_method_missing(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, nsc = c->nscopes;
-  if (an_scopes_named_first(c, METHOD_MISSING_NAME) < 0 || !conv_mm_wanted(c)) return 0;
+  if (an_scopes_named_first(c, METHOD_MISSING_NAME) < 0) return 0;
+  const char *names[sizeof conv_mm_names / sizeof *conv_mm_names + sizeof conv_mm_gone_names / sizeof *conv_mm_gone_names];
+  int nn = 0, bridge = 0;
+  if (conv_mm_wanted(c)) for (; conv_mm_names[bridge]; bridge++) names[nn++] = conv_mm_names[bridge];
+  for (int i = 0; conv_mm_gone_names[i]; i++)
+    if (elab_method_versions(c, conv_mm_gone_names[i]) > 0) names[nn++] = conv_mm_gone_names[i];
+  if (!nn) return 0;
   int sym = warn_category_may_convert(c);   /* (#to_sym's is warn's alone) */
   for (int s = 0; s < nsc; s++) {
     const Scope *mm = &c->scopes[s];
@@ -14810,13 +14825,14 @@ static int desugar_conv_method_missing(Compiler *c) {
     if (builtin) continue;
     int rtm = call_target(c, -1, k, RESPOND_TO_MISSING_NAME, CT_METHODS | CT_SHARED, NULL) >= 0;
     int rt = call_target(c, -1, k, "respond_to?", CT_METHODS | CT_SHARED, NULL) >= 0;
-    for (int w = 0; conv_mm_names[w]; w++) {
-      const char *x = conv_mm_names[w];
+    for (int w = 0; w < nn; w++) {
+      const char *x = names[w];
       if (!sym && sp_streq(x, "to_sym")) continue;
       char hname[64];
       snprintf(hname, sizeof hname, "__mmc %s", x);
       MethodLookup attr = { .def_class = -1 };
-      if (call_target(c, -1, k, x, CT_METHODS | CT_SHARED, NULL) >= 0 || call_attr_target(c, -1, k, x, 0, &attr)) continue;
+      if (w >= bridge ? !conv_mm_gone(c, k, x)
+                      : call_target(c, -1, k, x, CT_METHODS | CT_SHARED, NULL) >= 0 || call_attr_target(c, -1, k, x, 0, &attr)) continue;
       /* (the helper this pass made in an earlier round) */
       if (call_target(c, -1, k, hname, CT_OWN | CT_SHARED, NULL) >= 0) continue;
       comp_sym_intern(c, x);

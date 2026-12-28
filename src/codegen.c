@@ -17518,14 +17518,17 @@ int obj_each_elems_text(Compiler *c, int cid, const char *v, char *out, size_t c
 static int obj_to_a_builtin_reopen(Compiler *c, int i) {
   return is_builtin_reopen(c->classes[i].name) && !comp_class_in_namespace(c, i);
 }
+/* Is class cid a Hash, Range or Time subclass, whose instances have the builtin's to_a where the program defines
+   none, unless the class undefines it: no method_missing is asked for theirs */
+static int obj_to_a_is_builtin(Compiler *c, int cid) {
+  const ClassInfo *ci = &c->classes[cid];
+  return (ci->ary_hash || ci->ary_range || ci->ary_time) && !cplan_undefined(c, cid, 0, "to_a");
+}
 /* The program's method_missing that answers a to_a call on class cid with
    no to_a of its own, in a shape the hook calls with the name alone
    (cplan_to_a_method_missing); -1 for none. */
 static int obj_to_a_mm(Compiler *c, int cid) {
-  /* (a Hash, Range or Time subclass has the builtin's to_a, so its method_missing is not asked unless it undefines to_a) */
-  const ClassInfo *ci = &c->classes[cid];
-  if ((ci->ary_hash || ci->ary_range || ci->ary_time) && !cplan_undefined(c, cid, 0, "to_a")) return -1;
-  return cplan_to_a_method_missing(c, cid);
+  return obj_to_a_is_builtin(c, cid) ? -1 : cplan_to_a_method_missing(c, cid);
 }
 /* The boxed call of that method_missing (obj_to_a_mm) with :to_a on the
    object `obj` (a pointer), into b */
@@ -17627,6 +17630,25 @@ static void emit_hook_cls_switch(Compiler *c, Buf *b) {
   else buf_puts(b, "  switch (v.cls_id) {\n");
 }
 static void emit_conv_row_live(Compiler *c, int i, const char *name, const char *absent, Buf *b);
+/* emit_conv_row_live for the switch of #to_a or #to_ary, whose row for a class with no such method is Enumerable's
+   #to_a, or asks the program's method_missing (desugar_conv_method_missing): `asked` answers a value with no
+   payload, the runtime's question whether the class has the method */
+static void emit_conv_row_mm(Compiler *c, int i, const char *name, const char *asked, Buf *b) {
+  int to_a = sp_streq(name, "to_a");
+  CplanClassHook h = to_a ? cplan_enum_helper_hook(c, i, "__enum_to_a") : (CplanClassHook){ -1, -1 };
+  if (h.mi < 0 && !(to_a && obj_to_a_is_builtin(c, i))) h = cplan_conv_mm_helper(c, i, name);
+  if (h.mi < 0) { emit_conv_row_live(c, i, name, "return sp_box_nil();", b); return; }
+  Buf row = {0};
+  char self[160];
+  snprintf(self, sizeof self, "%s((sp_%s *)v.v.p)", comp_ty_value_obj(c, ty_object(h.def_class)) ? "*" : "",
+           c->classes[h.def_class].c_name);
+  buf_printf(&row, "if (!v.v.p) return %s; sp_RbVal _mr = ", asked);
+  emit_zero_arg_boxed_call(c, h.mi, self, &row);
+  if (conv_hook_is_mm(c, h.mi)) buf_printf(&row, "; if (_mr.tag == SP_TAG_SYM && _mr.v.i == %d) return sp_box_nil()", comp_sym_intern(c, "__mmc_none"));
+  buf_puts(&row, "; return _mr;");
+  emit_conv_row_live(c, i, name, row.p, b);
+  free(row.p);
+}
 /* (a value with no payload asks whether its class has an arm: sp_poly_cls_has_to_a) */
 static void emit_obj_to_a_dispatch(Compiler *c, Buf *b) {
   if (obj_to_a_any(c, -1, -1)) {
@@ -17684,7 +17706,7 @@ static void emit_obj_to_a_dispatch(Compiler *c, Buf *b) {
       }
       /* (one the program has taken away is not there for the question either) */
       buf_printf(b, "    case %d: {\n      ", i);
-      emit_conv_row_live(c, i, "to_a", "return sp_box_nil();", b);
+      emit_conv_row_mm(c, i, "to_a", "sp_box_bool(1)", b);
       buf_puts(b, "if (!v.v.p) return sp_box_bool(1);\n");
       char callx[1024];
       /* a value-type class is passed by value, not behind a pointer */
@@ -17916,7 +17938,7 @@ static void emit_obj_to_ary_dispatch(Compiler *c, Buf *b) {
     /* (one the program has taken away is not there for the question either, nor is one made of method_missing a to_ary
        the class is known to have) */
     buf_printf(b, "    case %d: ", i);
-    emit_conv_row_live(c, i, "to_ary", "return sp_box_nil();", b);
+    emit_conv_row_mm(c, i, "to_ary", "sp_box_nil()", b);
     buf_printf(b, "if (!v.v.p) return %s; ", cplan_made_to_ary(c, mi) ? "sp_box_nil()" : "sp_box_bool(1)");
     if (flag >= 0) {
       /* (a to_ary a run-time condition defines: none where its branch did not run, which keeps the object) */

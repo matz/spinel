@@ -66639,21 +66639,45 @@ static int mm_core_mixes_in(Compiler *c, int m) {
   }
   return 0;
 }
+/* (whether a builtin on every class object's path may hold m through any include or prepend, under a condition, in a
+   method body or through a module that may itself mix m in: the modules that may mix m in, grown to a fixed point) */
+static int mm_core_maybe_mixes(Compiler *c, int m) {
+  int n = c->nclasses;
+  if (m < 0 || m >= n) return 1;
+  char *in = sp_xmalloc((size_t)n);
+  memset(in, 0, (size_t)n);
+  in[m] = 1;
+  for (int grew = 1, pass = 0; grew && pass < n; pass++) {
+    grew = 0;
+    for (int u = 0; u < n; u++) {
+      if (in[u] || !comp_class_is_module(c, &c->classes[u])) continue;
+      int nmx = 0;
+      const LrMixin *mx = elab_class_mixins(c, u, &nmx);
+      for (int j = 0; j < nmx && !in[u]; j++) {
+        if (mx[j].kind == LR_EXTEND || elab_mix_on_singleton(mx[j].kind)) continue;
+        int mod = elab_mixin_module(c, &mx[j]);
+        if (mod < 0 || mod >= n || in[mod]) { in[u] = 1; grew = 1; }
+      }
+    }
+  }
+  int r = 0;
+  for (int i = 0; i < 5 && !r; i++) {
+    int u = comp_core_class(c, mm_cores[i]), nmx = 0;
+    if (u < 0 || u >= n) continue;
+    const LrMixin *mx = elab_class_mixins(c, u, &nmx);
+    for (int j = 0; j < nmx && !r; j++) {
+      if (mx[j].kind == LR_EXTEND || elab_mix_on_singleton(mx[j].kind)) continue;
+      int mod = elab_mixin_module(c, &mx[j]);
+      if (mod < 0 || mod >= n || in[mod]) r = 1;
+    }
+  }
+  free(in);
+  return r;
+}
 /* (a mixin into a builtin on every class object's path, under a condition too, of a module that may mix m in: where it
    ran, a later extend of m changes no lookup) */
 static int mm_core_may_mix_in(Compiler *c, int m) {
-  if (mm_core_mixes_in(c, m)) return 1;
-  for (int i = 0; i < 5; i++) {
-    int u = comp_core_class(c, mm_cores[i]), nmx = 0;
-    if (u < 0 || u >= c->nclasses) continue;
-    const LrMixin *mx = elab_class_mixins(c, u, &nmx);
-    for (int j = 0; j < nmx; j++) {
-      if (mx[j].kind == LR_EXTEND || elab_mix_on_singleton(mx[j].kind)) continue;
-      int mod = elab_mixin_module(c, &mx[j]);
-      if (mod < 0 || mod >= c->nclasses || comp_mixes_in(c, mod, m, 1)) return 1;
-    }
-  }
-  return 0;
+  return mm_core_mixes_in(c, m) || mm_core_maybe_mixes(c, m);
 }
 static int mm_extend_on_class_path(Compiler *c, int k, int m, int module_recv, LoadPoint p, LoadPoint from) {
   if (k < 0 || k >= c->nclasses) return 0;
@@ -67043,6 +67067,12 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
          object's path, and CRuby's extend of it is then a no-op: so where the record shows each extend made after
          such a mixin, mm_extend_noop, the extend places nothing; else the record does not say which came first) */
       if (ext && mm_core_mixes_in(c, m) && mm_extend_noop(c, k, m, first)) ext = 0;
+      /* (a builtin that may hold the module, through an include under a condition or a module that may include it,
+         `module R; include Q if c; end` with `class Object; include R; end`: the extend may place nothing, which the
+         record does not tell, so the call is refused) */
+      if (ext && ext_first < 0 && !mm_core_mixes_in(c, m) && mm_core_maybe_mixes(c, m)) {
+        ext_first = m; ext_first_maybe = 1; ext_first_soft = 0;
+      }
       /* (a program's own `extend` or `extend_object`, `class Module; def extend_object(o) = nil; end`, may make the
          extend place nothing: the record does not tell, so the call is refused) */
       if (ext && ext_first < 0 && (an_user_defines_method(c, "extend") || an_user_defines_method(c, "extend_object"))) {

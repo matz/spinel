@@ -3126,7 +3126,7 @@ static void emit_ctor_arg_push(Compiler *c, int arg, int tsa, Buf *b) {
 }
 
 int emit_new_vis_arm(Compiler *c, int id, int ci, int eval_args, Buf *b) {
-  const char *nm = nt_int(c->nt, id, "index_ctor", 0) ? "[]" : "new";
+  const char *nm = comp_index_ctor(c, id) ? "[]" : "new";
   if (comp_class_is_module(c, &c->classes[ci])) return 0;
   int missing = comp_ary_root(c, ci) >= 0 && cplan_sg_cm_absent_at(c, id, ci, nm, 0) == 2;
   if (!missing && cplan_cmethod_visible(c, id, ci, nm)) return 0;
@@ -6807,7 +6807,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
 
 int emit_class_new_call(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
-  const char *name = nt_str(nt, id, "name");
+  const char *name = view_swap_name(c, id);
   int recv = nt_ref(nt, id, "receiver");
   int argc;
   const int *argv = call_args(nt, id, &argc);

@@ -275,6 +275,8 @@ Compiler *comp_new(const NodeTable *nt) {
   c->nt = nt;
   if (g_method_table_check) c->mtab = mtab_new();
   c->io_builtin_node = -1;
+  c->dedit_open_node = -1;
+  c->sn_hide_node = -1;
   c->toplevel_class = -1;
   ty_ref_set(ty_ref_argv(c), TY_STR_ARRAY);
   c->node_class_gen = 1;
@@ -5175,7 +5177,7 @@ static struct { const NodeTable *nt; unsigned ver; unsigned long edits; int coun
 static const ANameHash *const_top_level_names(const NodeTable *nt) {
   if (g_top_names.settled && g_top_names.nt == nt)
     return &g_top_names.names;
-  unsigned ver = nt->version - nt->str_swap_ver;
+  unsigned ver = nt->version;
   unsigned long edits = nt->edits - nt->int_edits;
   /* (edits too: the walk follows the links, which a ref or array edit moves
      without a version bump) */
@@ -8073,37 +8075,9 @@ static void vsite_build(Compiler *c, int toplevel) {
     }
   }
   c->vs.version = nt->version;
-  c->vs.base_ver = nt->version - nt->str_swap_ver;
-  c->vs.built_clean = nt->nstr_swaps == 0;
   c->vs.gen = comp_scope_index_gen();
   c->vs.toplevel = toplevel;
   c->vs.built = 1;
-}
-static int vsite_self_call_name(const char *nm) {
-  if (!nm) return 0;
-  return sp_streq(nm, "to_s") || sp_streq(nm, "to_str") || sp_streq(nm, "itself") ||
-         sp_streq(nm, "freeze") || sp_streq(nm, "clear") || sp_streq(nm, "reverse!") ||
-         sp_streq(nm, "replace") || sp_streq(nm, "force_encoding") ||
-         sp_streq(nm, "encode!") || sp_streq(nm, "prepend");
-}
-static int vsite_swaps_harmless(const NodeTable *nt) {
-  for (int i = 0; i < nt->nstr_swaps; i++) {
-    const NtStrSwap *s = &nt->str_swaps[i];
-    if (nt_kind(nt, s->id) != NK_CallNode) return 0;
-    if (!sp_streq(s->key, "name")) continue;
-    if (vsite_self_call_name(s->old_val) || vsite_self_call_name(s->new_val)) return 0;
-    int om = s->old_val && sp_str_mutator(s->old_val, SP_MUT_LOCAL);
-    int nm = s->new_val && sp_str_mutator(s->new_val, SP_MUT_LOCAL);
-    if (!om && !nm) continue;
-    /* A mutator rename still leaves vsite unchanged if this call has no
-       receiver or its receiver chain does not reach a variable read. */
-    int r = nt_ref(nt, s->id, "receiver");
-    if (r < 0) continue;
-    int cur = r;
-    while (str_self_call(nt, nt_paren_single(nt, cur))) cur = nt_ref(nt, nt_paren_single(nt, cur), "receiver");
-    if (vsite_is_read(nt, nt_paren_single(nt, cur))) return 0;
-  }
-  return 1;
 }
 static void vsite_sync(Compiler *c) {
   int toplevel = c->toplevel_class;
@@ -8112,29 +8086,6 @@ static void vsite_sync(Compiler *c) {
       c->vs.gen == comp_scope_index_gen() && c->vs.toplevel == toplevel) {
     if (c->an.vsite_hold && c->an.vsite_hold_ready) return;
     if (c->vs.nodes == nt->count && c->vs.version == nt->version) {
-      if (c->an.vsite_hold) c->an.vsite_hold_ready = 1;
-      return;
-    }
-    if (c->vs.built_clean && nt->count >= c->vs.nodes &&
-        (nt->version - nt->str_swap_ver) == c->vs.base_ver &&
-        vsite_swaps_harmless(nt)) {
-      if (nt->count > c->vs.nodes) {
-        int n = nt->count;
-        if (n > c->vs.node_cap) {
-          int ncap = c->vs.node_cap ? c->vs.node_cap * 2 : 16;
-          while (ncap < n) ncap *= 2;
-          c->vs.rparent = sp_xrealloc(c->vs.rparent, (size_t)ncap * sizeof(int));
-          c->vs.whead = sp_xrealloc(c->vs.whead, (size_t)ncap * sizeof(int));
-          c->vs.wnext = sp_xrealloc(c->vs.wnext, (size_t)ncap * sizeof(int));
-          c->vs.node_cap = ncap;
-        }
-        for (int u = c->vs.nodes; u < n; u++) {
-          c->vs.rparent[u] = c->vs.whead[u] = c->vs.wnext[u] = -1;
-          if (vsite_is_read(nt, u)) vsite_add_tail(c, VS_READ, u, u);
-        }
-        c->vs.nodes = n;
-      }
-      c->vs.version = nt->version;
       if (c->an.vsite_hold) c->an.vsite_hold_ready = 1;
       return;
     }
@@ -8313,7 +8264,7 @@ static int bare_gets_facts(Compiler *c) {
   CompCaches *cc = comp_caches(c);
   if (g_scopes_settled && cc->bare_gets.nt == c->nt && cc->bare_gets.settled)
     return cc->bare_gets.ans;
-  unsigned ver = c->nt->version - c->nt->str_swap_ver;
+  unsigned ver = c->nt->version;
   if (cc->bare_gets.nt != c->nt || cc->bare_gets.ver != ver ||
       cc->bare_gets.count != c->nt->count) {
     cc->bare_gets.nt = c->nt; cc->bare_gets.ver = ver; cc->bare_gets.count = c->nt->count;

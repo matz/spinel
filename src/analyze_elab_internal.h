@@ -137,7 +137,6 @@ struct LoadRecord {
   ANameHash cfirst; struct LrCallSt *cfirst_cs; int cfirst_done; ANameHash cregion; struct LrCallSt *cregion_cs;   /* the statements of region 0 that call each name outside a method body, and whether a call is elsewhere (elab_accessor_first), of the nodes below cfirst_done (lr_calls_scan) */
   ANameHash cn_name, cn_leaf; int *cn_cls, cn_n, cn_cap, cn_done;   /* the classes registered so far, each by its Ruby name and by the last segment of it, in class order (lr_walk_class_by_name) */
   unsigned ver, elab_ver;    /* the node table the map is of; elab-affecting version */
-  unsigned char built_str_clean; /* 1 when built with nt->nstr_swaps == 0 */
   int check, shown;
   LrCheck fam[LR_CHECK_MAX];
   double ms; int builds;
@@ -421,7 +420,7 @@ struct LoadRecord {
   unsigned long ref_asks;    /* outermost lr_class_ref_at lookup depth and ask counter (elab_ref_memo_state) */
   struct { const NodeTable *nt; int node, cnt, kind; unsigned ver; unsigned long edits; } lrbc;   /* lr_body_call single-entry cache */
   struct { const NodeTable *nt; int cnt, any, nilp; unsigned ver; unsigned long edits; ANameHash runs, defs; char **own; int nown, cown; struct LrSbxCond { const char *iv; int x; } *cond; int ncond, ccond; } sbx;   /* the stored-block index (lr_sbx) */
-  struct { const NodeTable *nt; unsigned base_ver; int cnt, open; ANameHash roots; } lrc;         /* lr_const_root_undefined / lr_const_names_open cache */
+  struct { const NodeTable *nt; unsigned ver; int cnt, open; ANameHash roots; } lrc;         /* lr_const_root_undefined / lr_const_names_open cache */
   struct { int mod, cls, hdr, note; LoadPoint p; int copies, spliced, anc_dirty, const_dirty, fold_fail, param_writable, base_check, clone_start; unsigned char used_ck; const char *param, *biv; int bstate, blit, bframe; } feat;           /* feature-hook splicing scratch state */
   struct LrFeatDep { int cls, dep, node, append_node; char *iv; unsigned char front, unknown; } *fdep; int nfdep, cfdep;                               /* feature-hook dependency notes (lr_feat_dep_note) */
   struct LrFeatCk { int node; const char *iv; } *fck; int nfck, cfck;   /* the computed ivar names the hook being read needs checked at run time */
@@ -442,7 +441,7 @@ struct LoadRecord {
   struct LrFeatScan {
     const NodeTable *nt;
     int count, walk_nst;
-    unsigned str_swap_ver, gen, top_gen;
+    unsigned gen, top_gen;
     int *lit_node, *lit_next, *lit_head;
     unsigned char *lit_fam;
     const char **lit_name;

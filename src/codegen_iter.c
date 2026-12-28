@@ -7461,19 +7461,16 @@ static int emit_fwd_step_proc(Compiler *c, int block, Buf *pb) {
    were, gathered from the proc's arguments, where its one parameter read
    the item as that Array. */
 static void emit_collector_proc(Compiler *c, int block, Buf *pb) {
-  NodeTable *nt = (NodeTable *)c->nt;
+  const NodeTable *nt = c->nt;
   if (nt_int(nt, block, "fwd_step", 0) && emit_fwd_step_proc(c, block, pb)) return;
-  int rv = (int)nt_int(nt, block, "spa_restv", 0) - 1;
-  int bp = rv >= 0 ? nt_ref(nt, block, "parameters") : -1;
+  int rpn = (int)nt_int(nt, block, "spa_rest_pn", 0) - 1;
+  int bp = rpn >= 0 ? nt_ref(nt, block, "parameters") : -1;
   int pn = bp >= 0 && nt_kind(nt, bp) == NK_BlockParametersNode ? nt_ref(nt, bp, "parameters") : -1;
-  int nr = 0; const int *rq = pn >= 0 ? nt_arr(nt, pn, "requireds", &nr) : NULL;
-  if (nr != 1 || nt_ref(nt, pn, "rest") >= 0) { emit_proc_literal(c, block, pb); return; }
-  int req = rq[0];
-  nt_node_set_arr(nt, pn, "requireds", NULL, 0);
-  nt_node_set_ref(nt, pn, "rest", rv);
+  int nr = 0; if (pn >= 0) nt_arr(nt, pn, "requireds", &nr);
+  if (rpn < 0 || nr != 1 || nt_ref(nt, pn, "rest") >= 0) { emit_proc_literal(c, block, pb); return; }
+  int tok = view_push_proc_params(c, block, rpn);
   emit_proc_literal(c, block, pb);
-  nt_node_set_ref(nt, pn, "rest", -1);
-  nt_node_set_arr(nt, pn, "requireds", &req, 1);
+  view_pop(c, tok);
 }
 static void emit_collector_test(Buf *b, int op, int gen_walk, int memo_walk) {
   buf_printf(b, "if (_t%d != -1", op);

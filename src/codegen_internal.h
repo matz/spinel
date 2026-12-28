@@ -3289,11 +3289,25 @@ const void *view_conversion(Compiler *c, int *node);
 /* A mark for view_unwind, including the fallback's later argument bindings. */
 ViewMark io_builtin_view_open(Compiler *c, int node);
 /* A delegate keeps the dispatch selected for the original call. A
-   replacement also asks for the method version live at this site. */
-typedef enum { TARGET_DELEGATE, TARGET_REPLACE } ViewTarget;
+   replacement also asks for the method version live at this site. A swap
+   (slice -> []) or index-ctor ([] -> new) stands in for an in-place node
+   name rename during re-entry. */
+typedef enum { TARGET_DELEGATE, TARGET_REPLACE, TARGET_SWAP, TARGET_INDEX_CTOR } ViewTarget;
 int view_push_target(Compiler *c, int node, const char *name, ViewTarget kind);
 const char *view_target(Compiler *c, int node, int replacement_only);
 const char *view_call_name(Compiler *c, int node);
+const char *view_swap_target(Compiler *c, int node, int include_index_ctor);
+const char *view_swap_name(Compiler *c, int node);
+int view_is_index_ctor(Compiler *c, int node);
+static inline int comp_index_ctor(Compiler *c, int id) {
+  return nt_int(c->nt, id, "index_ctor", 0) != 0 || view_is_index_ctor(c, id);
+}
+/* Collector proc parameter-list override (emit_collector_proc), dedit visibility
+   opening (emit_dedit_site), and safe-nav suppression (emit_exc_user_method_reenter). */
+int view_push_proc_params(Compiler *c, int block, int pn);
+int view_proc_params(const Compiler *c, int block);
+int view_push_dedit_open(Compiler *c, int id);
+int view_push_sn_hide(Compiler *c, int id);
 /* A Class-valued receiver that names class ci for this emission; the class,
    or -1 with no such view open (the read marks the entry with what the
    emitter answers from, ELAB_GAIN_*: view_class_is_read) */
@@ -4184,7 +4198,7 @@ void defer_mark(Compiler *c, DeferMark *m, Buf *b);
 void defer_rollback(Compiler *c, DeferMark *m, char *msg, size_t msz);
 void defer_done(Compiler *c, DeferMark *m);
 /* an arm emitted under a silent probe (codegen_call.c) */
-typedef struct { jmp_buf jb; Buf *pre; int probe, open_defaults, moves, swaps; ViewMark views; ConvHold *hold; EmitUnitState *state; } ArmProbe;
+typedef struct { jmp_buf jb; Buf *pre; int probe, open_defaults, moves; ViewMark views; ConvHold *hold; EmitUnitState *state; } ArmProbe;
 void arm_probe_begin(Compiler *c, ArmProbe *p, Buf *pre);
 void arm_probe_dropped(ArmProbe *p);
 void arm_probe_end(Compiler *c, ArmProbe *p, int ok);

@@ -1311,7 +1311,6 @@ static void elab_points_walk(Compiler *c, int reg) {
   lr_fit(r, nt->count);
   r->ver = nt->version;
   r->elab_ver = nt->elab_ver;
-  r->built_str_clean = nt->nstr_swaps == 0;
   const int *par = comp_parent_map(c);
   int n = r->n;
   /* a node the walk placed at its first visit is placed again by the
@@ -1461,7 +1460,7 @@ static void lr_refresh_call_block_kd(Compiler *c, LoadRecord *r, int call) {
 static int lr_points_extend(Compiler *c, LoadRecord *r, int dirty) {
   const NodeTable *nt = c->nt;
   int m = nt->elab_mark, n = nt->count;
-  if (!r->at || !r->up || !r->kd || !r->built_str_clean || nt->nstr_swaps > 0 ||
+  if (!r->at || !r->up || !r->kd ||
       r->nup < m || r->n < m || n < m || nt->elab_touched) return 0;
   /* (nor one a root of which is appended, or whose roots changed: the walk starts from them) */
   if (nt_nroots(nt) != r->kd_roots) return 0;
@@ -1473,7 +1472,6 @@ static int lr_points_extend(Compiler *c, LoadRecord *r, int dirty) {
     lr_fit(r, n);
     r->ver = nt->version;
     r->elab_ver = nt->elab_ver;
-    r->built_str_clean = nt->nstr_swaps == 0;
     lr_climb(c, r, start);
     nt_elab_ext_watch((NodeTable *)nt);
     r->builds++; r->extends++;
@@ -1578,21 +1576,9 @@ static int lr_points_extend(Compiler *c, LoadRecord *r, int dirty) {
   }
   r->ver = nt->version;
   r->elab_ver = nt->elab_ver;
-  r->built_str_clean = nt->nstr_swaps == 0;
   nt_elab_watch((NodeTable *)nt);
   r->builds++; r->extends++;
   if (sp_timing_on()) r->ms += sp_timing_now() - t0;
-  return 1;
-}
-
-static int elab_swaps_harmless(const NodeTable *nt, const LoadRecord *r) {
-  for (int i = 0; i < nt->nstr_swaps; i++) {
-    const NtStrSwap *s = &nt->str_swaps[i];
-    if (s->id < 0 || s->id >= r->n || nt_kind(nt, s->id) != NK_CallNode || !sp_streq(s->key, "name")) return 0;
-    /* Inside a method body (LR_BODY), elab_walk never enters and the climb's
-       elab_child only inspects a CallNode's name when it carries a block. */
-    if (!(r->bits[s->id] & LR_BODY) || nt_ref(nt, s->id, "block") >= 0) return 0;
-  }
   return 1;
 }
 
@@ -1673,10 +1659,9 @@ LoadRecord *elab_fresh(Compiler *c) {
   }
   if (!r->walk && !r->plan_depth && !r->hold_held &&
       (r->hold_dirty || !r->at || r->n != nt->count || r->ver != nt->version)) {
-    if (!r->hold_dirty && r->at && r->n == nt->count && r->elab_ver == nt->elab_ver &&
-        r->built_str_clean && elab_swaps_harmless(nt, r)) {
+    if (!r->hold_dirty && r->at && r->n == nt->count && r->elab_ver == nt->elab_ver) {
       r->ver = nt->version;
-      if (r->check && r->kd && nt->nstr_swaps == 0) elab_check_matches_full(c, r, "skip");
+      if (r->check && r->kd) elab_check_matches_full(c, r, "skip");
     } else {
       int dirty = r->hold_dirty;
       r->hold_dirty = 0;
@@ -27569,7 +27554,7 @@ static int lr_defines_const_missing(const NodeTable *nt, int id) {
    mixes nothing in (#11132). */
 /* Cached program-wide root constant definitions and open-constant flag,
    used by lr_const_root_undefined / lr_const_names_open (called on every
-   rescue clause during codegen). Rebuilt only when non-read, non-swap edits
+   rescue clause during codegen). Rebuilt only when non-read edits
    change the table; pure appends extend over [cnt .. nt->count). */
 static void lr_const_cache_scan(LoadRecord *r, const NodeTable *nt, int from, int to) {
   for (int id = from; id < to; id++) {
@@ -27592,22 +27577,8 @@ static void lr_const_cache_scan(LoadRecord *r, const NodeTable *nt, int from, in
     if (in && !anh_has(&r->lrc.roots, in)) anh_add(&r->lrc.roots, in);
   }
 }
-static int lr_const_swaps_harmless(const NodeTable *nt) {
-  for (int i = 0; i < nt->nstr_swaps; i++) {
-    const NtStrSwap *s = &nt->str_swaps[i];
-    if (nt_kind(nt, s->id) != NK_CallNode) return 0;
-    if (!sp_streq(s->key, "name")) continue;
-    const char *a = s->old_val, *b = s->new_val;
-    if ((a && (sp_streq(a, "const_set") || sp_streq(a, "autoload") || is_define_method_name(a) || is_define_singleton_method_name(a))) ||
-        (b && (sp_streq(b, "const_set") || sp_streq(b, "autoload") || is_define_method_name(b) || is_define_singleton_method_name(b))))
-      return 0;
-  }
-  return 1;
-}
 static int lr_const_cache_sync(LoadRecord *r, const NodeTable *nt) {
-  if (!lr_const_swaps_harmless(nt)) return 0;
-  unsigned cur_base = nt->version - nt->str_swap_ver;
-  if (r->lrc.nt == nt && r->lrc.cnt >= 0 && nt->count >= r->lrc.cnt && r->lrc.base_ver == cur_base) {
+  if (r->lrc.nt == nt && r->lrc.cnt >= 0 && nt->count >= r->lrc.cnt && r->lrc.ver == nt->version) {
     if (nt->count > r->lrc.cnt) {
       lr_const_cache_scan(r, nt, r->lrc.cnt, nt->count);
       r->lrc.cnt = nt->count;
@@ -27617,7 +27588,7 @@ static int lr_const_cache_sync(LoadRecord *r, const NodeTable *nt) {
   anh_free(&r->lrc.roots); memset(&r->lrc.roots, 0, sizeof r->lrc.roots);
   r->lrc.open = 0;
   lr_const_cache_scan(r, nt, 0, nt->count);
-  r->lrc.nt = nt; r->lrc.base_ver = cur_base; r->lrc.cnt = nt->count;
+  r->lrc.nt = nt; r->lrc.ver = nt->version; r->lrc.cnt = nt->count;
   return 1;
 }
 static int lr_const_root_undefined(Compiler *c, int n) {
@@ -28926,9 +28897,9 @@ static void lr_feat_scan_sync(Compiler *c) {
   struct LrFeatScan *s = &r->fscan;
   int lim = r->feat.clone_start > 0 && r->feat.clone_start < nt->count ? r->feat.clone_start : nt->count;
   if (s->nt == nt && !nt->feat_touched && nt->feat_mark == s->count && s->count == lim &&
-      s->str_swap_ver == nt->str_swap_ver && r->nst >= s->walk_nst)
+      r->nst >= s->walk_nst)
     return;
-  if (s->nt == nt && !nt->feat_touched && nt->feat_mark == s->count && s->str_swap_ver == nt->str_swap_ver &&
+  if (s->nt == nt && !nt->feat_touched && nt->feat_mark == s->count &&
       lim >= s->count && r->nst >= s->walk_nst) {
     for (int id = s->count; id < lim; id++) lr_feat_scan_node(c, s, id);
     s->count = lim;
@@ -28943,7 +28914,6 @@ static void lr_feat_scan_sync(Compiler *c) {
   s->nt = nt;
   s->count = lim;
   s->walk_nst = r->nst;
-  s->str_swap_ver = nt->str_swap_ver;
   nt_feat_watch((NodeTable *)nt, lim);
 }
 static int lr_feat_lit_first(Compiler *c, int fam, const char *name) {

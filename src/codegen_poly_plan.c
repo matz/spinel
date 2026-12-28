@@ -12,7 +12,7 @@
    protected one too */
 static StrOwnVis str_own_vis(Compiler *c, int id) {
   int recv = nt_ref(c->nt, id, "receiver");
-  return recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode || nt_ignore_visibility(c->nt, id) ? STROWN_ANY : STROWN_PUBLIC;
+  return recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode || comp_ignore_visibility(c, id) ? STROWN_ANY : STROWN_PUBLIC;
 }
 
 /* The class an arm's receiver is cast to where it calls proc form `pf`:

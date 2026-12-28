@@ -5714,10 +5714,10 @@ int emit_array_call(Compiler *c, int id, Buf *b) {
         emit_builtin_op_stage(c, id, recvS, TY_STRING, nmS, 7, b)) return 1;
   }
   /* Array#slice(i) / #slice(range) are exactly #[](...) -- reuse that arm
-     through a rename re-entry (the two-argument slice already works). */
+     through a target view (the two-argument slice already works). */
   {
     const NodeTable *nt0 = c->nt;
-    const char *nm0 = nt_str(nt0, id, "name");
+    const char *nm0 = view_swap_name(c, id);
     if (nm0 && sp_streq(nm0, "slice")) {
       int recv0 = nt_ref(nt0, id, "receiver");
       int args0 = nt_ref(nt0, id, "arguments");
@@ -5726,11 +5726,11 @@ int emit_array_call(Compiler *c, int id, Buf *b) {
       /* (a block it is given goes unused: call_unused_block) */
       int blk0 = nt_ref(nt0, id, "block"), drop0 = blk0 >= 0 && call_unused_block(c, id) >= 0;
       if (recv0 >= 0 && an0 == 1 && ty_is_array(repr_as_ty(c, recv0)) && (blk0 < 0 || drop0)) {
-        char *sv_nm0 = nt_node_swap_str((NodeTable *)nt0, id, "name", "[]");
+        int tgt0 = view_push_target(c, id, "[]", TARGET_SWAP);
         if (drop0) nt_node_set_ref((NodeTable *)nt0, id, "block", -1);
         int h = emit_array_call(c, id, b);
         if (drop0) nt_node_set_ref((NodeTable *)nt0, id, "block", blk0);
-        nt_node_restore_str((NodeTable *)nt0, id, "name", sv_nm0);
+        view_pop(c, tgt0);
         if (h) return 1;
       }
     }
@@ -5931,7 +5931,8 @@ static int emit_ptr_array_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
   int boxed_ix = argc == 1 && repr_as_ty(c, argv[0]) == TY_POLY && repr_of(c, id).kind == RK_BOXED;
   if ((is_element_at_alias(name)) && argc == 1 && !boxed_ix) {
     int t = -1;
-    const char *wn = cplan_call_name(nt, id);
+    const char *wn = view_swap_target(c, id, 0);
+    if (!wn) wn = cplan_call_name(nt, id);
     /* an array whose header the loop being emitted holds (hc_ptr_array):
        in range by the loop's own test, the element there; else in range
        of the held length, the element there, and anything else (a
@@ -13316,7 +13317,7 @@ static int emit_object_undef_raise(Compiler *c, int id, Buf *b, const NodeTable 
 int emit_object_undef_ahead(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
-  if (recv < 0 || cplan_builtin_call(c, id) || (nt_safe_nav(nt, id) && g_cg.arm.sn_skip != id)) return 0;
+  if (recv < 0 || cplan_builtin_call(c, id) || (comp_safe_nav(c, id) && g_cg.arm.sn_skip != id)) return 0;
   const char *name = view_call_name(c, id);
   /* (a test the compiler made, `x.nil?`, is the builtin's) */
   if (!name || !builtin_object_method_known(name) || !node_from_source(c, id)) return 0;
@@ -13527,7 +13528,7 @@ int emit_object_dispatch_call(Compiler *c, int id, Buf *b, int cid, int mi,
   size_t pre_at = g_pre->len;
   int svo = 0;
   int sv = setter_value_open(c, id, b, &svt, &svo);
-  if (!is_val && sv < 0 && sp_streq(name, nt_str(nt, id, "name")))
+  if (!is_val && sv < 0 && sp_streq(name, view_swap_name(c, id)))
     emit_dispatch_for_call(c, id, cid, mi, selfv.p ? selfv.p : "", b);
   else
     emit_dispatch(c, cid, name, selfv.p ? selfv.p : "", nt_ref(nt, id, "arguments"), nt_ref(nt, id, "block"), b);
@@ -13541,7 +13542,7 @@ int emit_object_dispatch_call(Compiler *c, int id, Buf *b, int cid, int mi,
 static int emit_object_user_dispatch(Compiler *c, int id, Buf *b, const NodeTable *nt,
                                      const char *name, int recv, TyKind rt, int cid) {
   CallPlan opl = cplan_user(c, id);
-  if (!sp_streq(name, nt_str(nt, id, "name")) ||
+  if (!sp_streq(name, view_swap_name(c, id)) ||
       !(opl.chain && opl.via == UC_INST && opl.owner_ci == cid))
     opl = cplan_user_in(c, id, cid, CPX_TARGET);
   return emit_object_dispatch_call(c, id, b, cid, opl.mi, name, recv, rt);
@@ -16030,12 +16031,11 @@ static void emit_face_mut_writeback(Compiler *c, int id, unsigned kind, unsigned
 
 static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, int box, int in_switch, Buf *val) {
   const NodeTable *nt = c->nt;
-  /* The re-entered emitter may rename the node for its own re-entry (a
-     String bang takes its plain form) and restore it into fresh storage, so
-     the name is kept here, not borrowed from the node table. Only a table
-     row's name arrives, so the buffer cannot truncate. */
+  /* Keep a local copy of the viewed target name before re-entering emitters
+     (e.g. a String bang viewing its plain form). Only a table row's name
+     arrives, so the buffer cannot truncate. */
   char name[128];
-  snprintf(name, sizeof name, "%s", nt_str(nt, id, "name"));
+  snprintf(name, sizeof name, "%s", view_swap_name(c, id));
   /* The program's own String method of the name (`class String; def concat`) answers what it answers and changes the
      String itself: nothing is written back, and its value is not the receiver's. */
   if (kind == PF_STRING && (flags & PF_MUT)) {
@@ -16377,7 +16377,7 @@ int poly_reentry_arm(Compiler *c, int id, TyKind kind, int tv, Buf *b) {
      block gave), which the call's type does not name once a block's value widens it: a walk has the boxed dispatch's
      arms and the runtime's, not this one. */
   if (nt_ref(c->nt, id, "block") >= 0) {
-    const char *name = nt_str(c->nt, id, "name");
+    const char *name = view_swap_name(c, id);
     if (sp_streq(name, "match") || sp_streq(name, "lines")) return 0;
     if (iter_row_named(name) && (pf || kind == TY_ENUMERATOR || ty_is_range(kind))) return 0;
   }
@@ -16644,8 +16644,8 @@ static int g_endless_step_node = -1;   /* the boxed step re-entering the face (e
 static int g_aseq_step_node = -1;      /* the boxed step re-entering its own emission (arithmetic sequence check) */
 static int emit_face_switch(Compiler *c, int id, unsigned own, Buf *b) {
   const NodeTable *nt = c->nt;
-  char name[128];   /* kept, not borrowed: an arm's re-entry may rename the node (see emit_face_arm) */
-  snprintf(name, sizeof name, "%s", nt_str(nt, id, "name"));
+  char name[128];   /* kept for arms below */
+  snprintf(name, sizeof name, "%s", view_swap_name(c, id));
   int recv = nt_ref(nt, id, "receiver");
   int argc;
   const int *argv = call_args(nt, id, &argc);
@@ -16911,12 +16911,12 @@ static int aref_arg_mistyped(Compiler *c, int ci, const int *argv, int argc) {
    and not a `&.` call, takes this path. */
 int emit_boxed_class_aref(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
-  const char *name = nt_str(nt, id, "name");
+  const char *name = view_swap_name(c, id);
   int recv = nt_ref(nt, id, "receiver");
   int argc;
   const int *argv = call_args(nt, id, &argc);
   TyKind rt = recv >= 0 ? comp_recv_type(c, recv) : TY_VOID;
-  if (nt_safe_nav(nt, id)) return 0;
+  if (comp_safe_nav(c, id)) return 0;
   if (recv >= 0 && rt == TY_POLY && name && sp_streq(name, "[]") && g_aref_cls_skip != id &&
       nt_ref(nt, id, "block") < 0 && g_argov.n + argc + 1 <= MAX_ARG_OVERRIDE) {
     Repr ir = repr_of(c, id);
@@ -16933,12 +16933,9 @@ int emit_boxed_class_aref(Compiler *c, int id, Buf *b) {
     int ncls = 0, tsv = 0;
     Buf ids; memset(&ids, 0, sizeof ids);
     unsigned char *only = sp_xcalloc((size_t)c->nclasses, 1);
-    char *sv_nm = NULL;
-    long long sv_ix = nt_int(nt, id, "index_ctor", 0);
-    if (has_nonpos) {
-      sv_nm = nt_node_swap_str((NodeTable *)nt, id, "name", "new");
-      nt_node_set_int((NodeTable *)nt, id, "index_ctor", 1);
-    }
+    int tgt_tok = -1;
+    if (has_nonpos)
+      tgt_tok = view_push_target(c, id, "new", TARGET_INDEX_CTOR);
     for (int ci = 0; ci < c->nclasses; ci++) {
       if (!cplan_aref_builds(c, id, ci) || !dynamic_new_may_reach(c, id, ci)) continue;
       if (has_nonpos ? !class_value_new_kw_handles_struct(c, id, ci) : aref_arg_mistyped(c, ci, argv, argc)) continue;
@@ -16947,10 +16944,7 @@ int emit_boxed_class_aref(Compiler *c, int id, Buf *b) {
       only[ci] = 1;
     }
     if (!ncls) {
-      if (has_nonpos) {
-        nt_node_set_int((NodeTable *)nt, id, "index_ctor", sv_ix);
-        nt_node_restore_str((NodeTable *)nt, id, "name", sv_nm);
-      }
+      if (tgt_tok >= 0) view_pop(c, tgt_tok);
       free(ids.p); free(only); return 0;
     }
     /* the receiver, then (when all arguments are positional) each non-literal
@@ -16985,12 +16979,10 @@ int emit_boxed_class_aref(Compiler *c, int id, Buf *b) {
     Buf npre; memset(&npre, 0, sizeof npre);
     g_pre = &npre;
     /* the `new` arm is taken only for the classes tested above: its
-       switch has their arms, not one per class of the program */
-    if (!has_nonpos) {
-      sv_nm = nt_node_swap_str((NodeTable *)nt, id, "name", "new");
-      /* (each arm is the class's own `[]`, as the constant's `S[x]` is: it does not call a program's `new`) */
-      nt_node_set_int((NodeTable *)nt, id, "index_ctor", 1);
-    }
+       switch has their arms, not one per class of the program; each arm is
+       the class's own `[]`, so TARGET_INDEX_CTOR skips a program's `new` */
+    if (!has_nonpos)
+      tgt_tok = view_push_target(c, id, "new", TARGET_INDEX_CTOR);
     const unsigned char *sv_only = g_cg.fn.poly_new_only;
     int sv_only_id = g_cg.fn.poly_new_only_id;
     g_cg.fn.poly_new_only = only;
@@ -16998,8 +16990,7 @@ int emit_boxed_class_aref(Compiler *c, int id, Buf *b) {
     Buf nb; memset(&nb, 0, sizeof nb); emit_call(c, id, &nb);
     g_cg.fn.poly_new_only = sv_only;
     g_cg.fn.poly_new_only_id = sv_only_id;
-    nt_node_set_int((NodeTable *)nt, id, "index_ctor", sv_ix);
-    nt_node_restore_str((NodeTable *)nt, id, "name", sv_nm);
+    if (tgt_tok >= 0) view_pop(c, tgt_tok);
     int sv_skip = g_aref_cls_skip;
     g_aref_cls_skip = id;
     Buf apre; memset(&apre, 0, sizeof apre);
@@ -20596,9 +20587,9 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
           else {
             int rmark = g_argov.n;
             view_bind_temp(recv, tsv);
-            char *sv_nm = nt_node_swap_str((NodeTable *)nt, id, "name", "[]");
+            int tgt_tok = view_push_target(c, id, "[]", TARGET_SWAP);
             Buf ib; memset(&ib, 0, sizeof ib); emit_call(c, id, &ib);
-            nt_node_restore_str((NodeTable *)nt, id, "name", sv_nm);
+            view_pop(c, tgt_tok);
             view_unbind(rmark);
             buf_puts(b, ib.p ? ib.p : "sp_box_nil()");
             free(ib.p);
@@ -20875,8 +20866,6 @@ static int emit_poly_face_call(Compiler *c, int id, const NodeTable *nt, const c
     free(fb.p);
   }
   if (kinds && (!one || misfit) && emit_face_switch(c, id, kinds, b)) return 1;
-  /* a declined re-entry may have renamed the node and restored it into
-     fresh storage (see emit_face_arm): the name is read again */
   *name_p = view_call_name(c, id);
   return 0;
 }
@@ -22020,7 +22009,7 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
 int emit_boxed_recv_call(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
-  const char *name = nt_str(nt, id, "name");
+  const char *name = view_swap_name(c, id);
   int sblk = recv >= 0 && name && sp_streq(name, "slice") && comp_recv_type(c, recv) == TY_POLY &&
              !user_defines_or_reads(c, "slice") ? call_unused_block(c, id) : -1;
   if (sblk < 0) return emit_poly_call(c, id, b);

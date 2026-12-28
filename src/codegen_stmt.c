@@ -18327,7 +18327,7 @@ static int masgn_call_store_as(Compiler *c, int tgt, int alt, const char *val, T
      typed as the Struct was rewritten to (`t[:x]` -> `t.x =`) */
   if (recv < 0 || an < 1 || an > 2) return 0;
   if (vis_only) {
-    if (nt_ignore_visibility(nt, call)) return 0;
+    if (comp_ignore_visibility(c, call)) return 0;
     int ci = cplan_visibility_class(c, call, -1);
     if (ci < 0 || cplan_has_method_missing(c, call, ci, 0)) return 0;
   }

@@ -3404,7 +3404,7 @@ static int emit_chunk_family_runs(Compiler *c, int ck, int *array_result) {
      nil receiver and raised where CRuby answers nil. Stand down only BEFORE
      the guard runs -- it re-enters this emission on the guarded temp with
      g_sn_skip set, and that pass has to lower normally. */
-  if (nt_safe_nav(nt, ck) && g_cg.arm.sn_skip != ck && prr.kind == RK_BOXED) return -1;
+  if (comp_safe_nav(c, ck) && g_cg.arm.sn_skip != ck && prr.kind == RK_BOXED) return -1;
   int body = nt_ref(nt, block, "body");
   int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
   if (bn < 1) return -1;
@@ -3669,7 +3669,7 @@ int emit_chunk_family_poly_expr(Compiler *c, int id, Buf *b) {
    Direct .to_a chains have their own emitter at the terminal. */
 int emit_chunk_family_enum_expr(Compiler *c, int id, Buf *b) {
   if (an_adjacent_predicate_mode(c, id)) {
-    if (nt_safe_nav(c->nt, id) && g_cg.arm.sn_skip != id) return 0;
+    if (comp_safe_nav(c, id) && g_cg.arm.sn_skip != id) return 0;
     int recv = nt_ref(c->nt, id, "receiver");
     int source = hold_operand_pre(c, recv, TY_POLY, 1, ++g_tmp, 1);
     int proc = hoist_block_proc(c, nt_ref(c->nt, id, "block"));

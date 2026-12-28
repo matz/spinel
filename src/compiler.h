@@ -1577,6 +1577,8 @@ typedef struct RfEnv { int n; int *act; } RfEnv;
 typedef struct {
   const NodeTable *nt;
   int io_builtin_node;  /* only this call sees the builtin instead of its IO reopening, -1 outside */
+  int dedit_open_node;  /* call emit_dedit_site emits with visibility opened, -1 outside */
+  int sn_hide_node;     /* call whose safe-navigation guard was already emitted by an enclosing wrapper, -1 outside */
   int graph_lambda_nested_returns;   /* a required file's lambda has a return in an inner block */
   SP_TY_FIELD TyKind *ntype;    /* [node_cap] node id -> inferred type */
   NodeTypeView *ntype_view;  /* [node_cap] innermost emission view, owned by codegen_view.c */
@@ -1945,8 +1947,8 @@ typedef struct {
     int *rparent;       /* [nodes] the call whose receiver a node is, or -1 */
     int *whead, *wnext; /* [nodes] the local writes whose value a node is, in node order */
     int nbuckets, count, cap, nodes, node_cap, toplevel;
-    unsigned version, base_ver, gen;
-    int built, built_clean;
+    unsigned version, gen;
+    int built;
   } vs;
 
   char **symbols;   /* interned symbol names; index = sp_sym id */
@@ -2696,6 +2698,16 @@ typedef struct {
   struct CgUtilCaches *cg_util;           /* lazy scope-node and block-owner indexes (codegen_util.c) */
   struct CgPolyPlanCaches *cg_poly_plan;  /* lazy struct-layout and poly-specials caches (codegen_poly_plan.c) */
 } Compiler;
+
+static inline int comp_ignore_visibility(const Compiler *c, int id) {
+  return nt_ignore_visibility(c->nt, id) || (id >= 0 && id == c->dedit_open_node);
+}
+static inline int comp_safe_nav(const Compiler *c, int id) {
+  return nt_safe_nav(c->nt, id) && !(id >= 0 && id == c->sn_hide_node);
+}
+static inline int comp_node_plain(const Compiler *c, int id) {
+  return c->io_builtin_node != id && c->dedit_open_node != id && c->sn_hide_node != id;
+}
 /* analyze_pass.c: a loop of the fixpoint that reads the container walks' typed answers past their generation.
    begin and iter answer and take whether it does; exit answers 1 where the loop may end, 0 where what it read
    no longer holds and it runs an iteration afresh. */

@@ -5147,7 +5147,7 @@ static int sce_reflect_may_write(const NodeTable *nt, const char *sn) {
   static NtStamp memo_st;
   static int memo_count = -1, memo_any;
   static SpStrSet memo_names;
-  if (memo_nt != nt || memo_count != nt->count || !nt_stamp_holds(nt, memo_st, 0)) {
+  if (memo_nt != nt || memo_count != nt->count || !nt_stamp_holds(nt, memo_st)) {
     sp_strset_clear_owned(&memo_names);
     const int *par = nt_parents((NodeTable *)nt);
     int any = an_const_set_any(nt, par, nt->count);

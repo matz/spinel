@@ -1253,6 +1253,8 @@ int an_record_alias_pred(Compiler *c, int id, int table_only);
    fixed class self. Return the alias node and set *owner, or return -1. */
 int an_record_send_alias(Compiler *c, int id, int recv, const char *nm, int *owner);
 int desugar_builtin_class_var_recv(Compiler *c);
+const char *bca_nested(const char *path);
+void bca_spell_path(NodeTable *nt, int id, int up, const char *in);
 int desugar_class_body_bare_new(Compiler *c);
 int desugar_bare_spawn(Compiler *c);
 int desugar_json_state_to_json(Compiler *c);

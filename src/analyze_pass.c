@@ -22117,6 +22117,18 @@ static int widen_caller_elem_sources(Compiler *c, int r, TyKind elem, int depth)
   }
   return ch;
 }
+/* What holds node n, past parentheses around it alone, or -1. */
+static int holder_past_parens(const NodeTable *nt, const int *par, int n) {
+  int up = n < nt->par_cap ? par[n] : -1;
+  while (up >= 0 && up < nt->par_cap) {
+    NodeKind k = nt_kind(nt, up);
+    int bn = 0;
+    if (k == NK_StatementsNode) nt_arr(nt, up, "body", &bn);
+    if (k != NK_ParenthesesNode && !(k == NK_StatementsNode && bn == 1 && par[up] >= 0 && nt_kind(nt, par[up]) == NK_ParenthesesNode)) break;
+    up = par[up];
+  }
+  return up;
+}
 /* The Arrays that the methods the variable `r` is handed to store in it (`def fill(h, a) = h[:x] = a`). */
 static int widen_callee_stores(Compiler *c, int r, TyKind elem, int depth);
 static int widen_callee_stores_1(Compiler *c, int r, TyKind elem, int depth) {
@@ -22128,7 +22140,7 @@ static int widen_callee_stores_1(Compiler *c, int r, TyKind elem, int depth) {
     int x = comp_vsite_node(c, e);
     if (!comp_same_variable(c, comp_vsite_var(c, e), r) || x >= nt->par_cap) continue;
     /* (an argument, or a keyword's value) */
-    int up = par[x];
+    int up = holder_past_parens(nt, par, x);
     if (up >= 0 && up < nt->par_cap && nt_kind(nt, up) == NK_AssocNode) up = par[up];
     if (up >= 0 && up < nt->par_cap && nt_kind(nt, up) == NK_KeywordHashNode) up = par[up];
     int call = up >= 0 && up < nt->par_cap && nt_kind(nt, up) == NK_ArgumentsNode ? par[up] : -1;
@@ -22139,7 +22151,7 @@ static int widen_callee_stores_1(Compiler *c, int r, TyKind elem, int depth) {
       Scope *sc = &c->scopes[targets[t]];
       for (int pi = 0; pi < sc->nparams; pi++) {
         if (!sc->pnames[pi] || container_param_index(sc, sc->pnames[pi]) != pi) continue;
-        if (container_arg_node(c, call, targets[t], sc, pi) != x) continue;
+        if (nt_paren_single(nt, container_arg_node(c, call, targets[t], sc, pi)) != x) continue;
         for (int q = comp_vsite_first(c, VS_READ, NK_LocalVariableReadNode, sc->pnames[pi], targets[t]); q >= 0; q = comp_vsite_next(c, q)) {
           int pr = comp_vsite_node(c, q);
           if (nt_kind(nt, pr) != NK_LocalVariableReadNode || comp_scope_of(c, pr) != sc ||
@@ -41797,7 +41809,7 @@ void analyze_pass_caches_free(const Compiler *c) {
   pcs_cnt = pcs_nsc = pcs_ncl = pcs_cap = pcs_pn = pcs_pcap = 0;
   pcs_nrec = pcs_rcap = pcs_nslot = pcs_scap = 0;
 
-  for (int f = 0; f < 5; f++) free(wbas_memo.rec[f]);
+  for (int f = 0; f < WBAS_KINDS; f++) free(wbas_memo.rec[f]);
   memset(&wbas_memo, 0, sizeof wbas_memo);
   free(wbas_lmemo.key); free(wbas_lmemo.rec);
   memset(&wbas_lmemo, 0, sizeof wbas_lmemo);

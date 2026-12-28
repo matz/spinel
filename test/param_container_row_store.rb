@@ -89,3 +89,16 @@ h = {}
 walk(h, k, 2)
 h[0] << "s"
 p k, h.size
+
+# in parentheses
+l = [1]
+h = {}
+fill((h), l)
+h[:x] << "s"
+p l
+
+m = [1]
+h = {}
+fill_kw(into: ((h)), a: m)
+h[:x] << "s"
+p m

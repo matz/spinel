@@ -196,7 +196,7 @@ This gives these risks:
   gap until Fluxpinel writes it. `make regress` finds this for the methods
   that its tests use, and for no other method.
 - **The build depends on the internals of spinel.** `bop_gen` links
-  `src/types.c` and `src/builtin_names.c` of spinel. When these files use
+  `src/types.c`, `src/sp_xalloc.c` and `src/builtin_names.c` of spinel. When these files use
   more of the analysis, `bop_gen` needs a stand-in for each new symbol
   (`builtin_class_id`, `g_one_string`). The console depends on the internal
   structs of prism (`src/load.c`). The build of Fluxpinel finds each break.

@@ -1,0 +1,59 @@
+# spinel: not-cruby -- CRuby runs the hooks below; spinel raises NotImplementedError where it cannot, the .expected is authored
+# A module's own append_features in a block of Class.new. The hook is left unrun there, so Spinel lets the mixin
+# go on only where the hook would just mix the module in: a plain super that surely runs and reaches Module's own
+# append_features. Else the include raises NotImplementedError.
+
+# a bare return: CRuby mixes nothing in
+module Ret
+  def self.append_features(base); return; end
+  def f = :f
+end
+begin
+  C1 = Class.new { include Ret }
+rescue NotImplementedError => e
+  puts e.message
+end
+
+# the super reaches a program's own append_features, through an extend
+$log = []
+module Parent
+  def append_features(base); $log << :parent; super; end
+end
+module Ext
+  extend Parent
+  def self.append_features(base) = (super rescue nil)
+  def f = :f
+end
+begin
+  C2 = Class.new { include Ext }
+rescue NotImplementedError => e
+  puts e.message
+end
+
+# an optional default that runs code at the call
+module Dflt
+  def self.append_features(base, extra = ($log << :default)); super(base) rescue nil; end
+  def f = :f
+end
+begin
+  C3 = Class.new { include Dflt }
+rescue NotImplementedError => e
+  puts e.message
+end
+p $log
+
+# a plain super, a super under rescue, and a nil default: the mixin goes on
+module Pa
+  def self.append_features(base) = super
+  def a = :a
+end
+module Pb
+  def self.append_features(base); super rescue nil; end
+  def b = :b
+end
+module Pc
+  def self.append_features(base, x = nil); super(base); end
+  def c = :c
+end
+K = Class.new { include Pa; include Pb; include Pc }
+p [K.new.a, K.new.b, K.new.c]

@@ -32874,13 +32874,34 @@ static int lr_feat_ext_marks(Compiler *c, int mod, const char *name, LoadPoint p
   }
   return t;
 }
-static void lr_feat_left_raise(Compiler *c, const LrEvent *v, int node, int hb, int is_builder, const LrDef *sole,
-                               LoadPoint p, LrSpans *out) {
+/* Is every optional parameter default of def dn, positional or keyword, the literal nil? Another default runs code at
+   the call, `extra = ($log << :default)` */
+static int lr_feat_opt_defaults_nil(const NodeTable *nt, int dn) {
+  int ps = dn >= 0 ? nt_ref(nt, dn, "parameters") : -1;
+  if (ps < 0) return 1;
+  const char *arrs[] = { "optionals", "keywords" };
+  for (int a = 0; a < 2; a++) {
+    int n = 0;
+    const int *v = nt_arr(nt, ps, arrs[a], &n);
+    for (int i = 0; i < n; i++) {
+      int d = nt_ref(nt, v[i], "value");
+      if (d >= 0 && nt_kind(nt, d) != NK_NilNode) return 0;
+    }
+  }
+  return 1;
+}
+static void lr_feat_left_raise(Compiler *c, const LrEvent *v, int node, int hb, int dn, int is_builder,
+                               const LrDef *sole, LoadPoint p, LrSpans *out) {
   NodeTable *nt = (NodeTable *)c->nt;
   if ((lr_feat_body_inert(nt, hb) && lr_feat_supers_plain(nt, hb)) || v->mod < 0 || v->mod >= c->nclasses) return;
   /* (in a builder's block too, a hook of only its supers mixes the module in and does nothing else; not a super
-     with a block literal, which a program's own append_features up the module's singleton chain may call) */
-  if (is_builder && !lr_feat_super_block_lit(nt, hb) && lr_feat_body_quiet(c, nt, hb, lr_fq_param)) return;
+     with a block literal, which a program's own append_features up the module's singleton chain may call. Only
+     where the super surely runs and reaches Module's own hook: no `return` (a bare one mixes nothing in), a super
+     no module the hook's owner extends answers (lr_hook_super_live), and no optional default that runs code) */
+  if (is_builder && !lr_feat_super_block_lit(nt, hb) && lr_feat_body_quiet(c, nt, hb, lr_fq_param) &&
+      lr_node_has_super(nt, hb) && !nt_subtree_has_kind(nt, hb, NK_ReturnNode) &&
+      !lr_hook_super_live(c, v->mod, v->name, p) && lr_feat_opt_defaults_nil(nt, dn))
+    return;
   char mark[48] = "";
   /* (an extend that gives the module the hook, which the record cannot place: the marks after the extends of the
      module whose module may define it, desugar_feature_hook_removes, tell whether one ran) */
@@ -33430,7 +33451,7 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
       if (hb >= 0 && param && target_cls >= 0) lr_feat_scan_unproven_deps(r, nt, hb, target_cls, node, param);
       int spans0 = out ? out->n : 0;
       lr_fq_param = qparam;   /* (for the plain-super test of lr_feat_left_raise: `super(base)` passes the class on) */
-      lr_feat_left_raise(c, v, node, hb, is_builder, sole, p, out);
+      lr_feat_left_raise(c, v, node, hb, dn, is_builder, sole, p, out);
       lr_fq_param = NULL;
       /* (the module's own hook, `def self.append_features(base)`, that calls a
          top-level method reaching self, which the deps record does not make: its

@@ -1,0 +1,5 @@
+Ret.append_features is not run for a mixin in a block of Class.new or Struct.new; mix Ret in a class body
+Ext.append_features is not run for a mixin in a block of Class.new or Struct.new; mix Ext in a class body
+Dflt.append_features is not run for a mixin in a block of Class.new or Struct.new; mix Dflt in a class body
+[]
+[:a, :b, :c]

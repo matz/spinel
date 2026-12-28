@@ -8435,6 +8435,82 @@ int class_is_blank_slate(Compiler *c, int ci) {
   return ans;
 }
 
+/* Does the program reference BasicObject (so a bare BasicObject.new instance
+   with SP_BUILTIN_BASIC_OBJECT can exist)? */
+int program_has_basic_object(Compiler *c) {
+  unsigned ver = c->nt->const_ver + 1u;
+  if (c->bo_ref_ver == ver) return c->bo_ref;
+  c->bo_ref_ver = ver;
+  c->bo_ref = 0;
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_ConstantReadNode, i) {
+    const char *nm = nt_str(nt, i, "name");
+    if (nm && is_basic_object_name(nm)) { c->bo_ref = 1; return 1; }
+  }
+  NT_FOREACH_KIND(nt, NK_ConstantPathNode, i) {
+    const char *nm = nt_str(nt, i, "name");
+    if (nm && is_basic_object_name(nm)) { c->bo_ref = 1; return 1; }
+  }
+  return c->bo_ref;
+}
+
+/* a class of the program's is a blank slate (class X < BasicObject), or
+   the program may construct a bare BasicObject.new instance */
+int program_has_blank_slate(Compiler *c) {
+  unsigned ver = c->nt->const_ver + 1u;
+  unsigned shape = comp_class_shape_gen();
+  if (c->bs_ref_ver == ver && c->bs_ref_ncls == c->nclasses && c->bs_ref_shape == shape) return c->bs_ref;
+  int has = 0;
+  for (int k = 0; k < c->nclasses; k++)
+    if (class_is_blank_slate(c, k) && !comp_class_is_module(c, &c->classes[k])) { has = 1; break; }
+  if (!has) has = program_has_basic_object(c);
+  c->bs_ref_ver = ver;
+  c->bs_ref_ncls = c->nclasses;
+  c->bs_ref_shape = shape;
+  c->bs_ref = (signed char)has;
+  return has;
+}
+
+int civ_is_oint(Compiler *c, int cid, int iv) {
+  if (cid < 0 || cid >= c->nclasses || iv < 0 || iv >= c->classes[cid].nivars) return 0;
+  return oint_kind(c->classes[cid].ivar_types[iv]);
+}
+
+int cvar_is_oint(Compiler *c, int cid, int idx) {
+  if (cid < 0 || cid >= c->nclasses || idx < 0 || idx >= c->classes[cid].ncvars) return 0;
+  ClassInfo *ci = &c->classes[cid];
+  return oint_kind(ci->cvar_types[idx]) && ci->cvar_nullable_int && ci->cvar_nullable_int[idx];
+}
+
+/* Does this subtree read the regexp match globals ($~, $1..$9, $&, $`, $')?
+   A scan block that does needs the match registers refreshed per iteration,
+   which the pre-computed rows alone do not do (#3601). */
+int subtree_reads_match_globals(Compiler *c, int root) {
+  if (root < 0) return 0;
+  const NodeTable *nt = c->nt;
+  const char *ty = nt_type(nt, root);
+  NodeKind k = nt_kind(nt, root);
+  if (ty) {
+    if (k == NK_BackReferenceReadNode || k == NK_NumberedReferenceReadNode)
+      return 1;
+    if (k == NK_GlobalVariableReadNode) {
+      const char *gn = nt_str(nt, root, "name");
+      if (gn && (sp_streq(gn, "$~") || sp_streq(gn, "$&") || sp_streq(gn, "$`") ||
+                 sp_streq(gn, "$'") || sp_streq(gn, "$+")))
+        return 1;
+    }
+    /* `Regexp.last_match` (and `Regexp.last_match(n)`) reads $~ too */
+    if (k == NK_CallNode && nt_str(nt, root, "name") && sp_streq(nt_str(nt, root, "name"), "last_match")) {
+      int rv = nt_ref(nt, root, "receiver");
+      const char *rn = rv >= 0 && (nt_kind(nt, rv) == NK_ConstantReadNode || nt_kind(nt, rv) == NK_ConstantPathNode)
+                       ? nt_str(nt, rv, "name") : NULL;
+      if (rn && sp_streq(rn, "Regexp")) return 1;
+    }
+  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, root); nt_child_next(nt, &_ci, &_ch); ) if (subtree_reads_match_globals(c, _ch)) return 1; }
+  return 0;
+}
+
 /* Find a method named `name` in any top-level included module.
    module_function methods are class-level (is_cmethod=1), so check both
    (toplevel_mod_method).

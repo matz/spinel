@@ -11502,7 +11502,6 @@ int bam_split_user_method(Compiler *c, int id, int recv, const char *sym, TyKind
    a respond_to_missing?, or a required library, which adds methods to
    builtins the runtime tables do not list (json's to_json). A Kernel
    private name (puts) is every object's. */
-const char *const *object_private_method_names(void);   /* codegen_call.c */
 /* Can a def of sym the program writes be a builtin value's method: one at
    the top level or in Object, Kernel or BasicObject, in a module (which a
    builtin may include), in a reopened builtin class or a subclass of one,

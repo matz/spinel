@@ -2879,11 +2879,7 @@ int an_place_under(Compiler *c, int n, int root) {
   return 0;
 }
 
-int str_in(const char *s, const char *const *set) {
-  if (!s) return 0;
-  for (int i = 0; set[i]; i++) if (sp_streq(s, set[i])) return 1;
-  return 0;
-}
+/* str_in is defined in types.c. */
 /* recv is `singleton_class` or `self.singleton_class`, with no arguments and
    no block: in a class or module body, the body's own singleton class, on
    which `singleton_class.attr_reader :x` defines what `class << self;

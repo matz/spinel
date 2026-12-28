@@ -2017,6 +2017,16 @@ int class_reopen_cmethod(Compiler *c, int call, int recv, const char *name) {
   int r = cm >= 0 && !is_mod ? reopen_copy_cmethod(c, call, cm, name, 0) : -1;
   return r >= 0 || mm < 0 ? r : reopen_copy_cmethod(c, call, mm, name, 0);
 }
+
+/* Whether emit_reopen_arm_test writes an arm for kmi (a reopening's class
+   method), which the visibility of the class's own does not refuse. */
+int reopen_arm_answers(Compiler *c, int kmi, const char *name) {
+  int rc0 = comp_core_class(c, CORE_CLASS_REOPEN);
+  if (rc0 >= 0 && kmi >= 0 && c->scopes[kmi].class_id == rc0 && reopen_copy_cmethod(c, -1, rc0, name, 0) != kmi)
+    return 1;
+  return kmi == class_reopen_cmethod(c, -1, -1, name);
+}
+
 /* `Module.x` where the Class reopening and the Module reopening both give
    x: Module is a Class, so Class's answers ahead of Module's, whose copy on
    the Module reopening stands for a builtin module's (register_extends).
@@ -5133,6 +5143,22 @@ int class_def_super(const NodeTable *nt, int def_node) {
   if (b < 0) return nt_ref(nt, def_node, "superclass");
   int ac; const int *av = nt_call_args(nt, b, &ac);
   return class_def_is_class(nt, def_node) && ac >= 1 ? av[0] : -1;
+}
+
+/* `class T < Struct.new(:a)` is registered as the struct itself, but its
+   member accessors belong to the anonymous superclass. */
+int refl_member_of_struct_superclass(Compiler *c, int ci, const char *m) {
+  const NodeTable *nt = c->nt;
+  int dn = c->classes[ci].def_node;
+  if (!c->classes[ci].is_struct || !class_def_is_class(nt, dn)) return 0;
+  int sup = class_def_super(nt, dn);
+  int args = sup >= 0 && nt_kind(nt, sup) == NK_CallNode ? nt_ref(nt, sup, "arguments") : -1;
+  int an = 0;
+  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+  for (int i = 0; i < an; i++)
+    if (nt_kind(nt, av[i]) == NK_SymbolNode && nt_str(nt, av[i], "value") &&
+        sp_streq(nt_str(nt, av[i], "value"), m)) return 1;
+  return 0;
 }
 
 /* Was this definition written as a module (`module M`, `M = Module.new`)? */
@@ -10710,6 +10736,15 @@ int gvar_seeded_before_read(Compiler *c, const char *gname) {
   }
   if (g) g->gvar_seeded = yes ? 2 : 1;
   return yes;
+}
+
+/* A global starts nil and keeps it until its first write: its static is an
+   sp_oint when a read can see that nil (not seeded before every read) or a
+   write leaves nil in it. */
+int gvar_is_oint(Compiler *c, const LocalVar *g) {
+  if (!g || !oint_kind(g->type)) return 0;
+  if (g->nullable_int) return 1;
+  return !gvar_seeded_before_read(c, g->name);
 }
 
 /* A global with no nil of its own that something could read before its first

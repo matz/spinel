@@ -12438,11 +12438,6 @@ static int uni_word_without_def(Compiler *c, const char *name) {
       return 1;
   return 0;
 }
-/* Is qm one of Object's public instance methods (respond_universal)? */
-static int is_respond_universal(const char *qm) {
-  for (int u = 0; qm && respond_universal[u]; u++) if (sp_streq(qm, respond_universal[u])) return 1;
-  return 0;
-}
 /* Is reader id a respond_to? of one of Object's public names that class cls's chain (a program class's, no module's)
    defines or sets a word on, where the record cannot tell the name's visibility over every point the call may run at
    (a call in a method body, `def q = respond_to?(:to_s)`, ahead of a later `private def to_s`)? Then the version
@@ -12452,7 +12447,7 @@ static int uni_def_late(Compiler *c, int id, int cls, int sg, int own, const cha
   if (sg || own || id < 0 || cls < 0 || cls >= c->nclasses || c->classes[cls].is_singleton_of ||
       comp_class_is_module(c, &c->classes[cls]) || c->classes[cls].is_builtin_const) return 0;
   if (nt_kind(c->nt, id) != NK_CallNode || !is_respond_to_name(nt_str(c->nt, id, "name"))) return 0;
-  if (!is_respond_universal(name)) return 0;
+  if (!object_public_method_name(name)) return 0;
   /* (not where Object, Kernel or BasicObject defines, removes or undefines the name: then the builtin is not sure to
      answer where no version of the chain has run; nor on a chain with a builtin class other than Object) */
   if (root_reopen_holds(c, name) || ver_builtin_chain(c, cls, 0, name, 0, 0)) return 0;
@@ -12907,7 +12902,7 @@ static int obj_response_vis(Compiler *c, int cid, const char *qm, int id) {
   }
   /* Object's public names answer public, unless the class's chain has its own def of the name (`def to_s` with a
      `private :to_s`): that def's entry answers below, and Object's own one where the record has it not live yet */
-  int uni = is_respond_universal(qm);
+  int uni = object_public_method_name(qm);
   /* (a singleton class keeps it: a #dup of its object has the parent's class, and the slot keeps the static id) */
   if (uni && (c->classes[cid].is_singleton_of || call_target(c, -1, cid, qm, CT_METHODS, NULL) < 0)) return SP_VIS_PUBLIC;
   /* (...and where the record proves that no def or word of the chain's has run anywhere the call may run, or that the

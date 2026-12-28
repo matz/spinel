@@ -14656,7 +14656,6 @@ static const char *const rvl_name_takers[] = {
   "send", "__send__", "public_send", "method", "public_method", "singleton_method", "instance_method",
   "public_instance_method", NULL };
 /* class_builtin_parent is declared in compiler.h. */
-const char *const *object_private_method_names(void);   /* codegen_call.c */
 /* The scope that holds node u for a def or a binder: a class, module or
    singleton class body, a def, the program -- or a block, whose self the
    scan does not know. */

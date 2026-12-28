@@ -2587,14 +2587,7 @@ int kwh_elem_named(Compiler *c, int kwn, const int *kwels, const char *pn) {
   }
   return -1;
 }
-/* Whether emit_reopen_arm_test writes an arm for kmi (a reopening's class
-   method), which the visibility of the class's own does not refuse. */
-int reopen_arm_answers(Compiler *c, int kmi, const char *name) {
-  int rc0 = comp_core_class(c, CORE_CLASS_REOPEN);
-  if (rc0 >= 0 && kmi >= 0 && c->scopes[kmi].class_id == rc0 && reopen_copy_cmethod(c, -1, rc0, name, 0) != kmi)
-    return 1;
-  return kmi == class_reopen_cmethod(c, -1, -1, name);
-}
+/* reopen_arm_answers is defined in analyze_scope.c. */
 int emit_reopen_arm_test(Compiler *c, int kmi, const char *name, const char *cls,
                                 const char *raise, Buf *b) {
   /* (the Class reopening's own singleton method, a `def self.x` or a module
@@ -3467,23 +3460,7 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
   return 1;
 }
 
-/* Enumerable's public instance methods, for respond_to? on a user class
-   that includes the module (served through the __enum_to_a redirect). */
-const char *const enumerable_names[] = {
-    "each", "map", "collect", "select", "filter", "reject", "find",
-    "detect", "find_all", "find_index", "reduce", "inject", "to_a",
-    "entries", "sort", "sort_by", "min", "max", "min_by", "max_by",
-    "minmax", "minmax_by", "sum", "count", "include?", "member?",
-    "first", "take", "drop", "take_while", "drop_while", "tally",
-    "each_with_index", "each_with_object", "each_slice", "each_cons",
-    "each_entry", "flat_map", "collect_concat", "group_by", "partition",
-    "zip", "any?", "all?", "none?", "one?", "chunk", "chunk_while",
-    "slice_when", "slice_before", "slice_after", "filter_map", "uniq",
-    "to_h", "lazy", "cycle", "reverse_each", "to_set", NULL };
-int name_is_enumerable_module_method(const char *m) {
-  for (int i = 0; enumerable_names[i]; i++) if (sp_streq(m, enumerable_names[i])) return 1;
-  return 0;
-}
+/* enumerable_names and name_is_enumerable_module_method are defined in builtin_names.c. */
 
 /* Can this Integer / Float operand carry nil? The #3505 marking answers: a
    local or ivar some write left nil in, a call whose return can be nil, a
@@ -3598,10 +3575,7 @@ void emit_ffi_num_arg(Compiler *c, int arg, TyKind at, const char *spec, int dbl
   else buf_printf(b, "((%s)%s(%s))", ct, ck, vt);
   free(vb.p);
 }
-/* Comparable's instance methods, for respond_to? on a user class that mixes it
-   in (spinel keys the mixin off the presence of a user `<=>`). */
-const char *const comparable_names[] = {
-    "<", ">", "<=", ">=", "==", "between?", "clamp", NULL };
+/* comparable_names is defined in builtin_names.c. */
 /* Arity of a user method target scope (same rule as the Method#arity emit for
    a statically-known TY_METHOD receiver). Returns 1 and writes *out on
    success; 0 if the target has no def node or an unrepresentable signature.
@@ -11902,8 +11876,7 @@ int class_builtin_ancestor_public(Compiler *c, int k, const char *qm) {
 }
 int any_class_responds(Compiler *c, const char *qm) {
   if (any_class_defines(c, qm)) return 1;
-  int uni = 0;
-  for (int u = 0; !uni && respond_universal[u]; u++) uni = sp_streq(qm, respond_universal[u]);
+  int uni = object_public_method_name(qm);
   for (int k = 0; k < c->nclasses; k++) {
     CplanPresence pr;
     cplan_table_presence(c, k, 0, qm, &pr);
@@ -20818,36 +20791,7 @@ void emit_index_recv_root(Compiler *c, TyKind irt, int node, int ir, const int *
   if (store_recv_needs_root(c, node, ir, ops, nops, held_ok)) { emit_gc_root_tmp(c, irt, ta, b); buf_puts(b, " "); }
 }
 
-/* See codegen_internal.h. */
-int subtree_may_run_proc(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  if (id < 0) return 0;
-  switch (nt_kind(nt, id)) {
-    case NK_YieldNode: case NK_SuperNode: case NK_ForwardingSuperNode:
-    case NK_BlockNode: case NK_LambdaNode: case NK_BlockArgumentNode:
-      return 1;
-    case NK_CallNode: {
-      if (call_is_scalar_op(c, id)) break;
-      const char *nm = nt_str(nt, id, "name");
-      int recv = nt_ref(nt, id, "receiver");
-      if (!nm || recv < 0 || nt_ref(nt, id, "block") >= 0 ||
-          !ty_runs_no_code(repr_as_ty(c, recv)) ||
-          call_target(c, id, -1, nm, CT_TOP, NULL) >= 0 || any_class_defines(c, nm)) return 1;
-      int a = nt_ref(nt, id, "arguments"); int ac = 0;
-      const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
-      for (int i = 0; i < ac; i++) {
-        NodeKind ak = nt_kind(nt, av[i]);
-        if (ak == NK_SplatNode || ak == NK_KeywordHashNode || !ty_runs_no_code(repr_as_ty(c, av[i])))
-          return 1;
-      }
-      break;
-    }
-    default:
-      break;
-  }
-  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) if (subtree_may_run_proc(c, _ch)) return 1; }
-  return 0;
-}
+/* subtree_may_run_proc is defined in order_plan.c. */
 
 /* Does a local read in the operand `x` -- itself, or one its value is built
    of (`ar.first(v)`) -- read what the operand `after` can rebind
@@ -22647,9 +22591,7 @@ static int emit_boxed_blank_slate_guard(Compiler *c, int id, Buf *b) {
   /* (a define_singleton_method that moves its receiver to a singleton
      class: the receiver is the pointer in its slot, an object of the class) */
   if (sg_activates_ci(c, id) >= 0) return 0;
-  int is_obj_m = via_send;
-  for (int u = 0; !is_obj_m && respond_universal_all[u]; u++)
-    if (sp_streq(respond_universal_all[u], name)) { is_obj_m = 1; break; }
+  int is_obj_m = via_send || object_instance_method_name(name);
   if (!is_obj_m) return 0;
   int any_miss = 0, *mm_cls = NULL, nmm = 0, cmm = 0;
   for (int k = 0; k < c->nclasses; k++) {
@@ -28086,47 +28028,8 @@ void emit_pre_format_args(Compiler *c, const int *av, int ac, int ta) {
   }
 }
 
-  /* respond_to?(:m): compile-time approximation. A universal method set is
-     always true; otherwise consult the receiver's class / class-method chain.
-     Unknown primitive methods answer conservatively false. Also fires for
-     the receiverless (implicit-self) form, resolved against the enclosing
-     class -- `self.fullscreen = v if respond_to?(:fullscreen=)` (doom's
-     gosu_window.rb). */
-/* the names every object answers respond_to? true for: Object's public
-   instance methods, as CRuby lists them */
-const char *const respond_universal[] = {
-#include "object_public_method_names.inc"
-  NULL };
-/* Object's instance methods, public and private (Kernel's puts, exit,
-   raise, ...) */
-const char *const respond_universal_all[] = {
-#include "object_method_names.inc"
-  NULL };
-
-/* Is `qm` one of Object's private instance methods? Every object but a
-   BasicObject one has them, so they answer respond_to?(qm, true). */
-const char *const *object_private_method_names(void) {
-  static const char *priv[sizeof respond_universal_all / sizeof respond_universal_all[0]];
-  static int built = 0;
-  if (!built) {
-    int n = 0;
-    for (int u = 0; respond_universal_all[u]; u++) {
-      int pub = 0;
-      for (int v = 0; respond_universal[v] && !pub; v++) pub = sp_streq(respond_universal_all[u], respond_universal[v]);
-      if (!pub) priv[n++] = respond_universal_all[u];
-    }
-    priv[n] = NULL;
-    built = 1;
-  }
-  return priv;
-}
-int object_private_method_name(const char *qm) {
-  if (!qm) return 0;
-  const char *const *priv = object_private_method_names();
-  for (int u = 0; priv[u]; u++) if (sp_streq(qm, priv[u])) return 1;
-  return 0;
-}
-
+/* respond_universal, respond_universal_all, object_private_method_names,
+   and object_private_method_name are defined in builtin_names.c. */
 
 /* The classes whose objects a respond_to? super of class cid answers for:
    cid, and (unless its objects are by-value) the descendants that inherit

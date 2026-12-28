@@ -5960,6 +5960,9 @@ int call_node_names(Compiler *c, int id, const char *out[CALL_NAMES_MAX]) {
     const char *sent = call_sent_name(nt, id, NULL);
     if (sent) out[n++] = sent;
   }
+  /* (`a != b` asks a's ==, and that or `a < b` a's <=>, where a has no such operator of its own) */
+  if (k == NK_CallNode && n == 1 && out[0])
+    for (const char *d = builtin_operator_delegate(out[0]); d && n < CALL_NAMES_MAX; d = builtin_operator_delegate(d)) out[n++] = d;
   return n;
 }
 /* Symbol conversion callbacks use the version machinery as a
@@ -6085,7 +6088,9 @@ static int ct_calls(Compiler *c, int id, const char *name) {
     if (target && sp_streq(target, name)) return 1;
     /* (a send of a literal name calls that name too, call_node_names) */
     const char *sent = is_send_family(nm) ? call_sent_name(c->nt, id, NULL) : NULL;
-    return sent && sp_streq(sent, name);
+    if (sent) return sp_streq(sent, name);
+    for (const char *d = builtin_operator_delegate(nm); d; d = builtin_operator_delegate(d)) if (sp_streq(d, name)) return 1;
+    return 0;
   }
   const char *nm[CALL_NAMES_MAX];
   int n = call_node_names(c, id, nm);
@@ -8381,6 +8386,9 @@ void cplan_accessor_met(Compiler *c, int id, int cls, const char *name, CplanAcc
    (nt_implied_calls), the rows the load record reads and the survey makes
    the entries of (call_node_implied_names) */
 static int ct_implied_row(Compiler *c, int id, const char *name, int op, unsigned sides) {
+  /* (the == a call's own != asks its receiver, call_node_names) */
+  if (nt_kind(c->nt, id) == NK_CallNode && op >= 0 && op == nt_ref(c->nt, id, "receiver") && (sides & NTS_INST))
+    for (const char *d = builtin_operator_delegate(nt_str(c->nt, id, "name")); d; d = builtin_operator_delegate(d)) if (sp_streq(d, name)) return 1;
   IcCall buf[16];
   int n = 0, hit = 0;
   IcCall *calls = call_node_implied_names(c, id, buf, 16, &n);   /* (every row: a `when` may list more than 16) */

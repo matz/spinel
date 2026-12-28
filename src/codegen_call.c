@@ -5136,7 +5136,7 @@ static void emit_poly_eq_ordered(Compiler *c, int id, int recv, int arg, int eq,
   /* (a == of a boxed receiver, where the program gives a primitive a == of its own, asks it too: sp_poly_eq_op) */
   if (eq && user) { emit_poly_cmp_ordered(c, "sp_poly_eq_op", recv, arg, b); return; }
   /* (super of a subclass's == is Array's or Hash's own: the boxed compare would ask the subclass's again) */
-  if (eq && g_cgp.prim_eq_open && cplan_builtin_call(c, id) && (ty_is_array(repr_as_ty(c, recv)) || ty_is_hash(repr_as_ty(c, recv)))) {
+  if (eq && cplan_builtin_call(c, id) && (ty_is_array(repr_as_ty(c, recv)) || ty_is_hash(repr_as_ty(c, recv)))) {
     emit_poly_cmp_ordered(c, "sp_open_own_eq", recv, arg, b);
     return;
   }
@@ -14504,7 +14504,9 @@ static int emit_eq_on_nil_slot(Compiler *c, int id, int recv, int arg, int ecid,
     mark = view_bind_temp_form(arg, ta, ao);
   }
   buf_printf(b, "((%s) ? %s", selfb.p, eq || !sp_streq(name, "==") ? "" : "!");
-  int ret = view_push(c, id, dispatch_ret_over(c, ecid, name, 0, mi, mi >= 0 ? c->scopes[mi].ret : TY_BOOL, -1));
+  TyKind dret = disp_delegated_ret(c, id, recv, ecid, name, 0, NULL);
+  if (dret == TY_UNKNOWN) dret = mi >= 0 ? repr_method_ret_ty(&c->scopes[mi]) : TY_BOOL;
+  int ret = view_push(c, id, dret);
   int self = st >= 0 ? view_bind_temp(recv, st) : view_bind(recv, "%s", selfb.p);
   int target = view_push_target(c, id, name, TARGET_DELEGATE), tested = view_push_nil_tested(c, recv, 1);
   emit_cond(c, id, b);
@@ -14596,8 +14598,9 @@ static void delegated_cond_probe(Compiler *c, int id, void *ctx, Buf *b) {
 int emit_delegated_equality(Compiler *c, int id, int negate, Buf *b) {
   const CallPlan p = cplan_user(c, id);
   if (p.mi < 0 || p.chain || p.via != UC_INST || !p.delegate || !is_equality_name(p.delegate)) return 0;
-  TyKind er = dispatch_ret_over(c, p.owner_ci, p.delegate, 0,
-                               p.mi, c->scopes[p.mi].ret, -1);
+  /* (a call bound to one method answers as that one, whatever a class below has) */
+  TyKind er = p.dispatch < CP_SWITCH ? c->scopes[p.mi].ret
+            : dispatch_ret_over(c, p.owner_ci, p.delegate, 0, p.mi, c->scopes[p.mi].ret, -1);
   int recv = nt_ref(c->nt, id, "receiver"), argc;
   const int *argv = call_args(c->nt, id, &argc);
   if (argc == 1 && emit_eq_on_nil_slot(c, id, recv, argv[0], p.owner_ci, p.delegate, p.mi, !negate, b)) return 1;
@@ -15065,40 +15068,17 @@ static int emit_eq_container_arms(Compiler *c, int id, const NodeTable *nt, int 
   return 0;
 }
 
+static void emit_negated_eq_dispatch(Compiler *c, int id, int recv, TyKind rt, int ecid, Buf *b);
 /* Boxed equality arm (cplan_object_equality.boxed). Returns 1 emitted, -1 to decline to dispatch, 0 unused. */
 static int emit_eq_boxed_arm(Compiler *c, int id, int recv, int arg, TyKind rt,
                              CplanObjectEq cmp, int eq, Buf *b) {
   if (!cmp.boxed) return 0;
   /* A typed receiver's == wins over boxed identity comparison. */
   if (cmp.mi >= 0) {
-    int ueq_mi = cmp.mi, ueq_def = cmp.def_class;
-    if (emit_eq_on_nil_slot(c, id, recv, arg, ty_object_class(rt), "==", cmp.mi, eq, b)) return 1;
+    int ecid = ty_object_class(rt);
+    if (emit_eq_on_nil_slot(c, id, recv, arg, ecid, "==", cmp.mi, eq, b)) return 1;
     if (eq) return -1;
-    Scope *um = &c->scopes[ueq_mi];
-    LocalVar *up = um->nparams >= 1 ? scope_local(um, um->pnames[0]) : NULL;
-    TyKind upt = (up && up->type != TY_UNKNOWN) ? up->type : TY_POLY;
-    int uretb = (um->ret == TY_BOOL);
-    int ueh = expr_is_held_ref(c, recv), uet = 0;
-    if (!ueh) {
-      uet = ++g_tmp;
-      buf_printf(b, "({ sp_%s *_t%d = (sp_%s *)(", c->classes[ueq_def].c_name, uet,
-                 c->classes[ueq_def].c_name);
-      emit_expr(c, recv, b);
-      buf_printf(b, "); SP_GC_ROOT(_t%d); ", uet);
-    }
-    buf_puts(b, "(!");
-    if (!uretb) buf_puts(b, "sp_poly_truthy(");
-    Buf us = {0}, ub = {0};
-    if (ueh) emit_expr(c, recv, &us); else buf_printf(&us, "_t%d", uet);
-    if (emit_arm_self_boxed(c, ty_object_class(rt), ueq_def, us.p, 0, &ub)) buf_printf(b, "%s(%s, ", mc_method(c, um), ub.p);
-    else buf_printf(b, "%s((sp_%s *)(%s), ", mc_method(c, um), c->classes[ueq_def].c_name, us.p);
-    free(us.p); free(ub.p);
-    if (upt == TY_POLY) emit_boxed(c, arg, b);
-    else emit_expr(c, arg, b);
-    buf_puts(b, ")");
-    if (!uretb) buf_puts(b, ")");
-    buf_puts(b, ")");
-    if (!ueh) buf_puts(b, "; })");
+    emit_negated_eq_dispatch(c, id, recv, rt, ecid, b);
     return 1;
   }
   /* typed boxed, the call answers the program's == value itself */
@@ -15387,15 +15367,15 @@ static int emit_eq_builtin_tail_arms(Compiler *c, int id, const NodeTable *nt, i
 }
 
 /* Negate the Ruby truthiness of the class dispatch for `==` on receiver `recv`
-   (class `ecid`, base method `eqm2`). A boolean answer is negated directly, a
-   boxed one (including Integer under --int-overflow=promote) goes through
-   sp_poly_truthy, nullable values test their nil form, and concrete values
-   that are never nil or false run for effects and yield false. */
+   (class `ecid`). A boolean answer is negated directly, a boxed one (including
+   Integer under --int-overflow=promote) goes through sp_poly_truthy, nullable
+   values test their nil form, and concrete values that are never nil or false
+   run for effects and yield false. */
 static void emit_negated_eq_dispatch(Compiler *c, int id, int recv, TyKind rt,
-                                     int ecid, int eqm2, Buf *b) {
+                                     int ecid, Buf *b) {
   const NodeTable *nt = c->nt;
-  Scope *m = &c->scopes[eqm2];
-  TyKind dret = dispatch_ret_over(c, ecid, "==", 0, eqm2, repr_method_ret_ty(m), -1);
+  int is_oint = 0;
+  TyKind dret = disp_delegated_ret(c, id, recv, ecid, "==", 1, &is_oint);
   int args = nt_ref(nt, id, "arguments");
   Buf selfb = emit_cmp_self(c, recv, rt, NULL);
   if (dret == TY_BOOL) {
@@ -15414,10 +15394,7 @@ static void emit_negated_eq_dispatch(Compiler *c, int id, int recv, TyKind rt,
     buf_puts(b, "), (sp_bool)1)");
   }
   else if (oint_kind(dret)) {
-    int root_oci = comp_core_class(c, CORE_OBJECT);
-    int has_base = !(ecid != root_oci && (m->class_id < 0 || m->class_id == root_oci));
-    int form = cplan_dispatch_form(c, cplan_builtin_call(c, id) ? -1 : id, ecid, "==", has_base);
-    if (form < CP_SWITCH && !m->yields && method_ret_is_oint(m)) {
+    if (is_oint) {
       buf_puts(b, "((");
       emit_delegated_dispatch(c, id, recv, ecid, "==", selfb.p, args, -1, b);
       buf_puts(b, ").nil)");
@@ -15599,7 +15576,7 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
       int eqm2 = cplan_implied_target(c, id, recv, ecid, "==", 0, NULL);
       if (eqm2 >= 0) {
         if (emit_eq_on_nil_slot(c, id, recv, argv[0], ecid, "==", eqm2, 0, b)) return 1;
-        emit_negated_eq_dispatch(c, id, recv, rt, ecid, eqm2, b);
+        emit_negated_eq_dispatch(c, id, recv, rt, ecid, b);
         return 1;
       }
     }

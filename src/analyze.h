@@ -1302,8 +1302,9 @@ enum { ELAB_UNDEF_NONE, ELAB_UNDEF_RAN, ELAB_UNDEF_MAY };
 int elab_cside_undef_at(Compiler *c, int id, int cls, const char *name);
 /* ...over the whole load and after it, for an instance of cls: the
    versions of its instance method `name` an object with cls among its
-   ancestors may meet from the first statement one may exist (lr_rta) on;
-   -1 in a program of more regions too */
+   ancestors may meet from the first statement one may exist (lr_rta) on. In
+   a program of more regions too: ELAB_SPAN_ANY where one of them stands in
+   another region, which runs at a time the record does not know */
 int elab_instance_span(Compiler *c, int cls, const char *name, const LrDef **out, int cap);
 /* The versions call id may meet as cls's `name` (singleton when sg), the
    one fact the call plan binds the call from (ct_version_at) and the record

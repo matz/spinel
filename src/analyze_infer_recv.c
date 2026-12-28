@@ -1860,9 +1860,13 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       int und = cplan_undef_at(c, id, cid, name);
       if (!(und > 0 || (und < 0 && cplan_undef_stops(c, id, cid, name)))) { *out = TY_BOOL; return 1; }
     }
-    /* default Object#<=> (no user method): 0 or nil, so poly (#2686). */
-    if (sp_streq(name, "<=>") && argc == 1 &&
-        call_target(c, id, cid, "<=>", 0, NULL) < 0) { *out = TY_POLY; return 1; }
+    /* default Object#<=> (no user method): 0 or nil (#2686), an Integer that may be nil where emit_op_cmp_arm
+       answers, and boxed where a subclass, a native method or a value object does. */
+    if (sp_streq(name, "<=>") && argc == 1 && call_target(c, id, cid, "<=>", 0, NULL) < 0) {
+      *out = comp_ty_value_obj(c, rt) || cplan_overridden(c, cid, "<=>", 0) ||
+             comp_native_method_find(c, cid, "<=>", 1, 0) >= 0 ? TY_POLY : TY_INT;
+      return 1;
+    }
     /* instance_variable_get(:@x) yields @x's declared type; instance_variable_set
        yields the field type too (C `lvalue = v` evaluates to the lvalue). The
        codegen lowers both to a direct iv_ field access on the known layout. */

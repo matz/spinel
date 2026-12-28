@@ -23410,7 +23410,7 @@ int elab_instance_has(Compiler *c, int cls, const char *name) {
 }
 int elab_instance_span(Compiler *c, int cls, const char *name, const LrDef **out, int cap) {
   LoadRecord *r = elab_fresh(c);
-  if (!r->recorded || r->nregion > 1) return -1;
+  if (!r->recorded) return -1;
   lr_run_points(c);
   ElabWindow w = { { 0, 0, -1 }, { 0, r->rend[0], -1 }, 0, 0, 0 };
   return lr_span(c, cls, name, 0, &w, out, cap, NULL, 0);

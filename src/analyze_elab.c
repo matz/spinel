@@ -32818,7 +32818,7 @@ static int lr_feat_super_plain(const NodeTable *nt, int s) {
   int b = nt_ref(nt, s, "block");
   if (b >= 0 && nt_kind(nt, b) == NK_BlockArgumentNode && !lr_feat_super_arg_plain(nt, b)) return 0;
   if (nt_kind(nt, s) != NK_SuperNode) return 1;
-  int ar = nt_ref(nt, s, "arguments"), an = 0, pos = 0, spl = 0;
+  int ar = nt_ref(nt, s, "arguments"), an = 0, pos = 0, spl = 0, fwd = 0;
   const int *av = ar >= 0 ? nt_arr(nt, ar, "arguments", &an) : NULL;
   for (int i = 0; i < an; i++) {
     if (!lr_feat_super_arg_plain(nt, av[i])) return 0;
@@ -32832,10 +32832,13 @@ static int lr_feat_super_plain(const NodeTable *nt, int s) {
       if (!lr_fq_param || (e >= 0 && (sp_streq(nt_str(nt, e, "name"), lr_fq_param) ||
                                       lr_feat_opt_holds_class(nt, nt_str(nt, e, "name"))))) spl++;
     }
-    else if (k == NK_ForwardingArgumentsNode) spl++;
+    else if (k == NK_ForwardingArgumentsNode) fwd = 1;
   }
   /* (Module#append_features takes one class: the parameter once, or one splat that may hold it; `super(base, base)`,
      `super(*args, *args)` or `super(*[])` raises ArgumentError) */
+  /* (`...` passes what the def's `...` took: the class in `def append_features(...)`, nothing after a parameter
+     that took it, `def append_features(base, ...) = super(base, ...)`) */
+  if (fwd) return spl == 0 && (lr_fq_param ? pos == 1 : pos == 0);
   return (pos == 1 && spl == 0) || (pos == 0 && spl == 1);
 }
 /* Is every super of an inert hook body hb plain? */

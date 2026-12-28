@@ -43,3 +43,15 @@ module F
   def f = "f"
 end
 p Class.new { include F }.new.f
+
+module G
+  def self.append_features(base, ...) = super(base, ...)
+  def g = "g"
+end
+p Class.new { include G }.new.g
+
+module H
+  def self.append_features(...) = super(...)
+  def h = "h"
+end
+p Class.new { include H }.new.h

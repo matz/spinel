@@ -35495,6 +35495,7 @@ static void finish_program_text(Buf *b, size_t literals_at) {
         ? "#define SP_TU_FORMAT sp_str_format_polyarr\n"
         : "#define SP_TU_FORMAT sp_str_format_polyarr_nf\n");
   fzl_emit_defs(&defs);
+  refl_tables_emit(&defs);
   buf_insert_at(b, literals_at, defs.p);
   free(defs.p);
   if (g_debug) bt_block_table(b);

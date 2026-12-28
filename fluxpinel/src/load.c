@@ -1216,6 +1216,7 @@ static void fx_load_forked(void) {
     if (p->lock->owner == self) { at = &p->next; continue; }
     FxConst *k = fx_const_own(p->of, p->c.name);
     if (k && k->loading == p) k->loading = NULL;
+    fx_loading_clear_copies(p);
     *at = p->next;
     free(p->real);
     free(p);

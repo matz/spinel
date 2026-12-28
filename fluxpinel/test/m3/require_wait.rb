@@ -126,4 +126,50 @@ Dir.mktmpdir do |dir|
   # the loading thread joins a thread that waits for it, which cannot finish
   file.("rw_join", "$rw_waiter = asleep(Thread.new { require 'rw_join' })\np $rw_waiter.join(0.05)\n")
   p require("rw_join"), $rw_waiter.value
+
+  # a trap proc cannot wait on a loading file, and leaves trap depth intact
+  file.("rw_trap_fiber", "Fiber.yield :trap_mid\n$runs[:rw_trap_fiber] += 1\n")
+  f = Fiber.new { require "rw_trap_fiber" }
+  p f.resume
+  trap_res = nil
+  trap_done = false
+  Signal.trap("USR1") do
+    begin
+      require "rw_trap_fiber"
+      trap_res = :ok
+    rescue Exception => e
+      trap_res = [e.class, e.message]
+    ensure
+      trap_done = true
+    end
+  end
+  Process.kill("USR1", Process.pid)
+  sleep 0.005 until trap_done
+  Signal.trap("USR1", "DEFAULT")
+  p trap_res
+  m = Mutex.new
+  m.synchronize { p :after_trap_fiber_mutex }
+  p f.resume, $runs[:rw_trap_fiber]
+
+  run.("rw_trap_thread", "")
+  a = Thread.new { require "rw_trap_thread" }
+  $in[:rw_trap_thread].pop
+  trap_res = nil
+  trap_done = false
+  Signal.trap("USR1") do
+    begin
+      require "rw_trap_thread"
+      trap_res = :ok
+    rescue Exception => e
+      trap_res = [e.class, e.message]
+    ensure
+      trap_done = true
+    end
+  end
+  Process.kill("USR1", Process.pid)
+  sleep 0.005 until trap_done
+  Signal.trap("USR1", "DEFAULT")
+  open_gate(:rw_trap_thread)
+  p trap_res, a.value
+  m.synchronize { p :after_trap_thread_mutex }
 end

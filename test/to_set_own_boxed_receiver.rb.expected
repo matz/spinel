@@ -1,0 +1,24 @@
+:own
+Set[1]
+Set[[1, 2]]
+Set[1, 2]
+Set[2]
+Set[7]
+4
+2
+Set[1]
+:walk2
+Set[1]
+:walk2
+5
+Set[3, 4]
+[:own, Set[1]]
+private method 'to_set' called for an instance of Hidden
+undefined method 'to_set' for an instance of Integer
+undefined method 'to_set' for nil
+:own
+nil
+Set[3]
+:own
+Set[1]
+2

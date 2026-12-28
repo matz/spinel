@@ -51,6 +51,10 @@ int sp_insp_set(const sp_insp_iv *v, const char *o);
 /* #<Name:0xADDR @a=1, @b="x"> for the object p of class cls_id by its row d,
    or #<Name:0xADDR ...> for one the walk is already inside of */
 const char *sp_insp_walk_row(const sp_insp_unit *u, const sp_insp_cls *d, int cls_id, void *p);
+/* The object inspect switch's default arm: the walk of p by the row the
+   unit's table tab, of n entries, has for cls_id, boxed as a new String;
+   "#<Object>" for a class with no row */
+sp_RbVal sp_insp_walk_box(const sp_insp_unit *u, const sp_insp_cls *const *tab, int n, int cls_id, void *p);
 /* The renderers of the kinds that need nothing of the program's
    (lib/sp_poly_cold.c): s is the ivar's field, nb its nil byte or NULL (an
    Integer's or a Float's). A unit names one in its sp_insp_unit's fn. */

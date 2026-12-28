@@ -19327,8 +19327,8 @@ static void emit_inspect_class_row(Compiler *c, int i, MarRows *R, Buf *b) {
   else buf_puts(b, "NULL };\n");
 }
 /* The unit's half of the walk (sp_insp_walk_row, lib/sp_poly_cold.c, does the
-   rest): its pool and kinds' functions as an sp_insp_unit, the name of a class
-   with none, which only the unit knows, and the lookup of a row by class id. */
+   rest): its pool and kinds' functions as an sp_insp_unit, and the name of a
+   class with none, which only the unit knows. */
 static void emit_inspect_walk(Compiler *c, int any_anon, int any_obj, int any_oarr, int any_computed, int any_kind, Buf *b) {
   /* (a row of the compiler's own ivar is passed over, ivar_compiler_private) */
   int any_priv = 0;
@@ -19343,15 +19343,10 @@ static void emit_inspect_walk(Compiler *c, int any_anon, int any_obj, int any_oa
      With no kind function every ivar the walk renders is an object; there is
      no table to point at. */
   buf_printf(b,
-    "static const sp_insp_unit sp_insp_u = { sp_insp_pool, %s, %s, %s, %s, %s, %s, %d };\n"
-    "static const char *sp_insp_walk(int cls_id, void *p) {\n"
-    "  const sp_insp_cls *d = cls_id >= 0 && cls_id < %d ? sp_insp_tab[cls_id] : NULL;\n"
-    "  return d ? sp_insp_walk_row(&sp_insp_u, d, cls_id, p) : \"#<Object>\";\n"
-    "}\n",
+    "static const sp_insp_unit sp_insp_u = { sp_insp_pool, %s, %s, %s, %s, %s, %s, %d };\n",
     any_kind ? "sp_insp_fn" : "NULL", any_anon ? "sp_insp_anon_name" : "NULL",
     any_obj ? "sp_poly_inspect" : "NULL", any_oarr ? "sp_ObjPtrArray_inspect" : "NULL",
-    any_computed ? "sp_bivar_inspect_at" : "NULL", any_computed ? "sp_bivar_inspect_into" : "NULL", any_priv,
-    c->nclasses > 0 ? c->nclasses : 1);
+    any_computed ? "sp_bivar_inspect_at" : "NULL", any_computed ? "sp_bivar_inspect_into" : "NULL", any_priv);
 }
 /* The name of a program class by its id, which a class value is asked for too
    (the C extension bridge, pack, a poly value's class): written wherever a
@@ -19783,10 +19778,11 @@ static void emit_obj_inspect_dispatch(Compiler *c, Buf *b) {
       buf_printf(b, "    case %d: return sp_box_str_new(%s_inspect((%s *)p));\n", i, at, at);
       continue;
     }
-    /* the default walk: a row of the table sp_insp_walk reads */
+    /* the default walk: a row of the table sp_insp_walk_box reads */
     iwalk[i] |= 1;
   }
-  buf_puts(b, "    default: return sp_box_str_new(sp_insp_walk(cls_id, p));\n  }\n}\n");
+  buf_printf(b, "    default: return sp_insp_walk_box(&sp_insp_u, sp_insp_tab, %d, cls_id, p);\n  }\n}\n",
+             c->nclasses > 0 ? c->nclasses : 1);
   /* Kernel#inspect itself, which `def inspect = super` reaches: the default
      walk of every class, whatever inspect it defines (emit_super), over the
      rows of a table of its own. Only a program with such a super has it. */

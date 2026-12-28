@@ -4862,6 +4862,23 @@ static int emit_self_class_static_new(Compiler *c, int id, Buf *b, const NodeTab
       emit_ctor_site_alloc(c, id, cid, nt_ref(nt, id, "arguments"), rtid, b))
     return 1;
   if (cp.table_initm < 0 && cp.is_exc) { emit_exc_new_no_init(c, id, cid, argc, argv, b); return 1; }
+  if (cp.table_initm < 0 && argc > 0 && !cp.is_struct && !cp.is_native) {
+    if (c->classes[cid].nsub_root > 0 && ctor_args_selectable(c, argc, argv) &&
+        emit_native_sub_constructor(c, id, cid, argc, argv, b)) return 1;
+    /* (no initialize takes no argument: the count is checked as the call runs, in place, as the call may be one arm
+       of a send) */
+    Buf pre = {0};
+    CgPre saved = cg_pre_enter(&pre, 0);
+    int checked = emit_new_arity_check(c, id, cid, argc, argv, &pre);
+    cg_pre_leave(saved);
+    if (checked) {
+      buf_printf(b, "({ %ssp_%s_new(", pre.p ? pre.p : "", c->classes[cid].c_name);
+      emit_ctor_rt_arg(c, cid, rtid, b);
+      buf_puts(b, "); })");
+    }
+    free(pre.p);
+    if (checked) return 1;
+  }
   buf_printf(b, "sp_%s_new(", c->classes[cid].c_name);
   if (cp.table_initm >= 0) emit_ctor_new_args(c, id, cid, cp.table_initm, rtid, b);
   else {

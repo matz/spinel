@@ -15,9 +15,11 @@
 #include <stdio.h>
 #include <string.h>
 
-/* infer_type through fold_seed_kind, which owns the rule (see types.c). */
+/* infer_type through fold_seed_kind, which owns the rule (see types.c). An element of a splatted list
+   (an_spread_operands) is no variable of the program: its type is the one it was made with. */
 static TyKind fold_seed_infer_ty(Compiler *c, int node) {
-  return fold_seed_kind(infer_type(c, node), nt_type(c->nt, node));
+  TyKind t = infer_type(c, node);
+  return fold_seed_kind(t == TY_UNKNOWN ? comp_ntype(c, node) : t, nt_type(c->nt, node));
 }
 
 /* The operator a seeded fold applies, whichever spelling was used.

@@ -16484,7 +16484,8 @@ int poly_reentry_arm(Compiler *c, int id, TyKind kind, int tv, Buf *b) {
         TyKind own = cplan_arm_enum_own_type(c, id);
         if (!ty_is_unknown_or_void(own)) got = own;
       }
-      if (got == TY_POLY || ty_is_unknown_or_void(got)) emit_boxed(c, id, &out);
+      /* (a method with no value, a program's own that only raises, keeps its type: it is run and answers nil) */
+      if (got == TY_POLY || got == TY_UNKNOWN) emit_boxed(c, id, &out);
       else {
         int vg = view_push(c, id, got);
         emit_boxed(c, id, &out);

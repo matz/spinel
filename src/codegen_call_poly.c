@@ -363,10 +363,11 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   int key_pass = row && row->kind == PBM_VALUES_AT && nt_kind(nt, block) == NK_BlockArgumentNode;
   if (block >= 0 && !key_pass) row = NULL;
   /* sum(seed) on a container-read row: numeric-tower accumulation from the
-     boxed seed (#3234) */
+     boxed seed (#3234). In a count's arm of a splatted call the dispatch
+     has taken the values of the program's classes already. */
   if (row && row->kind == PBM_SUM && argc == 1) {
     int ncand9 = 0;
-    for (int k = 0; k < c->nclasses; k++)
+    for (int k = 0; !g_arm.count_arm && k < c->nclasses; k++)
       if (comp_poly_arm_defines_n(c, k, name, argc)) ncand9++;
     if (ncand9 == 0) {
       emit_poly_sum_seed(c, recv, argv[0], b);

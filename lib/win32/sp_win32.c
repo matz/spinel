@@ -573,6 +573,24 @@ char *sp_w32_getcwd(char *buf, size_t n) {
   return buf;
 }
 
+/* The working directory of a drive (letter), malloc'd and with slashes,
+   where a path "C:x" starts: the current one for the current drive, the
+   one the process last had there for another, and the drive's root for a
+   drive it never had one on, as CRuby answers. NULL when Windows has
+   none. */
+char *sp_w32_drive_cwd(int letter) {
+  wchar_t d[3] = { (wchar_t)letter, L':', 0 };
+  DWORD n = GetFullPathNameW(d, 0, NULL, NULL);
+  if (n == 0) return NULL;
+  wchar_t *w = (wchar_t *)malloc(sizeof(wchar_t) * n);
+  if (!w) return NULL;
+  DWORD k = GetFullPathNameW(d, n, w, NULL);
+  char *u = k > 0 && k < n ? sp_w32_u8(w) : NULL;
+  free(w);
+  if (u) sp_w32_slashes(u);
+  return u;
+}
+
 int sp_w32_access(const char *path, int mode) {
   wchar_t wb[SP_W32_WBUF], *w = sp_w32_wpath(path, wb, SP_W32_WBUF);
   if (!w) return -1;

@@ -531,6 +531,9 @@ typedef struct {
    it here. It decides what a quantifier after them repeats. */
 void mrb_re_compile(mrb_state *mrb, mrb_regexp_pattern *pat, const char *pattern, mrb_int len, uint32_t flags, mrb_bool binary);
 
+/* Whether `src` is all between a group's "(?:" and the ')' that closes it */
+mrb_bool mrb_re_group_body_p(mrb_state *mrb, const char *src, mrb_int len, mrb_bool extended);
+
 /* Free a compiled pattern */
 void mrb_re_free(mrb_state *mrb, mrb_regexp_pattern *pat);
 

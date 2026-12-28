@@ -1,0 +1,21 @@
+2000
+3
+Stamp
+"ab"
+""
+Text
+"m"
+"p"
+Text
+[0, 0]
+[0, 3]
+[]
+[1, 1]
+List
+5
+7
+1..2
+"abab"
+Stamp
+List
+ArgumentError

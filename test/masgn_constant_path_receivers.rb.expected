@@ -1,0 +1,38 @@
+path order: [[:a, :b, :c, :d], 1, 2]
+path one: [[:a], 1, 2]
+nested: [[:a, :b], 1, 2, 3]
+splat: [[:a, :b], 1, [2, 3]]
+splat array: [[:a, :b, :c], 1, 2]
+one value: [[:a, :b, :v], :value, nil]
+call recv: [[:a, :b], 1, 2]
+post: [[:a], [1, 2], 3]
+mixed index: [[:a, :k], 1, {k: 2}]
+mixed attr: [[:a, :s, :r], 1, 2]
+raising value: [:a, :r]
+not a module: [:a, :r, "3 is not a class/module"]
+single: [[:a, :r], 1]
+self: [1, 2]
+plain: [1, 2]
+top: [1, 2]
+value form: [[:a, :r], [1, 2], 1, 2]
+array value: [[:a, :b], 4, 5]
+strings: [[:a, :b], "x", "y"]
+stored first: [:s, 1, "3 is not a class/module"]
+literal: "3 is not a class/module"
+nil recv: "nil is not a class/module"
+in a loop: [[:a, :b], 1, 2]
+value form two: [[:a, :b, :r], [1, 2], 1, 2]
+value form bad: [:a, "3 is not a class/module"]
+value form index: [[:a, :k, :r], [1, 2], 1, {k: 2}]
+rebound path: TypeError: 3 is not a class/module
+rebound path const: false
+rebound path ok: [1, true]
+rebound recv: [[8, 9], [8, 2], [3, 9]]
+rebound index: [[8, 9], [8, 2, 9], 2]
+rebound hash: [[8, 9], {a: 8}, {b: 9}]
+rebound attr: [[8, 9], 8, 9]
+rebound str key: [[8, 9], {"a" => 8, "b" => 9}]
+block assigned: [[8, 9], [8, 9], [3, 4]]
+no rebind: [[2, 1], [2, 1]]
+"M::K2"
+1

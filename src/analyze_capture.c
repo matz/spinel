@@ -592,11 +592,12 @@ int a_call_lifts_block(Compiler *c, int id) {
   }
   /* a builtin's name a class below the receiver's overrides is the boxed
      dispatch's (cplan_sub_over_builtin), its block one proc for every arm.
-     (A pure read: the dispatch asks here with the receiver viewed boxed.) */
-  if (recv >= 0 && nt_ref(nt, id, "block") >= 0) {
-    an_pure_read_begin();
+     (Once the analysis is over, a pure read: the dispatch asks here with the receiver viewed boxed. Until then the
+     answer the inference keeps, so that a chain of block calls is not read again from its start at each link.) */
+  if (recv >= 0 && nt_ref(nt, id, "block") >= 0 && an_user_defines_or_reads(c, name)) {
+    if (g_scopes_settled) an_pure_read_begin();
     int over = cplan_sub_over_builtin_rt(c, id, infer_type(c, recv));
-    an_pure_read_end();
+    if (g_scopes_settled) an_pure_read_end();
     if (over) return 1;
   }
   if (a_hash_lifts_conflict(c, id)) return 1;
@@ -1460,10 +1461,6 @@ static NtWalkAction mc_body_collect(const NodeTable *nt, int id, int depth, void
   s->v[s->n++] = id;
   return NT_WALK_CONTINUE;
 }
-static int mc_int_cmp(const void *a, const void *b) {
-  int x = *(const int *)a, y = *(const int *)b;
-  return (x > y) - (x < y);
-}
 /* Does the body rooted at `root` hold node `target` (nt_subtree_contains)? `bidx` maps a root to its entry in
    `bodies` (-1: not walked yet), for the `nroots` roots the table had. */
 static int mc_body_contains(const NodeTable *nt, int root, int target, int *bidx, int nroots,
@@ -1475,7 +1472,7 @@ static int mc_body_contains(const NodeTable *nt, int root, int target, int *bidx
     McBody *nb = &(*bodies)[*nbodies];
     memset(nb, 0, sizeof *nb);
     nt_walk_preorder(nt, root, mc_body_collect, nb);
-    if (nb->n > 1) qsort(nb->v, (size_t)nb->n, sizeof(int), mc_int_cmp);
+    if (nb->n > 1) qsort(nb->v, (size_t)nb->n, sizeof(int), sp_int_cmp);
     bidx[root] = (*nbodies)++;
   }
   const McBody *b = &(*bodies)[bidx[root]];

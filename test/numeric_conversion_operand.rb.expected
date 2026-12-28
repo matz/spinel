@@ -1,0 +1,27 @@
+30
+40
+30
+20
+[10, 20]
+[10, 20, 30]
+[40, 10, 20, 30]
+30
+[30, 40]
+[30]
+"abcabc"
+"abc"
+"d"
+"c"
+"an2"
+"an7"
+true
+1
+[0, 2, :ary]
+[0, 5, :ary]
+[0, 6, :ary]
+[2]
+{a: 1, size: 2}
+{a: 1, size: 8}
+20
+no implicit conversion from nil to integer
+[0, 0, nil, 1]

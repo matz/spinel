@@ -53,3 +53,19 @@ end
 n = Names.new
 n.add(name(false)); n.add(name(true)); n.dflt(false); n.over(pick(false)); n.over(pick(true))
 p n.size
+# and a String key a method nil lacks was called on, past a test of the key
+def tally(raw)
+  h = Hash.new([].freeze)
+  w = nil
+  raw.each_line do |l|
+    if l =~ /([a-z]+)(.*)/i
+      w, v = $1, $2
+      w.downcase!
+      h[w] = [] unless h.has_key?(w)
+      h[w] << v
+    end
+  end
+  h.each { |_, vs| vs.each { |v| v.strip! } }
+  h
+end
+p tally("A 1\nb\na 2\n")

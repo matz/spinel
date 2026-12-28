@@ -2537,8 +2537,28 @@ sp_File *sp_io_freeze(sp_File *f) { if (f) f->frozen = 1; return f; }
    self-contained); the single-threaded build gets the no-op definition. */
 void sp_sched_ev_forget(int fd);
 
+/* The part of a close that may not stop halfway (sp_sched_finish): from the
+   closed flag to the release of the stream */
+typedef struct { sp_File *f; int r; } sp_io_closing;
+static void sp_io_close_finish(void *p) {
+  sp_io_closing *c = (sp_io_closing *)p;
+  SP_ATOMIC_STORE(&c->f->closed, 1, __ATOMIC_RELAXED);
+  sp_sched_ev_forget(fileno(SP_ATOMIC_LOAD(&c->f->fp, __ATOMIC_RELAXED)));
+  /* a thread still inside a read or write releases the FILE when it leaves */
+  c->r = sp_io_unuse(c->f);
+}
+static void sp_io_close_std_finish(void *p) {
+  sp_File *f = (sp_File *)p;
+  FILE *fp = SP_ATOMIC_LOAD(&f->fp, __ATOMIC_RELAXED);
+  if (fp == stdout) sp_io_stdout_closed = 1;
+  SP_ATOMIC_STORE(&f->closed, 1, __ATOMIC_RELEASE);
+  sp_sched_ev_forget(fileno(fp));
+}
+
 /* The close itself, once the handle is known not to be a standard stream. */
 static int sp_io_close_handle(sp_File *f) {
+  if (f->popen_pid > 0) SP_STACK_ASK(2048);   /* (it waits for the child) */
+  SP_STACK_TOUCH();
   /* made now, so the release below never has to open it */
   (void)sp_io_closed_sentinel();
   /* Two threads closing one handle at once both passed the caller's check
@@ -2552,10 +2572,9 @@ static int sp_io_close_handle(sp_File *f) {
     if (u & SP_IO_REOPENING) { u = sp_io_uses_settled(f); continue; }
     if (SP_ATOMIC_CAS(&f->uses, &u, (u + 1) | SP_IO_CLOSING, 1, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) break;
   }
-  SP_ATOMIC_STORE(&f->closed, 1, __ATOMIC_RELAXED);
-  sp_sched_ev_forget(fileno(SP_ATOMIC_LOAD(&f->fp, __ATOMIC_RELAXED)));
-  /* a thread still inside a read or write releases the FILE when it leaves */
-  int r = sp_io_unuse(f);
+  sp_io_closing c = { f, 0 };
+  sp_sched_finish(sp_io_close_finish, &c);
+  int r = c.r;
   /* the child of an IO.popen with no block is reaped by the close that
      owns it, which sets $? as CRuby's IO#close does */
   if (f->popen_pid > 0) {
@@ -2626,9 +2645,8 @@ sp_int sp_File_close(sp_File *f) {
        the reopen's acquire pairs with: a reopen that finds the handle closed
        clears both, after both were set), then the parked readers are woken,
        to find it closed, as sp_io_close_handle orders them */
-    if (fp == stdout) sp_io_stdout_closed = 1;
-    SP_ATOMIC_STORE(&f->closed, 1, __ATOMIC_RELEASE);
-    sp_sched_ev_forget(fileno(fp));
+    SP_STACK_TOUCH();
+    sp_sched_finish(sp_io_close_std_finish, f);
   }
   return 0;
 }
@@ -4143,12 +4161,12 @@ sp_int sp_sock_const(const char *name) {
   return entry ? entry->value : -1;
 }
 
-/* (recv is Socket itself, the NameError's #receiver) */
-sp_int sp_sock_const_get(const char *name, sp_RbVal recv) {
+sp_int sp_sock_const_get(const char *name) {
   const SpSockConst *entry = sp_sock_const_find(name);
   if (!entry) {
-    sp_exc_stage_recv(recv);
-    sp_raise_cls("NameError", sp_sprintf("uninitialized constant Socket::%s", name));
+    const char *msg = sp_sprintf("uninitialized constant Socket::%s", name);
+    sp_exc_stage_recv(sp_box_class_name(SPL("Socket")));
+    sp_raise_cls("NameError", msg);
   }
   return entry->value;
 }
@@ -4176,6 +4194,8 @@ sp_bool sp_sock_const_defined(const char *n) {
 
 static void sp_sock_wrong_name(const char *s) {
   const char *msg = sp_exc_cat(2, SPL("wrong constant name "), s);
+  sp_exc_stage_recv(sp_box_class_name(SPL("Socket")));
+  sp_exc_stage_name_str(s);
   sp_raise_cls("NameError", sp_exc_msg_given(msg));
 }
 /* Socket.const_get of a name known at run time (const_defined? with DEFINED):
@@ -6638,6 +6658,7 @@ static sp_File *sp_addrinfo_connect_from_to(sp_Addrinfo *from, sp_Addrinfo *to, 
   if (from) sp_addrinfo_bind_to(f, from);
   struct sockaddr_storage ss;
   int len = sp_addrinfo_sa(to, &ss);
+  SP_STACK_ASK(2048);
   int fd = sp_io_fd_use(f);
   int rc = t.tag == SP_TAG_NIL ? sp_net_connect_sa(fd, &ss, len)
                                : sp_net_connect_sa_timeout(fd, &ss, len, limit);
@@ -7725,6 +7746,7 @@ static int sp_sock_accept_fd(sp_File *f, const char *method) {SP_GC_ROOT(f);
     sp_raise_cls("NoMethodError",
                  sp_sprintf("undefined method '%s' for an instance of %s", method, sp_io_kind_name(f)));
   SP_IO_OPEN(f);
+  SP_STACK_ASK(2048);
   {
     int lfd = fileno(sp_io_use(f));
     int fd = sp_sock_try_accept(lfd);
@@ -8515,6 +8537,7 @@ sp_File *sp_File_reopen_io(sp_File *f, sp_File *other) {SP_GC_ROOT(f);SP_GC_ROOT
   /* a closed handle on either side is CRuby's IOError, not a quiet no-op */
   SP_IO_OPEN(f);
   SP_IO_OPEN(other);
+  SP_STACK_ASK(2048);
   fflush(sp_io_enter(f));
   sp_io_leave(f);
   int was_tty = f->fp == stdout && isatty(fileno(stdout));
@@ -8804,8 +8827,11 @@ void sp_File_advise(sp_File *f, const char *kind, sp_int off, sp_int len) {
   else if (!strcmp(kind, "willneed")) a = POSIX_FADV_WILLNEED;
   else if (!strcmp(kind, "dontneed")) a = POSIX_FADV_DONTNEED;
   else if (!strcmp(kind, "noreuse")) a = POSIX_FADV_NOREUSE;
-  posix_fadvise(sp_io_fd_use(f), (off_t)off, (off_t)len, a);
+  int e = posix_fadvise(sp_io_fd_use(f), (off_t)off, (off_t)len, a);   /* the error is the answer, not errno */
   sp_io_fd_unuse(f);
+  if (e && e != ENOSYS)
+    sp_raise_cls(sp_errno_class_name(e), sp_sprintf("%s - %s (%lld, %lld, %s)", strerror(e), f->path ? f->path : "",
+                                                    (long long)off, (long long)len, kind));
 #else
   (void)kind; (void)off; (void)len;
 #endif
@@ -9014,6 +9040,7 @@ static FILE *sp_io_stream_reside(sp_File *f, const char *path, const char *sm, i
 sp_File *sp_File_reopen(sp_File *f, const char *path, const char *mode) {SP_GC_ROOT(f);SP_GC_ROOT_STR(path);SP_GC_ROOT_STR(mode); sp_gc_wb((void*)f);
   path = sp_str_keep(path);   /* (the File keeps its path, sp_str_keep) */
   if (!f) return f;
+  SP_STACK_ASK(4096);
   /* with no mode the handle keeps its own, as CRuby's does: a "w" handle
      reopens for writing (and truncates), an "rb" one stays binary. fopen
      takes the access part of it only: no encoding suffix, no "x" */

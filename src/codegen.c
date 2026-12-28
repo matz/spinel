@@ -145,8 +145,7 @@ void emit_null_guarded_call(Compiler *c, int recv, TyKind rt, const char *fn, co
 }
 
 const char *g_ext_init_name = NULL;
-const char *g_ext_entries = NULL;
-const char *g_ext_classes = NULL;      /* --ext-class: classes whose instance methods the library exports by name */
+/* g_ext_entries and g_ext_classes are defined in compiler.c. */
 const char *g_ext_target = NULL;       /* --ext cruby: generate the host shim */
 const char *g_ext_feature = NULL;      /* Init_<feature> / require name (from -o) */
 char *g_ext_header_text = NULL;
@@ -538,7 +537,7 @@ void emit_boxed_param_arg(Compiler *c, const LocalVar *p, Repr param, const char
 int coerce_const_raise(const char *txt, const char *zero, Buf *b, int node) {
   /* (parentheses that end in one, `(f; zz)`, whose text leads with their
      first statement: emit_paren_value notes them) */
-  if (node >= 0 && node == g_paren_raised_node) {
+  if (node >= 0 && node == g_cg.arm.paren_raised_node) {
     buf_printf(b, "((void)(%s), %s)", txt, zero);
     return 1;
   }
@@ -842,6 +841,7 @@ static void emit_obj_conv_call_inline(Compiler *c, int node, TyKind t, int def, 
   Buf hide = {0};
   int to_str = sp_streq(conv, "to_str");
   if ((to_str || to_int) && ty_is_object(t) && !comp_ty_value_obj(c, t)) conv_undef_test(c, ty_object_class(t), conv, &hide);
+  const char *held = c->classes[conv_held_class(c, ty_object_class(t), def)].c_name;
   if (fresh || may_nil || hide.len) {
     int tr = ++g_tmp;
     Buf pre, val;
@@ -852,7 +852,7 @@ static void emit_obj_conv_call_inline(Compiler *c, int node, TyKind t, int def, 
        which a conversion hold can move ahead of the enclosing call. */
     buf_puts(b, "({ ");
     buf_drain_to(&pre, b);
-    buf_printf(b, "sp_%s *_t%d = (sp_%s *)(%s", c->classes[def].c_name, tr, c->classes[def].c_name,
+    buf_printf(b, "sp_%s *_t%d = (sp_%s *)(%s", held, tr, held,
                val.p ? val.p : "");
     free(val.p);
     buf_puts(b, "); ");
@@ -887,7 +887,7 @@ static void emit_obj_conv_call_inline(Compiler *c, int node, TyKind t, int def, 
   {
     Buf self; memset(&self, 0, sizeof self);
     int by_value = comp_ty_value_obj(c, t);
-    if (!by_value) buf_printf(&self, "(sp_%s *)", c->classes[def].c_name);
+    if (!by_value) buf_printf(&self, "(sp_%s *)", held);
     buf_puts(&self, "(");
     emit_expr(c, node, &self);
     buf_puts(&self, ")");
@@ -935,15 +935,18 @@ static int emit_obj_conv(Compiler *c, int node, const char *conv, TyKind want,
     return 1;
   }
   int mi = obj_conv_method(c, node, t, conv, want, &def);
-  if (mi >= 0) {
+  /* (one the program takes away, in a body that runs both before and after: the bridge tests it) */
+  int lacks = (sp_streq(conv, "to_int") || sp_streq(conv, "to_str")) &&
+              cplan_conv_may_lack(c, ic_operand_host(c, node), node, cid, conv);
+  if (mi >= 0 && !lacks) {
     emit_obj_conv_call(c, node, t, def, mi, conv, nil_w, b);
     return 1;
   }
   /* none on the class's chain: the roots' (a top-level def, a reopened Object's), which the boxed object's bridge
      calls and judges (emit_root_conv_arms) */
-  if (cplan_conv_root_method(c, ic_operand_host(c, node), cid, conv) >= 0) {
+  if (lacks || cplan_conv_root_method(c, ic_operand_host(c, node), cid, conv) >= 0) {
     int ifn = -1;
-    if ((sp_streq(conv, "to_int") || sp_streq(conv, "to_path") ? root_conv_class_arm(c, cid, conv, &ifn) : root_conv_arm_method(c, cid, conv)) < 0) {
+    if (!lacks && (sp_streq(conv, "to_int") || sp_streq(conv, "to_path") ? root_conv_class_arm(c, cid, conv, &ifn) : root_conv_arm_method(c, cid, conv)) < 0) {
       char rmsg[256];
       snprintf(rmsg, sizeof rmsg, "an implicit conversion of an object other than main through the top-level #%s, "
                "which reads self, is not supported: it would run with main as self; define #%s in a class or in a "
@@ -2106,7 +2109,10 @@ void emit_str_cmp_conv(Compiler *c, int node, int tmp, Buf *b) {
   MethodLookup lookup = { .def_class = ty_object_class(t) };
   int mi = cplan_implied_target(c, ic_operand_host(c, node), node, ty_object_class(t), "to_str", 0, &lookup);
   /* (the roots' #to_str, through the boxed object's bridge: emit_root_conv_arms) */
-  if (mi < 0) { buf_printf(b, "sp_poly_check_str(_t%d)", tmp); return; }
+  if (mi < 0 || cplan_conv_may_lack(c, ic_operand_host(c, node), node, ty_object_class(t), "to_str")) {
+    buf_printf(b, "sp_poly_check_str(_t%d)", tmp);
+    return;
+  }
   Scope *m = &c->scopes[mi];
   Buf call = {0};
   char self[160];
@@ -2421,7 +2427,7 @@ static int emit_unresolved_text_into(Compiler *c, int node, Repr dest, const cha
      evaluated for that and answers its own type's placeholder, here an
      untyped one's boxed nil, which the slot's type does not hold. */
   else if (target != TY_UNKNOWN && (call_answers_no_value(c, node) ||
-                                    paren_tail_has_no_value(c, node, target) ||
+                                    paren_tail_has_no_value(c, node, target) || operand_hands_no_value(c, node) ||
                                     (target != TY_POLY && (call_never_returns(c, node) ||
                                                            boxed_dispatch_no_value(c, nt_paren_single(c->nt, node)))))) {
     buf_printf(b, "((void)(%s), %s)", txt, (dest.handle) ? "(sp_String *)NULL" : raise_tail_value_c(c, target));
@@ -2599,6 +2605,8 @@ static int emit_boxed_yield(Compiler *c, int node, TyKind t, const Repr *tr, Buf
     bt = bt == TY_UNKNOWN ? nx : ty_unify(bt, nx);
   } else {
     plain = bt == TY_INT && ttail >= 0 && int_value_plain(c, ttail);
+    /* (a block that leaves on every path has no value, whatever type its jumps carry away) */
+    if (block_never_answers(c, bbody)) { bt = TY_VOID; plain = 0; }
   }
   if (ty_is_string(bt) || (oint_kind(bt) && ttail >= 0 && repr_opt_producer(c, ttail) && !repr_opt_producer(c, node))) {
     emit_block_invoke(c, node, b, 0, 1, TY_POLY);
@@ -2608,7 +2616,9 @@ static int emit_boxed_yield(Compiler *c, int node, TyKind t, const Repr *tr, Buf
   if ((bt != t || plain) && bt != TY_UNKNOWN) {
     if (bt == TY_POLY) { emit_expr(c, node, b); RC(RF_PASS, RW_YIELD); return 1; }
     Buf yb = {0};
-    emit_expr(c, node, &yb);
+    /* (a nil answer is dropped below: the slot's form with its nil, not the plain one, whose check raises for it) */
+    if (ty_is_nil_or_void(bt) && oint_kind(t) && repr_opt_producer(c, node)) emit_oint_expr(c, node, t, &yb);
+    else emit_expr(c, node, &yb);
     const char *yt = yb.p ? yb.p : "0";
     /* The invoke emitter already boxes object tails (#3329) and `next`-carried
        numbers into a poly slot when the yield itself has RK_BOXED. */
@@ -2794,10 +2804,13 @@ static void emit_boxed_ptr_repr(Compiler *c, int node, TyKind t, const Repr *tr,
   if (ty_is_hash(t)) {
     /* Nullable C pointer, kept in step with emit_boxed_text (#4134). */
     const char *hid = hash_box_cls(t);
+    int lift = hid && repr_hash_box_lift(c, node, t);
+    if (lift) buf_puts(b, "sp_box_nullable_obj((void *)sp_PolyPolyHash_lift(");
     if (hid) {
       buf_puts(b, "sp_box_nullable_obj((void *)(");
       emit_expr(c, node, b);
       buf_printf(b, "), %s)", hid);
+      if (lift) buf_puts(b, "), SP_BUILTIN_POLY_POLY_HASH)");
       RC(RF_NULLABLE, RW_NONE);
       return;
     }
@@ -4513,11 +4526,11 @@ static void cdefer_clear(void) {
 }
 
 /* The literals in a parameter default under `id`: emitted at the call site, where the frame live is not the
-   method's (dflt_home: emit_proc_literal_here) */
-static void mark_default_literals(NodeTable *nt, int id) {
-  if (id < 0) return;
+   method's (g_cgp.dflt_home: emit_proc_literal_here) */
+static void mark_default_literals(const NodeTable *nt, int id) {
+  if (id < 0 || id >= g_cgp.dflt_home_n) return;
   NodeKind k = nt_kind(nt, id);
-  if (k == NK_LambdaNode || (k == NK_CallNode && nt_ref(nt, id, "block") >= 0)) nt_node_set_int(nt, id, "dflt_home", 1);
+  if (k == NK_LambdaNode || (k == NK_CallNode && nt_ref(nt, id, "block") >= 0)) g_cgp.dflt_home[id] = 1;
   int ch;
   for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); ) mark_default_literals(nt, ch);
 }
@@ -14414,7 +14427,8 @@ static void emit_proc_rehome_fill(Compiler *c, int create, const char *cv) {
   /* (a literal in a parameter default has a frame nothing else reads, in a program that asks for it) */
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "%s->_rehome = %s();\n", cv,
-             g_cgp.records_re_home && nt_int(nt, create, "dflt_home", 0) ? "sp_re_home_detached" : "sp_re_home");
+             g_cgp.records_re_home && create >= 0 && create < g_cgp.dflt_home_n && g_cgp.dflt_home[create]
+               ? "sp_re_home_detached" : "sp_re_home");
   /* (the box may be new, and its allocation may have promoted the capture) */
   if (g_cgp.records_re_home) {
     emit_indent(g_pre, g_indent);
@@ -14669,68 +14683,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
 }
 
 /* Emit the struct + the constructor (sp_<Class>_new) for one class. */
-/* Returns 1 if the class name shadows a built-in runtime type (no struct/new to emit). */
-int is_builtin_reopen(const char *name) {
-  return is_builtin_reopen_name(name) || io_family_name(name) ||
-         is_builtin_exception_name(name);
-}
-/* ...asked of class ci, once per class table (comp_class_shape_gen, as
-   class_is_exc_subclass keeps its answers): the poly block dispatch asks
-   it of every class for each call it weighs, and the share facts weigh
-   every boxed block call each time they are built. */
-static unsigned char *g_breopen;
-static int g_breopen_n = -1;
-static unsigned g_breopen_gen, g_breopen_pgen;
-static const Compiler *g_breopen_c;
-int class_is_builtin_reopen(Compiler *c, int ci) {
-  if (ci < 0 || ci >= c->nclasses) return 0;
-  if (g_breopen_c != c || g_breopen_n != c->nclasses || g_breopen_gen != comp_class_shape_gen() ||
-      g_breopen_pgen != comp_class_path_gen()) {
-    free(g_breopen);
-    g_breopen = calloc((size_t)c->nclasses + 1, 1);
-    g_breopen_n = c->nclasses; g_breopen_gen = comp_class_shape_gen(); g_breopen_pgen = comp_class_path_gen(); g_breopen_c = c;
-  }
-  if (g_breopen && g_breopen[ci]) return g_breopen[ci] == 2;
-  int yes = !comp_class_in_namespace(c, ci) && is_builtin_reopen(c->classes[ci].name);
-  if (g_breopen) g_breopen[ci] = (unsigned char)(yes ? 2 : 1);
-  return yes;
-}
-
-/* Returns 1 if n is a known built-in exception class name. */
-/* Returns 1 if user class ci (or any ancestor) directly inherits a builtin exception. */
-/* The answers, per class: 0 not asked yet, 1 no, 2 yes. The walk below reads
-   the class table (its parent links, or the superclass names where a link
-   is not yet made) and the superclass nodes, so the answers hold while the
-   table keeps its count and its shape (comp_class_shape_gen); the poly
-   dispatch asks for every class of every candidate list it resolves. */
-static unsigned char *g_excsub;
-static int g_excsub_n = -1;
-static unsigned g_excsub_gen;
-static const Compiler *g_excsub_c;
-int class_is_exc_subclass(Compiler *c, int ci) {
-  if (g_excsub_c != c || g_excsub_n != c->nclasses || g_excsub_gen != comp_class_shape_gen()) {
-    free(g_excsub);
-    g_excsub = sp_xcalloc((size_t)c->nclasses + 1, 1);
-    g_excsub_n = c->nclasses; g_excsub_gen = comp_class_shape_gen(); g_excsub_c = c;
-  }
-  int memo = g_excsub && ci >= 0 && ci < g_excsub_n;
-  if (memo && g_excsub[ci]) return g_excsub[ci] == 2;
-  int ans = 0;
-  for (int k = ci, guard = 0; k >= 0 && guard < 256; guard++) {
-    int sc = class_def_super(c->nt, c->classes[k].def_node);
-    const char *sn = sc >= 0 ? key_name(c, sc) : NULL;
-    if (superclass_builtin_exc_name(c, c->nt, sc)) { ans = 1; break; }
-    int next = c->classes[k].parent;
-    /* The parent links are not resolved yet when the rescue-arm specialization
-       asks, so a two-level chain (`class B < A; class A < StandardError`) ended
-       the walk at B. Follow the superclass by name instead (#3707). */
-    if (next < 0 && sn) next = const_node_class_index(c, sc);
-    if (next == k) break;
-    k = next;
-  }
-  if (memo) g_excsub[ci] = (unsigned char)(ans ? 2 : 1);
-  return ans;
-}
+/* is_builtin_reopen, class_is_builtin_reopen, class_is_exc_subclass live in compiler.c. */
 
 /* Can the program set an exception's @path, which LoadError#path answers
    (sp_exc_ivar_get_fn): an exception class of its own declares it, or it
@@ -14753,13 +14706,7 @@ static int exc_ivar_classes(Compiler *c) {
 }
 
 
-/* The initialize a `super` from the initialize of exception class ci reaches
-   among those reopenings: a reopening continues at the builtin above it, a
-   class of the program at the builtin it descends from, inclusive. */
-int exc_super_reopen_initialize(Compiler *c, int ci) {
-  int reopen = class_is_exc_reopen(c, ci);
-  return exc_reopen_initialize_above(c, reopen ? c->classes[ci].name : exc_builtin_parent(c, ci), !reopen, ci);
-}
+/* exc_super_reopen_initialize is defined in call_plan.c. */
 
 /* A method dispatch supplies its arms, the boxed class key uses the
    whole index of reopenings. Both use the same runtime ancestry walk. */
@@ -14818,78 +14765,7 @@ int obj_default_name(Compiler *c, int ci, const char *obj, char *name, size_t nn
   return 0;
 }
 
-/* Build the full Ruby-style qualified name ("ActiveRecord::RecordNotFound") for
-   class index ci by walking enclosing_class up to the top level. */
-const char *class_ruby_name(Compiler *c, int ci) {
-  if (ci < 0 || ci >= c->nclasses) return NULL;
-  /* a synthesized singleton subclass answers with its parent's name (CRuby's
-     singleton class is invisible to #class / inspect / #name). */
-  ci = singleton_visible_ci(c, ci);
-  /* a native_struct declared under a qualified name ("IO::Buffer") carries
-     it here directly -- the class is leaf-keyed and has no enclosing-class
-     chain to rebuild the path from (see register_ffi_decls) */
-  if (c->classes[ci].ruby_name_cache) return c->classes[ci].ruby_name_cache;
-  /* builtins/queue.rb's classes show as the builtin each stands under */
-  const char *qb = comp_queue_wrapper(c, ci);
-  if (qb) return sp_streq(qb, "Queue") ? "Thread::Queue" : "Thread::SizedQueue";
-  /* collect ancestry. An encloser that carries its name (a class under a
-     builtin, `module Comparable::Ext`, or one whose leaf collided) gives the
-     whole path above it. */
-  int chain_buf[16], *chain = chain_buf, depth = 0, cap = 16;
-  for (int k = ci; k >= 0 && depth < 1024; ) {
-    if (depth >= cap) {
-      int ncap = cap * 2;
-      int *nc = sp_xmalloc(sizeof(int) * (size_t)ncap);
-      memcpy(nc, chain, sizeof(int) * (size_t)depth);
-      if (chain != chain_buf) free(chain);
-      chain = nc;
-      cap = ncap;
-    }
-    chain[depth++] = k;
-    if (k != ci && c->classes[k].ruby_name_cache) break;
-    k = c->classes[k].enclosing_class;
-    /* a reopened Object's constants are top-level ones: CRuby names
-       `class Object; B = Class.new; end` B, not Object::B */
-    if (k >= 0 && k == comp_core_class(c, CORE_OBJECT)) break;
-  }
-  if (depth == 1) { if (chain != chain_buf) free(chain); return c->classes[ci].name; } /* top-level: no qualification needed */
-  /* Built once and kept on the class. This used to answer out of a shared
-     static buffer, so the name was only good until the NEXT call -- and a
-     caller that took it, emitted an expression, and then wrote it into a
-     message got whichever class that expression asked about. It named the
-     wrong class in a TypeError, and made every `is_a?` compare its receiver
-     against itself (#4133). The name is derived from immutable class data, so
-     caching it is also less work. */
-  if (c->classes[ci].ruby_name_cache) { if (chain != chain_buf) free(chain); return c->classes[ci].ruby_name_cache; }
-  size_t total = 0;
-  int parts = 0;
-  for (int i = depth - 1; i >= 0; i--) {
-    const char *seg = elab_class_walk_name(c, chain[i]);
-    if (i == depth - 1 && i > 0 && c->classes[chain[i]].ruby_name_cache) seg = c->classes[chain[i]].ruby_name_cache;
-    else if (!seg) continue;
-    if (parts++) total += 2;
-    total += strlen(seg);
-  }
-  char *buf = sp_xmalloc(total + 1);
-  char *wp = buf;
-  parts = 0;
-  for (int i = depth - 1; i >= 0; i--) {
-    const char *seg = elab_class_walk_name(c, chain[i]);
-    if (i == depth - 1 && i > 0 && c->classes[chain[i]].ruby_name_cache) seg = c->classes[chain[i]].ruby_name_cache;
-    else if (!seg) continue;
-    if (parts++) { memcpy(wp, "::", 2); wp += 2; }
-    size_t sl = strlen(seg);
-    memcpy(wp, seg, sl);
-    wp += sl;
-  }
-  *wp = '\0';
-  c->classes[ci].ruby_name_cache = buf;
-  c->classes[ci].ruby_name_derived = 1;
-  if (depth > 1 && (c->classes[chain[depth - 1]].ruby_name_cache || strstr(buf, "__")))
-    comp_class_path_moved_at(ci);
-  if (chain != chain_buf) free(chain);
-  return c->classes[ci].ruby_name_cache;
-}
+/* class_ruby_name lives in compiler.c. */
 
 /* The C function (sp_<Class>_inspect / _to_s) that stringifies an object of
    class `cid`, or NULL when none applies (a plain object with no inspect/to_s).
@@ -17211,6 +17087,44 @@ static void emit_obj_to_json_dispatch(Compiler *c, Buf *b) {
   else buf_puts(b, "    default: return NULL;\n  }\n}\n");
 }
 
+/* See codegen_internal.h. */
+int class_listed_at_builder(Compiler *c, int k) {
+  int d = c->classes[k].def_node;
+  NodeKind dk = d >= 0 ? nt_kind(c->nt, d) : NK_NONE;
+  return (dk == NK_ConstantWriteNode || dk == NK_ConstantPathWriteNode) && an_class_presence_is_read(c, k);
+}
+
+/* The order of the classes the program makes, for Class#subclasses
+   (g_cgp.subclass_order): a class's order slot (sp_class_order_N, beside
+   its presence flag, which stays 0 or 1) holds the number of classes made
+   at run time before it ran, above the bit that marks a class made at run
+   time, above the count of headers run before it. So a class made at run
+   time, whose key is its own index there with that bit, comes after every
+   header that ran before it, and before every header that ran after it.
+   sp_subclasses_newest_first sorts a list by that key, newest first; a
+   class with no flag (it is always there) keeps its place by its id, after
+   every class with a flag. */
+static void emit_subclass_order(Compiler *c, Buf *b) {
+  int rt = 0;
+  for (int k = 0; k < c->nclasses && !rt; k++) rt = cplan_rt_site(c, k);
+  buf_printf(b, "static long long sp_class_order_seq;\n"
+                "static long long sp_class_order_next(void) { return ((long long)%s << 33) | ++sp_class_order_seq; }\n",
+             rt ? "sp_rtclass_made()" : "0");
+  buf_puts(b, "static long long sp_subclass_key(sp_int id) {\n");
+  if (rt) buf_puts(b, "  if (sp_rtclass_id_p(id)) return ((long long)(id - SP_RTCLASS_BASE) << 33) | (1LL << 32);\n");
+  buf_puts(b, "  switch (id) {\n");
+  for (int k = 0; k < c->nclasses; k++)
+    if (an_class_presence_is_read(c, k)) buf_printf(b, "    case %d: return sp_class_order_%d;\n", k, k);
+  buf_puts(b, "    default: return 0;\n  }\n}\n"
+              "static int sp_subclass_newer(const void *pa, const void *pb) {\n"
+              "  sp_int ia = ((const sp_RbVal *)pa)->cls_id, ib = ((const sp_RbVal *)pb)->cls_id;\n"
+              "  long long ka = sp_subclass_key(ia), kb = sp_subclass_key(ib);\n"
+              "  if (ka != kb) return ka > kb ? -1 : 1;\n"
+              "  return ia > ib ? -1 : ia < ib ? 1 : 0;\n}\n"
+              "static void sp_subclasses_newest_first(sp_PolyArray *a) {\n"
+              "  if (a->len > 1) qsort(a->data, (size_t)a->len, sizeof a->data[0], sp_subclass_newer);\n}\n");
+}
+
 /* Class#subclasses' entry for the program's class k, pushed onto the
    PolyArray arr: the class boxed by id (a class-side dispatch switches on
    it, and sp_class_to_s names it), listed once its header has run (the
@@ -17230,7 +17144,7 @@ void emit_subclass_push(Compiler *c, int k, const char *arr, const char *when, B
   int present = an_class_presence_is_read(c, k);
   if (when || present)
     buf_printf(b, " if (%s%s", when ? when : "", when && present ? " && " : "");
-  if (present) buf_printf(b, "sp_class_present_%d", k);
+  if (present) buf_printf(b, "sp_class_%s_%d", class_listed_at_builder(c, k) ? "listed" : "present", k);
   if (when || present) buf_puts(b, ")");
   buf_printf(b, " sp_PolyArray_push(%s, sp_box_class(((sp_Class){%d, NULL})));", arr, k);
 }
@@ -17289,7 +17203,7 @@ static void emit_cls_answers_dispatch(Compiler *c, Buf *b) {
       if (c->classes[k].is_singleton_of) continue;   /* a singleton class is not listed */
       emit_subclass_push(c, k, "a", NULL, b);
     }
-    buf_puts(b, " return a;\n");
+    buf_puts(b, g_cgp.subclass_order ? " sp_subclasses_newest_first(a); return a;\n" : " return a;\n");
   }
   buf_puts(b, "    default: break;\n  }\n"
               "  if (v.tag == SP_TAG_CLASS) {\n"
@@ -17625,6 +17539,7 @@ static void emit_hook_cls_switch(Compiler *c, Buf *b) {
     buf_puts(b, "  switch ((v.tag == SP_TAG_OBJ && v.cls_id < 0 && !sp_poly_is_array_kind(v.cls_id)) ? sp_bsub_cls_of(v) : v.cls_id) {\n");
   else buf_puts(b, "  switch (v.cls_id) {\n");
 }
+static void emit_conv_row_live(Compiler *c, int i, const char *name, const char *absent, Buf *b);
 /* (a value with no payload asks whether its class has an arm: sp_poly_cls_has_to_a) */
 static void emit_obj_to_a_dispatch(Compiler *c, Buf *b) {
   if (obj_to_a_any(c, -1, -1)) {
@@ -17680,7 +17595,10 @@ static void emit_obj_to_a_dispatch(Compiler *c, Buf *b) {
         free(bx.p);
         continue;
       }
-      buf_printf(b, "    case %d: {\n      if (!v.v.p) return sp_box_bool(1);\n", i);
+      /* (one the program has taken away is not there for the question either) */
+      buf_printf(b, "    case %d: {\n      ", i);
+      emit_conv_row_live(c, i, "to_a", "return sp_box_nil();", b);
+      buf_puts(b, "if (!v.v.p) return sp_box_bool(1);\n");
       char callx[1024];
       /* a value-type class is passed by value, not behind a pointer */
       int vobj = comp_ty_value_obj(c, ty_object(defc));
@@ -17854,7 +17772,6 @@ static void emit_obj_to_ary_entry_dispatch(Compiler *c, Buf *protos, Buf *defs) 
   }
   buf_puts(defs, "    default: return sp_box_nil();\n  }\n}\n");
 }
-static void emit_conv_row_live(Compiler *c, int i, const char *name, const char *absent, Buf *b);
 /* sp_obj_has_to_ary, installed as sp_obj_has_to_ary_fn: has the class a public
    to_ary, a def or a reader, whatever its parameters? Array#== asks no more of
    an operand that is no Array (rb_respond_to), and calls nothing. */
@@ -17909,8 +17826,11 @@ static void emit_obj_to_ary_dispatch(Compiler *c, Buf *b) {
       continue;
     }
     int flag = c->scopes[mi].def_node >= 0 ? nt_int(c->nt, c->scopes[mi].def_node, "cond_conv_read", -1) : -1;
-    /* (one made of method_missing is no to_ary the class is known to have) */
-    buf_printf(b, "    case %d: if (!v.v.p) return %s; ", i, cplan_made_to_ary(c, mi) ? "sp_box_nil()" : "sp_box_bool(1)");
+    /* (one the program has taken away is not there for the question either, nor is one made of method_missing a to_ary
+       the class is known to have) */
+    buf_printf(b, "    case %d: ", i);
+    emit_conv_row_live(c, i, "to_ary", "return sp_box_nil();", b);
+    buf_printf(b, "if (!v.v.p) return %s; ", cplan_made_to_ary(c, mi) ? "sp_box_nil()" : "sp_box_bool(1)");
     if (flag >= 0) {
       /* (a to_ary a run-time condition defines: none where its branch did not run, which keeps the object) */
       buf_puts(b, "if (!(");
@@ -18068,11 +17988,13 @@ void emit_obj_to_ary_call(Compiler *c, int mi, int defc, const char *v, Buf *b) 
   Buf pre = {0}; CgPre sv = cg_pre_enter(&pre, 0);
   /* (a default runs on the object converted: an instance variable or a call
      of self in it reads that object, not the caller's self, which the
-     bridge has none of; a boxed self, repr_self_boxed, keeps the caller's) */
-  int bind = !vobj && !repr_self_boxed(c, mi) && !comp_class_is_module(c, &c->classes[defc]);
+     bridge has none of) */
+  int boxed = !vobj && repr_self_boxed(c, mi);
+  int bind = boxed || (!vobj && !comp_class_is_module(c, &c->classes[defc]));
   char selfx[192];
-  snprintf(selfx, sizeof selfx, "((sp_%s *)%s.v.p)", c->classes[defc].c_name, v);
-  CgSelfBind sv_self = bind ? cg_self_bind(selfx, "->", defc) : (CgSelfBind){ 0 };
+  if (boxed) snprintf(selfx, sizeof selfx, "%s", v);
+  else snprintf(selfx, sizeof selfx, "((sp_%s *)%s.v.p)", c->classes[defc].c_name, v);
+  CgSelfBind sv_self = bind ? cg_self_bind(selfx, boxed ? g_cg.self.self_deref : "->", defc) : (CgSelfBind){ 0 };
   emit_args_filled(c, mi, -1, ", ", &cx);
   if (bind) cg_self_unbind(sv_self);
   cg_pre_leave(sv);
@@ -18477,10 +18399,10 @@ static int class_has_obj_arm(Compiler *c, int i) {
   if (ci->instantiated) return 1;
   return ci->inst_below && !repr_dyn_cls(c, ty_object(i));
 }
-/* Does a value with no conversion of its own reach the program's #to_int, #to_str or #to_path at the roots? */
+/* Does a value with no conversion of its own reach the program's #to_int, #to_str, #to_path or #to_hash at the roots? */
 static int program_has_root_conv(Compiler *c) {
   return root_conv_arm_method(c, -1, "to_int") >= 0 || root_conv_arm_method(c, -1, "to_str") >= 0 ||
-         root_conv_arm_method(c, -1, "to_path") >= 0;
+         root_conv_arm_method(c, -1, "to_path") >= 0 || root_conv_arm_method(c, -1, "to_hash") >= 0;
 }
 static int program_has_obj_arm(Compiler *c) {
   for (int i = 0; i < c->nclasses; i++)
@@ -18523,13 +18445,14 @@ static void bridge_call_text(Compiler *c, int tmi, const char *self_arg, Buf *ou
   int t = ++g_tmp;
   Buf d; memset(&d, 0, sizeof d);
   /* (a default runs on the object converted: a `super` in it is that object's, not the caller's self, which a
-     bridge has none of; a boxed self, repr_self_boxed, keeps the caller's) */
-  int bind = !repr_self_boxed(c, tmi) && m->class_id >= 0 && !comp_class_is_module(c, &c->classes[m->class_id]) &&
-             !comp_ty_value_obj(c, ty_object(m->class_id));
+     bridge has none of) */
+  int boxed = repr_self_boxed(c, tmi);
+  int bind = m->class_id >= 0 && (boxed || (!comp_class_is_module(c, &c->classes[m->class_id]) &&
+                                            !comp_ty_value_obj(c, ty_object(m->class_id))));
   /* (parenthesized: an instance variable's `->` binds tighter than self_arg's cast) */
   char self_paren[256];
   snprintf(self_paren, sizeof self_paren, "(%s)", self_arg);
-  CgSelfBind sv_self = bind ? cg_self_bind(self_paren, "->", m->class_id) : (CgSelfBind){ 0 };
+  CgSelfBind sv_self = bind ? cg_self_bind(self_paren, boxed ? g_cg.self.self_deref : "->", m->class_id) : (CgSelfBind){ 0 };
   /* (a default that reads an earlier parameter reads its temporary: the
      parameter is renamed to it once it is bound, as a direct call's are) */
   int ren_base = g_ren.n;
@@ -18655,7 +18578,7 @@ static void emit_root_conv_arms(Compiler *c, Buf *b, const char *mname, TyKind w
     buf_puts(b, want == TY_INT ? "*ok = 1; return sp_obj_to_int_answer(cls_id, r); }\n" : "return sp_poly_unbox_s(r); }\n");
   }
 }
-static const char *const root_conv_names[] = { "to_int", "to_str", "to_path" };
+static const char *const root_conv_names[] = { "to_int", "to_str", "to_path", "to_hash" };
 /* sp_root_conv_fn: a builtin value's conversion (main's and Object.new's included) through the roots' method, which
    CRuby's lookup reaches from a class with none of its own; a top-level def that reads self only on main, whose self
    its lowering takes */
@@ -18709,16 +18632,19 @@ int node_may_own_to_int(Compiler *c, int node) {
 }
 static void emit_root_conv_fn(Compiler *c, Buf *b) {
   buf_puts(b, "static sp_RbVal sp_root_conv_rt(int which, sp_RbVal self, int *found) {\n  *found = 1; switch (which) {\n");
-  for (int w = 0; w < 3; w++) {
+  for (int w = 0; w < 4; w++) {
     int rm = root_conv_arm_method(c, -1, root_conv_names[w]);
     if (rm < 0) continue;
     /* (3: a Rational's or Complex's own #to_int, which the runtime asks apart from the roots': those have the
        builtin's ahead of Object's) */
     if (!w && (prog_num_own_to_int(c, "Rational") || prog_num_own_to_int(c, "Complex"))) buf_puts(b, "    case 3:\n");
-    buf_printf(b, "    case %d: { ", w);
+    buf_printf(b, "    case %d: { ", w == 3 ? 4 : w);   /* (4: #to_hash, 3 being taken) */
     Buf gb = {0};
     if (emit_root_conv_guard(c, root_conv_names[w], &gb)) buf_printf(b, "if (!(%s)) break; ", gb.p);
     free(gb.p);
+    /* (Object's and Kernel's are not a BasicObject's) */
+    if (c->scopes[rm].class_id < 0 || c->scopes[rm].class_id != comp_core_class(c, CORE_BASIC_OBJECT))
+      buf_puts(b, "if (self.tag == SP_TAG_OBJ && self.cls_id == SP_BUILTIN_BASIC_OBJECT) break; ");
     int disp_ifn = root_conv_cond_disp_if(c, rm);
     if (disp_ifn >= 0) {
       /* (a top-level def under a condition: its dispatcher's else arm raises NoMethodError, which names main, where
@@ -18747,6 +18673,7 @@ static void emit_conv_bridge(Compiler *c, Buf *b, const char *mname, TyKind want
   int shape = result == TY_STRING && !sp_streq(mname, "to_path") ? 0 : 2;
   for (int i = 0; i < c->nclasses; i++) {
     CplanClassHook h = cplan_conv_bridge_hook(c, i, mname, want, shape, NULL);
+    if (h.mi >= 0) h = cplan_live_hook(c, i, mname, h);
     int tmi = h.mi, callee = h.def_class;
     if (callee != i) continue;   /* an ancestor's own row declares it */
     if (repr_self_boxed(c, tmi)) continue;   /* (declared with its boxed self with the methods) */
@@ -18755,8 +18682,11 @@ static void emit_conv_bridge(Compiler *c, Buf *b, const char *mname, TyKind want
   buf_printf(b, "%s {\n  switch (cls_id) {\n", sig);
   for (int i = 0; i < c->nclasses; i++) {
     CplanClassHook h = class_has_obj_arm(c, i) ? cplan_conv_bridge_hook(c, i, mname, want, shape, NULL) : (CplanClassHook){ -1, -1 };
+    if (h.mi >= 0) h = cplan_live_hook(c, i, mname, h);
     int tmi = h.mi, callee = h.def_class;
     if (callee < 0) continue;
+    buf_printf(b, "    case %d: ", i);
+    emit_conv_row_live(c, i, mname, dflt, b);
     /* a #to_int not statically an Integer, or one that may answer nil:
        its boxed answer is judged by the runtime, which takes an Integer and
        raises CRuby's TypeError (or a Bignum's RangeError) for the rest */
@@ -18767,13 +18697,13 @@ static void emit_conv_bridge(Compiler *c, Buf *b, const char *mname, TyKind want
       bridge_call_text(c, tmi, self_arg, &call);
       if (conv_hook_is_mm(c, tmi)) {
         /* (a method_missing's answer for none: the class's row for none) */
-        buf_printf(b, "    case %d: { sp_RbVal _mr = ", i);
+        buf_puts(b, "{ sp_RbVal _mr = ");
         emit_boxed_ret_call(c, &c->scopes[tmi], call.p, b);
         buf_printf(b, "; if (_mr.tag == SP_TAG_SYM && _mr.v.i == %d) { %s } %sreturn sp_obj_to_int_answer(cls_id, _mr); }\n",
                    comp_sym_intern(c, "__mmc_none"), dflt, with_ok ? "*ok = 1; " : "");
       }
       else {
-        buf_printf(b, "    case %d: %sreturn sp_obj_to_int_answer(cls_id, ", i, with_ok ? "*ok = 1; " : "");
+        buf_printf(b, "%sreturn sp_obj_to_int_answer(cls_id, ", with_ok ? "*ok = 1; " : "");
         emit_boxed_ret_call(c, &c->scopes[tmi], call.p, b);
         buf_puts(b, ");\n");
       }
@@ -18787,7 +18717,6 @@ static void emit_conv_bridge(Compiler *c, Buf *b, const char *mname, TyKind want
       Buf cb; memset(&cb, 0, sizeof cb);
       bridge_call_text(c, tmi, self_arg, &cb);
       const char *call = cb.p;
-      buf_printf(b, "    case %d: ", i);
       if (repr_method_ret_is_handle(m) ||
           (ty_is_object(m->ret) && comp_ary_is_str(c, ty_object_class(m->ret)))) {
         buf_printf(b, "return sp_strbuf_read((sp_String *)%s);\n", call);
@@ -18807,8 +18736,8 @@ static void emit_conv_bridge(Compiler *c, Buf *b, const char *mname, TyKind want
     conv_bridge_self(c, tmi, callee, self_arg, sizeof self_arg);
     Buf cl; memset(&cl, 0, sizeof cl);
     bridge_call_text(c, tmi, self_arg, &cl);
-    buf_printf(b, "    case %d: %sreturn %s%s%s;\n",
-               i, with_ok ? "*ok = 1; " : "", oret ? "sp_oint_arg(" : "", cl.p, oret ? ")" : "");
+    buf_printf(b, "%sreturn %s%s%s;\n",
+               with_ok ? "*ok = 1; " : "", oret ? "sp_oint_arg(" : "", cl.p, oret ? ")" : "");
     free(cl.p);
   }
   emit_root_conv_arms(c, b, mname, want);
@@ -18877,20 +18806,12 @@ static void emit_kconv_answer(Compiler *c, int tmi, const char *call, Buf *b) {
   emit_boxed_ret_call(c, &c->scopes[tmi], call, b);
   buf_puts(b, "; return 1;\n");
 }
-/* Both conversion bridges call the version in force where the program
-   runs. A removed method can reveal the one in an ancestor. */
-static CplanClassHook conv_live_hook(Compiler *c, int i, const char *name, CplanClassHook h) {
-  int e = cplan_hook_entry(c, i, name, 0);
-  if (e >= 0 && c->scopes[e].reachable && !c->scopes[e].replaced && c->scopes[e].class_id == i && !repr_self_boxed(c, e))
-    return (CplanClassHook){ e, i };
-  return h;
-}
 static void emit_conv_row_live(Compiler *c, int i, const char *name, const char *absent, Buf *b) {
   CplanCells cells;
   if (!cplan_conv_live_cells(c, i, name, &cells)) return;
   buf_puts(b, "if (!");
   emit_cells_answer(c, &cells, b);
-  buf_printf(b, ") %s ", absent);
+  buf_printf(b, ") { %s } ", absent);
 }
 /* A conversion reader returns the field's Ruby value, including nil
    and the original handle of a mutable String. */
@@ -18909,25 +18830,27 @@ static void emit_kconv_row(Compiler *c, int i, int w, int *rows, Buf *b) {
   CplanClassHook h = cplan_conv_bridge_hook(c, i, kconv_name(w), TY_UNKNOWN, 1, &reader);
   int tmi = h.mi, callee = h.def_class;
   if (callee < 0) {
-    /* (#to_int's and #to_str's rows: the roots', where the chain has none: emit_root_conv_arms) */
-    int rm = !reader.name && (w == 0 || w == 3) ? root_conv_arm_method(c, i, kconv_name(w)) : -1;
+    /* (#to_int's, #to_str's and #to_hash's rows: the roots', where the chain has none: emit_root_conv_arms) */
+    int ifn = -1, rm = !reader.name && (w == 0 || w == 3 || w == 5) ? root_conv_class_arm(c, i, kconv_name(w), &ifn) : -1;
     if (rm >= 0) {
       if ((*rows)++ == 0) buf_printf(b, "    case %d: switch (which) {\n", i);
-      buf_printf(b, "      case %d: if (out) { ", w);
+      buf_printf(b, "      case %d: ", w);
+      if (ifn >= 0) { buf_puts(b, "if (!"); emit_cond_disp_live(c, ifn, b); buf_puts(b, ") return 0; "); }
+      buf_puts(b, "if (out) { ");
       emit_root_conv_call(c, rm, "cls_id", b);
       buf_puts(b, "*out = r; } return 1;\n");
       return;
     }
-    /* (warn's #to_sym that needs an argument is called, and raises) */
-    int am = !reader.name && w == 12 ? call_target(c, -1, i, kconv_name(w), CT_METHODS | CT_SHARED, NULL) : -1;
+    /* (one that needs an argument is called with none, and raises) */
+    int am = !reader.name ? call_target(c, -1, i, kconv_name(w), CT_METHODS | CT_SHARED, NULL) : -1;
     char msg[512];
     if (am >= 0 && call_static_arity_error(c, &c->scopes[am], 0, NULL, msg, sizeof msg)) {
       if ((*rows)++ == 0) buf_printf(b, "    case %d: switch (which) {\n", i);
       buf_printf(b, "      case %d: ", w);
       emit_conv_row_live(c, i, kconv_name(w), "return 0;", b);
-      buf_puts(b, "sp_raise_cls(\"ArgumentError\", ");
+      buf_puts(b, "if (out) sp_raise_cls(\"ArgumentError\", ");
       emit_str_literal(b, msg);
-      buf_puts(b, "); return 0;\n");
+      buf_puts(b, "); return 1;\n");
       return;
     }
     HolderRef field;
@@ -18940,7 +18863,7 @@ static void emit_kconv_row(Compiler *c, int i, int w, int *rows, Buf *b) {
     buf_puts(b, "; return 1;\n");
     return;
   }
-  h = conv_live_hook(c, i, kconv_name(w), h);
+  h = cplan_live_hook(c, i, kconv_name(w), h);
   tmi = h.mi; callee = h.def_class;
   if ((*rows)++ == 0) buf_printf(b, "    case %d: switch (which) {\n", i);
   Buf call; memset(&call, 0, sizeof call);
@@ -19409,7 +19332,7 @@ static const char *ppu_close(Compiler *c) { return pp_prints_by_rt(c) ? ")" : ""
    must report absence before calling such a dispatcher. */
 static void emit_to_str_presence(Compiler *c, int k, int mi, Buf *b) {
   const char *absent = "{ *found = 0; return sp_box_nil(); }";
-  emit_conv_row_live(c, k, "to_str", absent, b);
+  emit_conv_row_live(c, k, "to_str", "*found = 0; return sp_box_nil();", b);
   if (cplan_conditional_entry_selector(c, mi)) {
     buf_puts(b, "if (!");
     emit_implied_entry_test(c, mi, 0, b);
@@ -19484,10 +19407,12 @@ static void emit_obj_to_str_bridge(Compiler *c, Buf *b) {
     buf_puts(b, "sp_RbVal r = ");
     if (h.mi < 0) emit_conv_reader(c, &field, b);
     else {
-      h = conv_live_hook(c, k, "to_str", h);
+      h = cplan_live_hook(c, k, "to_str", h);
       int def = h.def_class;
       char self[160];
-      snprintf(self, sizeof self, "%s((sp_%s *)p)", comp_ty_value_obj(c, ty_object(def)) ? "*" : "", display_self_struct(c, def));
+      /* (a method of a reopened Numeric takes its self boxed, and has no struct to cast to) */
+      if (repr_self_boxed(c, h.mi)) snprintf(self, sizeof self, "sp_box_obj(p, %d)", k);
+      else snprintf(self, sizeof self, "%s((sp_%s *)p)", comp_ty_value_obj(c, ty_object(def)) ? "*" : "", display_self_struct(c, def));
       emit_zero_arg_boxed_call(c, h.mi, self, b);
     }
     buf_puts(b, "; SP_GC_ROOT_RBVAL(r); return sp_str_cmp_conv(r, sp_box_obj(p, k)) ? r : sp_box_nil(); }\n");
@@ -19498,6 +19423,12 @@ static void emit_obj_to_str_bridge(Compiler *c, Buf *b) {
 }
 /* See codegen_internal.h. */
 int obj_root_display_scope(Compiler *c, int site, int k, int inspect) {
+  /* (a class below a builtin that answers the name ahead of Object, `class A < Array`, takes the builtin's) */
+  if (k >= 0 && builtin_id_below_object_answers(class_builtin_parent(c, k), inspect ? "inspect" : "to_s")) return -1;
+  return obj_root_display_reached(c, site, k, inspect);
+}
+/* See codegen_internal.h. */
+int obj_root_display_reached(Compiler *c, int site, int k, int inspect) {
   int oc = comp_core_class(c, CORE_OBJECT);
   if (oc < 0 || k == oc || k < 0 || comp_ty_value_obj(c, ty_object(k))) return -1;
   int def = -1;
@@ -19532,7 +19463,7 @@ static void emit_display_overrides(Compiler *c, Buf *b) {
       /* (the version in force where the program runs, as the conversion bridges call it: a def made after an
          object is shown leaves the text above it there, the entry's else arm) */
       {
-        CplanClassHook lh = conv_live_hook(c, k, inspect ? "inspect" : "to_s", (CplanClassHook){ mi, def });
+        CplanClassHook lh = cplan_live_hook(c, k, inspect ? "inspect" : "to_s", (CplanClassHook){ mi, def });
         if (lh.mi != mi && !c->scopes[lh.mi].yields) { mi = lh.mi; def = lh.def_class; }
       }
       snprintf(self, sizeof self, "%s((sp_%s *)p)", comp_ty_value_obj(c, ty_object(def)) ? "*" : "", display_self_struct(c, def));
@@ -19652,7 +19583,11 @@ static void emit_obj_inspect_dispatch(Compiler *c, Buf *b) {
       buf_printf(b, "    case %d: return sp_box_str_new(%s_inspect((%s *)p));\n", i, at, at);
       continue;
     }
-    continue;
+    /* (a blank slate's method_missing may answer to_s, which is not asked here: the default text, not the
+       NoMethodError of one that lacks both) */
+    if (class_is_blank_slate(c, i) && cplan_class_kernel(c, i) == KERN_LACKS &&
+        !cplan_class_answers_universal(c, i, "to_s") && cplan_has_method_missing(c, -1, i, 0))
+      buf_printf(b, "    case %d: return sp_box_str_new(sp_obj_to_s_fallback(sp_box_obj(p, %d)));\n", i, i);
   }
   buf_puts(b, "    default: *found = 0; return sp_box_nil();\n  }\n}\n");
   /* user #to_int / #to_str bridges: the runtime's implicit-conversion sites
@@ -20035,8 +19970,8 @@ static int emit_marshal_class_row(Compiler *c, int i, MarRows *R, Buf *b) {
   if (load) buf_printf(b, "__builtin_offsetof(sp_%s, cls_id), ", ci->c_name); else buf_puts(b, "0, ");
   if (load && ci->ary_root > 0) buf_printf(b, "(void *(*)(void))sp_%s__alloc, { NULL } };\n", ci->c_name);
   else if (load)
-    buf_printf(b, "NULL, { &sp_%s_pool_head, &sp_%s_pool_count, &sp_%s_pool_pops, sp_%s_pool_recycle, sizeof(sp_%s), %s%s%s } };\n",
-               ci->c_name, ci->c_name, ci->c_name, ci->c_name, ci->c_name,
+    buf_printf(b, "NULL, { &sp_pool_of_%s, sizeof(sp_%s), %s%s%s } };\n",
+               ci->c_name, ci->c_name,
                class_needs_scan(ci) ? "sp_" : "", class_needs_scan(ci) ? ci->c_name : "NULL",
                class_needs_scan(ci) ? "__gc_scan" : "");
   else buf_puts(b, "NULL, { NULL } };\n");
@@ -23303,6 +23238,7 @@ static void emit_super_class_relation(Compiler *c, int id, Scope *s, BsuperArm a
       snprintf(when, sizeof when, "_t%d.cls_id == %d", tc, par);
       emit_subclass_push(c, k, arr, when, b);
     }
+    if (g_cgp.subclass_order) buf_printf(b, " sp_subclasses_newest_first(_t%d);", ta);
     if (sr.kind == RK_BOXED) buf_printf(b, " sp_box_poly_array(_t%d); })", ta);
     else buf_printf(b, " _t%d; })", ta);
   }
@@ -23651,6 +23587,14 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
       emit_super_unsupported(c, id, what, NULL, b);
       return;
     }
+    /* (Enumerable's lazy: the second compile of a program that holds a Lazy answers it, desugar_lazy_values) */
+    if (is_lazy_name(uname) && !g_unsup.probe && s->class_id >= 0) {
+      int rec = 0;
+      for (int k = s->class_id, n = 0; k >= 0 && k < c->nclasses && n < c->nclasses && !rec; k = c->classes[k].parent, n++)
+        rec = c->classes[k].is_struct && !c->classes[k].is_data;
+      if (rec || comp_enum_reaches(c, s->class_id))
+        lazy_retry_note(g_diag.n, nt_file_path(c->nt, (int)nt_int(c->nt, id, "node_file", 0)), (int)nt_int(c->nt, id, "node_line", 0));
+    }
     /* The raise never returns, so the trailing value only has to type-check
        in the slot. An UNRESOLVED super -- a module never included, so nothing
        says what it answers -- has no concrete type, and default_value's "0"
@@ -23686,11 +23630,7 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
   emit_super_instance_target(c, id, s, mi, b);
 }
 
-/* The class at the root of the program's superclass chain. */
-int class_chain_root(Compiler *c, int cid) {
-  while (cid >= 0 && c->classes[cid].parent >= 0) cid = c->classes[cid].parent;
-  return cid;
-}
+/* class_chain_root lives in compiler.c. */
 
 /* A reopened builtin at the root supplies its own comparator, rather than
    its superclass's. Other callers of class_builtin_parent still ask for
@@ -24623,6 +24563,63 @@ static const char *const *user_binop_ops(void) {
 static void emit_user_binop_dispatch(Compiler *c, Buf *b) {
   emit_user_op_dispatch(c, b, "sp_user_binop_dispatch", user_binop_ops(), 1);
 }
+/* The emitted scope of class k's own class method `==`, or -1. A class
+   below one that defines it inherits the method. */
+static int class_eq_arm_scope(Compiler *c, int k) {
+  if (k < 0 || k >= c->nclasses || c->classes[k].is_singleton_of) return -1;
+  mtab_enter(c);
+  int mi = call_target(c, -1, k, "==", CT_CMETHOD | CT_SHARED, NULL);
+  mtab_leave(c);
+  if (mi < 0 || mi >= c->nscopes) return -1;
+  Scope *m = &c->scopes[mi];
+  if (!m->is_cmethod || !m->reachable || scope_is_shadowed(c, mi) || m->is_transplanted_source) return -1;
+  mi = scope_unspliced_fn(c, mi);
+  if (mi < 0) return -1;
+  m = &c->scopes[mi];
+  if (m->yields || m->nparams != 1 || m->rest_idx >= 0 || m->kwrest_idx >= 0 || arm_arg_param(c, m) != 0) return -1;
+  return mi;
+}
+static int program_has_class_eq_cmethod(Compiler *c) {
+  for (int k = 0; k < c->nclasses; k++)
+    if (class_eq_arm_scope(c, k) >= 0) return 1;
+  return 0;
+}
+/* sp_class_eq_fn: the == a class value defines as its own class method, for
+   the boxed class equality path (sp_poly_eq_slow). 0 for a class without one,
+   or one this table cannot pass the argument to. */
+static void emit_class_eq_dispatch(Compiler *c, Buf *b) {
+  buf_puts(b, "static int sp_class_eq_dispatch(sp_RbVal a, sp_RbVal b, sp_bool *eq) {\n"
+              "  SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);\n"
+              "  if (a.tag != SP_TAG_CLASS) return 0;\n"
+              "  switch (a.cls_id) {\n");
+  for (int k = 0; k < c->nclasses; k++) {
+    int mi = class_eq_arm_scope(c, k);
+    if (mi < 0) continue;
+    Scope *m = &c->scopes[mi];
+    int api = arm_arg_param(c, m);
+    char guard[200], argbuf[200];
+    if (!user_dispatch_arg(c, m, api, "b", guard, sizeof guard, argbuf, sizeof argbuf)) continue;
+    Buf call; memset(&call, 0, sizeof call);
+    buf_printf(&call, "%s(", mc_method(c, m));
+    if (cmethod_takes_self_cls(c, m)) buf_puts(&call, "sp_unbox_class(a), ");
+    buf_puts(&call, argbuf);
+    emit_cmethod_block_arg(c, -1, m, -1, &call);
+    buf_puts(&call, ")");
+    buf_printf(b, "    case %d: { ", k);
+    if (guard[0]) buf_printf(b, "if (!(%s)) break; ", guard);
+    if (method_is_void(m)) buf_printf(b, "(void)(%s); *eq = FALSE; return 1; }\n", call.p);
+    else if ((TyKind)m->ret == TY_BOOL) buf_printf(b, "*eq = %s; return 1; }\n", call.p);
+    else if ((TyKind)m->ret == TY_POLY) buf_printf(b, "*eq = sp_poly_truthy(%s); return 1; }\n", call.p);
+    else {
+      Buf bx; memset(&bx, 0, sizeof bx);
+      emit_boxed_ret_call(c, m, call.p, &bx);
+      buf_printf(b, "*eq = sp_poly_truthy(%s); return 1; }\n", bx.p ? bx.p : "sp_box_nil()");
+      free(bx.p);
+    }
+    free(call.p);
+  }
+  buf_puts(b, "    default: break;\n  }\n  return 0;\n}\n");
+}
 /* Generate sp_user_eql_dispatch, the same table for eql? alone: uniq and the
    set operations ask it of any argument (sp_poly_eql_strict), where
    sp_obj_eql_hook only pairs one class. A table of its own, so no other
@@ -25116,7 +25113,9 @@ static void emit_obj_succ_dispatch(Compiler *c, Buf *b) {
     if (repr_self_boxed(c, mi)) snprintf(self, sizeof self, "v");
     else snprintf(self, sizeof self, "%s(sp_%s *)v.v.p", c->classes[defcls].is_value_type ? "*" : "",
                   c->classes[defcls].c_name);
-    buf_printf(b, "    case %d: if (probe) return sp_box_nil(); return ", k);
+    buf_printf(b, "    case %d: ", k);
+    emit_conv_row_live(c, k, "succ", "break;", b);
+    buf_puts(b, "if (probe) return sp_box_nil(); return ");
     /* (with the defaults of a succ whose parameters all have them) */
     emit_zero_arg_boxed_call(c, mi, self, b);
     buf_puts(b, ";\n");
@@ -25202,9 +25201,10 @@ static int native_size_of(Compiler *c, int k, int *nc) {
 /* What class k's arm in sp_obj_size_dispatch does: call its method or a package's, read its attribute, answer a Struct's members, or
    refuse a size that is not one of these; NONE where the class has no size. */
 typedef enum { CYSZ_NONE, CYSZ_METHOD, CYSZ_ATTR, CYSZ_NATIVE, CYSZ_MEMBERS, CYSZ_REFUSED } CycleSize;
+static int g_size_of_any;   /* (a product, whose factor may be of a class that is no Enumerable) */
 static CycleSize cycle_size_arm(Compiler *c, int k) {
   int range = an_range_sub_own_each(c, k);   /* (its walks have Range's size, or the one it writes over it) */
-  if (!c->classes[k].instantiated || (!range && !comp_enum_reaches(c, k) && struct_members_of(c, k) < 0)) return CYSZ_NONE;
+  if (!c->classes[k].instantiated || (!range && !g_size_of_any && !comp_enum_reaches(c, k) && struct_members_of(c, k) < 0)) return CYSZ_NONE;
   int nc = -1, nm = native_size_of(c, k, &nc);
   if (nm >= 0)   /* (StringIO: the package's binding, or one the program writes over it) */
     return call_target(c, -1, k, "size", CT_METHODS | CT_SHARED, NULL) < 0 && sp_streq(c->native_methods[nm].ret, "int") ? CYSZ_NATIVE : CYSZ_REFUSED;
@@ -25367,6 +25367,65 @@ static const char *user_write_guard(const Buf *guard) {
   snprintf(out, sizeof out, "if (!(%s)) return FALSE; ", guard->p);
   return out;
 }
+/* The arm of sp_user_write_dispatch that calls method mi of class defcls on the stream's object rv */
+static void emit_user_write_arm(Compiler *c, int mi, int defcls, const char *rv, Buf *b) {
+  Scope *m = &c->scopes[mi];
+  char self[200]; snprintf(self, sizeof self, "((sp_%s *)%s.v.p)", c->classes[defcls].c_name, rv);
+  char raise[640];
+  int one = m->rest_idx < 0 && m->nparams == 1 && (!m->pdefault || m->pdefault[0] < 0);
+  if (one) {
+    const char *text = "argv[_i]";
+    Buf guard = {0}, pre = {0}, args = {0};
+    int r = user_write_arm_args(c, mi, self, 1, &text, &guard, &pre, &args, raise, sizeof raise);
+    if (r > 0)
+      buf_printf(b, " for (int _i = 0; _i < argc; _i++) { %s%s(void)%s(%s%s); } return TRUE;\n",
+                 user_write_guard(&guard), pre.p ? pre.p : "", mc_method(c, m), self, args.p ? args.p : "");
+    else if (r < 0) buf_printf(b, " %s\n", raise);   /* (a keyword-only write takes no line) */
+    else buf_puts(b, " return FALSE;\n");
+    free(guard.p); free(pre.p); free(args.p);
+    return;
+  }
+  for (int n = 1; n <= 2; n++) {
+    const char *texts[2] = { "argv[0]", "argv[1]" };
+    Buf guard = {0}, pre = {0}, args = {0};
+    int r = user_write_arm_args(c, mi, self, n, texts, &guard, &pre, &args, raise, sizeof raise);
+    if (r > 0)
+      buf_printf(b, " if (argc == %d) { %s%s(void)%s(%s%s); return TRUE; }",
+                 n, user_write_guard(&guard), pre.p ? pre.p : "", mc_method(c, m), self, args.p ? args.p : "");
+    else if (r < 0) buf_printf(b, " if (argc == %d) { %s }", n, raise);
+    free(guard.p); free(pre.p); free(args.p);
+  }
+  buf_puts(b, " return FALSE;\n");
+}
+/* Whether version i of a class's #write stands here */
+static void emit_write_version_live(Compiler *c, const CplanWriteVersions *w, int i, Buf *b) {
+  CplanCells one = { .n = 1, .mask = 7 };
+  snprintf(one.cell[0], sizeof one.cell[0], "$__spinel_ver_%d", w->cell + 1);
+  one.ans[0] = 1;
+  one.val[0] = w->arm[i].value;
+  emit_cells_answer(c, &one, b);
+}
+/* No arguments ask whether the object has a write at all (sp_std_port_ck): each class with a row does, but one the
+   program takes the method from */
+static void emit_user_write_probe(Compiler *c, int tv, Buf *b) {
+  CplanWriteVersions w;
+  int any = 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (cplan_write_hook(c, k).mi < 0 || !cplan_write_versions(c, k, &w)) continue;
+    if (!any++) {
+      buf_puts(b, "  if (!argc) switch (");
+      emit_obj_switch_key(c, tv, b);
+      buf_puts(b, ") {\n");
+    }
+    buf_printf(b, "    case %d: return ", k);
+    for (int i = 0; i < w.n; i++) {
+      if (i) buf_puts(b, " || ");
+      emit_write_version_live(c, &w, i, b);
+    }
+    buf_puts(b, ";\n");
+  }
+  buf_puts(b, any ? "    default: return TRUE;\n  }\n" : "  if (!argc) return TRUE;\n");
+}
 /* Generate sp_user_write_dispatch (sp_user_write_hook): the write of an
    object stored into $stdout or $stderr, which a bare puts or print reaches
    through the stream (sp_poly_puts_to). argv is a line and its newline, or
@@ -25384,6 +25443,7 @@ static void emit_user_write_dispatch(Compiler *c, Buf *b) {
   char rv[24]; snprintf(rv, sizeof rv, "_t%d", tv);
   buf_printf(b, "static sp_bool sp_user_write_dispatch(sp_RbVal %s, int argc, sp_RbVal *argv) {\n", rv);
   emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", rv);
+  emit_user_write_probe(c, tv, b);
   buf_puts(b, "  switch (");
   emit_obj_switch_key(c, tv, b);
   buf_puts(b, ") {\n");
@@ -25391,34 +25451,19 @@ static void emit_user_write_dispatch(Compiler *c, Buf *b) {
     CplanClassHook wh = cplan_write_hook(c, k);
     int mi = wh.mi, defcls = wh.def_class;
     if (mi < 0) continue;
-    Scope *m = &c->scopes[mi];
-    char self[200]; snprintf(self, sizeof self, "((sp_%s *)%s.v.p)", c->classes[defcls].c_name, rv);
-    char raise[640];
     buf_printf(b, "    case %d:", k);
-    int one = m->rest_idx < 0 && m->nparams == 1 && (!m->pdefault || m->pdefault[0] < 0);
-    if (one) {
-      const char *text = "argv[_i]";
-      Buf guard = {0}, pre = {0}, args = {0};
-      int r = user_write_arm_args(c, mi, self, 1, &text, &guard, &pre, &args, raise, sizeof raise);
-      if (r > 0)
-        buf_printf(b, " for (int _i = 0; _i < argc; _i++) { %s%s(void)%s(%s%s); } return TRUE;\n",
-                   user_write_guard(&guard), pre.p ? pre.p : "", mc_method(c, m), self, args.p ? args.p : "");
-      else if (r < 0) buf_printf(b, " %s\n", raise);   /* (a keyword-only write takes no line) */
-      else buf_puts(b, " return FALSE;\n");
-      free(guard.p); free(pre.p); free(args.p);
-      continue;
+    /* (a write the program makes again, or takes away: the one that stands here, FALSE for none) */
+    CplanWriteVersions w;
+    int nw = cplan_write_versions(c, k, &w);
+    for (int i = 0; i < nw; i++) {
+      buf_puts(b, " if (");
+      emit_write_version_live(c, &w, i, b);
+      buf_puts(b, ") {");
+      emit_user_write_arm(c, w.arm[i].scope, c->scopes[w.arm[i].scope].class_id, rv, b);
+      buf_puts(b, "    }");
     }
-    for (int n = 1; n <= 2; n++) {
-      const char *texts[2] = { "argv[0]", "argv[1]" };
-      Buf guard = {0}, pre = {0}, args = {0};
-      int r = user_write_arm_args(c, mi, self, n, texts, &guard, &pre, &args, raise, sizeof raise);
-      if (r > 0)
-        buf_printf(b, " if (argc == %d) { %s%s(void)%s(%s%s); return TRUE; }",
-                   n, user_write_guard(&guard), pre.p ? pre.p : "", mc_method(c, m), self, args.p ? args.p : "");
-      else if (r < 0) buf_printf(b, " if (argc == %d) { %s }", n, raise);
-      free(guard.p); free(pre.p); free(args.p);
-    }
-    buf_puts(b, " return FALSE;\n");
+    if (nw) buf_puts(b, " return FALSE;\n");
+    else emit_user_write_arm(c, mi, defcls, rv, b);
   }
   buf_puts(b, "    default: return FALSE;\n  }\n}\n");
 }
@@ -25696,7 +25741,7 @@ static void emit_struct_valeq_body(Compiler *c, ClassInfo *ci, Buf *b) {
     emit_member_boxed_text(c, ci, i, "_a->", fa, &ea);
     emit_member_boxed_text(c, ci, i, "_b->", fb, &eb);
     if (i) buf_puts(b, " && ");
-    emit_member_cmp_text(c, ci, i, g_cgp.prim_eq_open ? "sp_poly_rb_equal" : "sp_poly_eq", ea.p ? ea.p : fa, eb.p ? eb.p : fb, b);
+    emit_member_cmp_text(c, ci, i, "sp_poly_rb_equal", ea.p ? ea.p : fa, eb.p ? eb.p : fb, b);
     free(ea.p); free(eb.p);
   }
   buf_puts(b, ";");
@@ -26245,6 +26290,8 @@ static void emit_tu_init_fwd_decls(Compiler *c, const TuInitFlags *f, Buf *b) {
     buf_puts(b, "static const char *sp_super_nomethod_text(sp_RbVal recv, sp_RbVal name);\n");
   if (g_cgp.has_user_binop)
     buf_puts(b, "static sp_RbVal sp_user_binop_dispatch(const char *op, sp_RbVal a, sp_RbVal b, sp_bool *handled);\n");
+  if (program_has_class_eq_cmethod(c))
+    buf_puts(b, "static int sp_class_eq_dispatch(sp_RbVal a, sp_RbVal b, sp_bool *eq);\n");
   if (f->user_eql)
     buf_puts(b, "static sp_RbVal sp_user_eql_dispatch(const char *op, sp_RbVal a, sp_RbVal b, sp_bool *handled);\n");
   /* (the dispatch tables' arms read a singleton subclass's instance as its
@@ -26439,6 +26486,8 @@ static void emit_tu_init_display_and_cmp_hooks(Compiler *c, const TuInitFlags *f
   emit_cmp_exc_open(c, b);
   if (g_cgp.has_user_binop)
     buf_puts(b, "  SP_INSTALL_HOOK(sp_user_binop_hook, sp_user_binop_dispatch);\n");
+  if (program_has_class_eq_cmethod(c))
+    buf_puts(b, "  sp_class_eq_fn = sp_class_eq_dispatch;\n");
   if (g_cgp.prim_eq_open)
     buf_printf(b, "  sp_prim_eq_fn = sp_open_rb_equal;\n  sp_prim_eq_open = %d;\n", g_cgp.prim_eq_open);
   if (f->user_eql)
@@ -28848,106 +28897,7 @@ int write_text_file(const char *path, const char *text) {
 }
 
 /* ---- top level ---- */
-
-/* The builtin class directly above a user class that has no user superclass:
-   Struct (-145) or Data (-146) for a Struct.new / Data.define class, the named
-   builtin for `class E < StandardError`, Object (-116) otherwise. This is the
-   row the generated sp_class_superclass table carries for the class, so the
-   runtime's is_a? walk and the compile-time case arm read one answer. */
-int class_builtin_superclass(Compiler *c, int i) {
-  if (i >= 0 && i < c->nclasses) {
-    unsigned cver = c->nt->const_ver, tgen = comp_table_gen, shape = comp_class_shape_gen();
-    int ckey = (elab_const_keys_gen(c) << 1) | (elab_is_recorded(c) != 0);
-    if (!c->cbs_memo.ans || c->cbs_memo.ncls != c->nclasses || c->cbs_memo.nconsts != c->nconsts ||
-        c->cbs_memo.const_ver != cver || c->cbs_memo.tgen != tgen || c->cbs_memo.shape != shape ||
-        c->cbs_memo.ckey_gen != ckey) {
-      free(c->cbs_memo.ans);
-      c->cbs_memo.ans = sp_xcalloc((size_t)c->nclasses, sizeof(int));
-      c->cbs_memo.ncls = c->nclasses;
-      c->cbs_memo.nconsts = c->nconsts;
-      c->cbs_memo.const_ver = cver;
-      c->cbs_memo.tgen = tgen;
-      c->cbs_memo.shape = shape;
-      c->cbs_memo.ckey_gen = ckey;
-    }
-    if (c->cbs_memo.ans[i]) return c->cbs_memo.ans[i];
-  }
-  int builtin_par = c->classes[i].is_struct ? (c->classes[i].is_data ? -146 : -145)
-                                            : -116;  /* Object */
-  int sc_node = class_def_super(c->nt, c->classes[i].def_node);
-  if (sc_node >= 0) {
-    NodeKind sc_k = nt_kind(c->nt, sc_node);
-    const char *sc_nm = (nt_is_const_ref_kind(sc_k)) ? key_name(c, sc_node) : NULL;
-    /* an exception path is read whole: the leaf of Math::DomainError,
-       "DomainError", has no id, and the class sat under Object */
-    const char *exc_nm = superclass_builtin_exc_name(c, c->nt, sc_node);
-    if (exc_nm) sc_nm = exc_nm;
-    /* a constant that holds a builtin (`Impl = ::Hash`), written once (const_single_write) */
-    int sc_top = sc_k == NK_ConstantReadNode || (sc_k == NK_ConstantPathNode && nt_ref(c->nt, sc_node, "parent") < 0);   /* (`Impl` or `::Impl`) */
-    int sc_cur = sc_node;
-    for (int d = 0; sc_nm && sc_top && builtin_class_id(sc_nm) == 0 && d < 8; d++) {
-      int sci = const_node_class_index(c, sc_cur);
-      if (sci >= 0 && !class_is_builtin_reopen(c, sci)) break;
-      int w = const_single_write(c, sc_nm), v = w >= 0 ? nt_ref(c->nt, w, "value") : -1;
-      sc_cur = v;
-      sc_k = v >= 0 ? nt_kind(c->nt, v) : NK_NONE;
-      sc_nm = nt_is_const_ref_kind(sc_k) ? key_name(c, v) : NULL;
-      sc_top = sc_k == NK_ConstantReadNode || (sc_k == NK_ConstantPathNode && nt_ref(c->nt, v, "parent") < 0);
-      /* (a qualified target names a builtin only as Thread's, as builtin_value_superclass reads one:
-         `Other::Hash` is another module's constant) */
-      if (sc_nm && !sc_top) {
-        int pp = nt_ref(c->nt, v, "parent");
-        const char *pn = pp >= 0 && nt_kind(c->nt, pp) == NK_ConstantReadNode ? nt_str(c->nt, pp, "name") : NULL;
-        if (!pn || !sp_streq(pn, "Thread")) sc_nm = NULL;
-      }
-    }
-    /* For a qualified constant path (e.g., M::Hash = ::BasicObject), resolve through
-       the load record first so the leaf name does not shadow a core alias. */
-    int resolved_core = 0;
-    if (!sc_top && !exc_nm && elab_is_recorded(c)) {
-      int core = -1;
-      (void)elab_class_ref_at(c, sc_node, &core);
-      if (core >= 0) {
-        int bid = builtin_class_id(core_class_name(core));
-        if (bid != 0) { builtin_par = bid; resolved_core = 1; }
-      }
-    }
-    if (!resolved_core && sc_nm) { int bid = builtin_class_id(sc_nm); if (bid != 0) builtin_par = bid; }
-    if (!resolved_core && builtin_par == -116 && elab_is_recorded(c)) {
-      int core = -1;
-      (void)elab_class_ref_at(c, sc_node, &core);
-      if (core >= 0) {
-        int bid = builtin_class_id(core_class_name(core));
-        if (bid != 0) builtin_par = bid;
-      }
-    }
-  }
-  if (i >= 0 && i < c->nclasses) c->cbs_memo.ans[i] = builtin_par;
-  return builtin_par;
-}
-
-/* The name of the builtin exception directly above user class `i` when that
-   exception has no builtin cls_id (LoadError, SystemCallError, Errno::*, ...),
-   else NULL. class_builtin_superclass has no id to answer for those and says
-   Object; the runtime knows them by name (sp_exc_parent_of_name carries their
-   chain), so the generated superclass table names them instead, and every
-   walk that goes through it -- #superclass, #ancestors, is_a?, Module#<,
-   Module#=== -- continues up the real exception chain. */
-const char *class_builtin_superclass_name(Compiler *c, int i) {
-  if (c->classes[i].is_struct) return NULL;
-  int sc_node = class_def_super(c->nt, c->classes[i].def_node);
-  if (sc_node < 0) return NULL;
-  const char *sc_nm = superclass_builtin_exc_name(c, c->nt, sc_node);
-  if (!sc_nm || builtin_class_id(sc_nm) != 0) return NULL;
-  return errno_canonical_name(sc_nm);
-}
-
-/* The builtin class above the whole user chain of `cid`: walk the user
-   superclasses to the root and answer that root's builtin superclass. */
-int class_builtin_parent(Compiler *c, int cid) {
-  int k = class_chain_root(c, cid);
-  return k >= 0 ? class_builtin_superclass(c, k) : -116;
-}
+/* class_builtin_superclass, class_builtin_superclass_name, class_builtin_parent live in compiler.c. */
 
 /* Does node i sit in a method codegen does not write out (one nothing
    reaches, scope_written)? Its code is no code of the program's, so
@@ -29455,11 +29405,6 @@ static int ffi_binding_receiver(Compiler *c, const int *par, int i, const char *
   return 0;
 }
 
-/* strcmp over two `const char *` slots, for qsort / bsearch */
-static int cstr_ptr_cmp(const void *a, const void *b) {
-  return strcmp(*(const char *const *)a, *(const char *const *)b);
-}
-
 static void scan_prologue_features(Compiler *c) {
   const NodeTable *nt = c->nt;
   int *cpar = NULL;
@@ -29611,8 +29556,12 @@ static void scan_prologue_features(Compiler *c) {
     .view_depth = view_depth,
   };
   poll_plan_set_env(&penv);
-  for (int i = 0; g_cgp.records_re_home && i < nt->count; i++)
-    if (nt_kind(nt, i) == NK_DefNode) mark_default_literals((NodeTable *)nt, nt_ref(nt, i, "parameters"));
+  if (g_cgp.records_re_home && nt->count > 0) {
+    g_cgp.dflt_home = sp_xcalloc((size_t)nt->count, 1);
+    g_cgp.dflt_home_n = nt->count;
+    for (int i = 0; i < nt->count; i++)
+      if (nt_kind(nt, i) == NK_DefNode) mark_default_literals(nt, nt_ref(nt, i, "parameters"));
+  }
   /* A non-empty symbol table needs the symbol runtime, unless it holds
      nothing but names an FFI directive's arguments spell (the analysis
      interns `ffi_func :f, [:int], :int`'s Symbols too) and no other Symbol
@@ -29631,10 +29580,10 @@ static void scan_prologue_features(Compiler *c) {
       SP_VEC_ENSURE(vals, cap, nv + 1, 16);
       vals[nv++] = v;
     }
-    if (dsl_only && nv) qsort(vals, (size_t)nv, sizeof *vals, cstr_ptr_cmp);
+    if (dsl_only && nv) qsort(vals, (size_t)nv, sizeof *vals, sp_str_ptr_cmp);
     for (int k = 0; k < c->nsymbols && dsl_only; k++)
       if (!c->symbols[k] || !nv ||
-          !bsearch(&c->symbols[k], vals, (size_t)nv, sizeof *vals, cstr_ptr_cmp)) dsl_only = 0;
+          !bsearch(&c->symbols[k], vals, (size_t)nv, sizeof *vals, sp_str_ptr_cmp)) dsl_only = 0;
     free(vals);
     if (!dsl_only) g_cgp.uses_symbols = 1;
   }
@@ -29698,6 +29647,7 @@ static void scan_prologue_features(Compiler *c) {
     if (!c->classes[i].instantiated) continue;
     if (c->classes[i].is_struct || c->classes[i].is_data) { g_cgp.gen_obj_to_h = 1; break; }
   }
+  g_cgp.subclass_order = cplan_subclass_order(c);
   /* A class-side name called on a boxed receiver: the sp_cls_* answers are
      generated for that program only, so every other program's C is as it was. */
   for (int nid = 0; nid < c->nt->count && !g_cgp.gen_cls_answers; nid++) {
@@ -30201,19 +30151,21 @@ static void reject_range_rational_bound(Compiler *c) {
 
 /* IO#gets and IO#readline set $_ in CRuby. desugar_gets_sets_lastline
    writes it for the calls it can type in a method that reads $_ (marked
-   sets_lastline); one there it declined -- a receiver it could not type, or
-   one of several classes, one of which has a gets of its own -- would leave
+   sets_lastline); one there it declined -- a receiver it could not type, or a
+   readline of one that may be of a class with a gets of its own and the
+   builtin readline (ll_split_by_owner) -- would leave
    $_ nil, or a line some other write left, where CRuby reads the line just
    read when an IO or StringIO answers. Such a gets is refused, as a bare
    gets in such a program keeps its NameError (comp_bare_gets_is_argf). A
    call in a method that does not read $_ sets nothing CRuby would read, and
-   a class's own Ruby gets does not set it in CRuby either. */
+   a class's own Ruby gets, or an attribute of the name, does not set it in CRuby either. */
 static int gets_receiver_sets_lastline(Compiler *c, int id, int rv, const char *name) {
   TyKind rk = repr_as_ty(c, rv);
   if (rk == TY_ARGF || rk == TY_POLY) return 1;
   if (rk == TY_IO) return io_reopen_class(c, id, name) < 0;
   if (!ty_is_object(rk) || ty_object_class(rk) < 0) return 0;
-  if (call_target(c, id, ty_object_class(rk), name, CT_METHODS, NULL) >= 0) return 0;
+  if (call_target(c, id, ty_object_class(rk), name, CT_METHODS, NULL) >= 0 ||
+      call_attr_target(c, id, ty_object_class(rk), name, 0, NULL)) return 0;
   for (int k = ty_object_class(rk); k >= 0; k = c->classes[k].parent)
     if (c->classes[k].c_name && sp_streq(c->classes[k].c_name, "StringIO")) return 1;
   return 0;
@@ -31168,7 +31120,9 @@ static void ext_emit_method_tables(Compiler *c, Buf *b) {
               "  /* a class value calls a singleton method, an object an instance method */\n"
               "  int singleton = recv.tag == SP_TAG_CLASS;\n"
               "  if (singleton ? recv.cls_id == SP_CLASS_BY_NAME : (recv.tag != SP_TAG_OBJ || !recv.v.p)) return 0;\n"
-              "  const sp_ext_method *m = sp_ext_methods((int)recv.cls_id);\n"
+              "  /* an instance of a subclass of a builtin class is boxed as the builtin */\n"
+              "  int cls = !singleton && recv.cls_id < 0 && sp_bsub_cls_fn ? sp_bsub_cls_fn(recv) : (int)recv.cls_id;\n"
+              "  const sp_ext_method *m = sp_ext_methods(cls);\n"
               "  if (!m) return 0;\n"
               "  /* a name can have a row for each count of arguments, and one of a\n"
               "     negative arity -(n + 1) that takes n arguments or more */\n"
@@ -34349,7 +34303,12 @@ static void emit_required_table(Compiler *c, Buf *b, const unsigned char *has) {
 /* The presence flag of each class a read asks (an_class_presence_is_read) */
 static void emit_class_presence_decls(Compiler *c, Buf *b) {
   for (int ci = 0; ci < c->nclasses; ci++)
-    if (an_class_presence_is_read(c, ci)) buf_printf(b, "static int sp_class_present_%d;\n", ci);
+    if (an_class_presence_is_read(c, ci)) {
+      buf_printf(b, "static int sp_class_present_%d;\n", ci);
+      if (class_listed_at_builder(c, ci)) buf_printf(b, "static int sp_class_listed_%d;\n", ci);
+      if (g_cgp.subclass_order) buf_printf(b, "static long long sp_class_order_%d;\n", ci);
+    }
+  if (g_cgp.subclass_order) emit_subclass_order(c, b);
 }
 static void emit_file_top_decls(Compiler *c, Buf *b) {
   int n = nt_nroots(c->nt);
@@ -34768,7 +34727,11 @@ static void prepare_program_hooks(Compiler *c) {
   for (int k = 0; k < c->nclasses; k++)
     if (cplan_unary_hook(c, k, "infinite?").mi >= 0) { g_cgp.has_user_infinite = 1; break; }
   int cycles = 0;
-  NT_FOREACH_KIND(c->nt, NK_CallNode, id) if (comp_cycle_asks_size(c, id, 1)) { cycles = 1; break; }
+  g_size_of_any = 0;
+  NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
+    if (!cycles && comp_cycle_asks_size(c, id, 1)) cycles = 1;
+    if (comp_product_asks_size(c, id, 1)) { g_size_of_any = 1; break; }
+  }
   if (cycles) cycle_size_owns_make(c);
   if (cycles && c->nclasses) {
     /* (each class's answer is settled here: a call's emission reads it) */
@@ -34816,7 +34779,10 @@ static void emit_method_unit(Compiler *c, int s, int loop_callee, Buf *body) {
   /* (a method whose body the analysis left parked was reached by none: an_reach_park) */
   if (an_reach_skips(c, s)) an_reach_skip_stop(c, s);
   int first = g_diag.n, deferred = g_unsup.stmt_deferrals;
-  int orphan = scope_is_orphan_method(c, s);
+  /* (so is the stand-in behind a later include, whose super calls the Kernel function the module's method hides: the
+     program did not write that call, and may never make it before the include) */
+  int orphan = scope_is_orphan_method(c, s) ||
+               (c->scopes[s].super_behind && is_kernel_module_function(comp_scope_user_name(&c->scopes[s])));
   size_t start = body->len;
   if (orphan) g_unsup.quiet = 1;
   if (c->scopes[s].env_host && env_emitted_scope(c, c->scopes[s].def_node, s)) emit_env_decl(c, &c->scopes[s]);
@@ -34902,6 +34868,7 @@ static void emit_program_dispatch(Compiler *c, Buf *body) {
   if (g_cgp.needs_class_machinery) emit_class_cmp_user_dispatch(c, body);
   if (c->gen_comparable) emit_obj_comparable_dispatch(c, body);
   if (g_cgp.has_user_binop) emit_user_binop_dispatch(c, body);
+  if (program_has_class_eq_cmethod(c)) emit_class_eq_dispatch(c, body);
   if (program_has_user_eql(c)) emit_user_eql_dispatch(c, body);
   if (g_cgp.has_user_aset) emit_user_aset_dispatch(c, body);
   if (g_cgp.has_user_coerce) emit_user_coerce_dispatch(c, body);
@@ -35364,6 +35331,7 @@ static void finish_program_text(Buf *b, size_t literals_at) {
         ? "#define SP_TU_FORMAT sp_str_format_polyarr\n"
         : "#define SP_TU_FORMAT sp_str_format_polyarr_nf\n");
   fzl_emit_defs(&defs);
+  refl_tables_emit(&defs);
   buf_insert_at(b, literals_at, defs.p);
   free(defs.p);
   if (g_debug) bt_block_table(b);
@@ -35620,13 +35588,5 @@ void codegen_caches_free(const Compiler *c) {
   if (g_sjn_nt == c->nt) {
     free(g_sjn_state); g_sjn_state = NULL;
     g_sjn_nscopes = 0; g_sjn_nt = NULL;
-  }
-  if (g_breopen_c == c) {
-    free(g_breopen); g_breopen = NULL;
-    g_breopen_n = -1; g_breopen_gen = 0; g_breopen_c = NULL;
-  }
-  if (g_excsub_c == c) {
-    free(g_excsub); g_excsub = NULL;
-    g_excsub_n = -1; g_excsub_gen = 0; g_excsub_c = NULL;
   }
 }

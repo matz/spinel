@@ -596,7 +596,7 @@ sp_int sp_sock_send(sp_File *f, const char *data, sp_int len, sp_int flags, cons
 sp_int sp_sock_send_sa(sp_File *f, const char *data, sp_int len, sp_int flags, const char *sa);
 sp_int sp_sock_shutdown(sp_File *f, sp_int how);
 sp_int sp_sock_const(const char *n);
-sp_int sp_sock_const_get(const char *name, sp_RbVal recv);
+sp_int sp_sock_const_get(const char *name);
 sp_bool sp_sock_const_defined(const char *n);
 int sp_sock_const_lookup(const char *name, int defined, sp_int *v);
 const char *sp_sock_const_at(size_t i, sp_int *v);

@@ -1446,6 +1446,16 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
     *out = obj;
     return 1;
   }
+  /* dup and clone of an instance of a class of the kernel under Array, Hash
+     or String: the runtime's, which copies the object of the kernel */
+  if (!blk && argc == 0 && (!strcmp(name, "dup") || !strcmp(name, "clone")) && fx_kernel_bsub(recv) >= 0) {
+    SP_GC_ROOT_RBVAL(recv);
+    sp_RbVal cp;
+    FX_UNLOCKED_ROOT(cp = name[0] == 'd' ? sp_poly_dup(recv, 0) : sp_poly_clone_freeze(recv, -1), SP_GC_ROOT_RBVAL(cp));
+    if (name[0] == 'c') fx_singleton_copy(recv, cp);
+    *out = cp;
+    return 1;
+  }
   if (!blk && fx_bsub_tail(recv)) {
     int ckw = argc == 1 && fx_timesub_of(recv) && !strcmp(name, "clone") && fx_is_hash(argv[0]) && argv[0].v.p == L.kwhash;
     if (argc == ckw && (!strcmp(name, "dup") || !strcmp(name, "clone"))) {
@@ -1976,7 +1986,8 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
     /* an object of the kernel: the methods of its class are the rows of
        the table of --ext-class (host.c), before the builtin methods */
     m = fx_find_method(fx_lookup_class(recv), fx_name_sym(name));
-  } else if (fx_reopened_builtins || fx_is_exc(recv) || fx_bsub_tail(recv) || fx_singleton_of(recv, 0)) {
+  } else if (fx_reopened_builtins || fx_is_exc(recv) || fx_bsub_tail(recv) || fx_kernel_bsub(recv) >= 0 ||
+             fx_singleton_of(recv, 0)) {
     /* a reopened builtin class, an exception of a class of the program, an
        instance of a subclass of Array or Hash, or a value with a singleton
        class */

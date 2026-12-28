@@ -1,0 +1,17 @@
+6
+1.5
+2
+nil
+nil
+2
+8
+nil
+3
+private method 'two' called for an instance of Box
+2
+nil
+2
+nil
+2
+nil
+private method 'half_of' called for an instance of Integer

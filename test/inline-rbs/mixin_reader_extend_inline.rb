@@ -1,8 +1,6 @@
-# spinel: not-cruby -- a compile-time refusal
 # As mixin_reader_extend.rb, with the class's instance variable declared
-# inline: the --rbs return on the extended module's reader is the class
-# object's ivar, and the instance declaration of the same name with another
-# type is refused.
+# inline with another type than the --rbs return on the extended module's
+# reader, whose ivar is the class object's.
 module M
   def items = @items
 end

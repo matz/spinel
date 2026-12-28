@@ -1,0 +1,58 @@
+3
+nil
+1
+"a"
+nil
+0
+1
+nil
+7
+nil
+recv
+value
+[1, 2]
+[1, 2]
+C::Made
+:hi
+"one"
+"two"
+"one"
+"one"
+uninitialized constant Base::KIND
+1
+2
+3
+4
+nil
+:top
+:top
+5 is not a class/module
+5
+[8, 9]
+8
+9
+"a"
+"b"
+"a"
+"b"
+5
+5
+nil
+5
+Out::A::Type
+Out::B::Type
+["String", "Array", nil]
+"c"
+"a"
+["String", "a"]
+0
+1
+nil
+[1, 2]
+:none
+C03::Item
+C12::Item
+false
+nil
+C07::Rec
+#<struct C07::Rec a=1>

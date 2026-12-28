@@ -1,0 +1,39 @@
+found: "constant"
+not found: nil
+never set: nil
+not a module: [nil, 3]
+changes: [["constant", nil], [nil, "constant"], [nil, nil], [nil, nil]]
+deeper: ["constant", nil, nil]
+deeper of nil: nil
+builtin: ["constant", nil]
+parentheses: ["constant", nil, "constant"]
+variable in parentheses: ["constant", nil]
+condition: 1
+later: nil
+call: "constant"
+call raises: nil
+call raises plain: nil
+call nested: ["constant", nil]
+local call: ["constant", nil]
+never: nil
+never class: nil
+maybe: "constant"
+maybe not: nil
+maybe deep: "constant"
+never deep: nil
+missing: nil
+nested: ["constant", nil, nil]
+nested const: ["constant", nil, nil]
+private: nil
+private plain: nil
+private last: nil
+double: "constant"
+local nested: ["constant", nil]
+middle: "constant"
+call may raise: [nil, nil, nil]
+call does not: ["constant", "constant", nil, "constant"]
+gvar call raises: nil
+not run: nil
+instance variable nested: ["constant", nil]
+Object: [nil, "constant", "constant"]
+Object, local: [nil, "constant"]

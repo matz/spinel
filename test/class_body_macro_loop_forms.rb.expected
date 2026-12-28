@@ -1,0 +1,25 @@
+false
+true
+true
+:low
+:high
+200
+410
+:debug
+:warn
+80
+3
+nil
+"<Width>"
+"<On>"
+[:a, 1, 2]
+[:b, nil, nil]
+[:c, nil, nil]
+1
+:b
+:a
+:b
+[:b, 2]
+nil
+5
+[false, false, false, false, false, false]

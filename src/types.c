@@ -9,6 +9,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+int sp_int_cmp(const void *a, const void *b) {
+  int x = *(const int *)a, y = *(const int *)b;
+  return (x > y) - (x < y);
+}
+
+int sp_str_ptr_cmp(const void *a, const void *b) {
+  return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
 /* ---- The boxed-receiver face table (see types.h) ---- */
 static const PolyFace ty_poly_face_tbl[] = {
   /* Random stored in a mixed container keeps its instance surface. The
@@ -1363,4 +1372,15 @@ void *sp_vec_grow(void *ptr, int *cap, int need, int init, size_t elem_sz) {
   void *p = sp_xrealloc(ptr, (size_t)nc * elem_sz);
   *cap = nc;
   return p;
+}
+
+/* Kinds whose C representation is a struct passed BY VALUE (see c_type_name).
+   A struct never implicitly converts to or from anything else in C, so a
+   parameter and an argument that disagree here can never be the same call --
+   unlike the numeric scalars, where int-into-float is an ordinary conversion. */
+int ty_is_struct_valued(TyKind t) {
+  /* a builtin kind's ty_traits row says (types.c); a user object's
+     by-value class is asked of the class (comp_ty_value_obj) */
+  const TyTraits *tr = ty_traits_of(t);
+  return tr ? tr->struct_valued : 0;
 }

@@ -752,6 +752,7 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
       else buf_printf(b, "(sp_%s *)(%s)%s)", c->classes[hdef].c_name, hs.p, blk);
       free(hs.p); free(hbox.p);
     }
+    else if (cplan_hash_conv_roots(c, id, av[0], at)) { buf_puts(b, "sp_kernel_hash("); emit_boxed(c, av[0], b); buf_puts(b, ")"); }
     else if (at == TY_NIL || empty_arr_lit) {
       /* result type is TY_POLY_POLY_HASH: emit the raw hash pointer */
       buf_puts(b, "((void)("); emit_expr_for_effect(c, av[0], b);
@@ -1349,14 +1350,25 @@ int emit_op_kernel_introspect(Compiler *c, const BopCtx *x, Buf *b) {
     return 0;
   }
 
-  case KINT_BLOCK_GIVEN_P:
+  case KINT_BLOCK_GIVEN_P: {
     /* block_given? / self.block_given? -> true inside an inlined yielding
        method (we only inline when a block is present). In a lowered yielding
        method the block is the `__yblk__` proc parameter, which is non-NULL
        exactly when the caller passed a block, so test it directly. */
     if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return 0;
+    int arg = nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockArgumentNode;
+    /* (a class of the program's that defines the name can leave the call boxed) */
+    int boxed = repr_of(c, id).kind == RK_BOXED;
+    if (boxed) buf_puts(b, "sp_box_bool(");
+    if (arg) {
+      buf_puts(b, "({ ");
+      emit_ignored_block_arg(c, id, b);
+    }
     emit_block_given_test(c, id, b);
+    if (arg) buf_puts(b, "; })");
+    if (boxed) buf_puts(b, ")");
     return 1;
+  }
 
   case KINT_GLOBAL_VARIABLES:
     if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return 0;

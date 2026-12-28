@@ -608,7 +608,7 @@ $(BUILD)/fluxpinel: src/*.c src/*.h $(BUILD)/bop_gen_out.c $(BUILD)/off.flags $(
 # object that is still referenced.
 TEST_DIRS = test/m2 test/m3
 
-test: $(BUILD)/fluxpinel $(NAMES) ensure-kit park-audit
+test: $(BUILD)/fluxpinel $(NAMES) ensure-kit park-audit guideline-audit
 	ruby test/run.rb $(BUILD)/fluxpinel $(TEST_DIRS)
 	SPINEL_GC_STRESS=2 SPINEL_GC_VERIFY=1 ruby test/run.rb $(BUILD)/fluxpinel $(TEST_DIRS)
 	ruby test/console.rb $(BUILD)/fluxpinel test/console
@@ -626,6 +626,13 @@ test: $(BUILD)/fluxpinel $(NAMES) ensure-kit park-audit
 # that park, so a change of spinel that adds one fails here.
 park-audit: $(BUILD)/bop_gen_out.c
 	ruby tools/park_audit.rb $(SPINEL) src/*.c $(BUILD)/bop_gen_out.c
+
+# The rules of docs/guidelines that a script can check: a file of lib/ in
+# place of a file of a package, and a hook that does not save the function
+# of the compiled program. The audit reads the sources only. A finding that
+# tools/guideline_known.txt does not name fails here.
+guideline-audit:
+	ruby tools/guideline_audit.rb $(SPINEL)
 
 # The host build (docs/design.md, section 3.6): a kernel, a program that
 # spinel emits as a library, and Fluxpinel in one TU. The runtime keeps its
@@ -1053,5 +1060,5 @@ deps:
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all test park-audit host test-host test-embed test-valgrind oracle agree regress select-agree measure census why gem-oracle optcarrot deps gems libs install test-install test-xpin pregen test-bootstrap dist test-dist rbenv-def test-rbenv test-rbenv-archive \
+.PHONY: all test park-audit guideline-audit host test-host test-embed test-valgrind oracle agree regress select-agree measure census why gem-oracle optcarrot deps gems libs install test-install test-xpin pregen test-bootstrap dist test-dist rbenv-def test-rbenv test-rbenv-archive \
         clean FORCE

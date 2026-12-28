@@ -440,6 +440,7 @@ int cmethod_block_closes_handle(const char *cls, const char *n);
 
 static inline int is_succ_alias(const char *n) { return n && (sp_streq(n, "succ") || sp_streq(n, "next")); } /* next succ */
 
+static inline int is_io_desc_control(const char *n) { return n && (sp_streq(n, "fcntl") || sp_streq(n, "sysseek") || sp_streq(n, "flock") || sp_streq(n, "advise")); } /* the descriptor controls with an arm beside a program's own (PB_IO_DESC); ioctl has one of its own */
 static inline int is_io_offset_move(const char *n) { return n && (sp_streq(n, "pos=") || sp_streq(n, "sysseek")); } /* pos= sysseek: the descriptor-control calls (boxed_desc_control_arity) whose first argument is an offset, NUM2OFFT-converted */
 static inline int is_sort_family(const char *n) { return n && (sp_streq(n, "sort") || sp_streq(n, "sort!")); } /* sort sort! */
 static inline int is_hash_transform_bang(const char *n) { return n && (sp_streq(n, "transform_values!") || sp_streq(n, "transform_keys!")); }
@@ -602,6 +603,10 @@ static inline int is_numbered_param_name(const char *n) { return n && n[0] == '_
 int is_runtime_const_name(const char *n);   /* a constant the runtime defines that is no class (STDERR, ARGV, ENV, RUBY_VERSION) */
 int core_reopen_calls_proc_form(int core);   /* a reopened builtin's yielding method goes through its proc form */
 const char *core_class_name(int k);
+/* Class-gated exception readers answered only on the boxed exception path. */
+int exc_um_only_acc(const char *name);
+/* Runtime reader function for a class-gated exception accessor, or NULL. */
+const char *exc_gated_acc_fn(const char *name);
 static inline int is_builtin_method_host_name(const char *n) { return is_object_root(n) || sp_streq(n, "Comparable") || sp_streq(n, "Enumerable") || sp_streq(n, "Module"); } /* Object BasicObject Kernel Comparable Enumerable Module */
 static inline int is_boolean_class_name(const char *n) { return n && (sp_streq(n, "TrueClass") || sp_streq(n, "FalseClass")); } /* FalseClass TrueClass */
 static inline int is_numeric_literal_tag(const char *n) { return n && (sp_streq(n, "Int") || sp_streq(n, "Float")); } /* Float Int */
@@ -720,6 +725,7 @@ const char *const *gated_exception_accessor_owners(const char *n); /* the builti
 static inline int is_symbol_exception_accessor(const char *n) { return bn_has(n, BN_SYMBOL_EXCEPTION_ACCESSOR); } /* exception accessors that can return a Symbol */
 
 int is_builtin_reopen_name(const char *name);
+int basicobject_own_method(const char *n);
 /* A reopened class whose instance methods take self boxed (`sp_RbVal self`,
    emit_method_signature): Object, Numeric, Array, Hash. */
 int is_boxed_self_class_name(const char *name);

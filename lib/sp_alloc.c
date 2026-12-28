@@ -433,6 +433,9 @@ void *sp_gc_alloc_nogc(size_t sz, void (*fin)(void *), void (*scn)(void *)) {
    the one an allocation would have run, if it is still due */
 void sp_gc_poll_collect(void) {
 #ifndef SP_GC_NONE
+  /* at the end of the stack it is left to the next allocation: an overflow in
+     the collection would leave the world stopped */
+  if (SP_EXPECT(sp_stack_headroom_low_fn && sp_stack_headroom_low_fn(), 0)) return;
 #ifdef SP_THREADS
   if (sp_gc_collection_wanted()) sp_stw_collect();
 #else
@@ -493,6 +496,25 @@ void sp_PolyArray_pool_recycle(sp_gc_hdr *h) {
   h->next = sp_polyarr_pool_head;
   sp_polyarr_pool_head = h;
   sp_polyarr_pool_count++;
+}
+
+static SP_TLS int sp_alloc_site_skip = 0;   /* frames between the allocator and the code that asked (sp_alloc_site_now) */
+/* The class pools' fallback path (sp_pool, sp_alloc.h), compiled once rather
+   than in every class's constructor. The first allocation of a program may
+   come here with the slab still undecided, which sp_gc_alloc settles. */
+void *sp_pool_new_fresh(sp_pool *q, size_t sz, void (*scn)(void *)) {
+  if (SP_EXPECT(sp_alloc_report_on, 0)) sp_alloc_site_skip = 1;
+  void *p = sp_gc_alloc(sz, NULL, scn);
+  if (SP_EXPECT(sp_alloc_report_on, 0)) sp_alloc_site_skip = 0;
+  sp_gc_hdr *h = (sp_gc_hdr *)((char *)p - sizeof(sp_gc_hdr));
+  h->recycle = q->recycle;
+  sp_slab_set_fin(h);
+  return p;
+}
+void *sp_pool_new(sp_pool *q, size_t sz, void (*scn)(void *)) { return sp_pool_new_inline(q, sz, scn); }
+void sp_pool_push(sp_pool *q, sp_gc_hdr *h) { sp_pool_push_inline(q, h); }
+void *sp_pool_new_at(const sp_pool_ref *r) {
+  return sp_slab_on > 0 ? sp_gc_alloc_sized(r->size, r->scan) : sp_pool_new_inline(r->pool, r->size, r->scan);
 }
 
 /* Non-inline sp_str_alloc, for a TU that cannot include sp_alloc.h.
@@ -672,14 +694,15 @@ static sp_AllocStat *sp_alloc_stat_slot(void *key, void *site) {
 }
 /* The frame that asked for this allocation: skip this helper, the counter and
    the allocator itself. */
-static void *sp_alloc_site_now(void) {
+static inline SP_ALWAYS_INLINE void *sp_alloc_site_now(void) {
 #if SP_ALLOC_SITE_AVAILABLE
   if (!sp_alloc_sites_on) return NULL;
-  /* frame 0 is this counter (sp_alloc_site_now inlines into it), frame 1 the
-     allocator, frame 2 the code that asked -- which is what we want. */
+  /* frame 0 is this counter (sp_alloc_site_now is inlined into it), frame 1 the
+     allocator, frame 2 the code that asked -- which is what we want -- or
+     sp_pool_new_fresh, which that code reached by a tail call. */
   void *fr[4];
-  int n = backtrace(fr, 4);
-  return n >= 3 ? fr[2] : (n > 0 ? fr[n - 1] : NULL);
+  int n = backtrace(fr, 4), at = 2 + sp_alloc_site_skip;
+  return n > at ? fr[at] : (n > 0 ? fr[n - 1] : NULL);
 #else
   return NULL;
 #endif

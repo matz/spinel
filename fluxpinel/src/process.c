@@ -466,6 +466,7 @@ static sp_PolyArray *fx_spawn_opts(sp_RbVal opts, sp_RbVal env) {
     int done[3] = { 0, 0, 0 };
     fx_child_check(opts);
     for (int i = 0; i < 3; i++) sp_PolyArray_push(a, sp_box_int(-1));
+    sp_command_ask();
     for (int i = 0; i < 3; i++) fx_spawn_slot(opts, a, i, owned, done);
     sp_RbVal v = fx_opt_get(opts, "pgroup");
     sp_PolyArray_push(a, v.tag == SP_TAG_BOOL && v.v.i ? sp_box_int(1) : v.tag == SP_TAG_INT ? v : sp_box_nil());
@@ -666,6 +667,7 @@ static sp_int fx_fork_pid(void) {
   int pid;
   FX_UNLOCKED(pid = sp_sched_fork());
   if (pid < 0) sp_raise_cls(sp_errno_class_name(errno), strerror(errno));
+  if (pid == 0) fx_load_forked();
   return pid;
 }
 

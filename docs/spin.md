@@ -111,6 +111,10 @@ available, by printed instructions otherwise, or pushed directly with
 
 ### One version, one spelling
 
+A dependency's name and version spell letters, digits and `_ . + -` (a version also `~`, past its first character): they name
+directories in the cache and in `vendor/packages/`, and `spin` refuses other
+characters.
+
 Versions are compared field by field as numbers, with the shorter side padded
 with zeros, so `0.1` and `0.1.0` are the **same version** to every constraint --
 and so are `2026.9.8` and `2026.09.08`. Publishing both would put one version
@@ -264,7 +268,9 @@ Fetched packages live in a shared cache (`$XDG_CACHE_HOME/spin/packages/`),
 named by version and commit, so projects pinning different commits of one version share
 it. `spin vendor` copies the resolved tree into
 `vendor/packages/` for hermetic builds; with `SPIN_OFFLINE=1`, resolution uses
-only the cache and `vendor/` -- nothing touches the network.
+only the cache and `vendor/` -- nothing touches the network. A path dependency
+is still read from its path; when that directory is empty, the one copy of it in
+`vendor/packages/` is used.
 
 ## Tests
 

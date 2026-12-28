@@ -1027,3 +1027,114 @@ char *order_dump(Compiler *c) {
   return out.p;
 }
 
+/* A value of a kind whose builtin methods run no Ruby code of the
+   program's: numbers, Strings, Symbols, their ranges and typed Arrays. A
+   Proc, an object, a boxed value or a container of them may call back into
+   the program (an element's #==, #to_s, #<=>). */
+int ty_runs_no_code(TyKind t) {
+  switch (t) {
+    case TY_NIL: case TY_INT: case TY_BIGINT: case TY_FLOAT: case TY_STRING:
+    case TY_SYMBOL: case TY_BOOL: case TY_RANGE: case TY_FLOAT_RANGE:
+    case TY_STR_RANGE: case TY_INT_ARRAY: case TY_FLOAT_ARRAY: case TY_STR_ARRAY:
+      return 1;
+    default:
+      return 0;
+  }
+}
+
+/* Can evaluating this subtree store a new value into an ivar, a class
+   variable or a global? A write to one does, and so can anything that runs
+   Ruby code the subtree does not show -- a user method, a yield, a super.
+   A call that runs none (order_call_runs_no_code) cannot, recursively;
+   every other call counts, conservatively. */
+int node_may_reassign_state(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_NONE) return 0;
+  if (k == NK_YieldNode || k == NK_SuperNode || k == NK_ForwardingSuperNode) return 1;
+  if ((nt_is_var_write_kind(k) && !nt_is_lvar_only_write_kind(k)) ||
+      k == NK_InstanceVariableTargetNode || k == NK_ClassVariableTargetNode || k == NK_GlobalVariableTargetNode)
+    return 1;
+  if (k == NK_CallNode) {
+    MtabMark mt_was = mtab_push_in(c, id);   /* (the call's question, asked by a walk of its parent) */
+    int runs_code = !order_call_runs_no_code(c, id);
+    mtab_pop(c, mt_was);
+    if (runs_code) return 1;
+  }
+  return -1;
+}
+
+int subtree_may_reassign_state(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (id < 0) return 0;
+  int own = node_may_reassign_state(c, id);
+  if (own >= 0) return own;
+  int nr = nt_num_refs(nt, id);
+  for (int i = 0; i < nr; i++)
+    if (subtree_may_reassign_state(c, nt_ref_at(nt, id, i))) return 1;
+  int na = nt_num_arrs(nt, id);
+  for (int i = 0; i < na; i++) {
+    int n = 0;
+    const int *ids = nt_arr_at(nt, id, i, &n);
+    for (int j = 0; j < n; j++)
+      if (subtree_may_reassign_state(c, ids[j])) return 1;
+  }
+  return 0;
+}
+
+/* A builtin operator over scalars (`x + i`, `n < 3`) computes a value and
+   touches nothing reachable, so no sibling argument can observe when it ran.
+   It is a CallNode all the same, and counting it as an effect sequenced
+   `cell_get(cells, x + ix, y + iy)` into temps for an ordering nobody can
+   see -- 12% on the life benchmark. Gated on both the result and the
+   receiver being scalar, so a user class's own `+` and `Array#<<` are
+   effects as before. */
+int call_is_scalar_op(Compiler *c, int id) {
+  static const char *const OPS[] = {
+    "+","-","*","/","%","**","<",">","<=",">=","==","!=","<=>","&","|","^","<<",">>", NULL };
+  const char *nm = nt_str(c->nt, id, "name");
+  if (!nm) return 0;
+  int hit = 0;
+  for (int i = 0; OPS[i] && !hit; i++) if (sp_streq(nm, OPS[i])) hit = 1;
+  if (!hit) return 0;
+  if (nt_ref(c->nt, id, "block") >= 0) return 0;
+  int recv = nt_ref(c->nt, id, "receiver");
+  if (recv < 0) return 0;
+  TyKind rt = repr_as_ty(c, recv), vt = repr_as_ty(c, id);
+  int scalar_r = (rt == TY_INT || rt == TY_FLOAT || rt == TY_BOOL);
+  int scalar_v = (vt == TY_INT || vt == TY_FLOAT || vt == TY_BOOL);
+  return scalar_r && scalar_v;
+}
+
+/* call_is_scalar_op asks the receiver and the result, not the operand. An
+   Integer's or a Float's operator hands an operand of another class to that
+   operand's own coerce, to_int or ==, the program's code, so a reader asks
+   one of these too. */
+/* ...whose one operand is a number or a boolean: what a plain C value and a
+   format argument take, with no conversion that could allocate. */
+int scalar_op_over_scalars(Compiler *c, int id) {
+  int ac = 0;
+  const int *av = nt_call_args(c->nt, id, &ac);
+  TyKind t = ac == 1 ? repr_as_ty(c, av[0]) : TY_UNKNOWN;
+  return call_is_scalar_op(c, id) && (t == TY_INT || t == TY_FLOAT || t == TY_BOOL);
+}
+
+/* ...of Integers and Floats alone, the receiver and every operand: the
+   operators the pure-argument walks take (arg_runs_nothing). */
+int scalar_op_over_numbers(Compiler *c, int id) {
+  if (!call_is_scalar_op(c, id) || repr_as_ty(c, nt_ref(c->nt, id, "receiver")) == TY_BOOL) return 0;
+  int ac = 0;
+  const int *av = nt_call_args(c->nt, id, &ac);
+  for (int i = 0; i < ac; i++)
+    if (repr_as_ty(c, av[i]) != TY_INT && repr_as_ty(c, av[i]) != TY_FLOAT) return 0;
+  return 1;
+}
+
+/* ...whose operand reaches no method of the program's: `1 << obj` runs
+   obj.to_int and `1 | obj` obj.coerce, the calls the implicit-call table
+   names, when the program defines one and the operand may be its object
+   (ic_node_may_call_program). What the operand-order record and the pure
+   walk take. */
+int scalar_op_runs_no_code(Compiler *c, int id) {
+  return call_is_scalar_op(c, id) && !ic_node_may_call_program(c, id);
+}

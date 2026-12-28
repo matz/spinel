@@ -419,6 +419,10 @@ int cplan_missing_value_method(Compiler *c, int id, TyKind rt, const char *name)
    the final one (a `public :sym` that follows does not count)? Not where the
    record cannot tell it. */
 int cplan_reopen_def_public(Compiler *c, int site, int mi, const char *sym);
+/* How does public_method capture id close sym on a value of class cls, whose def of it is mi? SP_VIS_PRIVATE or
+   SP_VIS_PROTECTED where the table's answer is the run's, CP_CLOSED_RUN where only the cells tell it (a word or a def
+   that may not have run), 0 where it is public. */
+int cplan_capture_arm_closed(Compiler *c, int id, int cls, int mi, const char *sym);
 /* Visibility of a program definition or declaration on this builtin's
    lookup path at the capture, or -1 for no known override. */
 int cplan_capture_builtin_vis(Compiler *c, int site, const char *cls, const char *sym);
@@ -849,6 +853,9 @@ const BuiltinClassOp *cplan_builtin_class_row(Compiler *c, int id, const char *c
    (Compiler.rt_identity_per_eval). ci -1: does the
    program have any such class? */
 int cplan_rt_site(const Compiler *c, int ci);
+/* Do the presence flags of the program's classes hold the order they were made in, so Class#subclasses lists them
+   newest first (g_cgp.subclass_order)? */
+int cplan_subclass_order(Compiler *c);
 /* ...is ci or a class below it one (ClassInfo.rt_family)? */
 int cplan_rt_family(const Compiler *c, int ci);
 /* What a Class.new or Module.new evaluated more than once answers
@@ -2208,6 +2215,8 @@ typedef enum {
      PB_ENUM_PROC serves walk inline at the call (cplan_each_split) */
   PB_ENUM_INLINE,
   PB_IO_IOCTL,
+  /* fcntl, sysseek, flock or advise of a boxed IO beside a program's own */
+  PB_IO_DESC,
   PB_NFAMILIES
 } PolyFamily;
 
@@ -2850,6 +2859,11 @@ int cplan_root_closed(Compiler *c, int id, int *vis);
    Kernel reopening on a builtin method of Object's or Kernel's that no program method of the name stands before?
    It raises CRuby's NoMethodError, 'private method ... called for' the receiver (emit_root_word_refusal). */
 int cplan_root_word_closed(Compiler *c, int id);
+/* The program's classes whose instances refuse call id, on a boxed explicit receiver, though they have no method of the
+   name but the builtin's: one a `private :name` word of the class (or of one above it) closed, or one it undefined
+   (gone[i] 1), where the word surely ran before the call. Into out[0..cap), their number. The builtin arms of such a
+   call answer by the value and ask no class (emit_boxed_word_refusal). */
+int cplan_boxed_word_classes(Compiler *c, int id, int *out, char *gone, int cap);
 /* The same with mm_aside set: a method_missing of the program's does not leave the call alone, as the split that
    hands the call to it (desugar_missing_method_calls) asks. */
 int cplan_root_word_closed_x(Compiler *c, int id, int mm_aside);
@@ -3354,6 +3368,22 @@ int cplan_bare_kernel(Compiler *c, int id);
    A caller switches on the answer. */
 typedef enum { KF_NONE, KF_TOP, KF_MISS, KF_ALL, KF_SOME, KF_HELD } KernelFn;
 KernelFn cplan_kernel_fn(Compiler *c, int id, const char *name, int iec, int emc);
+
+/* What `block_given?` call `id` (bare or `self.block_given?`, no arguments)
+   answers with over the selves it may have in the current context (iec/emc),
+   as cplan_kernel_fn reads them:
+     KF_ALL   Kernel's on every one: not a class's, subclass's, top-level or
+              mixed-in definition, not undefined, not a blank slate without
+              Kernel. Only then may a caller fold the call away (safe
+              navigation and a block argument it rejects itself)
+     KF_MISS, KF_SOME  not Kernel's on any, on some, of the selves listed
+     KF_HELD  the selves cannot be listed and a class of the program has the
+              name, or its undef: no fold, and the call is still made
+     KF_NONE  no such call */
+KernelFn cplan_kernel_block_given(Compiler *c, int id, int iec, int emc);
+/* The same where the call stands in the tree, with no emission to ask of: the
+   typing folds a `block_given?` arm away where this is KF_ALL, as the emitter does. */
+KernelFn cplan_kernel_block_given_in_tree(Compiler *c, int id);
 /* Does a bare output call `id` (puts, print, p, pp, printf, warn, putc) reach
    Kernel rather than a method on self's chain, an undef, a top-level def, or
    an Object/main mixin? */
@@ -3750,6 +3780,9 @@ void cplan_send_arity_free(CplanSendArity *p);
    SP_VIS_PUBLIC. Caller frees. */
 typedef struct { int cls, singleton, mi, expected, vis; } CplanSendTarget;
 CplanSendTarget *cplan_send_arity_targets(Compiler *c, int id, const CplanSendArity *p, const char *name, int *n);
+/* Whether a dynamic send's receiver may be an OpenStruct whose missing-member
+   dispatch should run before raising NoMethodError. */
+int cplan_send_may_ostruct(Compiler *c, int recv);
 
 /* Guard cell numbers gating class `ci`'s singleton-ancestry membership in
    module `mod` via method-body `extend`: returns 0 if `ci` (or a superclass)
@@ -3912,6 +3945,9 @@ int cplan_class_builtin_has(Compiler *c, int ci, const char *name);
    has run. decl: the word stands as a declaration of a class's body (a bare statement), which tests no name the table does not find
    that some code makes: the record cannot place its provider, a mixin or an attribute under a condition or in a block */
 int cplan_word_elem_presence(Compiler *c, int id, int k, int vcid, const char *mn, int builtin, int decl, CplanPresArm *out);
+/* Does call id, a visibility word, surely run on main: at the top level, or in blocks there that keep its self, a
+   builtin's or one given to a method of the program's that only yields to it or calls it (elab_name_keeps_block_self)? */
+int cplan_word_runs_on_main(Compiler *c, int id);
 /* Has Object surely no method mn anywhere in the program, so that a visibility word of main (`private :nosuch`) raises NameError? */
 int cplan_main_word_name_absent(Compiler *c, const char *mn);
 /* Is call id (receiverless or on self, no block) of a Module method that no route took (no class method of the
@@ -4116,6 +4152,23 @@ typedef struct { int cls; const char *name; int ans; } CplanLaterWord;
 int cplan_query_later_words(Compiler *c, int id, int ci, int mask, CplanLaterWord **out);
 /* Is class method `nm` of class cls a module's alias, bound to the class's copy (alias_sg 2)? */
 int cplan_module_alias_bound(const Compiler *c, int cls, const char *nm);
+/* The initialize a `super` from the initialize of exception class `ci` reaches
+   among reopened builtin exception classes, or -1. */
+int exc_super_reopen_initialize(Compiler *c, int ci);
+/* Exception-only readers (`tag`, `reason`, `exit_value`) when no program method
+   or `method_missing` shares the name. */
+int exc_own_acc(Compiler *c, const char *name);
+/* True if any reachable user exception subclass or reopen overrides #message /
+   #to_s, #inspect, or returns a non-String from #message / #to_s. */
+int exc_has_user_msg_override(Compiler *c);
+int exc_has_user_inspect(Compiler *c);
+int exc_has_nonstring_msg_override(Compiler *c);
+/* 1 when class `cid` or an ancestor unconditionally includes/prepends `mod`. */
+int class_includes_module(Compiler *c, int cid, int mod);
+/* Reopened builtin-primitive class predicate and cached class-id lists. */
+int class_is_prim_reopen(Compiler *c, int k);
+const int *comp_prim_reopen_classes(Compiler *c, int *n);
+const int *comp_exc_subclasses(Compiler *c, int *n);
 /* Is class method `nm` of class cls (its own alone with own) defined only by defs that never run: each written in
    the body of a top-level method nothing calls, with no alias or accessor of the name. A list made after the
    analysis leaves such a name out, which no version cell of it says is live */
@@ -4200,6 +4253,16 @@ int call_is_cmethod_class_name(Compiler *c, int id);
    CT_NOFACE to omit visibility faces); `ml`, when non-NULL, receives the
    lookup metadata. Returns the scope index, or -1 for none. */
 int cplan_method_target(Compiler *c, int id, int cls, const char *name, unsigned flags, MethodLookup *ml);
+/* Number of distinct implementations of call `call`'s `name` across cid's
+   subtree (cid + all descendants). */
+int dispatch_impl_count(Compiler *c, int call, int cid, const char *name);
+/* Is proc-form clone `s` one some call can reach? */
+int proc_form_live(Compiler *c, int s);
+/* The scope whose function a call of method mi with no block runs where the
+   call is not spliced in: mi, a yielding one's live proc-form clone, or -1. */
+int scope_unspliced_fn(Compiler *c, int mi);
+int scope_needs_proc_form(Compiler *c, int s);
+int scope_has_callable_symbol(Compiler *c, int s);
 /* Does call `id` reach a method of `name` on class `cls` under the lookup
    `flags` (cplan_method_target >= 0)? */
 int cplan_has_method(Compiler *c, int id, int cls, const char *name, unsigned flags);
@@ -4339,6 +4402,10 @@ typedef struct {
   int mi;
   int def_class;
 } CplanClassHook;
+/* The method a run-time switch's row of class ci calls for `name`: the entry
+   over the versions of ci's chain (cplan_hook_entry), which runs the one that
+   stands when the row runs, where one is made, else h, the table's */
+CplanClassHook cplan_live_hook(Compiler *c, int ci, const char *name, CplanClassHook h);
 
 /* Core runtime protocol hooks (`to_io`, `succ`, Range linear `to_int`, `write`,
    operator/comparison/hash hooks, plain `[]=` absence, `attr_reader :hash`). */
@@ -4347,6 +4414,17 @@ CplanClassHook cplan_succ_hook(Compiler *c, int k);
 CplanClassHook cplan_unary_hook(Compiler *c, int k, const char *name);
 int cplan_range_linear_hook(Compiler *c, int k, CplanClassHook *out);
 CplanClassHook cplan_write_hook(Compiler *c, int k);
+/* Does the program take conversion `name` away from an instance of cls (remove_method, undef_method, undef) somewhere? */
+int cplan_conv_taken_away(Compiler *c, int cls, const char *name);
+/* ...and may the conversion of operand op at site meet an instance of cls with no such method then: it stands in a body
+   that runs both before and after? The run-time conversion, which tests the version that stands, answers for it. */
+int cplan_conv_may_lack(Compiler *c, int site, int op, int cls, const char *name);
+/* The versions of class k's #write, where a program that stores its objects in $stdout or $stderr makes it more than
+   once or takes it away: each arm's method and the value its cell has while it stands, oldest first. They may take
+   different counts of arguments, which decide how a line is handed over (emit_user_write_dispatch), so no one entry
+   serves them. 0 where the table's method is the only answer (cplan_write_hook), or the record cannot order them. */
+typedef struct { int n, cell; struct { int scope, value; } arm[VER_MAX_ARMS]; } CplanWriteVersions;
+int cplan_write_versions(Compiler *c, int k, CplanWriteVersions *out);
 CplanClassHook cplan_op_hook(Compiler *c, int k, const char *op, int ar);
 int cplan_aset_plain_nomm(Compiler *c, int k);
 int cplan_hash_reader_ivar(Compiler *c, int k, int *rdcls);
@@ -4381,9 +4459,13 @@ int cplan_clamp_arg_no_range(TyKind recv, TyKind arg);
 /* Conversion, Enumerable, `dig`, `to_str`, `instance_variables_to_inspect`,
    and `to_json` protocol hooks. */
 int conv_takes_no_args(Compiler *c, int mi);
-/* Does Kernel#Hash of an object leave its #to_hash mi to the run time (sp_kernel_hash), which fills its defaults and
-   checks what it answers? Where that is known to be a Hash and no default is to fill, it is called where it stands. */
+/* Does Kernel#Hash of an object leave its #to_hash mi to the run time (sp_kernel_hash), which fills its defaults,
+   raises for a parameter that has none, and checks what it answers? Where that is known to be a Hash and there is no
+   parameter, it is called where it stands. */
 int cplan_hash_conv_at_run(Compiler *c, int mi);
+/* Does Kernel#Hash (call id) of argument arg, of type at, which has no #to_hash of its own class's, reach the program's
+   at the roots (a reopened Object's)? Not for nil and a Hash, which it answers first. */
+int cplan_hash_conv_roots(Compiler *c, int id, int arg, TyKind at);
 int conv_takes_one_arg(Compiler *c, int mi);
 /* A conversion can also reach a generated attribute reader. Its
    resolved attribute name and owner identify the field to read. */
@@ -4438,7 +4520,7 @@ RangeEachPlan cplan_range_each(Compiler *c, int id);
    and frees arms after synthesizing the helpers. */
 typedef struct {
   int n, cell;
-  int lacks;   /* 1 + the class whose object a call may meet before the first version is made, 0 for none */
+  int lacks;   /* 1 + the class whose object a call may meet before the first version is made, or once it is taken away; 0 for none */
   struct { int scope, value; } *arms;
 } RangeEachVersions;
 void cplan_range_each_versions(Compiler *c, int ci, RangeEachVersions *out);
@@ -4519,4 +4601,12 @@ int cplan_own_def_before(Compiler *c, int cls, const char *name, int call_node);
 /* Does self at bare call `call` (the operand of `defined?`) have method `name`
    defined directly on a reopened Object (including private)? */
 int cplan_defined_object_method(Compiler *c, int call, const char *name);
+
+/* Does any program class define instance method, reader, writer, or native
+   binding `qm`? */
+int any_class_defines(Compiler *c, const char *qm);
+
+/* Does the program give a Hash a default block anywhere (`Hash.new { }`,
+   `default_proc=`)? Only such a Hash runs code on a missing key. */
+int prog_has_hash_default_block(Compiler *c);
 #endif

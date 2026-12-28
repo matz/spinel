@@ -582,7 +582,7 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
     extern const char *sp_file_realdirpath(const char *path);
     const char *path = fx_path_arg(argv[0]);
     SP_GC_ROOT_STR(path);
-    if (argc == 2 && argv[1].tag != SP_TAG_NIL && !sp_file_absolute_path_p(path)) {
+    if (argc == 2 && argv[1].tag != SP_TAG_NIL && !fx_path_abs(path)) {   /* (a root, "/x" on Windows too) */
       const char *dir = fx_path_arg(argv[1]);
       SP_GC_ROOT_STR(dir);
       path = sp_sprintf("%s/%s", dir, path);

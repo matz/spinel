@@ -380,7 +380,9 @@ static void mark_subclass_presence_read(Compiler *c, const char *rn) {
   for (int k = 0; k < c->nclasses; k++) {
     ClassInfo *ci = &c->classes[k];
     if (ci->def_node < 0 || ci->is_singleton_of || is_builtin_reopen(ci->name)) continue;
-    int sn = nt_kind(nt, ci->def_node) == NK_ClassNode ? class_def_super(nt, ci->def_node) : -1;
+    /* (a header, or a write of `Class.new(Base)`: the list holds that class once the write has run) */
+    NodeKind dk = nt_kind(nt, ci->def_node);
+    int sn = dk == NK_ClassNode || dk == NK_ConstantWriteNode || dk == NK_ConstantPathWriteNode ? class_def_super(nt, ci->def_node) : -1;
     if (sn < 0) continue;
     const char *pn = nt_str(nt, sn, "name");
     if (rn && !(pn && sp_streq(pn, rn))) continue;
@@ -531,9 +533,6 @@ typedef struct { int call, owner; const char *leaf; } CrCall;
 static int cr_name_cmp(const void *a, const void *b) {
   return strcmp(((const CrName *)a)->leaf, ((const CrName *)b)->leaf);
 }
-static int cr_str_cmp(const void *a, const void *b) {
-  return strcmp(*(const char *const *)a, *(const char *const *)b);
-}
 static CrName *cr_find(CrName *names, int nn, const char *leaf) {
   CrName key = { .leaf = leaf };
   return bsearch(&key, names, (size_t)nn, sizeof *names, cr_name_cmp);
@@ -635,7 +634,7 @@ static void an_const_removals(Compiler *c) {
     SP_VEC_ENSURE(supers, scap, nsup + 1, 8);
     supers[nsup++] = const_key_leaf(sn);
   }
-  if (nsup) qsort(supers, (size_t)nsup, sizeof *supers, cr_str_cmp);
+  if (nsup) qsort(supers, (size_t)nsup, sizeof *supers, sp_str_ptr_cmp);
   int known = cr_uses(c, names, nn);
   for (int i = 0; i < ncalls && known; i++) {
     int owner = calls[i].owner;
@@ -646,7 +645,7 @@ static void an_const_removals(Compiler *c) {
     if (owner >= 0 && !comp_class_is_module(c, &c->classes[owner])) {
       const char *on = class_ruby_name(c, owner);
       const char *ol = on ? const_key_leaf(on) : NULL;
-      if (any_super || (nsup && (!ol || bsearch(&ol, supers, (size_t)nsup, sizeof *supers, cr_str_cmp)))) continue;
+      if (any_super || (nsup && (!ol || bsearch(&ol, supers, (size_t)nsup, sizeof *supers, sp_str_ptr_cmp)))) continue;
     }
     c->consts[at].const_early = 1;
     c->consts[at].const_removed = 1;
@@ -952,6 +951,27 @@ static int header_in_deferred_body(Compiler *c, int node) {
   }
   return 0;
 }
+/* May the header node raise ahead of making its class, with the program going on after it: does it name a superclass
+   the program's own condition may leave unmade (`class Kid < Base`, Base autoloaded or opened under an if), under a
+   begin with a rescue in its file, or in a file another one loads? */
+static int header_super_may_raise(Compiler *c, int node) {
+  static int depth;
+  const NodeTable *nt = c->nt;
+  int sup = node >= 0 && nt_kind(nt, node) == NK_ClassNode ? nt_ref(nt, node, "superclass") : -1;
+  if (sup < 0 || !nt_is_const_ref_kind(nt_kind(nt, sup)) || depth >= 16) return 0;
+  const int *par = comp_parent_map(c);
+  int caught = 0;
+  for (int p = par[node]; p >= 0 && !caught; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    caught = k == NK_RescueModifierNode || (k == NK_BeginNode && nt_ref(nt, p, "rescue_clause") >= 0) ||
+             (k == NK_ProgramNode && p != nt_root(nt, 0));
+  }
+  if (!caught) return 0;
+  depth++;
+  int may = an_class_needs_presence(c, const_node_class_index(c, sup));
+  depth--;
+  return may;
+}
 int an_class_needs_presence(Compiler *c, int ci) {
   if (ci < 0 || ci >= c->nclasses) return 0;
   /* A builtin already exists; a later header only reopens it. */
@@ -969,6 +989,7 @@ int an_class_needs_presence(Compiler *c, int ci) {
   if (node >= 0 && nt_kind(c->nt, node) == NK_ConstantWriteNode && (class_def_record(c->nt, node) >= 0 || elab_point_may(c, node))) return 1;
   if (node >= 0 && nt_is_class_or_mod_kind(nt_kind(c->nt, node)) && header_under_branch(c, node)) return 1;
   if (node >= 0 && nt_is_class_or_mod_kind(nt_kind(c->nt, node)) && header_in_deferred_body(c, node)) return 1;
+  if (header_super_may_raise(c, node)) return 1;
   return c->classes[ci].path_ns || header_in_unplaced_file(c, ci);
 }
 /* A class of the program's own that only plain headers (`class K`, `module
@@ -1088,7 +1109,7 @@ static int class_presence_at(Compiler *c, int id, int ci, int plain, int program
        method or a proc made before it), or after one that may not have run
        (under a condition), asks its flag */
     LoadPoint rp = elab_point_from(c, id);
-    return rp.region >= 0 && (elab_point_may(c, def) || header_in_block(c, def) || elab_cmp(rp, elab_point_of(c, def)) != PROG_AFTER) ? ci + 1 : 0;
+    return rp.region >= 0 && (elab_point_may(c, def) || header_in_block(c, def) || header_super_may_raise(c, def) || elab_cmp(rp, elab_point_of(c, def)) != PROG_AFTER) ? ci + 1 : 0;
   }
   /* a read the record places after the write completes reads the class,
      unless the write may not have run (under a condition, in a file loaded
@@ -1266,7 +1287,9 @@ int an_const_read_is_value(Compiler *c, int id) {
 
      - the write is a plain statement of the top level or of a module or class body there, and the one thing in the
        program that binds the name (a second write, `||=`, or `class K` leaves every read as written);
-     - the value is a builtin class, or an alias found the same way, and no body defines a constant of the class's name;
+     - the value is a builtin class, or an alias found the same way, and no body defines a constant of the class's name
+       (one inside another class, `P = Enumerator::Product`, is of those bca_nested lists, and only P.new and P === x
+       are calls on it);
      - the read comes after the write in the program's text, and names the constant from inside the body that
        holds it, or by its path (`M::K`), or anywhere for one of the top level. */
 typedef struct { const char *holder; const char *cls; } BcaAlias;   /* the path of the body that holds it, "" the top level */
@@ -1281,7 +1304,15 @@ typedef struct {
   int def_body;        /* the body of the last def it entered */
   char **path; int npath, path_cap;   /* the paths of the bodies the walk is inside, NULL one it cannot name */
   char **kept; int nkept, kept_cap;   /* every path made, freed at the end: an alias names one as its holder */
+  int *nested; int nnested, nested_cap;   /* the reads to spell as a path, which takes a new node: after the walk */
 } Bca;
+
+/* The builtin classes inside another one whose `new` is known by the path written, or NULL */
+static const char *bca_nested(const char *path) {
+  static const char *const paths[] = { "Enumerator::Product", "Enumerator::Chain", "File::Stat", NULL };
+  for (int i = 0; paths[i]; i++) if (sp_streq(path, paths[i])) return paths[i];
+  return NULL;
+}
 
 /* the name a node binds as a constant, or NULL */
 static const char *bca_binds(const NodeTable *nt, int id) {
@@ -1382,12 +1413,34 @@ static const char *bca_alias_of(Bca *b, int id) {
   return bca_has(&b->bound, buf) && !bca_has(&b->inner, buf) ? a->cls : NULL;
 }
 
+/* Does the program bind nm inside a body or by a path (`File::Stat = x`)? One of the top level is another constant
+   than a nested class of that name. */
+static int bca_bound_in_body(const Bca *b, const char *nm) {
+  const NodeTable *nt = b->c->nt;
+  if (bca_has(&b->inner, nm)) return 1;
+  for (int i = ani_first(&b->bound, nm); i < b->bound.n && sp_streq(b->bound.e[i].name, nm); i++) {
+    int id = b->bound.e[i].v, p = nt_ref(nt, id, "constant_path");
+    switch (nt_kind(nt, id)) {
+    case NK_ClassNode: case NK_ModuleNode: if (nt_kind(nt, p) != NK_ConstantReadNode) return 1; break;
+    case NK_ConstantPathTargetNode: case NK_ConstantPathWriteNode: case NK_ConstantPathOrWriteNode:
+    case NK_ConstantPathAndWriteNode: case NK_ConstantPathOperatorWriteNode: return 1;
+    default: break;
+    }
+  }
+  return 0;
+}
+
 /* The builtin class a write's value names: by its own name, or through an alias */
 static const char *bca_value_class(Bca *b, int v) {
   const NodeTable *nt = b->c->nt;
   const char *al = bca_alias_of(b, v);
   char buf[512];
   if (al || !nt_is_const_ref_kind(v >= 0 ? nt_kind(nt, v) : NK_NONE) || !bca_path(nt, v, buf, sizeof buf)) return al;
+  const char *in = bca_nested(buf);
+  if (in) {
+    *strstr(buf, "::") = 0;
+    return bca_has(&b->inner, buf) || bca_bound_in_body(b, nt_str(nt, v, "name")) ? NULL : in;
+  }
   return is_builtin_class_name(buf) && !strstr(buf, "::") && !bca_has(&b->inner, buf) ? nt_str(nt, v, "name") : NULL;
 }
 
@@ -1435,6 +1488,7 @@ static int bca_superclass(Bca *b, int sup) {
    left there. (Any other call that is refused is refused as it is emitted, and raises: emit_call_builtin_split_arm.) */
 static int bca_takes(Bca *b, int id, const char *cls, int stmt) {
   const NodeTable *nt = b->c->nt;
+  if (strstr(cls, "::")) return sp_streq(nt_str(nt, id, "name"), "new") || sp_streq(nt_str(nt, id, "name"), "===");
   int rec = sp_streq(cls, "Struct") || sp_streq(cls, "Data"), mod = sp_streq(cls, "Module");
   if (sp_streq(cls, "Complex")) {   /* (rect and polar read their parts one by one) */
     int cn = 0; const int *cv = nt_call_args(nt, id, &cn);
@@ -1471,6 +1525,16 @@ static void bca_retarget(Bca *b, int id) {
   const char *cls = bca_alias_of(b, id);
   NodeTable *nt = (NodeTable *)b->c->nt;
   if (!cls) return;
+  if (strstr(cls, "::")) {
+    if (b->nnested == b->nested_cap) {
+      b->nested_cap = b->nested_cap ? b->nested_cap * 2 : 8;
+      b->nested = sp_xrealloc(b->nested, (size_t)b->nested_cap * sizeof *b->nested);
+    }
+    nt_node_set_str(nt, id, "name", cls);
+    b->nested[b->nnested++] = id;
+    b->changed = 1;
+    return;
+  }
   if (nt_kind(nt, id) == NK_ConstantPathNode) {
     nt_node_set_ref(nt, id, "parent", -1);
     nt_node_set_type(nt, id, "ConstantReadNode");
@@ -1553,7 +1617,25 @@ static void bca_walk(Bca *b, int id, int plain) {
     if (nt_ref(nt, id, "block") < 0) nt_node_set_int(nt, id, "alias_recv", 1);
   }
   int an = 0; const int *av = nt_call_args(nt, id, &an);
-  if (an == 1 && is_kind_query(cn)) bca_retarget(b, av[0]);
+  if (an == 1 && is_kind_query(cn)) {
+    const char *kc = bca_alias_of(b, av[0]);
+    if (kc && !strstr(kc, "::")) bca_retarget(b, av[0]);
+  }
+}
+/* `P` read as `Enumerator::Product`, whose whole path bca_retarget left as the name */
+static void bca_spell_nested(Bca *b) {
+  NodeTable *nt = (NodeTable *)b->c->nt;
+  for (int i = 0; i < b->nnested; i++) {
+    int id = b->nested[i], up = nt_new_node(nt, "ConstantReadNode");
+    char outer[64];
+    const char *path = nt_str(nt, id, "name"), *sep = strstr(path, "::"), *in = bca_nested(path);
+    snprintf(outer, sizeof outer, "%.*s", (int)(sep - path), path);
+    nt_node_set_str(nt, up, "name", outer);
+    nt_node_set_type(nt, id, "ConstantPathNode");
+    nt_node_set_ref(nt, id, "parent", up);
+    nt_node_set_str(nt, id, "name", strstr(in, "::") + 2);
+  }
+  free(b->nested);
 }
 
 int desugar_builtin_class_alias_reads(Compiler *c) {
@@ -1597,6 +1679,7 @@ int desugar_builtin_class_alias_reads(Compiler *c) {
   }
   ani_sort(&b.cand);
   if (!hidden && n) bca_walk(&b, nt->root_id, 1);
+  bca_spell_nested(&b);
   for (int i = 0; i < b.nkept; i++) free(b.kept[i]);
   free(b.kept); free(b.path); free(b.alias);
   ani_free(&b.bound); ani_free(&b.inner); ani_free(&b.cand);

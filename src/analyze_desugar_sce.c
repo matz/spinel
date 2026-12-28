@@ -8,7 +8,7 @@
 #include "value_pos.h"
 #include "value_origin.h"
 #include "call_plan.h"
-#include "codegen_internal.h"
+#include "sp_buf.h"
 #include "sp_strtab.h"
 #include "implied_calls.h"
 #include "method_table_check.h"
@@ -717,8 +717,7 @@ static Compiler *sce_enter(Compiler *c) { Compiler *was = g_sce_c; g_sce_c = c; 
    of one, desugar_self_const_get), or NULL */
 static const char *sce_getter_of(const char *name) {
   if (!name) return NULL;
-  if (!strncmp(name, "__spinel_cg_", 12)) return name + 12;
-  return !strncmp(name, "__spinel_cgp_", 13) ? name + 13 : NULL;
+  return !strncmp(name, "__spinel_cgi_", 13) ? NULL : scg_getter_const(name);
 }
 /* Does read `id` of a constant hand the list itself on: `NAMES.to_a`, or an `each` / `each_with_index` whose
    value something reads (`NAMES.each { }.clear`, `(if t; NAMES.each { }; end).clear`)? A change may then come
@@ -1022,13 +1021,13 @@ static int splat_names_family(const NodeTable *nt, const char *nm) {
 }
 /* the `*NAME` arguments of attr calls in the program: reads of NAME that
    leave the Array as it is. One already spelled out stays in the table, cut
-   off from the call (marked attr_splat_done). */
-static int attr_splat_reads(const NodeTable *nt, const char *name) {
+   off from the call (recorded in splat_done). */
+static int attr_splat_reads(const NodeTable *nt, const SpBitset *splat_done, const char *name) {
   int n = 0;
   NtKindIter sp = nt_kind_iter_begin(nt, NK_SplatNode);
   while (nt_kind_iter_next(&sp)) {
     int e = nt_ref(nt, sp.id, "expression");
-    if (nt_int(nt, sp.id, "attr_splat_done", 0) && e >= 0 && sp_streq(nt_str(nt, e, "name"), name)) n++;
+    if (sp_bits_test(splat_done, sp.id) && e >= 0 && sp_streq(nt_str(nt, e, "name"), name)) n++;
   }
   nt_kind_iter_close(&sp);
   NtKindIter it = nt_kind_iter_begin(nt, NK_CallNode);
@@ -1107,7 +1106,7 @@ static int sce_local_elems(const NodeTable *nt, int body, int before, const char
 /* the call's arguments with each `*CONST` / `*local` spelled out, or -1
    (marked); body and i: the class body and the statement the names are
    looked up before */
-static int attr_splat_expand(NodeTable *nt, SceConsts *x, int body, int i, int st) {
+static int attr_splat_expand(NodeTable *nt, SceConsts *x, SpBitset *splat_done, int body, int i, int st) {
   int args = nt_ref(nt, st, "arguments"), an = 0;
   const int *av0 = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
   int *av = (int *)malloc(sizeof(int) * (size_t)(an > 0 ? an : 1));
@@ -1123,7 +1122,7 @@ static int attr_splat_expand(NodeTable *nt, SceConsts *x, int body, int i, int s
     const char *ln = ek == NK_LocalVariableReadNode ? nt_str(nt, e, "name") : NULL;
     const char **els = NULL;
     /* (or the literal itself, `*%w[a b]`: a fresh Array no one else holds) */
-    int en = cn ? sce_const_elems(nt, x, body, i, cn, attr_splat_reads(nt, cn), &els) :
+    int en = cn ? sce_const_elems(nt, x, body, i, cn, attr_splat_reads(nt, splat_done, cn), &els) :
              ln ? sce_local_elems(nt, body, i, ln, &els) : ek == NK_ArrayNode ? sce_array_elems(nt, e, &els) : -1;
     if (en < 0) { ok = 0; break; }
     for (int j = 0; j < en && ok; j++) {
@@ -1134,7 +1133,7 @@ static int attr_splat_expand(NodeTable *nt, SceConsts *x, int body, int i, int s
       xc_push(&out, &no, sym);
     }
     free(els);
-    nt_node_set_int(nt, av[a], "attr_splat_done", 1);
+    sp_bits_set(splat_done, av[a]);
   }
   free(av);
   if (!any) { free(out); return 0; }
@@ -4267,6 +4266,7 @@ static int desugar_attr_const_splat_run(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
   SceConsts consts = {0};
+  SpBitset splat_done = {0};
   for (int id = 0; id < n0; id++) {
     if (!class_def_opens_frame(nt, id)) continue;
     int body = class_def_body(nt, id);
@@ -4283,7 +4283,7 @@ static int desugar_attr_const_splat_run(Compiler *c) {
           if (nt_kind(nt, ss[j]) != NK_CallNode || !splat_names_family(nt, nt_str(nt, ss[j], "name"))) continue;
           int rcv = nt_ref(nt, ss[j], "receiver");
           if (rcv >= 0 && nt_kind(nt, rcv) != NK_SelfNode) continue;
-          changed |= attr_splat_expand(nt, &consts, body, i, ss[j]);
+          changed |= attr_splat_expand(nt, &consts, &splat_done, body, i, ss[j]);
           ss = nt_arr(nt, sb, "body", &sn);
         }
         bb = nt_arr(nt, body, "body", &bn);
@@ -4298,7 +4298,7 @@ static int desugar_attr_const_splat_run(Compiler *c) {
       }
       if (nt_kind(nt, st) != NK_CallNode || !splat_names_family(nt, nt_str(nt, st, "name"))) continue;
       if (!attr_splat_recv_ok(nt, nt_ref(nt, st, "receiver"))) continue;
-      changed |= attr_splat_expand(nt, &consts, body, i, st);
+      changed |= attr_splat_expand(nt, &consts, &splat_done, body, i, st);
       bb = nt_arr(nt, body, "body", &bn);   /* new nodes may have moved the table */
     }
   }
@@ -4323,6 +4323,7 @@ static int desugar_attr_const_splat_run(Compiler *c) {
     if (computed && !attr_name_defined(nt, nt_str(nt, it.id, "name"))) nt_node_set_int(nt, it.id, "attr_name", 1);
   }
   nt_kind_iter_close(&it);
+  sp_bits_free(&splat_done);
   sce_consts_free(&consts);
   return changed;
 }
@@ -6361,11 +6362,11 @@ int cbs_path_text(const NodeTable *nt, int p, char *buf, size_t cap, int *rooted
    one (bsc_new_on_class_value). */
 static int bsc_new_on_class_value(const NodeTable *nt, int call, const char *cn) {
   int ac = 0; (void)nt_call_args(nt, call, &ac);
-  return (sp_streq(cn, "Array") || sp_streq(cn, "Hash") || (sp_streq(cn, "String") && !ac)) && nt_ref(nt, call, "block") < 0;
+  return (sp_streq(cn, "Array") || sp_streq(cn, "Hash") || sp_streq(cn, "Time") || sp_streq(cn, "Range") || (sp_streq(cn, "String") && !ac)) && nt_ref(nt, call, "block") < 0;
 }
 static int bsc_subclassed(Compiler *c, const char *cn) {
   const NodeTable *nt = c->nt;
-  if (!is_string_class_name(cn) && !sp_streq(cn, "Array") && !sp_streq(cn, "Hash")) return 0;
+  if (!is_string_class_name(cn) && !sp_streq(cn, "Array") && !sp_streq(cn, "Hash") && !sp_streq(cn, "Time") && !sp_streq(cn, "Range")) return 0;
   for (int n = comp_kind_first(c, NK_ClassNode); n >= 0; n = comp_kind_next(c, n)) {
     int sup = nt_kind(nt, n) == NK_ClassNode ? class_def_super(nt, n) : -1;
     const char *sn = sup >= 0 && nt_kind(nt, sup) == NK_ConstantReadNode ? nt_str(nt, sup, "name") : NULL;
@@ -6392,6 +6393,33 @@ static void bsc_to_const(NodeTable *nt, int n, const char *cn) {
   nt_node_reset_keep_loc(nt, n, "ConstantReadNode");
   nt_node_set_str(nt, n, "name", cn);
 }
+/* Where a Time or String subclass's instance may be self, what a question on self answers (is_a?, a case's arms, dup)
+   depends on the value's own class: self is read as a boxed value there (box_self), as one held in a variable is */
+static int bsc_box_self(NodeTable *nt, int n) {
+  if (n < 0 || nt_kind(nt, n) != NK_SelfNode || nt_int(nt, n, "box_self", 0)) return 0;
+  nt_node_set_int(nt, n, "box_self", 1);
+  return 1;
+}
+static int bsc_question_name(const char *nm) {
+  static const char *const Q[] = { "is_a?", "kind_of?", "instance_of?", "dup", "clone", NULL };
+  for (int i = 0; nm && Q[i]; i++) if (sp_streq(nm, Q[i])) return 1;
+  return 0;
+}
+static int bsc_box_questions(NodeTable *nt, int n, NodeKind k) {
+  if (k == NK_CaseNode) return bsc_box_self(nt, nt_ref(nt, n, "predicate"));
+  const char *nm = k == NK_CallNode ? nt_str(nt, n, "name") : NULL;
+  int ac = 0, r = nm ? nt_ref(nt, n, "receiver") : -1;
+  const int *av = nm ? nt_call_args(nt, n, &ac) : NULL;
+  if (nm && sp_streq(nm, "===") && r >= 0 && ac == 1) return bsc_box_self(nt, av[0]);
+  if (!bsc_question_name(nm)) return 0;
+  if (r >= 0) return bsc_box_self(nt, r);
+  int s = nt_new_node(nt, "SelfNode");
+  if (s < 0) return 0;
+  nt_node_set_int(nt, s, "node_line", nt_int(nt, n, "node_line", 0));
+  nt_node_set_int(nt, s, "node_file", nt_int(nt, n, "node_file", 0));
+  nt_node_set_ref(nt, n, "receiver", s);
+  return bsc_box_self(nt, s);
+}
 static int bsc_walk(NodeTable *nt, int n, const char *cn, int keep_bare) {
   if (n < 0) return 0;
   NodeKind k = nt_kind(nt, n);
@@ -6415,6 +6443,7 @@ static int bsc_walk(NodeTable *nt, int n, const char *cn, int keep_bare) {
       changed = 1;
     }
   }
+  if (keep_bare && (sp_streq(cn, "Time") || sp_streq(cn, "String"))) changed |= bsc_box_questions(nt, n, k);
   int nr = nt_num_refs(nt, n); int refs[64]; if (nr > 64) nr = 64;
   for (int j = 0; j < nr; j++) refs[j] = nt_ref_at(nt, n, j);
   for (int j = 0; j < nr; j++) changed |= bsc_walk(nt, refs[j], cn, keep_bare);
@@ -6447,7 +6476,9 @@ static int bsc_class_kept(const NodeTable *nt, const char *cn) {
    module's own body keeps its run-time `self.class`). */
 int desugar_included_self_class(Compiler *c, int body, const char *cn) {
   if (!cn || !bsc_builtin_one_class(cn) || bsc_class_kept(c->nt, cn)) return 0;
-  return bsc_walk((NodeTable *)c->nt, body, cn, bsc_subclassed(c, cn));
+  int changed = bsc_walk((NodeTable *)c->nt, body, cn, bsc_subclassed(c, cn));
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
 }
 
 /* Whether the program defines instance method `nm` in the reopened builtin
@@ -6464,15 +6495,9 @@ static struct {
   char *cn;
 } g_bib;
 
-static void bib_clear_hash(ANameHash *h) {
-  for (int i = 0; i < h->n; i++) free((char *)h->key[i]);
-  anh_free(h);
-  memset(h, 0, sizeof *h);
-}
-
 static void bib_reset(void) {
-  bib_clear_hash(&g_bib.mod_names);
-  bib_clear_hash(&g_bib.cls_names);
+  anh_free_owned(&g_bib.mod_names);
+  anh_free_owned(&g_bib.cls_names);
   free(g_bib.cn); g_bib.cn = NULL;
   g_bib.done_mod = g_bib.done_cls = 0;
 }
@@ -6494,7 +6519,7 @@ static int bib_user_defines(Compiler *c, const char *cn, const char *nm) {
   }
   g_bib.done_mod = c->nscopes;
   if (!g_bib.cn || !sp_streq(g_bib.cn, cn)) {
-    bib_clear_hash(&g_bib.cls_names);
+    anh_free_owned(&g_bib.cls_names);
     free(g_bib.cn); g_bib.cn = sp_xstrdup(cn);
     g_bib.done_cls = 0;
   }
@@ -6898,17 +6923,12 @@ int an_forwardable_delegator_kind(const char *nm, int *plural, int *single) {
   return 1;
 }
 
-static int fw_word_char(char ch) {
-  return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-         (ch >= '0' && ch <= '9') || ch == '_';
-}
-
 static int fw_str_method_name(const char *s, size_t n) {
   size_t e = n;
   if (e > 1 && (s[e - 1] == '?' || s[e - 1] == '!' || s[e - 1] == '=')) e--;
   if (e == 0 || (s[0] >= '0' && s[0] <= '9')) return 0;
   for (size_t i = 0; i < e; i++)
-    if (!fw_word_char(s[i]) && (unsigned char)s[i] < 0x80) return 0;
+    if (!sp_word_char(s[i]) && (unsigned char)s[i] < 0x80) return 0;
   return 1;
 }
 
@@ -6918,7 +6938,7 @@ static int fw_splat_elem_name(const char *s, size_t n) {
   size_t e = n;
   if (e > 1 && (s[e - 1] == '?' || s[e - 1] == '!' || s[e - 1] == '=')) e--;
   if (e == 0) return 0;
-  for (size_t i = 0; i < e; i++) if (!fw_word_char(s[i])) return 0;
+  for (size_t i = 0; i < e; i++) if (!sp_word_char(s[i])) return 0;
   return 1;
 }
 
@@ -6933,7 +6953,7 @@ static int fw_recv_valid(const char *s, size_t n) {
     size_t ml = n - dot - 1;
     size_t me = ml > 1 && (m[ml - 1] == '?' || m[ml - 1] == '!') ? ml - 1 : ml;
     if (me == 0 || (m[0] >= '0' && m[0] <= '9')) return 0;
-    for (size_t j = 0; j < me; j++) if (!fw_word_char(m[j])) return 0;
+    for (size_t j = 0; j < me; j++) if (!sp_word_char(m[j])) return 0;
     return fw_recv_valid(s, dot) ? 1 : 0;
   }
   size_t last = 0;
@@ -6942,7 +6962,7 @@ static int fw_recv_valid(const char *s, size_t n) {
     const char *t = s + last + 2;
     size_t tl = n - last - 2;
     if (tl == 0 || t[0] < 'A' || t[0] > 'Z') return 0;
-    for (size_t j = 0; j < tl; j++) if (!fw_word_char(t[j])) return 0;
+    for (size_t j = 0; j < tl; j++) if (!sp_word_char(t[j])) return 0;
     return fw_recv_valid(s, last) == 2 ? 2 : 0;
   }
   if (n > 2 && s[0] == ':' && s[1] == ':')
@@ -6950,7 +6970,7 @@ static int fw_recv_valid(const char *s, size_t n) {
   size_t i = s[0] == '@' ? 1 : 0, e = n;
   if (i == 0 && n > 1 && (s[n - 1] == '?' || s[n - 1] == '!')) e = n - 1;
   if (i >= e || (s[i] >= '0' && s[i] <= '9')) return 0;
-  for (size_t k = i; k < e; k++) if (!fw_word_char(s[k])) return 0;
+  for (size_t k = i; k < e; k++) if (!sp_word_char(s[k])) return 0;
   if (i == 0 && s[0] >= 'A' && s[0] <= 'Z' && e == n) return 2;
   return 1;
 }
@@ -7059,12 +7079,12 @@ static int fw_build_def(NodeTable *nt, const char *r, size_t rl, const char *met
   int ps = fw_new_at(nt, "ParametersNode", at);
   nt_node_set_ref(nt, d, "parameters", ps);
   int body;
-  if (al > 1 && als[al - 1] == '=' && fw_word_char(als[al - 2])) {
+  if (al > 1 && als[al - 1] == '=' && sp_word_char(als[al - 2])) {
     int vp = fw_new_at(nt, "RequiredParameterNode", at);
     nt_node_set_str(nt, vp, "name", "_fw_v");
     nt_node_set_arr(nt, ps, "requireds", &vp, 1);
     nt_node_set_str(nt, d, "locals", "_fw_v");
-    int target_writer = ml > 1 && meth[ml - 1] == '=' && fw_word_char(meth[ml - 2]);
+    int target_writer = ml > 1 && meth[ml - 1] == '=' && sp_word_char(meth[ml - 2]);
     body = fw_new_call(nt, fw_build_recv(nt, r, rl, at), meth, fw_new_lvar(nt, "_fw_v", at), 0, at);
     if (target_writer) nt_set_attr_write(nt, body, 1);
   } else {
@@ -7114,7 +7134,9 @@ static int fw_build_def(NodeTable *nt, const char *r, size_t rl, const char *met
     }
     if (blk) {
       int g = fw_new_at(nt, "IfNode", at);
-      nt_node_set_ref(nt, g, "predicate", fw_new_call(nt, -1, "block_given?", -1, 1, at));
+      int bg = fw_new_call(nt, -1, "block_given?", -1, 1, at);
+      nt_mark_builtin_call(nt, bg);
+      nt_node_set_ref(nt, g, "predicate", bg);
       nt_node_set_ref(nt, g, "statements", fw_new_stmts(nt, arm[1], at));
       int ge = fw_new_at(nt, "ElseNode", at);
       nt_node_set_ref(nt, ge, "statements", fw_new_stmts(nt, arm[0], at));

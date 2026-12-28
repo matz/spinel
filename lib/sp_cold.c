@@ -48,6 +48,7 @@
 #include "sp_str.h"
 #include "sp_string.h"
 #include "sp_system.h" /* sp_last_status for backtick */
+#include "sp_sched.h"  /* SP_STACK_ASK */
 #include "sp_format.h" /* sp_float_to_rational for sp_float_denominator/numerator */
 #include <sys/select.h>  /* IO.select and the IO#wait_* readiness family */
 #include <poll.h>        /* POLLIN/POLLOUT for the scheduler park behind them */
@@ -357,6 +358,22 @@ static const char *sp_file_expand_path_tilde(const char *path, const char *base,
 #endif
   if (!home) home = "";
   if (!path) path = "";
+#if defined(_WIN32)
+  /* "C:x" starts at the base when the base is on drive C, else at the
+     working directory of drive C, as in CRuby */
+  if (sp_file_path_drive_rel(path)) {
+    const char *from = NULL;
+    if (base && base[0]) {
+      const char *b = sp_file_expand_path_tilde(base, NULL, tilde);
+      if (sp_file_path_root_len(b) == 3 && (b[0] | 32) == (path[0] | 32)) from = b;
+    }
+    char *dcwd = from ? NULL : sp_w32_drive_cwd(path[0]);
+    char root[4] = { path[0], ':', '/', 0 };
+    const char *r = sp_file_expand_path_tilde(path + 2, from ? from : dcwd ? dcwd : root, 0);
+    free(dcwd); free(hbuf); free(pbuf); free(bbuf);
+    return r;
+  }
+#endif
 
   /* raw, the path made absolute before it is normalized, is the parts
      joined. A ~user is looked up, and may raise, before anything is
@@ -371,7 +388,7 @@ static const char *sp_file_expand_path_tilde(const char *path, const char *base,
     parts[0] = home; parts[1] = path + 1;
   }
 #if defined(_WIN32)
-  else if (sp_file_path_root_len(path)) {   /* "/", or a drive's "C:/" */
+  else if (sp_file_path_root_len(path)) {   /* "/", a drive's "C:/" or a share's "//server/share/" */
 #else
   else if (path[0] == '/') {
 #endif
@@ -408,13 +425,22 @@ static const char *sp_file_expand_path_tilde(const char *path, const char *base,
   free(cwd);
 
 #if defined(_WIN32)
-  /* "/x" is the current drive's: Windows has no root above the drives */
+  /* "/x" is the current drive's (or share's): Windows has no root above
+     them. A path "/x" with a base on a drive or a share is on that one, as
+     in CRuby: a drive's path with no root ("D:base") names its drive too. */
   if (raw[0] == '/' && raw[1] != '/') {
-    char *drv = sp_file_getcwd();
-    if (sp_file_path_root_len(drv) == 3) {
-      char d[3] = { drv[0], ':', 0 };
-      const char *dp[2] = { d, raw };
-      char *t = sp_file_path_cat(dp, 2);
+    int own = path[0] == '/' && base && (sp_file_path_root_len(base) > 1 || sp_file_path_drive_rel(base));
+    char *drv = own ? NULL : sp_file_getcwd();
+    const char *from = own ? base : drv;
+    size_t rn = sp_file_path_root_len(from), k = 0;
+    if (sp_file_path_drive_rel(from)) k = 2;   /* "D:" */
+    else if (rn > 1) k = rn - (SP_FILE_PATH_SEP(from[rn - 1]) ? 1 : 0);   /* "C:", "//server/share" */
+    if (k) {
+      size_t rl = strlen(raw);
+      char *t = (char *)malloc(k + rl + 1);
+      if (!t) sp_oom_die();
+      memcpy(t, from, k);
+      memcpy(t + k, raw, rl + 1);
       free(raw);
       raw = t;
     }
@@ -426,12 +452,14 @@ static const char *sp_file_expand_path_tilde(const char *path, const char *base,
      output back to where the last kept segment began: its '/', or the
      root's end. */
   size_t rawlen = strlen(raw);
-  char *out = sp_str_alloc(rawlen + 1);
+  char *out = sp_str_alloc(rawlen + 2);   /* (+1: the separator after a share's root that raw leaves out) */
   size_t olen = 0;
 #if defined(_WIN32)
-  /* a drive's root ("C:/") as it is, then the segments */
+  /* a drive's root ("C:/") or a share's ("//server/share/") as it is,
+     then the segments */
   size_t rootn = sp_file_path_root_len(raw);
-  if (rootn > 1) { memcpy(out, raw, rootn - 1); olen = rootn - 1; }
+  int share = rootn > 2 && raw[0] == '/' && raw[1] == '/';
+  if (rootn > 1) { olen = rootn - (raw[rootn - 1] == '/' ? 1 : 0); memcpy(out, raw, olen); }
   out[olen++] = '/';
   const char *p = raw + rootn;
 #else
@@ -458,6 +486,9 @@ static const char *sp_file_expand_path_tilde(const char *path, const char *base,
     }
     p = q;
   }
+#if defined(_WIN32)
+  if (share && olen == root_end) olen--;   /* a share's root alone is "//server/share" */
+#endif
   out[olen] = 0;
   sp_str_set_len(out, olen);
   free(raw);
@@ -1297,9 +1328,16 @@ static void sp_dir_glob_one(const char *pattern, const char *base, sp_StrArray *
 #if defined(_WIN32)
   size_t rootn = sp_file_path_root_len(buf);
   int absolute = rootn > 0;
-  /* the root a walk starts from: "/", or a drive's "C:/" */
-  char root[4] = "/";
-  if (rootn > 1) { memcpy(root, buf, rootn); root[rootn] = 0; root[rootn - 1] = '/'; }
+  /* the root a walk starts from: "/", a drive's "C:/", or a share's
+     "//server/share/", with slashes */
+  char root[sizeof buf + 1] = "/";
+  if (rootn > 1) {
+    size_t k = rootn;
+    memcpy(root, buf, k);
+    if (!SP_FILE_PATH_SEP(root[k - 1])) root[k++] = '/';
+    root[k] = 0;
+    for (char *c = root; *c; c++) if (*c == '\\') *c = '/';
+  }
   char *p = buf + rootn;
 #else
   int absolute = (buf[0] == '/');
@@ -2886,6 +2924,7 @@ sp_int sp_file_write(const char *path, const char *data) {SP_GC_ROOT_STR(path);S
    "not found" and the answer was "". */
 extern const char *sp_errno_class_name(int e);   /* lib/sp_exc.c: the Errno:: class for a C errno */
 const char *sp_backtick(const char *cmd) {SP_GC_ROOT_STR(cmd);
+  SP_STACK_ASK(2048);
   int via_shell = sp_cmdline_shell_p(cmd);
   char **words = NULL;
   if (!via_shell) {
@@ -4354,6 +4393,7 @@ sp_int sp_File_sysseek(sp_File *f, sp_int off, sp_int whence) {
    world while we wait, like a `blocking: true` FFI call, and the GC
    doesn't wait for us. EINTR retries instead of failing. */
 sp_RbVal sp_File_flock(sp_File *f, sp_int op) {
+  SP_STACK_ASK(2048);
   int fd = sp_io_fd_use(f);
   int r;
   if (op & LOCK_NB) {
@@ -4420,6 +4460,7 @@ int sp_io_ioctl(sp_File *f, sp_int req, sp_int n, char *buf) {
     return -1;
   }
 #endif
+  SP_STACK_ASK(2048);
   int fd = sp_io_fd_use(f);
   /* a request may wait (TIOCDRAIN), so a GC goes on without this thread, as in flock */
   int others = sp_sched_other_threads_live();
@@ -4538,20 +4579,37 @@ const char *sp_file_realdirpath(const char *path) { sp_file_path_nil(path);
   const char *p = path ? path : "";
   char buf[4096];
   if (realpath(p, buf)) return sp_sprintf("%s", buf);
+  char dir[4096];
+#if defined(_WIN32)
+  /* "\" separates too, and the directory of a name just under a root is
+     the root: that of "C:/x" is "C:/", not "C:" (the working directory of
+     drive C) */
+  size_t rootn = sp_file_path_root_len(p);
+  const char *slash = NULL;
+  for (const char *q = p + rootn; *q; q++) if (*q == '/' || *q == '\\') slash = q;
+  const char *base = slash ? slash + 1 : p + rootn;
+  if (slash) snprintf(dir, sizeof dir, "%.*s", (int)(slash == p ? 1 : slash - p), p);   /* ("\x": "\") */
+  else if (rootn) snprintf(dir, sizeof dir, "%.*s", (int)rootn, p);
+  else snprintf(dir, sizeof dir, ".");
+#else
   const char *slash = strrchr(p, '/');
   const char *base = slash ? slash + 1 : p;
-  char dir[4096];
   if (!slash) snprintf(dir, sizeof dir, ".");
   else if (slash == p) snprintf(dir, sizeof dir, "/");
   else snprintf(dir, sizeof dir, "%.*s", (int)(slash - p), p);
+#endif
   if (!realpath(dir, buf))
     sp_file_raise_errno("realpath_rec", dir);
   if (!*base || strcmp(base, ".") == 0) return sp_sprintf("%s", buf);
-  if (strcmp(buf, "/") == 0) return sp_sprintf("/%s", base);
+  /* a root ("/", or "C:/" on Windows) ends with its separator */
+  size_t bl = strlen(buf);
+  if (bl && buf[bl - 1] == '/') return sp_sprintf("%s%s", buf, base);
   return sp_sprintf("%s/%s", buf, base);
 }
 #if defined(_WIN32)
-sp_bool sp_file_absolute_path_p(const char *path) { sp_file_path_nil(path); return sp_file_path_root_len(path) > 0; }  /* "/", "C:/" */
+/* "C:/" or "//server/share": "/x" is not, as in CRuby, since it names a
+   different file on each drive */
+sp_bool sp_file_absolute_path_p(const char *path) { sp_file_path_nil(path); return sp_file_path_root_len(path) > 1; }
 #else
 sp_bool sp_file_absolute_path_p(const char *path) { sp_file_path_nil(path); return path && path[0] == '/'; }  /* (#2988) */
 #endif
@@ -4723,6 +4781,7 @@ static int sp_fifo_opened(int fd) {
    anyway. With one alive the thread sleeps until the descriptor turns
    readable (below). */
 static int sp_fifo_open_read(const char *path, int fl, int perm) {
+  SP_STACK_ASK(2048);
   if (!sp_sched_other_threads_live()) {
     /* (a trap proc runs while the open waits, and the default SIGINT /
        SIGTERM raises in it: SP_SIG_TRAPWAIT) */
@@ -4815,6 +4874,7 @@ int sp_open_fifo_aware(const char *path, int fl, int perm) {
   if (stat(path, &st) != 0 || !S_ISFIFO(st.st_mode) || (fl & O_NONBLOCK))
     return open(path, fl, (mode_t)perm);
   if ((fl & O_ACCMODE) == O_RDONLY) return sp_fifo_open_read(path, fl, perm);
+  SP_STACK_ASK(2048);
   for (int spans = 0;; spans = 1) {
     int fd = open(path, fl | O_NONBLOCK, (mode_t)perm);
     if (fd >= 0) {
@@ -5390,24 +5450,29 @@ sp_bool sp_file_zero(const char *path) { sp_file_path_nil(path);
 const char *sp_file_dirname(const char *path) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
   size_t len = strlen(path);
   while (len > 1 && SP_DIRNAME_SEP(path[len - 1])) len--;
+#if defined(_WIN32)
+  /* A drive's root ("C:/", "C:/x") or a share's ("//server/share",
+     "//server/share/x") is the dirname of the root and of a name just
+     under it, spelled as File.expand_path spells the root alone. */
+  size_t rn = sp_file_path_root_len(path), rshown = sp_file_path_root_shown(path, rn);
+#define SP_DIRNAME_ROOT() do { char *r = sp_str_alloc((sp_int)rshown); memcpy(r, path, rshown); r[rshown] = 0; return r; } while (0)
+  if (rn > 1 && len <= rn) SP_DIRNAME_ROOT();
+#endif
   const char *s = NULL;
   for (size_t i = len; i > 0; i--) if (SP_DIRNAME_SEP(path[i - 1])) { s = path + i - 1; break; }
   if (!s) {
 #if defined(_WIN32)
-    /* a drive's root ("C:/", "C://") has only the separators the loop above
-       passed over: the dirname is the root itself */
-    size_t rn = sp_file_path_root_len(path);
-    if (rn > 1) { char *r = sp_str_alloc((sp_int)rn); memcpy(r, path, rn); r[rn] = 0; return r; }
+    /* "C:x" is in the working directory of drive C: "C:." */
+    if (sp_file_path_drive_rel(path)) { char *r = sp_str_alloc(3); r[0] = path[0]; r[1] = ':'; r[2] = '.'; r[3] = 0; return r; }
 #endif
     char *r = sp_str_alloc(1); r[0] = '.'; r[1] = 0; return r;
   }
   while (s > path && SP_DIRNAME_SEP(s[-1])) s--;
-  if (s == path) { char *r = sp_str_alloc(1); r[0] = '/'; r[1] = 0; return r; }
 #if defined(_WIN32)
-  /* the separator of a drive's root ("C:/x") stays: the dirname is the root */
-  { size_t rn = sp_file_path_root_len(path);
-    if (rn > 1 && (size_t)(s - path) < rn) { char *r = sp_str_alloc((sp_int)rn); memcpy(r, path, rn); r[rn] = 0; return r; } }
+  if (rn > 1 && (size_t)(s - path) < rn) SP_DIRNAME_ROOT();
+#undef SP_DIRNAME_ROOT
 #endif
+  if (s == path) { char *r = sp_str_alloc(1); r[0] = '/'; r[1] = 0; return r; }
   size_t n = (size_t)(s - path);
   char *buf = sp_str_alloc(n);
   memcpy(buf, path, n); buf[n] = 0;
@@ -5741,6 +5806,14 @@ sp_Enumerator *sp_enum_set_insp(sp_Enumerator *e, sp_RbVal src, const char *meth
   e->insp_nargs = nargs;
   e->insp_meth = meth;
   return e;
+}
+/* e, which a blockless call on v's member Array answered, inspects as the call on v, with the arguments e shows */
+sp_Enumerator *sp_enum_over(sp_Enumerator *e, sp_RbVal v) {
+  if (!e) return e;
+  if (e->insp_meth) { sp_gc_wb((void *)e); e->insp_src = v; return e; }
+  const char *m = e->meth ? e->meth : SPL("each");
+  if (strcmp(m, "each_with_object") == 0) return sp_enum_set_insp(e, v, m, 1, e->gen_result);   /* (its memo, as it is now) */
+  return sp_enum_set_insp(e, v, m, 0, sp_box_nil());
 }
 /* Recognize the annotated materialized walks in the existing return
    dispatch; an inspect label must not turn a supported walk into an error. */
@@ -7546,7 +7619,9 @@ void sp_sig_poll_raise(void) {
   if (sp_sig_default_raiser) sp_sig_default_raiser(no);
   abort();
 }
+#ifndef SP_TLS_GROUP
 extern SP_TLS void *sp_pending_exc_obj;
+#endif
 /* The raise of the default SIGINT / SIGTERM (see sp_sig_default_handler in
    spinel_rt.h, which installs it as sp_sig_default_raiser). */
 SP_NORETURN void sp_sig_default_raise(int no) {
@@ -8029,6 +8104,7 @@ void sp_sig_threads_default(void (*raiser)(int)) {
   }
 }
 sp_RbVal sp_signal_trap(sp_RbVal sig, sp_RbVal handler) {SP_GC_ROOT_RBVAL(sig);SP_GC_ROOT_RBVAL(handler);
+  SP_STACK_ASK(4096);   /* (it can start the trap thread) */
   int no = sp_signal_resolve(sig);
   if (no == SIGKILL || no == SIGSTOP)
     sp_raise_cls("Errno::EINVAL",
@@ -8174,6 +8250,10 @@ sp_RbVal sp_Enumerator_size(sp_Enumerator *e) {SP_GC_ROOT(e);
   if (e->is_chain && e->gen) {
     extern sp_RbVal sp_chain_size_of(const sp_Enumerator *e);   /* lib/sp_poly_cold.c */
     return sp_chain_size_of(e);
+  }
+  if (e->is_product) {
+    extern sp_RbVal sp_product_size_of(const sp_Enumerator *e);   /* lib/sp_poly_cold.c */
+    return sp_product_size_of(e);
   }
   /* a beginless Range's has no size, nor has one made over it, however deep
      (with_index, each_slice(2).each_cons(2)): its count raises as its walk does */

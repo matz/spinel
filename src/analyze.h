@@ -116,7 +116,7 @@ extern SpBuildModes g_mode;
 #define g_gc_none      (g_mode.gc_none)
 #define g_plan_check   (g_mode.plan_check)
 #define g_arm_check    (g_mode.arm_check)
-int an_rat_boxed(int id);
+int an_rat_boxed(const Compiler *c, int id);
 int an_rat_value(Compiler *c, int n);
 int an_float_step_dynamic_limit(Compiler *c, int id);
 int an_int_step_boxed(Compiler *c, int id, int infer);
@@ -849,10 +849,16 @@ int elab_method_restricted(Compiler *c, int cls, const char *name);
 int elab_recv_may_be_class(Compiler *c, int id);
 /* ...the i-th name the record holds versions of, in no order; NULL past the last */
 const char *elab_version_name(Compiler *c, int i);
+int elab_version_on_main(Compiler *c, int i);   /* ...does main hold a history of the i-th name, a top-level def's or a `def self.m`'s? */
 /* ...the classes holding a history of `name` on side sg (1: the class side) with a version, out[0..cap), by the
    record's list of the name's histories: their count, which may pass cap; -1 with no record, or on the class
-   side where a module is mixed onto a singleton */
+   side where a module is mixed onto a singleton (elab_history_classes_own lists the histories there too) */
 int elab_history_classes(Compiler *c, const char *name, int sg, int *out, int cap);
+int elab_history_classes_own(Compiler *c, const char *name, int sg, int *out, int cap);
+/* ...does class k's own step of a singleton chain hold more than its histories: a module mixed onto its singleton, a
+   builtin's own singleton methods (a reopening), or no record of it at all; *sup, the class the chain goes on to
+   (below 0: the tail every class's chain shares, or every module's) */
+int elab_cside_step_mixed(Compiler *c, int k, int *sup);
 /* may a call of `name` reach a replaced version: does some class's (or
    main's) history of it hold more than one version, or an alias, which
    names the version it captured? */
@@ -1022,6 +1028,9 @@ int elab_program_may_take(Compiler *c, const char *nm);
    the call (elab_program_may_take)? The record places such a block at its
    call, and a bare call in it may take the receiver as self. */
 int elab_ie_runs_block_now(Compiler *c, const char *nm);
+/* Does every method of the program's a call of nm may run only run the block it is given before it answers, with the
+   self the block was written on: by a yield or a call, or a hand-on to a method that does so too? */
+int elab_name_keeps_block_self(Compiler *c, const char *nm);
 /* the scope walk made method scope `scope` of def or define_method node
    `node`: the record's version of it holds it (LrDef.scope) */
 void elab_def_scope(Compiler *c, int node, int scope);
@@ -1402,10 +1411,15 @@ int elab_version_by_class(Compiler *c, const ElabVersion *ev);
 /* Does class cls undefine method name or give it a visibility in words of its own, each of which surely runs ahead of
    every call on an object of cls? */
 int elab_closed_early(Compiler *c, int cls, const char *name);
+/* Does an undef or visibility word of `name` in class k's own history (each one, word or undef) stand where an object
+   of cls, or of a class below it, or the class object of one, may already exist? 1 too where the record places one
+   nowhere. */
+int elab_closing_words_late(Compiler *c, int k, const char *name, int cls);
 /* Is stmt a statement of the body that made class cls, with none ahead of it there that runs a call? */
 int class_body_starts_to(Compiler *c, int cls, int stmt);
 /* A direct definition in the class's original body, before the header
-   or any earlier statement can run program code. */
+   or any earlier statement can run program code; or one of a module the
+   class, or a superclass, takes in there. */
 int elab_version_at_creation(Compiler *c, int cls, const ElabVersion *ev);
 int elab_capture_undef(Compiler *c, const ElabVersion *ev);
 /* Did the record read a send of a spelled name, or an alias of a class method, on class cls as the call it makes? */
@@ -1544,6 +1558,12 @@ int elab_name_spelled(Compiler *c, const char *name, int except, int runs);
 int elab_sole_spelling(Compiler *c, const char *name, int except);
 /* is module mod in the ancestors of cls (of its singleton when sg) at p? */
 int elab_mixed_at(Compiler *c, int cls, int sg, int mod, LoadPoint p);
+/* Does the core Kernel's own method `name` come ahead of module mod's for the include of mod into class cls (main -1) at
+   statement stmt: Kernel's own include, or one that runs where Kernel includes mod already (and does not prepend it),
+   which leaves mod where it is among the ancestors, behind Kernel? (Not where mod makes aliases, whose originals keep their copies.) */
+int elab_kernel_fn_ahead(Compiler *c, int cls, int mod, const char *name, int stmt);
+/* ...for every include of mod the top level and Object have (0 with none) */
+int elab_object_kernel_fn_ahead(Compiler *c, int mod, const char *name);
 /* was a non-nil value written to the variable before p: a write that
    completed before p, on every path? (a constant: one the top level writes,
    Object's) */
@@ -1589,6 +1609,7 @@ const LrMixin *elab_class_mixins(Compiler *c, int cls, int *n);
 int elab_class_mixin_stmt_first(Compiler *c, int cls, int stmt);   /* first index in elab_class_mixins(c, cls) with node == stmt, or -1 */
 int elab_class_mixin_repeats(Compiler *c, int cls, int i);   /* does mixin i of elab_class_mixins(c, cls) change nothing, its module among the ancestors already: ELAB_YES / NO / UNKNOWN */
 int elab_class_mixin_stmt_next(Compiler *c, int cls, int idx);     /* next index after idx with the same statement node, or -1 */
+int elab_method_versioned(Compiler *c, const char *name);   /* is name one of several versions (elab_method_replaced, elab_method_versions), late, gated by a visibility word, or a conditional accessor's? */
 int elab_method_cond_accessor(Compiler *c, const char *name);   /* does a history of name hold one (elab_hist_cond_accessor)? */
 int elab_hist_cond_accessor(Compiler *c, int hist);   /* does history hist hold an accessor's version under a run-time condition of a class body (lr_applied 2), one a guarded undef may skip, or one a call may meet before its first version runs (lr_late_make)? Its accessor versions are methods of their own (elab_replaced_attrs), whose entry answers by the cells */
 /* How the record reads the blocks around mixin m's statement that a call on self hands to a method of the
@@ -2000,6 +2021,7 @@ int *an_blank_slates_lacking(Compiler *c, const char *name, int *n);
 /* The argument shape of a `super` in a ` override (analyze_util.c) */
 int an_super_backtick_shape(Compiler *c, int id, const Scope *s, int *arg);
 int an_prog_meta_by_value(void);
+int an_prog_gives_by_value(void);   /* does the program define or rename a method by a name it computes? */
 /* A single word-sized Integer literal, including nested parentheses. */
 int an_pow_literal(const NodeTable *nt, int id, long long *value);
 /* the timeout: value of a call in Queue's timed pop / push form, -1 otherwise
@@ -2097,7 +2119,7 @@ int enum_unrename(NodeTable *nt, int id);
 /* empty infer_type's memo of earlier queries' answers: the start or end of
    a pass whose writes are not all counted (#8852) */
 void infer_memo_boundary(void);
-void infer_memo_forget_since(unsigned long at);
+void infer_memo_forget_since(Compiler *c, unsigned long at);
 /* A pure read of the settled analysis (repr_of) asks its questions between
    an_pure_read_begin and an_pure_read_end. infer_type answers as usual but
    records nothing it derives: not the node-type cache, a poly call's
@@ -2731,6 +2753,6 @@ const char *builtin_class_of_type(TyKind t);
    writes the one there as a Lazy (NULL: they are all told) */
 int lazy_program_calls(const NodeTable *nt);
 void lazy_retry_note(int refused, const char *file, int line);
-void lazy_retry_placed(const char *file, int line);
+int lazy_retry_placed(const char *file, int line);
 
 #endif

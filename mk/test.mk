@@ -1112,11 +1112,11 @@ ext-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SP_RT_PIC_LIB) $(SP_RT_MT_PIC
 	fi; \
 	if [ $$ok -eq 1 ]; then \
 	  if ! $(SPINEL) test/ext/copy_hook.rb -c --no-line-map --ext-init Init_ext_copy \
-	      --ext-entry ExtCopy.basket,ExtCopy.crate --ext-class all -o "$$tmp/cp.c" >/dev/null 2>&1; then \
+	      --ext-entry ExtCopy.basket,ExtCopy.crate,ExtCopy.tray --ext-class all -o "$$tmp/cp.c" >/dev/null 2>&1; then \
 	    echo "ext-test: FAIL (--ext-class copy hook emission)"; ok=0; \
 	  elif ! grep -Fq 'SP_INSTALL_HOOK(sp_user_init_copy_hook' "$$tmp/cp.c"; then \
 	    echo "ext-test: FAIL (a host's dup would not run initialize_copy)"; ok=0; \
-	  else for k in Basket Crate; do \
+	  else for k in Basket Crate Tray; do \
 	    awk '/^static void sp_user_init_copy_dispatch\(.*\{/,/^}/' "$$tmp/cp.c" | grep -Eq "sp_$${k}[A-Za-z_]*initialize_copy" || \
 	      { echo "ext-test: FAIL (the copy hook leaves out $$k)"; ok=0; }; \
 	  done; fi; \
@@ -3727,9 +3727,13 @@ build/inline-rbs-results/%.res: FORCE | rbs-seed-extractor $(SP_RT_LIB) $(SPINEL
 	  if $(SPINEL) $(IRB)/mixin_reader_ivar.rb --rbs $(IRB)/sig/$$g -c --no-line-map -o "$$tmp/v.c" >"$$tmp/v.err" 2>&1; then echo "inline-rbs-test: FAIL ($$g: a module reader's --rbs return that disagrees with the class's ivar declaration compiled)"; ok=0; fi; \
 	  grep -q "contradicted: the return declaration of C#items disagrees with the declared type of C @items" "$$tmp/v.err" || { echo "inline-rbs-test: FAIL ($$g: the reader's return was not checked against the class's ivar declaration)"; sed -n 1,5p "$$tmp/v.err"; ok=0; }; \
 	done; \
-	for g in "mixin_reader_extend.rb --rbs $(IRB)/sig/mixin_reader_extend" "mixin_reader_extend_inline.rb --rbs $(IRB)/sig/mixin_reader_extend_inline" "mixin_reader_extend_inline_late.rb --rbs $(IRB)/sig/mixin_reader_extend_inline" mixin_reader_extend_inline_reader.rb reader_sides_class_first.rb reader_sides_instance_first.rb; do \
-	  if $(SPINEL) $(IRB)/$$g -c --no-line-map -o "$$tmp/w.c" >"$$tmp/w.err" 2>&1; then echo "inline-rbs-test: FAIL ($$g: a class object's and an instance's variable of one name, declared with two types, compiled)"; ok=0; fi; \
-	  grep -Eq "the type of C @items disagrees with (another annotation|the .rbs signature) at |contradicted: the return declaration of C.items disagrees with the declared type of C @items" "$$tmp/w.err" || { echo "inline-rbs-test: FAIL ($$g: the two declarations of @items were not compared)"; sed -n 1,5p "$$tmp/w.err"; ok=0; }; \
+	for g in "mixin_reader_extend.rb --rbs $(IRB)/sig/mixin_reader_extend" "mixin_reader_extend_inline.rb --rbs $(IRB)/sig/mixin_reader_extend_inline" "mixin_reader_extend_inline_late.rb --rbs $(IRB)/sig/mixin_reader_extend_inline" mixin_reader_extend_inline_reader.rb reader_sides_class_first.rb reader_sides_instance_first.rb "strict_setter_instance_side.rb --strict-rbs"; do \
+	  b=$${g%%.rb*}; \
+	  $(SPINEL) $(IRB)/$$g -c --no-line-map -o "$$tmp/w.c" >"$$tmp/w.err" 2>&1 || { echo "inline-rbs-test: FAIL ($$b: a class object's and an instance's variable of one name with two types were refused)"; sed -n 1,5p "$$tmp/w.err"; ok=0; continue; }; \
+	  if $(CC) -O0 -Ilib $(RBS_SEED_STRICT) "$$tmp/w.c" $(SP_RT_LIB) $(LDFLAGS) $(PLATFORM_LIBS) -lm -o "$$tmp/wz" 2>/dev/null; then \
+	    "$$tmp/wz" > "$$tmp/wz.out" 2>"$$tmp/wz.err"; rc=$$?; [ $$rc -eq 0 ] || { echo "inline-rbs-test: FAIL ($$b exited $$rc; CRuby exits 0)"; ok=0; }; \
+	    cmp -s "$$tmp/wz.out" $(IRB)/$$b.expected || { echo "inline-rbs-test: FAIL ($$b output differs from CRuby)"; ok=0; }; \
+	  else echo "inline-rbs-test: FAIL ($$b: C did not compile)"; ok=0; fi; \
 	done; \
 	$(SPINEL) $(IRB)/mixin_reader_extend_and_include.rb -c --no-line-map -o "$$tmp/w.c" >"$$tmp/w.err" 2>&1 || { echo "inline-rbs-test: FAIL (mixin_reader_extend_and_include: readers mixed in on the two sides with two return types were refused)"; sed -n 1,5p "$$tmp/w.err"; ok=0; }; \
 	[ "$$(grep -c "warning: inline RBS: the signature of .items. is not applied to its copy in C" "$$tmp/w.err")" = 2 ] || { echo "inline-rbs-test: FAIL (mixin_reader_extend_and_include: expected a warning for each of the two signatures)"; sed -n 1,5p "$$tmp/w.err"; ok=0; }; \
@@ -3754,9 +3758,6 @@ build/inline-rbs-results/%.res: FORCE | rbs-seed-extractor $(SP_RT_LIB) $(SPINEL
 	  "$$tmp/wx" > "$$tmp/wx.out" 2>"$$tmp/wx.err"; rc=$$?; [ $$rc -eq 0 ] || { echo "inline-rbs-test: FAIL (reader_sides_agree exited $$rc; CRuby exits 0)"; ok=0; }; \
 	  cmp -s "$$tmp/wx.out" $(IRB)/reader_sides_agree.expected || { echo "inline-rbs-test: FAIL (reader_sides_agree output differs from CRuby)"; ok=0; }; \
 	else echo "inline-rbs-test: FAIL (reader_sides_agree: C did not compile)"; ok=0; fi; \
-	if $(SPINEL) $(IRB)/strict_setter_instance_side.rb --strict-rbs -c --no-line-map -o "$$tmp/w.c" >"$$tmp/w.err" 2>&1; then echo "inline-rbs-test: FAIL (strict_setter_instance_side compiled)"; ok=0; fi; \
-	if grep -q -e '--strict-rbs:.*@items is declared' "$$tmp/w.err"; then echo "inline-rbs-test: FAIL (strict_setter_instance_side: an instance's writer was checked against the class object's declaration)"; sed -n 1,5p "$$tmp/w.err"; ok=0; fi; \
-	grep -q 'strict_setter_instance_side.rb:13: an attribute writer given a Array' "$$tmp/w.err" || { echo "inline-rbs-test: FAIL (strict_setter_instance_side: the write was not refused for its slot)"; sed -n 1,5p "$$tmp/w.err"; ok=0; }; \
 	if $(SPINEL) $(IRB)/strict_setter_class_side.rb --strict-rbs -c --no-line-map -o "$$tmp/w.c" >"$$tmp/w.err" 2>&1; then echo "inline-rbs-test: FAIL (strict_setter_class_side compiled)"; ok=0; fi; \
 	grep -q -e 'strict_setter_class_side.rb:9: --strict-rbs:.*@items is declared Array\[String\] at .*strict_setter_class_side.rb:5 but this assigns Array\[Integer\]' "$$tmp/w.err" || { echo "inline-rbs-test: FAIL (strict_setter_class_side: the class object's writer was not checked against its declaration)"; sed -n 1,5p "$$tmp/w.err"; ok=0; }; \
 	for g in mixin_hint_module_first mixin_hint_class_first; do \

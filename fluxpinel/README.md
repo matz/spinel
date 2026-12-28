@@ -7,8 +7,13 @@ Fluxpinel is a Ruby implementation with two engines on one runtime:
   program ahead of time (AOT) to native code
 
 A project starts in the interpreter, with no settings. It gets faster when
-you add settings. You do not change the source to move a part to native
-code.
+spinel compiles a larger part of it. The settings name that part, and the
+source has no mark for it. spinel does not compile each form of Ruby.
+`xpin check` tells the places that spinel refuses. Write those places
+again, or keep their file out of the native part.
+
+[docs/guidelines/concept.md](docs/guidelines/concept.md) tells what
+Fluxpinel is for.
 
 ```sh
 ruby app.rb        # the interpreter: no settings, no build
@@ -19,7 +24,7 @@ xpin run           # run the program the fastest way that is ready
 ## From the interpreter to native code, one step at a time
 
 Each step adds lines to the settings. A step does not change the lines of
-the step before it, and it does not change the source. Remove the lines,
+the step before it, and it adds no mark to the source. Remove the lines,
 and the project is at the step before.
 
 ### Step 0: no settings
@@ -102,9 +107,10 @@ from the same `spin.toml`. The result is a binary of spinel alone.
 
 ### What each step keeps
 
-- **The source is the same at each step.** A file of the native part also
+- **The source does not name its step.** A file of the native part also
   runs in the interpreter. The settings name the native part, and the
-  source does not.
+  source does not. A file with a place that spinel refuses needs a
+  change before it goes to the native part. `xpin check` lists the lines.
 - **A step up does not break a call.** The interpreter calls each public
   method of a compiled class, with its keywords and its block. When
   spinel does not export a method (a private method is one example), the
@@ -534,8 +540,10 @@ A name that none of them has is the file of a gem of RubyGems.
 `GEM_HOME` and `GEM_PATH` name the directories of the gems. With
 neither, the `ruby` of `PATH` tells its directories. Fluxpinel takes the
 newest version that has the file, and adds its lib directory to
-`$LOAD_PATH`. It does not read the versions of a Gemfile, and it does not
-load a gem with a C extension. `--disable=gems` turns the gems off.
+`$LOAD_PATH`. It does not read the versions of a Gemfile. It does not
+load the C extension of a gem: the require of the extension is a
+LoadError, and the Ruby files of the gem load. `--disable=gems` turns the
+gems off.
 `Gem.find_files` lists the files of `$LOAD_PATH` and of each version of
 the gems in the same directories.
 

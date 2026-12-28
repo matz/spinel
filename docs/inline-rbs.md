@@ -167,6 +167,11 @@ body, and the other parameter and return types apply.
   use there that the declared type does not fit drops the pin, and the slot
   takes its type from the writes. `--strict-rbs` refuses that program, as the
   pin is widened, and an instance's write that contradicts the declaration.
+- An `Array` or `Hash` return of a method whose body ends in `@x` or
+  `@x ||= ...` types the variable too, unless the other side of the class (its
+  instances for a class method, the class object for an instance method) uses a
+  variable of the same name that is not declared with that very type. Neither
+  the variable nor that return is pinned then.
 - A `# @rbs type name = T` alias applies at the top level or directly inside
   a static `class` or `module` body (whether standalone or immediately above
   another declaration). Generic type aliases (`# @rbs type box[T] = ...`),

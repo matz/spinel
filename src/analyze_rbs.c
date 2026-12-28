@@ -131,7 +131,7 @@ static TyKind seed_builtin_kind(const char *name) {
    Recorded here because the '?' is gone by the time the type is returned. */
 static int seed_obj_array_class(Compiler *c, const char *tok);
 static int seed_nested_array_req(const char *tok);
-int class_builtin_parent(Compiler *c, int cid);   /* codegen.c */
+/* class_builtin_parent is declared in compiler.h. */
 
 /* objunion_A|B (`A | B`, with a trailing '?' for `(A | B)?`): the slot
    holds an object of one of those classes. Where they are all the program's
@@ -1354,6 +1354,19 @@ static TyKind seed_slot_type(Compiler *c, TyKind t, const Scope *s, int slot, co
    index (empty fields preserved so a skipped middle param doesn't shift the
    rest), a `name:type` field with the parameter of that name. Replay also
    checks external ivar declarations, which have now all been applied. */
+/* Does the other side of reader s's class (its instances for a class method, the class object for an instance method)
+   use a variable of the reader's name, with no declaration of the reader's own type? The two are different variables
+   laid out from the class's one type entry, so the reader's return cannot speak for the entry. */
+static int seed_reader_ivar_two_sided(Compiler *c, const Scope *s, const char *ivar, TyKind rt) {
+  int decl_ci, nd = 0;
+  if (class_rbs_orig_ivar_type(c, s->class_id, ivar, !s->is_cmethod, &decl_ci) == rt) return 0;
+  for (int p = s->class_id; p >= 0 && p < c->nclasses; p = c->classes[p].parent)
+    if ((s->is_cmethod ? comp_inst_ivar_index(&c->classes[p], ivar) : comp_class_ivar_index(&c->classes[p], ivar)) >= 0) return 1;
+  const int *ds = comp_descendants(c, s->class_id, &nd);
+  for (int q = 0; q < nd; q++)
+    if ((s->is_cmethod ? comp_inst_ivar_index(&c->classes[ds[q]], ivar) : comp_class_ivar_index(&c->classes[ds[q]], ivar)) >= 0) return 1;
+  return 0;
+}
 static void seed_method(Compiler *c, Scope *s, const char *ret_tok, char *ptypes,
                          const char *where, const char *head, int from_rbs, int replay) {
   if (!s) return;
@@ -1384,15 +1397,19 @@ static void seed_method(Compiler *c, Scope *s, const char *ret_tok, char *ptypes
         NodeKind lk = nt_kind(nt, last);
         if (lk == NK_InstanceVariableOrWriteNode || lk == NK_InstanceVariableReadNode) {
           const char *ivn = nt_str(nt, last, "name");
-          if (ivn && ivn[0] == '@') {
+          if (ivn && ivn[0] == '@' && seed_reader_ivar_two_sided(c, s, ivn, rt)) {
+            /* (nor is the return pinned: a container read out of an entry both sides type has the form the entry gives it) */
+            scope_set_ret(s, TY_UNKNOWN);
+            s->ret_rbs_seeded = 0; s->ret_rbs_type = TY_UNKNOWN; s->ret_rbs_type_nilable = 0; s->ret_rbs_cont_nil = 0;
+          }
+          else if (ivn && ivn[0] == '@') {
             /* The return also declares this ivar's representation: check it
                before replacing a pin and retain an inline origin for later
                ivar declarations, other readers and contradiction checks. */
             /* (a class-method reader's ivar is the class object's, and an
-               instance's of the name is another variable, but the class
-               has one type entry for the name and lays both out from it:
-               the two sides are compared, and a pair of different types is
-               refused, in either source order) */
+               instance's of the name is another variable of the same type
+               entry: only a declaration of this very type is held beside
+               it, seed_reader_ivar_two_sided) */
             if (!inline_pin_agrees(c, NULL, s->class_id, ivn, ret_tok, NULL, where, from_rbs)) return;
             if (replay && !seed_reader_ivar_agrees(c, s, ivn, rt)) return;
             ClassInfo *ci = &c->classes[s->class_id];

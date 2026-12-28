@@ -2384,9 +2384,9 @@ static const BuiltinOp bop_rows[] = {
   { TY_REGEX, "!=",              1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "(!sp_re_eq((void *)($r), (void *)($e0)))", BOP_K(TY_REGEX) },
   { TY_REGEX, "!=",              1,   1, BF_ANY,      TY_BOOL,          BOPE_NONE },
   { TY_REGEX, "equal?",          1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "((void *)($r) == (void *)($e0))", BOP_K(TY_REGEX) },
-  { TY_REGEX, "equal?",          1,   1, BF_ANY,      TY_BOOL,          BOPE_NONE },
+  { TY_REGEX, "equal?",          1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "({ const void *_t$T = $r; sp_poly_equal(sp_box_nullable_obj((void *)_t$T, SP_BUILTIN_REGEX), $b0); })", 0 },
   { TY_REGEX, "eql?",            1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "sp_re_eq((void *)($r), (void *)($e0))", BOP_K(TY_REGEX) },
-  { TY_REGEX, "eql?",            1,   1, BF_ANY,      TY_BOOL,          BOPE_NONE },
+  { TY_REGEX, "eql?",            1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "({ const void *_t$T = $r; sp_poly_eql_strict(sp_box_nullable_obj((void *)_t$T, SP_BUILTIN_REGEX), $b0); })", 0 },
   { TY_REGEX, "encoding",        0,   0, BF_ANY,      TY_POLY,       BOPE_TEMPLATE, "sp_re_encoding_box((void *)($r))", 0 },
   { TY_REGEX, "encoding",        0, 127, BF_ANY,      TY_POLY,          BOPE_NONE },  /* a boxed Encoding */
   { TY_REGEX, "options",         0,   0, BF_ANY,      TY_INT,        BOPE_TEMPLATE, "sp_re_options((void *)($r))", 0 },
@@ -2498,9 +2498,10 @@ static const BuiltinOp bop_rows[] = {
   { TY_METHOD, "arity",           0,   0, BF_ANY, TY_INT,        BOPE_METHOD_ARITY },
   { TY_METHOD, "==",              1,   1, BF_ANY, TY_BOOL,       BOPE_NONE },
   { TY_METHOD, "eql?",            1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "sp_bm_same($r, $e0)", BOP_K(TY_METHOD) },
-  { TY_METHOD, "eql?",            1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "((void)($r), (void)($b0), (sp_bool)0)", 0 },
+  { TY_METHOD, "eql?",            1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "({ sp_BoundMethod *_t$T = $r; SP_GC_ROOT(_t$T); sp_poly_eql_strict(sp_box_nullable_obj((void *)_t$T, SP_BUILTIN_METHOD), $b0); })", 0 },
   { TY_METHOD, "equal?",          1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "((void *)($r) == (void *)($e0))", BOP_K(TY_METHOD) },  /* object identity: two Methods of one method are == but not equal? */
-  { TY_METHOD, "equal?",          1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "((void)($r), (void)($b0), (sp_bool)0)", 0 },
+  /* (any other argument may hold this very object in a box, or be nil beside a slot that is) */
+  { TY_METHOD, "equal?",          1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "({ sp_BoundMethod *_t$T = $r; SP_GC_ROOT(_t$T); sp_poly_equal(sp_box_nullable_obj((void *)_t$T, SP_BUILTIN_METHOD), $b0); })", 0 },
   { TY_METHOD, "bind",            1,   1, BF_ANY, TY_METHOD,     BOPE_METHOD_BIND },  /* #2676 */
   { TY_PROC,   "to_proc",         0,   0, BF_ANY, TY_PROC,       BOPE_TEMPLATE, "$r", 0 },  /* self (#3687) */
   { TY_PROC,   "===",             1,   1, BF_ANY, TY_POLY,       BOPE_NONE },  /* the proc's value, boxed (#3818) */
@@ -2516,7 +2517,9 @@ static const BuiltinOp bop_rows[] = {
   { TY_PROC, "clone",           0,   0, BF_ANY,      TY_PROC,       BOPE_TEMPLATE, "sp_proc_dup($r, 1)", 0, 0, BOPF_KEYWORDS },
   { TY_PROC, "itself",          0,   0, BF_ANY,      TY_PROC,       BOPE_TEMPLATE, "$r", 0 },
   { TY_PROC, "equal?",          1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "(($r) == ($e0))", BOP_K(TY_PROC) },
+  { TY_PROC, "equal?",         1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "({ sp_Proc *_t$T = $r; SP_GC_ROOT(_t$T); sp_poly_equal(sp_box_nullable_obj((void *)_t$T, SP_BUILTIN_PROC), $b0); })", 0 },
   { TY_PROC, "eql?",            1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "(sp_proc_root($r) == sp_proc_root($e0))", BOP_K(TY_PROC) },
+  { TY_PROC, "eql?",           1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "({ sp_Proc *_t$T = $r; SP_GC_ROOT(_t$T); sp_poly_eql_strict(sp_box_nullable_obj((void *)_t$T, SP_BUILTIN_PROC), $b0); })", 0 },
   { TY_PROC, "==",              1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "(sp_proc_root($r) == sp_proc_root($e0))", BOP_K(TY_PROC) },
 
   /* Module (sp_Class). include?(mod): mod must be a Module, a Class is a

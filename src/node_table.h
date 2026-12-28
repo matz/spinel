@@ -149,6 +149,22 @@ _Static_assert(sizeof(void *) == 8 ? sizeof(SpNode) == 128 : sizeof(SpNode) <= 1
    `nd->a[]`, which nt_child_next iterates as child node ids). */
 typedef struct { int node; int *files; int n; } LoadCands;
 
+/* Opaque destructor-bearing side-cache slots attached to a NodeTable so
+   analysis helpers that take only `const NodeTable *` can keep per-table
+   derived indices without exposing their structs or teardown to node_table. */
+typedef enum {
+  NT_CACHE_HOLDERS = 0,
+  NT_CACHE_BUILDERS,
+  NT_CACHE_BLOCK_PARAMS,
+  NT_CACHE_FFI_LIBS,
+  NT_CACHE_COUNT
+} NtCacheSlot;
+
+typedef struct {
+  void *ptr;
+  void (*free_fn)(void *);
+} NtCache;
+
 enum { NT_LOW_UNCHANGED = -1, NT_LOW_REBUILD = -2, NT_LOW_MAX = 128 };
 
 #define NT_EDITED_MAX 4096
@@ -316,15 +332,8 @@ typedef struct {
      nt_type answered across a call that renames the node */
   char **str_retired;
   int nstr_retired, cstr_retired;
-  /* the class or module body that holds each node (fwd_lex_parent), made as
-     far as its questions need; NULL until the first */
-  struct NtHolders *holders;
-  /* the class builder each constant write holds (class_def_builder), asked
-     node by node; NULL until the first */
-  struct NtBuilders *builders;
-  struct NtBlockParams *block_params;
-  /* the names of the FFI library modules (ffi_library_module); NULL until the first ask */
-  struct NtFfiLibs *ffi_libs;
+  /* opaque per-table side caches owned by analysis passes (freed in nt_free) */
+  NtCache caches[NT_CACHE_COUNT];
   /* the names of each scope's `locals`, split once (nt_scope_locals): node
      id's split is splits[split_at[id] - 1] where split_at[id] is set, few
      nodes being scopes; NULL until the first ask */
@@ -381,56 +390,16 @@ typedef struct {
 } NodeTable;
 _Static_assert(sizeof(NodeTable) <= 1024, "NodeTable stays compact; scratch buffers are lazily allocated");
 
-/* An index of the tree kept on the table it was made of: for each node, the
-   class or module whose body holds it as a statement (or as the def a
-   visibility call wraps), the first such in node order before it. It stays
-   valid while the table's count, version and edits are the ones it saw
-   (ver, edits, cnt), and an entry counts when it carries the stamp `cur`, so
-   an edit clears nothing. The holders are entered in node order, statement by
-   statement, only as far as a question needs: the holders before `hi`, and
-   the first `k` statements of that one's body `bv`, of `bn` statements (-1:
-   not read yet). Freed with the table. */
-struct NtHolders {
-  int *par;
-  unsigned *stamp;
-  int cap;
-  unsigned cur;
-  int hi, k;
-  const int *bv;
-  int bn;
-  unsigned ver;
-  unsigned long edits;
-  int cnt;
-};
-
-/* The class builder call each constant write holds (class_def_builder) and
-   its kind, kept on the table it was asked of: call[id] (-1: none) and
-   module[id] (Module.new) are the answer when stamp[id] is cur, and an entry
-   counts only while the table's count, version and edits are the ones it
-   saw (ver, edits, cnt), so an edit clears nothing. Freed with the table. */
-struct NtBuilders {
-  int *call;
-  unsigned char *module;
-  unsigned *stamp;
-  int cap;
-  unsigned cur;
-  unsigned ver;
-  unsigned long edits;
-  int cnt;
-};
-
-/* Does a def write its own named block parameter (lr_block_param_written)?
-   mark[id] of the parameter's node is cur * 2, plus 1 where it does, and
-   counts only while the table's version and edits are the ones it saw (ver,
-   edits: those of an int field left out, which the answer does not read).
-   Freed with the table. */
-struct NtBlockParams {
-  unsigned *mark;
-  int cap;
-  unsigned cur;
-  unsigned ver;
-  unsigned long edits;
-};
+static inline void *nt_cache_get(const NodeTable *nt, NtCacheSlot slot) {
+  return (nt && (unsigned)slot < (unsigned)NT_CACHE_COUNT) ? nt->caches[slot].ptr : NULL;
+}
+static inline void nt_cache_set(NodeTable *nt, NtCacheSlot slot, void *ptr, void (*free_fn)(void *)) {
+  if (!nt || (unsigned)slot >= (unsigned)NT_CACHE_COUNT) return;
+  if (nt->caches[slot].ptr && nt->caches[slot].ptr != ptr && nt->caches[slot].free_fn)
+    nt->caches[slot].free_fn(nt->caches[slot].ptr);
+  nt->caches[slot].ptr = ptr;
+  nt->caches[slot].free_fn = free_fn;
+}
 
 /* A scope node's `locals` split into names, kept on the table it was asked
    of: entry id holds the names of the string it was split from (src), and
@@ -973,6 +942,20 @@ void nt_sof_watch(NodeTable *nt);
 void nt_mdx_watch(NodeTable *nt);
 /* ...and for the feature-hook scan (feat_mark). */
 void nt_feat_watch(NodeTable *nt, int mark);
+/* True for `@x op= v`, `@x ||= v`, or `@x &&= v`. */
+static inline int nt_is_ivar_compound_write(NodeKind k) {
+  return k == NK_InstanceVariableOperatorWriteNode ||
+         k == NK_InstanceVariableOrWriteNode ||
+         k == NK_InstanceVariableAndWriteNode;
+}
+/* Is node `id` attached to a live program root (not in a detached clone or
+   discarded branch)? */
+static inline int nt_in_program_tree(const NodeTable *nt, const int *par, int id) {
+  if (id < 0 || !par) return 0;
+  int q = id;
+  while (par[q] >= 0) q = par[q];
+  return nt_kind(nt, q) == NK_ProgramNode;
+}
 /* Start watching the nodes below the count for the load record (elab_mark). */
 void nt_elab_watch(NodeTable *nt);
 /* Reset elab_low_edit after an incremental lr_points_extend. */
@@ -1425,6 +1408,10 @@ NT_INLINE const int *nt_arr(const NodeTable *nt, int id, const char *key, int *o
 static inline const int *nt_call_args(const NodeTable *nt, int id, int *out_n) {
   return nt_arr(nt, nt_ref(nt, id, "arguments"), "arguments", out_n);
 }
+static inline const int *call_args(const NodeTable *nt, int id, int *argc) {
+  return nt_call_args(nt, id, argc);
+}
+void const_path_written(const NodeTable *nt, int id, char *out, size_t cap);
 /* The jump (nt_is_jump) that ends the body of the literal block `blk`, or -1:
    a block ending so never hands its call a value of the body's own. */
 static inline int nt_block_tail_jump(const NodeTable *nt, int blk) {
@@ -1603,6 +1590,16 @@ static inline int nt_argv_has_forwarding(const NodeTable *nt, const int *argv, i
 static inline int nt_argv_kwh(const NodeTable *nt, const int *argv, int argc) {
   return argv && argc > 0 && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode ? argv[argc - 1] : -1;
 }
+/* Value node for keyword `kname` inside a KeywordHashNode, the last when the
+   key is written twice, or -1. */
+int kwh_lookup(const NodeTable *nt, int kwh, const char *kname);
+/* 1 when MatchData#named_captures(kwh) asks for String keys (literal false or
+   nil symbolize_names: with no later `**` splat). */
+int kwh_named_captures_string_keys(const NodeTable *nt, int kwh);
+/* 1 when `kwh` is a KeywordHashNode made solely of `**` spreads (`m(**a)`). */
+int kwh_only_spreads(const NodeTable *nt, int kwh);
+/* 1 when the subtree rooted at `id` reads a local variable named `name`. */
+int subtree_reads_local(const NodeTable *nt, int id, const char *name);
 /* Is the argument list exactly `(...)`? */
 static inline int nt_argv_only_forwarding(const NodeTable *nt, const int *argv, int argc) {
   return argv && argc == 1 && nt_kind(nt, argv[0]) == NK_ForwardingArgumentsNode;
@@ -1654,6 +1651,12 @@ static inline int nt_call_block_arg(const NodeTable *nt, int call) {
 static inline int nt_call_has_block_arg(const NodeTable *nt, int call) {
   return nt_call_block_arg(nt, call) >= 0;
 }
+/* Is the Symbol key of element `at` of the n keyword elements `els` given
+   again by a later one? (the last one stands) */
+int kw_key_again(const NodeTable *nt, const int *els, int at, int n);
+/* Does statement list `stmts` read local `nm` before unconditionally writing
+   it (1), unconditionally write it first (0), or neither (-1)? */
+int stmts_read_local_first(const NodeTable *nt, int stmts, const char *nm);
 /* The expression inside a run of parentheses that each hold exactly one
    statement: `((x))` is x. It answers the syntactic question, "is this one
    wrapped expression, and which?", so parentheses holding anything else
@@ -1975,4 +1978,5 @@ extern int sp_builtin_enum_names_n;
 int sp_builtin_extra_names_n(int idx);
 int sp_builtin_extra_name_index(int idx, const char *name);
 NodeTable *sp_parse_file(const char *source_file, const char *argv0);
+int sp_path_lookup(const char *name, char *out, size_t outsz);
 #endif

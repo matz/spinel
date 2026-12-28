@@ -267,7 +267,7 @@ static void emit_def_fact(Compiler *c, int mi, DefFactFn f, void *ud, Buf *b) {
   if (na) { g_rtab_local = 1; buf_puts(b, "("); }
   for (int k = 0; k < na; k++) {
     buf_puts(b, "(");
-    emit_expr(c, preds[k], b);
+    emit_cond(c, preds[k], b);
     buf_puts(b, ") ? ");
     f(c, arms[k], b, ud);
     buf_puts(b, " : ");
@@ -340,7 +340,7 @@ void emit_scope_parameters_pushes(Compiler *c, int mi, int tr4, Buf *b) {
   MethodParam *v;
   int arms[COND_ARMS_MAX], preds[COND_ARMS_MAX], els, na = cond_dispatch_arms(c, mi, arms, preds, COND_ARMS_MAX, &els);
   for (int k = 0; k <= na; k++) {
-    if (k < na) { buf_puts(b, " if ("); emit_expr(c, preds[k], b); buf_puts(b, ") {"); }
+    if (k < na) { buf_puts(b, " if ("); emit_cond(c, preds[k], b); buf_puts(b, ") {"); }
     int n = scope_method_params(c, k < na ? arms[k] : na && els >= 0 ? els : mi, &v);
     emit_method_params_pushes(v, n, tr4, b);
     free(v);
@@ -4474,7 +4474,8 @@ static void emit_guarded_public_capture(Compiler *c, int id, const char *sym, in
 /* A public_method on a boxed receiver held in _t<tv>: a value of a class
    whose method of the name is private or protected where the capture runs
    raises CRuby's NameError, as the capture on an object of one class does
-   (CallPlan.closed). A visibility only the run decides is not asked here. */
+   (CallPlan.closed), asking the cells where only the run decides
+   (cplan_capture_arm_closed). */
 static void emit_boxed_public_capture_closed(Compiler *c, int id, const char *sym, int tv, Buf *b) {
   if (!sym || !nt_int(c->nt, id, "public_capture", 0)) return;
   /* (a method Ruby makes private wherever it is defined, whatever the value: its class's) */
@@ -4490,8 +4491,8 @@ static void emit_boxed_public_capture_closed(Compiler *c, int id, const char *sy
   for (int i = 0; i < n; i++) {
     int k = arms[i].cls;
     if (arms[i].mi < 0 || c->scopes[arms[i].mi].is_cmethod) continue;
-    int vis = cplan_method_vis(c, id, k, sym, 0, NULL);
-    if (vis != SP_VIS_PRIVATE && vis != SP_VIS_PROTECTED) continue;
+    int vis = cplan_capture_arm_closed(c, id, k, arms[i].mi, sym);
+    if (!vis) continue;
     /* (an exception subclass's object boxes as the builtin exception: its class is by name) */
     if (!open) {
       int exc = 0;
@@ -4501,7 +4502,13 @@ static void emit_boxed_public_capture_closed(Compiler *c, int id, const char *sy
       else buf_printf(b, "_t%d.cls_id", tv);
       buf_puts(b, ") {");
     }
-open = 1;
+    open = 1;
+    if (vis == CP_CLOSED_RUN) {
+      buf_printf(b, " case %d: ", k);
+      emit_capture_closed_cells(c, id, sym, k, 0, method_desc_class_name(c, k), k, b);
+      buf_puts(b, "break;");
+      continue;
+    }
     buf_printf(b, " case %d: sp_exc_stage_recv(sp_box_class((sp_Class){%d})); sp_exc_stage_name(", k, k);
     emit_str_literal(b, sym);
     buf_puts(b, "); sp_raise_cls(\"NameError\", (&(\"\\xff\" \"method '\" \"");
@@ -4599,7 +4606,7 @@ static void emit_captured_fn(Compiler *c, int mi, Buf *b) {
   if (!na) { buf_puts(b, "(sp_int)(uintptr_t)&"); buf_puts(b, mc_method(c, &c->scopes[mi])); return; }
   for (int k = 0; k < na; k++) {
     buf_puts(b, "((");
-    emit_expr(c, preds[k], b);
+    emit_cond(c, preds[k], b);
     buf_printf(b, ") ? (sp_int)(uintptr_t)&%s : ", mc_method(c, &c->scopes[arms[k]]));
   }
   buf_printf(b, "(sp_int)(uintptr_t)&%s", mc_method(c, &c->scopes[mi]));
@@ -5309,6 +5316,14 @@ static void emit_method_self_capture(Compiler *c, int id, const NodeTable *nt, i
     const char *bsym = bam_builtin_sym(c, mi, NULL);
     if (bsym && ty_is_string(receiver_type))
       emit_guarded_public_capture(c, id, bsym, comp_core_class(c, CORE_STRING), -1, b);
+    /* (an exception held by its own type, as a block's read of `rescue => e` is, may be of any subclass: its class
+       answers for the name's visibility as a boxed receiver's does) */
+    if (bsym && receiver_type == TY_EXCEPTION) {
+      int tv = ++g_tmp;
+      buf_printf(b, "sp_RbVal _t%d = sp_box_nullable_obj(_t%d, SP_BUILTIN_EXCEPTION); SP_GC_ROOT_RBVAL(_t%d); ",
+                 tv, st->self_tmp, tv);
+      emit_boxed_public_capture_closed(c, id, bsym, tv, b);
+    }
   }
 }
 
@@ -6086,7 +6101,7 @@ static int emit_capture_plan(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     }
     emit_capture_closed_cells(c, id, method_sym_arg(c, id), plan.closed_cls,
                               plan.closed_sg,
-                              method_desc_class_name(c, plan.closed_cls), b);
+                              method_desc_class_name(c, plan.closed_cls), -1, b);
     if (!emit_method_obj_target(c, id, b, nt, name, recv, argc, argv, mi, NULL)) {
       view_unwind(mark);
       buf_erase(b, at, b->len - at);
@@ -6129,7 +6144,7 @@ static int emit_capture_plan(Compiler *c, int id, Buf *b, const NodeTable *nt, c
                               captured_name ? -1 : boxed_receiver, b);
   if (run) emit_capture_closed_cells(c, id, method_sym_arg(c, id), plan.closed_cls,
                                      plan.closed_sg,
-                                     method_desc_class_name(c, plan.closed_cls), b);
+                                     method_desc_class_name(c, plan.closed_cls), -1, b);
   for (int i = 0; i < n; i++) {
     if (i) buf_puts(b, "else ");
     /* (an arm of an arm: under both tests, cplan_method_arms) */
@@ -6981,6 +6996,14 @@ int emit_send_blind(Compiler *c, int id, Buf *b) {
           buf_puts(b, "); })");
         }
         else buf_puts(b, "(((0)");
+        /* a class value whose class has a class method of the name takes the dispatch, which runs it */
+        int ncls = 0;
+        for (int k = 0; k < c->nclasses; k++) {
+          if (!send_class_owns(c, id, srcv, k, nt_str(c->nt, id, "name"))) continue;
+          if (ncls++) buf_printf(b, " || _t%d.cls_id == %d", tv, k);
+          else buf_printf(b, " || (_t%d.tag == SP_TAG_CLASS && (_t%d.cls_id == %d", tv, tv, k);
+        }
+        if (ncls) buf_puts(b, "))");
         /* a builtin value whose class below Object answers the name
            (Integer#to_s) takes the dispatch too: its method comes before
            the top-level def */

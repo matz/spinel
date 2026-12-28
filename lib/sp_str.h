@@ -268,6 +268,7 @@ sp_StrArray*sp_str_split_ws(const char*s);
 sp_StrArray*sp_str_split_ws_limit(const char*s,sp_int n);
 sp_StrArray*sp_str_scan(const char*s,const char*pat);
 sp_int sp_str_scan_at(const char*s,const char*pat,sp_int pos);
+void sp_str_scan_check(const char *s, const char *pat);
 const char*sp_str_gsub(const char*s,const char*pat,const char*rep);
 sp_int sp_str_index(const char*s,const char*sub);
 sp_int sp_str_index_from(const char*s,const char*sub,sp_int start);

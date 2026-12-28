@@ -1,0 +1,17 @@
+nil
+nil
+[nil, nil]
+nil
+"constant"
+"constant"
+3
+uninitialized constant M::Late::X
+uninitialized constant Sub::X
+9
+["constant", 4]
+["constant", 5]
+nil
+"constant"
+7
+["constant", 8]
+nil

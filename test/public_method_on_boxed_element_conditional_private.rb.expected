@@ -1,0 +1,8 @@
+run: method 'a' for class 'Sym' is private (Class)
+not run: 2
+def not run: undefined method 'c' for class 'DefOff' (Class)
+public not run: method 'd' for class 'PubOff' is private (Class)
+public run: 5
+protected: method 'g' for class 'Prot' is protected (Class)
+inherited not run: 8
+method result: 2

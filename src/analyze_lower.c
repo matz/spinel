@@ -406,10 +406,6 @@ static int lower_span_sites(Compiler *c, LowerCtx *lc, const Lowering *w);
    of its kinds, each a body owner, in ascending id, and the statements the
    owner's body held when it was reached, in order: a statement a visit
    inserts is not visited, one it moves is visited where it stood. */
-static int lower_id_cmp(const void *a, const void *b) {
-  int x = *(const int *)a, y = *(const int *)b;
-  return (x > y) - (x < y);
-}
 
 static int lower_sites(Compiler *c, LowerCtx *lc, const Lowering *w, int ask, int *first) {
   const NodeTable *nt = c->nt;
@@ -509,7 +505,7 @@ static int lower_sites(Compiler *c, LowerCtx *lc, const Lowering *w, int ask, in
       nonempty++;
     }
     if (total == 0) break;
-    if (nonempty > 1) qsort(buf, (size_t)total, sizeof(int), lower_id_cmp);
+    if (nonempty > 1) qsort(buf, (size_t)total, sizeof(int), sp_int_cmp);
     unsigned dv0 = nt->kind_drop_ver;
     unsigned jv0[LOWER_SITE_MAX_KINDS];
     for (int k = 0; k < nk; k++) jv0[k] = nt_kind_join_ver(nt, ks[k]);
@@ -704,15 +700,10 @@ typedef struct LowerSpan {
   int count0;           /* the count when the span was handed over: the rows' own nodes are past it */
 } LowerSpan;
 
-static int int_cmp(const void *a, const void *b) {
-  int x = *(const int *)a, y = *(const int *)b;
-  return (x > y) - (x < y);
-}
-
 /* The nodes of the subtrees at stmts, ascending: a walk of the span alone */
 static void lower_span_collect(NodeTable *nt, LowerSpan *s) {
   s->nodes = nt_subtree_ids(nt, s->stmts, s->nstmts, &s->nnodes);
-  qsort(s->nodes, (size_t)s->nnodes, sizeof(int), int_cmp);
+  qsort(s->nodes, (size_t)s->nnodes, sizeof(int), sp_int_cmp);
 }
 
 /* A row that visits a span's owner, in a span of the walk's: left to

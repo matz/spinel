@@ -1649,7 +1649,16 @@ class_add_posix_idx(re_compiler *c, re_charclass *cc, re_charclass *ascii_set,
 /* Room for the longest name looked up, once normalized. */
 #define RE_PROP_NAME_MAX 32
 
-enum { RE_PROP_NONE, RE_PROP_POSIX, RE_PROP_GC, RE_PROP_EMOJI, RE_PROP_RANGE, RE_PROP_SCRIPT, RE_PROP_XID };
+enum { RE_PROP_NONE, RE_PROP_POSIX, RE_PROP_GC, RE_PROP_EMOJI, RE_PROP_RANGE, RE_PROP_SCRIPT, RE_PROP_ID };
+
+/* The Unicode properties a POSIX name is another spelling of: CRuby reads
+   \p{Alphabetic} and \p{Alpha} from one table. They are names of a property
+   alone, and [[:alphabetic:]] is no bracket. */
+static const struct { const char *name; uint8_t posix; } prop_posix_aliases[] = {
+  { "alphabetic", RE_POSIX_ALPHA }, { "uppercase", RE_POSIX_UPPER },
+  { "lowercase", RE_POSIX_LOWER }, { "whitespace", RE_POSIX_SPACE },
+  { "wspace", RE_POSIX_SPACE },
+};
 
 #ifdef RE_UNICODE_CTYPE
 /* Look up `norm` in a flat NUL-separated string table (terminated by an empty
@@ -1669,7 +1678,8 @@ prop_find_name(const char *table, const char *norm)
    precomputed category bitmask each stands for: \p{Letter} is \p{L} and
    \p{Uppercase_Letter} \p{Lu}. LC, a cased letter, has no category of its own
    and is Lu|Ll|Lt. CRuby reads all of these. Digit, Cntrl and Punct are long
-   names too, but the POSIX names come first and hold the same characters. */
+   names too, but the POSIX names come first and hold the same characters.
+   Any is every category, and Assigned every one but Cn. */
 static const char prop_gc_long_names[] =
   "lc\0casedletter\0"
   "letter\0uppercaseletter\0lowercaseletter\0titlecaseletter\0"
@@ -1680,9 +1690,10 @@ static const char prop_gc_long_names[] =
   "closepunctuation\0initialpunctuation\0finalpunctuation\0otherpunctuation\0"
   "symbol\0mathsymbol\0currencysymbol\0modifiersymbol\0othersymbol\0"
   "separator\0spaceseparator\0lineseparator\0paragraphseparator\0"
-  "other\0control\0format\0privateuse\0surrogate\0unassigned\0";
+  "other\0control\0format\0privateuse\0surrogate\0unassigned\0"
+  "any\0assigned\0";
 
-static const uint32_t prop_gc_long_masks[40] = {
+static const uint32_t prop_gc_long_masks[42] = {
   0x00000007u, 0x00000007u, /* lc, casedletter (Lu|Ll|Lt) */
   0x0000001Fu, (uint32_t)1 << 0, (uint32_t)1 << 1, (uint32_t)1 << 2,
   (uint32_t)1 << 3, (uint32_t)1 << 4, /* L, Lu..Lo */
@@ -1697,6 +1708,7 @@ static const uint32_t prop_gc_long_masks[40] = {
   0x01C00000u, (uint32_t)1 << 22, (uint32_t)1 << 23, (uint32_t)1 << 24, /* Z, Zs..Zp */
   0x3E000000u, (uint32_t)1 << 25, (uint32_t)1 << 26, (uint32_t)1 << 27,
   (uint32_t)1 << 28, (uint32_t)1 << 29, /* C, Cc..Cn */
+  0x3FFFFFFFu, 0x1FFFFFFFu, /* Any, Assigned */
 };
 
 /* The categories the short name `code`, `n` letters long and in either case,
@@ -1716,8 +1728,9 @@ prop_gc_mask(const char *code, size_t n)
 #endif
 
 #ifdef RE_UNICODE_CTYPE
-/* XID_Start and XID_Continue are the categories below, plus `add` and less
-   `del` (Unicode 17.0.0 DerivedCoreProperties). Both lists ascend. */
+/* ID_Start, ID_Continue and their XID_ forms are the categories below, plus
+   `add` and less `del` (Unicode 17.0.0 DerivedCoreProperties). Both lists
+   ascend. The XID_ forms leave out what NFKC takes out of an identifier. */
 typedef struct { uint32_t lo, hi; } prop_span;
 static const prop_span xid_start_add[] = {
   {0x1885, 0x1886}, {0x2118, 0x2118}, {0x212E, 0x212E}
@@ -1738,14 +1751,32 @@ static const prop_span xid_continue_del[] = {
   {0xFE70, 0xFE70}, {0xFE72, 0xFE72}, {0xFE74, 0xFE74}, {0xFE76, 0xFE76},
   {0xFE78, 0xFE78}, {0xFE7A, 0xFE7A}, {0xFE7C, 0xFE7C}, {0xFE7E, 0xFE7E}
 };
+static const prop_span id_start_add[] = {
+  {0x1885, 0x1886}, {0x2118, 0x2118}, {0x212E, 0x212E}, {0x309B, 0x309C}
+};
+static const prop_span id_continue_add[] = {
+  {0x00B7, 0x00B7}, {0x0387, 0x0387}, {0x1369, 0x1371}, {0x19DA, 0x19DA},
+  {0x200C, 0x200D}, {0x2118, 0x2118}, {0x212E, 0x212E}, {0x309B, 0x309C},
+  {0x30FB, 0x30FB}, {0xFF65, 0xFF65}
+};
+static const prop_span id_del[] = {
+  {0x2E2F, 0x2E2F}
+};
+/* The names, normalized, in the order of prop_id[], then the short ones. */
+#define PROP_ID_COUNT 4
+static const char prop_id_names[] =
+  "xidstart\0xidcontinue\0idstart\0idcontinue\0"
+  "xids\0xidc\0ids\0idc\0";
 #define PROP_SPANS(a) a, (sizeof(a) / sizeof((a)[0]))
 static const struct {
   const char *gc;        /* two letters a category, or one for its group */
   const prop_span *add; size_t num_add;
   const prop_span *del; size_t num_del;
-} prop_xid[] = {
+} prop_id[PROP_ID_COUNT] = {
   { "L Nl", PROP_SPANS(xid_start_add), PROP_SPANS(xid_start_del) },
   { "L NlMnMcNdPc", PROP_SPANS(xid_continue_add), PROP_SPANS(xid_continue_del) },
+  { "L Nl", PROP_SPANS(id_start_add), PROP_SPANS(id_del) },
+  { "L NlMnMcNdPc", PROP_SPANS(id_continue_add), PROP_SPANS(id_del) },
 };
 
 /* Default_Ignorable_Code_Point, of Unicode 17.0.0: the characters with no
@@ -1782,6 +1813,12 @@ prop_lookup(const char *name, size_t len, uint32_t *want)
     *want = (uint32_t)posix_idx;
     return RE_PROP_POSIX;
   }
+  for (size_t i = 0; i < sizeof(prop_posix_aliases) / sizeof(prop_posix_aliases[0]); i++) {
+    if (strcmp(norm, prop_posix_aliases[i].name) == 0) {
+      *want = prop_posix_aliases[i].posix;
+      return RE_PROP_POSIX;
+    }
+  }
 #ifdef RE_UNICODE_CTYPE
   if (n == 1 || n == 2) {
     uint32_t m = prop_gc_mask(norm, n);
@@ -1795,9 +1832,10 @@ prop_lookup(const char *name, size_t len, uint32_t *want)
     *want = prop_gc_long_masks[idx];
     return RE_PROP_GC;
   }
-  if (strcmp(norm, "xidstart") == 0 || strcmp(norm, "xidcontinue") == 0) {
-    *want = norm[3] == 'c';
-    return RE_PROP_XID;
+  idx = prop_find_name(prop_id_names, norm);
+  if (idx >= 0) {
+    *want = (uint32_t)(idx % PROP_ID_COUNT);
+    return RE_PROP_ID;
   }
   idx = prop_find_name(re_prop_emoji_names, norm);
   if (idx >= 0) {
@@ -1970,16 +2008,16 @@ class_add_property(re_compiler *c, uint16_t id, re_charclass *ascii_set,
       class_add_packed_runs(c, set, re_prop_gc_runs, RE_PROP_GC_RUN_SIZE,
                             RE_PROP_GC_BITS, want, RE_PROP_GC, NULL, 0);
     }
-    else if (kind == RE_PROP_XID) {
+    else if (kind == RE_PROP_ID) {
       uint32_t mask = 0;
-      for (const char *gc = prop_xid[want].gc; *gc; gc += 2) {
+      for (const char *gc = prop_id[want].gc; *gc; gc += 2) {
         mask |= prop_gc_mask(gc, gc[1] == ' ' ? 1 : 2);
       }
       class_add_packed_runs(c, set, re_prop_gc_runs, RE_PROP_GC_RUN_SIZE,
                             RE_PROP_GC_BITS, mask, RE_PROP_GC,
-                            prop_xid[want].del, prop_xid[want].num_del);
-      for (size_t i = 0; i < prop_xid[want].num_add; i++) {
-        class_add_span(c, set, prop_xid[want].add[i].lo, prop_xid[want].add[i].hi);
+                            prop_id[want].del, prop_id[want].num_del);
+      for (size_t i = 0; i < prop_id[want].num_add; i++) {
+        class_add_span(c, set, prop_id[want].add[i].lo, prop_id[want].add[i].hi);
       }
     }
     else if (kind == RE_PROP_RANGE && want == 0) {
@@ -5251,6 +5289,9 @@ skip_posix_bracket(const char *src, const char *end)
  *   whole and written it at full width before it reaches the comment. *pad
  *   says how many '0' bytes bring the escape to full width, for the pass to
  *   write after the letter; a full-width or non-numeric escape sets it to 0.
+ * - `\c`, `\C-` and `\M-` take the byte after: `\c(` opens no group and `\c#`
+ *   no comment. A backslash there starts an escape of its own, which the next
+ *   call reads.
  *
  * `\1`-`\9` are the backslash and the digit, and the digits after them are
  * plain bytes, as they are to CRuby's pre-pass: a removed comment does join
@@ -5291,6 +5332,10 @@ skip_uninterpreted(const char *src, const char *end, uint32_t *class_depth, int 
       int n = 0;
       while (n < 2 && src < end && *src >= '0' && *src <= '7') { src++; n++; }
       *pad = 2 - n;
+    }
+    else if (kind == 'c' || ((kind == 'C' || kind == 'M') && src < end && *src == '-')) {
+      if (kind != 'c') src++;
+      if (src < end && *src != '\\') src++;
     }
     return src;
   }
@@ -5496,6 +5541,52 @@ preprocess_pattern(mrb_state *mrb, const char *src, mrb_int len,
   }
   *out_len = o;
   return buf;
+}
+
+/* Past the group name that a '<' or a quote at `src` opens, whose bytes may be
+   parentheses, or `src` where none opens there. */
+static const char*
+skip_group_name(const char *src, const char *end)
+{
+  if (end - src < 2 || (*src != '<' && *src != '\'')) return src;
+  if (*src == '<' && (src[1] == '=' || src[1] == '!')) return src;   /* lookbehind */
+  const char *q = (const char*)memchr(src + 1, *src == '<' ? '>' : '\'', (size_t)(end - src - 1));
+  return q ? q + 1 : src;
+}
+
+/*
+ * Is `src` the whole body of a group: the text between a "(?:" and a ")" that
+ * closes it? In "(?i:a)(b)" the text between the two ends is "a)(b", whose
+ * first ')' closes the group early. Asked of a pattern that compiles, so an
+ * unmatched ')' is all there is to find; `extended` is whether x is on where
+ * the text begins, for a ')' in a `#` comment.
+ */
+mrb_bool
+mrb_re_group_body_p(mrb_state *mrb, const char *src, mrb_int len, mrb_bool extended)
+{
+  const char *p = preprocess_pattern(mrb, src, len, extended, &len);
+  const char *end = p + len;
+  uint32_t class_depth = 0;
+  mrb_int depth = 0;
+
+  while (p < end) {
+    int pad;
+    const char *skip = skip_uninterpreted(p, end, &class_depth, &pad);
+    if (skip) {
+      /* \k<name> and \g<name> */
+      if (class_depth == 0 && *p == '\\' && (p[1] == 'k' || p[1] == 'g')) skip = skip_group_name(skip, end);
+      p = skip;
+      continue;
+    }
+    if (*p == ')' && depth-- == 0) return FALSE;
+    if (*p++ != '(') continue;
+    depth++;
+    if (p == end || *p != '?') continue;
+    p++;
+    if (p < end && *p == '(') { depth++; p++; }   /* (?(<name>)yes|no) */
+    p = skip_group_name(p, end);
+  }
+  return depth == 0 && class_depth == 0;
 }
 
 /*

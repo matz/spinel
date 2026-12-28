@@ -307,6 +307,8 @@ static int node_is_oint_call_user(Compiler *c, const NodeTable *nt, int node, co
   }
   if (mi < 0 && !io_bi && r >= 0 && !ty_is_object(rt))
     mi = cplan_reopen_target(c, *kp);
+  /* (an object whose class's chain has none: the one at the roots, Object's) */
+  if (mi < 0 && !io_bi && r >= 0 && ty_is_object(rt) && cplan_root_reopen_call(c, node, kp)) mi = kp->mi;
   if (mi < 0 && !io_bi && r < 0 && self_is_main(c, node)) {
     int em = call_target(c, node, -1, nm, CT_TOP | CT_INCLUDED, NULL);
     if (em >= 0 && c->scopes[em].class_id >= 0 && comp_class_is_module(c, &c->classes[c->scopes[em].class_id]))
@@ -543,7 +545,13 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
   case NK_CallAndWriteNode:
     return node_is_oint_call_op_write(c, nt, node, k, ctx);
   case NK_CallNode: {
-    if (nt_safe_nav(nt, node) && ctx.sn_skip != node && sn_guard_pending(c, node)) return 1;
+    if (nt_safe_nav(nt, node) && ctx.sn_skip != node) {
+      if (sn_guard_pending(c, node)) return 1;
+      /* a yield is typed nil where this site's block answers nil: the call is
+         nil there with no guard, in the form the other sites' answers take */
+      int sr = nt_ref(nt, node, "receiver");
+      if (sr >= 0 && repr_as_ty(c, sr) == TY_NIL) return 1;
+    }
     const char *nm = view_call_name(c, node);
     if (!nm) return 0;
     int blk = nt_ref(nt, node, "block");
@@ -1173,7 +1181,8 @@ int repr_self_boxed(const Compiler *c, int scope) {
 }
 
 int repr_self_shared(const Compiler *c, int node) {
-  if (node < 0 || nt_kind(c->nt, node) != NK_SelfNode || nt_pass_flag(c->nt, node, NT_PF_SCLASS_VALUE)) return 0;
+  if (node < 0 || nt_kind(c->nt, node) != NK_SelfNode || nt_pass_flag(c->nt, node, NT_PF_SCLASS_VALUE) ||
+      nt_int(c->nt, node, "box_self", 0)) return 0;
   /* (a self an instance_eval block rebinds is its receiver, not the reopening's handle) */
   if (ie_rebound_node((Compiler *)c, node)) return 0;
   Scope *s = comp_scope_of((Compiler *)c, node);
@@ -1710,6 +1719,12 @@ int repr_array_box_lift(const Compiler *c, int node, TyKind t) {
   int v = -1;
   return nt_kind(c->nt, node) == NK_ParenthesesNode && vp_one(c->nt, node, VPS_NONE, &v) == VP1_NODE &&
          v >= 0 && v < c->node_cap && c->box_lift_arr[v];
+}
+
+int repr_hash_box_lift(const Compiler *c, int node, TyKind t) {
+  if (!c || !c->nt || !ty_is_hash(t) || t == TY_POLY_POLY_HASH || !c->box_lift_arr) return 0;
+  node = nt_paren_single(c->nt, node);
+  return node >= 0 && node < c->node_cap && c->box_lift_arr[node];
 }
 
 const char *repr_array_to_poly_fn(TyKind t, int str_handles) {
@@ -2335,10 +2350,6 @@ static void repr_dump_line(const Compiler *c, ReprLines *ls, const char *where, 
   ls->v[ls->n++] = strdup(line);
 }
 
-static int repr_line_cmp(const void *a, const void *b) {
-  return strcmp(*(char *const *)a, *(char *const *)b);
-}
-
 /* A method's name as the dump prints it: Class#m, Class.m for a class
    method, <main> for the top level, and a mark for each copy of a method
    another scope also emits. */
@@ -2396,7 +2407,7 @@ char *repr_dump(const Compiler *c) {
                    repr_elem_nil(r.elem, c->consts[k].nullable_int_elem & NIE_MARKED, c->consts[k].obj_elem_may_nil),
                    c->consts[k].arr_or_nil == 1 && c->consts[k].type == TY_POLY);
   }
-  qsort(ls.v, (size_t)ls.n, sizeof *ls.v, repr_line_cmp);
+  qsort(ls.v, (size_t)ls.n, sizeof *ls.v, sp_str_ptr_cmp);
   size_t len = 1;
   for (int k = 0; k < ls.n; k++) len += strlen(ls.v[k]) + 1;
   char *out = malloc(len), *o = out;

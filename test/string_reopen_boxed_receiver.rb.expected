@@ -1,0 +1,24 @@
+1
+2
+[:scrub, 0]
+[:scrub, 1]
+3
+"z"
+nil
+:mine
+1
+5
+"abc!"
+[:inc, "a"]
+true
+true
+[:key, "a"]
+true
+undefined method 'key?' for an instance of Array
+3
+1
+2
+:hex
+nil
+1
+"split"

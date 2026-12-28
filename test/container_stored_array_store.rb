@@ -117,6 +117,24 @@ joined.concat(*lists)
 joined[1] << "splat"
 p sa, sc
 
+# the same, stored into the splatted Array later
+pa = [1]
+pushed_hashes = []
+pushed_hashes << { x: pa }
+taken = {}
+taken.merge!(*pushed_hashes)
+taken[:x] << "pushed"
+pb = [1]
+pc = [2]
+pushed_lists = []
+pushed_lists.push([pb])
+pushed_lists.concat([[pc]])
+flat = []
+flat.concat(*pushed_lists)
+flat[0] << "pushed"
+flat[1] << :pushed
+p pa, pb, pc
+
 # a default block with many answers
 many = [1]
 by_key = Hash.new do |h, k|
@@ -144,3 +162,96 @@ by_key = Hash.new do |h, k|
 end
 by_key[50] << "leaf"
 p many
+
+# the answers of a block that fills or merges
+qa = [1]
+qb = [2]
+filled = [[0], [0], [0]]
+filled.fill { |i| next qa if i == 0; qb }
+filled[0] << "filled"
+filled[1] << :filled
+qc = [1]
+part = [[0], [0]]
+part.fill(1) { qc }
+part[1] << "filled"
+qd = [1]
+mapped = [[0], [0]]
+mapped.map! { qd }
+mapped[0] << "mapped"
+qe = [1]
+qf = [2]
+merged = { x: [0], y: [0] }
+merged.merge!({ x: [2], y: [3] }) { |k, _, _| k == :x ? qe : qf }
+merged[:x] << "merged"
+merged[:y] << :merged
+p qa, qb, qc, qd, qe, qf
+
+# a Hash pushed without braces, and a splat that hands on Arrays of Hashes
+ra = [1]
+rb = [2]
+rest = { y: rb }
+unbraced = []
+unbraced.push(x: ra, **rest)
+into = {}
+into.merge!(*unbraced)
+into[:x] << "unbraced"
+into[:y] << :unbraced
+rc = [1]
+deep = []
+deep.concat(*[[{ x: rc }]])
+into = {}
+into.merge!(*deep)
+into[:x] << "deep"
+p ra, rb, rc
+
+# a `next` in the block: beside one of several values, of several values, and in a Hash's default
+na = [1]
+rows = [[0], [0]]
+rows.fill { |i| next 2, 3 if i == 0; next na }
+rows[1] << "next"
+nb = [1]
+rows = [[[0]], [[0]]]
+rows.fill { |i| next nb, [2] if i == 0; [[3]] }
+flat = [[0]]
+flat.concat(*rows)
+flat[1] << "several"
+nc = [1]
+more = [nc]
+rows = [[[0]], [[0]]]
+rows.fill { |i| next *more, [5] if i == 0; [[3]] }
+flat = [[0]]
+flat.concat(*rows)
+flat[1] << "splat"
+nd = [1]
+ne = [2]
+h = Hash.new { |s, k| next nd if k == :x; s[k] = ne }
+h[:x] << "default"
+h[:y] << :other
+p na, nb, nc, nd, ne, h
+
+# four containers down
+rd = [1]
+base = []
+base.concat(*[[[{ x: rd }]]])
+deep = []
+deep.concat(*base)
+into = {}
+into.merge!(*deep)
+into[:x] << "deeper"
+p rd
+
+# a block that answers the value of a slice's assignment, or a Hash written without braces
+sa = [1]
+rows = [[0], [0]]
+rows.fill { x = [0]; x[0, 1] = sa }
+rows[0] << "slice"
+sb = [1]
+sc = [2]
+more = { y: sc }
+rows = [{ x: [0] }]
+rows.fill { next :x => sb, **more }
+into = {}
+into.merge!(*rows)
+into[:x] << "hash"
+into[:y] << :hash
+p sa, sb, sc

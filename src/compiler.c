@@ -725,6 +725,18 @@ static void comp_class_free(ClassInfo *ci) {
   free_str_vec(ci->included_mod_names, ci->nincluded_mod_names);
 }
 static void comp_static_caches_free(const Compiler *c);
+int (*sp_yield_site_type_hook)(const Compiler *c, int id, TyKind *out) = NULL;
+int g_scopes_settled = 0;
+const char *g_ext_entries = NULL;
+const char *g_ext_classes = NULL;      /* --ext-class: classes whose instance methods the library exports by name */
+static unsigned char *g_breopen;
+static int g_breopen_n = -1;
+static unsigned g_breopen_gen, g_breopen_pgen;
+static const Compiler *g_breopen_c;
+static unsigned char *g_excsub;
+static int g_excsub_n = -1;
+static unsigned g_excsub_gen;
+static const Compiler *g_excsub_c;
 
 void comp_free(Compiler *c) {
   if (!c) return;
@@ -743,7 +755,6 @@ void comp_free(Compiler *c) {
   analyze_util_caches_free(c);
   an_new_call_idx_free(c);
   codegen_stmt_caches_free();
-  ysa_free();
   free(c->ts_site);
   free(c->hook_defs);
   for (int i = 0; i < 8; i++) free(c->mc_ring[i]);
@@ -817,6 +828,7 @@ void comp_free(Compiler *c) {
   for (int i = 0; i < c->nver_entries; i++) free(c->ver_entries[i].name);
   free(c->ver_entries); c->ver_entries = NULL; c->nver_entries = 0;
   free(c->ver_scope_entry); c->ver_scope_entry = NULL;
+  free(c->ver_scope_next); c->ver_scope_next = NULL;
   free(c->ver_scope_face); c->ver_scope_face = NULL; c->ver_scope_face_n = c->ver_scope_face_ns = 0;
   ver_memo_drop(c);
   for (int i = 0; i < c->nver_late; i++) free(c->ver_late[i].name);
@@ -1262,6 +1274,17 @@ int comp_class_owned_const(Compiler *c, int k, const char *nm, const int *cands,
     return ci;
   }
   return -1;
+}
+/* The slot of a constant NM a write through a value held aside (desugar_value_path_write), or its _sp_of, _sp_on */
+const LocalVar *const_aside_slot(Compiler *c, const char *nm, const char *tail) {
+  int k = nm ? comp_class_at_ruby_path(c, "SpinelPathConst") : -1;
+  if (k < 0) return NULL;
+  char leaf[300];
+  snprintf(leaf, sizeof leaf, "%s%s", nm, tail);
+  int *cands, n = comp_const_tail_cands(c, leaf, &cands);
+  int is_cls = 0, ci = const_path_value_or_class(c, k, leaf, cands, n, &is_cls);
+  free(cands);
+  return ci >= 0 && !is_cls ? &c->consts[ci] : NULL;
 }
 /* Constants are looked up by name on every read the analysis types, and a
    large program has thousands: a hash over the names, rebuilt when the table
@@ -1967,11 +1990,6 @@ static int array_src_holds_range(VoWalk *w, Compiler *c, int recv, int depth) {
   return 0;
 }
 
-static int range_vp_special(VoWalk *w, const VpLeaf *leaf, int depth, void *ud) {
-  (void)w; (void)depth; (void)ud;
-  return leaf->kind == VPK_GAVE_UP ? 1 : 0;
-}
-
 /* The writes of `iv` that can store a Range: a literal of another kind cannot. The list of the last name asked
    is kept while the node table stands, so K reads through one reader do not walk its K writes each. */
 static int ivar_range_writes(const NodeTable *nt, const char *iv, const int **out, const char **stable) {
@@ -2086,7 +2104,7 @@ static int walk_range_source(Compiler *c, int node, VoNodeFn visit) {
     .capped_val = 1,
     .cycle_val = 0,
     .on_node = visit,
-    .on_vp_special = range_vp_special
+    .on_vp_special = vo_special_gave_up
   };
   return vo_walk_run(c, &cfg, node, c);
 }
@@ -2330,7 +2348,7 @@ int value_may_be_non_int(Compiler *c, int node) {
     .capped_val = 1,
     .cycle_val = 0,
     .on_node = non_int_value_node,
-    .on_vp_special = range_vp_special
+    .on_vp_special = vo_special_gave_up
   };
   return vo_walk_run(c, &cfg, node, c);
 }
@@ -3252,7 +3270,6 @@ static int smx_scan_top(Compiler *c, const char *name, int side) {
   }
   return best;
 }
-static int smx_int_cmp(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
 /* See compiler.h. */
 static int *smx_scopes_named(Compiler *c, const char *name, int *n, int user) {
   *n = 0;
@@ -3270,7 +3287,7 @@ static int *smx_scopes_named(Compiler *c, const char *name, int *n, int user) {
     out[(*n)++] = s;
   }
   /* (a scope is entered once per name, so none is listed twice) */
-  if (*n > 1) qsort(out, (size_t)*n, sizeof *out, smx_int_cmp);
+  if (*n > 1) qsort(out, (size_t)*n, sizeof *out, sp_int_cmp);
   return out;
 }
 /* See compiler.h. */
@@ -3730,7 +3747,7 @@ int comp_chain_classes(Compiler *c, const char *name, int is_cm, int **out, int 
     }
   }
   if (cnt > 1) {
-    qsort(v, (size_t)cnt, sizeof *v, smx_int_cmp);
+    qsort(v, (size_t)cnt, sizeof *v, sp_int_cmp);
     int m = 1;
     for (int i = 1; i < cnt; i++) if (v[i] != v[m - 1]) v[m++] = v[i];
     cnt = m;
@@ -3752,7 +3769,7 @@ static int chain_lookup_alias_pf(Compiler *c, int class_id, const char *name, in
   if (m < 0 || !c->scopes[m].pf_clone || !c->scopes[m].name || sp_streq(c->scopes[m].name, base)) return -1;
   return c->scopes[m].pf_clone - 1;
 }
-int class_builtin_parent(Compiler *c, int cid);   /* codegen.c */
+/* class_builtin_parent is declared in compiler.h. */
 /* The program's reopenings of the builtin classes and modules that root's builtin superclass descends from, in
    CRuby's lookup order, into out (at most cap); how many. A reopening that is a class of root's own chain is asked
    there already. */
@@ -6567,7 +6584,6 @@ void name_owners_free(Compiler *c) {
   free(m->key); free(m->head); free(m->ent_cls); free(m->ent_next); free(m->always); free(m->sc_head); free(m->sc_next); free(m->mark); free(m);
   c->name_owners = NULL;
 }
-static int owner_int_cmp(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
 static void name_owner_add(struct NameOwners *m, const char *name, int cls) {
   int ix = anh_find(&m->names, name);
   if (ix < 0) {
@@ -6659,7 +6675,7 @@ int comp_name_owner_classes(Compiler *c, const char *name, unsigned flags, int *
     }
   }
   if (cnt == 0) { free(res); return 1; }
-  if (cnt > 1) qsort(res, (size_t)cnt, sizeof *res, owner_int_cmp);
+  if (cnt > 1) qsort(res, (size_t)cnt, sizeof *res, sp_int_cmp);
   *out = res; *n = cnt;
   return 1;
 }
@@ -7439,7 +7455,6 @@ static int **desc_lists; static int *desc_counts; static int desc_nclasses = -1;
 /* (each class's subclasses by its parent link, made with the lists: a
    list is the walk down them, sorted, where it read every class's chain) */
 static int *desc_kid_first, *desc_kid_next;
-static int desc_int_cmp(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
 const int *comp_descendants(Compiler *c, int cid, int *n) {
   if (cid < 0 || cid >= c->nclasses) { *n = 0; return NULL; }
   if (desc_nclasses != c->nclasses) {
@@ -7467,7 +7482,7 @@ const int *comp_descendants(Compiler *c, int cid, int *n) {
         SP_VEC_ENSURE(v, cap, cnt + 1, 8);
         v[cnt++] = k;
       }
-    if (cnt > 1) qsort(v, (size_t)cnt, sizeof *v, desc_int_cmp);
+    if (cnt > 1) qsort(v, (size_t)cnt, sizeof *v, sp_int_cmp);
     if (!v) v = sp_xmalloc(sizeof *v);   /* a non-NULL sentinel for "computed, empty" */
     desc_lists[cid] = v; desc_counts[cid] = cnt;
   }
@@ -8387,6 +8402,8 @@ static int main_call_site(Compiler *c, int call_id) {
    `def self.x`.) */
 static int toplevel_mod_method(Compiler *c, int k, const char *name, int mf_only) {
   int ci = c->toplevel_includes[k];
+  /* (Kernel's own function stands ahead of a module Kernel had before Object's include of it) */
+  if (!c->toplevel_extends[k] && elab_object_kernel_fn_ahead(c, ci, name)) return -1;
   int mi = call_target(c, -1, ci, name, CT_CAPTURE | CT_SHARED, NULL);
   if (mi >= 0) return mi;
   mi = call_target(c, -1, ci, name, CT_CMETHOD | CT_SHARED, NULL);
@@ -8711,6 +8728,31 @@ LocalVar *scope_local_intern(Scope *s, const char *name) {
   return lv;
 }
 
+/* Does method (or block) scope `m` say `**nil`? It refuses any keyword --
+   CRuby's "no keywords accepted", ahead of its count -- where a method
+   declaring no keyword parameter would take them as a positional Hash. */
+int scope_refuses_keywords(Compiler *c, const Scope *m) {
+  /* A `def w(...)` the __fwd_N model binds (a yielding parent reached by
+     `super(...)` or `new(...)`) hands every keyword on to its target, which
+     refuses them when it says `**nil`: the forwarder refuses them for it,
+     as its synthesized keyword params would carry them nowhere. */
+  for (int hops = 0; m && m->fwd_target1 > 0 && hops < 32; hops++) m = &c->scopes[m->fwd_target1 - 1];
+  if (!m || m->def_node < 0) return 0;
+  int pn = nt_ref(c->nt, m->def_node, "parameters");
+  if (pn >= 0 && nt_kind(c->nt, pn) == NK_BlockParametersNode) pn = nt_ref(c->nt, pn, "parameters");
+  int kr = pn >= 0 ? nt_ref(c->nt, pn, "keyword_rest") : -1;
+  return kr >= 0 && nt_kind(c->nt, kr) == NK_NoKeywordsParameterNode;
+}
+
+/* Collection is how every compile runs: a refusal stopped the run at the
+   first one, and a program brought over from CRuby learned its gaps one
+   compile at a time. Now each unit's refusals are reported and the next
+   unit is emitted; the run still fails at the end (codegen_program), and
+   nothing is written. SP_COLLECT_ERRORS keeps its old meaning on top: the
+   gaps are dropped and the rest is emitted anyway, which is what the
+   collect-errors gate and a reduction want. */
+int collect_mode(void) { return 1; }
+
 void comp_prep_chain_add(ClassInfo *ci, const char *from, const char *to) {
   if (ci->nprep_chain >= ci->cprep_chain) {
     ci->cprep_chain = ci->cprep_chain ? ci->cprep_chain * 2 : 4;
@@ -8857,6 +8899,178 @@ int comp_scope_pf_clone(Compiler *c, const Scope *s) {
     return -1;
   }
   return -1;
+}
+
+/* Which actual argument fills parameter `idx`, or -1 for its default.
+
+   Ruby funds the required parameters first and spends what is left on the
+   optional ones, so with a leading optional (`def f(x = 1, y)`) the single
+   argument of `f(8)` goes to `y` and `x` takes its default. Reading argv[idx]
+   positionally put it in the wrong slot and left the required parameter at its
+   zero value, and the arity check -- walking the list and raising at the first
+   undefaulted parameter past the argument count -- rejected the call outright.
+
+   Everything here is gated on opt_before_required, which is false for every
+   conventional shape: the rest of the file's reading of a parameter list,
+   including Scope's documented "requireds then optionals" order and
+   nrequired's index-past-the-last-required meaning, is left exactly as it
+   was. Prism files a required parameter after an optional under "posts",
+   so an optional with posts beside it is one Ruby funds late. nrequired --
+   the index past the LAST required parameter -- could not say it: a required
+   KEYWORD counts there too, and `def f(a, b = 0, k:)` read as a leading
+   optional. It is still the answer for a scope with no def's parameter list
+   to read (a synthesized one, a block's). */
+void scope_param_shape(Compiler *c, Scope *m) {
+  const NodeTable *nt = c->nt;
+  if (m->ps_nt == (const void *)nt && m->ps_edits == nt->edits && m->ps_def == m->def_node) return;
+  m->ps_nt = nt; m->ps_edits = nt->edits; m->ps_def = m->def_node;
+  int pn = m->def_node >= 0 ? nt_ref(nt, m->def_node, "parameters") : -1;
+  m->ps_pn = pn; m->ps_nkw = 0; m->ps_kws = NULL; m->ps_fwd = 0; m->ps_obr = -1;
+  if (pn >= 0) {
+    m->ps_kws = nt_arr(nt, pn, "keywords", &m->ps_nkw);
+    int kwr = nt_ref(nt, pn, "keyword_rest");
+    NodeKind kwr_type_k = nt_kind(nt, kwr);
+    m->ps_fwd = kwr_type_k == NK_ForwardingParameterNode;
+  }
+  if (pn >= 0 && nt_kind(nt, pn) == NK_ParametersNode) {
+    int on = 0, postn = 0;
+    nt_arr(nt, pn, "optionals", &on);
+    nt_arr(nt, pn, "posts", &postn);
+    m->ps_obr = on > 0 && postn > 0;
+  }
+  else if (pn < 0 && m->def_node >= 0 && nt_kind(nt, m->def_node) == NK_DefNode) m->ps_obr = 0;
+}
+
+int opt_before_required(Compiler *c, Scope *m) {
+  scope_param_shape(c, m);
+  if (m->ps_obr >= 0) return m->ps_obr;
+  for (int i = 0; i < m->nrequired && i < m->nparams; i++)
+    if (m->pdefault && m->pdefault[i] >= 0) return 1;
+  return 0;
+}
+
+int arg_slot_for_param(Compiler *c, Scope *m, int idx, int argc) {
+  if (idx < 0 || idx >= m->nparams) return -1;
+  if (!opt_before_required(c, m)) return idx < argc ? idx : -1;
+  /* keywords and a **rest sit in pnames too but take no positional
+     argument; map over the positional prefix only. A **kw was mapped by
+     position once, so `def m(a = 1, b, **kw)` given one argument bound it
+     to a and left b nil. */
+  int n = m->nparams;
+  while (n > 0 && (n - 1 == m->kwrest_idx || callee_param_is_declared_kwarg(c, m, m->pnames[n - 1]))) n--;
+  if (idx >= n || idx == m->rest_idx) return -1;
+  int pre = 0;
+  while (pre < n && (!m->pdefault || m->pdefault[pre] < 0)) pre++;
+  int opt_end = pre;
+  while (opt_end < n && m->pdefault && m->pdefault[opt_end] >= 0) opt_end++;
+  /* a *rest sits between the optionals and the trailing requireds and takes
+     only what is left once both are funded: `def r(a = {}, *rest, c)` called
+     `r(5)` binds c and leaves a at its default, where mapping it positionally gave a the 5 too */
+  int post_from = (m->rest_idx >= 0 && m->rest_idx == opt_end) ? opt_end + 1 : opt_end;
+  if (post_from >= n) return idx < argc ? idx : -1;   /* optionals trail after all */
+  int post = n - post_from;
+  if (idx < pre) return idx < argc ? idx : -1;
+  if (idx < opt_end) {
+    int avail = argc - pre - post;      /* optionals this call can fund */
+    int k = idx - pre;
+    return k < avail ? pre + k : -1;
+  }
+  int at = argc - (n - idx);            /* trailing required: count from the end */
+  return at >= pre ? at : -1;
+}
+
+/* True if `name` is one of the callee's explicit keyword parameters (`k:` /
+   `k: default`). Only keyword params consume a key from a forwarded `**hash`;
+   positional params with the same name do not. Read from the callee's AST
+   `keywords` array rather than pnames[], which mixes positional and keyword. */
+int callee_has_kwarg(Compiler *c, Scope *m, const char *name) {
+  if (!m || !name || m->def_node < 0) return 0;
+  scope_param_shape(c, m);
+  if (m->ps_pn < 0) return 0;
+  /* A `def m(...)` forwarding method synthesizes a key-NAMED param for every
+     keyword its call sites pass (analyze_scope), so those params are
+     keyword-matchable even though the AST declares no keywords. Positional
+     synthesized params (__fwd_N) can never collide with a real key name. */
+  if (m->ps_fwd) return 1;
+  for (int i = 0; i < m->ps_nkw; i++) {
+    const char *kpn = nt_str(c->nt, m->ps_kws[i], "name");
+    if (kpn && sp_streq(kpn, name)) return 1;
+  }
+  return 0;
+}
+
+/* Like callee_has_kwarg, but for a param that is a REAL declared keyword param
+   (present in the def's keywords list). Unlike callee_has_kwarg it does NOT
+   treat every param of a `...` forwarding method as keyword-matchable, so it
+   answers "can this param be bound by position?" (#3114). */
+int callee_param_is_declared_kwarg(Compiler *c, Scope *m, const char *name) {
+  if (!m || !name || m->def_node < 0) return 0;
+  scope_param_shape(c, m);
+  for (int i = 0; i < m->ps_nkw; i++) {
+    const char *kpn = nt_str(c->nt, m->ps_kws[i], "name");
+    if (kpn && sp_streq(kpn, name)) return 1;
+  }
+  return 0;
+}
+
+/* A *rest method a class-value or boxed dispatch can call by packing the
+   arguments no positional parameter takes into its rest: the rest is the
+   boxed array a splat parameter starts as, and no keyword rides beside it
+   (FFI::Struct.layout, a getter and a DSL in one, read as `klass.layout`). */
+int rest_packable_arm(Compiler *c, Scope *s) {
+  if (!cls_switch_rest_arm(c, s) || s->kwrest_idx >= 0) return 0;
+  for (int a = 0; a < s->nparams; a++)
+    if (callee_param_is_declared_kwarg(c, s, s->pnames[a])) return 0;
+  return 1;
+}
+
+/* ...and one the switch of a class-valued call can call (cplan_cls_value_arms): each arm binds the
+   call's held operands by the binder a direct call uses (emit_args_filled), which takes keywords
+   beside a rest, so only the rest's own boxed array is asked of it */
+int cls_switch_rest_arm(Compiler *c, Scope *s) {
+  (void)c;
+  if (!s || s->rest_idx < 0) return 0;
+  LocalVar *rl = scope_local(s, s->pnames[s->rest_idx]);
+  return !rl || rl->type == TY_POLY_ARRAY || rl->type == TY_UNKNOWN;
+}
+
+/* True when the callee declares a keyword parameter (`k:` / `k: 1`). Ruby
+   then takes a braceless `f(a, j: 2)` as keywords whatever its keys, so the
+   hash is never one more positional argument and a key no parameter names is
+   an unknown keyword -- not the options hash it is for a callee without
+   keywords. */
+int callee_declares_kwargs(Compiler *c, Scope *m) {
+  if (!m || m->def_node < 0) return 0;
+  scope_param_shape(c, m);
+  return m->ps_nkw > 0;
+}
+
+/* The proc-form clone of scope `s`, or -1. Made in analyze (make_yield_proc_forms):
+   a second scope on the same class holding an independently typed copy of the
+   body whose yields answer poly, linked from `s` (Scope.pf_clone). */
+int scope_proc_form_of(Compiler *c, int s) {
+  if (s < 0 || s >= c->nscopes) return -1;
+  Scope *sc = &c->scopes[s];
+  return sc->yields ? comp_scope_pf_clone(c, sc) : -1;
+}
+
+/* Whether method `mi`'s own body reads or writes an instance variable, in any
+   form: a multiple-assignment target and `&&=` included. The top-level
+   include path asks it twice, to inline and to refuse, and the two lists it
+   replaced drifted apart once already. */
+int scope_uses_ivars(Compiler *c, int mi) {
+  const NodeTable *nt = c->nt;
+  for (int nid = 0; nid < nt->count; nid++) {
+    if (c->nscope[nid] != mi) continue;
+    switch (nt_kind(nt, nid)) {
+      case NK_InstanceVariableReadNode: case NK_InstanceVariableWriteNode:
+      case NK_InstanceVariableOperatorWriteNode: case NK_InstanceVariableOrWriteNode:
+      case NK_InstanceVariableAndWriteNode: case NK_InstanceVariableTargetNode:
+        return 1;
+      default: break;
+    }
+  }
+  return 0;
 }
 
 const Scope *comp_super_site(Compiler *c, const Scope *s) {
@@ -9844,6 +10058,14 @@ static void comp_static_caches_free(const Compiler *c) {
     free(g_shn); g_shn = NULL;
     g_shn_cap = g_shn_n = g_shn_scopes = 0; g_shn_c = NULL;
   }
+  if (g_breopen_c == c) {
+    free(g_breopen); g_breopen = NULL;
+    g_breopen_n = -1; g_breopen_gen = 0; g_breopen_pgen = 0; g_breopen_c = NULL;
+  }
+  if (g_excsub_c == c) {
+    free(g_excsub); g_excsub = NULL;
+    g_excsub_n = -1; g_excsub_gen = 0; g_excsub_c = NULL;
+  }
 }
 
 /* ---- Core Compiler / Scope / Class queries (shared by analyzer and codegen) ---- */
@@ -9939,4 +10161,258 @@ int scope_is_initialize(const Scope *s) {
   size_t n = strlen(u);
   if (n > 3 && strcmp(u + n - 3, "#pf") == 0) n -= 3;
   return n == 10 && strncmp(u, "initialize", 10) == 0;
+}
+
+/* Returns 1 if the class name shadows a built-in runtime type (no struct/new to emit). */
+int is_builtin_reopen(const char *name) {
+  return is_builtin_reopen_name(name) || io_family_name(name) ||
+         is_builtin_exception_name(name);
+}
+/* ...asked of class ci, once per class table (comp_class_shape_gen, as
+   class_is_exc_subclass keeps its answers). */
+int class_is_builtin_reopen(Compiler *c, int ci) {
+  if (ci < 0 || ci >= c->nclasses) return 0;
+  if (g_breopen_c != c || g_breopen_n != c->nclasses || g_breopen_gen != comp_class_shape_gen() ||
+      g_breopen_pgen != comp_class_path_gen()) {
+    free(g_breopen);
+    g_breopen = calloc((size_t)c->nclasses + 1, 1);
+    g_breopen_n = c->nclasses; g_breopen_gen = comp_class_shape_gen(); g_breopen_pgen = comp_class_path_gen(); g_breopen_c = c;
+  }
+  if (g_breopen && g_breopen[ci]) return g_breopen[ci] == 2;
+  int yes = !comp_class_in_namespace(c, ci) && is_builtin_reopen(c->classes[ci].name);
+  if (g_breopen) g_breopen[ci] = (unsigned char)(yes ? 2 : 1);
+  return yes;
+}
+
+/* Returns 1 if user class ci (or any ancestor) directly inherits a builtin exception. */
+int class_is_exc_subclass(Compiler *c, int ci) {
+  if (g_excsub_c != c || g_excsub_n != c->nclasses || g_excsub_gen != comp_class_shape_gen()) {
+    free(g_excsub);
+    g_excsub = sp_xcalloc((size_t)c->nclasses + 1, 1);
+    g_excsub_n = c->nclasses; g_excsub_gen = comp_class_shape_gen(); g_excsub_c = c;
+  }
+  int memo = g_excsub && ci >= 0 && ci < g_excsub_n;
+  if (memo && g_excsub[ci]) return g_excsub[ci] == 2;
+  int ans = 0;
+  for (int k = ci, guard = 0; k >= 0 && guard < 256; guard++) {
+    int sc = class_def_super(c->nt, c->classes[k].def_node);
+    const char *sn = sc >= 0 ? key_name(c, sc) : NULL;
+    if (superclass_builtin_exc_name(c, c->nt, sc)) { ans = 1; break; }
+    int next = c->classes[k].parent;
+    /* The parent links are not resolved yet when the rescue-arm specialization
+       asks, so a two-level chain (`class B < A; class A < StandardError`) ended
+       the walk at B. Follow the superclass by name instead (#3707). */
+    if (next < 0 && sn) next = const_node_class_index(c, sc);
+    if (next == k) break;
+    k = next;
+  }
+  if (memo) g_excsub[ci] = (unsigned char)(ans ? 2 : 1);
+  return ans;
+}
+
+/* Build the full Ruby-style qualified name ("ActiveRecord::RecordNotFound") for
+   class index ci by walking enclosing_class up to the top level. */
+const char *class_ruby_name(Compiler *c, int ci) {
+  if (ci < 0 || ci >= c->nclasses) return NULL;
+  /* a synthesized singleton subclass answers with its parent's name (CRuby's
+     singleton class is invisible to #class / inspect / #name). */
+  ci = singleton_visible_ci(c, ci);
+  /* a native_struct declared under a qualified name ("IO::Buffer") carries
+     it here directly -- the class is leaf-keyed and has no enclosing-class
+     chain to rebuild the path from (see register_ffi_decls) */
+  if (c->classes[ci].ruby_name_cache) return c->classes[ci].ruby_name_cache;
+  /* builtins/queue.rb's classes show as the builtin each stands under */
+  const char *qb = comp_queue_wrapper(c, ci);
+  if (qb) return sp_streq(qb, "Queue") ? "Thread::Queue" : "Thread::SizedQueue";
+  /* collect ancestry. An encloser that carries its name (a class under a
+     builtin, `module Comparable::Ext`, or one whose leaf collided) gives the
+     whole path above it. */
+  int chain_buf[16], *chain = chain_buf, depth = 0, cap = 16;
+  for (int k = ci; k >= 0 && depth < 1024; ) {
+    if (depth >= cap) {
+      int ncap = cap * 2;
+      int *nc = sp_xmalloc(sizeof(int) * (size_t)ncap);
+      memcpy(nc, chain, sizeof(int) * (size_t)depth);
+      if (chain != chain_buf) free(chain);
+      chain = nc;
+      cap = ncap;
+    }
+    chain[depth++] = k;
+    if (k != ci && c->classes[k].ruby_name_cache) break;
+    k = c->classes[k].enclosing_class;
+    /* a reopened Object's constants are top-level ones: CRuby names
+       `class Object; B = Class.new; end` B, not Object::B */
+    if (k >= 0 && k == comp_core_class(c, CORE_OBJECT)) break;
+  }
+  if (depth == 1) { if (chain != chain_buf) free(chain); return c->classes[ci].name; } /* top-level: no qualification needed */
+  if (c->classes[ci].ruby_name_cache) { if (chain != chain_buf) free(chain); return c->classes[ci].ruby_name_cache; }
+  size_t total = 0;
+  int parts = 0;
+  for (int i = depth - 1; i >= 0; i--) {
+    const char *seg = elab_class_walk_name(c, chain[i]);
+    if (i == depth - 1 && i > 0 && c->classes[chain[i]].ruby_name_cache) seg = c->classes[chain[i]].ruby_name_cache;
+    else if (!seg) continue;
+    if (parts++) total += 2;
+    total += strlen(seg);
+  }
+  char *buf = sp_xmalloc(total + 1);
+  char *wp = buf;
+  parts = 0;
+  for (int i = depth - 1; i >= 0; i--) {
+    const char *seg = elab_class_walk_name(c, chain[i]);
+    if (i == depth - 1 && i > 0 && c->classes[chain[i]].ruby_name_cache) seg = c->classes[chain[i]].ruby_name_cache;
+    else if (!seg) continue;
+    if (parts++) { memcpy(wp, "::", 2); wp += 2; }
+    size_t sl = strlen(seg);
+    memcpy(wp, seg, sl);
+    wp += sl;
+  }
+  *wp = '\0';
+  c->classes[ci].ruby_name_cache = buf;
+  c->classes[ci].ruby_name_derived = 1;
+  if (depth > 1 && (c->classes[chain[depth - 1]].ruby_name_cache || strstr(buf, "__")))
+    comp_class_path_moved_at(ci);
+  if (chain != chain_buf) free(chain);
+  return c->classes[ci].ruby_name_cache;
+}
+
+/* The class at the root of the program's superclass chain. */
+int class_chain_root(Compiler *c, int cid) {
+  while (cid >= 0 && c->classes[cid].parent >= 0) cid = c->classes[cid].parent;
+  return cid;
+}
+
+/* The builtin class directly above a user class that has no user superclass:
+   Struct (-145) or Data (-146) for a Struct.new / Data.define class, the named
+   builtin for `class E < StandardError`, Object (-116) otherwise. */
+int class_builtin_superclass(Compiler *c, int i) {
+  if (i >= 0 && i < c->nclasses) {
+    unsigned cver = c->nt->const_ver, tgen = comp_table_gen, shape = comp_class_shape_gen();
+    int ckey = (elab_const_keys_gen(c) << 1) | (elab_is_recorded(c) != 0);
+    if (!c->cbs_memo.ans || c->cbs_memo.ncls != c->nclasses || c->cbs_memo.nconsts != c->nconsts ||
+        c->cbs_memo.const_ver != cver || c->cbs_memo.tgen != tgen || c->cbs_memo.shape != shape ||
+        c->cbs_memo.ckey_gen != ckey) {
+      free(c->cbs_memo.ans);
+      c->cbs_memo.ans = sp_xcalloc((size_t)c->nclasses, sizeof(int));
+      c->cbs_memo.ncls = c->nclasses;
+      c->cbs_memo.nconsts = c->nconsts;
+      c->cbs_memo.const_ver = cver;
+      c->cbs_memo.tgen = tgen;
+      c->cbs_memo.shape = shape;
+      c->cbs_memo.ckey_gen = ckey;
+    }
+    if (c->cbs_memo.ans[i]) return c->cbs_memo.ans[i];
+  }
+  int builtin_par = c->classes[i].is_struct ? (c->classes[i].is_data ? -146 : -145)
+                                            : -116;  /* Object */
+  int sc_node = class_def_super(c->nt, c->classes[i].def_node);
+  if (sc_node >= 0) {
+    NodeKind sc_k = nt_kind(c->nt, sc_node);
+    const char *sc_nm = (nt_is_const_ref_kind(sc_k)) ? key_name(c, sc_node) : NULL;
+    /* an exception path is read whole: the leaf of Math::DomainError,
+       "DomainError", has no id, and the class sat under Object */
+    const char *exc_nm = superclass_builtin_exc_name(c, c->nt, sc_node);
+    if (exc_nm) sc_nm = exc_nm;
+    /* a constant that holds a builtin (`Impl = ::Hash`), written once (const_single_write) */
+    int sc_top = sc_k == NK_ConstantReadNode || (sc_k == NK_ConstantPathNode && nt_ref(c->nt, sc_node, "parent") < 0);   /* (`Impl` or `::Impl`) */
+    int sc_cur = sc_node;
+    for (int d = 0; sc_nm && sc_top && builtin_class_id(sc_nm) == 0 && d < 8; d++) {
+      int sci = const_node_class_index(c, sc_cur);
+      if (sci >= 0 && !class_is_builtin_reopen(c, sci)) break;
+      int w = const_single_write(c, sc_nm), v = w >= 0 ? nt_ref(c->nt, w, "value") : -1;
+      sc_cur = v;
+      sc_k = v >= 0 ? nt_kind(c->nt, v) : NK_NONE;
+      sc_nm = nt_is_const_ref_kind(sc_k) ? key_name(c, v) : NULL;
+      sc_top = sc_k == NK_ConstantReadNode || (sc_k == NK_ConstantPathNode && nt_ref(c->nt, v, "parent") < 0);
+      /* (a qualified target names a builtin only as Thread's, as builtin_value_superclass reads one:
+         `Other::Hash` is another module's constant) */
+      if (sc_nm && !sc_top) {
+        int pp = nt_ref(c->nt, v, "parent");
+        const char *pn = pp >= 0 && nt_kind(c->nt, pp) == NK_ConstantReadNode ? nt_str(c->nt, pp, "name") : NULL;
+        if (!pn || !sp_streq(pn, "Thread")) sc_nm = NULL;
+      }
+    }
+    /* For a qualified constant path (e.g., M::Hash = ::BasicObject), resolve through
+       the load record first so the leaf name does not shadow a core alias. */
+    int resolved_core = 0;
+    if (!sc_top && !exc_nm && elab_is_recorded(c)) {
+      int core = -1;
+      (void)elab_class_ref_at(c, sc_node, &core);
+      if (core >= 0) {
+        int bid = builtin_class_id(core_class_name(core));
+        if (bid != 0) { builtin_par = bid; resolved_core = 1; }
+      }
+    }
+    if (!resolved_core && sc_nm) { int bid = builtin_class_id(sc_nm); if (bid != 0) builtin_par = bid; }
+    if (!resolved_core && builtin_par == -116 && elab_is_recorded(c)) {
+      int core = -1;
+      (void)elab_class_ref_at(c, sc_node, &core);
+      if (core >= 0) {
+        int bid = builtin_class_id(core_class_name(core));
+        if (bid != 0) builtin_par = bid;
+      }
+    }
+  }
+  if (i >= 0 && i < c->nclasses) c->cbs_memo.ans[i] = builtin_par;
+  return builtin_par;
+}
+
+/* The name of the builtin exception directly above user class `i` when that
+   exception has no builtin cls_id (LoadError, SystemCallError, Errno::*, ...),
+   else NULL. */
+const char *class_builtin_superclass_name(Compiler *c, int i) {
+  if (c->classes[i].is_struct) return NULL;
+  int sc_node = class_def_super(c->nt, c->classes[i].def_node);
+  if (sc_node < 0) return NULL;
+  const char *sc_nm = superclass_builtin_exc_name(c, c->nt, sc_node);
+  if (!sc_nm || builtin_class_id(sc_nm) != 0) return NULL;
+  return errno_canonical_name(sc_nm);
+}
+
+/* The builtin class above the whole user chain of `cid`: walk the user
+   superclasses to the root and answer that root's builtin superclass. */
+int class_builtin_parent(Compiler *c, int cid) {
+  int k = class_chain_root(c, cid);
+  return k >= 0 ? class_builtin_superclass(c, k) : -116;
+}
+
+int class_is_comparable(Compiler *c, int cid) {
+  if (cid < 0 || cid >= c->nclasses) return 0;
+  for (int cur = cid; cur >= 0; cur = c->classes[cur].parent) {
+    if (comp_comparable_reaches(c, cur)) return 1;
+    if (c->classes[cur].parent == cur) break;
+  }
+  /* Object's includes reach every class but a BasicObject descendant */
+  int oc = comp_core_class(c, CORE_OBJECT);
+  return oc >= 0 && !class_is_blank_slate(c, cid) && comp_comparable_reaches(c, oc);
+}
+
+/* 1 for a class whose chain reaches a Struct.new class, 2 for a Data.define
+   one, 0 otherwise. */
+int class_struct_kind(Compiler *c, int cid) {
+  for (int g = 0; cid >= 0 && cid < c->nclasses && g <= c->nclasses; g++) {
+    if (c->classes[cid].is_data) return 2;
+    if (c->classes[cid].is_struct) return 1;
+    cid = c->classes[cid].parent;
+  }
+  return 0;
+}
+
+/* Whether the subtree at `id` assigns the variable `nm` of `kind`: a
+   write, an or-write, an and-write, an op-write or a multiple-assignment
+   target of that name. */
+int subtree_writes_var(Compiler *c, int id, const char *nm, int kind) {
+  const NodeTable *nt = c->nt;
+  if (id < 0) return 0;
+  uint32_t want = kind == VW_LOCAL ? NTK_LOCAL : NTK_CONST_SLOT;
+  uint32_t t = nt_kind_traits(nt_kind(nt, id));
+  if ((t & want) && (t & NTK_ANY_WRITE)) {
+    int src = ((t & NTK_CPATH) && !(t & NTK_TARGET)) ? nt_ref(nt, id, "target") : id;
+    const char *wn = src >= 0 ? nt_str(nt, src, "name") : NULL;
+    if (wn && sp_streq(wn, nm)) return 1;
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); )
+    if (subtree_writes_var(c, ch, nm, kind)) return 1;
+  return 0;
 }

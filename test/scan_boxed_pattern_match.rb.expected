@@ -1,0 +1,32 @@
+begin: [2, 3, 2, 3, 2]
+pre post: [["he", "lo", "l"], ["hel", "o", "l"], ["he", "lo", "l"], ["hel", "o", "l"]]
+groups: [["l", "l", "l", "l"], ["l", nil, nil, nil], ["l", nil, nil, nil]]
+one param: [["l", "l"], "l", "l", "o"]
+after: [3, 3, nil, nil]
+kept: ["l", "l", "l", "l"]
+empty: [0, 1, 2, 3, 0, 1, 2, 3]
+upcase: ["l", "HELLO L", "l", "HELLO L"]
+grow: RuntimeError: string modified
+grow re: RuntimeError: string modified
+self: [true, true]
+break: ["ll", "ll"]
+next: ["l", "l"]
+to_str: [["l", 2], ["l", 3], ["o", 4]]
+nil: TypeError: wrong argument type nil (expected Regexp)
+int: TypeError: wrong argument type Integer (expected Regexp)
+sym: TypeError: wrong argument type Symbol (expected Regexp)
+boxed recv: [2, 3, 2, 3]
+boxed recv str: [2, 3]
+re var: [[2, "l"]]
+re var kept: 3
+re var up: ["l"]
+str var: [2, 3]
+binary: [["\xFF", 1], ["\xFF", 3]]
+nested: [1, 3, 3, 1, 3, 3, 1, 3, 3, 1, 3, 3]
+multibyte: [1, [1, 3], 3, [4, 6], 1, [1, 3], 3, [4, 6]]
+many: 49990000
+gc: 119700
+lambda: ["hello", "hello"]
+pattern gone: nil
+pattern moves: [["a", "b", "b"], "b", "xaby"]
+pattern same: ["a", "xaby"]

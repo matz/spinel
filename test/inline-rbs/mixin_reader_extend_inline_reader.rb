@@ -1,8 +1,5 @@
-# spinel: not-cruby -- a compile-time refusal
 # As mixin_reader_extend_inline_late.rb, with the return annotated inline on
-# the module's reader: the extended reader's pin is the class object's, and
-# a later inline declaration of the instance variable of that name with
-# another type is refused.
+# the module's reader.
 module M
   #: () -> Array[String]
   def items = @items

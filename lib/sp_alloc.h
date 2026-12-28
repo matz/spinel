@@ -53,16 +53,42 @@ static inline int sp_str_is_sym_name(const char *s) {
 static inline const char *sp_str_or_empty(const char *s) { return s ? s : sp_str_empty; }
 
 #if defined(_WIN32)
-/* The length of a path's root on Windows, 0 for a relative path: "/", or a
-   drive's "C:/" (or "C:\\"), the root CRuby there answers paths under. The
-   lexical path helpers (File.expand_path, Dir.glob, File.absolute_path?,
-   File.dirname, the tmpdir package) keep a root as it is and work on what
-   follows; on POSIX they test for "/" as they always have. */
+/* The length of a path's root on Windows, 0 for a relative path: "/", a
+   drive's "C:/" (or "C:\\"), or a share's "//server/share/" (or with
+   backslashes), the roots CRuby there answers paths under. A share's root
+   is the separator after the share too when the path has one, and is as
+   much of "//server/share" as the path has: "//" and "//server" are roots
+   in CRuby too. "\\\\?\\C:\\x" is the share "C:" of the server "?", as
+   CRuby takes it. The lexical path helpers (File.expand_path, Dir.glob,
+   File.absolute_path?, File.dirname, the tmpdir package) keep a root as it
+   is and work on what follows; on POSIX they test for "/" as they always
+   have. */
+#define SP_FILE_PATH_SEP(c) ((c) == '/' || (c) == '\\')
 static inline size_t sp_file_path_root_len(const char *p) {
   if (!p) return 0;
-  if (((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':' && (p[2] == '/' || p[2] == '\\'))
+  if (((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':' && SP_FILE_PATH_SEP(p[2]))
     return 3;
+  if (SP_FILE_PATH_SEP(p[0]) && SP_FILE_PATH_SEP(p[1])) {
+    size_t n = 2;
+    for (int part = 0; part < 2 && p[n] && !SP_FILE_PATH_SEP(p[n]); part++) {
+      while (p[n] && !SP_FILE_PATH_SEP(p[n])) n++;   /* the server, then the share */
+      if (SP_FILE_PATH_SEP(p[n])) n++;
+    }
+    return n;
+  }
   return p[0] == '/' ? 1 : 0;
+}
+/* The length of a root (rootn, from sp_file_path_root_len) as a path that
+   is only the root spells it: a share's drops the separator after it
+   ("//server/share"), as CRuby's File.expand_path and File.dirname do; a
+   drive's keeps it ("C:/"). */
+static inline size_t sp_file_path_root_shown(const char *p, size_t rootn) {
+  return rootn > 2 && SP_FILE_PATH_SEP(p[0]) && SP_FILE_PATH_SEP(p[1]) && SP_FILE_PATH_SEP(p[rootn - 1]) ? rootn - 1 : rootn;
+}
+/* A drive's path with no root, "C:x" (or "C:"): it starts at the working
+   directory of the drive. */
+static inline int sp_file_path_drive_rel(const char *p) {
+  return p && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':' && !SP_FILE_PATH_SEP(p[2]);
 }
 #endif
 
@@ -797,13 +823,14 @@ static inline sp_RbVal sp_box_oint(sp_oint o)     { return o.nil ? sp_box_nil() 
 static inline sp_RbVal sp_box_ofloat(sp_ofloat o) { return o.nil ? sp_box_nil() : sp_box_float(o.v); }
 /* A generic builtin entry's arm whose answer the analysis types boxed but
    whose emitter writes it unboxed (Integer#gcd on a boxed receiver): boxed
-   by the C type the arm's value has. Expanded only in a program's own C,
-   after every type it names is declared. */
+   by the C type the arm's value has. The arm is written out once: it can hold
+   a label (an ensure's), which a function defines once. Expanded only in a
+   program's own C, after every type it names is declared. */
 static inline sp_RbVal sp_bi_box_id(sp_RbVal v) { return v; }
-#define SP_BI_BOX(x) _Generic((x), sp_RbVal: sp_bi_box_id, sp_int: sp_box_int, sp_float: sp_box_float, \
+#define SP_BI_BOX(...) ({ __auto_type sp_bi_ = (__VA_ARGS__); _Generic(sp_bi_, sp_RbVal: sp_bi_box_id, sp_int: sp_box_int, sp_float: sp_box_float, \
   sp_bool: sp_box_bool, const char *: sp_box_str_new, char *: sp_box_str_new, sp_oint: sp_box_oint, \
   sp_ofloat: sp_box_ofloat, sp_PolyArray *: sp_box_poly_array, \
-  sp_FloatArray *: sp_box_float_array, sp_StrArray *: sp_box_str_array)(x)
+  sp_FloatArray *: sp_box_float_array, sp_StrArray *: sp_box_str_array)(sp_bi_); })
 /* The value of a nullable slot used where CRuby's nil would raise. The three
    raisers live in lib/sp_str.c and lib/sp_cold.c; SP_COLD, so a check in a
    hot function keeps its raise path out of the way (optcarrot's CPU#fetch
@@ -908,6 +935,121 @@ static inline void *sp_gc_alloc_sized(size_t sz, void (*scn)(void *)) {
   }
 }
 void *sp_gc_alloc_nogc(size_t sz, void (*fin)(void *), void (*scn)(void *));
+
+/* A class's free-list pool, which serves the malloc fallback (the slab off:
+   SPINEL_GC_SLAB=0, MCU targets). A pooled object's header carries the
+   recycle hook, and the sweep calls it on the dead object instead of
+   finalize+free: it pushes the storage onto the class's list, or frees it
+   where the list is full. An allocation pops the list first.
+   SP_POOL_DEFAULT_MAX caps each class's list; what a sweep frees past it
+   goes back to the allocator. A build that cannot spare the memory (every
+   object a malloc, a small heap) sets it lower. */
+#ifndef SP_POOL_DEFAULT_MAX
+#define SP_POOL_DEFAULT_MAX 1048576L
+#endif
+typedef struct {
+  sp_gc_hdr *head;
+  long count, max, pushes, pops, freed, hwm;
+  void (*recycle)(sp_gc_hdr *);   /* the class's hook: sp_pool_push onto this pool */
+} sp_pool;
+void *sp_pool_new(sp_pool *q, size_t sz, void (*scn)(void *));   /* lib/sp_alloc.c */
+SP_NOINLINE void *sp_pool_new_fresh(sp_pool *q, size_t sz, void (*scn)(void *));   /* ...with the list empty */
+void sp_pool_push(sp_pool *q, sp_gc_hdr *h);
+/* SP_POOL_NEW for a caller that knows the class only at run time (the
+   Marshal loader's table). */
+typedef struct { sp_pool *pool; size_t size; void (*scan)(void *); } sp_pool_ref;
+void *sp_pool_new_at(const sp_pool_ref *r);
+/* Pool concurrency (threaded build). The free lists stay SHARED across
+   workers. Pushes (recycle) happen only during the stop-the-world sweep,
+   where every mutator is parked -- but the sweep itself is PARALLEL
+   (sp_sched_par_sweep: every parked worker sweeps its own slot), so several
+   workers push onto one list at once, and a push is a CAS loop with atomic
+   counters, like a pop. Pops run concurrently on any worker through the
+   lock-free CAS below. Pushes and pops never overlap each other: a popped
+   node can only reappear on the list via the sweep, and no sweep can run
+   while a mutator is mid-pop (it is not at a safepoint), so the Treiber
+   stack has no ABA window in either direction. A shared list also keeps
+   recycled storage visible to every worker -- per-worker (TLS) lists would
+   strand the whole recycle crop on whichever worker ran the collection.
+   Single-threaded: plain loads and stores. */
+#ifdef SP_THREADS
+static inline sp_gc_hdr *sp_pool_try_pop(sp_pool *q) {
+  sp_gc_hdr *old = SP_ATOMIC_LOAD(&q->head, __ATOMIC_ACQUIRE);
+  while (old) {
+    /* A stale `old` may already belong to another worker, which is
+       concurrently rewriting old->next (its relink push). The atomic load
+       keeps that defined; the CAS below then fails and retries with a
+       fresh head, discarding the stale next. */
+    sp_gc_hdr *nxt = SP_ATOMIC_LOAD(&old->next, __ATOMIC_RELAXED);
+    if (SP_ATOMIC_CAS(&q->head, &old, nxt, 1,
+                                    __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE)) break;
+  }
+  if (old) {
+    SP_ATOMIC_FETCH_SUB(&q->count, 1, __ATOMIC_RELAXED);
+    SP_ATOMIC_FETCH_ADD(&q->pops, 1, __ATOMIC_RELAXED);
+  }
+  return old;
+}
+/* The cap is reserved before the push, not checked beside it: a load-then-add
+   lets every concurrent sweeper see room and all of them push, overshooting
+   the cap by up to their number. Add first; over the cap, give the slot back
+   and free the storage. The count rises and falls by one per over-cap sweeper
+   in between, which nothing reads for anything but the same cap. */
+static inline SP_ALWAYS_INLINE void sp_pool_push_inline(sp_pool *q, sp_gc_hdr *h) {
+  long c = SP_ATOMIC_ADD_FETCH(&q->count, 1, __ATOMIC_RELAXED);
+  if (c > q->max) {
+    SP_ATOMIC_FETCH_SUB(&q->count, 1, __ATOMIC_RELAXED);
+    sp_slab_free(h); SP_ATOMIC_FETCH_ADD(&q->freed, 1, __ATOMIC_RELAXED); return;
+  }
+  sp_gc_hdr *old;
+  do { old = SP_ATOMIC_LOAD(&q->head, __ATOMIC_ACQUIRE); h->next = old;
+  } while (!SP_ATOMIC_CAS(&q->head, &old, h, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
+  SP_ATOMIC_FETCH_ADD(&q->pushes, 1, __ATOMIC_RELAXED);
+  long hwm = SP_ATOMIC_LOAD(&q->hwm, __ATOMIC_RELAXED);
+  while (c > hwm && !SP_ATOMIC_CAS(&q->hwm, &hwm, c, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
+}
+#else
+static inline sp_gc_hdr *sp_pool_try_pop(sp_pool *q) {
+  sp_gc_hdr *old = q->head;
+  if (old) { q->head = old->next; q->count--; q->pops++; }
+  return old;
+}
+static inline SP_ALWAYS_INLINE void sp_pool_push_inline(sp_pool *q, sp_gc_hdr *h) {
+  if (q->count >= q->max) { sp_slab_free(h); q->freed++; return; }
+  h->next = q->head;
+  q->head = h;
+  q->count++;
+  q->pushes++;
+  if (q->count > q->hwm) q->hwm = q->count;
+}
+#endif
+/* Re-link a previously-pooled slot back into sp_gc_heap so the next
+   GC cycle visits it. The storage was kept alive by the pool
+   free-list since the last sweep unlinked it from sp_gc_heap. */
+/* The heap list is shared across workers; a pooled re-link used to push onto
+   it bare, racing sp_gc_alloc's push at N>1 (a lost link is a leaked-then-UAF
+   header). SP_GC_HEAP_PUSH is a lock-free CAS push in the threaded build --
+   the pool hit stays off the heap mutex -- and the exact plain push in the
+   single-threaded one (see sp_gc.h). */
+static inline void sp_gc_pool_relink(sp_gc_hdr *h) {
+  /* every bit a fresh header starts with: the dead object's `frozen` (and
+     `aged`) carried over made the next object of the class frozen, which is
+     what the malloc fallback (the slab off: SPINEL_GC_SLAB=0, MCU targets)
+     reuses pooled headers for */
+  h->marked = 0; h->old = 0; h->dirty = 0; h->frozen = 0; h->aged = 0;
+  if (sp_slab_owns(h)) sp_slab_relive(h);
+  else SP_GC_HEAP_PUSH(h);
+  sp_gc_bytes_add(h->size);
+}
+static inline SP_ALWAYS_INLINE void *sp_pool_new_inline(sp_pool *q, size_t sz, void (*scn)(void *)) {
+  sp_gc_hdr *h = sp_pool_try_pop(q);
+  if (SP_EXPECT(!h, 0)) return sp_pool_new_fresh(q, sz, scn);
+  h->recycle = q->recycle;
+  sp_gc_pool_relink(h);
+  if (SP_EXPECT(sp_alloc_report_on, 0)) sp_alloc_report_count((void *)scn, sz);
+  /* a recycled slot is not zeroed; a fresh one is, by the allocator */
+  return memset((char *)h + sizeof(sp_gc_hdr), 0, sz);
+}
 
 SP_NORETURN void sp_raise_cls(const char *cls, const char *msg);  /* lib/sp_core.c */
 void sp_enc_stage_info(const char *sn, const char *dn, const char *bytes, size_t n, int binary, const char *again, int incomplete);  /* lib/sp_cold.c */

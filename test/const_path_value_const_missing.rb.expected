@@ -1,0 +1,10 @@
+M::A::Type
+"M::Own/Type"
+"Kid/Type"
+uninitialized constant M::Plain::Type
+[:alone, :Type]
+uninitialized constant With::Type
+[:found, :Type]
+"M::Own/Type"
+M::B::Type
+nil

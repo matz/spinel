@@ -1,0 +1,32 @@
+req: ArgumentError: wrong number of arguments (given 0, expected 1)
+key: ArgumentError: missing keyword: :x
+more: ArgumentError: wrong number of arguments (given 0, expected 1+)
+blk: ArgumentError: wrong number of arguments (given 0, expected 1)
+no hash: ArgumentError: wrong number of arguments (given 0, expected 1)
+opt: {a: 5}
+sub: ArgumentError: wrong number of arguments (given 0, expected 1)
+plain: TypeError: can't convert Plain into Hash
+float: ArgumentError: wrong number of arguments (given 0, expected 1)
+mixed Hash Req: ArgumentError: wrong number of arguments (given 0, expected 1)
+mixed ** Req: ArgumentError: wrong number of arguments (given 0, expected 1)
+mixed Hash Key: ArgumentError: missing keyword: :x
+mixed ** Key: ArgumentError: missing keyword: :x
+mixed Hash More: ArgumentError: wrong number of arguments (given 0, expected 1+)
+mixed ** More: ArgumentError: wrong number of arguments (given 0, expected 1+)
+mixed Hash Blk: ArgumentError: wrong number of arguments (given 0, expected 1)
+mixed ** Blk: ArgumentError: wrong number of arguments (given 0, expected 1)
+mixed Hash NoHash: ArgumentError: wrong number of arguments (given 0, expected 1)
+mixed ** NoHash: ArgumentError: wrong number of arguments (given 0, expected 1)
+mixed Hash Opt: {a: 5}
+mixed ** Opt: {b: 1, a: 5}
+mixed Hash Sub: ArgumentError: wrong number of arguments (given 0, expected 1)
+mixed ** Sub: ArgumentError: wrong number of arguments (given 0, expected 1)
+mixed Hash Plain: TypeError: can't convert Plain into Hash
+mixed ** Plain: TypeError: no implicit conversion of Plain into Hash
+mixed Hash NilClass: {}
+mixed ** NilClass: {b: 1}
+mixed Hash Hash: {z: 1}
+mixed ** Hash: {b: 1, z: 1}
+mixed Float Req: ArgumentError: wrong number of arguments (given 0, expected 1)
+mixed Float Float: 1.5
+mixed Float Plain: TypeError: can't convert Plain into Float

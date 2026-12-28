@@ -178,6 +178,7 @@ static int emit_mod_simple_arm(Compiler *c, const ModArm *arm, const int *argv, 
    resolved, so a grouped filename is opened once and the slots share one
    file offset. */
 static void emit_spawn_fd_options(Buf *b, int tkv, int tfd, int tth, int topts, int town) {
+  buf_puts(b, " sp_command_ask(); ");
   for (int i = 0; i < 3; i++) {
     buf_printf(b,
       "{ sp_RbVal _t%d; sp_bool _t%d; int _prior; sp_RbVal _o = _t%d; int *_ow = _t%d; "
@@ -3051,6 +3052,7 @@ int emit_call_enum_random_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
   if (ercore == CORE_ENUMERATOR && sp_streq(name, "product")) {
     int tf = ++g_tmp;
     buf_puts(b, "({ "); emit_root_new(b, "sp_PolyArray", tf, "");
+    if (an_user_defines_method(c, "each_entry")) buf_puts(b, " sp_product_own_entry = 1;");
     for (int i = 0; i < argc; i++) {
       if (nt_kind(nt, argv[i]) == NK_KeywordHashNode) {
         buf_puts(b, " sp_enum_product_kw_check("); emit_boxed(c, argv[i], b); buf_puts(b, ");");

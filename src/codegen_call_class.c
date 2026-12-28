@@ -1127,15 +1127,29 @@ static const char *builtin_const_defined_text(Compiler *c, int recv, int cls, co
   }
   char q[256];
   snprintf(q, sizeof q, "%s::%s", rn, nm);
-  int yes = builtin_class_id(q) != 0 || is_builtin_class_name(q) || is_builtin_module_name(q);
+  int yes = builtin_class_id(q) != 0 || is_builtin_class_name(q) || is_builtin_module_name(q) || is_builtin_exception_name(q);
   if (!yes && builtin_scoped_const_type(c, own && !sp_streq(rn, "Math") ? -1 : recv, rn, nm) != TY_UNKNOWN)
     yes = !(own && sp_streq(rn, "File") && !sp_streq(nm, "SEPARATOR") && !sp_streq(nm, "Separator") && !sp_streq(nm, "PATH_SEPARATOR") &&
             !sp_streq(nm, "ALT_SEPARATOR")) &&
           !(own && sp_streq(rn, "IO") && !(strncmp(nm, "SEEK_", 5) == 0 || sp_streq(nm, "READABLE") ||
                                            sp_streq(nm, "PRIORITY") || sp_streq(nm, "WRITABLE")));
+  /* (a socket class is an IO, whose constants and classes its lookup reaches) */
+  if (!yes && !own && cls < 0 && sp_feature_required("socket") && (is_socket_class_name(rn) || sp_streq(rn, "BasicSocket"))) {
+    snprintf(q, sizeof q, "IO::%s", nm);
+    yes = builtin_class_id(q) != 0 || is_builtin_class_name(q) || is_builtin_module_name(q) || is_builtin_exception_name(q) ||
+          builtin_scoped_const_type(c, -1, "IO", nm) != TY_UNKNOWN;
+  }
   if (!yes) return NULL;
   snprintf(buf, size, "1");
   return buf;
+}
+/* The class a path given to const_defined? on receiver class cls starts from: for a builtin the program does not
+   open, whose lookup ends in Object, Object, unless the first segment is a class of the builtin's own */
+static int const_defined_path_start(Compiler *c, int recv, int cls, const char *path, int own) {
+  const char *bn = own || cls > CG_UNTABLED ? NULL : const_node_builtin_name(c, recv), *e = path ? strstr(path, "::") : NULL;
+  char q[256];
+  if (!bn || !e || e == path || snprintf(q, sizeof q, "%s::%.*s", bn, (int)(e - path), path) >= (int)sizeof q) return cls;
+  return builtin_class_id(q) || is_builtin_class_name(q) || is_builtin_module_name(q) ? cls : CG_OBJECT;
 }
 /* Is a const_get / const_defined? inherit flag of kind K written as a
    literal (true, false, nil), so the compiler knows its truth? */
@@ -1246,7 +1260,7 @@ static int emit_const_defined_qual_path(Compiler *c, int cur, const char *path, 
    CLS: the answer as C, searching B's own constants alone where OWN. */
 static void emit_const_defined_answer(Compiler *c, int recv, int cls, const char *qm, int own, Buf *b) {
   if (qm && strstr(qm, "::") && cls != CG_NONE && !const_defined_basic_object_misses(c, recv, qm) &&
-      emit_const_defined_qual_path(c, cls, qm, own, 1, 0, b))
+      emit_const_defined_qual_path(c, const_defined_path_start(c, recv, cls, qm, own), qm, own, 1, 0, b))
     return;
   int yes = const_defined_from(c, cls, qm) && !const_defined_basic_object_misses(c, recv, qm);
   if (yes && own && cls != CG_NONE && !const_defined_own(c, cls, qm)) yes = 0;
@@ -2558,11 +2572,27 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
         }
         if (!(cg_inherit && cgv && cg_mm < 0 && emit_const_get_mixin(c, id, cg_rk, cg_qm, cgv, b))) {
           int flagged = const_has_flag(cgv);
+          int chain[32], ncn = flagged && cg_inherit && cg_rk >= 0 && g_cg.arm.cget_cls < 0 && cg_mm < 0 && cg_rk != comp_core_class(c, CORE_OBJECT) &&
+                               !native_handle_wanted(c, id) ? const_value_chain(c, cg_rk, cg_qm, chain, 32) : 0;
+          /* (one not written yet goes on to the next holder in the chain) */
+          int nalt = 0;
+          for (int j = 1; j < ncn && sp_streq(c->consts[chain[0]].name, cg_key); j++) {
+            const LocalVar *nx = &c->consts[chain[j]];
+            Repr xr = repr_of_slot(c, nx);
+            if (nx->type != cgv->type || xr.kind != cgh.r.kind || xr.handle != cgh.r.handle || xr.big != cgh.r.big) break;
+            buf_printf(b, "(cst_%s__set ? ", cg_key);
+            if (cgh.r.handle) str_read_named_handle(b, "cst_", cg_key);
+            else buf_printf(b, "cst_%s", cg_key);
+            buf_puts(b, " : ");
+            nalt++;
+            cgv = (LocalVar *)nx; cg_key = nx->name; cgh.r = xr;
+            flagged = const_has_flag(cgv);
+          }
           if (flagged) {
             const char *cgq = cg_rk >= 0 && !is_object_root(c->classes[cg_rk].name) ? class_ruby_name(c, cg_rk) : NULL;
-            if (g_cget_cls >= 0)
+            if (g_cg.arm.cget_cls >= 0)
               buf_printf(b, "((cst_%s__set ? (void)0 : sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant %%s::%s\", sp_class_val_name(sp_box_class(_t%d))))), ",
-                         cg_key, c_fmt_text(cg_qm), g_cget_cls);
+                         cg_key, c_fmt_text(cg_qm), g_cg.arm.cget_cls);
             else
               buf_printf(b, "((cst_%s__set ? (void)0 : sp_raise_cls(\"NameError\", \"uninitialized constant %s%s%s\")), ",
                          cg_key, cgq ? cgq : "", cgq ? "::" : "", cg_qm);
@@ -2570,6 +2600,7 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
           if (cgv && cgh.r.handle && !native_handle_wanted(c, id)) str_read_named_handle(b, "cst_", cg_key);
           else buf_printf(b, "cst_%s", cg_key);
           if (flagged) buf_puts(b, ")");
+          for (int j = 0; j < nalt; j++) buf_puts(b, ")");
         }
         if (cg_guard) buf_puts(b, ")");
         if (cg_mg) buf_puts(b, ")");
@@ -2626,6 +2657,12 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
           return 1;
         }
       }
+      /* (Socket's constants are the system's: the run time's table answers, or raises its NameError) */
+      if (nt_kind(nt, recv) == NK_ConstantReadNode && nt_name_is(nt, recv, SYM_SOCKET) && sp_feature_required("socket") &&
+          !strstr(cg_qm, "::") && !const_name_is_wrong(cg_qm)) {
+        buf_printf(b, "sp_box_int(sp_sock_const_get(\"%s\"))", c_lit_text(cg_qm));
+        return 1;
+      }
       /* literal but unresolved: evaluate the receiver for side effects, then raise.
          CRuby qualifies "uninitialized constant" by a named module receiver
          (M::Missing) but not by Object/top-level; "wrong constant name" is never
@@ -2634,7 +2671,7 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
          it, not nil; #name is recovered from the message (#3034) */
       buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);
       buf_puts(b, "), sp_exc_stage_recv(");
-      if (g_cget_cls >= 0) buf_printf(b, "sp_box_class(_t%d)", g_cget_cls);
+      if (g_cg.arm.cget_cls >= 0) buf_printf(b, "sp_box_class(_t%d)", g_cg.arm.cget_cls);
       else emit_boxed(c, recv, b);
       buf_puts(b, "), ");
       const char *cg_wrong = const_get_wrong_segment(c, cg_rk, cg_qm);
@@ -2655,8 +2692,8 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
             (is_builtin_class_name(rcv_nm) || is_builtin_module_name(rcv_nm))) qn = rcv_nm;
         /* a reopened Object is a class of the program, but its constants are
            the top-level ones, named unqualified (#9468) */
-        if (g_cget_cls >= 0)
-          buf_printf(b, "sp_sprintf(\"uninitialized constant %%s::%s\", sp_class_val_name(sp_box_class(_t%d)))", c_fmt_text(cg_qm), g_cget_cls);
+        if (g_cg.arm.cget_cls >= 0)
+          buf_printf(b, "sp_sprintf(\"uninitialized constant %%s::%s\", sp_class_val_name(sp_box_class(_t%d)))", c_fmt_text(cg_qm), g_cg.arm.cget_cls);
         else if (qn && !sp_streq(qn, "Object")) {
           buf_printf(b, "\"uninitialized constant %s::%s\"", qn, c_lit_text(cg_qm));
         }
@@ -2698,17 +2735,30 @@ static int emit_const_defined_call(Compiler *c, int id, Buf *b, int recv, int ar
   int path = recv >= 0 && nt_kind(nt, recv) == NK_ConstantPathNode;
   if (recv < 0 || argc < 1 || (path ? argc != 2 : nt_kind(nt, recv) != NK_ConstantReadNode) ||
       class_recv_user_cmethod(c, id, recv, "const_defined?") >= 0) return 0;
-  if (!path && nt_name_is(nt, recv, SYM_SOCKET) && sp_feature_required("socket")) {
+  if (!path && !g_cg.arm.sock_own && nt_name_is(nt, recv, SYM_SOCKET) && sp_feature_required("socket")) {
     if (argc > 2) return 0;
+    /* The table is Socket's own; with inherit, a name it lacks is asked of
+       the rest of the lookup (IO's, Object's). A wrong name has raised. */
+    const char *sn = vis_arg_name(nt, argv[0]);
+    int rest = sn && !const_name_is_wrong(sn);
     /* Hold the name across the flag. The runtime validates both literal
        and converted names after evaluation, preserving their byte length. */
     int tn = ++g_tmp;
     buf_puts(b, "({ ");
     emit_root_boxed_node(c, argv[0], tn, " ", b);
-    buf_printf(b, "sp_sock_const_defined_val(_t%d, ", tn);
+    int tf = ++g_tmp;
+    buf_printf(b, "sp_bool _t%d = ", tf);
     if (argc == 2) emit_cond(c, argv[1], b);
     else buf_puts(b, "1");
-    buf_puts(b, "); })");
+    buf_printf(b, "; sp_sock_const_defined_val(_t%d, _t%d)", tn, tf);
+    if (rest) {
+      buf_printf(b, " || (_t%d ? ", tf);
+      emit_const_defined_answer(c, recv, const_get_recv_class(c, id, recv), sn, 0, b);
+      buf_puts(b, " : ");
+      emit_const_defined_answer(c, recv, const_get_recv_class(c, id, recv), sn, 1, b);
+      buf_puts(b, ")");
+    }
+    buf_puts(b, "; })");
     return 1;
   }
   const char *qm = vis_arg_name(nt, argv[0]);
@@ -3333,8 +3383,8 @@ int emit_cmethod_setter_assign(Compiler *c, int id, Buf *b) {
 /* A selected class method binds its own arguments. Keep defaults,
    splat gathers, arity checks and their roots inside the arm that runs.
    The receiver and any shared block have already been evaluated. */
-static void emit_cmethod_arm_call(Compiler *c, int id, int mi, int cls, const char *recv_val,
-                                  int blk_tmp, Buf *b) {
+void emit_cmethod_arm_call(Compiler *c, int id, int mi, int cls, const char *recv_val,
+                           int blk_tmp, Buf *b) {
   Scope *m = &c->scopes[mi];
   Buf pre = {0}, call = {0};
   CgPre saved = cg_pre_enter(&pre, 0);
@@ -4494,7 +4544,8 @@ static int emit_class_value_new_zero_arms(Compiler *c, int id, Buf *b, const Nod
     if (comp_class_is_module(c, &c->classes[ci])) continue;   /* a module has no `new` (#3965) */
     if (emit_new_vis_arm(c, id, ci, 0, b)) continue;
     if (emit_user_new_arm(c, id, ci, 0, NULL, 1, rt2, kv, b)) continue;
-    if (cplan_cv_ctor_builds(c, id, ci) && emit_inherited_new_arm(c, id, ci, 0, NULL, rt2, b)) continue;
+    /* (Time's own `new` answers the current time, not a blank object) */
+    if ((cplan_cv_ctor_builds(c, id, ci) || comp_ary_is_time(c, ci)) && emit_inherited_new_arm(c, id, ci, 0, NULL, rt2, b)) continue;
     int initm = cplan_new_arm_initialize(c, id, ci);
     { char am[256];
       if (!c->classes[ci].is_native_class && ctor_arity_error(c, ci, initm, 0, am, sizeof am)) {
@@ -5057,7 +5108,7 @@ int cls_value_sg_accessor_any(Compiler *c, const char *name) {
   /* (not kept while a scope is moved for an instance_exec block: the move changes what blocks a lookup, as
      call_plan's memos skip it) */
   int moving = comp_scope_moving();
-  int kept = moving ? -1 : cls_sg_accessor_any_kept(name);
+  int kept = moving ? -1 : cls_sg_accessor_any_kept(c, name);
   if (kept >= 0) return kept;
   const char *base = setter_base(name);
   int setter = base != NULL;
@@ -5068,7 +5119,7 @@ int cls_value_sg_accessor_any(Compiler *c, const char *name) {
     if (setter ? comp_sg_writer_reached(c, k, name, NULL) : comp_is_sg_reader(&c->classes[k], rn ? rn : name))
       ans = 1;
   }
-  if (!moving) cls_sg_accessor_any_keep(name, ans);
+  if (!moving) cls_sg_accessor_any_keep(c, name, ans);
   return ans;
 }
 /* Does some class have a `class << self` accessor `name` (`x`, or `x=`) at
@@ -5407,6 +5458,12 @@ static int listed_const_class(Compiler *c, int ci, const char *shown) {
   }
   return -1;
 }
+/* The test that no earlier name of the list, the same constant of a class
+   ahead in the chain whose write may not have run, stands for name k */
+static void constant_listed_unset(const char *const *names, const char *const *shown, int k, Buf *b) {
+  for (int j = 0; j < k; j++)
+    if (sp_streq(shown[j], shown[k])) buf_printf(b, " if (!cst_%s__set)", names[j]);
+}
 static void emit_class_constants_push_from(Compiler *c, int ci, int inherit, int ta, int skip_errno, Buf *b) {
   /* (the list has no fixed size: a full buffer is read again at twice the size) */
   int cap = 128, n;
@@ -5422,6 +5479,7 @@ static void emit_class_constants_push_from(Compiler *c, int ci, int inherit, int
      generated name table and the symbol would render empty */
   for (int k = 0; k < n; k++) {
     if (skip_errno && errno_const_listed(shown[k])) continue;
+    constant_listed_unset(names, shown, k, b);
     /* a constant not assigned yet is not listed */
     HolderRef ch;
     if (holder_const_slot(c, -1, names[k], &ch) && const_has_flag(ch.lv)) buf_printf(b, " if (cst_%s__set)", names[k]);
@@ -6340,6 +6398,13 @@ static int emit_recv_class_value(Compiler *c, int id, Buf *b, const NodeTable *n
       buf_puts(b, ")");
       return 1;
     }
+    /* (so may a Time be, self in the program's Time above all: its subclass's instance is held as a Time) */
+    if (rt == TY_TIME && program_has_timesub(c)) {
+      buf_puts(b, "sp_poly_class_val(");
+      emit_boxed(c, recv, b);
+      buf_puts(b, ")");
+      return 1;
+    }
     const char *cn = NULL;
     switch (rt) {
     case TY_INT: cn = "Integer"; break;
@@ -6776,21 +6841,96 @@ int emit_call_const_cmethod_unanswered(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
+/* Does the class k reach class value receiver recv at call id? */
+static int class_value_reaches_ci(Compiler *c, int id, int recv, int k) {
+  return id >= 0 ? poly_cls_value_reaches(c, id, k) : cls_value_reaches(c, recv, k);
+}
+/* A class value's own class method for the equality name: 1 when the class
+   answers name itself, 2 when only `==` does and the call is `!=`. Static
+   receivers resolve through their class; a value resolved at run time asks
+   the classes it may hold. */
+static int class_value_eq_own(Compiler *c, int id, int recv, const char *name, int neg) {
+  int ci = class_recv_static_ci(c, recv);
+  if (ci >= 0) {
+    if (call_target(c, id, ci, name, CT_CMETHOD, NULL) >= 0) return 1;
+    if (neg && call_target(c, id, ci, "==", CT_CMETHOD, NULL) >= 0) return 2;
+    return 0;
+  }
+  if (!class_recv_is_dynamic(c, recv)) {
+    const CallPlan pl = cplan_user(c, id);
+    return pl.mi >= 0 && pl.via == UC_CMETH ? 1 : 0;
+  }
+  int n = 0;
+  const PolyCand *cc = comp_cmethod_candidates(c, name, &n);
+  for (int i = 0; i < n; i++)
+    if (!is_builtin_reopen(c->classes[cc[i].cls].name) && class_value_reaches_ci(c, id, recv, cc[i].cls)) return 1;
+  if (neg) {
+    cc = comp_cmethod_candidates(c, "==", &n);
+    for (int i = 0; i < n; i++)
+      if (!is_builtin_reopen(c->classes[cc[i].cls].name) && class_value_reaches_ci(c, id, recv, cc[i].cls)) return 2;
+  }
+  return 0;
+}
+/* `cls != arg` through the class's own `==`, negated as BasicObject#!= does. */
+static int emit_class_value_ne_by_eq(Compiler *c, int id, Buf *b, int ci, int mi) {
+  if (mi < 0 || !c->scopes[mi].reachable) return 0;
+  nd_callee(c, id, mi, ci, 0);
+  if (g_plan_check) ucall_observe(c, id, mi, ci, 0);
+  Buf cb; memset(&cb, 0, sizeof cb);
+  emit_cmethod_arm_call(c, id, mi, ci, NULL, -1, &cb);
+  const char *call = cb.p ? cb.p : "0";
+  Scope *ms = &c->scopes[mi];
+  TyKind mret = (TyKind)ms->ret;
+  Repr wr = repr_of(c, id);
+  if (wr.kind != RK_BOXED && wr.as_ty != TY_POLY && wr.as_ty != TY_BOOL) wr.kind = RK_BOXED;
+  if (wr.kind == RK_BOXED) buf_puts(b, "sp_box_bool(");
+  if (method_is_void(ms)) buf_printf(b, "((void)(%s), TRUE)", call);
+  else if (mret == TY_BOOL) buf_printf(b, "(!%s)", call);
+  else if (mret == TY_POLY) buf_printf(b, "(!sp_poly_truthy(%s))", call);
+  else {
+    int qt = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", qt);
+    emit_boxed_ret_call(c, ms, call, b);
+    buf_printf(b, "; !sp_poly_truthy(_t%d); })", qt);
+  }
+  if (wr.kind == RK_BOXED) buf_puts(b, ")");
+  free(cb.p);
+  return 1;
+}
 /* A class is one object per name. For a boxed operand, also recognize
    the nil class sentinel returned by BasicObject.superclass. */
 static int emit_class_value_equality(Compiler *c, int id, Buf *b, const char *name, int recv, int arg, int t) {
   TyKind at = repr_as_ty(c, arg);
   int neg = sp_streq(name, "!=");
-  if (at != TY_CLASS) {
-    /* A compiler identity guard can acquire a typed operand when
-       a method with a mixed receiver is specialized. */
-    int identity = is_equal_name(name);
-    if (at != TY_POLY && !(identity && cplan_builtin_call(c, id))) return 0;
-    /* A class's own comparison takes precedence over Module's. */
-    int ncm = 0;
-    if (!identity) comp_cmethod_candidates(c, name, &ncm);
-    if (neg && ncm == 0) comp_cmethod_candidates(c, "==", &ncm);
-    if (ncm) return 0;
+  /* A compiler identity guard can acquire a typed operand when
+     a method with a mixed receiver is specialized. */
+  int identity = is_equal_name(name);
+  if (identity) {
+    if (at != TY_CLASS && at != TY_POLY && !cplan_builtin_call(c, id)) return 0;
+  }
+  else {
+    /* A class's own comparison takes precedence over Module's, for the
+       class the receiver names now or the classes it may hold at run time.
+       A class with none keeps Module's identity answer, as do the other
+       classes of the program beside a class that defines one. */
+    int own = class_value_eq_own(c, id, recv, name, neg);
+    if (own == 1) return 0;
+    if (own == 2) {
+      int ci = class_recv_static_ci(c, recv);
+      if (ci >= 0)
+        return emit_class_value_ne_by_eq(c, id, b, ci, call_target(c, id, ci, "==", CT_CMETHOD, NULL));
+      /* a class held at run time: the generated class eq hook answers its
+         `==`, negated as BasicObject#!= does. */
+      int cl = ++g_tmp, rv = ++g_tmp, res = ++g_tmp;
+      buf_printf(b, "({ sp_Class _cl%d = ", cl); emit_expr(c, recv, b);
+      buf_printf(b, "; sp_RbVal _t%d = sp_box_class(_cl%d); SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = sp_poly_eq_value(_t%d, ",
+                 rv, cl, rv, res, rv);
+      emit_boxed(c, arg, b);
+      buf_printf(b, ", 1); ");
+      if (repr_of(c, id).kind == RK_BOXED) buf_printf(b, "_t%d; })", res);
+      else buf_printf(b, "sp_poly_truthy(_t%d); })", res);
+      return 1;
+    }
   }
   buf_printf(b, "({ sp_Class _cl%d = ", t); emit_expr(c, recv, b);
   if (at == TY_CLASS) {
@@ -7201,7 +7341,7 @@ static int emit_cls_value_const_defined(Compiler *c, int id, const NodeTable *nt
   buf_printf(b, "((void)("); emit_expr_for_effect(c, recv, b);
   Buf qb = {0};
   if (lit0 && strstr(cn0, "::") && rk0c != CG_NONE && !(vci < 0 && const_defined_basic_object_misses(c, recv, cn0)) &&
-      emit_const_defined_qual_path(c, rk0c, cn0, 0, 1, 0, &qb)) {
+      emit_const_defined_qual_path(c, vci < 0 ? const_defined_path_start(c, recv, rk0c, cn0, 0) : rk0c, cn0, 0, 1, 0, &qb)) {
     buf_printf(b, "), %s)", qb.p);
     free(qb.p);
     return 1;
@@ -7618,6 +7758,21 @@ static int emit_cls_value_cmethod_switch(Compiler *c, int id, const NodeTable *n
       }
       else if (!rdef9 && fallback.kind == CF_NONE && (slot9 == TY_BOOL || slot9 == TY_POLY) && cplan_asks_respond_to_missing(c, id))
         buf_printf(b, " default: _t%d = %s; break;", tr9, slot9 == TY_POLY ? "sp_box_bool(0)" : "0");
+      /* A class without its own == answers Module's identity comparison. */
+      else if (!rdef9 && argc == 1 && !splat9 && !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS) &&
+               (sp_streq(name, "==") || sp_streq(name, "!=") || sp_streq(name, "eql?")) &&
+               (slot9 == TY_BOOL || slot9 == TY_POLY)) {
+        int eqv = ++g_tmp;
+        buf_printf(b, " default: { sp_RbVal _t%d = ", eqv);
+        emit_boxed(c, argv[0], b);
+        buf_printf(b, "; _t%d = ", tr9);
+        if (slot9 == TY_POLY) buf_puts(b, "sp_box_bool(");
+        buf_printf(b, "%s(_t%d.tag == SP_TAG_NIL ? _t%d.cls_id == SP_CLASS_NIL_ID "
+                      ": _t%d.tag == SP_TAG_CLASS && sp_class_eq(_t%d, sp_unbox_class(_t%d)))",
+                   sp_streq(name, "!=") ? "!" : "", eqv, tk9, eqv, tk9, eqv);
+        if (slot9 == TY_POLY) buf_puts(b, ")");
+        buf_puts(b, "; break; }");
+      }
       else if (!rdef9) buf_printf(b, " default: %s; break;", rraise9.p);
       free(rraise9.p);
       emit_cls_switch_slot_close(c, id, tr9, slot9_h, b);
@@ -7813,6 +7968,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         char arr[24]; snprintf(arr, sizeof arr, "_t%d", ta);
         emit_subclass_push(c, k, arr, NULL, b);
       }
+      if (g_cgp.subclass_order) buf_printf(b, " sp_subclasses_newest_first(_t%d);", ta);
       buf_printf(b, " _t%d; })", ta);
       return 1;
     }
@@ -9176,8 +9332,7 @@ static int refl_md_asked_names(Compiler *c, ReflNames *out) {
 }
 /* Is m among r's names? */
 static int refl_names_has(const ReflNames *r, const char *m) {
-  for (int i = 0; i < r->n; i++) if (sp_streq(r->v[i], m)) return 1;
-  return 0;
+  return refl_find(r, m) >= 0;
 }
 /* The names the table holds rows for (emit_refl_method_defined), into rn; the names its callers ask, into asked,
    where every caller names its method by a literal (the return is 1), which the caller frees */
@@ -9190,12 +9345,11 @@ static int refl_md_table_names(Compiler *c, ReflNames *rn, ReflNames *asked) {
   for (int i = 0; i < c->n_native_methods; i++)
     if (c->native_methods[i].kind == 0) refl_note(rn, c->native_methods[i].name, 0);
   if (only) {
-    int w = 0;
-    for (int i = 0; i < rn->n; i++) {
-      if (refl_names_has(asked, rn->v[i])) { rn->v[w] = rn->v[i]; rn->show[w] = rn->show[i]; w++; }
-      else free(rn->v[i]);
-    }
-    rn->n = w;
+    ReflNames all = *rn;
+    memset(rn, 0, sizeof *rn);
+    for (int i = 0; i < all.n; i++)
+      if (refl_names_has(asked, all.v[i])) refl_note(rn, all.v[i], all.show[i]);
+    refl_free(&all);
   }
   return only;
 }
@@ -9376,7 +9530,7 @@ static void refl_md_top_defs(Compiler *c, int kernel, ReflNames *td, char **name
   int oc = comp_core_class(c, CORE_OBJECT);
   const NodeTable *nt = c->nt;
   memset(td, 0, sizeof *td);
-  ReflNames off = {0};   /* (names whose callers disagree, or that the record cannot tell) */
+  ReflNames off = {0};   /* (names whose callers disagree, that the record cannot tell, or that are none of main's) */
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
     if (!method_defined_vis_mask(nm ? nm : "")) continue;
@@ -9387,7 +9541,8 @@ static void refl_md_top_defs(Compiler *c, int kernel, ReflNames *td, char **name
     for (int ni = 0; ni < (lit ? 1 : nn + c->nscopes); ni++) {
     const char *qm = lit ? nt_str(nt, av[0], "value") : ni < nn ? names[ni] :
                      c->scopes[ni - nn].class_id < 0 && c->scopes[ni - nn].def_node >= 0 ? c->scopes[ni - nn].name : NULL;
-    if (!qm || refl_names_has(&off, qm) || !cplan_kernel_def(c, qm) != !kernel || !refl_md_main_has(c, qm)) continue;
+    if (!qm || refl_names_has(&off, qm)) continue;
+    if (!cplan_kernel_def(c, qm) != !kernel || !refl_md_main_has(c, qm)) { refl_note(&off, qm, 0); continue; }
     int v = -1;
     if (!kernel) v = elab_main_method_vis_at(c, id, qm);
     else {
@@ -9395,14 +9550,13 @@ static void refl_md_top_defs(Compiler *c, int kernel, ReflNames *td, char **name
       if (kv < 0 && oc >= 0 && call_target(c, -1, oc, qm, CT_OWN, NULL) >= 0) kv = cplan_program_method_vis(c, id, oc, qm, 0);
       v = kv >= 0 ? core_bit_of_vis(kv) : -1;
     }
-    int i = 0;
-    while (i < td->n && !sp_streq(td->v[i], qm)) i++;
-    if (v <= 0 || (i < td->n && td->show[i] != v)) {
+    int i = refl_find(td, qm);
+    if (v <= 0 || (i >= 0 && td->show[i] != v)) {
       refl_note(&off, qm, 0);
-      if (i < td->n) td->show[i] = 0;
+      if (i >= 0) td->show[i] = 0;
       continue;
     }
-    if (i == td->n && refl_note(td, qm, 0)) td->show[td->n - 1] = (unsigned char)v;
+    if (i < 0 && refl_note(td, qm, 0)) td->show[td->n - 1] = (unsigned char)v;
     }
   }
   refl_free(&off);
@@ -9729,7 +9883,6 @@ static const char *dedit_ruby_name(const char *n, char *buf, size_t sz) {
   snprintf(buf, sz, "%.*s", (int)(h - n), n);
   return buf;
 }
-static int dedit_cmp(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 
 /* Is instance method s guarded (see above)? Not a version entry the C does not write (scope_entry_unwritten) */
 static int dedit_guard_scope(Compiler *c, const Scope *s) {
@@ -9822,7 +9975,7 @@ static void dedit_settle(Compiler *c) {
   g_de.names = (char **)sp_xcalloc((size_t)h.n + 1, sizeof(char *));
   for (int i = 0; i < h.n; i++) g_de.names[g_de.nnames++] = (char *)h.key[i];
   anh_free(&h);
-  qsort(g_de.names, (size_t)g_de.nnames, sizeof(char *), dedit_cmp);
+  qsort(g_de.names, (size_t)g_de.nnames, sizeof(char *), sp_str_ptr_cmp);
 }
 /* Does the program have a run-time undef? Read where the code is written. */
 int dedit_on(Compiler *c) {
@@ -9833,7 +9986,7 @@ int dedit_on(Compiler *c) {
 static int dedit_cell(Compiler *c, const char *n) {
   dedit_settle(c);
   if (!n || !g_de.nnames) return -1;
-  char **hit = (char **)bsearch(&n, g_de.names, (size_t)g_de.nnames, sizeof(char *), dedit_cmp);
+  char **hit = (char **)bsearch(&n, g_de.names, (size_t)g_de.nnames, sizeof(char *), sp_str_ptr_cmp);
   return hit ? (int)(hit - g_de.names) : -1;
 }
 /* May a remove by a run-time name take instance method s away (its class is one a remove may run on)? */

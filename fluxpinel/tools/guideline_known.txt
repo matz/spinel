@@ -1,0 +1,39 @@
+# The findings of tools/guideline_audit.rb that are known. A line names
+# the check and its target, then a tab and a reason, or no reason.
+#
+# A line with a reason keeps its finding: the reason tells why the rule
+# of the guideline allows it. A line with no reason is work to do, or an
+# item that the guideline lists under "Not decided". Remove the line
+# when the finding is gone. tools/guideline_audit.rb fails on a finding
+# that is not here, and on a line that has no finding.
+#
+# lib NAME: lib/NAME.rb is in place of a file of a package of spinel
+# (docs/guidelines/libraries.md, rule 4).
+lib English
+lib delegate
+lib erb
+lib erb/escape
+lib forwardable	the file of the package is almost empty (the first exception of rule 4)
+lib io/nonblock
+lib sqlite3/sqlite3_native	FFI replaces the C extension of the package (the second exception of rule 4)
+#
+# hook NAME: Fluxpinel sets the hook NAME and does not save the function
+# of the compiled program (docs/guidelines/runtime.md, rule 8). Nobody
+# ran a test yet that shows whether a compiled class keeps its method
+# behind one of these hooks.
+#
+# The function of each of these four returns at once for an object of a
+# compiled class. Check them first.
+hook sp_obj_conv_fn
+hook sp_obj_infinite_hook
+hook sp_user_eql_hook
+hook sp_user_to_io_hook
+#
+# The function of each of these seven finds the method by its name.
+hook sp_class_eq_fn
+hook sp_class_user_inspect_fn
+hook sp_class_user_to_s_fn
+hook sp_class_user_to_str_fn
+hook sp_obj_to_json_fn
+hook sp_user_exc_message_fn
+hook sp_user_exc_to_s_fn

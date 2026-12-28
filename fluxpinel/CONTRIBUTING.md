@@ -7,6 +7,25 @@ of the directory `fluxpinel`. The rules of the repository are in the
 see [docs/development.md](docs/development.md). For the design, see
 [docs/design.md](docs/design.md).
 
+The directory [docs/guidelines](docs/guidelines) has the rules of the
+design. Read these two files first:
+
+- [concept.md](docs/guidelines/concept.md): what Fluxpinel is for.
+- [principles.md](docs/guidelines/principles.md): the principles and the
+  procedure for each change.
+
+Each other file has the rules of one subject. Before a change, read the
+file of its subject:
+
+- [boundary.md](docs/guidelines/boundary.md): the boundary between
+  compiled code and the interpreter.
+- [gems.md](docs/guidelines/gems.md): how Fluxpinel finds gems.
+- [libraries.md](docs/guidelines/libraries.md): where a library lives.
+- [runtime.md](docs/guidelines/runtime.md): C code that uses the runtime
+  of spinel.
+- [select.md](docs/guidelines/select.md): the rules of
+  `xpin compile --select`.
+
 ## Before a pull request
 
 Run these checks on your change, in the directory `fluxpinel`:
@@ -51,15 +70,15 @@ Most failures have one of these causes:
   `tools/shadowed_known.txt`.
 
 A failure can have no line in the table: a test of `test/m3` that differs
-from CRuby is one. No list takes such a test off. Open an issue of
-[matz/spinel](https://github.com/matz/spinel) with the name of the test,
-the output of the check and the commit of spinel. The maintainer of
-Fluxpinel corrects it.
+from CRuby is one. No list takes such a test off. When you cannot fix it,
+open an issue of [matz/spinel](https://github.com/matz/spinel) with the
+name of the test, the output of the check and the commit of spinel. The
+maintainers of spinel fix it, and the maintainers of Fluxpinel help.
 
 A fix of the interpreter is the better result. When the fix is not small,
 take the test off the list and go on. Name each test that left the list in
-the commit message, with the reason. The maintainer of Fluxpinel reads
-these messages and does the fix later.
+the commit message, with the reason. The maintainers of Fluxpinel read
+these messages and correct the interpreter later.
 
 ## Tests
 
@@ -73,7 +92,7 @@ A change of what a Ruby program gets comes with a test.
 - Add the cases to the file of the same topic when one exists.
 - Write a test that gives the same output on Linux and on macOS.
 - When Fluxpinel differs from CRuby on purpose, say so in the pull
-  request.
+  request, and name the difference in the [README](README.md).
 
 ## Scope
 
@@ -82,7 +101,8 @@ A change of what a Ruby program gets comes with a test.
 - Do not edit `tools/oracle_agree.txt` or `tools/reject_agree.txt` by
   hand. `make agree` writes the lists (`docs/development.md`).
 - Report a defect of spinel as an issue of
-  [matz/spinel](https://github.com/matz/spinel).
+  [matz/spinel](https://github.com/matz/spinel), or correct it with a
+  pull request.
 - A builtin method comes from the runtime of spinel when spinel has it. A
   method that Fluxpinel writes by hand needs a reason (`docs/design.md`,
   section 3.2.2). `make regress` fails when such a method answers a call

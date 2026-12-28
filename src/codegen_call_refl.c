@@ -11,17 +11,41 @@
 
 /* ReflNames: codegen_call_arms.h */
 
+int refl_find(const ReflNames *r, const char *m) {
+  if (!r->nslot) {
+    for (int i = 0; i < r->n; i++) if (sp_streq(r->v[i], m)) return i;
+    return -1;
+  }
+  unsigned mask = (unsigned)r->nslot - 1, mh = sp_strhash(m);
+  for (unsigned h = mh & mask; r->slot[h] >= 0; h = (h + 1) & mask)
+    if (r->hash[r->slot[h]] == mh && sp_streq(r->v[r->slot[h]], m)) return r->slot[h];
+  return -1;
+}
+static void refl_index(ReflNames *r, int i) {
+  unsigned mask = (unsigned)r->nslot - 1, h = r->hash[i] & mask;
+  while (r->slot[h] >= 0) h = (h + 1) & mask;
+  r->slot[h] = i;
+}
 /* (1 where m is new to r) */
 int refl_note(ReflNames *r, const char *m, int show) {
-  for (int i = 0; i < r->n; i++) if (sp_streq(r->v[i], m)) return 0;
+  if (refl_find(r, m) >= 0) return 0;
   if (r->n >= r->cap) {
     r->cap = r->cap ? r->cap * 2 : 32;
     r->v = sp_xrealloc(r->v, sizeof(char *) * (size_t)r->cap);
+    r->hash = sp_xrealloc(r->hash, sizeof(unsigned) * (size_t)r->cap);
     r->show = sp_xrealloc(r->show, (size_t)r->cap);
   }
   r->v[r->n] = sp_xstrdup(m);
+  r->hash[r->n] = sp_strhash(m);
   r->show[r->n] = (unsigned char)(show ? REFL_SHOWN : 0);
   r->n++;
+  if (r->n > 16 && r->n * 2 > r->nslot) {
+    r->nslot = r->nslot ? r->nslot * 2 : 64;
+    r->slot = sp_xrealloc(r->slot, sizeof(int) * (size_t)r->nslot);
+    for (int i = 0; i < r->nslot; i++) r->slot[i] = -1;
+    for (int i = 0; i < r->n; i++) refl_index(r, i);
+  }
+  else if (r->nslot) refl_index(r, r->n - 1);
   return 1;
 }
 /* ...a builtin row's name, which the row answers (REFL_ROW). A name the
@@ -33,8 +57,8 @@ int refl_note(ReflNames *r, const char *m, int show) {
 static void refl_note_row(ReflNames *r, const char *m, int show) {
   if (refl_note(r, m, show)) { r->show[r->n - 1] |= REFL_ROW; return; }
   /* (a builtin row's name answers from the row, so not from Object where a reopened Object's def noted it: REFL_OBJ off) */
-  for (int i = 0; i < r->n; i++)
-    if (sp_streq(r->v[i], m) && (r->show[i] & REFL_SHOWN)) r->show[i] = (unsigned char)((r->show[i] | REFL_ROW) & ~REFL_OBJ);
+  int i = refl_find(r, m);
+  if (i >= 0 && (r->show[i] & REFL_SHOWN)) r->show[i] = (unsigned char)((r->show[i] | REFL_ROW) & ~REFL_OBJ);
 }
 /* See codegen_call_arms.h. */
 void refl_at(ReflNames *r, int id, int cls, unsigned side) {
@@ -45,7 +69,7 @@ void refl_at(ReflNames *r, int id, int cls, unsigned side) {
 
 void refl_free(ReflNames *r) {
   for (int i = 0; i < r->n; i++) free(r->v[i]);
-  free(r->v); free(r->show);
+  free(r->v); free(r->show); free(r->hash); free(r->slot);
 }
 
 static int refl_vis_wanted(int v, int pub, int prot, int priv) {
@@ -360,69 +384,169 @@ static void refl_flush_names(int ta, Buf *names, int *n, Buf *b) {
   names->len = 0;
   *n = 0;
 }
+/* A list with this many names whose cells only a run tells is written as a table (refl_table_ref) */
+enum { REFL_TABLE_MIN = 8 };
+/* One name a list may show: listed always (REN_NAME), where one of its one or two integer cells holds its version
+   (REN_FLAG), or as its own statement says (REN_STMT). text: the statement of the last two */
+enum { REN_NAME, REN_FLAG, REN_STMT };
+typedef struct { int kind, n; const char *name; const char *cell[2]; int val[2]; char *text; } ReflEntry;
+/* The tables the lists read, each once whatever number of lists have it, named by its text's hash as a frozen literal
+   is (fzl_name), so that a table added renames no other */
+typedef struct { char *text; unsigned hash; int dup, n, next; } ReflTable;
+static ReflTable *refl_tabs;
+static int refl_ntabs, refl_ctabs, refl_tab_head[256];
+/* The table whose rows are text, n of them */
+static const ReflTable *refl_table_ref(const char *text, int n) {
+  unsigned h = sp_strhash(text);
+  int dup = 0;
+  for (int i = refl_ntabs ? refl_tab_head[h & 255] : 0; i > 0; i = refl_tabs[i - 1].next) {
+    if (refl_tabs[i - 1].hash != h) continue;
+    if (sp_streq(refl_tabs[i - 1].text, text)) return &refl_tabs[i - 1];
+    dup++;
+  }
+  SP_VEC_ENSURE(refl_tabs, refl_ctabs, refl_ntabs + 1, 32);
+  ReflTable *t = &refl_tabs[refl_ntabs++];
+  *t = (ReflTable){ sp_xstrdup(text), h, dup, n, refl_tab_head[h & 255] };
+  refl_tab_head[h & 255] = refl_ntabs;
+  return t;
+}
+/* The tables' definitions, ahead of the program's text. A row names the cells it reads by address, so each is
+   declared first (a tentative definition, as emit_cell_gvar_decls writes). The next program starts with none. */
+void refl_tables_emit(Buf *out) {
+  for (int i = 0; i < refl_ntabs; i++) {
+    const ReflTable *t = &refl_tabs[i];
+    for (const char *q = t->text; (q = strstr(q, "&gv_")); ) {
+      size_t n = strcspn(++q, ",");
+      buf_printf(out, "static sp_int %.*s;\n", (int)n, q);
+      q += n;
+    }
+    buf_printf(out, "static const struct sp_flagged_name _rfl_%08x_%d[%d] = {\n%s};\n", t->hash, t->dup, t->n, t->text);
+    free(t->text);
+  }
+  free(refl_tabs);
+  refl_tabs = NULL;
+  refl_ntabs = refl_ctabs = 0;
+  memset(refl_tab_head, 0, sizeof refl_tab_head);
+}
+/* Where the test of cells cs is an or of one or two integer cells' versions, that test in *e */
+static int refl_flag_entry(Compiler *c, const CplanCells *cs, ReflEntry *e) {
+  int n = cs->n;
+  if (cs->els) return 0;
+  while (n > 0 && !cs->vis[n - 1][0] && !cs->ans[n - 1]) n--;
+  if (n < 1 || n > 2) return 0;
+  for (int i = 0; i < n; i++) {
+    if (!cs->ans[i] || cs->vis[i][0] || !cell_is_plain_int(c, cs->cell[i])) return 0;
+    e->cell[i] = sp_xstrdup(cs->cell[i] + 1);
+    e->val[i] = cs->val[i];
+  }
+  e->n = n;
+  return 1;
+}
+/* What list r shows of its name i, in *e; 0 where it leaves the name out. A name of the program's is left out where
+   the call plan proves that no method of it is live at the list's call (cplan_list_omits); a row's is the row's. */
+static int refl_entry(Compiler *c, int cid, const ReflNames *r, int i, int ta, ReflEntry *e) {
+  CplanCells cs;
+  int guarded, cells = refl_name_cells(c, r, i, &cs, &guarded);
+  Buf t = {0};
+  *e = (ReflEntry){ .kind = REN_NAME, .name = r->v[i] };
+  if (!guarded && !cells) {
+    if (!(r->show[i] & REFL_SHOWN)) return 0;
+    if (cplan_undefined(c, cid, 0, r->v[i])) return 0;
+    /* (a remove_method that has run where the list is made: the class's own def gone, for an own list; every
+       method of the chain, for a chain's) */
+    if (r->at && !(r->at_side & CT_CMETHOD) && cplan_removed_at(c, r->at - 1, refl_at_cls(c, r, i), r->at_side & CT_OWN, r->v[i])) return 0;
+  }
+  if (guarded) {
+    e->kind = REN_STMT;
+    buf_puts(&t, "if (");
+    emit_guarded_presence(c, &cs, &t);
+    buf_printf(&t, " & %d) ", r->vis_mask);
+  }
+  else if (cells) {
+    /* (where no version answers for the visibilities the list shows, the plan fixes that answer, its else that
+       no version has run: the name is not listed, or always, a builtin's own singleton method; the else is the
+       test's last operand too, where a version a cell tells answers otherwise) */
+    if (cplan_cells_fixed(&cs)) {
+      if (!cs.els) return 0;
+      cells = 0;
+    }
+    else {
+      e->kind = refl_flag_entry(c, &cs, e) ? REN_FLAG : REN_STMT;
+      buf_puts(&t, "if (");
+      int open = emit_cells_test(c, &cs, cs.els, &t);
+      buf_printf(&t, "%d", cs.els);
+      while (open-- > 0) buf_puts(&t, ")");
+      buf_puts(&t, ") ");
+    }
+    if (!cells && r->at && !(r->show[i] & (REFL_ROW | REFL_OWN)) && cplan_list_omits(c, r->at - 1, refl_at_cls(c, r, i), r->at_side, r->v[i])) return 0;
+  }
+  else {
+    if (r->at && !(r->show[i] & (REFL_ROW | REFL_OWN)) && cplan_list_omits(c, r->at - 1, refl_at_cls(c, r, i), r->at_side, r->v[i])) return 0;
+    /* (an own list where the record places every def of the name after it, which the table answers where the cells
+       are off: a list of a class the run gives, refl_inst_value) */
+    if (r->at && (r->at_side & CT_OWN) && !(r->at_side & CT_CMETHOD) && !(r->show[i] & (REFL_ROW | REFL_OWN)) &&
+        elab_own_defs_all_after(c, r->at_cls, r->v[i], r->at - 1))
+      return 0;
+  }
+  if (e->kind == REN_NAME) return 1;
+  buf_printf(&t, "sp_PolyArray_push(_t%d, sp_box_sym(sp_sym_intern(", ta);
+  emit_str_literal(&t, r->v[i]);
+  buf_puts(&t, "))); ");
+  e->text = t.p;
+  return 1;
+}
 /* Emit the listed names of `r` as a PolyArray of symbols. Interned at run
    time: a name the source never spells is not in the generated symbol
-   table. A name of the program's is left out where the call plan proves
-   that no method of it is live at the list's call (cplan_list_omits); a
-   row's is the row's. */
+   table. A list with many names that a cell tells (REFL_TABLE_MIN: a delegator's, which lists each method of each
+   class it may stand for) is a table that sp_PolyArray_push_flagged reads, with the names between them, in place of
+   a test and a push for each. */
 void refl_emit_sym_array(Compiler *c, int cid, ReflNames *r, Buf *b) {
   mtab_build_enter(c);
   int ta = ++g_tmp;
-  int run = 0;
-  Buf names; memset(&names, 0, sizeof names);
+  int run = 0, ne = 0, nflag = 0;
+  Buf names = {0};
+  ReflEntry *es = sp_xmalloc(sizeof *es * (size_t)(r->n ? r->n : 1));
+  for (int i = 0; i < r->n; i++)
+    if (refl_entry(c, cid, r, i, ta, &es[ne])) nflag += es[ne++].kind == REN_FLAG;
   buf_puts(b, "({ "); emit_root_new(b, "sp_PolyArray", ta, " ");
-  for (int i = 0; i < r->n; i++) {
-    CplanCells cs;
-    int guarded, cells = refl_name_cells(c, r, i, &cs, &guarded);
-    if (guarded) {
+  for (int i = 0; i < ne; ) {
+    int j = i, nf = 0;
+    if (nflag >= REFL_TABLE_MIN)
+      for (; j < ne && es[j].kind != REN_STMT; j++) nf += es[j].kind == REN_FLAG;
+    if (nf) {
+      Buf rows = {0};
+      for (int k = i; k < j; k++) {
+        buf_puts(&rows, "  { \"");
+        emit_c_escaped(&rows, es[k].name);
+        buf_puts(&rows, "\"");
+        for (int q = 0; q < es[k].n; q++) buf_printf(&rows, ", &gv_%s, %d", es[k].cell[q], es[k].val[q]);
+        buf_puts(&rows, " },\n");
+      }
+      const ReflTable *t = refl_table_ref(rows.p, j - i);
       refl_flush_names(ta, &names, &run, b);
-      buf_puts(b, "if (");
-      emit_guarded_presence(c, &cs, b);
-      buf_printf(b, " & %d) ", r->vis_mask);
-    } else if (!cells) {
-      if (!(r->show[i] & REFL_SHOWN)) continue;
-      if (cplan_undefined(c, cid, 0, r->v[i])) continue;
-      /* (a remove_method that has run where the list is made: the class's own def gone, for an own list; every
-         method of the chain, for a chain's) */
-      if (r->at && !(r->at_side & CT_CMETHOD) && cplan_removed_at(c, r->at - 1, refl_at_cls(c, r, i), r->at_side & CT_OWN, r->v[i])) continue;
-    }
-    if (cells) {
-      /* (where no version answers for the visibilities the list shows, the plan fixes that answer, its else that
-         no version has run: the name is not listed, or always, a builtin's own singleton method; the else is the
-         test's last operand too, where a version a cell tells answers otherwise) */
-      if (cplan_cells_fixed(&cs)) {
-        if (!cs.els) continue;
-      }
-      else {
-        refl_flush_names(ta, &names, &run, b);
-        buf_puts(b, "if (");
-        int open = emit_cells_test(c, &cs, cs.els, b);
-        buf_printf(b, "%d", cs.els);
-        while (open-- > 0) buf_puts(b, ")");
-        buf_printf(b, ") sp_PolyArray_push(_t%d, sp_box_sym(sp_sym_intern(", ta);
-        emit_str_literal(b, r->v[i]);
-        buf_puts(b, "))); ");
-        continue;
-      }
-    }
-    if (!guarded && r->at && !(r->show[i] & (REFL_ROW | REFL_OWN)) && cplan_list_omits(c, r->at - 1, refl_at_cls(c, r, i), r->at_side, r->v[i])) continue;
-    /* (an own list where the record places every def of the name after it, which the table answers where the cells
-       are off: a list of a class the run gives, refl_inst_value) */
-    if (!guarded && !cells && r->at && (r->at_side & CT_OWN) && !(r->at_side & CT_CMETHOD) && !(r->show[i] & (REFL_ROW | REFL_OWN)) &&
-        elab_own_defs_all_after(c, r->at_cls, r->v[i], r->at - 1))
+      buf_printf(b, "sp_PolyArray_push_flagged(_t%d, _rfl_%08x_%d, %d); ", ta, t->hash, t->dup, t->n);
+      free(rows.p);
+      i = j;
       continue;
-    if (!guarded) {
-      emit_c_escaped(&names, r->v[i]);
+    }
+    if (es[i].kind == REN_NAME) {
+      emit_c_escaped(&names, es[i].name);
       buf_puts(&names, "\\000");
       run++;
-      continue;
     }
-    buf_printf(b, "sp_PolyArray_push(_t%d, sp_box_sym(sp_sym_intern(", ta);
-    emit_str_literal(b, r->v[i]);
-    buf_puts(b, "))); ");
+    else {
+      refl_flush_names(ta, &names, &run, b);
+      buf_puts(b, es[i].text);
+    }
+    i++;
   }
   refl_flush_names(ta, &names, &run, b);
   free(names.p);
+  for (int i = 0; i < ne; i++) {
+    free(es[i].text);
+    for (int q = 0; q < es[i].n; q++) free((char *)es[i].cell[q]);
+  }
+  free(es);
   buf_printf(b, "_t%d; })", ta);
   mtab_build_leave(c);
 }

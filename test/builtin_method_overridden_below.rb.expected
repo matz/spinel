@@ -1,0 +1,72 @@
+2
+1
+1
+2
+[2, 3]
+[2]
+1
+2
+[1, 2]
+{1 => 1, 2 => 1}
+99
+:mine
+:mine
+[:at, 2]
+[:map, 6]
+:found
+:only
+[2]
+[:h, [3, 1]]
+3
+12
+5
+8
+[7, 12, nil, 5]
+[7, 3, nil, 5]
+4
+[:set, 0, 3]
+[:set, 1, 12]
+[:set, 3, 5]
+[:set, 0, 7]
+3
+12
+5
+8
+[14, 24, nil, 10]
+[:set, 1, 3]
+[14, 6, nil, 10]
+4
+1
+false
+1
+2
+[:a, 2]
+[:b, 2]
+[:store, :b, 2]
+[:own, :a]
+true
+1
+41
+[:x, :y]
+"AB"
+2
+"aab"
+"a"
+"b"
+"loud"
+-1
+"none"
+"?"
+[1, 6, true]
+[:first, :sum, :cover]
+"<loud>"
+"<quiet>"
+"text"
+"fake"
+[false, false]
+[false, true]
+Plain
+[false, false, true]
+Plain
+[:odd, :any, true]
+Integer

@@ -2233,4 +2233,453 @@ case "$out" in *"does not settle: the choice of loopa, loopb keeps changing"*) ;
 unset SPIN_INDEX
 cd "$WORK"
 
+# --- what a path or a manifest spells reaches the shell as one word -----------------
+# Paths were written into commands as they were: a project under a directory with
+# a space did not build, and `spin clean` there removed another directory.
+export SPIN_NATIVE_WAS="$SPIN_ALLOW_NATIVE_BUILD"
+export SPIN_ALLOW_NATIVE_BUILD=1
+SP="$WORK/a place"
+mkdir -p "$SP"
+export XDG_CACHE_HOME="$SP/the cache"
+# the directory that the unquoted `rm -rf a place/p/build` would have removed
+mkdir -p "$WORK/a" && : > "$WORK/a/keep"
+mkdir -p "$SP/dep/vendor/mx" "$SP/dep/out put"
+printf '[package]\nname = "dep"\nsources = ["*.c"]\n\n[[build]]\nworkdir = "vendor/mx"\ncommand = "test ! -e gone.tmp && test ! -e gone.bak && cp a.txt made.txt"\nexclude = ["*.tmp *.bak"]\nartifacts = ["made.txt"]\n' > "$SP/dep/spin.toml"
+printf 'module Dep\n  ffi_func :dep_twice, [:int], :int\nend\n' > "$SP/dep/dep.rb"
+printf '#include <stdint.h>\nintptr_t dep_twice(intptr_t x) { return x * 2; }\n' > "$SP/dep/dep_ext.c"
+: > "$SP/dep/vendor/mx/a.txt"; : > "$SP/dep/vendor/mx/gone.tmp"; : > "$SP/dep/vendor/mx/gone.bak"
+cd "$SP"
+"$SPIN" new p >/dev/null || fail "space: new"
+cd p
+printf '[package]\nname = "p"\n\n[dependencies]\ndep = { path = "../dep" }\n' > spin.toml
+printf 'require "dep"\nputs Dep.dep_twice(21)\n' > bin/p.rb
+mkdir -p test && printf 'require "dep"\nputs Dep.dep_twice(4)\n' > test/t.rb && printf '8\n' > test/t.rb.expected
+out=$("$SPIN" run 2>&1) || fail "space: run: $out"
+expect "space: run" 42 "$(echo "$out" | tail -1)"
+"$SPIN" test >/dev/null 2>&1 || fail "space: test"
+"$SPIN" test --regen >/dev/null 2>&1 || fail "space: test --regen"
+printf 'puts ARGV\n' > bin/p.rb
+expect "space: run arguments stay whole" 'two words;*' "$("$SPIN" run -- 'two words;*' 2>/dev/null | tail -1)"
+"$SPIN" install --prefix "$SP/bin home" >/dev/null 2>&1 || fail "space: install"
+[ -x "$SP/bin home/p" ] || fail "space: install left no binary"
+HOME="$SP/a home" XDG_BIN_HOME='~/bin' "$SPIN" install >/dev/null 2>&1 || fail "XDG_BIN_HOME under ~/: install"
+[ -x "$SP/a home/bin/p" ] || fail "XDG_BIN_HOME under ~/: install left no binary"
+"$SPIN" pack --out "$SP/packed here" >/dev/null 2>&1 || fail "space: pack"
+[ -f "$SP/packed here/Makefile" ] || fail "space: pack wrote no Makefile"
+"$SPIN" vendor >/dev/null 2>&1 || fail "space: vendor"
+[ -f vendor/packages/dep-0.0.0/dep.rb ] || fail "space: vendor left no copy"
+"$SPIN" clean >/dev/null || fail "space: clean"
+[ ! -e build ] || fail "space: clean left build/"
+[ -f "$WORK/a/keep" ] || fail "space: clean removed a directory outside the project"
+
+# An exclude removes what it matches inside the scratch copy of the workdir and
+# nothing else, however it is spelled; a link is removed and its target stays.
+X="$SP/x"
+mkdir -p "$X/out" "$X/h/w" "$X/app/bin"
+: > "$X/out/keep"; : > "$X/abs"
+printf 'puts 1\n' > "$X/app/bin/app.rb"
+printf '[dependencies]\nh = { path = "../h" }\n' > "$X/app/spin.toml"
+: > "$X/h/h.rb"; : > "$X/h/w/a"; ln -s "$X/out" "$X/h/w/ln"
+excl() { # excl <pattern> <command of the build step>
+  printf '[package]\nname = "h"\n\n[[build]]\nworkdir = "w"\nexclude = ["%s"]\ncommand = "%s && cp a b"\nartifacts = ["b"]\n' "$1" "$2" > "$X/h/spin.toml"
+  rm -rf "$X/app/build"
+  (cd "$X/app" && "$SPIN" build 2>&1)
+}
+: > "$XDG_CACHE_HOME/keep"; mkdir -p "$XDG_CACHE_HOME/spin/native"; : > "$XDG_CACHE_HOME/spin/native/keep"
+for bad in "nothing $X/abs" 'ln/*' "$X/abs"; do
+  if out=$(excl "$bad" true); then fail "exclude $bad left the workdir"; fi
+  case "$out" in *"may not leave the workdir"*) ;; *) fail "exclude $bad: $out" ;; esac
+done
+if out=$(excl '*/keep' true); then fail "an exclude through a link left the workdir"; fi
+case "$out" in *"*/keep (ln is a link that leads out)"*) ;; *) fail "the link is not named: $out" ;; esac
+for quiet in 'nothing .?/keep' '.*/keep' '.?/.?/keep' 'a{b' '{.' 'x}{y'; do
+  out=$(excl "$quiet" true) || fail "exclude $quiet: $out"
+done
+[ -f "$X/abs" ] && [ -f "$X/out/keep" ] && [ -f "$XDG_CACHE_HOME/spin/native/keep" ] || fail "an exclude removed a file outside the workdir"
+out=$(excl ln 'test ! -e ln') || fail "exclude of a link: $out"
+mkdir -p "$X/h/w/plain"
+for slash in 'ln/' '*/'; do
+  out=$(excl "$slash" 'test -L ln && test -e ln/keep') || fail "exclude $slash: a link is left: $out"
+done
+out=$(excl '*/' 'test ! -e plain && test -L ln') || fail "exclude */ of a directory: $out"
+out=$(cd "$X/app" && rm -rf build "$XDG_CACHE_HOME/spin/native" && mkdir -p tmp && TMPDIR=tmp "$SPIN" build 2>&1) || fail "a relative TMPDIR: $out"
+rm -rf "$X/app/tmp"
+mkdir -p "$X/h/w/long"; pad=$(printf '%0200d' 0)
+for i in $(seq 1 250); do : > "$X/h/w/long/$pad-$i"; done
+out=$(excl 'long/*' 'rmdir long') || fail "exclude of long paths: $out"
+rm -rf "$X/h/w/long"
+mkdir -p "$X/h/w/ro" "$X/out/ro"; : > "$X/h/w/ro/x.o"; : > "$X/h/w/ro/keep"; chmod a-w "$X/h/w/ro" "$X/h/w/ro/keep" "$X/out/ro"; ln -s "$X/out/ro" "$X/h/w/rolink"
+out=$(excl 'ro/x.o' 'test ! -e ro/x.o && ! find ro/keep -perm -200 | grep -q . && test -L rolink') || fail "exclude in a read-only directory: $out"
+[ -z "$(find "$X/out/ro" -prune -perm -200)" ] || fail "the writable bit was set through a link"
+cmd="mkdir z && : > z/f && chmod a-w z && test -e '$X/ok'"
+if out=$(excl nothing "$cmd"); then fail "a failing build succeeded"; fi
+: > "$X/ok"
+out=$(excl nothing "$cmd") || fail "a read-only leftover of a failed build: $out"
+chmod u+w "$X/h/w/ro" "$X/h/w/ro/keep" "$X/out/ro"; rm -rf "$X/h/w/ro" "$X/h/w/rolink" "$X/out/ro" "$X/ok"
+keys() { ls -d "$XDG_CACHE_HOME"/spin/native/h-*-build-* | wc -l | tr -d ' '; }
+: > "$X/h/w/one"; : > "$X/h/w/two"; ln -s one "$X/h/w/pick"; ln -s nowhere "$X/h/w/dangling"
+rm -rf "$XDG_CACHE_HOME/spin/native"
+out=$(excl nothing true) || fail "a dangling link in the workdir: $out"
+rm "$X/h/w/pick"; ln -s two "$X/h/w/pick"
+out=$(excl nothing true) || fail "a retargeted link: $out"
+expect "a link pointed elsewhere moves the key" 2 "$(keys)"
+rm -rf "$XDG_CACHE_HOME/spin/native"
+out=$(excl nothing true) || fail "a link: $out"
+rm "$X/h/w/pick"; echo two > "$X/h/w/pick"
+out=$(excl nothing true) || fail "a file in a link's place: $out"
+expect "a file that reads as a link's text moves the key" 2 "$(keys)"
+mkdir -p "$X/h/w/tmp"; rm -rf "$XDG_CACHE_HOME/spin/native"
+for i in 1 2; do
+  rm -rf "$X/app/build"
+  out=$(cd "$X/app" && TMPDIR="$X/h/w/tmp" "$SPIN" build 2>&1) || fail "TMPDIR in the workdir: $out"
+done
+expect "TMPDIR in the workdir keeps the key" 1 "$(keys)"
+rm -rf "$X/h/w/tmp" "$X/h/w/one" "$X/h/w/two" "$X/h/w/pick" "$X/h/w/dangling"
+[ -f "$X/out/keep" ] || fail "an exclude removed what a link points to"
+mkdir -p "$X/h/w/my dir" "$X/h/w/cache..old"
+out=$(excl 'my\ dir cache..old' "test ! -e 'my dir' && test ! -e cache..old") || fail "exclude with an escaped space and dots: $out"
+# a run of stars does not recurse
+mkdir -p "$X/h/w/one/two" && : > "$X/h/w/one/drop" && : > "$X/h/w/one/two/drop"
+out=$(excl '***/drop' 'test ! -e one/drop && test -e one/two/drop') || fail "a run of stars in an exclude: $out"
+# what is removed is what the key leaves out: a change to a kept file rebuilds,
+# one to an excluded file does not
+mkdir -p "$X/h/w/bd/sub" && echo 1 > "$X/h/w/bd/sub/kept" && echo 1 > "$X/h/w/bd/gone"
+out=$(excl 'bd/g*' 'test -e bd/sub/kept') || fail "exclude by glob: $out"
+echo 2 > "$X/h/w/bd/sub/kept"
+out=$(excl 'bd/g*' 'test -e bd/sub/kept')
+case "$out" in *"native h: "*) ;; *) fail "a change to a kept file did not rebuild: $out" ;; esac
+echo 2 > "$X/h/w/bd/gone"
+out=$(excl 'bd/g*' 'test -e bd/sub/kept')
+case "$out" in *"native h: "*) fail "a change to an excluded file rebuilt: $out" ;; esac
+echo 1 > "$X/h/w/bd/sub/gone"
+out=$(excl '*/sub' 'test ! -e bd/sub') || fail "exclude of a directory: $out"
+echo 3 > "$X/h/w/bd/sub/kept"
+out=$(excl '*/sub' 'test ! -e bd/sub')
+case "$out" in *"native h: "*) fail "a change under an excluded directory rebuilt: $out" ;; esac
+# (a "*" stops at "/": a file two levels down is kept, so it is in the key)
+mkdir -p "$X/h/w/bd/deep/sub" && echo 1 > "$X/h/w/bd/deep/sub/kept"
+out=$(excl "*/sub" "test -e bd/deep/sub/kept") || fail "exclude of a directory: $out"
+echo 2 > "$X/h/w/bd/deep/sub/kept"
+out=$(excl "*/sub" "test -e bd/deep/sub/kept")
+case "$out" in *"native h: "*) ;; *) fail "a change to a file the exclude keeps did not rebuild: $out" ;; esac
+# ".." in an artifact is refused, and so is a link that leads out of the workdir
+art() { # art <artifact> <command of the build step>
+  printf '[package]\nname = "h"\n\n[[build]]\nworkdir = "w"\ncommand = "%s"\nartifacts = ["%s"]\n' "$2" "$1" > "$X/h/spin.toml"
+  rm -rf "$X/app/build"
+  (cd "$X/app" && "$SPIN" build 2>&1)
+}
+mkdir -p "$X/h/w/s"
+if out=$(art 's/../b' 'cp a b'); then fail "an artifact with .."; fi
+case "$out" in *"may not leave"*) ;; *) fail "an artifact with ..: $out" ;; esac
+echo secret > "$X/out/secret"
+for bad in "made/secret ln -s '$X/out' made" "made ln -s '$X/out/secret' made"; do
+  rm -rf "$XDG_CACHE_HOME/spin/native"
+  if out=$(art "${bad%% *}" "${bad#* }"); then fail "an artifact through a link left the workdir: $bad"; fi
+  case "$out" in *"through a link"*) ;; *) fail "an artifact through a link: $out" ;; esac
+done
+out=$(art made 'mkdir d && cp a d/f && ln -s d/f made') || fail "a link that stays inside as an artifact: $out"
+# a version may spell "~"
+printf '[package]\nname = "h"\nversion = "1.0.0~rc1"\n' > "$X/h/spin.toml"
+(cd "$X/app" && "$SPIN" vendor >/dev/null 2>&1) || fail "a version with ~"
+[ -d "$X/app/vendor/packages/h-1.0.0~rc1" ] || fail "a version with ~: vendor"
+# spin flags: ( ) and a quote stay as written for a $(spin flags)
+mkdir -p "$WORK/p(a)'s" && cd "$WORK/p(a)'s" && "$SPIN" new q >/dev/null && cd q
+expect "flags of a path with ( ) and a quote" "--strict-require -I $(pwd -P)" "$("$SPIN" flags 2>/dev/null)"
+cd "$SP/p"
+
+# A dependency's name, version, directory and native build files are not shell
+# syntax. Each `ran` below would be the file a command in one of them creates.
+no_ran() { [ -z "$(find "$SP" -name ran -type f)" ] || fail "$1 ran as a command"; }
+hostile() { # hostile <manifest lines>: a git dependency h whose tree is $SP/h
+  git -C "$SP/h" init -q
+  git -C "$SP/h" add -A
+  git -C "$SP/h" -c user.email=spin@e2e -c user.name=spin-e2e commit -qm h
+  rm -rf "$SP/p/spin.lock" "$SP/p/vendor" "$SP/p/build"
+  printf '[package]\nname = "p"\n\n[dependencies]\nh = { git = "file://%s/h" }\n' "$SP" > "$SP/p/spin.toml"
+}
+printf 'puts 1\n' > bin/p.rb
+mkdir -p "$SP/h"; : > "$SP/h/h.rb"
+printf '[package]\nname = "h"\nversion = "1$(touch ran)"\n' > "$SP/h/spin.toml"
+hostile
+if out=$("$SPIN" build 2>&1); then fail "a version of shell syntax was built"; fi
+case "$out" in *"h: not a version: "*) ;; *) fail "version of shell syntax: $out" ;; esac
+"$SPIN" vendor >/dev/null 2>&1 || true
+no_ran "a dependency's version"
+rm -rf "$SP/h"; mkdir -p "$SP/h/\$(touch ran)"; : > "$SP/h/h.rb"; : > "$SP/h/\$(touch ran)/i.rb"
+printf '[package]\nname = "h"\n\n[dependencies]\ni = { path = "$(touch ran)" }\n' > "$SP/h/spin.toml"
+printf '[package]\nname = "i"\n' > "$SP/h/\$(touch ran)/spin.toml"
+hostile
+"$SPIN" build >/dev/null 2>&1 || fail "a directory named like a command: build"
+"$SPIN" vendor >/dev/null 2>&1 || fail "a directory named like a command: vendor"
+no_ran "a dependency's directory name"
+rm -rf "$SP/h"; mkdir -p "$SP/h/\$(touch ran)" "$SP/h/pp"; : > "$SP/h/h.rb"; : > "$SP/h/\$(touch ran)/a"; : > "$SP/h/pp/\$(touch ran)"
+printf '[package]\nname = "h"\n\n[[build]]\nworkdir = "$(touch ran)"\npatches = ["pp/*"]\ncommand = "cp a b"\nartifacts = ["b"]\n' > "$SP/h/spin.toml"
+hostile
+SPIN_ALLOW_NATIVE_BUILD= "$SPIN" build </dev/null >/dev/null 2>&1 && fail "a native build ran without consent"
+no_ran "a native build's workdir or patch name"
+# a name or version with "/" would lead the cache and vendor/packages elsewhere
+mkdir -p "$SP/p/vendor/packages/t-x" "$SP/outside"; : > "$SP/outside/keep"
+mkdir -p "$SP/h/t"; : > "$SP/h/h.rb"; : > "$SP/h/t/t.rb"
+rm -rf "$SP/h"; mkdir -p "$SP/h/t"; : > "$SP/h/h.rb"; : > "$SP/h/t/t.rb"
+printf '[package]\nname = "h"\n\n[dependencies]\nt = { path = "t" }\n' > "$SP/h/spin.toml"
+printf '[package]\nname = "t"\nversion = "x/../../../../outside"\n' > "$SP/h/t/spin.toml"
+hostile
+mkdir -p "$SP/p/vendor/packages/t-x"
+if out=$("$SPIN" vendor 2>&1); then fail "a version with a slash was vendored"; fi
+[ -f "$SP/outside/keep" ] || fail "spin vendor removed a directory outside vendor/packages"
+# an artifact or an exclude may not leave the workdir
+for bad in 'exclude = ["../../*"]\nartifacts = ["b"]' 'artifacts = ["../../b"]' 'artifacts = ["../w/b"]' 'artifacts = ["d/../b"]' 'exclude = ["../w/a"]\nartifacts = ["b"]' 'exclude = ["d/../a"]\nartifacts = ["b"]' 'exclude = ["{..}/w/a"]\nartifacts = ["b"]'; do
+  rm -rf "$SP/h"; mkdir -p "$SP/h/w"; : > "$SP/h/h.rb"; : > "$SP/h/w/a"
+  printf '[package]\nname = "h"\n\n[[build]]\nworkdir = "w"\ncommand = "cp a b"\n'"$bad"'\n' > "$SP/h/spin.toml"
+  hostile
+  if out=$("$SPIN" build 2>&1); then fail "a native build left its workdir: $bad"; fi
+  case "$out" in *"may not leave"*) ;; *) fail "leaving the workdir: $out" ;; esac
+done
+export XDG_CACHE_HOME="$WORK/cache" SPIN_ALLOW_NATIVE_BUILD="$SPIN_NATIVE_WAS"
+cd "$WORK"
+
+# --- offline with vendored copies ------------------------------------------------
+# `spin vendor` removed a vendored copy and then copied from it.
+VD="$WORK/vend"
+mkdir -p "$VD/dep" "$VD/app/bin"
+cd "$VD/dep"
+printf '[package]\nname = "dep"\nversion = "1.0.0"\n' > spin.toml
+printf 'module Dep\n  V = "vendored"\nend\n' > dep.rb
+git init -q && git add -A && git -c user.email=spin@e2e -c user.name=spin-e2e commit -qm v1
+cd "$VD/app"
+printf '[package]\nname = "app"\n\n[dependencies]\ndep = { git = "file://%s/dep" }\n' "$VD" > spin.toml
+printf 'require "dep"\nputs Dep::V\n' > bin/app.rb
+"$SPIN" vendor >/dev/null 2>&1 || fail "vendored copies: vendor"
+rm -rf "$XDG_CACHE_HOME/spin/packages"
+"$SPIN" lock >/dev/null 2>&1 || fail "vendored copies: lock"
+rm -rf "$XDG_CACHE_HOME/spin/packages"
+SPIN_OFFLINE=1 "$SPIN" vendor >/dev/null 2>&1 || fail "vendored copies: offline vendor"
+[ -f vendor/packages/dep-1.0.0/dep.rb ] || fail "offline vendor removed the copy it was copying from"
+expect "offline run after offline vendor" vendored "$(SPIN_OFFLINE=1 "$SPIN" run 2>/dev/null | tail -1)"
+V=vendor/packages
+[ "$(ls -A $V)" = "dep-1.0.0" ] || fail "vendor left its temporary copy: $(ls -A $V)"
+# a copy that stops half way leaves the old one, and nothing a search finds
+if [ "$(id -u)" != 0 ]; then
+  rm -rf "$XDG_CACHE_HOME/spin/packages"
+  mkdir -p $V/dep-1.0.0/shut && chmod 000 $V/dep-1.0.0/shut
+  if SPIN_OFFLINE=1 "$SPIN" vendor >/dev/null 2>&1; then fail "a copy that failed was vendored"; fi
+  chmod 755 $V/dep-1.0.0/shut
+  [ -f $V/dep-1.0.0/dep.rb ] || fail "a failed copy removed the old one"
+  for d in $V/dep-*; do [ "$d" = "$V/dep-1.0.0" ] || fail "a failed copy left $d"; done
+fi
+# stopped between the two renames: the copy set aside comes back
+rm -rf "$XDG_CACHE_HOME/spin/packages" $V/.dep-1.0.0.new
+mv $V/dep-1.0.0 $V/.dep-1.0.0.old
+expect "run after a stopped swap" vendored "$(SPIN_OFFLINE=1 "$SPIN" run 2>/dev/null | tail -1)"
+[ -f $V/dep-1.0.0/dep.rb ] || fail "the copy set aside did not come back"
+# in a vendor/packages that cannot be written the copy set aside stays there,
+# said in a warning
+if [ "$(id -u)" != 0 ]; then
+  "$SPIN" lock >/dev/null 2>&1 || fail "cache for a read-only vendor"
+  mv $V/dep-1.0.0 $V/.dep-1.0.0.old && chmod 555 $V
+  out=$("$SPIN" run 2>&1) || fail "a read-only vendor/packages: $out"
+  case "$out" in *"spin: warning: cannot restore"*) ;; *) fail "a read-only vendor/packages: $out" ;; esac
+  chmod 755 $V && mv $V/.dep-1.0.0.old $V/dep-1.0.0
+fi
+# a copy made by hand is taken when spin made none
+mv $V/dep-1.0.0 $V/dep-mine && rm $V/dep-mine/.spin-sha spin.lock
+rm -rf "$XDG_CACHE_HOME/spin/packages"
+expect "a hand-made copy, offline" vendored "$(SPIN_OFFLINE=1 "$SPIN" run 2>/dev/null | tail -1)"
+rm $V/dep-mine/spin.toml
+expect "a hand-made copy without spin.toml" vendored "$(SPIN_OFFLINE=1 "$SPIN" run 2>/dev/null | tail -1)"
+rm -rf $V/dep-mine spin.lock && "$SPIN" vendor >/dev/null 2>&1 || fail "vendor after a hand-made copy"
+# an emptied path dependency takes its version from its one copy
+mkdir -p "$VD/vlib" "$VD/vapp/bin"
+printf '[package]\nname = "vlib"\nversion = "1.2.0"\n' > "$VD/vlib/spin.toml"
+printf 'module Vlib\n  V = "1.2"\nend\n' > "$VD/vlib/vlib.rb"
+cd "$VD/vapp"
+printf '[dependencies]\nvlib = { path = "../vlib" }\n' > spin.toml
+printf 'require "vlib"\nputs Vlib::V\n' > bin/vapp.rb
+"$SPIN" vendor >/dev/null 2>&1 || fail "vendor of a versioned path dependency"
+rm -rf "$VD/vlib" && mkdir "$VD/vlib"
+expect "an emptied versioned path dependency runs" 1.2 "$("$SPIN" run 2>/dev/null | tail -1)"
+"$SPIN" vendor >/dev/null 2>&1 || fail "vendor of an emptied versioned path dependency"
+expect "its vendor/packages" vlib-1.2.0 "$(ls -A vendor/packages)"
+cp -R vendor/packages/vlib-1.2.0 vendor/packages/vlib-1.3.0
+sed 's/1\.2\.0/1.3.0/' vendor/packages/vlib-1.2.0/spin.toml > vendor/packages/vlib-1.3.0/spin.toml
+# with two copies neither is picked: the folder resolves as it is
+printf 'puts 1\n' > bin/vapp.rb
+expect "an emptied path dependency with two copies" 1 "$("$SPIN" run 2>/dev/null | tail -1)"
+"$SPIN" vendor >/dev/null 2>&1 || fail "vendor with two copies"
+[ -f vendor/packages/vlib-1.2.0/vlib.rb ] && [ -f vendor/packages/vlib-1.3.0/vlib.rb ] || fail "vendor with two copies removed one"
+rm -rf vendor
+# an empty folder with no copy, as a freshly made one, resolves as 0.0.0
+out=$("$SPIN" vendor 2>&1) || fail "vendor of an empty folder: $out"
+case "$out" in *"spin: warning: "*"is empty; not vendoring vlib"*) ;; *) fail "vendor of an empty folder: $out" ;; esac
+[ -z "$(ls -A vendor/packages 2>/dev/null)" ] || fail "an empty folder was vendored"
+rm -f spin.lock
+"$SPIN" lock >/dev/null 2>&1 || fail "lock of a freshly made path folder"
+grep -q '^version = "0.0.0"$' spin.lock || fail "a freshly made path folder: version"
+printf 'puts 1\n' > bin/vapp.rb
+expect "a freshly made path folder builds" 1 "$("$SPIN" run 2>/dev/null | tail -1)"
+for c in fetch tree list flags build; do "$SPIN" $c >/dev/null 2>&1 || fail "$c with a freshly made path folder"; done
+mkdir "$VD/new"
+"$SPIN" add new --path ../new >/dev/null 2>&1 || fail "add of a freshly made path folder"
+cd "$VD/app"
+# a path dependency is read live, whatever copy vendor/ holds
+mkdir -p "$VD/lib" "$VD/papp/bin"
+printf '[package]\nname = "lib"\n' > "$VD/lib/spin.toml"
+printf 'module Lib\n  V = "old"\nend\n' > "$VD/lib/lib.rb"
+cd "$VD/papp"
+printf '[package]\nname = "papp"\n\n[dependencies]\nlib = { path = "../lib" }\n' > spin.toml
+printf 'require "lib"\nputs Lib::V\n' > bin/papp.rb
+"$SPIN" vendor >/dev/null 2>&1 || fail "vendor of a path dependency"
+printf 'module Lib\n  V = "edited"\nend\n' > "$VD/lib/lib.rb"
+expect "a vendored path dependency is read live" edited "$("$SPIN" run 2>/dev/null | tail -1)"
+rm -rf "$VD/lib" && mkdir "$VD/lib"
+expect "an emptied path dependency builds from its copy" old "$("$SPIN" run 2>/dev/null | tail -1)"
+"$SPIN" vendor >/dev/null 2>&1 || fail "vendor with an emptied path dependency"
+expect "vendor keeps the copy of an emptied path dependency" old "$("$SPIN" run 2>/dev/null | tail -1)"
+# a package with a read-only folder is vendored again and again
+mkdir -p "$VD/ro/shut" "$VD/roapp/bin"
+printf '[package]\nname = "ro"\n' > "$VD/ro/spin.toml"
+: > "$VD/ro/ro.rb"; : > "$VD/ro/shut/a"; chmod 555 "$VD/ro/shut"
+cd "$VD/roapp"
+printf '[dependencies]\nro = { path = "../ro" }\n' > spin.toml
+printf 'puts 1\n' > bin/roapp.rb
+for i in 1 2 3; do
+  out=$("$SPIN" vendor 2>&1) || fail "vendor of a read-only folder, run $i: $out"
+  [ "$(ls -A vendor/packages)" = "ro-0.0.0" ] || fail "read-only folder, run $i left: $(ls -A vendor/packages)"
+done
+chmod -R u+w "$VD/ro" vendor
+cd "$WORK"
+
+# one package's name is the start of another's: "aa-*" finds aa-bb's copy too
+NP="$WORK/prefix"
+mkdir -p "$NP/app/bin"
+for n in aa aa-bb aa-0.0.0; do
+  m=$(echo "$n" | tr -- '-.' '__')
+  mkdir -p "$NP/$n" && cd "$NP/$n"
+  printf '[package]\nname = "%s"\n' "$n" > spin.toml
+  printf 'module M_%s\n  V = "%s"\nend\n' "$m" "$n" > "$n.rb"
+  git init -q && git add -A && git -c user.email=spin@e2e -c user.name=spin-e2e commit -qm v1
+done
+cd "$NP/app"
+printf '[dependencies]\naa = { git = "file://%s/aa" }\naa-bb = { git = "file://%s/aa-bb" }\naa-0.0.0 = { git = "file://%s/aa-0.0.0" }\n' "$NP" "$NP" "$NP" > spin.toml
+printf 'require "aa"\nrequire "aa-bb"\nrequire "aa-0.0.0"\nputs M_aa::V\nputs M_aa_bb::V\nputs M_aa_0_0_0::V\n' > bin/app.rb
+"$SPIN" vendor >/dev/null 2>&1 || fail "prefixed names: vendor"
+rm -rf spin.lock
+for cache in warm empty; do
+  [ "$cache" = empty ] && rm -rf "$XDG_CACHE_HOME/spin/packages"
+  out=$(SPIN_OFFLINE=1 "$SPIN" run 2>/dev/null | tail -3 | tr '\n' ' ')
+  expect "prefixed names, offline with no lock, $cache cache" "aa aa-bb aa-0.0.0 " "$out"
+done
+# a copy whose version was edited by hand is still that package's copy
+echo 'version = "2.0.0"' >> vendor/packages/aa-0.0.0/spin.toml
+rm -rf spin.lock
+out=$(SPIN_OFFLINE=1 "$SPIN" run 2>/dev/null | tail -3 | tr '\n' ' ')
+expect "a copy with an edited version, offline" "aa aa-bb aa-0.0.0 " "$out"
+cd "$WORK"
+
+# a project inside the library it depends on: the copy leaves vendor/packages out
+HL="$WORK/holds"
+mkdir -p "$HL/lib/examples/app/bin" "$HL/lib/examples/other" "$HL/dep"
+printf '[package]\nname = "lib"\n' > "$HL/lib/spin.toml"
+printf 'module Lib\n  V = "lib"\nend\n' > "$HL/lib/lib.rb"
+printf '[package]\nname = "zdep"\n' > "$HL/dep/spin.toml"
+: > "$HL/dep/zdep.rb"; : > "$HL/lib/.hidden"; : > "$HL/lib/examples/other/o"; ln -s lib.rb "$HL/lib/link"
+cd "$HL/lib/examples/app"
+printf '[dependencies]\nlib = { path = "../.." }\nzdep = { path = "%s/dep" }\n' "$HL" > spin.toml
+printf 'require "lib"\nputs Lib::V\n' > bin/app.rb
+chmod 555 "$HL/lib/examples"
+copy=vendor/packages/lib-0.0.0
+for i in 1 2; do
+  out=$("$SPIN" vendor 2>&1) || fail "vendor of a library that holds the project, run $i: $out"
+  [ -f $copy/lib.rb ] && [ -f $copy/.hidden ] && [ -L $copy/link ] && [ -f $copy/examples/other/o ] && [ -f $copy/examples/app/spin.toml ] || fail "held project, run $i: the copy is not whole"
+  [ -d $copy/examples/app/vendor ] && [ ! -e $copy/examples/app/vendor/packages ] || fail "held project, run $i: the copy holds vendor/packages"
+  [ -z "$(find $copy/examples -prune -perm -200)" ] || fail "held project, run $i: a folder's mode changed"
+  [ -d vendor/packages/zdep-0.0.0 ] || fail "held project, run $i: the next dependency was not vendored"
+done
+expect "a project inside its dependency runs" lib "$("$SPIN" run 2>/dev/null | tail -1)"
+# a vendor/packages that cannot be written ends in spin's own words
+if [ "$(id -u)" != 0 ]; then
+  chmod 555 vendor/packages
+  if out=$("$SPIN" vendor 2>&1); then fail "vendored into a read-only vendor/packages"; fi
+  case "$out" in *Errno::*) fail "a read-only vendor/packages inside the source: $out" ;; *"spin: cannot vendor lib: "*) ;; *) fail "a read-only vendor/packages inside the source: $out" ;; esac
+  chmod 755 vendor/packages
+fi
+chmod -R u+w "$HL/lib" vendor
+cd "$WORK"
+
+# a folder that names another package gives way to one that names this one
+HN="$WORK/named"
+mkdir -p "$HN/app/bin" "$HN/app/vendor/packages/aa-0.0.0" "$HN/app/vendor/packages/aa-mine"
+cd "$HN/app"
+printf '[package]\nname = "aa-bb"\n' > vendor/packages/aa-0.0.0/spin.toml
+printf 'module Aa\n  V = "bb"\nend\n' > vendor/packages/aa-0.0.0/aa.rb
+printf '[package]\nname = "aa"\n' > vendor/packages/aa-mine/spin.toml
+printf 'module Aa\n  V = "mine"\nend\n' > vendor/packages/aa-mine/aa.rb
+printf '[dependencies]\naa = { git = "file://%s/nowhere" }\n' "$HN" > spin.toml
+printf 'require "aa"\nputs Aa::V\n' > bin/app.rb
+expect "a folder naming another package gives way" mine "$(SPIN_OFFLINE=1 "$SPIN" run 2>/dev/null | tail -1)"
+# the build reads the copy the resolver took, also one that gives no name
+rm vendor/packages/aa-mine/spin.toml && rm -rf build spin.lock
+expect "and to a hand-made one with no name" mine "$(SPIN_OFFLINE=1 "$SPIN" run 2>/dev/null | tail -1)"
+
+# an emptied path dependency is built from its copy; what only the copy
+# declares is not resolved
+HE="$WORK/emptied"
+mkdir -p "$HE/lib" "$HE/app/bin"
+printf '[package]\nname = "lib"\n\n[dependencies]\nmissing = "*"\nhelper = { path = "../helper" }\n' > "$HE/lib/spin.toml"
+printf 'module Lib\n  V = "copy"\nend\n' > "$HE/lib/lib.rb"
+mkdir -p "$HE/helper" && printf '[package]\nname = "helper"\n' > "$HE/helper/spin.toml"
+cd "$HE/app"
+printf '[dependencies]\nlib = { path = "../lib" }\n' > spin.toml
+printf 'require "lib"\nputs Lib::V\n' > bin/app.rb
+mkdir -p vendor/packages && cp -R "$HE/lib" vendor/packages/lib-0.0.0
+rm -rf "$HE/lib" "$HE/helper" && mkdir "$HE/lib"
+expect "an emptied path dependency whose copy declares more" copy "$(SPIN_OFFLINE=1 SPIN_INDEX="file://$HE/none" XDG_CACHE_HOME="$HE/cache" "$SPIN" run 2>/dev/null | tail -1)"
+
+# the copy set aside is kept while nothing has taken its place
+if [ "$(id -u)" != 0 ]; then
+  mkdir -p "$HE/sib" && printf '[package]\nname = "sib"\n' > "$HE/sib/spin.toml" && : > "$HE/sib/sib.rb"
+  printf '[dependencies]\nsib = { path = "../sib" }\n' > spin.toml
+  rm -rf vendor spin.lock && "$SPIN" vendor >/dev/null 2>&1 || fail "vendor of sib"
+  V=vendor/packages
+  mv $V/sib-0.0.0 $V/.sib-0.0.0.old && chmod 555 $V
+  if out=$("$SPIN" vendor 2>&1); then fail "vendored over the only copy"; fi
+  chmod 755 $V
+  [ -f $V/.sib-0.0.0.old/sib.rb ] || fail "vendor removed the only copy of sib: $out"
+fi
+cd "$WORK"
+
+# an emptied path dependency beside another package's folder
+FC="$WORK/foreign"
+mkdir -p "$FC/aa" "$FC/app/bin" "$FC/app/vendor/packages/aa-0.0.0" "$FC/app/vendor/packages/aa-mine"
+cd "$FC/app"
+printf '[dependencies]\naa = { path = "../aa" }\n' > spin.toml
+printf 'require "aa"\nputs Aa::V\n' > bin/app.rb
+printf '[package]\nname = "aa-bb"\n' > vendor/packages/aa-0.0.0/spin.toml
+printf 'module Aa\n  V = "bb"\nend\n' > vendor/packages/aa-0.0.0/aa.rb
+printf '[package]\nname = "aa"\nversion = "1.0.0"\n' > vendor/packages/aa-mine/spin.toml
+printf 'module Aa\n  V = "mine"\nend\n' > vendor/packages/aa-mine/aa.rb
+expect "an emptied path dependency takes the folder that names it" mine "$("$SPIN" run 2>/dev/null | tail -1)"
+rm -rf vendor/packages/aa-mine vendor/packages/aa-0.0.0/aa.rb build spin.lock
+mv vendor/packages/aa-0.0.0 vendor/packages/aa-1.0.0
+printf 'version = "1.0.0"\n' >> vendor/packages/aa-1.0.0/spin.toml
+if out=$("$SPIN" run 2>&1); then fail "built from another package's copy"; fi
+case "$out" in "spin: dependency aa: "*" is a copy of aa-bb"*) ;; *) fail "only another package's copy: $out" ;; esac
+
+# the cached source a build resolved is not replaced by another package's folder
+FK="$WORK/keyed"
+mkdir -p "$FK/dep" "$FK/app/bin"
+cd "$FK/dep"
+printf '[package]\nname = "spinel-aa"\n' > spin.toml
+printf 'module Aa\n  V = "upstream"\nend\n' > aa.rb
+git init -q && git add -A && git -c user.email=spin@e2e -c user.name=spin-e2e commit -qm v1
+cd "$FK/app"
+printf '[dependencies]\naa = { git = "file://%s/dep" }\n' "$FK" > spin.toml
+printf 'require "aa"\nputs Aa::V\n' > bin/app.rb
+"$SPIN" lock >/dev/null 2>&1 || fail "lock of a dependency under another key"
+mkdir -p vendor/packages/aa-0.0.0
+printf '[package]\nname = "aa-bb"\n' > vendor/packages/aa-0.0.0/spin.toml
+printf 'module Aa\n  V = "bb"\nend\n' > vendor/packages/aa-0.0.0/aa.rb
+expect "another package's folder beside a cached source" upstream "$("$SPIN" run 2>/dev/null | tail -1)"
+cd "$WORK"
+
 echo "spin-e2e: ALL GREEN"

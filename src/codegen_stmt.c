@@ -9191,10 +9191,12 @@ static int emit_when_str_sub(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
   int via_eq = 0;
   if (cplan_case_eqq_target(c, ic_operand_host(c, cond), cond, wcid, &wml, &via_eq) >= 0 || wml.why == MLW_RECORD) return 0;
   /* (s may hold an object of a class below its own type with a === of that class's: leave it to the
-     path that asks the value's class at run time) */
+     path that asks the value's class at run time. Only a class whose objects the program can make counts, as in
+     when_obj_arm_dispatches: s cannot hold an object of another one) */
   int nd = 0;
   const int *ds = comp_descendants(c, wcid, &nd);
   for (int i = 0; i < nd; i++) {
+    if (!c->classes[ds[i]].ctor_reachable) continue;
     MethodLookup dm = { .def_class = -1 };
     if (cplan_eqq_method(c, ic_operand_host(c, cond), cond, ds[i], &dm) >= 0 || dm.why == MLW_RECORD) return 0;
   }

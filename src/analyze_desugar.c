@@ -68272,6 +68272,7 @@ static int cg_def(NodeTable *nt, int like, const char *mname, const char *op,
     nt_node_set_str(nt, oc, "name", "const_defined?");
     nt_node_set_ref(nt, oc, "receiver", ocr);
     nt_node_set_ref(nt, oc, "arguments", oca);
+    nt_node_set_int(nt, oc, "cg_miss_self", 1);   /* (a wrong name's NameError#receiver is self, not Object) */
     /* a name such as "::X" stays with the table (Object's arms raise on it) */
     int sw = fwd_new_node_like(nt, like, "CallNode");
     int swa = fwd_new_node_like(nt, like, "ArgumentsNode");

@@ -6450,6 +6450,33 @@ static void cg_armfn_add(int arm0, int narm, int def, const char *miss, const ch
   g_cg_armfn[g_cg_narmfn++] = (CgArmFn){ arm0, narm, def, sp_xstrdup(miss), strndup(f + 2, (size_t)(e - f - 2)) };
 }
 
+/* The class or module a name written in full (`Outer::Inner`) names, boxed, nil for none: what the miss of a
+   run-time path goes down by (sp_const_name_miss) */
+static void cgclass_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *def) {
+  (void)ud;
+  buf_printf(proto, "static SP_UNUSED SP_NOINLINE sp_RbVal sp_pd_%s(const char *n);\n", fname);
+  buf_printf(def, "/* a class or module by its name */\nstatic sp_RbVal sp_pd_%s(const char *n) {\n  SP_GC_ROOT_STR(n);\n"
+                  "  for (int i = 0; i < %d; i++) {\n    if (i == %d) continue;\n    const char *k = sp_class_to_s((sp_Class){i});\n"
+                  "    if (k && !strcmp(n, k)) return sp_box_class((sp_Class){i});\n  }\n"
+                  "  static const struct { const char *n; int id; } names[] = {", fname, c->nclasses, c->toplevel_class);
+  for (int w = 0; ; w++) {
+    const BuiltinClass *br = builtin_class_at(w);
+    if (!br) break;
+    int k = br->name && is_builtin_toplevel_const(br->name) ? builtin_class_id(br->name) : 0;
+    if (!k) continue;
+    buf_puts(def, " {\""); emit_c_escaped(def, br->name); buf_printf(def, "\", %d},", k);
+  }
+  buf_puts(def, " {\"\", 0} };\n"
+                "  for (size_t i = 0; names[i].id; i++) if (!strcmp(n, names[i].n)) return sp_box_class((sp_Class){names[i].id});\n"
+                "  return sp_box_nil();\n}\n");
+}
+
+/* The raise for a run-time name in _t<t> the lookup missed, on the class or module `in` (C text, boxed) */
+static void emit_const_name_miss(Compiler *c, int t, const char *in, TyKind st, int def, Buf *b) {
+  buf_printf(b, "sp_const_name_miss(_t%d, %s, %d, %d, sp_pd_%s); ", t, in, st == TY_SYMBOL ? 1 : st == TY_STRING ? 2 : 0, def,
+             pd_helper(c, "cgclass", cgclass_make, NULL));
+}
+
 /* Whether a run-time name is one of the top-level constants CRuby defines at
    boot (String, Comparable, ARGV, Errno: the names the arms of
    desugar_dynamic_const_get_arms take from comp_wellknown_const_at and
@@ -6534,6 +6561,7 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
     }
   }
   if (kv < 0) cm = 0;
+  Scope *ms = def && nt_int(nt, id, "cg_miss_self", 0) ? comp_scope_of(c, id) : NULL;
   /* a receiver that runs code, or a constant the call names no class or
      module by (one no code defines, whose read raises its NameError), runs
      first, ahead of the name; the arms key on the class by its name, not
@@ -6562,6 +6590,15 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
      same constants, and a copy of the arms per site made the C grow with
      the sites times the constants */
   buf_printf(b, "; if (!_t%d) _t%d = sp_str_empty; ", t, t);
+  /* (the fallback of a class's own const_defined?, cg_def: the class it runs on is the NameError's) */
+  if (ms && ms->is_cmethod && ms->class_id >= 0) {
+    Buf mc = {0, 0, 0};
+    if (cmethod_takes_self_cls(c, ms)) buf_printf(&mc, "sp_box_class(%s)", cmethod_self_cls(c, ms));
+    else buf_printf(&mc, "sp_box_class((sp_Class){%d})", ms->class_id);
+    buf_printf(b, "if (!sp_const_name_plain_p(_t%d)) ", t);
+    emit_const_name_miss(c, t, mc.p, st, 1, b);
+    free(mc.p);
+  }
   if (kv >= 0) {
     buf_printf(b, "sp_RbVal _v%d = sp_box_nil(); %s _w%d; if (sp_pd_%s(_k%d, _t%d, ", kv, def ? "sp_bool" : "sp_RbVal", kv,
                builtin_const_table_fn(c), kv, t);
@@ -6608,6 +6645,15 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
     free(sv.p);
     return 1;
   }
+  /* the class or module the miss names, NameError#receiver: the value, the class known here, Object where the call
+     names none, else the constant read again */
+  Buf in = {0, 0, 0};
+  const char *inb = kv >= 0 && !kval && rk < 0 ? const_node_builtin_name(c, recv) : NULL;
+  if (ts >= 0) buf_printf(&in, "sp_box_class(_t%d)", ts);
+  else if (rk >= 0) buf_printf(&in, "sp_box_class((sp_Class){%d})", rk);
+  else if (!rnm) buf_printf(&in, "sp_box_class((sp_Class){%d})", builtin_class_id("Object"));
+  else if (inb && builtin_class_id(inb)) buf_printf(&in, "sp_box_class((sp_Class){%d})", builtin_class_id(inb));
+  else emit_boxed(c, recv, &in);
   size_t from = b->len;
   unsigned long lm = g_lm_moves;
   buf_printf(b, "%s _t%d; switch (0) { default: ", def ? "sp_bool" : "sp_RbVal", tr);
@@ -6659,40 +6705,32 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   }
   TyKind nty = TY_STRING;
   if (def) {
-    buf_printf(b, "{ if (!sp_const_initial_p(_t%d)) { ", t);
-    if (wstage) buf_printf(b, "%s(_t%d); ", wstage, t);
-    buf_printf(b, "sp_raise_cls(\"NameError\", sp_sprintf(\"wrong constant name %%s\", _t%d)); } "
-                  "_t%d = 0; } ", t, tr);
+    buf_printf(b, "{ if (!sp_const_name_plain_p(_t%d)) { ", t);
+    emit_const_name_miss(c, t, in.p, st, 1, b);
+    buf_printf(b, "} _t%d = 0; } ", tr);
     int dpid[2] = { t, ts };
     TyKind dpty[2] = { nty, TY_CLASS };
     if (!pd_hoist(c, id, "const_defined?", b, from, lm, tr, TY_BOOL, dpid, dpty, ts >= 0 ? 2 : 1)) buf_puts(b, "}");
     else if (memo && narm > 0) cg_armfn_add(arms[0], narm, def, memo, b->p + from);
     buf_printf(b, " _t%d; })", tr);
   if (kv >= 0) buf_printf(b, "; _w%d; })", kv);
-    free(sv.p);
+    free(sv.p); free(in.p);
     return 1;
   }
   buf_puts(b, "{ ");
   if (cm > 0) buf_printf(b, "_t%d = sp_box_nil(); ", tr);
-  buf_printf(b, "if (!sp_const_initial_p(_t%d)) { ", t);
-  if (wstage) buf_printf(b, "%s(_t%d); ", wstage, t);
-  buf_printf(b, "sp_raise_cls(\"NameError\", sp_sprintf(\"wrong constant name %%s\", _t%d)); } ", t);
-  /* (a path, "Outer::NOPE", is named as it was written: its first segment
-     is read from the top, as the arms read it) */
-  buf_printf(b, "else if (strstr(_t%d, \"::\")) sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant %%s\", _t%d)); else", t, t);
+  /* (a path and a name no constant can have: no boot name, no const_missing) */
+  buf_printf(b, "if (!sp_const_name_plain_p(_t%d)) { ", t);
+  emit_const_name_miss(c, t, in.p, st, 0, b);
+  buf_puts(b, "} else");
   /* (a builtin top-level name the program never writes, which a lookup reaching Object's finds in CRuby: cgtl_make) */
   if (argc == 1 && !(rk >= 0 && class_below_object(c, rk)))
     buf_printf(b, " if (sp_pd_%s(_t%d)) sp_raise_cls(\"NotImplementedError\", sp_sprintf(\"const_get of %%s, a builtin constant "
                   "the program does not name, is not supported\", _t%d)); else", pd_helper(c, "cgtopname", cgtl_make, NULL), t, t);
   /* (inline, as the arms read the class) */
   if (cm > 0) { char kn[24]; snprintf(kn, sizeof kn, "_k%d", kv); emit_const_missing_arms(c, id, kn, tr, b); }
-  if (ts >= 0)
-    buf_printf(b, " if (sp_class_eq(_t%d, (sp_Class){%d})) sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant %%s\", _t%d)); "
-                  "else sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant %%s::%%s\", sp_class_val_name(sp_box_class(_t%d)), _t%d)); ",
-               ts, builtin_class_id("Object"), t, ts, t);
-  else
-    buf_printf(b, " sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant %s%s%%s\", _t%d)); ",
-               rnm ? rnm : "", rnm ? "::" : "", t);
+  buf_puts(b, " ");
+  emit_const_name_miss(c, t, in.p, st, 0, b);
   if (cm <= 0) buf_printf(b, "_t%d = sp_box_nil(); ", tr);
   buf_puts(b, "} ");
   int pid[2] = { t, ts };
@@ -6701,7 +6739,7 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   else if (memo && narm > 0) cg_armfn_add(arms[0], narm, def, memo, b->p + from);
   buf_printf(b, " _t%d; })", tr);
   if (kv >= 0) buf_printf(b, "; _w%d; })", kv);
-  free(sv.p);
+  free(sv.p); free(in.p);
   return 1;
 }
 

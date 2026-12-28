@@ -6567,6 +6567,65 @@ int sp_poly_struct_member(sp_RbVal recv, sp_RbVal idx, int dig, sp_RbVal *out) {
   return 1;
 }
 
+/* Is the whole of name one constant's name (`NAME`; not a path, `A b` or `name`)? */
+sp_bool sp_const_name_plain_p(const char *name) {
+  return sp_const_initial_p(name) && sp_sym_plain_name_p(name, FALSE) && sp_str_byte_len(name) == strlen(name);
+}
+static void sp_const_wrong_name(const char *name, sp_RbVal in, int kind) {
+  const char *msg = sp_sprintf("wrong constant name %s", name);
+  sp_exc_stage_recv(in);
+  if (kind == 1) sp_exc_stage_name(name);
+  else if (kind == 2) sp_exc_stage_name_str(name);
+  sp_raise_cls("NameError", msg);
+}
+/* const_get's NameError for a name known only at run time that the class or module `in` does not have, as CRuby's:
+   its #receiver is the class the lookup stopped in, which the message names unless it is Object. `kind` is what the
+   name was given as, 1 a Symbol, 2 a String, 0 not known. A path (`A::B::NOPE`) goes down the classes class_of knows
+   by their names, the first from Object too; a segment it does not know leaves the path named as it was written.
+   With `def` (const_defined?) only a name no constant can have raises. */
+SP_COLD void sp_const_name_miss(const char *name, sp_RbVal in, int kind, int def, sp_RbVal (*class_of)(const char *)) {
+  SP_GC_ROOT_STR(name);
+  SP_GC_ROOT_RBVAL(in);
+  sp_RbVal scope = in;
+  SP_GC_ROOT_RBVAL(scope);
+  const char *seg = name;
+  SP_GC_ROOT_STR(seg);
+  if (kind != 1 && strstr(name, "::")) {
+    size_t n = strlen(name), at = 0;
+    if (!strcmp(name + n - 2, "::")) sp_const_wrong_name(name, in, kind);
+    /* (`::A` is read from Object) */
+    if (!strncmp(name, "::", 2)) { at = 2; scope = in = sp_box_class_name(SPL("Object")); }
+    for (;;) {
+      const char *e = strstr(name + at, "::");
+      seg = sp_str_byteslice(name, (sp_int)at, (sp_int)((e ? (size_t)(e - name) : n) - at));
+      if (!sp_const_name_plain_p(seg)) sp_const_wrong_name(seg, scope, 2);
+      if (!e) break;
+      const char *sn = sp_class_val_display(scope);
+      SP_GC_ROOT_STR(sn);
+      sp_RbVal k = !strcmp(sn, "Object") ? sp_box_nil() : class_of(sp_sprintf("%s::%s", sn, seg));
+      if (k.tag == SP_TAG_NIL && (at == 0 || !strcmp(sn, "Object"))) k = class_of(seg);
+      if (k.tag == SP_TAG_NIL) {
+        if (def) return;
+        const char *msg = sp_sprintf("uninitialized constant %s", name);
+        sp_exc_stage_recv(in);
+        sp_exc_stage_name(strrchr(name, ':') + 1);
+        sp_raise_cls("NameError", msg);
+      }
+      scope = k;
+      at = (size_t)(e - name) + 2;
+    }
+  }
+  else if (!sp_const_name_plain_p(name)) sp_const_wrong_name(name, in, kind);
+  if (def) return;
+  const char *sn = sp_class_val_display(scope);
+  SP_GC_ROOT_STR(sn);
+  const char *msg = strcmp(sn, "Object") ? sp_sprintf("uninitialized constant %s::%s", sn, seg)
+                                         : sp_sprintf("uninitialized constant %s", seg);
+  sp_exc_stage_recv(scope);
+  sp_exc_stage_name(seg);
+  sp_raise_cls("NameError", msg);
+}
+
 /* A Struct key that names no member as an offset: a Float cut to its Integer, any other value but nil, a Symbol, a
    String or an Integer converted through #to_int (rb_struct_pos's NUM2LONG) */
 sp_RbVal sp_struct_key_off(sp_RbVal key) {

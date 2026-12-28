@@ -5441,6 +5441,9 @@ SP_TLS const char *sp_pending_exc_name;
 SP_COLD void sp_exc_stage_name(const char *nm);
 SP_COLD void sp_exc_stage_name_str(const char *nm);
 SP_COLD void sp_exc_stage_val(sp_RbVal v);
+/* The miss of a constant lookup by a run-time name: lib/sp_poly_cold.c */
+sp_bool sp_const_name_plain_p(const char *name);
+SP_COLD void sp_const_name_miss(const char *name, sp_RbVal in, int kind, int def, sp_RbVal (*class_of)(const char *));
 /* frozen-Hash raise carrying the receiver (identity-preserving) (#3119), and
    naming it as CRuby's message does: "can't modify frozen Hash: {k: 1}" */
 SP_COLD void sp_raise_frozen_obj(sp_RbVal v, const char *what);

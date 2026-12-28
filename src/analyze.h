@@ -851,8 +851,13 @@ int elab_recv_may_be_class(Compiler *c, int id);
 const char *elab_version_name(Compiler *c, int i);
 /* ...the classes holding a history of `name` on side sg (1: the class side) with a version, out[0..cap), by the
    record's list of the name's histories: their count, which may pass cap; -1 with no record, or on the class
-   side where a module is mixed onto a singleton */
+   side where a module is mixed onto a singleton (elab_history_classes_own lists the histories there too) */
 int elab_history_classes(Compiler *c, const char *name, int sg, int *out, int cap);
+int elab_history_classes_own(Compiler *c, const char *name, int sg, int *out, int cap);
+/* ...does class k's own step of a singleton chain hold more than its histories: a module mixed onto its singleton, a
+   builtin's own singleton methods (a reopening), or no record of it at all; *sup, the class the chain goes on to
+   (below 0: the tail every class's chain shares, or every module's) */
+int elab_cside_step_mixed(Compiler *c, int k, int *sup);
 /* may a call of `name` reach a replaced version: does some class's (or
    main's) history of it hold more than one version, or an alias, which
    names the version it captured? */

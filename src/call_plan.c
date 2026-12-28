@@ -7200,6 +7200,8 @@ struct VerChain {
   ElabStamp stamp;
   ANameHash names;
   struct VerNameClasses { char *name; int *cls, n, nclasses; int *ccls, cn, cnclasses; } *of;   /* [names.n]; ccls: the class side's (ver_cside_classes) */
+  struct VerCsideStep { int sup; unsigned char mixed; } *cstep;   /* [cstep_n]: ver_cside_steps */
+  int cstep_n;
   struct VerClassNames { int *ix, n, cap; } *by;   /* [by_n + 1]: ver_names_of_class */
   int by_n;
   unsigned by_shape;
@@ -7218,6 +7220,7 @@ void ver_chain_free(Compiler *c) {
     free(c->ver_chain->of[i].name); free(c->ver_chain->of[i].cls); free(c->ver_chain->of[i].ccls);
   }
   free(c->ver_chain->of);
+  free(c->ver_chain->cstep);
   anh_free(&c->ver_chain->names);
   free(c->ver_chain);
   c->ver_chain = NULL;
@@ -7330,6 +7333,26 @@ static int *ver_names_of_class(Compiler *c, int cls, int *n) {
   *n = k;
   return out;
 }
+/* Per class, the class its singleton chain goes on to, and whether a step of the chain holds more than the class side's
+   histories (elab_cside_step_mixed): with none that does and no history of a name on it, the chain finds what the tail
+   holds of the name, the same for every such class, and for every such module. */
+static const struct VerCsideStep *ver_cside_steps(Compiler *c, struct VerChain *m) {
+  if (m->cstep && m->cstep_n == c->nclasses) return m->cstep;
+  int n = c->nclasses;
+  m->cstep = sp_xrealloc(m->cstep, sizeof *m->cstep * (size_t)(n > 0 ? n : 1));
+  m->cstep_n = n;
+  for (int k = 0; k < n; k++) m->cstep[k].mixed = (unsigned char)elab_cside_step_mixed(c, k, &m->cstep[k].sup);
+  for (int k = 0; k < n; k++)
+    for (int s = m->cstep[k].sup, d = 0; !m->cstep[k].mixed && s >= 0; s = m->cstep[s].sup)
+      if (s >= n || ++d > n || m->cstep[s].mixed) m->cstep[k].mixed = 1;
+  return m->cstep;
+}
+/* does k's singleton chain step at one of own[0..no)? */
+static int ver_cside_steps_at(const struct VerCsideStep *st, int k, const int *own, int no) {
+  for (; no > 0 && k >= 0; k = st[k].sup)
+    for (int i = 0; i < no; i++) if (own[i] == k) return 1;
+  return 0;
+}
 /* The classes whose class-side chain holds a version of name, ascending, *n of them: kept by name, as
    ver_next_class keeps the instance side's, so a reader of a name only the run knows asks no walk of every class
    for each name (cplan_respond_runtime_cside_each) */
@@ -7353,17 +7376,28 @@ static const int *ver_cside_classes(Compiler *c, const char *name, int *n) {
     l->ccls = NULL;
     l->cn = 0;
     l->cnclasses = c->nclasses;
-    int no = elab_history_classes(c, name, 1, buf, 32);
+    int no = elab_history_classes_own(c, name, 1, buf, 32);
     if (no > 32) {
       own = sp_xmalloc(sizeof *own * (size_t)no);
-      no = elab_history_classes(c, name, 1, own, no);
+      no = elab_history_classes_own(c, name, 1, own, no);
     }
-    /* (where the list does not tell, every class is a candidate) */
-    int every = no < 0;
+    /* (where the list does not tell, every class is a candidate, but those whose chain reads only the tail, which one
+       class and one module answer for all: ver_cside_steps) */
+    int every = no < 0 || elab_history_classes(c, name, 1, NULL, 0) < 0;
     if (every) {
-      own = sp_xmalloc(sizeof *own * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
-      for (int k = 0; k < c->nclasses; k++) own[k] = k;
-      no = c->nclasses;
+      const struct VerCsideStep *st = ver_cside_steps(c, m);
+      int tail[2] = { -1, -1 }, na = 0, *all = sp_xmalloc(sizeof *all * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
+      for (int k = 0; k < c->nclasses; k++) {
+        int mod = comp_class_is_module(c, &c->classes[k]) ? 1 : 0;
+        if (no >= 0 && !st[k].mixed && !ver_cside_steps_at(st, k, own, no)) {
+          if (tail[mod] < 0) tail[mod] = elab_chain_versions(c, k, 1, name, vs, VER_MAX_ARMS) > 0;
+          if (!tail[mod]) continue;
+        }
+        all[na++] = k;
+      }
+      if (own != buf) free(own);
+      own = all;
+      no = na;
     }
     for (int i = 0; i < no; i++) {
       int nd = 0;

@@ -15011,7 +15011,12 @@ const char *elab_version_name(Compiler *c, int i) {
 int elab_history_classes(Compiler *c, const char *name, int sg, int *out, int cap) {
   LoadRecord *r = c->lrec;
   /* (a module mixed onto a singleton brings its instance side's to the class side: no list by name tells those) */
-  if (!r || !r->recorded || !name || (sg && lr_singleton_mixed(r))) return -1;
+  if (!r || (sg && lr_singleton_mixed(r))) return -1;
+  return elab_history_classes_own(c, name, sg, out, cap);
+}
+int elab_history_classes_own(Compiler *c, const char *name, int sg, int *out, int cap) {
+  LoadRecord *r = c->lrec;
+  if (!r || !r->recorded || !name) return -1;
   lr_vers_index(r);
   const LrVers *x = lr_vers(r, name);
   int n = 0;
@@ -16988,6 +16993,13 @@ static int lr_core_reopening(Compiler *c, int cls) {
    reaches no top-level def format, whatever the program defines there. */
 static int lr_builtin_singleton_ends(Compiler *c, int cls, int sg, const char *name) {
   return sg && name && lr_core_reopening(c, cls) && builtin_singleton(c->classes[cls].name, name, BSG_CHAIN).owner;
+}
+int elab_cside_step_mixed(Compiler *c, int k, int *sup) {
+  *sup = lr_super(c, k);
+  const LrClass *x = c->lrec ? lr_class(c->lrec, k) : NULL;
+  if (!x || lr_core_reopening(c, k)) return 1;
+  for (int j = 0; j < x->nmix; j++) if (elab_mix_on_singleton(x->mix[j].kind)) return 1;
+  return 0;
 }
 /* The search of `name` (or, with name NULL, of module `mod`) along cls's
    ancestors at p (lr_search_one for each), then its superclass; for a

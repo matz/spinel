@@ -26535,7 +26535,8 @@ static void emit_array_push_stmt(Compiler *c, const NodeTable *nt, const char *n
   int nil_check = rt == TY_POLY_ARRAY && !recv_never_nil(c, recv);
   int hold = nil_check && !recv_rereadable(c, recv);
   for (int a = 0; a < argc && !has_splat && !hold; a++)
-    hold = typed_elem_hold_may_make(c, argv[a], rt) && operand_may_allocate(c, recv);
+    hold = operand_may_allocate(c, recv) &&
+           (typed_elem_hold_may_make(c, argv[a], rt) || (needs_root(et) && boxed_operand_allocates_beside(c, argv[a])));
   int tr = -1;
   if (has_splat || hold) {
     tr = ++g_tmp;

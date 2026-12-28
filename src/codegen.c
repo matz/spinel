@@ -25601,6 +25601,16 @@ static void emit_user_write_dispatch(Compiler *c, Buf *b) {
   buf_puts(b, "    default: return FALSE;\n  }\n}\n");
 }
 
+/* Generate sp_native_write_through_dispatch (sp_native_write_through): is
+   cls_id a class whose puts, print and << the StringIO package hands to
+   the object's own write (cplan_native_write_through)? */
+static void emit_native_write_through_dispatch(Compiler *c, Buf *b) {
+  buf_puts(b, "static sp_bool sp_native_write_through_dispatch(sp_int cls_id) {\n  switch (cls_id) {\n");
+  for (int k = 0; k < c->nclasses; k++)
+    if (c->classes[k].instantiated && cplan_native_write_through(c, k)) buf_printf(b, "    case %d:\n", k);
+  buf_puts(b, "      return TRUE;\n    default: return FALSE;\n  }\n}\n");
+}
+
 /* Generate sp_user_coerce_dispatch: a cls_id switch that runs the numeric
    coerce protocol from the ARGUMENT side. `5 + obj` is CRuby's
    `a, b = obj.coerce(5); a <op> b`; the static path already emits that
@@ -26440,6 +26450,8 @@ static void emit_tu_init_fwd_decls(Compiler *c, const TuInitFlags *f, Buf *b) {
     buf_puts(b, "static sp_File *sp_user_to_io_dispatch(sp_RbVal v);\n");
   if (g_cgp.has_user_write)
     buf_puts(b, "static sp_bool sp_user_write_dispatch(sp_RbVal a, int argc, sp_RbVal *argv);\n");
+  if (g_cgp.has_native_write)
+    buf_puts(b, "static sp_bool sp_native_write_through_dispatch(sp_int cls_id);\n");
   if (g_cgp.has_user_succ)
     buf_puts(b, "static sp_RbVal sp_obj_succ_dispatch(sp_RbVal v, int probe, sp_bool *ok);\n");
   if (g_cgp.has_user_infinite)
@@ -26633,6 +26645,8 @@ static void emit_tu_init_display_and_cmp_hooks(Compiler *c, const TuInitFlags *f
     buf_puts(b, "  sp_user_to_io_hook = sp_user_to_io_dispatch;\n");
   if (g_cgp.has_user_write)
     buf_puts(b, "  sp_user_write_hook = sp_user_write_dispatch;\n");
+  if (g_cgp.has_native_write)
+    buf_puts(b, "  sp_native_write_through = sp_native_write_through_dispatch;\n");
   if (g_cgp.has_user_succ)
     buf_puts(b, "  SP_INSTALL_HOOK(sp_obj_succ_hook, sp_obj_succ_dispatch);\n");
   if (g_cgp.has_user_infinite)
@@ -34942,7 +34956,11 @@ static void prepare_program_hooks(Compiler *c) {
   for (int k = 0; k < c->nclasses && !g_cgp.has_user_to_io; k++) g_cgp.has_user_to_io = cplan_to_io_hook(c, -1, -1, k).mi >= 0;
   /* (a stream the program assigns may hold an object whose write a bare puts reaches) */
   int stream_assigned = std_stream_assigned(c, "$stdout") || std_stream_assigned(c, "$stderr");
-  if (stream_assigned)
+  /* (as a StringIO subclass's puts, print or << reaches its own write,
+     cplan_native_write_through) */
+  for (int k = 0; k < c->nclasses && !g_cgp.has_native_write; k++)
+    g_cgp.has_native_write = c->classes[k].instantiated && cplan_native_write_through(c, k);
+  if (stream_assigned || g_cgp.has_native_write)
     for (int k = 0; k < c->nclasses && !g_cgp.has_user_write; k++) g_cgp.has_user_write = cplan_write_hook(c, k).mi >= 0;
   g_cgp.exc_reinit_hook = exc_has_reopen_initialize(c);
   g_cgp.obj_range_used = c->nclasses && program_uses_object_range(c);
@@ -35095,6 +35113,7 @@ static void emit_program_dispatch(Compiler *c, Buf *body) {
   if (g_cgp.has_user_coerce) emit_user_coerce_dispatch(c, body);
   if (g_cgp.has_user_to_io) emit_user_to_io_dispatch(c, body);
   if (g_cgp.has_user_write) emit_user_write_dispatch(c, body);
+  if (g_cgp.has_native_write) emit_native_write_through_dispatch(c, body);
   if (g_cgp.has_user_succ) emit_obj_succ_dispatch(c, body);
   if (g_cgp.has_user_infinite) emit_obj_unary_dispatch(c, body, "sp_obj_infinite_dispatch", "infinite?");
   if (g_cgp.has_user_floor) emit_obj_unary_dispatch(c, body, "sp_obj_floor_dispatch", "floor");

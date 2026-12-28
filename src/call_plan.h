@@ -4401,6 +4401,7 @@ int cplan_conv_may_lack(Compiler *c, int site, int op, int cls, const char *name
    serves them. 0 where the table's method is the only answer (cplan_write_hook), or the record cannot order them. */
 typedef struct { int n, cell; struct { int scope, value; } arm[VER_MAX_ARMS]; } CplanWriteVersions;
 int cplan_write_versions(Compiler *c, int k, CplanWriteVersions *out);
+int cplan_native_write_through(Compiler *c, int k);   /* puts, print and << of class k go through its write */
 CplanClassHook cplan_op_hook(Compiler *c, int k, const char *op, int ar);
 int cplan_aset_plain_nomm(Compiler *c, int k);
 int cplan_hash_reader_ivar(Compiler *c, int k, int *rdcls);

@@ -27810,11 +27810,14 @@ static void bind_boxed_receiver(Compiler *c, int id, int recv, const char *name,
    stream (sp_poly_puts_to) with any kind of value, as print hands its
    argument on as it is, so each takes a boxed value. */
 static int widen_stream_writer_params(Compiler *c) {
-  if (!std_stream_assigned(c, "$stdout") && !std_stream_assigned(c, "$stderr")) return 0;
-  char *set = sp_xcalloc((size_t)c->nclasses + 1, 1);
+  /* (and of a class whose puts, print and << go through its write,
+     cplan_native_write_through: a StringIO subclass's) */
+  int streams = std_stream_assigned(c, "$stdout") || std_stream_assigned(c, "$stderr");
+  char *set = streams ? sp_xcalloc((size_t)c->nclasses + 1, 1) : NULL;
   int bounded = set && std_stream_value_classes(c, set), changed = 0;
   for (int k = 0; k < c->nclasses; k++) {
-    if (!c->classes[k].instantiated || is_builtin_reopen(c->classes[k].name) || (bounded && !set[k])) continue;
+    if (!c->classes[k].instantiated || is_builtin_reopen(c->classes[k].name)) continue;
+    if (!cplan_native_write_through(c, k) && (!streams || (bounded && !set[k]))) continue;
     CplanWriteVersions w;
     if (!cplan_write_versions(c, k, &w)) {
       w.arm[0].scope = call_target(c, -1, k, "write", CT_METHODS | CT_SHARED, NULL);

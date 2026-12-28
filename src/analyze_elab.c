@@ -11282,6 +11282,9 @@ static void lr_record_drop(LoadRecord *r) {
   memset(&r->undef_names, 0, sizeof r->undef_names);
   anh_free(&r->gone_names);
   memset(&r->gone_names, 0, sizeof r->gone_names);
+  anh_free(&r->cfo_names);
+  memset(&r->cfo_names, 0, sizeof r->cfo_names);
+  r->cfo_of.ready = 0;
   r->nhist = 0; r->frontier = 0; r->nset = 0;
   r->slot_builds = -1;
   r->nentries = 0; r->indexed = r->opened = r->lated = -1; r->parted = -1;   /* the by-name index and the open and late bits are of the dropped histories */
@@ -26646,6 +26649,46 @@ int elab_const_sure_owner_at(Compiler *c, int cls, const char *name, int site) {
   return lr_const_in(c, cls, name, p, 0, 0, &d, 0, LR_KEY_CONST) == ELAB_YES && d ? d->owner : -1;
 }
 
+/* Constant names that can pass elab_const_may_fall_out: at least one
+   non-LR_MAIN LR_KEY_CONST history holding a conditional write or a
+   non-class/module constant definition (necessary condition for the inner
+   write `d` in elab_const_may_fall_out). */
+static const ANameHash *lr_cfo_names(Compiler *c, LoadRecord *r) {
+  const NodeTable *nt = c->nt;
+  if (!r->walk && r->cfo_of.ready && r->cfo_of.builds == r->builds &&
+      r->cfo_of.nhist == r->nhist && r->cfo_of.nt_ver == nt->version &&
+      r->cfo_of.hgen == r->hgen)
+    return &r->cfo_names;
+  anh_free(&r->cfo_names);
+  memset(&r->cfo_names, 0, sizeof r->cfo_names);
+  r->cfo_of.ready = 0;
+  int main_own = lr_const_owner(LR_MAIN);
+  for (int i = 0; i < r->nhist; i++) {
+    const LrHist *h = &r->hist[i];
+    if (h->a != LR_KEY_CONST || h->b == main_own || h->n <= 0 || !h->name) continue;
+    if (anh_has(&r->cfo_names, h->name)) continue;
+    for (int j = 0; j < h->n; j++) {
+      const LrDef *d = &h->v[j];
+      if (d->may || !nt_is_class_or_mod_kind(nt_kind(nt, d->node))) {
+        anh_add(&r->cfo_names, h->name);
+        break;
+      }
+    }
+  }
+  if (!r->walk) {
+    r->cfo_of.builds = r->builds;
+    r->cfo_of.nhist = r->nhist;
+    r->cfo_of.nt_ver = nt->version;
+    r->cfo_of.hgen = r->hgen;
+    r->cfo_of.ready = 1;
+  }
+  return &r->cfo_names;
+}
+const ANameHash *elab_const_fallout_names(Compiler *c) {
+  LoadRecord *r = elab_fresh(c);
+  const ANameHash *h = lr_cfo_names(c, r);
+  return h->n > 0 ? h : NULL;
+}
 /* A lexical read whose nearest scope holds the name only by a write that may not have run (a
    constant written under a condition) and whose outer scope, or Object, holds it for certain:
    the read finds the inner constant where it was written and the outer one where it was not.
@@ -26655,6 +26698,7 @@ int elab_const_may_fall_out(Compiler *c, int node, int *inner, int *outer, int *
   int e = node >= 0 && node < r->n ? r->at[node] : -1;
   const char *name = node >= 0 && nt_kind(c->nt, node) == NK_ConstantReadNode ? lr_written_name(c->nt, node) : NULL;
   if (e < 0 || !name || lr_root_read(c->nt, node)) return 0;
+  if (!anh_has(lr_cfo_names(c, r), name)) return 0;
   LoadPoint p = elab_point_of(c, node);
   int late = p.region < 0, first = LR_MAIN, in = LR_UNKNOWN_CLASS, iw = -1, hc = (int)nt_int(c->nt, node, "hook_cref", 0) - 1, switched = 0;
   for (int g = lr_cref_step(c, r->st[e].frame, hc, &switched); g >= 0; g = lr_cref_step(c, r->st[g].frame, hc, &switched)) {
@@ -37789,6 +37833,7 @@ void elab_free(Compiler *c) {
   free(r->eval_sites);
   free(r->names); free(r->cb_names); free(r->defs); free(r->accs); free(r->als); free(r->dms); free(r->hc_names); free(r->reopens); free(r->refl); free(r->anon_blocks); free(r->anon_jr);
   anh_free(&r->path_w_names);
+  anh_free(&r->cfo_names);
   free(r->sghist_head); free(r->sghist_next);
   free(r->removes);
   for (int i = 0; i < r->nsrcw; i++) free(r->srcw[i].name);

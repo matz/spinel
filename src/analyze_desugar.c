@@ -68978,7 +68978,7 @@ int desugar_bare_main_split(Compiler *c) {
   return ns > 0;
 }
 /* The guard of a bare Kernel function's call id of nm in an instance method of class k whose chain and the top
-   level do not define nm while subclasses do: `self.is_a?(D1) || ...` over those subclasses; -1 for none, or
+   level do not define nm while subclasses do, or undefine it: `self.is_a?(D1) || ...` over those; -1 for none, or
    where an answer is for a body the fixpoint has not reached yet (the split is not undone) */
 static int bare_kernel_guard(Compiler *c, NodeTable *nt, int id, int k, const char *nm) {
   MethodLookup ml; memset(&ml, 0, sizeof ml);
@@ -68991,7 +68991,7 @@ static int bare_kernel_guard(Compiler *c, NodeTable *nt, int id, int k, const ch
     memset(&ml, 0, sizeof ml);
     int mi = call_target(c, id, d, nm, CT_OWN, &ml);
     if (ml.unsure) return -1;
-    if (mi < 0) continue;
+    if (mi < 0 && !cplan_undefined(c, d, 0, nm)) continue;
     const char *dn = c->classes[d].name;
     int kp = dn ? mm_path_node(nt, id, dn) : -1;
     int test = kp >= 0 ? fwd_new_call(nt, fwd_new_node_like(nt, id, "SelfNode"), "is_a?", kp) : -1;

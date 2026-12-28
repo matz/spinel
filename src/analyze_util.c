@@ -6930,8 +6930,7 @@ int block_given_tail_then_last(Compiler *c, int last) {
   if (!nt_is_cond_kind(k)) return -1;
   int pred = nt_ref(nt, last, "predicate");
   if (pred < 0 || nt_kind(nt, pred) != NK_CallNode || nt_ref(nt, pred, "receiver") >= 0) return -1;
-  const char *pn = nt_str(nt, pred, "name");
-  if (!pn || !sp_streq(pn, "block_given?")) return -1;
+  if (cplan_kernel_block_given_in_tree(c, pred) != KF_ALL) return -1;
   int sub = nt_ref(nt, last, k == NK_UnlessNode ? "else_clause" : "subsequent");
   if (sub < 0 || nt_kind(nt, sub) != NK_ElseNode) return -1;
   int ts = nt_ref(nt, k == NK_UnlessNode ? sub : last, "statements");

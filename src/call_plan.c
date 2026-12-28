@@ -21642,6 +21642,9 @@ KernelFn cplan_kernel_block_given(Compiler *c, int id, int iec, int emc) {
   if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return KF_NONE;
   if (cplan_builtin_call(c, id) || nt_int(nt, id, "node_bi", 0) > 0) return KF_ALL;
   if (nt_str(nt, id, "vis_enforce")) return KF_MISS;
+  /* (the arm of a split Kernel call that runs on the subclasses with a method of the name, or its undef, alone:
+     desugar_bare_kernel_split, desugar_dynamic_send) */
+  if (recv >= 0 && (nt_int(nt, id, "bare_kernel_split", 0) || nt_ref(nt, id, "dsend_kernel_guard") >= 0)) return KF_MISS;
   if (iec < 0 && ie_rebound_node(c, id)) return KF_HELD;
   int sel[64], n = -1;
   int self = BARE_SELF_ANY;
@@ -21697,6 +21700,10 @@ KernelFn cplan_kernel_block_given(Compiler *c, int id, int iec, int emc) {
         return KF_HELD;
   }
   return kernel_block_given_self(c, id, self, nm);
+}
+/* See call_plan.h. */
+KernelFn cplan_kernel_block_given_in_tree(Compiler *c, int id) {
+  return cplan_kernel_block_given(c, id, ie_class_of(c, id), -1);
 }
 /* See call_plan.h. */
 int cplan_kernel_owned(Compiler *c, int id, int iec, int emc) {
@@ -21899,7 +21906,7 @@ int cplan_kernel_row(Compiler *c, int id, const char *name) {
   int pin = ct_pin_of(c, id);
   if (pin != -1) return pin == CT_PIN_BUILTIN;
   if (sp_streq(name, "block_given?") && !cplan_send_kernel_fn(c, id) &&
-      kernel_fn_off_a_self(cplan_kernel_block_given(c, id, ie_class_of(c, id), -1)))
+      kernel_fn_off_a_self(cplan_kernel_block_given_in_tree(c, id)))
     return 0;
   int self = cplan_self_class(c, id);
   /* (a call whose self the record cannot place, in a def the analysis made, has its scope's class) */

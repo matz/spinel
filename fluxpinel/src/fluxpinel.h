@@ -129,6 +129,7 @@ typedef struct FxLoading {
   char *real;                 /* the file that its require found, NULL until then */
   uint8_t defined;
   uint8_t again;              /* autoload was called again with the path: none for autoload? */
+  uint8_t copied;             /* a dup or clone copied this loading entry */
   FxConst c;
 } FxLoading;
 

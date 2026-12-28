@@ -2209,7 +2209,17 @@ static void fx_autoloaded_add(const char *path) {
   fx_autoloaded[fx_nautoloaded++] = strdup(path);
 }
 
+static void fx_loading_clear_copies(const FxLoading *p) {
+  if (!p->copied) return;
+  for (int i = 0; i < L.nclasses; i++) {
+    FxClass *cls = L.classes[i];
+    for (int j = 0; j < cls->nconsts; j++)
+      if (cls->consts[j].loading == p) cls->consts[j].loading = NULL;
+  }
+}
+
 static void fx_loading_end(FxLoading *p) {
+  fx_loading_clear_copies(p);
   FxLoading **at = &fx_loadings;
   while (*at != p) at = &(*at)->next;
   *at = p->next;
@@ -5276,12 +5286,14 @@ static void fx_copy_added(sp_RbVal dv, const FxMethodTable *t) {
   }
 }
 
-/* The path of a pending autoload is freed with its entry, so that of the copy is its own. */
+/* The path of a pending autoload is freed with its entry, so that of the copy
+   is its own. A copy made while the file runs shares its loading state until
+   the file ends (fx_loading_end). */
 static void fx_copy_autoloads(FxClass *d) {
   for (int i = 0; i < d->nconsts; i++) {
     if (!d->consts[i].autoload) continue;
     d->consts[i].autoload = strdup(d->consts[i].autoload);
-    d->consts[i].loading = 0;
+    if (d->consts[i].loading) d->consts[i].loading->copied = 1;
   }
 }
 

@@ -23599,6 +23599,12 @@ sp_Enumerator *sp_enum_bad_gsub(sp_RbVal src, sp_RbVal pat, const char *meth) {
   SP_GC_ROOT(e);
   return sp_enum_set_insp(e, src, meth, 1, pat);
 }
+/* The pattern of a scan with a block: a Regexp or a String, or one its to_str gives; TypeError for anything else */
+sp_RbVal sp_scan_pattern(sp_RbVal pat) {
+  pat = sp_poly_pattern_conv(pat);
+  if (!(pat.tag == SP_TAG_OBJ && pat.cls_id == SP_BUILTIN_REGEX) && !sp_rbval_is_string(pat)) sp_scan_bad_pattern(pat);
+  return pat;
+}
 sp_StrArray *sp_scan_boxed(const char *s, sp_RbVal pat) {
   if (sp_poly_pattern_converts(pat)) { SP_GC_ROOT_STR(s); pat = sp_poly_pattern_conv(pat); }
   if (pat.tag == SP_TAG_OBJ && pat.cls_id == SP_BUILTIN_REGEX)

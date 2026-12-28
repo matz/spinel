@@ -9545,13 +9545,13 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     int np = 0; while (block_param_name(c, blk, np)) np++;
     int body = nt_ref(nt, blk, "body");
     int bn = 0; if (body >= 0) nt_arr(nt, body, "body", &bn);
-    int tr = ++g_tmp, tm = ++g_tmp, ti = ++g_tmp, tpat = -1, trx = -1;
+    int tr = ++g_tmp, tm = ++g_tmp, ti = ++g_tmp, tpat = -1;
     int live = re_idx >= 0;
     /* (a pattern only the run time knows is searched live too, each turn in the String as the block left it,
-       `t.scan(re) { t.upcase! }`; a body reading `$~` keeps the walk below) */
-    int live_rt = !live && repr_as_ty(c, argv[0]) == TY_REGEX && !subtree_reads_match_globals(c, body);
+       `t.scan(re) { t.upcase! }`) */
+    int live_rt = runtime_cap;
     int th_ret = ++g_tmp;
-    int need_snap = !live && subtree_reads_match_globals(c, body);
+    int need_snap = !live && !live_rt && subtree_reads_match_globals(c, body);
     emit_indent(g_pre, g_indent);
     emit_root_ptrf(g_pre, "sp_String", th_ret, "\n", "sp_strface_h_bytes(%s)", r);
     /* (an object's to_str runs ahead of the read of the subject, which it may change) */
@@ -9588,55 +9588,32 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       buf_printf(g_pre, "while ((_t%d = sp_re_scan_next%s(%s, &_t%d)) != NULL) {\n",
                  tm, has_cap ? "_row" : "", re_pat_name(re_idx), tit);
     }
-    else if (has_cap)
-      emit_root_ptrf(g_pre, "sp_PolyArray", tm, "\n", "sp_re_scan_poly(%s, _t%d)", re_pat_name(re_idx), tr);
-    else if (re_idx >= 0)
-      emit_root_ptrf(g_pre, "sp_StrArray", tm, "\n", "sp_re_scan(%s, _t%d)", re_pat_name(re_idx), tr);
     /* pattern only known at run time (an inline `Regexp.new(s)`, a local
        holding one): the value already IS the mrb_regexp_pattern*. has_cap
        is 0 for such a pattern, so the block param stays a whole-match
        String -- the same shape a local bound to a capturing literal
        already yields here (#3389). Runtime patterns now retain the capture
-       rows too, with their shape checked when binding the parameters. */
+       rows too, with their shape checked when binding the parameters. One
+       that arrives boxed (read out of a table) is a Regexp or a String,
+       told apart at run time (sp_re_scan_next_boxed). */
     else if (live_rt) {
+      int boxed = repr_as_ty(c, argv[0]) == TY_POLY, trx = ++g_tmp, tit = ++g_tmp;
       Buf eb; memset(&eb, 0, sizeof eb);
-      emit_expr(c, argv[0], &eb);
-      trx = ++g_tmp;
-      int tit = ++g_tmp;
-      buf_printf(g_pre, "mrb_regexp_pattern *_t%d = %s;\n", trx, eb.p ? eb.p : "NULL");
+      if (boxed) {
+        emit_boxed(c, argv[0], &eb);
+        buf_printf(g_pre, "sp_RbVal _t%d = sp_scan_pattern(%s); SP_GC_ROOT_RBVAL(_t%d);\n", trx, eb.p ? eb.p : "sp_box_nil()", trx);
+      }
+      else {
+        emit_expr(c, argv[0], &eb);
+        buf_printf(g_pre, "mrb_regexp_pattern *_t%d = %s;\n", trx, eb.p ? eb.p : "NULL");
+      }
       free(eb.p);
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "sp_re_scan_it _t%d; sp_re_scan_begin(&_t%d, _t%d);\n", tit, tit, th_ret);
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d);\n", tm, tm);
       emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "while (sp_re_scan_next_box(_t%d, &_t%d, &_t%d)) {\n", trx, tit, tm);
-    }
-    else if (repr_as_ty(c, argv[0]) == TY_REGEX) {
-      /* render the pattern to a scratch buffer: `Regexp.new(s)` roots its
-         own argument, and those decls go to g_pre, which must receive them
-         as whole statements rather than spliced into this initializer */
-      Buf eb; memset(&eb, 0, sizeof eb);
-      emit_expr(c, argv[0], &eb);
-      /* a body that walks the subject (below) reads the one pattern every
-         turn, so it is held in a temp */
-      if (subtree_reads_match_globals(c, body)) {
-        trx = ++g_tmp;
-        buf_printf(g_pre, "mrb_regexp_pattern *_t%d = %s;\n", trx, eb.p ? eb.p : "NULL");
-        emit_indent(g_pre, g_indent);
-        emit_root_ptrf(g_pre, "sp_PolyArray", tm, "\n", "sp_re_scan_poly(_t%d, _t%d)", trx, tr);
-      }
-      else
-        emit_root_ptrf(g_pre, "sp_PolyArray", tm, "\n", "sp_re_scan_poly(%s, _t%d)", eb.p ? eb.p : "NULL", tr);
-      free(eb.p);
-    }
-    else if (repr_as_ty(c, argv[0]) == TY_POLY) {
-      /* the pattern arrives boxed (read out of a table): a Regexp or a
-         String, told apart at run time (sp_scan_boxed) */
-      Buf pb2; memset(&pb2, 0, sizeof pb2);
-      emit_boxed(c, argv[0], &pb2);
-      emit_root_ptrf(g_pre, "sp_PolyArray", tm, "\n", "sp_scan_boxed_poly(_t%d, %s)", tr, pb2.p ? pb2.p : "sp_box_nil()");
-      free(pb2.p);
+      buf_printf(g_pre, "while (sp_re_scan_next_box%s(_t%d, &_t%d, &_t%d)) {\n", boxed ? "ed" : "", trx, tit, tm);
     }
     /* a String pattern the body walks the subject with (below) is held
        in a temp, read by every turn */
@@ -9658,7 +9635,7 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     /* the rows are pre-computed, so the match registers hold the last
        match; walk the subject again per iteration when the body reads $~
        or a capture global (#3601), the subject rooted above */
-    int sc_pos = (!live && !live_rt && (re_idx >= 0 || tpat >= 0 || trx >= 0) && subtree_reads_match_globals(c, body)) ? ++g_tmp : -1;
+    int sc_pos = tpat >= 0 && subtree_reads_match_globals(c, body) ? ++g_tmp : -1;
     if (sc_pos >= 0) {
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "sp_int _t%d = 0;\n", sc_pos);
@@ -9684,18 +9661,9 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       snprintf(sc_row, sizeof sc_row, "(sp_PolyArray *)_t%d->data[_t%d].v.p", tm, ti);
       snprintf(sc_m, sizeof sc_m, "_t%d->data[_t%d]", tm, ti);
     }
-    if (sc_pos >= 0 && tpat >= 0) {
+    if (sc_pos >= 0) {
       emit_indent(g_pre, g_indent + 1);
       buf_printf(g_pre, "_t%d = sp_str_scan_at(_t%d, _t%d, _t%d);\n", sc_pos, tr, tpat, sc_pos);
-    }
-    else if (sc_pos >= 0) {
-      char pat[48];
-      if (trx >= 0) snprintf(pat, sizeof pat, "_t%d", trx);
-      else snprintf(pat, sizeof pat, "%s", re_pat_name(re_idx));
-      emit_indent(g_pre, g_indent + 1);
-      buf_printf(g_pre, "if (sp_re_match_at(%s, _t%d, _t%d) >= 0)"
-                        " _t%d = sp_re_caps[1] > sp_re_caps[0] ? sp_re_caps[1] : sp_re_caps[1] + 1;\n",
-                 pat, tr, sc_pos, sc_pos);
     }
     if (runtime_cap) {
       for (int pj = 0; pj < np; pj++) {
@@ -9703,8 +9671,7 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         Scope *sc = comp_scope_of(c, blk);
         LocalVar *lv = sc ? scope_local(sc, pn) : NULL;
         char row[64], value[256];
-        if (live_rt) snprintf(row, sizeof row, "_t%d", tm);
-        else snprintf(row, sizeof row, "_t%d->data[_t%d]", tm, ti);
+        snprintf(row, sizeof row, "_t%d", tm);
         if (np == 1) snprintf(value, sizeof value, "%s", row);
         /* A match without captures is a boxed String. Only an Array
            of captures needs indexing. */

@@ -9756,36 +9756,66 @@ static int desugar_str_chain_call(Compiler *c, LowerCtx *lc, int id) {
   for (int j = base; j < nt->count; j++) c->nscope[j] = c->nscope[up];
   return 1;
 }
-static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
-  if (desugar_str_stop_call(c, id)) return;
-  if (desugar_str_chain_call(c, lc, id)) return;
-  NodeTable *nt = (NodeTable *)c->nt;
-  const char *nm = nt_str(nt, id, "name");
-  if (!nm) return;
-  int recv = nt_ref(nt, id, "receiver");
-  /* `<finite>.lazy.each_cons(n)` / `.each_slice(n)`: each_cons/each_slice are
-     not element-wise, so the lazy pipeline cannot fuse them and the chain
-     falls to a NoMethodError. For a finite source (a bounded range literal or
-     an array) the lazy is a no-op -- drop it so the eager each_cons/each_slice
-     Enumerator, and a following .first(m), materialize (#3171). */
-  if ((is_each_window(nm)) && recv >= 0 &&
-      nt_kind(nt, recv) == NK_CallNode &&
-      nt_name_is(nt, recv, SYM_LAZY) &&
-      nt_ref(nt, recv, "block") < 0 && nt_ref(nt, recv, "arguments") < 0) {
-    int lz_recv = nt_ref(nt, recv, "receiver");
-    /* `p (2..10).lazy...` parses the source as a ParenthesesNode; look through
-       it (and nested parens) to the real range/array. */
-    lz_recv = nt_paren_single(nt, lz_recv);
-    NodeKind lk = nt_kind(nt, lz_recv);
-    int finite = 0;
-    if (lk == NK_ArrayNode) finite = 1;
-    else if (lk == NK_RangeNode) {
-      int rgt = nt_ref(nt, lz_recv, "right");   /* endless (nil right) stays lazy */
-      finite = rgt >= 0 && nt_kind(nt, rgt) == NK_IntegerNode;
-    }
-    /* (the window is a lazy chain's first stage: lazy_stage, pr_in_untyped_block) */
-    if (finite) { nt_node_set_ref(nt, id, "receiver", lz_recv); nt_node_set_int(nt, id, "lazy_stage", 1); return; }
+/* Small AST helpers shared by enum_chain_node's desugaring helpers. */
+static int ast_bin_logic(NodeTable *nt, const char *type, int left, int right) {
+  int n = nt_new_node(nt, type);
+  if (n < 0) return -1;
+  nt_node_set_ref(nt, n, "left", left);
+  nt_node_set_ref(nt, n, "right", right);
+  return n;
+}
+static int ast_paren_one(NodeTable *nt, int stmt) {
+  return ast_paren(nt, ast_stmts(nt, &stmt, 1));
+}
+static int ast_splat_lvar(NodeTable *nt, const char *name) {
+  int sp = nt_new_node(nt, "SplatNode");
+  if (sp >= 0) nt_node_set_ref(nt, sp, "expression", ast_lvar_read(nt, name));
+  return sp;
+}
+static int minmax_size_eq(NodeTable *nt, const char *kn, int n) {
+  int nv = ast_int(nt, n);
+  return ast_call_args(nt, ast_call(nt, ast_lvar_read(nt, kn), "size", -1), "==", &nv, 1);
+}
+static int minmax_recv_ref(NodeTable *nt, int rhold, const char *rn, int rr) {
+  return rhold >= 0 ? ast_lvar_read(nt, rn) : nt_clone_subtree(nt, rr);
+}
+static void minmax_copy_call_flags(NodeTable *nt, int dst, int src) {
+  nt_set_ignore_visibility(nt, dst, nt_ignore_visibility(nt, src));
+  if (nt_safe_nav(nt, src)) nt_set_safe_nav(nt, dst, 1);
+}
+
+/* `<finite>.lazy.each_cons(n)` / `.each_slice(n)`: each_cons/each_slice are
+   not element-wise, so the lazy pipeline cannot fuse them and the chain
+   falls to a NoMethodError. For a finite source (a bounded range literal or
+   an array) the lazy is a no-op -- drop it so the eager each_cons/each_slice
+   Enumerator, and a following .first(m), materialize (#3171). */
+static int lower_lazy_finite_window(NodeTable *nt, int id, const char *nm, int recv) {
+  if (!is_each_window(nm) || recv < 0 ||
+      nt_kind(nt, recv) != NK_CallNode ||
+      !nt_name_is(nt, recv, SYM_LAZY) ||
+      nt_ref(nt, recv, "block") >= 0 || nt_ref(nt, recv, "arguments") >= 0)
+    return 0;
+  /* `p (2..10).lazy...` parses the source as a ParenthesesNode; look through
+     it (and nested parens) to the real range/array. */
+  int lz_recv = nt_paren_single(nt, nt_ref(nt, recv, "receiver"));
+  NodeKind lk = nt_kind(nt, lz_recv);
+  int finite = 0;
+  if (lk == NK_ArrayNode) finite = 1;
+  else if (lk == NK_RangeNode) {
+    int rgt = nt_ref(nt, lz_recv, "right");   /* endless (nil right) stays lazy */
+    finite = rgt >= 0 && nt_kind(nt, rgt) == NK_IntegerNode;
   }
+  /* (the window is a lazy chain's first stage: lazy_stage, pr_in_untyped_block) */
+  if (!finite) return 0;
+  nt_node_set_ref(nt, id, "receiver", lz_recv);
+  nt_node_set_int(nt, id, "lazy_stage", 1);
+  return 1;
+}
+
+/* `{}.merge!(h)` / `{"a" => 1}.update(h)` -> `merge`, and multi-arg merge fold. */
+static int lower_hash_merge_shape(Compiler *c, LowerCtx *lc, int id, const char **nm_io, int recv) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *nm = *nm_io;
   /* `{}.merge!(h)` / `{"a" => 1}.update(h)`: nothing else holds the
      literal, so a merge into a new Hash answers the same, and merge
      folds a hash of another kind into one that holds both; merge! keeps
@@ -9793,240 +9823,225 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
   if (is_hash_merge_bang(nm) && fresh_hash_merge_recv(nt, recv) && !hash_merges_own(nt, nm, lc->prog_memo)) {
     nt_node_set_str(nt, id, "name", "merge");
     nm = "merge";
+    *nm_io = nm;
   }
   /* A conflict block belongs to one call: evaluate the full source
      list, convert &block once, and let break leave that call. */
   if (recv >= 0 && (sp_streq(nm, "merge") || is_hash_merge_bang(nm))) {
-    if (nt_ref(nt, id, "block") >= 0 || sp_streq(nm, "update")) return;
+    if (nt_ref(nt, id, "block") >= 0 || sp_streq(nm, "update")) return 1;
     int argsn = nt_ref(nt, id, "arguments"), an = 0;
     if (argsn >= 0) nt_arr(nt, argsn, "arguments", &an);
     /* a receiver that may be the program's own object waits for its type
        (desugar_hash_merge_fold) */
     if (an >= 2 && prog_may_own_name(nt, nm, an)) nt_node_set_int(nt, id, "merge_fold_wait", 1);
     else hash_merge_fold(c, id, 0);
-    return;
+    return 1;
   }
-  /* `m(&proc_literal)`: attach the proc's block directly as m's block.
-     A Symbol's lambda (`m(&:+.to_proc)`) passes the block `&:+` passes
-     (sym_proc_yield_block), as the parser spells `&:word.to_proc`; made a
-     Proc, that block is still the Symbol's lambda. */
-  {
-    int blkref = nt_call_block_arg(nt, id);
-    if (blkref >= 0) {
-      int bex = nt_ref(nt, blkref, "expression");
-      if (bex >= 0 && nt_kind(nt, bex) == NK_CallNode) {
-        const char *lname = nt_str(nt, bex, "name");
-        int lblk = nt_ref(nt, bex, "block");
-        int stp = nt_int(nt, bex, "stp_arity", 0);
-        /* (a lambda keeps its arity check and its own `return` and `break`, and a `break` in a proc given to
-           loop raises LocalJumpError, as a proc in a local does: the callable stays a value, called by the
-           block desugar_value_callable_forwards makes; and lambda takes a written block only, not a proc's) */
-        int via = 0;
-        const char *rcn = recv >= 0 ? key_name(c, recv) : NULL;
-        int to_lambda = is_lambda_constructor(call_sent_name(nt, id, &via)) && !stp && (recv < 0 || (rcn && sp_streq(rcn, "Kernel")));
-        if (!to_lambda && lname && (is_proc_constructor(lname)) && (stp || !is_lambda_constructor(lname)) &&
-            nt_ref(nt, bex, "receiver") < 0 && lblk >= 0 &&
-            nt_kind(nt, lblk) == NK_BlockNode &&
-            !(recv < 0 && sp_streq(nm, "loop") && (stp || vp_first_jump(nt, lblk, VJ_BREAK) >= 0))) {
-          if (stp) nt_node_set_int(nt, lblk, "stp_arity", 1);
-          nt_node_set_ref(nt, id, "block", stp ? sym_proc_yield_block(c, bex, lblk) : lblk);
-        }
-      }
-    }
-  }
-  /* each_entry (block form) yields each element like #each but must return the
-     RECEIVER (Enumerable#each_entry), unlike a user #each whose own return
-     value leaks through. Leave the name intact so it rides the same
-     receiver-returning redirect as reverse_each (#2621); blockless
-     #each_entry stays for the Enumerable / struct enumerator path to
-     materialize an Enumerator. */
+  return 0;
+}
 
-  /* max(n) { cmp } / min(n) { cmp }: the n extremes by the comparator --
-     sort { cmp } then take from the appropriate end (max descends). A block
-     argument read off a local, a constant or a Symbol literal (`&pr`,
-     `&:<=>`) goes to the sort the same way, which serves it as its own. */
-  if ((is_minmax_query(nm)) && recv >= 0 &&
-      nt_ref(nt, id, "block") >= 0) {
-    int margs = nt_ref(nt, id, "arguments");
-    int man = 0;
-    if (margs >= 0) nt_arr(nt, margs, "arguments", &man);
-    int mblk = nt_ref(nt, id, "block");
-    const char *mbty = mblk >= 0 ? nt_type(nt, mblk) : NULL;
-    NodeKind mbk = nt_kind(nt, mblk);
-    NodeKind mek = mbk == NK_BlockArgumentNode
-                   ? nt_kind(nt, nt_ref(nt, mblk, "expression")) : NK_NONE;
-    /* (a splat, `max(*a, &b)` -- the arms `__send__(m, *a, &b)` makes --
-       holds n or nothing: max takes from the reversed sort with first, which
-       answers the element or the n as the splat says; read as n, a bare max
-       answered the reverse of an Integer. The sort runs over the elements
-       reversed, so with nothing a bare max's answer is the first of those
-       that compare equal, as CRuby's is: `[1, 2].max(*[]) { 0 }` is 1. (to_a
-       first: a Range or a Hash has no reverse. CRuby's order among equal
-       elements in max(n)'s answer is its selection's, and not followed.)
-       A count written as itself, `max(n)`, is read the same way, as `[n]`:
-       `[1, 2].max(0) { raise }` is [] and max(nil) is a bare max too. */
-    if (man == 1 && mbty && (mbk == NK_BlockNode || mek == NK_LocalVariableReadNode ||
-                             mek == NK_ConstantReadNode || mek == NK_SymbolNode) &&
-        !nt_int(nt, id, "minmax_kept", 0)) {
-      int own = minmax_n_branch(c, lc, id, recv, nm);
-      if (own == -2) return;
-      if (own >= 0) { id = own; mblk = nt_ref(nt, id, "block"); margs = nt_ref(nt, id, "arguments"); }
-      int sortc = an_interpose_recv_call(c, id, "sort", -1);
-      if (sortc < 0) return;
-      nt_node_set_ref(nt, sortc, "block", mblk);
-      int ismin = sp_streq(nm, "min");
-      {
-        /* (the splat is read first, into a local, as CRuby reads a call's
-           arguments before the block runs: a comparator that empties it
-           does not change the count. A lone nil is no count -- `max(nil)`
-           is a bare max; with more, first's arity check answers as max's
-           does -- and a count of 0 sorts nothing, so the comparator is not
-           called: `[1, 2].max(*[0]) { raise }` is []. The call becomes
-             (__minmax_n = [*a];
-              __minmax_n.clear if __minmax_n.size == 1 && nil.equal?(__minmax_n.first);
-              (__minmax_n == [0] ? recv.to_a.first(0) : recv.to_a)
-                .reverse.sort { cmp }.reverse.first(*__minmax_n))
-           min's without the two reverses. Under `&.` the receiver is read
-           once, into a local, and a nil one answers nil before the splat
-           is read, as CRuby skips a skipped call's arguments.) */
-        int sp = nt_arr(nt, margs, "arguments", &man)[0];
-        char kn[128], rn[128];
-        snprintf(kn, sizeof kn, "__minmax_n_%s", comp_node_tag(c, id));
-        snprintf(rn, sizeof rn, "__minmax_r_%s", comp_node_tag(c, id));
-        int hold = ast_lvar_write(nt, kn, ast_array(nt, &sp, 1));
-        /* (nil itself, by identity, asked of nil: a count object whose == or
-           nil? answers true is a count) */
-        int one = ast_int(nt, 1);
-        int sole = ast_call_args(nt, ast_call(nt, ast_lvar_read(nt, kn), "size", -1), "==", &one, 1);
-        int n0 = ast_call(nt, ast_lvar_read(nt, kn), "first", -1);
-        int n0nil = ast_call_args(nt, nt_new_node(nt, "NilNode"), "equal?", &n0, 1);
-        int lone = nt_new_node(nt, "AndNode");
-        nt_node_set_ref(nt, lone, "left", sole);
-        nt_node_set_ref(nt, lone, "right", n0nil);
-        int clr = ast_call(nt, ast_lvar_read(nt, kn), "clear", -1);
-        int unnil = minmax_if(nt, lone, clr, -1);
-        /* (a negative count raises before the comparator runs, as CRuby checks it first:
-           `[1, 2].max(-1) { raise }` is the ArgumentError, not the block's error) */
-        int one2 = ast_int(nt, 1), zero2 = ast_int(nt, 0);
-        int sole2 = ast_call_args(nt, ast_call(nt, ast_lvar_read(nt, kn), "size", -1), "==", &one2, 1);
-        int ic = ast_const_read(nt, "Integer");
-        int isint = ast_call_args(nt, ast_call(nt, ast_lvar_read(nt, kn), "first", -1), "is_a?", &ic, 1);
-        int neg = ast_call_args(nt, ast_call(nt, ast_lvar_read(nt, kn), "first", -1), "<", &zero2, 1);
-        int intneg = nt_new_node(nt, "AndNode");
-        nt_node_set_ref(nt, intneg, "left", isint);
-        nt_node_set_ref(nt, intneg, "right", neg);
-        int negc = nt_new_node(nt, "AndNode");
-        nt_node_set_ref(nt, negc, "left", sole2);
-        nt_node_set_ref(nt, negc, "right", intneg);
-        int nts = ast_call(nt, ast_call(nt, ast_lvar_read(nt, kn), "first", -1), "to_s", -1);
-        int m1 = ast_call_args(nt, ast_str(nt, "negative size ("), "+", &nts, 1);
-        int rp = ast_str(nt, ")");
-        int msg = ast_call_args(nt, m1, "+", &rp, 1);
-        int rargs[2] = { ast_const_read(nt, "ArgumentError"), msg };
-        int nraise = ast_call(nt, -1, "raise", ast_args(nt, rargs, 2));
-        nt_node_set_int(nt, nraise, "kernel_recv", 1);
-        nt_mark_builtin_call(nt, nraise);
-        int negchk = minmax_if(nt, negc, nraise, -1);
-        int top = ismin ? sortc : an_interpose_recv_call(c, sortc, "reverse", -1);
-        if (top < 0) return;
-        int ta = an_interpose_recv_call(c, top, "to_a", -1);
-        if (ta < 0) return;
-        /* (the to_a is the call's: a value that has none raises the
-           NoMethodError of max or min, not of to_a) */
-        nt_node_set_str(nt, ta, "hop_name", nm);
-        int z0 = ast_int(nt, 0), z1 = ast_int(nt, 0);
-        int none = ast_call_args(nt, nt_clone_subtree(nt, ta), "first", &z0, 1);
-        int zary = ast_array(nt, &z1, 1);
-        int pred = ast_call_args(nt, ast_lvar_read(nt, kn), "==", &zary, 1);
-        int ifn = minmax_if(nt, pred, none, ta);
-        nt_node_set_ref(nt, top, "receiver", ast_paren(nt, ast_stmts(nt, &ifn, 1)));
-        /* (evaluate the receiver before the splat, as CRuby evaluates a call's
-           receiver before its arguments; under &., also test nil before splat) */
-        int rhold = -1, isnil = -1;
-        int rr = nt_ref(nt, ta, "receiver");
-        NodeKind rrk = nt_kind(nt, rr);
-        if (nt_safe_nav(nt, id)) {
-          if (nt_is_lvar_or_ivar_read_kind(rrk) || rrk == NK_SelfNode) {
-            isnil = ast_call(nt, nt_clone_subtree(nt, rr), "nil?", -1);
-          }
-          else {
-            rhold = ast_lvar_write(nt, rn, rr);
-            nt_node_set_ref(nt, ta, "receiver", ast_lvar_read(nt, rn));
-            nt_node_set_ref(nt, nt_ref(nt, none, "receiver"), "receiver", ast_lvar_read(nt, rn));
-            isnil = ast_call(nt, ast_lvar_read(nt, rn), "nil?", -1);
-          }
-        }
-        else if (rrk != NK_SelfNode) {
-          rhold = ast_lvar_write(nt, rn, rr);
-          nt_node_set_ref(nt, ta, "receiver", ast_lvar_read(nt, rn));
-          nt_node_set_ref(nt, nt_ref(nt, none, "receiver"), "receiver", ast_lvar_read(nt, rn));
-        }
-        if (!ismin && an_interpose_recv_call(c, id, "reverse", -1) < 0) return;
-        int ks = nt_new_node(nt, "SplatNode");
-        nt_node_set_ref(nt, ks, "expression", ast_lvar_read(nt, kn));
-        int fin = nt_new_node(nt, "CallNode");
-        nt_node_set_str(nt, fin, "name", "first");
-        nt_node_set_ref(nt, fin, "receiver", nt_ref(nt, id, "receiver"));
-        nt_node_set_ref(nt, fin, "arguments", ast_args(nt, &ks, 1));
-        nt_node_set_ref(nt, fin, "block", -1);
-        nt_set_ignore_visibility(nt, fin, nt_ignore_visibility(nt, id));
-        if (nt_safe_nav(nt, id)) nt_set_safe_nav(nt, fin, 1);
-        /* (an open Range is refused by its open end ahead of a negative count, which the members' read does,
-           hop_name: the count's own check passes it by) */
-        int held[3], begnil, endnil, rng = ast_const_read(nt, "Range");
-        for (int k = 0; k < 3; k++) held[k] = rhold >= 0 ? ast_lvar_read(nt, rn) : nt_clone_subtree(nt, rr);
-        begnil = ast_call(nt, ast_call(nt, held[1], "begin", -1), "nil?", -1);
-        endnil = ast_call(nt, ast_call(nt, held[2], "end", -1), "nil?", -1);
-        int either = nt_new_node(nt, "OrNode");
-        nt_node_set_ref(nt, either, "left", begnil);
-        nt_node_set_ref(nt, either, "right", endnil);
-        int open = nt_new_node(nt, "AndNode");
-        nt_node_set_ref(nt, open, "left", ast_call_args(nt, held[0], "is_a?", &rng, 1));
-        nt_node_set_ref(nt, open, "right", ast_paren(nt, ast_stmts(nt, &either, 1)));
-        int judged = nt_new_node(nt, "AndNode");
-        nt_node_set_ref(nt, judged, "left", nt_ref(nt, negchk, "predicate"));
-        nt_node_set_ref(nt, judged, "right", ast_call(nt, ast_paren(nt, ast_stmts(nt, &open, 1)), "!", -1));
-        nt_node_set_ref(nt, negchk, "predicate", judged);
-        /* (a block argument that is nil at run time, `r.max(*a, &b)` with none given, leaves the blockless call,
-           which reads an open Range from its other end and has its own answer to a negative count) */
-        if (mek == NK_LocalVariableReadNode || mek == NK_ConstantReadNode) {
-          int blkv = nt_ref(nt, mblk, "expression"), ds = nt_new_node(nt, "SplatNode");
-          nt_node_set_ref(nt, ds, "expression", ast_lvar_read(nt, kn));
-          int direct = ast_call_args(nt, rhold >= 0 ? ast_lvar_read(nt, rn) : nt_clone_subtree(nt, rr), nm, &ds, 1);
-          nt_set_ignore_visibility(nt, direct, nt_ignore_visibility(nt, id));
-          if (nt_safe_nav(nt, id)) nt_set_safe_nav(nt, direct, 1);
-          /* (an empty list is a bare call: the boxed one takes a splat for its count) */
-          int bare = ast_call(nt, rhold >= 0 ? ast_lvar_read(nt, rn) : nt_clone_subtree(nt, rr), nm, -1), nk0 = ast_int(nt, 0);
-          nt_set_ignore_visibility(nt, bare, nt_ignore_visibility(nt, id));
-          if (nt_safe_nav(nt, id)) nt_set_safe_nav(nt, bare, 1);
-          direct = minmax_if(nt, ast_call_args(nt, ast_call(nt, ast_lvar_read(nt, kn), "size", -1), "==", &nk0, 1), bare, direct);
-          fin = minmax_if(nt, ast_call(nt, nt_clone_subtree(nt, blkv), "nil?", -1), direct, fin);
-          negchk = minmax_if(nt, ast_call(nt, nt_clone_subtree(nt, blkv), "nil?", -1), nt_new_node(nt, "NilNode"), negchk);
-        }
-        int body[5];
-        int nb = 0;
-        if (isnil < 0 && rhold >= 0) body[nb++] = rhold;
-        body[nb++] = hold;
-        body[nb++] = unnil;
-        body[nb++] = negchk;
-        body[nb++] = fin;
-        int run = ast_stmts(nt, body, nb);
-        nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
-        if (isnil < 0) nt_node_set_ref(nt, id, "body", run);
-        else {
-          int skip = minmax_if(nt, isnil, nt_new_node(nt, "NilNode"), ast_paren(nt, run));
-          int outer[2] = { rhold, skip };
-          nt_node_set_ref(nt, id, "body", rhold >= 0 ? ast_stmts(nt, outer, 2) : ast_stmts(nt, &skip, 1));
-        }
-        comp_grow_node_arrays(c);
-      }
-      return;
+/* `m(&proc_literal)`: attach the proc's block directly as m's block.
+   A Symbol's lambda (`m(&:+.to_proc)`) passes the block `&:+` passes
+   (sym_proc_yield_block), as the parser spells `&:word.to_proc`; made a
+   Proc, that block is still the Symbol's lambda. */
+static void lower_proc_literal_block_arg(Compiler *c, int id, const char *nm, int recv) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int blkref = nt_call_block_arg(nt, id);
+  if (blkref < 0) return;
+  int bex = nt_ref(nt, blkref, "expression");
+  if (bex < 0 || nt_kind(nt, bex) != NK_CallNode) return;
+  const char *lname = nt_str(nt, bex, "name");
+  int lblk = nt_ref(nt, bex, "block");
+  int stp = nt_int(nt, bex, "stp_arity", 0);
+  /* (a lambda keeps its arity check and its own `return` and `break`, and a `break` in a proc given to
+     loop raises LocalJumpError, as a proc in a local does: the callable stays a value, called by the
+     block desugar_value_callable_forwards makes; and lambda takes a written block only, not a proc's) */
+  int via = 0;
+  const char *rcn = recv >= 0 ? key_name(c, recv) : NULL;
+  int to_lambda = is_lambda_constructor(call_sent_name(nt, id, &via)) && !stp &&
+                  (recv < 0 || (rcn && sp_streq(rcn, "Kernel")));
+  if (!to_lambda && lname && is_proc_constructor(lname) && (stp || !is_lambda_constructor(lname)) &&
+      nt_ref(nt, bex, "receiver") < 0 && lblk >= 0 &&
+      nt_kind(nt, lblk) == NK_BlockNode &&
+      !(recv < 0 && sp_streq(nm, "loop") && (stp || vp_first_jump(nt, lblk, VJ_BREAK) >= 0))) {
+    if (stp) nt_node_set_int(nt, lblk, "stp_arity", 1);
+    nt_node_set_ref(nt, id, "block", stp ? sym_proc_yield_block(c, bex, lblk) : lblk);
+  }
+}
+
+/* Negative-count guard for max(n)/min(n) { cmp }: raises ArgumentError before
+   the comparator runs unless the receiver is an open Range (whose open end is
+   refused first when reading members). */
+static int build_minmax_neg_check(NodeTable *nt, const char *kn, int rhold, const char *rn, int rr) {
+  int zero = ast_int(nt, 0);
+  int ic = ast_const_read(nt, "Integer");
+  int isint = ast_call_args(nt, ast_call(nt, ast_lvar_read(nt, kn), "first", -1), "is_a?", &ic, 1);
+  int neg = ast_call_args(nt, ast_call(nt, ast_lvar_read(nt, kn), "first", -1), "<", &zero, 1);
+  int negc = ast_bin_logic(nt, "AndNode", minmax_size_eq(nt, kn, 1),
+                           ast_bin_logic(nt, "AndNode", isint, neg));
+  /* (an open Range is refused by its open end ahead of a negative count, which the members' read does,
+     hop_name: the count's own check passes it by) */
+  int rng = ast_const_read(nt, "Range");
+  int begnil = ast_call(nt, ast_call(nt, minmax_recv_ref(nt, rhold, rn, rr), "begin", -1), "nil?", -1);
+  int endnil = ast_call(nt, ast_call(nt, minmax_recv_ref(nt, rhold, rn, rr), "end", -1), "nil?", -1);
+  int open = ast_bin_logic(nt, "AndNode",
+                           ast_call_args(nt, minmax_recv_ref(nt, rhold, rn, rr), "is_a?", &rng, 1),
+                           ast_paren_one(nt, ast_bin_logic(nt, "OrNode", begnil, endnil)));
+  int judged = ast_bin_logic(nt, "AndNode", negc,
+                             ast_call(nt, ast_paren_one(nt, open), "!", -1));
+  int nts = ast_call(nt, ast_call(nt, ast_lvar_read(nt, kn), "first", -1), "to_s", -1);
+  int m1 = ast_call_args(nt, ast_str(nt, "negative size ("), "+", &nts, 1);
+  int rp = ast_str(nt, ")");
+  int msg = ast_call_args(nt, m1, "+", &rp, 1);
+  int rargs[2] = { ast_const_read(nt, "ArgumentError"), msg };
+  int nraise = ast_call(nt, -1, "raise", ast_args(nt, rargs, 2));
+  nt_node_set_int(nt, nraise, "kernel_recv", 1);
+  nt_mark_builtin_call(nt, nraise);
+  return minmax_if(nt, judged, nraise, -1);
+}
+
+/* max(n) { cmp } / min(n) { cmp }: the n extremes by the comparator --
+   sort { cmp } then take from the appropriate end (max descends). A block
+   argument read off a local, a constant or a Symbol literal (`&pr`,
+   `&:<=>`) goes to the sort the same way, which serves it as its own. */
+static int lower_minmax_n_block(Compiler *c, LowerCtx *lc, int id, const char *nm, int recv) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (!is_minmax_query(nm) || recv < 0 || nt_ref(nt, id, "block") < 0) return 0;
+  int margs = nt_ref(nt, id, "arguments");
+  int man = 0;
+  if (margs >= 0) nt_arr(nt, margs, "arguments", &man);
+  int mblk = nt_ref(nt, id, "block");
+  const char *mbty = mblk >= 0 ? nt_type(nt, mblk) : NULL;
+  NodeKind mbk = nt_kind(nt, mblk);
+  NodeKind mek = mbk == NK_BlockArgumentNode
+                 ? nt_kind(nt, nt_ref(nt, mblk, "expression")) : NK_NONE;
+  /* (a splat, `max(*a, &b)` -- the arms `__send__(m, *a, &b)` makes --
+     holds n or nothing: max takes from the reversed sort with first, which
+     answers the element or the n as the splat says; read as n, a bare max
+     answered the reverse of an Integer. The sort runs over the elements
+     reversed, so with nothing a bare max's answer is the first of those
+     that compare equal, as CRuby's is: `[1, 2].max(*[]) { 0 }` is 1. (to_a
+     first: a Range or a Hash has no reverse. CRuby's order among equal
+     elements in max(n)'s answer is its selection's, and not followed.)
+     A count written as itself, `max(n)`, is read the same way, as `[n]`:
+     `[1, 2].max(0) { raise }` is [] and max(nil) is a bare max too. */
+  if (man != 1 || !mbty ||
+      !(mbk == NK_BlockNode || mek == NK_LocalVariableReadNode ||
+        mek == NK_ConstantReadNode || mek == NK_SymbolNode) ||
+      nt_int(nt, id, "minmax_kept", 0))
+    return 0;
+  int own = minmax_n_branch(c, lc, id, recv, nm);
+  if (own == -2) return 1;
+  if (own >= 0) { id = own; mblk = nt_ref(nt, id, "block"); margs = nt_ref(nt, id, "arguments"); }
+  int sortc = an_interpose_recv_call(c, id, "sort", -1);
+  if (sortc < 0) return 1;
+  nt_node_set_ref(nt, sortc, "block", mblk);
+  int ismin = sp_streq(nm, "min");
+  /* (the splat is read first, into a local, as CRuby reads a call's
+     arguments before the block runs: a comparator that empties it
+     does not change the count. A lone nil is no count -- `max(nil)`
+     is a bare max; with more, first's arity check answers as max's
+     does -- and a count of 0 sorts nothing, so the comparator is not
+     called: `[1, 2].max(*[0]) { raise }` is []. The call becomes
+       (__minmax_n = [*a];
+        __minmax_n.clear if __minmax_n.size == 1 && nil.equal?(__minmax_n.first);
+        (__minmax_n == [0] ? recv.to_a.first(0) : recv.to_a)
+          .reverse.sort { cmp }.reverse.first(*__minmax_n))
+     min's without the two reverses. Under `&.` the receiver is read
+     once, into a local, and a nil one answers nil before the splat
+     is read, as CRuby skips a skipped call's arguments.) */
+  int sp = nt_arr(nt, margs, "arguments", &man)[0];
+  char kn[128], rn[128];
+  snprintf(kn, sizeof kn, "__minmax_n_%s", comp_node_tag(c, id));
+  snprintf(rn, sizeof rn, "__minmax_r_%s", comp_node_tag(c, id));
+  int hold = ast_lvar_write(nt, kn, ast_array(nt, &sp, 1));
+  /* (nil itself, by identity, asked of nil: a count object whose == or
+     nil? answers true is a count) */
+  int n0 = ast_call(nt, ast_lvar_read(nt, kn), "first", -1);
+  int lone = ast_bin_logic(nt, "AndNode", minmax_size_eq(nt, kn, 1),
+                           ast_call_args(nt, nt_new_node(nt, "NilNode"), "equal?", &n0, 1));
+  int unnil = minmax_if(nt, lone, ast_call(nt, ast_lvar_read(nt, kn), "clear", -1), -1);
+  int top = ismin ? sortc : an_interpose_recv_call(c, sortc, "reverse", -1);
+  if (top < 0) return 1;
+  int ta = an_interpose_recv_call(c, top, "to_a", -1);
+  if (ta < 0) return 1;
+  /* (the to_a is the call's: a value that has none raises the
+     NoMethodError of max or min, not of to_a) */
+  nt_node_set_str(nt, ta, "hop_name", nm);
+  int z0 = ast_int(nt, 0), z1 = ast_int(nt, 0);
+  int none = ast_call_args(nt, nt_clone_subtree(nt, ta), "first", &z0, 1);
+  int zary = ast_array(nt, &z1, 1);
+  int ifn = minmax_if(nt, ast_call_args(nt, ast_lvar_read(nt, kn), "==", &zary, 1), none, ta);
+  nt_node_set_ref(nt, top, "receiver", ast_paren_one(nt, ifn));
+  /* (evaluate the receiver before the splat, as CRuby evaluates a call's
+     receiver before its arguments; under &., also test nil before splat) */
+  int rhold = -1, isnil = -1;
+  int rr = nt_ref(nt, ta, "receiver");
+  NodeKind rrk = nt_kind(nt, rr);
+  if (nt_safe_nav(nt, id)) {
+    if (nt_is_lvar_or_ivar_read_kind(rrk) || rrk == NK_SelfNode) {
+      isnil = ast_call(nt, nt_clone_subtree(nt, rr), "nil?", -1);
+    }
+    else {
+      rhold = ast_lvar_write(nt, rn, rr);
+      nt_node_set_ref(nt, ta, "receiver", ast_lvar_read(nt, rn));
+      nt_node_set_ref(nt, nt_ref(nt, none, "receiver"), "receiver", ast_lvar_read(nt, rn));
+      isnil = ast_call(nt, ast_lvar_read(nt, rn), "nil?", -1);
     }
   }
+  else if (rrk != NK_SelfNode) {
+    rhold = ast_lvar_write(nt, rn, rr);
+    nt_node_set_ref(nt, ta, "receiver", ast_lvar_read(nt, rn));
+    nt_node_set_ref(nt, nt_ref(nt, none, "receiver"), "receiver", ast_lvar_read(nt, rn));
+  }
+  if (!ismin && an_interpose_recv_call(c, id, "reverse", -1) < 0) return 1;
+  int ks = ast_splat_lvar(nt, kn);
+  int fin = ast_call(nt, nt_ref(nt, id, "receiver"), "first", ast_args(nt, &ks, 1));
+  nt_node_set_ref(nt, fin, "block", -1);
+  minmax_copy_call_flags(nt, fin, id);
+  int negchk = build_minmax_neg_check(nt, kn, rhold, rn, rr);
+  /* (a block argument that is nil at run time, `r.max(*a, &b)` with none given, leaves the blockless call,
+     which reads an open Range from its other end and has its own answer to a negative count) */
+  if (mek == NK_LocalVariableReadNode || mek == NK_ConstantReadNode) {
+    int blkv = nt_ref(nt, mblk, "expression");
+    int ds = ast_splat_lvar(nt, kn);
+    int direct = ast_call_args(nt, minmax_recv_ref(nt, rhold, rn, rr), nm, &ds, 1);
+    minmax_copy_call_flags(nt, direct, id);
+    /* (an empty list is a bare call: the boxed one takes a splat for its count) */
+    int bare = ast_call(nt, minmax_recv_ref(nt, rhold, rn, rr), nm, -1);
+    minmax_copy_call_flags(nt, bare, id);
+    direct = minmax_if(nt, minmax_size_eq(nt, kn, 0), bare, direct);
+    fin = minmax_if(nt, ast_call(nt, nt_clone_subtree(nt, blkv), "nil?", -1), direct, fin);
+    negchk = minmax_if(nt, ast_call(nt, nt_clone_subtree(nt, blkv), "nil?", -1), nt_new_node(nt, "NilNode"), negchk);
+  }
+  int body[5], nb = 0;
+  if (isnil < 0 && rhold >= 0) body[nb++] = rhold;
+  body[nb++] = hold;
+  body[nb++] = unnil;
+  body[nb++] = negchk;
+  body[nb++] = fin;
+  int run = ast_stmts(nt, body, nb);
+  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  if (isnil < 0) nt_node_set_ref(nt, id, "body", run);
+  else {
+    int skip = minmax_if(nt, isnil, nt_new_node(nt, "NilNode"), ast_paren(nt, run));
+    int outer[2] = { rhold, skip };
+    nt_node_set_ref(nt, id, "body", rhold >= 0 ? ast_stmts(nt, outer, 2) : ast_stmts(nt, &skip, 1));
+  }
+  comp_grow_node_arrays(c);
+  return 1;
+}
+
+/* Hash#transform_keys/transform_values! and Hash[...] bracket shapes.
+   Returns 1 when `id` is finalized or deferred, 0 to continue. */
+static int lower_hash_transform_and_brackets(Compiler *c, LowerCtx *lc, int id, const char **nm_io, int *recv_io) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *nm = *nm_io;
+  int recv = *recv_io;
   /* a receiver that may be the program's own object with a method of the
      name waits for its type (desugar_transform_wait), which lowers it or
      keeps the call */
-  if (nt_int(nt, id, "tf_wait", 0)) return;
+  if (nt_int(nt, id, "tf_wait", 0)) return 1;
   /* A blockless transform immediately consumed by each runs that block
      as the transform. Leave user-defined methods and safe navigation
      to their normal dispatch. */
@@ -10041,33 +10056,32 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
       recv = nt_ref(nt, recv, "receiver");
       nt_node_set_str(nt, id, "name", nm);
       nt_node_set_ref(nt, id, "receiver", recv);
+      *nm_io = nm;
+      *recv_io = recv;
     }
   }
   if ((sp_streq(nm, "transform_keys") || sp_streq(nm, "transform_keys!") || sp_streq(nm, "transform_values!")) &&
       recv >= 0 && !nt_is_hash_kind(nt_kind(nt, recv)) &&
       prog_may_own_name(nt, nm, tf_call_argc(nt, id))) {
     nt_node_set_int(nt, id, "tf_wait", 1);
-    return;
+    return 1;
   }
   /* (the bang form, given a mapping, wraps in replace below as well) */
   (void)lower_transform_keys_mapping(c, id, 0);
   /* transform_values! / transform_keys! { }: build the transformed hash,
-     then splice it back into the receiver (aliases observe the mutation). */
-  /* transform_keys!/transform_values! on a direct hash literal has no alias to
-     observe the in-place mutation, so it is just the non-bang transform. This
-     also serves the key-type-changing case (sym -> str), where splicing a
-     different hash variant back via #replace cannot work (#2355). */
-  if ((sp_streq(nm, "transform_values!") || sp_streq(nm, "transform_keys!")) &&
-      recv >= 0 && nt_ref(nt, id, "block") >= 0 &&
-      (nt_is_hash_kind(nt_kind(nt, recv)))) {
-    nt_node_set_str(nt, id, "name",
-                    sp_streq(nm, "transform_keys!") ? "transform_keys" : "transform_values");
-    return;
-  }
+     then splice it back into the receiver (aliases observe the mutation).
+     On a direct hash literal there is no alias to observe the in-place
+     mutation, so it is just the non-bang transform; this also serves the
+     key-type-changing case (sym -> str), where splicing a different hash
+     variant back via #replace cannot work (#2355). */
   if ((sp_streq(nm, "transform_values!") || sp_streq(nm, "transform_keys!")) &&
       recv >= 0 && nt_ref(nt, id, "block") >= 0) {
-    transform_bang_splice(c, id, 0);
-    return;
+    if (nt_is_hash_kind(nt_kind(nt, recv)))
+      nt_node_set_str(nt, id, "name",
+                      sp_streq(nm, "transform_keys!") ? "transform_keys" : "transform_values");
+    else
+      transform_bang_splice(c, id, 0);
+    return 1;
   }
   if (sp_streq(nm, "[]") && recv >= 0 &&
       nt_kind(nt, recv) == NK_ConstantReadNode &&
@@ -10075,18 +10089,90 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
     const char *cn = nt_str(nt, recv, "name");
     if (cn && sp_streq(cn, "Hash")) {
       if (lc->prog_memo[3] < 0) lc->prog_memo[3] = hash_cmethod_brackets(nt);
-      if (!lc->prog_memo[3] && hash_brackets_desugar(c, id, 0)) return;
+      if (!lc->prog_memo[3] && hash_brackets_desugar(c, id, 0)) return 1;
     }
   }
+  return 0;
+}
+
+/* str.each_char/each_line/each_byte/each_codepoint(blockless, no args).with_index ->
+   LR_STR_WALK helper or chars/lines/bytes/codepoints.each.with_index (#3939). */
+static void lower_str_each_with_index(Compiler *c, LowerCtx *lc, int id, int recv, const char *rn) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  /* (a chain an early answer ends, `s.each_char.with_index.all? { }`,
+     is the stop call's to lower: desugar_str_stop_call) */
+  if (nt_ref(nt, id, "block") < 0) {
+    int up = lower_parents(c, lc)[id];
+    if (up >= 0 && nt_kind(nt, up) == NK_CallNode && nt_ref(nt, up, "receiver") == id &&
+        desugar_str_stop_call(c, up))
+      return;
+  }
+  /* a block that breaks: the walk's helper answers the String, or the
+     break's value through the call's own break wrapper -- the
+     (walk; s) form below lets its tail take the break's place */
+  const LowerRow *swr = lower_row_nt(nt, id, LR_STR_WALK);
+  int wblk = nt_ref(nt, id, "block");
+  int wsrc = nt_ref(nt, recv, "receiver");
+  int wan; const int *wav = nt_call_args(nt, id, &wan);
+  NodeKind wsk = wsrc >= 0 ? nt_kind(nt, wsrc) : NK_NilNode;
+  int wvar = nt_is_lvar_or_ivar_read_kind(wsk);
+  /* and a String that is no variable: the (walk; s) form below cannot
+     read it again, and the walk alone answered the pieces (the shape is
+     LR_STR_WALK's row) */
+  if (swr && (vp_first_jump(nt, nt_ref(nt, wblk, "body"), VJ_BREAK) >= 0 || !wvar) &&
+      ecw_helper_spliced(nt, swr->target)) {
+    int na[2] = { wsrc, wan ? wav[0] : -1 };
+    int nargs = ast_args(nt, na, wan + 1);
+    if (nargs < 0) return;
+    nt_node_set_str(nt, id, "name", swr->target);
+    nt_node_set_ref(nt, id, "receiver", -1);
+    nt_node_set_ref(nt, id, "arguments", nargs);
+    comp_grow_node_arrays(c);
+    return;
+  }
+  /* (each_line's, which an IO answers as well: desugar_lines_wait) */
+  int el = sp_streq(rn, "each_line");
+  nt_node_set_str(nt, recv, "name",
+                  sp_streq(rn, "each_char") ? "chars" :
+                  el ? "lines" :
+                  sp_streq(rn, "each_byte") ? "bytes" : "codepoints");
+  if (el) nt_node_set_int(nt, recv, "el_wait", 1);
+  int eachn = an_interpose_recv_call(c, id, "each", -1);
+  if (eachn < 0) return;
+  /* with a block the call answers the String, not the pieces the walk
+     now goes over: (s.chars.each.with_index { }; s), for a String a
+     variable names, read again rather than evaluated twice */
+  int srecv = nt_ref(nt, recv, "receiver");
+  NodeKind sk = nt_kind(nt, srecv);
+  if (nt_ref(nt, id, "block") >= 0 && nt_is_lvar_or_ivar_read_kind(sk)) {
+    int inner = nt_new_node(nt, "CallNode");
+    int st = nt_new_node(nt, "StatementsNode");
+    int tail = nt_clone_subtree(nt, srecv);
+    if (inner >= 0 && st >= 0 && tail >= 0) {
+      nt_node_set_str(nt, inner, "name", "with_index");
+      nt_node_set_ref(nt, inner, "receiver", eachn);
+      nt_node_set_ref(nt, inner, "arguments", nt_ref(nt, id, "arguments"));
+      nt_node_set_ref(nt, inner, "block", nt_ref(nt, id, "block"));
+      int items[2] = { inner, tail };
+      nt_node_set_arr(nt, st, "body", items, 2);
+      nt_node_set_type(nt, id, "ParenthesesNode");
+      nt_node_set_ref(nt, id, "body", st);
+      nt_node_set_ref(nt, id, "receiver", -1);
+      nt_node_set_ref(nt, id, "arguments", -1);
+      nt_node_set_ref(nt, id, "block", -1);
+    }
+  }
+  comp_grow_node_arrays(c);
+}
+
+/* Chained call-on-blockless-call rewrites: string each_*.with_index, eager
+   Enumerable over each_char/each_line, take(n).to_a -> first(n), and
+   each.with_object -> each_with_object. */
+static void lower_chained_call_recv(Compiler *c, LowerCtx *lc, int id, const char *nm, int recv) {
+  NodeTable *nt = (NodeTable *)c->nt;
   if (recv < 0 || nt_kind(nt, recv) != NK_CallNode) return;
   const char *rn = nt_str(nt, recv, "name");
   if (!rn || nt_ref(nt, recv, "block") >= 0) return;
-  /* str.each_char/each_line/each_byte(blockless, no args).with_index ->
-     chars/lines/bytes.each.with_index, so the pair types as an array element
-     plus an int index. Only each_char was rewritten, so the other two kept an
-     opaque enumerator element and a BOXED index: passed to anything wanting
-     an Integer -- a Struct field another site builds with a literal -- the
-     boxed value met an sp_int parameter and the build failed (#3939). */
   /* str.each_char.each_with_index { } is str.each_char.with_index { } (and
      each_line's): both give the block the piece and its index and answer
      the String (the chars rewrite below answered the pieces) */
@@ -10099,74 +10185,10 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
     nm = nt_str(nt, id, "name");
   }
   if (sp_streq(nm, "with_index") && nt_ref(nt, recv, "arguments") < 0 &&
-      (is_str_each_iter(rn)) &&
-      !(enum_chain_kept(c, lc, id)) &&
+      is_str_each_iter(rn) &&
+      !enum_chain_kept(c, lc, id) &&
       !walk_rewrite_shadowed(c, rn)) {
-    /* (a chain an early answer ends, `s.each_char.with_index.all? { }`,
-       is the stop call's to lower: desugar_str_stop_call) */
-    if (nt_ref(nt, id, "block") < 0) {
-      int up = lower_parents(c, lc)[id];
-      if (up >= 0 && nt_kind(nt, up) == NK_CallNode && nt_ref(nt, up, "receiver") == id &&
-          desugar_str_stop_call(c, up))
-        return;
-    }
-    /* a block that breaks: the walk's helper answers the String, or the
-       break's value through the call's own break wrapper -- the
-       (walk; s) form below lets its tail take the break's place */
-    const LowerRow *swr = lower_row_nt(nt, id, LR_STR_WALK);
-    int wblk = nt_ref(nt, id, "block");
-    int wsrc = nt_ref(nt, recv, "receiver");
-    int wan; const int *wav = nt_call_args(nt, id, &wan);
-    NodeKind wsk = wsrc >= 0 ? nt_kind(nt, wsrc) : NK_NilNode;
-    int wvar = nt_is_lvar_or_ivar_read_kind(wsk);
-    /* and a String that is no variable: the (walk; s) form below cannot
-       read it again, and the walk alone answered the pieces (the shape is
-       LR_STR_WALK's row) */
-    if (swr && (vp_first_jump(nt, nt_ref(nt, wblk, "body"), VJ_BREAK) >= 0 || !wvar) && ecw_helper_spliced(nt, swr->target)) {
-      int nargs = nt_new_node(nt, "ArgumentsNode");
-      if (nargs < 0) return;
-      int na[2] = { wsrc, wan ? wav[0] : -1 };
-      nt_node_set_arr(nt, nargs, "arguments", na, wan + 1);
-      nt_node_set_str(nt, id, "name", swr->target);
-      nt_node_set_ref(nt, id, "receiver", -1);
-      nt_node_set_ref(nt, id, "arguments", nargs);
-      comp_grow_node_arrays(c);
-      return;
-    }
-    /* (each_line's, which an IO answers as well: desugar_lines_wait) */
-    int el = sp_streq(rn, "each_line");
-    nt_node_set_str(nt, recv, "name",
-                    sp_streq(rn, "each_char") ? "chars" :
-                    el ? "lines" :
-                    sp_streq(rn, "each_byte") ? "bytes" : "codepoints");
-    if (el) nt_node_set_int(nt, recv, "el_wait", 1);
-    int eachn = an_interpose_recv_call(c, id, "each", -1);
-    if (eachn < 0) return;
-    /* with a block the call answers the String, not the pieces the walk
-       now goes over: (s.chars.each.with_index { }; s), for a String a
-       variable names, read again rather than evaluated twice */
-    int srecv = nt_ref(nt, recv, "receiver");
-    NodeKind sk = nt_kind(nt, srecv);
-    if (nt_ref(nt, id, "block") >= 0 &&
-        (nt_is_lvar_or_ivar_read_kind(sk))) {
-      int inner = nt_new_node(nt, "CallNode");
-      int st = nt_new_node(nt, "StatementsNode");
-      int tail = nt_clone_subtree(nt, srecv);
-      if (inner >= 0 && st >= 0 && tail >= 0) {
-        nt_node_set_str(nt, inner, "name", "with_index");
-        nt_node_set_ref(nt, inner, "receiver", eachn);
-        nt_node_set_ref(nt, inner, "arguments", nt_ref(nt, id, "arguments"));
-        nt_node_set_ref(nt, inner, "block", nt_ref(nt, id, "block"));
-        int items[2] = { inner, tail };
-        nt_node_set_arr(nt, st, "body", items, 2);
-        nt_node_set_type(nt, id, "ParenthesesNode");
-        nt_node_set_ref(nt, id, "body", st);
-        nt_node_set_ref(nt, id, "receiver", -1);
-        nt_node_set_ref(nt, id, "arguments", -1);
-        nt_node_set_ref(nt, id, "block", -1);
-      }
-    }
-    comp_grow_node_arrays(c);
+    lower_str_each_with_index(c, lc, id, recv, rn);
   }
   /* str.each_char/each_line (blockless, no args) followed by an eager
      block-consuming Enumerable method -> chars/lines, so the block param
@@ -10187,7 +10209,7 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
     nt_node_set_str(nt, recv, "name", el ? "lines" : "chars");
     if (el) nt_node_set_int(nt, recv, "el_wait", 1);   /* (desugar_lines_wait) */
   }
-  else if ((is_lazy_force(nm)) && sp_streq(rn, "take") &&
+  else if (is_lazy_force(nm) && sp_streq(rn, "take") &&
            nt_ref(nt, id, "block") < 0) {
     /* X.take(n).to_a == X.first(n) -- and first(n) is what the lazy
        pipeline terminates on, so a lazy .take(n).to_a materializes. */
@@ -10196,14 +10218,13 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
     int tan = 0; if (targs >= 0) nt_arr(nt, targs, "arguments", &tan);
     if (inner >= 0 && tan == 1) {
       nt_node_set_str(nt, recv, "name", "first");
-      nt_node_set_ref(nt, id, "receiver", inner);
       nt_node_set_str(nt, id, "name", "first");
       nt_node_set_ref(nt, id, "arguments", targs);
       /* the outer node IS now the first(n) call; drop the duplicated inner */
       nt_node_set_ref(nt, id, "receiver", inner);
     }
   }
-  else if ((is_with_object_alias(nm)) &&
+  else if (is_with_object_alias(nm) &&
            sp_streq(rn, "each") &&
            /* (a program's own each may answer an Enumerator over itself, whose
               with_object walks that each: the receiver need not have an
@@ -10214,6 +10235,27 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
     nt_node_set_str(nt, id, "name", "each_with_object");
     nt_node_set_ref(nt, id, "receiver", inner);
   }
+}
+
+static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
+  if (desugar_str_stop_call(c, id)) return;
+  if (desugar_str_chain_call(c, lc, id)) return;
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  if (!nm) return;
+  int recv = nt_ref(nt, id, "receiver");
+  if (lower_lazy_finite_window(nt, id, nm, recv)) return;
+  if (lower_hash_merge_shape(c, lc, id, &nm, recv)) return;
+  lower_proc_literal_block_arg(c, id, nm, recv);
+  /* each_entry (block form) yields each element like #each but must return the
+     RECEIVER (Enumerable#each_entry), unlike a user #each whose own return
+     value leaks through. Leave the name intact so it rides the same
+     receiver-returning redirect as reverse_each (#2621); blockless
+     #each_entry stays for the Enumerable / struct enumerator path to
+     materialize an Enumerator. */
+  if (lower_minmax_n_block(c, lc, id, nm, recv)) return;
+  if (lower_hash_transform_and_brackets(c, lc, id, &nm, &recv)) return;
+  lower_chained_call_recv(c, lc, id, nm, recv);
 }
 int desugar_enum_chain_shapes_at(Compiler *c, LowerCtx *lc, int id) {
   unsigned long edits = c->nt->edits;

@@ -7246,6 +7246,15 @@ int an_builtin_sub_own_each(Compiler *c, int ci, const char *name) {
   return owner && !sp_streq(owner, "Enumerable");
 }
 
+/* Is ci an Array subclass, and name a method Array has, its own or Enumerable's? */
+int an_array_sub_answers(Compiler *c, int ci, const char *name) {
+  int self = 0;
+  const char *root = ci >= 0 ? comp_super_builtin_root(c, ci, &self) : NULL;
+  if (!root || self || !sp_streq(root, "Array")) return 0;
+  const char *owner = builtin_super_owner(root, name, 0);
+  return owner && (sp_streq(owner, "Array") || sp_streq(owner, "Enumerable"));
+}
+
 typedef enum { EG_MIXIN, EG_RANGE_SUM, EG_SUM_SEED, EG_RANGE_EACH } EnumGuard;
 static int an_guard_enum_call(Compiler *c, int id, int recv, EnumGuard test) {
   NodeTable *nt = (NodeTable *)c->nt;

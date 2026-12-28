@@ -31183,7 +31183,10 @@ static int ver_range_each(Compiler *c, int cls, int sg, const char *name) {
 static int ver_builtin_instance_answers(Compiler *c, int cls, const char *name, int ar) {
   const char *root = cls >= 0 ? cu_class_root(c, cls) : NULL;
   int a = 0;
-  if (!root || is_object_base_name(root) || !builtin_method_arity(root, name, &a)) return 0;
+  if (!root || is_object_base_name(root)) return 0;
+  /* (...or Enumerable's, for a class over Array or Hash) */
+  int en = !c->classes[cls].is_builtin_const && (sp_streq(root, "Array") || sp_streq(root, "Hash"));
+  if (!builtin_method_arity(root, name, &a) && !(en && builtin_enumerable_arity(name, &a))) return 0;
   return a == ar || (a < 0 && ar >= -a - 1);
 }
 /* ...or, for a class whose chain's builtin root is Object (no builtin class of its own above it) and has Kernel,
@@ -33648,6 +33651,24 @@ static int ver_named_else(Compiler *c, const VerNamed *w) {
     /* (a reopened core class's `new` is the builtin's, called on its constant as the program would write it:
        `class Thread; def self.new = ... if c` with no def run, Thread.new and its block) */
     int core_new = ctor && w->cls >= 0 && c->classes[w->cls].name && is_builtin_reopen(c->classes[w->cls].name);
+    /* (on an object of a class over Array, Hash or String: a call with the entry's block, where it was given one, and
+       one with none, as a super there is lowered) */
+    if (own && !c->classes[cls].is_builtin_const) {
+      int arm[2];
+      for (int i = 0; i <= (w->blk != 0); i++) {
+        arm[i] = disp_self_call(nt, name, ar, i);
+        nt_mark_builtin_call(nt, arm[i]);
+        /* (count, and these with no block, have an emitter of their own, bec_call_declined) */
+        int plain = sp_streq(name, "count") || (!i && (sp_streq(name, "find_index") || is_quantifier(name) || is_reduce_alias(name)));
+        int walk = !plain && an_builtin_root_enum_super(c, cls, name);
+        if (walk || (!plain && an_array_sub_answers(c, cls, name))) enum_send_copy_take(nt, arm[i]);
+        if (walk) nt_node_set_int(nt, arm[i], "enum_super", 1);
+      }
+      if (!w->blk) return arm[0];
+      int given = nt_new_node(nt, "LocalVariableReadNode");
+      nt_node_set_str(nt, given, "name", "__condb");
+      return disp_choose(nt, given, arm[1], arm[0]);
+    }
     int rec_aref = sg && is_aref_name(name) && elab_record_cmethod(c, w->cls, name);
     int call = rec_aref ? disp_forward_call(nt, "new", w->ar, w->blk)
                : (sg && !ctor) || own || str_reader ? disp_self_call(nt, name, ar, w->blk)
@@ -34075,6 +34096,9 @@ static int ver_else_block(Compiler *c, int cls, int sg, int last, int els, const
   /* (a builtin singleton method that takes a block: the entry hands the caller's on) */
   if (els == VK_BUILTIN && sg && (ver_builtin_cside(c, cls, name, ar).facts & BSF_BLOCK)) return 1;
   if (els == VK_BUILTIN && !sg && cls >= 0 && name && (is_tap_alias(name) || ver_range_each(c, cls, sg, name))) return 1;
+  /* (a class over Array, Hash or String: any of the builtin's that reads its block) */
+  if (els == VK_BUILTIN && !sg && cls >= 0 && name && !c->classes[cls].is_builtin_const && ver_builtin_instance_answers(c, cls, name, ar))
+    return !builtin_name_ignores_block(name);
   /* (a held method_missing's super is a call of its entry, which takes the block as a proc: ver_super_held) */
   if (els == VK_SUPER && (t = ver_super_held(c, sg, name, last)) >= 0) return c->scopes[t].blk_param || c->scopes[t].yields ? 1 : 0;
   if (els == VK_SUPER) t = ver_behind_target(c, -1, sg, name, last);

@@ -44538,6 +44538,39 @@ static int enum_def_supers(const NodeTable *nt, int n) {
     if (enum_def_supers(nt, ch)) return 1;
   return 0;
 }
+/* Adds to *out the builtin Enumerable names a class body of the program defines where the class is opened more than
+   once, if some class of the program names Array or Hash its superclass; answers whether there is one */
+static int bi_reopened_defs(Compiler *c, int n0, const unsigned char *skip, ANameHash *out) {
+  const NodeTable *nt = c->nt;
+  int on_core = 0, any = 0;
+  ANameHash once = {0}, twice = {0};
+  NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+    if (k >= n0 || skip[k]) continue;
+    int cp = nt_ref(nt, k, "constant_path"), sc = nt_ref(nt, k, "superclass");
+    const char *cn = cp >= 0 ? nt_str(nt, cp, "name") : NULL, *sn = sc >= 0 && nt_is_const_ref_kind(nt_kind(nt, sc)) ? nt_str(nt, sc, "name") : NULL;
+    on_core |= sn && (sp_streq(sn, "Array") || sp_streq(sn, "Hash"));
+    if (!cn || is_builtin_reopen(cn)) continue;
+    if (!anh_has(&once, cn)) anh_add(&once, cn);
+    else if (!anh_has(&twice, cn)) anh_add(&twice, cn);
+  }
+  if (on_core) {
+    const int *par = comp_parent_map(c);
+    NT_FOREACH_KIND(nt, NK_DefNode, d) {
+      if (d >= n0 || skip[d] || nt_ref(nt, d, "receiver") >= 0) continue;
+      int k = par[d];
+      while (k >= 0 && nt_kind(nt, k) != NK_ClassNode && nt_kind(nt, k) != NK_ModuleNode && nt_kind(nt, k) != NK_DefNode) k = par[k];
+      int cp = k >= 0 && nt_kind(nt, k) == NK_ClassNode ? nt_ref(nt, k, "constant_path") : -1;
+      const char *cn = cp >= 0 ? nt_str(nt, cp, "name") : NULL, *v = nt_str(nt, d, "name");
+      const LowerRow *al = v && builtin_enum_name_index(v) < 0 ? lower_row_named(LR_ENUM_NAME, v) : NULL;
+      if (al) v = al->target;
+      if (!cn || !v || !anh_has(&twice, cn) || builtin_enum_name_index(v) < 0) continue;
+      any = 1;
+      if (!anh_has(out, v)) anh_add(out, v);
+    }
+  }
+  anh_free(&once); anh_free(&twice);
+  return any;
+}
 
 int desugar_builtins(Compiler *c) {
   g_enum_reopen_late = enum_reopen_is_late(c->nt);
@@ -44836,10 +44869,13 @@ int desugar_builtins(Compiler *c) {
       else if (v && sp_streq(v, "with_object")) v = "each_with_object";
       if (v && builtin_enum_name_index(v) >= 0 && !anh_has(&spelled, v)) anh_add(&spelled, v);
     }
-  if (late)
+  /* (and a name a class of the program defines as it is reopened, where one stands on Array or Hash: until that def
+     has run, its version entry's else arm is the builtin's, a call the plan makes, ver_named_else) */
+  int reopened = bi_reopened_defs(c, own_lo, in_generic, &spelled);
+  if (late || reopened)
     for (int bi = 0; bi < sp_builtin_enum_names_n; bi++) {
       if (gdef[bi] < 0 || g_enum_send_copy[bi] >= 0) continue;
-      if (late == 1 && bi < nbuiltin && !anh_has(&spelled, sp_builtin_enum_names[bi])) continue;
+      if (late <= 1 && (bi < nbuiltin || !late) && !anh_has(&spelled, sp_builtin_enum_names[bi])) continue;
       int cbase = nt->count;
       int copy = nt_clone_subtree(nt, gdef[bi]);
       if (copy < 0) break;
@@ -48620,6 +48656,12 @@ static int bec_recv_eligible(Compiler *c, NodeTable *nt, int id, BecSite *s, Bec
         cplan_enum_may_undef(c, ci, qn, 1) && enum_call_runs_each_first(nt, id) &&
         cplan_enum_missing_each(c, id, ci))
       ok = 0;
+    /* (a call marked the builtin's on an Array subclass's object, whose class may have its own method of the name:
+       a super's, or a version entry's before the def has run) */
+    if (!ok && cplan_builtin_call(c, id) && !nt_int(nt, id, "enum_super", 0) && an_array_sub_answers(c, ci, qn)) {
+      ok = 1;
+      if (an_builtin_sub_own_each(c, ci, qn)) enum_copy_walks_elements(nt, (int)nt_int(nt, id, "enum_copy", -1), id);
+    }
     /* (a lowered super's call: of Enumerable's own method, or of the one a reopening of Enumerable has) */
     int sc = (int)nt_int(nt, id, "enum_copy", -1);
     if (!ok && nt_int(nt, id, "enum_super", 0) && cplan_builtin_call(c, id) &&

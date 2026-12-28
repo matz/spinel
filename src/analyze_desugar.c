@@ -18960,11 +18960,13 @@ static int dsend_name_has_def(Compiler *c, const char *name, int depth) {
 }
 /* Is `name` a writer's (`size=`) no def of the program's spells, so that it takes no block: an attribute's, a Struct
    member's or a builtin's? Its arm is the plain write, which no lowering makes of a call that carries one. */
-static int dsend_writer_drops_block(Compiler *c, int id, int recv, int blk, const char *name) {
+static int dsend_writer_takes_no_block(Compiler *c, int id, int blk, const char *name) {
   size_t n = strlen(name);
   if (n < 2 || name[n - 1] != '=' || !(name[0] == '_' || isalpha((unsigned char)name[0]) || (name[0] & 0x80))) return 0;
-  if (!dsend_block_is_sound(c, id, blk)) return 0;
-  if (dsend_name_has_def(c, name, 0)) return 0;
+  return dsend_block_is_sound(c, id, blk) && !dsend_name_has_def(c, name, 0);
+}
+static int dsend_writer_drops_block(Compiler *c, int id, int recv, int blk, const char *name) {
+  if (!dsend_writer_takes_no_block(c, id, blk, name)) return 0;
   /* (a method_missing the receiver may have, a class's own among them, is given the block of the call it misses) */
   int mm, guard;
   if (!ty_is_object(infer_type(c, recv)))
@@ -69465,6 +69467,8 @@ static int dsend_miss_defer(Compiler *c, const int *parent, int pmax, int id, in
   memcpy(all + wl + nl, "\n", 2);
   nt_node_set_str(nt, p, dsend_miss_names_key[g], all);
   free(all);
+  /* (the default hands its method_missing the block: the arm kept it for those classes alone, dsend_writer_drops_block) */
+  if (ab >= 0 && dsend_writer_takes_no_block(c, id, ab, nm)) nt_node_set_ref(nt, id, "block", -1);
   nt_pass_flag_set(nt, id, NT_PF_MM_SPLIT);
   return 1;
 }

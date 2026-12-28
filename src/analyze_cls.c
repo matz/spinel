@@ -3000,7 +3000,11 @@ static int cf_self_fills(CF *f, int k) {
   }
   for (int id = an_calls_named_first(c, "extend"); id >= 0; id = an_calls_named_next(id)) {
     int rv = nt_ref(nt, id, "receiver"), an = 0;
-    if (nt_kind(nt, id) != NK_CallNode || rv < 0 || nt_kind(nt, rv) == NK_SelfNode || nt_is_const_ref_kind(nt_kind(nt, rv))) continue;
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    /* (self is a class in a class's body or its own method; a constant may hold a value, `ITEMS.extend(Fill)`) */
+    const Scope *sc = comp_scope_of(c, id);
+    if (rv < 0 || nt_kind(nt, rv) == NK_SelfNode ? sc && sc->class_id >= 0 && (sc->def_node < 0 || sc->is_cmethod)
+                                                 : nt_is_const_ref_kind(nt_kind(nt, rv)) && const_node_class_index(c, rv) >= 0) continue;
     const int *av = nt_call_args(nt, id, &an);
     for (int a = 0; a < an; a++) {
       int m = nt_is_const_ref_kind(nt_kind(nt, av[a])) ? const_node_class_index(c, av[a]) : -1;

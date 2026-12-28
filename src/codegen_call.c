@@ -8043,7 +8043,8 @@ static int emit_complex_ctor_and_ops(Compiler *c, int id, int recv, TyKind crt, 
 static int emit_curry_call(Compiler *c, int id, int recv, TyKind crt, const char *name,
                            int argc, const int *argv, Buf *b) {
   const NodeTable *nt = c->nt;
-  if (crt == TY_PROC && sp_streq(name, "curry") &&
+  int again = crt == TY_CURRY;   /* (a curried proc curried) */
+  if ((crt == TY_PROC || again) && sp_streq(name, "curry") &&
       (argc == 0 ||
        (argc == 1 && (repr_as_ty(c, argv[0]) == TY_INT ||
                       repr_as_ty(c, argv[0]) == TY_NIL ||
@@ -8053,13 +8054,19 @@ static int emit_curry_call(Compiler *c, int id, int recv, TyKind crt, const char
       Repr cr = repr_of(c, argv[0]);
       int plain = cr.kind == RK_SCALAR && cr.as_ty == TY_INT;
       int tcn = ++g_tmp;
-      buf_puts(b, "({ "); emit_root_ptr_node(c, "sp_Proc", recv, tcn, " ", b);
+      buf_puts(b, "({ "); emit_root_ptr_node(c, again ? "sp_Curry" : "sp_Proc", recv, tcn, " ", b);
+      if (again) {
+        int tcp = ++g_tmp;
+        buf_printf(b, "sp_Proc *_t%d = sp_curry_to_proc(_t%d); SP_GC_ROOT(_t%d); ", tcp, tcn, tcp);
+        tcn = tcp;
+      }
       buf_printf(b, "sp_curry_new_%s(_t%d, ", plain ? "n" : "v", tcn);
       if (plain) emit_int_expr_nilable(c, argv[0], b);
       else emit_boxed(c, argv[0], b);
-      buf_printf(b, ", %d); })", curry_count_max(c, recv));
+      buf_printf(b, ", %d); })", again ? -1 : curry_count_max(c, recv));
       return 1;
     }
+    if (again) { buf_puts(b, "sp_curry_copy("); emit_expr(c, recv, b); buf_puts(b, ")"); return 1; }
     buf_puts(b, "sp_curry_new("); emit_expr(c, recv, b); buf_puts(b, ")");
     return 1;
   }
@@ -9025,10 +9032,11 @@ static int emit_poly_callable_method(Compiler *c, int id, const char *name, int 
     buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_expr(c, recv, b);
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_PROC"
                   " ? sp_curry_new((sp_Proc *)_t%d.v.p)"
+                  " : _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_CURRY ? sp_curry_copy((sp_Curry *)_t%d.v.p)"
                   " : _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_METHOD && _t%d.v.p && !((sp_BoundMethod *)_t%d.v.p)->unbound"
                   " ? sp_curry_new(sp_method_to_proc((sp_BoundMethod *)_t%d.v.p))"
                   " : (sp_Curry *)(sp_raise_nomethod(sp_nomethod_msg(\"curry\", _t%d)), (void *)0); })",
-               tv, tv, tv, tv, tv, tv, tv, tv, tv, tv);
+               tv, tv, tv, tv, tv, tv, tv, tv, tv, tv, tv, tv, tv);
     return 1;
   }
   if (argc == 1 && sp_streq(name, "curry") && nt_kind(nt, argv[0]) != NK_SplatNode &&
@@ -9036,6 +9044,9 @@ static int emit_poly_callable_method(Compiler *c, int id, const char *name, int 
     int tv = ++g_tmp, tn = ++g_tmp;
     buf_puts(b, "({ "); tv = hold_operand(c, recv, TY_POLY, 0, tv, 1, " ", b);
     tn = hold_operand(c, argv[0], TY_POLY, 1, tn, 1, " ", b);
+    buf_printf(b, "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_CURRY"
+                  " ? (_t%d.tag == SP_TAG_NIL ? sp_curry_copy((sp_Curry *)_t%d.v.p) : sp_curry_new_v(sp_curry_to_proc((sp_Curry *)_t%d.v.p), _t%d, -1)) : ",
+               tv, tv, tn, tv, tv, tn);
     buf_printf(b, "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_PROC"
                   " ? sp_curry_new_v((sp_Proc *)_t%d.v.p, _t%d,"
                   " sp_proc_curry_max((sp_Proc *)_t%d.v.p, (sp_sym)%d, (sp_sym)%d, (sp_sym)%d,"

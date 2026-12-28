@@ -33101,6 +33101,10 @@ static int curry_chain(Compiler *c, int node, int *applied, int *arity, TyKind *
     int recv = nt_ref(nt, node, "receiver");
     if (!nm || recv < 0) return 0;
     if (sp_streq(nm, "curry")) {
+      if (infer_type(c, recv) == TY_CURRY) {
+        int rac; const int *rav = nt_call_args(nt, node, &rac);
+        return (rac == 0 || nt_kind(nt, rav[0]) == NK_NilNode) && curry_chain(c, recv, applied, arity, ret, depth + 1);
+      }
       if (!curry_proc_base(c, recv, arity, ret)) return 0;
       /* `curry(n)` fixes the arity the chain completes at, whatever the base
          proc declares -- a `proc { |a, b, c| }` curried at 2 realizes after

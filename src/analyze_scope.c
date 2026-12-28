@@ -12070,6 +12070,21 @@ int scope_own_defaults(Compiler *c, int di) {
     comp_grow_node_arrays(c);
     c->scopes[di].pdefault[p] = nd;
     walk_scope(c, nd, di, c->scopes[di].class_id);
+    /* (under a parameter node of its own, which no list holds: a pass that puts another expression in its place asks for a
+       parent, and passed over a default that had none, the one split for a method_missing among them) */
+    int kw = -1, pr = nt_ref(nt, c->scopes[di].def_node, "parameters"), n = 0;
+    const int *ks = pr >= 0 ? nt_arr(nt, pr, "optionals", &n) : NULL;
+    for (int k = 0; k < n && kw < 0; k++) if (nt_ref(nt, ks[k], "value") == od) kw = 0;
+    /* (the name alone is no answer: `def f(_x = 1, _x: 2)`; it is asked for a copy of a copy, whose default no list holds) */
+    ks = pr >= 0 && kw < 0 ? nt_arr(nt, pr, "keywords", &n) : NULL;
+    for (int k = 0; ks && k < n && kw < 0; k++)
+      if (nt_ref(nt, ks[k], "value") == od || sp_streq(nt_str(nt, ks[k], "name"), c->scopes[di].pnames[p])) kw = 1;
+    kw = kw == 1;
+    int own = nt_new_node(nt, kw ? "OptionalKeywordParameterNode" : "OptionalParameterNode");
+    nt_node_set_str(nt, own, "name", c->scopes[di].pnames[p]);
+    nt_node_set_ref(nt, own, "value", nd);
+    comp_grow_node_arrays(c);
+    c->nscope[own] = di;
     any = 1;
   }
   return any;

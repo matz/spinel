@@ -70,7 +70,28 @@ module M12
 end
 class M12::R; def to_a = [:own12]; end
 
+# `S13 = R13 = Own13` runs the inner write too, and `R14 &&= Own14` writes (R14 holds a class)
+class Own13; end
+R13 = Range
+S13 = R13 = Own13
+class R13; def to_a = [:own13]; end
+class Own14; end
+R14 = Range
+R14 &&= Own14
+class R14; def to_a = [:own14]; end
+
+# `extend` changes N15's singleton class, not the constant lookup in its body: `M15::R = Own15` rebinds
+class Own15; end
+module Helpers15; module M15; end; end
+module M15; R = Range; end
+module N15
+  extend Helpers15
+  M15::R = Own15
+end
+class M15::R; def to_a = [:own15]; end
+
 p [*(1..3)]
+p R13.new.to_a, R14.new.to_a, M15::R.new.to_a
 p M11::R.new.to_a, M12::R.new.to_a
 p R8.new.to_a, R9.new.to_a
 p R3.new.to_a, R4.new.to_a, R7.new.to_a, M1::A.new.to_a, M2::A.new.to_a

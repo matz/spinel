@@ -41462,7 +41462,8 @@ static int cca_keep_obj;
 /* cca_own_cs: the program defines a const_set that a class or module value may reach; the const_set calls then
    stay calls (desugar_const_set_write_gate) */
 static int cca_own_cs;
-/* Does the body of class or module node id call include, prepend or extend? In a class, module or singleton
+/* Does the body of class or module node id call include or prepend (`extend` changes only the singleton class,
+   which constant lookup does not read)? In a class, module or singleton
    class it opens under its own name (nested), only a call on an explicit receiver (`N.include(Q)`) counts: a bare
    call there changes that other namespace */
 static int cca_body_mixes(const NodeTable *nt, int id, int nested) {
@@ -41475,7 +41476,7 @@ static int cca_body_mixes(const NodeTable *nt, int id, int nested) {
   if (k == NK_CallNode) {
     const char *cn = nt_str(nt, id, "name");
     int rv = nt_ref(nt, id, "receiver");
-    if (cn && (sp_streq(cn, "include") || sp_streq(cn, "prepend") || sp_streq(cn, "extend")) &&
+    if (cn && (sp_streq(cn, "include") || sp_streq(cn, "prepend")) &&
         (!nested || (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode))) return 1;
   }
   int ch;
@@ -41728,19 +41729,20 @@ static void cca_walk(const NodeTable *nt, int id, const char *lex, int sure) {
     return;
   }
   char to[128] = "";
-  if (k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode) {
+  if (k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode || k == NK_ConstantAndWriteNode) {
     const char *n = cca_sclass ? NULL : nt_str(nt, id, "name");
     if (n) { if (cur[0]) snprintf(to, sizeof to, "%s::%s", cur, n); else snprintf(to, sizeof to, "%s", n); }
-    /* (`R ||= Range` may write or not) */
+    /* (`R ||= Range` may write or not; `R &&= Own` writes unless R holds nil or false, and then R names no
+       builtin either, so it hides the writes before it as `R = Own` does) */
     int val = nt_ref(nt, id, "value"), cv = cca_const_value(nt, val);
     cca_wr_unsure = 0;
     cca_alt[0] = '\0';
-    if (cv >= 0 || cca_fresh_value(nt, val)) cca_add(nt, to, cv, lex, id, sure && k == NK_ConstantWriteNode);
+    if (cv >= 0 || cca_fresh_value(nt, val)) cca_add(nt, to, cv, lex, id, sure && k != NK_ConstantOrWriteNode);
   }
-  else if (k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode) {
+  else if (k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode || k == NK_ConstantPathAndWriteNode) {
     cca_written(nt, nt_ref(nt, id, "target"), cur, lex, id, to, sizeof to);
     int val = nt_ref(nt, id, "value"), cv = cca_const_value(nt, val);
-    if (cv >= 0 || cca_fresh_value(nt, val)) cca_add(nt, to, cv, lex, id, sure && k == NK_ConstantPathWriteNode);
+    if (cv >= 0 || cca_fresh_value(nt, val)) cca_add(nt, to, cv, lex, id, sure && k != NK_ConstantPathOrWriteNode);
   }
   else if (k == NK_MultiWriteNode) {
     /* (`R, S = Range, 1`, `*a, R = 0, Own`, `R, *a = Own, 0`: each constant target and the element at its place;
@@ -41811,9 +41813,12 @@ static void cca_walk(const NodeTable *nt, int id, const char *lex, int sure) {
     }
   }
   /* (a statement list, the program, a class or module body, a parenthesized group (`(R = Own)`, as a used
-     `const_set(:R, Own)` lowers) run their statements in turn; anything else may run what it holds once, more
-     than once or not at all) */
-  int keep = sure && (k == NK_StatementsNode || k == NK_ProgramNode || k == NK_ParenthesesNode);
+     `const_set(:R, Own)` lowers) run their statements in turn, and a plain write runs its value (`S = R = Own`);
+     anything else may run what it holds once, more than once or not at all) */
+  int keep = sure && (k == NK_StatementsNode || k == NK_ProgramNode || k == NK_ParenthesesNode ||
+                      k == NK_ConstantWriteNode || k == NK_ConstantPathWriteNode || k == NK_LocalVariableWriteNode ||
+                      k == NK_InstanceVariableWriteNode || k == NK_GlobalVariableWriteNode ||
+                      k == NK_ClassVariableWriteNode);
   int ch;
   for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch);) cca_walk(nt, ch, lex, keep);
 }
@@ -41958,6 +41963,8 @@ static int cdef_alias_builtins(const CondDef *d) {
   cca_nf = 0;
   const char *p = d->path;
   if (!p || p[0] != '/' || !cca_n) return 0;
+  /* (a rooted header, `class ::R` where some scope has its own R, has the path "//R": the top level's R) */
+  while (p[1] == '/') p++;
   while (strncmp(p, "/Object/", 8) == 0) p += 7;
   char path[128]; size_t n = 0;
   for (const char *q = p + 1; *q && n + 3 < sizeof path; q++) {

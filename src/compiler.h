@@ -2219,6 +2219,8 @@ typedef struct {
      (comp_class_may_be_value), built for the node and class counts kept */
   unsigned char *cls_value;
   int cls_value_n, cls_value_nodes;
+  /* per-Compiler class-fact caches (analyze_cls.c; freed in analyze_cls_caches_free) */
+  struct AnClsCaches *an_cls;
   /* the names the program's global writes assign, as of the node table it
      was made for (analyze_infer.c, gvar_has_write; NULL before the first ask) */
   struct GvarWrites *gvar_writes;
@@ -2710,7 +2712,7 @@ void codegen_util_caches_free(const Compiler *c);  /* codegen_util.c */
 void codegen_caches_free(const Compiler *c);       /* codegen.c */
 void codegen_call_caches_free(const Compiler *c);  /* codegen_call.c */
 void codegen_poly_plan_caches_free(const Compiler *c); /* codegen_poly_plan.c */
-void analyze_cls_caches_free(const Compiler *c);   /* analyze_cls.c */
+void analyze_cls_caches_free(Compiler *c);         /* analyze_cls.c */
 void analyze_util_caches_free(const Compiler *c);  /* analyze_util.c */
 void an_new_call_idx_free(Compiler *c);            /* analyze_pass.c */
 void codegen_stmt_caches_free(void);               /* codegen_stmt.c */

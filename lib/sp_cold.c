@@ -5742,6 +5742,14 @@ sp_Enumerator *sp_enum_set_insp(sp_Enumerator *e, sp_RbVal src, const char *meth
   e->insp_meth = meth;
   return e;
 }
+/* e, which a blockless call on v's member Array answered, inspects as the call on v, with the arguments e shows */
+sp_Enumerator *sp_enum_over(sp_Enumerator *e, sp_RbVal v) {
+  if (!e) return e;
+  if (e->insp_meth) { sp_gc_wb((void *)e); e->insp_src = v; return e; }
+  const char *m = e->meth ? e->meth : SPL("each");
+  if (strcmp(m, "each_with_object") == 0) return sp_enum_set_insp(e, v, m, 1, e->gen_result);   /* (its memo, as it is now) */
+  return sp_enum_set_insp(e, v, m, 0, sp_box_nil());
+}
 /* Recognize the annotated materialized walks in the existing return
    dispatch; an inspect label must not turn a supported walk into an error. */
 static void sp_io_codepoint_gen(sp_Fiber *f);

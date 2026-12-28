@@ -186,6 +186,7 @@ static void fx_define_method(FxClass *c, FxMethod *m, int singleton) {
 
 static int fx_no_builtin_method(const FxClass *k, const char *name);
 static int fx_row_singleton(const char *cls, const char *name);
+static int fx_row_direct_singleton(const char *cls, const char *name);
 static int fx_row_own_singleton(const char *cls, const char *name);
 static int fx_row_method(const char *cls, const char *name);
 static int fx_kernel_private(const char *name);
@@ -5616,25 +5617,30 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     if (mask && name[strlen(name) - 1] == '?' && (argc == 1 || argc == 2)) {
       const char *mn = fx_name_arg(argv[0]);
       const sp_sym ms = sp_sym_intern(mn);
-      FxMethod *m = fx_find_smethod(k->attached, ms);
+      const int inherit = argc == 1 || sp_poly_truthy(argv[1]);
+      FxMethod *m = inherit ? fx_find_smethod(k->attached, ms) : fx_table_get(&k->attached->smethods, ms);
+      if (m && m->kind == FX_M_UNDEF) m = NULL;
       /* past the singleton classes, the methods of Module or Class: of the program, then the builtin ones */
-      const int up = !m && !fx_undef_in(k->attached, ms, 1) && (argc == 1 || sp_poly_truthy(argv[1]));
+      const int up = inherit && !m && !fx_undef_in(k->attached, ms, 1);
       const FxClass *of = fx_builtin(k->attached->is_module ? "Module" : "Class");
       if (up) m = fx_find_method(of, ms);
       int vis = m ? (int)m->vis : -1;
-      if (up && !m && !fx_undef_in(of, ms, 0)) {
+      if (!m && (up || (!inherit && k->attached->cls_id < FX_CLS_BASE && !fx_table_get(&k->attached->smethods, ms))) &&
+          !(up && fx_undef_in(of, ms, 0))) {
         /* (a builtin class has its own first, Kernel.puts and File.open, and Integer has no new) */
         const FxClass *own = k->attached;
-        while (own && own->cls_id >= FX_CLS_BASE) own = own->super;
+        if (inherit) while (own && own->cls_id >= FX_CLS_BASE) own = own->super;
+        const int own_sing = own && own->cls_id < FX_CLS_BASE &&
+                             (inherit ? fx_row_own_singleton(own->name, mn) : fx_row_direct_singleton(own->name, mn));
         const int function = fx_kernel_private(mn);
         const int hook = !strncmp(mn, "initialize", 10) || !strcmp(mn, "respond_to_missing?") || !strcmp(mn, "pp") ||
                          !strcmp(mn, "gem");
-        if ((own && fx_row_own_singleton(own->name, mn)) || (function && own && !strcmp(own->name, "Kernel") && !hook) ||
-            fx_rs_instance(of->name, mn))
+        if (own_sing || (function && own && !strcmp(own->name, "Kernel") && !hook) ||
+            (up && fx_rs_instance(of->name, mn)))
           vis = (!strcmp(mn, "new") && !fx_rs_responds(fx_class_box(k->attached), mn)) ||
                         (!strcmp(mn, "allocate") && !strcmp(k->attached->name, "Module"))
                     ? -1 : FX_VIS_PUBLIC;
-        else if (function || fx_module_private(fx_class_box(k->attached), mn))
+        else if (up && (function || fx_module_private(fx_class_box(k->attached), mn)))
           vis = FX_VIS_PRIVATE;
       }
       *out = sp_box_bool(vis >= 0 && ((mask >> vis) & 1));

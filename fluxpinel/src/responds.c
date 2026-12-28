@@ -453,6 +453,13 @@ static int fx_row_singleton(const char *cls, const char *name) {
   return fx_row_own_singleton(cls, name) || fx_row_method(row->is_module ? "Module" : "Class", name);
 }
 
+/* A method of the class cls itself, in the row of cls (method_defined?
+   with inherit false). */
+static int fx_row_direct_singleton(const char *cls, const char *name) {
+  const FxRespondRow *row = fx_rs_row(cls);
+  return row && (fx_rs_in(row->sing, name) || fx_rs_in(row->feat_sing, name));
+}
+
 /* Whether CRuby has the method above the builtin class cls: in a superclass or a module of one. */
 static int fx_builtin_above(const char *cls, const char *name) {
   static const char *const numeric[] = { "%", "<", "<=", ">", ">=", "coerce", "div", "divmod", "fdiv", "modulo", "quo",

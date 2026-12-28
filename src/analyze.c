@@ -71259,6 +71259,7 @@ void analyze_caches_free(Compiler *c) {
   an_main_caches_free(c);
   anh_free_owned(&g_cr_live_dyn);
   anh_free_owned(&g_cr_live_adm);
+  anh_free_owned(&g_cr_live_dyn_typed);
   g_cr_live_owner = NULL;
   qc_free_reverse_flags();
   analyze_rbs_reset(c);

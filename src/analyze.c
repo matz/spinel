@@ -53522,14 +53522,14 @@ static void psb_collect_named(Compiler *c, const char *name, int elems, PsbSyms 
    elems of call node's answer */
 static void psb_collect_container(Compiler *c, int node, const char *nm, int elems, PsbSyms *s, int depth) {
   static const char *const elem[] = { "[]", "sample", "fetch", "at", "delete", "delete_at", "dig", NULL };
-  static const char *const item[] = { "first", "last", "pop", "shift", "find", "detect", "min_by", "max_by", NULL };
+  static const char *const item[] = { "first", "last", "pop", "shift", "find", "detect", "min", "max", "min_by", "max_by", NULL };
   /* the same container (and the same value, `v.tap { }`) */
   static const char *const same[] = { "dup", "clone", "freeze", "itself", "reverse", "rotate", "sort", "uniq", "shuffle", "tap", NULL };
   static const char *const some[] = { "compact", "select", "filter", "reject", "merge", "+", "|", "&", "-", "concat", "slice", "except",
     "to_h", "to_set", NULL };
   /* an Array, or an Enumerator, of the receiver's items */
   static const char *const list[] = { "to_a", "entries", "sort_by", "first", "last", "take", "drop", "take_while", "drop_while",
-    "find_all", "sort", "rotate", "reverse", "uniq", "shuffle", "min_by", "max_by", NULL };
+    "find_all", "sort", "rotate", "reverse", "uniq", "shuffle", "min", "max", "min_by", "max_by", NULL };
   static const char *const walk[] = { "each", "each_pair", "map", "collect", "flat_map", "filter_map", "each_entry", "reverse_each",
     "select", "filter", "reject", "partition", "group_by", "sort_by", "lazy", NULL };
   const NodeTable *nt = c->nt;
@@ -53591,9 +53591,45 @@ static void psb_collect_literal(Compiler *c, int node, int elems, PsbSyms *s, in
   }
 }
 
+/* Is the value at the path elems of the builtin call node's answer a Symbol no literal here names: `m.name`, or an
+   item of `K.instance_methods`? Not one of a container, which psb_collect_container walks */
+static int psb_builtin_symbol(Compiler *c, int node, const char *nm, int elems) {
+  static const char *const held[] = { "[]", "sample", "fetch", "at", "delete", "delete_at", "dig", "first", "last", "pop", "shift",
+    "find", "detect", "min_by", "max_by", "min", "max", "dup", "clone", "freeze", "itself", "tap", "then", "yield_self", NULL };
+  static const char *const lists[] = { "instance_methods", "public_instance_methods", "private_instance_methods",
+    "protected_instance_methods", "undefined_instance_methods", "methods", "public_methods", "private_methods",
+    "protected_methods", "singleton_methods", "instance_variables", "class_variables", "global_variables", "local_variables",
+    "constants", "members", NULL };
+  int st = elems & 15, tg[1];
+  if (node >= c->node_cap) return 0;   /* (a node a desugaring just made has no type yet) */
+  if (elems ? elems >> 4 || st == PS_KEY || !str_in(nm, lists) : infer_type(c, node) != TY_SYMBOL || str_in(nm, held)) return 0;
+  return cplan_targets(c, node, tg, 1) == 0 && !an_user_defines_or_reads(c, nm);
+}
+/* `words.map { |w| w.to_sym }`, `words.map(&:to_sym)`: an item is what the literal block answers, last or by `next` */
+static void psb_collect_mapped(Compiler *c, int node, const char *nm, int elems, PsbSyms *s, int depth) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, node, "block"), *jv = NULL, nj = 0, cap = 0, st = elems & 15;
+  if (blk < 0 || !elems || st == PS_KEY || !(sp_streq(nm, "map") || sp_streq(nm, "collect") || sp_streq(nm, "filter_map")) ||
+      an_user_defines_or_reads(c, nm)) return;
+  if (nt_kind(nt, blk) == NK_BlockArgumentNode) {
+    int ex = nt_ref(nt, blk, "expression");
+    const char *to = nt_kind(nt, ex) == NK_SymbolNode ? nt_str(nt, ex, "value") : NULL;
+    if (to && !(elems >> 4) && is_symbol_conversion(to) && !s->spec) s->dyn = 1;
+    return;
+  }
+  if (nt_kind(nt, blk) != NK_BlockNode) return;
+  psb_collect(c, nt_ref(nt, blk, "body"), elems >> 4, s, depth + 1);
+  if (block_jumps_d(nt, nt_ref(nt, blk, "body"), NK_NextNode, &jv, &nj, &cap, 0) < 0) psb_unread(s);
+  for (int j = 0; j < nj; j++) {
+    int jn = 0;
+    const int *jav = nt_call_args(nt, jv[j], &jn);
+    if (jn == 1) psb_collect(c, jav[0], elems >> 4, s, depth + 1);
+  }
+  free(jv);
+}
 static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth) {
   const NodeTable *nt = c->nt;
-  if (node < 0 || elems < 0 || depth > 8) return;
+  if (node < 0 || elems < 0 || depth > 12) return;
   if (vo_seen(&s->memo, vo_key_node_sub(node, psb_visit_mode(s, elems)), depth)) return;
   /* a Struct's members, by its to_a, a splat and an index (its each and each_pair yield them) */
   if (elems) {
@@ -53650,9 +53686,11 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
     /* `str.to_sym` / `str.intern`: a Symbol no literal names (#12796) */
     if (!elems && nm && (is_symbol_conversion(nm))) { if (!s->spec) s->dyn = 1; return; }
     /* a send by a run-time name: whatever the method the name picks answers, a Symbol a Hash holds
-       (`h.public_send(name, :x)`, name :fetch) */
-    if (!elems && psb_runtime_named_send(nt, node)) psb_unread(s);
+       (`h.public_send(name, :x)`, name :fetch), or an Array of them (name :instance_methods) */
+    if (!s->spec && psb_runtime_named_send(nt, node)) s->dyn = 1;
     if (nm) psb_collect_container(c, node, nm, elems, s, depth);
+    if (nm) psb_collect_mapped(c, node, nm, elems, s, depth);
+    if (nm && psb_builtin_symbol(c, node, nm, elems)) { if (!s->spec) s->dyn = 1; return; }
     /* a Proc's or a Method's call (`b ? b.call : :swapcase`): what its body answers, which the walk does not follow */
     if (!elems && nm && is_call_alias(nm)) {
       TyKind pt = infer_type(c, nt_ref(nt, node, "receiver"));
@@ -53685,7 +53723,9 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
        reaches a program `[]` too), where no dyn is set */
     int tg[CPT_MAX], ntg = cplan_targets(c, node, tg, CPT_MAX);
     int rv = nt_ref(nt, node, "receiver");
-    int on_guess = rv >= 0 && nt_kind(nt, rv) != NK_SelfNode && !ty_is_object(infer_type(c, rv));
+    /* (a class written as a constant is the receiver its method runs on) */
+    int on_guess = rv >= 0 && nt_kind(nt, rv) != NK_SelfNode && !ty_is_object(infer_type(c, rv)) &&
+                   !(nt_is_const_ref_kind(nt_kind(nt, rv)) && infer_type(c, rv) == TY_CLASS);
     int outer_call = s->spec_call;
     if (on_guess) s->spec_call = node;
     s->spec += on_guess;

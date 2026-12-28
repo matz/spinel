@@ -1,0 +1,20 @@
+item: ["other"]
+proc: [A]
+literal: [3]
+nil: :none
+integer: TypeError no implicit conversion of Integer into Proc
+map: ["own"]
+map next: ["own"]
+map sym: [3]
+members: [1]
+name: ["own"]
+min: ["other"]
+max: ["own"]
+each: [["other"], ["own"]]
+missing: NoMethodError undefined method 'other_thing' for an instance of Integer
+send item: ["other"]
+send masgn: ["own"]
+send hash: ["own"]
+send table: ["own"]
+send each: [["other"], ["own"], [nil]]
+send ivar: [["other"], [3]]

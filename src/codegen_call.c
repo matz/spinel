@@ -427,6 +427,14 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
     emit_args_before_match_regs(c, cargv, cargc, b);
     ran_first = 1;
   }
+  /* The count and the keys, by the rule of an inlined call (emit_inline_call_x): the binding below walks the
+     parameters, so an argument none of them reads was dropped, and a missing one bound its zero. (A bare super and
+     `...` pass the enclosing method's own.) */
+  if (nt_kind(nt, id) != NK_ForwardingSuperNode && !nt_argv_only_forwarding(nt, cargv, cargc)) {
+    CgPre sv_pre = cg_pre_enter(b, g_indent);
+    emit_call_arity_check(c, m, cargc, cargv);
+    cg_pre_leave(sv_pre);
+  }
   g_indent--;
   emit_indent(b, g_indent + 1);
   /* A value-type class returns sp_X by value from sp_X_new; a heap class returns

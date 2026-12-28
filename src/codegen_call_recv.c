@@ -3036,6 +3036,13 @@ static void emit_kind_array_fetch(Compiler *c, int id, Buf *b, int recv, int arg
     fwd_proc = forwarded_real_proc(blk, -1);
     blk = -1;
   }
+  /* a Proc in a slot, the `&b` of a method that is not inlined: called below too */
+  Buf slot_proc = {0};
+  if (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode && nt_ref(c->nt, blk, "expression") >= 0 &&
+      emit_block_arg_proc(c, nt_ref(c->nt, blk, "expression"), &slot_proc)) {
+    fwd_proc = slot_proc.p;
+    blk = -1;
+  }
   TyKind et = ty_array_elem(rt);
   /* the whole expression's inferred type: poly when the default (or
      block value) type differs from the element type -- box both arms */
@@ -3127,6 +3134,7 @@ static void emit_kind_array_fetch(Compiler *c, int id, Buf *b, int recv, int arg
                   " (long long)_t%d, (long long)_t%d, (long long)_t%d)), %s); })",
                ti, tn, tn, boxed ? "sp_box_nil()" : fo ? oint_nil(et) : hraw ? "(sp_String *)NULL" : default_value_from_compiler(c, et));
   }
+  free(slot_proc.p);
 }
 /* delete(needle) of a String Array held as `arr` (C text): the element it
    removed, the handle the entry answers, as the node's read takes it

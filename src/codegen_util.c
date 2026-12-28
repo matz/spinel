@@ -4417,6 +4417,21 @@ void emit_class_present(Compiler *c, int ci, Buf *b) {
   if (c->classes[ci].au_err) buf_printf(b, "(sp_class_present_%d || gv___spinel_au_err_%d)", ci, c->classes[ci].au_err);
   else buf_printf(b, "sp_class_present_%d", ci);
 }
+/* In the reader of `self::X` (desugar_self_const_get), in a class method that takes the class the call runs on, the
+   NameError's message names that class: `uninitialized constant Sub::X`, MN the name the read has. 0 elsewhere. */
+int emit_scg_receiver_msg(Compiler *c, int id, const char *mn, Buf *b) {
+  Scope *rs = comp_scope_of(c, id);
+  const char *leaf = mn ? strrchr(mn, ':') : NULL;
+  if (!(rs && rs->is_cmethod && rs->name && !strncmp(rs->name, "__spinel_cg", 11) && leaf && leaf > mn &&
+        (rs->yields || cmethod_takes_self_cls(c, rs)))) return 0;
+  buf_puts(b, "sp_sprintf(\"uninitialized constant %s::");
+  emit_c_escaped(b, leaf + 1);
+  buf_printf(b, "\", %s(%s))", comp_class_base_display_fn(c), cmethod_self_cls(c, rs));
+  return 1;
+}
+static void emit_const_unset_msg(Compiler *c, int id, const char *nm, Buf *b) {
+  if (!emit_scg_receiver_msg(c, id, nm, b)) buf_printf(b, "\"uninitialized constant %s\"", nm);
+}
 static void emit_const_read_open_checked(Compiler *c, int id, ConstReadEffect ce, Buf *b) {
   const LocalVar *lv = ce.presence;
   if (ce.mixin_guard) {
@@ -4429,7 +4444,9 @@ static void emit_const_read_open_checked(Compiler *c, int id, ConstReadEffect ce
     int ae = c->classes[ce.class_presence - 1].au_err;
     /* (the LoadError its autoload's load raised, each time the constant is used) */
     if (ae) buf_printf(b, "((gv___spinel_au_err_%d ? sp_raise_exc((sp_Exception *)gv___spinel_au_err_%d) : (void)0), ", ae, ae);
-    buf_printf(b, "((sp_class_present_%d ? (void)0 : sp_raise_cls(\"NameError\", \"uninitialized constant %s\")), ", ce.class_presence - 1, nm);
+    buf_printf(b, "((sp_class_present_%d ? (void)0 : sp_raise_cls(\"NameError\", ", ce.class_presence - 1);
+    emit_const_unset_msg(c, id, nm, b);
+    buf_puts(b, ")), ");
   }
   if (!lv) return;
   int par = const_value_recv(c, id);
@@ -4449,7 +4466,9 @@ static void emit_const_read_open_checked(Compiler *c, int id, ConstReadEffect ce
     return;
   }
   SP_NAME(nmn); const char *nm = const_read_name(c, id, &nmn);
-  buf_printf(b, "((cst_%s__set ? (void)0 : sp_raise_cls(\"NameError\", \"uninitialized constant %s\")), ", lv->name, nm);
+  buf_printf(b, "((cst_%s__set ? (void)0 : sp_raise_cls(\"NameError\", ", lv->name);
+  emit_const_unset_msg(c, id, nm, b);
+  buf_puts(b, ")), ");
 }
 void emit_const_read_open(Compiler *c, int id, const LocalVar *lv, Buf *b) {
   if (view_const_read_done(c, id)) return;
@@ -9765,9 +9784,13 @@ void emit_oint_expr(Compiler *c, int node, TyKind t, Buf *b) {
      with its nil */
   if (r.kind == RK_BOXED || vt == TY_UNKNOWN) {
     Buf ub; memset(&ub, 0, sizeof ub);
+    /* (a yield to a forwarded proc is read as the splice's result slot: as the box here, which is opened below) */
+    TyKind sv_slot = g_cg.yield.slot_ty;
+    if (g_cg.yield.proc_ref && oint_kind(sv_slot)) g_cg.yield.slot_ty = TY_POLY;
     /* (a yield's node takes its type from any site's block: box what this site's block hands back) */
     if (k == NK_YieldNode && g_cg.yield.block_id >= 0 && !g_cg.yield.proc_ref) emit_boxed(c, node, &ub);
     else emit_expr(c, node, &ub);
+    g_cg.yield.slot_ty = sv_slot;
     const char *ut = ub.p ? ub.p : "sp_box_nil()";
     /* a conditional whose condition folds is its live arm alone; a raise
        there has no box to open, so it runs, and the nil after it is never

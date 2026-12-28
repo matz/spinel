@@ -851,8 +851,13 @@ int elab_recv_may_be_class(Compiler *c, int id);
 const char *elab_version_name(Compiler *c, int i);
 /* ...the classes holding a history of `name` on side sg (1: the class side) with a version, out[0..cap), by the
    record's list of the name's histories: their count, which may pass cap; -1 with no record, or on the class
-   side where a module is mixed onto a singleton */
+   side where a module is mixed onto a singleton (elab_history_classes_own lists the histories there too) */
 int elab_history_classes(Compiler *c, const char *name, int sg, int *out, int cap);
+int elab_history_classes_own(Compiler *c, const char *name, int sg, int *out, int cap);
+/* ...does class k's own step of a singleton chain hold more than its histories: a module mixed onto its singleton, a
+   builtin's own singleton methods (a reopening), or no record of it at all; *sup, the class the chain goes on to
+   (below 0: the tail every class's chain shares, or every module's) */
+int elab_cside_step_mixed(Compiler *c, int k, int *sup);
 /* may a call of `name` reach a replaced version: does some class's (or
    main's) history of it hold more than one version, or an alias, which
    names the version it captured? */
@@ -1548,6 +1553,12 @@ int elab_name_spelled(Compiler *c, const char *name, int except, int runs);
 int elab_sole_spelling(Compiler *c, const char *name, int except);
 /* is module mod in the ancestors of cls (of its singleton when sg) at p? */
 int elab_mixed_at(Compiler *c, int cls, int sg, int mod, LoadPoint p);
+/* Does the core Kernel's own method `name` come ahead of module mod's for the include of mod into class cls (main -1) at
+   statement stmt: Kernel's own include, or one that runs where Kernel includes mod already (and does not prepend it),
+   which leaves mod where it is among the ancestors, behind Kernel? (Not where mod makes aliases, whose originals keep their copies.) */
+int elab_kernel_fn_ahead(Compiler *c, int cls, int mod, const char *name, int stmt);
+/* ...for every include of mod the top level and Object have (0 with none) */
+int elab_object_kernel_fn_ahead(Compiler *c, int mod, const char *name);
 /* was a non-nil value written to the variable before p: a write that
    completed before p, on every path? (a constant: one the top level writes,
    Object's) */
@@ -2735,6 +2746,6 @@ const char *builtin_class_of_type(TyKind t);
    writes the one there as a Lazy (NULL: they are all told) */
 int lazy_program_calls(const NodeTable *nt);
 void lazy_retry_note(int refused, const char *file, int line);
-void lazy_retry_placed(const char *file, int line);
+int lazy_retry_placed(const char *file, int line);
 
 #endif

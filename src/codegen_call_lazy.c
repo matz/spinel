@@ -10,8 +10,11 @@
    fusion, or a chain held somewhere the compiler cannot splice (#9160). */
 void refuse_unfused_lazy(Compiler *c, int id, TyKind rt) {
   const NodeTable *nt = c->nt;
-  if (nt_ref(nt, id, "receiver") < 0 || nt_ref(nt, id, "block") >= 0 ||
-      nt_ref(nt, id, "arguments") >= 0 || diag_user_defines(c, id, "lazy")) return;
+  int an = 0;
+  nt_call_args(nt, id, &an);
+  if (nt_ref(nt, id, "receiver") < 0 || an > 0) return;
+  /* (a super in the program's own lazy calls Enumerable's, which takes no notice of the block a bare one hands on) */
+  if (!nt_int(nt, id, "enum_super", 0) && (nt_ref(nt, id, "block") >= 0 || diag_user_defines(c, id, "lazy"))) return;
   if (!(ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_FLOAT_RANGE ||
         rt == TY_STR_RANGE || rt == TY_ENUMERATOR)) return;
   if (!g_unsup.probe) lazy_retry_note(g_diag.n, nt_file_path(c->nt, (int)nt_int(c->nt, id, "node_file", 0)), (int)nt_int(c->nt, id, "node_line", 0));

@@ -3732,6 +3732,15 @@ ENGINE_FOLDS_LIMIT ?= 2.2
 # at N=16). With each call followed once per walk (container_call_seen) the
 # ratio is 1.80x.
 ANSWER_CALL_CHAIN_LIMIT ?= 2.0
+# A class with an each and a map of its own, and a chain of 2N calls with a
+# block of those names on an Array (test/scale/block_call_chain.sh), compiled
+# to C at N=10 and N=20. Whether a call's block becomes a proc for an override
+# further down (a_call_lifts_block) reads the type of the chain below the
+# call. Read with no memo, each link read the links below it several times
+# over, exponential in the chain's length: N=4 took 2480 times the work of
+# N=2, and N=5 more than a minute, so N=20 is compiled under a CPU-time limit
+# first. With the answers kept (g_prmemo) the ratio is 2.70x.
+BLOCK_CALL_CHAIN_LIMIT ?= 3.1
 # A chain of N methods, each answering one of eight calls of the one below,
 # down to an object-Array ivar, with a nil push through the top of the chain
 # (test/scale/nil_elem_mark_chain.sh), compiled to C at N=4 and N=8. Without
@@ -4345,6 +4354,14 @@ EXC_ATTR_WRITERS_LIMIT ?= 3.5
 # at 2x the classes and calls; kept per name (cplan_exc_respond) it is 2.97x.
 # The limit sits between them.
 EXC_PRIVATE_RESPONDS_LIMIT ?= 3.9
+# N classes of a class method each, a respond_to? of a name only the run knows
+# on their class objects, and one class that extends a module
+# (test/scale/extended_class_responds.sh), compiled to C at N=400 and N=800.
+# The extend made every class a candidate for every name, each asked for the
+# versions its class side holds, 2.49x at 2x the classes; one class answers for
+# all whose chain reads only the shared tail (ver_cside_steps), 2.22x. The
+# counts repeat exactly, so the limit sits between them.
+EXTENDED_CLASS_RESPONDS_LIMIT ?= 2.35
 # A chain of forty bangs over a String a method answers, compiled to C with
 # under a CPU-time limit, as the hash-literal fan-out is:
 # strbuf_bang_self_local asked each link once per path that reaches it,
@@ -4420,6 +4437,11 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	gen answer_call_chain 6 acc6.rb; gen answer_call_chain 12 acc12.rb; \
 	acca=$$(sw -c -o "$$tmp/acc6.c" "$$tmp/acc6.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	accb=$$(sw -c -o "$$tmp/acc12.c" "$$tmp/acc12.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen block_call_chain 10 bcc10.rb; gen block_call_chain 20 bcc20.rb; \
+	( ulimit -t 20; $(SPINEL_WORK) -c -o "$$tmp/bcc20.c" "$$tmp/bcc20.rb" ) >/dev/null 2>&1 || \
+	  { rm -rf "$$tmp"; echo "scale-test: FAIL (a chain of block calls read the links below each link again, see g_prmemo and a_call_lifts_block)"; exit 1; }; \
+	bcca=$$(sw -c -o "$$tmp/bcc10.c" "$$tmp/bcc10.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	bccb=$$(sw -c -o "$$tmp/bcc20.c" "$$tmp/bcc20.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	gen nil_elem_mark_chain 4 nem4.rb; gen nil_elem_mark_chain 8 nem8.rb; \
 	nema=$$(sw -c -o "$$tmp/nem4.c" "$$tmp/nem4.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	nemb=$$(sw -c -o "$$tmp/nem8.c" "$$tmp/nem8.rb") || { rm -rf "$$tmp"; exit 1; }; \
@@ -4692,6 +4714,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	eawb=$$(sw -c -o "$$tmp/eaw2.c" "$$tmp/eaw2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	epra=$$(sw -c -o "$$tmp/epr1.c" "$$tmp/epr1.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	eprb=$$(sw -c -o "$$tmp/epr2.c" "$$tmp/epr2.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen extended_class_responds 400 ecr1.rb; gen extended_class_responds 800 ecr2.rb; \
+	ecra=$$(sw -c -o "$$tmp/ecr1.c" "$$tmp/ecr1.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	ecrb=$$(sw -c -o "$$tmp/ecr2.c" "$$tmp/ecr2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	ffi=; if [ -n "$(filter 32,$(SPINEL_INT_BITS))" ]; then \
 	  echo "scale-test: the FFI legs skipped (a 32-bit target: the ffi package lays out pointers and long as 64-bit)"; \
 	else \
@@ -4725,7 +4750,7 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	   [ -z "$$civa" ] || [ -z "$$civb" ] || \
 	   [ -z "$$bca" ] || [ -z "$$bcb" ] || [ -z "$$bpa" ] || [ -z "$$bpb" ] || [ -z "$$cya" ] || [ -z "$$cyb" ] || \
 	   [ -z "$$ysa" ] || [ -z "$$ysb" ] || \
-	   [ -z "$$bfa" ] || [ -z "$$bfb" ] || [ -z "$$mca" ] || [ -z "$$mcb" ] || [ -z "$$baa" ] || [ -z "$$bab" ] || [ -z "$$bsa" ] || [ -z "$$bsb" ] || [ -z "$$bea" ] || [ -z "$$beb" ] || [ -z "$$wnha" ] || [ -z "$$wnhb" ] || [ -z "$$shla" ] || [ -z "$$shlb" ] || [ -z "$$rwa" ] || [ -z "$$rwb" ] || [ -z "$$clba" ] || [ -z "$$clbb" ] || [ -z "$$eaga" ] || [ -z "$$eagb" ] || [ -z "$$hcaa" ] || [ -z "$$hcab" ] || [ -z "$$nema" ] || [ -z "$$nemb" ] || [ -z "$$svca" ] || [ -z "$$svcb" ] || [ -z "$$mlaa" ] || [ -z "$$mlab" ] || [ -z "$$prda" ] || [ -z "$$prdb" ] || [ -z "$$neda" ] || [ -z "$$nedb" ] || [ -z "$$swda" ] || [ -z "$$swdb" ] || [ -z "$$bnva" ] || [ -z "$$bnvb" ] || [ -z "$$cdma" ] || [ -z "$$cdmb" ] || [ -z "$$nonma" ] || [ -z "$$nonmb" ] || [ -z "$$ewca" ] || [ -z "$$ewcb" ] || [ -z "$$plla" ] || [ -z "$$pllb" ] || [ -z "$$scpa" ] || [ -z "$$scpb" ] || [ -z "$$eawa" ] || [ -z "$$eawb" ] || [ -z "$$epra" ] || [ -z "$$eprb" ] || [ -z "$$arna" ] || [ -z "$$arnb" ] || [ -z "$$arra" ] || [ -z "$$arrb" ]; then \
+	   [ -z "$$bfa" ] || [ -z "$$bfb" ] || [ -z "$$mca" ] || [ -z "$$mcb" ] || [ -z "$$baa" ] || [ -z "$$bab" ] || [ -z "$$bsa" ] || [ -z "$$bsb" ] || [ -z "$$bea" ] || [ -z "$$beb" ] || [ -z "$$wnha" ] || [ -z "$$wnhb" ] || [ -z "$$shla" ] || [ -z "$$shlb" ] || [ -z "$$rwa" ] || [ -z "$$rwb" ] || [ -z "$$clba" ] || [ -z "$$clbb" ] || [ -z "$$eaga" ] || [ -z "$$eagb" ] || [ -z "$$hcaa" ] || [ -z "$$hcab" ] || [ -z "$$nema" ] || [ -z "$$nemb" ] || [ -z "$$svca" ] || [ -z "$$svcb" ] || [ -z "$$mlaa" ] || [ -z "$$mlab" ] || [ -z "$$prda" ] || [ -z "$$prdb" ] || [ -z "$$neda" ] || [ -z "$$nedb" ] || [ -z "$$swda" ] || [ -z "$$swdb" ] || [ -z "$$bnva" ] || [ -z "$$bnvb" ] || [ -z "$$cdma" ] || [ -z "$$cdmb" ] || [ -z "$$nonma" ] || [ -z "$$nonmb" ] || [ -z "$$ewca" ] || [ -z "$$ewcb" ] || [ -z "$$plla" ] || [ -z "$$pllb" ] || [ -z "$$scpa" ] || [ -z "$$scpb" ] || [ -z "$$eawa" ] || [ -z "$$eawb" ] || [ -z "$$epra" ] || [ -z "$$eprb" ] || [ -z "$$ecra" ] || [ -z "$$ecrb" ] || [ -z "$$arna" ] || [ -z "$$arnb" ] || [ -z "$$arra" ] || [ -z "$$arrb" ]; then \
 	  echo "scale-test: FAIL (the counting compiler reported no work count)"; exit 1; fi; \
 	if [ -n "$$abs" ] && { [ -z "$$absa" ] || [ -z "$$absb" ]; }; then \
 	  echo "scale-test: FAIL (the counting compiler reported no work count)"; exit 1; fi; \
@@ -4765,6 +4790,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	awk -v a="$$acca" -v b="$$accb" -v lim="$(ANSWER_CALL_CHAIN_LIMIT)" 'BEGIN { r = b / a; \
 	  printf "scale-test: the walk from a row store through 2x the methods answering calls is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (the walk from a row store followed a call once per path to it: see container_call_seen)"; exit 1; }; \
+	awk -v a="$$bcca" -v b="$$bccb" -v lim="$(BLOCK_CALL_CHAIN_LIMIT)" 'BEGIN { r = b / a; \
+	  printf "scale-test: a chain of block calls of names a class defines at 2x the links is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (a chain of block calls read the links below each link again, see g_prmemo and a_call_lifts_block)"; exit 1; }; \
 	awk -v a="$$nema" -v b="$$nemb" -v lim="$(NIL_ELEM_MARK_LIMIT)" 'BEGIN { r = b / a; \
 	  printf "scale-test: the nil-element back-mark walk through 2x the methods is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (nf_elem_mark_back revisited nodes exponentially across paths: see vo_walk_run)"; exit 1; }; \
@@ -4994,6 +5022,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	awk -v a="$$epra" -v b="$$eprb" -v lim="$(EXC_PRIVATE_RESPONDS_LIMIT)" 'BEGIN { if (a <= 0) exit 1; r = b / a; \
 	  printf "scale-test: rescued-value respond_to? work at 2x the classes that make the method private is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (a respond_to? on a rescued value asked each exception class and class body again, see cplan_exc_respond)"; exit 1; }; \
+	awk -v a="$$ecra" -v b="$$ecrb" -v lim="$(EXTENDED_CLASS_RESPONDS_LIMIT)" 'BEGIN { if (a <= 0) exit 1; r = b / a; \
+	  printf "scale-test: run-time respond_to? work at 2x the classes beside an extended one is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (an extend anywhere had every class asked for the versions of every name on its class side, see ver_cside_steps)"; exit 1; }; \
 	awk -v a="$$cya" -v b="$$cyb" -v lim="$(CMETHOD_CYCLES_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: receiving-class work at 2x a cycle of bare class-method calls is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (a class method in a cycle of bare calls was worked out again on each path into it: see cm_self_cls_visit)"; exit 1; }; \

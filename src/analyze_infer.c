@@ -437,6 +437,30 @@ static int bomemo_grow(int id, int count) {
   g_bomemo_cap = ncap;
   return 1;
 }
+/* Nor do the answers of a pure read (an_pure_read_begin), which records none: a chain of block calls, each of which
+   asks the type of the calls below it again, was read afresh by every asker at every link, exponential in the chain's
+   length. This memo holds them for one outermost pure read, while no table changes. */
+typedef struct { unsigned stamp; TyKind val; ImemoDeps deps; } PureMemo;
+static PureMemo *g_prmemo;
+static int g_prmemo_cap;
+static unsigned g_prmemo_gen = 1;
+static unsigned long g_prmemo_edits;
+static void prmemo_new_gen(void) {
+  if (++g_prmemo_gen == 0) {
+    for (int i = 0; i < g_prmemo_cap; i++) g_prmemo[i].stamp = 0;
+    g_prmemo_gen = 1;
+  }
+}
+static int prmemo_grow(int id, int count) {
+  if (id < g_prmemo_cap) return 1;
+  int ncap = count > id + 1 ? count : id + 1;
+  PureMemo *np = realloc(g_prmemo, sizeof(PureMemo) * (size_t)ncap);
+  if (!np) return 0;
+  g_prmemo = np;
+  for (int i = g_prmemo_cap; i < ncap; i++) g_prmemo[i].stamp = 0;
+  g_prmemo_cap = ncap;
+  return 1;
+}
 enum { IMEMO_TREE, IMEMO_ROUND, IMEMO_SHADOW };
 static int g_imemo_mode = -1;
 static unsigned long g_imemo_shadow_hits, g_imemo_shadow_bad;
@@ -526,6 +550,7 @@ int an_pin_node(int id) { int sv = an_pinned_node; an_pinned_node = id; return s
    generation. Neither mode publishes builtin answers to node facts. */
 void an_pure_read_begin(void) {
   if (an_builtin_only && !an_pure_reads) bomemo_new_gen();
+  if (!an_pure_reads) prmemo_new_gen();
   an_pure_reads++;
 }
 void an_pure_read_end(void) {
@@ -18654,6 +18679,19 @@ TyKind infer_type(Compiler *c, int id) {
      per asker, exponential in the chain's length (#4467) */
   int memo_ok = infer_memo_usable();
   if (g_imemo_rec_n >= IMEMO_REC_MAX) g_imemo_rec[IMEMO_REC_MAX - 1].n = -1;
+  /* (a pure read's own answers, see g_prmemo) */
+  int pr_ok = memo_ok && an_pure_reads && id != an_pinned_node;
+  if (pr_ok) {
+    if (edits != g_prmemo_edits) { g_prmemo_edits = edits; prmemo_new_gen(); }
+    if (id < g_prmemo_cap && g_prmemo[id].stamp == g_prmemo_gen) {
+      if (g_imemo_rec_n > 0) {
+        ImemoRec *r = &g_imemo_rec[g_imemo_rec_n - 1];
+        const ImemoDeps *d = &g_prmemo[id].deps;
+        if (d->n < 0) r->n = -1; else for (int i = 0; i < d->n; i++) imemo_rec_add(r, d->dep[i]);
+      }
+      return g_prmemo[id].val;
+    }
+  }
   int kept = 0;
   TyKind kept_t = TY_UNKNOWN;
   ImemoDeps kept_d = { 0, 0, {0} };
@@ -18779,6 +18817,15 @@ TyKind infer_type(Compiler *c, int id) {
     ImemoDeps *d = &g_bomemo_deps[id];
     d->at = at0; d->n = rec.n;
     for (int i = 0; i < (rec.n > 0 ? rec.n : 0); i++) d->dep[i] = rec.dep[i];
+  }
+  if (pr_ok && cuts0 == g_imemo_recursion_cuts && edits == g_prmemo_edits &&
+      edits == infer_memo_edits(c) + (unsigned long)comp_table_gen + (unsigned long)comp_vis_gen +
+               (unsigned long)c->scope_edit_gen + (unsigned long)g_imemo_grp_gen + g_imemo_recursion_cuts &&
+      prmemo_grow(id, c->nt->count)) {
+    PureMemo *m = &g_prmemo[id];
+    m->stamp = g_prmemo_gen; m->val = t;
+    m->deps.at = at0; m->deps.n = rec.n;
+    for (int i = 0; i < (rec.n > 0 ? rec.n : 0); i++) m->deps.dep[i] = rec.dep[i];
   }
   /* memo_ok still holds here: every mode section inside infer_uncached
      restores its flag before returning, so t is the mode-free answer.
@@ -18956,6 +19003,7 @@ void analyze_infer_caches_free(const Compiler *c) {
   free(g_bomemo_stamp); free(g_bomemo_recv); free(g_bomemo_val); free(g_bomemo_deps);
   g_bomemo_stamp = NULL; g_bomemo_recv = NULL; g_bomemo_val = NULL; g_bomemo_deps = NULL;
   g_bomemo_cap = 0; g_bomemo_gen = 1; g_bomemo_edits = 0;
+  free(g_prmemo); g_prmemo = NULL; g_prmemo_cap = 0; g_prmemo_gen = 1; g_prmemo_edits = 0;
   free(g_blv_pin); g_blv_pin = NULL; g_infer_blv_pin = 0; g_blv_pin_cap = 0;
   for (int i = 0; i < udr_n; i++) free(udr_names[i]);
   free(udr_names); free(udr_ans); free(udr_next); free(udr_head);

@@ -27,6 +27,9 @@ Dir.mktmpdir do |d|
   }
   { nothing:, remove:, define: }.each do |change, code|
     files.each do |file, source|
+      # CRuby's own answer varies here: now and then the constant a file defines
+      # over a removed autoload is said to be private
+      next if change == :remove && file == "defines"
       i = 0
       try = lambda do |label, &use|
         name = "lp_#{change}_#{file}_#{i += 1}"

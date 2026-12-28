@@ -12290,6 +12290,8 @@ static int mixin_already_brought(Compiler *c, int ci, int mod, LrMixKind kind, c
       brought = mixin_brings(c, cls->prepended_mods[m], mod, seen);
   }
   free(seen);
+  if (!brought && method && kind == LR_INCLUDE && method->name && !class_aliases_name(c, &c->classes[ci], method->name, NULL))
+    brought = elab_kernel_fn_ahead(c, ci, mod, comp_scope_user_name(method), stmt);
   /* A method of the module (an include at statement stmt asks it of each): the module is among Object's
      ancestors there, the class's chain reaches Object (no blank slate, whose chain stops at BasicObject), and it
      answers the method's name at that point with another definition than the module's (a superclass's, another

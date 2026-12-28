@@ -829,10 +829,12 @@ module BlkCgMod
     super(base)
   end
 end
+# (CRuby raises the RuntimeError in the hook. Where spinel cannot run the hook, the mixin raises
+# NotImplementedError instead of leaving it unrun: either way the class gets no ClassMethods.)
 class BlkCgTarget
   begin
     include BlkCgMod
-  rescue RuntimeError
+  rescue RuntimeError, NotImplementedError
   end
 end
 p BlkCgTarget.respond_to?(:blk_cg_cm)

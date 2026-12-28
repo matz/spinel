@@ -1,4 +1,3 @@
-# spinel: not-cruby -- a compile-time refusal
 # As reader_sides_class_first.rb, with the instance reader first.
 class C
   #: () -> Array[Integer]

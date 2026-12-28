@@ -13670,7 +13670,7 @@ static int emit_poly_method_dispatch_n(Compiler *c, int id, const NodeTable *nt,
     buf_puts(b, "; ");
   }
   ptemps.kwh_tmp = emit_poly_callable_kwh_decl(c, name, &ps, &ptemps, &D.kw, b);
-  emit_poly_prearms_n(c, name, &ps, &ptemps, &D.kw, b);
+  emit_poly_prearms_n(c, id, name, &ps, &ptemps, &D.kw, b);
   int sv_csd2 = g_cg.fn.cls_tag_skip;
   emit_poly_prearms_n_blk(c, id, name, &ps, &ptemps, D.atmp, D.atmp_ty, &D.kw, D.htmp,
                           D.is_setter_val, D.splat_a, D.splat_last, D.stk, blk_tmp2, b);
@@ -22548,7 +22548,15 @@ void emit_poly_vis_precheck(Compiler *c, int id, int tv, const char *stage, Buf 
         emit_poly_dispatch_key(c, tv, 1, 1, poly_exc_cand(c, vnm), b);
         buf_printf(b, "; (void)_t%d; ", tk);
       }
-      buf_printf(b, "if (_t%d == %d", tk, k);
+      int num = k == comp_core_class(c, CORE_NUMERIC);
+      buf_printf(b, "if (%s_t%d == %d", num ? "(" : "", tk, k);
+      if (num) {   /* (the key names no Rational and no Complex, which a named call's does) */
+        CplanNumericKeys keys = cplan_numeric_keys(c, vnm);
+        if (keys.rational == k)
+          buf_printf(b, " || (_t%d.tag == SP_TAG_OBJ && (_t%d.cls_id == SP_BUILTIN_RATIONAL || _t%d.cls_id == SP_BUILTIN_BIG_RATIONAL))", tv, tv, tv);
+        if (keys.complex_key == k) buf_printf(b, " || (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_COMPLEX)", tv, tv);
+        buf_puts(b, ")");
+      }
       if (nt_safe_nav(nt, id)) buf_printf(b, " && _t%d.tag != SP_TAG_NIL", tv);
       buf_printf(b, ") { sp_exc_stage_recv(_t%d); %s", tv, stage);
       emit_vis_raise_boxed(vis, vnm, tv, b);
@@ -35044,6 +35052,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
     return;
   }
   if (emit_call_cls_value_untaken(c, id, b)) return;
+  if (is_lazy_name(name) && nt_int(nt, id, "enum_super", 0)) refuse_unfused_lazy(c, id, rt);
   unsupported(c, id, "call");
 }
 

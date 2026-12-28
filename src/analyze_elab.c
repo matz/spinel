@@ -19088,6 +19088,9 @@ int elab_own_has_undef_only(Compiler *c, int cls, const char *name) {
 int elab_name_may_be_gone(Compiler *c, const char *name) {
   return !c->lrec || !name || anh_has(&c->lrec->gone_names, name);
 }
+const char *elab_gone_name(Compiler *c, int i) {
+  return c->lrec && i >= 0 && i < c->lrec->gone_names.n ? c->lrec->gone_names.key[i] : NULL;
+}
 int elab_own_has_undef(Compiler *c, int cls, const char *name) {
   if (!c->lrec || !name) return 1;
   const LrHist *h = lr_hist(c->lrec, cls, 0, name, 0);

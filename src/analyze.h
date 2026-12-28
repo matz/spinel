@@ -556,6 +556,8 @@ int elab_own_has_undef_only(Compiler *c, int cls, const char *name);
 /* May any class's or module's own history of name hold an undef or a removal (elab_own_has_undef of some class; 1
    where the record is not made yet)? */
 int elab_name_may_be_gone(Compiler *c, const char *name);
+/* ...the i-th name that may be, in the record's order; NULL past the last */
+const char *elab_gone_name(Compiler *c, int i);
 /* Does cls's own instance history of name hold an undef or a removal that runs inside a call (a receiver, an
    argument or a block: `"x".upcase((class String; undef upcase; end; 1))`), or one the record does not place? A
    query at a point may not order it. */

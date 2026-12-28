@@ -5635,6 +5635,7 @@ int cplan_before_record_alias(Compiler *c, int id, int cls, const char *name) {
 }
 
 static int ct_removed_at(Compiler *c, int id, int cls, const char *name, unsigned flags);
+static int method_at_call(Compiler *c, int id, int cls, const char *name, const LrDef **d, int *stop);
 /* An undef of cls's own method that the record proves has run where call id runs, `def yy = yield` then
    `undef_method :yy`: call_target gives none, which raises NoMethodError. Not for another name an object's
    builtin also answers, whose call takes the builtin's arm on none; to_s and inspect, whose text arms ask the
@@ -12766,6 +12767,7 @@ static int obj_response_vis(Compiler *c, int cid, const char *qm, int id) {
 }
 
 int cplan_obj_responds(Compiler *c, int cid, const char *qm, int id) {
+  if (cplan_builtin_removed(c, id, cid, qm)) return 0;
   int vis = obj_response_vis(c, cid, qm, id);
   return vis < 0 ? 0 : vis == SP_VIS_PUBLIC ? 2 : 1;
 }
@@ -13184,6 +13186,8 @@ int cplan_presence_list(Compiler *c, int id, TyKind rt, CplanPresList *out) {
     for (int k = 0; k < c->nclasses; k++) {
       /* (a class the receiver's elements are never of has no arm: ct_landing_classes keeps no cell for it) */
       if (root_guard_hides(c, k, qm) || cls_fact_excludes(c, recv, k)) continue;
+      /* (nor one whose builtin method a remove_method has taken by then: the builtin's answer leaves it out) */
+      if (cplan_builtin_removed(c, id, k, qm)) continue;
       PresenceKind pk = presence_at(c, id, k, CT_REACH, qm, &pr);
       if (pk == PR_CELLS && cplan_presence_cells(c, id, k, CT_REACH, qm, mask, &cs))
         presence_arm(c, out, k, &cs, -1);
@@ -14734,6 +14738,26 @@ int cplan_object_include_method(Compiler *c, const char *name) {
 /* See call_plan.h. */
 int cplan_removed_at(Compiler *c, int id, int cls, unsigned side, const char *name) {
   return ct_removed_at(c, id, cls, name, side) || reflection_own_removed(c, id, cls, side, name);
+}
+/* See call_plan.h. */
+int cplan_builtin_may_remove(Compiler *c, const char *name) {
+  return c->lrec && elab_name_may_be_gone(c, name);
+}
+/* See call_plan.h. (The record is asked, not ClassInfo.removes, which leaves out a name a later def gives back.) */
+int cplan_builtin_removed(Compiler *c, int id, int cls, const char *name) {
+  if (id < 0 || cls < 0 || cls >= c->nclasses || !cplan_builtin_may_remove(c, name)) return 0;
+  const char *cn = c->classes[cls].name, *a;
+  if (!cn || !is_builtin_reopen(cn) || !builtin_owns_instance_method(cn, name) || !elab_own_has_undef(c, cls, name)) return 0;
+  for (int k = 1; (a = builtin_ancestor_at(cn, k)); k++) if (builtin_owns_instance_method(a, name)) return 0;
+  /* (in a block or a method body too, as an undef is proved there: cplan_undef_proved) */
+  const LrDef *d = NULL;
+  int o = method_at_call(c, id, cls, name, &d, NULL);
+  if (!(o == ELAB_NO && d && !d->body && d->kind == LR_REMOVE) && instance_removal_before(c, id, cls, name, 0) != LR_REMOVE) return 0;
+  int framed = elab_plan_enter(c, id);
+  LoadPoint p = elab_point_done(c, id);
+  int gone = (p.region < 0 || elab_method_at(c, cls, name, 0, p, NULL) == ELAB_NO) && elab_instance_missing_at(c, cls, name, id);
+  if (framed) elab_plan_leave(c);
+  return gone;
 }
 int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, MethodLookup *out) {
   MethodLookup own = { .def_class = -1 }, *ml = out ? out : &own;
@@ -29436,8 +29460,14 @@ int cplan_blank_slate_lacks(Compiler *c, int id, int k, const char *name, int *m
 int cplan_builtin_missing(Compiler *c, int id, int core, const char *name, int *hook, int *undef) {
   /* (no undef of the name on the class's chain: no call misses it, and the
      call is not placed to say so) */
-  if (cplan_builtin_call(c, id) || !cplan_builtin_may_undef(c, core, name)) return 0;
   int ci = comp_core_class(c, core);
+  if (cplan_builtin_call(c, id)) return 0;
+  if (cplan_builtin_removed(c, id, ci, name)) {
+    *undef = 1;
+    *hook = cplan_mm_owner(c, id, ci, 0).hook;
+    return 1;
+  }
+  if (!cplan_builtin_may_undef(c, core, name)) return 0;
   *undef = cplan_undef_before(c, id, ci, name) ? 1 : cplan_undef_at(c, id, ci, name);
   /* (the builtin's own method: the undef the chain stops at may be Object's, behind it. Only one on ci's own level
      proves the miss; where none is proved, the run's cells tell. A module's undef or removal, which ci may prepend,
@@ -29496,6 +29526,7 @@ static PolyStringArm cplan_poly_string_arm_framed(Compiler *c, int id, const cha
   if (cls < 0 || cplan_string_builtin_fallback(c, id, name)) return CP_STR_BUILTIN;
   int undef = cplan_undef_at(c, id, cls, name);
   if (undef < 0) undef = cplan_undef_before(c, id, cls, name) || cplan_undef_stops(c, id, cls, name);
+  if (!undef) undef = cplan_builtin_removed(c, id, cls, name);
   if (undef) return cplan_has_method_missing(c, id, cls, 0) ? CP_STR_NONE : CP_STR_UNDEF;
   return call_answers(c, id, cls, name, 0, NULL) ? CP_STR_NONE : CP_STR_BUILTIN;
 }
@@ -30979,7 +31010,7 @@ int cplan_boxed_word_classes(Compiler *c, int id, int *out, char *gone, int cap)
   int recv = name ? nt_ref(nt, id, "receiver") : -1, n = 0, np = 0, nw = 0;
   if (recv < 0 || cplan_builtin_call(c, id)) return 0;
   int closes = elab_method_vis_varies(c, name) && cplan_call_enforces_vis(c, id), undefs = elab_name_has_undef(c, name);
-  if (!closes && !undefs) return 0;
+  if (!closes && !undefs && !cplan_builtin_may_remove(c, name)) return 0;
   const int *par = elab_node_parents(c, &np);
   if (!par) return 0;
   char *closed = sp_xcalloc((size_t)c->nclasses + 1, 1);
@@ -31011,7 +31042,9 @@ int cplan_boxed_word_classes(Compiler *c, int id, int *out, char *gone, int cap)
     if (comp_class_is_module(c, ci) || !ci->name) continue;
     /* (a builtin the program opened: an undef alone, of the builtin's own method or of the def that took its place) */
     if (is_builtin_reopen(ci->name)) {
-      if (undefs && !is_builtin_exception_name(ci->name) && cplan_undef_proved(c, id, k, name) && !cplan_has_method_missing(c, id, k, 0)) {
+      if (!is_builtin_exception_name(ci->name) &&
+          ((undefs && cplan_undef_proved(c, id, k, name)) || cplan_builtin_removed(c, id, k, name)) &&
+          !cplan_has_method_missing(c, id, k, 0)) {
         gone[n] = 1;
         out[n++] = k;
       }
@@ -40786,6 +40819,10 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
       }
     } }
   if (name_is_synth_method(c, qm)) { resolved = 1; yes = 0; }
+  /* (a builtin's own method a remove_method took before the call; a name nil has too is left to the nil side) */
+  if (!resolved && recv >= 0 && cplan_builtin_may_remove(c, qm) && !ty_is_object(rt) && !ty_is_untyped(rt) && rt != TY_CLASS && rt != TY_BOOL &&
+      core_of_type(rt) >= 0 && !builtin_method_known("NilClass", qm) &&
+      cplan_builtin_removed(c, id, comp_core_class(c, core_of_type(rt)), qm)) { resolved = 1; yes = 0; }
   int init_pub = 0;
   if ((is_initialize_family(qm)) && recv >= 0 && ty_is_object(rt)) {
     int at = -1;

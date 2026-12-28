@@ -66813,7 +66813,7 @@ static int mm_switch_hook_may_be(const NodeTable *nt) {
     "module_eval", "class_exec", "module_exec", "instance_exec", "eval", "alias_method", NULL };
   NT_FOREACH_KIND(nt, NK_DefNode, d) if (pum_in(nt_str(nt, d, "name"), HOOKS)) return 1;
   NT_FOREACH_KIND(nt, NK_SymbolNode, y) if (pum_in(nt_str(nt, y, "value"), HOOKS)) return 1;
-  NT_FOREACH_KIND(nt, NK_StringNode, y) if (pum_in(nt_str(nt, y, "value"), HOOKS)) return 1;
+  NT_FOREACH_KIND(nt, NK_StringNode, y) if (pum_in(nt_str(nt, y, "content"), HOOKS)) return 1;
   NT_FOREACH_KIND(nt, NK_CallNode, x) {
     const char *w = nt_str(nt, x, "name");
     if (!pum_in(w, DEFINERS)) continue;
@@ -66900,12 +66900,8 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
   mm_cur_parent = parent;
   /* (a call under defined? is asked, not made: the rewrite would answer "method" or "expression" for it, so it keeps
      the plain call's answer) */
-  /* (only the call defined? asks about: `defined?(K.foo.size)` makes K.foo to ask about size) */
-  for (int u = parent[id], n = 0; u >= 0 && n < nt->count; u = parent[u], n++) {
-    NodeKind uk = nt_kind(nt, u);
-    if (uk == NK_DefinedNode) return 0;
-    if (uk != NK_ParenthesesNode && uk != NK_StatementsNode) break;
-  }
+  for (int u = parent[id], n = 0; u >= 0 && n < nt->count; u = parent[u], n++)
+    if (nt_kind(nt, u) == NK_DefinedNode) return 0;
   int pubsend = nt_vis_enforce(nt, id);
   int outside = (r >= 0 && nt_kind(nt, r) != NK_SelfNode) || pubsend;
   if (r >= 0 && nt_kind(nt, r) == NK_SelfNode && !pubsend) {

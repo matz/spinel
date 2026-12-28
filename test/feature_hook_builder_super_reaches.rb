@@ -165,3 +165,37 @@ begin
 rescue NotImplementedError => e
   puts e.message
 end
+
+# a forwarder whose own parameter has another name, `(...)` with `super`, and `return (super(base))`: the mixin goes
+# on. A forwarder that passes its second parameter on (nil) raises.
+module Fwd2
+  def append_features(target) = super(target)
+end
+module Ra
+  extend Fwd2
+  def self.append_features(base) = super(base)
+  def ra = :ra
+end
+module Rb
+  def self.append_features(...) = super
+  def rb = :rb
+end
+module Rc
+  def self.append_features(base); return ((super(base))); end
+  def rc = :rc
+end
+M2 = Class.new { include Ra; include Rb; include Rc }
+p [M2.new.ra, M2.new.rb, M2.new.rc]
+module FwdNil
+  def append_features(target, base = nil) = super(base)
+end
+module Rn
+  extend FwdNil
+  def self.append_features(base) = super(base)
+  def f = :f
+end
+begin
+  C9 = Class.new { include Rn }
+rescue NotImplementedError => e
+  puts e.message
+end

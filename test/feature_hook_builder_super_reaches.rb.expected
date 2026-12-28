@@ -11,3 +11,5 @@ Bk.append_features is not run for a mixin in a block of Class.new or Struct.new;
 Po.append_features is not run for a mixin in a block of Class.new or Struct.new; mix Po in a class body
 Ol.append_features is not run for a mixin in a block of Class.new or Struct.new; mix Ol in a class body
 Rs.append_features is not run for a mixin in a block of Class.new or Struct.new; mix Rs in a class body
+[:ra, :rb, :rc]
+Rn.append_features is not run for a mixin in a block of Class.new or Struct.new; mix Rn in a class body

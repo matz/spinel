@@ -32958,7 +32958,20 @@ static int lr_feat_sbr_walk(const NodeTable *nt, int s, int *seen) {
   if (k == NK_ReturnNode) {
     int ar = nt_ref(nt, s, "arguments"), an = 0;
     const int *av = ar >= 0 ? nt_arr(nt, ar, "arguments", &an) : NULL;
-    if (an == 1 && nt_is_super_kind(nt_kind(nt, av[0]))) *seen = 1;
+    /* (`return (super(base))`, through any depth of parentheses around the one statement) */
+    int a0 = an == 1 ? av[0] : -1;
+    for (int g = 0; a0 >= 0 && g < 64; g++) {
+      NodeKind ak = nt_kind(nt, a0);
+      if (ak == NK_ParenthesesNode) { a0 = nt_ref(nt, a0, "body"); continue; }
+      if (ak == NK_StatementsNode) {
+        int m = 0;
+        const int *b = nt_arr(nt, a0, "body", &m);
+        a0 = m == 1 ? b[0] : -1;
+        continue;
+      }
+      break;
+    }
+    if (a0 >= 0 && nt_is_super_kind(nt_kind(nt, a0))) *seen = 1;
     return *seen;
   }
   if (!*seen && nt_subtree_has_kind(nt, s, NK_ReturnNode)) return 0;
@@ -32993,7 +33006,20 @@ static int lr_feat_takes_one(const NodeTable *nt, int dn) {
   nt_arr(nt, ps, "requireds", &nreq);
   nt_arr(nt, ps, "optionals", &nopt);
   nt_arr(nt, ps, "posts", &npost);
-  return npost == 0 && (nreq == 1 || (nreq == 0 && (nopt > 0 || nt_ref(nt, ps, "rest") >= 0)));
+  /* (`(...)` keeps its parameters as a ForwardingParameterNode in keyword_rest: it takes the class too) */
+  int kr = nt_ref(nt, ps, "keyword_rest");
+  int fwd = kr >= 0 && nt_kind(nt, kr) == NK_ForwardingParameterNode;
+  return npost == 0 && (nreq == 1 || (nreq == 0 && (nopt > 0 || nt_ref(nt, ps, "rest") >= 0 || fwd)));
+}
+/* (the name of def dn's parameter that takes the class: its one required one, or with none its first optional one) */
+static const char *lr_feat_class_param_name(const NodeTable *nt, int dn) {
+  int ps = dn >= 0 ? nt_ref(nt, dn, "parameters") : -1;
+  if (ps < 0) return NULL;
+  int nreq = 0, nopt = 0;
+  const int *rq = nt_arr(nt, ps, "requireds", &nreq);
+  const int *op = nt_arr(nt, ps, "optionals", &nopt);
+  if (nreq == 1) return nt_kind(nt, rq[0]) == NK_RequiredParameterNode ? nt_str(nt, rq[0], "name") : NULL;
+  return nreq == 0 && nopt > 0 ? nt_str(nt, op[0], "name") : NULL;
 }
 static int lr_feat_hook_forwards(Compiler *c, const NodeTable *nt, int hb, int dn) {
   if (!lr_feat_takes_one(nt, dn)) return 0;
@@ -33013,8 +33039,14 @@ static int lr_feat_ext_hook_forwards(Compiler *c, int xm, const LrDef *d) {
   if (!d || d->kind != LR_DEF || d->may || d->node < 0 || nt_kind(nt, d->node) != NK_DefNode) return 0;
   if (nt_ref(nt, d->node, "receiver") >= 0 || (x && x->nmix)) return 0;
   int hb = nt_ref(nt, d->node, "body");
-  return lr_feat_body_inert(nt, hb) && lr_feat_supers_plain(nt, hb) && !lr_feat_super_block_lit(nt, hb) &&
-         lr_feat_hook_forwards(c, nt, hb, d->node);
+  /* (its supers pass on its own parameter that takes the class, not the outer hook's: `def append_features(target,
+     base = nil) = super(base)` passes nil) */
+  const char *was = lr_fq_param;
+  lr_fq_param = lr_feat_class_param_name(nt, d->node);
+  int ok = lr_feat_body_inert(nt, hb) && lr_feat_supers_plain(nt, hb) && !lr_feat_super_block_lit(nt, hb) &&
+           lr_feat_hook_forwards(c, nt, hb, d->node);
+  lr_fq_param = was;
+  return ok;
 }
 static int lr_feat_builder_super_only(Compiler *c, const NodeTable *nt, const LrEvent *v, int hb, int dn, LoadPoint p) {
   if (!lr_feat_hook_forwards(c, nt, hb, dn)) return 0;

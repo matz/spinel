@@ -53,16 +53,42 @@ static inline int sp_str_is_sym_name(const char *s) {
 static inline const char *sp_str_or_empty(const char *s) { return s ? s : sp_str_empty; }
 
 #if defined(_WIN32)
-/* The length of a path's root on Windows, 0 for a relative path: "/", or a
-   drive's "C:/" (or "C:\\"), the root CRuby there answers paths under. The
-   lexical path helpers (File.expand_path, Dir.glob, File.absolute_path?,
-   File.dirname, the tmpdir package) keep a root as it is and work on what
-   follows; on POSIX they test for "/" as they always have. */
+/* The length of a path's root on Windows, 0 for a relative path: "/", a
+   drive's "C:/" (or "C:\\"), or a share's "//server/share/" (or with
+   backslashes), the roots CRuby there answers paths under. A share's root
+   is the separator after the share too when the path has one, and is as
+   much of "//server/share" as the path has: "//" and "//server" are roots
+   in CRuby too. "\\\\?\\C:\\x" is the share "C:" of the server "?", as
+   CRuby takes it. The lexical path helpers (File.expand_path, Dir.glob,
+   File.absolute_path?, File.dirname, the tmpdir package) keep a root as it
+   is and work on what follows; on POSIX they test for "/" as they always
+   have. */
+#define SP_FILE_PATH_SEP(c) ((c) == '/' || (c) == '\\')
 static inline size_t sp_file_path_root_len(const char *p) {
   if (!p) return 0;
-  if (((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':' && (p[2] == '/' || p[2] == '\\'))
+  if (((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':' && SP_FILE_PATH_SEP(p[2]))
     return 3;
+  if (SP_FILE_PATH_SEP(p[0]) && SP_FILE_PATH_SEP(p[1])) {
+    size_t n = 2;
+    for (int part = 0; part < 2 && p[n] && !SP_FILE_PATH_SEP(p[n]); part++) {
+      while (p[n] && !SP_FILE_PATH_SEP(p[n])) n++;   /* the server, then the share */
+      if (SP_FILE_PATH_SEP(p[n])) n++;
+    }
+    return n;
+  }
   return p[0] == '/' ? 1 : 0;
+}
+/* The length of a root (rootn, from sp_file_path_root_len) as a path that
+   is only the root spells it: a share's drops the separator after it
+   ("//server/share"), as CRuby's File.expand_path and File.dirname do; a
+   drive's keeps it ("C:/"). */
+static inline size_t sp_file_path_root_shown(const char *p, size_t rootn) {
+  return rootn > 2 && SP_FILE_PATH_SEP(p[0]) && SP_FILE_PATH_SEP(p[1]) && SP_FILE_PATH_SEP(p[rootn - 1]) ? rootn - 1 : rootn;
+}
+/* A drive's path with no root, "C:x" (or "C:"): it starts at the working
+   directory of the drive. */
+static inline int sp_file_path_drive_rel(const char *p) {
+  return p && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':' && !SP_FILE_PATH_SEP(p[2]);
 }
 #endif
 

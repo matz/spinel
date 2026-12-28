@@ -22,6 +22,10 @@ on:
     paths:
       - 'lib/win32/**'
       - 'lib/sp_alloc.c'
+      - 'lib/sp_alloc.h'
+      - 'lib/sp_cold.c'
+      - 'packages/tmpdir/**'
+      - 'test/win32/**'
       - 'win32.mk'
       - 'common.mk'
       - 'docs/windows.md'
@@ -71,6 +75,16 @@ jobs:
           printf 'puts [1, 2, 3].map { |x| x * 2 }.sum\nputs "%%s-%%d" %% ["ok", 42]\nh = {a: 1}; h[:b] = 2; p h\n' > smoke.rb
           bin/spinel smoke.rb -o smoke.exe
           test "$(./smoke.exe)" = "$(printf '12\nok-42\n{a: 1, b: 2}')"
+
+      # The roots of Windows paths (a drive's, a share's, "C:x"), as CRuby
+      # answers them: the answers name the working directory, so the
+      # program's output is compared with CRuby's of the same run.
+      - name: Paths on Windows answer as in CRuby
+        run: |
+          bin/spinel test/win32/paths.rb -o paths.exe
+          ruby test/win32/paths.rb > paths.expected
+          ./paths.exe > paths.out
+          diff --strip-trailing-cr paths.expected paths.out
 
       - name: Compile and run a program that collects
         run: |

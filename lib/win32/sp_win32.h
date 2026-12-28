@@ -61,6 +61,7 @@ int sp_w32_isatty(int fd);
 /* files and paths */
 int sp_w32_mkdir(const char *path, int mode);
 char *sp_w32_realpath(const char *path, char *resolved);
+char *sp_w32_drive_cwd(int letter);
 long long sp_w32_readlink(const char *path, char *buf, size_t n);
 int sp_w32_symlink(const char *target, const char *path);
 int sp_w32_link(const char *target, const char *path);

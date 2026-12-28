@@ -1858,10 +1858,8 @@ static void cr_live_begin(CrLive *lv, Compiler *c, int *queue, int *qtail) {
   memset(lv, 0, sizeof *lv);
   lv->c = c; lv->queue = queue; lv->qtail = qtail;
   if (g_cr_live_owner != c) {
-    for (int i = 0; i < g_cr_live_dyn.n; i++) free((char *)g_cr_live_dyn.key[i]);
-    for (int i = 0; i < g_cr_live_adm.n; i++) free((char *)g_cr_live_adm.key[i]);
-    anh_free(&g_cr_live_dyn); anh_free(&g_cr_live_adm);
-    memset(&g_cr_live_dyn, 0, sizeof g_cr_live_dyn); memset(&g_cr_live_adm, 0, sizeof g_cr_live_adm);
+    anh_free_owned(&g_cr_live_dyn);
+    anh_free_owned(&g_cr_live_adm);
     g_cr_live_owner = c;
   }
   lv->dyn = &g_cr_live_dyn; lv->adm = &g_cr_live_adm;
@@ -2028,8 +2026,7 @@ static void cr_live_settle_sent(CrLive *lv) {
     if (called) sc->reach_called = 1;
     else sc->reach_sent = 1;
   }
-  for (int i = 0; i < names.n; i++) free((char *)names.key[i]);
-  anh_free(&names);
+  anh_free_owned(&names);
 }
 
 /* Record what stayed held, and free the state */
@@ -2058,8 +2055,7 @@ static void cr_live_end(CrLive *lv) {
   free(lv->open_next); free(lv->cls_first); free(lv->cls_next); free(lv->weak_done);
   free(lv->seg_first); free(lv->seg_next); anh_free(&lv->seg);
   free(lv->kid_first); free(lv->kid_next); free(lv->desc); free(lv->desc_seen);
-  for (int i = 0; i < lv->host_memo.n; i++) free((char *)lv->host_memo.key[i]);
-  anh_free(&lv->host_memo); free(lv->host_vals);
+  anh_free_owned(&lv->host_memo); free(lv->host_vals);
 }
 
 /* The scopes of a name, from `first` along `link`, that can take `argc`
@@ -3232,9 +3228,7 @@ static void compute_reachable_once(Compiler *c, int typed) {
   cr_live_begin(&R.lv, c, R.queue, &R.qtail);
   R.lv.typed = typed == 2;
   if (R.lv.typed) {
-    for (int i = 0; i < g_cr_live_dyn_typed.n; i++) free((char *)g_cr_live_dyn_typed.key[i]);
-    anh_free(&g_cr_live_dyn_typed);
-    memset(&g_cr_live_dyn_typed, 0, sizeof g_cr_live_dyn_typed);
+    anh_free_owned(&g_cr_live_dyn_typed);
     R.lv.dyn = &g_cr_live_dyn_typed;
   }
   ic_begin(c, typed);
@@ -61619,7 +61613,6 @@ static void desugar_not_equal(Compiler *c) {
 
 static void an_phase_desugar_register(Compiler *c) {
   ct_table_each_memo_reset();
-  elab_lambda_hdrs_reset();
   comp_poly_candidates_reset();
   comp_descendants_reset();
   comp_scope_index_set_frozen(0);  /* scope shape changes during the passes below */
@@ -71466,11 +71459,9 @@ int refl_im_params_call(Compiler *c, int id) {
 void analyze_caches_free(Compiler *c) {
   scopes_by_name_free(c);
   an_main_caches_free(c);
-  for (int i = 0; i < g_cr_live_dyn.n; i++) free((char *)g_cr_live_dyn.key[i]);
-  for (int i = 0; i < g_cr_live_adm.n; i++) free((char *)g_cr_live_adm.key[i]);
-  anh_free(&g_cr_live_dyn); anh_free(&g_cr_live_adm);
-  memset(&g_cr_live_dyn, 0, sizeof g_cr_live_dyn);
-  memset(&g_cr_live_adm, 0, sizeof g_cr_live_adm);
+  anh_free_owned(&g_cr_live_dyn);
+  anh_free_owned(&g_cr_live_adm);
+  anh_free_owned(&g_cr_live_dyn_typed);
   g_cr_live_owner = NULL;
   qc_free_reverse_flags();
   analyze_rbs_reset(c);
@@ -71548,4 +71539,6 @@ void analyze_caches_free(Compiler *c) {
   free(wnh_bodies); wnh_bodies = NULL; wnh_n = wnh_cap = 0;
   mrr_writes_free();
   mrr_memo_reset();
+  analyze_sce_caches_free(c);
+  analyze_ie_caches_free(c);
 }

@@ -2039,7 +2039,6 @@ int desugar_self_const_get(Compiler *c);
 int desugar_value_path_write(Compiler *c);   /* analyze_desugar_const.c: m::X = v, m a value */
 int desugar_holder_block_self_const(Compiler *c);
 int an_kernel_fn_own_call(Compiler *c, int id, const char *name);   /* analyze.c: is call id of Kernel function name its own, whatever the program defines */
-int holder_subclass_defines(const NodeTable *nt, const char *holder, const char *name);
 int desugar_dynamic_const_get(Compiler *c);
 TyKind return_node_type(Compiler *c, int id);
 const Scope *sg_override_parent(Compiler *c, const Scope *sc);
@@ -2539,6 +2538,5 @@ int fwd_new_call(NodeTable *nt, int recv, const char *name, int arg);
 int fwd_new_node_like(NodeTable *nt, int like, const char *ty);
 char **inh_qualified_names(const NodeTable *nt, const int *parent, int n0, char ***qsuper);
 int inh_scope_of(const NodeTable *nt, const int *parent, int id);
-int local_read_like(NodeTable *nt, int like, const char *name);
 const char *sym_or_str_literal(const NodeTable *nt, int node);
 #endif

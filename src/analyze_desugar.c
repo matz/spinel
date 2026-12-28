@@ -11112,6 +11112,7 @@ static int kfa_forward_override(NodeTable *nt, const int *par, int s, int up, co
 static int ria_ahead(const NodeTable *nt, const int *par, int a, int b);
 static int ria_makes(const NodeTable *nt, int id, const char *nm);
 static int ria_forwarder(NodeTable *nt, int s, const char *nw, const char *od, int argc);
+static int local_read_like(NodeTable *nt, int like, const char *name);
 /* May a module join a chain by a call kfa_mixes_in does not read, `K.include(M)`, `include M` at the top level or in
    `class << self`; with ext, by an extend, too */
 static int kfa_unread_mixin(const NodeTable *nt, const int *par, int ext) {
@@ -51338,7 +51339,7 @@ int desugar_alias_method_values_at(Compiler *c, LowerCtx *lc, int id) {
 }
 
 /* a read of local `name` shaped like node `like` */
-int local_read_like(NodeTable *nt, int like, const char *name) {
+static int local_read_like(NodeTable *nt, int like, const char *name) {
   int r = fwd_new_node_like(nt, like, "LocalVariableReadNode");
   if (r < 0) return -1;
   nt_node_set_str(nt, r, "name", name);

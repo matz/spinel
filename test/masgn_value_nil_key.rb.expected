@@ -1,0 +1,22 @@
+nil key: [{nil => 8, "b" => 9}, [8, 9]]
+nil key statement: {nil => 8, "b" => 9}
+string key: [{"a" => 8, "b" => 9}, [8, 9]]
+int key: [[8, 0, 9], [8, 9]]
+int nil key: [{nil => 8, 3 => 9}, [8, 9]]
+sym nil key: [{nil => 8, s: 9}, [8, 9]]
+array nil key: [{nil => 8, [1] => 9}, [8, 9]]
+last value: [{"b" => 9}, [8, 9]]
+three: [{nil => 7, "b" => 8, "c" => 9}, [7, 8, 9]]
+receiver swap: [{1 => 8, 2 => 9}, {}, [8, 9]]
+order: [{1 => 8, "b" => 9}, [8, 9], [1, "b", 8, 9]]
+rhs reads: [{nil => "b", "b" => "b"}, ["b", "b"]]
+[8, 9]
+arg of call: {nil => 8, "b" => 9}
+splat: [{nil => 8, "b" => [9, 10]}, [8, 9, 10]]
+float key: [{nil => 8, 1.5 => 9}, [8, 9]]
+object key: [{nil => 8, [1, "a"] => 9}, [8, 9]]
+mixed keys: [{1 => 8, "z" => 3, 5 => 9}, [8, 9]]
+boxed receiver: [{nil => 8, "b" => 9}, [8, 9]]
+boxed array: [[8, 0, 9], [8, 9]]
+mutated key: [{1 => 2, "ab" => 9}, [8, 9]]
+nil array index: TypeError: no implicit conversion from nil to integer

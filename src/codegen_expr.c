@@ -7285,6 +7285,13 @@ static void emit_self_expr(Compiler *c, int id, Buf *b) {
     buf_puts(b, "sp_poly_to_poly_array(self)");
     return;
   }
+  if (nt_int(c->nt, id, "box_self", 0)) {   /* (self of a reopened Time or String, read as a boxed value: bsc_box_self) */
+    const Scope *bs = comp_scope_of(c, id);
+    int str = bs && bs->class_id >= 0 && bs->class_id == comp_core_class(c, CORE_STRING);
+    buf_printf(b, "%s(%s)", !str ? "sp_box_time" : repr_self_handle(c, (int)(bs - c->scopes)) ? "sp_strface_box_h" : "sp_box_str",
+               g_cg.self.self);
+    return;
+  }
   if (repr_self_shared(c, id)) {
     emit_strbuf_slot_read(0, g_cg.self.self, b);
     return;

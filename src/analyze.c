@@ -56428,11 +56428,22 @@ static int arg_never_set(Compiler *c, int n) {
   NodeKind k = nt_kind(c->nt, n);
   return (k == NK_ClassVariableReadNode || nt_is_const_ref_kind(k)) && infer_type(c, n) == TY_UNKNOWN;
 }
+/* `self.class.new(...)` with arguments in a method of the program's Time: self is a Time or one of a subclass, so the
+   class is one of those (with no arguments the class value's own `new` builds it) */
+static int tmcv_self_class_new(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver"), sr = recv >= 0 ? nt_ref(nt, recv, "receiver") : -1;
+  const Scope *s = comp_scope_of(c, id);
+  return is_new_name(nt_str(nt, id, "name")) && nt_ref(nt, id, "arguments") >= 0 && recv >= 0 &&
+         nt_kind(nt, recv) == NK_CallNode && nt_name_is(nt, recv, SYM_CLASS) && nt_ref(nt, recv, "arguments") < 0 &&
+         nt_ref(nt, recv, "block") < 0 && (sr < 0 || nt_kind(nt, sr) == NK_SelfNode) && s && !s->is_cmethod &&
+         s->class_id >= 0 && s->class_id == comp_core_class(c, CORE_TIME) && !self_rebound_at(c, id);
+}
 static int rewrite_time_maker_class_value(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   int n0 = nt->count;
-  static const char *const calls_of[] = { "at", "gm", "local", "mktime", "now", "utc", NULL };
+  static const char *const calls_of[] = { "at", "gm", "local", "mktime", "new", "now", "utc", NULL };
   int *calls = NULL, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
@@ -56440,7 +56451,8 @@ static int rewrite_time_maker_class_value(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
     if (!nm || recv < 0) continue;
-    if (!(is_time_ctor_name(nm))) continue;
+    int self_new = tmcv_self_class_new(c, id);
+    if (!self_new && (is_new_name(nm) || !is_time_ctor_name(nm))) continue;
     NodeKind rk = nt_kind(nt, recv);
     /* (self too: in a class method of Time's that a subclass of the
        program's inherits, packages/time's `self.now`, self is Time or the
@@ -56451,7 +56463,7 @@ static int rewrite_time_maker_class_value(Compiler *c) {
     int args = nt_ref(nt, id, "arguments");
     /* (another class's class method of the name is not self's: self is
        Time or a subclass of it, so no call is left to the dispatch) */
-    int ncc = rk == NK_SelfNode ? 0 : tmcv_cands_taking(c, nm, args);
+    int ncc = rk == NK_SelfNode || self_new ? 0 : tmcv_cands_taking(c, nm, args);
     int shared = rk == NK_GlobalVariableReadNode || rk == NK_ClassVariableReadNode, held = 0;
     if (shared) {   /* (an argument may write it; one that is a Class or was never set fits no Time's) */
       int an = 0, cls = 0; const int *av = nt_call_args(nt, id, &an);
@@ -56473,16 +56485,17 @@ static int rewrite_time_maker_class_value(Compiler *c) {
       scope_local_intern(comp_scope_of(c, id), tname);
       recv = rd;
     }
-    /* (self is Time or a subclass: Time's arm is the last, with no test
+    /* (self, or its class, is Time or a subclass: Time's arm is the last, with no test
        and no else) */
     int tail = -1;
-    if (rk != NK_SelfNode && ncc > 0) {
+    int closed = rk == NK_SelfNode || self_new;
+    if (!closed && ncc > 0) {
       /* Not skipped when another class has the class method (a parser
          rule `at` beside tzinfo's): that class's own answers from the else */
       tail = arysub_new_call(c, id, nt_clone_subtree(nt, recv), nm, args >= 0 ? nt_clone_subtree(nt, args) : -1, -1);
       nt_node_set_int(nt, tail, "tmcv_else", 1);
     }
-    else if (rk != NK_SelfNode) {
+    else if (!closed) {
       /* the NoMethodError CRuby raises for any other class value */
       /* CRuby names a module value as one: `for module Comparable` */
       char msg[96], mmsg[96];
@@ -56526,12 +56539,16 @@ static int rewrite_time_maker_class_value(Compiler *c) {
     /* each Time subclass's, ahead of Time's: its instance, made of Time's */
     for (int k = 0; k < c->nclasses; k++) {
       if (!comp_ary_is_time(c, k) || !c->classes[k].name || sp_streq(c->classes[k].name, "Time")) continue;
-      if (tmcv_sub_owns_maker(c, id, k, nm)) continue;
+      if (!self_new && tmcv_sub_owns_maker(c, id, k, nm)) continue;
       const char *rn = class_ruby_name(c, k);
       if (!rn) continue;
       int kc = tmcv_class_read(c, id, k);
       int eq = arysub_new_call(c, id, nt_clone_subtree(nt, recv), "==", arysub_args(c, id, &kc, 1), -1);
-      tail = tmcv_if(c, id, eq, tmcv_sub_arm(c, id, k, nm, args), tail);
+      /* (`new` as the call written on the class is, by its own initialize where it has one) */
+      int arm = self_new && cplan_hook_target(c, id, k, "initialize", NULL) >= 0
+                         ? arysub_new_call(c, id, tmcv_class_read(c, id, k), nm, nt_clone_subtree(nt, args), -1)
+                         : tmcv_sub_arm(c, id, k, nm, args);
+      tail = tmcv_if(c, id, eq, arm, tail);
     }
     long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
     int body = tmcv_node(c, "StatementsNode", id);

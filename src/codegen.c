@@ -19498,6 +19498,12 @@ static void emit_obj_to_str_bridge(Compiler *c, Buf *b) {
 }
 /* See codegen_internal.h. */
 int obj_root_display_scope(Compiler *c, int site, int k, int inspect) {
+  /* (a class below a builtin that answers the name ahead of Object, `class A < Array`, takes the builtin's) */
+  if (k >= 0 && builtin_id_below_object_answers(class_builtin_parent(c, k), inspect ? "inspect" : "to_s")) return -1;
+  return obj_root_display_reached(c, site, k, inspect);
+}
+/* See codegen_internal.h. */
+int obj_root_display_reached(Compiler *c, int site, int k, int inspect) {
   int oc = comp_core_class(c, CORE_OBJECT);
   if (oc < 0 || k == oc || k < 0 || comp_ty_value_obj(c, ty_object(k))) return -1;
   int def = -1;

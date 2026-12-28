@@ -1495,6 +1495,10 @@ int display_method_scope(Compiler *c, int site, int cid, int want_inspect, int *
    parameters). Asked at node site, the displayed value, or -1 for the
    display dispatcher (emit_display_overrides), which no call stands behind. */
 int obj_root_display_scope(Compiler *c, int site, int k, int inspect);
+/* obj_root_display_scope, also for a class below a builtin that answers the
+   name first: the class's display goes past its own methods to Object's or
+   to that builtin's, so only the boxed render gives it */
+int obj_root_display_reached(Compiler *c, int site, int k, int inspect);
 const char *obj_str_cname(Compiler *c, int site, int cid, int want_inspect);
 int obj_str_undef(Compiler *c, int site, int cid, int want_inspect);
 void emit_nomethod_raise(Compiler *c, int obj, int argc, const int *argv, const char *name, const char *dflt, const char *same, Buf *b);

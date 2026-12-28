@@ -21641,7 +21641,7 @@ KernelFn cplan_kernel_block_given(Compiler *c, int id, int iec, int emc) {
   int recv = nt_ref(nt, id, "receiver");
   if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return KF_NONE;
   if (cplan_builtin_call(c, id) || nt_int(nt, id, "node_bi", 0) > 0) return KF_ALL;
-  if (nt_str(nt, id, "vis_enforce")) return KF_MISS;
+  if (nt_vis_enforce(nt, id)) return KF_MISS;
   /* (the arm of a split Kernel call that runs on the subclasses with a method of the name, or its undef, alone:
      desugar_bare_kernel_split, desugar_dynamic_send) */
   if (recv >= 0 && (nt_int(nt, id, "bare_kernel_split", 0) || nt_ref(nt, id, "dsend_kernel_guard") >= 0)) return KF_MISS;

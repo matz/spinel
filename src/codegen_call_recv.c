@@ -13364,6 +13364,8 @@ static int emit_object_undef_raise(Compiler *c, int id, Buf *b, const NodeTable 
                                    const char *name, int recv, TyKind rt, int cid, int argc) {
   int und = cplan_undef_at(c, id, cid, name);
   if (!(und > 0 || (und < 0 && cplan_undef_stops(c, id, cid, name)))) return 0;
+  /* (a subclass has the name again: the dispatch over those, which raises for the others) */
+  if (cplan_subclass_dispatch(c, id, cid, name)) return 0;
   if (nt_kind(nt, recv) == NK_SelfNode && call_misses_enum_each(c, id))
     return emit_unresolved_call(c, id, b);
   TyKind ret_ty = repr_as_ty(c, id);

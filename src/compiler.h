@@ -2215,6 +2215,8 @@ typedef struct {
   /* the operand-order record (order_plan.c): per operand list, where each
      operand is evaluated; built by the analysis phase operand_order */
   struct OrderFacts *order;
+  /* per-Compiler analysis-utility caches (analyze_util.c; freed in analyze_util_caches_free) */
+  struct AnUtilCaches *an_util;
   /* per class, whether its class object can be a value
      (comp_class_may_be_value), built for the node and class counts kept */
   unsigned char *cls_value;
@@ -2713,7 +2715,7 @@ void codegen_caches_free(const Compiler *c);       /* codegen.c */
 void codegen_call_caches_free(const Compiler *c);  /* codegen_call.c */
 void codegen_poly_plan_caches_free(const Compiler *c); /* codegen_poly_plan.c */
 void analyze_cls_caches_free(Compiler *c);         /* analyze_cls.c */
-void analyze_util_caches_free(const Compiler *c);  /* analyze_util.c */
+void analyze_util_caches_free(Compiler *c);        /* analyze_util.c */
 void an_new_call_idx_free(Compiler *c);            /* analyze_pass.c */
 void codegen_stmt_caches_free(void);               /* codegen_stmt.c */
 /* Is `name` one of the n strings in `list`? (0 for a NULL name) */

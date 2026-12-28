@@ -22444,10 +22444,11 @@ static void dsend_pick_literal_candidates(Compiler *c, NodeTable *nt, DsendSite 
 
 /* May a literal `method` the program spells be the name of a send only the run knows? Not where it is the name a send
    is written with, or the key a Hash is asked for (`opts.fetch(:method, :post)`, a form's): neither call hands it on.
+   A send the program defines may, as may a block that takes the key missed, fetch's or for `[]` the Hash's own.
    A key written in a Hash may be: `attrs.each { |k, v| send(k, v) }`. */
 static int dsend_spells_method(Compiler *c) {
   static const NodeKind kinds[] = { NK_SymbolNode, NK_StringNode };
-  static const char *const keyed[] = { "fetch", "delete", "key?", "has_key?", "include?", "member?", "[]", NULL };
+  static const char *const keyed[] = { "fetch", "delete", "key?", "has_key?", "include?", "member?", NULL };
   const NodeTable *nt = c->nt;
   const int *par = NULL;
   int hc = comp_core_class(c, CORE_HASH);
@@ -22463,8 +22464,12 @@ static int dsend_spells_method(Compiler *c) {
       const int *av = call >= 0 && nt_kind(nt, call) == NK_CallNode ? nt_call_args(nt, call, &n) : NULL;
       const char *cn = av ? nt_str(nt, call, "name") : NULL;
       if (!cn || n < 1 || av[0] != id) return 1;
-      if (is_send_family(cn)) continue;
       int r = nt_ref(nt, call, "receiver"), key = 0;
+      if (is_send_family(cn)) {
+        if (send_family_user_answers(c, call, r, cn)) return 1;
+        continue;
+      }
+      if (nt_ref(nt, call, "block") >= 0) return 1;
       for (int i = 0; keyed[i] && !key; i++) key = sp_streq(cn, keyed[i]);
       if (!key || r < 0 || !ty_is_hash(infer_type(c, r)) || (hc >= 0 && call_target(c, call, hc, cn, 0, NULL) >= 0)) return 1;
     }

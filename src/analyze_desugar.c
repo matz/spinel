@@ -7555,7 +7555,10 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
       }
       /* ...and on a builtin with constants of its own (Process::WUNTRACED, Float::INFINITY, File::SEPARATOR), those
          the compiler knows, each arm answered as the literal form is: one the builtin lacks answers false */
-      const char *brn = nt_kind(nt, recv) == NK_ConstantReadNode && rci < 0 ? nt_str(nt, recv, "name") : NULL;
+      const char *brn = nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
+      /* (one the program opens again keeps them; its own module of the name, under another, has none) */
+      if (brn && rci >= 0 && (rci >= c->nclasses || c->classes[rci].enclosing_class >= 0 || !sp_streq(c->classes[rci].name, brn)))
+        brn = NULL;
       if (brn && (sp_streq(brn, "Float") || sp_streq(brn, "Math") || sp_streq(brn, "Regexp") ||
                   sp_streq(brn, "Complex") || sp_streq(brn, "File") || sp_streq(brn, "IO") || sp_streq(brn, "Process"))) {
         int ns = 0; while (builtin_scoped_const_name_at(ns)) ns++;
@@ -72643,6 +72646,9 @@ int desugar_dynamic_const_get(Compiler *c) {
        `Cable::Socket`): taken by its leaf, the other module's table answered it */
     if (g < 0 && nt_kind(nt, recv) == NK_ConstantReadNode && is_builtin_toplevel_const(mn)) continue;
     const char *key = g >= 0 ? q.names.key[g] : mn;
+    /* a builtin class or module the program opens again has its own constants too, which a table of the bodies
+       lacks: desugar_dynamic_const_get_arms has both, for a call without the inherit flag */
+    if (an == 1 && g >= 0 && !strstr(key, "::") && is_builtin_toplevel_const(key)) continue;
     int first = -1;
     if (g >= 0)
       for (int m = q.head[g]; m >= 0 && first < 0; m = q.next[m]) { if (class_def_body(nt, m) >= 0) first = m; }

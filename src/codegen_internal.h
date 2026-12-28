@@ -3577,7 +3577,14 @@ void view_unwind(ViewMark mark);   /* back to a view_mark(): views, arm contexts
 int emit_op_ivar_reflection(Compiler *c, const BopCtx *x, Buf *b);
 /* CRuby's NameError for `sym`, a literal name that is no instance variable
    name (ivar_name_ok): `sp_raise_cls(...)`, a statement-free expression */
-void emit_ivar_name_error(Compiler *c, Buf *b, const char *sym, int arg);
+/* the raise alone; with the box text recv, NameError#receiver is it */
+void emit_ivar_name_error(Compiler *c, Buf *b, const char *sym, int arg, const char *recv);
+/* the object of class cid held in C pointer `ptr`, boxed for an error's #receiver (nil for a by-value one, which has
+   no identity to answer) */
+void emit_held_obj_box(Compiler *c, int cid, const char *ptr, Buf *b);
+/* a call on recv (-1: none written) whose literal name argv[0] is no ivar's: the receiver and the other arguments
+   run, then the NameError; tail is the dead value after it */
+void emit_ivar_bad_name_call(Compiler *c, int recv, const int *argv, int argc, const char *sym, const char *tail, Buf *b);
 const char *ivar_raise_tail(Compiler *c, int id);   /* that raise's dead value, in the call's C form */
 int emit_exc_ivar_call(Compiler *c, int id, const char *name, int recv, Buf *b);
 /* The concurrency handles' row emitters (codegen_call_concurrency.c) */

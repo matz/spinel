@@ -33224,7 +33224,17 @@ int cplan_send_row(Compiler *c, int cls, const char *name, int singleton, CplanS
   int builtin = 0;
   if (singleton) comp_resolve_cm_alias_ex(c, cls, name, &builtin);
   else comp_resolve_alias_ex(c, cls, name, NULL, &builtin);
-  int answers = mi >= 0 || ml.kind == ML_ATTR || guarded || builtin;
+  /* A `class << self` attr_accessor's reader or writer, which send_definition does not find: the site reads it, unless
+     a def of a class nearer to cls comes first. */
+  int sg = 0;
+  if (singleton) {
+    const char *wb = setter_base(name);
+    for (int k = cls; k >= 0 && !sg; k = c->classes[k].parent) {
+      sg = wb ? comp_is_sg_writer(&c->classes[k], wb) : comp_is_sg_reader(&c->classes[k], name);
+      if (mi >= 0 && k == ml.def_class) break;
+    }
+  }
+  int answers = mi >= 0 || ml.kind == ML_ATTR || guarded || builtin || sg;
   if (!row) { mtab_leave(c); return answers; }
   int vis = cplan_method_vis(c, -1, cls, name, singleton ? CPV_CMETHOD : 0, NULL);
   int undef = !singleton && cplan_undefined(c, cls, 0, name);
@@ -33233,7 +33243,7 @@ int cplan_send_row(Compiler *c, int cls, const char *name, int singleton, CplanS
   *row = (CplanSendRow){ .mi = -1, .vis = vis, .guarded = guarded };
   if (!singleton && send_row_removed(c, cls, name)) row->kind = CP_SEND_SITE;
   else if (undef && !guarded) row->kind = CP_SEND_NONE;
-  else if (builtin) row->kind = CP_SEND_SITE;
+  else if (builtin || sg) row->kind = CP_SEND_SITE;
   else if (ml.kind == ML_ATTR) {
     row->kind = CP_SEND_ATTR;
     row->writer = writer;

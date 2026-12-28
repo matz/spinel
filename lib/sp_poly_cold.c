@@ -23817,14 +23817,6 @@ static SP_NOINLINE SP_COLD void sp_kernel_array_bad(sp_RbVal x, sp_RbVal a, cons
   const char *cn = sp_poly_class_name(x);
   sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Array (%s#%s gives %s)", cn, cn, m, sp_poly_class_name(a)));
 }
-/* Kernel#Array of a boxed value, answered boxed: an Array of any element
-   kind is the same object, as CRuby's Array(arr) is; anything else is the
-   conversion sp_kernel_array makes */
-sp_RbVal sp_kernel_array_v(sp_RbVal x) {
-  x = sp_arr_res(x);
-  if (x.tag == SP_TAG_OBJ && x.v.p && sp_poly_is_array_kind(x.cls_id)) return x;
-  return sp_box_poly_array(sp_kernel_array(x));
-}
 int sp_md_array_own, sp_io_array_own;
 /* Whether the program gives v's class a to_a: the hook's answer to a value with no payload */
 static int sp_poly_cls_has_to_a(sp_RbVal v) {
@@ -23832,73 +23824,66 @@ static int sp_poly_cls_has_to_a(sp_RbVal v) {
   return cls >= 0 && sp_obj_to_a_fn && sp_obj_to_a_fn((sp_RbVal){ .tag = SP_TAG_OBJ, .cls_id = cls }).tag == SP_TAG_BOOL;
 }
 /* Kernel#Array of an instance of a builtin's subclass by the class's own to_ary, then its own to_a, whose nil
-   makes [x]: NULL where neither answers, for the builtin's conversion */
-static sp_PolyArray *sp_kernel_array_own(sp_RbVal x) {
+   makes [x]: returns 1 with *out set to the Array (preserving typed Array identity), or 0 where neither answers. */
+static int sp_kernel_array_own_v(sp_RbVal x, sp_RbVal *out) {
   SP_GC_ROOT_RBVAL(x);
   sp_RbVal a = sp_poly_to_ary_cls(x) >= 0 ? sp_obj_to_ary_fn(x) : sp_box_nil();
   const char *m = "to_ary";
   if (a.tag == SP_TAG_NIL) {
-    if (!sp_poly_cls_has_to_a(x)) return NULL;
+    if (!sp_poly_cls_has_to_a(x)) return 0;
     m = "to_a";
     a = sp_obj_to_a_fn(x);
     if (a.tag == SP_TAG_NIL) {
       sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
       sp_PolyArray_push(r, x);
-      return r;
+      *out = sp_box_poly_array(r);
+      return 1;
     }
   }
   if (!(a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id))) sp_kernel_array_bad(x, a, m);
-  return sp_poly_to_poly_array(a);
+  *out = a;
+  return 1;
 }
-sp_PolyArray *sp_kernel_array(sp_RbVal x) { x = sp_arr_res(x);
-  if (x.tag == SP_TAG_NIL) return sp_PolyArray_new();
+/* Kernel#Array of a boxed value, answered boxed: an Array of any element
+   kind — whether passed in directly or returned by #to_ary/#to_a — is
+   returned as the same object, preserving identity as CRuby's Array() does. */
+sp_RbVal sp_kernel_array_v(sp_RbVal x) { x = sp_arr_res(x);
+  if (x.tag == SP_TAG_NIL) return sp_box_poly_array(sp_PolyArray_new());
+  SP_GC_ROOT_RBVAL(x);
   if (x.tag == SP_TAG_OBJ) {
     if (x.cls_id == SP_BUILTIN_TIME && x.v.p) {
-      SP_GC_ROOT_RBVAL(x);
-      sp_PolyArray *own = sp_kernel_array_own(x);
-      return own ? own : sp_poly_to_poly_array(sp_splat_to_array(x));
+      sp_RbVal own;
+      return sp_kernel_array_own_v(x, &own) ? own : sp_splat_to_array(x);
     }
     if (sp_io_array_own && x.v.p &&
         ((x.cls_id == SP_BUILTIN_DIR && (sp_io_array_own & 4)) ||
          (sp_poly_io_lines_p(x) && ((sp_io_array_own & 2) || ((sp_io_array_own & 1) && sp_poly_io_owns(x))))))
       sp_raise_cls("NotImplementedError", sp_sprintf("Array() of a %s does not call the program's to_ary or to_a", sp_poly_class_name(x)));
     { sp_PolyArray *hi = sp_poly_handle_items(x);
-      if (hi) return hi; }
+      if (hi) return sp_box_poly_array(hi); }
     if (x.cls_id == SP_BUILTIN_MATCHDATA && x.v.p && sp_md_array_own != 2) {
       if (sp_md_array_own) sp_raise_cls("NotImplementedError", "Array() of a MatchData does not call the program's to_ary or to_a");
-      return sp_MatchData_to_a((sp_MatchData *)x.v.p);
+      return sp_box_poly_array(sp_MatchData_to_a((sp_MatchData *)x.v.p));
     }
-    /* An existing poly array is returned as-is, preserving object identity as
-       CRuby's Array(arr) does. A typed array cannot be returned directly (the
-       result is a poly array), so its elements are copied. */
-    if (x.cls_id == SP_BUILTIN_POLY_ARRAY) return (sp_PolyArray *)x.v.p;
-    if (x.cls_id == SP_BUILTIN_INT_ARRAY || x.cls_id == SP_BUILTIN_STR_ARRAY ||
-        x.cls_id == SP_BUILTIN_FLT_ARRAY || x.cls_id == SP_BUILTIN_PTR_ARRAY) {
-      sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
-      sp_int n = sp_poly_arr_len(x);
-      for (sp_int i = 0; i < n; i++) sp_PolyArray_push(r, sp_poly_arr_get(x, i));
-      return r;
-    }
+    /* An existing array of any kind is returned as-is, preserving object
+       identity as CRuby's Array(arr) does. */
+    if (x.v.p && sp_poly_is_array_kind(x.cls_id)) return x;
     /* Array(hash) is the pair list and Array(range) enumerates -- the answers
        the statically-typed arm gives; through an untyped parameter the hash
        was wrapped whole instead (#4187). */
     if (sp_poly_is_hash_kind(x.cls_id) ||
         x.cls_id == SP_BUILTIN_RANGE || x.cls_id == SP_BUILTIN_STR_RANGE) {
       if (x.v.p) {
-        SP_GC_ROOT_RBVAL(x);
-        sp_PolyArray *own = sp_kernel_array_own(x);
-        if (own) return own;
+        sp_RbVal own;
+        if (sp_kernel_array_own_v(x, &own)) return own;
       }
-      return sp_enum_items_from(x);
+      return sp_box_poly_array(sp_enum_items_from(x));
     }
   }
   /* A USER object is asked for #to_ary, then #to_a, before being wrapped --
-     the same order the statically-typed arm uses (#3721). The static arm only
-     runs when the call site can see the class; an argument arriving through
-     an untyped parameter reached here and was silently wrapped instead, so
-     one object answered two different arrays depending on the route (#4187).
-     A poly-array answer is returned as itself (identity, as CRuby returns
-     to_ary's array); a typed one materializes, as the array cases above do. */
+     the same order the statically-typed arm uses (#3721). Returning the
+     converter's Array value directly preserves identity even when it is a
+     typed array; sp_kernel_array materializes to sp_PolyArray when needed. */
   if (x.tag == SP_TAG_OBJ && x.v.p && (x.cls_id >= 0 || sp_poly_to_ary_cls(x) >= 0 || sp_poly_cls_has_to_a(x))) {
     sp_RbVal a = sp_box_nil();
     if (sp_obj_to_ary_fn) a = sp_obj_to_ary_fn(x);
@@ -23910,11 +23895,14 @@ sp_PolyArray *sp_kernel_array(sp_RbVal x) { x = sp_arr_res(x);
       if (a.tag != SP_TAG_NIL && !(a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id))) sp_kernel_array_bad(x, a, "to_a");
     }
     if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id))
-      return sp_poly_to_poly_array(a);
+      return a;
   }
   sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
   sp_PolyArray_push(r, x);
-  return r;
+  return sp_box_poly_array(r);
+}
+sp_PolyArray *sp_kernel_array(sp_RbVal x) {
+  return sp_poly_to_poly_array(sp_kernel_array_v(x));
 }
 SP_NOINLINE SP_COLD void sp_PolyArray_set_cold(sp_PolyArray *a, sp_int i, sp_RbVal v) { if (!a) return; sp_gc_wb((void*)a); if (a->frozen) { sp_raise_frozen_array_at(a, SP_BUILTIN_POLY_ARRAY); return; } sp_int orig=i; if (i < 0) i += a->len; if (i < 0) sp_raise_cls("IndexError", sp_sprintf("index %lld too small for array; minimum: %lld",(long long)orig,(long long)-a->len)); if (i > a->len) { /* a gap fills with nil, as in every typed array (#3615) */ sp_RbVal _nil = sp_box_nil(); while (a->len < i) sp_PolyArray_push(a, _nil); } if (i == a->len) { sp_PolyArray_push(a, v); return; } a->data[i] = v; }
 sp_PolyArray *sp_PolyArray_slice(sp_PolyArray *a, sp_int start, sp_int len) {

@@ -5665,12 +5665,31 @@ static TyKind kconv_hash_kind(Compiler *c, int id, int arg) {
   /* an object answers through its own #to_hash (#3721) */
   if (ty_is_object(at)) {
     int hci2 = ty_object_class(at), hmi = cplan_implied_target(c, id, arg, hci2, "to_hash", 0, NULL);
-    if (hmi >= 0) return cplan_hash_conv_at_run(c, hmi) ? TY_POLY : (TyKind)c->scopes[hmi].ret;
+    if (hmi >= 0) {
+      if (cplan_hash_conv_at_run(c, hmi) || cplan_conv_by_hook(c, id, arg, hci2, "to_hash")) return TY_POLY;
+      return (TyKind)c->scopes[hmi].ret;
+    }
   }
   if (at == TY_POLY || cplan_hash_conv_roots(c, id, arg, at)) return TY_POLY;   /* nil-or-hash decided at runtime */
   return TY_POLY_POLY_HASH;                      /* Hash(nil) / Hash([]) -> {} */
 }
 
+/* What Kernel#Array answers for a typed object of class aci when it has a
+   #to_ary or #to_a target; TY_UNKNOWN if neither exists. When the hook is
+   guarded (taken away or possibly absent), returns TY_POLY so codegen emits
+   sp_kernel_array_v and preserves typed Array identity while the hook is live;
+   other runtime fallbacks (non-Array return, parameters, conditional def)
+   return TY_POLY_ARRAY for sp_kernel_array. */
+static TyKind kconv_array_obj_kind(Compiler *c, int id, int arg, int aci) {
+  const char *anm = "to_ary";
+  int ami = cplan_implied_target(c, id, arg, aci, anm, 0, NULL);
+  if (ami < 0) { anm = "to_a"; ami = cplan_implied_target(c, id, arg, aci, anm, 0, NULL); }
+  if (ami < 0) return TY_UNKNOWN;
+  if (cplan_conv_by_hook(c, id, arg, aci, anm)) return TY_POLY;
+  TyKind r = (TyKind)c->scopes[ami].ret;
+  int cnd = c->scopes[ami].def_node >= 0 && nt_int(c->nt, c->scopes[ami].def_node, "cond_conv_read", -1) >= 0;
+  return c->scopes[ami].nparams == 0 && ty_is_array(r) && !cnd ? r : TY_POLY_ARRAY;
+}
 
 /* The type of call id where the plan answers the slot of ci's `class <<
    self` accessor (cplan_sg_accessor); 0 for a call that runs a method. An
@@ -10570,12 +10589,8 @@ static int infer_kernel_conv_recv(Compiler *c, int id, const NodeTable *nt, cons
           if (kat == TY_STRING) { *out = TY_STR_ARRAY; return 1; }
           /* an object answers through its own to_ary/to_a (#3721) */
           if (ty_is_object(kat)) {
-            int aci = ty_object_class(kat), ami = cplan_implied_target(c, id, argv[0], aci, "to_ary", 0, NULL);
-            if (ami < 0) ami = cplan_implied_target(c, id, argv[0], aci, "to_a", 0, NULL);
-            if (ami >= 0) {
-              *out = c->scopes[ami].def_node >= 0 && nt_int(nt, c->scopes[ami].def_node, "cond_conv_read", -1) >= 0 ? TY_POLY_ARRAY : (TyKind)c->scopes[ami].ret;
-              return 1;
-            }
+            TyKind kr = kconv_array_obj_kind(c, id, argv[0], ty_object_class(kat));
+            if (kr != TY_UNKNOWN) { *out = kr; return 1; }
           }
         }
       }
@@ -10758,17 +10773,8 @@ static int infer_kernel_bare(Compiler *c, int id, const NodeTable *nt, const cha
     if (ty_is_array(at)) { *out = at; return 1; }
     /* an object answers through its own to_ary/to_a (#3721) */
     if (ty_is_object(at)) {
-      int aci2 = ty_object_class(at), ami2 = cplan_implied_target(c, id, argv[0], aci2, "to_ary", 0, NULL);
-      if (ami2 < 0) ami2 = cplan_implied_target(c, id, argv[0], aci2, "to_a", 0, NULL);
-      /* an answer that is no Array is the conversion's TypeError (or to_a's
-         turn, for nil): the call is an Array whatever the method's type says.
-         (a method with a parameter is called by the runtime's hook: a poly Array) */
-      if (ami2 >= 0) {
-        TyKind r = (TyKind)c->scopes[ami2].ret;
-        int cnd = c->scopes[ami2].def_node >= 0 && nt_int(nt, c->scopes[ami2].def_node, "cond_conv_read", -1) >= 0;   /* (the hook's, which may keep the object) */
-        *out = c->scopes[ami2].nparams == 0 && ty_is_array(r) && !cnd ? r : TY_POLY_ARRAY;
-        return 1;
-      }
+      TyKind kr = kconv_array_obj_kind(c, id, argv[0], ty_object_class(at));
+      if (kr != TY_UNKNOWN) { *out = kr; return 1; }
     }
     if (at == TY_INT)    { *out = TY_INT_ARRAY; return 1; }    /* Array(int)   -> [int]   */
     if (at == TY_FLOAT)  { *out = TY_FLOAT_ARRAY; return 1; }  /* Array(float) -> [float] */

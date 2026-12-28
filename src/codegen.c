@@ -17379,64 +17379,6 @@ int obj_each_elems_text(Compiler *c, int cid, const char *v, char *out, size_t c
 static int obj_to_a_builtin_reopen(Compiler *c, int i) {
   return is_builtin_reopen(c->classes[i].name) && !comp_class_in_namespace(c, i);
 }
-/* The program's method_missing that answers a to_a call on class cid with
-   no to_a of its own, in a shape the hook calls with the name alone
-   (cplan_to_a_method_missing); -1 for none. */
-static int obj_to_a_mm(Compiler *c, int cid) {
-  /* (a Hash, Range or Time subclass has the builtin's to_a, so its method_missing is not asked unless it undefines to_a) */
-  const ClassInfo *ci = &c->classes[cid];
-  if ((ci->ary_hash || ci->ary_range || ci->ary_time) && !cplan_undefined(c, cid, 0, "to_a")) return -1;
-  return cplan_to_a_method_missing(c, cid);
-}
-/* The boxed call of that method_missing (obj_to_a_mm) with :to_a on the
-   object `obj` (a pointer), into b */
-static void obj_to_a_mm_call(Compiler *c, int mm, const char *obj, Buf *b) {
-  Scope *m = &c->scopes[mm];
-  LocalVar *p0 = scope_local(m, m->pnames[0]);
-  int sym = comp_sym_intern(c, "to_a");
-  char callx[512], nm[64];
-  if (p0->type == TY_SYMBOL) snprintf(nm, sizeof nm, "((sp_sym)%d)", sym);
-  else snprintf(nm, sizeof nm, "sp_box_sym((sp_sym)%d)", sym);
-  snprintf(callx, sizeof callx, "%s((sp_%s *)%s, %s%s)", mc_method(c, m),
-           c->classes[m->class_id].c_name, obj, nm, m->rest_idx == 1 ? ", sp_PolyArray_new()" : "");
-  emit_boxed_ret_call(c, m, callx, b);
-}
-/* The question CRuby asks first, `respond_to_missing?(:to_a, true)`, where class cid defines one
-   (cplan_to_a_respond_to_missing): a false answer is no to_a at all, and method_missing is not called */
-static void obj_to_a_mm_ask(Compiler *c, int cid, Buf *b) {
-  int lo, hi, q = cplan_to_a_respond_to_missing(c, cid, &lo, &hi);
-  if (q == -1) return;
-  if (q == -2) {
-    buf_puts(b, "      sp_raise_cls(\"NotImplementedError\", \"a conversion by to_a that asks a respond_to_missing? of this shape\");\n");
-    return;
-  }
-  if (lo > 2 || (hi >= 0 && hi < 2)) {
-    buf_printf(b, "      sp_arity_check(2, %d, %d, NULL);\n", lo, hi);
-    return;
-  }
-  Scope *m = &c->scopes[q];
-  int sym = comp_sym_intern(c, "to_a"), fixed = m->rest_idx >= 0 ? m->rest_idx : m->nparams;
-  Buf call; memset(&call, 0, sizeof call);
-  ScopeAbi abi = repr_scope_abi(c, q);
-  buf_printf(&call, "%s(", mc_method(c, m));
-  if (abi.takes_self && (m->class_id < 0 || repr_self_boxed(c, q))) buf_puts(&call, "v, ");
-  else if (abi.takes_self) buf_printf(&call, "(sp_%s *)v.v.p, ", c->classes[m->class_id].c_name);
-  if (fixed > 0) buf_printf(&call, scope_local(m, m->pnames[0])->type == TY_SYMBOL ? "((sp_sym)%d)" : "sp_box_sym((sp_sym)%d)", sym);
-  if (fixed > 1) buf_puts(&call, scope_local(m, m->pnames[1])->type == TY_BOOL ? ", 1" : ", sp_box_bool(1)");
-  if (m->rest_idx >= 0) {
-    buf_puts(b, "      sp_PolyArray *_qr = sp_PolyArray_new(); SP_GC_ROOT(_qr);");
-    if (fixed < 1) buf_printf(b, " sp_PolyArray_push(_qr, sp_box_sym((sp_sym)%d));", sym);
-    if (fixed < 2) buf_puts(b, " sp_PolyArray_push(_qr, sp_box_bool(1));");
-    buf_puts(b, "\n");
-    buf_puts(&call, fixed ? ", _qr" : "_qr");
-  }
-  if (abi.has_blk_param) buf_puts(&call, ", NULL");
-  buf_puts(&call, ")");
-  buf_puts(b, "      if (!sp_poly_truthy(");
-  emit_boxed_ret_call(c, m, call.p, b);
-  buf_puts(b, ")) return sp_box_nil();\n");
-  free(call.p);
-}
 /* The classes the element hooks below (sp_obj_to_a, sp_obj_each_a,
    sp_obj_each_gen) have no arm for: one with no instances, and a native class
    (its struct is the package's) unless its #each and Enumerable are Ruby code
@@ -17453,7 +17395,7 @@ int obj_to_a_any(Compiler *c, int host, int op) {
     if (obj_to_a_builtin_reopen(c, i)) continue;
     char msg[512];
     CplanClassHook h = cplan_to_a_hook(c, host, op, i, msg, sizeof msg);
-    if (h.mi >= 0 || msg[0] || obj_to_a_reader(c, i) >= 0 || cplan_struct_to_a_members(c, i) || obj_to_a_mm(c, i) >= 0) return 1;
+    if (h.mi >= 0 || msg[0] || obj_to_a_reader(c, i) >= 0 || cplan_struct_to_a_members(c, i) || cplan_conv_mm_helper(c, i, "to_a").mi >= 0) return 1;
   }
   return 0;
 }
@@ -17495,6 +17437,12 @@ static void emit_conv_row_call(Compiler *c, CplanClassHook h, Buf *b) {
                 c->classes[h.def_class].c_name);
   emit_zero_arg_boxed_call(c, h.mi, self, b);
 }
+/* The answer of class helper mm (cplan_conv_mm_helper), which asks the program's method_missing for the conversion */
+static void emit_conv_mm_answer(Compiler *c, CplanClassHook mm, const char *asked, Buf *b) {
+  buf_printf(b, "if (!v.v.p) return %s; sp_RbVal _mr = ", asked);
+  emit_conv_row_call(c, mm, b);
+  buf_printf(b, "; if (_mr.tag == SP_TAG_SYM && _mr.v.i == %d) return sp_box_nil(); return _mr; ", comp_sym_intern(c, "__mmc_none"));
+}
 /* emit_conv_row_live for the switch of #to_a or #to_ary, whose row for a class with no such method asks the program's
    method_missing (desugar_conv_method_missing). A def that has not run yet, or that a remove took away, leaves the
    #to_a of Enumerable or of the builtin (the runtime's own, for nil) in its place; an undef leaves none. `asked`
@@ -17521,11 +17469,7 @@ static void emit_conv_row_mm(Compiler *c, int i, const char *name, const char *a
     if (undef) buf_puts(b, "} ");
   }
   if (undef || (below.mi < 0 && !builtin)) {
-    if (mm.mi >= 0) {
-      buf_printf(b, "if (!v.v.p) return %s; sp_RbVal _mr = ", asked);
-      emit_conv_row_call(c, mm, b);
-      buf_printf(b, "; if (_mr.tag == SP_TAG_SYM && _mr.v.i == %d) return sp_box_nil(); return _mr; ", comp_sym_intern(c, "__mmc_none"));
-    }
+    if (mm.mi >= 0) emit_conv_mm_answer(c, mm, asked, b);
     else buf_puts(b, "return sp_box_nil(); ");
   }
   buf_puts(b, "} ");
@@ -17551,18 +17495,6 @@ static void emit_members_arm(Compiler *c, int i, const char *ask, Buf *b) {
 /* (a value with no payload asks whether its class has an arm: sp_poly_cls_has_to_a) */
 static void emit_obj_to_a_dispatch(Compiler *c, Buf *b) {
   if (obj_to_a_any(c, -1, -1)) {
-    /* (the guarded bodies of the method_missing arms below) */
-    for (int i = 0; i < c->nclasses; i++) {
-      ClassInfo *ci = &c->classes[i];
-      if (enum_hook_skips(c, i) || obj_to_a_builtin_reopen(c, i)) continue;
-      char msg[512];
-      CplanClassHook h = cplan_to_a_hook(c, -1, -1, i, msg, sizeof msg);
-      int mm = h.mi < 0 && obj_to_a_reader(c, i) < 0 && !msg[0] && !cplan_struct_to_a_members(c, i) ? obj_to_a_mm(c, i) : -1;
-      if (mm < 0) continue;
-      buf_printf(b, "static void sp_obj_to_a_mm_%d(void *ctx) {\n  sp_RbVal *r = (sp_RbVal *)ctx;\n  *r = ", i);
-      obj_to_a_mm_call(c, mm, "r->v.p", b);
-      buf_puts(b, ";\n}\n");
-    }
     buf_puts(b, "static sp_RbVal sp_obj_to_a(sp_RbVal v) {\n");
     emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "v");
     emit_hook_cls_switch(c, b);
@@ -17579,18 +17511,12 @@ static void emit_obj_to_a_dispatch(Compiler *c, Buf *b) {
           continue;
         }
         int j = obj_to_a_reader(c, i);
-        int mm = j < 0 && !msg[0] ? obj_to_a_mm(c, i) : -1;
-        if (mm >= 0) {
-          /* no to_a of its own: the program's method_missing answers it,
-             and a NoMethodError out of it (its `super`) is no to_a at all,
-             as CRuby's rb_check_funcall swallows it: the value spreads as
-             itself */
-          buf_printf(b, "    case %d: {\n      if (!v.v.p) return sp_box_bool(1);\n", i);
-          obj_to_a_mm_ask(c, i, b);
-          buf_printf(b, "      sp_RbVal _r = v; SP_GC_ROOT_RBVAL(_r); sp_exc_guard_state _st;\n"
-                        "      if (sp_exc_call_guarded(sp_obj_to_a_mm_%d, &_r, &_st)) {\n"
-                        "        if (!_st.stack_overflow && _st.uw_kind == SP_UNWIND_NONE && _st.cls && sp_exc_cls_matches(_st.cls, \"NoMethodError\")) return sp_box_nil();\n"
-                        "        sp_exc_replay(&_st);\n      }\n      return _r;\n    }\n", i);
+        CplanClassHook mm = j < 0 && !msg[0] ? cplan_conv_mm_helper(c, i, "to_a") : (CplanClassHook){ -1, -1 };
+        if (mm.mi >= 0) {
+          /* no to_a of its own: the program's method_missing answers it */
+          buf_printf(b, "    case %d: { ", i);
+          emit_conv_mm_answer(c, mm, "sp_box_bool(1)", b);
+          buf_puts(b, "}\n");
           continue;
         }
         if (j < 0) {
@@ -18971,10 +18897,31 @@ static void emit_kconv_row(Compiler *c, int i, int w, int *rows, Buf *b) {
   emit_kconv_answer(c, tmi, call.p, b);
   free(call.p);
 }
+/* The program's answer whether class i responds to a conversion it has no method for (cplan_conv_mm_helper), for a row
+   of the bridge the program reads */
+static CplanClassHook kconv_question(Compiler *c, int i, const char *q) {
+  int wanted = sp_streq(q, "to_r?") ? c->uses_rat_conv : c->uses_to_hash_eq;
+  return wanted ? cplan_conv_mm_helper(c, i, q) : (CplanClassHook){ -1, -1 };
+}
+/* ...that answer, on the bridge's object; 0 where only Object's respond_to? answers */
+static void emit_kconv_question(Compiler *c, int i, const char *q, Buf *b) {
+  CplanClassHook ask = kconv_question(c, i, q);
+  if (ask.mi < 0) { buf_puts(b, "0"); return; }
+  Buf call; memset(&call, 0, sizeof call);
+  char self_arg[160];
+  kconv_self(c, ask.mi, ask.def_class, self_arg, sizeof self_arg);
+  bridge_call_text(c, ask.mi, self_arg, &call);
+  buf_puts(b, "sp_poly_truthy(");
+  emit_boxed_ret_call(c, &c->scopes[ask.mi], call.p, b);
+  buf_puts(b, ")");
+  free(call.p);
+}
 static void emit_kconv_bridge(Compiler *c, Buf *b) {
   for (int i = 0; i < c->nclasses; i++) {
-    CplanClassHook ask = cplan_conv_asks_to_r(c, i);
-    if (ask.def_class == i && !repr_self_boxed(c, ask.mi)) emit_bridge_decl(c, ask.mi, i, b);
+    for (int q = 0; q < 2; q++) {
+      CplanClassHook ask = kconv_question(c, i, q ? "to_hash?" : "to_r?");
+      if (ask.def_class == i && !repr_self_boxed(c, ask.mi)) emit_bridge_decl(c, ask.mi, i, b);
+    }
     for (int w = 0; w <= 12; w++) {
       if (!kconv_row_wanted(c, w)) continue;
       CplanClassHook h = cplan_conv_bridge_hook(c, i, kconv_name(w), TY_UNKNOWN, 1, NULL);
@@ -19018,25 +18965,25 @@ static void emit_kconv_bridge(Compiler *c, Buf *b) {
     }
     for (int w = 5; w <= 12; w++)
       if (kconv_row_wanted(c, w)) emit_kconv_row(c, i, w, &rows, b);
-    /* row 10: whether the class has a public #to_hash, which Hash#== needs (rb_respond_to); calls nothing */
+    /* row 10: whether the class has a public #to_hash, which Hash#== needs (rb_respond_to): calls nothing, but
+       where the cells say it has none, the program's own answer */
     if (c->uses_to_hash_eq && cplan_conv_responds(c, i, "to_hash")) {
       if (rows++ == 0) buf_printf(b, "    case %d: switch (which) {\n", i);
+      CplanCells cells;
       buf_puts(b, "      case 10: ");
-      emit_conv_row_live(c, i, "to_hash", "return 0;", b);
+      if (cplan_conv_live_cells(c, i, "to_hash", &cells)) {
+        buf_puts(b, "if (!"); emit_cells_answer(c, &cells, b); buf_puts(b, ") return ");
+        emit_kconv_question(c, i, "to_hash?", b);
+        buf_puts(b, "; ");
+      }
       buf_puts(b, "return 1;\n");
     }
     /* row 11: respond_to?(:to_r) of a class whose #to_r only a method_missing answers */
-    CplanClassHook ask = cplan_conv_asks_to_r(c, i);
-    if (ask.mi >= 0) {
+    if (kconv_question(c, i, "to_r?").mi >= 0) {
       if (rows++ == 0) buf_printf(b, "    case %d: switch (which) {\n", i);
-      Buf call; memset(&call, 0, sizeof call);
-      char self_arg[160];
-      kconv_self(c, ask.mi, ask.def_class, self_arg, sizeof self_arg);
-      bridge_call_text(c, ask.mi, self_arg, &call);
-      buf_puts(b, "      case 11: return sp_poly_truthy(");
-      emit_boxed_ret_call(c, &c->scopes[ask.mi], call.p, b);
-      buf_puts(b, ");\n");
-      free(call.p);
+      buf_puts(b, "      case 11: return ");
+      emit_kconv_question(c, i, "to_r?", b);
+      buf_puts(b, ";\n");
     }
     if (rows) buf_puts(b, "      default: return 0;\n    }\n");
   }

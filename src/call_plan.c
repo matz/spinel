@@ -13333,7 +13333,8 @@ static int conv_versions_gone(Compiler *c, int ci, const char *name, ElabVersion
     return *nv != 1 || !elab_version_at_creation(c, ci, vs) || conv_vis_cell(c, name, vs);
   /* (...and so can a pattern's deconstruct, which finds no method and does not match before its def has run, and
      the #to_sym of warn's category) */
-  if (is_pattern_protocol_name(name) || sp_streq(name, "to_sym") || sp_streq(name, "to_ary") || sp_streq(name, "succ"))
+  if (is_pattern_protocol_name(name) || sp_streq(name, "to_sym") || sp_streq(name, "to_ary") ||
+      sp_streq(name, "to_hash") || sp_streq(name, "succ"))
     return *nv != 1 || !elab_version_at_creation(c, ci, vs);
   /* (a splat's to_a only where there may be none: ver_need_hooks has the redefined ones) */
   if (sp_streq(name, "to_a")) return hook_may_lack(c, ci, name);
@@ -13364,16 +13365,24 @@ int cplan_conv_may_be_gone(Compiler *c, int cls, const char *name) {
   if (elab_method_versions(c, name) < 1 || comp_class_is_module(c, &c->classes[cls]) || conv_no_row(c, cls, name)) return 0;
   return hook_may_lack(c, cls, name);
 }
+/* The helper `name` a pass made for the objects of class cls, or mi -1. No statement of the program defines, redefines
+   or removes one, so the tables' answer is the answer at every site: a reader that is emitting a node asks it with no
+   site of its own */
+static CplanClassHook ct_made_helper(Compiler *c, int cls, const char *name) {
+  MethodLookup ml = { .def_class = -1 };
+  mtab_enter(c);
+  int mi = call_target(c, -1, cls, name, CT_METHODS | CT_SHARED, &ml);
+  mtab_leave(c);
+  return mi < 0 || ml.def_class < 0 ? (CplanClassHook){ -1, -1 } : (CplanClassHook){ mi, ml.def_class };
+}
 /* See call_plan.h. */
 CplanClassHook cplan_conv_mm_helper(Compiler *c, int cls, const char *name) {
   CplanClassHook none = { -1, -1 };
   if (!c->has_conv_mm) return none;
   char hn[64];
   snprintf(hn, sizeof hn, "__mmc %s", name);
-  MethodLookup hl = { .def_class = -1 };
-  int mi = call_target(c, -1, cls, hn, CT_METHODS | CT_SHARED, &hl);
-  if (mi < 0 || hl.def_class < 0 || !c->scopes[mi].reachable) return none;
-  return (CplanClassHook){ mi, hl.def_class };
+  CplanClassHook h = ct_made_helper(c, cls, hn);
+  return h.mi >= 0 && c->scopes[h.mi].reachable ? h : none;
 }
 /* See call_plan.h. */
 int cplan_conv_live_cells(Compiler *c, int ci, const char *name, CplanCells *out) {
@@ -40443,7 +40452,8 @@ void ver_cells_settle(Compiler *c) {
          in those of #to_int and #succ. An instantiated subclass keeps the cells of its whole chain. */
       const char *cn = conv_hook_names[n];
       int made = c->classes[k].instantiated || c->classes[k].inst_below || is_builtin_reopen(c->classes[k].name);
-      if (!made && (sp_streq(cn, "to_int") || sp_streq(cn, "succ") || sp_streq(cn, "to_ary") || sp_streq(cn, "to_a"))) continue;
+      if (!made && (sp_streq(cn, "to_int") || sp_streq(cn, "succ") || sp_streq(cn, "to_ary") || sp_streq(cn, "to_a") ||
+                    sp_streq(cn, "to_hash"))) continue;
       if (sp_streq(cn, "to_str") && !c->classes[k].instantiated && !c->classes[k].inst_below) continue;
       if (conv_no_row(c, k, cn)) continue;
       if (!conv_versions_gone(c, k, conv_hook_names[n], vs, &nv)) continue;
@@ -43335,6 +43345,10 @@ int cplan_conv_may_lack(Compiler *c, int site, int op, int cls, const char *name
   return cplan_conv_taken_away(c, cls, name) && (ml.kind == ML_ENTRY || (ml.kind == ML_TABLE && ml.why == MLW_MANY));
 }
 /* See call_plan.h. */
+int cplan_conv_by_hook(Compiler *c, int site, int op, int cls, const char *name) {
+  return cplan_conv_taken_away(c, cls, name) || cplan_conv_may_lack(c, site, op, cls, name);
+}
+/* See call_plan.h. */
 int cplan_write_versions(Compiler *c, int k, CplanWriteVersions *out) {
   memset(out, 0, sizeof *out);
   if (k < 0 || k >= c->nclasses || comp_class_is_module(c, &c->classes[k]) || is_builtin_reopen(c->classes[k].name) ||
@@ -43752,13 +43766,6 @@ static void conv_reader(Compiler *c, int k, const char *name, CplanConvReader *r
 }
 
 /* See call_plan.h. */
-CplanClassHook cplan_conv_asks_to_r(Compiler *c, int i) {
-  MethodLookup hl = { .def_class = -1 };
-  int mi = c->uses_rat_conv && c->has_conv_mm ? call_target(c, -1, i, "__mmc to_r?", CT_METHODS | CT_SHARED, &hl) : -1;
-  if (mi < 0 || hl.def_class < 0 || !c->scopes[mi].reachable) return (CplanClassHook){ -1, -1 };
-  return (CplanClassHook){ mi, hl.def_class };
-}
-/* See call_plan.h. */
 int conv_hook_is_mm(Compiler *c, int mi) {
   return mi >= 0 && c->scopes[mi].name && strncmp(c->scopes[mi].name, "__mmc ", 6) == 0;
 }
@@ -43837,14 +43844,9 @@ CplanClassHook cplan_to_ary_hook(Compiler *c, int cid, char *err_msg, size_t err
 }
 
 CplanClassHook cplan_enum_helper_hook(Compiler *c, int cid, const char *helper_name) {
-  CplanClassHook none = { -1, -1 };
-  MethodLookup ml = { .def_class = -1 };
-  mtab_enter(c);
-  int mi = call_target(c, -1, cid, helper_name, CT_METHODS | CT_SHARED, &ml);
-  mtab_leave(c);
-  if (mi < 0 || ml.def_class < 0 || c->scopes[mi].nparams != 0 || !scope_has_callable_symbol(c, mi))
-    return none;
-  return (CplanClassHook){ mi, ml.def_class };
+  CplanClassHook h = ct_made_helper(c, cid, helper_name);
+  if (h.mi < 0 || c->scopes[h.mi].nparams != 0 || !scope_has_callable_symbol(c, h.mi)) return (CplanClassHook){ -1, -1 };
+  return h;
 }
 
 /* See call_plan.h. */
@@ -43906,64 +43908,6 @@ CplanClassHook cplan_to_a_hook(Compiler *c, int host, int op, int cid, char *err
   if (c->classes[cid].is_data) return none;
   /* (Enumerable's, where the class has it: an #each alone is no to_a, which sp_obj_elems walks) */
   return cplan_enum_to_a_hook(c, cid);
-}
-
-/* The program's method_missing a class with no to_a answers a to_a call
-   by (CRuby's rb_check_funcall reaches it), in a shape the hook can call
-   with the name alone: `(name)` or `(name, *args)`, no block. -1 for none. */
-int cplan_to_a_method_missing(Compiler *c, int cid) {
-  MethodLookup ml = { .def_class = -1 };
-  mtab_enter(c);
-  int mi = call_target(c, -1, cid, METHOD_MISSING_NAME, CT_METHODS | CT_SHARED, &ml);
-  mtab_leave(c);
-  if (mi < 0 || ml.def_class < 0 || c->classes[ml.def_class].is_value_type) return -1;
-  Scope *m = &c->scopes[mi];
-  if (!scope_written(c, m) || m->is_cmethod || (m->blk_param && m->blk_param[0]) || m->yields ||
-      scope_proc_form_of(c, mi) >= 0 || m->kwrest_idx >= 0) return -1;
-  if (!(m->nparams == 1 && m->rest_idx < 0) && !(m->nparams == 2 && m->rest_idx == 1)) return -1;
-  LocalVar *p0 = m->pnames[0] ? scope_local(m, m->pnames[0]) : NULL;
-  if (!p0 || (p0->type != TY_SYMBOL && p0->type != TY_POLY)) return -1;
-  if (m->rest_idx == 1) {
-    LocalVar *p1 = m->pnames[1] ? scope_local(m, m->pnames[1]) : NULL;
-    if (!p1 || p1->type != TY_POLY_ARRAY) return -1;
-  }
-  return mi;
-}
-
-int cplan_to_a_respond_to_missing(Compiler *c, int cid, int *lo, int *hi) {
-  MethodLookup ml = { .def_class = -1 };
-  *lo = 1; *hi = 2;
-  mtab_enter(c);
-  int mi = call_target(c, -1, cid, RESPOND_TO_MISSING_NAME, CT_METHODS | CT_SHARED, &ml);
-  mtab_leave(c);
-  if (mi < 0) {   /* (a reopened Object's, or a top-level def) */
-    int oc = comp_core_class(c, CORE_OBJECT);
-    if (oc >= 0) mi = call_target(c, -1, oc, RESPOND_TO_MISSING_NAME, CT_OWN, NULL);
-    if (mi < 0) mi = call_target(c, -1, -1, RESPOND_TO_MISSING_NAME, CT_TOP, NULL);
-  }
-  else if (ml.def_class < 0 || c->classes[ml.def_class].is_value_type) return -1;
-  if (mi < 0) return -1;
-  Scope *m = &c->scopes[mi];
-  if (!scope_written(c, m) || m->is_cmethod) return -1;
-  int pn = m->def_node >= 0 ? nt_ref(c->nt, m->def_node, "parameters") : -1, nreq = 0, nopt = 0, npost = 0, nkw = 0;
-  if (pn >= 0) {
-    nt_arr(c->nt, pn, "requireds", &nreq);
-    nt_arr(c->nt, pn, "optionals", &nopt);
-    nt_arr(c->nt, pn, "posts", &npost);
-    nt_arr(c->nt, pn, "keywords", &nkw);
-  }
-  else nreq = m->rest_idx >= 0 ? m->rest_idx : m->nparams;   /* (a define_method's block has no parameters node) */
-  *lo = nreq + npost;
-  *hi = m->rest_idx >= 0 ? -1 : *lo + nopt;
-  if (*lo > 2 || (*hi >= 0 && *hi < 2)) return mi;   /* (the call raises: none of its parameters is passed) */
-  int fixed = nreq + nopt;
-  if (npost || nkw || m->kwrest_idx >= 0 || m->yields || scope_proc_form_of(c, mi) >= 0 || fixed > 2 ||
-      m->nparams != fixed + (m->rest_idx >= 0) || (m->rest_idx >= 0 && m->rest_idx != fixed)) return -2;
-  for (int i = 0; i < m->nparams; i++) {
-    LocalVar *p = m->pnames[i] ? scope_local(m, m->pnames[i]) : NULL;
-    if (!p || (i == m->rest_idx ? p->type != TY_POLY_ARRAY : p->type != TY_POLY && p->type != (i ? TY_BOOL : TY_SYMBOL))) return -2;
-  }
-  return mi;
 }
 
 static int dig_nfixed(Compiler *c, const Scope *s) {

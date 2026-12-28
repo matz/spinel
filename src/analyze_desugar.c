@@ -8620,8 +8620,7 @@ int desugar_array_op_to_ary(Compiler *c) {
                  call_attr_target(c, id, ty_object_class(at), "to_ary", 0, NULL);
     if (mi < 0 && !reader) continue;
     /* (one with a required parameter raises at run time, and the object may have none yet, or no longer) */
-    int typed = mi >= 0 && ty_is_array(c->scopes[mi].ret) && !cplan_conv_taken_away(c, ty_object_class(at), "to_ary") &&
-                !cplan_conv_may_lack(c, id, -1, ty_object_class(at), "to_ary") &&
+    int typed = mi >= 0 && ty_is_array(c->scopes[mi].ret) && !cplan_conv_by_hook(c, id, -1, ty_object_class(at), "to_ary") &&
                 (c->scopes[mi].nparams == 0 ||
                  (dn >= 0 && nt_kind(nt, dn) == NK_DefNode && def_params_all_optional(nt, nt_ref(nt, dn, "parameters"))));
     int base = nt->count;
@@ -25571,8 +25570,7 @@ int desugar_splat_to_a(Compiler *c) {
     /* a File::Stat has the type of a File and no to_a: the run time tells them apart, as it does an object that may
        have no to_a yet, or no longer, which spreads as itself */
     if ((t == TY_IO && own < 0) ||
-        (ty_is_object(t) && (cplan_conv_taken_away(c, ty_object_class(t), "to_a") ||
-                             cplan_conv_may_lack(c, id, -1, ty_object_class(t), "to_a")))) {
+        (ty_is_object(t) && cplan_conv_by_hook(c, id, -1, ty_object_class(t), "to_a"))) {
       int conv = fwd_new_call(nt, -1, "__splat_items", val);
       if (conv < 0) continue;
       nt_mark_builtin_call(nt, conv);

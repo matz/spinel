@@ -713,6 +713,9 @@ void ic_begin(Compiler *c, int typed) {
     const char *nm = c->scopes[s].name;
     if (!nm) continue;
     if (!anh_has(&c->ic->defined, nm)) anh_add(&c->ic->defined, nm);
+    /* (a conversion a method_missing answers is defined by the helper that calls it: desugar_conv_method_missing) */
+    const char *conv = NULL;
+    if (conv_hook_is_mm(c, s) && synth_stands_for(nm, 0, &conv) && !anh_has(&c->ic->defined, conv)) anh_add(&c->ic->defined, conv);
     if (cext_scope(c, s) && !anh_has(&c->ic->cext, nm)) { anh_add(&c->ic->cext, nm); c->ic->has_cext = 1; }
   }
   for (int k = 0; k < c->nclasses; k++)

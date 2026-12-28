@@ -41,6 +41,46 @@ rescue ArgumentError => e
   p e.message
 end
 
+class SpecialA < Array
+  def to_json(*a) = '"special"'
+end
+p [SpecialA.new([1, 2])].to_json, { a: SpecialA.new([1]) }.to_json
+
+class SneakyStr < String
+  def to_json(*a) = "false"
+end
+class HasSneakyToS
+  def to_s = SneakyStr.new("a\u00e9</script>")
+end
+class HasBadToS
+  def initialize(v) = @v = v
+  def to_s = @v
+end
+p HasSneakyToS.new.to_json
+p HasSneakyToS.new.to_json(ascii_only: true)
+p HasSneakyToS.new.to_json(JSON::State.new(script_safe: true))
+p JSON.generate([HasSneakyToS.new])
+class BadEq
+  def ==(*) = raise("comparison called")
+end
+class SubBO < BasicObject; end
+class BadClass
+  def class = raise("class_boom")
+end
+[5, nil, true, false, BadEq.new, SubBO.new, BadClass.new].each do |v|
+  res = begin
+    HasBadToS.new(v).to_json
+  rescue TypeError => e
+    [e.class, e.message]
+  end
+  p res
+end
+begin
+  HasBadToS.new(5).to_json(1, 2)
+rescue ArgumentError => e
+  p [e.class, e.message]
+end
+
 module Tagger
   def to_json(state = nil, *)
     "m:" + super(state)

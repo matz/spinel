@@ -9993,7 +9993,8 @@ unsigned cplan_target_store_effect(Compiler *c, int tgt) {
   }
   int n; const int *keys = nt_call_args(nt, tgt, &n);
   if (n < 1) return 0;
-  if (open || cplan_index_writer(c, cls, NULL) >= 0) return CPS_CODE;
+  /* (a reopened Array's or Hash's own `[]=` the target calls, mark_struct_aset_targets) */
+  if (open || cplan_index_writer(c, cls, NULL) >= 0 || nt_int(nt, tgt, "reopen_aset", 0)) return CPS_CODE;
   if (cls >= 0) return 0;
   unsigned e = cps_key_callbacks_run_code(c, tgt, rt, keys, n) ? CPS_CODE : 0;
   if ((ty_is_array(rt) || ty_is_obj_array(rt)) && bop_name_mutates("[]=", BOP_MUT_CONTAINER)) e |= CPS_CHANGES_ARRAY;

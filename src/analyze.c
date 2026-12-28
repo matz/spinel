@@ -57628,8 +57628,33 @@ static void mark_struct_aset_targets(Compiler *c) {
   const NodeTable *nt = c->nt;
   NT_FOREACH_KIND(nt, NK_IndexTargetNode, t) {
     int ev = (int)nt_int(nt, t, "aset_ev", 0) - 1;
-    if (ev >= 0 && masgn_sub_aset_may_reach(c, t, ev)) { nt_node_set_int((NodeTable *)nt, t, "struct_aset", 1); continue; }
-    if (ev < 0 || !struct_aset_may_reach(c, t)) continue;
+    if (ev < 0) continue;
+    if (masgn_sub_aset_may_reach(c, t, ev)) { nt_node_set_int((NodeTable *)nt, t, "struct_aset", 1); continue; }
+    /* (a reopened Array's or Hash's own `[]=` takes the store too, as the single `a[i] = v` calls it) */
+    TyKind ort = comp_ntype(c, nt_ref(nt, t, "receiver"));
+    /* (the method's def runs before the target wherever the multiple assignment may run, as the single store asks
+       the record; the evidence call stands in no statement list, so the target is asked) */
+    int omi = (ty_is_hash(ort) || ty_is_array(ort)) ? comp_builtin_kind_reopen_mi(c, ev, ort, "[]=") : -1;
+    int own = omi >= 0 && c->scopes[omi].def_node >= 0 && elab_def_before_call(c, t, c->scopes[omi].def_node);
+    /* (a boxed receiver that may hold such an Array or Hash: its call dispatches on the class the box holds, so
+       each reopened class's `[]=` must run before the target, or the arm of a class reopened later calls a method
+       that is not there yet) */
+    for (int k = 0; ort == TY_POLY && k < c->nclasses; k++) {
+      const char *kn = c->classes[k].name;
+      if (!kn || !is_builtin_reopen(kn) || !(sp_streq(kn, "Array") || sp_streq(kn, "Hash"))) continue;
+      int m = call_target(c, ev, k, "[]=", CT_METHODS, NULL);
+      if (m < 0) continue;
+      if (c->scopes[m].def_node < 0 || !elab_def_before_call(c, t, c->scopes[m].def_node)) { own = 0; break; }
+      if (!own) { omi = m; own = 1; }
+    }
+    /* (a program that may take a `[]=` away keeps the builtin store, as before) */
+    if (own && oa_name_may_be_removed(c, "[]=")) own = 0;
+    if (own) {
+      nt_node_set_int((NodeTable *)nt, t, "struct_aset", 1);
+      nt_node_set_int((NodeTable *)nt, t, "reopen_aset", omi + 1);   /* (1 + the method's scope) */
+      continue;
+    }
+    if (!struct_aset_may_reach(c, t)) continue;
     /* A String member holds its handle directly so a later change through
        either name
        would show it: on a receiver typed as the Struct, where master

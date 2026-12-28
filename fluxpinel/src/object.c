@@ -4010,6 +4010,13 @@ static sp_RbVal fx_hook_binop_u(const char *op, sp_RbVal a, sp_RbVal b, sp_bool 
     *handled = TRUE;
     return fx_send(fx_bsub_unview(a), op, 1, &other);
   }
+  /* an object that explicitly undefined == or != delegates through
+     method_missing (or raises NoMethodError) rather than falling back to
+     BasicObject#== identity */
+  if (!m && (!strcmp(op, "==") || !strcmp(op, "!=")) && fx_undef_in(fx_lookup_class(a), sp_sym_intern(op), 0)) {
+    *handled = TRUE;
+    return fx_send(a, op, 1, &b);
+  }
   if (!m) {
     /* an Array has no <, <=, > or >= (a Hash has, as subset tests) */
     if ((!strcmp(op, "<") || !strcmp(op, "<=") || !strcmp(op, ">") || !strcmp(op, ">=")) &&

@@ -1070,6 +1070,14 @@ int cplan_hook_definition_cell(Compiler *c, int id, int mi, int always, char cel
    fact they read that changed */
 void ver_memo_drop(Compiler *c);
 int ver_entries_demand(Compiler *c);
+/* Pure Layer 1 dispatch / reader-override / conversion queries (call_plan.c) */
+int dispatch_arm_scope(Compiler *c, int kmi);
+static inline int arm_takes_blk(const Scope *s) {
+  return s->blk_param && s->blk_param[0] && !s->yields;
+}
+int reader_override_plan(Compiler *c, int id, int cid, const char *name, TyKind reader_ty,
+                         CplanAccessorArms *out);
+int obj_no_to_str(Compiler *c, TyKind t);
 /* Is call id the builtin an entry's else arm runs on self (VK_BUILTIN)? It
    renders the class by the builtin's own table, not by a class method the
    program defines: that method is the one the entry has not reached */

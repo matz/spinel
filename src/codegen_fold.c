@@ -14691,65 +14691,7 @@ static void emit_arm_arg(Compiler *c, Scope *arm, int a, int atmp_id, TyKind fro
    `&blk` used only by `.call`/`.nil?`) has no function of its own, and its
    arm was dropped, so the ancestor's method ran for that class (#3399 made
    the clone for the poly dispatch). -1 when neither exists. */
-static int dispatch_arm_scope(Compiler *c, int kmi) {
-  if (kmi < 0) return -1;
-  if (scope_has_callable_symbol(c, kmi)) return kmi;
-  /* emitted whatever reachability says (codegen.c): nothing names the clone
-     until this arm does */
-  return scope_proc_form_of(c, kmi);
-}
-
-/* Does an arm of a dispatch switch need the call's block as an sp_Proc *? */
-static int arm_takes_blk(Scope *s) {
-  return s->blk_param && s->blk_param[0] && !s->yields;
-}
-
-/* Does an arm's parameter take a String as the shared handle? */
-static int arm_param_is_handle(const Compiler *c, const LocalVar *p) {
-  return p && repr_of_slot(c, p).handle;
-}
-
-/* Do the switch's arms bind call `call`'s arguments differently? The shared path
-   evaluates the arguments once, laid out for the base method, and hands every
-   arm the same temps. That is only right when every arm takes the same plain
-   list: an override with another count, a rest, a keyword or a block slot got
-   a C call with the wrong number of arguments, and one with a default got the
-   base method's default instead of its own (#4866). */
-int dispatch_arms_disagree(Compiler *c, int call, int cid, const char *name) {
-  Scope *first = NULL;
-  for (int k = 0; k < c->nclasses; k++) {
-    if (!is_descendant(c, k, cid)) continue;
-    MethodLookup ml = { .def_class = -1 };
-    int kmi = dispatch_arm_scope(c, cplan_method_target(c, call, k, name, 0, &ml));
-    if (kmi < 0) continue;
-    Scope *s = &c->scopes[kmi];
-    /* a clone always takes the block, which the shared path never passes; nor
-       does it pass one to an arm declaring `&blk` (a bare super's forwarding
-       slot included), so `A.new.m(2) { }` with every arm taking it called
-       each with one argument short */
-    if (s->is_proc_form || arm_takes_blk(s)) return 1;
-    if (!first) { first = s; }
-    if (s == first) continue;
-    if (s->nparams != first->nparams || s->rest_idx != first->rest_idx ||
-        s->kwrest_idx != first->kwrest_idx || s->npost_rest != first->npost_rest ||
-        arm_takes_blk(s) != arm_takes_blk(first))
-      return 1;
-    for (int i = 0; i < s->nparams; i++) {
-      if ((s->pdefault && s->pdefault[i] >= 0) || (first->pdefault && first->pdefault[i] >= 0))
-        return 1;
-      if (!s->pnames[i] || !first->pnames[i]) return 1;
-      int kw_s = callee_has_kwarg(c, s, s->pnames[i]);
-      if (kw_s != callee_has_kwarg(c, first, first->pnames[i])) return 1;
-      if (kw_s && !sp_streq(s->pnames[i], first->pnames[i])) return 1;
-      /* a String the arms take in different forms -- the shared handle, the
-         value -- is one no single temp can be: a Sub whose parameter became
-         the handle appended to the base method's copy (#6065) */
-      if (arm_param_is_handle(c, scope_local(s, s->pnames[i])) !=
-          arm_param_is_handle(c, scope_local(first, first->pnames[i]))) return 1;
-    }
-  }
-  return 0;
-}
+/* dispatch_arm_scope, arm_takes_blk, and dispatch_arms_disagree are defined in call_plan.c / call_plan.h. */
 
 /* The method the shared temps of a dispatch on cid are laid out for when
    cid's chain has none: the first arm's, which every arm takes alike
@@ -15257,62 +15199,7 @@ static void emit_dispatch_per_arm(Compiler *c, int cid, int miss_id, const char 
   free(splice.p); free(hoist.p);
 }
 
-/* Will a call `id` of `name` on a `cid` whose chain answers it with an attr
-   reader (of type reader_ty) dispatch on the runtime class: some descendant
-   overrides the reader with a def, and the arms agree on the call's type? */
-static int reader_override_plan(Compiler *c, int id, int cid, const char *name, TyKind reader_ty,
-                                CplanAccessorArms *out) {
-  const CallPlan p = cplan_user(c, id);
-  if (p.mi < 0 || p.dispatch < CP_SWITCH) return 0;
-  TyKind ret = native_handle_wanted(c, id) ? TY_STRING : repr_as_ty(c, id);
-  if (ty_is_nil_void_or_unknown(ret) || (ret != reader_ty && ret != TY_POLY)) return 0;
-  int ro = oint_kind(ret) && repr_opt_producer(c, id);
-  CplanAccessorArms a = cplan_reader_overrides(c, id, cid, name);
-  for (int i = 0; i < a.n; i++) {
-    int arm = dispatch_arm_scope(c, a.arm[i].mi);
-    if (arm < 0) { free(a.arm); return 0; }
-    /* A yielding override calls its proc form. The switch can unbox that
-       result into the reader slot, including an optional number's nil. */
-    Repr from = repr_of_ret(c, &c->scopes[arm]);
-    if (ret == TY_POLY || from.as_ty == ret || from.kind == RK_BOXED) continue;
-    if (ro && ty_is_nil_or_void(from.as_ty)) continue;
-    /* (an override answering nil, `def wr = nil`, beside a reader of a pointer: its NULL) */
-    if (ty_is_nil_or_void(from.as_ty) && repr_of(c, id).kind == RK_PTR) continue;
-    free(a.arm);
-    return 0;
-  }
-  if (out) *out = a; else free(a.arm);
-  return 1;
-}
-
-int reader_override_arms(Compiler *c, int id, int cid, const char *name, TyKind reader_ty) {
-  return reader_override_plan(c, id, cid, name, reader_ty, NULL);
-}
-
-/* The type of the field read a reader of `name` on `cid` lowers to, when a
-   call `id` of it has to dispatch on the runtime class instead (see
-   reader_override_arms); TY_UNKNOWN otherwise, for an alias of a reader, and
-   for a shared-mutable String slot, whose read is a copy the dispatch's
-   default arm does not make. */
-TyKind reader_override_ty(Compiler *c, int id, int cid, const char *name) {
-  MethodLookup ml = { .def_class = -1 };
-  if (!call_attr_target(c, -1, cid, name, 0, &ml)) return TY_UNKNOWN;
-  int rdc = ml.def_class;
-  /* an alias of a reader: a def of the ORIGINAL name in a subclass does not
-     override the alias, and comp_method_in_chain would follow the alias to it */
-  { const char *al = comp_resolve_alias(c, cid, name);
-    if (al && !sp_streq(al, name)) return TY_UNKNOWN; }
-  SP_NAME(ivnn); const char *ivn = sp_namef(&ivnn, "@%s", comp_resolve_alias(c, cid, name));
-  HolderRef h;
-  if (!holder_ivar_named(c, rdc >= 0 ? rdc : cid, ivn, IVS_INST | IVS_CLASS, &h) || h.r.as_ty == TY_UNKNOWN)
-    return TY_UNKNOWN;
-  TyKind ivt = h.r.as_ty;
-  /* a shared String slot too, read as its copy or, where the call answers a
-     box, as its handle's box; a read under the handle demand keeps the slot's
-     route */
-  if (h.r.handle && native_handle_wanted(c, id)) return TY_UNKNOWN;
-  return reader_override_arms(c, id, cid, name, ivt) ? ivt : TY_UNKNOWN;
-}
+/* reader_override_plan, reader_override_arms, and reader_override_ty are defined in call_plan.c. */
 
 /* A call of `name` that cid's chain answers with an attr reader, in a class
    some descendant of which overrides the reader with a def: a switch on the

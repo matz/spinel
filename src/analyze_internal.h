@@ -255,10 +255,7 @@ int an_program_owns_class_eval(Compiler *c);
    a builtin, a reopened primitive or a module, whose objects it does not count
    (analyze_infer.c) */
 int an_class_live(Compiler *c, int k);
-/* Defined in codegen_util.c: does a value of builtin type t answer `is_a?(cn)` (1), not (0), or
-   only at run time (-1); exact is the instance_of? form. Reached by name, as codegen_internal.h is
-   not included here. */
-int ty_matches_class(Compiler *c, TyKind t, const char *cn, int mod, int exact);
+/* ty_matches_class is declared in compiler.h (defined in analyze_util.c). */
 /* The universal "what a receiver answers" table (analyze_infer.c) and the
    lookup its consumers use. See the note on AN_POLY_RAW. */
 struct an_poly_raw_row { const char *n; int ac; TyKind t; };
@@ -599,7 +596,7 @@ int pivs_arr_stores_pending(Compiler *c);
    (desugar_builtin_enum_calls), iterates its first argument as `recv.each_with_index { }`
    does: the iterator's name in buf, 1 for such a call name. */
 int pivs_enum_iter(const char *name, char *buf, size_t n);
-int subtree_has_side_effect(Compiler *c, int id);   /* codegen_util.c */
+int subtree_has_side_effect(Compiler *c, int id);   /* order_plan.c */
 /* Can evaluating subtree id raise, or run the program's code, where
    subtree_has_side_effect sees no effect: a constant read that does not find
    its constant at compile time (an_const_read_may_raise: CRuby's NameError,
@@ -610,10 +607,10 @@ int subtree_has_side_effect(Compiler *c, int id);   /* codegen_util.c */
    where it reads the tree and the constant facts: the settled answers
    (an_expr_may_raise, the operand-order record) exist only after it, and a
    desugar that drops a value nobody reads asks this. After inference a scalar
-   operator may have no effect and still raise. (codegen_util.c) */
+   operator may have no effect and still raise. (order_plan.c) */
 int subtree_may_raise(Compiler *c, int id);
 int an_operand_must_run(Compiler *c, int id);
-int call_unused_block(Compiler *c, int id);   /* codegen_util.c */
+int call_unused_block(Compiler *c, int id);   /* order_plan.c */
 
 /* Nil narrowing (analyze.c): the facts for a round of the nullable marking,
    and the start of a type-inference round, whose facts are computed when
@@ -971,7 +968,6 @@ int respond_to_missing_reaches(Compiler *c, int cls);
    the split keeps (rtm_or, desugar_respond_to_missing), and one reaches cls */
 int respond_to_missing_answers(Compiler *c, int id, int cls);
 int exc_has_nonstring_msg_override(Compiler *c);                 /* call_plan.c */
-int interp_is_literal_fold(const NodeTable *nt, int id);         /* codegen_expr.c */
 int is_fresh_array(Compiler *c, int v);                          /* analyze_pass.c */
 int an_is_fresh_hash_value(Compiler *c, int node);               /* analyze_pass.c */
 int an_is_fresh_array_value(Compiler *c, int node);              /* analyze_pass.c */

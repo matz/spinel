@@ -2789,7 +2789,7 @@ int comp_lvw_first_valued(Compiler *c, int scope_idx, const char *name);
 int comp_lvw_next_valued(Compiler *c, int w, int scope_idx, const char *name);
 /* Can the subtree at id write ivar `iv` of class cls's object: a write of
    it, a self call whose method may, or anything else that runs code
-   (codegen_util.c) */
+   (order_plan.c) */
 int subtree_may_write_ivar(Compiler *c, int id, const char *iv, int cls, int depth);
 /* Every instance variable a node or subtree may write: each name
    the node (subtree) may write is handed to `add`, which answers nonzero to
@@ -4052,8 +4052,18 @@ int scope_proc_form_of(Compiler *c, int s);
 int scope_uses_ivars(Compiler *c, int mi);
 int an_dead_init_node(int id);     /* the value of a constant nothing reads, which is not built (analyze.c) */
 int an_dead_const_write(int id);   /* the write of one */
-int cg_program_has_const_reflection(Compiler *c);   /* constants found by name or enumeration (codegen_util.c) */
-int cg_expr_is_pure(Compiler *c, int id);   /* a value that is made and does nothing else (codegen_util.c) */
+int cg_program_has_const_reflection(Compiler *c);   /* constants found by name or enumeration (analyze_util.c) */
+int cg_expr_is_pure(Compiler *c, int id);   /* a value that is made and does nothing else (analyze_util.c) */
+int cg_scope_unemitted(Compiler *c, int id);   /* node lies in a def scope that codegen does not emit (analyze_util.c) */
+int cg_static_class_path_pure(Compiler *c, int p);   /* static, already-defined class/module path (analyze_util.c) */
+const char *sp_re_literal_error(const char *src, int len, int flags);   /* re_lit_check.c */
+/* Compile-time builtin/module class-match & ENV.delete block queries (analyze_util.c) */
+int ty_matches_class(Compiler *c, TyKind t, const char *cn, int mod, int exact);
+int builtin_reopen_includes_module(Compiler *c, int mod);
+int module_on_class_object_path(Compiler *c, int mod, int object_own, int module_recv);
+int class_is_builtin_module_reopen(Compiler *c, int cid);
+int class_is_builtin_class_reopen(Compiler *c, int cid);
+int env_delete_block_value(Compiler *c, int v);
 int scope_written(Compiler *c, const Scope *s);   /* the C writes s out: reached, or a live proc-form clone (call_plan.c) */
 int scope_entry_unwritten(Compiler *c, const Scope *s);   /* s is a version entry the C does not write (call_plan.c) */
 int comp_super_is_class_new(Compiler *c, int id);

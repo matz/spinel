@@ -756,80 +756,7 @@ const char *conv_builtin_class_name(TyKind t) {
   if (t == TY_REGEX) return "Regexp";
   return "Object";
 }
-/* True for a builtin type that certainly has no #to_ary, so an Array method
-   taking "something Array-like" can say so at compile time rather than reach
-   an arm that cannot serve it. Deliberately excludes TY_POLY / TY_UNKNOWN (may
-   be an array at run time) and every OBJECT type (a user class may define
-   #to_ary, which CRuby honours). */
-int conv_to_ary_impossible(TyKind t) {
-  return t == TY_STRING || t == TY_INT || t == TY_BIGINT ||
-         t == TY_FLOAT || t == TY_SYMBOL || t == TY_PROC || t == TY_TIME ||
-         t == TY_RANGE || t == TY_FLOAT_RANGE || t == TY_STR_RANGE || t == TY_TIME_RANGE || t == TY_OBJ_RANGE ||
-         t == TY_COMPLEX || t == TY_RATIONAL || t == TY_REGEX || ty_is_hash(t);
-}
-/* Whether `name` is written as a Symbol or a String literal anywhere in
-   the program: a reflective definer (define_method, alias_method, send,
-   an included hook) may give some class that method, out of the class
-   table's view. */
-static int name_is_literal(Compiler *c, const char *name) {
-  NT_FOREACH_KIND(c->nt, NK_SymbolNode, id) {
-    const char *v = nt_str(c->nt, id, "value");
-    if (v && sp_streq(v, name)) return 1;
-  }
-  NT_FOREACH_KIND(c->nt, NK_StringNode, id) {
-    const char *v = nt_str(c->nt, id, "content");
-    if (v && sp_streq(v, name)) return 1;
-  }
-  return 0;
-}
-/* Whether a value of class cid can answer `name`: its chain or a subclass
-   defines it (a method or a reader), or every object does (a reopened
-   Object, Kernel or BasicObject, a top-level def or include), or a
-   literal of the name may define it reflectively. */
-static int obj_may_answer(Compiler *c, int cid, const char *name) {
-  if (call_answers(c, -1, cid, name, 0, NULL) ||
-      comp_subclass_answers(c, cid, name) || root_reopen_defines(c, -1, name) ||
-      comp_name_responder(c, -1, name, 0) >= 0)
-    return 1;
-  for (int i = 0; i < c->ntoplevel_includes; i++) {
-    int mk = c->toplevel_includes[i];
-    if (mk >= 0 && (comp_name_responder(c, mk, name, 0) >= 0 || call_attr_target(c, -1, mk, name, CT_ATTR, NULL)))
-      return 1;
-  }
-  return name_is_literal(c, name);
-}
-/* An object String#== asks nothing: nothing can answer #to_str for it,
-   nor method_missing or respond_to_missing? in its place, so a String
-   is never == to it (it hands the compare to the object's == otherwise). */
-static int obj_no_to_str(Compiler *c, TyKind t) {
-  if (!ty_is_object(t)) return 0;
-  int cid = ty_object_class(t);
-  if (cid < 0 || cid >= c->nclasses) return 0;
-  static const char *const answers[] = { "to_str", "method_missing", "respond_to_missing?", NULL };
-  for (int i = 0; answers[i]; i++)
-    if (obj_may_answer(c, cid, answers[i])) return 0;
-  return 1;
-}
-/* An object no Array conversion takes: nothing can answer #to_ary for it,
-   nor method_missing or respond_to_missing? in its place. */
-static int obj_to_ary_misfit(Compiler *c, TyKind t) {
-  if (!ty_is_object(t)) return 0;
-  int cid = ty_object_class(t);
-  if (cid < 0 || cid >= c->nclasses) return 0;
-  /* an Array, Hash or String subclass instance keeps the arms of its root */
-  if (comp_ty_ary_root(c, t) >= 0) return 0;
-  static const char *const answers[] = { "to_ary", "method_missing", "respond_to_missing?", NULL };
-  for (int i = 0; answers[i]; i++)
-    if (obj_may_answer(c, cid, answers[i])) return 0;
-  return 1;
-}
-/* An operand to the Array-expecting methods (concat, replace, +, ...) that
-   is CRuby's TypeError "no implicit conversion of X into Array": nil, a
-   boolean, a builtin with no #to_ary, or such an object. Read as an Array,
-   an object or a Regexp stopped the C build. */
-int conv_to_ary_misfit(Compiler *c, TyKind t) {
-  return t == TY_NIL || t == TY_BOOL || conv_to_ary_impossible(t) || obj_to_ary_misfit(c, t);
-}
+/* conv_to_ary_impossible, obj_no_to_str, and conv_to_ary_misfit are defined in call_plan.c. */
 
 /* find_index { |x| cond } / index { |x| cond } / rindex { |x| cond } on an
    array of kind `k` ("Int", ..., "Poly") - the index or nil (rindex scans
@@ -8188,23 +8115,7 @@ int recv_may_be_sentinel(Compiler *c, int node) {
   return 0;
 }
 
-int nil_answers_name(const char *n) {
-  static const char *const names[] = {
-    "to_s", "inspect", "to_i", "to_f", "to_r", "to_c", "to_a", "to_h",
-    "nil?", "hash", "class", "object_id", "frozen?", "dup", "clone", "freeze",
-    "itself", "tap", "then", "yield_self", "display",
-    "==", "!=", "===", "eql?", "equal?", "=~", "!",
-    "is_a?", "kind_of?", "instance_of?", "respond_to?",
-    "&", "|", "^",
-    "send", "__send__", "public_send", "method", "methods",
-    "instance_variables", "instance_variable_get", "instance_variable_set",
-    "instance_variable_defined?", "singleton_class", "define_singleton_method",
-    "extend", "enum_for", "to_enum", "pretty_print",
-  };
-  for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
-    if (sp_streq(n, names[i])) return 1;
-  return 0;
-}
+/* nil_answers_name is defined in call_plan.c. */
 
 /* nullable_scalar_nil_only_call's names: a slot whose nil flag is set is
    nil, so it answers nil's value, and any other value raises the receiver
@@ -16615,41 +16526,7 @@ static void emit_face_kind_test(unsigned kind, int t, Buf *b) {
   }
 }
 
-/* Has the inference typed the argument as some other kind than the owner's
-   own? A poly or unknown one may still be of the owner's kind at run time;
-   any other kind cannot be, whether or not it has a class name of its own (a
-   Boolean is true or false only at run time), so the noun CRuby's TypeError
-   names is spelled from the value when the arm runs. */
-int face_arg_misfit(Compiler *c, unsigned kind, int arg) {
-  TyKind at = repr_as_ty(c, arg);
-  if (ty_is_untyped(at)) return 0;
-  if (kind == PF_STRING && (at == TY_STRING || at == TY_INT || at == TY_BIGINT)) return 0;  /* a codepoint concatenates too */
-  /* a String subclass instance is its String */
-  if (kind == PF_STRING && ty_is_object(at) && comp_ary_is_str(c, ty_object_class(at))) return 0;
-  if (kind == PF_ARRAY && (ty_is_array(at) || at == TY_POLY_ARRAY)) return 0;
-  /* an object whose to_ary may answer an Array: the arm converts it */
-  if (kind == PF_ARRAY && ty_is_object(at) && !obj_to_ary_misfit(c, at)) return 0;
-  /* a Hash, or an object whose to_hash may answer one */
-  if (kind == PF_HASH && (ty_is_hash(at) || ty_is_object(at))) return 0;
-  return 1;
-}
-
-/* Does an argument rule the owner `kind` out of this call: the name takes
-   arguments of the owner's own kind (PF_ARGS_OWN) and one is typed as
-   another? The call is then the owner's TypeError, raised by
-   emit_face_switch's misfit arm, for one owner as for several. */
-int face_args_misfit(Compiler *c, int id, unsigned kind) {
-  const NodeTable *nt = c->nt;
-  int argc;
-  const int *argv = call_args(nt, id, &argc);
-  if (!nt_call_args_plain(nt, id)) return 0;
-  unsigned fl = ty_poly_face_owner_flags(nt_str(nt, id, "name"), argc, nt_ref(nt, id, "block") >= 0, 1, kind);
-  if (!(fl & PF_ARGS_OWN)) return 0;
-  if (kind == PF_ARRAY && nt_name_is(nt, id, SYM_CONCAT)) return 0;
-  for (int i = 0; i < argc; i++)
-    if (face_arg_misfit(c, kind, argv[i])) return 1;
-  return 0;
-}
+/* face_arg_misfit and face_args_misfit are defined in call_plan.c. */
 
 /* Several owners: bind the box once and dispatch on its run-time kind, one
    re-entry per owner, each with its own coercion and prelude inside its own

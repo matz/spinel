@@ -22230,17 +22230,7 @@ static void emit_class_definition(Compiler *c, int id, Buf *b, int indent) {
     emit_class_assign_name(c, ci, class_ruby_name(c, ci), b, indent);
 }
 
-/* Does an operand run nothing and raise nothing, so that a raise after it
-   shows the same whether it ran or not: self, a constant receiver the
-   load record resolves to a program class, or a pure read none of whose
-   operators can raise? */
-int order_operand_inert(Compiler *c, int call, int op, int is_recv) {
-  NodeKind k = nt_kind(c->nt, op);
-  if (k == NK_SelfNode) return 1;
-  if (is_recv && (nt_is_const_ref_kind(k)) &&
-      cplan_const_recv_class(c, call, op, NULL) >= 0) return 1;
-  return subtree_is_pure_read(c, op) && !operand_op_may_raise(c, op);
-}
+/* order_operand_inert is defined in order_plan.c. */
 
 /* The node v runs last when it holds a call that finds no method where it
    runs (cplan_missing_in_order), with run->ids the operands before it, in

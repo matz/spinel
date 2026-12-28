@@ -3446,6 +3446,56 @@ void nt_copy_arrs(NodeTable *nt, int dst_id, int src_id) {
     nt_node_set_arr(nt, dst_id, k, ids, n);
   }
 }
+/* Flatten nested InterpolatedStringNode parts into a flat leaf list. */
+void nt_interp_flatten(const NodeTable *nt, int id, int **out, int *n, int *cap) {
+  int pn = 0;
+  const int *parts = nt_arr(nt, id, "parts", &pn);
+  for (int k = 0; k < pn; k++) {
+    int part = parts[k];
+    if (nt_kind(nt, part) == NK_InterpolatedStringNode) {
+      nt_interp_flatten(nt, part, out, n, cap);
+      continue;
+    }
+    if (*n >= *cap) {
+      int ncap = *cap ? *cap * 2 : 8;
+      *out = sp_xrealloc(*out, (size_t)ncap * sizeof(int));
+      *cap = ncap;
+    }
+    (*out)[(*n)++] = part;
+  }
+}
+
+/* Does the InterpolatedStringNode id fold to one literal: every leaf part of
+   its flattened tree a StringNode (`"a" "b"`, a squiggly heredoc whose lines
+   indent differently)? That is the condition emit_interp folds on
+   (ndyn_or_scalar == 0), asked of the node alone. */
+int interp_is_literal_fold(const NodeTable *nt, int id) {
+  int hint = nt_istr_literal_fold_hint(nt, id);
+  if (hint >= 0) return hint;
+  int *flat = NULL, n = 0, cap = 0, fold = 1;
+  nt_interp_flatten(nt, id, &flat, &n, &cap);
+  for (int k = 0; k < n && fold; k++)
+    if (nt_kind(nt, flat[k]) != NK_StringNode) fold = 0;
+  free(flat);
+  return fold;
+}
+
+/* Are the bytes literal id spells, a StringNode or a tree interp_is_literal_fold
+   folds, all ASCII? Such a literal is read as written in any ASCII-compatible
+   encoding, so a text it is appended to keeps its own. */
+int str_literal_ascii(const NodeTable *nt, int id) {
+  int *flat = &id, n = 1, cap = 0, ok = 1;
+  if (nt_kind(nt, id) == NK_InterpolatedStringNode) { flat = NULL; n = 0; nt_interp_flatten(nt, id, &flat, &n, &cap); }
+  for (int k = 0; k < n && ok; k++) {
+    const unsigned char *s = (const unsigned char *)nt_str(nt, flat[k], "content");
+    size_t len = s ? nt_str_len(nt, flat[k], "content") : 0;
+    ok = nt_kind(nt, flat[k]) == NK_StringNode;
+    for (size_t i = 0; i < len && ok; i++) ok = s[i] < 0x80;
+  }
+  if (flat != &id) free(flat);
+  return ok;
+}
+
 void nt_replace_arr_in_place(NodeTable *nt, int parent, int old_child, int new_child) {
   SpNode *nd = (SpNode *)node_at(nt, parent);
   if (!nd || old_child == new_child) return;

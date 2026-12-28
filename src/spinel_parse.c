@@ -3644,6 +3644,29 @@ static int sp_new_file(const char *path, int tier) {
   return sp_file_count++;
 }
 
+static void sp_insert_file_slots(int at, int count) {
+  if (at < 0 || count <= 0 || at > sp_file_count) return;
+  int need = sp_file_count + count;
+  if (need > sp_file_cap) {
+    int cap = sp_file_cap ? sp_file_cap : 8;
+    while (cap < need) cap *= 2;
+    sp_file_table = sp_xrealloc(sp_file_table, sizeof(char *) * (size_t)cap);
+    sp_file_tier = sp_xrealloc(sp_file_tier, (size_t)cap);
+    sp_file_defer_force = sp_xrealloc(sp_file_defer_force, (size_t)cap);
+    sp_file_cap = cap;
+  }
+  if (at < sp_file_count) {
+    size_t tail = (size_t)(sp_file_count - at);
+    memmove(sp_file_table + at + count, sp_file_table + at, sizeof(char *) * tail);
+    memmove(sp_file_tier + at + count, sp_file_tier + at, tail);
+    memmove(sp_file_defer_force + at + count, sp_file_defer_force + at, tail);
+  }
+  memset(sp_file_table + at, 0, sizeof(char *) * (size_t)count);
+  memset(sp_file_tier + at, 0, (size_t)count);
+  memset(sp_file_defer_force + at, 0, (size_t)count);
+  sp_file_count = need;
+}
+
 static int sp_intern_file(const char *path, int tier) {
   for (int i = 0; i < sp_file_count; i++)
     if (strcmp(sp_file_table[i], path) == 0) {
@@ -5596,10 +5619,10 @@ static SpBootLib *sp_boot_lib_slot(SpBootLib **libs, int n, int *cap) {
 
 /* Library `lib`'s file, found as a require of it is (sp_lib_lookup), into
    a fresh `out`: 0 when there is none */
-static int sp_boot_lib_find(SpLoadGraph *g, const char *lib, SpBootLib *out) {
+static int sp_boot_lib_find(const char *lib_dir, const char *lib, SpBootLib *out) {
   memset(out, 0, sizeof *out);
   snprintf(out->lib, sizeof out->lib, "%s", lib);
-  out->tier = sp_lib_lookup(g->lib_dir, lib, out->path, sizeof out->path);
+  out->tier = sp_lib_lookup(lib_dir, lib, out->path, sizeof out->path);
   return out->tier != SP_LIB_NONE;
 }
 
@@ -6047,8 +6070,8 @@ static void sp_append_line(char **list, size_t *len, size_t *cap, const char *s,
   (*list)[*len] = '\0';
 }
 
-static char *sp_bare_features(SpLoadGraph *g, int f) {
-  char *a = sp_xstrdup(g->file[f]), *list = NULL;
+static char *sp_bare_features_path(const char *lib_dir, const char *canon_path, const SpLoadGraph *g, int f) {
+  char *a = sp_xstrdup(canon_path), *list = NULL;
   size_t al = strlen(a), ll = 0, lcap = 0;
   if (al > 3 && strcmp(a + al - 3, ".rb") == 0) a[al -= 3] = 0;
   const char *last = strrchr(a, '/');
@@ -6060,21 +6083,25 @@ static char *sp_bare_features(SpLoadGraph *g, int f) {
     }
     for (const char *t = strchr(a, '/'); t; t = strchr(t + 1, '/')) {
       char found[1024], *canon;
-      int tier = t[1] ? sp_lib_lookup(g->lib_dir, t + 1, found, sizeof found) : SP_LIB_NONE;
+      int tier = t[1] ? sp_lib_lookup(lib_dir, t + 1, found, sizeof found) : SP_LIB_NONE;
       /* (a file under a root from -I is named by that entry of the run-time $LOAD_PATH, not by the compiler's root) */
       if (tier == SP_LIB_NONE || tier == SP_LIB_ROOT) continue;
-      int same = (canon = sp_canonical_path(found)) && strcmp(canon, g->file[f]) == 0;
+      int same = (canon = sp_canonical_path(found)) && strcmp(canon, canon_path) == 0;
       free(canon);
-      for (int i = 0; i < g->naddon && same; i++) same = g->addon[i].to == f || strcmp(g->addon[i].rides, t + 1) != 0;
+      for (int i = 0; g && i < g->naddon && same; i++) same = g->addon[i].to == f || strcmp(g->addon[i].rides, t + 1) != 0;
       if (!same) continue;
       sp_append_line(&list, &ll, &lcap, t + 1, strlen(t + 1));
     }
   }
   /* (and the library that `f` is an add-on of, whose own file has the name no more) */
-  for (int i = 0; i < g->naddon; i++)
+  for (int i = 0; g && i < g->naddon; i++)
     if (g->addon[i].to == f) sp_append_line(&list, &ll, &lcap, g->addon[i].rides, strlen(g->addon[i].rides));
   free(a);
   return list;
+}
+
+static char *sp_bare_features(SpLoadGraph *g, int f) {
+  return sp_bare_features_path(g->lib_dir, g->file[f], g, f);
 }
 
 /* The directories -I names as File.expand_path gives them (against the
@@ -7763,18 +7790,16 @@ static int sp_graph_boot_load(SpLoadGraph *g, const SpBootLib *b) {
   return g->nedge - 1;
 }
 
-/* Boot library edge `e`'s LoadNode, statement `at` of the entry's body: the
-   boot libraries ahead of the entry's statements in the order they load,
-   as their statement indices (`b - nboot`, sp_graph_boot) say. */
-static void sp_graph_boot_node(SpLoadGraph *g, int e, int at) {
+/* Emit a boot library LoadNode for `target_file` (`lib`) at statement index
+   `at` of the entry root's body, returning the new LoadNode id. */
+static int sp_boot_emit_load_node(int target_file, const char *lib, int at) {
   int id = node_counter++;
   nt_put_kind(out_nt, id, NK_LoadNode);
   emit_str(id, "method", "require");
-  emit_str(id, "path", g->edge[e].name);
+  emit_str(id, "path", lib);
   emit_str(id, "how", "file");
-  emit_int(id, "target_file", g->edge[e].to);
+  emit_int(id, "target_file", target_file);
   emit_int(id, "boot", 1);
-  g->edge[e].node = id;
   int st = nt_ref(out_nt, out_nt->root_id, "statements"), n = 0;
   const int *v = nt_arr(out_nt, st, "body", &n);
   int *nv = malloc(sizeof(int) * (size_t)(n + 1));
@@ -7784,6 +7809,14 @@ static void sp_graph_boot_node(SpLoadGraph *g, int e, int at) {
   if (n > at) memcpy(nv + at + 1, v + at, sizeof(int) * (size_t)(n - at));
   nt_node_set_arr(out_nt, st, "body", nv, n + 1);
   free(nv);
+  return id;
+}
+
+/* Boot library edge `e`'s LoadNode, statement `at` of the entry's body: the
+   boot libraries ahead of the entry's statements in the order they load,
+   as their statement indices (`b - nboot`, sp_graph_boot) say. */
+static void sp_graph_boot_node(SpLoadGraph *g, int e, int at) {
+  g->edge[e].node = sp_boot_emit_load_node(g->edge[e].to, g->edge[e].name, at);
 }
 
 /* Is edge `e` a require of `feature` the runtime answers natively? */
@@ -7975,39 +8008,43 @@ static int sp_bundled_part_slot(SpLoadGraph *g, const SpBundledPart *p, SpBootLi
    a library loads when the names the files read so far use meet the names
    it defines, until no more does. Each loaded library's files are read
    (sp_graph_read), so their names count for the rest. */
+/* Collect every `builtins/*.rb` file in sorted name order into `*libs`. */
+static void sp_boot_collect_builtins(const char *lib_dir, SpBootLib **libs, int *nlib, int *cap, int *have_enum) {
+  char dir[1024];
+  if (!sp_builtins_dir(lib_dir, dir, sizeof dir)) return;
+  DIR *d = opendir(dir);
+  struct dirent *de;
+  char **names = NULL;
+  int nn = 0, ncap = 0;
+  while (d && (de = readdir(d)) != NULL) {
+    size_t l = strlen(de->d_name);
+    if (l < 4 || strcmp(de->d_name + l - 3, ".rb") != 0) continue;
+    names = sp_grow_strs(names, nn, &ncap, 16);
+    names[nn] = malloc(l + 7);
+    if (!names[nn]) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
+    snprintf(names[nn], l + 7, "builtins/%.*s", (int)(l - 3), de->d_name);
+    nn++;
+  }
+  if (d) closedir(d);
+  if (nn > 1) qsort(names, (size_t)nn, sizeof *names, sp_names_cmp);
+  for (int i = 0; i < nn; i++) {
+    SpBootLib *b = sp_boot_lib_slot(libs, *nlib, cap);
+    if (sp_boot_lib_find(lib_dir, names[i], b) && sp_boot_lib_read(b)) {
+      if (have_enum && !strcmp(names[i], "builtins/enumerable")) *have_enum = 1;
+      (*nlib)++;
+    }
+    else sp_names_free(&b->entry);
+    free(names[i]);
+  }
+  free(names);
+}
+
 static int sp_graph_boot(SpLoadGraph *g, const char *source_file, SpNames *facts) {
   SpBootLib *libs = NULL;
   int nlib = 0, cap = 0;
-  char dir[1024];
   int no_builtins = getenv("SPINEL_NO_BUILTINS") != NULL, have_enum = 0;
   /* builtins/: every file, in name order */
-  if (!no_builtins && sp_builtins_dir(g->lib_dir, dir, sizeof dir)) {
-    DIR *d = opendir(dir);
-    struct dirent *de;
-    char **names = NULL;
-    int nn = 0, ncap = 0;
-    while (d && (de = readdir(d)) != NULL) {
-      size_t l = strlen(de->d_name);
-      if (l < 4 || strcmp(de->d_name + l - 3, ".rb") != 0) continue;
-      names = sp_grow_strs(names, nn, &ncap, 16);
-      names[nn] = malloc(l + 7);
-      if (!names[nn]) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
-      snprintf(names[nn], l + 7, "builtins/%.*s", (int)(l - 3), de->d_name);
-      nn++;
-    }
-    if (d) closedir(d);
-    qsort(names, (size_t)nn, sizeof *names, sp_names_cmp);
-    for (int i = 0; i < nn; i++) {
-      SpBootLib *b = sp_boot_lib_slot(&libs, nlib, &cap);
-      if (sp_boot_lib_find(g, names[i], b) && sp_boot_lib_read(b)) {
-        if (!strcmp(names[i], "builtins/enumerable")) have_enum = 1;
-        nlib++;
-      }
-      else sp_names_free(&b->entry);
-      free(names[i]);
-    }
-    free(names);
-  }
+  if (!no_builtins) sp_boot_collect_builtins(g->lib_dir, &libs, &nlib, &cap, &have_enum);
   if (!no_builtins && !have_enum) {
     /* the core methods written in Ruby ship beside the compiler */
     fprintf(stderr, "spinel: builtins/enumerable.rb not found beside the compiler (looked under %s);\n"
@@ -8021,7 +8058,7 @@ static int sp_graph_boot(SpLoadGraph *g, const char *source_file, SpNames *facts
   for (int i = 0; (pf = package_fact_at(i)) != NULL; i++) {
     if (!pf->boot) continue;
     SpBootLib *b = sp_boot_lib_slot(&libs, nlib, &cap);
-    if (sp_boot_lib_find(g, pf->feature, b) && sp_boot_lib_read(b)) nlib++;
+    if (sp_boot_lib_find(g->lib_dir, pf->feature, b) && sp_boot_lib_read(b)) nlib++;
     else sp_names_free(&b->entry);
   }
   for (int i = 0; i < SP_BUNDLED_PARTS_N; i++) {
@@ -9756,6 +9793,10 @@ static void sp_autoload_settle(SpLoadGraph *g) {
   sp_au_place_sites(g);
 }
 
+/* Program-level boot-gating facts recorded during sp_parse_graph so
+   sp_splice_lazy_boot applies the exact same boot guards without re-scanning. */
+static struct { int w_ruby, x_orig_msg, dyn; } sp_boot_prog;
+
 static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
   SpLoadGraph g;
   memset(&g, 0, sizeof g);
@@ -9802,6 +9843,9 @@ static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
       if (!g.pre_tightened && !g_rw.fresh) break;
     }
   }
+  sp_boot_prog.w_ruby = sp_names_has(&facts, "w:Ruby");
+  sp_boot_prog.x_orig_msg = sp_names_has(&facts, "x:original_message");
+  sp_boot_prog.dyn = sp_names_has(&facts, "dyn");
   sp_names_free(&facts);
   if (ok) sp_autoload_settle(&g);
   if (ok) sp_load_order_build(&g);
@@ -9875,6 +9919,136 @@ NodeTable *sp_parse_file(const char *source_file, const char *argv0) {
      a caller's Makefile the same gate `spin build` compiles under. */
   g_strict_require = (g_strict_require_cli || getenv("SPINEL_STRICT_REQUIRE")) ? 1 : 0;
   return sp_parse_graph(source_file, argv0);
+}
+
+/* Splice `builtins/enumerator_lazy.rb` (and any unloaded `builtins/*.rb` it
+   references) directly into an already-parsed `NodeTable`, so `lazy_retry`
+   does not re-read or re-parse the user's program. Builtin boot libraries
+   under `builtins/` contain no `require`/`autoload` sites and need no package
+   add-ons. Returns 1 on success, 0 on I/O or parse error. */
+int sp_splice_lazy_boot(NodeTable *nt, const char *argv0) {
+  if (!nt || !g_lazy_values || getenv("SPINEL_NO_BUILTINS") != NULL) return 1;
+  if (sp_feature_required("builtins/enumerator_lazy")) return 1;
+  char lib_dir[1024];
+  sp_lib_dir(argv0, lib_dir, sizeof lib_dir);
+  SpBootLib *libs = NULL;
+  int nlib = 0, cap = 0;
+  sp_boot_collect_builtins(lib_dir, &libs, &nlib, &cap, NULL);
+  if (!nlib) { free(libs); return 1; }
+  for (int i = 0; i < nlib; i++) libs[i].loaded = sp_feature_required(libs[i].lib) ? 1 : 0;
+  SpSrcFile *srcs = sp_xcalloc((size_t)nlib, sizeof *srcs);
+  char **texts = sp_xcalloc((size_t)nlib, sizeof *texts);
+  char **canons = sp_xcalloc((size_t)nlib, sizeof *canons);
+  int *order = sp_xmalloc(sizeof(int) * (size_t)nlib);
+  SpNames facts = { NULL, 0, 0, 0 };
+  int added = 0, ok = 1;
+  for (int changed = 1; changed && ok; ) {
+    changed = 0;
+    int dyn = sp_boot_prog.dyn || sp_names_has(&facts, "dyn");
+    for (int i = 0; i < nlib && ok; i++) {
+      SpBootLib *b = &libs[i];
+      if (b->loaded) continue;
+      if (!strcmp(b->lib, "builtins/enumerator_lazy") ? 0 : !sp_boot_lib_named(&facts, b, dyn)) continue;
+      if ((sp_boot_prog.w_ruby || sp_names_has(&facts, "w:Ruby")) && !strcmp(b->lib, "builtins/ruby_module")) continue;
+      if ((sp_boot_prog.x_orig_msg || sp_names_has(&facts, "x:original_message")) && !strcmp(b->lib, "builtins/did_you_mean")) continue;
+      if (!strcmp(b->lib, "builtins/socket_ancillary_data") && !sp_feature_required("socket")) continue;
+      size_t tlen = 0;
+      char *text = sp_lib_text_appended(read_file_len(b->path, &tlen), &tlen, b->path, b->tier);
+      if (!text) {
+        fprintf(stderr, "spinel_parse: cannot open '%s'\n", b->path);
+        sp_parse_reported = 1;
+        ok = 0;
+        break;
+      }
+      texts[i] = text;
+      canons[i] = sp_canonical_path(b->path);
+      sp_src_file_parse(&srcs[i], text, tlen, canons[i]);
+      if (srcs[i].parser.error_list.size) {
+        sp_report_parse_errors(&srcs[i].parser, canons[i]);
+        sp_parse_reported = 1;
+        ok = 0;
+        break;
+      }
+      int saved_prog = sp_names_program_file;
+      sp_names_program_file = 0;
+      sp_names_of(&facts, &srcs[i].parser, srcs[i].root, NULL, NULL, NULL);
+      sp_names_program_file = saved_prog;
+      b->loaded = 2;
+      order[added++] = i;
+      changed = 1;
+    }
+  }
+  if (ok && added > 0) {
+    int old_nroots = nt->nfile_roots ? nt->nfile_roots : 1;
+    nt_insert_file_slots(nt, old_nroots, added);
+    sp_insert_file_slots(old_nroots, added);
+    int *roots = sp_xrealloc(nt->file_roots, sizeof(int) * (size_t)(old_nroots + added));
+    if (!nt->file_roots) roots[0] = nt->root_id;
+    nt->file_roots = roots;
+    int st = nt_ref(nt, nt->root_id, "statements"), n = 0;
+    const int *v = st >= 0 ? nt_arr(nt, st, "body", &n) : NULL;
+    int boot_at = 0;
+    while (boot_at < n && nt_kind(nt, v[boot_at]) == NK_LoadNode && nt_int(nt, v[boot_at], "boot", 0)) boot_at++;
+    SpFlatCtx saved = g_flat;
+    g_flat = (SpFlatCtx){
+      .nt = nt,
+      .next_id = nt->count,
+      .source_file = nt->source_file ? nt->source_file : "",
+      .emit_end = saved.emit_end,
+      .builtin = 1,
+      .bi_base = -1,
+    };
+    for (int j = 0; j < added; j++) {
+      int i = order[j];
+      int fid = old_nroots + j;
+      sp_file_table[fid] = sp_xstrdup(canons[i]);
+      sp_file_tier[fid] = (unsigned char)libs[i].tier;
+      sp_file_defer_force[fid] = 0;
+      nt_put_file(nt, fid, canons[i]);
+      nt_put_file_tier(nt, fid, libs[i].tier);
+      sp_feature_mark(libs[i].lib);
+      g_flat_file = fid;
+      g_parser = &srcs[i].parser;
+      g_in_pattern = 0;
+      g_in_basic_object = 0;
+      g_flat.top_stmts = NULL;
+      g_flat.disp = NULL;
+      g_flat.ndisp = 0;
+      size_t ssym_cap = 0;
+      SpSymId *ssym_map = sp_pm_sym_push(g_parser, &ssym_cap);
+      int boot_root = flatten(srcs[i].root);
+      sp_pm_sym_pop(ssym_map, ssym_cap);
+      emit_int(boot_root, "load_file", fid);
+      emit_str(boot_root, "file_path", canons[i]);
+      char *bare = sp_bare_features_path(lib_dir, canons[i], NULL, -1);
+      if (bare) emit_str(boot_root, "bare_features", bare);
+      free(bare);
+      nt->file_roots[fid] = boot_root;
+      if (st >= 0) {
+        int ld_id = sp_boot_emit_load_node(fid, libs[i].lib, boot_at++);
+        emit_int(boot_root, "load_by", ld_id);
+      }
+    }
+    g_flat = saved;
+    nt->nfile_roots = old_nroots + added;
+    nt->version++;
+    nt->const_ver++;
+    nt->lvw_ver++;
+    nt->par_ver++;
+  }
+  for (int i = 0; i < nlib; i++) {
+    if (texts[i]) sp_src_file_free(&srcs[i]);
+    free(texts[i]);
+    free(canons[i]);
+    sp_names_free(&libs[i].entry);
+  }
+  free(order);
+  free(canons);
+  free(srcs);
+  free(texts);
+  sp_names_free(&facts);
+  free(libs);
+  return ok;
 }
 
 /* Parse a Ruby snippet -- compiler-written text, or a class_eval string a

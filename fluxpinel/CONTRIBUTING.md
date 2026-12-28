@@ -8,8 +8,9 @@ see [docs/development.md](docs/development.md). For the design, see
 [docs/design.md](docs/design.md).
 
 The directory [docs/guidelines](docs/guidelines) has the rules of the
-design, one file for each subject. Before a change, read the file of its
-subject:
+design. [principles.md](docs/guidelines/principles.md) has the principles
+and the procedure for each change. Read it first. Each other file has the
+rules of one subject. Before a change, read the file of its subject:
 
 - [boundary.md](docs/guidelines/boundary.md): the boundary between
   compiled code and the interpreter.
@@ -82,7 +83,7 @@ A change of what a Ruby program gets comes with a test.
 - Add the cases to the file of the same topic when one exists.
 - Write a test that gives the same output on Linux and on macOS.
 - When Fluxpinel differs from CRuby on purpose, say so in the pull
-  request.
+  request, and name the difference in the [README](README.md).
 
 ## Scope
 

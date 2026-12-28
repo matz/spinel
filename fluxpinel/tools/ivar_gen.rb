@@ -5,7 +5,8 @@
 # spinel writes a table for the default inspect into the kernel
 # (sp_insp_tab): a row for each class, with the name, the field offset, the
 # nil byte and the kind of each ivar. Each kind has a function that renders
-# a field of the kind (sp_insp_fn_N). This tool writes, for each kind, a
+# a field of the kind, listed by kind in sp_insp_fn: one of the runtime's, or
+# one of the kernel's own (sp_insp_fn_N). This tool writes, for each kind, a
 # function that boxes such a field instead:
 #
 #   static sp_RbVal fx_iv_box_N(void *s, const uint8_t *nb);
@@ -32,9 +33,48 @@ unless ninsp
   exit
 end
 
+defined = {}
+src.scan(/^static const char \*(sp_insp_fn_\d+)\(void \*s, const uint8_t \*nb\) \{ \(void\)s; \(void\)nb; return (.*); \}$/) do |name, body|
+  defined[name] = body
+end
+
+# The runtime's renderers (lib/sp_poly_cold.c), which the table names in
+# place of a function of the kernel's: what each one reads and renders, as the
+# kernel would write it
+def ptr(type, render = "#{type}_inspect") = "((*(#{type} * *)s) ? #{render}((*(#{type} * *)s)) : \"nil\")"
+runtime = {
+  "sp_insp_int" => '((nb && *nb) ? SPL("nil") : sp_int_to_s((*(sp_int *)s)))',
+  "sp_insp_float" => '((nb && *nb) ? SPL("nil") : sp_float_to_s((*(sp_float *)s)))',
+  "sp_insp_str" => ptr("sp_String", "sp_str_inspect"),
+  "sp_insp_sym" => "sp_sym_inspect((*(sp_sym *)s))",
+  "sp_insp_bool" => "((*(sp_bool *)s) ? sp_str_frozen_true : sp_str_frozen_false)",
+  "sp_insp_nil" => "sp_poly_inspect(sp_box_nil())",
+  "sp_insp_poly" => "sp_poly_inspect((*(sp_RbVal *)s))",
+  "sp_insp_bigint" => "sp_poly_inspect(((*(sp_Bigint * *)s) ? sp_box_bigint((*(sp_Bigint * *)s)) : sp_box_nil()))",
+  "sp_insp_rational" => "sp_poly_inspect(sp_box_rational((*(sp_Rational *)s)))",
+  "sp_insp_time" => "sp_poly_inspect(((*(sp_Time * *)s) ? sp_box_time((*(sp_Time * *)s)) : sp_box_nil()))",
+  "sp_insp_regex" => "sp_poly_inspect(((*(mrb_regexp_pattern * *)s) ? " \
+                     "sp_box_obj((*(mrb_regexp_pattern * *)s), SP_BUILTIN_REGEX) : sp_box_nil()))",
+  "sp_insp_ints" => ptr("sp_IntArray"),
+  "sp_insp_floats" => ptr("sp_FloatArray"),
+  "sp_insp_strs" => ptr("sp_StrArray"),
+  "sp_insp_polys" => ptr("sp_PolyArray"),
+  "sp_insp_int_rows" => ptr("sp_PtrArray", "sp_IntArrayPtrArray_inspect"),
+  "sp_insp_float_rows" => ptr("sp_PtrArray", "sp_FloatArrayPtrArray_inspect"),
+  "sp_insp_str_int" => ptr("sp_StrIntHash"),
+  "sp_insp_str_str" => ptr("sp_StrStrHash"),
+  "sp_insp_int_int" => ptr("sp_IntIntHash"),
+  "sp_insp_int_str" => ptr("sp_IntStrHash"),
+  "sp_insp_sym_poly" => ptr("sp_SymPolyHash"),
+  "sp_insp_str_poly" => ptr("sp_StrPolyHash"),
+  "sp_insp_poly_poly" => ptr("sp_PolyPolyHash"),
+  "sp_insp_opaque" => '"#<?>"'
+}
+
 kinds = {}
-src.scan(/^static const char \*sp_insp_fn_(\d+)\(void \*s, const uint8_t \*nb\) \{ \(void\)s; \(void\)nb; return (.*); \}$/) do |k, body|
-  kinds[k.to_i] = body
+table = src[/^static const char \*\(\*const sp_insp_fn\[\]\)\(void \*, const uint8_t \*\) = \{(.*)\};$/, 1]
+table.to_s.split(",").map(&:strip).each_with_index do |name, k|
+  kinds[k] = defined[name] || runtime[name] or abort "ivar_gen.rb: no renderer #{name}"
 end
 
 out << "#define FX_KERNEL_IVARS 1\n#define FX_KERNEL_NINSP #{ninsp}\n\n"

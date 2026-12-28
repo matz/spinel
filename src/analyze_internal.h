@@ -2120,6 +2120,8 @@ int an_mark_kept_blocks(Compiler *c);
 void mark_proc_captures(Compiler *c);
 void mark_ie_subtree(Compiler *c, int node, int cls);
 void build_ie_map(Compiler *c);
+void analyze_sce_caches_free(Compiler *c);
+void analyze_ie_caches_free(Compiler *c);
 int ie_block_body(Compiler *c, int blk);
 /* The block an instance_eval / instance_exec call on a receiver other than
    self runs: its literal block, the block of a proc literal handed with `&`,

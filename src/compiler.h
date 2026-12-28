@@ -2580,6 +2580,8 @@ typedef struct {
     int poly_else;   /* active emit_ie_poly fallback call_id + 1, or 0 */
     int cap;
   } ie_map;
+  struct AnSceCaches *an_sce; /* per-Compiler caches in analyze_desugar_sce.c; NULL until used */
+  struct AnIeCaches *an_ie;   /* per-Compiler caches in analyze_ie.c; NULL until used */
   /* cplan_block_value_ignored's answers (call_plan.c): their number, which
      moves with the node table, the types, the methods or their index
      (bvi_stamp); how many asks are open, how many methods deep one is, and

@@ -50,6 +50,7 @@ sp_bool sp_open_rb_equal(sp_RbVal a, sp_RbVal b) {
     if (a.tag == SP_TAG_BOOL && a.v.b == b.v.b) return TRUE;
     if ((a.tag == SP_TAG_INT || a.tag == SP_TAG_SYM) && a.v.i == b.v.i) return TRUE;
     if (a.tag == SP_TAG_FLT && memcmp(&a.v.f, &b.v.f, sizeof a.v.f) == 0) return TRUE;
+    if (a.tag == SP_TAG_CLASS && sp_class_eq(sp_unbox_class(a), sp_unbox_class(b))) return TRUE;
     if (a.tag == SP_TAG_OBJ && a.cls_id == b.cls_id && a.v.p && a.v.p == b.v.p) return TRUE;
   }
   if (!sp_open_asks(a) && !sp_open_asks(b)) return sp_poly_rb_equal(a, b);

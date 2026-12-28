@@ -5065,6 +5065,14 @@ static int tpo_def_may_reach_main(const NodeTable *nt, const int *par, int d, in
   }
   return 1;
 }
+/* Is cn the setter `x=` of an x in names (tpo_call_makes_names's calls name the attribute)? */
+static int tpo_setter_in(const ANameHash *names, const char *cn) {
+  size_t n = strlen(cn);
+  char base[256];
+  if (n < 2 || n > sizeof base || cn[n - 1] != '=') return 0;
+  memcpy(base, cn, n - 1); base[n - 1] = 0;
+  return anh_has(names, base);
+}
 /* A top-level def with a bare call, or one on self, of a name that only classes and modules of the program define:
    main has no such method, and an object of one of them has. On Object the def's call is asked of each self, and
    raises NoMethodError for main's; the top-level lowering has no self to ask. Not a call in a block that may run with
@@ -5081,8 +5089,10 @@ static void tpo_mark_class_calls(Compiler *c, const int *par, TpoEntry *ents, in
     for (int q = par[id]; q >= 0 && !in_cls; q = par[q]) in_cls = tpo_holds_defs(nt, par, q);
     mixes = !in_cls;
   }
-  ANameHash of_class, of_main;
+  /* (set_class, set_main: the attributes with a setter) */
+  ANameHash of_class, of_main, set_class, set_main;
   memset(&of_class, 0, sizeof of_class); memset(&of_main, 0, sizeof of_main);
+  memset(&set_class, 0, sizeof set_class); memset(&set_main, 0, sizeof set_main);
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
     const char *dn = nt_str(nt, d, "name");
     if (!dn) continue;
@@ -5098,16 +5108,22 @@ static void tpo_mark_class_calls(Compiler *c, const int *par, TpoEntry *ents, in
     int makes = tpo_call_makes_names(nt, id), n = 0;
     if (!makes) continue;
     const int *av = nt_call_args(nt, id, &n);
+    const char *mn = nt_str(nt, id, "name");
+    int cls = makes == 2 || !tpo_def_may_reach_main(nt, par, id, mixes);
+    int sets = sp_streq(mn, "attr_writer") || sp_streq(mn, "attr_accessor") || sp_streq(mn, "new");
     for (int i = 0; i < n; i++) {
       const char *v = tpo_name_arg(nt, av[i]);
-      if (v) anh_add(makes == 2 || !tpo_def_may_reach_main(nt, par, id, mixes) ? &of_class : &of_main, v);
+      if (!v) continue;
+      anh_add(cls ? &of_class : &of_main, v);
+      if (sets) anh_add(cls ? &set_class : &set_main, v);
     }
   }
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     int recv = nt_ref(nt, id, "receiver");
     if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) continue;
     const char *cn = nt_str(nt, id, "name");
-    if (!cn || !anh_has(&of_class, cn) || anh_has(&of_main, cn) || tpo_find(ents, nent, cn) >= 0 ||
+    if (!cn || !(anh_has(&of_class, cn) || tpo_setter_in(&set_class, cn)) ||
+        anh_has(&of_main, cn) || tpo_setter_in(&set_main, cn) || tpo_find(ents, nent, cn) >= 0 ||
         core_method_name_any(cn) || builtin_object_method_known(cn) || is_kernel_module_function(cn)) continue;
     int d = tpo_top_def_of(nt, par, id), blk = 0;
     if (d < 0) continue;
@@ -5116,7 +5132,7 @@ static void tpo_mark_class_calls(Compiler *c, const int *par, TpoEntry *ents, in
     int di = tpo_find(ents, nent, nt_str(nt, d, "name"));
     if (di >= 0) ents[di].class_call = 1;
   }
-  anh_free(&of_class); anh_free(&of_main);
+  anh_free(&of_class); anh_free(&of_main); anh_free(&set_class); anh_free(&set_main);
 }
 static void tpo_mark_foreign_calls(Compiler *c, TpoEntry *ents, int nent) {
   const NodeTable *nt = c->nt;

@@ -1,0 +1,63 @@
+own
+1
+"o1"
+tag
+own
+2
+"to2"
+1
+2
+"03"
+1
+4
+5
+#<RuntimeError: plain>
+3
+6
+7
+8
+"private method 'puts' called for an instance of Bare"
+[:other, 9]
+"private method 'puts' called for an instance of Bare"
+"private method 'puts' called for an instance of Bare"
+tag
+1
+tag
+2
+"t03"
+:tag
+:tag
+:tag
+#<ArgumentError: tag>
+:tag
+tag
+6
+tag
+7
+tag
+8
+tag
+9
+tag
+10
+tag
+11
+child
+1
+tag
+child
+2
+1
+tag
+1
+1
+tag
+2
+e
+tag
+f
+:none
+:odd
+:odd
+:odd
+:odd

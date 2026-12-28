@@ -35003,7 +35003,10 @@ static void emit_method_unit(Compiler *c, int s, int loop_callee, Buf *body) {
   /* (a method whose body the analysis left parked was reached by none: an_reach_park) */
   if (an_reach_skips(c, s)) an_reach_skip_stop(c, s);
   int first = g_diag.n, deferred = g_unsup.stmt_deferrals;
-  int orphan = scope_is_orphan_method(c, s);
+  /* (so is the stand-in behind a later include, whose super calls the Kernel function the module's method hides: the
+     program did not write that call, and may never make it before the include) */
+  int orphan = scope_is_orphan_method(c, s) ||
+               (c->scopes[s].super_behind && is_kernel_module_function(comp_scope_user_name(&c->scopes[s])));
   size_t start = body->len;
   if (orphan) g_unsup.quiet = 1;
   if (c->scopes[s].env_host && env_emitted_scope(c, c->scopes[s].def_node, s)) emit_env_decl(c, &c->scopes[s]);

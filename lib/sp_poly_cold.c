@@ -1590,6 +1590,12 @@ const char *sp_stage_recv_args_own_name(const char *head, sp_RbVal cls, sp_RbVal
 const char *sp_nomethod_own_name_msg(const char *head, sp_RbVal v) {
   const char *t = sp_str_concat(head, sp_nomethod_class_text(v));
   SP_GC_ROOT_STR(t);
+  /* #name, taken from the head: it holds no class's text yet, so the last
+     quote before " for " closes the name, whatever quotes the name holds */
+  const char *q = strchr(head, '\''), *end = NULL;
+  for (const char *p = q; p && (p = strchr(p + 1, '\'')); )
+    if (strncmp(p + 1, " for ", 5) == 0 || strncmp(p + 1, " called for ", 12) == 0) end = p;
+  if (end) sp_exc_stage_name(sp_sym_to_s(sp_sym_intern_n(q + 1, (size_t)(end - q - 1))));
   return sp_sym_to_s_frozen(sp_sym_intern_n(t, sp_str_byte_len(t)));
 }
 /* A receiver with a singleton class is described as the object
@@ -5376,6 +5382,9 @@ SP_COLD const char *sp_nomethod_msg(const char *m, sp_RbVal v) {
   const char *d = sp_nomethod_recv_desc(v);
   /* (a BasicObject has no Kernel: its names are undefined there) */
   int basic = v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_BASIC_OBJECT;
+  /* #name is m itself, not read back from the text (sp_exc_name_close); staged
+     after the class is asked for its name, which may raise */
+  sp_exc_stage_name(m);
   if (!basic && sp_nomethod_kernel_private(m)) return sp_sprintf("private method '%s' called for %s", m, d);
   return sp_sprintf("undefined method '%s' for %s", m, d);
 }
@@ -5383,7 +5392,9 @@ SP_COLD const char *sp_nomethod_msg(const char *m, sp_RbVal v) {
 SP_NORETURN SP_COLD void sp_raise_private_call(const char *m, sp_RbVal v, sp_PolyArray *a) {
   sp_exc_stage_recv(v);
   if (a) { sp_pending_exc_key = sp_box_poly_array(a); sp_pending_exc_flags |= 2; }
-  sp_raise_nomethod(sp_sprintf("private method '%s' called for %s", m, sp_nomethod_recv_desc(v)));
+  const char *d = sp_nomethod_recv_desc(v);
+  sp_exc_stage_name(m);
+  sp_raise_nomethod(sp_sprintf("private method '%s' called for %s", m, d));
   abort();
 }
 
@@ -24424,12 +24435,17 @@ sp_PolyArray *sp_poly_uniq(sp_RbVal v) {
 }
 void sp_enum_raise_gen(sp_Fiber *f) {
   sp_enum_raise_cap *cap = (sp_enum_raise_cap *)f->user_data;
+  if (cap->name) sp_exc_stage_name(cap->name);
   sp_raise_cls(cap->cls, cap->msg);
 }
 sp_Enumerator *sp_enum_raise_lazy(const char *cls, const char *msg) {
   sp_enum_raise_cap *cap = (sp_enum_raise_cap *)sp_gc_alloc(sizeof *cap, NULL, NULL);
   SP_GC_ROOT(cap);
   cap->cls = cls; cap->msg = msg;
+  /* a #name staged with msg goes with this deferred raise, not with whatever
+     is raised next */
+  cap->name = (sp_pending_exc_flags & 8) ? sp_pending_exc_name : NULL;
+  sp_pending_exc_flags &= ~8;
   return sp_Enumerator_new_gen(sp_enum_raise_gen, cap, sp_box_nil());
 }
 void sp_enum_cmp_raise_gen(sp_Fiber *f) {

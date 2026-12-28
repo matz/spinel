@@ -20126,7 +20126,9 @@ static void masgn_hoist_targets(Compiler *c, int id, MasgnTmps *mt) {
     if (ra >= 0 && ra < c->nscopes && (rkt == TY_NIL || rkt == TY_VOID)) {
       LocalVar *kp = c->scopes[ra].nparams > 0 ? scope_local(&c->scopes[ra], c->scopes[ra].pnames[0]) : NULL;
       Repr kr = kp ? repr_of_slot(c, kp) : (Repr){ .as_ty = TY_POLY };
-      okt = ty_is_nil_void_or_unknown(kr.as_ty) ? TY_POLY : kr.as_ty;
+      /* (only a slot that holds nil as its own value, a pointer or a box: an Integer slot that can hold nil
+         beside its value, RK_OPT, has no plain C value for the nil) */
+      okt = ty_is_nil_void_or_unknown(kr.as_ty) || (kr.kind != RK_PTR && kr.kind != RK_BOXED) ? TY_POLY : kr.as_ty;
       okt_h = okt == kr.as_ty ? kr.handle : 0;
     }
     else if (ra >= 0 && rkt == TY_UNKNOWN) okt = TY_POLY;

@@ -3897,28 +3897,109 @@ static int class_stmt_constants(Compiler *c, int x, const char **out, const char
   if (nm) n = add_listed_const(out, shown, n, nm, sh);
   return n;
 }
+
+typedef struct { char *cn; char *name; int next; } SingletonDef;
+typedef struct { char *name; char reader, answer; } PlainKept;
+typedef struct { char *name; int fn; } BiGenericEntry;
+
+typedef struct CodegenCallCaches {
+  /* class_def_nodes cache */
+  int *cdn_ids, cdn_n, cdn_cap, cdn_count;
+  const NodeTable *cdn_nt;
+  unsigned cdn_kv, cdn_cv;
+  /* dsend_kernel_fn_spelled memo */
+  const NodeTable *dsend_kfn_nt;
+  int dsend_kfn_n;
+  signed char dsend_kfn_memo[64];
+  /* bi_generic_fn table */
+  BiGenericEntry *bi_tab;
+  int bi_n, bi_cap;
+  /* user_defines_or_reads memo */
+  char **udrc_name;
+  unsigned char *udrc_ans;
+  int udrc_cap, udrc_n;
+  unsigned udrc_gen, udrc_shape;
+  int udrc_nscopes, udrc_nclasses;
+  /* singleton_def_of index */
+  SingletonDef *sdefs;
+  int nsdefs, csdefs;
+  int *sdefs_head, sdefs_nb;
+  const NodeTable *sdefs_nt;
+  int sdefs_count;
+  unsigned sdefs_version, sdefs_base_ver;
+  int sdefs_built_clean;
+  /* vis_words_always_run and vis_name_may_refuse caches */
+  int vis_words_seen, vis_words_always;
+  const char **pvr_name;
+  int pvr_cap, pvr_nclasses;
+  /* plain_* memos */
+  const NodeTable *plain_parsed_nt;
+  int plain_parsed_unseen;
+  const NodeTable *plain_nt;
+  int plain_gen;
+  int plain_unseen_gen, plain_unseen_val;
+  PlainKept *plain_kept;
+  int plain_kept_used, plain_kept_cap, plain_kept_gen;
+  /* eval_name_written memo */
+  const NodeTable *eval_nt;
+  int eval_count;
+  signed char eval_written[3];
+  /* ooo_declined cache */
+  const NodeTable *ooo_nt;
+  unsigned char *ooo_declined;
+  int ooo_n;
+} CodegenCallCaches;
+
+static CodegenCallCaches *cg_call_caches(Compiler *c) {
+  if (!c->cg_call_caches) {
+    CodegenCallCaches *cc = sp_xcalloc(1, sizeof *cc);
+    cc->cdn_count = -1;
+    cc->udrc_nscopes = -1;
+    cc->udrc_nclasses = -1;
+    cc->pvr_nclasses = -1;
+    cc->eval_count = -1;
+    c->cg_call_caches = cc;
+  }
+  return c->cg_call_caches;
+}
+
+static void udrc_clear(CodegenCallCaches *cc) {
+  for (int i = 0; i < cc->udrc_cap; i++) free(cc->udrc_name ? cc->udrc_name[i] : NULL);
+  free(cc->udrc_name); free(cc->udrc_ans);
+  cc->udrc_name = NULL; cc->udrc_ans = NULL; cc->udrc_cap = cc->udrc_n = 0;
+}
+
+static void sdefs_clear_entries(CodegenCallCaches *cc) {
+  for (int i = 0; i < cc->nsdefs; i++) { free(cc->sdefs[i].cn); free(cc->sdefs[i].name); }
+  cc->nsdefs = 0;
+}
+
+static void plain_kept_clear(CodegenCallCaches *cc) {
+  while (cc->plain_kept_used > 0) free(cc->plain_kept[--cc->plain_kept_used].name);
+}
+
 /* The class-definition nodes (class_def_kinds), in id order, kept while the table's kinds and count stand. */
-static int *cdn_ids, cdn_n, cdn_cap, cdn_count = -1;
-static const NodeTable *cdn_nt;
-static unsigned cdn_kv, cdn_cv;
-static const int *class_def_nodes(const NodeTable *nt, int *n) {
-  if (cdn_nt != nt || cdn_count != nt->count || cdn_kv != nt->kind_retype_ver || cdn_cv != nt->const_ver) {
-    cdn_n = 0;
+static const int *class_def_nodes(Compiler *c, int *n) {
+  CodegenCallCaches *cc = cg_call_caches(c);
+  const NodeTable *nt = c->nt;
+  if (cc->cdn_nt != nt || cc->cdn_count != nt->count || cc->cdn_kv != nt->kind_retype_ver || cc->cdn_cv != nt->const_ver) {
+    cc->cdn_n = 0;
     int ndk = 0; const NodeKind *dk = class_def_kinds(&ndk);
     for (int dh = 0; dh < ndk; dh++)
       NT_FOREACH_KIND(nt, dk[dh], id) {
-        if (cdn_n == cdn_cap) cdn_ids = sp_xrealloc(cdn_ids, sizeof *cdn_ids * (size_t)(cdn_cap = cdn_cap ? cdn_cap * 2 : 256));
-        cdn_ids[cdn_n++] = id;
+        if (cc->cdn_n == cc->cdn_cap)
+          cc->cdn_ids = sp_xrealloc(cc->cdn_ids, sizeof *cc->cdn_ids * (size_t)(cc->cdn_cap = cc->cdn_cap ? cc->cdn_cap * 2 : 256));
+        cc->cdn_ids[cc->cdn_n++] = id;
       }
-    qsort(cdn_ids, (size_t)cdn_n, sizeof *cdn_ids, sp_int_cmp);
-    cdn_nt = nt; cdn_count = nt->count; cdn_kv = nt->kind_retype_ver; cdn_cv = nt->const_ver;
+    if (cc->cdn_n > 1) qsort(cc->cdn_ids, (size_t)cc->cdn_n, sizeof *cc->cdn_ids, sp_int_cmp);
+    cc->cdn_nt = nt; cc->cdn_count = nt->count; cc->cdn_kv = nt->kind_retype_ver; cc->cdn_cv = nt->const_ver;
   }
-  *n = cdn_n;
-  return cdn_ids;
+  *n = cc->cdn_n;
+  return cc->cdn_ids;
 }
 static int class_body_constants(Compiler *c, int ci, const char **out, const char **shown, int max, int n) {
   const NodeTable *nt = c->nt;
-  int nd = 0; const int *defs = class_def_nodes(nt, &nd);
+  int nd = 0; const int *defs = class_def_nodes(c, &nd);
   for (int d = 0; d < nd && n < max; d++) {
     int id = defs[d];
     /* a body's constants are the class's where it opens a constant scope (a
@@ -4001,7 +4082,7 @@ static int class_own_constants(Compiler *c, int ci, const char **out, const char
 static int *class_module_refs(Compiler *c, int ci, const char *kw, int *count) {
   const NodeTable *nt = c->nt;
   int n = 0, cap = 0, *out = NULL;
-  int nd = 0; const int *defs = class_def_nodes(nt, &nd);
+  int nd = 0; const int *defs = class_def_nodes(c, &nd);
   for (int d = 0; d < nd; d++) {
     int id = defs[d];
     if (!class_def_opens_frame(nt, id)) continue;
@@ -4249,12 +4330,10 @@ static int user_defines_or_reads_walk(Compiler *c, const char *name) {
   mtab_leave(c);
   return ans;
 }
-/* The answer per name, kept while the scope index is frozen and neither the
-   class shape nor the counts move: each ask walked every class of the
-   program, and the emitters ask it at each call site, which grew with the
-   square of the program (8% of a scale-400 compile). */
-static char **udrc_name; static unsigned char *udrc_ans; static int udrc_cap, udrc_n;
-static unsigned udrc_gen, udrc_shape; static int udrc_nscopes = -1, udrc_nclasses = -1;
+/* The answer per name, kept on Compiler.cg_call_caches while the scope index
+   is frozen and neither the class shape nor the counts move: each ask walked
+   every class of the program, and the emitters ask it at each call site, which
+   grew with the square of the program (8% of a scale-400 compile). */
 /* Does an instance method named `name` that a builtin value can reach
    call super: one of a builtin class's reopening, of a class below a
    builtin, of a module (which a builtin can include) or of the top level?
@@ -4296,35 +4375,34 @@ int user_defines_or_reads(Compiler *c, const char *name) {
   if (comp_name_is_shadow_copy(c, name, SHADOW_PREP)) return 0;
   if (g_arm.builtin_arm) return 0;
   if (!name || !comp_scope_index_is_frozen()) return user_defines_or_reads_walk(c, name);
-  if (udrc_gen != comp_scope_index_gen() || udrc_shape != comp_class_shape_gen() ||
-      udrc_nscopes != c->nscopes || udrc_nclasses != c->nclasses) {
-    for (int i = 0; i < udrc_cap; i++) free(udrc_name ? udrc_name[i] : NULL);
-    free(udrc_name); free(udrc_ans);
-    udrc_name = NULL; udrc_ans = NULL; udrc_cap = udrc_n = 0;
-    udrc_gen = comp_scope_index_gen(); udrc_shape = comp_class_shape_gen();
-    udrc_nscopes = c->nscopes; udrc_nclasses = c->nclasses;
+  CodegenCallCaches *cc = cg_call_caches(c);
+  if (cc->udrc_gen != comp_scope_index_gen() || cc->udrc_shape != comp_class_shape_gen() ||
+      cc->udrc_nscopes != c->nscopes || cc->udrc_nclasses != c->nclasses) {
+    udrc_clear(cc);
+    cc->udrc_gen = comp_scope_index_gen(); cc->udrc_shape = comp_class_shape_gen();
+    cc->udrc_nscopes = c->nscopes; cc->udrc_nclasses = c->nclasses;
   }
-  if (udrc_n * 2 >= udrc_cap) {
-    int ocap = udrc_cap; char **on = udrc_name; unsigned char *oa = udrc_ans;
-    udrc_cap = ocap ? ocap * 2 : 256;
-    udrc_name = sp_xcalloc((size_t)udrc_cap, sizeof(char *));
-    udrc_ans = sp_xcalloc((size_t)udrc_cap, 1);
+  if (cc->udrc_n * 2 >= cc->udrc_cap) {
+    int ocap = cc->udrc_cap; char **on = cc->udrc_name; unsigned char *oa = cc->udrc_ans;
+    cc->udrc_cap = ocap ? ocap * 2 : 256;
+    cc->udrc_name = sp_xcalloc((size_t)cc->udrc_cap, sizeof(char *));
+    cc->udrc_ans = sp_xcalloc((size_t)cc->udrc_cap, 1);
     for (int i = 0; i < ocap; i++) {
       if (!on[i]) continue;
-      unsigned j = sp_strhash(on[i]) & (unsigned)(udrc_cap - 1);
-      while (udrc_name[j]) j = (j + 1) & (unsigned)(udrc_cap - 1);
-      udrc_name[j] = on[i]; udrc_ans[j] = oa[i];
+      unsigned j = sp_strhash(on[i]) & (unsigned)(cc->udrc_cap - 1);
+      while (cc->udrc_name[j]) j = (j + 1) & (unsigned)(cc->udrc_cap - 1);
+      cc->udrc_name[j] = on[i]; cc->udrc_ans[j] = oa[i];
     }
     free(on); free(oa);
   }
-  unsigned j = sp_strhash(name) & (unsigned)(udrc_cap - 1);
-  while (udrc_name[j]) {
-    if (sp_streq(udrc_name[j], name)) return udrc_ans[j];
-    j = (j + 1) & (unsigned)(udrc_cap - 1);
+  unsigned j = sp_strhash(name) & (unsigned)(cc->udrc_cap - 1);
+  while (cc->udrc_name[j]) {
+    if (sp_streq(cc->udrc_name[j], name)) return cc->udrc_ans[j];
+    j = (j + 1) & (unsigned)(cc->udrc_cap - 1);
   }
   int ans = user_defines_or_reads_walk(c, name);
-  udrc_name[j] = sp_xstrdup(name);
-  udrc_ans[j] = (unsigned char)ans; udrc_n++;
+  cc->udrc_name[j] = sp_xstrdup(name);
+  cc->udrc_ans[j] = (unsigned char)ans; cc->udrc_n++;
   return ans;
 }
 
@@ -5760,16 +5838,14 @@ static void emit_dynamic_send_table_call(Compiler *c, int id, int rnode, int t, 
 /* (does the program spell the `i`th of those names? Asked once a name: the answer reads each Symbol and
    String, and a send per site asked it of each name) */
 static int dsend_kernel_fn_spelled(Compiler *c, int i, const char *nm) {
-  static const NodeTable *memo_nt = NULL;
-  static int memo_n = 0;
-  static signed char memo[64];
-  if (memo_nt != c->nt || memo_n != c->nt->count) {
-    memo_nt = c->nt; memo_n = c->nt->count;
-    memset(memo, 0, sizeof memo);
+  CodegenCallCaches *cc = cg_call_caches(c);
+  if (cc->dsend_kfn_nt != c->nt || cc->dsend_kfn_n != c->nt->count) {
+    cc->dsend_kfn_nt = c->nt; cc->dsend_kfn_n = c->nt->count;
+    memset(cc->dsend_kfn_memo, 0, sizeof cc->dsend_kfn_memo);
   }
-  if (i >= (int)sizeof memo) return elab_name_spelled(c, nm, -1, 0);
-  if (!memo[i]) memo[i] = elab_name_spelled(c, nm, -1, 0) ? 1 : -1;
-  return memo[i] > 0;
+  if (i >= (int)sizeof cc->dsend_kfn_memo) return elab_name_spelled(c, nm, -1, 0);
+  if (!cc->dsend_kfn_memo[i]) cc->dsend_kfn_memo[i] = elab_name_spelled(c, nm, -1, 0) ? 1 : -1;
+  return cc->dsend_kfn_memo[i] > 0;
 }
 /* A computed send's default, reached where the receiver's class has no method of the name: Kernel's private function
    of the name answers it there, as send reaches a private method, and one given fewer arguments than it takes
@@ -12000,8 +12076,6 @@ int pd_hoist_typed(Compiler *c, int id, const char *name, Buf *b, size_t from, u
    shared by every site that needs it, and written out only when the
    finished program calls it (pd_emit_used). The analysis types such a call
    boxed (an_bi_generic_splat). */
-static struct { char *name; int fn; } *bi_tab;
-static int bi_n, bi_cap;
 static void bi_generic_arity_raise(Compiler *c, const char *name, int rep, int tv, const char *fallback, Buf *b);
 
 /* The runtime test that boxed _t<tv> is of builtin class `cls`, one that
@@ -12028,7 +12102,8 @@ static void bi_generic_owner_test(const char *cls, const char *name, int tv, Buf
 /* The generic entry of `name`, built from the arms the builtin surface
    writes for a boxed receiver: sp_pd_<fn>, or -1 when no count has one. */
 static int bi_generic_fn(Compiler *c, const char *name, BuiltinEntry entry) {
-  for (int i = 0; i < bi_n; i++) if (sp_streq(bi_tab[i].name, name)) return bi_tab[i].fn;
+  CodegenCallCaches *cc = cg_call_caches(c);
+  for (int i = 0; i < cc->bi_n; i++) if (sp_streq(cc->bi_tab[i].name, name)) return cc->bi_tab[i].fn;
   int lo = entry.lo, hi = entry.hi, most = entry.most, maxn = entry.maxn;
   int self = entry.self;
   const int *el = entry.el;
@@ -12159,8 +12234,8 @@ static int bi_generic_fn(Compiler *c, const char *name, BuiltinEntry entry) {
     pd_proto[fn] = pb.p; pd_def[fn] = db.p;
   }
   free(arms.p);
-  SP_VEC_ENSURE(bi_tab, bi_cap, bi_n + 1, 16);
-  bi_tab[bi_n].name = sp_xstrdup(name); bi_tab[bi_n].fn = fn; bi_n++;
+  SP_VEC_ENSURE(cc->bi_tab, cc->bi_cap, cc->bi_n + 1, 16);
+  cc->bi_tab[cc->bi_n].name = sp_xstrdup(name); cc->bi_tab[cc->bi_n].fn = fn; cc->bi_n++;
   return fn;
 }
 
@@ -18608,41 +18683,34 @@ int reopened_owns(Compiler *c, int id, const char *cls, const char *name) {
    class when they are collected, so they reach no chain, and a def under a
    conditional in a singleton body reaches none either; the constant arm
    asks here. */
-typedef struct { char *cn; char *name; int next; } SingletonDef;
-static SingletonDef *g_sdefs;
-static int g_nsdefs, g_csdefs;
-static int *g_sdefs_head, g_sdefs_nb;
-static const NodeTable *g_sdefs_nt;
-static int g_sdefs_count;
-static unsigned g_sdefs_version;
 static unsigned sdefs_hash(const char *cn, const char *name) { return sp_strhash(cn) * 31u + sp_strhash(name); }
-static int sdefs_has(const char *cn, const char *name) {
-  if (!g_sdefs_nb) return 0;
-  unsigned b = sdefs_hash(cn, name) & (unsigned)(g_sdefs_nb - 1);
-  for (int i = g_sdefs_head[b]; i >= 0; i = g_sdefs[i].next)
-    if (sp_streq(g_sdefs[i].cn, cn) && sp_streq(g_sdefs[i].name, name)) return 1;
+static int sdefs_has(const CodegenCallCaches *cc, const char *cn, const char *name) {
+  if (!cc->sdefs_nb) return 0;
+  unsigned b = sdefs_hash(cn, name) & (unsigned)(cc->sdefs_nb - 1);
+  for (int i = cc->sdefs_head[b]; i >= 0; i = cc->sdefs[i].next)
+    if (sp_streq(cc->sdefs[i].cn, cn) && sp_streq(cc->sdefs[i].name, name)) return 1;
   return 0;
 }
-static void sdefs_add(const char *cn, const char *name) {
-  if (sdefs_has(cn, name)) return;
-  SP_VEC_ENSURE(g_sdefs, g_csdefs, g_nsdefs + 1, 16);
-  if (!g_sdefs_nb || g_nsdefs >= g_sdefs_nb) {
-    g_sdefs_nb = g_sdefs_nb ? g_sdefs_nb * 2 : 32;
-    free(g_sdefs_head);
-    g_sdefs_head = sp_xmalloc(sizeof(int) * (size_t)g_sdefs_nb);
-    for (int i = 0; i < g_sdefs_nb; i++) g_sdefs_head[i] = -1;
-    for (int i = 0; i < g_nsdefs; i++) {
-      unsigned b = sdefs_hash(g_sdefs[i].cn, g_sdefs[i].name) & (unsigned)(g_sdefs_nb - 1);
-      g_sdefs[i].next = g_sdefs_head[b]; g_sdefs_head[b] = i;
+static void sdefs_add(CodegenCallCaches *cc, const char *cn, const char *name) {
+  if (sdefs_has(cc, cn, name)) return;
+  SP_VEC_ENSURE(cc->sdefs, cc->csdefs, cc->nsdefs + 1, 16);
+  if (!cc->sdefs_nb || cc->nsdefs >= cc->sdefs_nb) {
+    cc->sdefs_nb = cc->sdefs_nb ? cc->sdefs_nb * 2 : 32;
+    free(cc->sdefs_head);
+    cc->sdefs_head = sp_xmalloc(sizeof(int) * (size_t)cc->sdefs_nb);
+    for (int i = 0; i < cc->sdefs_nb; i++) cc->sdefs_head[i] = -1;
+    for (int i = 0; i < cc->nsdefs; i++) {
+      unsigned b = sdefs_hash(cc->sdefs[i].cn, cc->sdefs[i].name) & (unsigned)(cc->sdefs_nb - 1);
+      cc->sdefs[i].next = cc->sdefs_head[b]; cc->sdefs_head[b] = i;
     }
   }
-  unsigned b = sdefs_hash(cn, name) & (unsigned)(g_sdefs_nb - 1);
-  SingletonDef *d = &g_sdefs[g_nsdefs];
-  d->cn = sp_xstrdup(cn); d->name = sp_xstrdup(name); d->next = g_sdefs_head[b];
-  g_sdefs_head[b] = g_nsdefs++;
+  unsigned b = sdefs_hash(cn, name) & (unsigned)(cc->sdefs_nb - 1);
+  SingletonDef *d = &cc->sdefs[cc->nsdefs];
+  d->cn = sp_xstrdup(cn); d->name = sp_xstrdup(name); d->next = cc->sdefs_head[b];
+  cc->sdefs_head[b] = cc->nsdefs++;
 }
 
-static void sdefs_scan(const Compiler *c, const NodeTable *nt, int id, const char *cn, int in_singleton) {
+static void sdefs_scan(const Compiler *c, CodegenCallCaches *cc, const NodeTable *nt, int id, const char *cn, int in_singleton) {
   const char *ty = id >= 0 ? nt_type(nt, id) : NULL;
   NodeKind ty_k = nt_kind(nt, id);
   if (!ty) return;
@@ -18650,7 +18718,7 @@ static void sdefs_scan(const Compiler *c, const NodeTable *nt, int id, const cha
     /* a def with a receiver of its own is that receiver's (the pass below
        reads those off every DefNode) */
     const char *dn = nt_str(nt, id, "name");
-    if (in_singleton && cn && dn && nt_ref(nt, id, "receiver") < 0) sdefs_add(cn, dn);
+    if (in_singleton && cn && dn && nt_ref(nt, id, "receiver") < 0) sdefs_add(cc, cn, dn);
   }
   else if (ty_k == NK_SingletonClassNode) {
     /* `class << Const` is entered from the pass over every node; `class <<
@@ -18660,7 +18728,7 @@ static void sdefs_scan(const Compiler *c, const NodeTable *nt, int id, const cha
     NodeKind ek = nt_kind(nt, ex);
     const char *scn = ek == NK_ConstantReadNode && !cn ? key_name(c, ex)
                     : ek == NK_SelfNode && cn && !in_singleton ? cn : NULL;
-    if (scn) sdefs_scan(c, nt, nt_ref(nt, id, "body"), scn, 1);
+    if (scn) sdefs_scan(c, cc, nt, nt_ref(nt, id, "body"), scn, 1);
   }
   else if (ty_k == NK_CallNode) {
     const char *nm = nt_str(nt, id, "name");
@@ -18669,18 +18737,18 @@ static void sdefs_scan(const Compiler *c, const NodeTable *nt, int id, const cha
     NodeKind a0k = av && n == 1 ? nt_kind(nt, av[0]) : NK_NONE;
     if (nm && a0k != NK_NONE && nt_ref(nt, id, "receiver") < 0) {
       if (!in_singleton && cn && sp_streq(nm, "extend") && a0k == NK_SelfNode)
-        sdefs_add(cn, "extend self");
+        sdefs_add(cc, cn, "extend self");
       /* define_method(:m) { } in a singleton body is the class's own too */
       const char *dm = a0k == NK_SymbolNode ? nt_str(nt, av[0], "value") : NULL;
-      if (in_singleton && cn && dm && sp_streq(nm, "define_method")) sdefs_add(cn, dm);
+      if (in_singleton && cn && dm && sp_streq(nm, "define_method")) sdefs_add(cc, cn, dm);
     }
-    sdefs_scan(c, nt, nt_ref(nt, id, "block"), cn, in_singleton);   /* `[1].each do def m` */
+    sdefs_scan(c, cc, nt, nt_ref(nt, id, "block"), cn, in_singleton);   /* `[1].each do def m` */
   }
   else if (ty_k == NK_StatementsNode) {
     int n = 0; const int *st = nt_arr(nt, id, "body", &n);
-    for (int i = 0; i < n; i++) sdefs_scan(c, nt, st[i], cn, in_singleton);
+    for (int i = 0; i < n; i++) sdefs_scan(c, cc, nt, st[i], cn, in_singleton);
   }
-  else if (ty_k == NK_BlockNode) sdefs_scan(c, nt, nt_ref(nt, id, "body"), cn, in_singleton);
+  else if (ty_k == NK_BlockNode) sdefs_scan(c, cc, nt, nt_ref(nt, id, "body"), cn, in_singleton);
   else if (ty_k == NK_IfNode || ty_k == NK_UnlessNode || ty_k == NK_ElseNode ||
            ty_k == NK_WhenNode || ty_k == NK_InNode || ty_k == NK_RescueNode ||
            ty_k == NK_EnsureNode || ty_k == NK_BeginNode || ty_k == NK_CaseNode ||
@@ -18689,14 +18757,12 @@ static void sdefs_scan(const Compiler *c, const NodeTable *nt, int id, const cha
     static const char *const KEYS[] = { "statements", "subsequent", "else_clause",
                                         "rescue_clause", "ensure_clause" };
     for (size_t k = 0; k < sizeof KEYS / sizeof KEYS[0]; k++)
-      sdefs_scan(c, nt, nt_ref(nt, id, KEYS[k]), cn, in_singleton);
+      sdefs_scan(c, cc, nt, nt_ref(nt, id, KEYS[k]), cn, in_singleton);
     int n = 0; const int *cs = nt_arr(nt, id, "conditions", &n);
-    for (int i = 0; i < n; i++) sdefs_scan(c, nt, cs[i], cn, in_singleton);
+    for (int i = 0; i < n; i++) sdefs_scan(c, cc, nt, cs[i], cn, in_singleton);
   }
   /* a class, module or def of its own is another scope */
 }
-static unsigned g_sdefs_base_ver;
-static int g_sdefs_built_clean;
 static int sdefs_swaps_harmless(const NodeTable *nt) {
   for (int i = 0; i < nt->nstr_swaps; i++) {
     const NtStrSwap *s = &nt->str_swaps[i];
@@ -18709,23 +18775,24 @@ static int sdefs_swaps_harmless(const NodeTable *nt) {
   return 1;
 }
 static int singleton_def_of(Compiler *c, const char *cn, const char *name) {
+  CodegenCallCaches *cc = cg_call_caches(c);
   const NodeTable *nt = c->nt;
   /* the version as well as the count: a rename pass rewrites a name in
      place without growing the table */
-  if (g_sdefs_nt == nt && (g_sdefs_count != nt->count || g_sdefs_version != nt->version) &&
-      g_sdefs_built_clean && nt->count >= g_sdefs_count &&
-      (nt->version - nt->str_swap_ver) == g_sdefs_base_ver &&
+  if (cc->sdefs_nt == nt && (cc->sdefs_count != nt->count || cc->sdefs_version != nt->version) &&
+      cc->sdefs_built_clean && nt->count >= cc->sdefs_count &&
+      (nt->version - nt->str_swap_ver) == cc->sdefs_base_ver &&
       sdefs_swaps_harmless(nt)) {
-    g_sdefs_count = nt->count;
-    g_sdefs_version = nt->version;
-    return sdefs_has(cn, name);
+    cc->sdefs_count = nt->count;
+    cc->sdefs_version = nt->version;
+    return sdefs_has(cc, cn, name);
   }
-  if (g_sdefs_nt != nt || g_sdefs_count != nt->count || g_sdefs_version != nt->version) {
-    for (int i = 0; i < g_nsdefs; i++) { free(g_sdefs[i].cn); free(g_sdefs[i].name); }
-    for (int i = 0; i < g_sdefs_nb; i++) g_sdefs_head[i] = -1;
-    g_nsdefs = 0; g_sdefs_nt = nt; g_sdefs_count = nt->count; g_sdefs_version = nt->version;
-    g_sdefs_base_ver = nt->version - nt->str_swap_ver;
-    g_sdefs_built_clean = nt->nstr_swaps == 0;
+  if (cc->sdefs_nt != nt || cc->sdefs_count != nt->count || cc->sdefs_version != nt->version) {
+    sdefs_clear_entries(cc);
+    for (int i = 0; i < cc->sdefs_nb; i++) cc->sdefs_head[i] = -1;
+    cc->sdefs_nt = nt; cc->sdefs_count = nt->count; cc->sdefs_version = nt->version;
+    cc->sdefs_base_ver = nt->version - nt->str_swap_ver;
+    cc->sdefs_built_clean = nt->nstr_swaps == 0;
     /* Only declaration roots can contribute; their recursive scans keep the
        same branch/block/singleton and extend-self rules. Membership is a set,
        so grouping roots by kind cannot change an answer. The kind lists are
@@ -18742,19 +18809,19 @@ static int singleton_def_of(Compiler *c, const char *cn, const char *name) {
           NodeKind rk = nt_kind(nt, dr);
           const char *rn = rk == NK_ConstantReadNode ? nt_str(nt, dr, "name") : NULL;
           const char *dn = nt_str(nt, id, "name");
-          if (rn && dn) sdefs_add(rn, dn);
+          if (rn && dn) sdefs_add(cc, rn, dn);
         }
         else if (nt_is_class_or_mod_kind(k)) {
           int cp = nt_ref(nt, id, "constant_path");
           NodeKind ck = nt_kind(nt, cp);
           const char *kn = ck == NK_ConstantReadNode ? key_name(c, cp) : NULL;
-          if (kn) sdefs_scan(c, nt, nt_ref(nt, id, "body"), kn, 0);
+          if (kn) sdefs_scan(c, cc, nt, nt_ref(nt, id, "body"), kn, 0);
         }
-        else if (k == NK_SingletonClassNode) sdefs_scan(c, nt, id, NULL, 0);
+        else if (k == NK_SingletonClassNode) sdefs_scan(c, cc, nt, id, NULL, 0);
       }
     }
   }
-  return sdefs_has(cn, name);
+  return sdefs_has(cc, cn, name);
 }
 
 /* A top-level def or alias: Object's private instance method, which CRuby
@@ -22107,43 +22174,42 @@ static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard, int vis_ov
    differs between points of the load (elab_method_vis_varies) may refuse
    too: the table holds its last entry only, which a call made before the
    change does not see. */
-static const char **pvr_name; static int pvr_cap, pvr_nclasses = -1;
-static const Compiler *pvr_c;
-static void pvr_add(const char *nm) {
+static void pvr_add(CodegenCallCaches *cc, const char *nm) {
   if (!nm) return;
-  unsigned j = sp_strhash(nm) & (unsigned)(pvr_cap - 1);
-  while (pvr_name[j]) {
-    if (sp_streq(pvr_name[j], nm)) return;
-    j = (j + 1) & (unsigned)(pvr_cap - 1);
+  unsigned j = sp_strhash(nm) & (unsigned)(cc->pvr_cap - 1);
+  while (cc->pvr_name[j]) {
+    if (sp_streq(cc->pvr_name[j], nm)) return;
+    j = (j + 1) & (unsigned)(cc->pvr_cap - 1);
   }
-  pvr_name[j] = nm;
+  cc->pvr_name[j] = nm;
 }
 static int vis_name_may_refuse(Compiler *c, const char *nm) {
   if (!g_scopes_settled) return 1;
   /* (a name whose visibility differs between points of the load: the table
      below holds its last entry only, which a call made before it misses) */
   if (elab_method_vis_varies(c, nm)) return 1;
-  if (pvr_c != c || pvr_nclasses != c->nclasses) {
+  CodegenCallCaches *cc = cg_call_caches(c);
+  if (cc->pvr_nclasses != c->nclasses) {
     int n = 0;
     for (int k = 0; k < c->nclasses; k++)
       n += c->classes[k].nvis + c->classes[k].nundefs + c->classes[k].naliases;
-    free(pvr_name);
-    pvr_cap = 16;
-    while (pvr_cap < 2 * n + 2) pvr_cap *= 2;
-    pvr_name = sp_xcalloc((size_t)pvr_cap, sizeof(char *));
+    free(cc->pvr_name);
+    cc->pvr_cap = 16;
+    while (cc->pvr_cap < 2 * n + 2) cc->pvr_cap *= 2;
+    cc->pvr_name = sp_xcalloc((size_t)cc->pvr_cap, sizeof(char *));
     for (int k = 0; k < c->nclasses; k++) {
       ClassInfo *ci = &c->classes[k];
       for (int i = 0; i < ci->nvis; i++)
-        if (ci->vis_kinds[i] != SP_VIS_PUBLIC) pvr_add(ci->vis_names[i]);
-      for (int i = 0; i < ci->nundefs; i++) pvr_add(ci->undefs[i]);
-      for (int i = 0; i < ci->naliases; i++) pvr_add(ci->alias_new[i]);
+        if (ci->vis_kinds[i] != SP_VIS_PUBLIC) pvr_add(cc, ci->vis_names[i]);
+      for (int i = 0; i < ci->nundefs; i++) pvr_add(cc, ci->undefs[i]);
+      for (int i = 0; i < ci->naliases; i++) pvr_add(cc, ci->alias_new[i]);
     }
-    pvr_c = c; pvr_nclasses = c->nclasses;
+    cc->pvr_nclasses = c->nclasses;
   }
-  unsigned j = sp_strhash(nm) & (unsigned)(pvr_cap - 1);
-  while (pvr_name[j]) {
-    if (sp_streq(pvr_name[j], nm)) return 1;
-    j = (j + 1) & (unsigned)(pvr_cap - 1);
+  unsigned j = sp_strhash(nm) & (unsigned)(cc->pvr_cap - 1);
+  while (cc->pvr_name[j]) {
+    if (sp_streq(cc->pvr_name[j], nm)) return 1;
+    j = (j + 1) & (unsigned)(cc->pvr_cap - 1);
   }
   return 0;
 }
@@ -22262,10 +22328,10 @@ static int vis_word_class_is_apart(Compiler *c, int node) {
    a branch, a block or a method? Where one may not run, the class's table does not tell what is private. A word in
    another class's body (vis_word_class_is_apart) does not count. Asked once. */
 int vis_words_always_run(Compiler *c) {
-  static const Compiler *seen;
-  static int always;
-  if (seen == c) return always;
-  seen = c; always = 1;
+  CodegenCallCaches *cc = cg_call_caches(c);
+  if (cc->vis_words_seen) return cc->vis_words_always;
+  cc->vis_words_seen = 1;
+  int always = 1;
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
   static const char *const words[] = { "private", "protected", "public" };
@@ -22283,6 +22349,7 @@ int vis_words_always_run(Compiler *c) {
     }
     if (!sure && !vis_word_class_is_apart(c, body)) always = 0;
   }
+  cc->vis_words_always = always;
   return always;
 }
 static void vis_precheck_key(Compiler *c, int k, int tv, Buf *b) {
@@ -25951,10 +26018,10 @@ static int plain_block_pass_is_plain(const NodeTable *nt, int e) {
    edit bumps, is not asked. A new place in the emitter that adds a node or
    writes a name is to be checked against what the walks read. */
 static int plain_answers_kept(Compiler *c) {
-  static const Compiler *mc; static const NodeTable *mnt; static int gen;
   if (!g_scopes_settled) return 0;
-  if (mc != c || mnt != c->nt) { mc = c; mnt = c->nt; gen++; }
-  return gen;
+  CodegenCallCaches *cc = cg_call_caches(c);
+  if (cc->plain_nt != c->nt) { cc->plain_nt = c->nt; cc->plain_gen++; }
+  return cc->plain_gen;
 }
 /* Can the program have a method that leaves neither a def nor an attr of
    that name in the node table? It can by text it evaluates (the evals, the
@@ -26022,18 +26089,17 @@ static int plain_uses_walk(const NodeTable *nt) {
    does not count (a block-pass into a block the call then holds), and one
    may add a use. A table that was not walked as parsed is answered as
    holding one. */
-static const NodeTable *plain_parsed_nt;
-static int plain_parsed_unseen;
 void plain_note_parsed(Compiler *c) {
-  plain_parsed_nt = c->nt;
-  plain_parsed_unseen = plain_uses_walk(c->nt);
+  CodegenCallCaches *cc = cg_call_caches(c);
+  cc->plain_parsed_nt = c->nt;
+  cc->plain_parsed_unseen = plain_uses_walk(c->nt);
 }
 static int plain_prog_defines_unseen(Compiler *c) {
-  static int memo_gen, memo;
   int g = plain_answers_kept(c);
-  if (g && memo_gen == g) return memo;
-  int found = plain_parsed_nt != c->nt || plain_parsed_unseen || plain_uses_walk(c->nt);
-  if (g) { memo_gen = g; memo = found; }
+  CodegenCallCaches *cc = g ? cg_call_caches(c) : c->cg_call_caches;
+  if (g && cc->plain_unseen_gen == g) return cc->plain_unseen_val;
+  int found = !cc || cc->plain_parsed_nt != c->nt || cc->plain_parsed_unseen || plain_uses_walk(c->nt);
+  if (g) { cc->plain_unseen_gen = g; cc->plain_unseen_val = found; }
   return found;
 }
 int program_defines_unseen(Compiler *c) { return plain_prog_defines_unseen(c); }
@@ -26069,21 +26135,18 @@ static int plain_name_scan(Compiler *c, const char *nm, int reader) {
 /* The scan's answer, kept by name while the table stands (the name is
    copied: the emitter frees a call's name where it writes another). */
 static int plain_name_answer(Compiler *c, const char *nm, int reader) {
-  static struct { char *name; char reader, answer; } *kept;
-  static int used, cap, memo_gen;
   if (!nm) return 0;
   int g = plain_answers_kept(c);
   if (!g) return plain_name_scan(c, nm, reader);
-  if (memo_gen != g) { while (used > 0) free(kept[--used].name); memo_gen = g; }
-  for (int i = 0; i < used; i++)
-    if (kept[i].reader == reader && sp_streq(kept[i].name, nm)) return kept[i].answer;
+  CodegenCallCaches *cc = cg_call_caches(c);
+  if (cc->plain_kept_gen != g) { plain_kept_clear(cc); cc->plain_kept_gen = g; }
+  for (int i = 0; i < cc->plain_kept_used; i++)
+    if (cc->plain_kept[i].reader == reader && sp_streq(cc->plain_kept[i].name, nm)) return cc->plain_kept[i].answer;
   int ans = plain_name_scan(c, nm, reader);
-  if (used == cap) {
-    void *grown = realloc(kept, sizeof *kept * (size_t)(cap ? cap * 2 : 32));
-    if (!grown) return ans;
-    kept = grown; cap = cap ? cap * 2 : 32;
-  }
-  if ((kept[used].name = strdup(nm)) != NULL) { kept[used].reader = (char)reader; kept[used++].answer = (char)ans; }
+  SP_VEC_ENSURE(cc->plain_kept, cc->plain_kept_cap, cc->plain_kept_used + 1, 32);
+  cc->plain_kept[cc->plain_kept_used].name = sp_xstrdup(nm);
+  cc->plain_kept[cc->plain_kept_used].reader = (char)reader;
+  cc->plain_kept[cc->plain_kept_used++].answer = (char)ans;
   return ans;
 }
 static int plain_name_is_builtin(Compiler *c, const char *nm) {
@@ -26633,24 +26696,23 @@ int push_args_read_before_pushes(Compiler *c, int id) {
    with its receiver as one kind) the same call may order its operands where
    the plain emission declined, and a decline recorded outside one stopped
    the arm from holding an allocating operand the GC then collected. */
-static const NodeTable *g_ooo_nt;
-static unsigned char *g_ooo_declined;
-static int g_ooo_n;
 static int ooo_declined_before(Compiler *c, int id) {
-  return view_depth() == 0 && !face_active() &&
-         g_ooo_nt == c->nt && id >= 0 && id < g_ooo_n && g_ooo_declined[id];
+  const CodegenCallCaches *cc = c->cg_call_caches;
+  return cc && view_depth() == 0 && !face_active() &&
+         cc->ooo_nt == c->nt && id >= 0 && id < cc->ooo_n && cc->ooo_declined[id];
 }
 static void ooo_mark_declined(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (id < 0 || view_depth() > 0 || face_active()) return;
-  if (g_ooo_nt != nt) { free(g_ooo_declined); g_ooo_declined = NULL; g_ooo_n = 0; g_ooo_nt = nt; }
-  if (id >= g_ooo_n) {
+  CodegenCallCaches *cc = cg_call_caches(c);
+  if (cc->ooo_nt != nt) { free(cc->ooo_declined); cc->ooo_declined = NULL; cc->ooo_n = 0; cc->ooo_nt = nt; }
+  if (id >= cc->ooo_n) {
     int n = nt->count > id ? nt->count : id + 1;
-    g_ooo_declined = sp_xrealloc(g_ooo_declined, (size_t)n);
-    memset(g_ooo_declined + g_ooo_n, 0, (size_t)(n - g_ooo_n));
-    g_ooo_n = n;
+    cc->ooo_declined = sp_xrealloc(cc->ooo_declined, (size_t)n);
+    memset(cc->ooo_declined + cc->ooo_n, 0, (size_t)(n - cc->ooo_n));
+    cc->ooo_n = n;
   }
-  g_ooo_declined[id] = 1;
+  cc->ooo_declined[id] = 1;
 }
 typedef struct {
   int node;
@@ -29508,16 +29570,14 @@ static int program_writes_method_name(Compiler *c, const char *name) {
 }
 /* The same of eval, class_eval or module_eval, kept for the node table as it stands: a program may hold many calls */
 static int eval_name_written(Compiler *c, const char *name) {
-  static const NodeTable *nt = NULL;
-  static int count = -1;
-  static signed char written[3];
+  CodegenCallCaches *cc = cg_call_caches(c);
   int i = sp_streq(name, "eval") ? 0 : sp_streq(name, "class_eval") ? 1 : 2;
-  if (nt != c->nt || count != c->nt->count) {
-    nt = c->nt; count = c->nt->count;
-    written[0] = written[1] = written[2] = -1;
+  if (cc->eval_nt != c->nt || cc->eval_count != c->nt->count) {
+    cc->eval_nt = c->nt; cc->eval_count = c->nt->count;
+    cc->eval_written[0] = cc->eval_written[1] = cc->eval_written[2] = -1;
   }
-  if (written[i] < 0) written[i] = (signed char)program_writes_method_name(c, name);
-  return written[i];
+  if (cc->eval_written[i] < 0) cc->eval_written[i] = (signed char)program_writes_method_name(c, name);
+  return cc->eval_written[i];
 }
 /* Is each value receiver recv can hold known to have Kernel's methods: not an instance below BasicObject? */
 static int recv_has_kernel(Compiler *c, int recv) {
@@ -35197,23 +35257,22 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
   unsupported(c, id, "call");
 }
 
-void codegen_call_caches_free(const Compiler *c) {
+void codegen_call_caches_free(Compiler *c) {
   if (!c) return;
-  for (int i = 0; i < bi_n; i++) free(bi_tab[i].name);
-  free(bi_tab); bi_tab = NULL; bi_n = bi_cap = 0;
-  if (g_sdefs_nt == c->nt) {
-    for (int i = 0; i < g_nsdefs; i++) { free(g_sdefs[i].cn); free(g_sdefs[i].name); }
-    free(g_sdefs); free(g_sdefs_head);
-    g_sdefs = NULL; g_sdefs_head = NULL;
-    g_nsdefs = g_csdefs = g_sdefs_nb = 0;
-    g_sdefs_nt = NULL; g_sdefs_count = 0; g_sdefs_version = 0;
-  }
-  if (pvr_c == c) {
-    free(pvr_name); pvr_name = NULL;
-    pvr_cap = 0; pvr_nclasses = -1; pvr_c = NULL;
-  }
-  if (plain_parsed_nt == c->nt) {
-    plain_parsed_nt = NULL; plain_parsed_unseen = 0;
+  if (c->cg_call_caches) {
+    CodegenCallCaches *cc = c->cg_call_caches;
+    free(cc->cdn_ids);
+    for (int i = 0; i < cc->bi_n; i++) free(cc->bi_tab[i].name);
+    free(cc->bi_tab);
+    udrc_clear(cc);
+    sdefs_clear_entries(cc);
+    free(cc->sdefs); free(cc->sdefs_head);
+    free(cc->pvr_name);
+    plain_kept_clear(cc);
+    free(cc->plain_kept);
+    free(cc->ooo_declined);
+    free(cc);
+    c->cg_call_caches = NULL;
   }
 }
 

@@ -173,7 +173,7 @@ struct LoadRecord {
                                 within its statement, so a raise in the file may end it there and the statement after it run */
   signed char *once; int nonce; unsigned long once_of;   /* [nonce] by node, in the call plan's frame: elab_blocks_run_at_once's answer + 1, 0 for not asked yet; of the histories at hgen once_of */
   struct ElabWalk *walk;     /* the registration's walk, while it runs (elab_walk_enter) */
-  ANameHash cfirst; struct LrCallSt *cfirst_cs; int cfirst_done;   /* the statements of region 0 that call each name outside a method body, and whether a call is elsewhere (elab_accessor_first), of the nodes below cfirst_done (lr_calls_scan) */
+  ANameHash cfirst; struct LrCallSt *cfirst_cs; int cfirst_done; ANameHash cregion; struct LrCallSt *cregion_cs;   /* the statements of region 0 that call each name outside a method body, and whether a call is elsewhere (elab_accessor_first), of the nodes below cfirst_done (lr_calls_scan) */
   ANameHash cn_name, cn_leaf; int *cn_cls, cn_n, cn_cap, cn_done;   /* the classes registered so far, each by its Ruby name and by the last segment of it, in class order (lr_walk_class_by_name) */
   unsigned ver, base_ver;    /* the node table the map is of; version minus str_swap_ver */
   unsigned char built_str_clean; /* 1 when built with nt->nstr_swaps == 0 */
@@ -14198,7 +14198,8 @@ static int lr_builtin_singleton_ends(Compiler *c, int cls, int sg, const char *n
 static int lr_class_plain_for(Compiler *c, int a, const char *name) {
   const ClassInfo *ci = &c->classes[a];
   return !ci->is_builtin_const && !ci->is_native_class && !ci->is_struct && !ci->is_data && class_builtin_parent(c, a) == -116 &&
-         !(core_method_vis("Comparable", name, 0, NULL) > 0 || core_method_vis("Enumerable", name, 0, NULL) > 0);
+         !((core_method_vis("Comparable", name, 0, NULL) > 0 && (!is_eqeq_name(name) || class_is_comparable(c, a))) ||
+           core_method_vis("Enumerable", name, 0, NULL) > 0);
 }
 /* Is every place module mod is mixed into a plain class (lr_class_plain_for), or a module mixed in only so in turn:
    an include or prepend the record holds, of mod's constant, in a program whose every include, prepend and extend
@@ -14360,15 +14361,14 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, 
     int plain = lr_class_plain_for(c, h->a, x->name);
     if (plain) {
       if (!is_object_method_name(x->name)) return 1;
-      /* (not ==: the runtime calls it with the operands turned around, `1 == obj` asks `obj == 1`, a call the version
-         entry, typed by the program's own calls, does not take. Nor to_s and inspect, which the rule above decides. Nor a
+      /* (not to_s and inspect, which the rule above decides. Nor a
          writer of an ivar by its name, instance_variable_set and remove_instance_variable: the entry's else arm writes
          the ivar with no presence flag, ivs_dyn_set_user. Nor respond_to? where the program defines a
          respond_to_missing?, which the else arm does not ask) */
       int ivar_writer = is_ivar_reflection_name(x->name) && !sp_streq(x->name, "instance_variables") &&
                         !sp_streq(x->name, "instance_variable_get") && !sp_streq(x->name, "instance_variable_defined?");
       int asks_missing = is_method_presence_query(x->name) && an_user_defines_method(c, RESPOND_TO_MISSING_NAME);
-      int implied_kept = method_name_implicitly_invoked(x->name) && (is_eq_op(x->name) || is_to_s_name(x->name) || is_inspect_name(x->name));
+      int implied_kept = method_name_implicitly_invoked(x->name) && (is_to_s_name(x->name) || is_inspect_name(x->name));
       if (!implied_kept && !ivar_writer && !asks_missing &&
           builtin_object_method_known(x->name) &&
           object_public_method_name(x->name) && !object_self_call_unanswered(x->name) &&
@@ -14377,8 +14377,9 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, 
           !sp_streq(x->name, "singleton_class") && !class_is_blank_slate(c, h->a)) {
         for (int j = 0; j < h->n; j++)
           if (h->v[j].body || h->v[j].may || h->v[j].unplaced) return 1;
-        /* (and a plain def a call may run ahead of: the builtin's answers there, ver_named_kind) */
-        return 1;
+        /* (and a plain def a call may run ahead of: the builtin's answers there, ver_named_kind; not one made before any
+           code of the program's can show an instance, as to_s's above) */
+        return !elab_accessor_first(c, fv->node, x->name, h->a);
       }
       return 0;
     }
@@ -22314,11 +22315,43 @@ static int lr_runs_in(const LoadRecord *r, int a, int b) {
 /* the statements of region 0 that call one name outside a method body (sorted when asked), poison: a call of it
    stands in no statement of region 0 */
 struct LrCallSt { int *st, n, cap; unsigned char poison, sorted; };
+/* ...and those of the other regions, by name, with every statement of the program that loads a file under LR_LOADS (no
+   method's name): what a class a region makes is asked by (lr_accessor_span) */
+#define LR_LOADS "load "
 static int lr_int_cmp(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
+static void lr_call_st_add(struct LrCallSt *cs, int st) {
+  cs->sorted = 0;
+  if (cs->n == cs->cap) {
+    cs->cap = cs->cap ? 2 * cs->cap : 4;
+    cs->st = sp_xrealloc(cs->st, sizeof(int) * (size_t)cs->cap);
+  }
+  cs->st[cs->n++] = st;
+}
+/* A call of name at statement st, one of a region other than 0 or a load's; -1, no statement */
+static void lr_region_call(LoadRecord *r, const char *name, int st) {
+  int k = anh_find(&r->cregion, name);
+  if (k < 0) {
+    anh_add(&r->cregion, name);
+    k = r->cregion.n - 1;
+    r->cregion_cs = sp_xrealloc(r->cregion_cs, sizeof *r->cregion_cs * (size_t)(k + 1));
+    r->cregion_cs[k] = (struct LrCallSt){ NULL, 0, 0, 0, 0 };
+  }
+  if (st < 0) r->cregion_cs[k].poison = 1;
+  else lr_call_st_add(&r->cregion_cs[k], st);
+}
+/* Is one of cs's statements in [e, s), or placed nowhere? */
+static int lr_call_st_in(struct LrCallSt *cs, int e, int s) {
+  if (cs->poison) return 1;
+  if (!cs->sorted) { qsort(cs->st, (size_t)cs->n, sizeof(int), lr_int_cmp); cs->sorted = 1; }
+  int lo = 0, hi = cs->n;
+  while (lo < hi) { int mid = (lo + hi) / 2; if (cs->st[mid] < e) lo = mid + 1; else hi = mid; }
+  return lo < cs->n && cs->st[lo] < s;
+}
 /* Take the calls of the nodes the record has grown by since the last scan (all of them the first time) into the per-name
    statement lists: a call a pass appended is read as an original one is. */
 static void lr_calls_scan(Compiler *c, LoadRecord *r) {
   for (int id = r->cfirst_done; id < r->n; id++) {
+    if (nt_kind(c->nt, id) == NK_LoadNode && r->at[id] >= 0 && !(r->bits[id] & LR_LATE)) lr_region_call(r, LR_LOADS, r->at[id]);
     if (nt_kind(c->nt, id) != NK_CallNode && !nt_is_op_write_kind(nt_kind(c->nt, id))) continue;
     int at = r->at[id];
     if (at >= 0 && (r->bits[id] & LR_LATE)) continue;   /* (a call in a method body or a kept block runs after code of the program's) */
@@ -22336,13 +22369,8 @@ static void lr_calls_scan(Compiler *c, LoadRecord *r) {
         r->cfirst_cs[k] = (struct LrCallSt){ NULL, 0, 0, 0, 0 };
       }
       struct LrCallSt *cs = &r->cfirst_cs[k];
-      cs->sorted = 0;
-      if (st < 0) { cs->poison = 1; continue; }
-      if (cs->n == cs->cap) {
-        cs->cap = cs->cap ? 2 * cs->cap : 4;
-        cs->st = sp_xrealloc(cs->st, sizeof(int) * (size_t)cs->cap);
-      }
-      cs->st[cs->n++] = st;
+      if (st < 0) { cs->poison = 1; lr_region_call(r, nm[q], at); continue; }
+      lr_call_st_add(cs, st);
     }
   }
   r->cfirst_done = r->n;
@@ -22352,7 +22380,7 @@ unsigned long elab_hgen(Compiler *c) { return c->lrec ? c->lrec->hgen : 0; }
 /* Can a call of `name` meet the attr_* call `node` before it has run, for an instance of class cls? An instance of a
    program's class exists only after the class is created (its first opening), so what runs before that matters not;
    a builtin class's instances exist from the program's start, so its interval starts there, whatever its reopenings. The accessor is made
-   first when the attr_* statement is in region 0, on cls or a class above it (not a module a later include may
+   first when the attr_* statement is in region 0, or in the region that makes the class, on cls or a class above it (not a module a later include may
    bring), and from cls's creation to the attr_* statement (none, where the class is created after it) no statement
    runs code of the program's (lr_run_points) and no call of the name stands outside a method body (a call in a
    method body or a kept block runs after code of the program's). Then every call that can reach cls meets it,
@@ -22376,19 +22404,20 @@ static int lr_site_ahead_of_class(Compiler *c, int cls, int id) {
   }
   return at < e;
 }
-/* (the statements of region 0 from cls's creation, *e, to the attr_* call node's, *s, as elab_accessor_first asks
-   them; 0 where the record places no such span) */
+/* (the statements from cls's creation, *e, to the attr_* call node's, *s, as elab_accessor_first asks them, all of
+   region 0, or all of the region that makes a program's class; 0 where the record places no such span) */
 static int lr_accessor_span(Compiler *c, LoadRecord *r, int node, int cls, int *e, int *s) {
   int body = node < c->nt->count ? c->node_cbody[node] : -1, nb = 0;
   const LrOpen *o = body >= 0 ? elab_class_bodies(c, cls, &nb) : NULL;
   *s = node < r->n ? r->at[node] : -1;
   *e = -1;
-  if (*s < 0 || r->st[*s].region != 0 || body < 0 || comp_class_is_module(c, &c->classes[body]) || (body != cls && !is_descendant(c, cls, body)) || nb <= 0)
+  int g = *s >= 0 ? r->st[*s].region : -1;
+  if (g < 0 || (g > 0 && c->classes[cls].is_builtin_const) || body < 0 || comp_class_is_module(c, &c->classes[body]) || (body != cls && !is_descendant(c, cls, body)) || nb <= 0)
     return 0;
   *e = INT_MAX;   /* (the first opening of cls: the earliest statement of its headers; a builtin's instances exist from the start) */
   for (int i = 0; !c->classes[cls].is_builtin_const && i < nb; i++) {
     int h = o[i].node >= 0 && o[i].node < r->n ? r->at[o[i].node] : -1;
-    if (h < 0 || r->st[h].region != 0) { *e = -1; break; }
+    if (h < 0 || r->st[h].region != g) { *e = -1; break; }
     if (h < *e) *e = h;
   }
   if (c->classes[cls].is_builtin_const) *e = 0;
@@ -22422,17 +22451,9 @@ int elab_accessor_first(Compiler *c, int node, const char *name, int cls) {
     ok = e >= 0 && (e >= s || lr_runs_in(r, e, s) == 0);
     if (ok && e < s) {
       lr_calls_scan(c, r);
-      int k = anh_find(&r->cfirst, name);
-      if (k >= 0) {
-        struct LrCallSt *cs = &r->cfirst_cs[k];
-        if (cs->poison) ok = 0;
-        else {
-          if (!cs->sorted) { qsort(cs->st, (size_t)cs->n, sizeof(int), lr_int_cmp); cs->sorted = 1; }
-          int lo = 0, hi = cs->n;
-          while (lo < hi) { int mid = (lo + hi) / 2; if (cs->st[mid] < e) lo = mid + 1; else hi = mid; }
-          if (lo < cs->n && cs->st[lo] < s) ok = 0;   /* (a call of the name between the class's creation and the attr_*) */
-        }
-      }
+      int g = r->st[s].region, k = anh_find(g ? &r->cregion : &r->cfirst, name), l = g ? anh_find(&r->cregion, LR_LOADS) : -1;
+      /* (a call of the name between the class's creation and the attr_*, or in a file loaded there) */
+      if ((k >= 0 && lr_call_st_in(g ? &r->cregion_cs[k] : &r->cfirst_cs[k], e, s)) || (l >= 0 && lr_call_st_in(&r->cregion_cs[l], e, s))) ok = 0;
     }
   }
   if (framed) elab_plan_leave(c);
@@ -37040,6 +37061,8 @@ void elab_free(Compiler *c) {
   for (int i = 0; i < r->cn_name.n; i++) free((char *)r->cn_name.key[i]);
   anh_free(&r->cn_name); anh_free(&r->cn_leaf); free(r->cn_cls);
   for (int i = 0; i < r->cfirst.n; i++) free(r->cfirst_cs[i].st);
+  for (int i = 0; i < r->cregion.n; i++) free(r->cregion_cs[i].st);
+  anh_free(&r->cregion); free(r->cregion_cs);
   anh_free(&r->cfirst); free(r->cfirst_cs); free(r->late_refl); free(r->prepended);
   free(r->plan.st); free(r->plan.at); free(r->plan.bits); free(r->plan_par); for (int i = 0; i < r->npar_gone; i++) free(r->par_gone[i]); free(r->par_gone); free(r->up); free(r->kd); free(r->kd_root_ids);
   free(r->plan.rend); free(r->plan.rinst); free(r->plan.ext); free(r->plan.extix); free(r->plan.rentry); free(r->plan.rmade);

@@ -10634,7 +10634,10 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
   if (!uni && ((ret != TY_POLY && ret != TY_POLY_ARRAY && !sp_streq(name, "match?")) || poly_splat_keyed(name) ||
                (!kfn && !builtin_name_arity_span(name, 0, &lo, &hi)) || hi < 0 || hi > 2 || lo > hi))
     return 0;
-  if (argc == 2) {
+  /* (written keywords, `x.round(*a, half: :up)`, are each count's last argument, read from the temps the dispatch
+     evaluated their values into) */
+  int kw = spread_written_keywords(nt, id);
+  if (argc == 2 && kw < 0) {
     if (nt_kind(nt, argv[1]) != NK_KeywordHashNode) return 0;
     int ne = 0; const int *el = nt_arr(nt, argv[1], "elements", &ne);
     if (ne != 1 || nt_kind(nt, el[0]) != NK_AssocSplatNode || !anon_forward_ref(nt, nt_ref(nt, el[0], "value"))) return 0;
@@ -10660,10 +10663,12 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
   int *el = spread.el, *an = spread.args;
   Buf arms; memset(&arms, 0, sizeof arms);
   int any = 0;
-  for (int n = pat_only && lo < 1 ? 1 : lo; n <= hi; n++) {
+  /* (keywords a builtin takes as a Hash are one of its counts) */
+  int counted = kw >= 0 && spread_keywords_count(name), n0 = lo - counted < 0 ? 0 : lo - counted;
+  for (int n = pat_only && n0 < 1 ? 1 : n0; n <= hi - counted; n++) {
     /* the text conversions with no argument: the runtime's own answer for
        the value (re-entered, the emission folds the empty forward) */
-    if (n == 0 && (sp_streq(name, "inspect") || sp_streq(name, "to_s")) &&
+    if (n == 0 && kw < 0 && (sp_streq(name, "inspect") || sp_streq(name, "to_s")) &&
         (ret == TY_POLY || ret == TY_STRING)) {
       buf_printf(&arms, " if (_t%d->len == 0) { _t%d = sp_poly_%s%s(_t%d); break; }", atmp[0], tr,
                  name, ret == TY_POLY ? "_box" : "", tv);
@@ -10674,8 +10679,9 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
     for (int k = 0; k < n; k++) view_bind(el[k], "sp_PolyArray_get(_t%d, %d)", atmp[0], k);
     nt_node_set_ref(nt, id, "arguments", an[n]);
     if (!keep_blk) nt_node_set_ref(nt, id, "block", -1);
-    int eatmp[2] = { atmp[0], atmp[0] };
-    TyKind ety[2] = { TY_POLY, TY_POLY };
+    int eatmp[3] = { atmp[0], atmp[0], 0 }, eargv[3] = { el[0], el[1], -1 }, en = n;
+    TyKind ety[3] = { TY_POLY, TY_POLY, TY_UNKNOWN };
+    if (kw >= 0) { eargv[n] = kw; eatmp[n] = 0; ety[n] = TY_UNKNOWN; en++; }
     Buf one; memset(&one, 0, sizeof one);
     /* (beyond the universal names, the answer recorded for the call is the
        splatted form's: each count asks its own, boxed where the slot is) */
@@ -10683,8 +10689,8 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
     if (!uni && ret == TY_POLY) g_arm.count_arm = 1;
     int sv_sb = g_spread_blk_arm;
     g_spread_blk_arm = keep_blk;
-    int ok = emit_poly_builtin_default_at(c, id, recv, name, n, n ? el : NULL, n ? eatmp : NULL,
-                                          n ? ety : NULL, NULL, ret, tv, tr, 0, &one);
+    int ok = emit_poly_builtin_default_at(c, id, recv, name, en, en ? eargv : NULL, en ? eatmp : NULL,
+                                          en ? ety : NULL, NULL, ret, tv, tr, 0, &one);
     g_spread_blk_arm = sv_sb;
     g_arm.count_arm = sv_ca;
     nt_node_set_ref(nt, id, "arguments", sargs);
@@ -10714,7 +10720,7 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
     buf_printf(b, " sp_raise_cls(\"ArgumentError\", sp_sprintf(\"wrong number of arguments (given %%lld) for %s\","
                   " (long long)_t%d->len)); break;", c_fmt_text(name), atmp[0]);
   /* (CRuby's message for a count outside the counts the builtins take) */
-  else buf_printf(b, " sp_raise_arity(_t%d->len, %d, %d, 0); break;", atmp[0], lo, hi);
+  else buf_printf(b, " sp_raise_arity(_t%d->len%s, %d, %d, 0); break;", atmp[0], counted ? " + 1" : "", lo, hi);
   free(arms.p);
   return 1;
 }
@@ -19176,16 +19182,20 @@ static int native_splat_bindings(Compiler *c, int cid, int kind, const char *nam
 }
 /* The choice of a binding of native class cid by the length of the gathered arguments _t<ta>, on receiver _t<tv>,
    the answer in _t<tr>: `self` answers an instance of class self_cls. Answers 0 where a binding cannot take a boxed
-   element, or answers what the result, unboxed, cannot hold. */
+   element, or answers what the result, unboxed, cannot hold. kws: the C count of the list's last elements that are the
+   call's keywords (1, or 0 for an empty `**h`), or NULL. */
 static int emit_native_splat_switch(Compiler *c, const NativeSplat *s, int cid, int self_cls, int kind, const char *name,
-                                    int tv, int ta, int tr, TyKind ret, int so, int voidret, int boxed, Buf *sw) {
-  char given[32]; snprintf(given, sizeof given, "_t%d->len", ta);
+                                    int tv, int ta, int tr, TyKind ret, int so, int voidret, int boxed, const char *kws, Buf *sw) {
+  char given[80]; snprintf(given, sizeof given, "_t%d->len", ta);
+  /* (CRuby counts the keywords only for a method that takes none, which gets them as a Hash) */
+  if (kws && builtin_kw_positional(c->classes[cid].name, name, 0) != 1)
+    snprintf(given, sizeof given, "(_t%d->len - %s)", ta, kws);
   /* (a class with CRuby's count for the name, the argument-count table's
      row: a count outside it is that ArgumentError, though a binding takes
      it -- gets's [:any, :any, :any] is its keyword form) */
   int rlo, rhi; const char *rle, *rhe;
   if (!kind && builtin_class_arity_spec(c->classes[cid].name, name, &rlo, &rhi, &rle, &rhe)) {
-    buf_printf(sw, " if (_t%d->len < %d || _t%d->len > %d) ", ta, rlo, ta, rhi);
+    buf_printf(sw, " if (%s < %d || %s > %d) ", given, rlo, given, rhi);
     emit_arity_raise(sw, given, rlo, rhi, NULL);
     buf_puts(sw, ";");
   }
@@ -19220,11 +19230,11 @@ static int emit_native_splat_switch(Compiler *c, const NativeSplat *s, int cid, 
 /* The same choice for class k's arm of a boxed receiver's dispatch, nk the native class whose bindings it takes.
    With no Buf it only answers whether there is one, for the plan. */
 int emit_poly_native_splat_arm(Compiler *c, int k, int nk, const char *name, int tv, int ta, int tr, TyKind ret, int so,
-                               int voidret, Buf *b) {
+                               int voidret, const char *kws, Buf *b) {
   NativeSplat ns;
   Buf sw; memset(&sw, 0, sizeof sw);
   int ok = native_splat_bindings(c, nk, 0, name, &ns) &&
-           emit_native_splat_switch(c, &ns, nk, k, 0, name, tv, ta, tr, ret, so, voidret, ret == TY_POLY, &sw);
+           emit_native_splat_switch(c, &ns, nk, k, 0, name, tv, ta, tr, ret, so, voidret, ret == TY_POLY, kws, &sw);
   if (ok && b) buf_puts(b, sw.p);
   free(sw.p);
   return ok;
@@ -19275,7 +19285,7 @@ static int native_splat_call(Compiler *c, int id, int cid, const char *name, int
   int voidret = ty_is_nil_void_or_unknown(ret) || (kind && g_cg.fn.native_into);
   int tv = ++g_tmp, ta = ++g_tmp, tr = ++g_tmp;
   Buf sw; memset(&sw, 0, sizeof sw);
-  if (!emit_native_splat_switch(c, &ns, cid, cid, kind, name, tv, ta, tr, ret, 0, voidret, rr.kind == RK_BOXED, &sw))
+  if (!emit_native_splat_switch(c, &ns, cid, cid, kind, name, tv, ta, tr, ret, 0, voidret, rr.kind == RK_BOXED, NULL, &sw))
     unsupported(c, id, why);
   buf_puts(b, "({");
   if (recv_c)

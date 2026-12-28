@@ -971,17 +971,17 @@ static void emit_poly_native_arm_n(Compiler *c, int id, const char *name, const 
   const int *argv = U->argv, *atmp = U->atmp;
   const TyKind *atmp_ty = U->atmp_ty;
   /* a lone splat goes whole to a binding that is all :rest, and one beside
-     other arguments in the array of them all */
-  if (has_splat_arg && kwh < 0 && c->classes[k].instantiated) {
+     other arguments in the array of them all (stk: the splat's list with the keywords' Hash after it) */
+  if (has_splat_arg && cplan_native_splat_listed(c->nt, argv, pos_argc, kwh) && c->classes[k].instantiated) {
     const NativeMethod *rm = cplan_native_all_rest(c, nk, name);
     Buf cb, all; memset(&cb, 0, sizeof cb); memset(&all, 0, sizeof all);
     int sp = stk >= 0 ? stk : atmp[0];
-    if (argc > 1) {
+    if (pos_argc > 1) {
       sp = ++g_tmp;
       emit_root_new(&all, "sp_PolyArray", sp, " ");
-      for (int a = 0; a < argc; a++) {
+      for (int a = 0; a < pos_argc; a++) {
         if (nt_kind(c->nt, argv[a]) == NK_SplatNode) {
-          buf_printf(&all, "sp_PolyArray_append_all(_t%d, _t%d); ", sp, atmp[a]);
+          buf_printf(&all, "sp_PolyArray_append_all(_t%d, _t%d); ", sp, kwh >= 0 ? stk : atmp[a]);
           continue;
         }
         char tn[32]; snprintf(tn, sizeof tn, "_t%d", atmp[a]);
@@ -992,7 +992,11 @@ static void emit_poly_native_arm_n(Compiler *c, int id, const char *name, const 
       }
     }
     if (!rm) {   /* bindings of fixed counts: one is chosen by the length (`io.gets(*args)`) */
-      if (emit_poly_native_splat_arm(c, k, nk, name, tv, sp, tr, ret, plan_slot_oint(c, id, ret), is_setter_val, &cb)) {
+      char kws[40];
+      if (kwall >= 0) snprintf(kws, sizeof kws, "(_t%d->len > 0)", kwall);
+      else snprintf(kws, sizeof kws, "1");
+      if (emit_poly_native_splat_arm(c, k, nk, name, tv, sp, tr, ret, plan_slot_oint(c, id, ret), is_setter_val,
+                                     kwh >= 0 ? kws : NULL, &cb)) {
         buf_printf(b, " case %d: {%s%s break; }", k, all.p ? all.p : "", cb.p);
         if (g_plan_check) pa_observe(PA_NATIVE, k, -1, TY_UNKNOWN, PC_SAME);
       }
@@ -3152,8 +3156,8 @@ void poly_specials_n(Compiler *c, int id, const char *name, int argc, const int 
     if (nk >= 0) {
       /* a splat goes to a binding that is all :rest, or to the one of its count, as the plan's arm and
          its emission take it (`io.print(*parts)`, `io.gets(*args)` on a boxed StringIO) */
-      if (has_splat_arg) ncand += kwh < 0 && c->classes[k].instantiated &&
-                                  (cplan_native_all_rest(c, nk, name) || emit_poly_native_splat_arm(c, k, nk, name, 0, 0, 0, TY_POLY, 0, 0, NULL));
+      if (has_splat_arg) ncand += cplan_native_splat_listed(nt, argv, pos_argc, kwh) && c->classes[k].instantiated &&
+                                  (cplan_native_all_rest(c, nk, name) || emit_poly_native_splat_arm(c, k, nk, name, 0, 0, 0, TY_POLY, 0, 0, NULL, NULL));
       else if (c->classes[k].instantiated) {
         for (int n = kw_pos ? pos_argc : argc; n <= argc; n++) {
           int nmi = comp_native_method_find(c, nk, name, n, 0);

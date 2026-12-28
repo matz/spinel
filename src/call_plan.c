@@ -16592,17 +16592,18 @@ TyKind cplan_builtin_default(Compiler *c, int id, const char *name, int argc, in
   /* respond_to? is every value's: a class overriding it gets an arm, and
      any other value the answer the program would give without the override */
   if (bt == TY_UNKNOWN && argc >= 1 && argc <= 2 && is_respond_to_name(name)) bt = TY_BOOL;
-  if (bt == TY_UNKNOWN && count_arm && argc >= 0 && argc <= 2 && !omit_block) {
+  if (bt == TY_UNKNOWN && count_arm && argc >= 0 && argc <= 3 && !omit_block) {
     const BuiltinSpread *sp = cplan_spread(c, id);
-    if (sp && argc >= sp->lo && argc <= sp->hi && sp->args[argc] == nt_ref(nt, id, "arguments") &&
+    int pos = sp && sp->kw >= 0 ? argc - 1 : argc;
+    if (sp && pos >= sp->lo && pos <= sp->hi && sp->args[pos] == nt_ref(nt, id, "arguments") &&
         sp->block == nt_ref(nt, id, "block") && sp->recv == nt_ref(nt, id, "receiver") &&
         comp_ntype(c, sp->recv) == TY_POLY && sp_streq(name, sp->name)) {
       int n;
       const int *av = nt_call_args(nt, id, &n);
       int same = n == argc;
-      for (int i = 0; same && i < n; i++)
+      for (int i = 0; same && i < pos; i++)
         same = av[i] == sp->el[i] && comp_ntype(c, av[i]) == TY_POLY;
-      if (same) bt = sp->result[argc];
+      if (same) bt = sp->result[pos];
     }
   }
   if (bt == TY_UNKNOWN) bt = builtin_result_for(c, id, name, omit_block);
@@ -28268,6 +28269,14 @@ static int cplan_reader_takes_args(const NodeTable *nt, int id, int is_setter_va
 }
 
 /* See call_plan.h. */
+int cplan_native_splat_listed(const NodeTable *nt, const int *argv, int pos_argc, int kwh) {
+  if (kwh < 0) return 1;
+  for (int a = 0; a < pos_argc; a++)
+    if ((nt_kind(nt, argv[a]) == NK_SplatNode) != (a == pos_argc - 1)) return 0;
+  return pos_argc > 0;
+}
+
+/* See call_plan.h. */
 const NativeMethod *cplan_native_all_rest(const Compiler *c, int nk, const char *name) {
   for (int i = 0; i < c->n_native_methods; i++) {
     const NativeMethod *m = &c->native_methods[i];
@@ -28356,10 +28365,10 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
     }
     int nk = comp_native_binding_class(c, k, name);
     if (nk >= 0) {
-      if (has_splat_arg && kwh < 0 && c->classes[k].instantiated) {
+      if (has_splat_arg && cplan_native_splat_listed(c->nt, argv, pos_argc, kwh) && c->classes[k].instantiated) {
         const NativeMethod *rm = cplan_native_all_rest(c, nk, name);
         if (!rm) {
-          if (emit_poly_native_splat_arm(c, k, nk, name, 0, 0, 0, ret, 0, is_setter_val, NULL))
+          if (emit_poly_native_splat_arm(c, k, nk, name, 0, 0, 0, ret, 0, is_setter_val, NULL, NULL))
             cpoly_add(p, &cap, PA_NATIVE, k, -1, TY_UNKNOWN, PC_SAME);
           continue;
         }

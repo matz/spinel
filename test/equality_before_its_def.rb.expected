@@ -1,0 +1,47 @@
+false
+true
+true
+false
+[false, true, true, false, true, :other]
+[false, true, false, false, true]
+false
+true
+false
+false
+1
+true
+false
+true
+true
+[true, false, true, true, true, :same]
+[true, false, true, true, true]
+true
+false
+true
+true
+0
+false
+true
+true
+false
+[false, true, true, false, true, :other]
+[false, true, false, false, true]
+false
+false
+false
+true
+true
+true
+true
+false
+false
+2
+true
+true
+1
+[false, true, false, false, false]
+[true, false, false, false, true]
+true
+true
+false
+true

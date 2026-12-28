@@ -6007,7 +6007,7 @@ static int symbol_conversion_implies(Compiler *c, int id, int cls, const char *n
 /* The methods a builtin calls on the arguments it is handed, to convert or to
    show them, which its call makes as a call of the name would */
 static const char *const arg_call_names[] = { "to_str", "to_int", "to_ary", "to_hash", "to_s", "inspect", "to_i", "to_f",
-                                              "to_r", "to_c", "to_sym", "to_path" };
+                                              "to_r", "to_c", "to_sym", "to_path", "==" };
 enum { ARG_CALLS = sizeof arg_call_names / sizeof *arg_call_names };
 /* Which of them does the builtin of call id's name call on its arguments
    (`"x" + s` a #to_str, `ary[i]` a #to_int, `puts v` a #to_s), where the
@@ -6023,9 +6023,12 @@ static int builtin_arg_calls(Compiler *c, int id, const char *out[ARG_CALLS], co
     const char *nm = NULL;
     for (int k = 0; k < ARG_CALLS && !nm; k++) if (sp_streq(cb[i].name, arg_call_names[k])) nm = arg_call_names[k];
     for (int k = 0; nm && k < n; k++) if (out[k] == nm) nm = NULL;
-    if (!nm) continue;
+    /* (an argument's == by a comparison alone, `1 == o`: a search, `ary.index(o)`, asks it of a boxed value, whose
+       dispatch tests the cells) */
+    if (!nm || (is_eqeq_name(nm) && !is_eq_op(nt_str(nt, id, "name")))) continue;
     int s = an_scopes_named_first(c, nm);
-    if ((s >= 0 && an_scopes_named_next(c, nm, s) >= 0) || elab_name_has_multi(c, nm) || elab_name_has_undef(c, nm)) out[n++] = nm;
+    if ((s >= 0 && an_scopes_named_next(c, nm, s) >= 0) || elab_name_has_multi(c, nm) || elab_name_has_undef(c, nm) ||
+        (is_eqeq_name(nm) && elab_method_late(c, nm))) out[n++] = nm;
   }
   if (!n) return 0;
   *av = call_args(nt, id, ac);
@@ -9432,7 +9435,8 @@ static int ct_implied_any_entry(Compiler *c, int id, int cls, const char *name, 
   return 1;
 }
 /* ct_implied_at's entry for a call that may run before the name's first version, another than a conversion: after
-   it too, or before it at every state (its window holds none): the entry made over cls's versions at the call's count
+   it too, or before it at every state (its window holds none), or where the record cannot tell (a method body makes
+   the version): the entry made over cls's versions at the call's count
    (the run-time operator hook's, cplan_hook_entry), where its else arm runs the method the lookup finds past them
    (Object#===: cplan_entry_finds), not NoMethodError (a pattern's deconstruct does not match there); -1 for none, the
    table's */
@@ -9487,7 +9491,7 @@ static int ct_implied_at(Compiler *c, int id, int cls, const char *name, int sg,
     else *m = (MethodLookup){ .kind = ML_TABLE, .why = MLW_MOVES, .def_class = -1 };
   }
   /* (a builtin's #to_str, args_to_str, answers no method each in its own way: the table's, as ever) */
-  else if (!sg && (some == 1 || (some == 2 && !nt_implied_conversion(name))) && !sp_streq(name, "to_str") &&
+  else if (!sg && (some == 1 || ((some == 2 || n == ELAB_SPAN_ANY) && !nt_implied_conversion(name))) && !sp_streq(name, "to_str") &&
            (vi = ct_late_entry(c, id, cls, name)) >= 0)
     *m = (MethodLookup){ .kind = ML_ENTRY, .n = 2, .def_class = cls };
   /* (what the analysis makes after the record, which holds no history of
@@ -9500,8 +9504,8 @@ static int ct_implied_at(Compiler *c, int id, int cls, const char *name, int sg,
      after an undef or a removal: the record proves it finds no method, and makes none, nor matches; not where a
      method_missing of the program's answers it, which the conversion calls then) */
   else if (!sg && some == 2 && ct_absent_answers(name) && cplan_mm_owner(c, id, cls, 0).hook < 0)
-    /* (a to_s or an inspect is Object's then; an undef's, which raises, is told ahead of the window) */
-    *m = (MethodLookup){ .kind = ML_NONE, .why = sp_streq(name, "to_s") || sp_streq(name, "inspect") ? 0 : MLW_RECORD, .def_class = -1 };
+    /* (a to_s, an inspect or an == is Object's then; an undef's, which raises, is told ahead of the window) */
+    *m = (MethodLookup){ .kind = ML_NONE, .why = sp_streq(name, "to_s") || sp_streq(name, "inspect") || is_eqeq_name(name) ? 0 : MLW_RECORD, .def_class = -1 };
   else {
     vi = -1;
     *m = (MethodLookup){ .kind = ML_TABLE, .why = n == ELAB_SPAN_NO_WINDOW ? MLW_UNPLACED : n == -1 ? MLW_MOVES : MLW_MANY, .def_class = -1 };

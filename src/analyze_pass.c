@@ -31510,14 +31510,15 @@ int desugar_class_eval_value(Compiler *c) {
 /* Kernel functions spinel dispatches globally: a receiverless call to one of
    these inside an instance_eval splice must stay receiverless (CRuby finds
    them through the receiver's ancestry via Kernel; spinel's equivalents are
-   free functions). */
+   free functions), and so must one to a function of the compiler's own, the
+   conversion of a block argument (`__blk_conv`). */
 int ie_kernel_global(const char *n) {
   static const char *const K[] = {
     "puts", "print", "p", "pp", "warn", "raise", "require", "require_relative",
     "printf", "sprintf", "format", "rand", "srand", "sleep", "exit", "abort",
     "loop", "lambda", "proc", "catch", "throw", "gets", "binding",
     "block_given?", "at_exit", "caller", "freeze", "frozen?", NULL };
-  return str_in(n, K);
+  return str_in(n, K) || (n && bop_kernel_internal(n));
 }
 
 /* Repoint self and receiverless calls in an instance_eval body at the bound

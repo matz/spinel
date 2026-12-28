@@ -25063,6 +25063,11 @@ int comp_reads_lastline(Compiler *c) {
     if (ll_is_frame_local(nt, r)) return 1;
   return 0;
 }
+/* Does class k answer name with a def or an attribute of the program's, not a native binding? */
+static int ll_own_def(Compiler *c, int id, int k, const char *name) {
+  return comp_native_binding_class(c, k, name) < 0 &&
+         (call_target(c, id, k, name, CT_METHODS, NULL) >= 0 || call_attr_target(c, id, k, name, 0, NULL));
+}
 static int lastline_setter_recv(Compiler *c, int id, int recv, const char *name) {
   TyKind rt = infer_type(c, recv);
   if (rt == TY_ARGF) return 1;
@@ -25070,12 +25075,12 @@ static int lastline_setter_recv(Compiler *c, int id, int recv, const char *name)
   if (rt == TY_POLY) {
     /* one of an IO, a StringIO, ...: written unless some class's own def
        (not a native binding) could be the arm that answers */
-    for (int k = 0; k < c->nclasses; k++)
-      if (comp_native_binding_class(c, k, name) < 0 && call_target(c, id, k, name, CT_METHODS, NULL) >= 0) return 0;
+    for (int k = 0; k < c->nclasses; k++) if (ll_own_def(c, id, k, name)) return 0;
     return 1;
   }
   if (!ty_is_object(rt) || ty_object_class(rt) < 0) return 0;
-  if (call_target(c, id, ty_object_class(rt), name, CT_METHODS, NULL) >= 0) return 0;
+  if (call_target(c, id, ty_object_class(rt), name, CT_METHODS, NULL) >= 0 ||
+      call_attr_target(c, id, ty_object_class(rt), name, 0, NULL)) return 0;
   for (int k = ty_object_class(rt); k >= 0; k = c->classes[k].parent)
     if (c->classes[k].c_name && sp_streq(c->classes[k].c_name, "StringIO")) return 1;
   return 0;
@@ -26221,10 +26226,6 @@ int desugar_match_last_line(Compiler *c) {
   free(parent);
   return changed;
 }
-/* Does class k answer name with a def of the program's, not a native binding? */
-static int ll_own_def(Compiler *c, int id, int k, const char *name) {
-  return comp_native_binding_class(c, k, name) < 0 && call_target(c, id, k, name, CT_METHODS, NULL) >= 0;
-}
 /* May call id's receiver, an IO or a StringIO as typed so far, still turn out to be of a class with a def of its
    own? (a parameter typed by one caller, before another's argument is) */
 static int ll_recv_may_widen(Compiler *c, int id, const char *name) {
@@ -26235,8 +26236,8 @@ static int ll_recv_may_widen(Compiler *c, int id, const char *name) {
 /* A gets or readline (call id) on a boxed value that may be of a class with a def of its own, which sets no $_:
      io.gets  ->  (t = io; t.is_a?(Src) ? t.gets : t.gets)
    The first is that def's call; id is the second, the builtin one, whose $_ the caller writes. Answers the
-   statements that hold id now, or -1 where the call is left alone: no such class, one without a name to test, one
-   with its own gets and the builtin readline, which would set $_, or a call with a literal block that a def of the program's may run.
+   statements that hold id now, or -1 where the call is left alone: no such class, one without a name to test, Object or
+   Kernel (an IO is one too), one with its own gets and the builtin readline, which would set $_, or a call with a literal block that a def of the program's may run.
    A `io&.gets` goes to the first for a nil too, which answers nil and keeps $_, so one on any receiver is split: for
    the nil alone where the receiver is typed as an IO or a StringIO. */
 static int ll_split_by_owner(Compiler *c, int id, int recv, const char *nm, int par) {
@@ -26253,6 +26254,8 @@ static int ll_split_by_owner(Compiler *c, int id, int recv, const char *nm, int 
       own = 1;
     }
     if (!own) continue;
+    /* (Object's or Kernel's: an IO is one of those too, and has its own ahead of it) */
+    if (k == comp_core_class(c, CORE_OBJECT) || k == comp_core_class(c, CORE_KERNEL) || k == comp_core_class(c, CORE_BASIC_OBJECT)) ok = 0;
     int p = c->classes[k].parent;
     if (p >= 0 && (ll_own_def(c, id, p, nm) || (is_readline && ll_own_def(c, id, p, "gets")))) continue;
     if (!class_ruby_name(c, k)) ok = 0;

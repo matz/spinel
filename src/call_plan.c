@@ -4132,9 +4132,8 @@ static int exc_self_call_method(const char *name) {
   for (int k = 0; names[k]; k++) if (sp_streq(name, names[k])) return 1;
   return 0;
 }
-/* Is Kernel's function uname one a super reaches by its bare call: not one that reads its caller's frame, which the
-   method's is not, nor one an emitter of its own iterates but loop and catch, which take the method's block */
-static int kernel_fn_super_path(const char *uname) {
+/* See call_plan.h. */
+int kernel_fn_super_path(const char *uname) {
   return is_kernel_module_function(uname) && !is_frame_reading_function(uname) &&
          (kernel_fn_takes_block(uname) || !iter_row(BOP_KERNEL, uname, -1, 0));
 }
@@ -20342,6 +20341,10 @@ int cplan_bare_settled(Compiler *c, int id, int self) {
     int late = elab_method_late(c, names[k]);
     for (int s = an_scopes_named_first(c, names[k]); s >= 0 && r; s = an_scopes_named_next(c, names[k], s)) {
       int d = c->scopes[s].def_node, j = c->scopes[s].class_id;
+      /* (Object's version entry, and the stand-in behind a guarded copy a late mixin puts in Object, are no defs of the
+         program's: the versions' own defs are asked) */
+      if (j >= 0 && j == comp_core_class(c, CORE_OBJECT) &&
+          (c->scopes[s].entry || (c->scopes[s].super_behind && c->scopes[s].unwritten))) continue;
       /* (an instance's chain holds its class's, its ancestors' and their modules' defs, and Object's) */
       if (self >= 0 && j >= 0 && j != self && !is_descendant(c, self, j) && j != comp_core_class(c, CORE_OBJECT)) {
         if (nmix < 0) nmix = class_mixin_set(c, self, &mix, &mcap);

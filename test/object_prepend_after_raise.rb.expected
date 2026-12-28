@@ -1,6 +1,4 @@
 RuntimeError
 "x"
-3
 ArgumentError
 "own"
-:own

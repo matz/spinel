@@ -18137,12 +18137,22 @@ static int conditional_prepend_cell(Compiler *c, int ci, int mod, int placement)
   return cell;
 }
 
+/* Can a guarded copy of `name` in Object, a builtin's name there, have the builtin's method behind it? Kernel's private
+   functions can: the stand-in is the function (mixin_method_behind). A public name (to_s, dup, class) cannot: its readers
+   ask the program's method, not the entry. Nor can a function whose calls are typed ahead of the lookup (lambda, proc,
+   Integer, Array, global_variables), nor loop, whose block's break has the call written as its home */
+static int object_name_guards(const char *name) {
+  static const char *const no[] = { "lambda", "proc", "Integer", "Array", "global_variables", "loop", NULL };
+  for (int i = 0; no[i]; i++) if (sp_streq(name, no[i])) return 0;
+  return kernel_fn_super_path(name);
+}
 /* Does the copy a prepend puts in Object take a guard for `name`, with a stand-in behind it that is Kernel's function or
    no method? A top-level def of the name, or one Kernel's reopenings have, is what the call finds instead: the record's
-   own order of the two tells */
+   own order of the two tells. A builtin's name takes one only where object_name_guards lets it */
 static int object_prepend_guards(Compiler *c, int ci, const char *name) {
   if (ci != comp_core_class(c, CORE_OBJECT) || comp_method_index(c, name) >= 0) return 0;
-  if (core_method_vis(core_class_name(CORE_OBJECT), name, 1, NULL) > 0) return 1;
+  if (core_method_vis(core_class_name(CORE_OBJECT), name, 1, NULL) != 0)
+    return object_name_guards(name);
   int kc = comp_core_class(c, CORE_KERNEL);
   return kc < 0 || !elab_chain_mixin_has_method(c, kc, name);
 }

@@ -30138,6 +30138,9 @@ int type_block_rest_params(Compiler *c) {
     if (k != NK_BlockNode) continue;
     const char *rn = block_rest_name(c, id);
     if (!rn || !*rn) continue;
+    /* (a block its call was replaced by the body of, `4.instance_exec(5) { |a, *r| .. }`: its rest is a local, whose
+       write types it) */
+    if (id < c->nt->count && comp_parent_map(c)[id] < 0) continue;
     Scope *bs = comp_scope_of(c, id);
     if (!bs) continue;
     LocalVar *lv = scope_local_intern(bs, rn);
@@ -36826,7 +36829,9 @@ static int ibp_instance_eval_tap_blocks(Compiler *c, const NodeTable *nt, int ha
       LocalVar *lv = scope_local_intern(bs, p); lv->is_block_param = 1;
       if (!intern_only && !lv_is_handle_of(c, lv, rt)) {
         if (ver_tap_entry) { if (bp_widen(bs, p, rt)) changed = 1; }
-        else if (lv->type != rt) { lv_set_type(lv, rt); changed = 1; }
+        /* (a method that hands its block to instance_eval: what else the block may be handed to has boxed the slot,
+           block_params_widen, which would box it again each round) */
+        else if (lv->type != rt && !(!yields_self && lv->type == TY_POLY && !sp_streq(cname, "instance_eval"))) { lv_set_type(lv, rt); changed = 1; }
       }
     }
   }

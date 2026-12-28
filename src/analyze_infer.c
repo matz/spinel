@@ -18805,7 +18805,12 @@ TyKind infer_type(Compiler *c, int id) {
 #ifdef SP_EMIT_TRACE
   emit_trace_ask(c, id, 't', g_infer_round, NULL);
 #endif
+  /* (whether every site of a yield joins is asked of the one method whose value is wanted: a node inferred on the
+     way answers as it does for any other asker, or its kept answer is that of whoever asked first) */
+  int all_was = c->an.yvt_unify_all, pj_was = c->an.yvt_poly_join;
+  c->an.yvt_unify_all = c->an.yvt_poly_join = 0;
   TyKind t = infer_uncached(c, id);
+  c->an.yvt_unify_all = all_was; c->an.yvt_poly_join = pj_was;
   g_infer_depth--;
   ImemoRec rec = { -1, {0} };
   if (rec_i >= 0) {

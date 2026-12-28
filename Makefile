@@ -2707,6 +2707,10 @@ infer-test-3: $(SPINEL) $(SP_RT_LIB)
 	! grep -q 'did not converge' "$$tmp/bpc.err" || { echo "infer-test: FAIL (a boxed push into a local that is one of two other locals' Arrays pinned them again every round: the fixpoint ran to its cap)"; ok=0; }; \
 	$(SPINEL) test/empty_hash_default_any_key_group_converges.rb -c --no-line-map -o "$$tmp/ehd.c" >/dev/null 2>"$$tmp/ehd.err" || { echo "infer-test: FAIL (compile empty_hash_default_any_key_group_converges)"; ok=0; }; \
 	! grep -q 'did not converge' "$$tmp/ehd.err" || { echo "infer-test: FAIL (a parameter with an empty Hash default was narrowed and joined with its group's Hash of any key again every round: the fixpoint ran to its cap)"; ok=0; }; \
+	for f in defined_bare_builtin_method defined_on_basic_object_subclass boxed_string_each_char_in_place instance_exec_block_params_builtin_receiver block_self_boxed_receiver_two_arms forward_dots_empty_after_leading_param; do \
+	  $(SPINEL) test/$$f.rb -c --no-line-map -o "$$tmp/cvg.c" >/dev/null 2>"$$tmp/cvg.err" || { echo "infer-test: FAIL (compile $$f)"; ok=0; }; \
+	  ! grep -q 'did not converge' "$$tmp/cvg.err" || { echo "infer-test: FAIL ($$f: two passes undid each other's work every round: the fixpoint ran to its cap)"; ok=0; }; \
+	done; \
 	$(SPINEL) test/infer/when_boxed_keeps_capture_typed.rb -c --no-line-map -o "$$tmp/wbk.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile when_boxed_keeps_capture_typed)"; ok=0; }; \
 	grep -q 'sp_int sp_sq(sp_int lv_x)' "$$tmp/wbk.c" || { echo "infer-test: FAIL (a boxed when operand widened a Method capture held in a Method local and only called: sq's parameter went boxed)"; ok=0; }; \
 	$(SPINEL) test/infer/dead_constructor_no_arm.rb -c --no-line-map -o "$$tmp/dc.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile dead_constructor_no_arm)"; exit 1; }; \
@@ -3357,12 +3361,15 @@ gate-props: thread-exit-status-test
 # optcarrot when `make optcarrot` has fetched it, and the programs the
 # corpus showed differing with one setter's count taken out. A local's type
 # uncounted differs in the first eight, a method's return type in the two
-# after them, a node's type in route_object_ivar.rb.
+# after them, a node's type in route_object_ivar.rb. In the last two a yield
+# was asked for while another method's sites were being joined, and answered
+# under that question.
 IMEMO_SHADOW_PROGRAMS = test/proc_curry_arity_arg.rb test/issue_3071.rb \
   test/string_receiver_snapshot_copy.rb test/issue_3069.rb test/to_set_forms.rb \
   test/enumerator_produce_pair.rb test/issue_3174.rb test/set_comparator_block.rb \
   test/builtin_singleton_alias_user.rb test/kw_only_positional_hash_sym_local.rb \
-  test/route_object_ivar.rb
+  test/route_object_ivar.rb test/new_block_yields_versioned_initialize.rb \
+  test/yield_in_replaced_method_reopened_callee.rb
 imemo-shadow-test: $(SPINEL)
 	@tmp=$$(mktemp -d /tmp/spinel-imemo.XXXXXX); ok=1; \
 	gen () { sh test/scale/$$1.sh $$2 > "$$tmp/$$3" && test -s "$$tmp/$$3" || \

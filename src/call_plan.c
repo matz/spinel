@@ -40781,7 +40781,7 @@ int conv_takes_no_args(Compiler *c, int mi) {
 }
 int cplan_hash_conv_at_run(Compiler *c, int mi) {
   TyKind ret = (TyKind)c->scopes[mi].ret;
-  return ret != TY_UNKNOWN && (!ty_is_hash(ret) || (c->scopes[mi].nparams != 0 && conv_takes_no_args(c, mi)));
+  return ret != TY_UNKNOWN && (!ty_is_hash(ret) || c->scopes[mi].nparams != 0);
 }
 
 /* Only a missing method permits a generated reader. Even a method

@@ -17288,6 +17288,38 @@ static int dsend_mm_param_names(Compiler *c, int arg, char ***names, int *n, Dse
   return 1;
 }
 
+/* The names a method_missing is handed as literals, whatever else may reach it: by the calls the missing-method splits
+   made (`list.map`, list a delegator), and those a send leaves to its default. Where a computed name reaches it too,
+   dsend_mm_param_names answers none, and the forwarding send must still have an arm of each of these. */
+static void dsend_mm_literal_names(Compiler *c, char ***names, int *n) {
+  const NodeTable *nt = c->nt;
+  int cap = 0;
+  ANameHash seen; memset(&seen, 0, sizeof seen);
+  *names = NULL; *n = 0;
+  for (int id = an_calls_named_first(c, "method_missing"); id >= 0; id = an_calls_named_next(id)) {
+    if (nt_kind(nt, id) != NK_CallNode || !nt_name_is(nt, id, SYM_METHOD_MISSING)) continue;
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    if (an < 1 || !av) continue;
+    NodeKind xk = nt_kind(nt, av[0]);
+    const char *v = xk == NK_SymbolNode ? nt_str(nt, av[0], "value") : xk == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+    if (v && *v && dsend_method_name_shaped(v)) dsend_add_name(names, n, &cap, &seen, v);
+  }
+  for (int id = comp_kind_first(c, NK_CallNode); id >= 0; id = comp_kind_next(c, id)) {
+    if (!is_send_family(nt_str(nt, id, "name"))) continue;
+    for (int g = 0; g < DSEND_MISS_MAX; g++)
+      for (const char *q = nt_str(nt, id, dsend_miss_names_key[g]); q && *q; ) {
+        const char *e = strchr(q, '\n');
+        size_t len = e ? (size_t)(e - q) : strlen(q);
+        char *v = sp_xmalloc(len + 1);
+        memcpy(v, q, len); v[len] = 0;
+        if (len && dsend_method_name_shaped(v)) dsend_add_name(names, n, &cap, &seen, v);
+        free(v);
+        q = e ? e + 1 : NULL;
+      }
+  }
+  anh_free(&seen);
+}
+
 /* The class a Class-valued send receiver names: `self` in a class method,
    or a constant naming one of the program's classes. -1 when unknown. */
 /* Does a class below cls (not cls itself) define class method nm? */
@@ -19511,7 +19543,9 @@ static int dsend_pick_computed_candidates(Compiler *c, NodeTable *nt, DsendSite 
   if ((rt == TY_UNKNOWN || rt == TY_VOID || rt == TY_NIL) && g_infer_optimistic) return 0;
   if (g_infer_optimistic && rt != TY_POLY && !ty_is_object(rt) && recv_from_block_call(nt, recv)) return 0;
   if (g_infer_optimistic && ty_is_object(rt) && dsend_param_arg_untyped(c, recv)) return 0;
-  st->no_lit_relower = (!(ty_is_untyped(rt) || rt == TY_VOID) || ndef >= 256);
+  /* (a method_missing's forwarding send is lowered again at any size: a name a split hands it later has no arm else) */
+  int mm_fwd = dsend_is_mm_name_param(c, dsend_name_local(c, argv[0]));
+  st->no_lit_relower = (!(ty_is_untyped(rt) || rt == TY_VOID) || (ndef >= 256 && !mm_fwd));
 
   if (ty_is_object(rt)) {
     st->obj_recv = ty_object_class(rt);
@@ -19548,6 +19582,18 @@ static int dsend_pick_computed_candidates(Compiler *c, NodeTable *nt, DsendSite 
       free(kn);
     }
     int rbound = !cls_fact_unbounded(c, recv);
+    /* (the names the program's calls hand the method_missing first: past the limit below, `list.map` of a delegator
+       found no arm and raised NoMethodError for an Array) */
+    if (mm_fwd) {
+      char **mn = NULL; int nmn = 0;
+      dsend_mm_literal_names(c, &mn, &nmn);
+      for (int k = 0; k < nmn; k++) {
+        if (!(rbound && !anh_has(&seen, mn[k]) && dsend_name_only_outside(c, id, recv, mn[k])))
+          dsend_add_name(&st->own, &st->nown, &cap, &seen, mn[k]);
+        free(mn[k]);
+      }
+      free(mn);
+    }
     for (int k = 0; k < ncand && k < 256; k++) {
       if (rbound && !anh_has(&seen, cand[k]) && dsend_name_only_outside(c, id, recv, cand[k])) continue;
       dsend_add_name(&st->own, &st->nown, &cap, &seen, cand[k]);

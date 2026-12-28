@@ -14,6 +14,17 @@ rescue NotImplementedError => e
   puts e.message
 end
 
+# an empty body: CRuby mixes nothing in
+module Empty
+  def self.append_features(base); end
+  def f = :f
+end
+begin
+  C0 = Class.new { include Empty }
+rescue NotImplementedError => e
+  puts e.message
+end
+
 # the super reaches a program's own append_features, through an extend
 $log = []
 module Parent

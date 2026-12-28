@@ -32890,17 +32890,28 @@ static int lr_feat_opt_defaults_nil(const NodeTable *nt, int dn) {
   }
   return 1;
 }
+/* Does the builder's hook left unrun (hb, def dn) only mix the module in, as Module's own hook would: a super that
+   surely runs (one there, no `return`: a bare one mixes nothing in, nor does an empty body), that reaches Module's own
+   hook (no module the hook's owner extends answers it, lr_hook_super_live), and no parameter default that runs code
+   or a required keyword, which raises ArgumentError at the call */
+static int lr_feat_builder_super_only(Compiler *c, const NodeTable *nt, const LrEvent *v, int hb, int dn, LoadPoint p) {
+  if (!lr_node_has_super(nt, hb) || nt_subtree_has_kind(nt, hb, NK_ReturnNode)) return 0;
+  if (lr_hook_super_live(c, v->mod, v->name, p) || !lr_feat_opt_defaults_nil(nt, dn)) return 0;
+  int ps = dn >= 0 ? nt_ref(nt, dn, "parameters") : -1, kn = 0;
+  const int *kv = ps >= 0 ? nt_arr(nt, ps, "keywords", &kn) : NULL;
+  for (int i = 0; i < kn; i++) if (nt_kind(nt, kv[i]) == NK_RequiredKeywordParameterNode) return 0;
+  return 1;
+}
 static void lr_feat_left_raise(Compiler *c, const LrEvent *v, int node, int hb, int dn, int is_builder,
                                const LrDef *sole, LoadPoint p, LrSpans *out) {
   NodeTable *nt = (NodeTable *)c->nt;
-  if ((lr_feat_body_inert(nt, hb) && lr_feat_supers_plain(nt, hb)) || v->mod < 0 || v->mod >= c->nclasses) return;
+  if (v->mod < 0 || v->mod >= c->nclasses) return;
+  if (lr_feat_body_inert(nt, hb) && lr_feat_supers_plain(nt, hb) &&
+      (!is_builder || lr_feat_builder_super_only(c, nt, v, hb, dn, p))) return;
   /* (in a builder's block too, a hook of only its supers mixes the module in and does nothing else; not a super
-     with a block literal, which a program's own append_features up the module's singleton chain may call. Only
-     where the super surely runs and reaches Module's own hook: no `return` (a bare one mixes nothing in), a super
-     no module the hook's owner extends answers (lr_hook_super_live), and no optional default that runs code) */
+     with a block literal, which a program's own append_features up the module's singleton chain may call) */
   if (is_builder && !lr_feat_super_block_lit(nt, hb) && lr_feat_body_quiet(c, nt, hb, lr_fq_param) &&
-      lr_node_has_super(nt, hb) && !nt_subtree_has_kind(nt, hb, NK_ReturnNode) &&
-      !lr_hook_super_live(c, v->mod, v->name, p) && lr_feat_opt_defaults_nil(nt, dn))
+      lr_feat_builder_super_only(c, nt, v, hb, dn, p))
     return;
   char mark[48] = "";
   /* (an extend that gives the module the hook, which the record cannot place: the marks after the extends of the

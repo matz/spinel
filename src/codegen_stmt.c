@@ -20128,7 +20128,10 @@ static void masgn_hoist_targets(Compiler *c, int id, MasgnTmps *mt) {
       Repr kr = kp ? repr_of_slot(c, kp) : (Repr){ .as_ty = TY_POLY };
       /* (only a slot that holds nil as its own value, a pointer or a box: an Integer slot that can hold nil
          beside its value, RK_OPT, has no plain C value for the nil) */
-      okt = ty_is_nil_void_or_unknown(kr.as_ty) || (kr.kind != RK_PTR && kr.kind != RK_BOXED) ? TY_POLY : kr.as_ty;
+      /* (a key that only computes nil, such as a call to a method that returns nil, has no C value
+         of the slot's type: it is held boxed too) */
+      okt = ty_is_nil_void_or_unknown(kr.as_ty) || (kr.kind != RK_PTR && kr.kind != RK_BOXED)
+            || nt_kind(nt, k) != NK_NilNode ? TY_POLY : kr.as_ty;
       okt_h = okt == kr.as_ty ? kr.handle : 0;
     }
     else if (ra >= 0 && rkt == TY_UNKNOWN) okt = TY_POLY;

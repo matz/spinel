@@ -10,3 +10,8 @@
 {#<struct S x=1> => 1, nil => 2}
 {[1] => 5, nil => 6}
 {true => 1, nil => 2}
+{#<struct S x=2> => 3, nil => 4}
+{"y" => 3, nil => 4}
+{b: 3, nil => 4}
+{[2] => 3, nil => 4}
+[:nkey, :nkey, :nkey, :nkey]

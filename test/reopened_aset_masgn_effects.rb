@@ -50,3 +50,23 @@ p a
 b = {}
 b[true], b[nil] = 1, 2
 p b
+
+# a key from a method that returns nil, beside a Struct, String, Symbol or Array key
+def nkey
+  $log << :nkey
+  nil
+end
+$log = []
+e2 = {}
+e2[S.new(2)], e2[nkey] = 3, 4
+p e2
+t2 = {}
+t2["y"], t2[nkey] = 3, 4
+p t2
+s2 = {}
+s2[:b], s2[nkey] = 3, 4
+p s2
+a2 = {}
+a2[[2]], a2[nkey] = 3, 4
+p a2
+p $log

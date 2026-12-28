@@ -125,6 +125,7 @@ src/call_plan.c cplan_level_answers one level of a mixin walk's lookup, its own 
 src/call_plan.c cplan_module_function_bits comp_cmethod_in_class whether a module function is the module's last one of its name: no call target is asked
 src/call_plan.c cplan_mm_chain =METHOD_MISSING_NAME method_missing, which a call of a name no method answers runs, not one call's name
 src/call_plan.c mm_program_has_any =METHOD_MISSING_NAME method_missing presence check across the program, not one call's name
+src/analyze_desugar.c mm_class_hook_classes =METHOD_MISSING_NAME the classes with a class-side method_missing, a survey of every class, not one call's name
 src/call_plan.c mm_table_hook =METHOD_MISSING_NAME method_missing top-level presence check before CT_TOP lookup, not one call's name
 src/call_plan.c cplan_dispatch_miss =METHOD_MISSING_NAME method_missing, which a call of a name no method answers runs, not one call's name
 src/call_plan.c cplan_hook_target_ctor comp_method_in_chain the initialize a builtin construction or the initialize_copy a builtin copy runs, a hook's name, not the call's

@@ -29,9 +29,3 @@ begin
 rescue RangeError => e
   puts e.message
 end
-class Own < StringIO
-  def puts(*a) = super(*a.map { |v| "own#{v.inspect}" })
-end
-o = Own.new
-o.puts 9
-p o.string

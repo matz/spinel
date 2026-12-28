@@ -525,6 +525,8 @@ int cplan_builtin_to_s_runs_first(Compiler *c, const char *cls) {
 int cplan_builtin_to_s_all_first(Compiler *c) {
   static const char *const cls[] = { "Integer", "Float", "Symbol", "TrueClass", "FalseClass", "NilClass", "Range", "Time",
                                      "MatchData", "Array", "Hash", "Regexp", "Rational", "Complex", "Proc", "String", NULL };
+  /* (a BEGIN body runs ahead of every statement, wherever it stands) */
+  NT_FOREACH_KIND(c->nt, NK_PreExecutionNode, u) { (void)u; return 0; }
   for (int i = 0; cls[i]; i++)
     if (cplan_builtin_overridden(c, cls[i], "to_s") && !cplan_builtin_to_s_runs_first(c, cls[i])) return 0;
   return 1;
@@ -536,7 +538,9 @@ int cplan_stream_writer_own(Compiler *c) {
     const Scope *s = &c->scopes[i];
     if (!s->name || s->class_id < 0 || s->class_id >= c->nclasses) continue;
     const ClassInfo *k = &c->classes[s->class_id];
-    if (!comp_class_is_module(c, k) && !k->is_native_class) continue;
+    /* (a module, a reopened StringIO, or a class below one: StringIO#puts
+       hands such a class's write the value itself) */
+    if (!comp_class_is_module(c, k) && !k->is_native_class && k->nsub_root <= 0) continue;
     /* (StringIO's own package and the builtins define these names too) */
     int tier = s->def_node >= 0 ? nt_file_tier(c->nt, (int)nt_int(c->nt, s->def_node, "node_file", -1)) : SP_LIB_BUILTIN;
     if (tier == SP_LIB_PACKAGE || tier == SP_LIB_BUILTIN) continue;

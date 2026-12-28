@@ -2069,10 +2069,11 @@ int cplan_builtin_overridden(Compiler *c, const char *cls, const char *name);
 int cplan_builtin_to_s_runs_first(Compiler *c, const char *cls);
 /* ...for each builtin class whose to_s the program reopens */
 int cplan_builtin_to_s_all_first(Compiler *c);
-/* Does a module or a native stream class (a reopened StringIO) have a puts,
-   print, write, <<, printf or putc of the program's? Such a method (for
-   example in a module prepended into StringIO) may see a value before
-   StringIO's own write converts it, so the display hook stays off. */
+/* Does a module, a native stream class (a reopened StringIO) or a class
+   below one have a puts, print, write, <<, printf or putc of the
+   program's? Such a method (for example in a module prepended into
+   StringIO, or a subclass's write) may see a value before StringIO's own
+   write converts it, so the display hook stays off. */
 int cplan_stream_writer_own(Compiler *c);
 int cplan_dispatch_form(Compiler *c, int call, int cid, const char *name, int has_base);
 /* A bare call in an instance method of class scls whose own chain has no

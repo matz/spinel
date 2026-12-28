@@ -379,7 +379,7 @@ static int fw_program_defines_def_hook(const NodeTable *nt);
 static int fw_body_has_user_delegator_def(const NodeTable *nt, int id, int in_sclass);
 static int fw_body_extends_forwardable(const NodeTable *nt, int id);
 static int fw_class_uses_forwardable(const NodeTable *nt, const int *par, int par_n, int body_id);
-static int fw_try_delegator_loop(NodeTable *nt, const int *par, int par_n, int stmts_id, int stmt,
+static int fw_try_delegator_loop(Compiler *c, NodeTable *nt, const int *par, int par_n, int stmts_id, int stmt,
                                  int **out, int *nout, int *capout, int pending_stmt);
 
 /* fw_body_has_user_delegator_def of the body a step's text stands in, kept while the table is as it was read
@@ -459,7 +459,7 @@ static void sce_declare_stmt(Compiler *c, const NodeTable *t, int stmts_in, int 
     return;
   }
   if (allow_fw && stmts_in >= 0 && is_each_name(cn) && nt_ref(t, d, "block") >= 0) {
-    fw_try_delegator_loop((NodeTable *)t, NULL, 0, stmts_in, d, NULL, NULL, NULL, stmt);
+    fw_try_delegator_loop(NULL, (NodeTable *)t, NULL, 0, stmts_in, d, NULL, NULL, NULL, stmt);
     return;
   }
   if (!is_attr_name(cn) && !is_define_method_name(cn) && !is_alias_method_name(cn)) return;
@@ -7069,8 +7069,59 @@ static int fw_build_recv(NodeTable *nt, const char *s, size_t n, int at) {
   return res;
 }
 
-/* Synthesize one forwarding DefNode: `als` delegating to `meth` of `r`. */
-static int fw_build_def(NodeTable *nt, const char *r, size_t rl, const char *meth, size_t ml,
+/* The name a call's argument k spells, or NULL (none, or one known only at run time) */
+static const char *fw_arg_name(const NodeTable *nt, int call, int k) {
+  int n = 0;
+  const int *a = nt_call_args(nt, call, &n);
+  return k < n ? an_literal_name(nt, a[k]) : NULL;
+}
+/* May a block reach the method `name`: does the program give one to a call of the name, by a send too, or to another
+   name of it (an alias, a delegator's), take the method as an object, or run a super in a def of the name? */
+static int fw_name_given_block(Compiler *c, const int *par, int par_n, const char *name, int depth) {
+  static const char *const sends[] = { "send", "__send__", "public_send" };
+  static const char *const takes[] = { "method", "public_method", "instance_method", "public_instance_method" };
+  static const char *const renames[] = { "alias_method", "def_delegator", "def_instance_delegator", "def_single_delegator" };
+  const NodeTable *nt = c->nt;
+  if (depth > 8) return 1;
+  for (int id = an_calls_named_first(c, name); id >= 0; id = an_calls_named_next(id))
+    if (nt_ref(nt, id, "block") >= 0) return 1;
+  for (int i = 0; i < 3; i++)
+    for (int id = an_calls_named_first(c, sends[i]); id >= 0; id = an_calls_named_next(id)) {
+      if (nt_ref(nt, id, "block") < 0) continue;
+      const char *nm = fw_arg_name(nt, id, 0);
+      if (!nm || sp_streq(nm, name)) return 1;
+    }
+  for (int i = 0; i < 4; i++)
+    for (int id = an_calls_named_first(c, takes[i]); id >= 0; id = an_calls_named_next(id)) {
+      const char *nm = fw_arg_name(nt, id, 0);
+      if (nm && sp_streq(nm, name)) return 1;
+    }
+  for (int i = 0; i < 4; i++)
+    for (int id = an_calls_named_first(c, renames[i]); id >= 0; id = an_calls_named_next(id)) {
+      const char *old = fw_arg_name(nt, id, 1), *nw = fw_arg_name(nt, id, i ? 2 : 0);
+      if (old && nw && sp_streq(old, name) && !sp_streq(nw, name) &&
+          fw_name_given_block(c, par, par_n, nw, depth + 1)) return 1;
+    }
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, id) {
+    int on = nt_ref(nt, id, "old_name"), nn = nt_ref(nt, id, "new_name");
+    const char *old = on >= 0 ? an_literal_name(nt, on) : NULL, *nw = nn >= 0 ? an_literal_name(nt, nn) : NULL;
+    if (old && nw && sp_streq(old, name) && !sp_streq(nw, name) &&
+        fw_name_given_block(c, par, par_n, nw, depth + 1)) return 1;
+  }
+  static const NodeKind supers[] = { NK_SuperNode, NK_ForwardingSuperNode };
+  for (int i = 0; i < 2; i++)
+    NT_FOREACH_KIND(nt, supers[i], id) {
+      int p = id;
+      while (p >= 0 && p < par_n && nt_kind(nt, p) != NK_DefNode) p = par[p];
+      const char *dn = p >= 0 && p < par_n ? nt_str(nt, p, "name") : NULL;
+      if (dn && sp_streq(dn, name)) return 1;
+    }
+  return 0;
+}
+
+/* Synthesize one forwarding DefNode: `als` delegating to `meth` of `r`,
+   handing on the block of its call where one may be given (`given`). */
+static int fw_build_def(NodeTable *nt, int given, const char *r, size_t rl, const char *meth, size_t ml,
                         const char *als, size_t al, int single, int at) {
   int d = fw_new_at(nt, "DefNode", at);
   nt_node_set_str(nt, d, "name", als);
@@ -7097,7 +7148,7 @@ static int fw_build_def(NodeTable *nt, const char *r, size_t rl, const char *met
        counts are its own) */
     if (ml == al && memcmp(meth, als, al) == 0 && rl > 0 && (r[0] == '@' || r[0] == '_' || (r[0] >= 'a' && r[0] <= 'z')))
       nt_node_set_int(nt, d, "fw_same", 1);
-    int blk = (ml == 4 && memcmp(meth, "each", 4) == 0) || (ml > 5 && memcmp(meth, "each_", 5) == 0);
+    int blk = given || (ml == 4 && memcmp(meth, "each", 4) == 0) || (ml > 5 && memcmp(meth, "each_", 5) == 0);
     if (blk) {
       int bp = fw_new_at(nt, "BlockParameterNode", at);
       nt_node_set_str(nt, bp, "name", "_fw_b");
@@ -7705,8 +7756,8 @@ static int fw_const_is_class_or_module(const NodeTable *nt, const int *par, int 
 
 /* Match/lower one `def_*delegator(s)` call `stmt` (inside `stmts_id`, with
    optional loop substitution `var` -> `elem`). When `out` is NULL, validates
-   only without creating nodes. Returns 1 if matched/lowered, 0 otherwise. */
-static int fw_try_delegator(NodeTable *nt, const int *par, int par_n, int stmts_id, int stmt,
+   only without creating nodes (c is read only with it). Returns 1 if matched/lowered, 0 otherwise. */
+static int fw_try_delegator(Compiler *c, NodeTable *nt, const int *par, int par_n, int stmts_id, int stmt,
                             const char *var, const char *elem,
                             int **out, int *nout, int *capout, int pending_stmt) {
   if (nt_kind(nt, stmt) != NK_CallNode) return 0;
@@ -7786,14 +7837,14 @@ static int fw_try_delegator(NodeTable *nt, const int *par, int par_n, int stmts_
     char *rcopy = sp_xmalloc(rl + 1);
     memcpy(rcopy, r, rl); rcopy[rl] = '\0';
     if (!plural) {
-      int def = fw_build_def(nt, rcopy, rl, names[0], strlen(names[0]),
+      int def = fw_build_def(nt, fw_name_given_block(c, par, par_n, names[n - 1], 0), rcopy, rl, names[0], strlen(names[0]),
                              names[n - 1], strlen(names[n - 1]), single, stmt);
       SP_VEC_ENSURE(*out, *capout, *nout + 1, 16);
       (*out)[(*nout)++] = def;
     } else {
       for (int i = 0; i < n; i++) {
         if (is_forwardable_reserved_name(names[i])) continue;
-        int def = fw_build_def(nt, rcopy, rl, names[i], strlen(names[i]),
+        int def = fw_build_def(nt, fw_name_given_block(c, par, par_n, names[i], 0), rcopy, rl, names[i], strlen(names[i]),
                                names[i], strlen(names[i]), single, stmt);
         SP_VEC_ENSURE(*out, *capout, *nout + 1, 16);
         (*out)[(*nout)++] = def;
@@ -7807,7 +7858,7 @@ static int fw_try_delegator(NodeTable *nt, const int *par, int par_n, int stmts_
 }
 
 /* Match/lower `(Owner::)CONST.each { |name| def_*delegators ... }` inside `stmts_id`. */
-static int fw_try_delegator_loop(NodeTable *nt, const int *par, int par_n, int stmts_id, int stmt,
+static int fw_try_delegator_loop(Compiler *c, NodeTable *nt, const int *par, int par_n, int stmts_id, int stmt,
                                  int **out, int *nout, int *capout, int pending_stmt) {
   if (nt_kind(nt, stmt) != NK_CallNode) return 0;
   const char *mn = nt_str(nt, stmt, "name");
@@ -7873,7 +7924,7 @@ static int fw_try_delegator_loop(NodeTable *nt, const int *par, int par_n, int s
   int ok = 1;
   for (int e = 0; e < n && ok; e++)
     for (int i = 0; i < bsn && ok; i++)
-      ok = fw_try_delegator(nt, par, par_n, stmts_id, bs[i], var, names[e], NULL, NULL, NULL, -1);
+      ok = fw_try_delegator(c, nt, par, par_n, stmts_id, bs[i], var, names[e], NULL, NULL, NULL, -1);
   if (ok && (out || pending_stmt >= 0)) {
     /* copy bs[] and var before emitting new nodes into nt */
     char *vcopy = sp_xstrdup(var);
@@ -7881,7 +7932,7 @@ static int fw_try_delegator_loop(NodeTable *nt, const int *par, int par_n, int s
     memcpy(bscopy, bs, sizeof(int) * (size_t)bsn);
     for (int e = 0; e < n; e++)
       for (int i = 0; i < bsn; i++)
-        fw_try_delegator(nt, par, par_n, stmts_id, bscopy[i], vcopy, names[e], out, nout, capout, pending_stmt);
+        fw_try_delegator(c, nt, par, par_n, stmts_id, bscopy[i], vcopy, names[e], out, nout, capout, pending_stmt);
     free(bscopy);
     free(vcopy);
   }
@@ -8098,16 +8149,16 @@ static int fw_lower_stmts(Compiler *c, LowerCtx *lc, int id, int dry_run) {
   for (int i = 0; i < bn; i++) {
     int st = orig[i];
     int hit = dry_run
-      ? (fw_try_delegator(nt, par, par_n, id, st, NULL, NULL, NULL, NULL, NULL, -1) ||
-         fw_try_delegator_loop(nt, par, par_n, id, st, NULL, NULL, NULL, -1))
+      ? (fw_try_delegator(c, nt, par, par_n, id, st, NULL, NULL, NULL, NULL, NULL, -1) ||
+         fw_try_delegator_loop(c, nt, par, par_n, id, st, NULL, NULL, NULL, -1))
       : 0;
     if (dry_run) {
       if (hit) { free(orig); return 1; }
       continue;
     }
     int from = nout;
-    if (fw_try_delegator(nt, par, par_n, id, st, NULL, NULL, &out, &nout, &capout, -1) ||
-        fw_try_delegator_loop(nt, par, par_n, id, st, &out, &nout, &capout, -1)) {
+    if (fw_try_delegator(c, nt, par, par_n, id, st, NULL, NULL, &out, &nout, &capout, -1) ||
+        fw_try_delegator_loop(c, nt, par, par_n, id, st, &out, &nout, &capout, -1)) {
       if (!any) {
         /* prepend earlier untouched statements before newly emitted defs */
         int added = nout - from;

@@ -743,9 +743,10 @@ int subtree_may_run_proc(Compiler *c, int id);
    (codegen_iter.c) */
 void emit_kept_match(int t, Buf *b);
 void emit_scan_kept_match(int t, Buf *b, char *end, size_t n);
-/* a watched scan's handle and length before its loop, and
-   the loop step that raises "string modified" (codegen_iter.c) */
-void emit_scan_rtcheck_open(Compiler *c, int id, int recv, Buf *pre, int indent, char *step, size_t n);
+/* the String pattern of a scan with a block, held in a temp
+   (codegen_call_recv.c) */
+int emit_scan_str_pattern(Compiler *c, int pat, Buf *b, int indent);
+void emit_scan_begin(int t, int th, Buf *b);   /* the state _t<t> of a scan over the String _t<th> */
 /* Does evaluating the subtree run no code, store nothing and allocate nothing
    -- variable and literal reads, scalar arithmetic, typed-array reads and
    plain field reads, all the way down (codegen_call.c)? */

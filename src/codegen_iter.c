@@ -6111,9 +6111,6 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
     int sc_re = re_lit_index(c, sc_argv[0]);
     if (sc_re < 0 && repr_as_ty(c, sc_argv[0]) != TY_STRING) return 0;
     if (sc_re >= 0 && an_re_has_captures(re_lit_src(c, sc_argv[0]))) return 0;
-    /* a body that reads `$~` or a capture global sees its own turn's match,
-       which the value-form emitter walks the subject for (#3601) */
-    if (subtree_reads_match_globals(c, body)) return 0;
     TyKind et = TY_STRING;
     Scope *csc = p0 ? comp_scope_of(c, block) : NULL;
     LocalVar *clv0 = (csc && p0) ? scope_local(csc, p0) : NULL;
@@ -6127,47 +6124,22 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
     /* (one representation: the subject is one String the block can change:
        each turn searches it as it is then, and a turn that changed its
        length or moved its bytes raises, as rb_str_scan does) */
-    int live = sc_re >= 0;
     char sc_get[96], sc_get_e[96];
     Buf rb; memset(&rb, 0, sizeof rb);
-    if (live) emit_strbuf_handle_of(c, recv, &rb);
-    else {
-      emit_expr(c, recv, &rb);
-      iter_hold_built_str_recv(c, recv, sc_argv, 1, &rb, b, indent);
-    }
+    emit_strbuf_handle_of(c, recv, &rb);
     emit_indent(b, indent);
-    if (live) {
-      int th = ++g_tmp;
-      emit_root_ptr(b, "sp_String", th, rb.p, "\n");
-      emit_indent(b, indent);
-      buf_printf(b, "sp_re_scan_it _t%d; sp_re_scan_begin(&_t%d, _t%d);\n", tm, tm, th);
-      emit_indent(b, indent);
-      emit_root_cstr(b, ti, NULL, "\n");
-      emit_indent(b, indent);
-      buf_printf(b, "while ((_t%d = sp_re_scan_next(%s, &_t%d)) != NULL) {\n", ti, re_pat_name(sc_re), tm);
-      snprintf(sc_get, sizeof sc_get, "_t%d", ti);
-      snprintf(sc_get_e, sizeof sc_get_e, "sp_strface_h_bytes(_t%d)", ti);
-    }
-    else {
-    if (sc_re >= 0)
-      buf_printf(b, "sp_StrArray *_t%d = sp_re_scan(%s, %s);\n",
-                 tm, re_pat_name(sc_re), rb.p ? rb.p : "");
-    else {
-      buf_printf(b, "sp_StrArray *_t%d = sp_str_scan(%s, ", tm, rb.p ? rb.p : "");
-      emit_expr(c, sc_argv[0], b); buf_puts(b, ");\n");
-    }
-    emit_indent(b, indent); buf_printf(b, "SP_GC_ROOT(_t%d);\n", tm);
-    char sc_step[512], sc_end[64] = "";
-    emit_scan_rtcheck_open(c, id, recv, b, indent, sc_step, sizeof sc_step);
+    int th = ++g_tmp;
+    emit_root_ptr(b, "sp_String", th, rb.p, "\n");
+    int tpat = sc_re < 0 ? emit_scan_str_pattern(c, sc_argv[0], b, indent) : -1;
     emit_indent(b, indent);
-    if (block_may_set_match(c, block)) {
-      emit_scan_kept_match(++g_tmp, b, sc_end, sizeof sc_end);
-      buf_puts(b, "\n"); emit_indent(b, indent);
-    }
-    buf_printf(b, "for (sp_int _t%d = 0; _t%d < sp_StrArray_length(_t%d)%s; _t%d++%s) {\n",
-               ti, ti, tm, sc_end, ti, sc_step);
-    snprintf(sc_get_e, sizeof sc_get_e, "sp_StrArray_get_e(_t%d, _t%d)", tm, ti);
-    }
+    emit_scan_begin(tm, th, b); buf_puts(b, "\n");
+    emit_indent(b, indent);
+    emit_root_cstr(b, ti, NULL, "\n");
+    emit_indent(b, indent);
+    if (tpat >= 0) buf_printf(b, "while ((_t%d = sp_re_scan_next_lit(_t%d, &_t%d)) != NULL) {\n", ti, tpat, tm);
+    else buf_printf(b, "while ((_t%d = sp_re_scan_next(%s, &_t%d)) != NULL) {\n", ti, re_pat_name(sc_re), tm);
+    snprintf(sc_get, sizeof sc_get, "_t%d", ti);
+    snprintf(sc_get_e, sizeof sc_get_e, "sp_strface_h_bytes(_t%d)", ti);
     free(rb.p);
     int bodyIndent = indent + 1;
     if (use_shadow_sc) {
@@ -6180,11 +6152,9 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
     else {
       if (p0) {
         emit_indent(b, bodyIndent); buf_printf(b, "lv_%s = ", p0);
-        /* (a match of the live scan is bytes, an element of the built Array its handle) */
         /* (a boxed parameter of a method body spliced in under a name of its own, which clv0 does not find) */
-        if (sclv && repr_of_slot(c, sclv).kind == RK_BOXED) buf_printf(b, "%s%s)", live ? "sp_box_str_new(" : ONE_SA_BOXO, live ? sc_get : sc_get_e);
-        else if (live) emit_strbuf_param_bind(c, sclv, TY_STRING, sc_get, b);
-        else buf_printf(b, "%s%s%s", str_handle_face_open(sc_handle), sc_get_e, str_handle_face_close(sc_handle));
+        if (sclv && repr_of_slot(c, sclv).kind == RK_BOXED) buf_printf(b, "sp_box_str_new(%s)", sc_get);
+        else emit_strbuf_param_bind(c, sclv, TY_STRING, sc_get, b);
         buf_puts(b, ";\n");
       }
       /* keyword parameters take their defaults, a **kwrest an empty Hash */
@@ -9515,45 +9485,4 @@ void emit_scan_kept_match(int t, Buf *b, char *end, size_t n) {
   emit_kept_match(t, b);
   buf_printf(b, " sp_re_keep_match(&_t%d);", t);
   snprintf(end, n, " || (sp_re_put_back_match(&_t%d), 0)", t);
-}
-
-/* a scan whose subject the run-time check watches
-   (scan_rtcheck, set where the share facts cannot vouch that its block
-   leaves the subject alone, and the block changes Strings only by growing
-   or clearing the subject's own local, which it never rebinds): the
-   length of that local's String is taken before the first turn, and
-   *step, which the loop runs after each turn the block returns from,
-   raises CRuby's RuntimeError when it changed (rb_str_scan's
-   str_mod_check). A `break` leaves the loop without it, as CRuby's does.
-   The matches are taken before the first turn; with no change that keeps
-   the length allowed, an unchanged length is unchanged bytes. *step is
-   empty for any other scan. */
-void emit_scan_rtcheck_open(Compiler *c, int id, int recv, Buf *pre, int indent, char *step, size_t n) {
-  step[0] = 0;
-  int mark = (int)nt_int(c->nt, id, "scan_rtcheck", 0);
-  if (!mark) return;
-  int tl = ++g_tmp;
-  if (mark == 2) {
-    /* (the subject's String itself, held across the turns) */
-    int th = ++g_tmp;
-    Buf hb; memset(&hb, 0, sizeof hb);
-    emit_strbuf_handle_of(c, recv, &hb);
-    emit_indent(pre, indent);
-    emit_root_ptr(pre, "sp_String", th, hb.p ? hb.p : "NULL", "\n");
-    free(hb.p);
-    emit_indent(pre, indent);
-    buf_printf(pre, "int64_t _t%d = sp_str_byte_len(sp_strbuf_read(_t%d));\n", tl, th);
-    snprintf(step, n, ", (SP_UNLIKELY(sp_str_byte_len(sp_strbuf_read(_t%d)) != _t%d) ? sp_raise_cls(\"RuntimeError\", \"string modified\") : (void)0)",
-             th, tl);
-    return;
-  }
-  Buf rb; memset(&rb, 0, sizeof rb);
-  /* (a boxed subject, the String arm of a dispatch, is read as its String) */
-  if (repr_as_ty(c, recv) == TY_POLY) emit_str_expr(c, recv, &rb);
-  else emit_expr(c, recv, &rb);
-  emit_indent(pre, indent);
-  buf_printf(pre, "int64_t _t%d = sp_str_byte_len(%s);\n", tl, rb.p ? rb.p : "NULL");
-  snprintf(step, n, ", (SP_UNLIKELY(sp_str_byte_len(%s) != _t%d) ? sp_raise_cls(\"RuntimeError\", \"string modified\") : (void)0)",
-           rb.p ? rb.p : "NULL", tl);
-  free(rb.p);
 }

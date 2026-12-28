@@ -1257,7 +1257,8 @@ static int dmu_freeze_redefined(const NodeTable *nt) {
    none. *frozen: the table was frozen */
 static int dmu_table_literal_ex(const NodeTable *nt, int v, int *frozen, int keys);
 static int dmu_table_literal(const NodeTable *nt, int v, int *frozen) { return dmu_table_literal_ex(nt, v, frozen, 0); }
-/* (keys: a Hash whose keys alone the loop reads, `T.each_key`, so its values are anything) */
+/* (keys: a Hash's values are anything, as the loop reads its keys alone, `T.each_key`, or its copies read
+   such a value where the table holds it, dmu_value_read) */
 static int dmu_table_literal_ex(const NodeTable *nt, int v, int *frozen, int keys) {
   *frozen = 0;
   const char *cn = v >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "name") : NULL;
@@ -3304,6 +3305,18 @@ static int dmu_place_hash(Compiler *c, int r, int e, int p, int h) {
   comp_grow_node_arrays(c);
   return out;
 }
+/* Value v of the Hash the loop's receiver r reads, under key: itself where it is a leaf literal, else `T[key]`,
+   the one object CRuby's block variable holds, for the copies to read (as dmu_place_hash's reads) */
+static int dmu_value_read(Compiler *c, int r, int key, int v) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (dmu_leaf_literal(nt, v)) return v;
+  int head = nt_clone_subtree(nt, r);
+  nt_node_set_int(nt, head, "dmu_path", 1);
+  int rd = dmu_aref(nt, head, nt_clone_subtree(nt, key), (int)nt_int(nt, r, "node_line", 0));
+  nt_node_set_int(nt, rd, "ct_ref", 1);
+  comp_grow_node_arrays(c);
+  return rd;
+}
 /* The locals a table loop's block writes itself (`n = "s_#{m}"`), each by
    one statement of the block; every copy has its own (dmu_own_rename). */
 typedef struct { const char *name[DMU_MAXV]; int n; } DmuOwn;
@@ -3702,6 +3715,7 @@ static int dmu_unroll_one(Compiler *c, DmuConsts *dc, DmuWide *wx, const ANameHa
   if (!nm || !(sp_streq(nm, "each") || sp_streq(nm, "each_pair") || windex || side) || nt_ref(nt, st, "arguments") >= 0) return 0;
   if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || r < 0) return 0;
   int frozen = 0, tv = -1, run_shape = 0, tuple = 0, tbox[DMU_MAXV];
+  int held = 0;   /* (some value of the Hash is read where the table holds it: dmu_value_read) */
   int dropped = dmu_dropped(c, st, 0);   /* (the loop's value, the table, thrown away) */
   if (side && !dropped) return 0;
   const char *tcn = NULL;   /* (the table's constant, when a constant holds it) */
@@ -3719,6 +3733,13 @@ static int dmu_unroll_one(Compiler *c, DmuConsts *dc, DmuWide *wx, const ANameHa
     }
     run_shape = wi >= 0 && nt_kind(nt, nt_ref(nt, w, "value")) == NK_HashNode;
     tv = dmu_table_literal_ex(nt, nt_ref(nt, w, "value"), &frozen, side == DMU_KEYS);
+    /* (a Hash of other values too, `{path: %w[. lib]}`, which the copies read where the table holds them: a
+       constant of this body, so the name means it in a method's body too, and a loop that sets no constant) */
+    if (tv < 0 && wi >= 0 && (want & DMU_DEFINES) && dmu_defines(nt, nt_ref(nt, blk, "body"), DMU_DEFINES) > 0 &&
+        dmu_defines(nt, nt_ref(nt, blk, "body"), DMU_CONST_SETS) == 0 && !core_method_redefined(nt, "Hash", "[]")) {
+      tv = dmu_table_literal_ex(nt, nt_ref(nt, w, "value"), &frozen, 1);
+      held = tv >= 0;
+    }
     const char *own = wi >= 0 ? dmu_frame_name(nt, comp_parent_map(c)[body]) : NULL;
     if (tv < 0 && side) return 0;
     if (tv < 0) {
@@ -3871,11 +3892,14 @@ static int dmu_unroll_one(Compiler *c, DmuConsts *dc, DmuWide *wx, const ANameHa
     int lits[DMU_MAXV];
     if (windex) lits[1] = dmu_index_lit(c, st, e);
     if (!dmu_side_lits(nt, tuple ? -1 : hash, side, el, en, e, lits)) { free(el); return 0; }
+    int at_v = side ? 0 : 1, was = held ? lits[at_v] : -1;
+    if (held) lits[at_v] = dmu_value_read(c, r, nt_ref(nt, el[e], "key"), was);
     int copy = nt_clone_subtree(nt, bbody);
     dmu_subst(nt, copy, names, lits, rn, live);
     comp_grow_node_arrays(c);
     int ok = dmu_own_names(c, copy, &own_l);
     nt_subtree_blank(nt, copy);
+    if (held && lits[at_v] != was) nt_subtree_blank(nt, lits[at_v]);
     if (!ok) { free(el); return 0; }
   }
   for (int e = 0; e < en; e++) {
@@ -3885,11 +3909,15 @@ static int dmu_unroll_one(Compiler *c, DmuConsts *dc, DmuWide *wx, const ANameHa
     int made[DMU_MAXV], nmade = 0;
     for (int p = 0; deep && p < rn; p++)
       if ((tbox[p] & 2) && nt_kind(nt, lits[p]) == NK_HashNode) lits[p] = made[nmade++] = dmu_place_hash(c, r, e, p, lits[p]);
+    if (held) {
+      int at_v = side ? 0 : 1, rd = dmu_value_read(c, r, nt_ref(nt, el[e], "key"), lits[at_v]);
+      if (rd != lits[at_v]) lits[at_v] = made[nmade++] = rd;
+    }
     int copy = nt_clone_subtree(nt, bbody);
     comp_grow_node_arrays(c);
     dmu_subst(nt, copy, names, lits, rn, live);
     comp_grow_node_arrays(c);
-    /* (the Hashes the copy read: no root reaches them, nor should a walk by id) */
+    /* (the Hashes and reads the copy read: no root reaches them, nor should a walk by id) */
     for (int m = 0; m < nmade; m++) nt_subtree_blank(nt, made[m]);
     if (tuple) dmu_inline_kwsplats(nt, copy);
     if (own_l.n) {

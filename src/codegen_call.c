@@ -5373,11 +5373,12 @@ static void emit_dsend_miss_raise(Compiler *c, int call, const int *av, int ac, 
   }
   else if (args) emit_dsend_miss_args(c, call, av, ac, b);
   if (kernel) emit_dsend_kernel_too_few(c, av, ac, t, b);
+  int fcall = !nt_name_is(nt, call, SYM_PUBLIC_SEND);
   if (!plain) {
-    buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg(sp_sym_to_s(_t%d), _t%d)); ", t, trv);
+    buf_printf(b, "sp_raise_nomethod(sp_send_miss_msg(_t%d, _t%d, %d)); ", t, trv, fcall);
     return;
   }
-  buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg_args(sp_sym_to_s(_t%d), _t%d, %d, (sp_RbVal[]){", t, trv, ac);
+  buf_printf(b, "sp_raise_nomethod(sp_send_miss_msg_args(_t%d, _t%d, %d, %d, (sp_RbVal[]){", t, trv, fcall, ac);
   for (int k = 0; k < ac; k++) buf_printf(b, "%s_t%d", k ? ", " : "", t0 + k);
   buf_puts(b, "})); ");
 }

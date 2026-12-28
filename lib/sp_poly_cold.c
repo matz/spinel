@@ -5388,6 +5388,28 @@ SP_COLD const char *sp_nomethod_msg(const char *m, sp_RbVal v) {
   if (!basic && sp_nomethod_kernel_private(m)) return sp_sprintf("private method '%s' called for %s", m, d);
   return sp_sprintf("undefined method '%s' for %s", m, d);
 }
+/* A send's arms are the methods the program's code names, so a builtin whose name only the run makes
+   ("METHOD".downcase) has none, though respond_to? answers true for it: the method is there, and no NoMethodError is
+   CRuby's answer. A name the code holds has its arm, and its miss is one. */
+static void sp_send_miss_check(sp_sym name, sp_RbVal v, int fcall) {
+  if ((int)name < __atomic_load_n(&sp_dsym_first, __ATOMIC_RELAXED)) return;
+  const char *m = sp_sym_name_fn ? sp_sym_name_fn(name) : NULL;
+  if (!m || strlen(m) != sp_str_byte_len(m)) return;
+  /* (Kernel's private functions answer a send on anything but a blank slate) */
+  if (!sp_poly_responds_builtin_ex(v, m, 0) &&
+      !(fcall && sp_nomethod_kernel_private(m) && sp_poly_responds_builtin_ex(v, "instance_of?", 0))) return;
+  sp_raise_cls("NotImplementedError",
+               sp_sprintf("spinel: a send of '%s' by a name the run makes, which the program's code does not hold, "
+                          "is not supported (see docs/limitations.md)", m));
+}
+SP_COLD const char *sp_send_miss_msg(sp_sym name, sp_RbVal v, int fcall) {
+  sp_send_miss_check(name, v, fcall);
+  return sp_nomethod_msg(sp_sym_name_fn(name), v);
+}
+SP_COLD const char *sp_send_miss_msg_args(sp_sym name, sp_RbVal v, int fcall, sp_int n, sp_RbVal *args) {
+  sp_send_miss_check(name, v, fcall);
+  return sp_nomethod_msg_args(sp_sym_name_fn(name), v, n, args);
+}
 /* The NoMethodError of a call of method m that a `private :m` word of the program closed, on receiver v with arguments a */
 SP_NORETURN SP_COLD void sp_raise_private_call(const char *m, sp_RbVal v, sp_PolyArray *a) {
   sp_exc_stage_recv(v);

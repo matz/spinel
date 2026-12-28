@@ -880,6 +880,8 @@ typedef struct sp_DsymTab {
 #endif
 /* The Symbol named by s[0,n), added to the pool when new. */
 sp_sym sp_dsym_intern(sp_DsymTab *t, const char *s, size_t n);
+/* the first id of a Symbol the run made, whose name the program's code does not hold; INT_MAX until there is one */
+extern int sp_dsym_first;
 void sp_dsym_mark(sp_DsymTab *t);
 extern void (*sp_json_hash_set_fn)(sp_RbVal, const char *, sp_RbVal);
 /* symbolize_names: the parsed tree with every Hash re-keyed by Symbol

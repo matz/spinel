@@ -2904,6 +2904,10 @@ extern sp_user_coerce_fn sp_user_coerce_hook_lib;
 #endif
 static sp_bool sp_poly_numeric_p(sp_RbVal v);  /* fwd: the coerce guard below is numeric-only */
 SP_COLD const char *sp_nomethod_msg(const char *m, sp_RbVal v);  /* fwd: spells nil/true/false as themselves */
+/* The NoMethodError text of a send by a run-time name that took none of its arms, on v (fcall: not public_send).
+   Raises NotImplementedError instead where v has the method and the send only holds no arm for it. */
+SP_COLD const char *sp_send_miss_msg(sp_sym name, sp_RbVal v, int fcall);
+SP_COLD const char *sp_send_miss_msg_args(sp_sym name, sp_RbVal v, int fcall, sp_int n, sp_RbVal *args);
 /* The numeric tower: the kinds an arithmetic arm below may convert. NOT
    sp_poly_numeric_p, which guards the coerce protocol and has to stay
    int/float/bigint. */

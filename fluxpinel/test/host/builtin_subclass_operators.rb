@@ -18,7 +18,11 @@ t("direct") { w1 == w2 }
 t("include?") { [w1].include?(w2) }
 t("index") { [w1].index(w2) }
 t("array ==") { [w1] == [w2] }
-t("delete") { [w1].delete(w2).equal?(w1) || [w1].tap { |a| a.delete(w2) }.empty? }
+t("delete") do
+  a = [w1]
+  r = a.delete(w2)
+  [r.equal?(w1), a.size]
+end
 class FxKernel::Rows
   def <=>(o) = o[0] <=> self[0]
 end

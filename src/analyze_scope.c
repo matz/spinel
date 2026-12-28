@@ -13754,9 +13754,18 @@ static int mod_in_root_ancestors(Compiler *c, int ci, const char *mod) {
   int rs = root ? builtin_core_class_slot(root) : -1, ms = builtin_core_class_slot(mod);
   return rs >= 0 && ms >= 0 && builtin_core_is_a(rs, ms);
 }
-/* Does module mod_id (or a module it includes) define an instance method Object or Kernel has, or a
-   module_function? An include of it in Object stays as it was (not late): its copies' guard would reach Object's
-   or Kernel's method by super, and a private copy's visibility is read at the call, ahead of the guard. */
+/* Can a guarded copy of `name` in Object, a builtin's name there, have the builtin's method behind it? Kernel's private
+   functions can: the stand-in is the function (mixin_method_behind). A public name (to_s, dup, class) cannot: its readers
+   ask the program's method, not the entry. Nor can a function whose calls are typed ahead of the lookup (lambda, proc,
+   Integer, Array, global_variables), nor loop, whose block's break has the call written as its home */
+static int object_name_guards(const char *name) {
+  static const char *const no[] = { "lambda", "proc", "Integer", "Array", "global_variables", "loop", NULL };
+  for (int i = 0; no[i]; i++) if (sp_streq(name, no[i])) return 0;
+  return kernel_fn_super_path(name);
+}
+/* Does module mod_id (or a module it includes) define an instance method Object or Kernel has that no guard may stand
+   ahead of (object_name_guards), or a module_function? An include of it in Object stays as it was (not late): a private
+   copy's visibility is read at the call, ahead of the guard. */
 static int mod_defines_object_name(Compiler *c, int mod_id, int depth) {
   if (mod_id < 0 || depth > 8) return 0;
   for (int s = 0; s < c->nscopes; s++) {
@@ -13766,8 +13775,8 @@ static int mod_defines_object_name(Compiler *c, int mod_id, int depth) {
     if (sc->is_cmethod && sc->def_node >= 0 && nt_kind(c->nt, sc->def_node) == NK_DefNode &&
         nt_ref(c->nt, sc->def_node, "receiver") < 0) return 1;
     if (sc->is_cmethod) continue;
-    if (builtin_instance_method_known("Object", sc->name) || builtin_instance_method_known("Kernel", sc->name) ||
-        core_method_vis("Object", sc->name, 1, NULL) != 0) return 1;
+    if ((builtin_instance_method_known("Object", sc->name) || builtin_instance_method_known("Kernel", sc->name) ||
+         core_method_vis("Object", sc->name, 1, NULL) != 0) && !object_name_guards(sc->name)) return 1;
   }
   for (int k = 0; k < c->classes[mod_id].nincluded_mods; k++)
     if (mod_defines_object_name(c, c->classes[mod_id].included_mods[k], depth + 1)) return 1;
@@ -13792,6 +13801,45 @@ int class_body_starts_to(Compiler *c, int cls, int stmt) {
   for (int i = 0; i < n; i++) if (b[i] == stmt) return !body_calls_before(nt, list, stmt);
   return 0;
 }
+/* Object stands before any body of the program's reopens it: does a statement ahead of node s, a header of it at its
+   file's top level, run a call (other than a require of another file)? */
+static int object_called_ahead(Compiler *c, int ci, int s) {
+  const NodeTable *nt = c->nt;
+  int f, rank, bn = 0;
+  if (ci != comp_core_class(c, CORE_OBJECT)) return 0;
+  elab_top_place(c, s, &f, &rank);
+  const int *bb = f >= 0 ? nt_arr(nt, prog_root_stmts(c, f), "body", &bn) : NULL;
+  for (int i = 0; i < bn && bb[i] != s; i++) {
+    if (nt_kind(nt, bb[i]) == NK_CallNode && nt_ref(nt, bb[i], "receiver") < 0 && is_require_name(nt_str(nt, bb[i], "name"))) continue;
+    if (body_stmt_calls(nt, bb[i])) return 1;
+  }
+  return 0;
+}
+/* The first body of the program's that reopens Object, where it is `body` and a call runs ahead of it, else -1 */
+static int object_first_body_late(Compiler *c, int ci, int body) {
+  int nb = 0;
+  const LrOpen *ob = body >= 0 ? elab_class_bodies(c, ci, &nb) : NULL;
+  return nb >= 1 && ob[0].body == body && nt_kind(c->nt, ob[0].node) == NK_ClassNode && object_called_ahead(c, ci, ob[0].node) ? ob[0].node : -1;
+}
+/* Does class or module k, by the bodies the program gives it, include module mod, or one that does? */
+static int body_brings_mod(Compiler *c, int k, int mod, int depth) {
+  int n = 0;
+  const LrMixin *mx = k >= 0 && mod >= 0 && depth < 8 ? elab_class_mixins(c, k, &n) : NULL;
+  for (int i = 0; i < n; i++) {
+    int m = mx[i].kind == LR_INCLUDE ? elab_mixin_module(c, &mx[i]) : -1;
+    if (m >= 0 && (m == mod || body_brings_mod(c, m, mod, depth + 1))) return 1;
+  }
+  return 0;
+}
+/* Does a reopening of Kernel include module mod: Object's own include of it changes nothing then */
+static int kernel_brings_mod(Compiler *c, int mod) { return body_brings_mod(c, comp_core_class(c, CORE_KERNEL), mod, 0); }
+/* Has module mod a method whose def may not run (`def m = 1 if c`)? A guarded copy of it would answer where it did not */
+static int mod_def_may_not_run(Compiler *c, int mod) {
+  for (int s = 0; s < c->nscopes; s++)
+    if (c->scopes[s].class_id == mod && c->scopes[s].name && !c->scopes[s].is_cmethod &&
+        elab_history_open(c, mod, 0, c->scopes[s].name)) return 1;
+  return 0;
+}
 void process_include_body(Compiler *c, int ci, int body_node, int only_stmt) {
   const NodeTable *nt = c->nt;
   /* (a core class's or module's reopening keeps its includes as they were:
@@ -13808,6 +13856,9 @@ void process_include_body(Compiler *c, int ci, int body_node, int only_stmt) {
      point, as a reopening's does) */
   int obj = core && sp_streq(cn, "Object");
   int unplaced = 0, late = core && !obj ? -1 : include_late_stmt(c, ci, body_node, only_stmt, &unplaced);
+  /* (Object stands before its first body in the program, so an include there is late where a call runs ahead of it) */
+  int first_late = obj && late < 0 && !unplaced ? object_first_body_late(c, ci, body_node) : -1;
+  if (first_late >= 0) late = first_late;
   int sc = class_def_super(nt, c->classes[ci].def_node);
   NodeKind sk = sc >= 0 ? nt_kind(nt, sc) : NK_NONE;
   if ((nt_is_const_ref_kind(sk)) &&
@@ -13836,7 +13887,8 @@ void process_include_body(Compiler *c, int ci, int body_node, int only_stmt) {
     /* (Object's include is late only where code may run ahead of it: prog_code_runs_before. Not one of a module
        with a name Object or Kernel has, or a module_function (mod_defines_object_name): a call that runs ahead of
        it still finds the module's method, a wrong answer left as it was) */
-    if (obj && !mx[j].conditional && (mod_defines_object_name(c, mod_id, 0) || !prog_code_runs_before(nt, mx[j].stmt)))
+    if (obj && !mx[j].conditional && (mod_defines_object_name(c, mod_id, 0) || !prog_code_runs_before(nt, mx[j].stmt) ||
+                                      kernel_brings_mod(c, mod_id) || (first_late >= 0 && mod_def_may_not_run(c, mod_id))))
       jlate = -1;
     /* (...but one in a reopening of Object that may not run, `class Object; include M; end if c`, is late from its
        body, as a conditional include is: Object has the module only where the reopening ran) */
@@ -14087,6 +14139,23 @@ static int capture_asks_builtin_mixin(Compiler *c, int mod, int first) {
   return 0;
 }
 
+/* Does the program ask for an ancestry: a list of it by name, or a module of the program read as a value (`K.include?(M)`,
+   `is_a?(M)`, `M === o`, `when M`), not as a mixin's argument, its body's name or a constant's scope? */
+static int program_asks_ancestry(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (int id = comp_kind_first(c, NK_CallNode); id >= 0; id = comp_kind_next(c, id))
+    if (is_ancestry_list_name(nt_str(nt, id, "name"))) return 1;
+  for (int k = 0; k < 2; k++)
+    for (int id = comp_kind_first(c, k ? NK_ConstantPathNode : NK_ConstantReadNode); id >= 0; id = comp_kind_next(c, id)) {
+      int a = par[id], call = a >= 0 && nt_kind(nt, a) == NK_ArgumentsNode ? par[a] : -1;
+      if (a < 0 || nt_is_class_or_mod_kind(nt_kind(nt, a)) || nt_kind(nt, a) == NK_ConstantPathNode) continue;
+      if (call >= 0 && nt_kind(nt, call) == NK_CallNode && is_mixin_call(nt_str(nt, call, "name"))) continue;
+      int ci = const_node_class_index(c, id);
+      if (ci >= 0 && comp_class_is_module(c, &c->classes[ci])) return 1;
+    }
+  return 0;
+}
 /* An include or prepend of a class's or a module's body that may not run
    where its statement does (under a run-time condition of the body,
    LrMixin.cond; in a rescued `begin` or an iterator's block, may or not
@@ -14107,7 +14176,7 @@ static void mixin_ancestry_cells(Compiler *c) {
      across classes must not walk its include graph for every edge. */
   signed char *answers = captures < 0 ? NULL : sp_xcalloc((size_t)c->nclasses, 1);
   SpStrIntMap builtins = {0};
-  int undefs = 0;
+  int undefs = 0, asks = -1;
   for (int k = 0; k < c->nclasses && !undefs; k++) undefs = c->classes[k].nundefs;
   for (int ci = 0; ci < c->nclasses; ci++) {
     const ClassInfo *k = &c->classes[ci];
@@ -14124,6 +14193,10 @@ static void mixin_ancestry_cells(Compiler *c) {
       /* A prepend can put Enumerable back ahead of an undef even
          within a class's first opening, after an earlier call. */
       int late = elab_mixin_anc_late(c, ci, m);
+      /* (Object stands before the program's first body of it: a question asked ahead of the include finds no module) */
+      if (!late && m->kind == LR_INCLUDE && m->applied && !m->body && !m->unplaced && ci == comp_core_class(c, CORE_OBJECT) &&
+          (asks >= 0 ? asks : (asks = program_asks_ancestry(c))) && !kernel_brings_mod(c, elab_mixin_module(c, m)))
+        late = object_called_ahead(c, ci, m->open >= 0 && nt_kind(nt, m->open) == NK_ClassNode ? m->open : m->node);
       int capture = captures >= 0;
       if (!late && !capture && !(undefs && m->kind == LR_PREPEND)) continue;
       int mod = elab_mixin_module(c, m);
@@ -17951,20 +18024,6 @@ static int prepend_after_call(Compiler *c, int ci, int body) {
   for (int i = 0; i < bn && bb[i] != first; i++) if (body_stmt_calls(nt, bb[i])) return 1;
   return 0;
 }
-/* Object stands before any body of the program's reopens it: does a statement ahead of node s, a header of it at its
-   file's top level, run a call (other than a require of another file)? */
-static int object_called_ahead(Compiler *c, int ci, int s) {
-  const NodeTable *nt = c->nt;
-  int f, rank, bn = 0;
-  if (ci != comp_core_class(c, CORE_OBJECT)) return 0;
-  elab_top_place(c, s, &f, &rank);
-  const int *bb = f >= 0 ? nt_arr(nt, prog_root_stmts(c, f), "body", &bn) : NULL;
-  for (int i = 0; i < bn && bb[i] != s; i++) {
-    if (nt_kind(nt, bb[i]) == NK_CallNode && nt_ref(nt, bb[i], "receiver") < 0 && is_require_name(nt_str(nt, bb[i], "name"))) continue;
-    if (body_stmt_calls(nt, bb[i])) return 1;
-  }
-  return 0;
-}
 static int prepend_late_stmt(Compiler *c, int ci, int body, int only_stmt, int nested, int string_readers, unsigned kinds) {
   const NodeTable *nt = c->nt;
   int nb = 0;
@@ -18137,15 +18196,6 @@ static int conditional_prepend_cell(Compiler *c, int ci, int mod, int placement)
   return cell;
 }
 
-/* Can a guarded copy of `name` in Object, a builtin's name there, have the builtin's method behind it? Kernel's private
-   functions can: the stand-in is the function (mixin_method_behind). A public name (to_s, dup, class) cannot: its readers
-   ask the program's method, not the entry. Nor can a function whose calls are typed ahead of the lookup (lambda, proc,
-   Integer, Array, global_variables), nor loop, whose block's break has the call written as its home */
-static int object_name_guards(const char *name) {
-  static const char *const no[] = { "lambda", "proc", "Integer", "Array", "global_variables", "loop", NULL };
-  for (int i = 0; no[i]; i++) if (sp_streq(name, no[i])) return 0;
-  return kernel_fn_super_path(name);
-}
 /* Does the copy a prepend puts in Object take a guard for `name`, with a stand-in behind it that is Kernel's function or
    no method? A top-level def of the name, or one Kernel's reopenings have, is what the call finds instead: the record's
    own order of the two tells. A builtin's name takes one only where object_name_guards lets it */

@@ -38160,6 +38160,9 @@ int elab_mixin_may_not_run(const LrMixin *m) {
 static int lr_mixin_late(Compiler *c, int cls, const LrMixin *m);
 /* See analyze.h. */
 int elab_mixin_anc_late(Compiler *c, int cls, const LrMixin *m) {
+  /* (Object's own include a call runs ahead of, which mixin_ancestry_cells gave a cell) */
+  if (m->kind == LR_INCLUDE && cls >= 0 && cls == comp_core_class(c, CORE_OBJECT) && m->node >= 0 &&
+      nt_int(c->nt, m->node, "mixin_anc_cell", 0)) return 1;
   return m->asked && (m->kind == LR_INCLUDE || m->kind == LR_PREPEND) && cls >= 0 && cls < c->nclasses && c->classes[cls].def_node >= 0 &&
          m->open >= 0 ? 1 : lr_mixin_late(c, cls, m);
 }

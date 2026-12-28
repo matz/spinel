@@ -24,3 +24,20 @@ end
     puts text(e.message)
   end
 end
+
+# a class that the kernel names at run time
+p Marshal.dump(FxKernel.given), Marshal.load(Marshal.dump(FxKernel.given)).equal?(FxKernel.given)
+p FxKernel.loaded(FxKernel.dumped(FxKernel.given)).equal?(FxKernel.given), FxKernel.shown(FxKernel.given)
+
+# a singleton class of the kernel, and a class that it makes at run time
+p FxKernel.tag_singleton, FxKernel.string_singleton
+p FxKernel.tag_singleton.equal?(FxKernel::Tag.singleton_class), FxKernel.tag_singleton.class
+p FxKernel.shown(FxKernel.tag_singleton), FxKernel.shown(FxKernel.string_singleton)
+p FxKernel.shown(Named), FxKernel.shown(Named.singleton_class)
+[FxKernel.tag_singleton, FxKernel.string_singleton, Named.singleton_class, FxKernel.fresh].each do |k|
+  [-> { Marshal.dump(k) }, -> { FxKernel.dumped(k) }].each do |dump|
+    p dump.call
+  rescue TypeError => e
+    puts text(e.message)
+  end
+end

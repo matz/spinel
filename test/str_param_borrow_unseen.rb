@@ -39,9 +39,9 @@ class Buf
     [s.bytesize, s.getbyte(0), s.getbyte(1003)]
   end
 
-  def via_signal(s)
+  def via_signal(s, r)
     Process.kill(:USR1, Process.pid)
-    sleep 0.05
+    r.read(2)
     [s.bytesize, s.getbyte(0), s.getbyte(1003)]
   end
 
@@ -65,8 +65,10 @@ class Buf
 
   def run_signal
     reset
-    old = Signal.trap(:USR1) { churn }
-    res = via_signal(@buf)
+    r, w = IO.pipe
+    # the trap handler runs on its own thread: wait for churn to finish
+    old = Signal.trap(:USR1) { churn; w.write("ok") }
+    res = via_signal(@buf, r)
     Signal.trap(:USR1, old)
     res
   end

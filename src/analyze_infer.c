@@ -10162,6 +10162,25 @@ static int infer_class_recv_call(Compiler *c, int id, const NodeTable *nt, const
   }
   if (argc == 1 && (sp_streq(name, "==") || sp_streq(name, "eql?") || sp_streq(name, "!=") ||
                     sp_streq(name, "==="))) {
+    /* a class's own class method `==`/`!=`/`eql?` answers whatever it
+       returns; only a class without one keeps Module's boolean identity */
+    if (!sp_streq(name, "===")) {
+      int ci = class_recv_static_ci(c, recv);
+      int emi = ci >= 0 ? call_target(c, id, ci, name, CT_CMETHOD, NULL) : -1;
+      if (emi >= 0) { *out = an_user_call(c, id, emi, UC_CMETH, ci); return 1; }
+      if (ci < 0 && class_recv_is_dynamic(c, recv)) {
+        int ncc = 0;
+        const PolyCand *cc = comp_cmethod_candidates(c, name, &ncc);
+        for (int i = 0; i < ncc; i++) {
+          int k = cc[i].cls;
+          if (is_builtin_reopen(c->classes[k].name) || !poly_cls_value_reaches(c, id, k)) continue;
+          int mi = cplan_cand_target(c, id, name, &cc[i], CT_CMETHOD);
+          if (mi < 0 || mi >= c->nscopes) continue;
+          TyKind kr = (TyKind)c->scopes[mi].ret;
+          if (kr != TY_BOOL && kr != TY_UNKNOWN && kr != TY_VOID) { *out = TY_POLY; return 1; }
+        }
+      }
+    }
     *out = TY_BOOL; return 1;
   }
   if (argc == 1 && (sp_streq(name, "<") || sp_streq(name, ">") || sp_streq(name, "<=") ||

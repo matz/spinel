@@ -3442,6 +3442,81 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
     buf_puts(b, " break;");
     free(ans.p);
   }
+  /* A class value whose class has no own `==`/`!=`/`eql?` answers Module's
+     identity comparison, beside the classes of the program that define one. */
+  else if (!rdef8 && argc == an && an == 1 && atmp && atmp_ty && atmp[0] > 0 &&
+           !(kw && kw->kwh >= 0) &&
+           !nt_argv_has(nt, argv, an, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS) &&
+           (sp_streq(name, "==") || sp_streq(name, "!=") || sp_streq(name, "eql?")) &&
+           (ret == TY_BOOL || ret == TY_POLY)) {
+    int teq = ++g_tmp;
+    char ar[32]; snprintf(ar, sizeof ar, "_t%d", atmp[0]);
+    Buf fb; memset(&fb, 0, sizeof fb);
+    buf_printf(&fb, "({ sp_RbVal _t%d = ", teq);
+    emit_boxed_repr(c, repr_rendered(c, atmp_ty[0], atmp_h ? atmp_h[0] : 0), ar, &fb);
+    buf_printf(&fb, "; %s(_t%d.tag == SP_TAG_CLASS && sp_class_eq(sp_unbox_class(_t%d), sp_unbox_class(_t%d))); })",
+               sp_streq(name, "!=") ? "!" : "", teq, tv, teq);
+    /* `x != y` where x's class defines `==` alone: BasicObject#!= negates it. */
+    int neq_n = 0, *neq_k = NULL, *neq_mi = NULL;
+    if (sp_streq(name, "!=")) {
+      neq_k = sp_xmalloc(sizeof *neq_k * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
+      neq_mi = sp_xmalloc(sizeof *neq_mi * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
+      for (int k = 0; k < c->nclasses; k++) {
+        if (!comp_cv_arm_class(c, k) || !poly_cls_value_reaches(c, id, k) ||
+            is_builtin_reopen(c->classes[k].name)) continue;
+        int outer = 0;
+        for (int j = 0; j < nc8 && !outer; j++) outer = ccls8[j] == k;
+        if (outer) continue;
+        int mi = call_target(c, id, k, "==", CT_CMETHOD, NULL);
+        if (mi < 0 || mi >= c->nscopes || !c->scopes[mi].reachable ||
+            !scope_has_callable_symbol(c, mi) || c->scopes[mi].yields) continue;
+        neq_k[neq_n] = k; neq_mi[neq_n++] = mi;
+      }
+    }
+    buf_puts(b, " default: {");
+    if (neq_n) {
+      char tvn[24]; snprintf(tvn, sizeof tvn, "_t%d", tv);
+      buf_puts(b, " switch ("); emit_class_value_key(c, -1, tvn, b); buf_puts(b, ") {");
+      for (int i = 0; i < neq_n; i++) {
+        int mi = neq_mi[i];
+        Scope *ms = &c->scopes[mi];
+        buf_printf(b, " case %d: { ", neq_k[i]);
+        ViewMark mark = view_mark();
+        if (atmp_h && atmp_h[0]) ran_first_bind_read(argv[0], atmp[0]);
+        else view_bind_temp(argv[0], atmp[0]);
+        if (g_plan_check) ucall_observe(c, id, mi, neq_k[i], 0);
+        nd_callee(c, id, mi, neq_k[i], 1);
+        Buf cb; memset(&cb, 0, sizeof cb);
+        emit_cmethod_arm_call(c, id, mi, neq_k[i], NULL, blk_tmp, &cb);
+        const char *call = cb.p ? cb.p : "0";
+        TyKind mret = (TyKind)ms->ret;
+        Buf nb; memset(&nb, 0, sizeof nb);
+        if (method_is_void(ms)) buf_printf(&nb, "((void)(%s), TRUE)", call);
+        else if (mret == TY_BOOL) buf_printf(&nb, "(!%s)", call);
+        else if (mret == TY_POLY) buf_printf(&nb, "(!sp_poly_truthy(%s))", call);
+        else {
+          int qt = ++g_tmp;
+          buf_printf(&nb, "({ sp_RbVal _t%d = ", qt);
+          emit_boxed_ret_call(c, ms, call, &nb);
+          buf_printf(&nb, "; !sp_poly_truthy(_t%d); })", qt);
+        }
+        if (tr < 0) buf_printf(b, "%s;", nb.p ? nb.p : "0");
+        else if (ret == TY_POLY) buf_printf(b, "_t%d = sp_box_bool(%s);", tr, nb.p ? nb.p : "0");
+        else buf_printf(b, "_t%d = %s;", tr, nb.p ? nb.p : "0");
+        free(nb.p); free(cb.p);
+        view_unwind(mark);
+        buf_puts(b, " break; }");
+      }
+      buf_puts(b, " default: ");
+    }
+    if (tr < 0) buf_printf(b, "%s;", fb.p ? fb.p : "0");
+    else if (ret == TY_POLY) buf_printf(b, "_t%d = sp_box_bool(%s);", tr, fb.p ? fb.p : "0");
+    else buf_printf(b, "_t%d = %s;", tr, fb.p ? fb.p : "0");
+    if (neq_n) buf_puts(b, " break; }");
+    buf_puts(b, " break; }");
+    free(fb.p);
+    free(neq_k); free(neq_mi);
+  }
   else if (!rdef8 && !(kw && kw->kwh >= 0) && argc == an &&
            emit_poly_cls_value_builtin(c, id, name, argc, argv, atmp, atmp_ty, atmp_h, blk_tmp, ret, tv, tr, b))
     ;
@@ -14779,7 +14854,7 @@ static void emit_eq_struct_arm(Compiler *c, int id, int scid, int recv, int arg,
                                CplanValueEq op, int eq, Buf *b) {
   ClassInfo *sci = &c->classes[scid];
   const int open_eq = g_cgp.prim_eq_open && op != CVE_STRICT;
-  const char *peq = op == CVE_STRICT ? "sp_poly_eql" : open_eq ? "sp_poly_rb_equal" : "sp_poly_eq";
+  const char *peq = op == CVE_STRICT ? "sp_poly_eql" : "sp_poly_rb_equal";
   int ta = ++g_tmp, tb2 = ++g_tmp;
   /* (a call of two classes, or beside a NilClass#==, is read boxed: its answer is boxed) */
   int boxed = repr_of(c, id).kind == RK_BOXED;

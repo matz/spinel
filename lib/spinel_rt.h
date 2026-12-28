@@ -4872,6 +4872,11 @@ static SP_INLINE sp_bool sp_poly_eq(sp_RbVal a, sp_RbVal b) {
 static SP_INLINE sp_bool sp_poly_rb_equal(sp_RbVal a, sp_RbVal b) {
   if (a.tag == SP_TAG_OBJ && b.tag == SP_TAG_OBJ && a.cls_id == b.cls_id && a.v.p && a.v.p == b.v.p)
     return TRUE;
+  /* a class is one object per name: the same class matches itself before
+     its own class method `==` runs, as CRuby's rb_equal does */
+  if (a.tag == SP_TAG_CLASS && b.tag == SP_TAG_CLASS &&
+      sp_class_eq(sp_unbox_class(a), sp_unbox_class(b)))
+    return TRUE;
   if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_FLT && a.v.f != a.v.f && b.v.f != b.v.f)
     return memcmp(&a.v.f, &b.v.f, sizeof a.v.f) == 0;
   return sp_poly_eq(a, b);

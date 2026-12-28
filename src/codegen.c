@@ -24696,6 +24696,63 @@ static const char *const *user_binop_ops(void) {
 static void emit_user_binop_dispatch(Compiler *c, Buf *b) {
   emit_user_op_dispatch(c, b, "sp_user_binop_dispatch", user_binop_ops(), 1);
 }
+/* The emitted scope of class k's own class method `==`, or -1. A class
+   below one that defines it inherits the method. */
+static int class_eq_arm_scope(Compiler *c, int k) {
+  if (k < 0 || k >= c->nclasses || c->classes[k].is_singleton_of) return -1;
+  mtab_enter(c);
+  int mi = call_target(c, -1, k, "==", CT_CMETHOD | CT_SHARED, NULL);
+  mtab_leave(c);
+  if (mi < 0 || mi >= c->nscopes) return -1;
+  Scope *m = &c->scopes[mi];
+  if (!m->is_cmethod || !m->reachable || scope_is_shadowed(c, mi) || m->is_transplanted_source) return -1;
+  mi = scope_unspliced_fn(c, mi);
+  if (mi < 0) return -1;
+  m = &c->scopes[mi];
+  if (m->yields || m->nparams != 1 || m->rest_idx >= 0 || m->kwrest_idx >= 0 || arm_arg_param(c, m) != 0) return -1;
+  return mi;
+}
+static int program_has_class_eq_cmethod(Compiler *c) {
+  for (int k = 0; k < c->nclasses; k++)
+    if (class_eq_arm_scope(c, k) >= 0) return 1;
+  return 0;
+}
+/* sp_class_eq_fn: the == a class value defines as its own class method, for
+   the boxed class equality path (sp_poly_eq_slow). 0 for a class without one,
+   or one this table cannot pass the argument to. */
+static void emit_class_eq_dispatch(Compiler *c, Buf *b) {
+  buf_puts(b, "static int sp_class_eq_dispatch(sp_RbVal a, sp_RbVal b, sp_bool *eq) {\n"
+              "  SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);\n"
+              "  if (a.tag != SP_TAG_CLASS) return 0;\n"
+              "  switch (a.cls_id) {\n");
+  for (int k = 0; k < c->nclasses; k++) {
+    int mi = class_eq_arm_scope(c, k);
+    if (mi < 0) continue;
+    Scope *m = &c->scopes[mi];
+    int api = arm_arg_param(c, m);
+    char guard[200], argbuf[200];
+    if (!user_dispatch_arg(c, m, api, "b", guard, sizeof guard, argbuf, sizeof argbuf)) continue;
+    Buf call; memset(&call, 0, sizeof call);
+    buf_printf(&call, "%s(", mc_method(c, m));
+    if (cmethod_takes_self_cls(c, m)) buf_puts(&call, "sp_unbox_class(a), ");
+    buf_puts(&call, argbuf);
+    emit_cmethod_block_arg(c, -1, m, -1, &call);
+    buf_puts(&call, ")");
+    buf_printf(b, "    case %d: { ", k);
+    if (guard[0]) buf_printf(b, "if (!(%s)) break; ", guard);
+    if (method_is_void(m)) buf_printf(b, "(void)(%s); *eq = FALSE; return 1; }\n", call.p);
+    else if ((TyKind)m->ret == TY_BOOL) buf_printf(b, "*eq = %s; return 1; }\n", call.p);
+    else if ((TyKind)m->ret == TY_POLY) buf_printf(b, "*eq = sp_poly_truthy(%s); return 1; }\n", call.p);
+    else {
+      Buf bx; memset(&bx, 0, sizeof bx);
+      emit_boxed_ret_call(c, m, call.p, &bx);
+      buf_printf(b, "*eq = sp_poly_truthy(%s); return 1; }\n", bx.p ? bx.p : "sp_box_nil()");
+      free(bx.p);
+    }
+    free(call.p);
+  }
+  buf_puts(b, "    default: break;\n  }\n  return 0;\n}\n");
+}
 /* Generate sp_user_eql_dispatch, the same table for eql? alone: uniq and the
    set operations ask it of any argument (sp_poly_eql_strict), where
    sp_obj_eql_hook only pairs one class. A table of its own, so no other
@@ -25817,7 +25874,7 @@ static void emit_struct_valeq_body(Compiler *c, ClassInfo *ci, Buf *b) {
     emit_member_boxed_text(c, ci, i, "_a->", fa, &ea);
     emit_member_boxed_text(c, ci, i, "_b->", fb, &eb);
     if (i) buf_puts(b, " && ");
-    emit_member_cmp_text(c, ci, i, g_cgp.prim_eq_open ? "sp_poly_rb_equal" : "sp_poly_eq", ea.p ? ea.p : fa, eb.p ? eb.p : fb, b);
+    emit_member_cmp_text(c, ci, i, "sp_poly_rb_equal", ea.p ? ea.p : fa, eb.p ? eb.p : fb, b);
     free(ea.p); free(eb.p);
   }
   buf_puts(b, ";");
@@ -26366,6 +26423,8 @@ static void emit_tu_init_fwd_decls(Compiler *c, const TuInitFlags *f, Buf *b) {
     buf_puts(b, "static const char *sp_super_nomethod_text(sp_RbVal recv, sp_RbVal name);\n");
   if (g_cgp.has_user_binop)
     buf_puts(b, "static sp_RbVal sp_user_binop_dispatch(const char *op, sp_RbVal a, sp_RbVal b, sp_bool *handled);\n");
+  if (program_has_class_eq_cmethod(c))
+    buf_puts(b, "static int sp_class_eq_dispatch(sp_RbVal a, sp_RbVal b, sp_bool *eq);\n");
   if (f->user_eql)
     buf_puts(b, "static sp_RbVal sp_user_eql_dispatch(const char *op, sp_RbVal a, sp_RbVal b, sp_bool *handled);\n");
   /* (the dispatch tables' arms read a singleton subclass's instance as its
@@ -26560,6 +26619,8 @@ static void emit_tu_init_display_and_cmp_hooks(Compiler *c, const TuInitFlags *f
   emit_cmp_exc_open(c, b);
   if (g_cgp.has_user_binop)
     buf_puts(b, "  SP_INSTALL_HOOK(sp_user_binop_hook, sp_user_binop_dispatch);\n");
+  if (program_has_class_eq_cmethod(c))
+    buf_puts(b, "  sp_class_eq_fn = sp_class_eq_dispatch;\n");
   if (g_cgp.prim_eq_open)
     buf_printf(b, "  sp_prim_eq_fn = sp_open_rb_equal;\n  sp_prim_eq_open = %d;\n", g_cgp.prim_eq_open);
   if (f->user_eql)
@@ -35033,6 +35094,7 @@ static void emit_program_dispatch(Compiler *c, Buf *body) {
   if (g_cgp.needs_class_machinery) emit_class_cmp_user_dispatch(c, body);
   if (c->gen_comparable) emit_obj_comparable_dispatch(c, body);
   if (g_cgp.has_user_binop) emit_user_binop_dispatch(c, body);
+  if (program_has_class_eq_cmethod(c)) emit_class_eq_dispatch(c, body);
   if (program_has_user_eql(c)) emit_user_eql_dispatch(c, body);
   if (g_cgp.has_user_aset) emit_user_aset_dispatch(c, body);
   if (g_cgp.has_user_coerce) emit_user_coerce_dispatch(c, body);

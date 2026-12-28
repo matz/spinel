@@ -42,7 +42,21 @@ typedef struct { int recv; const char *name; CplanAccessorArms arms; } AccessorS
 
 typedef struct { const char *name; char cell[32]; } CplanIvarId;
 
+/* cplan_cand_target's kept answers. What one is decided from, apart from the types, which an answer that read one is
+   not kept for (g_ct_unkept): the tree, the load record with its versions, entries and pins, and the method, class and
+   visibility tables. */
+typedef struct {
+  const NodeTable *nt;
+  unsigned long edits;
+  ElabStamp rec;
+  unsigned ver_gen, index, sc_edit, sc_name, table, vis, shape, mixin;
+  int count, nscopes, nclasses, nentries, npins, ntwins;
+} CandStamp;
+/* (dep: the owners the ask noted, infer_type's memo, in CplanMemo.cand.dep from dep on, ndep of them, -1 for the program) */
+typedef struct { SpSymId name; int id, cls, mi; unsigned flags; int ans, dep, ndep; } CandSlot;
+
 struct CplanMemo {
+  struct { CandStamp at; CandSlot *tab; int cap, n, *dep, ndep, cdep; unsigned syncs; } cand;
   CplanIvarId *ivar_ids;
   int nivar_ids, civar_ids;
   CplanHeldMethod *held;
@@ -310,6 +324,7 @@ void cplan_memo_free(Compiler *c) {
   for (int i = 0; i < m->pnuc.cap; i++) free(m->pnuc.key ? m->pnuc.key[i] : NULL);
   free(m->pnuc.key); free(m->pnuc.ans);
   free(m->ct_enf.tab);
+  free(m->cand.tab); free(m->cand.dep);
   anh_free(&m->def_twice.seen); anh_free(&m->def_twice.multi);
   free(m->struct_conv.answer);
   free(m->disp_sup.ids);
@@ -5555,6 +5570,10 @@ void cplan_served_report(void) {
     fprintf(stderr, "plan-check: cplan-served: %s %d\n", g_cp_site[i], g_cp_site_n[i]);
 }
 
+/* Counts the asks whose answer may change with no table, record or tree moving: one that read a type, or one of a body
+   the fixpoint has not reached (MethodLookup.unsure) */
+static unsigned g_ct_unkept;
+
 static int ct_send_shadow(Compiler *c, int id, const char *name) {
   return nt_send_marks(c->nt, id, NT_CF_SEND_BLIND | NT_CF_VIS_ENFORCE) &&
          comp_name_is_shadow_copy(c, name, SHADOW_PREP);
@@ -5620,6 +5639,7 @@ int cplan_before_record_alias(Compiler *c, int id, int cls, const char *name) {
   /* A boxed fallback dispatches on the remaining values. The owner's
      live alias has its own arm, so it cannot supply a [] target here. */
   int recv = nt_ref(c->nt, id, "receiver");
+  g_ct_unkept++;
   return nt_int(c->nt, an, "record_alias_stop", 0) || (recv >= 0 && comp_ntype(c, recv) == TY_POLY) || !elab_def_before_call(c, call, an);
 }
 
@@ -6216,6 +6236,7 @@ static int ver_face_opened(Compiler *c, int r, int cls, int sg, const char *name
 /* Does call id's receiver tell its class only at run time: a boxed value, or a class value that no constant names? */
 static int ver_face_boxed(Compiler *c, int id) {
   int recv = nt_ref(c->nt, id, "receiver");
+  g_ct_unkept++;
   TyKind t = recv >= 0 ? comp_ntype(c, recv) : TY_UNKNOWN;
   return t == TY_POLY || (t == TY_CLASS && !nt_is_const_ref_kind(nt_kind(c->nt, recv)) && nt_kind(c->nt, recv) != NK_SelfNode);
 }
@@ -10922,6 +10943,7 @@ static int ct_version(Compiler *c, int id, int cls, const char *name, unsigned f
   MethodLookup at = *ml;
   if (memo) at.def_class = -2;   /* (the class it answers, -2 for the table's) */
   int vi = ct_version_at(c, id, cls, name, flags, mi, &at);
+  g_ct_unkept += at.unsure != 0;
   if (memo && !at.unsure) {
     struct VerMemo *dst = ver_memo_slot(c, id, cls, sym, flags, h);
     if (!dst->name_sym) c->ver_memo_n++;
@@ -14117,12 +14139,88 @@ static int ct_table(Compiler *c, int cls, const char *name, unsigned flags, int 
   if (flags & CT_METHODS) return comp_method_in_chain(c, cls, name, def_class);
   return ct_member(c, cls, name, flags, def_class, attr);
 }
+/* Does everything the kept answers of cplan_cand_target are decided from stand as it was at a? Asked at every candidate
+   of every boxed call: what moves most comes first */
+static int cand_stamp_holds(Compiler *c, const CandStamp *a) {
+  const NodeTable *nt = c->nt;
+  return a->nt == nt && a->count == nt->count && a->edits == an_nt_net_edits(nt) && a->ver_gen == c->ver_memo_gen &&
+         a->sc_edit == c->scope_edit_gen && a->nscopes == c->nscopes && a->nentries == c->nver_entries &&
+         a->npins == c->nver_pins && a->ntwins == c->nvcall_twins && a->sc_name == c->scope_name_gen &&
+         a->nclasses == c->nclasses && a->mixin == c->mixin_gen && a->table == comp_table_gen && a->vis == comp_vis_gen &&
+         a->index == comp_scope_index_gen() && a->shape == comp_class_shape_gen() && elab_stamp_same(a->rec, elab_stamp(c));
+}
+static void cand_sync(Compiler *c, struct CplanMemo *cm) {
+  const NodeTable *nt = c->nt;
+  if (cand_stamp_holds(c, &cm->cand.at)) return;
+  if (cm->cand.n) memset(cm->cand.tab, 0, sizeof *cm->cand.tab * (size_t)cm->cand.cap);
+  cm->cand.n = cm->cand.ndep = 0;
+  cm->cand.syncs++;
+  cm->cand.at = (CandStamp){ nt, an_nt_net_edits(nt), elab_stamp(c), c->ver_memo_gen, comp_scope_index_gen(), c->scope_edit_gen,
+                             c->scope_name_gen, comp_table_gen, comp_vis_gen, comp_class_shape_gen(), c->mixin_gen, nt->count,
+                             c->nscopes, c->nclasses, c->nver_entries, c->nver_pins, c->nvcall_twins };
+}
+/* The slot of k in the kept answers, a free one (name SP_SYM_NONE) where none is kept */
+static CandSlot *cand_slot(CandSlot *tab, int cap, const CandSlot *k) {
+  unsigned mask = (unsigned)(cap - 1);
+  for (unsigned i = ver_memo_hash(k->id, k->cls, k->name, k->flags) & mask;; i = (i + 1) & mask) {
+    CandSlot *m = &tab[i];
+    if (!m->name || (m->id == k->id && m->cls == k->cls && m->name == k->name && m->flags == k->flags && m->mi == k->mi)) return m;
+  }
+}
+static void cand_keep(struct CplanMemo *cm, CandSlot k, const int *dep) {
+  if (2 * (cm->cand.n + 1) > cm->cand.cap) {
+    CandSlot *old = cm->cand.tab;
+    int ocap = cm->cand.cap;
+    cm->cand.cap = ocap ? 2 * ocap : 1024;
+    cm->cand.tab = sp_xcalloc((size_t)cm->cand.cap, sizeof *cm->cand.tab);
+    for (int i = 0; i < ocap; i++)
+      if (old[i].name) *cand_slot(cm->cand.tab, cm->cand.cap, &old[i]) = old[i];
+    free(old);
+  }
+  CandSlot *m = cand_slot(cm->cand.tab, cm->cand.cap, &k);
+  if (m->name) return;   /* (the ask itself asked it) */
+  if (k.ndep > 0) {
+    SP_VEC_ENSURE(cm->cand.dep, cm->cand.cdep, cm->cand.ndep + k.ndep, 256);
+    memcpy(cm->cand.dep + cm->cand.ndep, dep, sizeof *dep * (size_t)k.ndep);
+    k.dep = cm->cand.ndep;
+    cm->cand.ndep += k.ndep;
+  }
+  *m = k;
+  cm->cand.n++;
+}
+/* May the answer for call id be kept: the entries are made, the tables hold still, and the node is read as itself? */
+static int cand_keeps(Compiler *c, int id) {
+  return c->ver_built && id >= 0 && !g_method_table_check && !elab_check_on(c) && !an_nt_in_probe() &&
+         comp_scope_index_is_frozen() && !comp_scope_moving() && cplan_plain_ctx() &&
+         (id >= c->ts_site_cap || !c->ts_site[id]);
+}
 /* The method call id runs on candidate pc of its boxed dispatch: the
    table's, or for a name with versions the one call_target binds on pc's
-   class (a version, an entry), which the dispatch's arm calls */
+   class (a version, an entry), which the dispatch's arm calls. Kept
+   (CplanMemo.cand): every round of the fixpoint asks each candidate of each
+   boxed call again */
 int cplan_cand_target(Compiler *c, int id, const char *name, const PolyCand *pc, unsigned flags) {
-  int mi = pc->mi >= 0 && (ct_versioned(c, pc->mi, name) || c->scopes[pc->mi].mixin_guarded) ? call_target(c, id, pc->cls, name, flags, NULL) : -1;
-  return mi >= 0 ? mi : pc->mi;
+  if (pc->mi < 0 || !(ct_versioned(c, pc->mi, name) || c->scopes[pc->mi].mixin_guarded)) return pc->mi;
+  CandSlot k = { .name = cand_keeps(c, id) ? ver_memo_sym(c, id, name) : SP_SYM_NONE, .id = id, .cls = pc->cls, .mi = pc->mi, .flags = flags };
+  struct CplanMemo *cm = k.name ? cplan_memo(c) : NULL;
+  if (cm) {
+    cand_sync(c, cm);
+    const CandSlot *hit = cm->cand.n ? cand_slot(cm->cand.tab, cm->cand.cap, &k) : NULL;
+    if (hit && hit->name) {
+      if (imemo_dep_on) imemo_deps_join(cm->cand.dep + hit->dep, hit->ndep);
+      return hit->ans;
+    }
+  }
+  unsigned unkept = g_ct_unkept, syncs = cm ? cm->cand.syncs : 0;
+  int late = c->nver_late + c->nmm_late, dep[IMEMO_DEPS_MAX], rec = cm ? imemo_sub_open() : -1;
+  int mi = call_target(c, id, pc->cls, name, flags, NULL);
+  k.ans = mi >= 0 ? mi : pc->mi;
+  if (cm) {
+    k.ndep = imemo_sub_close(rec, dep);
+    if (g_ct_unkept == unkept && c->nver_late + c->nmm_late == late && cm->cand.syncs == syncs && cand_stamp_holds(c, &cm->cand.at))
+      cand_keep(cm, k, dep);
+  }
+  return k.ans;
 }
 static int ver_entry_face(const Compiler *c, int e);
 /* Is mi the method the arm of candidate pc of call id's dispatch calls, or the twin of mi's face the arm binds in

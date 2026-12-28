@@ -1708,7 +1708,7 @@ int poly_block_call_needs_dispatch(Compiler *c, int id) {
   for (int i = 0; i < (ks ? nk : c->nclasses); i++) {
     int k = ks ? ks[i] : i;
     if (k < 0 || k >= c->nclasses || !c->classes[k].instantiated) continue;
-    if (is_each_name(name) && cls_fact_excludes(c, recv, k)) continue;
+    if ((is_each_name(name) || cplan_facts_builtin(c, id)) && cls_fact_excludes(c, recv, k)) continue;
     int mi = call_target(c, id, k, name, 0, NULL);
     /* (an attribute or a member of the name is the instance's, which the element loop does not have) */
     if (mi < 0 && class_reads_index(c, id, k, name)) owned = 1;
@@ -4019,6 +4019,11 @@ int emit_clock_id(Compiler *c, int node, int res, Buf *b) {
    re-emits the call with g_cls_tag_skip set to it, where the builtin takes
    the call as it would with no class method in the program. (A Hash
    method's conversion is made inside that arm, after the test.) */
+/* Does a class of the program's define or read `name`, one call id's receiver may be an object of
+   (cplan_facts_builtin)? */
+int user_answers_call(Compiler *c, int id, const char *name) {
+  return user_defines_or_reads(c, name) && !cplan_facts_builtin(c, id);
+}
 int cls_value_owns_name(Compiler *c, int id, const char *name) {
   if (g_cg.fn.cls_tag_skip == id || g_arm.builtin_arm) return 0;
   /* the dispatch is taken only for a boxed result (emit_unresolved_call) */
@@ -9200,7 +9205,7 @@ static int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
   /* a block is no bar to a reader that leaves it unused (`public_send(*args, &blk)` reaching to_s) */
   if (nt_ref(nt, id, "block") >= 0 && !builtin_ignores_block_at(c, id, name)) return 0;
   int argc; const int *argv = call_args(nt, id, &argc);
-  if (user_defines_or_reads(c, name)) return 0;   /* a user class owns the name */
+  if (user_answers_call(c, id, name)) return 0;   /* a user class owns the name */
   /* (nor where a class method answers beside the def of a class no code makes an object of: the dispatch arms it,
      cplan_cls_value_arm) */
   if (cplan_boxed_own_arm(c, name, argc) && cplan_boxed_cmethod(c, id, name)) return 0;
@@ -13198,7 +13203,7 @@ static void emit_poly_string_result_close(Compiler *c, int id, int tr, Buf *b) {
 }
 
 static int poly_dispatch_name_taken(Compiler *c, int id, const char *name) {
-  return user_defines_or_reads(c, name) || poly_cmethod_collision(c, id, name);
+  return user_answers_call(c, id, name) || poly_cmethod_collision(c, id, name);
 }
 
 static int emit_poly_method_dispatch0(Compiler *c, int id, const char *name,
@@ -13207,7 +13212,7 @@ static int emit_poly_method_dispatch0(Compiler *c, int id, const char *name,
   poly_specials0(c, id, name, &ps);
   /* Open the switch if any candidate matches, any user class owns the name
      (even at a different arity), or any special builtin arm applies. */
-  if (!(ps.ncand > 0 || poly_dispatch_name_taken(c, id, name) || ps.lengthlike || ps.pred ||
+  if (!((ps.ncand > 0 && !cplan_facts_builtin(c, id)) || poly_dispatch_name_taken(c, id, name) || ps.lengthlike || ps.pred ||
         ps.class_named || ps.class_reflect || ps.ostruct || ps.io_rewind ||
         ps.poly_to_a || ps.poly_to_h || boxed_stat_reader(name)))
     return 0;
@@ -29301,6 +29306,13 @@ static int emit_eval_text_sent(Compiler *c, int id, Buf *b) {
 }
 
 static void emit_call_inner(Compiler *c, int id, Buf *b) {
+  /* (a call in an operand or the block of one the class facts leave the builtin's: not the builtin's itself) */
+  if (g_arm.facts_call && g_arm.facts_call != id + 1) {
+    int va = view_push_arm(g_arm.pd_skip, g_arm.prbd_skip, 0);
+    emit_call_inner(c, id, b);
+    view_pop(c, va);
+    return;
+  }
   { int rv = nt_ref(c->nt, id, "receiver"), k = rv >= 0 && is_new_name(nt_str(c->nt, id, "name")) ? self_class_static_ci(c, rv) : -1;
     if (k >= 0 && cplan_self_class_new_kind(c, id, k) == 2)
       unsupported_feature(c, id, "self.class.new that may run before a module with another `new` is mixed into the class"); }
@@ -29350,6 +29362,7 @@ static void emit_call_inner(Compiler *c, int id, Buf *b) {
          dispatch's builtin arms; the skip's re-entry guard is for an arm
          re-entering its own node) */
       int va = view_push_arm(g_arm.pd_skip, g_arm.prbd_skip, 1);
+      if (!cplan_marked_builtin(c, id)) g_arm.facts_call = id + 1;
       /* --int-overflow=promote boxed the prepended method's own Integer
          answer, so the call is poly while the builtin's stays scalar: the
          builtin's answer is emitted as its own type, then boxed. A reflective

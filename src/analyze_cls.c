@@ -1550,7 +1550,7 @@ static inline int cf_v_pinned(const Compiler *c, int v) {
 static inline int cf_fast_nonver(CF *f, int v, int versioned, int has_tl, int v_pinned) {
   return !versioned && !v_pinned &&
          !nt_send_marks(f->nt, v, NT_CF_SEND_BLIND | NT_CF_VIS_ENFORCE) &&
-         !(nt_any_builtin_call(f->nt) && v >= 0 && cplan_builtin_call(f->c, v)) &&
+         !(nt_any_builtin_call(f->nt) && v >= 0 && cplan_marked_builtin(f->c, v)) &&
          !(has_tl && v >= 0 && nt_int(f->nt, v, "main_split", 0) == MSPLIT_MAIN);
 }
 static void cf_open_build(CF *f, CFByName *e) {
@@ -6419,7 +6419,7 @@ static int cf_call(CF *f, int v) {
   if (f->round == 0 && f->directed && f->dynarg >= 0) cf_call_dynarg_flow(f, nt, nm, r, argv, argc);
   if (f->round == 0 && (is_reduce_alias(nm) || sp_streq(nm, "each_with_object"))) cf_symbol_fills(f, v, r, is_reduce_alias(nm), argv, argc, blk);
   if (nf & CF_NF_OPAQUE) return cf_call_opaque(f, nt, v, r, nm, argv, argc, blk, args_dyn);
-  if (cplan_builtin_call(c, v)) return cf_call_builtin(f, nt, v, r, nm, argv, argc, blk, args_dyn);
+  if (cplan_marked_builtin(c, v)) return cf_call_builtin(f, nt, v, r, nm, argv, argc, blk, args_dyn);
   if (r < 0) return cf_call_bare(f, nt, v, nm, argv, argc, blk, bn_slot, nf, args_dyn);
 
   int x = cf_is_class_const(f, r);

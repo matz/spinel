@@ -65787,6 +65787,26 @@ static int an_post_fixpoint_backstops(Compiler *c) {
   return ivar_backstop_changed;
 }
 
+/* Backstop: a global written an empty Hash that nothing types (`$h = {}`, or a class body's local a define_method's
+   block captures) is boxed, as reconcile_untyped_globals leaves it -- but here, while what reads it can still be
+   typed from it: a method answering it had no type and returned nil. 1 when one was typed. */
+static int backstop_untyped_hash_globals(Compiler *c) {
+  static const NodeKind K[] = { NK_GlobalVariableWriteNode, NK_GlobalVariableOrWriteNode };
+  int any = 0;
+  for (size_t k = 0; k < sizeof K / sizeof *K; k++)
+    NT_FOREACH_KIND(c->nt, K[k], id) {
+      const char *nm = nt_str(c->nt, id, "name");
+      const char *rn = nm ? comp_resolve_gvar(c, nm + 1) : NULL;
+      LocalVar *g = rn ? comp_gvar(c, rn) : NULL;
+      int v = nt_ref(c->nt, id, "value");
+      if (nt_kind(c->nt, v) == NK_CallNode && is_freeze_name(nt_str(c->nt, v, "name")) && nt_ref(c->nt, v, "arguments") < 0) v = nt_ref(c->nt, v, "receiver");
+      if (!g || g->type != TY_UNKNOWN || v < 0 || an_empty_container_kind(c, v) != 2) continue;
+      lv_set_type(g, TY_POLY);
+      any = 1;
+    }
+  return any;
+}
+
 /* The slots of no type at all before the first post-fixpoint backstops: every local's and every ivar's
    (backstop_snap_take), to tell which of them the backstops type. */
 typedef struct { unsigned char *lv, *iv; int nlv, niv; } BackstopSnap;
@@ -65971,6 +65991,7 @@ static void an_phase_post_fixpoint(Compiler *c) {
       rerun_now = backstop_typed_slot_read(c, &snap);
       backstop_snap_free(&snap);
     }
+    rerun_now |= AN_PASS("backstop_untyped_hash_globals", backstop_untyped_hash_globals(c));
     /* Post-backstop: re-run write type inference so multi-write locals whose
        RHS chains through a now-typed ivar (e.g. @h[bank][idx] where @h was
        just promoted from UNKNOWN to POLY) get their types resolved. */

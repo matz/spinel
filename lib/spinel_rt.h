@@ -12424,34 +12424,46 @@ SP_CONSTRUCTOR static void sp_exc_depths_agree(void) {
    sp_exc_ctx_save/load, which assumes a single active stack -- true at N=1, but
    with N>1 every OS worker runs a fiber concurrently, so each needs its own.
    Empty (plain static, byte-identical) in the single-threaded build. */
+#ifndef SP_TLS_GROUP
 extern SP_TLS jmp_buf sp_exc_stack[SP_EXC_STACK_MAX];
 extern SP_TLS const char *sp_exc_msg[SP_EXC_STACK_MAX];
+#endif
 /* GC-root watermark at each handler's entry: a raise longjmps past the
    __attribute__((cleanup)) pops of SP_GC_ROOT locals in the unwound frames,
    so the landing restores sp_gc_nroots from the popped slot. A side array
    (not a per-region C local) so protected regions add no stack locals --
    an extra local per region measurably shifts hot-function frames. */
+#ifndef SP_TLS_GROUP
 extern SP_TLS int sp_exc_rootmark[SP_EXC_STACK_MAX];
+#endif
 #ifdef SP_CEXT
 extern SP_TLS sp_cext_arena_mark sp_exc_cextmark[SP_EXC_STACK_MAX];
 #endif
+#ifndef SP_TLS_GROUP
 extern SP_TLS volatile int sp_exc_top;
 extern SP_TLS const char *sp_exc_cls[SP_EXC_STACK_MAX];
+#endif
 extern SP_TLS volatile const char *sp_last_exc_cls;
 /* The raised exception OBJECT, carried alongside (cls,msg) so a user
    exception subclass keeps its ivars across raise -> rescue (#1415).
    NULL for a bare string/builtin raise, which reconstructs on catch.
    sp_pending_exc_obj is set by sp_raise_exc just before the longjmp and
    consumed into the per-frame slot by sp_raise_cls. */
+#ifndef SP_TLS_GROUP
 extern SP_TLS void *sp_exc_obj[SP_EXC_STACK_MAX];
 extern SP_TLS void *sp_pending_exc_obj;
+#endif
 /* The exception currently being handled (set by a rescue body), and the cause
    captured for the next raised exception -- Exception#cause threads the former
    into a newly raised exception's `cause` field. */
+#ifndef SP_TLS_GROUP
 extern SP_TLS void *sp_pending_cause;
+#endif
 /* The exception unwinding through an `ensure` body: a raise from inside that
    body takes it as its cause, the way a raise inside a rescue takes $! (#3745). */
+#ifndef SP_TLS_GROUP
 extern SP_TLS void *sp_inflight_cause;
+#endif
 static inline void sp_inflight_restore(void **p) { sp_inflight_cause = *p; }
 /* An exception passing on (a rescue that does not match it, a modifier
    rescue that catches StandardError only): sp_raise_cls raises it again from
@@ -12460,18 +12472,24 @@ static inline void sp_inflight_restore(void **p) { sp_inflight_cause = *p; }
    method and up, never the statement that raised (#5084). The pass-through
    sets this so the raise keeps the snapshot it already has, and the cause
    it was raised with. */
+#ifndef SP_TLS_GROUP
 extern SP_TLS int sp_bt_keep;
+#endif
 /* `raise ..., cause: exc`: the explicit cause overrides the implicit
    currently-handled exception for exactly one raise. The `_set` flag records
    that a cause: was given at all, so `cause: nil` suppresses the implicit cause
    rather than reading as "no cause given" (#2990). */
+#ifndef SP_TLS_GROUP
 extern SP_TLS void *sp_explicit_cause;
 extern SP_TLS int sp_explicit_cause_set;
+#endif
 /* Set by an ensure that resumes an exception it ran for: the propagation
    goes on, not a new raise, so the exception keeps the cause it was raised
    with, nil among them, where a raise in a rescue clause takes the handled
    one (#8375). */
+#ifndef SP_TLS_GROUP
 extern SP_TLS int sp_reraise_continues;
+#endif
 /* The exception handled at each active rescue-body depth (CRuby's per-rescue
    errinfo). The "currently handled" exception -- what Exception#cause threads --
    is the innermost: sp_rescue_sp>0 ? sp_exc_handling[sp_rescue_sp-1] : NULL. A
@@ -12479,12 +12497,16 @@ extern SP_TLS int sp_reraise_continues;
    already popped, so nested rescue bodies share an sp_exc_top. Pushed on rescue
    entry; popped on every exit -- fall-through, return/break/next/retry (codegen
    pops sp_rescue_sp), and raise-out (the landing restores sp_rescue_mark). */
+#ifndef SP_TLS_GROUP
 extern SP_TLS void *sp_exc_handling[SP_EXC_STACK_MAX];
 extern SP_TLS int sp_rescue_sp;
+#endif
 /* sp_rescue_sp captured at each begin frame's arm, restored on that frame's
    exception landing so a rescue body that exits by raising doesn't leak its push
    (a side array beside the handler stack, mirroring sp_exc_rootmark). */
+#ifndef SP_TLS_GROUP
 extern SP_TLS int sp_rescue_mark[SP_EXC_STACK_MAX];
+#endif
 /* The container-walk path's depth (sp_inspect.h) at each handler's arm. Any
    non-local exit out of a guarded walk -- a raise, a throw, a break out of a
    block, a proc's non-local return -- longjmps past the sp_poly_recur_pop calls,
@@ -12498,7 +12520,9 @@ extern SP_TLS int sp_rescue_mark[SP_EXC_STACK_MAX];
    a runtime call (sp_exc_check_depth, sp_catch_check_depth, sp_brk_push), so
    only the proc-return home -- a struct the method builds on its own C stack --
    needs a line in generated code. */
+#ifndef SP_TLS_GROUP
 extern SP_TLS int sp_poly_recur_mark[SP_EXC_STACK_MAX];
+#endif
 /* sp_poly_recur_unwind and sp_cur_handled: lib/sp_exc_ctx.h */
 /* `$!`: the exception being handled. A thread or fiber being killed
    unwinds through its ensures by the kill signal, which is no exception to
@@ -12604,8 +12628,11 @@ static SP_O0_INLINE sp_StrArray *sp_caller(sp_int start, sp_bool have_len, sp_in
    can clear it -- an exception raised inside an ensure during an unwind
    supersedes that unwind. The machinery that uses it lives further down. */
 struct sp_proc_home;
-extern SP_TLS int sp_unwind_kind, sp_unwind_target, sp_unwind_exc_top;  /* per-worker (see sp_exc_stack) */
+extern SP_TLS int sp_unwind_target;  /* per-worker (see sp_exc_stack) */
+#ifndef SP_TLS_GROUP
+extern SP_TLS int sp_unwind_kind, sp_unwind_exc_top;
 extern SP_TLS struct sp_proc_home *sp_unwind_home;  /* PROCRET target (THROW uses sp_unwind_target) */
+#endif
 SP_NORETURN void sp_unwind_resume(void);
 /* forward: materialize the exception object for a raise that carried none
    (a bare `raise "msg"` / `raise Cls, msg` / builtin runtime raise), so `$!`
@@ -13245,17 +13272,23 @@ void sp_bigint_raise_zerodiv(const char *msg);
 
 /* The catch/throw stack, SP_CATCH_STACK_MAX deep (sp_exc_ctx.h): the same
    jmp_buf cost as the handler stack above, defined in lib/sp_exc.c too. */
+#ifndef SP_TLS_GROUP
 extern SP_TLS jmp_buf sp_catch_stack[SP_CATCH_STACK_MAX];   /* per-worker (see sp_exc_stack) */
 extern SP_TLS const char *sp_catch_tag[SP_CATCH_STACK_MAX];
+#endif
 /* 0 = name tag (symbol/string, matched by content); 1 = object tag (matched
    by pointer identity, CRuby's non-symbol tag semantics) */
+#ifndef SP_TLS_GROUP
 extern SP_TLS unsigned char sp_catch_tag_kind[SP_CATCH_STACK_MAX];
+#endif
 /* boxed value channel, like sp_brk_val: any thrown value carries faithfully */
 extern SP_TLS sp_RbVal sp_catch_val[SP_CATCH_STACK_MAX];
+#ifndef SP_TLS_GROUP
 extern SP_TLS int sp_catch_exc_top[SP_CATCH_STACK_MAX];  /* exception depth at each catch's entry */
 extern SP_TLS int sp_catch_rootmark[SP_CATCH_STACK_MAX]; /* GC-root watermark at entry (see sp_exc_rootmark) */
 extern SP_TLS int sp_catch_recur_mark[SP_CATCH_STACK_MAX]; /* walk-path depth at entry (see sp_poly_recur_mark) */
 extern SP_TLS volatile int sp_catch_top;
+#endif
 /* Guard a catch push, like sp_exc_check_depth: the arm's first store is
    sp_catch_tag[sp_catch_top], so this runs in front of it -- which also makes
    it the one place every catch arm passes through, so the walk path's depth is
@@ -13361,13 +13394,17 @@ static SP_O0_INLINE void sp_throw(const char *tag, int kind, sp_RbVal val) {
 #ifndef SP_BRK_STACK_MAX
 #define SP_BRK_STACK_MAX 1024
 #endif
+#ifndef SP_TLS_GROUP
 extern SP_TLS jmp_buf *sp_brk_stack;              /* lazily allocated */
+#endif
 extern SP_TLS sp_RbVal *sp_brk_val;
+#ifndef SP_TLS_GROUP
 extern SP_TLS sp_int *sp_brk_serial;
 extern SP_TLS int *sp_brk_exc_top;                /* sp_exc_top at scope entry */
 extern SP_TLS int *sp_brk_recur_mark;            /* walk-path depth at scope entry (see sp_poly_recur_mark) */
 extern SP_TLS void **sp_brk_re_top;              /* $~ frame live at scope entry (sp_re_frame_top) */
 extern SP_TLS volatile int sp_brk_top;
+#endif
 /* shared counter (not SP_TLS) so serials are globally unique; see
    sp_proc_home_seq for the same shape */
 static sp_int sp_brk_seq = 1;
@@ -13457,7 +13494,9 @@ static SP_O0_INLINE SP_NORETURN void sp_brk_throw(sp_int serial, sp_RbVal v) {
    the exception stack. sp_proc_home_seq stays a single shared counter so home ids
    are globally unique across workers (a lambda may be called on a different
    worker than it was created on); the bump is atomic in the threaded build. */
+#ifndef SP_TLS_GROUP
 extern SP_TLS sp_proc_home *sp_proc_ret_head;
+#endif
 static sp_int sp_proc_home_seq = 0;
 static SP_O0_INLINE sp_int sp_proc_home_next(void) {
 #ifdef SP_THREADS

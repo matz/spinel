@@ -23,7 +23,11 @@
 SP_TLS int sp_sig_fault_unsafe = 0;
 void sp_str_lcache_clear(void);   /* lib/sp_alloc.c: this thread's string-length cache */
 /* ---- Globals shared with the generated TU (declared extern in sp_gc.h) ---- */
+#ifdef SP_TLS_GROUP
+SP_TLS struct sp_tls_group sp_tls_group;   /* sp_types.h */
+#else
 SP_TLS_BIG void **sp_gc_roots[SP_GC_STACK_MAX];   /* per-worker (SP_TLS); see sp_gc.h */
+#endif
 /* The overflow segment: roots SP_GC_STACK_MAX and up, grown on demand and
    kept for the worker's life. A push the array cannot take used to be dropped
    on the floor, and a deep enough recursion then had the collector free
@@ -46,7 +50,9 @@ int sp_gc_root_push_slow(void **p) {
   sp_gc_nroots++;
   return 1;
 }
+#ifndef SP_TLS_GROUP
 SP_TLS int sp_gc_nroots = 0;
+#endif
 #ifdef SP_THREADS
 sp_gc_wslot_t sp_gc_wslot[SP_MAX_WORKERS];   /* per-worker young head + flush delta, cache-line padded */
 #else
@@ -133,7 +139,9 @@ void (*sp_gc_conc_wait_hook)(void) = NULL;
 int sp_gc_conc_on = -1;          /* SPINEL_GC_CONC=0 turns the concurrent sweep off */
 int sp_gc_conc_promote = 0;      /* this cycle's mark promotes what it marks (the sweep is concurrent) */
 size_t sp_gc_mk_bytes = 0, sp_gc_mk_young_bytes = 0;   /* bytes the mark reached, and of those the young ones */
+#ifndef SP_TLS_GROUP
 SP_TLS int sp_gc_in_sweeper = 0; /* a sweeper thread: finalizers skip the per-worker byte accounting */
+#endif
 /* ---- Collector-private globals ---- */
 /* -DSP_NO_GC_VERIFY: no SPINEL_GC_VERIFY / SPINEL_GC_VERIFY_GEN (a part with
    no environment can never turn them on): the flags stay 0, the compiler

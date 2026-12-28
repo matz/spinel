@@ -92,9 +92,11 @@ typedef struct { int tag; int cls_id; union { sp_int i; const char *s; sp_float 
 /* Per-worker root stack (SP_TLS): each OS worker carries the active roots of
    the green thread it runs, swapped with the fiber's saved_roots on a context
    switch. Plain globals in the single-threaded build. */
+#ifndef SP_TLS_GROUP
 extern SP_TLS void **sp_gc_roots[SP_GC_STACK_MAX];
 extern SP_TLS int sp_gc_nroots;
 extern SP_TLS int sp_gc_in_sweeper;   /* set on a sweeper thread: finalizers skip the per-worker byte accounting */
+#endif
 
 /* GC root tracking. SP_GC_ROOT registers a stack-resident root with a
    cleanup-attribute sentinel so it auto-pops when its declaring scope ends.
@@ -563,7 +565,9 @@ void  sp_slab_verify_all(void);          /* SPINEL_GC_VERIFY: the bitmaps agains
    bitmap updates for parallel mark vs plain writes under serial STW mark. */
 void  sp_slab_mark_claimed(const void *p, int promote, int par);
 extern unsigned sp_slab_epoch;
+#ifndef SP_TLS_GROUP
 extern SP_TLS unsigned long sp_slab_frees;   /* this thread's explicit frees, counted */
+#endif
 void  sp_slab_epoch_flip(void);          /* under the barrier: new allocations go to the other parity */
 void  sp_slab_runs_release(void);
 void  sp_slab_history(const void *p);    /* SPINEL_GC_VERIFY: print a slot's recorded events */

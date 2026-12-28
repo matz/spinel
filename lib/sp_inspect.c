@@ -16,8 +16,10 @@
    #inspect, and the guard has to be one set of frames shared by the generated
    translation unit, the archive and the carried packages -- a per-TU copy would
    let a walk that crosses the boundary forget where it had been. */
+#ifndef SP_TLS_GROUP
 SP_TLS sp_poly_recur_frame *sp_poly_recur_stack = NULL;
 SP_TLS int sp_poly_recur_top = 0;
+#endif
 SP_TLS int sp_poly_recur_cap = 0;
 SP_TLS unsigned sp_poly_recur_hash_cycles = 0;
 /* Make room for at least `want` frames, doubling from 64. Off the hot path:

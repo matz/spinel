@@ -1654,13 +1654,17 @@ const char *(*sp_user_exc_message_fn)(sp_Exception *) = NULL;
 const char *(*sp_user_exc_detailed_fn)(sp_Exception *, int, sp_RbVal) = NULL;
 void *(*sp_user_exc_reinit_fn)(const char *cls, const char *msg, void *obj) = NULL;
 void *(*sp_user_exc_new_fn)(const char *cls, sp_int argc, const sp_RbVal *av) = NULL;
+#ifndef SP_TLS_GROUP
 SP_TLS int sp_exc_user_raise = 0;
+#endif
 /* The raise point's frame (sp_alloc.h): stored by the point, taken by the
    raise, and kept as the last raise's for the rescue that lands and the
    report of one nothing rescues. A raise that keeps the frames it had (a
    re-raise, an ensure resuming) keeps the last one too. */
+#ifndef SP_TLS_GROUP
 SP_TLS const sp_raise_site_t *sp_raise_site = NULL;
 SP_TLS const sp_raise_site_t *sp_raise_last_site = NULL;
+#endif
 const sp_raise_site_t sp_raise_site_none = { NULL, 0, NULL };
 SP_TLS int sp_exc_bt_arg_locations = 0;
 SP_TLS void *sp_exc_bt_arg_locs = NULL;
@@ -1929,16 +1933,23 @@ SP_NORETURN void sp_exc_abort_trap(void) {
    compiled into every program. Per worker (SP_TLS) in the threaded build. */
 #include "sp_alloc.h"   /* sp_str_empty */
 const int SP_EXC_DEPTHS_SYM(SP_EXC_STACK_MAX, SP_CATCH_STACK_MAX) = 1;
+#ifndef SP_TLS_GROUP
 SP_TLS_BIG jmp_buf sp_exc_stack[SP_EXC_STACK_MAX];
 SP_TLS const char *sp_exc_msg[SP_EXC_STACK_MAX];
 SP_TLS int sp_exc_rootmark[SP_EXC_STACK_MAX];
+#endif
 #ifdef SP_CEXT
 SP_TLS sp_cext_arena_mark sp_exc_cextmark[SP_EXC_STACK_MAX];
 #endif
+#ifndef SP_TLS_GROUP
 SP_TLS volatile int sp_exc_top = 0;
+#endif
 SP_TLS int sp_exc_mm_why;
+#ifndef SP_TLS_GROUP
 SP_TLS const char *sp_exc_cls[SP_EXC_STACK_MAX];
+#endif
 SP_TLS volatile const char *sp_last_exc_cls = sp_str_empty;
+#ifndef SP_TLS_GROUP
 SP_TLS void *sp_exc_obj[SP_EXC_STACK_MAX];
 SP_TLS void *sp_pending_exc_obj = NULL;
 SP_TLS void *sp_pending_cause = NULL;
@@ -1948,10 +1959,12 @@ SP_TLS void *sp_explicit_cause = NULL;
 SP_TLS int sp_explicit_cause_set = 0;
 SP_TLS int sp_reraise_continues = 0;
 SP_TLS void *sp_exc_handling[SP_EXC_STACK_MAX];
+#endif
 /* Set while the bottom of the handler stack is the exception an at_exit hook
    or END block started with, not one it handles. It belongs to the fiber
    running the hook, so it travels with the handler stack: a thread or fiber
    that runs during the hook starts without it. */
+#ifndef SP_TLS_GROUP
 SP_TLS int sp_at_exit_inherited = 0;
 SP_TLS int sp_rescue_sp = 0;
 SP_TLS int sp_rescue_mark[SP_EXC_STACK_MAX];
@@ -1960,25 +1973,32 @@ SP_TLS void *sp_re_frame_top = NULL;
 SP_TLS void (*sp_re_unwind_hook)(int to_catch, int idx) = NULL;
 SP_TLS void (*sp_re_unwind_to_hook)(void *top) = NULL;
 SP_TLS int sp_unwind_kind = SP_UNWIND_NONE;
+#endif
 SP_TLS int sp_unwind_target = -1;
+#ifndef SP_TLS_GROUP
 SP_TLS int sp_unwind_exc_top = 0;
 SP_TLS struct sp_proc_home *sp_unwind_home = NULL;
 SP_TLS_BIG jmp_buf sp_catch_stack[SP_CATCH_STACK_MAX];
 SP_TLS const char *sp_catch_tag[SP_CATCH_STACK_MAX];
 SP_TLS unsigned char sp_catch_tag_kind[SP_CATCH_STACK_MAX];
+#endif
 SP_TLS_BIG sp_RbVal sp_catch_val[SP_CATCH_STACK_MAX];
+#ifndef SP_TLS_GROUP
 SP_TLS int sp_catch_exc_top[SP_CATCH_STACK_MAX];
 SP_TLS int sp_catch_rootmark[SP_CATCH_STACK_MAX];
 SP_TLS int sp_catch_recur_mark[SP_CATCH_STACK_MAX];
 SP_TLS volatile int sp_catch_top = 0;
 SP_TLS jmp_buf *sp_brk_stack;
+#endif
 SP_TLS sp_RbVal *sp_brk_val;
+#ifndef SP_TLS_GROUP
 SP_TLS sp_int *sp_brk_serial;
 SP_TLS int *sp_brk_exc_top;
 SP_TLS int *sp_brk_recur_mark;
 SP_TLS void **sp_brk_re_top;
 SP_TLS volatile int sp_brk_top = 0;
 SP_TLS sp_proc_home *sp_proc_ret_head = NULL;
+#endif
 
 /* Grow a per-fiber snapshot buffer to hold at least `need` elements.
    The first allocation sizes to `need` (a fiber typically holds a single

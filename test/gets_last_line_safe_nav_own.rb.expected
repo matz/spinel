@@ -1,0 +1,14 @@
+["a\n", "a\n"]
+[nil, "kept"]
+[nil, nil]
+["a\n", "a\n"]
+[nil, "kept"]
+arg arg ["q", "kept"]
+["r", "kept"]
+[nil, "kept"]
+["q", "kept"]
+["x,", "x,"]
+"top"
+"top"
+"z\n"
+3

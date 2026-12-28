@@ -30149,19 +30149,21 @@ static void reject_range_rational_bound(Compiler *c) {
 
 /* IO#gets and IO#readline set $_ in CRuby. desugar_gets_sets_lastline
    writes it for the calls it can type in a method that reads $_ (marked
-   sets_lastline); one there it declined -- a receiver it could not type, or
-   one of several classes, one of which has a gets of its own -- would leave
+   sets_lastline); one there it declined -- a receiver it could not type, or a
+   readline of one that may be of a class with a gets of its own and the
+   builtin readline (ll_split_by_owner) -- would leave
    $_ nil, or a line some other write left, where CRuby reads the line just
    read when an IO or StringIO answers. Such a gets is refused, as a bare
    gets in such a program keeps its NameError (comp_bare_gets_is_argf). A
    call in a method that does not read $_ sets nothing CRuby would read, and
-   a class's own Ruby gets does not set it in CRuby either. */
+   a class's own Ruby gets, or an attribute of the name, does not set it in CRuby either. */
 static int gets_receiver_sets_lastline(Compiler *c, int id, int rv, const char *name) {
   TyKind rk = repr_as_ty(c, rv);
   if (rk == TY_ARGF || rk == TY_POLY) return 1;
   if (rk == TY_IO) return io_reopen_class(c, id, name) < 0;
   if (!ty_is_object(rk) || ty_object_class(rk) < 0) return 0;
-  if (call_target(c, id, ty_object_class(rk), name, CT_METHODS, NULL) >= 0) return 0;
+  if (call_target(c, id, ty_object_class(rk), name, CT_METHODS, NULL) >= 0 ||
+      call_attr_target(c, id, ty_object_class(rk), name, 0, NULL)) return 0;
   for (int k = ty_object_class(rk); k >= 0; k = c->classes[k].parent)
     if (c->classes[k].c_name && sp_streq(c->classes[k].c_name, "StringIO")) return 1;
   return 0;

@@ -25015,7 +25015,8 @@ int desugar_program_name_op_write(Compiler *c) {
    at the end CRuby's sets $_ to nil before it raises, and another error
    leaves $_ as it was, which gets' does too. A class's own gets (a reopened
    IO's, a StringIO subclass's def) is left alone, as CRuby's Ruby-level
-   methods do not set the caller's $_ either. $_ is the method frame's in
+   methods do not set the caller's $_ either; a boxed value that may be of
+   such a class is asked at run time (ll_split_by_owner). $_ is the method frame's in
    CRuby (its blocks share it), so only a call in a method that reads $_
    itself writes it: a helper's `io.gets` leaves its caller's alone. The
    call is marked (sets_lastline) so the rewrite happens once;
@@ -25057,6 +25058,11 @@ int comp_reads_lastline(Compiler *c) {
     if (ll_is_frame_local(nt, r)) return 1;
   return 0;
 }
+/* Does class k answer name with a def or an attribute of the program's, not a native binding? */
+static int ll_own_def(Compiler *c, int id, int k, const char *name) {
+  return comp_native_binding_class(c, k, name) < 0 &&
+         (call_target(c, id, k, name, CT_METHODS, NULL) >= 0 || call_attr_target(c, id, k, name, 0, NULL));
+}
 static int lastline_setter_recv(Compiler *c, int id, int recv, const char *name) {
   TyKind rt = infer_type(c, recv);
   if (rt == TY_ARGF) return 1;
@@ -25064,12 +25070,12 @@ static int lastline_setter_recv(Compiler *c, int id, int recv, const char *name)
   if (rt == TY_POLY) {
     /* one of an IO, a StringIO, ...: written unless some class's own def
        (not a native binding) could be the arm that answers */
-    for (int k = 0; k < c->nclasses; k++)
-      if (comp_native_binding_class(c, k, name) < 0 && call_target(c, id, k, name, CT_METHODS, NULL) >= 0) return 0;
+    for (int k = 0; k < c->nclasses; k++) if (ll_own_def(c, id, k, name)) return 0;
     return 1;
   }
   if (!ty_is_object(rt) || ty_object_class(rt) < 0) return 0;
-  if (call_target(c, id, ty_object_class(rt), name, CT_METHODS, NULL) >= 0) return 0;
+  if (call_target(c, id, ty_object_class(rt), name, CT_METHODS, NULL) >= 0 ||
+      call_attr_target(c, id, ty_object_class(rt), name, 0, NULL)) return 0;
   for (int k = ty_object_class(rt); k >= 0; k = c->classes[k].parent)
     if (c->classes[k].c_name && sp_streq(c->classes[k].c_name, "StringIO")) return 1;
   return 0;
@@ -26215,6 +26221,78 @@ int desugar_match_last_line(Compiler *c) {
   free(parent);
   return changed;
 }
+/* May call id's receiver, an IO or a StringIO as typed so far, still turn out to be of a class with a def of its
+   own? (a parameter typed by one caller, before another's argument is) */
+static int ll_recv_may_widen(Compiler *c, int id, const char *name) {
+  if (!g_infer_optimistic) return 0;
+  for (int k = 0; k < c->nclasses; k++) if (ll_own_def(c, id, k, name)) return 1;
+  return 0;
+}
+/* A gets or readline (call id) on a boxed value that may be of a class with a def of its own, which sets no $_:
+     io.gets  ->  (t = io; t.is_a?(Src) ? t.gets : t.gets)
+   The first is that def's call; id is the second, the builtin one, whose $_ the caller writes. Answers the
+   statements that hold id now, or -1 where the call is left alone: no such class, one without a name to test, Object or
+   Kernel (an IO is one too), one with its own gets and the builtin readline, which would set $_, or a call with a literal block that a def of the program's may run.
+   A `io&.gets` goes to the first for a nil too, which answers nil and keeps $_, so one on any receiver is split: for
+   the nil alone where the receiver is typed as an IO or a StringIO. */
+static int ll_split_by_owner(Compiler *c, int id, int recv, const char *nm, int par) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int blk = nt_ref(nt, id, "block");
+  int safe = nt_int(nt, id, "safe_nav", 0), poly = infer_type(c, recv) == TY_POLY;
+  if (!safe && !poly) return -1;
+  int is_readline = sp_streq(nm, "readline"), n = 0, ok = 1;
+  int *owners = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1));
+  for (int k = 0; k < c->nclasses && ok && poly; k++) {
+    int own = ll_own_def(c, id, k, nm);
+    if (!own && is_readline && ll_own_def(c, id, k, "gets")) {
+      if (comp_native_binding_class(c, k, nm) >= 0 || is_builtin_reopen(c->classes[k].name)) ok = 0;
+      own = 1;
+    }
+    if (!own) continue;
+    /* (Object's or Kernel's: an IO is one of those too, and has its own ahead of it) */
+    if (k == comp_core_class(c, CORE_OBJECT) || k == comp_core_class(c, CORE_KERNEL) || k == comp_core_class(c, CORE_BASIC_OBJECT)) ok = 0;
+    int p = c->classes[k].parent;
+    if (p >= 0 && (ll_own_def(c, id, p, nm) || (is_readline && ll_own_def(c, id, p, "gets")))) continue;
+    if (!class_ruby_name(c, k)) ok = 0;
+    owners[n++] = k;
+  }
+  if (blk >= 0 && nt_kind(nt, blk) != NK_BlockArgumentNode) {
+    if (n) ok = 0;
+    else if (ok) nt_node_set_ref(nt, id, "block", -1);   /* (the builtin one calls none) */
+  }
+  char tn[64];
+  snprintf(tn, sizeof tn, "__llr_%s", comp_node_tag(c, id));
+  Scope *sc = comp_scope_of(c, id);
+  int test = -1;
+  if (safe) {
+    test = fwd_new_call(nt, an_temp_node(nt, sc, tn, -1), "nil?", -1);
+    nt_mark_builtin_call(nt, test);
+  }
+  for (int i = 0; i < n && ok; i++) {
+    int kc = sus_class_const(c, owners[i]);
+    if (kc < 0) { ok = 0; break; }
+    int is = fwd_new_call(nt, an_temp_node(nt, sc, tn, -1), "is_a?", kc);
+    nt_mark_builtin_call(nt, is);
+    if (test >= 0) {
+      int either = nt_new_node(nt, "OrNode");
+      nt_node_set_ref(nt, either, "left", test);
+      nt_node_set_ref(nt, either, "right", is);
+      test = either;
+    }
+    else test = is;
+  }
+  free(owners);
+  if (!ok || test < 0) return -1;
+  int w = an_temp_node(nt, sc, tn, recv);
+  nt_node_set_ref(nt, id, "receiver", an_temp_node(nt, sc, tn, -1));
+  int own_call = nt_clone_subtree(nt, id);
+  nt_node_set_int(nt, own_call, "sets_lastline", 1);
+  nt_node_set_int(nt, id, "safe_nav", 0);
+  int choice = disp_choose(nt, test, own_call, id);
+  int two[2] = { w, choice };
+  nt_replace_child(nt, par, id, ast_paren(nt, ast_stmts(nt, two, 2)));
+  return nt_ref(nt, nt_ref(nt, choice, "subsequent"), "statements");
+}
 int desugar_gets_sets_lastline(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (!comp_reads_lastline(c)) return 0;
@@ -26228,25 +26306,30 @@ int desugar_gets_sets_lastline(Compiler *c) {
     if (!nm || (!sp_streq(nm, "gets") && !sp_streq(nm, "readline"))) continue;
     int is_readline = sp_streq(nm, "readline");
     int recv = nt_ref(nt, id, "receiver");
-    if (nt_ref(nt, id, "block") >= 0) continue;
+    /* (a block given to an IO's or a StringIO's gets is not called, and $_ is set all the same) */
     if (recv < 0) {
+      if (nt_ref(nt, id, "block") >= 0) continue;
       /* a bare gets that reads ARGF's line (comp_bare_gets_is_argf) writes
          $_ in a frame that reads it; one with arguments is not that call */
       int gargs = nt_ref(nt, id, "arguments"), gac = 0;
       if (gargs >= 0) nt_arr(nt, gargs, "arguments", &gac);
       if (gac != 0 || !comp_bare_gets_is_argf(c, id, 1)) continue;
     }
-    Scope *sc = comp_scope_of(c, id);
-    if (sc && !sc->reachable) continue;
+    /* (in a method not reached so far too: compute_reachable's last run may reach it) */
     /* (a readline is written with the receiver's gets: both are its builtins') */
-    if ((recv >= 0 && (!lastline_setter_recv(c, id, recv, nm) || (is_readline && !lastline_setter_recv(c, id, recv, "gets")))) ||
-        !comp_frame_reads_lastline(c, id))
-      continue;
+    int by_def = recv >= 0 && (!lastline_setter_recv(c, id, recv, nm) || (is_readline && !lastline_setter_recv(c, id, recv, "gets")));
+    if ((by_def && infer_type(c, recv) != TY_POLY) || !comp_frame_reads_lastline(c, id)) continue;
+    if (recv >= 0 && !by_def && (ll_recv_may_widen(c, id, nm) || (is_readline && ll_recv_may_widen(c, id, "gets")))) continue;
     const int *parent = nt_parents_pin(nt);
     int up = parent[id];
     nt_parents_unpin(nt);
     if (up < 0) continue;
     int mark = nt->count;
+    if (by_def || nt_int(nt, id, "safe_nav", 0)) {
+      int in = ll_split_by_owner(c, id, recv, is_readline ? "readline" : "gets", up);
+      if (in < 0) continue;
+      up = in;
+    }
     int w = fwd_new_node_like(nt, id, "GlobalVariableWriteNode");
     nt_node_set_str(nt, w, "name", "$_");
     nt_node_set_ref(nt, w, "value", id);

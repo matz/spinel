@@ -4032,20 +4032,20 @@ spinel: 1 refusal, nothing written
 == test/reject/integer_reopen_visibility_names_bignum.rb [promote] rc=1
 spinel: test/reject/integer_reopen_visibility_names_bignum.rb:12: unsupported call: node N (CallNode `dvstamp`) recv=CallNode/ty4 argc=0
 spinel: 1 refusal, nothing written
-== test/reject/io_gets_last_line_mixed_receiver.rb [default] rc=1
-spinel: test/reject/io_gets_last_line_mixed_receiver.rb:9: IO#gets or IO#readline (or StringIO's) in a method that reads $_: this call does not set $_ here (its receiver may also be a class with a gets of its own), so $_ would not be the line just read. Keep the line in a variable instead
-== test/reject/io_gets_last_line_mixed_receiver.rb [promote] rc=1
-spinel: test/reject/io_gets_last_line_mixed_receiver.rb:9: IO#gets or IO#readline (or StringIO's) in a method that reads $_: this call does not set $_ here (its receiver may also be a class with a gets of its own), so $_ would not be the line just read. Keep the line in a variable instead
-== test/reject/io_gets_last_line_mixed_receiver_tilde.rb [default] rc=1
-spinel: test/reject/io_gets_last_line_mixed_receiver_tilde.rb:9: IO#gets or IO#readline (or StringIO's) in a method that reads $_: this call does not set $_ here (its receiver may also be a class with a gets of its own), so $_ would not be the line just read. Keep the line in a variable instead
-== test/reject/io_gets_last_line_mixed_receiver_tilde.rb [promote] rc=1
-spinel: test/reject/io_gets_last_line_mixed_receiver_tilde.rb:9: IO#gets or IO#readline (or StringIO's) in a method that reads $_: this call does not set $_ here (its receiver may also be a class with a gets of its own), so $_ would not be the line just read. Keep the line in a variable instead
+== test/reject/io_gets_last_line_object_gets.rb [default] rc=1
+spinel: test/reject/io_gets_last_line_object_gets.rb:10: IO#gets or IO#readline (or StringIO's) in a method that reads $_: this call does not set $_ here (its receiver may also be a class with a gets of its own), so $_ would not be the line just read. Keep the line in a variable instead
+== test/reject/io_gets_last_line_object_gets.rb [promote] rc=1
+spinel: test/reject/io_gets_last_line_object_gets.rb:10: IO#gets or IO#readline (or StringIO's) in a method that reads $_: this call does not set $_ here (its receiver may also be a class with a gets of its own), so $_ would not be the line just read. Keep the line in a variable instead
 == test/reject/io_popen.rb [default] rc=1
 spinel: test/reject/io_popen.rb:5: IO.popen is not supported (Open3.capture2 / capture3 or Process.spawn cover its uses)
 spinel: 1 refusal, nothing written
 == test/reject/io_popen.rb [promote] rc=1
 spinel: test/reject/io_popen.rb:5: IO.popen is not supported (Open3.capture2 / capture3 or Process.spawn cover its uses)
 spinel: 1 refusal, nothing written
+== test/reject/io_readline_last_line_own_gets.rb [default] rc=1
+spinel: test/reject/io_readline_last_line_own_gets.rb:7: IO#gets or IO#readline (or StringIO's) in a method that reads $_: this call does not set $_ here (its receiver may also be a class with a gets of its own), so $_ would not be the line just read. Keep the line in a variable instead
+== test/reject/io_readline_last_line_own_gets.rb [promote] rc=1
+spinel: test/reject/io_readline_last_line_own_gets.rb:7: IO#gets or IO#readline (or StringIO's) in a method that reads $_: this call does not set $_ here (its receiver may also be a class with a gets of its own), so $_ would not be the line just read. Keep the line in a variable instead
 == test/reject/kernel_class_eval_def_class_value_receiver.rb [default] rc=1
 spinel: test/reject/kernel_class_eval_def_class_value_receiver.rb:16: unsupported call: node N (CallNode `class_eval`) recv=LocalVariableReadNode/ty48 argc=0
 spinel: 1 refusal, nothing written

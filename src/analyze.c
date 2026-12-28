@@ -7254,9 +7254,14 @@ int an_builtin_root_enum_each(Compiler *c, int ci, const char *name) {
   return an_builtin_sub_each(c, ci) && an_builtin_root_enum(c, ci, name);
 }
 /* Is a super of name in Hash or Array subclass ci Enumerable's walk of the object itself: where the class has an #each
-   of the program's, and in any Hash subclass, whose object the builtin Hash's own forms of those names do not take? */
+   of the program's, and in any Hash or Array subclass, whose object the builtin's own forms of those names do not take?
+   So are an Array's take_while, drop_while and cycle, which are written as Enumerable's, over its own elements. */
 int an_builtin_root_enum_super(Compiler *c, int ci, const char *name) {
-  return an_builtin_root_enum_each(c, ci, name) || (comp_ary_is_hash(c, ci) && an_builtin_root_enum(c, ci, name));
+  if (an_builtin_root_enum_each(c, ci, name)) return 1;
+  if (comp_ary_is_hash(c, ci)) return an_builtin_root_enum(c, ci, name);
+  if (!comp_ary_is_array_proper(c, ci) || builtin_enum_name_index(name) < 0) return 0;
+  return an_builtin_root_enum(c, ci, name) ||
+         (!an_builtin_sub_each(c, ci) && (sp_streq(name, "take_while") || sp_streq(name, "drop_while") || sp_streq(name, "cycle")));
 }
 /* Is ci such a subclass, and does the builtin it stands on define name itself (Array#find_index, Hash#any?), which
    walks the elements, not the subclass's #each? A name the builtin's tables do not hold (a helper of a builtin
